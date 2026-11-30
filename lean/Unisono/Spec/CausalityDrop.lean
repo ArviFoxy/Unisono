@@ -252,6 +252,29 @@ theorem World.SourceHandedSameBefore.symm {T : Time} {w₁ w₂ : World H R}
   reported := h.reported.symm
   handed := fun b => (h.handed b).imp Eq.symm And.symm
 
+/-- Two worlds have playback devices that agree on output times, blocks and
+reports, and request each block identically or at or after `T` in both. -/
+structure World.SpeakerAskedSameBefore (T : Time) (w₁ w₂ : World H R) : Prop where
+  out : ∀ r, (w₂.speaker r).out = (w₁.speaker r).out
+  first : ∀ r, (w₂.speaker r).first = (w₁.speaker r).first
+  reported : ∀ r, (w₂.speaker r).reported = (w₁.speaker r).reported
+  asked : ∀ r b, (w₁.speaker r).asked b = (w₂.speaker r).asked b
+    ∨ (T ≤ (w₁.speaker r).asked b ∧ T ≤ (w₂.speaker r).asked b)
+
+theorem World.SpeakerAskedSameBefore.of_eq {T : Time} {w₁ w₂ : World H R}
+    (h : w₂.speaker = w₁.speaker) : World.SpeakerAskedSameBefore T w₁ w₂ where
+  out := fun r => by rw [h]
+  first := fun r => by rw [h]
+  reported := fun r => by rw [h]
+  asked := fun r _ => Or.inl (by rw [h])
+
+theorem World.SpeakerAskedSameBefore.symm {T : Time} {w₁ w₂ : World H R}
+    (h : World.SpeakerAskedSameBefore T w₁ w₂) : World.SpeakerAskedSameBefore T w₂ w₁ where
+  out := fun r => (h.out r).symm
+  first := fun r => (h.first r).symm
+  reported := fun r => (h.reported r).symm
+  asked := fun r b => (h.asked r b).imp Eq.symm And.symm
+
 /-- Two worlds deliver every message identically (with the same kernel
 arrival time), or in each world either drop it or handle it at or after `T`. -/
 def World.NetworkSameBefore (T : Time) (w₁ w₂ : World H R) : Prop :=
@@ -343,7 +366,7 @@ theorem State.AgreesBefore.sendAll {T : Time} {w₁ w₂ : World H R}
       exact State.AgreesBefore.sendAll hnet i t held rest (h.send hnet i t s.1 s.2.1 _)
 
 theorem State.AgreesBefore.handle {T : Time} {w₁ w₂ : World H R} (hclock : w₂.clock = w₁.clock)
-    (hspk : w₂.speaker = w₁.speaker) (hnet : World.NetworkSameBefore T w₁ w₂)
+    (hspk : World.SpeakerAskedSameBefore T w₁ w₂) (hnet : World.NetworkSameBefore T w₁ w₂)
     (σ : Solution H R Msg) (lookahead : ℕ+) {st₁ st₂ : State H R Msg}
     (h : st₁.AgreesBefore T st₂) (i : H) (t : Time) (obs : Observation H R Msg) :
     (st₁.handle σ w₁ lookahead i t obs).AgreesBefore T (st₂.handle σ w₂ lookahead i t obs) := by
@@ -361,11 +384,13 @@ theorem State.AgreesBefore.handle {T : Time} {w₁ w₂ : World H R} (hclock : w
   have hv : st₂.views i = st₁.views i := by rw [h.views]
   have hh : st₂.held i = st₁.held i := by rw [h.held]
   dsimp only [State.handle]
-  rw [hclock, hv, hh, hspk]
+  rw [hclock, hv, hh]
   refine ⟨hsends.views, hsends.handedNext, hsends.askedNext, hsends.inFlight, ?_,
     hsends.sentCount, hsends.held, ?_, hsends.sent⟩
   · simp only [hsends.timers]
-  · cases obs <;> simp only [hsends.plays]
+  · cases obs with
+    | asked r outs st => simp only [hsends.plays, hspk.out r]
+    | _ => simp only [hsends.plays]
 
 end Run
 
@@ -457,7 +482,7 @@ private theorem canonRank_lt_of_lt [DecidableEq H] {T : Time} {w : World H R} {s
 with the exact same `key` and exact same `canonRank`. -/
 private theorem exists_match_due [DecidableEq H] {T : Time} {w₁ w₂ : World H R}
     (hsender : w₂.sender = w₁.sender) (hhost : w₂.host = w₁.host)
-    (hsrc : World.SourceHandedSameBefore T w₁ w₂) (hspk : w₂.speaker = w₁.speaker)
+    (hsrc : World.SourceHandedSameBefore T w₁ w₂) (hspk : World.SpeakerAskedSameBefore T w₁ w₂)
     {st₁ st₂ : State H R Msg} (h : st₁.AgreesBefore T st₂) :
     ∀ (idx₁ : ℕ) (hidx₁ : idx₁ < st₁.due.length), (st₁.key w₁ st₁.due[idx₁]).1 < T →
       ∃ (idx₂ : ℕ) (hidx₂ : idx₂ < st₂.due.length),
@@ -483,7 +508,11 @@ private theorem exists_match_due [DecidableEq H] {T : Time} {w₁ w₂ : World H
         simpa [heq1] using due_getElem_asked st₁ r
       refine ⟨1 + r.1, by rw [due_length]; omega, ?_, ?_⟩
       · rw [due_getElem_asked, hdue1]
-        simp [State.key, hspk, h.askedNext]
+        simp only [State.key]
+        rw [hdue1] at hlt; simp only [State.key] at hlt
+        rcases hspk.asked r (st₁.askedNext r) with heq | ⟨hT, -⟩
+        · rw [← h.askedNext, heq]
+        · exact absurd hlt (not_lt.mpr hT)
       · simp [canonRank, h0, h1, r]; omega
     · by_cases h2 : idx₁ < 1 + R + st₁.inFlight.length
       · let p₁ : ℕ := idx₁ - (1 + R)
@@ -541,7 +570,7 @@ variable [DecidableEq H]
 theorem State.AgreesBefore.step {T : Time} {w₁ w₂ : World H R}
     (hsender : w₂.sender = w₁.sender) (hhost : w₂.host = w₁.host)
     (hclock : w₂.clock = w₁.clock) (hsrc : World.SourceHandedSameBefore T w₁ w₂)
-    (hspk : w₂.speaker = w₁.speaker) (htgt : w₂.target = w₁.target)
+    (hspk : World.SpeakerAskedSameBefore T w₁ w₂) (htgt : w₂.target = w₁.target)
     (hnet : World.NetworkSameBefore T w₁ w₂) (σ : Solution H R Msg) (lookahead : ℕ+)
     {st₁ st₂ : State H R Msg} (h : st₁.AgreesBefore T st₂) {e₁ : Due R}
     (he₁ : earliest (st₁.key w₁) st₁.due = some e₁) (hT : (st₁.key w₁ e₁).1 < T) :
@@ -625,9 +654,19 @@ theorem State.AgreesBefore.step {T : Time} {w₁ w₂ : World H R}
         simpa [heq1] using due_getElem_asked st₁ r
       have hd2 : st₂.due[idx₂] = Due.asked r (st₂.askedNext r) := by
         simpa [heq2] using due_getElem_asked st₂ r
+      have hTr : (st₁.key w₁ (Due.asked r (st₁.askedNext r))).1 < T := by
+        rwa [hd1] at hT
+      have hblk : (w₂.speaker r).block (st₂.askedNext r) = (w₁.speaker r).block (st₁.askedNext r) := by
+        unfold PlaybackDevice.block; rw [hspk.first r, h.askedNext]
+      have hask : (w₂.speaker r).asked (st₂.askedNext r) = (w₁.speaker r).asked (st₁.askedNext r) := by
+        rw [← h.askedNext]
+        simp only [State.key] at hTr
+        rcases hspk.asked r (st₁.askedNext r) with heq | ⟨h1', -⟩
+        · exact heq.symm
+        · exact absurd hTr (not_lt.mpr h1')
       rw [hd1, hd2]
       dsimp only
-      rw [hhost, hspk, h.askedNext]
+      rw [hhost, hblk, hask, hspk.reported r, h.askedNext]
       have hh := h.handle hclock hspk hnet σ lookahead (w₁.host r)
         ((w₁.speaker r).asked (st₂.askedNext r))
         (.asked r ((w₁.speaker r).block (st₂.askedNext r))
@@ -720,7 +759,7 @@ theorem State.AgreesBefore.step {T : Time} {w₁ w₂ : World H R}
 theorem Solution.agreesBefore_states (σ : Solution H R Msg) {T : Time} {w₁ w₂ : World H R}
     (hsender : w₂.sender = w₁.sender) (hhost : w₂.host = w₁.host)
     (hclock : w₂.clock = w₁.clock) (hsrc : World.SourceHandedSameBefore T w₁ w₂)
-    (hspk : w₂.speaker = w₁.speaker) (htgt : w₂.target = w₁.target)
+    (hspk : World.SpeakerAskedSameBefore T w₁ w₂) (htgt : w₂.target = w₁.target)
     (hnet : World.NetworkSameBefore T w₁ w₂) (lookahead : ℕ+) :
     ∀ n, (∀ j < n, σ.eventTime w₁ lookahead j < T) →
       (σ.states w₁ lookahead n).AgreesBefore T (σ.states w₂ lookahead n)
@@ -735,11 +774,11 @@ theorem Solution.agreesBefore_states (σ : Solution H R Msg) {T : Time} {w₁ w�
       exact ih.step hsender hhost hclock hsrc hspk htgt hnet σ lookahead he hTn
 
 /-- **What a speaker plays before `T` does not depend on later deliveries,
-drops, or capture handovers.** -/
-theorem Solution.plays_eq_of_agreesBefore (σ : Solution H R Msg) {T : Time} {w₁ w₂ : World H R}
+drops, capture handovers, or playback requests.** -/
+theorem Solution.plays_eq_of_agreesBefore_asked (σ : Solution H R Msg) {T : Time} {w₁ w₂ : World H R}
     (hsender : w₂.sender = w₁.sender) (hhost : w₂.host = w₁.host)
     (hclock : w₂.clock = w₁.clock) (hsrc : World.SourceHandedSameBefore T w₁ w₂)
-    (hspk : w₂.speaker = w₁.speaker) (htgt : w₂.target = w₁.target)
+    (hspk : World.SpeakerAskedSameBefore T w₁ w₂) (htgt : w₂.target = w₁.target)
     (hnet : World.NetworkSameBefore T w₁ w₂) (lookahead : ℕ+) {r : Fin R} {b k : ℕ}
     (hb : (w₁.speaker r).asked b < T) (hk : k ∈ (w₁.speaker r).block b) :
     σ.plays w₂ lookahead r k = σ.plays w₁ lookahead r k := by
@@ -766,7 +805,7 @@ theorem Solution.plays_eq_of_agreesBefore (σ : Solution H R Msg) {T : Time} {w�
     σ.agreesBefore_states hsender hhost hclock hsrc hspk htgt hnet lookahead n
       fun j hj => hTime j (hpending j (hn j hj))
   unfold Solution.plays
-  rw [hspk]
+  rw [hspk.first r]
   by_cases hex : ∃ n, k < (w₁.speaker r).first ((σ.states w₁ lookahead n).askedNext r)
   · have hmin : ∀ j < Nat.find hex,
         ¬ k < (w₁.speaker r).first ((σ.states w₁ lookahead j).askedNext r) :=
@@ -789,6 +828,18 @@ theorem Solution.plays_eq_of_agreesBefore (σ : Solution H R Msg) {T : Time} {w�
       rw [← hS.askedNext] at hn
       exact hall n hn
     rw [dite_eq_right hex₂, dite_eq_right hex]
+
+/-- **What a speaker plays before `T` does not depend on later deliveries,
+drops, or capture handovers.** -/
+theorem Solution.plays_eq_of_agreesBefore (σ : Solution H R Msg) {T : Time} {w₁ w₂ : World H R}
+    (hsender : w₂.sender = w₁.sender) (hhost : w₂.host = w₁.host)
+    (hclock : w₂.clock = w₁.clock) (hsrc : World.SourceHandedSameBefore T w₁ w₂)
+    (hspk : w₂.speaker = w₁.speaker) (htgt : w₂.target = w₁.target)
+    (hnet : World.NetworkSameBefore T w₁ w₂) (lookahead : ℕ+) {r : Fin R} {b k : ℕ}
+    (hb : (w₁.speaker r).asked b < T) (hk : k ∈ (w₁.speaker r).block b) :
+    σ.plays w₂ lookahead r k = σ.plays w₁ lookahead r k :=
+  σ.plays_eq_of_agreesBefore_asked hsender hhost hclock hsrc
+    (World.SpeakerAskedSameBefore.of_eq hspk) htgt hnet lookahead hb hk
 
 end Step
 
