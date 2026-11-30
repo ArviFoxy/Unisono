@@ -2686,7 +2686,7 @@ theorem Solution.plays_shiftHosts [DecidableEq H] (σ : Solution H R Msg)
               else none)
             = filterOriginArrivals w' i h (t + Δ h) (σ.states w' lookahead n₂).inFlight := by
           unfold filterOriginArrivals
-          refine List.filterMap_congr fun x _ => ?_
+          refine List.filterMap_congr rfl fun x _ => ?_
           by_cases ho : x.origin = i
           · have hi : w'.hostIndex i = w.hostIndex i := rfl
             simp [ho, hi]
@@ -2701,7 +2701,7 @@ theorem Solution.plays_shiftHosts [DecidableEq H] (σ : Solution H R Msg)
               else none)
             = filterOriginArrivals w i h t (σ.states w lookahead n₁).inFlight := by
           unfold filterOriginArrivals
-          refine List.filterMap_congr fun x _ => ?_
+          refine List.filterMap_congr rfl fun x _ => ?_
           by_cases ho : x.origin = i
           · simp [ho]
           · have hx : w.hostIndex x.origin ≠ w.hostIndex i := fun hx =>

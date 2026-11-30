@@ -123,7 +123,7 @@ theorem exchangesOf_eq (l : List (Event H R Payload)) :
     exchangesOf l = plainExchangesOf (l.map (Event.mapMsg Payload.plain)) := by
   unfold exchangesOf plainExchangesOf
   rw [List.filterMap_map]
-  refine List.filterMap_congr fun e _ => ?_
+  refine List.filterMap_congr rfl fun e _ => ?_
   obtain ⟨reading, obs⟩ := e
   cases obs with
   | handed frames stamp => rfl

@@ -4852,7 +4852,7 @@ through the translation, or through an unfinished proof, is noticed.
 #guard_msgs in
 #print axioms Unisono.Spec.earliest_eq_of_agree
 
-/-- info: 'Unisono.Spec.forall₂_getElem?' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Unisono.Spec.forall₂_getElem?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Unisono.Spec.forall₂_getElem?
 

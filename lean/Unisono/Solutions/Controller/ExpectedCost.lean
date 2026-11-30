@@ -315,7 +315,7 @@ theorem exists_latencyCosts_add_le [Fintype H] (m : GenerativeWorld H R) (f : Me
     have e : ((3 : ℕ) : ℝ) * -d.logRate m.sender = -3 * d.logRate m.sender := by
       push_cast
       ring
-    rw [← Real.exp_nat_mul, e, hG]
+    rw [← Real.exp_natCast_mul, e, hG]
     linarith
   have hyc : Real.exp (d.deviceLogRate none) ≤ Γ := by
     rw [hΓ]
@@ -323,7 +323,7 @@ theorem exists_latencyCosts_add_le [Fintype H] (m : GenerativeWorld H R) (f : Me
     have e : ((3 : ℕ) : ℝ) * d.deviceLogRate none = 3 * d.deviceLogRate none := by
       push_cast
       ring
-    rw [← Real.exp_nat_mul, e, hG]
+    rw [← Real.exp_natCast_mul, e, hG]
     linarith
   have hyr : ∀ r : Fin R, Real.exp (d.deviceLogRate (some (m.device r))) ≤ Γ := by
     intro r
@@ -333,7 +333,7 @@ theorem exists_latencyCosts_add_le [Fintype H] (m : GenerativeWorld H R) (f : Me
         = 3 * d.deviceLogRate (some (m.device r)) := by
       push_cast
       ring
-    rw [← Real.exp_nat_mul, e, hG]
+    rw [← Real.exp_natCast_mul, e, hG]
     have h1 := hsingle r
     have h2 := (Real.exp_pos (-3 * d.deviceLogRate (some (m.device r)))).le
     linarith
@@ -345,7 +345,7 @@ theorem exists_latencyCosts_add_le [Fintype H] (m : GenerativeWorld H R) (f : Me
         = -3 * d.deviceLogRate (some (m.device r)) := by
       push_cast
       ring
-    rw [← Real.exp_nat_mul, e, hG]
+    rw [← Real.exp_natCast_mul, e, hG]
     have h1 := hsingle r
     have h2 := (Real.exp_pos (3 * d.deviceLogRate (some (m.device r)))).le
     linarith
