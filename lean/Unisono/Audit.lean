@@ -85,6 +85,7 @@ public import Unisono.Spec.AccruedLower
 public import Unisono.Spec.AtLatency
 public import Unisono.Spec.BlockCounts
 public import Unisono.Spec.Causality
+public import Unisono.Spec.CausalityDrop
 public import Unisono.Spec.CellWindows
 public import Unisono.Spec.CellCount
 public import Unisono.Spec.Checks
@@ -168,6 +169,13 @@ public import Unisono.Spec.Models.IncrementParts
 public import Unisono.Spec.Models.MeasurableDelay
 public import Unisono.Spec.Models.SecondOrder
 public import Unisono.Spec.Models.StochasticWorld
+public import Unisono.Spec.Models.StreamingWorld
+public import Unisono.Spec.Models.StreamingBuild
+public import Unisono.Spec.Models.StreamingExists
+public import Unisono.Spec.Models.StreamingDrawLaw
+public import Unisono.Spec.Models.StreamingShift
+public import Unisono.Spec.Models.StreamingGauge
+public import Unisono.Spec.Models.StreamingMeasurable
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Optimality
@@ -176,6 +184,7 @@ public import Unisono.Spec.SameMessages
 public import Unisono.Spec.ShiftedPlayback
 public import Unisono.Spec.Skips
 public import Unisono.Spec.Stall
+public import Unisono.Spec.StallDiscontinuity
 public import Unisono.Spec.StarShift
 public import Unisono.Spec.Topologies
 public import Unisono.Sync
@@ -7582,3 +7591,55 @@ through the translation, or through an unfinished proof, is noticed.
 /-- info: 'Unisono.Solutions.Core.ideal_zero_cost_objectives' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Unisono.Solutions.Core.ideal_zero_cost_objectives
+
+/-- info: 'Unisono.Spec.Solution.plays_eq_of_agreesBefore' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.Solution.plays_eq_of_agreesBefore
+
+/-- info: 'Unisono.Spec.Solution.weighted_stall_ge_of_quiet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.Solution.weighted_stall_ge_of_quiet
+
+/-- info: 'Unisono.Spec.StreamingWorld.Builds.eq_drawWorld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.Builds.eq_drawWorld
+
+/-- info: 'Unisono.Spec.StreamingWorld.exists_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.exists_holds
+
+/-- info: 'Unisono.Spec.StreamingWorld.Prior.map_draw_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.Prior.map_draw_eq
+
+/-- info: 'Unisono.Spec.StreamingWorld.expectedCost_eq_canonical' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.expectedCost_eq_canonical
+
+/-- info: 'Unisono.Spec.StreamingWorld.Prior.map_shiftBy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.Prior.map_shiftBy
+
+/-- info: 'Unisono.Spec.StreamingWorld.Prior.lintegral_limsup_shift' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.Prior.lintegral_limsup_shift
+
+/-- info: 'Unisono.Spec.StreamingWorld.drawWorld_gaugeShift' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.drawWorld_gaugeShift
+
+/-- info: 'Unisono.Spec.StreamingWorld.Solution.plays_gaugeShift_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.Solution.plays_gaugeShift_eq
+
+/-- info: 'Unisono.Spec.StreamingWorld.longRun_eq_nat' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.longRun_eq_nat
+
+/--
+info: 'Unisono.Spec.StreamingWorld.measurableCost_of_measurablePlays' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Spec.StreamingWorld.measurableCost_of_measurablePlays

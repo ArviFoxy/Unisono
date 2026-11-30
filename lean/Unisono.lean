@@ -83,6 +83,7 @@ public import Unisono.Spec.AccruedLower
 public import Unisono.Spec.AtLatency
 public import Unisono.Spec.BlockCounts
 public import Unisono.Spec.Causality
+public import Unisono.Spec.CausalityDrop
 public import Unisono.Spec.CellWindows
 public import Unisono.Spec.CellCount
 public import Unisono.Spec.Checks
@@ -167,6 +168,13 @@ public import Unisono.Spec.Models.IncrementParts
 public import Unisono.Spec.Models.MeasurableDelay
 public import Unisono.Spec.Models.SecondOrder
 public import Unisono.Spec.Models.StochasticWorld
+public import Unisono.Spec.Models.StreamingWorld
+public import Unisono.Spec.Models.StreamingBuild
+public import Unisono.Spec.Models.StreamingExists
+public import Unisono.Spec.Models.StreamingDrawLaw
+public import Unisono.Spec.Models.StreamingShift
+public import Unisono.Spec.Models.StreamingGauge
+public import Unisono.Spec.Models.StreamingMeasurable
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Objectives
@@ -177,6 +185,7 @@ public import Unisono.Spec.Solution
 public import Unisono.Spec.ShiftedPlayback
 public import Unisono.Spec.Skips
 public import Unisono.Spec.Stall
+public import Unisono.Spec.StallDiscontinuity
 public import Unisono.Spec.StarShift
 public import Unisono.Spec.Topologies
 public import Unisono.Spec.World
