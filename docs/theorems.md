@@ -741,6 +741,20 @@ rather than a proof about the runtime threads.
      distribution changes in time, for the average expected cost; and a lower
      bound over a prior of the delay distribution for the expected cost up to a
      finite time, with a bound of what the algorithm pays in its first periods.
+   - *Factor two on the cost of the best fixed latency (slack of the upper
+     bound where the delay distribution does not change).* The algorithm
+     chooses the latency of a period as the one that would have cost least on
+     all blocks recorded so far. The bound of what this rule pays
+     (`FollowLeader.Records.paid_le_two_mul_cum`) holds for every sequence of
+     records, with no assumption on how they arise, and it is twice the cost of
+     the best fixed latency plus terms of mean zero per unit time. For records
+     that are independent and identically distributed the rule pays the cost
+     of the best fixed latency itself in the limit, so there the factor is
+     slack of the proof. The lower bound has no such factor.
+   - *Periods that grow (algorithm).* Period number `e` lasts `e + 1` times the
+     base period. This is what makes the cost of changing the latency vanish
+     per unit time, and it also means that the algorithm follows a change of
+     the delay distribution ever more slowly.
    - *Muting around a missed block (algorithm).* The output fades to silence;
      the lower bound has no term for the discontinuity of a missed block.
    - *Frames that the capture device overwrote during a pause of the sender
