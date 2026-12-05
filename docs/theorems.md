@@ -748,3 +748,14 @@ rather than a proof about the runtime threads.
      counts them and the lower bound does not yet.
    - *Limiter room kept for one full capture buffer (algorithm).* It is taken
      from the room for retransmissions.
+   - *Blocks that are not sent (no margin; two hypotheses).* The sender sends
+     nothing for a block that the capture device overwrote, so the number of a
+     block's message on a link depends on the run. The tail of the delivery
+     delay holds for these numbers
+     (`streaming_forward_delivery_exp_tail_kept`,
+     `streaming_keptNumbers_adaptive`,
+     `streaming_handoverEmitsAudio_adaptive`). It needs that the capture buffer
+     is longer than the gap between handovers when the sender is not paused
+     (`regime_captureBuffer` proves this for the six regimes), and that the
+     audio lane has room for the blocks that one limiter window can bring; the
+     second is not yet proved for the reference parameters.
