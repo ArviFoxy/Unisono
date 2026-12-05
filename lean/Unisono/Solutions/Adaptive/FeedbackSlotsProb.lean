@@ -534,8 +534,8 @@ theorem measure_not_knownBy_le (hD : Prior m f P D) (hB : ∀ ω, Builds m f (D 
       = f.roundTrip (m.host r) m.sender := rfl
   obtain ⟨ν, g1, g2, g3⟩ := feedback_slot_known hR htick hh hroom hmax rfl hWd0 hℓ hJ0 hσ0 hσ hWu
     hidlek (hB'.mono (by linarith) (by linarith [e])) hbadk
-  exact hω (Exists.intro ν ⟨fun n hn => g1 n (by linarith), fun n' obs hat hn' => g2 n' obs hat (by linarith),
-    fun n hn => g3 n (by linarith [e])⟩)
+  exact hω (Exists.intro ν ⟨fun n hn => g1 n (by linarith),
+    fun n' obs hat hn' => g2 n' obs hat (by linarith), fun n hn => g3 n (by linarith [e])⟩)
 
 end Run
 
