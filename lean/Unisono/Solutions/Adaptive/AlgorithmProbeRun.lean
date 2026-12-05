@@ -500,6 +500,88 @@ theorem mem_runHost_pend (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldC
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hx')
       exact ⟨e, List.mem_append_right _ (List.mem_singleton_self e), br, hob⟩
 
+omit [Field K] in
+/-- What the arrival of a ping does to the newest ping held of each peer: it stays or is replaced
+by a strictly newer one, and that of the origin of the ping is then at least as new as the ping. -/
+private theorem ping_pend (st : HostState H R K) (origin : H) (t1 stamp : K) (j : H) :
+    let st' := if (st.pend origin).all fun x => decide (x.1 < t1)
+      then { st with pend := Function.update st.pend origin (some (t1, stamp)) } else st
+    (∀ x, st.pend j = some x → st'.pend j = some x ∨ ∃ y, st'.pend j = some y ∧ x.1 < y.1)
+      ∧ (j = origin → ∃ y, st'.pend j = some y ∧ t1 ≤ y.1) := by
+  intro st'
+  by_cases hc : ((st.pend origin).all fun x => decide (x.1 < t1)) = true
+  · have e : st' = { st with pend := Function.update st.pend origin (some (t1, stamp)) } :=
+      ite_eq_left hc
+    rw [e]
+    refine ⟨fun x hx => ?_, fun hj => ?_⟩
+    · by_cases hj : j = origin
+      · subst hj
+        rw [hx] at hc
+        exact Or.inr ⟨(t1, stamp), Function.update_self _ _ _, of_decide_eq_true hc⟩
+      · exact Or.inl ((Function.update_of_ne hj _ _).trans hx)
+    · subst hj
+      exact ⟨(t1, stamp), Function.update_self _ _ _, le_rfl⟩
+  · have e : st' = st := ite_eq_right hc
+    rw [e]
+    refine ⟨fun x hx => Or.inl hx, fun hj => ?_⟩
+    subst hj
+    cases hp : st.pend j with
+    | none =>
+      rw [hp] at hc
+      exact absurd rfl hc
+    | some y =>
+      rw [hp] at hc
+      exact ⟨y, rfl, not_lt.1 fun h => hc (decide_eq_true h)⟩
+
+/-- A handler keeps the newest ping that the host holds of a peer or replaces it by a strictly
+newer one, and after a ping of the peer it holds one that is at least as new. -/
+private theorem handlerOutcome_pend_mono (toNat : K → ℕ) (cfg : ToldConfig H R K)
+    (p : ProtocolParams K) (h : H) (st : HostState H R K) (e : HostEvent H R K) (j : H) :
+    (∀ x, st.pend j = some x →
+        (handlerOutcome toNat cfg p h st e).state.pend j = some x
+          ∨ ∃ y, (handlerOutcome toNat cfg p h st e).state.pend j = some y ∧ x.1 < y.1)
+      ∧ ∀ t1 br s, e.obs = .received j (.ping t1) br s →
+        ∃ y, (handlerOutcome toNat cfg p h st e).state.pend j = some y ∧ t1 ≤ y.1 := by
+  by_cases hping : ∃ t1 br s, e.obs = .received j (.ping t1) br s
+  · obtain ⟨t1, br, s, ho⟩ := hping
+    set st0 : HostState H R K := { st with held := addHeld p.cacheCap st.held br } with hst0
+    have key := ping_pend st0 j t1 s j
+    have hst : (handlerOutcome toNat cfg p h st e).state
+        = if (st0.pend j).all fun x => decide (x.1 < t1)
+          then { st0 with pend := Function.update st0.pend j (some (t1, s)) } else st0 := by
+      unfold handlerOutcome
+      rw [ho]
+      simp only [stepReceived]
+      rfl
+    rw [hst]
+    refine ⟨key.1, fun t1' br' s' ho' => ?_⟩
+    rw [ho] at ho'
+    simp only [Obs.received.injEq, Msg.ping.injEq] at ho'
+    obtain ⟨-, rfl, -, -⟩ := ho'
+    exact key.2 rfl
+  · rcases handlerOutcome_pend toNat cfg p h st e j with h1 | ⟨t1, br, s, hob, -⟩
+    · rw [h1]
+      exact ⟨fun x hx => Or.inl hx, fun t1 br s ho => absurd ⟨t1, br, s, ho⟩ hping⟩
+    · exact absurd ⟨t1, br, s, hob⟩ hping
+
+/-- **The newest ping that a host holds of a peer stays or is replaced by a strictly newer one**
+(`stepHost_pend_mono`). -/
+theorem stepHost_pend_mono (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K)
+    (p : ProtocolParams K) (h : H) (st : HostState H R K) (e : HostEvent H R K) {j : H}
+    {x : K × K} (hx : st.pend j = some x) :
+    (stepHost toNat floorInt cfg p h st e).1.pend j = some x
+      ∨ ∃ y, (stepHost toNat floorInt cfg p h st e).1.pend j = some y ∧ x.1 < y.1 :=
+  (handlerOutcome_pend_mono toNat cfg p h (initState st e) e j).1 x
+    (by rw [initState_pend]; exact hx)
+
+/-- **After a ping of a peer, a host holds a ping of the peer that is at least as new**
+(`stepHost_pend_of_ping`). -/
+theorem stepHost_pend_of_ping (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K)
+    (p : ProtocolParams K) (h : H) (st : HostState H R K) (e : HostEvent H R K) {j : H}
+    {t1 s : K} {br : List ℕ} (ho : e.obs = .received j (.ping t1) br s) :
+    ∃ y, (stepHost toNat floorInt cfg p h st e).1.pend j = some y ∧ t1 ≤ y.1 :=
+  (handlerOutcome_pend_mono toNat cfg p h (initState st e) e j).2 t1 br s ho
+
 end Handlers
 
 /-! ## Steps of a coded run -/
@@ -1896,6 +1978,56 @@ theorem algo_ping_schedule (hB : Builds m f d w) (hsurj : ∀ h c, ∃ t, (w.clo
         exact length_filter_ticks_le htick _ N
       exact (Nat.add_le_add_right hcount 1).trans hroom)
   exact ⟨_, List.mem_map.2 ⟨_, hping, rfl⟩, rfl, rfl⟩
+
+/-- **The unconditional reply schedule of the run** (`algo_pong_schedule`). Because pongs use their
+own dedicated lane, whenever `⌊cfg.rateBound / p.tick⌋₊ + 1 ≤ p.pongMsgs`, every timer event of a
+host answers the newest ping that it holds of every peer `j`, with the reading of the ping, its
+kernel stamp and the reading of the timer event. -/
+theorem algo_pong_schedule (hB : Builds m f d w) (hsurj : ∀ h c, ∃ t, (w.clock h).read t = c)
+    (htick : 0 < p.tick) (n : ℕ) {h : H} {u : Unisono.Spec.Timer H}
+    (hu : u ∈ ((adaptiveCodedSolution cfg p).states w lookahead n).timers) (huh : u.host = h)
+    {j : H} (hj : j ∈ cfg.peers h) {t1 t2 : ℝ}
+    (hpend : (runHost Nat.floor Int.floor cfg p h
+      ((((adaptiveCodedSolution cfg p).states w lookahead n).views h).map toHostEvent)).pend j
+        = some (t1, t2))
+    (hroom : ⌊cfg.rateBound / p.tick⌋₊ + 1 ≤ p.pongMsgs) :
+    ∃ s ∈ (adaptiveCodedSolution cfg p h
+        (((adaptiveCodedSolution cfg p).states w lookahead n).views h
+          ++ [⟨(w.clock h).read u.time, .timer⟩])).sends,
+      s.1 = j ∧ s.2.1 = .pong t1 t2 ((w.clock h).read u.time) := by
+  set st := (adaptiveCodedSolution cfg p).states w lookahead n with hst
+  have hmem : u ∈ st.timers.filter fun v => decide (v.host = h) :=
+    List.mem_filter.2 ⟨hu, by simpa using huh⟩
+  rcases algo_timer_grid (cfg := cfg) (lookahead := lookahead) hsurj htick n h with
+    ⟨-, hf⟩ | ⟨e, rest, u', N, hv, hr, hf, -, hread⟩
+  · rw [← hst] at hf; rw [hf] at hmem; exact absurd hmem List.not_mem_nil
+  rw [← hst] at hf hr
+  rw [hf] at hmem
+  obtain rfl := List.mem_singleton.1 hmem
+  rw [adaptiveCodedSolution_append]
+  have hne : ∀ e ∈ (st.views h).map toHostEvent, ∀ o c b s,
+      e.obs = .received o c b s → o ≠ h := by
+    intro e he o c b s ho
+    obtain ⟨e', he', rfl⟩ := List.mem_map.1 he
+    have hs := algo_pong_sound hB cfg p lookahead n h he'
+    cases hob : e'.observation with
+    | handed frames reported => simp [toHostEvent, toObs, hob] at ho
+    | asked r outputs reported => simp [toHostEvent, toObs, hob] at ho
+    | timer => simp [toHostEvent, toObs, hob] at ho
+    | received o' c' fr stamp =>
+      simp only [toHostEvent, toObs, hob, Obs.received.injEq] at ho
+      rw [← ho.1]
+      exact (hs o' c' fr stamp hob).1
+  have hpong := stepHost_pong_sent Nat.floor Int.floor cfg p h hne
+    (e := toHostEvent ⟨(w.clock h).read u.time, .timer⟩) rfl hj hpend (by
+      rw [timerObsReadings_map_toHostEvent]
+      have hcount : ((timerEventReadings (st.views h)).filter
+          fun r => decide ((w.clock h).read u.time - r ≤ cfg.rateBound)).length
+          ≤ ⌊cfg.rateBound / p.tick⌋₊ := by
+        rw [hr, hread]
+        exact length_filter_ticks_le htick _ N
+      exact (Nat.add_le_add_right hcount 1).trans hroom)
+  exact ⟨_, List.mem_map.2 ⟨_, hpong, rfl⟩, rfl, rfl⟩
 
 end PingSchedule
 

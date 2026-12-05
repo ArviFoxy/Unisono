@@ -505,7 +505,7 @@ def deriveProtocolParams [Field K] [LinearOrder K] (toNat : K → ℕ) (sqrtK : 
       discontinuities := w.discontinuities * blockRate }
     adaptTime, maxLat, rttFloor, pingMsgs, pongMsgs, reportMsgs, fbMsgs
     freshMsgs, retxMsgs, freshFrames, retxFrames, tick
-    maxReplyLag := adaptTime / 8, probeCap := toNat (adaptTime / tick) + 2
+    maxReplyLag := adaptTime / 8, probeCap := toNat (2 * adaptTime / tick) + 2
     devWin := 2 * (toNat (4 / (half * half)) + 1) + 1
     fecK := ⟨fecK, by omega⟩, fecParities, retxCooldown := min (cfg.rateBound / 4) (2 * tick)
     arqBatchCap, grace, cacheCap }
@@ -1160,8 +1160,9 @@ def receiveFeedback (cfg : ToldConfig H R K) (p : ProtocolParams K) (origin : H)
   ({ st1 with lastRetx := Function.update st1.lastRetx origin res.2 }, res.1)
 
 /-- **Message arrival (`stepReceived`):** keeps the newest ping of each peer; processes pongs with
-1-RTT bootstrap; preserves relayed `EdgeEst.refTime` verbatim (never overwriting with `now`); applies
-sync monotonically; credits recovered audio blocks; and serves immediate batch ARQ on feedback. -/
+1-RTT bootstrap; preserves relayed `EdgeEst.refTime` verbatim (never overwriting with `now`);
+applies sync monotonically; credits recovered audio blocks; and serves immediate batch ARQ on
+feedback. -/
 def stepReceived (toNat : K → ℕ) (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H)
     (st : HostState H R K) (now : K) (origin : H) (contents : Msg H R K) (brought : List ℕ)
     (stamp : K) : Outcome H R K :=

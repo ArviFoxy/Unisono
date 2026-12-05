@@ -469,11 +469,14 @@ theorem nodup_grid_filter_length_le {tick W now : ℝ} (htick : 0 < tick)
   rw [List.length_map, List.length_range] at hlen
   exact hlen
 
-/-- **`deriveProtocolParams` guarantees `⌊adaptTime / tick⌋₊ + 2 ≤ probeCap`.** -/
+/-- **`deriveProtocolParams` guarantees `⌊2 * adaptTime / tick⌋₊ + 2 ≤ probeCap`.** A pong
+answers a ping sent at most `adaptTime` earlier on the clock of the pinging host, and the replying
+host sends one pong per timer period, so with clock rates within a factor of two of each other at
+most this many pongs can be recent at once. -/
 theorem deriveProtocolParams_probeCap_ge (cfg : ToldConfig H R ℝ) (la : ℕ+)
     (w : ObjectiveWeights ℝ) (u adaptTime : ℝ) :
     let hp := deriveProtocolParams Nat.floor Real.sqrt cfg la w u adaptTime
-    ⌊adaptTime / hp.tick⌋₊ + 2 ≤ hp.probeCap := by
+    ⌊2 * adaptTime / hp.tick⌋₊ + 2 ≤ hp.probeCap := by
   intro hp; exact le_rfl
 
 /-- **`deriveProtocolParams` satisfies `reportMsgs = pingMsgs`, giving `.report` room
