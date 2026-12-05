@@ -21,6 +21,8 @@ noiseless baseline:
   delay, and request playback blocks with constant lead `lead`.
 * Every directed link `(i, j)` delivers every message with a constant positive
   delay `delay i j`, zero jitter, no pauses, no outages, and no packet loss.
+  The program of the receiving host handles each message at the moment at
+  which the message reaches the host.
 * The target latency is constant (`targetLatency`).
 
 `IdealConstantWorld.Symmetric` restricts to symmetric link delays
@@ -88,6 +90,8 @@ structure Holds (m : IdealConstantWorld H R) (w : World H R) : Prop where
   capture_handed : ∀ b : ℕ, w.source.handed b = w.source.capture (w.source.first (b + 1) - 1)
   /-- Capture timestamps are exact. -/
   capture_reported : w.source.ReportsWithin (w.clock w.sender) 0
+  /-- The capture device overwrites no block. -/
+  capture_kept : ∀ b : ℕ, w.source.kept b = true
   /-- Playback output samples leave at exact nominal spacing from some start time. -/
   speaker_out : ∀ r : Fin R, ∃ t₀ : Time, ∀ k : ℕ, (w.speaker r).out k = t₀ + (k : ℝ) / m.rate
   /-- Playback blocks have exact constant size `m.blockSize`. -/
@@ -99,6 +103,9 @@ structure Holds (m : IdealConstantWorld H R) (w : World H R) : Prop where
   speaker_reported : ∀ r : Fin R, (w.speaker r).ReportsWithin (w.clock (w.host r)) 0
   /-- Every message on link `(i, j)` arrives with exact constant delay `m.delay i j`. -/
   network : ∀ i j s q, w.network.deliver i j s q = some (s + m.delay i j)
+  /-- Every message reaches the receiving host at the moment at which the
+  host's program handles it. -/
+  reach : ∀ i j s q, w.network.reach i j s q = s + m.delay i j
   /-- Application target latency is constant. -/
   target_eq : ∀ n : ℕ, w.target n = m.targetLatency
 
@@ -133,7 +140,7 @@ def toBounds (m : IdealConstantWorld H R) : Bounds H where
 /-- Every world in `IdealConstantWorld` satisfies `World.WithinBounds m.toBounds`. -/
 theorem withinBounds {m : IdealConstantWorld H R} {w : World H R} (hw : m.Holds w) :
     w.WithinBounds m.toBounds := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hw.capture_kept⟩
   · intro h s t _
     obtain ⟨c₀, hc⟩ := hw.clocks h
     simp [toBounds, hc]

@@ -78,13 +78,14 @@ translate: proof-tools
 
 # Check the proofs against a fresh or up-to-date translation of the core.
 prove: translate
-    cd lean && lake exe cache get && lake build
+    tools/lean-build.sh --lake exe cache get
+    tools/lean-build.sh
 
 # Evaluate the Lean translation on the inputs the Rust was run on, and compare.
 translation-check: translate
     mkdir -p target
     cargo run --quiet --package translation-check > target/translation-check.txt
-    cd lean && lake env lean --run TranslationCheck.lean ../target/translation-check.txt
+    tools/lean-check.sh --run lean/TranslationCheck.lean ../target/translation-check.txt
 
 # Inspect the machine code of the functions that run on real-time threads:
 # no kernel entry, no allocator, no panic.

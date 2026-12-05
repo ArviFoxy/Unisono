@@ -237,6 +237,7 @@ jobs:
             .tools/aeneas
             ~/.opam
             lean/.lake
+            ~/.cache/lake-unisono
           key: proofs-${{ runner.os }}-${{ hashFiles('tools/proof-tools.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}
           restore-keys: |
             proofs-${{ runner.os }}-${{ hashFiles('tools/proof-tools.sh') }}-
