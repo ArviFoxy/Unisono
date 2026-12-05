@@ -763,8 +763,7 @@ rather than a proof about the runtime threads.
      output samples (`streaming_refAge_expTail`). The sum of a function of the
      age over the samples with an age beyond a threshold `Λ` then has a mean
      per unit time that decays like `e^(-α Λ / 2)`, with `α` the rate of the
-     tail (`exists_meanRateLe_refAgeTail`, `measure_lt_coverCount_le`); these
-     are not yet inserted into the cost bound. The time by which the run has handled everything
+     tail (`exists_meanRateLe_refAgeTail`, `measure_lt_coverCount_le`). The time by which the run has handled everything
      of its first `N` seconds exceeds `N` by a variable whose tail is `C (N + 1) e^(-α x)`, with
      constants `C` and `α` that do not depend on `N` (`linTail_coverTimeOf_sub`; the class of
      such tails is `LinTail`). From this the square of the bound of the capture blocks handed
@@ -776,6 +775,10 @@ rather than a proof about the runtime threads.
      takes the age of the capture reference as the variable that bounds the latency, in a
      member of the streaming model: the two sums over old capture references become terms
      `K e^(-α Λ)` with constants `K` and `α > 0` that do not depend on the age threshold `Λ`.
-     The hypotheses that remain there are the mean rates of the late blocks, of the records in
-     flight and of the first missed frames, the samples played early in the run, and the
+     `adaptive_avgExpectedCost_le_of_run` states the bound for the requests and the reference
+     positions of the run itself (`runBlockOf`, `runStepOf`, `runPosOf`): that the run handles
+     every request and passes every true time, the bound of the capture gaps, the constant
+     target latency and the samples played early in the run are no longer hypotheses. The
+     hypotheses that remain are the expected cost accrued before time zero, the mean rates of
+     the late blocks, of the records in flight and of the first missed frames, and the
      probabilities of a far target and of a muted sample.
