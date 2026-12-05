@@ -266,6 +266,27 @@ theorem CapturedBy.anti {b b' ρ : ℕ} (h : CapturedBy cfg p w la b ρ) (hb : b
 
 variable (cfg p w la)
 
+/-- **Block `b` was captured by step `n` while the round of the sender was at most `ρ`**
+(`CapturedBefore`): at some step up to `n` the sender has counted more than `b` blocks and holds
+a round of at most `ρ`. -/
+def CapturedBefore (n b ρ : ℕ) : Prop :=
+  ∃ s ≤ n, b < (hostAt cfg p w la s cfg.sender).capCount
+    ∧ (hostAt cfg p w la s cfg.sender).epochId ≤ ρ
+
+variable {cfg p w la}
+
+theorem CapturedBefore.capturedBy {n b ρ : ℕ} (h : CapturedBefore cfg p w la n b ρ) :
+    CapturedBy cfg p w la b ρ := by
+  obtain ⟨s, -, h1, h2⟩ := h
+  exact ⟨s, h1, h2⟩
+
+theorem CapturedBefore.mono {n n' b ρ ρ' : ℕ} (h : CapturedBefore cfg p w la n b ρ)
+    (hn : n ≤ n') (hρ : ρ ≤ ρ') : CapturedBefore cfg p w la n' b ρ' := by
+  obtain ⟨s, hs, h1, h2⟩ := h
+  exact ⟨s, hs.trans hn, h1, h2.trans hρ⟩
+
+variable (cfg p w la)
+
 /-- The sender handles the capture handovers. -/
 theorem handed_handledBy_sender {n : ℕ} {h : H} {frames : List (ℕ × ℝ)} {rep : ℝ}
     (hat : HandlesAt (adaptiveCodedSolution cfg p) w la n h (.handed frames rep)) :
@@ -291,14 +312,14 @@ theorem handed_handledBy_sender {n : ℕ} {h : H} {frames : List (ℕ × ℝ)} {
     have h1 := congrArg List.length hat
     simp at h1
 
-/-- **The block of an audio message that a host handles was captured while the round of the
-sender was at most the round of its sync information** (`audio_handled`). -/
-theorem audio_handled (hs : w.sender = cfg.sender) {n : ℕ} {h origin : H}
+/-- **The block of an audio message that a host handles was captured before, while the round
+of the sender was at most the round of its sync information** (`audio_handled_before`). -/
+theorem audio_handled_before (hs : w.sender = cfg.sender) {n : ℕ} {h origin : H}
     {c : Msg H R ℝ × CodedSend} {fr : Finset ℕ} {stamp : ℝ}
     (hat : HandlesAt (adaptiveCodedSolution cfg p) w la n h (.received origin c fr stamp))
     {seq first : ℕ} {cr tl : ℝ} {fresh : Bool} {info : SyncInfo R ℝ}
     (hc : c.1 = Msg.audio seq first cr tl fresh info) :
-    CapturedBy cfg p w la seq info.epochId := by
+    CapturedBefore cfg p w la n seq info.epochId := by
   obtain ⟨msg, hmsg, hcm⟩ := inFlight_of_handlesAt hat
   obtain ⟨n', hn', h', s, hs', hsc⟩ :=
     sent_of_inFlight (adaptiveCodedSolution cfg p) w la n msg hmsg
@@ -321,7 +342,7 @@ theorem audio_handled (hs : w.sender = cfg.sender) {n : ℕ} {h origin : H}
           exact (hostAt_sender cfg p w la hs n').2 y hy) ha ha1
       have hinfo := handlerOutcome_audio_info cfg p cfg.sender _ _ ha
         (show a.2.1.info? = some info by rw [ha1]; rfl)
-      refine ⟨n' + 1, ?_, ?_⟩
+      refine ⟨n' + 1, hn', ?_, ?_⟩
       · rw [hostAt_succ cfg p w la hat', stepHost_capCount_eq]
         exact hlt
       · rw [hostAt_succ cfg p w la hat', (stepHost_round_eq cfg p _ _ _).1, hep]
@@ -335,6 +356,16 @@ theorem audio_handled (hs : w.sender = cfg.sender) {n : ℕ} {h origin : H}
     · exact absurd rfl hl.2
     · exact absurd rfl hl.1
 
+/-- **The block of an audio message that a host handles was captured while the round of the
+sender was at most the round of its sync information** (`audio_handled`). -/
+theorem audio_handled (hs : w.sender = cfg.sender) {n : ℕ} {h origin : H}
+    {c : Msg H R ℝ × CodedSend} {fr : Finset ℕ} {stamp : ℝ}
+    (hat : HandlesAt (adaptiveCodedSolution cfg p) w la n h (.received origin c fr stamp))
+    {seq first : ℕ} {cr tl : ℝ} {fresh : Bool} {info : SyncInfo R ℝ}
+    (hc : c.1 = Msg.audio seq first cr tl fresh info) :
+    CapturedBy cfg p w la seq info.epochId :=
+  (audio_handled_before cfg p w la hs hat hc).capturedBy
+
 end Run
 
 /-! ## The capture reference of a host -/
@@ -345,13 +376,13 @@ variable {H : Type} {R : ℕ} [DecidableEq H] {m : Told H R} {f : Member m} {d :
   {w : World H R}
 
 /-- **The round of a host is not behind the round in which the block of its capture reference
-was captured** (`capRef_capturedBy`): for a host other than the sender with capture reference at
-frame `ref`, the block of `ref` was captured while the round of the sender was at most the round
-that the host holds. -/
-theorem capRef_capturedBy (hw : Devices m f d w) (p : ProtocolParams ℝ) (la : ℕ+) (n : ℕ) {h : H}
-    (hh : h ≠ m.sender) {ref : ℕ} {cr tl : ℝ}
+was captured** (`capRef_capturedBefore`): for a host other than the sender with capture
+reference at frame `ref` before step `n`, the block of `ref` was captured by step `n` while the
+round of the sender was at most the round that the host holds. -/
+theorem capRef_capturedBefore (hw : Devices m f d w) (p : ProtocolParams ℝ) (la : ℕ+) (n : ℕ)
+    {h : H} (hh : h ≠ m.sender) {ref : ℕ} {cr tl : ℝ}
     (hc : (hostAt (ToldConfig.ofTold m) p w la n h).capRef = some (ref, cr, tl)) :
-    CapturedBy (ToldConfig.ofTold m) p w la (ref / (ToldConfig.ofTold m).capBlock)
+    CapturedBefore (ToldConfig.ofTold m) p w la n (ref / (ToldConfig.ofTold m).capBlock)
       (hostAt (ToldConfig.ofTold m) p w la n h).epochId := by
   have hpos : 0 < (ToldConfig.ofTold m).capBlock := by
     rw [capBlock_ofTold]
@@ -385,13 +416,13 @@ theorem capRef_capturedBy (hw : Devices m f d w) (p : ProtocolParams ℝ) (la : 
             toObs obs⟩ hnh
         with hkeep | ⟨origin, seq, first, cr', tl', fresh, info, brought, stamp, hobs, hcap, hep⟩
       · rw [hkeep] at hc
-        exact (ih hc).mono hmono
+        exact (ih hc).mono (Nat.le_succ n) hmono
       · obtain ⟨cs, fr, rfl⟩ := toObs_eq_received hobs
         obtain ⟨msg, hmsg, hcm⟩ := inFlight_of_handlesAt hat
         have hfirst : first = seq * (ToldConfig.ofTold m).capBlock :=
           ((hostStateAt_capRef_invariants hw p la n).2.1 msg hmsg seq first cr' tl' fresh info
             (by rw [hcm])).1
-        have hcapd := audio_handled (ToldConfig.ofTold m) p w la hsnd hat
+        have hcapd := audio_handled_before (ToldConfig.ofTold m) p w la hsnd hat
           (show (Msg.audio seq first cr' tl' fresh info, cs).1
             = Msg.audio seq first cr' tl' fresh info from rfl)
         rw [hcap] at hc
@@ -399,9 +430,20 @@ theorem capRef_capturedBy (hw : Devices m f d w) (p : ProtocolParams ℝ) (la : 
         have hdiv : ref / (ToldConfig.ofTold m).capBlock = seq := by
           rw [← href, hfirst, Nat.mul_div_cancel _ hpos]
         rw [hdiv]
-        exact hcapd.mono hep
+        exact hcapd.mono (Nat.le_succ n) hep
     · rw [hother h hh'] at hc ⊢
-      exact ih hc
+      exact (ih hc).mono (Nat.le_succ n) le_rfl
+
+/-- **The round of a host is not behind the round in which the block of its capture reference
+was captured** (`capRef_capturedBy`): for a host other than the sender with capture reference at
+frame `ref`, the block of `ref` was captured while the round of the sender was at most the round
+that the host holds. -/
+theorem capRef_capturedBy (hw : Devices m f d w) (p : ProtocolParams ℝ) (la : ℕ+) (n : ℕ) {h : H}
+    (hh : h ≠ m.sender) {ref : ℕ} {cr tl : ℝ}
+    (hc : (hostAt (ToldConfig.ofTold m) p w la n h).capRef = some (ref, cr, tl)) :
+    CapturedBy (ToldConfig.ofTold m) p w la (ref / (ToldConfig.ofTold m).capBlock)
+      (hostAt (ToldConfig.ofTold m) p w la n h).epochId :=
+  (capRef_capturedBefore hw p la n hh hc).capturedBy
 
 end Reference
 
