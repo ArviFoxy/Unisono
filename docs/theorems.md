@@ -772,7 +772,10 @@ rather than a proof about the runtime threads.
      (`meanRateLe_timerBlockBound_sq`). The bound of the average expected cost is assembled
      from these tails in `adaptive_avgExpectedCost_le_of_tails`: the mean rate of the capture
      blocks handed over, the blocks between timer events and the mean rate of the counts of
-     output samples are no longer hypotheses. The hypotheses that remain there are the tail of
-     the variables that bound the latency, the sums over old capture references, the late
-     blocks, the records in flight, the first missed frames, and the probabilities of a far
-     target and of a muted sample.
+     output samples are no longer hypotheses. `adaptive_avgExpectedCost_le_of_refAge` then
+     takes the age of the capture reference as the variable that bounds the latency, in a
+     member of the streaming model: the two sums over old capture references become terms
+     `K e^(-α Λ)` with constants `K` and `α > 0` that do not depend on the age threshold `Λ`.
+     The hypotheses that remain there are the mean rates of the late blocks, of the records in
+     flight and of the first missed frames, the samples played early in the run, and the
+     probabilities of a far target and of a muted sample.
