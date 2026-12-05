@@ -210,9 +210,9 @@ the host of speaker `r`, which is not the sender, and on its link to the sender 
 slot, that the limits `ℓ` hold from the fixed time `T` of the slot on, that the window of `σ`
 after `T` is long enough for a timer event and ends in the slot, and that the first feedback
 message that the host sends to the sender in the window is neither dropped nor has a jitter above
-`J`. Then there is a step `ν` before every step from `T + σ` on such that the host knows at `ν`
-of every block that it knew of before `T`, and the sender holds every outcome that the host had
-recorded at `ν` at every step after `T + σ` plus `4 ℓ`, the round trip and `J`. -/
+`J`. Then there is a step `ν` before every step from `T + σ` on such that every step before time
+`T` at which the host handles an event is before `ν`, and the sender holds every outcome that the
+host had recorded at `ν` at every step after `T + σ` plus `4 ℓ`, the round trip and `J`. -/
 theorem feedback_slot_known (hR : RunOfDraw f cfg p w la d) (htick : 0 < p.tick) {r : Fin R}
     (hh : cfg.host r ≠ cfg.sender) (hroom : ⌊cfg.rateBound / p.tick⌋₊ + 1 ≤ p.fbMsgs)
     (hmax : 0 ≤ p.maxLat) {s Wd Wu σ ℓ J T : ℝ} {k : ℕ}
@@ -224,9 +224,8 @@ theorem feedback_slot_known (hR : RunOfDraw f cfg p w la d) (htick : 0 < p.tick)
       (T + σ + (3 * ℓ + f.roundTrip (cfg.host r) cfg.sender + J)))
     (hbad : ¬ FirstBad cfg p w la d J (cfg.host r) cfg.sender feedbackContent T (T + σ)) :
     ∃ ν, (∀ n, T + σ ≤ (adaptiveCodedSolution cfg p).eventTime w la n → ν ≤ n)
-      ∧ (∀ n', (adaptiveCodedSolution cfg p).eventTime w la n' < T →
-        nextBlock (hostAt cfg p w la n' (cfg.host r))
-          ≤ nextBlock (hostAt cfg p w la ν (cfg.host r)))
+      ∧ (∀ n' obs, HandlesAt (adaptiveCodedSolution cfg p) w la n' (cfg.host r) obs →
+        (adaptiveCodedSolution cfg p).eventTime w la n' < T → n' < ν)
       ∧ ∀ n, T + σ + (4 * ℓ + f.roundTrip (cfg.host r) cfg.sender + J)
           < (adaptiveCodedSolution cfg p).eventTime w la n →
         (netList cfg p w la ν r).length

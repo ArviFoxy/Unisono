@@ -457,15 +457,14 @@ theorem measure_idle_or_firstBad_le (hD : Prior m f P D)
     rfl
 
 /-- **The sender has learnt the records of a receiver** (`KnownBy`): there is a step `ν` before
-every step from the time `t₁` on, at which the host of speaker `r` knows of every block that it
-knew of before the time `t₀`, and whose records of `r` the sender holds at every step after the
-time `t₂`. -/
+every step from the time `t₁` on and after every step before the time `t₀` at which the host of
+speaker `r` handles an event, whose records of `r` the sender holds at every step after the time
+`t₂`. -/
 def KnownBy (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ) (w : World H R) (la : ℕ+)
     (r : Fin R) (t₀ t₁ t₂ : Time) : Prop :=
   ∃ ν, (∀ n, t₁ ≤ (adaptiveCodedSolution cfg p).eventTime w la n → ν ≤ n)
-    ∧ (∀ n', (adaptiveCodedSolution cfg p).eventTime w la n' < t₀ →
-      nextBlock (hostAt cfg p w la n' (cfg.host r))
-        ≤ nextBlock (hostAt cfg p w la ν (cfg.host r)))
+    ∧ (∀ n' obs, HandlesAt (adaptiveCodedSolution cfg p) w la n' (cfg.host r) obs →
+      (adaptiveCodedSolution cfg p).eventTime w la n' < t₀ → n' < ν)
     ∧ ∀ n, t₂ < (adaptiveCodedSolution cfg p).eventTime w la n →
       (netList cfg p w la ν r).length ≤ ((hostAt cfg p w la n cfg.sender).epochStats r).total
 
@@ -535,7 +534,7 @@ theorem measure_not_knownBy_le (hD : Prior m f P D) (hB : ∀ ω, Builds m f (D 
       = f.roundTrip (m.host r) m.sender := rfl
   obtain ⟨ν, g1, g2, g3⟩ := feedback_slot_known hR htick hh hroom hmax rfl hWd0 hℓ hJ0 hσ0 hσ hWu
     hidlek (hB'.mono (by linarith) (by linarith [e])) hbadk
-  exact hω (Exists.intro ν ⟨fun n hn => g1 n (by linarith), fun n' hn' => g2 n' (by linarith),
+  exact hω (Exists.intro ν ⟨fun n hn => g1 n (by linarith), fun n' obs hat hn' => g2 n' obs hat (by linarith),
     fun n hn => g3 n (by linarith [e])⟩)
 
 end Run

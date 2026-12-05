@@ -210,9 +210,9 @@ clock of the host of speaker `r`, which is not the sender, reads a multiple of t
 at a time from `T` to before `T + σ`, that the first feedback message that the host sends to the
 sender in this window is neither dropped nor has a jitter above `J`, and that a message sent in
 the window with such a draw is not lost and is observed at most `Δ` after it is sent. Then there
-is a step `ν` before every step from `T + σ` on such that the host knows at `ν` of every block
-that it knew of before `T`, and the sender holds every outcome that the host had recorded at `ν`
-at every step after `T + σ + Δ`. -/
+is a step `ν` before every step from `T + σ` on such that every step before time `T` at which the
+host handles an event is before `ν`, and the sender holds every outcome that the host had recorded
+at `ν` at every step after `T + σ + Δ`. -/
 theorem feedback_window_known (hR : RunOfDraw f cfg p w la d) (htick : 0 < p.tick) {r : Fin R}
     (hh : cfg.host r ≠ cfg.sender) (hroom : ⌊cfg.rateBound / p.tick⌋₊ + 1 ≤ p.fbMsgs)
     (hmax : 0 ≤ p.maxLat) {T σ Δ J : ℝ} {z : ℤ}
@@ -224,9 +224,8 @@ theorem feedback_window_known (hR : RunOfDraw f cfg p w la d) (htick : 0 < p.tic
       ¬ d.lost f (cfg.host r) cfg.sender t q
         ∧ d.observed f (cfg.host r) cfg.sender t q ≤ t + Δ) :
     ∃ ν, (∀ n, T + σ ≤ (adaptiveCodedSolution cfg p).eventTime w la n → ν ≤ n)
-      ∧ (∀ n', (adaptiveCodedSolution cfg p).eventTime w la n' < T →
-        nextBlock (hostAt cfg p w la n' (cfg.host r))
-          ≤ nextBlock (hostAt cfg p w la ν (cfg.host r)))
+      ∧ (∀ n' obs, HandlesAt (adaptiveCodedSolution cfg p) w la n' (cfg.host r) obs →
+        (adaptiveCodedSolution cfg p).eventTime w la n' < T → n' < ν)
       ∧ ∀ n, T + σ + Δ < (adaptiveCodedSolution cfg p).eventTime w la n →
         (netList cfg p w la ν r).length
           ≤ ((hostAt cfg p w la n cfg.sender).epochStats r).total := by
@@ -241,9 +240,8 @@ theorem feedback_window_known (hR : RunOfDraw f cfg p w la d) (htick : 0 < p.tic
   by_cases hev : ∃ n₀ obs, HandlesAt sol w la n₀ (cfg.host r) obs
       ∧ (w.clock (cfg.host r)).read (sol.eventTime w la n₀) < z * p.tick
   swap
-  · refine ⟨0, fun n _ => Nat.zero_le n, fun n' hn' => ?_, fun n _ => ?_⟩
-    · rw [hostAt_eq_zero_of_not cfg p w la fun n'' hn'' ⟨obs, hat⟩ => hev ⟨n'', obs, hat,
-        lt_of_le_of_lt (hsm.monotone (hmono hn''.le)) (lt_of_lt_of_le (hsm hn') hz₀)⟩]
+  · refine ⟨0, fun n _ => Nat.zero_le n, fun n' obs hat hn' => ?_, fun n _ => ?_⟩
+    · exact absurd ⟨n', obs, hat, lt_of_lt_of_le (hsm hn') hz₀⟩ hev
     · have h1 : netList cfg p w la 0 r = [] := rfl
       rw [h1]
       exact Nat.zero_le _
@@ -253,12 +251,11 @@ theorem feedback_window_known (hR : RunOfDraw f cfg p w la d) (htick : 0 < p.tic
   have hT₂ : sol.eventTime w la n₁ < T + σ := hsm.lt_iff_lt.1 (by rw [hrd₁]; exact hz₁)
   by_cases hpos : 0 < (ownStats cfg p w la n₁ r).total
   swap
-  · refine ⟨n₁, fun n hn => ?_, fun n' hn' => ?_, fun n _ => ?_⟩
+  · refine ⟨n₁, fun n hn => ?_, fun n' _ _ hn' => ?_, fun n _ => ?_⟩
     · by_contra hc
       linarith [hmono (not_le.1 hc).le]
-    · refine nextBlock_mono cfg p w la hh ?_
-      by_contra hc
-      linarith [hmono (not_le.1 hc).le]
+    · by_contra hc
+      linarith [hmono (not_lt.1 hc)]
     · rw [hlen, Nat.eq_zero_of_not_pos hpos]
       exact Nat.zero_le _
   have hrm := always_hasRoom_timerFeedback hread htick hh hroom hat₁
@@ -285,12 +282,11 @@ theorem feedback_window_known (hR : RunOfDraw f cfg p w la d) (htick : 0 < p.tic
   obtain ⟨hnl, hobs⟩ := hdel _ _ hT₂' (hle₂.trans hT₂.le) hdrop hjit
   obtain ⟨n₃, cs, fr, stamp, -, hat₃, ht₃⟩ := handled_of_not_lost hR hs hsd hnl
   rw [hs2] at hat₃
-  refine ⟨n₂, fun n hn => ?_, fun n' hn' => ?_, fun n hn => ?_⟩
+  refine ⟨n₂, fun n hn => ?_, fun n' _ _ hn' => ?_, fun n hn => ?_⟩
   · by_contra hc
     linarith [hmono (not_le.1 hc).le]
-  · refine nextBlock_mono cfg p w la hh ?_
-    by_contra hc
-    linarith [hmono (not_le.1 hc).le]
+  · by_contra hc
+    linarith [hmono (not_lt.1 hc)]
   · rw [hlen]
     have hlt : n₃ < n := by
       by_contra hc
