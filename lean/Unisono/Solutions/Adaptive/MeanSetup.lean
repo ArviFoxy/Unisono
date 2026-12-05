@@ -25,8 +25,8 @@ every outcome, and shows these facts in a member of the streaming model.
   rate zero.
 * `adaptive_avgExpectedCost_le_of_run`: the bound of the average expected cost for these.
 
-What this file does not show: the mean rates of the late blocks and of the records in flight,
-and the probabilities of a far target and of a muted sample. These remain hypotheses.
+What this file does not show: the mean rate of the late blocks, and the probabilities of a far
+target and of a muted sample. These remain hypotheses.
 -/
 
 @[expose] public noncomputable section
@@ -172,8 +172,8 @@ theorem adaptive_avgExpectedCost_le_of_run {Ω : Type} [MeasurableSpace Ω] {P :
       ≤ Real.exp (-m.clockTolerance) * ((((Nw + 1) * m.devBlockSize none : ℕ) : ℝ) / m.rate))
     {θl Ml θj Mj θd Md θh Mh : ℝ}
     (hsub : MemberSubExp f θl Ml) (hst : MemberStable f θl Ml)
-    (hsubS : SubExpLaw (f.stormLaw m.sender) θl Ml)
-    (hstS : f.stormRate m.sender * (Ml - 1) ≤ θl)
+    (hsubS : ∀ h, SubExpLaw (f.stormLaw h) θl Ml)
+    (hstS : ∀ h, f.stormRate h * (Ml - 1) ≤ θl)
     (hsubC : SubExpLaw f.channelStormLaw θl Ml) (hstC : f.channelStormRate * (Ml - 1) ≤ θl)
     (hjit : JitterSubExp f θj Mj)
     (hsubD : SubExpLaw (f.deviceJitterLaw none) θd Md)
@@ -206,8 +206,10 @@ theorem adaptive_avgExpectedCost_le_of_run {Ω : Type} [MeasurableSpace Ω] {P :
         + (paramsOfTold m la c u adaptTime).weights.discontinuities))
     (hδ : Real.exp m.clockTolerance / m.rate ≤ δ)
     (htick : 0 < (paramsOfTold m la c u adaptTime).tick)
+    (hroom : ⌊(ToldConfig.ofTold m).rateBound / (paramsOfTold m la c u adaptTime).tick⌋₊ + 1
+      ≤ (paramsOfTold m la c u adaptTime).fbMsgs)
     {B n : Ω → Fin R → ℕ → ℕ} {X : Ω → Fin R → ℕ → ℝ} {s : Ω → ℕ → ℕ}
-    {Ns : Ω → ℕ → Fin R → ℕ} {F : ℕ → Ω → ℝ}
+    {Ns : Ω → ℕ → Fin R → ℕ}
     (hBdef : B = runBlockOf m world la c u adaptTime)
     (hndef : n = runStepOf m world la c u adaptTime)
     (hXdef : X = runPosOf m world la c u adaptTime σ)
@@ -215,12 +217,7 @@ theorem adaptive_avgExpectedCost_le_of_run {Ω : Type} [MeasurableSpace Ω] {P :
       (coverTimeOf hB (latencyByAgeOf m world la c u adaptTime Δ ρ σ B n) B) ω N)
     (hNs : ∀ ω N r, Ns ω N r = coverCountOf hB r
       (fun ω => latencyByAgeOf m world la c u adaptTime Δ ρ σ B n ω r) N ω)
-    (hFW : ∀ᵐ ω ∂P, ∀ N : ℕ, ∀ e ≤ senderRound m (world ω) la c u adaptTime (s ω N) + 1,
-          (runObsRecords (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) (world ω) la
-            (roundEnds m (world ω) la c u adaptTime (s ω N)) (s ω N)
-            (senderRound m (world ω) la c u adaptTime (s ω N) + 1)).inFlight e ≤ F N ω)
     {q pφ pμ : Fin R → ℝ} (hq : ∀ r, 0 ≤ q r) (hpφ0 : ∀ r, 0 ≤ pφ r) (hpμ0 : ∀ r, 0 ≤ pμ r)
-    (hFr : MeanRateLe P F 0)
     (hlate : ∀ r, MeanRateLe P (fun N ω => (((netList (ToldConfig.ofTold m)
         (paramsOfTold m la c u adaptTime) (world ω) la (s ω N) r).filter fun x =>
         blockLateAt (latencyGrid (paramsOfTold m la c u adaptTime).maxLat (y (some r)))
@@ -259,12 +256,12 @@ theorem adaptive_avgExpectedCost_le_of_run {Ω : Type} [MeasurableSpace Ω] {P :
     exact runPosOf_spec (exists_positions (hB ω).toDevices hd r _) k
   refine adaptive_avgExpectedCost_le_of_refAge hD hB hexH hmsg hfr hNw hsub hst hsubS hstS hsubC
     hstC hjit hsubD hbuf hsubH hgap hsubDr hsubHr hgapr hR hu1 hg hh hκ hχ0 hχ1 hδu hΔ hρ0 hEρ
-    hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hcmax y hCα hCβ htick hs hNs ?_ hq hpφ0 hpμ0 hFr
+    hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hcmax y hCα hCβ htick hroom hs hNs ?_ hq hpφ0 hpμ0
     hlate (fun r => ?_) k₀ hfarP hmutedP
-  · filter_upwards [hD.ae_regular, hreq, hX, hFW] with ω hd hreqω hXω hfw
+  · filter_upwards [hD.ae_regular, hreq, hX] with ω hd hreqω hXω
     exact ⟨hreqω, fun T => adaptive_passes (hB ω) hexH hd la c u hT la T, hXω,
       fun j => ((devices_capture_succ_bounds (hB ω).toDevices hd j).2).trans hδ,
-      (hB ω).target_eq, hfw⟩
+      (hB ω).target_eq⟩
   · exact meanRateLe_lowCount hD hB htl r (σ r) (hX.mono fun ω h k => h r k) E
       (fun N ω => Ns ω N r)
 

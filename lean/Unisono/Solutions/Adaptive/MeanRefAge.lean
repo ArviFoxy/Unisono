@@ -21,9 +21,9 @@ of the capture reference of the receiver (`streaming_refAge_expTail`):
   the streaming model. The two sums over old capture references contribute terms that decay
   exponentially in the age threshold `Λ`, with constants that do not depend on `Λ`.
 
-What this file does not show: the mean rates of the late blocks and of the records in flight,
-the samples played early in the run, and the probabilities of a far target and of a muted
-sample. These remain hypotheses.
+What this file does not show: the mean rate of the late blocks, the samples played early in
+the run, and the probabilities of a far target and of a muted sample. These remain
+hypotheses.
 -/
 
 @[expose] public noncomputable section
@@ -110,8 +110,8 @@ theorem adaptive_avgExpectedCost_le_of_refAge {Ω : Type} [MeasurableSpace Ω] {
       ≤ Real.exp (-m.clockTolerance) * ((((Nw + 1) * m.devBlockSize none : ℕ) : ℝ) / m.rate))
     {θl Ml θj Mj θd Md θh Mh : ℝ}
     (hsub : MemberSubExp f θl Ml) (hst : MemberStable f θl Ml)
-    (hsubS : SubExpLaw (f.stormLaw m.sender) θl Ml)
-    (hstS : f.stormRate m.sender * (Ml - 1) ≤ θl)
+    (hsubS : ∀ h, SubExpLaw (f.stormLaw h) θl Ml)
+    (hstS : ∀ h, f.stormRate h * (Ml - 1) ≤ θl)
     (hsubC : SubExpLaw f.channelStormLaw θl Ml) (hstC : f.channelStormRate * (Ml - 1) ≤ θl)
     (hjit : JitterSubExp f θj Mj)
     (hsubD : SubExpLaw (f.deviceJitterLaw none) θd Md)
@@ -143,8 +143,10 @@ theorem adaptive_avgExpectedCost_le_of_refAge {Ω : Type} [MeasurableSpace Ω] {
       ≤ C * ((paramsOfTold m la c u adaptTime).weights.missed
         + (paramsOfTold m la c u adaptTime).weights.discontinuities))
     (htick : 0 < (paramsOfTold m la c u adaptTime).tick)
+    (hroom : ⌊(ToldConfig.ofTold m).rateBound / (paramsOfTold m la c u adaptTime).tick⌋₊ + 1
+      ≤ (paramsOfTold m la c u adaptTime).fbMsgs)
     {B n : Ω → Fin R → ℕ → ℕ} {X : Ω → Fin R → ℕ → ℝ} {s : Ω → ℕ → ℕ}
-    {Ns : Ω → ℕ → Fin R → ℕ} {F : ℕ → Ω → ℝ}
+    {Ns : Ω → ℕ → Fin R → ℕ}
     (hs : ∀ ω N, s ω N = coverStepOf m world la c u adaptTime
       (coverTimeOf hB (latencyByAgeOf m world la c u adaptTime Δ ρ σ B n) B) ω N)
     (hNs : ∀ ω N r, Ns ω N r = coverCountOf hB r
@@ -155,13 +157,8 @@ theorem adaptive_avgExpectedCost_le_of_refAge {Ω : Type} [MeasurableSpace Ω] {
       ∧ (∀ r k, (world ω).captured (X ω r k) = ((world ω).speaker r).out k
           - runAim m (world ω) la c u adaptTime r (n ω r) (σ r) k)
       ∧ (∀ j, (world ω).source.capture (j + 1) - (world ω).source.capture j ≤ δ)
-      ∧ (∀ j, (world ω).target j = m.targetLatency)
-      ∧ ∀ N : ℕ, ∀ e ≤ senderRound m (world ω) la c u adaptTime (s ω N) + 1,
-          (runObsRecords (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) (world ω) la
-            (roundEnds m (world ω) la c u adaptTime (s ω N)) (s ω N)
-            (senderRound m (world ω) la c u adaptTime (s ω N) + 1)).inFlight e ≤ F N ω)
+      ∧ (∀ j, (world ω).target j = m.targetLatency))
     {q pφ pμ : Fin R → ℝ} (hq : ∀ r, 0 ≤ q r) (hpφ0 : ∀ r, 0 ≤ pφ r) (hpμ0 : ∀ r, 0 ≤ pμ r)
-    (hFr : MeanRateLe P F 0)
     (hlate : ∀ r, MeanRateLe P (fun N ω => (((netList (ToldConfig.ofTold m)
         (paramsOfTold m la c u adaptTime) (world ω) la (s ω N) r).filter fun x =>
         blockLateAt (latencyGrid (paramsOfTold m la c u adaptTime).maxLat (y (some r)))
@@ -201,7 +198,8 @@ theorem adaptive_avgExpectedCost_le_of_refAge {Ω : Type} [MeasurableSpace Ω] {
     potentialCap_nonneg m la c u adaptTime hh hΔ
       (add_nonneg (add_nonneg hmax (abs_nonneg _)) (one_div_pos.2 m.rate_pos).le)
   choose Ca αa hCa hαa htailA using fun r => streaming_refAge_expTail (world := world) hD hB
-    hexH la c u hT hmsg hfr hNw hsub hst hsubS hstS hsubC hstC hjit hsubD hbuf r (hsubDr r)
+    hexH la c u hT hmsg hfr hNw hsub hst (hsubS m.sender) (hstS m.sender) hsubC hstC hjit hsubD
+    hbuf r (hsubDr r)
     (hsubHr r) (hgapr r)
   choose K hK0 hK using fun r =>
     exists_meanRateLe_refAgeTail (P := P) (m := m) (hCa r).le (hαa r)
@@ -234,7 +232,8 @@ theorem adaptive_avgExpectedCost_le_of_refAge {Ω : Type} [MeasurableSpace Ω] {
   refine ⟨fun r => (K r + Ca r) / 2, fun r => αa r / 2,
     fun r => div_nonneg (add_nonneg (hK0 r) (hCa r).le) zero_le_two,
     fun r => half_pos (hαa r), fun Λ hΛ => ?_⟩
-  refine adaptive_avgExpectedCost_le_of_tails hD hB hexH hsubD hsubH hgap hsubDr hsubHr hgapr
+  refine adaptive_avgExpectedCost_le_of_tails hD hB hexH hmsg hfr hNw hsub hst hsubS hstS
+    hsubC hstC hjit hsubD hsubH hgap hsubDr hsubHr hgapr hbuf hroom
     hR hu1 hg hh hκ hχ0 hχ1 hδu hΔ hρ0 hEρ hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hΛ hcmax y
     hCα hCβ htick (fun r => (hCa r).le) hαa hb hA hLA hcov hs hNs ?_ hq hpφ0 hpμ0
     (fun r => mul_nonneg (mul_nonneg (mul_nonneg (add_nonneg hν (hpc r))
@@ -242,11 +241,11 @@ theorem adaptive_avgExpectedCost_le_of_refAge {Ω : Type} [MeasurableSpace Ω] {
     (fun r => mul_nonneg (mul_nonneg (mul_nonneg
       (devAtAge_nonneg m la c adaptTime hu hh hΔ hρ0 hε zero_le_one (σ r))
       (div_nonneg (add_nonneg (hK0 r) (hCa r).le) zero_le_two)) (Real.exp_pos _).le) hν)
-    hFr hlate hlow (fun r => ?_) (fun r => ?_) k₀ hfarP hmutedP
+    hlate hlow (fun r => ?_) (fun r => ?_) k₀ hfarP hmutedP
   · filter_upwards [hrun, hD.ae_regular] with ω h hd
-    exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, fun r k x hx =>
+    exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2, fun r k x hx =>
       run_latency_le_latencyByAge (hB ω).toDevices hd (h.1 r) hu hh hΔ hρ0 htl (σ r)
-        (h.2.2.1 r) hx, h.2.2.2.2.2⟩
+        (h.2.2.1 r) hx⟩
   · obtain ⟨C', α', hC', hα', h⟩ := hexc r
     refine (hK r world la c u adaptTime r (fun ω => B ω r) (fun ω => n ω r)
       (fun N ω => Ns ω N r + 1) (fun N => sampleCap m f N + 1) _ _ Λ _ C' α'

@@ -8,6 +8,7 @@ public import Unisono.Solutions.Adaptive.RunCoverTails
 public import Unisono.Solutions.Adaptive.MeanCounts
 public import Unisono.Solutions.Adaptive.RunLags
 public import Unisono.Solutions.Adaptive.RandomHorizon
+public import Unisono.Solutions.Adaptive.InFlightRate
 
 /-!
 # The average expected cost of the adaptive algorithm from tails of the lags
@@ -25,9 +26,9 @@ the time `coverTimeOf` and the counts `coverCountOf`, and derives from tails of 
 * the bound of the average expected cost (`adaptive_avgExpectedCost_le_of_tails`).
 
 What this file does not show: the tails of the variables `A r k` that bound the latency, the
-mean rates of the late blocks, of the records in flight and of the sums over old capture
-references, and the probabilities of a far target and of a muted sample. These remain
-hypotheses.
+mean rates of the late blocks and of the sums over old capture references, and the
+probabilities of a far target and of a muted sample. These remain hypotheses. The records in
+flight have mean rate zero by `exists_inFlight_meanRate`.
 -/
 
 @[expose] public noncomputable section
@@ -366,15 +367,34 @@ of what speaker `r` plays at output sample `k`, for variables `A r k` with one e
 Then the capture blocks handed over have the mean rate of the fastest clock, the blocks handed
 over between two timer events have a square of mean rate zero, and the counts of samples have
 the mean rate `rate e^κ` of the fastest clock. -/
-theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P : Measure Ω}
+theorem adaptive_avgExpectedCost_le_of_tails [Fintype H] {Ω : Type} [MeasurableSpace Ω]
+    {P : Measure Ω}
     {D : Ω → Draw H R} {world : Ω → World H R} (hD : Prior m f P D)
     (hB : ∀ ω, Builds m f (D ω) (world ω)) (hexH : ∀ h, h = m.sender ∨ ∃ r, m.host r = h)
+    {Nw : ℕ}
+    (hmsg : (m.captureBuffer + Nw) + (paramsOfTold m la c u adaptTime).fecParities
+        * ((m.captureBuffer + Nw) / ((paramsOfTold m la c u adaptTime).fecK : ℕ) + 1)
+        + ((paramsOfTold m la c u adaptTime).fecParities + 1)
+      ≤ (paramsOfTold m la c u adaptTime).freshMsgs)
+    (hfr : (paramsOfTold m la c u adaptTime).freshMsgs * (ToldConfig.ofTold m).capBlock
+      ≤ (paramsOfTold m la c u adaptTime).freshFrames)
+    (hNw : Real.exp m.clockTolerance * (ToldConfig.ofTold m).rateBound
+      ≤ Real.exp (-m.clockTolerance) * ((((Nw + 1) * m.devBlockSize none : ℕ) : ℝ) / m.rate))
+    {θl Ml θj Mj : ℝ} (hsub : MemberSubExp f θl Ml) (hst : MemberStable f θl Ml)
+    (hsubS : ∀ h, SubExpLaw (f.stormLaw h) θl Ml)
+    (hstS : ∀ h, f.stormRate h * (Ml - 1) ≤ θl)
+    (hsubC : SubExpLaw f.channelStormLaw θl Ml) (hstC : f.channelStormRate * (Ml - 1) ≤ θl)
+    (hjit : JitterSubExp f θj Mj)
     {θd Md θh Mh : ℝ} (hsubD : SubExpLaw (f.deviceJitterLaw none) θd Md)
     (hsubH : SubExpLaw (f.hostPauseLength m.sender) θh Mh)
     (hgap : f.hostPauseRate m.sender * (Mh - 1) < θh) {θp Mp θq Mq : Fin R → ℝ}
     (hsubDr : ∀ r, SubExpLaw (f.deviceJitterLaw (some (m.device r))) (θp r) (Mp r))
     (hsubHr : ∀ r, SubExpLaw (f.hostPauseLength (m.host r)) (θq r) (Mq r))
     (hgapr : ∀ r, f.hostPauseRate (m.host r) * (Mq r - 1) < θq r)
+    (hbuf : capBlockSpanHi m + quietJitterBound m θd Md
+      ≤ ((m.captureBuffer - 1 : ℕ) : ℝ) * capBlockSpanLo m)
+    (hroom : ⌊(ToldConfig.ofTold m).rateBound / (paramsOfTold m la c u adaptTime).tick⌋₊ + 1
+      ≤ (paramsOfTold m la c u adaptTime).fbMsgs)
     (hR : 0 < R)
     (hu1 : u < 1) (hg : 0 ≤ optGain c m.rate) (hh : 0 < optGainE c m.rate)
     (hκ : Real.exp (2 * m.clockTolerance) < 2) (hχ0 : 0 < χ) (hχ1 : χ < 1)
@@ -397,7 +417,7 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
         + (paramsOfTold m la c u adaptTime).weights.discontinuities))
     (htick : 0 < (paramsOfTold m la c u adaptTime).tick)
     {B n : Ω → Fin R → ℕ → ℕ} {X : Ω → Fin R → ℕ → ℝ} {s : Ω → ℕ → ℕ}
-    {Ns : Ω → ℕ → Fin R → ℕ} {F : ℕ → Ω → ℝ}
+    {Ns : Ω → ℕ → Fin R → ℕ}
     {A : Fin R → ℕ → Ω → ℝ} {Ca αa : Fin R → ℝ} {a b : ℝ} (hCa : ∀ r, 0 ≤ Ca r)
     (hαa : ∀ r, 0 < αa r) (hb : 0 < b)
     (hA : ∀ r k (x : ℝ), P {ω | x < A r k ω}
@@ -415,14 +435,9 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
       ∧ (∀ j, (world ω).source.capture (j + 1) - (world ω).source.capture j ≤ δ)
       ∧ (∀ j, (world ω).target j = m.targetLatency)
       ∧ (∀ r k x, (adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la r k
-          = some x → ((world ω).speaker r).out k - (world ω).captured x ≤ L ω r k)
-      ∧ ∀ N : ℕ, ∀ e ≤ senderRound m (world ω) la c u adaptTime (s ω N) + 1,
-          (runObsRecords (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) (world ω) la
-            (roundEnds m (world ω) la c u adaptTime (s ω N)) (s ω N)
-            (senderRound m (world ω) la c u adaptTime (s ω N) + 1)).inFlight e ≤ F N ω)
+          = some x → ((world ω).speaker r).out k - (world ω).captured x ≤ L ω r k))
     {q pφ pμ a₁ a₂ : Fin R → ℝ} (hq : ∀ r, 0 ≤ q r)
     (hpφ0 : ∀ r, 0 ≤ pφ r) (hpμ0 : ∀ r, 0 ≤ pμ r) (ha₁ : ∀ r, 0 ≤ a₁ r) (ha₂ : ∀ r, 0 ≤ a₂ r)
-    (hFr : MeanRateLe P F 0)
     (hlate : ∀ r, MeanRateLe P (fun N ω => (((netList (ToldConfig.ofTold m)
         (paramsOfTold m la c u adaptTime) (world ω) la (s ω N) r).filter fun x =>
         blockLateAt (latencyGrid (paramsOfTold m la c u adaptTime).maxLat (y (some r)))
@@ -461,6 +476,41 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
   have hoffS := streaming_ae_abs_offset_le hD m.sender
   have hoffR : ∀ᵐ ω ∂P, ∀ r : Fin R, |(D ω).offset (m.host r)| ≤ f.offsetRange :=
     ae_all_iff.2 fun r => streaming_ae_abs_offset_le hD (m.host r)
+  have hpassAe : ∀ᵐ ω ∂P, ∀ T : Time, ∃ s, T < (adaptiveCodedSolution (ToldConfig.ofTold m)
+      (paramsOfTold m la c u adaptTime)).eventTime (world ω) la s := hrun.mono fun ω h => h.2.1
+  have hstepAe : ∀ᵐ ω ∂P, ∀ N, ∃ hpass : ∀ t : Time, ∃ n, t < (adaptiveCodedSolution
+        (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime)).eventTime (world ω) la n,
+      s ω N = stepAfter (adaptiveCodedSolution (ToldConfig.ofTold m)
+        (paramsOfTold m la c u adaptTime)) (world ω) la hpass (coverTimeOf hB L B N ω) := by
+    filter_upwards [hpassAe] with ω hp N
+    refine ⟨hp, ?_⟩
+    rw [hs ω N]
+    unfold coverStepOf
+    rw [dite_eq_left hp]
+  have hGb : ∀ᵐ ω ∂P, ∀ N, ∀ s' ≤ s ω N, (timerBlocks (ToldConfig.ofTold m)
+      (paramsOfTold m la c u adaptTime) (world ω) la s' : ℝ)
+      ≤ timerBlockBound m (world ω) (paramsOfTold m la c u adaptTime)
+        (fun N => coverTimeOf hB L B N ω) N := by
+    filter_upwards [hpassAe, hD.ae_regular] with ω hp hd N s' hs'
+    have hstep : s ω N = stepAfter _ (world ω) la hp (coverTimeOf hB L B N ω) := by
+      rw [hs ω N]
+      unfold coverStepOf
+      rw [dite_eq_left hp]
+    rw [hstep] at hs'
+    exact timerBlocks_le_timerBlockBound (hB ω).toDevices hd _ la htick hp
+      (fun N => coverTimeOf hB L B N ω) N hs'
+  have hβA : MeanRateLe P
+      (fun N ω => (senderBlocks m (world ω) la c u adaptTime (s ω N) : ℝ))
+      (m.rate * Real.exp m.clockTolerance / ((ToldConfig.ofTold m).capBlock : ℝ)) :=
+    (meanRateLe_senderBlocks_coverStepOf hD hB la c u adaptTime hTail hpassAe).mono_fun
+      fun N => ae_of_all _ fun ω => le_of_eq (by rw [hs ω N])
+  have hRd : MeanRateLe P
+      (fun N ω => (senderRound m (world ω) la c u adaptTime (s ω N) : ℝ)) 0 :=
+    meanRateLe_senderRound hT hbd.le (div_nonneg hre hcb.le) hβA
+  obtain ⟨F, hFr, hFW⟩ := exists_inFlight_meanRate hD hB hexH la c u hT hmsg hfr hNw hsub hst
+    hsubS hstS hsubC hstC hjit hsubD hbuf htick hroom hbd hTail hstepAe hGb
+    ((meanRateLe_timerBlockBound_sq hD hB hexH hsubD hsubH hgap
+      (paramsOfTold m la c u adaptTime) hTail).of_sq le_rfl) hRd
   refine adaptive_avgExpectedCost_le_of_probabilities (f := f) (D := D) hR hu1 hg hh hκ hχ0
     hχ1 hδu hΔ hρ0 hEρ hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hΛ hcmax y hCα hCβ
     (G := fun N ω => timerBlockBound m (world ω) (paramsOfTold m la c u adaptTime)
@@ -473,8 +523,8 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
     filter_upwards [hoffS, hoffR] with ω hoS hoR
     exact accruedCost_eq_zero_of_le _ _ c (preStartTime_le_capture (hB ω) (hD.shaped ω) hoS)
       fun r => preStartTime_le_out (hB ω) (hD.shaped ω) r (hoR r)
-  · filter_upwards [hrun, hD.ae_regular, hcov, hoffR] with ω h hd hc hoR
-    obtain ⟨hreq, hpass, hX, hδ', htgt, hlat, hrest⟩ := h
+  · filter_upwards [hrun, hD.ae_regular, hcov, hoffR, hFW] with ω h hd hc hoR hfw
+    obtain ⟨hreq, hpass, hX, hδ', htgt, hlat⟩ := h
     refine ⟨(hB ω).toDevices, hd, hreq, hpass, hX, hδ', htgt, fun N => ?_⟩
     have hstep : s ω N = stepAfter _ (world ω) la hpass
         (coverTime (hB ω).toDevices hd (L ω) hc (B ω) N) := by
@@ -494,7 +544,7 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
         rw [hcnt r]
         exact (Nat.add_le_add_right (outIndexBefore_mono _ hd r hNle) 2).trans
           (outIndexBefore_add_two_le_coverCount _ hd r (L ω r) (hc r) (N : ℝ)),
-      fun r => by rw [hcnt r, hstep]; exact f4 r, fun r k x hx hj => ?_, hrest N,
+      fun r => by rw [hcnt r, hstep]; exact f4 r, fun r k x hx hj => ?_, hfw N,
       fun r => ?_⟩
     · obtain ⟨j, -, hjN, hxj⟩ := hj
       rw [hcnt r]
