@@ -579,6 +579,8 @@ structure Builds (m : GenerativeWorld H R) (f : Member H R) (d : Draw H R)
     w.source.reported b
       = (w.clock w.sender).read (w.source.capture (w.source.first b))
         + d.reportError none (w.source.capture (w.source.first b))
+  /-- The capture device overwrites no block. -/
+  capture_kept : ∀ b : ℕ, w.source.kept b = true
   /-- The playback device of speaker `r` starts when the clock of its host
   reads the start of the speaker that stands for the device. -/
   speaker_start : ∀ r : Fin R,

@@ -35,7 +35,7 @@ variable {H : Type} {R : ℕ} {Msg : Type}
 over block `b`. -/
 def World.handedEvent (w : World H R) (b : ℕ) : Event H R Msg :=
   ⟨(w.clock w.sender).read (w.source.handed b),
-    .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)⟩
+    .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)⟩
 
 /-- The number of frames of capture block `b`. -/
 def World.blockLength (w : World H R) (b : ℕ) : ℕ := w.source.first (b + 1) - w.source.first b
@@ -268,24 +268,24 @@ handover as its last event; the empty list if the run never handles the
 handover. -/
 def Solution.handoverView (b : ℕ) : List (Event H R Msg) :=
   if h : ∃ i, σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))
   then (σ.states w lookahead (Classical.choose h)).views w.sender ++ [w.handedEvent b]
   else []
 
 /-- At a step that handles the handover of block `b`, the sender's view
 with the handover is `handoverView b`. -/
-theorem Solution.handoverView_eq {i b : ℕ}
+theorem Solution.handoverView_eq {i b : ℕ} (hk : w.source.kept b = true)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     σ.handoverView w lookahead b
       = (σ.states w lookahead i).views w.sender ++ [w.handedEvent b] := by
   classical
   have hex : ∃ i, σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)) :=
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) :=
     ⟨i, hi⟩
   have hu : Classical.choose hex = i := σ.handed_step_unique w lookahead
-    (σ.earliest_of_handled_handed w lookahead (Classical.choose_spec hex))
-    (σ.earliest_of_handled_handed w lookahead hi)
+    (σ.earliest_of_handled_handed w lookahead hk (Classical.choose_spec hex))
+    (σ.earliest_of_handled_handed w lookahead hk hi)
   unfold Solution.handoverView
   rw [dite_eq_left hex, hu]
 
@@ -293,19 +293,20 @@ theorem Solution.handoverView_eq {i b : ℕ}
 When the run handles the handovers of blocks `b` and `b + 1`, the sender's
 view at the later one is its view at the earlier one, followed by events
 that are not handovers, followed by the handover of block `b + 1`. -/
-theorem Solution.handoverView_succ {i i' b : ℕ}
+theorem Solution.handoverView_succ {i i' b : ℕ} (hk : w.source.kept b = true)
+    (hk' : w.source.kept (b + 1) = true)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (hi' : σ.handled w lookahead i' = some (w.sender, w.source.handed (b + 1),
-      .handed ((w.source.block (b + 1)).map fun k => (k, w.target k))
+      .handed ((w.source.brings (b + 1)).map fun k => (k, w.target k))
         (w.source.reported (b + 1)))) :
     ∃ mid : List (Event H R Msg),
       σ.handoverView w lookahead (b + 1)
         = σ.handoverView w lookahead b ++ mid ++ [w.handedEvent (b + 1)]
       ∧ ∀ e ∈ mid, ∀ frames stamp, e.observation ≠ .handed frames stamp := by
-  rw [σ.handoverView_eq w lookahead hi, σ.handoverView_eq w lookahead hi']
-  have hE := σ.earliest_of_handled_handed w lookahead hi
-  have hE' := σ.earliest_of_handled_handed w lookahead hi'
+  rw [σ.handoverView_eq w lookahead hk hi, σ.handoverView_eq w lookahead hk' hi']
+  have hE := σ.earliest_of_handled_handed w lookahead hk hi
+  have hE' := σ.earliest_of_handled_handed w lookahead hk' hi'
   obtain ⟨hn1, hn2⟩ := σ.handedNext_of_earliest w lookahead hE
   obtain ⟨hn1', -⟩ := σ.handedNext_of_earliest w lookahead hE'
   have hmono := σ.handedNext_mono w lookahead
@@ -325,8 +326,7 @@ theorem Solution.handoverView_succ {i i' b : ℕ}
   obtain ⟨j, hij, hji', t, obs, hj, rfl⟩ := hev e he
   dsimp only at hobs
   subst hobs
-  obtain ⟨b', -, -, rfl, -⟩ := Solution.handled_handed w σ lookahead hj
-  have hEj := σ.earliest_of_handled_handed w lookahead hj
+  obtain ⟨b', hEj⟩ := σ.exists_earliest_of_handled_handed w lookahead hj
   obtain ⟨hj1, hj2⟩ := σ.handedNext_of_earliest w lookahead hEj
   have h1 := hmono hij
   have h2 := hmono (show j + 1 ≤ i' from hji')
@@ -364,13 +364,13 @@ theorem Solution.requestsOf_request {n : ℕ} {r : Fin R} {β : ℕ}
 /-- **The handovers in the sender's view at a handover.** When the run
 handles the handover of block `b`, the handovers in the sender's view, with
 the handover being handled, are those of blocks zero to `b`, in order. -/
-theorem Solution.handoversOf_handoverView {i b : ℕ}
+theorem Solution.handoversOf_handoverView {i b : ℕ} (hk : w.source.kept b = true)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     handoversOf (σ.handoverView w lookahead b) = (List.range (b + 1)).map w.handedEvent := by
-  have hE := σ.earliest_of_handled_handed w lookahead hi
+  have hE := σ.earliest_of_handled_handed w lookahead hk hi
   obtain ⟨hn, -⟩ := σ.handedNext_of_earliest w lookahead hE
-  rw [σ.handoverView_eq w lookahead hi, handoversOf_append, σ.handoversOf_views w lookahead i,
+  rw [σ.handoverView_eq w lookahead hk hi, handoversOf_append, σ.handoversOf_views w lookahead i,
     hn, List.range_succ, List.map_append]
   simp [handoversOf, World.handedEvent]
 

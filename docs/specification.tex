@@ -1183,6 +1183,344 @@ simplification distorts.
   model depends on it and has to say how it changes when $\alpha$ is wrong.
 \end{itemize}
 
+\subsection{A streaming world}\label{sec:streaming}
+
+The generative model \lean{StreamingWorld}
+(\path{lean/Unisono/Spec/Models/StreamingWorld.lean}) extends
+\lean{GenerativeWorld} to incorporate the network, host, device, and
+oscillator disturbances encountered on wired and wireless deployments while
+preserving tractable end-to-end estimation, control, and lower bounds.
+
+\begin{definition}[What a solution is told in \lean{StreamingWorld}]
+A solution is told everything in \lean{GenerativeWorld}, together with
+structural bounds, device geometry, correlation lengthscales, and per-pair
+asymmetry shapes (\lean{StreamingWorld.\allowbreak Told}):
+\begin{itemize}
+\item a physical oscillator tolerance $\varepsilon_{\mathrm{clk}} \ge 0$
+  (\lean{clockTolerance}), bounding every host and audio-device clock rate
+  within $[e^{-\varepsilon_{\mathrm{clk}}}, e^{\varepsilon_{\mathrm{clk}}}]$,
+  and an oscillator frequency-drift rate bound $\delta_{\mathrm{drift}} \ge 0$
+  (\lean{driftBound}, in $\mathrm{s}^{-1}$), bounding the Lipschitz constant
+  of every instantaneous log-rate;
+\item symmetric per-pair Beta shape parameters $\alpha_{ij} = \alpha_{ji} > 0$
+  (\lean{pairShape}, lifted to unordered distinct host pairs as
+  \lean{Told.\allowbreak edgeShape}), allowing tight symmetry on wired pairs
+  and looser asymmetry on wireless pairs in the same deployment;
+\item per-device block sizes $B_x \ge 1$ (\lean{devBlockSize}) for the
+  capture device and each physical playback device, and per-speaker request
+  leads $\lambda_r > 0$ (\lean{speakerLead}) measured on each speaker's
+  device clock;
+\item per-device hardware timestamp quantization steps $q_x \ge 0$
+  (\lean{reportQuantum}), a gross-outlier probability cap
+  $p_{\mathrm{out,max}} \in [0, 1/2)$ (\lean{reportOutlierCap}, strictly
+  below the breakdown point $1/2$), and per-device correlation-time caps
+  $\chi_{\max,x} > 0$ (\lean{reportTimeScale}) on Gaussian report error;
+\item per-link per-second network budgets $M \in \N$ (\lean{messages}) and
+  $F \in \N$ (\lean{frames}).
+\end{itemize}
+Non-stationary regime-switching rates are not fields of stationary
+\lean{StreamingWorld.\allowbreak Told}; instead,
+\path{lean/Unisono/Spec/RegimeSwitch.lean} parameterizes regime exit and
+switching rates explicitly in \lean{RegimeSpec} on top of
+\lean{StreamingWorld} (cf.\ Section~\ref{sec:restarts}).
+\end{definition}
+
+This partition reflects a negotiation principle: structural physical bounds,
+device geometry, lengthscales, and prior split shapes belong in
+\lean{Told} as explicit parameters available at startup, whereas unknown
+deployment parameters (delays, disturbance laws, clock offsets and rates,
+and device start readings) belong in \lean{Member} and must be learned
+online from observations.
+
+\begin{definition}[Members, draws, and world construction]
+A member $f$ (\lean{StreamingWorld.\allowbreak Member}) fixes all unknown
+deployment parameters that a solution must estimate online:
+\begin{itemize}
+\item symmetric minimum per-link round-trip times $\tau_{ij} = \tau_{ji} > 0$
+  (\lean{roundTrip}, with
+  \lean{Member.\allowbreak totalRoundTrip}~$i\,j = \tau_{ij}$);
+\item a four-component nonnegative finite-mean network jitter decomposition,
+  each law placing positive mass arbitrarily close to $0$: shared outgoing
+  TX jitter redrawn at Poisson rate $\lambda^{\mathrm{tx}}_i \ge 0$ from
+  $G^{\mathrm{tx}}_i$ (\lean{txJitterRate}, \lean{txJitterLaw}), directed-link
+  own jitter redrawn at rate $\lambda^J_{ij} > 0$ from $G_{ij}$
+  (\lean{jitterRate}, \lean{jitterLaw},
+  \lean{jitterLaw\_\allowbreak near\_\allowbreak zero}), independent
+  per-packet jitter from $G^{\mathrm{pkt}}_{ij}$ (\lean{pktJitterLaw}), and
+  shared incoming RX jitter redrawn at rate $\lambda^{\mathrm{rx}}_j \ge 0$
+  from $G^{\mathrm{rx}}_j$ (\lean{rxJitterRate}, \lean{rxJitterLaw});
+\item shared-medium wireless storm and burst-loss parameters: per-host
+  compound-Poisson storm onset rates $\mu^{\mathrm{st}}_h \ge 0$ and positive
+  finite-mean duration laws $F^{\mathrm{st}}_h$ with load $< 1$
+  (\lean{stormRate}, \lean{stormLaw}, \lean{stormLoad\_\allowbreak lt\_\allowbreak one}),
+  nonnegative per-link contention coupling multipliers
+  $c^{\mathrm{st}}_{ij} \ge 0$ (\lean{stormCoupling}) and storm own-link
+  jitter amplification factors $\gamma^{\mathrm{st}}_{ij} \ge 0$
+  (\lean{stormJitterFactor}), and per-link compound-Poisson storm-gated
+  burst-loss onset rates $\mu^{\mathrm{sl}}_{ij} \ge 0$ and duration laws
+  $F^{\mathrm{sl}}_{ij}$ with load $< 1$ (\lean{stormLossRate},
+  \lean{stormLossLaw}, \lean{stormLossLoad\_\allowbreak lt\_\allowbreak one});
+\item per-link compound-Poisson FIFO pause rates $\mu_{ij} \ge 0$ and
+  positive finite-mean length laws $F_{ij}$ with load $< 1$
+  (\lean{linkPauseRate}, \lean{linkPauseLength}), burst-drop outage rates
+  $\mu^{\mathrm{out}}_{ij} \ge 0$ and length laws $F^{\mathrm{out}}_{ij}$
+  with load $< 1$ (\lean{outageRate}, \lean{outageLength}), independent
+  single-packet drop probabilities $p_{ij} \in [0, 1)$
+  (\lean{lossProbability}), and per-host compound-Poisson scheduling pause
+  rates $\mu_h \ge 0$ and length laws $F_h$ with load $< 1$
+  (\lean{hostPauseRate}, \lean{hostPauseLength});
+\item per-device i.i.d.\ nonnegative finite-mean callback handling jitter
+  laws $J_x$ (\lean{deviceJitterLaw});
+\item a uniform mean log-rate half-width $\sigma \ge 0$ (\lean{rateSpread})
+  and $K \in \N$ (\lean{scales}) smooth wander bands of amplitudes
+  $\nu_{h,k}, \nu_{x,k} \ge 0$ (\lean{wanderSize}, \lean{deviceWanderSize})
+  and correlation windows $\vartheta_{h,k}, \vartheta_{x,k} > 0$
+  (\lean{wanderTime}, \lean{deviceWanderTime}) satisfying both
+  $\sigma + \sum_k \nu_k \le \varepsilon_{\mathrm{clk}}$
+  (\lean{hostClock\_\allowbreak within\_\allowbreak tolerance},
+  \lean{deviceClock\_\allowbreak within\_\allowbreak tolerance}) and
+  $\sum_k 2\nu_k/\vartheta_k \le \delta_{\mathrm{drift}}$
+  (\lean{hostDrift\_\allowbreak le}, \lean{deviceDrift\_\allowbreak le});
+\item combined device timestamp report-error parameters: Gaussian sizes
+  $\varsigma_x \ge 0$ and correlation times $\chi_x \in (0, \chi_{\max,x}]$
+  (\lean{reportSize}, \lean{reportTime}, \lean{reportTime\_\allowbreak le}),
+  per-block gross-outlier probabilities $p^{\mathrm{out}}_x \le
+  p_{\mathrm{out,max}}$ (\lean{reportOutlierRate}), arbitrary outlier jump
+  laws (\lean{reportOutlierLaw}), and unrestricted-sign causal pause-coupled
+  report-bias coefficients $\beta_x \in \R$ (\lean{pauseReportBias});
+\item clock-offset prior half-width $\theta_{\max} > 0$ (\lean{offsetRange})
+  and device start readings (\lean{captureStart}, \lean{speakerStart}).
+\end{itemize}
+Because any positive finite-mean duration law is admissible for pauses,
+outages, and storms, geometric clustered bursts are first-class members of
+\lean{StreamingWorld}: \lean{ClusteredBurstLaw} models a geometric number
+(stop probability $p \in (0, 1]$) of independent positive sub-episodes drawn
+from $G$, yielding duration measure
+$\mu = \sum_{n=0}^{\infty} p(1-p)^n G^{*(n+1)}$
+(\lean{ClusteredBurstLaw.\allowbreak measure}) whose mean satisfies Wald's
+identity $\int x\,d\mu = (\int x\,dG)/p$
+(\lean{ClusteredBurstLaw.\allowbreak integral\_\allowbreak eq}). Any member
+may install clustered laws directly via
+\lean{Member.\allowbreak withClusteredLinkPause},
+\lean{Member.\allowbreak withClusteredOutage}, and
+\lean{Member.\allowbreak withClusteredHostPause}.
+
+A random draw (\lean{StreamingWorld.\allowbreak Draw},
+\lean{StreamingWorld.\allowbreak Prior}) samples all twenty-three independent
+parts (\lean{StreamingWorld.\allowbreak Part}, packaged for measurability as
+the fourteen-component \lean{DrawCore} together with the nine-component
+\lean{DrawExt}): per-pair splits
+$u_{ij} \sim \mathrm{Beta}(\alpha_{ij}, \alpha_{ij})$ with
+$u_{ij} + u_{ji} = 1$, host clock offsets, host and device mean log-rates
+and multi-scale wander drivers, Gaussian report-error processes, per-block
+uniform quantization errors in $[-q_x/2, q_x/2]$, sparse per-block outlier
+jumps, device callback jitter, TX/RX/own-link jitter redraw counts and
+levels, per-packet jitter, link pauses, link outages, Bernoulli drops, host
+pauses, and the two compound-Poisson shared-medium wireless clustering paths
+\lean{mediumStorm}~$h$ and \lean{stormLoss}~$i\,j$ (each an
+\lean{IsEpisodePath}). Each oscillator wander band is formed by time-averaging
+$\tanh$ of a continuous stationary Ornstein--Uhlenbeck process $Z$ over its
+window $\vartheta$ (\lean{smoothBand}), giving $C^1$-smooth paths bounded
+in $[-\nu, \nu]$ with deterministic Lipschitz slope at most $2\nu/\vartheta$.
+Each audio device's hardware report error on block $b$ at true time $t$ sums
+its stationary Gaussian, quantization, and sparse outlier terms
+(\lean{Draw.\allowbreak totalReportError}), and each device's reported block
+timestamp (\lean{Devices.\allowbreak capture\_\allowbreak reported},
+\lean{Devices.\allowbreak speaker\_\allowbreak reported}) further adds the
+causal pause-coupled bias
+$\beta_x\,\mathrm{backlog}(\mathrm{hostPaused}_h, q)$ evaluated at the
+block's pre-pause FIFO ready time $q$ (\lean{fifoMax})---the exact scheduling
+backlog that delays capture handover or speaker request.
+
+A message sent from $i$ to $j$ at true time $s$ (index $q$) leaves $i$ at
+$s_1 = s + \mathrm{backlog}(\mathrm{hostPaused}_i, s)$ (\lean{Draw.\allowbreak
+leaves}), is released onto link $(i, j)$ at
+$s_2 = s_1 + \mathrm{backlog}(\mathrm{linkPaused}_{ij}, s_1)$
+(\lean{Draw.\allowbreak released}), and sees shared-medium storm backlog
+$b^{\mathrm{st}}_i(s_1) = \mathrm{backlog}(\mathrm{mediumStorm}_i, s_1)$. The
+message is dropped (\lean{Draw.\allowbreak lost}) if link $(i, j)$ has an
+active outage backlog at $s_2$, if its independent Bernoulli drop fires, or
+if both $b^{\mathrm{st}}_i(s_1) > 0$ and
+$\mathrm{backlog}(\mathrm{stormLoss}_{ij}, s_1) > 0$ (clustered storm burst
+loss). Otherwise it reaches $j$'s incoming interface
+(\lean{Draw.\allowbreak arrivesAtRx}) at
+\[
+  s_2 + c^{\mathrm{st}}_{ij}\,b^{\mathrm{st}}_i(s_1)
+    + J^{\mathrm{tx}}_i(s_1) + u_{ij}\tau_{ij}
+    + \kappa^{\mathrm{st}}_{ij}(s_1)\,J_{ij}(s_2) + J^{\mathrm{pkt}}_{ij}(q),
+\]
+where $\kappa^{\mathrm{st}}_{ij}(s_1) = 1 + \gamma^{\mathrm{st}}_{ij}$ when
+$b^{\mathrm{st}}_i(s_1) > 0$ and $1$ otherwise, so own-link jitter amplifies
+during a shared-medium storm while independent per-packet jitter
+$J^{\mathrm{pkt}}_{ij}(q)$ remains additive and unscaled. Adding $j$'s shared
+RX jitter $J^{\mathrm{rx}}_j$ gives the kernel arrival time
+(\lean{Draw.\allowbreak reaches}) at which host $j$'s kernel stamps the
+message, and adding host $j$'s pause backlog gives the userspace handling
+time (\lean{StreamingWorld.\allowbreak Builds}). For simultaneous messages
+sent by host $i$ at true time $s$ to two receivers $j_1$ and $j_2$, the
+shared departure time $s_1$ and outgoing TX jitter $J^{\mathrm{tx}}_i(s_1)$
+cancel identically from their kernel arrival difference
+(\lean{Draw.\allowbreak reaches\_\allowbreak sub\_\allowbreak tx\_\allowbreak cancel});
+whenever $c^{\mathrm{st}}_{ij_1} = c^{\mathrm{st}}_{ij_2}$, the shared-medium
+contention delay $c^{\mathrm{st}}_{ij}\,b^{\mathrm{st}}_i(s_1)$ cancels
+identically as well
+(\lean{Draw.\allowbreak reaches\_\allowbreak sub\_\allowbreak shared\_\allowbreak storm\_\allowbreak cancel}),
+capturing Reference-Broadcast Synchronization (RBS) even across wireless
+contention storms. Device block handovers and requests use per-device block
+sizes $B_x$ and per-speaker leads $\lambda_r$, experiencing i.i.d.\ callback
+jitter delivered in FIFO block order (\lean{fifoMax}) plus host pause
+backlogs.
+
+Every member of \lean{StreamingWorld}, with all twenty-three independent parts
+active simultaneously, admits a random world
+(\lean{StreamingWorld.\allowbreak exists\_\allowbreak holds},
+\path{lean/Unisono/Spec/Models/StreamingExists.lean}). Moreover, the draw law
+depends only on the member
+(\lean{Prior.\allowbreak map\_\allowbreak draw\_\allowbreak eq},
+\path{lean/Unisono/Spec/Models/StreamingDrawLaw.lean}), and the prior is
+stationary under time shifts
+(\lean{Prior.\allowbreak lintegral\_\allowbreak limsup\_\allowbreak shift},
+\path{lean/Unisono/Spec/Models/StreamingShift.lean}).
+\end{definition}
+
+\begin{definition}[Compared solutions in \lean{StreamingWorld}]
+At a member $f$, for lookahead $a$, weights $w$, and step bound $u_{\max}$,
+the uncoded compared solutions (\lean{StreamingWorld.\allowbreak Compared})
+are all causal solutions whose cost and playback are measurable functions of
+the draw, which almost surely satisfy the step bound $u_{\max}$
+(\lean{Solution.\allowbreak WithinStep}) and the per-link network budgets
+$(M, F)$ (\lean{Solution.\allowbreak WithinBudget}), and which carry audio
+source frames only on links incident to the sender
+(\lean{Solution.\allowbreak CarriesFramesOn}), while remaining free to
+exchange arbitrary timing, probe, and control messages directly between any
+pair of hosts. For erasure-coded transport (Section~\ref{sec:coded}), the
+canonical link-graph restriction \lean{CodedSolution.\allowbreak CarriesFramesOn}
+and its exact uncoded equivalence
+\lean{Solution.\allowbreak toCoded\_\allowbreak carriesFramesOn\_\allowbreak iff}
+live in \path{lean/Unisono/Spec/CodedTransport.lean}, requiring every sent
+message with nonempty \lean{CodedSend.\allowbreak needs} to traverse a
+sender-incident link while leaving pure control and timing messages
+unrestricted; the coded compared class
+(\lean{StreamingWorld.\allowbreak CodedCompared} in
+\path{lean/Unisono/Spec/Models/StreamingCodedLower.lean}) imposes the
+matching measurability, \lean{WithinStep}, \lean{WithinBudget}, and
+\lean{CarriesFramesOn} requirements on \lean{CodedSolution}.
+\end{definition}
+
+Three fundamental lower bounds hold across all members of
+\lean{StreamingWorld}. First, every compared solution (star or arbitrary
+peer-to-peer timing graph) pays at least the gauge-interior peer-graph Bayes
+asymmetry risk $\Prob_{\mathrm{int}}(f)\,R_{\mathrm{asym}}(f, w)$
+(\lean{Compared.\allowbreak asymmetry\_\allowbreak lower\_\allowbreak bound}
+in \path{lean/Unisono/Spec/Models/StreamingAsymmetryLower.lean}). Second,
+every causal solution---even without \lean{Compared}---pays at least the
+irreducible receiver-xrun floor \lean{rxXrunFloor}
+(\lean{rxXrunFloor\_\allowbreak le\_\allowbreak leastExpectedCost} in
+\path{lean/Unisono/Spec/Models/StreamingReceiverXruns.lean}). Third, these
+floors combine additively with the remote level-disturbance floor without
+double-counting any cost component.
+
+\begin{theorem}[True additive end-to-end lower bound]\label{thm:streaming-lower}
+For every member $f$ of \lean{StreamingWorld} on a finite host set where
+every non-sender host drives at least one speaker, every compared solution
+$\tau$, any step bound $u_{\max} \in [0, 1)$ and level cap $C_{\mathrm{lvl}}
+\ge 0$ with positive effective missed weight, when $w_\Lambda > 0$ or
+$w_\Theta > 0$,
+\[
+  \Prob_{\mathrm{int}}(f)\,R_{\mathrm{asym}}(f, w_S)
+    + \Phi_{\mathrm{lvl,rx}}(f, w, u_{\max}, C_{\mathrm{lvl}})
+    \le \mathbb{E}\,J(\tau) + \delta_{\mathrm{rate}},
+\]
+where $\Prob_{\mathrm{int}}(f)$ is the gauge-interior probability,
+$R_{\mathrm{asym}}(f, w_S)$ is the peer-graph Bayes asymmetry risk
+(\lean{bayesAsymRisk}), $\Phi_{\mathrm{lvl,rx}}$ is the sum of the
+remote joint level-disturbance floor across host pauses, link pauses,
+outages, and redrawn jitter and the local receiver-xrun floor
+(\lean{jointLevelAndRxFloor}), and $\delta_{\mathrm{rate}} = O(1/\rho)$
+is the frame-discretization adjustment
+(\lean{Compared.\allowbreak end\_\allowbreak to\_\allowbreak end\_\allowbreak lower\_\allowbreak bound}
+in \path{lean/Unisono/Spec/Models/StreamingEndToEndLower.lean}, together
+with its uncapped corollary
+\lean{end\_\allowbreak to\_\allowbreak end\_\allowbreak lower\_\allowbreak bound\_\allowbreak uncapped}
+and full-weight combined form
+\lean{end\_\allowbreak to\_\allowbreak end\_\allowbreak combined\_\allowbreak lower\_\allowbreak bound}).
+Here $\Phi_{\mathrm{lvl,rx}}$ sums per-speaker disturbance floors; the
+same shift-and-splice machinery admits coupled multi-speaker level-disturbance
+refinements when shared disturbances affect several speakers together.
+\end{theorem}
+
+\paragraph{Limitations of \lean{StreamingWorld}.}
+Compared with \lean{GenerativeWorld}, \lean{StreamingWorld} incorporates
+twenty-three independent disturbance parts---including per-pair split shapes,
+four-component TX/RX/link/packet jitter with exact RBS TX and shared-storm
+cancellation, shared-medium wireless storm contention, storm jitter
+amplification, and storm-gated burst loss, clustered compound-Poisson pauses
+and outages, single-packet drops, per-device block geometry and callback
+jitter, smooth bounded clock wander with drift bounds, and quantized,
+outlier-corrupted, causally pause-biased report errors---with existence,
+draw-law uniqueness, and shift invariance proved for every member. The
+following intentional modeling tradeoffs remain:
+\begin{itemize}
+\item \emph{Stationary compound-Poisson disturbances without periodic cycles.}
+  Random bursts and geometric clustering (\lean{ClusteredBurstLaw}) are
+  modelled inside stationary Poisson and compound-Poisson processes;
+  deterministic periodic daily or hourly traffic cycles, route changes,
+  wireless roaming, and dynamic host joins or leaves are excluded (while
+  Markovian regime switching is layered separately via \lean{RegimeSpec}).
+\item \emph{Capture backlogs as FIFO handover delay rather than hardware
+  sample discard.} In \lean{World}, capture callbacks delayed by device
+  jitter or host pauses are delivered late in FIFO block order
+  (\lean{fifoMax} plus \lean{hostPaused}) rather than silently overwriting
+  raw frames inside an ADC ring buffer; receiver underruns are modelled
+  explicitly when a block request arrives at or after an output sample's
+  departure ($a_r(b) \ge o_r(k)$).
+\item \emph{Independent own-link disturbances and pair splits.} Beyond shared
+  host pauses (\lean{hostPaused}), shared TX/RX jitter (\lean{txJitter},
+  \lean{rxJitter}), and shared-medium storms across links leaving a host
+  (\lean{mediumStorm}), own-link pauses, outages, jitter, packet drops,
+  storm-loss episodes, and directional splits are independent across links
+  and unordered pairs; cross-host shared intermediate switch or access-point
+  queues are not modelled.
+\item \emph{Zero-support jitter near $0$.} Every network jitter law places
+  positive probability mass arbitrarily close to $0$, so clean exchanges
+  eventually reveal minimum delays.
+\item \emph{Bounded smooth clock wander.} Oscillators remain within the told
+  tolerance $\varepsilon_{\mathrm{clk}}$ and drift rate
+  $\delta_{\mathrm{drift}}$; abrupt clock steps and unbounded aging beyond
+  $\varepsilon_{\mathrm{clk}}$ are excluded.
+\item \emph{Uncheckable per-pair split shapes and unmodelled constant
+  device offsets.} Every prior-dependent asymmetry risk depends on the told
+  shapes $\alpha_{ij}$, and constant internal hardware latencies remain
+  unobservable.
+\end{itemize}
+
+\paragraph{Modeling-vs-tractability boundary.}
+Three explicit boundaries keep the generative model realistic while admitting
+tight, proved finite-margin optimality bounds:
+\begin{enumerate}
+\item \emph{Sub-exponential tail regularity (\lean{MemberSubExp}).} Upper
+  bounds for finite-horizon concentration and geometric Foster--Lyapunov queue
+  tails assume sub-exponential disturbance tails, which include exponential,
+  Gamma/Erlang, hyper-exponential, bounded, and geometrically clustered burst
+  laws (\lean{ClusteredBurstLaw}), while excluding heavy-tailed power-law
+  disturbances with infinite moment-generating function.
+\item \emph{Direct sender-to-speaker audio frame flow
+  (\lean{CarriesFramesOn}).} Compared solutions carry audio frames and coded
+  symbols only on sender-incident links rather than relaying audio over
+  multi-hop peer trees, while keeping peer-to-peer timing, probe, RBS, and
+  control traffic completely unrestricted on any host graph.
+\item \emph{The coded comparison class (\lean{CodedCompared}).} Optimality is
+  stated over causal coded solutions satisfying the step bound
+  (\lean{WithinStep} / \lean{PlaysWithinStep}), per-link network budgets
+  (\lean{WithinBudget}), direct source routing (\lean{CarriesFramesOn}), and
+  draw measurability, evaluated under the six-objective cost of
+  Section~\ref{sec:objectives} (with the lower-bound specialization taking
+  blind-mode weight $w_{\mathrm{blind}} = 0$). Combining the coupled
+  end-to-end lower bound with partial-regime fallbacks yields a universal
+  coded floor (\lean{universalCodedFloor}) giving a strictly finite optimality
+  margin for every weight vector $c \in \text{\lean{Weights}}$.
+\end{enumerate}
+
 \section{Optimality in expected cost}\label{sec:optimality}
 
 When the world is random, a solution is judged by its expected cost: the
@@ -1261,6 +1599,50 @@ proved. A cost that counted the time to start up would make a solution that
 is told those numbers strictly better, and optimality would then need a
 law for them as well.
 \end{remark}
+
+\begin{definition}[Average expected cost]\label{def:avg-expected-cost}
+Write $A_T(\sigma)$ for the cost that a solution $\sigma$ has accrued until
+true time $T$ (\lean{World.\allowbreak accruedCost}); the cost $J(\sigma)$
+is $\limsup_{T \to \infty} A_T(\sigma) / T$. The expected cost
+$\mathbb{E}\,J(\sigma)$ takes this long-run average in every outcome and then
+the mean. The \emph{average expected cost} takes the mean at every horizon
+and then the long-run average,
+\[
+  \bar J(\sigma) = \limsup_{T \to \infty} \frac{\mathbb{E}\,A_T(\sigma)}{T}
+\]
+(\lean{Solution.\allowbreak avgExpectedCost}). This is the average-cost
+criterion of stochastic control. Neither of the two costs is at most the
+other in general, and \lean{Solution.\allowbreak leastExpectedCost} is the
+smaller of the two. The definitions are in
+\path{lean/Unisono/Spec/AverageCost.lean}.
+\end{definition}
+
+An upper bound of $\bar J$ needs the mean of what accrues until each
+horizon, which follows from probabilities of events at single times; an
+upper bound of $\mathbb{E}\,J$ needs long-run averages in almost every
+outcome. For lower bounds one argument serves both costs. Take horizons
+$T_n \to \infty$ that do not depend on the outcome, and bounded quantities
+$X_n$ of the outcome with $X_n \le A_{T_n}(\sigma) / T_n + e_n$ in almost
+every outcome. Then
+\[
+  \limsup_{n \to \infty} \mathbb{E}\,X_n
+    \le \min\bigl(\mathbb{E}\,J(\sigma), \bar J(\sigma)\bigr)
+      + \limsup_{n \to \infty} e_n
+\]
+(\lean{Solution.\allowbreak limsup\_lintegral\_le\_leastExpectedCost}): the
+bound by $\mathbb{E}\,J$ is the reverse Fatou lemma, and the bound by
+$\bar J$ holds because $\mathbb{E}\,X_n \le \mathbb{E}\,A_{T_n} / T_n + e_n$
+at every $n$. The lower bounds of the streaming world
+(Section~\ref{sec:streaming}) that are proved at such horizons bound the
+smaller of the two costs: the receiver-xrun floor, the joint level floor,
+the end-to-end floor, and the floors of the model with coupled disturbances.
+The asymmetry bound with all weights
+(\lean{Compared.\allowbreak asymmetry\_\allowbreak lower\_\allowbreak bound})
+is proved at horizons that depend on the outcome and bounds the expected
+cost only; the end-to-end floor contains an asymmetry term with the
+synchronization weight that bounds both. Optimality within a margin for the
+average expected cost over coded solutions is
+\lean{CodedOptimalWithinAvg}.
 
 \begin{remark}[The class of solutions]
 The class \lean{allSolutions} compares all solutions. A statement about a
@@ -1446,6 +1828,83 @@ is not small otherwise. No solution is proved optimal among all solutions,
 in any member.
 \end{remark}
 
+\subsection{Poisson restarts and finite-horizon renewal}\label{sec:restarts}
+
+Under the long-run average cost $J$ alone, any finite startup transient
+vanishes as $T \to \infty$, so a protocol that adapts arbitrarily slowly or
+freezes its estimator on an exponentially growing schedule pays no asymptotic
+penalty. In practice, hosts or audio streams restart and clear their in-memory
+state. The module \path{lean/Unisono/Spec/Restarts.lean} captures this via a
+Poisson restart process of rate $\lambda > 0$, under which each session has an
+independent exponentially distributed duration $\tau \sim \mathrm{Exp}(\lambda)$
+with mean $\mathbb{E}[\tau] = 1/\lambda$.
+
+\begin{definition}[Accrued cost and renewal expected cost]
+For a world $w$, playback $p$, and weights $w_c$, the \emph{accrued cost} up
+to true time $T$ (\lean{World.\allowbreak accruedCost}) is the weighted sum of
+the six objectives of Section~\ref{sec:objectives} accrued over frames captured
+and output samples played before $T$; it is monotone in $T$ and its long-run
+time average is $w.\mathrm{cost}(p, w_c)$. Writing $\mu_\lambda$ for the
+exponential session-duration probability measure on $(0, \infty)$ with density
+$\lambda e^{-\lambda t}$ (\lean{expSessionMeasure}), the renewal-reward
+time-averaged cost of an accrued cost process $A$ is
+\[
+  \mathrm{renewalCost}(\lambda, A)
+    = \frac{\mathbb{E}_{\tau \sim \mu_\lambda}[A(\tau)]}{\mathbb{E}[\tau]}
+    = \lambda \int_0^\infty \lambda e^{-\lambda t}\,A(t)\,dt
+\]
+(\lean{renewalCost}). For a solution $\sigma$, its per-world restart cost
+is obtained by applying \lean{renewalCost} to its accrued cost
+(\lean{Solution.\allowbreak restartCost}), and its \emph{restart expected
+cost} in a random world $(P, \mathrm{world})$ is the expectation
+$J_\lambda(\sigma) = \mathbb{E}[\sigma.\mathrm{restartCost}(\mathrm{world},
+a, w_c, \lambda)]$ (\lean{restartExpectedCost}). A solution $\sigma$ is
+\emph{restart-optimal within margin} $\varepsilon$ at rate $\lambda > 0$
+(\lean{RestartOptimalWithin}) when $\sigma$ belongs to the compared class at
+every member with $\varepsilon(f) < \infty$ and satisfies
+$J_\lambda(\sigma) \le J_\lambda(\tau) + \varepsilon(f)$ against every
+compared $\tau$.
+\end{definition}
+
+\begin{theorem}[Fast-convergence upper bound and slow-adaptation penalty]
+\label{thm:restarts}
+In any random world $(P, \mathrm{world})$ with probability measure $P$ and any
+restart rate $\lambda > 0$:
+\begin{enumerate}
+\item \emph{Fast convergence.} If a solution $\sigma$ converges within finite
+  time $T_{\mathrm{conv}} \ge 0$ to steady-state rate $C_\infty \ge 0$ with
+  bounded transient excess rate $M_{\mathrm{init}} \ge 0$, so that almost
+  surely $\sigma.\mathrm{accruedCost}(t) \le C_\infty t + T_{\mathrm{conv}}
+  M_{\mathrm{init}}$ for all $t > 0$, then
+  \[
+    J_\lambda(\sigma) \le C_\infty + \lambda T_{\mathrm{conv}} M_{\mathrm{init}}
+  \]
+  by \lean{restartExpectedCost\_\allowbreak le\_\allowbreak of\_\allowbreak fast\_\allowbreak convergence}.
+  The same bound holds under a piecewise transient hypothesis
+  (\lean{restartExpectedCost\_\allowbreak le\_\allowbreak of\_\allowbreak piecewise\_\allowbreak convergence}),
+  and the limit superior as $\lambda \to 0^+$ is at most $C_\infty$
+  (\lean{limsup\_\allowbreak restartExpectedCost\_\allowbreak le}).
+\item \emph{Slow-adaptation impossibility.} If $\sigma$ stays at or above rate
+  $C_\infty \ge 0$ and remains suboptimal by excess rate $\Delta \ge 0$ for
+  fraction at least $\alpha \ge 0$ of $[0, \min(\tau, T)]$ on every session
+  $[0, \tau]$ (almost surely
+  $\sigma.\mathrm{accruedCost}(t) \ge C_\infty t + \alpha \Delta \min(t, T)$
+  for all $t > 0$), then
+  \[
+    J_\lambda(\sigma) \ge C_\infty + \frac{\lambda \alpha T \Delta}{1 + \lambda T}
+  \]
+  by \lean{restartExpectedCost\_\allowbreak ge\_\allowbreak of\_\allowbreak suboptimal\_\allowbreak fraction}.
+  Under a fixed-horizon excess hypothesis,
+  \lean{restartExpectedCost\_\allowbreak ge\_\allowbreak of\_\allowbreak slow\_\allowbreak adaptation}
+  likewise yields the lower bound
+  $C_\infty + \lambda \alpha T \Delta e^{-\lambda T}$.
+\end{enumerate}
+\end{theorem}
+
+Thus any protocol whose buffer or estimator freezes or adapts on a timescale
+$T$ comparable to or exceeding $1/\lambda$ incurs an irreducible
+$\Omega(\lambda)$ renewal penalty above the steady-state floor $C_\infty$.
+
 \section{Communication topologies and fundamental limits}\label{sec:limits}
 
 Communication topologies are classified directly on \lean{Solution}
@@ -1551,5 +2010,77 @@ For every $A \in (0, 1/4)$ on $(w^+(A), w^-(A))$:
   \lean{peer\_\allowbreak beats\_\allowbreak star\_\allowbreak asymmetry\_\allowbreak bound}).
 \end{enumerate}
 \end{theorem}
+
+\section{Coded transport and erasure coding}\label{sec:coded}
+
+A \lean{Solution} (Section~\ref{sec:solutions}) carries source audio frames
+only as raw copies. To cover forward error correction (FEC) such as
+Reed--Solomon erasure coding without sacrificing causal accounting or
+backward compatibility, \path{lean/Unisono/Spec/CodedTransport.lean} extends
+\lean{Solution} to \lean{CodedSolution}.
+
+\begin{definition}[MDS groups, coded messages, and coded solutions]
+A \emph{group} (\lean{FecGroup}) consists of an identifier and $k \ge 1$
+blocks of source frames protected by a systematic maximum distance separable
+(MDS) erasure code. Symbol $i < k$ is systematic block $i$, while every parity
+symbol $i \ge k$ is computed from all $k$ blocks (\lean{FecGroup.\allowbreak
+needs}). A host that has received a set $S$ of distinct symbols of the group
+recovers all frames of the group once $|S| \ge k$, and otherwise recovers the
+systematic blocks present in $S$ (\lean{FecGroup.\allowbreak recovered}).
+
+Each sent message carries a \lean{CodedSend}: either a raw set of frames
+(\lean{CodedSend.\allowbreak raw}) or one coded symbol of a group
+(\lean{CodedSend.\allowbreak fec}). A host may transmit a symbol only if it
+already holds every frame in \lean{FecGroup.\allowbreak needs}, and a coded
+symbol counts the size of the largest block of its group
+(\lean{CodedSend.\allowbreak cost},
+\lean{FecGroup.\allowbreak maxBlockSize}) against the per-link frame budget.
+A \emph{coded solution} (\lean{CodedSolution}) chooses coded sends, timers,
+and playback actions from its view; its chronological run
+(\lean{CodedSolution.\allowbreak states}), playback, capacity budget, speed
+bound, and objectives (\lean{World.\allowbreak cost}) extend \lean{Solution}
+directly.
+\end{definition}
+
+\begin{theorem}[Exact embedding, causality preservation, and one-shot MDS
+advantage]\label{thm:coded-transport}
+The coded transport extension satisfies three structural properties:
+\begin{enumerate}
+\item \emph{Exact uncoded embedding.} Every uncoded solution $\sigma$ embeds
+  as a coded solution $\sigma.\text{\lean{toCoded}}$
+  (\lean{Solution.\allowbreak toCoded}) with identical step-by-step states
+  (\lean{toCoded\_\allowbreak states}), playback
+  (\lean{toCoded\_\allowbreak plays\_\allowbreak eq}), cost
+  (\lean{toCoded\_\allowbreak cost\_\allowbreak eq}), expected cost
+  (\lean{toCoded\_\allowbreak expectedCost\_\allowbreak eq}), and capacity
+  budget satisfaction
+  (\lean{toCoded\_\allowbreak withinBudget\_\allowbreak iff}).
+\item \emph{Universal causal arrival preservation.} Decoding creates no data:
+  if host $h$ holds frame $n$ at step $N$ of any coded run, then a causal
+  chain of delivered messages (\lean{Chain}) leads from the sender at the
+  handover of $n$'s capture block to $h$ before step $N$
+  (\lean{coded\_\allowbreak held\_\allowbreak implies\_\allowbreak causal\_\allowbreak arrival}).
+  Consequently, no erasure code can deliver frame $n$ to $h$ earlier than the
+  earliest arrival time along any causal delivery chain
+  (\lean{coded\_\allowbreak earliest\_\allowbreak arrival\_\allowbreak ge},
+  and for quiet or down links
+  \lean{coded\_\allowbreak earliest\_\allowbreak arrival\_\allowbreak ge\_\allowbreak of\_\allowbreak links}).
+\item \emph{Single-round MDS advantage under tight budgets.} Consider a group
+  $g$ of $k$ blocks of $s > 0$ frames each sent once over packets dropped
+  independently with probability $q > 0$, under a frame budget $B < 2ks$ that
+  forbids duplicating every block. Every uncoded scheme within budget $B$
+  loses at least $(2k - B/s)q > 0$ blocks in expectation. In contrast, a
+  $(k + p, k)$ MDS code with $(k + p)s \le B$ recovers every frame whenever at
+  most $p$ packets are lost (\lean{mds\_\allowbreak recovers}), failing with
+  probability at most $\binom{k+p}{p+1} q^{p+1}$ and losing at most
+  $k \binom{k+p}{p+1} q^{p+1}$ blocks in expectation
+  (\lean{mdsFec\_\allowbreak advantage\_\allowbreak over\_\allowbreak uncoded}).
+\end{enumerate}
+\end{theorem}
+
+Item~3 compares one round of single-shot transmission without retransmission
+and is not itself a claim about long-run \lean{World.\allowbreak cost};
+Item~2 ensures that every causal network-delay lower bound extends unchanged
+to coded solutions.
 
 \end{document}

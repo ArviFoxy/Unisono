@@ -171,6 +171,7 @@ def World.WithinBounds (w : World H R) (B : Bounds H) : Prop :=
     ∧ (∀ r, (w.speaker r).BlocksWithin B.blockLeast B.blockMost)
     ∧ (∀ i j, w.network.DelaysWithin i j (B.delayLeast i j) (B.delayMost i j))
     ∧ (∀ i j, w.network.LossesWithin i j B.lossRun)
+    ∧ (∀ b, w.source.kept b = true)
 
 /-- A random world, `world ω` with `ω` drawn from `P`, almost surely
 satisfies the bounds. -/

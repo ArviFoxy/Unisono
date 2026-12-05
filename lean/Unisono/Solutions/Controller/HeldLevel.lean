@@ -199,11 +199,11 @@ theorem exchange_of_built (hB : m.Builds f d w) (lookahead : ℕ+)
 /-- The step that handles the handover of the frames of block `b` is the
 step at which block `b` is the capture device's next block. -/
 theorem handedNext_of_handled (σ : Solution H R Payload) (lookahead : ℕ+) {i b : ℕ}
-    {t : Time} {stamp : ℝ}
+    {t : Time} {stamp : ℝ} (hk : w.source.kept b = true)
     (hi : σ.handled w lookahead i = some (w.sender, t,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) stamp)) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) stamp)) :
     (σ.states w lookahead i).handedNext = b :=
-  (σ.handedNext_of_earliest w lookahead (σ.earliest_of_handled_handed w lookahead hi)).1
+  (σ.handedNext_of_earliest w lookahead (σ.earliest_of_handled_handed w lookahead hk hi)).1
 
 /-- **The line through the capture device's timestamps is exact from the
 second block on.** When the capture device hands over a block after its
@@ -215,18 +215,20 @@ theorem captureLine_exact (hS : ConstantRates m f d w) {deviceEst : DeviceEstima
     (hdev : deviceEst.Exact) (σ : Solution H R Payload) (lookahead : ℕ+) {i b : ℕ}
     (hb : 1 ≤ b)
     (hhi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     deviceEst (captureReports ((σ.states w lookahead i).views w.sender
         ++ [⟨(w.clock w.sender).read (w.source.handed b),
-          .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)⟩]))
+          .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)⟩]))
       = some ⟨f.captureStart,
         Real.exp (d.logRate m.sender) / (m.rate * Real.exp (d.deviceLogRate none))⟩ := by
   have hcr : captureReports ((σ.states w lookahead i).views w.sender
         ++ [⟨(w.clock w.sender).read (w.source.handed b),
-          .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)⟩])
+          .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)⟩])
       = captureReports ((σ.states w lookahead i).views w.sender)
         ++ [(w.source.first b, w.source.reported b)] := by
-    simp [captureReports, List.filterMap_append, List.head?_map, CaptureDevice.head?_block]
+    simp only [captureReports, List.filterMap_append, List.head?_map,
+      CaptureDevice.brings_of_kept (hS.builds.capture_kept b), CaptureDevice.head?_block,
+      Option.map_some, Option.some.injEq, List.filterMap_cons_some, List.filterMap_nil]
   rw [hcr]
   refine hdev _ _ _ (fun e he => ?_) ?_
   · rcases List.mem_append.mp he with he | he
@@ -234,11 +236,11 @@ theorem captureLine_exact (hS : ConstantRates m f d w) {deviceEst : DeviceEstima
       exact hS.capture_reported b'
     · obtain rfl := List.mem_singleton.mp he
       exact hS.capture_reported b
-  · have hnext := handedNext_of_handled σ lookahead hhi
+  · have hnext := handedNext_of_handled σ lookahead (hS.builds.capture_kept _) hhi
     obtain ⟨n₀, hn₀, -, hearly₀⟩ := Solution.exists_handed_step w σ lookahead (m := i) (b := 0)
       (by omega)
     have hh₀ : σ.handled w lookahead n₀ = some (w.sender, w.source.handed 0,
-        .handed ((w.source.block 0).map fun k => (k, w.target k)) (w.source.reported 0)) := by
+        .handed ((w.source.brings 0).map fun k => (k, w.target k)) (w.source.reported 0)) := by
       unfold Solution.handled
       rw [hearly₀]
     have hmem := Solution.mem_views_of_handled w σ lookahead hh₀ hn₀
@@ -246,7 +248,8 @@ theorem captureLine_exact (hS : ConstantRates m f d w) {deviceEst : DeviceEstima
       (w.source.first b, w.source.reported b),
       List.mem_append_right _ (List.mem_singleton.mpr rfl), ?_⟩
     · exact List.mem_filterMap.mpr ⟨_, hmem, by
-        simp [List.head?_map, CaptureDevice.head?_block]⟩
+        simp only [List.head?_map, CaptureDevice.brings_of_kept (hS.builds.capture_kept 0),
+          CaptureDevice.head?_block, Option.map_some]⟩
     · exact (w.source.first_strictMono (by omega : 0 < b)).ne
 
 /-- **The line through a playback device's timestamps is exact from the
@@ -268,7 +271,8 @@ theorem playbackLine_exact (hS : ConstantRates m f d w) {deviceEst : DeviceEstim
           .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])
       = playbackReports r ((σ.states w lookahead n).views (w.host r))
         ++ [((w.speaker r).first b, (w.speaker r).reported b)] := by
-    simp [playbackReports, List.filterMap_append, PlaybackDevice.head?_block]
+    simp only [playbackReports, List.filterMap_append, ↓reduceIte, PlaybackDevice.head?_block,
+      Option.map_some, Option.some.injEq, List.filterMap_cons_some, List.filterMap_nil]
   rw [hpr]
   refine hdev _ _ _ (fun e he => ?_) ?_
   · rcases List.mem_append.mp he with he | he
@@ -283,7 +287,8 @@ theorem playbackLine_exact (hS : ConstantRates m f d w) {deviceEst : DeviceEstim
     refine ⟨((w.speaker r).first 0, (w.speaker r).reported 0), List.mem_append_left _ ?_,
       ((w.speaker r).first b, (w.speaker r).reported b),
       List.mem_append_right _ (List.mem_singleton.mpr rfl), ?_⟩
-    · exact List.mem_filterMap.mpr ⟨_, hmem, by simp [PlaybackDevice.head?_block]⟩
+    · exact List.mem_filterMap.mpr ⟨_, hmem, by
+        simp only [↓reduceIte, PlaybackDevice.head?_block, Option.map_some]⟩
     · exact ((w.speaker r).first_strictMono (by omega : 0 < b)).ne
 
 /-! ## What is due when the level changes -/
@@ -299,48 +304,32 @@ def IsDue (m : GenerativeWorld H R) (f : Member H R) (d : Draw H R) (w : World H
       = (w.speaker r).out k - latencyOf m f d (levelAt ann m.blockSize x) r
 
 omit [DecidableEq H] in
-/-- **At most one position is due at an output sample.** In a world whose
-clocks run at constant rates, let every block from block one on start at
-the level at which the block before it ended, and let the time from one
-frame to the next on the sender's clock plus the slope be positive. Then two
-positions that are due at the same output sample are equal. -/
-theorem IsDue.unique (hS : ConstantRates m f d w) {ann : ℕ → ℝ × ℝ}
-    (hcont : ∀ b, 1 ≤ b → (ann (b + 1)).1 = (ann b).1 + (m.blockSize : ℝ) * (ann b).2)
-    (hslope : ∀ b, 1 ≤ b → 0 < Real.exp (d.logRate m.sender)
-      / (m.rate * Real.exp (d.deviceLogRate none)) + (ann b).2)
-    {r : Fin R} {k : ℕ} {x y : ℝ} (hx : IsDue m f d w ann r k x)
-    (hy : IsDue m f d w ann r k y) : x = y := by
+/-- A position was captured, before output sample `k` of speaker `r` leaves, the latency
+of the level `ℓ` exactly when the time from one frame to the next on the sender's clock
+times the position, plus `ℓ`, is the rate of the sender's clock times the true time from
+the capture of frame zero to the output sample, minus the asymmetry of the speaker's host. -/
+private theorem captured_eq_iff (hS : ConstantRates m f d w) (r : Fin R) (k : ℕ) (x ℓ : ℝ) :
+    w.captured x = (w.speaker r).out k - latencyOf m f d ℓ r
+      ↔ Real.exp (d.logRate m.sender) / (m.rate * Real.exp (d.deviceLogRate none)) * x + ℓ
+        = Real.exp (d.logRate m.sender)
+          * ((w.speaker r).out k - w.source.capture 0
+            - (d.split m.sender (m.host r) * f.roundTrip m.sender (m.host r)
+              - d.split (m.host r) m.sender * f.roundTrip (m.host r) m.sender) / 2) := by
   have hrs := Real.exp_pos (d.logRate m.sender)
   have hgc := Real.exp_pos (d.deviceLogRate none)
   have hρ := m.rate_pos
-  obtain ⟨hxB, hxe⟩ := hx
-  obtain ⟨hyB, hye⟩ := hy
-  rw [hS.captured] at hxe hye
-  simp only [latencyOf] at hxe hye
-  -- The times at which the two positions are due are equal.
-  have hsame : Real.exp (d.logRate m.sender) / (m.rate * Real.exp (d.deviceLogRate none)) * x
-        + levelAt ann m.blockSize x
-      = Real.exp (d.logRate m.sender) / (m.rate * Real.exp (d.deviceLogRate none)) * y
-        + levelAt ann m.blockSize y := by
-    have h1 : x / (m.rate * Real.exp (d.deviceLogRate none))
-          + levelAt ann m.blockSize x / Real.exp (d.logRate m.sender)
-        = y / (m.rate * Real.exp (d.deviceLogRate none))
-          + levelAt ann m.blockSize y / Real.exp (d.logRate m.sender) := by linarith
-    have h2 := congrArg (fun z => Real.exp (d.logRate m.sender) * z) h1
-    simp only [mul_add] at h2
-    have e : ∀ z l : ℝ, Real.exp (d.logRate m.sender)
-          * (z / (m.rate * Real.exp (d.deviceLogRate none)))
-          + Real.exp (d.logRate m.sender) * (l / Real.exp (d.logRate m.sender))
-        = Real.exp (d.logRate m.sender) / (m.rate * Real.exp (d.deviceLogRate none)) * z
-          + l := by
-      intro z l
-      field_simp
-    rw [e, e] at h2
-    exact h2
-  rcases lt_trichotomy x y with h | h | h
-  · exact absurd hsame (lt_of_levelAt m.blockSize_pos hcont hslope hxB h).ne
-  · exact h
-  · exact absurd hsame.symm (lt_of_levelAt m.blockSize_pos hcont hslope hyB h).ne
+  have hid : Real.exp (d.logRate m.sender)
+        * (w.captured x - ((w.speaker r).out k - latencyOf m f d ℓ r))
+      = Real.exp (d.logRate m.sender) / (m.rate * Real.exp (d.deviceLogRate none)) * x + ℓ
+        - Real.exp (d.logRate m.sender)
+          * ((w.speaker r).out k - w.source.capture 0
+            - (d.split m.sender (m.host r) * f.roundTrip m.sender (m.host r)
+              - d.split (m.host r) m.sender * f.roundTrip (m.host r) m.sender) / 2) := by
+    rw [hS.captured, hS.capture 0]
+    simp only [latencyOf, Nat.cast_zero, zero_div, add_zero]
+    field_simp
+    ring
+  rw [← sub_eq_zero, ← mul_right_inj' hrs.ne', mul_zero, hid, sub_eq_zero]
 
 omit [DecidableEq H] in
 /-- **When a position is due, on the sender's clock.** In a world whose
@@ -359,37 +348,29 @@ theorem isDue_iff (hS : ConstantRates m f d w) (ann : ℕ → ℝ × ℝ) (r : F
           * ((w.speaker r).out k - w.source.capture 0
             - (d.split m.sender (m.host r) * f.roundTrip m.sender (m.host r)
               - d.split (m.host r) m.sender * f.roundTrip (m.host r) m.sender) / 2) := by
-  have hrs := Real.exp_pos (d.logRate m.sender)
-  have hgc := Real.exp_pos (d.deviceLogRate none)
-  have hρ := m.rate_pos
-  have hid : Real.exp (d.logRate m.sender)
-        * (w.captured x
-          - ((w.speaker r).out k - latencyOf m f d (levelAt ann m.blockSize x) r))
-      = Real.exp (d.logRate m.sender) / (m.rate * Real.exp (d.deviceLogRate none)) * x
-          + levelAt ann m.blockSize x
-        - Real.exp (d.logRate m.sender)
-          * ((w.speaker r).out k - w.source.capture 0
-            - (d.split m.sender (m.host r) * f.roundTrip m.sender (m.host r)
-              - d.split (m.host r) m.sender * f.roundTrip (m.host r) m.sender) / 2) := by
-    rw [hS.captured, hS.capture 0]
-    simp only [latencyOf, Nat.cast_zero, zero_div, add_zero]
-    field_simp
-    ring
   unfold IsDue
-  refine and_congr_right fun _ => ?_
-  constructor
-  · intro h
-    rw [sub_eq_zero.mpr h, mul_zero] at hid
-    linarith
-  · intro h
-    have h0 : Real.exp (d.logRate m.sender)
-        * (w.captured x
-          - ((w.speaker r).out k - latencyOf m f d (levelAt ann m.blockSize x) r)) = 0 := by
-      rw [hid]
-      linarith
-    rcases mul_eq_zero.mp h0 with h1 | h1
-    · exact absurd h1 hrs.ne'
-    · exact sub_eq_zero.mp h1
+  exact and_congr_right fun _ => captured_eq_iff hS r k x _
+
+omit [DecidableEq H] in
+/-- **At most one position is due at an output sample.** In a world whose
+clocks run at constant rates, let every block from block one on start at
+the level at which the block before it ended, and let the time from one
+frame to the next on the sender's clock plus the slope be positive. Then two
+positions that are due at the same output sample are equal. -/
+theorem IsDue.unique (hS : ConstantRates m f d w) {ann : ℕ → ℝ × ℝ}
+    (hcont : ∀ b, 1 ≤ b → (ann (b + 1)).1 = (ann b).1 + (m.blockSize : ℝ) * (ann b).2)
+    (hslope : ∀ b, 1 ≤ b → 0 < Real.exp (d.logRate m.sender)
+      / (m.rate * Real.exp (d.deviceLogRate none)) + (ann b).2)
+    {r : Fin R} {k : ℕ} {x y : ℝ} (hx : IsDue m f d w ann r k x)
+    (hy : IsDue m f d w ann r k y) : x = y := by
+  obtain ⟨hxB, hxe⟩ := (isDue_iff hS ann r k x).mp hx
+  obtain ⟨hyB, hye⟩ := (isDue_iff hS ann r k y).mp hy
+  -- The times at which the two positions are due are equal.
+  have hsame := hxe.trans hye.symm
+  rcases lt_trichotomy x y with h | h | h
+  · exact absurd hsame (lt_of_levelAt m.blockSize_pos hcont hslope hxB h).ne
+  · exact h
+  · exact absurd hsame.symm (lt_of_levelAt m.blockSize_pos hcont hslope hyB h).ne
 
 omit [DecidableEq H] in
 /-- **A position is due at every late output sample when the levels are
@@ -444,7 +425,7 @@ theorem exists_isDue (hS : ConstantRates m f d w) {ann : ℕ → ℝ × ℝ}
     have h3 := mul_pos hπpos hBpos
     rw [hG]
     push_cast
-    nlinarith
+    linarith only [h1, h2, h3]
   obtain ⟨c, hc⟩ : ∃ c, c = Nat.find hex := ⟨_, rfl⟩
   have hspec : v < G (c + 1) := by
     rw [hc]
@@ -452,8 +433,8 @@ theorem exists_isDue (hS : ConstantRates m f d w) {ann : ℕ → ℝ × ℝ}
   have hc1 : 1 ≤ c := by
     by_contra h0
     have h00 : c = 0 := by omega
-    rw [h00] at hspec
-    linarith
+    rw [h00, Nat.zero_add] at hspec
+    exact absurd hG1 (not_le.mpr hspec)
   have hmin : G c ≤ v := by
     have h1 : c - 1 < Nat.find hex := by
       rw [← hc]
@@ -465,16 +446,15 @@ theorem exists_isDue (hS : ConstantRates m f d w) {ann : ℕ → ℝ × ℝ}
   have hquot0 : 0 ≤ (v - G c) / (π + (ann c).2) := div_nonneg (sub_nonneg.mpr hmin) hpos.le
   have hquotB : (v - G c) / (π + (ann c).2) < (m.blockSize : ℝ) := by
     rw [div_lt_iff₀ hpos]
-    have h1 := hstep c hc1
-    linarith
+    linarith only [hstep c hc1, hspec]
   obtain ⟨x, hx⟩ : ∃ x : ℝ, x = ((c * m.blockSize : ℕ) : ℝ) + (v - G c) / (π + (ann c).2) :=
     ⟨_, rfl⟩
   have hxlo : ((c * m.blockSize : ℕ) : ℝ) ≤ x := by
     rw [hx]
-    linarith
+    linarith only [hquot0]
   have hxhi : x < ((c * m.blockSize : ℕ) : ℝ) + m.blockSize := by
     rw [hx]
-    linarith
+    linarith only [hquotB]
   obtain ⟨-, hlev⟩ := levelAt_of_mem ann hxlo hxhi
   refine ⟨x, (isDue_iff hS ann r k x).mpr ⟨?_, ?_⟩⟩
   · have h1 : ((1 * m.blockSize : ℕ) : ℝ) ≤ ((c * m.blockSize : ℕ) : ℝ) := by
@@ -485,9 +465,65 @@ theorem exists_isDue (hS : ConstantRates m f d w) {ann : ℕ → ℝ × ℝ}
     have hmul : (x - ((c * m.blockSize : ℕ) : ℝ)) * (π + (ann c).2) = v - G c := by
       rw [hx, add_sub_cancel_left, div_mul_cancel₀ _ hpos.ne']
     rw [hG] at hmul
-    linarith
+    linarith only [hmul]
 
 /-! ## What plays -/
+
+omit [DecidableEq H] in
+/-- The reading of the sender's clock, by the line of the undelayed exchanges of the host of
+speaker `r` and the line through its playback device's timestamps, when output sample `k`
+leaves: the member's start at frame zero plus the rate of the sender's clock times the true
+time from the capture of frame zero to the output sample, minus the asymmetry of the
+speaker's host. -/
+private theorem reading_eq (hS : ConstantRates m f d w) (r : Fin R) (k : ℕ) :
+    (exchangeLine m f d (m.host r)).eval
+        ((⟨f.speakerStart (m.device r), Real.exp (d.logRate (m.host r))
+          / (m.rate * Real.exp (d.deviceLogRate (some (m.device r))))⟩ : Line).eval k)
+      = f.captureStart + Real.exp (d.logRate m.sender)
+        * ((w.speaker r).out k - w.source.capture 0
+          - (d.split m.sender (m.host r) * f.roundTrip m.sender (m.host r)
+            - d.split (m.host r) m.sender * f.roundTrip (m.host r) m.sender) / 2) := by
+  have hρ := m.rate_pos
+  have hrs := Real.exp_pos (d.logRate m.sender)
+  have hrh := Real.exp_pos (d.logRate (m.host r))
+  have hgr := Real.exp_pos (d.deviceLogRate (some (m.device r)))
+  rw [hS.out, hS.capture 0]
+  simp only [Line.eval, exchangeLine, Nat.cast_zero, zero_div, add_zero]
+  field_simp
+  ring
+
+omit [DecidableEq H] in
+/-- From some output sample of speaker `r` on, `s₀ ≤ a * (t - e₁ - e₂)` for `a > 0`, where
+`t` is the true time at which the sample leaves: the playback device requests blocks without
+end, and each request is handled before the output samples of its block leave. -/
+private theorem exists_le_mul_out (hS : ConstantRates m f d w) (r : Fin R) {a : ℝ}
+    (ha : 0 < a) (s₀ e₁ e₂ : ℝ) :
+    ∃ K : ℕ, ∀ k, K ≤ k → s₀ ≤ a * ((w.speaker r).out k - e₁ - e₂) := by
+  obtain ⟨b, hb⟩ := hS.asked_unbounded r (s₀ / a + e₁ + e₂)
+  refine ⟨b * m.blockSize, fun k hk => ?_⟩
+  have hout := hS.asked_lt_of_le (r := r) (b := b) (k := k) (by
+    rw [hS.builds.speaker_first]
+    exact hk)
+  have h1 : s₀ / a ≤ (w.speaker r).out k - e₁ - e₂ := by linarith only [hb, hout]
+  exact (div_le_iff₀' ha).mp h1
+
+omit [DecidableEq H] in
+/-- The last frame `N` that the resampler needs for a position `x ≥ 0`, with
+`N + 1 = ⌈x + lookahead⌉₊`, and the capture block that holds it. -/
+private theorem neededBlock_spec (m : GenerativeWorld H R) (lookahead : ℕ+) {x : ℝ}
+    (hx0 : 0 ≤ x) :
+    ∃ N : ℕ, neededBlock m lookahead x = N / m.blockSize
+      ∧ (N : ℝ) < x + ((lookahead : ℕ) : ℝ) ∧ x + ((lookahead : ℕ) : ℝ) ≤ (N : ℝ) + 1 := by
+  have ha1 : (1 : ℝ) ≤ ((lookahead : ℕ) : ℝ) := by exact_mod_cast lookahead.pos
+  have hy : 0 < x + ((lookahead : ℕ) : ℝ) := by linarith only [hx0, ha1]
+  obtain ⟨N, hN⟩ : ∃ N, N + 1 = ⌈x + ((lookahead : ℕ) : ℝ)⌉₊ :=
+    ⟨_, Nat.sub_add_cancel (Nat.ceil_pos.mpr hy)⟩
+  have hNc : (N : ℝ) + 1 = (⌈x + ((lookahead : ℕ) : ℝ)⌉₊ : ℝ) := by exact_mod_cast hN
+  refine ⟨N, ?_, ?_, ?_⟩
+  · unfold neededBlock
+    rw [← hN, Nat.add_sub_cancel]
+  · linarith only [Nat.ceil_lt_add_one hy.le, hNc]
+  · linarith only [Nat.le_ceil (x + ((lookahead : ℕ) : ℝ)), hNc]
 
 /-- **What a speaker of the controller chooses and plays when the level
 changes.** Consider a world whose clocks run at constant rates, with exact
@@ -517,12 +553,12 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
     (hann : ∀ i b, 1 ≤ b →
       (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w lookahead i
         = some (w.sender, w.source.handed b,
-          .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)) →
+          .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) →
       levelRule.announce
           (((solution p clockEst deviceEst levelRule : Solution H R Payload).states w
               lookahead i).views w.sender
             ++ [⟨(w.clock w.sender).read (w.source.handed b),
-              .handed ((w.source.block b).map fun k => (k, w.target k))
+              .handed ((w.source.brings b).map fun k => (k, w.target k))
                 (w.source.reported b)⟩])
           (w.source.first b) = ann b)
     (hcont : ∀ b, 1 ≤ b → (ann (b + 1)).1 = (ann b).1 + (m.blockSize : ℝ) * (ann b).2)
@@ -572,11 +608,6 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
     exact hnos
   have hA : ∀ i j s q, w.network.deliver i j s q = some (d.arrival f i j s) :=
     hS.builds.deliver
-  have hρ := m.rate_pos
-  have hrs := Real.exp_pos (d.logRate m.sender)
-  have hrh := Real.exp_pos (d.logRate (m.host r))
-  have hgc := Real.exp_pos (d.deviceLogRate none)
-  have hgr := Real.exp_pos (d.deviceLogRate (some (m.device r)))
   have hB := m.blockSize_pos
   -- Late requests.
   obtain ⟨bmin, hbmin⟩ := hS.asked_unbounded r T₀
@@ -618,18 +649,6 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
         ((⟨f.speakerStart (m.device r), Real.exp (d.logRate (m.host r))
           / (m.rate * Real.exp (d.deviceLogRate (some (m.device r))))⟩ : Line).eval k) :=
     ⟨_, fun _ => rfl⟩
-  obtain ⟨slope, hslope⟩ : ∃ slope : ℝ, slope = Real.exp (d.logRate m.sender)
-      / (m.rate * Real.exp (d.deviceLogRate (some (m.device r)))) := ⟨_, rfl⟩
-  have hslope0 : 0 < slope := by
-    rw [hslope]
-    exact div_pos hrs (mul_pos hρ hgr)
-  have hSk : ∀ k : ℕ, S k = S 0 + slope * k := by
-    intro k
-    rw [hSdef, hSdef, hslope]
-    simp only [Line.eval, exchangeLine]
-    push_cast
-    field_simp
-    ring
   -- A position was captured its latency before the sample leaves exactly when the
   -- sender's clock, by the host's lines, reads its capture time plus its level.
   have hkey : ∀ (k : ℕ) (x ℓ' : ℝ),
@@ -637,75 +656,52 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
         ↔ f.captureStart + Real.exp (d.logRate m.sender)
             / (m.rate * Real.exp (d.deviceLogRate none)) * x + ℓ' = S k := by
     intro k x ℓ'
-    have hid : Real.exp (d.logRate m.sender)
-          * (w.captured x - ((w.speaker r).out k - latencyOf m f d ℓ' r))
-        = f.captureStart + Real.exp (d.logRate m.sender)
-            / (m.rate * Real.exp (d.deviceLogRate none)) * x + ℓ' - S k := by
-      rw [hS.captured, hS.out, hSdef]
-      simp only [Line.eval, exchangeLine, latencyOf]
-      field_simp
-      ring
-    constructor
-    · intro h
-      rw [sub_eq_zero.mpr h, mul_zero] at hid
-      linarith
-    · intro h
-      have h0 : Real.exp (d.logRate m.sender)
-          * (w.captured x - ((w.speaker r).out k - latencyOf m f d ℓ' r)) = 0 := by
-        rw [hid]
-        linarith
-      rcases mul_eq_zero.mp h0 with h1 | h1
-      · exact absurd h1 hrs.ne'
-      · exact sub_eq_zero.mp h1
+    rw [captured_eq_iff hS r k x ℓ', hSdef, reading_eq hS r k, add_assoc, add_right_inj]
   -- The header of block zero does not come from the capture line. From some reading
   -- of the sender's clock on, it covers no position.
   obtain ⟨s₀, hs₀⟩ : ∃ s₀ : ℝ, ∀ i₃,
       (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w
           lookahead i₃
         = some (w.sender, w.source.handed 0,
-          .handed ((w.source.block 0).map fun k => (k, w.target k)) (w.source.reported 0)) →
+          .handed ((w.source.brings 0).map fun k => (k, w.target k)) (w.source.reported 0)) →
       ∀ s, s₀ ≤ s →
         ¬ (blockHeader p deviceEst levelRule
             (((solution p clockEst deviceEst levelRule : Solution H R Payload).states w
                 lookahead i₃).views w.sender
               ++ [⟨(w.clock w.sender).read (w.source.handed 0),
-                .handed ((w.source.block 0).map fun k => (k, w.target k))
+                .handed ((w.source.brings 0).map fun k => (k, w.target k))
                   (w.source.reported 0)⟩])
             (w.source.first 0) (w.source.reported 0)).Covers m.blockSize s := by
     by_cases hex : ∃ i₃,
         (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w
             lookahead i₃
           = some (w.sender, w.source.handed 0,
-            .handed ((w.source.block 0).map fun k => (k, w.target k)) (w.source.reported 0))
+            .handed ((w.source.brings 0).map fun k => (k, w.target k)) (w.source.reported 0))
     · obtain ⟨i₀, hi₀⟩ := hex
       obtain ⟨hd₀, hhd₀⟩ : ∃ hd₀ : Header, hd₀ = blockHeader p deviceEst levelRule
           (((solution p clockEst deviceEst levelRule : Solution H R Payload).states w
               lookahead i₀).views w.sender
             ++ [⟨(w.clock w.sender).read (w.source.handed 0),
-              .handed ((w.source.block 0).map fun k => (k, w.target k))
+              .handed ((w.source.brings 0).map fun k => (k, w.target k))
                 (w.source.reported 0)⟩])
           (w.source.first 0) (w.source.reported 0) := ⟨_, rfl⟩
       refine ⟨hd₀.capture + hd₀.level + (m.blockSize : ℝ) * (hd₀.period + hd₀.slope),
         fun i₃ hi₃ s hs hcov => ?_⟩
       have heq : i₃ = i₀ := Solution.handed_step_unique _ w lookahead
-        (Solution.earliest_of_handled_handed _ w lookahead hi₃)
-        (Solution.earliest_of_handled_handed _ w lookahead hi₀)
+        (Solution.earliest_of_handled_handed _ w lookahead (hS.builds.capture_kept 0) hi₃)
+        (Solution.earliest_of_handled_handed _ w lookahead (hS.builds.capture_kept 0) hi₀)
       subst heq
       rw [← hhd₀] at hcov
       obtain ⟨hp, -, hlt⟩ := hcov
       unfold Header.due at hlt
       have hlt' := (add_lt_add_iff_left _).mp hlt
       rw [div_lt_iff₀ hp] at hlt'
-      linarith
+      linarith only [hlt', hs]
     · exact ⟨0, fun i₃ hi₃ => absurd ⟨i₃, hi₃⟩ hex⟩
-  obtain ⟨K₃, hK₃⟩ := exists_nat_ge ((s₀ - S 0) / slope)
-  have hlateS : ∀ k, K₃ ≤ k → s₀ ≤ S k := by
-    intro k hk
-    have hk' : ((K₃ : ℕ) : ℝ) ≤ k := by exact_mod_cast hk
-    have h1 : (s₀ - S 0) / slope ≤ k := hK₃.trans hk'
-    rw [div_le_iff₀ hslope0] at h1
-    rw [hSk]
-    linarith
+  -- From some output sample on, the sender's clock reads at least `s₀` when it leaves.
+  obtain ⟨K₃, hlateS⟩ : ∃ K₃ : ℕ, ∀ k, K₃ ≤ k → s₀ ≤ S k := by
+    simp only [hSdef, reading_eq hS r, ← sub_le_iff_le_add']
+    exact exists_le_mul_out hS r (Real.exp_pos _) _ _ _
   refine ⟨max (max bmin 1 * m.blockSize) K₃, fun k hk => ?_⟩
   have hk₀ : max bmin 1 * m.blockSize ≤ k := le_trans (le_max_left _ _) hk
   have hk₃ : K₃ ≤ k := le_trans (le_max_right _ _) hk
@@ -750,7 +746,8 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
         = exchangesOf
           (((solution p clockEst deviceEst levelRule : Solution H R Payload).states w
             lookahead (step (k / m.blockSize))).views (w.host r)) := by
-      simp [exchangesOf, List.filterMap_append]
+      simp only [exchangesOf, List.filterMap_append, List.filterMap_cons_none,
+        List.filterMap_nil, List.append_nil]
     rw [hex, hhost]
     refine hline (step (k / m.blockSize)) ?_
     rw [Solution.eventTime_forget w Payload.plain lookahead hmore]
@@ -828,7 +825,7 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
     have hO := FixedDelay.origin_inFlight p w lookahead hsender i₂ msg' hmsg'
     unfold FixedDelay.Origin at hO
     simp only [hcont'] at hO
-    obtain ⟨b', -, hf', -, hfb', q, hq⟩ := hO
+    obtain ⟨b', -, hf', -, hfb', -, q, hq⟩ := hO
     have hbb : b' = b₂ := w.source.first_strictMono.injective (hf'.symm.trans hfr)
     subst hbb
     rw [hdest', hA] at hq
@@ -877,7 +874,7 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
         exact h1.trans hlo
       · rw [hlev']
         refine (hkey k _ _).mpr ?_
-        linarith [heq]
+        linear_combination heq
     · rw [hcnt] at hcov
       exact absurd hcov hnot
   have hdue : dueOf (headersOf
@@ -897,7 +894,8 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
     | some y =>
       right
       have hmem := List.mem_of_find?_eq_some hfind
-      have hcov : y.1.Covers y.2 (S k) := by simpa using List.find?_some hfind
+      have hcov : y.1.Covers y.2 (S k) := by
+        simpa only [decide_eq_true_eq] using List.find?_some hfind
       exact ⟨y.1.due (S k), rfl, hcover y hmem hcov⟩
   -- A position that is due is given by the header of its block, once that block arrived.
   have hdueSome : ∀ x, IsDue m f d w ann r k x →
@@ -914,11 +912,11 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
     have hfloorB : m.blockSize ≤ ⌊x⌋₊ := Nat.le_floor hxB
     have hbX1 : 1 ≤ bX := by
       rw [hbX]
-      exact (Nat.le_div_iff_mul_le hB).mpr (by simpa using hfloorB)
+      exact (Nat.le_div_iff_mul_le hB).mpr (by simpa only [one_mul] using hfloorB)
     rw [← hbX] at harrX
     -- The message of that block was handled before the request.
-    obtain ⟨i₁, hi₁, ks₁, hh₁⟩ := FixedDelay.block_handled_of_noLoss p w lookahead hA hsender hnodup
-      hcopies hh hhs (b := bX) (k := step (k / m.blockSize)) (by rw [htime]; exact harrX)
+    obtain ⟨i₁, hi₁, ks₁, hh₁⟩ := FixedDelay.block_handled_of_noLoss p w lookahead hA hsender
+      hS.builds.capture_kept hnodup hcopies hh hhs (b := bX) (k := step (k / m.blockSize)) (by rw [htime]; exact harrX)
     have hf₁ := Solution.handled_forget w Payload.plain lookahead hmore i₁
     rw [hh₁] at hf₁
     obtain ⟨⟨h', t', obs'⟩, hσh, heq⟩ := Option.map_eq_some_iff.mp hf₁
@@ -928,9 +926,9 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
         obs' = .received w.sender c₁ F₁ k₁
         ∧ c₁.plain = .block (w.source.first bX) (w.source.reported bX) := by
       cases obs' with
-      | handed frames stamp => simp [Observation.mapMsg] at hobs
-      | asked r' outputs stamp => simp [Observation.mapMsg] at hobs
-      | timer => simp [Observation.mapMsg] at hobs
+      | handed frames stamp => simp only [Observation.mapMsg, reduceCtorEq] at hobs
+      | asked r' outputs stamp => simp only [Observation.mapMsg, reduceCtorEq] at hobs
+      | timer => simp only [Observation.mapMsg, reduceCtorEq] at hobs
       | received j c' F' ks' =>
         simp only [Observation.mapMsg, Observation.received.injEq] at hobs
         obtain ⟨rfl, hpl, -⟩ := hobs
@@ -942,8 +940,8 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
         simp only [Payload.plain, FixedDelay.Payload.block.injEq] at hpl₁
         obtain ⟨rfl, rfl⟩ := hpl₁
         exact ⟨cp, pd, lv, sl, rfl⟩
-      | ask sent need => simp [Payload.plain] at hpl₁
-      | answer sent received => simp [Payload.plain] at hpl₁
+      | ask sent need => simp only [Payload.plain, reduceCtorEq] at hpl₁
+      | answer sent received => simp only [Payload.plain, reduceCtorEq] at hpl₁
     subst hobs₁ hc₁
     have hmem₁ := Solution.mem_views_of_handled w
       (solution p clockEst deviceEst levelRule : Solution H R Payload) lookahead hσh hi₁
@@ -967,7 +965,7 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
             ≤ ((⌊x⌋₊ / m.blockSize * m.blockSize : ℕ) : ℝ) + (m.blockSize : ℝ) := by
           exact_mod_cast h1
         have h3 := Nat.lt_floor_add_one x
-        linarith
+        linarith only [h2, h3]
       obtain ⟨-, hlev'⟩ := levelAt_of_mem ann hlo hhi
       have hsum := hxeq
       rw [hlev'] at hsum
@@ -1025,36 +1023,26 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
         ↔ d.arrival f w.sender (w.host r) (w.source.handed (neededBlock m lookahead x))
           < (w.speaker r).asked (k / m.blockSize)) := by
     intro x hx0
-    have hy : 0 < x + ((lookahead : ℕ) : ℝ) := by linarith
-    have hceil : 0 < ⌈x + ((lookahead : ℕ) : ℝ)⌉₊ := Nat.ceil_pos.mpr hy
-    have hlt1 := Nat.ceil_lt_add_one hy.le
-    have hle1 := Nat.le_ceil (x + ((lookahead : ℕ) : ℝ))
-    obtain ⟨N, hN⟩ : ∃ N, N + 1 = ⌈x + ((lookahead : ℕ) : ℝ)⌉₊ :=
-      ⟨_, Nat.sub_add_cancel hceil⟩
-    have hNc : ((N : ℝ) + 1) = (⌈x + ((lookahead : ℕ) : ℝ)⌉₊ : ℝ) := by exact_mod_cast hN
-    have hNeed : neededBlock m lookahead x = N / m.blockSize := by
-      unfold neededBlock
-      rw [← hN, Nat.add_sub_cancel]
+    obtain ⟨N, hNeed, hNlt, hNle⟩ := neededBlock_spec m lookahead hx0
     rw [hNeed]
     constructor
     · rintro ⟨-, hall⟩
       have hNheld := hall N (by
         rw [abs_lt]
-        constructor <;> linarith)
-      exact (FixedDelay.mem_held_iff_arrived p w lookahead hA hsender hnodup hcopies hh hhs
+        constructor <;> linarith only [hNlt, hNle, ha1])
+      exact (FixedDelay.mem_held_iff_arrived p w lookahead hA hsender hS.builds.capture_kept hnodup
+        hcopies hh hhs
         (hstepb (k / m.blockSize)) (hstepe (k / m.blockSize)) (hcapblk N)).mp hNheld
     · intro harr
       refine ⟨hx0, fun n hn => ?_⟩
-      have hnlt : (n : ℝ) < (⌈x + ((lookahead : ℕ) : ℝ)⌉₊ : ℝ) := by
-        have := (abs_lt.mp hn).2
-        linarith
       have hnN : n ≤ N := by
-        have : n < ⌈x + ((lookahead : ℕ) : ℝ)⌉₊ := by exact_mod_cast hnlt
-        omega
+        have h1 : (n : ℝ) < (N : ℝ) + 1 := by linarith only [(abs_lt.mp hn).2, hNle]
+        exact Nat.lt_add_one_iff.mp (by exact_mod_cast h1)
       have hblk : n / m.blockSize ≤ N / m.blockSize := Nat.div_le_div_right hnN
       have hhand := w.source.handed_mono hblk
       have harr' := hS.arrival_mono w.sender (w.host r) hhand
-      exact (FixedDelay.mem_held_iff_arrived p w lookahead hA hsender hnodup hcopies hh hhs
+      exact (FixedDelay.mem_held_iff_arrived p w lookahead hA hsender hS.builds.capture_kept hnodup
+        hcopies hh hhs
         (hstepb (k / m.blockSize)) (hstepe (k / m.blockSize)) (hcapblk n)).mpr
         (lt_of_le_of_lt harr' harr)
   -- The block of a position arrives no later than the block of the last frame it needs.
@@ -1066,8 +1054,7 @@ theorem speaker_plays_of_levels (hS : ConstantRates m f d w) (lookahead : ℕ+)
     intro x hx0 harr
     have h1 : ⌊x⌋₊ < ⌈x + ((lookahead : ℕ) : ℝ)⌉₊ := by
       rw [Nat.lt_ceil]
-      have h2 := Nat.floor_le hx0
-      linarith
+      linarith only [Nat.floor_le hx0, ha1]
     have hblk : ⌊x⌋₊ / m.blockSize ≤ neededBlock m lookahead x := by
       unfold neededBlock
       exact Nat.div_le_div_right (by omega)
@@ -1150,59 +1137,36 @@ theorem speaker_chooses_plays (hS : ConstantRates m f d w) (lookahead : ℕ+)
               (w.source.handed (neededBlock m lookahead (duePosition m f d w L r k)))
             < (w.speaker r).asked (k / m.blockSize)
           then some (duePosition m f d w L r k) else none := by
-  have hrs := Real.exp_pos (d.logRate m.sender)
-  have hgc := Real.exp_pos (d.deviceLogRate none)
-  have hρ := m.rate_pos
-  have hB := m.blockSize_pos
-  have hfirst : ∀ b, (w.speaker r).first b = b * m.blockSize := hS.builds.speaker_first r
+  have hP : 0 < m.rate * Real.exp (d.deviceLogRate none) :=
+    mul_pos m.rate_pos (Real.exp_pos _)
   obtain ⟨K, hK⟩ := speaker_plays_of_levels p hS lookahead hdev (constantLevel L)
-    (fun _ => (L, 0)) (fun _ _ _ _ => rfl) (fun _ _ => by simp)
+    (fun _ => (L, 0)) (fun _ _ _ _ => rfl) (fun _ _ => by simp only [mul_zero, add_zero])
     (fun _ _ => by
       rw [add_zero]
-      exact div_pos hrs (mul_pos hρ hgc))
+      exact div_pos (Real.exp_pos _) hP)
     hps hnodup hcopies r hnos hpsp hline
-  obtain ⟨bK, hbK⟩ := hS.asked_unbounded r
-    (latencyOf m f d L r + w.source.capture 0
-      + (m.blockSize : ℝ) / (m.rate * Real.exp (d.deviceLogRate none)))
   -- Late positions are past the first block of the stream.
-  have hXB : ∀ k, bK * m.blockSize ≤ k → (m.blockSize : ℝ) ≤ duePosition m f d w L r k := by
-    intro k hk
-    have hout : (w.speaker r).out ((w.speaker r).first bK) ≤ (w.speaker r).out k :=
-      (w.speaker r).out_strictMono.monotone (by rw [hfirst]; exact hk)
-    have hask := hS.asked_lt_out r bK
-    have hpos' : 0 < m.rate * Real.exp (d.deviceLogRate none) := mul_pos hρ hgc
-    have h1 : (m.blockSize : ℝ) / (m.rate * Real.exp (d.deviceLogRate none))
-        ≤ (w.speaker r).out k - latencyOf m f d L r - w.source.capture 0 := by linarith
-    unfold duePosition
-    calc (m.blockSize : ℝ)
-        = m.rate * Real.exp (d.deviceLogRate none)
-          * ((m.blockSize : ℝ) / (m.rate * Real.exp (d.deviceLogRate none))) := by
-          field_simp
-      _ ≤ m.rate * Real.exp (d.deviceLogRate none)
-          * ((w.speaker r).out k - latencyOf m f d L r - w.source.capture 0) :=
-          mul_le_mul_of_nonneg_left h1 hpos'.le
+  obtain ⟨bK, hXB⟩ : ∃ bK : ℕ, ∀ k, bK ≤ k → (m.blockSize : ℝ) ≤ duePosition m f d w L r k :=
+    exists_le_mul_out hS r hP _ _ _
   -- With a held level, the position that is due is `duePosition`.
   have hlevel : ∀ x : ℝ, levelAt (fun _ => (L, (0 : ℝ))) m.blockSize x = L := by
     intro x
-    simp [levelAt]
+    simp only [levelAt, Nat.cast_mul, mul_zero, add_zero]
   have honly : ∀ k x, IsDue m f d w (fun _ => (L, 0)) r k x
       → x = duePosition m f d w L r k := by
     intro k x hx
     obtain ⟨-, hxe⟩ := hx
     rw [hlevel, ← captured_duePosition hS L r k, hS.captured, hS.captured] at hxe
-    have h1 := add_left_cancel hxe
-    have hpos : m.rate * Real.exp (d.deviceLogRate none) ≠ 0 := (mul_pos hρ hgc).ne'
-    field_simp at h1
-    exact h1
-  have hisDue : ∀ k, bK * m.blockSize ≤ k
+    exact (div_left_inj₀ hP.ne').mp (add_left_cancel hxe)
+  have hisDue : ∀ k, bK ≤ k
       → IsDue m f d w (fun _ => (L, 0)) r k (duePosition m f d w L r k) := by
     intro k hk
     refine ⟨hXB k hk, ?_⟩
     rw [hlevel]
     exact captured_duePosition hS L r k
-  refine ⟨max K (bK * m.blockSize), fun k hk => ?_⟩
+  refine ⟨max K bK, fun k hk => ?_⟩
   obtain ⟨h1, h2, h3⟩ := hK k (le_trans (le_max_left _ _) hk)
-  have hkK : bK * m.blockSize ≤ k := le_trans (le_max_right _ _) hk
+  have hkK : bK ≤ k := le_trans (le_max_right _ _) hk
   refine ⟨fun n b hkb hnb hne => ?_, ?_⟩
   · rcases h1 n b hkb hnb hne with hnone | ⟨x, hsome, hdx⟩
     · exact Or.inl hnone
@@ -1309,6 +1273,17 @@ def marginMost (m : GenerativeWorld H R) (f : Member H R) (d : Draw H R) (lookah
   latencyOf m f d L r - m.lead / Real.exp (d.deviceLogRate (some (m.device r)))
     - (((lookahead : ℕ) : ℝ) - 1) / (m.rate * Real.exp (d.deviceLogRate none))
 
+/-- For blocks of `B > 0` elements, element `n` lies between the first element
+`(n / B) * B` of its block `n / B` and the last one, `(n / B) * B + B - 1`, as real
+numbers. -/
+private theorem div_mul_bounds {B : ℕ} (hB : 0 < B) (n : ℕ) :
+    ((n / B : ℕ) : ℝ) * B ≤ n ∧ (n : ℝ) ≤ ((n / B : ℕ) : ℝ) * B + B - 1 := by
+  have h1 : ((n / B * B : ℕ) : ℝ) ≤ n := by exact_mod_cast Nat.div_mul_le_self n B
+  have h2 : ((n + 1 : ℕ) : ℝ) ≤ ((n / B * B + B : ℕ) : ℝ) := by
+    exact_mod_cast Nat.lt_div_mul_add hB
+  push_cast at h1 h2
+  exact ⟨h1, by linarith only [h2]⟩
+
 omit [DecidableEq H] in
 /-- **The margin of every output sample lies between two numbers that do not
 depend on the sample**, once the position that is due is past the start of
@@ -1317,106 +1292,64 @@ theorem margin_mem (hS : ConstantRates m f d w) (lookahead : ℕ+) (L : ℝ) (r 
     (k : ℕ) (hx0 : 0 ≤ duePosition m f d w L r k) :
     marginLeast m f d lookahead L r < margin m f d w lookahead L r k
       ∧ margin m f d w lookahead L r k ≤ marginMost m f d lookahead L r := by
-  have hρ := m.rate_pos
-  have hgc := Real.exp_pos (d.deviceLogRate none)
-  have hgr := Real.exp_pos (d.deviceLogRate (some (m.device r)))
-  have hrs := Real.exp_pos (d.logRate m.sender)
-  have hB := m.blockSize_pos
+  have hP : m.rate * Real.exp (d.deviceLogRate none) ≠ 0 :=
+    (mul_pos m.rate_pos (Real.exp_pos _)).ne'
   obtain ⟨x, hx⟩ : ∃ x, x = duePosition m f d w L r k := ⟨_, rfl⟩
   rw [← hx] at hx0
-  have ha1 : (1 : ℝ) ≤ ((lookahead : ℕ) : ℝ) := by exact_mod_cast lookahead.pos
-  have hy : 0 < x + ((lookahead : ℕ) : ℝ) := by linarith
-  have hceil : 0 < ⌈x + ((lookahead : ℕ) : ℝ)⌉₊ := Nat.ceil_pos.mpr hy
-  have hlt1 := Nat.ceil_lt_add_one hy.le
-  have hle1 := Nat.le_ceil (x + ((lookahead : ℕ) : ℝ))
-  obtain ⟨N, hN⟩ : ∃ N, N + 1 = ⌈x + ((lookahead : ℕ) : ℝ)⌉₊ := ⟨_, Nat.sub_add_cancel hceil⟩
-  have hNc : ((N : ℝ) + 1) = (⌈x + ((lookahead : ℕ) : ℝ)⌉₊ : ℝ) := by exact_mod_cast hN
-  have hNeed : neededBlock m lookahead x = N / m.blockSize := by
-    unfold neededBlock
-    rw [← hN, Nat.add_sub_cancel]
+  obtain ⟨N, hNeed, hNlt, hNle⟩ := neededBlock_spec m lookahead hx0
   -- The block of the output sample and the block of the frame, in real numbers.
   obtain ⟨β, hβ⟩ : ∃ β, β = k / m.blockSize := ⟨_, rfl⟩
   obtain ⟨c, hc⟩ : ∃ c, c = N / m.blockSize := ⟨_, rfl⟩
-  have hβ1 : (β : ℝ) * m.blockSize ≤ k := by
-    have := Nat.div_mul_le_self k m.blockSize
-    rw [← hβ] at this
-    exact_mod_cast this
-  have hβ2 : (k : ℝ) ≤ (β : ℝ) * m.blockSize + m.blockSize - 1 := by
-    have := Nat.lt_div_mul_add hB (a := k)
-    rw [← hβ] at this
-    have h' : k + 1 ≤ β * m.blockSize + m.blockSize := this
-    have h'' : ((k + 1 : ℕ) : ℝ) ≤ ((β * m.blockSize + m.blockSize : ℕ) : ℝ) := by
-      exact_mod_cast h'
-    push_cast at h''
-    linarith
-  have hc1 : (c : ℝ) * m.blockSize ≤ N := by
-    have := Nat.div_mul_le_self N m.blockSize
-    rw [← hc] at this
-    exact_mod_cast this
-  have hc2 : (N : ℝ) ≤ (c : ℝ) * m.blockSize + m.blockSize - 1 := by
-    have := Nat.lt_div_mul_add hB (a := N)
-    rw [← hc] at this
-    have h' : N + 1 ≤ c * m.blockSize + m.blockSize := this
-    have h'' : ((N + 1 : ℕ) : ℝ) ≤ ((c * m.blockSize + m.blockSize : ℕ) : ℝ) := by
-      exact_mod_cast h'
-    push_cast at h''
-    linarith
+  obtain ⟨hβ1, hβ2⟩ := div_mul_bounds m.blockSize_pos k
+  obtain ⟨hc1, hc2⟩ := div_mul_bounds m.blockSize_pos N
+  rw [← hβ] at hβ1 hβ2
+  rw [← hc] at hc1 hc2
   -- The margin, by the output sample's place in its block and the frame's place in its block.
   obtain ⟨u, hu⟩ : ∃ u, u = 1 / (m.rate * Real.exp (d.deviceLogRate (some (m.device r)))) :=
     ⟨_, rfl⟩
   obtain ⟨v, hv⟩ : ∃ v, v = 1 / (m.rate * Real.exp (d.deviceLogRate none)) := ⟨_, rfl⟩
   have hu0 : 0 < u := by
     rw [hu]
-    exact one_div_pos.mpr (mul_pos hρ hgr)
+    exact one_div_pos.mpr (mul_pos m.rate_pos (Real.exp_pos _))
   have hv0 : 0 < v := by
     rw [hv]
-    exact one_div_pos.mpr (mul_pos hρ hgc)
+    exact one_div_pos.mpr (mul_pos m.rate_pos (Real.exp_pos _))
   have hmargin : margin m f d w lookahead L r k
       = latencyOf m f d L r - m.lead / Real.exp (d.deviceLogRate (some (m.device r)))
         - ((k : ℝ) - (β : ℝ) * m.blockSize) * u
         - (((c : ℝ) + 1) * m.blockSize - 1 - x) * v := by
+    have hxv : x * (1 / (m.rate * Real.exp (d.deviceLogRate none)))
+        = (w.speaker r).out k - latencyOf m f d L r - w.source.capture 0 := by
+      rw [hx, duePosition, mul_one_div, mul_div_cancel_left₀ _ hP]
     have hask := hS.asked r β
-    rw [hS.builds.speaker_first, hS.out] at hask
-    have e : ((β * m.blockSize : ℕ) : ℝ) = (β : ℝ) * m.blockSize := by push_cast; ring
-    rw [e] at hask
-    have hxk : x = m.rate * Real.exp (d.deviceLogRate none)
-        * ((f.speakerStart (m.device r) - d.offset (m.host r)) / Real.exp (d.logRate (m.host r))
-            + (k : ℝ) / (m.rate * Real.exp (d.deviceLogRate (some (m.device r))))
-          - latencyOf m f d L r
-          - (f.captureStart - d.offset m.sender) / Real.exp (d.logRate m.sender)) := by
-      rw [hx, duePosition, hS.out, hS.capture 0]
-      simp only [Nat.cast_zero, zero_div, add_zero]
+    have hout := hS.out r ((w.speaker r).first β)
+    rw [hS.builds.speaker_first] at hask hout
+    push_cast at hout
+    have hcap := hS.capture 0
+    rw [Nat.cast_zero, zero_div, add_zero] at hcap
     unfold margin
-    rw [← hx, hNeed, ← hβ, ← hc, hS.handed, hu, hv, hxk]
-    have hask' : (w.speaker r).asked β
-        = (f.speakerStart (m.device r) - d.offset (m.host r)) / Real.exp (d.logRate (m.host r))
-          + (β : ℝ) * m.blockSize / (m.rate * Real.exp (d.deviceLogRate (some (m.device r))))
-          - m.lead / Real.exp (d.deviceLogRate (some (m.device r))) := by linarith
-    rw [hask']
-    field_simp
-    ring
+    rw [← hx, hNeed, ← hβ, ← hc, hS.handed, hu, hv]
+    linear_combination hout - hask - hxv - hS.out r k + hcap
   have h1 : 0 ≤ ((k : ℝ) - (β : ℝ) * m.blockSize) * u :=
-    mul_nonneg (by linarith) hu0.le
+    mul_nonneg (by linarith only [hβ1]) hu0.le
   have h2 : ((k : ℝ) - (β : ℝ) * m.blockSize) * u ≤ ((m.blockSize : ℝ) - 1) * u :=
-    mul_le_mul_of_nonneg_right (by linarith) hu0.le
+    mul_le_mul_of_nonneg_right (by linarith only [hβ2]) hu0.le
   have h3 : (((lookahead : ℕ) : ℝ) - 1) * v ≤ (((c : ℝ) + 1) * m.blockSize - 1 - x) * v :=
-    mul_le_mul_of_nonneg_right (by linarith) hv0.le
+    mul_le_mul_of_nonneg_right (by linarith only [hc2, hNle]) hv0.le
   have h4 : (((c : ℝ) + 1) * m.blockSize - 1 - x) * v
       < (((lookahead : ℕ) : ℝ) + (m.blockSize : ℝ) - 1) * v :=
-    mul_lt_mul_of_pos_right (by linarith) hv0
+    mul_lt_mul_of_pos_right (by linarith only [hc1, hNlt]) hv0
   have eL : marginLeast m f d lookahead L r
       = latencyOf m f d L r - m.lead / Real.exp (d.deviceLogRate (some (m.device r)))
         - ((m.blockSize : ℝ) - 1) * u
         - (((lookahead : ℕ) : ℝ) + (m.blockSize : ℝ) - 1) * v := by
-    rw [marginLeast, hu, hv]
-    ring
+    rw [marginLeast, hu, hv, mul_one_div, mul_one_div]
   have eM : marginMost m f d lookahead L r
       = latencyOf m f d L r - m.lead / Real.exp (d.deviceLogRate (some (m.device r)))
         - (((lookahead : ℕ) : ℝ) - 1) * v := by
-    rw [marginMost, hv]
-    ring
+    rw [marginMost, hv, mul_one_div]
   rw [hmargin, eL, eM]
-  constructor <;> linarith
+  constructor <;> linarith only [h1, h2, h3, h4]
 
 /-- **An output sample plays if and only if the block it needs takes less
 than the sample's margin.** The statement of `speaker_plays` in terms of the
@@ -1435,27 +1368,22 @@ theorem plays_eq_of_margin (hS : ConstantRates m f d w) (lookahead : ℕ+)
             < margin m f d w lookahead L r k
           then some (duePosition m f d w L r k) else none := by
   obtain ⟨K, hK⟩ := speaker_plays p hS lookahead hdev L hps hnodup hcopies r hnos hpsp hline
-  obtain ⟨bK, hbK⟩ := hS.asked_unbounded r (latencyOf m f d L r + w.source.capture 0)
-  refine ⟨max K (bK * m.blockSize), fun k hk => ⟨?_, ?_⟩⟩
-  · have hkK := le_trans (le_max_right _ _) hk
-    have hout : (w.speaker r).out ((w.speaker r).first bK) ≤ (w.speaker r).out k :=
-      (w.speaker r).out_strictMono.monotone (by rw [hS.builds.speaker_first]; exact hkK)
-    have hask := hS.asked_lt_out r bK
-    unfold duePosition
-    exact mul_nonneg (mul_pos m.rate_pos (Real.exp_pos _)).le (by linarith)
-  · rw [hK k (le_trans (le_max_left _ _) hk)]
-    have hiff : d.arrival f m.sender (m.host r)
-          (w.source.handed (neededBlock m lookahead (duePosition m f d w L r k)))
-          < (w.speaker r).asked (k / m.blockSize)
-        ↔ blockDelay m f d w r (neededBlock m lookahead (duePosition m f d w L r k))
-          < margin m f d w lookahead L r k := by
-      unfold blockDelay margin
-      constructor <;> intro h <;> linarith
-    split_ifs with h1 h2 h2
-    · rfl
-    · exact absurd (hiff.mp h1) h2
-    · exact absurd (hiff.mpr h2) h1
-    · rfl
+  obtain ⟨bK, hbK⟩ : ∃ bK : ℕ, ∀ k, bK ≤ k → 0 ≤ duePosition m f d w L r k :=
+    exists_le_mul_out hS r (mul_pos m.rate_pos (Real.exp_pos _)) _ _ _
+  refine ⟨max K bK, fun k hk => ⟨hbK k (le_trans (le_max_right _ _) hk), ?_⟩⟩
+  rw [hK k (le_trans (le_max_left _ _) hk)]
+  have hiff : d.arrival f m.sender (m.host r)
+        (w.source.handed (neededBlock m lookahead (duePosition m f d w L r k)))
+        < (w.speaker r).asked (k / m.blockSize)
+      ↔ blockDelay m f d w r (neededBlock m lookahead (duePosition m f d w L r k))
+        < margin m f d w lookahead L r k := by
+    unfold blockDelay margin
+    exact (sub_lt_sub_iff_right _).symm
+  split_ifs with h1 h2 h2
+  · rfl
+  · exact absurd (hiff.mp h1) h2
+  · exact absurd (hiff.mpr h2) h1
+  · rfl
 
 /-- **A block that takes at most the least margin is in time, and one that
 takes at least the largest margin is late.** From some output sample on: if

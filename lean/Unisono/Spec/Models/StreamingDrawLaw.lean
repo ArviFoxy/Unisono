@@ -20,7 +20,7 @@ disturbances active simultaneously:
 
 * `measurable_draw`, `measurable_part`, `Prior.aemeasurable`.
 * `Draw.ofParts`, `Draw.ofParts_eq`, `measurable_ofParts`: rebuilding a draw
-  measurably from its fourteen independent parts.
+  measurably from its twenty-four independent parts.
 * `Prior.map_draw_eq`: any two random worlds of the same member `f` induce
   the same pushforward law `P.map D = P'.map D'`.
 * `expectedCost_eq_canonical`: any solution with `measurableCost` has the
@@ -39,42 +39,62 @@ open GenerativeWorld (Orientation refOrientation pairOf refOrientation_pairOf)
 
 variable {H : Type} {R : ℕ}
 
-/-! ## Measurability of the fourteen parts of a draw -/
+/-! ## Measurability of the twenty-four parts of a draw -/
 
-theorem measurable_draw_tuple : Measurable fun d : Draw H R =>
-    (d.split, d.offset, d.logRate, d.wander, d.deviceLogRate, d.deviceWander, d.reportError,
-      d.deviceJitter, d.jitterCount, d.jitterLevel, d.linkPaused, d.outage, d.dropped,
-      d.hostPaused) :=
-  comap_measurable _
+theorem measurable_draw_core : Measurable (Draw.toCore (H := H) (R := R)) :=
+  (comap_measurable _).mono le_sup_left le_rfl
+
+theorem measurable_draw_ext : Measurable (Draw.toExt (H := H) (R := R)) :=
+  (comap_measurable _).mono le_sup_right le_rfl
 
 theorem measurable_draw_split : Measurable fun d : Draw H R => d.split :=
-  measurable_draw_tuple.fst
+  measurable_draw_core.fst
 theorem measurable_draw_offset : Measurable fun d : Draw H R => d.offset :=
-  measurable_draw_tuple.snd.fst
+  measurable_draw_core.snd.fst
 theorem measurable_draw_logRate : Measurable fun d : Draw H R => d.logRate :=
-  measurable_draw_tuple.snd.snd.fst
+  measurable_draw_core.snd.snd.fst
 theorem measurable_draw_wander : Measurable fun d : Draw H R => d.wander :=
-  measurable_draw_tuple.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.fst
 theorem measurable_draw_deviceLogRate : Measurable fun d : Draw H R => d.deviceLogRate :=
-  measurable_draw_tuple.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.fst
 theorem measurable_draw_deviceWander : Measurable fun d : Draw H R => d.deviceWander :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.snd.fst
 theorem measurable_draw_reportError : Measurable fun d : Draw H R => d.reportError :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.snd.snd.fst
 theorem measurable_draw_deviceJitter : Measurable fun d : Draw H R => d.deviceJitter :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.snd.snd.snd.fst
 theorem measurable_draw_jitterCount : Measurable fun d : Draw H R => d.jitterCount :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.snd.snd.snd.snd.fst
 theorem measurable_draw_jitterLevel : Measurable fun d : Draw H R => d.jitterLevel :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
 theorem measurable_draw_linkPaused : Measurable fun d : Draw H R => d.linkPaused :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
 theorem measurable_draw_outage : Measurable fun d : Draw H R => d.outage :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
 theorem measurable_draw_dropped : Measurable fun d : Draw H R => d.dropped :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
+  measurable_draw_core.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
 theorem measurable_draw_hostPaused : Measurable fun d : Draw H R => d.hostPaused :=
-  measurable_draw_tuple.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd
+  measurable_draw_core.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd
+theorem measurable_draw_reportQuant : Measurable fun d : Draw H R => d.reportQuant :=
+  measurable_draw_ext.fst
+theorem measurable_draw_reportOutlier : Measurable fun d : Draw H R => d.reportOutlier :=
+  measurable_draw_ext.snd.fst
+theorem measurable_draw_txJitterCount : Measurable fun d : Draw H R => d.txJitterCount :=
+  measurable_draw_ext.snd.snd.fst
+theorem measurable_draw_txJitterLevel : Measurable fun d : Draw H R => d.txJitterLevel :=
+  measurable_draw_ext.snd.snd.snd.fst
+theorem measurable_draw_rxJitterCount : Measurable fun d : Draw H R => d.rxJitterCount :=
+  measurable_draw_ext.snd.snd.snd.snd.fst
+theorem measurable_draw_rxJitterLevel : Measurable fun d : Draw H R => d.rxJitterLevel :=
+  measurable_draw_ext.snd.snd.snd.snd.snd.fst
+theorem measurable_draw_pktJitter : Measurable fun d : Draw H R => d.pktJitter :=
+  measurable_draw_ext.snd.snd.snd.snd.snd.snd.fst
+theorem measurable_draw_mediumStorm : Measurable fun d : Draw H R => d.mediumStorm :=
+  measurable_draw_ext.snd.snd.snd.snd.snd.snd.snd.fst
+theorem measurable_draw_stormLoss : Measurable fun d : Draw H R => d.stormLoss :=
+  measurable_draw_ext.snd.snd.snd.snd.snd.snd.snd.snd.fst
+theorem measurable_draw_channelStorm : Measurable fun d : Draw H R => d.channelStorm :=
+  measurable_draw_ext.snd.snd.snd.snd.snd.snd.snd.snd.snd
 
 theorem measurable_draw {α : Type*} [MeasurableSpace α] {g : α → Draw H R}
     (h1 : Measurable fun a => (g a).split) (h2 : Measurable fun a => (g a).offset)
@@ -86,11 +106,31 @@ theorem measurable_draw {α : Type*} [MeasurableSpace α] {g : α → Draw H R}
     (h9 : Measurable fun a => (g a).jitterCount)
     (h10 : Measurable fun a => (g a).jitterLevel)
     (h11 : Measurable fun a => (g a).linkPaused) (h12 : Measurable fun a => (g a).outage)
-    (h13 : Measurable fun a => (g a).dropped) (h14 : Measurable fun a => (g a).hostPaused) :
-    Measurable g :=
-  measurable_comap_iff.mpr (h1.prodMk (h2.prodMk (h3.prodMk (h4.prodMk (h5.prodMk
-    (h6.prodMk (h7.prodMk (h8.prodMk (h9.prodMk (h10.prodMk (h11.prodMk
-      (h12.prodMk (h13.prodMk h14)))))))))))))
+    (h13 : Measurable fun a => (g a).dropped) (h14 : Measurable fun a => (g a).hostPaused)
+    (h15 : Measurable fun a => (g a).reportQuant)
+    (h16 : Measurable fun a => (g a).reportOutlier)
+    (h17 : Measurable fun a => (g a).txJitterCount)
+    (h18 : Measurable fun a => (g a).txJitterLevel)
+    (h19 : Measurable fun a => (g a).rxJitterCount)
+    (h20 : Measurable fun a => (g a).rxJitterLevel)
+    (h21 : Measurable fun a => (g a).pktJitter)
+    (h22 : Measurable fun a => (g a).mediumStorm)
+    (h23 : Measurable fun a => (g a).stormLoss)
+    (h24 : Measurable fun a => (g a).channelStorm) :
+    Measurable g := by
+  have hcore : Measurable fun a => (g a).toCore :=
+    h1.prodMk (h2.prodMk (h3.prodMk (h4.prodMk (h5.prodMk
+      (h6.prodMk (h7.prodMk (h8.prodMk (h9.prodMk (h10.prodMk (h11.prodMk
+        (h12.prodMk (h13.prodMk h14))))))))))))
+  have hext : Measurable fun a => (g a).toExt :=
+    h15.prodMk (h16.prodMk (h17.prodMk (h18.prodMk (h19.prodMk (h20.prodMk
+      (h21.prodMk (h22.prodMk (h23.prodMk h24))))))))
+  refine measurable_iff_comap_le.mpr ?_
+  change MeasurableSpace.comap g
+    (MeasurableSpace.comap (Draw.toCore (H := H) (R := R)) inferInstance
+      ⊔ MeasurableSpace.comap (Draw.toExt (H := H) (R := R)) inferInstance) ≤ _
+  rw [MeasurableSpace.comap_sup, MeasurableSpace.comap_comp, MeasurableSpace.comap_comp]
+  exact sup_le hcore.comap_le hext.comap_le
 
 theorem measurable_part (o : Orientation H) (p : Part H R) :
     Measurable fun d : Draw H R => d.part o p := by
@@ -120,10 +160,22 @@ theorem measurable_part (o : Orientation H) (p : Part H R) :
     exact (measurable_pi_apply q).comp ((measurable_pi_apply j).comp
       ((measurable_pi_apply i).comp measurable_draw_dropped))
   | hostPaused h => exact (measurable_pi_apply h).comp measurable_draw_hostPaused
+  | reportQuant x => exact (measurable_pi_apply x).comp measurable_draw_reportQuant
+  | reportOutlier x => exact (measurable_pi_apply x).comp measurable_draw_reportOutlier
+  | txJitterCount h => exact (measurable_pi_apply h).comp measurable_draw_txJitterCount
+  | txJitterLevel h => exact (measurable_pi_apply h).comp measurable_draw_txJitterLevel
+  | rxJitterCount h => exact (measurable_pi_apply h).comp measurable_draw_rxJitterCount
+  | rxJitterLevel h => exact (measurable_pi_apply h).comp measurable_draw_rxJitterLevel
+  | pktJitter i j =>
+    exact (measurable_pi_apply j).comp ((measurable_pi_apply i).comp measurable_draw_pktJitter)
+  | mediumStorm h => exact (measurable_pi_apply h).comp measurable_draw_mediumStorm
+  | stormLoss i j =>
+    exact (measurable_pi_apply j).comp ((measurable_pi_apply i).comp measurable_draw_stormLoss)
+  | channelStorm => exact measurable_draw_channelStorm
 
-/-! ## Rebuilding a draw from its fourteen parts -/
+/-! ## Rebuilding a draw from its twenty-four parts -/
 
-/-- Rebuild a draw from a dependent assignment to all fourteen parts (with
+/-- Rebuild a draw from a dependent assignment to all twenty-four parts (with
 unordered host pairs oriented by `refOrientation H`). -/
 def Draw.ofParts [DecidableEq H] (x : (p : Part H R) → p.Val) : Draw H R where
   split := fun i j =>
@@ -144,6 +196,16 @@ def Draw.ofParts [DecidableEq H] (x : (p : Part H R) → p.Val) : Draw H R where
   outage := fun i j => x (.outage i j)
   dropped := fun i j q => x (.dropped i j q)
   hostPaused := fun h => x (.hostPaused h)
+  reportQuant := fun d => x (.reportQuant d)
+  reportOutlier := fun d => x (.reportOutlier d)
+  txJitterCount := fun h => x (.txJitterCount h)
+  txJitterLevel := fun h => x (.txJitterLevel h)
+  rxJitterCount := fun h => x (.rxJitterCount h)
+  rxJitterLevel := fun h => x (.rxJitterLevel h)
+  pktJitter := fun i j => x (.pktJitter i j)
+  mediumStorm := fun h => x (.mediumStorm h)
+  stormLoss := fun i j => x (.stormLoss i j)
+  channelStorm := x .channelStorm
 
 theorem Draw.ofParts_eq [DecidableEq H] (d : Draw H R)
     (hswap : ∀ i j, d.split i j + d.split j i = 1) :
@@ -197,6 +259,18 @@ theorem measurable_ofParts [DecidableEq H] :
     (measurable_pi_iff.mpr fun i => measurable_pi_iff.mpr fun j =>
       measurable_pi_iff.mpr fun q => measurable_pi_apply (Part.dropped i j q))
     (measurable_pi_iff.mpr fun h => measurable_pi_apply (Part.hostPaused h))
+    (measurable_pi_iff.mpr fun d => measurable_pi_apply (Part.reportQuant d))
+    (measurable_pi_iff.mpr fun d => measurable_pi_apply (Part.reportOutlier d))
+    (measurable_pi_iff.mpr fun h => measurable_pi_apply (Part.txJitterCount h))
+    (measurable_pi_iff.mpr fun h => measurable_pi_apply (Part.txJitterLevel h))
+    (measurable_pi_iff.mpr fun h => measurable_pi_apply (Part.rxJitterCount h))
+    (measurable_pi_iff.mpr fun h => measurable_pi_apply (Part.rxJitterLevel h))
+    (measurable_pi_iff.mpr fun i => measurable_pi_iff.mpr fun j =>
+      measurable_pi_apply (Part.pktJitter i j))
+    (measurable_pi_iff.mpr fun h => measurable_pi_apply (Part.mediumStorm h))
+    (measurable_pi_iff.mpr fun i => measurable_pi_iff.mpr fun j =>
+      measurable_pi_apply (Part.stormLoss i j))
+    (measurable_pi_apply Part.channelStorm)
   refine measurable_pi_iff.mpr fun i => measurable_pi_iff.mpr fun j => ?_
   by_cases h : i = j
   · have hc : (fun x : (p : Part H R) → p.Val => (Draw.ofParts x).split i j) = fun _ => 1 / 2 :=
@@ -226,7 +300,18 @@ structure Draw.Shaped {m : Told H R} (f : Member m) (d : Draw H R) : Prop where
   deviceLogRate_mem : ∀ x, d.deviceLogRate x ∈ Set.Icc (-f.rateSpread) f.rateSpread
   deviceWander_continuous : ∀ x k, Continuous (d.deviceWander x k)
   reportError_continuous : ∀ x, Continuous (d.reportError x)
+  reportQuant_mem : ∀ x b,
+    d.reportQuant x b ∈ Set.Icc (-(m.reportQuantum x / 2)) (m.reportQuantum x / 2)
   deviceJitter_nonneg : ∀ x b, 0 ≤ d.deviceJitter x b
+  txJitterLevel_nonneg : ∀ h n, 0 ≤ d.txJitterLevel h n
+  txJitterCount_zero : ∀ h, d.txJitterCount h 0 = 0
+  txJitterCount_monotone : ∀ h, Monotone (d.txJitterCount h)
+  txJitterCount_right : ∀ h t, ContinuousWithinAt (d.txJitterCount h) (Set.Ici t) t
+  rxJitterLevel_nonneg : ∀ h n, 0 ≤ d.rxJitterLevel h n
+  rxJitterCount_zero : ∀ h, d.rxJitterCount h 0 = 0
+  rxJitterCount_monotone : ∀ h, Monotone (d.rxJitterCount h)
+  rxJitterCount_right : ∀ h t, ContinuousWithinAt (d.rxJitterCount h) (Set.Ici t) t
+  pktJitter_nonneg : ∀ i j q, 0 ≤ d.pktJitter i j q
   jitterLevel_nonneg : ∀ i j n, 0 ≤ d.jitterLevel i j n
   jitterCount_zero : ∀ i j, d.jitterCount i j 0 = 0
   jitterCount_monotone : ∀ i j, Monotone (d.jitterCount i j)
@@ -240,6 +325,15 @@ structure Draw.Shaped {m : Told H R} (f : Member m) (d : Draw H R) : Prop where
   hostPaused_zero : ∀ h, d.hostPaused h 0 = 0
   hostPaused_monotone : ∀ h, Monotone (d.hostPaused h)
   hostPaused_right : ∀ h t, ContinuousWithinAt (d.hostPaused h) (Set.Ici t) t
+  mediumStorm_zero : ∀ h, d.mediumStorm h 0 = 0
+  mediumStorm_monotone : ∀ h, Monotone (d.mediumStorm h)
+  mediumStorm_right : ∀ h t, ContinuousWithinAt (d.mediumStorm h) (Set.Ici t) t
+  stormLoss_zero : ∀ i j, d.stormLoss i j 0 = 0
+  stormLoss_monotone : ∀ i j, Monotone (d.stormLoss i j)
+  stormLoss_right : ∀ i j t, ContinuousWithinAt (d.stormLoss i j) (Set.Ici t) t
+  channelStorm_zero : d.channelStorm 0 = 0
+  channelStorm_monotone : Monotone d.channelStorm
+  channelStorm_right : ∀ t, ContinuousWithinAt d.channelStorm (Set.Ici t) t
 
 section PriorProps
 
@@ -254,7 +348,17 @@ theorem Prior.shaped (hD : Prior m f P D) (ω : Ω) : (D ω).Shaped f where
   deviceLogRate_mem := hD.deviceLogRate_mem ω
   deviceWander_continuous := hD.deviceWander_continuous ω
   reportError_continuous := hD.reportError_continuous ω
+  reportQuant_mem := hD.reportQuant_mem ω
   deviceJitter_nonneg := hD.deviceJitter_nonneg ω
+  txJitterLevel_nonneg := hD.txJitterLevel_nonneg ω
+  txJitterCount_zero := fun h => (hD.txJitterCount_law h).zero ω
+  txJitterCount_monotone := fun h => (hD.txJitterCount_law h).monotone ω
+  txJitterCount_right := fun h t => (hD.txJitterCount_law h).rightContinuous ω t
+  rxJitterLevel_nonneg := hD.rxJitterLevel_nonneg ω
+  rxJitterCount_zero := fun h => (hD.rxJitterCount_law h).zero ω
+  rxJitterCount_monotone := fun h => (hD.rxJitterCount_law h).monotone ω
+  rxJitterCount_right := fun h t => (hD.rxJitterCount_law h).rightContinuous ω t
+  pktJitter_nonneg := hD.pktJitter_nonneg ω
   jitterLevel_nonneg := hD.jitterLevel_nonneg ω
   jitterCount_zero := fun i j => (hD.jitterCount_law i j).zero ω
   jitterCount_monotone := fun i j => (hD.jitterCount_law i j).monotone ω
@@ -268,6 +372,15 @@ theorem Prior.shaped (hD : Prior m f P D) (ω : Ω) : (D ω).Shaped f where
   hostPaused_zero := fun h => (hD.hostPaused_law h).zero ω
   hostPaused_monotone := fun h => (hD.hostPaused_law h).monotone ω
   hostPaused_right := fun h t => (hD.hostPaused_law h).rightContinuous ω t
+  mediumStorm_zero := fun h => (hD.mediumStorm_law h).zero ω
+  mediumStorm_monotone := fun h => (hD.mediumStorm_law h).monotone ω
+  mediumStorm_right := fun h t => (hD.mediumStorm_law h).rightContinuous ω t
+  stormLoss_zero := fun i j => (hD.stormLoss_law i j).zero ω
+  stormLoss_monotone := fun i j => (hD.stormLoss_law i j).monotone ω
+  stormLoss_right := fun i j t => (hD.stormLoss_law i j).rightContinuous ω t
+  channelStorm_zero := hD.channelStorm_law.zero ω
+  channelStorm_monotone := hD.channelStorm_law.monotone ω
+  channelStorm_right := fun t => hD.channelStorm_law.rightContinuous ω t
 
 theorem IsEpisodePath.hasIncrementLaws {rate : ℝ} {F : Measure ℝ} {X : Time → Ω → ℝ}
     (hX : IsEpisodePath rate F X P) :
@@ -324,35 +437,77 @@ theorem Prior.aemeasurable [Countable H] (hD : Prior m f P D) : AEMeasurable D P
       aemeasurable_pi_iff.mpr fun q => (hD.dropped_law i j q).aemeasurable
   have hhost : AEMeasurable (fun ω => (D ω).hostPaused) P :=
     aemeasurable_pi_iff.mpr fun h => (hD.hostPaused_law h).aemeasurable_path
-  have htuple := hsplit.prodMk (hoffset.prodMk (hlogRate.prodMk (hwander.prodMk
-    (hdevlog.prodMk (hdevwander.prodMk (herr.prodMk (hdevj.prodMk (hcount.prodMk (hlevel.prodMk
-      (hlink.prodMk (hout.prodMk (hdrop.prodMk hhost))))))))))))
-  have hmk := htuple.measurable_mk
+  have hquant : AEMeasurable (fun ω => (D ω).reportQuant) P :=
+    aemeasurable_pi_iff.mpr fun x => (hD.reportQuant_law x).aemeasurable
+  have houtl : AEMeasurable (fun ω => (D ω).reportOutlier) P :=
+    aemeasurable_pi_iff.mpr fun x => (hD.reportOutlier_law x).aemeasurable
+  have htxc : AEMeasurable (fun ω => (D ω).txJitterCount) P :=
+    aemeasurable_pi_iff.mpr fun h => (hD.txJitterCount_law h).aemeasurable_path
+  have htxl : AEMeasurable (fun ω => (D ω).txJitterLevel) P :=
+    aemeasurable_pi_iff.mpr fun h => (hD.txJitterLevel_law h).aemeasurable
+  have hrxc : AEMeasurable (fun ω => (D ω).rxJitterCount) P :=
+    aemeasurable_pi_iff.mpr fun h => (hD.rxJitterCount_law h).aemeasurable_path
+  have hrxl : AEMeasurable (fun ω => (D ω).rxJitterLevel) P :=
+    aemeasurable_pi_iff.mpr fun h => (hD.rxJitterLevel_law h).aemeasurable
+  have hpkt : AEMeasurable (fun ω => (D ω).pktJitter) P :=
+    aemeasurable_pi_iff.mpr fun i => aemeasurable_pi_iff.mpr fun j =>
+      (hD.pktJitter_law i j).aemeasurable
+  have hstorm : AEMeasurable (fun ω => (D ω).mediumStorm) P :=
+    aemeasurable_pi_iff.mpr fun h => (hD.mediumStorm_law h).aemeasurable_path
+  have hsloss : AEMeasurable (fun ω => (D ω).stormLoss) P :=
+    aemeasurable_pi_iff.mpr fun i => aemeasurable_pi_iff.mpr fun j =>
+      (hD.stormLoss_law i j).aemeasurable_path
+  have hchst : AEMeasurable (fun ω => (D ω).channelStorm) P :=
+    hD.channelStorm_law.aemeasurable_path
+  have hcore : AEMeasurable (fun ω => (D ω).toCore) P :=
+    hsplit.prodMk (hoffset.prodMk (hlogRate.prodMk (hwander.prodMk
+      (hdevlog.prodMk (hdevwander.prodMk (herr.prodMk (hdevj.prodMk (hcount.prodMk (hlevel.prodMk
+        (hlink.prodMk (hout.prodMk (hdrop.prodMk hhost))))))))))))
+  have hext : AEMeasurable (fun ω => (D ω).toExt) P :=
+    hquant.prodMk (houtl.prodMk (htxc.prodMk (htxl.prodMk (hrxc.prodMk (hrxl.prodMk
+      (hpkt.prodMk (hstorm.prodMk (hsloss.prodMk hchst))))))))
+  have hcmk := hcore.measurable_mk
+  have hemk := hext.measurable_mk
   refine ⟨fun ω =>
-    { split := (htuple.mk _ ω).1
-      offset := (htuple.mk _ ω).2.1
-      logRate := (htuple.mk _ ω).2.2.1
-      wander := (htuple.mk _ ω).2.2.2.1
-      deviceLogRate := (htuple.mk _ ω).2.2.2.2.1
-      deviceWander := (htuple.mk _ ω).2.2.2.2.2.1
-      reportError := (htuple.mk _ ω).2.2.2.2.2.2.1
-      deviceJitter := (htuple.mk _ ω).2.2.2.2.2.2.2.1
-      jitterCount := (htuple.mk _ ω).2.2.2.2.2.2.2.2.1
-      jitterLevel := (htuple.mk _ ω).2.2.2.2.2.2.2.2.2.1
-      linkPaused := (htuple.mk _ ω).2.2.2.2.2.2.2.2.2.2.1
-      outage := (htuple.mk _ ω).2.2.2.2.2.2.2.2.2.2.2.1
-      dropped := (htuple.mk _ ω).2.2.2.2.2.2.2.2.2.2.2.2.1
-      hostPaused := (htuple.mk _ ω).2.2.2.2.2.2.2.2.2.2.2.2.2 }, ?_, ?_⟩
-  · exact measurable_draw hmk.fst hmk.snd.fst hmk.snd.snd.fst hmk.snd.snd.snd.fst
-      hmk.snd.snd.snd.snd.fst hmk.snd.snd.snd.snd.snd.fst hmk.snd.snd.snd.snd.snd.snd.fst
-      hmk.snd.snd.snd.snd.snd.snd.snd.fst hmk.snd.snd.snd.snd.snd.snd.snd.snd.fst
-      hmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
-      hmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
-      hmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
-      hmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
-      hmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd
-  · filter_upwards [htuple.ae_eq_mk] with ω hω
-    rw [← hω]
+    { split := (hcore.mk _ ω).1
+      offset := (hcore.mk _ ω).2.1
+      logRate := (hcore.mk _ ω).2.2.1
+      wander := (hcore.mk _ ω).2.2.2.1
+      deviceLogRate := (hcore.mk _ ω).2.2.2.2.1
+      deviceWander := (hcore.mk _ ω).2.2.2.2.2.1
+      reportError := (hcore.mk _ ω).2.2.2.2.2.2.1
+      deviceJitter := (hcore.mk _ ω).2.2.2.2.2.2.2.1
+      jitterCount := (hcore.mk _ ω).2.2.2.2.2.2.2.2.1
+      jitterLevel := (hcore.mk _ ω).2.2.2.2.2.2.2.2.2.1
+      linkPaused := (hcore.mk _ ω).2.2.2.2.2.2.2.2.2.2.1
+      outage := (hcore.mk _ ω).2.2.2.2.2.2.2.2.2.2.2.1
+      dropped := (hcore.mk _ ω).2.2.2.2.2.2.2.2.2.2.2.2.1
+      hostPaused := (hcore.mk _ ω).2.2.2.2.2.2.2.2.2.2.2.2.2
+      reportQuant := (hext.mk _ ω).1
+      reportOutlier := (hext.mk _ ω).2.1
+      txJitterCount := (hext.mk _ ω).2.2.1
+      txJitterLevel := (hext.mk _ ω).2.2.2.1
+      rxJitterCount := (hext.mk _ ω).2.2.2.2.1
+      rxJitterLevel := (hext.mk _ ω).2.2.2.2.2.1
+      pktJitter := (hext.mk _ ω).2.2.2.2.2.2.1
+      mediumStorm := (hext.mk _ ω).2.2.2.2.2.2.2.1
+      stormLoss := (hext.mk _ ω).2.2.2.2.2.2.2.2.1
+      channelStorm := (hext.mk _ ω).2.2.2.2.2.2.2.2.2 }, ?_, ?_⟩
+  · exact measurable_draw hcmk.fst hcmk.snd.fst hcmk.snd.snd.fst hcmk.snd.snd.snd.fst
+      hcmk.snd.snd.snd.snd.fst hcmk.snd.snd.snd.snd.snd.fst hcmk.snd.snd.snd.snd.snd.snd.fst
+      hcmk.snd.snd.snd.snd.snd.snd.snd.fst hcmk.snd.snd.snd.snd.snd.snd.snd.snd.fst
+      hcmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
+      hcmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
+      hcmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
+      hcmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.fst
+      hcmk.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd.snd
+      hemk.fst hemk.snd.fst hemk.snd.snd.fst hemk.snd.snd.snd.fst
+      hemk.snd.snd.snd.snd.fst hemk.snd.snd.snd.snd.snd.fst hemk.snd.snd.snd.snd.snd.snd.fst
+      hemk.snd.snd.snd.snd.snd.snd.snd.fst hemk.snd.snd.snd.snd.snd.snd.snd.snd.fst
+      hemk.snd.snd.snd.snd.snd.snd.snd.snd.snd
+  · filter_upwards [hcore.ae_eq_mk, hext.ae_eq_mk] with ω hωc hωe
+    rw [← hωc, ← hωe]
+    rfl
 
 /-! ## Uniqueness of Gaussian process laws across probability spaces -/
 
@@ -476,6 +631,36 @@ theorem Prior.map_part_eq (hD : Prior m f P D) (hD' : Prior m f P' D') (o : Orie
     exact (hD.hostPaused_law h).hasIncrementLaws.map_path_eq
       (hD'.hostPaused_law h).hasIncrementLaws
       (hD.hostPaused_law h).aemeasurable_path (hD'.hostPaused_law h).aemeasurable_path
+  | reportQuant x =>
+    exact (hD.reportQuant_law x).map_eq.trans (hD'.reportQuant_law x).map_eq.symm
+  | reportOutlier x =>
+    exact (hD.reportOutlier_law x).map_eq.trans (hD'.reportOutlier_law x).map_eq.symm
+  | txJitterCount h =>
+    exact (hD.txJitterCount_law h).hasIncrementLaws.map_path_eq
+      (hD'.txJitterCount_law h).hasIncrementLaws
+      (hD.txJitterCount_law h).aemeasurable_path (hD'.txJitterCount_law h).aemeasurable_path
+  | txJitterLevel h =>
+    exact (hD.txJitterLevel_law h).map_eq.trans (hD'.txJitterLevel_law h).map_eq.symm
+  | rxJitterCount h =>
+    exact (hD.rxJitterCount_law h).hasIncrementLaws.map_path_eq
+      (hD'.rxJitterCount_law h).hasIncrementLaws
+      (hD.rxJitterCount_law h).aemeasurable_path (hD'.rxJitterCount_law h).aemeasurable_path
+  | rxJitterLevel h =>
+    exact (hD.rxJitterLevel_law h).map_eq.trans (hD'.rxJitterLevel_law h).map_eq.symm
+  | pktJitter i j =>
+    exact (hD.pktJitter_law i j).map_eq.trans (hD'.pktJitter_law i j).map_eq.symm
+  | mediumStorm h =>
+    exact (hD.mediumStorm_law h).hasIncrementLaws.map_path_eq
+      (hD'.mediumStorm_law h).hasIncrementLaws
+      (hD.mediumStorm_law h).aemeasurable_path (hD'.mediumStorm_law h).aemeasurable_path
+  | stormLoss i j =>
+    exact (hD.stormLoss_law i j).hasIncrementLaws.map_path_eq
+      (hD'.stormLoss_law i j).hasIncrementLaws
+      (hD.stormLoss_law i j).aemeasurable_path (hD'.stormLoss_law i j).aemeasurable_path
+  | channelStorm =>
+    exact hD.channelStorm_law.hasIncrementLaws.map_path_eq
+      hD'.channelStorm_law.hasIncrementLaws
+      hD.channelStorm_law.aemeasurable_path hD'.channelStorm_law.aemeasurable_path
 
 /-- **All random worlds of a member have the exact same law on `Draw H R`**,
 with all disturbances, multi-scale clock wander, device callback jitter and

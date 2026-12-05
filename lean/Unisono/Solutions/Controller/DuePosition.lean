@@ -131,9 +131,9 @@ theorem duePos_sub_mem {A : H → H → Time → Time}
   have hs1 := hK.share_lt_one
   obtain ⟨hn, hb0, hb1⟩ := hK.nominal_pos
   have hmonoE := dueEdge_strictMono (p := p) (rules := rules) (w := w) (lookahead := lookahead)
-    (q := q) hs0 hs1 hK.nominal_pos hprog
+    (q := q) hs0 hs1 hK.nominal_pos hK.noLoss.keeps hprog
   have hslope := fun c => dueSlope_mem (p := p) (rules := rules) (w := w)
-    (lookahead := lookahead) (q := q) hs0 hs1 hK.nominal_pos hprog c
+    (lookahead := lookahead) (q := q) hs0 hs1 hK.nominal_pos hK.noLoss.keeps hprog c
   have hσlo : 0 < (1 - share) * (kn.nominal * (1 - kn.bound)) :=
     mul_pos (by linarith) (mul_pos hn (by linarith))
   have hσhi : 0 < (1 + share) * (kn.nominal * (1 + kn.bound)) :=
@@ -169,7 +169,7 @@ theorem duePos_sub_mem {A : H → H → Time → Time}
   have hz2 : z ≤ w.source.first (b + 1) := by
     rw [hz, hcast b, add_le_add_iff_left, div_le_iff₀ (hpos b)]
     have := dueEdge_succ (p := p) (rules := rules) (w := w) (lookahead := lookahead) (q := q)
-      (share := share) (kn := kn) hprog b
+      (share := share) (kn := kn) hK.noLoss.keeps hprog b
     linarith
   have hz1' : (w.source.first b' : ℝ) ≤ z' := by
     rw [hz']
@@ -179,7 +179,7 @@ theorem duePos_sub_mem {A : H → H → Time → Time}
   have hz2' : z' ≤ w.source.first (b' + 1) := by
     rw [hz', hcast b', add_le_add_iff_left, div_le_iff₀ (hpos b')]
     have := dueEdge_succ (p := p) (rules := rules) (w := w) (lookahead := lookahead) (q := q)
-      (share := share) (kn := kn) hprog b'
+      (share := share) (kn := kn) hK.noLoss.keeps hprog b'
     linarith
   have hzz' : z ≤ z' := by
     rcases eq_or_lt_of_le hbb' with heq | hlt
@@ -197,7 +197,7 @@ theorem duePos_sub_mem {A : H → H → Time → Time}
     unfold dueAt
     rw [hz', add_sub_cancel_left, div_mul_cancel₀ _ (hpos b').ne']
     ring
-  obtain ⟨hlo, hhi⟩ := dueAt_sub_mem hprog hz2 b' hbb' (fun c _ _ => hslope c) z' hz1' hz2' hzz'
+  obtain ⟨hlo, hhi⟩ := dueAt_sub_mem hK.noLoss.keeps hprog hz2 b' hbb' (fun c _ _ => hslope c) z' hz1' hz2' hzz'
   rw [hdz, hdz'] at hlo hhi
   have e : z' - rules.back - (z - rules.back) = z' - z := by ring
   rw [e]

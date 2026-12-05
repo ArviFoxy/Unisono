@@ -236,7 +236,7 @@ theorem blockCheck_of_knot {p : FixedDelay.Params H} {rules : Rules H R}
   · rw [List.mem_singleton] at he
     subst he
     exact absurd hobs (he₀ _ _ _ _)
-  obtain ⟨b, t', -, -, -, hfr, hF, ⟨i', hi'⟩, hhd⟩ :=
+  obtain ⟨b, t', -, -, -, hfr, hF, ⟨i', hi'⟩, hhd, hkb⟩ :=
     ruled_received_block p rules w hsender lookahead he hobs
   have hstamp := ruled_received_stamp p rules w hsender lookahead he hobs hfr
   have hcard : F.card = w.blockLength b := by
@@ -247,17 +247,17 @@ theorem blockCheck_of_knot {p : FixedDelay.Params H} {rules : Rules H R}
   -- The block's stretch of the schedule holds `s`, so its knot is at its input.
   rw [hhd, hcard] at hcov
   obtain ⟨hlo', hhi'⟩ :=
-    (covers_iff hcap hlev hK.share_nonneg hK.share_lt_one hK.nominal_pos hprog b s).mp hcov
+    (covers_iff hcap hlev hK.share_nonneg hK.share_lt_one hK.nominal_pos hK.noLoss.keeps hprog b s).mp hcov
   have hkb := hknot b hlo' hhi'
   -- The header of the block.
-  rw [runHeader_eq hcap hlev hprog b] at hhd
+  rw [runHeader_eq hcap hlev hK.noLoss.keeps hprog b] at hhd
   obtain ⟨-, hcp, hpd, hlv, hsl⟩ := Header.mk.inj hhd
   -- The level at the right end of the block.
   obtain ⟨i'', hi''⟩ := hprog (b + 1)
   have hsucc := announcedAt_succ (ruled p rules : Solution H R Payload) w lookahead q share
-    t.knots hi' hi''
+    t.knots hK.noLoss.keeps hi' hi''
   have hmem := announcedAt_fst_mem (ruled p rules : Solution H R Payload) w lookahead q share
-    t.knots hlohi hstart hi''
+    t.knots hlohi hstart hK.noLoss.keeps hi''
   rw [hsucc] at hmem
   rw [hcp, hpd, hlv, hsl, hcard, hstamp]
   have e1 : w.handedReading b - w.blockLength b * w.knotPeriod t.knots b

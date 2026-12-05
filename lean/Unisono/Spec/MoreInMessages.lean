@@ -185,7 +185,7 @@ theorem forget_step {σ' : Solution H R Msg'} {σ : Solution H R Msg}
     cases d with
     | handed b =>
       have h := forget_handle w π hσ lookahead st w.sender (w.source.handed b)
-        (.handed ((w.source.block b).map fun n => (n, w.target n)) (w.source.reported b))
+        (.handed ((w.source.brings b).map fun n => (n, w.target n)) (w.source.reported b))
       exact congrArg (fun s : State H R Msg => ({ s with handedNext := b + 1 } : State H R Msg)) h
     | asked r b =>
       have h := forget_handle w π hσ lookahead st (w.host r) ((w.speaker r).asked b)

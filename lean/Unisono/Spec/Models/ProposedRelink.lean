@@ -102,6 +102,7 @@ theorem Builds.relinked {d e : Draw H R} {w : World H R} (hB : Builds m f d w)
   capture_first := hB.capture_first
   capture_handed := hB.capture_handed
   capture_reported := hB.capture_reported
+  capture_kept := hB.capture_kept
   speaker_start := hB.speaker_start
   speaker_out := hB.speaker_out
   speaker_first := hB.speaker_first

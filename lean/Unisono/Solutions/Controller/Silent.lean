@@ -118,7 +118,7 @@ theorem KnotSetting.handovers (hK : KnotSetting p rules w A q share kn) (lookahe
     (b : ℕ) :
     ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)) :=
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) :=
   ruled_handover_step p rules w hK.handed hK.asked lookahead b
 
 /-- In the setting, the run handles every request. -/
@@ -143,7 +143,8 @@ theorem ruled_mem_held_iff (hN : NoLoss p w A) (lookahead : ℕ+) {r : Fin R}
   have hmore := ruled_sendsMore (R := R) p rules
   have hnext := Solution.askedNext_of_earliest _ w lookahead hE
   rw [Solution.held_forget w Payload.plain lookahead hmore n]
-  refine FixedDelay.mem_held_iff_arrived p w lookahead hN.deliver hN.sender hN.nodup hN.copies
+  refine FixedDelay.mem_held_iff_arrived p w lookahead hN.deliver hN.sender hN.keeps hN.nodup
+    hN.copies
     (hN.speakers r) hr ?_ ?_ hm
   · rw [← Solution.askedNext_forget w Payload.plain lookahead hmore n]
     exact hnext

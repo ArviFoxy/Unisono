@@ -194,7 +194,7 @@ handled the handover of `b`. The time `t` is before
 every request that the run has not yet handled. This holds in every
 world. -/
 theorem mem_arrivalsOf_run {kn : KnotSettings} (hcap : rules.capture = knotCapture kn)
-    (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ} {h : H} {a : ℝ × ℝ}
+    (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (lookahead : ℕ+) {n : ℕ} {h : H} {a : ℝ × ℝ}
     (ha : a ∈ arrivalsOf (((ruled p rules : Solution H R Payload).states w lookahead n).views h)) :
     ∃ b t, a = ((w.clock h).read t, w.handedReading b)
       ∧ (∃ q, w.network.deliver w.sender h (w.source.handed b) q = some t)
@@ -211,11 +211,11 @@ theorem mem_arrivalsOf_run {kn : KnotSettings} (hcap : rules.capture = knotCaptu
     | answer sent received => simp [hobs] at hfe
     | block fr stamp cp pd lv sl =>
       simp only [hobs, Option.some.injEq] at hfe
-      obtain ⟨b, t, hread, hq, hlt, hfr, hF, ⟨i, hi⟩, hhd⟩ :=
+      obtain ⟨b, t, hread, hq, hlt, hfr, hF, ⟨i, hi⟩, hhd, hkb⟩ :=
         ruled_received_block p rules w hsender lookahead he hobs
       unfold Rules.runHeader at hhd
-      rw [Solution.handoverView_eq _ w lookahead hi] at hhd
-      have hk := knotCapture_eq (ruled p rules : Solution H R Payload) w lookahead kn hi
+      rw [Solution.handoverView_eq _ w lookahead hkb hi] at hhd
+      have hk := knotCapture_eq (ruled p rules : Solution H R Payload) w lookahead kn hkeep hi
         (w.source.first b) (w.source.reported b)
       have hcp : cp = w.handedReading b - w.blockLength b * w.knotPeriod kn b := by
         have h1 := congrArg Header.capture hhd
@@ -244,7 +244,7 @@ is at most the time on the sender's clock from the handover of `b` to `o`,
 minus the slope times the time on the host's clock from `t` to the reading
 that the host expects, minus half of the round trip. -/
 theorem reading_le {kn : KnotSettings} (hcap : rules.capture = knotCapture kn)
-    (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ} {h : H} (hne : h ≠ w.sender)
+    (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (lookahead : ℕ+) {n : ℕ} {h : H} (hne : h ≠ w.sender)
     (parts : ClockParts H R) {view : List (Event H R Payload)}
     (hsub : ∀ a ∈ parts.arrivals view,
       a ∈ arrivalsOf (((ruled p rules : Solution H R Payload).states w lookahead n).views h))
@@ -260,7 +260,7 @@ theorem reading_le {kn : KnotSettings} (hcap : rules.capture = knotCapture kn)
             - parts.slope view * (parts.output view r k - (w.clock h).read t)
             - parts.halfTrip view := by
   obtain ⟨b, t, hab, hq, hlt⟩ :=
-    mem_arrivalsOf_run p rules w hcap hsender lookahead (hsub a ha)
+    mem_arrivalsOf_run p rules w hcap hsender hkeep lookahead (hsub a ha)
   refine ⟨b, t, hab, hq, hlt, fun o => ?_⟩
   have h1 := le_envelopeReading hne parts hs ha
   rw [hab] at h1
@@ -276,7 +276,7 @@ handover of `b` to `o`, minus the slope times the time on the host's clock
 from `t` to the reading that the host expects, minus half of the round
 trip. -/
 theorem exists_reading_eq {kn : KnotSettings} (hcap : rules.capture = knotCapture kn)
-    (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ} {h : H} (hne : h ≠ w.sender)
+    (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (lookahead : ℕ+) {n : ℕ} {h : H} (hne : h ≠ w.sender)
     (parts : ClockParts H R) {view : List (Event H R Payload)}
     (hsub : ∀ a ∈ parts.arrivals view,
       a ∈ arrivalsOf (((ruled p rules : Solution H R Payload).states w lookahead n).views h))
@@ -292,7 +292,7 @@ theorem exists_reading_eq {kn : KnotSettings} (hcap : rules.capture = knotCaptur
             - parts.halfTrip view := by
   obtain ⟨a, ha, hsa⟩ := exists_envelopeReading_eq hne parts hs
   obtain ⟨b, t, hab, hq, hlt⟩ :=
-    mem_arrivalsOf_run p rules w hcap hsender lookahead (hsub a ha)
+    mem_arrivalsOf_run p rules w hcap hsender hkeep lookahead (hsub a ha)
   refine ⟨b, t, hab ▸ ha, hq, hlt, fun o => ?_⟩
   rw [hsa, hab]
   ring

@@ -133,12 +133,12 @@ theorem level_lt_needOf_of_silent (p : FixedDelay.Params H) (hS : ConstantRates 
     (hann : ∀ i b, 1 ≤ b →
       (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w lookahead i
         = some (w.sender, w.source.handed b,
-          .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)) →
+          .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) →
       levelRule.announce
           (((solution p clockEst deviceEst levelRule : Solution H R Payload).states w
               lookahead i).views w.sender
             ++ [⟨(w.clock w.sender).read (w.source.handed b),
-              .handed ((w.source.block b).map fun k => (k, w.target k))
+              .handed ((w.source.brings b).map fun k => (k, w.target k))
                 (w.source.reported b)⟩])
           (w.source.first b) = ann b)
     (hcont : ∀ b, 1 ≤ b → (ann (b + 1)).1 = (ann b).1 + (m.blockSize : ℝ) * (ann b).2)

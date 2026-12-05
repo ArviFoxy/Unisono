@@ -62,7 +62,7 @@ def remoteLevelFloorDisc [DecidableEq H] (m : Told H R) (f : Member m) (c : Weig
     ∫⁻ s, (ENNReal.ofReal (1 - pH) * v1Disc m f c wM wD u C_cap C_lvl ℓ M r (s * Rtt)
       + ENNReal.ofReal (pH * (1 - pL)) * v2Disc m f c wM wD u C_cap C_lvl ℓ M r (s * Rtt)
       + ENNReal.ofReal (pH * pL) * v3Disc m f c wM wD u C_cap C_lvl ℓ M r (s * Rtt))
-      ∂(betaMeasure m.shape m.shape)
+      ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r)))
 
 /-- Continuous Beta-averaged joint level + disturbance floor (capped at `C_lvl`)
 for speaker `r` (zero when `m.host r = m.sender`). -/
@@ -76,7 +76,7 @@ def remoteLevelFloor [DecidableEq H] (m : Told H R) (f : Member m) (c : Weights)
     ∫⁻ s, (ENNReal.ofReal (1 - pH) * v1Cont m f c wM wD u C_lvl r (s * Rtt)
       + ENNReal.ofReal (pH * (1 - pL)) * v2Cont m f c wM wD u C_lvl r (s * Rtt)
       + ENNReal.ofReal (pH * pL) * v3Cont m f c wM wD u C_lvl r (s * Rtt))
-      ∂(betaMeasure m.shape m.shape)
+      ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r)))
 
 /-- Uncapped continuous Beta-averaged joint level + disturbance floor for
 speaker `r` (zero when `m.host r = m.sender`). -/
@@ -90,7 +90,7 @@ def remoteLevelFloorUncapped [DecidableEq H] (m : Told H R) (f : Member m) (c : 
     ∫⁻ s, (ENNReal.ofReal (1 - pH) * v1Uncapped m f c wM wD u r (s * Rtt)
       + ENNReal.ofReal (pH * (1 - pL)) * v2Uncapped m f c wM wD u r (s * Rtt)
       + ENNReal.ofReal (pH * pL) * v3Uncapped m f c wM wD u r (s * Rtt))
-      ∂(betaMeasure m.shape m.shape)
+      ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r)))
 
 /-- Speaker-averaged joint level-disturbance + local receiver-xrun floor
 (with explicit missed-sample weight `wM_loc` on local speakers and `wM` on
@@ -328,13 +328,16 @@ theorem liminf_remoteLevelFloorDisc_ge [DecidableEq H] (m : Told H R) (f : Membe
           (measurable_id.mul measurable_const)))).add
       (measurable_const.mul ((measurable_v3Disc m f c wM wD u (C n) C_lvl (ℓ n) (M n) r).comp
         (measurable_id.mul measurable_const)))
-    have hae_s : ∀ᵐ s ∂(betaMeasure m.shape m.shape), 0 ≤ s * Rtt := by
-      have h0 : betaMeasure m.shape m.shape (Set.Ioo (0 : ℝ) 1)ᶜ = 0 :=
-        GenerativeWorld.betaMeasure_compl_Ioo m.shape m.shape
-      have hmem : ∀ᵐ s ∂(betaMeasure m.shape m.shape), s ∈ Set.Ioo (0 : ℝ) 1 := by
+    have hae_s : ∀ᵐ s ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r))),
+        0 ≤ s * Rtt := by
+      have h0 : betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r))
+          (Set.Ioo (0 : ℝ) 1)ᶜ = 0 :=
+        GenerativeWorld.betaMeasure_compl_Ioo _ _
+      have hmem : ∀ᵐ s ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r))),
+          s ∈ Set.Ioo (0 : ℝ) 1 := by
         rw [ae_iff]; exact h0
       exact hmem.mono fun s hs => mul_nonneg hs.1.le (f.roundTrip_pos _ _).le
-    have hpt : ∀ᵐ s ∂(betaMeasure m.shape m.shape),
+    have hpt : ∀ᵐ s ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r))),
         ENNReal.ofReal (1 - pH) * v1Cont m f c wM wD u C_lvl r (s * Rtt)
             + ENNReal.ofReal (pH * (1 - pL)) * v2Cont m f c wM wD u C_lvl r (s * Rtt)
             + ENNReal.ofReal (pH * pL) * v3Cont m f c wM wD u C_lvl r (s * Rtt)
@@ -366,8 +369,9 @@ theorem remoteLevelFloor_eq_uncapped_of_le [DecidableEq H] (m : Told H R) (f : M
   · rw [ite_eq_left hr, ite_eq_left hr]
   · rw [ite_eq_right hr, ite_eq_right hr]
     dsimp only
-    have hmem : ∀ᵐ s ∂(betaMeasure m.shape m.shape), s ∈ Set.Ioo (0 : ℝ) 1 := by
-      rw [ae_iff]; exact GenerativeWorld.betaMeasure_compl_Ioo m.shape m.shape
+    have hmem : ∀ᵐ s ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r))),
+        s ∈ Set.Ioo (0 : ℝ) 1 := by
+      rw [ae_iff]; exact GenerativeWorld.betaMeasure_compl_Ioo _ _
     refine lintegral_congr_ae (hmem.mono fun s hs => ?_)
     dsimp only
     have hδ : s * f.roundTrip m.sender (m.host r) ∈ Set.Ioo (0 : ℝ) (f.roundTrip m.sender (m.host r)) :=
@@ -390,7 +394,8 @@ theorem Prior.lintegral_hostClear_mul_split [DecidableEq H] [Countable H]
     {r : Fin R} (hr : m.host r ≠ m.sender) {θ : Time} (hθ : 0 ≤ θ)
     {g : ℝ → ℝ≥0∞} (hg : Measurable g) :
     ENNReal.ofReal (hostClearProb m f r)
-        * ∫⁻ s, g (s * f.roundTrip m.sender (m.host r)) ∂(betaMeasure m.shape m.shape)
+        * ∫⁻ s, g (s * f.roundTrip m.sender (m.host r))
+            ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r)))
       ≤ ∫⁻ ω in D ⁻¹' hostClearSet m f r θ,
           g ((D ω).split m.sender (m.host r) * f.roundTrip m.sender (m.host r)) ∂P := by
   classical
@@ -438,10 +443,10 @@ theorem Prior.lintegral_hostClear_mul_split [DecidableEq H] [Countable H]
     ((measurable_pi_apply s).comp measurable_draw_hostPaused).comp_aemeasurable hm
   have hlaw_s := (hD.split_law s h hr.symm).map_eq
   have hprod : P.map (fun ω => ((D ω).split s h, (D ω).hostPaused s))
-      = (betaMeasure m.shape m.shape).prod (P.map fun ω => (D ω).hostPaused s) := by
+      = (betaMeasure (m.pairShape s h) (m.pairShape s h)).prod (P.map fun ω => (D ω).hostPaused s) := by
     rw [(indepFun_iff_map_prod_eq_prod_map_map hX1m hX2m).mp hind, hlaw_s]
-  have _ : IsProbabilityMeasure (betaMeasure m.shape m.shape) :=
-    isProbabilityMeasureBeta m.shape_pos m.shape_pos
+  have _ : IsProbabilityMeasure (betaMeasure (m.pairShape s h) (m.pairShape s h)) :=
+    isProbabilityMeasureBeta (m.pairShape_pos s h) (m.pairShape_pos s h)
   have _ : IsProbabilityMeasure (P.map fun ω => (D ω).hostPaused s) :=
     (Measure.isProbabilityMeasure_map_iff hX2m).mpr hprob
   have hg1 : Measurable fun x : ℝ => g (x * Rtt) := hg.comp (measurable_id.mul measurable_const)
@@ -453,7 +458,7 @@ theorem Prior.lintegral_hostClear_mul_split [DecidableEq H] [Countable H]
     ext ω; unfold A_H hostClearSet; split_ifs <;> rfl
   have hind_eq : ∫⁻ ω in D ⁻¹' hostClearSet m f r θ, g ((D ω).split s h * Rtt) ∂P
       = P (D ⁻¹' hostClearSet m f r θ)
-          * ∫⁻ x, g (x * Rtt) ∂(betaMeasure m.shape m.shape) := by
+          * ∫⁻ x, g (x * Rtt) ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)) := by
     rw [← lintegral_indicator₀ (hm.nullMeasurable (measurableSet_hostClearSet m f r θ))]
     have hpt : ∀ ω, (D ⁻¹' hostClearSet m f r θ).indicator (fun ω => g ((D ω).split s h * Rtt)) ω
         = (fun q : ℝ × (Time → ℝ) => g (q.1 * Rtt) * A_H.indicator (1 : (Time → ℝ) → ℝ≥0∞) q.2)
@@ -478,7 +483,8 @@ theorem Prior.lintegral_hostClear_inter_linkIdle_mul_split [DecidableEq H] [Coun
     {r : Fin R} (hr : m.host r ≠ m.sender) {θ : Time} (hθ : 0 ≤ θ)
     {g : ℝ → ℝ≥0∞} (hg : Measurable g) :
     ENNReal.ofReal (hostClearProb m f r * linkIdleProb m f r)
-        * ∫⁻ s, g (s * f.roundTrip m.sender (m.host r)) ∂(betaMeasure m.shape m.shape)
+        * ∫⁻ s, g (s * f.roundTrip m.sender (m.host r))
+            ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r)))
       ≤ ∫⁻ ω in D ⁻¹' (hostClearSet m f r θ ∩ linkIdleSet m r θ),
           g ((D ω).split m.sender (m.host r) * f.roundTrip m.sender (m.host r)) ∂P := by
   classical
@@ -554,11 +560,11 @@ theorem Prior.lintegral_hostClear_inter_linkIdle_mul_split [DecidableEq H] [Coun
         (((measurable_pi_apply h).comp ((measurable_pi_apply s).comp measurable_draw_outage))))).comp_aemeasurable hm
   have hlaw_s := (hD.split_law s h hr.symm).map_eq
   have hprod : P.map (fun ω => ((D ω).split s h, ((D ω).hostPaused s, (D ω).linkPaused s h, (D ω).outage s h)))
-      = (betaMeasure m.shape m.shape).prod
+      = (betaMeasure (m.pairShape s h) (m.pairShape s h)).prod
           (P.map fun ω => ((D ω).hostPaused s, (D ω).linkPaused s h, (D ω).outage s h)) := by
     rw [(indepFun_iff_map_prod_eq_prod_map_map hX1m hX2m).mp hind, hlaw_s]
-  have _ : IsProbabilityMeasure (betaMeasure m.shape m.shape) :=
-    isProbabilityMeasureBeta m.shape_pos m.shape_pos
+  have _ : IsProbabilityMeasure (betaMeasure (m.pairShape s h) (m.pairShape s h)) :=
+    isProbabilityMeasureBeta (m.pairShape_pos s h) (m.pairShape_pos s h)
   have _ : IsProbabilityMeasure (P.map fun ω => ((D ω).hostPaused s, (D ω).linkPaused s h, (D ω).outage s h)) :=
     (Measure.isProbabilityMeasure_map_iff hX2m).mpr hprob
   have hg1 : Measurable fun x : ℝ => g (x * Rtt) := hg.comp (measurable_id.mul measurable_const)
@@ -579,7 +585,7 @@ theorem Prior.lintegral_hostClear_inter_linkIdle_mul_split [DecidableEq H] [Coun
     (measurableSet_hostClearSet m f r θ).inter (measurableSet_linkIdleSet m r θ)
   have hind_eq : ∫⁻ ω in D ⁻¹' (hostClearSet m f r θ ∩ linkIdleSet m r θ), g ((D ω).split s h * Rtt) ∂P
       = P (D ⁻¹' (hostClearSet m f r θ ∩ linkIdleSet m r θ))
-          * ∫⁻ x, g (x * Rtt) ∂(betaMeasure m.shape m.shape) := by
+          * ∫⁻ x, g (x * Rtt) ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)) := by
     rw [← lintegral_indicator₀ (hm.nullMeasurable hset_m)]
     have hpt : ∀ ω, (D ⁻¹' (hostClearSet m f r θ ∩ linkIdleSet m r θ)).indicator
           (fun ω => g ((D ω).split s h * Rtt)) ω
@@ -724,7 +730,7 @@ theorem unreadyDeficitSG_le_missed [DecidableEq H] {m : Told H R} {f : Member m}
     (hd : d.Regular f) {S : Fin R → ℕ → Set (Draw H R)} {G : Fin R → ℕ → Draw H R → ℝ}
     (c : Weights) {wM wD u C_cap C_lvl ℓ : ℝ} (hC : 0 ≤ C_lvl) (hℓ : 0 < ℓ)
     (hu0 : 0 ≤ u) (hu1 : u < 1) {M : ℕ} {r : Fin R} {J₀ J₁ K : ℕ}
-    (hJ₀_cap : d.captureAt f (m.blockSize - 1) + Real.exp m.clockTolerance / m.rate < ((J₀ : ℝ) * ℓ))
+    (hJ₀_cap : d.captureAt f (m.devBlockSize none - 1) + Real.exp m.clockTolerance / m.rate < ((J₀ : ℝ) * ℓ))
     (hJ₀_out : d.outAt f r 0 + Real.exp m.clockTolerance / m.rate < ((J₀ : ℝ) * ℓ))
     (hJ₁_K : ((J₁ : ℝ) * ℓ) + f.roundTrip m.sender (m.host r) ≤ d.outAt f r K) :
     unreadyDeficitSG m f c wM wD u C_cap C_lvl ℓ M r S J₀ J₁ d
@@ -983,22 +989,22 @@ theorem unreadyDeficitSG_le_missed [DecidableEq H] {m : Told H R} {f : Member m}
 
 /-! ## 3. Measurable horizon observables and deterministic-`T` lower bounds -/
 
-/-- Deterministic upper bound on `d.captureAt f (m.blockSize - 1)` when
+/-- Deterministic upper bound on `d.captureAt f (m.devBlockSize none - 1)` when
 `|d.offset m.sender| ≤ f.offsetRange`. -/
 def capBlock0Max (m : Told H R) (f : Member m) : ℝ :=
   Real.exp m.clockTolerance * (|f.captureStart| + f.offsetRange)
-    + Real.exp m.clockTolerance * (((m.blockSize - 1 : ℕ) : ℝ) / m.rate)
+    + Real.exp m.clockTolerance * (((m.devBlockSize none - 1 : ℕ) : ℝ) / m.rate)
 
 theorem Draw.Regular.captureAt_block0_le {m : Told H R} {f : Member m} {d : Draw H R}
     (hd : d.Regular f) (hoff : |d.offset m.sender| ≤ f.offsetRange) :
-    d.captureAt f (m.blockSize - 1) ≤ capBlock0Max m f := by
+    d.captureAt f (m.devBlockSize none - 1) ≤ capBlock0Max m f := by
   have h0 : d.captureAt f 0 = d.timeOf f m.sender f.captureStart := by
     unfold Draw.captureAt; rw [Nat.cast_zero, zero_div, hd.deviceTime_zero]
   have h0_le : d.captureAt f 0 ≤ Real.exp m.clockTolerance * (|f.captureStart| + f.offsetRange) := by
     rw [h0]; exact (le_abs_self _).trans (hd.abs_timeOf_le hoff _)
-  have hsub := (hd.captureAt_bounds (m.blockSize - 1)).2
-  have hrate : ((m.blockSize - 1 : ℕ) : ℝ) / (m.rate * Real.exp (-m.clockTolerance))
-      = Real.exp m.clockTolerance * (((m.blockSize - 1 : ℕ) : ℝ) / m.rate) := by
+  have hsub := (hd.captureAt_bounds (m.devBlockSize none - 1)).2
+  have hrate : ((m.devBlockSize none - 1 : ℕ) : ℝ) / (m.rate * Real.exp (-m.clockTolerance))
+      = Real.exp m.clockTolerance * (((m.devBlockSize none - 1 : ℕ) : ℝ) / m.rate) := by
     rw [Real.exp_neg]; field_simp [m.rate_pos.ne', (Real.exp_pos _).ne']
   unfold capBlock0Max
   linarith
@@ -1141,7 +1147,7 @@ theorem measurable_remoteHorizonObs [DecidableEq H] (m : Told H R) (f : Member m
 def localHorizonObs (m : Told H R) (f : Member m) (wM_loc : ℝ) (r : Fin R)
     (n_blk : ℕ) (d : Draw H R) : ℝ≥0∞ :=
   ENNReal.ofReal wM_loc
-    * ∑ b ∈ Finset.range n_blk, ∑ j ∈ Finset.range m.blockSize,
+    * ∑ b ∈ Finset.range n_blk, ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
         (rxSuffEvent m f r b j).indicator (fun _ => (1 : ℝ≥0∞)) d
 
 theorem measurable_localHorizonObs (m : Told H R) (f : Member m) (wM_loc : ℝ) (r : Fin R)
@@ -1384,11 +1390,13 @@ theorem remote_horizon_lower [Fintype H] [DecidableEq H]
     have hSm_sp : AEMeasurable (fun ω => (D ω).split s h) P :=
       ((measurable_pi_apply h).comp ((measurable_pi_apply s).comp measurable_draw_split)).comp_aemeasurable hm
     have hc1 : ∀ j ∈ Finset.Ico J₀ J₁,
-        ENNReal.ofReal ℓ * ∫⁻ x, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt) ∂(betaMeasure m.shape m.shape)
+        ENNReal.ofReal ℓ * ∫⁻ x, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
+            ∂(betaMeasure (m.pairShape s h) (m.pairShape s h))
           ≤ ∫⁻ ω, ENNReal.ofReal ℓ * v1Disc m f c wM wD u C_cap C_lvl ℓ M r (δOf (D ω)) ∂P := fun j _ => by
       rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
       have heq : ∫⁻ ω, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (δOf (D ω)) ∂P
-          = ∫⁻ x, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt) ∂(betaMeasure m.shape m.shape) := by
+          = ∫⁻ x, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
+              ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)) := by
         have h1m : Measurable fun x : ℝ => v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt) :=
           hv1m.comp (measurable_id.mul measurable_const)
         rw [← hlaw_s, lintegral_map' h1m.aemeasurable hSm_sp]
@@ -1396,7 +1404,8 @@ theorem remote_horizon_lower [Fintype H] [DecidableEq H]
     have hc2 : ∀ j ∈ Finset.Ico J₀ J₁,
         ENNReal.ofReal ℓ * (ENNReal.ofReal (hostClearProb m f r)
           * ∫⁻ x, (v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
-              - v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)) ∂(betaMeasure m.shape m.shape))
+              - v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt))
+              ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)))
           ≤ ∫⁻ ω, (if D ω ∈ hostClearSet m f r ((j : ℝ) * ℓ) then
               ENNReal.ofReal ℓ * (v2Disc m f c wM wD u C_cap C_lvl ℓ M r (δOf (D ω))
                 - v1Disc m f c wM wD u C_cap C_lvl ℓ M r (δOf (D ω))) else 0) ∂P := fun j _ => by
@@ -1414,7 +1423,8 @@ theorem remote_horizon_lower [Fintype H] [DecidableEq H]
     have hc3 : ∀ j ∈ Finset.Ico J₀ J₁,
         ENNReal.ofReal ℓ * (ENNReal.ofReal (hostClearProb m f r * linkIdleProb m f r)
           * ∫⁻ x, (v3Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
-              - v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)) ∂(betaMeasure m.shape m.shape))
+              - v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt))
+              ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)))
           ≤ ∫⁻ ω, (if D ω ∈ hostClearSet m f r ((j : ℝ) * ℓ) ∩ linkIdleSet m r ((j : ℝ) * ℓ) then
               ENNReal.ofReal ℓ * (v3Disc m f c wM wD u C_cap C_lvl ℓ M r (δOf (D ω))
                 - v2Disc m f c wM wD u C_cap C_lvl ℓ M r (δOf (D ω))) else 0) ∂P := fun j _ => by
@@ -1437,25 +1447,31 @@ theorem remote_horizon_lower [Fintype H] [DecidableEq H]
     have hsum_comb : ENNReal.ofReal (((J₁ - J₀ : ℕ) : ℝ) * ℓ)
           * remoteLevelFloorDisc m f c wM wD u C_cap C_lvl ℓ M r
         = (∑ _ ∈ Finset.Ico J₀ J₁, ENNReal.ofReal ℓ
-            * ∫⁻ x, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt) ∂(betaMeasure m.shape m.shape))
+            * ∫⁻ x, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
+                ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)))
           + (∑ _ ∈ Finset.Ico J₀ J₁, ENNReal.ofReal ℓ
             * (ENNReal.ofReal (hostClearProb m f r)
               * ∫⁻ x, (v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
-                  - v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)) ∂(betaMeasure m.shape m.shape)))
+                  - v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt))
+                  ∂(betaMeasure (m.pairShape s h) (m.pairShape s h))))
           + (∑ _ ∈ Finset.Ico J₀ J₁, ENNReal.ofReal ℓ
             * (ENNReal.ofReal (hostClearProb m f r * linkIdleProb m f r)
               * ∫⁻ x, (v3Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
-                  - v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)) ∂(betaMeasure m.shape m.shape))) := by
+                  - v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt))
+                  ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)))) := by
       rw [Finset.sum_const, Finset.sum_const, Finset.sum_const, Nat.card_Ico,
         nsmul_eq_mul, nsmul_eq_mul, nsmul_eq_mul]
       have hfl : remoteLevelFloorDisc m f c wM wD u C_cap C_lvl ℓ M r
-          = (∫⁻ x, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt) ∂(betaMeasure m.shape m.shape))
+          = (∫⁻ x, v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
+                ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)))
             + ENNReal.ofReal (hostClearProb m f r)
               * (∫⁻ x, (v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
-                  - v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)) ∂(betaMeasure m.shape m.shape))
+                  - v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt))
+                  ∂(betaMeasure (m.pairShape s h) (m.pairShape s h)))
             + ENNReal.ofReal (hostClearProb m f r * linkIdleProb m f r)
               * (∫⁻ x, (v3Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)
-                  - v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt)) ∂(betaMeasure m.shape m.shape)) := by
+                  - v2Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt))
+                  ∂(betaMeasure (m.pairShape s h) (m.pairShape s h))) := by
         unfold remoteLevelFloorDisc; rw [ite_eq_right hr]; dsimp only
         have hm1 : Measurable fun x : ℝ => v1Disc m f c wM wD u C_cap C_lvl ℓ M r (x * Rtt) :=
           hv1m.comp (measurable_id.mul measurable_const)
@@ -1525,14 +1541,14 @@ theorem remote_horizon_lower [Fintype H] [DecidableEq H]
     filter_upwards [hD.ae_regular, hN_ae] with ω hd hNotN
     have hs := hD.shaped ω
     have hoff := (hNok (D ω) hd hs hNotN).2.2.2
-    have hcap_le : (D ω).captureAt f (m.blockSize - 1) ≤ t0 :=
+    have hcap_le : (D ω).captureAt f (m.devBlockSize none - 1) ≤ t0 :=
       (hd.captureAt_block0_le (hoff m.sender)).trans ((le_max_left _ _).trans (le_max_left _ _))
     have hout_abs : |(D ω).outAt f r 0| ≤ t0 :=
       (hd.abs_outAt_zero_le_speakerStartMax r (hoff (m.host r))).trans
         ((Finset.le_sup' (speakerStartMax m f) (Finset.mem_univ r)).trans
           ((le_max_right _ _).trans (le_max_left _ _)))
     have hout_le : (D ω).outAt f r 0 ≤ t0 := (le_abs_self _).trans hout_abs
-    have hJ₀_cap : (D ω).captureAt f (m.blockSize - 1) + Δ₀ < (J₀ : ℝ) * ℓ := by linarith
+    have hJ₀_cap : (D ω).captureAt f (m.devBlockSize none - 1) + Δ₀ < (J₀ : ℝ) * ℓ := by linarith
     have hJ₀_out : (D ω).outAt f r 0 + Δ₀ < (J₀ : ℝ) * ℓ := by linarith
     have hJ₀_pos : Δ₀ < (J₀ : ℝ) * ℓ := by linarith
     have hJ_K : (J : ℝ) * ℓ + Rtt ≤ (D ω).outAt f r (K (D ω)) :=
@@ -1890,7 +1906,7 @@ theorem remoteHorizonObs_le_accrued [Fintype H] [DecidableEq H]
   set K := outSampleFromM m f d r ((J : ℝ) * ℓ + Rtt)
   have ht0_nn : 0 ≤ t0 := allStartMax_nonneg m f hR
   have hΔ₀ : 0 < Δ₀ := div_pos (Real.exp_pos _) m.rate_pos
-  have hcap_le : d.captureAt f (m.blockSize - 1) ≤ t0 :=
+  have hcap_le : d.captureAt f (m.devBlockSize none - 1) ≤ t0 :=
     (hd.captureAt_block0_le (hoff m.sender)).trans ((le_max_left _ _).trans (le_max_left _ _))
   have hout_abs : |d.outAt f r 0| ≤ t0 :=
     (hd.abs_outAt_zero_le_speakerStartMax r (hoff (m.host r))).trans
@@ -2065,8 +2081,8 @@ theorem local_horizon_expectation [DecidableEq H] [Countable H]
     {P : Measure Ω} {D : Ω → Draw H R} (hD : Prior m f P D)
     (wM_loc : ℝ) (r : Fin R) (n_blk : ℕ) :
     ∫⁻ ω, localHorizonObs m f wM_loc r n_blk (D ω) ∂P
-      = ENNReal.ofReal wM_loc * ((n_blk : ℝ≥0∞) * ∑ j ∈ Finset.range m.blockSize,
-          rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate))) := by
+      = ENNReal.ofReal wM_loc * ((n_blk : ℝ≥0∞) * ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+          rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate))) := by
   have hm := hD.aemeasurable
   have hind_am : ∀ b j, AEMeasurable (fun ω =>
       (rxSuffEvent m f r b j).indicator (fun _ => (1 : ℝ≥0∞)) (D ω)) P := fun b j =>
@@ -2075,10 +2091,10 @@ theorem local_horizon_expectation [DecidableEq H] [Countable H]
   rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
     lintegral_finsetSum' _ fun b _ => Finset.aemeasurable_fun_sum _ fun j _ => hind_am b j]
   congr 1
-  have hb : ∀ b : ℕ, ∫⁻ ω, ∑ j ∈ Finset.range m.blockSize,
+  have hb : ∀ b : ℕ, ∫⁻ ω, ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
         (rxSuffEvent m f r b j).indicator (fun _ => (1 : ℝ≥0∞)) (D ω) ∂P
-      = ∑ j ∈ Finset.range m.blockSize,
-          rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)) := fun b => by
+      = ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+          rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)) := fun b => by
     rw [lintegral_finsetSum' _ fun j _ => hind_am b j]
     refine Finset.sum_congr rfl fun j _ => ?_
     have hpre : (fun ω => (rxSuffEvent m f r b j).indicator (fun _ => (1 : ℝ≥0∞)) (D ω))
@@ -2093,15 +2109,15 @@ theorem local_horizon_expectation [DecidableEq H] [Countable H]
 theorem localHorizonObs_le_cap (m : Told H R) (f : Member m) (wM_loc : ℝ) (r : Fin R)
     (n_blk : ℕ) (d : Draw H R) :
     localHorizonObs m f wM_loc r n_blk d
-      ≤ ENNReal.ofReal wM_loc * ((n_blk : ℝ≥0∞) * (m.blockSize : ℝ≥0∞)) := by
+      ≤ ENNReal.ofReal wM_loc * ((n_blk : ℝ≥0∞) * (m.devBlockSize (some (m.device r)) : ℝ≥0∞)) := by
   unfold localHorizonObs
   refine mul_le_mul_right ?_ _
-  calc ∑ b ∈ Finset.range n_blk, ∑ j ∈ Finset.range m.blockSize,
+  calc ∑ b ∈ Finset.range n_blk, ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
           (rxSuffEvent m f r b j).indicator (fun _ => (1 : ℝ≥0∞)) d
-      ≤ ∑ _b ∈ Finset.range n_blk, ∑ _j ∈ Finset.range m.blockSize, (1 : ℝ≥0∞) :=
+      ≤ ∑ _b ∈ Finset.range n_blk, ∑ _j ∈ Finset.range (m.devBlockSize (some (m.device r))), (1 : ℝ≥0∞) :=
         Finset.sum_le_sum fun b _ => Finset.sum_le_sum fun j _ => by
           by_cases h : d ∈ rxSuffEvent m f r b j <;> simp [h]
-    _ = (n_blk : ℝ≥0∞) * (m.blockSize : ℝ≥0∞) := by simp [Finset.sum_const, nsmul_eq_mul]
+    _ = (n_blk : ℝ≥0∞) * (m.devBlockSize (some (m.device r)) : ℝ≥0∞) := by simp [Finset.sum_const, nsmul_eq_mul]
 
 theorem localHorizonObs_le_accrued [DecidableEq H]
     {m : Told H R} {f : Member m} (hex : ∀ h, h = m.sender ∨ ∃ r, m.host r = h) (hR : 0 < R)
@@ -2109,14 +2125,14 @@ theorem localHorizonObs_le_accrued [DecidableEq H]
     {Msg : Type} (σ : Solution H R Msg) (lookahead : ℕ+) {r : Fin R}
     (hoff : |d.offset (m.host r)| ≤ f.offsetRange)
     {wM_loc T : ℝ} {n_blk : ℕ}
-    (hnT : allStartMax m f hR + ((n_blk * m.blockSize : ℕ) : ℝ) / (m.rate * Real.exp (-m.clockTolerance)) ≤ T) :
+    (hnT : allStartMax m f hR + ((n_blk * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / (m.rate * Real.exp (-m.clockTolerance)) ≤ T) :
     localHorizonObs m f wM_loc r n_blk d
       ≤ ENNReal.ofReal wM_loc
           * (∑' k, if ((drawWorld m f hex d hd).speaker r).out k < T then
               (missedAt (σ.plays (drawWorld m f hex d hd) lookahead r) k : ℝ≥0∞) else 0) := by
   set w := drawWorld m f hex d hd
-  set B := m.blockSize
-  have hBpos : 0 < B := m.blockSize_pos
+  set B := m.devBlockSize (some (m.device r))
+  have hBpos : 0 < B := m.devBlockSize_pos (some (m.device r))
   have hρlo : 0 < m.rate * Real.exp (-m.clockTolerance) := mul_pos m.rate_pos (Real.exp_pos _)
   unfold localHorizonObs
   refine mul_le_mul_right ?_ _
@@ -2299,7 +2315,7 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
     (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
         (if m.host r = m.sender then (c.missed : ℝ≥0∞) * rxXrunRateLower m f r
          else remoteLevelFloorDisc m f c wM c.discontinuities u C_cap C_lvl ℓ M r)
-      ≤ τ.expectedCost P world lookahead c
+      ≤ τ.leastExpectedCost P world lookahead c
         + ENNReal.ofReal (bridgeRateErr m c C_lvl u)
         + ENNReal.ofReal (5 * m.rate * Real.exp m.clockTolerance * ℓ * C_lvl) := by
   classical
@@ -2319,23 +2335,28 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
   have hΔ₀ : 0 < Δ₀ := div_pos (Real.exp_pos _) m.rate_pos
   have hρlo : 0 < ρ_lo := mul_pos m.rate_pos (Real.exp_pos _)
   have hRtt_pos : 0 < Rtt_max := maxHostRtt_pos m f
-  have hBposR : (0 : ℝ) < (m.blockSize : ℝ) := by exact_mod_cast m.blockSize_pos
+  have hBposR : ∀ r : Fin R, (0 : ℝ) < (m.devBlockSize (some (m.device r)) : ℝ) := fun r => by
+    exact_mod_cast m.devBlockSize_pos (some (m.device r))
   -- Deterministic grid schedule indexed by `n : ℕ` (`T n → ∞`):
   set J₀ : ℕ := ⌊(t0 + Δ₀) / ℓ⌋₊ + 2
   set padJ : ℕ := ⌊(Rtt_max + Δ₀) / ℓ⌋₊ + 2
   let J₁ : ℕ → ℕ := fun n => J₀ + n + 1
   let J : ℕ → ℕ := fun n => J₁ n + padJ
   let T : ℕ → ℝ := fun n => ((J n + M : ℕ) : ℝ) * ℓ + Rtt_max + Δ₀ + 1
-  let nBlk : ℕ → ℕ := fun n => ⌊(T n - t0) * ρ_lo / (m.blockSize : ℝ)⌋₊
+  let nBlk : Fin R → ℕ → ℕ := fun r n => ⌊(T n - t0) * ρ_lo / (m.devBlockSize (some (m.device r)) : ℝ)⌋₊
   let K_ub : ℕ → ℝ := fun n =>
     1 + m.rate * Real.exp m.clockTolerance * ((J n : ℝ) * ℓ + Rtt_max + t0)
   have hJ₀_lo : t0 + Δ₀ < (J₀ : ℝ) * ℓ := by
     have h1 : (t0 + Δ₀) / ℓ < (J₀ : ℝ) := by
       dsimp only [J₀]; push_cast; linarith [Nat.lt_floor_add_one ((t0 + Δ₀) / ℓ)]
     exact (div_lt_iff₀ hℓ).mp h1
-  obtain ⟨hT_tendsto, hlim_ratio, hlim_blk, hlim_K⟩ :=
+  obtain ⟨hT_tendsto, hlim_ratio, _, hlim_K⟩ :=
     grid_schedule_limits (rate_hi := m.rate * Real.exp m.clockTolerance) (C_lvl := C_lvl)
-      hℓ hρlo hBposR J₀ padJ M hJ₀_lo ht0_nn hRtt_pos hΔ₀
+      hℓ hρlo (hBposR ⟨0, hR⟩) J₀ padJ M hJ₀_lo ht0_nn hRtt_pos hΔ₀
+  have hlim_blk : ∀ r : Fin R, Tendsto (fun n : ℕ => (nBlk r n : ℝ) / T n) atTop
+      (𝓝 (ρ_lo / (m.devBlockSize (some (m.device r)) : ℝ))) := fun r =>
+    (grid_schedule_limits (rate_hi := m.rate * Real.exp m.clockTolerance) (C_lvl := C_lvl)
+      hℓ hρlo (hBposR r) J₀ padJ M hJ₀_lo ht0_nn hRtt_pos hΔ₀).2.2.1
   have hJ₁_J : ∀ n r, (J₁ n : ℝ) * ℓ + f.roundTrip m.sender (m.host r) + Δ₀ < (J n : ℝ) * ℓ := by
     intro n r
     have h1 : (Rtt_max + Δ₀) / ℓ < (padJ : ℝ) := by
@@ -2352,13 +2373,13 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
       mul_le_mul_of_nonneg_right (by exact_mod_cast (show J₀ ≤ J n + M by dsimp only [J, J₁]; omega)) hℓ.le
     dsimp only [T]; linarith
   have hT_pos : ∀ n, 1 < T n := fun n => by linarith [hT_gt_t0 n]
-  have hnBlk_le : ∀ n, t0 + ((nBlk n * m.blockSize : ℕ) : ℝ) / ρ_lo ≤ T n := fun n => by
-    have hpos_num : 0 ≤ (T n - t0) * ρ_lo / (m.blockSize : ℝ) :=
-      div_nonneg (mul_nonneg (by linarith [hT_gt_t0 n]) hρlo.le) hBposR.le
+  have hnBlk_le : ∀ r n, t0 + ((nBlk r n * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / ρ_lo ≤ T n := fun r n => by
+    have hpos_num : 0 ≤ (T n - t0) * ρ_lo / (m.devBlockSize (some (m.device r)) : ℝ) :=
+      div_nonneg (mul_nonneg (by linarith [hT_gt_t0 n]) hρlo.le) (hBposR r).le
     have hfl := Nat.floor_le hpos_num
-    have hmul : (nBlk n : ℝ) * (m.blockSize : ℝ) ≤ (T n - t0) * ρ_lo :=
-      (le_div_iff₀ hBposR).mp hfl
-    have hdiv : ((nBlk n * m.blockSize : ℕ) : ℝ) / ρ_lo ≤ T n - t0 := by
+    have hmul : (nBlk r n : ℝ) * (m.devBlockSize (some (m.device r)) : ℝ) ≤ (T n - t0) * ρ_lo :=
+      (le_div_iff₀ (hBposR r)).mp hfl
+    have hdiv : ((nBlk r n * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / ρ_lo ≤ T n - t0 := by
       rw [Nat.cast_mul]; exact (div_le_iff₀ hρlo).mpr hmul
     linarith
   -- Uniform finite cap on `(R⁻¹ ∑ r, obs r n ω) / T n`!
@@ -2367,7 +2388,7 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
       + ((J₁ n - J₀ : ℕ) : ℝ) * ℓ * C_lvl)
   let obs : ℕ → Ω → ℝ≥0∞ := fun n ω =>
     ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-      if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk n) (D ω)
+      if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk r n) (D ω)
       else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G
         J₀ (J₁ n) (J n) (capR n) (D ω)) / ENNReal.ofReal (T n)
   set M_bd : ℝ := C_lvl * (2 + t0) + C_cap / ℓ + (c.missed : ℝ) * ρ_lo + 1
@@ -2393,25 +2414,25 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
         (mul_le_mul_of_nonneg_left h1t hC).trans_eq (by ring)
       have h3 : 0 ≤ (c.missed : ℝ) * ρ_lo * T n := by positivity
       dsimp only [M_bd]; nlinarith
-    have hloc_le : ∀ r, localHorizonObs m f (c.missed : ℝ) r (nBlk n) (D ω)
+    have hloc_le : ∀ r, localHorizonObs m f (c.missed : ℝ) r (nBlk r n) (D ω)
         ≤ ENNReal.ofReal (M_bd * T n) := fun r => by
-      refine (localHorizonObs_le_cap m f (c.missed : ℝ) r (nBlk n) (D ω)).trans ?_
+      refine (localHorizonObs_le_cap m f (c.missed : ℝ) r (nBlk r n) (D ω)).trans ?_
       rw [← ENNReal.ofReal_natCast, ← ENNReal.ofReal_natCast,
         ← ENNReal.ofReal_mul (Nat.cast_nonneg _), ← ENNReal.ofReal_mul c.missed.coe_nonneg]
       refine ENNReal.ofReal_le_ofReal ?_
-      have h1 : ((nBlk n * m.blockSize : ℕ) : ℝ) ≤ ρ_lo * T n := by
-        have := hnBlk_le n
-        have h2 : ((nBlk n * m.blockSize : ℕ) : ℝ) / ρ_lo ≤ T n := by linarith
+      have h1 : ((nBlk r n * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) ≤ ρ_lo * T n := by
+        have := hnBlk_le r n
+        have h2 : ((nBlk r n * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / ρ_lo ≤ T n := by linarith
         exact (div_le_iff₀ hρlo).mp h2 |>.trans_eq (by ring)
       rw [Nat.cast_mul] at h1
-      have h2 : (c.missed : ℝ) * ((nBlk n : ℝ) * (m.blockSize : ℝ)) ≤ (c.missed : ℝ) * ρ_lo * T n := by
+      have h2 : (c.missed : ℝ) * ((nBlk r n : ℝ) * (m.devBlockSize (some (m.device r)) : ℝ)) ≤ (c.missed : ℝ) * ρ_lo * T n := by
         nlinarith [c.missed.coe_nonneg]
       have h3 : 0 ≤ (C_lvl * (2 + t0) + C_cap / ℓ + 1) * T n := by positivity
       dsimp only [M_bd]; linarith
     have hRne : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hR.ne'
     have hRtop : (R : ℝ≥0∞) ≠ ⊤ := ENNReal.natCast_ne_top R
     have hsum_le : (∑ r : Fin R,
-          if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk n) (D ω)
+          if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk r n) (D ω)
           else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G
             J₀ (J₁ n) (J n) (capR n) (D ω))
         ≤ (R : ℝ≥0∞) * ENNReal.ofReal (M_bd * T n) := by
@@ -2429,9 +2450,9 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
       _ = ENNReal.ofReal (M_bd * T n) := by
           rw [← mul_assoc, ENNReal.inv_mul_cancel hRne hRtop, one_mul]
   -- Pointwise a.s. `limsup_n (obs n ω) ≤ τ.cost (world ω) lookahead c + bridgeRateErr`.
-  have hcost_ae : ∀ᵐ ω ∂P,
-      limsup (fun n => obs n ω) atTop
-        ≤ τ.cost (world ω) lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) := by
+  have hcost_ae : ∀ᵐ ω ∂P, ∀ n, obs n ω
+      ≤ (world ω).accruedCost (τ.plays (world ω) lookahead) c (T n) / ENNReal.ofReal (T n)
+        + ENNReal.ofReal ((bridgeRateErr m c C_lvl u * (T n + t0) + bridgeConst m c C_lvl u) / T n) := by
     filter_upwards [hD.ae_regular, hN_ae] with ω hd hNotN
     have hs := hD.shaped ω
     have hw_eq : world ω = drawWorld m f hex (D ω) hd := (hB ω).eq_drawWorld hex hd
@@ -2448,7 +2469,7 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
       set w := drawWorld m f hex (D ω) hd
       set plays := τ.plays w lookahead
       have hR_sum : ∑ r : Fin R,
-            (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk n) (D ω)
+            (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk r n) (D ω)
              else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G
                J₀ (J₁ n) (J n) (capR n) (D ω))
           ≤ (c.latency : ℝ≥0∞) * (∑ r : Fin R, ∑' m', if w.source.capture m' < T n then
@@ -2459,7 +2480,7 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
             + (c.discontinuities : ℝ≥0∞) * (∑ r : Fin R, ∑' k, if (w.speaker r).out k < T n then (discontinuityAt (plays r) k : ℝ≥0∞) else 0)
             + (R : ℝ≥0∞) * ENNReal.ofReal (bridgeRateErr m c C_lvl u * (T n + t0) + bridgeConst m c C_lvl u) := by
         have hper_r : ∀ r : Fin R,
-            (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk n) (D ω)
+            (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk r n) (D ω)
              else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G
                J₀ (J₁ n) (J n) (capR n) (D ω))
             ≤ (c.latency : ℝ≥0∞) * (∑' m', if w.source.capture m' < T n then
@@ -2473,7 +2494,7 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
           by_cases hr : m.host r = m.sender
           · rw [ite_eq_left hr]
             have hloc := localHorizonObs_le_accrued (wM_loc := (c.missed : ℝ)) hex hR hd hs τ lookahead
-              (hok.2.2.2 (m.host r)) (hnBlk_le n)
+              (hok.2.2.2 (m.host r)) (hnBlk_le r n)
             rw [ENNReal.ofReal_coe_nnreal] at hloc
             exact hloc.trans (le_add_right (le_add_right le_add_self))
           · rw [ite_eq_right hr]
@@ -2543,52 +2564,35 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
               mul_left_comm ((R : ℝ≥0∞)⁻¹) (c.discontinuities : ℝ≥0∞),
               ENNReal.add_div, ENNReal.ofReal_div_of_pos hTn0]
             rfl
-    have herr_lim : Tendsto (fun n => ENNReal.ofReal ((bridgeRateErr m c C_lvl u * (T n + t0)
-          + bridgeConst m c C_lvl u) / T n)) atTop (𝓝 (ENNReal.ofReal (bridgeRateErr m c C_lvl u))) := by
-      refine (ENNReal.continuous_ofReal.tendsto _).comp ?_
-      have hrew : ∀ n, (bridgeRateErr m c C_lvl u * (T n + t0) + bridgeConst m c C_lvl u) / T n
-          = bridgeRateErr m c C_lvl u
-            + (bridgeRateErr m c C_lvl u * t0 + bridgeConst m c C_lvl u) / T n := fun n => by
-        have hne : T n ≠ 0 := (zero_lt_one.trans (hT_pos n)).ne'
-        field_simp [hne]; ring
-      simp_rw [hrew]
-      simpa only [add_zero] using
-        tendsto_const_nhds.add (tendsto_const_nhds.div_atTop hT_tendsto)
     let costNum : ℝ → ℝ≥0∞ := fun t =>
       (c.latency : ℝ≥0∞) * (world ω).accruedFrames ((world ω).latencyCost (τ.plays (world ω) lookahead)) t
         + (c.tracking : ℝ≥0∞) * (world ω).accruedFrames ((world ω).trackingCost (τ.plays (world ω) lookahead)) t
         + (c.missed : ℝ≥0∞) * (world ω).accruedOutputs (fun r k => (missedAt (τ.plays (world ω) lookahead r) k : ℝ≥0∞)) t
         + (c.discontinuities : ℝ≥0∞) * (world ω).accruedOutputs (fun r k => (discontinuityAt (τ.plays (world ω) lookahead r) k : ℝ≥0∞)) t
-    have hcost_lim : limsup (fun n => costNum (T n) / ENNReal.ofReal (T n)) atTop
-        ≤ τ.cost (world ω) lookahead c := by
-      refine (limsup_le_longRun costNum hT_tendsto).trans ?_
-      unfold Solution.cost World.cost longRun
-      refine Filter.limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
-        (isCoboundedUnder_le_of_le atTop (x := 0) (fun _ => zero_le))
-        (isBoundedUnder_of ⟨⊤, fun _ => le_top⟩)
+    have hpart : ∀ t, costNum t
+        ≤ (world ω).accruedCost (τ.plays (world ω) lookahead) c t := fun t => by
       dsimp only [costNum]
+      unfold World.accruedCost
       exact add_le_add
         (add_le_add ((add_le_add le_add_self le_rfl).trans le_self_add) le_rfl) le_rfl
-    calc limsup (fun n => obs n ω) atTop
-        ≤ limsup (fun n => costNum (T n) / ENNReal.ofReal (T n)
-            + ENNReal.ofReal ((bridgeRateErr m c C_lvl u * (T n + t0) + bridgeConst m c C_lvl u) / T n)) atTop :=
-          Filter.limsup_le_limsup (Eventually.of_forall hpt)
-            (isCoboundedUnder_le_of_le atTop (x := 0) (fun _ => zero_le))
-            (isBoundedUnder_of ⟨⊤, fun _ => le_top⟩)
-      _ ≤ limsup (fun n => costNum (T n) / ENNReal.ofReal (T n)) atTop
-          + limsup (fun n => ENNReal.ofReal ((bridgeRateErr m c C_lvl u * (T n + t0)
-              + bridgeConst m c C_lvl u) / T n)) atTop :=
-          ennreal_limsup_add_le (fun n => costNum (T n) / ENNReal.ofReal (T n))
-            (fun n => ENNReal.ofReal ((bridgeRateErr m c C_lvl u * (T n + t0)
-              + bridgeConst m c C_lvl u) / T n))
-      _ = _ := by rw [herr_lim.limsup_eq]
-      _ ≤ _ := add_le_add hcost_lim le_rfl
+    exact fun n => (hpt n).trans (add_le_add (ENNReal.div_le_div_right (hpart _) _) le_rfl)
+  have herr_lim : Tendsto (fun n => ENNReal.ofReal ((bridgeRateErr m c C_lvl u * (T n + t0)
+        + bridgeConst m c C_lvl u) / T n)) atTop (𝓝 (ENNReal.ofReal (bridgeRateErr m c C_lvl u))) := by
+    refine (ENNReal.continuous_ofReal.tendsto _).comp ?_
+    have hrew : ∀ n, (bridgeRateErr m c C_lvl u * (T n + t0) + bridgeConst m c C_lvl u) / T n
+        = bridgeRateErr m c C_lvl u
+          + (bridgeRateErr m c C_lvl u * t0 + bridgeConst m c C_lvl u) / T n := fun n => by
+      have hne : T n ≠ 0 := (zero_lt_one.trans (hT_pos n)).ne'
+      field_simp [hne]; ring
+    simp_rw [hrew]
+    simpa only [add_zero] using
+      tendsto_const_nhds.add (tendsto_const_nhds.div_atTop hT_tendsto)
   -- Lower bound `∫⁻ ω, obs n ω ∂P` at each `n` using `remote_horizon_lower` + `local_horizon_expectation`!
   have hobs_int_ge : ∀ n,
       (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
           (if m.host r = m.sender then
-            ENNReal.ofReal ((nBlk n : ℝ) / T n) * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range m.blockSize,
-              rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)))
+            ENNReal.ofReal ((nBlk r n : ℝ) / T n) * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+              rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)))
            else
             ENNReal.ofReal (((J₁ n - J₀ : ℕ) : ℝ) * ℓ / T n)
               * remoteLevelFloorDisc m f c wM c.discontinuities u C_cap C_lvl ℓ M r)
@@ -2598,7 +2602,7 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
     have hTn_ne : ENNReal.ofReal (T n) ≠ 0 := (ENNReal.ofReal_pos.mpr hTn0).ne'
     have hdiv_eq : ∫⁻ ω, obs n ω ∂P
         = ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-            ∫⁻ ω, (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk n) (D ω)
+            ∫⁻ ω, (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk r n) (D ω)
               else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G
                 J₀ (J₁ n) (J n) (capR n) (D ω)) ∂P) / ENNReal.ofReal (T n) := by
       dsimp only [obs]
@@ -2608,26 +2612,26 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
         lintegral_finsetSum' _ fun r _ => by
           by_cases hr : m.host r = m.sender
           · simp_rw [ite_eq_left hr]
-            exact (measurable_localHorizonObs m f (c.missed : ℝ) r (nBlk n)).comp_aemeasurable hm
+            exact (measurable_localHorizonObs m f (c.missed : ℝ) r (nBlk r n)).comp_aemeasurable hm
           · simp_rw [ite_eq_right hr]
             exact (measurable_remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r
               hSm hGm J₀ (J₁ n) (J n) (capR n)).comp_aemeasurable hm]
     rw [hdiv_eq]
     have hper_r : ∀ r : Fin R,
         (if m.host r = m.sender then
-          ENNReal.ofReal ((nBlk n : ℝ) / T n) * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range m.blockSize,
-            rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)))
+          ENNReal.ofReal ((nBlk r n : ℝ) / T n) * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+            rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)))
          else
           ENNReal.ofReal (((J₁ n - J₀ : ℕ) : ℝ) * ℓ / T n)
             * remoteLevelFloorDisc m f c wM c.discontinuities u C_cap C_lvl ℓ M r)
-        ≤ (∫⁻ ω, (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk n) (D ω)
+        ≤ (∫⁻ ω, (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk r n) (D ω)
             else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G
               J₀ (J₁ n) (J n) (capR n) (D ω)) ∂P) / ENNReal.ofReal (T n)
           + ENNReal.ofReal (5 * K_ub n * ℓ * C_lvl / T n) := by
       intro r
       by_cases hr : m.host r = m.sender
       · rw [ite_eq_left hr]; simp_rw [ite_eq_left hr]
-        rw [local_horizon_expectation hD (c.missed : ℝ) r (nBlk n),
+        rw [local_horizon_expectation hD (c.missed : ℝ) r (nBlk r n),
           ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_div_of_pos hTn0, ENNReal.ofReal_natCast]
         refine le_trans ?_ le_self_add
         rw [div_eq_mul_inv, div_eq_mul_inv]; exact le_of_eq (by ring)
@@ -2661,7 +2665,7 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
     have hRtop : (R : ℝ≥0∞) ≠ ⊤ := ENNReal.natCast_ne_top R
     calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, _
         ≤ (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-            ((∫⁻ ω, (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk n) (D ω)
+            ((∫⁻ ω, (if m.host r = m.sender then localHorizonObs m f (c.missed : ℝ) r (nBlk r n) (D ω)
               else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G
                 J₀ (J₁ n) (J n) (capR n) (D ω)) ∂P) / ENNReal.ofReal (T n)
               + ENNReal.ofReal (5 * K_ub n * ℓ * C_lvl / T n)) :=
@@ -2674,10 +2678,10 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
           simp_rw [div_eq_mul_inv]
           rw [← Finset.sum_mul, mul_assoc]
   -- Check finiteness of each speaker's floor term so `Tendsto.mul_const` applies!
-  have hrx_fin : ∀ r : Fin R, (c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range m.blockSize,
-      rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)) ≠ ⊤ := by
+  have hrx_fin : ∀ r : Fin R, (c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+      rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)) ≠ ⊤ := by
     intro r
-    have hprob1 : ∀ j : ℕ, rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)) ≤ 1 := fun j => by
+    have hprob1 : ∀ j : ℕ, rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)) ≤ 1 := fun j => by
       have _ := f.deviceJitterLaw_prob (some (m.device r))
       have _ := f.hostPauseLength_prob (m.host r)
       have _ : IsProbabilityMeasure (GenerativeWorld.cellsLaw
@@ -2685,13 +2689,14 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
         unfold GenerativeWorld.cellsLaw; infer_instance
       calc _ ≤ ∫⁻ _, (1 : ℝ≥0∞) ∂(f.deviceJitterLaw (some (m.device r))) := lintegral_mono fun _ => prob_le_one
         _ = 1 := by rw [lintegral_const, measure_univ, mul_one]
-    have hsum_le : ∑ j ∈ Finset.range m.blockSize,
-        rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)) ≤ (m.blockSize : ℝ≥0∞) := by
-      calc _ ≤ ∑ _j ∈ Finset.range m.blockSize, (1 : ℝ≥0∞) := Finset.sum_le_sum fun j _ => hprob1 j
-        _ = (m.blockSize : ℝ≥0∞) := by rw [Finset.sum_const, Finset.card_range, nsmul_eq_mul, mul_one]
-    have hsum_fin : ∑ j ∈ Finset.range m.blockSize,
-        rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)) ≠ ⊤ :=
-      ne_top_of_le_ne_top (ENNReal.natCast_ne_top m.blockSize) hsum_le
+    have hsum_le : ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+        rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate))
+          ≤ (m.devBlockSize (some (m.device r)) : ℝ≥0∞) := by
+      calc _ ≤ ∑ _j ∈ Finset.range (m.devBlockSize (some (m.device r))), (1 : ℝ≥0∞) := Finset.sum_le_sum fun j _ => hprob1 j
+        _ = (m.devBlockSize (some (m.device r)) : ℝ≥0∞) := by rw [Finset.sum_const, Finset.card_range, nsmul_eq_mul, mul_one]
+    have hsum_fin : ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+        rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)) ≠ ⊤ :=
+      ne_top_of_le_ne_top (ENNReal.natCast_ne_top (m.devBlockSize (some (m.device r)))) hsum_le
     exact ENNReal.mul_ne_top ENNReal.coe_ne_top hsum_fin
   have hrem_fin : ∀ r : Fin R, remoteLevelFloorDisc m f c wM c.discontinuities u C_cap C_lvl ℓ M r ≠ ⊤ := by
     intro r
@@ -2699,10 +2704,11 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
     by_cases hr : m.host r = m.sender
     · rw [ite_eq_left hr]; simp
     · rw [ite_eq_right hr]; dsimp only
-      have _ : IsProbabilityMeasure (betaMeasure m.shape m.shape) :=
-        isProbabilityMeasureBeta m.shape_pos m.shape_pos
+      have _ : IsProbabilityMeasure (betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r))) :=
+        isProbabilityMeasureBeta (m.pairShape_pos _ _) (m.pairShape_pos _ _)
       refine ne_top_of_le_ne_top (b := ENNReal.ofReal C_lvl) ENNReal.ofReal_ne_top ?_
-      calc _ ≤ ∫⁻ _, ENNReal.ofReal C_lvl ∂(betaMeasure m.shape m.shape) := by
+      calc _ ≤ ∫⁻ _, ENNReal.ofReal C_lvl
+                ∂(betaMeasure (m.pairShape m.sender (m.host r)) (m.pairShape m.sender (m.host r))) := by
             refine lintegral_mono fun x => ?_
             have h3 := v3Disc_le_cap (wM := wM) (wD := c.discontinuities) (C_cap := C_cap)
               m f c hC hℓ.le hu0 hu1 M r (x * f.roundTrip m.sender (m.host r))
@@ -2730,8 +2736,8 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
   have hlhs_lim : Tendsto (fun n : ℕ =>
         (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
           (if m.host r = m.sender then
-            ENNReal.ofReal ((nBlk n : ℝ) / T n) * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range m.blockSize,
-              rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)))
+            ENNReal.ofReal ((nBlk r n : ℝ) / T n) * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+              rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)))
            else
             ENNReal.ofReal (((J₁ n - J₀ : ℕ) : ℝ) * ℓ / T n)
               * remoteLevelFloorDisc m f c wM c.discontinuities u C_cap C_lvl ℓ M r))
@@ -2742,11 +2748,11 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
     refine tendsto_finsetSum Finset.univ fun r _ => ?_
     by_cases hr : m.host r = m.sender
     · simp_rw [ite_eq_left hr]
-      have h1 := ENNReal.Tendsto.mul_const ((ENNReal.continuous_ofReal.tendsto _).comp hlim_blk)
+      have h1 := ENNReal.Tendsto.mul_const ((ENNReal.continuous_ofReal.tendsto _).comp (hlim_blk r))
         (Or.inr (hrx_fin r))
-      have hlim_eq : ENNReal.ofReal (ρ_lo / (m.blockSize : ℝ))
-          * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range m.blockSize,
-              rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)))
+      have hlim_eq : ENNReal.ofReal (ρ_lo / (m.devBlockSize (some (m.device r)) : ℝ))
+          * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+              rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)))
           = (c.missed : ℝ≥0∞) * rxXrunRateLower m f r := by
         unfold rxXrunRateLower; dsimp only [ρ_lo]; ring
       rw [← hlim_eq]
@@ -2756,20 +2762,16 @@ private theorem joint_level_lower_fixed_grid [Fintype H] [DecidableEq H]
         (Or.inr (hrem_fin r))
       rw [ENNReal.ofReal_one, one_mul] at h1
       exact h1.congr fun _ => rfl
-  have hrf := limsup_lintegral_le_of_bounded (μ := P) (M := ENNReal.ofReal M_bd)
-    ENNReal.ofReal_ne_top hM_bound hcost_ae
-  have hcost_int : ∫⁻ ω, (τ.cost (world ω) lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u)) ∂P
-      = τ.expectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) := by
-    rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, mul_one]
-    rfl
-  rw [hcost_int] at hrf
+  have hrf := τ.limsup_lintegral_le_leastExpectedCost (c := c) hT_tendsto
+    (M := ENNReal.ofReal M_bd) ENNReal.ofReal_ne_top hM_bound hcost_ae
+  rw [herr_lim.limsup_eq] at hrf
   calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
         (if m.host r = m.sender then (c.missed : ℝ≥0∞) * rxXrunRateLower m f r
          else remoteLevelFloorDisc m f c wM c.discontinuities u C_cap C_lvl ℓ M r)
       = limsup (fun n => (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
           (if m.host r = m.sender then
-            ENNReal.ofReal ((nBlk n : ℝ) / T n) * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range m.blockSize,
-              rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.lead + (j : ℝ) / m.rate)))
+            ENNReal.ofReal ((nBlk r n : ℝ) / T n) * ((c.missed : ℝ≥0∞) * ∑ j ∈ Finset.range (m.devBlockSize (some (m.device r))),
+              rxSampleMissProb m f r (Real.exp m.clockTolerance * (m.speakerLead r + (j : ℝ) / m.rate)))
            else
             ENNReal.ofReal (((J₁ n - J₀ : ℕ) : ℝ) * ℓ / T n)
               * remoteLevelFloorDisc m f c wM c.discontinuities u C_cap C_lvl ℓ M r)) atTop :=
@@ -2794,7 +2796,7 @@ for every member `f : Member m` (with all fourteen disturbance processes active
 simultaneously), every compared solution `τ : Solution H R Msg`, and any level
 cap `C_lvl ≥ 0` with `0 < effMissedWeight m c C_lvl u`, the speaker-averaged
 joint level-disturbance + local receiver-xrun floor is a lower bound on
-`τ.expectedCost` up to the `O(1 / m.rate)` sample-discretization term
+`τ.leastExpectedCost` up to the `O(1 / m.rate)` sample-discretization term
 `bridgeRateErr m c C_lvl u`. -/
 theorem Compared.joint_level_lower_bound [Fintype H] [DecidableEq H]
     {Ω : Type} [MeasurableSpace Ω] {m : Told H R} {f : Member m} {P : Measure Ω}
@@ -2807,14 +2809,14 @@ theorem Compared.joint_level_lower_bound [Fintype H] [DecidableEq H]
     (hpos : 0 < (c.latency : ℝ) ∨ 0 < (c.tracking : ℝ))
     (hwM_pos : 0 < effMissedWeight m c C_lvl u) :
     jointLevelAndRxFloor m f c (effMissedWeight m c C_lvl u) (c.missed : ℝ) u C_lvl
-      ≤ τ.expectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) := by
+      ≤ τ.leastExpectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) := by
   classical
   obtain ⟨D, hD, hB⟩ := hW
   set wM₀ := effMissedWeight m c C_lvl u
   -- First prove for every `α ∈ (0, 1)` that `ofReal α * jointLevelAndRxFloor wM₀ ≤ RHS`.
   have hα_bound : ∀ α : ℝ, 0 < α → α < 1 →
       ENNReal.ofReal α * jointLevelAndRxFloor m f c wM₀ (c.missed : ℝ) u C_lvl
-        ≤ τ.expectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) := by
+        ≤ τ.leastExpectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) := by
     intro α hα0 hα1
     set minRtt : ℝ := Finset.univ.inf' ⟨⟨0, hR⟩, Finset.mem_univ _⟩ (fun r => f.roundTrip m.sender (m.host r))
     have hminRtt_pos : 0 < minRtt := by
@@ -2850,7 +2852,7 @@ theorem Compared.joint_level_lower_bound [Fintype H] [DecidableEq H]
         (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
             (if m.host r = m.sender then (c.missed : ℝ≥0∞) * rxXrunRateLower m f r
              else remoteLevelFloorDisc m f c (α * wM₀) c.discontinuities u (C n) C_lvl (ℓ n) (M n) r)
-          ≤ τ.expectedCost P world lookahead c
+          ≤ τ.leastExpectedCost P world lookahead c
             + ENNReal.ofReal (bridgeRateErr m c C_lvl u)
             + ENNReal.ofReal (5 * m.rate * Real.exp m.clockTolerance * ℓ n * C_lvl) := by
       intro n
@@ -2866,9 +2868,9 @@ theorem Compared.joint_level_lower_bound [Fintype H] [DecidableEq H]
       exact joint_level_lower_fixed_grid hD hB hex hR hτ hu0 hu1 (mul_nonneg hα0.le hwM_pos.le)
         hC (Nat.cast_nonneg n) (hℓ_pos n) (by dsimp only [M]; omega) hℓ_rtt hpos hbud
     have hlim_err : Tendsto (fun n : ℕ =>
-          τ.expectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u)
+          τ.leastExpectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u)
             + ENNReal.ofReal (5 * m.rate * Real.exp m.clockTolerance * ℓ n * C_lvl))
-        atTop (𝓝 (τ.expectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u))) := by
+        atTop (𝓝 (τ.leastExpectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u))) := by
       have h0 : Tendsto (fun n : ℕ => ENNReal.ofReal (5 * m.rate * Real.exp m.clockTolerance * ℓ n * C_lvl))
           atTop (𝓝 0) := by
         rw [← ENNReal.ofReal_zero]
@@ -2919,12 +2921,12 @@ theorem Compared.joint_level_lower_bound [Fintype H] [DecidableEq H]
             (if m.host r = m.sender then (c.missed : ℝ≥0∞) * rxXrunRateLower m f r
              else remoteLevelFloorDisc m f c (α * wM₀) c.discontinuities u (C n) C_lvl (ℓ n) (M n) r)) atTop :=
           hliminf_lhs
-      _ ≤ liminf (fun n => τ.expectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u)
+      _ ≤ liminf (fun n => τ.leastExpectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u)
             + ENNReal.ofReal (5 * m.rate * Real.exp m.clockTolerance * ℓ n * C_lvl)) atTop :=
           Filter.liminf_le_liminf (Eventually.of_forall hgrid)
             (isBoundedUnder_of ⟨0, fun _ => zero_le⟩)
             (isCoboundedUnder_ge_of_le atTop (x := ⊤) (fun _ => le_top))
-      _ = τ.expectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) :=
+      _ = τ.leastExpectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) :=
           hlim_err.liminf_eq
   -- Take `α_k = 1 - 1 / (k + 2) ↑ 1`!
   let αseq : ℕ → ℝ := fun k => 1 - 1 / ((k : ℝ) + 2)
@@ -2972,7 +2974,7 @@ theorem Compared.joint_level_lower_bound_uncapped [Fintype H] [DecidableEq H]
       ∀ δ ∈ Set.Ioo (0 : ℝ) (f.roundTrip m.sender (m.host r)),
         v3Uncapped m f c (effMissedWeight m c C_lvl u) c.discontinuities u r δ ≤ ENNReal.ofReal C_lvl) :
     jointLevelAndRxFloorUncapped m f c (effMissedWeight m c C_lvl u) (c.missed : ℝ) u
-      ≤ τ.expectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) := by
+      ≤ τ.leastExpectedCost P world lookahead c + ENNReal.ofReal (bridgeRateErr m c C_lvl u) := by
   have heq : jointLevelAndRxFloor m f c (effMissedWeight m c C_lvl u) (c.missed : ℝ) u C_lvl
       = jointLevelAndRxFloorUncapped m f c (effMissedWeight m c C_lvl u) (c.missed : ℝ) u := by
     unfold jointLevelAndRxFloor jointLevelAndRxFloorUncapped

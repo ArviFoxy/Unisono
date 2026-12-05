@@ -161,9 +161,10 @@ section FiniteHosts
 
 variable [Fintype H] [DecidableEq H]
 
-/-- Unnormalized Beta`(m.shape, m.shape)` graph likelihood at shift `δ` given splits `s`. -/
+/-- Unnormalized Beta`(m.edgeShape z, m.edgeShape z)` graph likelihood at shift
+`δ` given splits `s`. -/
 def fiberWeight (m : Told H R) (f : Member m) (s : Edge H → ℝ) (δ : NonSender m → ℝ) : ℝ≥0∞ :=
-  ∏ z : Edge H, betaPDF m.shape m.shape (shiftEdgeSplits m f s δ z)
+  ∏ z : Edge H, betaPDF (m.edgeShape z) (m.edgeShape z) (shiftEdgeSplits m f s δ z)
 
 /-- Fiber partition function `Z(s) = ∫ fiberWeight s δ dδ`. -/
 def fiberZ (m : Told H R) (f : Member m) (s : Edge H → ℝ) : ℝ≥0∞ :=
@@ -177,8 +178,8 @@ theorem measurable_fiberWeight (m : Told H R) (f : Member m) :
     Measurable fun p : (Edge H → ℝ) × (NonSender m → ℝ) => fiberWeight m f p.1 p.2 := by
   unfold fiberWeight
   refine Finset.measurable_prod _ fun z _ => ?_
-  have hpdf : Measurable (betaPDF m.shape m.shape) :=
-    (measurable_betaPDFReal m.shape m.shape).ennreal_ofReal
+  have hpdf : Measurable (betaPDF (m.edgeShape z) (m.edgeShape z)) :=
+    (measurable_betaPDFReal (m.edgeShape z) (m.edgeShape z)).ennreal_ofReal
   exact hpdf.comp ((measurable_pi_apply z).comp (measurable_shiftEdgeSplits m f))
 
 theorem measurable_fiberZ (m : Told H R) (f : Member m) :
@@ -267,14 +268,15 @@ theorem fiberWeight_eq_zero_of_notMem_shiftBox {m : Told H R} {f : Member m}
       linarith
     exact ⟨h1, h2⟩
 
-/-- Product Beta`(m.shape, m.shape)` law on unordered edge splits. -/
+/-- Product per-pair Beta`(m.edgeShape z, m.edgeShape z)` law on unordered edge splits. -/
 def splitPrior (m : Told H R) : Measure (Edge H → ℝ) :=
-  Measure.pi fun _ : Edge H => betaMeasure m.shape m.shape
+  Measure.pi fun z : Edge H => betaMeasure (m.edgeShape z) (m.edgeShape z)
 
 instance splitPrior_prob (m : Told H R) : IsProbabilityMeasure (splitPrior m) := by
-  have _ : IsProbabilityMeasure (betaMeasure m.shape m.shape) :=
-    isProbabilityMeasureBeta m.shape_pos m.shape_pos
-  exact inferInstanceAs (IsProbabilityMeasure (Measure.pi fun _ : Edge H => betaMeasure m.shape m.shape))
+  have _ : ∀ z : Edge H, IsProbabilityMeasure (betaMeasure (m.edgeShape z) (m.edgeShape z)) :=
+    fun z => isProbabilityMeasureBeta (m.edgeShape_pos z) (m.edgeShape_pos z)
+  exact inferInstanceAs
+    (IsProbabilityMeasure (Measure.pi fun z : Edge H => betaMeasure (m.edgeShape z) (m.edgeShape z)))
 
 private theorem lintegral_fin_nat_prod_eq_prod {n : ℕ}
     {μ : Fin n → Measure ℝ} [∀ i, SigmaFinite (μ i)]
@@ -317,21 +319,21 @@ private theorem lintegral_fintype_prod_eq_prod {ι : Type*} [Fintype ι]
 
 theorem splitPrior_eq_withDensity (m : Told H R) :
     splitPrior m = volume.withDensity fun s : Edge H → ℝ =>
-      ∏ z : Edge H, betaPDF m.shape m.shape (s z) := by
-  have _ : IsProbabilityMeasure (betaMeasure m.shape m.shape) :=
-    isProbabilityMeasureBeta m.shape_pos m.shape_pos
+      ∏ z : Edge H, betaPDF (m.edgeShape z) (m.edgeShape z) (s z) := by
+  have _ : ∀ z : Edge H, IsProbabilityMeasure (betaMeasure (m.edgeShape z) (m.edgeShape z)) :=
+    fun z => isProbabilityMeasureBeta (m.edgeShape_pos z) (m.edgeShape_pos z)
   unfold splitPrior
-  have hmeas : ∀ z : Edge H, Measurable (betaPDF m.shape m.shape) := fun _ =>
-    (measurable_betaPDFReal m.shape m.shape).ennreal_ofReal
+  have hmeas : ∀ z : Edge H, Measurable (betaPDF (m.edgeShape z) (m.edgeShape z)) := fun z =>
+    (measurable_betaPDFReal (m.edgeShape z) (m.edgeShape z)).ennreal_ofReal
   refine Measure.pi_eq fun t ht => ?_
   rw [withDensity_apply _ (MeasurableSet.univ_pi ht)]
   have h1 : ∀ z : Edge H,
-      betaMeasure m.shape m.shape (t z)
-        = ∫⁻ x, (t z).indicator (betaPDF m.shape m.shape) x ∂volume := fun z => by
+      betaMeasure (m.edgeShape z) (m.edgeShape z) (t z)
+        = ∫⁻ x, (t z).indicator (betaPDF (m.edgeShape z) (m.edgeShape z)) x ∂volume := fun z => by
     rw [betaMeasure, withDensity_apply _ (ht z), lintegral_indicator (ht z)]
   simp_rw [h1]
   rw [← lintegral_fintype_prod_eq_prod (μ := fun _ : Edge H => (volume : Measure ℝ))
-    (fun z x => (t z).indicator (betaPDF m.shape m.shape) x)
+    (fun z x => (t z).indicator (betaPDF (m.edgeShape z) (m.edgeShape z)) x)
     (fun z => (hmeas z).indicator (ht z))]
   have hvol : (Measure.pi fun _ : Edge H => (volume : Measure ℝ)) = volume := rfl
   rw [hvol, ← lintegral_indicator (MeasurableSet.univ_pi ht)]
@@ -411,7 +413,8 @@ theorem fiberZ_pos_of_mem_Ioo {m : Told H R} {f : Member m} {s : Edge H → ℝ}
       have hmin2 : min (s z) (1 - s z) ≤ 1 - s z := min_le_right _ _
       have hsz := hs z
       constructor <;> linarith [hsz.1, hsz.2]
-    exact (ENNReal.ofReal_pos.mpr (betaPDFReal_pos hmem.1 hmem.2 m.shape_pos m.shape_pos)).ne'
+    exact (ENNReal.ofReal_pos.mpr
+      (betaPDFReal_pos hmem.1 hmem.2 (m.edgeShape_pos z) (m.edgeShape_pos z))).ne'
   have hfw_meas : Measurable (fiberWeight m f s) :=
     (measurable_fiberWeight m f).comp (measurable_const.prodMk measurable_id)
   calc (0 : ℝ≥0∞) < ∫⁻ δ in box, fiberWeight m f s δ ∂volume := by
@@ -454,19 +457,21 @@ theorem setLIntegral_fiberZ_lt_top (m : Told H R) (f : Member m) :
           calc ∫⁻ s, g (s, δ) ∂volume
               ≤ ∫⁻ s, fiberWeight m f s δ ∂volume :=
                 lintegral_mono fun s => Set.indicator_le_self _ _ _
-            _ = ∫⁻ s' : Edge H → ℝ, ∏ z : Edge H, betaPDF m.shape m.shape (s' z) ∂volume := by
+            _ = ∫⁻ s' : Edge H → ℝ,
+                  ∏ z : Edge H, betaPDF (m.edgeShape z) (m.edgeShape z) (s' z) ∂volume := by
                 let shiftVec : Edge H → ℝ := fun z =>
                   (extendDelta m δ (refOrientation H z).1.2
                     - extendDelta m δ (refOrientation H z).1.1)
                   / f.roundTrip (refOrientation H z).1.1 (refOrientation H z).1.2
                 have hfun : (fun s => fiberWeight m f s δ)
                     = fun s => (fun s' : Edge H → ℝ =>
-                        ∏ z : Edge H, betaPDF m.shape m.shape (s' z)) (s + shiftVec) := by
+                        ∏ z : Edge H, betaPDF (m.edgeShape z) (m.edgeShape z) (s' z)) (s + shiftVec) := by
                   funext s; rfl
                 rw [hfun]
                 exact (measurePreserving_add_right (volume : Measure (Edge H → ℝ)) shiftVec).lintegral_comp_emb
                   (measurableEmbedding_addRight shiftVec)
-                  (fun s' : Edge H → ℝ => ∏ z : Edge H, betaPDF m.shape m.shape (s' z))
+                  (fun s' : Edge H → ℝ =>
+                    ∏ z : Edge H, betaPDF (m.edgeShape z) (m.edgeShape z) (s' z))
             _ = splitPrior m Set.univ := by
                 rw [splitPrior_eq_withDensity, withDensity_apply _ MeasurableSet.univ,
                   Measure.restrict_univ]
@@ -491,8 +496,8 @@ theorem setLIntegral_fiberZ_lt_top (m : Told H R) (f : Member m) :
 theorem ae_fiberZ_pos_lt_top (m : Told H R) (f : Member m) :
     ∀ᵐ s ∂(splitPrior m),
       (∀ z : Edge H, s z ∈ Set.Ioo (0 : ℝ) 1) ∧ 0 < fiberZ m f s ∧ fiberZ m f s < ⊤ := by
-  have _ : IsProbabilityMeasure (betaMeasure m.shape m.shape) :=
-    isProbabilityMeasureBeta m.shape_pos m.shape_pos
+  have _ : ∀ z : Edge H, IsProbabilityMeasure (betaMeasure (m.edgeShape z) (m.edgeShape z)) :=
+    fun z => isProbabilityMeasureBeta (m.edgeShape_pos z) (m.edgeShape_pos z)
   let U : Set (Edge H → ℝ) := Set.univ.pi fun _ : Edge H => Set.Ioo (0 : ℝ) 1
   have hU : MeasurableSet U := MeasurableSet.univ_pi fun _ => measurableSet_Ioo
   have hU_ae : ∀ᵐ s ∂(splitPrior m), s ∈ U := by
@@ -501,7 +506,7 @@ theorem ae_fiberZ_pos_lt_top (m : Told H R) (f : Member m) :
       rw [splitPrior, Measure.pi_pi]
       refine Finset.prod_eq_one fun z _ => ?_
       rw [← prob_compl_eq_zero_iff measurableSet_Ioo]
-      exact GenerativeWorld.betaMeasure_compl_Ioo m.shape m.shape
+      exact GenerativeWorld.betaMeasure_compl_Ioo (m.edgeShape z) (m.edgeShape z)
     exact (prob_compl_eq_zero_iff hU).mpr hU1
   have hfin_vol : ∀ᵐ s ∂(volume.restrict U), fiberZ m f s < ⊤ :=
     ae_lt_top (measurable_fiberZ m f) (setLIntegral_fiberZ_lt_top m f).ne
@@ -520,9 +525,11 @@ theorem ae_fiberZ_pos_lt_top (m : Told H R) (f : Member m) :
         ({s : Edge H → ℝ | ¬ fiberZ m f s < ⊤} ∩ Uᶜ) :=
       Set.disjoint_left.mpr fun _ h1 h2 => h2.2 h1.2
     rw [hunion, lintegral_union (hset.inter hU.compl) hdisj]
-    have h1 : ∫⁻ s in {s | ¬ fiberZ m f s < ⊤} ∩ U, ∏ z, betaPDF m.shape m.shape (s z) ∂volume = 0 :=
+    have h1 : ∫⁻ s in {s | ¬ fiberZ m f s < ⊤} ∩ U,
+        ∏ z, betaPDF (m.edgeShape z) (m.edgeShape z) (s z) ∂volume = 0 :=
       setLIntegral_measure_zero _ _ hnull_U
-    have h2 : ∫⁻ s in {s | ¬ fiberZ m f s < ⊤} ∩ Uᶜ, ∏ z, betaPDF m.shape m.shape (s z) ∂volume = 0 := by
+    have h2 : ∫⁻ s in {s | ¬ fiberZ m f s < ⊤} ∩ Uᶜ,
+        ∏ z, betaPDF (m.edgeShape z) (m.edgeShape z) (s z) ∂volume = 0 := by
       refine setLIntegral_eq_zero (hset.inter hU.compl) fun s hs => ?_
       have hnot : ¬ ∀ z : Edge H, s z ∈ Set.Ioo (0 : ℝ) 1 := fun hall => hs.2 (fun z _ => hall z)
       push Not at hnot

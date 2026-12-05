@@ -609,7 +609,7 @@ theorem step_dueFrom (σ : Solution H R Msg) (lookahead : ℕ+) {e : Due R}
   rw [he]
   rcases st.mem_due hmem with rfl | ⟨r, rfl⟩ | ⟨p, hp, rfl⟩ | ⟨p, hp, rfl⟩
   · have hm := st.handle_dueFrom w σ lookahead (h := w.sender)
-      (obs := .handed ((w.source.block st.handedNext).map fun n => (n, w.target n))
+      (obs := .handed ((w.source.brings st.handedNext).map fun n => (n, w.target n))
         (w.source.reported st.handedNext)) hst
     exact ⟨w.source.handed_mono (Nat.le_succ _), hm.2.1, hm.2.2.1, hm.2.2.2⟩
   · have hm := st.handle_dueFrom w σ lookahead (h := w.host r)
@@ -873,6 +873,7 @@ theorem Bounds.example_within : ∃ (w : World Unit 1) (B : Bounds Unit), w.With
           first_zero := rfl
           first_strictMono := strictMono_id
           handed := fun b => b
+          kept := fun _ => true
           handed_mono := Nat.mono_cast
           handed_after := fun b => by simp
           reported := fun b => b }
@@ -911,7 +912,7 @@ theorem Bounds.example_within : ∃ (w : World Unit 1) (B : Bounds Unit), w.With
       delayLeast_pos := fun _ _ => one_pos
       delayLeast_le := fun _ _ => le_rfl
       lossRun := 0 }, ?_⟩
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun _ => rfl⟩
   · intro h s t _
     simp
   · intro n
@@ -959,6 +960,7 @@ theorem IdealConstantWorld.example_holds :
             first_zero := rfl
             first_strictMono := strictMono_id
             handed := fun b => b
+            kept := fun _ => true
             handed_mono := Nat.mono_cast
             handed_after := fun b => by simp
             reported := fun b => b }
@@ -991,6 +993,7 @@ theorem IdealConstantWorld.example_holds :
         capture_first := fun b => by simp [mkWorld]
         capture_handed := fun b => by simp [mkWorld]
         capture_reported := fun b => by simp [mkWorld]
+        capture_kept := fun _ => rfl
         speaker_out := fun _ => ⟨1, fun k => by simp [mkWorld]; ring⟩
         speaker_first := fun _ b => by simp [mkWorld]
         speaker_asked := fun _ b => by simp [mkWorld]; ring
@@ -1152,6 +1155,7 @@ theorem SecondOrderMoments.example_holds : ∃ (m : SecondOrderMoments (Fin 3) 2
           first_zero := rfl
           first_strictMono := strictMono_id
           handed := fun b => b
+          kept := fun _ => true
           handed_mono := Nat.mono_cast
           handed_after := fun b => by simp
           reported := fun b => b }
@@ -1322,6 +1326,7 @@ theorem StochasticWorld.example_holds :
           first_zero := rfl
           first_strictMono := strictMono_id
           handed := fun b => b
+          kept := fun _ => true
           handed_mono := Nat.mono_cast
           handed_after := fun b => by simp
           reported := fun b => b }
@@ -1719,6 +1724,7 @@ private def exampleWorld (ω : Component (Fin 3) 2 → ℝ) : World (Fin 3) 2 wh
       handed := fun b =>
         -ω (.offset 0) * Real.exp (-ω (.logRate 0))
           + (b : ℝ) * Real.exp (-ω (.deviceLogRate none))
+      kept := fun _ => true
       handed_mono := StrictMono.monotone fun a b hab => by
         have hab' : (a : ℝ) < b := Nat.cast_lt.mpr hab
         have := mul_lt_mul_of_pos_right hab' (Real.exp_pos (-ω (.deviceLogRate none)))
@@ -1820,6 +1826,7 @@ private theorem exampleWorld_builds (ω : Component (Fin 3) 2 → ℝ) :
           * (-ω (.offset 0) * Real.exp (-ω (.logRate 0))
             + (b : ℝ) * Real.exp (-ω (.deviceLogRate none))) + 0
     linear_combination (ω (.offset 0)) * h
+  capture_kept := fun _ => rfl
   speaker_start := fun r => by
     have h := exp_mul_exp_neg (ω (.logRate (![1, 2] r)))
     change ω (.offset (![1, 2] r)) + Real.exp (ω (.logRate (![1, 2] r)))

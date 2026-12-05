@@ -104,7 +104,7 @@ theorem estimate_sub_mem (hK : KnotSetting p rules w A q share kn) (lookahead : 
   rw [hs', Option.some.injEq] at hs₂
   subst hs₁ hs₂
   have hmono := dueEdge_strictMono (p := p) (rules := rules) (w := w) (lookahead := lookahead)
-    (q := q) hK.share_nonneg hK.share_lt_one hK.nominal_pos hprog
+    (q := q) hK.share_nonneg hK.share_lt_one hK.nominal_pos hK.noLoss.keeps hprog
   have hbb' : b ≤ b' := by
     by_contra hlt
     rw [not_le] at hlt
@@ -112,9 +112,9 @@ theorem estimate_sub_mem (hK : KnotSetting p rules w A q share kn) (lookahead : 
     linarith
   refine ⟨b, b', hbb', h1, h2, h1', h2', fun σLo σHi hσ => ?_⟩
   have hpos := dueSlope_pos (p := p) (rules := rules) (w := w) (lookahead := lookahead) (q := q)
-    hK.share_nonneg hK.share_lt_one hK.nominal_pos hprog b
+    hK.share_nonneg hK.share_lt_one hK.nominal_pos hK.noLoss.keeps hprog b
   have hpos' := dueSlope_pos (p := p) (rules := rules) (w := w) (lookahead := lookahead)
-    (q := q) hK.share_nonneg hK.share_lt_one hK.nominal_pos hprog b'
+    (q := q) hK.share_nonneg hK.share_lt_one hK.nominal_pos hK.noLoss.keeps hprog b'
   -- The coordinates of the two positions.
   obtain ⟨z, hz⟩ : ∃ z : ℝ, z = x + rules.back := ⟨_, rfl⟩
   obtain ⟨z', hz'⟩ : ∃ z' : ℝ, z' = x' + rules.back := ⟨_, rfl⟩
@@ -151,7 +151,7 @@ theorem estimate_sub_mem (hK : KnotSetting p rules w A q share kn) (lookahead : 
         / dueSlope p rules w lookahead q share kn b ≤ w.blockLength b := by
       rw [div_le_iff₀ hpos]
       have := dueEdge_succ (p := p) (rules := rules) (w := w) (lookahead := lookahead)
-        (q := q) (share := share) (kn := kn) hprog b
+        (q := q) (share := share) (kn := kn) hK.noLoss.keeps hprog b
       linarith
     rw [hlen b] at h3
     linarith
@@ -160,7 +160,7 @@ theorem estimate_sub_mem (hK : KnotSetting p rules w A q share kn) (lookahead : 
         / dueSlope p rules w lookahead q share kn b' ≤ w.blockLength b' := by
       rw [div_le_iff₀ hpos']
       have := dueEdge_succ (p := p) (rules := rules) (w := w) (lookahead := lookahead)
-        (q := q) (share := share) (kn := kn) hprog b'
+        (q := q) (share := share) (kn := kn) hK.noLoss.keeps hprog b'
       linarith
     rw [hlen b'] at h3
     linarith
@@ -177,7 +177,7 @@ theorem estimate_sub_mem (hK : KnotSetting p rules w A q share kn) (lookahead : 
     · have hf : (w.source.first (b + 1) : ℝ) ≤ w.source.first b' := by
         exact_mod_cast w.source.first_strictMono.monotone (show b + 1 ≤ b' from hlt)
       linarith
-  obtain ⟨g1, g2⟩ := dueAt_sub_mem (q := q) (share := share) (kn := kn) hprog hzhi
+  obtain ⟨g1, g2⟩ := dueAt_sub_mem (q := q) (share := share) (kn := kn) hK.noLoss.keeps hprog hzhi
     b' hbb' hσ z' hzlo' hzhi' hzz'
   rw [hdz, hdz'] at g1 g2
   have hd : z' - z = x' - x := by

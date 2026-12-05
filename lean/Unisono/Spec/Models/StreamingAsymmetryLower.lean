@@ -1157,6 +1157,8 @@ theorem fiber_asym_lower_bound {m : Told H R} {f : Member m}
         ≤ (c.missed : ℝ) * (1 - u) * m.rate * Real.exp (-3 * m.clockTolerance))
     {d : Draw H R} (hr : d.Regular f) (hs : d.Shaped f)
     (hint : ∀ i j (t : Time), ∃ k : ℤ, d.jitterCount i j t = (k : ℝ))
+    (htxint : ∀ h (t : Time), ∃ k : ℤ, d.txJitterCount h t = (k : ℝ))
+    (hrxint : ∀ h (t : Time), ∃ k : ℤ, d.rxJitterCount h t = (k : ℝ))
     (hZpos : 0 < fiberZ m f d.edgeSplits) (hZfin : fiberZ m f d.edgeSplits < ⊤)
     (hae_good : ∀ᵐ δ ∂(fiberMeasure m f d.edgeSplits),
       d.gaugeShift m f (extendDelta m δ) ∉ N) :
@@ -1303,7 +1305,7 @@ theorem fiber_asym_lower_bound {m : Told H R} {f : Member m}
           = w.shiftHosts (extendDelta m δ)
               (hnet_of_gaugeShift hex hr (extendDelta m δ) fun i j => (hsplit_all δ hδ i j).1) :=
       fun δ hδ => drawWorld_gaugeShift hex hr (extendDelta m δ) (extendDelta_sender m δ)
-        (hsplit_all δ hδ) (fun i j => hint i j _)
+        (hsplit_all δ hδ) (fun i j => hint i j _) (fun h => htxint h _) (fun h => hrxint h _)
     have hprog_of_Q : ∀ δ (hδQ : δ ∈ Q) (hδU : δ ∈ U_feas)
         (hδN : d.gaugeShift m f (extendDelta m δ) ∉ N),
         ∀ T : Time, ∃ n,
@@ -1533,6 +1535,7 @@ theorem Compared.asymmetry_lower_bound
     congr 1; funext z
     have hne : (o z).1.1 ≠ (o z).1.2 := fun he =>
       z.2 (by rw [← (o z).2, he]; exact Sym2.mk_isDiag_iff.mpr rfl)
+    rw [m.edgeShape_orient o z]
     exact (hD.split_law _ _ hne).map_eq
   have hae_Z : ∀ᵐ ω ∂P,
       0 < fiberZ m f (D ω).edgeSplits ∧ fiberZ m f (D ω).edgeSplits < ⊤ := by
@@ -1547,13 +1550,14 @@ theorem Compared.asymmetry_lower_bound
       ≤ (interiorOffsets m f).indicator
           (fun d => ∫⁻ δ, F (d.gaugeShift m f (extendDelta m δ))
             ∂(fiberMeasure m f d.edgeSplits)) (D ω) := by
-    filter_upwards [hD.ae_regular, hD.ae_jitterCount_int_all, hae_Z, hae_N_fiber]
-      with ω hr hint ⟨hZpos, hZfin⟩ hNfib
+    filter_upwards [hD.ae_regular, hD.ae_jitterCount_int_all, hD.ae_txJitterCount_int_all,
+      hD.ae_rxJitterCount_int_all, hae_Z, hae_N_fiber]
+      with ω hr hint htxint hrxint ⟨hZpos, hZfin⟩ hNfib
     by_cases hmem : D ω ∈ interiorOffsets m f
     · rw [Set.indicator_of_mem hmem, Set.indicator_of_mem hmem]
       exact fiber_asym_lower_bound hFm hex (fun d hr hs hd =>
         ⟨(hNok d hr hs hd).1, (hNok d hr hs hd).2.1⟩)
-        hR hu0 hu1 hmissed hr (hD.shaped ω) hint hZpos hZfin (hNfib hmem)
+        hR hu0 hu1 hmissed hr (hD.shaped ω) hint htxint hrxint hZpos hZfin (hNfib hmem)
     · rw [Set.indicator_of_notMem hmem, Set.indicator_of_notMem hmem]
   have hlhs : ∫⁻ ω, (interiorOffsets m f).indicator
         (fun d => ENNReal.ofReal (bayesAsymRiskAt m f c d.edgeSplits)) (D ω) ∂P

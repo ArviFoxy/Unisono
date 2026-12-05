@@ -66,9 +66,10 @@ theorem announced_eq_announcedAt {need : H → List (Event H R Payload) → Opti
 
 /-- **Block `b + 1` starts where block `b` ends.** -/
 theorem dueEdge_succ
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (b : ℕ) :
     dueEdge p rules w lookahead q share kn (b + 1)
       = dueEdge p rules w lookahead q share kn b
@@ -76,18 +77,19 @@ theorem dueEdge_succ
   obtain ⟨i, hi⟩ := hprog b
   obtain ⟨i', hi'⟩ := hprog (b + 1)
   unfold dueEdge dueSlope
-  rw [w.knotStart_succ kn b, announcedAt_succ _ w lookahead q share kn hi hi',
+  rw [w.knotStart_succ kn b, announcedAt_succ _ w lookahead q share kn hkeep hi hi',
     ← w.knotStart_add kn b]
   ring
 
 /-- **The schedule advances within every block.** -/
 theorem dueSlope_pos (hs0 : 0 ≤ share) (hs1 : share < 1) (hnominal : kn.Valid)
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (b : ℕ) : 0 < dueSlope p rules w lookahead q share kn b := by
   obtain ⟨i, hi⟩ := hprog b
-  obtain ⟨h1, h2⟩ := knotPeriod_add_slope_pos _ w lookahead q hs0 hs1 hnominal hi
+  obtain ⟨h1, h2⟩ := knotPeriod_add_slope_pos _ w lookahead q hs0 hs1 hnominal hkeep hi
   exact lt_of_lt_of_le h1 h2
 
 /-- **The slope of the schedule in every block is the nominal time from one
@@ -95,40 +97,43 @@ frame to the next, within the shares `bound` and `share`**, in every world:
 at least `(1 - share) * (1 - bound)` times the nominal time, and at most
 `(1 + share) * (1 + bound)` times it. -/
 theorem dueSlope_mem (hs0 : 0 ≤ share) (hs1 : share < 1) (hnominal : kn.Valid)
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (b : ℕ) :
     (1 - share) * (kn.nominal * (1 - kn.bound))
         ≤ dueSlope p rules w lookahead q share kn b
       ∧ dueSlope p rules w lookahead q share kn b
         ≤ (1 + share) * (kn.nominal * (1 + kn.bound)) := by
   obtain ⟨i, hi⟩ := hprog b
-  obtain ⟨-, h2⟩ := knotPeriod_add_slope_pos _ w lookahead q hs0 hs1 hnominal hi
-  have h3 := knotPeriod_add_slope_le _ w lookahead q hs0 hnominal hi
+  obtain ⟨-, h2⟩ := knotPeriod_add_slope_pos _ w lookahead q hs0 hs1 hnominal hkeep hi
+  have h3 := knotPeriod_add_slope_le _ w lookahead q hs0 hnominal hkeep hi
   obtain ⟨hp1, hp2⟩ := w.knotPeriod_mem hnominal b
   exact ⟨le_trans (mul_le_mul_of_nonneg_left hp1 (by linarith)) h2,
     le_trans h3 (mul_le_mul_of_nonneg_left hp2 (by linarith))⟩
 
 /-- **The edges of the blocks increase.** -/
 theorem dueEdge_strictMono (hs0 : 0 ≤ share) (hs1 : share < 1) (hnominal : kn.Valid)
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     StrictMono (dueEdge p rules w lookahead q share kn) := by
   refine strictMono_nat_of_lt_succ fun b => ?_
-  rw [dueEdge_succ hprog b]
+  rw [dueEdge_succ hkeep hprog b]
   have hlen : (0 : ℝ) < w.blockLength b := by exact_mod_cast w.blockLength_pos b
-  have := mul_pos hlen (dueSlope_pos (q := q) hs0 hs1 hnominal hprog b)
+  have := mul_pos hlen (dueSlope_pos (q := q) hs0 hs1 hnominal hkeep hprog b)
   linarith
 
 /-- The header of a block, by its edge and its slope. -/
 theorem runHeader_eq {need : H → List (Event H R Payload) → Option ℝ}
     (hcap : rules.capture = knotCapture kn)
     (hlev : rules.level = knotLevel q share kn need)
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (b : ℕ) :
     rules.runHeader p w lookahead b
       = ⟨w.source.first b, w.handedReading b - w.blockLength b * w.knotPeriod kn b,
@@ -137,7 +142,7 @@ theorem runHeader_eq {need : H → List (Event H R Payload) → Option ℝ}
           + (w.knot kn b - w.handedReading b),
         (announcedAt (ruled p rules) w lookahead q share kn b).2⟩ := by
   obtain ⟨i, hi⟩ := hprog b
-  rw [runHeader_knots p rules w lookahead hcap hi, announced_eq_announcedAt hlev b]
+  rw [runHeader_knots p rules w lookahead hcap hkeep hi, announced_eq_announcedAt hlev b]
 
 /-- **The position that the header of a block says is due** at the reading
 `s`: the block's first frame plus the distance of `s` from the block's edge,
@@ -145,14 +150,15 @@ divided by the block's slope. -/
 theorem runHeader_due {need : H → List (Event H R Payload) → Option ℝ}
     (hcap : rules.capture = knotCapture kn)
     (hlev : rules.level = knotLevel q share kn need)
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (b : ℕ) (s : ℝ) :
     (rules.runHeader p w lookahead b).due s
       = w.source.first b + (s - dueEdge p rules w lookahead q share kn b)
           / dueSlope p rules w lookahead q share kn b := by
-  rw [runHeader_eq hcap hlev hprog b]
+  rw [runHeader_eq hcap hlev hkeep hprog b]
   unfold Header.due dueEdge dueSlope World.knotStart
   simp only
   ring_nf
@@ -164,24 +170,25 @@ theorem covers_iff {need : H → List (Event H R Payload) → Option ℝ}
     (hcap : rules.capture = knotCapture kn)
     (hlev : rules.level = knotLevel q share kn need) (hs0 : 0 ≤ share) (hs1 : share < 1)
     (hnominal : kn.Valid)
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (b : ℕ) (s : ℝ) :
     (rules.runHeader p w lookahead b).Covers (w.blockLength b) s
       ↔ dueEdge p rules w lookahead q share kn b ≤ s
         ∧ s < dueEdge p rules w lookahead q share kn (b + 1) := by
-  have hpos := dueSlope_pos (q := q) hs0 hs1 hnominal hprog b
-  have hdue := runHeader_due hcap hlev hprog b s
+  have hpos := dueSlope_pos (q := q) hs0 hs1 hnominal hkeep hprog b
+  have hdue := runHeader_due hcap hlev hkeep hprog b s
   have hslope : (rules.runHeader p w lookahead b).period
       + (rules.runHeader p w lookahead b).slope
       = dueSlope p rules w lookahead q share kn b := by
-    rw [runHeader_eq hcap hlev hprog b]
+    rw [runHeader_eq hcap hlev hkeep hprog b]
     rfl
   have hfirst : ((rules.runHeader p w lookahead b).first : ℝ) = w.source.first b := by
-    rw [runHeader_eq hcap hlev hprog b]
+    rw [runHeader_eq hcap hlev hkeep hprog b]
   unfold Header.Covers
-  rw [hslope, hdue, hfirst, dueEdge_succ hprog b]
+  rw [hslope, hdue, hfirst, dueEdge_succ hkeep hprog b]
   constructor
   · rintro ⟨-, h1, h2⟩
     have h3 : 0 ≤ (s - dueEdge p rules w lookahead q share kn b)
@@ -208,16 +215,17 @@ theorem covers_unique {need : H → List (Event H R Payload) → Option ℝ}
     (hcap : rules.capture = knotCapture kn)
     (hlev : rules.level = knotLevel q share kn need) (hs0 : 0 ≤ share) (hs1 : share < 1)
     (hnominal : kn.Valid)
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     {b b' : ℕ} {s : ℝ}
     (hb : (rules.runHeader p w lookahead b).Covers (w.blockLength b) s)
     (hb' : (rules.runHeader p w lookahead b').Covers (w.blockLength b') s) : b = b' := by
-  obtain ⟨h1, h2⟩ := (covers_iff hcap hlev hs0 hs1 hnominal hprog b s).mp hb
-  obtain ⟨h1', h2'⟩ := (covers_iff hcap hlev hs0 hs1 hnominal hprog b' s).mp hb'
+  obtain ⟨h1, h2⟩ := (covers_iff hcap hlev hs0 hs1 hnominal hkeep hprog b s).mp hb
+  obtain ⟨h1', h2'⟩ := (covers_iff hcap hlev hs0 hs1 hnominal hkeep hprog b' s).mp hb'
   have hmono := dueEdge_strictMono (p := p) (rules := rules) (w := w) (lookahead := lookahead)
-    (q := q) hs0 hs1 hnominal hprog
+    (q := q) hs0 hs1 hnominal hkeep hprog
   rcases lt_trichotomy b b' with hlt | heq | hgt
   · have := hmono.monotone (show b + 1 ≤ b' from hlt)
     linarith
@@ -234,9 +242,10 @@ theorem dueOf_eq_of_mem {need : H → List (Event H R Payload) → Option ℝ}
     (hcap : rules.capture = knotCapture kn)
     (hlev : rules.level = knotLevel q share kn need) (hs0 : 0 ≤ share) (hs1 : share < 1)
     (hnominal : kn.Valid)
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     {hs : List (Header × ℕ)}
     (hall : ∀ x ∈ hs, ∃ c, x = (rules.runHeader p w lookahead c, w.blockLength c))
     {b : ℕ} {s : ℝ}
@@ -256,7 +265,7 @@ theorem dueOf_eq_of_mem {need : H → List (Event H R Payload) → Option ℝ}
       have := List.find?_some hfind
       simpa using this
     obtain ⟨c, rfl⟩ := hall x hx
-    obtain rfl := covers_unique hcap hlev hs0 hs1 hnominal hprog hxc hcov
+    obtain rfl := covers_unique hcap hlev hs0 hs1 hnominal hkeep hprog hxc hcov
     rfl
 
 /-! ## The schedule as a function of the coordinate -/
@@ -271,9 +280,10 @@ def dueAt (b : ℕ) (z : ℝ) : ℝ :=
 /-- At the first frame of the next block, the line of a block gives the edge
 of the next block. -/
 theorem dueAt_right
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (b : ℕ) :
     dueAt p rules w lookahead q share kn b (w.source.first (b + 1))
       = dueEdge p rules w lookahead q share kn (b + 1) := by
@@ -284,7 +294,7 @@ theorem dueAt_right
     unfold World.blockLength
     rw [Nat.cast_sub hle]
   unfold dueAt
-  rw [dueEdge_succ hprog b, hcast]
+  rw [dueEdge_succ hkeep hprog b, hcast]
 
 /-- **The schedule against the slopes of the blocks.** Let the coordinate
 `z` lie at or before the right end of block `b`, and the coordinate `z'` in
@@ -292,9 +302,10 @@ a block `b'` at or after `b`, with `z ≤ z'`, and let the slopes of the blocks 
 between `σLo` and `σHi`. Then from `z` to `z'` the reading that is due
 increases by at least `σLo * (z' - z)` and by at most `σHi * (z' - z)`. -/
 theorem dueAt_sub_mem
+    (hkeep : w.source.KeepsAll)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     {σLo σHi : ℝ} {b : ℕ} {z : ℝ} (hz2 : z ≤ w.source.first (b + 1)) :
     ∀ b', b ≤ b' →
       (∀ c, b ≤ c → c ≤ b' → σLo ≤ dueSlope p rules w lookahead q share kn c
@@ -326,7 +337,7 @@ theorem dueAt_sub_mem
       exact_mod_cast (w.source.first_strictMono (Nat.lt_succ_self b')).le
     obtain ⟨i1, i2⟩ := ih (fun c hc1 hc2 => hσ c hc1 (Nat.le_succ_of_le hc2))
       (w.source.first (b' + 1)) hfb' le_rfl (le_trans hz2 hfirst)
-    rw [dueAt_right hprog b'] at i1 i2
+    rw [dueAt_right hkeep hprog b'] at i1 i2
     have hd : dueAt p rules w lookahead q share kn (b' + 1) z'
         = dueEdge p rules w lookahead q share kn (b' + 1)
           + (z' - w.source.first (b' + 1))

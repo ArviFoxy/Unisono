@@ -220,6 +220,7 @@ def drawWorld (m : GenerativeWorld H R) (f : Member H R)
       handed := fun b => handledAt (d.hostPaused m.sender)
         ((f.captureStart - d.offset m.sender) * Real.exp (-d.logRate m.sender)
           + (((b + 1) * m.blockSize - 1 : ℕ) : ℝ) / m.rate * Real.exp (-d.deviceLogRate none))
+      kept := fun _ => true
       handed_mono := fun a b hab => by
         refine handledAt_mono (hd.hostPaused_tame _) (hd.hostPaused_monotone _) ?_
         have hle : (a + 1) * m.blockSize - 1 ≤ (b + 1) * m.blockSize - 1 :=
@@ -334,6 +335,7 @@ theorem drawWorld_builds (m : GenerativeWorld H R) (f : Member H R)
           * ((f.captureStart - d.offset m.sender) * Real.exp (-d.logRate m.sender)
             + ((b * m.blockSize : ℕ) : ℝ) / m.rate * Real.exp (-d.deviceLogRate none)) + 0
     linear_combination (-(f.captureStart - d.offset m.sender)) * h
+  capture_kept := fun _ => rfl
   speaker_start := fun r => by
     have h := exp_mul_exp_neg (d.logRate (m.host r))
     show d.offset (m.host r) + Real.exp (d.logRate (m.host r))

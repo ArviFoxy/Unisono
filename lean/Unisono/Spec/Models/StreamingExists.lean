@@ -33,7 +33,7 @@ variable {H : Type} {R : ℕ}
 
 /-! ## The canonical product probability space -/
 
-/-- The coordinate type of each of the fourteen independent parts of a draw. -/
+/-- The coordinate type of each of the twenty-four independent parts of a draw. -/
 def Part.Coordinate : Part H R → Type
   | .split _ => ℝ
   | .offset _ => ℝ
@@ -49,6 +49,16 @@ def Part.Coordinate : Part H R → Type
   | .outage _ _ => Cells
   | .dropped _ _ _ => Bool
   | .hostPaused _ => Cells
+  | .reportQuant _ => ℕ → ℝ
+  | .reportOutlier _ => ℕ → ℝ
+  | .txJitterCount _ => Cells
+  | .txJitterLevel _ => ℤ → ℝ
+  | .rxJitterCount _ => Cells
+  | .rxJitterLevel _ => ℤ → ℝ
+  | .pktJitter _ _ => ℕ → ℝ
+  | .mediumStorm _ => Cells
+  | .stormLoss _ _ => Cells
+  | .channelStorm => Cells
 
 instance (p : Part H R) : MeasurableSpace p.Coordinate := by
   cases p
@@ -66,10 +76,20 @@ instance (p : Part H R) : MeasurableSpace p.Coordinate := by
   · exact inferInstanceAs (MeasurableSpace Cells)
   · exact inferInstanceAs (MeasurableSpace Bool)
   · exact inferInstanceAs (MeasurableSpace Cells)
+  · exact inferInstanceAs (MeasurableSpace (ℕ → ℝ))
+  · exact inferInstanceAs (MeasurableSpace (ℕ → ℝ))
+  · exact inferInstanceAs (MeasurableSpace Cells)
+  · exact inferInstanceAs (MeasurableSpace (ℤ → ℝ))
+  · exact inferInstanceAs (MeasurableSpace Cells)
+  · exact inferInstanceAs (MeasurableSpace (ℤ → ℝ))
+  · exact inferInstanceAs (MeasurableSpace (ℕ → ℝ))
+  · exact inferInstanceAs (MeasurableSpace Cells)
+  · exact inferInstanceAs (MeasurableSpace Cells)
+  · exact inferInstanceAs (MeasurableSpace Cells)
 
 /-- The law of each coordinate on the canonical product space. -/
 def partLaw (m : Told H R) (f : Member m) : (p : Part H R) → Measure p.Coordinate
-  | .split _ => (betaMeasure m.shape m.shape : Measure ℝ)
+  | .split z => (betaMeasure (m.edgeShape z) (m.edgeShape z) : Measure ℝ)
   | .offset _ =>
     (ProbabilityTheory.cond volume (Set.Icc (-f.offsetRange) f.offsetRange) : Measure ℝ)
   | .logRate _ => rateLaw f.rateSpread
@@ -84,11 +104,22 @@ def partLaw (m : Told H R) (f : Member m) : (p : Part H R) → Measure p.Coordin
   | .outage i j => cellsLaw (Real.toNNReal (f.outageRate i j)) (f.outageLength i j)
   | .dropped i j _ => dropLaw (f.lossProbability i j)
   | .hostPaused h => cellsLaw (Real.toNNReal (f.hostPauseRate h)) (f.hostPauseLength h)
+  | .reportQuant x => Measure.infinitePi fun _ : ℕ => rateLaw (m.reportQuantum x / 2)
+  | .reportOutlier x =>
+    Measure.infinitePi fun _ : ℕ => outlierLaw (f.reportOutlierRate x) (f.reportOutlierLaw x)
+  | .txJitterCount h => cellsLaw (Real.toNNReal (f.txJitterRate h)) (Measure.dirac 1)
+  | .txJitterLevel h => Measure.infinitePi fun _ : ℤ => f.txJitterLaw h
+  | .rxJitterCount h => cellsLaw (Real.toNNReal (f.rxJitterRate h)) (Measure.dirac 1)
+  | .rxJitterLevel h => Measure.infinitePi fun _ : ℤ => f.rxJitterLaw h
+  | .pktJitter i j => Measure.infinitePi fun _ : ℕ => f.pktJitterLaw i j
+  | .mediumStorm h => cellsLaw (Real.toNNReal (f.stormRate h)) (f.stormLaw h)
+  | .stormLoss i j => cellsLaw (Real.toNNReal (f.stormLossRate i j)) (f.stormLossLaw i j)
+  | .channelStorm => cellsLaw (Real.toNNReal f.channelStormRate) f.channelStormLaw
 
 instance (m : Told H R) (f : Member m) (p : Part H R) :
     IsProbabilityMeasure (partLaw m f p) := by
   cases p with
-  | split z => exact isProbabilityMeasureBeta m.shape_pos m.shape_pos
+  | split z => exact isProbabilityMeasureBeta (m.edgeShape_pos z) (m.edgeShape_pos z)
   | offset h =>
     have hpos : 0 < f.offsetRange - -f.offsetRange := by linarith [f.offsetRange_pos]
     have hprob : IsProbabilityMeasure
@@ -103,7 +134,8 @@ instance (m : Told H R) (f : Member m) (p : Part H R) :
   | deviceWander x k => exact inferInstanceAs (IsProbabilityMeasure (stationaryLaw _ _))
   | reportError x => exact inferInstanceAs (IsProbabilityMeasure (stationaryLaw _ _))
   | deviceJitter x =>
-    exact inferInstanceAs (IsProbabilityMeasure (Measure.infinitePi fun _ : ℕ => f.deviceJitterLaw x))
+    exact inferInstanceAs
+      (IsProbabilityMeasure (Measure.infinitePi fun _ : ℕ => f.deviceJitterLaw x))
   | jitterCount i j =>
     exact inferInstanceAs (IsProbabilityMeasure (cellsLaw _ (Measure.dirac (1 : ℝ))))
   | jitterLevel i j =>
@@ -119,6 +151,37 @@ instance (m : Told H R) (f : Member m) (p : Part H R) :
   | hostPaused h =>
     have := f.hostPauseLength_prob h
     exact inferInstanceAs (IsProbabilityMeasure (cellsLaw _ (f.hostPauseLength h)))
+  | reportQuant x =>
+    have : ∀ _ : ℕ, IsProbabilityMeasure (rateLaw (m.reportQuantum x / 2)) :=
+      fun _ => isProbabilityMeasure_rateLaw _
+    exact inferInstanceAs
+      (IsProbabilityMeasure (Measure.infinitePi fun _ : ℕ => rateLaw (m.reportQuantum x / 2)))
+  | reportOutlier x =>
+    have : ∀ _ : ℕ,
+        IsProbabilityMeasure (outlierLaw (f.reportOutlierRate x) (f.reportOutlierLaw x)) :=
+      fun _ => outlierLaw_prob (f.reportOutlierRate_nonneg x) (f.reportOutlierRate_le_one x)
+    exact inferInstanceAs (IsProbabilityMeasure
+      (Measure.infinitePi fun _ : ℕ => outlierLaw (f.reportOutlierRate x) (f.reportOutlierLaw x)))
+  | txJitterCount h =>
+    exact inferInstanceAs (IsProbabilityMeasure (cellsLaw _ (Measure.dirac (1 : ℝ))))
+  | txJitterLevel h =>
+    exact inferInstanceAs (IsProbabilityMeasure (Measure.infinitePi fun _ : ℤ => f.txJitterLaw h))
+  | rxJitterCount h =>
+    exact inferInstanceAs (IsProbabilityMeasure (cellsLaw _ (Measure.dirac (1 : ℝ))))
+  | rxJitterLevel h =>
+    exact inferInstanceAs (IsProbabilityMeasure (Measure.infinitePi fun _ : ℤ => f.rxJitterLaw h))
+  | pktJitter i j =>
+    exact inferInstanceAs
+      (IsProbabilityMeasure (Measure.infinitePi fun _ : ℕ => f.pktJitterLaw i j))
+  | mediumStorm h =>
+    have := f.stormLaw_prob h
+    exact inferInstanceAs (IsProbabilityMeasure (cellsLaw _ (f.stormLaw h)))
+  | stormLoss i j =>
+    have := f.stormLossLaw_prob i j
+    exact inferInstanceAs (IsProbabilityMeasure (cellsLaw _ (f.stormLossLaw i j)))
+  | channelStorm =>
+    have := f.channelStormLaw_prob
+    exact inferInstanceAs (IsProbabilityMeasure (cellsLaw _ f.channelStormLaw))
 
 section Canonical
 
@@ -157,8 +220,19 @@ def canonicalDraw {m : Told H R} (f : Member m) (y : ∀ p : Part H R, p.Coordin
   outage := fun i j => tamePath (y (.outage i j))
   dropped := fun i j q => y (.dropped i j q)
   hostPaused := fun h => tamePath (y (.hostPaused h))
+  reportQuant := fun x b => clampSym (m.reportQuantum x / 2) (y (.reportQuant x) b)
+  reportOutlier := fun x => y (.reportOutlier x)
+  txJitterCount := fun h => pausedPath (y (.txJitterCount h))
+  txJitterLevel := fun h n => max (y (.txJitterLevel h) n) 0
+  rxJitterCount := fun h => pausedPath (y (.rxJitterCount h))
+  rxJitterLevel := fun h n => max (y (.rxJitterLevel h) n) 0
+  pktJitter := fun i j q => max (y (.pktJitter i j) q) 0
+  mediumStorm := fun h => tamePath (y (.mediumStorm h))
+  stormLoss := fun i j => tamePath (y (.stormLoss i j))
+  channelStorm := tamePath (y .channelStorm)
 
-def partMap {m : Told H R} (f : Member m) (o : Orientation H) : (p : Part H R) → p.Coordinate → p.Val
+def partMap {m : Told H R} (f : Member m) (o : Orientation H) :
+    (p : Part H R) → p.Coordinate → p.Val
   | .split z => GenerativeWorld.canonicalMap (R := R) o (.split z)
   | .offset _ => fun u => u
   | .logRate _ => clampSym f.rateSpread
@@ -173,6 +247,16 @@ def partMap {m : Told H R} (f : Member m) (o : Orientation H) : (p : Part H R) �
   | .outage _ _ => tamePath
   | .dropped _ _ _ => fun b => b
   | .hostPaused _ => tamePath
+  | .reportQuant x => fun u b => clampSym (m.reportQuantum x / 2) (u b)
+  | .reportOutlier _ => fun u => u
+  | .txJitterCount _ => pausedPath
+  | .txJitterLevel _ => fun u n => max (u n) 0
+  | .rxJitterCount _ => pausedPath
+  | .rxJitterLevel _ => fun u n => max (u n) 0
+  | .pktJitter _ _ => fun u q => max (u q) 0
+  | .mediumStorm _ => tamePath
+  | .stormLoss _ _ => tamePath
+  | .channelStorm => tamePath
 
 theorem measurable_partMap {m : Told H R} (f : Member m) (o : Orientation H) (p : Part H R) :
     Measurable (partMap f o p) := by
@@ -193,6 +277,20 @@ theorem measurable_partMap {m : Told H R} (f : Member m) (o : Orientation H) (p 
   | outage i j => exact GenerativeWorld.measurable_tamePath
   | dropped i j q => exact measurable_id
   | hostPaused h => exact GenerativeWorld.measurable_tamePath
+  | reportQuant x =>
+    exact measurable_pi_iff.mpr fun b => (measurable_clampSym _).comp (measurable_pi_apply b)
+  | reportOutlier x => exact measurable_id
+  | txJitterCount h => exact measurable_pi_iff.mpr fun t => GenerativeWorld.measurable_pausedPath t
+  | txJitterLevel h =>
+    exact measurable_pi_iff.mpr fun n => (measurable_pi_apply n).max measurable_const
+  | rxJitterCount h => exact measurable_pi_iff.mpr fun t => GenerativeWorld.measurable_pausedPath t
+  | rxJitterLevel h =>
+    exact measurable_pi_iff.mpr fun n => (measurable_pi_apply n).max measurable_const
+  | pktJitter i j =>
+    exact measurable_pi_iff.mpr fun q => (measurable_pi_apply q).max measurable_const
+  | mediumStorm h => exact GenerativeWorld.measurable_tamePath
+  | stormLoss i j => exact GenerativeWorld.measurable_tamePath
+  | channelStorm => exact GenerativeWorld.measurable_tamePath
 
 theorem canonicalDraw_part {m : Told H R} (f : Member m) (o : Orientation H) (p : Part H R)
     (y : ∀ p : Part H R, p.Coordinate) :
@@ -212,6 +310,16 @@ theorem canonicalDraw_part {m : Told H R} (f : Member m) (o : Orientation H) (p 
   | outage i j => rfl
   | dropped i j q => rfl
   | hostPaused h => rfl
+  | reportQuant x => rfl
+  | reportOutlier x => rfl
+  | txJitterCount h => rfl
+  | txJitterLevel h => rfl
+  | rxJitterCount h => rfl
+  | rxJitterLevel h => rfl
+  | pktJitter i j => rfl
+  | mediumStorm h => rfl
+  | stormLoss i j => rfl
+  | channelStorm => rfl
 
 /-- **Every canonical draw is deterministically regular.** -/
 theorem canonicalDraw_regular {m : Told H R} (f : Member m) (y : ∀ p : Part H R, p.Coordinate) :
@@ -223,6 +331,9 @@ theorem canonicalDraw_regular {m : Told H R} (f : Member m) (y : ∀ p : Part H 
   deviceWander_continuous := fun _ _ => continuous_stationaryPath _ _ _
   deviceJitter_nonneg := fun _ _ => le_max_right _ _
   jitter_nonneg := fun _ _ _ => le_max_right _ _
+  txJitter_nonneg := fun _ _ => le_max_right _ _
+  rxJitter_nonneg := fun _ _ => le_max_right _ _
+  pktJitter_nonneg := fun _ _ _ => le_max_right _ _
   linkPaused_monotone := fun _ _ => GenerativeWorld.tamePath_monotone _
   linkPaused_tame := fun _ _ => GenerativeWorld.tamePath_tame _
   hostPaused_monotone := fun _ => GenerativeWorld.tamePath_monotone _
@@ -272,7 +383,7 @@ theorem canonicalDraw_prior (m : Told H R) (f : Member m) :
   split_swap := fun y => GenerativeWorld.canonicalDraw_split_swap (splitCoordinates y)
   split_mem := fun y => GenerativeWorld.canonicalDraw_split_mem (splitCoordinates y)
   split_law := fun i j hij =>
-    GenerativeWorld.hasLaw_canonicalDraw_split m.shape hij
+    GenerativeWorld.hasLaw_canonicalDraw_split (m.pairShape i j) hij
       (Y := fun y : ∀ p : Part H R, p.Coordinate => splitCoordinates y)
       (measurePreserving_eval_infinitePi (partLaw m f) (.split (pairOf i j hij))).hasLaw
   offset_law := fun h => (measurePreserving_eval_infinitePi (partLaw m f) (.offset h)).hasLaw
@@ -322,6 +433,30 @@ theorem canonicalDraw_prior (m : Told H R) (f : Member m) :
     covariance_stationaryPath_comp _ (f.reportTime_pos x)
       (measurePreserving_eval_infinitePi (partLaw m f) (.reportError x)).hasLaw s t
   reportError_continuous := fun _ _ => continuous_stationaryPath _ _ _
+  reportQuant_law := fun x => by
+    have hmp := measurePreserving_eval_infinitePi (partLaw m f) (.reportQuant x)
+    have _ : IsProbabilityMeasure (rateLaw (m.reportQuantum x / 2)) :=
+      isProbabilityMeasure_rateLaw _
+    refine hmp.hasLaw.congr ?_
+    have hmem : ∀ᵐ y ∂Measure.infinitePi (partLaw m f), ∀ b : ℕ,
+        (y (.reportQuant x) : ℕ → ℝ) b
+          ∈ Set.Icc (-(m.reportQuantum x / 2)) (m.reportQuantum x / 2) := by
+      rw [ae_all_iff]
+      intro b
+      have hb : ∀ᵐ u ∂(Measure.infinitePi fun _ : ℕ => rateLaw (m.reportQuantum x / 2)),
+          u b ∈ Set.Icc (-(m.reportQuantum x / 2)) (m.reportQuantum x / 2) := by
+        have h0 :=
+          measurePreserving_eval_infinitePi (fun _ : ℕ => rateLaw (m.reportQuantum x / 2)) b
+        exact h0.quasiMeasurePreserving.ae
+          (ae_mem_rateLaw (div_nonneg (m.reportQuantum_nonneg x) two_pos.le))
+      exact hmp.quasiMeasurePreserving.ae hb
+    filter_upwards [hmem] with y hy
+    funext b
+    exact clampSym_eq_of_mem (hy b)
+  reportQuant_mem := fun _ x _ =>
+    clampSym_mem (div_nonneg (m.reportQuantum_nonneg x) two_pos.le) _
+  reportOutlier_law := fun x =>
+    (measurePreserving_eval_infinitePi (partLaw m f) (.reportOutlier x)).hasLaw
   deviceJitter_law := fun x => by
     have hmp := measurePreserving_eval_infinitePi (partLaw m f) (.deviceJitter x)
     refine hmp.hasLaw.congr ?_
@@ -342,6 +477,72 @@ theorem canonicalDraw_prior (m : Told H R) (f : Member m) :
     funext b
     exact max_eq_left (hy b)
   deviceJitter_nonneg := fun _ _ _ => le_max_right _ _
+  txJitterCount_law := fun h =>
+    isEpisodePath_pausedPath (f.txJitterRate_nonneg h) (by simp)
+      (measurePreserving_eval_infinitePi (partLaw m f) (.txJitterCount h))
+  txJitterLevel_law := fun h => by
+    have hmp := measurePreserving_eval_infinitePi (partLaw m f) (.txJitterLevel h)
+    refine hmp.hasLaw.congr ?_
+    have hnn : ∀ᵐ y ∂Measure.infinitePi (partLaw m f), ∀ n : ℤ,
+        0 ≤ (y (.txJitterLevel h) : ℤ → ℝ) n := by
+      rw [ae_all_iff]
+      intro n
+      have hn : ∀ᵐ u ∂(Measure.infinitePi fun _ : ℤ => f.txJitterLaw h), 0 ≤ u n := by
+        have h0 := measurePreserving_eval_infinitePi (fun _ : ℤ => f.txJitterLaw h) n
+        have h1 : ∀ᵐ v ∂f.txJitterLaw h, 0 ≤ v := by
+          rw [ae_iff]
+          have : {v : ℝ | ¬ 0 ≤ v} = Set.Iio 0 := by ext v; simp
+          rw [this]
+          exact f.txJitterLaw_nonneg h
+        exact h0.quasiMeasurePreserving.ae h1
+      exact hmp.quasiMeasurePreserving.ae hn
+    filter_upwards [hnn] with y hy
+    funext n
+    exact max_eq_left (hy n)
+  txJitterLevel_nonneg := fun _ _ _ => le_max_right _ _
+  rxJitterCount_law := fun h =>
+    isEpisodePath_pausedPath (f.rxJitterRate_nonneg h) (by simp)
+      (measurePreserving_eval_infinitePi (partLaw m f) (.rxJitterCount h))
+  rxJitterLevel_law := fun h => by
+    have hmp := measurePreserving_eval_infinitePi (partLaw m f) (.rxJitterLevel h)
+    refine hmp.hasLaw.congr ?_
+    have hnn : ∀ᵐ y ∂Measure.infinitePi (partLaw m f), ∀ n : ℤ,
+        0 ≤ (y (.rxJitterLevel h) : ℤ → ℝ) n := by
+      rw [ae_all_iff]
+      intro n
+      have hn : ∀ᵐ u ∂(Measure.infinitePi fun _ : ℤ => f.rxJitterLaw h), 0 ≤ u n := by
+        have h0 := measurePreserving_eval_infinitePi (fun _ : ℤ => f.rxJitterLaw h) n
+        have h1 : ∀ᵐ v ∂f.rxJitterLaw h, 0 ≤ v := by
+          rw [ae_iff]
+          have : {v : ℝ | ¬ 0 ≤ v} = Set.Iio 0 := by ext v; simp
+          rw [this]
+          exact f.rxJitterLaw_nonneg h
+        exact h0.quasiMeasurePreserving.ae h1
+      exact hmp.quasiMeasurePreserving.ae hn
+    filter_upwards [hnn] with y hy
+    funext n
+    exact max_eq_left (hy n)
+  rxJitterLevel_nonneg := fun _ _ _ => le_max_right _ _
+  pktJitter_law := fun i j => by
+    have hmp := measurePreserving_eval_infinitePi (partLaw m f) (.pktJitter i j)
+    refine hmp.hasLaw.congr ?_
+    have hnn : ∀ᵐ y ∂Measure.infinitePi (partLaw m f), ∀ q : ℕ,
+        0 ≤ (y (.pktJitter i j) : ℕ → ℝ) q := by
+      rw [ae_all_iff]
+      intro q
+      have hq : ∀ᵐ u ∂(Measure.infinitePi fun _ : ℕ => f.pktJitterLaw i j), 0 ≤ u q := by
+        have h0 := measurePreserving_eval_infinitePi (fun _ : ℕ => f.pktJitterLaw i j) q
+        have h1 : ∀ᵐ v ∂f.pktJitterLaw i j, 0 ≤ v := by
+          rw [ae_iff]
+          have : {v : ℝ | ¬ 0 ≤ v} = Set.Iio 0 := by ext v; simp
+          rw [this]
+          exact f.pktJitterLaw_nonneg i j
+        exact h0.quasiMeasurePreserving.ae h1
+      exact hmp.quasiMeasurePreserving.ae hq
+    filter_upwards [hnn] with y hy
+    funext q
+    exact max_eq_left (hy q)
+  pktJitter_nonneg := fun _ _ _ _ => le_max_right _ _
   jitterCount_law := fun i j =>
     isEpisodePath_pausedPath (f.jitterRate_pos i j).le (by simp)
       (measurePreserving_eval_infinitePi (partLaw m f) (.jitterCount i j))
@@ -382,6 +583,21 @@ theorem canonicalDraw_prior (m : Told H R) (f : Member m) :
     isEpisodePath_tamePath (f.hostPauseRate_nonneg h) (f.hostPauseLength_pos h)
       (f.hostPauseLength_mean h) (f.hostLoad_lt_one h)
       (measurePreserving_eval_infinitePi (partLaw m f) (.hostPaused h))
+  mediumStorm_law := fun h =>
+    have := f.stormLaw_prob h
+    isEpisodePath_tamePath (f.stormRate_nonneg h) (f.stormLaw_pos h)
+      (f.stormLaw_mean h) (f.stormLoad_lt_one h)
+      (measurePreserving_eval_infinitePi (partLaw m f) (.mediumStorm h))
+  stormLoss_law := fun i j =>
+    have := f.stormLossLaw_prob i j
+    isEpisodePath_tamePath (f.stormLossRate_nonneg i j) (f.stormLossLaw_pos i j)
+      (f.stormLossLaw_mean i j) (f.stormLossLoad_lt_one i j)
+      (measurePreserving_eval_infinitePi (partLaw m f) (.stormLoss i j))
+  channelStorm_law :=
+    have := f.channelStormLaw_prob
+    isEpisodePath_tamePath f.channelStormRate_nonneg f.channelStormLaw_pos
+      f.channelStormLaw_mean f.channelStormLoad_lt_one
+      (measurePreserving_eval_infinitePi (partLaw m f) .channelStorm)
   independent := fun o => by
     have h : (fun p (y : ∀ p : Part H R, p.Coordinate) => (canonicalDraw f y).part o p)
         = fun p (y : ∀ p : Part H R, p.Coordinate) => partMap f o p (y p) := by

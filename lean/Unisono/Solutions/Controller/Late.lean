@@ -115,7 +115,7 @@ theorem followed_silent_knot (hK : KnotSetting p rules w A q share kn) (lookahea
     obtain ⟨i, hi⟩ := hprog b'
     have h1 := w.knotStart_add kn b'
     have h2 := (w.knotPeriod_mem hK.nominal_pos b').2
-    have h3 := (announcedAt_fst_mem _ w lookahead q share kn hlohi hstart hi).1
+    have h3 := (announcedAt_fst_mem _ w lookahead q share kn hlohi hstart hK.noLoss.keeps hi).1
     have hlen : (0 : ℝ) ≤ w.blockLength b' := Nat.cast_nonneg _
     have h4 : (w.blockLength b' : ℝ) * w.knotPeriod kn b'
         ≤ w.blockLength b' * kn.nominal * (1 + kn.bound) := by
@@ -136,9 +136,9 @@ theorem followed_silent_knot (hK : KnotSetting p rules w A q share kn) (lookahea
       have hd : dueEdge p rules w lookahead q share kn b'
           ≤ s + (1 + share) * (kn.nominal * (1 + kn.bound)) * (J - u + ((lookahead : ℕ) : ℝ)) := by
         rcases le_or_gt b' b with hle | hgt
-        · have := (dueEdge_strictMono (q := q) hs0 hs1 hK.nominal_pos hprog).monotone hle
+        · have := (dueEdge_strictMono (q := q) hs0 hs1 hK.nominal_pos hK.noLoss.keeps hprog).monotone hle
           linarith
-        · have hslope := dueSlope_pos (q := q) hs0 hs1 hK.nominal_pos hprog b
+        · have hslope := dueSlope_pos (q := q) hs0 hs1 hK.nominal_pos hK.noLoss.keeps hprog b
           have hcast : ((w.blockLength b : ℕ) : ℝ)
               = (w.source.first (b + 1) : ℝ) - w.source.first b := by
             unfold World.blockLength
@@ -149,7 +149,7 @@ theorem followed_silent_knot (hK : KnotSetting p rules w A q share kn) (lookahea
             field_simp
             ring
           have hz2 : x + rules.back ≤ w.source.first (b + 1) := by
-            have hedge := dueEdge_succ (q := q) (share := share) (kn := kn) hprog b
+            have hedge := dueEdge_succ (q := q) (share := share) (kn := kn) hK.noLoss.keeps hprog b
             rw [hedge] at hb2
             have h5 : (s - dueEdge p rules w lookahead q share kn b)
                 / dueSlope p rules w lookahead q share kn b < w.blockLength b := by
@@ -159,8 +159,8 @@ theorem followed_silent_knot (hK : KnotSetting p rules w A q share kn) (lookahea
             linarith
           have hfirst : (w.source.first (b + 1) : ℝ) ≤ w.source.first b' := by
             exact_mod_cast w.source.first_strictMono.monotone hgt
-          have hmem := dueAt_sub_mem (q := q) hprog hz2 b' hgt.le
-            (fun c _ _ => dueSlope_mem (q := q) hs0 hs1 hK.nominal_pos hprog c)
+          have hmem := dueAt_sub_mem (q := q) hK.noLoss.keeps hprog hz2 b' hgt.le
+            (fun c _ _ => dueSlope_mem (q := q) hs0 hs1 hK.nominal_pos hK.noLoss.keeps hprog c)
             (w.source.first b') le_rfl
             (by exact_mod_cast (w.source.first_strictMono (Nat.lt_succ_self b')).le)
             (hz2.trans hfirst)
@@ -259,7 +259,7 @@ theorem timed_silent_room {t : TimingSettings} {level : LevelRule H R}
     · exact Or.inl h0
     · exact Or.inr (Or.inl htrans)
     · obtain ⟨b'', tb'', hmem, -, hlt'', hlow⟩ :=
-        timed_reading_lower p w t level hK.noLoss.sender lookahead hr hE hs
+        timed_reading_lower p w t level hK.noLoss.sender hK.noLoss.keeps lookahead hr hE hs
       refine Or.inr (Or.inr ⟨b', b'', tb'', hlate, hmem, hlt'', ?_⟩)
       have h1 := hlow ((w.speaker r).asked β)
       have e1 : (w.clock (w.host r)).read ((w.speaker r).asked β) - outputAt t w r β k

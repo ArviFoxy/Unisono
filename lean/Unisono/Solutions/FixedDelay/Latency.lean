@@ -677,6 +677,7 @@ theorem plays_at_latency_example :
           first_zero := rfl
           first_strictMono := strictMono_id
           handed := fun b => b
+          kept := fun _ => true
           handed_mono := Nat.mono_cast
           handed_after := fun b => by simp
           reported := fun b => b }
@@ -725,7 +726,7 @@ theorem plays_at_latency_example :
       period := 0
       slew := 1 / 2 }
   have hw : w.WithinBounds B := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun _ => rfl⟩
     · intro h s t _
       simp [w, B]
     · intro n

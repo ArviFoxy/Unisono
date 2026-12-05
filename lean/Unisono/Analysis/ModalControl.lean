@@ -225,8 +225,7 @@ theorem unforeseen_neg {k : ℕ} {f : Ω → ℝ} (h : Unforeseen ℱ μ k f) :
   have hneg : μ[-f | ℱ k] =ᵐ[μ] -μ[f | ℱ k] := condExp_neg f (ℱ k)
   filter_upwards [hneg, h.2] with ω e1 e2
   change (μ[-f | ℱ k]) ω = 0
-  rw [e1, Pi.neg_apply, e2]
-  simp
+  rw [e1, Pi.neg_apply, e2, Pi.zero_apply, neg_zero]
 
 theorem known_position {start : Ω → ℝ} {read : ℕ → Ω → ℝ} (hstart : Known ℱ μ 0 start)
     (hread : ∀ k, Known ℱ μ k (read k)) : ∀ k, Known ℱ μ k (position start read k)
@@ -283,6 +282,39 @@ theorem admissible [IsProbabilityMeasure μ] (hS : ∀ k, MemLp (S k) 2 μ)
     rw [hfun]
     exact h
 
+/-- The expected cost of cycle `k` against the due position is the expected cost
+along the conditional-mean path plus the weighted mean squared error of the
+position estimate. -/
+private theorem integral_cycle_cost_split [IsProbabilityMeasure μ] (g : ℝ)
+    (hS : ∀ k, MemLp (S k) 2 μ) {start pace : Ω → ℝ} {read : ℕ → Ω → ℝ}
+    (hstart : Known ℱ μ 0 start) (hpace : Known ℱ μ 0 pace)
+    (hread : ∀ k, Known ℱ μ k (read k)) (k : ℕ) :
+    ∫ ω, (weight g * (S k ω - position start read k ω) ^ 2 + paceChange pace read k ω ^ 2) ∂μ
+      = ∫ ω, cost g (path (state μ ℱ S start pace read 0) (paceChange pace read)
+          (revision μ ℱ S) k ω) (paceChange pace read k ω) ∂μ
+        + weight g * ∫ ω, (S k ω - (μ[S k | ℱ k]) ω) ^ 2 ∂μ := by
+  have hpos := known_position hstart hread k
+  have i1 : Integrable (fun ω => (S k ω - position start read k ω) ^ 2) μ :=
+    ((hS k).sub hpos.2).integrable_sq
+  have i2 : Integrable (fun ω => paceChange pace read k ω ^ 2) μ :=
+    ((hread k).2.sub (known_previous hpace hread k).2).integrable_sq
+  have i3 : Integrable (fun ω => ((μ[S k | ℱ k]) ω - position start read k ω) ^ 2) μ :=
+    ((known_condExp (ℱ := ℱ) (hS k) k).2.sub hpos.2).integrable_sq
+  have hcost : ∫ ω, cost g (path (state μ ℱ S start pace read 0) (paceChange pace read)
+      (revision μ ℱ S) k ω) (paceChange pace read k ω) ∂μ
+      = weight g * ∫ ω, ((μ[S k | ℱ k]) ω - position start read k ω) ^ 2 ∂μ
+        + ∫ ω, paceChange pace read k ω ^ 2 ∂μ := by
+    have hae : (fun ω => cost g (path (state μ ℱ S start pace read 0) (paceChange pace read)
+        (revision μ ℱ S) k ω) (paceChange pace read k ω))
+        =ᵐ[μ] fun ω => weight g * ((μ[S k | ℱ k]) ω - position start read k ω) ^ 2
+          + paceChange pace read k ω ^ 2 := by
+      filter_upwards [path_ae (ℱ := ℱ) hS start pace read k] with ω h
+      rw [h]
+      rfl
+    rw [integral_congr_ae hae, integral_add (i3.const_mul _) i2, integral_const_mul]
+  rw [hcost, integral_add (i1.const_mul _) i2, integral_const_mul, mean_square_split (hS k) hpos]
+  ring
+
 /-- **Single-channel certainty-equivalence cost split.** For any `ℱ`-adapted
 policy `read` under martingale one-step expected increments, the expected cost
 over `n` cycles plus expected terminal value-to-go splits into three
@@ -302,39 +334,8 @@ theorem single_cost_split {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilityMe
         + (∑ k ∈ Finset.range n, ∫ ω, value g (revision μ ℱ S k ω) ∂μ)
         + ∑ k ∈ Finset.range n, ∫ ω, (paceChange pace read k ω
             - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g) ∂μ := by
-  have hadm := admissible hS hstay hstart hpace hread
-  have hsum := mean_cost_sum hg0 hg1 hadm n
+  have hsum := mean_cost_sum hg0 hg1 (admissible hS hstay hstart hpace hread) n
   have hpath := path_ae (ℱ := ℱ) hS start pace read
-  have hcycle : ∀ k, ∫ ω, (weight g * (S k ω - position start read k ω) ^ 2
-      + paceChange pace read k ω ^ 2) ∂μ
-      = ∫ ω, cost g (path (state μ ℱ S start pace read 0) (paceChange pace read)
-          (revision μ ℱ S) k ω) (paceChange pace read k ω) ∂μ
-        + weight g * ∫ ω, (S k ω - (μ[S k | ℱ k]) ω) ^ 2 ∂μ := by
-    intro k
-    have hpos := known_position hstart hread k
-    have hsplit := mean_square_split (hS k) hpos
-    have hest := known_condExp (ℱ := ℱ) (hS k) k
-    have hw : MemLp (paceChange pace read k) 2 μ :=
-      (hread k).2.sub (known_previous hpace hread k).2
-    have i1 : Integrable (fun ω => (S k ω - position start read k ω) ^ 2) μ :=
-      ((hS k).sub hpos.2).integrable_sq
-    have i2 : Integrable (fun ω => paceChange pace read k ω ^ 2) μ := hw.integrable_sq
-    have i3 : Integrable (fun ω => ((μ[S k | ℱ k]) ω - position start read k ω) ^ 2) μ :=
-      (hest.2.sub hpos.2).integrable_sq
-    have hcost : ∫ ω, cost g (path (state μ ℱ S start pace read 0) (paceChange pace read)
-        (revision μ ℱ S) k ω) (paceChange pace read k ω) ∂μ
-        = weight g * ∫ ω, ((μ[S k | ℱ k]) ω - position start read k ω) ^ 2 ∂μ
-          + ∫ ω, paceChange pace read k ω ^ 2 ∂μ := by
-      have hae : (fun ω => cost g (path (state μ ℱ S start pace read 0) (paceChange pace read)
-          (revision μ ℱ S) k ω) (paceChange pace read k ω))
-          =ᵐ[μ] fun ω => weight g * ((μ[S k | ℱ k]) ω - position start read k ω) ^ 2
-            + paceChange pace read k ω ^ 2 := by
-        filter_upwards [hpath k] with ω h
-        rw [h]
-        rfl
-      rw [integral_congr_ae hae, integral_add (i3.const_mul _) i2, integral_const_mul]
-    rw [hcost, integral_add (i1.const_mul _) i2, integral_const_mul, hsplit]
-    ring
   have hvalue_n : ∫ ω, value g (path (state μ ℱ S start pace read 0) (paceChange pace read)
       (revision μ ℱ S) n ω) ∂μ = ∫ ω, value g (state μ ℱ S start pace read n ω) ∂μ :=
     integral_congr_ae (by filter_upwards [hpath n] with ω h; rw [h])
@@ -343,9 +344,10 @@ theorem single_cost_split {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilityMe
       = ∫ ω, (paceChange pace read k ω
           - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g) ∂μ :=
     fun k => integral_congr_ae (by filter_upwards [hpath k] with ω h; rw [h])
-  rw [Finset.sum_congr rfl fun k _ => hcycle k, Finset.sum_add_distrib, ← Finset.mul_sum]
+  rw [Finset.sum_congr rfl fun k _ => integral_cycle_cost_split g hS hstart hpace hread k,
+    Finset.sum_add_distrib, ← Finset.mul_sum]
   rw [hvalue_n, Finset.sum_congr rfl fun k _ => hlaw k] at hsum
-  linarith
+  linear_combination hsum
 
 theorem lawRun_eq (g : ℝ) (start pace : Ω → ℝ) :
     ∀ k, position start (lawRead μ ℱ S g start pace) k
@@ -400,6 +402,15 @@ theorem known_lawRead [IsFiniteMeasure μ] (hS : ∀ k, MemLp (S k) 2 μ) {g : �
   intro k
   exact hstep k (hrun k).1 (hrun k).2
 
+/-- Under `lawRead` each pace change equals the law, so the mean squared excess
+over the law vanishes. -/
+private theorem lawRead_excess_zero (g : ℝ) (start pace : Ω → ℝ) (k : ℕ) :
+    ∫ ω, (paceChange pace (lawRead μ ℱ S g start pace) k ω
+      - law g (state μ ℱ S start pace (lawRead μ ℱ S g start pace) k ω)) ^ 2 / (1 - g) ∂μ
+      = 0 := by
+  simp only [paceChange_lawRead, sub_self, ne_eq, OfNat.ofNat_ne_zero, not_false_eq_true,
+    zero_pow, zero_div, integral_zero]
+
 /-- **`lawRead` minimizes the single-channel cost.** Among all `ℱ`-adapted policies
 starting from `(start, pace)`, `lawRead` minimizes expected `n`-cycle cost plus
 expected terminal value-to-go. -/
@@ -418,20 +429,22 @@ theorem single_law_minimizes {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilit
         + ∫ ω, value g (state μ ℱ S start pace read n ω) ∂μ := by
   rw [single_cost_split hg0 hg1 hS hstay hstart hpace (known_lawRead hS hstart hpace) n,
     single_cost_split hg0 hg1 hS hstay hstart hpace hread n]
-  have hzero : ∑ k ∈ Finset.range n, ∫ ω, (paceChange pace (lawRead μ ℱ S g start pace) k ω
-      - law g (state μ ℱ S start pace (lawRead μ ℱ S g start pace) k ω)) ^ 2 / (1 - g) ∂μ
-      = 0 := by
-    apply Finset.sum_eq_zero
-    intro k _
-    simp [paceChange_lawRead]
+  have h1 : 0 < 1 - g := sub_pos.mpr hg1
   have hnonneg : 0 ≤ ∑ k ∈ Finset.range n, ∫ ω, (paceChange pace read k ω
-      - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g) ∂μ := by
-    have h1 : 0 < 1 - g := by linarith
-    exact Finset.sum_nonneg fun k _ => integral_nonneg fun ω => by positivity
+      - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g) ∂μ :=
+    Finset.sum_nonneg fun k _ => integral_nonneg fun ω => div_nonneg (sq_nonneg _) h1.le
   have hstate0 : ∫ ω, value g (state μ ℱ S start pace (lawRead μ ℱ S g start pace) 0 ω) ∂μ
       = ∫ ω, value g (state μ ℱ S start pace read 0 ω) ∂μ := rfl
-  rw [hzero, hstate0]
-  linarith
+  have hzero := Finset.sum_eq_zero (s := Finset.range n) fun k _ =>
+    lawRead_excess_zero (μ := μ) (ℱ := ℱ) (S := S) g start pace k
+  linear_combination hstate0 + hzero + hnonneg
+
+/-- A square-integrable function whose square has mean zero vanishes almost surely. -/
+private theorem ae_eq_zero_of_integral_sq {f : Ω → ℝ} (hf : MemLp f 2 μ)
+    (h : ∫ ω, f ω ^ 2 ∂μ = 0) : ∀ᵐ ω ∂μ, f ω = 0 := by
+  filter_upwards [(integral_eq_zero_iff_of_nonneg (fun ω => sq_nonneg (f ω))
+    hf.integrable_sq).mp h] with ω hω
+  exact sq_eq_zero_iff.mp hω
 
 /-- **Single-channel almost-sure uniqueness of `lawRead`.** Any `ℱ`-adapted
 policy achieving equality in `single_law_minimizes` over horizon `n` coincides
@@ -449,27 +462,19 @@ theorem single_law_unique_ae {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilit
           + paceChange pace (lawRead μ ℱ S g start pace) k ω ^ 2) ∂μ)
         + ∫ ω, value g (state μ ℱ S start pace (lawRead μ ℱ S g start pace) n ω) ∂μ) :
     ∀ k < n, read k =ᵐ[μ] lawRead μ ℱ S g start pace k := by
-  have h1g : 0 < 1 - g := by linarith
+  have h1g : 0 < 1 - g := sub_pos.mpr hg1
   rw [single_cost_split hg0 hg1 hS hstay hstart hpace hread n,
     single_cost_split hg0 hg1 hS hstay hstart hpace (known_lawRead hS hstart hpace) n] at heq
-  have hzero_opt : ∑ k ∈ Finset.range n, ∫ ω, (paceChange pace (lawRead μ ℱ S g start pace) k ω
-      - law g (state μ ℱ S start pace (lawRead μ ℱ S g start pace) k ω)) ^ 2 / (1 - g) ∂μ = 0 := by
-    apply Finset.sum_eq_zero
-    intro k _
-    simp [paceChange_lawRead]
   have hstate0 : ∫ ω, value g (state μ ℱ S start pace (lawRead μ ℱ S g start pace) 0 ω) ∂μ
       = ∫ ω, value g (state μ ℱ S start pace read 0 ω) ∂μ := rfl
+  have hzero := Finset.sum_eq_zero (s := Finset.range n) fun k _ =>
+    lawRead_excess_zero (μ := μ) (ℱ := ℱ) (S := S) g start pace k
   have hexcess : ∑ k ∈ Finset.range n, ∫ ω, (paceChange pace read k ω
       - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g) ∂μ = 0 := by
-    rw [hzero_opt, hstate0] at heq
-    linarith
+    linear_combination heq + hstate0 + hzero
   have hstep_ae : ∀ k < n,
       ∀ᵐ ω ∂μ, paceChange pace read k ω = law g (state μ ℱ S start pace read k ω) := by
     intro k hk
-    have hint_zero : ∫ ω, (paceChange pace read k ω
-        - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g) ∂μ = 0 :=
-      (Finset.sum_eq_zero_iff_of_nonneg fun j _ =>
-        integral_nonneg fun ω => by positivity).mp hexcess k (Finset.mem_range.mpr hk)
     have hmem : MemLp (fun ω => paceChange pace read k ω
         - law g (state μ ℱ S start pace read k ω)) 2 μ := by
       have hw : MemLp (paceChange pace read k) 2 μ :=
@@ -483,18 +488,13 @@ theorem single_law_unique_ae {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilit
             - g * (state μ ℱ S start pace read k ω).2) 2 μ
         exact (hE.const_mul (gainE g)).sub (hv.const_mul g)
       exact hw.sub hlaw
-    have hint : Integrable (fun ω => (paceChange pace read k ω
-        - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g)) μ :=
-      hmem.integrable_sq.div_const (1 - g)
-    have hae0 : (fun ω => (paceChange pace read k ω
-        - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g)) =ᵐ[μ] 0 :=
-      (integral_eq_zero_iff_of_nonneg (fun ω => by positivity) hint).mp hint_zero
-    filter_upwards [hae0] with ω hω
-    have hsq : (paceChange pace read k ω - law g (state μ ℱ S start pace read k ω)) ^ 2 = 0 := by
-      have hω' : (paceChange pace read k ω - law g (state μ ℱ S start pace read k ω)) ^ 2
-          / (1 - g) = 0 := hω
-      exact (div_eq_zero_iff.mp hω').resolve_right h1g.ne'
-    linarith [sq_eq_zero_iff.mp hsq]
+    have hint : ∫ ω, (paceChange pace read k ω
+        - law g (state μ ℱ S start pace read k ω)) ^ 2 ∂μ = 0 := by
+      have h := (Finset.sum_eq_zero_iff_of_nonneg fun j _ => integral_nonneg fun ω =>
+        div_nonneg (sq_nonneg _) h1g.le).mp hexcess k (Finset.mem_range.mpr hk)
+      rwa [integral_div, div_eq_zero_iff, or_iff_left h1g.ne'] at h
+    filter_upwards [ae_eq_zero_of_integral_sq hmem hint] with ω hω
+    exact sub_eq_zero.mp hω
   have htraj : ∀ k ≤ n,
       (position start read k =ᵐ[μ] position start (lawRead μ ℱ S g start pace) k)
       ∧ (previous pace read k =ᵐ[μ] previous pace (lawRead μ ℱ S g start pace) k) := by
@@ -519,7 +519,7 @@ theorem single_law_unique_ae {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilit
                 (paceChange_lawRead g start pace k ω).symm
             _ = lawRead μ ℱ S g start pace k ω
                 - previous pace (lawRead μ ℱ S g start pace) k ω := rfl
-        linarith
+        linarith only [hpc', hpr]
       refine ⟨?_, hread_k⟩
       filter_upwards [hpos, hread_k] with ω hp hr
       change position start read k ω + read k ω
@@ -527,6 +527,239 @@ theorem single_law_unique_ae {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilit
       rw [hp, hr]
   intro k hk
   exact (htraj (k + 1) hk).2
+
+/-! ### Single-mode facts shared by the multi-speaker benchmarks -/
+
+/-- Reads that agree almost surely at every cycle give almost surely equal
+positions, pace changes, and previous paces. -/
+private theorem pos_prev_pace_ae {st pc : Ω → ℝ} {r1 r2 : ℕ → Ω → ℝ}
+    (heq : ∀ᵐ ω ∂μ, ∀ j, r1 j ω = r2 j ω) (k : ℕ) :
+    (∀ᵐ ω ∂μ, position st r1 k ω = position st r2 k ω)
+      ∧ (∀ᵐ ω ∂μ, paceChange pc r1 k ω = paceChange pc r2 k ω)
+      ∧ (∀ᵐ ω ∂μ, previous pc r1 k ω = previous pc r2 k ω) := by
+  refine ⟨?_, ?_, ?_⟩
+  · filter_upwards [heq] with ω h
+    induction k with
+    | zero => rfl
+    | succ k ih => simp only [position, ih, h k]
+  · filter_upwards [heq] with ω h
+    cases k <;> simp only [paceChange, previous, h]
+  · filter_upwards [heq] with ω h
+    cases k <;> simp only [previous, h]
+
+/-- The expected cycle costs of one mode depend only on the almost-sure class of
+the reads. -/
+private theorem mode_cost_sum_congr {g : ℝ} {T : ℕ → Ω → ℝ} {st pc : Ω → ℝ}
+    {r1 r2 : ℕ → Ω → ℝ} (heq : ∀ᵐ ω ∂μ, ∀ j, r1 j ω = r2 j ω) (n : ℕ) :
+    ∑ k ∈ Finset.range n, ∫ ω, (weight g * (T k ω - position st r1 k ω) ^ 2
+        + paceChange pc r1 k ω ^ 2) ∂μ
+      = ∑ k ∈ Finset.range n, ∫ ω, (weight g * (T k ω - position st r2 k ω) ^ 2
+        + paceChange pc r2 k ω ^ 2) ∂μ := by
+  refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
+  obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := st) (pc := pc) heq k
+  filter_upwards [hp, hw] with ω ep ew
+  rw [ep, ew]
+
+/-- The expected value-to-go of one mode depends only on the almost-sure class of
+the reads. -/
+private theorem mode_value_congr {g : ℝ} {T : ℕ → Ω → ℝ} {st pc : Ω → ℝ}
+    {r1 r2 : ℕ → Ω → ℝ} (heq : ∀ᵐ ω ∂μ, ∀ j, r1 j ω = r2 j ω) (k : ℕ) :
+    ∫ ω, value g (state μ ℱ T st pc r1 k ω) ∂μ = ∫ ω, value g (state μ ℱ T st pc r2 k ω) ∂μ := by
+  obtain ⟨hp, _, hpr⟩ := pos_prev_pace_ae (st := st) (pc := pc) heq k
+  refine integral_congr_ae ?_
+  filter_upwards [hp, hpr] with ω ep epr
+  simp only [state, ep, epr]
+
+/-- A policy that agrees almost surely with `lawRead` at every cycle minimizes the
+single-mode expected cost plus terminal value-to-go. -/
+private theorem mode_minimizes_of_ae {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1)
+    [IsProbabilityMeasure μ] (hS : ∀ k, MemLp (S k) 2 μ)
+    (hstay : ∀ k, μ[S (k + 2) - S (k + 1) | ℱ k] =ᵐ[μ] μ[S (k + 1) - S k | ℱ k])
+    {start pace : Ω → ℝ} {opt read : ℕ → Ω → ℝ} (hstart : Known ℱ μ 0 start)
+    (hpace : Known ℱ μ 0 pace) (hread : ∀ k, Known ℱ μ k (read k))
+    (hopt : ∀ᵐ ω ∂μ, ∀ j, opt j ω = lawRead μ ℱ S g start pace j ω) (n : ℕ) :
+    (∑ k ∈ Finset.range n, ∫ ω, (weight g * (S k ω - position start opt k ω) ^ 2
+        + paceChange pace opt k ω ^ 2) ∂μ)
+        + ∫ ω, value g (state μ ℱ S start pace opt n ω) ∂μ
+      ≤ (∑ k ∈ Finset.range n, ∫ ω, (weight g * (S k ω - position start read k ω) ^ 2
+          + paceChange pace read k ω ^ 2) ∂μ)
+        + ∫ ω, value g (state μ ℱ S start pace read n ω) ∂μ := by
+  rw [mode_cost_sum_congr (g := g) (T := S) (st := start) (pc := pace) hopt n,
+    mode_value_congr (ℱ := ℱ) (g := g) (T := S) (st := start) (pc := pace) hopt n]
+  exact single_law_minimizes hg0 hg1 hS hstay hstart hpace hread n
+
+/-- A policy whose expected cost plus terminal value-to-go equals that of a policy
+agreeing almost surely with `lawRead` coincides almost surely with `lawRead` at
+every cycle before the horizon. -/
+private theorem mode_unique_of_ae {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1)
+    [IsProbabilityMeasure μ] (hS : ∀ k, MemLp (S k) 2 μ)
+    (hstay : ∀ k, μ[S (k + 2) - S (k + 1) | ℱ k] =ᵐ[μ] μ[S (k + 1) - S k | ℱ k])
+    {start pace : Ω → ℝ} {opt read : ℕ → Ω → ℝ} (hstart : Known ℱ μ 0 start)
+    (hpace : Known ℱ μ 0 pace) (hread : ∀ k, Known ℱ μ k (read k))
+    (hopt : ∀ᵐ ω ∂μ, ∀ j, opt j ω = lawRead μ ℱ S g start pace j ω) (n : ℕ)
+    (heq : (∑ k ∈ Finset.range n, ∫ ω, (weight g * (S k ω - position start read k ω) ^ 2
+          + paceChange pace read k ω ^ 2) ∂μ)
+        + ∫ ω, value g (state μ ℱ S start pace read n ω) ∂μ
+      = (∑ k ∈ Finset.range n, ∫ ω, (weight g * (S k ω - position start opt k ω) ^ 2
+          + paceChange pace opt k ω ^ 2) ∂μ)
+        + ∫ ω, value g (state μ ℱ S start pace opt n ω) ∂μ) :
+    ∀ k < n, read k =ᵐ[μ] lawRead μ ℱ S g start pace k := by
+  refine single_law_unique_ae hg0 hg1 hS hstay hstart hpace hread n ?_
+  rw [heq, mode_cost_sum_congr (g := g) (T := S) (st := start) (pc := pace) hopt n,
+    mode_value_congr (ℱ := ℱ) (g := g) (T := S) (st := start) (pc := pace) hopt n]
+
+/-- The mode floors summed over `n` cycles split into the weighted estimation
+errors and the expected values of the revisions. -/
+private theorem sum_modeFloor (g : ℝ) (n : ℕ) :
+    ∑ k ∈ Finset.range n, modeFloor μ ℱ S g k
+      = weight g * (∑ k ∈ Finset.range n, ∫ ω, (S k ω - (μ[S k | ℱ k]) ω) ^ 2 ∂μ)
+        + ∑ k ∈ Finset.range n, ∫ ω, value g (revision μ ℱ S k ω) ∂μ := by
+  simp only [modeFloor, Finset.sum_add_distrib, Finset.mul_sum]
+
+/-- No adapted policy pays less than the mode floors over the first `n` cycles,
+counting its expected terminal value-to-go. -/
+private theorem mode_floor_sum_le {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilityMeasure μ]
+    (hS : ∀ k, MemLp (S k) 2 μ)
+    (hstay : ∀ k, μ[S (k + 2) - S (k + 1) | ℱ k] =ᵐ[μ] μ[S (k + 1) - S k | ℱ k])
+    {start pace : Ω → ℝ} {read : ℕ → Ω → ℝ} (hstart : Known ℱ μ 0 start)
+    (hpace : Known ℱ μ 0 pace) (hread : ∀ k, Known ℱ μ k (read k)) (n : ℕ) :
+    ∑ k ∈ Finset.range n, modeFloor μ ℱ S g k
+      ≤ (∑ k ∈ Finset.range n, ∫ ω, (weight g * (S k ω - position start read k ω) ^ 2
+          + paceChange pace read k ω ^ 2) ∂μ)
+        + ∫ ω, value g (state μ ℱ S start pace read n ω) ∂μ := by
+  have h1 : 0 < 1 - g := sub_pos.mpr hg1
+  have hex : 0 ≤ ∑ k ∈ Finset.range n, ∫ ω, (paceChange pace read k ω
+      - law g (state μ ℱ S start pace read k ω)) ^ 2 / (1 - g) ∂μ :=
+    Finset.sum_nonneg fun k _ => integral_nonneg fun ω => div_nonneg (sq_nonneg _) h1.le
+  have hv0 : 0 ≤ ∫ ω, value g (state μ ℱ S start pace read 0 ω) ∂μ :=
+    integral_nonneg fun ω => value_nonneg hg0 hg1 _
+  linear_combination sum_modeFloor (μ := μ) (ℱ := ℱ) (S := S) g n
+    - single_cost_split hg0 hg1 hS hstay hstart hpace hread n + hv0 + hex
+
+/-- The expected cost of the first `n` cycles of a policy agreeing almost surely
+with `lawRead` is at most its initial value-to-go plus the mode floors. -/
+private theorem mode_law_cost_le {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) [IsProbabilityMeasure μ]
+    (hS : ∀ k, MemLp (S k) 2 μ)
+    (hstay : ∀ k, μ[S (k + 2) - S (k + 1) | ℱ k] =ᵐ[μ] μ[S (k + 1) - S k | ℱ k])
+    {start pace : Ω → ℝ} {opt : ℕ → Ω → ℝ} (hstart : Known ℱ μ 0 start)
+    (hpace : Known ℱ μ 0 pace)
+    (hopt : ∀ᵐ ω ∂μ, ∀ j, opt j ω = lawRead μ ℱ S g start pace j ω) (n : ℕ) :
+    ∑ k ∈ Finset.range n, ∫ ω, (weight g * (S k ω - position start opt k ω) ^ 2
+        + paceChange pace opt k ω ^ 2) ∂μ
+      ≤ ∫ ω, value g (state μ ℱ S start pace opt 0 ω) ∂μ
+        + ∑ k ∈ Finset.range n, modeFloor μ ℱ S g k := by
+  have hsplit := single_cost_split hg0 hg1 hS hstay hstart hpace
+    (known_lawRead (g := g) hS hstart hpace) n
+  have hv : 0 ≤ ∫ ω, value g (state μ ℱ S start pace (lawRead μ ℱ S g start pace) n ω) ∂μ :=
+    integral_nonneg fun ω => value_nonneg hg0 hg1 _
+  have hv0 : ∫ ω, value g (state μ ℱ S start pace opt 0 ω) ∂μ
+      = ∫ ω, value g (state μ ℱ S start pace (lawRead μ ℱ S g start pace) 0 ω) ∂μ := rfl
+  have hzero := Finset.sum_eq_zero (s := Finset.range n) fun k _ =>
+    lawRead_excess_zero (μ := μ) (ℱ := ℱ) (S := S) g start pace k
+  linear_combination mode_cost_sum_congr (g := g) (T := S) (st := start) (pc := pace) hopt n
+    + hsplit + hzero + hv - hv0 - sum_modeFloor (μ := μ) (ℱ := ℱ) (S := S) g n
+
+/-- The factor `4 + 4 / weight g + 1 / g` that bounds the value-to-go by two cycle
+costs is nonnegative. -/
+private theorem valueFactor_nonneg {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) :
+    0 ≤ 4 + 4 / weight g + 1 / g := by
+  have := weight_pos hg0 hg1
+  positivity
+
+/-- The expected value-to-go before cycle `k` is paid for within cycles `k` and
+`k + 1`, for any factor `K` at least `4 + 4 / weight g + 1 / g`. -/
+private theorem mode_value_le_costs {g K : ℝ} (hg0 : 0 < g) (hg1 : g < 1)
+    (hK : 4 + 4 / weight g + 1 / g ≤ K) [IsProbabilityMeasure μ] (hS : ∀ k, MemLp (S k) 2 μ)
+    (hstay : ∀ k, μ[S (k + 2) - S (k + 1) | ℱ k] =ᵐ[μ] μ[S (k + 1) - S k | ℱ k])
+    {start pace : Ω → ℝ} {read : ℕ → Ω → ℝ} (hstart : Known ℱ μ 0 start)
+    (hpace : Known ℱ μ 0 pace) (hread : ∀ k, Known ℱ μ k (read k)) (k : ℕ) :
+    ∫ ω, value g (state μ ℱ S start pace read k ω) ∂μ
+      ≤ K * (∫ ω, (weight g * (S k ω - position start read k ω) ^ 2
+              + paceChange pace read k ω ^ 2) ∂μ
+            + ∫ ω, (weight g * (S (k + 1) ω - position start read (k + 1) ω) ^ 2
+              + paceChange pace read (k + 1) ω ^ 2) ∂μ)
+        + 4 * ∫ ω, (revision μ ℱ S k ω).1 ^ 2 ∂μ := by
+  have hwg := weight_pos hg0 hg1
+  have hK0 := valueFactor_nonneg hg0 hg1
+  have hval : ∫ ω, value g (path (state μ ℱ S start pace read 0) (paceChange pace read)
+      (revision μ ℱ S) k ω) ∂μ = ∫ ω, value g (state μ ℱ S start pace read k ω) ∂μ :=
+    integral_congr_ae (by
+      filter_upwards [path_ae (ℱ := ℱ) hS start pace read k] with ω h
+      rw [h])
+  have hm0 : 0 ≤ weight g * ∫ ω, (S k ω - (μ[S k | ℱ k]) ω) ^ 2 ∂μ :=
+    mul_nonneg hwg.le (integral_nonneg fun ω => sq_nonneg _)
+  have hm1 : 0 ≤ weight g * ∫ ω, (S (k + 1) ω - (μ[S (k + 1) | ℱ (k + 1)]) ω) ^ 2 ∂μ :=
+    mul_nonneg hwg.le (integral_nonneg fun ω => sq_nonneg _)
+  have hc : ∀ j, 0 ≤ ∫ ω, (weight g * (S j ω - position start read j ω) ^ 2
+      + paceChange pace read j ω ^ 2) ∂μ := fun j =>
+    integral_nonneg fun ω => add_nonneg (mul_nonneg hwg.le (sq_nonneg _)) (sq_nonneg _)
+  rw [← hval]
+  refine le_trans (mean_value_le_costs hg0 hg1 (admissible hS hstay hstart hpace hread) k)
+    (add_le_add (le_trans (mul_le_mul_of_nonneg_left ?_ hK0)
+      (mul_le_mul_of_nonneg_right hK (add_nonneg (hc k) (hc (k + 1))))) le_rfl)
+  linear_combination hm0 + hm1 - integral_cycle_cost_split g hS hstart hpace hread k
+    - integral_cycle_cost_split g hS hstart hpace hread (k + 1)
+
+/-- **Averaging argument behind long-run cost-rate bounds** (the argument that also
+closes `Unisono.Model.RegulationRandom.mean_cost_rate`). Let the costs `c k` be
+nonnegative, let `n * s ≤ ∑_{k < n} c k + a n` for every `n`, and let
+`a k ≤ K * (c k + c (k + 1)) + 4 * q` with `0 ≤ K`. Then for every
+`ε > 0` and every `N`, some horizon `n ≥ N` costs more than `(s - ε) * n`. -/
+private theorem exists_cost_gt_of_value_bounds {c a : ℕ → ℝ} {s q K ε : ℝ} (hε : 0 < ε)
+    (hK : 0 ≤ K) (hc0 : ∀ k, 0 ≤ c k)
+    (hA : ∀ n : ℕ, (n : ℝ) * s ≤ (∑ k ∈ Finset.range n, c k) + a n)
+    (hB : ∀ k, a k ≤ K * (c k + c (k + 1)) + 4 * q) (N : ℕ) :
+    ∃ n, N ≤ n ∧ (s - ε) * n < ∑ k ∈ Finset.range n, c k := by
+  by_contra hcon
+  push Not at hcon
+  have hlow : ∀ n : ℕ, N ≤ n → ε * n ≤ a n := fun n hn => by
+    linarith only [hA n, hcon n hn]
+  have hnonneg : 0 ≤ s - ε := by
+    by_contra hneg
+    have h3 : (s - ε) * ((N + 1 : ℕ) : ℝ) < 0 :=
+      mul_neg_of_neg_of_pos (lt_of_not_ge hneg) (Nat.cast_pos.mpr N.succ_pos)
+    linarith only [hcon (N + 1) (Nat.le_succ N), h3,
+      Finset.sum_nonneg fun k (_ : k ∈ Finset.range (N + 1)) => hc0 k]
+  obtain ⟨m, hm⟩ := exists_nat_gt ((6 * K * (s - ε) + 4 * q) / ε)
+  set n₀ : ℕ := max (max N m) 1
+  have hN : N ≤ n₀ := le_trans (le_max_left N m) (le_max_left _ _)
+  have hm' : (m : ℝ) ≤ n₀ := by exact_mod_cast le_trans (le_max_right N m) (le_max_left _ _)
+  have h1 : (1 : ℝ) ≤ n₀ := by exact_mod_cast le_max_right (max N m) 1
+  have hcard : 2 * n₀ - n₀ = n₀ := by omega
+  have hbig : 6 * K * (s - ε) + 4 * q < ε * n₀ := by
+    rw [div_lt_iff₀ hε] at hm
+    linarith only [hm, mul_le_mul_of_nonneg_left hm' hε.le]
+  have hsumlow : ε * n₀ * n₀ ≤ ∑ n ∈ Finset.Ico n₀ (2 * n₀), a n := by
+    have hle : ∑ _n ∈ Finset.Ico n₀ (2 * n₀), ε * (n₀ : ℝ)
+        ≤ ∑ n ∈ Finset.Ico n₀ (2 * n₀), a n := Finset.sum_le_sum fun n hn => by
+      have hn' := (Finset.mem_Ico.mp hn).1
+      exact le_trans (mul_le_mul_of_nonneg_left (by exact_mod_cast hn') hε.le)
+        (hlow n (le_trans hN hn'))
+    rw [Finset.sum_const, Nat.card_Ico, hcard, nsmul_eq_mul] at hle
+    linarith only [hle]
+  have hfirst : ∑ n ∈ Finset.Ico n₀ (2 * n₀), c n ≤ ∑ k ∈ Finset.range (2 * n₀ + 1), c k :=
+    Finset.sum_le_sum_of_subset_of_nonneg
+      (fun n hn => Finset.mem_range.mpr (by have := (Finset.mem_Ico.mp hn).2; omega))
+      fun k _ _ => hc0 k
+  have hsecond : ∑ n ∈ Finset.Ico n₀ (2 * n₀), c (n + 1)
+      ≤ ∑ k ∈ Finset.range (2 * n₀ + 1), c k := by
+    rw [Finset.sum_Ico_add' c n₀ (2 * n₀) 1]
+    exact Finset.sum_le_sum_of_subset_of_nonneg
+      (fun n hn => Finset.mem_range.mpr (by have := (Finset.mem_Ico.mp hn).2; omega))
+      fun k _ _ => hc0 k
+  have hterm : ∑ n ∈ Finset.Ico n₀ (2 * n₀), a n
+      ≤ K * (∑ n ∈ Finset.Ico n₀ (2 * n₀), c n + ∑ n ∈ Finset.Ico n₀ (2 * n₀), c (n + 1))
+        + 4 * q * n₀ := by
+    refine (Finset.sum_le_sum (s := Finset.Ico n₀ (2 * n₀)) fun n _ => hB n).trans_eq ?_
+    rw [Finset.sum_add_distrib, ← Finset.mul_sum, Finset.sum_add_distrib, Finset.sum_const,
+      Nat.card_Ico, hcard, nsmul_eq_mul]
+    ring
+  have hcast : ((2 * n₀ + 1 : ℕ) : ℝ) ≤ 3 * n₀ := by push_cast; linarith only [h1]
+  have hfinal : ε * n₀ * n₀ ≤ (6 * K * (s - ε) + 4 * q) * n₀ := by
+    linarith only [hsumlow, hterm, mul_le_mul_of_nonneg_left (add_le_add hfirst hsecond) hK,
+      mul_le_mul_of_nonneg_left (hcon (2 * n₀ + 1) (by omega)) hK,
+      mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hcast hnonneg) hK]
+  linarith only [hfinal, mul_lt_mul_of_pos_right hbig (by linarith only [h1] : (0 : ℝ) < n₀)]
 
 /-! ## Multi-speaker modal control (centralized full-information benchmarks) -/
 
@@ -550,6 +783,42 @@ def multiCycleCost (cS cΘ : ℝ) (S : Fin R → ℕ → Ω → ℝ) (start pace
   cS * varFin (fun r => S r k ω - position (start r) (read r) k ω)
     + cΘ * (∑ r : Fin R, (S r k ω - position (start r) (read r) k ω) ^ 2) / R
     + (∑ r : Fin R, paceChange (pace r) (read r) k ω ^ 2) / R
+
+/-- Averaging per-speaker inequalities between sums of two parts. -/
+private theorem avg_add_le (hR : (0 : ℝ) ≤ R) {a b c d : Fin R → ℝ}
+    (h : ∀ r, a r + b r ≤ c r + d r) :
+    (∑ r, a r) / R + (∑ r, b r) / R ≤ (∑ r, c r) / R + (∑ r, d r) / R := by
+  rw [← add_div, ← add_div, ← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
+  exact div_le_div_of_nonneg_right (Finset.sum_le_sum fun r _ => h r) hR
+
+/-- Averaging per-speaker upper bounds by a sum of two parts. -/
+private theorem avg_le_add (hR : (0 : ℝ) ≤ R) {a c d : Fin R → ℝ} (h : ∀ r, a r ≤ c r + d r) :
+    (∑ r, a r) / R ≤ (∑ r, c r) / R + (∑ r, d r) / R := by
+  rw [← add_div, ← Finset.sum_add_distrib]
+  exact div_le_div_of_nonneg_right (Finset.sum_le_sum fun r _ => h r) hR
+
+/-- Averaging per-speaker bounds of a value by the costs of two cycles. -/
+private theorem avg_le_two_cycles (hR : (0 : ℝ) ≤ R) {K : ℝ} {a b c d : Fin R → ℝ}
+    (h : ∀ r, a r ≤ K * (b r + c r) + 4 * d r) :
+    (∑ r, a r) / R ≤ K * ((∑ r, b r) / R + (∑ r, c r) / R) + 4 * ((∑ r, d r) / R) := by
+  calc (∑ r, a r) / R ≤ (∑ r, (K * (b r + c r) + 4 * d r)) / R :=
+        div_le_div_of_nonneg_right (Finset.sum_le_sum fun r _ => h r) hR
+    _ = K * ((∑ r, b r) / R + (∑ r, c r) / R) + 4 * ((∑ r, d r) / R) := by
+        simp only [Finset.sum_add_distrib, ← Finset.mul_sum]
+        ring
+
+/-- If per-speaker inequalities between sums of two parts hold and their averages
+agree, each holds with equality. -/
+private theorem eq_of_avg_add_eq (hR : (0 : ℝ) < R) {a b c d : Fin R → ℝ}
+    (h : ∀ r, a r + b r ≤ c r + d r)
+    (havg : (∑ r, a r) / R + (∑ r, b r) / R = (∑ r, c r) / R + (∑ r, d r) / R) (r : Fin R) :
+    a r + b r = c r + d r := by
+  rw [← add_div, ← add_div, div_left_inj₀ hR.ne', ← Finset.sum_add_distrib,
+    ← Finset.sum_add_distrib] at havg
+  have hzero := (Finset.sum_eq_zero_iff_of_nonneg fun i (_ : i ∈ Finset.univ) =>
+    sub_nonneg.mpr (h i)).mp (by rw [Finset.sum_sub_distrib, havg, sub_self]) r
+      (Finset.mem_univ r)
+  linarith only [hzero]
 
 theorem position_common (start : Fin R → Ω → ℝ) (read : Fin R → ℕ → Ω → ℝ)
     (k : ℕ) (ω : Ω) :
@@ -631,7 +900,7 @@ theorem multiCycleCost_modal_split (hR : 0 < R) (cS cΘ : ℝ) (S : Fin R → �
         = meanFin e := by
       simp only [commonOf, meanFin, e]
       rw [← sub_div, ← Finset.sum_sub_distrib]
-    linarith
+    linarith only [this]
   have hw_com : paceChange (commonOf pace) (fun j => commonOf (fun r => read r j)) k ω
       = meanFin w := paceChange_common pace read k ω
   have hw_diff : ∀ r, paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω
@@ -649,14 +918,16 @@ theorem multiCycleCost_modal_split (hR : 0 < R) (cS cΘ : ℝ) (S : Fin R → �
   rw [hsum_diff]
   ring
 
+/-- The common mode is `R⁻¹` times the sum across speakers. -/
+private theorem commonOf_eq (f : Fin R → Ω → ℝ) :
+    commonOf f = fun ω => ((R : ℝ)⁻¹) * ∑ r : Fin R, f r ω := by
+  funext ω
+  simp only [commonOf, meanFin, div_eq_inv_mul]
+
 theorem memLp_commonOf {f : Fin R → Ω → ℝ}
     (hf : ∀ r, MemLp (f r) 2 μ) : MemLp (commonOf f) 2 μ := by
-  have hsum : MemLp (fun ω => ∑ r : Fin R, f r ω) 2 μ :=
-    memLp_finsetSum (Finset.univ : Finset (Fin R)) (fun r _ => hf r)
-  have hdiv : commonOf f = fun ω => ((R : ℝ)⁻¹) * ∑ r : Fin R, f r ω := by
-    funext ω; simp [commonOf, meanFin, div_eq_inv_mul]
-  rw [hdiv]
-  exact hsum.const_mul _
+  rw [commonOf_eq]
+  exact (memLp_finsetSum (Finset.univ : Finset (Fin R)) (fun r _ => hf r)).const_mul _
 
 theorem memLp_diffOf {f : Fin R → Ω → ℝ}
     (hf : ∀ r, MemLp (f r) 2 μ) (r : Fin R) : MemLp (diffOf f r) 2 μ :=
@@ -668,12 +939,10 @@ theorem known_commonOf {k : ℕ} {f : Fin R → Ω → ℝ}
   have hsum : StronglyMeasurable[ℱ k] (fun ω => ∑ r : Fin R, f r ω) := by
     have h := Finset.stronglyMeasurable_sum Finset.univ fun r _ => (hf r).1
     have hfun : (fun ω => ∑ r : Fin R, f r ω) = ∑ r : Fin R, f r := by
-      funext ω; simp [Finset.sum_apply]
+      funext ω; simp only [Finset.sum_apply]
     rw [hfun]
     exact h
-  have hdiv : commonOf f = fun ω => ((R : ℝ)⁻¹) * ∑ r : Fin R, f r ω := by
-    funext ω; simp [commonOf, meanFin, div_eq_inv_mul]
-  rw [hdiv]
+  rw [commonOf_eq]
   exact hsum.const_mul _
 
 theorem known_diffOf {k : ℕ} {f : Fin R → Ω → ℝ}
@@ -738,7 +1007,7 @@ theorem hstay_diffOf [IsProbabilityMeasure μ] {S : Fin R → ℕ → Ω → ℝ
         = (S r (j + 1) - S r j)
           - ((fun ω => commonOf (fun i => S i (j + 1)) ω)
               - (fun ω => commonOf (fun i => S i j) ω)) := by
-    intro j; funext ω; simp [diffOf]; ring
+    intro j; funext ω; simp only [Pi.sub_apply, diffOf]; ring
   rw [hrew (k + 1), hrew k]
   have hs1 := condExp_sub (hint_r (k + 1)) (hint_c (k + 1)) (ℱ k)
   have hs2 := condExp_sub (hint_r k) (hint_c k) (ℱ k)
@@ -778,10 +1047,8 @@ theorem sum_lawRun_diff_ae [IsProbabilityMeasure μ] (hR : 0 < R) (S : Fin R →
   have hsum_diff : ∀ f : Fin R → ℝ, ∑ r : Fin R, (f r - meanFin f) = 0 := by
     intro f
     have hR' : (R : ℝ) ≠ 0 := by exact_mod_cast hR.ne'
-    simp only [Finset.sum_sub_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
-      nsmul_eq_mul, meanFin]
-    field_simp
-    ring
+    rw [Finset.sum_sub_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
+      nsmul_eq_mul, meanFin, ← mul_div_assoc, mul_div_cancel_left₀ _ hR', sub_self]
   intro k
   induction k with
   | zero =>
@@ -836,15 +1103,17 @@ theorem modalRead_modes_ae [IsProbabilityMeasure μ] (hR : 0 < R) (S : Fin R →
     (∀ᵐ ω ∂μ, commonOf (fun r => modalRead μ ℱ S gCom gDiff start pace r k) ω
         = lawRead μ ℱ (fun j => commonOf fun i => S i j) gCom (commonOf start) (commonOf pace) k ω)
       ∧ (∀ r, ∀ᵐ ω ∂μ, diffOf (fun i => modalRead μ ℱ S gCom gDiff start pace i k) r ω
-        = lawRead μ ℱ (fun j => diffOf (fun i => S i j) r) gDiff (diffOf start r) (diffOf pace r) k ω) := by
+        = lawRead μ ℱ (fun j => diffOf (fun i => S i j) r) gDiff (diffOf start r)
+          (diffOf pace r) k ω) := by
   have hR' : (R : ℝ) ≠ 0 := by exact_mod_cast hR.ne'
   have hsum0 := sum_lawRun_diff_ae (μ := μ) (ℱ := ℱ) hR S hS gDiff start pace (k + 1)
   have hcom : ∀ᵐ ω ∂μ, commonOf (fun r => modalRead μ ℱ S gCom gDiff start pace r k) ω
-      = lawRead μ ℱ (fun j => commonOf fun i => S i j) gCom (commonOf start) (commonOf pace) k ω := by
+      = lawRead μ ℱ (fun j => commonOf fun i => S i j) gCom (commonOf start) (commonOf pace)
+        k ω := by
     filter_upwards [hsum0] with ω ⟨_, hr0⟩
     simp only [commonOf, meanFin, modalRead, lawRead, Finset.sum_add_distrib, Finset.sum_const,
       Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, hr0, add_zero]
-    field_simp
+    exact mul_div_cancel_left₀ _ hR'
   refine ⟨hcom, fun r => ?_⟩
   filter_upwards [hcom] with ω hc
   simp only [diffOf, hc, modalRead]
@@ -856,85 +1125,182 @@ theorem consensusRead_modes_ae [IsProbabilityMeasure μ] (hR : 0 < R) (S : Fin R
     (hS : ∀ r k, MemLp (S r k) 2 μ) (gDiff : ℝ) (start pace : Fin R → Ω → ℝ) (k : ℕ) :
     (∀ᵐ ω ∂μ, commonOf (fun r => consensusRead μ ℱ S gDiff start pace r k) ω = commonOf pace ω)
       ∧ (∀ r, ∀ᵐ ω ∂μ, diffOf (fun i => consensusRead μ ℱ S gDiff start pace i k) r ω
-        = lawRead μ ℱ (fun j => diffOf (fun i => S i j) r) gDiff (diffOf start r) (diffOf pace r) k ω) := by
+        = lawRead μ ℱ (fun j => diffOf (fun i => S i j) r) gDiff (diffOf start r)
+          (diffOf pace r) k ω) := by
   have hR' : (R : ℝ) ≠ 0 := by exact_mod_cast hR.ne'
   have hsum0 := sum_lawRun_diff_ae (μ := μ) (ℱ := ℱ) hR S hS gDiff start pace (k + 1)
   have hcom : ∀ᵐ ω ∂μ, commonOf (fun r => consensusRead μ ℱ S gDiff start pace r k) ω
       = commonOf pace ω := by
     filter_upwards [hsum0] with ω ⟨_, hr0⟩
-    simp only [commonOf, meanFin, consensusRead, lawRead, Finset.sum_add_distrib, Finset.sum_const,
-      Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, hr0, add_zero]
-    field_simp
+    simp only [commonOf, meanFin, consensusRead, lawRead, Finset.sum_add_distrib,
+      Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, hr0, add_zero]
+    exact mul_div_cancel_left₀ _ hR'
   refine ⟨hcom, fun r => ?_⟩
   filter_upwards [hcom] with ω hc
   simp only [diffOf, hc, consensusRead]
   ring
 
-private theorem pos_prev_pace_ae {st pc : Ω → ℝ} {r1 r2 : ℕ → Ω → ℝ}
-    (heq : ∀ᵐ ω ∂μ, ∀ j, r1 j ω = r2 j ω) (k : ℕ) :
-    (∀ᵐ ω ∂μ, position st r1 k ω = position st r2 k ω)
-      ∧ (∀ᵐ ω ∂μ, paceChange pc r1 k ω = paceChange pc r2 k ω)
-      ∧ (∀ᵐ ω ∂μ, previous pc r1 k ω = previous pc r2 k ω) := by
-  refine ⟨?_, ?_, ?_⟩
-  · filter_upwards [heq] with ω h
-    induction k with
-    | zero => rfl
-    | succ k ih => simp [position, ih, h k]
-  · filter_upwards [heq] with ω h
-    cases k <;> simp [paceChange, previous, h]
-  · filter_upwards [heq] with ω h
-    cases k <;> simp [previous, h]
+/-- `modalRead` is adapted to the shared filtration. -/
+private theorem known_modalRead [IsFiniteMeasure μ] {S : Fin R → ℕ → Ω → ℝ}
+    (hS : ∀ r k, MemLp (S r k) 2 μ) (gCom gDiff : ℝ) {start pace : Fin R → Ω → ℝ}
+    (hstart : ∀ r, Known ℱ μ 0 (start r)) (hpace : ∀ r, Known ℱ μ 0 (pace r))
+    (r : Fin R) (k : ℕ) : Known ℱ μ k (modalRead μ ℱ S gCom gDiff start pace r k) :=
+  (known_lawRead (fun k => memLp_commonOf fun r => hS r k) (known_commonOf hstart)
+    (known_commonOf hpace) k).add
+    (known_lawRead (fun k => memLp_diffOf (fun i => hS i k) r) (known_diffOf hstart r)
+      (known_diffOf hpace r) k)
 
+/-- `consensusRead` is adapted to the shared filtration. -/
+private theorem known_consensusRead [IsFiniteMeasure μ] {S : Fin R → ℕ → Ω → ℝ}
+    (hS : ∀ r k, MemLp (S r k) 2 μ) (gDiff : ℝ) {start pace : Fin R → Ω → ℝ}
+    (hstart : ∀ r, Known ℱ μ 0 (start r)) (hpace : ∀ r, Known ℱ μ 0 (pace r))
+    (r : Fin R) (k : ℕ) : Known ℱ μ k (consensusRead μ ℱ S gDiff start pace r k) := by
+  have hpaceC : Known ℱ μ k (commonOf pace) := by
+    induction k with
+    | zero => exact known_commonOf hpace
+    | succ k ih => exact ih.later
+  exact hpaceC.add (known_lawRead (fun k => memLp_diffOf (fun i => hS i k) r)
+    (known_diffOf hstart r) (known_diffOf hpace r) k)
+
+/-- The common mode of `modalRead` follows the common `lawRead` at every cycle
+almost surely. -/
+private theorem modalRead_common_ae [IsProbabilityMeasure μ] (hR : 0 < R)
+    {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ) (gCom gDiff : ℝ)
+    (start pace : Fin R → Ω → ℝ) :
+    ∀ᵐ ω ∂μ, ∀ j, commonOf (fun i => modalRead μ ℱ S gCom gDiff start pace i j) ω
+      = lawRead μ ℱ (fun j => commonOf fun i => S i j) gCom (commonOf start) (commonOf pace)
+        j ω :=
+  ae_all_iff.mpr fun j => (modalRead_modes_ae (ℱ := ℱ) hR S hS gCom gDiff start pace j).1
+
+/-- Each differential mode of `modalRead` follows the differential `lawRead` at
+every cycle almost surely. -/
+private theorem modalRead_diff_ae [IsProbabilityMeasure μ] (hR : 0 < R)
+    {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ) (gCom gDiff : ℝ)
+    (start pace : Fin R → Ω → ℝ) (r : Fin R) :
+    ∀ᵐ ω ∂μ, ∀ j, diffOf (fun i => modalRead μ ℱ S gCom gDiff start pace i j) r ω
+      = lawRead μ ℱ (fun j => diffOf (fun i => S i j) r) gDiff (diffOf start r) (diffOf pace r)
+        j ω :=
+  ae_all_iff.mpr fun j => (modalRead_modes_ae (ℱ := ℱ) hR S hS gCom gDiff start pace j).2 r
+
+/-- Each differential mode of `consensusRead` follows the differential `lawRead`
+at every cycle almost surely. -/
+private theorem consensusRead_diff_ae [IsProbabilityMeasure μ] (hR : 0 < R)
+    {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ) (gDiff : ℝ)
+    (start pace : Fin R → Ω → ℝ) (r : Fin R) :
+    ∀ᵐ ω ∂μ, ∀ j, diffOf (fun i => consensusRead μ ℱ S gDiff start pace i j) r ω
+      = lawRead μ ℱ (fun j => diffOf (fun i => S i j) r) gDiff (diffOf start r) (diffOf pace r)
+        j ω :=
+  ae_all_iff.mpr fun j => (consensusRead_modes_ae (ℱ := ℱ) hR S hS gDiff start pace j).2 r
+
+/-- The common-mode pace of `consensusRead` never changes, so its expected
+common-mode roughness vanishes. -/
+private theorem consensusRead_common_paceChange [IsProbabilityMeasure μ] (hR : 0 < R)
+    {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ) (gDiff : ℝ)
+    (start pace : Fin R → Ω → ℝ) (n : ℕ) :
+    ∑ k ∈ Finset.range n, ∫ ω, paceChange (commonOf pace)
+      (fun j => commonOf fun i => consensusRead μ ℱ S gDiff start pace i j) k ω ^ 2 ∂μ = 0 := by
+  have hcom : ∀ᵐ ω ∂μ, ∀ j,
+      commonOf (fun i => consensusRead μ ℱ S gDiff start pace i j) ω = commonOf pace ω :=
+    ae_all_iff.mpr fun j => (consensusRead_modes_ae (ℱ := ℱ) hR S hS gDiff start pace j).1
+  refine Finset.sum_eq_zero fun k _ => ?_
+  have hae : (fun ω => paceChange (commonOf pace)
+      (fun j => commonOf fun i => consensusRead μ ℱ S gDiff start pace i j) k ω ^ 2)
+      =ᵐ[μ] fun _ => (0 : ℝ) := by
+    filter_upwards [hcom] with ω h
+    cases k <;> simp only [paceChange, h, previous, sub_self, ne_eq, OfNat.ofNat_ne_zero,
+      not_false_eq_true, zero_pow]
+  rw [integral_congr_ae hae, integral_zero]
+
+/-- The expected cost of cycle `k` of the multi-speaker objective splits into the
+common-mode cost with weight `weight gCom` and the average differential-mode cost
+with weight `weight gDiff`. -/
 private theorem multiCycleCost_integral_split [IsProbabilityMeasure μ] (hR : 0 < R)
     {gCom gDiff cS cΘ : ℝ} (hcΘ : cΘ = weight gCom) (hcSD : cS + cΘ = weight gDiff)
     {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ)
     {start pace : Fin R → Ω → ℝ} {rd : Fin R → ℕ → Ω → ℝ}
     (hstart : ∀ r, Known ℱ μ 0 (start r)) (hpace : ∀ r, Known ℱ μ 0 (pace r))
     (hrd : ∀ r k, Known ℱ μ k (rd r k)) (k : ℕ) :
-    let Sc : ℕ → Ω → ℝ := fun j => commonOf fun i => S i j
-    let Sd : Fin R → ℕ → Ω → ℝ := fun r j => diffOf (fun i => S i j) r
     ∫ ω, multiCycleCost cS cΘ S start pace rd k ω ∂μ
-      = (∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
+      = (∫ ω, (weight gCom * (commonOf (fun i => S i k) ω - position (commonOf start)
             (fun j => commonOf fun i => rd i j) k ω) ^ 2
           + paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2) ∂μ)
-        + (∑ r : Fin R, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-          + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ) / R := by
-  intro Sc Sd
-  have hSc : ∀ j, MemLp (Sc j) 2 μ := fun j => memLp_commonOf fun r => hS r j
-  have hSd : ∀ r j, MemLp (Sd r j) 2 μ := fun r j => memLp_diffOf (fun i => hS i j) r
+        + (∑ r : Fin R, ∫ ω, (weight gDiff * (diffOf (fun i => S i k) r ω
+            - position (diffOf start r) (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
+          + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ)
+          / R := by
   have hstartC : Known ℱ μ 0 (commonOf start) := known_commonOf hstart
   have hpaceC : Known ℱ μ 0 (commonOf pace) := known_commonOf hpace
-  have hstartD : ∀ r, Known ℱ μ 0 (diffOf start r) := fun r => known_diffOf hstart r
-  have hpaceD : ∀ r, Known ℱ μ 0 (diffOf pace r) := fun r => known_diffOf hpace r
   have hrdC : ∀ j, Known ℱ μ j (commonOf fun i => rd i j) :=
     fun j => known_commonOf fun i => hrd i j
   have hrdD : ∀ r j, Known ℱ μ j (diffOf (fun i => rd i j) r) :=
     fun r j => known_diffOf (fun i => hrd i j) r
   have hpt : ∀ ω, multiCycleCost cS cΘ S start pace rd k ω
-      = (weight gCom * (Sc k ω - position (commonOf start)
+      = (weight gCom * (commonOf (fun i => S i k) ω - position (commonOf start)
             (fun j => commonOf fun i => rd i j) k ω) ^ 2
           + paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2)
-        + (∑ r : Fin R, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
+        + (∑ r : Fin R, (weight gDiff * (diffOf (fun i => S i k) r ω
+            - position (diffOf start r) (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
           + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2)) / R := by
     intro ω
     rw [multiCycleCost_modal_split hR cS cΘ S start pace rd k ω, hcSD, hcΘ]
   have hiC : Integrable (fun ω =>
-      weight gCom * (Sc k ω - position (commonOf start)
+      weight gCom * (commonOf (fun i => S i k) ω - position (commonOf start)
           (fun j => commonOf fun i => rd i j) k ω) ^ 2
         + paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2) μ :=
-    (((hSc k).sub (known_position hstartC hrdC k).2).integrable_sq.const_mul _).add
-      (((hrdC k).2.sub (known_previous hpaceC hrdC k).2).integrable_sq)
+    (((memLp_commonOf fun r => hS r k).sub
+        (known_position hstartC hrdC k).2).integrable_sq.const_mul _).add
+      ((hrdC k).2.sub (known_previous hpaceC hrdC k).2).integrable_sq
   have hiD : ∀ r : Fin R, Integrable (fun ω =>
-      weight gDiff * (Sd r k ω - position (diffOf start r)
+      weight gDiff * (diffOf (fun i => S i k) r ω - position (diffOf start r)
           (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) μ := fun r =>
-    (((hSd r k).sub (known_position (hstartD r) (hrdD r) k).2).integrable_sq.const_mul _).add
-      (((hrdD r k).2.sub (known_previous (hpaceD r) (hrdD r) k).2).integrable_sq)
+        + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) μ :=
+    fun r => (((memLp_diffOf (fun i => hS i k) r).sub
+        (known_position (known_diffOf hstart r) (hrdD r) k).2).integrable_sq.const_mul _).add
+      ((hrdD r k).2.sub (known_previous (known_diffOf hpace r) (hrdD r) k).2).integrable_sq
   simp_rw [hpt]
   rw [integral_add hiC ((integrable_finsetSum Finset.univ fun r _ => hiD r).div_const _),
     integral_div, integral_finsetSum Finset.univ fun r _ => hiD r]
+
+/-- The expected cost of the first `n` cycles of the multi-speaker objective
+splits into the common-mode costs and the average differential-mode costs. -/
+private theorem sum_multiCycleCost_split [IsProbabilityMeasure μ] (hR : 0 < R)
+    {gCom gDiff cS cΘ : ℝ} (hcΘ : cΘ = weight gCom) (hcSD : cS + cΘ = weight gDiff)
+    {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ)
+    {start pace : Fin R → Ω → ℝ} {rd : Fin R → ℕ → Ω → ℝ}
+    (hstart : ∀ r, Known ℱ μ 0 (start r)) (hpace : ∀ r, Known ℱ μ 0 (pace r))
+    (hrd : ∀ r k, Known ℱ μ k (rd r k)) (n : ℕ) :
+    ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace rd k ω ∂μ
+      = (∑ k ∈ Finset.range n, ∫ ω,
+          (weight gCom * (commonOf (fun i => S i k) ω - position (commonOf start)
+              (fun j => commonOf fun i => rd i j) k ω) ^ 2
+            + paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2) ∂μ)
+        + (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
+          (weight gDiff * (diffOf (fun i => S i k) r ω - position (diffOf start r)
+              (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
+            + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ)
+          / R := by
+  rw [Finset.sum_congr rfl fun k _ =>
+    multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hrd k,
+    Finset.sum_add_distrib, ← Finset.sum_div, Finset.sum_comm]
+
+/-- With zero tracking weight, the expected cost of the first `n` cycles splits
+into the common-mode roughness and the average differential-mode costs. -/
+private theorem sum_multiCycleCost_zero_split [IsProbabilityMeasure μ] (hR : 0 < R)
+    {gDiff cS : ℝ} (hcS : cS = weight gDiff) {S : Fin R → ℕ → Ω → ℝ}
+    (hS : ∀ r k, MemLp (S r k) 2 μ) {start pace : Fin R → Ω → ℝ} {rd : Fin R → ℕ → Ω → ℝ}
+    (hstart : ∀ r, Known ℱ μ 0 (start r)) (hpace : ∀ r, Known ℱ μ 0 (pace r))
+    (hrd : ∀ r k, Known ℱ μ k (rd r k)) (n : ℕ) :
+    ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS 0 S start pace rd k ω ∂μ
+      = (∑ k ∈ Finset.range n, ∫ ω,
+          paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2 ∂μ)
+        + (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
+          (weight gDiff * (diffOf (fun i => S i k) r ω - position (diffOf start r)
+              (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
+            + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ)
+          / R := by
+  have hw0 : (0 : ℝ) = weight 0 := by unfold weight; ring
+  rw [sum_multiCycleCost_split hR hw0 ((add_zero cS).trans hcS) hS hstart hpace hrd n, ← hw0]
+  simp only [zero_mul, zero_add]
 
 /-- **Centralized full-information lip-sync benchmark.** For any `R > 0`
 speakers controlled from one shared filtration `ℱ` with per-cycle weights
@@ -964,140 +1330,22 @@ theorem multi_lipsync_minimizes [IsProbabilityMeasure μ] (hR : 0 < R)
           + ∫ ω, value gCom (state μ ℱ (fun j => commonOf fun i => S i j)
               (commonOf start) (commonOf pace) (fun j => commonOf fun i => read i j) n ω) ∂μ
           + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (fun j => diffOf (fun i => S i j) r)
-              (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R) := by
+              (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ)
+            / R) := by
   have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
-  set opt := modalRead μ ℱ S gCom gDiff start pace
-  set Sc : ℕ → Ω → ℝ := fun j => commonOf fun i => S i j
-  set Sd : Fin R → ℕ → Ω → ℝ := fun r j => diffOf (fun i => S i j) r
-  have hSc : ∀ k, MemLp (Sc k) 2 μ := fun k => memLp_commonOf fun r => hS r k
-  have hSd : ∀ r k, MemLp (Sd r k) 2 μ := fun r k => memLp_diffOf (fun i => hS i k) r
-  have hstayC : ∀ k, μ[Sc (k + 2) - Sc (k + 1) | ℱ k] =ᵐ[μ] μ[Sc (k + 1) - Sc k | ℱ k] :=
-    fun k => hstay_commonOf hS hstay k
-  have hstayD : ∀ r k, μ[Sd r (k + 2) - Sd r (k + 1) | ℱ k] =ᵐ[μ] μ[Sd r (k + 1) - Sd r k | ℱ k] :=
-    fun r k => hstay_diffOf hS hstay r k
-  have hstartC : Known ℱ μ 0 (commonOf start) := known_commonOf hstart
-  have hpaceC : Known ℱ μ 0 (commonOf pace) := known_commonOf hpace
-  have hstartD : ∀ r, Known ℱ μ 0 (diffOf start r) := fun r => known_diffOf hstart r
-  have hpaceD : ∀ r, Known ℱ μ 0 (diffOf pace r) := fun r => known_diffOf hpace r
-  have hopt_known : ∀ r k, Known ℱ μ k (opt r k) := fun r k =>
-    (known_lawRead hSc hstartC hpaceC k).add (known_lawRead (hSd r) (hstartD r) (hpaceD r) k)
-  refine ⟨hopt_known, ?_⟩
-  have hsplit_int : ∀ (rd : Fin R → ℕ → Ω → ℝ), (∀ r k, Known ℱ μ k (rd r k)) →
-      ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace rd k ω ∂μ
-        = (∑ k ∈ Finset.range n, ∫ ω,
-            (weight gCom * (Sc k ω - position (commonOf start)
-                (fun j => commonOf fun i => rd i j) k ω) ^ 2
-              + paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2) ∂μ)
-          + (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-            (weight gDiff * (Sd r k ω - position (diffOf start r)
-                (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-              + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ) / R := by
-    intro rd hrd
-    rw [Finset.sum_congr rfl fun k _ =>
-      multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hrd k,
-      Finset.sum_add_distrib, ← Finset.sum_div, Finset.sum_comm]
-  rw [hsplit_int opt hopt_known, hsplit_int read hread]
-  have hmodes := fun j => modalRead_modes_ae (μ := μ) (ℱ := ℱ) hR S hS gCom gDiff start pace j
-  have hcom_all : ∀ᵐ ω ∂μ, ∀ j,
-      commonOf (fun i => opt i j) ω = lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace) j ω :=
-    ae_all_iff.mpr fun j => (hmodes j).1
-  have hdiff_all : ∀ r, ∀ᵐ ω ∂μ, ∀ j,
-      diffOf (fun i => opt i j) r ω
-        = lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r) j ω :=
-    fun r => ae_all_iff.mpr fun j => (hmodes j).2 r
-  have hC_opt := single_law_minimizes hgC0 hgC1 hSc hstayC hstartC hpaceC
-    (fun k => known_commonOf fun r => hread r k) n
-  have hC_eq :
-      (∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (fun j => commonOf fun i => opt i j) k ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => opt i j) k ω ^ 2) ∂μ)
-        + ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-            (fun j => commonOf fun i => opt i j) n ω) ∂μ
-      = (∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) k ω) ^ 2
-        + paceChange (commonOf pace)
-          (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) k ω ^ 2) ∂μ)
-        + ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-            (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) n ω) ∂μ := by
-    congr 1
-    · refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
-      obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := commonOf start) (pc := commonOf pace) hcom_all k
-      filter_upwards [hp, hw] with ω ep ew
-      rw [ep, ew]
-    · refine integral_congr_ae ?_
-      obtain ⟨hp, _, hpr⟩ := pos_prev_pace_ae (st := commonOf start) (pc := commonOf pace) hcom_all n
-      filter_upwards [hp, hpr] with ω ep epr
-      simp only [state, ep, epr]
-  have hD_opt : ∀ r : Fin R,
-      (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ)
-        + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ
-      ≤ (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ)
-        + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => read i j) r) n ω) ∂μ := by
-    intro r
-    have hD_eq :
-        (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-          + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ)
-          + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-              (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ
-        = (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) k ω) ^ 2
-          + paceChange (diffOf pace r)
-            (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) k ω ^ 2) ∂μ)
-          + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-              (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) n ω) ∂μ := by
-      congr 1
-      · refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
-        obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-          (hdiff_all r) k
-        filter_upwards [hp, hw] with ω ep ew
-        rw [ep, ew]
-      · refine integral_congr_ae ?_
-        obtain ⟨hp, _, hpr⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-          (hdiff_all r) n
-        filter_upwards [hp, hpr] with ω ep epr
-        simp only [state, ep, epr]
-    rw [hD_eq]
-    exact single_law_minimizes hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r)
-      (fun k => known_diffOf (fun i => hread i k) r) n
-  have hD_sum :
-      ((∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-          + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ)
-        + ∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ) / R
-      ≤ ((∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-          + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ)
-        + ∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R := by
-    apply div_le_div_of_nonneg_right _ hRpos.le
-    rw [← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
-    exact Finset.sum_le_sum fun r _ => hD_opt r
-  have hC_opt' :
-      (∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (fun j => commonOf fun i => opt i j) k ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => opt i j) k ω ^ 2) ∂μ)
-        + ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-            (fun j => commonOf fun i => opt i j) n ω) ∂μ
-      ≤ (∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (fun j => commonOf fun i => read i j) k ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2) ∂μ)
-        + ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-            (fun j => commonOf fun i => read i j) n ω) ∂μ := by
-    rw [hC_eq]; exact hC_opt
-  rw [add_div, add_div] at hD_sum
-  change _ + _ + _ + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r)
-      (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ) / R
-    ≤ _ + _ + _ + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r)
-      (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R
-  linarith
+  have hopt := known_modalRead (ℱ := ℱ) hS gCom gDiff hstart hpace
+  refine ⟨hopt, ?_⟩
+  have hC := mode_minimizes_of_ae hgC0 hgC1 (fun k => memLp_commonOf fun r => hS r k)
+    (hstay_commonOf hS hstay) (known_commonOf hstart) (known_commonOf hpace)
+    (fun k => known_commonOf fun r => hread r k) (modalRead_common_ae hR hS gCom gDiff start pace)
+    n
+  have hD := avg_add_le hRpos.le fun r => mode_minimizes_of_ae hgD0 hgD1
+    (fun k => memLp_diffOf (fun i => hS i k) r) (hstay_diffOf hS hstay r)
+    (known_diffOf hstart r) (known_diffOf hpace r) (fun k => known_diffOf (fun i => hread i k) r)
+    (modalRead_diff_ae hR hS gCom gDiff start pace r) n
+  rw [sum_multiCycleCost_split hR hcΘ hcSD hS hstart hpace hopt n,
+    sum_multiCycleCost_split hR hcΘ hcSD hS hstart hpace hread n]
+  linear_combination hC + hD
 
 /-- **Almost-sure uniqueness of `modalRead` in the centralized lip-sync
 benchmark.** Any `ℱ`-adapted multi-speaker policy achieving equality in
@@ -1122,133 +1370,106 @@ theorem multi_lipsync_unique_ae [IsProbabilityMeasure μ] (hR : 0 < R)
           + ∫ ω, value gCom (state μ ℱ (fun j => commonOf fun i => S i j)
               (commonOf start) (commonOf pace) (fun j => commonOf fun i => opt i j) n ω) ∂μ
           + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (fun j => diffOf (fun i => S i j) r)
-              (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ) / R) :
+              (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ)
+            / R) :
     ∀ r, ∀ k < n, read r k =ᵐ[μ] modalRead μ ℱ S gCom gDiff start pace r k := by
   have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
-  set opt := modalRead μ ℱ S gCom gDiff start pace
-  set Sc : ℕ → Ω → ℝ := fun j => commonOf fun i => S i j
-  set Sd : Fin R → ℕ → Ω → ℝ := fun r j => diffOf (fun i => S i j) r
-  have hSc : ∀ k, MemLp (Sc k) 2 μ := fun k => memLp_commonOf fun r => hS r k
-  have hSd : ∀ r k, MemLp (Sd r k) 2 μ := fun r k => memLp_diffOf (fun i => hS i k) r
-  have hstayC : ∀ k, μ[Sc (k + 2) - Sc (k + 1) | ℱ k] =ᵐ[μ] μ[Sc (k + 1) - Sc k | ℱ k] :=
-    fun k => hstay_commonOf hS hstay k
-  have hstayD : ∀ r k, μ[Sd r (k + 2) - Sd r (k + 1) | ℱ k] =ᵐ[μ] μ[Sd r (k + 1) - Sd r k | ℱ k] :=
-    fun r k => hstay_diffOf hS hstay r k
-  have hstartC : Known ℱ μ 0 (commonOf start) := known_commonOf hstart
-  have hpaceC : Known ℱ μ 0 (commonOf pace) := known_commonOf hpace
-  have hstartD : ∀ r, Known ℱ μ 0 (diffOf start r) := fun r => known_diffOf hstart r
-  have hpaceD : ∀ r, Known ℱ μ 0 (diffOf pace r) := fun r => known_diffOf hpace r
-  have hopt_known : ∀ r k, Known ℱ μ k (opt r k) := fun r k =>
-    (known_lawRead hSc hstartC hpaceC k).add (known_lawRead (hSd r) (hstartD r) (hpaceD r) k)
-  have hsplit_int : ∀ (rd : Fin R → ℕ → Ω → ℝ), (∀ r k, Known ℱ μ k (rd r k)) →
-      ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace rd k ω ∂μ
-        = (∑ k ∈ Finset.range n, ∫ ω,
-            (weight gCom * (Sc k ω - position (commonOf start)
-                (fun j => commonOf fun i => rd i j) k ω) ^ 2
-              + paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2) ∂μ)
-          + (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-            (weight gDiff * (Sd r k ω - position (diffOf start r)
-                (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-              + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ) / R := by
-    intro rd hrd
-    rw [Finset.sum_congr rfl fun k _ =>
-      multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hrd k,
-      Finset.sum_add_distrib, ← Finset.sum_div, Finset.sum_comm]
-  have hmodes := fun j => modalRead_modes_ae (μ := μ) (ℱ := ℱ) hR S hS gCom gDiff start pace j
-  have hcom_all : ∀ᵐ ω ∂μ, ∀ j,
-      commonOf (fun i => opt i j) ω = lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace) j ω :=
-    ae_all_iff.mpr fun j => (hmodes j).1
-  have hdiff_all : ∀ r, ∀ᵐ ω ∂μ, ∀ j,
-      diffOf (fun i => opt i j) r ω
-        = lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r) j ω :=
-    fun r => ae_all_iff.mpr fun j => (hmodes j).2 r
-  set Jc : (ℕ → Ω → ℝ) → ℝ := fun rd =>
-    (∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start) rd k ω) ^ 2
-      + paceChange (commonOf pace) rd k ω ^ 2) ∂μ)
-    + ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace) rd n ω) ∂μ
-  set Jd : Fin R → (ℕ → Ω → ℝ) → ℝ := fun r rd =>
-    (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r) rd k ω) ^ 2
-      + paceChange (diffOf pace r) rd k ω ^ 2) ∂μ)
-    + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r) rd n ω) ∂μ
-  have hJc_opt : Jc (fun j => commonOf fun i => opt i j)
-      = Jc (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) := by
-    dsimp only [Jc]; congr 1
-    · refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
-      obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := commonOf start) (pc := commonOf pace) hcom_all k
-      filter_upwards [hp, hw] with ω ep ew; rw [ep, ew]
-    · refine integral_congr_ae ?_
-      obtain ⟨hp, _, hpr⟩ := pos_prev_pace_ae (st := commonOf start) (pc := commonOf pace) hcom_all n
-      filter_upwards [hp, hpr] with ω ep epr; simp only [state, ep, epr]
-  have hJd_opt : ∀ r, Jd r (fun j => diffOf (fun i => opt i j) r)
-      = Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) := by
-    intro r; dsimp only [Jd]; congr 1
-    · refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
-      obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-        (hdiff_all r) k
-      filter_upwards [hp, hw] with ω ep ew; rw [ep, ew]
-    · refine integral_congr_ae ?_
-      obtain ⟨hp, _, hpr⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-        (hdiff_all r) n
-      filter_upwards [hp, hpr] with ω ep epr; simp only [state, ep, epr]
-  have hJc_le : Jc (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace))
-      ≤ Jc (fun j => commonOf fun i => read i j) :=
-    single_law_minimizes hgC0 hgC1 hSc hstayC hstartC hpaceC
-      (fun k => known_commonOf fun r => hread r k) n
-  have hJd_le : ∀ r, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))
-      ≤ Jd r (fun j => diffOf (fun i => read i j) r) := fun r =>
-    single_law_minimizes hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r)
-      (fun k => known_diffOf (fun i => hread i k) r) n
-  have htot : Jc (fun j => commonOf fun i => read i j)
-        + (∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)) / R
-      = Jc (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace))
-        + (∑ r : Fin R, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))) / R := by
-    dsimp only [opt] at heq
-    rw [hsplit_int read hread, hsplit_int opt hopt_known] at heq
-    have h1 : Jc (fun j => commonOf fun i => read i j)
-          + (∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)) / R
-        = Jc (fun j => commonOf fun i => opt i j)
-          + (∑ r : Fin R, Jd r (fun j => diffOf (fun i => opt i j) r)) / R := by
-      dsimp only [Jc, Jd]
-      rw [Finset.sum_add_distrib, Finset.sum_add_distrib, add_div, add_div]
-      linarith
-    rw [h1, hJc_opt]
-    congr 2
-    exact Finset.sum_congr rfl fun r _ => hJd_opt r
-  have hsum_le : (∑ r : Fin R, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))) / R
-      ≤ (∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)) / R :=
-    div_le_div_of_nonneg_right (Finset.sum_le_sum fun r _ => hJd_le r) hRpos.le
-  have hJc_eq : Jc (fun j => commonOf fun i => read i j)
-      = Jc (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) := by linarith
-  have hJd_sum_eq : ∑ r : Fin R, (Jd r (fun j => diffOf (fun i => read i j) r)
-      - Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))) = 0 := by
-    have hdiv_eq : (∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)) / R
-        = (∑ r : Fin R, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))) / R := by
-      linarith
-    have hRne : (R : ℝ) ≠ 0 := hRpos.ne'
-    have hsum_eq : ∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)
-        = ∑ r : Fin R, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) := by
-      field_simp at hdiv_eq
-      exact hdiv_eq
-    rw [Finset.sum_sub_distrib, hsum_eq, sub_self]
-  have hJd_eq : ∀ r, Jd r (fun j => diffOf (fun i => read i j) r)
-      = Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) := by
-    intro r
-    have hzero := (Finset.sum_eq_zero_iff_of_nonneg fun i _ => sub_nonneg.mpr (hJd_le i)).mp
-      hJd_sum_eq r (Finset.mem_univ r)
-    linarith
-  have hC_ae := single_law_unique_ae hgC0 hgC1 hSc hstayC hstartC hpaceC
-    (fun k => known_commonOf fun i => hread i k) n hJc_eq
-  have hD_ae : ∀ r, ∀ k < n, diffOf (fun i => read i k) r
-      =ᵐ[μ] lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r) k := fun r =>
-    single_law_unique_ae hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r)
-      (fun k => known_diffOf (fun i => hread i k) r) n (hJd_eq r)
+  have hC := mode_minimizes_of_ae hgC0 hgC1 (fun k => memLp_commonOf fun r => hS r k)
+    (hstay_commonOf hS hstay) (known_commonOf hstart) (known_commonOf hpace)
+    (fun k => known_commonOf fun i => hread i k) (modalRead_common_ae hR hS gCom gDiff start pace)
+    n
+  have hDr := fun r => mode_minimizes_of_ae hgD0 hgD1
+    (fun k => memLp_diffOf (fun i => hS i k) r) (hstay_diffOf hS hstay r)
+    (known_diffOf hstart r) (known_diffOf hpace r) (fun k => known_diffOf (fun i => hread i k) r)
+    (modalRead_diff_ae hR hS gCom gDiff start pace r) n
+  have hD := avg_add_le hRpos.le hDr
+  dsimp only at heq
+  rw [sum_multiCycleCost_split hR hcΘ hcSD hS hstart hpace hread n,
+    sum_multiCycleCost_split hR hcΘ hcSD hS hstart hpace
+      (known_modalRead hS gCom gDiff hstart hpace) n] at heq
+  have hDeq := eq_of_avg_add_eq hRpos hDr (le_antisymm hD (by linear_combination heq + hC))
+  have hC_ae := mode_unique_of_ae hgC0 hgC1 (fun k => memLp_commonOf fun r => hS r k)
+    (hstay_commonOf hS hstay) (known_commonOf hstart) (known_commonOf hpace)
+    (fun k => known_commonOf fun i => hread i k) (modalRead_common_ae hR hS gCom gDiff start pace)
+    n (le_antisymm (by linear_combination heq + hD) hC)
+  have hD_ae := fun r => mode_unique_of_ae hgD0 hgD1 (fun k => memLp_diffOf (fun i => hS i k) r)
+    (hstay_diffOf hS hstay r) (known_diffOf hstart r) (known_diffOf hpace r)
+    (fun k => known_diffOf (fun i => hread i k) r) (modalRead_diff_ae hR hS gCom gDiff start pace r)
+    n (hDeq r).symm
   intro r k hk
   filter_upwards [hC_ae k hk, hD_ae r k hk] with ω hc hd
-  change read r k ω = modalRead μ ℱ S gCom gDiff start pace r k ω
   have hdecomp : read r k ω = commonOf (fun i => read i k) ω + diffOf (fun i => read i k) r ω := by
     simp only [diffOf]; ring
   rw [hdecomp, hc, hd]
   rfl
+
+/-- Over the first `n` cycles, the expected multi-speaker cost plus the modal
+terminal value-to-go is at least `n * s` when every cycle's modal floor is at
+least `s`. -/
+private theorem multi_cost_value_ge [IsProbabilityMeasure μ] (hR : 0 < R)
+    {gCom gDiff cS cΘ s : ℝ} (hgC0 : 0 < gCom) (hgC1 : gCom < 1)
+    (hgD0 : 0 < gDiff) (hgD1 : gDiff < 1)
+    (hcΘ : cΘ = weight gCom) (hcSD : cS + cΘ = weight gDiff)
+    {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ)
+    (hstay : ∀ r k, μ[S r (k + 2) - S r (k + 1) | ℱ k] =ᵐ[μ] μ[S r (k + 1) - S r k | ℱ k])
+    {start pace : Fin R → Ω → ℝ} {read : Fin R → ℕ → Ω → ℝ}
+    (hstart : ∀ r, Known ℱ μ 0 (start r)) (hpace : ∀ r, Known ℱ μ 0 (pace r))
+    (hread : ∀ r k, Known ℱ μ k (read r k))
+    (hs : ∀ k, s ≤ modeFloor μ ℱ (fun j => commonOf fun i => S i j) gCom k
+        + (∑ r : Fin R, modeFloor μ ℱ (fun j => diffOf (fun i => S i j) r) gDiff k) / R)
+    (n : ℕ) :
+    (n : ℝ) * s ≤ (∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace read k ω ∂μ)
+      + (∫ ω, value gCom (state μ ℱ (fun j => commonOf fun i => S i j) (commonOf start)
+          (commonOf pace) (fun j => commonOf fun i => read i j) n ω) ∂μ
+        + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (fun j => diffOf (fun i => S i j) r)
+          (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ)
+          / R) := by
+  have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
+  have hC := mode_floor_sum_le hgC0 hgC1 (fun k => memLp_commonOf fun r => hS r k)
+    (hstay_commonOf hS hstay) (known_commonOf hstart) (known_commonOf hpace)
+    (fun k => known_commonOf fun i => hread i k) n
+  have hD := avg_le_add hRpos.le fun r => mode_floor_sum_le hgD0 hgD1
+    (fun k => memLp_diffOf (fun i => hS i k) r) (hstay_diffOf hS hstay r)
+    (known_diffOf hstart r) (known_diffOf hpace r) (fun k => known_diffOf (fun i => hread i k) r) n
+  have hns := Finset.sum_le_sum (s := Finset.range n) fun k _ => hs k
+  rw [Finset.sum_const, Finset.card_range, nsmul_eq_mul, Finset.sum_add_distrib,
+    ← Finset.sum_div, Finset.sum_comm] at hns
+  rw [sum_multiCycleCost_split hR hcΘ hcSD hS hstart hpace hread n]
+  linear_combination hns + hC + hD
+
+/-- The modal value-to-go before cycle `k` is paid for within cycles `k` and
+`k + 1` of the multi-speaker objective. -/
+private theorem multi_value_le_costs [IsProbabilityMeasure μ] (hR : 0 < R)
+    {gCom gDiff cS cΘ q : ℝ} (hgC0 : 0 < gCom) (hgC1 : gCom < 1)
+    (hgD0 : 0 < gDiff) (hgD1 : gDiff < 1)
+    (hcΘ : cΘ = weight gCom) (hcSD : cS + cΘ = weight gDiff)
+    {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ)
+    (hstay : ∀ r k, μ[S r (k + 2) - S r (k + 1) | ℱ k] =ᵐ[μ] μ[S r (k + 1) - S r k | ℱ k])
+    {start pace : Fin R → Ω → ℝ} {read : Fin R → ℕ → Ω → ℝ}
+    (hstart : ∀ r, Known ℱ μ 0 (start r)) (hpace : ∀ r, Known ℱ μ 0 (pace r))
+    (hread : ∀ r k, Known ℱ μ k (read r k))
+    (hq : ∀ k, ∫ ω, (revision μ ℱ (fun j => commonOf fun i => S i j) k ω).1 ^ 2 ∂μ
+        + (∑ r : Fin R, ∫ ω, (revision μ ℱ (fun j => diffOf (fun i => S i j) r) k ω).1 ^ 2 ∂μ) / R
+        ≤ q)
+    (k : ℕ) :
+    ∫ ω, value gCom (state μ ℱ (fun j => commonOf fun i => S i j) (commonOf start)
+        (commonOf pace) (fun j => commonOf fun i => read i j) k ω) ∂μ
+      + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (fun j => diffOf (fun i => S i j) r)
+        (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω) ∂μ) / R
+      ≤ max (4 + 4 / weight gCom + 1 / gCom) (4 + 4 / weight gDiff + 1 / gDiff)
+          * (∫ ω, multiCycleCost cS cΘ S start pace read k ω ∂μ
+            + ∫ ω, multiCycleCost cS cΘ S start pace read (k + 1) ω ∂μ) + 4 * q := by
+  have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
+  have hC := mode_value_le_costs hgC0 hgC1 (le_max_left _ (4 + 4 / weight gDiff + 1 / gDiff))
+    (fun k => memLp_commonOf fun r => hS r k) (hstay_commonOf hS hstay) (known_commonOf hstart)
+    (known_commonOf hpace) (fun k => known_commonOf fun i => hread i k) k
+  have hD := avg_le_two_cycles hRpos.le fun r => mode_value_le_costs hgD0 hgD1
+    (le_max_right (4 + 4 / weight gCom + 1 / gCom) _) (fun k => memLp_diffOf (fun i => hS i k) r)
+    (hstay_diffOf hS hstay r) (known_diffOf hstart r) (known_diffOf hpace r)
+    (fun k => known_diffOf (fun i => hread i k) r) k
+  rw [multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hread k,
+    multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hread (k + 1)]
+  linear_combination hC + hD + 4 * hq k
 
 /-- **Long-run average cost-rate lower bound (centralized lip-sync benchmark).**
 If the combined modal per-cycle irreducible cost floor (estimation MMSE plus
@@ -1274,315 +1495,20 @@ theorem multi_lipsync_cost_rate [IsProbabilityMeasure μ] (hR : 0 < R)
     {ε : ℝ} (hε : 0 < ε) (N : ℕ) :
     ∃ n, N ≤ n ∧ (s - ε) * n
       < ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace read k ω ∂μ := by
-  by_contra hcon
-  push Not at hcon
   have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
-  set Sc : ℕ → Ω → ℝ := fun j => commonOf fun i => S i j
-  set Sd : Fin R → ℕ → Ω → ℝ := fun r j => diffOf (fun i => S i j) r
-  have hSc : ∀ k, MemLp (Sc k) 2 μ := fun k => memLp_commonOf fun r => hS r k
-  have hSd : ∀ r k, MemLp (Sd r k) 2 μ := fun r k => memLp_diffOf (fun i => hS i k) r
-  have hstayC : ∀ k, μ[Sc (k + 2) - Sc (k + 1) | ℱ k] =ᵐ[μ] μ[Sc (k + 1) - Sc k | ℱ k] :=
-    fun k => hstay_commonOf hS hstay k
-  have hstayD : ∀ r k, μ[Sd r (k + 2) - Sd r (k + 1) | ℱ k] =ᵐ[μ] μ[Sd r (k + 1) - Sd r k | ℱ k] :=
-    fun r k => hstay_diffOf hS hstay r k
-  have hstartC : Known ℱ μ 0 (commonOf start) := known_commonOf hstart
-  have hpaceC : Known ℱ μ 0 (commonOf pace) := known_commonOf hpace
-  have hstartD : ∀ r, Known ℱ μ 0 (diffOf start r) := fun r => known_diffOf hstart r
-  have hpaceD : ∀ r, Known ℱ μ 0 (diffOf pace r) := fun r => known_diffOf hpace r
-  have hrdC : ∀ k, Known ℱ μ k (commonOf fun i => read i k) :=
-    fun k => known_commonOf fun i => hread i k
-  have hrdD : ∀ r k, Known ℱ μ k (diffOf (fun i => read i k) r) :=
-    fun r k => known_diffOf (fun i => hread i k) r
-  set c : ℕ → ℝ := fun k => ∫ ω, multiCycleCost cS cΘ S start pace read k ω ∂μ
-  set a : ℕ → ℝ := fun n =>
-    ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-        (fun j => commonOf fun i => read i j) n ω) ∂μ
-    + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-        (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R
-  set Kc : ℝ := 4 + 4 / weight gCom + 1 / gCom
-  set Kd : ℝ := 4 + 4 / weight gDiff + 1 / gDiff
-  set K : ℝ := max Kc Kd
-  have hwC : 0 < weight gCom := weight_pos hgC0 hgC1
-  have hwD : 0 < weight gDiff := weight_pos hgD0 hgD1
-  have hK : 0 < K := lt_of_lt_of_le (by positivity : 0 < Kc) (le_max_left _ _)
-  have hc0 : ∀ k, 0 ≤ c k := fun k => by
-    have hsp := multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hread k
-    dsimp only [c]
-    rw [hsp]
-    have h1 : 0 ≤ ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (fun j => commonOf fun i => read i j) k ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2) ∂μ :=
-      integral_nonneg fun ω => by positivity
-    have h2 : 0 ≤ (∑ r : Fin R, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ) / R :=
-      div_nonneg (Finset.sum_nonneg fun r _ => integral_nonneg fun ω => by positivity) hRpos.le
-    linarith
-  have ha0 : ∀ n, 0 ≤ a n := fun n => by
-    dsimp only [a]
-    have h1 : 0 ≤ ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-        (fun j => commonOf fun i => read i j) n ω) ∂μ :=
-      integral_nonneg fun ω => value_nonneg hgC0 hgC1 _
-    have h2 : 0 ≤ (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r)
-        (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R :=
-      div_nonneg (Finset.sum_nonneg fun r _ =>
-        integral_nonneg fun ω => value_nonneg hgD0 hgD1 _) hRpos.le
-    linarith
-  have hq0 : 0 ≤ q := by
-    have h1 : 0 ≤ ∫ ω, (revision μ ℱ Sc 0 ω).1 ^ 2 ∂μ := integral_nonneg fun ω => sq_nonneg _
-    have h2 : 0 ≤ (∑ r : Fin R, ∫ ω, (revision μ ℱ (Sd r) 0 ω).1 ^ 2 ∂μ) / R :=
-      div_nonneg (Finset.sum_nonneg fun r _ => integral_nonneg fun ω => sq_nonneg _) hRpos.le
-    linarith [hq 0]
-  -- (A) Cumulative cost plus terminal value exceeds `n * s`.
-  have hA : ∀ n : ℕ, (n : ℝ) * s ≤ (∑ k ∈ Finset.range n, c k) + a n := by
-    intro n
-    have hC := single_cost_split hgC0 hgC1 hSc hstayC hstartC hpaceC hrdC n
-    have hD : ∀ r, (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ)
-        + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-          (fun j => diffOf (fun i => read i j) r) n ω) ∂μ
-      ≥ ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-          (fun j => diffOf (fun i => read i j) r) 0 ω) ∂μ
-        + ∑ k ∈ Finset.range n, modeFloor μ ℱ (Sd r) gDiff k := by
-      intro r
-      have hsp := single_cost_split hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r) (hrdD r) n
-      have hex : 0 ≤ ∑ k ∈ Finset.range n, ∫ ω,
-          (paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω
-            - law gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-              (fun j => diffOf (fun i => read i j) r) k ω)) ^ 2 / (1 - gDiff) ∂μ := by
-        have h1 : 0 < 1 - gDiff := by linarith
-        exact Finset.sum_nonneg fun k _ => integral_nonneg fun ω => by positivity
-      have hmf : ∑ k ∈ Finset.range n, modeFloor μ ℱ (Sd r) gDiff k
-          = weight gDiff * (∑ k ∈ Finset.range n, ∫ ω, (Sd r k ω - (μ[Sd r k | ℱ k]) ω) ^ 2 ∂μ)
-            + ∑ k ∈ Finset.range n, ∫ ω, value gDiff (revision μ ℱ (Sd r) k ω) ∂μ := by
-        simp only [modeFloor, Finset.sum_add_distrib, Finset.mul_sum]
-      linarith
-    have hC_ge : ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-          (fun j => commonOf fun i => read i j) 0 ω) ∂μ
-        + ∑ k ∈ Finset.range n, modeFloor μ ℱ Sc gCom k
-      ≤ (∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (fun j => commonOf fun i => read i j) k ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2) ∂μ)
-        + ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-          (fun j => commonOf fun i => read i j) n ω) ∂μ := by
-      have hex : 0 ≤ ∑ k ∈ Finset.range n, ∫ ω,
-          (paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω
-            - law gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-              (fun j => commonOf fun i => read i j) k ω)) ^ 2 / (1 - gCom) ∂μ := by
-        have h1 : 0 < 1 - gCom := by linarith
-        exact Finset.sum_nonneg fun k _ => integral_nonneg fun ω => by positivity
-      have hmf : ∑ k ∈ Finset.range n, modeFloor μ ℱ Sc gCom k
-          = weight gCom * (∑ k ∈ Finset.range n, ∫ ω, (Sc k ω - (μ[Sc k | ℱ k]) ω) ^ 2 ∂μ)
-            + ∑ k ∈ Finset.range n, ∫ ω, value gCom (revision μ ℱ Sc k ω) ∂μ := by
-        simp only [modeFloor, Finset.sum_add_distrib, Finset.mul_sum]
-      linarith
-    have hD_avg : (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => read i j) r) 0 ω) ∂μ) / R
-          + ∑ k ∈ Finset.range n, (∑ r : Fin R, modeFloor μ ℱ (Sd r) gDiff k) / R
-        ≤ (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-            (weight gDiff * (Sd r k ω - position (diffOf start r)
-              (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ) / R
-          + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R := by
-      have hsum := Finset.sum_le_sum fun r (_ : r ∈ Finset.univ) => hD r
-      have hdiv := div_le_div_of_nonneg_right hsum hRpos.le
-      have hcomm : (∑ r : Fin R, ∑ k ∈ Finset.range n, modeFloor μ ℱ (Sd r) gDiff k) / R
-          = ∑ k ∈ Finset.range n, (∑ r : Fin R, modeFloor μ ℱ (Sd r) gDiff k) / R := by
-        rw [Finset.sum_comm, Finset.sum_div]
-      rw [Finset.sum_add_distrib, Finset.sum_add_distrib, add_div, add_div, hcomm] at hdiv
-      exact hdiv
-    have hsplit_c : ∑ k ∈ Finset.range n, c k
-        = (∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-            (fun j => commonOf fun i => read i j) k ω) ^ 2
-          + paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2) ∂μ)
-          + (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-            (weight gDiff * (Sd r k ω - position (diffOf start r)
-              (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ) / R := by
-      dsimp only [c]
-      rw [Finset.sum_congr rfl fun k _ =>
-        multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hread k,
-        Finset.sum_add_distrib, ← Finset.sum_div, Finset.sum_comm]
-    have hns : (n : ℝ) * s ≤ ∑ k ∈ Finset.range n, (modeFloor μ ℱ Sc gCom k
-        + (∑ r : Fin R, modeFloor μ ℱ (Sd r) gDiff k) / R) := by
-      have := Finset.sum_le_sum (s := Finset.range n) fun k _ => hs k
-      simpa using this
-    rw [Finset.sum_add_distrib] at hns
-    have ha0' : 0 ≤ a 0 := ha0 0
-    dsimp only [a] at ha0' ⊢
-    linarith
-  -- (B) Terminal value is paid for within two cycles.
-  have hB : ∀ k, a k ≤ K * (c k + c (k + 1)) + 4 * q := by
-    intro k
-    have hmode_bound : ∀ {g : ℝ} (hg0 : 0 < g) (hg1 : g < 1) {T : ℕ → Ω → ℝ}
-        (hT : ∀ j, MemLp (T j) 2 μ)
-        (hstayT : ∀ j, μ[T (j + 2) - T (j + 1) | ℱ j] =ᵐ[μ] μ[T (j + 1) - T j | ℱ j])
-        {st pc : Ω → ℝ} {rd : ℕ → Ω → ℝ}
-        (hst : Known ℱ μ 0 st) (hpc : Known ℱ μ 0 pc) (hrd : ∀ j, Known ℱ μ j (rd j)),
-        ∫ ω, value g (state μ ℱ T st pc rd k ω) ∂μ
-          ≤ (4 + 4 / weight g + 1 / g)
-              * (∫ ω, (weight g * (T k ω - position st rd k ω) ^ 2 + paceChange pc rd k ω ^ 2) ∂μ
-                + ∫ ω, (weight g * (T (k + 1) ω - position st rd (k + 1) ω) ^ 2
-                    + paceChange pc rd (k + 1) ω ^ 2) ∂μ)
-            + 4 * ∫ ω, (revision μ ℱ T k ω).1 ^ 2 ∂μ := by
-      intro g hg0 hg1 T hT hstayT st pc rd hst hpc hrd
-      have hadm := admissible hT hstayT hst hpc hrd
-      have hmv := mean_value_le_costs hg0 hg1 hadm k
-      have hpath := path_ae (ℱ := ℱ) hT st pc rd
-      have hval_eq : ∫ ω, value g (path (state μ ℱ T st pc rd 0) (paceChange pc rd)
-            (revision μ ℱ T) k ω) ∂μ
-          = ∫ ω, value g (state μ ℱ T st pc rd k ω) ∂μ :=
-        integral_congr_ae (by filter_upwards [hpath k] with ω h; rw [h])
-      have hcost_le : ∀ j,
-          ∫ ω, cost g (path (state μ ℱ T st pc rd 0) (paceChange pc rd) (revision μ ℱ T) j ω)
-              (paceChange pc rd j ω) ∂μ
-            ≤ ∫ ω, (weight g * (T j ω - position st rd j ω) ^ 2 + paceChange pc rd j ω ^ 2) ∂μ := by
-        intro j
-        have hpos := known_position hst hrd j
-        have hsplit := mean_square_split (hT j) hpos
-        have hest := known_condExp (ℱ := ℱ) (hT j) j
-        have hw : MemLp (paceChange pc rd j) 2 μ := (hrd j).2.sub (known_previous hpc hrd j).2
-        have i1 : Integrable (fun ω => (T j ω - position st rd j ω) ^ 2) μ :=
-          ((hT j).sub hpos.2).integrable_sq
-        have i2 : Integrable (fun ω => paceChange pc rd j ω ^ 2) μ := hw.integrable_sq
-        have i3 : Integrable (fun ω => ((μ[T j | ℱ j]) ω - position st rd j ω) ^ 2) μ :=
-          (hest.2.sub hpos.2).integrable_sq
-        have hcost_eq : ∫ ω, cost g (path (state μ ℱ T st pc rd 0) (paceChange pc rd)
-              (revision μ ℱ T) j ω) (paceChange pc rd j ω) ∂μ
-            = weight g * ∫ ω, ((μ[T j | ℱ j]) ω - position st rd j ω) ^ 2 ∂μ
-              + ∫ ω, paceChange pc rd j ω ^ 2 ∂μ := by
-          have hae : (fun ω => cost g (path (state μ ℱ T st pc rd 0) (paceChange pc rd)
-                (revision μ ℱ T) j ω) (paceChange pc rd j ω))
-              =ᵐ[μ] fun ω => weight g * ((μ[T j | ℱ j]) ω - position st rd j ω) ^ 2
-                + paceChange pc rd j ω ^ 2 := by
-            filter_upwards [hpath j] with ω h; rw [h]; rfl
-          rw [integral_congr_ae hae, integral_add (i3.const_mul _) i2, integral_const_mul]
-        rw [hcost_eq, integral_add (i1.const_mul _) i2, integral_const_mul, hsplit]
-        have hwg : 0 < weight g := weight_pos hg0 hg1
-        have hmmse : 0 ≤ ∫ ω, (T j ω - (μ[T j | ℱ j]) ω) ^ 2 ∂μ :=
-          integral_nonneg fun ω => sq_nonneg _
-        nlinarith
-      have hKg : 0 ≤ 4 + 4 / weight g + 1 / g := by
-        have := weight_pos hg0 hg1; positivity
-      rw [hval_eq] at hmv
-      nlinarith [hcost_le k, hcost_le (k + 1)]
-    have hBC := hmode_bound hgC0 hgC1 hSc hstayC hstartC hpaceC hrdC
-    have hBD : ∀ r, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-          (fun j => diffOf (fun i => read i j) r) k ω) ∂μ
-        ≤ Kd * (∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-              (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ
-          + ∫ ω, (weight gDiff * (Sd r (k + 1) ω - position (diffOf start r)
-              (fun j => diffOf (fun i => read i j) r) (k + 1) ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) (k + 1) ω ^ 2) ∂μ)
-          + 4 * ∫ ω, (revision μ ℱ (Sd r) k ω).1 ^ 2 ∂μ := fun r =>
-      hmode_bound hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r) (hrdD r)
-    have hBD_avg : (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => read i j) r) k ω) ∂μ) / R
-        ≤ Kd * ((∑ r : Fin R, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-              (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ) / R
-          + (∑ r : Fin R, ∫ ω, (weight gDiff * (Sd r (k + 1) ω - position (diffOf start r)
-              (fun j => diffOf (fun i => read i j) r) (k + 1) ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) (k + 1) ω ^ 2) ∂μ) / R)
-          + 4 * ((∑ r : Fin R, ∫ ω, (revision μ ℱ (Sd r) k ω).1 ^ 2 ∂μ) / R) := by
-      have hsum := Finset.sum_le_sum fun r (_ : r ∈ Finset.univ) => hBD r
-      have hdiv := div_le_div_of_nonneg_right hsum hRpos.le
-      rw [Finset.sum_add_distrib, ← Finset.mul_sum, Finset.sum_add_distrib, ← Finset.mul_sum,
-        add_div, mul_div_assoc, add_div, mul_div_assoc] at hdiv
-      exact hdiv
-    have hc_k := multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hread k
-    have hc_k1 := multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hread (k + 1)
-    have hC_nonneg : 0 ≤ ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (fun j => commonOf fun i => read i j) k ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2) ∂μ
-      + ∫ ω, (weight gCom * (Sc (k + 1) ω - position (commonOf start)
-          (fun j => commonOf fun i => read i j) (k + 1) ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => read i j) (k + 1) ω ^ 2) ∂μ :=
-      add_nonneg (integral_nonneg fun ω => by positivity) (integral_nonneg fun ω => by positivity)
-    have hD_nonneg : 0 ≤ (∑ r : Fin R, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ) / R
-      + (∑ r : Fin R, ∫ ω, (weight gDiff * (Sd r (k + 1) ω - position (diffOf start r)
-          (fun j => diffOf (fun i => read i j) r) (k + 1) ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) (k + 1) ω ^ 2) ∂μ) / R :=
-      add_nonneg
-        (div_nonneg (Finset.sum_nonneg fun r _ => integral_nonneg fun ω => by positivity) hRpos.le)
-        (div_nonneg (Finset.sum_nonneg fun r _ => integral_nonneg fun ω => by positivity) hRpos.le)
-    have hKcK : Kc ≤ K := le_max_left _ _
-    have hKdK : Kd ≤ K := le_max_right _ _
-    have h1 := mul_le_mul_of_nonneg_right hKcK hC_nonneg
-    have h2 := mul_le_mul_of_nonneg_right hKdK hD_nonneg
-    have hqk := hq k
-    dsimp only [a, c]
-    rw [hc_k, hc_k1]
-    nlinarith
-  -- Standard pigeonhole contradiction (as in `RegulationRandom.mean_cost_rate`).
-  have hlow : ∀ n : ℕ, N ≤ n → ε * n ≤ a n := fun n hn => by nlinarith [hA n, hcon n hn]
-  have hnonneg : 0 ≤ s - ε := by
-    by_contra hneg
-    have hneg' : s - ε < 0 := lt_of_not_ge hneg
-    have h1 := hcon (N + 1) (Nat.le_succ N)
-    have h2 : 0 ≤ ∑ k ∈ Finset.range (N + 1), c k := Finset.sum_nonneg fun k _ => hc0 k
-    have h3 : (s - ε) * ((N + 1 : ℕ) : ℝ) < 0 :=
-      mul_neg_of_neg_of_pos hneg' (by positivity)
-    linarith
-  obtain ⟨m, hm⟩ := exists_nat_gt ((6 * K * (s - ε) + 4 * q) / ε)
-  set n₀ : ℕ := max (max N m) 1
-  have hN : N ≤ n₀ := le_trans (le_max_left N m) (le_max_left _ _)
-  have hm' : (m : ℝ) ≤ n₀ := by exact_mod_cast le_trans (le_max_right N m) (le_max_left _ _)
-  have h1 : (1 : ℝ) ≤ n₀ := by exact_mod_cast le_max_right (max N m) 1
-  have hbig : 6 * K * (s - ε) + 4 * q < ε * n₀ := by
-    rw [div_lt_iff₀ hε] at hm; nlinarith
-  have hsumlow : ε * n₀ * n₀ ≤ ∑ n ∈ Finset.Ico n₀ (2 * n₀), a n := by
-    have : ∑ _n ∈ Finset.Ico n₀ (2 * n₀), ε * (n₀ : ℝ) ≤ ∑ n ∈ Finset.Ico n₀ (2 * n₀), a n := by
-      apply Finset.sum_le_sum
-      intro n hn
-      have hn' := (Finset.mem_Ico.mp hn).1
-      have : ε * (n₀ : ℝ) ≤ ε * n := by
-        have : (n₀ : ℝ) ≤ n := by exact_mod_cast hn'
-        nlinarith
-      exact le_trans this (hlow n (le_trans hN hn'))
-    simp only [Finset.sum_const, Nat.card_Ico, nsmul_eq_mul] at this
-    have hcard : ((2 * n₀ - n₀ : ℕ) : ℝ) = n₀ := by
-      have : 2 * n₀ - n₀ = n₀ := by omega
-      rw [this]
-    rw [hcard] at this
-    linarith
-  have hsumhigh : ∑ n ∈ Finset.Ico n₀ (2 * n₀), a n
-      ≤ 2 * K * (∑ k ∈ Finset.range (2 * n₀ + 1), c k) + 4 * q * n₀ := by
-    have hterm : ∑ n ∈ Finset.Ico n₀ (2 * n₀), a n
-        ≤ ∑ n ∈ Finset.Ico n₀ (2 * n₀), (K * (c n + c (n + 1)) + 4 * q) :=
-      Finset.sum_le_sum fun n _ => hB n
-    have hfirst : ∑ n ∈ Finset.Ico n₀ (2 * n₀), c n ≤ ∑ k ∈ Finset.range (2 * n₀ + 1), c k := by
-      apply Finset.sum_le_sum_of_subset_of_nonneg
-      · intro n hn; exact Finset.mem_range.mpr (by have := (Finset.mem_Ico.mp hn).2; omega)
-      · intro k _ _; exact hc0 k
-    have hsecond : ∑ n ∈ Finset.Ico n₀ (2 * n₀), c (n + 1)
-        ≤ ∑ k ∈ Finset.range (2 * n₀ + 1), c k := by
-      rw [Finset.sum_Ico_add' c n₀ (2 * n₀) 1]
-      apply Finset.sum_le_sum_of_subset_of_nonneg
-      · intro n hn; exact Finset.mem_range.mpr (by have := (Finset.mem_Ico.mp hn).2; omega)
-      · intro k _ _; exact hc0 k
-    have hsplit : ∑ n ∈ Finset.Ico n₀ (2 * n₀), (K * (c n + c (n + 1)) + 4 * q)
-        = K * (∑ n ∈ Finset.Ico n₀ (2 * n₀), c n + ∑ n ∈ Finset.Ico n₀ (2 * n₀), c (n + 1))
-          + 4 * q * n₀ := by
-      rw [Finset.sum_add_distrib, ← Finset.mul_sum, Finset.sum_add_distrib]
-      simp only [Finset.sum_const, Nat.card_Ico, nsmul_eq_mul]
-      have : 2 * n₀ - n₀ = n₀ := by omega
-      rw [this]; ring
-    rw [hsplit] at hterm
-    nlinarith
-  have hcosts := hcon (2 * n₀ + 1) (by omega)
-  have hcast : ((2 * n₀ + 1 : ℕ) : ℝ) ≤ 3 * n₀ := by push_cast; linarith
-  have hfinal : ε * n₀ * n₀ ≤ (6 * K * (s - ε) + 4 * q) * n₀ := by
-    have : (s - ε) * ((2 * n₀ + 1 : ℕ) : ℝ) ≤ (s - ε) * (3 * n₀) :=
-      mul_le_mul_of_nonneg_left hcast hnonneg
-    nlinarith
-  have hpos : (0 : ℝ) < n₀ := by linarith
-  nlinarith
+  have hwC := weight_pos hgC0 hgC1
+  have hwD := weight_pos hgD0 hgD1
+  have hK : 0 ≤ max (4 + 4 / weight gCom + 1 / gCom) (4 + 4 / weight gDiff + 1 / gDiff) :=
+    le_trans (valueFactor_nonneg hgC0 hgC1) (le_max_left _ _)
+  have hc0 : ∀ k, 0 ≤ ∫ ω, multiCycleCost cS cΘ S start pace read k ω ∂μ := fun k => by
+    rw [multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hread k]
+    exact add_nonneg
+      (integral_nonneg fun ω => add_nonneg (mul_nonneg hwC.le (sq_nonneg _)) (sq_nonneg _))
+      (div_nonneg (Finset.sum_nonneg fun r _ => integral_nonneg fun ω =>
+        add_nonneg (mul_nonneg hwD.le (sq_nonneg _)) (sq_nonneg _)) hRpos.le)
+  exact exists_cost_gt_of_value_bounds hε hK hc0
+    (multi_cost_value_ge hR hgC0 hgC1 hgD0 hgD1 hcΘ hcSD hS hstay hstart hpace hread hs)
+    (multi_value_le_costs hR hgC0 hgC1 hgD0 hgD1 hcΘ hcSD hS hstay hstart hpace hread hq) N
 
 /-- **Long-run cost upper bound for `modalRead` (no terminal value).** When the
 combined modal per-cycle irreducible cost floor is at most `s` at every cycle,
@@ -1606,138 +1532,23 @@ theorem multi_lipsync_law_cost_le [IsProbabilityMeasure μ] (hR : 0 < R)
         + ∫ ω, value gCom (state μ ℱ (fun j => commonOf fun i => S i j)
             (commonOf start) (commonOf pace) (fun j => commonOf fun i => opt i j) 0 ω) ∂μ
         + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (fun j => diffOf (fun i => S i j) r)
-            (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) 0 ω) ∂μ) / R := by
+            (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) 0 ω) ∂μ)
+          / R := by
   intro opt
   have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
-  set Sc : ℕ → Ω → ℝ := fun j => commonOf fun i => S i j
-  set Sd : Fin R → ℕ → Ω → ℝ := fun r j => diffOf (fun i => S i j) r
-  have hSc : ∀ k, MemLp (Sc k) 2 μ := fun k => memLp_commonOf fun r => hS r k
-  have hSd : ∀ r k, MemLp (Sd r k) 2 μ := fun r k => memLp_diffOf (fun i => hS i k) r
-  have hstayC : ∀ k, μ[Sc (k + 2) - Sc (k + 1) | ℱ k] =ᵐ[μ] μ[Sc (k + 1) - Sc k | ℱ k] :=
-    fun k => hstay_commonOf hS hstay k
-  have hstayD : ∀ r k, μ[Sd r (k + 2) - Sd r (k + 1) | ℱ k] =ᵐ[μ] μ[Sd r (k + 1) - Sd r k | ℱ k] :=
-    fun r k => hstay_diffOf hS hstay r k
-  have hstartC : Known ℱ μ 0 (commonOf start) := known_commonOf hstart
-  have hpaceC : Known ℱ μ 0 (commonOf pace) := known_commonOf hpace
-  have hstartD : ∀ r, Known ℱ μ 0 (diffOf start r) := fun r => known_diffOf hstart r
-  have hpaceD : ∀ r, Known ℱ μ 0 (diffOf pace r) := fun r => known_diffOf hpace r
-  have hopt_known : ∀ r k, Known ℱ μ k (opt r k) := fun r k =>
-    (known_lawRead hSc hstartC hpaceC k).add (known_lawRead (hSd r) (hstartD r) (hpaceD r) k)
-  have hmodes := fun j => modalRead_modes_ae (μ := μ) (ℱ := ℱ) hR S hS gCom gDiff start pace j
-  have hcom_all : ∀ᵐ ω ∂μ, ∀ j,
-      commonOf (fun i => opt i j) ω = lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace) j ω :=
-    ae_all_iff.mpr fun j => (hmodes j).1
-  have hdiff_all : ∀ r, ∀ᵐ ω ∂μ, ∀ j,
-      diffOf (fun i => opt i j) r ω
-        = lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r) j ω :=
-    fun r => ae_all_iff.mpr fun j => (hmodes j).2 r
-  have hsplit_c : ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace opt k ω ∂μ
-      = (∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (fun j => commonOf fun i => opt i j) k ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => opt i j) k ω ^ 2) ∂μ)
-        + (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-          (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-          + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ) / R := by
-    rw [Finset.sum_congr rfl fun k _ =>
-      multiCycleCost_integral_split hR hcΘ hcSD hS hstart hpace hopt_known k,
-      Finset.sum_add_distrib, ← Finset.sum_div, Finset.sum_comm]
-  have hC_eq : ∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-        (fun j => commonOf fun i => opt i j) k ω) ^ 2
-      + paceChange (commonOf pace) (fun j => commonOf fun i => opt i j) k ω ^ 2) ∂μ
-      + ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-          (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) n ω) ∂μ
-      = ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-          (fun j => commonOf fun i => opt i j) 0 ω) ∂μ
-        + ∑ k ∈ Finset.range n, modeFloor μ ℱ Sc gCom k := by
-    have hsp := single_cost_split hgC0 hgC1 hSc hstayC hstartC hpaceC
-      (known_lawRead (g := gCom) hSc hstartC hpaceC) n
-    have hzero : ∑ k ∈ Finset.range n, ∫ ω,
-        (paceChange (commonOf pace) (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) k ω
-          - law gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-            (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) k ω)) ^ 2 / (1 - gCom) ∂μ = 0 := by
-      apply Finset.sum_eq_zero; intro k _; simp [paceChange_lawRead]
-    have hsum_eq : ∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (fun j => commonOf fun i => opt i j) k ω) ^ 2
-        + paceChange (commonOf pace) (fun j => commonOf fun i => opt i j) k ω ^ 2) ∂μ
-        = ∑ k ∈ Finset.range n, ∫ ω, (weight gCom * (Sc k ω - position (commonOf start)
-          (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) k ω) ^ 2
-        + paceChange (commonOf pace)
-          (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) k ω ^ 2) ∂μ := by
-      refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
-      obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := commonOf start) (pc := commonOf pace) hcom_all k
-      filter_upwards [hp, hw] with ω ep ew; rw [ep, ew]
-    have hmf : ∑ k ∈ Finset.range n, modeFloor μ ℱ Sc gCom k
-        = weight gCom * (∑ k ∈ Finset.range n, ∫ ω, (Sc k ω - (μ[Sc k | ℱ k]) ω) ^ 2 ∂μ)
-          + ∑ k ∈ Finset.range n, ∫ ω, value gCom (revision μ ℱ Sc k ω) ∂μ := by
-      simp only [modeFloor, Finset.sum_add_distrib, Finset.mul_sum]
-    have hst0 : ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-          (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) 0 ω) ∂μ
-        = ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-          (fun j => commonOf fun i => opt i j) 0 ω) ∂μ := rfl
-    rw [hsum_eq, hsp, hzero, hst0, hmf]; ring
-  have hD_le : ∀ r, ∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-        (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-      + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ
-      ≤ ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-          (fun j => diffOf (fun i => opt i j) r) 0 ω) ∂μ
-        + ∑ k ∈ Finset.range n, modeFloor μ ℱ (Sd r) gDiff k := by
-    intro r
-    have hsp := single_cost_split hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r)
-      (known_lawRead (g := gDiff) (hSd r) (hstartD r) (hpaceD r)) n
-    have hzero : ∑ k ∈ Finset.range n, ∫ ω,
-        (paceChange (diffOf pace r) (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) k ω
-          - law gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) k ω)) ^ 2
-          / (1 - gDiff) ∂μ = 0 := by
-      apply Finset.sum_eq_zero; intro k _; simp [paceChange_lawRead]
-    have hsum_eq : ∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ
-        = ∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) k ω) ^ 2
-        + paceChange (diffOf pace r)
-          (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) k ω ^ 2) ∂μ := by
-      refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
-      obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-        (hdiff_all r) k
-      filter_upwards [hp, hw] with ω ep ew; rw [ep, ew]
-    have hmf : ∑ k ∈ Finset.range n, modeFloor μ ℱ (Sd r) gDiff k
-        = weight gDiff * (∑ k ∈ Finset.range n, ∫ ω, (Sd r k ω - (μ[Sd r k | ℱ k]) ω) ^ 2 ∂μ)
-          + ∑ k ∈ Finset.range n, ∫ ω, value gDiff (revision μ ℱ (Sd r) k ω) ∂μ := by
-      simp only [modeFloor, Finset.sum_add_distrib, Finset.mul_sum]
-    have hval_nonneg : 0 ≤ ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-        (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) n ω) ∂μ :=
-      integral_nonneg fun ω => value_nonneg hgD0 hgD1 _
-    have hst0 : ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-          (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) 0 ω) ∂μ
-        = ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-          (fun j => diffOf (fun i => opt i j) r) 0 ω) ∂μ := rfl
-    linarith
-  have hC_val_nonneg : 0 ≤ ∫ ω, value gCom (state μ ℱ Sc (commonOf start) (commonOf pace)
-      (lawRead μ ℱ Sc gCom (commonOf start) (commonOf pace)) n ω) ∂μ :=
-    integral_nonneg fun ω => value_nonneg hgC0 hgC1 _
-  have hD_avg : (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-        (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ) / R
-      ≤ (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-          (fun j => diffOf (fun i => opt i j) r) 0 ω) ∂μ) / R
-        + ∑ k ∈ Finset.range n, (∑ r : Fin R, modeFloor μ ℱ (Sd r) gDiff k) / R := by
-    have hsum := Finset.sum_le_sum fun r (_ : r ∈ Finset.univ) => hD_le r
-    have hdiv := div_le_div_of_nonneg_right hsum hRpos.le
-    have hcomm : (∑ r : Fin R, ∑ k ∈ Finset.range n, modeFloor μ ℱ (Sd r) gDiff k) / R
-        = ∑ k ∈ Finset.range n, (∑ r : Fin R, modeFloor μ ℱ (Sd r) gDiff k) / R := by
-      rw [Finset.sum_comm, Finset.sum_div]
-    rw [Finset.sum_add_distrib, add_div, hcomm] at hdiv
-    exact hdiv
-  have hns : ∑ k ∈ Finset.range n, (modeFloor μ ℱ Sc gCom k
-      + (∑ r : Fin R, modeFloor μ ℱ (Sd r) gDiff k) / R) ≤ (n : ℝ) * s := by
-    have := Finset.sum_le_sum (s := Finset.range n) fun k _ => hs k
-    simpa using this
-  rw [Finset.sum_add_distrib] at hns
-  rw [hsplit_c]
-  linarith
+  have hopt : ∀ r k, Known ℱ μ k (opt r k) := known_modalRead hS gCom gDiff hstart hpace
+  have hC := mode_law_cost_le hgC0 hgC1 (fun k => memLp_commonOf fun r => hS r k)
+    (hstay_commonOf hS hstay) (known_commonOf hstart) (known_commonOf hpace)
+    (modalRead_common_ae hR hS gCom gDiff start pace) n
+  have hD := avg_le_add hRpos.le fun r => mode_law_cost_le hgD0 hgD1
+    (fun k => memLp_diffOf (fun i => hS i k) r) (hstay_diffOf hS hstay r)
+    (known_diffOf hstart r) (known_diffOf hpace r)
+    (modalRead_diff_ae hR hS gCom gDiff start pace r) n
+  have hns := Finset.sum_le_sum (s := Finset.range n) fun k _ => hs k
+  rw [Finset.sum_add_distrib, ← Finset.sum_div, Finset.sum_comm, Finset.sum_const,
+    Finset.card_range, nsmul_eq_mul] at hns
+  rw [sum_multiCycleCost_split hR hcΘ hcSD hS hstart hpace hopt n]
+  linear_combination hC + hD + hns
 
 /-- **Centralized full-information benchmark for `multiCycleCost cS 0`.**
 When tracking weight is zero (`cΘ = 0`) and latency and missed-sample costs are
@@ -1762,145 +1573,21 @@ theorem multi_lowlatency_minimizes [IsProbabilityMeasure μ] (hR : 0 < R)
               (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ) / R
         ≤ (∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS 0 S start pace read k ω ∂μ)
           + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (fun j => diffOf (fun i => S i j) r)
-              (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R) := by
+              (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ)
+            / R) := by
   have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
-  set opt := consensusRead μ ℱ S gDiff start pace
-  set Sd : Fin R → ℕ → Ω → ℝ := fun r j => diffOf (fun i => S i j) r
-  have hSd : ∀ r k, MemLp (Sd r k) 2 μ := fun r k => memLp_diffOf (fun i => hS i k) r
-  have hstayD : ∀ r k, μ[Sd r (k + 2) - Sd r (k + 1) | ℱ k] =ᵐ[μ] μ[Sd r (k + 1) - Sd r k | ℱ k] :=
-    fun r k => hstay_diffOf hS hstay r k
-  have hpaceC : Known ℱ μ 0 (commonOf pace) := known_commonOf hpace
-  have hstartD : ∀ r, Known ℱ μ 0 (diffOf start r) := fun r => known_diffOf hstart r
-  have hpaceD : ∀ r, Known ℱ μ 0 (diffOf pace r) := fun r => known_diffOf hpace r
-  have hpaceC_k : ∀ k, Known ℱ μ k (commonOf pace) := by
-    intro k
-    induction k with
-    | zero => exact hpaceC
-    | succ k ih => exact ih.later
-  have hopt_known : ∀ r k, Known ℱ μ k (opt r k) := fun r k =>
-    (hpaceC_k k).add (known_lawRead (hSd r) (hstartD r) (hpaceD r) k)
-  refine ⟨hopt_known, ?_⟩
-  have hsplit_int : ∀ (rd : Fin R → ℕ → Ω → ℝ), (∀ r k, Known ℱ μ k (rd r k)) →
-      ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS 0 S start pace rd k ω ∂μ
-        = (∑ k ∈ Finset.range n, ∫ ω,
-            paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2 ∂μ)
-          + (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-            (weight gDiff * (Sd r k ω - position (diffOf start r)
-                (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-              + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ) / R := by
-    intro rd hrd
-    have hcycle : ∀ k, ∫ ω, multiCycleCost cS 0 S start pace rd k ω ∂μ
-        = (∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2 ∂μ)
-          + (∑ r : Fin R, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-              (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ) / R := by
-      intro k
-      have hpt : ∀ ω, multiCycleCost cS 0 S start pace rd k ω
-          = paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2
-            + (∑ r : Fin R, (weight gDiff * (Sd r k ω - position (diffOf start r)
-                (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-              + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2)) / R := by
-        intro ω
-        rw [multiCycleCost_modal_split hR cS 0 S start pace rd k ω, hcS]
-        simp only [zero_mul, zero_add, add_zero]
-        rfl
-      have hrdC : ∀ j, Known ℱ μ j (commonOf fun i => rd i j) :=
-        fun j => known_commonOf fun i => hrd i j
-      have hrdD : ∀ r j, Known ℱ μ j (diffOf (fun i => rd i j) r) :=
-        fun r j => known_diffOf (fun i => hrd i j) r
-      have hiC : Integrable (fun ω =>
-          paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2) μ :=
-        ((hrdC k).2.sub (known_previous hpaceC hrdC k).2).integrable_sq
-      have hiD : ∀ r : Fin R, Integrable (fun ω =>
-          weight gDiff * (Sd r k ω - position (diffOf start r)
-              (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) μ := fun r =>
-        (((hSd r k).sub (known_position (hstartD r) (hrdD r) k).2).integrable_sq.const_mul _).add
-          (((hrdD r k).2.sub (known_previous (hpaceD r) (hrdD r) k).2).integrable_sq)
-      simp_rw [hpt]
-      rw [integral_add hiC ((integrable_finsetSum Finset.univ fun r _ => hiD r).div_const _),
-        integral_div, integral_finsetSum Finset.univ fun r _ => hiD r]
-    rw [Finset.sum_congr rfl fun k _ => hcycle k, Finset.sum_add_distrib, ← Finset.sum_div,
-      Finset.sum_comm]
-  rw [hsplit_int opt hopt_known, hsplit_int read hread]
-  have hmodes := fun j => consensusRead_modes_ae (μ := μ) (ℱ := ℱ) hR S hS gDiff start pace j
-  have hcom_all : ∀ᵐ ω ∂μ, ∀ j, commonOf (fun i => opt i j) ω = commonOf pace ω :=
-    ae_all_iff.mpr fun j => (hmodes j).1
-  have hdiff_all : ∀ r, ∀ᵐ ω ∂μ, ∀ j,
-      diffOf (fun i => opt i j) r ω
-        = lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r) j ω :=
-    fun r => ae_all_iff.mpr fun j => (hmodes j).2 r
-  have hC_zero : ∑ k ∈ Finset.range n,
-      ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => opt i j) k ω ^ 2 ∂μ = 0 := by
-    apply Finset.sum_eq_zero
-    intro k _
-    have hae : (fun ω => paceChange (commonOf pace)
-        (fun j => commonOf fun i => opt i j) k ω ^ 2) =ᵐ[μ] fun _ => (0 : ℝ) := by
-      filter_upwards [hcom_all] with ω h
-      cases k <;> simp [paceChange, previous, h]
-    rw [integral_congr_ae hae, integral_zero]
-  have hC_nonneg : 0 ≤ ∑ k ∈ Finset.range n,
+  have hopt := known_consensusRead (ℱ := ℱ) hS gDiff hstart hpace
+  refine ⟨hopt, ?_⟩
+  have hD := avg_add_le hRpos.le fun r => mode_minimizes_of_ae hgD0 hgD1
+    (fun k => memLp_diffOf (fun i => hS i k) r) (hstay_diffOf hS hstay r)
+    (known_diffOf hstart r) (known_diffOf hpace r) (fun k => known_diffOf (fun i => hread i k) r)
+    (consensusRead_diff_ae hR hS gDiff start pace r) n
+  have hC : 0 ≤ ∑ k ∈ Finset.range n,
       ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2 ∂μ :=
     Finset.sum_nonneg fun k _ => integral_nonneg fun ω => sq_nonneg _
-  have hD_opt : ∀ r : Fin R,
-      (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ)
-        + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ
-      ≤ (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-          (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-        + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ)
-        + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => read i j) r) n ω) ∂μ := by
-    intro r
-    have hD_eq :
-        (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-          + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ)
-          + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-              (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ
-        = (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) k ω) ^ 2
-          + paceChange (diffOf pace r)
-            (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) k ω ^ 2) ∂μ)
-          + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-              (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) n ω) ∂μ := by
-      congr 1
-      · refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
-        obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-          (hdiff_all r) k
-        filter_upwards [hp, hw] with ω ep ew
-        rw [ep, ew]
-      · refine integral_congr_ae ?_
-        obtain ⟨hp, _, hpr⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-          (hdiff_all r) n
-        filter_upwards [hp, hpr] with ω ep epr
-        simp only [state, ep, epr]
-    rw [hD_eq]
-    exact single_law_minimizes hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r)
-      (fun k => known_diffOf (fun i => hread i k) r) n
-  have hD_sum :
-      ((∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => opt i j) r) k ω) ^ 2
-          + paceChange (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) k ω ^ 2) ∂μ)
-        + ∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ) / R
-      ≤ ((∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-            (fun j => diffOf (fun i => read i j) r) k ω) ^ 2
-          + paceChange (diffOf pace r) (fun j => diffOf (fun i => read i j) r) k ω ^ 2) ∂μ)
-        + ∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r)
-            (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R := by
-    apply div_le_div_of_nonneg_right _ hRpos.le
-    rw [← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
-    exact Finset.sum_le_sum fun r _ => hD_opt r
-  rw [hC_zero]
-  rw [add_div, add_div] at hD_sum
-  change _ + _ + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r)
-      (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ) / R
-    ≤ _ + _ + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (Sd r)
-      (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R
-  linarith
+  rw [sum_multiCycleCost_zero_split hR hcS hS hstart hpace hopt n,
+    sum_multiCycleCost_zero_split hR hcS hS hstart hpace hread n]
+  linear_combination consensusRead_common_paceChange (ℱ := ℱ) hR hS gDiff start pace n + hC + hD
 
 /-- **Almost-sure uniqueness of `consensusRead` for `multiCycleCost cS 0`.** -/
 theorem multi_lowlatency_unique_ae [IsProbabilityMeasure μ] (hR : 0 < R)
@@ -1916,176 +1603,76 @@ theorem multi_lowlatency_unique_ae [IsProbabilityMeasure μ] (hR : 0 < R)
               (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => read i j) r) n ω) ∂μ) / R
         = (∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS 0 S start pace opt k ω ∂μ)
           + (∑ r : Fin R, ∫ ω, value gDiff (state μ ℱ (fun j => diffOf (fun i => S i j) r)
-              (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ) / R) :
+              (diffOf start r) (diffOf pace r) (fun j => diffOf (fun i => opt i j) r) n ω) ∂μ)
+            / R) :
     ∀ r, ∀ k < n, read r k =ᵐ[μ] consensusRead μ ℱ S gDiff start pace r k := by
   have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
-  set opt := consensusRead μ ℱ S gDiff start pace
-  set Sd : Fin R → ℕ → Ω → ℝ := fun r j => diffOf (fun i => S i j) r
-  have hSd : ∀ r k, MemLp (Sd r k) 2 μ := fun r k => memLp_diffOf (fun i => hS i k) r
-  have hstayD : ∀ r k, μ[Sd r (k + 2) - Sd r (k + 1) | ℱ k] =ᵐ[μ] μ[Sd r (k + 1) - Sd r k | ℱ k] :=
-    fun r k => hstay_diffOf hS hstay r k
-  have hpaceC : Known ℱ μ 0 (commonOf pace) := known_commonOf hpace
-  have hstartD : ∀ r, Known ℱ μ 0 (diffOf start r) := fun r => known_diffOf hstart r
-  have hpaceD : ∀ r, Known ℱ μ 0 (diffOf pace r) := fun r => known_diffOf hpace r
-  have hpaceC_k : ∀ k, Known ℱ μ k (commonOf pace) := by
-    intro k; induction k with | zero => exact hpaceC | succ k ih => exact ih.later
-  have hopt_known : ∀ r k, Known ℱ μ k (opt r k) := fun r k =>
-    (hpaceC_k k).add (known_lawRead (hSd r) (hstartD r) (hpaceD r) k)
-  have hsplit_int : ∀ (rd : Fin R → ℕ → Ω → ℝ), (∀ r k, Known ℱ μ k (rd r k)) →
-      ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS 0 S start pace rd k ω ∂μ
-        = (∑ k ∈ Finset.range n, ∫ ω,
-            paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2 ∂μ)
-          + (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-            (weight gDiff * (Sd r k ω - position (diffOf start r)
-                (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-              + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ) / R := by
-    intro rd hrd
-    have hcycle : ∀ k, ∫ ω, multiCycleCost cS 0 S start pace rd k ω ∂μ
-        = (∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2 ∂μ)
-          + (∑ r : Fin R, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r)
-              (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) ∂μ) / R := by
-      intro k
-      have hpt : ∀ ω, multiCycleCost cS 0 S start pace rd k ω
-          = paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2
-            + (∑ r : Fin R, (weight gDiff * (Sd r k ω - position (diffOf start r)
-                (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-              + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2)) / R := by
-        intro ω; rw [multiCycleCost_modal_split hR cS 0 S start pace rd k ω, hcS]
-        simp only [zero_mul, zero_add, add_zero]; rfl
-      have hrdC : ∀ j, Known ℱ μ j (commonOf fun i => rd i j) :=
-        fun j => known_commonOf fun i => hrd i j
-      have hrdD : ∀ r j, Known ℱ μ j (diffOf (fun i => rd i j) r) :=
-        fun r j => known_diffOf (fun i => hrd i j) r
-      have hiC : Integrable (fun ω =>
-          paceChange (commonOf pace) (fun j => commonOf fun i => rd i j) k ω ^ 2) μ :=
-        ((hrdC k).2.sub (known_previous hpaceC hrdC k).2).integrable_sq
-      have hiD : ∀ r : Fin R, Integrable (fun ω =>
-          weight gDiff * (Sd r k ω - position (diffOf start r)
-              (fun j => diffOf (fun i => rd i j) r) k ω) ^ 2
-            + paceChange (diffOf pace r) (fun j => diffOf (fun i => rd i j) r) k ω ^ 2) μ := fun r =>
-        (((hSd r k).sub (known_position (hstartD r) (hrdD r) k).2).integrable_sq.const_mul _).add
-          (((hrdD r k).2.sub (known_previous (hpaceD r) (hrdD r) k).2).integrable_sq)
-      simp_rw [hpt]
-      rw [integral_add hiC ((integrable_finsetSum Finset.univ fun r _ => hiD r).div_const _),
-        integral_div, integral_finsetSum Finset.univ fun r _ => hiD r]
-    rw [Finset.sum_congr rfl fun k _ => hcycle k, Finset.sum_add_distrib, ← Finset.sum_div,
-      Finset.sum_comm]
-  have hmodes := fun j => consensusRead_modes_ae (μ := μ) (ℱ := ℱ) hR S hS gDiff start pace j
-  have hcom_all : ∀ᵐ ω ∂μ, ∀ j, commonOf (fun i => opt i j) ω = commonOf pace ω :=
-    ae_all_iff.mpr fun j => (hmodes j).1
-  have hdiff_all : ∀ r, ∀ᵐ ω ∂μ, ∀ j,
-      diffOf (fun i => opt i j) r ω
-        = lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r) j ω :=
-    fun r => ae_all_iff.mpr fun j => (hmodes j).2 r
-  set Jd : Fin R → (ℕ → Ω → ℝ) → ℝ := fun r rd =>
-    (∑ k ∈ Finset.range n, ∫ ω, (weight gDiff * (Sd r k ω - position (diffOf start r) rd k ω) ^ 2
-      + paceChange (diffOf pace r) rd k ω ^ 2) ∂μ)
-    + ∫ ω, value gDiff (state μ ℱ (Sd r) (diffOf start r) (diffOf pace r) rd n ω) ∂μ
-  have hC_opt_zero : ∑ k ∈ Finset.range n,
-      ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => opt i j) k ω ^ 2 ∂μ = 0 := by
-    apply Finset.sum_eq_zero; intro k _
-    have hae : (fun ω => paceChange (commonOf pace)
-        (fun j => commonOf fun i => opt i j) k ω ^ 2) =ᵐ[μ] fun _ => (0 : ℝ) := by
-      filter_upwards [hcom_all] with ω h; cases k <;> simp [paceChange, previous, h]
-    rw [integral_congr_ae hae, integral_zero]
-  have hJd_opt : ∀ r, Jd r (fun j => diffOf (fun i => opt i j) r)
-      = Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) := by
-    intro r; dsimp only [Jd]; congr 1
-    · refine Finset.sum_congr rfl fun k _ => integral_congr_ae ?_
-      obtain ⟨hp, hw, _⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-        (hdiff_all r) k
-      filter_upwards [hp, hw] with ω ep ew; rw [ep, ew]
-    · refine integral_congr_ae ?_
-      obtain ⟨hp, _, hpr⟩ := pos_prev_pace_ae (st := diffOf start r) (pc := diffOf pace r)
-        (hdiff_all r) n
-      filter_upwards [hp, hpr] with ω ep epr; simp only [state, ep, epr]
-  have hJd_le : ∀ r, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))
-      ≤ Jd r (fun j => diffOf (fun i => read i j) r) := fun r =>
-    single_law_minimizes hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r)
-      (fun k => known_diffOf (fun i => hread i k) r) n
-  have hC_nonneg : 0 ≤ ∑ k ∈ Finset.range n,
+  have hreadC : ∀ j, Known ℱ μ j (commonOf fun i => read i j) :=
+    fun j => known_commonOf fun i => hread i j
+  have hDr := fun r => mode_minimizes_of_ae hgD0 hgD1
+    (fun k => memLp_diffOf (fun i => hS i k) r) (hstay_diffOf hS hstay r)
+    (known_diffOf hstart r) (known_diffOf hpace r) (fun k => known_diffOf (fun i => hread i k) r)
+    (consensusRead_diff_ae hR hS gDiff start pace r) n
+  have hD := avg_add_le hRpos.le hDr
+  have hC : 0 ≤ ∑ k ∈ Finset.range n,
       ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2 ∂μ :=
     Finset.sum_nonneg fun k _ => integral_nonneg fun ω => sq_nonneg _
-  have htot : (∑ k ∈ Finset.range n,
-          ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2 ∂μ)
-        + (∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)) / R
-      = (∑ r : Fin R, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))) / R := by
-    dsimp only [opt] at heq
-    rw [hsplit_int read hread, hsplit_int opt hopt_known, hC_opt_zero, zero_add] at heq
-    have h1 : (∑ k ∈ Finset.range n,
-            ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2 ∂μ)
-          + (∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)) / R
-        = (∑ r : Fin R, Jd r (fun j => diffOf (fun i => opt i j) r)) / R := by
-      dsimp only [Jd]
-      rw [Finset.sum_add_distrib, Finset.sum_add_distrib, add_div, add_div]
-      linarith
-    rw [h1]
-    congr 1
-    exact Finset.sum_congr rfl fun r _ => hJd_opt r
-  have hsum_le : (∑ r : Fin R, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))) / R
-      ≤ (∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)) / R :=
-    div_le_div_of_nonneg_right (Finset.sum_le_sum fun r _ => hJd_le r) hRpos.le
-  have hC_zero : ∑ k ∈ Finset.range n,
-      ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2 ∂μ = 0 := by
-    linarith
-  have hJd_sum_eq : ∑ r : Fin R, (Jd r (fun j => diffOf (fun i => read i j) r)
-      - Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))) = 0 := by
-    have hdiv_eq : (∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)) / R
-        = (∑ r : Fin R, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r))) / R := by
-      linarith
-    have hRne : (R : ℝ) ≠ 0 := hRpos.ne'
-    have hsum_eq : ∑ r : Fin R, Jd r (fun j => diffOf (fun i => read i j) r)
-        = ∑ r : Fin R, Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) := by
-      field_simp at hdiv_eq; exact hdiv_eq
-    rw [Finset.sum_sub_distrib, hsum_eq, sub_self]
-  have hJd_eq : ∀ r, Jd r (fun j => diffOf (fun i => read i j) r)
-      = Jd r (lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r)) := by
-    intro r
-    have hzero := (Finset.sum_eq_zero_iff_of_nonneg fun i _ => sub_nonneg.mpr (hJd_le i)).mp
-      hJd_sum_eq r (Finset.mem_univ r)
-    linarith
-  have hC_step : ∀ k < n,
-      ∀ᵐ ω ∂μ, paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω = 0 := by
-    intro k hk
-    have hint_zero : ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2 ∂μ
-        = 0 :=
-      (Finset.sum_eq_zero_iff_of_nonneg fun j _ =>
-        integral_nonneg fun ω => sq_nonneg _).mp hC_zero k (Finset.mem_range.mpr hk)
-    have hrdC : ∀ j, Known ℱ μ j (commonOf fun i => read i j) :=
-      fun j => known_commonOf fun i => hread i j
-    have hint : Integrable (fun ω => paceChange (commonOf pace)
-        (fun j => commonOf fun i => read i j) k ω ^ 2) μ :=
-      ((hrdC k).2.sub (known_previous hpaceC hrdC k).2).integrable_sq
-    have hae0 : (fun ω => paceChange (commonOf pace)
-        (fun j => commonOf fun i => read i j) k ω ^ 2) =ᵐ[μ] 0 :=
-      (integral_eq_zero_iff_of_nonneg (fun ω => sq_nonneg _) hint).mp hint_zero
-    filter_upwards [hae0] with ω hω
-    exact sq_eq_zero_iff.mp hω
+  have hC0 := consensusRead_common_paceChange (ℱ := ℱ) hR hS gDiff start pace n
+  dsimp only at heq
+  rw [sum_multiCycleCost_zero_split hR hcS hS hstart hpace hread n,
+    sum_multiCycleCost_zero_split hR hcS hS hstart hpace
+      (known_consensusRead hS gDiff hstart hpace) n] at heq
+  have hDeq := eq_of_avg_add_eq hRpos hDr
+    (le_antisymm hD (by linear_combination heq + hC0 + hC))
+  have hCzero : ∑ k ∈ Finset.range n,
+      ∫ ω, paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω ^ 2 ∂μ = 0 :=
+    le_antisymm (by linear_combination heq + hC0 + hD) hC
+  have hC_step : ∀ k < n, ∀ᵐ ω ∂μ,
+      paceChange (commonOf pace) (fun j => commonOf fun i => read i j) k ω = 0 := fun k hk =>
+    ae_eq_zero_of_integral_sq
+      ((hreadC k).2.sub (known_previous (known_commonOf hpace) hreadC k).2)
+      ((Finset.sum_eq_zero_iff_of_nonneg fun j _ => integral_nonneg fun ω => sq_nonneg _).mp
+        hCzero k (Finset.mem_range.mpr hk))
   have hC_ae : ∀ k < n, commonOf (fun i => read i k) =ᵐ[μ] commonOf pace := by
     intro k hk
     induction k with
     | zero =>
       filter_upwards [hC_step 0 hk] with ω hω
-      change commonOf (fun i => read i 0) ω - commonOf pace ω = 0 at hω
-      linarith
+      exact sub_eq_zero.mp hω
     | succ k ih =>
       filter_upwards [ih (Nat.lt_of_succ_lt hk), hC_step (k + 1) hk] with ω hprev hω
-      change commonOf (fun i => read i (k + 1)) ω - commonOf (fun i => read i k) ω = 0 at hω
-      linarith
-  have hD_ae : ∀ r, ∀ k < n, diffOf (fun i => read i k) r
-      =ᵐ[μ] lawRead μ ℱ (Sd r) gDiff (diffOf start r) (diffOf pace r) k := fun r =>
-    single_law_unique_ae hgD0 hgD1 (hSd r) (hstayD r) (hstartD r) (hpaceD r)
-      (fun k => known_diffOf (fun i => hread i k) r) n (hJd_eq r)
+      rw [← hprev]
+      exact sub_eq_zero.mp hω
+  have hD_ae := fun r => mode_unique_of_ae hgD0 hgD1 (fun k => memLp_diffOf (fun i => hS i k) r)
+    (hstay_diffOf hS hstay r) (known_diffOf hstart r) (known_diffOf hpace r)
+    (fun k => known_diffOf (fun i => hread i k) r) (consensusRead_diff_ae hR hS gDiff start pace r)
+    n (hDeq r).symm
   intro r k hk
   filter_upwards [hC_ae k hk, hD_ae r k hk] with ω hc hd
-  change read r k ω = consensusRead μ ℱ S gDiff start pace r k ω
   have hdecomp : read r k ω = commonOf (fun i => read i k) ω + diffOf (fun i => read i k) r ω := by
     simp only [diffOf]; ring
   rw [hdecomp, hc, hd]
   rfl
 
 /-! ## Decentralized pure-star team decomposition and one-hot disturbance split -/
+
+/-- `x / R - x / R ^ 2 = (R - 1) / R * (x / R)` whenever `R ≠ 0`. -/
+private theorem div_sub_div_sq {R x : ℝ} (hR : R ≠ 0) :
+    x / R - x / R ^ 2 = (R - 1) / R * (x / R) := by
+  field_simp
+
+/-- The sample variance is the mean square minus the squared mean. -/
+private theorem varFin_eq (hR : 0 < R) (x : Fin R → ℝ) :
+    varFin x = (∑ r : Fin R, x r ^ 2) / R - meanFin x ^ 2 :=
+  eq_sub_of_add_eq' (modal_sq_split hR x).symm
+
+/-- The sample variance across speakers of square-integrable errors is integrable. -/
+private theorem integrable_varFin (hR : 0 < R) {e : Fin R → Ω → ℝ} (he : ∀ r, MemLp (e r) 2 μ) :
+    Integrable (fun ω => varFin fun r => e r ω) μ := by
+  have hm : Integrable (fun ω => meanFin (fun r => e r ω) ^ 2) μ :=
+    (memLp_commonOf he).integrable_sq
+  simp_rw [varFin_eq hR]
+  exact ((integrable_finsetSum Finset.univ fun r _ => (he r).integrable_sq).div_const _).sub hm
 
 /-- **Effective position weight under pairwise uncorrelated errors.** When `R`
 receivers have `L²` tracking errors `e r` that are pairwise uncorrelated
@@ -2114,33 +1701,23 @@ theorem decentralized_star_cost_eq (hR : 0 < R) (cS cΘ : ℝ) {e : Fin R → Ω
     congr 1
     refine Finset.sum_congr rfl fun r _ => ?_
     rw [integral_finsetSum Finset.univ fun s _ => hi_prod r s,
-      Finset.sum_eq_single r (fun s _ hne => hunc r s hne.symm) (by simp)]
+      Finset.sum_eq_single r (fun s _ hne => hunc r s hne.symm)
+        (fun h => absurd (Finset.mem_univ r) h)]
     simp_rw [sq]
   have hvar_int : ∫ ω, varFin (fun r => e r ω) ∂μ
       = ((R : ℝ) - 1) / R * ((∑ r : Fin R, ∫ ω, e r ω ^ 2 ∂μ) / R) := by
-    have hpt : ∀ ω, varFin (fun r => e r ω)
-        = (∑ r : Fin R, e r ω ^ 2) / R - meanFin (fun r => e r ω) ^ 2 := by
-      intro ω
-      linarith [modal_sq_split hR (fun r => e r ω)]
     have hi_m : Integrable (fun ω => meanFin (fun r => e r ω) ^ 2) μ :=
       (memLp_commonOf he).integrable_sq
-    simp_rw [hpt]
+    simp_rw [varFin_eq hR]
     rw [integral_sub ((integrable_finsetSum Finset.univ fun r _ => hi_sq r).div_const _) hi_m,
       integral_div, integral_finsetSum Finset.univ fun r _ => hi_sq r, hmean_sq]
-    field_simp
-  have hi_var : Integrable (fun ω => varFin (fun r => e r ω)) μ := by
-    have hpt : (fun ω => varFin (fun r => e r ω))
-        = fun ω => (∑ r : Fin R, e r ω ^ 2) / R - meanFin (fun r => e r ω) ^ 2 := by
-      funext ω; linarith [modal_sq_split hR (fun r => e r ω)]
-    rw [hpt]
-    exact ((integrable_finsetSum Finset.univ fun r _ => hi_sq r).div_const _).sub
-      (memLp_commonOf he).integrable_sq
+    exact div_sub_div_sq hR'
   have hi_sum : Integrable (fun ω => (∑ r : Fin R, e r ω ^ 2) / R) μ :=
     (integrable_finsetSum Finset.univ fun r _ => hi_sq r).div_const _
   have hrew : (fun ω => cS * varFin (fun r => e r ω) + cΘ * (∑ r : Fin R, e r ω ^ 2) / R)
       = fun ω => cS * varFin (fun r => e r ω) + cΘ * ((∑ r : Fin R, e r ω ^ 2) / R) := by
     funext ω; ring
-  rw [hrew, integral_add (hi_var.const_mul _) (hi_sum.const_mul _),
+  rw [hrew, integral_add ((integrable_varFin hR he).const_mul _) (hi_sum.const_mul _),
     integral_const_mul, integral_const_mul, hvar_int, integral_div,
     integral_finsetSum Finset.univ fun r _ => hi_sq r]
   ring
@@ -2188,7 +1765,7 @@ theorem symmetric_star_cost_split (hR : 0 < R) (cS cΘ : ℝ)
       unfold meanFin
       simp only [e, Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
         nsmul_eq_mul]
-      field_simp
+      rw [add_div, mul_div_cancel_left₀ _ hR']
     unfold varFin
     refine congrArg (· / (R : ℝ)) (Finset.sum_congr rfl fun r _ => ?_)
     rw [hm]; dsimp only [e]; ring
@@ -2213,13 +1790,6 @@ theorem symmetric_star_cost_split (hR : 0 < R) (cS cΘ : ℝ)
     simp_rw [hterm]
     rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
       add_div, mul_div_cancel_left₀ _ hR']
-  have hi_var : Integrable (fun ω => varFin (fun r => ePriv r ω)) μ := by
-    have hpt : (fun ω => varFin (fun r => ePriv r ω))
-        = fun ω => (∑ r : Fin R, ePriv r ω ^ 2) / R - meanFin (fun r => ePriv r ω) ^ 2 := by
-      funext ω; linarith [modal_sq_split hR (fun r => ePriv r ω)]
-    rw [hpt]
-    exact ((integrable_finsetSum Finset.univ fun r _ => (heP r).integrable_sq).div_const _).sub
-      (memLp_commonOf heP).integrable_sq
   have hi_e : Integrable (fun ω => (∑ r : Fin R, e r ω ^ 2) / R) μ :=
     (integrable_finsetSum Finset.univ fun r _ => (heC.add (heP r)).integrable_sq).div_const _
   have hi_w : Integrable (fun ω => (∑ r : Fin R, w r ω ^ 2) / R) μ :=
@@ -2232,7 +1802,8 @@ theorem symmetric_star_cost_split (hR : 0 < R) (cS cΘ : ℝ)
     funext ω; rw [hvar_inv ω]; ring
   have hvarP := decentralized_star_cost_eq hR cS 0 heP hePP
   simp only [zero_mul, zero_div, add_zero] at hvarP
-  have hi_var_cS : Integrable (fun ω => cS * varFin (fun r => ePriv r ω)) μ := hi_var.const_mul cS
+  have hi_var_cS : Integrable (fun ω => cS * varFin (fun r => ePriv r ω)) μ :=
+    (integrable_varFin hR heP).const_mul cS
   have hi_e_cΘ : Integrable (fun ω => cΘ * ((∑ r : Fin R, e r ω ^ 2) / R)) μ := hi_e.const_mul cΘ
   have hi_lhs : Integrable (fun ω => cS * varFin (fun r => ePriv r ω)
       + cΘ * ((∑ r : Fin R, e r ω ^ 2) / R)) μ := hi_var_cS.add hi_e_cΘ
@@ -2240,6 +1811,60 @@ theorem symmetric_star_cost_split (hR : 0 < R) (cS cΘ : ℝ)
     hvarP, integral_const_mul, hsum_orth eCom ePriv heC heP heCP,
     hsum_orth wCom wPriv hwC hwP hwCP]
   ring
+
+/-- With pairwise uncorrelated tracking errors, the expected multi-speaker cost of the
+first `n` cycles is the average of the per-speaker costs with position weight
+`weight gStar`. -/
+private theorem sum_multiCycleCost_uncorrelated [IsProbabilityMeasure μ] (hR : 0 < R)
+    {gStar cS cΘ : ℝ} (hwStar : ((R : ℝ) - 1) / R * cS + cΘ = weight gStar)
+    (ℱ : Fin R → Filtration ℕ m0) {S : Fin R → ℕ → Ω → ℝ} (hS : ∀ r k, MemLp (S r k) 2 μ)
+    {start pace : Fin R → Ω → ℝ} {rd : Fin R → ℕ → Ω → ℝ}
+    (hstart : ∀ r, Known (ℱ r) μ 0 (start r)) (hpace : ∀ r, Known (ℱ r) μ 0 (pace r))
+    (hrd : ∀ r k, Known (ℱ r) μ k (rd r k)) (n : ℕ)
+    (hunc : ∀ k < n, ∀ r s : Fin R, r ≠ s →
+      ∫ ω, (S r k ω - position (start r) (rd r) k ω)
+        * (S s k ω - position (start s) (rd s) k ω) ∂μ = 0) :
+    ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace rd k ω ∂μ
+      = (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
+          (weight gStar * (S r k ω - position (start r) (rd r) k ω) ^ 2
+            + paceChange (pace r) (rd r) k ω ^ 2) ∂μ) / R := by
+  have hcycle : ∀ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace rd k ω ∂μ
+      = (∑ r : Fin R, ∫ ω, (weight gStar * (S r k ω - position (start r) (rd r) k ω) ^ 2
+          + paceChange (pace r) (rd r) k ω ^ 2) ∂μ) / R := by
+    intro k hk
+    set e : Fin R → Ω → ℝ := fun r ω => S r k ω - position (start r) (rd r) k ω
+    have he : ∀ r, MemLp (e r) 2 μ := fun r =>
+      (hS r k).sub (known_position (hstart r) (hrd r) k).2
+    have hw : ∀ r, MemLp (paceChange (pace r) (rd r) k) 2 μ := fun r =>
+      (hrd r k).2.sub (known_previous (hpace r) (hrd r) k).2
+    have hpos_int : ∫ ω, (cS * varFin (fun r => e r ω)
+          + cΘ * (∑ r : Fin R, e r ω ^ 2) / R) ∂μ
+        = weight gStar * ((∑ r : Fin R, ∫ ω, e r ω ^ 2 ∂μ) / R) := by
+      rw [decentralized_star_cost_eq hR cS cΘ he (hunc k (Finset.mem_range.mp hk)), hwStar]
+    have hi1 : Integrable (fun ω => cS * varFin (fun r => e r ω)
+          + cΘ * (∑ r : Fin R, e r ω ^ 2) / R) μ := by
+      have hi_e : Integrable (fun ω => cΘ * (∑ r : Fin R, e r ω ^ 2) / R) μ := by
+        have hrew : (fun ω => cΘ * (∑ r : Fin R, e r ω ^ 2) / R)
+            = fun ω => cΘ * ((∑ r : Fin R, e r ω ^ 2) / R) := by funext ω; ring
+        rw [hrew]
+        exact ((integrable_finsetSum Finset.univ fun r _ =>
+          (he r).integrable_sq).div_const _).const_mul cΘ
+      exact ((integrable_varFin hR he).const_mul cS).add hi_e
+    have hi2 : Integrable (fun ω => (∑ r : Fin R, paceChange (pace r) (rd r) k ω ^ 2) / R) μ :=
+      (integrable_finsetSum Finset.univ fun r _ => (hw r).integrable_sq).div_const _
+    unfold multiCycleCost
+    rw [integral_add hi1 hi2, hpos_int, integral_div,
+      integral_finsetSum Finset.univ fun r _ => (hw r).integrable_sq]
+    have hcombine : ∀ r, weight gStar * ∫ ω, e r ω ^ 2 ∂μ
+          + ∫ ω, paceChange (pace r) (rd r) k ω ^ 2 ∂μ
+        = ∫ ω, (weight gStar * e r ω ^ 2 + paceChange (pace r) (rd r) k ω ^ 2) ∂μ := by
+      intro r
+      rw [integral_add ((he r).integrable_sq.const_mul _) (hw r).integrable_sq,
+        integral_const_mul]
+    rw [← mul_div_assoc, ← add_div, Finset.mul_sum, ← Finset.sum_add_distrib]
+    congr 1
+    exact Finset.sum_congr rfl fun r _ => hcombine r
+  rw [Finset.sum_congr rfl hcycle, ← Finset.sum_div, Finset.sum_comm]
 
 /-- **The decentralized star minimizer when cross-receiver tracking errors remain
 uncorrelated (zero common-mode wander).** Suppose each receiver `r` has its own
@@ -2260,79 +1885,28 @@ theorem decentralized_star_uncorrelated_minimizes [IsProbabilityMeasure μ] (hR 
     (hread : ∀ r k, Known (ℱ r) μ k (read r k)) (n : ℕ)
     (hunc_opt : ∀ k < n, ∀ r s : Fin R, r ≠ s →
       ∫ ω, (S r k ω - position (start r) (lawRead μ (ℱ r) (S r) gStar (start r) (pace r)) k ω)
-        * (S s k ω - position (start s) (lawRead μ (ℱ s) (S s) gStar (start s) (pace s)) k ω) ∂μ = 0)
+        * (S s k ω - position (start s) (lawRead μ (ℱ s) (S s) gStar (start s) (pace s)) k ω)
+          ∂μ = 0)
     (hunc_read : ∀ k < n, ∀ r s : Fin R, r ≠ s →
       ∫ ω, (S r k ω - position (start r) (read r) k ω)
         * (S s k ω - position (start s) (read s) k ω) ∂μ = 0) :
     let opt : Fin R → ℕ → Ω → ℝ := fun r => lawRead μ (ℱ r) (S r) gStar (start r) (pace r)
     (∀ r k, Known (ℱ r) μ k (opt r k))
     ∧ ((∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace opt k ω ∂μ)
-          + (∑ r : Fin R, ∫ ω, value gStar (state μ (ℱ r) (S r) (start r) (pace r) (opt r) n ω) ∂μ) / R
+          + (∑ r : Fin R, ∫ ω, value gStar (state μ (ℱ r) (S r) (start r) (pace r) (opt r) n ω)
+              ∂μ) / R
         ≤ (∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace read k ω ∂μ)
-          + (∑ r : Fin R, ∫ ω, value gStar (state μ (ℱ r) (S r) (start r) (pace r) (read r) n ω) ∂μ) / R) := by
+          + (∑ r : Fin R, ∫ ω, value gStar (state μ (ℱ r) (S r) (start r) (pace r) (read r) n ω)
+              ∂μ) / R) := by
   intro opt
   have hRpos : (0 : ℝ) < R := by exact_mod_cast hR
   have hopt_known : ∀ r k, Known (ℱ r) μ k (opt r k) :=
     fun r k => known_lawRead (hS r) (hstart r) (hpace r) k
   refine ⟨hopt_known, ?_⟩
-  have hreduce : ∀ (rd : Fin R → ℕ → Ω → ℝ), (∀ r k, Known (ℱ r) μ k (rd r k)) →
-      (∀ k < n, ∀ r s : Fin R, r ≠ s →
-        ∫ ω, (S r k ω - position (start r) (rd r) k ω)
-          * (S s k ω - position (start s) (rd s) k ω) ∂μ = 0) →
-      ∑ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace rd k ω ∂μ
-        = (∑ r : Fin R, ∑ k ∈ Finset.range n, ∫ ω,
-            (weight gStar * (S r k ω - position (start r) (rd r) k ω) ^ 2
-              + paceChange (pace r) (rd r) k ω ^ 2) ∂μ) / R := by
-    intro rd hrd hunc
-    have hcycle : ∀ k ∈ Finset.range n, ∫ ω, multiCycleCost cS cΘ S start pace rd k ω ∂μ
-        = (∑ r : Fin R, ∫ ω, (weight gStar * (S r k ω - position (start r) (rd r) k ω) ^ 2
-            + paceChange (pace r) (rd r) k ω ^ 2) ∂μ) / R := by
-      intro k hk
-      have hk' : k < n := Finset.mem_range.mp hk
-      set e : Fin R → Ω → ℝ := fun r ω => S r k ω - position (start r) (rd r) k ω
-      have he : ∀ r, MemLp (e r) 2 μ := fun r =>
-        (hS r k).sub (known_position (hstart r) (hrd r) k).2
-      have hw : ∀ r, MemLp (paceChange (pace r) (rd r) k) 2 μ := fun r =>
-        (hrd r k).2.sub (known_previous (hpace r) (hrd r) k).2
-      have hpos_int : ∫ ω, (cS * varFin (fun r => e r ω)
-            + cΘ * (∑ r : Fin R, e r ω ^ 2) / R) ∂μ
-          = weight gStar * ((∑ r : Fin R, ∫ ω, e r ω ^ 2 ∂μ) / R) := by
-        rw [decentralized_star_cost_eq hR cS cΘ he (hunc k hk'), hwStar]
-      have hi1 : Integrable (fun ω => cS * varFin (fun r => e r ω)
-            + cΘ * (∑ r : Fin R, e r ω ^ 2) / R) μ := by
-        have hvar_pt : (fun ω => varFin (fun r => e r ω))
-            = fun ω => (∑ r : Fin R, e r ω ^ 2) / R - meanFin (fun r => e r ω) ^ 2 := by
-          funext ω; linarith [modal_sq_split hR (fun r => e r ω)]
-        have hi_var : Integrable (fun ω => varFin (fun r => e r ω)) μ := by
-          rw [hvar_pt]
-          exact ((integrable_finsetSum Finset.univ fun r _ => (he r).integrable_sq).div_const _).sub
-            (memLp_commonOf he).integrable_sq
-        have hi_e : Integrable (fun ω => cΘ * (∑ r : Fin R, e r ω ^ 2) / R) μ := by
-          have hrew : (fun ω => cΘ * (∑ r : Fin R, e r ω ^ 2) / R)
-              = fun ω => cΘ * ((∑ r : Fin R, e r ω ^ 2) / R) := by funext ω; ring
-          rw [hrew]
-          exact ((integrable_finsetSum Finset.univ fun r _ =>
-            (he r).integrable_sq).div_const _).const_mul cΘ
-        exact (hi_var.const_mul cS).add hi_e
-      have hi2 : Integrable (fun ω => (∑ r : Fin R, paceChange (pace r) (rd r) k ω ^ 2) / R) μ :=
-        (integrable_finsetSum Finset.univ fun r _ => (hw r).integrable_sq).div_const _
-      unfold multiCycleCost
-      rw [integral_add hi1 hi2, hpos_int, integral_div,
-        integral_finsetSum Finset.univ fun r _ => (hw r).integrable_sq]
-      have hcombine : ∀ r, weight gStar * ∫ ω, e r ω ^ 2 ∂μ
-            + ∫ ω, paceChange (pace r) (rd r) k ω ^ 2 ∂μ
-          = ∫ ω, (weight gStar * e r ω ^ 2 + paceChange (pace r) (rd r) k ω ^ 2) ∂μ := by
-        intro r
-        rw [integral_add ((he r).integrable_sq.const_mul _) (hw r).integrable_sq, integral_const_mul]
-      rw [← mul_div_assoc, ← add_div, Finset.mul_sum, ← Finset.sum_add_distrib]
-      congr 1
-      exact Finset.sum_congr rfl fun r _ => hcombine r
-    rw [Finset.sum_congr rfl hcycle, ← Finset.sum_div, Finset.sum_comm]
-  rw [hreduce opt hopt_known hunc_opt, hreduce read hread hunc_read, ← add_div, ← add_div]
-  apply div_le_div_of_nonneg_right _ hRpos.le
-  rw [← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
-  refine Finset.sum_le_sum fun r _ => ?_
-  exact single_law_minimizes hg0 hg1 (hS r) (hstay r) (hstart r) (hpace r) (hread r) n
+  rw [sum_multiCycleCost_uncorrelated hR hwStar ℱ hS hstart hpace hopt_known n hunc_opt,
+    sum_multiCycleCost_uncorrelated hR hwStar ℱ hS hstart hpace hread n hunc_read]
+  exact avg_add_le hRpos.le fun r =>
+    single_law_minimizes hg0 hg1 (hS r) (hstay r) (hstart r) (hpace r) (hread r) n
 
 /-- **One-hot disturbance split onto the zero-mean subspace.** When one
 speaker `r₀` incurs a step `Δ` (and all other speakers incur `0`), subtracting
@@ -2349,18 +1923,18 @@ theorem consensus_one_hot_var (hR : 0 < R) (r₀ : Fin R) (Δ : ℝ) :
   have hm : meanFin d = Δ / R := by
     unfold meanFin
     have : ∑ r : Fin R, d r = Δ := by
-      simp [d]
+      simp only [Finset.sum_ite_eq', Finset.mem_univ, ↓reduceIte, d]
     rw [this]
   have hsq : ∑ r : Fin R, d r ^ 2 = Δ ^ 2 := by
     have : ∀ r : Fin R, d r ^ 2 = if r = r₀ then Δ ^ 2 else 0 := by
       intro r; simp only [d]; split_ifs <;> ring
-    simp [this]
+    simp only [this, Finset.sum_ite_eq', Finset.mem_univ, ↓reduceIte]
   have hvar := modal_sq_split hR d
   have hsum := sum_sq_sub_mean hR d
   rw [hm, hsq] at hvar
   rw [hsum]
   field_simp at hvar ⊢
-  linarith
+  linarith only [hvar]
 
 end MultiSpeaker
 

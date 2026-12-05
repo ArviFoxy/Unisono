@@ -208,6 +208,7 @@ def drawWorld (m : Told H R) (f : Member H R) (hex : ∀ h, h = m.sender ∨ ∃
       first_strictMono := fun _ _ hab => Nat.mul_lt_mul_of_pos_right hab m.blockSize_pos
       handed := fun b =>
         handledAt (d.hostPaused m.sender) (d.captureAt f m ((b + 1) * m.blockSize - 1))
+      kept := fun _ => true
       handed_mono := fun a b hab => by
         refine GenerativeWorld.handledAt_mono (hd.hostPaused_tame _)
           (hd.hostPaused_monotone _) ?_
@@ -267,6 +268,7 @@ theorem drawWorld_builds (m : Told H R) (f : Member H R)
   capture_first := fun _ => rfl
   capture_handed := fun _ => rfl
   capture_reported := fun _ => rfl
+  capture_kept := fun _ => rfl
   speaker_start := fun r => by
     show d.reading f (m.host r) (d.outAt f m r 0) = f.speakerStart (m.device r)
     unfold Draw.outAt

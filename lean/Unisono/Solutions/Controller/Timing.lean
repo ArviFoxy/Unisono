@@ -554,7 +554,7 @@ interval check holds at that view (`checkedReading_eq_some`). With `o` the
 true time at which the output sample leaves, the statement on the estimate
 is the error of the host's estimate. -/
 theorem timed_chosen (p : FixedDelay.Params H) (w : World H R) (t : TimingSettings)
-    (level : LevelRule H R) (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ}
+    (level : LevelRule H R) (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (lookahead : ℕ+) {n : ℕ}
     {r : Fin R} (hr : w.host r ≠ w.sender) {β k : ℕ} {x : ℝ}
     (hE : earliest (((ruled p (timedRules w.sender t level) : Solution H R Payload).states w
           lookahead n).key w)
@@ -595,7 +595,7 @@ theorem timed_chosen (p : FixedDelay.Params H) (w : World H R) (t : TimingSettin
               + w.blockLength b * ((timedRules w.sender t level).announced p w lookahead b).2)
           ≤ t.levelHigh + t.scheduleSlack := by
   obtain ⟨s, b, tb, hs0, hq, hlt, hlo, hhi, hpos, heq, e, he, j, F, ks, hobs, hcard, hcovF⟩ :=
-    ruled_chosen_knots p (timedRules w.sender t level) w (kn := t.knots) rfl hsender
+    ruled_chosen_knots p (timedRules w.sender t level) w (kn := t.knots) rfl hsender hkeep
       lookahead hr hx
   obtain ⟨hs, hchecks⟩ := checkedReading_eq_some.mp hs0
   obtain ⟨-, hblockCheck⟩ := hchecks.resolve_left hr
@@ -622,7 +622,7 @@ theorem timed_chosen (p : FixedDelay.Params H) (w : World H R) (t : TimingSettin
     rw [← happ]
     exact mem_arrivalsOf_of_window t ha
   obtain ⟨b', tb', -, hq', hlt', herr⟩ :=
-    exists_reading_eq p (timedRules w.sender t level) w (kn := t.knots) rfl hsender
+    exists_reading_eq p (timedRules w.sender t level) w (kn := t.knots) rfl hsender hkeep
       lookahead hr (timingParts t) hsub hs
   have ho := requestOutput_eq (ruled p (timedRules w.sender t level)) w lookahead t hE k
   refine ⟨s, b, tb, b', tb', hs0, hq, ?_, hlo, hhi, hpos, heq, hq', ?_, fun o => ?_, ?_, ?_⟩

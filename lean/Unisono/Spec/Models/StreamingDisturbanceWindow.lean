@@ -44,21 +44,22 @@ variable {H : Type} {R : ℕ}
 /-- The least capture block `c` whose last frame is captured at or after `t`. -/
 def capBlockFrom (m : Told H R) (f : Member m) (d : Draw H R) (t : Time) : ℕ := by
   classical
-  exact if h : ∃ c : ℕ, t ≤ d.captureAt f ((c + 1) * m.blockSize - 1) then Nat.find h else 0
+  exact if h : ∃ c : ℕ, t ≤ d.captureAt f ((c + 1) * m.devBlockSize none - 1) then Nat.find h else 0
 
 theorem exists_capBlockFrom {m : Told H R} {f : Member m} {d : Draw H R} (hd : d.Regular f)
-    (t : Time) : ∃ c : ℕ, t ≤ d.captureAt f ((c + 1) * m.blockSize - 1) := by
+    (t : Time) : ∃ c : ℕ, t ≤ d.captureAt f ((c + 1) * m.devBlockSize none - 1) := by
   obtain ⟨n, hn⟩ := hd.capture_unbounded t
   refine ⟨n, hn.trans ?_⟩
-  have hle : n ≤ (n + 1) * m.blockSize - 1 := by
-    have hb : 1 ≤ m.blockSize := m.blockSize_pos
-    have : n + 1 ≤ (n + 1) * m.blockSize := Nat.le_mul_of_pos_right (n + 1) m.blockSize_pos
+  have hle : n ≤ (n + 1) * m.devBlockSize none - 1 := by
+    have hb : 1 ≤ m.devBlockSize none := m.devBlockSize_pos none
+    have : n + 1 ≤ (n + 1) * m.devBlockSize none :=
+      Nat.le_mul_of_pos_right (n + 1) (m.devBlockSize_pos none)
     omega
   exact (hd.deviceTime_strict none _).monotone
     (div_le_div_of_nonneg_right (by exact_mod_cast hle) m.rate_pos.le)
 
 theorem le_captureAt_capBlockFrom {m : Told H R} {f : Member m} {d : Draw H R} (hd : d.Regular f)
-    (t : Time) : t ≤ d.captureAt f ((capBlockFrom m f d t + 1) * m.blockSize - 1) := by
+    (t : Time) : t ≤ d.captureAt f ((capBlockFrom m f d t + 1) * m.devBlockSize none - 1) := by
   classical
   unfold capBlockFrom
   have hex := exists_capBlockFrom hd t
@@ -70,13 +71,13 @@ theorem le_handed_capBlockFrom {m : Told H R} {f : Member m}
     t ≤ (drawWorld m f hex d hd).source.handed (capBlockFrom m f d t) :=
   (le_captureAt_capBlockFrom hd t).trans ((drawWorld m f hex d hd).source.handed_after _)
 
-/-- When `d.captureAt f (m.blockSize - 1) < t`, the first frame of
+/-- When `d.captureAt f (m.devBlockSize none - 1) < t`, the first frame of
 `capBlockFrom m f d t` is captured strictly before `t + exp κ / m.rate`
-(with no dependence on `m.blockSize`). -/
+(with no dependence on `m.devBlockSize none`). -/
 theorem captureAt_capBlockFrom_lt {m : Told H R} {f : Member m} {d : Draw H R} (hd : d.Regular f)
-    {t : Time} (ht : d.captureAt f (m.blockSize - 1) < t) :
+    {t : Time} (ht : d.captureAt f (m.devBlockSize none - 1) < t) :
     1 ≤ capBlockFrom m f d t
-      ∧ d.captureAt f (capBlockFrom m f d t * m.blockSize)
+      ∧ d.captureAt f (capBlockFrom m f d t * m.devBlockSize none)
           < t + Real.exp m.clockTolerance / m.rate := by
   classical
   have hex := exists_capBlockFrom hd t
@@ -88,15 +89,16 @@ theorem captureAt_capBlockFrom_lt {m : Told H R} {f : Member m} {d : Draw H R} (
     have hsp := Nat.find_spec hex
     rw [hz, zero_add, one_mul] at hsp
     linarith
-  have hprev : d.captureAt f (Nat.find hex * m.blockSize - 1) < t := by
+  have hprev : d.captureAt f (Nat.find hex * m.devBlockSize none - 1) < t := by
     have hmin := Nat.find_min hex (show Nat.find hex - 1 < Nat.find hex by omega)
-    have hmul : (Nat.find hex - 1 + 1) * m.blockSize - 1 = Nat.find hex * m.blockSize - 1 := by
+    have hmul : (Nat.find hex - 1 + 1) * m.devBlockSize none - 1
+        = Nat.find hex * m.devBlockSize none - 1 := by
       congr 1; congr 1; omega
     rw [hmul] at hmin
     exact not_le.mp hmin
-  have hstep := (hd.captureAt_succ_sub_bounds (Nat.find hex * m.blockSize - 1)).2
-  have hsucc : Nat.find hex * m.blockSize - 1 + 1 = Nat.find hex * m.blockSize := by
-    have : 1 ≤ Nat.find hex * m.blockSize := Nat.mul_pos hpos m.blockSize_pos
+  have hstep := (hd.captureAt_succ_sub_bounds (Nat.find hex * m.devBlockSize none - 1)).2
+  have hsucc : Nat.find hex * m.devBlockSize none - 1 + 1 = Nat.find hex * m.devBlockSize none := by
+    have : 1 ≤ Nat.find hex * m.devBlockSize none := Nat.mul_pos hpos (m.devBlockSize_pos none)
     omega
   rw [hsucc] at hstep
   rw [hdef]
@@ -374,17 +376,18 @@ theorem plays_eq_before_outSampleFromM_spliceLinkAndHost [DecidableEq H]
   set hd' := hd₁.spliceLinkAndHost hd₂ m.sender (m.host r) m.sender θ_L θ_H
   set w₁ := drawWorld m f hex d₁ hd₁
   set w' := drawWorld m f hex d' hd'
-  set b := k / m.blockSize
+  set B_r := m.devBlockSize (some (m.device r))
+  set b := k / B_r
   have hkb₁ : k ∈ (w₁.speaker r).block b := by
     unfold PlaybackDevice.block
     rw [List.mem_range'_1]
-    change b * m.blockSize ≤ k ∧ k < b * m.blockSize + ((b + 1) * m.blockSize - b * m.blockSize)
-    have hdiv : b * m.blockSize ≤ k := Nat.div_mul_le_self k m.blockSize
-    have hlt : k < (b + 1) * m.blockSize := by
-      have := Nat.lt_div_mul_add (a := k) m.blockSize_pos
-      simpa [b, Nat.add_mul, one_mul] using this
-    have hmul : b * m.blockSize ≤ (b + 1) * m.blockSize :=
-      Nat.mul_le_mul_right m.blockSize (Nat.le_succ b)
+    change b * B_r ≤ k ∧ k < b * B_r + ((b + 1) * B_r - b * B_r)
+    have hdiv : b * B_r ≤ k := Nat.div_mul_le_self k B_r
+    have hlt : k < (b + 1) * B_r := by
+      have := Nat.lt_div_mul_add (a := k) (m.devBlockSize_pos (some (m.device r)))
+      simpa [b, B_r, Nat.add_mul, one_mul] using this
+    have hmul : b * B_r ≤ (b + 1) * B_r :=
+      Nat.mul_le_mul_right B_r (Nat.le_succ b)
     omega
   have hkb' : k ∈ (w'.speaker r).block b := hkb₁
   have hout_lt : d₁.outAt f r k < T_cut := outAt_lt_of_lt_outSampleFromM hd₁ r T_cut hk
@@ -427,7 +430,7 @@ theorem plays_eq_before_outSampleFromM_spliceLinkAndHost [DecidableEq H]
 /-- **Unconditional quiet-window position bound:** whenever no message sent at
 or after `t₀` arrives before `e` on `(m.sender, m.host r)`, every position
 played at an output sample `k` with `d.outAt f r k ≤ e` is at most
-`c * m.blockSize - lookahead` (with no receiver-pause assumption). -/
+`c * m.devBlockSize none - lookahead` (with no receiver-pause assumption). -/
 theorem le_P_of_out_le_quiet [DecidableEq H] {m : Told H R} {f : Member m}
     (hex : ∀ h, h = m.sender ∨ ∃ r, m.host r = h)
     {d : Draw H R} (hd : d.Regular f) {Msg : Type} (σ : Solution H R Msg) (lookahead : ℕ+)
@@ -438,7 +441,7 @@ theorem le_P_of_out_le_quiet [DecidableEq H] {m : Told H R} {f : Member m}
     {c : ℕ} (hc : t₀ ≤ (drawWorld m f hex d hd).source.handed c)
     {k : ℕ} (hk : d.outAt f r k ≤ e) {x : ℝ}
     (hplay : σ.plays (drawWorld m f hex d hd) lookahead r k = some x) :
-    x ≤ ((c * m.blockSize : ℕ) : ℝ) - ((lookahead : ℕ) : ℝ) := by
+    x ≤ ((c * m.devBlockSize none : ℕ) : ℝ) - ((lookahead : ℕ) : ℝ) := by
   classical
   set w := drawWorld m f hex d hd
   let E : H → Time → Time := fun h T => if h = m.host r then quietBound t₀ e T else T
@@ -461,17 +464,18 @@ theorem le_P_of_out_le_quiet [DecidableEq H] {m : Told H R} {f : Member m}
     by_cases hh : h = m.host r
     · simp only [E, hh, ite_true]; exact quietBound_mono t₀ e
     · simp only [E, hh, ite_false]; exact monotone_id
-  set b := k / m.blockSize
+  set B_r := m.devBlockSize (some (m.device r))
+  set b := k / B_r
   have hkb : k ∈ (w.speaker r).block b := by
     unfold PlaybackDevice.block
     rw [List.mem_range'_1]
-    change b * m.blockSize ≤ k ∧ k < b * m.blockSize + ((b + 1) * m.blockSize - b * m.blockSize)
-    have hdiv : b * m.blockSize ≤ k := Nat.div_mul_le_self k m.blockSize
-    have hlt : k < (b + 1) * m.blockSize := by
-      have := Nat.lt_div_mul_add (a := k) m.blockSize_pos
-      simpa [b, Nat.add_mul, one_mul] using this
-    have hmul : b * m.blockSize ≤ (b + 1) * m.blockSize :=
-      Nat.mul_le_mul_right m.blockSize (Nat.le_succ b)
+    change b * B_r ≤ k ∧ k < b * B_r + ((b + 1) * B_r - b * B_r)
+    have hdiv : b * B_r ≤ k := Nat.div_mul_le_self k B_r
+    have hlt : k < (b + 1) * B_r := by
+      have := Nat.lt_div_mul_add (a := k) (m.devBlockSize_pos (some (m.device r)))
+      simpa [b, B_r, Nat.add_mul, one_mul] using this
+    have hmul : b * B_r ≤ (b + 1) * B_r :=
+      Nat.mul_le_mul_right B_r (Nat.le_succ b)
     omega
   have hasked_lt : (w.speaker r).asked b < d.outAt f r k :=
     σ.asked_lt_out_of_plays w lookahead hkb hplay
@@ -480,9 +484,9 @@ theorem le_P_of_out_le_quiet [DecidableEq H] {m : Told H R} {f : Member m}
     simp only [E, ite_true]
     exact (hasked_lt.le.trans hk).trans (le_quietBound_of_le hc)
   have hk_lt : k < (w.speaker r).first (b + 1) := by
-    change k < (b + 1) * m.blockSize
-    have := Nat.lt_div_mul_add (a := k) m.blockSize_pos
-    simpa [b, Nat.add_mul, one_mul] using this
+    change k < (b + 1) * B_r
+    have := Nat.lt_div_mul_add (a := k) (m.devBlockSize_pos (some (m.device r)))
+    simpa [b, B_r, Nat.add_mul, one_mul] using this
   exact σ.le_of_plays_before_earliest w lookahead hE hle hmono hframes hr hcE hk_lt hplay
 
 /-! ## Quiet-stretch lemmas for all four disturbance types -/
@@ -503,7 +507,7 @@ theorem quiet_of_linkPaused {m : Told H R} {f : Member m}
   change d.delivery f m.sender (m.host r) u q = some a at ha
   unfold Draw.delivery at ha
   split_ifs at ha
-  have ha_eq : d.observed f m.sender (m.host r) u = a := Option.some.inj ha
+  have ha_eq : d.observed f m.sender (m.host r) u q = a := Option.some.inj ha
   rw [← ha_eq]
   have hleaves : ((j + 1 : ℕ) : ℝ) * ℓ ≤ d.leaves m.sender u := by
     unfold Draw.leaves; linarith [hd.hostBacklog_nonneg m.sender u]
@@ -521,10 +525,40 @@ theorem quiet_of_linkPaused {m : Told H R} {f : Member m}
   have hrel : (j : ℝ) * ℓ + cellInc ℓ (d.linkPaused m.sender (m.host r)) j
       ≤ d.released m.sender (m.host r) u := by
     unfold Draw.released cellInc; linarith
-  have hobs := hd.reaches_le_observed m.sender (m.host r) u
-  have hjit := hd.jitter_nonneg m.sender (m.host r)
-    ⌊d.jitterCount m.sender (m.host r) (d.released m.sender (m.host r) u)⌋
-  unfold Draw.reaches Draw.jitter redrawn at hobs
+  have hrx : 0 ≤ d.rxJitter (m.host r) (d.arrivesAtRx f m.sender (m.host r) u q) :=
+    hd.rxJitter_nonneg (m.host r) _
+  have harr_le : d.arrivesAtRx f m.sender (m.host r) u q ≤ d.reaches f m.sender (m.host r) u q := by
+    unfold Draw.reaches; linarith
+  have hobs := harr_le.trans (hd.reaches_le_observed m.sender (m.host r) u q)
+  have hjit : 0 ≤ d.jitter m.sender (m.host r) (d.released m.sender (m.host r) u) :=
+    hd.jitter_nonneg m.sender (m.host r) _
+  have hsb : 0 ≤ f.stormCoupling m.sender (m.host r)
+      * backlog (d.mediumStorm m.sender) (d.leaves m.sender u) :=
+    mul_nonneg (f.stormCoupling_nonneg _ _) (backlog_nonneg _ _)
+  have hchb : 0 ≤ f.channelCoupling m.sender (m.host r)
+      * backlog d.channelStorm (d.channelTime f m.sender u) :=
+    mul_nonneg (f.channelCoupling_nonneg _ _) (backlog_nonneg _ _)
+  have hjs : 0 ≤ (1 + (if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+          then f.stormJitterFactor m.sender (m.host r) else 0)
+        + (if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+          then f.channelJitterFactor m.sender (m.host r) else 0))
+      * d.jitter m.sender (m.host r) (d.released m.sender (m.host r) u) := by
+    refine mul_nonneg ?_ hjit
+    have hsf : 0 ≤ if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+        then f.stormJitterFactor m.sender (m.host r) else 0 := by
+      split_ifs
+      · exact f.stormJitterFactor_nonneg m.sender (m.host r)
+      · exact le_rfl
+    have hcf : 0 ≤ if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+        then f.channelJitterFactor m.sender (m.host r) else 0 := by
+      split_ifs
+      · exact f.channelJitterFactor_nonneg m.sender (m.host r)
+      · exact le_rfl
+    linarith
+  have htx : 0 ≤ d.txJitter m.sender (d.leaves m.sender u) := hd.txJitter_nonneg m.sender _
+  have hpkt := hd.pktJitter_nonneg m.sender (m.host r) q
+  unfold Draw.arrivesAtRx at hobs
+  dsimp only at hobs
   linarith
 
 theorem quiet_of_outage {m : Told H R} {f : Member m}
@@ -540,7 +574,7 @@ theorem quiet_of_outage {m : Told H R} {f : Member m}
   change d.delivery f m.sender (m.host r) u q = some a at ha
   unfold Draw.delivery at ha
   split_ifs at ha with hlost
-  have ha_eq : d.observed f m.sender (m.host r) u = a := Option.some.inj ha
+  have ha_eq : d.observed f m.sender (m.host r) u q = a := Option.some.inj ha
   rw [← ha_eq]
   have hbk0 : backlog (d.outage m.sender (m.host r)) (d.released m.sender (m.host r) u) ≤ 0 := by
     by_contra hpos
@@ -562,10 +596,40 @@ theorem quiet_of_outage {m : Told H R} {f : Member m}
   have hrel : (j : ℝ) * ℓ + cellInc ℓ (d.outage m.sender (m.host r)) j
       ≤ d.released m.sender (m.host r) u := by
     unfold cellInc; linarith
-  have hobs := hd.reaches_le_observed m.sender (m.host r) u
-  have hjit := hd.jitter_nonneg m.sender (m.host r)
-    ⌊d.jitterCount m.sender (m.host r) (d.released m.sender (m.host r) u)⌋
-  unfold Draw.reaches Draw.jitter redrawn at hobs
+  have hrx : 0 ≤ d.rxJitter (m.host r) (d.arrivesAtRx f m.sender (m.host r) u q) :=
+    hd.rxJitter_nonneg (m.host r) _
+  have harr_le : d.arrivesAtRx f m.sender (m.host r) u q ≤ d.reaches f m.sender (m.host r) u q := by
+    unfold Draw.reaches; linarith
+  have hobs := harr_le.trans (hd.reaches_le_observed m.sender (m.host r) u q)
+  have hjit : 0 ≤ d.jitter m.sender (m.host r) (d.released m.sender (m.host r) u) :=
+    hd.jitter_nonneg m.sender (m.host r) _
+  have hsb : 0 ≤ f.stormCoupling m.sender (m.host r)
+      * backlog (d.mediumStorm m.sender) (d.leaves m.sender u) :=
+    mul_nonneg (f.stormCoupling_nonneg _ _) (backlog_nonneg _ _)
+  have hchb : 0 ≤ f.channelCoupling m.sender (m.host r)
+      * backlog d.channelStorm (d.channelTime f m.sender u) :=
+    mul_nonneg (f.channelCoupling_nonneg _ _) (backlog_nonneg _ _)
+  have hjs : 0 ≤ (1 + (if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+          then f.stormJitterFactor m.sender (m.host r) else 0)
+        + (if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+          then f.channelJitterFactor m.sender (m.host r) else 0))
+      * d.jitter m.sender (m.host r) (d.released m.sender (m.host r) u) := by
+    refine mul_nonneg ?_ hjit
+    have hsf : 0 ≤ if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+        then f.stormJitterFactor m.sender (m.host r) else 0 := by
+      split_ifs
+      · exact f.stormJitterFactor_nonneg m.sender (m.host r)
+      · exact le_rfl
+    have hcf : 0 ≤ if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+        then f.channelJitterFactor m.sender (m.host r) else 0 := by
+      split_ifs
+      · exact f.channelJitterFactor_nonneg m.sender (m.host r)
+      · exact le_rfl
+    linarith
+  have htx : 0 ≤ d.txJitter m.sender (d.leaves m.sender u) := hd.txJitter_nonneg m.sender _
+  have hpkt := hd.pktJitter_nonneg m.sender (m.host r) q
+  unfold Draw.arrivesAtRx at hobs
+  dsimp only at hobs
   linarith
 
 theorem quiet_of_hostPaused {m : Told H R} {f : Member m}
@@ -580,7 +644,7 @@ theorem quiet_of_hostPaused {m : Told H R} {f : Member m}
   change d.delivery f m.sender (m.host r) u q = some a at ha
   unfold Draw.delivery at ha
   split_ifs at ha
-  have ha_eq : d.observed f m.sender (m.host r) u = a := Option.some.inj ha
+  have ha_eq : d.observed f m.sender (m.host r) u q = a := Option.some.inj ha
   rw [← ha_eq]
   have hge_j : (j : ℝ) * ℓ ≤ u := by push_cast at hu; linarith
   have hbk_is := isBacklog_backlog (hd.hostPaused_tame m.sender) (hd.hostPaused_monotone m.sender) u
@@ -592,10 +656,40 @@ theorem quiet_of_hostPaused {m : Told H R} {f : Member m}
     unfold Draw.leaves cellInc; linarith
   have hrel : (j : ℝ) * ℓ + cellInc ℓ (d.hostPaused m.sender) j ≤ d.released m.sender (m.host r) u := by
     unfold Draw.released; linarith [hd.linkBacklog_nonneg m.sender (m.host r) (d.leaves m.sender u)]
-  have hobs := hd.reaches_le_observed m.sender (m.host r) u
-  have hjit := hd.jitter_nonneg m.sender (m.host r)
-    ⌊d.jitterCount m.sender (m.host r) (d.released m.sender (m.host r) u)⌋
-  unfold Draw.reaches Draw.jitter redrawn at hobs
+  have hrx : 0 ≤ d.rxJitter (m.host r) (d.arrivesAtRx f m.sender (m.host r) u q) :=
+    hd.rxJitter_nonneg (m.host r) _
+  have harr_le : d.arrivesAtRx f m.sender (m.host r) u q ≤ d.reaches f m.sender (m.host r) u q := by
+    unfold Draw.reaches; linarith
+  have hobs := harr_le.trans (hd.reaches_le_observed m.sender (m.host r) u q)
+  have hjit : 0 ≤ d.jitter m.sender (m.host r) (d.released m.sender (m.host r) u) :=
+    hd.jitter_nonneg m.sender (m.host r) _
+  have hsb : 0 ≤ f.stormCoupling m.sender (m.host r)
+      * backlog (d.mediumStorm m.sender) (d.leaves m.sender u) :=
+    mul_nonneg (f.stormCoupling_nonneg _ _) (backlog_nonneg _ _)
+  have hchb : 0 ≤ f.channelCoupling m.sender (m.host r)
+      * backlog d.channelStorm (d.channelTime f m.sender u) :=
+    mul_nonneg (f.channelCoupling_nonneg _ _) (backlog_nonneg _ _)
+  have hjs : 0 ≤ (1 + (if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+          then f.stormJitterFactor m.sender (m.host r) else 0)
+        + (if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+          then f.channelJitterFactor m.sender (m.host r) else 0))
+      * d.jitter m.sender (m.host r) (d.released m.sender (m.host r) u) := by
+    refine mul_nonneg ?_ hjit
+    have hsf : 0 ≤ if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+        then f.stormJitterFactor m.sender (m.host r) else 0 := by
+      split_ifs
+      · exact f.stormJitterFactor_nonneg m.sender (m.host r)
+      · exact le_rfl
+    have hcf : 0 ≤ if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+        then f.channelJitterFactor m.sender (m.host r) else 0 := by
+      split_ifs
+      · exact f.channelJitterFactor_nonneg m.sender (m.host r)
+      · exact le_rfl
+    linarith
+  have htx : 0 ≤ d.txJitter m.sender (d.leaves m.sender u) := hd.txJitter_nonneg m.sender _
+  have hpkt := hd.pktJitter_nonneg m.sender (m.host r) q
+  unfold Draw.arrivesAtRx at hobs
+  dsimp only at hobs
   linarith
 
 theorem quiet_of_jitter {m : Told H R} {f : Member m}
@@ -611,28 +705,74 @@ theorem quiet_of_jitter {m : Told H R} {f : Member m}
   change d.delivery f m.sender (m.host r) u q = some a at ha
   unfold Draw.delivery at ha
   split_ifs at ha
-  have ha_eq : d.observed f m.sender (m.host r) u = a := Option.some.inj ha
+  have ha_eq : d.observed f m.sender (m.host r) u q = a := Option.some.inj ha
   rw [← ha_eq]
   have hrel_ge : t₀ ≤ d.released m.sender (m.host r) u := by
     have h1 := hd.hostBacklog_nonneg m.sender u
     have h2 := hd.linkBacklog_nonneg m.sender (m.host r) (d.leaves m.sender u)
     unfold Draw.released Draw.leaves at h2 ⊢
     linarith
-  have hobs := hd.reaches_le_observed m.sender (m.host r) u
-  unfold Draw.reaches Draw.jitter redrawn at hobs
+  have hrx : 0 ≤ d.rxJitter (m.host r) (d.arrivesAtRx f m.sender (m.host r) u q) :=
+    hd.rxJitter_nonneg (m.host r) _
+  have harr_le : d.arrivesAtRx f m.sender (m.host r) u q ≤ d.reaches f m.sender (m.host r) u q := by
+    unfold Draw.reaches; linarith
+  have hobs := harr_le.trans (hd.reaches_le_observed m.sender (m.host r) u q)
+  have hsb : 0 ≤ f.stormCoupling m.sender (m.host r)
+      * backlog (d.mediumStorm m.sender) (d.leaves m.sender u) :=
+    mul_nonneg (f.stormCoupling_nonneg _ _) (backlog_nonneg _ _)
+  have hchb : 0 ≤ f.channelCoupling m.sender (m.host r)
+      * backlog d.channelStorm (d.channelTime f m.sender u) :=
+    mul_nonneg (f.channelCoupling_nonneg _ _) (backlog_nonneg _ _)
+  have hjScale : (1 : ℝ) ≤ 1 + (if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+        then f.stormJitterFactor m.sender (m.host r) else 0)
+      + (if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+        then f.channelJitterFactor m.sender (m.host r) else 0) := by
+    have hsf : 0 ≤ if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+        then f.stormJitterFactor m.sender (m.host r) else 0 := by
+      split_ifs
+      · exact f.stormJitterFactor_nonneg m.sender (m.host r)
+      · exact le_rfl
+    have hcf : 0 ≤ if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+        then f.channelJitterFactor m.sender (m.host r) else 0 := by
+      split_ifs
+      · exact f.channelJitterFactor_nonneg m.sender (m.host r)
+      · exact le_rfl
+    linarith
+  have htx : 0 ≤ d.txJitter m.sender (d.leaves m.sender u) := hd.txJitter_nonneg m.sender _
+  have hpkt := hd.pktJitter_nonneg m.sender (m.host r) q
+  unfold Draw.arrivesAtRx Draw.jitter redrawn at hobs
+  dsimp only at hobs
   by_cases hlt : d.released m.sender (m.host r) u ≤ t_end
   · have hjc_mono := hs.jitterCount_monotone m.sender (m.host r)
     have hjc_eq : d.jitterCount m.sender (m.host r) (d.released m.sender (m.host r) u)
         = d.jitterCount m.sender (m.host r) t₀ :=
       le_antisymm ((hjc_mono hlt).trans_eq hconst) (hjc_mono hrel_ge)
     rw [hjc_eq] at hobs
-    have hmin : min (t₀ + d.jitterLevel m.sender (m.host r) ⌊d.jitterCount m.sender (m.host r) t₀⌋) t_end
-        ≤ t₀ + d.jitterLevel m.sender (m.host r) ⌊d.jitterCount m.sender (m.host r) t₀⌋ := min_le_left _ _
+    have hjit0 := hd.jitter_nonneg m.sender (m.host r) ⌊d.jitterCount m.sender (m.host r) t₀⌋
+    have hmul : d.jitterLevel m.sender (m.host r) ⌊d.jitterCount m.sender (m.host r) t₀⌋
+        ≤ (1 + (if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+              then f.stormJitterFactor m.sender (m.host r) else 0)
+            + (if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+              then f.channelJitterFactor m.sender (m.host r) else 0))
+          * d.jitterLevel m.sender (m.host r) ⌊d.jitterCount m.sender (m.host r) t₀⌋ :=
+      le_mul_of_one_le_left hjit0 hjScale
+    have hmin : min (t₀ + d.jitterLevel m.sender (m.host r)
+          ⌊d.jitterCount m.sender (m.host r) t₀⌋) t_end
+        ≤ t₀ + d.jitterLevel m.sender (m.host r) ⌊d.jitterCount m.sender (m.host r) t₀⌋ :=
+      min_le_left _ _
     linarith
   · have hgt : t_end ≤ d.released m.sender (m.host r) u := (not_le.mp hlt).le
     have hjit := hd.jitter_nonneg m.sender (m.host r)
       ⌊d.jitterCount m.sender (m.host r) (d.released m.sender (m.host r) u)⌋
-    have hmin : min (t₀ + d.jitterLevel m.sender (m.host r) ⌊d.jitterCount m.sender (m.host r) t₀⌋) t_end
+    have hmul : 0 ≤ (1 + (if 0 < backlog (d.mediumStorm m.sender) (d.leaves m.sender u)
+            then f.stormJitterFactor m.sender (m.host r) else 0)
+          + (if 0 < backlog d.channelStorm (d.channelTime f m.sender u)
+            then f.channelJitterFactor m.sender (m.host r) else 0))
+        * d.jitterLevel m.sender (m.host r)
+            ⌊d.jitterCount m.sender (m.host r) (d.released m.sender (m.host r) u)⌋ :=
+      mul_nonneg (zero_le_one.trans hjScale) hjit
+    have hmin : min (t₀ + d.jitterLevel m.sender (m.host r)
+          ⌊d.jitterCount m.sender (m.host r) t₀⌋) t_end
         ≤ t_end := min_le_right _ _
     linarith
 
@@ -661,7 +801,7 @@ theorem eventStall_le_cellWindowCost [DecidableEq H] {m : Told H R} {f : Member 
     {wM wD : ℝ} (hwM : 0 ≤ wM) (hwD : 0 ≤ wD)
     {θ ℓ T_cut e L_avail off : Time} (hℓ : 0 ≤ ℓ)
     (hT_le : T_cut ≤ θ + d.split m.sender (m.host r) * f.roundTrip m.sender (m.host r))
-    (hcap0 : d.captureAt f (m.blockSize - 1) < θ + ℓ)
+    (hcap0 : d.captureAt f (m.devBlockSize none - 1) < θ + ℓ)
     (hout0 : d.outAt f r 0 < T_cut)
     (hquiet : ∀ u q a, θ + ℓ ≤ u →
       (drawWorld m f hex d hd).network.deliver m.sender (m.host r) u q = some a → e ≤ a)
@@ -708,10 +848,10 @@ theorem eventStall_le_cellWindowCost [DecidableEq H] {m : Told H R} {f : Member 
     set c := capBlockFrom m f d (θ + ℓ)
     have hc_handed : θ + ℓ ≤ (drawWorld m f hex d hd).source.handed c :=
       le_handed_capBlockFrom hex hd (θ + ℓ)
-    have hc_lt : d.captureAt f (c * m.blockSize) < θ + ℓ + Real.exp κ / m.rate :=
+    have hc_lt : d.captureAt f (c * m.devBlockSize none) < θ + ℓ + Real.exp κ / m.rate :=
       (captureAt_capBlockFrom_lt hd hcap0).2
-    -- Position bound `P := c * m.blockSize - lookahead` for all `k ≤ K`.
-    set P : ℝ := ((c * m.blockSize : ℕ) : ℝ) - ((lookahead : ℕ) : ℝ)
+    -- Position bound `P := c * m.devBlockSize none - lookahead` for all `k ≤ K`.
+    set P : ℝ := ((c * m.devBlockSize none : ℕ) : ℝ) - ((lookahead : ℕ) : ℝ)
     have hP : ∀ k, k ≤ K → ∀ x, σ.plays (drawWorld m f hex d hd) lookahead r k = some x → x ≤ P := by
       intro k hkK x hpx
       have hout_k : d.outAt f r k ≤ e := by
@@ -750,27 +890,27 @@ theorem eventStall_le_cellWindowCost [DecidableEq H] {m : Told H R} {f : Member 
     have hroom_ub : P - x₀ ≤ m.rate * Real.exp κ * (B₀ + ℓ + (θ + δ_r - T_cut))
         + 2 * Real.exp (2 * κ) := by
       have hfl_le : (⌊x₀⌋₊ : ℝ) ≤ x₀ := Nat.floor_le hx₀_nn
-      have hfl_le_cB : ⌊x₀⌋₊ ≤ c * m.blockSize := by
-        have h1 : (⌊x₀⌋₊ : ℝ) ≤ ((c * m.blockSize : ℕ) : ℝ) := by
+      have hfl_le_cB : ⌊x₀⌋₊ ≤ c * m.devBlockSize none := by
+        have h1 : (⌊x₀⌋₊ : ℝ) ≤ ((c * m.devBlockSize none : ℕ) : ℝ) := by
           have : (0 : ℝ) ≤ ((lookahead : ℕ) : ℝ) := Nat.cast_nonneg _
           linarith
         exact_mod_cast h1
       have hcap_lb := (hd.deviceTime_sub_bounds none (d.timeOf f m.sender f.captureStart)
-        (a := (⌊x₀⌋₊ : ℝ) / m.rate) (b := ((c * m.blockSize : ℕ) : ℝ) / m.rate)
+        (a := (⌊x₀⌋₊ : ℝ) / m.rate) (b := ((c * m.devBlockSize none : ℕ) : ℝ) / m.rate)
         (div_le_div_of_nonneg_right (by exact_mod_cast hfl_le_cB) m.rate_pos.le)).1
-      change Real.exp (-κ) * (((c * m.blockSize : ℕ) : ℝ) / m.rate - (⌊x₀⌋₊ : ℝ) / m.rate)
-        ≤ d.captureAt f (c * m.blockSize) - d.captureAt f ⌊x₀⌋₊ at hcap_lb
-      have hdiff_le : ((c * m.blockSize : ℕ) : ℝ) - (⌊x₀⌋₊ : ℝ)
-          ≤ m.rate * Real.exp κ * (d.captureAt f (c * m.blockSize) - d.captureAt f ⌊x₀⌋₊) := by
+      change Real.exp (-κ) * (((c * m.devBlockSize none : ℕ) : ℝ) / m.rate - (⌊x₀⌋₊ : ℝ) / m.rate)
+        ≤ d.captureAt f (c * m.devBlockSize none) - d.captureAt f ⌊x₀⌋₊ at hcap_lb
+      have hdiff_le : ((c * m.devBlockSize none : ℕ) : ℝ) - (⌊x₀⌋₊ : ℝ)
+          ≤ m.rate * Real.exp κ * (d.captureAt f (c * m.devBlockSize none) - d.captureAt f ⌊x₀⌋₊) := by
         have hpos : 0 < m.rate * Real.exp κ := mul_pos m.rate_pos (Real.exp_pos _)
         have h1 := mul_le_mul_of_nonneg_left hcap_lb hpos.le
         have hsimp : m.rate * Real.exp κ
-              * (Real.exp (-κ) * (((c * m.blockSize : ℕ) : ℝ) / m.rate - (⌊x₀⌋₊ : ℝ) / m.rate))
-            = ((c * m.blockSize : ℕ) : ℝ) - (⌊x₀⌋₊ : ℝ) := by
+              * (Real.exp (-κ) * (((c * m.devBlockSize none : ℕ) : ℝ) / m.rate - (⌊x₀⌋₊ : ℝ) / m.rate))
+            = ((c * m.devBlockSize none : ℕ) : ℝ) - (⌊x₀⌋₊ : ℝ) := by
           have hexp : Real.exp κ * Real.exp (-κ) = 1 := by rw [← Real.exp_add, add_neg_cancel, Real.exp_zero]
           have hrew : m.rate * Real.exp κ
-                * (Real.exp (-κ) * (((c * m.blockSize : ℕ) : ℝ) / m.rate - (⌊x₀⌋₊ : ℝ) / m.rate))
-              = (Real.exp κ * Real.exp (-κ)) * (m.rate * (((c * m.blockSize : ℕ) : ℝ) / m.rate - (⌊x₀⌋₊ : ℝ) / m.rate)) := by
+                * (Real.exp (-κ) * (((c * m.devBlockSize none : ℕ) : ℝ) / m.rate - (⌊x₀⌋₊ : ℝ) / m.rate))
+              = (Real.exp κ * Real.exp (-κ)) * (m.rate * (((c * m.devBlockSize none : ℕ) : ℝ) / m.rate - (⌊x₀⌋₊ : ℝ) / m.rate)) := by
             ring
           rw [hrew, hexp, one_mul]
           field_simp [m.rate_pos.ne']
@@ -779,7 +919,7 @@ theorem eventStall_le_cellWindowCost [DecidableEq H] {m : Told H R} {f : Member 
         unfold B₀ bufAtM
         rw [Draw.outAtM_eq hd, Draw.captureAtM_eq hd]
         exact le_max_left _ _
-      have hcap_diff_ub : d.captureAt f (c * m.blockSize) - d.captureAt f ⌊x₀⌋₊
+      have hcap_diff_ub : d.captureAt f (c * m.devBlockSize none) - d.captureAt f ⌊x₀⌋₊
           ≤ B₀ + ℓ + (θ + δ_r - T_cut) + 2 * Real.exp κ / m.rate := by
         have h2r : 2 * Real.exp κ / m.rate = Real.exp κ / m.rate + Real.exp κ / m.rate := by ring
         linarith
@@ -789,7 +929,7 @@ theorem eventStall_le_cellWindowCost [DecidableEq H] {m : Told H R} {f : Member 
           rw [← Real.exp_add]; congr 1; ring
         rw [hrew]
         field_simp [m.rate_pos.ne']
-      have hP_le : P - x₀ ≤ ((c * m.blockSize : ℕ) : ℝ) - (⌊x₀⌋₊ : ℝ) := by
+      have hP_le : P - x₀ ≤ ((c * m.devBlockSize none : ℕ) : ℝ) - (⌊x₀⌋₊ : ℝ) := by
         have : (0 : ℝ) ≤ ((lookahead : ℕ) : ℝ) := Nat.cast_nonneg _
         linarith
       have hexpand : m.rate * Real.exp κ * (B₀ + ℓ + (θ + δ_r - T_cut) + 2 * Real.exp κ / m.rate)

@@ -217,7 +217,7 @@ drift from `tb'` to `o`, plus the slope times the reading of the host's
 clock at `o` minus the reading that the host expects when the output sample
 leaves, minus half of the round trip in use. -/
 theorem timed_reading_lower (p : FixedDelay.Params H) (w : World H R) (t : TimingSettings)
-    (level : LevelRule H R) (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ}
+    (level : LevelRule H R) (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (lookahead : ℕ+) {n : ℕ}
     {r : Fin R} (hr : w.host r ≠ w.sender) {β k : ℕ} {s : ℝ}
     (hE : earliest (((ruled p (timedRules w.sender t level) : Solution H R Payload).states w
           lookahead n).key w)
@@ -262,7 +262,7 @@ theorem timed_reading_lower (p : FixedDelay.Params H) (w : World H R) (t : Timin
     rw [← happ]
     exact mem_arrivalsOf_of_window t ha
   obtain ⟨b', tb', hmem, ⟨q', hq'⟩, hlt', herr⟩ :=
-    exists_reading_eq p (timedRules w.sender t level) w (kn := t.knots) rfl hsender
+    exists_reading_eq p (timedRules w.sender t level) w (kn := t.knots) rfl hsender hkeep
       lookahead hr (timingParts t) hsub hs'
   have ho := requestOutput_eq (ruled p (timedRules w.sender t level)) w lookahead t hE k
   refine ⟨b', tb', hmem, ⟨q', hq'⟩, ?_, fun o => ?_⟩
@@ -307,7 +307,7 @@ request, such that:
   in use; and at most the drift from `s₁` to `o`, plus the same second term,
   plus half of the round trip in use, plus `intervalSlack`. -/
 theorem timed_chosen_bounds (p : FixedDelay.Params H) (w : World H R) (t : TimingSettings)
-    (level : LevelRule H R) (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ}
+    (level : LevelRule H R) (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (lookahead : ℕ+) {n : ℕ}
     {r : Fin R} (hr : w.host r ≠ w.sender) {β k : ℕ} {x : ℝ}
     (hE : earliest (((ruled p (timedRules w.sender t level) : Solution H R Payload).states w
           lookahead n).key w)
@@ -362,7 +362,7 @@ theorem timed_chosen_bounds (p : FixedDelay.Params H) (w : World H R) (t : Timin
                   ++ [w.askedEvent r β])
               + t.intervalSlack := by
   obtain ⟨s, b, tb, b', tb', hs0, -, -, hlo, hhi, -, heq, ⟨q', hq'⟩, hlt', herr, hb1, hb2⟩ :=
-    timed_chosen p w t level hsender lookahead hr hE hx
+    timed_chosen p w t level hsender hkeep lookahead hr hE hx
   obtain ⟨s₁, s₂, t₃, ⟨q₁, hq1⟩, hq2, hlt3, hwin, hup⟩ :=
     timed_reading_upper p w t level hsender lookahead hr hE hs0
   refine ⟨s, b, b', tb', s₁, s₂, t₃, hlo, hhi, heq, hb1, hb2, ⟨q', hq'⟩, hlt', ⟨q₁, hq1⟩, hq2,

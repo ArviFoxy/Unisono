@@ -49,13 +49,15 @@ theorem Clock.ext_read {a b : Clock} (h : ∀ t, a.read t = b.read t) : a = b :=
 
 theorem CaptureDevice.ext_fields {a b : CaptureDevice}
     (hc : ∀ n, a.capture n = b.capture n) (hf : ∀ k, a.first k = b.first k)
-    (hh : ∀ k, a.handed k = b.handed k) (hr : ∀ k, a.reported k = b.reported k) : a = b := by
-  obtain ⟨c₁, _, f₁, _, _, h₁, _, _, r₁⟩ := a
-  obtain ⟨c₂, _, f₂, _, _, h₂, _, _, r₂⟩ := b
+    (hh : ∀ k, a.handed k = b.handed k) (hr : ∀ k, a.reported k = b.reported k)
+    (hk : ∀ k, a.kept k = b.kept k) : a = b := by
+  obtain ⟨c₁, _, f₁, _, _, h₁, _, _, r₁, k₁⟩ := a
+  obtain ⟨c₂, _, f₂, _, _, h₂, _, _, r₂, k₂⟩ := b
   obtain rfl : c₁ = c₂ := funext hc
   obtain rfl : f₁ = f₂ := funext hf
   obtain rfl : h₁ = h₂ := funext hh
   obtain rfl : r₁ = r₂ := funext hr
+  obtain rfl : k₁ = k₂ := funext hk
   rfl
 
 theorem PlaybackDevice.ext_fields {a b : PlaybackDevice}
@@ -136,12 +138,13 @@ theorem Builds.unique {d : Draw H R} {w w' : World H R} (h : m.Builds f d w)
       linarith
     have hfirst : ∀ b, w.source.first b = w'.source.first b := fun b =>
       (h.capture_first b).trans (h'.capture_first b).symm
-    refine CaptureDevice.ext_fields hcap hfirst (fun b => ?_) (fun b => ?_)
+    refine CaptureDevice.ext_fields hcap hfirst (fun b => ?_) (fun b => ?_) (fun b => ?_)
     · obtain ⟨v, hv, e⟩ := h.capture_handed b
       obtain ⟨v', hv', e'⟩ := h'.capture_handed b
       rw [← hsender, ← hfirst, ← hcap] at hv'
       rw [e, e', hv.unique hv', hfirst, hcap]
     · rw [h.capture_reported, h'.capture_reported, hfirst, hcap, hsender, hclock]
+    · rw [h.capture_kept, h'.capture_kept]
   · funext r
     have hout0 : (w.speaker r).out 0 = (w'.speaker r).out 0 := by
       apply hinj (w.host r)

@@ -1780,7 +1780,7 @@ true time `t`, as the host observes them, in the order of the blocks. -/
 def remHandedFrom (v : World H R) (t : Time) (b : ℕ) : List (Event H R Msg) :=
   (List.range (tiedCount v.source.handed t b)).map fun n =>
     ⟨(v.clock v.sender).read t,
-      .handed ((v.source.block (b + n)).map fun k => (k, v.target k))
+      .handed ((v.source.brings (b + n)).map fun k => (k, v.target k))
         (v.source.reported (b + n))⟩
 
 theorem remHandedFrom_of_ne (v : World H R) {t : Time} {b : ℕ} (h : v.source.handed b ≠ t) :
@@ -1793,7 +1793,7 @@ theorem remHandedFrom_cons (v : World H R) {t : Time} {b : ℕ} (hb : v.source.h
     (hlater : ∃ c, t < v.source.handed c) :
     (remHandedFrom v t b : List (Event H R Msg))
       = ⟨(v.clock v.sender).read t,
-          .handed ((v.source.block b).map fun k => (k, v.target k)) (v.source.reported b)⟩
+          .handed ((v.source.brings b).map fun k => (k, v.target k)) (v.source.reported b)⟩
         :: remHandedFrom v t (b + 1) := by
   unfold remHandedFrom
   rw [tiedCount_succ hb (exists_ne_of_monotone v.source.handed_mono hb hlater),
@@ -2048,7 +2048,7 @@ theorem Solution.views_append_remAll_step [DecidableEq H] (σ : Solution H R Msg
   · dsimp only
     have hht : v.source.handed st.handedNext = t := ht0
     set obs : Observation H R Msg :=
-      .handed ((v.source.block st.handedNext).map fun n => (n, v.target n))
+      .handed ((v.source.brings st.handedNext).map fun n => (n, v.target n))
         (v.source.reported st.handedNext)
     have hremA : remArrivals v h t (st.handle σ v lookahead v.sender t obs) = remArrivals v h t st := by
       dsimp only [State.handle]; exact sendAll_remArrivals_gt v _ v.sender h t _ _

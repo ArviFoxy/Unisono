@@ -90,6 +90,8 @@ structure Holds (m : IdealConstantWorld H R) (w : World H R) : Prop where
   capture_handed : ∀ b : ℕ, w.source.handed b = w.source.capture (w.source.first (b + 1) - 1)
   /-- Capture timestamps are exact. -/
   capture_reported : w.source.ReportsWithin (w.clock w.sender) 0
+  /-- The capture device overwrites no block. -/
+  capture_kept : ∀ b : ℕ, w.source.kept b = true
   /-- Playback output samples leave at exact nominal spacing from some start time. -/
   speaker_out : ∀ r : Fin R, ∃ t₀ : Time, ∀ k : ℕ, (w.speaker r).out k = t₀ + (k : ℝ) / m.rate
   /-- Playback blocks have exact constant size `m.blockSize`. -/
@@ -138,7 +140,7 @@ def toBounds (m : IdealConstantWorld H R) : Bounds H where
 /-- Every world in `IdealConstantWorld` satisfies `World.WithinBounds m.toBounds`. -/
 theorem withinBounds {m : IdealConstantWorld H R} {w : World H R} (hw : m.Holds w) :
     w.WithinBounds m.toBounds := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hw.capture_kept⟩
   · intro h s t _
     obtain ⟨c₀, hc⟩ := hw.clocks h
     simp [toBounds, hc]

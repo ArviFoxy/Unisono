@@ -30,15 +30,6 @@ Facts about the run of the controller in any world.
 
 namespace Unisono.Spec
 
-/-- A capture block begins with its first frame. -/
-theorem CaptureDevice.head?_block (d : CaptureDevice) (b : ℕ) :
-    (d.block b).head? = some (d.first b) := by
-  unfold CaptureDevice.block
-  have hlt := d.first_strictMono (Nat.lt_succ_self b)
-  obtain ⟨len, hlen⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.sub_ne_zero_of_lt hlt)
-  rw [hlen]
-  rfl
-
 /-- A playback block begins with its first output sample. -/
 theorem PlaybackDevice.head?_block (d : PlaybackDevice) (b : ℕ) :
     (d.block b).head? = some (d.first b) := by
@@ -240,9 +231,10 @@ theorem mem_captureReports (σ : Solution H R Payload) (lookahead : ℕ+) {n : �
   | handed frames stamp =>
     dsimp only at hfe
     obtain ⟨b, -, -, hframes, hstamp⟩ := Solution.handled_handed w σ lookahead hhi
-    rw [hframes, List.head?_map, CaptureDevice.head?_block, Option.map_some, Option.map_some,
-      Option.some.injEq] at hfe
-    exact ⟨b, by rw [← hfe, hstamp]⟩
+    rw [hframes] at hfe
+    obtain ⟨y, hy, hxy⟩ := Option.map_eq_some_iff.mp hfe
+    have hfirst := (CaptureDevice.of_head?_brings_map hy).2
+    exact ⟨b, by rw [← hxy, hfirst, hstamp]⟩
 
 /-! ## The headers of the blocks in transit -/
 
@@ -303,14 +295,14 @@ theorem block_header (lookahead : ℕ+) (n : ℕ)
     ∃ i < n, ∃ b,
       (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w lookahead i
           = some (w.sender, w.source.handed b,
-            .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))
+            .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))
         ∧ fr = w.source.first b ∧ stamp = w.source.reported b
         ∧ (⟨fr, c, pd, lv, sl⟩ : Header)
           = blockHeader p deviceEst levelRule
             (((solution p clockEst deviceEst levelRule : Solution H R Payload).states w
                 lookahead i).views w.sender
               ++ [⟨(w.clock w.sender).read (w.source.handed b),
-                .handed ((w.source.block b).map fun k => (k, w.target k))
+                .handed ((w.source.brings b).map fun k => (k, w.target k))
                   (w.source.reported b)⟩])
             (w.source.first b) (w.source.reported b) := by
   induction n with
@@ -326,10 +318,7 @@ theorem block_header (lookahead : ℕ+) (n : ℕ)
       subst hobs
       obtain ⟨b, hhw, ht, hframes, hstamp⟩ := Solution.handled_handed w _ lookahead hh
       subst hhw ht hframes hstamp
-      have hfr : fr = w.source.first b := by
-        rw [List.head?_map, CaptureDevice.head?_block, Option.map_some, Option.some.injEq,
-          Prod.mk.injEq] at hhead
-        exact hhead.1.symm
+      have hfr : fr = w.source.first b := (CaptureDevice.of_head?_brings_map hhead).2
       subst hfr
       exact ⟨n, Nat.lt_succ_self n, b, hh, rfl, rfl, hheader⟩
 

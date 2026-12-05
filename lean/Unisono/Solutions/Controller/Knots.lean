@@ -335,9 +335,10 @@ def handedStamp (e : Event H R Payload) : ℝ :=
   | _ => 0
 
 /-- The handover of a block brings the frames of the block. -/
-theorem handedCount_handedEvent (w : World H R) (b : ℕ) :
+theorem handedCount_handedEvent (w : World H R) (b : ℕ) (hk : w.source.kept b = true) :
     handedCount (w.handedEvent b : Event H R Payload) = w.blockLength b := by
-  simp [handedCount, World.handedEvent, CaptureDevice.block, World.blockLength]
+  simp [handedCount, World.handedEvent, CaptureDevice.brings_of_kept hk, CaptureDevice.block,
+    World.blockLength]
 
 /-- The handover of a block brings the timestamp of the block. -/
 theorem handedStamp_handedEvent (w : World H R) (b : ℕ) :
@@ -362,7 +363,8 @@ theorem knotsOf_concat (kn : KnotSettings) (hs : List (Event H R Payload))
 knot after the handovers of the blocks before `b`, with the reading at the
 handover of `b` and the timestamp of `b`, gives the knot of block `b` and
 its advance. -/
-theorem knotStep_knotsOf_range (w : World H R) (kn : KnotSettings) (b : ℕ) :
+theorem knotStep_knotsOf_range (w : World H R) (hkeep : w.source.KeepsAll) (kn : KnotSettings)
+    (b : ℕ) :
     knotStep kn
         (knotsOf kn ((List.range b).map (w.handedEvent : ℕ → Event H R Payload)))
         (w.handedReading b) (w.source.reported b) (w.blockLength b)
@@ -371,7 +373,7 @@ theorem knotStep_knotsOf_range (w : World H R) (kn : KnotSettings) (b : ℕ) :
   | zero => rfl
   | succ b ih =>
     rw [List.range_succ, List.map_append, List.map_cons, List.map_nil, knotsOf_concat,
-      handedCount_handedEvent, handedStamp_handedEvent]
+      handedCount_handedEvent w b (hkeep b), handedStamp_handedEvent]
     show knotStep kn (some (knotStep kn _ (w.handedReading b) (w.source.reported b)
       (w.blockLength b))) _ _ _ = _
     rw [ih]
@@ -408,14 +410,14 @@ reading of the handover, the block's time from one frame to the next
 (`World.knotPeriod`), and by how much the block's knot is later than the
 reading. This holds in the run of every solution in every world. -/
 theorem knotCapture_eq (σ : Solution H R Payload) (w : World H R) (lookahead : ℕ+)
-    (kn : KnotSettings) {i b : ℕ}
+    (kn : KnotSettings) {i b : ℕ} (hkeep : w.source.KeepsAll)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (f : ℕ) (stamp : ℝ) :
     knotCapture kn ((σ.states w lookahead i).views w.sender ++ [w.handedEvent b]) f stamp
       = (w.handedReading b - w.blockLength b * w.knotPeriod kn b,
         w.knotPeriod kn b, w.knot kn b - w.handedReading b) := by
-  have hE := σ.earliest_of_handled_handed w lookahead hi
+  have hE := σ.earliest_of_handled_handed w lookahead (hkeep b) hi
   obtain ⟨hn, -⟩ := σ.handedNext_of_earliest w lookahead hE
   have hlast : handoversOf [(w.handedEvent b : Event H R Payload)] = [w.handedEvent b] := by
     simp [handoversOf, World.handedEvent]
@@ -425,7 +427,8 @@ theorem knotCapture_eq (σ : Solution H R Payload) (w : World H R) (lookahead : 
   show knotLine (knotStep kn _ (w.handedReading b)
       (handedStamp (w.handedEvent b : Event H R Payload))
       (handedCount (w.handedEvent b : Event H R Payload))) (w.handedReading b) _ = _
-  rw [handedCount_handedEvent, handedStamp_handedEvent, knotStep_knotsOf_range]
+  rw [handedCount_handedEvent w b (hkeep b), handedStamp_handedEvent,
+    knotStep_knotsOf_range w hkeep]
   rfl
 
 /-- What the rules announce with block `b` in the run of the controller: the
@@ -446,9 +449,10 @@ knot is later than the reading; and the slope that the level rule
 announces. -/
 theorem runHeader_knots (p : FixedDelay.Params H) (rules : Rules H R) (w : World H R)
     (lookahead : ℕ+) {kn : KnotSettings} (hcap : rules.capture = knotCapture kn) {i b : ℕ}
+    (hkeep : w.source.KeepsAll)
     (hi : (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     rules.runHeader p w lookahead b
       = ⟨w.source.first b, w.handedReading b - w.blockLength b * w.knotPeriod kn b,
         w.knotPeriod kn b,
@@ -458,8 +462,8 @@ theorem runHeader_knots (p : FixedDelay.Params H) (rules : Rules H R) (w : World
       (w.source.first b) (w.source.reported b)
       = (w.handedReading b - w.blockLength b * w.knotPeriod kn b,
         w.knotPeriod kn b, w.knot kn b - w.handedReading b) := by
-    rw [Solution.handoverView_eq _ w lookahead hi]
-    exact knotCapture_eq _ w lookahead kn hi _ _
+    rw [Solution.handoverView_eq _ w lookahead (hkeep b) hi]
+    exact knotCapture_eq _ w lookahead kn hkeep hi _ _
   unfold Rules.runHeader Rules.header Rules.announced
   rw [hcap, hk]
 
@@ -482,7 +486,8 @@ arrived at the host before every request not yet handled, such that
 This holds in every world. -/
 theorem ruled_chosen_knots (p : FixedDelay.Params H) (rules : Rules H R) (w : World H R)
     {kn : KnotSettings} (hcap : rules.capture = knotCapture kn) (hsender : p.sender = w.sender)
-    (lookahead : ℕ+) {n : ℕ} {r : Fin R} (hr : w.host r ≠ w.sender) {β k : ℕ} {x : ℝ}
+    (hkeep : w.source.KeepsAll) (lookahead : ℕ+) {n : ℕ} {r : Fin R} (hr : w.host r ≠ w.sender)
+    {β k : ℕ} {x : ℝ}
     (hx : (ruled p rules : Solution H R Payload).chosenAt w lookahead n r β k = some x) :
     ∃ s b t,
       rules.reading (w.host r)
@@ -511,7 +516,7 @@ theorem ruled_chosen_knots (p : FixedDelay.Params H) (rules : Rules H R) (w : Wo
                 (rules.announced p w lookahead b).2⟩ : Header).Covers F.card s := by
   obtain ⟨s, b, t, hs, hq, hlt, ⟨i, hi⟩, hcov, hdue, e, he, j, F, ks, hobs, hcard⟩ :=
     ruled_chosen p rules w hsender lookahead hr hx
-  rw [runHeader_knots p rules w lookahead hcap hi] at hcov hdue hobs
+  rw [runHeader_knots p rules w lookahead hcap hkeep hi] at hcov hdue hobs
   have hcov' := hcov
   obtain ⟨hpos, hlo, hhi⟩ := hcov
   rw [← hdue] at hlo hhi

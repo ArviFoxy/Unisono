@@ -173,16 +173,17 @@ theorem captureAt_lt_outAt_any [DecidableEq H] {m : Told H R} {f : Member m}
   -- Obtain the earlier step `i < step` when `w.host r` received/was handed frame `⌊x⌋₊`.
   obtain ⟨e, he, hne⟩ := (σ.mem_held_iff w lookahead step (w.host r) ⌊x⌋₊).mp hmem_held
   obtain ⟨i, hi, t, obs, hi', rfl⟩ := σ.handled_of_mem_views w lookahead he
-  set c := ⌊x⌋₊ / m.blockSize
+  set c := ⌊x⌋₊ / m.devBlockSize none
   have hmem_blk : ⌊x⌋₊ ∈ w.source.block c := by
     unfold CaptureDevice.block
     rw [List.mem_range'_1]
-    have h1 : w.source.first c = c * m.blockSize := rfl
-    have h2 : w.source.first (c + 1) = (c + 1) * m.blockSize := rfl
+    have h1 : w.source.first c = c * m.devBlockSize none := rfl
+    have h2 : w.source.first (c + 1) = (c + 1) * m.devBlockSize none := rfl
     rw [h1, h2]
-    have hdiv : c * m.blockSize ≤ ⌊x⌋₊ := Nat.div_mul_le_self ⌊x⌋₊ m.blockSize
-    have hlt : ⌊x⌋₊ < c * m.blockSize + m.blockSize := Nat.lt_div_mul_add m.blockSize_pos
-    have hmul : (c + 1) * m.blockSize = c * m.blockSize + m.blockSize := by ring
+    have hdiv : c * m.devBlockSize none ≤ ⌊x⌋₊ := Nat.div_mul_le_self ⌊x⌋₊ (m.devBlockSize none)
+    have hlt : ⌊x⌋₊ < c * m.devBlockSize none + m.devBlockSize none :=
+      Nat.lt_div_mul_add (m.devBlockSize_pos none)
+    have hmul : (c + 1) * m.devBlockSize none = c * m.devBlockSize none + m.devBlockSize none := by ring
     omega
   have hinv := (σ.frame_times_of_earliest w lookahead (E := fun _ T => T)
     (fun _ _ _ _ ha _ hT => hT.trans (w.network.after _ _ _ _ _ ha).le)
@@ -198,11 +199,12 @@ theorem captureAt_lt_outAt_any [DecidableEq H] {m : Told H R} {f : Member m}
       unfold Solution.eventTime; rw [hearly]; rfl
     linarith
   have hcap_le_handed : d.captureAt f ⌊x⌋₊ ≤ w.source.handed c := by
-    have hc_last : ⌊x⌋₊ ≤ (c + 1) * m.blockSize - 1 := by
-      have hlt : ⌊x⌋₊ < c * m.blockSize + m.blockSize := Nat.lt_div_mul_add m.blockSize_pos
-      have hmul : (c + 1) * m.blockSize = c * m.blockSize + m.blockSize := by ring
+    have hc_last : ⌊x⌋₊ ≤ (c + 1) * m.devBlockSize none - 1 := by
+      have hlt : ⌊x⌋₊ < c * m.devBlockSize none + m.devBlockSize none :=
+        Nat.lt_div_mul_add (m.devBlockSize_pos none)
+      have hmul : (c + 1) * m.devBlockSize none = c * m.devBlockSize none + m.devBlockSize none := by ring
       omega
-    have h1 : d.captureAt f ⌊x⌋₊ ≤ d.captureAt f ((c + 1) * m.blockSize - 1) :=
+    have h1 : d.captureAt f ⌊x⌋₊ ≤ d.captureAt f ((c + 1) * m.devBlockSize none - 1) :=
       (hd.deviceTime_strict none _).monotone
         (div_le_div_of_nonneg_right (by exact_mod_cast hc_last) m.rate_pos.le)
     exact h1.trans (w.source.handed_after c)
@@ -899,6 +901,8 @@ theorem speaker_unplayed_duration_le [Fintype H] [DecidableEq H]
     (hδ₀_sp : ∀ i j, d.split i j + (extendDelta m δ₀ j - extendDelta m δ₀ i) / f.roundTrip i j ∈ Set.Ioo (0 : ℝ) 1)
     (hδ_sp : ∀ i j, d.split i j + (extendDelta m δ j - extendDelta m δ i) / f.roundTrip i j ∈ Set.Ioo (0 : ℝ) 1)
     (hint : ∀ i j t, ∃ k : ℤ, d.jitterCount i j t = (k : ℝ))
+    (htxint : ∀ i t, ∃ k : ℤ, d.txJitterCount i t = (k : ℝ))
+    (hrxint : ∀ j t, ∃ k : ℤ, d.rxJitterCount j t = (k : ℝ))
     {r : Fin R} {J M : ℕ}
     (hT_eq : T = ((J + M : ℕ) : ℝ) * ℓ + maxHostRtt m f + Real.exp m.clockTolerance / m.rate + 1)
     (hℓ : 0 < ℓ)
@@ -958,19 +962,23 @@ theorem speaker_unplayed_duration_le [Fintype H] [DecidableEq H]
     field_simp [hRpos.ne', m.rate_pos.ne']
   -- Basic invariance/shift properties of `d'` and `d₀`:
   have hcap_d' : ∀ n, d'.captureAt f n = d.captureAt f n := fun n => by
-    have hw' := drawWorld_gaugeShift hex hd (extendDelta m δ) (extendDelta_sender m δ) hδ_sp (fun i j => hint i j _)
+    have hw' := drawWorld_gaugeShift hex hd (extendDelta m δ) (extendDelta_sender m δ) hδ_sp
+      (fun i j => hint i j _) (fun i => htxint i _) (fun j => hrxint j _)
     change (drawWorld m f hex d' hd').source.capture n = d.captureAt f n
     rw [hw']; rfl
   have hout_d' : ∀ k, d'.outAt f r k = d.outAt f r k + extendDelta m δ (m.host r) := fun k => by
-    have hw' := drawWorld_gaugeShift hex hd (extendDelta m δ) (extendDelta_sender m δ) hδ_sp (fun i j => hint i j _)
+    have hw' := drawWorld_gaugeShift hex hd (extendDelta m δ) (extendDelta_sender m δ) hδ_sp
+      (fun i j => hint i j _) (fun i => htxint i _) (fun j => hrxint j _)
     change ((drawWorld m f hex d' hd').speaker r).out k = d.outAt f r k + extendDelta m δ (m.host r)
     rw [hw']; rfl
   have hout_d₀ : ∀ k, d₀.outAt f r k = d.outAt f r k + extendDelta m δ₀ (m.host r) := fun k => by
-    have hw0 := drawWorld_gaugeShift hex hd (extendDelta m δ₀) (extendDelta_sender m δ₀) hδ₀_sp (fun i j => hint i j _)
+    have hw0 := drawWorld_gaugeShift hex hd (extendDelta m δ₀) (extendDelta_sender m δ₀) hδ₀_sp
+      (fun i j => hint i j _) (fun i => htxint i _) (fun j => hrxint j _)
     change (drawWorld m f hex d₀ hd₀ |>.speaker r).out k = d.outAt f r k + extendDelta m δ₀ (m.host r)
     rw [hw0]; rfl
   have hcap_d₀ : ∀ n, d₀.captureAt f n = d.captureAt f n := fun n => by
-    have hw0 := drawWorld_gaugeShift hex hd (extendDelta m δ₀) (extendDelta_sender m δ₀) hδ₀_sp (fun i j => hint i j _)
+    have hw0 := drawWorld_gaugeShift hex hd (extendDelta m δ₀) (extendDelta_sender m δ₀) hδ₀_sp
+      (fun i j => hint i j _) (fun i => htxint i _) (fun j => hrxint j _)
     change (drawWorld m f hex d₀ hd₀).source.capture n = d.captureAt f n
     rw [hw0]; rfl
   have hδ_abs : |extendDelta m δ (m.host r)| ≤ Rtt_max := abs_extendDelta_le_maxHostRtt hδ_box (m.host r)
@@ -1588,6 +1596,8 @@ private theorem fiber_asym_horizon_liminf_ge [Fintype H] [DecidableEq H]
     (hJ_ratio : Tendsto (fun n => (J n : ℝ) * ℓ / T n) atTop (𝓝 1))
     {d : Draw H R} (hr : d.Regular f) (hs : d.Shaped f)
     (hint : ∀ i j t, ∃ k : ℤ, d.jitterCount i j t = (k : ℝ))
+    (htxint : ∀ i t, ∃ k : ℤ, d.txJitterCount i t = (k : ℝ))
+    (hrxint : ∀ j t, ∃ k : ℤ, d.rxJitterCount j t = (k : ℝ))
     (hZpos : 0 < fiberZ m f d.edgeSplits) (hZfin : fiberZ m f d.edgeSplits < ⊤)
     (hae_good : ∀ᵐ δ ∂(fiberMeasure m f d.edgeSplits), d.gaugeShift m f (extendDelta m δ) ∉ N) :
     ENNReal.ofReal (bayesAsymRiskAt m f (syncWeights c) d.edgeSplits)
@@ -1684,7 +1694,7 @@ private theorem fiber_asym_horizon_liminf_ge [Fintype H] [DecidableEq H]
         = w.shiftHosts (extendDelta m δ)
             (hnet_of_gaugeShift hex hr (extendDelta m δ) fun i j => (hsplit_all δ hδ i j).1) :=
     fun δ hδ => drawWorld_gaugeShift hex hr (extendDelta m δ) (extendDelta_sender m δ)
-      (hsplit_all δ hδ) (fun i j => hint i j _)
+      (hsplit_all δ hδ) (fun i j => hint i j _) (fun i => htxint i _) (fun j => hrxint j _)
   have hobs_meas : ∀ n, Measurable fun δ : NonSender m → ℝ =>
       asymHorizonObs m f c u C_lvl ℓ S G (J n) (T n) (d.gaugeShift m f (extendDelta m δ))
         / ENNReal.ofReal (T n) := fun n => by
@@ -2389,7 +2399,7 @@ private theorem fiber_asym_horizon_liminf_ge [Fintype H] [DecidableEq H]
               intro r
               have hsp := speaker_unplayed_duration_le hex hR hr τ lookahead c (C_lvl := C_lvl) hu0 hu1 hpos hC_sync hframes
                 (S := S) (G := G) (δ₀ := δ₀) (δ := δ) hδQ.1 (hsplit_all δ₀ hδ₀U) (hsplit_all δ hδU)
-                hint (r := r) (J := J n) (M := M) (hT_eq n) hℓ
+                hint htxint hrxint (r := r) (J := J n) (M := M) (hT_eq n) hℓ
                 (lt_of_le_of_lt (add_le_add (houtMax_ge r) le_rfl) hJn_lo) hTn_cap
                 (hplays_δ₀ r) hstep_δ₀ (congrFun hp_d' r)
               dsimp only at hsp
@@ -2624,6 +2634,7 @@ theorem asym_horizon_liminf_ge [Fintype H] [DecidableEq H]
     congr 1; funext z
     have hne : (o z).1.1 ≠ (o z).1.2 := fun he =>
       z.2 (by rw [← (o z).2, he]; exact Sym2.mk_isDiag_iff.mpr rfl)
+    rw [m.edgeShape_orient o z]
     exact (hD.split_law _ _ hne).map_eq
   have hae_Z : ∀ᵐ ω ∂P,
       0 < fiberZ m f (D ω).edgeSplits ∧ fiberZ m f (D ω).edgeSplits < ⊤ := by
@@ -2638,8 +2649,9 @@ theorem asym_horizon_liminf_ge [Fintype H] [DecidableEq H]
       (interiorOffsets m f).indicator
           (fun d => ENNReal.ofReal (bayesAsymRiskAt m f (syncWeights c) d.edgeSplits)) (D ω)
         ≤ liminf (fun n => Φ (gn n) (D ω)) atTop := by
-    filter_upwards [hD.ae_regular, hD.ae_jitterCount_int_all, hae_Z, hae_N_fiber]
-      with ω hr hint ⟨hZpos, hZfin⟩ hNfib
+    filter_upwards [hD.ae_regular, hD.ae_jitterCount_int_all, hD.ae_txJitterCount_int_all,
+        hD.ae_rxJitterCount_int_all, hae_Z, hae_N_fiber]
+      with ω hr hint htxint hrxint ⟨hZpos, hZfin⟩ hNfib
     by_cases hmem : D ω ∈ interiorOffsets m f
     · rw [Set.indicator_of_mem hmem]
       have hrew : (fun n => Φ (gn n) (D ω))
@@ -2648,7 +2660,7 @@ theorem asym_horizon_liminf_ge [Fintype H] [DecidableEq H]
         funext fun n => by rw [hΦ_eq (hgn_m n) ω, Set.indicator_of_mem hmem]
       rw [hrew]
       exact fiber_asym_horizon_liminf_ge hex hR hu0 hu1 hℓ hpos hC_sync hτ.carriesFrames
-        hSm hGm hNok hT_eq hT_pos hT_tendsto hJ_tendsto hJ_ratio hr (hD.shaped ω) hint
+        hSm hGm hNok hT_eq hT_pos hT_tendsto hJ_tendsto hJ_ratio hr (hD.shaped ω) hint htxint hrxint
         hZpos hZfin (hNfib hmem)
     · rw [Set.indicator_of_notMem hmem]; exact zero_le
   -- Compute LHS integral `= interiorProb m f * bayesAsymRisk m f (syncWeights c)` via independence:
@@ -2751,11 +2763,11 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
     (hstep : σ.WithinStep (drawWorld m f hex d hd) lookahead u)
     (htame : ∀ r : Fin R, Tame (d.outage m.sender (m.host r)))
     (hoff : ∀ h : H, |d.offset h| ≤ f.offsetRange)
-    {J₀ J₁ J nBlk : ℕ} (hJ₀J₁ : J₀ ≤ J₁) (hJ₁J : J₁ ≤ J)
+    {J₀ J₁ J : ℕ} {nBlk : Fin R → ℕ} (hJ₀J₁ : J₀ ≤ J₁) (hJ₁J : J₁ ≤ J)
     (hJ₀_lo : allStartMax m f hR + Real.exp m.clockTolerance / m.rate < (J₀ : ℝ) * ℓ)
     (hJT : ∀ r : Fin R, ((J + M : ℕ) : ℝ) * ℓ + f.roundTrip m.sender (m.host r)
         + Real.exp m.clockTolerance / m.rate < T)
-    (hnT : allStartMax m f hR + ((nBlk * m.blockSize : ℕ) : ℝ) / (m.rate * Real.exp (-m.clockTolerance)) ≤ T)
+    (hnT : ∀ r : Fin R, allStartMax m f hR + ((nBlk r * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / (m.rate * Real.exp (-m.clockTolerance)) ≤ T)
     (hwM0 : 0 ≤ wM)
     (hwM_loc0 : 0 ≤ localMissedWeightE2E m f c u)
     (hwM_budget : wM + ℓ * e2eLevelCap m f c C_lvl ≤ effMissedWeightE2E m f c C_lvl u)
@@ -2766,7 +2778,7 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
     let wM_loc := localMissedWeightE2E m f c u
     asymHorizonObs m f c u C_lvl ℓ S G J T d
       + (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-          (if m.host r = m.sender then localHorizonObs m f wM_loc r nBlk d
+          (if m.host r = m.sender then localHorizonObs m f wM_loc r (nBlk r) d
            else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G J₀ J₁ J capR d)
       ≤ (c.sync : ℝ≥0∞) * w.accruedFrames (w.syncCost plays) T
         + (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
@@ -2831,7 +2843,7 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
       (if m.host r = m.sender then localFrameLvlSG m f c C_loc S G r T d
        else excessLvlSumSG m f c C_lvl C_tot S G r (K_r r) d)
       + ENNReal.ofReal wM_s * missedSumSG S G r (K_r r) d
-      + (if m.host r = m.sender then localHorizonObs m f wM_loc r nBlk d
+      + (if m.host r = m.sender then localHorizonObs m f wM_loc r (nBlk r) d
          else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G J₀ J₁ J capR d)
       ≤ (c.latency : ℝ≥0∞) * (∑' n, if w.source.capture n < T then
             w.latencyAt plays r n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0)
@@ -2922,7 +2934,7 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
             _ = _ := by ring
         · rw [ite_eq_right hcond]; exact zero_le
       have hloc_obs := localHorizonObs_le_accrued (wM_loc := wM_loc) hex hR hd hs σ lookahead
-        (hoff (m.host r)) hnT
+        (hoff (m.host r)) (hnT r)
       have hmiss_comb : ENNReal.ofReal wM_s + ENNReal.ofReal wM_loc = (c.missed : ℝ≥0∞) := by
         rw [← ENNReal.ofReal_add (syncMissWeight_nonneg m f c u) hwM_loc0,
           show wM_s + wM_loc = (c.missed : ℝ) by dsimp only [wM_s, wM_loc, localMissedWeightE2E]; ring,
@@ -3026,7 +3038,7 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
       have h3 : unreadyDeficitSG m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S J₀ J₁ d
           ≤ ENNReal.ofReal ((Δ₀ + ℓ) * C_tot)
               * (∑' k, if (w.speaker r).out k < T then (missedAt (plays r) k : ℝ≥0∞) else 0) := by
-        have hcap_le : d.captureAt f (m.blockSize - 1) ≤ t0 :=
+        have hcap_le : d.captureAt f (m.devBlockSize none - 1) ≤ t0 :=
           (hd.captureAt_block0_le (hoff m.sender)).trans ((le_max_left _ _).trans (le_max_left _ _))
         have hJ₁_K : (J₁ : ℝ) * ℓ + Rtt ≤ d.outAt f r K := by
           have h1' : (J₁ : ℝ) * ℓ ≤ (J : ℝ) * ℓ :=
@@ -3126,7 +3138,7 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
         ((if m.host r = m.sender then localFrameLvlSG m f c C_loc S G r T d
           else excessLvlSumSG m f c C_lvl C_tot S G r (K_r r) d)
         + ENNReal.ofReal wM_s * missedSumSG S G r (K_r r) d
-        + (if m.host r = m.sender then localHorizonObs m f wM_loc r nBlk d
+        + (if m.host r = m.sender then localHorizonObs m f wM_loc r (nBlk r) d
            else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G J₀ J₁ J capR d))
       ≤ (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
         + (c.tracking : ℝ≥0∞) * w.accruedFrames (w.trackingCost plays) T
@@ -3153,7 +3165,7 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
           rfl
   calc asymHorizonObs m f c u C_lvl ℓ S G J T d
           + (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-              (if m.host r = m.sender then localHorizonObs m f wM_loc r nBlk d
+              (if m.host r = m.sender then localHorizonObs m f wM_loc r (nBlk r) d
                else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G J₀ J₁ J capR d)
       ≤ (frameCapSyncSG m f c S G T d
             + (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
@@ -3161,7 +3173,7 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
                  else excessLvlSumSG m f c C_lvl C_tot S G r (K_r r) d)
             + ENNReal.ofReal wM_s * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, missedSumSG S G r (K_r r) d))
           + (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-              (if m.host r = m.sender then localHorizonObs m f wM_loc r nBlk d
+              (if m.host r = m.sender then localHorizonObs m f wM_loc r (nBlk r) d
                else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G J₀ J₁ J capR d) :=
         add_le_add (min_le_left _ _) le_rfl
     _ = frameCapSyncSG m f c S G T d
@@ -3169,7 +3181,7 @@ theorem asym_add_stage23_le_accrued [Fintype H] [DecidableEq H]
               ((if m.host r = m.sender then localFrameLvlSG m f c C_loc S G r T d
                 else excessLvlSumSG m f c C_lvl C_tot S G r (K_r r) d)
               + ENNReal.ofReal wM_s * missedSumSG S G r (K_r r) d
-              + (if m.host r = m.sender then localHorizonObs m f wM_loc r nBlk d
+              + (if m.host r = m.sender then localHorizonObs m f wM_loc r (nBlk r) d
                  else remoteHorizonObs m f c wM (c.discontinuities : ℝ) u C_cap C_lvl ℓ M r S G J₀ J₁ J capR d)) := by
         simp only [Finset.sum_add_distrib, ← Finset.mul_sum, mul_add]
         rw [mul_left_comm (ENNReal.ofReal wM_s) (R : ℝ≥0∞)⁻¹]

@@ -386,7 +386,7 @@ theorem ConstantDelays.withinBounds (hS : ConstantDelays m f d w) {ε : ℝ} (h�
   have h1ε : 0 < 1 - ε := by linarith
   have hinv : ∀ x, |1 / Real.exp (d.deviceLogRate x) - 1| ≤ ε / (1 - ε) := fun x =>
     abs_inv_sub_one_le (hdevices x) (by linarith)
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hS.builds.capture_kept⟩
   · intro h s t hst
     have e : (w.clock h).read t - (w.clock h).read s - (t - s)
         = (Real.exp (d.logRate h) - 1) * (t - s) := by

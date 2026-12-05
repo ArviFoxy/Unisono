@@ -20,7 +20,7 @@ it). No bound on expected cost is proved under it.
 
 In `Unisono.Spec.GenerativeWorld` a message that meets no pause takes
 exactly the least delay of its link, and no message is lost. This file
-changes that, and nothing that the review of 2026-11-25 did not ask for.
+extends that model with jitter, loss, and clock drift.
 
 ## What changes against `GenerativeWorld`
 
@@ -355,6 +355,8 @@ structure Devices (m : Told H R) (f : Member H R) (d : Draw H R) (w : World H R)
     w.source.reported b
       = (w.clock w.sender).read (w.source.capture (w.source.first b))
         + d.reportError none (w.source.capture (w.source.first b))
+  /-- The capture device overwrites no block. -/
+  capture_kept : ∀ b : ℕ, w.source.kept b = true
   /-- The playback device of speaker `r` starts when the clock of its host
   reads the start of the speaker that stands for the device. -/
   speaker_start : ∀ r : Fin R,

@@ -154,23 +154,41 @@ theorem Solution.handedNext_mono (σ : Solution H R Msg) (w : World H R) (lookah
   · rw [h]
     exact Nat.le_succ _
 
-/-- A step whose event is a handover of the frames of block `b` had the
-handover of `b` as its earliest pending event. The frames identify the
-block; the true time does not, because a host that was busy handles several
-handovers at the same true time. -/
+/-- A step whose event is a handover had the handover of some block as its
+earliest pending event. -/
+theorem Solution.exists_earliest_of_handled_handed (σ : Solution H R Msg) (w : World H R)
+    (lookahead : ℕ+) {i : ℕ} {h : H} {t : Time} {frames : List (ℕ × ℝ)} {stamp : ℝ}
+    (hi : σ.handled w lookahead i = some (h, t, .handed frames stamp)) :
+    ∃ b, earliest ((σ.states w lookahead i).key w) (σ.states w lookahead i).due
+      = some (.handed b) := by
+  unfold Solution.handled at hi
+  split at hi
+  · rename_i b' hb'
+    exact ⟨b', hb'⟩
+  · simp at hi
+  · obtain ⟨msg, -, heq⟩ := Option.map_eq_some_iff.mp hi
+    simp at heq
+  · obtain ⟨u, -, heq⟩ := Option.map_eq_some_iff.mp hi
+    simp at heq
+  · simp at hi
+
+/-- A step whose event is a handover of the frames of block `b`, a block
+that the device still has, had the handover of `b` as its earliest pending
+event. The frames identify the block; the true time does not, because a host
+that was busy handles several handovers at the same true time. -/
 theorem Solution.earliest_of_handled_handed (σ : Solution H R Msg) (w : World H R)
-    (lookahead : ℕ+) {i b : ℕ} {h : H} {t : Time} {stamp : ℝ}
+    (lookahead : ℕ+) {i b : ℕ} {h : H} {t : Time} {stamp : ℝ} (hk : w.source.kept b = true)
     (hi : σ.handled w lookahead i
-      = some (h, t, .handed ((w.source.block b).map fun k => (k, w.target k)) stamp)) :
+      = some (h, t, .handed ((w.source.brings b).map fun k => (k, w.target k)) stamp)) :
     earliest ((σ.states w lookahead i).key w) (σ.states w lookahead i).due
       = some (.handed b) := by
   unfold Solution.handled at hi
   split at hi
   · rename_i b' hb'
     simp only [Option.some.injEq, Prod.mk.injEq, Observation.handed.injEq] at hi
-    have hblock : w.source.block b' = w.source.block b := by
+    have hblock : w.source.brings b' = w.source.brings b := by
       simpa [List.map_map, Function.comp_def] using congrArg (List.map Prod.fst) hi.2.2.1
-    have hbb : b' = b := w.source.block_injective hblock
+    have hbb : b' = b := CaptureDevice.eq_of_brings_eq hk hblock
     rw [hb', hbb]
   · simp at hi
   · obtain ⟨msg, -, heq⟩ := Option.map_eq_some_iff.mp hi
@@ -225,7 +243,7 @@ theorem Solution.handled_of_handed (σ : Solution H R Msg) (w : World H R) (look
     (hearly : earliest ((σ.states w lookahead n).key w) (σ.states w lookahead n).due
       = some (.handed b)) :
     σ.handled w lookahead n = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)) := by
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) := by
   unfold Solution.handled
   rw [hearly]
 

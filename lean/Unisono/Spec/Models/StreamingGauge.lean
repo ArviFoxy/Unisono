@@ -195,6 +195,26 @@ theorem Draw.jitter_gaugeShift {m : Told H R} (f : Member m) (Δ : H → ℝ) (d
   have hu : u + Δ i + -Δ i = u := by ring
   rw [hu, hk, Int.floor_sub_intCast, Int.floor_intCast, sub_add_cancel]
 
+theorem Draw.txJitter_gaugeShift {m : Told H R} (f : Member m) (Δ : H → ℝ) (d : Draw H R)
+    {i : H} (hint : ∃ k : ℤ, d.txJitterCount i (-Δ i) = (k : ℝ)) (u : Time) :
+    (d.gaugeShift m f Δ).txJitter i (u + Δ i) = d.txJitter i u := by
+  obtain ⟨k, hk⟩ := hint
+  unfold Draw.txJitter redrawn Draw.gaugeShift Draw.shiftBy Draw.shiftIndep
+    Draw.shiftJitterLevels
+  dsimp only
+  have hu : u + Δ i + -Δ i = u := by ring
+  rw [hu, hk, Int.floor_sub_intCast, Int.floor_intCast, sub_add_cancel]
+
+theorem Draw.rxJitter_gaugeShift {m : Told H R} (f : Member m) (Δ : H → ℝ) (d : Draw H R)
+    {j : H} (hint : ∃ k : ℤ, d.rxJitterCount j (-Δ j) = (k : ℝ)) (u : Time) :
+    (d.gaugeShift m f Δ).rxJitter j (u + Δ j) = d.rxJitter j u := by
+  obtain ⟨k, hk⟩ := hint
+  unfold Draw.rxJitter redrawn Draw.gaugeShift Draw.shiftBy Draw.shiftIndep
+    Draw.shiftJitterLevels
+  dsimp only
+  have hu : u + Δ j + -Δ j = u := by ring
+  rw [hu, hk, Int.floor_sub_intCast, Int.floor_intCast, sub_add_cancel]
+
 /-! ## Regularity of `gaugeShift` -/
 
 private theorem tame_shift_sub {X : Time → ℝ} (ht : GenerativeWorld.Tame X)
@@ -230,6 +250,9 @@ theorem Draw.Regular.gaugeShift {m : Told H R} {f : Member m} {d : Draw H R}
     (hr.deviceWander_continuous x k).comp (continuous_id.add continuous_const)
   deviceJitter_nonneg x b := hr.deviceJitter_nonneg x b
   jitter_nonneg i j n := hr.jitter_nonneg i j _
+  txJitter_nonneg h n := hr.txJitter_nonneg h _
+  rxJitter_nonneg h n := hr.rxJitter_nonneg h _
+  pktJitter_nonneg i j q := hr.pktJitter_nonneg i j q
   linkPaused_monotone i j a b hab := by
     dsimp only [Draw.gaugeShift, Draw.shiftBy, Draw.shiftIndep, Draw.shiftJitterLevels]
     exact sub_le_sub_right (hr.linkPaused_monotone i j (by linarith)) _
@@ -250,7 +273,8 @@ theorem hnet_of_gaugeShift {m : Told H R} {f : Member m}
   intro i j s q a _
   have hB := drawWorld_builds m f hex d hr
   rw [hB.reach]
-  unfold Draw.reaches Draw.released Draw.leaves
+  have hrx : 0 ≤ d.rxJitter j (d.arrivesAtRx f i j s q) := hr.rxJitter_nonneg j _
+  unfold Draw.reaches Draw.arrivesAtRx Draw.released Draw.leaves at hrx ⊢
   have hb1 : 0 ≤ GenerativeWorld.backlog (d.hostPaused i) s := backlog_nonneg _ _
   have hb2 : 0 ≤ GenerativeWorld.backlog (d.linkPaused i j)
       (s + GenerativeWorld.backlog (d.hostPaused i) s) := backlog_nonneg _ _
@@ -258,6 +282,37 @@ theorem hnet_of_gaugeShift {m : Told H R} {f : Member m}
       (s + GenerativeWorld.backlog (d.hostPaused i) s
         + GenerativeWorld.backlog (d.linkPaused i j)
             (s + GenerativeWorld.backlog (d.hostPaused i) s)) := hr.jitter_nonneg i j _
+  have hsb : 0 ≤ f.stormCoupling i j * GenerativeWorld.backlog (d.mediumStorm i)
+      (s + GenerativeWorld.backlog (d.hostPaused i) s) :=
+    mul_nonneg (f.stormCoupling_nonneg i j) (backlog_nonneg _ _)
+  have hchb : 0 ≤ f.channelCoupling i j * GenerativeWorld.backlog d.channelStorm
+      (d.channelTime f i s) :=
+    mul_nonneg (f.channelCoupling_nonneg i j) (backlog_nonneg _ _)
+  have hjs : 0 ≤ (1 + (if 0 < GenerativeWorld.backlog (d.mediumStorm i)
+          (s + GenerativeWorld.backlog (d.hostPaused i) s)
+        then f.stormJitterFactor i j else 0)
+      + (if 0 < GenerativeWorld.backlog d.channelStorm (d.channelTime f i s)
+        then f.channelJitterFactor i j else 0))
+      * d.jitter i j
+          (s + GenerativeWorld.backlog (d.hostPaused i) s
+            + GenerativeWorld.backlog (d.linkPaused i j)
+                (s + GenerativeWorld.backlog (d.hostPaused i) s)) := by
+    refine mul_nonneg ?_ hj
+    have hsf : 0 ≤ if 0 < GenerativeWorld.backlog (d.mediumStorm i)
+          (s + GenerativeWorld.backlog (d.hostPaused i) s)
+        then f.stormJitterFactor i j else 0 := by
+      split_ifs
+      · exact f.stormJitterFactor_nonneg i j
+      · exact le_rfl
+    have hcf : 0 ≤ if 0 < GenerativeWorld.backlog d.channelStorm (d.channelTime f i s)
+        then f.channelJitterFactor i j else 0 := by
+      split_ifs
+      · exact f.channelJitterFactor_nonneg i j
+      · exact le_rfl
+    linarith
+  have htx : 0 ≤ d.txJitter i (s + GenerativeWorld.backlog (d.hostPaused i) s) :=
+    hr.txJitter_nonneg i _
+  have hpkt : 0 ≤ d.pktJitter i j q := hr.pktJitter_nonneg i j q
   have hrt : 0 < f.roundTrip i j := f.roundTrip_pos i j
   have hsp : 0 < (d.split i j + (Δ j - Δ i) / f.roundTrip i j) * f.roundTrip i j :=
     mul_pos (hsplit i j) hrt
@@ -265,6 +320,7 @@ theorem hnet_of_gaugeShift {m : Told H R} {f : Member m}
       = d.split i j * f.roundTrip i j + (Δ j - Δ i) := by
     field_simp [hrt.ne']
   rw [hsp'] at hsp
+  dsimp only at *
   linarith
 
 /-- **The shifted world `(drawWorld m f hex d hr).shiftHosts Δ hnet` is built from
@@ -273,7 +329,9 @@ theorem builds_gaugeShift {m : Told H R} {f : Member m}
     (hex : ∀ h, h = m.sender ∨ ∃ r, m.host r = h) {d : Draw H R}
     (hr : d.Regular f) (Δ : H → ℝ) (hΔs : Δ m.sender = 0)
     (hsplit : ∀ i j, 0 < d.split i j + (Δ j - Δ i) / f.roundTrip i j)
-    (hint : ∀ i j, ∃ k : ℤ, d.jitterCount i j (-Δ i) = (k : ℝ)) :
+    (hint : ∀ i j, ∃ k : ℤ, d.jitterCount i j (-Δ i) = (k : ℝ))
+    (htxint : ∀ h, ∃ k : ℤ, d.txJitterCount h (-Δ h) = (k : ℝ))
+    (hrxint : ∀ h, ∃ k : ℤ, d.rxJitterCount h (-Δ h) = (k : ℝ)) :
     Builds m f (d.gaugeShift m f Δ)
       ((drawWorld m f hex d hr).shiftHosts Δ (hnet_of_gaugeShift hex hr Δ hsplit)) := by
   set w := drawWorld m f hex d hr
@@ -293,27 +351,63 @@ theorem builds_gaugeShift {m : Told H R} {f : Member m}
       GenerativeWorld.backlog (fun u => d.linkPaused i j (u + -Δ i) - d.linkPaused i j (-Δ i))
         (d.leaves i (s - Δ i) + Δ i) = _
     rw [h1]; ring
-  have hreaches : ∀ i j s, d'.reaches f i j s = d.reaches f i j (s - Δ i) + Δ j := fun i j s => by
-    unfold Draw.reaches
-    rw [hrel i j s, d.jitter_gaugeShift f Δ (hint i j)]
-    have hrt : f.roundTrip i j ≠ 0 := (f.roundTrip_pos i j).ne'
-    dsimp only [d', Draw.gaugeShift]
-    field_simp [hrt]
-    ring
-  have hobs : ∀ i j s, d'.observed f i j s = d.observed f i j (s - Δ i) + Δ j := fun i j s => by
-    unfold Draw.observed
-    rw [hreaches i j s]
-    have h1 := backlog_shift_sub (d.hostPaused j) (Δ j) (d.reaches f i j (s - Δ i))
-    change d.reaches f i j (s - Δ i) + Δ j +
-      GenerativeWorld.backlog (fun u => d.hostPaused j (u + -Δ j) - d.hostPaused j (-Δ j))
-        (d.reaches f i j (s - Δ i) + Δ j) = _
-    rw [h1]; ring
-  have hlost : ∀ i j s q, d'.lost i j s q ↔ d.lost i j (s - Δ i) q := fun i j s q => by
+  have hstorm : ∀ i s,
+      GenerativeWorld.backlog (d'.mediumStorm i) (d'.leaves i s)
+        = GenerativeWorld.backlog (d.mediumStorm i) (d.leaves i (s - Δ i)) := fun i s => by
+    rw [hleaves i s]
+    exact backlog_shift_sub (d.mediumStorm i) (Δ i) (d.leaves i (s - Δ i))
+  have hsloss : ∀ i j s,
+      GenerativeWorld.backlog (d'.stormLoss i j) (d'.leaves i s)
+        = GenerativeWorld.backlog (d.stormLoss i j) (d.leaves i (s - Δ i)) := fun i j s => by
+    rw [hleaves i s]
+    exact backlog_shift_sub (d.stormLoss i j) (Δ i) (d.leaves i (s - Δ i))
+  have hcht : ∀ i s, d'.channelTime f i s = d.channelTime f i (s - Δ i) + Δ m.sender :=
+    fun i s => by
+      unfold Draw.channelTime
+      rw [hleaves i s]
+      have hrt : f.roundTrip i m.sender ≠ 0 := (f.roundTrip_pos i m.sender).ne'
+      dsimp only [d', Draw.gaugeShift]
+      field_simp [hrt]
+      ring
+  have hchstorm : ∀ i s,
+      GenerativeWorld.backlog d'.channelStorm (d'.channelTime f i s)
+        = GenerativeWorld.backlog d.channelStorm (d.channelTime f i (s - Δ i)) := fun i s => by
+    rw [hcht i s]
+    exact backlog_shift_sub d.channelStorm (Δ m.sender) (d.channelTime f i (s - Δ i))
+  have harrives : ∀ i j s q, d'.arrivesAtRx f i j s q = d.arrivesAtRx f i j (s - Δ i) q + Δ j :=
+    fun i j s q => by
+      unfold Draw.arrivesAtRx
+      dsimp only
+      rw [hstorm i s, hchstorm i s, hrel i j s, hleaves i s, d.jitter_gaugeShift f Δ (hint i j),
+        d.txJitter_gaugeShift f Δ (htxint i)]
+      have hpkt : d'.pktJitter i j q = d.pktJitter i j q := rfl
+      rw [hpkt]
+      have hrt : f.roundTrip i j ≠ 0 := (f.roundTrip_pos i j).ne'
+      dsimp only [d', Draw.gaugeShift]
+      field_simp [hrt]
+      ring
+  have hreaches : ∀ i j s q, d'.reaches f i j s q = d.reaches f i j (s - Δ i) q + Δ j :=
+    fun i j s q => by
+      unfold Draw.reaches
+      rw [harrives i j s q, d.rxJitter_gaugeShift f Δ (hrxint j)]
+      ring
+  have hobs : ∀ i j s q, d'.observed f i j s q = d.observed f i j (s - Δ i) q + Δ j :=
+    fun i j s q => by
+      unfold Draw.observed
+      rw [hreaches i j s q]
+      have h1 := backlog_shift_sub (d.hostPaused j) (Δ j) (d.reaches f i j (s - Δ i) q)
+      change d.reaches f i j (s - Δ i) q + Δ j +
+        GenerativeWorld.backlog (fun u => d.hostPaused j (u + -Δ j) - d.hostPaused j (-Δ j))
+          (d.reaches f i j (s - Δ i) q + Δ j) = _
+      rw [h1]; ring
+  have hlost : ∀ i j s q, d'.lost f i j s q ↔ d.lost f i j (s - Δ i) q := fun i j s q => by
     unfold Draw.lost
-    rw [hrel i j s]
+    rw [hstorm i s, hchstorm i s, hsloss i j s, hrel i j s]
     have h1 := backlog_shift_sub (d.outage i j) (Δ i) (d.released i j (s - Δ i))
+    have h2 : d'.dropped i j q = d.dropped i j q := rfl
+    rw [h2]
     change 0 < GenerativeWorld.backlog (fun u => d.outage i j (u + -Δ i) - d.outage i j (-Δ i))
-        (d.released i j (s - Δ i) + Δ i) ∨ d.dropped i j q = true ↔ _
+        (d.released i j (s - Δ i) + Δ i) ∨ _ ↔ _
     rw [h1]
   refine
     { rate_eq := hB.rate_eq
@@ -352,15 +446,31 @@ theorem builds_gaugeShift {m : Told H R} {f : Member m}
         rw [hbl]
         exact h1
       capture_reported := fun b => by
-        change w.source.reported b = (w.clock w.sender).read (w.source.capture (w.source.first b) - Δ w.sender)
-          + d'.reportError none (w.source.capture (w.source.first b))
-        have hre : d'.reportError none (w.source.capture (w.source.first b))
-            = d.reportError none (w.source.capture (w.source.first b)) := by
+        set q := fifoMax (fun b' => w.source.capture (w.source.first (b' + 1) - 1)
+          + d.deviceJitter none b') b
+        have hbl : GenerativeWorld.backlog (d'.hostPaused w.sender) q
+            = GenerativeWorld.backlog (d.hostPaused w.sender) q := by
+          have h0 := backlog_shift_sub (d.hostPaused w.sender) (Δ w.sender) q
+          rw [hB.sender_eq, hΔs, add_zero] at h0
+          change GenerativeWorld.backlog
+              (fun u => d.hostPaused w.sender (u + -Δ w.sender)
+                - d.hostPaused w.sender (-Δ w.sender)) q
+            = GenerativeWorld.backlog (d.hostPaused w.sender) q
+          rw [hB.sender_eq, hΔs]
+          exact h0
+        have hre : d'.totalReportError none b (w.source.capture (w.source.first b))
+            = d.totalReportError none b (w.source.capture (w.source.first b)) := by
+          unfold Draw.totalReportError
           dsimp only [d', Draw.gaugeShift, Draw.shiftBy, Draw.shiftIndep, Draw.shiftJitterLevels,
             Told.deviceHost]
           rw [hΔs, neg_zero, add_zero]
-        rw [hB.sender_eq, hΔs, sub_zero, ← hB.sender_eq, hre]
+        change w.source.reported b
+          = (w.clock w.sender).read (w.source.capture (w.source.first b) - Δ w.sender)
+            + d'.totalReportError none b (w.source.capture (w.source.first b))
+            + f.pauseReportBias none * GenerativeWorld.backlog (d'.hostPaused w.sender) q
+        rw [hB.sender_eq, hΔs, sub_zero, ← hB.sender_eq, hre, hbl]
         exact hB.capture_reported b
+      capture_kept := hB.capture_kept
       speaker_start := fun r => by
         change (w.clock (w.host r)).read ((w.speaker r).out 0 + Δ (w.host r) - Δ (w.host r))
           = f.speakerStart (m.device r)
@@ -384,7 +494,7 @@ theorem builds_gaugeShift {m : Told H R} {f : Member m}
           rw [m.deviceHost_some_device r, ← hB.host_eq] at h1
           change d'.deviceReading f (some (m.device r))
               ((w.speaker r).out ((w.speaker r).first b') + Δ (w.host r))
-            - d'.deviceReading f (some (m.device r)) (ρ b' + Δ (w.host r)) = m.lead
+            - d'.deviceReading f (some (m.device r)) (ρ b' + Δ (w.host r)) = m.speakerLead r
           rw [h1]
           exact hρ b' hb'
         · dsimp only at hq ⊢
@@ -406,43 +516,81 @@ theorem builds_gaugeShift {m : Told H R} {f : Member m}
                     - d.hostPaused (w.host r) (-Δ (w.host r)))
                   (fifoMax (fun b' => ρ b' + d.deviceJitter (some (m.device r)) b') b + Δ (w.host r))
           rw [hbl, hq]; ring
-      speaker_reported := fun r b => by
+      speaker_reported := fun r b ρ' hρ' => by
+        let ρ : ℕ → Time := fun b' => ρ' b' - Δ (w.host r)
+        have hρ : ∀ b' ≤ b,
+            d.deviceReading f (some (m.device r)) ((w.speaker r).out ((w.speaker r).first b'))
+              - d.deviceReading f (some (m.device r)) (ρ b') = m.speakerLead r := fun b' hb' => by
+          have h1 := d.deviceReading_sub_gaugeShift hr Δ (some (m.device r))
+            (ρ b') ((w.speaker r).out ((w.speaker r).first b'))
+          rw [m.deviceHost_some_device r, ← hB.host_eq] at h1
+          have hρ'b : ρ b' + Δ (w.host r) = ρ' b' := sub_add_cancel _ _
+          rw [hρ'b] at h1
+          rw [← h1]
+          exact hρ' b' hb'
+        have hfm : fifoMax (fun b' => ρ' b' + d'.deviceJitter (some (m.device r)) b') b
+            = fifoMax (fun b' => ρ b' + d.deviceJitter (some (m.device r)) b') b
+              + Δ (w.host r) := by
+          have heq : (fun b' => ρ' b' + d'.deviceJitter (some (m.device r)) b')
+              = fun b' => (ρ b' + d.deviceJitter (some (m.device r)) b') + Δ (w.host r) := by
+            funext b'
+            dsimp only [ρ, d', Draw.gaugeShift, Draw.shiftBy, Draw.shiftIndep,
+              Draw.shiftJitterLevels]
+            ring
+          rw [heq, fifoMax_add_const]
+        have hbl : GenerativeWorld.backlog (d'.hostPaused (w.host r))
+              (fifoMax (fun b' => ρ' b' + d'.deviceJitter (some (m.device r)) b') b)
+            = GenerativeWorld.backlog (d.hostPaused (w.host r))
+                (fifoMax (fun b' => ρ b' + d.deviceJitter (some (m.device r)) b') b) := by
+          rw [hfm]
+          exact backlog_shift_sub (d.hostPaused (w.host r)) (Δ (w.host r))
+            (fifoMax (fun b' => ρ b' + d.deviceJitter (some (m.device r)) b') b)
+        have hre : d'.totalReportError (some (m.device r)) b
+              ((w.speaker r).out ((w.speaker r).first b) + Δ (w.host r))
+            = d.totalReportError (some (m.device r)) b
+                ((w.speaker r).out ((w.speaker r).first b)) := by
+          unfold Draw.totalReportError
+          dsimp only [d', Draw.gaugeShift, Draw.shiftBy, Draw.shiftIndep, Draw.shiftJitterLevels]
+          rw [m.deviceHost_some_device r, ← hB.host_eq]
+          have harg : (w.speaker r).out ((w.speaker r).first b) + Δ (w.host r) + -Δ (w.host r)
+              = (w.speaker r).out ((w.speaker r).first b) := by ring
+          rw [harg]
         change (w.speaker r).reported b
           = (w.clock (w.host r)).read ((w.speaker r).out ((w.speaker r).first b) + Δ (w.host r)
               - Δ (w.host r))
-            + d'.reportError (some (m.device r)) ((w.speaker r).out ((w.speaker r).first b) + Δ (w.host r))
-        have hre : d'.reportError (some (m.device r))
-              ((w.speaker r).out ((w.speaker r).first b) + Δ (w.host r))
-            = d.reportError (some (m.device r)) ((w.speaker r).out ((w.speaker r).first b)) := by
-          dsimp only [d', Draw.gaugeShift, Draw.shiftBy, Draw.shiftIndep, Draw.shiftJitterLevels]
-          rw [m.deviceHost_some_device r, ← hB.host_eq]
-          congr 1; ring
-        rw [add_sub_cancel_right, hre]
-        exact hB.speaker_reported r b
+            + d'.totalReportError (some (m.device r)) b
+                ((w.speaker r).out ((w.speaker r).first b) + Δ (w.host r))
+            + f.pauseReportBias (some (m.device r))
+              * GenerativeWorld.backlog (d'.hostPaused (w.host r))
+                  (fifoMax (fun b' => ρ' b' + d'.deviceJitter (some (m.device r)) b') b)
+        rw [add_sub_cancel_right, hre, hbl]
+        exact hB.speaker_reported r b ρ hρ
       target_eq := hB.target_eq
       deliver := fun i j s q => by
         change (w.network.deliver i j (s - Δ i) q).map (· + Δ j) = d'.delivery f i j s q
         rw [hB.deliver]
         unfold Draw.delivery
-        by_cases hL : d.lost i j (s - Δ i) q
-        · have hL' : d'.lost i j s q := (hlost i j s q).mpr hL
+        by_cases hL : d.lost f i j (s - Δ i) q
+        · have hL' : d'.lost f i j s q := (hlost i j s q).mpr hL
           simp [hL, hL']
-        · have hL' : ¬ d'.lost i j s q := mt (hlost i j s q).mp hL
-          simp [hL, hL', hobs i j s]
+        · have hL' : ¬ d'.lost f i j s q := mt (hlost i j s q).mp hL
+          simp [hL, hL', hobs i j s q]
       reach := fun i j s q => by
-        change w.network.reach i j (s - Δ i) q + Δ j = d'.reaches f i j s
-        rw [hB.reach, hreaches i j s] }
+        change w.network.reach i j (s - Δ i) q + Δ j = d'.reaches f i j s q
+        rw [hB.reach, hreaches i j s q] }
 
 /-- **Exact identity `drawWorld (d.gaugeShift Δ) = (drawWorld d).shiftHosts Δ`.** -/
 theorem drawWorld_gaugeShift {m : Told H R} {f : Member m}
     (hex : ∀ h, h = m.sender ∨ ∃ r, m.host r = h) {d : Draw H R}
     (hr : d.Regular f) (Δ : H → ℝ) (hΔs : Δ m.sender = 0)
     (hsplit : ∀ i j, d.split i j + (Δ j - Δ i) / f.roundTrip i j ∈ Set.Ioo (0 : ℝ) 1)
-    (hint : ∀ i j, ∃ k : ℤ, d.jitterCount i j (-Δ i) = (k : ℝ)) :
+    (hint : ∀ i j, ∃ k : ℤ, d.jitterCount i j (-Δ i) = (k : ℝ))
+    (htxint : ∀ h, ∃ k : ℤ, d.txJitterCount h (-Δ h) = (k : ℝ))
+    (hrxint : ∀ h, ∃ k : ℤ, d.rxJitterCount h (-Δ h) = (k : ℝ)) :
     drawWorld m f hex (d.gaugeShift m f Δ) (hr.gaugeShift Δ hsplit)
       = (drawWorld m f hex d hr).shiftHosts Δ
           (hnet_of_gaugeShift hex hr Δ fun i j => (hsplit i j).1) :=
-  ((builds_gaugeShift hex hr Δ hΔs (fun i j => (hsplit i j).1) hint).eq_drawWorld hex
+  ((builds_gaugeShift hex hr Δ hΔs (fun i j => (hsplit i j).1) hint htxint hrxint).eq_drawWorld hex
     (hr.gaugeShift Δ hsplit)).symm
 
 /-- **Every causal solution (star or peer!) plays identically in `d` and
@@ -453,12 +601,14 @@ theorem Solution.plays_gaugeShift_eq [DecidableEq H] {Msg : Type}
     (hr : d.Regular f) (lookahead : ℕ+) (Δ : H → ℝ) (hΔs : Δ m.sender = 0)
     (hsplit : ∀ i j, d.split i j + (Δ j - Δ i) / f.roundTrip i j ∈ Set.Ioo (0 : ℝ) 1)
     (hint : ∀ i j, ∃ k : ℤ, d.jitterCount i j (-Δ i) = (k : ℝ))
+    (htxint : ∀ h, ∃ k : ℤ, d.txJitterCount h (-Δ h) = (k : ℝ))
+    (hrxint : ∀ h, ∃ k : ℤ, d.rxJitterCount h (-Δ h) = (k : ℝ))
     (hprog₁ : ∀ T : Time, ∃ n, T < σ.eventTime (drawWorld m f hex d hr) lookahead n)
     (hprog₂ : ∀ T : Time, ∃ n, T < σ.eventTime
       (drawWorld m f hex (d.gaugeShift m f Δ) (hr.gaugeShift Δ hsplit)) lookahead n) :
     σ.plays (drawWorld m f hex (d.gaugeShift m f Δ) (hr.gaugeShift Δ hsplit)) lookahead
       = σ.plays (drawWorld m f hex d hr) lookahead := by
-  have heq := drawWorld_gaugeShift hex hr Δ hΔs hsplit hint
+  have heq := drawWorld_gaugeShift hex hr Δ hΔs hsplit hint htxint hrxint
   rw [heq] at hprog₂ ⊢
   exact σ.plays_shiftHosts (drawWorld m f hex d hr) lookahead Δ
     (by rw [(drawWorld_builds m f hex d hr).sender_eq]; exact hΔs)

@@ -443,6 +443,7 @@ def idealWorld (m : GenerativeWorld H R) (f : Member H R)
       first_strictMono := fun _ _ hab => Nat.mul_lt_mul_of_pos_right hab m.blockSize_pos
       handed := fun b =>
         f.captureStart - offset m.sender + (((b + 1) * m.blockSize - 1 : ℕ) : ℝ) / m.rate
+      kept := fun _ => true
       handed_mono := StrictMono.monotone fun a b hab => by
         have hlt : (a + 1) * m.blockSize - 1 < (b + 1) * m.blockSize - 1 := by
           have h1 : (a + 1) * m.blockSize < (b + 1) * m.blockSize :=
@@ -520,6 +521,7 @@ theorem idealWorld_builds (m : GenerativeWorld H R) (f : Member H R)
     rw [herr]
     simp only [idealWorld]
     ring
+  capture_kept := fun _ => rfl
   speaker_start := fun r => by
     simp only [idealWorld, Nat.cast_zero, zero_div]
     ring

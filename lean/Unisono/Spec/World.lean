@@ -20,7 +20,10 @@ sees the world only through what its hosts observe (`Unisono.Spec.Solution`).
   true time `capture n` and hands the frames to its host in blocks. The
   host handles the handover of block `b` at true time `handed b`, when the
   block's last frame is captured or later: a host that is busy handles its
-  events late.
+  events late. The device keeps the blocks that its host has not yet taken in
+  a buffer of finite size. When the host is so late that the buffer is full,
+  the device overwrites the oldest of them: the handover of such a block
+  brings no frames, and no host ever has them.
 * **Speaker `r`** is a playback device. Its output sample `k` leaves the
   device at true time `out k`. The device requests its output samples from
   its host in blocks. The host handles the request of block `b` at true
@@ -82,6 +85,11 @@ structure CaptureDevice where
   its host's clock: when the block's first frame was captured. It need not
   be exact. -/
   reported : ℕ → ℝ
+  /-- Whether the device still has block `b` when its host handles the
+  handover of the block. The device has overwritten a block that it does not
+  have any more; the handover of that block brings no frames
+  (`CaptureDevice.brings`). -/
+  kept : ℕ → Bool
 
 /-- The playback device of a speaker. Output samples are numbered from zero,
 the first one after the speaker starts. -/

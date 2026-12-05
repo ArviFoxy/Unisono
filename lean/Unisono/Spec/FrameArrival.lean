@@ -100,7 +100,7 @@ theorem Solution.frame_times_of_earliest (σ : Solution H R Msg) (w : World H R)
         obtain ⟨b', hh, ht, hfr, -⟩ := σ.handled_handed w lookahead hk
         have hnb : n ∈ w.source.block b' := by
           rw [hfr] at hn
-          simpa [Observation.frames] using hn
+          exact (CaptureDevice.mem_brings.1 (by simpa [Observation.frames] using hn)).2
         have hbb : b = b' := w.source.block_unique hb hnb
         rw [ite_eq_left hh, hbb, ht]
       | asked r outputs stamp => simp [Observation.frames] at hn

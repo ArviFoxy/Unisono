@@ -124,6 +124,74 @@ def Solution (H : Type) (R : ℕ) (Msg : Type) : Type :=
 def CaptureDevice.block (d : CaptureDevice) (b : ℕ) : List ℕ :=
   List.range' (d.first b) (d.first (b + 1) - d.first b)
 
+/-- The frames that the handover of block `b` of the capture device brings: the
+frames of the block when the device still has it, and none when the device has
+overwritten it. -/
+def CaptureDevice.brings (d : CaptureDevice) (b : ℕ) : List ℕ :=
+  if d.kept b then d.block b else []
+
+/-- The handover of a block that the device still has brings the block's frames. -/
+theorem CaptureDevice.brings_of_kept {d : CaptureDevice} {b : ℕ} (h : d.kept b = true) :
+    d.brings b = d.block b := by
+  unfold CaptureDevice.brings; rw [ite_eq_left h]
+
+/-- The handover of a block that the device has overwritten brings no frames. -/
+theorem CaptureDevice.brings_of_not_kept {d : CaptureDevice} {b : ℕ} (h : d.kept b = false) :
+    d.brings b = [] := by
+  unfold CaptureDevice.brings; simp [h]
+
+/-- A frame that a handover brings: the device still has the block, and the frame is one of
+the block's. -/
+theorem CaptureDevice.mem_brings {d : CaptureDevice} {b n : ℕ} :
+    n ∈ d.brings b ↔ d.kept b = true ∧ n ∈ d.block b := by
+  unfold CaptureDevice.brings
+  split_ifs with h
+  · simp [h]
+  · simp [h]
+
+/-- A block of the capture device begins with its first frame. -/
+theorem CaptureDevice.head?_block (d : CaptureDevice) (b : ℕ) :
+    (d.block b).head? = some (d.first b) := by
+  unfold CaptureDevice.block
+  have hlt := d.first_strictMono (Nat.lt_succ_self b)
+  obtain ⟨len, hlen⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.sub_ne_zero_of_lt hlt)
+  rw [hlen]
+  rfl
+
+/-- A handover that brings a frame is of a block that the device still has, and its first
+frame is the block's first frame. -/
+theorem CaptureDevice.of_head?_brings {d : CaptureDevice} {b x : ℕ}
+    (h : (d.brings b).head? = some x) : d.kept b = true ∧ x = d.first b := by
+  unfold CaptureDevice.brings at h
+  split_ifs at h with hk
+  · rw [d.head?_block b] at h
+    exact ⟨hk, (Option.some.inj h).symm⟩
+  · simp at h
+
+/-- A handover whose frames, each paired with a value, begin with a pair is of a block that
+the device still has, and the pair's frame is the block's first frame. -/
+theorem CaptureDevice.of_head?_brings_map {d : CaptureDevice} {b : ℕ} {α : Type} {g : ℕ → α}
+    {x : ℕ × α} (h : ((d.brings b).map fun k => (k, g k)).head? = some x) :
+    d.kept b = true ∧ x.1 = d.first b := by
+  rw [List.head?_map] at h
+  obtain ⟨y, hy, rfl⟩ := Option.map_eq_some_iff.mp h
+  exact CaptureDevice.of_head?_brings hy
+
+/-- The handover of a block that the device still has identifies the block by the frames it
+brings. -/
+theorem CaptureDevice.eq_of_brings_eq {d : CaptureDevice} {a b : ℕ} (hb : d.kept b = true)
+    (hab : d.brings a = d.brings b) : a = b := by
+  have h1 : (d.brings a).head? = some (d.first b) := by
+    rw [hab, CaptureDevice.brings_of_kept hb, d.head?_block b]
+  exact d.first_strictMono.injective (CaptureDevice.of_head?_brings h1).2.symm
+
+/-- A device that overwrites no block: every handover brings its block. -/
+def CaptureDevice.KeepsAll (d : CaptureDevice) : Prop := ∀ b, d.kept b = true
+
+/-- The handover of a block of a device that overwrites no block brings the block's frames. -/
+theorem CaptureDevice.KeepsAll.brings_eq {d : CaptureDevice} (h : d.KeepsAll) (b : ℕ) :
+    d.brings b = d.block b := CaptureDevice.brings_of_kept (h b)
+
 /-- The output samples of block `b` of a playback device. -/
 def PlaybackDevice.block (d : PlaybackDevice) (b : ℕ) : List ℕ :=
   List.range' (d.first b) (d.first (b + 1) - d.first b)
@@ -306,7 +374,7 @@ def step : State H R Msg :=
   match earliest (st.key w) st.due with
   | some (.handed b) =>
       { st.handle σ w lookahead w.sender (w.source.handed b)
-          (.handed ((w.source.block b).map fun n => (n, w.target n)) (w.source.reported b)) with
+          (.handed ((w.source.brings b).map fun n => (n, w.target n)) (w.source.reported b)) with
         handedNext := b + 1 }
   | some (.asked r b) =>
       { st.handle σ w lookahead (w.host r) ((w.speaker r).asked b)

@@ -344,12 +344,12 @@ def announcedAt (q : LevelSettings) (share : ℝ) (kn : KnotSettings) (b : ℕ) 
     (σ.handoverView w lookahead b) (w.source.first b)
 
 /-- The sender's view just before it handles the handover of block `b`. -/
-theorem handoverView_dropLast {i b : ℕ}
+theorem handoverView_dropLast {i b : ℕ} (hkeep : w.source.KeepsAll)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     (σ.handoverView w lookahead b).dropLast = (σ.states w lookahead i).views w.sender
       ∧ (σ.handoverView w lookahead b).getLast? = some (w.handedEvent b) := by
-  rw [σ.handoverView_eq w lookahead hi]
+  rw [σ.handoverView_eq w lookahead (hkeep _) hi]
   exact ⟨List.dropLast_concat, by simp⟩
 
 /-- **What the rule announces at a handover.** When the run handles the
@@ -357,19 +357,20 @@ handover of block `b`: the level that the rule has reached, and the slope
 toward its aim within the limit for the block's time from one frame to the
 next on the schedule of the knots. -/
 theorem announcedAt_eq (q : LevelSettings) (share : ℝ) (kn : KnotSettings) {i b : ℕ}
+    (hkeep : w.source.KeepsAll)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     announcedAt σ w lookahead q share kn b
       = ((knotLevelState q share kn ((σ.states w lookahead i).views w.sender)).level,
         knotSlope q share
           (knotLevelState q share kn ((σ.states w lookahead i).views w.sender)).aim
           (knotLevelState q share kn ((σ.states w lookahead i).views w.sender)).level
           (w.blockLength b) (w.knotPeriod kn b)) := by
-  obtain ⟨hdrop, hlast⟩ := handoverView_dropLast σ w lookahead hi
-  have hE := σ.earliest_of_handled_handed w lookahead hi
+  obtain ⟨hdrop, hlast⟩ := handoverView_dropLast σ w lookahead hkeep hi
+  have hE := σ.earliest_of_handled_handed w lookahead (hkeep b) hi
   obtain ⟨hn, -⟩ := σ.handedNext_of_earliest w lookahead hE
-  have hlen : ((w.source.block b).map fun k => (k, w.target k)).length = w.blockLength b := by
-    simp [CaptureDevice.block, World.blockLength]
+  have hlen : ((w.source.brings b).map fun k => (k, w.target k)).length = w.blockLength b := by
+    simp [CaptureDevice.brings_of_kept (hkeep b), CaptureDevice.block, World.blockLength]
   have hknot : (knotLevelState q share kn ((σ.states w lookahead i).views w.sender)).knot
       = knotsOf kn ((List.range b).map (w.handedEvent : ℕ → Event H R Payload)) := by
     rw [knotLevelState_knot, σ.handoversOf_views w lookahead i, hn]
@@ -381,14 +382,14 @@ theorem announcedAt_eq (q : LevelSettings) (share : ℝ) (kn : KnotSettings) {i 
     unfold periodFrom
     show (knotStep kn _ (w.handedReading b) (w.source.reported b) (w.blockLength b)).2 / _
       = _
-    rw [knotStep_knotsOf_range]
+    rw [knotStep_knotsOf_range w hkeep]
     rfl
   unfold announcedAt knotLevel
   simp only [hlast, hdrop]
   show (_, knotSlope q share _ _
-      ((w.source.block b).map fun k => (k, w.target k)).length
+      ((w.source.brings b).map fun k => (k, w.target k)).length
       (periodFrom kn _ (w.handedEvent b : Event H R Payload).reading (w.source.reported b)
-        ((w.source.block b).map fun k => (k, w.target k)).length)) = _
+        ((w.source.brings b).map fun k => (k, w.target k)).length)) = _
   rw [hlen, hperiod]
 
 /-- **The rule is continuous from block to block**, in every world: when
@@ -396,24 +397,26 @@ the handovers of blocks `b` and `b + 1` are both handled, the level
 announced with block `b + 1` is the level announced with block `b` plus the
 number of frames of block `b` times the slope announced with block `b`. -/
 theorem announcedAt_succ (q : LevelSettings) (share : ℝ) (kn : KnotSettings) {i i' b : ℕ}
+    (hkeep : w.source.KeepsAll)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (hi' : σ.handled w lookahead i' = some (w.sender, w.source.handed (b + 1),
-      .handed ((w.source.block (b + 1)).map fun k => (k, w.target k))
+      .handed ((w.source.brings (b + 1)).map fun k => (k, w.target k))
         (w.source.reported (b + 1)))) :
     (announcedAt σ w lookahead q share kn (b + 1)).1
       = (announcedAt σ w lookahead q share kn b).1
         + (w.blockLength b : ℝ) * (announcedAt σ w lookahead q share kn b).2 := by
-  rw [announcedAt_eq σ w lookahead q share kn hi,
-    announcedAt_eq σ w lookahead q share kn hi']
-  obtain ⟨mid, hmid, hno⟩ := σ.handoverView_succ w lookahead hi hi'
-  rw [σ.handoverView_eq w lookahead hi, σ.handoverView_eq w lookahead hi'] at hmid
+  rw [announcedAt_eq σ w lookahead q share kn hkeep hi,
+    announcedAt_eq σ w lookahead q share kn hkeep hi']
+  obtain ⟨mid, hmid, hno⟩ := σ.handoverView_succ w lookahead (hkeep _) (hkeep _) hi hi'
+  rw [σ.handoverView_eq w lookahead (hkeep _) hi,
+    σ.handoverView_eq w lookahead (hkeep _) hi'] at hmid
   have hviews : (σ.states w lookahead i').views w.sender
       = ((σ.states w lookahead i).views w.sender ++ [w.handedEvent b]) ++ mid :=
     List.append_cancel_right hmid
-  have hlen : ((w.source.block b).map fun k => (k, w.target k)).length = w.blockLength b := by
-    simp [CaptureDevice.block, World.blockLength]
-  have hE := σ.earliest_of_handled_handed w lookahead hi
+  have hlen : ((w.source.brings b).map fun k => (k, w.target k)).length = w.blockLength b := by
+    simp [CaptureDevice.brings_of_kept (hkeep b), CaptureDevice.block, World.blockLength]
+  have hE := σ.earliest_of_handled_handed w lookahead (hkeep b) hi
   obtain ⟨hn, -⟩ := σ.handedNext_of_earliest w lookahead hE
   have hknot : (knotLevelState q share kn ((σ.states w lookahead i).views w.sender)).knot
       = knotsOf kn ((List.range b).map (w.handedEvent : ℕ → Event H R Payload)) := by
@@ -426,15 +429,15 @@ theorem announcedAt_succ (q : LevelSettings) (share : ℝ) (kn : KnotSettings) {
     unfold periodFrom
     show (knotStep kn _ (w.handedReading b) (w.source.reported b) (w.blockLength b)).2 / _
       = _
-    rw [knotStep_knotsOf_range]
+    rw [knotStep_knotsOf_range w hkeep]
     rfl
   show (knotLevelState q share kn ((σ.states w lookahead i').views w.sender)).level = _
   rw [hviews, knotLevelState_append_level q share kn _ mid hno, knotLevelState_concat]
   show (knotLevelState q share kn ((σ.states w lookahead i).views w.sender)).level
-      + (((w.source.block b).map fun k => (k, w.target k)).length : ℝ)
-        * knotSlope q share _ _ ((w.source.block b).map fun k => (k, w.target k)).length
+      + (((w.source.brings b).map fun k => (k, w.target k)).length : ℝ)
+        * knotSlope q share _ _ ((w.source.brings b).map fun k => (k, w.target k)).length
           (periodFrom kn _ (w.handedEvent b : Event H R Payload).reading (w.source.reported b)
-            ((w.source.block b).map fun k => (k, w.target k)).length) = _
+            ((w.source.brings b).map fun k => (k, w.target k)).length) = _
   rw [hlen, hperiod]
 
 /-- **The slope of a block is within the limit for the block.** When the
@@ -442,11 +445,12 @@ run handles the handover of block `b`, the slope that the rule announces is
 at most `slopeLimit` for the block's time from one frame to the next on the
 schedule of the knots, in absolute value. -/
 theorem abs_announcedAt_slope_le (q : LevelSettings) (share : ℝ) (kn : KnotSettings) {i b : ℕ}
+    (hkeep : w.source.KeepsAll)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     |(announcedAt σ w lookahead q share kn b).2|
       ≤ slopeLimit q share (w.knotPeriod kn b) := by
-  rw [announcedAt_eq σ w lookahead q share kn hi]
+  rw [announcedAt_eq σ w lookahead q share kn hkeep hi]
   exact abs_knotSlope_le q share _ _ _ _
 
 /-- **The schedule advances in every block.** For `0 ≤ share < 1` and valid
@@ -457,13 +461,14 @@ is at least `1 - share` times that time, which is positive. This holds in
 every world. -/
 theorem knotPeriod_add_slope_pos (q : LevelSettings) {share : ℝ} {kn : KnotSettings}
     (hs0 : 0 ≤ share) (hs1 : share < 1) (hnominal : kn.Valid) {i b : ℕ}
+    (hkeep : w.source.KeepsAll)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     0 < (1 - share) * w.knotPeriod kn b
       ∧ (1 - share) * w.knotPeriod kn b
         ≤ w.knotPeriod kn b + (announcedAt σ w lookahead q share kn b).2 := by
   have hp := w.knotPeriod_pos hnominal b
-  have habs := abs_announcedAt_slope_le σ w lookahead q share kn hi
+  have habs := abs_announcedAt_slope_le σ w lookahead q share kn hkeep hi
   have hlim : slopeLimit q share (w.knotPeriod kn b) ≤ share * w.knotPeriod kn b := by
     unfold slopeLimit
     exact max_le (mul_nonneg hs0 hp.le) (min_le_right _ _)
@@ -477,12 +482,13 @@ the knots, plus the slope that the rule announces, is at most `1 + share`
 times that time. This holds in every world. -/
 theorem knotPeriod_add_slope_le (q : LevelSettings) {share : ℝ} {kn : KnotSettings}
     (hs0 : 0 ≤ share) (hnominal : kn.Valid) {i b : ℕ}
+    (hkeep : w.source.KeepsAll)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     w.knotPeriod kn b + (announcedAt σ w lookahead q share kn b).2
       ≤ (1 + share) * w.knotPeriod kn b := by
   have hp := w.knotPeriod_pos hnominal b
-  have habs := abs_announcedAt_slope_le σ w lookahead q share kn hi
+  have habs := abs_announcedAt_slope_le σ w lookahead q share kn hkeep hi
   have hlim : slopeLimit q share (w.knotPeriod kn b) ≤ share * w.knotPeriod kn b := by
     unfold slopeLimit
     exact max_le (mul_nonneg hs0 hp.le) (min_le_right _ _)
@@ -493,10 +499,11 @@ theorem knotPeriod_add_slope_le (q : LevelSettings) {share : ℝ} {kn : KnotSett
 and `q.hi`**, when the start does and `q.lo ≤ q.hi`. -/
 theorem announcedAt_fst_mem (q : LevelSettings) (share : ℝ) (kn : KnotSettings)
     (hlohi : q.lo ≤ q.hi) (hstart : q.start ∈ Set.Icc q.lo q.hi) {i b : ℕ}
+    (hkeep : w.source.KeepsAll)
     (hi : σ.handled w lookahead i = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     (announcedAt σ w lookahead q share kn b).1 ∈ Set.Icc q.lo q.hi := by
-  rw [announcedAt_eq σ w lookahead q share kn hi]
+  rw [announcedAt_eq σ w lookahead q share kn hkeep hi]
   exact (knotLevelState_mem q share kn hlohi hstart _).2
 
 end Unisono.Solutions.Controller

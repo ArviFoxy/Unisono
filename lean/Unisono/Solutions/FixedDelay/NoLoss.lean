@@ -64,7 +64,8 @@ block to `j` is in transit, with the block's frames, and it arrives at
 `A sender j (handed b)`. -/
 theorem block_inFlight (w : World H R) (lookahead : ℕ+) {A : H → H → Time → Time}
     (hA : ∀ i j s q, w.network.deliver i j s q = some (A i j s))
-    (hsender : p.sender = w.sender) (hnodup : p.speakers.Nodup) (hcopies : 0 < p.copies)
+    (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (hnodup : p.speakers.Nodup)
+    (hcopies : 0 < p.copies)
     {j : H} (hj : j ∈ p.speakers) (hjs : j ≠ w.sender) {b k : ℕ}
     (hk : w.source.handed b < (solution p : Solution H R Payload).eventTime w lookahead k) :
     ∃ n < k, ∃ reached, (⟨A w.sender j (w.source.handed b), reached, w.sender, j,
@@ -75,7 +76,7 @@ theorem block_inFlight (w : World H R) (lookahead : ℕ+) {A : H → H → Time 
   obtain ⟨n, hnk, hbn, hearly⟩ :=
     σ.exists_handed_step w lookahead (σ.lt_handedNext w lookahead hk)
   have hn : σ.handled w lookahead n = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun m => (m, w.target m)) (w.source.reported b)) := by
+      .handed ((w.source.brings b).map fun m => (m, w.target m)) (w.source.reported b)) := by
     unfold Solution.handled
     rw [hearly]
   set x : H → Payload × Finset ℕ :=
@@ -86,17 +87,17 @@ theorem block_inFlight (w : World H R) (lookahead : ℕ+) {A : H → H → Time 
     exact ⟨hj, by simpa using hjs⟩
   obtain ⟨i0, hi0⟩ := replicate_entries p.copies x _ (hnodup.filter _) hjf
   obtain ⟨hidx, hget, hcount⟩ := hi0 0 hcopies
-  have hS := solution_handed_sends p w hsender ((σ.states w lookahead n).views w.sender)
+  have hS := solution_handed_sends p w hsender hkeep ((σ.states w lookahead n).views w.sender)
     ((w.clock w.sender).read (w.source.handed b)) b
   have hin := σ.sent_inFlight w lookahead hn hS hidx (arr := A w.sender j (w.source.handed b))
     (by rw [hget]; exact hA _ _ _ _)
   rw [hget] at hin
   have hF : (x j).2.filter (· ∈ (σ.states w lookahead n).held w.sender
-        ∪ (Observation.handed ((w.source.block b).map fun m => (m, w.target m))
+        ∪ (Observation.handed ((w.source.brings b).map fun m => (m, w.target m))
             (w.source.reported b) : Observation H R Payload).frames)
       = (w.source.block b).toFinset := by
     refine Finset.filter_true_of_mem fun m hm => Finset.mem_union_right _ ?_
-    simpa [Observation.frames, List.map_map, Function.comp_def, hx] using hm
+    simpa [Observation.frames, List.map_map, Function.comp_def, hx, hkeep.brings_eq b] using hm
   rw [hF] at hin
   exact ⟨n, hnk, _, hin⟩
 
@@ -105,7 +106,8 @@ host `j` holds the frames of block `b` at every step whose event occurs
 after the block's message arrives. -/
 theorem block_arrives_of_noLoss (w : World H R) (lookahead : ℕ+) {A : H → H → Time → Time}
     (hA : ∀ i j s q, w.network.deliver i j s q = some (A i j s))
-    (hsender : p.sender = w.sender) (hnodup : p.speakers.Nodup) (hcopies : 0 < p.copies)
+    (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (hnodup : p.speakers.Nodup)
+    (hcopies : 0 < p.copies)
     {j : H} (hj : j ∈ p.speakers) (hjs : j ≠ w.sender) {b k : ℕ}
     (hk : A w.sender j (w.source.handed b)
       < (solution p : Solution H R Payload).eventTime w lookahead k) :
@@ -114,7 +116,7 @@ theorem block_arrives_of_noLoss (w : World H R) (lookahead : ℕ+) {A : H → H 
   have hlt : w.source.handed b < (solution p : Solution H R Payload).eventTime w lookahead k :=
     lt_trans (w.network.after _ _ _ _ _ (hA w.sender j _ 0)) hk
   obtain ⟨n, hnk, reached, hin⟩ :=
-    block_inFlight p w lookahead hA hsender hnodup hcopies hj hjs hlt
+    block_inFlight p w lookahead hA hsender hkeep hnodup hcopies hj hjs hlt
   exact Solution.frames_arrive (solution p) w lookahead hin (Nat.succ_le_of_lt hnk) hk
 
 /-- **A block that arrived was handled.** In a world without loss, the
@@ -122,7 +124,8 @@ message of block `b` to a receiving host `j` is handled before every step
 whose event occurs after the message arrives. -/
 theorem block_handled_of_noLoss (w : World H R) (lookahead : ℕ+) {A : H → H → Time → Time}
     (hA : ∀ i j s q, w.network.deliver i j s q = some (A i j s))
-    (hsender : p.sender = w.sender) (hnodup : p.speakers.Nodup) (hcopies : 0 < p.copies)
+    (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (hnodup : p.speakers.Nodup)
+    (hcopies : 0 < p.copies)
     {j : H} (hj : j ∈ p.speakers) (hjs : j ≠ w.sender) {b k : ℕ}
     (hk : A w.sender j (w.source.handed b)
       < (solution p : Solution H R Payload).eventTime w lookahead k) :
@@ -133,7 +136,7 @@ theorem block_handled_of_noLoss (w : World H R) (lookahead : ℕ+) {A : H → H 
   have hlt : w.source.handed b < (solution p : Solution H R Payload).eventTime w lookahead k :=
     lt_trans (w.network.after _ _ _ _ _ (hA w.sender j _ 0)) hk
   obtain ⟨n, hnk, reached, hin⟩ :=
-    block_inFlight p w lookahead hA hsender hnodup hcopies hj hjs hlt
+    block_inFlight p w lookahead hA hsender hkeep hnodup hcopies hj hjs hlt
   obtain ⟨i, -, hik, hhi⟩ := Solution.handled_before w (solution p) lookahead hin
     (Nat.succ_le_of_lt hnk) hk
   exact ⟨i, hik, _, hhi⟩
@@ -191,7 +194,7 @@ theorem held_of_noLoss (w : World H R) (lookahead : ℕ+) {A : H → H → Time 
     | block f st =>
       unfold Origin at hO
       simp only [hcont] at hO
-      obtain ⟨b, hob, hf, hst, hfb, q, hq⟩ := hO
+      obtain ⟨b, hob, hf, hst, hfb, -, q, hq⟩ := hO
       rw [hdest, hA] at hq
       have harr' : A w.sender j (w.source.handed b) = t := (Option.some.inj hq).trans harr
       have ho : o = w.sender := horig.symm.trans hob
@@ -220,7 +223,8 @@ receiving host. The host holds a frame of block `b` at that step if and only
 if the message of block `b` arrived strictly before the request. -/
 theorem mem_held_iff_arrived (w : World H R) (lookahead : ℕ+) {A : H → H → Time → Time}
     (hA : ∀ i j s q, w.network.deliver i j s q = some (A i j s))
-    (hsender : p.sender = w.sender) (hnodup : p.speakers.Nodup) (hcopies : 0 < p.copies)
+    (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (hnodup : p.speakers.Nodup)
+    (hcopies : 0 < p.copies)
     {r : Fin R} (hj : w.host r ∈ p.speakers) (hjs : w.host r ≠ w.sender) {k β : ℕ}
     (hβ : ((solution p : Solution H R Payload).states w lookahead k).askedNext r = β)
     (hearly : earliest (((solution p : Solution H R Payload).states w lookahead k).key w)
@@ -238,7 +242,7 @@ theorem mem_held_iff_arrived (w : World H R) (lookahead : ℕ+) {A : H → H →
     have hlt := Solution.received_lt_asked σ w lookahead hik.le hhi r
     rwa [hβ] at hlt
   · intro harr
-    apply block_arrives_of_noLoss p w lookahead hA hsender hnodup hcopies hj hjs
+    apply block_arrives_of_noLoss p w lookahead hA hsender hkeep hnodup hcopies hj hjs
       (by rw [htime]; exact harr)
     exact List.mem_toFinset.mpr hn
 

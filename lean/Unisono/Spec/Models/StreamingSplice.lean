@@ -789,6 +789,26 @@ theorem measurable_spliceLink [DecidableEq H] (i₀ j₀ : H) (θ : Time) :
       measurable_draw_dropped.comp measurable_fst
   · exact show Measurable fun p : Draw H R × Draw H R => p.1.hostPaused from
       measurable_draw_hostPaused.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.reportQuant from
+      measurable_draw_reportQuant.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.reportOutlier from
+      measurable_draw_reportOutlier.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.txJitterCount from
+      measurable_draw_txJitterCount.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.txJitterLevel from
+      measurable_draw_txJitterLevel.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.rxJitterCount from
+      measurable_draw_rxJitterCount.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.rxJitterLevel from
+      measurable_draw_rxJitterLevel.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.pktJitter from
+      measurable_draw_pktJitter.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.mediumStorm from
+      measurable_draw_mediumStorm.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.stormLoss from
+      measurable_draw_stormLoss.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.channelStorm from
+      measurable_draw_channelStorm.comp measurable_fst
 
 theorem measurable_spliceHost [DecidableEq H] (h₀ : H) (θ : Time) :
     Measurable fun p : Draw H R × Draw H R => p.1.spliceHost h₀ θ p.2 := by
@@ -827,6 +847,26 @@ theorem measurable_spliceHost [DecidableEq H] (h₀ : H) (θ : Time) :
          ((measurable_pi_apply h).comp (measurable_draw_hostPaused.comp measurable_snd)))
     · simp only [Draw.spliceHost, ite_eq_right hh]
       exact (measurable_pi_apply h).comp (measurable_draw_hostPaused.comp measurable_fst)
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.reportQuant from
+      measurable_draw_reportQuant.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.reportOutlier from
+      measurable_draw_reportOutlier.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.txJitterCount from
+      measurable_draw_txJitterCount.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.txJitterLevel from
+      measurable_draw_txJitterLevel.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.rxJitterCount from
+      measurable_draw_rxJitterCount.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.rxJitterLevel from
+      measurable_draw_rxJitterLevel.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.pktJitter from
+      measurable_draw_pktJitter.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.mediumStorm from
+      measurable_draw_mediumStorm.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.stormLoss from
+      measurable_draw_stormLoss.comp measurable_fst
+  · exact show Measurable fun p : Draw H R × Draw H R => p.1.channelStorm from
+      measurable_draw_channelStorm.comp measurable_fst
 
 /-- Regularity is preserved by `Draw.spliceLink`. -/
 theorem Draw.Regular.spliceLink [DecidableEq H] {m : Told H R} {f : Member m} {d₁ d₂ : Draw H R}
@@ -838,6 +878,9 @@ theorem Draw.Regular.spliceLink [DecidableEq H] {m : Told H R} {f : Member m} {d
   deviceLogRate_mem := h₁.deviceLogRate_mem
   deviceWander_continuous := h₁.deviceWander_continuous
   deviceJitter_nonneg := h₁.deviceJitter_nonneg
+  txJitter_nonneg := h₁.txJitter_nonneg
+  rxJitter_nonneg := h₁.rxJitter_nonneg
+  pktJitter_nonneg := h₁.pktJitter_nonneg
   jitter_nonneg := fun i j n => by
     simp only [Draw.spliceLink]
     split_ifs
@@ -867,6 +910,9 @@ theorem Draw.Regular.spliceHost [DecidableEq H] {m : Told H R} {f : Member m} {d
   deviceLogRate_mem := h₁.deviceLogRate_mem
   deviceWander_continuous := h₁.deviceWander_continuous
   deviceJitter_nonneg := h₁.deviceJitter_nonneg
+  txJitter_nonneg := h₁.txJitter_nonneg
+  rxJitter_nonneg := h₁.rxJitter_nonneg
+  pktJitter_nonneg := h₁.pktJitter_nonneg
   jitter_nonneg := h₁.jitter_nonneg
   linkPaused_monotone := h₁.linkPaused_monotone
   linkPaused_tame := h₁.linkPaused_tame
@@ -892,7 +938,17 @@ theorem Draw.Shaped.spliceLink [DecidableEq H] {m : Told H R} {f : Member m} {d�
   deviceLogRate_mem := h₁.deviceLogRate_mem
   deviceWander_continuous := h₁.deviceWander_continuous
   reportError_continuous := h₁.reportError_continuous
+  reportQuant_mem := h₁.reportQuant_mem
   deviceJitter_nonneg := h₁.deviceJitter_nonneg
+  txJitterLevel_nonneg := h₁.txJitterLevel_nonneg
+  txJitterCount_zero := h₁.txJitterCount_zero
+  txJitterCount_monotone := h₁.txJitterCount_monotone
+  txJitterCount_right := h₁.txJitterCount_right
+  rxJitterLevel_nonneg := h₁.rxJitterLevel_nonneg
+  rxJitterCount_zero := h₁.rxJitterCount_zero
+  rxJitterCount_monotone := h₁.rxJitterCount_monotone
+  rxJitterCount_right := h₁.rxJitterCount_right
+  pktJitter_nonneg := h₁.pktJitter_nonneg
   jitterCount_zero := fun i j => by
     simp only [Draw.spliceLink]
     split_ifs
@@ -947,6 +1003,15 @@ theorem Draw.Shaped.spliceLink [DecidableEq H] {m : Told H R} {f : Member m} {d�
   hostPaused_zero := h₁.hostPaused_zero
   hostPaused_monotone := h₁.hostPaused_monotone
   hostPaused_right := h₁.hostPaused_right
+  mediumStorm_zero := h₁.mediumStorm_zero
+  mediumStorm_monotone := h₁.mediumStorm_monotone
+  mediumStorm_right := h₁.mediumStorm_right
+  stormLoss_zero := h₁.stormLoss_zero
+  stormLoss_monotone := h₁.stormLoss_monotone
+  stormLoss_right := h₁.stormLoss_right
+  channelStorm_zero := h₁.channelStorm_zero
+  channelStorm_monotone := h₁.channelStorm_monotone
+  channelStorm_right := h₁.channelStorm_right
 
 /-- Shapedness is preserved by `Draw.spliceHost` when `θ ≥ 0`. -/
 theorem Draw.Shaped.spliceHost [DecidableEq H] {m : Told H R} {f : Member m} {d₁ d₂ : Draw H R}
@@ -959,7 +1024,17 @@ theorem Draw.Shaped.spliceHost [DecidableEq H] {m : Told H R} {f : Member m} {d�
   deviceLogRate_mem := h₁.deviceLogRate_mem
   deviceWander_continuous := h₁.deviceWander_continuous
   reportError_continuous := h₁.reportError_continuous
+  reportQuant_mem := h₁.reportQuant_mem
   deviceJitter_nonneg := h₁.deviceJitter_nonneg
+  txJitterLevel_nonneg := h₁.txJitterLevel_nonneg
+  txJitterCount_zero := h₁.txJitterCount_zero
+  txJitterCount_monotone := h₁.txJitterCount_monotone
+  txJitterCount_right := h₁.txJitterCount_right
+  rxJitterLevel_nonneg := h₁.rxJitterLevel_nonneg
+  rxJitterCount_zero := h₁.rxJitterCount_zero
+  rxJitterCount_monotone := h₁.rxJitterCount_monotone
+  rxJitterCount_right := h₁.rxJitterCount_right
+  pktJitter_nonneg := h₁.pktJitter_nonneg
   jitterCount_zero := h₁.jitterCount_zero
   jitterCount_monotone := h₁.jitterCount_monotone
   jitterCount_right := h₁.jitterCount_right
@@ -985,6 +1060,15 @@ theorem Draw.Shaped.spliceHost [DecidableEq H] {m : Told H R} {f : Member m} {d�
     split_ifs
     · exact splicePath_rightContinuous (h₁.hostPaused_right h) (h₂.hostPaused_right h)
     · exact h₁.hostPaused_right h
+  mediumStorm_zero := h₁.mediumStorm_zero
+  mediumStorm_monotone := h₁.mediumStorm_monotone
+  mediumStorm_right := h₁.mediumStorm_right
+  stormLoss_zero := h₁.stormLoss_zero
+  stormLoss_monotone := h₁.stormLoss_monotone
+  stormLoss_right := h₁.stormLoss_right
+  channelStorm_zero := h₁.channelStorm_zero
+  channelStorm_monotone := h₁.channelStorm_monotone
+  channelStorm_right := h₁.channelStorm_right
 
 /-! ## Exact law preservation of `Draw.spliceLink` and `Draw.spliceHost` -/
 
@@ -1330,6 +1414,26 @@ theorem Prior.map_spliceHost [DecidableEq H] [Countable H]
             measurable_snd)
       · simp only [g, ite_eq_right hh]
         exact (measurable_pi_apply h).comp (measurable_draw_hostPaused.comp measurable_fst)
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.reportQuant from
+        measurable_draw_reportQuant.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.reportOutlier from
+        measurable_draw_reportOutlier.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.txJitterCount from
+        measurable_draw_txJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.txJitterLevel from
+        measurable_draw_txJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.rxJitterCount from
+        measurable_draw_rxJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.rxJitterLevel from
+        measurable_draw_rxJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.pktJitter from
+        measurable_draw_pktJitter.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.mediumStorm from
+        measurable_draw_mediumStorm.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.stormLoss from
+        measurable_draw_stormLoss.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.channelStorm from
+        measurable_draw_channelStorm.comp measurable_fst
   have hX₁m : AEMeasurable (fun ω => (D ω).part o p₀) P :=
     (measurable_part o p₀).comp_aemeasurable hm
   have hspl_law : ((P.map (fun ω => (D ω).part o p₀)).prod
@@ -1450,6 +1554,26 @@ theorem Prior.map_spliceLink [DecidableEq H] [Countable H]
         measurable_draw_dropped.comp measurable_fst
     · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.hostPaused from
         measurable_draw_hostPaused.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.reportQuant from
+        measurable_draw_reportQuant.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.reportOutlier from
+        measurable_draw_reportOutlier.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.txJitterCount from
+        measurable_draw_txJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.txJitterLevel from
+        measurable_draw_txJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.rxJitterCount from
+        measurable_draw_rxJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.rxJitterLevel from
+        measurable_draw_rxJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.pktJitter from
+        measurable_draw_pktJitter.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.mediumStorm from
+        measurable_draw_mediumStorm.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.stormLoss from
+        measurable_draw_stormLoss.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (ℤ → ℝ) => q.1.channelStorm from
+        measurable_draw_channelStorm.comp measurable_fst
   have hνL_eq : νL = Measure.infinitePi fun _ : ℤ => f.jitterLaw i₀ j₀ :=
     (hD.jitterLevel_law i₀ j₀).map_eq
   have hstepL : (μ.prod νL).map (fun q => gL q.1 q.2) = μ := by
@@ -1529,6 +1653,26 @@ theorem Prior.map_spliceLink [DecidableEq H] [Countable H]
         measurable_draw_dropped.comp measurable_fst
     · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.hostPaused from
         measurable_draw_hostPaused.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.reportQuant from
+        measurable_draw_reportQuant.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.reportOutlier from
+        measurable_draw_reportOutlier.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.txJitterCount from
+        measurable_draw_txJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.txJitterLevel from
+        measurable_draw_txJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.rxJitterCount from
+        measurable_draw_rxJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.rxJitterLevel from
+        measurable_draw_rxJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.pktJitter from
+        measurable_draw_pktJitter.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.mediumStorm from
+        measurable_draw_mediumStorm.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.stormLoss from
+        measurable_draw_stormLoss.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.channelStorm from
+        measurable_draw_channelStorm.comp measurable_fst
   have hstepC : (μ.prod νC).map (fun q => gC q.1 q.2) = μ := by
     have hspl : (νC.prod νC).map (fun xy => splicePath θ xy.1 xy.2) = νC := by
       have hpair_m : AEMeasurable (fun q : Ω × Ω => ((D q.1).part o pC, (D q.2).part o pC)) (P.prod P) :=
@@ -1593,6 +1737,26 @@ theorem Prior.map_spliceLink [DecidableEq H] [Countable H]
         measurable_draw_dropped.comp measurable_fst
     · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.hostPaused from
         measurable_draw_hostPaused.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.reportQuant from
+        measurable_draw_reportQuant.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.reportOutlier from
+        measurable_draw_reportOutlier.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.txJitterCount from
+        measurable_draw_txJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.txJitterLevel from
+        measurable_draw_txJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.rxJitterCount from
+        measurable_draw_rxJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.rxJitterLevel from
+        measurable_draw_rxJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.pktJitter from
+        measurable_draw_pktJitter.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.mediumStorm from
+        measurable_draw_mediumStorm.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.stormLoss from
+        measurable_draw_stormLoss.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.channelStorm from
+        measurable_draw_channelStorm.comp measurable_fst
   have hstepO : (μ.prod νO).map (fun q => gO q.1 q.2) = μ := by
     have hspl : (νO.prod νO).map (fun xy => splicePath θ xy.1 xy.2) = νO := by
       have hpair_m : AEMeasurable (fun q : Ω × Ω => ((D q.1).part o pO, (D q.2).part o pO)) (P.prod P) :=
@@ -1657,6 +1821,26 @@ theorem Prior.map_spliceLink [DecidableEq H] [Countable H]
         measurable_draw_dropped.comp measurable_fst
     · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.hostPaused from
         measurable_draw_hostPaused.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.reportQuant from
+        measurable_draw_reportQuant.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.reportOutlier from
+        measurable_draw_reportOutlier.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.txJitterCount from
+        measurable_draw_txJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.txJitterLevel from
+        measurable_draw_txJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.rxJitterCount from
+        measurable_draw_rxJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.rxJitterLevel from
+        measurable_draw_rxJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.pktJitter from
+        measurable_draw_pktJitter.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.mediumStorm from
+        measurable_draw_mediumStorm.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.stormLoss from
+        measurable_draw_stormLoss.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × (Time → ℝ) => q.1.channelStorm from
+        measurable_draw_channelStorm.comp measurable_fst
   have hstepP : (μ.prod νP).map (fun q => gP q.1 q.2) = μ := by
     have hspl : (νP.prod νP).map (fun xy => splicePath θ xy.1 xy.2) = νP := by
       have hpair_m : AEMeasurable (fun q : Ω × Ω => ((D q.1).part o pP, (D q.2).part o pP)) (P.prod P) :=
@@ -1796,8 +1980,8 @@ theorem plays_eq_of_spliceLink [DecidableEq H] {m : Told H R} {f : Member m}
             rw [hrel_eq]
             simp only [d', Draw.spliceLink, ite_true, and_self]
             exact backlog_splicePath_of_le hrel.le
-          have hlost : d'.lost i j s q ↔ d₁.lost i j s q := by
-            unfold Draw.lost; rw [hout_eq]; rfl
+          have hlost : d'.lost f i j s q ↔ d₁.lost f i j s q := by
+            unfold Draw.lost Draw.channelTime; rw [hout_eq, hleaves]; rfl
           have hjit : d'.jitter i j (d'.released i j s) = d₁.jitter i j (d₁.released i j s) := by
             unfold Draw.jitter redrawn
             rw [hrel_eq]
@@ -1809,31 +1993,84 @@ theorem plays_eq_of_spliceLink [DecidableEq H] {m : Told H R} {f : Member m}
               Int.floor_mono (hjc₁ hrel.le)
             rw [hcnt]
             simp only [d', Draw.spliceLink, ite_true, and_self, ite_eq_left hle_fl]
-          have hreach : d'.reaches f i j s = d₁.reaches f i j s := by
-            unfold Draw.reaches; rw [hjit, hrel_eq]; rfl
-          have hobs : d'.observed f i j s = d₁.observed f i j s := by
+          have hreach : d'.reaches f i j s q = d₁.reaches f i j s q := by
+            unfold Draw.reaches Draw.arrivesAtRx Draw.channelTime
+            dsimp only; rw [hjit, hrel_eq, hleaves]; rfl
+          have hobs : d'.observed f i j s q = d₁.observed f i j s q := by
             unfold Draw.observed; rw [hreach]; rfl
           refine ⟨?_, fun _ _ => hreach.symm⟩
           change d₁.delivery f i j s q = d'.delivery f i j s q
           classical
           unfold Draw.delivery
-          by_cases hl : d₁.lost i j s q
+          by_cases hl : d₁.lost f i j s q
           · rw [ite_eq_left hl, ite_eq_left (hlost.mpr hl)]
           · rw [ite_eq_right hl, ite_eq_right (mt hlost.mp hl), hobs]
         · right
           have hrel_ge : θ ≤ d₁.released i j s := not_lt.mp hrel
-          have hT1 : T ≤ d₁.observed f i j s := by
-            have h1 := hd₁.reaches_le_observed i j s
-            have h2 := hd₁.jitter_nonneg i j ⌊d₁.jitterCount i j (d₁.released i j s)⌋
-            unfold Draw.reaches Draw.jitter redrawn at h1
+          have hT1 : T ≤ d₁.observed f i j s q := by
+            have h1 := hd₁.reaches_le_observed i j s q
+            have hrx : 0 ≤ d₁.rxJitter j (d₁.arrivesAtRx f i j s q) := hd₁.rxJitter_nonneg j _
+            have h2 : 0 ≤ d₁.jitter i j (d₁.released i j s) := hd₁.jitter_nonneg i j _
+            have hsb : 0 ≤ f.stormCoupling i j * backlog (d₁.mediumStorm i) (d₁.leaves i s) :=
+              mul_nonneg (f.stormCoupling_nonneg i j) (backlog_nonneg _ _)
+            have hchb : 0 ≤ f.channelCoupling i j
+                * backlog d₁.channelStorm (d₁.channelTime f i s) :=
+              mul_nonneg (f.channelCoupling_nonneg i j) (backlog_nonneg _ _)
+            have hjs : 0 ≤ (1 + (if 0 < backlog (d₁.mediumStorm i) (d₁.leaves i s)
+                    then f.stormJitterFactor i j else 0)
+                  + (if 0 < backlog d₁.channelStorm (d₁.channelTime f i s)
+                    then f.channelJitterFactor i j else 0))
+                * d₁.jitter i j (d₁.released i j s) := by
+              refine mul_nonneg ?_ h2
+              have hsf : 0 ≤ if 0 < backlog (d₁.mediumStorm i) (d₁.leaves i s)
+                  then f.stormJitterFactor i j else 0 := by
+                split_ifs
+                · exact f.stormJitterFactor_nonneg i j
+                · exact le_rfl
+              have hcf : 0 ≤ if 0 < backlog d₁.channelStorm (d₁.channelTime f i s)
+                  then f.channelJitterFactor i j else 0 := by
+                split_ifs
+                · exact f.channelJitterFactor_nonneg i j
+                · exact le_rfl
+              linarith
+            have htx : 0 ≤ d₁.txJitter i (d₁.leaves i s) := hd₁.txJitter_nonneg i _
+            have hpkt := hd₁.pktJitter_nonneg i j q
+            unfold Draw.reaches Draw.arrivesAtRx at h1 hrx
+            dsimp only at h1 hrx
             linarith
-          have hT2 : T ≤ d'.observed f i j s := by
-            have h1 := hd'.reaches_le_observed i j s
-            have h2 := hd'.jitter_nonneg i j ⌊d'.jitterCount i j (d'.released i j s)⌋
+          have hT2 : T ≤ d'.observed f i j s q := by
+            have h1 := hd'.reaches_le_observed i j s q
+            have hrx : 0 ≤ d'.rxJitter j (d'.arrivesAtRx f i j s q) := hd'.rxJitter_nonneg j _
+            have h2 : 0 ≤ d'.jitter i j (d'.released i j s) := hd'.jitter_nonneg i j _
+            have hsb : 0 ≤ f.stormCoupling i j * backlog (d'.mediumStorm i) (d'.leaves i s) :=
+              mul_nonneg (f.stormCoupling_nonneg i j) (backlog_nonneg _ _)
+            have hchb : 0 ≤ f.channelCoupling i j
+                * backlog d'.channelStorm (d'.channelTime f i s) :=
+              mul_nonneg (f.channelCoupling_nonneg i j) (backlog_nonneg _ _)
+            have hjs : 0 ≤ (1 + (if 0 < backlog (d'.mediumStorm i) (d'.leaves i s)
+                    then f.stormJitterFactor i j else 0)
+                  + (if 0 < backlog d'.channelStorm (d'.channelTime f i s)
+                    then f.channelJitterFactor i j else 0))
+                * d'.jitter i j (d'.released i j s) := by
+              refine mul_nonneg ?_ h2
+              have hsf : 0 ≤ if 0 < backlog (d'.mediumStorm i) (d'.leaves i s)
+                  then f.stormJitterFactor i j else 0 := by
+                split_ifs
+                · exact f.stormJitterFactor_nonneg i j
+                · exact le_rfl
+              have hcf : 0 ≤ if 0 < backlog d'.channelStorm (d'.channelTime f i s)
+                  then f.channelJitterFactor i j else 0 := by
+                split_ifs
+                · exact f.channelJitterFactor_nonneg i j
+                · exact le_rfl
+              linarith
+            have htx : 0 ≤ d'.txJitter i (d'.leaves i s) := hd'.txJitter_nonneg i _
+            have hpkt := hd'.pktJitter_nonneg i j q
             have hsp : d'.split i j = d₁.split i j := rfl
-            unfold Draw.reaches Draw.jitter redrawn at h1
-            rw [hrel_eq] at h1 h2
-            rw [hsp] at h1
+            unfold Draw.reaches Draw.arrivesAtRx at h1 hrx
+            dsimp only at h1 hrx
+            rw [hrel_eq] at h1 h2 hjs hrx
+            rw [hsp] at h1 hrx
             linarith
           refine ⟨fun a₁ ha₁ => ?_, fun a₂ ha₂ => ?_⟩
           · classical
@@ -1848,22 +2085,74 @@ theorem plays_eq_of_spliceLink [DecidableEq H] {m : Told H R} {f : Member m}
             exact (Option.some.inj ha₂) ▸ hT2
       · right
         have hu_gt : θ < d₁.leaves i s := not_le.mp hu
-        have hT1 : T ≤ d₁.observed f i j s := by
-          have h1 := hd₁.reaches_le_observed i j s
-          have h2 := hd₁.jitter_nonneg i j ⌊d₁.jitterCount i j (d₁.released i j s)⌋
+        have hT1 : T ≤ d₁.observed f i j s q := by
+          have h1 := hd₁.reaches_le_observed i j s q
+          have hrx : 0 ≤ d₁.rxJitter j (d₁.arrivesAtRx f i j s q) := hd₁.rxJitter_nonneg j _
+          have h2 : 0 ≤ d₁.jitter i j (d₁.released i j s) := hd₁.jitter_nonneg i j _
+          have hsb : 0 ≤ f.stormCoupling i j * backlog (d₁.mediumStorm i) (d₁.leaves i s) :=
+            mul_nonneg (f.stormCoupling_nonneg i j) (backlog_nonneg _ _)
+          have hchb : 0 ≤ f.channelCoupling i j
+              * backlog d₁.channelStorm (d₁.channelTime f i s) :=
+            mul_nonneg (f.channelCoupling_nonneg i j) (backlog_nonneg _ _)
+          have hjs : 0 ≤ (1 + (if 0 < backlog (d₁.mediumStorm i) (d₁.leaves i s)
+                  then f.stormJitterFactor i j else 0)
+                + (if 0 < backlog d₁.channelStorm (d₁.channelTime f i s)
+                  then f.channelJitterFactor i j else 0))
+              * d₁.jitter i j (d₁.released i j s) := by
+            refine mul_nonneg ?_ h2
+            have hsf : 0 ≤ if 0 < backlog (d₁.mediumStorm i) (d₁.leaves i s)
+                then f.stormJitterFactor i j else 0 := by
+              split_ifs
+              · exact f.stormJitterFactor_nonneg i j
+              · exact le_rfl
+            have hcf : 0 ≤ if 0 < backlog d₁.channelStorm (d₁.channelTime f i s)
+                then f.channelJitterFactor i j else 0 := by
+              split_ifs
+              · exact f.channelJitterFactor_nonneg i j
+              · exact le_rfl
+            linarith
+          have htx : 0 ≤ d₁.txJitter i (d₁.leaves i s) := hd₁.txJitter_nonneg i _
+          have hpkt := hd₁.pktJitter_nonneg i j q
           have h3 := hd₁.linkBacklog_nonneg i j (d₁.leaves i s)
           have hrel_ge : θ ≤ d₁.released i j s := by unfold Draw.released; linarith
-          unfold Draw.reaches Draw.jitter redrawn at h1
+          unfold Draw.reaches Draw.arrivesAtRx at h1 hrx
+          dsimp only at h1 hrx
           linarith
-        have hT2 : T ≤ d'.observed f i j s := by
-          have h1 := hd'.reaches_le_observed i j s
-          have h2 := hd'.jitter_nonneg i j ⌊d'.jitterCount i j (d'.released i j s)⌋
+        have hT2 : T ≤ d'.observed f i j s q := by
+          have h1 := hd'.reaches_le_observed i j s q
+          have hrx : 0 ≤ d'.rxJitter j (d'.arrivesAtRx f i j s q) := hd'.rxJitter_nonneg j _
+          have h2 : 0 ≤ d'.jitter i j (d'.released i j s) := hd'.jitter_nonneg i j _
+          have hsb : 0 ≤ f.stormCoupling i j * backlog (d'.mediumStorm i) (d'.leaves i s) :=
+            mul_nonneg (f.stormCoupling_nonneg i j) (backlog_nonneg _ _)
+          have hchb : 0 ≤ f.channelCoupling i j
+              * backlog d'.channelStorm (d'.channelTime f i s) :=
+            mul_nonneg (f.channelCoupling_nonneg i j) (backlog_nonneg _ _)
+          have hjs : 0 ≤ (1 + (if 0 < backlog (d'.mediumStorm i) (d'.leaves i s)
+                  then f.stormJitterFactor i j else 0)
+                + (if 0 < backlog d'.channelStorm (d'.channelTime f i s)
+                  then f.channelJitterFactor i j else 0))
+              * d'.jitter i j (d'.released i j s) := by
+            refine mul_nonneg ?_ h2
+            have hsf : 0 ≤ if 0 < backlog (d'.mediumStorm i) (d'.leaves i s)
+                then f.stormJitterFactor i j else 0 := by
+              split_ifs
+              · exact f.stormJitterFactor_nonneg i j
+              · exact le_rfl
+            have hcf : 0 ≤ if 0 < backlog d'.channelStorm (d'.channelTime f i s)
+                then f.channelJitterFactor i j else 0 := by
+              split_ifs
+              · exact f.channelJitterFactor_nonneg i j
+              · exact le_rfl
+            linarith
+          have htx : 0 ≤ d'.txJitter i (d'.leaves i s) := hd'.txJitter_nonneg i _
+          have hpkt := hd'.pktJitter_nonneg i j q
           have h3 := hd'.linkBacklog_nonneg i j (d'.leaves i s)
           have hsp : d'.split i j = d₁.split i j := rfl
-          unfold Draw.reaches Draw.jitter redrawn at h1
+          unfold Draw.reaches Draw.arrivesAtRx at h1 hrx
+          dsimp only at h1 hrx
           have hrel_ge : θ ≤ d'.released i j s := by
             unfold Draw.released; rw [hleaves] at h3 ⊢; linarith
-          rw [hsp] at h1
+          rw [hsp] at h1 hrx
           linarith
         refine ⟨fun a₁ ha₁ => ?_, fun a₂ ha₂ => ?_⟩
         · classical
@@ -1877,21 +2166,24 @@ theorem plays_eq_of_spliceLink [DecidableEq H] {m : Told H R} {f : Member m}
           split_ifs at ha₂
           exact (Option.some.inj ha₂) ▸ hT2
     · left
+      have hleaves : d'.leaves i s = d₁.leaves i s := rfl
       have hrel : d'.released i j s = d₁.released i j s := by
         unfold Draw.released; simp only [d', Draw.spliceLink, Draw.leaves, ite_eq_right hij]
-      have hlost : d'.lost i j s q ↔ d₁.lost i j s q := by
-        unfold Draw.lost; rw [hrel]; simp only [d', Draw.spliceLink, ite_eq_right hij]
+      have hlost : d'.lost f i j s q ↔ d₁.lost f i j s q := by
+        unfold Draw.lost Draw.channelTime
+        rw [hrel, hleaves]; simp only [d', Draw.spliceLink, ite_eq_right hij]
       have hjit : d'.jitter i j (d'.released i j s) = d₁.jitter i j (d₁.released i j s) := by
         unfold Draw.jitter redrawn; rw [hrel]; simp only [d', Draw.spliceLink, ite_eq_right hij]
-      have hreach : d'.reaches f i j s = d₁.reaches f i j s := by
-        unfold Draw.reaches; rw [hjit, hrel]; rfl
-      have hobs : d'.observed f i j s = d₁.observed f i j s := by
+      have hreach : d'.reaches f i j s q = d₁.reaches f i j s q := by
+        unfold Draw.reaches Draw.arrivesAtRx Draw.channelTime
+        dsimp only; rw [hjit, hrel, hleaves]; rfl
+      have hobs : d'.observed f i j s q = d₁.observed f i j s q := by
         unfold Draw.observed; rw [hreach]; rfl
       refine ⟨?_, fun _ _ => hreach.symm⟩
       change d₁.delivery f i j s q = d'.delivery f i j s q
       classical
       unfold Draw.delivery
-      by_cases hl : d₁.lost i j s q
+      by_cases hl : d₁.lost f i j s q
       · rw [ite_eq_left hl, ite_eq_left (hlost.mpr hl)]
       · rw [ite_eq_right hl, ite_eq_right (mt hlost.mp hl), hobs]
   exact σ.plays_eq_of_agreesBefore
@@ -1922,9 +2214,27 @@ theorem plays_eq_of_spliceHost [DecidableEq H] {m : Told H R} {f : Member m}
   have hsrc : World.SourceHandedSameBefore θ (drawWorld m f hex d₁ hd₁) (drawWorld m f hex d' hd') :=
     { capture := rfl
       first := rfl
-      reported := rfl
+      reported := fun b' => by
+        set t₀ := fifoMax (fun b'' => d₁.captureAt f ((b'' + 1) * m.devBlockSize none - 1)
+          + d₁.deviceJitter none b'') b'
+        by_cases ht : t₀ ≤ θ
+        · left
+          change d₁.reading f m.sender (d₁.captureAt f (b' * m.devBlockSize none))
+              + d₁.totalReportError none b' (d₁.captureAt f (b' * m.devBlockSize none))
+              + f.pauseReportBias none * backlog (d₁.hostPaused m.sender) t₀
+            = d'.reading f m.sender (d'.captureAt f (b' * m.devBlockSize none))
+              + d'.totalReportError none b' (d'.captureAt f (b' * m.devBlockSize none))
+              + f.pauseReportBias none * backlog (d'.hostPaused m.sender) t₀
+          rw [hbk_le m.sender t₀ ht]
+          rfl
+        · right
+          have hgt : θ ≤ t₀ := (not_le.mp ht).le
+          exact ⟨hgt.trans (GenerativeWorld.le_handledAt (hd₁.hostPaused_tame _)
+              (hd₁.hostPaused_monotone _) t₀),
+            hgt.trans (GenerativeWorld.le_handledAt (hd'.hostPaused_tame _)
+              (hd'.hostPaused_monotone _) t₀)⟩
       handed := fun b' => by
-        set t₀ := fifoMax (fun b'' => d₁.captureAt f ((b'' + 1) * m.blockSize - 1)
+        set t₀ := fifoMax (fun b'' => d₁.captureAt f ((b'' + 1) * m.devBlockSize none - 1)
           + d₁.deviceJitter none b'') b'
         by_cases ht : t₀ ≤ θ
         · left
@@ -1936,11 +2246,52 @@ theorem plays_eq_of_spliceHost [DecidableEq H] {m : Told H R} {f : Member m}
           exact ⟨hgt.trans (GenerativeWorld.le_handledAt (hd₁.hostPaused_tame _)
               (hd₁.hostPaused_monotone _) t₀),
             hgt.trans (GenerativeWorld.le_handledAt (hd'.hostPaused_tame _)
+              (hd'.hostPaused_monotone _) t₀)⟩
+      kept := fun b' => by
+        set t₀ := fifoMax (fun b'' => d₁.captureAt f ((b'' + 1) * m.devBlockSize none - 1)
+          + d₁.deviceJitter none b'') b'
+        by_cases ht : t₀ ≤ θ
+        · left
+          have hh : (drawWorld m f hex d₁ hd₁).source.handed b'
+              = (drawWorld m f hex d' hd').source.handed b' := by
+            change handledAt (d₁.hostPaused m.sender) t₀ = handledAt (d'.hostPaused m.sender) t₀
+            unfold handledAt
+            rw [hbk_le m.sender t₀ ht]
+          rw [Bool.eq_iff_iff, (drawWorld_builds m f hex d₁ hd₁).capture_kept b',
+            (drawWorld_builds m f hex d' hd').capture_kept b', hh]
+          exact Iff.rfl
+        · right
+          have hgt : θ ≤ t₀ := (not_le.mp ht).le
+          exact ⟨hgt.trans (GenerativeWorld.le_handledAt (hd₁.hostPaused_tame _)
+              (hd₁.hostPaused_monotone _) t₀),
+            hgt.trans (GenerativeWorld.le_handledAt (hd'.hostPaused_tame _)
               (hd'.hostPaused_monotone _) t₀)⟩ }
   have hspk : World.SpeakerAskedSameBefore θ (drawWorld m f hex d₁ hd₁) (drawWorld m f hex d' hd') :=
     { out := fun _ => rfl
       first := fun _ => rfl
-      reported := fun _ => rfl
+      reported := fun r' b' => by
+        set t₀ := fifoMax (fun b'' => d₁.requestAt f r' b''
+          + d₁.deviceJitter (some (m.device r')) b'') b'
+        by_cases ht : t₀ ≤ θ
+        · left
+          change d₁.reading f (m.host r')
+                (d₁.outAt f r' (b' * m.devBlockSize (some (m.device r'))))
+              + d₁.totalReportError (some (m.device r')) b'
+                  (d₁.outAt f r' (b' * m.devBlockSize (some (m.device r'))))
+              + f.pauseReportBias (some (m.device r')) * backlog (d₁.hostPaused (m.host r')) t₀
+            = d'.reading f (m.host r')
+                (d'.outAt f r' (b' * m.devBlockSize (some (m.device r'))))
+              + d'.totalReportError (some (m.device r')) b'
+                  (d'.outAt f r' (b' * m.devBlockSize (some (m.device r'))))
+              + f.pauseReportBias (some (m.device r')) * backlog (d'.hostPaused (m.host r')) t₀
+          rw [hbk_le (m.host r') t₀ ht]
+          rfl
+        · right
+          have hgt : θ ≤ t₀ := (not_le.mp ht).le
+          exact ⟨hgt.trans (GenerativeWorld.le_handledAt (hd₁.hostPaused_tame _)
+              (hd₁.hostPaused_monotone _) t₀),
+            hgt.trans (GenerativeWorld.le_handledAt (hd'.hostPaused_tame _)
+              (hd'.hostPaused_monotone _) t₀)⟩
       asked := fun r' b' => by
         set t₀ := fifoMax (fun b'' => d₁.requestAt f r' b''
           + d₁.deviceJitter (some (m.device r')) b'') b'
@@ -1963,26 +2314,27 @@ theorem plays_eq_of_spliceHost [DecidableEq H] {m : Told H R} {f : Member m}
         unfold Draw.leaves; rw [hbk_le i s hs]
       have hrel : d'.released i j s = d₁.released i j s := by
         unfold Draw.released; rw [hleaves]; rfl
-      have hlost : d'.lost i j s q ↔ d₁.lost i j s q := by
-        unfold Draw.lost; rw [hrel]; rfl
-      have hreach : d'.reaches f i j s = d₁.reaches f i j s := by
-        unfold Draw.reaches Draw.jitter; rw [hrel]; rfl
-      by_cases hr : d₁.reaches f i j s ≤ θ
+      have hlost : d'.lost f i j s q ↔ d₁.lost f i j s q := by
+        unfold Draw.lost Draw.channelTime; rw [hrel, hleaves]; rfl
+      have hreach : d'.reaches f i j s q = d₁.reaches f i j s q := by
+        unfold Draw.reaches Draw.arrivesAtRx Draw.channelTime Draw.jitter
+        rw [hrel, hleaves]; rfl
+      by_cases hr : d₁.reaches f i j s q ≤ θ
       · left
-        have hobs : d'.observed f i j s = d₁.observed f i j s := by
+        have hobs : d'.observed f i j s q = d₁.observed f i j s q := by
           unfold Draw.observed; rw [hreach, hbk_le j _ hr]
         refine ⟨?_, fun _ _ => hreach.symm⟩
         change d₁.delivery f i j s q = d'.delivery f i j s q
         classical
         unfold Draw.delivery
-        by_cases hl : d₁.lost i j s q
+        by_cases hl : d₁.lost f i j s q
         · rw [ite_eq_left hl, ite_eq_left (hlost.mpr hl)]
         · rw [ite_eq_right hl, ite_eq_right (mt hlost.mp hl), hobs]
       · right
-        have hr_gt : θ ≤ d₁.reaches f i j s := (not_le.mp hr).le
-        have hT1 : θ ≤ d₁.observed f i j s := hr_gt.trans (hd₁.reaches_le_observed i j s)
-        have hT2 : θ ≤ d'.observed f i j s := by
-          rw [← hreach] at hr_gt; exact hr_gt.trans (hd'.reaches_le_observed i j s)
+        have hr_gt : θ ≤ d₁.reaches f i j s q := (not_le.mp hr).le
+        have hT1 : θ ≤ d₁.observed f i j s q := hr_gt.trans (hd₁.reaches_le_observed i j s q)
+        have hT2 : θ ≤ d'.observed f i j s q := by
+          rw [← hreach] at hr_gt; exact hr_gt.trans (hd'.reaches_le_observed i j s q)
         refine ⟨fun a₁ ha₁ => ?_, fun a₂ ha₂ => ?_⟩
         · classical
           change d₁.delivery f i j s q = some a₁ at ha₁
@@ -1996,10 +2348,10 @@ theorem plays_eq_of_spliceHost [DecidableEq H] {m : Told H R} {f : Member m}
           exact (Option.some.inj ha₂) ▸ hT2
     · right
       have hs_gt : θ ≤ s := (not_le.mp hs).le
-      have hT1 : θ ≤ d₁.observed f i j s :=
-        hs_gt.trans ((hd₁.lt_reaches i j s).le.trans (hd₁.reaches_le_observed i j s))
-      have hT2 : θ ≤ d'.observed f i j s :=
-        hs_gt.trans ((hd'.lt_reaches i j s).le.trans (hd'.reaches_le_observed i j s))
+      have hT1 : θ ≤ d₁.observed f i j s q :=
+        hs_gt.trans ((hd₁.lt_reaches i j s q).le.trans (hd₁.reaches_le_observed i j s q))
+      have hT2 : θ ≤ d'.observed f i j s q :=
+        hs_gt.trans ((hd'.lt_reaches i j s q).le.trans (hd'.reaches_le_observed i j s q))
       refine ⟨fun a₁ ha₁ => ?_, fun a₂ ha₂ => ?_⟩
       · classical
         change d₁.delivery f i j s q = some a₁ at ha₁
@@ -2177,6 +2529,19 @@ theorem Prior.map_spliceLinkAndHost [DecidableEq H] [Countable H] {Ω : Type} [M
           (measurable_draw_outage.comp measurable_fst))
     · exact show Measurable fun q : Draw H R × _ => q.1.dropped from measurable_draw_dropped.comp measurable_fst
     · exact show Measurable fun q : Draw H R × _ => q.1.hostPaused from measurable_draw_hostPaused.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.reportQuant from measurable_draw_reportQuant.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.reportOutlier from measurable_draw_reportOutlier.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.txJitterCount from measurable_draw_txJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.txJitterLevel from measurable_draw_txJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.rxJitterCount from measurable_draw_rxJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.rxJitterLevel from measurable_draw_rxJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.pktJitter from measurable_draw_pktJitter.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.mediumStorm from
+        measurable_draw_mediumStorm.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.stormLoss from
+        measurable_draw_stormLoss.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.channelStorm from
+        measurable_draw_channelStorm.comp measurable_fst
   have hsplH_m : Measurable fun q : Draw H R × (Time → ℝ) => splH q.1 q.2 := by
     apply measurable_draw
     · exact show Measurable fun q : Draw H R × _ => q.1.split from measurable_draw_split.comp measurable_fst
@@ -2199,6 +2564,19 @@ theorem Prior.map_spliceLinkAndHost [DecidableEq H] [Countable H] {Ω : Type} [M
           (((measurable_pi_apply h).comp (measurable_draw_hostPaused.comp measurable_fst)).prodMk measurable_snd)
       · simp only [splH, ite_eq_right hh]
         exact (measurable_pi_apply h).comp (measurable_draw_hostPaused.comp measurable_fst)
+    · exact show Measurable fun q : Draw H R × _ => q.1.reportQuant from measurable_draw_reportQuant.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.reportOutlier from measurable_draw_reportOutlier.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.txJitterCount from measurable_draw_txJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.txJitterLevel from measurable_draw_txJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.rxJitterCount from measurable_draw_rxJitterCount.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.rxJitterLevel from measurable_draw_rxJitterLevel.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.pktJitter from measurable_draw_pktJitter.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.mediumStorm from
+        measurable_draw_mediumStorm.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.stormLoss from
+        measurable_draw_stormLoss.comp measurable_fst
+    · exact show Measurable fun q : Draw H R × _ => q.1.channelStorm from
+        measurable_draw_channelStorm.comp measurable_fst
   set ν4 := P.map (fun ω => tuple4 (D ω))
   set νH := P.map (fun ω => (D ω).hostPaused h₀)
   have ht4_aem : AEMeasurable (fun ω => tuple4 (D ω)) P := ht4_m.comp_aemeasurable hm

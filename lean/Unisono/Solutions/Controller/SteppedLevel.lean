@@ -339,37 +339,37 @@ step does. -/
 def announced (b : ℕ) : ℝ × ℝ :=
   if h : ∃ i, (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w
       lookahead i = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))
   then levelRule.announce
     (((solution p clockEst deviceEst levelRule : Solution H R Payload).states w lookahead
         (Classical.choose h)).views w.sender
       ++ [⟨(w.clock w.sender).read (w.source.handed b),
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)⟩])
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)⟩])
     (w.source.first b)
   else (0, 0)
 
 /-- At a step that handles the handover of block `b`, the level rule gives
 what it announces with that block. -/
-theorem announced_eq {i b : ℕ}
+theorem announced_eq {i b : ℕ} (hk : w.source.kept b = true)
     (hi : (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w
       lookahead i = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     levelRule.announce
         (((solution p clockEst deviceEst levelRule : Solution H R Payload).states w lookahead
             i).views w.sender
           ++ [⟨(w.clock w.sender).read (w.source.handed b),
-            .handed ((w.source.block b).map fun k => (k, w.target k))
+            .handed ((w.source.brings b).map fun k => (k, w.target k))
               (w.source.reported b)⟩])
         (w.source.first b)
       = announced p clockEst deviceEst levelRule w lookahead b := by
   classical
   have hex : ∃ i, (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w
       lookahead i = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)) :=
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) :=
     ⟨i, hi⟩
   have hu : Classical.choose hex = i := Solution.handed_step_unique _ w lookahead
-    (Solution.earliest_of_handled_handed _ w lookahead (Classical.choose_spec hex))
-    (Solution.earliest_of_handled_handed _ w lookahead hi)
+    (Solution.earliest_of_handled_handed _ w lookahead hk (Classical.choose_spec hex))
+    (Solution.earliest_of_handled_handed _ w lookahead hk hi)
   unfold announced
   rw [dite_eq_left hex, hu]
 
@@ -379,26 +379,27 @@ are both handled, the level announced with block `b + 1` is the level
 announced with block `b` plus `blockSize` times the slope announced with
 block `b`. -/
 theorem announced_steppedLevel_succ (q : LevelSettings)
-    (need : H → List (Event H R Payload) → Option ℝ) {i i' b : ℕ}
+    (need : H → List (Event H R Payload) → Option ℝ) {i i' b : ℕ} (hk : w.source.kept b = true)
+    (hk' : w.source.kept (b + 1) = true)
     (hi : (solution p clockEst deviceEst (steppedLevel q need) : Solution H R Payload).handled w
       lookahead i = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     (hi' : (solution p clockEst deviceEst (steppedLevel q need) : Solution H R Payload).handled w
       lookahead i' = some (w.sender, w.source.handed (b + 1),
-        .handed ((w.source.block (b + 1)).map fun k => (k, w.target k))
+        .handed ((w.source.brings (b + 1)).map fun k => (k, w.target k))
           (w.source.reported (b + 1)))) :
     (announced p clockEst deviceEst (steppedLevel q need) w lookahead (b + 1)).1
       = (announced p clockEst deviceEst (steppedLevel q need) w lookahead b).1
         + (q.blockSize : ℝ)
           * (announced p clockEst deviceEst (steppedLevel q need) w lookahead b).2 := by
-  rw [← announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hi,
-    ← announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hi']
+  rw [← announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hk hi,
+    ← announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hk' hi']
   show (levelState q (_ ++ [_]).dropLast).level
     = (levelState q (_ ++ [_]).dropLast).level
       + (q.blockSize : ℝ) * slopeTo q (levelState q (_ ++ [_]).dropLast)
   simp only [List.dropLast_concat]
-  have hE := Solution.earliest_of_handled_handed _ w lookahead hi
-  have hE' := Solution.earliest_of_handled_handed _ w lookahead hi'
+  have hE := Solution.earliest_of_handled_handed _ w lookahead hk hi
+  have hE' := Solution.earliest_of_handled_handed _ w lookahead hk' hi'
   obtain ⟨hn1, hn2⟩ := Solution.handedNext_of_earliest _ w lookahead hE
   obtain ⟨hn1', -⟩ := Solution.handedNext_of_earliest _ w lookahead hE'
   have hmono := Solution.handedNext_mono
@@ -414,7 +415,7 @@ theorem announced_steppedLevel_succ (q : LevelSettings)
       = ((solution p clockEst deviceEst (steppedLevel q need) : Solution H R Payload).states w
           lookahead i).views w.sender
         ++ [⟨(w.clock w.sender).read (w.source.handed b),
-          .handed ((w.source.block b).map fun k => (k, w.target k))
+          .handed ((w.source.brings b).map fun k => (k, w.target k))
             (w.source.reported b)⟩] := by
     rw [Solution.views_succ _ w lookahead i w.sender, hi]
     simp
@@ -427,8 +428,7 @@ theorem announced_steppedLevel_succ (q : LevelSettings)
     obtain ⟨j, hij, hji', t, obs, hj, rfl⟩ := hev e he
     dsimp only at hobs
     subst hobs
-    obtain ⟨b', -, -, rfl, -⟩ := Solution.handled_handed w _ lookahead hj
-    have hEj := Solution.earliest_of_handled_handed _ w lookahead hj
+    obtain ⟨b', hEj⟩ := Solution.exists_earliest_of_handled_handed _ w lookahead hj
     obtain ⟨hj1, hj2⟩ := Solution.handedNext_of_earliest _ w lookahead hEj
     have h1 := hmono hij
     have h2 := hmono (show j + 1 ≤ i' from hji')
@@ -443,14 +443,15 @@ theorem announced_steppedLevel_succ (q : LevelSettings)
 /-- **Every slope that the rule announces is at most `slopeMax` in absolute
 value**, for `slopeMax ≥ 0`. -/
 theorem abs_announced_slope_le (q : LevelSettings)
-    (need : H → List (Event H R Payload) → Option ℝ) (hq : 0 ≤ q.slopeMax) (b : ℕ) :
+    (need : H → List (Event H R Payload) → Option ℝ) (hq : 0 ≤ q.slopeMax) (b : ℕ)
+    (hk : w.source.kept b = true) :
     |(announced p clockEst deviceEst (steppedLevel q need) w lookahead b).2| ≤ q.slopeMax := by
   classical
   by_cases hex : ∃ i, (solution p clockEst deviceEst (steppedLevel q need) :
       Solution H R Payload).handled w lookahead i = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))
   · obtain ⟨i, hi⟩ := hex
-    rw [← announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hi]
+    rw [← announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hk hi]
     exact abs_slopeTo_le q hq _
   · unfold announced
     rw [dite_eq_right hex, abs_zero]
@@ -461,12 +462,13 @@ and `q.hi`**, when the start does, `q.lo ≤ q.hi` and `q.slopeMax ≥ 0`. -/
 theorem announced_fst_mem (q : LevelSettings)
     (need : H → List (Event H R Payload) → Option ℝ) (hq : 0 ≤ q.slopeMax)
     (hlohi : q.lo ≤ q.hi) (hstart : q.start ∈ Set.Icc q.lo q.hi) {i b : ℕ}
+    (hk : w.source.kept b = true)
     (hi : (solution p clockEst deviceEst (steppedLevel q need) : Solution H R Payload).handled
       w lookahead i = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))) :
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))) :
     (announced p clockEst deviceEst (steppedLevel q need) w lookahead b).1
       ∈ Set.Icc q.lo q.hi := by
-  rw [← announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hi]
+  rw [← announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hk hi]
   exact (levelState_mem q hq hlohi hstart _).2
 
 variable {w} {m : GenerativeWorld H R} {f : Member H R} {d : Draw H R}
@@ -476,7 +478,7 @@ handover of every capture block. -/
 theorem exists_handover_step (hS : ConstantRates m f d w) (b : ℕ) :
     ∃ i, (solution p clockEst deviceEst levelRule : Solution H R Payload).handled w
       lookahead i = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)) := by
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) := by
   have hmore := sendsMore (R := R) p clockEst deviceEst levelRule
   obtain ⟨n, hn⟩ := FixedDelay.progress_of_unbounded p w lookahead hS.handed_unbounded
     hS.asked_unbounded (w.source.handed b)
@@ -530,15 +532,18 @@ theorem speaker_plays_of_steppedLevel (hS : ConstantRates m f d w) (lookahead : 
           lookahead r k = some x := by
   refine speaker_plays_of_levels p hS lookahead hdev (steppedLevel q need)
     (announced p clockEst deviceEst (steppedLevel q need) w lookahead)
-    (fun i b _ hi => announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead hi)
+    (fun i b _ hi => announced_eq p clockEst deviceEst (steppedLevel q need) w lookahead
+      (hS.builds.capture_kept b) hi)
     (fun b _ => ?_) (fun b _ => ?_) hps hnodup hcopies r hnos hpsp hline
   · obtain ⟨i, hi⟩ := exists_handover_step p clockEst deviceEst (steppedLevel q need) lookahead hS b
     obtain ⟨i', hi'⟩ :=
       exists_handover_step p clockEst deviceEst (steppedLevel q need) lookahead hS (b + 1)
     rw [← hqB]
-    exact announced_steppedLevel_succ p clockEst deviceEst w lookahead q need hi hi'
+    exact announced_steppedLevel_succ p clockEst deviceEst w lookahead q need
+      (hS.builds.capture_kept _) (hS.builds.capture_kept _) hi hi'
   · have h1 := abs_le.mp
-      (abs_announced_slope_le p clockEst deviceEst w lookahead q need hq0 b)
+      (abs_announced_slope_le p clockEst deviceEst w lookahead q need hq0 b
+        (hS.builds.capture_kept b))
     linarith [h1.1]
 
 end Unisono.Solutions.Controller

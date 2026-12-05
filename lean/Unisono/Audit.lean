@@ -7664,9 +7664,13 @@ info: 'Unisono.Spec.StreamingWorld.measurableCost_of_measurablePlays' depends on
 #guard_msgs in
 #print axioms Unisono.Spec.StreamingWorld.Compared.asymmetry_lower_bound
 
-/-- info: 'Unisono.Spec.StreamingWorld.rxXrunFloor_le_expectedCost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Unisono.Spec.StreamingWorld.rxXrunFloor_le_leastExpectedCost' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in
-#print axioms Unisono.Spec.StreamingWorld.rxXrunFloor_le_expectedCost
+#print axioms Unisono.Spec.StreamingWorld.rxXrunFloor_le_leastExpectedCost
 
 /--
 info: 'Unisono.Spec.StreamingWorld.Compared.joint_level_lower_bound' depends on axioms: [propext,

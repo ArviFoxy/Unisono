@@ -10,7 +10,7 @@ public import Unisono.Spec.Models.StreamingAsymmetry
 # Master gauge-fiber expectation inequality in `StreamingWorld`
 
 Every causal solution (star OR peer!) produces the exact same `plays` in `d`
-and `d.gaugeShift m f Δ` (`Solution.plays_gaugeShift_eq`), with all fourteen
+and `d.gaugeShift m f Δ` (`Solution.plays_gaugeShift_eq`), with all twenty-three
 disturbance processes active simultaneously.
 
 This module proves the **master gauge-fiber expectation inequality**
@@ -25,7 +25,7 @@ Key ingredients:
   clock-offset shift matching `Draw.offsetShift` on continuous wander paths and
   deterministically bounded by `exp(m.clockTolerance) * |t|`.
 * `Draw.shiftByM` and `measurable_shiftByM`: jointly measurable per-host shift
-  using `GenerativeWorld.valueAfter` on all seven time-indexed path fields,
+  using `GenerativeWorld.valueAfter` on all eleven time-indexed path fields,
   agreeing identically with `Draw.shiftBy` on every draw of `Prior`.
 * `interiorOffsets`, `interiorProb`, `Prior.measure_interiorOffsets`, and
   `lintegral_gaugeFiber_le`.
@@ -201,7 +201,7 @@ theorem Draw.abs_clockAdvanceAtM_le {m : Told H R} {f : Member m} {d : Draw H R}
 /-! ## Jointly measurable per-host shift `Draw.shiftByM` -/
 
 /-- Jointly measurable version of `Draw.shiftBy` using `valueAfter` on all
-seven time-indexed path fields. Agrees identically with `Draw.shiftBy`
+twelve time-indexed path fields. Agrees identically with `Draw.shiftBy`
 whenever those paths are right-continuous (which holds everywhere under `Prior`). -/
 def Draw.shiftByM (m : Told H R) (τ : H → ℝ) (d : Draw H R) : Draw H R where
   split := d.split
@@ -229,6 +229,28 @@ def Draw.shiftByM (m : Told H R) (τ : H → ℝ) (d : Draw H R) : Draw H R wher
   hostPaused := fun h t =>
     GenerativeWorld.valueAfter (d.hostPaused h) (t + τ h)
       - GenerativeWorld.valueAfter (d.hostPaused h) (τ h)
+  reportQuant := d.reportQuant
+  reportOutlier := d.reportOutlier
+  txJitterCount := fun h t =>
+    GenerativeWorld.valueAfter (d.txJitterCount h) (t + τ h)
+      - GenerativeWorld.valueAfter (d.txJitterCount h) (τ h)
+  txJitterLevel := fun h n =>
+    d.txJitterLevel h (n + ⌊GenerativeWorld.valueAfter (d.txJitterCount h) (τ h)⌋)
+  rxJitterCount := fun h t =>
+    GenerativeWorld.valueAfter (d.rxJitterCount h) (t + τ h)
+      - GenerativeWorld.valueAfter (d.rxJitterCount h) (τ h)
+  rxJitterLevel := fun h n =>
+    d.rxJitterLevel h (n + ⌊GenerativeWorld.valueAfter (d.rxJitterCount h) (τ h)⌋)
+  pktJitter := d.pktJitter
+  mediumStorm := fun h t =>
+    GenerativeWorld.valueAfter (d.mediumStorm h) (t + τ h)
+      - GenerativeWorld.valueAfter (d.mediumStorm h) (τ h)
+  stormLoss := fun i j t =>
+    GenerativeWorld.valueAfter (d.stormLoss i j) (t + τ i)
+      - GenerativeWorld.valueAfter (d.stormLoss i j) (τ i)
+  channelStorm := fun t =>
+    GenerativeWorld.valueAfter d.channelStorm (t + τ m.sender)
+      - GenerativeWorld.valueAfter d.channelStorm (τ m.sender)
 
 theorem measurable_shiftByM (m : Told H R) :
     Measurable fun p : Draw H R × (H → ℝ) => p.1.shiftByM m p.2 := by
@@ -252,7 +274,17 @@ theorem measurable_shiftByM (m : Told H R) :
   have hdr : Measurable fun p : Draw H R × (H → ℝ) => (p.1.shiftByM m p.2).dropped := by
     change Measurable fun p : Draw H R × (H → ℝ) => p.1.dropped
     exact measurable_draw_dropped.comp measurable_fst
-  refine measurable_draw hsp hoff hlr ?_ hdlr ?_ ?_ hdj ?_ ?_ ?_ ?_ hdr ?_
+  have hrq : Measurable fun p : Draw H R × (H → ℝ) => (p.1.shiftByM m p.2).reportQuant := by
+    change Measurable fun p : Draw H R × (H → ℝ) => p.1.reportQuant
+    exact measurable_draw_reportQuant.comp measurable_fst
+  have hro : Measurable fun p : Draw H R × (H → ℝ) => (p.1.shiftByM m p.2).reportOutlier := by
+    change Measurable fun p : Draw H R × (H → ℝ) => p.1.reportOutlier
+    exact measurable_draw_reportOutlier.comp measurable_fst
+  have hpkt : Measurable fun p : Draw H R × (H → ℝ) => (p.1.shiftByM m p.2).pktJitter := by
+    change Measurable fun p : Draw H R × (H → ℝ) => p.1.pktJitter
+    exact measurable_draw_pktJitter.comp measurable_fst
+  refine measurable_draw hsp hoff hlr ?_ hdlr ?_ ?_ hdj ?_ ?_ ?_ ?_ hdr ?_ hrq hro ?_ ?_ ?_ ?_
+    hpkt ?_ ?_ ?_
   · refine measurable_pi_iff.mpr fun h => measurable_pi_iff.mpr fun k =>
       measurable_pi_iff.mpr fun t => ?_
     have h1 : Measurable fun p : Draw H R × (H → ℝ) => p.1.wander h k :=
@@ -326,6 +358,63 @@ theorem measurable_shiftByM (m : Told H R) :
       (hHP.prodMk ((measurable_const (a := t)).add (hτ h)))
     have h2 := GenerativeWorld.measurable_valueAfter.comp (hHP.prodMk (hτ h))
     exact h1.sub h2
+  · refine measurable_pi_iff.mpr fun h => measurable_pi_iff.mpr fun t => ?_
+    have hTXC : Measurable fun p : Draw H R × (H → ℝ) => p.1.txJitterCount h :=
+      ((measurable_pi_apply h).comp measurable_draw_txJitterCount).comp measurable_fst
+    have h1 := GenerativeWorld.measurable_valueAfter.comp
+      (hTXC.prodMk ((measurable_const (a := t)).add (hτ h)))
+    have h2 := GenerativeWorld.measurable_valueAfter.comp (hTXC.prodMk (hτ h))
+    exact h1.sub h2
+  · refine measurable_pi_iff.mpr fun h => measurable_pi_iff.mpr fun n => ?_
+    have heval : Measurable fun q : (ℤ → ℝ) × ℤ => q.1 (n + q.2) :=
+      measurable_from_prod_countable_left fun k => measurable_pi_apply (n + k)
+    have hL : Measurable fun p : Draw H R × (H → ℝ) => p.1.txJitterLevel h :=
+      ((measurable_pi_apply h).comp measurable_draw_txJitterLevel).comp measurable_fst
+    have hTXC : Measurable fun p : Draw H R × (H → ℝ) => p.1.txJitterCount h :=
+      ((measurable_pi_apply h).comp measurable_draw_txJitterCount).comp measurable_fst
+    have hV := GenerativeWorld.measurable_valueAfter.comp (hTXC.prodMk (hτ h))
+    have hK := Int.measurable_floor.comp hV
+    exact heval.comp (hL.prodMk hK)
+  · refine measurable_pi_iff.mpr fun h => measurable_pi_iff.mpr fun t => ?_
+    have hRXC : Measurable fun p : Draw H R × (H → ℝ) => p.1.rxJitterCount h :=
+      ((measurable_pi_apply h).comp measurable_draw_rxJitterCount).comp measurable_fst
+    have h1 := GenerativeWorld.measurable_valueAfter.comp
+      (hRXC.prodMk ((measurable_const (a := t)).add (hτ h)))
+    have h2 := GenerativeWorld.measurable_valueAfter.comp (hRXC.prodMk (hτ h))
+    exact h1.sub h2
+  · refine measurable_pi_iff.mpr fun h => measurable_pi_iff.mpr fun n => ?_
+    have heval : Measurable fun q : (ℤ → ℝ) × ℤ => q.1 (n + q.2) :=
+      measurable_from_prod_countable_left fun k => measurable_pi_apply (n + k)
+    have hL : Measurable fun p : Draw H R × (H → ℝ) => p.1.rxJitterLevel h :=
+      ((measurable_pi_apply h).comp measurable_draw_rxJitterLevel).comp measurable_fst
+    have hRXC : Measurable fun p : Draw H R × (H → ℝ) => p.1.rxJitterCount h :=
+      ((measurable_pi_apply h).comp measurable_draw_rxJitterCount).comp measurable_fst
+    have hV := GenerativeWorld.measurable_valueAfter.comp (hRXC.prodMk (hτ h))
+    have hK := Int.measurable_floor.comp hV
+    exact heval.comp (hL.prodMk hK)
+  · refine measurable_pi_iff.mpr fun h => measurable_pi_iff.mpr fun t => ?_
+    have hMS : Measurable fun p : Draw H R × (H → ℝ) => p.1.mediumStorm h :=
+      ((measurable_pi_apply h).comp measurable_draw_mediumStorm).comp measurable_fst
+    have h1 := GenerativeWorld.measurable_valueAfter.comp
+      (hMS.prodMk ((measurable_const (a := t)).add (hτ h)))
+    have h2 := GenerativeWorld.measurable_valueAfter.comp (hMS.prodMk (hτ h))
+    exact h1.sub h2
+  · refine measurable_pi_iff.mpr fun i => measurable_pi_iff.mpr fun j =>
+      measurable_pi_iff.mpr fun t => ?_
+    have hSL : Measurable fun p : Draw H R × (H → ℝ) => p.1.stormLoss i j :=
+      ((measurable_pi_apply j).comp ((measurable_pi_apply i).comp
+        measurable_draw_stormLoss)).comp measurable_fst
+    have h1 := GenerativeWorld.measurable_valueAfter.comp
+      (hSL.prodMk ((measurable_const (a := t)).add (hτ i)))
+    have h2 := GenerativeWorld.measurable_valueAfter.comp (hSL.prodMk (hτ i))
+    exact h1.sub h2
+  · refine measurable_pi_iff.mpr fun t => ?_
+    have hCS : Measurable fun p : Draw H R × (H → ℝ) => p.1.channelStorm :=
+      measurable_draw_channelStorm.comp measurable_fst
+    have h1 := GenerativeWorld.measurable_valueAfter.comp
+      (hCS.prodMk ((measurable_const (a := t)).add (hτ m.sender)))
+    have h2 := GenerativeWorld.measurable_valueAfter.comp (hCS.prodMk (hτ m.sender))
+    exact h1.sub h2
 
 theorem Draw.shiftByM_eq_shiftBy {m : Told H R} {d : Draw H R} (τ : H → ℝ)
     (hw : ∀ h k, Continuous (d.wander h k))
@@ -334,10 +423,15 @@ theorem Draw.shiftByM_eq_shiftBy {m : Told H R} {d : Draw H R} (τ : H → ℝ)
     (hjc : ∀ i j t, ContinuousWithinAt (d.jitterCount i j) (Set.Ici t) t)
     (hlp : ∀ i j t, ContinuousWithinAt (d.linkPaused i j) (Set.Ici t) t)
     (ho : ∀ i j t, ContinuousWithinAt (d.outage i j) (Set.Ici t) t)
-    (hhp : ∀ h t, ContinuousWithinAt (d.hostPaused h) (Set.Ici t) t) :
+    (hhp : ∀ h t, ContinuousWithinAt (d.hostPaused h) (Set.Ici t) t)
+    (htxc : ∀ h t, ContinuousWithinAt (d.txJitterCount h) (Set.Ici t) t)
+    (hrxc : ∀ h t, ContinuousWithinAt (d.rxJitterCount h) (Set.Ici t) t)
+    (hms : ∀ h t, ContinuousWithinAt (d.mediumStorm h) (Set.Ici t) t)
+    (hsl : ∀ i j t, ContinuousWithinAt (d.stormLoss i j) (Set.Ici t) t)
+    (hcs : ∀ t, ContinuousWithinAt d.channelStorm (Set.Ici t) t) :
     d.shiftByM m τ = d.shiftBy m τ := by
   cases d with
-  | mk sp off lr w dlr dw re dj jc jl lp out dr hp =>
+  | mk sp off lr w dlr dw re dj jc jl lp out dr hp rq ro txc txl rxc rxl pkt ms sl cs =>
     simp only [Draw.shiftByM, Draw.shiftBy, Draw.shiftIndep, Draw.shiftJitterLevels]
     congr 1
     · funext h k t
@@ -356,6 +450,20 @@ theorem Draw.shiftByM_eq_shiftBy {m : Told H R} {d : Draw H R} (τ : H → ℝ)
       rw [GenerativeWorld.valueAfter_eq (ho i j _), GenerativeWorld.valueAfter_eq (ho i j _)]
     · funext h t
       rw [GenerativeWorld.valueAfter_eq (hhp h _), GenerativeWorld.valueAfter_eq (hhp h _)]
+    · funext h t
+      rw [GenerativeWorld.valueAfter_eq (htxc h _), GenerativeWorld.valueAfter_eq (htxc h _)]
+    · funext h n
+      rw [GenerativeWorld.valueAfter_eq (htxc h _)]
+    · funext h t
+      rw [GenerativeWorld.valueAfter_eq (hrxc h _), GenerativeWorld.valueAfter_eq (hrxc h _)]
+    · funext h n
+      rw [GenerativeWorld.valueAfter_eq (hrxc h _)]
+    · funext h t
+      rw [GenerativeWorld.valueAfter_eq (hms h _), GenerativeWorld.valueAfter_eq (hms h _)]
+    · funext i j t
+      rw [GenerativeWorld.valueAfter_eq (hsl i j _), GenerativeWorld.valueAfter_eq (hsl i j _)]
+    · funext t
+      rw [GenerativeWorld.valueAfter_eq (hcs _), GenerativeWorld.valueAfter_eq (hcs _)]
 
 /-! ## Interior offsets and uniform offset translation -/
 
@@ -497,6 +605,16 @@ private def assembleDraw (s : Edge H → ℝ) (θ : H → ℝ) (r : RestDraw H R
     | .outage i j => r ⟨.outage i j, rfl⟩
     | .dropped i j q => r ⟨.dropped i j q, rfl⟩
     | .hostPaused h => r ⟨.hostPaused h, rfl⟩
+    | .reportQuant x => r ⟨.reportQuant x, rfl⟩
+    | .reportOutlier x => r ⟨.reportOutlier x, rfl⟩
+    | .txJitterCount h => r ⟨.txJitterCount h, rfl⟩
+    | .txJitterLevel h => r ⟨.txJitterLevel h, rfl⟩
+    | .rxJitterCount h => r ⟨.rxJitterCount h, rfl⟩
+    | .rxJitterLevel h => r ⟨.rxJitterLevel h, rfl⟩
+    | .pktJitter i j => r ⟨.pktJitter i j, rfl⟩
+    | .mediumStorm h => r ⟨.mediumStorm h, rfl⟩
+    | .stormLoss i j => r ⟨.stormLoss i j, rfl⟩
+    | .channelStorm => r ⟨.channelStorm, rfl⟩
 
 omit [Fintype H] in
 private theorem measurable_assembleDraw :
@@ -518,6 +636,22 @@ private theorem measurable_assembleDraw :
   | outage i j => exact (measurable_pi_apply (⟨.outage i j, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
   | dropped i j q => exact (measurable_pi_apply (⟨.dropped i j q, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
   | hostPaused h => exact (measurable_pi_apply (⟨.hostPaused h, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
+  | reportQuant x => exact (measurable_pi_apply (⟨.reportQuant x, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
+  | reportOutlier x => exact (measurable_pi_apply (⟨.reportOutlier x, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
+  | txJitterCount h => exact (measurable_pi_apply (⟨.txJitterCount h, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
+  | txJitterLevel h => exact (measurable_pi_apply (⟨.txJitterLevel h, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
+  | rxJitterCount h => exact (measurable_pi_apply (⟨.rxJitterCount h, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
+  | rxJitterLevel h => exact (measurable_pi_apply (⟨.rxJitterLevel h, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
+  | pktJitter i j => exact (measurable_pi_apply (⟨.pktJitter i j, rfl⟩ : RestPart H R)).comp (measurable_snd.comp measurable_snd)
+  | mediumStorm h =>
+    exact (measurable_pi_apply (⟨.mediumStorm h, rfl⟩ : RestPart H R)).comp
+      (measurable_snd.comp measurable_snd)
+  | stormLoss i j =>
+    exact (measurable_pi_apply (⟨.stormLoss i j, rfl⟩ : RestPart H R)).comp
+      (measurable_snd.comp measurable_snd)
+  | channelStorm =>
+    exact (measurable_pi_apply (⟨.channelStorm, rfl⟩ : RestPart H R)).comp
+      (measurable_snd.comp measurable_snd)
 
 private def dummyDraw (r : RestDraw H R) : Draw H R :=
   assembleDraw (fun _ => 1 / 2) (fun _ => 0) r
@@ -539,7 +673,9 @@ private theorem dummyDraw_shiftByM_part_eq (m : Told H R) (d : Draw H R) (τ : H
   | split _ | offset _ => simp [Part.group] at hp
   | logRate _ | wander _ _ | deviceLogRate _ | deviceWander _ _ | reportError _
   | deviceJitter _ | jitterCount _ _ | jitterLevel _ _ | linkPaused _ _
-  | outage _ _ | dropped _ _ _ | hostPaused _ => rfl
+  | outage _ _ | dropped _ _ _ | hostPaused _ | reportQuant _ | reportOutlier _
+  | txJitterCount _ | txJitterLevel _ | rxJitterCount _ | rxJitterLevel _
+  | pktJitter _ _ | mediumStorm _ | stormLoss _ _ | channelStorm => rfl
 
 private def offShiftM (m : Told H R) (f : Member m) (r : RestDraw H R)
     (δ : NonSender m → ℝ) (h : H) : ℝ :=
@@ -930,7 +1066,7 @@ private theorem lintegral_gaugeFiber_product (m : Told H R) (f : Member m)
           exact lintegral_lintegral_swap hGδ_prod.aemeasurable
   -- Step 2: Tonelli on `(s, δ)` and translation `s' = shiftEdgeSplits m f s δ`.
   have hfw0_eq : ∀ s : Edge H → ℝ,
-      (∏ z : Edge H, betaPDF m.shape m.shape (s z)) = fiberWeight m f s 0 := fun s => by
+      (∏ z : Edge H, betaPDF (m.edgeShape z) (m.edgeShape z) (s z)) = fiberWeight m f s 0 := fun s => by
     unfold fiberWeight
     simp [shiftEdgeSplits_zero]
   have hfw0_meas : Measurable fun s : Edge H → ℝ => fiberWeight m f s 0 := by
@@ -1036,54 +1172,224 @@ private theorem lintegral_gaugeFiber_product (m : Told H R) (f : Member m)
 
 /-! ## Master gauge-fiber expectation inequality -/
 
-/-- **Master gauge-fiber expectation inequality:**
-for every member `f` of `StreamingWorld`, every random world `hD : Prior m f P D`,
-and every measurable `F : Draw H R → ℝ≥0∞`, averaging `F (d.gaugeShift Δ)` over
-the exact Beta peer-graph posterior fiber `fiberMeasure` on `interiorOffsets`
-is bounded above by `∫⁻ ω, F (D ω) ∂P`. -/
-theorem lintegral_gaugeFiber_le {Ω : Type} [MeasurableSpace Ω] {m : Told H R} {f : Member m}
-    {P : Measure Ω} {D : Ω → Draw H R} (hD : Prior m f P D)
-    {F : Draw H R → ℝ≥0∞} (hF : Measurable F) :
-    ∫⁻ ω, (interiorOffsets m f).indicator
-        (fun d => ∫⁻ δ, F (d.gaugeShift m f (extendDelta m δ))
-          ∂(fiberMeasure m f d.edgeSplits))
-        (D ω) ∂P
-      ≤ ∫⁻ ω, F (D ω) ∂P := by
+omit [Fintype H] in
+private theorem assembleDraw_eq_self (d : Draw H R)
+    (hswap : ∀ i j, d.split i j + d.split j i = 1) :
+    assembleDraw d.edgeSplits d.offset (fun p : RestPart H R => d.part (refOrientation H) p.1)
+      = d := by
+  have hpe : (fun p : Part H R =>
+      match p with
+      | .split z => d.edgeSplits z
+      | .offset h => d.offset h
+      | .logRate h => d.part (refOrientation H) (.logRate h)
+      | .wander h k => d.part (refOrientation H) (.wander h k)
+      | .deviceLogRate x => d.part (refOrientation H) (.deviceLogRate x)
+      | .deviceWander x k => d.part (refOrientation H) (.deviceWander x k)
+      | .reportError x => d.part (refOrientation H) (.reportError x)
+      | .deviceJitter x => d.part (refOrientation H) (.deviceJitter x)
+      | .jitterCount i j => d.part (refOrientation H) (.jitterCount i j)
+      | .jitterLevel i j => d.part (refOrientation H) (.jitterLevel i j)
+      | .linkPaused i j => d.part (refOrientation H) (.linkPaused i j)
+      | .outage i j => d.part (refOrientation H) (.outage i j)
+      | .dropped i j q => d.part (refOrientation H) (.dropped i j q)
+      | .hostPaused h => d.part (refOrientation H) (.hostPaused h)
+      | .reportQuant x => d.part (refOrientation H) (.reportQuant x)
+      | .reportOutlier x => d.part (refOrientation H) (.reportOutlier x)
+      | .txJitterCount h => d.part (refOrientation H) (.txJitterCount h)
+      | .txJitterLevel h => d.part (refOrientation H) (.txJitterLevel h)
+      | .rxJitterCount h => d.part (refOrientation H) (.rxJitterCount h)
+      | .rxJitterLevel h => d.part (refOrientation H) (.rxJitterLevel h)
+      | .pktJitter i j => d.part (refOrientation H) (.pktJitter i j)
+      | .mediumStorm h => d.part (refOrientation H) (.mediumStorm h)
+      | .stormLoss i j => d.part (refOrientation H) (.stormLoss i j)
+      | .channelStorm => d.part (refOrientation H) .channelStorm)
+      = d.part (refOrientation H) := by
+    funext p; cases p <;> rfl
+  change Draw.ofParts _ = d
+  rw [hpe]
+  exact Draw.ofParts_eq d hswap
+
+omit [Fintype H] in
+private theorem assembleDraw_gaugeShift_eq (m : Told H R) (f : Member m) (d : Draw H R)
+    (hswap : ∀ i j, d.split i j + d.split j i = 1)
+    (hw : ∀ h k, Continuous (d.wander h k))
+    (hdw : ∀ x k, Continuous (d.deviceWander x k))
+    (hre : ∀ x, Continuous (d.reportError x))
+    (hjc : ∀ i j t, ContinuousWithinAt (d.jitterCount i j) (Set.Ici t) t)
+    (hlp : ∀ i j t, ContinuousWithinAt (d.linkPaused i j) (Set.Ici t) t)
+    (ho : ∀ i j t, ContinuousWithinAt (d.outage i j) (Set.Ici t) t)
+    (hhp : ∀ h t, ContinuousWithinAt (d.hostPaused h) (Set.Ici t) t)
+    (htxc : ∀ h t, ContinuousWithinAt (d.txJitterCount h) (Set.Ici t) t)
+    (hrxc : ∀ h t, ContinuousWithinAt (d.rxJitterCount h) (Set.Ici t) t)
+    (hms : ∀ h t, ContinuousWithinAt (d.mediumStorm h) (Set.Ici t) t)
+    (hsl : ∀ i j t, ContinuousWithinAt (d.stormLoss i j) (Set.Ici t) t)
+    (hcs : ∀ t, ContinuousWithinAt d.channelStorm (Set.Ici t) t)
+    (δ : NonSender m → ℝ) :
+    let xr : RestDraw H R := fun p => d.part (refOrientation H) p.1
+    assembleDraw (shiftEdgeSplits m f d.edgeSplits δ)
+      (d.offset + offShiftM m f xr δ) (shiftRM m δ xr)
+      = d.gaugeShift m f (extendDelta m δ) := by
+  intro xr
+  have hswap_g : ∀ i j,
+      (d.gaugeShift m f (extendDelta m δ)).split i j
+        + (d.gaugeShift m f (extendDelta m δ)).split j i = 1 := fun i j => by
+    simp only [Draw.gaugeShift]
+    rw [f.roundTrip_symm j i]
+    have hsw := hswap i j
+    ring_nf at hsw ⊢
+    linarith
+  have hsh_part : ∀ p : RestPart H R,
+      shiftRM m δ xr p = (d.gaugeShift m f (extendDelta m δ)).part (refOrientation H) p.1 := fun p => by
+    rw [show shiftRM m δ xr p
+        = ((dummyDraw xr).shiftByM m (fun h => -extendDelta m δ h)).part (refOrientation H) p.1 from rfl,
+      dummyDraw_shiftByM_part_eq m d _ p,
+      Draw.shiftByM_eq_shiftBy _ hw hdw hre hjc hlp ho hhp htxc hrxc hms hsl hcs]
+    rcases p with ⟨p, hp⟩
+    cases p with
+    | split _ | offset _ => simp [Part.group] at hp
+    | logRate _ | wander _ _ | deviceLogRate _ | deviceWander _ _ | reportError _
+    | deviceJitter _ | jitterCount _ _ | jitterLevel _ _ | linkPaused _ _
+    | outage _ _ | dropped _ _ _ | hostPaused _ | reportQuant _ | reportOutlier _
+    | txJitterCount _ | txJitterLevel _ | rxJitterCount _ | rxJitterLevel _
+    | pktJitter _ _ | mediumStorm _ | stormLoss _ _ | channelStorm => rfl
+  have hpe : (fun p : Part H R =>
+      match p with
+      | .split z => shiftEdgeSplits m f d.edgeSplits δ z
+      | .offset h => (d.offset + offShiftM m f xr δ) h
+      | .logRate h => shiftRM m δ xr ⟨.logRate h, rfl⟩
+      | .wander h k => shiftRM m δ xr ⟨.wander h k, rfl⟩
+      | .deviceLogRate x => shiftRM m δ xr ⟨.deviceLogRate x, rfl⟩
+      | .deviceWander x k => shiftRM m δ xr ⟨.deviceWander x k, rfl⟩
+      | .reportError x => shiftRM m δ xr ⟨.reportError x, rfl⟩
+      | .deviceJitter x => shiftRM m δ xr ⟨.deviceJitter x, rfl⟩
+      | .jitterCount i j => shiftRM m δ xr ⟨.jitterCount i j, rfl⟩
+      | .jitterLevel i j => shiftRM m δ xr ⟨.jitterLevel i j, rfl⟩
+      | .linkPaused i j => shiftRM m δ xr ⟨.linkPaused i j, rfl⟩
+      | .outage i j => shiftRM m δ xr ⟨.outage i j, rfl⟩
+      | .dropped i j q => shiftRM m δ xr ⟨.dropped i j q, rfl⟩
+      | .hostPaused h => shiftRM m δ xr ⟨.hostPaused h, rfl⟩
+      | .reportQuant x => shiftRM m δ xr ⟨.reportQuant x, rfl⟩
+      | .reportOutlier x => shiftRM m δ xr ⟨.reportOutlier x, rfl⟩
+      | .txJitterCount h => shiftRM m δ xr ⟨.txJitterCount h, rfl⟩
+      | .txJitterLevel h => shiftRM m δ xr ⟨.txJitterLevel h, rfl⟩
+      | .rxJitterCount h => shiftRM m δ xr ⟨.rxJitterCount h, rfl⟩
+      | .rxJitterLevel h => shiftRM m δ xr ⟨.rxJitterLevel h, rfl⟩
+      | .pktJitter i j => shiftRM m δ xr ⟨.pktJitter i j, rfl⟩
+      | .mediumStorm h => shiftRM m δ xr ⟨.mediumStorm h, rfl⟩
+      | .stormLoss i j => shiftRM m δ xr ⟨.stormLoss i j, rfl⟩
+      | .channelStorm => shiftRM m δ xr ⟨.channelStorm, rfl⟩)
+      = (d.gaugeShift m f (extendDelta m δ)).part (refOrientation H) := by
+    funext p
+    cases p with
+    | split z => rfl
+    | offset h =>
+      change d.offset h + offShiftM m f xr δ h
+        = d.offset h + d.offsetShift f h (extendDelta m δ h)
+      congr 1
+      by_cases hh : h = m.sender
+      · subst hh
+        simp [offShiftM, extendDelta_sender, Draw.offsetShift_zero]
+      · simp only [offShiftM, hh, ite_false]
+        have hca_eq : (dummyDraw xr).clockAdvanceAtM f h (-extendDelta m δ h)
+            = d.clockAdvanceAtM f h (-extendDelta m δ h) := rfl
+        rw [hca_eq, Draw.clockAdvanceAtM_eq_offsetShift hw]
+    | logRate h => exact hsh_part ⟨.logRate h, rfl⟩
+    | wander h k => exact hsh_part ⟨.wander h k, rfl⟩
+    | deviceLogRate x => exact hsh_part ⟨.deviceLogRate x, rfl⟩
+    | deviceWander x k => exact hsh_part ⟨.deviceWander x k, rfl⟩
+    | reportError x => exact hsh_part ⟨.reportError x, rfl⟩
+    | deviceJitter x => exact hsh_part ⟨.deviceJitter x, rfl⟩
+    | jitterCount i j => exact hsh_part ⟨.jitterCount i j, rfl⟩
+    | jitterLevel i j => exact hsh_part ⟨.jitterLevel i j, rfl⟩
+    | linkPaused i j => exact hsh_part ⟨.linkPaused i j, rfl⟩
+    | outage i j => exact hsh_part ⟨.outage i j, rfl⟩
+    | dropped i j q => exact hsh_part ⟨.dropped i j q, rfl⟩
+    | hostPaused h => exact hsh_part ⟨.hostPaused h, rfl⟩
+    | reportQuant x => exact hsh_part ⟨.reportQuant x, rfl⟩
+    | reportOutlier x => exact hsh_part ⟨.reportOutlier x, rfl⟩
+    | txJitterCount h => exact hsh_part ⟨.txJitterCount h, rfl⟩
+    | txJitterLevel h => exact hsh_part ⟨.txJitterLevel h, rfl⟩
+    | rxJitterCount h => exact hsh_part ⟨.rxJitterCount h, rfl⟩
+    | rxJitterLevel h => exact hsh_part ⟨.rxJitterLevel h, rfl⟩
+    | pktJitter i j => exact hsh_part ⟨.pktJitter i j, rfl⟩
+    | mediumStorm h => exact hsh_part ⟨.mediumStorm h, rfl⟩
+    | stormLoss i j => exact hsh_part ⟨.stormLoss i j, rfl⟩
+    | channelStorm => exact hsh_part ⟨.channelStorm, rfl⟩
+  change Draw.ofParts _ = _
+  rw [hpe]
+  exact Draw.ofParts_eq _ hswap_g
+
+private theorem prior_shiftRM_mp {Ω : Type} [MeasurableSpace Ω] {m : Told H R} {f : Member m}
+    {P : Measure Ω} {D : Ω → Draw H R} (hD : Prior m f P D) (δ : NonSender m → ℝ) :
+    (P.map fun ω (p : RestPart H R) => (D ω).part (refOrientation H) p.1).map (shiftRM m δ)
+      = P.map fun ω (p : RestPart H R) => (D ω).part (refOrientation H) p.1 := by
+  have hm := hD.aemeasurable
+  let o := refOrientation H
+  let Xr : Ω → RestDraw H R := fun ω p => (D ω).part o p.1
+  have hXrm : AEMeasurable Xr P :=
+    (measurable_pi_iff.mpr fun p : RestPart H R => measurable_part o p.1).comp_aemeasurable hm
+  have hsm : Measurable (shiftRM m δ) := by
+    have hsh : Measurable fun r : RestDraw H R =>
+        (dummyDraw r).shiftByM m (fun h => -extendDelta m δ h) :=
+      (measurable_shiftByM m).comp (measurable_dummyDraw.prodMk measurable_const)
+    exact measurable_pi_iff.mpr fun p => (measurable_part o p.1).comp hsh
+  have hpoint : ∀ ω, shiftRM m δ (Xr ω)
+      = fun p : RestPart H R => ((D ω).shiftBy m (fun h => -extendDelta m δ h)).part o p.1 :=
+    fun ω => funext fun p =>
+      (dummyDraw_shiftByM_part_eq m (D ω) (fun h => -extendDelta m δ h) p).trans <|
+        congrArg (fun d : Draw H R => d.part o p.1) <|
+          Draw.shiftByM_eq_shiftBy (fun h => -extendDelta m δ h)
+            (fun h k => hD.wander_continuous ω h k)
+            (fun x k => hD.deviceWander_continuous ω x k)
+            (fun x => hD.reportError_continuous ω x)
+            (fun i j t => (hD.jitterCount_law i j).rightContinuous ω t)
+            (fun i j t => (hD.linkPaused_law i j).rightContinuous ω t)
+            (fun i j t => (hD.outage_law i j).rightContinuous ω t)
+            (fun h t => (hD.hostPaused_law h).rightContinuous ω t)
+            (fun h t => (hD.txJitterCount_law h).rightContinuous ω t)
+            (fun h t => (hD.rxJitterCount_law h).rightContinuous ω t)
+            (fun h t => (hD.mediumStorm_law h).rightContinuous ω t)
+            (fun i j t => (hD.stormLoss_law i j).rightContinuous ω t)
+            (fun t => hD.channelStorm_law.rightContinuous ω t)
+  have hproj_meas : Measurable fun d : Draw H R => (fun p : RestPart H R => d.part o p.1) :=
+    measurable_pi_iff.mpr fun p => measurable_part o p.1
+  change (P.map Xr).map (shiftRM m δ) = P.map Xr
+  rw [AEMeasurable.map_map_of_aemeasurable hsm.aemeasurable hXrm]
+  have hcomp : shiftRM m δ ∘ Xr
+      = (fun d : Draw H R => (fun p : RestPart H R => d.part o p.1)) ∘
+          (Draw.shiftBy m (fun h => -extendDelta m δ h) ∘ D) :=
+    funext hpoint
+  have hsh_aem : AEMeasurable (Draw.shiftBy m (fun h => -extendDelta m δ h) ∘ D) P :=
+    (measurable_shiftBy m _).comp_aemeasurable hm
+  rw [hcomp,
+    ← AEMeasurable.map_map_of_aemeasurable hproj_meas.aemeasurable hsh_aem,
+    show P.map (Draw.shiftBy m (fun h => -extendDelta m δ h) ∘ D)
+      = P.map (fun ω => (D ω).shiftBy m (fun h => -extendDelta m δ h)) from rfl,
+    hD.map_shiftBy _,
+    AEMeasurable.map_map_of_aemeasurable hproj_meas.aemeasurable hm]
+  rfl
+
+private theorem prior_three_parts {Ω : Type} [MeasurableSpace Ω] {m : Told H R} {f : Member m}
+    {P : Measure Ω} {D : Ω → Draw H R} (hD : Prior m f P D) :
+    let Xs : Ω → Edge H → ℝ := fun ω => (D ω).edgeSplits
+    let Xθ : Ω → H → ℝ := fun ω => (D ω).offset
+    let Xr : Ω → RestDraw H R := fun ω p => (D ω).part (refOrientation H) p.1
+    let μr : Measure (RestDraw H R) := P.map Xr
+    P.map (fun ω => (Xs ω, Xθ ω, Xr ω)) = (splitPrior m).prod ((offsetPrior m f).prod μr)
+      ∧ (∀ δ : NonSender m → ℝ, μr.map (shiftRM m δ) = μr)
+      ∧ (∀ᵐ s ∂(splitPrior m), ∀ z : Edge H, s z ∈ Set.Ioo (0 : ℝ) 1)
+      ∧ (∀ᵐ r ∂μr, ∀ h : H, |(r ⟨.logRate h, rfl⟩ : ℝ)| ≤ f.rateSpread) := by
+  intro Xs Xθ Xr μr
   have hprob := hD.prob
   have hm := hD.aemeasurable
   let o := refOrientation H
   let S₀ : Set (Part H R) := {p | p.group = 0}
   let S₁ : Set (Part H R) := {p | p.group = 1}
   let S₂ : Set (Part H R) := {p | p.group = 2}
-  let Xs : Ω → Edge H → ℝ := fun ω => (D ω).edgeSplits
-  let Xθ : Ω → H → ℝ := fun ω => (D ω).offset
-  let Xr : Ω → RestDraw H R := fun ω p => (D ω).part o p.1
   have hXsm : AEMeasurable Xs P := measurable_edgeSplits.comp_aemeasurable hm
   have hXθm : AEMeasurable Xθ P := measurable_draw_offset.comp_aemeasurable hm
   have hXrm : AEMeasurable Xr P :=
     (measurable_pi_iff.mpr fun p : RestPart H R => measurable_part o p.1).comp_aemeasurable hm
-  have hrec : ∀ ω, assembleDraw (Xs ω) (Xθ ω) (Xr ω) = D ω := fun ω => by
-    have hpe : (fun p : Part H R =>
-        match p with
-        | .split z => Xs ω z
-        | .offset h => Xθ ω h
-        | .logRate h => Xr ω ⟨.logRate h, rfl⟩
-        | .wander h k => Xr ω ⟨.wander h k, rfl⟩
-        | .deviceLogRate x => Xr ω ⟨.deviceLogRate x, rfl⟩
-        | .deviceWander x k => Xr ω ⟨.deviceWander x k, rfl⟩
-        | .reportError x => Xr ω ⟨.reportError x, rfl⟩
-        | .deviceJitter x => Xr ω ⟨.deviceJitter x, rfl⟩
-        | .jitterCount i j => Xr ω ⟨.jitterCount i j, rfl⟩
-        | .jitterLevel i j => Xr ω ⟨.jitterLevel i j, rfl⟩
-        | .linkPaused i j => Xr ω ⟨.linkPaused i j, rfl⟩
-        | .outage i j => Xr ω ⟨.outage i j, rfl⟩
-        | .dropped i j q => Xr ω ⟨.dropped i j q, rfl⟩
-        | .hostPaused h => Xr ω ⟨.hostPaused h, rfl⟩) = (D ω).part o := by
-      funext p; cases p <;> rfl
-    change Draw.ofParts _ = D ω
-    rw [hpe]
-    exact Draw.ofParts_eq (D ω) (hD.split_swap ω)
-  let μr : Measure (RestDraw H R) := P.map Xr
   have _ : IsProbabilityMeasure μr := (Measure.isProbabilityMeasure_map_iff hXrm).mpr hprob
   have hlaw_s : P.map Xs = splitPrior m := by
     have hind_s : iIndepFun (fun (z : Edge H) ω => (D ω).part o (.split z)) P :=
@@ -1096,6 +1402,7 @@ theorem lintegral_gaugeFiber_le {Ω : Type} [MeasurableSpace Ω] {m : Told H R} 
     funext z
     have hne : (o z).1.1 ≠ (o z).1.2 := fun he =>
       z.2 (by rw [← (o z).2, he]; exact Sym2.mk_isDiag_iff.mpr rfl)
+    rw [m.edgeShape_orient o z]
     exact (hD.split_law _ _ hne).map_eq
   have hlaw_θ : P.map Xθ = offsetPrior m f := by
     have hind_θ : iIndepFun (fun (h : H) ω => (D ω).part o (.offset h)) P :=
@@ -1130,124 +1437,12 @@ theorem lintegral_gaugeFiber_le {Ω : Type} [MeasurableSpace Ω] {m : Told H R} 
         (v ⟨.offset h, rfl⟩ : ℝ) :=
       measurable_pi_iff.mpr fun h => measurable_pi_apply (⟨.offset h, rfl⟩ : S₁)
     exact h1.comp hφ measurable_id
-  have hprod_joint : P.map (fun ω => (Xs ω, Xθ ω, Xr ω))
-      = (splitPrior m).prod ((offsetPrior m f).prod μr) := by
-    have h1 := (indepFun_iff_map_prod_eq_prod_map_map hXsm (hXθm.prodMk hXrm)).mp hind_s_rest
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · have h1 := (indepFun_iff_map_prod_eq_prod_map_map hXsm (hXθm.prodMk hXrm)).mp hind_s_rest
     have h2 := (indepFun_iff_map_prod_eq_prod_map_map hXθm hXrm).mp hind_θ_r
     rw [h1, h2, hlaw_s, hlaw_θ]
-  have hshiftRM_mp : ∀ δ : NonSender m → ℝ, μr.map (shiftRM m δ) = μr := fun δ => by
-    have hsm : Measurable (shiftRM m δ) :=
-      (measurable_shiftRM m).comp (measurable_id.prodMk measurable_const)
-    have hpoint : ∀ ω, shiftRM m δ (Xr ω)
-        = fun p : RestPart H R => ((D ω).shiftBy m (fun h => -extendDelta m δ h)).part o p.1 := fun ω => by
-      funext p
-      rw [show shiftRM m δ (Xr ω) p
-          = ((dummyDraw (Xr ω)).shiftByM m (fun h => -extendDelta m δ h)).part o p.1 from rfl,
-        dummyDraw_shiftByM_part_eq m (D ω) _ p,
-        Draw.shiftByM_eq_shiftBy _
-          (fun h k => hD.wander_continuous ω h k)
-          (fun x k => hD.deviceWander_continuous ω x k)
-          (fun x => hD.reportError_continuous ω x)
-          (fun i j t => (hD.jitterCount_law i j).rightContinuous ω t)
-          (fun i j t => (hD.linkPaused_law i j).rightContinuous ω t)
-          (fun i j t => (hD.outage_law i j).rightContinuous ω t)
-          (fun h t => (hD.hostPaused_law h).rightContinuous ω t)]
-    have hproj_meas : Measurable fun d : Draw H R => (fun p : RestPart H R => d.part o p.1) :=
-      measurable_pi_iff.mpr fun p => measurable_part o p.1
-    change (P.map Xr).map (shiftRM m δ) = P.map Xr
-    rw [AEMeasurable.map_map_of_aemeasurable hsm.aemeasurable hXrm]
-    have hcomp : shiftRM m δ ∘ Xr
-        = (fun d : Draw H R => (fun p : RestPart H R => d.part o p.1)) ∘
-            (Draw.shiftBy m (fun h => -extendDelta m δ h) ∘ D) :=
-      funext hpoint
-    have hsh_aem : AEMeasurable (Draw.shiftBy m (fun h => -extendDelta m δ h) ∘ D) P :=
-      (measurable_shiftBy m _).comp_aemeasurable hm
-    rw [hcomp,
-      ← AEMeasurable.map_map_of_aemeasurable hproj_meas.aemeasurable hsh_aem,
-      show P.map (Draw.shiftBy m (fun h => -extendDelta m δ h) ∘ D)
-        = P.map (fun ω => (D ω).shiftBy m (fun h => -extendDelta m δ h)) from rfl,
-      hD.map_shiftBy _,
-      AEMeasurable.map_map_of_aemeasurable hproj_meas.aemeasurable hm]
-    rfl
-  have hgauge_rec : ∀ ω (δ : NonSender m → ℝ),
-      assembleDraw (shiftEdgeSplits m f (Xs ω) δ)
-        (Xθ ω + offShiftM m f (Xr ω) δ) (shiftRM m δ (Xr ω))
-        = (D ω).gaugeShift m f (extendDelta m δ) := fun ω δ => by
-    have hswap_g : ∀ i j,
-        ((D ω).gaugeShift m f (extendDelta m δ)).split i j
-          + ((D ω).gaugeShift m f (extendDelta m δ)).split j i = 1 := fun i j => by
-      simp only [Draw.gaugeShift]
-      rw [f.roundTrip_symm j i]
-      have hsw := hD.split_swap ω i j
-      ring_nf at hsw ⊢
-      linarith
-    have hsh_part : ∀ p : RestPart H R,
-        shiftRM m δ (Xr ω) p = ((D ω).gaugeShift m f (extendDelta m δ)).part o p.1 := fun p => by
-      rw [show shiftRM m δ (Xr ω) p
-          = ((dummyDraw (Xr ω)).shiftByM m (fun h => -extendDelta m δ h)).part o p.1 from rfl,
-        dummyDraw_shiftByM_part_eq m (D ω) _ p,
-        Draw.shiftByM_eq_shiftBy _
-          (fun h k => hD.wander_continuous ω h k)
-          (fun x k => hD.deviceWander_continuous ω x k)
-          (fun x => hD.reportError_continuous ω x)
-          (fun i j t => (hD.jitterCount_law i j).rightContinuous ω t)
-          (fun i j t => (hD.linkPaused_law i j).rightContinuous ω t)
-          (fun i j t => (hD.outage_law i j).rightContinuous ω t)
-          (fun h t => (hD.hostPaused_law h).rightContinuous ω t)]
-      rcases p with ⟨p, hp⟩
-      cases p with
-      | split _ | offset _ => simp [Part.group] at hp
-      | logRate _ | wander _ _ | deviceLogRate _ | deviceWander _ _ | reportError _
-      | deviceJitter _ | jitterCount _ _ | jitterLevel _ _ | linkPaused _ _
-      | outage _ _ | dropped _ _ _ | hostPaused _ => rfl
-    have hpe : (fun p : Part H R =>
-        match p with
-        | .split z => shiftEdgeSplits m f (Xs ω) δ z
-        | .offset h => (Xθ ω + offShiftM m f (Xr ω) δ) h
-        | .logRate h => shiftRM m δ (Xr ω) ⟨.logRate h, rfl⟩
-        | .wander h k => shiftRM m δ (Xr ω) ⟨.wander h k, rfl⟩
-        | .deviceLogRate x => shiftRM m δ (Xr ω) ⟨.deviceLogRate x, rfl⟩
-        | .deviceWander x k => shiftRM m δ (Xr ω) ⟨.deviceWander x k, rfl⟩
-        | .reportError x => shiftRM m δ (Xr ω) ⟨.reportError x, rfl⟩
-        | .deviceJitter x => shiftRM m δ (Xr ω) ⟨.deviceJitter x, rfl⟩
-        | .jitterCount i j => shiftRM m δ (Xr ω) ⟨.jitterCount i j, rfl⟩
-        | .jitterLevel i j => shiftRM m δ (Xr ω) ⟨.jitterLevel i j, rfl⟩
-        | .linkPaused i j => shiftRM m δ (Xr ω) ⟨.linkPaused i j, rfl⟩
-        | .outage i j => shiftRM m δ (Xr ω) ⟨.outage i j, rfl⟩
-        | .dropped i j q => shiftRM m δ (Xr ω) ⟨.dropped i j q, rfl⟩
-        | .hostPaused h => shiftRM m δ (Xr ω) ⟨.hostPaused h, rfl⟩)
-        = ((D ω).gaugeShift m f (extendDelta m δ)).part o := by
-      funext p
-      cases p with
-      | split z => rfl
-      | offset h =>
-        change (D ω).offset h + offShiftM m f (Xr ω) δ h
-          = (D ω).offset h + (D ω).offsetShift f h (extendDelta m δ h)
-        congr 1
-        by_cases hh : h = m.sender
-        · subst hh
-          simp [offShiftM, extendDelta_sender, Draw.offsetShift_zero]
-        · simp only [offShiftM, hh, ite_false]
-          have hca_eq : (dummyDraw (Xr ω)).clockAdvanceAtM f h (-extendDelta m δ h)
-              = (D ω).clockAdvanceAtM f h (-extendDelta m δ h) := rfl
-          rw [hca_eq, Draw.clockAdvanceAtM_eq_offsetShift (fun h' k => hD.wander_continuous ω h' k)]
-      | logRate h => exact hsh_part ⟨.logRate h, rfl⟩
-      | wander h k => exact hsh_part ⟨.wander h k, rfl⟩
-      | deviceLogRate x => exact hsh_part ⟨.deviceLogRate x, rfl⟩
-      | deviceWander x k => exact hsh_part ⟨.deviceWander x k, rfl⟩
-      | reportError x => exact hsh_part ⟨.reportError x, rfl⟩
-      | deviceJitter x => exact hsh_part ⟨.deviceJitter x, rfl⟩
-      | jitterCount i j => exact hsh_part ⟨.jitterCount i j, rfl⟩
-      | jitterLevel i j => exact hsh_part ⟨.jitterLevel i j, rfl⟩
-      | linkPaused i j => exact hsh_part ⟨.linkPaused i j, rfl⟩
-      | outage i j => exact hsh_part ⟨.outage i j, rfl⟩
-      | dropped i j q => exact hsh_part ⟨.dropped i j q, rfl⟩
-      | hostPaused h => exact hsh_part ⟨.hostPaused h, rfl⟩
-    change Draw.ofParts _ = _
-    rw [hpe]
-    exact Draw.ofParts_eq _ hswap_g
-  have hGoodS_ae : ∀ᵐ s ∂(splitPrior m), ∀ z : Edge H, s z ∈ Set.Ioo (0 : ℝ) 1 := by
-    let U : Set (Edge H → ℝ) := Set.univ.pi fun _ : Edge H => Set.Ioo (0 : ℝ) 1
+  · exact fun δ => prior_shiftRM_mp hD δ
+  · let U : Set (Edge H → ℝ) := Set.univ.pi fun _ : Edge H => Set.Ioo (0 : ℝ) 1
     have hU : MeasurableSet U := MeasurableSet.univ_pi fun _ => measurableSet_Ioo
     have h1 : ∀ᵐ s ∂(splitPrior m), s ∈ U := by
       rw [ae_iff, ← hlaw_s]
@@ -1258,8 +1453,7 @@ theorem lintegral_gaugeFiber_le {Ω : Type} [MeasurableSpace Ω] {m : Told H R} 
       refine measure_mono_null (fun ω hω => ?_) hreg
       intro hr; apply hω; intro z _; exact hr.split_mem _ _
     filter_upwards [h1] with s hs z using hs z trivial
-  have hGoodR_ae : ∀ᵐ r ∂μr, ∀ h : H, |(r ⟨.logRate h, rfl⟩ : ℝ)| ≤ f.rateSpread := by
-    let G : Set (RestDraw H R) := {r | ∀ h : H, |(r ⟨.logRate h, rfl⟩ : ℝ)| ≤ f.rateSpread}
+  · let G : Set (RestDraw H R) := {r | ∀ h : H, |(r ⟨.logRate h, rfl⟩ : ℝ)| ≤ f.rateSpread}
     have hG : MeasurableSet G := by
       have : G = ⋂ h : H, {r : RestDraw H R | |(r ⟨.logRate h, rfl⟩ : ℝ)| ≤ f.rateSpread} := by
         ext r; simp [G]
@@ -1273,6 +1467,50 @@ theorem lintegral_gaugeFiber_le {Ω : Type} [MeasurableSpace Ω] {m : Told H R} 
     rw [ae_iff] at hreg
     refine measure_mono_null (fun ω hω => ?_) hreg
     intro hr; apply hω; intro h; exact abs_le.mpr (hr.logRate_mem h)
+
+/-- **Master gauge-fiber expectation inequality:**
+for every member `f` of `StreamingWorld`, every random world `hD : Prior m f P D`,
+and every measurable `F : Draw H R → ℝ≥0∞`, averaging `F (d.gaugeShift Δ)` over
+the exact Beta peer-graph posterior fiber `fiberMeasure` on `interiorOffsets`
+is bounded above by `∫⁻ ω, F (D ω) ∂P`. -/
+theorem lintegral_gaugeFiber_le {Ω : Type} [MeasurableSpace Ω] {m : Told H R} {f : Member m}
+    {P : Measure Ω} {D : Ω → Draw H R} (hD : Prior m f P D)
+    {F : Draw H R → ℝ≥0∞} (hF : Measurable F) :
+    ∫⁻ ω, (interiorOffsets m f).indicator
+        (fun d => ∫⁻ δ, F (d.gaugeShift m f (extendDelta m δ))
+          ∂(fiberMeasure m f d.edgeSplits))
+        (D ω) ∂P
+      ≤ ∫⁻ ω, F (D ω) ∂P := by
+  have hprob := hD.prob
+  have hm := hD.aemeasurable
+  let o := refOrientation H
+  let Xs : Ω → Edge H → ℝ := fun ω => (D ω).edgeSplits
+  let Xθ : Ω → H → ℝ := fun ω => (D ω).offset
+  let Xr : Ω → RestDraw H R := fun ω p => (D ω).part o p.1
+  have hXsm : AEMeasurable Xs P := measurable_edgeSplits.comp_aemeasurable hm
+  have hXθm : AEMeasurable Xθ P := measurable_draw_offset.comp_aemeasurable hm
+  have hXrm : AEMeasurable Xr P :=
+    (measurable_pi_iff.mpr fun p : RestPart H R => measurable_part o p.1).comp_aemeasurable hm
+  let μr : Measure (RestDraw H R) := P.map Xr
+  have _ : IsProbabilityMeasure μr := (Measure.isProbabilityMeasure_map_iff hXrm).mpr hprob
+  obtain ⟨hprod_joint, hshiftRM_mp, hGoodS_ae, hGoodR_ae⟩ := prior_three_parts hD
+  have hrec : ∀ ω, assembleDraw (Xs ω) (Xθ ω) (Xr ω) = D ω := fun ω =>
+    assembleDraw_eq_self (D ω) (hD.split_swap ω)
+  have hgauge_rec : ∀ ω (δ : NonSender m → ℝ),
+      assembleDraw (shiftEdgeSplits m f (Xs ω) δ)
+        (Xθ ω + offShiftM m f (Xr ω) δ) (shiftRM m δ (Xr ω))
+        = (D ω).gaugeShift m f (extendDelta m δ) := fun ω δ =>
+    assembleDraw_gaugeShift_eq m f (D ω) (hD.split_swap ω)
+      (hD.wander_continuous ω) (hD.deviceWander_continuous ω) (hD.reportError_continuous ω)
+      (fun i j t => (hD.jitterCount_law i j).rightContinuous ω t)
+      (fun i j t => (hD.linkPaused_law i j).rightContinuous ω t)
+      (fun i j t => (hD.outage_law i j).rightContinuous ω t)
+      (fun h t => (hD.hostPaused_law h).rightContinuous ω t)
+      (fun h t => (hD.txJitterCount_law h).rightContinuous ω t)
+      (fun h t => (hD.rxJitterCount_law h).rightContinuous ω t)
+      (fun h t => (hD.mediumStorm_law h).rightContinuous ω t)
+      (fun i j t => (hD.stormLoss_law i j).rightContinuous ω t)
+      (fun t => hD.channelStorm_law.rightContinuous ω t) δ
   let Iθ : Set (H → ℝ) := {θ | ∀ h : NonSender m,
     |θ h.1| ≤ f.offsetRange - Real.exp m.clockTolerance * f.roundTrip m.sender h.1}
   have hIθ : MeasurableSet Iθ := by

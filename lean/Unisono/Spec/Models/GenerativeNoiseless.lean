@@ -266,6 +266,7 @@ theorem Prior.ae_idealConstantWorld (hD : m.Prior f P D) (hf : f.Noiseless)
       capture_reported := fun b => by
         rw [(hB ω).capture_reported b, herr, add_zero]
         simp
+      capture_kept := (hB ω).capture_kept
       speaker_out := fun r =>
         ⟨f.speakerStart (m.device r) - (D ω).offset ((world ω).host r), fun k => by
           have h := (hB ω).speaker_out r k

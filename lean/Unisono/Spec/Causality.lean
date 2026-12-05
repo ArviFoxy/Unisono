@@ -303,7 +303,7 @@ theorem State.SameBefore.step {T : Time} {w₁ w₂ : World H R} (hsender : w₂
     dsimp only
     rw [hsender, hsrc, htgt]
     have hh := h.handle hclock hspk hnet σ lookahead w₁.sender (w₁.source.handed b)
-      (.handed ((w₁.source.block b).map fun n => (n, w₁.target n)) (w₁.source.reported b))
+      (.handed ((w₁.source.brings b).map fun n => (n, w₁.target n)) (w₁.source.reported b))
     exact ⟨hh.views, rfl, hh.askedNext, hh.inFlight, hh.timers, hh.sentCount, hh.held,
       hh.plays, hh.sent⟩
   | asked r b =>

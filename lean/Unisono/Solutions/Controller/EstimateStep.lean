@@ -313,7 +313,7 @@ theorem chosen_succ_of_settings
     lt_of_lt_of_le (div_pos hsq hrate) he1
   refine abs_chosen_succ_sub_le hK lookahead hr hblock hx hx' hv0 hv1 hstep fun c => ?_
   obtain ⟨hd1, hd2⟩ := dueSlope_mem (q := q) hK.share_nonneg hK.share_lt_one hK.nominal_pos
-    (hK.handovers lookahead) c
+    hK.noLoss.keeps (hK.handovers lookahead) c
   have hnom : t.knots.nominal = 1 / t.rate := rfl
   have hbound : t.knots.bound = t.periodBound := rfl
   rw [hnom, hbound] at hd1 hd2

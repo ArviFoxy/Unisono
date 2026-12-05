@@ -60,7 +60,8 @@ theorem Solution.copy_inFlight (σ : Solution H R Msg) (w : World H R) (B : Boun
       ∧ (⟨arr, reached, h, j, msg,
           F.filter (· ∈ (σ.states w lookahead n).held h ∪ obs.frames)⟩
         : InFlight H Msg) ∈ (σ.states w lookahead (n + 1)).inFlight := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, hdelays, hlosses⟩ := hw
+  obtain ⟨-, -, -, -, -, -, -, -, -, hdelays, hlosses, hkeep⟩ := hw
+  have hkeep : w.source.KeepsAll := hkeep
   obtain ⟨k, hk, hsome⟩ := hlosses h j ((σ.states w lookahead n).sentCount h j) (fun _ => t)
   obtain ⟨arr, harr⟩ := Option.isSome_iff_exists.mp hsome
   obtain ⟨hidx, hget, hcount⟩ := hcopies k (lt_of_le_of_lt hk hc)
@@ -122,14 +123,15 @@ variable [DecidableEq H] (p : Params H)
 the sender's host: it sends the block's frames `c` times to each receiving
 host. -/
 theorem solution_handed_sends (w : World H R) (hsender : p.sender = w.sender)
-    (l : List (Event H R Payload)) (reading : ℝ) (b : ℕ) :
+    (hkeep : w.source.KeepsAll) (l : List (Event H R Payload)) (reading : ℝ) (b : ℕ) :
     ((solution p : Solution H R Payload) w.sender
-        (l ++ [⟨reading, .handed ((w.source.block b).map fun n => (n, w.target n))
+        (l ++ [⟨reading, .handed ((w.source.brings b).map fun n => (n, w.target n))
           (w.source.reported b)⟩])).sends
       = (p.speakers.filter (· ≠ p.sender)).flatMap fun j => List.replicate p.copies
           (j, Payload.block (w.source.first b) (w.source.reported b), (w.source.block b).toFinset) := by
   have hne : 0 < w.source.first (b + 1) - w.source.first b :=
     Nat.sub_pos_of_lt (w.source.first_strictMono (Nat.lt_succ_self b))
+  rw [hkeep.brings_eq b]
   have hhead : ((w.source.block b).map fun n => (n, w.target n)).head?
       = some (w.source.first b, w.target (w.source.first b)) := by
     unfold CaptureDevice.block
@@ -156,7 +158,8 @@ theorem block_arrives (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (lo
     (w.source.block b).toFinset
       ⊆ ((solution p : Solution H R Payload).states w lookahead k).held j := by
   set σ : Solution H R Payload := solution p with hσ
-  obtain ⟨-, -, -, -, -, -, -, -, -, hdelays, hlosses⟩ := hw
+  obtain ⟨-, -, -, -, -, -, -, -, -, hdelays, hlosses, hkeep⟩ := hw
+  have hkeep : w.source.KeepsAll := hkeep
   have hdpos := B.delayLeast_pos w.sender j
   have hdle := B.delayLeast_le w.sender j
   have hlt : w.source.handed b < σ.eventTime w lookahead k := by linarith
@@ -165,7 +168,7 @@ theorem block_arrives (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (lo
   set st := σ.states w lookahead n with hst
   set t := w.source.handed b with ht
   set obs : Observation H R Payload :=
-    .handed ((w.source.block b).map fun m => (m, w.target m)) (w.source.reported b) with hobs
+    .handed ((w.source.brings b).map fun m => (m, w.target m)) (w.source.reported b) with hobs
   set F := (w.source.block b).toFinset with hFdef
   set x : H → Payload × Finset ℕ :=
     fun _ => (Payload.block (w.source.first b) (w.source.reported b), F) with hx
@@ -189,7 +192,7 @@ theorem block_arrives (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (lo
     with hsendsdef
   have hsends : sends = (p.speakers.filter (· ≠ p.sender)).flatMap fun j =>
       List.replicate p.copies (j, x j) :=
-    solution_handed_sends p w hsender (st.views w.sender) ((w.clock w.sender).read t) b
+    solution_handed_sends p w hsender hkeep (st.views w.sender) ((w.clock w.sender).read t) b
   have hi' : i0 + k' < sends.length := hsends ▸ hi
   have hget' : sends[i0 + k'] = (j, x j) := (List.getElem_of_eq hsends hi').trans hget
   have hcount' : (sends.take (i0 + k')).countP (fun s => s.1 = j) = k' := by
@@ -199,7 +202,8 @@ theorem block_arrives (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (lo
   rw [hget'] at hdel
   have hF : (x j).2.filter (· ∈ st.held w.sender ∪ obs.frames) = F := by
     refine Finset.filter_true_of_mem fun m hm => Finset.mem_union_right _ ?_
-    simpa [hobs, Observation.frames, List.map_map, Function.comp_def, hx, hFdef] using hm
+    simpa [hobs, Observation.frames, List.map_map, Function.comp_def, hx, hFdef,
+      hkeep.brings_eq b] using hm
   rw [hF] at hdel
   obtain ⟨reached, hin⟩ : ∃ reached,
       (⟨arr, reached, w.sender, j, (x j).1, F⟩ : InFlight H Payload)
@@ -231,7 +235,7 @@ theorem block_handled (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (lo
   obtain ⟨n, hnk, hbn, hearly⟩ :=
     σ.exists_handed_step w lookahead (σ.lt_handedNext w lookahead hlt)
   have hn : σ.handled w lookahead n = some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun m => (m, w.target m)) (w.source.reported b)) := by
+      .handed ((w.source.brings b).map fun m => (m, w.target m)) (w.source.reported b)) := by
     unfold Solution.handled
     rw [hearly]
   set x : H → Payload × Finset ℕ :=
@@ -240,7 +244,8 @@ theorem block_handled (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (lo
     rw [List.mem_filter, hsender]
     exact ⟨hj, by simpa using hjs⟩
   obtain ⟨i0, hi0⟩ := replicate_entries p.copies x _ (hnodup.filter _) hjf
-  have hS := solution_handed_sends p w hsender ((σ.states w lookahead n).views w.sender)
+  have hS := solution_handed_sends p w hsender hw.2.2.2.2.2.2.2.2.2.2.2
+    ((σ.states w lookahead n).views w.sender)
     ((w.clock w.sender).read (w.source.handed b)) b
   obtain ⟨arr, reached, -, harr, hin⟩ :=
     Solution.copy_inFlight σ w B hw lookahead hn hS hcopies hi0
@@ -289,9 +294,10 @@ theorem sends_cases (h : H) (l : List (Event H R Payload)) (e : Event H R Payloa
 
 omit [DecidableEq H] in
 /-- The first frame of a block handed over is the block's first frame. -/
-theorem block_head (w : World H R) (b : ℕ) :
-    ((w.source.block b).map fun n => (n, w.target n)).head?
+theorem block_head (w : World H R) (hkeep : w.source.KeepsAll) (b : ℕ) :
+    ((w.source.brings b).map fun n => (n, w.target n)).head?
       = some (w.source.first b, w.target (w.source.first b)) := by
+  rw [hkeep.brings_eq b]
   have hne : 0 < w.source.first (b + 1) - w.source.first b :=
     Nat.sub_pos_of_lt (w.source.first_strictMono (Nat.lt_succ_self b))
   unfold CaptureDevice.block
@@ -312,6 +318,7 @@ def Origin (w : World H R) (m : InFlight H Payload) : Prop :=
   match m.contents with
   | .block f stamp => ∃ b, m.origin = w.sender ∧ f = w.source.first b ∧
       stamp = w.source.reported b ∧ m.frames = (w.source.block b).toFinset ∧
+      w.source.kept b = true ∧
       ∃ q, w.network.deliver w.sender m.destination (w.source.handed b) q = some m.arrival
   | .ask sent => ∃ s₁ q, m.destination = w.sender ∧ sent = (w.clock m.origin).read s₁ ∧
       w.network.deliver m.origin w.sender s₁ q = some m.arrival
@@ -339,14 +346,14 @@ theorem origin_inFlight (w : World H R) (lookahead : ℕ+) (hsender : p.sender =
       · simp only at hobs
         subst hobs
         obtain ⟨b, hbh, hbt, hbf, hbs⟩ := σ.handled_handed w lookahead hn
-        rw [hbf, block_head] at hhead
-        simp only [Option.some.injEq, Prod.mk.injEq] at hhead
+        rw [hbf] at hhead
+        obtain ⟨hkb, hfb⟩ := CaptureDevice.of_head?_brings_map hhead
         unfold Origin
         rw [hc, hs1]
-        refine ⟨b, ho.trans hbh, hhead.1.symm, hbs, ?_, q, ?_⟩
-        · have hT : (((w.source.block b).map fun n => (n, w.target n)).map Prod.fst).toFinset
+        refine ⟨b, ho.trans hbh, hfb, hbs, ?_, hkb, q, ?_⟩
+        · have hT : (((w.source.brings b).map fun n => (n, w.target n)).map Prod.fst).toFinset
               = (w.source.block b).toFinset := by
-            simp [List.map_map, Function.comp_def]
+            simp [List.map_map, Function.comp_def, CaptureDevice.brings_of_kept hkb]
           rw [hf, hs2, hbf]
           simp only [Observation.frames, hT]
           exact Finset.filter_true_of_mem fun x hx => Finset.mem_union_right _ hx
@@ -405,7 +412,7 @@ theorem block_memory (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (loo
   have hO := origin_inFlight p w lookahead hsender j m hm
   unfold Origin at hO
   simp only [hcont] at hO
-  obtain ⟨b', -, hf, hc, -, q, hq⟩ := hO
+  obtain ⟨b', -, hf, hc, -, -, q, hq⟩ := hO
   refine ⟨b', by rw [hblock, hf, hc], ?_, ?_⟩
   · rw [hf] at hle
     exact w.source.first_strictMono.le_iff_le.mp hle

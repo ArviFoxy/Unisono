@@ -112,10 +112,13 @@ theorem IsEpisodePath.ae_int_at_dirac_one {Ω : Type} [MeasurableSpace Ω] {P : 
 
 /-! ## Step 1: shifting `jitterLevel` by `⌊d.jitterCount i j (τ i)⌋` -/
 
-/-- Re-index each link's jitter-level sequence by `⌊d.jitterCount i j (τ i)⌋`. -/
+/-- Re-index each link's own jitter-level sequence and each host's shared TX/RX
+jitter-level sequences by their respective counts at `τ`. -/
 def Draw.shiftJitterLevels (τ : H → ℝ) (d : Draw H R) : Draw H R :=
   { d with
-    jitterLevel := fun i j n => d.jitterLevel i j (n + ⌊d.jitterCount i j (τ i)⌋) }
+    jitterLevel := fun i j n => d.jitterLevel i j (n + ⌊d.jitterCount i j (τ i)⌋)
+    txJitterLevel := fun h n => d.txJitterLevel h (n + ⌊d.txJitterCount h (τ h)⌋)
+    rxJitterLevel := fun h n => d.rxJitterLevel h (n + ⌊d.rxJitterCount h (τ h)⌋) }
 
 theorem measurable_shiftJitterLevels (τ : H → ℝ) :
     Measurable (Draw.shiftJitterLevels (H := H) (R := R) τ) := by
@@ -123,21 +126,44 @@ theorem measurable_shiftJitterLevels (τ : H → ℝ) :
     measurable_draw_wander measurable_draw_deviceLogRate measurable_draw_deviceWander
     measurable_draw_reportError measurable_draw_deviceJitter measurable_draw_jitterCount ?_
     measurable_draw_linkPaused measurable_draw_outage measurable_draw_dropped
-    measurable_draw_hostPaused
-  refine measurable_pi_iff.mpr fun i => measurable_pi_iff.mpr fun j =>
-    measurable_pi_iff.mpr fun n => ?_
-  have heval : Measurable fun p : (ℤ → ℝ) × ℤ => p.1 (n + p.2) :=
-    measurable_from_prod_countable_left fun k => measurable_pi_apply (n + k)
-  have hL : Measurable fun d : Draw H R => d.jitterLevel i j :=
-    (measurable_pi_apply j).comp ((measurable_pi_apply i).comp measurable_draw_jitterLevel)
-  have hK : Measurable fun d : Draw H R => ⌊d.jitterCount i j (τ i)⌋ :=
-    Int.measurable_floor.comp ((measurable_pi_apply (τ i)).comp
-      ((measurable_pi_apply j).comp ((measurable_pi_apply i).comp measurable_draw_jitterCount)))
-  exact heval.comp (hL.prodMk hK)
+    measurable_draw_hostPaused measurable_draw_reportQuant measurable_draw_reportOutlier
+    measurable_draw_txJitterCount ?_ measurable_draw_rxJitterCount ?_
+    measurable_draw_pktJitter measurable_draw_mediumStorm measurable_draw_stormLoss
+    measurable_draw_channelStorm
+  · refine measurable_pi_iff.mpr fun i => measurable_pi_iff.mpr fun j =>
+      measurable_pi_iff.mpr fun n => ?_
+    have heval : Measurable fun p : (ℤ → ℝ) × ℤ => p.1 (n + p.2) :=
+      measurable_from_prod_countable_left fun k => measurable_pi_apply (n + k)
+    have hL : Measurable fun d : Draw H R => d.jitterLevel i j :=
+      (measurable_pi_apply j).comp ((measurable_pi_apply i).comp measurable_draw_jitterLevel)
+    have hK : Measurable fun d : Draw H R => ⌊d.jitterCount i j (τ i)⌋ :=
+      Int.measurable_floor.comp ((measurable_pi_apply (τ i)).comp
+        ((measurable_pi_apply j).comp ((measurable_pi_apply i).comp measurable_draw_jitterCount)))
+    exact heval.comp (hL.prodMk hK)
+  · refine measurable_pi_iff.mpr fun h => measurable_pi_iff.mpr fun n => ?_
+    have heval : Measurable fun p : (ℤ → ℝ) × ℤ => p.1 (n + p.2) :=
+      measurable_from_prod_countable_left fun k => measurable_pi_apply (n + k)
+    have hL : Measurable fun d : Draw H R => d.txJitterLevel h :=
+      (measurable_pi_apply h).comp measurable_draw_txJitterLevel
+    have hK : Measurable fun d : Draw H R => ⌊d.txJitterCount h (τ h)⌋ :=
+      Int.measurable_floor.comp ((measurable_pi_apply (τ h)).comp
+        ((measurable_pi_apply h).comp measurable_draw_txJitterCount))
+    exact heval.comp (hL.prodMk hK)
+  · refine measurable_pi_iff.mpr fun h => measurable_pi_iff.mpr fun n => ?_
+    have heval : Measurable fun p : (ℤ → ℝ) × ℤ => p.1 (n + p.2) :=
+      measurable_from_prod_countable_left fun k => measurable_pi_apply (n + k)
+    have hL : Measurable fun d : Draw H R => d.rxJitterLevel h :=
+      (measurable_pi_apply h).comp measurable_draw_rxJitterLevel
+    have hK : Measurable fun d : Draw H R => ⌊d.rxJitterCount h (τ h)⌋ :=
+      Int.measurable_floor.comp ((measurable_pi_apply (τ h)).comp
+        ((measurable_pi_apply h).comp measurable_draw_rxJitterCount))
+    exact heval.comp (hL.prodMk hK)
 
-/-- Whether a part is a link's jitter-level sequence. -/
+/-- Whether a part is a link or host jitter-level sequence. -/
 def Part.isJitterLevel : Part H R → Bool
   | .jitterLevel _ _ => true
+  | .txJitterLevel _ => true
+  | .rxJitterLevel _ => true
   | _ => false
 
 /-- Step 1 preserves the joint law of all parts on any random world of `f`. -/
@@ -174,10 +200,19 @@ theorem Prior.map_shiftJitterLevels [DecidableEq H] [Countable H]
     | ⟨.jitterLevel i j, _⟩ => fun (L : ℤ → ℝ) (n : ℤ) =>
         let N : Time → ℝ := y ⟨.jitterCount i j, rfl⟩
         L (n + ⌊N (τ i)⌋)
+    | ⟨.txJitterLevel h, _⟩ => fun (L : ℤ → ℝ) (n : ℤ) =>
+        let N : Time → ℝ := y ⟨.txJitterCount h, rfl⟩
+        L (n + ⌊N (τ h)⌋)
+    | ⟨.rxJitterLevel h, _⟩ => fun (L : ℤ → ℝ) (n : ℤ) =>
+        let N : Time → ℝ := y ⟨.rxJitterCount h, rfl⟩
+        L (n + ⌊N (τ h)⌋)
     | ⟨.split _, hp⟩ | ⟨.offset _, hp⟩ | ⟨.logRate _, hp⟩ | ⟨.wander _ _, hp⟩
     | ⟨.deviceLogRate _, hp⟩ | ⟨.deviceWander _ _, hp⟩ | ⟨.reportError _, hp⟩
     | ⟨.deviceJitter _, hp⟩ | ⟨.jitterCount _ _, hp⟩ | ⟨.linkPaused _ _, hp⟩
-    | ⟨.outage _ _, hp⟩ | ⟨.dropped _ _ _, hp⟩ | ⟨.hostPaused _, hp⟩ =>
+    | ⟨.outage _ _, hp⟩ | ⟨.dropped _ _ _, hp⟩ | ⟨.hostPaused _, hp⟩
+    | ⟨.reportQuant _, hp⟩ | ⟨.reportOutlier _, hp⟩ | ⟨.txJitterCount _, hp⟩
+    | ⟨.rxJitterCount _, hp⟩ | ⟨.pktJitter _ _, hp⟩ | ⟨.mediumStorm _, hp⟩
+    | ⟨.stormLoss _ _, hp⟩ | ⟨.channelStorm, hp⟩ =>
       absurd hp Bool.false_ne_true
   let Φ : ((p : S₁) → p.1.Val) × ((p : S₂) → p.1.Val)
       → ((p : S₁) → p.1.Val) × ((p : S₂) → p.1.Val) :=
@@ -198,20 +233,49 @@ theorem Prior.map_shiftJitterLevels [DecidableEq H] [Countable H]
         Int.measurable_floor.comp ((measurable_pi_apply (τ i)).comp
           ((measurable_pi_apply (⟨.jitterCount i j, rfl⟩ : S₂)).comp measurable_snd))
       exact heval.comp (hL.prodMk hK)
+    | txJitterLevel h =>
+      refine measurable_pi_iff.mpr fun n => ?_
+      have heval : Measurable fun z : (ℤ → ℝ) × ℤ => z.1 (n + z.2) :=
+        measurable_from_prod_countable_left fun k => measurable_pi_apply (n + k)
+      have hL : Measurable fun q : ((p : S₁) → p.1.Val) × ((p : S₂) → p.1.Val) =>
+          (q.1 ⟨.txJitterLevel h, hp⟩ : ℤ → ℝ) :=
+        (measurable_pi_apply (⟨.txJitterLevel h, hp⟩ : S₁)).comp measurable_fst
+      have hK : Measurable fun q : ((p : S₁) → p.1.Val) × ((p : S₂) → p.1.Val) =>
+          ⌊(q.2 ⟨.txJitterCount h, rfl⟩ : Time → ℝ) (τ h)⌋ :=
+        Int.measurable_floor.comp ((measurable_pi_apply (τ h)).comp
+          ((measurable_pi_apply (⟨.txJitterCount h, rfl⟩ : S₂)).comp measurable_snd))
+      exact heval.comp (hL.prodMk hK)
+    | rxJitterLevel h =>
+      refine measurable_pi_iff.mpr fun n => ?_
+      have heval : Measurable fun z : (ℤ → ℝ) × ℤ => z.1 (n + z.2) :=
+        measurable_from_prod_countable_left fun k => measurable_pi_apply (n + k)
+      have hL : Measurable fun q : ((p : S₁) → p.1.Val) × ((p : S₂) → p.1.Val) =>
+          (q.1 ⟨.rxJitterLevel h, hp⟩ : ℤ → ℝ) :=
+        (measurable_pi_apply (⟨.rxJitterLevel h, hp⟩ : S₁)).comp measurable_fst
+      have hK : Measurable fun q : ((p : S₁) → p.1.Val) × ((p : S₂) → p.1.Val) =>
+          ⌊(q.2 ⟨.rxJitterCount h, rfl⟩ : Time → ℝ) (τ h)⌋ :=
+        Int.measurable_floor.comp ((measurable_pi_apply (τ h)).comp
+          ((measurable_pi_apply (⟨.rxJitterCount h, rfl⟩ : S₂)).comp measurable_snd))
+      exact heval.comp (hL.prodMk hK)
     | split _ | offset _ | logRate _ | wander _ _ | deviceLogRate _ | deviceWander _ _
     | reportError _ | deviceJitter _ | jitterCount _ _ | linkPaused _ _ | outage _ _
-    | dropped _ _ _ | hostPaused _ => exact absurd hp Bool.false_ne_true
+    | dropped _ _ _ | hostPaused _ | reportQuant _ | reportOutlier _ | txJitterCount _
+    | rxJitterCount _ | pktJitter _ _ | mediumStorm _ | stormLoss _ _ | channelStorm =>
+      exact absurd hp Bool.false_ne_true
   have hslice_mp : ∀ y : (p : S₂) → p.1.Val,
       MeasurePreserving (fun (x : (p : S₁) → p.1.Val) (p : S₁) => shiftFor y p (x p)) μ₁ μ₁ := by
     intro y
     have hfm : ∀ p : S₁, Measurable (shiftFor y p) := by
       rintro ⟨p, hp⟩
       cases p with
-      | jitterLevel i j =>
-        exact measurable_pi_iff.mpr fun n => measurable_pi_apply _
+      | jitterLevel i j => exact measurable_pi_iff.mpr fun n => measurable_pi_apply _
+      | txJitterLevel h => exact measurable_pi_iff.mpr fun n => measurable_pi_apply _
+      | rxJitterLevel h => exact measurable_pi_iff.mpr fun n => measurable_pi_apply _
       | split _ | offset _ | logRate _ | wander _ _ | deviceLogRate _ | deviceWander _ _
       | reportError _ | deviceJitter _ | jitterCount _ _ | linkPaused _ _ | outage _ _
-      | dropped _ _ _ | hostPaused _ => exact absurd hp Bool.false_ne_true
+      | dropped _ _ _ | hostPaused _ | reportQuant _ | reportOutlier _ | txJitterCount _
+      | rxJitterCount _ | pktJitter _ _ | mediumStorm _ | stormLoss _ _ | channelStorm =>
+        exact absurd hp Bool.false_ne_true
     refine ⟨measurable_pi_iff.mpr fun p => (hfm p).comp (measurable_pi_apply p), ?_⟩
     rw [hμ₁_pi]
     have _ : ∀ p : S₁, IsProbabilityMeasure (P.map fun ω => (D ω).part o p.1) :=
@@ -226,12 +290,27 @@ theorem Prior.map_shiftJitterLevels [DecidableEq H] [Countable H]
       change (P.map fun ω => (D ω).jitterLevel i j).map _ = P.map fun ω => (D ω).jitterLevel i j
       rw [hlj]
       exact (measurePreserving_shiftCells (f.jitterLaw i j) _).map_eq
+    | txJitterLevel h =>
+      have _ := f.txJitterLaw_prob h
+      have hlj := (hD.txJitterLevel_law h).map_eq
+      change (P.map fun ω => (D ω).txJitterLevel h).map _ = P.map fun ω => (D ω).txJitterLevel h
+      rw [hlj]
+      exact (measurePreserving_shiftCells (f.txJitterLaw h) _).map_eq
+    | rxJitterLevel h =>
+      have _ := f.rxJitterLaw_prob h
+      have hlj := (hD.rxJitterLevel_law h).map_eq
+      change (P.map fun ω => (D ω).rxJitterLevel h).map _ = P.map fun ω => (D ω).rxJitterLevel h
+      rw [hlj]
+      exact (measurePreserving_shiftCells (f.rxJitterLaw h) _).map_eq
     | split _ | offset _ | logRate _ | wander _ _ | deviceLogRate _ | deviceWander _ _
     | reportError _ | deviceJitter _ | jitterCount _ _ | linkPaused _ _ | outage _ _
-    | dropped _ _ _ | hostPaused _ => exact absurd hp Bool.false_ne_true
+    | dropped _ _ _ | hostPaused _ | reportQuant _ | reportOutlier _ | txJitterCount _
+    | rxJitterCount _ | pktJitter _ _ | mediumStorm _ | stormLoss _ _ | channelStorm =>
+      exact absurd hp Bool.false_ne_true
   have hΦ_mp : (μ₁.prod μ₂).map Φ = μ₁.prod μ₂ := by
     refine Measure.ext fun A hA => ?_
-    rw [Measure.map_apply hΦ_meas hA, Measure.prod_apply_symm (hΦ_meas hA), Measure.prod_apply_symm hA]
+    rw [Measure.map_apply hΦ_meas hA, Measure.prod_apply_symm (hΦ_meas hA),
+      Measure.prod_apply_symm hA]
     refine lintegral_congr fun y => ?_
     have hsec : MeasurableSet ((fun x : (p : S₁) → p.1.Val => (x, y)) ⁻¹' A) :=
       measurable_prodMk_right hA
@@ -296,12 +375,23 @@ def Part.shiftIndep (m : Told H R) (τ : H → ℝ) : (p : Part H R) → p.Val �
   | .outage i _ => fun x t => x (t + τ i) - x (τ i)
   | .dropped _ _ _ => id
   | .hostPaused h => fun x t => x (t + τ h) - x (τ h)
+  | .reportQuant _ => id
+  | .reportOutlier _ => id
+  | .txJitterCount h => fun x t => x (t + τ h) - x (τ h)
+  | .txJitterLevel _ => id
+  | .rxJitterCount h => fun x t => x (t + τ h) - x (τ h)
+  | .rxJitterLevel _ => id
+  | .pktJitter _ _ => id
+  | .mediumStorm h => fun x t => x (t + τ h) - x (τ h)
+  | .stormLoss i _ => fun x t => x (t + τ i) - x (τ i)
+  | .channelStorm => fun x t => x (t + τ m.sender) - x (τ m.sender)
 
 theorem measurable_part_shiftIndep (m : Told H R) (τ : H → ℝ) (p : Part H R) :
     Measurable (Part.shiftIndep m τ p) := by
   cases p with
   | split _ | offset _ | logRate _ | deviceLogRate _ | deviceJitter _
-  | jitterLevel _ _ | dropped _ _ _ => exact measurable_id
+  | jitterLevel _ _ | dropped _ _ _ | reportQuant _ | reportOutlier _
+  | txJitterLevel _ | rxJitterLevel _ | pktJitter _ _ => exact measurable_id
   | wander h _ => exact measurable_path_shift (τ h)
   | deviceWander x _ => exact measurable_path_shift (τ (m.deviceHost x))
   | reportError x => exact measurable_path_shift (τ (m.deviceHost x))
@@ -309,8 +399,13 @@ theorem measurable_part_shiftIndep (m : Told H R) (τ : H → ℝ) (p : Part H R
   | linkPaused i _ => exact measurable_path_shift_sub (τ i)
   | outage i _ => exact measurable_path_shift_sub (τ i)
   | hostPaused h => exact measurable_path_shift_sub (τ h)
+  | txJitterCount h => exact measurable_path_shift_sub (τ h)
+  | rxJitterCount h => exact measurable_path_shift_sub (τ h)
+  | mediumStorm h => exact measurable_path_shift_sub (τ h)
+  | stormLoss i _ => exact measurable_path_shift_sub (τ i)
+  | channelStorm => exact measurable_path_shift_sub (τ m.sender)
 
-/-- Apply `Part.shiftIndep` to every field of a draw (without touching `jitterLevel`). -/
+/-- Apply `Part.shiftIndep` to every field of a draw (without touching jitter levels). -/
 def Draw.shiftIndep (m : Told H R) (τ : H → ℝ) (d : Draw H R) : Draw H R where
   split := d.split
   offset := d.offset
@@ -326,6 +421,16 @@ def Draw.shiftIndep (m : Told H R) (τ : H → ℝ) (d : Draw H R) : Draw H R wh
   outage := fun i j t => d.outage i j (t + τ i) - d.outage i j (τ i)
   dropped := d.dropped
   hostPaused := fun h t => d.hostPaused h (t + τ h) - d.hostPaused h (τ h)
+  reportQuant := d.reportQuant
+  reportOutlier := d.reportOutlier
+  txJitterCount := fun h t => d.txJitterCount h (t + τ h) - d.txJitterCount h (τ h)
+  txJitterLevel := d.txJitterLevel
+  rxJitterCount := fun h t => d.rxJitterCount h (t + τ h) - d.rxJitterCount h (τ h)
+  rxJitterLevel := d.rxJitterLevel
+  pktJitter := d.pktJitter
+  mediumStorm := fun h t => d.mediumStorm h (t + τ h) - d.mediumStorm h (τ h)
+  stormLoss := fun i j t => d.stormLoss i j (t + τ i) - d.stormLoss i j (τ i)
+  channelStorm := fun t => d.channelStorm (t + τ m.sender) - d.channelStorm (τ m.sender)
 
 theorem measurable_shiftIndep (m : Told H R) (τ : H → ℝ) :
     Measurable (Draw.shiftIndep m τ) :=
@@ -353,7 +458,26 @@ theorem measurable_shiftIndep (m : Told H R) (τ : H → ℝ) :
         ((measurable_pi_apply i).comp measurable_draw_outage)))
     measurable_draw_dropped
     (measurable_pi_iff.mpr fun h =>
-      (measurable_path_shift_sub (τ h)).comp ((measurable_pi_apply h).comp measurable_draw_hostPaused))
+      (measurable_path_shift_sub (τ h)).comp
+        ((measurable_pi_apply h).comp measurable_draw_hostPaused))
+    measurable_draw_reportQuant
+    measurable_draw_reportOutlier
+    (measurable_pi_iff.mpr fun h =>
+      (measurable_path_shift_sub (τ h)).comp
+        ((measurable_pi_apply h).comp measurable_draw_txJitterCount))
+    measurable_draw_txJitterLevel
+    (measurable_pi_iff.mpr fun h =>
+      (measurable_path_shift_sub (τ h)).comp
+        ((measurable_pi_apply h).comp measurable_draw_rxJitterCount))
+    measurable_draw_rxJitterLevel
+    measurable_draw_pktJitter
+    (measurable_pi_iff.mpr fun h =>
+      (measurable_path_shift_sub (τ h)).comp
+        ((measurable_pi_apply h).comp measurable_draw_mediumStorm))
+    (measurable_pi_iff.mpr fun i => measurable_pi_iff.mpr fun j =>
+      (measurable_path_shift_sub (τ i)).comp ((measurable_pi_apply j).comp
+        ((measurable_pi_apply i).comp measurable_draw_stormLoss)))
+    ((measurable_path_shift_sub (τ m.sender)).comp measurable_draw_channelStorm)
 
 theorem Prior.map_part_shiftIndep {Ω : Type} [MeasurableSpace Ω] {m : Told H R} {f : Member m}
     {P : Measure Ω} {D : Ω → Draw H R} (hD : Prior m f P D) (o : Orientation H)
@@ -363,7 +487,8 @@ theorem Prior.map_part_shiftIndep {Ω : Type} [MeasurableSpace Ω] {m : Told H R
   have hprob := hD.prob
   cases p with
   | split _ | offset _ | logRate _ | deviceLogRate _ | deviceJitter _
-  | jitterLevel _ _ | dropped _ _ _ => rfl
+  | jitterLevel _ _ | dropped _ _ _ | reportQuant _ | reportOutlier _
+  | txJitterLevel _ | rxJitterLevel _ | pktJitter _ _ => rfl
   | wander h k =>
     exact map_shift_of_isGaussianProcess (hD.wander_gaussian h k)
       (fun ω => hD.wander_continuous ω h k) (hD.wander_mean h k)
@@ -393,6 +518,26 @@ theorem Prior.map_part_shiftIndep {Ω : Type} [MeasurableSpace Ω] {m : Told H R
   | hostPaused h =>
     refine map_shift_of_hasIncrementLaws (hD.hostPaused_law h).hasIncrementLaws
       (hD.hostPaused_law h).rightContinuous (τ h) fun s t => ?_
+    congr 2; ring
+  | txJitterCount h =>
+    refine map_shift_of_hasIncrementLaws (hD.txJitterCount_law h).hasIncrementLaws
+      (hD.txJitterCount_law h).rightContinuous (τ h) fun s t => ?_
+    congr 2; ring
+  | rxJitterCount h =>
+    refine map_shift_of_hasIncrementLaws (hD.rxJitterCount_law h).hasIncrementLaws
+      (hD.rxJitterCount_law h).rightContinuous (τ h) fun s t => ?_
+    congr 2; ring
+  | mediumStorm h =>
+    refine map_shift_of_hasIncrementLaws (hD.mediumStorm_law h).hasIncrementLaws
+      (hD.mediumStorm_law h).rightContinuous (τ h) fun s t => ?_
+    congr 2; ring
+  | stormLoss i j =>
+    refine map_shift_of_hasIncrementLaws (hD.stormLoss_law i j).hasIncrementLaws
+      (hD.stormLoss_law i j).rightContinuous (τ i) fun s t => ?_
+    congr 2; ring
+  | channelStorm =>
+    refine map_shift_of_hasIncrementLaws hD.channelStorm_law.hasIncrementLaws
+      hD.channelStorm_law.rightContinuous (τ m.sender) fun s t => ?_
     congr 2; ring
 
 theorem Prior.map_shiftIndep [DecidableEq H] [Countable H]

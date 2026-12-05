@@ -123,7 +123,7 @@ before the request, such that for every true time `o` and every reading
 5. the slope times the reading of the host's clock at `o` minus the reading
    that the host expects when the output sample leaves (`outputAt`). -/
 theorem timed_chosen_parts (p : FixedDelay.Params H) (w : World H R) (t : TimingSettings)
-    (level : LevelRule H R) (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ}
+    (level : LevelRule H R) (hsender : p.sender = w.sender) (hkeep : w.source.KeepsAll) (lookahead : ℕ+) {n : ℕ}
     {r : Fin R} (hr : w.host r ≠ w.sender) {β k : ℕ} {x : ℝ}
     (hE : earliest (((ruled p (timedRules w.sender t level) : Solution H R Payload).states w
           lookahead n).key w)
@@ -154,7 +154,7 @@ theorem timed_chosen_parts (p : FixedDelay.Params H) (w : World H R) (t : Timing
                 ++ [w.askedEvent r β])
               * ((w.clock (w.host r)).read o - outputAt t w r β k) := by
   obtain ⟨s, b, tb, b', tb', -, -, -, hlo, hhi, -, heq, hq', hlt', herr, -, -⟩ :=
-    timed_chosen p w t level hsender lookahead hr hE hx
+    timed_chosen p w t level hsender hkeep lookahead hr hE hx
   refine ⟨b, b', tb', hlo, hhi, hq', hlt', fun o G => ?_⟩
   have h := herr o
   linarith

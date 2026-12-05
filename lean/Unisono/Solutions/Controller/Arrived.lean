@@ -59,6 +59,7 @@ structure NoLoss (p : FixedDelay.Params H) (w : World H R) (A : H → H → Time
   nodup : p.speakers.Nodup
   copies : 0 < p.copies
   speakers : ∀ r, w.host r ∈ p.speakers
+  keeps : w.source.KeepsAll
 
 variable {p : FixedDelay.Params H} {rules : Rules H R} {w : World H R}
   {A : H → H → Time → Time}
@@ -84,7 +85,7 @@ theorem ruled_block_arrived (hN : NoLoss p w A) (lookahead : ℕ+) {r : Fin R}
     rw [← Solution.eventTime_forget w Payload.plain lookahead (ruled_sendsMore p rules) n]
     exact hk
   obtain ⟨i, hin, ks₀, hi⟩ := FixedDelay.block_handled_of_noLoss p w lookahead hN.deliver
-    hN.sender hN.nodup hN.copies (hN.speakers r) hr hk'
+    hN.sender hN.keeps hN.nodup hN.copies (hN.speakers r) hr hk'
   have hf := Solution.handled_forget w Payload.plain lookahead (ruled_sendsMore p rules) i
   rw [hi] at hf
   obtain ⟨x, hx, hxeq⟩ := Option.map_eq_some_iff.mp hf
@@ -108,7 +109,7 @@ theorem ruled_block_arrived (hN : NoLoss p w A) (lookahead : ℕ+) {r : Fin R}
       obtain ⟨hfr, -⟩ := hc
       subst hfr
       have hmem := Solution.mem_views_of_handled w _ lookahead hx hin
-      obtain ⟨b', t, -, -, -, hfr', -, -, hhd⟩ :=
+      obtain ⟨b', t, -, -, -, hfr', -, -, hhd, -⟩ :=
         ruled_received_block p rules w hN.sender lookahead hmem rfl
       have hb : b = b' := w.source.first_strictMono.injective hfr'
       subst hb
@@ -142,7 +143,7 @@ theorem headersOf_noLoss (hN : NoLoss p w A) (lookahead : ℕ+) {n : ℕ} {h : H
       ∧ ∀ r' : Fin R, A w.sender h (w.source.handed c) < (w.speaker r').asked
           (((ruled p rules : Solution H R Payload).states w lookahead n).askedNext r') := by
   obtain ⟨e, he, i₀, stamp, F, ks, hobs, hcount⟩ := mem_headersOf hx
-  obtain ⟨c, t, -, ⟨q, hq⟩, hlt, -, hF, -, hhd⟩ :=
+  obtain ⟨c, t, -, ⟨q, hq⟩, hlt, -, hF, -, hhd, -⟩ :=
     ruled_received_block p rules w hN.sender lookahead he hobs
   have ht : t = A w.sender h (w.source.handed c) := by
     rw [hN.deliver] at hq
@@ -173,7 +174,7 @@ theorem arrival_mem_arrivalsOf {kn : KnotSettings} (hcap : rules.capture = knotC
       ∈ arrivalsOf (((ruled p rules : Solution H R Payload).states w lookahead n).views
         (w.host r)) := List.mem_filterMap.mpr ⟨_, hmem, rfl⟩
   obtain ⟨b', t, hab, ⟨q, hq⟩, -⟩ :=
-    mem_arrivalsOf_run p rules w hcap hN.sender lookahead hin
+    mem_arrivalsOf_run p rules w hcap hN.sender hN.keeps lookahead hin
   have ht : t = A w.sender (w.host r) (w.source.handed b') := by
     rw [hN.deliver] at hq
     exact (Option.some.inj hq).symm
@@ -185,14 +186,14 @@ theorem arrival_mem_arrivalsOf {kn : KnotSettings} (hcap : rules.capture = knotC
       rfl
     obtain ⟨i, hi⟩ : ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
         = some (w.sender, w.source.handed b,
-          .handed ((w.source.block b).map fun k => (k, w.target k))
+          .handed ((w.source.brings b).map fun k => (k, w.target k))
             (w.source.reported b)) := by
       obtain ⟨b'', t'', -, -, -, hfr'', -, hhandled, -⟩ :=
         ruled_received_block p rules w hN.sender lookahead hmem rfl
       have hb : b = b'' := w.source.first_strictMono.injective hfr''
       subst hb
       exact hhandled
-    have hH := runHeader_knots p rules w lookahead hcap hi
+    have hH := runHeader_knots p rules w lookahead hcap hN.keeps hi
     rw [← hhd] at hH
     have hcp : cp = w.handedReading b - w.blockLength b * w.knotPeriod kn b :=
       congrArg Header.capture hH
@@ -211,7 +212,7 @@ theorem mem_arrivalsOf_noLoss {kn : KnotSettings} (hcap : rules.capture = knotCa
     ∃ b, a = ((w.clock h).read (A w.sender h (w.source.handed b)), w.handedReading b)
       ∧ ∀ r' : Fin R, A w.sender h (w.source.handed b) < (w.speaker r').asked
           (((ruled p rules : Solution H R Payload).states w lookahead n).askedNext r') := by
-  obtain ⟨b, t, hab, ⟨q, hq⟩, hlt⟩ := mem_arrivalsOf_run p rules w hcap hN.sender lookahead ha
+  obtain ⟨b, t, hab, ⟨q, hq⟩, hlt⟩ := mem_arrivalsOf_run p rules w hcap hN.sender hN.keeps lookahead ha
   have ht : t = A w.sender h (w.source.handed b) := by
     rw [hN.deliver] at hq
     exact (Option.some.inj hq).symm
@@ -236,7 +237,7 @@ theorem ruled_chosen_iff {q : LevelSettings} {share : ℝ} {kn : KnotSettings}
     (hnominal : kn.Valid) (hN : NoLoss p w A) (lookahead : ℕ+)
     (hprog : ∀ b, ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
     {n : ℕ} {r : Fin R} (hr : w.host r ≠ w.sender) {β : ℕ}
     (hE : earliest (((ruled p rules : Solution H R Payload).states w lookahead n).key w)
         ((ruled p rules : Solution H R Payload).states w lookahead n).due = some (.asked r β))
@@ -262,14 +263,14 @@ theorem ruled_chosen_iff {q : LevelSettings} {share : ℝ} {kn : KnotSettings}
     have ht : t = A w.sender (w.host r) (w.source.handed b) := by
       rw [hN.deliver] at hq'
       exact (Option.some.inj hq').symm
-    obtain ⟨h1, h2⟩ := (covers_iff hcap hlev hs0 hs1 hnominal hprog b s).mp hcov
+    obtain ⟨h1, h2⟩ := (covers_iff hcap hlev hs0 hs1 hnominal hN.keeps hprog b s).mp hcov
     refine ⟨s, b, hs, h1, h2, ?_, ?_⟩
     · rw [← hnext, ← ht]
       exact hlt r
-    · rw [← runHeader_due hcap hlev hprog b s, ← hdue]
+    · rw [← runHeader_due hcap hlev hN.keeps hprog b s, ← hdue]
       ring
   · rintro ⟨s, b, hs, h1, h2, harr, hx⟩
-    have hcov := (covers_iff hcap hlev hs0 hs1 hnominal hprog b s).mpr ⟨h1, h2⟩
+    have hcov := (covers_iff hcap hlev hs0 hs1 hnominal hN.keeps hprog b s).mpr ⟨h1, h2⟩
     have hmem := runHeader_mem_headersOf (rules := rules) hN lookahead hr
       (b := b) (n := n) (by rw [htime]; exact harr)
     have hall : ∀ y ∈ headersOf (((ruled p rules : Solution H R Payload).states w lookahead
@@ -277,7 +278,7 @@ theorem ruled_chosen_iff {q : LevelSettings} {share : ℝ} {kn : KnotSettings}
       intro y hy
       obtain ⟨c, hc, -⟩ := headersOf_noLoss hN lookahead hy
       exact ⟨c, hc⟩
-    have hdue := dueOf_eq_of_mem hcap hlev hs0 hs1 hnominal hprog hall hmem hcov
+    have hdue := dueOf_eq_of_mem hcap hlev hs0 hs1 hnominal hN.keeps hprog hall hmem hcov
     have hsched : rules.schedule p (w.host r)
         (((ruled p rules : Solution H R Payload).states w lookahead n).views (w.host r)
           ++ [w.askedEvent r β])
@@ -299,7 +300,7 @@ theorem ruled_chosen_iff {q : LevelSettings} {share : ℝ} {kn : KnotSettings}
             ++ [w.askedEvent r β])))).map (· - rules.back) = some x := by
       rw [hs, hsched]
       simp only [Option.bind_some, hdue, Option.map_some]
-      rw [runHeader_due hcap hlev hprog b s, hx]
+      rw [runHeader_due hcap hlev hN.keeps hprog b s, hx]
     exact hplays.trans hgoal
 
 end Unisono.Solutions.Controller

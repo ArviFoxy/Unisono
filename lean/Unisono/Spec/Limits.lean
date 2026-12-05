@@ -534,6 +534,7 @@ def sepBaseWorld : World (Fin 3) 2 where
       first_zero := rfl
       first_strictMono := strictMono_id
       handed := fun b => (b : ℝ)
+      kept := fun _ => true
       handed_mono := Nat.mono_cast
       handed_after := fun b => by simp
       reported := fun b => (b : ℝ) }
@@ -690,10 +691,10 @@ theorem sync_eq (Δ : Fin 3 → ℝ) (hΔ0 : Δ 0 = 0)
     obtain ⟨nh, hnh_lt, hnh_f, hnh_early⟩ := solution.exists_handed_step w' 1 hlt_hand
     have hmem_if : ∃ m ∈ (solution.states w' 1 (nh + 1)).inFlight,
         m.destination = w'.host r ∧ m.arrival = (f : ℝ) + 1 / 2 + Δ (w'.host r) ∧ f ∈ m.frames := by
-      have hblk : w'.source.block f = [f] := by
-        simp [w', shiftStarKeepPeers, sepBaseWorld, CaptureDevice.block]
+      have hblk : w'.source.brings f = [f] := by
+        simp [w', shiftStarKeepPeers, sepBaseWorld, CaptureDevice.brings, CaptureDevice.block]
       set obsH : Observation (Fin 3) 2 ℕ :=
-        .handed ((w'.source.block f).map fun n => (n, w'.target n)) (w'.source.reported f)
+        .handed ((w'.source.brings f).map fun n => (n, w'.target n)) (w'.source.reported f)
       have hhand_h : solution.handled w' 1 nh = some (0, w'.source.handed f, obsH) := by
         unfold Solution.handled; rw [hnh_early]; simp [w', shiftStarKeepPeers, sepBaseWorld, obsH]
       have hS_h : (solution 0 ((solution.states w' 1 nh).views 0 ++
@@ -1037,6 +1038,7 @@ theorem shiftStarKeepPeers_sepBaseWorld_ideal (Δ : Fin 3 → ℝ) (hΔ0 : Δ 0 
       capture_handed := fun b => by simp [shiftStarKeepPeers, sepBaseWorld]
       capture_reported := fun b => by
         simp [shiftStarKeepPeers, sepBaseWorld, hΔ0]
+      capture_kept := fun _ => rfl
       speaker_out := fun r => ⟨2 + sepSpeakerOffset r + Δ (sepBaseWorld.host r), fun k => by
         simp only [shiftStarKeepPeers, sepBaseWorld, div_one]
         ring⟩
@@ -1353,10 +1355,10 @@ theorem sync_eq_zero (Δ : Fin 3 → ℝ) (hΔ0 : Δ 0 = 0)
     obtain ⟨nh, hnh_lt, hnh_f, hnh_early⟩ := solution.exists_handed_step w' 1 hlt_hand
     have hmem_if : ∃ m ∈ (solution.states w' 1 (nh + 1)).inFlight,
         m.destination = w'.host r ∧ m.arrival = (f : ℝ) + 1 / 2 + Δ (w'.host r) ∧ f ∈ m.frames := by
-      have hblk : w'.source.block f = [f] := by
-        simp [w', shiftStarKeepPeers, sepBaseWorld, CaptureDevice.block]
+      have hblk : w'.source.brings f = [f] := by
+        simp [w', shiftStarKeepPeers, sepBaseWorld, CaptureDevice.brings, CaptureDevice.block]
       set obsH : Observation (Fin 3) 2 Payload :=
-        .handed ((w'.source.block f).map fun n => (n, w'.target n)) (w'.source.reported f)
+        .handed ((w'.source.brings f).map fun n => (n, w'.target n)) (w'.source.reported f)
       have hhand_h : solution.handled w' 1 nh = some (0, w'.source.handed f, obsH) := by
         unfold Solution.handled
         rw [hnh_early]

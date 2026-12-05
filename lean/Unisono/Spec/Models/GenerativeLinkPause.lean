@@ -257,12 +257,13 @@ theorem Builds.same_devices {w' : World H R} (h : m.Builds f d w) (h' : m.Builds
       linarith
     have hfirst : ∀ b, w'.source.first b = w.source.first b := fun b =>
       (h'.capture_first b).trans (h.capture_first b).symm
-    refine CaptureDevice.ext_fields hcap hfirst (fun b => ?_) (fun b => ?_)
+    refine CaptureDevice.ext_fields hcap hfirst (fun b => ?_) (fun b => ?_) (fun b => ?_)
     · obtain ⟨v, hv, e⟩ := h.capture_handed b
       obtain ⟨v', hv', e'⟩ := h'.capture_handed b
       rw [hhostp, hsender, hfirst, hcap] at hv'
       rw [e', e, hv'.unique hv, hfirst, hcap]
     · rw [h'.capture_reported, h.capture_reported, hfirst, hcap, hsender, hclock, herr]
+    · rw [h'.capture_kept, h.capture_kept]
   · funext r
     have hout0 : (w'.speaker r).out 0 = (w.speaker r).out 0 := by
       apply hinj (w.host r)

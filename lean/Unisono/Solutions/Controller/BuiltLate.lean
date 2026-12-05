@@ -123,6 +123,7 @@ theorem _root_.Unisono.Spec.GenerativeWorld.Builds.noLoss (hB : m.Builds f d w)
   speakers := fun r => by
     rw [hB.host_eq]
     exact hspeakers r
+  keeps := hB.capture_kept
 
 omit [DecidableEq H] in
 /-- **The setting of the knots holds in a world built from a draw**, for

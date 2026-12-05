@@ -44,3 +44,32 @@ directly:
 Do **not** throttle per-agent threads (do not set `LEAN_NUM_THREADS` or pass
 small `-j` caps to `lake build`). Let Lean and Lake use full CPU parallelism
 to maximize utilization.
+
+## Lean Proof Performance & Modularity
+
+Keep Lean modules and proof contexts small so elaboration stays fast, Lake
+parallelizes cleanly across files, and `tools/lean-check.sh` turnarounds stay
+in seconds rather than minutes:
+
+- **Module size guideline (soft):** As a rule of thumb, aim for **≤ 2,000 lines**
+  per `.lean` file and consider modularizing along clean phase or abstraction
+  boundaries once a file approaches **3,000 lines** (well below the repository's
+  1 MB hard file-size cap). Edge cases where keeping a cohesive proof together
+  is cleaner are fine; just avoid growing a single file into a huge monolith
+  when it splits cleanly into `.olean`-cached layers.
+- **Proof/lemma size & local context (soft):** As a rule of thumb, keep
+  individual theorems/lemmas around **≤ 80 lines** where practical. When a proof
+  accumulates ~20+ local hypotheses or slows down, extract focused
+  `private theorem` helpers taking only the hypotheses they need, drop dead
+  hypotheses with `clear`, and scope arithmetic solvers with
+  `linarith only [...]` / `nlinarith only [...]`.
+- **Fast, deterministic tactics:** Prefer `simp only [...]`, `rw [...]`,
+  `exact`, and `refine` over bare `simp` or `aesop`. Avoid repeating expensive
+  `simp`/`ring`/`positivity` calls over huge unfolded terms; name repeated
+  subexpressions with short helper definitions.
+- **Proof-term hygiene:** Prefer `have` (opaque proof term) over `let` for
+  proofs that do not need definitional unfolding, and keep `section` `variable`
+  blocks narrow so helper lemmas do not carry unused typeclasses or parameters.
+- **Minimal imports:** Import only the narrowest upstream modules required;
+  never `import Mathlib`. Keep heavy measure-theory or analysis imports out of
+  pure algebraic or computable kernel files.

@@ -437,6 +437,7 @@ theorem Holds.shiftStarKeepPeers {m : IdealConstantWorld H R} {w : World H R}
       - (w.clock w.sender).read (w.source.capture (w.source.first b) - x w.sender)| ≤ 0
     rw [hs, sub_zero]
     exact h
+  capture_kept := hw.capture_kept
   speaker_out := fun r => by
     obtain ⟨t₀, ht⟩ := hw.speaker_out r
     refine ⟨t₀ + x (w.host r), fun k => ?_⟩

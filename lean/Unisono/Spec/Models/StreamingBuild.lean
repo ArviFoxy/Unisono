@@ -107,6 +107,9 @@ structure Regular : Prop where
   deviceWander_continuous : ∀ x k, Continuous (d.deviceWander x k)
   deviceJitter_nonneg : ∀ x b, 0 ≤ d.deviceJitter x b
   jitter_nonneg : ∀ i j n, 0 ≤ d.jitterLevel i j n
+  txJitter_nonneg : ∀ h n, 0 ≤ d.txJitterLevel h n
+  rxJitter_nonneg : ∀ h n, 0 ≤ d.rxJitterLevel h n
+  pktJitter_nonneg : ∀ i j q, 0 ≤ d.pktJitter i j q
   linkPaused_monotone : ∀ i j, Monotone (d.linkPaused i j)
   linkPaused_tame : ∀ i j, Tame (d.linkPaused i j)
   hostPaused_monotone : ∀ h, Monotone (d.hostPaused h)
@@ -133,7 +136,7 @@ callback jitter and host pauses. -/
 def requestAt (r : Fin R) (b : ℕ) : Time :=
   d.deviceTime f (some (m.device r))
     (d.timeOf f (m.host r) (f.speakerStart (m.device r)))
-    (((b * m.blockSize : ℕ) : ℝ) / m.rate - m.lead)
+    (((b * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / m.rate - m.speakerLead r)
 
 variable {d f}
 
@@ -197,7 +200,8 @@ theorem abs_deviceLogRateAt_sub_le (x : Option (Fin R)) (t₁ t₂ : Time) :
         smoothBand (f.deviceWanderSize x k) (f.deviceWanderTime x k) (d.deviceWander x k) t₁)
       = ∑ k ∈ Finset.range f.scales,
           (smoothBand (f.deviceWanderSize x k) (f.deviceWanderTime x k) (d.deviceWander x k) t₂
-            - smoothBand (f.deviceWanderSize x k) (f.deviceWanderTime x k) (d.deviceWander x k) t₁) := by
+            - smoothBand (f.deviceWanderSize x k) (f.deviceWanderTime x k)
+                (d.deviceWander x k) t₁) := by
     rw [add_sub_add_left_eq_sub, Finset.sum_sub_distrib]
   rw [hsub, Finset.sum_mul]
   exact (Finset.abs_sum_le_sum_abs _ _).trans (Finset.sum_le_sum fun k _ =>
@@ -277,7 +281,8 @@ theorem deviceTime_sub_bounds (x : Option (Fin R)) (t₀ : Time) {a b : ℝ} (ha
       (div_le_iff₀' hexp_pos).mpr hsub.2
     rw [div_eq_inv_mul, hinv1] at h1
     exact h1
-  · have h1 : d.deviceTime f x t₀ b - d.deviceTime f x t₀ a ≤ (b - a) / Real.exp (-m.clockTolerance) :=
+  · have h1 : d.deviceTime f x t₀ b - d.deviceTime f x t₀ a
+        ≤ (b - a) / Real.exp (-m.clockTolerance) :=
       (le_div_iff₀' hexpn_pos).mpr hsub.1
     rw [div_eq_inv_mul, hinv2] at h1
     exact h1
@@ -309,16 +314,18 @@ theorem outAt_succ_sub_bounds (r : Fin R) (k : ℕ) :
 
 /-- Deterministic bounds on the true-time request lead of playback block `b`. -/
 theorem outAt_sub_requestAt_bounds (r : Fin R) (b : ℕ) :
-    Real.exp (-m.clockTolerance) * m.lead ≤ d.outAt f r (b * m.blockSize) - d.requestAt f r b
-      ∧ d.outAt f r (b * m.blockSize) - d.requestAt f r b
-          ≤ Real.exp m.clockTolerance * m.lead := by
+    Real.exp (-m.clockTolerance) * m.speakerLead r
+        ≤ d.outAt f r (b * m.devBlockSize (some (m.device r))) - d.requestAt f r b
+      ∧ d.outAt f r (b * m.devBlockSize (some (m.device r))) - d.requestAt f r b
+          ≤ Real.exp m.clockTolerance * m.speakerLead r := by
   have h := hd.deviceTime_sub_bounds (some (m.device r))
     (d.timeOf f (m.host r) (f.speakerStart (m.device r)))
-    (a := ((b * m.blockSize : ℕ) : ℝ) / m.rate - m.lead)
-    (b := ((b * m.blockSize : ℕ) : ℝ) / m.rate)
-    (by linarith [m.lead_pos])
-  have hdiff : ((b * m.blockSize : ℕ) : ℝ) / m.rate
-      - (((b * m.blockSize : ℕ) : ℝ) / m.rate - m.lead) = m.lead := by ring
+    (a := ((b * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / m.rate - m.speakerLead r)
+    (b := ((b * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / m.rate)
+    (by linarith [m.speakerLead_pos r])
+  have hdiff : ((b * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / m.rate
+      - (((b * m.devBlockSize (some (m.device r)) : ℕ) : ℝ) / m.rate - m.speakerLead r)
+      = m.speakerLead r := by ring
   rw [hdiff] at h
   exact h
 
@@ -329,29 +336,54 @@ theorem linkBacklog_nonneg (i j : H) (t : Time) : 0 ≤ backlog (d.linkPaused i 
   (GenerativeWorld.isBacklog_backlog (hd.linkPaused_tame i j)
     (hd.linkPaused_monotone i j) t).nonneg
 
-theorem lt_reaches (i j : H) (s : Time) : s < d.reaches f i j s := by
+theorem lt_reaches (i j : H) (s : Time) (q : ℕ) : s < d.reaches f i j s q := by
   have h1 := hd.hostBacklog_nonneg i s
   have h2 := hd.linkBacklog_nonneg i j (d.leaves i s)
   have h3 : 0 < d.split i j * f.roundTrip i j :=
     mul_pos (hd.split_mem i j).1 (f.roundTrip_pos i j)
   have h4 : 0 ≤ d.jitter i j (d.released i j s) := hd.jitter_nonneg i j _
-  unfold reaches released leaves at *
+  have hsb : 0 ≤ f.stormCoupling i j * backlog (d.mediumStorm i) (d.leaves i s) :=
+    mul_nonneg (f.stormCoupling_nonneg i j) (backlog_nonneg _ _)
+  have hchb : 0 ≤ f.channelCoupling i j * backlog d.channelStorm (d.channelTime f i s) :=
+    mul_nonneg (f.channelCoupling_nonneg i j) (backlog_nonneg _ _)
+  have hjs : 0 ≤ (1 + (if 0 < backlog (d.mediumStorm i) (d.leaves i s)
+        then f.stormJitterFactor i j else 0)
+      + (if 0 < backlog d.channelStorm (d.channelTime f i s)
+        then f.channelJitterFactor i j else 0)) * d.jitter i j (d.released i j s) := by
+    refine mul_nonneg ?_ h4
+    have hsf : 0 ≤ if 0 < backlog (d.mediumStorm i) (d.leaves i s)
+        then f.stormJitterFactor i j else 0 := by
+      split_ifs
+      · exact f.stormJitterFactor_nonneg i j
+      · exact le_rfl
+    have hcf : 0 ≤ if 0 < backlog d.channelStorm (d.channelTime f i s)
+        then f.channelJitterFactor i j else 0 := by
+      split_ifs
+      · exact f.channelJitterFactor_nonneg i j
+      · exact le_rfl
+    linarith
+  have h6 : 0 ≤ d.txJitter i (d.leaves i s) := hd.txJitter_nonneg i _
+  have h7 : 0 ≤ d.pktJitter i j q := hd.pktJitter_nonneg i j q
+  have h8 : 0 ≤ d.rxJitter j (d.arrivesAtRx f i j s q) := hd.rxJitter_nonneg j _
+  unfold reaches arrivesAtRx released leaves at *
+  dsimp only at *
   linarith
 
-theorem reaches_le_observed (i j : H) (s : Time) : d.reaches f i j s ≤ d.observed f i j s := by
-  have := hd.hostBacklog_nonneg j (d.reaches f i j s)
+theorem reaches_le_observed (i j : H) (s : Time) (q : ℕ) :
+    d.reaches f i j s q ≤ d.observed f i j s q := by
+  have := hd.hostBacklog_nonneg j (d.reaches f i j s q)
   unfold observed
   linarith
 
 theorem reach_mem (i j : H) (s : Time) (q : ℕ) (a : Time)
     (h : d.delivery f i j s q = some a) :
-    s < d.reaches f i j s ∧ d.reaches f i j s ≤ a := by
+    s < d.reaches f i j s q ∧ d.reaches f i j s q ≤ a := by
   classical
   unfold delivery at h
   split_ifs at h with hl
-  have ha : d.observed f i j s = a := Option.some.inj h
+  have ha : d.observed f i j s q = a := Option.some.inj h
   rw [← ha]
-  exact ⟨hd.lt_reaches i j s, hd.reaches_le_observed i j s⟩
+  exact ⟨hd.lt_reaches i j s q, hd.reaches_le_observed i j s q⟩
 
 end Regular
 
@@ -380,38 +412,48 @@ def drawWorld (m : Told H R) (f : Member m) (hex : ∀ h, h = m.sender ∨ ∃ r
       capture_strictMono := fun a b hab =>
         hd.deviceTime_strict none _
           (div_lt_div_of_pos_right (Nat.cast_lt.mpr hab) m.rate_pos)
-      first := fun b => b * m.blockSize
+      first := fun b => b * m.devBlockSize none
       first_zero := Nat.zero_mul _
-      first_strictMono := fun _ _ hab => Nat.mul_lt_mul_of_pos_right hab m.blockSize_pos
+      first_strictMono := fun _ _ hab => Nat.mul_lt_mul_of_pos_right hab (m.devBlockSize_pos none)
       handed := fun b =>
         handledAt (d.hostPaused m.sender)
-          (fifoMax (fun b' => d.captureAt f ((b' + 1) * m.blockSize - 1)
+          (fifoMax (fun b' => d.captureAt f ((b' + 1) * m.devBlockSize none - 1)
             + d.deviceJitter none b') b)
+      kept := fun b => by
+        classical
+        exact decide (handledAt (d.hostPaused m.sender)
+            (fifoMax (fun b' => d.captureAt f ((b' + 1) * m.devBlockSize none - 1)
+              + d.deviceJitter none b') b)
+          < d.captureAt f ((b + m.captureBuffer) * m.devBlockSize none))
       handed_mono := fun a b hab =>
         GenerativeWorld.handledAt_mono (hd.hostPaused_tame _) (hd.hostPaused_monotone _)
           (fifoMax_mono _ hab)
       handed_after := fun b => by
-        have h1 : d.captureAt f ((b + 1) * m.blockSize - 1)
-            ≤ d.captureAt f ((b + 1) * m.blockSize - 1) + d.deviceJitter none b := by
+        have h1 : d.captureAt f ((b + 1) * m.devBlockSize none - 1)
+            ≤ d.captureAt f ((b + 1) * m.devBlockSize none - 1) + d.deviceJitter none b := by
           linarith [hd.deviceJitter_nonneg none b]
-        have h2 := le_fifoMax (fun b' => d.captureAt f ((b' + 1) * m.blockSize - 1)
+        have h2 := le_fifoMax (fun b' => d.captureAt f ((b' + 1) * m.devBlockSize none - 1)
           + d.deviceJitter none b') b
         have h3 := GenerativeWorld.le_handledAt (hd.hostPaused_tame m.sender)
           (hd.hostPaused_monotone m.sender)
-          (fifoMax (fun b' => d.captureAt f ((b' + 1) * m.blockSize - 1)
+          (fifoMax (fun b' => d.captureAt f ((b' + 1) * m.devBlockSize none - 1)
             + d.deviceJitter none b') b)
         exact h1.trans (h2.trans h3)
       reported := fun b =>
-        d.reading f m.sender (d.captureAt f (b * m.blockSize))
-          + d.reportError none (d.captureAt f (b * m.blockSize)) }
+        let q := fifoMax (fun b' => d.captureAt f ((b' + 1) * m.devBlockSize none - 1)
+          + d.deviceJitter none b') b
+        d.reading f m.sender (d.captureAt f (b * m.devBlockSize none))
+          + d.totalReportError none b (d.captureAt f (b * m.devBlockSize none))
+          + f.pauseReportBias none * backlog (d.hostPaused m.sender) q }
   speaker := fun r =>
     { out := d.outAt f r
       out_strictMono := fun a b hab =>
         hd.deviceTime_strict _ _
           (div_lt_div_of_pos_right (Nat.cast_lt.mpr hab) m.rate_pos)
-      first := fun b => b * m.blockSize
+      first := fun b => b * m.devBlockSize (some (m.device r))
       first_zero := Nat.zero_mul _
-      first_strictMono := fun _ _ hab => Nat.mul_lt_mul_of_pos_right hab m.blockSize_pos
+      first_strictMono := fun _ _ hab =>
+        Nat.mul_lt_mul_of_pos_right hab (m.devBlockSize_pos (some (m.device r)))
       asked := fun b =>
         handledAt (d.hostPaused (m.host r))
           (fifoMax (fun b' => d.requestAt f r b' + d.deviceJitter (some (m.device r)) b') b)
@@ -419,11 +461,15 @@ def drawWorld (m : Told H R) (f : Member m) (hex : ∀ h, h = m.sender ∨ ∃ r
         GenerativeWorld.handledAt_mono (hd.hostPaused_tame _) (hd.hostPaused_monotone _)
           (fifoMax_mono _ hab)
       reported := fun b =>
-        d.reading f (m.host r) (d.outAt f r (b * m.blockSize))
-          + d.reportError (some (m.device r)) (d.outAt f r (b * m.blockSize)) }
+        let q := fifoMax (fun b' => d.requestAt f r b'
+          + d.deviceJitter (some (m.device r)) b') b
+        d.reading f (m.host r) (d.outAt f r (b * m.devBlockSize (some (m.device r))))
+          + d.totalReportError (some (m.device r)) b
+              (d.outAt f r (b * m.devBlockSize (some (m.device r))))
+          + f.pauseReportBias (some (m.device r)) * backlog (d.hostPaused (m.host r)) q }
   network :=
     { deliver := d.delivery f
-      reach := fun i j s _ => d.reaches f i j s
+      reach := d.reaches f
       reach_mem := hd.reach_mem }
   target := fun _ => m.targetLatency
 
@@ -448,6 +494,7 @@ theorem drawWorld_builds (m : Told H R) (f : Member m)
   capture_first := fun _ => rfl
   capture_handed := fun _ => rfl
   capture_reported := fun _ => rfl
+  capture_kept := fun _ => decide_eq_true_iff
   speaker_start := fun r => by
     show d.reading f (m.host r) (d.outAt f r 0) = f.speakerStart (m.device r)
     unfold Draw.outAt
@@ -461,12 +508,33 @@ theorem drawWorld_builds (m : Told H R) (f : Member m)
   speaker_first := fun _ _ => rfl
   speaker_asked := fun r b => by
     refine ⟨d.requestAt f r, fun b' _ => ?_, rfl⟩
-    show d.deviceReading f (some (m.device r)) (d.outAt f r (b' * m.blockSize))
-        - d.deviceReading f (some (m.device r)) (d.requestAt f r b') = m.lead
+    show d.deviceReading f (some (m.device r))
+        (d.outAt f r (b' * m.devBlockSize (some (m.device r))))
+        - d.deviceReading f (some (m.device r)) (d.requestAt f r b') = m.speakerLead r
     unfold Draw.outAt Draw.requestAt
     rw [hd.reading_deviceTime, hd.reading_deviceTime]
     ring
-  speaker_reported := fun _ _ => rfl
+  speaker_reported := fun r b ρ hρ => by
+    have hdev_inj : Function.Injective (d.deviceReading f (some (m.device r))) :=
+      (clockAdvance_strictMono (hd.device_continuous (some (m.device r)))).injective
+    have hρeq : ∀ b' ∈ Finset.range (b + 1), ρ b' = d.requestAt f r b' := fun b' hb' => by
+      apply hdev_inj
+      have h1 := hρ b' (Nat.le_of_lt_succ (Finset.mem_range.mp hb'))
+      have h2 : d.deviceReading f (some (m.device r))
+            (d.outAt f r (b' * m.devBlockSize (some (m.device r))))
+          - d.deviceReading f (some (m.device r)) (d.requestAt f r b') = m.speakerLead r := by
+        unfold Draw.outAt Draw.requestAt
+        rw [hd.reading_deviceTime, hd.reading_deviceTime]
+        ring
+      dsimp only [drawWorld] at h1
+      linarith
+    have hfm : fifoMax (fun b' => ρ b' + d.deviceJitter (some (m.device r)) b') b
+        = fifoMax (fun b' => d.requestAt f r b' + d.deviceJitter (some (m.device r)) b') b := by
+      unfold fifoMax
+      refine Finset.sup'_congr _ rfl fun b' hb' => ?_
+      rw [hρeq b' hb']
+    dsimp only [drawWorld]
+    rw [hfm]
   target_eq := fun _ => rfl
   deliver := fun _ _ _ _ => rfl
   reach := fun _ _ _ _ => rfl
@@ -516,7 +584,7 @@ theorem Builds.eq_drawWorld {m : Told H R} {f : Member m} {d : Draw H R} {w : Wo
       hB0.speaker_out r k
     rw [hout0 r] at h1
     linarith
-  have hfirst_c : w.source.first = fun b => b * m.blockSize := funext hB.capture_first
+  have hfirst_c : w.source.first = fun b => b * m.devBlockSize none := funext hB.capture_first
   have hhanded : w.source.handed = (drawWorld m f hex d hd).source.handed := by
     funext b
     have h1 := hB.capture_handed b
@@ -527,9 +595,15 @@ theorem Builds.eq_drawWorld {m : Told H R} {f : Member m} {d : Draw H R} {w : Wo
     have h1 := hB.capture_reported b
     rw [hB.sender_eq, hB.clock, hcap, hfirst_c] at h1
     exact h1
+  have hkept_c : w.source.kept = (drawWorld m f hex d hd).source.kept := by
+    funext b
+    rw [Bool.eq_iff_iff, hB.capture_kept b, (drawWorld_builds m f hex d hd).capture_kept b,
+      hhanded, hcap, hfirst_c]
+    rfl
   have hspk : w.speaker = (drawWorld m f hex d hd).speaker := by
     funext r
-    have hfirst_s : (w.speaker r).first = fun b => b * m.blockSize := funext (hB.speaker_first r)
+    have hfirst_s : (w.speaker r).first = fun b => b * m.devBlockSize (some (m.device r)) :=
+      funext (hB.speaker_first r)
     have hasked : (w.speaker r).asked = ((drawWorld m f hex d hd).speaker r).asked := by
       funext b
       obtain ⟨ρ, hρ, ha⟩ := hB.speaker_asked r b
@@ -537,8 +611,9 @@ theorem Builds.eq_drawWorld {m : Told H R} {f : Member m} {d : Draw H R} {w : Wo
         apply hdev_inj (some (m.device r))
         have h1 := hρ b' (Nat.le_of_lt_succ (Finset.mem_range.mp hb'))
         rw [hout r, hfirst_s] at h1
-        have h2 : d.deviceReading f (some (m.device r)) (d.outAt f r (b' * m.blockSize))
-            - d.deviceReading f (some (m.device r)) (d.requestAt f r b') = m.lead := by
+        have h2 : d.deviceReading f (some (m.device r))
+              (d.outAt f r (b' * m.devBlockSize (some (m.device r))))
+            - d.deviceReading f (some (m.device r)) (d.requestAt f r b') = m.speakerLead r := by
           unfold Draw.outAt Draw.requestAt
           rw [hd.reading_deviceTime, hd.reading_deviceTime]
           ring
@@ -552,7 +627,15 @@ theorem Builds.eq_drawWorld {m : Told H R} {f : Member m} {d : Draw H R} {w : Wo
       rfl
     have hrep_s : (w.speaker r).reported = ((drawWorld m f hex d hd).speaker r).reported := by
       funext b
-      have h1 := hB.speaker_reported r b
+      have hρ_req : ∀ b' ≤ b,
+          d.deviceReading f (some (m.device r)) ((w.speaker r).out ((w.speaker r).first b'))
+            - d.deviceReading f (some (m.device r)) (d.requestAt f r b') = m.speakerLead r := by
+        intro b' _
+        rw [hout r, hfirst_s]
+        unfold Draw.outAt Draw.requestAt
+        rw [hd.reading_deviceTime, hd.reading_deviceTime]
+        ring
+      have h1 := hB.speaker_reported r b (d.requestAt f r) hρ_req
       rw [hB.host_eq, hB.clock, hout r, hfirst_s] at h1
       exact h1
     have ho := hout r
@@ -570,14 +653,14 @@ theorem Builds.eq_drawWorld {m : Told H R} {f : Member m} {d : Draw H R} {w : Wo
     rfl
   have hsrc : w.source = (drawWorld m f hex d hd).source := by
     cases hws : w.source
-    simp only [hws] at hcap hfirst_c hhanded hrep_c
-    simp only [drawWorld] at hhanded hrep_c ⊢
+    simp only [hws] at hcap hfirst_c hhanded hrep_c hkept_c
+    simp only [drawWorld] at hhanded hrep_c hkept_c ⊢
     congr 1
   have hnet : w.network = (drawWorld m f hex d hd).network := by
     cases hwn : w.network
     have hd_eq : w.network.deliver = d.delivery f := by
       funext i j s q; exact hB.deliver i j s q
-    have hr_eq : w.network.reach = fun i j s _ => d.reaches f i j s := by
+    have hr_eq : w.network.reach = d.reaches f := by
       funext i j s q; exact hB.reach i j s q
     rw [hwn] at hd_eq hr_eq
     dsimp only at hd_eq hr_eq

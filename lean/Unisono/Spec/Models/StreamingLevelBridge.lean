@@ -69,7 +69,7 @@ theorem deliver_ge_add_split [DecidableEq H] {m : Told H R} {f : Member m}
   have hdel : d.delivery f i j u q = some a := ha
   unfold Draw.delivery at hdel
   classical
-  by_cases hlost : d.lost i j u q
+  by_cases hlost : d.lost f i j u q
   · rw [ite_eq_left hlost] at hdel; exact absurd hdel (by simp)
   · rw [ite_eq_right hlost, Option.some.injEq] at hdel
     subst hdel
@@ -80,13 +80,40 @@ theorem deliver_ge_add_split [DecidableEq H] {m : Told H R} {f : Member m}
       unfold Draw.released
       linarith [(GenerativeWorld.isBacklog_backlog (hd.linkPaused_tame i j)
         (hd.linkPaused_monotone i j) (d.leaves i u)).nonneg]
-    have h3 : d.released i j u + d.split i j * f.roundTrip i j ≤ d.reaches f i j u := by
-      unfold Draw.reaches Draw.jitter redrawn
-      linarith [hd.jitter_nonneg i j ⌊d.jitterCount i j (d.released i j u)⌋]
-    have h4 : d.reaches f i j u ≤ d.observed f i j u := by
-      unfold Draw.observed
-      linarith [(GenerativeWorld.isBacklog_backlog (hd.hostPaused_tame j) (hd.hostPaused_monotone j)
-        (d.reaches f i j u)).nonneg]
+    have hrx : 0 ≤ d.rxJitter j (d.arrivesAtRx f i j u q) := hd.rxJitter_nonneg j _
+    have harr_le : d.arrivesAtRx f i j u q ≤ d.reaches f i j u q := by
+      unfold Draw.reaches; linarith
+    have htx : 0 ≤ d.txJitter i (d.leaves i u) := hd.txJitter_nonneg i _
+    have hjit : 0 ≤ d.jitter i j (d.released i j u) := hd.jitter_nonneg i j _
+    have hsb : 0 ≤ f.stormCoupling i j * GenerativeWorld.backlog (d.mediumStorm i) (d.leaves i u) :=
+      mul_nonneg (f.stormCoupling_nonneg i j) (backlog_nonneg _ _)
+    have hchb : 0 ≤ f.channelCoupling i j
+        * GenerativeWorld.backlog d.channelStorm (d.channelTime f i u) :=
+      mul_nonneg (f.channelCoupling_nonneg i j) (backlog_nonneg _ _)
+    have hjs : 0 ≤ (1 + (if 0 < GenerativeWorld.backlog (d.mediumStorm i) (d.leaves i u)
+            then f.stormJitterFactor i j else 0)
+          + (if 0 < GenerativeWorld.backlog d.channelStorm (d.channelTime f i u)
+            then f.channelJitterFactor i j else 0))
+        * d.jitter i j (d.released i j u) := by
+      refine mul_nonneg ?_ hjit
+      have hsf : 0 ≤ if 0 < GenerativeWorld.backlog (d.mediumStorm i) (d.leaves i u)
+          then f.stormJitterFactor i j else 0 := by
+        split_ifs
+        · exact f.stormJitterFactor_nonneg i j
+        · exact le_rfl
+      have hcf : 0 ≤ if 0 < GenerativeWorld.backlog d.channelStorm (d.channelTime f i u)
+          then f.channelJitterFactor i j else 0 := by
+        split_ifs
+        · exact f.channelJitterFactor_nonneg i j
+        · exact le_rfl
+      linarith
+    have hpkt := hd.pktJitter_nonneg i j q
+    have h3 : d.released i j u + d.split i j * f.roundTrip i j ≤ d.reaches f i j u q := by
+      unfold Draw.arrivesAtRx at harr_le
+      dsimp only at harr_le
+      linarith
+    have h4 : d.reaches f i j u q ≤ d.observed f i j u q :=
+      hd.reaches_le_observed i j u q
     linarith
 
 /-- **Exact causality lower bound:** on any remote speaker `r`, whenever output
@@ -102,16 +129,17 @@ theorem captureAt_add_split_lt_outAt [DecidableEq H] {m : Told H R} {f : Member 
   by_contra hle
   push Not at hle
   have hx0 : 0 ≤ x := plays_nonneg_streaming hex hd σ lookahead hframes hr hplay
-  set c := ⌊x⌋₊ / m.blockSize
-  have hc_le : ⌊x⌋₊ ≤ (c + 1) * m.blockSize - 1 := by
-    have hlt : ⌊x⌋₊ < c * m.blockSize + m.blockSize := Nat.lt_div_mul_add m.blockSize_pos
-    have hmul : (c + 1) * m.blockSize = c * m.blockSize + m.blockSize := by ring
+  set c := ⌊x⌋₊ / m.devBlockSize none
+  have hc_le : ⌊x⌋₊ ≤ (c + 1) * m.devBlockSize none - 1 := by
+    have hlt : ⌊x⌋₊ < c * m.devBlockSize none + m.devBlockSize none :=
+      Nat.lt_div_mul_add (m.devBlockSize_pos none)
+    have hmul : (c + 1) * m.devBlockSize none = c * m.devBlockSize none + m.devBlockSize none := by ring
     omega
   have ht0_le : d.captureAt f ⌊x⌋₊ ≤ (drawWorld m f hex d hd).source.handed c := by
-    have h1 : d.captureAt f ⌊x⌋₊ ≤ d.captureAt f ((c + 1) * m.blockSize - 1) :=
+    have h1 : d.captureAt f ⌊x⌋₊ ≤ d.captureAt f ((c + 1) * m.devBlockSize none - 1) :=
       (hd.deviceTime_strict none _).monotone
         (div_le_div_of_nonneg_right (by exact_mod_cast hc_le) m.rate_pos.le)
-    have h2 : d.captureAt f ((c + 1) * m.blockSize - 1) ≤ (drawWorld m f hex d hd).source.handed c :=
+    have h2 : d.captureAt f ((c + 1) * m.devBlockSize none - 1) ≤ (drawWorld m f hex d hd).source.handed c :=
       (drawWorld m f hex d hd).source.handed_after c
     exact h1.trans h2
   have hquiet : ∀ u q a, d.captureAt f ⌊x⌋₊ ≤ u →
@@ -120,8 +148,8 @@ theorem captureAt_add_split_lt_outAt [DecidableEq H] {m : Told H R} {f : Member 
     intro u q a hu ha
     linarith [deliver_ge_add_split hex hd ha]
   have hx_le := le_P_of_out_le_quiet hex hd σ lookahead hframes hr hquiet ht0_le hle hplay
-  have hcm : ((c * m.blockSize : ℕ) : ℝ) ≤ (⌊x⌋₊ : ℝ) := by
-    exact_mod_cast Nat.div_mul_le_self ⌊x⌋₊ m.blockSize
+  have hcm : ((c * m.devBlockSize none : ℕ) : ℝ) ≤ (⌊x⌋₊ : ℝ) := by
+    exact_mod_cast Nat.div_mul_le_self ⌊x⌋₊ (m.devBlockSize none)
   have hfl : (⌊x⌋₊ : ℝ) ≤ x := Nat.floor_le hx0
   have hla : (1 : ℝ) ≤ ((lookahead : ℕ) : ℝ) := by exact_mod_cast lookahead.pos
   linarith
@@ -2032,7 +2060,7 @@ theorem sum_cells_packed_le [DecidableEq H] {m : Told H R} {f : Member m} {d : D
     (c : Weights) {wM wD u C_cap C_lvl ℓ : ℝ} (hC : 0 ≤ C_lvl) (hℓ : 0 < ℓ)
     (hu0 : 0 ≤ u) (hu1 : u < 1) {M : ℕ} {r : Fin R} {J₀ J₁ J K : ℕ}
     (_hJ₀J₁ : J₀ ≤ J₁) (hJ₁J : J₁ ≤ J)
-    (hJ₀_cap : d.captureAt f (m.blockSize - 1) + Real.exp m.clockTolerance / m.rate < ((J₀ : ℝ) * ℓ))
+    (hJ₀_cap : d.captureAt f (m.devBlockSize none - 1) + Real.exp m.clockTolerance / m.rate < ((J₀ : ℝ) * ℓ))
     (hJ₀_out : d.outAt f r 0 + Real.exp m.clockTolerance / m.rate < ((J₀ : ℝ) * ℓ))
     (hJ₀_pos : Real.exp m.clockTolerance / m.rate < ((J₀ : ℝ) * ℓ))
     (hJ₁_J : ((J₁ : ℝ) * ℓ) + f.roundTrip m.sender (m.host r)

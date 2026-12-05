@@ -372,6 +372,7 @@ theorem idealWorld_shiftStarKeepPeers (m : GenerativeWorld H R) (f : Member H R)
     rw [hθ]
     ring
   · refine CaptureDevice.ext_fields (fun n => ?_) (fun _ => rfl) (fun b => ?_) (fun _ => rfl)
+      (fun _ => rfl)
     · show _ - θ' m.sender + _ = _ - θ m.sender + _
       rw [hs]
     · show _ - θ' m.sender + _ = _ - θ m.sender + _

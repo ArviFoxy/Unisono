@@ -49,7 +49,7 @@ finished by `(j + 1) * ℓ`, speaker `r` has started before `j * ℓ`, and the
 solution played a sample at `hostCutSample - 1`. -/
 def readyHostSet (S : Fin R → ℕ → Set (Draw H R)) (m : Told H R) (f : Member m) (ℓ : ℝ)
     (r : Fin R) (j : ℕ) : Set (Draw H R) :=
-  {d | d.captureAtM f (m.blockSize - 1) < ((j + 1 : ℕ) : ℝ) * ℓ
+  {d | d.captureAtM f (m.devBlockSize none - 1) < ((j + 1 : ℕ) : ℝ) * ℓ
     ∧ d.outAtM f r 0 < (j : ℝ) * ℓ
     ∧ d ∈ S r (hostCutSample m f ℓ r d j - 1)}
 
@@ -58,7 +58,7 @@ finished by `(j + 1) * ℓ`, speaker `r` has started before `j * ℓ + δ_r`, an
 the solution played a sample at `linkCutSample - 1`. -/
 def readyLinkSet (S : Fin R → ℕ → Set (Draw H R)) (m : Told H R) (f : Member m) (ℓ : ℝ)
     (r : Fin R) (j : ℕ) : Set (Draw H R) :=
-  {d | d.captureAtM f (m.blockSize - 1) < ((j + 1 : ℕ) : ℝ) * ℓ
+  {d | d.captureAtM f (m.devBlockSize none - 1) < ((j + 1 : ℕ) : ℝ) * ℓ
     ∧ d.outAtM f r 0 < (j : ℝ) * ℓ + d.split m.sender (m.host r) * f.roundTrip m.sender (m.host r)
     ∧ d ∈ S r (linkCutSample m f ℓ r d j - 1)}
 
@@ -113,8 +113,8 @@ theorem measurable_linkCutSample (m : Told H R) (f : Member m) (ℓ : ℝ) (r : 
 theorem measurableSet_readyHostSet {S : Fin R → ℕ → Set (Draw H R)}
     (hS : ∀ r k, MeasurableSet (S r k)) (m : Told H R) (f : Member m) (ℓ : ℝ) (r : Fin R) (j : ℕ) :
     MeasurableSet (readyHostSet S m f ℓ r j) := by
-  have h1 : MeasurableSet {d : Draw H R | d.captureAtM f (m.blockSize - 1) < ((j + 1 : ℕ) : ℝ) * ℓ} :=
-    measurableSet_lt (measurable_captureAtM f (m.blockSize - 1)) measurable_const
+  have h1 : MeasurableSet {d : Draw H R | d.captureAtM f (m.devBlockSize none - 1) < ((j + 1 : ℕ) : ℝ) * ℓ} :=
+    measurableSet_lt (measurable_captureAtM f (m.devBlockSize none - 1)) measurable_const
   have h2 : MeasurableSet {d : Draw H R | d.outAtM f r 0 < (j : ℝ) * ℓ} :=
     measurableSet_lt (measurable_outAtM f r 0) measurable_const
   have hk : Measurable fun d : Draw H R => hostCutSample m f ℓ r d j - 1 :=
@@ -126,8 +126,8 @@ theorem measurableSet_readyHostSet {S : Fin R → ℕ → Set (Draw H R)}
 theorem measurableSet_readyLinkSet {S : Fin R → ℕ → Set (Draw H R)}
     (hS : ∀ r k, MeasurableSet (S r k)) (m : Told H R) (f : Member m) (ℓ : ℝ) (r : Fin R) (j : ℕ) :
     MeasurableSet (readyLinkSet S m f ℓ r j) := by
-  have h1 : MeasurableSet {d : Draw H R | d.captureAtM f (m.blockSize - 1) < ((j + 1 : ℕ) : ℝ) * ℓ} :=
-    measurableSet_lt (measurable_captureAtM f (m.blockSize - 1)) measurable_const
+  have h1 : MeasurableSet {d : Draw H R | d.captureAtM f (m.devBlockSize none - 1) < ((j + 1 : ℕ) : ℝ) * ℓ} :=
+    measurableSet_lt (measurable_captureAtM f (m.devBlockSize none - 1)) measurable_const
   have h2 : MeasurableSet {d : Draw H R | d.outAtM f r 0
       < (j : ℝ) * ℓ + d.split m.sender (m.host r) * f.roundTrip m.sender (m.host r)} :=
     measurableSet_lt (measurable_outAtM f r 0)
@@ -333,10 +333,10 @@ theorem cell_spliced_host_lower [DecidableEq H] [Countable H]
           = min (cellInc ℓ (d₂.hostPaused s) j)
               (((firstSlowJumpAfter m ℓ M r d₂ j - 1 : ℕ) : ℝ) * ℓ - sep) := by
         unfold fireAvailLen; dsimp only; rw [hfk]; dsimp only; rw [hH_eq j le_rfl, hmS]
-      have hcap0 : d'.captureAt f (m.blockSize - 1) < θ + ℓ := by
+      have hcap0 : d'.captureAt f (m.devBlockSize none - 1) < θ + ℓ := by
         have h1 := hA₁.1
         rw [Draw.captureAtM_eq hr₁] at h1
-        change d₁.captureAt f (m.blockSize - 1) < θ + ℓ
+        change d₁.captureAt f (m.devBlockSize none - 1) < θ + ℓ
         push_cast at h1; linarith
       have hout0 : d'.outAt f r 0 < θ := by
         have h1 := hA₁.2.1
@@ -630,9 +630,9 @@ theorem cell_spliced_linkPause_lower [DecidableEq H] [Countable H]
           = min (cellInc ℓ (d₂.linkPaused s h) j) (((Z d₂ - 1 : ℕ) : ℝ) * ℓ - ℓ) := by
         unfold fireAvailLen; dsimp only; rw [hfk]; dsimp only; rw [hP_eq j le_rfl]
         exact congrArg (fun z => min _ (((z - 1 : ℕ) : ℝ) * ℓ - ℓ)) hZ_eq
-      have hcap0 : d'.captureAt f (m.blockSize - 1) < θ + ℓ := by
+      have hcap0 : d'.captureAt f (m.devBlockSize none - 1) < θ + ℓ := by
         have h1 := hA₁.1; rw [Draw.captureAtM_eq hr₁] at h1
-        change d₁.captureAt f (m.blockSize - 1) < θ + ℓ; push_cast at h1; linarith
+        change d₁.captureAt f (m.devBlockSize none - 1) < θ + ℓ; push_cast at h1; linarith
       have hout0 : d'.outAt f r 0 < θ + δ := by
         have h1 := hA₁.2.1; rw [Draw.outAtM_eq hr₁] at h1; exact h1
       have hk1 : 1 ≤ linkCutSample m f ℓ r d₁ j := (outSampleFromM_bounds hr₁ r hout0).1
@@ -835,9 +835,9 @@ theorem cell_spliced_outage_lower [DecidableEq H] [Countable H]
           = min (cellInc ℓ (d₂.outage s h) j) (((Z d₂ - 1 : ℕ) : ℝ) * ℓ - ℓ) := by
         unfold fireAvailLen; dsimp only; rw [hfk]; dsimp only; rw [hO_eq j le_rfl]
         exact congrArg (fun z => min _ (((z - 1 : ℕ) : ℝ) * ℓ - ℓ)) hZ_eq
-      have hcap0 : d'.captureAt f (m.blockSize - 1) < θ + ℓ := by
+      have hcap0 : d'.captureAt f (m.devBlockSize none - 1) < θ + ℓ := by
         have h1 := hA₁.1; rw [Draw.captureAtM_eq hr₁] at h1
-        change d₁.captureAt f (m.blockSize - 1) < θ + ℓ; push_cast at h1; linarith
+        change d₁.captureAt f (m.devBlockSize none - 1) < θ + ℓ; push_cast at h1; linarith
       have hout0 : d'.outAt f r 0 < θ + δ := by
         have h1 := hA₁.2.1; rw [Draw.outAtM_eq hr₁] at h1; exact h1
       have hk1 : 1 ≤ linkCutSample m f ℓ r d₁ j := (outSampleFromM_bounds hr₁ r hout0).1
@@ -1176,9 +1176,9 @@ theorem cell_spliced_jitter_lower [DecidableEq H] [Countable H]
           have hteq : ((j + (Z d' - 1) : ℕ) : ℝ) * ℓ = θ + ((Z d' - 1 : ℕ) : ℝ) * ℓ := by
             unfold θ; push_cast; ring
           rwa [hteq] at hgoal
-      have hcap0 : d'.captureAt f (m.blockSize - 1) < θ + ℓ := by
+      have hcap0 : d'.captureAt f (m.devBlockSize none - 1) < θ + ℓ := by
         have h1 := hA₁.1; rw [Draw.captureAtM_eq hr₁] at h1
-        change d₁.captureAt f (m.blockSize - 1) < θ + ℓ; push_cast at h1; linarith
+        change d₁.captureAt f (m.devBlockSize none - 1) < θ + ℓ; push_cast at h1; linarith
       have hout0 : d'.outAt f r 0 < θ + δ := by
         have h1 := hA₁.2.1; rw [Draw.outAtM_eq hr₁] at h1; exact h1
       have hk1 : 1 ≤ linkCutSample m f ℓ r d₁ j := (outSampleFromM_bounds hr₁ r hout0).1

@@ -123,7 +123,7 @@ theorem step_withoutPlays (σ σ' : Solution H R Msg) (lookahead : ℕ+)
     cases d with
     | handed b =>
       have h := handle_withoutPlays w σ σ' lookahead hs ht hst w.sender (w.source.handed b)
-        (.handed ((w.source.block b).map fun n => (n, w.target n)) (w.source.reported b))
+        (.handed ((w.source.brings b).map fun n => (n, w.target n)) (w.source.reported b))
       exact congrArg (fun s : State H R Msg => ({ s with handedNext := b + 1 } : State H R Msg)) h
     | asked r b =>
       have h := handle_withoutPlays w σ σ' lookahead hs ht hst (w.host r) ((w.speaker r).asked b)

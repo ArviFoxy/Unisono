@@ -1354,6 +1354,9 @@ theorem Prior.ae_regular [DecidableEq H] [Countable H]
       deviceWander_continuous := hD.deviceWander_continuous ω
       deviceJitter_nonneg := hD.deviceJitter_nonneg ω
       jitter_nonneg := hD.jitterLevel_nonneg ω
+      txJitter_nonneg := hD.txJitterLevel_nonneg ω
+      rxJitter_nonneg := hD.rxJitterLevel_nonneg ω
+      pktJitter_nonneg := hD.pktJitter_nonneg ω
       linkPaused_monotone := fun i j => (hD.linkPaused_law i j).monotone ω
       linkPaused_tame := hlp
       hostPaused_monotone := fun h => (hD.hostPaused_law h).monotone ω

@@ -328,7 +328,7 @@ noncomputable def Solution.handled (σ : Solution H R Msg) (w : World H R) (look
     Option (H × Time × Observation H R Msg) :=
   match earliest ((σ.states w lookahead n).key w) (σ.states w lookahead n).due with
   | some (.handed b) => some (w.sender, w.source.handed b,
-      .handed ((w.source.block b).map fun m => (m, w.target m)) (w.source.reported b))
+      .handed ((w.source.brings b).map fun m => (m, w.target m)) (w.source.reported b))
   | some (.asked r b) => some (w.host r, (w.speaker r).asked b,
       .asked r ((w.speaker r).block b) ((w.speaker r).reported b))
   | some (.arrival p) => (σ.states w lookahead n).inFlight[p]?.map fun m =>
@@ -501,7 +501,7 @@ theorem Solution.handled_handed (σ : Solution H R Msg) (lookahead : ℕ+) {n : 
     {frames : List (ℕ × ℝ)} {stamp : ℝ}
     (hn : σ.handled w lookahead n = some (h, t, .handed frames stamp)) :
     ∃ b, h = w.sender ∧ t = w.source.handed b ∧
-      frames = (w.source.block b).map (fun m => (m, w.target m)) ∧ stamp = w.source.reported b := by
+      frames = (w.source.brings b).map (fun m => (m, w.target m)) ∧ stamp = w.source.reported b := by
   unfold Solution.handled at hn
   split at hn
   · rename_i b _
@@ -1189,10 +1189,10 @@ theorem Solution.progress (σ : Solution H R Msg) (lookahead : ℕ+) (wt : Msg �
         simp only [State.key] at htime
         linarith
       have hw := State.handle_weight w σ lookahead wt T st w.sender (w.source.handed st.handedNext)
-        (.handed ((w.source.block st.handedNext).map fun m => (m, w.target m))
+        (.handed ((w.source.brings st.handedNext).map fun m => (m, w.target m))
           (w.source.reported st.handedNext))
       have hs := hhanded w.sender (st.views w.sender)
-        ((w.source.block st.handedNext).map fun m => (m, w.target m))
+        ((w.source.brings st.handedNext).map fun m => (m, w.target m))
         (w.source.reported st.handedNext) ((w.clock w.sender).read
         (w.source.handed st.handedNext))
       simp only [Φ, State.handle_askedNext]

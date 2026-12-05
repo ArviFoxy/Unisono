@@ -244,13 +244,13 @@ theorem ruled_block_header (lookahead : ℕ+) (n : ℕ) {msg : InFlight H Payloa
     ∃ i < n, ∃ b,
       (ruled p rules : Solution H R Payload).handled w lookahead i
           = some (w.sender, w.source.handed b,
-            .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))
+            .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))
         ∧ fr = w.source.first b ∧ stamp = w.source.reported b
         ∧ (⟨fr, c, pd, lv, sl⟩ : Header)
           = rules.header
             (((ruled p rules : Solution H R Payload).states w lookahead i).views w.sender
               ++ [⟨(w.clock w.sender).read (w.source.handed b),
-                .handed ((w.source.block b).map fun k => (k, w.target k))
+                .handed ((w.source.brings b).map fun k => (k, w.target k))
                   (w.source.reported b)⟩])
             (w.source.first b) (w.source.reported b) := by
   induction n with
@@ -266,10 +266,7 @@ theorem ruled_block_header (lookahead : ℕ+) (n : ℕ) {msg : InFlight H Payloa
       subst hobs
       obtain ⟨b, hhw, ht, hframes, hstamp⟩ := Solution.handled_handed w _ lookahead hh
       subst hhw ht hframes hstamp
-      have hfr : fr = w.source.first b := by
-        rw [List.head?_map, CaptureDevice.head?_block, Option.map_some, Option.some.injEq,
-          Prod.mk.injEq] at hhead
-        exact hhead.1.symm
+      have hfr : fr = w.source.first b := (CaptureDevice.of_head?_brings_map hhead).2
       subst hfr
       exact ⟨n, Nat.lt_succ_self n, b, hh, rfl, rfl, hheader⟩
 
@@ -284,14 +281,14 @@ theorem ruled_block_origin (hsender : p.sender = w.sender) (lookahead : ℕ+) (n
     {fr : ℕ} {stamp c pd lv sl : ℝ} (hc : msg.contents = .block fr stamp c pd lv sl) :
     ∃ b, (∃ i < n, (ruled p rules : Solution H R Payload).handled w lookahead i
           = some (w.sender, w.source.handed b,
-            .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b))
+            .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b))
         ∧ (⟨fr, c, pd, lv, sl⟩ : Header)
           = rules.header
             (((ruled p rules : Solution H R Payload).states w lookahead i).views w.sender
               ++ [w.handedEvent b])
             (w.source.first b) (w.source.reported b))
       ∧ fr = w.source.first b ∧ stamp = w.source.reported b ∧ msg.origin = w.sender
-      ∧ msg.frames = (w.source.block b).toFinset
+      ∧ msg.frames = (w.source.block b).toFinset ∧ w.source.kept b = true
       ∧ ∃ q, w.network.deliver w.sender msg.destination (w.source.handed b) q
           = some msg.arrival := by
   obtain ⟨i, hi, b, hh, hfr, hst, hhd⟩ := ruled_block_header p rules w lookahead n hm hc
@@ -308,10 +305,10 @@ theorem ruled_block_origin (hsender : p.sender = w.sender) (lookahead : ℕ+) (n
     rw [hc]
     rfl
   simp only [FixedDelay.Origin, hcont] at horigin
-  obtain ⟨b', ho, hf', -, hframes, q, hq⟩ := horigin
+  obtain ⟨b', ho, hf', -, hframes, hkb, q, hq⟩ := horigin
   have hb : b' = b := w.source.first_strictMono.injective (hf'.symm.trans hfr)
   subst hb
-  exact ⟨b', ⟨i, hi, hh, hhd⟩, hfr, hst, ho, hframes, q, hq⟩
+  exact ⟨b', ⟨i, hi, hh, hhd⟩, hfr, hst, ho, hframes, hkb, q, hq⟩
 
 /-- The header that the rules give to block `b` in the run of the
 controller: the header at the sender's view when it handles the handover of
@@ -338,22 +335,23 @@ theorem ruled_received_block (hsender : p.sender = w.sender) (lookahead : ℕ+) 
       ∧ fr = w.source.first b ∧ F = (w.source.block b).toFinset
       ∧ (∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
           = some (w.sender, w.source.handed b,
-            .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
-      ∧ (⟨fr, c, pd, lv, sl⟩ : Header) = rules.runHeader p w lookahead b := by
+            .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
+      ∧ (⟨fr, c, pd, lv, sl⟩ : Header) = rules.runHeader p w lookahead b
+      ∧ w.source.kept b = true := by
   obtain ⟨i₁, hi₁, t, obs, hh, rfl⟩ := Solution.handled_of_mem_views w _ lookahead he
   dsimp only at ho
   subst ho
   obtain ⟨m, hm, hd, ha, -, hcon, hF, -⟩ := Solution.handled_received w _ lookahead hh
-  obtain ⟨b, ⟨i, hi, hhi, hhd⟩, hfr, -, -, hframes, q, hq⟩ :=
+  obtain ⟨b, ⟨i, hi, hhi, hhd⟩, hfr, -, -, hframes, hkb, q, hq⟩ :=
     ruled_block_origin p rules w hsender lookahead i₁ hm hcon
   refine ⟨b, t, rfl, ⟨q, ?_⟩,
-    fun r => Solution.received_lt_asked _ w lookahead hi₁.le hh r, hfr, ?_, ⟨i, hhi⟩, ?_⟩
+    fun r => Solution.received_lt_asked _ w lookahead hi₁.le hh r, hfr, ?_, ⟨i, hhi⟩, ?_, hkb⟩
   · rw [← hd, ← ha]
     exact hq
   · rw [← hF]
     exact hframes
   · unfold Rules.runHeader
-    rw [Solution.handoverView_eq _ w lookahead hhi]
+    rw [Solution.handoverView_eq _ w lookahead hkb hhi]
     exact hhd
 
 /-- **A block that arrived carries the timestamp of its block.** A block in
@@ -401,7 +399,7 @@ theorem ruled_chosen (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ
           (((ruled p rules : Solution H R Payload).states w lookahead n).askedNext r'))
       ∧ (∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
           = some (w.sender, w.source.handed b,
-            .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)))
+            .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)))
       ∧ (rules.runHeader p w lookahead b).Covers (w.blockLength b) s
       ∧ x + rules.back = (rules.runHeader p w lookahead b).due s
       ∧ ∃ e ∈ ((ruled p rules : Solution H R Payload).states w lookahead n).views (w.host r),
@@ -444,7 +442,7 @@ theorem ruled_chosen (hsender : p.sender = w.sender) (lookahead : ℕ+) {n : ℕ
     have := List.find?_some hfind
     simpa using this
   obtain ⟨e, he, i₀, stamp, F, ks, hobs, hcount⟩ := mem_headersOf hmem
-  obtain ⟨b, t, -, hq, hlt, hfr, hF, hhandled, hhd⟩ :=
+  obtain ⟨b, t, -, hq, hlt, hfr, hF, hhandled, hhd, -⟩ :=
     ruled_received_block p rules w hsender lookahead he hobs
   have hcard : hc.2 = w.blockLength b := by
     rw [hcount, hF]
@@ -485,7 +483,7 @@ theorem ruled_handover_step (hhand : ∀ T, ∃ b, T < w.source.handed b)
     (hask : ∀ r T, ∃ b, T < (w.speaker r).asked b) (lookahead : ℕ+) (b : ℕ) :
     ∃ i, (ruled p rules : Solution H R Payload).handled w lookahead i
       = some (w.sender, w.source.handed b,
-        .handed ((w.source.block b).map fun k => (k, w.target k)) (w.source.reported b)) := by
+        .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) := by
   obtain ⟨n, hn⟩ := FixedDelay.progress_of_unbounded p w lookahead hhand hask
     (w.source.handed b)
   rw [← Solution.eventTime_forget w Payload.plain lookahead (ruled_sendsMore p rules) n] at hn

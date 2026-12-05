@@ -387,6 +387,7 @@ theorem Builds.exists_of_paused (hB : m.Builds f d w) (hsplit : d'.split = d.spl
       capture_reported := fun b => by
         rw [herr]
         exact hB.capture_reported b
+      capture_kept := hB.capture_kept
       speaker_start := hB.speaker_start
       speaker_out := fun r k => by
         simp only [hdev]
