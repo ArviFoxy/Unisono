@@ -10,8 +10,8 @@ public import Unisono.Solutions.Adaptive.ForwardDeliveryTail
 # Idle slots of several independent queues
 
 Time is cut into slots of one length from a fixed time on. A slot is idle for a family of
-independent processes of episodes when the backlog of every process is zero from a fixed time after
-the start of the slot to its end. The number of idle slots among the first `N` is large with a
+independent processes of episodes when no episode of any process begins in it and the backlog of
+every process is zero from a fixed time after its start. The number of idle slots among the first `N` is large with a
 probability that tends to one exponentially fast in `N`: the mean of `q` to the power of that number
 is at most `2 (1 - (1 - q) κ) ^ N` for every `q` in `[0, 1)`, with one `κ > 0`.
 
@@ -191,11 +191,12 @@ section Idle
 
 variable {Ω : Type*} [MeasurableSpace Ω] {ι : Type*} [Fintype ι]
 
-/-- **Slot `j` is idle** (`IdleSlot`): slots have the length `Wd + Wu` and start at `t₀`; the
-backlog of every process is zero from `Wd` after the start of slot `j` to its end. -/
+/-- **Slot `j` is idle** (`IdleSlot`): slots have the length `Wd + Wu` and start at `t₀`; no
+episode of any process begins in slot `j`, and the backlog of every process is zero at `Wd` after
+its start, hence until its end. -/
 def IdleSlot (X : ι → ℝ → ℝ) (t₀ Wd Wu : ℝ) (j : ℕ) : Prop :=
-  ∀ i s, t₀ + (j : ℝ) * (Wd + Wu) + Wd ≤ s → s ≤ t₀ + ((j + 1 : ℕ) : ℝ) * (Wd + Wu) →
-    backlogM (X i) s = 0
+  ∀ i, backlogM (X i) (t₀ + (j : ℝ) * (Wd + Wu) + Wd) = 0
+    ∧ X i (t₀ + ((j + 1 : ℕ) : ℝ) * (Wd + Wu)) - X i (t₀ + (j : ℝ) * (Wd + Wu)) = 0
 
 /-- A lower bound of the probability that no episode of any process begins in a time of length
 `W`. -/
@@ -342,10 +343,13 @@ theorem idleWeight_le_slotWeight (hX : ∀ i, EpisodeProcess (rate i) (μ i) (X 
   have hq1 : ENNReal.ofReal q ≤ 1 := ENNReal.ofReal_le_one.2 hq
   by_cases h2 : ∀ i, drivenState (slotStep (Wd + Wu)) (slotStart X t₀ ω)
       (fun j => slotInput X t₀ (Wd + Wu) j ω) j i ≤ Wd ∧ (slotInput X t₀ (Wd + Wu) j ω i).1 = 0
-  · have hidle : IdleSlot (fun i => X i ω) t₀ Wd Wu j := fun i s hs₁ hs₂ =>
-      backlogM_eq_zero_of_no_arrivals ((hX i).monotone ω) ((hX i).rightContinuous ω)
+  · have hend : t₀ + (j : ℝ) * (Wd + Wu) + Wd ≤ t₀ + ((j + 1 : ℕ) : ℝ) * (Wd + Wu) := by
+      push_cast
+      linarith
+    have hidle : IdleSlot (fun i => X i ω) t₀ Wd Wu j := fun i =>
+      ⟨backlogM_eq_zero_of_no_arrivals ((hX i).monotone ω) ((hX i).rightContinuous ω)
         ((backlogM_le_drivenState hX t₀ (add_nonneg hWd hWu) ω j i).trans (h2 i).1) (h2 i).2
-        hs₁ hs₂ hWd
+        le_rfl hend hWd, (h2 i).2⟩
     rw [slotWeight, ite_eq_left h2, ite_eq_left hidle]
   · rw [slotWeight, ite_eq_right h2]
     split_ifs
