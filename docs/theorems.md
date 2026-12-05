@@ -758,4 +758,7 @@ rather than a proof about the runtime threads.
      is longer than the gap between handovers when the sender is not paused
      (`regime_captureBuffer` proves this for the six regimes), and that the
      audio lane has room for the blocks that one limiter window can bring; the
-     second is not yet proved for the reference parameters.
+     second is not yet proved for the reference parameters. From this the age of
+     the capture reference in the real run has one exponential tail for all
+     output samples (`streaming_refAge_expTail`); its mean per unit time is
+     not yet derived from the tail.
