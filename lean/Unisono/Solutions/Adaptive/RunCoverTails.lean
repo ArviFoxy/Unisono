@@ -363,8 +363,10 @@ theorem linTail_coverTimeOf_sub (hD : Prior m f P D) (hB : ∀ ω, Builds m f (D
     (hsubDr : ∀ r, SubExpLaw (f.deviceJitterLaw (some (m.device r))) (θp r) (Mp r))
     (hsubHr : ∀ r, SubExpLaw (f.hostPauseLength (m.host r)) (θq r) (Mq r))
     (hgapr : ∀ r, f.hostPauseRate (m.host r) * (Mq r - 1) < θq r)
-    {A : Fin R → ℕ → Ω → ℝ} {C α a b : ℝ} (hC : 0 ≤ C) (hα : 0 < α) (hb : 0 < b)
-    (hA : ∀ r k (x : ℝ), P {ω | x < A r k ω} ≤ ENNReal.ofReal (C * Real.exp (-α * x)))
+    {A : Fin R → ℕ → Ω → ℝ} {C α : Fin R → ℝ} {a b : ℝ} (hC : ∀ r, 0 ≤ C r)
+    (hα : ∀ r, 0 < α r) (hb : 0 < b)
+    (hA : ∀ r k (x : ℝ), P {ω | x < A r k ω}
+      ≤ ENNReal.ofReal (C r * Real.exp (-α r * x)))
     {L : Ω → Fin R → ℕ → ℝ} {B : Ω → Fin R → ℕ → ℕ}
     (hL : ∀ᵐ ω ∂P, ∀ r k, L ω r k ≤ a + b * A r k ω)
     (hBk : ∀ᵐ ω ∂P, ∀ r k, k ∈ ((world ω).speaker r).block (B ω r k))
@@ -408,24 +410,25 @@ theorem linTail_coverTimeOf_sub (hD : Prior m f P D) (hB : ∀ ω, Builds m f (D
         ≤ ENNReal.ofReal (C' * ((N : ℝ) + 1) * Real.exp (-α' * i)) := fun r => by
     have hδ : 0 < Real.exp (-m.clockTolerance) / m.rate / b :=
       div_pos (div_pos (Real.exp_pos _) m.rate_pos) hb
-    have hr1 : Real.exp (-(α * (Real.exp (-m.clockTolerance) / m.rate / b))) < 1 :=
-      Real.exp_lt_one_iff.2 (by nlinarith)
-    have hC'0 : 0 ≤ C * Real.exp (α * (a / b))
-        * (1 - Real.exp (-(α * (Real.exp (-m.clockTolerance) / m.rate / b))))⁻¹ :=
-      mul_nonneg (mul_nonneg hC (Real.exp_pos _).le) (inv_nonneg.2 (by linarith))
-    refine ⟨C * Real.exp (α * (a / b))
-        * (1 - Real.exp (-(α * (Real.exp (-m.clockTolerance) / m.rate / b))))⁻¹,
-      α * (Real.exp (-m.clockTolerance) / m.rate / b), hC'0, mul_pos hα hδ, ?_⟩
+    have hr1 : Real.exp (-(α r * (Real.exp (-m.clockTolerance) / m.rate / b))) < 1 :=
+      Real.exp_lt_one_iff.2 (by nlinarith [hα r])
+    have hC'0 : 0 ≤ C r * Real.exp (α r * (a / b))
+        * (1 - Real.exp (-(α r * (Real.exp (-m.clockTolerance) / m.rate / b))))⁻¹ :=
+      mul_nonneg (mul_nonneg (hC r) (Real.exp_pos _).le) (inv_nonneg.2 (by linarith))
+    refine ⟨C r * Real.exp (α r * (a / b))
+        * (1 - Real.exp (-(α r * (Real.exp (-m.clockTolerance) / m.rate / b))))⁻¹,
+      α r * (Real.exp (-m.clockTolerance) / m.rate / b), hC'0, mul_pos (hα r) hδ, ?_⟩
     intro N i
     refine (measure_lt_coverCount_le (nS := fun N => outIndexCap m f r (N : ℝ) + 2)
       (Ns := fun ω N => coverCountOf hB r (fun ω => L ω r) N ω) (L := fun ω => L ω r) (a := a)
-      hC hα hb (hA r) hD hB r (fun _ => le_rfl) ?_ ?_ N i).trans (ENNReal.ofReal_le_ofReal ?_)
+      (hC r) (hα r) hb (hA r) hD hB r (fun _ => le_rfl) ?_ ?_ N i).trans
+      (ENNReal.ofReal_le_ofReal ?_)
     · filter_upwards [hD.ae_regular, hcov] with ω hd hc N
       exact ⟨hd, hc r, (coverCountOf_eq hB r (fun ω => L ω r) N hd (hc r)).le⟩
     · filter_upwards [hL] with ω hω k
       exact hω r k
-    · rw [show -(α * (Real.exp (-m.clockTolerance) / m.rate / b)) * (i : ℝ)
-        = -(α * (Real.exp (-m.clockTolerance) / m.rate / b)) * i from rfl]
+    · rw [show -(α r * (Real.exp (-m.clockTolerance) / m.rate / b)) * (i : ℝ)
+        = -(α r * (Real.exp (-m.clockTolerance) / m.rate / b)) * i from rfl]
       exact expTail_le_linear hC'0 N i
   have hcap : ∀ r (N : ℕ), ((outIndexCap m f r (N : ℝ) + 2 + 1 : ℕ) : ℝ)
       ≤ (m.rate * Real.exp m.clockTolerance
@@ -461,7 +464,7 @@ theorem linTail_coverTimeOf_sub (hD : Prior m f P D) (hB : ∀ ω, Builds m f (D
   have h2 : ∀ r, LinTail P (fun N ω => max 0 (runMax (fun k => A r k ω)
       (coverCountOf hB r (fun ω => L ω r) N ω))) := fun r => by
     obtain ⟨C', α', hC', hα', hJ⟩ := hcount r
-    refine (LinTail.runMax_index (n := fun N => outIndexCap m f r (N : ℝ) + 2) hC hα
+    refine (LinTail.runMax_index (n := fun N => outIndexCap m f r (N : ℝ) + 2) (hC r) (hα r)
       (hcap0 r) hC' hα' (fun k x _ => hA r k x) (fun N => ?_) hJ).max_zero
     have h3 := hcap r N
     push_cast at h3 ⊢

@@ -769,4 +769,10 @@ rather than a proof about the runtime threads.
      constants `C` and `α` that do not depend on `N` (`linTail_coverTimeOf_sub`; the class of
      such tails is `LinTail`). From this the square of the bound of the capture blocks handed
      over between two timer events of the sender has mean zero per unit time
-     (`meanRateLe_timerBlockBound_sq`).
+     (`meanRateLe_timerBlockBound_sq`). The bound of the average expected cost is assembled
+     from these tails in `adaptive_avgExpectedCost_le_of_tails`: the mean rate of the capture
+     blocks handed over, the blocks between timer events and the mean rate of the counts of
+     output samples are no longer hypotheses. The hypotheses that remain there are the tail of
+     the variables that bound the latency, the sums over old capture references, the late
+     blocks, the records in flight, the first missed frames, and the probabilities of a far
+     target and of a muted sample.
