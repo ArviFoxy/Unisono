@@ -28,7 +28,11 @@ its structural and algebraic properties.
   systematic + FEC audio for host-pause bursts, leaving fifteen sixteenths for `.audioRetx`;
   `retxCooldown := min (rateBound / 4) (2 * tick)` scales automatically with the message budget.
   `maxLat = max (8 * targetLatency) 10` is decoupled from `adaptTime`.
-* **Clocks:** hosts ping peers on a clock-aligned grid (`nextTimer`). `peerEdge` uses recent-window
+* **Clocks:** hosts ping peers on a clock-aligned grid (`nextTimer`). A host does not answer a ping
+  when it handles it: it keeps, for each peer, the ping with the greatest reading of the peer, and
+  at every timer event it sends each peer a pong for the ping that it keeps. So a burst of old
+  pings, released after a stall of a link, cannot use up the budget of the pong lane, and the
+  newest ping is answered at the next timer event. `peerEdge` uses recent-window
   one-way minimum selection (`oneWayMinEst`), preserving 1-RTT instant bootstrap
   (`oneWayMinEst_singleton`) while decoupling forward and reverse jitter (4-exponential minimum per
   direction instead of 8-exponential joint RTT), eliminating directional bias under asymmetric
@@ -222,7 +226,7 @@ fresh coded audio symbols (systematic + MDS-FEC parity), and ARQ retransmissions
 inductive Lane where
   /-- Outgoing probe pings (timer-driven only). -/
   | ping
-  /-- Replies to incoming pings. -/
+  /-- Replies to incoming pings (timer-driven only). -/
   | pong
   /-- Peer edge reports and sender sync broadcasts. -/
   | report
@@ -285,7 +289,8 @@ def playAt {K : Type} (plays : List (ℕ × K)) (k : ℕ) : Option K :=
 
 /-- What the algorithm is told about the system: frame rate, sender, speaker hosts and devices,
 per-link message and frame budgets, device block sizes, the size of the capture buffer, speaker
-leads, target latency, clock-rate bound, device-report outlier bound, and told symmetric split precision shapes `pairShape`. -/
+leads, target latency, clock-rate bound, device-report outlier bound, and told symmetric split
+precision shapes `pairShape`. -/
 structure ToldConfig (H : Type) (R : ℕ) (K : Type) where
   /-- Frames per second. -/
   rate : K
@@ -500,7 +505,7 @@ def deriveProtocolParams [Field K] [LinearOrder K] (toNat : K → ℕ) (sqrtK : 
       discontinuities := w.discontinuities * blockRate }
     adaptTime, maxLat, rttFloor, pingMsgs, pongMsgs, reportMsgs, fbMsgs
     freshMsgs, retxMsgs, freshFrames, retxFrames, tick
-    maxReplyLag := tick / 2, probeCap := toNat (adaptTime / tick) + 2
+    maxReplyLag := adaptTime / 8, probeCap := toNat (adaptTime / tick) + 2
     devWin := 2 * (toNat (4 / (half * half)) + 1) + 1
     fecK := ⟨fecK, by omega⟩, fecParities, retxCooldown := min (cfg.rateBound / 4) (2 * tick)
     arqBatchCap, grace, cacheCap }
@@ -573,6 +578,10 @@ structure HostState (H : Type) (R : ℕ) (K : Type) where
   that pass the age check. A block whose first frame lies below it plus the lookahead has been
   needed already. -/
   needTop : Fin R → K
+  /-- The ping of each peer with the greatest reading of the peer that the host has handled: the
+  reading of the peer when it sent the ping and the stamp of its arrival. The host answers it at
+  every timer event. -/
+  pend : H → Option (K × K)
 
 /-- Initial host state before any event. -/
 def HostState.init [Zero K] (cfg : ToldConfig H R K) : HostState H R K :=
@@ -585,7 +594,7 @@ def HostState.init [Zero K] (cfg : ToldConfig H R K) : HostState H R K :=
     epochId := 0, epochStart := 0, epochCap := 0
     epochStats := fun _ => SpeakerStats.empty
     levels := fun _ => cfg.targetLatency, lastPlayed := fun _ => none, lqr := fun _ => (0, 0)
-    needTop := fun _ => 0 }
+    needTop := fun _ => 0, pend := fun _ => none }
 
 /-! ## Building blocks -/
 
@@ -1150,15 +1159,21 @@ def receiveFeedback (cfg : ToldConfig H R K) (p : ProtocolParams K) (origin : H)
   let res := if paced then qAll.foldl step ([], st.lastRetx origin) else ([], st.lastRetx origin)
   ({ st1 with lastRetx := Function.update st1.lastRetx origin res.2 }, res.1)
 
-/-- **Message arrival (`stepReceived`):** answers pings at once; processes pongs with 1-RTT
-bootstrap; preserves relayed `EdgeEst.refTime` verbatim (never overwriting with `now`); applies
+/-- **Message arrival (`stepReceived`):** keeps the newest ping of each peer; processes pongs with
+1-RTT bootstrap; preserves relayed `EdgeEst.refTime` verbatim (never overwriting with `now`); applies
 sync monotonically; credits recovered audio blocks; and serves immediate batch ARQ on feedback. -/
 def stepReceived (toNat : K → ℕ) (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H)
     (st : HostState H R K) (now : K) (origin : H) (contents : Msg H R K) (brought : List ℕ)
     (stamp : K) : Outcome H R K :=
   let st0 := { st with held := addHeld p.cacheCap st.held brought }
   match contents with
-  | .ping t1 => ⟨st0, [(origin, .pong t1 stamp now)], [], []⟩
+  | .ping t1 =>
+      -- A ping is not answered at once. The host keeps the newest ping of each peer, by the
+      -- reading of the peer, and answers it at its timer events. A burst of old pings then costs
+      -- no pong, and the newest ping is never left without an answer.
+      ⟨if (st0.pend origin).all fun x => decide (x.1 < t1)
+        then { st0 with pend := Function.update st0.pend origin (some (t1, stamp)) } else st0,
+        [], [], []⟩
   | .pong t1 t2 t3 =>
       let res := receivePong cfg p h origin st0 now ⟨t1, t2, t3, stamp⟩
       ⟨res.1, res.2, [], []⟩
@@ -1187,7 +1202,8 @@ def stepReceived (toNat : K → ℕ) (cfg : ToldConfig H R K) (p : ProtocolParam
         ⟨res.1, [], res.2, []⟩
       else ⟨st0, [], [], []⟩
 
-/-- **Periodic timer (`stepTimer`):** pings every peer on the dedicated `.ping` lane; at the sender
+/-- **Periodic timer (`stepTimer`):** pings every peer on the dedicated `.ping` lane and answers
+the newest ping of every peer on the `.pong` lane; at the sender
 prunes stale edges, solves precision-weighted Graph-BLUE, ends round `epochId` once the blocks
 captured since it began last `(epochId + 1) * adaptTime` at the nominal rate (then choosing
 `levels` by `chooseCumLevels` for the blocks captured and the statistics reported so far), and
@@ -1197,6 +1213,8 @@ host's own clock (once `ready`), and sends the cumulative statistics on `.timerF
 def stepTimer (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H) (st : HostState H R K)
     (now : K) : Outcome H R K :=
   let pings := (cfg.peers h).map fun d => (d, Msg.ping now)
+  let pongs := (cfg.peers h).filterMap fun d =>
+    (st.pend d).map fun x => (d, Msg.pong x.1 x.2 now)
   if h = cfg.sender then
     let activeEdges := freshEdges p.adaptTime now st.edges
     let epochDone := decide (0 < st.capCount
@@ -1210,7 +1228,8 @@ def stepTimer (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H) (st : Host
       epochStart := if epochDone then now else st.epochStart
       epochCap := if epochDone then st.capCount else st.epochCap
       levels := newLevels }
-    ⟨st1, pings ++ cfg.remotes.map fun d => (d, Msg.sync (syncFor cfg p st1 d)), [], []⟩
+    ⟨st1, pings ++ (cfg.remotes.map fun d => (d, Msg.sync (syncFor cfg p st1 d))) ++ pongs,
+      [], []⟩
   else
     let reports := if st.ready then
         (cfg.peers h).filterMap fun d =>
@@ -1222,7 +1241,7 @@ def stepTimer (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H) (st : Host
     let fb := if !hasStats ∧ st.missing.isEmpty then []
       else [(cfg.sender, Msg.feedback st.epochId st.missing
         (spks.map fun r => (r, st.epochStats r)))]
-    ⟨st, pings ++ reports ++ fb, [], []⟩
+    ⟨st, pings ++ reports ++ fb ++ pongs, [], []⟩
 
 /-- Budget of each dedicated lane per link per window, in messages and frames. -/
 def laneBudget (_cfg : ToldConfig H R K) (p : ProtocolParams K) : Lane → ℕ × ℕ
@@ -1640,7 +1659,7 @@ theorem stepHost_rat_smoke :
       ⟨1, .handed [(0, 1 / 20), (1, 1 / 20), (2, 1 / 20), (3, 1 / 20)] 1⟩
     let handover := runHostStep ratFloor ratFloorInt cfg p false [block]
     let pong := runHostStep ratFloor ratFloorInt cfg p true
-      [⟨2, .received false (.ping 1) [] (3 / 2)⟩]
+      [⟨2, .received false (.ping 1) [] (3 / 2)⟩, ⟨21 / 10, .timer⟩]
     let oneRtt := runHostStep ratFloor ratFloorInt cfg p false
       [⟨1 / 5, .received true (.pong 0 1 1) [] (1 / 5)⟩]
     let twoWin := runHostStep ratFloor ratFloorInt cfg p false
@@ -1658,7 +1677,7 @@ theorem stepHost_rat_smoke :
     let posGains := deriveLqrGains ratSqrt ⟨1, 1, 0, 100, 10, 1⟩ 100
     handover.2.sends.map (fun s => (s.1, s.2.2)) = [(true, some (0, 0))]
       ∧ handover.1.held = [(0, 3)]
-      ∧ pong.2.sends = [(false, .pong 1 (3 / 2) 2, none)]
+      ∧ pong.2.sends = [(false, .ping (21 / 10), none), (false, .pong 1 (3 / 2) (21 / 10), none)]
       ∧ oneRtt.1.blue true = (9 / 10, 0)
       ∧ (syncFor cfg p oneRtt.1 true).ready = true
       ∧ twoWin.1.blue true = (9 / 10, 0)

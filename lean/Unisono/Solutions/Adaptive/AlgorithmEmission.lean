@@ -446,9 +446,11 @@ theorem timer_feedback_sent {cfg : ToldConfig H R ℝ} {p : ProtocolParams ℝ} 
           (cfg.sender, Msg.edgeReport d e)
     else ([] : List (H × Msg H R ℝ)) with hrep
   set stats := (cfg.speakersOn h).map fun r => (r, st0.epochStats r) with hstats
+  set pg : List (H × Msg H R ℝ) := (cfg.peers h).filterMap fun d =>
+    (st0.pend d).map fun x => (d, Msg.pong x.1 x.2 now) with hpg
   have hctrl : (handlerOutcome cfg p h st ⟨now, .timer⟩).ctrl
       = (cfg.peers h).map (fun d => (d, Msg.ping now)) ++ rep
-        ++ [(cfg.sender, Msg.feedback st0.epochId st0.missing stats)] := by
+        ++ [(cfg.sender, Msg.feedback st0.epochId st0.missing stats)] ++ pg := by
     have hne : st0.missing.isEmpty = false := by
       rw [List.isEmpty_eq_false_iff]
       rw [hmiss]
@@ -470,8 +472,14 @@ theorem timer_feedback_sent {cfg : ToldConfig H R ℝ} {p : ProtocolParams ℝ} 
   refine mem_sends_of_ctrl hh (c := (cfg.sender, Msg.feedback st0.epochId st0.missing stats))
     (l := .timerFeedback) ?_ rfl (n := 1) ?_ hroom
   · rw [hctrl]
-    exact List.mem_append_right _ (List.mem_singleton_self _)
-  · rw [hctrl, List.filter_append, List.filter_append, List.length_append, List.length_append]
+    exact List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _))
+  · rw [hctrl, List.filter_append, List.filter_append, List.filter_append, List.length_append,
+      List.length_append, List.length_append]
+    have h4 : (pg.filter fun x => decide (x.2.lane = .timerFeedback ∧ x.1 = cfg.sender)) = [] := by
+      refine List.filter_eq_nil_iff.2 fun x hx => ?_
+      obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 hx
+      obtain ⟨y, -, rfl⟩ := Option.map_eq_some_iff.1 hd
+      simp [Msg.lane]
     have h1 : ((cfg.peers h).map fun d => (d, Msg.ping (H := H) (R := R) now)).filter
         (fun x => decide (x.2.lane = .timerFeedback ∧ x.1 = cfg.sender)) = [] := by
       refine List.filter_eq_nil_iff.2 fun x hx => ?_
@@ -491,7 +499,7 @@ theorem timer_feedback_sent {cfg : ToldConfig H R ℝ} {p : ProtocolParams ℝ} 
     have h3 : ([(cfg.sender, Msg.feedback (H := H) (K := ℝ) st0.epochId st0.missing stats)].filter
         fun x => decide (x.2.lane = .timerFeedback ∧ x.1 = cfg.sender)).length ≤ 1 :=
       List.length_filter_le _ _
-    rw [h1, h2, List.length_nil, Nat.zero_add]
+    rw [h1, h2, h4, List.length_nil, Nat.zero_add, Nat.add_zero]
     exact h3
 
 /-- Inserting a number into a list keeps its other numbers. -/
@@ -851,7 +859,7 @@ theorem stepReceived_blockFields (cfg : ToldConfig H R ℝ) (p : ProtocolParams 
       = blockFields st := by
   unfold stepReceived
   cases contents with
-  | ping t1 => rfl
+  | ping t1 => dsimp only; split_ifs <;> rfl
   | pong t1 t2 t3 => exact receivePong_blockFields cfg p h origin _ now _
   | edgeReport peer e => dsimp only; split_ifs <;> rfl
   | sync info =>
@@ -1154,7 +1162,7 @@ theorem stepHost_senderFields (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ
       split_ifs <;> rfl
     unfold stepReceived
     cases contents with
-    | ping t1 => rfl
+    | ping t1 => dsimp only; split_ifs <;> rfl
     | pong t1 t2 t3 =>
       by_cases hh : h = cfg.sender
       · simp only [receivePong, hh, ↓reduceIte]

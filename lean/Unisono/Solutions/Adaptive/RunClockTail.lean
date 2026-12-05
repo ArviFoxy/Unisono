@@ -136,30 +136,30 @@ theorem algo_peerEdge_of_clean_exchanges [DecidableEq H] {m : Told H R} {f : Mem
     (la : ℕ+) {n : ℕ} {i j : H} {t_eval MF MB τ : ℝ}
     (hMF : 0 ≤ MF) (hMB : 0 ≤ MB)
     (hfl_le : p.rttFloor ≤ Draw.leastDelay d f i j + Draw.leastDelay d f j i)
-    (hF : ∃ s q q',
-      probeToEdgeObs (w.clock i) (w.clock j) (Draw.pingPongExchange d f i j s q q')
+    (hF : ∃ s q u q',
+      probeToEdgeObs (w.clock i) (w.clock j) (Draw.replyExchange d f i j s q u q')
         ∈ (hostAt (ToldConfig.ofTold m) p w la n i).probes j
       ∧ (w.clock i).read ((adaptiveCodedSolution (ToldConfig.ofTold m) p).eventTime w la n)
           - p.adaptTime / 4 ≤ (w.clock i).read s
-      ∧ (Draw.pingPongExchange d f i j s q q').fwd ≤ Draw.leastDelay d f i j + MF
+      ∧ (Draw.replyExchange d f i j s q u q').fwd ≤ Draw.leastDelay d f i j + MF
       ∧ 0 ≤ (probeToEdgeObs (w.clock i) (w.clock j)
-          (Draw.pingPongExchange d f i j s q q')).replyLag
+          (Draw.replyExchange d f i j s q u q')).replyLag
       ∧ (probeToEdgeObs (w.clock i) (w.clock j)
-          (Draw.pingPongExchange d f i j s q q')).replyLag ≤ p.maxReplyLag
+          (Draw.replyExchange d f i j s q u q')).replyLag ≤ p.maxReplyLag
       ∧ 0 < (probeToEdgeObs (w.clock i) (w.clock j)
-          (Draw.pingPongExchange d f i j s q q')).rtt)
-    (hBwd : ∃ s q q',
-      probeToEdgeObs (w.clock i) (w.clock j) (Draw.pingPongExchange d f i j s q q')
+          (Draw.replyExchange d f i j s q u q')).rtt)
+    (hBwd : ∃ s q u q',
+      probeToEdgeObs (w.clock i) (w.clock j) (Draw.replyExchange d f i j s q u q')
         ∈ (hostAt (ToldConfig.ofTold m) p w la n i).probes j
       ∧ (w.clock i).read ((adaptiveCodedSolution (ToldConfig.ofTold m) p).eventTime w la n)
           - p.adaptTime / 4 ≤ (w.clock i).read s
-      ∧ (Draw.pingPongExchange d f i j s q q').bwd ≤ Draw.leastDelay d f j i + MB
+      ∧ (Draw.replyExchange d f i j s q u q').bwd ≤ Draw.leastDelay d f j i + MB
       ∧ 0 ≤ (probeToEdgeObs (w.clock i) (w.clock j)
-          (Draw.pingPongExchange d f i j s q q')).replyLag
+          (Draw.replyExchange d f i j s q u q')).replyLag
       ∧ (probeToEdgeObs (w.clock i) (w.clock j)
-          (Draw.pingPongExchange d f i j s q q')).replyLag ≤ p.maxReplyLag
+          (Draw.replyExchange d f i j s q u q')).replyLag ≤ p.maxReplyLag
       ∧ 0 < (probeToEdgeObs (w.clock i) (w.clock j)
-          (Draw.pingPongExchange d f i j s q q')).rtt)
+          (Draw.replyExchange d f i j s q u q')).rtt)
     (ht : (adaptiveCodedSolution (ToldConfig.ofTold m) p).eventTime w la n ≤ t_eval)
     (htau : t_eval - (adaptiveCodedSolution (ToldConfig.ofTold m) p).eventTime w la n ≤ τ) :
     let t_now := (adaptiveCodedSolution (ToldConfig.ofTold m) p).eventTime w la n
@@ -190,17 +190,18 @@ theorem algo_peerEdge_of_clean_exchanges [DecidableEq H] {m : Told H R} {f : Mem
   have hbF0 : 0 ≤ bF := mul_nonneg (hS.split_mem i j).1.le (f.roundTrip_pos i j).le
   have hbB0 : 0 ≤ bB := mul_nonneg (hS.split_mem j i).1.le (f.roundTrip_pos j i).le
   have hleast : ∀ x ∈ l, bF ≤ x.fwd ∧ bB ≤ x.bwd := fun x hx => by
-    obtain ⟨⟨s, q, q', rfl⟩, -⟩ := hl_spec x hx
-    exact Draw.pingPongExchange_least hS i j s q q'
+    obtain ⟨⟨s, q, u, q', rfl, -⟩, -⟩ := hl_spec x hx
+    exact Draw.replyExchange_least hS i j s q u q'
   have hend : ∀ x ∈ l, x.sendI ≤ t_now ∧ x.sendJ + x.bwd ≤ t_now := fun x hx => by
-    obtain ⟨⟨s, q, q', rfl⟩, hle⟩ := hl_spec x hx
-    have hfwd0 : 0 ≤ (Draw.pingPongExchange d f i j s q q').fwd :=
-      hbF0.trans (Draw.pingPongExchange_least hS i j s q q').1
-    have hbwd0 : 0 ≤ (Draw.pingPongExchange d f i j s q q').bwd :=
-      hbB0.trans (Draw.pingPongExchange_least hS i j s q q').2
-    have hsend_le : s ≤ (Draw.pingPongExchange d f i j s q q').sendJ := by
-      have h1 := Draw.pingPongExchange_reply_after (d := d) (f := f) i j s q q'
-      dsimp only [Draw.pingPongExchange] at hfwd0 h1 ⊢
+    obtain ⟨⟨s, q, u, q', rfl, hobs⟩, hle⟩ := hl_spec x hx
+    have hfwd0 : 0 ≤ (Draw.replyExchange d f i j s q u q').fwd :=
+      hbF0.trans (Draw.replyExchange_least hS i j s q u q').1
+    have hbwd0 : 0 ≤ (Draw.replyExchange d f i j s q u q').bwd :=
+      hbB0.trans (Draw.replyExchange_least hS i j s q u q').2
+    have hsend_le : s ≤ (Draw.replyExchange d f i j s q u q').sendJ := by
+      have h1 := backlog_nonneg (d.hostPaused j) (d.reaches f i j s q)
+      dsimp only [Draw.replyExchange] at hfwd0 ⊢
+      simp only [Draw.observed] at hobs
       linarith
     exact ⟨hsend_le.trans (by linarith), hle⟩
   have hF' : ∃ cF ∈ l, (w.clock i).read t_now - p.adaptTime / 4 ≤ (w.clock i).read cF.sendI
@@ -208,17 +209,17 @@ theorem algo_peerEdge_of_clean_exchanges [DecidableEq H] {m : Told H R} {f : Mem
       ∧ 0 ≤ (probeToEdgeObs (w.clock i) (w.clock j) cF).replyLag
       ∧ (probeToEdgeObs (w.clock i) (w.clock j) cF).replyLag ≤ p.maxReplyLag
       ∧ 0 < (probeToEdgeObs (w.clock i) (w.clock j) cF).rtt := by
-    obtain ⟨s, q, q', hmem, hrec, hdel, hl1, hl2, hrtt⟩ := hF
+    obtain ⟨s, q, u, q', hmem, hrec, hdel, hl1, hl2, hrtt⟩ := hF
     rw [hprobes_eq] at hmem
     obtain ⟨cF, hcFl, hcFeq⟩ := List.mem_map.1 hmem
     have hsendI_eq : cF.sendI = s := (w.clock i).strictMono.injective (by
       have := congrArg EdgeObs.sendTime hcFeq
-      simpa [probeToEdgeObs, Draw.pingPongExchange] using this)
-    have hfwd_eq : cF.fwd = (Draw.pingPongExchange d f i j s q q').fwd := by
+      simpa [probeToEdgeObs, Draw.replyExchange] using this)
+    have hfwd_eq : cF.fwd = (Draw.replyExchange d f i j s q u q').fwd := by
       have hrr_eq := congrArg EdgeObs.replyRecvTime hcFeq
       have h1 : (w.clock j).read (cF.sendI + cF.fwd)
-          = (w.clock j).read (s + (Draw.pingPongExchange d f i j s q q').fwd) := by
-        simpa [probeToEdgeObs, Draw.pingPongExchange] using hrr_eq
+          = (w.clock j).read (s + (Draw.replyExchange d f i j s q u q').fwd) := by
+        simpa [probeToEdgeObs, Draw.replyExchange] using hrr_eq
       have h2 := (w.clock j).strictMono.injective h1
       linarith
     exact ⟨cF, hcFl, by rwa [hsendI_eq], by rwa [hfwd_eq], by rwa [hcFeq], by rwa [hcFeq],
@@ -228,19 +229,19 @@ theorem algo_peerEdge_of_clean_exchanges [DecidableEq H] {m : Told H R} {f : Mem
       ∧ 0 ≤ (probeToEdgeObs (w.clock i) (w.clock j) cB).replyLag
       ∧ (probeToEdgeObs (w.clock i) (w.clock j) cB).replyLag ≤ p.maxReplyLag
       ∧ 0 < (probeToEdgeObs (w.clock i) (w.clock j) cB).rtt := by
-    obtain ⟨s, q, q', hmem, hrec, hdel, hl1, hl2, hrtt⟩ := hBwd
+    obtain ⟨s, q, u, q', hmem, hrec, hdel, hl1, hl2, hrtt⟩ := hBwd
     rw [hprobes_eq] at hmem
     obtain ⟨cB, hcBl, hcBeq⟩ := List.mem_map.1 hmem
     have hsendI_eq : cB.sendI = s := (w.clock i).strictMono.injective (by
       have := congrArg EdgeObs.sendTime hcBeq
-      simpa [probeToEdgeObs, Draw.pingPongExchange] using this)
-    have hsendJ_eq : cB.sendJ = (Draw.pingPongExchange d f i j s q q').sendJ :=
+      simpa [probeToEdgeObs, Draw.replyExchange] using this)
+    have hsendJ_eq : cB.sendJ = (Draw.replyExchange d f i j s q u q').sendJ :=
       (w.clock j).strictMono.injective (by
         have := congrArg EdgeObs.replySendTime hcBeq; simpa [probeToEdgeObs] using this)
-    have hbwd_eq : cB.bwd = (Draw.pingPongExchange d f i j s q q').bwd := by
+    have hbwd_eq : cB.bwd = (Draw.replyExchange d f i j s q u q').bwd := by
       have h1 : (w.clock i).read (cB.sendJ + cB.bwd)
-          = (w.clock i).read ((Draw.pingPongExchange d f i j s q q').sendJ
-              + (Draw.pingPongExchange d f i j s q q').bwd) := by
+          = (w.clock i).read ((Draw.replyExchange d f i j s q u q').sendJ
+              + (Draw.replyExchange d f i j s q u q').bwd) := by
         simpa [probeToEdgeObs] using congrArg EdgeObs.recvTime hcBeq
       have h2 := (w.clock i).strictMono.injective h1
       linarith
@@ -298,7 +299,7 @@ private theorem stepHost_probes_eq {K : Type} [DecidableEq H] [Field K] [LinearO
       by_cases ho : o = j
       · subst ho; simp only [↓reduceIte, Function.update_self, hp0]
       · simp only [ho, ↓reduceIte, Function.update_of_ne (Ne.symm ho), hp0]
-    | ping _ => exact congrFun hp0 j
+    | ping _ => dsimp only [stepReceived]; split_ifs <;> exact congrFun hp0 j
     | edgeReport _ _ =>
       dsimp only [stepReceived]; split_ifs <;> exact congrFun hp0 j
     | sync _ =>

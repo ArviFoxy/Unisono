@@ -14,17 +14,18 @@ public import Unisono.Solutions.Optimal.PingPongClockV2
 When the hosts of `Unisono.Solutions.Adaptive.Algorithm` probe each other in a run, and what the
 observations that they keep mean.
 
-* **The probe schedule depends on the clock alone, as long as the probe lane has room.** A ping is
-  sent at a timer event only, and a pong answers a ping at once (`stepHost_send_spec`). The timer
-  events of a host read the multiples of `tick` after the reading of its first event, one after the
-  other, whatever the network does (`algo_timer_grid`). At a timer event the host pings every peer
-  from which it has handled at most `probeMsgs - 1 - ⌊rateBound / tick⌋` pings in the last window
-  (`algo_ping_schedule`); it answers a ping under the same kind of condition
-  (`stepHost_pong_sent`). Without it the schedule does depend on the network: pings and pongs share
-  a lane, and a burst of pings keeps the host's own ping from being sent
-  (`probe_lane_burst_rat_check`).
-* **The observations that a host keeps are exchanges of the draw** (`algo_probes_sound`), complete
-  by the time of the step, with the message numbers of the run.
+* **The probe schedule depends on the clock alone.** Pings and pongs are sent at timer events only
+  (`stepHost_send_spec`). The timer events of a host read the multiples of `tick` after the reading
+  of its first event, one after the other, whatever the network does (`algo_timer_grid`). At every
+  timer event the host pings every peer, as long as the ping lane admits one ping per timer event
+  of a window (`algo_ping_schedule`). A host keeps, for each peer, the ping with the greatest
+  reading of the peer that it has handled (`mem_runHost_pend`), and at every timer event it sends
+  the peer a pong for that ping, under the same condition on the pong lane
+  (`stepHost_pong_sent`). Pings and pongs have separate lanes, so a burst of handled pings neither
+  keeps the host's own ping from being sent (`probe_lane_burst_rat_check`) nor adds a pong.
+* **The observations that a host keeps are exchanges of the draw** (`algo_probes_sound`): a ping
+  of the host, and a pong that the peer sent after it handled that ping
+  (`Draw.replyExchange`), complete by the time of the step, with the message numbers of the run.
 * **One valid pong makes the sender ready for its host** (`receivePong_ready`).
 
 What this file does not show: that every exchange that the network delivers is among the
@@ -46,23 +47,29 @@ section OneEventProbes
 
 variable {H : Type} {R : ℕ} {K : Type} [DecidableEq H] [Field K] [LinearOrder K]
 
-/-- What the sends of one event `e` of host `h` look like: they go to other hosts; a ping is sent
-at a timer event and carries its reading; a pong answers a ping that arrives at the event. -/
-private def SendOk (h : H) (e : HostEvent H R K) (dst : H) (msg : Msg H R K) : Prop :=
+/-- What the sends of one event `e` of host `h` look like, when `pd` holds the newest ping of
+each peer before the event: they go to other hosts; a ping is sent at a timer event and carries
+its reading; a pong is sent at a timer event, carries its reading and answers the newest ping of
+its destination. -/
+private def SendOk (pd : H → Option (K × K)) (h : H) (e : HostEvent H R K) (dst : H)
+    (msg : Msg H R K) : Prop :=
   dst ≠ h ∧ (∀ t1, msg = .ping t1 → e.obs = .timer ∧ t1 = e.reading)
     ∧ ∀ t1 t2 t3, msg = .pong t1 t2 t3 →
-      ∃ br, e.obs = .received dst (.ping t1) br t2 ∧ t3 = e.reading
+      e.obs = .timer ∧ t3 = e.reading ∧ pd dst = some (t1, t2)
+
+variable {pd : H → Option (K × K)}
 
 omit [DecidableEq H] [Field K] [LinearOrder K] in
 private theorem SendOk.audio {h : H} {e : HostEvent H R K} {dst : H} (hd : dst ≠ h)
     (seq first : ℕ) (cr tl : K) (fr : Bool) (info : SyncInfo R K) :
-    SendOk h e dst (.audio seq first cr tl fr info) :=
+    SendOk pd h e dst (.audio seq first cr tl fr info) :=
   ⟨hd, fun _ h => by simp at h, fun _ _ _ h => by simp at h⟩
 
 private theorem stepHanded_audio_ok (cfg : ToldConfig H R K) (p : ProtocolParams K) {h : H}
     (hh : h = cfg.sender) (st : HostState H R K) (e : HostEvent H R K) (frames : List (ℕ × K))
     (reported : K) {a : H × Msg H R K × ℕ × ℕ}
-    (ha : a ∈ (stepHanded cfg p h st e.reading frames reported).audio) : SendOk h e a.1 a.2.1 := by
+    (ha : a ∈ (stepHanded cfg p h st e.reading frames reported).audio) :
+    SendOk pd h e a.1 a.2.1 := by
   have hrem : ∀ dst ∈ cfg.remotes, dst ≠ h := fun dst hd => by
     rw [hh]; exact of_decide_eq_true (List.mem_filter.1 hd).2
   obtain ⟨dst, hdst, ha⟩ := List.mem_flatMap.1 ha
@@ -81,12 +88,13 @@ private theorem receiveFeedback_audio_ok (cfg : ToldConfig H R K) (p : ProtocolP
     {h origin : H} (hne : origin ≠ h) (st : HostState H R K) (e : HostEvent H R K) (ep : ℕ)
     (missing : List ℕ) (stats : List (Fin R × SpeakerStats)) {a : H × Msg H R K × ℕ × ℕ}
     (ha : a ∈ (receiveFeedback cfg p origin st e.reading ep missing stats).2) :
-    SendOk h e a.1 a.2.1 := by
+    SendOk pd h e a.1 a.2.1 := by
   let A := List (H × Msg H R K × ℕ × ℕ) × List (ℕ × K)
   have key : ∀ (f : A → ℕ → A),
-      (∀ acc s, (∀ x ∈ acc.1, SendOk h e x.1 x.2.1) → ∀ x ∈ (f acc s).1, SendOk h e x.1 x.2.1) →
-      ∀ (l : List ℕ) (acc : A), (∀ x ∈ acc.1, SendOk h e x.1 x.2.1) →
-        ∀ x ∈ (l.foldl f acc).1, SendOk h e x.1 x.2.1 := by
+      (∀ acc s, (∀ x ∈ acc.1, SendOk pd h e x.1 x.2.1) →
+        ∀ x ∈ (f acc s).1, SendOk pd h e x.1 x.2.1) →
+      ∀ (l : List ℕ) (acc : A), (∀ x ∈ acc.1, SendOk pd h e x.1 x.2.1) →
+        ∀ x ∈ (l.foldl f acc).1, SendOk pd h e x.1 x.2.1 := by
     intro f hf l
     induction l with
     | nil => exact fun acc h => h
@@ -159,18 +167,12 @@ private theorem stepReceived_ok (toNat : K → ℕ) (cfg : ToldConfig H R K) (p 
     (contents : Msg H R K) (brought : List ℕ) (stamp : K)
     (ho : e.obs = .received origin contents brought stamp) :
     (∀ a ∈ (stepReceived toNat cfg p h st e.reading origin contents brought stamp).audio,
-        SendOk h e a.1 a.2.1)
+        SendOk pd h e a.1 a.2.1)
       ∧ ∀ c ∈ (stepReceived toNat cfg p h st e.reading origin contents brought stamp).ctrl,
-        SendOk h e c.1 c.2 := by
+        SendOk pd h e c.1 c.2 := by
   cases contents with
   | ping t1 =>
-    refine ⟨fun a ha => by simp [stepReceived] at ha, fun c hc => ?_⟩
-    simp only [stepReceived, List.mem_singleton] at hc
-    subst hc
-    refine ⟨hne, fun _ h => by simp at h, fun a b c hpong => ?_⟩
-    simp only [Msg.pong.injEq] at hpong
-    obtain ⟨rfl, rfl, rfl⟩ := hpong
-    exact ⟨brought, ho, rfl⟩
+    exact ⟨fun a ha => by simp [stepReceived] at ha, fun a ha => by simp [stepReceived] at ha⟩
   | pong t1 t2 t3 =>
     refine ⟨fun a ha => by simp [stepReceived] at ha, fun c hc => ?_⟩
     obtain ⟨h1, info, h2⟩ := receivePong_ctrl cfg p h origin _ _ _ hc
@@ -199,9 +201,21 @@ private theorem stepReceived_ok (toNat : K → ℕ) (cfg : ToldConfig H R K) (p 
 
 private theorem stepTimer_ctrl_ok (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H)
     (st : HostState H R K) (e : HostEvent H R K) (ho : e.obs = .timer)
-    {c : H × Msg H R K} (hc : c ∈ (stepTimer cfg p h st e.reading).ctrl) : SendOk h e c.1 c.2 := by
+    {c : H × Msg H R K} (hc : c ∈ (stepTimer cfg p h st e.reading).ctrl) :
+    SendOk st.pend h e c.1 c.2 := by
+  have hpong : ∀ x ∈ (cfg.peers h).filterMap (fun d =>
+      (st.pend d).map fun y => ((d, Msg.pong y.1 y.2 e.reading) : H × Msg H R K)),
+      SendOk st.pend h e x.1 x.2 := by
+    intro x hx
+    obtain ⟨d, hd, hx⟩ := List.mem_filterMap.1 hx
+    obtain ⟨y, hy, rfl⟩ := Option.map_eq_some_iff.1 hx
+    refine ⟨of_decide_eq_true (List.mem_filter.1 hd).2, fun _ h => by simp at h,
+      fun t1 t2 t3 ht => ?_⟩
+    simp only [Msg.pong.injEq] at ht
+    obtain ⟨rfl, rfl, rfl⟩ := ht
+    exact ⟨ho, rfl, hy⟩
   have hping : ∀ x ∈ (cfg.peers h).map (fun d => ((d, Msg.ping e.reading) : H × Msg H R K)),
-      SendOk h e x.1 x.2 := by
+      SendOk st.pend h e x.1 x.2 := by
     intro x hx
     obtain ⟨d, hd, rfl⟩ := List.mem_map.1 hx
     refine ⟨of_decide_eq_true (List.mem_filter.1 hd).2, fun t1 ht => ?_,
@@ -213,42 +227,47 @@ private theorem stepTimer_ctrl_ok (cfg : ToldConfig H R K) (p : ProtocolParams K
   by_cases hs : h = cfg.sender
   · rw [ite_eq_left hs] at hc
     rcases List.mem_append.1 hc with hc | hc
-    · exact hping c hc
-    · obtain ⟨d, hd, rfl⟩ := List.mem_map.1 hc
-      refine ⟨?_, fun _ h => by simp at h, fun _ _ _ h => by simp at h⟩
-      rw [hs]
-      exact of_decide_eq_true (List.mem_filter.1 hd).2
+    · rcases List.mem_append.1 hc with hc | hc
+      · exact hping c hc
+      · obtain ⟨d, hd, rfl⟩ := List.mem_map.1 hc
+        refine ⟨?_, fun _ h => by simp at h, fun _ _ _ h => by simp at h⟩
+        rw [hs]
+        exact of_decide_eq_true (List.mem_filter.1 hd).2
+    · exact hpong c hc
   · rw [ite_eq_right hs] at hc
     rcases List.mem_append.1 hc with hc | hc
     · rcases List.mem_append.1 hc with hc | hc
-      · exact hping c hc
-      · by_cases hr : st.ready = true
-        · rw [ite_eq_left hr] at hc
-          obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 hc
-          by_cases hds : d = cfg.sender
-          · rw [ite_eq_left hds] at hd
-            exact absurd hd (by simp)
-          · rw [ite_eq_right hds] at hd
-            obtain ⟨x, -, rfl⟩ := Option.map_eq_some_iff.1 hd
-            exact ⟨fun hh => hs hh.symm, fun _ h => by simp at h, fun _ _ _ h => by simp at h⟩
-        · rw [ite_eq_right hr] at hc
-          exact absurd hc List.not_mem_nil
-    · rw [eq_of_mem_ite_nil hc]
-      exact ⟨fun hh => hs hh.symm, fun _ h => by simp at h, fun _ _ _ h => by simp at h⟩
+      · rcases List.mem_append.1 hc with hc | hc
+        · exact hping c hc
+        · by_cases hr : st.ready = true
+          · rw [ite_eq_left hr] at hc
+            obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 hc
+            by_cases hds : d = cfg.sender
+            · rw [ite_eq_left hds] at hd
+              exact absurd hd (by simp)
+            · rw [ite_eq_right hds] at hd
+              obtain ⟨x, -, rfl⟩ := Option.map_eq_some_iff.1 hd
+              exact ⟨fun hh => hs hh.symm, fun _ h => by simp at h, fun _ _ _ h => by simp at h⟩
+          · rw [ite_eq_right hr] at hc
+            exact absurd hc List.not_mem_nil
+      · rw [eq_of_mem_ite_nil hc]
+        exact ⟨fun hh => hs hh.symm, fun _ h => by simp at h, fun _ _ _ h => by simp at h⟩
+    · exact hpong c hc
 
 /-- **Where pings and pongs come from** (`stepHost_send_spec`): a message that an event of host `h`
-sends goes to another host; a ping is sent at a timer event and carries its reading; a pong answers
-a ping that arrives at the event, with the ping's kernel stamp and the event's reading. -/
+sends goes to another host; a ping is sent at a timer event and carries its reading; a pong is
+sent at a timer event, carries its reading and answers the newest ping of its destination that
+the host holds before the event, with the reading of the ping and its kernel stamp. -/
 theorem stepHost_send_spec (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K)
     (p : ProtocolParams K) (h : H) (st : HostState H R K) (e : HostEvent H R K)
     (hne : ∀ o m b s, e.obs = .received o m b s → o ≠ h) {c : H × Msg H R K × Option (ℕ × ℕ)}
     (hc : c ∈ (stepHost toNat floorInt cfg p h st e).2.sends) :
     c.1 ≠ h ∧ (∀ t1, c.2.1 = .ping t1 → e.obs = .timer ∧ t1 = e.reading)
       ∧ ∀ t1 t2 t3, c.2.1 = .pong t1 t2 t3 →
-        ∃ br, e.obs = .received c.1 (.ping t1) br t2 ∧ t3 = e.reading := by
+        e.obs = .timer ∧ t3 = e.reading ∧ st.pend c.1 = some (t1, t2) := by
   simp only [stepHost] at hc
   have hmem := gateSends_mem hc
-  change SendOk h e c.1 c.2.1
+  change SendOk st.pend h e c.1 c.2.1
   rcases List.mem_append.1 hmem with hm | hm
   · obtain ⟨a, ha, rfl⟩ := List.mem_map.1 hm
     dsimp only
@@ -284,7 +303,9 @@ theorem stepHost_send_spec (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : Tol
       exact (stepReceived_ok toNat cfg p (hne _ _ _ _ ho) _ e contents brought stamp ho).2 a ha
     | timer =>
       rw [ho] at ha
-      exact stepTimer_ctrl_ok cfg p h _ e ho ha
+      have h1 := stepTimer_ctrl_ok cfg p h _ e ho ha
+      refine (congrArg (fun pd => SendOk pd h e a.1 a.2) ?_).mp h1
+      split_ifs <;> rfl
 
 end OneEventProbes
 
@@ -345,7 +366,7 @@ private theorem handlerOutcome_keeps (toNat : K → ℕ) (cfg : ToldConfig H R K
   | received origin contents brought stamp =>
     dsimp only
     cases contents with
-    | ping t1 => exact ⟨rfl, rfl, fun _ => rfl⟩
+    | ping t1 => simp only [stepReceived]; split_ifs <;> exact ⟨rfl, rfl, fun _ => rfl⟩
     | pong t1 t2 t3 =>
       refine ⟨?_, ?_, fun hc => absurd rfl (hc _ _ _ _ _ _)⟩ <;>
       · simp only [stepReceived]
@@ -379,6 +400,105 @@ private theorem handlerOutcome_keeps (toNat : K → ℕ) (cfg : ToldConfig H R K
       by_cases hs : h = cfg.sender
       · rw [ite_eq_left hs]; exact ⟨rfl, rfl, fun _ => rfl⟩
       · rw [ite_eq_right hs]; exact ⟨rfl, rfl, fun _ => rfl⟩
+
+omit [DecidableEq H] [Field K] [LinearOrder K] in
+private theorem initState_pend (st : HostState H R K) (e : HostEvent H R K) :
+    (initState st e).pend = st.pend := by
+  unfold initState
+  split_ifs <;> rfl
+
+omit [DecidableEq H] [Field K] in
+private theorem applySync_pend (s : HostState H R K) (info : SyncInfo R K) :
+    (applySync s info).pend = s.pend := by
+  unfold applySync
+  dsimp only
+  split_ifs <;> rfl
+
+/-- A handler changes the newest ping that the host holds of a peer only when a ping of the peer
+arrives, and then to that ping. -/
+private theorem handlerOutcome_pend (toNat : K → ℕ) (cfg : ToldConfig H R K)
+    (p : ProtocolParams K) (h : H) (st : HostState H R K) (e : HostEvent H R K) (j : H) :
+    (handlerOutcome toNat cfg p h st e).state.pend j = st.pend j
+      ∨ ∃ t1 br s, e.obs = .received j (.ping t1) br s
+        ∧ (handlerOutcome toNat cfg p h st e).state.pend j = some (t1, s) := by
+  unfold handlerOutcome
+  cases ho : e.obs with
+  | handed frames reported => exact Or.inl rfl
+  | asked r outputs reported => exact Or.inl rfl
+  | timer =>
+    dsimp only
+    unfold stepTimer
+    dsimp only
+    by_cases hs : h = cfg.sender
+    · rw [ite_eq_left hs]; exact Or.inl rfl
+    · rw [ite_eq_right hs]; exact Or.inl rfl
+  | received origin contents brought stamp =>
+    dsimp only
+    cases contents with
+    | ping t1 =>
+      simp only [stepReceived]
+      split_ifs
+      · by_cases hj : j = origin
+        · subst hj
+          exact Or.inr ⟨t1, brought, stamp, rfl, Function.update_self _ _ _⟩
+        · exact Or.inl (Function.update_of_ne hj _ _)
+      · exact Or.inl rfl
+    | pong t1 t2 t3 =>
+      left
+      simp only [stepReceived]
+      unfold receivePong
+      dsimp only
+      by_cases hs : h = cfg.sender
+      · rw [ite_eq_left hs]
+        split <;> rfl
+      · rw [ite_eq_right hs]
+    | edgeReport peer est =>
+      simp only [stepReceived]
+      split_ifs <;> exact Or.inl rfl
+    | sync info =>
+      simp only [stepReceived]
+      by_cases hs : h = cfg.sender
+      · rw [ite_eq_left hs]; exact Or.inl rfl
+      · rw [ite_eq_right hs]
+        exact Or.inl (congrFun (applySync_pend
+          { st with held := addHeld p.cacheCap st.held brought } info) j)
+    | audio seq first cr tl fr info =>
+      simp only [stepReceived]
+      by_cases hs : h = cfg.sender
+      · rw [ite_eq_left hs]; exact Or.inl rfl
+      · rw [ite_eq_right hs]
+        exact Or.inl (congrFun (applySync_pend
+          { st with held := addHeld p.cacheCap st.held brought } info) j)
+    | feedback ep missing stats =>
+      simp only [stepReceived]
+      by_cases hs : h = cfg.sender
+      · rw [ite_eq_left hs]; exact Or.inl rfl
+      · rw [ite_eq_right hs]; exact Or.inl rfl
+
+/-- **The newest ping that a host holds of a peer is one that it handled** (`mem_runHost_pend`). -/
+theorem mem_runHost_pend (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K)
+    (p : ProtocolParams K) (h : H) (view : List (HostEvent H R K)) {j : H} {t1 t2 : K}
+    (hx : (runHost toNat floorInt cfg p h view).pend j = some (t1, t2)) :
+    ∃ e ∈ view, ∃ br, e.obs = .received j (.ping t1) br t2 := by
+  induction view using List.reverseRecOn with
+  | nil => exact absurd hx (show ¬ ((none : Option (K × K)) = some (t1, t2)) from nofun)
+  | append_singleton v e ih =>
+    have hrun : runHost toNat floorInt cfg p h (v ++ [e])
+        = (stepHost toNat floorInt cfg p h (runHost toNat floorInt cfg p h v) e).1 := by
+      unfold runHost
+      rw [runHostStep_append]
+      rfl
+    rw [hrun] at hx
+    have hx' : (handlerOutcome toNat cfg p h (initState (runHost toNat floorInt cfg p h v) e)
+        e).state.pend j = some (t1, t2) := hx
+    rcases handlerOutcome_pend toNat cfg p h (initState (runHost toNat floorInt cfg p h v) e) e j
+      with h1 | ⟨t1', br, s', hob, h1⟩
+    · rw [h1, initState_pend] at hx'
+      obtain ⟨e', he', hrest⟩ := ih hx'
+      exact ⟨e', List.mem_append_left _ he', hrest⟩
+    · rw [h1] at hx'
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hx')
+      exact ⟨e, List.mem_append_right _ (List.mem_singleton_self e), br, hob⟩
 
 end Handlers
 
@@ -820,34 +940,52 @@ theorem coded_view_reading_le {Msg' : Type} (σ : CodedSolution H R Msg') (w : W
 
 variable {m : Told H R} {f : Member m} {d : Draw H R} {w : World H R}
 
+/-- **An exchange of a draw whose reply is sent later** (`Draw.replyExchange`): host `i` sends its
+`q`-th message to host `j` at `s`, and `j` sends its `q'`-th message to `i` at `u`. -/
+def Draw.replyExchange (d : Draw H R) (f : Member m) (i j : H) (s : ℝ) (q : ℕ) (u : ℝ) (q' : ℕ) :
+    ProbeExchange :=
+  ⟨s, d.reaches f i j s q - s, u, d.reaches f j i u q' - u⟩
+
+omit [DecidableEq H] in
+/-- Both messages of such an exchange of a shaped draw take at least the least delays. -/
+theorem Draw.replyExchange_least (hd : d.Shaped f) (i j : H) (s : ℝ) (q : ℕ) (u : ℝ) (q' : ℕ) :
+    Draw.leastDelay d f i j ≤ (Draw.replyExchange d f i j s q u q').fwd
+      ∧ Draw.leastDelay d f j i ≤ (Draw.replyExchange d f i j s q u q').bwd :=
+  ⟨Draw.leastDelay_le_reaches_sub hd i j s q, Draw.leastDelay_le_reaches_sub hd j i u q'⟩
+
 /-- What a message in transit of the run means in the draw: it goes to another host; a ping carries
-the reading of its origin when it was sent; a pong carries the stamps of the ping that it answers,
-and was sent when the ping was handled. -/
+the reading of its origin when it was sent; a pong carries the stamps of a ping that its origin
+had handled when it sent the pong, and the reading of its origin then. -/
 private def MsgSound (f : Member m) (d : Draw H R) (w : World H R)
     (M : InFlight H (Msg H R ℝ × CodedSend)) : Prop :=
   M.origin ≠ M.destination
     ∧ (∀ t1, M.contents.1 = .ping t1 → ∃ s q, t1 = (w.clock M.origin).read s
       ∧ M.reached = d.reaches f M.origin M.destination s q
       ∧ M.arrival = d.observed f M.origin M.destination s q)
-    ∧ ∀ t1 t2 t3, M.contents.1 = .pong t1 t2 t3 → ∃ s q q', t1 = (w.clock M.destination).read s
+    ∧ ∀ t1 t2 t3, M.contents.1 = .pong t1 t2 t3 → ∃ s q u q', t1 = (w.clock M.destination).read s
       ∧ t2 = (w.clock M.origin).read (d.reaches f M.destination M.origin s q)
-      ∧ t3 = (w.clock M.origin).read (d.observed f M.destination M.origin s q)
-      ∧ M.reached
-        = d.reaches f M.origin M.destination (d.observed f M.destination M.origin s q) q'
-      ∧ M.arrival
-        = d.observed f M.origin M.destination (d.observed f M.destination M.origin s q) q'
+      ∧ d.observed f M.destination M.origin s q ≤ u
+      ∧ t3 = (w.clock M.origin).read u
+      ∧ M.reached = d.reaches f M.origin M.destination u q'
+      ∧ M.arrival = d.observed f M.origin M.destination u q'
 
-/-- **What a pong event means in the draw** (`PongSound`): the four stamps of a pong that host `h`
-handles are those of a ping-pong exchange of the draw with some send time and some message numbers,
+/-- **What the arrival of a ping or of a pong means in the draw** (`PongSound`): a ping that host
+`h` handles carries the reading of its origin when it was sent, and is stamped and handled when
+the draw says; the four stamps of a pong that `h` handles are those of an exchange of the draw
+whose reply was sent after the ping was handled, with some send times and some message numbers,
 and the pong is handled when the draw says. -/
 def PongSound (f : Member m) (d : Draw H R) (w : World H R) (h : H)
     (e : Event H R (Msg H R ℝ × CodedSend)) : Prop :=
   ∀ o c fr stamp, e.observation = .received o c fr stamp → o ≠ h
-    ∧ ∀ t1 t2 t3, c.1 = .pong t1 t2 t3 → ∃ s q q', t1 = (w.clock h).read s
+    ∧ (∀ t1, c.1 = .ping t1 → ∃ s q, t1 = (w.clock o).read s
+      ∧ stamp = (w.clock h).read (d.reaches f o h s q)
+      ∧ e.reading = (w.clock h).read (d.observed f o h s q))
+    ∧ ∀ t1 t2 t3, c.1 = .pong t1 t2 t3 → ∃ s q u q', t1 = (w.clock h).read s
       ∧ t2 = (w.clock o).read (d.reaches f h o s q)
-      ∧ t3 = (w.clock o).read (d.observed f h o s q)
-      ∧ stamp = (w.clock h).read (d.reaches f o h (d.observed f h o s q) q')
-      ∧ e.reading = (w.clock h).read (d.observed f o h (d.observed f h o s q) q')
+      ∧ d.observed f h o s q ≤ u
+      ∧ t3 = (w.clock o).read u
+      ∧ stamp = (w.clock h).read (d.reaches f o h u q')
+      ∧ e.reading = (w.clock h).read (d.observed f o h u q')
 
 omit [DecidableEq H] in
 private theorem delivery_some {i j : H} {s a : Time} {q : ℕ} (h : d.delivery f i j s q = some a) :
@@ -863,9 +1001,7 @@ private theorem sound_handle (hB : Builds m f d w) {cfg : ToldConfig H R ℝ} {p
     (hfl : ∀ M ∈ st.inFlight, MsgSound f d w M)
     (hv : ∀ h, ∀ e ∈ st.views h, PongSound f d w h e)
     (he : PongSound f d w h ⟨(w.clock h).read t, obs⟩)
-    (hping : ∀ o c fr stamp t1, obs = .received o c fr stamp → c.1 = .ping t1 →
-      ∃ s q, t1 = (w.clock o).read s ∧ stamp = (w.clock h).read (d.reaches f o h s q)
-        ∧ t = d.observed f o h s q) :
+    (hle : ∀ e ∈ st.views h, e.reading ≤ (w.clock h).read t) :
     (∀ M ∈ (st.handle (adaptiveCodedSolution cfg p) w lookahead h t obs).inFlight,
         MsgSound f d w M)
       ∧ ∀ h', ∀ e ∈ (st.handle (adaptiveCodedSolution cfg p) w lookahead h t obs).views h',
@@ -897,21 +1033,26 @@ private theorem sound_handle (hB : Builds m f d w) {cfg : ToldConfig H R ℝ} {p
         obtain ⟨-, ht1⟩ := hpg t1 h1
         exact ⟨t, q, by rw [ht1, ho]; rfl, by rw [hr, ho, hd], by rw [harr, ho, hd]⟩
       · rw [hc] at h1
-        obtain ⟨br, hobs, ht3⟩ := hpo t1 t2 t3 h1
-        cases hob : obs with
+        obtain ⟨-, ht3, hpend⟩ := hpo t1 t2 t3 h1
+        obtain ⟨e₀, he₀, br, hobs⟩ := mem_runHost_pend _ _ _ _ _ _ hpend
+        obtain ⟨e', he', rfl⟩ := List.mem_map.1 he₀
+        cases hob : e'.observation with
         | handed frames reported => simp [toHostEvent, toObs, hob] at hobs
         | asked r outputs reported => simp [toHostEvent, toObs, hob] at hobs
         | timer => simp [toHostEvent, toObs, hob] at hobs
         | received o' c'' fr stamp =>
           simp only [toHostEvent, toObs, hob, Obs.received.injEq] at hobs
           obtain ⟨ho', hc'', -, hst⟩ := hobs
-          obtain ⟨s₀, q₀, h2, h3, h4⟩ := hping o' c'' fr stamp t1 hob hc''
+          obtain ⟨s₀, q₀, h2, h3, h4⟩ := ((hv h e' he') o' c'' fr stamp hob).2.1 t1 hc''
           rw [ho'] at h2 h3 h4
-          refine ⟨s₀, q₀, q, by rw [hd]; exact h2, ?_, ?_, ?_, ?_⟩
+          have h5 : d.observed f c.1 h s₀ q₀ ≤ t :=
+            (w.clock h).strictMono.le_iff_le.1 (h4 ▸ hle e' he')
+          refine ⟨s₀, q₀, t, q, by rw [hd]; exact h2, ?_, ?_, ?_, ?_, ?_⟩
           · rw [ho, hd, ← hst]; exact h3
-          · rw [ho, hd, ← h4]; exact ht3
-          · rw [hr, ho, hd, ← h4]
-          · rw [harr, ho, hd, ← h4]
+          · rw [ho, hd]; exact h5
+          · rw [ho]; exact ht3
+          · rw [hr, ho, hd]
+          · rw [harr, ho, hd]
   · intro h' e' he'
     rw [coded_handle_views] at he'
     by_cases hh : h' = h
@@ -924,10 +1065,10 @@ private theorem sound_handle (hB : Builds m f d w) {cfg : ToldConfig H R ℝ} {p
     · rw [Function.update_of_ne hh] at he'
       exact hv h' e' he'
 
-/-- **The pongs of the run are exchanges of the draw** (`algo_pong_sound`). In a world built from a
-draw, at every state of the run of the algorithm, every pong that a host has handled carries the
-stamps of a ping-pong exchange of the draw, with the message numbers of the run
-(`PongSound`). -/
+/-- **The pings and the pongs of the run are messages of the draw** (`algo_pong_sound`). In a world
+built from a draw, at every state of the run of the algorithm, every ping that a host has handled
+carries the reading of its origin when it was sent, and every pong carries the stamps of an
+exchange of the draw, with the message numbers of the run (`PongSound`). -/
 theorem algo_pong_sound (hB : Builds m f d w) (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ)
     (lookahead : ℕ+) (n : ℕ) (h : H) {e : Event H R (Msg H R ℝ × CodedSend)}
     (he : e ∈ ((adaptiveCodedSolution cfg p).states w lookahead n).views h) :
@@ -944,27 +1085,30 @@ theorem algo_pong_sound (hB : Builds m f d w) (cfg : ToldConfig H R ℝ) (p : Pr
       rcases coded_states_succ (adaptiveCodedSolution cfg p) w lookahead n with
         ⟨b, -, -, hs⟩ | ⟨r, b, -, -, hs⟩ | ⟨q, M, hq, ht, hs⟩ | ⟨q, u, -, -, hs⟩ <;> rw [hs]
       · exact sound_handle (lookahead := lookahead) hB hfl hv
-          (fun o c fr stamp hobs => by simp at hobs) (fun o c fr stamp t1 hobs => by simp at hobs)
+          (fun o c fr stamp hobs => by simp at hobs)
+          (fun e he => coded_view_reading_le _ w lookahead n _ he)
       · exact sound_handle (lookahead := lookahead) hB hfl hv
-          (fun o c fr stamp hobs => by simp at hobs) (fun o c fr stamp t1 hobs => by simp at hobs)
+          (fun o c fr stamp hobs => by simp at hobs)
+          (fun e he => coded_view_reading_le _ w lookahead n _ he)
       · have hM : MsgSound f d w M := hfl M (List.mem_of_getElem? hq)
         obtain ⟨hne, hpi, hpo⟩ := hM
+        have hle : ∀ e ∈ ((adaptiveCodedSolution cfg p).states w lookahead n).views
+            M.destination, e.reading ≤ (w.clock M.destination).read M.arrival := fun e he =>
+          ht ▸ coded_view_reading_le _ w lookahead n _ he
         rw [ht]
         refine sound_handle (lookahead := lookahead) hB
-          (fun M' hM' => hfl M' (List.mem_of_mem_eraseIdx hM')) hv ?_ ?_
-        · intro o c fr stamp hobs
-          simp only [Observation.received.injEq] at hobs
-          obtain ⟨rfl, rfl, -, rfl⟩ := hobs
-          refine ⟨hne, fun t1 t2 t3 h1 => ?_⟩
-          obtain ⟨s, q, q', e1, e2, e3, e4, e5⟩ := hpo t1 t2 t3 h1
-          exact ⟨s, q, q', e1, e2, e3, by rw [e4], by rw [e5]⟩
-        · intro o c fr stamp t1 hobs h1
-          simp only [Observation.received.injEq] at hobs
-          obtain ⟨rfl, rfl, -, rfl⟩ := hobs
-          obtain ⟨s, q, e1, e2, e3⟩ := hpi t1 h1
-          exact ⟨s, q, e1, by rw [e2], e3⟩
+          (fun M' hM' => hfl M' (List.mem_of_mem_eraseIdx hM')) hv ?_ hle
+        intro o c fr stamp hobs
+        simp only [Observation.received.injEq] at hobs
+        obtain ⟨rfl, rfl, -, rfl⟩ := hobs
+        refine ⟨hne, fun t1 h1 => ?_, fun t1 t2 t3 h1 => ?_⟩
+        · obtain ⟨s, q, e1, e2, e3⟩ := hpi t1 h1
+          exact ⟨s, q, e1, by rw [e2], by rw [e3]⟩
+        · obtain ⟨s, q, u, q', e1, e2, e3, e4, e5, e6⟩ := hpo t1 t2 t3 h1
+          exact ⟨s, q, u, q', e1, e2, e3, e4, by rw [e5], by rw [e6]⟩
       · exact sound_handle (lookahead := lookahead) hB hfl hv
-          (fun o c fr stamp hobs => by simp at hobs) (fun o c fr stamp t1 hobs => by simp at hobs)
+          (fun o c fr stamp hobs => by simp at hobs)
+          (fun e he => coded_view_reading_le _ w lookahead n _ he)
   exact (key n).2 h e he
 
 /-- An observation that a host keeps of a peer comes from a pong that it handled. -/
@@ -1054,9 +1198,11 @@ theorem algo_probes_sound (hB : Builds m f d w) (cfg : ToldConfig H R ℝ)
       (runHost Nat.floor Int.floor cfg p i
           ((((adaptiveCodedSolution cfg p).states w lookahead n).views i).map toHostEvent)).probes j
         = l.map (probeToEdgeObs (w.clock i) (w.clock j))
-      ∧ ∀ x ∈ l, (∃ s q q', x = Draw.pingPongExchange d f i j s q q')
+      ∧ ∀ x ∈ l, (∃ s q u q', x = Draw.replyExchange d f i j s q u q'
+          ∧ d.observed f i j s q ≤ u)
         ∧ x.sendJ + x.bwd ≤ (adaptiveCodedSolution cfg p).eventTime w lookahead n := by
-  refine exists_map_eq (P := fun x => (∃ s q q', x = Draw.pingPongExchange d f i j s q q')
+  refine exists_map_eq (P := fun x => (∃ s q u q', x = Draw.replyExchange d f i j s q u q'
+      ∧ d.observed f i j s q ≤ u)
     ∧ x.sendJ + x.bwd ≤ (adaptiveCodedSolution cfg p).eventTime w lookahead n) fun x hx => ?_
   obtain ⟨e', he', t1, t2, t3, br, stamp, hobs, rfl⟩ := mem_runHost_probes _ _ _ _ _ _ hx
   obtain ⟨e, he, rfl⟩ := List.mem_map.1 he'
@@ -1069,26 +1215,22 @@ theorem algo_probes_sound (hB : Builds m f d w) (cfg : ToldConfig H R ℝ)
   | received o c fr st =>
     simp only [toHostEvent, toObs, hob, Obs.received.injEq] at hobs
     obtain ⟨rfl, hc, -, rfl⟩ := hobs
-    obtain ⟨-, hp⟩ := hs o c fr st hob
-    obtain ⟨s, q, q', e1, e2, e3, e4, e5⟩ := hp t1 t2 t3 hc
-    have hb : d.observed f i o s q
-        + (d.reaches f o i (d.observed f i o s q) q' - d.observed f i o s q)
-        = d.reaches f o i (d.observed f i o s q) q' := by ring
-    refine ⟨Draw.pingPongExchange d f i o s q q', ⟨⟨s, q, q', rfl⟩, ?_⟩, ?_⟩
-    · have hobs : d.reaches f o i (d.observed f i o s q) q'
-          ≤ d.observed f o i (d.observed f i o s q) q' := by
+    obtain ⟨-, -, hp⟩ := hs o c fr st hob
+    obtain ⟨s, q, u, q', e1, e2, e3, e4, e5, e6⟩ := hp t1 t2 t3 hc
+    have hb : u + (d.reaches f o i u q' - u) = d.reaches f o i u q' := by ring
+    refine ⟨Draw.replyExchange d f i o s q u q', ⟨⟨s, q, u, q', rfl, e3⟩, ?_⟩, ?_⟩
+    · have hobs : d.reaches f o i u q' ≤ d.observed f o i u q' := by
         unfold Draw.observed
         exact le_add_of_nonneg_right (backlog_nonneg _ _)
-      have : d.observed f o i (d.observed f i o s q) q'
+      have : d.observed f o i u q'
           ≤ (adaptiveCodedSolution cfg p).eventTime w lookahead n := by
-        rw [e5] at hle
+        rw [e6] at hle
         exact (w.clock i).strictMono.le_iff_le.1 hle
-      show d.observed f i o s q
-        + (d.reaches f o i (d.observed f i o s q) q' - d.observed f i o s q) ≤ _
+      show u + (d.reaches f o i u q' - u) ≤ _
       rw [hb]
       exact hobs.trans this
     · have ha : s + (d.reaches f i o s q - s) = d.reaches f i o s q := by ring
-      simp only [probeToEdgeObs, Draw.pingPongExchange, ha, hb, e1, e2, e3, e4]
+      simp only [probeToEdgeObs, Draw.replyExchange, ha, hb, e1, e2, e4, e5]
 
 end ProbeSound
 
@@ -1190,13 +1332,6 @@ def timerObsReadings (view : List (HostEvent H R K)) : List K :=
     | .timer => some e.reading
     | _ => none
 
-/-- **The events at which a host uses its dedicated `.pong` lane to host `d`** (`pongObsReadings`):
-the readings of arrivals of pings from `d`, in order. -/
-def pongObsReadings (d : H) (view : List (HostEvent H R K)) : List K :=
-  view.filterMap fun e => match e.obs with
-    | .received o (.ping _) _ _ => if o = d then some e.reading else none
-    | _ => none
-
 /-- The candidates of an event for the gate. -/
 private def eventCands (toNat : K → ℕ) (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H)
     (st : HostState H R K) (e : HostEvent H R K) : List (H × Msg H R K × Option (ℕ × ℕ)) :=
@@ -1230,13 +1365,22 @@ private theorem eventCands_timer (toNat : K → ℕ) (cfg : ToldConfig H R K) (p
   rw [hout, stepTimer_audio, ite_self, List.map_nil, List.nil_append]
   unfold stepTimer
   dsimp only
+  have hpong : ∀ x ∈ (cfg.peers h).filterMap (fun d =>
+      (st.pend d).map fun y => ((d, Msg.pong y.1 y.2 e.reading) : H × Msg H R K)),
+      x.2.lane ≠ .ping := by
+    intro x hx
+    obtain ⟨y, -, hy⟩ := List.mem_filterMap.1 hx
+    obtain ⟨z, -, rfl⟩ := Option.map_eq_some_iff.1 hy
+    simp [Msg.lane]
   by_cases hs : h = cfg.sender
   · rw [ite_eq_left hs]
-    refine ⟨_, fun x hx => ?_, rfl⟩
-    obtain ⟨y, -, rfl⟩ := List.mem_map.1 hx
-    simp [Msg.lane]
-  · rw [ite_eq_right hs]
     refine ⟨_, fun x hx => ?_, by dsimp only; rw [List.append_assoc]⟩
+    rcases List.mem_append.1 hx with hx | hx
+    · obtain ⟨y, -, rfl⟩ := List.mem_map.1 hx
+      simp [Msg.lane]
+    · exact hpong x hx
+  · rw [ite_eq_right hs]
+    refine ⟨_, fun x hx => ?_, by dsimp only; rw [List.append_assoc, List.append_assoc]⟩
     rcases List.mem_append.1 hx with hx | hx
     · by_cases hr : st.ready = true
       · rw [ite_eq_left hr] at hx
@@ -1247,22 +1391,60 @@ private theorem eventCands_timer (toNat : K → ℕ) (cfg : ToldConfig H R K) (p
           obtain ⟨z, -, rfl⟩ := Option.map_eq_some_iff.1 hy
           simp [Msg.lane]
       · rw [ite_eq_right hr] at hx; exact absurd hx List.not_mem_nil
+    · rcases List.mem_append.1 hx with hx | hx
+      · rw [eq_of_mem_ite_nil hx]
+        simp [Msg.lane]
+      · exact hpong x hx
+
+/-- The candidates of a timer event: control messages that are not pongs, and then a pong to
+every peer of which the host holds a ping. -/
+private theorem eventCands_timer_pong (toNat : K → ℕ) (cfg : ToldConfig H R K)
+    (p : ProtocolParams K) (h : H) (st : HostState H R K) {e : HostEvent H R K}
+    (ho : e.obs = .timer) :
+    ∃ pre : List (H × Msg H R K), (∀ x ∈ pre, x.2.lane ≠ .pong)
+      ∧ eventCands toNat cfg p h st e
+        = (pre ++ (cfg.peers h).filterMap fun d =>
+            (st.pend d).map fun y => ((d, Msg.pong y.1 y.2 e.reading) : H × Msg H R K)).map
+          fun c : H × Msg H R K => ((c.1, c.2, none) : H × Msg H R K × Option (ℕ × ℕ)) := by
+  have hout : handlerOutcome toNat cfg p h st e = stepTimer cfg p h st e.reading := by
+    unfold handlerOutcome; rw [ho]
+  unfold eventCands
+  rw [hout, stepTimer_audio, ite_self, List.map_nil, List.nil_append]
+  unfold stepTimer
+  dsimp only
+  have hping : ∀ x ∈ (cfg.peers h).map (fun d => ((d, Msg.ping e.reading) : H × Msg H R K)),
+      x.2.lane ≠ .pong := by
+    intro x hx
+    obtain ⟨y, -, rfl⟩ := List.mem_map.1 hx
+    simp [Msg.lane]
+  by_cases hs : h = cfg.sender
+  · rw [ite_eq_left hs]
+    refine ⟨_, fun x hx => ?_, rfl⟩
+    rcases List.mem_append.1 hx with hx | hx
+    · exact hping x hx
+    · obtain ⟨y, -, rfl⟩ := List.mem_map.1 hx
+      simp [Msg.lane]
+  · rw [ite_eq_right hs]
+    refine ⟨_, fun x hx => ?_, rfl⟩
+    rcases List.mem_append.1 hx with hx | hx
+    · rcases List.mem_append.1 hx with hx | hx
+      · exact hping x hx
+      · by_cases hr : st.ready = true
+        · rw [ite_eq_left hr] at hx
+          obtain ⟨y, -, hy⟩ := List.mem_filterMap.1 hx
+          by_cases hy' : y = cfg.sender
+          · rw [ite_eq_left hy'] at hy; exact absurd hy (by simp)
+          · rw [ite_eq_right hy'] at hy
+            obtain ⟨z, -, rfl⟩ := Option.map_eq_some_iff.1 hy
+            simp [Msg.lane]
+        · rw [ite_eq_right hr] at hx; exact absurd hx List.not_mem_nil
     · rw [eq_of_mem_ite_nil hx]
       simp [Msg.lane]
-
-/-- The candidate of the arrival of a ping: the pong. -/
-private theorem eventCands_ping (toNat : K → ℕ) (cfg : ToldConfig H R K) (p : ProtocolParams K)
-    (h : H) (st : HostState H R K) {e : HostEvent H R K} {d : H} {t1 s : K} {br : List ℕ}
-    (ho : e.obs = .received d (.ping t1) br s) :
-    eventCands toNat cfg p h st e = [(d, .pong t1 s e.reading, none)] := by
-  unfold eventCands handlerOutcome
-  rw [ho]
-  by_cases hs : h = cfg.sender <;> simp [stepReceived, hs]
 
 private theorem eventCands_sendOk (toNat : K → ℕ) (cfg : ToldConfig H R K) (p : ProtocolParams K)
     {h : H} (st : HostState H R K) (e : HostEvent H R K)
     (hne : ∀ o m b s, e.obs = .received o m b s → o ≠ h) :
-    ∀ c ∈ eventCands toNat cfg p h st e, SendOk h e c.1 c.2.1 := by
+    ∀ c ∈ eventCands toNat cfg p h st e, SendOk st.pend h e c.1 c.2.1 := by
   intro c hc
   unfold eventCands handlerOutcome at hc
   rcases List.mem_append.1 hc with hm | hm
@@ -1346,7 +1528,35 @@ private theorem eventCands_pingLane (toNat : K → ℕ) (cfg : ToldConfig H R K)
     exact List.filter_congr fun x _ => by simp [beq_eq_decide]
   rw [hfil, hone]; rfl
 
-/-- The candidates of the dedicated `.pong` lane: ONLY one pong on arrival of a ping from `d`. -/
+omit [Field K] [LinearOrder K] in
+/-- The pongs of a timer event to one host: at most one. -/
+private theorem pongs_filter_length_le (cfg : ToldConfig H R K) (h d : H)
+    (g : H → Option (H × Msg H R K)) (hg : ∀ x y, g x = some y → y.1 = x) :
+    (((cfg.peers h).filterMap g).filter fun y => decide (y.1 = d)).length ≤ 1 := by
+  have hnodup : (cfg.peers h).Nodup := (List.nodup_dedup _).filter _
+  have h1 : ((cfg.peers h).filterMap g).filter (fun y => decide (y.1 = d))
+      = ((cfg.peers h).filter fun x => decide (x = d)).filterMap g := by
+    rw [List.filter_filterMap, List.filterMap_filter]
+    congr 1
+    funext x
+    cases hx : g x with
+    | none => simp
+    | some y =>
+      have := hg x y hx
+      by_cases hd : x = d
+      · have hy : y.1 = d := this.trans hd
+        simp [hd, hy]
+      · have hy : ¬ y.1 = d := fun h' => hd (this ▸ h')
+        simp [hd, hy]
+  rw [h1]
+  refine (List.length_filterMap_le _ _).trans ?_
+  have h2 : ((cfg.peers h).filter fun x => decide (x = d)).length = (cfg.peers h).count d := by
+    rw [List.count_eq_length_filter]
+    congr 1
+  rw [h2]
+  exact List.nodup_iff_count_le_one.1 hnodup d
+
+/-- The candidates of the dedicated `.pong` lane: ONLY one pong at a timer event. -/
 private theorem eventCands_pongLane (toNat : K → ℕ) (cfg : ToldConfig H R K) (p : ProtocolParams K)
     {h : H} (st : HostState H R K) (e : HostEvent H R K)
     (hne : ∀ o m b s, e.obs = .received o m b s → o ≠ h) (d : H) :
@@ -1354,7 +1564,7 @@ private theorem eventCands_pongLane (toNat : K → ℕ) (cfg : ToldConfig H R K)
         fun c => decide (c.2.1.lane = .pong ∧ c.1 = d)).map (fun c => c.2.2) = []
       ∨ ((eventCands toNat cfg p h st e).filter
           fun c => decide (c.2.1.lane = .pong ∧ c.1 = d)).map (fun c => c.2.2) = [none]
-        ∧ pongObsReadings d [e] = [e.reading] := by
+        ∧ timerObsReadings [e] = [e.reading] := by
   have hok := eventCands_sendOk toNat cfg p st e hne
   by_cases hnil : (eventCands toNat cfg p h st e).filter
       (fun c => decide (c.2.1.lane = .pong ∧ c.1 = d)) = []
@@ -1362,22 +1572,54 @@ private theorem eventCands_pongLane (toNat : K → ℕ) (cfg : ToldConfig H R K)
   obtain ⟨c, hc⟩ := List.exists_mem_of_ne_nil _ hnil
   obtain ⟨hcm, hcp⟩ := List.mem_filter.1 hc
   obtain ⟨hl, hd⟩ := of_decide_eq_true hcp
-  have ho : ∃ t1 br s, e.obs = .received d (.ping t1) br s := by
+  have ho : e.obs = .timer := by
     obtain ⟨-, -, h2⟩ := hok c hcm
     cases hm : c.2.1 with
-    | pong t1 t2 t3 =>
-      obtain ⟨br, hb, -⟩ := h2 t1 t2 t3 hm
-      rw [hd] at hb; exact ⟨t1, br, t2, hb⟩
+    | pong t1 t2 t3 => exact (h2 t1 t2 t3 hm).1
     | ping _ => rw [hm] at hl; simp [Msg.lane] at hl
     | edgeReport _ _ => rw [hm] at hl; simp [Msg.lane] at hl
     | sync _ => rw [hm] at hl; simp [Msg.lane] at hl
     | audio _ _ _ _ fr _ => cases fr <;> (rw [hm] at hl; simp [Msg.lane] at hl)
     | feedback _ _ _ => rw [hm] at hl; simp [Msg.lane] at hl
-  obtain ⟨t1, br, s, ho⟩ := ho
   right
-  refine ⟨?_, by simp [pongObsReadings, ho]⟩
-  rw [eventCands_ping toNat cfg p h st ho]
-  simp [Msg.lane]
+  refine ⟨?_, by simp [timerObsReadings, ho]⟩
+  obtain ⟨pre, hpre, hcands⟩ := eventCands_timer_pong toNat cfg p h st ho
+  set g : H → Option (H × Msg H R K) := fun x =>
+    (st.pend x).map fun y => ((x, Msg.pong y.1 y.2 e.reading) : H × Msg H R K) with hg
+  have hgx : ∀ x y, g x = some y → y.1 = x := fun x y hy => by
+    obtain ⟨z, -, rfl⟩ := Option.map_eq_some_iff.1 hy
+    rfl
+  have hfil : ((eventCands toNat cfg p h st e).filter
+      fun c => decide (c.2.1.lane = .pong ∧ c.1 = d)).map (fun c => c.2.2)
+      = ((((cfg.peers h).filterMap g).filter fun y => decide (y.1 = d)).map
+        fun _ => (none : Option (ℕ × ℕ))) := by
+    rw [hcands, List.map_append, List.filter_append, List.filter_map, List.filter_map]
+    have h1 : pre.filter ((fun c : H × Msg H R K × Option (ℕ × ℕ) =>
+        decide (c.2.1.lane = .pong ∧ c.1 = d)) ∘ fun c => (c.1, c.2, none)) = [] := by
+      rw [List.filter_eq_nil_iff]
+      intro x hx hx'
+      simp only [Function.comp_apply, decide_eq_true_eq] at hx'
+      exact hpre x hx hx'.1
+    rw [h1, List.map_nil, List.nil_append, List.map_map]
+    have h2 : ((cfg.peers h).filterMap g).filter ((fun c : H × Msg H R K × Option (ℕ × ℕ) =>
+        decide (c.2.1.lane = .pong ∧ c.1 = d)) ∘ fun c => (c.1, c.2, none))
+        = ((cfg.peers h).filterMap g).filter fun y => decide (y.1 = d) := by
+      refine List.filter_congr fun y hy => ?_
+      obtain ⟨x, -, hx⟩ := List.mem_filterMap.1 hy
+      obtain ⟨z, -, rfl⟩ := Option.map_eq_some_iff.1 hx
+      simp [Msg.lane]
+    rw [h2]
+    rfl
+  have hlen := pongs_filter_length_le cfg h d g hgx
+  have hpos : (((cfg.peers h).filterMap g).filter fun y => decide (y.1 = d)) ≠ [] := by
+    intro h0
+    have h3 := hfil
+    rw [h0] at h3
+    exact hnil (List.map_eq_nil_iff.1 h3)
+  obtain ⟨y, hy⟩ := List.length_eq_one_iff.1
+    (le_antisymm hlen (List.length_pos_iff.2 hpos))
+  rw [hfil, hy]
+  rfl
 
 /-- **The `.ping` lane holds at most one entry per timer event** (`pingLog_sublist`). -/
 theorem pingLog_sublist (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K)
@@ -1410,13 +1652,13 @@ theorem pingLog_sublist (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldCo
     · rw [h1]; exact List.nil_sublist _
     · rw [h1, h2]; exact List.Sublist.refl _
 
-/-- **The `.pong` lane holds at most one entry per arriving ping from `d`** (`pongLog_sublist`). -/
+/-- **The `.pong` lane holds at most one entry per timer event** (`pongLog_sublist`). -/
 theorem pongLog_sublist (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K)
     (p : ProtocolParams K) (h d : H) :
     ∀ view : List (HostEvent H R K),
       (∀ e ∈ view, ∀ o m b s, e.obs = .received o m b s → o ≠ h) →
       ((runHost toNat floorInt cfg p h view).log .pong d).Sublist
-        ((pongObsReadings d view).map fun r => (r, 0)) := by
+        ((timerObsReadings view).map fun r => (r, 0)) := by
   intro view
   induction view using List.reverseRecOn with
   | nil => exact fun _ => List.Sublist.refl _
@@ -1425,8 +1667,8 @@ theorem pongLog_sublist (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldCo
     have hrun : runHost toNat floorInt cfg p h (v ++ [e])
         = (stepHost toNat floorInt cfg p h (runHost toNat floorInt cfg p h v) e).1 := by
       unfold runHost; rw [runHostStep_append]; rfl
-    have hpr : pongObsReadings d (v ++ [e]) = pongObsReadings d v ++ pongObsReadings d [e] := by
-      unfold pongObsReadings; rw [List.filterMap_append]
+    have hpr : timerObsReadings (v ++ [e]) = timerObsReadings v ++ timerObsReadings [e] := by
+      unfold timerObsReadings; rw [List.filterMap_append]
     rw [hrun, (stepHost_eq_gate toNat floorInt cfg p h _ e).1, hpr, List.map_append]
     refine (gate_log_sublist _ _ _ _ .pong d _ _).trans (List.Sublist.append
       (ih fun e' he' => hne e' (List.mem_append_left _ he')) ?_)
@@ -1471,7 +1713,7 @@ private theorem pingLane_room (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : 
 private theorem pongLane_room (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K)
     (p : ProtocolParams K) (h d : H) {view : List (HostEvent H R K)}
     (hne : ∀ e ∈ view, ∀ o m b s, e.obs = .received o m b s → o ≠ h) {now : K}
-    (hroom : ((pongObsReadings d view).filter fun r => decide (now - r ≤ cfg.rateBound)).length + 1
+    (hroom : ((timerObsReadings view).filter fun r => decide (now - r ≤ cfg.rateBound)).length + 1
       ≤ p.pongMsgs) :
     (((runHost toNat floorInt cfg p h view).log .pong d).filter
         fun e => decide (now - e.1 ≤ cfg.rateBound)).length + 1 ≤ (laneBudget cfg p .pong).1
@@ -1519,18 +1761,35 @@ theorem stepHost_ping_sent (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : Tol
   have hyd : y = d := h'.2
   exact hl₁ (hyd ▸ hy)
 
-/-- **A ping is answered at once on the dedicated `.pong` lane** (`stepHost_pong_sent`). -/
+/-- **A timer event answers the newest ping of every peer on the dedicated `.pong` lane**
+(`stepHost_pong_sent`): requires only at most `pongMsgs - 1` timer events in the last window. -/
 theorem stepHost_pong_sent (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K)
     (p : ProtocolParams K) (h : H) {view : List (HostEvent H R K)}
     (hne : ∀ e ∈ view, ∀ o m b s, e.obs = .received o m b s → o ≠ h) {e : HostEvent H R K}
-    {d : H} {t1 s : K} {br : List ℕ} (ho : e.obs = .received d (.ping t1) br s)
-    (hroom : ((pongObsReadings d view).filter
+    (ho : e.obs = .timer) {d : H} (hd : d ∈ cfg.peers h) {t1 t2 : K}
+    (hpend : (runHost toNat floorInt cfg p h view).pend d = some (t1, t2))
+    (hroom : ((timerObsReadings view).filter
       fun r => decide (e.reading - r ≤ cfg.rateBound)).length + 1 ≤ p.pongMsgs) :
-    (d, Msg.pong t1 s e.reading, none)
+    (d, Msg.pong t1 t2 e.reading, none)
       ∈ (stepHost toNat floorInt cfg p h (runHost toNat floorInt cfg p h view) e).2.sends := by
-  rw [(stepHost_eq_gate toNat floorInt cfg p h _ e).2, eventCands_ping toNat cfg p h _ ho]
-  exact gate_passes _ _ _ _ _ [] [] (d, Msg.pong t1 s e.reading, none)
-    (fun x hx => absurd hx List.not_mem_nil) (pongLane_room toNat floorInt cfg p h d hne hroom)
+  rw [(stepHost_eq_gate toNat floorInt cfg p h _ e).2]
+  obtain ⟨pre, hpre, hcands⟩ := eventCands_timer_pong toNat cfg p h
+    (initState (runHost toNat floorInt cfg p h view) e) ho
+  obtain ⟨l₁, l₂, hl, hl₁⟩ := List.eq_append_cons_of_mem hd
+  have hpd : (initState (runHost toNat floorInt cfg p h view) e).pend d = some (t1, t2) := by
+    rw [initState_pend]; exact hpend
+  rw [hcands, hl, List.filterMap_append, List.filterMap_cons_some (by rw [hpd]; rfl),
+    ← List.append_assoc, List.map_append, List.map_cons]
+  refine gate_passes _ _ _ _ _ _ _ (d, Msg.pong t1 t2 e.reading, none) (fun x hx => ?_)
+    (pongLane_room toNat floorInt cfg p h d hne hroom)
+  obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+  intro h'
+  rcases List.mem_append.1 hy with hy | hy
+  · exact hpre y hy h'.1
+  · obtain ⟨z, hz, hzy⟩ := List.mem_filterMap.1 hy
+    obtain ⟨u, -, rfl⟩ := Option.map_eq_some_iff.1 hzy
+    have hzd : z = d := h'.2
+    exact hl₁ (hzd ▸ hz)
 
 end ProbeLane
 

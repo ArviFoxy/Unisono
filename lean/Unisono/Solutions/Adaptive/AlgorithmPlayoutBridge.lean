@@ -476,7 +476,7 @@ private theorem stepReceived_held_lqr (cfg : ToldConfig H R ℝ) (p : ProtocolPa
           = st.lqr := by
   unfold stepReceived
   cases contents with
-  | ping _ => exact ⟨rfl, rfl⟩
+  | ping _ => dsimp only; split_ifs <;> exact ⟨rfl, rfl⟩
   | pong _ _ _ =>
     dsimp only
     by_cases hh : h = cfg.sender

@@ -341,7 +341,7 @@ theorem stepReceived_keeps {K : Type} [Field K] [LinearOrder K] (toNat : K → �
         = st.ticking := by
   unfold stepReceived
   cases contents with
-  | ping t1 => exact ⟨rfl, rfl, rfl⟩
+  | ping t1 => dsimp only; split_ifs <;> exact ⟨rfl, rfl, rfl⟩
   | pong t1 t2 t3 => exact receivePong_keeps cfg p h origin _ now _
   | edgeReport peer e => dsimp only; split_ifs <;> exact ⟨rfl, rfl, rfl⟩
   | sync info =>

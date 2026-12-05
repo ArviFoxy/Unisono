@@ -104,9 +104,11 @@ theorem timer_stats_sent {cfg : ToldConfig H R ℝ} {p : ProtocolParams ℝ} {h 
           (cfg.sender, Msg.edgeReport d e)
     else ([] : List (H × Msg H R ℝ)) with hrep
   set stats := (cfg.speakersOn h).map fun r => (r, st0.epochStats r) with hstats
+  set pg : List (H × Msg H R ℝ) := (cfg.peers h).filterMap fun d =>
+    (st0.pend d).map fun x => (d, Msg.pong x.1 x.2 now) with hpg
   have hctrl : (handlerOutcome cfg p h st ⟨now, .timer⟩).ctrl
       = (cfg.peers h).map (fun d => (d, Msg.ping now)) ++ rep
-        ++ [(cfg.sender, Msg.feedback st0.epochId st0.missing stats)] := by
+        ++ [(cfg.sender, Msg.feedback st0.epochId st0.missing stats)] ++ pg := by
     have hany : ((cfg.speakersOn h).any fun r => decide (0 < (st0.epochStats r).total))
         = true := by
       rw [List.any_eq_true]
@@ -129,8 +131,16 @@ theorem timer_stats_sent {cfg : ToldConfig H R ℝ} {p : ProtocolParams ℝ} {h 
   refine mem_sends_of_ctrl hh (c := (cfg.sender, Msg.feedback st0.epochId st0.missing stats))
     (l := .timerFeedback) ?_ rfl (n := 1) ?_ hroom
   · rw [hctrl]
-    exact List.mem_append_right _ (List.mem_singleton_self _)
-  · rw [hctrl, List.filter_append, List.filter_append, List.length_append, List.length_append]
+    exact List.mem_append_left _ (List.mem_append_right _ (List.mem_singleton_self _))
+  · rw [hctrl, List.filter_append, List.filter_append, List.filter_append, List.length_append,
+      List.length_append, List.length_append]
+    have h4 : (pg.filter fun x => decide (x.2.lane = .timerFeedback ∧ x.1 = cfg.sender)) = [] := by
+      refine List.filter_eq_nil_iff.2 fun x hx => ?_
+      rw [hpg, List.mem_filterMap] at hx
+      obtain ⟨d, -, hd⟩ := hx
+      simp only [Option.map_eq_some_iff] at hd
+      obtain ⟨e, -, rfl⟩ := hd
+      simp [Msg.lane]
     have h1 : ((cfg.peers h).map fun d => (d, Msg.ping (H := H) (R := R) now)).filter
         (fun x => decide (x.2.lane = .timerFeedback ∧ x.1 = cfg.sender)) = [] := by
       refine List.filter_eq_nil_iff.2 fun x hx => ?_
@@ -150,7 +160,7 @@ theorem timer_stats_sent {cfg : ToldConfig H R ℝ} {p : ProtocolParams ℝ} {h 
     have h3 : ([(cfg.sender, Msg.feedback (H := H) (K := ℝ) st0.epochId st0.missing stats)].filter
         fun x => decide (x.2.lane = .timerFeedback ∧ x.1 = cfg.sender)).length ≤ 1 :=
       List.length_filter_le _ _
-    rw [h1, h2, List.length_nil, Nat.zero_add]
+    rw [h1, h2, h4, List.length_nil, Nat.zero_add, Nat.add_zero]
     exact h3
 
 end OneEvent

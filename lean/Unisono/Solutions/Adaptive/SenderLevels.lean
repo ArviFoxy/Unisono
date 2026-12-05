@@ -272,7 +272,7 @@ theorem stepReceived_stats (toNat : ℝ → ℕ) (cfg : ToldConfig H R ℝ) (p :
           = st.epochStats r) := by
   unfold stepReceived
   cases contents with
-  | ping t1 => exact ⟨.refl _ _, fun _ => rfl⟩
+  | ping t1 => dsimp only; split_ifs <;> exact ⟨.refl _ _, fun _ => rfl⟩
   | pong t1 t2 t3 =>
     dsimp only
     rw [(receivePong_round cfg p h origin _ now _).2.2]
@@ -519,7 +519,7 @@ theorem stepHost_epochStats_eq (cfg : ToldConfig H R ℝ) (p : ProtocolParams �
   | received origin contents brought stamp =>
     unfold stepReceived
     cases contents with
-    | ping t1 => rfl
+    | ping t1 => dsimp only; split_ifs <;> rfl
     | pong t1 t2 t3 =>
       dsimp only
       rw [(receivePong_round cfg p h origin _ now _).2.2]
@@ -611,7 +611,7 @@ theorem stepHost_sender_round (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ
   | received origin contents brought stamp =>
     unfold stepReceived
     cases contents with
-    | ping t1 => exact Or.inl ⟨rfl, rfl⟩
+    | ping t1 => dsimp only; split_ifs <;> exact Or.inl ⟨rfl, rfl⟩
     | pong t1 t2 t3 =>
       dsimp only
       exact Or.inl ⟨(receivePong_round cfg p cfg.sender origin _ now _).1,
@@ -671,9 +671,16 @@ theorem stepTimer_ctrl_feedback (cfg : ToldConfig H R ℝ) (p : ProtocolParams �
   dsimp only at hc
   by_cases hh : h = cfg.sender
   · simp only [hh, ↓reduceIte, List.mem_append, List.mem_map] at hc
-    rcases hc with ⟨_, -, rfl⟩ | ⟨_, -, rfl⟩ <;> cases hfb
+    rcases hc with (⟨_, -, rfl⟩ | ⟨_, -, rfl⟩) | h4
+    · cases hfb
+    · cases hfb
+    · rw [List.mem_filterMap] at h4
+      obtain ⟨_, -, hd⟩ := h4
+      simp only [Option.map_eq_some_iff] at hd
+      obtain ⟨_, -, rfl⟩ := hd
+      cases hfb
   · simp only [hh, ↓reduceIte, List.mem_append, List.mem_map] at hc
-    rcases hc with (⟨_, -, rfl⟩ | h2) | h3
+    rcases hc with ((⟨_, -, rfl⟩ | h2) | h3) | h4
     · cases hfb
     · split_ifs at h2
       · rw [List.mem_filterMap] at h2
@@ -692,6 +699,11 @@ theorem stepTimer_ctrl_feedback (cfg : ToldConfig H R ℝ) (p : ProtocolParams �
             = Msg.feedback ep miss stats := hfb
         injection hfb' with _ _ hs
         exact ⟨hh, hs.symm⟩
+    · rw [List.mem_filterMap] at h4
+      obtain ⟨_, -, hd⟩ := h4
+      simp only [Option.map_eq_some_iff] at hd
+      obtain ⟨_, -, rfl⟩ := hd
+      cases hfb
 
 /-- The control messages of an arrival are no reports. -/
 theorem stepReceived_ctrl_not_feedback (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ) (h : H)
@@ -702,10 +714,7 @@ theorem stepReceived_ctrl_not_feedback (cfg : ToldConfig H R ℝ) (p : ProtocolP
     c.2 ≠ Msg.feedback ep miss stats := by
   intro hmsg
   cases contents with
-  | ping _ =>
-    simp only [stepReceived, List.mem_singleton] at hc
-    subst hc
-    cases hmsg
+  | ping _ => simp [stepReceived] at hc
   | pong _ _ _ =>
     simp only [stepReceived] at hc
     obtain ⟨info, hi⟩ := receivePong_ctrl_sync cfg p h origin _ now _ hc

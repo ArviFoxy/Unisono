@@ -145,7 +145,7 @@ theorem stepHost_round_of_ne (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ)
   | received origin contents brought stamp =>
     unfold stepReceived
     cases contents with
-    | ping t1 => exact Or.inl ⟨rfl, rfl⟩
+    | ping t1 => dsimp only; split_ifs <;> exact Or.inl ⟨rfl, rfl⟩
     | pong t1 t2 t3 =>
       dsimp only
       exact Or.inl ⟨(receivePong_round cfg p h origin _ now _).1,
@@ -301,12 +301,17 @@ theorem handlerOutcome_ctrl_info (cfg : ToldConfig H R ℝ) (p : ProtocolParams 
     by_cases hh : h = cfg.sender
     · refine ⟨hh, Or.inr ?_⟩
       simp only [hh, ↓reduceIte, List.mem_append, List.mem_map] at hc ⊢
-      rcases hc with ⟨_, -, rfl⟩ | ⟨d, -, rfl⟩
+      rcases hc with (⟨_, -, rfl⟩ | ⟨d, -, rfl⟩) | h4
       · cases hi
       · rw [← Option.some.inj hi]
         exact ⟨rfl, rfl⟩
+      · rw [List.mem_filterMap] at h4
+        obtain ⟨_, -, hd⟩ := h4
+        simp only [Option.map_eq_some_iff] at hd
+        obtain ⟨_, -, rfl⟩ := hd
+        cases hi
     · simp only [hh, ↓reduceIte, List.mem_append, List.mem_map] at hc
-      rcases hc with (⟨_, -, rfl⟩ | h2) | h3
+      rcases hc with ((⟨_, -, rfl⟩ | h2) | h3) | h4
       · cases hi
       · split_ifs at h2
         · rw [List.mem_filterMap] at h2
@@ -321,13 +326,15 @@ theorem handlerOutcome_ctrl_info (cfg : ToldConfig H R ℝ) (p : ProtocolParams 
         · simp only [List.mem_singleton] at h3
           subst h3
           cases hi
+      · rw [List.mem_filterMap] at h4
+        obtain ⟨_, -, hd⟩ := h4
+        simp only [Option.map_eq_some_iff] at hd
+        obtain ⟨_, -, rfl⟩ := hd
+        cases hi
   | received origin contents brought stamp =>
     unfold stepReceived at hc
     cases contents with
-    | ping _ =>
-      simp only [List.mem_singleton] at hc
-      subst hc
-      cases hi
+    | ping _ => exact absurd hc List.not_mem_nil
     | pong _ _ _ =>
       dsimp only at hc
       obtain ⟨hs, s, he, hl, hcs⟩ := receivePong_ctrl_info cfg p h origin _ now _ hc

@@ -424,12 +424,15 @@ private theorem cands_no_audioRetx_ne_fb (cfg : ToldConfig H R ℝ) (p : Protoco
     | timer =>
       rw [ho] at hx; unfold stepTimer at hx; dsimp only at hx; rw [ite_eq_left rfl] at hx
       rcases List.mem_append.1 hx with h1 | h1
-      · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
-      · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+      · rcases List.mem_append.1 h1 with h1 | h1
+        · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+        · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+      · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 h1
+        obtain ⟨y', -, rfl⟩ := Option.map_eq_some_iff.1 hd; exact nofun
     | received orig contents br stamp =>
       rw [ho] at hx; unfold stepReceived at hx
       cases contents with
-      | ping _ => rw [List.mem_singleton.1 hx]; exact nofun
+      | ping _ => exact absurd hx List.not_mem_nil
       | pong _ _ _ =>
         unfold receivePong at hx; dsimp only at hx; simp only [↓reduceIte] at hx
         split at hx

@@ -217,9 +217,13 @@ private theorem stepTimer_ctrl_ne_audio {K : Type} [Field K] [LinearOrder K]
     c.2 ≠ Msg.audio seq first cr tl fr inf := by
   intro hmsg; unfold stepTimer at hc; dsimp only at hc; by_cases hh : h = cfg.sender
   · simp only [hh, ↓reduceIte, List.mem_append, List.mem_map] at hc
-    rcases hc with ⟨_, -, rfl⟩ | ⟨_, -, rfl⟩ <;> cases hmsg
+    rcases hc with (⟨_, -, rfl⟩ | ⟨_, -, rfl⟩) | h4
+    · cases hmsg
+    · cases hmsg
+    · rw [List.mem_filterMap] at h4; obtain ⟨_, -, hd⟩ := h4
+      simp only [Option.map_eq_some_iff] at hd; obtain ⟨_, -, rfl⟩ := hd; cases hmsg
   · simp only [hh, ↓reduceIte, List.mem_append, List.mem_map] at hc
-    rcases hc with (⟨_, -, rfl⟩ | h2) | h3
+    rcases hc with ((⟨_, -, rfl⟩ | h2) | h3) | h4
     · cases hmsg
     · split_ifs at h2
       · rw [List.mem_filterMap] at h2; obtain ⟨_, -, hd⟩ := h2; split_ifs at hd
@@ -228,6 +232,8 @@ private theorem stepTimer_ctrl_ne_audio {K : Type} [Field K] [LinearOrder K]
     · split_ifs at h3
       · simp at h3
       · simp only [List.mem_singleton] at h3; subst h3; cases hmsg
+    · rw [List.mem_filterMap] at h4; obtain ⟨_, -, hd⟩ := h4
+      simp only [Option.map_eq_some_iff] at hd; obtain ⟨_, -, rfl⟩ := hd; cases hmsg
 
 private theorem stepHost_sends_audio_wf {K : Type} [Field K] [LinearOrder K]
     (toNat : K → ℕ) (floorInt : K → ℤ) (cfg : ToldConfig H R K) (p : ProtocolParams K)
@@ -274,7 +280,7 @@ private theorem stepHost_sends_audio_wf {K : Type} [Field K] [LinearOrder K]
     | timer => exact stepTimer_ctrl_ne_audio cfg p h stInit now hc _ _ _ _ _ _ hmsg
     | received origin contents brought stamp =>
       cases contents with
-      | ping _ => simp only [stepReceived, List.mem_singleton] at hc; subst hc; cases hmsg
+      | ping _ => simp [stepReceived] at hc
       | pong _ _ _ =>
         simp only [stepReceived] at hc
         exact (receivePong_preserves cfg p h origin _ now _).2.2.2.2 c hc _ _ _ _ _ _ hmsg
@@ -323,7 +329,8 @@ private theorem stepHost_fields_preserve (cfg : ToldConfig H R ℝ) (p : Protoco
   | timer => unfold stepHost stepTimer; dsimp only; split_ifs <;> exact ⟨rfl, rfl, rfl, rfl⟩
   | received origin contents brought stamp =>
     cases contents with
-    | ping _ => simp only [stepHost, stepReceived]; exact hs0
+    | ping _ =>
+      unfold stepHost stepReceived; dsimp only; split_ifs <;> exact ⟨rfl, rfl, rfl, rfl⟩
     | edgeReport _ _ =>
       unfold stepHost stepReceived; dsimp only; split_ifs <;> exact ⟨rfl, rfl, rfl, rfl⟩
     | feedback _ _ _ =>

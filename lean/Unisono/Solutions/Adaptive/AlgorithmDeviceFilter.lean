@@ -813,7 +813,7 @@ private theorem handlerOutcome_device (toNat : K → ℕ) (cfg : ToldConfig H R 
   | received origin contents brought stamp =>
     dsimp only
     cases contents with
-    | ping t1 => exact ⟨⟨rfl, rfl⟩, rfl, rfl⟩
+    | ping t1 => simp only [stepReceived]; split_ifs <;> exact ⟨⟨rfl, rfl⟩, rfl, rfl⟩
     | pong t1 t2 t3 =>
       simp only [stepReceived]
       unfold receivePong

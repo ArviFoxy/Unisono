@@ -827,3 +827,17 @@ rather than a proof about the runtime threads.
      the receiver moved the reading with the offset that the sender had sent it, so the
      freshness of an estimate depended on estimates made from it, and a report that arrived
      late replaced a newer one.
+   - *Replies to probes (algorithm).* A host no longer answers a ping when it handles it. It
+     keeps, for each peer, the ping with the greatest reading of the peer's clock
+     (`mem_runHost_pend`), and at every timer event it sends each peer a pong for the ping
+     that it keeps (`stepHost_pong_sent`). Before, a link that stalled and then released
+     many old pings at once made the host spend the budget of its pong lane on them, so a
+     ping that arrived cleanly right after could go without an answer. Now the pong lane
+     carries one pong per peer per timer event, whatever arrives. The cost is that a reply
+     is sent up to one timer period after the ping arrives, so the largest reply lag that
+     an observation may have is an eighth of the adaptation time instead of half a timer
+     period, and the drift of the two clocks over that lag enters the error of the
+     estimate. The observations that a host keeps are still exchanges of the draw
+     (`algo_probes_sound`), now with a reply sent later than the ping was handled, and the
+     accuracy of an estimate from two clean observations is unchanged in form
+     (`algo_peerEdge_of_clean_exchanges`).

@@ -94,7 +94,7 @@ theorem stepHost_sender_roundCap (cfg : ToldConfig H R ℝ) (p : ProtocolParams 
   | received origin contents brought stamp =>
     unfold stepReceived
     cases contents with
-    | ping t1 => exact Or.inl ⟨rfl, rfl⟩
+    | ping t1 => dsimp only; split_ifs <;> exact Or.inl ⟨rfl, rfl⟩
     | pong t1 t2 t3 =>
       dsimp only
       exact Or.inl ⟨(receivePong_round cfg p cfg.sender origin _ now _).1,

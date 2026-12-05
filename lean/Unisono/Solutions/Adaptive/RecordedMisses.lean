@@ -159,7 +159,7 @@ theorem stepReceived_needTop (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ)
       = st.needTop := by
   unfold stepReceived
   cases contents with
-  | ping _ => rfl
+  | ping _ => dsimp only; split_ifs <;> rfl
   | pong _ _ _ =>
     dsimp only
     by_cases hh : h = cfg.sender

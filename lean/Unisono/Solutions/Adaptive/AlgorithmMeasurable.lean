@@ -172,6 +172,7 @@ instance instMeasurableSpaceHostState {H : Type} {R : ℕ} [MeasurableSpace H] :
   ⊔ MeasurableSpace.comap (fun s : HostState H R ℝ => s.lastRetx) inferInstance
   ⊔ MeasurableSpace.comap (fun s : HostState H R ℝ => s.needTop) inferInstance
   ⊔ MeasurableSpace.comap (fun s : HostState H R ℝ => s.epochCap) inferInstance
+  ⊔ MeasurableSpace.comap (fun s : HostState H R ℝ => s.pend) inferInstance
 
 /-- Standard Borel `MeasurableSpace` on `Outcome H R ℝ`. -/
 instance instMeasurableSpaceOutcome {H : Type} {R : ℕ} [MeasurableSpace H] :
@@ -649,12 +650,17 @@ private theorem hs_g4a :
     (by repeat first | exact le_sup_of_le_right le_rfl | apply le_sup_of_le_left)
 private theorem hs_g4b : Measurable fun s : HostState H R ℝ => (s.levels, s.lastPlayed, s.lqr) :=
   measurable_iff_comap_le.mpr
-    (le_sup_of_le_left (le_sup_of_le_left (le_sup_of_le_left (le_sup_of_le_right le_rfl))))
+    (by repeat first | exact le_sup_of_le_right le_rfl | apply le_sup_of_le_left)
 private theorem hs_g5 : Measurable fun s : HostState H R ℝ => s.lastRetx :=
-  measurable_iff_comap_le.mpr (le_sup_of_le_left (le_sup_of_le_left (le_sup_of_le_right le_rfl)))
+  measurable_iff_comap_le.mpr
+    (by repeat first | exact le_sup_of_le_right le_rfl | apply le_sup_of_le_left)
 private theorem hs_g6 : Measurable fun s : HostState H R ℝ => s.needTop :=
-  measurable_iff_comap_le.mpr (le_sup_of_le_left (le_sup_of_le_right le_rfl))
+  measurable_iff_comap_le.mpr
+    (by repeat first | exact le_sup_of_le_right le_rfl | apply le_sup_of_le_left)
 private theorem hs_g7 : Measurable fun s : HostState H R ℝ => s.epochCap :=
+  measurable_iff_comap_le.mpr
+    (by repeat first | exact le_sup_of_le_right le_rfl | apply le_sup_of_le_left)
+private theorem hs_g8 : Measurable fun s : HostState H R ℝ => s.pend :=
   measurable_iff_comap_le.mpr (le_sup_of_le_right le_rfl)
 
 private theorem hs_with {f : β → HostState H R ℝ}
@@ -679,15 +685,18 @@ private theorem hs_with {f : β → HostState H R ℝ}
     (h6 : Measurable fun x => (f x).needTop := by
       dsimp only; exact hs_g6.comp (by assumption))
     (h7 : Measurable fun x => (f x).epochCap := by
-      dsimp only; exact hs_g7.comp (by assumption)) :
+      dsimp only; exact hs_g7.comp (by assumption))
+    (h8 : Measurable fun x => (f x).pend := by
+      dsimp only; exact hs_g8.comp (by assumption)) :
     Measurable f := by
   rw [measurable_iff_comap_le, instMeasurableSpaceHostState]
   simp only [MeasurableSpace.comap_sup, sup_le_iff, MeasurableSpace.comap_comp]
-  exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨measurable_iff_comap_le.mp h1a, measurable_iff_comap_le.mp h1b⟩,
+  exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨measurable_iff_comap_le.mp h1a, measurable_iff_comap_le.mp h1b⟩,
     measurable_iff_comap_le.mp h2⟩, measurable_iff_comap_le.mp h3a⟩,
     measurable_iff_comap_le.mp h3b⟩, measurable_iff_comap_le.mp h4a⟩,
     measurable_iff_comap_le.mp h4b⟩, measurable_iff_comap_le.mp h5⟩,
-    measurable_iff_comap_le.mp h6⟩, measurable_iff_comap_le.mp h7⟩
+    measurable_iff_comap_le.mp h6⟩, measurable_iff_comap_le.mp h7⟩,
+    measurable_iff_comap_le.mp h8⟩
 
 private theorem hs_log : Measurable fun s : HostState H R ℝ => s.log := hs_g1a.fst
 private theorem hs_ticking : Measurable fun s : HostState H R ℝ => s.ticking := hs_g1a.snd.fst
@@ -720,6 +729,7 @@ private theorem hs_levels : Measurable fun s : HostState H R ℝ => s.levels := 
 private theorem hs_lastPlayed : Measurable fun s : HostState H R ℝ => s.lastPlayed := hs_g4b.snd.fst
 private theorem hs_needTop : Measurable fun s : HostState H R ℝ => s.needTop := hs_g6
 private theorem hs_epochCap : Measurable fun s : HostState H R ℝ => s.epochCap := hs_g7
+private theorem hs_pend : Measurable fun s : HostState H R ℝ => s.pend := hs_g8
 private theorem hs_lqr : Measurable fun s : HostState H R ℝ => s.lqr := hs_g4b.snd.snd
 private theorem hs_lastRetx : Measurable fun s : HostState H R ℝ => s.lastRetx := hs_g5
 
@@ -2323,7 +2333,10 @@ theorem measurable_stepReceived {H : Type} {R : ℕ} {β : Type*}
           (stamp x))
       = fun x =>
         msgCase
-          (fun t1 => ⟨st0 x, [(origin x, .pong t1 (stamp x) (now x))], [], []⟩)
+          (fun t1 => ⟨if ((st0 x).pend (origin x)).all fun y => decide (y.1 < t1)
+              then { st0 x with
+                pend := Function.update (st0 x).pend (origin x) (some (t1, stamp x)) }
+              else st0 x, [], [], []⟩)
           (fun t =>
             let res := receivePong cfg p h (origin x) (st0 x) (now x) ⟨t.1, t.2.1, t.2.2, stamp x⟩
             ⟨res.1, res.2, [], []⟩)
@@ -2352,10 +2365,22 @@ theorem measurable_stepReceived {H : Type} {R : ℕ} {β : Type*}
           (contents x) by funext x; unfold stepReceived; cases contents x <;> rfl]
   refine measurable_msgCase hcontents ?_ ?_ (measurable_stepReceived_edge cfg p h hst0 hnow horigin)
     ?_ ?_ ?_
-  · exact out_mk (hst0.comp measurable_fst)
-      (measurable_list_cons ((horigin.comp measurable_fst).prodMk
-        (msg_pong measurable_snd (hstamp.comp measurable_fst) (hnow.comp measurable_fst)))
-        measurable_const) measurable_const measurable_const
+  · have hst0' : Measurable fun q : β × ℝ => st0 q.1 := hst0.comp measurable_fst
+    have hpd : Measurable fun q : β × ℝ => (st0 q.1).pend (origin q.1) :=
+      measurable_pi_eval (hs_pend.comp hst0') (horigin.comp measurable_fst)
+    have hcond : Measurable fun q : β × ℝ =>
+        ((st0 q.1).pend (origin q.1)).all fun y => decide (y.1 < q.2) :=
+      measurable_option_all (q := fun (q : β × ℝ) (y : ℝ × ℝ) => decide (y.1 < q.2))
+        (measurable_decide (measurableSet_lt measurable_snd.fst measurable_fst.snd)) hpd
+    have hupd : Measurable fun q : β × ℝ =>
+        ({ st0 q.1 with
+          pend := Function.update (st0 q.1).pend (origin q.1) (some (q.2, stamp q.1)) } :
+          HostState H R ℝ) := by
+      refine hs_with (h8 := ?_); dsimp only
+      exact measurable_function_update (hs_pend.comp hst0') (horigin.comp measurable_fst)
+        (measurable_some.comp (measurable_snd.prodMk (hstamp.comp measurable_fst)))
+    exact out_mk (measurable_cond hcond hupd hst0') measurable_const measurable_const
+      measurable_const
   · have hres := measurable_receivePong cfg p h (horigin.comp measurable_fst)
       (hst0.comp measurable_fst) (hnow.comp measurable_fst)
       (eo_mk measurable_snd.fst measurable_snd.snd.fst measurable_snd.snd.snd
@@ -2386,6 +2411,15 @@ theorem measurable_stepTimer {H : Type} {R : ℕ} {β : Type*}
     {st : β → HostState H R ℝ} {now : β → ℝ} (hst : Measurable st) (hnow : Measurable now) :
     Measurable fun x => stepTimer cfg p h (st x) (now x) := by
   unfold stepTimer
+  have hpongs : Measurable fun x =>
+      (cfg.peers h).filterMap fun d =>
+        ((st x).pend d).map fun y => (d, (Msg.pong y.1 y.2 (now x) : Msg H R ℝ)) :=
+    measurable_const_list_filterMap (cfg.peers h) fun d =>
+      measurable_option_map
+        (h := fun x (y : ℝ × ℝ) => (d, (Msg.pong y.1 y.2 (now x) : Msg H R ℝ)))
+        (measurable_const.prodMk
+          (msg_pong measurable_snd.fst measurable_snd.snd (hnow.comp measurable_fst)))
+        ((measurable_pi_apply d).comp (hs_pend.comp hst))
   by_cases hh : h = cfg.sender
   · subst hh; simp only [↓reduceIte]
     have hpings : Measurable fun x =>
@@ -2443,8 +2477,9 @@ theorem measurable_stepTimer {H : Type} {R : ℕ} {β : Type*}
             (hs_epochStats.comp hst))
       · exact hNewLvls.prodMk ((hs_lastPlayed.comp hst).prodMk (hs_lqr.comp hst))
       · exact Measurable.ite hEpDone (hs_capCount.comp hst) (hs_epochCap.comp hst)
-    exact out_mk hst1 (measurable_list_append hpings (measurable_const_list_map cfg.remotes fun d =>
-      measurable_const.prodMk (msg_sync (measurable_syncFor cfg p hst1 d))))
+    exact out_mk hst1 (measurable_list_append (measurable_list_append hpings
+      (measurable_const_list_map cfg.remotes fun d =>
+        measurable_const.prodMk (msg_sync (measurable_syncFor cfg p hst1 d)))) hpongs)
       measurable_const measurable_const
   · simp only [hh, ↓reduceIte]
     have hpings : Measurable fun x =>
@@ -2485,7 +2520,8 @@ theorem measurable_stepTimer {H : Type} {R : ℕ} {β : Type*}
           ((measurableSet_singleton true).preimage (measurable_list_isEmpty (hs_missing.comp hst))))
         measurable_const (measurable_list_cons (measurable_const.prodMk
           (msg_feedback (hs_epochId.comp hst) (hs_missing.comp hst) hfbStats)) measurable_const)
-    exact out_mk hst (measurable_list_append (measurable_list_append hpings hreps) hfb)
+    exact out_mk hst (measurable_list_append
+      (measurable_list_append (measurable_list_append hpings hreps) hfb) hpongs)
       measurable_const measurable_const
 
 private theorem measurable_stepHost_out {H : Type} {R : ℕ}

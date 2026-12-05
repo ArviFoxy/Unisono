@@ -408,7 +408,7 @@ theorem stepHost_blueCoherent {K : Type} [Field K] [LinearOrder K]
     have hno : origin ≠ h := hne origin contents brought stamp hob
     unfold stepReceived; dsimp only
     cases contents with
-    | ping t1 => exact hc0
+    | ping t1 => dsimp only; split_ifs <;> exact hc0
     | pong t1 t2 t3 =>
       unfold receivePong; dsimp only
       by_cases hh : h = cfg.sender
@@ -538,7 +538,7 @@ theorem stepHost_sync_ready_mono {K : Type} [Field K] [LinearOrder K]
   | received origin contents brought stamp =>
     unfold stepReceived; dsimp only
     cases contents with
-    | ping _ => exact ⟨s₁, hs0, hready, le_rfl⟩
+    | ping _ => dsimp only; split_ifs <;> exact ⟨s₁, hs0, hready, le_rfl⟩
     | pong _ _ _ =>
       unfold receivePong; dsimp only
       by_cases hh : h = cfg.sender

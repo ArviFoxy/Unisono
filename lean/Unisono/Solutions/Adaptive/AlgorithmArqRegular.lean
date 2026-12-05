@@ -148,9 +148,7 @@ theorem ctrl_ne_audio (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ) (h : H
   | received origin contents brought stamp =>
     unfold stepReceived at hc
     cases contents with
-    | ping t1 =>
-      rw [List.mem_singleton.1 hc]
-      exact ⟨nofun, nofun⟩
+    | ping t1 => exact absurd hc List.not_mem_nil
     | pong t1 t2 t3 =>
       unfold receivePong at hc
       dsimp only at hc
@@ -184,9 +182,14 @@ theorem ctrl_ne_audio (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ) (h : H
     dsimp only at hc
     by_cases hh : h = cfg.sender
     · simp only [hh, ↓reduceIte, List.mem_append, List.mem_map] at hc
-      rcases hc with ⟨d, -, rfl⟩ | ⟨d, -, rfl⟩ <;> exact ⟨nofun, nofun⟩
+      rcases hc with (⟨d, -, rfl⟩ | ⟨d, -, rfl⟩) | hc
+      · exact ⟨nofun, nofun⟩
+      · exact ⟨nofun, nofun⟩
+      · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 hc
+        obtain ⟨x, -, rfl⟩ := Option.map_eq_some_iff.1 hd
+        exact ⟨nofun, nofun⟩
     · simp only [hh, ↓reduceIte, List.mem_append, List.mem_map] at hc
-      rcases hc with (⟨d, -, rfl⟩ | hc) | hc
+      rcases hc with ((⟨d, -, rfl⟩ | hc) | hc) | hc
       · exact ⟨nofun, nofun⟩
       · split_ifs at hc
         · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 hc
@@ -198,6 +201,9 @@ theorem ctrl_ne_audio (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ) (h : H
         · exact absurd hc List.not_mem_nil
         · rw [List.mem_singleton.1 hc]
           exact ⟨nofun, nofun⟩
+      · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 hc
+        obtain ⟨x, -, rfl⟩ := Option.map_eq_some_iff.1 hd
+        exact ⟨nofun, nofun⟩
 
 end Sends
 
@@ -846,7 +852,9 @@ private theorem stepHost_lastRetx_mem (cfg : ToldConfig H R ℝ) (p : ProtocolPa
   | received orig contents brought stamp =>
     unfold handlerOutcome stepReceived at hmem; dsimp only at hmem; rw [← hst0] at hmem
     cases contents with
-    | ping _ => exact Or.inl (by simpa [hlr0] using hmem)
+    | ping _ =>
+      rw [apply_ite HostState.lastRetx] at hmem
+      exact Or.inl (by simpa [hlr0] using hmem)
     | pong _ _ _ =>
       unfold receivePong at hmem; dsimp only at hmem
       simp only [↓reduceIte] at hmem

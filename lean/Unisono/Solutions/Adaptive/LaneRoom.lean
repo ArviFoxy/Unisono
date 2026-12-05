@@ -164,7 +164,7 @@ private theorem cands_no_timerFeedback_of_ne_timer (cfg : ToldConfig H R ℝ) (p
     | received orig contents br stamp =>
       rw [ho] at hx; unfold stepReceived at hx
       cases contents with
-      | ping _ => rw [List.mem_singleton.1 hx]; exact nofun
+      | ping _ => exact absurd hx List.not_mem_nil
       | pong _ _ _ =>
         unfold receivePong at hx; dsimp only at hx
         by_cases hh : h = cfg.sender
@@ -208,11 +208,22 @@ private theorem filter_cands_timerFeedback_timer (cfg : ToldConfig H R ℝ) (p :
         ++ (if !((cfg.speakersOn h).any fun r => 0 < (st0.epochStats r).total)
               ∧ st0.missing.isEmpty then []
             else [(cfg.sender, Msg.feedback st0.epochId st0.missing
-              ((cfg.speakersOn h).map fun r => (r, st0.epochStats r)))]) := by
+              ((cfg.speakersOn h).map fun r => (r, st0.epochStats r)))])
+        ++ ((cfg.peers h).filterMap fun d => (st0.pend d).map fun x =>
+              (d, Msg.pong x.1 x.2 now)) := by
     unfold handlerOutcome stepTimer; dsimp only; rw [← hst0, ite_eq_right hh]
   unfold handlerCands
   rw [ha, List.map_nil, List.nil_append, hc, List.map_append, List.map_append,
-    List.filter_append, List.filter_append]
+    List.map_append, List.filter_append, List.filter_append, List.filter_append]
+  have h4 : (((cfg.peers h).filterMap fun d => (st0.pend d).map fun x =>
+      (d, Msg.pong x.1 x.2 now)).map
+      fun c : H × Msg H R ℝ => (c.1, c.2, (none : Option (ℕ × ℕ)))).filter
+      (fun c => decide (c.2.1.lane = .timerFeedback ∧ c.1 = cfg.sender)) = [] := by
+    rw [List.filter_eq_nil_iff]; intro x hx
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+    obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 hy
+    obtain ⟨z, -, rfl⟩ := Option.map_eq_some_iff.1 hd
+    simp [Msg.lane]
   have h1 : (((cfg.peers h).map (fun d => (d, Msg.ping now))).map
       fun c : H × Msg H R ℝ => (c.1, c.2, (none : Option (ℕ × ℕ)))).filter
       (fun c => decide (c.2.1.lane = .timerFeedback ∧ c.1 = cfg.sender)) = [] := by
@@ -235,7 +246,7 @@ private theorem filter_cands_timerFeedback_timer (cfg : ToldConfig H R ℝ) (p :
       obtain ⟨e, -, rfl⟩ := Option.map_eq_some_iff.1 hd
       simp [Msg.lane]
     · exact absurd hy List.not_mem_nil
-  rw [h1, h2, List.nil_append, List.nil_append]
+  rw [h1, h2, h4, List.nil_append, List.nil_append, List.append_nil]
   split_ifs
   · simp
   · simp [Msg.lane]
@@ -658,7 +669,7 @@ private theorem cands_no_ping_of_ne_timer (cfg : ToldConfig H R ℝ) (p : Protoc
     | received orig contents br stamp =>
       rw [ho] at hx; unfold stepReceived at hx
       cases contents with
-      | ping _ => rw [List.mem_singleton.1 hx]; exact nofun
+      | ping _ => exact absurd hx List.not_mem_nil
       | pong _ _ _ =>
         unfold receivePong at hx; dsimp only at hx
         by_cases hh : h = cfg.sender
@@ -699,7 +710,7 @@ private theorem cands_no_report_nonSender_of_ne_timer (cfg : ToldConfig H R ℝ)
     | received orig contents br stamp =>
       rw [ho] at hx; unfold stepReceived at hx
       cases contents with
-      | ping _ => rw [List.mem_singleton.1 hx]; exact nofun
+      | ping _ => exact absurd hx List.not_mem_nil
       | pong _ _ _ =>
         unfold receivePong at hx; dsimp only at hx
         simp only [hh, ↓reduceIte] at hx; exact absurd hx List.not_mem_nil
@@ -745,12 +756,23 @@ private theorem filter_cands_report_nonSender_timer_length (cfg : ToldConfig H R
         ++ (if !((cfg.speakersOn h).any fun r => 0 < (st0.epochStats r).total)
               ∧ st0.missing.isEmpty then []
             else [(cfg.sender, Msg.feedback st0.epochId st0.missing
-              ((cfg.speakersOn h).map fun r => (r, st0.epochStats r)))]) := by
+              ((cfg.speakersOn h).map fun r => (r, st0.epochStats r)))])
+        ++ ((cfg.peers h).filterMap fun d => (st0.pend d).map fun x =>
+              (d, Msg.pong x.1 x.2 now)) := by
     unfold handlerOutcome stepTimer; dsimp only; rw [← hst0, ite_eq_right hh]
   dsimp only
   unfold handlerCands
   rw [ha, List.map_nil, List.nil_append, hc, List.map_append, List.map_append,
-    List.filter_append, List.filter_append]
+    List.map_append, List.filter_append, List.filter_append, List.filter_append]
+  have h4 : (((cfg.peers h).filterMap fun d => (st0.pend d).map fun x =>
+      (d, Msg.pong x.1 x.2 now)).map
+      fun c : H × Msg H R ℝ => (c.1, c.2, (none : Option (ℕ × ℕ)))).filter
+      (fun c => decide (c.2.1.lane = .report ∧ c.1 = cfg.sender)) = [] := by
+    rw [List.filter_eq_nil_iff]; intro x hx
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
+    obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 hy
+    obtain ⟨z, -, rfl⟩ := Option.map_eq_some_iff.1 hd
+    simp [Msg.lane]
   have h1 : (((cfg.peers h).map (fun d => (d, Msg.ping now))).map
       fun c : H × Msg H R ℝ => (c.1, c.2, (none : Option (ℕ × ℕ)))).filter
       (fun c => decide (c.2.1.lane = .report ∧ c.1 = cfg.sender)) = [] := by
@@ -769,7 +791,7 @@ private theorem filter_cands_report_nonSender_timer_length (cfg : ToldConfig H R
     split_ifs at hy
     · exact absurd hy List.not_mem_nil
     · rw [List.mem_singleton.1 hy]; simp [Msg.lane]
-  rw [h1, h3, List.nil_append, List.append_nil]
+  rw [h1, h3, h4, List.nil_append, List.append_nil, List.append_nil]
   constructor
   · refine (List.length_filter_le _ _).trans ?_
     rw [List.length_map]
@@ -1050,24 +1072,30 @@ private theorem cands_no_audioFresh_of_ne_handed (cfg : ToldConfig H R ℝ) (p :
       by_cases hh : h = cfg.sender
       · rw [ite_eq_left hh] at hx
         rcases List.mem_append.1 hx with h1 | h1
-        · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
-        · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+        · rcases List.mem_append.1 h1 with h1 | h1
+          · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+          · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+        · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 h1
+          obtain ⟨y', -, rfl⟩ := Option.map_eq_some_iff.1 hd; exact nofun
       · rw [ite_eq_right hh] at hx
-        rcases List.mem_append.1 hx with h1 | h1
-        · rcases List.mem_append.1 h1 with h2 | h2
-          · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h2; exact nofun
-          · split_ifs at h2
-            · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 h2
-              split_ifs at hd
-              obtain ⟨e', -, rfl⟩ := Option.map_eq_some_iff.1 hd; exact nofun
-            · exact absurd h2 List.not_mem_nil
-        · split_ifs at h1
-          · exact absurd h1 List.not_mem_nil
-          · rw [List.mem_singleton.1 h1]; exact nofun
+        rcases List.mem_append.1 hx with h0 | h0
+        · rcases List.mem_append.1 h0 with h1 | h1
+          · rcases List.mem_append.1 h1 with h2 | h2
+            · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h2; exact nofun
+            · split_ifs at h2
+              · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 h2
+                split_ifs at hd
+                obtain ⟨e', -, rfl⟩ := Option.map_eq_some_iff.1 hd; exact nofun
+              · exact absurd h2 List.not_mem_nil
+          · split_ifs at h1
+            · exact absurd h1 List.not_mem_nil
+            · rw [List.mem_singleton.1 h1]; exact nofun
+        · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 h0
+          obtain ⟨y', -, rfl⟩ := Option.map_eq_some_iff.1 hd; exact nofun
     | received orig contents br stamp =>
       rw [ho] at hx; unfold stepReceived at hx
       cases contents with
-      | ping _ => rw [List.mem_singleton.1 hx]; exact nofun
+      | ping _ => exact absurd hx List.not_mem_nil
       | pong _ _ _ =>
         unfold receivePong at hx; dsimp only at hx
         by_cases hh : h = cfg.sender
@@ -1722,12 +1750,15 @@ private theorem cands_no_audioRetx_of_ne_feedback (cfg : ToldConfig H R ℝ) (p 
       rw [ho] at hx; unfold stepTimer at hx; dsimp only at hx
       rw [ite_eq_left rfl] at hx
       rcases List.mem_append.1 hx with h1 | h1
-      · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
-      · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+      · rcases List.mem_append.1 h1 with h1 | h1
+        · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+        · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+      · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 h1
+        obtain ⟨y', -, rfl⟩ := Option.map_eq_some_iff.1 hd; exact nofun
     | received orig contents br stamp =>
       rw [ho] at hx; unfold stepReceived at hx
       cases contents with
-      | ping _ => rw [List.mem_singleton.1 hx]; exact nofun
+      | ping _ => exact absurd hx List.not_mem_nil
       | pong _ _ _ =>
         unfold receivePong at hx; dsimp only at hx
         simp only [↓reduceIte] at hx
@@ -1793,12 +1824,15 @@ theorem runHost_log_audioRetx_cost (cfg : ToldConfig H R ℝ) (p : ProtocolParam
           | timer =>
             rw [ho] at hz; unfold stepTimer at hz; dsimp only at hz; rw [ite_eq_left rfl] at hz
             rcases List.mem_append.1 hz with h1 | h1
-            · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
-            · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+            · rcases List.mem_append.1 h1 with h1 | h1
+              · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+              · obtain ⟨d, -, rfl⟩ := List.mem_map.1 h1; exact nofun
+            · obtain ⟨d, -, hd⟩ := List.mem_filterMap.1 h1
+              obtain ⟨y', -, rfl⟩ := Option.map_eq_some_iff.1 hd; exact nofun
           | received orig contents br stamp =>
             rw [ho] at hz; unfold stepReceived at hz
             cases contents with
-            | ping _ => rw [List.mem_singleton.1 hz]; exact nofun
+            | ping _ => exact absurd hz List.not_mem_nil
             | pong _ _ _ =>
               unfold receivePong at hz; dsimp only at hz; simp only [↓reduceIte] at hz
               split at hz

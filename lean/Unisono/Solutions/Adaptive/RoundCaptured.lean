@@ -209,7 +209,7 @@ theorem stepHost_capRef_of_ne (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ
   | received origin contents brought stamp =>
     unfold stepReceived
     cases contents with
-    | ping t1 => exact Or.inl rfl
+    | ping t1 => dsimp only; split_ifs <;> exact Or.inl rfl
     | pong t1 t2 t3 =>
       dsimp only
       exact Or.inl (receivePong_capRef cfg p h origin _ now _)
