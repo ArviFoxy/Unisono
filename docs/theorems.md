@@ -760,5 +760,8 @@ rather than a proof about the runtime threads.
      audio lane has room for the blocks that one limiter window can bring; the
      second is not yet proved for the reference parameters. From this the age of
      the capture reference in the real run has one exponential tail for all
-     output samples (`streaming_refAge_expTail`); its mean per unit time is
-     not yet derived from the tail.
+     output samples (`streaming_refAge_expTail`). The sum of a function of the
+     age over the samples with an age beyond a threshold `Λ` then has a mean
+     per unit time that decays like `e^(-α Λ / 2)`, with `α` the rate of the
+     tail (`exists_meanRateLe_refAgeTail`, `measure_lt_coverCount_le`); these
+     are not yet inserted into the cost bound.
