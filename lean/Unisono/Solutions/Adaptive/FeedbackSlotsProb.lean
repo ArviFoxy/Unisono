@@ -39,7 +39,7 @@ namespace Unisono.Solutions.Adaptive
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.StreamingWorld
 open MeasureTheory ProbabilityTheory Filter
 open Unisono.Solutions.Optimal.V2 hiding meanFin varFin shiftCost
-open scoped ENNReal NNReal Topology
+open scoped ENNReal NNReal Topology Unisono.Spec.StreamingWorld.RunMeasurable
 
 /-! ## Events that are unlikely given any pattern of other events -/
 
@@ -388,23 +388,64 @@ theorem slotBound_mono {s W Wd σ : ℝ} (hσ0 : 0 ≤ σ) (hσW : σ ≤ W) :
       push_cast
       linarith
 
+/-- **The messages of a kind in a window** (`windowRule`): those from `a` to `b` with a content in
+`C` that `a` sends at a reading of its clock from `tStart` to before `tStop`. -/
+def windowRule {H : Type} {R : ℕ} (a b : H) (C : Set (Msg H R ℝ × CodedSend))
+    (tStart tStop : Draw H R → ℝ) : SendRule H R (Msg H R ℝ) where
+  host := a
+  dest := b
+  content := C
+  start := tStart
+  stop := tStop
+
+/-- **The first messages of a kind in separate windows are bad independently**
+(`measure_windowRule_subproduct_le`): for windows that do not overlap and a set `A` of jitters
+and drops of probability at most `q`, the probability that an event `F` of the rest of the draw
+holds and the first message of every window of `U` has its jitter and drop in `A` is at most
+`P(F) q ^ U.card`. -/
+theorem measure_windowRule_subproduct_le {H : Type} {R : ℕ} [Finite H] [DecidableEq H]
+    [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] {m : Told H R} {f : Member m}
+    {Ω : Type} [MeasurableSpace Ω] {P : Measure Ω} {D : Ω → Draw H R} (hD : Prior m f P D)
+    {τ : CodedSolution H R (Msg H R ℝ)} (hτ : CodedMeasurableSolution τ) (la : ℕ+)
+    (a b : H) (C : Set (Msg H R ℝ × CodedSend)) {tStart tStop : ℕ → Draw H R → ℝ}
+    (hd : ∀ k, (windowRule a b C (tStart k) (tStop k)).Decided)
+    (hsep : ∀ k₁ k₂, k₁ ≠ k₂ →
+      (∀ d, tStop k₁ d ≤ tStart k₂ d) ∨ ∀ d, tStop k₂ d ≤ tStart k₁ d)
+    {A : Set (ℝ × Bool)} (hA : MeasurableSet A) {q : ℝ≥0∞} (hq : drawLaw f (a, b) A ≤ q)
+    (U : Finset ℕ) {F : Set (Draw H R)} (hF : MaskInvariant F) :
+    P {ω | D ω ∈ F ∧ ∀ k ∈ U,
+        D ω ∈ ((windowRule a b C (tStart k) (tStop k)).message hτ m f la (hd k)).sentIn
+          Set.univ A}
+      ≤ P {ω | D ω ∈ F} * q ^ U.card := by
+  have : Countable (ℕ ×ₗ ℕ) := inferInstanceAs (Countable (ℕ × ℕ))
+  have hbound := measure_chosen_sentIn_le hD (knownAt_sentBefore τ m f la)
+    (fun t => measurable_sentBefore (m := m) (f := f) (la := la) hτ t)
+    (fun d => sentBefore_mono d)
+    (fun k => (windowRule a b C (tStart k) (tStop k)).message hτ m f la (hd k))
+    (fun k₁ k₂ hne t => SendRule.disjoint_message hτ (hd k₁) (hd k₂)
+      (Or.inr (Or.inr (Or.inr ⟨rfl, hsep k₁ k₂ hne⟩))) t)
+    hA (p := fun _ => q) (fun _ => hq) U hF
+  simpa only [Finset.prod_const] using hbound
+
 section Run
 
 variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H] {m : Told H R} {f : Member m}
   {Ω : Type} [MeasurableSpace Ω] {P : Measure Ω} {D : Ω → Draw H R} {world : Ω → World H R}
 
-/-- **In every slot of a run, the link is not idle or the first feedback message is bad**
-(`measure_idle_or_firstBad_le`): the probability is at most the mean of `q` to the power of the
-number of idle slots, where `q` bounds the probability that a message is dropped or has a jitter
-above `J`. -/
+/-- **In every slot of a run, the link is not idle or the first message of a kind is bad**
+(`measure_idle_or_firstBad_le`), for the messages from `a` to `b` with a content in a measurable
+set `C`: the probability is at most the mean of `q` to the power of the number of idle slots,
+where `q` bounds the probability that a message is dropped or has a jitter above `J`. -/
 theorem measure_idle_or_firstBad_le (hD : Prior m f P D)
     (hB : ∀ ω, Builds m f (D ω) (world ω)) (hex : ∀ h, h = m.sender ∨ ∃ r, m.host r = h)
     (lookahead : ℕ+) (c : Weights) (u : ℝ) {adaptTime : ℝ} (hadapt : 0 < adaptTime) (la : ℕ+)
-    (a b : H) {s Wd Wu σ J ρ : ℝ} (hσ0 : 0 ≤ σ) (hσW : σ ≤ Wd + Wu) (hρ0 : 0 ≤ ρ)
+    (a b : H) {C : Set (Msg H R ℝ × CodedSend)}
+    (hC : ∀ [MeasurableSpace H] [DiscreteMeasurableSpace H], MeasurableSet C)
+    {s Wd Wu σ J ρ : ℝ} (hσ0 : 0 ≤ σ) (hσW : σ ≤ Wd + Wu) (hρ0 : 0 ≤ ρ)
     (hρ : f.pktJitterLaw a b (Set.Ioi J) ≤ ENNReal.ofReal ρ) (L : ℕ) :
     P {ω | ∀ k ∈ Finset.range L, ¬ IdleSlot (LaneQueue.path a b (D ω)) s Wd Wu k
         ∨ FirstBad (ToldConfig.ofTold m) (paramsOfTold m lookahead c u adaptTime) (world ω) la
-          (D ω) J a b feedbackContent (s + (k : ℝ) * (Wd + Wu) + Wd)
+          (D ω) J a b C (s + (k : ℝ) * (Wd + Wu) + Wd)
           (s + (k : ℝ) * (Wd + Wu) + Wd + σ)}
       ≤ ∫⁻ ω, ∏ k ∈ Finset.range L,
         (open Classical in if IdleSlot (LaneQueue.path a b (D ω)) s Wd Wu k
@@ -422,10 +463,9 @@ theorem measure_idle_or_firstBad_le (hD : Prior m f P D)
     slotBound_mono hσ0 hσW
   set tStart : ℕ → Draw H R → ℝ := fun k => boundaryReading f φ a (2 * k) with htStart
   set tStop : ℕ → Draw H R → ℝ := fun k => boundaryReading f φ a (2 * k + 1) with htStop
-  have hdec : ∀ k, (feedbackTickRule a b (tStart k) (tStop k)).Decided := fun k =>
-    feedbackTickRule_decided a b (measurable_boundaryReading f hφm a _)
-      (measurable_boundaryReading f hφm a _) (boundaryReading_maskDraw f φ a _)
-      (boundaryReading_maskDraw f φ a _)
+  have hdec : ∀ k, (windowRule a b C (tStart k) (tStop k)).Decided := fun k =>
+    ⟨hC, measurable_boundaryReading f hφm a _, measurable_boundaryReading f hφm a _,
+      boundaryReading_maskDraw f φ a _, boundaryReading_maskDraw f φ a _⟩
   have hlt : ∀ k₁ k₂ : ℕ, k₁ < k₂ → ∀ d, tStop k₁ d ≤ tStart k₂ d := fun k₁ k₂ h d =>
     fifoMax_mono _ (by omega)
   have hsep : ∀ k₁ k₂, k₁ ≠ k₂ →
@@ -435,11 +475,11 @@ theorem measure_idle_or_firstBad_le (hD : Prior m f P D)
   have hA : MeasurableSet (badDraws J) :=
     (measurable_snd (measurableSet_singleton true)).union (measurable_fst measurableSet_Ioi)
   refine measure_forall_not_or_le L (I := fun k => {ω | D ω ∈ idleDraws a b s Wd Wu k})
-    (B := fun k => {ω | FirstBad cfg p (world ω) la (D ω) J a b feedbackContent
+    (B := fun k => {ω | FirstBad cfg p (world ω) la (D ω) J a b C
       (s + (k : ℝ) * (Wd + Wu) + Wd) (s + (k : ℝ) * (Wd + Wu) + Wd + σ)})
     (fun k => hD.aemeasurable.nullMeasurable (measurableSet_idleDraws a b s Wd Wu k))
     fun U _ => ?_
-  have hsub := measure_feedbackTick_subproduct_le hD hτ la a b hdec hsep hA
+  have hsub := measure_windowRule_subproduct_le hD hτ la a b C hdec hsep hA
     (drawLaw_badDraws_le f (a, b) hρ0 hρ) U (maskInvariant_idlePattern a b s Wd Wu L U)
   refine (measure_mono_ae ?_).trans hsub
   filter_upwards [ae_runOfDraw hD hB hex lookahead c u hadapt la] with ω hR
@@ -510,7 +550,8 @@ theorem measure_not_knownBy_le (hD : Prior m f P D) (hB : ∀ ω, Builds m f (D 
   have hq0 : 0 ≤ f.lossProbability (m.host r) m.sender + ρ :=
     add_nonneg (f.lossProbability_nonneg _ _) hρ0
   have h1 := (measure_idle_or_firstBad_le hD hB hex lookahead c u hadapt la (m.host r) m.sender
-    (s := s) (J := J) hσ0 (by linarith : σ ≤ Wd + Wu) hρ0 hρ L).trans
+    (C := feedbackContent) measurableSet_feedbackContent (s := s) (J := J) hσ0
+    (by linarith : σ ≤ Wd + Wu) hρ0 hρ L).trans
     (hidle Wu hWu0 s _ hq0 hq1 L)
   have h2 := hlim s ((L : ℝ) * (Wd + Wu) + (3 * ℓ + f.roundTrip (m.host r) m.sender + J)) ℓ
     (by linarith) hℓ
