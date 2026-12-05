@@ -1398,7 +1398,7 @@ private theorem moments_package_of_expTail_zero [IsProbabilityMeasure P] {X : Ω
      h4 ▸ (integral_sq_mul_indicator_le_of_expTail hX hX0 le_rfl hC.le hα ht0 hE).2⟩⟩
 
 /-- **Uniform `L¹`/`L²`/`L⁴` and rare-event Cauchy–Schwarz bounds on `refAgeFrameDomReal`**
-(predictable reactive message indices `Q`), uniform in `n : ℕ` and `E`. -/
+(message numbers `Q` of the blocks that are sent, `KeptNumbers`), uniform in `n : ℕ` and `E`. -/
 theorem streaming_refAgeFrameDomReal_moments [DecidableEq H] [Countable H]
     {m : Told H R} {f : Member m} {D : Ω → Draw H R} (hD : Prior m f P D) {θ M θj Mj θd Md : ℝ}
     (hsub : MemberSubExp f θ M) (hst : MemberStable f θ M)
@@ -1406,10 +1406,9 @@ theorem streaming_refAgeFrameDomReal_moments [DecidableEq H] [Countable H]
     (hsubC : SubExpLaw f.channelStormLaw θ M) (hstC : f.channelStormRate * (M - 1) ≤ θ)
     (hjit : JitterSubExp f θj Mj) (hdev : SubExpLaw (f.deviceJitterLaw none) θd Md)
     (maxGridLat : ℝ) (lookahead : ℕ+) (r : Fin R) {Q : ℕ → Ω → ℕ}
-    (hQ_pred : ∀ b, IsPredictable (fun ω => nonDropPktVal m.sender (m.host r) (D ω))
-      (fun ω q => ((D ω).dropped m.sender (m.host r) q, (D ω).pktJitter m.sender (m.host r) q))
-      (Q b))
-    (hQ_mono : ∀ b ω, Q b ω < Q (b + 1) ω)
+    (hQ : m.host r ≠ m.sender → KeptNumbers m f r P D Q)
+    (hbuf : capBlockSpanHi m + quietJitterBound m θd Md
+      ≤ ((m.captureBuffer - 1 : ℕ) : ℝ) * capBlockSpanLo m)
     (hQ_meas : ∀ n, AEMeasurable
       (fun ω => refAgeFrameDomReal m f maxGridLat lookahead r (fun b => Q b ω) n (D ω)) P) :
     ∃ C α : ℝ, 0 < C ∧ 0 < α ∧ ∀ n : ℕ,
@@ -1417,7 +1416,7 @@ theorem streaming_refAgeFrameDomReal_moments [DecidableEq H] [Countable H]
         (fun ω => refAgeFrameDomReal m f maxGridLat lookahead r (fun b => Q b ω) n (D ω)) C α := by
   have _ := hD.prob
   obtain ⟨C, α, hC, hα, htail⟩ := streaming_refAgeFrameDom_expTail_real hD hsub hst hsubS hstS
-    hsubC hstC hjit hdev maxGridLat lookahead r hQ_pred hQ_mono
+    hsubC hstC hjit hdev maxGridLat lookahead r hQ hbuf
   exact ⟨C, α, hC, hα, fun n => moments_package_of_expTail_zero (hQ_meas n)
     (Eventually.of_forall fun ω => refAgeFrameDomReal_nonneg m f maxGridLat lookahead r _ n (D ω))
     hC hα (htail n)⟩
@@ -1430,13 +1429,15 @@ theorem streaming_refAgeFrameDomReal_moments_det [DecidableEq H] [Countable H]
     (hsubS : SubExpLaw (f.stormLaw m.sender) θ M) (hstS : f.stormRate m.sender * (M - 1) ≤ θ)
     (hsubC : SubExpLaw f.channelStormLaw θ M) (hstC : f.channelStormRate * (M - 1) ≤ θ)
     (hjit : JitterSubExp f θj Mj) (hdev : SubExpLaw (f.deviceJitterLaw none) θd Md)
-    (maxGridLat : ℝ) (lookahead : ℕ+) (r : Fin R) {Q : ℕ → ℕ} (hQ_mono : ∀ b, Q b < Q (b + 1)) :
+    (maxGridLat : ℝ) (lookahead : ℕ+) (r : Fin R) {Q : ℕ → ℕ} (hQ_mono : ∀ b, Q b < Q (b + 1))
+    (hbuf : capBlockSpanHi m + quietJitterBound m θd Md
+      ≤ ((m.captureBuffer - 1 : ℕ) : ℝ) * capBlockSpanLo m) :
     ∃ C α : ℝ, 0 < C ∧ 0 < α ∧ ∀ n : ℕ,
       ExpTailMomentBounds P (fun ω => refAgeFrameDomReal m f maxGridLat lookahead r Q n (D ω))
         C α :=
   streaming_refAgeFrameDomReal_moments hD hsub hst hsubS hstS hsubC hstC hjit hdev
-    maxGridLat lookahead r (Q := fun b _ => Q b) (fun b => isPredictable_const _ _ (Q b))
-    (fun b _ => hQ_mono b) fun n =>
+    maxGridLat lookahead r (Q := fun b _ => Q b) (fun _ => KeptNumbers.of_predictable
+      hD.split_swap (fun b => isPredictable_const _ _ (Q b)) (fun b _ => hQ_mono b)) hbuf fun n =>
       (measurable_refAgeFrameDomReal m f maxGridLat lookahead r Q n).comp_aemeasurable
         hD.aemeasurable
 
@@ -1452,7 +1453,9 @@ theorem streaming_refAgeFrameDomReal_moments_clusteredLinkPause_det [DecidableEq
     (hb_sub : ∀ i j, SubExpLaw (b i j).measure θ M) (hb_stab : ∀ i j, rate i j * (M - 1) ≤ θ)
     (hjit : JitterSubExp f θj Mj) (hdev : SubExpLaw (f.deviceJitterLaw none) θd Md)
     (maxGridLat : ℝ) (lookahead : ℕ+) (r : Fin R) {Q : ℕ → ℕ}
-    (hQ_mono : ∀ blk, Q blk < Q (blk + 1)) :
+    (hQ_mono : ∀ blk, Q blk < Q (blk + 1))
+    (hbuf : capBlockSpanHi m + quietJitterBound m θd Md
+      ≤ ((m.captureBuffer - 1 : ℕ) : ℝ) * capBlockSpanLo m) :
     ∃ C α : ℝ, 0 < C ∧ 0 < α ∧ ∀ n : ℕ,
       ExpTailMomentBounds P
         (fun ω => refAgeFrameDomReal m (f.withClusteredLinkPause rate hrate b hload)
@@ -1460,7 +1463,7 @@ theorem streaming_refAgeFrameDomReal_moments_clusteredLinkPause_det [DecidableEq
   streaming_refAgeFrameDomReal_moments_det hD
     (memberSubExp_withClusteredLinkPause hsub rate hrate b hload hb_sub)
     ⟨hst.host, hb_stab, hst.outage⟩ hsubS hstS hsubC hstC
-    ⟨hjit.tx, hjit.rx, hjit.link, hjit.pkt⟩ hdev maxGridLat lookahead r hQ_mono
+    ⟨hjit.tx, hjit.rx, hjit.link, hjit.pkt⟩ hdev maxGridLat lookahead r hQ_mono hbuf
 
 /-- **Sample-level deterministic-index uniform `L¹`/`L²`/`L⁴` and rare-event Cauchy–Schwarz bounds
 on `DeliveryAgeTail.refAgeDom`** (uniform in output sample `k : ℕ`). -/
@@ -1470,12 +1473,14 @@ theorem streaming_refAgeDom_moments_det [DecidableEq H] [Countable H]
     (hsubS : SubExpLaw (f.stormLaw m.sender) θ M) (hstS : f.stormRate m.sender * (M - 1) ≤ θ)
     (hsubC : SubExpLaw f.channelStormLaw θ M) (hstC : f.channelStormRate * (M - 1) ≤ θ)
     (hjit : JitterSubExp f θj Mj) (hdev : SubExpLaw (f.deviceJitterLaw none) θd Md)
-    (r : Fin R) {Q : ℕ → ℕ} (hQ_mono : ∀ b, Q b < Q (b + 1)) :
+    (r : Fin R) {Q : ℕ → ℕ} (hQ_mono : ∀ b, Q b < Q (b + 1))
+    (hbuf : capBlockSpanHi m + quietJitterBound m θd Md
+      ≤ ((m.captureBuffer - 1 : ℕ) : ℝ) * capBlockSpanLo m) :
     ∃ C α : ℝ, 0 < C ∧ 0 < α ∧ ∀ k : ℕ,
       ExpTailMomentBounds P (fun ω => refAgeDom m f r Q k (D ω)) C α := by
   have _ := hD.prob
   obtain ⟨C, α, hC, hα, htail⟩ := streaming_refAgeDom_expTail_det hD hsub hst hsubS hstS
-    hsubC hstC hjit hdev r hQ_mono
+    hsubC hstC hjit hdev r hQ_mono hbuf
   exact ⟨C, α, hC, hα, fun k => moments_package_of_expTail_zero
     ((measurable_refAgeDom m f r Q k).comp_aemeasurable hD.aemeasurable)
     (Eventually.of_forall fun ω => refAgeDom_nonneg m f r Q k (D ω)) hC hα (htail k)⟩

@@ -67,6 +67,36 @@ structure RegimeRefAgeWitness (reg : RegimeLayout) (θ M θj Mj θd Md : ℝ) : 
   chanStab : (mkRegimeMember reg).channelStormRate * (M - 1) ≤ θ
   jitter : JitterSubExp (mkRegimeMember reg) θj Mj
   dev : SubExpLaw ((mkRegimeMember reg).deviceJitterLaw none) θd Md
+  /-- The capture buffer holds a block for the time a handover can be late. -/
+  buffer : capBlockSpanHi reg.told + quietJitterBound reg.told θd Md
+    ≤ ((reg.told.captureBuffer - 1 : ℕ) : ℝ) * capBlockSpanLo reg.told
+
+/-- **The capture buffer of every deployment is large enough**: one capture block lasts about
+`10.7 ms`, the allowance for a late handover is below `1 ms`, and the buffer holds `16`
+blocks. -/
+theorem regime_captureBuffer (reg : RegimeLayout) :
+    capBlockSpanHi reg.told + quietJitterBound reg.told 10000 2
+      ≤ ((reg.told.captureBuffer - 1 : ℕ) : ℝ) * capBlockSpanLo reg.told := by
+  have hLo : capBlockSpanLo reg.told
+      = Real.exp (-(1 / 20000 : ℝ)) * (((512 : ℕ) : ℝ) / 48000) := rfl
+  have hHi : capBlockSpanHi reg.told
+      = Real.exp (1 / 20000 : ℝ) * (((512 : ℕ) : ℝ) / 48000) := rfl
+  have hN : ((reg.told.captureBuffer - 1 : ℕ) : ℝ) = 15 := by
+    have h16 : reg.told.captureBuffer = 16 := rfl
+    rw [h16]; norm_num
+  have hE : 0 < Real.exp (1 / 20000 : ℝ) := Real.exp_pos _
+  have hneg : Real.exp (-(1 / 20000 : ℝ)) = (Real.exp (1 / 20000 : ℝ))⁻¹ := Real.exp_neg _
+  have hlow : (19999 / 20000 : ℝ) ≤ (Real.exp (1 / 20000 : ℝ))⁻¹ := by
+    rw [← hneg]; linarith [Real.add_one_le_exp (-(1 / 20000 : ℝ))]
+  have hup : Real.exp (1 / 20000 : ℝ) ≤ 20000 / 19999 := by
+    have h := mul_le_mul_of_nonneg_left hlow hE.le
+    rw [mul_inv_cancel₀ hE.ne'] at h
+    linarith
+  have hq := quietJitterBound_le reg.told (θd := 10000) (Md := 2) (by norm_num) (by norm_num)
+    (by rw [hLo, hneg]; push_cast; linarith)
+  rw [hHi, hLo, hN, hneg]
+  push_cast
+  linarith
 
 private theorem mkRegimeRefAgeWitness (reg : RegimeLayout) {θ θj : ℝ} (hθ : 0 < θ) (hθj : 0 < θj)
     (hh : ∀ h, 2 * θ ≤ (reg.host h).pause.rate₁ ∧ 2 * θ ≤ (reg.host h).pause.rate₂
@@ -98,6 +128,7 @@ private theorem mkRegimeRefAgeWitness (reg : RegimeLayout) {θ θj : ℝ} (hθ :
     fun i j => durationLaw_subExp_two hθj (hl i j).2.2.2.2.2.2.2.2.1 (hl i j).2.2.2.2.2.2.2.2.2⟩
   dev := durationLaw_subExp_two (by norm_num) (by norm_num [requestJitter, DurationLaw.exponential])
     (by norm_num [requestJitter, DurationLaw.exponential])
+  buffer := regime_captureBuffer reg
 
 /-- Instantiate `streaming_refAgeFrameDomReal_moments_det` directly from a `RegimeRefAgeWitness`. -/
 theorem RegimeRefAgeWitness.refAgeFrameDomReal_moments_det {reg : RegimeLayout}
@@ -108,7 +139,7 @@ theorem RegimeRefAgeWitness.refAgeFrameDomReal_moments_det {reg : RegimeLayout}
     ∃ C α : ℝ, 0 < C ∧ 0 < α ∧ ∀ n : ℕ, ExpTailMomentBounds P (fun ω =>
       refAgeFrameDomReal reg.told (mkRegimeMember reg) maxGridLat lookahead r Q n (D ω)) C α :=
   streaming_refAgeFrameDomReal_moments_det hD W.subExp W.stable W.stormSub W.stormStab
-    W.chanSub W.chanStab W.jitter W.dev maxGridLat lookahead r hQ_mono
+    W.chanSub W.chanStab W.jitter W.dev maxGridLat lookahead r hQ_mono W.buffer
 
 /-- Instantiate `streaming_refAgeDom_moments_det` directly from a `RegimeRefAgeWitness`. -/
 theorem RegimeRefAgeWitness.refAgeDom_moments_det {reg : RegimeLayout}
@@ -119,7 +150,7 @@ theorem RegimeRefAgeWitness.refAgeDom_moments_det {reg : RegimeLayout}
     ∃ C α : ℝ, 0 < C ∧ 0 < α ∧ ∀ k : ℕ,
       ExpTailMomentBounds P (fun ω => refAgeDom reg.told (mkRegimeMember reg) r Q k (D ω)) C α :=
   streaming_refAgeDom_moments_det hD W.subExp W.stable W.stormSub W.stormStab
-    W.chanSub W.chanStab W.jitter W.dev r hQ_mono
+    W.chanSub W.chanStab W.jitter W.dev r hQ_mono W.buffer
 
 /-- Sub-exponential reference-age witness for `wiredLan`. -/
 theorem wiredLan_refAgeWitness : RegimeRefAgeWitness wiredLan 5 2 2500 2 10000 2 := by
@@ -289,7 +320,7 @@ theorem clusteredWifi_clusteredLinkPause_refAgeFrameDomReal_moments_det {Ω : Ty
     (fun _ _ => (clusteredWifiLinkPauseBurst_subExp (by norm_num) (by norm_num)).mono_M
       (by norm_num))
     (fun _ _ => by norm_num) clusteredWifi_refAgeWitness.jitter clusteredWifi_refAgeWitness.dev
-    maxGridLat lookahead r hQ
+    maxGridLat lookahead r hQ clusteredWifi_refAgeWitness.buffer
 
 end DirectMomentInstantiations
 
@@ -370,7 +401,7 @@ theorem algo_refAge_le_of_capBlockDelivAtM [DecidableEq H] [Fintype H]
     (hB : Builds m f d w) (hd : d.Regular f) (hs : d.Shaped f)
     (la : ℕ+) (c : Weights) (u adaptTime : ℝ) {r : Fin R} {Q : ℕ → ℕ}
     {s b_out b_cap k ref : ℕ} {refRead tgt t_deliv : ℝ}
-    (hEmit : w.host r ≠ m.sender →
+    (hEmit : w.host r ≠ m.sender → capBlockKeptM m f b_cap d →
       HandoverEmitsAudio m la c u adaptTime w (w.host r) b_cap (Q b_cap))
     (hE : earliest (((adaptiveCodedSolutionOfTold m la c u adaptTime).states w la s).toState.key w)
       ((adaptiveCodedSolutionOfTold m la c u adaptTime).states w la s).toState.due
@@ -395,10 +426,14 @@ theorem algo_refAge_le_of_capBlockDelivAtM [DecidableEq H] [Fintype H]
     · left; refine ⟨hloc, coded_handed_lt_of_time_lt _ w la hE ?_⟩
       unfold capBlockDelivAtM at hdeliv; rw [ite_eq_left (hhost.symm.trans hloc)] at hdeliv
       rw [htimes.2.2.1 b_cap, Option.some.inj hdeliv]; exact hlt
-    · right; refine ⟨hloc, audioArrivedBefore_of_handoverEmitsAudio hB hd hs la c u adaptTime
-        (hEmit hloc) hE ?_ hlt⟩
-      unfold capBlockDelivAtM at hdeliv
-      rwa [ite_eq_right (fun h => hloc (hhost.trans h))] at hdeliv
+    · unfold capBlockDelivAtM at hdeliv
+      rw [ite_eq_right (fun h => hloc (hhost.trans h))] at hdeliv
+      by_cases hk : capBlockKeptM m f b_cap d
+      · rw [ite_eq_left hk] at hdeliv
+        exact Or.inr ⟨hloc, audioArrivedBefore_of_handoverEmitsAudio hB hd hs la c u adaptTime
+          (hEmit hloc hk) hE hdeliv hlt⟩
+      · rw [ite_eq_right hk] at hdeliv
+        exact absurd hdeliv (by simp)
   have hcb : (ToldConfig.ofTold m).capBlock = m.devBlockSize none :=
     Nat.max_eq_right (m.devBlockSize_pos none)
   simpa only [hcb] using
@@ -412,7 +447,7 @@ theorem algo_refAge_le_refAgeDom [DecidableEq H] [Fintype H]
     (hB : Builds m f d w) (hd : d.Regular f) (hs : d.Shaped f)
     (la : ℕ+) (c : Weights) (u adaptTime : ℝ) {r : Fin R} {Q : ℕ → ℕ}
     {s b_out k ref : ℕ} {refRead tgt : ℝ}
-    (hEmit : ∀ b_cap, w.host r ≠ m.sender →
+    (hEmit : ∀ b_cap, w.host r ≠ m.sender → capBlockKeptM m f b_cap d →
       HandoverEmitsAudio m la c u adaptTime w (w.host r) b_cap (Q b_cap))
     (hk : k ∈ (w.speaker r).block b_out)
     (hE : earliest (((adaptiveCodedSolutionOfTold m la c u adaptTime).states w la s).toState.key w)
@@ -532,7 +567,7 @@ theorem algo_refAge_le_refAgeFrameDomReal [DecidableEq H] [Fintype H]
     (la : ℕ+) (c : Weights) (u adaptTime maxGridLat : ℝ) {r : Fin R} {Q : ℕ → ℕ}
     {k n s b_out ref : ℕ} {refRead tgt : ℝ}
     (hmaxLat : (paramsOfTold m la c u adaptTime).maxLat ≤ maxGridLat)
-    (hEmit : ∀ b_cap, w.host r ≠ m.sender →
+    (hEmit : ∀ b_cap, w.host r ≠ m.sender → capBlockKeptM m f b_cap d →
       HandoverEmitsAudio m la c u adaptTime w (w.host r) b_cap (Q b_cap))
     (hcov : Covers ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays w la r) k n)
     (hk : k ∈ (w.speaker r).block b_out)
@@ -651,7 +686,7 @@ theorem algo_refAge_le_refAgeFrameDomReal_fecOne [DecidableEq H] [Fintype H]
     {k n s b_out ref : ℕ} {refRead tgt : ℝ}
     (hfec : ((paramsOfTold m la c u adaptTime).fecK : ℕ) = 1)
     (hmaxLat : (paramsOfTold m la c u adaptTime).maxLat ≤ maxGridLat)
-    (hEmit : ∀ b_cap, w.host r ≠ m.sender →
+    (hEmit : ∀ b_cap, w.host r ≠ m.sender → capBlockKeptM m f b_cap d →
       HandoverEmitsAudio m la c u adaptTime w (w.host r) b_cap (Q b_cap))
     (hcov : Covers ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays w la r) k n)
     (hk : k ∈ (w.speaker r).block b_out)
@@ -676,7 +711,7 @@ theorem algo_sampleLatency_le_refAgeFrameDomReal [DecidableEq H] [Fintype H]
     (la : ℕ+) (c : Weights) (u adaptTime maxGridLat : ℝ) {r : Fin R} {Q : ℕ → ℕ}
     {k n : ℕ} {x : ℝ}
     (hmaxLat : (paramsOfTold m la c u adaptTime).maxLat ≤ maxGridLat)
-    (hEmit : ∀ b_cap, w.host r ≠ m.sender →
+    (hEmit : ∀ b_cap, w.host r ≠ m.sender → capBlockKeptM m f b_cap d →
       HandoverEmitsAudio m la c u adaptTime w (w.host r) b_cap (Q b_cap))
     (hcov : Covers ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays w la r) k n)
     (hx : (adaptiveCodedSolutionOfTold m la c u adaptTime).plays w la r k = some x)
