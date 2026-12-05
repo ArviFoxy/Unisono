@@ -1832,7 +1832,7 @@ theorem drawOfSubsetParts_outAtM [DecidableEq H] {m : Told H R} (f : Member m)
 
 /-- **Zero-arrival lower bound for compound-Poisson `pauseLaw`:**
 `ENNReal.ofReal (Real.exp (-(count : ℝ))) ≤ pauseLaw count F {0}`. -/
-private theorem pauseLaw_singleton_zero_ge (count : ℝ≥0) (F : Measure ℝ) :
+theorem pauseLaw_singleton_zero_ge (count : ℝ≥0) (F : Measure ℝ) :
     ENNReal.ofReal (Real.exp (-(count : ℝ))) ≤ GenerativeWorld.pauseLaw count F {0} := by
   have h1 := Measure.le_sum
     (fun n : ℕ => poissonMeasure count {n} • GenerativeWorld.sumLaw F n) 0 {0}
@@ -2290,7 +2290,7 @@ private theorem fixedCap_dev_past_indep {Ω : Type*} [MeasurableSpace Ω] {P : M
 
 /-- Helper 2 for Foster–Lyapunov: one-step exponential drift bound for a single episode
 queue coordinate at half tilt `θ / 2`. -/
-private theorem fixedCap_ep_coord_drift {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+theorem fixedCap_ep_coord_drift {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
     {rate θ M M' δ W_drain W_step : ℝ} {μ : Measure ℝ} {X : Ω → ℝ → ℝ}
     (hX : EpisodeProcess rate μ X P) (hμ : SubExpLaw μ θ M) (hst : rate * (M - 1) ≤ θ)
     (hμ' : SubExpLaw μ (θ / 2) M') (hδ_pos : 0 < δ) (hδi : δ ≤ θ / 2 - rate * (M' - 1))
@@ -2370,7 +2370,7 @@ private theorem fixedCap_ep_coord_drift {Ω : Type*} [MeasurableSpace Ω] {P : M
 /-- Helper 3 for Foster–Lyapunov: deterministic zero-backlog inference when a monotone
 right-continuous path starts with `backlogM X t_prev ≤ W_drain` and has zero arrivals on
 `[t_prev, t_cur]`. -/
-private theorem backlogM_eq_zero_of_no_arrivals {X : ℝ → ℝ} (hmono : Monotone X)
+theorem backlogM_eq_zero_of_no_arrivals {X : ℝ → ℝ} (hmono : Monotone X)
     (hright : ∀ u, ContinuousWithinAt X (Set.Ici u) u) {t_prev t_cur W_drain q : ℝ}
     (hB0 : backlogM X t_prev ≤ W_drain) (hΔ0 : X t_cur - X t_prev = 0)
     (hq_ge : t_prev + W_drain ≤ q) (hq_le : q ≤ t_cur) (hWd : 0 ≤ W_drain) :
@@ -2408,7 +2408,7 @@ private theorem backlogM_eq_zero_of_no_arrivals {X : ℝ → ℝ} (hmono : Monot
   linarith
 
 /-- Helper 4 for Foster–Lyapunov: measurable episode-summary projection on a path `ℝ → ℝ`. -/
-private def epPathSummary (t₀ W_step : ℝ) (k : ℕ) (x : ℝ → ℝ) :
+def epPathSummary (t₀ W_step : ℝ) (k : ℕ) (x : ℝ → ℝ) :
     (ℝ × (Fin k → ℝ × ℝ)) × (ℝ × ℝ) :=
   ((⨆ q : {q : ℚ // 0 ≤ q}, x t₀ - x (t₀ - (q.1 : ℚ)) - (q.1 : ℚ),
     fun j : Fin k =>
@@ -2419,7 +2419,7 @@ private def epPathSummary (t₀ W_step : ℝ) (k : ℕ) (x : ℝ → ℝ) :
     let tc := t₀ + ((k + 1 : ℕ) : ℝ) * W_step
     (x tc - x tp, ⨆ q : WindowOffset W_step, x tc - x (tc - (q.1 : ℚ)) - (q.1 : ℚ))))
 
-private theorem measurable_epPathSummary (t₀ W_step : ℝ) (k : ℕ) :
+theorem measurable_epPathSummary (t₀ W_step : ℝ) (k : ℕ) :
     Measurable (epPathSummary t₀ W_step k) := by
   unfold epPathSummary
   refine ((Measurable.iSup fun q : {q : ℚ // 0 ≤ q} =>
@@ -2437,7 +2437,7 @@ private theorem measurable_epPathSummary (t₀ W_step : ℝ) (k : ℕ) :
       ((measurable_pi_apply (t₀ + ((k + 1 : ℕ) : ℝ) * W_step)).sub
         (measurable_pi_apply (t₀ + ((k + 1 : ℕ) : ℝ) * W_step - (q.1 : ℚ)))).sub_const _))
 
-private theorem epPathSummary_eq {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+theorem epPathSummary_eq {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
     {rate : ℝ} {μ : Measure ℝ} {X : Ω → ℝ → ℝ} (hX : EpisodeProcess rate μ X P)
     (t₀ : ℝ) {W_step : ℝ} (hW : 0 ≤ W_step) (k : ℕ) (ω : Ω) :
     epPathSummary t₀ W_step k (X ω) =
@@ -2452,7 +2452,7 @@ private theorem epPathSummary_eq {Ω : Type*} [MeasurableSpace Ω] {P : Measure 
     (Prod.ext rfl (backlogH_eq_iSup (hX.monotone ω) (hX.rightContinuous ω) hW _).symm)
 
 /-- Helper 5 for Foster–Lyapunov: algebra for the 2-case Lyapunov contraction inequality. -/
-private theorem lyapunov_drift_combine {ε R_thr p_succ S_z : ℝ}
+theorem lyapunov_drift_combine {ε R_thr p_succ S_z : ℝ}
     (hε : ε = p_succ / R_thr) (hR : 0 < R_thr) (hp : 0 < p_succ) (hp2 : p_succ ≤ 1 / 2)
     (hS_pos : 0 < S_z) {A B : ℝ≥0∞}
     (hB : B ≤ ENNReal.ofReal (1 / 4) * ENNReal.ofReal (ε * S_z) + ENNReal.ofReal (p_succ / 4))
