@@ -32,7 +32,9 @@ its structural and algebraic properties.
   one-way minimum selection (`oneWayMinEst`), preserving 1-RTT instant bootstrap
   (`oneWayMinEst_singleton`) while decoupling forward and reverse jitter (4-exponential minimum per
   direction instead of 8-exponential joint RTT), eliminating directional bias under asymmetric
-  jitter, and rejecting pauses and storms. Relayed `.edgeReport`s preserve `refTime` verbatim.
+  jitter, and rejecting pauses and storms. A host reports its estimate of a link to another host
+  with its own clock reading; the sender moves that reading to its own clock with its own
+  estimate of the reporter's offset, and keeps the newest estimate of each pair.
   `blueSolve` weights links by exact told split precision
   `(2 * pairShape + 1) * measuredEdgeWeight` and solves the grounded Laplacian via
   `ExactLaplacian.exactGraphBlue`.
@@ -1161,8 +1163,15 @@ def stepReceived (toNat : K → ℕ) (cfg : ToldConfig H R K) (p : ProtocolParam
       let res := receivePong cfg p h origin st0 now ⟨t1, t2, t3, stamp⟩
       ⟨res.1, res.2, [], []⟩
   | .edgeReport peer e =>
-      if h = cfg.sender ∧ origin ≠ peer ∧ 0 < e.minRtt then
-        let edges := setEdge st0.edges origin peer e
+      -- The reporter dates its estimate by its own clock. The sender moves that reading to its
+      -- own clock with its own estimate of the reporter's offset, never to after `now`, and keeps
+      -- the estimate only when it is not older than the one it holds for the pair.
+      let ref := min now (e.refTime
+        - ((edgeLookup st0.edges cfg.sender origin).map fun eo => eo.offsetAt now).getD 0)
+      if h = cfg.sender ∧ origin ≠ peer ∧ peer ≠ cfg.sender ∧ 0 < e.minRtt
+          ∧ (edgeLookup st0.edges cfg.sender origin).isSome
+          ∧ ((edgeLookup st0.edges origin peer).all fun old => decide (old.refTime ≤ ref)) then
+        let edges := setEdge st0.edges origin peer ⟨e.off, e.slope, ref, e.minRtt⟩
         ⟨{ st0 with edges, blue := blueSolve cfg p edges now, blueRef := now }, [], [], []⟩
       else ⟨st0, [], [], []⟩
   | .sync info => ⟨if h = cfg.sender then st0 else applySync st0 info, [], [], []⟩
@@ -1183,8 +1192,8 @@ prunes stale edges, solves precision-weighted Graph-BLUE, ends round `epochId` o
 captured since it began last `(epochId + 1) * adaptTime` at the nominal rate (then choosing
 `levels` by `chooseCumLevels` for the blocks captured and the statistics reported so far), and
 broadcasts
-`.sync`; at non-senders relays peer edges with
-sender-clock `refTime` (once `ready`) and sends the cumulative statistics on `.timerFeedback`. -/
+`.sync`; at non-senders reports the estimates of the links to the other hosts, dated by the
+host's own clock (once `ready`), and sends the cumulative statistics on `.timerFeedback`. -/
 def stepTimer (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H) (st : HostState H R K)
     (now : K) : Outcome H R K :=
   let pings := (cfg.peers h).map fun d => (d, Msg.ping now)
@@ -1206,8 +1215,7 @@ def stepTimer (cfg : ToldConfig H R K) (p : ProtocolParams K) (h : H) (st : Host
     let reports := if st.ready then
         (cfg.peers h).filterMap fun d =>
           if d = cfg.sender then none else (peerEdge p now (st.probes d)).map fun e =>
-            let refSender := e.refTime - offsetFromSender cfg h st e.refTime
-            (cfg.sender, Msg.edgeReport d ⟨e.off, e.slope, refSender, e.minRtt⟩)
+            (cfg.sender, Msg.edgeReport d e)
       else []
     let spks := cfg.speakersOn h
     let hasStats := spks.any fun r => 0 < (st.epochStats r).total
@@ -1618,7 +1626,7 @@ def ratSqrt (q : ℚ) : ℚ :=
 2. Delivering that 1-RTT `.sync` + audio block to remote host `true` immediately enables playback
    on the very first block request, while an un-synced host still mutes (`muted.2.plays = []`).
 3. A second pong 21 s later seamlessly upgrades to two-window tracking with zero residual.
-4. Relayed `.edgeReport` preserves `est.refTime` verbatim (not overwritten with `now`).
+4. An `.edgeReport` about the sender's own link is ignored: the sender measures that itself.
 5. Sender's own speaker plays via LQR + pause-gated device filter, and `deriveLqrGains` produces
    gains strictly inside `(0, 1)`. -/
 theorem stepHost_rat_smoke :
@@ -1658,7 +1666,7 @@ theorem stepHost_rat_smoke :
       ∧ remotePlay.2.plays ≠ []
       ∧ muted.2.plays = []
       ∧ own.2.plays = [(0, 1), (1, 201 / 100)]
-      ∧ (edgeLookup relay.1.edges true false).map EdgeEst.refTime = some 12
+      ∧ relay.1.edges = []
       ∧ 0 < posGains.1 ∧ posGains.1 < 1
       ∧ 0 < posGains.2 ∧ posGains.2 < 1 := by
   decide +kernel

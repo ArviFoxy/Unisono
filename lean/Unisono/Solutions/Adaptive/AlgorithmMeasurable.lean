@@ -2227,23 +2227,76 @@ theorem measurable_receiveFeedback {H : Type} {R : ℕ} {β : Type*}
     · simp only [hc, ite_false]
   · simp only [Bool.eq_false_iff.2 hp, Bool.false_eq_true, ↓reduceIte]
 
+private theorem measurable_edgeLookup_var {H : Type} {β : Type*}
+    [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H]
+    [MeasurableSpace β] {edges : β → List (H × H × EdgeEst ℝ)} (hedges : Measurable edges)
+    {u v : β → H} (hu : Measurable u) (hv : Measurable v) :
+    Measurable fun x => edgeLookup (edges x) (u x) (v x) :=
+  (measurable_from_prod_countable_left
+    (f := fun q : β × H => edgeLookup (edges q.1) q.2 (v q.1))
+    fun u0 => measurable_edgeLookup_right hedges u0 hv).comp (measurable_id.prodMk hu)
+
 private theorem measurable_stepReceived_edge {H : Type} {R : ℕ} {β : Type*}
     [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H]
     [MeasurableSpace β] (cfg : ToldConfig H R ℝ) (p : ProtocolParams ℝ) (h : H)
     {st0 : β → HostState H R ℝ} {now : β → ℝ} {origin : β → H}
     (hst0 : Measurable st0) (hnow : Measurable now) (horigin : Measurable origin) :
     Measurable fun q : β × (H × EdgeEst ℝ) =>
-      if h = cfg.sender ∧ origin q.1 ≠ q.2.1 ∧ 0 < q.2.2.minRtt then
-        let edges := setEdge (st0 q.1).edges (origin q.1) q.2.1 q.2.2
+      let ref := min (now q.1) (q.2.2.refTime
+        - ((edgeLookup (st0 q.1).edges cfg.sender (origin q.1)).map
+            fun eo => eo.offsetAt (now q.1)).getD 0)
+      if h = cfg.sender ∧ origin q.1 ≠ q.2.1 ∧ q.2.1 ≠ cfg.sender ∧ 0 < q.2.2.minRtt
+          ∧ (edgeLookup (st0 q.1).edges cfg.sender (origin q.1)).isSome
+          ∧ ((edgeLookup (st0 q.1).edges (origin q.1) q.2.1).all
+              fun old => decide (old.refTime ≤ ref)) then
+        let edges := setEdge (st0 q.1).edges (origin q.1) q.2.1
+          ⟨q.2.2.off, q.2.2.slope, ref, q.2.2.minRtt⟩
         (⟨{ st0 q.1 with edges, blue := blueSolve cfg p edges (now q.1),
                          blueRef := now q.1 }, [], [], []⟩ : Outcome H R ℝ)
-      else ⟨st0 q.1, [], [], []⟩ :=
-  Measurable.ite
+      else ⟨st0 q.1, [], [], []⟩ := by
+  have hedges : Measurable fun q : β × (H × EdgeEst ℝ) => (st0 q.1).edges :=
+    (hs_edges.comp hst0).comp measurable_fst
+  have hlookS : Measurable fun q : β × (H × EdgeEst ℝ) =>
+      edgeLookup (st0 q.1).edges cfg.sender (origin q.1) :=
+    measurable_edgeLookup_right hedges cfg.sender (horigin.comp measurable_fst)
+  have href : Measurable fun q : β × (H × EdgeEst ℝ) =>
+      min (now q.1) (q.2.2.refTime
+        - ((edgeLookup (st0 q.1).edges cfg.sender (origin q.1)).map
+            fun eo => eo.offsetAt (now q.1)).getD 0) :=
+    (hnow.comp measurable_fst).min ((ee_ref.comp measurable_snd.snd).sub
+      (measurable_option_getD measurable_const (measurable_option_map
+        (ee_offsetAt.comp (measurable_snd.prodMk
+          (hnow.comp (measurable_fst.comp measurable_fst)))) hlookS)))
+  have hall : Measurable fun q : β × (H × EdgeEst ℝ) =>
+      (edgeLookup (st0 q.1).edges (origin q.1) q.2.1).all fun old =>
+        decide (old.refTime ≤ min (now q.1) (q.2.2.refTime
+          - ((edgeLookup (st0 q.1).edges cfg.sender (origin q.1)).map
+              fun eo => eo.offsetAt (now q.1)).getD 0)) := by
+    rw [show (fun q : β × (H × EdgeEst ℝ) =>
+        (edgeLookup (st0 q.1).edges (origin q.1) q.2.1).all fun old =>
+          decide (old.refTime ≤ min (now q.1) (q.2.2.refTime
+            - ((edgeLookup (st0 q.1).edges cfg.sender (origin q.1)).map
+                fun eo => eo.offsetAt (now q.1)).getD 0)))
+      = fun q => (edgeLookup (st0 q.1).edges (origin q.1) q.2.1).elim true fun old =>
+          decide (old.refTime ≤ min (now q.1) (q.2.2.refTime
+            - ((edgeLookup (st0 q.1).edges cfg.sender (origin q.1)).map
+                fun eo => eo.offsetAt (now q.1)).getD 0)) by
+      funext q; cases edgeLookup (st0 q.1).edges (origin q.1) q.2.1 <;> rfl]
+    exact measurable_option_elim measurable_const
+      (measurable_decide (measurableSet_le (ee_ref.comp measurable_snd)
+        (href.comp measurable_fst)))
+      (measurable_edgeLookup_var hedges (horigin.comp measurable_fst) measurable_snd.fst)
+  exact Measurable.ite
     ((MeasurableSet.const _).inter
       (((measurableSet_eq_countable (horigin.comp measurable_fst) measurable_snd.fst).compl).inter
-        (measurableSet_lt measurable_const (ee_rtt.comp measurable_snd.snd))))
+        (((measurableSet_eq_countable measurable_snd.fst measurable_const).compl).inter
+          ((measurableSet_lt measurable_const (ee_rtt.comp measurable_snd.snd)).inter
+            (((measurableSet_singleton true).preimage (measurable_option_isSome hlookS)).inter
+              ((measurableSet_singleton true).preimage hall))))))
     (out_mk (hs_setBlue cfg p (hst0.comp measurable_fst) (hnow.comp measurable_fst)
-        (horigin.comp measurable_fst) measurable_snd.fst measurable_snd.snd)
+        (horigin.comp measurable_fst) measurable_snd.fst
+        (ee_mk (ee_off.comp measurable_snd.snd) (ee_slope.comp measurable_snd.snd) href
+          (ee_rtt.comp measurable_snd.snd)))
       measurable_const measurable_const measurable_const)
     (out_mk (hst0.comp measurable_fst) measurable_const measurable_const measurable_const)
 
@@ -2274,8 +2327,16 @@ theorem measurable_stepReceived {H : Type} {R : ℕ} {β : Type*}
           (fun t =>
             let res := receivePong cfg p h (origin x) (st0 x) (now x) ⟨t.1, t.2.1, t.2.2, stamp x⟩
             ⟨res.1, res.2, [], []⟩)
-          (fun pe => if h = cfg.sender ∧ origin x ≠ pe.1 ∧ 0 < pe.2.minRtt then
-              let edges := setEdge (st0 x).edges (origin x) pe.1 pe.2
+          (fun pe =>
+            let ref := min (now x) (pe.2.refTime
+              - ((edgeLookup (st0 x).edges cfg.sender (origin x)).map
+                  fun eo => eo.offsetAt (now x)).getD 0)
+            if h = cfg.sender ∧ origin x ≠ pe.1 ∧ pe.1 ≠ cfg.sender ∧ 0 < pe.2.minRtt
+                ∧ (edgeLookup (st0 x).edges cfg.sender (origin x)).isSome
+                ∧ ((edgeLookup (st0 x).edges (origin x) pe.1).all
+                    fun old => decide (old.refTime ≤ ref)) then
+              let edges := setEdge (st0 x).edges (origin x) pe.1
+                ⟨pe.2.off, pe.2.slope, ref, pe.2.minRtt⟩
               ⟨{ st0 x with edges, blue := blueSolve cfg p edges (now x),
                             blueRef := now x }, [], [], []⟩
             else ⟨st0 x, [], [], []⟩)
@@ -2394,23 +2455,15 @@ theorem measurable_stepTimer {H : Type} {R : ℕ} {β : Type*}
           (cfg.peers h).filterMap fun d =>
             if d = cfg.sender then none
             else (peerEdge p (now x) ((st x).probes d)).map fun e =>
-              let refSender := e.refTime - offsetFromSender cfg h (st x) e.refTime
-              (cfg.sender, (Msg.edgeReport d ⟨e.off, e.slope, refSender, e.minRtt⟩ : Msg H R ℝ))
+              (cfg.sender, (Msg.edgeReport d e : Msg H R ℝ))
         else [] := by
       refine measurable_cond (hs_ready.comp hst) ?_ measurable_const
       refine measurable_const_list_filterMap (cfg.peers h) fun d => ?_
       by_cases hd : d = cfg.sender
       · simp only [hd, ↓reduceIte]; exact measurable_const
       · simp only [hd, ↓reduceIte]
-        have href : Measurable fun q : β × EdgeEst ℝ =>
-            q.2.refTime - offsetFromSender cfg h (st q.1) q.2.refTime :=
-          (ee_ref.comp measurable_snd).sub
-            (measurable_offsetFromSender cfg h (hst.comp measurable_fst)
-              (ee_ref.comp measurable_snd))
         exact measurable_option_map
-          (measurable_const.prodMk (msg_edgeReport measurable_const
-            (ee_mk (ee_off.comp measurable_snd) (ee_slope.comp measurable_snd) href
-              (ee_rtt.comp measurable_snd))))
+          (measurable_const.prodMk (msg_edgeReport measurable_const measurable_snd))
           (measurable_peerEdge p hnow ((measurable_pi_apply d).comp (hs_probes.comp hst)))
     let spks := cfg.speakersOn h
     have hhasStats : Measurable fun x =>

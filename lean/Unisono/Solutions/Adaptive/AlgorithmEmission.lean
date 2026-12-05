@@ -443,8 +443,7 @@ theorem timer_feedback_sent {cfg : ToldConfig H R ℝ} {p : ProtocolParams ℝ} 
   set rep := if st0.ready then
       (cfg.peers h).filterMap fun d =>
         if d = cfg.sender then none else (peerEdge p now (st0.probes d)).map fun e =>
-          (cfg.sender, Msg.edgeReport d ⟨e.off, e.slope,
-            e.refTime - offsetFromSender cfg h st0 e.refTime, e.minRtt⟩)
+          (cfg.sender, Msg.edgeReport d e)
     else ([] : List (H × Msg H R ℝ)) with hrep
   set stats := (cfg.speakersOn h).map fun r => (r, st0.epochStats r) with hstats
   have hctrl : (handlerOutcome cfg p h st ⟨now, .timer⟩).ctrl

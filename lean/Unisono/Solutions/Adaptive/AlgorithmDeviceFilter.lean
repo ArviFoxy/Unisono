@@ -824,9 +824,7 @@ private theorem handlerOutcome_device (toNat : K → ℕ) (cfg : ToldConfig H R 
       · rw [ite_eq_right hs]; exact ⟨⟨rfl, rfl⟩, rfl, rfl⟩
     | edgeReport peer est =>
       simp only [stepReceived]
-      by_cases hs : h = cfg.sender ∧ origin ≠ peer ∧ 0 < est.minRtt
-      · rw [ite_eq_left hs]; exact ⟨⟨rfl, rfl⟩, rfl, rfl⟩
-      · rw [ite_eq_right hs]; exact ⟨⟨rfl, rfl⟩, rfl, rfl⟩
+      split_ifs <;> exact ⟨⟨rfl, rfl⟩, rfl, rfl⟩
     | sync info =>
       simp only [stepReceived]
       by_cases hs : h = cfg.sender

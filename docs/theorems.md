@@ -795,6 +795,35 @@ rather than a proof about the runtime threads.
      target latency and the samples played early in the run are no longer hypotheses. The
      cost is counted from a true time before which no frame is captured and no output sample
      leaves (`preStartTime`, `accruedCost_eq_zero_of_le`), so nothing accrues before the
-     window and no frame is missed at its first sample. The hypotheses that remain are the
-     mean rates of the late blocks and of the records in flight, and the probabilities of a
-     far target and of a muted sample.
+     window and no frame is missed at its first sample.
+   - *Records that the sender has not learnt yet (no margin; two assumptions).* A receiver
+     records the outcome of every block and reports its records to the sender at every timer
+     event. The records that the sender does not hold at the end of a round enter the bound
+     of the cost with their number. That number has mean zero per unit time
+     (`exists_inFlight_meanRate`), so it is no longer a hypothesis of
+     `adaptive_avgExpectedCost_le_of_run`. The proof has four steps. Within a run of slots
+     of time, a report of the receiver reaches the sender, except with a probability that
+     falls geometrically in the number of slots (`measure_not_knownBy_le`, from
+     `lintegral_prod_laneIdle_le` and `measure_idle_or_firstBad_le`). In every run, the
+     records not yet held number at most a constant, the blocks of the round, and the blocks
+     handed over since the sender last learnt the records (`card_inFlight_remote_le`). The
+     time since then has an exponential tail at every whole second
+     (`exists_measure_not_lookGood_le`, `measure_lt_lookBack_le`). The largest such time
+     over the first `N` seconds then has mean zero per unit time. The two assumptions on the
+     member of the model are that the storms on the medium of every host, not only of the
+     sender, have exponential moments and leave the medium idle part of the time, and that
+     the lane of the reports has room for the timer events of one limiter window.
+   - *What is still a hypothesis of the upper bound.* The mean rate of the records that are
+     late at a fixed latency, and the probabilities of a far target and of a muted sample.
+     All three need that the clock estimate of a receiver is accurate at a given time except
+     with a bounded probability, in the run itself. The existing statements of that kind are
+     for messages whose numbers on a link do not depend on the network
+     (`streaming_algo_twoWindow_clock_fail_le`), and the run numbers a message by how many
+     it has sent before.
+   - *Reports of link estimates between receivers (algorithm).* A receiver dates its estimate
+     of a link to another receiver by its own clock. The sender moves that reading to its own
+     clock with its own estimate of the reporter's offset, never to after the arrival, and
+     keeps an estimate only when it is not older than the one it holds for the pair. Before,
+     the receiver moved the reading with the offset that the sender had sent it, so the
+     freshness of an estimate depended on estimates made from it, and a report that arrived
+     late replaced a newer one.

@@ -424,7 +424,7 @@ theorem stepHost_blueCoherent {K : Type} [Field K] [LinearOrder K]
             brought stamp).state := by
         unfold stepReceived; dsimp only
         split_ifs with hcond
-        · exact ⟨hc0.1.setEdge hcond.2.1 ed, fun _ => rfl⟩
+        · exact ⟨hc0.1.setEdge hcond.2.1 _, fun _ => rfl⟩
         · exact hc0
       exact hbc
     | sync info =>

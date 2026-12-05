@@ -203,8 +203,7 @@ private theorem filter_cands_timerFeedback_timer (cfg : ToldConfig H R ℝ) (p :
       = (cfg.peers h).map (fun d => (d, Msg.ping now))
         ++ (if st0.ready then (cfg.peers h).filterMap fun d =>
               if d = cfg.sender then none else (peerEdge p now (st0.probes d)).map fun e =>
-                (cfg.sender, Msg.edgeReport d ⟨e.off, e.slope,
-                  e.refTime - offsetFromSender cfg h st0 e.refTime, e.minRtt⟩)
+                (cfg.sender, Msg.edgeReport d e)
             else [])
         ++ (if !((cfg.speakersOn h).any fun r => 0 < (st0.epochStats r).total)
               ∧ st0.missing.isEmpty then []
@@ -224,8 +223,7 @@ private theorem filter_cands_timerFeedback_timer (cfg : ToldConfig H R ℝ) (p :
     simp [Msg.lane]
   have h2 : ((if st0.ready then (cfg.peers h).filterMap fun d =>
       if d = cfg.sender then none else (peerEdge p now (st0.probes d)).map fun e =>
-        (cfg.sender, Msg.edgeReport d ⟨e.off, e.slope,
-          e.refTime - offsetFromSender cfg h st0 e.refTime, e.minRtt⟩)
+        (cfg.sender, Msg.edgeReport d e)
       else []).map fun c : H × Msg H R ℝ => (c.1, c.2, (none : Option (ℕ × ℕ)))).filter
       (fun c => decide (c.2.1.lane = .timerFeedback ∧ c.1 = cfg.sender)) = [] := by
     rw [List.filter_eq_nil_iff]
@@ -742,8 +740,7 @@ private theorem filter_cands_report_nonSender_timer_length (cfg : ToldConfig H R
       = (cfg.peers h).map (fun d => (d, Msg.ping now))
         ++ (if st0.ready then (cfg.peers h).filterMap fun d =>
               if d = cfg.sender then none else (peerEdge p now (st0.probes d)).map fun e =>
-                (cfg.sender, Msg.edgeReport d ⟨e.off, e.slope,
-                  e.refTime - offsetFromSender cfg h st0 e.refTime, e.minRtt⟩)
+                (cfg.sender, Msg.edgeReport d e)
             else [])
         ++ (if !((cfg.speakersOn h).any fun r => 0 < (st0.epochStats r).total)
               ∧ st0.missing.isEmpty then []
