@@ -779,6 +779,8 @@ rather than a proof about the runtime threads.
      positions of the run itself (`runBlockOf`, `runStepOf`, `runPosOf`): that the run handles
      every request and passes every true time, the bound of the capture gaps, the constant
      target latency and the samples played early in the run are no longer hypotheses. The
-     hypotheses that remain are the expected cost accrued before time zero, the mean rates of
-     the late blocks, of the records in flight and of the first missed frames, and the
-     probabilities of a far target and of a muted sample.
+     cost is counted from a true time before which no frame is captured and no output sample
+     leaves (`preStartTime`, `accruedCost_eq_zero_of_le`), so nothing accrues before the
+     window and no frame is missed at its first sample. The hypotheses that remain are the
+     mean rates of the late blocks and of the records in flight, and the probabilities of a
+     far target and of a muted sample.

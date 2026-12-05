@@ -312,16 +312,16 @@ variable {Ω Msg : Type} [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMea
 
 /-- **The average expected cost from the mean rates of the counts**
 (`coded_avgExpectedCost_le_runCostRate`). Let almost surely the cost that a coded solution
-accrues in the first `N` seconds from true time `0` be at most `C` times `fixedPartOf`, plus
-`frameRestOf` and `outputRestOf`, at counts that depend on `N` and on the outcome, and let the
-cost accrued before true time `0` have a finite upper integral. Let the means of the blocks grow
-at rate at most `βU`, of the records late at the decision `y` at rate `q r`, of the samples with
-a far target at rate `φ r`, of the samples muted for another cause at rate `μ r`, of the sums
+accrues in the first `N` seconds from a true time `t₀` be at most `C` times `fixedPartOf`,
+plus `frameRestOf` and `outputRestOf`, at counts that depend on `N` and on the outcome, and let
+the cost accrued before true time `t₀` have a finite upper integral. Let the means of the blocks
+grow at rate at most `βU`, of the records late at the decision `y` at rate `q r`, of the samples
+with a far target at rate `φ r`, of the samples muted for another cause at rate `μ r`, of the sums
 over old capture references at rates `a₁ r` and `a₂ r`, of the samples at rate `ν`, and the
 means of the other counts at rate `0`. Then the average expected cost is at most `runCostRate`
 at these rates, without the credit for the least cost of holding a decision. -/
-theorem coded_avgExpectedCost_le_runCostRate (τ : CodedSolution H R Msg)
-    (h0 : upperLintegral P (fun ω => (world ω).accruedCost (τ.plays (world ω) la) c 0) ≠ ⊤)
+theorem coded_avgExpectedCost_le_runCostRate (τ : CodedSolution H R Msg) (t₀ : Time)
+    (h0 : upperLintegral P (fun ω => (world ω).accruedCost (τ.plays (world ω) la) c t₀) ≠ ⊤)
     (hu : 0 ≤ u) (hh : 0 < optGainE c m.rate) (hκ : Real.exp (2 * m.clockTolerance) < 2)
     (hχ0 : 0 < χ) (hΔ : 0 < Δ) (hρ : 0 ≤ ρ) (hΛ : 0 ≤ Λ) (hfall : 0 < runFall m c u Δ)
     (hT : 0 ≤ adaptTime) (hbd : 0 < (ToldConfig.ofTold m).blockDur)
@@ -330,7 +330,7 @@ theorem coded_avgExpectedCost_le_runCostRate (τ : CodedSolution H R Msg)
     (hC : 0 ≤ C) {Rounds : ℕ → Ω → ℕ} {Blocks First Timers F : ℕ → Ω → ℝ}
     {Late Far Rd Mu Low RT₁ RT₂ Wc Ns : Fin R → ℕ → Ω → ℝ}
     (hpath : ∀ᵐ ω ∂P, ∀ N : ℕ,
-      (world ω).alignedAccruedCost (τ.plays (world ω) la) c 0 (N : ℝ)
+      (world ω).alignedAccruedCost (τ.plays (world ω) la) c t₀ (N : ℝ)
         ≤ ENNReal.ofReal (C * fixedPartOf m la c u adaptTime y cmax (Blocks N ω) (First N ω)
               (Rounds N ω) (Timers N ω) (F N ω) (fun r => Late r N ω)
           + max 0 (frameRestOf m la c u adaptTime Δ ρ ε θ δ Λ σ σ₀ (Rounds N ω + 1) (First N ω)
@@ -364,7 +364,7 @@ theorem coded_avgExpectedCost_le_runCostRate (τ : CodedSolution H R Msg)
   have hg0 := runCostRate_nonneg (m := m) (la := la) (adaptTime := adaptTime) (Λ := Λ) E hu hh
     hΔ hρ hΛ hfall hθ hε hδ0 σ σ₀ y (holdCost_nonneg m la c u adaptTime y) le_rfl hβU0 hν hq hφ
     hμ ha₁ ha₂ hC
-  refine coded_avgExpectedCost_le_of_meanRateLe τ la c h0 hg0 hpath
+  refine coded_avgExpectedCost_le_of_meanRateLe τ la c t₀ h0 hg0 hpath
     ((((hIN.const_mul hC).add hFR.max_zero).add hOR.max_zero).mono (le_of_eq ?_))
   unfold runCostRate
   ring

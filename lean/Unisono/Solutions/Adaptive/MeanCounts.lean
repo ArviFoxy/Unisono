@@ -65,9 +65,9 @@ theorem adaptive_avgExpectedCost_le_of_probabilities {Ω : Type} [MeasurableSpac
       ≤ C * ((paramsOfTold m la c u adaptTime).weights.missed
         + (paramsOfTold m la c u adaptTime).weights.discontinuities))
     {B n : Ω → Fin R → ℕ → ℕ} {X : Ω → Fin R → ℕ → ℝ} {s : Ω → ℕ → ℕ}
-    {Ns : Ω → ℕ → Fin R → ℕ} {F : ℕ → Ω → ℝ} {Wc : Fin R → ℕ → Ω → ℝ}
+    {Ns : Ω → ℕ → Fin R → ℕ} {F : ℕ → Ω → ℝ} {Wc : Fin R → ℕ → Ω → ℝ} {t₀ : Time}
     (h0 : upperLintegral P (fun ω => (world ω).accruedCost
-      ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la) c 0) ≠ ⊤)
+      ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la) c t₀) ≠ ⊤)
     (hrun : ∀ᵐ ω ∂P, ∃ (hw : Devices m f (D ω) (world ω)) (hd : (D ω).Regular f),
       (∀ r, RunRequests m (world ω) la c u adaptTime r (B ω r) (n ω r))
       ∧ (∀ T : Time, ∃ s, T < (adaptiveCodedSolution (ToldConfig.ofTold m)
@@ -77,14 +77,15 @@ theorem adaptive_avgExpectedCost_le_of_probabilities {Ω : Type} [MeasurableSpac
       ∧ (∀ j, (world ω).source.capture (j + 1) - (world ω).source.capture j ≤ δ)
       ∧ (∀ j, (world ω).target j = m.targetLatency)
       ∧ ∀ N : ℕ, 0 < senderBlocks m (world ω) la c u adaptTime (s ω N)
-        ∧ (∀ j, 0 ≤ (world ω).source.capture j → (world ω).source.capture j < (N : ℝ) →
+        ∧ (∀ j, t₀ ≤ (world ω).source.capture j →
+          (world ω).source.capture j < t₀ + (N : ℝ) →
           j < (ToldConfig.ofTold m).capBlock
             * senderBlocks m (world ω) la c u adaptTime (s ω N))
-        ∧ (∀ r, outIndexBefore hw hd r (N : ℝ) + 2 ≤ Ns ω N r)
+        ∧ (∀ r, outIndexBefore hw hd r (t₀ + (N : ℝ)) + 2 ≤ Ns ω N r)
         ∧ (∀ r, n ω r (Ns ω N r + 1) + 1 ≤ s ω N)
         ∧ (∀ r k x, (adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la r k
             = some x →
-          (∃ j, 0 ≤ (world ω).source.capture j ∧ (world ω).source.capture j < (N : ℝ)
+          (∃ j, t₀ ≤ (world ω).source.capture j ∧ (world ω).source.capture j < t₀ + (N : ℝ)
             ∧ x ≤ (j : ℝ)) → k < Ns ω N r)
         ∧ (∀ e ≤ senderRound m (world ω) la c u adaptTime (s ω N) + 1,
           (runObsRecords (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) (world ω) la
@@ -92,7 +93,8 @@ theorem adaptive_avgExpectedCost_le_of_probabilities {Ω : Type} [MeasurableSpac
             (senderRound m (world ω) la c u adaptTime (s ω N) + 1)).inFlight e ≤ F N ω)
         ∧ ∀ r, ((windowFirstMiss
             ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la r)
-            (outIndexBefore hw hd r 0) (outIndexBefore hw hd r (N : ℝ)) : ℕ) : ℝ) ≤ Wc r N ω)
+            (outIndexBefore hw hd r t₀) (outIndexBefore hw hd r (t₀ + (N : ℝ))) : ℕ) : ℝ)
+          ≤ Wc r N ω)
     {βU ν : ℝ} {q pφ pμ a₁ a₂ : Fin R → ℝ} (hβU0 : 0 ≤ βU) (hν : 0 ≤ ν) (hq : ∀ r, 0 ≤ q r)
     (hpφ0 : ∀ r, 0 ≤ pφ r) (hpμ0 : ∀ r, 0 ≤ pμ r) (ha₁ : ∀ r, 0 ≤ a₁ r) (ha₂ : ∀ r, 0 ≤ a₂ r)
     (hβU : MeanRateLe P

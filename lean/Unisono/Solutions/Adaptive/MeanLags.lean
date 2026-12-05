@@ -25,9 +25,9 @@ the time `coverTimeOf` and the counts `coverCountOf`, and derives from tails of 
 * the bound of the average expected cost (`adaptive_avgExpectedCost_le_of_tails`).
 
 What this file does not show: the tails of the variables `A r k` that bound the latency, the
-mean rates of the late blocks, of the records in flight, of the first missed frames and of the
-sums over old capture references, and the probabilities of a far target and of a muted sample.
-These remain hypotheses.
+mean rates of the late blocks, of the records in flight and of the sums over old capture
+references, and the probabilities of a far target and of a muted sample. These remain
+hypotheses.
 -/
 
 @[expose] public noncomputable section
@@ -281,6 +281,75 @@ theorem ae_out_cover_of_expTail (hD : Prior m f P D) (hB : ∀ ω, Builds m f (D
 
 end Outcome
 
+/-! ## A true time before the stream starts -/
+
+section Start
+
+variable {H : Type} {R : ℕ} {m : Told H R} {f : Member m} {d : Draw H R} {w : World H R}
+
+/-- No cost has accrued by a true time at which no frame is captured yet and no output sample
+has left. -/
+theorem accruedCost_eq_zero_of_le (w : World H R) (plays : Fin R → ℕ → Option ℝ) (c : Weights)
+    {T : Time} (hc : T ≤ w.source.capture 0) (ho : ∀ r, T ≤ (w.speaker r).out 0) :
+    w.accruedCost plays c T = 0 := by
+  have hF : ∀ cost : ℕ → ℝ≥0∞, w.accruedFrames cost T = 0 := fun cost => by
+    unfold World.accruedFrames
+    refine tsum_eq_zero_iff.2 fun j => ?_
+    have h : ¬ w.source.capture j < T :=
+      not_lt.2 (hc.trans (w.source.capture_strictMono.monotone (Nat.zero_le j)))
+    simp only [h, ite_false]
+  have hO : ∀ cost : Fin R → ℕ → ℝ≥0∞, w.accruedOutputs cost T = 0 := fun cost => by
+    unfold World.accruedOutputs
+    have h : ∀ r k, ¬ (w.speaker r).out k < T := fun r k =>
+      not_lt.2 ((ho r).trans ((w.speaker r).out_strictMono.monotone (Nat.zero_le k)))
+    simp only [h, ite_false, tsum_zero, Finset.sum_const_zero, mul_zero]
+  unfold World.accruedCost
+  simp only [hF, hO, mul_zero, add_zero]
+
+/-- **A true time before the stream starts** (`preStartTime`): minus the bounds of the capture
+time of frame `0` and of the times at which output sample `0` of each speaker leaves. -/
+def preStartTime (m : Told H R) (f : Member m) : ℝ :=
+  -(captureZeroBound m f + ∑ r : Fin R, outZeroBound m f r)
+
+theorem preStartTime_nonpos (m : Told H R) (f : Member m) : preStartTime m f ≤ 0 := by
+  have h1 := captureZeroBound_nonneg m f
+  have h2 : 0 ≤ ∑ r : Fin R, outZeroBound m f r :=
+    Finset.sum_nonneg fun r _ => outZeroBound_nonneg m f r
+  unfold preStartTime
+  linarith
+
+/-- No frame is captured before `preStartTime`. -/
+theorem preStartTime_le_capture (hB : Builds m f d w) (hs : d.Shaped f)
+    (hoff : |d.offset m.sender| ≤ f.offsetRange) : preStartTime m f ≤ w.source.capture 0 := by
+  have h1 := abs_le.1 (streaming_abs_capture_zero_le hB hs hoff)
+  have h2 : 0 ≤ ∑ r : Fin R, outZeroBound m f r :=
+    Finset.sum_nonneg fun r _ => outZeroBound_nonneg m f r
+  unfold preStartTime
+  linarith [h1.1]
+
+/-- No output sample leaves before `preStartTime`. -/
+theorem preStartTime_le_out (hB : Builds m f d w) (hs : d.Shaped f) (r : Fin R)
+    (hoff : |d.offset (m.host r)| ≤ f.offsetRange) :
+    preStartTime m f ≤ (w.speaker r).out 0 := by
+  have h1 := abs_le.1 (streaming_abs_out_zero_le hB hs r hoff)
+  have h2 : outZeroBound m f r ≤ ∑ r : Fin R, outZeroBound m f r :=
+    Finset.single_le_sum (f := fun r => outZeroBound m f r)
+      (fun i _ => outZeroBound_nonneg m f i) (Finset.mem_univ r)
+  have h3 := captureZeroBound_nonneg m f
+  unfold preStartTime
+  linarith [h1.1]
+
+/-- No output sample is counted before `preStartTime`. -/
+theorem outIndexBefore_preStartTime (hB : Builds m f d w) (hd : d.Regular f) (hs : d.Shaped f)
+    (r : Fin R) (hoff : |d.offset (m.host r)| ≤ f.offsetRange) :
+    outIndexBefore hB.toDevices hd r (preStartTime m f) = 0 := by
+  by_contra h
+  have h1 := (out_lt_iff_lt_outIndexBefore hB.toDevices hd r (preStartTime m f) 0).2
+    (Nat.pos_of_ne_zero h)
+  linarith [preStartTime_le_out hB hs r hoff]
+
+end Start
+
 /-! ## The average expected cost from tails of the lags -/
 
 section Cost
@@ -328,7 +397,7 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
         + (paramsOfTold m la c u adaptTime).weights.discontinuities))
     (htick : 0 < (paramsOfTold m la c u adaptTime).tick)
     {B n : Ω → Fin R → ℕ → ℕ} {X : Ω → Fin R → ℕ → ℝ} {s : Ω → ℕ → ℕ}
-    {Ns : Ω → ℕ → Fin R → ℕ} {F : ℕ → Ω → ℝ} {Wc : Fin R → ℕ → Ω → ℝ}
+    {Ns : Ω → ℕ → Fin R → ℕ} {F : ℕ → Ω → ℝ}
     {A : Fin R → ℕ → Ω → ℝ} {Ca αa : Fin R → ℝ} {a b : ℝ} (hCa : ∀ r, 0 ≤ Ca r)
     (hαa : ∀ r, 0 < αa r) (hb : 0 < b)
     (hA : ∀ r k (x : ℝ), P {ω | x < A r k ω}
@@ -338,8 +407,6 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
       T + L ω r k ≤ ((world ω).speaker r).out k)
     (hs : ∀ ω N, s ω N = coverStepOf m world la c u adaptTime (coverTimeOf hB L B) ω N)
     (hNs : ∀ ω N r, Ns ω N r = coverCountOf hB r (fun ω => L ω r) N ω)
-    (h0 : upperLintegral P (fun ω => (world ω).accruedCost
-      ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la) c 0) ≠ ⊤)
     (hrun : ∀ᵐ ω ∂P, (∀ r, RunRequests m (world ω) la c u adaptTime r (B ω r) (n ω r))
       ∧ (∀ T : Time, ∃ s, T < (adaptiveCodedSolution (ToldConfig.ofTold m)
           (paramsOfTold m la c u adaptTime)).eventTime (world ω) la s)
@@ -349,14 +416,10 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
       ∧ (∀ j, (world ω).target j = m.targetLatency)
       ∧ (∀ r k x, (adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la r k
           = some x → ((world ω).speaker r).out k - (world ω).captured x ≤ L ω r k)
-      ∧ ∀ N : ℕ, (∀ e ≤ senderRound m (world ω) la c u adaptTime (s ω N) + 1,
+      ∧ ∀ N : ℕ, ∀ e ≤ senderRound m (world ω) la c u adaptTime (s ω N) + 1,
           (runObsRecords (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) (world ω) la
             (roundEnds m (world ω) la c u adaptTime (s ω N)) (s ω N)
             (senderRound m (world ω) la c u adaptTime (s ω N) + 1)).inFlight e ≤ F N ω)
-        ∧ ∀ (hd : (D ω).Regular f) (r : Fin R), ((windowFirstMiss
-            ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la r)
-            (outIndexBefore (hB ω).toDevices hd r 0)
-            (outIndexBefore (hB ω).toDevices hd r (N : ℝ)) : ℕ) : ℝ) ≤ Wc r N ω)
     {q pφ pμ a₁ a₂ : Fin R → ℝ} (hq : ∀ r, 0 ≤ q r)
     (hpφ0 : ∀ r, 0 ≤ pφ r) (hpμ0 : ∀ r, 0 ≤ pμ r) (ha₁ : ∀ r, 0 ≤ a₁ r) (ha₂ : ∀ r, 0 ≤ a₂ r)
     (hFr : MeanRateLe P F 0)
@@ -373,7 +436,6 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
       (a₁ r))
     (hage₂ : ∀ r, MeanRateLe P (fun N ω => refAgeTail m (world ω) la c u adaptTime r (B ω r)
       (n ω r) (devAtAge m la c u adaptTime Δ ρ ε (σ r)) Λ (Ns ω N r)) (a₂ r))
-    (hWc : ∀ r, MeanRateLe P (Wc r) 0)
     (k₀ : ℕ)
     (hfarP : ∀ r k, k₀ ≤ k → P {ω | E < |stepAskedTargetAt (ToldConfig.ofTold m)
         (paramsOfTold m la c u adaptTime) (world ω) la r (n ω r k) (B ω r k) k - X ω r k|}
@@ -396,13 +458,22 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
   have hcb : (0 : ℝ) < ((ToldConfig.ofTold m).capBlock : ℝ) := by
     rw [capBlock_ofTold]
     exact_mod_cast m.devBlockSize_pos none
+  have hoffS := streaming_ae_abs_offset_le hD m.sender
+  have hoffR : ∀ᵐ ω ∂P, ∀ r : Fin R, |(D ω).offset (m.host r)| ≤ f.offsetRange :=
+    ae_all_iff.2 fun r => streaming_ae_abs_offset_le hD (m.host r)
   refine adaptive_avgExpectedCost_le_of_probabilities (f := f) (D := D) hR hu1 hg hh hκ hχ0
     hχ1 hδu hΔ hρ0 hEρ hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hΛ hcmax y hCα hCβ
     (G := fun N ω => timerBlockBound m (world ω) (paramsOfTold m la c u adaptTime)
       (fun N => coverTimeOf hB L B N ω) N)
-    (nS := sampleCap m f) h0 ?_ (div_nonneg hre hcb.le) hre hq hpφ0 hpμ0 ha₁ ha₂ ?_ hFr hlate
-    hlow hage₁ hage₂ hWc ?_ ?_ (growthRateLe_sampleCap m f) (fun r => ?_) k₀ hfarP hmutedP
-  · filter_upwards [hrun, hD.ae_regular, hcov] with ω h hd hc
+    (nS := sampleCap m f) (Wc := fun _ _ _ => 0) (t₀ := preStartTime m f) ?_ ?_
+    (div_nonneg hre hcb.le) hre hq hpφ0 hpμ0 ha₁ ha₂ ?_ hFr hlate
+    hlow hage₁ hage₂ (fun _ => MeanRateLe.const 0) ?_ ?_ (growthRateLe_sampleCap m f)
+    (fun r => ?_) k₀ hfarP hmutedP
+  · refine upperLintegral_ne_top_of_ae_eq_zero ?_
+    filter_upwards [hoffS, hoffR] with ω hoS hoR
+    exact accruedCost_eq_zero_of_le _ _ c (preStartTime_le_capture (hB ω) (hD.shaped ω) hoS)
+      fun r => preStartTime_le_out (hB ω) (hD.shaped ω) r (hoR r)
+  · filter_upwards [hrun, hD.ae_regular, hcov, hoffR] with ω h hd hc hoR
     obtain ⟨hreq, hpass, hX, hδ', htgt, hlat, hrest⟩ := h
     refine ⟨(hB ω).toDevices, hd, hreq, hpass, hX, hδ', htgt, fun N => ?_⟩
     have hstep : s ω N = stepAfter _ (world ω) la hpass
@@ -415,15 +486,21 @@ theorem adaptive_avgExpectedCost_le_of_tails {Ω : Type} [MeasurableSpace Ω] {P
       rw [hNs ω N r]
       exact coverCountOf_eq hB r (fun ω => L ω r) N hd (hc r)
     obtain ⟨f1, f2, f4, f5⟩ := run_cover_facts (hB ω).toDevices hd hreq hpass hc hlat N
-    refine ⟨by rw [hstep]; exact f1, fun j _ hj => by rw [hstep]; exact f2 j hj,
+    have hNle : preStartTime m f + (N : ℝ) ≤ (N : ℝ) := by
+      linarith [preStartTime_nonpos m f]
+    refine ⟨by rw [hstep]; exact f1,
+      fun j _ hj => by rw [hstep]; exact f2 j (hj.trans_le hNle),
       fun r => by
         rw [hcnt r]
-        exact outIndexBefore_add_two_le_coverCount _ hd r (L ω r) (hc r) (N : ℝ),
-      fun r => by rw [hcnt r, hstep]; exact f4 r, fun r k x hx hj => ?_, (hrest N).1,
-      (hrest N).2 hd⟩
-    obtain ⟨j, -, hjN, hxj⟩ := hj
-    rw [hcnt r]
-    exact f5 r k x hx ⟨j, hjN, hxj⟩
+        exact (Nat.add_le_add_right (outIndexBefore_mono _ hd r hNle) 2).trans
+          (outIndexBefore_add_two_le_coverCount _ hd r (L ω r) (hc r) (N : ℝ)),
+      fun r => by rw [hcnt r, hstep]; exact f4 r, fun r k x hx hj => ?_, hrest N,
+      fun r => ?_⟩
+    · obtain ⟨j, -, hjN, hxj⟩ := hj
+      rw [hcnt r]
+      exact f5 r k x hx ⟨j, hjN.trans_le hNle, hxj⟩
+    · rw [outIndexBefore_preStartTime (hB ω) hd (hD.shaped ω) r (hoR r), windowFirstMiss_zero]
+      exact le_of_eq Nat.cast_zero
   · exact (meanRateLe_senderBlocks_coverStepOf hD hB la c u adaptTime hTail
       (hrun.mono fun ω h => h.2.1)).mono_fun fun N => ae_of_all _ fun ω =>
         le_of_eq (by rw [hs ω N])

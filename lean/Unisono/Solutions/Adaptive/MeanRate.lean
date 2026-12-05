@@ -133,6 +133,13 @@ theorem upperLintegral_const_le [IsProbabilityMeasure P] (c : ℝ≥0∞) :
   refine (upperLintegral_le_lintegral (g := fun _ => c) measurable_const le_rfl).trans ?_
   rw [lintegral_const, measure_univ, mul_one]
 
+/-- The upper integral of a function that vanishes almost everywhere is finite. -/
+theorem upperLintegral_ne_top_of_ae_eq_zero [IsProbabilityMeasure P] {K : Ω → ℝ≥0∞}
+    (h : ∀ᵐ ω ∂P, K ω = 0) : upperLintegral P K ≠ ⊤ :=
+  ne_top_of_le_ne_top ENNReal.zero_ne_top
+    ((upperLintegral_mono_ae (h.mono fun _ hω => le_of_eq hω)).trans
+      (upperLintegral_const_le (P := P) 0))
+
 /-- The upper integral of a finite sum is at most the sum of the upper integrals. -/
 theorem upperLintegral_finset_sum_le {ι : Type*} (s : Finset ι) (f : ι → Ω → ℝ≥0∞) :
     upperLintegral P (fun ω => ∑ i ∈ s, f i ω) ≤ ∑ i ∈ s, upperLintegral P (f i) := by
@@ -384,13 +391,12 @@ theorem MeanRateLe.count_le_index {A : ℕ → ℕ → Set Ω} {J : ℕ → Ω �
 
 /-- **The long-run average of the mean of what accrues, from a mean rate**
 (`longRun_lintegral_le_of_meanRateLe`). If almost surely what accrues until second `N` is at
-most what accrues until time `0` plus `G N`, what accrues until time `0` has a finite upper
-integral, and `G` has mean rate at most `g ≥ 0`, then the long-run average of the mean of what
-accrues is at most `g`. -/
+most `K` plus `G N`, where `K` has a finite upper integral and `G` has mean rate at most
+`g ≥ 0`, then the long-run average of the mean of what accrues is at most `g`. -/
 theorem longRun_lintegral_le_of_meanRateLe [IsProbabilityMeasure P] (acc : Ω → Time → ℝ≥0∞)
-    (hmono : ∀ ω, Monotone (acc ω)) (h0 : upperLintegral P (fun ω => acc ω 0) ≠ ⊤)
+    (hmono : ∀ ω, Monotone (acc ω)) {K : Ω → ℝ≥0∞} (h0 : upperLintegral P K ≠ ⊤)
     {G : ℕ → Ω → ℝ} {g : ℝ} (hg : 0 ≤ g)
-    (hpath : ∀ᵐ ω ∂P, ∀ N : ℕ, acc ω (N : ℝ) ≤ acc ω 0 + ENNReal.ofReal (G N ω))
+    (hpath : ∀ᵐ ω ∂P, ∀ N : ℕ, acc ω (N : ℝ) ≤ K ω + ENNReal.ofReal (G N ω))
     (hG : MeanRateLe P G g) :
     longRun (fun t => ∫⁻ ω, acc ω t ∂P) ≤ ENNReal.ofReal g := by
   refine ENNReal.le_of_forall_pos_le_add fun ε hε _ => ?_
@@ -400,10 +406,10 @@ theorem longRun_lintegral_le_of_meanRateLe [IsProbabilityMeasure P] (acc : Ω �
     rw [ENNReal.ofReal_add hg hη.le, ENNReal.ofReal_coe_nnreal]
   rw [hrate]
   refine longRun_lintegral_le_of_nat acc hmono
-    (C := upperLintegral P (fun ω => acc ω 0) + ENNReal.ofReal (g + ε + |b|))
+    (C := upperLintegral P K + ENNReal.ofReal (g + ε + |b|))
     (ENNReal.add_ne_top.2 ⟨h0, ENNReal.ofReal_ne_top⟩) fun N => ?_
   have h1 : ∫⁻ ω, acc ω ((N : ℝ) + 1) ∂P
-      ≤ upperLintegral P (fun ω => acc ω 0) + meanPos P (G (N + 1)) :=
+      ≤ upperLintegral P K + meanPos P (G (N + 1)) :=
     (lintegral_le_upperLintegral_of_ae_le (hpath.mono fun ω hω => by
       have h := hω (N + 1)
       rwa [Nat.cast_add, Nat.cast_one] at h)).trans (upperLintegral_add_le _ _)
@@ -420,37 +426,53 @@ theorem longRun_lintegral_le_of_meanRateLe [IsProbabilityMeasure P] (acc : Ω �
     push_cast
     linarith [le_abs_self b]
   calc ∫⁻ ω, acc ω ((N : ℝ) + 1) ∂P
-      ≤ upperLintegral P (fun ω => acc ω 0) + meanPos P (G (N + 1)) := h1
-    _ ≤ upperLintegral P (fun ω => acc ω 0)
+      ≤ upperLintegral P K + meanPos P (G (N + 1)) := h1
+    _ ≤ upperLintegral P K
         + (ENNReal.ofReal (g + ε) * (N : ℝ≥0∞) + ENNReal.ofReal (g + ε + |b|)) :=
         add_le_add le_rfl (h2.trans h3)
     _ = ENNReal.ofReal (g + ε) * (N : ℝ≥0∞)
-        + (upperLintegral P (fun ω => acc ω 0) + ENNReal.ofReal (g + ε + |b|)) := by
+        + (upperLintegral P K + ENNReal.ofReal (g + ε + |b|)) := by
         rw [add_left_comm]
 
 variable {H : Type} {R : ℕ}
 
-/-- **The average expected cost from a mean rate of what accrues from true time `0`**
+/-- A mean rate holds for the same family with its index shifted by a constant. -/
+theorem MeanRateLe.shift {G : ℕ → Ω → ℝ} {g : ℝ} (h : MeanRateLe P G g) (M : ℕ) :
+    MeanRateLe P (fun N => G (N + M)) g := by
+  refine ⟨fun N => h.1 (N + M), ?_⟩
+  intro η hη
+  obtain ⟨b, hb⟩ := h.2 η hη
+  refine ⟨(g + η) * (M : ℝ) + b, fun N => ?_⟩
+  have h1 := hb (N + M)
+  push_cast at h1
+  linarith
+
+/-- **The average expected cost from a mean rate of what accrues from a true time `t₀`**
 (`coded_avgExpectedCost_le_of_meanRateLe`). If almost surely the cost accrued in the first `N`
-seconds from true time `0` is at most `G N`, the cost accrued before true time `0` has a finite
-upper integral, and `G` has mean rate at most `g ≥ 0`, then the average expected cost is at most
-`g`. -/
+seconds from true time `t₀` is at most `G N`, the cost accrued before true time `t₀` has a
+finite upper integral, and `G` has mean rate at most `g ≥ 0`, then the average expected cost is
+at most `g`. -/
 theorem coded_avgExpectedCost_le_of_meanRateLe [DecidableEq H] {Ω Msg : Type}
     [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMeasure P] {world : Ω → World H R}
-    (σ : CodedSolution H R Msg) (la : ℕ+) (c : Weights)
-    (h0 : upperLintegral P (fun ω => (world ω).accruedCost (σ.plays (world ω) la) c 0) ≠ ⊤)
+    (σ : CodedSolution H R Msg) (la : ℕ+) (c : Weights) (t₀ : Time)
+    (h0 : upperLintegral P (fun ω => (world ω).accruedCost (σ.plays (world ω) la) c t₀) ≠ ⊤)
     {G : ℕ → Ω → ℝ} {g : ℝ} (hg : 0 ≤ g)
-    (hpath : ∀ᵐ ω ∂P, ∀ N : ℕ, (world ω).alignedAccruedCost (σ.plays (world ω) la) c 0 (N : ℝ)
+    (hpath : ∀ᵐ ω ∂P, ∀ N : ℕ, (world ω).alignedAccruedCost (σ.plays (world ω) la) c t₀ (N : ℝ)
       ≤ ENNReal.ofReal (G N ω))
     (hG : MeanRateLe P G g) :
     σ.avgExpectedCost P world la c ≤ ENNReal.ofReal g := by
   refine longRun_lintegral_le_of_meanRateLe
     (fun ω T => (world ω).accruedCost (σ.plays (world ω) la) c T)
-    (fun ω => (world ω).accruedCost_monotone _ c) h0 hg (hpath.mono fun ω hω N => ?_) hG
+    (fun ω => (world ω).accruedCost_monotone _ c) h0 hg (hpath.mono fun ω hω N => ?_)
+    (hG.shift ⌈-t₀⌉₊)
   have h1 := World.accruedCost_add_alignedAccruedCost (world ω) (σ.plays (world ω) la) c
-    (t₀ := 0) (t := (N : ℝ)) (Nat.cast_nonneg N)
-  rw [zero_add] at h1
+    (t₀ := t₀) (t := ((N + ⌈-t₀⌉₊ : ℕ) : ℝ)) (Nat.cast_nonneg _)
+  have h2 : (N : ℝ) ≤ t₀ + ((N + ⌈-t₀⌉₊ : ℕ) : ℝ) := by
+    have h3 := Nat.le_ceil (-t₀)
+    push_cast
+    linarith
+  refine ((world ω).accruedCost_monotone _ c h2).trans ?_
   rw [← h1]
-  exact add_le_add le_rfl (hω N)
+  exact add_le_add le_rfl (hω _)
 
 end Unisono.Solutions.Adaptive
