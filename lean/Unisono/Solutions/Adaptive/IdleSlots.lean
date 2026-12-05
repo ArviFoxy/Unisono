@@ -11,9 +11,10 @@ public import Unisono.Solutions.Adaptive.ForwardDeliveryTail
 
 Time is cut into slots of one length from a fixed time on. A slot is idle for a family of
 independent processes of episodes when no episode of any process begins in it and the backlog of
-every process is zero from a fixed time after its start. The number of idle slots among the first `N` is large with a
-probability that tends to one exponentially fast in `N`: the mean of `q` to the power of that number
-is at most `2 (1 - (1 - q) κ) ^ N` for every `q` in `[0, 1)`, with one `κ > 0`.
+every process is zero at a fixed time after its start. The number of idle slots among the first
+`N` is large with a probability that tends to one exponentially fast in `N`: the mean of `q` to
+the power of that number is at most `2 (1 - (1 - q) κ) ^ N` for every `q` in `[0, 1)`, with one
+`κ > 0`.
 
 * `drivenState`, `lintegral_prod_weight_le`: a recursion driven by independent innovations, and
   the bound of the mean of a product of weights along it when one step of the recursion contracts
