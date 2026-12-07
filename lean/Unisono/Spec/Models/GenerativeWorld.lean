@@ -23,7 +23,11 @@ public import Mathlib.Probability.Independence.Process.HasIndepIncrements.Basic
 public import Mathlib.Probability.Moments.Covariance
 
 /-!
-# A generative model of the world
+# [DEPRECATED] A generative model of the world
+
+**DEPRECATED as a standalone specification model:** Superseded by the single unified hierarchical
+Bayesian world model `Unisono.Spec.Models.UnifiedWorld`. Reusable probability primitives
+(`pauseLaw`, `backlog`, `cellsLaw`, `Orientation`) remain compiling as internal building blocks.
 
 A model that gives a probability law to the world, so that the expected cost
 of a solution is a number and solutions can be compared by it

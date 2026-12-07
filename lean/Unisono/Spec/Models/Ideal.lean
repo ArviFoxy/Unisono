@@ -7,7 +7,11 @@ module
 public import Unisono.Spec.Models.Bounded
 
 /-!
-# Ideal constant worlds
+# [DEPRECATED] Ideal constant worlds
+
+**DEPRECATED:** Superseded by the single unified hierarchical Bayesian world model
+`Unisono.Spec.Models.UnifiedWorld`. Kept compiling only for legacy reference; excluded from
+headline specification theorems, audits, and documentation.
 
 A deterministic full-world model class (`IdealConstantWorld`) representing the
 noiseless baseline:

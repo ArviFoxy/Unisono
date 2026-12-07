@@ -8,7 +8,10 @@ public import Unisono.Spec.Models.GenerativeDelivery
 public import Mathlib.Probability.ProductMeasure
 
 /-!
-# Proposed: the generative model with jitter, loss, kernel stamps and a bandwidth limit
+# [DEPRECATED] Proposed: the generative model with jitter, loss, kernel stamps and a bandwidth limit
+
+**DEPRECATED:** Superseded by the single unified hierarchical Bayesian world model
+`Unisono.Spec.Models.UnifiedWorld`. Kept compiling only for legacy reference.
 
 **Status: a proposal under review.** This file replaces nothing in the
 specification until it is reviewed. What is proved under it so far: the

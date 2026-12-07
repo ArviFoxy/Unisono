@@ -10,7 +10,11 @@ public import Mathlib.Topology.MetricSpace.Lipschitz
 public import Mathlib.Topology.Order.IntermediateValue
 
 /-!
-# A deterministic model of the world: bounded worlds
+# [DEPRECATED] A deterministic model of the world: bounded worlds
+
+**DEPRECATED:** Superseded by the single unified hierarchical Bayesian world model
+`Unisono.Spec.Models.UnifiedWorld`. Kept compiling only for legacy reference; excluded from
+headline specification theorems, audits, and documentation.
 
 A model of the world says which worlds can happen and, when the world is
 random, with which probabilities. `Unisono.Spec.World` only defines what one

@@ -9,7 +9,13 @@ public import Unisono.Spec.Models.StreamingExists
 public import Unisono.Solutions.Optimal.FastArqBounds
 
 /-!
-# Six deployments of the streaming model
+# [DEPRECATED] Six deployments of the streaming model
+
+**DEPRECATED:** Hardcoded deployment scenarios are retired. All regimes (wired LAN, asymmetric
+routed LAN, hybrid wired/Wi-Fi, mixed speakers, all-Wi-Fi, clustered Wi-Fi, and the full
+continuum between them) are continuous hyperprior draws of the single unified model
+`Unisono.Spec.Models.UnifiedWorld`. Reusable duration-law helpers (`hyperExp2Law`, `DurationLaw`,
+`lowLatencyWeights`, `lipSyncWeights`) remain compiling for downstream migration.
 
 Concrete members of `StreamingWorld` with three hosts: the sender `0` and two speaker hosts `1`
 and `2`, one speaker each. The six layouts are a wired LAN (`wiredLan`), an all-Wi-Fi deployment

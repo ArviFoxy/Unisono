@@ -10,7 +10,13 @@ public import Mathlib.Probability.ProductMeasure
 public import Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic
 
 /-!
-# The end-to-end streaming model
+# [DEPRECATED] The end-to-end streaming model
+
+**DEPRECATED as a standalone multi-member specification model:** Superseded by the single unified
+hierarchical Bayesian world model `Unisono.Spec.Models.UnifiedWorld` (zero environment
+parameters, zero scenarios, all clocks/links/disturbances/regime-switching governed by
+continuous hierarchical hyperpriors). Reusable primitives (`smoothBand`, `fifoMax`, `redrawn`,
+`ClusteredBurstLaw`) remain compiling as internal building blocks.
 
 A realistic generative model of multi-room audio streaming over wired and
 wireless networks, covering estimation and control end to end.

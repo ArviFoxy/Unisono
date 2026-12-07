@@ -9,7 +9,11 @@ public import Unisono.Spec.Models.StreamingCodedLower
 public import Mathlib.Analysis.SpecialFunctions.Pow.Real
 
 /-!
-# Regime-switching renewal cost, mid-run spliced worlds, and window optimality
+# [DEPRECATED] Regime-switching renewal cost, mid-run spliced worlds, and window optimality
+
+**DEPRECATED as a standalone spliced specification model:** Superseded by native per-entity
+hyperprior-redrawing regime switching inside the single unified hierarchical Bayesian world model
+`Unisono.Spec.Models.UnifiedWorld`. Reusable renewal-cost lemmas remain compiling as helpers.
 
 Real wired and wireless deployments experience random transitions between
 operating regimes (such as calm and stress episodes) without deterministic

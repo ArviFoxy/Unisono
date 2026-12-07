@@ -191,6 +191,9 @@ public import Unisono.Spec.Models.StreamingLevelBridge
 public import Unisono.Spec.Models.StreamingLevelLower
 public import Unisono.Spec.Models.StreamingEndToEndObs
 public import Unisono.Spec.Models.StreamingEndToEndLower
+public import Unisono.Spec.Models.UnifiedProcesses
+public import Unisono.Spec.Models.UnifiedWorld
+public import Unisono.Solutions.Adaptive.ClampedL2
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Objectives
