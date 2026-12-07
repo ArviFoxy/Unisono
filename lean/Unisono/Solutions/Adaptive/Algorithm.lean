@@ -24,8 +24,8 @@ its structural and algebraic properties.
   `deriveLqrGains` (`deriveLqrGains_real_eq`). Per-link budgets split cleanly into six dedicated
   lanes (`ping`, `pong`, `report`, `timerFeedback`, `audioFresh`, `audioRetx`) so probes, timer
   feedback, and fresh coded audio never starve each other (`gateSends`,
-  `deriveProtocolParams_lanes`). `freshMsgs` reserves one sixteenth of audio headroom above
-  systematic + FEC audio for host-pause bursts, leaving fifteen sixteenths for `.audioRetx`;
+  `deriveProtocolParams_lanes`). `freshMsgs` reserves the exact systematic + FEC budget for one
+  window plus one full capture buffer, leaving all remaining audio capacity for `.audioRetx`;
   `retxCooldown := min (rateBound / 4) (2 * tick)` scales automatically with the message budget.
   `maxLat = max (8 * targetLatency) 10` is decoupled from `adaptTime`.
 * **Clocks:** hosts ping peers on a clock-aligned grid (`nextTimer`). A host does not answer a ping
@@ -46,7 +46,7 @@ its structural and algebraic properties.
   holding the last valid origin on empty pause-gate windows.
 * **Transport:** systematic `(fecK + fecParities, fecK)` MDS-FEC (`fecK = 4`,
   `fecParities ∈ {0, 1, 2}` from audio headroom), dedicated fresh vs retransmission audio lanes,
-  timer-only sender-paced urgency-ordered batch ARQ (`9 * tick / 10` burst pacing on `.audioRetx`,
+  timer-only sender-paced urgency-ordered batch ARQ (`3 * tick / 4` burst pacing on `.audioRetx`,
   per-block `retxCooldown`, deterministic room `arqBatchCap`, `effGrace = cacheCap - 1`), and full
   crediting of direct, FEC-decoded, and ARQ-recovered blocks.
 * **Levels (cumulative minimisation):** `SpeakerStats` separates three-segment piecewise-grid
@@ -462,7 +462,7 @@ def estDelayPad [Field K] [LinearOrder K] (cfg : ToldConfig H R K) : K :=
 - Sizes the fresh audio lane for the nominal block rate plus one full capture buffer
   (`cfg.capBuffer` blocks): after a pause of the sender's host the device hands over at most that
   many kept blocks at once, and each of them is sent.
-- Sets `arqBatchCap` so sender-paced (`9 * tick / 10`) urgency-ordered batch ARQ always fits in
+- Sets `arqBatchCap` so sender-paced (`3 * tick / 4`) urgency-ordered batch ARQ always fits in
   `.audioRetx` deterministically, with `grace := cacheCap - 1` decoupled from `levels`. -/
 def deriveProtocolParams [Field K] [LinearOrder K] (toNat : K → ℕ) (sqrtK : K → K)
     (cfg : ToldConfig H R K) (lookahead : ℕ+) (w : ObjectiveWeights K) (u adaptTime : K) :
@@ -472,9 +472,9 @@ def deriveProtocolParams [Field K] [LinearOrder K] (toNat : K → ℕ) (sqrtK : 
   let baseAudio := toNat (blockRate * window) + 1
   let baseFrames := baseAudio * cfg.capBlock
   let spare := cfg.messages - min cfg.messages baseAudio
-  let unit := max 4 (spare / 16)
+  let unit := max 4 (spare / 18)
   let pingMsgs := min (cfg.messages / 8) unit
-  let pongMsgs := min (cfg.messages / 8) (2 * unit)
+  let pongMsgs := pingMsgs
   let fbMsgs := min (cfg.messages / 8) unit
   let reportMsgs := min (cfg.messages / 8) unit
   let audioMsgs := cfg.messages - pingMsgs - pongMsgs - fbMsgs - reportMsgs
@@ -486,9 +486,9 @@ def deriveProtocolParams [Field K] [LinearOrder K] (toNat : K → ℕ) (sqrtK : 
     if 3 * baseAudio ≤ 2 * audioMsgs ∧ 3 * baseFrames ≤ 2 * cfg.frames then 2
     else if 5 * baseAudio ≤ 4 * audioMsgs ∧ 5 * baseFrames ≤ 4 * cfg.frames then 1
     else 0
-  let baseFresh := ((baseAudio + cfg.capBuffer) * (fecK + fecParities) + fecK - 1) / fecK
-  let freshNeed := baseFresh + (audioMsgs - min audioMsgs baseFresh) / 16
-  let freshMsgs := min audioMsgs freshNeed
+  let baseFresh := (baseAudio + cfg.capBuffer)
+    + fecParities * ((baseAudio + cfg.capBuffer) / fecK + 1) + (fecParities + 1)
+  let freshMsgs := min audioMsgs baseFresh
   let retxMsgs := audioMsgs - freshMsgs
   let freshFrames := min cfg.frames (freshMsgs * cfg.capBlock)
   let retxFrames := cfg.frames - freshFrames
@@ -1134,7 +1134,7 @@ def recordRetx (cap : ℕ) (rec : List (ℕ × K)) (s : ℕ) (now : K) : List (�
 /-- **Feedback at the sender (`receiveFeedback`):** keeps, for each reported speaker, the
 cumulative statistics with the larger `total` (reports may arrive out of order; the round
 `_fbEpoch` of a report does not matter), and when sender-paced
-(`9 * tick / 10` since last `.audioRetx` send to `origin`) emits earliest non-stale missing blocks
+(`3 * tick / 4` since last `.audioRetx` send to `origin`) emits earliest non-stale missing blocks
 off per-block cooldown (`retxCooldown`) up to `p.arqBatchCap` on the `.audioRetx` lane. -/
 def receiveFeedback (cfg : ToldConfig H R K) (p : ProtocolParams K) (origin : H)
     (st : HostState H R K) (now : K) (_fbEpoch : ℕ) (missing : List ℕ)

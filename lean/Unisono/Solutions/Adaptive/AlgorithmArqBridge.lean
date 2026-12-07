@@ -1627,11 +1627,11 @@ theorem paramsOfTold_lanes (hrate : m.rate = 48000) (hblock : m.devBlockSize non
     (hclock : Real.exp m.clockTolerance ≤ 1002 / 1000) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) :
     let p := paramsOfTold m lookahead c u adaptTime
-    (p.fecK : ℕ) = 4 ∧ p.fecParities = 2 ∧ p.arqBatchCap = 6
-      ∧ p.pingMsgs = 25 ∧ p.pongMsgs = 50 ∧ p.reportMsgs = 25 ∧ p.fbMsgs = 25
-      ∧ p.freshMsgs = 178 ∧ p.retxMsgs = 197
-      ∧ p.freshFrames = 91136 ∧ p.retxFrames = 148864
-      ∧ p.tick = Real.exp m.clockTolerance / 23 := by
+    (p.fecK : ℕ) = 4 ∧ p.fecParities = 2 ∧ p.arqBatchCap = 9
+      ∧ p.pingMsgs = 22 ∧ p.pongMsgs = 22 ∧ p.reportMsgs = 22 ∧ p.fbMsgs = 22
+      ∧ p.freshMsgs = 169 ∧ p.retxMsgs = 243
+      ∧ p.freshFrames = 86528 ∧ p.retxFrames = 153472
+      ∧ p.tick = Real.exp m.clockTolerance / 20 := by
   intro p
   have h1 : 1 ≤ Real.exp m.clockTolerance := Real.one_le_exp m.clockTolerance_nonneg
   have hcap : (ToldConfig.ofTold m).capBlock = 512 := (capBlock_ofTold m).trans hblock
@@ -1654,29 +1654,29 @@ theorem paramsOfTold_lanes (hrate : m.rate = 48000) (hblock : m.devBlockSize non
   have hbufc : (ToldConfig.ofTold m).capBuffer = 16 := hbuf
   have hfloor' := hfloor
   rw [hcap] at hfloor'
-  have hping : p.pingMsgs = 25 := by
+  have hping : p.pingMsgs = 22 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hfloor, hmsgs]; norm_num
-  have hpong : p.pongMsgs = 50 := by
+  have hpong : p.pongMsgs = 22 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hfloor, hmsgs]; norm_num
-  have hrep : p.reportMsgs = 25 := by
+  have hrep : p.reportMsgs = 22 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hfloor, hmsgs]; norm_num
-  have hfb : p.fbMsgs = 25 := by
+  have hfb : p.fbMsgs = 22 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hfloor, hmsgs]; norm_num
   have hpar : p.fecParities = 2 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hcap, hfloor', hmsgs, hframes]; norm_num
-  have hbatch : p.arqBatchCap = 6 := by
+  have hbatch : p.arqBatchCap = 9 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hcap, hfloor', hmsgs, hframes, hbufc]
     norm_num
-  have hfreshM : p.freshMsgs = 178 := by
+  have hfreshM : p.freshMsgs = 169 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hcap, hfloor', hmsgs, hframes, hbufc]
     norm_num
-  have hretxM : p.retxMsgs = 197 := by
+  have hretxM : p.retxMsgs = 243 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hcap, hfloor', hmsgs, hframes, hbufc]
     norm_num
-  have hfreshF : p.freshFrames = 91136 := by
+  have hfreshF : p.freshFrames = 86528 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hcap, hfloor', hmsgs, hframes, hbufc]
     norm_num
-  have hretxF : p.retxFrames = 148864 := by
+  have hretxF : p.retxFrames = 153472 := by
     simp only [p, paramsOfTold, deriveProtocolParams, hcap, hfloor', hmsgs, hframes, hbufc]
     norm_num
   refine ⟨rfl, hpar, hbatch, hping, hpong, hrep, hfb, hfreshM, hretxM, hfreshF, hretxF, ?_⟩
