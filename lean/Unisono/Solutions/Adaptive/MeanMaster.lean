@@ -369,6 +369,89 @@ theorem coded_avgExpectedCost_le_runCostRate (τ : CodedSolution H R Msg) (t₀ 
   unfold runCostRate
   ring
 
+/-- **The long-run cost rate with an arbitrary `heldAndLate` mean rate `Hrate`**
+(`runCostRateOfHeld`): replaces the `FollowLeader` `2×` term inside `runCostRate` by `Hrate`, so
+tighter stochastic bounds (such as `DirectLocalBound`) plug into the identical rest terms. -/
+def runCostRateOfHeld (m : Told H R) (la : ℕ+) (c : Weights) (u adaptTime Δ E ρ ε θ δ Λ : ℝ)
+    (σ : Fin R → ℝ) (σ₀ : ℝ) (C Hrate βU ν : ℝ) (φ μ a₁ a₂ : Fin R → ℝ) : ℝ :=
+  C * Hrate
+    + δ * ((1 + ε) * (((ToldConfig.ofTold m).capBlock : ℝ) * βU * shiftBound c θ σ σ₀)
+      + (R : ℝ)⁻¹ * ∑ r, speakerFrameRate m la c u adaptTime Δ ρ ε Λ (σ r)
+          (((ToldConfig.ofTold m).capBlock : ℝ) * βU)
+          (outsideRate m la c u adaptTime Δ Λ (σ r) (φ r) (a₁ r)) (a₂ r))
+    + (R : ℝ)⁻¹ * ∑ r, speakerOutputRate m la c u adaptTime Δ E ρ Λ (σ r) (μ r) (φ r) (a₁ r) ν
+
+omit [DecidableEq H] in
+theorem runCostRateOfHeld_nonneg (E : ℝ) (hu0 : 0 ≤ u) (hh : 0 < optGainE c m.rate) (hΔ : 0 < Δ)
+    (hρ0 : 0 ≤ ρ) (hΛ : 0 ≤ Λ) (hfall : 0 < runFall m c u Δ) {θ ε δ : ℝ} (hθ : 0 < θ)
+    (hε : 0 < ε) (hδ0 : 0 ≤ δ) (σ : Fin R → ℝ) (σ₀ : ℝ) {C Hrate βU ν : ℝ}
+    {φ μ a₁ a₂ : Fin R → ℝ} (hC : 0 ≤ C) (hH : 0 ≤ Hrate) (hβU0 : 0 ≤ βU) (hν : 0 ≤ ν)
+    (hφ : ∀ r, 0 ≤ φ r) (hμ : ∀ r, 0 ≤ μ r) (ha₁ : ∀ r, 0 ≤ a₁ r) (ha₂ : ∀ r, 0 ≤ a₂ r) :
+    0 ≤ runCostRateOfHeld m la c u adaptTime Δ E ρ ε θ δ Λ σ σ₀ C Hrate βU ν φ μ a₁ a₂ := by
+  have h1 : 0 ≤ C * Hrate := mul_nonneg hC hH
+  have hNf : 0 ≤ ((ToldConfig.ofTold m).capBlock : ℝ) * βU :=
+    mul_nonneg (Nat.cast_nonneg _) hβU0
+  have h2 : 0 ≤ δ * ((1 + ε) * (((ToldConfig.ofTold m).capBlock : ℝ) * βU
+        * shiftBound c θ σ σ₀)
+      + (R : ℝ)⁻¹ * ∑ r, speakerFrameRate m la c u adaptTime Δ ρ ε Λ (σ r)
+          (((ToldConfig.ofTold m).capBlock : ℝ) * βU)
+          (outsideRate m la c u adaptTime Δ Λ (σ r) (φ r) (a₁ r)) (a₂ r)) :=
+    mul_nonneg hδ0 (add_nonneg
+      (mul_nonneg (by linarith) (mul_nonneg hNf (shiftBound_nonneg c hθ σ σ₀)))
+      (mul_nonneg (inv_nonneg.2 (Nat.cast_nonneg _)) (Finset.sum_nonneg fun r _ =>
+        speakerFrameRate_nonneg m la c adaptTime (σ r) hu0 hh hΔ hρ0 hε hΛ hfall.le hNf
+          (outsideRate_nonneg m la c u adaptTime hfall
+            (potentialAtAge_nonneg m la c u adaptTime hh hΔ hΛ (σ r)) (hφ r) (ha₁ r)) (ha₂ r))))
+  have h3 : 0 ≤ (R : ℝ)⁻¹
+      * ∑ r, speakerOutputRate m la c u adaptTime Δ E ρ Λ (σ r) (μ r) (φ r) (a₁ r) ν :=
+    mul_nonneg (inv_nonneg.2 (Nat.cast_nonneg _)) (Finset.sum_nonneg fun r _ =>
+      speakerOutputRate_nonneg m la c u adaptTime E (σ r) hρ0 hfall
+        (potentialAtAge_nonneg m la c u adaptTime hh hΔ hΛ (σ r)) (hμ r) (hφ r) (ha₁ r) hν)
+  unfold runCostRateOfHeld; linarith
+
+/-- **Average expected cost from a direct mean-rate bound `Hrate` on `heldAndLate`**
+(`coded_avgExpectedCost_le_runCostRateOfHeld`). -/
+theorem coded_avgExpectedCost_le_runCostRateOfHeld (τ : CodedSolution H R Msg) (t₀ : Time)
+    (h0 : upperLintegral P (fun ω => (world ω).accruedCost (τ.plays (world ω) la) c t₀) ≠ ⊤)
+    (hu : 0 ≤ u) (hh : 0 < optGainE c m.rate) (hκ : Real.exp (2 * m.clockTolerance) < 2)
+    (hχ0 : 0 < χ) (hΔ : 0 < Δ) (hρ : 0 ≤ ρ) (hΛ : 0 ≤ Λ) (hfall : 0 < runFall m c u Δ)
+    (htl : 0 ≤ m.targetLatency) {θ ε δ : ℝ} (hθ : 0 < θ) (hε : 0 < ε) (hδ0 : 0 ≤ δ)
+    (σ : Fin R → ℝ) (σ₀ : ℝ) {C : ℝ} (hC : 0 ≤ C) {Rounds : ℕ → Ω → ℕ}
+    {Held Blocks First : ℕ → Ω → ℝ}
+    {Far Rd Mu Low RT₁ RT₂ Wc Ns : Fin R → ℕ → Ω → ℝ}
+    (hpath : ∀ᵐ ω ∂P, ∀ N : ℕ,
+      (world ω).alignedAccruedCost (τ.plays (world ω) la) c t₀ (N : ℝ)
+        ≤ ENNReal.ofReal (C * Held N ω
+          + max 0 (frameRestOf m la c u adaptTime Δ ρ ε θ δ Λ σ σ₀ (Rounds N ω + 1) (First N ω)
+              (Blocks N ω) (fun r => Far r N ω) (fun r => Rd r N ω) (fun r => RT₁ r N ω)
+              fun r => RT₂ r N ω)
+          + max 0 (outputRestOf m la c u adaptTime Δ E ρ χ Λ σ (fun r => Mu r N ω)
+              (fun r => Low r N ω) (fun r => Far r N ω) (fun r => Rd r N ω)
+              (fun r => RT₁ r N ω) (fun r => Wc r N ω) fun r => Ns r N ω)))
+    {Hrate βU ν : ℝ} {φ μ a₁ a₂ : Fin R → ℝ} (hH0 : 0 ≤ Hrate) (hβU0 : 0 ≤ βU) (hν : 0 ≤ ν)
+    (hφ : ∀ r, 0 ≤ φ r) (hμ : ∀ r, 0 ≤ μ r) (ha₁ : ∀ r, 0 ≤ a₁ r) (ha₂ : ∀ r, 0 ≤ a₂ r)
+    (hHeld : MeanRateLe P Held Hrate) (hβU : MeanRateLe P Blocks βU)
+    (hfirst : MeanRateLe P First 0) (hrounds : MeanRateLe P (fun N ω => (Rounds N ω : ℝ)) 0)
+    (hfar : ∀ r, MeanRateLe P (Far r) (φ r)) (hrd : ∀ r, MeanRateLe P (Rd r) 0)
+    (hmuted : ∀ r, MeanRateLe P (Mu r) (μ r)) (hlow : ∀ r, MeanRateLe P (Low r) 0)
+    (hage₁ : ∀ r, MeanRateLe P (RT₁ r) (a₁ r)) (hage₂ : ∀ r, MeanRateLe P (RT₂ r) (a₂ r))
+    (hWc : ∀ r, MeanRateLe P (Wc r) 0) (hNs : ∀ r, MeanRateLe P (Ns r) ν) :
+    τ.avgExpectedCost P world la c
+      ≤ ENNReal.ofReal (runCostRateOfHeld m la c u adaptTime Δ E ρ ε θ δ Λ σ σ₀ C Hrate βU ν
+          φ μ a₁ a₂) := by
+  have hnr : MeanRateLe P (fun N ω => ((Rounds N ω + 1 : ℕ) : ℝ)) 0 :=
+    ((hrounds.add (MeanRateLe.const 1)).mono_fun fun N => ae_of_all _ fun ω =>
+      le_of_eq (by simp)).mono (by norm_num)
+  have hFR := meanRateLe_frameRestOf (la := la) (adaptTime := adaptTime) hu hh hΔ hρ hΛ hfall
+    htl hθ hε hδ0 σ σ₀ hnr hfirst hβU hfar hrd hage₁ hage₂
+  have hOR := meanRateLe_outputRestOf (la := la) (adaptTime := adaptTime) (E := E) hh hκ hχ0
+    hΔ hρ hΛ hfall σ hmuted hlow hfar hrd hage₁ hWc hNs
+  have hg0 := runCostRateOfHeld_nonneg (m := m) (la := la) (adaptTime := adaptTime) (Λ := Λ) E
+    hu hh hΔ hρ hΛ hfall hθ hε hδ0 σ σ₀ hC hH0 hβU0 hν hφ hμ ha₁ ha₂
+  refine coded_avgExpectedCost_le_of_meanRateLe τ la c t₀ h0 hg0 hpath
+    ((((hHeld.const_mul hC).add hFR.max_zero).add hOR.max_zero).mono (le_of_eq ?_))
+  unfold runCostRateOfHeld; ring
+
 end Cost
 
 end Unisono.Solutions.Adaptive

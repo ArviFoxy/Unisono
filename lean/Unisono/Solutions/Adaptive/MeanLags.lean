@@ -436,8 +436,8 @@ theorem adaptive_avgExpectedCost_le_of_tails [Fintype H] {Ω : Type} [Measurable
       ∧ (∀ j, (world ω).target j = m.targetLatency)
       ∧ (∀ r k x, (adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la r k
           = some x → ((world ω).speaker r).out k - (world ω).captured x ≤ L ω r k))
-    {q pφ pμ a₁ a₂ : Fin R → ℝ} (hq : ∀ r, 0 ≤ q r)
-    (hpφ0 : ∀ r, 0 ≤ pφ r) (hpμ0 : ∀ r, 0 ≤ pμ r) (ha₁ : ∀ r, 0 ≤ a₁ r) (ha₂ : ∀ r, 0 ≤ a₂ r)
+    {q pφ μ a₁ a₂ : Fin R → ℝ} (hq : ∀ r, 0 ≤ q r)
+    (hpφ0 : ∀ r, 0 ≤ pφ r) (hμ0 : ∀ r, 0 ≤ μ r) (ha₁ : ∀ r, 0 ≤ a₁ r) (ha₂ : ∀ r, 0 ≤ a₂ r)
     (hlate : ∀ r, MeanRateLe P (fun N ω => (((netList (ToldConfig.ofTold m)
         (paramsOfTold m la c u adaptTime) (world ω) la (s ω N) r).filter fun x =>
         blockLateAt (latencyGrid (paramsOfTold m la c u adaptTime).maxLat (y (some r)))
@@ -455,14 +455,13 @@ theorem adaptive_avgExpectedCost_le_of_tails [Fintype H] {Ω : Type} [Measurable
     (hfarP : ∀ r k, k₀ ≤ k → P {ω | E < |stepAskedTargetAt (ToldConfig.ofTold m)
         (paramsOfTold m la c u adaptTime) (world ω) la r (n ω r k) (B ω r k) k - X ω r k|}
       ≤ ENNReal.ofReal (pφ r))
-    (hmutedP : ∀ r N k, k₀ ≤ k → P {ω | MutedOther m (world ω) la c u adaptTime r (B ω r k)
-        (n ω r k) k (s ω N)} ≤ ENNReal.ofReal (pμ r)) :
+    (hmuted : ∀ r, MeanRateLe P (fun N ω => (mutedOtherCount m (world ω) la c u adaptTime r
+      (B ω r) (n ω r) (Ns ω N r) (s ω N) : ℝ)) (μ r)) :
     (adaptiveCodedSolutionOfTold m la c u adaptTime).avgExpectedCost P world la c
       ≤ ENNReal.ofReal (runCostRate m la c u adaptTime Δ E ρ ε θ δ Λ σ σ₀ y C 0
           (m.rate * Real.exp m.clockTolerance / ((ToldConfig.ofTold m).capBlock : ℝ)) 0
           (m.rate * Real.exp m.clockTolerance) q
-          (fun r => pφ r * (m.rate * Real.exp m.clockTolerance))
-          (fun r => pμ r * (m.rate * Real.exp m.clockTolerance)) a₁ a₂) := by
+          (fun r => pφ r * (m.rate * Real.exp m.clockTolerance)) μ a₁ a₂) := by
   have _ := hD.prob
   have hBk : ∀ᵐ ω ∂P, ∀ r k, k ∈ ((world ω).speaker r).block (B ω r k) :=
     hrun.mono fun ω h r k => (h.1 r k).1
@@ -516,9 +515,9 @@ theorem adaptive_avgExpectedCost_le_of_tails [Fintype H] {Ω : Type} [Measurable
     (G := fun N ω => timerBlockBound m (world ω) (paramsOfTold m la c u adaptTime)
       (fun N => coverTimeOf hB L B N ω) N)
     (nS := sampleCap m f) (Wc := fun _ _ _ => 0) (t₀ := preStartTime m f) ?_ ?_
-    (div_nonneg hre hcb.le) hre hq hpφ0 hpμ0 ha₁ ha₂ ?_ hFr hlate
+    (div_nonneg hre hcb.le) hre hq hpφ0 hμ0 ha₁ ha₂ ?_ hFr hlate
     hlow hage₁ hage₂ (fun _ => MeanRateLe.const 0) ?_ ?_ (growthRateLe_sampleCap m f)
-    (fun r => ?_) k₀ hfarP hmutedP
+    (fun r => ?_) k₀ hfarP hmuted
   · refine upperLintegral_ne_top_of_ae_eq_zero ?_
     filter_upwards [hoffS, hoffR] with ω hoS hoR
     exact accruedCost_eq_zero_of_le _ _ c (preStartTime_le_capture (hB ω) (hD.shaped ω) hoS)
@@ -560,6 +559,140 @@ theorem adaptive_avgExpectedCost_le_of_tails [Fintype H] {Ω : Type} [Measurable
       rw [hs ω N]
       unfold coverStepOf
       rw [dite_eq_left hp]
+    rw [hstep] at hs'
+    exact timerBlocks_le_timerBlockBound (hB ω).toDevices hd _ la htick hp
+      (fun N => coverTimeOf hB L B N ω) N hs'
+  · exact meanRateLe_timerBlockBound_sq hD hB hexH hsubD hsubH hgap _ hTail
+  · obtain ⟨C', α', hC', hα', htl'⟩ := exists_measure_lt_coverCountOf_le hD hB r (hCa r)
+      (hαa r) hb (hA r) (hLA.mono fun ω h k => h r k) (hcov.mono fun ω h => h r)
+    exact (meanRateLe_natCast_sub_of_tail hC' hα' htl').mono_fun fun N => ae_of_all _ fun ω =>
+      le_of_eq (by rw [hNs ω N r])
+
+/-- **Direct `heldAndLate`-rate variant of `adaptive_avgExpectedCost_le_of_tails`**
+(`adaptive_avgExpectedCost_le_of_heldAndLate_tails`). -/
+theorem adaptive_avgExpectedCost_le_of_heldAndLate_tails [Fintype H] {Ω : Type} [MeasurableSpace Ω]
+    {P : Measure Ω} {D : Ω → Draw H R} {world : Ω → World H R} (hD : Prior m f P D)
+    (hB : ∀ ω, Builds m f (D ω) (world ω)) (hexH : ∀ h, h = m.sender ∨ ∃ r, m.host r = h)
+    {θd Md θh Mh : ℝ} (hsubD : SubExpLaw (f.deviceJitterLaw none) θd Md)
+    (hsubH : SubExpLaw (f.hostPauseLength m.sender) θh Mh)
+    (hgap : f.hostPauseRate m.sender * (Mh - 1) < θh) {θp Mp θq Mq : Fin R → ℝ}
+    (hsubDr : ∀ r, SubExpLaw (f.deviceJitterLaw (some (m.device r))) (θp r) (Mp r))
+    (hsubHr : ∀ r, SubExpLaw (f.hostPauseLength (m.host r)) (θq r) (Mq r))
+    (hgapr : ∀ r, f.hostPauseRate (m.host r) * (Mq r - 1) < θq r)
+    (hR : 0 < R) (hu1 : u < 1) (hg : 0 ≤ optGain c m.rate) (hh : 0 < optGainE c m.rate)
+    (hκ : Real.exp (2 * m.clockTolerance) < 2) (hχ0 : 0 < χ) (hχ1 : χ < 1)
+    (hδu : Real.exp (2 * m.clockTolerance) - 1 < u) (hΔ : 0 < Δ) (hρ0 : 0 ≤ ρ) (hEρ : E ≤ ρ)
+    (hρ : barrierRadius (optGain c m.rate) (optGainE c m.rate) u
+      (Real.exp (2 * m.clockTolerance) - 1) E Δ ≤ ρ)
+    (hρr : E + 1 + (Real.exp (2 * m.clockTolerance) - 1)
+      + (Real.exp (2 * m.clockTolerance) - 1) ^ 2 / (2 * (optGainE c m.rate * Δ)) ≤ ρ)
+    (hmild : runFall m c u Δ + 2 * u
+      + (Real.exp (2 * m.clockTolerance) - 1) ^ 2 / (2 * (optGainE c m.rate * Δ))
+        ≤ 1 - (Real.exp (2 * m.clockTolerance) - 1))
+    (hT : 0 < adaptTime) (hbd : 0 < (ToldConfig.ofTold m).blockDur)
+    (htl : 0 ≤ m.targetLatency) {θ ε δ : ℝ} (hθ : 0 < θ) (hε : 0 < ε) (hδ0 : 0 ≤ δ)
+    (σ : Fin R → ℝ) (σ₀ : ℝ) (hΛ : 0 ≤ Λ) {C : ℝ}
+    (hCα : δ * (1 + ε) * (1 + θ) * ((ToldConfig.ofTold m).capBlock : ℝ) * (R : ℝ)⁻¹ ≤ C)
+    (hCβ : (R : ℝ)⁻¹ * lateBlockCost m la c u Δ ρ χ
+      ≤ C * ((paramsOfTold m la c u adaptTime).weights.missed
+        + (paramsOfTold m la c u adaptTime).weights.discontinuities))
+    (htick : 0 < (paramsOfTold m la c u adaptTime).tick)
+    {B n : Ω → Fin R → ℕ → ℕ} {X : Ω → Fin R → ℕ → ℝ} {s : Ω → ℕ → ℕ}
+    {Ns : Ω → ℕ → Fin R → ℕ}
+    {A : Fin R → ℕ → Ω → ℝ} {Ca αa : Fin R → ℝ} {a b : ℝ} (hCa : ∀ r, 0 ≤ Ca r)
+    (hαa : ∀ r, 0 < αa r) (hb : 0 < b)
+    (hA : ∀ r k (x : ℝ), P {ω | x < A r k ω}
+      ≤ ENNReal.ofReal (Ca r * Real.exp (-αa r * x)))
+    {L : Ω → Fin R → ℕ → ℝ} (hLA : ∀ᵐ ω ∂P, ∀ r k, L ω r k ≤ a + b * A r k ω)
+    (hcov : ∀ᵐ ω ∂P, ∀ r (T : Time), ∃ K : ℕ, ∀ k, K ≤ k →
+      T + L ω r k ≤ ((world ω).speaker r).out k)
+    (hs : ∀ ω N, s ω N = coverStepOf m world la c u adaptTime (coverTimeOf hB L B) ω N)
+    (hNs : ∀ ω N r, Ns ω N r = coverCountOf hB r (fun ω => L ω r) N ω)
+    (hrun : ∀ᵐ ω ∂P, (∀ r, RunRequests m (world ω) la c u adaptTime r (B ω r) (n ω r))
+      ∧ (∀ T : Time, ∃ s, T < (adaptiveCodedSolution (ToldConfig.ofTold m)
+          (paramsOfTold m la c u adaptTime)).eventTime (world ω) la s)
+      ∧ (∀ r k, (world ω).captured (X ω r k) = ((world ω).speaker r).out k
+          - runAim m (world ω) la c u adaptTime r (n ω r) (σ r) k)
+      ∧ (∀ j, (world ω).source.capture (j + 1) - (world ω).source.capture j ≤ δ)
+      ∧ (∀ j, (world ω).target j = m.targetLatency)
+      ∧ (∀ r k x, (adaptiveCodedSolutionOfTold m la c u adaptTime).plays (world ω) la r k
+          = some x → ((world ω).speaker r).out k - (world ω).captured x ≤ L ω r k))
+    {Hrate : ℝ} {pφ μ a₁ a₂ : Fin R → ℝ} (hH0 : 0 ≤ Hrate)
+    (hpφ0 : ∀ r, 0 ≤ pφ r) (hμ0 : ∀ r, 0 ≤ μ r) (ha₁ : ∀ r, 0 ≤ a₁ r) (ha₂ : ∀ r, 0 ≤ a₂ r)
+    (hHeld : MeanRateLe P (fun N ω => heldAndLate (ToldConfig.ofTold m)
+      (paramsOfTold m la c u adaptTime) (world ω) la
+      (roundEnds m (world ω) la c u adaptTime (s ω N)) (s ω N)
+      (senderRound m (world ω) la c u adaptTime (s ω N) + 1)) Hrate)
+    (hlow : ∀ r, MeanRateLe P (fun N ω => (lowCount (X ω r) E (Ns ω N r) : ℝ)) 0)
+    (hage₁ : ∀ r, MeanRateLe P (fun N ω => refAgeTail m (world ω) la c u adaptTime r (B ω r)
+        (n ω r) (fun s => m.rate * Real.exp m.clockTolerance * s
+          + potentialCap m la c u adaptTime Δ
+            ((paramsOfTold m la c u adaptTime).maxLat + |σ r| + 1 / m.rate)) Λ (Ns ω N r + 1))
+      (a₁ r))
+    (hage₂ : ∀ r, MeanRateLe P (fun N ω => refAgeTail m (world ω) la c u adaptTime r (B ω r)
+      (n ω r) (devAtAge m la c u adaptTime Δ ρ ε (σ r)) Λ (Ns ω N r)) (a₂ r))
+    (k₀ : ℕ)
+    (hfarP : ∀ r k, k₀ ≤ k → P {ω | E < |stepAskedTargetAt (ToldConfig.ofTold m)
+        (paramsOfTold m la c u adaptTime) (world ω) la r (n ω r k) (B ω r k) k - X ω r k|}
+      ≤ ENNReal.ofReal (pφ r))
+    (hmuted : ∀ r, MeanRateLe P (fun N ω => (mutedOtherCount m (world ω) la c u adaptTime r
+      (B ω r) (n ω r) (Ns ω N r) (s ω N) : ℝ)) (μ r)) :
+    (adaptiveCodedSolutionOfTold m la c u adaptTime).avgExpectedCost P world la c
+      ≤ ENNReal.ofReal (runCostRateOfHeld m la c u adaptTime Δ E ρ ε θ δ Λ σ σ₀ C Hrate
+          (m.rate * Real.exp m.clockTolerance / ((ToldConfig.ofTold m).capBlock : ℝ))
+          (m.rate * Real.exp m.clockTolerance)
+          (fun r => pφ r * (m.rate * Real.exp m.clockTolerance)) μ a₁ a₂) := by
+  have _ := hD.prob
+  have hBk : ∀ᵐ ω ∂P, ∀ r k, k ∈ ((world ω).speaker r).block (B ω r k) :=
+    hrun.mono fun ω h r k => (h.1 r k).1
+  have hTail := linTail_coverTimeOf_sub hD hB hexH hsubD hsubH hgap hsubDr hsubHr hgapr hCa
+    hαa hb hA hLA hBk hcov
+  have hre : 0 ≤ m.rate * Real.exp m.clockTolerance :=
+    mul_nonneg m.rate_pos.le (Real.exp_pos _).le
+  have hcb : (0 : ℝ) < ((ToldConfig.ofTold m).capBlock : ℝ) := by
+    rw [capBlock_ofTold]; exact_mod_cast m.devBlockSize_pos none
+  have hoffS := streaming_ae_abs_offset_le hD m.sender
+  have hoffR : ∀ᵐ ω ∂P, ∀ r : Fin R, |(D ω).offset (m.host r)| ≤ f.offsetRange :=
+    ae_all_iff.2 fun r => streaming_ae_abs_offset_le hD (m.host r)
+  refine adaptive_avgExpectedCost_le_of_heldAndLate_probs (f := f) (D := D) hR hu1 hg hh hκ hχ0
+    hχ1 hδu hΔ hρ0 hEρ hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hΛ hCα hCβ
+    (G := fun N ω => timerBlockBound m (world ω) (paramsOfTold m la c u adaptTime)
+      (fun N => coverTimeOf hB L B N ω) N)
+    (nS := sampleCap m f) (Wc := fun _ _ _ => 0) (t₀ := preStartTime m f) ?_ ?_
+    hH0 (div_nonneg hre hcb.le) hre hpφ0 hμ0 ha₁ ha₂ hHeld ?_ hlow hage₁ hage₂
+    (fun _ => MeanRateLe.const 0) ?_ ?_ (growthRateLe_sampleCap m f) (fun r => ?_) k₀ hfarP hmuted
+  · refine upperLintegral_ne_top_of_ae_eq_zero ?_
+    filter_upwards [hoffS, hoffR] with ω hoS hoR
+    exact accruedCost_eq_zero_of_le _ _ c (preStartTime_le_capture (hB ω) (hD.shaped ω) hoS)
+      fun r => preStartTime_le_out (hB ω) (hD.shaped ω) r (hoR r)
+  · filter_upwards [hrun, hD.ae_regular, hcov, hoffR] with ω h hd hc hoR
+    obtain ⟨hreq, hpass, hX, hδ', htgt, hlat⟩ := h
+    refine ⟨(hB ω).toDevices, hd, hreq, hpass, hX, hδ', htgt, fun N => ?_⟩
+    have hstep : s ω N = stepAfter _ (world ω) la hpass
+        (coverTime (hB ω).toDevices hd (L ω) hc (B ω) N) := by
+      rw [hs ω N]; unfold coverStepOf coverTimeOf; rw [dite_eq_left hpass, dite_eq_left ⟨hd, hc⟩]
+    have hcnt : ∀ r, Ns ω N r
+        = coverCount (hB ω).toDevices hd r (L ω r) (hc r) (N : ℝ) := fun r => by
+      rw [hNs ω N r]; exact coverCountOf_eq hB r (fun ω => L ω r) N hd (hc r)
+    obtain ⟨_, f2, f4, f5⟩ := run_cover_facts (hB ω).toDevices hd hreq hpass hc hlat N
+    have hNle : preStartTime m f + (N : ℝ) ≤ (N : ℝ) := by linarith [preStartTime_nonpos m f]
+    refine ⟨fun j _ hj => by rw [hstep]; exact f2 j (hj.trans_le hNle),
+      fun r => by
+        rw [hcnt r]
+        exact (Nat.add_le_add_right (outIndexBefore_mono _ hd r hNle) 2).trans
+          (outIndexBefore_add_two_le_coverCount _ hd r (L ω r) (hc r) (N : ℝ)),
+      fun r => by rw [hcnt r, hstep]; exact f4 r, fun r k x hx hj => ?_, fun r => ?_⟩
+    · obtain ⟨j, -, hjN, hxj⟩ := hj
+      rw [hcnt r]; exact f5 r k x hx ⟨j, hjN.trans_le hNle, hxj⟩
+    · rw [outIndexBefore_preStartTime (hB ω) hd (hD.shaped ω) r (hoR r), windowFirstMiss_zero]
+      exact le_of_eq Nat.cast_zero
+  · exact (meanRateLe_senderBlocks_coverStepOf hD hB la c u adaptTime hTail
+      (hrun.mono fun ω h => h.2.1)).mono_fun fun N => ae_of_all _ fun ω =>
+        le_of_eq (by rw [hs ω N])
+  · filter_upwards [hrun, hD.ae_regular] with ω h hd N s' hs'
+    have hp := h.2.1
+    have hstep : s ω N = stepAfter _ (world ω) la hp (coverTimeOf hB L B N ω) := by
+      rw [hs ω N]; unfold coverStepOf; rw [dite_eq_left hp]
     rw [hstep] at hs'
     exact timerBlocks_le_timerBlockBound (hB ω).toDevices hd _ la htick hp
       (fun N => coverTimeOf hB L B N ω) N hs'

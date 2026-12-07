@@ -291,8 +291,8 @@ theorem run_cost_le_fixedCost (hR : 0 < R) (hw : Devices m f d w) (hd : d.Regula
   have hlate := lateWeight_nonneg m la c u adaptTime
   have hFr := run_frames_le_counts (E := E) hR hw hd hreq hu1 hg hh hδu hΔ hρ0 hρ hρr hmild
     hpass hkm hk hend htl hθ hε hδ0 σ σ₀ hX hΛ t₀ t hI hδ htgt hK
-  have hOut := run_output_le_counts hR hw hd hreq hu1 hg hh hκ hχ0 hχ1 hδu hΔ hρ0 hEρ hρ hρr hmild htl
-    hX hΛ t₀ t hN hM
+  have hOut := run_output_le_counts hR hw hd hreq hu1 hg hh hκ hχ0 hχ1 hδu hΔ hρ0 hEρ hρ hρr
+    hmild htl hX hΛ t₀ t hN hM
   have hHL := heldAndLate_le_two_mul_fixedCost (ToldConfig.ofTold m)
     (paramsOfTold m la c u adaptTime) w la c.sync.coe_nonneg hmax htl hlate hkm hpos hk hNk
     hamin0 hamin hF y
@@ -424,8 +424,8 @@ theorem run_cost_le_fixedCost_of_step (hR : 0 < R) (hw : Devices m f d w) (hd : 
   have hgrow := roundEnd_growth_sum_le (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime)
     w la hT hbd s (holdCost_nonneg m la c u adaptTime) hcmax
   simp only [show (paramsOfTold m la c u adaptTime).adaptTime = adaptTime from rfl] at hgrow
-  refine (run_cost_le_fixedCost (E := E) hR hw hd hreq hu1 hg hh hκ hχ0 hχ1 hδu hΔ hρ0 hEρ hρ hρr hmild
-    hpass (roundEnd_mono _ _ w la s)
+  refine (run_cost_le_fixedCost (E := E) hR hw hd hreq hu1 hg hh hκ hχ0 hχ1 hδu hΔ hρ0 hEρ hρ hρr
+    hmild hpass (roundEnd_mono _ _ w la s)
     (fun e he => (roundEnd_spec _ _ w la (Nat.lt_of_succ_lt_succ he)).2)
     (fun e _ => roundEnd_epochId_le _ _ w la s e) (roundEnd_capCount_pos _ _ w la hpos) htl hθ
     hε hδ0 σ σ₀ hX hΛ t₀ t hI hδ htgt hN hM hK
@@ -434,6 +434,96 @@ theorem run_cost_le_fixedCost_of_step (hR : 0 < R) (hw : Devices m f d w) (hd : 
     hamin0 hamin hF y hCα hCβ).trans (ENNReal.ofReal_le_ofReal ?_)
   refine add_le_add (add_le_add (mul_le_mul_of_nonneg_left ?_ hC) le_rfl) le_rfl
   linarith
+
+/-- **The cost of a session directly in terms of `heldAndLate`**
+(`run_cost_le_heldAndLate_of_step`): same bound as `run_cost_le_fixedCost_of_step`, stopping right before the adversarial `FollowLeader`
+`2×` bound so callers may substitute tighter stochastic bounds on `heldAndLate`. -/
+theorem run_cost_le_heldAndLate_of_step (hR : 0 < R) (hw : Devices m f d w) (hd : d.Regular f)
+    (hreq : ∀ r, RunRequests m w la c u adaptTime r (B r) (n r)) (hu1 : u < 1)
+    (hg : 0 ≤ optGain c m.rate) (hh : 0 < optGainE c m.rate)
+    (hκ : Real.exp (2 * m.clockTolerance) < 2) (hχ0 : 0 < χ) (hχ1 : χ < 1)
+    (hδu : Real.exp (2 * m.clockTolerance) - 1 < u) (hΔ : 0 < Δ) (hρ0 : 0 ≤ ρ) (hEρ : E ≤ ρ)
+    (hρ : barrierRadius (optGain c m.rate) (optGainE c m.rate) u
+      (Real.exp (2 * m.clockTolerance) - 1) E Δ ≤ ρ)
+    (hρr : E + 1 + (Real.exp (2 * m.clockTolerance) - 1)
+      + (Real.exp (2 * m.clockTolerance) - 1) ^ 2 / (2 * (optGainE c m.rate * Δ)) ≤ ρ)
+    (hmild : runFall m c u Δ + 2 * u
+      + (Real.exp (2 * m.clockTolerance) - 1) ^ 2 / (2 * (optGainE c m.rate * Δ))
+        ≤ 1 - (Real.exp (2 * m.clockTolerance) - 1))
+    (hpass : ∀ T : Time, ∃ s, T < (adaptiveCodedSolution (ToldConfig.ofTold m)
+      (paramsOfTold m la c u adaptTime)).eventTime w la s) {s : ℕ}
+    (htl : 0 ≤ m.targetLatency) {θ ε δ : ℝ} (hθ : 0 < θ) (hε : 0 < ε) (hδ0 : 0 ≤ δ)
+    (σ : Fin R → ℝ) (σ₀ : ℝ) {X : Fin R → ℕ → ℝ}
+    (hX : ∀ r k, w.captured (X r k)
+      = (w.speaker r).out k - runAim m w la c u adaptTime r (n r) (σ r) k)
+    (hΛ : 0 ≤ Λ) (t₀ t : Time)
+    (hI : ∀ j, t₀ ≤ w.source.capture j → w.source.capture j < t₀ + t →
+      j < (ToldConfig.ofTold m).capBlock
+        * roundBlocks m w la c u adaptTime s (senderRound m w la c u adaptTime s + 1))
+    (hδ : ∀ j, w.source.capture (j + 1) - w.source.capture j ≤ δ)
+    (htgt : ∀ j, w.target j = m.targetLatency) {N : Fin R → ℕ}
+    (hN : ∀ r, outIndexBefore hw hd r (t₀ + t) + 2 ≤ N r)
+    (hM : ∀ r, ∀ k < N r, n r k + 1 ≤ s)
+    (hK : ∀ r k x, (adaptiveCodedSolutionOfTold m la c u adaptTime).plays w la r k = some x →
+      (∃ j, t₀ ≤ w.source.capture j ∧ w.source.capture j < t₀ + t ∧ x ≤ (j : ℝ)) → k < N r)
+    {C : ℝ}
+    (hCα : δ * (1 + ε) * (1 + θ) * ((ToldConfig.ofTold m).capBlock : ℝ) * (R : ℝ)⁻¹ ≤ C)
+    (hCβ : (R : ℝ)⁻¹ * lateBlockCost m la c u Δ ρ χ
+      ≤ C * ((paramsOfTold m la c u adaptTime).weights.missed
+        + (paramsOfTold m la c u adaptTime).weights.discontinuities)) :
+    w.alignedAccruedCost ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays w la) c t₀ t
+      ≤ ENNReal.ofReal (C * heldAndLate (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime)
+            w la (roundEnds m w la c u adaptTime s) s (senderRound m w la c u adaptTime s + 1)
+        + max 0 (sessionFrameRest m w la c u adaptTime Δ E ρ ε θ δ Λ σ σ₀
+            (roundEnds m w la c u adaptTime s) (senderRound m w la c u adaptTime s + 1) B n X N)
+        + max 0 (sessionOutputRest m w la c u adaptTime Δ E ρ χ Λ σ B n X N s fun r =>
+            windowFirstMiss ((adaptiveCodedSolutionOfTold m la c u adaptTime).plays w la r)
+              (outIndexBefore hw hd r t₀) (outIndexBefore hw hd r (t₀ + t)))) := by
+  have hlate := lateWeight_nonneg m la c u adaptTime
+  have hkm := roundEnd_mono (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) w la s
+  have hk : ∀ e, e + 1 < senderRound m w la c u adaptTime s + 1 →
+      (hostAt (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) w la
+        (roundEnds m w la c u adaptTime s e) (ToldConfig.ofTold m).sender).epochId = e
+      ∧ (hostAt (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) w la
+        (roundEnds m w la c u adaptTime s e + 1) (ToldConfig.ofTold m).sender).epochId = e + 1 :=
+    fun e he => (roundEnd_spec _ _ w la (Nat.lt_of_succ_lt_succ he)).2
+  have hend : ∀ e, e < senderRound m w la c u adaptTime s + 1 →
+      (hostAt (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) w la
+        (roundEnds m w la c u adaptTime s e) (ToldConfig.ofTold m).sender).epochId ≤ e :=
+    fun e _ => roundEnd_epochId_le _ _ w la s e
+  have hround : ∀ r, ∀ x ∈ netList (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) w la
+      s r, x.round < senderRound m w la c u adaptTime s + 1 :=
+    fun r x hx => Nat.lt_succ_of_le (netList_round_le _ _ w la r s x hx)
+  have hFr := run_frames_le_counts (E := E) hR hw hd hreq hu1 hg hh hδu hΔ hρ0 hρ hρr hmild
+    hpass hkm hk hend htl hθ hε hδ0 σ σ₀ hX hΛ t₀ t hI hδ htgt hK
+  have hOut := run_output_le_counts hR hw hd hreq hu1 hg hh hκ hχ0 hχ1 hδu hΔ hρ0 hEρ hρ hρr hmild
+    htl hX hΛ t₀ t hN hM
+  have hEq := heldAndLate_eq_of_round_lt (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime)
+    w la (roundEnds m w la c u adaptTime s) hround
+  rw [alignedAccruedCost_eq]
+  refine (add_le_add hFr hOut).trans (ofReal_add_ofReal_le_of_parts
+    (α := δ * (1 + ε) * (1 + θ) * ((ToldConfig.ofTold m).capBlock : ℝ) * (R : ℝ)⁻¹)
+    (β := (R : ℝ)⁻¹ * lateBlockCost m la c u Δ ρ χ)
+    (HC := ∑ e ∈ Finset.range (senderRound m w la c u adaptTime s + 1),
+      (((roundBlocks m w la c u adaptTime s (e + 1) : ℕ) : ℝ)
+        - roundBlocks m w la c u adaptTime s e)
+      * holdCost (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime)
+        (stepDecision (ToldConfig.ofTold m) (paramsOfTold m la c u adaptTime) w la
+          (roundEnds m w la c u adaptTime s) e))
+    (LT := ∑ r : Fin R, (lateOwnCount m w la c u adaptTime s r : ℝ))
+    (le_of_eq ?_) (le_of_eq ?_) ?_ ?_ ?_ hCα hCβ hlate ?_)
+  · unfold sessionFrameRest; ring
+  · unfold sessionOutputRest
+    rw [Finset.mul_sum, Finset.mul_sum, Finset.mul_sum, ← Finset.sum_add_distrib]
+    refine Finset.sum_congr rfl fun r _ => ?_
+    rw [speakerOutputBound_late (Late := (lateOwnCount m w la c u adaptTime s r : ℝ))]
+    ring
+  · exact Finset.sum_nonneg fun e _ => mul_nonneg
+      (sub_nonneg.2 (Nat.cast_le.2 (stepBlocks_mono _ _ w la hkm (Nat.le_succ e))))
+      (holdCost_nonneg m la c u adaptTime _)
+  · exact Finset.sum_nonneg fun r _ => Nat.cast_nonneg _
+  · have := inv_nonneg.2 (Nat.cast_nonneg (α := ℝ) R); positivity
+  · unfold lateOwnCount; linarith
 
 end Session
 

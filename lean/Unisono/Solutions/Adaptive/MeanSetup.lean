@@ -217,7 +217,7 @@ theorem adaptive_avgExpectedCost_le_of_run {Ω : Type} [MeasurableSpace Ω] {P :
       (coverTimeOf hB (latencyByAgeOf m world la c u adaptTime Δ ρ σ B n) B) ω N)
     (hNs : ∀ ω N r, Ns ω N r = coverCountOf hB r
       (fun ω => latencyByAgeOf m world la c u adaptTime Δ ρ σ B n ω r) N ω)
-    {q pφ pμ : Fin R → ℝ} (hq : ∀ r, 0 ≤ q r) (hpφ0 : ∀ r, 0 ≤ pφ r) (hpμ0 : ∀ r, 0 ≤ pμ r)
+    {q pφ μ : Fin R → ℝ} (hq : ∀ r, 0 ≤ q r) (hpφ0 : ∀ r, 0 ≤ pφ r) (hμ0 : ∀ r, 0 ≤ μ r)
     (hlate : ∀ r, MeanRateLe P (fun N ω => (((netList (ToldConfig.ofTold m)
         (paramsOfTold m la c u adaptTime) (world ω) la (s ω N) r).filter fun x =>
         blockLateAt (latencyGrid (paramsOfTold m la c u adaptTime).maxLat (y (some r)))
@@ -227,15 +227,14 @@ theorem adaptive_avgExpectedCost_le_of_run {Ω : Type} [MeasurableSpace Ω] {P :
     (hfarP : ∀ r k, k₀ ≤ k → P {ω | E < |stepAskedTargetAt (ToldConfig.ofTold m)
         (paramsOfTold m la c u adaptTime) (world ω) la r (n ω r k) (B ω r k) k - X ω r k|}
       ≤ ENNReal.ofReal (pφ r))
-    (hmutedP : ∀ r N k, k₀ ≤ k → P {ω | MutedOther m (world ω) la c u adaptTime r (B ω r k)
-        (n ω r k) k (s ω N)} ≤ ENNReal.ofReal (pμ r)) :
+    (hmuted : ∀ r, MeanRateLe P (fun N ω => (mutedOtherCount m (world ω) la c u adaptTime r
+      (B ω r) (n ω r) (Ns ω N r) (s ω N) : ℝ)) (μ r)) :
     ∃ Kc αc : Fin R → ℝ, (∀ r, 0 ≤ Kc r) ∧ (∀ r, 0 < αc r) ∧ ∀ Λ : ℝ, 0 ≤ Λ →
       (adaptiveCodedSolutionOfTold m la c u adaptTime).avgExpectedCost P world la c
         ≤ ENNReal.ofReal (runCostRate m la c u adaptTime Δ E ρ ε θ δ Λ σ σ₀ y C 0
           (m.rate * Real.exp m.clockTolerance / ((ToldConfig.ofTold m).capBlock : ℝ)) 0
           (m.rate * Real.exp m.clockTolerance) q
-          (fun r => pφ r * (m.rate * Real.exp m.clockTolerance))
-          (fun r => pμ r * (m.rate * Real.exp m.clockTolerance))
+          (fun r => pφ r * (m.rate * Real.exp m.clockTolerance)) μ
           (fun r => (m.rate * Real.exp m.clockTolerance
               + potentialCap m la c u adaptTime Δ
                 ((paramsOfTold m la c u adaptTime).maxLat + |σ r| + 1 / m.rate))
@@ -256,8 +255,111 @@ theorem adaptive_avgExpectedCost_le_of_run {Ω : Type} [MeasurableSpace Ω] {P :
     exact runPosOf_spec (exists_positions (hB ω).toDevices hd r _) k
   refine adaptive_avgExpectedCost_le_of_refAge hD hB hexH hmsg hfr hNw hsub hst hsubS hstS hsubC
     hstC hjit hsubD hbuf hsubH hgap hsubDr hsubHr hgapr hR hu1 hg hh hκ hχ0 hχ1 hδu hΔ hρ0 hEρ
-    hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hcmax y hCα hCβ htick hroom hs hNs ?_ hq hpφ0 hpμ0
-    hlate (fun r => ?_) k₀ hfarP hmutedP
+    hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hcmax y hCα hCβ htick hroom hs hNs ?_ hq hpφ0 hμ0
+    hlate (fun r => ?_) k₀ hfarP hmuted
+  · filter_upwards [hD.ae_regular, hreq, hX] with ω hd hreqω hXω
+    exact ⟨hreqω, fun T => adaptive_passes (hB ω) hexH hd la c u hT la T, hXω,
+      fun j => ((devices_capture_succ_bounds (hB ω).toDevices hd j).2).trans hδ,
+      (hB ω).target_eq⟩
+  · exact meanRateLe_lowCount hD hB htl r (σ r) (hX.mono fun ω h k => h r k) E
+      (fun N ω => Ns ω N r)
+
+/-- **Direct `heldAndLate`-rate variant of `adaptive_avgExpectedCost_le_of_run`**
+(`adaptive_avgExpectedCost_le_of_heldAndLate_run`). -/
+theorem adaptive_avgExpectedCost_le_of_heldAndLate_run {Ω : Type} [MeasurableSpace Ω]
+    {P : Measure Ω} {D : Ω → Draw H R} {world : Ω → World H R} (hD : Prior m f P D)
+    (hB : ∀ ω, Builds m f (D ω) (world ω)) (hexH : ∀ h, h = m.sender ∨ ∃ r, m.host r = h)
+    {Nw : ℕ}
+    (hmsg : (m.captureBuffer + Nw) + (paramsOfTold m la c u adaptTime).fecParities
+        * ((m.captureBuffer + Nw) / ((paramsOfTold m la c u adaptTime).fecK : ℕ) + 1)
+        + ((paramsOfTold m la c u adaptTime).fecParities + 1)
+      ≤ (paramsOfTold m la c u adaptTime).freshMsgs)
+    (hfr : (paramsOfTold m la c u adaptTime).freshMsgs * (ToldConfig.ofTold m).capBlock
+      ≤ (paramsOfTold m la c u adaptTime).freshFrames)
+    (hNw : Real.exp m.clockTolerance * (ToldConfig.ofTold m).rateBound
+      ≤ Real.exp (-m.clockTolerance) * ((((Nw + 1) * m.devBlockSize none : ℕ) : ℝ) / m.rate))
+    {θl Ml θj Mj θd Md θh Mh : ℝ}
+    (hsub : MemberSubExp f θl Ml) (hst : MemberStable f θl Ml)
+    (hsubS : ∀ h, SubExpLaw (f.stormLaw h) θl Ml)
+    (hstS : ∀ h, f.stormRate h * (Ml - 1) ≤ θl)
+    (hsubC : SubExpLaw f.channelStormLaw θl Ml) (hstC : f.channelStormRate * (Ml - 1) ≤ θl)
+    (hjit : JitterSubExp f θj Mj)
+    (hsubD : SubExpLaw (f.deviceJitterLaw none) θd Md)
+    (hbuf : capBlockSpanHi m + quietJitterBound m θd Md
+      ≤ ((m.captureBuffer - 1 : ℕ) : ℝ) * capBlockSpanLo m)
+    (hsubH : SubExpLaw (f.hostPauseLength m.sender) θh Mh)
+    (hgap : f.hostPauseRate m.sender * (Mh - 1) < θh) {θp Mp θq Mq : Fin R → ℝ}
+    (hsubDr : ∀ r, SubExpLaw (f.deviceJitterLaw (some (m.device r))) (θp r) (Mp r))
+    (hsubHr : ∀ r, SubExpLaw (f.hostPauseLength (m.host r)) (θq r) (Mq r))
+    (hgapr : ∀ r, f.hostPauseRate (m.host r) * (Mq r - 1) < θq r)
+    (hR : 0 < R) (hu1 : u < 1) (hg : 0 ≤ optGain c m.rate) (hh : 0 < optGainE c m.rate)
+    (hκ : Real.exp (2 * m.clockTolerance) < 2) (hχ0 : 0 < χ) (hχ1 : χ < 1)
+    (hδu : Real.exp (2 * m.clockTolerance) - 1 < u) (hΔ : 0 < Δ) (hρ0 : 0 ≤ ρ) (hEρ : E ≤ ρ)
+    (hρ : barrierRadius (optGain c m.rate) (optGainE c m.rate) u
+      (Real.exp (2 * m.clockTolerance) - 1) E Δ ≤ ρ)
+    (hρr : E + 1 + (Real.exp (2 * m.clockTolerance) - 1)
+      + (Real.exp (2 * m.clockTolerance) - 1) ^ 2 / (2 * (optGainE c m.rate * Δ)) ≤ ρ)
+    (hmild : runFall m c u Δ + 2 * u
+      + (Real.exp (2 * m.clockTolerance) - 1) ^ 2 / (2 * (optGainE c m.rate * Δ))
+        ≤ 1 - (Real.exp (2 * m.clockTolerance) - 1))
+    (hT : 0 < adaptTime) (hbd : 0 < (ToldConfig.ofTold m).blockDur)
+    (htl : 0 ≤ m.targetLatency) {θ ε δ : ℝ} (hθ : 0 < θ) (hε : 0 < ε) (hδ0 : 0 ≤ δ)
+    (σ : Fin R → ℝ) (σ₀ : ℝ) {C : ℝ}
+    (hCα : δ * (1 + ε) * (1 + θ) * ((ToldConfig.ofTold m).capBlock : ℝ) * (R : ℝ)⁻¹ ≤ C)
+    (hCβ : (R : ℝ)⁻¹ * lateBlockCost m la c u Δ ρ χ
+      ≤ C * ((paramsOfTold m la c u adaptTime).weights.missed
+        + (paramsOfTold m la c u adaptTime).weights.discontinuities))
+    (hδ : Real.exp m.clockTolerance / m.rate ≤ δ)
+    (htick : 0 < (paramsOfTold m la c u adaptTime).tick)
+    {B n : Ω → Fin R → ℕ → ℕ} {X : Ω → Fin R → ℕ → ℝ} {s : Ω → ℕ → ℕ}
+    {Ns : Ω → ℕ → Fin R → ℕ}
+    (hBdef : B = runBlockOf m world la c u adaptTime)
+    (hndef : n = runStepOf m world la c u adaptTime)
+    (hXdef : X = runPosOf m world la c u adaptTime σ)
+    (hs : ∀ ω N, s ω N = coverStepOf m world la c u adaptTime
+      (coverTimeOf hB (latencyByAgeOf m world la c u adaptTime Δ ρ σ B n) B) ω N)
+    (hNs : ∀ ω N r, Ns ω N r = coverCountOf hB r
+      (fun ω => latencyByAgeOf m world la c u adaptTime Δ ρ σ B n ω r) N ω)
+    {Hrate : ℝ} {pφ μ : Fin R → ℝ} (hH0 : 0 ≤ Hrate)
+    (hpφ0 : ∀ r, 0 ≤ pφ r) (hμ0 : ∀ r, 0 ≤ μ r)
+    (hHeld : MeanRateLe P (fun N ω => heldAndLate (ToldConfig.ofTold m)
+      (paramsOfTold m la c u adaptTime) (world ω) la
+      (roundEnds m (world ω) la c u adaptTime (s ω N)) (s ω N)
+      (senderRound m (world ω) la c u adaptTime (s ω N) + 1)) Hrate)
+    (k₀ : ℕ)
+    (hfarP : ∀ r k, k₀ ≤ k → P {ω | E < |stepAskedTargetAt (ToldConfig.ofTold m)
+        (paramsOfTold m la c u adaptTime) (world ω) la r (n ω r k) (B ω r k) k - X ω r k|}
+      ≤ ENNReal.ofReal (pφ r))
+    (hmuted : ∀ r, MeanRateLe P (fun N ω => (mutedOtherCount m (world ω) la c u adaptTime r
+      (B ω r) (n ω r) (Ns ω N r) (s ω N) : ℝ)) (μ r)) :
+    ∃ Kc αc : Fin R → ℝ, (∀ r, 0 ≤ Kc r) ∧ (∀ r, 0 < αc r) ∧ ∀ Λ : ℝ, 0 ≤ Λ →
+      (adaptiveCodedSolutionOfTold m la c u adaptTime).avgExpectedCost P world la c
+        ≤ ENNReal.ofReal (runCostRateOfHeld m la c u adaptTime Δ E ρ ε θ δ Λ σ σ₀ C Hrate
+          (m.rate * Real.exp m.clockTolerance / ((ToldConfig.ofTold m).capBlock : ℝ))
+          (m.rate * Real.exp m.clockTolerance)
+          (fun r => pφ r * (m.rate * Real.exp m.clockTolerance)) μ
+          (fun r => (m.rate * Real.exp m.clockTolerance
+              + potentialCap m la c u adaptTime Δ
+                ((paramsOfTold m la c u adaptTime).maxLat + |σ r| + 1 / m.rate))
+            * Kc r * Real.exp (-αc r * Λ) * (m.rate * Real.exp m.clockTolerance))
+          (fun r => devAtAge m la c u adaptTime Δ ρ ε (σ r) 1
+            * Kc r * Real.exp (-αc r * Λ) * (m.rate * Real.exp m.clockTolerance))) := by
+  have _ := hD.prob
+  subst hBdef hndef hXdef
+  have hreq : ∀ᵐ ω ∂P, ∀ r, RunRequests m (world ω) la c u adaptTime r
+      (runBlockOf m world la c u adaptTime ω r) (runStepOf m world la c u adaptTime ω r) := by
+    filter_upwards [hD.ae_regular] with ω hd r
+    exact runRequests_of_exists (exists_runRequests m (world ω) la c u adaptTime
+      (fun T => (adaptive_passes (hB ω) hexH hd la c u hT la T).imp fun _ h => h.le) r)
+  have hX : ∀ᵐ ω ∂P, ∀ r k, (world ω).captured (runPosOf m world la c u adaptTime σ ω r k)
+      = ((world ω).speaker r).out k - runAim m (world ω) la c u adaptTime r
+          (runStepOf m world la c u adaptTime ω r) (σ r) k := by
+    filter_upwards [hD.ae_regular] with ω hd r k
+    exact runPosOf_spec (exists_positions (hB ω).toDevices hd r _) k
+  refine adaptive_avgExpectedCost_le_of_heldAndLate_refAge hD hB hexH hmsg hfr hNw hsub hst hsubS
+    hstS hsubC hstC hjit hsubD hbuf hsubH hgap hsubDr hsubHr hgapr hR hu1 hg hh hκ hχ0 hχ1 hδu hΔ
+    hρ0 hEρ hρ hρr hmild hT hbd htl hθ hε hδ0 σ σ₀ hCα hCβ htick hs hNs ?_ hH0 hpφ0 hμ0 hHeld
+    (fun r => ?_) k₀ hfarP hmuted
   · filter_upwards [hD.ae_regular, hreq, hX] with ω hd hreqω hXω
     exact ⟨hreqω, fun T => adaptive_passes (hB ω) hexH hd la c u hT la T, hXω,
       fun j => ((devices_capture_succ_bounds (hB ω).toDevices hd j).2).trans hδ,
