@@ -2,6 +2,52 @@
 
 Read [PRINCIPLES.md](PRINCIPLES.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before making changes.
 
+## Dual Objective & Unified Model Invariants
+
+This repository pursues a **dual objective** where realism and tractability are a negotiation:
+
+1. **Realistic end-to-end world model (estimation and control):** one unified stochastic model
+   encompassing all real-world disturbances (network jitter, FIFO pauses, clustered outages,
+   shared-medium storms, packet loss, wandering clocks, device callback jitter, corrupted and
+   outlying device timestamps, dynamic link delays/asymmetry, and regime switching).
+2. **Optimal solution formally proved in Lean:** one unified adaptive algorithm whose error is
+   quantified and proved optimal in Lean, ready to port to Rust in the next stage.
+
+Follow these non-negotiable architectural invariants:
+
+- **One and only one model of the world (`UnifiedWorld`):** Do **not** introduce multiple
+  competing spec models, model variants, or hardcoded deployment scenarios. All legacy models
+  (`Ideal`, `Bounded`, `Delays`, `SecondOrder`, standalone `GenerativeWorld`, `ProposedWorld`,
+  standalone multi-member `StreamingWorld`, standalone spliced `RegimeSwitch`, and the six
+  scenario deployments in `Regimes.lean`) are **DEPRECATED**: keep them compiling where
+  primitives are reused, mark them clearly deprecated, and exclude them from headline spec
+  theorems, audits, and documentation.
+- **Hierarchical Bayesian structure with stochastic processes:** All physical components
+  (clocks, links, disturbances, device noise, target latency) are continuous-time stochastic
+  processes — **not** static constants. Their scales/energies and timescales are drawn from
+  continuous hierarchical hyperpriors covering all real-world regimes continuously (every
+  disturbance distribution is active almost surely). Regime switching is modeled in the same
+  principled Bayesian way: independent per-entity switching processes (whose switch rates
+  themselves come from hyperpriors) redraw entity disturbance hyperparameters from the
+  hyperprior while topology and continuous clock/audio timelines persist.
+- **Known deployment topology, zero environment leakage:** Arbitrary finite host/speaker
+  topology and local hardware contract (`H`, `R`, sender, speaker hosts/devices, nominal rate,
+  block sizes, request leads, capture buffer, bandwidth budget), together with objective
+  weights, resampler lookahead, speed bound, and algorithm knobs (grid sizes, window lengths),
+  are **known inputs** to both model and solution — **never** hardcode a fixed topology (such
+  as 3 hosts / 2 speakers) into the model definition. Conversely, **zero** environment, link,
+  clock, or disturbance hyperparameters (including `pairShape`) are ever leaked to a solution.
+- **Modify existing code, do not rewrite from scratch:** Build `UnifiedWorld` and its proofs
+  directly by extending and composing the existing generative (`StreamingWorld`,
+  `GenerativeWorld`, `StationaryGaussian`), regime-switching (`RegimeSwitch`), and adaptive
+  proof modules.
+- **One Rust-portable adaptive algorithm:** Provide **one** unified, strictly computable,
+  bounded-memory, real-time-implementable adaptive algorithm polymorphic over arbitrary finite
+  topologies (no static wired-vs-Wi-Fi variants), proving a tight certified optimality gap
+  against the Bayes oracle floor on `UnifiedWorld`.
+- **Commit and push as you go:** Commit and push clean milestones to the working branch as
+  work progresses. Never merge PRs.
+
 ## Parallel Lean Workflow (Single Checkout, Shared Cache)
 
 Lake does not acquire a workspace build lock, so running multiple raw `lake build`
