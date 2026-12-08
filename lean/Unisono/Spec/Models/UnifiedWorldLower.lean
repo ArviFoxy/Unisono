@@ -3349,7 +3349,7 @@ theorem pathwise_blocked_windows_le_cost [DecidableEq H] (dep : Deployment H R)
       _ = _ := by ring
   exact (ENNReal.add_le_add_iff_left ENNReal.ofReal_ne_top).mp hsum
 
-/-! ### 3c. Moments, measurability, and almost-sure tameness of `outageRaw` -/
+/-! ### 3c. Moments, measurability, and almost-sure tameness of `outRaw` -/
 
 /-- Phase-1 instantaneous outage arrival intensity on link `(i, j)` in regime `m`. -/
 def outageRate₁ (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) : ℝ :=
@@ -3364,7 +3364,7 @@ def outageRate₂ (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) : ℝ :=
   (1 - w) * PathSample.linkBlockLoad θ i j m t 1 / μ
 
 /-- Raw (untamed) regime-switched GP-modulated burst-outage work path on link `(i, j)`. -/
-def outageRaw (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : Time → ℝ :=
+def outRaw (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : Time → ℝ :=
   switchedCoxRaw (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
     (outageRate₁ θ i j) (outageRate₂ θ i j)
     (PathSample.outageMean₁ θ i j) (PathSample.outageMean₂ θ i j)
@@ -3485,7 +3485,7 @@ private theorem continuous_outageRate₂ {θ : HyperPaths H R} {ω : DynPaths H 
   (continuous_const.mul (continuous_linkBlockLoad_of_reg hreg i j m 1)).div_const _
 
 private theorem outageRaw_monotone (p : UnifiedSpace H R) (i j : H) :
-    Monotone (outageRaw (extractHyper p.1) (extractDyn p.2) i j) := by
+    Monotone (outRaw (extractHyper p.1) (extractDyn p.2) i j) := by
   have hreg := extractRegular p.1 p.2
   exact switchedCoxRaw_monotone (hreg.swLink_zero i j) (hreg.swLink_mono i j)
     (PathSample.logNorm_pos _ _ _).le
@@ -3499,12 +3499,12 @@ private theorem outageRaw_monotone (p : UnifiedSpace H R) (i j : H) :
     (fun m => hreg.outage_mono i j 0 m) (fun m => hreg.outage_mono i j 1 m)
 
 private theorem outage_eq_outageRaw_of_tame (p : UnifiedSpace H R) (i j : H)
-    (ht : Tame (outageRaw (extractHyper p.1) (extractDyn p.2) i j)) :
+    (ht : Tame (outRaw (extractHyper p.1) (extractDyn p.2) i j)) :
     PathSample.outage (extractHyper p.1) (extractDyn p.2) i j
-      = outageRaw (extractHyper p.1) (extractDyn p.2) i j :=
+      = outRaw (extractHyper p.1) (extractDyn p.2) i j :=
   switchedCox_eq_raw ht (outageRaw_monotone p i j)
 
-/-! #### Measurability of `regimeCumIntensity` and `outageRaw` -/
+/-! #### Measurability of `regimeCumIntensity` and `outRaw` -/
 
 private theorem measurable_intervalIntegral_nonneg {α : Type*} [MeasurableSpace α]
     {f : α × ℝ → ℝ} (hf : Measurable f) (hnn : ∀ a u, 0 ≤ f (a, u)) :
@@ -3776,7 +3776,7 @@ private theorem measurable_outageRaw_term (i j : H) (m : ℤ) (t : Time) :
   exact (hd1.mul hp1).add (hd2.mul hp2)
 
 private theorem outageRaw_eq_sum_idx (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (t : Time) :
-    outageRaw θ ω i j t
+    outRaw θ ω i j t
       = ∑ m ∈ Finset.Icc (min 0 (PathSample.linkRegime θ i j t))
           (max 0 (PathSample.linkRegime θ i j t)),
           (PathSample.outageMean₁ θ i j m
@@ -3814,11 +3814,11 @@ private theorem measurable_linkRegime_comp (i j : H) {t : UnifiedSpace H R → T
       (hrate.mul ht)))
 
 private theorem measurable_outageRaw_at (i j : H) (t : Time) :
-    Measurable fun p : UnifiedSpace H R => outageRaw (extractHyper p.1) (extractDyn p.2) i j t := by
+    Measurable fun p : UnifiedSpace H R => outRaw (extractHyper p.1) (extractDyn p.2) i j t := by
   have hidx : Measurable fun p : UnifiedSpace H R =>
       PathSample.linkRegime (extractHyper p.1) i j t :=
     measurable_linkRegime_comp i j measurable_const
-  have heq : (fun p : UnifiedSpace H R => outageRaw (extractHyper p.1) (extractDyn p.2) i j t)
+  have heq : (fun p : UnifiedSpace H R => outRaw (extractHyper p.1) (extractDyn p.2) i j t)
       = fun p => ∑ m ∈ Finset.Icc (min 0 (PathSample.linkRegime (extractHyper p.1) i j t))
           (max 0 (PathSample.linkRegime (extractHyper p.1) i j t)),
           (PathSample.outageMean₁ (extractHyper p.1) i j m
@@ -3839,12 +3839,12 @@ private theorem measurable_outageRaw_at (i j : H) (t : Time) :
 
 private theorem measurableSet_tame_outageRaw (i j : H) :
     MeasurableSet {p : UnifiedSpace H R |
-      Tame (outageRaw (extractHyper p.1) (extractDyn p.2) i j)} := by
+      Tame (outRaw (extractHyper p.1) (extractDyn p.2) i j)} := by
   have heq : {p : UnifiedSpace H R |
-        Tame (outageRaw (extractHyper p.1) (extractDyn p.2) i j)}
+        Tame (outRaw (extractHyper p.1) (extractDyn p.2) i j)}
       = ⋃ B : ℕ, ⋂ n : ℕ, {p : UnifiedSpace H R |
-          outageRaw (extractHyper p.1) (extractDyn p.2) i j 0
-            - outageRaw (extractHyper p.1) (extractDyn p.2) i j (-(n : ℝ)) - (n : ℝ)
+          outRaw (extractHyper p.1) (extractDyn p.2) i j 0
+            - outRaw (extractHyper p.1) (extractDyn p.2) i j (-(n : ℝ)) - (n : ℝ)
             ≤ (B : ℝ)} := by
     ext p; simp [Tame]
   rw [heq]
@@ -4361,19 +4361,19 @@ private theorem ae_gaussian_exp_fourth_growth (i j : H) (idx : Fin 30) :
     have hB0 : (0 : ℝ) ≤ B := le_trans zero_le_one (le_max_left _ _)
     nlinarith [pow_nonneg hB0 4]
 
-/-- **Conditional-on-macro-fields almost-sure tameness of `outageRaw`:**
+/-- **Conditional-on-macro-fields almost-sure tameness of `outRaw`:**
 for every fixed macro-field assignment `mc : MacroSpace H R` and every directed link `(i, j)`,
 the raw regime-switched GP-modulated burst-outage path is almost surely tame under
-`nonMacroMeasure`, so `PathSample.outage = outageRaw` a.s. -/
+`nonMacroMeasure`, so `PathSample.outage = outRaw` a.s. -/
 theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
     ∀ᵐ rem ∂(nonMacroMeasure (H := H) (R := R)),
-      Tame (outageRaw (extractHyper (combineMacro mc rem).1)
+      Tame (outRaw (extractHyper (combineMacro mc rem).1)
         (extractDyn (combineMacro mc rem).2) i j) := by
   classical
   have hcomb_m : Measurable (combineMacro mc) :=
     splitUnified.symm.measurable.comp (measurable_const.prodMk measurable_id)
   have hmeas_set : MeasurableSet {rem : NonMacroSpace H R |
-      Tame (outageRaw (extractHyper (combineMacro mc rem).1)
+      Tame (outRaw (extractHyper (combineMacro mc rem).1)
         (extractDyn (combineMacro mc rem).2) i j)} :=
     (measurableSet_tame_outageRaw i j).preimage hcomb_m
   rw [nonMacroMeasure, Measure.ae_prod_iff_ae_ae hmeas_set]
@@ -4547,7 +4547,7 @@ theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
   -- Step B: Chebyshev + Borel–Cantelli over `dynMeasure` along `n = k ^ 4`.
   let BadK : ℕ → Set (DynSpace H R) := fun k =>
     {ω | ((k ^ 4 : ℕ) : ℝ) / 2
-      < outageRaw θ (extractDyn ω) i j 0 - outageRaw θ (extractDyn ω) i j (-((k ^ 4 : ℕ) : ℝ))}
+      < outRaw θ (extractDyn ω) i j 0 - outRaw θ (extractDyn ω) i j (-((k ^ 4 : ℕ) : ℝ))}
   have hBadK_le : ∀ k : ℕ, 1 ≤ k →
       dynMeasure (BadK k) ≤ ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 3) := by
     intro k hk1
@@ -4661,17 +4661,17 @@ theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
           PathSample.outageMean₂ θ i j m * (pausedPath v 0 - pausedPath v (-a₂ m) - a₂ m)
       | _ => 0
     have hX_eq : ∀ ω : DynSpace H R,
-        outageRaw θ (extractDyn ω) i j 0 - outageRaw θ (extractDyn ω) i j (-(N : ℝ)) - μk
+        outRaw θ (extractDyn ω) i j 0 - outRaw θ (extractDyn ω) i j (-(N : ℝ)) - μk
         = ∑ c ∈ coords, f c (ω c) := by
       intro ω
-      have h0 : outageRaw θ (extractDyn ω) i j 0 = 0 :=
+      have h0 : outRaw θ (extractDyn ω) i j 0 = 0 :=
         switchedCoxRaw_zero _ _ _ _ _ (fun m => pausedPath_zero _) (fun m => pausedPath_zero _)
-      have hN_eq : outageRaw θ (extractDyn ω) i j (-(N : ℝ))
+      have hN_eq : outRaw θ (extractDyn ω) i j (-(N : ℝ))
           = ∑ m ∈ S, (PathSample.outageMean₁ θ i j m
                 * pausedPath (ω (.outageCells i j 0 m)) (-a₁ m)
               + PathSample.outageMean₂ θ i j m
                 * pausedPath (ω (.outageCells i j 1 m)) (-a₂ m)) := by
-        unfold outageRaw switchedCoxRaw
+        unfold outRaw switchedCoxRaw
         have hI : Finset.Icc (min 0 (regimeIdx sw lamSw (-(N : ℝ))))
             (max 0 (regimeIdx sw lamSw (-(N : ℝ)))) = S := by
           rw [min_eq_right hreg_le0, max_eq_left hreg_le0]
@@ -4832,8 +4832,8 @@ theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
       simp only [BadK, Set.mem_ofPred_eq] at hω ⊢
       refine ENNReal.ofReal_le_ofReal ?_
       rw [← hX_eq ω]
-      have hdiff : (N : ℝ) / 4 < outageRaw θ (extractDyn ω) i j 0
-          - outageRaw θ (extractDyn ω) i j (-(N : ℝ)) - μk := by linarith
+      have hdiff : (N : ℝ) / 4 < outRaw θ (extractDyn ω) i j 0
+          - outRaw θ (extractDyn ω) i j (-(N : ℝ)) - μk := by linarith
       nlinarith
     have hmark := mul_meas_ge_le_lintegral₀ (μ := dynMeasure)
       (f := fun ω : DynSpace H R => ENNReal.ofReal ((∑ c ∈ coords, f c (ω c)) ^ 2))
@@ -4902,21 +4902,21 @@ theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
   filter_upwards [ae_eventually_notMem htsum_ne_top] with ω hω
   obtain ⟨K₀, hK₀⟩ := Filter.eventually_atTop.mp hω
   set K₁ : ℕ := max K₀ 6
-  have hraw_mono : Monotone (outageRaw θ (extractDyn ω) i j) :=
+  have hraw_mono : Monotone (outRaw θ (extractDyn ω) i j) :=
     outageRaw_monotone (combineMacro mc (θ_nm, ω)) i j
-  set B : ℕ := ⌈max 0 (outageRaw θ (extractDyn ω) i j 0
-    - outageRaw θ (extractDyn ω) i j (-((K₁ ^ 4 : ℕ) : ℝ)))⌉₊
+  set B : ℕ := ⌈max 0 (outRaw θ (extractDyn ω) i j 0
+    - outRaw θ (extractDyn ω) i j (-((K₁ ^ 4 : ℕ) : ℝ)))⌉₊
   refine ⟨B, fun n => ?_⟩
   rw [hθ_eq ω, combineMacro_snd]
-  change outageRaw θ (extractDyn ω) i j 0 - outageRaw θ (extractDyn ω) i j (-(n : ℝ)) - (n : ℝ)
+  change outRaw θ (extractDyn ω) i j 0 - outRaw θ (extractDyn ω) i j (-(n : ℝ)) - (n : ℝ)
     ≤ (B : ℝ)
   by_cases hn : n < K₁ ^ 4
   · have hle : -((K₁ ^ 4 : ℕ) : ℝ) ≤ -(n : ℝ) := by
       have : (n : ℝ) ≤ ((K₁ ^ 4 : ℕ) : ℝ) := by exact_mod_cast hn.le
       linarith
     have hm := hraw_mono hle
-    have hB : outageRaw θ (extractDyn ω) i j 0
-        - outageRaw θ (extractDyn ω) i j (-((K₁ ^ 4 : ℕ) : ℝ)) ≤ (B : ℝ) :=
+    have hB : outRaw θ (extractDyn ω) i j 0
+        - outRaw θ (extractDyn ω) i j (-((K₁ ^ 4 : ℕ) : ℝ)) ≤ (B : ℝ) :=
       (le_max_right 0 _).trans (Nat.le_ceil _)
     have hn0 : (0 : ℝ) ≤ (n : ℝ) := Nat.cast_nonneg n
     linarith
@@ -4944,11 +4944,11 @@ theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
       omega
     have hk6 : 6 ≤ k := (le_max_right K₀ 6).trans hk_ge_K₁
     have hk1_K₀ : K₀ ≤ k + 1 := ((le_max_left K₀ 6).trans hk_ge_K₁).trans (Nat.le_succ k)
-    have hgood_k1 : outageRaw θ (extractDyn ω) i j 0
-        - outageRaw θ (extractDyn ω) i j (-(((k + 1) ^ 4 : ℕ) : ℝ))
+    have hgood_k1 : outRaw θ (extractDyn ω) i j 0
+        - outRaw θ (extractDyn ω) i j (-(((k + 1) ^ 4 : ℕ) : ℝ))
         ≤ (((k + 1) ^ 4 : ℕ) : ℝ) / 2 := not_lt.mp (hK₀ (k + 1) hk1_K₀)
-    have hmono_k1 : outageRaw θ (extractDyn ω) i j (-(((k + 1) ^ 4 : ℕ) : ℝ))
-        ≤ outageRaw θ (extractDyn ω) i j (-(n : ℝ)) := by
+    have hmono_k1 : outRaw θ (extractDyn ω) i j (-(((k + 1) ^ 4 : ℕ) : ℝ))
+        ≤ outRaw θ (extractDyn ω) i j (-(n : ℝ)) := by
       refine hraw_mono ?_
       have : (n : ℝ) ≤ (((k + 1) ^ 4 : ℕ) : ℝ) := by exact_mod_cast hk_lt.le
       linarith
@@ -4968,15 +4968,15 @@ theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
     have hB0 : (0 : ℝ) ≤ (B : ℝ) := Nat.cast_nonneg B
     linarith
 
-/-- **Unconditional almost-sure tameness of `outageRaw` on `UnifiedSpace H R`.** -/
+/-- **Unconditional almost-sure tameness of `outRaw` on `UnifiedSpace H R`.** -/
 theorem ae_tame_outageRaw (i j : H) :
     ∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),
-      Tame (outageRaw (extractHyper p.1) (extractDyn p.2) i j) := by
+      Tame (outRaw (extractHyper p.1) (extractDyn p.2) i j) := by
   have hmp := measurePreserving_splitUnified_symm (H := H) (R := R)
   have hmeas := measurableSet_tame_outageRaw (H := H) (R := R) i j
   rw [← hmp.map_eq, ae_map_iff hmp.measurable.aemeasurable hmeas]
   exact (Measure.ae_prod_iff_ae_ae (p := fun x : MacroSpace H R × NonMacroSpace H R =>
-      Tame (outageRaw (extractHyper (splitUnified.symm x).1)
+      Tame (outRaw (extractHyper (splitUnified.symm x).1)
         (extractDyn (splitUnified.symm x).2) i j))
     (hmeas.preimage hmp.measurable)).mpr
       (Eventually.of_forall fun mc => ae_tame_outageRaw_cond mc i j)
@@ -5430,7 +5430,7 @@ private theorem nonMacroMeasure_inter_cond_pred
 
 /-- Sufficient measurable burst-outage event on window `m` of speaker `r`, forcing
 `RemoteBlocked` across `[outAt r (m * W) - remoteLookback, outAt r ((m + 1) * W)]` whenever
-`Tame (outageRaw ...)` holds. -/
+`Tame (outRaw ...)` holds. -/
 def outageSuffEvent (dep : Deployment H R) (u : ℝ) (r : Fin R) (m : ℕ) : Set (UnifiedSpace H R) :=
   let i := dep.sender
   let j := dep.host r
@@ -5591,11 +5591,11 @@ theorem measurableSet_outageSuffEvent (dep : Deployment H R) (u : ℝ) (r : Fin 
     (hparam 0)).inter (hparam 2)).inter (hparam 7)).inter (hparam 8)).inter (hparam 9)).inter
     (measurableSet_lt (measurable_const.div hd1) hpp)
 
-/-- Whenever `Tame (outageRaw ...)` holds, membership in `outageSuffEvent dep u r m` guarantees
+/-- Whenever `Tame (outRaw ...)` holds, membership in `outageSuffEvent dep u r m` guarantees
 `RemoteBlocked` across `[outAt r (m * W) - remoteLookback, outAt r ((m + 1) * W)]`. -/
 theorem remoteBlocked_of_mem_outageSuffEvent [DecidableEq H] (dep : Deployment H R) (u : ℝ)
     (r : Fin R) (m : ℕ) (p : UnifiedSpace H R)
-    (htame : Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
+    (htame : Tame (outRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
     (hmem : p ∈ outageSuffEvent dep u r m) :
     RemoteBlocked dep p r
       (((unifiedWorld dep p).speaker r).out (m * remWinSize u) - remoteLookback dep)
@@ -5671,7 +5671,7 @@ theorem remoteBlocked_of_mem_outageSuffEvent [DecidableEq H] (dep : Deployment H
     have hlt := (div_lt_iff₀ (outageD1Lo_pos wn)).mp hjump'
     linarith
   have hraw_jump : remoteBlockDur dep u + 1
-      < outageRaw θ ω i j t_m - outageRaw θ ω i j (t_m - 1) := by
+      < outRaw θ ω i j t_m - outRaw θ ω i j (t_m - 1) := by
     have h1 : 0 ≤ ω (.outageCells i j 0 m₀) (a₁ + outageLamLo wn) - ω (.outageCells i j 0 m₀) a₁ :=
       sub_nonneg.mpr (hreg.outage_mono i j 0 m₀ (by linarith [outageLamLo_pos wn]))
     have h2 : outageD1Lo wn * (ω (.outageCells i j 0 m₀) (a₁ + outageLamLo wn)
@@ -5679,19 +5679,19 @@ theorem remoteBlocked_of_mem_outageSuffEvent [DecidableEq H] (dep : Deployment H
         ≤ PathSample.outageMean₁ θ i j m₀ * (ω (.outageCells i j 0 m₀) b₁
           - ω (.outageCells i j 0 m₀) a₁) :=
       mul_le_mul hd1_ge (by linarith) h1 (PathSample.logNorm_pos _ _ _).le
-    have hsub' : outageRaw θ ω i j t_m - outageRaw θ ω i j (t_m - 1)
+    have hsub' : outRaw θ ω i j t_m - outRaw θ ω i j (t_m - 1)
         = PathSample.outageMean₁ θ i j m₀
             * (ω (.outageCells i j 0 m₀) b₁ - ω (.outageCells i j 0 m₀) a₁)
           + PathSample.outageMean₂ θ i j m₀
             * (ω (.outageCells i j 1 m₀) b₂ - ω (.outageCells i j 1 m₀) a₂) := hsub
     linarith [hsub', hjump_mul, h2, hp2_nn]
-  have hout_eq : PathSample.outage θ ω i j = outageRaw θ ω i j :=
+  have hout_eq : PathSample.outage θ ω i j = outRaw θ ω i j :=
     outage_eq_outageRaw_of_tame p i j htame
   have hbl_ge : remoteBlockDur dep u ≤ backlog (PathSample.outage θ ω i j) t_m := by
     rw [hout_eq]
     have his := isBacklog_backlog htame (outageRaw_monotone p i j) t_m
-    have hle : outageRaw θ ω i j t_m - outageRaw θ ω i j (t_m - 1) - (t_m - (t_m - 1))
-        ≤ backlog (outageRaw θ ω i j) t_m :=
+    have hle : outRaw θ ω i j t_m - outRaw θ ω i j (t_m - 1) - (t_m - (t_m - 1))
+        ≤ backlog (outRaw θ ω i j) t_m :=
       his.1 ⟨t_m - 1, by linarith, rfl⟩
     linarith
   have hout_span : PathSample.outAt θ ω dep r ((m + 1) * W) - t_m ≤ remoteBlockDur dep u := by
@@ -6407,7 +6407,7 @@ theorem remoteSpeakerObs_le_speaker_cost [DecidableEq H] (dep : Deployment H R) 
     (u M₀ : ℝ) (T : ℕ → ℝ) {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+)
     (hframes : τ.CarriesFramesOn fun h dst => h = dep.sender ∨ dst = dep.sender)
     (r : Fin R) (n : ℕ) (p : UnifiedSpace H R)
-    (htame : Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
+    (htame : Tame (outRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
     (hstep : τ.WithinStep (unifiedWorld dep p) lookahead u) :
     remoteSpeakerObs dep c u M₀ T r n p
       ≤ ((c.missed : ℝ≥0∞) * (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T n
@@ -6767,7 +6767,7 @@ theorem unified_remoteDelivery_lower_bound_cond [DecidableEq H] (dep : Deploymen
   have hT : Tendsto T atTop atTop := tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
   have hTpos : ∀ n, 0 < T n := fun n => by positivity
   have htame_all : ∀ᵐ rem ∂nonMacroMeasure, ∀ r : Fin R,
-      Tame (outageRaw (extractHyper (combineMacro mc rem).1)
+      Tame (outRaw (extractHyper (combineMacro mc rem).1)
         (extractDyn (combineMacro mc rem).2) dep.sender (dep.host r)) :=
     ae_all_iff.mpr fun r => ae_tame_outageRaw_cond mc dep.sender (dep.host r)
   have hM₀_bound : ∀ M₀ : ℕ,
@@ -6869,7 +6869,7 @@ theorem unified_remoteDelivery_lower_bound [DecidableEq H] (dep : Deployment H R
   have hT : Tendsto T atTop atTop := tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
   have hTpos : ∀ n, 0 < T n := fun n => by positivity
   have htame_all : ∀ᵐ p ∂unifiedMeasure, ∀ r : Fin R,
-      Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)) :=
+      Tame (outRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)) :=
     ae_all_iff.mpr fun r => ae_tame_outageRaw (H := H) (R := R) dep.sender (dep.host r)
   have hM₀_bound : ∀ M₀ : ℕ,
       nonMacroMeasure (startGoodRem dep (M₀ : ℝ)) * unifiedRemoteDeliveryFloor dep c u
@@ -7176,7 +7176,7 @@ theorem unifiedNonGauge_horizon_obs [DecidableEq H] (dep : Deployment H R) (c : 
       _ = max B₁ B₂ := avg_fin_const hR _
   · -- Pathwise bound into `c.latency + c.missed`.
     have htame_all : ∀ᵐ p ∂unifiedMeasure, ∀ r : Fin R,
-        Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)) :=
+        Tame (outRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)) :=
       ae_all_iff.mpr fun r => ae_tame_outageRaw (H := H) (R := R) dep.sender (dep.host r)
     filter_upwards [htame_all, hstep] with p ht hs n
     set w := unifiedWorld dep p
@@ -7289,7 +7289,7 @@ theorem unifiedNonGaugeFloor_le_leastExpectedCost_cond [DecidableEq H] (dep : De
   have hT : Tendsto T atTop atTop := tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
   have hTpos : ∀ n, 0 < T n := fun n => by positivity
   have htame_all : ∀ᵐ rem ∂nonMacroMeasure, ∀ r : Fin R,
-      Tame (outageRaw (extractHyper (combineMacro mc rem).1)
+      Tame (outRaw (extractHyper (combineMacro mc rem).1)
         (extractDyn (combineMacro mc rem).2) dep.sender (dep.host r)) :=
     ae_all_iff.mpr fun r => ae_tame_outageRaw_cond mc dep.sender (dep.host r)
   have hM₀_bound : ∀ M₀ : ℕ,
