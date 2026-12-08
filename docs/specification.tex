@@ -1588,37 +1588,81 @@ continuous-time stochastic process with all disturbances active almost surely:
   guaranteeing strictly monotone $C^1$ clock timelines and finite all-order
   rate moments while blending host-clock coupling and independent oscillator
   wander.
-\item \emph{Sub-unit-load Cox blocking processes.} Six GP-modulated
-  regime-switched Cox work processes---host OS scheduling pauses
-  (\lean{hostPaused}), host shared-medium storms (\lean{mediumStorm}),
-  directed FIFO link pauses (\lean{linkPaused}), clustered burst outages
-  (\lean{outage}), storm-gated burst loss (\lean{stormLoss}), and shared RF
-  channel storms (\lean{channelStorm})---each enforce strictly sub-unit
-  instantaneous load ($< 1$) everywhere, ensuring almost-sure tameness and
-  exponential backlog tails (\lean{unified\_\allowbreak all\_\allowbreak
-  six\_\allowbreak cox\_\allowbreak loads\_\allowbreak lt}).
-\item \emph{Dynamic baseline, bounded-volatility jitter, and MAC retries.}
-  Directed link delivery (\lean{arrivesAtRx}, \lean{lost}) combines random
-  base round-trip time and logit-normal directional split, smooth and
-  Poisson-jumping dynamic baseline delay (\lean{dynBaseDelay}), four-component
-  bounded-volatility jitter (\lean{txJitter}, \lean{rxJitter},
-  \lean{ownJitter}, \lean{pktJitter}), storm-coupled delay and jitter
-  inflation, independent packet drops (\lean{dropProbAt}), and IEEE~802.11
-  binary-exponential MAC retry backoff (\lean{macRetryDelay}) coupled directly
-  to retry-exhaustion packet drops ($u < p_{\mathrm{mac}}^5$, elevated during
-  active host or channel storms).
-\item \emph{Device jitter, corrupted timestamps, and time-varying target.}
-  Audio devices incur bounded-volatility callback jitter (\lean{devCbJitter})
-  and hardware timestamp errors combining $2\,\mathrm{s}$-correlated Gaussian
-  driver timing noise, phase-locked periodic frame-counter quantization
-  (\lean{Int.fract} sawtooth with random phase, preserving the gauge-shift
-  invariance of \lean{UnifiedWorldGauge}), OS-stress-coupled gross outliers
-  strictly below breakdown probability $1/2$, and pause-coupled bias
-  (\lean{devTotalReportErr}). Target latency $L^*(n)$ (\lean{targetLatencyAt})
-  is a positive, regime-switched, GP-modulated stochastic process with finite
-  moments.
+\item \emph{Sub-unit-load Cox blocking processes.} Eight regime-switched Cox
+  work processes---host OS scheduling pauses (\lean{hostPaused}), host
+  shared-medium storms (\lean{mediumStorm}), directed FIFO link pauses
+  (\lean{linkPaused}), clustered burst outages (\lean{outage}), storm-gated
+  burst loss (\lean{stormLoss}), shared RF channel storms
+  (\lean{channelStorm}), per-link FIFO MAC retry head-of-line blocking
+  (\lean{macHolPaused}, median $5\,\mathrm{ms}$ stalls), and persistent
+  multi-second driver timestamp-bias episodes (\lean{devBiasEp}, median
+  $2\,\mathrm{s}$ episodes)---each enforce strictly sub-unit instantaneous load
+  ($< 1$) everywhere, ensuring almost-sure tameness and exponential backlog
+  tails (\lean{unified\_\allowbreak all\_\allowbreak six\_\allowbreak
+  cox\_\allowbreak loads\_\allowbreak lt}).
+\item \emph{Dynamic baseline, bounded-volatility jitter, MAC retries, and
+  beacon power-save buffering.} Directed link delivery (\lean{arrivesAtRx},
+  \lean{lost}) serially composes FIFO host/link pauses, FIFO MAC retry
+  head-of-line blocking (\lean{macHolPaused}), and periodic beacon-aligned
+  power-save buffering (\lean{beaconWait}, median $100\,\mathrm{ms}$ period and
+  duty amplitude $< 9/10$, negligible on wired LAN and up to $\sim 80\,\mathrm{ms}$
+  wakeups on Wi-Fi) with random base round-trip time and logit-normal
+  directional split, smooth and Poisson-jumping dynamic baseline delay
+  (\lean{dynBaseDelay}), four-component bounded-volatility jitter
+  (\lean{txJitter}, \lean{rxJitter}, \lean{ownJitter}, \lean{pktJitter}),
+  storm-coupled delay and jitter inflation, independent packet drops
+  (\lean{dropProbAt}), and IEEE~802.11 binary-exponential MAC retry backoff
+  (\lean{macRetryDelay}) coupled directly to retry-exhaustion packet drops
+  ($u < p_{\mathrm{mac}}^5$, elevated during active host or channel storms).
+\item \emph{Device jitter, corrupted timestamps, and regime-switched target.}
+  Audio playback devices start with realistic independent physical startup
+  staggers $\sigma = 250\,\mathrm{ms}$ (\lean{devStartTime}) and incur
+  bounded-volatility callback jitter (\lean{devCbJitter}). Hardware timestamp
+  errors combine $2\,\mathrm{s}$-correlated Gaussian driver timing noise,
+  phase-locked periodic frame-counter quantization (\lean{Int.fract} sawtooth
+  with random phase, preserving the gauge-shift invariance of
+  \lean{UnifiedWorldGauge}), OS-stress-coupled gross outliers strictly below
+  breakdown probability $1/2$, pause-coupled bias, and persistent multi-second
+  step-bias excursions of median $\pm 50\,\mathrm{ms}$ (\lean{devBiasStep})
+  gated by \lean{devBiasEp} (\lean{devTotalReportErr}). Target latency $L^*(n)$
+  (\lean{targetLatencyAt}) is a piecewise-constant, regime-switched log-normal
+  process ($50\,\mathrm{ms}$ median, $\sigma_{\log} = 0.35$) modeling discrete
+  lip-sync or pipeline-latency reconfigurations with finite all-order moments.
 \end{itemize}
 \end{definition}
+
+Table~\ref{tab:unified-calibration} summarizes the hierarchical prior scales
+across wired LAN ($\xi_{\mathrm{net}} \approx -1$), typical Wi-Fi
+($\xi_{\mathrm{net}} \approx +1$), and congested Wi-Fi
+($\xi_{\mathrm{net}} \approx +2$).
+
+\begin{table}[htbp]
+\centering
+\caption{Hierarchical hyperprior calibration of \lean{UnifiedWorld} across
+deployment regimes (anonymised aggregate hardware and standards scales).}
+\label{tab:unified-calibration}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}p{3.1cm}>{\raggedright\arraybackslash}p{3.2cm}>{\raggedright\arraybackslash}p{4.3cm}@{}}
+\toprule
+Component & Wired ($\xi \approx -1$) & Wi-Fi ($\xi \approx +1$) & Physical scale / rationale \\
+\midrule
+Base RTT (\lean{baseRtt}) & $\approx 0.25\,\mathrm{ms}$ & $\approx 4\,\mathrm{ms}$ ($16\,\mathrm{ms}$ at $+2$) & Switched GbE LAN vs.\ 802.11 hop \\
+Split spread & $\approx 0.06$ & $\approx 0.50$ & Symmetric wired vs.\ Wi-Fi asymmetry \\
+Clock skew / wander & $15$ / $5\,\mathrm{ppm}$ & $15$ / $5\,\mathrm{ppm}$ & Crystal oscillators, $\pm 500\,\mathrm{ppm}$ cap \\
+Host OS pause & load $\sim 10^{-4}$, $2\text{--}12\,\mathrm{ms}$ & same ($\xi_{\mathrm{os}}$ driven) & RT vs.\ general-purpose scheduler \\
+Link pause / outage & load $\sim 10^{-4}$ & $10^{-3}\text{--}10^{-2}$, $30\text{--}220\,\mathrm{ms}$ & Bufferbloat and RF fades \\
+MAC HOL blocking & negligible & $5\,\mathrm{ms}$ median stalls & In-order 802.11 retry blocking \\
+Beacon power-save & $< 1\,\mu\mathrm{s}$ & $100\,\mathrm{ms}$ period, $\le 80\,\mathrm{ms}$ & Standard $102.4\,\mathrm{ms}$ 802.11 TBTT \\
+Indep.\ packet drop & $\sim 10^{-7}$ & $\sim 10^{-4}\text{--}10^{-2}$ & Wired frame error vs.\ RF loss \\
+Device noise / quant. & $0.1\,\mathrm{ms}$ GP, $0.5\,\mathrm{ms}$ step & same & Driver jitter and frame quantization \\
+Driver bias episode & load $\sim 10^{-6}$, $\pm 50\,\mathrm{ms}$, $2\,\mathrm{s}$ & same & Persistent USB/DMA pointer jumps \\
+Target latency $L^*$ & $50\,\mathrm{ms}$ ($\sigma_{\log}=0.35$) & same & Discrete lip-sync / pipeline jumps \\
+Device startup stagger & $\sigma = 250\,\mathrm{ms}$ & same & Independent stream start stagger \\
+Regime switch rates & $1/300\,\mathrm{s}^{-1}$ ($1/600\,\mathrm{s}^{-1}$ tgt) & same & Minutes-scale non-stationarity \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \begin{definition}[Comparison class, integrated Bayes optimality, and
 conditional optimality]
@@ -1654,15 +1698,15 @@ explicit, documented boundaries, together with an honest accounting of whether
 each exclusion favors \lean{unifiedSolution} or unrestricted oracle competitors:
 \begin{enumerate}
 \item \emph{Exogenous network delivery.} Delay and loss depend on the
-  stochastic medium and host/channel storm processes rather than feeding
-  back from a solution's own packet rate beyond the hard per-link budgets
-  (\lean{CodedSolution.WithinBudget}); Wi-Fi multicast, frame aggregation, and
-  power-save buffering are left outside the current transport layer.
+  stochastic medium, host/channel storms, FIFO MAC head-of-line stalls
+  (\lean{macHolPaused}), and beacon power-save buffering (\lean{beaconWait})
+  rather than feeding back from a solution's own packet rate beyond the hard
+  per-link budgets (\lean{CodedSolution.WithinBudget}); Wi-Fi multicast and
+  A-MPDU frame aggregation are left outside the current transport layer.
   \emph{Direction:} exogenous loss favors high-rate senders up to the budget
-  cap (both \lean{unifiedSolution} and competitors), whereas omitting Wi-Fi
-  multicast and power-save buffering prevents solutions from exploiting
-  hardware multicast or suffering wake-latency spikes not captured by the
-  exogenous Cox storm processes.
+  cap (both \lean{unifiedSolution} and competitors), whereas omitting hardware
+  multicast prevents solutions from amortizing sender airtime across multiple
+  speakers on the same BSS.
 \item \emph{Monotone device oscillators vs.\ partial resets.} In the baseline
   long-run model, audio device sample clocks advance continuously inside
   $[e^{-\kappa}, e^{\kappa}]$ without runtime block-size reconfiguration, while
@@ -2009,18 +2053,24 @@ established in Section~\ref{sec:unified-optimal}.
 The single zero-leakage adaptive coded algorithm \lean{unifiedSolution}
 (\path{lean/Unisono/Solutions/Adaptive/UnifiedAlgorithm.lean}) takes only
 $(D, a, w_c, u, T_{\mathrm{adapt}}, W_{\mathrm{erm}})$ with no environment
-parameters. It combines drift-compensated joint slope and one-way-minimum edge
-estimation with continuous pairwise skew knots and $\ell_1$-regularized slope
-selection (\lean{driftComp\allowbreak OneWayEst},
+parameters. It combines capped-rate ($\le 8\,\mathrm{Hz}$,
+\lean{maxCtrlMsgsPerSec}) drift-compensated joint slope and one-way-minimum
+edge estimation with continuous pairwise skew knots and $\ell_1$-regularized
+slope selection (\lean{driftComp\allowbreak OneWayEst},
 \lean{bestSlope\allowbreak CandPen}), blind inverse-RTT-squared
 Graph-Laplacian peer clock estimation (\lean{blind\allowbreak BlueSolve}),
-pause-gated sliding-window half-window median device oscillator and origin
-filtering (\lean{deviceFilter}), exact four-quadrant weight-aware base target
-selection (\lean{unified\allowbreak BaseTarget}), sliding-window forgetting ERM
-over $W_{\mathrm{erm}}$ recent rounds (\lean{chooseWindowExcess}), anti-windup
+dual-timescale ($20\,\mathrm{s}$ strided) pause-gated half-window median device
+oscillator and origin filtering with asymmetric one-sided host-clock
+cross-checking (\lean{deviceFilterWithSlow}, \lean{devSafeReport}), exact
+four-quadrant weight-aware base target selection
+(\lean{unified\allowbreak BaseTarget}), sliding-window forgetting ERM over
+$W_{\mathrm{erm}}$ recent rounds on a four-segment $121$-point latency grid
+(\lean{unifiedLatencyGrid}) using the exact excess-holding linear weight
+(\lean{unifiedExcessLinearWeight}, \lean{chooseWindowExcess}), anti-windup
 clamped LQR playout regulation (\lean{unified\allowbreak ClampBlockTarget}),
-causal ping-fenced audio reception, and systematic MDS-FEC with event-driven
-and periodic budgeted ARQ retransmission.
+causal ping-fenced audio reception, and per-destination adaptive time-paced
+systematic MDS-FEC (\lean{pacedParityIdx}) with event-driven and periodic
+budgeted ARQ retransmission.
 
 \begin{theorem}[Bayes oracle floors, tight ceilings, and optimality on
 \lean{UnifiedWorld}]\label{thm:unified-optimal}
@@ -2220,7 +2270,8 @@ On \lean{UnifiedWorld}, the module
 finite-horizon Poisson renewal ceilings for \lean{unifiedSolution} under
 whole-deployment restarts
 (\lean{unified\allowbreak Solution\_\allowbreak restart\allowbreak
-Expected\allowbreak Cost\_\allowbreak le}), single-host reboots
+Expected\allowbreak Cost\_\allowbreak le}), single-host reboots with explicit
+offline downtime $[t_r, t_r + \max(0, \Delta_{\mathrm{down}}))$
 (\lean{with\allowbreak Host\allowbreak Reboot},
 \lean{unified\allowbreak Solution\_\allowbreak host\allowbreak Reboot\_\allowbreak
 restart\allowbreak Expected\allowbreak Cost\_\allowbreak le}), and
