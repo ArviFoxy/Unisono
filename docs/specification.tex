@@ -2035,36 +2035,43 @@ ERM window $W_{\mathrm{erm}} \in \N$:
   \lean{unifiedGaugeFloor\_\allowbreak le\_\allowbreak leastExpectedCost})
   combine into the strictly positive Bayes oracle floor
   \lean{unifiedBayesFloor} (\lean{unifiedBayesFloor\_\allowbreak pos}).
-\item \emph{Unconditional integrated and conditional optimality.}
+\item \emph{Unconditional finite-cost ceilings and optimality wrappers.}
   The unified algorithm satisfies integrated
-  \lean{Unified\allowbreak Optimal\allowbreak Within} with an explicit finite
-  gap \lean{unified\allowbreak Optimal\allowbreak Gap} $< \infty$
-  (\lean{unifiedSolution\_\allowbreak unifiedOptimalWithin}). By an
+  \lean{Unified\allowbreak Optimal\allowbreak Within} with the finite safety
+  margin \lean{unified\allowbreak Optimal\allowbreak Gap} $< \infty$
+  (\lean{unifiedSolution\_\allowbreak unifiedOptimalWithin}), and by an
   almost-sure dyadic second-moment law for regime-switched target latency
-  (\lean{ae\_\allowbreak longRun\_\allowbreak targetSq\_\allowbreak le}), it
-  satisfies per-hyperparameter conditional optimality
-  (\lean{Unified\allowbreak Conditional\allowbreak Optimal\allowbreak Within})
-  on every measurable slice $S$ (including \lean{Set.univ} and all four
-  positive-mass regime slices) with explicit finite ceiling
+  (\lean{ae\_\allowbreak longRun\_\allowbreak targetSq\_\allowbreak le}) it
+  satisfies per-hyperparameter
+  \lean{Unified\allowbreak Conditional\allowbreak Optimal\allowbreak Within}
+  on every measurable slice $S$ with finite ceiling
   \lean{unified\allowbreak Cond\allowbreak Ceiling} $< \infty$
-  (\lean{unifiedSolution\_\allowbreak unified\allowbreak Conditional\allowbreak OptimalWithin}).
-\item \emph{Non-triviality and baseline barriers.}
+  (\lean{unifiedSolution\_\allowbreak unified\allowbreak Conditional\allowbreak
+  OptimalWithin}, using floor $0$). Because these deterministic-cap ceilings
+  still charge worst-case mute, roughness, and latency bounds exceeding the
+  cost of \lean{CodedSolution.\allowbreak silence}, they establish finite
+  well-posedness rather than a tight optimality gap; proving tight
+  closed-loop optimality requires discharging the conditional run-rate
+  hypotheses below.
+\item \emph{Conditional silence-refutation wrappers and unconditional baseline barriers.}
   Whenever the long-run mute rate $\mu$ of \lean{unifiedSolution} yields a
   sharp ceiling \lean{unified\allowbreak Sharp\allowbreak Ceiling} (integrated)
   or \lean{unified\allowbreak Cond\allowbreak Sharp\allowbreak Ceiling}
   (conditional on a positive-mass slice $S$) strictly below half the silence
   floor, \lean{unifiedSolution} satisfies the optimality certificate while
-  \lean{CodedSolution.\allowbreak silence} provably \emph{fails} the exact same
-  certificate (\lean{unified\allowbreak Solution\_\allowbreak nonTrivial\_\allowbreak
+  \lean{CodedSolution.\allowbreak silence} provably \emph{fails} that
+  certificate (\lean{unified\allowbreak Solution\_\allowbreak non\allowbreak Trivial\_\allowbreak
   optimal\_\allowbreak refutes\_\allowbreak silence} and
-  \lean{unified\allowbreak Solution\_\allowbreak cond\_\allowbreak nonTrivial\_\allowbreak
-  optimal\_\allowbreak refutes\_\allowbreak silence}). All four canonical
-  baselines---\lean{Silence}, \lean{Target\allowbreak Blind} (including every
-  \lean{FixedDelay}), \lean{Unified\allowbreak Handover\allowbreak Only}
-  (No-ARQ), and \lean{Star}---incur strictly positive lower-bound barriers on
-  \lean{UnifiedWorld}
+  \lean{unified\allowbreak Solution\_\allowbreak cond\_\allowbreak non\allowbreak Trivial\_\allowbreak
+  optimal\_\allowbreak refutes\_\allowbreak silence}); discharging those
+  closed-loop mute-rate hypotheses unconditionally is in progress. All four
+  canonical baselines---\lean{Silence}, \lean{Target\allowbreak Blind}
+  (including every \lean{FixedDelay}), \lean{Unified\allowbreak Handover\allowbreak
+  Only} (No-ARQ), and \lean{Star}---incur unconditional strictly positive
+  lower-bound barriers on \lean{UnifiedWorld}
   (\lean{unified\_\allowbreak all\_\allowbreak baseline\_\allowbreak
-  lower\_\allowbreak bounds}).
+  lower\_\allowbreak bounds} and \lean{unifiedStarGaugeFloor\_\allowbreak
+  le\_\allowbreak leastExpectedCost}).
 \end{enumerate}
 \end{theorem}
 
