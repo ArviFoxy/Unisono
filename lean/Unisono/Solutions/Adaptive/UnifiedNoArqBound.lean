@@ -2801,6 +2801,258 @@ theorem unified_fixedDelay_noArq_missed_lower_bound [DecidableEq H] (dep : Deplo
   unified_noArq_outage_missed_lower_bound dep (FixedDelay.solution p).toCoded lookahead c hu0 hu1
     (fixedDelay_unifiedHandoverOnly dep p hps) hmeas hstep
 
+/-- Conditional-on-static-hyperparameter stationary link outage-at-release probability. -/
+def condNoArqOutageProb (i j : H) (θ_s : StaticHyperSpace H R) : ℝ≥0∞ :=
+  condPathMeasure {q | assemblePaths (extractStaticHyper θ_s) q ∈ linkOutageAtM i j 0}
+
+/-- Static-hyperparameter slice `NoArq` missed-sample lower bound on `UnifiedWorld`:
+holds for EVERY measurable `E_s ⊆ StaticHyperSpace H R` with `0 < staticHyperMeasure E_s`
+and EVERY `UnifiedHandoverOnly dep τ` coded solution `τ`! -/
+theorem staticSlice_noArq_outage_missed_lower_bound [DecidableEq H] (dep : Deployment H R)
+    {E_s : Set (StaticHyperSpace H R)} (hE_s : MeasurableSet E_s)
+    (hpos : 0 < staticHyperMeasure E_s)
+    {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+) (c : Weights) {u : ℝ}
+    (hu0 : 0 ≤ u) (hu1 : u < 1) (hho : UnifiedHandoverOnly dep τ)
+    (hstep : ∀ᵐ p ∂(Measure.map
+        (fun a : StaticHyperSpace H R × (DynHyperSpace H R × DynSpace H R) => assembleRaw a.1 a.2)
+        (((staticHyperMeasure E_s)⁻¹ • staticHyperMeasure.restrict E_s).prod condMeasure)),
+      τ.WithinStep (unifiedWorld dep p) lookahead u) :
+    let μ_s := (staticHyperMeasure E_s)⁻¹ • staticHyperMeasure.restrict E_s
+    let P_s := Measure.map
+      (fun a : StaticHyperSpace H R × (DynHyperSpace H R × DynSpace H R) => assembleRaw a.1 a.2)
+      (μ_s.prod condMeasure)
+    ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+        if dep.host r ≠ dep.sender then
+          (c.missed : ℝ≥0∞)
+            * ENNReal.ofReal ((1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate)
+            * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s
+        else 0)
+      ≤ τ.leastExpectedCost P_s (unifiedWorld dep) lookahead c := by
+  dsimp only
+  set μ_s : Measure (StaticHyperSpace H R) :=
+    (staticHyperMeasure E_s)⁻¹ • staticHyperMeasure.restrict E_s
+  set P_s : Measure (UnifiedSpace H R) :=
+    Measure.map (fun a : StaticHyperSpace H R × (DynHyperSpace H R × DynSpace H R) =>
+      assembleRaw a.1 a.2) (μ_s.prod condMeasure)
+  have hprob_s : IsProbabilityMeasure μ_s := ⟨by
+    dsimp only [μ_s]; rw [smul_apply, smul_eq_mul, Measure.restrict_apply_univ]
+    exact ENNReal.inv_mul_cancel hpos.ne' (measure_ne_top _ _)⟩
+  have hprob_Ps : IsProbabilityMeasure P_s := ⟨by
+    dsimp only [P_s]
+    rw [Measure.map_apply measurable_assembleRaw MeasurableSet.univ, Set.preimage_univ,
+      measure_univ]⟩
+  rcases Nat.eq_zero_or_pos R with rfl | hR
+  · simp
+  set floor : ℝ≥0∞ := (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+    if dep.host r ≠ dep.sender then
+      (c.missed : ℝ≥0∞)
+        * ENNReal.ofReal ((1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate)
+        * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s
+    else 0
+  have hfloor_ne_top : floor ≠ ⊤ := by
+    refine ENNReal.mul_ne_top (ENNReal.inv_ne_top.mpr (Nat.cast_ne_zero.mpr hR.ne'))
+      (ENNReal.sum_ne_top.mpr fun r _ => ?_)
+    split_ifs
+    · refine ENNReal.mul_ne_top (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top) ?_
+      have hle1 : ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s ≤ 1 := by
+        calc _ ≤ ∫⁻ _θ_s, (1 : ℝ≥0∞) ∂μ_s := lintegral_mono fun _ => prob_le_one
+          _ = 1 := by rw [lintegral_const, measure_univ, mul_one]
+      exact ne_top_of_le_ne_top ENNReal.one_ne_top hle1
+    · exact ENNReal.zero_ne_top
+  -- `P_s` is dominated by `(staticHyperMeasure E_s)⁻¹ • unifiedMeasure`, transferring tameness.
+  have hae_tame : ∀ᵐ p ∂P_s,
+      Tame (hostPausedRaw (extractHyper p.1) (extractDyn p.2) dep.sender)
+      ∧ (∀ r : Fin R,
+          Tame (linkPausedRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
+      ∧ (∀ r : Fin R,
+          Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r))) := by
+    have hPs_le : ∀ S : Set (UnifiedSpace H R),
+        P_s S ≤ (staticHyperMeasure E_s)⁻¹ * unifiedMeasure S := fun S => by
+      have hprod_le : μ_s.prod (condMeasure (H := H) (R := R))
+          ≤ (staticHyperMeasure E_s)⁻¹
+              • staticHyperMeasure.prod (condMeasure (H := H) (R := R)) := by
+        have h1 : μ_s.prod (condMeasure (H := H) (R := R))
+            = (staticHyperMeasure E_s)⁻¹ • (staticHyperMeasure.restrict E_s).prod
+                (condMeasure (H := H) (R := R)) := by
+          ext B hB
+          rw [smul_apply, smul_eq_mul, Measure.prod_apply hB, Measure.prod_apply hB,
+            lintegral_smul_measure, smul_eq_mul]
+        rw [h1]
+        refine Measure.le_iff'.mpr fun A => ?_
+        rw [smul_apply, smul_apply, smul_eq_mul, smul_eq_mul]
+        exact mul_le_mul_right
+          (Measure.le_iff'.mp (Measure.prod_mono Measure.restrict_le_self le_rfl) A) _
+      have hmap_le : P_s ≤ (staticHyperMeasure E_s)⁻¹ • unifiedMeasure :=
+        Measure.le_iff.mpr fun A hA => by
+          rw [Measure.map_apply measurable_assembleRaw hA, smul_apply, smul_eq_mul,
+            ← map_assembleRaw_eq, Measure.map_apply measurable_assembleRaw hA]
+          have h := Measure.le_iff'.mp hprod_le
+            ((fun a : StaticHyperSpace H R × (DynHyperSpace H R × DynSpace H R) =>
+              assembleRaw a.1 a.2) ⁻¹' A)
+          simpa only [smul_apply, smul_eq_mul] using h
+      simpa only [smul_apply, smul_eq_mul] using Measure.le_iff'.mp hmap_le S
+    have hnull := ae_iff.mp (ae_tame_all_links dep)
+    rw [ae_iff]
+    exact le_antisymm ((hPs_le _).trans (by rw [hnull, mul_zero])) zero_le
+  -- Exact slice factorization for `startGoodSet dep M₀ ∩ noArqBlockHitM dep r b`:
+  have hfact : ∀ (M₀ : ℝ) (r : Fin R) (b : ℕ),
+      P_s (startGoodSet dep M₀ ∩ noArqBlockHitM dep r b)
+        = unifiedMeasure (startGoodSet dep M₀)
+          * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s := fun M₀ r b => by
+    have hSm : MeasurableSet (startGoodSet dep M₀ ∩ noArqBlockHitM dep r b) :=
+      (measurableSet_startGoodSet dep M₀).inter (measurableSet_noArqBlockHitM dep r b)
+    rw [Measure.map_apply measurable_assembleRaw hSm,
+      Measure.prod_apply (hSm.preimage measurable_assembleRaw)]
+    have hsec : ∀ θ_s : StaticHyperSpace H R,
+        condMeasure (Prod.mk θ_s ⁻¹'
+            ((fun a : StaticHyperSpace H R × (DynHyperSpace H R × DynSpace H R) =>
+              assembleRaw a.1 a.2) ⁻¹' (startGoodSet dep M₀ ∩ noArqBlockHitM dep r b)))
+          = unifiedMeasure (startGoodSet dep M₀)
+            * condNoArqOutageProb dep.sender (dep.host r) θ_s := fun θ_s =>
+      condMeasure_startGood_inter_noArqBlockHitM dep M₀ r b θ_s
+    simp_rw [hsec]
+    rw [lintegral_const_mul' _ _ (measure_ne_top _ _)]
+  have hM0_bound : ∀ M₀ : ℕ,
+      unifiedMeasure (startGoodSet dep (M₀ : ℝ)) * floor
+        ≤ τ.leastExpectedCost P_s (unifiedWorld dep) lookahead c := fun M₀ => by
+    set L : ℝ := (1 - u) * Real.exp (-maxClockLogRate) * dep.rate
+    set B_c : ℕ := dep.devBlockSize none
+    have hL_pos : 0 < L := mul_pos (mul_pos (sub_pos.mpr hu1) (Real.exp_pos _)) dep.rate_pos
+    set B : ℝ≥0∞ := (c.missed : ℝ≥0∞) * ENNReal.ofReal ((5 / 128 : ℝ) * L)
+    have hB_ne_top : B ≠ ⊤ := ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top
+    set T₀ : ℝ := max 1 (max
+      (16 * ((M₀ : ℝ) + 2 / dep.rate) / ((1 - u) * Real.exp (-2 * maxClockLogRate)))
+      (16 * (B_c : ℝ) / L))
+    let T : ℕ → ℝ := fun n => (n : ℝ) + T₀
+    have hT_tend : Tendsto T atTop atTop :=
+      tendsto_atTop_add_const_right _ T₀ tendsto_natCast_atTop_atTop
+    have hT_props : ∀ n : ℕ, 0 < T n
+        ∧ 16 * ((M₀ : ℝ) + 2 / dep.rate) ≤ (1 - u) * Real.exp (-2 * maxClockLogRate) * T n
+        ∧ 16 * (B_c : ℝ) ≤ L * T n := fun n => by
+      have hn : (0 : ℝ) ≤ (n : ℝ) := Nat.cast_nonneg n
+      have hT1 : 1 ≤ T n := by
+        have := le_max_left 1 (max
+          (16 * ((M₀ : ℝ) + 2 / dep.rate) / ((1 - u) * Real.exp (-2 * maxClockLogRate)))
+          (16 * (B_c : ℝ) / L))
+        dsimp only [T, T₀]; linarith
+      have hden : 0 < (1 - u) * Real.exp (-2 * maxClockLogRate) :=
+        mul_pos (sub_pos.mpr hu1) (Real.exp_pos _)
+      have hT2 : 16 * ((M₀ : ℝ) + 2 / dep.rate) / ((1 - u) * Real.exp (-2 * maxClockLogRate))
+          ≤ T n := by
+        have h0 : 16 * ((M₀ : ℝ) + 2 / dep.rate) / ((1 - u) * Real.exp (-2 * maxClockLogRate))
+            ≤ T₀ := (le_max_left _ _).trans (le_max_right _ _)
+        dsimp only [T]; linarith
+      have hT3 : 16 * (B_c : ℝ) / L ≤ T n := by
+        have h0 : 16 * (B_c : ℝ) / L ≤ T₀ := (le_max_right _ _).trans (le_max_right _ _)
+        dsimp only [T]; linarith
+      refine ⟨lt_of_lt_of_le zero_lt_one hT1, ?_, ?_⟩
+      · have hmul := mul_le_mul_of_nonneg_left hT2 hden.le
+        rwa [mul_div_cancel₀ _ hden.ne'] at hmul
+      · have hmul := mul_le_mul_of_nonneg_left hT3 hL_pos.le
+        rwa [mul_div_cancel₀ _ hL_pos.ne'] at hmul
+    let obs : ℕ → UnifiedSpace H R → ℝ≥0∞ := fun n p => noArqObs dep c u (M₀ : ℝ) (T n) p
+    let part : UnifiedSpace H R → Time → ℝ≥0∞ := fun p t =>
+      (c.missed : ℝ≥0∞) * (unifiedWorld dep p).accruedOutputs
+        (fun r k => (missedAt (τ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) t
+    have hpart : ∀ p t, part p t ≤ (unifiedWorld dep p).accruedCost
+        (τ.plays (unifiedWorld dep p) lookahead) c t := fun _ _ => by
+      unfold part World.accruedCost; exact le_add_right le_add_self
+    have hobs_bdd : ∀ n p, obs n p ≤ B := fun n p =>
+      noArqObs_le_bound dep hR c hu1 (hT_props n).1 p
+    have hobs_path : ∀ᵐ p ∂P_s, ∀ n,
+        obs n p ≤ part p (T n) / ENNReal.ofReal (T n) := by
+      filter_upwards [hstep, hae_tame] with p hsp ⟨htH, htL, htO⟩ n
+      exact noArqObs_le_part dep τ lookahead c hu0 hu1 hho (Nat.cast_nonneg M₀)
+        (hT_props n).1 (hT_props n).2.1 p hsp htH htL htO
+    have hrf := τ.limsup_lintegral_le_leastExpectedCost_of_part (P := P_s)
+      (world := unifiedWorld dep) (lookahead := lookahead) (c := c) (obs := obs) (part := part)
+      hT_tend hB_ne_top hobs_bdd hpart hobs_path
+    have hint_ge : ∀ n : ℕ, unifiedMeasure (startGoodSet dep (M₀ : ℝ)) * floor
+        ≤ ∫⁻ p, obs n p ∂P_s := fun n => by
+      have hspan := noArq_block_span_ge B_c (dep.devBlockSize_pos none) (hT_props n).2.2
+      have hmeas_lr : ∀ r : Fin R, Measurable (noArqLowerR dep c u (T n) r) := fun r => by
+        unfold noArqLowerR; split_ifs
+        · exact ((measurable_noArqBlockCountM dep u (T n) r).const_mul _).div_const _
+        · exact measurable_const
+      dsimp only [obs, noArqObs, floor]
+      rw [lintegral_indicator (measurableSet_startGoodSet dep (M₀ : ℝ)),
+        lintegral_const_mul _ (Finset.measurable_sum _ fun r _ => hmeas_lr r),
+        lintegral_finsetSum _ fun r _ => hmeas_lr r, mul_left_comm, Finset.mul_sum]
+      refine mul_le_mul_right (Finset.sum_le_sum fun r _ => ?_) _
+      unfold noArqLowerR
+      split_ifs with hr
+      · conv_rhs => arg 2; ext p; rw [div_eq_mul_inv]
+        rw [lintegral_mul_const _ ((measurable_noArqBlockCountM dep u (T n) r).const_mul _),
+          lintegral_const_mul _ (measurable_noArqBlockCountM dep u (T n) r)]
+        have hcnt_int : ∫⁻ p in startGoodSet dep (M₀ : ℝ),
+              (noArqBlockCountM dep u (T n) r p : ℝ≥0∞) ∂P_s
+            = ((⌊(5 / 8 : ℝ) * L * T n⌋₊ / B_c - (⌊(1 / 8 : ℝ) * L * T n⌋₊ / B_c + 1) : ℕ)
+                : ℝ≥0∞)
+              * (unifiedMeasure (startGoodSet dep (M₀ : ℝ))
+                * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s) := by
+          simp_rw [noArqBlockCountM_eq_sum dep u (T n) r]
+          rw [lintegral_finsetSum _ fun b _ =>
+              measurable_const.indicator (measurableSet_noArqBlockHitM dep r b)]
+          have heach : ∀ b ∈ Finset.Ico (⌊(1 / 8 : ℝ) * L * T n⌋₊ / B_c + 1)
+                (⌊(5 / 8 : ℝ) * L * T n⌋₊ / B_c),
+              ∫⁻ p in startGoodSet dep (M₀ : ℝ),
+                (noArqBlockHitM dep r b).indicator (fun _ => (1 : ℝ≥0∞)) p ∂P_s
+              = unifiedMeasure (startGoodSet dep (M₀ : ℝ))
+                * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s := fun b _ => by
+            rw [lintegral_indicator_const (measurableSet_noArqBlockHitM dep r b), one_mul,
+              Measure.restrict_apply (measurableSet_noArqBlockHitM dep r b), Set.inter_comm]
+            exact hfact (M₀ : ℝ) r b
+          rw [Finset.sum_congr rfl heach, Finset.sum_const, Nat.card_Ico, nsmul_eq_mul]
+        rw [hcnt_int]
+        set B_lo := ⌊(1 / 8 : ℝ) * L * T n⌋₊ / B_c + 1
+        set B_hi := ⌊(5 / 8 : ℝ) * L * T n⌋₊ / B_c
+        have hratio : ENNReal.ofReal ((1 / 64 : ℝ) * L)
+            ≤ ENNReal.ofReal ((B_c : ℝ) / 16) * ((B_hi - B_lo : ℕ) : ℝ≥0∞)
+              * (ENNReal.ofReal (T n))⁻¹ := by
+          rw [← div_eq_mul_inv, ENNReal.le_div_iff_mul_le
+            (Or.inl (ENNReal.ofReal_pos.mpr (hT_props n).1).ne') (Or.inl ENNReal.ofReal_ne_top),
+            ← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (by positivity),
+            ← ENNReal.ofReal_mul (by positivity)]
+          exact ENNReal.ofReal_le_ofReal (by linarith [hspan.2])
+        rw [show (1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate
+          = (1 / 64 : ℝ) * L by dsimp only [L]; ring]
+        calc unifiedMeasure (startGoodSet dep (M₀ : ℝ))
+              * ((c.missed : ℝ≥0∞) * ENNReal.ofReal ((1 / 64 : ℝ) * L)
+                * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s)
+            = unifiedMeasure (startGoodSet dep (M₀ : ℝ)) * (c.missed : ℝ≥0∞)
+                * (∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s)
+                * ENNReal.ofReal ((1 / 64 : ℝ) * L) := by ring
+          _ ≤ unifiedMeasure (startGoodSet dep (M₀ : ℝ)) * (c.missed : ℝ≥0∞)
+                * (∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s)
+                * (ENNReal.ofReal ((B_c : ℝ) / 16) * ((B_hi - B_lo : ℕ) : ℝ≥0∞)
+                  * (ENNReal.ofReal (T n))⁻¹) := mul_le_mul_right hratio _
+          _ = (c.missed : ℝ≥0∞) * ENNReal.ofReal ((B_c : ℝ) / 16)
+                * (((B_hi - B_lo : ℕ) : ℝ≥0∞)
+                  * (unifiedMeasure (startGoodSet dep (M₀ : ℝ))
+                    * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂μ_s))
+                * (ENNReal.ofReal (T n))⁻¹ := by ring
+      · simp
+    exact (le_liminf_of_le (by isBoundedDefault) (Eventually.of_forall hint_ge)).trans
+      ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans hrf)
+  have hstart_lim :
+      Tendsto (fun M₀ : ℕ => unifiedMeasure (startGoodSet dep (M₀ : ℝ))) atTop (𝓝 1) := by
+    have hmono : Monotone fun M₀ : ℕ => startGoodSet dep (M₀ : ℝ) := fun a b hab p hp r =>
+      (hp r).trans (by exact_mod_cast hab)
+    have hunion : (⋃ M₀ : ℕ, startGoodSet dep (M₀ : ℝ)) = Set.univ := by
+      ext p
+      simp only [Set.mem_iUnion, Set.mem_univ, iff_true, startGoodSet, Set.mem_ofPred_eq]
+      set M := Finset.univ.sup' ⟨⟨0, hR⟩, Finset.mem_univ _⟩
+        fun r => PathSample.devStartTime (extractDyn p.2) (dep.device r)
+      obtain ⟨N, hN⟩ := exists_nat_ge M
+      exact ⟨N, fun r => (Finset.le_sup'
+        (f := fun r => PathSample.devStartTime (extractDyn p.2) (dep.device r))
+        (Finset.mem_univ r)).trans hN⟩
+    have hlim := MeasureTheory.tendsto_measure_iUnion_atTop (μ := unifiedMeasure) hmono
+    rwa [hunion, measure_univ] at hlim
+  have hlim := ENNReal.Tendsto.mul_const hstart_lim (b := floor) (Or.inr hfloor_ne_top)
+  rw [one_mul] at hlim
+  exact le_of_tendsto hlim (Eventually.of_forall hM0_bound)
+
 end MainNoArqBound
 
 end Unisono.Solutions.Adaptive.Unified

@@ -2868,6 +2868,83 @@ theorem staticSlice_star_leastExpectedCost_ge_of_forall [Fintype H] {Msg : Type}
           mul_le_mul_right (setLIntegral_mono' hE_s fun θ_s hθ => ENNReal.ofReal_le_ofReal
             (hL θ_s hθ)) _
 
+/-- **`NoArq` (`UnifiedHandoverOnly`) lower bound on ANY positive-mass static-hyperparameter slice
+`E_s`:** transfers `staticSlice_noArq_outage_missed_lower_bound` directly to
+`sliceMeasure (staticHyperSlice E_s)`. -/
+theorem staticSlice_noArq_leastExpectedCost_ge (dep : Deployment H R)
+    {E_s : Set (StaticHyperSpace H R)} (hE_s : MeasurableSet E_s)
+    (hpos : 0 < staticHyperMeasure E_s)
+    {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+) (c : Weights) {u : ℝ}
+    (hu0 : 0 ≤ u) (hu1 : u < 1) (hho : UnifiedHandoverOnly dep τ)
+    (hstep : ∀ᵐ p ∂sliceMeasure (staticHyperSlice E_s),
+      τ.WithinStep (unifiedWorld dep p) lookahead u) :
+    ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+        if dep.host r ≠ dep.sender then
+          (c.missed : ℝ≥0∞)
+            * ENNReal.ofReal ((1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate)
+            * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s ∂(staticHyperSliceMeasure E_s)
+        else 0)
+      ≤ τ.leastExpectedCost (sliceMeasure (staticHyperSlice E_s))
+          (unifiedWorld dep) lookahead c := by
+  have hmap := map_assembleRaw_staticSlice_eq hE_s
+  rw [← hmap] at hstep ⊢
+  exact staticSlice_noArq_outage_missed_lower_bound dep hE_s hpos τ lookahead c hu0 hu1 hho hstep
+
+/-- **Pointwise corollary for `NoArq` (`UnifiedHandoverOnly`) on a static slice `E_s`:**
+if some remote speaker `r₀` (`dep.host r₀ ≠ dep.sender`) satisfies
+`ENNReal.ofReal p_out ≤ condNoArqOutageProb dep.sender (dep.host r₀) θ_s` for every `θ_s ∈ E_s`,
+then EVERY `UnifiedHandoverOnly` solution incurs at least
+`((c.missed : ℝ) * ((1 / 64) * (1 - u) * exp (-κ) * dep.rate) * p_out / R)` on
+`sliceMeasure (staticHyperSlice E_s)`. -/
+theorem staticSlice_noArq_leastExpectedCost_ge_of_forall (dep : Deployment H R)
+    {E_s : Set (StaticHyperSpace H R)} (hE_s : MeasurableSet E_s)
+    (hpos : 0 < staticHyperMeasure E_s)
+    {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+) (c : Weights) {u : ℝ}
+    (hu0 : 0 ≤ u) (hu1 : u < 1) (hho : UnifiedHandoverOnly dep τ)
+    (hstep : ∀ᵐ p ∂sliceMeasure (staticHyperSlice E_s),
+      τ.WithinStep (unifiedWorld dep p) lookahead u)
+    {r₀ : Fin R} (hrem : dep.host r₀ ≠ dep.sender) {p_out : ℝ}
+    (hp : ∀ θ_s ∈ E_s, ENNReal.ofReal p_out ≤ condNoArqOutageProb dep.sender (dep.host r₀) θ_s) :
+    (R : ℝ≥0∞)⁻¹ * ((c.missed : ℝ≥0∞)
+        * ENNReal.ofReal ((1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate)
+        * ENNReal.ofReal p_out)
+      ≤ τ.leastExpectedCost (sliceMeasure (staticHyperSlice E_s))
+          (unifiedWorld dep) lookahead c := by
+  have h1 := staticSlice_noArq_leastExpectedCost_ge dep hE_s hpos τ lookahead c hu0 hu1 hho hstep
+  refine le_trans ?_ h1
+  refine mul_le_mul_right ?_ _
+  have hterm : (c.missed : ℝ≥0∞)
+        * ENNReal.ofReal ((1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate)
+        * ENNReal.ofReal p_out
+      ≤ (c.missed : ℝ≥0∞)
+        * ENNReal.ofReal ((1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate)
+        * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r₀) θ_s
+            ∂(staticHyperSliceMeasure E_s) := by
+    refine mul_le_mul_right ?_ _
+    unfold staticHyperSliceMeasure
+    rw [lintegral_smul_measure, smul_eq_mul]
+    calc ENNReal.ofReal p_out
+        = (staticHyperMeasure E_s)⁻¹ * (ENNReal.ofReal p_out * staticHyperMeasure E_s) := by
+            rw [mul_left_comm, ENNReal.inv_mul_cancel hpos.ne' (measure_ne_top _ _), mul_one]
+      _ = (staticHyperMeasure E_s)⁻¹
+            * ∫⁻ _θ_s in E_s, ENNReal.ofReal p_out ∂staticHyperMeasure := by
+            rw [setLIntegral_const]
+      _ ≤ _ := mul_le_mul_right (setLIntegral_mono' hE_s hp) _
+  calc _ ≤ (if dep.host r₀ ≠ dep.sender then
+            (c.missed : ℝ≥0∞)
+              * ENNReal.ofReal ((1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate)
+              * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r₀) θ_s
+                  ∂(staticHyperSliceMeasure E_s)
+          else 0) := by rw [ite_eq_left hrem]; exact hterm
+    _ ≤ _ := Finset.single_le_sum
+          (f := fun r : Fin R => if dep.host r ≠ dep.sender then
+            (c.missed : ℝ≥0∞)
+              * ENNReal.ofReal ((1 / 64 : ℝ) * (1 - u) * Real.exp (-maxClockLogRate) * dep.rate)
+              * ∫⁻ θ_s, condNoArqOutageProb dep.sender (dep.host r) θ_s
+                  ∂(staticHyperSliceMeasure E_s)
+          else 0)
+          (fun _ _ => zero_le) (Finset.mem_univ r₀)
+
 end SliceBaselineLowerBounds
 
 end Unisono.Solutions.Adaptive.Unified
