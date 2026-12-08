@@ -4355,17 +4355,17 @@ satisfy
 `≤ ((fecK + fecParities).choose (fecParities + 1) : ℝ) * (p_mac ^ 5 + p_drop) ^ (fecParities + 1)`.
 -/
 theorem unified_indep_pktLoss_mdsFec_le [DecidableEq H] (θ : HyperSpace H R)
-    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ)
+    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ)
     (i j : H)
-    (seq : Fin ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecK
-      + (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecParities) → ℕ)
+    (seq : Fin ((paramsOfDeployment dep lookahead c u knobs).base.fecK
+      + (paramsOfDeployment dep lookahead c u knobs).base.fecParities) → ℕ)
     (hseq : Function.Injective seq)
-    (sendAt : Fin ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecK
-      + (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecParities) → Time)
+    (sendAt : Fin ((paramsOfDeployment dep lookahead c u knobs).base.fecK
+      + (paramsOfDeployment dep lookahead c u knobs).base.fecParities) → Time)
     {p_drop p_mac : ℝ}
     (hp_drop0 : 0 ≤ p_drop) (hp_drop1 : p_drop ≤ 1)
     (hp_mac0 : 0 ≤ p_mac) (hp_mac1 : p_mac ≤ 1) :
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+    let up := paramsOfDeployment dep lookahead c u knobs
     let k : ℕ := up.base.fecK
     let r : ℕ := up.base.fecParities
     let p_sym : ℝ := p_mac ^ 5 + p_drop
@@ -4420,19 +4420,19 @@ additional independent ARQ retransmission attempts at pairwise distinct sequence
 `((fecK + fecParities).choose (fecParities + 1) : ℝ) * (p_mac ^ 5 + p_drop) ^ (fecParities + 1 + m)`
 both conditionally on `unifiedCleanBlockEvent` and jointly under `dynMeasure`. -/
 theorem unified_indep_pktLoss_mdsFec_arq_le [DecidableEq H] (θ : HyperSpace H R)
-    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ)
+    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ)
     (i j : H) {m : ℕ}
-    (seq : Fin ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecK
-      + (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecParities) → ℕ)
+    (seq : Fin ((paramsOfDeployment dep lookahead c u knobs).base.fecK
+      + (paramsOfDeployment dep lookahead c u knobs).base.fecParities) → ℕ)
     (arqSeq : Fin m → ℕ)
     (hinj : Function.Injective (Sum.elim seq arqSeq))
-    (sendAt : Fin ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecK
-      + (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecParities) → Time)
+    (sendAt : Fin ((paramsOfDeployment dep lookahead c u knobs).base.fecK
+      + (paramsOfDeployment dep lookahead c u knobs).base.fecParities) → Time)
     (arqAt : Fin m → Time)
     {p_drop p_mac : ℝ}
     (hp_drop0 : 0 ≤ p_drop) (hp_drop1 : p_drop ≤ 1)
     (hp_mac0 : 0 ≤ p_mac) (hp_mac1 : p_mac ≤ 1) :
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+    let up := paramsOfDeployment dep lookahead c u knobs
     let k : ℕ := up.base.fecK
     let r : ℕ := up.base.fecParities
     let p_sym : ℝ := p_mac ^ 5 + p_drop

@@ -91,43 +91,44 @@ def unifiedLevelCeiling (dep : Deployment H R) (c : Weights) (u μ L : ℝ) : �
 
 /-- Regulation component (`roughness`) of `unifiedTightCeiling`. -/
 def unifiedRegCeiling [Fintype H] [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (μ : ℝ) : ℝ≥0∞ :=
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (μ : ℝ) : ℝ≥0∞ :=
   (c.roughness : ℝ≥0∞)
-    * ENNReal.ofReal (unifiedTightRoughRate dep lookahead c u adaptTime ermWindow μ)
+    * ENNReal.ofReal (unifiedTightRoughRate dep lookahead c u knobs μ)
 
 theorem unifiedTightCeiling_eq_threeWay [Fintype H] [DecidableEq H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (μ : ℝ) :
-    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
-    unifiedTightCeiling dep lookahead c u adaptTime ermWindow μ
+    (lookahead : ℕ+) (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (μ : ℝ) :
+    let L := unifiedHardLatencyCap dep lookahead c u knobs
+    unifiedTightCeiling dep lookahead c u knobs μ
       = unifiedEstCeiling R c L
         + unifiedLevelCeiling dep c u μ L
-        + unifiedRegCeiling dep lookahead c u adaptTime ermWindow μ := by
+        + unifiedRegCeiling dep lookahead c u knobs μ := by
   unfold unifiedTightCeiling unifiedEstCeiling unifiedLevelCeiling unifiedRegCeiling
   ring
 
 theorem unifiedLocalTightCeiling_eq_threeWay [Fintype H] [DecidableEq H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (μ : ℝ) :
-    let L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
-    unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow μ
+    (lookahead : ℕ+) (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (μ : ℝ) :
+    let L := unifiedLocalHardLatencyCap dep lookahead c u knobs
+    unifiedLocalTightCeiling dep lookahead c u knobs μ
       = unifiedEstCeiling R c L
         + unifiedLevelCeiling dep c u μ L
-        + unifiedRegCeiling dep lookahead c u adaptTime ermWindow μ := by
+        + unifiedRegCeiling dep lookahead c u knobs μ := by
   unfold unifiedLocalTightCeiling unifiedEstCeiling unifiedLevelCeiling unifiedRegCeiling
   ring
 
-theorem unifiedSolution_threeWay_local_all6_singleSpeaker :
+theorem unifiedSolution_threeWay_local_all6_singleSpeaker {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let dep := localAudioWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
-    let L := unifiedLocalHardLatencyCap dep lookahead c u 1 1
-    let U := unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+    let σ := unifiedSolution dep lookahead c u knobs
+    let L := unifiedLocalHardLatencyCap dep lookahead c u knobs
+    let U := unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
     let F := unifiedNonGaugeFloor dep c u
     0 < F
       ∧ U = unifiedEstCeiling 1 c L
             + unifiedLevelCeiling dep c u (1 / 16) L
-            + unifiedRegCeiling dep lookahead c u 1 1 (1 / 16)
+            + unifiedRegCeiling dep lookahead c u knobs (1 / 16)
       ∧ σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c ≤ U
       ∧ σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c
           < (CodedSolution.silence : CodedSolution Unit 1 Unit).leastExpectedCost
@@ -136,39 +137,40 @@ theorem unifiedSolution_threeWay_local_all6_singleSpeaker :
       ∧ ¬ UnifiedOptimalWithin dep lookahead c u (U - F)
             (CodedSolution.silence : CodedSolution Unit 1 Unit) := by
   intro dep lookahead c u σ L U F
-  obtain ⟨hbeat, hopt, hnsil⟩ := exists_local_all6_strictly_beats_and_refutes_silence
+  obtain ⟨hbeat, hopt, hnsil⟩ := exists_local_all6_strictly_beats_and_refutes_silence hK hcd_hi
   have hFpos : 0 < F :=
     unifiedNonGaugeFloor_pos dep u (by decide) (by dsimp [c, allSixLocalWeights]; norm_num)
   have hC : LocalPlayContract dep lookahead u := by
     refine ⟨by decide, fun _ => rfl, ?_, ?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_,
       ?_, ?_, by norm_num, by norm_num⟩ <;>
       (dsimp [dep, localAudioWitnessDep, lookahead]; norm_num)
-  have hmute := unifiedSolution_local_muted_longRun_le (c := c) (adaptTime := 1) (ermWindow := 1)
+  have hmute := unifiedSolution_local_muted_longRun_le (c := c) (knobs := knobs)
     hC (by right; refine ⟨by dsimp [c, allSixLocalWeights]; norm_num, ?_⟩
-           dsimp [c, allSixLocalWeights]; norm_num) zero_lt_one
+           dsimp [c, allSixLocalWeights]; norm_num) hK
   have hU : σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c ≤ U :=
     unifiedSolution_avgExpectedCost_le_local_tight dep lookahead c hC.hu_nonneg
-      (by dsimp [u]; norm_num) zero_lt_one 1 (by norm_num) hC.hlocal (by rwa [← mul_assoc])
-  exact ⟨hFpos, unifiedLocalTightCeiling_eq_threeWay dep lookahead c u 1 1 (1 / 16),
+      (by dsimp [u]; norm_num) hK.hvalid (by norm_num) hC.hlocal (by rwa [← mul_assoc])
+  exact ⟨hFpos, unifiedLocalTightCeiling_eq_threeWay dep lookahead c u knobs (1 / 16),
     hU, hbeat, hopt, hnsil⟩
 
 /-- **Zero-hypothesis 3-way cost decomposition and all-6-nonzero silence refutation (`R = 2`,
 active `c.sync = 1`):** proves strictly positive Bayes oracle floor, explicit estimation + level +
 regulation budget summing strictly below half of `CodedSolution.silence`'s cost, and formal
 refutation of `Silence` on the exact same `UnifiedOptimalWithin` certificate. -/
-theorem unifiedSolution_threeWay_local_all6_twoSpeaker :
+theorem unifiedSolution_threeWay_local_all6_twoSpeaker {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let dep := localTwoSpeakerWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
-    let L := unifiedLocalHardLatencyCap dep lookahead c u 1 1
-    let U := unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+    let σ := unifiedSolution dep lookahead c u knobs
+    let L := unifiedLocalHardLatencyCap dep lookahead c u knobs
+    let U := unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
     let F := unifiedNonGaugeFloor dep c u
     0 < F
       ∧ U = unifiedEstCeiling 2 c L
             + unifiedLevelCeiling dep c u (1 / 16) L
-            + unifiedRegCeiling dep lookahead c u 1 1 (1 / 16)
+            + unifiedRegCeiling dep lookahead c u knobs (1 / 16)
       ∧ σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c ≤ U
       ∧ σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c
           < (CodedSolution.silence : CodedSolution Unit 2 Unit).leastExpectedCost
@@ -177,20 +179,20 @@ theorem unifiedSolution_threeWay_local_all6_twoSpeaker :
       ∧ ¬ UnifiedOptimalWithin dep lookahead c u (U - F)
             (CodedSolution.silence : CodedSolution Unit 2 Unit) := by
   intro dep lookahead c u σ L U F
-  obtain ⟨hbeat, hopt, hnsil⟩ := exists_local_two_speaker_all6_refutes_silence
+  obtain ⟨hbeat, hopt, hnsil⟩ := exists_local_two_speaker_all6_refutes_silence hK hcd_hi
   have hFpos : 0 < F :=
     unifiedNonGaugeFloor_pos dep u (by decide) (by dsimp [c, allSixLocalWeights]; norm_num)
   have hC : LocalPlayContract dep lookahead u := by
     refine ⟨by decide, fun _ => rfl, ?_, ?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_,
       ?_, ?_, by norm_num, by norm_num⟩ <;>
       (dsimp [dep, localTwoSpeakerWitnessDep, lookahead]; norm_num)
-  have hmute := unifiedSolution_local_muted_longRun_le (c := c) (adaptTime := 1) (ermWindow := 1)
+  have hmute := unifiedSolution_local_muted_longRun_le (c := c) (knobs := knobs)
     hC (by right; refine ⟨by dsimp [c, allSixLocalWeights]; norm_num, ?_⟩
-           dsimp [c, allSixLocalWeights]; norm_num) zero_lt_one
+           dsimp [c, allSixLocalWeights]; norm_num) hK
   have hU : σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c ≤ U :=
     unifiedSolution_avgExpectedCost_le_local_tight dep lookahead c hC.hu_nonneg
-      (by dsimp [u]; norm_num) zero_lt_one 1 (by norm_num) hC.hlocal (by rwa [← mul_assoc])
-  exact ⟨hFpos, unifiedLocalTightCeiling_eq_threeWay dep lookahead c u 1 1 (1 / 16),
+      (by dsimp [u]; norm_num) hK.hvalid (by norm_num) hC.hlocal (by rwa [← mul_assoc])
+  exact ⟨hFpos, unifiedLocalTightCeiling_eq_threeWay dep lookahead c u knobs (1 / 16),
     hU, hbeat, hopt, hnsil⟩
 
 end ThreeWayDecomposition
@@ -227,15 +229,15 @@ and `0 < c.latency`, `unifiedBaseTarget` returns `0` identically so `unifiedSolu
 empirical causal delivery latency `st.excess r` rather than following `w.target`. -/
 theorem unifiedBaseTarget_lowLatency_eq_zero [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) {c : Weights} (ht0 : c.tracking = 0) (hlpos : 0 < c.latency)
-    (u adaptTime : ℝ) (ermWindow : ℕ) (tgtLat : ℝ) :
-    unifiedBaseTarget (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base tgtLat
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) (tgtLat : ℝ) :
+    unifiedBaseTarget (paramsOfDeployment dep lookahead c u knobs).base tgtLat
       = 0 := by
   unfold unifiedBaseTarget
   have hwT :
-      (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.weights.tracking = 0 := by
+      (paramsOfDeployment dep lookahead c u knobs).base.weights.tracking = 0 := by
     change (c.tracking : ℝ) = 0; simp [ht0]
   have hwL :
-      (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.weights.latency ≠ 0 := by
+      (paramsOfDeployment dep lookahead c u knobs).base.weights.latency ≠ 0 := by
     change (c.latency : ℝ) ≠ 0; exact_mod_cast hlpos.ne'
   rw [hwT, ite_eq_left rfl, ite_eq_right hwL]
 
@@ -1186,9 +1188,9 @@ replaces the uniform `unifiedRoughCap` (~`2 × 10¹⁰`) on continuous triples w
 anti-windup LQR pace-change cap plus the exact per-`θ` oscillator-wander Lipschitz constant
 `maxDevWanderLipSq dep (extractHyper θ)`. -/
 def unifiedCondTightRoughRate [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) (μ : ℝ) : ℝ :=
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (μ : ℝ) : ℝ :=
   let rOut := dep.rate * Real.exp maxClockLogRate
-  let cp := unifiedContPaceCap dep lookahead c u adaptTime ermWindow
+  let cp := unifiedContPaceCap dep lookahead c u knobs
   (2 * dep.rate * Real.exp (5 * maxClockLogRate) * cp ^ 2
     + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
         * maxDevWanderLipSq dep (extractHyper θ) / dep.rate) * rOut
@@ -1197,8 +1199,8 @@ def unifiedCondTightRoughRate [DecidableEq H] (dep : Deployment H R) (lookahead 
 /-- Physically tight per-`θ` conditional cost ceiling for `unifiedSolution` on general
 deployments, parameterized by a per-`θ` mute rate `μ`. -/
 def unifiedCondTightCeiling [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) (μ : ℝ) : ℝ≥0∞ :=
-  let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (μ : ℝ) : ℝ≥0∞ :=
+  let L := unifiedHardLatencyCap dep lookahead c u knobs
   let rOut := dep.rate * Real.exp maxClockLogRate
   (c.sync : ℝ≥0∞) * ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2)
     + (c.latency : ℝ≥0∞) * ENNReal.ofReal L
@@ -1208,7 +1210,7 @@ def unifiedCondTightCeiling [DecidableEq H] (dep : Deployment H R) (lookahead : 
               * (1 + PathSample.targetSwRate (extractHyper θ)
                   * (Real.exp maxClockLogRate / dep.rate))))
     + (c.roughness : ℝ≥0∞)
-        * ENNReal.ofReal (unifiedCondTightRoughRate dep lookahead c u adaptTime ermWindow θ μ)
+        * ENNReal.ofReal (unifiedCondTightRoughRate dep lookahead c u knobs θ μ)
     + (c.missed : ℝ≥0∞)
         * (ENNReal.ofReal ((Real.exp (2 * maxClockLogRate) - 1 + u) * rOut)
           + ENNReal.ofReal 2 * ENNReal.ofReal (μ * rOut))
@@ -1217,8 +1219,8 @@ def unifiedCondTightCeiling [DecidableEq H] (dep : Deployment H R) (lookahead : 
 /-- Physically tight per-`θ` conditional cost ceiling for `unifiedSolution` on local deployments
 (`∀ r, dep.host r = dep.sender`), using `unifiedLocalHardLatencyCap`. -/
 def unifiedCondLocalTightCeiling [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) (μ : ℝ) : ℝ≥0∞ :=
-  let L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (μ : ℝ) : ℝ≥0∞ :=
+  let L := unifiedLocalHardLatencyCap dep lookahead c u knobs
   let rOut := dep.rate * Real.exp maxClockLogRate
   (c.sync : ℝ≥0∞) * ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2)
     + (c.latency : ℝ≥0∞) * ENNReal.ofReal L
@@ -1228,15 +1230,15 @@ def unifiedCondLocalTightCeiling [DecidableEq H] (dep : Deployment H R) (lookahe
               * (1 + PathSample.targetSwRate (extractHyper θ)
                   * (Real.exp maxClockLogRate / dep.rate))))
     + (c.roughness : ℝ≥0∞)
-        * ENNReal.ofReal (unifiedCondTightRoughRate dep lookahead c u adaptTime ermWindow θ μ)
+        * ENNReal.ofReal (unifiedCondTightRoughRate dep lookahead c u knobs θ μ)
     + (c.missed : ℝ≥0∞)
         * (ENNReal.ofReal ((Real.exp (2 * maxClockLogRate) - 1 + u) * rOut)
           + ENNReal.ofReal 2 * ENNReal.ofReal (μ * rOut))
     + (c.discontinuities : ℝ≥0∞) * ENNReal.ofReal (μ * rOut)
 
 theorem unifiedCondTightCeiling_lt_top [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) (μ : ℝ) :
-    unifiedCondTightCeiling dep lookahead c u adaptTime ermWindow θ μ < ⊤ := by
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (μ : ℝ) :
+    unifiedCondTightCeiling dep lookahead c u knobs θ μ < ⊤ := by
   unfold unifiedCondTightCeiling
   repeat' apply ENNReal.add_lt_top.mpr; constructor
   all_goals first
@@ -1245,8 +1247,8 @@ theorem unifiedCondTightCeiling_lt_top [DecidableEq H] (dep : Deployment H R) (l
         ⟨ENNReal.ofReal_lt_top, ENNReal.mul_lt_top ENNReal.ofReal_lt_top ENNReal.ofReal_lt_top⟩)
 
 theorem unifiedCondLocalTightCeiling_lt_top [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) (μ : ℝ) :
-    unifiedCondLocalTightCeiling dep lookahead c u adaptTime ermWindow θ μ < ⊤ := by
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (μ : ℝ) :
+    unifiedCondLocalTightCeiling dep lookahead c u knobs θ μ < ⊤ := by
   unfold unifiedCondLocalTightCeiling
   repeat' apply ENNReal.add_lt_top.mpr; constructor
   all_goals first
@@ -1255,9 +1257,9 @@ theorem unifiedCondLocalTightCeiling_lt_top [DecidableEq H] (dep : Deployment H 
         ⟨ENNReal.ofReal_lt_top, ENNReal.mul_lt_top ENNReal.ofReal_lt_top ENNReal.ofReal_lt_top⟩)
 
 private theorem unifiedCondTightCeiling_pos [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    {c : Weights} (hm : 0 < c.missed) {u : ℝ} (hu0 : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ)
+    {c : Weights} (hm : 0 < c.missed) {u : ℝ} (hu0 : 0 ≤ u) (knobs : UnifiedKnobs ℝ)
     (θ : HyperSpace H R) (μ : ℝ) :
-    0 < unifiedCondTightCeiling dep lookahead c u adaptTime ermWindow θ μ := by
+    0 < unifiedCondTightCeiling dep lookahead c u knobs θ μ := by
   unfold unifiedCondTightCeiling
   have hexp_gt1 : 1 < Real.exp (2 * maxClockLogRate) :=
     Real.one_lt_exp_iff.mpr (by unfold maxClockLogRate; norm_num)
@@ -1270,9 +1272,9 @@ private theorem unifiedCondTightCeiling_pos [DecidableEq H] (dep : Deployment H 
     ((mul_le_mul_right (le_add_right le_rfl) _).trans (le_add_self.trans (le_add_right le_rfl)))
 
 private theorem unifiedCondLocalTightCeiling_pos [DecidableEq H] (dep : Deployment H R)
-    (lookahead : ℕ+) {c : Weights} (hm : 0 < c.missed) {u : ℝ} (hu0 : 0 ≤ u) (adaptTime : ℝ)
-    (ermWindow : ℕ) (θ : HyperSpace H R) (μ : ℝ) :
-    0 < unifiedCondLocalTightCeiling dep lookahead c u adaptTime ermWindow θ μ := by
+    (lookahead : ℕ+) {c : Weights} (hm : 0 < c.missed) {u : ℝ} (hu0 : 0 ≤ u)
+    (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (μ : ℝ) :
+    0 < unifiedCondLocalTightCeiling dep lookahead c u knobs θ μ := by
   unfold unifiedCondLocalTightCeiling
   have hexp_gt1 : 1 < Real.exp (2 * maxClockLogRate) :=
     Real.one_lt_exp_iff.mpr (by unfold maxClockLogRate; norm_num)
@@ -1395,20 +1397,20 @@ private theorem cond_longRun_outputs_le_aux [DecidableEq H] (dep : Deployment H 
 
 private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2)
-    {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ) (L : ℝ) (_hL_nn : 0 ≤ L)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (L : ℝ) (_hL_nn : 0 ≤ L)
     (hsync : ∀ (p : UnifiedSpace H R) (n : ℕ),
       (unifiedWorld dep p).syncCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n
         ≤ ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2))
     (hlat : ∀ (p : UnifiedSpace H R) (n : ℕ),
       (unifiedWorld dep p).latencyCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n
         ≤ ENNReal.ofReal L)
     (htrk : ∀ (p : UnifiedSpace H R) (n : ℕ),
       (unifiedWorld dep p).trackingCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n
         ≤ ENNReal.ofReal (2 * L ^ 2)
           + ENNReal.ofReal 2 * ENNReal.ofReal (((unifiedWorld dep p).target n) ^ 2))
@@ -1416,12 +1418,12 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
     (hmute : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
       longRun (fun T => ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (Sample.buildWorld θ ω dep) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂dynMeasure)
       ≤ ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate))) :
     ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
-      (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+      (unifiedSolution dep lookahead c u knobs).avgExpectedCost
           dynMeasure (fun ω => Sample.buildWorld θ ω dep) lookahead c
         ≤ (c.sync : ℝ≥0∞) * ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2)
           + (c.latency : ℝ≥0∞) * ENNReal.ofReal L
@@ -1431,7 +1433,7 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
                     * (1 + PathSample.targetSwRate (extractHyper θ)
                         * (Real.exp maxClockLogRate / dep.rate))))
           + (c.roughness : ℝ≥0∞)
-              * ENNReal.ofReal (unifiedCondTightRoughRate dep lookahead c u adaptTime ermWindow θ
+              * ENNReal.ofReal (unifiedCondTightRoughRate dep lookahead c u knobs θ
                   (μ θ))
           + (c.missed : ℝ≥0∞)
               * (ENNReal.ofReal ((Real.exp (2 * maxClockLogRate) - 1 + u)
@@ -1440,10 +1442,10 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
           + (c.discontinuities : ℝ≥0∞)
               * ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate)) := by
   have hu1 : u < 1 := by linarith
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
-  set Lh := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
-  set cp := unifiedContPaceCap dep lookahead c u adaptTime ermWindow
+  set Lh := unifiedHardLatencyCap dep lookahead c u knobs
+  set cp := unifiedContPaceCap dep lookahead c u knobs
   set cJ := unifiedJumpRoughCap dep u
   have hrOut_nn : 0 ≤ rOut := mul_nonneg dep.rate_pos.le (Real.exp_pos _).le
   have he2_ge1 : 1 ≤ Real.exp (2 * maxClockLogRate) :=
@@ -1492,7 +1494,7 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
       σ.plays (unifiedWorld dep p) lookahead r k = some x →
       σ.plays (unifiedWorld dep p) lookahead r (k + 1) = some y →
       x < y ∧ y < x + 2 := fun p r k x y hx hy => by
-    have hstep := unifiedSolution_adj_step dep lookahead c hu0 adaptTime ermWindow
+    have hstep := unifiedSolution_adj_step dep lookahead c hu0 knobs
       (unifiedWorld dep p) lookahead r hx hy
     have h := abs_le.mp hstep
     exact ⟨by linarith, by linarith⟩
@@ -1610,7 +1612,7 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
                 (fun r k => if plays r k = none then (1 : ℝ≥0∞) else 0) T
             + ENNReal.ofReal (2 * cJ) := by
         have hsplit := unifiedWorld_accruedOutputs_roughness_split_le dep (θ, ω) hu0 hu1
-          (unifiedSolution_withinStep dep lookahead c hu0 adaptTime ermWindow w lookahead)
+          (unifiedSolution_withinStep dep lookahead c hu0 knobs w lookahead)
           (hcont_of_some (θ, ω)) (fun r k x hx => codedSolution_plays_nonneg σ w lookahead r k hx) T
         have hpc_le : w.accruedOutputs (paceChangeSq plays) T
             ≤ ENNReal.ofReal (cp ^ 2) * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T := by
@@ -1632,11 +1634,11 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
                   refine ENNReal.ofReal_le_ofReal ?_
                   rw [← sq_abs ((z - y) - (y - x))]
                   exact pow_le_pow_left₀ (abs_nonneg _)
-                    (unifiedSolution_cont_paceChange_le dep lookahead c hu0 ha ermWindow (θ, ω) r
+                    (unifiedSolution_cont_paceChange_le dep lookahead c hu0 hk (θ, ω) r
                       hx hy hz) 2
           · simp
-        have hdisc := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 adaptTime
-          ermWindow (θ, ω) hT_nn
+        have hdisc := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 knobs
+          (θ, ω) hT_nn
         have h1 : ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate))
               * w.accruedOutputs (paceChangeSq plays) T
             ≤ ENNReal.ofReal c1 * gOut T ω := by
@@ -1695,11 +1697,11 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
                 * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
               + ENNReal.ofReal 2 * w.accruedOutputs
                   (fun r k => if plays r k = none then (1 : ℝ≥0∞) else 0) T + C0 :=
-              unifiedSolution_accruedOutputs_missed_le_tight dep lookahead c hu0 hu ha.le ermWindow
+              unifiedSolution_accruedOutputs_missed_le_tight dep lookahead c hu0 hu hk
                 (θ, ω) hT_nn
           _ ≤ _ := by gcongr; exact hgOut_ge T hT_nn ω
-      have hdisc_le := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 adaptTime
-        ermWindow (θ, ω) hT_nn
+      have hdisc_le := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 knobs
+        (θ, ω) hT_nn
       unfold World.accruedCost
       calc (c.sync : ℝ≥0∞) * w.accruedFrames (w.syncCost plays) T
             + (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
@@ -1787,7 +1789,7 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
           rw [mul_one, add_zero]
           have hrough_eq : ENNReal.ofReal cr_θ * ENNReal.ofReal rOut
                 + ENNReal.ofReal cJ * ENNReal.ofReal (μ θ * rOut)
-              = ENNReal.ofReal (unifiedCondTightRoughRate dep lookahead c u adaptTime ermWindow θ
+              = ENNReal.ofReal (unifiedCondTightRoughRate dep lookahead c u knobs θ
                   (μ θ)) := by
             rw [← ENNReal.ofReal_mul hcr_nn, ← ENNReal.ofReal_mul hcJ_nn,
               ← ENNReal.ofReal_add (mul_nonneg hcr_nn hrOut_nn)
@@ -1803,50 +1805,50 @@ private theorem cond_avgExpectedCost_le_tight_core [Fintype H] [DecidableEq H]
 /-- **Tight per-`θ` conditional cost bound for `unifiedSolution` (general deployments).** -/
 theorem unifiedSolution_cond_avgExpectedCost_le_tight_ae [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2)
-    {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ) (S : Set (HyperSpace H R))
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (S : Set (HyperSpace H R))
     (μ : HyperSpace H R → ℝ) (hμ0 : ∀ θ ∈ S, 0 ≤ μ θ)
     (hmute : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
       longRun (fun T => ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (Sample.buildWorld θ ω dep) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂dynMeasure)
       ≤ ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate))) :
     ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
-      (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+      (unifiedSolution dep lookahead c u knobs).avgExpectedCost
           dynMeasure (fun ω => Sample.buildWorld θ ω dep) lookahead c
-        ≤ unifiedCondTightCeiling dep lookahead c u adaptTime ermWindow θ (μ θ) :=
-  cond_avgExpectedCost_le_tight_core dep lookahead c hu0 hu ha ermWindow
-    (unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow)
-    (unifiedHardLatencyCap_pos dep lookahead c u ha.le ermWindow).le
-    (unifiedSolution_syncCost_le_tight dep lookahead c u ha.le ermWindow)
-    (unifiedSolution_latencyCost_le dep lookahead c u ha.le ermWindow)
-    (unifiedSolution_trackingCost_le dep lookahead c u ha.le ermWindow)
+        ≤ unifiedCondTightCeiling dep lookahead c u knobs θ (μ θ) :=
+  cond_avgExpectedCost_le_tight_core dep lookahead c hu0 hu hk
+    (unifiedHardLatencyCap dep lookahead c u knobs)
+    (unifiedHardLatencyCap_pos dep lookahead c u hk).le
+    (unifiedSolution_syncCost_le_tight dep lookahead c u hk)
+    (unifiedSolution_latencyCost_le dep lookahead c u hk)
+    (unifiedSolution_trackingCost_le dep lookahead c u hk)
     S μ hμ0 hmute
 
 /-- **Tight per-`θ` conditional cost bound for `unifiedSolution` (local deployments).** -/
 theorem unifiedSolution_cond_avgExpectedCost_le_local_tight_ae [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2)
-    {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (hlocal : ∀ r : Fin R, dep.host r = dep.sender) (S : Set (HyperSpace H R))
     (μ : HyperSpace H R → ℝ) (hμ0 : ∀ θ ∈ S, 0 ≤ μ θ)
     (hmute : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
       longRun (fun T => ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (Sample.buildWorld θ ω dep) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂dynMeasure)
       ≤ ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate))) :
     ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
-      (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+      (unifiedSolution dep lookahead c u knobs).avgExpectedCost
           dynMeasure (fun ω => Sample.buildWorld θ ω dep) lookahead c
-        ≤ unifiedCondLocalTightCeiling dep lookahead c u adaptTime ermWindow θ (μ θ) :=
-  cond_avgExpectedCost_le_tight_core dep lookahead c hu0 hu ha ermWindow
-    (unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow)
-    (unifiedLocalHardLatencyCap_pos dep lookahead c u adaptTime ermWindow).le
-    (unifiedSolution_local_syncCost_le_tight dep lookahead c u ha.le ermWindow hlocal)
-    (unifiedSolution_local_latencyCost_le dep lookahead c u ha.le ermWindow hlocal)
-    (unifiedSolution_local_trackingCost_le dep lookahead c u ha.le ermWindow hlocal)
+        ≤ unifiedCondLocalTightCeiling dep lookahead c u knobs θ (μ θ) :=
+  cond_avgExpectedCost_le_tight_core dep lookahead c hu0 hu hk
+    (unifiedLocalHardLatencyCap dep lookahead c u knobs)
+    (unifiedLocalHardLatencyCap_pos dep lookahead c u hk).le
+    (unifiedSolution_local_syncCost_le_tight dep lookahead c u hk hlocal)
+    (unifiedSolution_local_latencyCost_le dep lookahead c u hk hlocal)
+    (unifiedSolution_local_trackingCost_le dep lookahead c u hk hlocal)
     S μ hμ0 hmute
 
 /-- **Tight per-`θ` conditional optimality & silence refutation against the strictly positive
@@ -1856,42 +1858,42 @@ upgrades `unifiedSolution_cond_nonTrivial_optimal_posFloor_refutes_silence` with
 bound so all 6 weights (including `c.roughness > 0`) stay physically tight. -/
 theorem unifiedSolution_cond_nonTrivial_local_tight_refutes_silence [DecidableEq H] [Fintype H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2)
-    {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ) (hR : 0 < R) (hm : 0 < c.missed)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hR : 0 < R) (hm : 0 < c.missed)
     (hlocal : ∀ r : Fin R, dep.host r = dep.sender)
     (S : Set (HyperSpace H R)) (hS_pos : 0 < hyperMeasure S)
     (μ : HyperSpace H R → ℝ) (hμ0 : ∀ θ ∈ S, 0 ≤ μ θ)
     (hmute : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
       longRun (fun T => ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (Sample.buildWorld θ ω dep) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂dynMeasure)
       ≤ ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate)))
     (h2lt : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
-      2 * unifiedCondLocalTightCeiling dep lookahead c u adaptTime ermWindow θ (μ θ)
+      2 * unifiedCondLocalTightCeiling dep lookahead c u knobs θ (μ θ)
           - unifiedCondRxFloor dep c θ
         < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
     let U : HyperSpace H R → ℝ≥0∞ :=
-      fun θ => unifiedCondLocalTightCeiling dep lookahead c u adaptTime ermWindow θ (μ θ)
+      fun θ => unifiedCondLocalTightCeiling dep lookahead c u knobs θ (μ θ)
     let F := unifiedCondRxFloor dep c
     (∀ᵐ θ : HyperSpace H R ∂hyperMeasure, 0 < F θ ∧ F θ < ⊤ ∧ U θ - F θ < U θ)
       ∧ UnifiedConditionalOptimalWithin dep lookahead c u S (fun θ => U θ - F θ)
-          (unifiedSolution dep lookahead c u adaptTime ermWindow)
+          (unifiedSolution dep lookahead c u knobs)
       ∧ ¬ UnifiedConditionalOptimalWithin dep lookahead c u S (fun θ => U θ - F θ)
           (CodedSolution.silence : CodedSolution H R Unit) := by
   intro U F
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-  have hcmp := unifiedSolution_unifiedCompared dep lookahead c hu0 ha ermWindow
-  have hU := unifiedSolution_cond_avgExpectedCost_le_local_tight_ae dep lookahead c hu0 hu ha
-    ermWindow hlocal S μ hμ0 hmute
+  set σ := unifiedSolution dep lookahead c u knobs
+  have hcmp := unifiedSolution_unifiedCompared dep lookahead c hu0 hk.adaptTime_pos
+  have hU := unifiedSolution_cond_avgExpectedCost_le_local_tight_ae dep lookahead c hu0 hu hk
+    hlocal S μ hμ0 hmute
   have hpos_ae := unifiedCondRxFloor_pos_ae dep hR hm
   have hpos : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, 0 < F θ ∧ F θ < ⊤ ∧ U θ - F θ < U θ := by
     filter_upwards [hpos_ae] with θ hFpos
     have hFtop : F θ < ⊤ := unifiedCondRxFloor_lt_top dep c θ
     have hUpos : 0 < U θ :=
-      unifiedCondLocalTightCeiling_pos dep lookahead hm hu0 adaptTime ermWindow θ (μ θ)
+      unifiedCondLocalTightCeiling_pos dep lookahead hm hu0 knobs θ (μ θ)
     have hUtop : U θ < ⊤ :=
-      unifiedCondLocalTightCeiling_lt_top dep lookahead c u adaptTime ermWindow θ (μ θ)
+      unifiedCondLocalTightCeiling_lt_top dep lookahead c u knobs θ (μ θ)
     exact ⟨hFpos, hFtop, ENNReal.sub_lt_self hUtop.ne hUpos.ne' hFpos.ne'⟩
   have hopt : UnifiedConditionalOptimalWithin dep lookahead c u S (fun θ => U θ - F θ) σ :=
     unifiedConditionalOptimalWithin_of_bounds dep lookahead c u hcmp hU
@@ -1914,7 +1916,7 @@ theorem unifiedSolution_cond_nonTrivial_local_tight_refutes_silence [DecidableEq
       (unifiedCondRxFloor_le_leastExpectedCost dep lookahead c θ σ).trans hσ_least
     have hsum_eq : U θ + (U θ - F θ) = 2 * U θ - F θ := by
       have hU_top : U θ ≠ ⊤ :=
-        (unifiedCondLocalTightCeiling_lt_top dep lookahead c u adaptTime ermWindow θ (μ θ)).ne
+        (unifiedCondLocalTightCeiling_lt_top dep lookahead c u knobs θ (μ θ)).ne
       have hF_top : F θ ≠ ⊤ := (unifiedCondRxFloor_lt_top dep c θ).ne
       have h2U_top : 2 * U θ ≠ ⊤ := ENNReal.mul_ne_top (by simp) hU_top
       have hUF_le : F θ ≤ 2 * U θ :=
@@ -2112,22 +2114,23 @@ private theorem sep_gOut_weighted_lintegral_le [DecidableEq H] (dep : Deployment
 `∫⁻ p, accruedCost T ≤ B + unifiedLocalTightCeiling ... (1 / 16) * T` for a finite transient
 `B < ⊤` independent of `T`. -/
 theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [DecidableEq H]
-    {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime) :
+    {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c)
+    (hK : LocalKnobsContract knobs) :
     ∃ B : ℝ≥0∞, B < ⊤ ∧ ∀ T : Time, 0 ≤ T →
       ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedCost
-          ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          ((unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead) c T
         ∂unifiedMeasure
-      ≤ B + unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+      ≤ B + unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
           * ENNReal.ofReal T := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-  set L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
-  set Lg := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
+  set L := unifiedLocalHardLatencyCap dep lookahead c u knobs
+  set Lg := unifiedHardLatencyCap dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
   set s0 := Real.exp maxClockLogRate / dep.rate
-  set cp := unifiedContPaceCap dep lookahead c u adaptTime ermWindow
+  set cp := unifiedContPaceCap dep lookahead c u knobs
   set c1 : ℝ := 2 * dep.rate * Real.exp (5 * maxClockLogRate) * cp ^ 2
   set c2 : ℝ := 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate) / dep.rate
   set cJ : ℝ := unifiedJumpRoughCap dep u
@@ -2149,7 +2152,7 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
     Real.one_le_exp (by unfold maxClockLogRate; norm_num)
   have hα_nn : 0 ≤ α := by dsimp only [α]; linarith
   obtain ⟨Cmute, hCmute_top, hmute_int⟩ :=
-    unifiedSolution_local_muted_lintegral_le (c := c) (ermWindow := ermWindow) hC hw ha
+    unifiedSolution_local_muted_lintegral_le (c := c) hC hw hK
   set Amute : ℝ≥0∞ := (c.roughness : ℝ≥0∞) * ENNReal.ofReal cJ
     + (c.missed : ℝ≥0∞) * ENNReal.ofReal 2 + (c.discontinuities : ℝ≥0∞)
   have hAmute_ne : Amute ≠ ⊤ := ENNReal.add_ne_top.mpr
@@ -2257,7 +2260,7 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
               tsum_le_tsum fun n => by
                 split_ifs
                 · gcongr
-                  exact unifiedSolution_local_syncCost_le_tight dep lookahead c u ha.le ermWindow
+                  exact unifiedSolution_local_syncCost_le_tight dep lookahead c u hK.hvalid
                     hC.hlocal p n
                 · simp
         _ = ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2)
@@ -2275,7 +2278,7 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
               tsum_le_tsum fun n => by
                 split_ifs
                 · gcongr
-                  exact unifiedSolution_local_latencyCost_le dep lookahead c u ha.le ermWindow
+                  exact unifiedSolution_local_latencyCost_le dep lookahead c u hK.hvalid
                     hC.hlocal p n
                 · simp
         _ = ENNReal.ofReal L * ∑' n, (if w.source.capture n < T then
@@ -2301,8 +2304,8 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
                           + ENNReal.ofReal 2 * ENNReal.ofReal ((w.target n) ^ 2))
                         * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) := by
                           gcongr
-                          exact unifiedSolution_local_trackingCost_le dep lookahead c u ha.le
-                            ermWindow hC.hlocal p n
+                          exact unifiedSolution_local_trackingCost_le dep lookahead c u hK.hvalid
+                            hC.hlocal p n
                     _ = _ := by rw [add_mul, mul_assoc]
                 · simp
         _ = ENNReal.ofReal (2 * L ^ 2) * ∑' n, (if w.source.capture n < T then
@@ -2312,8 +2315,7 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
                   * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) := by
               rw [tsum_add, ENNReal.tsum_mul_left, ENNReal.tsum_mul_left]
         _ ≤ _ := by gcongr; exact unifiedWorld_frameSpan_le dep p T
-    have hdisc := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 adaptTime
-      ermWindow p hT
+    have hdisc := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 knobs p hT
     have hrough : w.accruedOutputs (w.roughnessCost plays) T
         ≤ (ENNReal.ofReal c1 + ENNReal.ofReal c2
               * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut p.2
@@ -2323,11 +2325,11 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
       have hcont : ∀ (r : Fin R) (k : ℕ) (x y : ℝ),
           plays r k = some x → plays r (k + 1) = some y → x < y ∧ y < x + 2 :=
         fun r k x y hx hy => by
-          have h := abs_le.mp (unifiedSolution_adj_step dep lookahead c hu0 adaptTime ermWindow
+          have h := abs_le.mp (unifiedSolution_adj_step dep lookahead c hu0 knobs
             w lookahead r hx hy)
           exact ⟨by linarith, by linarith⟩
       have hsplit := unifiedWorld_accruedOutputs_roughness_split_le dep p hu0 hu1
-        (unifiedSolution_withinStep dep lookahead c hu0 adaptTime ermWindow w lookahead)
+        (unifiedSolution_withinStep dep lookahead c hu0 knobs w lookahead)
         hcont (fun r k x hx => codedSolution_plays_nonneg σ w lookahead r k hx) T
       have hpc_le : w.accruedOutputs (paceChangeSq plays) T
           ≤ ENNReal.ofReal (cp ^ 2) * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T := by
@@ -2349,7 +2351,7 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
                       refine ENNReal.ofReal_le_ofReal ?_
                       rw [← sq_abs ((z - y) - (y - x))]
                       exact pow_le_pow_left₀ (abs_nonneg _)
-                        (unifiedSolution_cont_paceChange_le dep lookahead c hu0 ha ermWindow p r
+                        (unifiedSolution_cont_paceChange_le dep lookahead c hu0 hK.hvalid p r
                           hx hy hz) 2
         · simp
       have h1 : ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate))
@@ -2400,7 +2402,7 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
           + ENNReal.ofReal 2 * w.accruedOutputs
               (fun r k => if plays r k = none then (1 : ℝ≥0∞) else 0) T
           + ENNReal.ofReal Cmiss :=
-      (unifiedSolution_accruedOutputs_missed_le_tight dep lookahead c hu0 hu2 ha.le ermWindow p
+      (unifiedSolution_accruedOutputs_missed_le_tight dep lookahead c hu0 hu2 hK.hvalid p
         hT).trans (by gcongr; exact hgOut_ge p)
     unfold World.accruedCost
     calc (c.sync : ℝ≥0∞) * w.accruedFrames (w.syncCost plays) T
@@ -2448,7 +2450,7 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
     hm01.add (measurable_const.mul hm_roughW)
   have hrough_eq : ENNReal.ofReal (C12 * rOut)
         + ENNReal.ofReal cJ * ENNReal.ofReal ((1 / 16 : ℝ) * rOut)
-      = ENNReal.ofReal (unifiedTightRoughRate dep lookahead c u adaptTime ermWindow (1 / 16)) := by
+      = ENNReal.ofReal (unifiedTightRoughRate dep lookahead c u knobs (1 / 16)) := by
     rw [← ENNReal.ofReal_mul hcJ_nn,
       ← ENNReal.ofReal_add (mul_nonneg hC12_nn hrOut_nn)
         (mul_nonneg hcJ_nn (mul_nonneg (by norm_num) hrOut_nn))]
@@ -2491,7 +2493,7 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
           · exact mul_le_mul_right hint_roughW _
           · exact mul_le_mul_right hmissW_int _
           · exact mul_le_mul_right (hmute_int T hT) _
-    _ = B + unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+    _ = B + unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
           * ENNReal.ofReal T := by
           unfold unifiedLocalTightCeiling
           dsimp only [B, A0, A1, Amute]
@@ -2503,36 +2505,38 @@ theorem unifiedSolution_local_tight_accruedCost_lintegral_le [Fintype H] [Decida
 for every restart rate `lam > 0`, `codedRestartExpectedCost ≤ unifiedLocalTightCeiling ... (1 / 16)
 + lam * B` for a finite startup transient `B < ⊤`. -/
 theorem unifiedSolution_local_tight_restartExpectedCost_le [Fintype H] [DecidableEq H]
-    {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime) :
+    {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c)
+    (hK : LocalKnobsContract knobs) :
     ∃ B : ℝ≥0∞, B < ⊤ ∧ ∀ {lam : ℝ}, 0 < lam →
       codedRestartExpectedCost dep lookahead c lam
-          (unifiedSolution dep lookahead c u adaptTime ermWindow)
-        ≤ unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+          (unifiedSolution dep lookahead c u knobs)
+        ≤ unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
           + ENNReal.ofReal lam * B := by
-  obtain ⟨B, hB_top, hlin⟩ := unifiedSolution_local_tight_accruedCost_lintegral_le hC hw ha
+  obtain ⟨B, hB_top, hlin⟩ := unifiedSolution_local_tight_accruedCost_lintegral_le hC hw hK
   exact ⟨B, hB_top, fun hlam =>
     codedRestartExpectedCost_le_of_expected_bound dep lookahead c hlam
-      (unifiedSolution dep lookahead c u adaptTime ermWindow)
-      (unifiedSolution_unifiedCompared dep lookahead c hC.hu_nonneg ha ermWindow)
+      (unifiedSolution dep lookahead c u knobs)
+      (unifiedSolution_unifiedCompared dep lookahead c hC.hu_nonneg hK.hvalid.adaptTime_pos)
       fun _ ht => hlin _ ht.le⟩
 
 /-- **Tight small-restart-rate limit (`lam → 0⁺`) on local `UnifiedWorld`:** as the Poisson
 restart rate vanishes, `codedRestartExpectedCost` converges to at most
 `unifiedLocalTightCeiling ... (1 / 16)`. -/
 theorem unifiedSolution_local_tight_limsup_restartExpectedCost_le [Fintype H] [DecidableEq H]
-    {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime) :
+    {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c)
+    (hK : LocalKnobsContract knobs) :
     Filter.limsup
       (fun lam : ℝ => codedRestartExpectedCost dep lookahead c lam
-        (unifiedSolution dep lookahead c u adaptTime ermWindow))
+        (unifiedSolution dep lookahead c u knobs))
       (nhdsWithin 0 (Set.Ioi 0))
-      ≤ unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16) := by
-  set C := unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
-  obtain ⟨B, hB_top, hrest⟩ := unifiedSolution_local_tight_restartExpectedCost_le hC hw ha
+      ≤ unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16) := by
+  set C := unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
+  obtain ⟨B, hB_top, hrest⟩ := unifiedSolution_local_tight_restartExpectedCost_le hC hw hK
   have hbound : ∀ᶠ lam in nhdsWithin (0 : ℝ) (Set.Ioi 0),
       codedRestartExpectedCost dep lookahead c lam
-        (unifiedSolution dep lookahead c u adaptTime ermWindow)
+        (unifiedSolution dep lookahead c u knobs)
       ≤ C + ENNReal.ofReal lam * B := by
     filter_upwards [self_mem_nhdsWithin] with lam hlam
     exact hrest hlam
@@ -2549,7 +2553,7 @@ theorem unifiedSolution_local_tight_limsup_restartExpectedCost_le [Fintype H] [D
     exact hadd.mono_left nhdsWithin_le_nhds
   calc Filter.limsup
         (fun lam : ℝ => codedRestartExpectedCost dep lookahead c lam
-          (unifiedSolution dep lookahead c u adaptTime ermWindow))
+          (unifiedSolution dep lookahead c u knobs))
         (nhdsWithin 0 (Set.Ioi 0))
       ≤ Filter.limsup (fun lam : ℝ => C + ENNReal.ofReal lam * B)
           (nhdsWithin 0 (Set.Ioi 0)) := Filter.limsup_le_limsup hbound
@@ -2561,18 +2565,18 @@ floor `c.missed * dep.rate * exp (-maxClockLogRate)`, there is an explicit posit
 threshold `lam₀ > 0` below which `unifiedSolution` strictly beats `CodedSolution.silence` under
 finite-horizon Poisson restarts. -/
 theorem unifiedSolution_local_restart_strictly_beats_silence [Fintype H] [DecidableEq H]
-    {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime)
-    (hstrict : unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+    {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
+    (hstrict : unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
       < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
     ∃ lam₀ : ℝ, 0 < lam₀ ∧ ∀ {lam : ℝ}, 0 < lam → lam ≤ lam₀ →
       codedRestartExpectedCost dep lookahead c lam
-          (unifiedSolution dep lookahead c u adaptTime ermWindow)
+          (unifiedSolution dep lookahead c u knobs)
         < codedRestartExpectedCost dep lookahead c lam
             (CodedSolution.silence : CodedSolution H R Unit) := by
-  set U := unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+  set U := unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
   set S := ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))
-  obtain ⟨B, hB_top, hrest⟩ := unifiedSolution_local_tight_restartExpectedCost_le hC hw ha
+  obtain ⟨B, hB_top, hrest⟩ := unifiedSolution_local_tight_restartExpectedCost_le hC hw hK
   have hS_ne : S ≠ ⊤ := ENNReal.ofReal_ne_top
   have hU_ne : U ≠ ⊤ := ne_top_of_lt (hstrict.trans hS_ne.lt_top)
   have hU_lt_S : U.toReal < S.toReal := (ENNReal.toReal_lt_toReal hU_ne hS_ne).mpr hstrict
@@ -2599,12 +2603,13 @@ theorem unifiedSolution_local_restart_strictly_beats_silence [Fintype H] [Decida
 on `localAudioWitnessDep` with ALL 6 objective weights strictly positive
 (`c = ⟨1, 1 / 5000, 1, 1, 1, 1⟩`), `unifiedSolution` strictly beats `CodedSolution.silence` under
 finite-horizon Poisson restarts for every restart rate `0 < lam ≤ lam₀`. -/
-theorem exists_local_all6_restart_strictly_beats_silence_singleSpeaker :
+theorem exists_local_all6_restart_strictly_beats_silence_singleSpeaker {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let dep := localAudioWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
+    let σ := unifiedSolution dep lookahead c u knobs
     ∃ lam₀ : ℝ, 0 < lam₀ ∧ ∀ {lam : ℝ}, 0 < lam → lam ≤ lam₀ →
       codedRestartExpectedCost dep lookahead c lam σ
         < codedRestartExpectedCost dep lookahead c lam
@@ -2614,22 +2619,23 @@ theorem exists_local_all6_restart_strictly_beats_silence_singleSpeaker :
     refine ⟨by decide, fun _ => rfl, ?_, ?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_,
       ?_, ?_, by norm_num, by norm_num⟩ <;> (dsimp [dep, localAudioWitnessDep, lookahead]; norm_num)
   have h2 := unifiedLocalTightCeiling_all6_lt_half_silence dep (by decide) (by decide) rfl
-    (fun _ => rfl) (fun _ => rfl) rfl
-  have h1 : unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+    (fun _ => rfl) (fun _ => rfl) rfl hK hcd_hi
+  have h1 : unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
       < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate)) :=
     lt_of_le_of_lt (by rw [two_mul]; exact le_self_add) h2
-  exact unifiedSolution_local_restart_strictly_beats_silence hC allSixLocalWeights_ok zero_lt_one h1
+  exact unifiedSolution_local_restart_strictly_beats_silence hC allSixLocalWeights_ok hK h1
 
 /-- **Zero-hypothesis all-6-nonzero finite-horizon Poisson-restart separation (`R = 2`, active
 `c.sync = 1`):** on `localTwoSpeakerWitnessDep` with ALL 6 objective weights strictly positive
 (`c = ⟨1, 1 / 5000, 1, 1, 1, 1⟩`), `unifiedSolution` strictly beats `CodedSolution.silence` under
 finite-horizon Poisson restarts for every restart rate `0 < lam ≤ lam₀`. -/
-theorem exists_local_all6_restart_strictly_beats_silence_twoSpeaker :
+theorem exists_local_all6_restart_strictly_beats_silence_twoSpeaker {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let dep := localTwoSpeakerWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
+    let σ := unifiedSolution dep lookahead c u knobs
     ∃ lam₀ : ℝ, 0 < lam₀ ∧ ∀ {lam : ℝ}, 0 < lam → lam ≤ lam₀ →
       codedRestartExpectedCost dep lookahead c lam σ
         < codedRestartExpectedCost dep lookahead c lam
@@ -2640,11 +2646,11 @@ theorem exists_local_all6_restart_strictly_beats_silence_twoSpeaker :
       ?_, ?_, by norm_num, by norm_num⟩ <;>
       (dsimp [dep, localTwoSpeakerWitnessDep, lookahead]; norm_num)
   have h2 := unifiedLocalTightCeiling_all6_lt_half_silence dep (by decide) (by decide) rfl
-    (fun _ => rfl) (fun _ => rfl) rfl
-  have h1 : unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+    (fun _ => rfl) (fun _ => rfl) rfl hK hcd_hi
+  have h1 : unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
       < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate)) :=
     lt_of_le_of_lt (by rw [two_mul]; exact le_self_add) h2
-  exact unifiedSolution_local_restart_strictly_beats_silence hC allSixLocalWeights_ok zero_lt_one h1
+  exact unifiedSolution_local_restart_strictly_beats_silence hC allSixLocalWeights_ok hK h1
 
 end TightLocalRestarts
 

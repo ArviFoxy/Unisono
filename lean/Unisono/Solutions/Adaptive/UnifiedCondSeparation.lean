@@ -694,12 +694,12 @@ and `0 < c.missed`, there exists `lam₀ > 0` such that for EVERY `0 < lam ≤ l
    refuting `CodedSolution.silence` on the exact same per-`θ` certificate — with ZERO assumed
    per-`θ` mute-rate hypothesis. -/
 theorem unifiedSolution_local_restart_full_package {dep : Deployment H R} {lookahead : ℕ+}
-    {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime)
+    {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (hm : 0 < c.missed)
-    (h2lt : 2 * unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+    (h2lt : 2 * unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
       < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     ∃ lam₀ : ℝ, 0 < lam₀ ∧ ∀ {lam : ℝ}, 0 < lam → lam ≤ lam₀ →
       let F_int := unifiedRestartRxFloor dep c lam
       let F_cond := unifiedCondRestartRxFloor dep c lam
@@ -721,9 +721,9 @@ theorem unifiedSolution_local_restart_full_package {dep : Deployment H R} {looka
           ∧ ¬ UnifiedCondRestartOptimalWithin dep lookahead c u lam S_refute
               (fun θ => M - F_cond θ) (CodedSolution.silence : CodedSolution H R Unit)) := by
   intro σ
-  set U := unifiedLocalTightCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+  set U := unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
   set S_sil := ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))
-  obtain ⟨B, hB_top, hrest⟩ := unifiedSolution_local_tight_restartExpectedCost_le hC hw ha
+  obtain ⟨B, hB_top, hrest⟩ := unifiedSolution_local_tight_restartExpectedCost_le hC hw hK
   have hS_ne : S_sil ≠ ⊤ := ENNReal.ofReal_ne_top
   have h2U_ne : 2 * U ≠ ⊤ := ne_top_of_lt (h2lt.trans hS_ne.lt_top)
   have hU_ne : U ≠ ⊤ := fun h => h2U_ne (by simp [h])
@@ -737,7 +737,7 @@ theorem unifiedSolution_local_restart_full_package {dep : Deployment H R} {looka
   set lam₀ : ℝ := (S_sil.toReal - 2 * U.toReal) / (8 * (B.toReal + 1))
   have hden_pos : 0 < 8 * (B.toReal + 1) := by linarith [ENNReal.toReal_nonneg (a := B)]
   have hlam₀_pos : 0 < lam₀ := div_pos (sub_pos.mpr h2U_lt_S) hden_pos
-  have hcmp := unifiedSolution_unifiedCompared dep lookahead c hC.hu_nonneg ha ermWindow
+  have hcmp := unifiedSolution_unifiedCompared dep lookahead c hC.hu_nonneg hK.hvalid.adaptTime_pos
   refine ⟨lam₀, hlam₀_pos, fun {lam} hlam hlam_le => ?_⟩
   intro F_int F_cond
   set U_lam : ℝ≥0∞ := U + ENNReal.ofReal lam * B
@@ -920,12 +920,13 @@ with all 6 objective weights strictly positive (`c = ⟨1, 1 / 5000, 1, 1, 1, 1�
 3. Per-`θ` `UnifiedCondRestartOptimalWithin` on positive-mass `S_refute` against
    `0 < unifiedCondRestartRxFloor θ < ⊤` a.e., formally refuting `Silence` — with zero extra
    hypotheses. -/
-theorem exists_local_all6_restart_full_package_singleSpeaker :
+theorem exists_local_all6_restart_full_package_singleSpeaker {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let dep := localAudioWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
+    let σ := unifiedSolution dep lookahead c u knobs
     ∃ lam₀ : ℝ, 0 < lam₀ ∧ ∀ {lam : ℝ}, 0 < lam → lam ≤ lam₀ →
       let F_int := unifiedRestartRxFloor dep c lam
       let F_cond := unifiedCondRestartRxFloor dep c lam
@@ -950,10 +951,10 @@ theorem exists_local_all6_restart_full_package_singleSpeaker :
   have hC : LocalPlayContract dep lookahead u := by
     refine ⟨by decide, fun _ => rfl, ?_, ?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_,
       ?_, ?_, by norm_num, by norm_num⟩ <;> (dsimp [dep, localAudioWitnessDep, lookahead]; norm_num)
-  exact unifiedSolution_local_restart_full_package hC allSixLocalWeights_ok zero_lt_one
+  exact unifiedSolution_local_restart_full_package hC allSixLocalWeights_ok hK
     (by dsimp [c, allSixLocalWeights]; norm_num)
     (unifiedLocalTightCeiling_all6_lt_half_silence dep (by decide) (by decide) rfl
-      (fun _ => rfl) (fun _ => rfl) rfl)
+      (fun _ => rfl) (fun _ => rfl) rfl hK hcd_hi)
 
 /-- **Zero-hypothesis all-6-nonzero integrated & per-`θ` Poisson-restart optimality and `Silence`
 refutation on `48 kHz` TWO-SPEAKER local audio (`R = 2`, active `c.sync = 1`):**
@@ -961,12 +962,13 @@ delivers the exact same three zero-hypothesis all-6-nonzero certificates (integr
 refuting `Silence`, `> 1 / 2` prior mass per-`θ` beating of `Silence`, and positive-mass per-`θ`
 conditional optimality against `0 < unifiedCondRestartRxFloor θ < ⊤` refuting `Silence`) with
 active inter-speaker sync weight `c.sync = 1`. -/
-theorem exists_local_all6_restart_full_package_twoSpeaker :
+theorem exists_local_all6_restart_full_package_twoSpeaker {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let dep := localTwoSpeakerWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
+    let σ := unifiedSolution dep lookahead c u knobs
     ∃ lam₀ : ℝ, 0 < lam₀ ∧ ∀ {lam : ℝ}, 0 < lam → lam ≤ lam₀ →
       let F_int := unifiedRestartRxFloor dep c lam
       let F_cond := unifiedCondRestartRxFloor dep c lam
@@ -992,10 +994,10 @@ theorem exists_local_all6_restart_full_package_twoSpeaker :
     refine ⟨by decide, fun _ => rfl, ?_, ?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_,
       ?_, ?_, by norm_num, by norm_num⟩ <;>
       (dsimp [dep, localTwoSpeakerWitnessDep, lookahead]; norm_num)
-  exact unifiedSolution_local_restart_full_package hC allSixLocalWeights_ok zero_lt_one
+  exact unifiedSolution_local_restart_full_package hC allSixLocalWeights_ok hK
     (by dsimp [c, allSixLocalWeights]; norm_num)
     (unifiedLocalTightCeiling_all6_lt_half_silence dep (by decide) (by decide) rfl
-      (fun _ => rfl) (fun _ => rfl) rfl)
+      (fun _ => rfl) (fun _ => rfl) rfl hK hcd_hi)
 
 end CondRestartSeparations
 

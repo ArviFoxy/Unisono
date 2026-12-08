@@ -16,19 +16,17 @@ Proves sharp, self-contained accuracy guarantees for the three upgraded blind es
 1. **Order-statistics majority median lemma (`medianOf_mem_Icc_of_majority`):** if strictly more
    than half of a nonempty list lies in `[lo, hi]`, then `medianOf l ∈ [lo, hi]`.
 2. **Drift-compensated joint slope + one-way-minimum edge estimator (`driftCompOneWayEst_error`):**
-   for any relative clock skew `δ ∈ [-1000 ppm, +1000 ppm]`, maximizing `f(s) + b(s)` over the
-   81-point `slopeGrid` (step `25 ppm`) yields:
-   - relative slope error `|s* - δ| ≤ 1 / 20000 + 4 * (ε_j + ε_w) / W`,
+   for any relative clock skew `δ ∈ [-maxRelSkew, +maxRelSkew]`, parametric `slopeGridHalf : ℕ+`
+   (half-step `Δ_s = maxRelSkew / (2 * slopeGridHalf)`), and regularization `0 ≤ α < 1 / 2`,
+   maximizing `f(s) + b(s) - α W |s|` yields exact symbolic bounds:
+   - relative slope error
+     `|s* - δ| ≤ ((2 + α) / (1 / 2 - α)) * Δ_s + (2 / (1 / 2 - α)) * (ε_j + ε_w) / W`,
    - unbiased offset error (up to irreducible propagation asymmetry `(d_f0 - d_b0) / 2`)
-     `≤ W / 20000 + 5 * (ε_j + ε_w)` (eliminating the `-δ W / 2` bias),
+     `≤ ((2 + α) / (1 / 2 - α)) * Δ_s * W + (2 / (1 / 2 - α) + 1 / 2) * (ε_j + ε_w)`,
    - non-collapsing positive RTT error
-     `|(f(s*) + b(s*)) - (d_f0 + d_b0)| ≤ W / 40000 + 2 * (ε_j + ε_w)`
-     when `rttFloor ≤ d_f0 + d_b0 - W / 40000 - 2 * ε_w`.
-3. **Pause-gated outlier-resistant device oscillator filter (`deviceFilter_error`):** when fewer
-   than `1 / 4` of accepted blocks in the window are gross outliers and clean blocks have timestamp
-   error `≤ ε_r`, both the half-window pairwise median slope `devSlope` and the drift-compensated
-   median origin `origin` achieve `|devSlope - δ_dev| ≤ 2 * ε_r / (gapMin * D)` and
-   `|origin - orig_true| ≤ (1 + 2 * span / gapMin) * ε_r`.
+     `≤ (1 / (1 - 2 * α)) * ((2 + α) * Δ_s * W + 2 * (ε_j + ε_w))`.
+3. **Pause-gated outlier-resistant device oscillator filter (`deviceFilter_error_of_acc`,
+   `deviceFilterWithSlow_error`):** parametric in `slowMinAnchors` and `cbJitterTol`.
 4. **Pure blind measured-RTT Graph-BLUE stability:** connects `blindBlueSolve` directly to
    `ExactLaplacian.exactGraphBlue` with positive measured-RTT edge weights.
 -/
@@ -162,30 +160,49 @@ theorem medianOf_mem_Icc_of_majority {K : Type} [LinearOrder K] [Zero K] {l : Li
 
 /-! ## Section 2: Drift-compensated joint slope + one-way-minimum edge estimator -/
 
-/-- Every true relative clock skew `δ ∈ [-1000 ppm, +1000 ppm]` lies within `1 / 80000` (`12.5 ppm`)
-of a grid point in the 81-point `slopeGrid`. -/
-theorem exists_slopeGrid_close {δ : ℝ} (hδ : |δ| ≤ 1 / 1000) :
-    ∃ s ∈ (slopeGrid (K := ℝ)), |s - δ| ≤ 1 / 80000 := by
-  set k : ℤ := ⌊40000 * δ + 1 / 2⌋
-  have hlo : -40 ≤ k := by
-    have h1 : (-40 : ℝ) ≤ 40000 * δ + 1 / 2 := by linarith [(abs_le.mp hδ).1]
-    exact_mod_cast Int.le_floor.mpr (by exact_mod_cast h1)
-  have hhi : k ≤ 40 := by
-    have h1 : 40000 * δ + 1 / 2 < (41 : ℝ) := by linarith [(abs_le.mp hδ).2]
-    have h2 : k < 41 := Int.floor_lt.mpr (by exact_mod_cast h1)
+/-- Every true relative clock skew `δ ∈ [-maxRelSkew, +maxRelSkew]` lies within
+`maxRelSkew / (2 * slopeGridHalf)` of a grid point in `slopeGrid slopeGridHalf`. -/
+theorem exists_slopeGrid_close (slopeGridHalf : ℕ+) {δ : ℝ} (hδ : |δ| ≤ maxRelSkew) :
+    ∃ s ∈ slopeGrid (K := ℝ) slopeGridHalf,
+      |s - δ| ≤ maxRelSkew / (2 * ((slopeGridHalf : ℕ) : ℝ)) := by
+  set M : ℕ := (slopeGridHalf : ℕ)
+  have hM_pos : 0 < M := slopeGridHalf.pos
+  have hMR_pos : (0 : ℝ) < (M : ℝ) := Nat.cast_pos.mpr hM_pos
+  have hmax_pos : (0 : ℝ) < maxRelSkew := by unfold maxRelSkew; norm_num
+  set k : ℤ := ⌊(M : ℝ) * (δ / maxRelSkew) + 1 / 2⌋
+  have hratio_lo : (-1 : ℝ) ≤ δ / maxRelSkew := by
+    rw [le_div_iff₀ hmax_pos]; linarith [(abs_le.mp hδ).1]
+  have hratio_hi : δ / maxRelSkew ≤ 1 := by
+    rw [div_le_iff₀ hmax_pos]; linarith [(abs_le.mp hδ).2]
+  have hlo : -((M : ℤ)) ≤ k := by
+    have h1 : ((-(M : ℤ) : ℤ) : ℝ) ≤ (M : ℝ) * (δ / maxRelSkew) + 1 / 2 := by
+      push_cast; nlinarith
+    exact Int.le_floor.mpr h1
+  have hhi : k ≤ (M : ℤ) := by
+    have h1 : (M : ℝ) * (δ / maxRelSkew) + 1 / 2 < (((M : ℤ) + 1 : ℤ) : ℝ) := by
+      push_cast; nlinarith
+    have h2 : k < (M : ℤ) + 1 := Int.floor_lt.mpr h1
     omega
-  set i : ℕ := (k + 40).toNat
-  have hi_lt : i < 81 := by omega
-  have hi_eq : ((i : ℤ) - 40 : ℤ) = k := by omega
-  refine ⟨(((i : ℤ) - 40 : ℤ) : ℝ) / 40000, ?_, ?_⟩
-  · unfold slopeGrid
-    exact List.mem_map_of_mem (f := fun j : ℕ => (((j : ℤ) - 40 : ℤ) : ℝ) / 40000)
-      (List.mem_range.mpr hi_lt)
+  set i : ℕ := (k + (M : ℤ)).toNat
+  have hi_lt : i < 2 * M + 1 := by omega
+  have hi_eq : ((i : ℤ) - (M : ℤ) : ℤ) = k := by omega
+  refine ⟨maxRelSkew * (((i : ℤ) - (M : ℤ) : ℤ) : ℝ) / (M : ℝ), ?_, ?_⟩
+  · simp only [slopeGrid, List.mem_map, List.mem_range, List.bind_eq_flatMap, List.mem_flatMap,
+      pure, List.mem_singleton]
+    exact ⟨(i : ℤ), ⟨i, hi_lt, rfl⟩, rfl⟩
   · rw [hi_eq]
-    have hfl1 : (k : ℝ) ≤ 40000 * δ + 1 / 2 := Int.floor_le _
-    have hfl2 : 40000 * δ + 1 / 2 < (k : ℝ) + 1 := Int.lt_floor_add_one _
-    rw [abs_le]
-    constructor <;> linarith
+    have hfl1 : (k : ℝ) ≤ (M : ℝ) * (δ / maxRelSkew) + 1 / 2 := Int.floor_le _
+    have hfl2 : (M : ℝ) * (δ / maxRelSkew) + 1 / 2 < (k : ℝ) + 1 := Int.lt_floor_add_one _
+    have hdiff : maxRelSkew * (k : ℝ) / (M : ℝ) - δ
+        = (maxRelSkew / (M : ℝ)) * ((k : ℝ) - (M : ℝ) * (δ / maxRelSkew)) := by
+      field_simp [hMR_pos.ne', hmax_pos.ne']
+    rw [hdiff, abs_mul, abs_of_pos (div_pos hmax_pos hMR_pos)]
+    have hhalf : |(k : ℝ) - (M : ℝ) * (δ / maxRelSkew)| ≤ 1 / 2 := by
+      rw [abs_le]; constructor <;> linarith
+    calc (maxRelSkew / (M : ℝ)) * |(k : ℝ) - (M : ℝ) * (δ / maxRelSkew)|
+        ≤ (maxRelSkew / (M : ℝ)) * (1 / 2) :=
+          mul_le_mul_of_nonneg_left hhalf (div_pos hmax_pos hMR_pos).le
+      _ = maxRelSkew / (2 * (M : ℝ)) := by ring
 
 private theorem bestSlopeCand_spec {cands : List (ℝ × ℝ × ℝ)} {b : ℝ × ℝ × ℝ}
     (hb : bestSlopeCand cands = some b) :
@@ -313,18 +330,19 @@ private theorem evalSlopeCand_isSome {now s : ℝ} {recent : List (EdgeObs ℝ)}
           have h2 := (hle bN (List.argmin_mem hb)).2
           simp [h1, h2]
 
-/-- **Sharp deterministic accuracy of `driftCompOneWayEst` (`driftCompOneWayEst_error`):**
-when the recent window `[now - W, now]` contains at least two valid probes, all probe timestamps
-stay in `[now - W, now]`, true offset is `off₀` with relative skew `δ ∈ [-1000 ppm, +1000 ppm]`
-and wander error `≤ ε_w`, and quiet forward/backward probes (jitter `≤ ε_j`) appear in both the
-first quarter `[now - W, now - 3 W / 4]` and last quarter `[now - W / 4, now]` of the window,
-`driftCompOneWayEst` returns `some e` with:
-1. `|e.slope - δ| ≤ 1 / 20000 + 4 * (ε_j + ε_w) / W`,
-2. `|e.off - (off₀ + (d_f0 - d_b0) / 2)| ≤ W / 20000 + 5 * (ε_j + ε_w)` (zero `-δ W / 2` bias!),
-3. `|e.minRtt - (d_f0 + d_b0)| ≤ W / 40000 + 2 * (ε_j + ε_w)` (when `rttFloor ≤ d_f0 + d_b0`). -/
-theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0 d_b0 ε_j ε_w : ℝ}
+/-- **Parametric deterministic accuracy of `driftCompOneWayEst` (`driftCompOneWayEst_error`):**
+for arbitrary `slopeGridHalf knotEnds : ℕ+` and regularization `0 ≤ slopePenFrac < 1 / 2`, when the
+recent window `[now - W, now]` contains at least two valid probes, all probe timestamps stay in
+`[now - W, now]`, true offset is `off₀` with relative skew `δ ∈ [-maxRelSkew, +maxRelSkew]` and
+wander error `≤ ε_w`, and quiet forward/backward probes (jitter `≤ ε_j`) appear in both the first
+quarter `[now - W, now - 3 W / 4]` and last quarter `[now - W / 4, now]` of the window,
+`driftCompOneWayEst` returns `some e` with exact symbolic error bounds in
+`Δ_s = maxRelSkew / (2 * slopeGridHalf)`, `α = slopePenFrac`, `W`, `ε_j`, and `ε_w`. -/
+theorem driftCompOneWayEst_error {slopeGridHalf knotEnds : ℕ+}
+    {slopePenFrac maxReplyLag rttFloor now tCut W off₀ δ d_f0 d_b0 ε_j ε_w : ℝ}
     {xs : List (EdgeObs ℝ)}
-    (hW : W = now - tCut) (hWpos : 0 < W) (hδ : |δ| ≤ 1 / 1000)
+    (hα0 : 0 ≤ slopePenFrac) (hα_lt : slopePenFrac < 1 / 2)
+    (hW : W = now - tCut) (hWpos : 0 < W) (hδ : |δ| ≤ maxRelSkew)
     (hεj : 0 ≤ ε_j) (hεw : 0 ≤ ε_w)
     (hrecent_len : 2 ≤ ((validExchanges maxReplyLag xs).filter
       fun x => decide (tCut ≤ x.sendTime)).length)
@@ -347,29 +365,42 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
     (hquietBR : ∃ x ∈ (validExchanges maxReplyLag xs).filter fun x => decide (tCut ≤ x.sendTime),
       now - W / 4 ≤ x.recvTime
       ∧ x.recvTime - x.replySendTime ≤ -off₀ - δ * (x.recvTime - now) + d_b0 + ε_j) :
-    ∃ e, driftCompOneWayEst maxReplyLag rttFloor now tCut xs = some e
+    let Δ_s := maxRelSkew / (2 * ((slopeGridHalf : ℕ) : ℝ))
+    let β := 1 / 2 - slopePenFrac
+    ∃ e, driftCompOneWayEst slopeGridHalf knotEnds slopePenFrac maxReplyLag rttFloor now tCut xs
+        = some e
       ∧ e.refTime = now
-      ∧ |e.slope - δ| ≤ 1 / 12000 + 6 * (ε_j + ε_w) / W
-      ∧ |e.off - (off₀ + (d_f0 - d_b0) / 2)| ≤ W / 12000 + 7 * (ε_j + ε_w)
-      ∧ (rttFloor ≤ d_f0 + d_b0 - W / 20000 - 3 * (ε_j + ε_w) →
-          |e.minRtt - (d_f0 + d_b0)| ≤ W / 20000 + 3 * (ε_j + ε_w)) := by
+      ∧ |e.slope - δ|
+          ≤ ((2 + slopePenFrac) / β) * Δ_s + (2 / β) * (ε_j + ε_w) / W
+      ∧ |e.off - (off₀ + (d_f0 - d_b0) / 2)|
+          ≤ ((2 + slopePenFrac) / β) * Δ_s * W + (2 / β + 1 / 2) * (ε_j + ε_w)
+      ∧ (rttFloor ≤ d_f0 + d_b0
+            - (1 / (1 - 2 * slopePenFrac)) * ((2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w)) →
+          |e.minRtt - (d_f0 + d_b0)|
+            ≤ (1 / (1 - 2 * slopePenFrac)) * ((2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w)))
+    := by
+  intro Δ_s β
+  have hβ_pos : 0 < β := by dsimp only [β]; linarith
+  have h12α_pos : 0 < 1 - 2 * slopePenFrac := by linarith
+  have hΔ_nn : 0 ≤ Δ_s := by
+    dsimp only [Δ_s]; unfold maxRelSkew; positivity
   set valid := validExchanges maxReplyLag xs
   set recent := valid.filter fun x => decide (tCut ≤ x.sendTime)
   have hrecent_ne : recent ≠ [] := by
     intro h; rw [h] at hrecent_len; simp at hrecent_len
   have hvalid_ne : valid ≠ [] := by
     intro h; apply hrecent_ne; simp [recent, h]
-  obtain ⟨s₀, hs₀_mem, hs₀_close⟩ := exists_slopeGrid_close hδ
+  obtain ⟨s₀, hs₀_mem, hs₀_close⟩ := exists_slopeGrid_close slopeGridHalf hδ
   have hle_now : ∀ x ∈ recent, x.sendTime ≤ now ∧ x.recvTime ≤ now :=
     fun x hx => ⟨(hrecent_time x hx).2.1, (hrecent_time x hx).2.2.2⟩
   obtain ⟨rtt₀, off₀', hcand₀⟩ := evalSlopeCand_isSome (s := s₀) hrecent_ne hle_now
-  set allSlopes : List ℝ := slopeGrid ++ pairSlopeKnots recent
+  set allSlopes : List ℝ := slopeGrid slopeGridHalf ++ pairSlopeKnots knotEnds recent
   have hmem₀ : (rtt₀, off₀', s₀) ∈ allSlopes.filterMap (evalSlopeCand now recent) :=
     List.mem_filterMap.mpr ⟨s₀, List.mem_append_left _ hs₀_mem, hcand₀⟩
   have hcands_ne : allSlopes.filterMap (evalSlopeCand now recent) ≠ [] :=
     List.ne_nil_of_mem hmem₀
-  set pen : ℝ := max 0 (now - tCut) / 8
-  have hpen_eq : pen = W / 8 := by
+  set pen : ℝ := slopePenFrac * max 0 (now - tCut)
+  have hpen_eq : pen = slopePenFrac * W := by
     dsimp only [pen]; rw [← hW, max_eq_right hWpos.le]
   cases hbest_v : valid.argmin EdgeObs.rtt with
   | none => exact absurd (List.argmin_eq_none.mp hbest_v) hvalid_ne
@@ -388,8 +419,8 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                   | cons _ _ => rw [hcm] at hbc; simp [bestSlopeCandPen] at hbc
               | some b =>
                   rcases b with ⟨rttStar, offStar, sStar⟩
-                  have hret : driftCompOneWayEst maxReplyLag rttFloor now tCut xs
-                      = some ⟨offStar, sStar, now, max rttFloor rttStar⟩ := by
+                  have hret : driftCompOneWayEst slopeGridHalf knotEnds slopePenFrac maxReplyLag
+                      rttFloor now tCut xs = some ⟨offStar, sStar, now, max rttFloor rttStar⟩ := by
                     unfold driftCompOneWayEst
                     dsimp only
                     rw [show validExchanges maxReplyLag xs = valid from rfl, hbest_v]
@@ -398,9 +429,9 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                       hrec_match]
                     dsimp only
                     rw [← hrec_match]
-                    rw [show bestSlopeCandPen (max 0 (now - tCut) / 8)
+                    rw [show bestSlopeCandPen (slopePenFrac * max 0 (now - tCut))
                         (List.filterMap (evalSlopeCand now recent)
-                          (slopeGrid ++ pairSlopeKnots recent))
+                          (slopeGrid slopeGridHalf ++ pairSlopeKnots knotEnds recent))
                       = some (rttStar, offStar, sStar) from hbc]
                   obtain ⟨hstar_mem, hstar_max⟩ := bestSlopeCandPen_spec hbc
                   obtain ⟨s', -, hcandStar⟩ := List.mem_filterMap.mp hstar_mem
@@ -422,30 +453,31 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                       have hrew : s₀ - sStar = (s₀ - δ) - (sStar - δ) := by ring
                       rw [hrew]; linarith [abs_sub (s₀ - δ) (sStar - δ)]
                     linarith
-                  have hrtt_ge : rtt₀ - (W / 8) * (|sStar - δ| + 1 / 80000) ≤ rttStar := by
-                    nlinarith [hscore_ge, htri, hs₀_close, hWpos]
-                  -- Step 1: Lower bound `rtt₀ ≥ d_f0 + d_b0 - W / 40000 - 2 * ε_w`.
-                  have hf₀_lo : off₀ + d_f0 - (1 / 80000) * W - ε_w ≤ compFwdDelay now s₀ f₀ := by
+                  have hrtt_ge : rtt₀ - slopePenFrac * W * (|sStar - δ| + Δ_s) ≤ rttStar := by
+                    have hαW : 0 ≤ slopePenFrac * W := mul_nonneg hα0 hWpos.le
+                    nlinarith [hscore_ge, htri, hs₀_close, hαW]
+                  -- Step 1: Lower bound `rtt₀ ≥ d_f0 + d_b0 - 2 * Δ_s * W - 2 * ε_w`.
+                  have hf₀_lo : off₀ + d_f0 - Δ_s * W - ε_w ≤ compFwdDelay now s₀ f₀ := by
                     have h1 := (hlower f₀ hf₀).1
                     have ht := hrecent_time f₀ hf₀
-                    have habs : |(δ - s₀) * (f₀.sendTime - now)| ≤ (1 / 80000) * W := by
+                    have habs : |(δ - s₀) * (f₀.sendTime - now)| ≤ Δ_s * W := by
                       rw [abs_mul, abs_sub_comm]
                       have hdt : |f₀.sendTime - now| ≤ W := by
                         rw [abs_le]; constructor <;> linarith
-                      exact mul_le_mul hs₀_close hdt (abs_nonneg _) (by norm_num)
+                      exact mul_le_mul hs₀_close hdt (abs_nonneg _) hΔ_nn
                     have hlow := (abs_le.mp habs).1
                     unfold compFwdDelay; linarith
-                  have hb₀_lo : -off₀ + d_b0 - (1 / 80000) * W - ε_w ≤ compBwdDelay now s₀ b₀ := by
+                  have hb₀_lo : -off₀ + d_b0 - Δ_s * W - ε_w ≤ compBwdDelay now s₀ b₀ := by
                     have h1 := (hlower b₀ hb₀).2
                     have ht := hrecent_time b₀ hb₀
-                    have habs : |(δ - s₀) * (b₀.recvTime - now)| ≤ (1 / 80000) * W := by
+                    have habs : |(δ - s₀) * (b₀.recvTime - now)| ≤ Δ_s * W := by
                       rw [abs_mul, abs_sub_comm]
                       have hdt : |b₀.recvTime - now| ≤ W := by
                         rw [abs_le]; constructor <;> linarith
-                      exact mul_le_mul hs₀_close hdt (abs_nonneg _) (by norm_num)
+                      exact mul_le_mul hs₀_close hdt (abs_nonneg _) hΔ_nn
                     have hhi := (abs_le.mp habs).2
                     unfold compBwdDelay; linarith
-                  have hrtt₀_lo : d_f0 + d_b0 - W / 40000 - 2 * ε_w ≤ rtt₀ := by linarith
+                  have hrtt₀_lo : d_f0 + d_b0 - 2 * Δ_s * W - 2 * ε_w ≤ rtt₀ := by linarith
                   -- Step 2: Upper bound `rttStar ≤ d_f0 + d_b0 - (W / 2) * |sStar - δ| + 2 * ε_j`.
                   obtain ⟨xFL, hxFL, hxFL_t, hxFL_q⟩ := hquietFL
                   obtain ⟨xFR, hxFR, hxFR_t, hxFR_q⟩ := hquietFR
@@ -488,13 +520,35 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                           - (δ - sStar) * (xBL.recvTime - now) ≤ -(W / 2) * (sStar - δ) := by
                         nlinarith
                       linarith
-                  -- Step 3: Deduce sharp slope, offset, and RTT bounds!
-                  have hslope_mul : |sStar - δ| * W ≤ W / 12000 + 6 * (ε_j + ε_w) := by linarith
-                  have hslope : |sStar - δ| ≤ 1 / 12000 + 6 * (ε_j + ε_w) / W := by
+                  -- Step 3: Deduce exact symbolic slope, offset, and RTT bounds!
+                  have hβW : β * (|sStar - δ| * W)
+                      ≤ (2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w) := by
+                    dsimp only [β]; linarith
+                  have hslope_mul : |sStar - δ| * W
+                      ≤ ((2 + slopePenFrac) / β) * Δ_s * W + (2 / β) * (ε_j + ε_w) := by
+                    have hdiv := (le_div_iff₀' hβ_pos).mpr hβW
+                    calc |sStar - δ| * W
+                        ≤ ((2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w)) / β := hdiv
+                      _ = ((2 + slopePenFrac) / β) * Δ_s * W + (2 / β) * (ε_j + ε_w) := by
+                          field_simp [hβ_pos.ne']
+                  have hslope : |sStar - δ|
+                      ≤ ((2 + slopePenFrac) / β) * Δ_s + (2 / β) * (ε_j + ε_w) / W := by
                     have hdiv := (le_div_iff₀ hWpos).mpr hslope_mul
-                    calc |sStar - δ| ≤ (W / 12000 + 6 * (ε_j + ε_w)) / W := hdiv
-                      _ = 1 / 12000 + 6 * (ε_j + ε_w) / W := by field_simp [hWpos.ne']
-                  have hrttStar_lo : d_f0 + d_b0 - W / 20000 - 3 * (ε_j + ε_w) ≤ rttStar := by
+                    calc |sStar - δ|
+                        ≤ (((2 + slopePenFrac) / β) * Δ_s * W + (2 / β) * (ε_j + ε_w)) / W := hdiv
+                      _ = ((2 + slopePenFrac) / β) * Δ_s + (2 / β) * (ε_j + ε_w) / W := by
+                          field_simp [hWpos.ne']
+                  set rttErr : ℝ :=
+                    (1 / (1 - 2 * slopePenFrac)) * ((2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w))
+                  have hrttStar_lo : d_f0 + d_b0 - rttErr ≤ rttStar := by
+                    have hmul_α : slopePenFrac * (|sStar - δ| * W)
+                        ≤ slopePenFrac * (((2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w)) / β) :=
+                      mul_le_mul_of_nonneg_left ((le_div_iff₀' hβ_pos).mpr hβW) hα0
+                    have hid : ((2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w))
+                        + slopePenFrac * (((2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w)) / β)
+                        = rttErr := by
+                      dsimp only [rttErr, β]
+                      field_simp [hβ_pos.ne', h12α_pos.ne']; ring
                     linarith
                   -- Lower and upper bounds on `fN` and `bN` at `sStar`:
                   have hfStar_lo : off₀ + d_f0 - |sStar - δ| * W - ε_w
@@ -540,7 +594,7 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                     have hlo := (abs_le.mp habs).1
                     linarith
                   have hoff : |offStar - (off₀ + (d_f0 - d_b0) / 2)|
-                      ≤ W / 12000 + 7 * (ε_j + ε_w) := by
+                      ≤ ((2 + slopePenFrac) / β) * Δ_s * W + (2 / β + 1 / 2) * (ε_j + ε_w) := by
                     rw [hoffStar, abs_le]
                     constructor <;> linarith
                   refine ⟨⟨offStar, sStar, now, max rttFloor rttStar⟩, hret, rfl, hslope, hoff,
@@ -548,6 +602,15 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                   have hmax_eq : max rttFloor rttStar = rttStar := max_eq_right (by linarith)
                   rw [hmax_eq, abs_le]
                   have hnn : 0 ≤ (W / 2) * |sStar - δ| := by positivity
+                  have h1_le_inv : (1 : ℝ) ≤ 1 / (1 - 2 * slopePenFrac) := by
+                    rw [le_div_iff₀ h12α_pos]; linarith
+                  have h2ej_le : 2 * ε_j ≤ rttErr := by
+                    have hbase : 2 * ε_j ≤ (2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w) := by
+                      have : 0 ≤ (2 + slopePenFrac) * Δ_s * W := by positivity
+                      linarith
+                    have hmul := mul_le_mul_of_nonneg_right h1_le_inv
+                      (show 0 ≤ (2 + slopePenFrac) * Δ_s * W + 2 * (ε_j + ε_w) by positivity)
+                    dsimp only [rttErr]; linarith
                   constructor <;> linarith
 
 /-! ## Section 3: Audio-device oscillator skew + origin filter accuracy -/
@@ -802,18 +865,18 @@ theorem deviceFilter_error_of_acc {D orig_true δ_dev ε_r : ℝ} {gapMin span :
   exact ⟨hslope_bound, horig_bound⟩
 
 /-- **Persistent-excursion resistance of `devSafeReport` (`devSafeReport_mem_anchor_Icc`):**
-for every `biasTol ≥ 0`, `devSafeReport` ALWAYS stays inside the host-anchor band
-`[now + refOff - max (1/32) biasTol, now + refOff + biasTol]`, and whenever `adjRep` lies outside
-that band (e.g., during a `+16..128 ms` or `-40..-128 ms` persistent driver timestamp-bias episode),
-it returns `now + refOff` verbatim. -/
-theorem devSafeReport_mem_anchor_Icc {biasTol refOff now adjRep : ℝ} (htol : 0 ≤ biasTol) :
+for every `cbJitterTol ≥ 0` and `biasTol ≥ 0`, `devSafeReport` ALWAYS stays inside the host-anchor
+band `[now + refOff - max cbJitterTol biasTol, now + refOff + biasTol]`, and whenever `adjRep` lies
+outside that band, it returns `now + refOff` verbatim. -/
+theorem devSafeReport_mem_anchor_Icc {cbJitterTol biasTol refOff now adjRep : ℝ}
+    (hcb : 0 ≤ cbJitterTol) (htol : 0 ≤ biasTol) :
     let anchor := now + refOff
-    let loTol := max (1 / 32) biasTol
-    let safe := devSafeReport biasTol refOff now adjRep
+    let loTol := max cbJitterTol biasTol
+    let safe := devSafeReport cbJitterTol biasTol refOff now adjRep
     anchor - loTol ≤ safe ∧ safe ≤ anchor + biasTol
       ∧ ((adjRep < anchor - loTol ∨ anchor + biasTol < adjRep) → safe = anchor) := by
   intro anchor loTol safe
-  have hlo_nn : 0 ≤ loTol := le_trans (by norm_num) (le_max_left _ _)
+  have hlo_nn : 0 ≤ loTol := le_trans hcb (le_max_left _ _)
   unfold safe devSafeReport
   dsimp only [anchor, loTol]
   split_ifs with h
@@ -821,16 +884,16 @@ theorem devSafeReport_mem_anchor_Icc {biasTol refOff now adjRep : ℝ} (htol : 0
   · exact ⟨by linarith, by linarith, fun _ => rfl⟩
 
 /-- **Long-horizon strided `deviceFilterWithSlow` accuracy (`deviceFilterWithSlow_error`):**
-once the strided `slowRing` holds `≥ 8` anchors with half-window separation `≥ gapSlow > 0`
-(e.g., `≈ 10 s` across an `81`-entry `0.25 s`-strided ring) and `< 1/4` outliers with clean error
-`≤ ε_s`, `deviceFilterWithSlow` achieves long-horizon slope accuracy `≤ 2 * ε_s / (gapSlow * D)`
-(e.g., `≤ 100 ppm` even under `0.5 ms` USB quantization at `1.33 ms` PipeWire quanta) and origin
-accuracy `≤ ε_r + 2 * (span / gapSlow) * ε_s` over the short `win` accepted window `acc`. -/
-theorem deviceFilterWithSlow_error {D orig_true δ_dev ε_s ε_r : ℝ} {gapSlow span : ℕ}
-    {acc nextSlow : List (ℕ × ℝ)} {bRef : ℕ}
+once the strided `slowRing` holds `≥ slowMinAnchors` (`≥ 2`) anchors with half-window separation
+`≥ gapSlow > 0` and `< 1/4` outliers with clean error `≤ ε_s`, `deviceFilterWithSlow` achieves
+long-horizon slope accuracy `≤ 2 * ε_s / (gapSlow * D)` and origin accuracy
+`≤ ε_r + 2 * (span / gapSlow) * ε_s` over the short `win` accepted window `acc`. -/
+theorem deviceFilterWithSlow_error {slowMinAnchors : ℕ+} {D orig_true δ_dev ε_s ε_r : ℝ}
+    {gapSlow span : ℕ} {acc nextSlow : List (ℕ × ℝ)} {bRef : ℕ}
     (hD : 0 < D) (hgap : 0 < gapSlow) (hεs : 0 ≤ ε_s)
     (hδ : |δ_dev| ≤ maxRelSkew)
-    (hslowLen : 8 ≤ nextSlow.length)
+    (hslowMin : 2 ≤ (slowMinAnchors : ℕ))
+    (hslowLen : (slowMinAnchors : ℕ) ≤ nextSlow.length)
     (hslowSep : ∀ p ∈ (nextSlow.take (nextSlow.length / 2)).zip
         (nextSlow.drop (nextSlow.length - nextSlow.length / 2)),
       p.1.1 + gapSlow ≤ p.2.1)
@@ -847,7 +910,7 @@ theorem deviceFilterWithSlow_error {D orig_true δ_dev ε_s ε_r : ℝ} {gapSlow
       2 * (acc.filter fun x =>
         !decide (|x.2 - (orig_true + δ_dev * (((x.1 : ℝ) - (bRef : ℝ)) * D))| ≤ ε_r)).length
         < acc.length) :
-    let slopeSrc := if 8 ≤ nextSlow.length then nextSlow else acc
+    let slopeSrc := if (slowMinAnchors : ℕ) ≤ nextSlow.length then nextSlow else acc
     let slopes := halfWindowSlopes D slopeSrc
     let slope := if slopes.isEmpty then 0 else medianOf slopes
     let origs := acc.map fun (b, r) => r - slope * (((b : ℝ) - (bRef : ℝ)) * D)

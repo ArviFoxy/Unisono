@@ -786,19 +786,18 @@ theorem physicalProbe_quiet_bwd [DecidableEq H] (θ : HyperPaths H R) (ω : DynP
   unfold probeWanderErr
   linarith
 
-/-- **Physical `UnifiedWorld` edge-estimator closure (`unifiedWorld_driftCompOneWayEst_error`):**
-for any recent window of physical probes on distinct hosts `i ≠ j` containing quiet probes
-(excess delay `≤ j_q`) in the first and last quarters of `[now - W, now]`,
-`driftCompOneWayEst` recovers:
-1. relative clock slope `|e.slope - δ| ≤ 1/20000 + 4 * (exp κ * j_q + 2 * ε_w) / W`,
-2. unbiased offset (up to irreducible propagation + NIC asymmetry `(d_f0 - d_b0)/2`) within
-   `W / 20000 + 5 * (exp κ * j_q + 2 * ε_w)`,
-3. non-collapsing positive RTT within `W / 40000 + 2 * (exp κ * j_q + 2 * ε_w)` of the
-   `ω`-independent physical minimum `trueMinRtt θ i j`! -/
+/-- **Parametric physical `UnifiedWorld` edge-estimator closure
+(`unifiedWorld_driftCompOneWayEst_error`):** for any `slopeGridHalf knotEnds : ℕ+`, regularization
+`0 ≤ slopePenFrac < 1 / 2`, and recent window of physical probes on distinct hosts `i ≠ j`
+containing quiet probes (excess delay `≤ j_q`) in the first and last quarters of `[now - W, now]`,
+`driftCompOneWayEst` recovers exact symbolic slope, offset, and RTT bounds in
+`Δ_s = maxRelSkew / (2 * slopeGridHalf)`, `slopePenFrac`, `W`, `j_q`, and `probeWanderErr`. -/
 theorem unifiedWorld_driftCompOneWayEst_error [DecidableEq H]
     (θ : HyperPaths H R) (ω : DynPaths H R)
     (hreg : PathsRegular θ ω) {i j : H} (hij : i ≠ j)
-    {maxReplyLag rttFloor t₀ tCut W j_q : ℝ} {xs : List (EdgeObs ℝ)}
+    {slopeGridHalf knotEnds : ℕ+} {slopePenFrac maxReplyLag rttFloor t₀ tCut W j_q : ℝ}
+    {xs : List (EdgeObs ℝ)}
+    (hα0 : 0 ≤ slopePenFrac) (hα_lt : slopePenFrac < 1 / 2)
     (hW : W = PathSample.hostReading θ ω i t₀ - tCut) (hWpos : 0 < W) (hjq : 0 ≤ j_q)
     (hrecent_len : 2 ≤ ((validExchanges maxReplyLag xs).filter
       fun x => decide (tCut ≤ x.sendTime)).length)
@@ -829,17 +828,21 @@ theorem unifiedWorld_driftCompOneWayEst_error [DecidableEq H]
     let δ := PathSample.hostLogRateAt θ ω j t₀ - PathSample.hostLogRateAt θ ω i t₀
     let ε_w := probeWanderErr θ i j W
     let ε_tot := Real.exp maxClockLogRate * j_q + 2 * ε_w
-    ∃ e, driftCompOneWayEst maxReplyLag rttFloor now tCut xs = some e
+    let Δ_s := maxRelSkew / (2 * ((slopeGridHalf : ℕ) : ℝ))
+    let β := 1 / 2 - slopePenFrac
+    ∃ e, driftCompOneWayEst slopeGridHalf knotEnds slopePenFrac maxReplyLag rttFloor now tCut xs
+        = some e
       ∧ e.refTime = now
-      ∧ |e.slope - δ| ≤ 1 / 12000 + 6 * ε_tot / W
+      ∧ |e.slope - δ|
+          ≤ ((2 + slopePenFrac) / β) * Δ_s + (2 / β) * ε_tot / W
       ∧ |e.off - (off₀ + (trueMinOneWay θ ω i j - trueMinOneWay θ ω j i) / 2)|
-          ≤ W / 12000 + 7 * ε_tot
-      ∧ (rttFloor ≤ trueMinRtt θ i j - W / 20000 - 3 * ε_tot →
-          |e.minRtt - trueMinRtt θ i j| ≤ W / 20000 + 3 * ε_tot) := by
-  intro now off₀ δ ε_w ε_tot
-  have hδ : |δ| ≤ 1 / 1000 := by
-    have h := unifiedWorld_hostLogRate_diff_le θ ω i j t₀ t₀
-    unfold maxRelSkew at h; exact h
+          ≤ ((2 + slopePenFrac) / β) * Δ_s * W + (2 / β + 1 / 2) * ε_tot
+      ∧ (rttFloor ≤ trueMinRtt θ i j
+            - (1 / (1 - 2 * slopePenFrac)) * ((2 + slopePenFrac) * Δ_s * W + 2 * ε_tot) →
+          |e.minRtt - trueMinRtt θ i j|
+            ≤ (1 / (1 - 2 * slopePenFrac)) * ((2 + slopePenFrac) * Δ_s * W + 2 * ε_tot)) := by
+  intro now off₀ δ ε_w ε_tot Δ_s β
+  have hδ : |δ| ≤ maxRelSkew := unifiedWorld_hostLogRate_diff_le θ ω i j t₀ t₀
   have hεw0 : 0 ≤ ε_w := probeWanderErr_nonneg θ i j hWpos.le
   have hεj0 : 0 ≤ Real.exp maxClockLogRate * j_q + ε_w := by positivity
   have hwin : ∀ x ∈ (validExchanges maxReplyLag xs).filter fun x => decide (tCut ≤ x.sendTime),
@@ -852,11 +855,12 @@ theorem unifiedWorld_driftCompOneWayEst_error [DecidableEq H]
           ≤ x.recvTime - x.replySendTime := fun x hx => by
     obtain ⟨hp⟩ := hphys x hx
     exact physicalProbe_lower_bounds θ ω hreg hij hp (hwin x hx).1 (hwin x hx).2
-  have hres := driftCompOneWayEst_error (maxReplyLag := maxReplyLag) (rttFloor := rttFloor)
+  have hres := driftCompOneWayEst_error (slopeGridHalf := slopeGridHalf) (knotEnds := knotEnds)
+    (slopePenFrac := slopePenFrac) (maxReplyLag := maxReplyLag) (rttFloor := rttFloor)
     (now := now) (tCut := tCut) (W := W) (off₀ := off₀) (δ := δ)
     (d_f0 := trueMinOneWay θ ω i j) (d_b0 := trueMinOneWay θ ω j i)
     (ε_j := Real.exp maxClockLogRate * j_q + ε_w) (ε_w := ε_w)
-    hW hWpos hδ hεj0 hεw0 hrecent_len hrecent_time hlow
+    hα0 hα_lt hW hWpos hδ hεj0 hεw0 hrecent_len hrecent_time hlow
     (by
       obtain ⟨x, hx, hp, ht, hq⟩ := hquietFL
       exact ⟨x, hx, ht, physicalProbe_quiet_fwd θ ω hreg hij hp (hwin x hx).1 hq⟩)

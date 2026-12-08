@@ -538,11 +538,11 @@ def resumeGapAt (plays : ℕ → Option ℝ) (k : ℕ) : ℝ≥0∞ :=
 directly converts `unifiedSolution_sum_missedAt_le_of_gaps` into an `accruedOutputs` inequality
 with ZERO `(exp (2κ) - 1 + u) * rOut` floor and ZERO additive constant. -/
 theorem unifiedSolution_accruedOutputs_missed_le_of_gaps (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ} (ha : 0 ≤ adaptTime)
-    (ermWindow : ℕ) (p : UnifiedSpace H R) (T : Time) :
+    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs) (p : UnifiedSpace H R) (T : Time) :
     let w := unifiedWorld dep p
-    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
-    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    let plays := (unifiedSolution dep lookahead c u knobs).plays w lookahead
+    let L := unifiedHardLatencyCap dep lookahead c u knobs
     let Cgap := 2 + dep.rate * Real.exp maxClockLogRate
       * (2 * L + 2 * (Real.exp maxClockLogRate / dep.rate))
     w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
@@ -552,12 +552,12 @@ theorem unifiedSolution_accruedOutputs_missed_le_of_gaps (dep : Deployment H R) 
           * w.accruedOutputs (fun r k => resumeGapAt (plays r) k) T := by
   dsimp only
   set w := unifiedWorld dep p
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   set plays := σ.plays w lookahead
-  set L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+  set L := unifiedHardLatencyCap dep lookahead c u knobs
   set Cgap : ℝ := 2 + dep.rate * Real.exp maxClockLogRate
     * (2 * L + 2 * (Real.exp maxClockLogRate / dep.rate))
-  have hL_pos := unifiedHardLatencyCap_pos dep lookahead c u ha ermWindow
+  have hL_pos := unifiedHardLatencyCap_pos dep lookahead c u hk
   have hCgap_nn : 0 ≤ Cgap := by
     have := dep.rate_pos; positivity
   unfold World.accruedOutputs
@@ -606,15 +606,15 @@ theorem unifiedSolution_accruedOutputs_missed_le_of_gaps (dep : Deployment H R) 
     ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul hCgap_nn,
     ← ENNReal.ofReal_add (by positivity) (by positivity)]
   exact ENNReal.ofReal_le_ofReal
-    (unifiedSolution_sum_missedAt_le_of_gaps dep lookahead c hu0 hu1 ha ermWindow p r K)
+    (unifiedSolution_sum_missedAt_le_of_gaps dep lookahead c hu0 hu1 hk p r K)
 
 /-- **Zero-floor gap-based window-split cost ceiling on `UnifiedWorld` (or any slice `E`):**
 uses `unifiedSolution_accruedOutputs_missed_le_of_gaps` so the `c.missed` cost vanishes linearly
 with `(μ, lamGap)` (ZERO `(exp (2κ) - 1 + u) * rOut` floor!). -/
 def unifiedGapWindowCeiling (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ)
+    (u : ℝ) (knobs : UnifiedKnobs ℝ)
     (M_lip S_good L_good T_good p_bad P_rate μ lamGap lamDisc : ℝ) : ℝ≥0∞ :=
-  let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+  let L := unifiedHardLatencyCap dep lookahead c u knobs
   let rOut := dep.rate * Real.exp maxClockLogRate
   let e2 := Real.exp (2 * maxClockLogRate)
   let Cgap := 2 + rOut * (2 * L + 2 * (Real.exp maxClockLogRate / dep.rate))
@@ -632,9 +632,9 @@ def unifiedGapWindowCeiling (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
 
 omit [DecidableEq H] in
 theorem unifiedGapWindowCeiling_lt_top (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ)
+    (u : ℝ) (knobs : UnifiedKnobs ℝ)
     (M_lip S_good L_good T_good p_bad P_rate μ lamGap lamDisc : ℝ) :
-    unifiedGapWindowCeiling dep lookahead c u adaptTime ermWindow
+    unifiedGapWindowCeiling dep lookahead c u knobs
         M_lip S_good L_good T_good p_bad P_rate μ lamGap lamDisc < ⊤ := by
   unfold unifiedGapWindowCeiling
   refine ENNReal.add_lt_top.mpr ⟨ENNReal.add_lt_top.mpr ⟨ENNReal.add_lt_top.mpr
@@ -745,8 +745,8 @@ private theorem badFrames_span_lintegral_prod_le (dep : Deployment H R)
 `μ_h.prod dynMeasure`:** unifies full-prior `unifiedMeasure` and every positive-mass hyperparameter
 slice `sliceMeasure E` while eliminating the `(exp (2κ) - 1 + u) * rOut` floor in `c.missed`! -/
 theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ}
-    (ha : 0 < adaptTime) (ermWindow : ℕ)
+    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs)
     {μ_h : Measure (HyperSpace H R)} [IsProbabilityMeasure μ_h]
     (hind : HasIndepTargetBase μ_h)
     {M_lip S_good L_good T_good p_bad P_rate μ lamGap lamDisc : ℝ}
@@ -759,52 +759,52 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
     (hbad : ∀ n, (μ_h.prod dynMeasure) {p | ¬ GoodFrame n p} ≤ ENNReal.ofReal p_bad)
     (hgood_sync : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).syncCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal S_good)
     (hgood_lat : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).latencyCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n
         ≤ ENNReal.ofReal (L_good + (unifiedWorld dep p).target n))
     (hgood_trk : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).trackingCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal T_good)
     (hpace : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (paceChangeSq ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (paceChangeSq ((unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead)) T ∂(μ_h.prod dynMeasure))
       ≤ ENNReal.ofReal P_rate)
     (hmute : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂(μ_h.prod dynMeasure))
       ≤ ENNReal.ofReal (μ * (dep.rate * Real.exp maxClockLogRate)))
     (hgap : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => resumeGapAt ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => resumeGapAt ((unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead r) k) T ∂(μ_h.prod dynMeasure))
       ≤ ENNReal.ofReal lamGap)
     (hdisc : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
           (fun r k => (discontinuityAt
-            ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+            ((unifiedSolution dep lookahead c u knobs).plays
               (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T ∂(μ_h.prod dynMeasure))
       ≤ ENNReal.ofReal lamDisc) :
-    (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+    (unifiedSolution dep lookahead c u knobs).avgExpectedCost
         (μ_h.prod dynMeasure) (unifiedWorld dep) lookahead c
-      ≤ unifiedGapWindowCeiling dep lookahead c u adaptTime ermWindow
+      ≤ unifiedGapWindowCeiling dep lookahead c u knobs
           M_lip S_good L_good T_good p_bad P_rate μ lamGap lamDisc := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   set P := μ_h.prod dynMeasure
   have : IsProbabilityMeasure P := inferInstance
-  set L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+  set L := unifiedHardLatencyCap dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
   set e2 := Real.exp (2 * maxClockLogRate)
   set s0 := Real.exp maxClockLogRate / dep.rate
   set Cgap : ℝ := 2 + rOut * (2 * L + 2 * s0)
-  have hL_pos := unifiedHardLatencyCap_pos dep lookahead c u ha.le ermWindow
+  have hL_pos := unifiedHardLatencyCap_pos dep lookahead c u hk
   have hrp : 0 < dep.rate := dep.rate_pos
   have hrOut_nn : 0 ≤ rOut := by positivity
   have hs0_nn : 0 ≤ s0 := by positivity
@@ -1078,7 +1078,7 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
                           gcongr
                         exact h2.trans (le_add_right le_rfl)
                       · have hind : badInd n p = 1 := Set.indicator_of_mem hG _
-                        have h1 := unifiedSolution_syncCost_le dep lookahead c u ha.le ermWindow p n
+                        have h1 := unifiedSolution_syncCost_le dep lookahead c u hk p n
                         have h2 : w.syncCost plays n
                               * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n)
                             ≤ ENNReal.ofReal ((2 * L) ^ 2)
@@ -1129,7 +1129,7 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
                           rw [← add_mul]; gcongr
                         exact h2.trans (le_add_right le_rfl)
                       · have hind : badInd n p = 1 := Set.indicator_of_mem hG _
-                        have h1 := unifiedSolution_latencyCost_le dep lookahead c u ha.le ermWindow
+                        have h1 := unifiedSolution_latencyCost_le dep lookahead c u hk
                           p n
                         have h2 : w.latencyCost plays n
                               * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n)
@@ -1178,7 +1178,7 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
                           gcongr
                         exact h2.trans ((le_add_right le_rfl).trans (le_add_right le_rfl))
                       · have hind : badInd n p = 1 := Set.indicator_of_mem hG _
-                        have h1 := unifiedSolution_trackingCost_le dep lookahead c u ha.le ermWindow
+                        have h1 := unifiedSolution_trackingCost_le dep lookahead c u hk
                           p n
                         have ham : 2 * (w.target n) ^ 2 ≤ 1 / α + α * (w.target n) ^ 4 := by
                           have hsq : 0 ≤ (1 - α * (w.target n) ^ 2) ^ 2 := sq_nonneg _
@@ -1232,9 +1232,9 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
               + ENNReal.ofReal (unifiedJumpRoughCap dep u)
                 * (w.accruedOutputs (fun r k => (discontinuityAt (plays r) k : ℝ≥0∞)) T + 1) := by
           have h1 := unifiedWorld_accruedOutputs_roughness_split_le dep p hu0 hu1
-            (unifiedSolution_withinStep dep lookahead c hu0 adaptTime ermWindow w lookahead)
+            (unifiedSolution_withinStep dep lookahead c hu0 knobs w lookahead)
             (fun r k x y hx hy => by
-              have hst := unifiedSolution_adj_step dep lookahead c hu0 adaptTime ermWindow w
+              have hst := unifiedSolution_adj_step dep lookahead c hu0 knobs w
                 lookahead r hx hy
               obtain ⟨ha', hb'⟩ := abs_le.mp hst
               exact ⟨by linarith, by linarith⟩)
@@ -1244,7 +1244,7 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
           rw [← mul_assoc, ← ENNReal.ofReal_mul (by positivity)]
           congr 2; ring
         have hmiss := unifiedSolution_accruedOutputs_missed_le_of_gaps dep lookahead c hu0 hu1
-          ha.le ermWindow p T
+          hk p T
         calc (c.sync : ℝ≥0∞) * w.accruedFrames (w.syncCost plays) T
               + (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
               + (c.tracking : ℝ≥0∞) * w.accruedFrames (w.trackingCost plays) T
@@ -1288,7 +1288,7 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
       classical
       obtain ⟨S, G, hSm, hGm, hSG⟩ := measurable_codedPlays_of_world
         (unifiedWorld_measurableWorld dep)
-        (unifiedSolution_codedMeasurable dep lookahead c u adaptTime ermWindow) lookahead
+        (unifiedSolution_codedMeasurable dep lookahead c u knobs) lookahead
       have hm_pace : Measurable fun p : UnifiedSpace H R =>
           (unifiedWorld dep p).accruedOutputs
             (paceChangeSq (σ.plays (unifiedWorld dep p) lookahead)) T := by
@@ -1775,8 +1775,8 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
 /-- Specialization of `unifiedSolution_avgExpectedCost_le_gapWindow_prod` to any positive-mass
 `TargetBaseIndependent` slice `E ⊆ HyperSpace H R`. -/
 theorem unifiedSolution_avgExpectedCost_le_gapWindow_slice [Countable H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ}
-    (ha : 0 < adaptTime) (ermWindow : ℕ)
+    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs)
     {E : Set (HyperSpace H R)} (hE : TargetBaseIndependent E) (hpos : 0 < hyperMeasure E)
     {M_lip S_good L_good T_good p_bad P_rate μ lamGap lamDisc : ℝ}
     (hM0 : 0 ≤ M_lip) (hS0 : 0 ≤ S_good) (hL0 : 0 ≤ L_good) (hT0 : 0 ≤ T_good) (hp0 : 0 ≤ p_bad)
@@ -1788,53 +1788,53 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_slice [Countable H] (dep : 
     (hbad : ∀ n, sliceMeasure E {p | ¬ GoodFrame n p} ≤ ENNReal.ofReal p_bad)
     (hgood_sync : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).syncCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal S_good)
     (hgood_lat : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).latencyCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n
         ≤ ENNReal.ofReal (L_good + (unifiedWorld dep p).target n))
     (hgood_trk : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).trackingCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal T_good)
     (hpace : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (paceChangeSq ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (paceChangeSq ((unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead)) T ∂(sliceMeasure E))
       ≤ ENNReal.ofReal P_rate)
     (hmute : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂(sliceMeasure E))
       ≤ ENNReal.ofReal (μ * (dep.rate * Real.exp maxClockLogRate)))
     (hgap : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => resumeGapAt ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => resumeGapAt ((unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead r) k) T ∂(sliceMeasure E))
       ≤ ENNReal.ofReal lamGap)
     (hdisc : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
           (fun r k => (discontinuityAt
-            ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+            ((unifiedSolution dep lookahead c u knobs).plays
               (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T ∂(sliceMeasure E))
       ≤ ENNReal.ofReal lamDisc) :
-    (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+    (unifiedSolution dep lookahead c u knobs).avgExpectedCost
         (sliceMeasure E) (unifiedWorld dep) lookahead c
-      ≤ unifiedGapWindowCeiling dep lookahead c u adaptTime ermWindow
+      ≤ unifiedGapWindowCeiling dep lookahead c u knobs
           M_lip S_good L_good T_good p_bad P_rate μ lamGap lamDisc := by
   have := isProbabilityMeasure_hyperSliceMeasure hpos
-  exact unifiedSolution_avgExpectedCost_le_gapWindow_prod dep lookahead c hu0 hu1 ha ermWindow
+  exact unifiedSolution_avgExpectedCost_le_gapWindow_prod dep lookahead c hu0 hu1 hk
     (hasIndepTargetBase_hyperSliceMeasure hE hpos) hM0 hS0 hL0 hT0 hp0 hP0 hμ0 hgap0 hlam0 hlip
     hmG hbad hgood_sync hgood_lat hgood_trk hpace hmute hgap hdisc
 
 /-- Specialization of `unifiedSolution_avgExpectedCost_le_gapWindow_prod` to the full prior
 `unifiedMeasure` (`M_lip = R / 10 ^ 10`). -/
 theorem unifiedSolution_avgExpectedCost_le_gapWindow [Countable H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ}
-    (ha : 0 < adaptTime) (ermWindow : ℕ)
+    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs)
     {S_good L_good T_good p_bad P_rate μ lamGap lamDisc : ℝ}
     (hS0 : 0 ≤ S_good) (hL0 : 0 ≤ L_good) (hT0 : 0 ≤ T_good) (hp0 : 0 ≤ p_bad)
     (hP0 : 0 ≤ P_rate) (hμ0 : 0 ≤ μ) (hgap0 : 0 ≤ lamGap) (hlam0 : 0 ≤ lamDisc)
@@ -1843,43 +1843,43 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow [Countable H] (dep : Deploy
     (hbad : ∀ n, unifiedMeasure {p | ¬ GoodFrame n p} ≤ ENNReal.ofReal p_bad)
     (hgood_sync : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).syncCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal S_good)
     (hgood_lat : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).latencyCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n
         ≤ ENNReal.ofReal (L_good + (unifiedWorld dep p).target n))
     (hgood_trk : ∀ p n, GoodFrame n p →
       (unifiedWorld dep p).trackingCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal T_good)
     (hpace : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (paceChangeSq ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (paceChangeSq ((unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead)) T ∂unifiedMeasure)
       ≤ ENNReal.ofReal P_rate)
     (hmute : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T ∂unifiedMeasure)
       ≤ ENNReal.ofReal (μ * (dep.rate * Real.exp maxClockLogRate)))
     (hgap : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => resumeGapAt ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => resumeGapAt ((unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead r) k) T ∂unifiedMeasure)
       ≤ ENNReal.ofReal lamGap)
     (hdisc : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
           (fun r k => (discontinuityAt
-            ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+            ((unifiedSolution dep lookahead c u knobs).plays
               (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T ∂unifiedMeasure)
       ≤ ENNReal.ofReal lamDisc) :
-    (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+    (unifiedSolution dep lookahead c u knobs).avgExpectedCost
         unifiedMeasure (unifiedWorld dep) lookahead c
-      ≤ unifiedGapWindowCeiling dep lookahead c u adaptTime ermWindow
+      ≤ unifiedGapWindowCeiling dep lookahead c u knobs
           ((R : ℝ) / 10 ^ 10) S_good L_good T_good p_bad P_rate μ lamGap lamDisc :=
-  unifiedSolution_avgExpectedCost_le_gapWindow_prod dep lookahead c hu0 hu1 ha ermWindow
+  unifiedSolution_avgExpectedCost_le_gapWindow_prod dep lookahead c hu0 hu1 hk
     hasIndepTargetBase_hyperMeasure (by positivity) hS0 hL0 hT0 hp0 hP0 hμ0 hgap0 hlam0
     (lintegral_maxDevWanderLipSq_le dep) hmG hbad hgood_sync hgood_lat hgood_trk
     hpace hmute hgap hdisc

@@ -203,12 +203,16 @@ theorem unifiedWorld_kept_block_span_le (dep : Deployment H R) (p : UnifiedSpace
         < (Nat.floor (dep.rate / (Bc : ℝ) * physRateBound) + 1) + 2 := by exact_mod_cast hlt_nat_R
     omega
 
-/-- Counting lemma: in any block list of strictly increasing `b < b_now` with `b_now - b ≤ S`,
-assigning weight `2` to even `b` and `1` to odd `b` gives sum `≤ S + (S + 1) / 2`. -/
-private theorem sum_handed_fresh_weights_le (b_now S : ℕ) :
-    ∀ (bs : List ℕ), bs.Pairwise (· < ·) → (∀ b ∈ bs, b < b_now ∧ b_now - b ≤ S) →
-      (bs.map fun b => if b % 2 = 0 then 2 else 1).sum ≤ S + (S + 1) / 2 := by
+/-- Parametric counting lemma: in any strictly increasing list `bs` of blocks `< b_now` with
+`b_now - b ≤ M + 1` and any FEC group size `k ≥ 2`, assigning weight `2` to parity slots
+(`b % k = 0 ∨ b % k = k / 2`) and `1` to all other blocks gives sum
+`≤ (M + 1) + 2 * (M / k + 1)`. -/
+private theorem sum_handed_fresh_weights_le (k b_now M : ℕ) (hk : 2 ≤ k) :
+    ∀ (bs : List ℕ), bs.Pairwise (· < ·) → (∀ b ∈ bs, b < b_now ∧ b_now - b ≤ M + 1) →
+      (bs.map fun b => if b % k = 0 ∨ b % k = k / 2 then 2 else 1).sum
+        ≤ (M + 1) + 2 * (M / k + 1) := by
   intro bs hpw hmem
+  have hk_pos : 0 < k := by omega
   have hcard : ∀ (l : List ℕ) (lo hi : ℕ), l.Pairwise (· < ·) → (∀ b ∈ l, lo ≤ b ∧ b < hi) →
       l.length ≤ hi - lo := by
     intro l; induction l with
@@ -221,46 +225,92 @@ private theorem sum_handed_fresh_weights_le (b_now S : ℕ) :
           ⟨Nat.succ_le_of_lt (ha_lt b hb), (hmem' b (List.mem_cons_of_mem _ hb)).2⟩
         simp only [List.length_cons]; omega
   have hsplit : ∀ l : List ℕ,
-      (l.map fun b => if b % 2 = 0 then 2 else 1).sum
-        = l.length + (l.filter fun b => decide (b % 2 = 0)).length := fun l => by
+      (l.map fun b => if b % k = 0 ∨ b % k = k / 2 then 2 else 1).sum
+        ≤ l.length + (l.filter fun b => decide (b % k = 0)).length
+          + (l.filter fun b => decide (b % k = k / 2)).length := fun l => by
     induction l with
-    | nil => rfl
+    | nil => simp
     | cons a tl ih =>
         simp only [List.map_cons, List.sum_cons, List.length_cons, List.filter_cons]
-        by_cases h : a % 2 = 0 <;> simp [h] <;> omega
-  rw [hsplit]
-  have hlen1 : bs.length ≤ S := by
-    have h1 := hcard bs (b_now - S) b_now hpw fun b hb => by
+        by_cases h0 : a % k = 0 <;> by_cases h1 : a % k = k / 2
+        · rw [ite_eq_left (Or.inl h0), ite_eq_left (decide_eq_true h0),
+            ite_eq_left (decide_eq_true h1)]
+          simp only [List.length_cons]; omega
+        · rw [ite_eq_left (Or.inl h0), ite_eq_left (decide_eq_true h0),
+            ite_eq_right (by simp [h1])]
+          simp only [List.length_cons]; omega
+        · rw [ite_eq_left (Or.inr h1), ite_eq_right (by simp [h0]),
+            ite_eq_left (decide_eq_true h1)]
+          simp only [List.length_cons]; omega
+        · rw [ite_eq_right (by tauto), ite_eq_right (by simp [h0]),
+            ite_eq_right (by simp [h1])]; omega
+  have hlen1 : bs.length ≤ M + 1 := by
+    have h1 := hcard bs (b_now - (M + 1)) b_now hpw fun b hb => by
       obtain ⟨h1, h2⟩ := hmem b hb; exact ⟨by omega, h1⟩
     omega
-  set evs := (bs.filter fun b => decide (b % 2 = 0)).map (· / 2)
-  have hevs_pw : evs.Pairwise (· < ·) := by
-    refine List.pairwise_map.mpr
-      ((hpw.sublist List.filter_sublist).imp_of_mem fun {a b} ha hb hab => ?_)
-    have ha0 := of_decide_eq_true (List.mem_filter.mp ha).2
-    have hb0 := of_decide_eq_true (List.mem_filter.mp hb).2
-    omega
-  have hevs_mem : ∀ k ∈ evs, ((b_now - S) + 1) / 2 ≤ k ∧ k < (b_now + 1) / 2 := fun k hk => by
-    obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hk
-    obtain ⟨hb_bs, hb0⟩ := List.mem_filter.mp hb
-    have hb_even := of_decide_eq_true hb0
-    obtain ⟨h1, h2⟩ := hmem b hb_bs
-    omega
-  have hlen2 : (bs.filter fun b => decide (b % 2 = 0)).length ≤ (S + 1) / 2 := by
-    have h1 := hcard evs (((b_now - S) + 1) / 2) ((b_now + 1) / 2) hevs_pw hevs_mem
-    rw [List.length_map] at h1; omega
-  omega
+  have hres_le : ∀ r0 : ℕ, r0 < k →
+      (bs.filter fun b => decide (b % k = r0)).length ≤ M / k + 1 := fun r0 hr0 => by
+    set c0 := k - 1 - r0
+    set qs := (bs.filter fun b => decide (b % k = r0)).map (· / k)
+    have hqs_pw : qs.Pairwise (· < ·) := by
+      refine List.pairwise_map.mpr
+        ((hpw.sublist List.filter_sublist).imp_of_mem fun {a b} ha hb hab => ?_)
+      have ha0 := of_decide_eq_true (List.mem_filter.mp ha).2
+      have hb0 := of_decide_eq_true (List.mem_filter.mp hb).2
+      have hda := Nat.div_add_mod a k
+      have hdb := Nat.div_add_mod b k
+      rw [ha0] at hda; rw [hb0] at hdb
+      by_contra hge
+      have hle : b / k ≤ a / k := Nat.le_of_not_lt hge
+      have hmul := Nat.mul_le_mul_left k hle
+      omega
+    have hqs_mem : ∀ q ∈ qs,
+        ((b_now - (M + 1)) + c0) / k ≤ q ∧ q < (b_now + c0) / k := fun q hq => by
+      obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hq
+      obtain ⟨hb_bs, hb0⟩ := List.mem_filter.mp hb
+      have hbr := of_decide_eq_true hb0
+      obtain ⟨h1, h2⟩ := hmem b hb_bs
+      have hdb := Nat.div_add_mod b k
+      rw [hbr] at hdb
+      have hlo_le : (b_now - (M + 1)) + c0 ≤ k * (b / k) + (k - 1) := by omega
+      have hlo_div : ((b_now - (M + 1)) + c0) / k ≤ (k * (b / k) + (k - 1)) / k :=
+        Nat.div_le_div_right hlo_le
+      have hlo_eq : (k * (b / k) + (k - 1)) / k = b / k := by
+        rw [Nat.mul_add_div hk_pos, Nat.div_eq_of_lt (Nat.sub_lt hk_pos Nat.zero_lt_one), add_zero]
+      have hhi_le : k * (b / k + 1) ≤ b_now + c0 := by
+        rw [Nat.mul_add, mul_one]; omega
+      have hhi_div : (k * (b / k + 1)) / k ≤ (b_now + c0) / k := Nat.div_le_div_right hhi_le
+      rw [Nat.mul_div_cancel_left _ hk_pos] at hhi_div
+      exact ⟨hlo_eq ▸ hlo_div, by omega⟩
+    have hlen_qs := hcard qs (((b_now - (M + 1)) + c0) / k) ((b_now + c0) / k) hqs_pw hqs_mem
+    rw [List.length_map] at hlen_qs
+    set A := (b_now - (M + 1)) + c0
+    set B := b_now + c0
+    have hBA : B ≤ A + (M + 1) := by dsimp only [A, B]; omega
+    have hA_div := Nat.div_add_mod A k
+    have hA_mod := Nat.mod_lt A hk_pos
+    have hB_le : B ≤ k * (A / k + 1) + M := by rw [Nat.mul_add, mul_one]; omega
+    have hB_div : B / k ≤ (k * (A / k + 1) + M) / k := Nat.div_le_div_right hB_le
+    rw [Nat.mul_add_div hk_pos] at hB_div
+    change _ ≤ B / k - A / k at hlen_qs
+    exact hlen_qs.trans (Nat.sub_le_iff_le_add.mpr (by
+      calc B / k ≤ A / k + 1 + M / k := hB_div
+        _ = M / k + 1 + A / k := by ac_rfl))
+  have h0 := hres_le 0 hk_pos
+  have h1 := hres_le (k / 2) (Nat.div_lt_self hk_pos (by omega))
+  exact (hsplit bs).trans (by omega)
 
 private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R ℝ)
     (up : UnifiedParams ℝ) (st : UnifiedState H R ℝ) (e : HostEvent H R ℝ) (dst : H)
-    (hfecK : (up.base.fecK : ℕ) = 4) :
+    (hfecK : 2 ≤ (up.base.fecK : ℕ)) :
     let st' := (unifiedStepHost Nat.floor Int.floor cfg up cfg.sender st e).1
     (st'.log .audioFresh dst).Sublist
       (st.log .audioFresh dst ++
         match e.obs with
         | .handed frames _ =>
             if frames.isEmpty then []
-            else if st.capCount % 2 = 0 then
+            else if st.capCount % (up.base.fecK : ℕ) = 0
+                ∨ st.capCount % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then
               [(e.reading, cfg.capBlock), (e.reading, cfg.capBlock)]
             else [(e.reading, cfg.capBlock)]
         | _ => []) := by
@@ -289,7 +339,9 @@ private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R 
         | ping _ | edgeReport _ _ => dsimp only; split_ifs <;> exact h0
         | pong _ _ _ =>
             unfold unifiedReceivePong; dsimp only
-            simp only [↓reduceIte]; cases unifiedPeerEdge up.base _ _ <;> exact h0
+            simp only [↓reduceIte]
+            cases unifiedPeerEdge up.knobs.slopeGridHalf up.knobs.knotEnds up.knobs.slopePenFrac
+              up.base _ _ <;> exact h0
         | sync _ => simp only [↓reduceIte]; exact h0
         | audio _ _ _ _ _ _ => simp only [true_or, ↓reduceIte]; exact h0
         | feedback _ _ _ => simp only [↓reduceIte]; unfold unifiedReceiveFeedback; exact h0
@@ -324,7 +376,8 @@ private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R 
         | edgeReport _ _ => dsimp only at hc; split_ifs at hc <;> cases hc
         | pong _ _ _ =>
             dsimp only at hc; unfold unifiedReceivePong at hc; simp only [↓reduceIte] at hc
-            cases hpe : unifiedPeerEdge up.base _ _ with
+            cases hpe : unifiedPeerEdge up.knobs.slopeGridHalf up.knobs.knotEnds
+              up.knobs.slopePenFrac up.base _ _ with
             | none => rw [hpe] at hc; cases hc
             | some _ =>
                 rw [hpe] at hc; dsimp only at hc; split_ifs at hc
@@ -354,7 +407,7 @@ private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R 
             unfold unifiedReceiveFeedback at ha; dsimp only at ha
             set st1 := { st0 with held := addHeld up.base.cacheCap st0.held brought }
             by_cases hp : (st1.log .audioRetx origin).all
-                (fun x => decide (3 * up.base.tick / 4 ≤ e.reading - x.1)) = true
+                (fun x => decide (up.knobs.retxPace ≤ e.reading - x.1)) = true
             · rw [ite_eq_left hp] at ha
               have hfold_gen : ∀ {β : Type}
                   (step : List (H × Msg H R ℝ × ℕ × ℕ) × β → ℕ →
@@ -411,9 +464,11 @@ private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R 
         rw [hmap_len]
         have hflat_len : ∀ (F : H → List (H × Msg H R ℝ × ℕ × ℕ)) {qs : List H}, qs.Nodup →
             (∀ d x, x ∈ F d → x.1 = d) →
-            (∀ d, (F d).length ≤ if st.capCount % 2 = 0 then 2 else 1) →
+            (∀ d, (F d).length ≤ if st.capCount % (up.base.fecK : ℕ) = 0
+                ∨ st.capCount % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1) →
             ((qs.flatMap F).filter fun a => decide (a.2.1.lane = .audioFresh ∧ a.1 = dst)).length
-              ≤ if st.capCount % 2 = 0 then 2 else 1 := by
+              ≤ if st.capCount % (up.base.fecK : ℕ) = 0
+                  ∨ st.capCount % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1 := by
           intro F qs hq hF_dst hF_len; induction qs with
           | nil => simp
           | cons d tl ih =>
@@ -443,14 +498,18 @@ private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R 
               exact ih.trans (by rw [List.replicate_succ]; exact List.sublist_cons_self _ _)
         have hstep_sub : ∀ (F : H → List (H × Msg H R ℝ × ℕ × ℕ)),
             (∀ d x, x ∈ F d → x.1 = d) →
-            (∀ d, (F d).length ≤ if st.capCount % 2 = 0 then 2 else 1) →
+            (∀ d, (F d).length ≤ if st.capCount % (up.base.fecK : ℕ) = 0
+                ∨ st.capCount % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1) →
             (List.replicate ((cfg.remotes.flatMap F).filter
               fun a => decide (a.2.1.lane = .audioFresh ∧ a.1 = dst)).length
                 (e.reading, cfg.capBlock)).Sublist
-              (if st.capCount % 2 = 0 then [(e.reading, cfg.capBlock), (e.reading, cfg.capBlock)]
+              (if st.capCount % (up.base.fecK : ℕ) = 0
+                  ∨ st.capCount % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then
+                  [(e.reading, cfg.capBlock), (e.reading, cfg.capBlock)]
                else [(e.reading, cfg.capBlock)]) := fun F hFd hFl => by
           have hlen := hflat_len F hnd hFd hFl
-          by_cases hev : st.capCount % 2 = 0
+          by_cases hev : st.capCount % (up.base.fecK : ℕ) = 0
+              ∨ st.capCount % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2
           · rw [ite_eq_left hev] at hlen ⊢
             exact hrep_sub (e.reading, cfg.capBlock) _ 2 hlen
           · rw [ite_eq_right hev] at hlen ⊢
@@ -467,7 +526,8 @@ private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R 
                 · rw [List.mem_singleton.mp hp]
                 · cases hp
         · intro d; simp only [List.length_cons]
-          by_cases hev : st.capCount % 2 = 0
+          by_cases hev : st.capCount % (up.base.fecK : ℕ) = 0
+              ∨ st.capCount % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2
           · rw [ite_eq_left hev]
             cases pacedParityIdx up.base.fecK (min up.base.fecParities (st0.fecPar d)) st.capCount
             · simp
@@ -475,9 +535,10 @@ private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R 
           · rw [ite_eq_right hev]
             have hnone : pacedParityIdx up.base.fecK (min up.base.fecParities (st0.fecPar d))
                 st.capCount = none := by
-              unfold pacedParityIdx; rw [hfecK]
-              have h1 : st.capCount % 4 ≠ 0 := by omega
-              have h2 : st.capCount % 4 ≠ 4 / 2 := by omega
+              unfold pacedParityIdx
+              have h1 : st.capCount % (up.base.fecK : ℕ) ≠ 0 := fun hc => hev (Or.inl hc)
+              have h2 : st.capCount % (up.base.fecK : ℕ) ≠ (up.base.fecK : ℕ) / 2 :=
+                fun hc => hev (Or.inr hc)
               split_ifs <;> simp_all
             rw [hnone]; simp
 
@@ -485,27 +546,31 @@ private theorem unifiedStepHost_audioFresh_log_sublist (cfg : UnifiedConfig H R 
 under `RealisticDeployContract`, at EVERY `.handed b_now` step `n` on `dep.sender` and EVERY remote
 `dst`, `.audioFresh` has full room for BOTH systematic AND parity packets! -/
 theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u : ℝ) (adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R) (la : ℕ+)
-    (hC : RealisticDeployContract dep lookahead u) {n : ℕ} (dst : H) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+)
+    (hC : RealisticDeployContract dep lookahead u)
+    (hctrl_hi : 4 * (knobs.ctrlMsgsCap : ℕ) ≤ dep.messages / 2)
+    (hfecK_ge : 4 ≤ (knobs.fecK : ℕ)) {n : ℕ} (dst : H) :
+    let σ := unifiedSolution dep lookahead c u knobs
     let w := unifiedWorld dep p
     let cfg := UnifiedConfig.ofDeployment dep
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-    let st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender n
+    let up := paramsOfDeployment dep lookahead c u knobs
+    let st := unifiedHostStateAt dep lookahead c u knobs w la dep.sender n
     let b_now := (σ.states w la n).handedNext
     let now := (w.clock dep.sender).read (w.source.handed b_now)
     laneRecentLen st.log .audioFresh dst now + 2 ≤ up.base.freshMsgs
       ∧ laneRecentFrames st.log .audioFresh dst now + 2 * cfg.capBlock ≤ up.base.freshFrames := by
   intro σ w cfg up st b_now now
-  have hfecK : (up.base.fecK : ℕ) = 4 := rfl
+  have hfecK : 2 ≤ (up.base.fecK : ℕ) := by
+    change 2 ≤ (knobs.fecK : ℕ); omega
   -- Step 1: By induction on `k ≤ n`, `st_k.log .audioFresh dst` is a sublist of the kept handovers
   -- `b < handedNext_k` mapped to 2 (even `b`) or 1 (odd `b`) copy of `(read (handed b), capBlock)`.
   have hlog_sub_all : ∀ k : ℕ,
       let cs := σ.states w la k
-      let stK := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender k
+      let stK := unifiedHostStateAt dep lookahead c u knobs w la dep.sender k
       (stK.log .audioFresh dst).Sublist
         (((List.range cs.handedNext).filter fun b => w.source.kept b).flatMap fun b =>
-          List.replicate (if b % 2 = 0 then 2 else 1)
+          List.replicate (if b % (up.base.fecK : ℕ) = 0
+              ∨ b % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1)
             ((w.clock dep.sender).read (w.source.handed b), cfg.capBlock)) := by
     intro k
     induction k with
@@ -516,7 +581,7 @@ theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookah
         have hmem := (earliest_spec _ _ _ he₀).1
         have hstep_eq : σ.states w la (j + 1) = cs.step σ w la := rfl
         have hcc :=
-          (unifiedHostStateAt_devRings_exact dep lookahead c u adaptTime ermWindow p la j).1
+          (unifiedHostStateAt_devRings_exact dep lookahead c u knobs p la j).1
         rcases cs.toState.mem_due hmem with rfl | ⟨r₀, rfl⟩ | ⟨q, hq, rfl⟩ | ⟨q, hq, rfl⟩
         · set ev : Event H R (Msg H R ℝ × CodedSend) :=
             ⟨(w.clock dep.sender).read (w.source.handed cs.handedNext),
@@ -531,15 +596,15 @@ theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookah
               (Function.update_self ..)
           have hhn : (σ.states w la (j + 1)).handedNext = cs.handedNext + 1 := by rw [hnext]
           have hst1 :
-              unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender (j + 1)
+              unifiedHostStateAt dep lookahead c u knobs w la dep.sender (j + 1)
               = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender
-                  (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+                  (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
                   (toHostEvent ev)).1 := by
             unfold unifiedHostStateAt; rw [hv, List.map_append, List.map_singleton]
             unfold runUnifiedHostStep; rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
           dsimp only; rw [hst1, hhn]
           have hsub := unifiedStepHost_audioFresh_log_sublist cfg up
-            (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+            (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
             (toHostEvent ev) dst hfecK
           refine hsub.trans ?_
           rw [List.range_succ, List.filter_append, List.flatMap_append]
@@ -588,15 +653,15 @@ theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookah
               rw [hnext, hh]
               exact (congrFun (handle_views_eq σ w la cs (dep.host r₀) _ _) (dep.host r₀)).trans
                 (Function.update_self ..)
-            have hst1 : unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender
+            have hst1 : unifiedHostStateAt dep lookahead c u knobs w la dep.sender
                 (j + 1) = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender
-                  (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+                  (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
                   (toHostEvent ev)).1 := by
               unfold unifiedHostStateAt; rw [hv, List.map_append, List.map_singleton]
               unfold runUnifiedHostStep; rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
             rw [hst1]
             have hsub := unifiedStepHost_audioFresh_log_sublist cfg up
-              (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+              (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
               (toHostEvent ev) dst hfecK
             dsimp only [toHostEvent, toObs, ev] at hsub
             rw [List.append_nil] at hsub
@@ -622,15 +687,15 @@ theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookah
           · have hv : (σ.states w la (j + 1)).views dep.sender = cs.views dep.sender ++ [ev] := by
               rw [hnext, hh]
               exact (congrFun (handle_views_eq σ w la cs₁ _ _ _) _).trans (Function.update_self ..)
-            have hst1 : unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender
+            have hst1 : unifiedHostStateAt dep lookahead c u knobs w la dep.sender
                 (j + 1) = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender
-                  (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+                  (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
                   (toHostEvent ev)).1 := by
               unfold unifiedHostStateAt; rw [hv, List.map_append, List.map_singleton]
               unfold runUnifiedHostStep; rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
             rw [hst1]
             have hsub := unifiedStepHost_audioFresh_log_sublist cfg up
-              (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+              (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
               (toHostEvent ev) dst hfecK
             dsimp only [toHostEvent, toObs, ev] at hsub
             rw [List.append_nil] at hsub
@@ -654,15 +719,15 @@ theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookah
           · have hv : (σ.states w la (j + 1)).views dep.sender = cs.views dep.sender ++ [ev] := by
               rw [hnext, hh]
               exact (congrFun (handle_views_eq σ w la cs₁ _ _ _) _).trans (Function.update_self ..)
-            have hst1 : unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender
+            have hst1 : unifiedHostStateAt dep lookahead c u knobs w la dep.sender
                 (j + 1) = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender
-                  (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+                  (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
                   (toHostEvent ev)).1 := by
               unfold unifiedHostStateAt; rw [hv, List.map_append, List.map_singleton]
               unfold runUnifiedHostStep; rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
             rw [hst1]
             have hsub := unifiedStepHost_audioFresh_log_sublist cfg up
-              (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+              (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
               (toHostEvent ev) dst hfecK
             dsimp only [toHostEvent, toObs, ev] at hsub
             rw [List.append_nil] at hsub
@@ -697,16 +762,19 @@ theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookah
   set bs := (List.range b_now).filter fun b =>
     w.source.kept b && decide (now - (w.clock dep.sender).read (w.source.handed b) ≤ physRateBound)
   have hlen_le_sum : laneRecentLen st.log .audioFresh dst now
-      ≤ (bs.map fun b => if b % 2 = 0 then 2 else 1).sum := by
+      ≤ (bs.map fun b => if b % (up.base.fecK : ℕ) = 0
+          ∨ b % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1).sum := by
     unfold laneRecentLen
     have h1 := (hlog_sub.filter (fun e : ℝ × ℕ => decide (now - e.1 ≤ physRateBound))).length_le
     refine h1.trans_eq ?_
     have hfilt_flat : ∀ (l : List ℕ),
-        ((l.flatMap fun b => List.replicate (if b % 2 = 0 then 2 else 1)
+        ((l.flatMap fun b => List.replicate (if b % (up.base.fecK : ℕ) = 0
+            ∨ b % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1)
           ((w.clock dep.sender).read (w.source.handed b), cfg.capBlock)).filter
             fun e => decide (now - e.1 ≤ physRateBound)).length
         = ((l.filter fun b => decide (now - (w.clock dep.sender).read (w.source.handed b)
-            ≤ physRateBound)).map fun b => if b % 2 = 0 then 2 else 1).sum := fun l => by
+            ≤ physRateBound)).map fun b => if b % (up.base.fecK : ℕ) = 0
+              ∨ b % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1).sum := fun l => by
       induction l with
       | nil => simp
       | cons a tl ih =>
@@ -714,15 +782,18 @@ theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookah
           by_cases ha : decide (now - (w.clock dep.sender).read (w.source.handed a)
               ≤ physRateBound) = true
           · rw [ite_eq_left ha, List.map_cons, List.sum_cons]
-            have hrep : ((List.replicate (if a % 2 = 0 then 2 else 1)
+            have hrep : ((List.replicate (if a % (up.base.fecK : ℕ) = 0
+                ∨ a % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1)
                 ((w.clock dep.sender).read (w.source.handed a), cfg.capBlock)).filter
                 fun e => decide (now - e.1 ≤ physRateBound)).length
-                = if a % 2 = 0 then 2 else 1 := by
+                = if a % (up.base.fecK : ℕ) = 0
+                  ∨ a % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1 := by
               rw [List.filter_eq_self.mpr fun x hx => by
                 rw [List.eq_of_mem_replicate hx]; exact ha, List.length_replicate]
             rw [hrep]
           · rw [ite_eq_right ha]
-            have hrep : ((List.replicate (if a % 2 = 0 then 2 else 1)
+            have hrep : ((List.replicate (if a % (up.base.fecK : ℕ) = 0
+                ∨ a % (up.base.fecK : ℕ) = (up.base.fecK : ℕ) / 2 then 2 else 1)
                 ((w.clock dep.sender).read (w.source.handed a), cfg.capBlock)).filter
                 fun e => decide (now - e.1 ≤ physRateBound)).length = 0 := by
               rw [List.filter_eq_nil_iff.mpr fun x hx => by
@@ -738,40 +809,54 @@ theorem unifiedHostStateAt_handed_audioFresh_room (dep : Deployment H R) (lookah
     obtain ⟨hk, hwin⟩ := Bool.and_eq_true_iff.mp hpred
     have hlt := List.mem_range.mp hrg
     exact ⟨hlt, unifiedWorld_kept_block_span_le dep p hC.hcapDur_lo hlt hk (of_decide_eq_true hwin)⟩
-  have hlen_le : laneRecentLen st.log .audioFresh dst now ≤ (M + 1) + ((M + 1) + 1) / 2 :=
-    hlen_le_sum.trans (sum_handed_fresh_weights_le b_now (M + 1) bs hbs_pw hbs_mem)
+  have hlen_le : laneRecentLen st.log .audioFresh dst now
+      ≤ (M + 1) + 2 * (M / (up.base.fecK : ℕ) + 1) :=
+    hlen_le_sum.trans (sum_handed_fresh_weights_le (up.base.fecK : ℕ) b_now M hfecK bs
+      hbs_pw hbs_mem)
   -- Step 3: Under `RealisticDeployContract`, `fecParities = 2`, `freshMsgs = baseFresh`,
   -- `freshFrames = baseFresh * capBlock`, and `(M + 1) + (M + 2) / 2 + 2 ≤ baseFresh`.
   have hcb_eq : cfg.capBlock = dep.devBlockSize none := by
     unfold cfg UnifiedConfig.ofDeployment UnifiedConfig.capBlock
     exact Nat.max_eq_right (dep.devBlockSize_pos none)
-  have hparams : up.base.freshMsgs = M + 2 * (M / 4 + 1) + 3
-      ∧ up.base.freshFrames = (M + 2 * (M / 4 + 1) + 3) * cfg.capBlock := by
+  have hparams : up.base.freshMsgs = M + 2 * (M / (up.base.fecK : ℕ) + 1) + 3
+      ∧ up.base.freshFrames = (M + 2 * (M / (up.base.fecK : ℕ) + 1) + 3) * cfg.capBlock := by
     have hmsg := hC.messages_ge
     have hfr := hC.frames_ge
     have hcb_pos := dep.devBlockSize_pos none
     dsimp only [up, paramsOfDeployment, deriveUnifiedParams, cfg, UnifiedConfig.ofDeployment,
-      UnifiedConfig.capBlock, maxCtrlMsgsPerSec]
+      UnifiedConfig.capBlock]
     have hB_eq : max 1 (dep.devBlockSize none) = dep.devBlockSize none := Nat.max_eq_right hcb_pos
     simp only [hB_eq]
-    set unit := min 10 (max 4 ((dep.messages - min dep.messages baseA) / 18))
-    set pm := min (dep.messages / 8) unit
-    have hpm_le : pm ≤ 10 := (min_le_right _ _).trans (min_le_left _ _)
+    set pm := min (knobs.ctrlMsgsCap : ℕ) ((dep.messages - min dep.messages baseA) / 4)
+    have hpm_le : 4 * pm ≤ dep.messages / 2 := le_trans (Nat.mul_le_mul_left 4 (min_le_left _ _))
+      hctrl_hi
     set aud := dep.messages - pm - pm - pm - pm
-    have haud_ge : 4 * M + 24 ≤ aud := by omega
-    have hfec_cond :
-        3 * baseA ≤ 2 * aud ∧ 3 * (baseA * dep.devBlockSize none) ≤ 2 * dep.frames := by
-      refine ⟨by omega, ?_⟩
-      have h1 : 3 * (baseA * dep.devBlockSize none)
-          ≤ 3 * (baseA + dep.captureBuffer + 4) * dep.devBlockSize none := by
-        rw [Nat.mul_assoc]
-        exact Nat.mul_le_mul_left 3 (Nat.mul_le_mul_right _ (by omega))
-      exact h1.trans (hfr.trans (by omega))
-    have hfec2 : (if 3 * baseA ≤ 2 * aud ∧ 3 * (baseA * dep.devBlockSize none) ≤ 2 * dep.frames
-        then 2 else if 5 * baseA ≤ 4 * aud ∧ 5 * (baseA * dep.devBlockSize none) ≤ 4 * dep.frames
-        then 1 else 0) = 2 := ite_eq_left hfec_cond
+    have haud_ge : 2 * M + 32 ≤ aud := by omega
+    set K : ℕ := (knobs.fecK : ℕ)
+    have hfec_cond : (K + 2) * baseA ≤ K * aud
+        ∧ (K + 2) * (baseA * dep.devBlockSize none) ≤ K * dep.frames := by
+      refine ⟨?_, ?_⟩
+      · calc (K + 2) * baseA ≤ (2 * K) * baseA := Nat.mul_le_mul_right baseA (by omega)
+          _ = K * (2 * baseA) := by ring
+          _ ≤ K * aud := Nat.mul_le_mul_left K (by omega)
+      · have h1 : 3 * (baseA * dep.devBlockSize none) ≤ dep.frames := by
+          have h2 : 3 * (baseA * dep.devBlockSize none)
+              ≤ 3 * (baseA + dep.captureBuffer + 4) * dep.devBlockSize none := by
+            rw [Nat.mul_assoc]
+            exact Nat.mul_le_mul_left 3 (Nat.mul_le_mul_right _ (by omega))
+          exact h2.trans hfr
+        calc (K + 2) * (baseA * dep.devBlockSize none)
+            ≤ (3 * K) * (baseA * dep.devBlockSize none) := Nat.mul_le_mul_right _ (by omega)
+          _ = K * (3 * (baseA * dep.devBlockSize none)) := by ring
+          _ ≤ K * dep.frames := Nat.mul_le_mul_left K h1
+    have hfec2 : (if (K + 2) * baseA ≤ K * aud
+          ∧ (K + 2) * (baseA * dep.devBlockSize none) ≤ K * dep.frames then 2
+        else if (K + 1) * baseA ≤ K * aud
+          ∧ (K + 1) * (baseA * dep.devBlockSize none) ≤ K * dep.frames then 1 else 0) = 2 :=
+      ite_eq_left hfec_cond
     rw [hfec2]
-    set bf := M + 2 * (M / 4 + 1) + (2 + 1)
+    have hdiv_le : M / K ≤ M / 4 := Nat.div_le_div_left hfecK_ge (by omega)
+    set bf := M + 2 * (M / K + 1) + (2 + 1)
     have hbf_le_aud : bf ≤ aud := by omega
     have hbf_fr : bf * dep.devBlockSize none ≤ dep.frames := by
       have h1 : bf ≤ 3 * (baseA + dep.captureBuffer + 4) := by omega
@@ -794,13 +879,14 @@ variable [DecidableEq H]
 
 /-- Whenever `recent` has `≥ 2` valid probes with `sendTime ≤ now ∧ recvTime ≤ now`,
 `driftCompOneWayEst` takes the slope-search branch and returns `some e` with `e.refTime = now`. -/
-theorem driftCompOneWayEst_refTime_eq_now_of_two_recent (maxReplyLag rttFloor now tCut : ℝ)
-    (xs : List (EdgeObs ℝ))
+theorem driftCompOneWayEst_refTime_eq_now_of_two_recent (slopeGridHalf knotEnds : ℕ+)
+    (slopePenFrac maxReplyLag rttFloor now tCut : ℝ) (xs : List (EdgeObs ℝ))
     (h2 : 2 ≤ ((validExchanges maxReplyLag xs).filter fun x => decide (tCut ≤ x.sendTime)).length)
     (hbd : ∀ x ∈ (validExchanges maxReplyLag xs).filter fun x => decide (tCut ≤ x.sendTime),
       x.sendTime ≤ now ∧ x.recvTime ≤ now) :
-    ∃ e : EdgeEst ℝ, driftCompOneWayEst maxReplyLag rttFloor now tCut xs = some e
-      ∧ e.refTime = now := by
+    ∃ e : EdgeEst ℝ,
+      driftCompOneWayEst slopeGridHalf knotEnds slopePenFrac maxReplyLag rttFloor now tCut xs
+        = some e ∧ e.refTime = now := by
   set valid := validExchanges maxReplyLag xs
   set recent := valid.filter fun x => decide (tCut ≤ x.sendTime)
   have hrec_ne : recent ≠ [] := fun h => by rw [h] at h2; simp at h2
@@ -814,11 +900,13 @@ theorem driftCompOneWayEst_refTime_eq_now_of_two_recent (maxReplyLag rttFloor no
       cases tl with
       | nil => rw [hrec] at h2; simp at h2
       | cons b rest =>
-          have h0_mem : (0 : ℝ) ∈ slopeGrid ++ pairSlopeKnots (a :: b :: rest) := by
+          have h0_mem : (0 : ℝ) ∈ slopeGrid slopeGridHalf
+              ++ pairSlopeKnots knotEnds (a :: b :: rest) := by
             refine List.mem_append_left _ ?_
-            unfold slopeGrid
-            rw [List.mem_map]
-            exact ⟨40, by simp [List.mem_range]; exact ⟨40, by omega, rfl⟩, by norm_num⟩
+            simp only [slopeGrid, List.mem_map, List.mem_range, List.bind_eq_flatMap,
+              List.mem_flatMap, pure, List.mem_singleton]
+            refine ⟨((slopeGridHalf : ℕ) : ℤ), ⟨(slopeGridHalf : ℕ), by omega, rfl⟩, ?_⟩
+            simp
           obtain ⟨fN, hfN⟩ := Option.ne_none_iff_exists'.mp
             (List.argmin_eq_none (f := compFwdDelay now 0) |>.not.mpr
               (by simp : (a :: b :: rest) ≠ []))
@@ -834,16 +922,17 @@ theorem driftCompOneWayEst_refTime_eq_now_of_two_recent (maxReplyLag rttFloor no
                 (compFwdDelay now 0 fN - compBwdDelay now 0 bN) / 2, 0) := by
             unfold evalSlopeCand; rw [hfN, hbN]
             simp [hfN_le, hbN_le]
-          have hcands_ne : ((slopeGrid ++ pairSlopeKnots (a :: b :: rest)).filterMap
+          have hcands_ne :
+              ((slopeGrid slopeGridHalf ++ pairSlopeKnots knotEnds (a :: b :: rest)).filterMap
               (evalSlopeCand now (a :: b :: rest))) ≠ [] := fun hnil => by
             have hm := List.mem_filterMap.mpr ⟨0, h0_mem, heval⟩
             rw [hnil] at hm; cases hm
-          cases hc : (slopeGrid ++ pairSlopeKnots (a :: b :: rest)).filterMap
+          cases hc : (slopeGrid slopeGridHalf ++ pairSlopeKnots knotEnds (a :: b :: rest)).filterMap
               (evalSlopeCand now (a :: b :: rest)) with
           | nil => exact (hcands_ne hc).elim
           | cons c0 cs =>
-              have hrec' : List.filter (fun x => decide (tCut ≤ x.sendTime)) valid = a :: b :: rest :=
-                hrec
+              have hrec' :
+                  List.filter (fun x => decide (tCut ≤ x.sendTime)) valid = a :: b :: rest := hrec
               rw [hrec']; dsimp only; rw [hc]
               unfold bestSlopeCandPen; dsimp only
               exact ⟨⟨_, _, now, _⟩, rfl, rfl⟩
@@ -885,7 +974,8 @@ private theorem unifiedStepHost_sender_report_log_sublist (cfg : UnifiedConfig H
         | ping _ | edgeReport _ _ => dsimp only; split_ifs <;> exact h0
         | pong _ _ _ =>
             unfold unifiedReceivePong; simp only [↓reduceIte]
-            cases unifiedPeerEdge up.base _ _ <;> exact h0
+            cases unifiedPeerEdge up.knobs.slopeGridHalf up.knobs.knotEnds up.knobs.slopePenFrac
+              up.base _ _ <;> exact h0
         | sync _ => simp only [↓reduceIte]; exact h0
         | audio _ _ _ _ _ _ => simp only [true_or, ↓reduceIte]; exact h0
         | feedback _ _ _ => simp only [↓reduceIte]; unfold unifiedReceiveFeedback; exact h0
@@ -928,7 +1018,7 @@ private theorem unifiedStepHost_sender_report_log_sublist (cfg : UnifiedConfig H
             unfold unifiedReceiveFeedback at ha; dsimp only at ha
             set st1 := { st0 with held := addHeld up.base.cacheCap st0.held brought }
             by_cases hp : (st1.log .audioRetx origin).all
-                (fun x => decide (3 * up.base.tick / 4 ≤ e.reading - x.1)) = true
+                (fun x => decide (up.knobs.retxPace ≤ e.reading - x.1)) = true
             · rw [ite_eq_left hp] at ha
               have hfold_gen : ∀ {β : Type}
                   (step : List (H × Msg H R ℝ × ℕ × ℕ) × β → ℕ →
@@ -1028,7 +1118,8 @@ private theorem unifiedStepHost_sender_report_log_sublist (cfg : UnifiedConfig H
           have hbr0 : st0.blueRef = st.blueRef ∧ st0.edges = st.edges := by
             dsimp only [st0]; split_ifs <;> exact ⟨rfl, rfl⟩
           rw [hbr0.1, hbr0.2]
-          cases unifiedPeerEdge up.base e.reading _ with
+          cases unifiedPeerEdge up.knobs.slopeGridHalf up.knobs.knotEnds
+            up.knobs.slopePenFrac up.base e.reading _ with
           | none => simp
           | some _ =>
               dsimp only
@@ -1051,31 +1142,32 @@ under `RealisticDeployContract`, at any `.timer` step `n` on `dep.sender`, if EV
 `k < n` within `[now - physRateBound, now]` on `dep.sender` had `wasReady = true` for `dst`, then
 `laneRecentLen st.log .report dst now + 1 ≤ up.base.reportMsgs ∧ laneRecentFrames = 0`. -/
 theorem unifiedHostStateAt_sender_sync_room (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u : ℝ) {adaptTime : ℝ} (hT : 0 < adaptTime) (ermWindow : ℕ) (p : UnifiedSpace H R) (la : ℕ+)
-    (hC : RealisticDeployContract dep lookahead u) {n q : ℕ} {tm : Timer H} (dst : H)
-    (htm : ((unifiedSolution dep lookahead c u adaptTime ermWindow).states
+    (u : ℝ) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
+    (hC : RealisticDeployContract dep lookahead u)
+    (hctrl_lo : 4 ≤ (knobs.ctrlMsgsCap : ℕ)) {n q : ℕ} {tm : Timer H} (dst : H)
+    (htm : ((unifiedSolution dep lookahead c u knobs).states
       (unifiedWorld dep p) la n).timers[q]? = some tm) (htmh : tm.host = dep.sender)
     (hready_win :
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       let w := unifiedWorld dep p
-      let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+      let up := paramsOfDeployment dep lookahead c u knobs
       let now := (w.clock dep.sender).read tm.time
       ∀ k < n, now - (w.clock dep.sender).read (σ.eventTime w la k) ≤ physRateBound →
-        let stK := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender k
+        let stK := unifiedHostStateAt dep lookahead c u knobs w la dep.sender k
         (edgeLookup (freshEdges up.base.adaptTime stK.blueRef stK.edges)
           dep.sender dst).isSome = true) :
     let w := unifiedWorld dep p
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-    let st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender n
+    let up := paramsOfDeployment dep lookahead c u knobs
+    let st := unifiedHostStateAt dep lookahead c u knobs w la dep.sender n
     let now := (w.clock dep.sender).read tm.time
     laneRecentLen st.log .report dst now + 1 ≤ up.base.reportMsgs
       ∧ laneRecentFrames st.log .report dst now = 0 := by
   intro w up st now
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   set cfg := UnifiedConfig.ofDeployment dep
   -- Step 1: Induction on `k ≤ n` tracking `st_k.log .report dst` on `[now - physRateBound, ∞)`.
   have hlog_sub_win : ∀ k ≤ n,
-      let stK := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender k
+      let stK := unifiedHostStateAt dep lookahead c u knobs w la dep.sender k
       ((stK.log .report dst).filter fun x => decide (now - x.1 ≤ physRateBound)).Sublist
         ((((σ.states w la k).views dep.sender).filter
           fun e => isTimerEvent e && decide (now - e.reading ≤ physRateBound)).map
@@ -1095,23 +1187,23 @@ theorem unifiedHostStateAt_sender_sync_room (dep : Deployment H R) (lookahead : 
           have hv_s : (σ.states w la (j + 1)).views dep.sender = cs.views dep.sender ++ [ev] := by
             rw [hv]; exact Function.update_self ..
           have hst1 :
-              unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender (j + 1)
+              unifiedHostStateAt dep lookahead c u knobs w la dep.sender (j + 1)
               = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender
-                  (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+                  (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
                   (toHostEvent ev)).1 := by
             unfold unifiedHostStateAt; rw [hv_s, List.map_append, List.map_singleton]
             unfold runUnifiedHostStep; rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
           dsimp only; rw [hst1, hv_s]
           have hsub := (unifiedStepHost_sender_report_log_sublist cfg up
-            (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j)
+            (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j)
             (toHostEvent ev) dst).filter (fun x : ℝ × ℕ => decide (now - x.1 ≤ physRateBound))
           refine hsub.trans ?_
           rw [List.filter_append, List.filter_append, List.map_append]
           refine List.Sublist.append ih' ?_
           by_cases hwin : now - ev.reading ≤ physRateBound
           · have hrdy : (edgeLookup (freshEdges up.base.adaptTime
-                (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j).blueRef
-                (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender j).edges)
+                (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j).blueRef
+                (unifiedHostStateAt dep lookahead c u knobs w la dep.sender j).edges)
                 cfg.sender dst).isSome = true := hready_win j hj_lt hwin
             have hobs_tm : (match (toHostEvent ev).obs with | .timer => true | _ => false)
                 = isTimerEvent ev := by rcases ev with ⟨_, o⟩; cases o <;> rfl
@@ -1143,7 +1235,7 @@ theorem unifiedHostStateAt_sender_sync_room (dep : Deployment H R) (lookahead : 
     obtain ⟨e, he', rfl⟩ := List.mem_map.mp hx
     obtain ⟨_, -, hEq⟩ := List.mem_map.mp (hsub_n.subset he')
     rw [← hEq]
-  have hgrid := unified_timer_grid_run dep lookahead c u hT ermWindow p la dep.sender n
+  have hgrid := unified_timer_grid_run dep lookahead c u hk p la dep.sender n
   have hne : (σ.states w la n).views dep.sender ≠ [] := fun hnil => by
     have h0 : ((σ.states w la n).timers.countP fun v => decide (v.host = dep.sender)) = 0 :=
       hgrid.nil_no_timer hnil
@@ -1154,7 +1246,7 @@ theorem unifiedHostStateAt_sender_sync_room (dep : Deployment H R) (lookahead : 
   obtain ⟨⟨m, hm_eq⟩, htm_gt⟩ := htm_spec tm (List.mem_of_getElem? htm) htmh
   have htick : 0 < up.base.tick :=
     deriveUnifiedParams_tick_pos Nat.floor Real.sqrt cfg lookahead (ObjectiveWeights.ofWeights c)
-      u adaptTime ermWindow hT
+      u knobs hk.adaptTime_pos
   set ts := (((σ.states w la n).views dep.sender).filter
     fun e => isTimerEvent e && decide (now - e.reading ≤ physRateBound)).map Event.reading
   have hts_len : ts.length ≤ Nat.floor (physRateBound / up.base.tick) := by
@@ -1184,11 +1276,12 @@ theorem unifiedHostStateAt_sender_sync_room (dep : Deployment H R) (lookahead : 
     have hbuf := hC.capBuf_ge_two
     have hpm4 : 4 ≤ up.base.pingMsgs := by
       dsimp only [up, paramsOfDeployment, deriveUnifiedParams, cfg, UnifiedConfig.ofDeployment,
-        UnifiedConfig.capBlock, maxCtrlMsgsPerSec]
-      exact le_min (by omega) (le_min (by omega) (le_max_left _ _))
+        UnifiedConfig.capBlock]
+      rw [Nat.max_eq_right (dep.devBlockSize_pos none)]
+      exact le_min hctrl_lo (by omega)
     refine ⟨hpm4, rfl, ?_⟩
     dsimp only [up, paramsOfDeployment, deriveUnifiedParams, cfg, UnifiedConfig.ofDeployment,
-      UnifiedConfig.capBlock, maxCtrlMsgsPerSec] at hpm4 ⊢
+      UnifiedConfig.capBlock] at hpm4 ⊢
     exact ite_eq_left (by omega)
   have hfl_eq : Nat.floor (physRateBound / up.base.tick) = up.base.pingMsgs - 2 := by
     rw [hpm_eq.2.2]
@@ -1199,7 +1292,7 @@ theorem unifiedHostStateAt_sender_sync_room (dep : Deployment H R) (lookahead : 
   have h1 := hsub_n.length_le
   rw [List.length_map] at h1 hts_len
   dsimp only [st] at h1 ⊢
-  change ((unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la dep.sender n).log
+  change ((unifiedHostStateAt dep lookahead c u knobs w la dep.sender n).log
     .report dst |>.filter fun e => decide (now - e.1 ≤ physRateBound)).length + 1
     ≤ up.base.reportMsgs
   omega
@@ -1391,11 +1484,11 @@ theorem foldl_insertHeld_blockAlignedList {B : ℕ} {fs : List ℕ} {ranges : Li
     · exact (hfs iv.2 hmem_fs).2 fun h => hnot_succ ((hiff _).mpr (Or.inr h))
 
 private theorem unifiedSolution_handedNext_mono (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) (la : ℕ+) {a b : ℕ}
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (w : World H R) (la : ℕ+) {a b : ℕ}
     (hab : a ≤ b) :
-    ((unifiedSolution dep lookahead c u adaptTime ermWindow).states w la a).handedNext
-      ≤ ((unifiedSolution dep lookahead c u adaptTime ermWindow).states w la b).handedNext := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    ((unifiedSolution dep lookahead c u knobs).states w la a).handedNext
+      ≤ ((unifiedSolution dep lookahead c u knobs).states w la b).handedNext := by
+  set σ := unifiedSolution dep lookahead c u knobs
   induction b, hab using Nat.le_induction with
   | base => exact le_rfl
   | succ m _ ih =>
@@ -1422,11 +1515,11 @@ private theorem unifiedSolution_handedNext_mono (dep : Deployment H R) (lookahea
         omega
 
 private theorem unifiedSolution_send_shape (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (h₀ : H)
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (h₀ : H)
     (vs : List (Event H R (Msg H R ℝ × CodedSend)))
     {s : H × Msg H R ℝ × CodedSend}
-    (hs : s ∈ (unifiedSolution dep lookahead c u adaptTime ermWindow h₀ vs).sends) :
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+    (hs : s ∈ (unifiedSolution dep lookahead c u knobs h₀ vs).sends) :
+    let up := paramsOfDeployment dep lookahead c u knobs
     s.2.2 = .raw ∅ ∨ ∃ g i, s.2.2 = .fec (fecGroup up.base.fecK (dep.devBlockSize none) g) i := by
   intro up
   set cfg := UnifiedConfig.ofDeployment dep
@@ -1451,7 +1544,8 @@ private theorem unifiedStepHost_held_eq (cfg : UnifiedConfig H R ℝ) (up : Unif
   set st0 := if st.ticking then st else { st with epochStart := now }
   have hH0 : st0.held = st.held := by dsimp only [st0]; split_ifs <;> rfl
   have hAS : ∀ b info,
-      (unifiedApplySync { st0 with held := addHeld up.base.cacheCap st0.held b } info).held
+      (unifiedApplySync up.knobs.latGrid
+        { st0 with held := addHeld up.base.cacheCap st0.held b } info).held
         = addHeld up.base.cacheCap st.held b := fun b info => by
     unfold unifiedApplySync; dsimp only; rw [hH0]; split_ifs <;> rfl
   cases obs with
@@ -1465,7 +1559,8 @@ private theorem unifiedStepHost_held_eq (cfg : UnifiedConfig H R ℝ) (up : Unif
       | pong _ _ _ =>
           unfold unifiedReceivePong; dsimp only
           by_cases hh : h = cfg.sender <;> simp only [hh, ↓reduceIte]
-          · cases unifiedPeerEdge up.base now _ <;> simp [hH0]
+          · cases unifiedPeerEdge up.knobs.slopeGridHalf up.knobs.knotEnds
+              up.knobs.slopePenFrac up.base now _ <;> simp [hH0]
           · split_ifs <;> simp [hH0]
       | edgeReport _ _ => dsimp only; split_ifs <;> simp [hH0]
       | sync info =>
@@ -1556,26 +1651,26 @@ private theorem handle_inFlight_inv (k : ℕ+) (B : ℕ) (σ : CodedSolution H R
     (cs₀.observe w h₀ t₀ obs₀) hsends hhd hfl m hm
 
 private theorem unifiedSolution_handle_inFlight_inv (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) (la : ℕ+)
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (w : World H R) (la : ℕ+)
     (cs₀ : CodedState H R (Msg H R ℝ)) (h₀ : H) (t₀ : Time)
     (obs₀ : Observation H R (Msg H R ℝ × CodedSend)) (bound : ℕ)
     (hfl :
-      let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+      let up := paramsOfDeployment dep lookahead c u knobs
       ∀ m ∈ cs₀.inFlight,
         (m.contents.2 = .raw ∅ ∨ ∃ g i, m.contents.2 = .fec (fecGroup up.base.fecK
             (dep.devBlockSize none) g) i)
           ∧ ∀ j ∈ m.contents.2.needs, j < bound)
     (hhd : ∀ j ∈ cs₀.held h₀ ∪ obs₀.frames, j < bound) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
+    let up := paramsOfDeployment dep lookahead c u knobs
     ∀ m ∈ (cs₀.handle σ w la h₀ t₀ obs₀).inFlight,
       (m.contents.2 = .raw ∅ ∨ ∃ g i, m.contents.2 = .fec (fecGroup up.base.fecK
           (dep.devBlockSize none) g) i)
         ∧ ∀ j ∈ m.contents.2.needs, j < bound :=
-  handle_inFlight_inv (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.fecK
-    (dep.devBlockSize none) (unifiedSolution dep lookahead c u adaptTime ermWindow) w la cs₀ h₀ t₀
+  handle_inFlight_inv (paramsOfDeployment dep lookahead c u knobs).base.fecK
+    (dep.devBlockSize none) (unifiedSolution dep lookahead c u knobs) w la cs₀ h₀ t₀
     obs₀ bound
-    (fun _ hs => unifiedSolution_send_shape dep lookahead c u adaptTime ermWindow h₀ _ hs)
+    (fun _ hs => unifiedSolution_send_shape dep lookahead c u knobs h₀ _ hs)
     hfl hhd
 
 /-- **Unconditional run-level `BlockAlignedHeld` & frame upper bound** along every `UnifiedWorld`
@@ -1583,23 +1678,23 @@ run of `unifiedSolution`: at EVERY step `n` and EVERY host `h`, `st.held` is `Bl
 and every frame in `cs.held h` (and every interval endpoint in `st.held`) is strictly below
 `cs.handedNext * B_c`! -/
 theorem unifiedHostStateAt_blockAlignedHeld (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) :
+    let σ := unifiedSolution dep lookahead c u knobs
     let w := unifiedWorld dep p
     let B := dep.devBlockSize none
     let cs := σ.states w la n
     (∀ h : H, BlockAlignedHeld B
-        (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la h n).held)
+        (unifiedHostStateAt dep lookahead c u knobs w la h n).held)
       ∧ (∀ h : H, ∀ j ∈ cs.held h, j < cs.handedNext * B)
       ∧ (∀ m ∈ cs.inFlight,
           (m.contents.2 = .raw ∅
-            ∨ ∃ g i, m.contents.2 = .fec (fecGroup (paramsOfDeployment dep lookahead c u adaptTime
-                ermWindow).base.fecK B g) i)
+            ∨ ∃ g i, m.contents.2 = .fec (fecGroup (paramsOfDeployment dep lookahead c u
+                knobs).base.fecK B g) i)
           ∧ ∀ j ∈ m.contents.2.needs, j < cs.handedNext * B)
       ∧ (∀ h g, ∀ i ∈ cs.symbols h g, ∀ j ∈ g.needs i, j < cs.handedNext * B) := by
   intro σ w B
   set cfg := UnifiedConfig.ofDeployment dep
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+  set up := paramsOfDeployment dep lookahead c u knobs
   induction n with
   | zero =>
       exact ⟨fun _ => ⟨fun _ h => (List.not_mem_nil h).elim, List.Pairwise.nil⟩,
@@ -1677,7 +1772,7 @@ theorem unifiedHostStateAt_blockAlignedHeld (dep : Deployment H R) (lookahead : 
             · exact hobs_lt j h2
           · exact (ihHd h j hj).trans_le hlt_mono
         · rw [hnext]; dsimp only
-          exact unifiedSolution_handle_inFlight_inv dep lookahead c u adaptTime ermWindow w la
+          exact unifiedSolution_handle_inFlight_inv dep lookahead c u knobs w la
             cs dep.sender _ ev.observation ((cs.handedNext + 1) * B)
             (fun m hm => ⟨(ihFl m hm).1, fun j hj => ((ihFl m hm).2 j hj).trans_le hlt_mono⟩)
             (fun j hj => (Finset.mem_union.mp hj).elim
@@ -1721,7 +1816,7 @@ theorem unifiedHostStateAt_blockAlignedHeld (dep : Deployment H R) (lookahead : 
             · exact (Finset.notMem_empty j h2).elim
           · exact ihHd h j hj
         · rw [hhn, hnext]; dsimp only
-          exact unifiedSolution_handle_inFlight_inv dep lookahead c u adaptTime ermWindow w la
+          exact unifiedSolution_handle_inFlight_inv dep lookahead c u knobs w la
             cs (dep.host r₀) _ ev.observation (cs.handedNext * B) ihFl
             (fun j hj => (Finset.mem_union.mp hj).elim (ihHd _ j)
               (fun h2 => (Finset.notMem_empty j h2).elim))
@@ -1785,7 +1880,7 @@ theorem unifiedHostStateAt_blockAlignedHeld (dep : Deployment H R) (lookahead : 
             · exact hbrought_lt j h2
           · exact ihHd h j hj
         · rw [hhn, hnext]
-          exact unifiedSolution_handle_inFlight_inv dep lookahead c u adaptTime ermWindow w la
+          exact unifiedSolution_handle_inFlight_inv dep lookahead c u knobs w la
             cs₁ m.destination m.arrival ev.observation (cs.handedNext * B)
             (fun m' hm' => ihFl m' ((List.eraseIdx_sublist _ _).subset hm'))
             (fun j hj => (Finset.mem_union.mp hj).elim (ihHd _ j) (hbrought_lt j))
@@ -1838,7 +1933,7 @@ theorem unifiedHostStateAt_blockAlignedHeld (dep : Deployment H R) (lookahead : 
             · exact (Finset.notMem_empty j h2).elim
           · exact ihHd h j hj
         · rw [hhn, hnext]
-          exact unifiedSolution_handle_inFlight_inv dep lookahead c u adaptTime ermWindow w la
+          exact unifiedSolution_handle_inFlight_inv dep lookahead c u knobs w la
             cs₁ cs.timers[q].host cs.timers[q].time .timer (cs.handedNext * B)
             ihFl (fun j hj => (Finset.mem_union.mp hj).elim (ihHd _ j)
               (fun h2 => (Finset.notMem_empty j h2).elim))
@@ -1854,20 +1949,20 @@ once frame `j` is in `InHeld (stAt n₀).held`, it remains in `InHeld (stAt N).h
 `N ≥ n₀` satisfying `(σ.states w la N).handedNext ≤ j / B_c + up.base.cacheCap` (`~10 s`) —
 completely independent of earlier drops or out-of-order FEC/ARQ deliveries! -/
 theorem unifiedHostStateAt_inHeld_of_recent_block (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R) (la : ℕ+)
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+)
     (h : H) {n₀ N j : ℕ} (hle : n₀ ≤ N) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     let w := unifiedWorld dep p
     let B := dep.devBlockSize none
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-    let stAt := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la h
+    let up := paramsOfDeployment dep lookahead c u knobs
+    let stAt := unifiedHostStateAt dep lookahead c u knobs w la h
     InHeld (stAt n₀).held j →
       (σ.states w la N).handedNext ≤ j / B + up.base.cacheCap →
       InHeld (stAt N).held j := by
   intro σ w B up stAt hin₀ hrec
   have hhn_mono : ∀ {a b : ℕ}, a ≤ b →
       (σ.states w la a).handedNext ≤ (σ.states w la b).handedNext := fun hab =>
-    unifiedSolution_handedNext_mono dep lookahead c u adaptTime ermWindow w la hab
+    unifiedSolution_handedNext_mono dep lookahead c u knobs w la hab
   induction N, hle using Nat.le_induction with
   | base => exact hin₀
   | succ m hm ih =>
@@ -1881,11 +1976,11 @@ theorem unifiedHostStateAt_inHeld_of_recent_block (dep : Deployment H R) (lookah
           BlockAlignedList B fs →
           (∀ x ∈ fs, x < (σ.states w la (m + 1)).handedNext * B) →
           InHeld (stAt (m + 1)).held j := fun fs hEq hfs_al hfs_lt => by
-        have hba_m := (unifiedHostStateAt_blockAlignedHeld dep lookahead c u adaptTime ermWindow
+        have hba_m := (unifiedHostStateAt_blockAlignedHeld dep lookahead c u knobs
           p la m).1 h
-        have hhd_m := (unifiedHostStateAt_blockAlignedHeld dep lookahead c u adaptTime ermWindow
+        have hhd_m := (unifiedHostStateAt_blockAlignedHeld dep lookahead c u knobs
           p la m).2.1 h
-        have hsub_m := (unifiedHostStateAt_held_subset dep lookahead c u adaptTime ermWindow
+        have hsub_m := (unifiedHostStateAt_held_subset dep lookahead c u knobs
           w la h m).2
         have hmerged_al := foldl_insertHeld_blockAlignedList hfs_al hba_m
         have hmerged_in : InHeld (fs.foldl insertHeld (stAt m).held) j :=
@@ -2034,7 +2129,7 @@ theorem unifiedHostStateAt_inHeld_of_recent_block (dep : Deployment H R) (lookah
             dsimp only [stAt]; unfold unifiedHostStateAt
             rw [hv, List.map_append, List.map_singleton, runUnifiedHostStep_append]
             exact unifiedStepHost_held_eq (UnifiedConfig.ofDeployment dep) up msg.destination _ _
-          have hinv := unifiedHostStateAt_blockAlignedHeld dep lookahead c u adaptTime ermWindow
+          have hinv := unifiedHostStateAt_blockAlignedHeld dep lookahead c u knobs
             p la m
           have hms := hinv.2.2.1 msg (List.getElem_mem hq)
           have hhn_eq : (σ.states w la (m + 1)).handedNext = cs.handedNext := by
@@ -2085,13 +2180,13 @@ if a systematic, ARQ, or `fecK`-th MDS-FEC parity symbol of block `b` arrives at
 `n`, then at EVERY step `N ≥ n + 1` with `(σ.states w la N).handedNext ≤ b + up.base.cacheCap`
 (`~10 s`), EVERY frame `j ∈ [b * B_c, (b + 1) * B_c)` lies in `InHeld (stAt N).held j`! -/
 theorem unifiedHostStateAt_remote_held_of_delivered_local (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R) (la : ℕ+)
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+)
     {h : H} {b n q i N : ℕ} {m : InFlight H (Msg H R ℝ × CodedSend)} :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     let w := unifiedWorld dep p
     let B := dep.devBlockSize none
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-    let stAt := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la h
+    let up := paramsOfDeployment dep lookahead c u knobs
+    let stAt := unifiedHostStateAt dep lookahead c u knobs w la h
     earliest ((σ.states w la n).toState.key w) (σ.states w la n).toState.due = some (.arrival q) →
       (σ.states w la n).inFlight[q]? = some m → m.destination = h →
       m.contents.2 = .fec (fecGroup up.base.fecK B (b / up.base.fecK)) i →
@@ -2120,7 +2215,7 @@ theorem unifiedHostStateAt_remote_held_of_delivered_local (dep : Deployment H R)
     dsimp only [stAt]; unfold unifiedHostStateAt
     rw [hv, List.map_append, List.map_singleton, runUnifiedHostStep_append]
     exact unifiedStepHost_held_eq (UnifiedConfig.ofDeployment dep) up h _ _
-  have hinv_n := unifiedHostStateAt_blockAlignedHeld dep lookahead c u adaptTime ermWindow p la n
+  have hinv_n := unifiedHostStateAt_blockAlignedHeld dep lookahead c u knobs p la n
   have hm_mem : m ∈ (σ.states w la n).inFlight := List.mem_of_getElem? hq
   have hms := hinv_n.2.2.1 m hm_mem
   have hfs_al : BlockAlignedList B (((σ.states w la n).brought m).sort (· ≤ ·)) := by
@@ -2132,7 +2227,7 @@ theorem unifiedHostStateAt_remote_held_of_delivered_local (dep : Deployment H R)
     (inHeld_foldl_insertHeld_iff' _ _ (fun x hx => (hinv_n.1 h |>.1 x hx).1) j).mpr
       (Or.inr ((Finset.mem_sort (· ≤ ·)).mpr hbrought))
   have hhn_le_N : (σ.states w la n).handedNext ≤ (σ.states w la N).handedNext :=
-    unifiedSolution_handedNext_mono dep lookahead c u adaptTime ermWindow w la (by omega)
+    unifiedSolution_handedNext_mono dep lookahead c u knobs w la (by omega)
   have hbrought_lt : ∀ x ∈ ((σ.states w la n).brought m).sort (· ≤ ·),
       x < (σ.states w la n).handedNext * B := fun x hx => by
     have hx' := (Finset.mem_sort (· ≤ ·)).mp hx
@@ -2150,7 +2245,7 @@ theorem unifiedHostStateAt_remote_held_of_delivered_local (dep : Deployment H R)
   have hmerged_lt : ∀ iv ∈ (((σ.states w la n).brought m).sort (· ≤ ·)).foldl insertHeld
       (stAt n).held, iv.2 < (bMax + 1) * B := by
     rw [hbm_eq]
-    have hsub_n := (unifiedHostStateAt_held_subset dep lookahead c u adaptTime ermWindow w la h n).2
+    have hsub_n := (unifiedHostStateAt_held_subset dep lookahead c u knobs w la h n).2
     have hinit_lt : ∀ iv ∈ (stAt n).held, iv.2 < (σ.states w la n).handedNext * B := fun iv hiv =>
       hinv_n.2.1 h iv.2 (hsub_n iv.2 ⟨iv, hiv, (hinv_n.1 h |>.1 iv hiv).1, le_rfl⟩)
     have hfold_lt : ∀ (l : List ℕ) (rs : List (ℕ × ℕ)),
@@ -2170,7 +2265,7 @@ theorem unifiedHostStateAt_remote_held_of_delivered_local (dep : Deployment H R)
       dsimp only [up, paramsOfDeployment, deriveUnifiedParams]; omega
     exact inHeld_drop_of_blockAligned hB_pos hmerged_al hmerged_lt hmerged_in
       (by rw [hbMax_def, hdiv_j]; omega)
-  exact unifiedHostStateAt_inHeld_of_recent_block dep lookahead c u adaptTime ermWindow p la h
+  exact unifiedHostStateAt_inHeld_of_recent_block dep lookahead c u knobs p la h
     hN hin_n1 (by rwa [hdiv_j])
 
 end BlockAlignedRun
@@ -2179,84 +2274,69 @@ end BlockAlignedRun
 
 section DeterministicErmBounds
 
-/-- Distinct grid points of `unifiedLatencyGrid maxLat` for `4 ≤ maxLat` (e.g. `maxLat = 10`) are
-separated by at least `1 / 2000` (`0.5 ms`). -/
-theorem unifiedLatencyGrid_abs_sub_ge_of_ne {maxLat : ℝ} (hM : 4 ≤ maxLat)
-    {j₁ j₂ : Fin (gridSteps + 1)} (hne : j₁ ≠ j₂) :
-    1 / 2000 ≤ |unifiedLatencyGrid maxLat j₁ - unifiedLatencyGrid maxLat j₂| := by
-  have hstep : ∀ (k : ℕ) (hk : k + 1 < gridSteps + 1),
-      1 / 2000 ≤ unifiedLatencyGrid maxLat ⟨k + 1, hk⟩
-        - unifiedLatencyGrid maxLat ⟨k, Nat.lt_of_succ_lt hk⟩ := by
-    intro k hk
-    unfold unifiedLatencyGrid
-    have ht0 : min (maxLat / 4) (1 / 100 : ℝ) = 1 / 100 := min_eq_right (by linarith)
-    have ht1 : min (maxLat / 2) (1 / 5 : ℝ) = 1 / 5 := min_eq_right (by linarith)
-    have ht2 : min (3 * maxLat / 4) (1 : ℝ) = 1 := min_eq_right (by linarith)
-    simp only [ht0, ht1, ht2]
-    by_cases h1 : k < 20
-    · rw [ite_eq_left (by omega : k + 1 ≤ 20), ite_eq_left (by omega : k ≤ 20)]
-      push_cast; linarith
-    · by_cases h2 : k = 20
-      · subst h2; norm_num
-      · by_cases h3 : k < 58
-        · rw [ite_eq_right (by omega : ¬ k + 1 ≤ 20), ite_eq_left (by omega : k + 1 ≤ 58),
-            ite_eq_right (by omega : ¬ k ≤ 20), ite_eq_left (by omega : k ≤ 58)]
-          rw [show (k + 1 - 20 : ℕ) = (k - 20) + 1 by omega]; push_cast; linarith
-        · by_cases h4 : k = 58
-          · subst h4; norm_num
-          · by_cases h5 : k < 90
-            · rw [ite_eq_right (by omega : ¬ k + 1 ≤ 20), ite_eq_right (by omega : ¬ k + 1 ≤ 58),
-                ite_eq_left (by omega : k + 1 ≤ 90), ite_eq_right (by omega : ¬ k ≤ 20),
-                ite_eq_right (by omega : ¬ k ≤ 58), ite_eq_left (by omega : k ≤ 90)]
-              rw [show (k + 1 - 58 : ℕ) = (k - 58) + 1 by omega]; push_cast; linarith
-            · by_cases h6 : k = 90
-              · subst h6; norm_num; linarith
-              · rw [ite_eq_right (by omega : ¬ k + 1 ≤ 20), ite_eq_right (by omega : ¬ k + 1 ≤ 58),
-                  ite_eq_right (by omega : ¬ k + 1 ≤ 90), ite_eq_right (by omega : ¬ k ≤ 20),
-                  ite_eq_right (by omega : ¬ k ≤ 58), ite_eq_right (by omega : ¬ k ≤ 90)]
-                rw [show (k + 1 - 90 : ℕ) = (k - 90) + 1 by omega]; push_cast; linarith
-  have hlt_le : ∀ {a b : Fin (gridSteps + 1)}, a.val < b.val →
-      1 / 2000 ≤ unifiedLatencyGrid maxLat b - unifiedLatencyGrid maxLat a := by
+/-- Distinct grid points of the parametric quadratic grid `unifiedLatencyGrid latGrid maxLat`
+for any `0 < maxLat` and any `latGrid : ℕ+` are separated by at least `maxLat / latGrid ^ 2`. -/
+theorem unifiedLatencyGrid_abs_sub_ge_of_ne (latGrid : ℕ+) {maxLat : ℝ} (hM : 0 < maxLat)
+    {j₁ j₂ : Fin (latGrid + 1)} (hne : j₁ ≠ j₂) :
+    maxLat / ((latGrid : ℕ) : ℝ) ^ 2
+      ≤ |unifiedLatencyGrid latGrid maxLat j₁ - unifiedLatencyGrid latGrid maxLat j₂| := by
+  have hNpos : (0 : ℝ) < ((latGrid : ℕ) : ℝ) := Nat.cast_pos.mpr latGrid.pos
+  have hlt_le : ∀ {a b : Fin (latGrid + 1)}, a.val < b.val →
+      maxLat / ((latGrid : ℕ) : ℝ) ^ 2
+        ≤ unifiedLatencyGrid latGrid maxLat b - unifiedLatencyGrid latGrid maxLat a := by
     intro a b hab
-    have hmono : ∀ (i j : ℕ) (hi : i ≤ j) (hj : j < gridSteps + 1),
-        unifiedLatencyGrid maxLat ⟨i, Nat.lt_of_le_of_lt hi hj⟩
-          ≤ unifiedLatencyGrid maxLat ⟨j, hj⟩ := by
-      intro i j hi hj
-      induction j, hi using Nat.le_induction with
-      | base => exact le_rfl
-      | succ m hm ih =>
-          have h1 := ih (Nat.lt_of_succ_lt hj)
-          have h2 := hstep m hj
-          linarith
-    have h1 := hstep a.val (by omega)
-    have h2 := hmono (a.val + 1) b.val (by omega) b.isLt
-    linarith
+    unfold unifiedLatencyGrid
+    have hdiff : ((b.val : ℝ) / ((latGrid : ℕ) : ℝ)) ^ 2 - ((a.val : ℝ) / ((latGrid : ℕ) : ℝ)) ^ 2
+        = ((b.val : ℝ) - (a.val : ℝ)) * ((b.val : ℝ) + (a.val : ℝ))
+            / ((latGrid : ℕ) : ℝ) ^ 2 := by ring
+    have hge1 : (1 : ℝ) ≤ ((b.val : ℝ) - (a.val : ℝ)) * ((b.val : ℝ) + (a.val : ℝ)) := by
+      have h1 : (a.val : ℝ) + 1 ≤ (b.val : ℝ) := by exact_mod_cast hab
+      have h2 : (0 : ℝ) ≤ (a.val : ℝ) := Nat.cast_nonneg _
+      nlinarith
+    have hmul : maxLat * (1 / ((latGrid : ℕ) : ℝ) ^ 2)
+        ≤ maxLat * (((b.val : ℝ) - (a.val : ℝ)) * ((b.val : ℝ) + (a.val : ℝ))
+            / ((latGrid : ℕ) : ℝ) ^ 2) :=
+      mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right hge1 (sq_nonneg _)) hM.le
+    calc maxLat / ((latGrid : ℕ) : ℝ) ^ 2
+        = maxLat * (1 / ((latGrid : ℕ) : ℝ) ^ 2) := by ring
+      _ ≤ maxLat * (((b.val : ℝ) - (a.val : ℝ)) * ((b.val : ℝ) + (a.val : ℝ))
+            / ((latGrid : ℕ) : ℝ) ^ 2) := hmul
+      _ = maxLat * (((b.val : ℝ) / ((latGrid : ℕ) : ℝ)) ^ 2
+            - ((a.val : ℝ) / ((latGrid : ℕ) : ℝ)) ^ 2) := by rw [← hdiff]
+      _ = maxLat * ((b.val : ℝ) / ((latGrid : ℕ) : ℝ)) ^ 2
+            - maxLat * ((a.val : ℝ) / ((latGrid : ℕ) : ℝ)) ^ 2 := by ring
   rcases lt_or_gt_of_ne (Fin.val_ne_of_ne hne) with hlt | hgt
-  · have := hlt_le hlt; rw [abs_sub_comm, abs_of_nonneg (by linarith)]; exact this
-  · have := hlt_le hgt; rw [abs_of_nonneg (by linarith)]; exact this
+  · have := hlt_le hlt
+    have hpos : 0 ≤ maxLat / ((latGrid : ℕ) : ℝ) ^ 2 := by positivity
+    rw [abs_sub_comm, abs_of_nonneg (by linarith)]; exact this
+  · have := hlt_le hgt
+    have hpos : 0 ≤ maxLat / ((latGrid : ℕ) : ℝ) ^ 2 := by positivity
+    rw [abs_of_nonneg (by linarith)]; exact this
 
 /-- **Deterministic ERM lower bound (`chooseWindowExcess_ge_of_all_above`):**
-when speaker `r` has `total > 0` recorded blocks all exceeding `G j₀` (`(aboveTab r).getD j = total`
-for every `j < j₀`), if `missed + discontinuities` exceeds the sum across all speakers of the
-non-missed cost at common level `j₀` (where every speaker has `0` missed rate), then
-`G j₀ ≤ chooseWindowExcess p tgtLat winStats r`! -/
-theorem chooseWindowExcess_ge_of_all_above (p : ProtocolParams ℝ) (hM : 0 ≤ p.maxLat)
+if every speaker `r'` has zero unrecovered blocks and zero counts strictly above grid level `j₀`,
+while speaker `r` has `0 < total` and ALL recorded counts strictly above every `j < j₀`, and the
+total linear + tracking cost at `j₀` across all `R` speakers is strictly below
+`p.weights.missed + p.weights.discontinuities` (i.e. avoiding a 100% miss rate), then
+`G j₀ ≤ chooseWindowExcess latGrid p tgtLat winStats r`! -/
+theorem chooseWindowExcess_ge_of_all_above (latGrid : ℕ+) (p : ProtocolParams ℝ)
+    (hM : 0 ≤ p.maxLat)
     (htrk : 0 ≤ p.weights.tracking) (hlat : 0 ≤ p.weights.latency) (hsync : 0 ≤ p.weights.sync)
     (hmis : 0 ≤ p.weights.missed) (hdisc : 0 ≤ p.weights.discontinuities) (tgtLat : ℝ)
-    (winStats : Fin R → SpeakerStats) (j₀ : Fin (gridSteps + 1))
+    (winStats : Fin R → SpeakerStats) (j₀ : Fin (latGrid + 1))
     (hzero_hi : ∀ r' : Fin R, (winStats r').unrecovered = 0
       ∧ (suffixStrictSums (winStats r').counts).getD j₀.val 0 = 0)
     {r : Fin R} (htot : 0 < (winStats r).total)
-    (hall_above : ∀ j : Fin (gridSteps + 1), j.val < j₀.val →
+    (hall_above : ∀ j : Fin (latGrid + 1), j.val < j₀.val →
       (suffixStrictSums (winStats r).counts).getD j.val 0 = (winStats r).total)
-    (hdom : (R : ℝ) * (unifiedExcessLinearWeight p tgtLat * unifiedLatencyGrid p.maxLat j₀
-        + p.weights.tracking * (unifiedLatencyGrid p.maxLat j₀) ^ 2)
+    (hdom : (R : ℝ) * (unifiedExcessLinearWeight p tgtLat * unifiedLatencyGrid latGrid p.maxLat j₀
+        + p.weights.tracking * (unifiedLatencyGrid latGrid p.maxLat j₀) ^ 2)
       < p.weights.missed + p.weights.discontinuities) :
-    unifiedLatencyGrid p.maxLat j₀ ≤ chooseWindowExcess p tgtLat winStats r := by
-  set G := unifiedLatencyGrid p.maxLat
+    unifiedLatencyGrid latGrid p.maxLat j₀ ≤ chooseWindowExcess latGrid p tgtLat winStats r := by
+  set G := unifiedLatencyGrid latGrid p.maxLat
   set aboveTab := fun r' => suffixStrictSums (winStats r').counts
-  set cost := excessLevelCostFromTab p tgtLat winStats aboveTab
-  have hG_nn : ∀ j, 0 ≤ G j := unifiedLatencyGrid_nonneg hM
+  set cost := excessLevelCostFromTab latGrid p tgtLat winStats aboveTab
+  have hG_nn : ∀ j, 0 ≤ G j := unifiedLatencyGrid_nonneg latGrid hM
   have hlin_nn : 0 ≤ unifiedExcessLinearWeight p tgtLat := by
     unfold unifiedExcessLinearWeight; split_ifs; exact hlat; exact le_max_left _ _
   have hcost_nn : ∀ r' m j, 0 ≤ cost r' m j := fun r' m j => by
@@ -2292,8 +2372,8 @@ theorem chooseWindowExcess_ge_of_all_above (p : ProtocolParams ℝ) (hM : 0 ≤ 
             / ((winStats r).total : ℝ)) := by
       have := mul_le_mul_of_nonneg_left hfrac (add_nonneg hmis hdisc); linarith
     linarith
-  have hG_mono : ∀ {a b : Fin (gridSteps + 1)}, a.val ≤ b.val → G a ≤ G b := fun {a b} hab =>
-    unifiedLatencyGrid_mono hM hab
+  have hG_mono : ∀ {a b : Fin (latGrid + 1)}, a.val ≤ b.val → G a ≤ G b := fun {a b} hab =>
+    unifiedLatencyGrid_mono latGrid hM hab
   have hR_ge : (1 : ℝ) ≤ (R : ℝ) := by
     have : 0 < R := Nat.pos_of_ne_zero fun h0 => by subst h0; exact Fin.elim0 r
     exact_mod_cast this
@@ -2308,53 +2388,55 @@ theorem chooseWindowExcess_ge_of_all_above (p : ProtocolParams ℝ) (hM : 0 ≤ 
     have h3 : cost r 0 j₀ = unifiedExcessLinearWeight p tgtLat * G j₀
         + p.weights.tracking * (G j₀) ^ 2 := by
       unfold cost excessLevelCostFromTab; dsimp only
-      rw [hsync0, (hzero_hi r).1, (hzero_hi r).2]; simp [G]
-    have hnn_j0 : 0 ≤ unifiedExcessLinearWeight p tgtLat * G j₀ + p.weights.tracking * (G j₀) ^ 2 :=
+      rw [hsync0, zero_mul, zero_add, (hzero_hi r).1, (hzero_hi r).2]; simp [G]
+    have h4 : 0 ≤ unifiedExcessLinearWeight p tgtLat * G j₀
+        + p.weights.tracking * (G j₀) ^ 2 :=
       add_nonneg (mul_nonneg hlin_nn (hG_nn j₀)) (mul_nonneg htrk (sq_nonneg _))
     nlinarith
-  · set fM : Fin (gridSteps + 1) → ℝ := fun m => ∑ r' : Fin R, cost r' m (argminFin (cost r' m))
+  · set fM : Fin (latGrid + 1) → ℝ := fun m => ∑ r' : Fin R, cost r' m (argminFin (cost r' m))
     set mStar := argminFin fM
     set jStar := argminFin (cost r mStar)
     change G j₀ ≤ G (coupledIdx cost r)
-    have hEq : coupledIdx cost r = jStar := rfl
-    rw [hEq]
+    have hcr : coupledIdx cost r = jStar := rfl
+    rw [hcr]
     by_contra hlt
     have hj_lt : jStar.val < j₀.val := by
       by_contra hge; exact hlt (hG_mono (Nat.le_of_not_lt hge))
-    have hsum_le : fM mStar ≤ fM j₀ := argminFin_le fM j₀
-    have hfj0_le : fM j₀ ≤ (R : ℝ) * (unifiedExcessLinearWeight p tgtLat * G j₀
+    have hlo : p.weights.missed + p.weights.discontinuities ≤ fM mStar :=
+      (hcost_lo_ge mStar jStar hj_lt).trans (by
+        dsimp only [fM]
+        exact Finset.single_le_sum (f := fun r' => cost r' mStar (argminFin (cost r' mStar)))
+          (fun r' _ => hcost_nn r' mStar _) (Finset.mem_univ r))
+    have hhi : fM mStar ≤ (R : ℝ) * (unifiedExcessLinearWeight p tgtLat * G j₀
         + p.weights.tracking * (G j₀) ^ 2) := by
-      calc fM j₀ ≤ ∑ r' : Fin R, cost r' j₀ j₀ := Finset.sum_le_sum fun r' _ => argminFin_le _ j₀
+      calc fM mStar ≤ fM j₀ := argminFin_le fM j₀
+        _ ≤ ∑ r' : Fin R, cost r' j₀ j₀ := Finset.sum_le_sum fun r' _ => argminFin_le _ j₀
         _ = (R : ℝ) * (unifiedExcessLinearWeight p tgtLat * G j₀
               + p.weights.tracking * (G j₀) ^ 2) := by
-              simp only [hcost_hi, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
-                nsmul_eq_mul]
-    have hsingle := Finset.single_le_sum
-      (f := fun r' => cost r' mStar (argminFin (cost r' mStar)))
-      (fun r' _ => hcost_nn r' mStar _) (Finset.mem_univ r)
-    have hlo := hcost_lo_ge mStar jStar hj_lt
+              simp [hcost_hi]; ring
     linarith
 
-/-- **Deterministic `R = 2` sync-equality ERM theorem (`chooseWindowExcess_sync_eq_of_dominant`):**
-on a 2-speaker deployment with `4 ≤ p.maxLat` and zero unrecovered / zero tail above `j_hi` on
-both speakers, if `(1 / 2) * p.weights.sync * (1 / 2000)^2` strictly exceeds the 2-speaker
-linear + tracking cost at `j_hi`, then `chooseWindowExcess` selects the **exact same excess** on
-both speakers (`chooseWindowExcess 0 = chooseWindowExcess 1`)! -/
-theorem chooseWindowExcess_sync_eq_of_dominant (p : ProtocolParams ℝ) (hM : 4 ≤ p.maxLat)
+/-- **Parametric `R = 2` sync-equality ERM theorem (`chooseWindowExcess_sync_eq_of_dominant`):**
+for `R = 2` speakers and any `latGrid : ℕ+`, `0 < p.maxLat`, if `j_hi` achieves zero loss on
+both speakers and `(1 / 2) * p.weights.sync * (p.maxLat / latGrid ^ 2) ^ 2` strictly exceeds
+the 2-speaker linear + tracking cost at `j_hi`, then `chooseWindowExcess` selects the **exact same
+excess** on both speakers (`chooseWindowExcess 0 = chooseWindowExcess 1`)! -/
+theorem chooseWindowExcess_sync_eq_of_dominant (latGrid : ℕ+) (p : ProtocolParams ℝ)
+    (hM : 0 < p.maxLat)
     (htrk : 0 ≤ p.weights.tracking) (hlat : 0 ≤ p.weights.latency) (hsync : 0 < p.weights.sync)
     (hmis : 0 ≤ p.weights.missed) (hdisc : 0 ≤ p.weights.discontinuities) (tgtLat : ℝ)
-    (winStats : Fin 2 → SpeakerStats) (j_hi : Fin (gridSteps + 1))
+    (winStats : Fin 2 → SpeakerStats) (j_hi : Fin (latGrid + 1))
     (hzero_hi : ∀ r' : Fin 2, (winStats r').unrecovered = 0
       ∧ (suffixStrictSums (winStats r').counts).getD j_hi.val 0 = 0)
-    (hdom : 2 * (unifiedExcessLinearWeight p tgtLat * unifiedLatencyGrid p.maxLat j_hi
-        + p.weights.tracking * (unifiedLatencyGrid p.maxLat j_hi) ^ 2)
-      < (1 / 2) * p.weights.sync * (1 / 2000 : ℝ) ^ 2) :
-    chooseWindowExcess p tgtLat winStats 0 = chooseWindowExcess p tgtLat winStats 1 := by
-  set G := unifiedLatencyGrid p.maxLat
+    (hdom : 2 * (unifiedExcessLinearWeight p tgtLat * unifiedLatencyGrid latGrid p.maxLat j_hi
+        + p.weights.tracking * (unifiedLatencyGrid latGrid p.maxLat j_hi) ^ 2)
+      < (1 / 2) * p.weights.sync * (p.maxLat / ((latGrid : ℕ) : ℝ) ^ 2) ^ 2) :
+    chooseWindowExcess latGrid p tgtLat winStats 0
+      = chooseWindowExcess latGrid p tgtLat winStats 1 := by
+  set G := unifiedLatencyGrid latGrid p.maxLat
   set aboveTab := fun r' => suffixStrictSums (winStats r').counts
-  set cost := excessLevelCostFromTab p tgtLat winStats aboveTab
-  have hM0 : 0 ≤ p.maxLat := by linarith
-  have hG_nn : ∀ j, 0 ≤ G j := unifiedLatencyGrid_nonneg hM0
+  set cost := excessLevelCostFromTab latGrid p tgtLat winStats aboveTab
+  have hG_nn : ∀ j, 0 ≤ G j := unifiedLatencyGrid_nonneg latGrid hM.le
   have hlin_nn : 0 ≤ unifiedExcessLinearWeight p tgtLat := by
     unfold unifiedExcessLinearWeight; split_ifs; exact hlat; exact le_max_left _ _
   have hcost_sync_le : ∀ r' m j, p.weights.sync * (G j - G m) ^ 2 ≤ cost r' m j := fun r' m j => by
@@ -2373,7 +2455,7 @@ theorem chooseWindowExcess_sync_eq_of_dominant (p : ProtocolParams ℝ) (hM : 4 
     rw [(hzero_hi r').1, (hzero_hi r').2]; simp [G]
   unfold chooseWindowExcess
   rw [ite_eq_right hsync.ne']
-  set fM : Fin (gridSteps + 1) → ℝ := fun m => ∑ r' : Fin 2, cost r' m (argminFin (cost r' m))
+  set fM : Fin (latGrid + 1) → ℝ := fun m => ∑ r' : Fin 2, cost r' m (argminFin (cost r' m))
   set mStar := argminFin fM
   set j0 := argminFin (cost 0 mStar)
   set j1 := argminFin (cost 1 mStar)
@@ -2383,14 +2465,15 @@ theorem chooseWindowExcess_sync_eq_of_dominant (p : ProtocolParams ℝ) (hM : 4 
   rw [h0, h1]
   by_contra hne
   have hjne : j0 ≠ j1 := fun h => hne (congrArg G h)
-  have hgap := unifiedLatencyGrid_abs_sub_ge_of_ne hM hjne
-  have hsq_gap : (1 / 2000 : ℝ) ^ 2 ≤ (G j0 - G j1) ^ 2 := by
-    have h1 : |(1 / 2000 : ℝ)| ≤ |G j0 - G j1| := by
-      rw [abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2000)]; exact hgap
+  have hgap := unifiedLatencyGrid_abs_sub_ge_of_ne latGrid hM hjne
+  have hsq_gap : (p.maxLat / ((latGrid : ℕ) : ℝ) ^ 2) ^ 2 ≤ (G j0 - G j1) ^ 2 := by
+    have h1 : |p.maxLat / ((latGrid : ℕ) : ℝ) ^ 2| ≤ |G j0 - G j1| := by
+      rw [abs_of_nonneg (by positivity)]; exact hgap
     exact sq_le_sq.mpr h1
   have hquad : (1 / 2 : ℝ) * (G j0 - G j1) ^ 2 ≤ (G j0 - G mStar) ^ 2 + (G j1 - G mStar) ^ 2 := by
     nlinarith [sq_nonneg ((G j0 - G mStar) + (G j1 - G mStar))]
-  have hsum_lo : (1 / 2) * p.weights.sync * (1 / 2000 : ℝ) ^ 2 ≤ fM mStar := by
+  have hsum_lo :
+      (1 / 2) * p.weights.sync * (p.maxLat / ((latGrid : ℕ) : ℝ) ^ 2) ^ 2 ≤ fM mStar := by
     have hsum_exp : fM mStar = cost 0 mStar j0 + cost 1 mStar j1 := by
       dsimp only [fM]; exact Fin.sum_univ_two _
     rw [hsum_exp]
@@ -2409,4 +2492,3 @@ theorem chooseWindowExcess_sync_eq_of_dominant (p : ProtocolParams ℝ) (hM : 4 
 end DeterministicErmBounds
 
 end Unisono.Solutions.Adaptive.Unified
-

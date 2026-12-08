@@ -1182,20 +1182,20 @@ theorem accruedFrames_tailSplit_longRun_le (dep : Deployment H R)
 (`unifiedSolution_localized_missed_pt_le`). -/
 theorem unifiedSolution_localized_missed_pt_le (dep : Deployment H R)
     (hR : 0 < R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2)
-    {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (Good : UnifiedSpace H R → Fin R → ℕ → Prop) [∀ p r, DecidablePred (Good p r)]
     {L_good : ℝ} (hLg : 0 ≤ L_good)
     (hgood_play : ∀ p r k, Good p r k →
       let w := unifiedWorld dep p
-      let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+      let plays := (unifiedSolution dep lookahead c u knobs).plays w lookahead
       ∃ x, plays r k = some x ∧ (w.speaker r).out k - w.captured x ≤ L_good)
     (p : UnifiedSpace H R) (T : Time) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     let s₀ := Real.exp maxClockLogRate / dep.rate
     let M_b := 2 + 2 * (Real.exp (2 * maxClockLogRate) - 1 + u)
     let C_good := dep.rate * Real.exp maxClockLogRate * (L_good + s₀)
     let C_hard := dep.rate * Real.exp maxClockLogRate
-      * (unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow + s₀)
+      * (unifiedHardLatencyCap dep lookahead c u knobs + s₀)
     (unifiedWorld dep p).accruedOutputs
         (fun r k => (missedAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
       ≤ ENNReal.ofReal M_b * (unifiedWorld dep p).accruedOutputs
@@ -1205,11 +1205,11 @@ theorem unifiedSolution_localized_missed_pt_le (dep : Deployment H R)
         + ENNReal.ofReal (2 * C_hard) := by
   intro σ s₀ M_b C_good C_hard
   set A := Real.exp (2 * maxClockLogRate)
-  set L_hard := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+  set L_hard := unifiedHardLatencyCap dep lookahead c u knobs
   have hu1 : u < 1 := by linarith
   have hA1 : 1 ≤ A := Real.one_le_exp (by unfold maxClockLogRate; norm_num)
   have hs0 : 0 ≤ s₀ := div_nonneg (Real.exp_pos _).le dep.rate_pos.le
-  have hLh : 0 ≤ L_hard := (unifiedHardLatencyCap_pos dep lookahead c u ha ermWindow).le
+  have hLh : 0 ≤ L_hard := (unifiedHardLatencyCap_pos dep lookahead c u hk).le
   have hCg : 0 ≤ C_good := mul_nonneg (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le) (by linarith)
   have hCh : 0 ≤ C_hard := mul_nonneg (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le) (by linarith)
   have hMb : 0 ≤ M_b := by dsimp only [M_b]; linarith
@@ -1246,24 +1246,24 @@ theorem unifiedSolution_localized_missed_pt_le (dep : Deployment H R)
     rw [htsum_eq, htsum_eq, htsum_eq]
     have hloc := localized_sum_missedAt_le (plays := plays r) (Good := Good p r)
       hu0 hu1 hA1 hCg hCh
-      (fun k x y hx hy => unifiedSolution_adj_step dep lookahead c hu0 adaptTime ermWindow w
+      (fun k x y hx hy => unifiedSolution_adj_step dep lookahead c hu0 knobs w
         lookahead r hx hy)
-      (fun j k x y hlt hx hy => unifiedSolution_plays_gap_step dep lookahead c hu0 hu adaptTime
-        ermWindow w lookahead r hlt hx hy)
+      (fun j k x y hlt hx hy =>
+        unifiedSolution_plays_gap_step dep lookahead c hu0 hu knobs w lookahead r hlt hx hy)
       (fun k hk => let ⟨x, hx, _⟩ := hgood_play p r k hk; ⟨x, hx⟩)
       (fun g k xg xk hgk hGg _ hxg hxk => by
         obtain ⟨xg', hxg', hlag_g⟩ := hgood_play p r g hGg
         change plays r g = some xg' at hxg'
         rw [hxg] at hxg'; obtain rfl := Option.some.inj hxg'
         obtain ⟨_, hlag_k, _, _⟩ :=
-          unifiedSolution_played_sample_lag_bounds dep lookahead c u ha ermWindow p r hxk
+          unifiedSolution_played_sample_lag_bounds dep lookahead c u hk p r hxk
         exact unifiedWorld_played_pos_sub_le dep p r hgk.le
           (codedSolution_plays_nonneg _ _ _ r g hxg) (by linarith) hlag_g hlag_k)
       (fun j k xj xk hjk hxj hxk => by
         obtain ⟨hxj0, _, _, hlag_j⟩ :=
-          unifiedSolution_played_sample_lag_bounds dep lookahead c u ha ermWindow p r hxj
+          unifiedSolution_played_sample_lag_bounds dep lookahead c u hk p r hxj
         obtain ⟨_, hlag_k, _, _⟩ :=
-          unifiedSolution_played_sample_lag_bounds dep lookahead c u ha ermWindow p r hxk
+          unifiedSolution_played_sample_lag_bounds dep lookahead c u hk p r hxk
         exact unifiedWorld_played_pos_sub_le dep p r hjk hxj0 (by linarith) hlag_j hlag_k) K
     have hB_cast : (∑ k ∈ Finset.range K, if ¬ Good p r k then (1 : ℝ≥0∞) else 0)
         = ENNReal.ofReal (((Finset.range K).filter fun k => ¬ Good p r k).card : ℝ) := by
@@ -1312,13 +1312,13 @@ theorem unifiedSolution_localized_missed_pt_le (dep : Deployment H R)
 on `UnifiedSpace H R`, completely eliminating the `(exp(2κ) - 1 + u) * dep.rate` phantom term! -/
 theorem unifiedSolution_localized_missed_longRun_le (dep : Deployment H R)
     (hR : 0 < R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2)
-    {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (μ : Measure (UnifiedSpace H R)) [IsProbabilityMeasure μ]
     (Good : UnifiedSpace H R → Fin R → ℕ → Prop) [∀ p r, DecidablePred (Good p r)]
     {L_good β_rate γ_rate : ℝ} (hLg : 0 ≤ L_good) (hβ : 0 ≤ β_rate) (hγ : 0 ≤ γ_rate)
     (hgood_play : ∀ p r k, Good p r k →
       let w := unifiedWorld dep p
-      let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+      let plays := (unifiedSolution dep lookahead c u knobs).plays w lookahead
       ∃ x, plays r k = some x ∧ (w.speaker r).out k - w.captured x ≤ L_good)
     (hm_B : ∀ T : Time, Measurable fun p : UnifiedSpace H R =>
       (unifiedWorld dep p).accruedOutputs (fun r k => if ¬ Good p r k then (1 : ℝ≥0∞) else 0) T)
@@ -1327,7 +1327,7 @@ theorem unifiedSolution_localized_missed_longRun_le (dep : Deployment H R)
     (hE_rate : longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedOutputs
         (fun r k => if Good p r k ∧ 0 < k ∧ ¬ Good p r (k - 1) then (1 : ℝ≥0∞) else 0) T ∂μ)
         ≤ ENNReal.ofReal γ_rate) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedOutputs
         (fun r k => (missedAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T ∂μ)
       ≤ ENNReal.ofReal ((2 + 2 * (Real.exp (2 * maxClockLogRate) - 1 + u)) * β_rate
@@ -1338,7 +1338,7 @@ theorem unifiedSolution_localized_missed_longRun_le (dep : Deployment H R)
   set s₀ := Real.exp maxClockLogRate / dep.rate
   set C_good := dep.rate * Real.exp maxClockLogRate * (L_good + s₀)
   set C_hard := dep.rate * Real.exp maxClockLogRate
-    * (unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow + s₀)
+    * (unifiedHardLatencyCap dep lookahead c u knobs + s₀)
   set M_b := 2 + 2 * (A - 1 + u)
   have hA1 : 1 ≤ A := Real.one_le_exp (by unfold maxClockLogRate; norm_num)
   have hs0 : 0 ≤ s₀ := div_nonneg (Real.exp_pos _).le dep.rate_pos.le
@@ -1352,7 +1352,7 @@ theorem unifiedSolution_localized_missed_longRun_le (dep : Deployment H R)
           (fun r k => if Good p r k ∧ 0 < k ∧ ¬ Good p r (k - 1) then (1 : ℝ≥0∞) else 0) T ∂μ
         + ENNReal.ofReal (2 * C_hard) := fun T => by
     refine (lintegral_mono (μ := μ) fun p =>
-      unifiedSolution_localized_missed_pt_le dep hR lookahead c hu0 hu ha ermWindow Good hLg
+      unifiedSolution_localized_missed_pt_le dep hR lookahead c hu0 hu hk Good hLg
         hgood_play p T).trans_eq ?_
     have hm_Mb : Measurable fun p : UnifiedSpace H R =>
         ENNReal.ofReal M_b * (unifiedWorld dep p).accruedOutputs
@@ -1418,20 +1418,20 @@ theorem measurable_badFrames_indicator (dep : Deployment H R)
 /-- Pointwise hard latency bounds for `unifiedSolution` on `UnifiedWorld` (combining sample lag
 bounds with the frame-latency bridge). -/
 theorem unifiedSolution_frame_latency_hard_bounds (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (lookahead : ℕ+) (c : Weights) (u : ℝ) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (p : UnifiedSpace H R) (r : Fin R) (n : ℕ) {l : ℝ}
     (hl : (unifiedWorld dep p).latency
-      ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays (unifiedWorld dep p) lookahead)
+      ((unifiedSolution dep lookahead c u knobs).plays (unifiedWorld dep p) lookahead)
       r n = some l) :
     -(4 * Real.exp maxClockLogRate / dep.rate) ≤ l
-      ∧ l ≤ unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+      ∧ l ≤ unifiedHardLatencyCap dep lookahead c u knobs
             + 3 * Real.exp maxClockLogRate / dep.rate := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   obtain ⟨k, x, _, hxk, hdiff⟩ := unifiedWorld_latency_sub_sampleLag_le dep p
     (fun r' k' x' hx' => codedSolution_plays_nonneg σ (unifiedWorld dep p) lookahead r' k' hx')
     r n hl
   obtain ⟨_, hlo, _, hhi⟩ :=
-    unifiedSolution_played_sample_lag_bounds dep lookahead c u ha ermWindow p r hxk
+    unifiedSolution_played_sample_lag_bounds dep lookahead c u hk p r hxk
   have hd := abs_le.mp hdiff
   have h1 : 3 * Real.exp maxClockLogRate / dep.rate + Real.exp maxClockLogRate / dep.rate
       = 4 * Real.exp maxClockLogRate / dep.rate := by ring
@@ -1439,43 +1439,43 @@ theorem unifiedSolution_frame_latency_hard_bounds (dep : Deployment H R)
 
 /-- Unconditional hard `syncCost` bound for `unifiedSolution` on `UnifiedWorld`. -/
 theorem unifiedSolution_syncCost_hard_le (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (lookahead : ℕ+) (c : Weights) (u : ℝ) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (p : UnifiedSpace H R) (n : ℕ) :
     (unifiedWorld dep p).syncCost
-      ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays (unifiedWorld dep p) lookahead)
+      ((unifiedSolution dep lookahead c u knobs).plays (unifiedWorld dep p) lookahead)
       n
       ≤ ENNReal.ofReal (((R - 1 : ℕ) : ℝ) / (2 * (R : ℝ))
-          * (unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+          * (unifiedHardLatencyCap dep lookahead c u knobs
               + 7 * Real.exp maxClockLogRate / dep.rate) ^ 2) := by
   refine world_syncCost_le_of_pair_le _ _ n fun r₁ r₂ l₁ l₂ h1 h2 => ?_
-  have hb1 := unifiedSolution_frame_latency_hard_bounds dep lookahead c u ha ermWindow p r₁ n h1
-  have hb2 := unifiedSolution_frame_latency_hard_bounds dep lookahead c u ha ermWindow p r₂ n h2
+  have hb1 := unifiedSolution_frame_latency_hard_bounds dep lookahead c u hk p r₁ n h1
+  have hb2 := unifiedSolution_frame_latency_hard_bounds dep lookahead c u hk p r₂ n h2
   have h7 : 3 * Real.exp maxClockLogRate / dep.rate + 4 * Real.exp maxClockLogRate / dep.rate
       = 7 * Real.exp maxClockLogRate / dep.rate := by ring
   exact abs_le.mpr ⟨by linarith, by linarith⟩
 
 /-- Unconditional hard `latencyCost` bound for `unifiedSolution` on `UnifiedWorld`. -/
 theorem unifiedSolution_latencyCost_hard_le (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (lookahead : ℕ+) (c : Weights) (u : ℝ) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (p : UnifiedSpace H R) (n : ℕ) :
     (unifiedWorld dep p).latencyCost
-      ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays (unifiedWorld dep p) lookahead)
+      ((unifiedSolution dep lookahead c u knobs).plays (unifiedWorld dep p) lookahead)
       n
-      ≤ ENNReal.ofReal (unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+      ≤ ENNReal.ofReal (unifiedHardLatencyCap dep lookahead c u knobs
           + 3 * Real.exp maxClockLogRate / dep.rate) :=
   world_latencyCost_le_of_le _ _ n fun r _ hl =>
-    (unifiedSolution_frame_latency_hard_bounds dep lookahead c u ha ermWindow p r n hl).2
+    (unifiedSolution_frame_latency_hard_bounds dep lookahead c u hk p r n hl).2
 
 /-- Pointwise measurable localized discontinuity bound for `unifiedSolution`. -/
 theorem unifiedSolution_localized_disc_pt_le (dep : Deployment H R)
     (hR : 0 < R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    (adaptTime : ℝ) (ermWindow : ℕ)
+    (knobs : UnifiedKnobs ℝ)
     (Good : UnifiedSpace H R → Fin R → ℕ → Prop) [∀ p r, DecidablePred (Good p r)]
     (hgood_play : ∀ p r k, Good p r k →
-      ∃ x, (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+      ∃ x, (unifiedSolution dep lookahead c u knobs).plays
         (unifiedWorld dep p) lookahead r k = some x)
     (p : UnifiedSpace H R) (T : Time) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     (unifiedWorld dep p).accruedOutputs
         (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
       ≤ (unifiedWorld dep p).accruedOutputs
@@ -1513,7 +1513,7 @@ theorem unifiedSolution_localized_disc_pt_le (dep : Deployment H R)
         exact Finset.sum_congr rfl fun k hk => ite_eq_left (hK_lt k (Finset.mem_range.mp hk))
     rw [htsum_eq, htsum_eq, htsum_eq]
     have hloc := localized_sum_discontinuityAt_le (plays := plays r) (Good := Good p r) hu1
-      (fun k x y hx hy => unifiedSolution_adj_step dep lookahead c hu0 adaptTime ermWindow w
+      (fun k x y hx hy => unifiedSolution_adj_step dep lookahead c hu0 knobs w
         lookahead r hx hy)
       (fun k hk => hgood_play p r k hk) K
     have hlhs : (∑ k ∈ Finset.range K, (discontinuityAt (plays r) k : ℝ≥0∞))
@@ -1546,12 +1546,12 @@ theorem unifiedSolution_localized_disc_pt_le (dep : Deployment H R)
 polymorphic over ANY probability measure `μ` on `UnifiedSpace H R`. -/
 theorem unifiedSolution_localized_disc_longRun_le (dep : Deployment H R)
     (hR : 0 < R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    (adaptTime : ℝ) (ermWindow : ℕ)
+    (knobs : UnifiedKnobs ℝ)
     (μ : Measure (UnifiedSpace H R)) [IsProbabilityMeasure μ]
     (Good : UnifiedSpace H R → Fin R → ℕ → Prop) [∀ p r, DecidablePred (Good p r)]
     {β_rate γ_rate : ℝ} (hβ : 0 ≤ β_rate) (hγ : 0 ≤ γ_rate)
     (hgood_play : ∀ p r k, Good p r k →
-      ∃ x, (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+      ∃ x, (unifiedSolution dep lookahead c u knobs).plays
         (unifiedWorld dep p) lookahead r k = some x)
     (hm_B : ∀ T : Time, Measurable fun p : UnifiedSpace H R =>
       (unifiedWorld dep p).accruedOutputs (fun r k => if ¬ Good p r k then (1 : ℝ≥0∞) else 0) T)
@@ -1560,7 +1560,7 @@ theorem unifiedSolution_localized_disc_longRun_le (dep : Deployment H R)
     (hE_rate : longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedOutputs
         (fun r k => if Good p r k ∧ 0 < k ∧ ¬ Good p r (k - 1) then (1 : ℝ≥0∞) else 0) T ∂μ)
         ≤ ENNReal.ofReal γ_rate) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedOutputs
         (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T ∂μ)
       ≤ ENNReal.ofReal (β_rate + γ_rate) := by
@@ -1573,7 +1573,7 @@ theorem unifiedSolution_localized_disc_longRun_le (dep : Deployment H R)
           (fun r k => if Good p r k ∧ 0 < k ∧ ¬ Good p r (k - 1) then (1 : ℝ≥0∞) else 0) T ∂μ
         + 1 := fun T => by
     refine (lintegral_mono (μ := μ) fun p =>
-      unifiedSolution_localized_disc_pt_le dep hR lookahead c hu0 hu1 adaptTime ermWindow Good
+      unifiedSolution_localized_disc_pt_le dep hR lookahead c hu0 hu1 knobs Good
         hgood_play p T).trans_eq ?_
     rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, one_mul,
       lintegral_add_left (hm_B T)]
@@ -1591,10 +1591,10 @@ theorem unifiedSolution_localized_disc_longRun_le (dep : Deployment H R)
 
 omit [DecidableEq H] in
 private theorem unifiedContPaceCap_nonneg (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    {u : ℝ} (hu0 : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ) :
-    0 ≤ unifiedContPaceCap dep lookahead c u adaptTime ermWindow := by
+    {u : ℝ} (hu0 : 0 ≤ u) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) :
+    0 ≤ unifiedContPaceCap dep lookahead c u knobs := by
   dsimp only [unifiedContPaceCap]
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+  set up := paramsOfDeployment dep lookahead c u knobs
   have hg : 0 ≤ up.base.gain ∧ 0 ≤ up.base.gainE := by
     dsimp only [up, paramsOfDeployment, deriveUnifiedParams,
       UnifiedConfig.ofDeployment, deriveLqrGains]
@@ -1622,7 +1622,8 @@ private theorem unifiedContPaceCap_nonneg (dep : Deployment H R) (lookahead : �
         _ = y0 := Real.sqrt_sq hy0
     have hd0 : 0 ≤ (y0 - Real.sqrt (a2 * y0)) / 2 := by linarith
     exact ⟨mul_nonneg hd0 (Real.sqrt_nonneg _), mul_nonneg ha2 hd0⟩
-  exact add_nonneg (mul_nonneg hg.2 (add_nonneg (add_nonneg dep.rate_pos.le zero_le_one)
+  exact add_nonneg (mul_nonneg hg.2 (add_nonneg (add_nonneg
+      (by nlinarith [hk.clampDur_nonneg, dep.rate_pos]) zero_le_one)
     (mul_nonneg (Nat.cast_nonneg _) hu0))) (mul_nonneg hg.1 hu0)
 
 omit [DecidableEq H] in
@@ -1647,9 +1648,9 @@ private theorem measurable_maxDevWanderLipSq (dep : Deployment H R) :
 
 /-- Tight roughness rate parameterized by a hyperparameter-measure wander bound `W_lip` and
 localized bad-sample / excursion rates `β_rate`, `γ_rate`. -/
-def unifiedSliceRoughRate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ)
-    (ermWindow : ℕ) (W_lip β_rate γ_rate : ℝ) : ℝ :=
-  let cp := unifiedContPaceCap dep lookahead c u adaptTime ermWindow
+def unifiedSliceRoughRate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u : ℝ)
+    (knobs : UnifiedKnobs ℝ) (W_lip β_rate γ_rate : ℝ) : ℝ :=
+  let cp := unifiedContPaceCap dep lookahead c u knobs
   let rOut := dep.rate * Real.exp maxClockLogRate
   let c1 := 2 * dep.rate * Real.exp (5 * maxClockLogRate) * cp ^ 2
   let c2 := 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate) / dep.rate
@@ -1664,7 +1665,7 @@ integrating! -/
 theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
     (dep : Deployment H R) (hR : 0 < R) (lookahead : ℕ+) (c : Weights)
     {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2)
-    {adaptTime : ℝ} (hAT : 0 < adaptTime) (ermWindow : ℕ)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (ν : Measure (HyperSpace H R)) [IsProbabilityMeasure ν]
     -- Wander Lipschitz moment on `ν`
     {W_lip : ℝ} (hW : 0 ≤ W_lip)
@@ -1675,7 +1676,7 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
     {L_good β_rate γ_rate : ℝ} (hLg : 0 ≤ L_good) (hβ : 0 ≤ β_rate) (hγ : 0 ≤ γ_rate)
     (hgoodO_play : ∀ p r k, GoodO p r k →
       let w := unifiedWorld dep p
-      let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+      let plays := (unifiedSolution dep lookahead c u knobs).plays w lookahead
       ∃ x, plays r k = some x ∧ (w.speaker r).out k - w.captured x ≤ L_good)
     (hm_BO : ∀ T : Time, Measurable fun p : UnifiedSpace H R =>
       (unifiedWorld dep p).accruedOutputs (fun r k => if ¬ GoodO p r k then (1 : ℝ≥0∞) else 0) T)
@@ -1693,11 +1694,11 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
     {ε_sync F_sync r_sync : ℝ} (hεs : 0 ≤ ε_sync) (hFs : 0 ≤ F_sync) (hrs : 0 ≤ r_sync)
     (hgood_sync : ∀ p n, GoodSync p n →
       (unifiedWorld dep p).syncCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal ε_sync)
     (hbad_sync : ∀ p n, ¬ GoodSync p n →
       (unifiedWorld dep p).syncCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal F_sync)
     (hm_sync : ∀ T : Time, Measurable fun p : UnifiedSpace H R =>
       ∑' n : ℕ, if (unifiedWorld dep p).source.capture n < T ∧ ¬ GoodSync p n
@@ -1710,11 +1711,11 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
     {ε_lat F_lat r_lat : ℝ} (hεl : 0 ≤ ε_lat) (hFl : 0 ≤ F_lat) (hrl : 0 ≤ r_lat)
     (hgood_lat : ∀ p n, GoodLat p n →
       (unifiedWorld dep p).latencyCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal ε_lat)
     (hbad_lat : ∀ p n, ¬ GoodLat p n →
       (unifiedWorld dep p).latencyCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal F_lat)
     (hm_lat : ∀ T : Time, Measurable fun p : UnifiedSpace H R =>
       ∑' n : ℕ, if (unifiedWorld dep p).source.capture n < T ∧ ¬ GoodLat p n
@@ -1729,11 +1730,11 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
     {E_trk : ℝ≥0∞}
     (hgood_trk : ∀ p n, GoodTrk p n →
       (unifiedWorld dep p).trackingCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal ε_trk)
     (hbad_trk : ∀ p n, ¬ GoodTrk p n →
       (unifiedWorld dep p).trackingCost
-        ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        ((unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead) n ≤ ENNReal.ofReal F_trk + T_trk p n)
     (hm_trk : ∀ T : Time, Measurable fun p : UnifiedSpace H R =>
       ∑' n : ℕ, if (unifiedWorld dep p).source.capture n < T ∧ ¬ GoodTrk p n
@@ -1745,7 +1746,7 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
           then (1 : ℝ≥0∞) else 0 ∂(ν.prod dynMeasure)) ≤ ENNReal.ofReal r_trk)
     (hextra_trk : longRun (fun T => ∫⁻ p,
         (unifiedWorld dep p).accruedFrames (T_trk p) T ∂(ν.prod dynMeasure)) ≤ E_trk) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     let s₀ := Real.exp maxClockLogRate / dep.rate
     let M_b := 2 + 2 * (Real.exp (2 * maxClockLogRate) - 1 + u)
     let C_good := dep.rate * Real.exp maxClockLogRate * (L_good + s₀)
@@ -1754,29 +1755,28 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
         + (c.latency : ℝ≥0∞) * ENNReal.ofReal (ε_lat + F_lat * s₀ * r_lat)
         + (c.tracking : ℝ≥0∞) * (ENNReal.ofReal (ε_trk + F_trk * s₀ * r_trk) + E_trk)
         + (c.roughness : ℝ≥0∞) * ENNReal.ofReal
-            (unifiedSliceRoughRate dep lookahead c u adaptTime ermWindow W_lip β_rate γ_rate)
+            (unifiedSliceRoughRate dep lookahead c u knobs W_lip β_rate γ_rate)
         + (c.missed : ℝ≥0∞) * ENNReal.ofReal (M_b * β_rate + C_good * γ_rate)
         + (c.discontinuities : ℝ≥0∞) * ENNReal.ofReal (β_rate + γ_rate) := by
   intro σ s₀ M_b C_good
   set μ : Measure (UnifiedSpace H R) := ν.prod dynMeasure
   have : IsProbabilityMeasure μ := Measure.prod.instIsProbabilityMeasure ν dynMeasure
   have hu1 : u < 1 := by linarith
-  have ha : 0 ≤ adaptTime := hAT.le
   have hs0 : 0 ≤ s₀ := div_nonneg (Real.exp_pos _).le dep.rate_pos.le
   have hA1 : 1 ≤ Real.exp (2 * maxClockLogRate) :=
     Real.one_le_exp (by unfold maxClockLogRate; norm_num)
   have hMb : 0 ≤ M_b := by dsimp only [M_b]; linarith
   have hCg : 0 ≤ C_good := mul_nonneg (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le) (by linarith)
   set C_hard := dep.rate * Real.exp maxClockLogRate
-    * (unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow + s₀)
+    * (unifiedHardLatencyCap dep lookahead c u knobs + s₀)
   -- Setup roughness pointwise measurable envelope
   set rOut := dep.rate * Real.exp maxClockLogRate
-  set cp := unifiedContPaceCap dep lookahead c u adaptTime ermWindow
+  set cp := unifiedContPaceCap dep lookahead c u knobs
   set c1 : ℝ := 2 * dep.rate * Real.exp (5 * maxClockLogRate) * cp ^ 2
   set c2 : ℝ := 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate) / dep.rate
   set cJ : ℝ := unifiedJumpRoughCap dep u
   have hrOut_nn : 0 ≤ rOut := mul_nonneg dep.rate_pos.le (Real.exp_pos _).le
-  have hcp_nn : 0 ≤ cp := unifiedContPaceCap_nonneg dep lookahead c hu0 adaptTime ermWindow
+  have hcp_nn : 0 ≤ cp := unifiedContPaceCap_nonneg dep lookahead c hu0 hk
   have hc1_nn : 0 ≤ c1 := by have hrp := dep.rate_pos; dsimp only [c1]; positivity
   have hc2_nn : 0 ≤ c2 := by have hrp := dep.rate_pos; dsimp only [c2]; positivity
   have hcJ_nn : 0 ≤ cJ := by
@@ -1850,13 +1850,13 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
       (unifiedWorld dep p).accruedOutputs
         (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
       ≤ G6 T p := fun T p =>
-    unifiedSolution_localized_disc_pt_le dep hR lookahead c hu0 hu1 adaptTime ermWindow GoodO
+    unifiedSolution_localized_disc_pt_le dep hR lookahead c hu0 hu1 knobs GoodO
       (fun p r k hk => let ⟨x, hx, _⟩ := hgoodO_play p r k hk; ⟨x, hx⟩) p T
   have hG5_pt : ∀ T p,
       (unifiedWorld dep p).accruedOutputs
         (fun r k => (missedAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
       ≤ G5 T p := fun T p =>
-    unifiedSolution_localized_missed_pt_le dep hR lookahead c hu0 hu ha ermWindow GoodO hLg
+    unifiedSolution_localized_missed_pt_le dep hR lookahead c hu0 hu hk GoodO hLg
       hgoodO_play p T
   have hG4_pt : ∀ T, 0 ≤ T → ∀ p,
       (unifiedWorld dep p).accruedOutputs
@@ -1865,9 +1865,9 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
     set w := unifiedWorld dep p
     set plays := σ.plays w lookahead
     have hsplit := unifiedWorld_accruedOutputs_roughness_split_le dep p hu0 hu1
-      (unifiedSolution_withinStep dep lookahead c hu0 adaptTime ermWindow w lookahead)
+      (unifiedSolution_withinStep dep lookahead c hu0 knobs w lookahead)
       (fun r k x y hx hy => by
-        have hstep := abs_le.mp (unifiedSolution_adj_step dep lookahead c hu0 adaptTime ermWindow
+        have hstep := abs_le.mp (unifiedSolution_adj_step dep lookahead c hu0 knobs
           w lookahead r hx hy)
         exact ⟨by linarith, by linarith⟩)
       (fun r k x hx => codedSolution_plays_nonneg σ w lookahead r k hx) T
@@ -1891,7 +1891,7 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
               refine ENNReal.ofReal_le_ofReal ?_
               rw [← sq_abs ((z - y) - (y - x))]
               exact pow_le_pow_left₀ (abs_nonneg _)
-                (unifiedSolution_cont_paceChange_le dep lookahead c hu0 hAT ermWindow p r
+                (unifiedSolution_cont_paceChange_le dep lookahead c hu0 hk p r
                   hx hy hz) 2
       · simp
     have h1 : ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate))
@@ -2059,7 +2059,7 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
     exact (longRun_add_le _ _).trans ((add_le_add ha1 ha2).trans_eq
       (ENNReal.ofReal_add hεt (mul_nonneg (mul_nonneg hFt hs0) hrt)).symm)
   have hL4 : longRun (fun T => ∫⁻ p, G4 T p ∂μ)
-      ≤ ENNReal.ofReal (unifiedSliceRoughRate dep lookahead c u adaptTime ermWindow W_lip β_rate
+      ≤ ENNReal.ofReal (unifiedSliceRoughRate dep lookahead c u knobs W_lip β_rate
           γ_rate) := by
     set fCont : Time → ℝ≥0∞ := fun T => ∫⁻ p : UnifiedSpace H R,
       (ENNReal.ofReal c1 + ENNReal.ofReal c2
@@ -2174,7 +2174,7 @@ theorem unifiedSolution_tailSplit_avgExpectedCost_le [Fintype H]
               ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans (mul_le_mul_right hBO_rate _))))
             ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans (mul_le_mul_right hEO_rate _))))
             (longRun_const_zero_ts _ ENNReal.ofReal_ne_top).le)
-      _ = ENNReal.ofReal (unifiedSliceRoughRate dep lookahead c u adaptTime ermWindow W_lip β_rate
+      _ = ENNReal.ofReal (unifiedSliceRoughRate dep lookahead c u knobs W_lip β_rate
             γ_rate) := by
           rw [add_zero, ← ENNReal.ofReal_mul hcJ_nn, ← ENNReal.ofReal_mul hcJ_nn,
             ← ENNReal.ofReal_add (mul_nonneg hC12_nn hrOut_nn) (mul_nonneg hcJ_nn hβ),

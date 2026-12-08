@@ -1448,41 +1448,43 @@ theorem devBlockSize_le_depMaxOutBlock (dep : Deployment H R) (r : Fin R) :
 /-- Deterministic per-step LQR pace-change cap on every continuous triple `(k, k + 1, k + 2)` of
 `unifiedSolution`, powered by `unifiedClampBlockTarget`'s `±rate / 2` anti-windup envelope. -/
 def unifiedContPaceCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) : ℝ :=
-  let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
-  p.gainE * (dep.rate + 1 + (depMaxOutBlock dep : ℝ) * u) + p.gain * u
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) : ℝ :=
+  let p := (paramsOfDeployment dep lookahead c u knobs).base
+  p.gainE * (2 * knobs.clampDur * dep.rate + 1 + (depMaxOutBlock dep : ℝ) * u) + p.gain * u
 
 /-- Physically tight long-run roughness rate for `unifiedSolution` given mute rate `μ`:
 combines the anti-windup continuous-triple pace-change bound (`O(1)` independent of sample rate),
 the `hyperMeasure` second moment of oscillator wander (`10⁻¹⁰` factor), and the discontinuity-only
 jump cap `unifiedJumpRoughCap dep u * (μ * rOut)`. -/
 def unifiedTightRoughRate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) (μ : ℝ) : ℝ :=
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) (μ : ℝ) : ℝ :=
   let rOut := dep.rate * Real.exp maxClockLogRate
-  let cp := unifiedContPaceCap dep lookahead c u adaptTime ermWindow
+  let cp := unifiedContPaceCap dep lookahead c u knobs
   (2 * dep.rate * Real.exp (5 * maxClockLogRate) * cp ^ 2
     + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
         * ((R : ℝ) / 10 ^ 10) / dep.rate) * rOut
     + unifiedJumpRoughCap dep u * (μ * rOut)
 
-private def blockTargetNotTooOld (rate maxLat : ℝ) (capRef : Option (ℕ × ℝ × ℝ)) (v : ℝ) : Prop :=
-  ∃ ref a b, capRef = some (ref, a, b) ∧ (ref : ℝ) ≤ v + (maxLat + 1) * rate
+private def blockTargetNotTooOld (rate maxLat ageSlack : ℝ) (capRef : Option (ℕ × ℝ × ℝ))
+    (v : ℝ) : Prop :=
+  ∃ ref a b, capRef = some (ref, a, b) ∧ (ref : ℝ) ≤ v + (maxLat + ageSlack) * rate
 
 open Classical in
-private def blockTargetAnchor (rate u maxLat : ℝ) (capRef : Option (ℕ × ℝ × ℝ))
+private def blockTargetAnchor (rate u maxLat ageSlack : ℝ) (capRef : Option (ℕ × ℝ × ℝ))
     (last : Option (ℕ × ℝ)) (first : ℕ) (rawTarget : ℕ → ℝ) : ℝ :=
   match last with
   | none => max 0 (rawTarget first)
   | some (kLast, xLast) =>
-      if first = kLast + 1 ∧ blockTargetNotTooOld rate maxLat capRef (xLast + 1 + u) then xLast + 1
+      if first = kLast + 1 ∧ blockTargetNotTooOld rate maxLat ageSlack capRef (xLast + 1 + u)
+      then xLast + 1
       else max (xLast + 1 + u) (max 0 (rawTarget first))
 
-private theorem unifiedClampBlockTarget_eq_max_min (rate u maxLat : ℝ)
+private theorem unifiedClampBlockTarget_eq_max_min (rate u maxLat ageSlack clampDur : ℝ)
     (capRef : Option (ℕ × ℝ × ℝ)) (last : Option (ℕ × ℝ)) (first : ℕ) (rawTarget : ℕ → ℝ) (j : ℕ) :
-    let pred := blockTargetAnchor rate u maxLat capRef last first rawTarget
+    let pred := blockTargetAnchor rate u maxLat ageSlack capRef last first rawTarget
       + ((j : ℝ) - (first : ℝ))
-    unifiedClampBlockTarget rate u maxLat capRef last first rawTarget j
-      = max (pred - rate / 2) (min (pred + rate / 2) (rawTarget j)) := by
+    unifiedClampBlockTarget rate u maxLat ageSlack clampDur capRef last first rawTarget j
+      = max (pred - clampDur * rate) (min (pred + clampDur * rate) (rawTarget j)) := by
   dsimp only
   unfold unifiedClampBlockTarget blockTargetAnchor blockTargetNotTooOld
   cases last with
@@ -1496,42 +1498,47 @@ private theorem unifiedClampBlockTarget_eq_max_min (rate u maxLat : ℝ)
         | some v => exact Or.inr ⟨v.1, v.2.1, v.2.2, rfl⟩
       · simp [hcap]
       · by_cases h1 : first = kLast + 1 <;>
-          by_cases h2 : (ref : ℝ) ≤ xLast + 1 + u + (maxLat + 1) * rate <;>
+          by_cases h2 : (ref : ℝ) ≤ xLast + 1 + u + (maxLat + ageSlack) * rate <;>
           simp [hcap, h1, h2]
 
-private theorem unifiedClampBlockTarget_abs_sub_le (rate u maxLat : ℝ)
+private theorem unifiedClampBlockTarget_abs_sub_le (rate u maxLat ageSlack clampDur : ℝ)
     (capRef : Option (ℕ × ℝ × ℝ)) (last : Option (ℕ × ℝ)) (first : ℕ) (rawTarget : ℕ → ℝ)
-    (hrate : 0 ≤ rate) (j : ℕ) :
-    |unifiedClampBlockTarget rate u maxLat capRef last first rawTarget j
-        - (blockTargetAnchor rate u maxLat capRef last first rawTarget
-          + ((j : ℝ) - (first : ℝ)))| ≤ rate / 2 := by
+    (hrate : 0 ≤ rate) (hclamp : 0 ≤ clampDur) (j : ℕ) :
+    |unifiedClampBlockTarget rate u maxLat ageSlack clampDur capRef last first rawTarget j
+        - (blockTargetAnchor rate u maxLat ageSlack capRef last first rawTarget
+          + ((j : ℝ) - (first : ℝ)))| ≤ clampDur * rate := by
   rw [unifiedClampBlockTarget_eq_max_min]
-  set pred := blockTargetAnchor rate u maxLat capRef last first rawTarget + ((j : ℝ) - (first : ℝ))
-  have hcap : 0 ≤ rate / 2 := by linarith
+  set pred := blockTargetAnchor rate u maxLat ageSlack capRef last first rawTarget
+    + ((j : ℝ) - (first : ℝ))
+  have hcap : 0 ≤ clampDur * rate := mul_nonneg hclamp hrate
   rw [abs_le]
   constructor
-  · have h1 : pred - rate / 2 ≤ max (pred - rate / 2) (min (pred + rate / 2) (rawTarget j)) :=
+  · have h1 : pred - clampDur * rate
+        ≤ max (pred - clampDur * rate) (min (pred + clampDur * rate) (rawTarget j)) :=
       le_max_left _ _
     linarith
-  · have h1 : max (pred - rate / 2) (min (pred + rate / 2) (rawTarget j)) ≤ pred + rate / 2 :=
+  · have h1 : max (pred - clampDur * rate) (min (pred + clampDur * rate) (rawTarget j))
+        ≤ pred + clampDur * rate :=
       max_le (by linarith) (min_le_left _ _)
     linarith
 
 private theorem playBlockPreState_antiWindup_inv (p : ProtocolParams ℝ)
-    (hu0 : 0 ≤ p.speedBound) (rate maxLat : ℝ) (hrate : 0 ≤ rate)
+    (hu0 : 0 ≤ p.speedBound) (rate maxLat ageSlack clampDur : ℝ) (hrate : 0 ≤ rate)
+    (hclamp : 0 ≤ clampDur)
     (capRef : Option (ℕ × ℝ × ℝ)) (guard : ℝ → Bool) (rawTarget : ℕ → ℝ)
     (last : Option (ℕ × ℝ)) (lqr : ℝ × ℝ) (first : ℕ)
     (hlast : ∀ kL xL, last = some (kL, xL) → kL < first ∧ 0 ≤ xL)
-    (hguard_old : ∀ x, guard x = true → blockTargetNotTooOld rate maxLat capRef x) :
-    let target := unifiedClampBlockTarget rate p.speedBound maxLat capRef last first rawTarget
-    let anchor := blockTargetAnchor rate p.speedBound maxLat capRef last first rawTarget
+    (hguard_old : ∀ x, guard x = true → blockTargetNotTooOld rate maxLat ageSlack capRef x) :
+    let target := unifiedClampBlockTarget rate p.speedBound maxLat ageSlack clampDur capRef last
+      first rawTarget
+    let anchor := blockTargetAnchor rate p.speedBound maxLat ageSlack capRef last first rawTarget
     ∀ m : ℕ,
       let acc := playBlockPreState p guard target last lqr first (first + m)
       (∀ j' y, acc.1 = some (j', y) →
         (j' < first → acc.1 = last)
         ∧ (first ≤ j' → j' < first + m
             ∧ |y - (anchor + ((j' : ℝ) - (first : ℝ)))|
-                ≤ rate / 2 + ((j' - first + 1 : ℕ) : ℝ) * p.speedBound)) := by
+                ≤ clampDur * rate + ((j' - first + 1 : ℕ) : ℝ) * p.speedBound)) := by
   intro target anchor
   have hanch_nn : 0 ≤ anchor := by
     dsimp only [anchor]; unfold blockTargetAnchor
@@ -1573,10 +1580,10 @@ private theorem playBlockPreState_antiWindup_inv (p : ProtocolParams ℝ)
         have hpred_nn : 0 ≤ pred := by
           have : (first : ℝ) ≤ (j : ℝ) := by exact_mod_cast (show first ≤ j by omega)
           dsimp only [pred]; linarith
-        have htgt_abs : |target j - pred| ≤ rate / 2 :=
-          unifiedClampBlockTarget_abs_sub_le rate p.speedBound maxLat capRef last first
-            rawTarget hrate j
-        have hmax0_abs : |max 0 (target j) - pred| ≤ rate / 2 := by
+        have htgt_abs : |target j - pred| ≤ clampDur * rate :=
+          unifiedClampBlockTarget_abs_sub_le rate p.speedBound maxLat ageSlack clampDur capRef
+            last first rawTarget hrate hclamp j
+        have hmax0_abs : |max 0 (target j) - pred| ≤ clampDur * rate := by
           rw [abs_le] at htgt_abs ⊢
           constructor
           · exact le_trans htgt_abs.1 (by linarith [le_max_right (0 : ℝ) (target j)])
@@ -1613,7 +1620,8 @@ private theorem playBlockPreState_antiWindup_inv (p : ProtocolParams ℝ)
                   unfold playSampleCand; rw [ha1]; dsimp only
                   simp only [hcont, ↓reduceIte]; unfold playStep; dsimp only
                   rw [hcont] at hcl; linarith
-                have hnto : blockTargetNotTooOld rate maxLat capRef (y' + 1 + p.speedBound) := by
+                have hnto :
+                    blockTargetNotTooOld rate maxLat ageSlack capRef (y' + 1 + p.speedBound) := by
                   obtain ⟨ref, a, b, hcr, href_le⟩ := hguard_old _ hg
                   rw [ha1] at href_le; dsimp only at href_le
                   simp only [hcont, ↓reduceIte] at href_le
@@ -1627,16 +1635,17 @@ private theorem playBlockPreState_antiWindup_inv (p : ProtocolParams ℝ)
                   dsimp only [pred]; rw [hj_eq_first, hanch_eq]; ring
                 have hdiff1 : ((j - first + 1 : ℕ) : ℝ) = 1 := by
                   rw [hj_eq_first, Nat.sub_self]; norm_num
+                have hcr_nn : 0 ≤ clampDur * rate := mul_nonneg hclamp hrate
                 rw [hpred_eq, hdiff1, one_mul, abs_le]
                 constructor <;> linarith
             · dsimp only
-              have hlo : pred - (rate / 2 + ((j - first + 1 : ℕ) : ℝ) * p.speedBound)
+              have hlo : pred - (clampDur * rate + ((j - first + 1 : ℕ) : ℝ) * p.speedBound)
                   ≤ max (y' + 1 + p.speedBound) (max 0 (target j)) := by
                 have := (abs_le.mp hmax0_abs).1
                 have hmr := le_max_right (y' + 1 + p.speedBound) (max 0 (target j))
                 linarith
               have hhi : max (y' + 1 + p.speedBound) (max 0 (target j))
-                  ≤ pred + (rate / 2 + ((j - first + 1 : ℕ) : ℝ) * p.speedBound) := by
+                  ≤ pred + (clampDur * rate + ((j - first + 1 : ℕ) : ℝ) * p.speedBound) := by
                 refine max_le ?_ (by linarith [(abs_le.mp hmax0_abs).2])
                 by_cases hkf : first ≤ k'
                 · obtain ⟨hk'_lt, hdev⟩ := (ih k' y' ha1).2 hkf
@@ -1661,6 +1670,7 @@ private theorem playBlockPreState_antiWindup_inv (p : ProtocolParams ℝ)
                     · nlinarith
                     · have h1 := le_max_left (y' + 1 + p.speedBound) (max 0 (rawTarget first))
                       nlinarith
+                  have hcr_nn : 0 ≤ clampDur * rate := mul_nonneg hclamp hrate
                   dsimp only [pred]; linarith
               rw [abs_le]; exact ⟨by linarith, by linarith⟩
       · intro j' y hy
@@ -1668,13 +1678,13 @@ private theorem playBlockPreState_antiWindup_inv (p : ProtocolParams ℝ)
         exact ⟨h1, fun hge => let ⟨hlt, hdev⟩ := h2 hge; ⟨by omega, hdev⟩⟩
 
 private theorem unifiedHostStateAt_lastPlayed_none_of_asked_zero [DecidableEq H]
-    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ)
+    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ)
     (w : World H R) (la : ℕ+) (r : Fin R) :
     ∀ n : ℕ,
-      ((unifiedSolution dep lookahead c u adaptTime ermWindow).states w la n).askedNext r = 0 →
-      (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n).lastPlayed r
+      ((unifiedSolution dep lookahead c u knobs).states w la n).askedNext r = 0 →
+      (unifiedHostStateAt dep lookahead c u knobs w la (w.host r) n).lastPlayed r
         = none := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   intro n; induction n with
   | zero => intro _; rfl
   | succ m ih =>
@@ -1692,11 +1702,11 @@ private theorem unifiedHostStateAt_lastPlayed_none_of_asked_zero [DecidableEq H]
         unfold runUnifiedHostStep
         rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
         change (unifiedStepHost Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
-          (paramsOfDeployment dep lookahead c u adaptTime ermWindow) (w.host r)
-          (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) m)
+          (paramsOfDeployment dep lookahead c u knobs) (w.host r)
+          (unifiedHostStateAt dep lookahead c u knobs w la (w.host r) m)
           (toHostEvent ⟨(w.clock (w.host r)).read (σ.eventTime w la m), obs⟩)).1.lastPlayed r = none
-        set st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) m
-        set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+        set st := unifiedHostStateAt dep lookahead c u knobs w la (w.host r) m
+        set up := paramsOfDeployment dep lookahead c u knobs
         have hst_lp : st.lastPlayed r = none := hih
         unfold unifiedStepHost; dsimp only
         set now := (w.clock (w.host r)).read (σ.eventTime w la m)
@@ -1724,22 +1734,24 @@ private theorem unifiedHostStateAt_lastPlayed_none_of_asked_zero [DecidableEq H]
             rw [hst_t]; exact hst0
         | received origin contents brought stamp =>
             have hrec : ∀ (s : UnifiedState H R ℝ) (cfg : UnifiedConfig H R ℝ)
-                (p : ProtocolParams ℝ) (h0 o0 : H) (now0 : ℝ)
+                (kn : UnifiedKnobs ℝ) (p : ProtocolParams ℝ) (h0 o0 : H) (now0 : ℝ)
                 (x0 : Optimal.ExactLaplacian.EdgeObs ℝ),
-                (unifiedReceivePong cfg p h0 o0 s now0 x0).1.lastPlayed = s.lastPlayed := by
-              intro s cfg p h0 o0 now0 x0; unfold unifiedReceivePong; dsimp only
+                (unifiedReceivePong cfg kn p h0 o0 s now0 x0).1.lastPlayed = s.lastPlayed := by
+              intro s cfg kn p h0 o0 now0 x0; unfold unifiedReceivePong; dsimp only
               by_cases hh0 : h0 = cfg.sender
-              · rw [ite_eq_left hh0]; cases unifiedPeerEdge p now0 _ <;> rfl
+              · rw [ite_eq_left hh0]
+                cases unifiedPeerEdge kn.slopeGridHalf kn.knotEnds kn.slopePenFrac p now0 _ <;> rfl
               · rw [ite_eq_right hh0]; dsimp only; split_ifs <;> rfl
             have happ : ∀ (s : UnifiedState H R ℝ) (info : SyncInfo R ℝ),
-                (unifiedApplySync s info).lastPlayed = s.lastPlayed := fun s info => by
+                (unifiedApplySync up.knobs.latGrid s info).lastPlayed
+                  = s.lastPlayed := fun s info => by
               unfold unifiedApplySync; dsimp only; split_ifs <;> rfl
             have hstep_r : ∀ (s : UnifiedState H R ℝ) (msg : Msg H R ℝ),
                 (unifiedStepReceived (UnifiedConfig.ofDeployment dep) up (w.host r) s now origin msg
                   (brought.sort (· ≤ ·)) stamp).state.lastPlayed = s.lastPlayed := by
               intro s msg; unfold unifiedStepReceived; cases msg with
               | ping _ => dsimp only; split_ifs <;> rfl
-              | pong _ _ _ => dsimp only; exact hrec _ _ _ _ _ _ _
+              | pong _ _ _ => dsimp only; exact hrec _ _ _ _ _ _ _ _
               | edgeReport _ _ => dsimp only; split_ifs <;> rfl
               | sync info =>
                   dsimp only
@@ -1763,18 +1775,18 @@ private theorem unifiedHostStateAt_lastPlayed_none_of_asked_zero [DecidableEq H]
 for EVERY finite `dep : Deployment H R`, every `lookahead`, `c`, `0 ≤ u`, `0 < adaptTime`,
 `ermWindow`, every outcome `p : UnifiedSpace H R`, every speaker `r : Fin R`, and EVERY
 continuous triple `plays r k = some x`, `plays r (k + 1) = some y`, `plays r (k + 2) = some z`:
-`|(z - y) - (y - x)| ≤ unifiedContPaceCap dep lookahead c u adaptTime ermWindow`. -/
+`|(z - y) - (y - x)| ≤ unifiedContPaceCap dep lookahead c u knobs`. -/
 theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
-    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u adaptTime : ℝ}
-    (hu0 : 0 ≤ u) (hAT : 0 < adaptTime) (ermWindow : ℕ)
+    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (p : UnifiedSpace H R) (r : Fin R) {k : ℕ} {x y z : ℝ} :
     let w := unifiedWorld dep p
-    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+    let plays := (unifiedSolution dep lookahead c u knobs).plays w lookahead
     plays r k = some x → plays r (k + 1) = some y → plays r (k + 2) = some z →
-      |(z - y) - (y - x)| ≤ unifiedContPaceCap dep lookahead c u adaptTime ermWindow := by
+      |(z - y) - (y - x)| ≤ unifiedContPaceCap dep lookahead c u knobs := by
   intro w plays hxk hyk hzk
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
+  set up := paramsOfDeployment dep lookahead c u knobs
   set Bs := dep.devBlockSize (some (dep.device r))
   have hBs_pos : 0 < Bs := dep.devBlockSize_pos (some (dep.device r))
   have hB_mem : ∀ j : ℕ, j ∈ (w.speaker r).block (j / Bs) := fun j => by
@@ -1786,7 +1798,7 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
       ∧ earliest ((σ.states w lookahead n).toState.key w) ((σ.states w lookahead n).toState.due)
         = some (.asked r b) := fun b =>
     exists_asked_step_of_nonZeno σ w lookahead (fun T => by
-      obtain ⟨m, hm⟩ := unifiedSolution_nonZeno dep lookahead c u hAT ermWindow p lookahead T
+      obtain ⟨m, hm⟩ := unifiedSolution_nonZeno dep lookahead c u hk.adaptTime_pos p lookahead T
       exact ⟨m, hm.le⟩) r b
   choose nOf hnOf using hex_step
   let B : ℕ → ℕ := fun j => j / Bs
@@ -1797,23 +1809,23 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
           ((σ.states w lookahead (n j)).toState.due) = some (.asked r (B j)) := fun j =>
     ⟨hB_mem j, hnOf (B j)⟩
   let G : ℕ → ℝ → Bool := fun j =>
-    unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r)
-      (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead (w.host r) (n j))
+    unifiedAskedGuard dep lookahead c u knobs (w.host r)
+      (unifiedHostStateAt dep lookahead c u knobs w lookahead (w.host r) (n j))
       ((w.clock (w.host r)).read ((w.speaker r).asked (B j)))
   let tgt : ℕ → ℝ := fun j =>
-    unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow w lookahead r (n j) (B j) j
+    unifiedStepAskedTargetAt dep lookahead c u knobs w lookahead r (n j) (B j) j
   let pre : ℕ → Option (ℕ × ℝ) × (ℝ × ℝ) := fun j =>
-    unifiedStepAskedPre dep lookahead c u adaptTime ermWindow w lookahead r (n j) (B j) j
+    unifiedStepAskedPre dep lookahead c u knobs w lookahead r (n j) (B j) j
   let post : ℕ → Option (ℕ × ℝ) × (ℝ × ℝ) := fun j =>
-    unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w lookahead r (n j) (B j) j
+    unifiedStepAskedPost dep lookahead c u knobs w lookahead r (n j) (B j) j
   have hgr : GapRun up.base.gainE up.base.gain up.base.speedBound G tgt post :=
-    unifiedHostPlayback_gapRun dep lookahead c u adaptTime ermWindow w lookahead r hreq
+    unifiedHostPlayback_gapRun dep lookahead c u knobs w lookahead r hreq
   have hpre_succ : ∀ j, pre (j + 1) = post j := fun j =>
-    unifiedStepAskedPre_succ dep lookahead c u adaptTime ermWindow w lookahead
+    unifiedStepAskedPre_succ dep lookahead c u knobs w lookahead
       (hreq j).1 (hreq j).2.1 (hreq j).2.2 (hreq (j + 1)).1 (hreq (j + 1)).2.1 (hreq (j + 1)).2.2
   have hpost_step : ∀ j, post j = gapStep up.base.gainE up.base.gain up.base.speedBound
       (G j) (tgt j) j (pre j) := fun j =>
-    unifiedStepAskedPost_eq_gapStep dep lookahead c u adaptTime ermWindow w lookahead r
+    unifiedStepAskedPost_eq_gapStep dep lookahead c u knobs w lookahead r
       (n j) (B j) j
   have hplays_some : ∀ j v, plays r j = some v →
       G j (gapCand up.base.gainE up.base.gain up.base.speedBound (tgt j) j (pre j)).1 = true
@@ -1825,14 +1837,14 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
     change plays r j = _ at hp
     rw [hjv] at hp
     split_ifs at hp with hask
-    · set st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow
+    · set st := unifiedHostStateAt dep lookahead c u knobs
         w lookahead (w.host r) (n j)
       set now := (w.clock (w.host r)).read ((w.speaker r).asked (B j))
       have hact : (σ (w.host r) ((σ.states w lookahead (n j)).views (w.host r)
             ++ [⟨now, .asked r ((w.speaker r).block (B j))
               ((w.speaker r).reported (B j))⟩])).plays j
           = playAt (playBlock up.base (G j)
-              (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r
+              (unifiedAskedTarget dep lookahead c u knobs (w.host r) st now r
                 ((w.speaker r).block (B j)) ((w.speaker r).reported (B j)))
               (st.lastPlayed r) (st.lqr r) ((w.speaker r).block (B j))).2.2 j := by
         have hstep1 : (σ (w.host r) ((σ.states w lookahead (n j)).views (w.host r)
@@ -1850,7 +1862,7 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
               (w.host r) st ⟨now, .asked r ((w.speaker r).block (B j))
                 ((w.speaker r).reported (B j))⟩).2.plays
             = (playBlock up.base (G j)
-                (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r
+                (unifiedAskedTarget dep lookahead c u knobs (w.host r) st now r
                   ((w.speaker r).block (B j)) ((w.speaker r).reported (B j)))
                 (st.lastPlayed r) (st.lqr r) ((w.speaker r).block (B j))).2.2 := by
           unfold unifiedStepHost; dsimp only; cases st.ticking <;>
@@ -1863,17 +1875,17 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
         rw [heq_p]
       have hmem := (mem_block_iff (w.speaker r) (B j) j).mp (hreq j).1
       have hpb := playBlock_playAt_eq_of_guard up.base (G j)
-        (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r
+        (unifiedAskedTarget dep lookahead c u knobs (w.host r) st now r
           ((w.speaker r).block (B j)) ((w.speaker r).reported (B j)))
         (st.lastPlayed r) (st.lqr r)
         (s := (w.speaker r).first (B j))
         (m := (w.speaker r).first (B j + 1) - (w.speaker r).first (B j))
         hmem.1 (by omega)
       have hcand_eq : (playSampleCand up.base
-            (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r
+            (unifiedAskedTarget dep lookahead c u knobs (w.host r) st now r
               ((w.speaker r).block (B j)) ((w.speaker r).reported (B j)) j) j
             (playBlockPreState up.base (G j)
-              (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r
+              (unifiedAskedTarget dep lookahead c u knobs (w.host r) st now r
                 ((w.speaker r).block (B j)) ((w.speaker r).reported (B j)))
               (st.lastPlayed r) (st.lqr r) ((w.speaker r).first (B j)) j))
           = gapCand up.base.gainE up.base.gain up.base.speedBound (tgt j) j (pre j) := by
@@ -1884,7 +1896,7 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
       rw [hact] at hp
       replace hp : playable lookahead ((σ.states w lookahead (n j)).held (w.host r))
         (playAt (playBlock up.base (G j)
-          (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r
+          (unifiedAskedTarget dep lookahead c u knobs (w.host r) st now r
             ((w.speaker r).block (B j)) ((w.speaker r).reported (B j)))
           (st.lastPlayed r) (st.lqr r)
           (List.range' ((w.speaker r).first (B j))
@@ -1927,7 +1939,7 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
     exact ⟨h1.symm, by linarith⟩
   -- Prove `|tgt (k + 2) - y| ≤ dep.rate + 1 + (depMaxOutBlock dep : ℝ) * u` via anti-windup.
   set b2 := B (k + 2); set n2 := n (k + 2)
-  set st2 := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead (w.host r) n2
+  set st2 := unifiedHostStateAt dep lookahead c u knobs w lookahead (w.host r) n2
   set now2 := (w.clock (w.host r)).read ((w.speaker r).asked b2)
   set first2 := (w.speaker r).first b2
   have hfirst2_le : first2 ≤ k + 2 :=
@@ -1972,17 +1984,17 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
           have : b2 * Bs = 0 := hf0; exact (Nat.mul_eq_zero.mp this).resolve_right hBs_pos.ne'
         have h2 : (σ.states w lookahead n2).askedNext r = b2 := (hreq (k + 2)).2.1
         rw [hb2_0] at h2
-        have hnone := unifiedHostStateAt_lastPlayed_none_of_asked_zero dep lookahead c u adaptTime
-          ermWindow w lookahead r n2 h2
+        have hnone := unifiedHostStateAt_lastPlayed_none_of_asked_zero dep lookahead c u knobs w
+          lookahead r n2 h2
         rw [hnone] at hlp; cases hlp
     | succ m =>
         rw [hf0, hpre_succ m] at hpre_f2
         obtain ⟨h1, h2⟩ := hpost_bound m kL xL hpre_f2
         exact ⟨by omega, h2⟩
   have hguard_old2 : ∀ v, G (k + 2) v = true →
-      blockTargetNotTooOld dep.rate up.base.maxLat st2.capRef v := by
+      blockTargetNotTooOld dep.rate up.base.maxLat knobs.ageSlack st2.capRef v := by
     intro v hv
-    dsimp only [G, unifiedAskedGuard, ageBounded] at hv
+    dsimp only [G, unifiedAskedGuard, unifiedAgeBounded] at hv
     simp only [Bool.and_eq_true] at hv
     have hage := hv.1.2
     obtain hcr | ⟨ref, a, b, hcr⟩ :
@@ -2003,11 +2015,13 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
     let cfg := UnifiedConfig.ofDeployment dep
     let b0 := st2.outCount r
     let outD := cfg.outBlockDur r
-    let safeRep := devSafeReport (devBiasTol outD (cfg.speakerLead r)) (cfg.speakerLead r)
+    let safeRep := devSafeReport up.knobs.cbJitterTol
+      (devBiasTol up.knobs.biasTolFloor outD (cfg.speakerLead r)) (cfg.speakerLead r)
       now2 ((w.speaker r).reported b2)
       - ((first2 : ℝ) - ((b0 * cfg.outBlock r : ℕ) : ℝ)) / cfg.rate
     let ring := pushBounded (2 * up.base.devWin) (b0, now2, safeRep) (st2.outRing r)
-    let nextSpkEst := (deviceFilterWithSlow up.base.devWin (devSlowStride Nat.floor outD)
+    let nextSpkEst := (deviceFilterWithSlow up.knobs.devSlowCap up.knobs.slowMinAnchors
+      up.base.devWin (devSlowStride Nat.floor up.knobs.slowStrideDur outD)
       (gateTol physRateBound up.base.devWin outD) outD ring (st2.outSlowRing r)).1.or
       (st2.lastSpkEst r)
     match st2.capRef with
@@ -2019,9 +2033,10 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
         let lvl := max 0 (min (unifiedBaseTarget up.base tgtLat + st2.excess r) up.base.maxLat)
         (ref : ℝ) + (outRead - unifiedOffsetFromSender cfg (w.host r) st2 outRead - refRead - lvl)
           * cfg.rate
-  have htgt2_eq : unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st2 now2 r
+  have htgt2_eq : unifiedAskedTarget dep lookahead c u knobs (w.host r) st2 now2 r
       ((w.speaker r).block b2) ((w.speaker r).reported b2)
-      = unifiedClampBlockTarget dep.rate up.base.speedBound up.base.maxLat st2.capRef
+      = unifiedClampBlockTarget dep.rate up.base.speedBound up.base.maxLat knobs.ageSlack
+          knobs.clampDur st2.capRef
           (st2.lastPlayed r) first2 rawTgt2 := by
     funext j; unfold unifiedAskedTarget unifiedAskedTargetK; rw [hhead2]
     congr 1; funext j'; dsimp only [rawTgt2, up]
@@ -2029,37 +2044,45 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
     | none => rfl
     | some q =>
         rcases q with ⟨ref, refRead, tgtLat⟩
-        cases (deviceFilterWithSlow
-          (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin
-          (devSlowStride Nat.floor ((UnifiedConfig.ofDeployment dep).outBlockDur r))
+        cases (deviceFilterWithSlow (paramsOfDeployment dep lookahead c u knobs).knobs.devSlowCap
+          (paramsOfDeployment dep lookahead c u knobs).knobs.slowMinAnchors
+          (paramsOfDeployment dep lookahead c u knobs).base.devWin
+          (devSlowStride Nat.floor (paramsOfDeployment dep lookahead c u knobs).knobs.slowStrideDur
+            ((UnifiedConfig.ofDeployment dep).outBlockDur r))
           (gateTol physRateBound
-            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin
+            (paramsOfDeployment dep lookahead c u knobs).base.devWin
             ((UnifiedConfig.ofDeployment dep).outBlockDur r))
           ((UnifiedConfig.ofDeployment dep).outBlockDur r)
           (pushBounded
-            (2 * (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin)
+            (2 * (paramsOfDeployment dep lookahead c u knobs).base.devWin)
             (st2.outCount r, now2, devSafeReport
-              (devBiasTol ((UnifiedConfig.ofDeployment dep).outBlockDur r)
+              (paramsOfDeployment dep lookahead c u knobs).knobs.cbJitterTol
+              (devBiasTol (paramsOfDeployment dep lookahead c u knobs).knobs.biasTolFloor
+                ((UnifiedConfig.ofDeployment dep).outBlockDur r)
                 ((UnifiedConfig.ofDeployment dep).speakerLead r))
               ((UnifiedConfig.ofDeployment dep).speakerLead r) now2 ((w.speaker r).reported b2)
               - ((first2 : ℝ) - ((st2.outCount r * (UnifiedConfig.ofDeployment dep).outBlock r : ℕ)
                 : ℝ)) / (UnifiedConfig.ofDeployment dep).rate)
             (st2.outRing r)) (st2.outSlowRing r)).1.or (st2.lastSpkEst r) <;> rfl
-  have hdev_k2 : |tgt (k + 2) - y| ≤ dep.rate + 1 + (depMaxOutBlock dep : ℝ) * u := by
-    set anchor := blockTargetAnchor dep.rate up.base.speedBound up.base.maxLat st2.capRef
-      (st2.lastPlayed r) first2 rawTgt2
+  have hdev_k2 : |tgt (k + 2) - y|
+      ≤ 2 * knobs.clampDur * dep.rate + 1 + (depMaxOutBlock dep : ℝ) * u := by
+    set anchor := blockTargetAnchor dep.rate up.base.speedBound up.base.maxLat knobs.ageSlack
+      st2.capRef (st2.lastPlayed r) first2 rawTgt2
     have htgt_cl : |tgt (k + 2) - (anchor + (((k + 2 : ℕ) : ℝ) - (first2 : ℝ)))|
-        ≤ dep.rate / 2 := by
+        ≤ knobs.clampDur * dep.rate := by
       have h := unifiedClampBlockTarget_abs_sub_le dep.rate up.base.speedBound up.base.maxLat
-        st2.capRef (st2.lastPlayed r) first2 rawTgt2 dep.rate_pos.le (k + 2)
+        knobs.ageSlack knobs.clampDur st2.capRef (st2.lastPlayed r) first2 rawTgt2
+        dep.rate_pos.le hk.clampDur_nonneg (k + 2)
       simpa only [tgt, unifiedStepAskedTargetAt, b2, n2, st2, now2, htgt2_eq] using h
     have hinv2 := playBlockPreState_antiWindup_inv up.base hu0 dep.rate up.base.maxLat
-      dep.rate_pos.le st2.capRef (G (k + 2)) rawTgt2 (st2.lastPlayed r) (st2.lqr r) first2
+      knobs.ageSlack knobs.clampDur dep.rate_pos.le hk.clampDur_nonneg st2.capRef (G (k + 2))
+      rawTgt2 (st2.lastPlayed r) (st2.lqr r) first2
       hlast2 hguard_old2 (k + 2 - first2)
     have hadd_f : first2 + (k + 2 - first2) = k + 2 := by omega
     rw [hadd_f] at hinv2
     have hacc_eq : (playBlockPreState up.base (G (k + 2))
-        (unifiedClampBlockTarget dep.rate up.base.speedBound up.base.maxLat st2.capRef
+        (unifiedClampBlockTarget dep.rate up.base.speedBound up.base.maxLat knobs.ageSlack
+          knobs.clampDur st2.capRef
           (st2.lastPlayed r) first2 rawTgt2)
         (st2.lastPlayed r) (st2.lqr r) first2 (k + 2)).1 = some (k + 1, y) := by
       rw [← htgt2_eq]; exact hpre2_1
@@ -2071,7 +2094,7 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
         exact_mod_cast (show k + 1 - first2 + 1 ≤ depMaxOutBlock dep by
           have := devBlockSize_le_depMaxOutBlock dep r; omega)
       change |y - (anchor + (((k + 1 : ℕ) : ℝ) - (first2 : ℝ)))|
-        ≤ dep.rate / 2 + (((k + 1 - first2 + 1 : ℕ) : ℝ)) * u at hdev_y
+        ≤ knobs.clampDur * dep.rate + (((k + 1 - first2 + 1 : ℕ) : ℝ)) * u at hdev_y
       have hu_m := mul_le_mul_of_nonneg_right hstep_le hu0
       rw [hcast_k] at htgt_cl
       rw [abs_le] at htgt_cl hdev_y ⊢
@@ -2086,7 +2109,7 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
         have := (abs_le.mp (abs_clampPace_le hu0
           ((y - x - 1) + (up.base.gainE * (tgt (k + 2) - y) - up.base.gain * (y - x - 1))))).2
         linarith
-      have hnto : blockTargetNotTooOld dep.rate up.base.maxLat st2.capRef
+      have hnto : blockTargetNotTooOld dep.rate up.base.maxLat knobs.ageSlack st2.capRef
           (y + 1 + up.base.speedBound) := by
         obtain ⟨ref, a, b, hcr, href_le⟩ := hguard_old2 _ hgz
         have hsb : up.base.speedBound = u := rfl
@@ -2096,7 +2119,7 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
         have h1 : first2 = k + 1 + 1 := by omega
         simp only [h1, hnto, and_self, ↓reduceIte]
       rw [hfirst_eq, sub_self, add_zero, hanch_eq] at htgt_cl
-      have hnn1 : 0 ≤ dep.rate / 2 := by linarith [dep.rate_pos]
+      have hnn1 : 0 ≤ knobs.clampDur * dep.rate := mul_nonneg hk.clampDur_nonneg dep.rate_pos.le
       have hnn2 : 0 ≤ (depMaxOutBlock dep : ℝ) * u := mul_nonneg (Nat.cast_nonneg _) hu0
       rw [abs_le] at htgt_cl ⊢
       constructor <;> linarith
@@ -2137,38 +2160,39 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
   rw [heq_sub]
   calc |(z - y - 1) - (y - x - 1)|
       ≤ up.base.gainE * |tgt (k + 2) - y| + up.base.gain * u := hps
-    _ ≤ up.base.gainE * (dep.rate + 1 + (depMaxOutBlock dep : ℝ) * u) + up.base.gain * u :=
+    _ ≤ up.base.gainE * (2 * knobs.clampDur * dep.rate + 1 + (depMaxOutBlock dep : ℝ) * u)
+        + up.base.gain * u :=
         add_le_add (mul_le_mul_of_nonneg_left hdev_k2 hg_nn.2) le_rfl
-    _ = unifiedContPaceCap dep lookahead c u adaptTime ermWindow := rfl
+    _ = unifiedContPaceCap dep lookahead c u knobs := rfl
 
 /-- **Tight integrated long-run roughness bound for `unifiedSolution` on `UnifiedWorld`:**
 given any long-run expected mute-rate bound `μ ≥ 0`, bounds the long-run expected roughness rate by
-`unifiedTightRoughRate dep lookahead c u adaptTime ermWindow μ` (tighter than the worst-case
+`unifiedTightRoughRate dep lookahead c u knobs μ` (tighter than the worst-case
 `unifiedRoughCap` bound by ~`200M×`). -/
 theorem unifiedSolution_roughness_longRun_le [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    {adaptTime : ℝ} (hAT : 0 < adaptTime) (ermWindow : ℕ) {μ : ℝ} (hμ0 : 0 ≤ μ)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) {μ : ℝ} (hμ0 : 0 ≤ μ)
     (hmute : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂unifiedMeasure)
       ≤ ENNReal.ofReal (μ * (dep.rate * Real.exp maxClockLogRate))) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
           ((unifiedWorld dep p).roughnessCost
-            ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+            ((unifiedSolution dep lookahead c u knobs).plays
               (unifiedWorld dep p) lookahead)) T
         ∂unifiedMeasure)
-      ≤ ENNReal.ofReal (unifiedTightRoughRate dep lookahead c u adaptTime ermWindow μ) := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      ≤ ENNReal.ofReal (unifiedTightRoughRate dep lookahead c u knobs μ) := by
+  set σ := unifiedSolution dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
-  set cp := unifiedContPaceCap dep lookahead c u adaptTime ermWindow
+  set cp := unifiedContPaceCap dep lookahead c u knobs
   have hrOut_nn : 0 ≤ rOut := mul_nonneg dep.rate_pos.le (Real.exp_pos _).le
   have hcp_nn : 0 ≤ cp := by
-    have h1 := unifiedSolution_cont_paceChange_le dep lookahead c hu0 hAT ermWindow
+    have h1 := unifiedSolution_cont_paceChange_le dep lookahead c hu0 hk
     dsimp only [cp, unifiedContPaceCap]
-    set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+    set up := paramsOfDeployment dep lookahead c u knobs
     have hg : 0 ≤ up.base.gain ∧ 0 ≤ up.base.gainE := by
       dsimp only [up, paramsOfDeployment, deriveUnifiedParams,
         UnifiedConfig.ofDeployment, deriveLqrGains]
@@ -2196,13 +2220,14 @@ theorem unifiedSolution_roughness_longRun_le [Fintype H] [DecidableEq H]
           _ = y0 := Real.sqrt_sq hy0
       have hd0 : 0 ≤ (y0 - Real.sqrt (a2 * y0)) / 2 := by linarith
       exact ⟨mul_nonneg hd0 (Real.sqrt_nonneg _), mul_nonneg ha2 hd0⟩
-    exact add_nonneg (mul_nonneg hg.2 (add_nonneg (add_nonneg dep.rate_pos.le zero_le_one)
+    exact add_nonneg (mul_nonneg hg.2 (add_nonneg (add_nonneg
+      (by nlinarith [hk.clampDur_nonneg, dep.rate_pos]) zero_le_one)
       (mul_nonneg (Nat.cast_nonneg _) hu0))) (mul_nonneg hg.1 hu0)
   have hcont_of_some : ∀ (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) (x y : ℝ),
       σ.plays (unifiedWorld dep p) lookahead r k = some x →
       σ.plays (unifiedWorld dep p) lookahead r (k + 1) = some y →
       x < y ∧ y < x + 2 := fun p r k x y hx hy => by
-    have hstep := unifiedSolution_adj_step dep lookahead c hu0 adaptTime ermWindow
+    have hstep := unifiedSolution_adj_step dep lookahead c hu0 knobs
       (unifiedWorld dep p) lookahead r hx hy
     have h := abs_le.mp hstep
     exact ⟨by linarith, by linarith⟩
@@ -2324,7 +2349,7 @@ theorem unifiedSolution_roughness_longRun_le [Fintype H] [DecidableEq H]
             + ENNReal.ofReal (2 * cJ) := fun p => by
       set w := unifiedWorld dep p; set plays := σ.plays w lookahead
       have hsplit := unifiedWorld_accruedOutputs_roughness_split_le dep p hu0 hu1
-        (unifiedSolution_withinStep dep lookahead c hu0 adaptTime ermWindow w lookahead)
+        (unifiedSolution_withinStep dep lookahead c hu0 knobs w lookahead)
         (hcont_of_some p) (fun r k x hx => codedSolution_plays_nonneg σ w lookahead r k hx) T
       have hpc_le : w.accruedOutputs (paceChangeSq plays) T
           ≤ ENNReal.ofReal (cp ^ 2) * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T := by
@@ -2346,11 +2371,10 @@ theorem unifiedSolution_roughness_longRun_le [Fintype H] [DecidableEq H]
                       refine ENNReal.ofReal_le_ofReal ?_
                       rw [← sq_abs ((z - y) - (y - x))]
                       exact pow_le_pow_left₀ (abs_nonneg _)
-                        (unifiedSolution_cont_paceChange_le dep lookahead c hu0 hAT ermWindow p r
+                        (unifiedSolution_cont_paceChange_le dep lookahead c hu0 hk p r
                           hx hy hz) 2
         · simp
-      have hdisc := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 adaptTime
-        ermWindow p hT
+      have hdisc := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 knobs p hT
       have h1 : ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate))
             * w.accruedOutputs (paceChangeSq plays) T
           ≤ ENNReal.ofReal c1 * gOut T p.2 := by
@@ -2494,7 +2518,7 @@ theorem unifiedSolution_roughness_longRun_le [Fintype H] [DecidableEq H]
           exact longRun_const_mul_le ENNReal.ofReal_ne_top fMute
     _ ≤ ENNReal.ofReal (C12 * rOut) + ENNReal.ofReal cJ * ENNReal.ofReal (μ * rOut) + 0 := by
           gcongr
-    _ = ENNReal.ofReal (unifiedTightRoughRate dep lookahead c u adaptTime ermWindow μ) := by
+    _ = ENNReal.ofReal (unifiedTightRoughRate dep lookahead c u knobs μ) := by
           rw [add_zero, ← ENNReal.ofReal_mul hcJ_nn,
             ← ENNReal.ofReal_add (mul_nonneg hC12_nn hrOut_nn)
               (mul_nonneg hcJ_nn (mul_nonneg hμ0 hrOut_nn))]

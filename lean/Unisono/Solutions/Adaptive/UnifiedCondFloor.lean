@@ -1780,9 +1780,9 @@ end PositivityAE
 section ConditionalOptimalityPosFloor
 
 private theorem unifiedCondCeiling_pos [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    {c : Weights} (hm : 0 < c.missed) {u : ℝ} (hu0 : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ)
+    {c : Weights} (hm : 0 < c.missed) {u : ℝ} (hu0 : 0 ≤ u) (knobs : UnifiedKnobs ℝ)
     (θ : HyperSpace H R) :
-    0 < unifiedCondCeiling dep lookahead c u adaptTime ermWindow θ := by
+    0 < unifiedCondCeiling dep lookahead c u knobs θ := by
   unfold unifiedCondCeiling
   have hterm : 0 < (c.missed : ℝ≥0∞)
       * ENNReal.ofReal ((Real.exp (2 * maxClockLogRate) + 3 + u)
@@ -1793,9 +1793,9 @@ private theorem unifiedCondCeiling_pos [DecidableEq H] (dep : Deployment H R) (l
   exact lt_of_lt_of_le hterm (le_add_self.trans (le_add_right le_rfl))
 
 private theorem unifiedCondSharpCeiling_pos [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    {c : Weights} (hm : 0 < c.missed) {u : ℝ} (hu0 : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ)
+    {c : Weights} (hm : 0 < c.missed) {u : ℝ} (hu0 : 0 ≤ u) (knobs : UnifiedKnobs ℝ)
     (θ : HyperSpace H R) (μ : ℝ) :
-    0 < unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ μ := by
+    0 < unifiedCondSharpCeiling dep lookahead c u knobs θ μ := by
   unfold unifiedCondSharpCeiling
   have hexp_gt1 : 1 < Real.exp (2 * maxClockLogRate) :=
     Real.one_lt_exp_iff.mpr (by unfold maxClockLogRate; norm_num)
@@ -1813,24 +1813,24 @@ oracle floor:** for `hyperMeasure`-a.e. `θ`, `0 < unifiedCondRxFloor dep c θ <
 `UnifiedConditionalOptimalWithin` with that tightened margin on every slice `S`. -/
 theorem unifiedSolution_unifiedConditionalOptimalWithin_posFloor_ae [DecidableEq H] [Fintype H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ) (hR : 0 < R) (hm : 0 < c.missed)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hR : 0 < R) (hm : 0 < c.missed)
     (S : Set (HyperSpace H R)) :
-    let U := unifiedCondCeiling dep lookahead c u adaptTime ermWindow
+    let U := unifiedCondCeiling dep lookahead c u knobs
     let F := unifiedCondRxFloor dep c
     (∀ᵐ θ : HyperSpace H R ∂hyperMeasure, 0 < F θ ∧ F θ < ⊤ ∧ U θ - F θ < U θ)
       ∧ UnifiedConditionalOptimalWithin dep lookahead c u S (fun θ => U θ - F θ)
-          (unifiedSolution dep lookahead c u adaptTime ermWindow) := by
+          (unifiedSolution dep lookahead c u knobs) := by
   intro U F
   have hpos_ae := unifiedCondRxFloor_pos_ae dep hR hm
   refine ⟨?_, ?_⟩
   · filter_upwards [hpos_ae] with θ hFpos
     have hFtop : F θ < ⊤ := unifiedCondRxFloor_lt_top dep c θ
-    have hUpos : 0 < U θ := unifiedCondCeiling_pos dep lookahead hm hu0 adaptTime ermWindow θ
-    have hUtop : U θ < ⊤ := unifiedCondCeiling_lt_top dep lookahead c u adaptTime ermWindow θ
+    have hUpos : 0 < U θ := unifiedCondCeiling_pos dep lookahead hm hu0 knobs θ
+    have hUtop : U θ < ⊤ := unifiedCondCeiling_lt_top dep lookahead c u knobs θ
     exact ⟨hFpos, hFtop, ENNReal.sub_lt_self hUtop.ne hUpos.ne' hFpos.ne'⟩
   · exact unifiedConditionalOptimalWithin_of_bounds dep lookahead c u
-      (unifiedSolution_unifiedCompared dep lookahead c hu0 ha ermWindow)
-      ((unifiedSolution_cond_avgExpectedCost_le_ae dep lookahead c hu0 hu1 ha ermWindow).mono
+      (unifiedSolution_unifiedCompared dep lookahead c hu0 hk.adaptTime_pos)
+      ((unifiedSolution_cond_avgExpectedCost_le_ae dep lookahead c hu0 hu1 hk).mono
         fun _ h _ => h)
       (fun _ τ _ => Eventually.of_forall fun θ _ =>
         unifiedCondRxFloor_le_leastExpectedCost dep lookahead c θ τ)
@@ -1842,34 +1842,34 @@ strictly tightened gap `unifiedCondSharpCeiling ... θ (μ θ) - unifiedCondRxFl
 against the strictly positive per-`θ` floor `unifiedCondRxFloor dep c θ`. -/
 theorem unifiedSolution_unifiedConditionalOptimalWithin_sharp_posFloor_ae [DecidableEq H]
     [Fintype H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u)
-    (hu1 : u < 1) {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ) (hR : 0 < R)
+    (hu1 : u < 1) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hR : 0 < R)
     (hm : 0 < c.missed) (S : Set (HyperSpace H R)) (μ : HyperSpace H R → ℝ)
     (hmute : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
       longRun (fun T => ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (Sample.buildWorld θ ω dep) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂dynMeasure)
       ≤ ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate))) :
     let U : HyperSpace H R → ℝ≥0∞ :=
-      fun θ => unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ (μ θ)
+      fun θ => unifiedCondSharpCeiling dep lookahead c u knobs θ (μ θ)
     let F := unifiedCondRxFloor dep c
     (∀ᵐ θ : HyperSpace H R ∂hyperMeasure, 0 < F θ ∧ F θ < ⊤ ∧ U θ - F θ < U θ)
       ∧ UnifiedConditionalOptimalWithin dep lookahead c u S (fun θ => U θ - F θ)
-          (unifiedSolution dep lookahead c u adaptTime ermWindow) := by
+          (unifiedSolution dep lookahead c u knobs) := by
   intro U F
   have hpos_ae := unifiedCondRxFloor_pos_ae dep hR hm
   refine ⟨?_, ?_⟩
   · filter_upwards [hpos_ae] with θ hFpos
     have hFtop : F θ < ⊤ := unifiedCondRxFloor_lt_top dep c θ
     have hUpos : 0 < U θ :=
-      unifiedCondSharpCeiling_pos dep lookahead hm hu0 adaptTime ermWindow θ (μ θ)
+      unifiedCondSharpCeiling_pos dep lookahead hm hu0 knobs θ (μ θ)
     have hUtop : U θ < ⊤ :=
-      unifiedCondSharpCeiling_lt_top dep lookahead c u adaptTime ermWindow θ (μ θ)
+      unifiedCondSharpCeiling_lt_top dep lookahead c u knobs θ (μ θ)
     exact ⟨hFpos, hFtop, ENNReal.sub_lt_self hUtop.ne hUpos.ne' hFpos.ne'⟩
   · exact unifiedConditionalOptimalWithin_of_bounds dep lookahead c u
-      (unifiedSolution_unifiedCompared dep lookahead c hu0 ha ermWindow)
-      (unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae dep lookahead c hu0 hu1 ha ermWindow
+      (unifiedSolution_unifiedCompared dep lookahead c hu0 hk.adaptTime_pos)
+      (unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae dep lookahead c hu0 hu1 hk
         S μ hmute)
       (fun _ τ _ => Eventually.of_forall fun θ _ =>
         unifiedCondRxFloor_le_leastExpectedCost dep lookahead c θ τ)
@@ -1883,35 +1883,35 @@ positive per-`θ` floor `F θ = unifiedCondRxFloor dep c θ > 0`, while **`Coded
 PROVABLY FAILS** the exact same conditional optimality certificate. -/
 theorem unifiedSolution_cond_nonTrivial_optimal_posFloor_refutes_silence [DecidableEq H]
     [Fintype H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u)
-    (hu1 : u < 1) {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ) (hR : 0 < R)
+    (hu1 : u < 1) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hR : 0 < R)
     (hm : 0 < c.missed) (S : Set (HyperSpace H R)) (hS_pos : 0 < hyperMeasure S)
     (μ : HyperSpace H R → ℝ)
     (hmute : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
       longRun (fun T => ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (Sample.buildWorld θ ω dep) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂dynMeasure)
       ≤ ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate)))
     (h2lt : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
-      2 * unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ (μ θ)
+      2 * unifiedCondSharpCeiling dep lookahead c u knobs θ (μ θ)
           - unifiedCondRxFloor dep c θ
         < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
     let U : HyperSpace H R → ℝ≥0∞ :=
-      fun θ => unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ (μ θ)
+      fun θ => unifiedCondSharpCeiling dep lookahead c u knobs θ (μ θ)
     let F := unifiedCondRxFloor dep c
     (∀ᵐ θ : HyperSpace H R ∂hyperMeasure, 0 < F θ ∧ F θ < ⊤ ∧ U θ - F θ < U θ)
       ∧ UnifiedConditionalOptimalWithin dep lookahead c u S (fun θ => U θ - F θ)
-          (unifiedSolution dep lookahead c u adaptTime ermWindow)
+          (unifiedSolution dep lookahead c u knobs)
       ∧ ¬ UnifiedConditionalOptimalWithin dep lookahead c u S (fun θ => U θ - F θ)
           (CodedSolution.silence : CodedSolution H R Unit) := by
   intro U F
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-  have hcmp := unifiedSolution_unifiedCompared dep lookahead c hu0 ha ermWindow
-  have hU := unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae dep lookahead c hu0 hu1 ha
-    ermWindow S μ hmute
+  set σ := unifiedSolution dep lookahead c u knobs
+  have hcmp := unifiedSolution_unifiedCompared dep lookahead c hu0 hk.adaptTime_pos
+  have hU := unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae dep lookahead c hu0 hu1 hk S μ
+    hmute
   obtain ⟨hpos, hopt⟩ := unifiedSolution_unifiedConditionalOptimalWithin_sharp_posFloor_ae dep
-    lookahead c hu0 hu1 ha ermWindow hR hm S μ hmute
+    lookahead c hu0 hu1 hk hR hm S μ hmute
   refine ⟨hpos, hopt, fun hsil => ?_⟩
   have hle_ae := hsil.2 (Msg H R ℝ) σ hcmp
   have hcomb : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∉ S := by
@@ -1928,7 +1928,7 @@ theorem unifiedSolution_cond_nonTrivial_optimal_posFloor_refutes_silence [Decida
       (unifiedCondRxFloor_le_leastExpectedCost dep lookahead c θ σ).trans hσ_least
     have hsum_eq : U θ + (U θ - F θ) = 2 * U θ - F θ := by
       have hU_top : U θ ≠ ⊤ :=
-        (unifiedCondSharpCeiling_lt_top dep lookahead c u adaptTime ermWindow θ (μ θ)).ne
+        (unifiedCondSharpCeiling_lt_top dep lookahead c u knobs θ (μ θ)).ne
       have hF_top : F θ ≠ ⊤ := (unifiedCondRxFloor_lt_top dep c θ).ne
       have h2U_top : 2 * U θ ≠ ⊤ := ENNReal.mul_ne_top (by simp) hU_top
       have hUF_le : F θ ≤ 2 * U θ :=

@@ -114,8 +114,8 @@ theorem longRun_le_of_nat_bound {f : Time → ℝ≥0∞} (hf : Monotone f) {B C
 incorporating the exact long-run target-square moment factor `16 * unifiedTargetSqMoment * (1 +
 targetSwRate θ * exp κ / dep.rate)`. -/
 def unifiedCondCeiling [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) : ℝ≥0∞ :=
-  let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) : ℝ≥0∞ :=
+  let L := unifiedHardLatencyCap dep lookahead c u knobs
   let rOut := dep.rate * Real.exp maxClockLogRate
   let tgtLim := 16 * unifiedTargetSqMoment
     * (1 + PathSample.targetSwRate (extractHyper θ) * (Real.exp maxClockLogRate / dep.rate))
@@ -128,8 +128,8 @@ def unifiedCondCeiling [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     + (c.discontinuities : ℝ≥0∞) * ENNReal.ofReal rOut
 
 theorem unifiedCondCeiling_lt_top [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) :
-    unifiedCondCeiling dep lookahead c u adaptTime ermWindow θ < ⊤ := by
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) :
+    unifiedCondCeiling dep lookahead c u knobs θ < ⊤ := by
   unfold unifiedCondCeiling
   refine ENNReal.add_lt_top.mpr ⟨ENNReal.add_lt_top.mpr ⟨ENNReal.add_lt_top.mpr
     ⟨ENNReal.add_lt_top.mpr ⟨ENNReal.add_lt_top.mpr ⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
@@ -1599,10 +1599,11 @@ private theorem measurable_cond_accruedFrames_targetSq (dep : Deployment H R) (�
   exact hm_all.comp (measurable_const.prodMk measurable_id)
 
 private theorem cond_accruedCost_pointwise_le (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ} (ha : 0 < adaptTime)
-    (ermWindow : ℕ) (θ : HyperSpace H R) (ω : DynSpace H R) {T : Time} (hT_nn : 0 ≤ T) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs) (θ : HyperSpace H R) (ω : DynSpace H R)
+    {T : Time} (hT_nn : 0 ≤ T) :
+    let σ := unifiedSolution dep lookahead c u knobs
+    let L := unifiedHardLatencyCap dep lookahead c u knobs
     let rOut := dep.rate * Real.exp maxClockLogRate
     let fSpan := ENNReal.ofReal (T + Real.exp maxClockLogRate / dep.rate)
     let C0 := ENNReal.ofReal (1 + rOut * (L + Real.exp maxClockLogRate / dep.rate))
@@ -1637,7 +1638,7 @@ private theorem cond_accruedCost_pointwise_le (dep : Deployment H R) (lookahead 
                 ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) := by
             refine tsum_le_tsum fun n => ?_
             split_ifs
-            · gcongr; exact unifiedSolution_syncCost_le dep lookahead c u ha.le ermWindow p n
+            · gcongr; exact unifiedSolution_syncCost_le dep lookahead c u hk p n
             · simp
       _ = ENNReal.ofReal ((2 * L) ^ 2) * (∑' n, if w.source.capture n < T then
             ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) :=
@@ -1653,7 +1654,7 @@ private theorem cond_accruedCost_pointwise_le (dep : Deployment H R) (lookahead 
             ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) := by
             refine tsum_le_tsum fun n => ?_
             split_ifs
-            · gcongr; exact unifiedSolution_latencyCost_le dep lookahead c u ha.le ermWindow p n
+            · gcongr; exact unifiedSolution_latencyCost_le dep lookahead c u hk p n
             · simp
       _ = ENNReal.ofReal L * (∑' n, if w.source.capture n < T then
             ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) :=
@@ -1679,7 +1680,7 @@ private theorem cond_accruedCost_pointwise_le (dep : Deployment H R) (lookahead 
                       + ENNReal.ofReal 2 * ENNReal.ofReal ((w.target n) ^ 2))
                     * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) := by
                       gcongr
-                      exact unifiedSolution_trackingCost_le dep lookahead c u ha.le ermWindow p n
+                      exact unifiedSolution_trackingCost_le dep lookahead c u hk p n
                 _ = _ := by rw [add_mul, mul_assoc]
             · simp
       _ = ENNReal.ofReal (2 * L ^ 2) * (∑' n, if w.source.capture n < T then
@@ -1700,7 +1701,7 @@ private theorem cond_accruedCost_pointwise_le (dep : Deployment H R) (lookahead 
     split_ifs
     · rw [mul_one]
       exact unifiedWorld_roughnessCost_le_const dep p hu0 hu1
-        (unifiedSolution_withinStep dep lookahead c hu0 adaptTime ermWindow w lookahead)
+        (unifiedSolution_withinStep dep lookahead c hu0 knobs w lookahead)
         (fun r' k' x' hx' => codedSolution_plays_nonneg σ w lookahead r' k' hx') r k
     · simp
   have hmuted_le_one :
@@ -1710,7 +1711,7 @@ private theorem cond_accruedCost_pointwise_le (dep : Deployment H R) (lookahead 
   have hmiss : w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
       ≤ ENNReal.ofReal (Real.exp (2 * maxClockLogRate) + 3 + u)
           * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T + C0 := by
-    refine (unifiedSolution_accruedOutputs_missed_le dep lookahead c hu0 hu1 ha.le ermWindow p
+    refine (unifiedSolution_accruedOutputs_missed_le dep lookahead c hu0 hu1 hk p
       hT_nn).trans ?_
     have hsum_coeff : ENNReal.ofReal (Real.exp (2 * maxClockLogRate) - 1 + u) + ENNReal.ofReal 4
         = ENNReal.ofReal (Real.exp (2 * maxClockLogRate) + 3 + u) := by
@@ -1727,7 +1728,7 @@ private theorem cond_accruedCost_pointwise_le (dep : Deployment H R) (lookahead 
       _ = _ := by rw [hsum_coeff]
   have hdisc : w.accruedOutputs (fun r k => (discontinuityAt (plays r) k : ℝ≥0∞)) T
       ≤ w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T + 1 :=
-    (unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 adaptTime ermWindow p
+    (unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 knobs p
       hT_nn).trans (add_le_add hmuted_le_one le_rfl)
   calc (c.sync : ℝ≥0∞) * w.accruedFrames (w.syncCost plays) T
         + (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
@@ -1831,14 +1832,14 @@ private theorem cond_longRun_outputs_le (dep : Deployment H R) (θ : HyperSpace 
 on `UnifiedWorld`:** for `hyperMeasure`-a.e. `θ : HyperSpace H R`, `unifiedSolution`'s conditional
 `avgExpectedCost` under `dynMeasure` is at most `unifiedCondCeiling ... θ < ⊤`. -/
 theorem unifiedSolution_cond_avgExpectedCost_le_ae (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ} (ha : 0 < adaptTime)
-    (ermWindow : ℕ) :
+    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs) :
     ∀ᵐ θ : HyperSpace H R ∂hyperMeasure,
-      (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+      (unifiedSolution dep lookahead c u knobs).avgExpectedCost
           dynMeasure (fun ω => Sample.buildWorld θ ω dep) lookahead c
-        ≤ unifiedCondCeiling dep lookahead c u adaptTime ermWindow θ := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-  set L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+        ≤ unifiedCondCeiling dep lookahead c u knobs θ := by
+  set σ := unifiedSolution dep lookahead c u knobs
+  set L := unifiedHardLatencyCap dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
   have he2_ge1 : 1 ≤ Real.exp (2 * maxClockLogRate) :=
     Real.one_le_exp (by unfold maxClockLogRate; norm_num)
@@ -1901,7 +1902,7 @@ theorem unifiedSolution_cond_avgExpectedCost_le_ae (dep : Deployment H R) (looka
               (fun n => ENNReal.ofReal (((Sample.buildWorld θ ω dep).target n) ^ 2)) T)
             + B2 * (Sample.buildWorld θ ω dep).accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T + B4)
             ∂dynMeasure := lintegral_mono fun ω =>
-              cond_accruedCost_pointwise_le dep lookahead c hu0 hu1 ha ermWindow θ ω hT_nn
+              cond_accruedCost_pointwise_le dep lookahead c hu0 hu1 hk θ ω hT_nn
       _ = B0 * fSpan T + B1 * fTgt T + B2 * fOut T + B4 := by
             rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, mul_one,
               lintegral_add_left hm01, lintegral_add_left measurable_const,
@@ -1934,7 +1935,7 @@ theorem unifiedSolution_cond_avgExpectedCost_le_ae (dep : Deployment H R) (looka
         + B2 * ENNReal.ofReal rOut + 0 := by
           gcongr
           exact cond_longRun_outputs_le dep θ
-    _ = unifiedCondCeiling dep lookahead c u adaptTime ermWindow θ := by
+    _ = unifiedCondCeiling dep lookahead c u knobs θ := by
           unfold unifiedCondCeiling
           dsimp only [B0, B1, B2, L, rOut]
           rw [mul_one, add_zero, ENNReal.ofReal_mul hrough_nn, ENNReal.ofReal_mul hmiss_coeff_nn]
@@ -1945,22 +1946,22 @@ of `unifiedSolution` on `UnifiedWorld`:** holds for **every** measurable slice `
 H R)` (including `Set.univ`, `wiredLanSlice`, `hybridSlice`, `wifiSlice`, and `congestedWifiSlice`),
 with explicit finite gap `unifiedCondCeiling ... θ < ⊤` for `hyperMeasure`-a.e. `θ`. -/
 theorem unifiedSolution_unifiedConditionalOptimalWithin [Fintype H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ}
-    (ha : 0 < adaptTime) (ermWindow : ℕ) (S : Set (HyperSpace H R)) :
+    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs) (S : Set (HyperSpace H R)) :
     UnifiedConditionalOptimalWithin dep lookahead c u S
-      (unifiedCondCeiling dep lookahead c u adaptTime ermWindow)
-      (unifiedSolution dep lookahead c u adaptTime ermWindow) :=
+      (unifiedCondCeiling dep lookahead c u knobs)
+      (unifiedSolution dep lookahead c u knobs) :=
   unifiedConditionalOptimalWithin_of_bounds dep lookahead c u
-    (unifiedSolution_unifiedCompared dep lookahead c hu0 ha ermWindow)
-    ((unifiedSolution_cond_avgExpectedCost_le_ae dep lookahead c hu0 hu1 ha ermWindow).mono
+    (unifiedSolution_unifiedCompared dep lookahead c hu0 hk.adaptTime_pos)
+    ((unifiedSolution_cond_avgExpectedCost_le_ae dep lookahead c hu0 hu1 hk).mono
       fun _ h _ => h)
     (fun _ _ _ => Eventually.of_forall fun _ _ => zero_le)
     (fun _ _ => by simp)
 
 /-- Sharp conditional-on-`θ` mute-rate-parameterized cost ceiling on `UnifiedWorld`. -/
 def unifiedCondSharpCeiling (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) (μ : ℝ) : ℝ≥0∞ :=
-  let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (μ : ℝ) : ℝ≥0∞ :=
+  let L := unifiedHardLatencyCap dep lookahead c u knobs
   let rOut := dep.rate * Real.exp maxClockLogRate
   let tgtLim := 16 * unifiedTargetSqMoment
     * (1 + PathSample.targetSwRate (extractHyper θ) * (Real.exp maxClockLogRate / dep.rate))
@@ -1976,8 +1977,8 @@ def unifiedCondSharpCeiling (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
 
 omit [DecidableEq H] in
 theorem unifiedCondSharpCeiling_lt_top (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) (μ : ℝ) :
-    unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ μ < ⊤ := by
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (μ : ℝ) :
+    unifiedCondSharpCeiling dep lookahead c u knobs θ μ < ⊤ := by
   unfold unifiedCondSharpCeiling
   refine ENNReal.add_lt_top.mpr ⟨ENNReal.add_lt_top.mpr ⟨ENNReal.add_lt_top.mpr
     ⟨ENNReal.add_lt_top.mpr ⟨ENNReal.add_lt_top.mpr ⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
@@ -1993,10 +1994,11 @@ theorem unifiedCondSharpCeiling_lt_top (dep : Deployment H R) (lookahead : ℕ+)
   · exact ENNReal.mul_lt_top ENNReal.coe_lt_top ENNReal.ofReal_lt_top
 
 private theorem cond_accruedCost_sharp_pointwise_le (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ} (ha : 0 < adaptTime)
-    (ermWindow : ℕ) (θ : HyperSpace H R) (ω : DynSpace H R) {T : Time} (hT_nn : 0 ≤ T) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs) (θ : HyperSpace H R) (ω : DynSpace H R)
+    {T : Time} (hT_nn : 0 ≤ T) :
+    let σ := unifiedSolution dep lookahead c u knobs
+    let L := unifiedHardLatencyCap dep lookahead c u knobs
     let rOut := dep.rate * Real.exp maxClockLogRate
     let fSpan := ENNReal.ofReal (T + Real.exp maxClockLogRate / dep.rate)
     let C0 := ENNReal.ofReal (1 + rOut * (L + Real.exp maxClockLogRate / dep.rate))
@@ -2033,7 +2035,7 @@ private theorem cond_accruedCost_sharp_pointwise_le (dep : Deployment H R) (look
                 ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) := by
             refine tsum_le_tsum fun n => ?_
             split_ifs
-            · gcongr; exact unifiedSolution_syncCost_le dep lookahead c u ha.le ermWindow p n
+            · gcongr; exact unifiedSolution_syncCost_le dep lookahead c u hk p n
             · simp
       _ = ENNReal.ofReal ((2 * L) ^ 2) * (∑' n, if w.source.capture n < T then
             ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) :=
@@ -2049,7 +2051,7 @@ private theorem cond_accruedCost_sharp_pointwise_le (dep : Deployment H R) (look
             ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) := by
             refine tsum_le_tsum fun n => ?_
             split_ifs
-            · gcongr; exact unifiedSolution_latencyCost_le dep lookahead c u ha.le ermWindow p n
+            · gcongr; exact unifiedSolution_latencyCost_le dep lookahead c u hk p n
             · simp
       _ = ENNReal.ofReal L * (∑' n, if w.source.capture n < T then
             ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) :=
@@ -2075,7 +2077,7 @@ private theorem cond_accruedCost_sharp_pointwise_le (dep : Deployment H R) (look
                       + ENNReal.ofReal 2 * ENNReal.ofReal ((w.target n) ^ 2))
                     * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) := by
                       gcongr
-                      exact unifiedSolution_trackingCost_le dep lookahead c u ha.le ermWindow p n
+                      exact unifiedSolution_trackingCost_le dep lookahead c u hk p n
                 _ = _ := by rw [add_mul, mul_assoc]
             · simp
       _ = ENNReal.ofReal (2 * L ^ 2) * (∑' n, if w.source.capture n < T then
@@ -2096,12 +2098,12 @@ private theorem cond_accruedCost_sharp_pointwise_le (dep : Deployment H R) (look
     split_ifs
     · rw [mul_one]
       exact unifiedWorld_roughnessCost_le_const dep p hu0 hu1
-        (unifiedSolution_withinStep dep lookahead c hu0 adaptTime ermWindow w lookahead)
+        (unifiedSolution_withinStep dep lookahead c hu0 knobs w lookahead)
         (fun r' k' x' hx' => codedSolution_plays_nonneg σ w lookahead r' k' hx') r k
     · simp
-  have hmiss := unifiedSolution_accruedOutputs_missed_le dep lookahead c hu0 hu1 ha.le ermWindow p
+  have hmiss := unifiedSolution_accruedOutputs_missed_le dep lookahead c hu0 hu1 hk p
     hT_nn
-  have hdisc := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 adaptTime ermWindow p
+  have hdisc := unifiedSolution_accruedOutputs_disc_le dep lookahead c hu0 hu1 knobs p
     hT_nn
   calc (c.sync : ℝ≥0∞) * w.accruedFrames (w.syncCost plays) T
         + (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
@@ -2134,21 +2136,21 @@ given any proved conditional mute-rate bound `μ : HyperSpace H R → ℝ` on a 
 `ae_longRun_targetSq_le` into `σ.avgExpectedCost dynMeasure ... ≤ unifiedCondSharpCeiling ... θ
 (μ θ)` for `hyperMeasure`-a.e. `θ ∈ S`. -/
 theorem unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ}
-    (ha : 0 < adaptTime) (ermWindow : ℕ) (S : Set (HyperSpace H R)) (μ : HyperSpace H R → ℝ)
+    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {knobs : UnifiedKnobs ℝ}
+    (hk : UnifiedKnobsValid knobs) (S : Set (HyperSpace H R)) (μ : HyperSpace H R → ℝ)
     (hmute : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
       longRun (fun T => ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (Sample.buildWorld θ ω dep) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂dynMeasure)
       ≤ ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate))) :
     ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
-      (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+      (unifiedSolution dep lookahead c u knobs).avgExpectedCost
           dynMeasure (fun ω => Sample.buildWorld θ ω dep) lookahead c
-        ≤ unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ (μ θ) := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-  set L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+        ≤ unifiedCondSharpCeiling dep lookahead c u knobs θ (μ θ) := by
+  set σ := unifiedSolution dep lookahead c u knobs
+  set L := unifiedHardLatencyCap dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
   have he2_ge1 : 1 ≤ Real.exp (2 * maxClockLogRate) :=
     Real.one_le_exp (by unfold maxClockLogRate; norm_num)
@@ -2227,7 +2229,7 @@ theorem unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae (dep : Deployment
               (fun r k => if σ.plays (Sample.buildWorld θ ω dep) lookahead r k = none
                 then (1 : ℝ≥0∞) else 0) T + B4)
             ∂dynMeasure := lintegral_mono fun ω =>
-              cond_accruedCost_sharp_pointwise_le dep lookahead c hu0 hu1 ha ermWindow θ ω hT_nn
+              cond_accruedCost_sharp_pointwise_le dep lookahead c hu0 hu1 hk θ ω hT_nn
       _ = B0 * fSpan T + B1 * fTgt T + B2 * fOut T + B3 * fMute T + B4 := by
             rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, mul_one,
               lintegral_add_left hm012, lintegral_add_left hm01,
@@ -2266,7 +2268,7 @@ theorem unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae (dep : Deployment
         + B2 * ENNReal.ofReal rOut + B3 * ENNReal.ofReal (μ θ * rOut) + 0 := by
           gcongr
           exact cond_longRun_outputs_le dep θ
-    _ = unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ (μ θ) := by
+    _ = unifiedCondSharpCeiling dep lookahead c u knobs θ (μ θ) := by
           unfold unifiedCondSharpCeiling
           dsimp only [B0, B1, B2, B3, L, rOut]
           rw [mul_one, add_zero, ENNReal.ofReal_mul hrough_nn, ENNReal.ofReal_mul hα_nn]
@@ -2410,29 +2412,29 @@ achieves conditional sharp ceiling `U θ` satisfying `2 * U θ < silenceFloor` f
 **`CodedSolution.silence` PROVABLY FAILS** the exact same conditional optimality certificate! -/
 theorem unifiedSolution_cond_nonTrivial_optimal_refutes_silence [Fintype H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ) (hR : 0 < R)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hR : 0 < R)
     (S : Set (HyperSpace H R)) (hS_pos : 0 < hyperMeasure S) (μ : HyperSpace H R → ℝ)
     (hmute : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
       longRun (fun T => ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (Sample.buildWorld θ ω dep) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂dynMeasure)
       ≤ ENNReal.ofReal (μ θ * (dep.rate * Real.exp maxClockLogRate)))
     (h2lt : ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, θ ∈ S →
-      2 * unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ (μ θ)
+      2 * unifiedCondSharpCeiling dep lookahead c u knobs θ (μ θ)
         < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
     let U : HyperSpace H R → ℝ≥0∞ :=
-      fun θ => unifiedCondSharpCeiling dep lookahead c u adaptTime ermWindow θ (μ θ)
+      fun θ => unifiedCondSharpCeiling dep lookahead c u knobs θ (μ θ)
     UnifiedConditionalOptimalWithin dep lookahead c u S U
-        (unifiedSolution dep lookahead c u adaptTime ermWindow)
+        (unifiedSolution dep lookahead c u knobs)
       ∧ ¬ UnifiedConditionalOptimalWithin dep lookahead c u S U
           (CodedSolution.silence : CodedSolution H R Unit) := by
   intro U
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-  have hcmp := unifiedSolution_unifiedCompared dep lookahead c hu0 ha ermWindow
-  have hU := unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae dep lookahead c hu0 hu1 ha
-    ermWindow S μ hmute
+  set σ := unifiedSolution dep lookahead c u knobs
+  have hcmp := unifiedSolution_unifiedCompared dep lookahead c hu0 hk.adaptTime_pos
+  have hU := unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae dep lookahead c hu0 hu1 hk S μ
+    hmute
   have hopt : UnifiedConditionalOptimalWithin dep lookahead c u S U σ :=
     unifiedConditionalOptimalWithin_of_bounds dep lookahead c u hcmp hU
       (fun _ _ _ => Eventually.of_forall fun _ _ => zero_le) (fun _ _ => by simp [U])

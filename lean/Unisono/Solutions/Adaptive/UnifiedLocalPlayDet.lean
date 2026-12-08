@@ -63,8 +63,8 @@ def LocalWeightOk (c : Weights) : Prop :=
   c.latency = 0 ∨ (0 < c.tracking ∧ (c.latency : ℝ) / (2 * (c.tracking : ℝ)) ≤ 1 / 10000)
 
 private theorem unifiedBaseTarget_local_bounds {dep : Deployment H R} {lookahead : ℕ+}
-    {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ} (hw : LocalWeightOk c) {t : ℝ} (ht : 0 ≤ t) :
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+    {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ} (hw : LocalWeightOk c) {t : ℝ} (ht : 0 ≤ t) :
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
     t - 1 / 10000 ≤ unifiedBaseTarget p t ∧ unifiedBaseTarget p t ≤ t := by
   intro p
   have hwL : p.weights.latency = (c.latency : ℝ) := rfl
@@ -118,6 +118,35 @@ theorem exists_localPlayContract :
     have habs := (abs_le.mp hbd).2; norm_num at habs; linarith
   · refine ⟨by decide, fun _ => rfl, ?_, ?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_,
       ?_, ?_, by norm_num, by norm_num⟩ <;> (dsimp [localAudioWitnessDep]; norm_num)
+
+/-- Minimal knob contract for the local single-host deterministic playout unit check. -/
+structure LocalKnobsContract (knobs : UnifiedKnobs ℝ) : Prop where
+  hvalid : UnifiedKnobsValid knobs
+  hdevWinHalf : (knobs.devWinHalf : ℕ) = 65
+  hmaxLat_lo : 2 ≤ knobs.maxLat
+  hmaxLat_hi : knobs.maxLat ≤ 10
+  hageSum : knobs.maxLat + knobs.ageSlack = 11
+  hclampDur : 1 / 2 ≤ knobs.clampDur
+  hbiasTol : 1 / 100 ≤ knobs.biasTolFloor
+  hcbJitter : 1 / 32 ≤ knobs.cbJitterTol
+
+/-- Machine-checked non-vacuity of `LocalKnobsContract` (with `clampDur ≤ 1 / 2`). -/
+theorem exists_localKnobsContract :
+    ∃ knobs : UnifiedKnobs ℝ, LocalKnobsContract knobs ∧ knobs.clampDur ≤ 1 / 2 := by
+  let knobs : UnifiedKnobs ℝ :=
+    { adaptTime := 1, ermWindow := 1, maxLat := 10, ageSlack := 1,
+      latGrid := 1, slopeGridHalf := 1, knotEnds := 1,
+      slopePenFrac := 0, maxReplyLag := 1, devSlowCap := 1,
+      slowMinAnchors := 1, slowStrideDur := 1, devWinHalf := 65,
+      biasTolFloor := 1 / 100, cbJitterTol := 1 / 32, rttFloor := 1 / 1000, clampDur := 1 / 2,
+      delayPad := 0, fecK := 4, fecHighNacks := 1,
+      fecLowNackInv := 1, retxCooldown := 1, retxPace := 1,
+      ctrlMsgsCap := 4 }
+  refine ⟨knobs, ?_, by dsimp only [knobs]; norm_num⟩
+  refine ⟨⟨by norm_num, by norm_num, by norm_num, by norm_num, by norm_num, by norm_num,
+      by norm_num, by norm_num, by norm_num, by norm_num, by norm_num, by norm_num, by norm_num,
+      by norm_num⟩, rfl, by norm_num, by norm_num, by norm_num, by norm_num, by norm_num,
+    by norm_num⟩
 
 /-! ### Integer fixed-point (`10^8`) arithmetic, elementary bounds, and pure-Abel certificate -/
 
@@ -532,16 +561,15 @@ theorem local_host_eq_sender {dep : Deployment H R} {lookahead : ℕ+} {u : ℝ}
   · exact hr.symm.trans (hC.hlocal r)
 
 private theorem unifiedBase_devWin_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) :
-    (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin = 131 := by
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) (hK : LocalKnobsContract knobs) :
+    (paramsOfDeployment dep lookahead c u knobs).base.devWin = 131 := by
   unfold paramsOfDeployment deriveUnifiedParams
   dsimp only
-  rw [show (4 : ℝ) / ((1 / 2 - 1 / 4) * (1 / 2 - 1 / 4)) = ((64 : ℕ) : ℝ) by norm_num,
-    Nat.floor_natCast]
+  rw [hK.hdevWinHalf]
 
 private theorem unifiedBase_cacheCap_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) :
-    1 ≤ (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.cacheCap := by
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) :
+    1 ≤ (paramsOfDeployment dep lookahead c u knobs).base.cacheCap := by
   unfold paramsOfDeployment deriveUnifiedParams; dsimp only; omega
 
 variable [DecidableEq H]
@@ -686,83 +714,85 @@ private theorem drop_getLast?_eq {α : Type} {l : List α} {cap : ℕ} (hcap : 1
     show l.length - cap + (l.length - (l.length - cap) - 1) = l.length - 1 by
       have := List.length_pos_iff.mpr hne; omega]
 
-abbrev localS (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ)
-    (ermWindow : ℕ) (w : World H R) (n : ℕ) : CodedState H R (Msg H R ℝ) :=
-  (unifiedSolution dep lookahead c u adaptTime ermWindow).states w lookahead n
+abbrev localS (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u : ℝ)
+    (knobs : UnifiedKnobs ℝ) (w : World H R) (n : ℕ) : CodedState H R (Msg H R ℝ) :=
+  (unifiedSolution dep lookahead c u knobs).states w lookahead n
 
-abbrev localSt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ)
-    (ermWindow : ℕ) (w : World H R) (n : ℕ) : UnifiedState H R ℝ :=
-  unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead dep.sender n
+abbrev localSt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u : ℝ)
+    (knobs : UnifiedKnobs ℝ) (w : World H R) (n : ℕ) : UnifiedState H R ℝ :=
+  unifiedHostStateAt dep lookahead c u knobs w lookahead dep.sender n
 
 /-- Host-clock cross-checked capture device timestamp stored in `capRing`. -/
-def localCapSafeRep (dep : Deployment H R) (w : World H R) (b : ℕ) : ℝ :=
+def localCapSafeRep (dep : Deployment H R) (knobs : UnifiedKnobs ℝ) (w : World H R) (b : ℕ) : ℝ :=
   let Dc := (dep.devBlockSize none : ℝ) / dep.rate
-  devSafeReport (devBiasTol Dc (-Dc)) (-Dc)
+  devSafeReport knobs.cbJitterTol (devBiasTol knobs.biasTolFloor Dc (-Dc)) (-Dc)
     ((w.clock dep.sender).read (w.source.handed b)) (w.source.reported b)
 
 /-- Host-clock cross-checked speaker device timestamp stored in `outRing r`. -/
-def localOutSafeRep (dep : Deployment H R) (w : World H R) (r : Fin R) (b : ℕ) : ℝ :=
+def localOutSafeRep (dep : Deployment H R) (knobs : UnifiedKnobs ℝ) (w : World H R)
+    (r : Fin R) (b : ℕ) : ℝ :=
   let Ds := (dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate
-  devSafeReport (devBiasTol Ds (dep.speakerLead r)) (dep.speakerLead r)
+  devSafeReport knobs.cbJitterTol (devBiasTol knobs.biasTolFloor Ds (dep.speakerLead r))
+    (dep.speakerLead r)
     ((w.clock dep.sender).read ((w.speaker r).asked b)) ((w.speaker r).reported b)
 
 /-- Full local-deployment state invariant along `unifiedSolution` on `UnifiedWorld`. -/
 structure LocalRunInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) (n : ℕ) : Prop where
-  hinFlight : (localS dep lookahead c u adaptTime ermWindow w n).inFlight = []
-  hcapCount : (localSt dep lookahead c u adaptTime ermWindow w n).capCount
-      = (localS dep lookahead c u adaptTime ermWindow w n).handedNext
-  houtCount : ∀ r : Fin R, (localSt dep lookahead c u adaptTime ermWindow w n).outCount r
-      = (localS dep lookahead c u adaptTime ermWindow w n).askedNext r
-  hexcess : ∀ r : Fin R, 0 ≤ (localSt dep lookahead c u adaptTime ermWindow w n).excess r
-      ∧ (localSt dep lookahead c u adaptTime ermWindow w n).excess r ≤ 10
-  hcapRing : (localSt dep lookahead c u adaptTime ermWindow w n).capRing
-      = if (localS dep lookahead c u adaptTime ermWindow w n).handedNext = 0 then []
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) (w : World H R) (n : ℕ) : Prop where
+  hinFlight : (localS dep lookahead c u knobs w n).inFlight = []
+  hcapCount : (localSt dep lookahead c u knobs w n).capCount
+      = (localS dep lookahead c u knobs w n).handedNext
+  houtCount : ∀ r : Fin R, (localSt dep lookahead c u knobs w n).outCount r
+      = (localS dep lookahead c u knobs w n).askedNext r
+  hexcess : ∀ r : Fin R, 0 ≤ (localSt dep lookahead c u knobs w n).excess r
+      ∧ (localSt dep lookahead c u knobs w n).excess r ≤ knobs.maxLat
+  hcapRing : (localSt dep lookahead c u knobs w n).capRing
+      = if (localS dep lookahead c u knobs w n).handedNext = 0 then []
         else deviceRing 262 (fun b => (w.clock dep.sender).read (w.source.handed b))
-          (localCapSafeRep dep w)
-          ((localS dep lookahead c u adaptTime ermWindow w n).handedNext - 1)
-  houtRing : ∀ r : Fin R, (localSt dep lookahead c u adaptTime ermWindow w n).outRing r
-      = if (localS dep lookahead c u adaptTime ermWindow w n).askedNext r = 0 then []
+          (localCapSafeRep dep knobs w)
+          ((localS dep lookahead c u knobs w n).handedNext - 1)
+  houtRing : ∀ r : Fin R, (localSt dep lookahead c u knobs w n).outRing r
+      = if (localS dep lookahead c u knobs w n).askedNext r = 0 then []
         else deviceRing 262 (fun b => (w.clock dep.sender).read ((w.speaker r).asked b))
-          (localOutSafeRep dep w r)
-          ((localS dep lookahead c u adaptTime ermWindow w n).askedNext r - 1)
-  hheldSub : ∀ j, inRanges (localSt dep lookahead c u adaptTime ermWindow w n).held j →
-      j ∈ (localS dep lookahead c u adaptTime ermWindow w n).held dep.sender
-  hsorted : SortedHeld (localSt dep lookahead c u adaptTime ermWindow w n).held
-      ((localS dep lookahead c u adaptTime ermWindow w n).handedNext * dep.devBlockSize none)
-  hcontig : ∀ b_lo < (localS dep lookahead c u adaptTime ermWindow w n).handedNext,
-      (∀ b', b_lo ≤ b' → b' < (localS dep lookahead c u adaptTime ermWindow w n).handedNext →
+          (localOutSafeRep dep knobs w r)
+          ((localS dep lookahead c u knobs w n).askedNext r - 1)
+  hheldSub : ∀ j, inRanges (localSt dep lookahead c u knobs w n).held j →
+      j ∈ (localS dep lookahead c u knobs w n).held dep.sender
+  hsorted : SortedHeld (localSt dep lookahead c u knobs w n).held
+      ((localS dep lookahead c u knobs w n).handedNext * dep.devBlockSize none)
+  hcontig : ∀ b_lo < (localS dep lookahead c u knobs w n).handedNext,
+      (∀ b', b_lo ≤ b' → b' < (localS dep lookahead c u knobs w n).handedNext →
         w.source.kept b' = true) →
       ∃ lo ≤ b_lo * dep.devBlockSize none,
-        (localSt dep lookahead c u adaptTime ermWindow w n).held.getLast?
-          = some (lo, (localS dep lookahead c u adaptTime ermWindow w n).handedNext
+        (localSt dep lookahead c u knobs w n).held.getLast?
+          = some (lo, (localS dep lookahead c u knobs w n).handedNext
               * dep.devBlockSize none - 1)
   hcapRef :
-      ((localSt dep lookahead c u adaptTime ermWindow w n).capRef = none
-        ∧ (localSt dep lookahead c u adaptTime ermWindow w n).held = [])
-      ∨ ∃ b_ref < (localS dep lookahead c u adaptTime ermWindow w n).handedNext,
+      ((localSt dep lookahead c u knobs w n).capRef = none
+        ∧ (localSt dep lookahead c u knobs w n).held = [])
+      ∨ ∃ b_ref < (localS dep lookahead c u knobs w n).handedNext,
           w.source.kept b_ref = true
-          ∧ (∀ j, b_ref < j → j < (localS dep lookahead c u adaptTime ermWindow w n).handedNext →
+          ∧ (∀ j, b_ref < j → j < (localS dep lookahead c u knobs w n).handedNext →
               w.source.kept j = false)
-          ∧ SortedHeld (localSt dep lookahead c u adaptTime ermWindow w n).held
+          ∧ SortedHeld (localSt dep lookahead c u knobs w n).held
               ((b_ref + 1) * dep.devBlockSize none)
           ∧ ∃ capRead,
-              (localSt dep lookahead c u adaptTime ermWindow w n).capRef
+              (localSt dep lookahead c u knobs w n).capRef
                 = some (b_ref * dep.devBlockSize none, capRead,
                     w.target (b_ref * dep.devBlockSize none))
-              ∧ (localSt dep lookahead c u adaptTime ermWindow w n).capRefRx
+              ∧ (localSt dep lookahead c u knobs w n).capRefRx
                   = (w.clock dep.sender).read (w.source.handed b_ref)
-              ∧ capRead ≤ (localSt dep lookahead c u adaptTime ermWindow w n).capRefRx
+              ∧ capRead ≤ (localSt dep lookahead c u knobs w n).capRefRx
               ∧ let Dc := (dep.devBlockSize none : ℝ) / dep.rate
                 ∃ slow : List (ℕ × ℝ),
-                ∀ e, (deviceFilterWithSlow 131
-                    (paramsOfDeployment dep lookahead c u adaptTime ermWindow).capSlowStride
+                ∀ e, (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131
+                    (paramsOfDeployment dep lookahead c u knobs).capSlowStride
                     (gateTol physRateBound 131 Dc) Dc
                     (deviceRing 262 (fun b => (w.clock dep.sender).read (w.source.handed b))
-                      (localCapSafeRep dep w) b_ref) slow).1 = some e →
-                  capRead = max ((localSt dep lookahead c u adaptTime ermWindow w n).capRefRx
+                      (localCapSafeRep dep knobs w) b_ref) slow).1 = some e →
+                  capRead = max ((localSt dep lookahead c u knobs w n).capRefRx
                       - 2 * (UnifiedConfig.ofDeployment dep).capBufDur)
-                    (min (localSt dep lookahead c u adaptTime ermWindow w n).capRefRx
+                    (min (localSt dep lookahead c u knobs w n).capRefRx
                       (e.readAt dep.rate Dc (b_ref * dep.devBlockSize none)))
 
 private theorem pushBounded_deviceRing_step (tcb rep : ℕ → ℝ) (b : ℕ) :
@@ -773,11 +803,11 @@ private theorem pushBounded_deviceRing_step (tcb rep : ℕ → ℝ) (b : ℕ) :
   | succ b' => simpa using pushBounded_deviceRing 262 tcb rep b'
 
 private theorem local_handle_props {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
     (w : World H R) (st : CodedState H R (Msg H R ℝ)) (t : Time)
     (obs : Observation H R (Msg H R ℝ × CodedSend)) (hinf : st.inFlight = [])
     (hnoRx : ∀ o m br s, obs ≠ .received o m br s) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let σ := unifiedSolution dep lookahead c u knobs
     (st.handle σ w lookahead dep.sender t obs).inFlight = []
       ∧ (st.handle σ w lookahead dep.sender t obs).held dep.sender
           = st.held dep.sender ∪ obs.frames := by
@@ -786,14 +816,14 @@ private theorem local_handle_props {dep : Deployment H R} {lookahead : ℕ+} {c 
   have hsends : (σ dep.sender (st.views dep.sender ++ [⟨(w.clock dep.sender).read t, obs⟩])).sends
       = [] := by
     change ((runUnifiedHostStep Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
-      (paramsOfDeployment dep lookahead c u adaptTime ermWindow) dep.sender
+      (paramsOfDeployment dep lookahead c u knobs) dep.sender
       ((st.views dep.sender ++
         [({ reading := (w.clock dep.sender).read t,
             observation := obs } : Event H R (Msg H R ℝ × CodedSend))]).map
         toHostEvent)).2.sends.map _) = []
     rw [List.map_append, List.map_singleton, congrArg Prod.snd (runUnifiedHostStep_concat ..)]
     have h0 : ∀ st0, (unifiedStepHost Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
-        (paramsOfDeployment dep lookahead c u adaptTime ermWindow) dep.sender st0
+        (paramsOfDeployment dep lookahead c u knobs) dep.sender st0
         (⟨(w.clock dep.sender).read t, toObs obs⟩ : HostEvent H R ℝ)).2.sends = [] := by
       intro st0; unfold unifiedStepHost; dsimp only
       cases obs with
@@ -815,48 +845,48 @@ private theorem local_handle_props {dep : Deployment H R} {lookahead : ℕ+} {c 
   exact ⟨hinf, trivial⟩
 
 private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {n : ℕ}
-    (ih : LocalRunInv dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n)
+    (ih : LocalRunInv dep lookahead c u knobs (unifiedWorld dep p) n)
     (hev : earliest
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.key
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.key
         (unifiedWorld dep p))
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.due)
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.due)
       = some (.handed
-        (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).handedNext)) :
-    LocalRunInv dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) (n + 1) := by
-  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+        (localS dep lookahead c u knobs (unifiedWorld dep p) n).handedNext)) :
+    LocalRunInv dep lookahead c u knobs (unifiedWorld dep p) (n + 1) := by
+  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u knobs
   set cfg := UnifiedConfig.ofDeployment dep
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-  set s := localS dep lookahead c u adaptTime ermWindow w n
-  set st := localSt dep lookahead c u adaptTime ermWindow w n
-  set st1 := localSt dep lookahead c u adaptTime ermWindow w (n + 1)
+  set up := paramsOfDeployment dep lookahead c u knobs
+  set s := localS dep lookahead c u knobs w n
+  set st := localSt dep lookahead c u knobs w n
+  set st1 := localSt dep lookahead c u knobs w (n + 1)
   set b := s.handedNext; set t := w.source.handed b
   set obs : Observation H R (Msg H R ℝ × CodedSend) :=
     .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)
-  have hdevW := unifiedBase_devWin_eq dep lookahead c u adaptTime ermWindow
-  have hcapPos := unifiedBase_cacheCap_pos dep lookahead c u adaptTime ermWindow
+  have hdevW := unifiedBase_devWin_eq dep lookahead c u knobs hK
+  have hcapPos := unifiedBase_cacheCap_pos dep lookahead c u knobs
   have hBcap : cfg.capBlock = dep.devBlockSize none := Nat.max_eq_right (dep.devBlockSize_pos none)
   have hDc : cfg.blockDur = (dep.devBlockSize none : ℝ) / dep.rate := by
     unfold UnifiedConfig.blockDur; rw [hBcap]; rfl
   have hcapBuf_nn : 0 ≤ cfg.capBufDur := by
     unfold UnifiedConfig.capBufDur; rw [hDc]; have := dep.rate_pos; positivity
-  have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := by
-    unfold up paramsOfDeployment deriveUnifiedParams; norm_num
-  have hs1 : localS dep lookahead c u adaptTime ermWindow w (n + 1)
+  have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := hK.hvalid.maxLat_nonneg
+  have hs1 : localS dep lookahead c u knobs w (n + 1)
       = { s.handle σ w lookahead dep.sender t obs with handedNext := b + 1 } := by
     change s.step σ w lookahead = _; unfold CodedState.step; rw [hev]; rfl
   have hst1 : st1 = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender st
       (⟨(w.clock dep.sender).read t, toObs obs⟩ : HostEvent H R ℝ)).1 := by
     change (runUnifiedHostStep Nat.floor Int.floor cfg up dep.sender
-      (((localS dep lookahead c u adaptTime ermWindow w (n + 1)).views dep.sender).map
+      (((localS dep lookahead c u knobs w (n + 1)).views dep.sender).map
         toHostEvent)).1 = _
     rw [hs1, handle_views_eq, Function.update_self, List.map_append, List.map_singleton,
       congrArg Prod.fst (runUnifiedHostStep_concat ..)]; rfl
   obtain ⟨hinf1, hsh1⟩ := local_handle_props hC w s t obs ih.hinFlight (fun _ _ _ _ => nofun)
-  have hhn1 : (localS dep lookahead c u adaptTime ermWindow w (n + 1)).handedNext = b + 1 := by
+  have hhn1 : (localS dep lookahead c u knobs w (n + 1)).handedNext = b + 1 := by
     rw [hs1]
-  have han1 : ∀ r', (localS dep lookahead c u adaptTime ermWindow w (n + 1)).askedNext r'
+  have han1 : ∀ r', (localS dep lookahead c u knobs w (n + 1)).askedNext r'
       = s.askedNext r' := fun r' => by
     rw [hs1]; exact congrFun (handle_counts σ w lookahead s dep.sender t obs).2.1 r'
   have hbr : w.source.brings b = if w.source.kept b then
@@ -872,15 +902,17 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
     · obtain ⟨k, hk'⟩ : ∃ k, dep.devBlockSize none = k + 1 :=
         ⟨dep.devBlockSize none - 1, by have := dep.devBlockSize_pos none; omega⟩
       simp [hk', List.range'_succ]
-  set ring1 := pushBounded 262 (b, (w.clock dep.sender).read t, localCapSafeRep dep w b) st.capRing
+  set ring1 := pushBounded 262 (b, (w.clock dep.sender).read t,
+    localCapSafeRep dep knobs w b) st.capRing
   have hst1_e :
     st1.capCount = b + 1 ∧ (∀ r', st1.outCount r' = st.outCount r')
       ∧ (∀ r', st1.outRing r' = st.outRing r') ∧ st1.capRing = ring1
       ∧ st1.held = addHeld up.base.cacheCap st.held (w.source.brings b)
       ∧ (w.source.kept b = false → st1.capRef = st.capRef ∧ st1.capRefRx = st.capRefRx)
       ∧ (w.source.kept b = true →
-          let capEst? := (deviceFilterWithSlow 131 up.capSlowStride
-            (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1 st.capSlowRing).1
+          let capEst? := (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131
+            up.capSlowStride (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1
+            st.capSlowRing).1
           let raw := match capEst?.or st.lastCapEst with
             | some e => e.readAt cfg.rate cfg.blockDur (b * dep.devBlockSize none)
             | none => ((b * dep.devBlockSize none : ℕ) : ℝ) / cfg.rate
@@ -902,7 +934,8 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
     have hsub0 : (((b * dep.devBlockSize none : ℕ) : ℝ) - ((b * cfg.capBlock : ℕ) : ℝ))
         / cfg.rate = 0 := by rw [hBcap, sub_self, zero_div]
     have hr_eq : pushBounded (2 * up.base.devWin) (b, (w.clock dep.sender).read t,
-        devSafeReport (devBiasTol cfg.blockDur (-cfg.blockDur)) (-cfg.blockDur)
+        devSafeReport up.knobs.cbJitterTol (devBiasTol up.knobs.biasTolFloor cfg.blockDur
+          (-cfg.blockDur)) (-cfg.blockDur)
           ((w.clock dep.sender).read t) (w.source.reported b)
         - (((((w.source.brings b).map fun k =>
           (k, w.target k)).head?.map Prod.fst).getD (b * cfg.capBlock) : ℝ)
@@ -924,12 +957,15 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
         rw [hbr, hk, hk']; simp [List.range'_succ]
       rw [hcc, hcr, hlce, hcsr, hr_eq, hdevW, hfst, htgt, hne_br]
       simp only [Bool.false_eq_true, ↓reduceIte]
-      generalize (deviceFilterWithSlow 131 up.capSlowStride
+      have hsc : up.knobs.devSlowCap = knobs.devSlowCap := rfl
+      have hsm : up.knobs.slowMinAnchors = knobs.slowMinAnchors := rfl
+      rw [hsc, hsm]
+      generalize (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131 up.capSlowStride
         (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1 st.capSlowRing).1 = ce
       exact ⟨by congr 3; cases ce <;> cases st.lastCapEst <;> simp [Option.or], trivial⟩
   have hcapR1 : st1.capRing = deviceRing 262
         (fun j => (w.clock dep.sender).read (w.source.handed j))
-        (localCapSafeRep dep w) b := by
+        (localCapSafeRep dep knobs w) b := by
     rw [hst1_e.2.2.2.1]; dsimp only [ring1, t]; rw [ih.hcapRing]
     exact pushBounded_deviceRing_step _ _ b
   have hheld_step : SortedHeld st1.held ((b + 1) * dep.devBlockSize none)
@@ -976,13 +1012,13 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
         exact ⟨lo, hlo, hgl_drop.trans hlastM⟩
   refine ⟨by rw [hs1]; exact hinf1, by rw [hhn1]; exact hst1_e.1,
     fun r' => by rw [han1]; exact (hst1_e.2.1 r').trans (ih.houtCount r'),
-    (by change ∀ r', 0 ≤ st1.excess r' ∧ st1.excess r' ≤ 10
+    (by change ∀ r', 0 ≤ st1.excess r' ∧ st1.excess r' ≤ up.base.maxLat
         rw [hst1]; exact unifiedStepHost_excess_bounds cfg up hmaxLat0 dep.sender st _
           ih.hexcess (fun _ _ _ _ h => by simp [obs, toObs] at h)),
-    (by change st1.capRing = if (localS dep lookahead c u adaptTime ermWindow w (n + 1)).handedNext
+    (by change st1.capRing = if (localS dep lookahead c u knobs w (n + 1)).handedNext
           = 0 then [] else deviceRing 262 (fun j => (w.clock dep.sender).read (w.source.handed j))
-            (localCapSafeRep dep w)
-            ((localS dep lookahead c u adaptTime ermWindow w (n + 1)).handedNext - 1)
+            (localCapSafeRep dep knobs w)
+            ((localS dep lookahead c u knobs w (n + 1)).handedNext - 1)
         rw [hhn1]; simp only [Nat.succ_ne_zero, ↓reduceIte, Nat.add_sub_cancel]; exact hcapR1),
     fun r' => by rw [han1, hst1_e.2.2.1 r']; exact ih.houtRing r',
     (fun j hj => by
@@ -1015,55 +1051,55 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
       fun j h1 h2 => by rw [hhn1] at h2; omega, hheld_step.1, _, hcr, hcrx,
       by rw [hcrx]; exact max_le (sub_le_self _ (by linarith only [hcapBuf_nn])) (min_le_left _ _),
       st.capSlowRing, fun e he => ?_⟩
-    have he' : (deviceFilterWithSlow 131 up.capSlowStride
+    have he' : (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131 up.capSlowStride
         (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1 st.capSlowRing).1
         = some e := by rw [hDc, ← hst1_e.2.2.2.1, hcapR1]; exact he
     rw [hcrx, he']; dsimp only [Option.or]; rw [hDc]; rfl
 
 private theorem localRunInv_asked {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {n : ℕ} {r : Fin R}
-    (ih : LocalRunInv dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n)
+    (ih : LocalRunInv dep lookahead c u knobs (unifiedWorld dep p) n)
     (hev : earliest
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.key
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.key
         (unifiedWorld dep p))
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.due)
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.due)
       = some (.asked r
-        ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r))) :
-    LocalRunInv dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) (n + 1) := by
-  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+        ((localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r))) :
+    LocalRunInv dep lookahead c u knobs (unifiedWorld dep p) (n + 1) := by
+  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u knobs
   set cfg := UnifiedConfig.ofDeployment dep
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-  set s := localS dep lookahead c u adaptTime ermWindow w n
-  set st := localSt dep lookahead c u adaptTime ermWindow w n
-  set st1 := localSt dep lookahead c u adaptTime ermWindow w (n + 1)
+  set up := paramsOfDeployment dep lookahead c u knobs
+  set s := localS dep lookahead c u knobs w n
+  set st := localSt dep lookahead c u knobs w n
+  set st1 := localSt dep lookahead c u knobs w (n + 1)
   set b := s.askedNext r; set t := (w.speaker r).asked b
   set obs : Observation H R (Msg H R ℝ × CodedSend) :=
     .asked r ((w.speaker r).block b) ((w.speaker r).reported b)
-  have hdevW := unifiedBase_devWin_eq dep lookahead c u adaptTime ermWindow
+  have hdevW := unifiedBase_devWin_eq dep lookahead c u knobs hK
   have hBout : cfg.outBlock r = dep.devBlockSize (some (dep.device r)) :=
     Nat.max_eq_right (dep.devBlockSize_pos (some (dep.device r)))
   have hDout : cfg.outBlockDur r = (dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate := by
     unfold UnifiedConfig.outBlockDur; rw [hBout]; rfl
-  have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := by
-    unfold up paramsOfDeployment deriveUnifiedParams; norm_num
+  have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := hK.hvalid.maxLat_nonneg
   have hwHost : w.host r = dep.sender := local_host_eq_sender hC (w.host r)
-  have hs1 : localS dep lookahead c u adaptTime ermWindow w (n + 1)
+  have hs1 : localS dep lookahead c u knobs w (n + 1)
       = { s.handle σ w lookahead dep.sender t obs with
           askedNext := Function.update s.askedNext r (b + 1) } := by
     change s.step σ w lookahead = _; unfold CodedState.step; rw [hev]; dsimp only; rw [hwHost]
   have hst1 : st1 = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender st
       (⟨(w.clock dep.sender).read t, toObs obs⟩ : HostEvent H R ℝ)).1 := by
     change (runUnifiedHostStep Nat.floor Int.floor cfg up dep.sender
-      (((localS dep lookahead c u adaptTime ermWindow w (n + 1)).views dep.sender).map
+      (((localS dep lookahead c u knobs w (n + 1)).views dep.sender).map
         toHostEvent)).1 = _
     rw [hs1, handle_views_eq, Function.update_self, List.map_append, List.map_singleton,
       congrArg Prod.fst (runUnifiedHostStep_concat ..)]; rfl
   obtain ⟨hinf1, hsh1⟩ := local_handle_props hC w s t obs ih.hinFlight (fun _ _ _ _ => nofun)
-  have hhn1 : (localS dep lookahead c u adaptTime ermWindow w (n + 1)).handedNext
+  have hhn1 : (localS dep lookahead c u knobs w (n + 1)).handedNext
       = s.handedNext := by
     rw [hs1]; exact (handle_counts σ w lookahead s dep.sender t obs).1
-  have han1 : ∀ r', (localS dep lookahead c u adaptTime ermWindow w (n + 1)).askedNext r'
+  have han1 : ∀ r', (localS dep lookahead c u knobs w (n + 1)).askedNext r'
       = Function.update s.askedNext r (b + 1) r' := fun _ => by rw [hs1]
   have hfst : ((w.speaker r).block b).head?.getD 0
       = b * dep.devBlockSize (some (dep.device r)) := by
@@ -1080,7 +1116,7 @@ private theorem localRunInv_asked {dep : Deployment H R} {lookahead : ℕ+} {c :
       ∧ st1.capRef = st.capRef ∧ st1.capRefRx = st.capRefRx
       ∧ st1.outCount = Function.update st.outCount r (b + 1)
       ∧ st1.outRing = Function.update st.outRing r
-          (pushBounded 262 (b, (w.clock dep.sender).read t, localOutSafeRep dep w r b)
+          (pushBounded 262 (b, (w.clock dep.sender).read t, localOutSafeRep dep knobs w r b)
             (st.outRing r)) := by
     rw [hst1]; unfold unifiedStepHost; dsimp only [obs, toObs, unifiedStepAsked]
     have hsub0 : (((b * dep.devBlockSize (some (dep.device r)) : ℕ) : ℝ)
@@ -1088,7 +1124,7 @@ private theorem localRunInv_asked {dep : Deployment H R} {lookahead : ℕ+} {c :
     split_ifs <;> refine ⟨rfl, rfl, rfl, rfl, rfl, by rw [ih.houtCount r], ?_⟩ <;>
       (rw [ih.houtCount r, hdevW, hfst, hsub0, sub_zero, hDout]; rfl)
   refine ⟨by rw [hs1]; exact hinf1, by rw [hhn1]; exact hst1_e.1.trans ih.hcapCount, fun r' => ?_,
-    (by change ∀ r', 0 ≤ st1.excess r' ∧ st1.excess r' ≤ 10
+    (by change ∀ r', 0 ≤ st1.excess r' ∧ st1.excess r' ≤ up.base.maxLat
         rw [hst1]; exact unifiedStepHost_excess_bounds cfg up hmaxLat0 dep.sender st _
           ih.hexcess (fun _ _ _ _ h => by simp [obs, toObs] at h)),
     by rw [hhn1, hst1_e.2.1]; exact ih.hcapRing, fun r' => ?_,
@@ -1110,26 +1146,26 @@ private theorem localRunInv_asked {dep : Deployment H R} {lookahead : ℕ+} {c :
     · simp only [Function.update_of_ne hrr]; exact ih.houtRing r'
 
 private theorem localRunInv_timer {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {n q : ℕ}
-    (ih : LocalRunInv dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n)
-    (hq : q < (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).timers.length)
+    (ih : LocalRunInv dep lookahead c u knobs (unifiedWorld dep p) n)
+    (hq : q < (localS dep lookahead c u knobs (unifiedWorld dep p) n).timers.length)
     (hev : earliest
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.key
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.key
         (unifiedWorld dep p))
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.due)
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.due)
       = some (.timer q)) :
-    LocalRunInv dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) (n + 1) := by
-  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    LocalRunInv dep lookahead c u knobs (unifiedWorld dep p) (n + 1) := by
+  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u knobs
   set cfg := UnifiedConfig.ofDeployment dep
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-  set s := localS dep lookahead c u adaptTime ermWindow w n
-  set st := localSt dep lookahead c u adaptTime ermWindow w n
-  set st1 := localSt dep lookahead c u adaptTime ermWindow w (n + 1)
+  set up := paramsOfDeployment dep lookahead c u knobs
+  set s := localS dep lookahead c u knobs w n
+  set st := localSt dep lookahead c u knobs w n
+  set st1 := localSt dep lookahead c u knobs w (n + 1)
   set uT := s.timers[q]; have huH := local_host_eq_sender hC uT.host
-  have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := by
-    unfold up paramsOfDeployment deriveUnifiedParams; norm_num
-  have hs1 : localS dep lookahead c u adaptTime ermWindow w (n + 1)
+  have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := hK.hvalid.maxLat_nonneg
+  have hs1 : localS dep lookahead c u knobs w (n + 1)
       = ({ s with timers := s.timers.eraseIdx q }).handle σ w lookahead dep.sender
           uT.time .timer := by
     change s.step σ w lookahead = _; unfold CodedState.step; rw [hev]
@@ -1137,16 +1173,16 @@ private theorem localRunInv_timer {dep : Deployment H R} {lookahead : ℕ+} {c :
   have hst1 : st1 = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender st
       (⟨(w.clock dep.sender).read uT.time, .timer⟩ : HostEvent H R ℝ)).1 := by
     change (runUnifiedHostStep Nat.floor Int.floor cfg up dep.sender
-      (((localS dep lookahead c u adaptTime ermWindow w (n + 1)).views dep.sender).map
+      (((localS dep lookahead c u knobs w (n + 1)).views dep.sender).map
         toHostEvent)).1 = _
     rw [hs1, handle_views_eq, Function.update_self, List.map_append, List.map_singleton,
       congrArg Prod.fst (runUnifiedHostStep_concat ..)]; rfl
   obtain ⟨hinf1, hsh1⟩ := local_handle_props hC w { s with timers := s.timers.eraseIdx q }
     uT.time .timer ih.hinFlight (fun _ _ _ _ => nofun)
-  have hhn1 : (localS dep lookahead c u adaptTime ermWindow w (n + 1)).handedNext
+  have hhn1 : (localS dep lookahead c u knobs w (n + 1)).handedNext
       = s.handedNext := by
     rw [hs1]; exact (handle_counts σ w lookahead _ dep.sender uT.time .timer).1
-  have han1 : ∀ r', (localS dep lookahead c u adaptTime ermWindow w (n + 1)).askedNext r'
+  have han1 : ∀ r', (localS dep lookahead c u knobs w (n + 1)).askedNext r'
       = s.askedNext r' := fun r' => by
     rw [hs1]; exact congrFun (handle_counts σ w lookahead _ dep.sender uT.time .timer).2.1 r'
   have hk : st1.capCount = st.capCount ∧ st1.outCount = st.outCount ∧ st1.capRing = st.capRing
@@ -1156,7 +1192,7 @@ private theorem localRunInv_timer {dep : Deployment H R} {lookahead : ℕ+} {c :
     split_ifs <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   refine ⟨by rw [hs1]; exact hinf1, by rw [hhn1]; exact hk.1.trans ih.hcapCount,
     fun r' => by rw [han1, hk.2.1]; exact ih.houtCount r',
-    (by change ∀ r', 0 ≤ st1.excess r' ∧ st1.excess r' ≤ 10
+    (by change ∀ r', 0 ≤ st1.excess r' ∧ st1.excess r' ≤ up.base.maxLat
         rw [hst1]; exact unifiedStepHost_excess_bounds cfg up hmaxLat0 dep.sender st _
           ih.hexcess (fun _ _ _ _ h => by simp at h)),
     by rw [hhn1, hk.2.2.1]; exact ih.hcapRing,
@@ -1169,31 +1205,33 @@ private theorem localRunInv_timer {dep : Deployment H R} {lookahead : ℕ+} {c :
     by rw [hhn1, hk.2.2.2.2.1, hk.2.2.2.2.2.1, hk.2.2.2.2.2.2]; exact ih.hcapRef⟩
 
 private theorem localRunInv_all {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) :
-    ∀ n, LocalRunInv dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n := by
+    ∀ n, LocalRunInv dep lookahead c u knobs (unifiedWorld dep p) n := by
   set w := unifiedWorld dep p
   intro n; induction n with
   | zero =>
-      have hst0 : localSt dep lookahead c u adaptTime ermWindow w 0 = UnifiedState.init := by
+      have hst0 : localSt dep lookahead c u knobs w 0 = UnifiedState.init knobs.latGrid := by
         unfold localSt unifiedHostStateAt
-        simp [CodedSolution.states, CodedState.start, State.start, runUnifiedHostStep]
+        simp [CodedSolution.states, CodedState.start, State.start, runUnifiedHostStep,
+          paramsOfDeployment, deriveUnifiedParams]
       refine ⟨rfl, by rw [hst0]; rfl, fun _ => by rw [hst0]; rfl,
-        (fun _ => by rw [hst0]; exact ⟨le_rfl, by norm_num [UnifiedState.init]⟩),
+        (fun _ => by rw [hst0]; exact ⟨le_rfl, hK.hvalid.maxLat_nonneg⟩),
         by rw [hst0]; rfl, fun _ => by rw [hst0]; rfl,
         (fun _ hj => by rw [hst0] at hj; obtain ⟨_, h, _⟩ := hj; cases h),
         (by rw [hst0]; exact ⟨fun _ h => absurd h List.not_mem_nil, List.Pairwise.nil⟩),
         fun _ h => absurd h (Nat.not_lt_zero _), Or.inl ⟨by rw [hst0]; rfl, by rw [hst0]; rfl⟩⟩
   | succ n ih =>
       obtain ⟨ev, hev⟩ := earliest_exists
-        ((localS dep lookahead c u adaptTime ermWindow w n).toState.key w)
-        (localS dep lookahead c u adaptTime ermWindow w n).toState.due_ne_nil
-      rcases (localS dep lookahead c u adaptTime ermWindow w n).toState.mem_due
+        ((localS dep lookahead c u knobs w n).toState.key w)
+        (localS dep lookahead c u knobs w n).toState.due_ne_nil
+      rcases (localS dep lookahead c u knobs w n).toState.mem_due
           (earliest_spec _ _ _ hev).1 with rfl | ⟨r, rfl⟩ | ⟨q, hq, rfl⟩ | ⟨q, hq, rfl⟩
-      · exact localRunInv_handed hC p ih hev
-      · exact localRunInv_asked hC p ih hev
+      · exact localRunInv_handed hC hK p ih hev
+      · exact localRunInv_asked hC hK p ih hev
       · rw [ih.hinFlight] at hq; simp at hq
-      · exact localRunInv_timer hC p ih hq hev
+      · exact localRunInv_timer hC hK p ih hq hev
 
 end LocalHostInvariants
 
@@ -1436,7 +1474,7 @@ private theorem backlog_le_of_pauseGateAccepts (θ : HyperPaths H R) (ω : DynPa
   norm_num at hmul hek he330 ⊢
   nlinarith only [hmul, hek, he330, hDhi, Real.exp_pos maxClockLogRate]
 
-private theorem deviceFilterWithSlow_eq_some {win stride : ℕ} {tol D : ℝ}
+private theorem deviceFilterWithSlow_eq_some {slowCap slowMin : ℕ+} {win stride : ℕ} {tol D : ℝ}
     {ring : List (ℕ × ℝ × ℝ)} {slow : List (ℕ × ℝ)} {bRef : ℕ} {rRef : ℝ}
     (hlast : ((((ring.drop (ring.length - win)).map Prod.fst).filter
       (pauseGateAccepts win tol D (ringValue D Prod.fst ring))).map
@@ -1445,12 +1483,13 @@ private theorem deviceFilterWithSlow_eq_some {win stride : ℕ} {tol D : ℝ}
     let acc := (((ring.drop (ring.length - win)).map Prod.fst).filter
       (pauseGateAccepts win tol D (ringValue D Prod.fst ring))).map
         fun j => (j, ringValue D Prod.snd ring j - (j : ℝ) * D)
-    let nextSlow := updateSlowRing stride slow acc
-    let slopeSrc := if 8 ≤ nextSlow.length then nextSlow else acc
+    let nextSlow := updateSlowRing slowCap stride slow acc
+    let slopeSrc := if (slowMin : ℕ) ≤ nextSlow.length then nextSlow else acc
     let slopes := halfWindowSlopes D slopeSrc
     let slope := if slopes.isEmpty then (0 : ℝ) else medianOf slopes
     let origs := acc.map fun (j, r) => r - slope * (((j : ℝ) - (bRef : ℝ)) * D)
-    (deviceFilterWithSlow win stride tol D ring slow).1 = some ⟨bRef, medianOf origs, slope⟩ := by
+    (deviceFilterWithSlow slowCap slowMin win stride tol D ring slow).1
+      = some ⟨bRef, medianOf origs, slope⟩ := by
   unfold deviceFilterWithSlow; dsimp only; rw [hlast]
 
 private theorem abs_slope_of_halfWindowSlopes_le (D : ℝ) (acc : List (ℕ × ℝ)) :
@@ -1471,7 +1510,8 @@ private theorem abs_slope_of_halfWindowSlopes_le (D : ℝ) (acc : List (ℕ × �
 
 private theorem deviceFilterWithSlow_readAt_bounds_of_acc (θ : HyperPaths H R) (ω : DynPaths H R)
     (hreg : PathsRegular θ ω) (dep : Deployment H R) (x : Option (Fin R)) (tStart : Time)
-    {b idx stride : ℕ} {D ε_lo ε_hi : ℝ} (hD : D = (dep.devBlockSize x : ℝ) / dep.rate)
+    {slowCap slowMin : ℕ+} {b idx stride : ℕ} {D ε_lo ε_hi : ℝ}
+    (hD : D = (dep.devBlockSize x : ℝ) / dep.rate)
     (hb261 : 261 ≤ b) (hidx_lo : b * dep.devBlockSize x ≤ idx)
     (hidx_hi : idx ≤ (b + 1) * dep.devBlockSize x)
     (hclk_h : ∀ t, |PathSample.hostLogRateAt θ ω (PathSample.devHost dep x) t| ≤ 165 / 1000000)
@@ -1487,7 +1527,7 @@ private theorem deviceFilterWithSlow_readAt_bounds_of_acc (θ : HyperPaths H R) 
       ∧ rep j ≤ PathSample.hostReading θ ω (PathSample.devHost dep x)
           (PathSample.devTimeOf θ ω dep x tStart ((j : ℝ) * D)) + ε_hi)
     accBlocks ≠ [] → accBlocks.length / 2 < (accBlocks.filter good).length →
-    ∃ e, (deviceFilterWithSlow 131 stride tol D ring slow).1 = some e
+    ∃ e, (deviceFilterWithSlow slowCap slowMin 131 stride tol D ring slow).1 = some e
       ∧ PathSample.hostReading θ ω (PathSample.devHost dep x)
             (PathSample.devTimeOf θ ω dep x tStart ((idx : ℝ) / dep.rate))
             - (ε_lo + zToR epsLinZ) ≤ e.readAt dep.rate D idx
@@ -1501,12 +1541,12 @@ private theorem deviceFilterWithSlow_readAt_bounds_of_acc (θ : HyperPaths H R) 
   have hacc_ne : acc ≠ [] := fun h => hne (List.map_eq_nil_iff.mp h)
   obtain ⟨⟨bRef, rRef⟩, hlast⟩ := Option.ne_none_iff_exists'.mp
     (Option.isSome_iff_ne_none.mp (List.getLast?_isSome.mpr hacc_ne))
-  set nextSlow := updateSlowRing stride slow acc
-  set slopeSrc := if 8 ≤ nextSlow.length then nextSlow else acc
+  set nextSlow := updateSlowRing slowCap stride slow acc
+  set slopeSrc := if (slowMin : ℕ) ≤ nextSlow.length then nextSlow else acc
   set slope := if (halfWindowSlopes D slopeSrc).isEmpty then (0 : ℝ)
     else medianOf (halfWindowSlopes D slopeSrc)
   set origs := acc.map fun (j, r) => r - slope * (((j : ℝ) - (bRef : ℝ)) * D)
-  have hdf : (deviceFilterWithSlow 131 stride tol D ring slow).1
+  have hdf : (deviceFilterWithSlow slowCap slowMin 131 stride tol D ring slow).1
       = some ⟨bRef, medianOf origs, slope⟩ :=
     deviceFilterWithSlow_eq_some hlast
   have hslope_bd : |slope| ≤ 1 / 1000 := abs_slope_of_halfWindowSlopes_le D slopeSrc
@@ -2177,17 +2217,21 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
     (hgpLo : 15 / 10000 ≤ gpLo ∧ gpLo ≤ 9 / 1000)
     (hgpHi : 15 / 10000 ≤ gpHi ∧ gpHi ≤ 9 / 1000)
     (hDevOk : DevBlockOk dep p x gpLo gpHi (fun j => PathSample.devTimeOf (extractHyper p.1)
-      (extractDyn p.2) dep x tStart ((j : ℝ) * D)) (accBlocksOf D tcb b)) :
+      (extractDyn p.2) dep x tStart ((j : ℝ) * D)) (accBlocksOf D tcb b))
+    {knobs : UnifiedKnobs ℝ} (hK : LocalKnobsContract knobs) :
     let qS := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
       ((extractHyper p.1) (.devQuantStepG x))
     let ε_lo := gpLo + qS / 2 + zToR epsPbZ
     let ε_hi := gpHi + qS / 2 + zToR epsPbZ
-    let safeRep : ℕ → ℝ := fun j => devSafeReport (devBiasTol D refOff) refOff (tcb j) (rep j)
+    let safeRep : ℕ → ℝ := fun j =>
+      devSafeReport knobs.cbJitterTol (devBiasTol knobs.biasTolFloor D refOff) refOff
+        (tcb j) (rep j)
     let ring := deviceRing 262 tcb safeRep b
     let tol := gateTol physRateBound 131 D
     ∀ (stride : ℕ) (slow : List (ℕ × ℝ)) (idx : ℕ),
       b * dep.devBlockSize x ≤ idx → idx ≤ (b + 1) * dep.devBlockSize x →
-      ∃ e, (deviceFilterWithSlow 131 stride tol D ring slow).1 = some e
+      ∃ e, (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131 stride tol D ring slow).1
+          = some e
         ∧ PathSample.hostReading (extractHyper p.1) (extractDyn p.2) dep.sender
               (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep x tStart
                 ((idx : ℝ) / dep.rate)) - (ε_lo + zToR epsLinZ) ≤ e.readAt dep.rate D idx
@@ -2413,8 +2457,10 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
       dsimp only
       split_ifs with hsafe
       · exact hrep_raw
-      · have hbt : (1 / 100 : ℝ) ≤ devBiasTol D refOff := le_max_left _ _
-        have hlt : (1 / 32 : ℝ) ≤ max (1 / 32) (devBiasTol D refOff) := le_max_left _ _
+      · have hbt : (1 / 100 : ℝ) ≤ devBiasTol knobs.biasTolFloor D refOff :=
+          hK.hbiasTol.trans (le_max_left _ _)
+        have hlt : (1 / 32 : ℝ) ≤ max knobs.cbJitterTol (devBiasTol knobs.biasTolFloor D refOff) :=
+          hK.hcbJitter.trans (le_max_left _ _)
         have hqpos := PathSample.logNorm_pos (Real.log (1 / 2000)) (1 / 2)
           (θ (.devQuantStepG x))
         have hep : zToR epsPbZ = 45 / 100000 := by unfold zToR epsPbZ zScale; norm_num
@@ -2432,34 +2478,35 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
     have h2 : 9 * ((accBlocksOf D tcb b).filter pG).length < (accBlocksOf D tcb b).length :=
       hDevOk'.2
     omega
-  have hres := deviceFilterWithSlow_readAt_bounds_of_acc θ ω hreg dep x tStart (stride := stride)
+  have hres := deviceFilterWithSlow_readAt_bounds_of_acc θ ω hreg dep x tStart
+    (slowCap := knobs.devSlowCap) (slowMin := knobs.slowMinAnchors) (stride := stride)
     hD hb261 hidx1 hidx2 hclk_h hclk_d tcb safeRep hDhi ring slow rfl
     (by intro h; change acc = [] at h; rw [h] at hacc36; simp at hacc36) hmaj
   rw [hdevH] at hres; exact hres
 
 theorem local_exists_asked_step {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
-    (ha : 0 < adaptTime) (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
-    let w := unifiedWorld dep p; let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs) (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
+    let w := unifiedWorld dep p; let σ := unifiedSolution dep lookahead c u knobs
     ∃ n, (σ.states w lookahead n).askedNext r = b
       ∧ earliest ((σ.states w lookahead n).toState.key w) ((σ.states w lookahead n).toState.due)
           = some (.asked r b) := by
   let _ : Fintype H := ⟨{dep.sender}, fun h => Finset.mem_singleton.mpr (local_host_eq_sender hC h)⟩
   refine exists_asked_step_of_nonZeno _ _ _ (fun T => ?_) r b
-  obtain ⟨m, hm⟩ := unifiedSolution_nonZeno dep lookahead c u ha ermWindow p lookahead T
+  obtain ⟨m, hm⟩ := unifiedSolution_nonZeno dep lookahead c u hK.hvalid.adaptTime_pos p lookahead T
   exact ⟨m, hm.le⟩
 
 private theorem handedNext_eq_hNAt {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (p : UnifiedSpace H R) {r : Fin R} {b n : ℕ}
-    (hb : (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = b)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (p : UnifiedSpace H R) {r : Fin R} {b n : ℕ}
+    (hb : (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = b)
     (he : earliest
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.key
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.key
         (unifiedWorld dep p))
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.due)
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.due)
       = some (.asked r b)) :
-    (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).handedNext
+    (localS dep lookahead c u knobs (unifiedWorld dep p) n).handedNext
       = hNAt dep r p b := by
-  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u knobs
   set hN := (σ.states w lookahead n).handedNext
   have hgt : (w.speaker r).asked b < w.source.handed hN := by
     obtain ⟨l₁, l₂, hdue, hlt₁⟩ := earliest_spec_first _ _ _ he
@@ -2513,18 +2560,18 @@ private theorem handedNext_eq_hNAt {dep : Deployment H R} {lookahead : ℕ+} {c 
   · exact Nat.find_min' (exists_handed_gt dep r p b) hgt
 
 private theorem bRef_eq_bRefAt {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ}
+    {u : ℝ} {knobs : UnifiedKnobs ℝ}
     (p : UnifiedSpace H R) {r : Fin R} {b n b_ref : ℕ}
-    (hb : (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = b)
+    (hb : (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = b)
     (he : earliest
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.key
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.key
         (unifiedWorld dep p))
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.due)
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.due)
       = some (.asked r b))
-    (hblt : b_ref < (localS dep lookahead c u adaptTime ermWindow
+    (hblt : b_ref < (localS dep lookahead c u knobs
       (unifiedWorld dep p) n).handedNext)
     (hkref : (unifiedWorld dep p).source.kept b_ref = true)
-    (hnone_gt : ∀ j, b_ref < j → j < (localS dep lookahead c u adaptTime ermWindow
+    (hnone_gt : ∀ j, b_ref < j → j < (localS dep lookahead c u knobs
         (unifiedWorld dep p) n).handedNext → (unifiedWorld dep p).source.kept j = false) :
     b_ref = bRefAt dep r p b := by
   have hhN := handedNext_eq_hNAt p hb he
@@ -2552,21 +2599,22 @@ private theorem bRef_eq_bRefAt {dep : Deployment H R} {lookahead : ℕ+} {c : We
   omega
 
 private theorem local_plays_eq_ite {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {r : Fin R} {b n k : ℕ}
     (hk : k ∈ ((unifiedWorld dep p).speaker r).block b)
-    (hb : (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = b)
+    (hb : (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = b)
     (he : earliest
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.key
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.key
         (unifiedWorld dep p))
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.due)
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.due)
       = some (.asked r b)) :
-    let w := unifiedWorld dep p; let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-    let st := localSt dep lookahead c u adaptTime ermWindow w n
+    let w := unifiedWorld dep p; let σ := unifiedSolution dep lookahead c u knobs
+    let up := paramsOfDeployment dep lookahead c u knobs
+    let st := localSt dep lookahead c u knobs w n
     let now := (w.clock dep.sender).read ((w.speaker r).asked b)
-    let guard := unifiedAskedGuard dep lookahead c u adaptTime ermWindow dep.sender st now
-    let tgt := unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender st now r
+    let guard := unifiedAskedGuard dep lookahead c u knobs dep.sender st now
+    let tgt := unifiedAskedTarget dep lookahead c u knobs dep.sender st now r
       ((w.speaker r).block b) ((w.speaker r).reported b)
     let pre := playBlockPreState up.base guard tgt (st.lastPlayed r) (st.lqr r)
       ((w.speaker r).first b) k
@@ -2593,10 +2641,11 @@ private theorem local_plays_eq_ite {dep : Deployment H R} {lookahead : ℕ+} {c 
       unfold unifiedStepHost; dsimp only
       have hfg : (fun x => (decide (dep.sender = (UnifiedConfig.ofDeployment dep).sender)
             || st.ready) && candPlayable Nat.floor up.base.lookahead st.held x
-            && ageBounded (UnifiedConfig.ofDeployment dep).rate
+            && unifiedAgeBounded (UnifiedConfig.ofDeployment dep).rate
                 (UnifiedConfig.ofDeployment dep).capBlock up.base.lookahead up.base.maxLat
-                st.capRef x
-            && decide (now - st.capRefRx ≤ (up.base.maxLat + 1) * physRateBound)) = guard := rfl
+                up.knobs.ageSlack st.capRef x
+            && decide (now - st.capRefRx
+                ≤ (up.base.maxLat + up.knobs.ageSlack) * physRateBound)) = guard := rfl
       cases st.ticking <;>
         · simp only [Bool.false_eq_true, ↓reduceIte, unifiedStepAsked, hfg]
           apply congrArg (fun x : Option (ℕ × ℝ) × (ℝ × ℝ) × List (ℕ × ℝ) => x.2.2)
@@ -2621,7 +2670,7 @@ private theorem local_plays_eq_ite {dep : Deployment H R} {lookahead : ℕ+} {c 
         simp only [Bool.and_eq_true] at hg; exact hg.1.1.2
       obtain ⟨hc0, hcr⟩ := (candPlayable_eq_true_iff lookahead st.held cand).mp hcp
       have hsub :=
-        (localRunInv_all (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow) hC p n).hheldSub
+        (localRunInv_all (c := c) (knobs := knobs) hC hK p n).hheldSub
       rw [hwH]; exact ite_eq_left ⟨hc0, fun j hj => hsub j (hcr j hj)⟩
     · simp [hg, playable]
   · simp [hlt]
@@ -2771,9 +2820,9 @@ private theorem spk_deltaHi_le {dep : Deployment H R} {lookahead : ℕ+} {u : �
   rw [show zToR deltaHiZ = zToR (zMulHi ekZ (ldHiZ + 2 * dHiZ)) + zToR dCapZ by
     unfold deltaHiZ zToR; push_cast; ring]; linarith
 
-private theorem deviceFilterWithSlow_devSlope_bounds {win stride : ℕ} {tol D : ℝ}
-    {ring : List (ℕ × ℝ × ℝ)} {slow : List (ℕ × ℝ)} {e : DevEst ℝ}
-    (he : (deviceFilterWithSlow win stride tol D ring slow).1 = some e) :
+private theorem deviceFilterWithSlow_devSlope_bounds {slowCap slowMin : ℕ+} {win stride : ℕ}
+    {tol D : ℝ} {ring : List (ℕ × ℝ × ℝ)} {slow : List (ℕ × ℝ)} {e : DevEst ℝ}
+    (he : (deviceFilterWithSlow slowCap slowMin win stride tol D ring slow).1 = some e) :
     -(1 / 1000 : ℝ) ≤ e.devSlope ∧ e.devSlope ≤ 1 / 1000 := by
   unfold deviceFilterWithSlow at he
   dsimp only at he
@@ -2784,44 +2833,45 @@ private theorem deviceFilterWithSlow_devSlope_bounds {win stride : ℕ} {tol D :
     exact abs_le.mp (abs_slope_of_halfWindowSlopes_le D _)
 
 private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {r : Fin R} {b n b_ref k : ℕ}
     (hk : k ∈ ((unifiedWorld dep p).speaker r).block b)
-    (hb : (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = b)
+    (hb : (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = b)
     (hClk : ClkOk dep r p) (hm : mStart dep r p ≤ b / 20) (hST : SafeTarget dep r p b)
     (hbref_eq : b_ref = bRefAt dep r p b) (hbref_lt : b_ref < hNAt dep r p b)
     (hbref_lo : capIdx0 dep r p (20 * (b / 20)) - 3 ≤ b_ref)
     (hbref_hi : b_ref ≤ capIdx0 dep r p (20 * (b / 20)) + 23)
     (hbref_lo2 : capIdx0 dep r p b - 3 ≤ b_ref)
     (hinv_ref : ∃ capRead,
-      (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRef
+      (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRef
         = some (b_ref * dep.devBlockSize none, capRead,
             (unifiedWorld dep p).target (b_ref * dep.devBlockSize none))
-      ∧ (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+      ∧ (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
           = ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed b_ref)
       ∧ let Dc := (dep.devBlockSize none : ℝ) / dep.rate
         ∃ slow : List (ℕ × ℝ),
-        ∀ e, (deviceFilterWithSlow 131
-            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).capSlowStride
+        ∀ e, (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131
+            (paramsOfDeployment dep lookahead c u knobs).capSlowStride
             (gateTol physRateBound 131 Dc) Dc
             (deviceRing 262
               (fun j => ((unifiedWorld dep p).clock dep.sender).read
                 ((unifiedWorld dep p).source.handed j))
-              (localCapSafeRep dep (unifiedWorld dep p)) b_ref) slow).1 = some e →
+              (localCapSafeRep dep knobs (unifiedWorld dep p)) b_ref) slow).1 = some e →
           capRead = max
-            ((localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+            ((localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
               - 2 * (UnifiedConfig.ofDeployment dep).capBufDur)
-            (min (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+            (min (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
               (e.readAt dep.rate Dc (b_ref * dep.devBlockSize none)))) :
     let w := unifiedWorld dep p; let θ := extractHyper p.1; let ω := extractDyn p.2
-    let st := localSt dep lookahead c u adaptTime ermWindow w n
+    let st := localSt dep lookahead c u knobs w n
     let now := (w.clock dep.sender).read ((w.speaker r).asked b)
-    let tgt := unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender st now r
+    let tgt := unifiedAskedTarget dep lookahead c u knobs dep.sender st now r
       ((w.speaker r).block b) ((w.speaker r).reported b)
     let Bc := dep.devBlockSize none
     let Bs := dep.devBlockSize (some (dep.device r))
     let Ds := (Bs : ℝ) / dep.rate
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+    let up := paramsOfDeployment dep lookahead c u knobs
     let qC := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG none))
     let qS := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
       (θ (.devQuantStepG (some (dep.device r))))
@@ -2832,8 +2882,8 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
         + (eS.readAt dep.rate Ds j - capR
           - max 0 (min (unifiedBaseTarget up.base (w.target (b_ref * Bc)) + st.excess r)
               up.base.maxLat)) * dep.rate
-      (∀ j, tgt j = unifiedClampBlockTarget dep.rate u up.base.maxLat st.capRef
-          (st.lastPlayed r) (b * Bs) rawTgt j)
+      (∀ j, tgt j = unifiedClampBlockTarget dep.rate u up.base.maxLat up.knobs.ageSlack
+          up.knobs.clampDur st.capRef (st.lastPlayed r) (b * Bs) rawTgt j)
         ∧ (-(1 / 1000 : ℝ) ≤ eS.devSlope ∧ eS.devSlope ≤ 1 / 1000)
         ∧ -(20 * zToR (zMulHi ekZ dHiZ)) ≤ tOut - tCap
         ∧ tOut - tCap ≤ zToR deltaHiZ + 4 * zToR (zMulHi ekZ dHiZ)
@@ -2848,14 +2898,14 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
   intro w θ ω st now tgt Bc Bs Ds up qC qS tOut tCap
   set m := b / 20; set c0 := capIdx0 dep r p (20 * m)
   set Dc := (Bc : ℝ) / dep.rate
-  have hInv := localRunInv_all (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow) hC p n
+  have hInv := localRunInv_all (c := c) (knobs := knobs) hC hK p n
   obtain ⟨hcp1, hcp2, hcp3, _, _, _, _, hcp8, _⟩ :=
     capIdx_props hC r p hm (show 20 * m ≤ b by omega) (show b ≤ 20 * m + 19 by omega)
   have hB := dep.devBlockSize_pos none; have hBs := dep.devBlockSize_pos (some (dep.device r))
   have hrate := dep.rate_pos; have hreg := extractRegular p.1 p.2
   have hk_m := (mem_block_iff (w.speaker r) b k).mp hk
   have hk1 : b * Bs ≤ k := hk_m.1; have hk2 : k < (b + 1) * Bs := hk_m.2
-  have hdevW := unifiedBase_devWin_eq dep lookahead c u adaptTime ermWindow
+  have hdevW := unifiedBase_devWin_eq dep lookahead c u knobs hK
   obtain ⟨hSW, hCW, hPb, hTgt, hSpkSw⟩ := hST.1
   have hBs_eq : (UnifiedConfig.ofDeployment dep).outBlock r = Bs := Nat.max_eq_right hBs
   have hDs_eq : (UnifiedConfig.ofDeployment dep).outBlockDur r = Ds := by
@@ -2908,8 +2958,8 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
             (PathSample.devStartTime ω (dep.device r)) ((j : ℝ) * Ds))
           = (fun j : ℕ => PathSample.outAt θ ω dep r (j * Bs)) := funext fun j => by
           unfold PathSample.outAt; rw [hmul_div j Bs]
-        rw [hfn]; exact hST.2.1)
-    (devSlowStride Nat.floor Ds) (st.outSlowRing r) k hk1 hk2.le
+        rw [hfn]; exact hST.2.1) hK
+    (devSlowStride Nat.floor up.knobs.slowStrideDur Ds) (st.outSlowRing r) k hk1 hk2.le
   obtain ⟨eC, heC_eq, heC_lo, heC_hi⟩ := devBlockOk_filter_good hC r p none 0
     (((Bc : ℝ) - 1) / dep.rate) rfl hC.hcapDur_lo hC.hcapDur_hi
     (by dsimp only [c0, m] at hcp2 hbref_lo ⊢; omega) hClk (Or.inr rfl)
@@ -2952,7 +3002,7 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
           = (fun j : ℕ => PathSample.captureAt θ ω dep (j * Bc)) := funext fun j => by
           unfold PathSample.captureAt; rw [hmul_div j Bc]
         rw [hfn, hbref_eq]
-        exact hST.2.2 (Finset.mem_Icc.mpr ⟨hbref_eq ▸ hbref_lo, hbref_eq ▸ hbref_hi⟩))
+        exact hST.2.2 (Finset.mem_Icc.mpr ⟨hbref_eq ▸ hbref_lo, hbref_eq ▸ hbref_hi⟩)) hK
     up.capSlowStride slowC (b_ref * Bc) le_rfl (Nat.mul_le_mul_right Bc (Nat.le_succ b_ref))
   have hcapRead_eq := hcapRead_flt eC heC_eq
   have hhd_blk : (((w.speaker r).block b).head?.getD 0) = b * Bs := by
@@ -2963,31 +3013,33 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
     change (List.range' (b * Bs) Bs).head?.getD 0 = b * Bs
     rw [hq, List.range'_succ]; rfl
   have hringS : pushBounded 262 (b, now,
-      devSafeReport (devBiasTol Ds (dep.speakerLead r)) (dep.speakerLead r) now
-        ((w.speaker r).reported b)
+      devSafeReport knobs.cbJitterTol (devBiasTol knobs.biasTolFloor Ds (dep.speakerLead r))
+        (dep.speakerLead r) now ((w.speaker r).reported b)
       - ((((w.speaker r).block b).head?.getD 0 : ℝ) - ((b * Bs : ℕ) : ℝ)) / dep.rate)
-      (st.outRing r) = deviceRing 262 tcbS (localOutSafeRep dep w r) b := by
+      (st.outRing r) = deviceRing 262 tcbS (localOutSafeRep dep knobs w r) b := by
     rw [hhd_blk, sub_self, zero_div, sub_zero, hInv.houtRing r, hb]
     simp only [show b ≠ 0 by omega, ↓reduceIte]
-    have hpb := pushBounded_deviceRing 262 tcbS (localOutSafeRep dep w r) (b - 1)
+    have hpb := pushBounded_deviceRing 262 tcbS (localOutSafeRep dep knobs w r) (b - 1)
     rwa [show b - 1 + 1 = b by omega] at hpb
-  have htgt_eq : ∀ j, tgt j = unifiedClampBlockTarget dep.rate u up.base.maxLat st.capRef
-      (st.lastPlayed r) (b * Bs) (fun i => (b_ref * Bc : ℝ)
+  have htgt_eq : ∀ j, tgt j = unifiedClampBlockTarget dep.rate u up.base.maxLat up.knobs.ageSlack
+      up.knobs.clampDur st.capRef (st.lastPlayed r) (b * Bs) (fun i => (b_ref * Bc : ℝ)
         + (eS.readAt dep.rate Ds i - capRead
           - max 0 (min (unifiedBaseTarget up.base (w.target (b_ref * Bc)) + st.excess r)
               up.base.maxLat)) * dep.rate) j := fun j => by
-    have h1 : (deviceFilterWithSlow 131 (devSlowStride Nat.floor Ds)
+    have h1 : (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131
+        (devSlowStride Nat.floor up.knobs.slowStrideDur Ds)
         (gateTol physRateBound 131 Ds) Ds
         (pushBounded 262 (b, now,
-          devSafeReport (devBiasTol Ds (dep.speakerLead r)) (dep.speakerLead r) now
-            ((w.speaker r).reported b)
+          devSafeReport knobs.cbJitterTol (devBiasTol knobs.biasTolFloor Ds (dep.speakerLead r))
+            (dep.speakerLead r) now ((w.speaker r).reported b)
           - ((((w.speaker r).block b).head?.getD 0 : ℝ) - ((b * Bs : ℕ) : ℝ)) / dep.rate)
           (st.outRing r)) (st.outSlowRing r)).1.or (st.lastSpkEst r) = some eS := by
       rw [hringS]
-      have heS' : (deviceFilterWithSlow 131 (devSlowStride Nat.floor Ds)
+      have heS' : (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131
+          (devSlowStride Nat.floor up.knobs.slowStrideDur Ds)
           (gateTol physRateBound 131 Ds) Ds
-          (deviceRing 262 tcbS (localOutSafeRep dep w r) b) (st.outSlowRing r)).1 = some eS :=
-        heS_eq
+          (deviceRing 262 tcbS (localOutSafeRep dep knobs w r) b) (st.outSlowRing r)).1
+            = some eS := heS_eq
       rw [heS']; rfl
     dsimp only [tgt, unifiedAskedTarget, unifiedAskedTargetK]
     rw [hInv.houtCount r, hb, hdevW, hBs_eq, hDs_eq, hhd_blk]
@@ -2995,14 +3047,20 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
     have h3 : up.base.speedBound = u := rfl
     have h4 : (UnifiedConfig.ofDeployment dep).speakerLead r = dep.speakerLead r := rfl
     rw [h2, h3, h4]
-    refine congrArg (fun f => unifiedClampBlockTarget dep.rate u up.base.maxLat st.capRef
-        (st.lastPlayed r) (b * Bs) f j) ?_
+    refine congrArg (fun f => unifiedClampBlockTarget dep.rate u up.base.maxLat up.knobs.ageSlack
+        up.knobs.clampDur st.capRef (st.lastPlayed r) (b * Bs) f j) ?_
     funext i; rw [hcapRef_eq]; dsimp only
-    rw [show (deviceFilterWithSlow 131 (devSlowStride Nat.floor Ds)
+    have hsc : up.knobs.devSlowCap = knobs.devSlowCap := rfl
+    have hsm : up.knobs.slowMinAnchors = knobs.slowMinAnchors := rfl
+    have hcj : up.knobs.cbJitterTol = knobs.cbJitterTol := rfl
+    have hbf : up.knobs.biasTolFloor = knobs.biasTolFloor := rfl
+    rw [hsc, hsm, hcj, hbf]
+    rw [show (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131
+        (devSlowStride Nat.floor up.knobs.slowStrideDur Ds)
         (gateTol physRateBound 131 Ds) Ds
         (pushBounded (2 * 131) (b, now,
-          devSafeReport (devBiasTol Ds (dep.speakerLead r)) (dep.speakerLead r) now
-            ((w.speaker r).reported b)
+          devSafeReport knobs.cbJitterTol (devBiasTol knobs.biasTolFloor Ds (dep.speakerLead r))
+            (dep.speakerLead r) now ((w.speaker r).reported b)
           - (((b * Bs : ℕ) : ℝ) - ((b * Bs : ℕ) : ℝ)) / dep.rate)
           (st.outRing r)) (st.outSlowRing r)).1.or
         (st.lastSpkEst r) = some eS by simpa only [hhd_blk] using h1]
@@ -3163,24 +3221,25 @@ private theorem two_one_sub_exp_neg_le :
     rw [show 2 * maxClockLogRate = maxClockLogRate + maxClockLogRate by ring, Real.exp_add]
   nlinarith
 
-private theorem unifiedClampBlockTarget_some_le {rate u maxLat : ℝ}
+private theorem unifiedClampBlockTarget_some_le {rate u maxLat ageSlack clampDur : ℝ}
     {capRef : Option (ℕ × ℝ × ℝ)} {kL first k : ℕ} {xL : ℝ} {rawTgt : ℕ → ℝ}
     (hu0 : 0 ≤ u) (hr0_nn : 0 ≤ rawTgt first) (hr0_le : rawTgt first ≤ rawTgt k)
-    (hcap_neg : (k : ℝ) - (first : ℝ) - rate / 2 < 0) :
-    let v := unifiedClampBlockTarget rate u maxLat capRef (some (kL, xL)) first rawTgt k
+    (hcap_neg : (k : ℝ) - (first : ℝ) - clampDur * rate < 0) :
+    let v := unifiedClampBlockTarget rate u maxLat ageSlack clampDur capRef (some (kL, xL))
+      first rawTgt k
     v ≤ rawTgt k ∨ v < xL + 1 + u := by
   have haux : ∀ anchor : ℝ,
       (anchor = xL + 1 ∨ anchor = max (xL + 1 + u) (max 0 (rawTgt first))) →
-      let w := max (anchor + ((k : ℝ) - (first : ℝ)) - rate / 2)
-        (min (anchor + ((k : ℝ) - (first : ℝ)) + rate / 2) (rawTgt k))
+      let w := max (anchor + ((k : ℝ) - (first : ℝ)) - clampDur * rate)
+        (min (anchor + ((k : ℝ) - (first : ℝ)) + clampDur * rate) (rawTgt k))
       w ≤ rawTgt k ∨ w < xL + 1 + u := by
     intro anchor hanc w
     by_cases hle : w ≤ rawTgt k
     · exact Or.inl hle
     · right; push Not at hle
-      have hmn_le : min (anchor + ((k : ℝ) - (first : ℝ)) + rate / 2) (rawTgt k) ≤ rawTgt k :=
-        min_le_right _ _
-      have hpred_gt : rawTgt k < anchor + ((k : ℝ) - (first : ℝ)) - rate / 2 := by
+      have hmn_le : min (anchor + ((k : ℝ) - (first : ℝ)) + clampDur * rate) (rawTgt k)
+          ≤ rawTgt k := min_le_right _ _
+      have hpred_gt : rawTgt k < anchor + ((k : ℝ) - (first : ℝ)) - clampDur * rate := by
         by_contra hng; push Not at hng
         exact absurd (max_le hng hmn_le) (not_le.mpr hle)
       have hanch_gt : rawTgt k < anchor := by linarith only [hpred_gt, hcap_neg]
@@ -3201,52 +3260,52 @@ private theorem unifiedClampBlockTarget_some_le {rate u maxLat : ℝ}
   · exact haux (max (xL + 1 + u) (max 0 (rawTgt first))) (Or.inr rfl)
 
 private theorem local_spk_cap_raw_bounds {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
-    (hw : LocalWeightOk c)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {r : Fin R} {b n b_ref k : ℕ}
     (hk : k ∈ ((unifiedWorld dep p).speaker r).block b)
-    (hb : (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = b)
+    (hb : (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = b)
     (hClk : ClkOk dep r p) (hm : mStart dep r p ≤ b / 20) (hST : SafeTarget dep r p b)
     (hbref_eq : b_ref = bRefAt dep r p b) (hbref_lt : b_ref < hNAt dep r p b)
     (hbref_lo : capIdx0 dep r p (20 * (b / 20)) - 3 ≤ b_ref)
     (hbref_hi : b_ref ≤ capIdx0 dep r p (20 * (b / 20)) + 23)
     (hbref_lo2 : capIdx0 dep r p b - 3 ≤ b_ref)
     (hinv_ref : ∃ capRead,
-      (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRef
+      (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRef
         = some (b_ref * dep.devBlockSize none, capRead,
             (unifiedWorld dep p).target (b_ref * dep.devBlockSize none))
-      ∧ (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+      ∧ (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
           = ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed b_ref)
       ∧ let Dc := (dep.devBlockSize none : ℝ) / dep.rate
         ∃ slow : List (ℕ × ℝ),
-        ∀ e, (deviceFilterWithSlow 131
-            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).capSlowStride
+        ∀ e, (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131
+            (paramsOfDeployment dep lookahead c u knobs).capSlowStride
             (gateTol physRateBound 131 Dc) Dc
             (deviceRing 262
               (fun j => ((unifiedWorld dep p).clock dep.sender).read
                 ((unifiedWorld dep p).source.handed j))
-              (localCapSafeRep dep (unifiedWorld dep p)) b_ref) slow).1 = some e →
+              (localCapSafeRep dep knobs (unifiedWorld dep p)) b_ref) slow).1 = some e →
           capRead = max
-            ((localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+            ((localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
               - 2 * (UnifiedConfig.ofDeployment dep).capBufDur)
-            (min (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+            (min (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
               (e.readAt dep.rate Dc (b_ref * dep.devBlockSize none)))) :
     let w := unifiedWorld dep p; let θ := extractHyper p.1; let ω := extractDyn p.2
-    let st := localSt dep lookahead c u adaptTime ermWindow w n
+    let st := localSt dep lookahead c u knobs w n
     let now := (w.clock dep.sender).read ((w.speaker r).asked b)
-    let tgt := unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender st now r
+    let tgt := unifiedAskedTarget dep lookahead c u knobs dep.sender st now r
       ((w.speaker r).block b) ((w.speaker r).reported b)
     let Bc := dep.devBlockSize none
     let Bs := dep.devBlockSize (some (dep.device r))
     let Ds := (Bs : ℝ) / dep.rate
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+    let up := paramsOfDeployment dep lookahead c u knobs
     ∃ (eS : DevEst ℝ) (capR : ℝ),
       let rawTgt : ℕ → ℝ := fun j => (b_ref * Bc : ℝ)
         + (eS.readAt dep.rate Ds j - capR
           - max 0 (min (unifiedBaseTarget up.base (w.target (b_ref * Bc)) + st.excess r)
               up.base.maxLat)) * dep.rate
-      (∀ j, tgt j = unifiedClampBlockTarget dep.rate u up.base.maxLat st.capRef
-          (st.lastPlayed r) (b * Bs) rawTgt j)
+      (∀ j, tgt j = unifiedClampBlockTarget dep.rate u up.base.maxLat up.knobs.ageSlack
+          up.knobs.clampDur st.capRef (st.lastPlayed r) (b * Bs) rawTgt j)
         ∧ (-(1 / 1000 : ℝ) ≤ eS.devSlope ∧ eS.devSlope ≤ 1 / 1000)
         ∧ (b_ref * Bc : ℝ) - (105 / 10) * dep.rate ≤ rawTgt k
         ∧ 0 ≤ rawTgt k
@@ -3256,14 +3315,14 @@ private theorem local_spk_cap_raw_bounds {dep : Deployment H R} {lookahead : ℕ
   intro w θ ω st now tgt
   set Bc := dep.devBlockSize none; set Bs := dep.devBlockSize (some (dep.device r))
   set Ds := (Bs : ℝ) / dep.rate
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+  set up := paramsOfDeployment dep lookahead c u knobs
   set hrate := dep.rate_pos; have hreg := extractRegular p.1 p.2
-  have hInv := localRunInv_all (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow) hC p n
+  have hInv := localRunInv_all (c := c) (knobs := knobs) hC hK p n
   have hcp2 : 3400 ≤ capIdx0 dep r p (20 * (b / 20)) :=
     (capIdx_props hC r p hm (show 20 * (b / 20) ≤ b by omega)
       (show b ≤ 20 * (b / 20) + 19 by omega)).2.1
   obtain ⟨eS, capR, htgt_eq, heS_slope, hΔt_lo, hΔt_hi, heS_lo, heS_hi, hcapR_lo, hcapR_hi⟩ :=
-    local_read_diff_bounds hC p hk hb hClk hm hST hbref_eq hbref_lt hbref_lo hbref_hi hbref_lo2
+    local_read_diff_bounds hC hK p hk hb hClk hm hST hbref_eq hbref_lt hbref_lo hbref_hi hbref_lo2
       hinv_ref
   let rawTgt : ℕ → ℝ := fun j => (b_ref * Bc : ℝ)
     + (eS.readAt dep.rate Ds j - capR
@@ -3279,9 +3338,7 @@ private theorem local_spk_cap_raw_bounds {dep : Deployment H R} {lookahead : ℕ
   have htgt_bds := hTgt.2 b_ref (Finset.mem_Icc.mpr ⟨hbref_lo, hbref_hi⟩)
   have hwtgt_eq : w.target (b_ref * Bc) = PathSample.targetLatencyAt θ tCap := rfl
   have hex_bds := hInv.hexcess r
-  have hmaxLat : up.base.maxLat = 10 := by
-    unfold up paramsOfDeployment deriveUnifiedParams UnifiedConfig.ofDeployment
-    norm_num
+  have hmaxLat_eq : up.base.maxLat = knobs.maxLat := rfl
   have hqC_pos : 0 < qC := PathSample.logNorm_pos _ _ _
   have hqS_pos : 0 < qS := PathSample.logNorm_pos _ _ _
   have hlBase_nn : 0 ≤ zToR lBaseZ := by
@@ -3290,7 +3347,7 @@ private theorem local_spk_cap_raw_bounds {dep : Deployment H R} {lookahead : ℕ
   have htgt_nn_w : 0 ≤ w.target (b_ref * Bc) := by
     rw [hwtgt_eq]; linarith [htgt_bds.1, hqC_pos, hqS_pos, hlBase_nn]
   have hbase_bds := unifiedBaseTarget_local_bounds (dep := dep) (lookahead := lookahead)
-    (u := u) (adaptTime := adaptTime) (ermWindow := ermWindow) hw htgt_nn_w
+    (u := u) (knobs := knobs) hw htgt_nn_w
   have he2 : Real.exp 2 ≤ 75 / 10 := by
     have h1 := zExpHi_ge (x := 2 * zScale) (by unfold zScale; decide)
     have h2 : zExpHi (2 * zScale) ≤ 750000000 := by decide +kernel
@@ -3318,10 +3375,10 @@ private theorem local_spk_cap_raw_bounds {dep : Deployment H R} {lookahead : ℕ
           up.base.maxLat) := by
     refine le_trans (le_min ?_ ?_) (le_max_right _ _)
     · rw [hwtgt_eq] at hbase_bds ⊢; linarith [htgt_bds.1, hex_bds.1, hbase_bds.1]
-    · rw [hmaxLat]; linarith [hlBase_le1, hqC, hqS]
+    · rw [hmaxLat_eq]; linarith [hlBase_le1, hqC, hqS, hK.hmaxLat_lo]
   have hlvl_hi : max 0 (min (unifiedBaseTarget up.base (w.target (b_ref * Bc)) + st.excess r)
       up.base.maxLat) ≤ 10 := by
-    rw [hmaxLat]; exact max_le (by norm_num) (min_le_right _ _)
+    rw [hmaxLat_eq]; exact max_le (by norm_num) ((min_le_right _ _).trans hK.hmaxLat_hi)
   have hek := exp_emk_bounds.2.1; have hemk := exp_emk_bounds.1; have he2k := exp_emk_bounds.2.2.2
   have hze : 0 ≤ zToR ekZ := div_nonneg (by exact_mod_cast (by decide +kernel : (0 : ℤ) ≤ ekZ))
     zScale_pos_real.le
@@ -3511,40 +3568,40 @@ private theorem local_spk_cap_raw_bounds {dep : Deployment H R} {lookahead : ℕ
   exact ⟨eS, capR, htgt_eq, heS_slope, hraw_lo, hraw_nn, hcap_raw⟩
 
 private theorem local_spk_cap_filter_bounds {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
-    (hw : LocalWeightOk c)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {r : Fin R} {b n b_ref k : ℕ}
     (hk : k ∈ ((unifiedWorld dep p).speaker r).block b)
-    (hb : (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = b)
+    (hb : (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = b)
     (hClk : ClkOk dep r p) (hm : mStart dep r p ≤ b / 20) (hST : SafeTarget dep r p b)
     (hbref_eq : b_ref = bRefAt dep r p b) (hbref_lt : b_ref < hNAt dep r p b)
     (hbref_lo : capIdx0 dep r p (20 * (b / 20)) - 3 ≤ b_ref)
     (hbref_hi : b_ref ≤ capIdx0 dep r p (20 * (b / 20)) + 23)
     (hbref_lo2 : capIdx0 dep r p b - 3 ≤ b_ref)
     (hinv_ref : ∃ capRead,
-      (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRef
+      (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRef
         = some (b_ref * dep.devBlockSize none, capRead,
             (unifiedWorld dep p).target (b_ref * dep.devBlockSize none))
-      ∧ (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+      ∧ (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
           = ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed b_ref)
       ∧ let Dc := (dep.devBlockSize none : ℝ) / dep.rate
         ∃ slow : List (ℕ × ℝ),
-        ∀ e, (deviceFilterWithSlow 131
-            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).capSlowStride
+        ∀ e, (deviceFilterWithSlow knobs.devSlowCap knobs.slowMinAnchors 131
+            (paramsOfDeployment dep lookahead c u knobs).capSlowStride
             (gateTol physRateBound 131 Dc) Dc
             (deviceRing 262
               (fun j => ((unifiedWorld dep p).clock dep.sender).read
                 ((unifiedWorld dep p).source.handed j))
-              (localCapSafeRep dep (unifiedWorld dep p)) b_ref) slow).1 = some e →
+              (localCapSafeRep dep knobs (unifiedWorld dep p)) b_ref) slow).1 = some e →
           capRead = max
-            ((localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+            ((localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
               - 2 * (UnifiedConfig.ofDeployment dep).capBufDur)
-            (min (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
+            (min (localSt dep lookahead c u knobs (unifiedWorld dep p) n).capRefRx
               (e.readAt dep.rate Dc (b_ref * dep.devBlockSize none)))) :
     let w := unifiedWorld dep p; let θ := extractHyper p.1; let ω := extractDyn p.2
-    let st := localSt dep lookahead c u adaptTime ermWindow w n
+    let st := localSt dep lookahead c u knobs w n
     let now := (w.clock dep.sender).read ((w.speaker r).asked b)
-    let tgt := unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender st now r
+    let tgt := unifiedAskedTarget dep lookahead c u knobs dep.sender st now r
       ((w.speaker r).block b) ((w.speaker r).reported b)
     ∃ rVal : ℝ,
       (b_ref * dep.devBlockSize none : ℝ) - (106 / 10) * dep.rate ≤ tgt k
@@ -3559,9 +3616,9 @@ private theorem local_spk_cap_filter_bounds {dep : Deployment H R} {lookahead : 
   intro w θ ω st now tgt
   set Bc := dep.devBlockSize none; set Bs := dep.devBlockSize (some (dep.device r))
   set Ds := (Bs : ℝ) / dep.rate; set hrate := dep.rate_pos
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+  set up := paramsOfDeployment dep lookahead c u knobs
   obtain ⟨eS, capR, htgt_eq, heS_slope, hraw_lo, hraw_nn, hcap_raw⟩ :=
-    local_spk_cap_raw_bounds hC hw p hk hb hClk hm hST hbref_eq hbref_lt hbref_lo hbref_hi
+    local_spk_cap_raw_bounds hC hw hK p hk hb hClk hm hST hbref_eq hbref_lt hbref_lo hbref_hi
       hbref_lo2 hinv_ref
   set rawTgt : ℕ → ℝ := fun j => (b_ref * Bc : ℝ)
     + (eS.readAt dep.rate Ds j - capR
@@ -3572,9 +3629,9 @@ private theorem local_spk_cap_filter_bounds {dep : Deployment H R} {lookahead : 
   have hcp2 : 3400 ≤ capIdx0 dep r p (20 * (b / 20)) :=
     (capIdx_props hC r p hm (show 20 * (b / 20) ≤ b by omega)
       (show b ≤ 20 * (b / 20) + 19 by omega)).2.1
-  have hmaxLat : up.base.maxLat = 10 := by
-    unfold up paramsOfDeployment deriveUnifiedParams UnifiedConfig.ofDeployment
-    norm_num
+  have hage_sum : up.base.maxLat + up.knobs.ageSlack = 11 := hK.hageSum
+  have hcd_ge : (1 / 2 : ℝ) ≤ up.knobs.clampDur := hK.hclampDur
+  have hcd_rate : dep.rate / 2 ≤ up.knobs.clampDur * dep.rate := by nlinarith [hrate, hcd_ge]
   have hk_bds := (mem_block_iff (w.speaker r) b k).mp hk
   have hk_ge : ((b * Bs : ℕ) : ℝ) ≤ (k : ℝ) := by exact_mod_cast hk_bds.1
   have hk_diff_lt : (k : ℝ) - ((b * Bs : ℕ) : ℝ) ≤ (Bs : ℝ) := by
@@ -3601,30 +3658,30 @@ private theorem local_spk_cap_filter_bounds {dep : Deployment H R} {lookahead : 
     have h1 := mul_le_mul hbref_ge hBc_ge (by positivity) (by norm_num)
     linarith only [h1, hrate]
   have hr0_nn : 0 ≤ r0 := by linarith only [hr0_lo, hprod_ge, hrate]
-  have hcap_neg : (k : ℝ) - ((b * Bs : ℕ) : ℝ) - dep.rate / 2 < 0 := by
-    linarith only [hk_diff_lt, hBs_le, hC.hrate]
+  have hcap_neg : (k : ℝ) - ((b * Bs : ℕ) : ℝ) - up.knobs.clampDur * dep.rate < 0 := by
+    linarith only [hk_diff_lt, hBs_le, hC.hrate, hcd_rate]
   obtain ⟨capRead_ref, hcr_eq, _, _⟩ := hinv_ref
-  have htgt_k : tgt k = unifiedClampBlockTarget dep.rate u up.base.maxLat st.capRef
-      (st.lastPlayed r) (b * Bs) rawTgt k := htgt_eq k
+  have htgt_k : tgt k = unifiedClampBlockTarget dep.rate u up.base.maxLat up.knobs.ageSlack
+      up.knobs.clampDur st.capRef (st.lastPlayed r) (b * Bs) rawTgt k := htgt_eq k
   have htgt_lo : (b_ref * Bc : ℝ) - (106 / 10) * dep.rate ≤ tgt k := by
     rw [htgt_k]; unfold unifiedClampBlockTarget; dsimp only
     refine le_trans (le_min ?_ (by linarith only [hraw_lo, hrate])) (le_max_right _ _)
     cases hlp : st.lastPlayed r with
     | none =>
         have h1 : r0 ≤ max 0 r0 := le_max_right _ _
-        linarith only [h1, hr0_lo, hk_ge, hrate]
+        linarith only [h1, hr0_lo, hk_ge, hrate, hcd_rate]
     | some kx =>
         rcases kx with ⟨kL, xL⟩; dsimp only; split_ifs with hif
         · have hnto := hif.2; rw [hcr_eq] at hnto; simp only [decide_eq_true_eq] at hnto
-          rw [hmaxLat] at hnto; push_cast at hnto
-          linarith only [hnto, hk_ge, hC.hu_le, hC.hrate]
+          rw [hage_sum] at hnto; push_cast at hnto
+          linarith only [hnto, hk_ge, hC.hu_le, hC.hrate, hcd_rate]
         · have h1 : r0 ≤ max (xL + 1 + u) (max 0 r0) := (le_max_right _ _).trans (le_max_right _ _)
-          linarith only [h1, hr0_lo, hk_ge, hrate]
+          linarith only [h1, hr0_lo, hk_ge, hrate, hcd_rate]
   have htgt_nn : 0 ≤ tgt k := by linarith only [htgt_lo, hprod_ge, hrate]
   have hnone_le : st.lastPlayed r = none → tgt k ≤ rk := by
     intro hlp; rw [htgt_k]; unfold unifiedClampBlockTarget; rw [hlp]; dsimp only
     refine max_le ?_ (min_le_right _ _)
-    change max 0 r0 + ((k : ℝ) - ((b * Bs : ℕ) : ℝ)) - dep.rate / 2 ≤ rk
+    change max 0 r0 + ((k : ℝ) - ((b * Bs : ℕ) : ℝ)) - up.knobs.clampDur * dep.rate ≤ rk
     rw [max_eq_right hr0_nn]; linarith only [hr0_le_rk, hcap_neg]
   have hsome_le : ∀ kL xL, st.lastPlayed r = some (kL, xL) →
       tgt k ≤ rk ∨ tgt k < xL + 1 + u := by
@@ -3634,41 +3691,41 @@ private theorem local_spk_cap_filter_bounds {dep : Deployment H R} {lookahead : 
   exact ⟨rk, htgt_lo, htgt_nn, hraw_nn, hcap_raw, hnone_le, hsome_le⟩
 
 private theorem safeTarget_jump_cap_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
-    (hw : LocalWeightOk c)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {r : Fin R} {b n k : ℕ} {x : ℝ}
     (hk : k ∈ ((unifiedWorld dep p).speaker r).block b)
-    (hb : (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = b)
+    (hb : (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = b)
     (he : earliest
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.key
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.key
         (unifiedWorld dep p))
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.due)
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.due)
       = some (.asked r b))
     (hClk : ClkOk dep r p) (hm : mStart dep r p ≤ b / 20) (hST : SafeTarget dep r p b)
-    (hg : unifiedAskedGuard dep lookahead c u adaptTime ermWindow dep.sender
-      (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n)
+    (hg : unifiedAskedGuard dep lookahead c u knobs dep.sender
+      (localSt dep lookahead c u knobs (unifiedWorld dep p) n)
       (((unifiedWorld dep p).clock dep.sender).read (((unifiedWorld dep p).speaker r).asked b)) x
       = true)
-    (hx : x = max 0 (unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender
-      (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n)
+    (hx : x = max 0 (unifiedAskedTarget dep lookahead c u knobs dep.sender
+      (localSt dep lookahead c u knobs (unifiedWorld dep p) n)
       (((unifiedWorld dep p).clock dep.sender).read (((unifiedWorld dep p).speaker r).asked b))
       r (((unifiedWorld dep p).speaker r).block b)
         (((unifiedWorld dep p).speaker r).reported b) k))
     (hjump : ∀ kL xL,
-      (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).lastPlayed r
+      (localSt dep lookahead c u knobs (unifiedWorld dep p) n).lastPlayed r
         = some (kL, xL) → xL + 1 + u ≤ x) :
     PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ⌊x⌋₊
       ≤ PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r k - zToR deltaHiZ
         - Real.exp maxClockLogRate * (((lookahead : ℕ) + 3 : ℝ) / dep.rate) := by
   set w := unifiedWorld dep p; set θ := extractHyper p.1; set ω := extractDyn p.2
   set m := b / 20; set Bc := dep.devBlockSize none
-  have hInv := localRunInv_all (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow) hC p n
+  have hInv := localRunInv_all (c := c) (knobs := knobs) hC hK p n
   have hcp := capIdx_props hC r p hm (show 20 * m ≤ b by omega) (show b ≤ 20 * m + 19 by omega)
   have hcp19 := capIdx_props hC r p hm (show 20 * m ≤ 20 * m + 19 by omega) le_rfl
   have hreg := extractRegular p.1 p.2
   rcases hInv.hcapRef with ⟨hnone, _⟩ |
       ⟨b_ref, hblt, hkref, hnone_gt, hsr, capR, hcr, hcrx, _, hflt⟩
-  · unfold unifiedAskedGuard ageBounded at hg; rw [hnone] at hg; simp at hg
+  · unfold unifiedAskedGuard unifiedAgeBounded at hg; rw [hnone] at hg; simp at hg
   have hbref_eq : b_ref = bRefAt dep r p b := bRef_eq_bRefAt p hb he hblt hkref hnone_gt
   have hblt' : b_ref < hNAt dep r p b := by rw [← handedNext_eq_hNAt p hb he]; exact hblt
   have hbref_hi : b_ref ≤ capIdx0 dep r p (20 * m) + 23 := by
@@ -3679,7 +3736,7 @@ private theorem safeTarget_jump_cap_le {dep : Deployment H R} {lookahead : ℕ+}
   by_cases hA1 : b_ref + 4 ≤ capIdx0 dep r p b
   · unfold unifiedAskedGuard at hg; simp only [Bool.and_eq_true] at hg
     obtain ⟨hx0, hcr_h⟩ := (candPlayable_eq_true_iff lookahead _ x).mp hg.1.1.2
-    have hfl_in : inRanges (localSt dep lookahead c u adaptTime ermWindow w n).held ⌊x⌋₊ := by
+    have hfl_in : inRanges (localSt dep lookahead c u knobs w n).held ⌊x⌋₊ := by
       refine hcr_h ⌊x⌋₊ ?_
       rw [abs_lt]; have := Nat.floor_le hx0; have := Nat.lt_floor_add_one x
       have hla1 : (1 : ℝ) ≤ (lookahead : ℕ) := by exact_mod_cast lookahead.pos
@@ -3729,15 +3786,15 @@ private theorem safeTarget_jump_cap_le {dep : Deployment H R} {lookahead : ℕ+}
     nlinarith [hcp.2.2.2.2.2.2.1]
   · have hcp_lo : capIdx0 dep r p (20 * (b / 20)) ≤ capIdx0 dep r p b := hcp.2.2.1
     obtain ⟨rVal, _, htgt_nn, _, hcap_r, hnone_le, hsome_le⟩ :=
-      local_spk_cap_filter_bounds hC hw p hk hb hClk hm hST hbref_eq hblt'
+      local_spk_cap_filter_bounds hC hw hK p hk hb hClk hm hST hbref_eq hblt'
         (by omega) hbref_hi (by omega) ⟨capR, hcr, hcrx, hflt⟩
-    have hx_eq : x = unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender
-        (localSt dep lookahead c u adaptTime ermWindow w n)
+    have hx_eq : x = unifiedAskedTarget dep lookahead c u knobs dep.sender
+        (localSt dep lookahead c u knobs w n)
         ((w.clock dep.sender).read ((w.speaker r).asked b)) r
         ((w.speaker r).block b) ((w.speaker r).reported b) k := by
       rw [hx, max_eq_right htgt_nn]
     have hx_le_r : x ≤ rVal := by
-      cases hlp : (localSt dep lookahead c u adaptTime ermWindow w n).lastPlayed r with
+      cases hlp : (localSt dep lookahead c u knobs w n).lastPlayed r with
       | none => rw [hx_eq]; exact hnone_le hlp
       | some kx =>
           rcases kx with ⟨kL, xL⟩
@@ -3749,22 +3806,22 @@ private theorem safeTarget_jump_cap_le {dep : Deployment H R} {lookahead : ℕ+}
       (Nat.floor_mono hx_le_r)).trans hcap_r
 
 private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
-    (hw : LocalWeightOk c)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) {r : Fin R} {b n k : ℕ}
     (hk : k ∈ ((unifiedWorld dep p).speaker r).block b)
-    (hb : (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = b)
+    (hb : (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = b)
     (he : earliest
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.key
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.key
         (unifiedWorld dep p))
-      ((localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).toState.due)
+      ((localS dep lookahead c u knobs (unifiedWorld dep p) n).toState.due)
       = some (.asked r b))
     (hClk : ClkOk dep r p) (hm : mStart dep r p ≤ b / 20) (hgb : GoodBlock dep r p b) :
     let w := unifiedWorld dep p; let θ := extractHyper p.1; let ω := extractDyn p.2
-    let st := localSt dep lookahead c u adaptTime ermWindow w n
+    let st := localSt dep lookahead c u knobs w n
     let now := (w.clock dep.sender).read ((w.speaker r).asked b)
-    let guard := unifiedAskedGuard dep lookahead c u adaptTime ermWindow dep.sender st now
-    let tgt := unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender st now r
+    let guard := unifiedAskedGuard dep lookahead c u knobs dep.sender st now
+    let tgt := unifiedAskedTarget dep lookahead c u knobs dep.sender st now r
       ((w.speaker r).block b) ((w.speaker r).reported b)
     let Bc := dep.devBlockSize none; let b_ref := bRefAt dep r p b
     let L := (b_ref * Bc : ℝ) - 11 * dep.rate
@@ -3782,7 +3839,7 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
   intro w θ ω st now guard tgt Bc b_ref L U
   set m := b / 20; set c0 := capIdx0 dep r p (20 * m)
   set Bs := dep.devBlockSize (some (dep.device r))
-  have hInv := localRunInv_all (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow) hC p n
+  have hInv := localRunInv_all (c := c) (knobs := knobs) hC hK p n
   obtain ⟨hcp1, hcp2, hcp3, hcp4, hcp5, hcp6, hcp7, hcp8, hcp9⟩ :=
     capIdx_props hC r p hm (show 20 * m ≤ b by omega) (show b ≤ 20 * m + 19 by omega)
   have hcp19 := capIdx_props hC r p hm (show 20 * m ≤ 20 * m + 19 by omega) le_rfl
@@ -3802,7 +3859,7 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
         ((mem_block_iff (w.speaker r) b k).mp hk).1
     linarith [hNX.1, hNX.2, (out_sub_req_bounds hC r p hk).1]
   have hhN_eq :=
-    handedNext_eq_hNAt (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow) p hb he
+    handedNext_eq_hNAt (c := c) (knobs := knobs) p hb he
   have hcf_lt : capIdx0 dep r p b < hNAt dep r p b := by
     have h1 : w.source.handed (capIdx0 dep r p b) < (w.speaker r).asked b := by
       have hh := handed_eq_cap_add dep p (capIdx0 dep r p b)
@@ -3855,7 +3912,7 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
   have hbr_eq : br = b_ref := bRef_eq_bRefAt p hb he hbrlt hbrk hbrng
   subst hbr_eq
   obtain ⟨rVal, htgt_lo0, _, _, hcap_r, hnone_le, hsome_le⟩ :=
-    local_spk_cap_filter_bounds hC hw p hk hb hClk hm hST rfl
+    local_spk_cap_filter_bounds hC hw hK p hk hb hClk hm hST rfl
       (by omega) (by dsimp only [c0, m] at hc0_le ⊢; omega) hbref_hi (by omega)
       ⟨capR, hcr, hcrx, hflt⟩
   have hL_nn : 0 ≤ L := by
@@ -3893,9 +3950,8 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
     rcases hsome_le kL xL hsome with h1 | h2
     · exact h1.trans hr_hi
     · linarith
-  have hmaxLat : (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat = 10 := by
-    unfold paramsOfDeployment deriveUnifiedParams UnifiedConfig.ofDeployment
-    norm_num
+  have hage_sum : (paramsOfDeployment dep lookahead c u knobs).base.maxLat
+      + (paramsOfDeployment dep lookahead c u knobs).knobs.ageSlack = 11 := hK.hageSum
   have hBcap : (UnifiedConfig.ofDeployment dep).capBlock = Bc := Nat.max_eq_right hB
   have hgd_in : ∀ x, L ≤ x → x ≤ U → guard x = true := by
     intro x hx1 hx2; dsimp only [guard]; unfold unifiedAskedGuard
@@ -3906,7 +3962,7 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
       obtain ⟨lo, hlo, hgl⟩ := hInv.hcontig (c0 - 3400) (by rw [hhN_eq]; omega)
         (fun i h1 h2 => hCWI i (Finset.mem_Icc.mpr ⟨h1,
           by rw [hhN_eq] at h2; dsimp only [c0, m] at hhN_hi ⊢; omega⟩))
-      refine ⟨(lo, (localS dep lookahead c u adaptTime ermWindow w n).handedNext * Bc - 1),
+      refine ⟨(lo, (localS dep lookahead c u knobs w n).handedNext * Bc - 1),
         List.mem_of_getLast? hgl, ?_, ?_⟩
       · have hBc_ge : (33 / 10000) * dep.rate ≤ (Bc : ℝ) := by
           have := hC.hcapDur_lo; rwa [le_div_iff₀ hrate] at this
@@ -3940,18 +3996,18 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
           linarith [(abs_lt.mp hj').2]
         have : j < (b_ref + 1) * Bc := by exact_mod_cast hj_lt
         rw [hhN_eq, show hNAt dep r p b = b_ref + 1 by omega]; omega
-    · unfold ageBounded; dsimp only [st]; rw [hcr, hmaxLat]; simp only [decide_eq_true_eq]
+    · unfold unifiedAgeBounded; dsimp only [st]; rw [hcr, hage_sum]; simp only [decide_eq_true_eq]
       have h1 : U ≤ (b_ref * Bc : ℝ) + (Bc : ℝ) + (lookahead : ℕ) := by
         have hnat : ((b_ref + 1) * Bc - (lookahead : ℕ) : ℕ) ≤ (b_ref + 1) * Bc := Nat.sub_le _ _
         have hr : ((((b_ref + 1) * Bc - (lookahead : ℕ) : ℕ) : ℝ))
             ≤ (((b_ref + 1) * Bc : ℕ) : ℝ) := Nat.cast_le.mpr hnat
         dsimp only [U]; push_cast at hr; linarith
       have hcb_eq : max 1 Bc = Bc := Nat.max_eq_right hB
-      change ((b_ref * Bc : ℕ) : ℝ) ≤ x + (10 + 1) * dep.rate
+      change ((b_ref * Bc : ℕ) : ℝ) ≤ x + 11 * dep.rate
         ∧ x ≤ ((b_ref * Bc : ℕ) : ℝ) + ((max 1 Bc : ℕ) : ℝ) + ((lookahead : ℕ) : ℝ)
       rw [hcb_eq]
       exact ⟨by dsimp only [L] at hx1; push_cast; linarith, by push_cast; exact hx2.trans h1⟩
-    · dsimp only [st]; rw [hmaxLat, hcrx]
+    · dsimp only [st]; rw [hage_sum, hcrx]
       have hca := cap_le_handed_le_asked r p (show b_ref < hNAt dep r p b by omega)
       have hd_le : zToR deltaHiZ ≤ 1 := by
         have hc : deltaHiZ ≤ zScale := by decide +kernel
@@ -3976,8 +4032,8 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
       · have hsub := (StreamingWorld.clockAdvance_sub_bounds hch hbh (le_of_not_ge hle)).1
         nlinarith [Real.exp_pos (-maxClockLogRate)]
   have hgd_lo : ∀ x, guard x = true → L ≤ x := fun x hx => by
-    dsimp only [guard, st, unifiedAskedGuard, ageBounded] at hx
-    rw [hcr, hmaxLat] at hx
+    dsimp only [guard, st, unifiedAskedGuard, unifiedAgeBounded] at hx
+    rw [hcr, hage_sum] at hx
     simp only [UnifiedConfig.ofDeployment, Bool.and_eq_true] at hx
     have hage := of_decide_eq_true hx.1.2
     dsimp only [L]; push_cast at hage; linarith [hage.1]
@@ -3986,58 +4042,65 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
 abbrev localB (dep : Deployment H R) (r : Fin R) (k : ℕ) : ℕ :=
   k / dep.devBlockSize (some (dep.device r))
 
-def localNBlk {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ}
-    {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+def localNBlk {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ}
+    {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) : ℕ :=
-  (local_exists_asked_step (c := c) (ermWindow := ermWindow) hC ha p r b).choose
+  (local_exists_asked_step (c := c) hC hK p r b).choose
 
 private theorem localNBlk_spec {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
     let w := unifiedWorld dep p
-    let n := localNBlk (c := c) (ermWindow := ermWindow) hC ha p r b
-    (localS dep lookahead c u adaptTime ermWindow w n).askedNext r = b
-      ∧ earliest ((localS dep lookahead c u adaptTime ermWindow w n).toState.key w)
-          ((localS dep lookahead c u adaptTime ermWindow w n).toState.due) = some (.asked r b) :=
-  (local_exists_asked_step (c := c) (ermWindow := ermWindow) hC ha p r b).choose_spec
+    let n := localNBlk (c := c) hC hK p r b
+    (localS dep lookahead c u knobs w n).askedNext r = b
+      ∧ earliest ((localS dep lookahead c u knobs w n).toState.key w)
+          ((localS dep lookahead c u knobs w n).toState.due) = some (.asked r b) :=
+  (local_exists_asked_step (c := c) hC hK p r b).choose_spec
 
-abbrev localG {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ}
-    {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+abbrev localG {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ}
+    {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℝ → Bool :=
   let w := unifiedWorld dep p; let b := localB dep r k
-  let n := localNBlk (c := c) (ermWindow := ermWindow) hC ha p r b
-  unifiedAskedGuard dep lookahead c u adaptTime ermWindow dep.sender
-    (localSt dep lookahead c u adaptTime ermWindow w n)
+  let n := localNBlk (c := c) hC hK p r b
+  unifiedAskedGuard dep lookahead c u knobs dep.sender
+    (localSt dep lookahead c u knobs w n)
     ((w.clock dep.sender).read ((w.speaker r).asked b))
 
-abbrev localTgt {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ}
-    {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+abbrev localTgt {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ}
+    {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℝ :=
   let b := localB dep r k
-  unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) lookahead r
-    (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r b) b k
+  unifiedStepAskedTargetAt dep lookahead c u knobs (unifiedWorld dep p) lookahead r
+    (localNBlk (c := c) hC hK p r b) b k
 
-abbrev localPre {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ}
-    {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+abbrev localPre {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ}
+    {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Option (ℕ × ℝ) × (ℝ × ℝ) :=
   let b := localB dep r k
-  unifiedStepAskedPre dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) lookahead r
-    (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r b) b k
+  unifiedStepAskedPre dep lookahead c u knobs (unifiedWorld dep p) lookahead r
+    (localNBlk (c := c) hC hK p r b) b k
 
-abbrev localPost {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ}
-    {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+abbrev localPost {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ}
+    {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Option (ℕ × ℝ) × (ℝ × ℝ) :=
   let b := localB dep r k
-  unifiedStepAskedPost dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) lookahead r
-    (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r b) b k
+  unifiedStepAskedPost dep lookahead c u knobs (unifiedWorld dep p) lookahead r
+    (localNBlk (c := c) hC hK p r b) b k
 
-abbrev localCand {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ}
-    {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+abbrev localCand {dep : Deployment H R} {lookahead : ℕ+} {c : Weights} {u : ℝ}
+    {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℝ :=
-  let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+  let up := paramsOfDeployment dep lookahead c u knobs
   (gapCand up.base.gainE up.base.gain u
-    (localTgt (c := c) (ermWindow := ermWindow) hC ha p r k) k
-    (localPre (c := c) (ermWindow := ermWindow) hC ha p r k)).1
+    (localTgt (c := c) hC hK p r k) k
+    (localPre (c := c) hC hK p r k)).1
 
 private theorem mem_speaker_block_div (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R)
     (k : ℕ) : k ∈ ((unifiedWorld dep p).speaker r).block (localB dep r k) := by
@@ -4089,128 +4152,131 @@ private theorem playBlockPreState_posLE (p : ProtocolParams ℝ) (hu0 : 0 ≤ p.
   intro kL xL h; exact hstep _ _ kL xL h
 
 private theorem localPre_posLE {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     let w := unifiedWorld dep p; let b := localB dep r k
-    let n := localNBlk (c := c) (ermWindow := ermWindow) hC ha p r b
-    ∀ kL xL, (localSt dep lookahead c u adaptTime ermWindow w n).lastPlayed r = some (kL, xL) →
-      ∃ j' y', (localPre (c := c) (ermWindow := ermWindow) hC ha p r k).1 = some (j', y')
+    let n := localNBlk (c := c) hC hK p r b
+    ∀ kL xL, (localSt dep lookahead c u knobs w n).lastPlayed r = some (kL, xL) →
+      ∃ j' y', (localPre (c := c) hC hK p r k).1 = some (j', y')
         ∧ xL ≤ y' := by
   intro w b n kL xL hlp
-  have hu0 : 0 ≤ (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.speedBound :=
+  have hu0 : 0 ≤ (paramsOfDeployment dep lookahead c u knobs).base.speedBound :=
     hC.hu_nonneg
-  have hu1 : (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.speedBound ≤ 1 := by
+  have hu1 : (paramsOfDeployment dep lookahead c u knobs).base.speedBound ≤ 1 := by
     change u ≤ 1; linarith [hC.hu_le]
   have h1 := playBlockPreState_posLE
-    (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base hu0 hu1
-    (unifiedAskedGuard dep lookahead c u adaptTime ermWindow dep.sender
-      (localSt dep lookahead c u adaptTime ermWindow w n)
+    (paramsOfDeployment dep lookahead c u knobs).base hu0 hu1
+    (unifiedAskedGuard dep lookahead c u knobs dep.sender
+      (localSt dep lookahead c u knobs w n)
       ((w.clock dep.sender).read ((w.speaker r).asked b)))
-    (unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender
-      (localSt dep lookahead c u adaptTime ermWindow w n)
+    (unifiedAskedTarget dep lookahead c u knobs dep.sender
+      (localSt dep lookahead c u knobs w n)
       ((w.clock dep.sender).read ((w.speaker r).asked b)) r
       ((w.speaker r).block b) ((w.speaker r).reported b))
-    ((localSt dep lookahead c u adaptTime ermWindow w n).lastPlayed r)
-    ((localSt dep lookahead c u adaptTime ermWindow w n).lqr r)
+    ((localSt dep lookahead c u knobs w n).lastPlayed r)
+    ((localSt dep lookahead c u knobs w n).lqr r)
     ((w.speaker r).first b) k kL xL hlp
   dsimp only [localPre, unifiedStepAskedPre]
   rwa [local_host_eq_sender hC (w.host r)]
 
 private theorem local_lastPlayed_none_of_asked_zero {dep : Deployment H R} {lookahead : ℕ+}
-    {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
+    {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) :
-    ∀ n, (localS dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).askedNext r = 0 →
-      (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).lastPlayed r
+    ∀ n, (localS dep lookahead c u knobs (unifiedWorld dep p) n).askedNext r = 0 →
+      (localSt dep lookahead c u knobs (unifiedWorld dep p) n).lastPlayed r
         = none := by
-  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set w := unifiedWorld dep p; set σ := unifiedSolution dep lookahead c u knobs
   set cfg := UnifiedConfig.ofDeployment dep
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+  set up := paramsOfDeployment dep lookahead c u knobs
   intro n; induction n with
   | zero => intro _; rfl
   | succ n ih =>
       intro h0
-      have hmn : (localS dep lookahead c u adaptTime ermWindow w n).askedNext r = 0 := by
-        have hle : (localS dep lookahead c u adaptTime ermWindow w n).askedNext r
-            ≤ (localS dep lookahead c u adaptTime ermWindow w (n + 1)).askedNext r :=
+      have hmn : (localS dep lookahead c u knobs w n).askedNext r = 0 := by
+        have hle : (localS dep lookahead c u knobs w n).askedNext r
+            ≤ (localS dep lookahead c u knobs w (n + 1)).askedNext r :=
           askedNext_monotone σ w lookahead r (Nat.le_succ n)
         omega
       have hih := ih hmn
-      have hInv := localRunInv_all (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow) hC p n
+      have hInv := localRunInv_all (c := c) (knobs := knobs) hC hK p n
       obtain ⟨ev, hev⟩ := earliest_exists
-        ((localS dep lookahead c u adaptTime ermWindow w n).toState.key w)
-        (localS dep lookahead c u adaptTime ermWindow w n).toState.due_ne_nil
-      have hs1 : localS dep lookahead c u adaptTime ermWindow w (n + 1)
-          = (localS dep lookahead c u adaptTime ermWindow w n).step σ w lookahead := rfl
-      rcases (localS dep lookahead c u adaptTime ermWindow w n).toState.mem_due
+        ((localS dep lookahead c u knobs w n).toState.key w)
+        (localS dep lookahead c u knobs w n).toState.due_ne_nil
+      have hs1 : localS dep lookahead c u knobs w (n + 1)
+          = (localS dep lookahead c u knobs w n).step σ w lookahead := rfl
+      rcases (localS dep lookahead c u knobs w n).toState.mem_due
         (earliest_spec _ _ _ hev).1 with rfl | ⟨r', rfl⟩ | ⟨q, hq, rfl⟩ | ⟨q, hq, rfl⟩
-      · set bh := (localS dep lookahead c u adaptTime ermWindow w n).handedNext
-        have hst1 : localSt dep lookahead c u adaptTime ermWindow w (n + 1)
+      · set bh := (localS dep lookahead c u knobs w n).handedNext
+        have hst1 : localSt dep lookahead c u knobs w (n + 1)
             = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender
-                (localSt dep lookahead c u adaptTime ermWindow w n)
+                (localSt dep lookahead c u knobs w n)
                 ⟨(w.clock dep.sender).read (w.source.handed bh),
                   toObs (.handed ((w.source.brings bh).map fun k => (k, w.target k))
                     (w.source.reported bh))⟩).1 := by
           change (runUnifiedHostStep Nat.floor Int.floor cfg up dep.sender
-            (((localS dep lookahead c u adaptTime ermWindow w (n + 1)).views dep.sender).map
+            (((localS dep lookahead c u knobs w (n + 1)).views dep.sender).map
               toHostEvent)).1 = _
           rw [hs1]; unfold CodedState.step; rw [hev]; dsimp only
           have hwS : w.sender = dep.sender := rfl
           rw [handle_views_eq, hwS, Function.update_self, List.map_append, List.map_singleton,
             congrArg Prod.fst (runUnifiedHostStep_concat ..)]; rfl
         rw [hst1]; unfold unifiedStepHost; dsimp only
-        cases (localSt dep lookahead c u adaptTime ermWindow w n).ticking <;> exact hih
+        cases (localSt dep lookahead c u knobs w n).ticking <;> exact hih
       · by_cases hrr : r' = r
         · subst hrr
           have := askedNext_succ_of_asked σ w lookahead hev
-          change (localS dep lookahead c u adaptTime ermWindow w (n + 1)).askedNext r' = _ at this
+          change (localS dep lookahead c u knobs w (n + 1)).askedNext r' = _ at this
           omega
-        · set ba := (localS dep lookahead c u adaptTime ermWindow w n).askedNext r'
-          have hst1 : localSt dep lookahead c u adaptTime ermWindow w (n + 1)
+        · set ba := (localS dep lookahead c u knobs w n).askedNext r'
+          have hst1 : localSt dep lookahead c u knobs w (n + 1)
               = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender
-                  (localSt dep lookahead c u adaptTime ermWindow w n)
+                  (localSt dep lookahead c u knobs w n)
                   ⟨(w.clock dep.sender).read ((w.speaker r').asked ba),
                     toObs (.asked r' ((w.speaker r').block ba)
                       ((w.speaker r').reported ba))⟩).1 := by
             change (runUnifiedHostStep Nat.floor Int.floor cfg up dep.sender
-              (((localS dep lookahead c u adaptTime ermWindow w (n + 1)).views dep.sender).map
+              (((localS dep lookahead c u knobs w (n + 1)).views dep.sender).map
                 toHostEvent)).1 = _
             rw [hs1]; unfold CodedState.step; rw [hev]; dsimp only
             rw [local_host_eq_sender hC (w.host r'), handle_views_eq, Function.update_self,
               List.map_append, List.map_singleton,
               congrArg Prod.fst (runUnifiedHostStep_concat ..)]; rfl
           rw [hst1]; unfold unifiedStepHost; dsimp only
-          cases (localSt dep lookahead c u adaptTime ermWindow w n).ticking <;>
+          cases (localSt dep lookahead c u knobs w n).ticking <;>
             · simp only [Bool.false_eq_true, ↓reduceIte, unifiedStepAsked, toObs,
                 Function.update_of_ne (Ne.symm hrr)]
               exact hih
       · rw [hInv.hinFlight] at hq; simp at hq
-      · set uT := (localS dep lookahead c u adaptTime ermWindow w n).timers[q]
+      · set uT := (localS dep lookahead c u knobs w n).timers[q]
         have huH := local_host_eq_sender hC uT.host
-        have hst1 : localSt dep lookahead c u adaptTime ermWindow w (n + 1)
+        have hst1 : localSt dep lookahead c u knobs w (n + 1)
             = (unifiedStepHost Nat.floor Int.floor cfg up dep.sender
-                (localSt dep lookahead c u adaptTime ermWindow w n)
+                (localSt dep lookahead c u knobs w n)
                 (⟨(w.clock dep.sender).read uT.time, .timer⟩ : HostEvent H R ℝ)).1 := by
           change (runUnifiedHostStep Nat.floor Int.floor cfg up dep.sender
-            (((localS dep lookahead c u adaptTime ermWindow w (n + 1)).views dep.sender).map
+            (((localS dep lookahead c u knobs w (n + 1)).views dep.sender).map
               toHostEvent)).1 = _
           rw [hs1]; unfold CodedState.step; rw [hev]; simp only [List.getElem?_eq_getElem hq, uT,
             huH, handle_views_eq, Function.update_self, List.map_append, List.map_singleton]
           rw [congrArg Prod.fst (runUnifiedHostStep_concat ..)]; rfl
         rw [hst1]; unfold unifiedStepHost; dsimp only
-        cases (localSt dep lookahead c u adaptTime ermWindow w n).ticking <;>
+        cases (localSt dep lookahead c u knobs w n).ticking <;>
           · simp only [Bool.false_eq_true, ↓reduceIte, unifiedStepTimer, cfg,
               UnifiedConfig.ofDeployment]; exact hih
 
 private theorem bRefAt_lt_hNAt {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) {b : ℕ} (hm : mStart dep r p ≤ b / 20)
     (hgb : GoodBlock dep r p b) : bRefAt dep r p b < hNAt dep r p b := by
   set m := b / 20; set c0 := capIdx0 dep r p (20 * m)
-  have hsp := localNBlk_spec (c := c) (ermWindow := ermWindow) hC ha p r b
+  have hsp := localNBlk_spec (c := c) hC hK p r b
   have hhN_eq :=
-    handedNext_eq_hNAt (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow) p hsp.1 hsp.2
-  have hInv := localRunInv_all (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow)
-    hC p (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r b)
+    handedNext_eq_hNAt (c := c) (knobs := knobs) p hsp.1 hsp.2
+  have hInv := localRunInv_all (c := c) (knobs := knobs)
+    hC hK p (localNBlk (c := c) hC hK p r b)
   rcases hInv.hcapRef with ⟨_, hnil⟩ | ⟨br, hblt, hbk, hbng, _, _, _, _, _, _⟩
   · exfalso
     obtain ⟨_, hcp2, hcp3, _, _, hcp6, hcp7, _, _⟩ :=
@@ -4241,20 +4307,21 @@ private theorem bRefAt_lt_hNAt {dep : Deployment H R} {lookahead : ℕ+} {c : We
   · rw [← bRef_eq_bRefAt p hsp.1 hsp.2 hblt hbk hbng, ← hhN_eq]; exact hblt
 
 private theorem gapRun_props {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) :
     let w := unifiedWorld dep p
-    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
-    let G := localG (c := c) (ermWindow := ermWindow) hC ha p r
-    let tgt := localTgt (c := c) (ermWindow := ermWindow) hC ha p r
-    let pre := localPre (c := c) (ermWindow := ermWindow) hC ha p r
-    let post := localPost (c := c) (ermWindow := ermWindow) hC ha p r
-    let cand := localCand (c := c) (ermWindow := ermWindow) hC ha p r
+    let up := paramsOfDeployment dep lookahead c u knobs
+    let G := localG (c := c) hC hK p r
+    let tgt := localTgt (c := c) hC hK p r
+    let pre := localPre (c := c) hC hK p r
+    let post := localPost (c := c) hC hK p r
+    let cand := localCand (c := c) hC hK p r
     (∀ k, pre (k + 1) = post k)
       ∧ (∀ k, post k = if G k (cand k) = true
           then (some (k, cand k), gapCand up.base.gainE up.base.gain u (tgt k) k (pre k))
           else pre k)
-      ∧ (∀ k, (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead r k
+      ∧ (∀ k, (unifiedSolution dep lookahead c u knobs).plays w lookahead r k
           = if (w.speaker r).asked (localB dep r k) < (w.speaker r).out k ∧ G k (cand k) = true
             then some (cand k) else none)
       ∧ (∀ k a x, (post k).1 = some (a, x) →
@@ -4269,45 +4336,45 @@ private theorem gapRun_props {dep : Deployment H R} {lookahead : ℕ+} {c : Weig
   intro w up G tgt pre post cand
   have hwH : w.host r = dep.sender := local_host_eq_sender hC (w.host r)
   have hreq : ∀ k, k ∈ (w.speaker r).block (localB dep r k)
-      ∧ (localS dep lookahead c u adaptTime ermWindow w
-          (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k))).askedNext r
+      ∧ (localS dep lookahead c u knobs w
+          (localNBlk (c := c) hC hK p r (localB dep r k))).askedNext r
           = localB dep r k
-      ∧ earliest ((localS dep lookahead c u adaptTime ermWindow w
-            (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k))).toState.key w)
-          ((localS dep lookahead c u adaptTime ermWindow w
-            (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k))).toState.due)
+      ∧ earliest ((localS dep lookahead c u knobs w
+            (localNBlk (c := c) hC hK p r (localB dep r k))).toState.key w)
+          ((localS dep lookahead c u knobs w
+            (localNBlk (c := c) hC hK p r (localB dep r k))).toState.due)
           = some (.asked r (localB dep r k)) := fun k =>
-    ⟨mem_speaker_block_div dep p r k, localNBlk_spec hC ha p r (localB dep r k)⟩
+    ⟨mem_speaker_block_div dep p r k, localNBlk_spec hC hK p r (localB dep r k)⟩
   have hpre_succ : ∀ k, pre (k + 1) = post k := fun k =>
-    unifiedStepAskedPre_succ dep lookahead c u adaptTime ermWindow w lookahead
+    unifiedStepAskedPre_succ dep lookahead c u knobs w lookahead
       (hreq k).1 (hreq k).2.1 (hreq k).2.2 (hreq (k + 1)).1 (hreq (k + 1)).2.1 (hreq (k + 1)).2.2
   have hpost_step : ∀ k, post k = if G k (cand k) = true
       then (some (k, cand k), gapCand up.base.gainE up.base.gain u (tgt k) k (pre k))
       else pre k := fun k => by
-    have h1 := unifiedStepAskedPost_eq_gapStep dep lookahead c u adaptTime ermWindow w lookahead
-      r (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k)) (localB dep r k) k
+    have h1 := unifiedStepAskedPost_eq_gapStep dep lookahead c u knobs w lookahead
+      r (localNBlk (c := c) hC hK p r (localB dep r k)) (localB dep r k) k
     have hsb : up.base.speedBound = u := rfl
     dsimp only [post, pre, cand, G, tgt, localPost, localPre, localCand, localG, localTgt]
     rw [h1]; unfold gapStep; rw [hwH, hsb]
-  have hplays : ∀ k, (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead r k
+  have hplays : ∀ k, (unifiedSolution dep lookahead c u knobs).plays w lookahead r k
       = if (w.speaker r).asked (localB dep r k) < (w.speaker r).out k ∧ G k (cand k) = true
         then some (cand k) else none := fun k => by
-    have h1 := local_plays_eq_ite (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow)
-      hC p (hreq k).1 (hreq k).2.1 (hreq k).2.2
-    have hc_eq : (playSampleCand up.base (unifiedAskedTarget dep lookahead c u adaptTime ermWindow
-        dep.sender (localSt dep lookahead c u adaptTime ermWindow w
-          (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k)))
+    have h1 := local_plays_eq_ite (c := c) (knobs := knobs)
+      hC hK p (hreq k).1 (hreq k).2.1 (hreq k).2.2
+    have hc_eq : (playSampleCand up.base (unifiedAskedTarget dep lookahead c u knobs
+        dep.sender (localSt dep lookahead c u knobs w
+          (localNBlk (c := c) hC hK p r (localB dep r k)))
         ((w.clock dep.sender).read ((w.speaker r).asked (localB dep r k))) r
         ((w.speaker r).block (localB dep r k)) ((w.speaker r).reported (localB dep r k)) k) k
-        (playBlockPreState up.base (G k) (unifiedAskedTarget dep lookahead c u adaptTime ermWindow
-          dep.sender (localSt dep lookahead c u adaptTime ermWindow w
-            (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k)))
+        (playBlockPreState up.base (G k) (unifiedAskedTarget dep lookahead c u knobs
+          dep.sender (localSt dep lookahead c u knobs w
+            (localNBlk (c := c) hC hK p r (localB dep r k)))
           ((w.clock dep.sender).read ((w.speaker r).asked (localB dep r k))) r
           ((w.speaker r).block (localB dep r k)) ((w.speaker r).reported (localB dep r k)))
-          ((localSt dep lookahead c u adaptTime ermWindow w
-            (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k))).lastPlayed r)
-          ((localSt dep lookahead c u adaptTime ermWindow w
-            (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k))).lqr r)
+          ((localSt dep lookahead c u knobs w
+            (localNBlk (c := c) hC hK p r (localB dep r k))).lastPlayed r)
+          ((localSt dep lookahead c u knobs w
+            (localNBlk (c := c) hC hK p r (localB dep r k))).lqr r)
           ((w.speaker r).first (localB dep r k)) k)).1 = cand k := by
       dsimp only [cand, pre, tgt, localCand, localPre, localTgt,
         unifiedStepAskedPre, unifiedStepAskedTargetAt]
@@ -4317,9 +4384,8 @@ private theorem gapRun_props {dep : Deployment H R} {lookahead : ℕ+} {c : Weig
     rw [h1, hc_eq]
   have hpre0 : (pre 0).1 = none := by
     have hB0 : localB dep r 0 = 0 := Nat.zero_div _
-    have hlp := local_lastPlayed_none_of_asked_zero (c := c) (adaptTime := adaptTime)
-      (ermWindow := ermWindow) hC p r
-      (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r 0) (localNBlk_spec hC ha p r 0).1
+    have hlp := local_lastPlayed_none_of_asked_zero (c := c) (knobs := knobs) hC hK p r
+      (localNBlk (c := c) hC hK p r 0) (localNBlk_spec hC hK p r 0).1
     dsimp only [pre, localPre, unifiedStepAskedPre, playBlockPreState]
     rw [hB0, (w.speaker r).first_zero, Nat.sub_self, List.range'_zero, List.foldl_nil, hwH]
     exact hlp
@@ -4369,12 +4435,12 @@ private theorem gapRun_props {dep : Deployment H R} {lookahead : ℕ+} {c : Weig
       PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ⌊cand k⌋₊
         ≤ (w.speaker r).asked (localB dep r k) := by
     intro k hg
-    have hInv := localRunInv_all (c := c) (adaptTime := adaptTime) (ermWindow := ermWindow)
-      hC p (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k))
+    have hInv := localRunInv_all (c := c) (knobs := knobs)
+      hC hK p (localNBlk (c := c) hC hK p r (localB dep r k))
     dsimp only [G, localG] at hg; unfold unifiedAskedGuard at hg; simp only [Bool.and_eq_true] at hg
     obtain ⟨hx0, hcr_h⟩ := (candPlayable_eq_true_iff lookahead _ _).mp hg.1.1.2
-    have hfl_in : inRanges (localSt dep lookahead c u adaptTime ermWindow w
-        (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k))).held
+    have hfl_in : inRanges (localSt dep lookahead c u knobs w
+        (localNBlk (c := c) hC hK p r (localB dep r k))).held
         ⌊cand k⌋₊ := by
       refine hcr_h ⌊cand k⌋₊ ?_; rw [abs_lt]
       have := Nat.floor_le hx0; have := Nat.lt_floor_add_one (cand k)
@@ -4396,63 +4462,64 @@ private theorem gapRun_props {dep : Deployment H R} {lookahead : ℕ+} {c : Weig
   exact ⟨hpre_succ, hpost_step, hplays, hpost_inv, hpre_inv, hcap_le⟩
 
 private theorem gapRun_back_jump {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u) (ha : 0 < adaptTime)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (K0 : ℕ) :
-    ∀ a x, (localPost (c := c) (ermWindow := ermWindow) hC ha p r a).1 = some (a, x) →
+    ∀ a x, (localPost (c := c) hC hK p r a).1 = some (a, x) →
       ∃ a0 x0, a0 ≤ a
-        ∧ (localPost (c := c) (ermWindow := ermWindow) hC ha p r a0).1 = some (a0, x0)
+        ∧ (localPost (c := c) hC hK p r a0).1 = some (a0, x0)
         ∧ (a0 < K0 ∨ ¬ SafeTarget dep r p (localB dep r a0)
-            ∨ (x0 = max 0 (localTgt (c := c) (ermWindow := ermWindow) hC ha p r a0)
-                ∧ ((localPre (c := c) (ermWindow := ermWindow) hC ha p r a0).1 = none
-                    ∨ ∃ j' y', (localPre (c := c) (ermWindow := ermWindow) hC ha p r a0).1
+            ∨ (x0 = max 0 (localTgt (c := c) hC hK p r a0)
+                ∧ ((localPre (c := c) hC hK p r a0).1 = none
+                    ∨ ∃ j' y', (localPre (c := c) hC hK p r a0).1
                         = some (j', y') ∧ y' + 1 + u ≤ x0)))
         ∧ ∀ M, a0 < M → M ≤ a + 1 →
             ∃ a' x', a0 ≤ a' ∧ a' < M
-              ∧ (localPre (c := c) (ermWindow := ermWindow) hC ha p r M).1 = some (a', x')
+              ∧ (localPre (c := c) hC hK p r M).1 = some (a', x')
               ∧ x ≤ x' + (1 + u) * (((Finset.Ico M (a + 1)).filter fun j =>
-                  localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                    (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card
+                  localG (c := c) hC hK p r j
+                    (localCand (c := c) hC hK p r j) = true).card
                   : ℝ) := by
   obtain ⟨hpre_succ, hpost_step, _, hpost_inv, hpre_inv, _⟩ :=
-    gapRun_props (c := c) (ermWindow := ermWindow) hC ha p r
+    gapRun_props (c := c) hC hK p r
   intro a; induction a using Nat.strongRecOn with
   | ind a ih =>
       intro x hax
       by_cases hstop : a < K0 ∨ ¬ SafeTarget dep r p (localB dep r a)
-          ∨ (x = max 0 (localTgt (c := c) (ermWindow := ermWindow) hC ha p r a)
-              ∧ ((localPre (c := c) (ermWindow := ermWindow) hC ha p r a).1 = none
-                  ∨ ∃ j' y', (localPre (c := c) (ermWindow := ermWindow) hC ha p r a).1
+          ∨ (x = max 0 (localTgt (c := c) hC hK p r a)
+              ∧ ((localPre (c := c) hC hK p r a).1 = none
+                  ∨ ∃ j' y', (localPre (c := c) hC hK p r a).1
                       = some (j', y') ∧ y' + 1 + u ≤ x))
       · refine ⟨a, x, le_rfl, hax, hstop, fun M hM1 hM2 => ?_⟩
         have hMeq : M = a + 1 := by omega
         subst hMeq
         exact ⟨a, x, le_rfl, Nat.lt_succ_self a, by rw [hpre_succ]; exact hax, by simp⟩
       · push Not at hstop
-        have hca : localCand (c := c) (ermWindow := ermWindow) hC ha p r a = x :=
+        have hca : localCand (c := c) hC hK p r a = x :=
           (hpost_inv a a x hax).2.2.2.2.2.1
         have hstep : ∃ j' y', j' < a
-            ∧ (localPre (c := c) (ermWindow := ermWindow) hC ha p r a).1 = some (j', y')
+            ∧ (localPre (c := c) hC hK p r a).1 = some (j', y')
             ∧ x ≤ y' + (1 + u) := by
-          by_cases hnone : (localPre (c := c) (ermWindow := ermWindow) hC ha p r a).1 = none
+          by_cases hnone : (localPre (c := c) hC hK p r a).1 = none
           · exfalso
-            have hx_eq : x = max 0 (localTgt (c := c) (ermWindow := ermWindow) hC ha p r a) := by
+            have hx_eq : x = max 0 (localTgt (c := c) hC hK p r a) := by
               rw [← hca]; unfold localCand gapCand; rw [hnone]
             exact (hstop.2.2 hx_eq).1 hnone
           · obtain ⟨⟨j', y'⟩, hpr⟩ := Option.ne_none_iff_exists'.mp hnone
             refine ⟨j', y', (hpre_inv a j' y' hpr).1, hpr, ?_⟩
             by_cases h1 : a = j' + 1
-            · have hub : localCand (c := c) (ermWindow := ermWindow) hC ha p r a ≤ y' + 1 + u :=
+            · have hub : localCand (c := c) hC hK p r a ≤ y' + 1 + u :=
                 (gapCand_step_bounds hC.hu_nonneg hpr h1).2
               linarith
             · have hc : x = max (y' + 1 + u) (max 0
-                  (localTgt (c := c) (ermWindow := ermWindow) hC ha p r a)) := by
+                  (localTgt (c := c) hC hK p r a)) := by
                 rw [← hca]; unfold localCand gapCand; rw [hpr]; dsimp only
                 simp only [h1, ↓reduceIte]
               by_cases hm : y' + 1 + u ≤ max 0
-                  (localTgt (c := c) (ermWindow := ermWindow) hC ha p r a)
+                  (localTgt (c := c) hC hK p r a)
               · exfalso
                 have hx_eq :
-                    x = max 0 (localTgt (c := c) (ermWindow := ermWindow) hC ha p r a) := by
+                    x = max 0 (localTgt (c := c) hC hK p r a) := by
                   rw [hc, max_eq_right hm]
                 have hgt := (hstop.2.2 hx_eq).2 j' y' hpr
                 linarith
@@ -4466,8 +4533,8 @@ private theorem gapRun_back_jump {dep : Deployment H R} {lookahead : ℕ+} {c : 
           exact ⟨a, x, ha0_le.trans hj'lt.le, Nat.lt_succ_self a,
             by rw [hpre_succ]; exact hax, by simp⟩
         · have ha_mem : a ∈ (Finset.Ico M (a + 1)).filter fun j =>
-              localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true := by
+              localG (c := c) hC hK p r j
+                (localCand (c := c) hC hK p r j) = true := by
             rw [Finset.mem_filter, Finset.mem_Ico]
             have hga := (hpost_inv a a x hax).2.2.1; rw [← hca] at hga
             exact ⟨⟨by omega, Nat.lt_succ_self a⟩, hga⟩
@@ -4475,36 +4542,36 @@ private theorem gapRun_back_jump {dep : Deployment H R} {lookahead : ℕ+} {c : 
           · obtain ⟨a', x', ha'1, ha'2, hpreM, hy'_le⟩ := ha0_M M hM1 hMj'
             refine ⟨a', x', ha'1, ha'2, hpreM, ?_⟩
             have hsub : ((Finset.Ico M (j' + 1)).filter fun j =>
-                localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                  (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true)
+                localG (c := c) hC hK p r j
+                  (localCand (c := c) hC hK p r j) = true)
                 ⊆ ((Finset.Ico M (a + 1)).filter fun j =>
-                  localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                    (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).erase a := by
+                  localG (c := c) hC hK p r j
+                    (localCand (c := c) hC hK p r j) = true).erase a := by
               intro j hj; rw [Finset.mem_erase, Finset.mem_filter, Finset.mem_Ico]
               rw [Finset.mem_filter, Finset.mem_Ico] at hj
               exact ⟨by omega, ⟨hj.1.1, by omega⟩, hj.2⟩
             have hcard : ((Finset.Ico M (j' + 1)).filter fun j =>
-                localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                  (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card + 1
+                localG (c := c) hC hK p r j
+                  (localCand (c := c) hC hK p r j) = true).card + 1
                 ≤ ((Finset.Ico M (a + 1)).filter fun j =>
-                  localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                    (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card := by
+                  localG (c := c) hC hK p r j
+                    (localCand (c := c) hC hK p r j) = true).card := by
               have h1 := Finset.card_le_card hsub; rw [Finset.card_erase_of_mem ha_mem] at h1
               have hpos := Finset.card_pos.mpr ⟨a, ha_mem⟩; omega
             have hcr : (((Finset.Ico M (j' + 1)).filter fun j =>
-                localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                  (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ) + 1
+                localG (c := c) hC hK p r j
+                  (localCand (c := c) hC hK p r j) = true).card : ℝ) + 1
                 ≤ (((Finset.Ico M (a + 1)).filter fun j =>
-                  localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                    (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card
+                  localG (c := c) hC hK p r j
+                    (localCand (c := c) hC hK p r j) = true).card
                   : ℝ) := by
               exact_mod_cast hcard
             have hm := mul_le_mul_of_nonneg_left hcr (by linarith [hC.hu_nonneg] : 0 ≤ 1 + u)
             linarith
-          · have hpreM : (localPre (c := c) (ermWindow := ermWindow) hC ha p r M).1
+          · have hpreM : (localPre (c := c) hC hK p r M).1
                 = some (j', y') := by
               have haux : ∀ d, j' + 1 + d ≤ M →
-                  (localPre (c := c) (ermWindow := ermWindow) hC ha p r (j' + 1 + d)).1
+                  (localPre (c := c) hC hK p r (j' + 1 + d)).1
                     = some (j', y') := by
                 intro d; induction d with
                 | zero => intro _; rw [add_zero, hpre_succ]; exact hj'post
@@ -4518,23 +4585,23 @@ private theorem gapRun_back_jump {dep : Deployment H R} {lookahead : ℕ+} {c : 
               rwa [show j' + 1 + (M - (j' + 1)) = M by omega] at this
             refine ⟨j', y', ha0_le, by omega, hpreM, ?_⟩
             have hcard1 : (1 : ℝ) ≤ (((Finset.Ico M (a + 1)).filter fun j =>
-                localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                  (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ) := by
+                localG (c := c) hC hK p r j
+                  (localCand (c := c) hC hK p r j) = true).card : ℝ) := by
               exact_mod_cast (Finset.card_pos.mpr ⟨a, ha_mem⟩)
             have hm := mul_le_mul_of_nonneg_left hcard1 (by linarith [hC.hu_nonneg] : 0 ≤ 1 + u)
             linarith
 
 open Classical in
 private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
-    (hw : LocalWeightOk c) (ha : 0 < adaptTime)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (hClk : ClkOk dep r p) (K : ℕ) :
     let Bs := dep.devBlockSize (some (dep.device r)); let Bc := dep.devBlockSize none
     let K0 := 20 * mStart dep r p * Bs
     let Slo := (Finset.Ico K0 K).filter fun k => GoodBlock dep r p (localB dep r k)
-      ∧ localG (c := c) (ermWindow := ermWindow) hC ha p r k
-          (localCand (c := c) (ermWindow := ermWindow) hC ha p r k) = false
-      ∧ localCand (c := c) (ermWindow := ermWindow) hC ha p r k
+      ∧ localG (c := c) hC hK p r k
+          (localCand (c := c) hC hK p r k) = false
+      ∧ localCand (c := c) hC hK p r k
           < (bRefAt dep r p (localB dep r k) * Bc : ℝ) - 11 * dep.rate
     (Slo.card : ℝ) ≤ 1 + (((Finset.Ico (20 * mStart dep r p) (K / Bs + 1)).filter
         fun b => ¬ GoodBlock dep r p b).card : ℝ)
@@ -4542,7 +4609,7 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
   intro Bs Bc K0 Slo
   set w := unifiedWorld dep p
   obtain ⟨hpre_succ, hpost_step, _, hpost_inv, hpre_inv, _⟩ :=
-    gapRun_props (c := c) (ermWindow := ermWindow) hC ha p r
+    gapRun_props (c := c) hC hK p r
   have hBs : 0 < Bs := dep.devBlockSize_pos (some (dep.device r))
   have hB : 0 < Bc := dep.devBlockSize_pos none; have hrate := dep.rate_pos
   have hreg := extractRegular p.1 p.2
@@ -4556,19 +4623,19 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
       PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r k - zToR deltaHiZ
           ≤ PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_ref + 1) * Bc - 1)
         ∧ 0 ≤ L ∧ L + (4 / 10) * dep.rate
-            ≤ localTgt (c := c) (ermWindow := ermWindow) hC ha p r k
-        ∧ (∀ x, L ≤ x → x ≤ U → localG (c := c) (ermWindow := ermWindow) hC ha p r k x = true)
-        ∧ (∀ x, localG (c := c) (ermWindow := ermWindow) hC ha p r k x = true → L ≤ x) := by
+            ≤ localTgt (c := c) hC hK p r k
+        ∧ (∀ x, L ≤ x → x ≤ U → localG (c := c) hC hK p r k x = true)
+        ∧ (∀ x, localG (c := c) hC hK p r k x = true → L ≤ x) := by
     intro k hk0 hgb
     have hm : mStart dep r p ≤ localB dep r k / 20 := by
       have : 20 * mStart dep r p ≤ localB dep r k := (Nat.le_div_iff_mul_le hBs).mpr hk0; omega
-    have hsp := localNBlk_spec (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k)
-    have hres := goodBlock_guard_and_target hC hw p (mem_speaker_block_div dep p r k) hsp.1 hsp.2
+    have hsp := localNBlk_spec (c := c) hC hK p r (localB dep r k)
+    have hres := goodBlock_guard_and_target hC hw hK p (mem_speaker_block_div dep p r k) hsp.1 hsp.2
       hClk hm hgb
-    have htgt_eq : localTgt (c := c) (ermWindow := ermWindow) hC ha p r k
-        = unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender
-          (localSt dep lookahead c u adaptTime ermWindow w
-            (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k)))
+    have htgt_eq : localTgt (c := c) hC hK p r k
+        = unifiedAskedTarget dep lookahead c u knobs dep.sender
+          (localSt dep lookahead c u knobs w
+            (localNBlk (c := c) hC hK p r (localB dep r k)))
           ((w.clock dep.sender).read ((w.speaker r).asked (localB dep r k))) r
           ((w.speaker r).block (localB dep r k)) ((w.speaker r).reported (localB dep r k)) k := by
       unfold localTgt unifiedStepAskedTargetAt; rw [local_host_eq_sender hC (w.host r)]
@@ -4576,20 +4643,20 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
     exact ⟨hres.2.2.2.1, hres.2.2.2.2.1, hres.2.2.2.2.2.1,
       hres.2.2.2.2.2.2.2.1, hres.2.2.2.2.2.2.2.2⟩
   have hslo_first : ∀ k ∈ Slo, k = localB dep r k * Bs ∧ 0 < k
-      ∧ localG (c := c) (ermWindow := ermWindow) hC ha p r (k - 1)
-          (localCand (c := c) (ermWindow := ermWindow) hC ha p r (k - 1)) = true
+      ∧ localG (c := c) hC hK p r (k - 1)
+          (localCand (c := c) hC hK p r (k - 1)) = true
       ∧ (bRefAt dep r p (localB dep r k) * Bc : ℝ) - (106 / 10) * dep.rate
-          ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r (k + 1) := by
+          ≤ localCand (c := c) hC hK p r (k + 1) := by
     intro k hk; rw [Finset.mem_filter, Finset.mem_Ico] at hk
     obtain ⟨⟨hk0, _⟩, hgb, hgf, hlo⟩ := hk; have hgbk := hgb_at k hk0 hgb
-    have hpr_some : ∃ a x, (localPre (c := c) (ermWindow := ermWindow) hC ha p r k).1
+    have hpr_some : ∃ a x, (localPre (c := c) hC hK p r k).1
         = some (a, x) := by
-      cases hpr : (localPre (c := c) (ermWindow := ermWindow) hC ha p r k).1 with
+      cases hpr : (localPre (c := c) hC hK p r k).1 with
       | none =>
-          exfalso; have hc : localCand (c := c) (ermWindow := ermWindow) hC ha p r k
-              = max 0 (localTgt (c := c) (ermWindow := ermWindow) hC ha p r k) := by
+          exfalso; have hc : localCand (c := c) hC hK p r k
+              = max 0 (localTgt (c := c) hC hK p r k) := by
             unfold localCand gapCand; rw [hpr]
-          have := max_eq_right (show 0 ≤ localTgt (c := c) (ermWindow := ermWindow) hC ha p r k by
+          have := max_eq_right (show 0 ≤ localTgt (c := c) hC hK p r k by
             linarith [hgbk.2.1, hgbk.2.2.1])
           linarith [hgbk.2.2.1]
       | some ax => exact ⟨ax.1, ax.2, rfl⟩
@@ -4597,19 +4664,19 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
     have ha_lt := (hpre_inv k a x hpr).1
     have hka : k = a + 1 := by
       by_contra hne
-      have hc : localCand (c := c) (ermWindow := ermWindow) hC ha p r k
-          = max (x + 1 + u) (max 0 (localTgt (c := c) (ermWindow := ermWindow) hC ha p r k)) := by
+      have hc : localCand (c := c) hC hK p r k
+          = max (x + 1 + u) (max 0 (localTgt (c := c) hC hK p r k)) := by
         unfold localCand gapCand; rw [hpr]; dsimp only; simp only [hne, ↓reduceIte]
-      have : localTgt (c := c) (ermWindow := ermWindow) hC ha p r k
-          ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r k := by
+      have : localTgt (c := c) hC hK p r k
+          ≤ localCand (c := c) hC hK p r k := by
         rw [hc]; exact (le_max_right 0 _).trans (le_max_right _ _)
       linarith [hgbk.2.2.1]
     have hkm1 : a = k - 1 := by omega
-    have hga : localG (c := c) (ermWindow := ermWindow) hC ha p r (k - 1)
-        (localCand (c := c) (ermWindow := ermWindow) hC ha p r (k - 1)) = true := by
+    have hga : localG (c := c) hC hK p r (k - 1)
+        (localCand (c := c) hC hK p r (k - 1)) = true := by
       have h1 := (hpre_inv k a x hpr).2.2.1; have h2 := (hpre_inv k a x hpr).2.2.2.2.2.1
       rw [← hkm1, h2]; exact h1
-    have hcand_ge : x + 1 - u ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r k :=
+    have hcand_ge : x + 1 - u ≤ localCand (c := c) hC hK p r k :=
       (gapCand_step_bounds hC.hu_nonneg hpr hka).1
     have hfirst : k = localB dep r k * Bs := by
       by_contra hne
@@ -4621,7 +4688,7 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
         have heq1 : k - 1 = Bs * (k / Bs) + (k % Bs - 1) := by omega
         have hlt1 : k % Bs - 1 < Bs := by omega
         rw [heq1, Nat.mul_add_div hBs, Nat.div_eq_of_lt hlt1, add_zero]
-      have hgx : localG (c := c) (ermWindow := ermWindow) hC ha p r k x = true := by
+      have hgx : localG (c := c) hC hK p r k x = true := by
         have h1 := (hpre_inv k a x hpr).2.2.1
         unfold localG at h1 ⊢; rwa [hkm1, hBsame] at h1
       linarith [hgbk.2.2.2.2 x hgx, hC.hu_le]
@@ -4631,32 +4698,32 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
         change k = (k / Bs) * Bs at hfirst; rw [Nat.mul_comm, ← hfirst]
       change (k + 1) / Bs = k / Bs
       rw [heq1, Nat.mul_add_div hBs, Nat.div_eq_of_lt (by omega : 1 < Bs), add_zero]
-    have hpre_k1 : (localPre (c := c) (ermWindow := ermWindow) hC ha p r (k + 1)).1
+    have hpre_k1 : (localPre (c := c) hC hK p r (k + 1)).1
         = some (a, x) := by
       rw [hpre_succ, hpost_step]; simp only [hgf, Bool.false_eq_true, ↓reduceIte]; exact hpr
     have hgbk1 := hgb_at (k + 1) (by omega) (by rwa [hBk1])
-    have hc_k1 : localTgt (c := c) (ermWindow := ermWindow) hC ha p r (k + 1)
-        ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r (k + 1) := by
+    have hc_k1 : localTgt (c := c) hC hK p r (k + 1)
+        ≤ localCand (c := c) hC hK p r (k + 1) := by
       unfold localCand gapCand; rw [hpre_k1]; dsimp only
       have hne1 : k + 1 ≠ a + 1 := by omega
       simp only [hne1, ↓reduceIte]; exact (le_max_right 0 _).trans (le_max_right _ _)
     rw [hBk1] at hgbk1; exact ⟨hfirst, by omega, hga, by linarith [hgbk1.2.2.1]⟩
   have hrun_step : ∀ j₁ j₂, j₁ ≤ j₂ →
-      (∀ j, j₁ ≤ j → j ≤ j₂ → localG (c := c) (ermWindow := ermWindow) hC ha p r j
-        (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true) →
-      localCand (c := c) (ermWindow := ermWindow) hC ha p r j₁ + (1 - u) * ((j₂ - j₁ : ℕ) : ℝ)
-        ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r j₂ := by
+      (∀ j, j₁ ≤ j → j ≤ j₂ → localG (c := c) hC hK p r j
+        (localCand (c := c) hC hK p r j) = true) →
+      localCand (c := c) hC hK p r j₁ + (1 - u) * ((j₂ - j₁ : ℕ) : ℝ)
+        ≤ localCand (c := c) hC hK p r j₂ := by
     intro j₁ j₂ h12 hall; obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le h12
     induction d with
     | zero => simp
     | succ d ih =>
         have hih := ih (by omega) (fun j h1 h2 => hall j h1 (by omega))
         have hgd := hall (j₁ + d) (by omega) (by omega)
-        have hpre_s : (localPre (c := c) (ermWindow := ermWindow) hC ha p r (j₁ + d + 1)).1
-            = some (j₁ + d, localCand (c := c) (ermWindow := ermWindow) hC ha p r (j₁ + d)) := by
+        have hpre_s : (localPre (c := c) hC hK p r (j₁ + d + 1)).1
+            = some (j₁ + d, localCand (c := c) hC hK p r (j₁ + d)) := by
           rw [hpre_succ, hpost_step]; simp only [hgd, ↓reduceIte]
-        have hc_s : localCand (c := c) (ermWindow := ermWindow) hC ha p r (j₁ + d) + 1 - u
-            ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r (j₁ + d + 1) :=
+        have hc_s : localCand (c := c) hC hK p r (j₁ + d) + 1 - u
+            ≤ localCand (c := c) hC hK p r (j₁ + d + 1) :=
           (gapCand_step_bounds hC.hu_nonneg hpre_s rfl).1
         have hsub : j₁ + (d + 1) - j₁ = (j₁ + d - j₁) + 1 := by omega
         rw [hsub, Nat.cast_add, Nat.cast_one, ← Nat.add_assoc]; linarith
@@ -4696,8 +4763,8 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
           · exact hbad _ (Finset.mem_Ico.mpr ⟨hB1, hlt⟩)
           · rw [heq]; exact (Finset.mem_filter.mp hk2_mem).2.1
       set badP := (Finset.Icc (k₁ + 1) (k₂ - 1)).filter fun j =>
-        localG (c := c) (ermWindow := ermWindow) hC ha p r j
-          (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = false
+        localG (c := c) hC hK p r j
+          (localCand (c := c) hC hK p r j) = false
       set j0 := if hne : badP.Nonempty then badP.max' hne + 1 else k₁ + 1
       have hj0_ge : k₁ + 1 ≤ j0 := by
         dsimp only [j0]; split_ifs with hne
@@ -4710,27 +4777,27 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
           have := (Finset.mem_Icc.mp hm.1).2; omega
         · exact hk1s_lt
       have hall_play : ∀ j, j0 ≤ j → j ≤ k₂ - 1 →
-          localG (c := c) (ermWindow := ermWindow) hC ha p r j
-            (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true := fun j h1 h2 => by
+          localG (c := c) hC hK p r j
+            (localCand (c := c) hC hK p r j) = true := fun j h1 h2 => by
         by_contra hf; have hfb := Bool.eq_false_iff.mpr hf
         have hmem : j ∈ badP := Finset.mem_filter.mpr ⟨Finset.mem_Icc.mpr ⟨by omega, h2⟩, hfb⟩
         dsimp only [j0] at h1; simp only [show badP.Nonempty from ⟨j, hmem⟩, ↓reduceDIte] at h1
         have := Finset.le_max' badP j hmem; omega
       have hk0_1 := (Finset.mem_Ico.mp (Finset.mem_filter.mp hk1_mem).1).1
       have hj0_lo : (bRefAt dep r p (localB dep r j0) * Bc : ℝ) - (106 / 10) * dep.rate
-          ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r j0 := by
+          ≤ localCand (c := c) hC hK p r j0 := by
         dsimp only [j0]; split_ifs with hne
         · set jp := badP.max' hne
           have hjp_m := Finset.mem_filter.mp (Finset.max'_mem badP hne)
           have hjp_ge := (Finset.mem_Icc.mp hjp_m.1).1
           have hjp_le := (Finset.mem_Icc.mp hjp_m.1).2
-          have hpre_j0 : (localPre (c := c) (ermWindow := ermWindow) hC ha p r (jp + 1)).1
-              = (localPre (c := c) (ermWindow := ermWindow) hC ha p r jp).1 := by
+          have hpre_j0 : (localPre (c := c) hC hK p r (jp + 1)).1
+              = (localPre (c := c) hC hK p r jp).1 := by
             rw [hpre_succ, hpost_step, hjp_m.2]; simp only [Bool.false_eq_true, ↓reduceIte]
-          have hc_ge_tgt : localTgt (c := c) (ermWindow := ermWindow) hC ha p r (jp + 1)
-              ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r (jp + 1) := by
+          have hc_ge_tgt : localTgt (c := c) hC hK p r (jp + 1)
+              ≤ localCand (c := c) hC hK p r (jp + 1) := by
             unfold localCand gapCand; rw [hpre_j0]
-            cases hpr : (localPre (c := c) (ermWindow := ermWindow) hC ha p r jp).1 with
+            cases hpr : (localPre (c := c) hC hK p r jp).1 with
             | none => exact le_max_right _ _
             | some ax =>
                 have halt := (hpre_inv jp ax.1 ax.2 hpr).1
@@ -4747,15 +4814,15 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
             rw [heq1, Nat.mul_add_div hBs, Nat.div_eq_of_lt (by omega : 1 < Bs), add_zero]
           rw [hBk1]; exact hc_k1
       have hrun := hrun_step j0 (k₂ - 1) hj0_le hall_play
-      have hck2_ge : localCand (c := c) (ermWindow := ermWindow) hC ha p r (k₂ - 1) + (1 - u)
-          ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r k₂ := by
+      have hck2_ge : localCand (c := c) hC hK p r (k₂ - 1) + (1 - u)
+          ≤ localCand (c := c) hC hK p r k₂ := by
         have hk2_eq : k₂ = (k₂ - 1) + 1 := by omega
-        have hpr2 : (localPre (c := c) (ermWindow := ermWindow) hC ha p r k₂).1
-            = some (k₂ - 1, localCand (c := c) (ermWindow := ermWindow) hC ha p r (k₂ - 1)) := by
+        have hpr2 : (localPre (c := c) hC hK p r k₂).1
+            = some (k₂ - 1, localCand (c := c) hC hK p r (k₂ - 1)) := by
           conv_lhs => rw [hk2_eq]
           rw [hpre_succ, hpost_step, hgk2m]; simp only [↓reduceIte]
-        have hc_k2 : localCand (c := c) (ermWindow := ermWindow) hC ha p r (k₂ - 1) + 1 - u
-            ≤ localCand (c := c) (ermWindow := ermWindow) hC ha p r k₂ :=
+        have hc_k2 : localCand (c := c) hC hK p r (k₂ - 1) + 1 - u
+            ≤ localCand (c := c) hC hK p r k₂ :=
           (gapCand_step_bounds hC.hu_nonneg hpr2 hk2_eq).1
         linarith
       have hck2_lt := (Finset.mem_filter.mp hk2_mem).2.2.2
@@ -4770,7 +4837,7 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
             have : 20 * mStart dep r p ≤ localB dep r k₂ :=
               (Nat.le_div_iff_mul_le hBs).mpr (by omega)
             omega
-          have hbr2_lt := bRefAt_lt_hNAt (c := c) (ermWindow := ermWindow) hC ha p r hm2
+          have hbr2_lt := bRefAt_lt_hNAt (c := c) hC hK p r hm2
             (hall_gb k₂ (by omega) le_rfl)
           have hca2 := cap_le_handed_le_asked r p hbr2_lt
           have hbr2_cap : PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (br2 * Bc)
@@ -5001,16 +5068,16 @@ private theorem card_Slo_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
 
 open Classical in
 private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
-    (hw : LocalWeightOk c) (ha : 0 < adaptTime)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (hClk : ClkOk dep r p) (K : ℕ) :
     let Bs := dep.devBlockSize (some (dep.device r)); let Bc := dep.devBlockSize none
     let K0 := 20 * mStart dep r p * Bs
     let Shi (M : ℕ) := (Finset.Ico K0 M).filter fun k => GoodBlock dep r p (localB dep r k)
-      ∧ localG (c := c) (ermWindow := ermWindow) hC ha p r k
-          (localCand (c := c) (ermWindow := ermWindow) hC ha p r k) = false
+      ∧ localG (c := c) hC hK p r k
+          (localCand (c := c) hC hK p r k) = false
       ∧ (((bRefAt dep r p (localB dep r k) + 1) * Bc - (lookahead : ℕ) : ℕ) : ℝ)
-          < localCand (c := c) (ermWindow := ermWindow) hC ha p r k
+          < localCand (c := c) hC hK p r k
     let Trans (M : ℕ) := (Finset.Ico (20 * mStart dep r p) (M / Bs)).filter fun b =>
       ¬ SafeTarget dep r p b ∧ SafeTarget dep r p (b + 1)
     let Mhi := (zToR (zMulHi ekZ deltaHiZ) + zToR laOverRZ) * dep.rate
@@ -5019,8 +5086,8 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
   intro Bs Bc K0 Shi Trans Mhi
   set w := unifiedWorld dep p
   obtain ⟨hpre_succ, hpost_step, _, hpost_inv, hpre_inv, hcap_le⟩ :=
-    gapRun_props (c := c) (ermWindow := ermWindow) hC ha p r
-  have hback := gapRun_back_jump (c := c) (ermWindow := ermWindow) hC ha p r K0
+    gapRun_props (c := c) hC hK p r
+  have hback := gapRun_back_jump (c := c) hC hK p r K0
   have hBs : 0 < Bs := dep.devBlockSize_pos (some (dep.device r))
   have hB : 0 < Bc := dep.devBlockSize_pos none; have hrate := dep.rate_pos
   have hreg := extractRegular p.1 p.2; have hu0 := hC.hu_nonneg
@@ -5051,26 +5118,26 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
       zScale_pos_real.le)) hrate.le
   have hgb_at : ∀ k, K0 ≤ k → GoodBlock dep r p (localB dep r k) →
       let b_ref := bRefAt dep r p (localB dep r k)
-      let st := localSt dep lookahead c u adaptTime ermWindow w
-        (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k))
+      let st := localSt dep lookahead c u knobs w
+        (localNBlk (c := c) hC hK p r (localB dep r k))
       let U := (((b_ref + 1) * Bc - (lookahead : ℕ) : ℕ) : ℝ)
       ((w.speaker r).asked (localB dep r k) < (w.speaker r).out k)
         ∧ PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r k - zToR deltaHiZ
             ≤ PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_ref + 1) * Bc - 1)
-        ∧ ((st.lastPlayed r = none → localTgt (c := c) (ermWindow := ermWindow) hC ha p r k ≤ U)
+        ∧ ((st.lastPlayed r = none → localTgt (c := c) hC hK p r k ≤ U)
             ∧ (∀ kL xL, st.lastPlayed r = some (kL, xL) → xL + 1 + u ≤ U →
-                localTgt (c := c) (ermWindow := ermWindow) hC ha p r k ≤ U))
+                localTgt (c := c) hC hK p r k ≤ U))
         ∧ (lookahead : ℕ) ≤ (b_ref + 1) * Bc := by
     intro k hk0 hgb
     have hm : mStart dep r p ≤ localB dep r k / 20 := by
       have : 20 * mStart dep r p ≤ localB dep r k := (Nat.le_div_iff_mul_le hBs).mpr hk0; omega
-    have hsp := localNBlk_spec (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k)
-    have hres := goodBlock_guard_and_target hC hw p (mem_speaker_block_div dep p r k) hsp.1 hsp.2
+    have hsp := localNBlk_spec (c := c) hC hK p r (localB dep r k)
+    have hres := goodBlock_guard_and_target hC hw hK p (mem_speaker_block_div dep p r k) hsp.1 hsp.2
       hClk hm hgb
-    have htgt_eq : localTgt (c := c) (ermWindow := ermWindow) hC ha p r k
-        = unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender
-          (localSt dep lookahead c u adaptTime ermWindow w
-            (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k)))
+    have htgt_eq : localTgt (c := c) hC hK p r k
+        = unifiedAskedTarget dep lookahead c u knobs dep.sender
+          (localSt dep lookahead c u knobs w
+            (localNBlk (c := c) hC hK p r (localB dep r k)))
           ((w.clock dep.sender).read ((w.speaker r).asked (localB dep r k))) r
           ((w.speaker r).block (localB dep r k)) ((w.speaker r).reported (localB dep r k)) k := by
       unfold localTgt unifiedStepAskedTargetAt; rw [local_host_eq_sender hC (w.host r)]
@@ -5083,42 +5150,42 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
   have hB_seg : ∀ (bg k_hi a a0 : ℕ) (x x0 : ℝ) (H_set : Finset ℕ),
       K0 ≤ k_hi → GoodBlock dep r p (localB dep r k_hi) → K0 ≤ bg * Bs → bg * Bs ≤ k_hi →
       GoodBlock dep r p bg → a0 ≤ a → a < k_hi → a0 < bg * Bs →
-      (localPre (c := c) (ermWindow := ermWindow) hC ha p r k_hi).1 = some (a, x) →
-      (localPost (c := c) (ermWindow := ermWindow) hC ha p r a).1 = some (a, x) →
+      (localPre (c := c) hC hK p r k_hi).1 = some (a, x) →
+      (localPost (c := c) hC hK p r a).1 = some (a, x) →
       (((bRefAt dep r p (localB dep r k_hi) + 1) * Bc - (lookahead : ℕ) : ℕ) : ℝ) < x + (1 + u) →
       (∀ M, a0 < M → M ≤ a + 1 → ∃ a' x', a0 ≤ a' ∧ a' < M
-          ∧ (localPre (c := c) (ermWindow := ermWindow) hC ha p r M).1 = some (a', x')
+          ∧ (localPre (c := c) hC hK p r M).1 = some (a', x')
           ∧ x ≤ x' + (1 + u) * (((Finset.Ico M (a + 1)).filter fun j =>
-              localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ)) →
+              localG (c := c) hC hK p r j
+                (localCand (c := c) hC hK p r j) = true).card : ℝ)) →
       (∀ k ∈ H_set, bg * Bs ≤ k ∧ k ≤ k_hi
-          ∧ localG (c := c) (ermWindow := ermWindow) hC ha p r k
-              (localCand (c := c) (ermWindow := ermWindow) hC ha p r k) = false) →
+          ∧ localG (c := c) hC hK p r k
+              (localCand (c := c) hC hK p r k) = false) →
       (H_set.card : ℝ) ≤ zToR driftZ * ((k_hi - bg * Bs : ℕ) : ℝ) + Mhi := by
     intro bg k_hi a a0 x _ H_set hkhi0 hgb_hi hbg_K0 hMle hbg_gb _ ha_lt ha0_lt hpr_hi ha_post
       hU_xa ha0_M hH
     have hex_a' : ∃ a' x', a' < bg * Bs
-        ∧ (localPre (c := c) (ermWindow := ermWindow) hC ha p r (bg * Bs)).1 = some (a', x')
+        ∧ (localPre (c := c) hC hK p r (bg * Bs)).1 = some (a', x')
         ∧ (((bRefAt dep r p (localB dep r k_hi) + 1) * Bc - (lookahead : ℕ) : ℕ) : ℝ)
             < x' + (1 + u) * (1 + (((Finset.Ico (bg * Bs) (k_hi + 1)).filter fun j =>
-                localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                  (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ)) := by
+                localG (c := c) hC hK p r j
+                  (localCand (c := c) hC hK p r j) = true).card : ℝ)) := by
       by_cases hM_a : bg * Bs ≤ a + 1
       · obtain ⟨a', x', _, ha'lt, hpreM, hx_le⟩ := ha0_M (bg * Bs) ha0_lt hM_a
         have hP_le : (((Finset.Ico (bg * Bs) (a + 1)).filter fun j =>
-              localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ)
+              localG (c := c) hC hK p r j
+                (localCand (c := c) hC hK p r j) = true).card : ℝ)
             ≤ (((Finset.Ico (bg * Bs) (k_hi + 1)).filter fun j =>
-              localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ) := by
+              localG (c := c) hC hK p r j
+                (localCand (c := c) hC hK p r j) = true).card : ℝ) := by
           exact_mod_cast Finset.card_le_card
             (Finset.filter_subset_filter _ (Finset.Ico_subset_Ico_right (by omega)))
         have hm := mul_le_mul_of_nonneg_left hP_le (by linarith : 0 ≤ 1 + u)
         exact ⟨a', x', ha'lt, hpreM, by linarith⟩
-      · have hpreM : (localPre (c := c) (ermWindow := ermWindow) hC ha p r (bg * Bs)).1
+      · have hpreM : (localPre (c := c) hC hK p r (bg * Bs)).1
             = some (a, x) := by
           have haux : ∀ d, a + 1 + d ≤ bg * Bs →
-              (localPre (c := c) (ermWindow := ermWindow) hC ha p r (a + 1 + d)).1
+              (localPre (c := c) hC hK p r (a + 1 + d)).1
                 = some (a, x) := by
             intro d; induction d with
             | zero => intro _; rw [add_zero, hpre_succ]; exact ha_post
@@ -5130,8 +5197,8 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
           have := haux (bg * Bs - (a + 1)) (by omega)
           rwa [show a + 1 + (bg * Bs - (a + 1)) = bg * Bs by omega] at this
         have hP_nn : (0 : ℝ) ≤ (1 + u) * (((Finset.Ico (bg * Bs) (k_hi + 1)).filter fun j =>
-            localG (c := c) (ermWindow := ermWindow) hC ha p r j
-              (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ) :=
+            localG (c := c) hC hK p r j
+              (localCand (c := c) hC hK p r j) = true).card : ℝ) :=
           mul_nonneg (by linarith) (Nat.cast_nonneg _)
         exact ⟨a, x, by omega, hpreM, by linarith⟩
     obtain ⟨a', x', ha'lt, hpreM, hU_lt⟩ := hex_a'
@@ -5201,8 +5268,8 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
         = (((bRefAt dep r p (localB dep r k_hi) + 1) * Bc : ℕ) : ℝ) by
           dsimp only [n₂]; rw [Nat.cast_sub (Nat.mul_pos (Nat.succ_pos _) hB)]; push_cast; ring]
     set P_set := (Finset.Ico (bg * Bs) (k_hi + 1)).filter fun j =>
-      localG (c := c) (ermWindow := ermWindow) hC ha p r j
-        (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true
+      localG (c := c) hC hK p r j
+        (localCand (c := c) hC hK p r j) = true
     have hdisj : Disjoint H_set P_set := by
       rw [Finset.disjoint_left]; intro k hk1 hk2
       rw [Finset.mem_filter] at hk2; rw [(hH k hk1).2.2] at hk2; simp at hk2
@@ -5238,22 +5305,22 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
         obtain ⟨hkhi0, hkhi_lt⟩ := Finset.mem_Ico.mp hkhi_m.1
         obtain ⟨hgb_hi, hg_hi, hU_hi⟩ := hkhi_m.2
         have hgbk := hgb_at k_hi hkhi0 hgb_hi
-        have hpr_some : ∃ a x, (localPre (c := c) (ermWindow := ermWindow) hC ha p r k_hi).1
+        have hpr_some : ∃ a x, (localPre (c := c) hC hK p r k_hi).1
             = some (a, x) := by
-          cases hpr : (localPre (c := c) (ermWindow := ermWindow) hC ha p r k_hi).1 with
+          cases hpr : (localPre (c := c) hC hK p r k_hi).1 with
           | none =>
-              exfalso; have hc : localCand (c := c) (ermWindow := ermWindow) hC ha p r k_hi
-                  = max 0 (localTgt (c := c) (ermWindow := ermWindow) hC ha p r k_hi) := by
+              exfalso; have hc : localCand (c := c) hC hK p r k_hi
+                  = max 0 (localTgt (c := c) hC hK p r k_hi) := by
                 unfold localCand gapCand; rw [hpr]
-              have hlp_none : (localSt dep lookahead c u adaptTime ermWindow w
-                  (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r
+              have hlp_none : (localSt dep lookahead c u knobs w
+                  (localNBlk (c := c) hC hK p r
                     (localB dep r k_hi))).lastPlayed r = none := by
-                cases hlp : (localSt dep lookahead c u adaptTime ermWindow w
-                    (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r
+                cases hlp : (localSt dep lookahead c u knobs w
+                    (localNBlk (c := c) hC hK p r
                       (localB dep r k_hi))).lastPlayed r with
                 | none => rfl
                 | some kx =>
-                    obtain ⟨j', y', h1, _⟩ := localPre_posLE hC ha p r k_hi kx.1 kx.2 hlp
+                    obtain ⟨j', y', h1, _⟩ := localPre_posLE hC hK p r k_hi kx.1 kx.2 hlp
                     rw [hpr] at h1; cases h1
               linarith [max_le (Nat.cast_nonneg _) (hgbk.2.2.1.1 hlp_none)]
           | some ax => exact ⟨ax.1, ax.2, rfl⟩
@@ -5262,22 +5329,22 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
         have ha_post := (hpre_inv k_hi a x hpr_hi).2.2.2.2.1
         have hU_xa : (((bRefAt dep r p (localB dep r k_hi) + 1) * Bc - (lookahead : ℕ) : ℕ) : ℝ)
             < x + (1 + u) := by
-          have hc_le : localCand (c := c) (ermWindow := ermWindow) hC ha p r k_hi
+          have hc_le : localCand (c := c) hC hK p r k_hi
               ≤ max (x + 1 + u) (max 0
-                (localTgt (c := c) (ermWindow := ermWindow) hC ha p r k_hi)) := by
+                (localTgt (c := c) hC hK p r k_hi)) := by
             by_cases h1 : k_hi = a + 1
             · exact (gapCand_step_bounds hu0 hpr_hi h1).2.trans (le_max_left _ _)
             · unfold localCand gapCand; rw [hpr_hi]; dsimp only
               simp only [h1, ↓reduceIte]; exact le_rfl
           by_contra hge; push Not at hge
-          have htgt_le_U : localTgt (c := c) (ermWindow := ermWindow) hC ha p r k_hi
+          have htgt_le_U : localTgt (c := c) hC hK p r k_hi
               ≤ (((bRefAt dep r p (localB dep r k_hi) + 1) * Bc - (lookahead : ℕ) : ℕ) : ℝ) := by
-            cases hlp : (localSt dep lookahead c u adaptTime ermWindow w
-                (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r
+            cases hlp : (localSt dep lookahead c u knobs w
+                (localNBlk (c := c) hC hK p r
                   (localB dep r k_hi))).lastPlayed r with
             | none => exact hgbk.2.2.1.1 hlp
             | some kx =>
-                obtain ⟨j', y', h1, hle⟩ := localPre_posLE hC ha p r k_hi kx.1 kx.2 hlp
+                obtain ⟨j', y', h1, hle⟩ := localPre_posLE hC hK p r k_hi kx.1 kx.2 hlp
                 rw [hpr_hi] at h1
                 have hy : y' = x := (Prod.mk.inj (Option.some.inj h1)).2.symm
                 exact hgbk.2.2.1.2 kx.1 kx.2 hlp (by linarith)
@@ -5393,9 +5460,9 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
             have h2 := mul_le_mul_of_nonneg_right htr_r hMhi_nn
             linarith
           · push Not at hB_case
-            have hx0_stop : x0 = max 0 (localTgt (c := c) (ermWindow := ermWindow) hC ha p r a0)
-                ∧ ((localPre (c := c) (ermWindow := ermWindow) hC ha p r a0).1 = none
-                    ∨ ∃ j' y', (localPre (c := c) (ermWindow := ermWindow) hC ha p r a0).1
+            have hx0_stop : x0 = max 0 (localTgt (c := c) hC hK p r a0)
+                ∧ ((localPre (c := c) hC hK p r a0).1 = none
+                    ∨ ∃ j' y', (localPre (c := c) hC hK p r a0).1
                         = some (j', y') ∧ y' + 1 + u ≤ x0) := by
               rcases ha0_stop with h1 | h2 | h3
               · exact absurd h1 (not_lt.mpr hC_case)
@@ -5406,28 +5473,28 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
                 (Nat.le_div_iff_mul_le hBs).mpr hC_case
               omega
             have hsp0 :=
-              localNBlk_spec (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r a0)
+              localNBlk_spec (c := c) hC hK p r (localB dep r a0)
             have hga0 := (hpost_inv a0 a0 x0 ha0_post).2.2.1
-            have htgt0_eq : localTgt (c := c) (ermWindow := ermWindow) hC ha p r a0
-                = unifiedAskedTarget dep lookahead c u adaptTime ermWindow dep.sender
-                  (localSt dep lookahead c u adaptTime ermWindow w
-                    (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r a0)))
+            have htgt0_eq : localTgt (c := c) hC hK p r a0
+                = unifiedAskedTarget dep lookahead c u knobs dep.sender
+                  (localSt dep lookahead c u knobs w
+                    (localNBlk (c := c) hC hK p r (localB dep r a0)))
                   ((w.clock dep.sender).read ((w.speaker r).asked (localB dep r a0))) r
                   ((w.speaker r).block (localB dep r a0))
                   ((w.speaker r).reported (localB dep r a0)) a0 := by
               unfold localTgt unifiedStepAskedTargetAt; rw [local_host_eq_sender hC (w.host r)]
             have hjump0 : ∀ kL xL,
-                (localSt dep lookahead c u adaptTime ermWindow w
-                  (localNBlk (c := c) (ermWindow := ermWindow) hC ha p r
+                (localSt dep lookahead c u knobs w
+                  (localNBlk (c := c) hC hK p r
                     (localB dep r a0))).lastPlayed r = some (kL, xL) → xL + 1 + u ≤ x0 := by
               intro kL xL hlp
-              obtain ⟨j', y', h1, hle⟩ := localPre_posLE hC ha p r a0 kL xL hlp
+              obtain ⟨j', y', h1, hle⟩ := localPre_posLE hC hK p r a0 kL xL hlp
               rcases hx0_stop.2 with hnone | ⟨j2, y2, h2, hy2⟩
               · rw [hnone] at h1; cases h1
               · rw [h2] at h1
                 have hy : y' = y2 := (Prod.mk.inj (Option.some.inj h1)).2.symm
                 linarith
-            have hcap0 := safeTarget_jump_cap_le hC hw p (mem_speaker_block_div dep p r a0)
+            have hcap0 := safeTarget_jump_cap_le hC hw hK p (mem_speaker_block_div dep p r a0)
               hsp0.1 hsp0.2 hClk hm0 hB_case hga0 (by rw [← htgt0_eq]; exact hx0_stop.1) hjump0
             set n₂ := (bRefAt dep r p (localB dep r k_hi) + 1) * Bc - 1
             have hout_sub := (unifiedWorld_out_sub_bounds dep p (r := r) (j := a0) (k := k_hi)
@@ -5473,19 +5540,19 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
             rw [hx'_eq] at hx_le
             set H_tail := (Shi K).filter fun k => a0 + 1 ≤ k
             set P_all := (Finset.Ico (a0 + 1) (k_hi + 1)).filter fun j =>
-              localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true
+              localG (c := c) hC hK p r j
+                (localCand (c := c) hC hK p r j) = true
             have hdisj : Disjoint H_tail P_all := by
               rw [Finset.disjoint_left]; intro k hk1 hk2
               rw [Finset.mem_filter] at hk1 hk2
               rw [(Finset.mem_filter.mp hk1.1).2.2.1] at hk2; simp at hk2
             have hP_le : ((Finset.Ico (a0 + 1) (a + 1)).filter fun j =>
-                  localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                    (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card
+                  localG (c := c) hC hK p r j
+                    (localCand (c := c) hC hK p r j) = true).card
                 + H_tail.card ≤ k_hi - a0 := by
               have hP1 : ((Finset.Ico (a0 + 1) (a + 1)).filter fun j =>
-                  localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                    (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card
+                  localG (c := c) hC hK p r j
+                    (localCand (c := c) hC hK p r j) = true).card
                   ≤ P_all.card := Finset.card_le_card (Finset.filter_subset_filter _
                 (Finset.Ico_subset_Ico_right (show a + 1 ≤ k_hi + 1 by omega)))
               have hU := Finset.card_le_card (Finset.union_subset (fun k hk => by
@@ -5494,14 +5561,14 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
                 (Finset.filter_subset _ _) : H_tail ∪ P_all ⊆ Finset.Ico (a0 + 1) (k_hi + 1))
               rw [Finset.card_union_of_disjoint hdisj, Nat.card_Ico] at hU; omega
             have hP_r : (((Finset.Ico (a0 + 1) (a + 1)).filter fun j =>
-                  localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                    (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ)
+                  localG (c := c) hC hK p r j
+                    (localCand (c := c) hC hK p r j) = true).card : ℝ)
                 + (H_tail.card : ℝ) ≤ ((k_hi - a0 : ℕ) : ℝ) := by exact_mod_cast hP_le
             have h1u_pos : 0 < 1 + u := by linarith
             rw [hU_eq] at hU_xa
             have hm1 := mul_le_mul_of_nonneg_left (show (((Finset.Ico (a0 + 1) (a + 1)).filter
-                fun j => localG (c := c) (ermWindow := ermWindow) hC ha p r j
-                  (localCand (c := c) (ermWindow := ermWindow) hC ha p r j) = true).card : ℝ)
+                fun j => localG (c := c) hC hK p r j
+                  (localCand (c := c) hC hK p r j) = true).card : ℝ)
                 ≤ ((k_hi - a0 : ℕ) : ℝ) - (H_tail.card : ℝ) by linarith) h1u_pos.le
             have hstep_A : (1 + u) * (H_tail.card : ℝ)
                 ≤ (1 + u - Real.exp (-(2 * maxClockLogRate))) * ((k_hi - a0 : ℕ) : ℝ) := by
@@ -5538,10 +5605,10 @@ private theorem card_Shi_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weigh
 
 open Classical in
 theorem local_muted_count_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
-    {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
-    (hw : LocalWeightOk c) (ha : 0 < adaptTime)
+    {u : ℝ} {knobs : UnifiedKnobs ℝ} (hC : LocalPlayContract dep lookahead u)
+    (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (p : UnifiedSpace H R) (r : Fin R) (hClk : ClkOk dep r p) (K : ℕ) :
-    let w := unifiedWorld dep p; let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let w := unifiedWorld dep p; let σ := unifiedSolution dep lookahead c u knobs
     let Bs := dep.devBlockSize (some (dep.device r))
     let Mhi := (zToR (zMulHi ekZ deltaHiZ) + zToR laOverRZ) * dep.rate
     let bLo := 20 * mStart dep r p; let bHi := K / Bs + 1
@@ -5559,19 +5626,19 @@ theorem local_muted_count_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weig
   intro w σ Bs Mhi bLo bHi mLo mHi
   set Bc := dep.devBlockSize none; set K0 := bLo * Bs
   have hBs : 0 < Bs := dep.devBlockSize_pos (some (dep.device r))
-  have hplays := (gapRun_props (c := c) (ermWindow := ermWindow) hC ha p r).2.2.1
+  have hplays := (gapRun_props (c := c) hC hK p r).2.2.1
   set Muted := (Finset.range K).filter fun k => σ.plays w lookahead r k = none
   set Sbad := (Finset.Ico K0 K).filter fun k => ¬ GoodBlock dep r p (localB dep r k)
   set Slo := (Finset.Ico K0 K).filter fun k => GoodBlock dep r p (localB dep r k)
-    ∧ localG (c := c) (ermWindow := ermWindow) hC ha p r k
-        (localCand (c := c) (ermWindow := ermWindow) hC ha p r k) = false
-    ∧ localCand (c := c) (ermWindow := ermWindow) hC ha p r k
+    ∧ localG (c := c) hC hK p r k
+        (localCand (c := c) hC hK p r k) = false
+    ∧ localCand (c := c) hC hK p r k
         < (bRefAt dep r p (localB dep r k) * Bc : ℝ) - 11 * dep.rate
   set Shi := (Finset.Ico K0 K).filter fun k => GoodBlock dep r p (localB dep r k)
-    ∧ localG (c := c) (ermWindow := ermWindow) hC ha p r k
-        (localCand (c := c) (ermWindow := ermWindow) hC ha p r k) = false
+    ∧ localG (c := c) hC hK p r k
+        (localCand (c := c) hC hK p r k) = false
     ∧ (((bRefAt dep r p (localB dep r k) + 1) * Bc - (lookahead : ℕ) : ℕ) : ℝ)
-        < localCand (c := c) (ermWindow := ermWindow) hC ha p r k
+        < localCand (c := c) hC hK p r k
   have hcov : Muted ⊆ Finset.range K0 ∪ (Sbad ∪ (Slo ∪ Shi)) := fun k hk => by
     rw [Finset.mem_filter, Finset.mem_range] at hk
     by_cases h0 : k < K0
@@ -5582,15 +5649,15 @@ theorem local_muted_count_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weig
       · refine Finset.mem_union_right _ ?_
         have hm : mStart dep r p ≤ localB dep r k / 20 := by
           have : bLo ≤ localB dep r k := (Nat.le_div_iff_mul_le hBs).mpr (by omega); omega
-        have hsp := localNBlk_spec (c := c) (ermWindow := ermWindow) hC ha p r (localB dep r k)
-        have hres := goodBlock_guard_and_target hC hw p (mem_speaker_block_div dep p r k) hsp.1
+        have hsp := localNBlk_spec (c := c) hC hK p r (localB dep r k)
+        have hres := goodBlock_guard_and_target hC hw hK p (mem_speaker_block_div dep p r k) hsp.1
           hsp.2 hClk hm hgb
-        have hgf : localG (c := c) (ermWindow := ermWindow) hC ha p r k
-            (localCand (c := c) (ermWindow := ermWindow) hC ha p r k) = false := by
+        have hgf : localG (c := c) hC hK p r k
+            (localCand (c := c) hC hK p r k) = false := by
           by_contra hne; have hgt := Bool.eq_true_of_not_eq_false hne
           have hp := hplays k; simp only [hres.1, hgt, and_self, ↓reduceIte] at hp
           rw [hp] at hk; cases hk.2
-        by_cases hlo : localCand (c := c) (ermWindow := ermWindow) hC ha p r k
+        by_cases hlo : localCand (c := c) hC hK p r k
             < (bRefAt dep r p (localB dep r k) * Bc : ℝ) - 11 * dep.rate
         · exact Finset.mem_union_left _ (Finset.mem_filter.mpr ⟨hk_ico, hgb, hgf, hlo⟩)
         · refine Finset.mem_union_right _ (Finset.mem_filter.mpr ⟨hk_ico, hgb, hgf, ?_⟩)
@@ -5693,8 +5760,8 @@ theorem local_muted_count_le {dep : Deployment H R} {lookahead : ℕ+} {c : Weig
       (Nat.add_le_add_left ((Finset.card_union_le _ _).trans
         (Nat.add_le_add_left (Finset.card_union_le _ _) _)) _))
     rw [Finset.card_range] at h1; omega
-  have hSlo := card_Slo_le (c := c) (ermWindow := ermWindow) hC hw ha p r hClk K
-  have hShi := card_Shi_le (c := c) (ermWindow := ermWindow) hC hw ha p r hClk K
+  have hSlo := card_Slo_le (c := c) hC hw hK p r hClk K
+  have hShi := card_Shi_le (c := c) hC hw hK p r hClk K
   have hMhi_nn : 0 ≤ Mhi := mul_nonneg (add_nonneg
     (div_nonneg (by exact_mod_cast (by decide +kernel : (0 : ℤ) ≤ zMulHi ekZ deltaHiZ))
       zScale_pos_real.le)

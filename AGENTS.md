@@ -33,10 +33,34 @@ Follow these non-negotiable architectural invariants:
 - **Known deployment topology, zero environment leakage:** Arbitrary finite host/speaker
   topology and local hardware contract (`H`, `R`, sender, speaker hosts/devices, nominal rate,
   block sizes, request leads, capture buffer, bandwidth budget), together with objective
-  weights, resampler lookahead, speed bound, and algorithm knobs (grid sizes, window lengths),
-  are **known inputs** to both model and solution — **never** hardcode a fixed topology (such
-  as 3 hosts / 2 speakers) into the model definition. Conversely, **zero** environment, link,
-  clock, or disturbance hyperparameters (including `pairShape`) are ever leaked to a solution.
+  weights, resampler lookahead, speed bound, and algorithm knobs (grid sizes, horizons, window
+  lengths), are **known inputs** to both model and solution — **never** hardcode a fixed topology
+  (such as 3 hosts / 2 speakers) into the model definition. Conversely, **zero** environment,
+  link, clock, or disturbance hyperparameters (including `pairShape`) are ever leaked to a
+  solution.
+- **Zero hardcoded magic constants & fully symbolic parametric error bounds (BANNED: knob tuning
+  or parameter specialization):**
+  - **Only wide physical limits** (such as oscillator rate bounds derived from `maxClockLogRate`)
+    may be constants. **Nothing else** is allowed to be hardcoded in the solution: no hardcoded
+    grid sizes, breakpoints, latency horizons, window lengths, ring capacities, thresholds, or
+    magic numbers. Every quantity must either be computed cleanly from parameters or be an
+    explicit parameter propagated all the way up to the top-level solution and theorems.
+  - **Knob tuning and parameter specialization are BANNED:** Headline error and optimality bounds
+    must **never** specialize objective weights (`c : Weights`), speed bound (`u`), `lookahead`,
+    or any algorithm parameter (`maxLat`, `latGrid`, `slopeGridHalf`, `adaptTime`, `ermWindow`,
+    etc.) to a concrete tuned value.
+  - **WHY (read carefully and uphold this in every theorem and algorithm edit):**
+    1. **Full symbolic error formula:** We want to see the **full symbolic expression of the error
+       bound as a function of all parameters and all 6 objective weights**, showing explicitly how
+       every knob and weight drives every error term (`O(1 / slopeGridHalf)`, `O(maxLat / latGrid)`,
+       `O(maxLat / adaptTime)`, `O(u)`, `O(c_sync / c_missed)`, etc.).
+    2. **No hidden trade-offs or overfitting:** Hardcoded magic constants (`10 s`, `120` grid steps,
+       `81` slope points, fixed breakpoints) or tuned knobs (`u`, `adaptTime`, `ermWindow`, fixed
+       `c`) hide real trade-offs, prevent checking that discretization/window errors actually vanish
+       as resolution improves, and let a single concrete number be overfitted to one point.
+    3. **Real-world Rust portability:** A real implementation must be able to derive or choose
+       parameters for any deployment and any user cost weights with a proved symbolic guarantee,
+       never mystery magic numbers.
 - **Modify existing code, do not rewrite from scratch:** Build `UnifiedWorld` and its proofs
   directly by extending and composing the existing generative (`StreamingWorld`,
   `GenerativeWorld`, `StationaryGaussian`), regime-switching (`RegimeSwitch`), and adaptive

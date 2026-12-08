@@ -55,8 +55,8 @@ section LqrGainBounds
 /-- `paramsOfDeployment` computes the exact optimal LQR gains `(optGain c dep.rate,
 optGainE c dep.rate)`. -/
 theorem unifiedParams_lqrGains_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) :
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) :
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
     p.gain = optGain c dep.rate ∧ p.gainE = optGainE c dep.rate := by
   have h := deriveLqrGains_real_eq c dep.rate
   change (deriveLqrGains Real.sqrt (ObjectiveWeights.ofWeights c) dep.rate).1 = optGain c dep.rate
@@ -67,11 +67,11 @@ theorem unifiedParams_lqrGains_eq (dep : Deployment H R) (lookahead : ℕ+) (c :
 /-- Exact Riccati positivity and coupling identity `p.gainE * (2 - p.gain) = p.gain ^ 2` for
 `paramsOfDeployment`. -/
 theorem unifiedParams_lqr_riccati (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (u adaptTime : ℝ) (ermWindow : ℕ) :
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+    (u : ℝ) (knobs : UnifiedKnobs ℝ) :
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
     0 < p.gain ∧ p.gain < 1 ∧ 0 < p.gainE ∧ p.gainE * (2 - p.gain) = p.gain ^ 2 := by
   intro p
-  obtain ⟨hg, hgE⟩ := unifiedParams_lqrGains_eq dep lookahead c u adaptTime ermWindow
+  obtain ⟨hg, hgE⟩ := unifiedParams_lqrGains_eq dep lookahead c u knobs
   rw [hg, hgE]
   have hpos := optGain_pos c dep.rate
   have hlt1 := optGain_lt_one c dep.rate
@@ -91,10 +91,10 @@ the optimal gains `(g, h)` satisfy:
 - `h ≤ (3 / 2) * a2`. -/
 theorem unifiedParams_lqr_sharp_bounds (dep : Deployment H R) (lookahead : ℕ+) {c : Weights}
     (hr : 0 < (c.roughness : ℝ)) (htw : 0 < (c.sync : ℝ) + (c.tracking : ℝ))
-    (u adaptTime : ℝ) (ermWindow : ℕ)
+    (u : ℝ) (knobs : UnifiedKnobs ℝ)
     (ha2_le : Real.sqrt (((c.sync : ℝ) + (c.tracking : ℝ)) / (c.roughness : ℝ))
       / dep.rate ^ 2 ≤ 1 / 600) :
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
     let a2 : ℝ :=
       Real.sqrt (((c.sync : ℝ) + (c.tracking : ℝ)) / (c.roughness : ℝ)) / dep.rate ^ 2
     p.gain ≤ 1 / 16 ∧ a2 ≤ p.gain ^ 2 ∧ (p.gainE / p.gain) ^ 2 ≤ (121 / 100) * a2
@@ -160,7 +160,7 @@ theorem unifiedParams_lqr_sharp_bounds (dep : Deployment H R) (lookahead : ℕ+)
     have hmul : d ^ 2 * (a2 * y) ≤ (101 / 100 : ℝ) ^ 2 * (a2 * (201 / 100)) :=
       mul_le_mul hd2 (mul_le_mul_of_nonneg_left hy_le3 ha2_pos.le) (by positivity) (by positivity)
     linarith
-  obtain ⟨hg0, _, _, hric⟩ := unifiedParams_lqr_riccati dep lookahead c u adaptTime ermWindow
+  obtain ⟨hg0, _, _, hric⟩ := unifiedParams_lqr_riccati dep lookahead c u knobs
   have hdiv_eq : p.gainE / p.gain = p.gain / (2 - p.gain) := by
     have h2g : (2 : ℝ) - p.gain ≠ 0 := by linarith
     rw [div_eq_div_iff hg0.ne' h2g, hric, sq]
@@ -203,17 +203,17 @@ theorem mem_unifiedSampleBlock [DecidableEq H] (dep : Deployment H R) (p : Unifi
 /-- Every speaker `r : Fin R` in any `UnifiedWorld` run of `unifiedSolution` (with `0 < adaptTime`)
 has a step sequence `n : ℕ → ℕ` handling every sample `k`'s playback block `unifiedSampleBlock`. -/
 theorem unifiedSolution_exists_sample_req [Fintype H] [DecidableEq H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (u : ℝ) {adaptTime : ℝ} (hAT : 0 < adaptTime) (ermWindow : ℕ)
+    (lookahead : ℕ+) (c : Weights) (u : ℝ) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (p : UnifiedSpace H R) (r : Fin R) :
     ∃ n : ℕ → ℕ, ∀ k,
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       let w := unifiedWorld dep p
       let B := unifiedSampleBlock dep r
       k ∈ (w.speaker r).block (B k) ∧ (σ.states w lookahead (n k)).askedNext r = B k
         ∧ earliest ((σ.states w lookahead (n k)).toState.key w)
             ((σ.states w lookahead (n k)).toState.due) = some (.asked r (B k)) := by
   choose f hf using fun b =>
-    unifiedSolution_exists_asked_step dep lookahead c u hAT ermWindow p r b
+    unifiedSolution_exists_asked_step dep lookahead c u hk p r b
   exact ⟨fun k => f (unifiedSampleBlock dep r k), fun k =>
     ⟨mem_unifiedSampleBlock dep p r k, (hf (unifiedSampleBlock dep r k)).1,
       (hf (unifiedSampleBlock dep r k)).2⟩⟩
@@ -222,28 +222,28 @@ theorem unifiedSolution_exists_sample_req [Fintype H] [DecidableEq H] (dep : Dep
 (`unifiedSolution_plays_eq_of_asked`): the candidate position when the request arrived before the
 sample deadline and `unifiedAskedGuard` accepts the candidate; `none` otherwise. -/
 theorem unifiedSolution_plays_eq_of_asked [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (w : World H R)
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (w : World H R)
     {r : Fin R} {b n k : ℕ} (hk : k ∈ (w.speaker r).block b)
-    (hb : ((unifiedSolution dep lookahead c u adaptTime ermWindow).states w lookahead n).askedNext r
+    (hb : ((unifiedSolution dep lookahead c u knobs).states w lookahead n).askedNext r
       = b)
     (he :
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       earliest ((σ.states w lookahead n).toState.key w) ((σ.states w lookahead n).toState.due)
         = some (.asked r b)) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-    let st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead (w.host r) n
+    let σ := unifiedSolution dep lookahead c u knobs
+    let st := unifiedHostStateAt dep lookahead c u knobs w lookahead (w.host r) n
     let now := (w.clock (w.host r)).read ((w.speaker r).asked b)
-    let cand := unifiedStepAskedCand dep lookahead c u adaptTime ermWindow w lookahead r n b k
+    let cand := unifiedStepAskedCand dep lookahead c u knobs w lookahead r n b k
     σ.plays w lookahead r k
       = if (w.speaker r).asked b < (w.speaker r).out k
-          ∧ unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st now cand.1 = true
+          ∧ unifiedAskedGuard dep lookahead c u knobs (w.host r) st now cand.1 = true
         then some cand.1 else none := by
   intro σ st now cand
   set cfg := UnifiedConfig.ofDeployment dep
-  set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+  set up := paramsOfDeployment dep lookahead c u knobs
   set blk := (w.speaker r).block b
-  set g := unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st now
-  set tg := unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r blk
+  set g := unifiedAskedGuard dep lookahead c u knobs (w.host r) st now
+  set tg := unifiedAskedTarget dep lookahead c u knobs (w.host r) st now r blk
     ((w.speaker r).reported b)
   rw [plays_eq_at_asked_step σ w lookahead hk hb he]
   have hact_plays : (σ (w.host r) ((σ.states w lookahead n).views (w.host r)
@@ -283,41 +283,41 @@ theorem unifiedSolution_plays_eq_of_asked [DecidableEq H] (dep : Deployment H R)
       obtain ⟨h0, hheld⟩ := (candPlayable_eq_true_iff up.base.lookahead st.held cand.1).1 hcp
       unfold playable; dsimp only
       rw [ite_eq_left ⟨h0, fun j hj =>
-        (unifiedHostStateAt_held_subset dep lookahead c u adaptTime ermWindow w lookahead
+        (unifiedHostStateAt_held_subset dep lookahead c u knobs w lookahead
           (w.host r) n).2 j (hheld j hj)⟩]
     · rw [ite_eq_left htime, ite_eq_right hgd, ite_eq_right fun h => hgd h.2]; rfl
   · rw [ite_eq_right htime, ite_eq_right fun h => htime h.1]
 
 /-- Candidate of `unifiedSolution` equals `gapCand`. -/
 theorem unifiedStepAskedCand_eq_gapCand [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) (la : ℕ+) (r : Fin R)
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (w : World H R) (la : ℕ+) (r : Fin R)
     (n b k : ℕ) :
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
-    unifiedStepAskedCand dep lookahead c u adaptTime ermWindow w la r n b k
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
+    unifiedStepAskedCand dep lookahead c u knobs w la r n b k
       = gapCand p.gainE p.gain p.speedBound
-        (unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow w la r n b k) k
-        (unifiedStepAskedPre dep lookahead c u adaptTime ermWindow w la r n b k) :=
+        (unifiedStepAskedTargetAt dep lookahead c u knobs w la r n b k) k
+        (unifiedStepAskedPre dep lookahead c u knobs w la r n b k) :=
   playSampleCand_eq_gapCand _ _ k _
 
 /-- The host computes position `x` for sample `k` iff `unifiedAskedGuard` accepts its candidate
 `x`. -/
 theorem unifiedStepAskedPost_fst_eq_iff [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) {u : ℝ} (hu : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) (la : ℕ+)
+    (c : Weights) {u : ℝ} (hu : 0 ≤ u) (knobs : UnifiedKnobs ℝ) (w : World H R) (la : ℕ+)
     {r : Fin R} {B n : ℕ → ℕ}
     (hreq : ∀ k,
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       k ∈ (w.speaker r).block (B k) ∧ (σ.states w la (n k)).askedNext r = B k
         ∧ earliest ((σ.states w la (n k)).toState.key w) ((σ.states w la (n k)).toState.due)
           = some (.asked r (B k))) {k : ℕ} {x : ℝ} :
-    let st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) (n k)
+    let st := unifiedHostStateAt dep lookahead c u knobs w la (w.host r) (n k)
     let now := (w.clock (w.host r)).read ((w.speaker r).asked (B k))
-    (unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w la r (n k) (B k) k).1
+    (unifiedStepAskedPost dep lookahead c u knobs w la r (n k) (B k) k).1
         = some (k, x)
-      ↔ unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st now
-          (unifiedStepAskedCand dep lookahead c u adaptTime ermWindow w la r (n k) (B k) k).1 = true
-        ∧ (unifiedStepAskedCand dep lookahead c u adaptTime ermWindow w la r (n k) (B k) k).1
+      ↔ unifiedAskedGuard dep lookahead c u knobs (w.host r) st now
+          (unifiedStepAskedCand dep lookahead c u knobs w la r (n k) (B k) k).1 = true
+        ∧ (unifiedStepAskedCand dep lookahead c u knobs w la r (n k) (B k) k).1
           = x := by
-  have hrun := unifiedHostPlayback_gapRun dep lookahead c u adaptTime ermWindow w la r hreq
+  have hrun := unifiedHostPlayback_gapRun dep lookahead c u knobs w la r hreq
   rw [unifiedStepAskedPost_eq_gapStep, unifiedStepAskedCand_eq_gapCand]
   refine gapStep_fst_eq_iff fun k' x' hk' => ?_
   cases k with
@@ -328,19 +328,19 @@ theorem unifiedStepAskedPost_fst_eq_iff [DecidableEq H] (dep : Deployment H R) (
         have h2 := (w.speaker r).first_strictMono (Nat.pos_of_ne_zero hne)
         rw [(w.speaker r).first_zero] at h2; omega
       have hno : ∀ j, 0 ≤ j → j < n 0 →
-          let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+          let σ := unifiedSolution dep lookahead c u knobs
           earliest ((σ.states w la j).toState.key w) ((σ.states w la j).toState.due)
             ≠ some (.asked r ((σ.states w la j).askedNext r)) := fun j _ hj he => by
-        set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+        set σ := unifiedSolution dep lookahead c u knobs
         have ha1 := askedNext_succ_of_asked σ w la he
         have ha2 : (σ.states w la (j + 1)).askedNext r ≤ (σ.states w la (n 0)).askedNext r :=
           askedNext_monotone σ w la r (show j + 1 ≤ n 0 by omega)
         have h1 := (hreq 0).2.1; rw [hB0] at h1; omega
-      have hlp0 : (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r)
+      have hlp0 : (unifiedHostStateAt dep lookahead c u knobs w la (w.host r)
           (n 0)).lastPlayed r = none := by
         -- From `hrun.zero`, `(A 0)` starts from `none`; prove directly via induction on `n 0`.
         have hkeep : ∀ m ≤ n 0,
-            (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r)
+            (unifiedHostStateAt dep lookahead c u knobs w la (w.host r)
               m).lastPlayed r = none := by
           intro m hm
           induction m with
@@ -348,7 +348,7 @@ theorem unifiedStepAskedPost_fst_eq_iff [DecidableEq H] (dep : Deployment H R) (
           | succ j ih =>
               have hj := ih (by omega)
               obtain ⟨h₀, obs, hv, -, hobs⟩ :=
-                states_succ_cases (unifiedSolution dep lookahead c u adaptTime ermWindow) w la j
+                states_succ_cases (unifiedSolution dep lookahead c u knobs) w la j
               unfold unifiedHostStateAt at hj ⊢; rw [hv]
               by_cases hh : h₀ = w.host r
               · subst hh
@@ -358,14 +358,15 @@ theorem unifiedStepAskedPost_fst_eq_iff [DecidableEq H] (dep : Deployment H R) (
                 set stj : UnifiedState H R ℝ :=
                   (List.foldl (fun acc e => unifiedStepHost Nat.floor Int.floor
                     (UnifiedConfig.ofDeployment dep)
-                    (paramsOfDeployment dep lookahead c u adaptTime ermWindow) (w.host r) acc.1 e)
-                    (UnifiedState.init, ⟨[], [], []⟩)
-                    ((((unifiedSolution dep lookahead c u adaptTime ermWindow).states w la j).views
+                    (paramsOfDeployment dep lookahead c u knobs) (w.host r) acc.1 e)
+                    (UnifiedState.init (paramsOfDeployment dep lookahead c u knobs).knobs.latGrid,
+                      ⟨[], [], []⟩)
+                    ((((unifiedSolution dep lookahead c u knobs).states w la j).views
                       (w.host r)).map toHostEvent)).1
                 have hstj : stj.lastPlayed r = none := hj
                 have hne_ask : ∀ outs rep,
                     (toHostEvent ⟨(w.clock (w.host r)).read
-                      ((unifiedSolution dep lookahead c u adaptTime ermWindow).eventTime w la j),
+                      ((unifiedSolution dep lookahead c u knobs).eventTime w la j),
                       obs⟩).obs ≠ .asked r outs rep := fun outs rep hEq => by
                   cases obs with
                   | handed _ _ | received _ _ _ _ | timer => simp [toHostEvent, toObs] at hEq
@@ -391,7 +392,10 @@ theorem unifiedStepAskedPost_fst_eq_iff [DecidableEq H] (dep : Deployment H R) (
                         by_cases hh' : w.host r = (UnifiedConfig.ofDeployment dep).sender
                         · simp only [hh', ↓reduceIte]
                           cases unifiedPeerEdge
-                              (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base _ _
+                              (paramsOfDeployment dep lookahead c u knobs).knobs.slopeGridHalf
+                              (paramsOfDeployment dep lookahead c u knobs).knobs.knotEnds
+                              (paramsOfDeployment dep lookahead c u knobs).knobs.slopePenFrac
+                              (paramsOfDeployment dep lookahead c u knobs).base _ _
                             <;> exact hlp
                         · simp only [hh', ↓reduceIte]; split_ifs <;> exact hlp
                     | sync _ =>
@@ -413,7 +417,7 @@ theorem unifiedStepAskedPost_fst_eq_iff [DecidableEq H] (dep : Deployment H R) (
       rw [Nat.zero_sub, List.range'_zero, List.foldl_nil, hlp0] at hk'
       simp at hk'
   | succ k =>
-      rw [unifiedStepAskedPre_succ dep lookahead c u adaptTime ermWindow w la
+      rw [unifiedStepAskedPre_succ dep lookahead c u knobs w la
         (hreq k).1 (hreq k).2.1 (hreq k).2.2
         (hreq (k + 1)).1 (hreq (k + 1)).2.1 (hreq (k + 1)).2.2] at hk'
       exact Nat.lt_succ_of_le (hrun.inv hu k k' x' hk').1
@@ -421,60 +425,60 @@ theorem unifiedStepAskedPost_fst_eq_iff [DecidableEq H] (dep : Deployment H R) (
 /-- Every played sample `some x` of `unifiedSolution` has `(A k).1 = some (k, x)` and
 `(A k).2.1 = x`. -/
 theorem unifiedStepAskedPost_of_plays [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) {u : ℝ} (hu : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ) (w : World H R)
+    (c : Weights) {u : ℝ} (hu : 0 ≤ u) (knobs : UnifiedKnobs ℝ) (w : World H R)
     {r : Fin R} {B n : ℕ → ℕ}
     (hreq : ∀ k,
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       k ∈ (w.speaker r).block (B k) ∧ (σ.states w lookahead (n k)).askedNext r = B k
         ∧ earliest ((σ.states w lookahead (n k)).toState.key w)
             ((σ.states w lookahead (n k)).toState.due) = some (.asked r (B k)))
     {k : ℕ} {x : ℝ}
-    (hx : (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead r k
+    (hx : (unifiedSolution dep lookahead c u knobs).plays w lookahead r k
       = some x) :
     let A := fun j =>
-      unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w lookahead r (n j) (B j) j
+      unifiedStepAskedPost dep lookahead c u knobs w lookahead r (n j) (B j) j
     (A k).1 = some (k, x) ∧ (A k).2.1 = x := by
   intro A
-  rw [unifiedSolution_plays_eq_of_asked dep lookahead c u adaptTime ermWindow w
+  rw [unifiedSolution_plays_eq_of_asked dep lookahead c u knobs w
     (hreq k).1 (hreq k).2.1 (hreq k).2.2] at hx
   split_ifs at hx with hc
   injection hx with hx
   have h1 : (A k).1 = some (k, x) :=
-    (unifiedStepAskedPost_fst_eq_iff dep lookahead c hu adaptTime ermWindow w lookahead
+    (unifiedStepAskedPost_fst_eq_iff dep lookahead c hu knobs w lookahead
       hreq).2 ⟨hc.2, hx⟩
-  have hrun := unifiedHostPlayback_gapRun dep lookahead c u adaptTime ermWindow w lookahead r hreq
+  have hrun := unifiedHostPlayback_gapRun dep lookahead c u knobs w lookahead r hreq
   exact ⟨h1, (hrun.inv hu k k x h1).2.1⟩
 
 /-- **Exact continuous pace-change identity (`unifiedSolution_paceChangeSq_eq_gapRun`):**
 for any three consecutively played samples `k, k + 1, k + 2` of `unifiedSolution`, the squared
 pace change `((z - y) - (y - x))²` equals `((A (k + 2)).2.2 - (A (k + 1)).2.2)²` identically! -/
 theorem unifiedSolution_paceChangeSq_eq_gapRun [DecidableEq H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ)
+    (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu : 0 ≤ u) (knobs : UnifiedKnobs ℝ)
     (w : World H R) {r : Fin R} {B n : ℕ → ℕ}
     (hreq : ∀ k,
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       k ∈ (w.speaker r).block (B k) ∧ (σ.states w lookahead (n k)).askedNext r = B k
         ∧ earliest ((σ.states w lookahead (n k)).toState.key w)
             ((σ.states w lookahead (n k)).toState.due) = some (.asked r (B k)))
     {k : ℕ} {x y z : ℝ}
-    (hx : (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead r k = some x)
-    (hy : (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead r (k + 1)
+    (hx : (unifiedSolution dep lookahead c u knobs).plays w lookahead r k = some x)
+    (hy : (unifiedSolution dep lookahead c u knobs).plays w lookahead r (k + 1)
       = some y)
-    (hz : (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead r (k + 2)
+    (hz : (unifiedSolution dep lookahead c u knobs).plays w lookahead r (k + 2)
       = some z) :
     let A := fun j =>
-      unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w lookahead r (n j) (B j) j
+      unifiedStepAskedPost dep lookahead c u knobs w lookahead r (n j) (B j) j
     (A (k + 1)).1 = some (k + 1, (A (k + 1)).2.1)
       ∧ (A (k + 2)).1 = some (k + 2, (A (k + 2)).2.1)
       ∧ ((z - y) - (y - x)) ^ 2 = ((A (k + 2)).2.2 - (A (k + 1)).2.2) ^ 2 := by
   intro A
-  have hrun := unifiedHostPlayback_gapRun dep lookahead c u adaptTime ermWindow w lookahead r hreq
+  have hrun := unifiedHostPlayback_gapRun dep lookahead c u knobs w lookahead r hreq
   obtain ⟨hx1, hx2⟩ :=
-    unifiedStepAskedPost_of_plays dep lookahead c hu adaptTime ermWindow w hreq hx
+    unifiedStepAskedPost_of_plays dep lookahead c hu knobs w hreq hx
   obtain ⟨hy1, hy2⟩ :=
-    unifiedStepAskedPost_of_plays dep lookahead c hu adaptTime ermWindow w hreq hy
+    unifiedStepAskedPost_of_plays dep lookahead c hu knobs w hreq hy
   obtain ⟨hz1, hz2⟩ :=
-    unifiedStepAskedPost_of_plays dep lookahead c hu adaptTime ermWindow w hreq hz
+    unifiedStepAskedPost_of_plays dep lookahead c hu knobs w hreq hz
   have hs1 := hrun.succ_played hx1 hy1
   have hs2 := hrun.succ_played hy1 hz1
   have hy_sub : y - x = 1 + (A (k + 1)).2.2 := by
@@ -538,22 +542,22 @@ or remote) directly to the target MSE `∑ (target - X)²` plus the crystal-drif
 `64 * (δ / g)² * N` and clamped/resume/stop/jump indicators. -/
 theorem unifiedSolution_sum_sq_err_le_sharp [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {u δ : ℝ} (hu : 0 < u) (hδ0 : 0 ≤ δ) (hδu : 8 * δ ≤ u)
-    (adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) {r : Fin R} {B n : ℕ → ℕ}
+    (knobs : UnifiedKnobs ℝ) (w : World H R) {r : Fin R} {B n : ℕ → ℕ}
     (hreq : ∀ k,
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       k ∈ (w.speaker r).block (B k) ∧ (σ.states w lookahead (n k)).askedNext r = B k
         ∧ earliest ((σ.states w lookahead (n k)).toState.key w)
             ((σ.states w lookahead (n k)).toState.due) = some (.asked r (B k)))
-    (hg16 : (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.gain ≤ 1 / 16)
+    (hg16 : (paramsOfDeployment dep lookahead c u knobs).base.gain ≤ 1 / 16)
     (X : ℕ → ℝ) (N : ℕ) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+    let σ := unifiedSolution dep lookahead c u knobs
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
     let g := p.gain
     let h := p.gainE
     let target := fun k =>
-      unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow w lookahead r (n k) (B k) k
+      unifiedStepAskedTargetAt dep lookahead c u knobs w lookahead r (n k) (B k) k
     let A := fun k =>
-      unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w lookahead r (n k) (B k) k
+      unifiedStepAskedPost dep lookahead c u knobs w lookahead r (n k) (B k) k
     (3 / 5) * ∑ k ∈ Finset.range N,
         (match σ.plays w lookahead r k with | some x => (X (k + 1) - x) ^ 2 | none => 0)
       ≤ gapL2LyapSharp g h u X A 0
@@ -581,8 +585,8 @@ theorem unifiedSolution_sum_sq_err_le_sharp [DecidableEq H] (dep : Deployment H 
                 + (3 / 5) * (X (k + 1) - (A k).2.1) ^ 2
               else 0) := by
   intro σ p g h target A
-  have hrun := unifiedHostPlayback_gapRun dep lookahead c u adaptTime ermWindow w lookahead r hreq
-  obtain ⟨hg0, _, hh0, hric⟩ := unifiedParams_lqr_riccati dep lookahead c u adaptTime ermWindow
+  have hrun := unifiedHostPlayback_gapRun dep lookahead c u knobs w lookahead r hreq
+  obtain ⟨hg0, _, hh0, hric⟩ := unifiedParams_lqr_riccati dep lookahead c u knobs
   have hsharp := hrun.sum_sq_err_le_sharp hg0 hg16 hh0 hric hu hδ0 hδu X N
   refine le_trans (mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun k _ => ?_) (by norm_num))
     hsharp
@@ -594,7 +598,7 @@ theorem unifiedSolution_sum_sq_err_le_sharp [DecidableEq H] (dep : Deployment H 
   | some x =>
       dsimp only
       obtain ⟨h1, h2⟩ :=
-        unifiedStepAskedPost_of_plays dep lookahead c hu.le adaptTime ermWindow w hreq hpl
+        unifiedStepAskedPost_of_plays dep lookahead c hu.le knobs w hreq hpl
       have hcond : (A k).1 = some (k, (A k).2.1) := by rw [h2]; exact h1
       rw [ite_eq_left hcond, h2]
 
@@ -606,22 +610,22 @@ roughness by orders of magnitude over the worst-case `unifiedContPaceCap` bound 
 `c.tracking` is large! -/
 theorem unifiedSolution_sum_paceChangeSq_le_sharp [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {u δ : ℝ} (hu : 0 < u) (hδ0 : 0 ≤ δ) (hδu : 8 * δ ≤ u)
-    (adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) {r : Fin R} {B n : ℕ → ℕ}
+    (knobs : UnifiedKnobs ℝ) (w : World H R) {r : Fin R} {B n : ℕ → ℕ}
     (hreq : ∀ k,
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       k ∈ (w.speaker r).block (B k) ∧ (σ.states w lookahead (n k)).askedNext r = B k
         ∧ earliest ((σ.states w lookahead (n k)).toState.key w)
             ((σ.states w lookahead (n k)).toState.due) = some (.asked r (B k)))
-    (hg16 : (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.gain ≤ 1 / 16)
+    (hg16 : (paramsOfDeployment dep lookahead c u knobs).base.gain ≤ 1 / 16)
     (X : ℕ → ℝ) (N : ℕ) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+    let σ := unifiedSolution dep lookahead c u knobs
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
     let g := p.gain
     let h := p.gainE
     let target := fun k =>
-      unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow w lookahead r (n k) (B k) k
+      unifiedStepAskedTargetAt dep lookahead c u knobs w lookahead r (n k) (B k) k
     let A := fun k =>
-      unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w lookahead r (n k) (B k) k
+      unifiedStepAskedPost dep lookahead c u knobs w lookahead r (n k) (B k) k
     ∑ k ∈ Finset.range N,
         (match σ.plays w lookahead r k, σ.plays w lookahead r (k + 1),
             σ.plays w lookahead r (k + 2) with
@@ -649,8 +653,8 @@ theorem unifiedSolution_sum_paceChangeSq_le_sharp [DecidableEq H] (dep : Deploym
               then clampedL2LyapSharp g h u (X (k + 2) - (A (k + 1)).2.1) (A (k + 1)).2.2
               else 0) := by
   intro σ p g h target A
-  have hrun := unifiedHostPlayback_gapRun dep lookahead c u adaptTime ermWindow w lookahead r hreq
-  obtain ⟨hg0, _, hh0, hric⟩ := unifiedParams_lqr_riccati dep lookahead c u adaptTime ermWindow
+  have hrun := unifiedHostPlayback_gapRun dep lookahead c u knobs w lookahead r hreq
+  obtain ⟨hg0, _, hh0, hric⟩ := unifiedParams_lqr_riccati dep lookahead c u knobs
   have hsharp := hrun.sum_sq_paceChange_le_sharp hg0 hg16 hh0 hric hu hδ0 hδu X (N + 1)
   refine le_trans ?_ hsharp
   rw [Finset.sum_range_succ']
@@ -669,7 +673,7 @@ theorem unifiedSolution_sum_paceChangeSq_le_sharp [DecidableEq H] (dep : Deploym
           | some z =>
               dsimp only
               obtain ⟨hA1, hA2, hpc⟩ := unifiedSolution_paceChangeSq_eq_gapRun dep lookahead c hu.le
-                adaptTime ermWindow w hreq hx hy hz
+                knobs w hreq hx hy hz
               by_cases hdr : |X (k + 3) - X (k + 2) - 1| ≤ δ
               · rw [ite_eq_left hdr,
                   ite_eq_left ⟨hA1, hA2, by simpa only [show k + 1 + 2 = k + 3 by omega,
@@ -681,26 +685,26 @@ open Classical in
 eliminates the phantom `driftZ * K` mute charge on `RealisticDeployContract`'s `500 ms` ring! -/
 theorem unifiedSolution_card_outside_barrier_le_tight [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {u δ E Δ ρ : ℝ} (hδ : 0 ≤ δ) (hδu : δ ≤ u) (hΔ : 0 < Δ)
-    (adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) {r : Fin R} {B n : ℕ → ℕ}
+    (knobs : UnifiedKnobs ℝ) (w : World H R) {r : Fin R} {B n : ℕ → ℕ}
     (hreq : ∀ k,
-      let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      let σ := unifiedSolution dep lookahead c u knobs
       k ∈ (w.speaker r).block (B k) ∧ (σ.states w lookahead (n k)).askedNext r = B k
         ∧ earliest ((σ.states w lookahead (n k)).toState.key w)
             ((σ.states w lookahead (n k)).toState.due) = some (.asked r (B k)))
-    (hρ : barrierRadius (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.gain
-      (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.gainE u δ E Δ ≤ ρ)
+    (hρ : barrierRadius (paramsOfDeployment dep lookahead c u knobs).base.gain
+      (paramsOfDeployment dep lookahead c u knobs).base.gainE u δ E Δ ≤ ρ)
     (hρr : E + 1 + δ + δ ^ 2 / (2 *
-      ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.gainE * Δ)) ≤ ρ)
-    (hmild : min ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.gainE * Δ / 2)
+      ((paramsOfDeployment dep lookahead c u knobs).base.gainE * Δ)) ≤ ρ)
+    (hmild : min ((paramsOfDeployment dep lookahead c u knobs).base.gainE * Δ / 2)
         (u - δ) + 2 * u + δ ^ 2 / (2 *
-        ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.gainE * Δ)) ≤ 1 - δ)
+        ((paramsOfDeployment dep lookahead c u knobs).base.gainE * Δ)) ≤ 1 - δ)
     (X : ℕ → ℝ) (N : ℕ) :
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
     let h := p.gainE
     let target := fun k =>
-      unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow w lookahead r (n k) (B k) k
+      unifiedStepAskedTargetAt dep lookahead c u knobs w lookahead r (n k) (B k) k
     let A := fun k =>
-      unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w lookahead r (n k) (B k) k
+      unifiedStepAskedPost dep lookahead c u knobs w lookahead r (n k) (B k) k
     min (h * Δ / 2) (u - δ)
         * (((Finset.range N).filter fun k =>
           min (h * Δ / 2) (u - δ) ≤ gapPotential h u δ Δ ρ X k (A k)).card : ℝ)
@@ -717,8 +721,8 @@ theorem unifiedSolution_card_outside_barrier_le_tight [DecidableEq H] (dep : Dep
                 ∧ (∃ k' x', (A k).1 = some (k', x') ∧ k' ≠ k)
                 ∧ E < |target (k + 1) - X (k + 1)|
               then max 0 (|target (k + 1) - X (k + 1)| - E) else 0) := by
-  have hrun := unifiedHostPlayback_gapRun dep lookahead c u adaptTime ermWindow w lookahead r hreq
-  obtain ⟨hg0, _, hh0, _⟩ := unifiedParams_lqr_riccati dep lookahead c u adaptTime ermWindow
+  have hrun := unifiedHostPlayback_gapRun dep lookahead c u knobs w lookahead r hreq
+  obtain ⟨hg0, _, hh0, _⟩ := unifiedParams_lqr_riccati dep lookahead c u knobs
   exact hrun.card_outside_le_tight hg0.le hh0 hδ hδu hΔ hρ hρr hmild X N
 
 end UnifiedLqrCorollaries

@@ -123,8 +123,8 @@ theorem codedSolution_plays_nonneg [DecidableEq H] {Msg : Type} (τ : CodedSolut
 on EVERY hyperparameter draw `θ : HyperSpace H R`, valid for ALL `0 ≤ u < 1`. -/
 theorem unifiedSolution_accruedOutputs_roughness_lintegral_le [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    (adaptTime : ℝ) (ermWindow : ℕ) (θ : HyperSpace H R) (N : ℕ) :
-    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    (knobs : UnifiedKnobs ℝ) (θ : HyperSpace H R) (N : ℕ) :
+    let σ := unifiedSolution dep lookahead c u knobs
     let cr := unifiedRoughCap dep u
     ∫⁻ ω : DynSpace H R,
         (Sample.buildWorld θ ω dep).accruedOutputs
@@ -132,10 +132,10 @@ theorem unifiedSolution_accruedOutputs_roughness_lintegral_le [DecidableEq H]
             (σ.plays (Sample.buildWorld θ ω dep) lookahead)) ((N : ℝ) + 1) ∂dynMeasure
       ≤ ENNReal.ofReal (cr * dep.rate * Real.exp maxClockLogRate) * (N : ℝ≥0∞)
         + ENNReal.ofReal (cr * (11 * dep.rate * Real.exp maxClockLogRate + 1)) := by
-  let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  let σ := unifiedSolution dep lookahead c u knobs
   exact unifiedWorld_accruedOutputs_roughness_lintegral_le dep θ
     (fun ω => σ.plays (Sample.buildWorld θ ω dep) lookahead) hu0 hu1
-    (fun ω => unifiedSolution_withinStep dep lookahead c hu0 adaptTime ermWindow
+    (fun ω => unifiedSolution_withinStep dep lookahead c hu0 knobs
       (Sample.buildWorld θ ω dep) lookahead)
     (fun ω r k x hx => codedSolution_plays_nonneg σ (Sample.buildWorld θ ω dep) lookahead r k hx)
     N
@@ -161,12 +161,15 @@ theorem latencyGrid_bounds {maxLat : ℝ} (hM : 0 ≤ maxLat) (j : Fin (gridStep
           hmono (Fin.mk_le_mk.mpr (Nat.le_of_lt_succ j.isLt))
       _ = maxLat := hlast
 
-/-- `chooseWindowExcess p tgtLat stats r` lies in `[0, p.maxLat]` whenever `0 ≤ p.maxLat`. -/
-theorem chooseWindowExcess_bounds (p : ProtocolParams ℝ) (hM : 0 ≤ p.maxLat) (tgtLat : ℝ)
-    (stats : Fin R → SpeakerStats) (r : Fin R) :
-    0 ≤ chooseWindowExcess p tgtLat stats r ∧ chooseWindowExcess p tgtLat stats r ≤ p.maxLat := by
+/-- `chooseWindowExcess latGrid p tgtLat stats r` lies in `[0, p.maxLat]` whenever
+`0 ≤ p.maxLat`. -/
+theorem chooseWindowExcess_bounds (latGrid : ℕ+) (p : ProtocolParams ℝ) (hM : 0 ≤ p.maxLat)
+    (tgtLat : ℝ) (stats : Fin R → SpeakerStats) (r : Fin R) :
+    0 ≤ chooseWindowExcess latGrid p tgtLat stats r
+      ∧ chooseWindowExcess latGrid p tgtLat stats r ≤ p.maxLat := by
   unfold chooseWindowExcess
-  split_ifs <;> exact ⟨unifiedLatencyGrid_nonneg hM _, unifiedLatencyGrid_le_maxLat hM _⟩
+  split_ifs <;>
+    exact ⟨unifiedLatencyGrid_nonneg latGrid hM _, unifiedLatencyGrid_le_maxLat latGrid hM _⟩
 
 /-- Predicate asserting that every speaker excess level carried by a `Msg` lies in `[0, maxLat]`. -/
 def MsgExcessInRange (maxLat : ℝ) : Msg H R ℝ → Prop
@@ -187,11 +190,12 @@ private theorem foldl_update_bounds {maxLat : ℝ} (l : List (Fin R × ℝ))
       · subst hr; dsimp only; rw [Function.update_self]; exact hl x (List.mem_cons_self ..)
       · dsimp only; rw [Function.update_of_ne hr]; exact hf r
 
-private theorem unifiedApplySync_excess_bounds {maxLat : ℝ} (st : UnifiedState H R ℝ)
-    (info : SyncInfo R ℝ) (hst : ∀ r, 0 ≤ st.excess r ∧ st.excess r ≤ maxLat)
+private theorem unifiedApplySync_excess_bounds (latGrid : ℕ+) {maxLat : ℝ}
+    (st : UnifiedState H R ℝ) (info : SyncInfo R ℝ)
+    (hst : ∀ r, 0 ≤ st.excess r ∧ st.excess r ≤ maxLat)
     (hinfo : ∀ x ∈ info.levels, 0 ≤ x.2 ∧ x.2 ≤ maxLat) :
-    ∀ r, 0 ≤ (unifiedApplySync st info).excess r
-      ∧ (unifiedApplySync st info).excess r ≤ maxLat := by
+    ∀ r, 0 ≤ (unifiedApplySync latGrid st info).excess r
+      ∧ (unifiedApplySync latGrid st info).excess r ≤ maxLat := by
   unfold unifiedApplySync
   dsimp only
   split_ifs with h1 h2
@@ -224,7 +228,9 @@ theorem unifiedStepHost_excess_bounds [DecidableEq H] (cfg : UnifiedConfig H R �
   | timer =>
       unfold unifiedStepTimer
       dsimp only
-      split_ifs <;> first | exact fun r => chooseWindowExcess_bounds up.base hM _ _ r | exact hst0
+      split_ifs <;> first
+        | exact fun r => chooseWindowExcess_bounds up.knobs.latGrid up.base hM _ _ r
+        | exact hst0
   | received origin m brought stamp =>
       have hm := he origin m brought stamp rfl
       cases m with
@@ -233,8 +239,10 @@ theorem unifiedStepHost_excess_bounds [DecidableEq H] (cfg : UnifiedConfig H R �
       | pong t1 t2 t3 =>
           unfold unifiedStepReceived unifiedReceivePong; dsimp only
           split_ifs
-          · cases unifiedPeerEdge up.base now _ <;> exact hst0
-          · cases unifiedPeerEdge up.base now _ <;> exact hst0
+          · cases unifiedPeerEdge up.knobs.slopeGridHalf up.knobs.knotEnds
+              up.knobs.slopePenFrac up.base now _ <;> exact hst0
+          · cases unifiedPeerEdge up.knobs.slopeGridHalf up.knobs.knotEnds
+              up.knobs.slopePenFrac up.base now _ <;> exact hst0
           · exact hst0
           · exact hst0
       | edgeReport peer er =>
@@ -243,13 +251,13 @@ theorem unifiedStepHost_excess_bounds [DecidableEq H] (cfg : UnifiedConfig H R �
           unfold unifiedStepReceived; dsimp only
           split_ifs
           · exact hst0
-          · exact unifiedApplySync_excess_bounds _ info hst0 hm
+          · exact unifiedApplySync_excess_bounds up.knobs.latGrid _ info hst0 hm
       | audio seq first capRead tgtLat fresh info =>
           unfold unifiedStepReceived; dsimp only
           split_ifs
           · exact hst0
           · unfold unifiedReceiveAudio; dsimp only
-            exact unifiedApplySync_excess_bounds _ info hst0 hm
+            exact unifiedApplySync_excess_bounds up.knobs.latGrid _ info hst0 hm
       | feedback fbEpoch missing stats =>
           unfold unifiedStepReceived; dsimp only
           split_ifs
@@ -257,23 +265,23 @@ theorem unifiedStepHost_excess_bounds [DecidableEq H] (cfg : UnifiedConfig H R �
           · exact hst0
 
 /-- Whenever `unifiedAskedGuard` accepts position `x`, `st.capRef` is `some (ref, refRead, tgtLat)`,
-`x` satisfies the `ageBounded` window around `ref`, and `now - st.capRefRx` is bounded by
-`(p.maxLat + 1) * physRateBound`. -/
+`x` satisfies the `unifiedAgeBounded` window around `ref`, and `now - st.capRefRx` is bounded by
+`(p.maxLat + knobs.ageSlack) * physRateBound`. -/
 theorem unifiedAskedGuard_ageBounded [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (h : H) (st : UnifiedState H R ℝ) {now x : ℝ}
-    (hg : unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st now x = true) :
-    let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+    (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (h : H) (st : UnifiedState H R ℝ) {now x : ℝ}
+    (hg : unifiedAskedGuard dep lookahead c u knobs h st now x = true) :
+    let p := (paramsOfDeployment dep lookahead c u knobs).base
     ∃ ref refRead tgtLat, st.capRef = some (ref, refRead, tgtLat)
-      ∧ (ref : ℝ) ≤ x + (p.maxLat + 1) * dep.rate
+      ∧ (ref : ℝ) ≤ x + (p.maxLat + knobs.ageSlack) * dep.rate
       ∧ x ≤ (ref : ℝ) + (dep.devBlockSize none : ℝ) + (lookahead : ℕ)
-      ∧ now - st.capRefRx ≤ (p.maxLat + 1) * physRateBound := by
+      ∧ now - st.capRefRx ≤ (p.maxLat + knobs.ageSlack) * physRateBound := by
   unfold unifiedAskedGuard at hg
   simp only [Bool.and_eq_true] at hg
   have hage := hg.1.2
   have hfresh : now - st.capRefRx
-      ≤ ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat + 1)
+      ≤ ((paramsOfDeployment dep lookahead c u knobs).base.maxLat + knobs.ageSlack)
           * physRateBound := decide_eq_true_eq.mp hg.2
-  unfold ageBounded at hage
+  unfold unifiedAgeBounded at hage
   cases hcr : st.capRef with
   | none => rw [hcr] at hage; cases hage
   | some triple =>
@@ -285,7 +293,7 @@ theorem unifiedAskedGuard_ageBounded [DecidableEq H] (dep : Deployment H R) (loo
         Nat.max_eq_right (dep.devBlockSize_pos none)
       have hcb : (UnifiedConfig.ofDeployment dep).capBlock = dep.devBlockSize none := by
         unfold UnifiedConfig.capBlock UnifiedConfig.ofDeployment; exact hmax
-      have hla : (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.lookahead
+      have hla : (paramsOfDeployment dep lookahead c u knobs).base.lookahead
           = lookahead := rfl
       simpa [hcb, hla] using hage.2
 

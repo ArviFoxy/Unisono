@@ -14,23 +14,20 @@ Establishes exact `1.000×`-holding-cost ERM optimality, ratchet-invariance, and
 regime-switch forgetting for `UnifiedAlgorithm`'s `chooseWindowExcess` and `roundHist`:
 
 1. **Exact pooling of sliding-window histograms (`Section 1`):**
-   `sumSpeakerStats` preserves `counts.length = gridSteps + 1`, adds `total`, `unrecovered`, and
-   `recoveredAbove j` additively across the active `ermWindow` rounds.
-2. **Exact coupled grid minimization & ratchet-invariance (`Section 2`):**
-   - `chooseWindowExcess_eq_coupledIdx`: `chooseWindowExcess` equals `coupledIdx` on
-     `excessLevelCost`.
-   - `chooseWindowExcess_unrecovered_invariant`: unrecovered outages never ratchet `excess` upward.
-   - `sum_excessLevelCost_bounds`: connects the 1-D centre-decoupled grid objective directly to
-     `excessHoldObj R c` with exact `1.000×` coefficient plus `≤ c.sync * (maxLat / (2 * 64))²`
-     centre-grid discretization error.
+   `sumSpeakerStats latGrid` preserves `counts.length = latGrid + 1`, adds `total`, `unrecovered`,
+   and `recoveredAboveN latGrid j` additively across the active `ermWindow` rounds.
+2. **Parametric quadratic `unifiedLatencyGrid`, coupled minimization & ratchet-invariance
+   (`Section 2`):**
+   - `exists_unifiedLatencyGrid_cover`: every `x ∈ [0, maxLat]` is covered from above by a
+     `unifiedLatencyGrid latGrid maxLat` point within BOTH the exact global step
+     `unifiedStepBound latGrid maxLat = 2 * maxLat / latGrid` AND the sharp local step
+     `2 * √(maxLat * x) / latGrid + maxLat / latGrid²`.
+   - `chooseWindowExcess_eq_coupledIdx` and `chooseWindowExcess_unrecovered_invariant`.
 3. **Exact `1.000×` ERM generalization bound & regime-switch forgetting (`Section 3`):**
-   - `chooseWindowExcess_regret_le`: whenever empirical window miss rates lie within `η_conc` of
-     true antitone miss-rate curves `q r`, `chooseWindowExcess` achieves true target-relative cost
-     within `gridQuantErr + 2 * (c.missed + c.discontinuities) * η_conc` of EVERY competing
-     continuous excess vector `L* ∈ [0, maxLat]^R` (exact `1.000×` coefficient, zero factor-of-2
-     FTL loss).
+   - `chooseWindowExcess_regret_le`: explicit symbolic regret in `(c, maxLat, latGrid)` (exact
+     `1.000×` holding cost, zero hardcoded grid sizes or breakpoints).
    - `pushBounded_forgets_after_window`: after `ermWindow` rounds following any regime switch,
-     **zero** stale pre-switch rounds remain in `roundHist` (fixing infinite-memory freeze).
+     **zero** stale pre-switch rounds remain in `roundHist`.
 -/
 
 @[expose] public noncomputable section
@@ -47,333 +44,336 @@ variable {R : ℕ}
 
 section PooledStats
 
-theorem speakerStats_add_counts_length (a b : SpeakerStats) :
-    (SpeakerStats.add a b).counts.length = gridSteps + 1 := by
-  simp [SpeakerStats.add]
+/-- Count of recovered blocks in `s` strictly above grid index `j` for a parametric grid of
+`latGrid` intervals (`latGrid + 1` buckets). -/
+def _root_.Unisono.Solutions.Adaptive.SpeakerStats.recoveredAboveN (latGrid : ℕ+)
+    (s : SpeakerStats) (j : Fin ((latGrid : ℕ) + 1)) : ℕ :=
+  ∑ i : Fin ((latGrid : ℕ) + 1), if j < i then s.counts.getD i.val 0 else 0
 
-theorem speakerStats_add_counts_getD (a b : SpeakerStats) {i : ℕ} (hi : i < gridSteps + 1) :
-    (SpeakerStats.add a b).counts.getD i 0 = a.counts.getD i 0 + b.counts.getD i 0 := by
-  unfold SpeakerStats.add
+/-- Empirical miss count `unrecovered + recoveredAboveN` at parametric grid index `j`. -/
+def _root_.Unisono.Solutions.Adaptive.SpeakerStats.lateCountN (latGrid : ℕ+) (s : SpeakerStats)
+    (j : Fin ((latGrid : ℕ) + 1)) : ℕ :=
+  s.unrecovered + s.recoveredAboveN latGrid j
+
+/-- Non-censoring empirical miss rate at parametric grid index `j`. -/
+def _root_.Unisono.Solutions.Adaptive.SpeakerStats.empMissRateN {K : Type} [Field K] (latGrid : ℕ+)
+    (s : SpeakerStats) (j : Fin ((latGrid : ℕ) + 1)) : K :=
+  if s.total = 0 then 0 else (s.lateCountN latGrid j : K) / (s.total : K)
+
+private theorem suffixStrictSums_auxN (l : List ℕ) :
+    let res := l.foldr (fun c (acc : ℕ × List ℕ) => (acc.1 + c, acc.1 :: acc.2)) (0, [])
+    res.1 = l.sum ∧ res.2.length = l.length
+      ∧ ∀ k : ℕ, k < l.length → res.2.getD k 0 = (l.drop (k + 1)).sum := by
+  induction l with
+  | nil => simp
+  | cons a tl ih =>
+    rcases ih with ⟨hsum, hlen, hget⟩
+    simp only [List.foldr_cons, List.sum_cons, List.length_cons]
+    refine ⟨by omega, by omega, fun k hk => ?_⟩
+    cases k with
+    | zero => simpa [List.getD_cons_zero] using hsum
+    | succ k' =>
+      simpa [List.getD_cons_succ, List.drop_succ_cons] using hget k' (by omega)
+
+theorem suffixStrictSums_getD_eqN (latGrid : ℕ+) (s : SpeakerStats)
+    (hlen : s.counts.length = (latGrid : ℕ) + 1) (j : Fin ((latGrid : ℕ) + 1)) :
+    (suffixStrictSums s.counts).getD j.val 0 = s.recoveredAboveN latGrid j := by
+  have h1 : (suffixStrictSums s.counts).getD j.val 0 = (s.counts.drop (j.val + 1)).sum :=
+    (suffixStrictSums_auxN s.counts).2.2 j.val (by omega)
+  rw [h1]
+  unfold SpeakerStats.recoveredAboveN
+  have hsum_list : ∀ (n : ℕ) (l : List ℕ), l.length = n → ∀ m : ℕ,
+      (l.drop (m + 1)).sum = ∑ k : Fin n, if m < k.val then l.getD k.val 0 else 0 := by
+    intro n l
+    induction l generalizing n with
+    | nil => intro hn m; subst hn; simp
+    | cons a tl ih =>
+      intro hn m
+      cases n with
+      | zero => simp at hn
+      | succ n' =>
+        simp only [List.length_cons, Nat.add_right_cancel_iff] at hn
+        rw [Fin.sum_univ_succ]
+        cases m with
+        | zero =>
+          simp only [List.drop_succ_cons, List.drop_zero, Fin.val_zero, lt_self_iff_false,
+            ↓reduceIte, zero_add, Fin.val_succ, Nat.zero_lt_succ, List.getD_cons_succ]
+          have htl : tl.sum = ∑ k : Fin n', tl.getD k.val 0 := by
+            clear ih
+            induction tl generalizing n' with
+            | nil => subst hn; simp
+            | cons b bs ihb =>
+              cases n' with
+              | zero => simp at hn
+              | succ n'' =>
+                simp only [List.length_cons, Nat.add_right_cancel_iff] at hn
+                rw [List.sum_cons, Fin.sum_univ_succ]
+                simp only [Fin.val_zero, List.getD_cons_zero, Fin.val_succ, List.getD_cons_succ]
+                rw [ihb n'' hn]
+          exact htl
+        | succ m' =>
+          simp only [List.drop_succ_cons, Fin.val_zero, Nat.not_lt_zero, ↓reduceIte, zero_add,
+            Fin.val_succ, Nat.add_lt_add_iff_right, List.getD_cons_succ]
+          exact ih n' hn m'
+  rw [hsum_list ((latGrid : ℕ) + 1) s.counts hlen j.val]
+  refine Finset.sum_congr rfl fun k _ => ?_
+  rfl
+
+theorem speakerStats_addN_counts_length (latGrid : ℕ+) (a b : SpeakerStats) :
+    (SpeakerStats.addN latGrid a b).counts.length = (latGrid : ℕ) + 1 := by
+  simp [SpeakerStats.addN]
+
+theorem speakerStats_addN_counts_getD (latGrid : ℕ+) (a b : SpeakerStats) {i : ℕ}
+    (hi : i < (latGrid : ℕ) + 1) :
+    (SpeakerStats.addN latGrid a b).counts.getD i 0 = a.counts.getD i 0 + b.counts.getD i 0 := by
+  unfold SpeakerStats.addN
   simp only [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range hi,
     Option.map_some, Option.getD_some]
 
-theorem speakerStats_add_recoveredAbove (a b : SpeakerStats) (j : Fin (gridSteps + 1)) :
-    (SpeakerStats.add a b).recoveredAbove j = a.recoveredAbove j + b.recoveredAbove j := by
-  unfold SpeakerStats.recoveredAbove
+theorem speakerStats_addN_recoveredAboveN (latGrid : ℕ+) (a b : SpeakerStats)
+    (j : Fin ((latGrid : ℕ) + 1)) :
+    (SpeakerStats.addN latGrid a b).recoveredAboveN latGrid j
+      = a.recoveredAboveN latGrid j + b.recoveredAboveN latGrid j := by
+  unfold SpeakerStats.recoveredAboveN
   rw [← Finset.sum_add_distrib]
   refine Finset.sum_congr rfl fun i _ => ?_
-  have hlt : i.val < gridSteps + 1 := i.isLt
+  have hlt : i.val < (latGrid : ℕ) + 1 := i.isLt
   split_ifs
-  · exact speakerStats_add_counts_getD a b hlt
+  · exact speakerStats_addN_counts_getD latGrid a b hlt
   · rfl
 
-private theorem sumSpeakerStats_foldl_spec (init : SpeakerStats)
-    (hlen0 : init.counts.length = gridSteps + 1) (xs : List SpeakerStats) :
-    let res := xs.foldl SpeakerStats.add init
-    res.counts.length = gridSteps + 1
+private theorem sumSpeakerStats_foldl_spec (latGrid : ℕ+) (init : SpeakerStats)
+    (hlen0 : init.counts.length = (latGrid : ℕ) + 1) (xs : List SpeakerStats) :
+    let res := xs.foldl (SpeakerStats.addN latGrid) init
+    res.counts.length = (latGrid : ℕ) + 1
       ∧ res.total = init.total + (xs.map SpeakerStats.total).sum
       ∧ res.unrecovered = init.unrecovered + (xs.map SpeakerStats.unrecovered).sum
-      ∧ ∀ j, res.recoveredAbove j
-          = init.recoveredAbove j + (xs.map fun s => s.recoveredAbove j).sum := by
+      ∧ ∀ j, res.recoveredAboveN latGrid j
+          = init.recoveredAboveN latGrid j + (xs.map fun s => s.recoveredAboveN latGrid j).sum := by
   induction xs generalizing init with
   | nil => simp [hlen0]
   | cons x xs ih =>
       simp only [List.foldl_cons, List.map_cons, List.sum_cons]
       obtain ⟨h1, h2, h3, h4⟩ :=
-        ih (SpeakerStats.add init x) (speakerStats_add_counts_length init x)
+        ih (SpeakerStats.addN latGrid init x) (speakerStats_addN_counts_length latGrid init x)
       refine ⟨h1, ?_, ?_, fun j => ?_⟩
-      · rw [h2]; dsimp only [SpeakerStats.add]; omega
-      · rw [h3]; dsimp only [SpeakerStats.add]; omega
-      · rw [h4 j, speakerStats_add_recoveredAbove init x j]; omega
+      · rw [h2]; dsimp only [SpeakerStats.addN]; omega
+      · rw [h3]; dsimp only [SpeakerStats.addN]; omega
+      · rw [h4 j, speakerStats_addN_recoveredAboveN latGrid init x j]; omega
 
-/-- `sumSpeakerStats` preserves `counts.length = gridSteps + 1` and sums `total`, `unrecovered`,
-and `recoveredAbove j` exactly across all rounds in the sliding window. -/
-theorem sumSpeakerStats_spec (xs : List SpeakerStats) :
-    (sumSpeakerStats xs).counts.length = gridSteps + 1
-      ∧ (sumSpeakerStats xs).total = (xs.map SpeakerStats.total).sum
-      ∧ (sumSpeakerStats xs).unrecovered = (xs.map SpeakerStats.unrecovered).sum
-      ∧ ∀ j, (sumSpeakerStats xs).recoveredAbove j
-          = (xs.map fun s => s.recoveredAbove j).sum := by
-  have h0 : SpeakerStats.empty.counts.length = gridSteps + 1 := by simp [SpeakerStats.empty]
-  have hrec0 : ∀ j, SpeakerStats.empty.recoveredAbove j = 0 := fun j => by
-    unfold SpeakerStats.recoveredAbove SpeakerStats.countAt SpeakerStats.empty
+/-- `sumSpeakerStats latGrid` preserves `counts.length = latGrid + 1` and sums `total`,
+`unrecovered`, and `recoveredAboveN latGrid j` exactly across all rounds in the sliding window. -/
+theorem sumSpeakerStats_spec (latGrid : ℕ+) (xs : List SpeakerStats) :
+    (sumSpeakerStats latGrid xs).counts.length = (latGrid : ℕ) + 1
+      ∧ (sumSpeakerStats latGrid xs).total = (xs.map SpeakerStats.total).sum
+      ∧ (sumSpeakerStats latGrid xs).unrecovered = (xs.map SpeakerStats.unrecovered).sum
+      ∧ ∀ j, (sumSpeakerStats latGrid xs).recoveredAboveN latGrid j
+          = (xs.map fun s => s.recoveredAboveN latGrid j).sum := by
+  have h0 : (SpeakerStats.emptyN latGrid).counts.length = (latGrid : ℕ) + 1 := by
+    simp [SpeakerStats.emptyN]
+  have hrec0 : ∀ j, (SpeakerStats.emptyN latGrid).recoveredAboveN latGrid j = 0 := fun j => by
+    unfold SpeakerStats.recoveredAboveN SpeakerStats.emptyN
     refine Finset.sum_eq_zero fun i _ => ?_
     split_ifs
     · simp only [List.getD_eq_getElem?_getD, List.getElem?_replicate]
       split_ifs <;> rfl
     · rfl
-  obtain ⟨h1, h2, h3, h4⟩ := sumSpeakerStats_foldl_spec SpeakerStats.empty h0 xs
+  obtain ⟨h1, h2, h3, h4⟩ := sumSpeakerStats_foldl_spec latGrid (SpeakerStats.emptyN latGrid) h0 xs
   refine ⟨h1, ?_, ?_, fun j => ?_⟩
-  · simpa [sumSpeakerStats, SpeakerStats.empty] using h2
-  · simpa [sumSpeakerStats, SpeakerStats.empty] using h3
+  · simpa [sumSpeakerStats, SpeakerStats.emptyN] using h2
+  · simpa [sumSpeakerStats, SpeakerStats.emptyN] using h3
   · simpa [sumSpeakerStats, hrec0 j] using h4 j
 
 end PooledStats
 
-/-! ## Section 2: Four-segment `unifiedLatencyGrid`, coupled minimization, and ratchet-invariance -/
+/-! ## Section 2: Parametric quadratic `unifiedLatencyGrid`, coupled minimization, and
+ratchet-invariance -/
 
 section UnifiedGrid
 
-theorem unifiedLatencyGrid_zero {K : Type} [Field K] [LinearOrder K] (maxLat : K) :
-    unifiedLatencyGrid maxLat 0 = 0 := by
+theorem unifiedLatencyGrid_zero {K : Type} [Field K] (latGrid : ℕ+) (maxLat : K) :
+    unifiedLatencyGrid latGrid maxLat 0 = 0 := by
   simp [unifiedLatencyGrid]
 
-theorem unifiedLatencyGrid_20 {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    (maxLat : K) :
-    unifiedLatencyGrid maxLat ⟨20, by decide⟩ = min (maxLat / 4) (1 / 100) := by
+theorem unifiedLatencyGrid_last {K : Type} [Field K] [CharZero K] (latGrid : ℕ+) (maxLat : K) :
+    unifiedLatencyGrid latGrid maxLat (Fin.last (latGrid : ℕ)) = maxLat := by
   unfold unifiedLatencyGrid
-  simp only [show (20 : ℕ) ≤ 20 by decide, ↓reduceIte]; norm_num
-
-theorem unifiedLatencyGrid_58 {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    (maxLat : K) :
-    unifiedLatencyGrid maxLat ⟨58, by decide⟩ = min (maxLat / 2) (1 / 5) := by
-  unfold unifiedLatencyGrid
-  simp only [show ¬(58 : ℕ) ≤ 20 by decide, show (58 : ℕ) ≤ 58 by decide, ↓reduceIte]; norm_num
-
-theorem unifiedLatencyGrid_90 {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    (maxLat : K) :
-    unifiedLatencyGrid maxLat ⟨90, by decide⟩ = min (3 * maxLat / 4) 1 := by
-  unfold unifiedLatencyGrid
-  simp only [show ¬(90 : ℕ) ≤ 20 by decide, show ¬(90 : ℕ) ≤ 58 by decide,
-    show (90 : ℕ) ≤ 90 by decide, ↓reduceIte]; norm_num
-
-theorem unifiedLatencyGrid_last {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    (maxLat : K) :
-    unifiedLatencyGrid maxLat (Fin.last gridSteps) = maxLat := by
-  unfold unifiedLatencyGrid
-  simp only [Fin.val_last, gridSteps, piecewiseGridSteps,
-    show ¬(120 : ℕ) ≤ 20 by decide, show ¬(120 : ℕ) ≤ 58 by decide,
-    show ¬(120 : ℕ) ≤ 90 by decide, ↓reduceIte]; norm_num
-
-private theorem unifiedBreakpoints_nonneg {K : Type} [Field K] [LinearOrder K]
-    [IsStrictOrderedRing K] {maxLat : K} (h : 0 ≤ maxLat) :
-    0 ≤ min (maxLat / 4) (1 / 100)
-      ∧ min (maxLat / 4) (1 / 100) ≤ min (maxLat / 2) (1 / 5)
-      ∧ min (maxLat / 2) (1 / 5) ≤ min (3 * maxLat / 4) 1
-      ∧ min (3 * maxLat / 4) 1 ≤ maxLat :=
-  ⟨le_min (by linarith) (by norm_num),
-   min_le_min (by linarith) (by norm_num),
-   min_le_min (by linarith) (by norm_num),
-   (min_le_left _ _).trans (by linarith)⟩
-
-private theorem unifiedLatencyGrid_seg0 {K : Type} [Field K] [LinearOrder K]
-    (maxLat : K) {j : Fin (gridSteps + 1)} (hj : j.val ≤ 20) :
-    unifiedLatencyGrid maxLat j = min (maxLat / 4) (1 / 100) * (j.val : K) / 20 := by
-  unfold unifiedLatencyGrid; simp only [hj, ↓reduceIte]
-
-private theorem unifiedLatencyGrid_seg1 {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    (maxLat : K) {j : Fin (gridSteps + 1)} (hlo : 20 ≤ j.val) (hhi : j.val ≤ 58) :
-    unifiedLatencyGrid maxLat j = min (maxLat / 4) (1 / 100)
-      + (min (maxLat / 2) (1 / 5) - min (maxLat / 4) (1 / 100)) * ((j.val - 20 : ℕ) : K) / 38 := by
-  by_cases h20 : j.val = 20
-  · rw [show j = ⟨20, by decide⟩ from Fin.ext h20, unifiedLatencyGrid_20]; simp
-  · unfold unifiedLatencyGrid; simp only [show ¬j.val ≤ 20 by omega, hhi, ↓reduceIte]
-
-private theorem unifiedLatencyGrid_seg2 {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    (maxLat : K) {j : Fin (gridSteps + 1)} (hlo : 58 ≤ j.val) (hhi : j.val ≤ 90) :
-    unifiedLatencyGrid maxLat j = min (maxLat / 2) (1 / 5)
-      + (min (3 * maxLat / 4) 1 - min (maxLat / 2) (1 / 5)) * ((j.val - 58 : ℕ) : K) / 32 := by
-  by_cases h58 : j.val = 58
-  · rw [show j = ⟨58, by decide⟩ from Fin.ext h58, unifiedLatencyGrid_58]; simp
-  · unfold unifiedLatencyGrid
-    simp only [show ¬j.val ≤ 20 by omega, show ¬j.val ≤ 58 by omega, hhi, ↓reduceIte]
-
-private theorem unifiedLatencyGrid_seg3 {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    (maxLat : K) {j : Fin (gridSteps + 1)} (hlo : 90 ≤ j.val) :
-    unifiedLatencyGrid maxLat j = min (3 * maxLat / 4) 1
-      + (maxLat - min (3 * maxLat / 4) 1) * ((j.val - 90 : ℕ) : K) / 30 := by
-  by_cases h90 : j.val = 90
-  · rw [show j = ⟨90, by decide⟩ from Fin.ext h90, unifiedLatencyGrid_90]; simp
-  · unfold unifiedLatencyGrid
-    simp only [show ¬j.val ≤ 20 by omega, show ¬j.val ≤ 58 by omega,
-      show ¬j.val ≤ 90 by omega, ↓reduceIte]
+  have hne : ((latGrid : ℕ) : K) ≠ 0 := Nat.cast_ne_zero.mpr latGrid.pos.ne'
+  simp [hne]
 
 theorem unifiedLatencyGrid_mono {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    {maxLat : K} (h : 0 ≤ maxLat) : Monotone (unifiedLatencyGrid maxLat) := by
-  obtain ⟨h0, h01, h12, h2m⟩ := unifiedBreakpoints_nonneg h
-  refine Fin.monotone_iff_le_succ.mpr fun i => ?_
-  by_cases h1 : i.val < 20
-  · rw [unifiedLatencyGrid_seg0 maxLat (show i.castSucc.val ≤ 20 by simp; omega),
-      unifiedLatencyGrid_seg0 maxLat (show i.succ.val ≤ 20 by simp; omega)]
-    simp only [Fin.val_succ, Fin.val_castSucc, Nat.cast_add, Nat.cast_one]; nlinarith
-  · by_cases h2 : i.val < 58
-    · rw [unifiedLatencyGrid_seg1 maxLat (show 20 ≤ i.castSucc.val by simp; omega)
-          (show i.castSucc.val ≤ 58 by simp; omega),
-        unifiedLatencyGrid_seg1 maxLat (show 20 ≤ i.succ.val by simp; omega)
-          (show i.succ.val ≤ 58 by simp; omega)]
-      simp only [Fin.val_succ, Fin.val_castSucc]
-      rw [show i.val + 1 - 20 = (i.val - 20) + 1 by omega, Nat.cast_add, Nat.cast_one]; nlinarith
-    · by_cases h3 : i.val < 90
-      · rw [unifiedLatencyGrid_seg2 maxLat (show 58 ≤ i.castSucc.val by simp; omega)
-            (show i.castSucc.val ≤ 90 by simp; omega),
-          unifiedLatencyGrid_seg2 maxLat (show 58 ≤ i.succ.val by simp; omega)
-            (show i.succ.val ≤ 90 by simp; omega)]
-        simp only [Fin.val_succ, Fin.val_castSucc]
-        rw [show i.val + 1 - 58 = (i.val - 58) + 1 by omega, Nat.cast_add, Nat.cast_one]; nlinarith
-      · rw [unifiedLatencyGrid_seg3 maxLat (show 90 ≤ i.castSucc.val by simp; omega),
-          unifiedLatencyGrid_seg3 maxLat (show 90 ≤ i.succ.val by simp; omega)]
-        simp only [Fin.val_succ, Fin.val_castSucc]
-        rw [show i.val + 1 - 90 = (i.val - 90) + 1 by omega, Nat.cast_add, Nat.cast_one]; nlinarith
+    (latGrid : ℕ+) {maxLat : K} (h : 0 ≤ maxLat) :
+    Monotone (unifiedLatencyGrid latGrid maxLat) := by
+  intro a b hab
+  unfold unifiedLatencyGrid
+  have hNpos : (0 : K) < ((latGrid : ℕ) : K) := Nat.cast_pos.mpr latGrid.pos
+  have ha0 : (0 : K) ≤ (a.val : K) / ((latGrid : ℕ) : K) :=
+    div_nonneg (Nat.cast_nonneg _) hNpos.le
+  have hle : (a.val : K) / ((latGrid : ℕ) : K) ≤ (b.val : K) / ((latGrid : ℕ) : K) :=
+    div_le_div_of_nonneg_right (Nat.cast_le.mpr hab) hNpos.le
+  exact mul_le_mul_of_nonneg_left (pow_le_pow_left₀ ha0 hle 2) h
 
 theorem unifiedLatencyGrid_nonneg {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    {maxLat : K} (h : 0 ≤ maxLat) (j : Fin (gridSteps + 1)) :
-    0 ≤ unifiedLatencyGrid maxLat j := by
-  simpa only [unifiedLatencyGrid_zero] using unifiedLatencyGrid_mono h (Fin.zero_le j)
+    (latGrid : ℕ+) {maxLat : K} (h : 0 ≤ maxLat) (j : Fin ((latGrid : ℕ) + 1)) :
+    0 ≤ unifiedLatencyGrid latGrid maxLat j := by
+  simpa only [unifiedLatencyGrid_zero] using unifiedLatencyGrid_mono latGrid h (Fin.zero_le j)
 
 theorem unifiedLatencyGrid_le_maxLat {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
-    {maxLat : K} (h : 0 ≤ maxLat) (j : Fin (gridSteps + 1)) :
-    unifiedLatencyGrid maxLat j ≤ maxLat := by
-  simpa only [unifiedLatencyGrid_last] using unifiedLatencyGrid_mono h (Fin.le_last j)
+    (latGrid : ℕ+) {maxLat : K} (h : 0 ≤ maxLat) (j : Fin ((latGrid : ℕ) + 1)) :
+    unifiedLatencyGrid latGrid maxLat j ≤ maxLat := by
+  simpa only [unifiedLatencyGrid_last] using unifiedLatencyGrid_mono latGrid h (Fin.le_last j)
 
-private theorem exists_seg_cover {lo hi x : ℝ} {n : ℕ} (hn : 0 < n) (hle : lo ≤ hi)
-    (hx0 : lo ≤ x) (hx1 : x ≤ hi) :
-    ∃ k : ℕ, k ≤ n ∧ x ≤ lo + (hi - lo) * (k : ℝ) / (n : ℝ)
-      ∧ lo + (hi - lo) * (k : ℝ) / (n : ℝ) - x ≤ (hi - lo) / (n : ℝ) := by
-  have hnpos : (0 : ℝ) < (n : ℝ) := by exact_mod_cast hn
-  rcases eq_or_lt_of_le hle with rfl | hlt
-  · exact ⟨0, Nat.zero_le n, by simpa using hx1, by simp; linarith⟩
-  · have hspan : 0 < hi - lo := sub_pos.mpr hlt
-    let k : ℕ := ⌈(x - lo) * (n : ℝ) / (hi - lo)⌉₊
-    have hfrac_le : (x - lo) * (n : ℝ) / (hi - lo) ≤ (n : ℝ) := by
-      rw [div_le_iff₀ hspan]; nlinarith
-    have hk_le : k ≤ n := Nat.ceil_le.mpr hfrac_le
-    have hlo_c : (x - lo) * (n : ℝ) / (hi - lo) ≤ (k : ℝ) := Nat.le_ceil _
-    have hhi_c : (k : ℝ) ≤ (x - lo) * (n : ℝ) / (hi - lo) + 1 := by
-      by_cases h0 : k = 0
-      · rw [h0, Nat.cast_zero]; have : 0 ≤ (x - lo) * (n : ℝ) / (hi - lo) := by positivity
-        linarith
-      · have := Nat.lt_ceil.mp (show k - 1 < k by omega)
-        rw [Nat.cast_sub (by omega), Nat.cast_one] at this; linarith
-    refine ⟨k, hk_le, ?_, ?_⟩
-    · have h1 := (div_le_iff₀ hspan).mp hlo_c
-      have h2 : x - lo ≤ (hi - lo) * (k : ℝ) / (n : ℝ) := by
-        rw [le_div_iff₀ hnpos]; linarith
-      linarith
-    · have h1 : (hi - lo) * (k : ℝ) ≤ (x - lo) * (n : ℝ) + (hi - lo) := by
-        have := mul_le_mul_of_nonneg_left hhi_c hspan.le
-        rw [mul_add, mul_one, mul_div_cancel₀ _ hspan.ne'] at this; linarith
-      have h2 : (hi - lo) * (k : ℝ) / (n : ℝ) ≤ (x - lo) + (hi - lo) / (n : ℝ) := by
-        rw [div_le_iff₀ hnpos]; nlinarith [div_mul_cancel₀ (hi - lo) hnpos.ne']
-      linarith
-
-/-- Every `x ∈ [0, maxLat]` is covered from above by a `unifiedLatencyGrid` point within
-`unifiedStepBound maxLat x` (`≤ 0.5 ms` on `[0, 10 ms]`). -/
-theorem exists_unifiedLatencyGrid_cover {maxLat x : ℝ} (hmax : 0 ≤ maxLat)
+/-- **Exact quadratic covering theorem (`exists_unifiedLatencyGrid_cover`):** for EVERY
+`latGrid : ℕ+`, `0 ≤ maxLat`, and `x ∈ [0, maxLat]`, there exists a grid point `j` with
+`x ≤ G j` satisfying BOTH:
+1. the global step bound `G j - x ≤ unifiedStepBound latGrid maxLat = 2 * maxLat / latGrid`, AND
+2. the sharp local quadratic step bound
+   `G j - x ≤ 2 * √(maxLat * x) / latGrid + maxLat / latGrid²`. -/
+theorem exists_unifiedLatencyGrid_cover (latGrid : ℕ+) {maxLat x : ℝ} (hmax : 0 ≤ maxLat)
     (hx0 : 0 ≤ x) (hx1 : x ≤ maxLat) :
-    ∃ j : Fin (gridSteps + 1),
-      x ≤ unifiedLatencyGrid maxLat j
-        ∧ unifiedLatencyGrid maxLat j - x ≤ unifiedStepBound maxLat x := by
-  obtain ⟨h0, h01, h12, h2m⟩ := unifiedBreakpoints_nonneg hmax
-  set t0 : ℝ := min (maxLat / 4) (1 / 100)
-  set t1 : ℝ := min (maxLat / 2) (1 / 5)
-  set t2 : ℝ := min (3 * maxLat / 4) 1
-  by_cases hx_0 : x ≤ t0
-  · obtain ⟨k, hk, hlo, hhi⟩ := exists_seg_cover (n := 20) (by decide) h0 hx0 hx_0
-    refine ⟨⟨k, by unfold gridSteps piecewiseGridSteps; omega⟩, ?_, ?_⟩
-    · rw [unifiedLatencyGrid_seg0 maxLat (by dsimp only; exact hk)]
-      simpa only [zero_add, sub_zero, Nat.cast_ofNat] using hlo
-    · rw [unifiedLatencyGrid_seg0 maxLat (by dsimp only; exact hk)]
-      unfold unifiedStepBound; dsimp only
-      change t0 * (k : ℝ) / 20 - x
-        ≤ if x ≤ t0 then t0 / 20 else if x ≤ t1 then (t1 - t0) / 38
-          else if x ≤ t2 then (t2 - t1) / 32 else (maxLat - t2) / 30
-      rw [ite_eq_left hx_0]
-      simpa only [zero_add, sub_zero, Nat.cast_ofNat] using hhi
-  · by_cases hx_1 : x ≤ t1
-    · obtain ⟨k, hk, hlo, hhi⟩ :=
-        exists_seg_cover (n := 38) (by decide) h01 (le_of_not_ge hx_0) hx_1
-      refine ⟨⟨20 + k, by unfold gridSteps piecewiseGridSteps; omega⟩, ?_, ?_⟩
-      · rw [unifiedLatencyGrid_seg1 maxLat (by dsimp only; omega) (by dsimp only; omega)]
-        simpa only [Nat.add_sub_cancel_left, Nat.cast_ofNat] using hlo
-      · rw [unifiedLatencyGrid_seg1 maxLat (by dsimp only; omega) (by dsimp only; omega)]
-        unfold unifiedStepBound; dsimp only
-        change t0 + (t1 - t0) * ((20 + k - 20 : ℕ) : ℝ) / 38 - x
-          ≤ if x ≤ t0 then t0 / 20 else if x ≤ t1 then (t1 - t0) / 38
-            else if x ≤ t2 then (t2 - t1) / 32 else (maxLat - t2) / 30
-        rw [ite_eq_right hx_0, ite_eq_left hx_1, Nat.add_sub_cancel_left]
-        simpa only [Nat.cast_ofNat] using hhi
-    · by_cases hx_2 : x ≤ t2
-      · obtain ⟨k, hk, hlo, hhi⟩ :=
-          exists_seg_cover (n := 32) (by decide) h12 (le_of_not_ge hx_1) hx_2
-        refine ⟨⟨58 + k, by unfold gridSteps piecewiseGridSteps; omega⟩, ?_, ?_⟩
-        · rw [unifiedLatencyGrid_seg2 maxLat (by dsimp only; omega) (by dsimp only; omega)]
-          simpa only [Nat.add_sub_cancel_left, Nat.cast_ofNat] using hlo
-        · rw [unifiedLatencyGrid_seg2 maxLat (by dsimp only; omega) (by dsimp only; omega)]
-          unfold unifiedStepBound; dsimp only
-          change t1 + (t2 - t1) * ((58 + k - 58 : ℕ) : ℝ) / 32 - x
-            ≤ if x ≤ t0 then t0 / 20 else if x ≤ t1 then (t1 - t0) / 38
-              else if x ≤ t2 then (t2 - t1) / 32 else (maxLat - t2) / 30
-          rw [ite_eq_right hx_0, ite_eq_right hx_1, ite_eq_left hx_2, Nat.add_sub_cancel_left]
-          simpa only [Nat.cast_ofNat] using hhi
-      · obtain ⟨k, hk, hlo, hhi⟩ :=
-          exists_seg_cover (n := 30) (by decide) h2m (le_of_not_ge hx_2) hx1
-        refine ⟨⟨90 + k, by unfold gridSteps piecewiseGridSteps; omega⟩, ?_, ?_⟩
-        · rw [unifiedLatencyGrid_seg3 maxLat (by dsimp only; omega)]
-          simpa only [Nat.add_sub_cancel_left, Nat.cast_ofNat] using hlo
-        · rw [unifiedLatencyGrid_seg3 maxLat (by dsimp only; omega)]
-          unfold unifiedStepBound; dsimp only
-          change t2 + (maxLat - t2) * ((90 + k - 90 : ℕ) : ℝ) / 30 - x
-            ≤ if x ≤ t0 then t0 / 20 else if x ≤ t1 then (t1 - t0) / 38
-              else if x ≤ t2 then (t2 - t1) / 32 else (maxLat - t2) / 30
-          rw [ite_eq_right hx_0, ite_eq_right hx_1, ite_eq_right hx_2, Nat.add_sub_cancel_left]
-          simpa only [Nat.cast_ofNat] using hhi
+    ∃ j : Fin ((latGrid : ℕ) + 1),
+      x ≤ unifiedLatencyGrid latGrid maxLat j
+        ∧ unifiedLatencyGrid latGrid maxLat j - x ≤ unifiedStepBound latGrid maxLat
+        ∧ unifiedLatencyGrid latGrid maxLat j - x
+            ≤ 2 * Real.sqrt (maxLat * x) / ((latGrid : ℕ) : ℝ)
+              + maxLat / (((latGrid : ℕ) : ℝ) ^ 2) := by
+  set N : ℕ := (latGrid : ℕ)
+  have hNpos : (0 : ℝ) < (N : ℝ) := Nat.cast_pos.mpr latGrid.pos
+  rcases eq_or_lt_of_le hmax with rfl | hmax_pos
+  · refine ⟨0, by simp [unifiedLatencyGrid]; linarith, ?_, ?_⟩
+    · simp [unifiedLatencyGrid, unifiedStepBound]; linarith
+    · simp [unifiedLatencyGrid]; linarith
+  · set r : ℝ := Real.sqrt (x / maxLat)
+    have hr0 : 0 ≤ r := Real.sqrt_nonneg _
+    have hr1 : r ≤ 1 := by
+      have hdiv : x / maxLat ≤ 1 := (div_le_one hmax_pos).mpr hx1
+      calc r ≤ Real.sqrt 1 := Real.sqrt_le_sqrt hdiv
+        _ = 1 := Real.sqrt_one
+    set k : ℕ := ⌈(N : ℝ) * r⌉₊
+    have hk_le : k ≤ N := Nat.ceil_le.mpr (by nlinarith)
+    refine ⟨⟨k, by omega⟩, ?_, ?_, ?_⟩
+    · unfold unifiedLatencyGrid
+      have hceil : (N : ℝ) * r ≤ (k : ℝ) := Nat.le_ceil _
+      have hr_le : r ≤ (k : ℝ) / (N : ℝ) := (le_div_iff₀ hNpos).mpr (by linarith)
+      have hsq : x / maxLat ≤ ((k : ℝ) / (N : ℝ)) ^ 2 := by
+        calc x / maxLat = r ^ 2 := (Real.sq_sqrt (div_nonneg hx0 hmax_pos.le)).symm
+          _ ≤ ((k : ℝ) / (N : ℝ)) ^ 2 := pow_le_pow_left₀ hr0 hr_le 2
+      have hmul := mul_le_mul_of_nonneg_left hsq hmax_pos.le
+      rwa [mul_div_cancel₀ _ hmax_pos.ne'] at hmul
+    · unfold unifiedLatencyGrid unifiedStepBound
+      by_cases hk0 : k = 0
+      · have hr_zero : r = 0 := by
+          have hceil0 : (N : ℝ) * r ≤ (k : ℝ) := Nat.le_ceil _
+          rw [hk0, Nat.cast_zero] at hceil0
+          nlinarith
+        have hx_zero : x = 0 := by
+          have hsq0 : x / maxLat = 0 := by
+            rw [← Real.sq_sqrt (div_nonneg hx0 hmax_pos.le)]
+            change r ^ 2 = 0
+            rw [hr_zero]; norm_num
+          exact (div_eq_zero_iff.mp hsq0).resolve_right hmax_pos.ne'
+        simp only [hk0, Nat.cast_zero, zero_div, ne_eq, OfNat.ofNat_ne_zero, not_false_eq_true,
+          zero_pow, mul_zero, hx_zero, sub_self]
+        positivity
+      · have hlt : ((k - 1 : ℕ) : ℝ) < (N : ℝ) * r := Nat.lt_ceil.mp (by omega)
+        have hkm1_nn : (0 : ℝ) ≤ ((k - 1 : ℕ) : ℝ) / (N : ℝ) := by positivity
+        have hlt_r : ((k - 1 : ℕ) : ℝ) / (N : ℝ) ≤ r := ((div_le_iff₀ hNpos).mpr (by linarith))
+        have hprev_le : maxLat * (((k - 1 : ℕ) : ℝ) / (N : ℝ)) ^ 2 ≤ x := by
+          have hsq : (((k - 1 : ℕ) : ℝ) / (N : ℝ)) ^ 2 ≤ x / maxLat := by
+            calc (((k - 1 : ℕ) : ℝ) / (N : ℝ)) ^ 2 ≤ r ^ 2 := pow_le_pow_left₀ hkm1_nn hlt_r 2
+              _ = x / maxLat := Real.sq_sqrt (div_nonneg hx0 hmax_pos.le)
+          have hmul := mul_le_mul_of_nonneg_left hsq hmax_pos.le
+          rwa [mul_div_cancel₀ _ hmax_pos.ne'] at hmul
+        have hcast : ((k - 1 : ℕ) : ℝ) = (k : ℝ) - 1 := by
+          rw [Nat.cast_sub (Nat.one_le_iff_ne_zero.mpr hk0), Nat.cast_one]
+        have hdiff_eq : maxLat * ((k : ℝ) / (N : ℝ)) ^ 2
+            - maxLat * (((k - 1 : ℕ) : ℝ) / (N : ℝ)) ^ 2
+            = maxLat * (2 * (k : ℝ) - 1) / ((N : ℝ) ^ 2) := by
+          rw [hcast]; field_simp [hNpos.ne']; ring
+        have hkR : (k : ℝ) ≤ (N : ℝ) := Nat.cast_le.mpr hk_le
+        have hstep_le : maxLat * (2 * (k : ℝ) - 1) / ((N : ℝ) ^ 2) ≤ 2 * maxLat / (N : ℝ) := by
+          rw [div_le_div_iff₀ (pow_pos hNpos 2) hNpos]
+          have hMN : 0 < maxLat * (N : ℝ) := mul_pos hmax_pos hNpos
+          nlinarith
+        linarith
+    · unfold unifiedLatencyGrid
+      by_cases hk0 : k = 0
+      · have hr_zero : r = 0 := by
+          have hceil0 : (N : ℝ) * r ≤ (k : ℝ) := Nat.le_ceil _
+          rw [hk0, Nat.cast_zero] at hceil0
+          nlinarith
+        have hx_zero : x = 0 := by
+          have hsq0 : x / maxLat = 0 := by
+            rw [← Real.sq_sqrt (div_nonneg hx0 hmax_pos.le)]
+            change r ^ 2 = 0
+            rw [hr_zero]; norm_num
+          exact (div_eq_zero_iff.mp hsq0).resolve_right hmax_pos.ne'
+        simp only [hk0, Nat.cast_zero, zero_div, ne_eq, OfNat.ofNat_ne_zero, not_false_eq_true,
+          zero_pow, mul_zero, hx_zero, sub_self]
+        positivity
+      · have hlt : ((k - 1 : ℕ) : ℝ) < (N : ℝ) * r := Nat.lt_ceil.mp (by omega)
+        have hcast : ((k - 1 : ℕ) : ℝ) = (k : ℝ) - 1 := by
+          rw [Nat.cast_sub (Nat.one_le_iff_ne_zero.mpr hk0), Nat.cast_one]
+        have hk_lt : (k : ℝ) ≤ (N : ℝ) * r + 1 := by linarith
+        have hk_div : (k : ℝ) / (N : ℝ) ≤ r + 1 / (N : ℝ) := by
+          rw [div_le_iff₀ hNpos]; field_simp [hNpos.ne']; linarith
+        have hsq_le : ((k : ℝ) / (N : ℝ)) ^ 2 ≤ (r + 1 / (N : ℝ)) ^ 2 :=
+          pow_le_pow_left₀ (by positivity) hk_div 2
+        have hmul := mul_le_mul_of_nonneg_left hsq_le hmax_pos.le
+        have hsqrt_id : maxLat * r = Real.sqrt (maxLat * x) := by
+          dsimp only [r]
+          rw [Real.sqrt_div hx0, Real.sqrt_mul hmax_pos.le]
+          have hsqM : Real.sqrt maxLat * Real.sqrt maxLat = maxLat :=
+            Real.mul_self_sqrt hmax_pos.le
+          have hsne : Real.sqrt maxLat ≠ 0 := (Real.sqrt_pos.mpr hmax_pos).ne'
+          field_simp [hsne]
+          rw [Real.sq_sqrt hmax_pos.le]; ring
+        have hr2 : maxLat * r ^ 2 = x := by
+          rw [Real.sq_sqrt (div_nonneg hx0 hmax_pos.le), mul_div_cancel₀ _ hmax_pos.ne']
+        have hexp : maxLat * (r + 1 / (N : ℝ)) ^ 2
+            = x + 2 * Real.sqrt (maxLat * x) / (N : ℝ) + maxLat / ((N : ℝ) ^ 2) := by
+          have : maxLat * (r + 1 / (N : ℝ)) ^ 2
+              = maxLat * r ^ 2 + 2 * (maxLat * r) / (N : ℝ) + maxLat / ((N : ℝ) ^ 2) := by ring
+          rw [this, hr2, hsqrt_id]
+        linarith
 
-/-- On `[0, 10 ms]`, `unifiedStepBound maxLat x ≤ 1 / 2000` (`0.5 ms` sub-ms resolution). -/
-theorem unifiedStepBound_le_seg0 {maxLat x : ℝ} (hmax : 1 / 25 ≤ maxLat) (hx : x ≤ 1 / 100) :
-    unifiedStepBound maxLat x ≤ 1 / 2000 := by
-  unfold unifiedStepBound
-  have ht0 : min (maxLat / 4) (1 / 100) = 1 / 100 := min_eq_right (by linarith)
-  simp only [ht0, hx, ↓reduceIte]; norm_num
-
-/-- Global upper bound on `unifiedStepBound maxLat x`: at most `max (1 / 32) (maxLat / 30)` for
-every `0 ≤ maxLat` and every `x : ℝ`. -/
-theorem unifiedStepBound_le_global {maxLat : ℝ} (hmax : 0 ≤ maxLat) (x : ℝ) :
-    unifiedStepBound maxLat x ≤ max (1 / 32) (maxLat / 30) := by
-  obtain ⟨h0, h01, h12, h2m⟩ := unifiedBreakpoints_nonneg hmax
-  unfold unifiedStepBound
-  dsimp only
-  have ht0 : min (maxLat / 4) (1 / 100) ≤ 1 / 100 := min_le_right _ _
-  have ht1 : min (maxLat / 2) (1 / 5) ≤ 1 / 5 := min_le_right _ _
-  have ht2 : min (3 * maxLat / 4) 1 ≤ 1 := min_le_right _ _
-  split_ifs
-  · exact (by linarith : min (maxLat / 4) (1 / 100) / 20 ≤ 1 / 32).trans (le_max_left _ _)
-  · exact (by linarith :
-        (min (maxLat / 2) (1 / 5) - min (maxLat / 4) (1 / 100)) / 38 ≤ 1 / 32).trans
-      (le_max_left _ _)
-  · exact (by linarith : (min (3 * maxLat / 4) 1 - min (maxLat / 2) (1 / 5)) / 32 ≤ 1 / 32).trans
-      (le_max_left _ _)
-  · exact (by linarith : (maxLat - min (3 * maxLat / 4) 1) / 30 ≤ maxLat / 30).trans
-      (le_max_right _ _)
+theorem unifiedStepBound_nonneg (latGrid : ℕ+) {maxLat : ℝ} (hmax : 0 ≤ maxLat) :
+    0 ≤ unifiedStepBound latGrid maxLat := by
+  unfold unifiedStepBound; positivity
 
 end UnifiedGrid
 
 section CoupledMinimizer
 
 /-- Exact per-speaker centre-decoupled excess level cost (matching `excessLevelCostFromTab`
-without the suffix-sum table, using `unifiedLatencyGrid` and `unifiedExcessLinearWeight`). -/
-def excessLevelCost {K : Type} [Field K] [LinearOrder K] (p : ProtocolParams K) (tgtLat : K)
-    (stats : Fin R → SpeakerStats) (r : Fin R) (m j : Fin (gridSteps + 1)) : K :=
-  let G := unifiedLatencyGrid p.maxLat
+without the suffix-sum table, using parametric `unifiedLatencyGrid latGrid p.maxLat`). -/
+def excessLevelCost {K : Type} [Field K] [LinearOrder K] (latGrid : ℕ+) (p : ProtocolParams K)
+    (tgtLat : K) (stats : Fin R → SpeakerStats) (r : Fin R)
+    (m j : Fin ((latGrid : ℕ) + 1)) : K :=
+  let G := unifiedLatencyGrid latGrid p.maxLat
   p.weights.sync * (G j - G m) ^ 2
     + (unifiedExcessLinearWeight p tgtLat * G j + p.weights.tracking * (G j) ^ 2)
-    + (p.weights.missed + p.weights.discontinuities) * (stats r).empMissRate j
+    + (p.weights.missed + p.weights.discontinuities) * (stats r).empMissRateN latGrid j
 
-theorem chooseWindowExcess_eq_coupledIdx {K : Type} [Field K] [LinearOrder K]
+theorem chooseWindowExcess_eq_coupledIdx {K : Type} [Field K] [LinearOrder K] (latGrid : ℕ+)
     (p : ProtocolParams K) (tgtLat : K) (stats : Fin R → SpeakerStats)
-    (hlen : ∀ r, (stats r).counts.length = gridSteps + 1) :
-    chooseWindowExcess p tgtLat stats
-      = fun r => unifiedLatencyGrid p.maxLat (coupledIdx (excessLevelCost p tgtLat stats) r) := by
+    (hlen : ∀ r, (stats r).counts.length = (latGrid : ℕ) + 1) :
+    chooseWindowExcess latGrid p tgtLat stats
+      = fun r => unifiedLatencyGrid latGrid p.maxLat
+          (coupledIdx (excessLevelCost latGrid p tgtLat stats) r) := by
   unfold chooseWindowExcess
   dsimp only
-  have htab : excessLevelCostFromTab p tgtLat stats (fun r => suffixStrictSums (stats r).counts)
-      = excessLevelCost p tgtLat stats := by
+  have htab : excessLevelCostFromTab latGrid p tgtLat stats
+        (fun r => suffixStrictSums (stats r).counts)
+      = excessLevelCost latGrid p tgtLat stats := by
     funext r m j
-    simp only [excessLevelCostFromTab, excessLevelCost, SpeakerStats.empMissRate,
-      SpeakerStats.lateCount, suffixStrictSums_getD_eq (stats r) (hlen r) j]
+    simp only [excessLevelCostFromTab, excessLevelCost, SpeakerStats.empMissRateN,
+      SpeakerStats.lateCountN, suffixStrictSums_getD_eqN latGrid (stats r) (hlen r) j]
   rw [htab]
   split_ifs with hs
   · funext r
-    have hconst : ∀ m, excessLevelCost p tgtLat stats r m = excessLevelCost p tgtLat stats r 0 :=
+    have hconst : ∀ m, excessLevelCost latGrid p tgtLat stats r m
+        = excessLevelCost latGrid p tgtLat stats r 0 :=
       fun m => by funext j; simp only [excessLevelCost, hs, zero_mul]
     unfold coupledIdx bestLevelIdx
     rw [hconst]
@@ -382,32 +382,33 @@ theorem chooseWindowExcess_eq_coupledIdx {K : Type} [Field K] [LinearOrder K]
 /-- **Ratchet-invariance of `chooseWindowExcess`:** zeroing `unrecovered` counts leaves the chosen
 excess levels identically unchanged (unrecovered outages never ratchet `excess` to `maxLat`). -/
 theorem chooseWindowExcess_unrecovered_invariant {K : Type} [Field K] [LinearOrder K]
-    [IsStrictOrderedRing K] (p : ProtocolParams K) (tgtLat : K) (stats : Fin R → SpeakerStats)
-    (hlen : ∀ r, (stats r).counts.length = gridSteps + 1) :
-    chooseWindowExcess p tgtLat stats
-      = chooseWindowExcess p tgtLat (fun r => { stats r with unrecovered := 0 }) := by
-  rw [chooseWindowExcess_eq_coupledIdx p tgtLat stats hlen,
-    chooseWindowExcess_eq_coupledIdx p tgtLat (fun r => { stats r with unrecovered := 0 }) hlen]
-  have hdecomp : ∀ (s : SpeakerStats) (j : Fin (gridSteps + 1)),
-      s.empMissRate (K := K) j
+    [IsStrictOrderedRing K] (latGrid : ℕ+) (p : ProtocolParams K) (tgtLat : K)
+    (stats : Fin R → SpeakerStats) (hlen : ∀ r, (stats r).counts.length = (latGrid : ℕ) + 1) :
+    chooseWindowExcess latGrid p tgtLat stats
+      = chooseWindowExcess latGrid p tgtLat (fun r => { stats r with unrecovered := 0 }) := by
+  rw [chooseWindowExcess_eq_coupledIdx latGrid p tgtLat stats hlen,
+    chooseWindowExcess_eq_coupledIdx latGrid p tgtLat
+      (fun r => { stats r with unrecovered := 0 }) hlen]
+  have hdecomp : ∀ (s : SpeakerStats) (j : Fin ((latGrid : ℕ) + 1)),
+      s.empMissRateN (K := K) latGrid j
         = (if s.total = 0 then 0 else (s.unrecovered : K) / (s.total : K))
-          + (if s.total = 0 then 0 else (s.recoveredAbove j : K) / (s.total : K)) := by
+          + (if s.total = 0 then 0 else (s.recoveredAboveN latGrid j : K) / (s.total : K)) := by
     intro s j
-    unfold SpeakerStats.empMissRate SpeakerStats.lateCount
+    unfold SpeakerStats.empMissRateN SpeakerStats.lateCountN
     split_ifs
     · simp
     · push_cast; rw [add_div]
   let shift : Fin R → K := fun r =>
     (p.weights.missed + p.weights.discontinuities)
       * (if (stats r).total = 0 then 0 else ((stats r).unrecovered : K) / ((stats r).total : K))
-  have hcost : excessLevelCost p tgtLat stats
-      = fun r m j => excessLevelCost p tgtLat (fun r => { stats r with unrecovered := 0 }) r m j
-        + shift r := by
+  have hcost : excessLevelCost latGrid p tgtLat stats
+      = fun r m j => excessLevelCost latGrid p tgtLat
+          (fun r => { stats r with unrecovered := 0 }) r m j + shift r := by
     funext r m j
-    have h0 : ({ stats r with unrecovered := 0 } : SpeakerStats).empMissRate (K := K) j =
+    have h0 : ({ stats r with unrecovered := 0 } : SpeakerStats).empMissRateN (K := K) latGrid j =
         if (stats r).total = 0 then 0
-        else ((stats r).recoveredAbove j : K) / ((stats r).total : K) := by
-      unfold SpeakerStats.empMissRate SpeakerStats.lateCount
+        else ((stats r).recoveredAboveN latGrid j : K) / ((stats r).total : K) := by
+      unfold SpeakerStats.empMissRateN SpeakerStats.lateCountN
       simp only [Nat.zero_add]; rfl
     simp only [excessLevelCost, hdecomp (stats r) j, h0, shift]
     ring
@@ -563,45 +564,49 @@ def trueExcessObj (R : ℕ) (c : Weights) (tgtLat : ℝ) (q : Fin R → ℝ → 
   shiftedExcessHoldObj R c tgtLat L
     + ((c.missed : ℝ) + (c.discontinuities : ℝ)) * ((R : ℝ)⁻¹ * ∑ r : Fin R, q r (L r))
 
-/-- **Exact `1.000×` sliding-window ERM regret theorem (`chooseWindowExcess_regret_le`):**
-whenever `p.weights = ObjectiveWeights.ofWeights c`, `0 ≤ p.maxLat`, `0 ≤ tgtLat`, `stats r` has
-`counts.length = gridSteps + 1`, and every empirical window miss rate lies within `η_conc` of a
-true antitone miss-rate curve `q r`, the excess levels chosen by `chooseWindowExcess p tgtLat stats`
-achieve exact shifted objective `trueExcessObj R c tgtLat q` within
-`ermGridQuantErr c p.maxLat h + 2 * dw * η_conc` of EVERY competing excess vector
-`L* ∈ [0, p.maxLat]^R` whose local 4-segment grid step is `≤ h` (`h = 0.5 ms` on `[0, 10 ms]`) —
-with **exact `1.000×`** holding cost and **zero `w.latency` double-counting**! -/
-theorem chooseWindowExcess_regret_le (hR : 0 < R) (c : Weights) (p : ProtocolParams ℝ)
-    (hw : p.weights = ObjectiveWeights.ofWeights c) (hmax : 0 ≤ p.maxLat)
+/-- **Parametric `1.000×` sliding-window ERM regret theorem (`chooseWindowExcess_regret_le`):**
+for ANY `latGrid : ℕ+`, `p.weights = ObjectiveWeights.ofWeights c`, `0 ≤ p.maxLat`, `0 ≤ tgtLat`,
+whenever `stats r` has `counts.length = latGrid + 1` and empirical window miss rates lie within
+`η_conc` of antitone true miss-rate curves `q r`, the excess levels chosen by
+`chooseWindowExcess latGrid p tgtLat stats` achieve exact shifted objective `trueExcessObj` within
+`ermGridQuantErr c p.maxLat (unifiedStepBound latGrid p.maxLat) + 2 * dw * η_conc` of EVERY
+competing excess vector `L* ∈ [0, p.maxLat]^R` — explicitly `O(maxLat² / latGrid)` in
+`(c, maxLat, latGrid)` with **exact `1.000×`** holding cost! -/
+theorem chooseWindowExcess_regret_le (hR : 0 < R) (latGrid : ℕ+) (c : Weights)
+    (p : ProtocolParams ℝ) (hw : p.weights = ObjectiveWeights.ofWeights c) (hmax : 0 ≤ p.maxLat)
     {tgtLat : ℝ} (htgt : 0 ≤ tgtLat)
-    (stats : Fin R → SpeakerStats) (hlen : ∀ r, (stats r).counts.length = gridSteps + 1)
+    (stats : Fin R → SpeakerStats) (hlen : ∀ r, (stats r).counts.length = (latGrid : ℕ) + 1)
     (q : Fin R → ℝ → ℝ) (hq_anti : ∀ r, Antitone (q r))
-    {η_conc h : ℝ} (hh0 : 0 ≤ h)
-    (hconc : ∀ r (j : Fin (gridSteps + 1)),
-      |(stats r).empMissRate (K := ℝ) j - q r (unifiedLatencyGrid p.maxLat j)| ≤ η_conc)
-    (Lstar : Fin R → ℝ) (hLstar : ∀ r, 0 ≤ Lstar r ∧ Lstar r ≤ p.maxLat)
-    (hstep : ∀ x, 0 ≤ x → x ≤ p.maxLat → unifiedStepBound p.maxLat x ≤ h) :
-    trueExcessObj R c tgtLat q (chooseWindowExcess p tgtLat stats)
+    {η_conc : ℝ}
+    (hconc : ∀ r (j : Fin ((latGrid : ℕ) + 1)),
+      |(stats r).empMissRateN (K := ℝ) latGrid j
+        - q r (unifiedLatencyGrid latGrid p.maxLat j)| ≤ η_conc)
+    (Lstar : Fin R → ℝ) (hLstar : ∀ r, 0 ≤ Lstar r ∧ Lstar r ≤ p.maxLat) :
+    trueExcessObj R c tgtLat q (chooseWindowExcess latGrid p tgtLat stats)
       ≤ trueExcessObj R c tgtLat q Lstar
-        + ermGridQuantErr c p.maxLat h
+        + ermGridQuantErr c p.maxLat (unifiedStepBound latGrid p.maxLat)
         + 2 * ((c.missed : ℝ) + (c.discontinuities : ℝ)) * η_conc := by
+  set h : ℝ := unifiedStepBound latGrid p.maxLat
+  have hh0 : 0 ≤ h := unifiedStepBound_nonneg latGrid hmax
   have hRpos : (0 : ℝ) < (R : ℝ) := by exact_mod_cast hR
   have hRne : (R : ℝ) ≠ 0 := hRpos.ne'
-  set G := unifiedLatencyGrid p.maxLat
+  set G := unifiedLatencyGrid latGrid p.maxLat
   set dw : ℝ := (c.missed : ℝ) + (c.discontinuities : ℝ)
   have hdw0 : 0 ≤ dw := add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg
   have hlin_eq : unifiedExcessLinearWeight p tgtLat = shiftedLinearWeight c tgtLat := by
     unfold unifiedExcessLinearWeight shiftedLinearWeight
     rw [hw]; rfl
-  -- Step 1: Round `Lstar` UP to `idxStar : Fin R → Fin (gridSteps + 1)` on the 4-segment grid.
-  have hceil : ∀ r : Fin R, ∃ j : Fin (gridSteps + 1), Lstar r ≤ G j ∧ G j ≤ Lstar r + h :=
+  -- Step 1: Round `Lstar` UP to `idxStar : Fin R → Fin (latGrid + 1)` on the quadratic grid.
+  have hceil : ∀ r : Fin R, ∃ j : Fin ((latGrid : ℕ) + 1), Lstar r ≤ G j ∧ G j ≤ Lstar r + h :=
     fun r => by
-      obtain ⟨j, hlo, hdiff⟩ := exists_unifiedLatencyGrid_cover hmax (hLstar r).1 (hLstar r).2
-      exact ⟨j, hlo, by linarith [hstep (Lstar r) (hLstar r).1 (hLstar r).2]⟩
+      obtain ⟨j, hlo, hdiff, -⟩ :=
+        exists_unifiedLatencyGrid_cover latGrid hmax (hLstar r).1 (hLstar r).2
+      exact ⟨j, hlo, by linarith⟩
   choose idxStar hStar_lo hStar_hi using hceil
   set Lgrid : Fin R → ℝ := fun r => G (idxStar r)
   have hLgrid_mem : ∀ r, 0 ≤ Lgrid r ∧ Lgrid r ≤ p.maxLat := fun r =>
-    ⟨unifiedLatencyGrid_nonneg hmax (idxStar r), unifiedLatencyGrid_le_maxLat hmax (idxStar r)⟩
+    ⟨unifiedLatencyGrid_nonneg latGrid hmax (idxStar r),
+     unifiedLatencyGrid_le_maxLat latGrid hmax (idxStar r)⟩
   -- Step 2: Covering grid centre `mStar` within `h` of `mean(Lgrid)`.
   set meanG : ℝ := (R : ℝ)⁻¹ * ∑ r : Fin R, Lgrid r
   have hmean0 : 0 ≤ meanG :=
@@ -613,29 +618,30 @@ theorem chooseWindowExcess_regret_le (hR : 0 < R) (c : Weights) (p : ProtocolPar
       _ = p.maxLat := by
             simp only [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
             field_simp [hRne]
-  obtain ⟨mStar, hmStar_lo, hmStar_diff⟩ := exists_unifiedLatencyGrid_cover hmax hmean0 hmean1
+  obtain ⟨mStar, hmStar_lo, hmStar_diff, -⟩ :=
+    exists_unifiedLatencyGrid_cover latGrid hmax hmean0 hmean1
   have hmStar : |G mStar - meanG| ≤ h := by
     rw [abs_of_nonneg (sub_nonneg.mpr hmStar_lo)]
-    exact hmStar_diff.trans (hstep meanG hmean0 hmean1)
-  -- Step 3: Exact coupled ERM inequality at `idxHat = coupledIdx (excessLevelCost p tgtLat stats)`.
-  set idxHat := coupledIdx (excessLevelCost p tgtLat stats)
-  set mHat := bestCentreIdx (excessLevelCost p tgtLat stats)
-  have hchoose : chooseWindowExcess p tgtLat stats = fun r => G (idxHat r) :=
-    chooseWindowExcess_eq_coupledIdx p tgtLat stats hlen
-  have herm : ∑ r : Fin R, excessLevelCost p tgtLat stats r mHat (idxHat r)
-      ≤ ∑ r : Fin R, excessLevelCost p tgtLat stats r mStar (idxStar r) :=
-    coupledIdx_le (excessLevelCost p tgtLat stats) mStar idxStar
-  have havg_eq : ∀ (m : Fin (gridSteps + 1)) (idx : Fin R → Fin (gridSteps + 1)),
-      (R : ℝ)⁻¹ * ∑ r : Fin R, excessLevelCost p tgtLat stats r m (idx r)
+    exact hmStar_diff
+  -- Step 3: Exact coupled ERM inequality at `idxHat = coupledIdx (excessLevelCost ...)`.
+  set idxHat := coupledIdx (excessLevelCost latGrid p tgtLat stats)
+  set mHat := bestCentreIdx (excessLevelCost latGrid p tgtLat stats)
+  have hchoose : chooseWindowExcess latGrid p tgtLat stats = fun r => G (idxHat r) :=
+    chooseWindowExcess_eq_coupledIdx latGrid p tgtLat stats hlen
+  have herm : ∑ r : Fin R, excessLevelCost latGrid p tgtLat stats r mHat (idxHat r)
+      ≤ ∑ r : Fin R, excessLevelCost latGrid p tgtLat stats r mStar (idxStar r) :=
+    coupledIdx_le (excessLevelCost latGrid p tgtLat stats) mStar idxStar
+  have havg_eq : ∀ (m : Fin ((latGrid : ℕ) + 1)) (idx : Fin R → Fin ((latGrid : ℕ) + 1)),
+      (R : ℝ)⁻¹ * ∑ r : Fin R, excessLevelCost latGrid p tgtLat stats r m (idx r)
         = shiftedExcessHoldObj R c tgtLat (fun r => G (idx r))
           + (c.sync : ℝ) * (((R : ℝ)⁻¹ * ∑ r : Fin R, G (idx r)) - G m) ^ 2
-          + dw * ((R : ℝ)⁻¹ * ∑ r : Fin R, (stats r).empMissRate (K := ℝ) (idx r)) := by
+          + dw * ((R : ℝ)⁻¹ * ∑ r : Fin R, (stats r).empMissRateN (K := ℝ) latGrid (idx r)) := by
     intro m idx
-    have hpt : ∀ r : Fin R, excessLevelCost p tgtLat stats r m (idx r)
+    have hpt : ∀ r : Fin R, excessLevelCost latGrid p tgtLat stats r m (idx r)
         = (c.sync : ℝ) * (G (idx r) - G m) ^ 2
           + shiftedLinearWeight c tgtLat * G (idx r)
           + (c.tracking : ℝ) * (G (idx r)) ^ 2
-          + dw * (stats r).empMissRate (K := ℝ) (idx r) := fun r => by
+          + dw * (stats r).empMissRateN (K := ℝ) latGrid (idx r) := fun r => by
       unfold excessLevelCost
       rw [hlin_eq, hw]
       dsimp only [ObjectiveWeights.ofWeights, G, dw]
@@ -653,9 +659,9 @@ theorem chooseWindowExcess_regret_le (hR : 0 < R) (c : Weights) (p : ProtocolPar
   rw [havg_eq mHat idxHat, havg_eq mStar idxStar] at herm_avg
   -- Step 4: Replace empirical miss rates by true miss rates using `hconc`.
   have hhat_conc : (R : ℝ)⁻¹ * ∑ r : Fin R, q r (G (idxHat r))
-      ≤ (R : ℝ)⁻¹ * ∑ r : Fin R, (stats r).empMissRate (K := ℝ) (idxHat r) + η_conc := by
+      ≤ (R : ℝ)⁻¹ * ∑ r : Fin R, (stats r).empMissRateN (K := ℝ) latGrid (idxHat r) + η_conc := by
     have hsum : ∑ r : Fin R, q r (G (idxHat r))
-        ≤ ∑ r : Fin R, ((stats r).empMissRate (K := ℝ) (idxHat r) + η_conc) :=
+        ≤ ∑ r : Fin R, ((stats r).empMissRateN (K := ℝ) latGrid (idxHat r) + η_conc) :=
       Finset.sum_le_sum fun r _ => by linarith [(abs_le.mp (hconc r (idxHat r))).1]
     rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
       nsmul_eq_mul] at hsum
@@ -663,9 +669,9 @@ theorem chooseWindowExcess_regret_le (hR : 0 < R) (c : Weights) (p : ProtocolPar
     rw [mul_add] at this
     have hsimp : (R : ℝ)⁻¹ * ((R : ℝ) * η_conc) = η_conc := by field_simp [hRne]
     linarith
-  have hstar_conc : (R : ℝ)⁻¹ * ∑ r : Fin R, (stats r).empMissRate (K := ℝ) (idxStar r)
+  have hstar_conc : (R : ℝ)⁻¹ * ∑ r : Fin R, (stats r).empMissRateN (K := ℝ) latGrid (idxStar r)
       ≤ (R : ℝ)⁻¹ * ∑ r : Fin R, q r (Lgrid r) + η_conc := by
-    have hsum : ∑ r : Fin R, (stats r).empMissRate (K := ℝ) (idxStar r)
+    have hsum : ∑ r : Fin R, (stats r).empMissRateN (K := ℝ) latGrid (idxStar r)
         ≤ ∑ r : Fin R, (q r (Lgrid r) + η_conc) :=
       Finset.sum_le_sum fun r _ => by linarith [(abs_le.mp (hconc r (idxStar r))).2]
     rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
@@ -773,24 +779,23 @@ theorem chooseWindowExcess_regret_le (hR : 0 < R) (c : Weights) (p : ProtocolPar
   dsimp only [dw] at hdw1 hdw2 hdw3 hhold_grid hc_mul herm_avg ⊢
   linarith
 
-/-- Global corollary of `chooseWindowExcess_regret_le` using the universal step bound
-`max (1 / 32) (p.maxLat / 30)` (requiring no assumption on `Lstar`'s segment). -/
-theorem chooseWindowExcess_regret_le_global (hR : 0 < R) (c : Weights) (p : ProtocolParams ℝ)
-    (hw : p.weights = ObjectiveWeights.ofWeights c) (hmax : 0 ≤ p.maxLat)
+/-- Parametric global ERM regret bound using `unifiedStepBound latGrid p.maxLat = 2 * maxLat /
+latGrid` (explicitly `O(maxLat² / latGrid)` in `(c, maxLat, latGrid)`). -/
+theorem chooseWindowExcess_regret_le_global (hR : 0 < R) (latGrid : ℕ+) (c : Weights)
+    (p : ProtocolParams ℝ) (hw : p.weights = ObjectiveWeights.ofWeights c) (hmax : 0 ≤ p.maxLat)
     {tgtLat : ℝ} (htgt : 0 ≤ tgtLat)
-    (stats : Fin R → SpeakerStats) (hlen : ∀ r, (stats r).counts.length = gridSteps + 1)
+    (stats : Fin R → SpeakerStats) (hlen : ∀ r, (stats r).counts.length = (latGrid : ℕ) + 1)
     (q : Fin R → ℝ → ℝ) (hq_anti : ∀ r, Antitone (q r))
     {η_conc : ℝ}
-    (hconc : ∀ r (j : Fin (gridSteps + 1)),
-      |(stats r).empMissRate (K := ℝ) j - q r (unifiedLatencyGrid p.maxLat j)| ≤ η_conc)
+    (hconc : ∀ r (j : Fin ((latGrid : ℕ) + 1)),
+      |(stats r).empMissRateN (K := ℝ) latGrid j
+        - q r (unifiedLatencyGrid latGrid p.maxLat j)| ≤ η_conc)
     (Lstar : Fin R → ℝ) (hLstar : ∀ r, 0 ≤ Lstar r ∧ Lstar r ≤ p.maxLat) :
-    trueExcessObj R c tgtLat q (chooseWindowExcess p tgtLat stats)
+    trueExcessObj R c tgtLat q (chooseWindowExcess latGrid p tgtLat stats)
       ≤ trueExcessObj R c tgtLat q Lstar
-        + ermGridQuantErr c p.maxLat (max (1 / 32) (p.maxLat / 30))
+        + ermGridQuantErr c p.maxLat (2 * p.maxLat / ((latGrid : ℕ) : ℝ))
         + 2 * ((c.missed : ℝ) + (c.discontinuities : ℝ)) * η_conc :=
-  chooseWindowExcess_regret_le hR c p hw hmax htgt stats hlen q hq_anti
-    (le_trans (by norm_num) (le_max_left _ _)) hconc Lstar hLstar
-    (fun x _ _ => unifiedStepBound_le_global hmax x)
+  chooseWindowExcess_regret_le hR latGrid c p hw hmax htgt stats hlen q hq_anti hconc Lstar hLstar
 
 /-- **Exact finite-memory forgetting of `pushBounded` (`pushBounded_forgets_after_window`):**
 after `k ≥ W` fresh rounds (`0 < W`) are pushed onto ANY arbitrary stale history `oldHist` via

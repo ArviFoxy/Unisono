@@ -274,19 +274,19 @@ private theorem local_real_bd_aux {rOut Bs Bs1 B20 Mhi pClk A1 A2 A3 dr K bHi mH
 
 open Classical in
 private theorem expected_muted_speaker_le [DecidableEq H] {dep : Deployment H R}
-    {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime)
+    {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
     (r : Fin R) :
     ∃ C : ℝ, 0 ≤ C ∧ ∀ N : ℕ, ∃ g : UnifiedSpace H R → ℝ≥0∞, Measurable g
       ∧ (∀ p : UnifiedSpace H R,
           (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1 then
-              (if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+              (if (unifiedSolution dep lookahead c u knobs).plays
                 (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0)
             else 0) ≤ g p)
       ∧ ∫⁻ p : UnifiedSpace H R, g p ∂unifiedMeasure
         ≤ ENNReal.ofReal ((1 / 16 : ℝ) * (dep.rate * Real.exp maxClockLogRate)) * (N : ℝ≥0∞)
           + ENNReal.ofReal C := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   set Bs := dep.devBlockSize (some (dep.device r))
   set rOut := dep.rate * Real.exp maxClockLogRate
   set Mhi := (zToR (zMulHi ekZ deltaHiZ) + zToR laOverRZ) * dep.rate
@@ -423,7 +423,7 @@ private theorem expected_muted_speaker_le [DecidableEq H] {dep : Deployment H R}
       exact hle_sum.trans (add_le_add h1.le h2)
     refine hsplit.trans ?_
     by_cases hClk : ClkOk dep r p
-    · have hdet := local_muted_count_le (c := c) (ermWindow := ermWindow) hC hw ha p r hClk K
+    · have hdet := local_muted_count_le (c := c) hC hw hK p r hClk K
       have hmSt : ((20 * mStart dep r p * Bs : ℕ) : ℝ) ≤ 20 * (Bs : ℝ) * (231 + 16 * ds) := by
         have h1 : (mStart dep r p : ℝ) ≤ 231 + 16 * ds := by
           unfold mStart; push_cast
@@ -794,18 +794,20 @@ private theorem expected_muted_speaker_le [DecidableEq H] {dep : Deployment H R}
           ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_natCast]
 
 /-- **Headline `< 1 / 16` closed-loop mute-rate bound on `UnifiedWorld`:**
-under `LocalPlayContract dep lookahead u` and `0 < adaptTime`, `unifiedSolution` unconditionally
-achieves long-run expected muted-sample rate at most `(1 / 16) * dep.rate * exp maxClockLogRate`. -/
+under `LocalPlayContract dep lookahead u` and `LocalKnobsContract knobs`, `unifiedSolution`
+unconditionally achieves long-run expected muted-sample rate at most
+`(1 / 16) * dep.rate * exp maxClockLogRate`. -/
 theorem unifiedSolution_local_muted_longRun_le [DecidableEq H] {dep : Deployment H R}
-    {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime) :
+    {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c)
+    (hK : LocalKnobsContract knobs) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedOutputs
-        (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
           (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
       ∂unifiedMeasure)
     ≤ ENNReal.ofReal ((1 / 16 : ℝ) * dep.rate * Real.exp maxClockLogRate) := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
   have hmono : Monotone fun T => ∫⁻ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedOutputs
@@ -818,7 +820,7 @@ theorem unifiedSolution_local_muted_longRun_le [DecidableEq H] {dep : Deployment
     · exact zero_le
     · exact le_rfl
   choose Cr hCr_nn hCr_bd using fun r =>
-    expected_muted_speaker_le (c := c) (ermWindow := ermWindow) hC hw ha r
+    expected_muted_speaker_le (c := c) hC hw hK r
   set Ctot : ℝ := ∑ r : Fin R, Cr r
   have hCtot_nn : 0 ≤ Ctot := Finset.sum_nonneg fun r _ => hCr_nn r
   have hR_ne0 : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hC.hR.ne'
@@ -856,20 +858,21 @@ theorem unifiedSolution_local_muted_longRun_le [DecidableEq H] {dep : Deployment
 for every real horizon `T ≥ 0`, expected muted outputs up to `T` are bounded by
 `(1 / 16) * (dep.rate * exp maxClockLogRate) * T + C` for an explicit finite transient `C < ⊤`. -/
 theorem unifiedSolution_local_muted_lintegral_le [DecidableEq H] {dep : Deployment H R}
-    {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime) :
+    {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c)
+    (hK : LocalKnobsContract knobs) :
     ∃ C : ℝ≥0∞, C < ⊤ ∧ ∀ T : Time, 0 ≤ T →
       ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+          (fun r k => if (unifiedSolution dep lookahead c u knobs).plays
             (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         ∂unifiedMeasure
       ≤ ENNReal.ofReal ((1 / 16 : ℝ) * (dep.rate * Real.exp maxClockLogRate))
           * ENNReal.ofReal T + C := by
-  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set σ := unifiedSolution dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
   choose Cr hCr_nn hCr_bd using fun r =>
-    expected_muted_speaker_le (c := c) (ermWindow := ermWindow) hC hw ha r
+    expected_muted_speaker_le (c := c) hC hw hK r
   set Ctot : ℝ := ∑ r : Fin R, Cr r
   have hR_ne0 : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hC.hR.ne'
   have hR_top : (R : ℝ≥0∞) ≠ ⊤ := ENNReal.natCast_ne_top R
@@ -926,46 +929,49 @@ theorem unifiedSolution_local_muted_lintegral_le [DecidableEq H] {dep : Deployme
 under `LocalPlayContract`, whenever `unifiedSharpCeiling ... (1 / 16) < silenceFloor`,
 `unifiedSolution` strictly beats `CodedSolution.silence`. -/
 theorem unifiedSolution_local_strictly_beats_silence [DecidableEq H] {dep : Deployment H R}
-    {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime)
-    (hstrict : unifiedSharpCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+    {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
+    (hstrict : unifiedSharpCeiling dep lookahead c u knobs (1 / 16)
       < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
-    (unifiedSolution dep lookahead c u adaptTime ermWindow).avgExpectedCost
+    (unifiedSolution dep lookahead c u knobs).avgExpectedCost
         unifiedMeasure (unifiedWorld dep) lookahead c
       < (CodedSolution.silence : CodedSolution H R Unit).leastExpectedCost
           unifiedMeasure (unifiedWorld dep) lookahead c :=
   unifiedSolution_strictly_beats_silence_of_muteRate dep lookahead c hC.hu_nonneg
-    (by linarith [hC.hu_le]) ha ermWindow (by norm_num) hC.hR
-    (by rw [← mul_assoc]; exact unifiedSolution_local_muted_longRun_le hC hw ha) hstrict
+    (by linarith [hC.hu_le]) hK.hvalid (by norm_num) hC.hR
+    (by rw [← mul_assoc]; exact unifiedSolution_local_muted_longRun_le hC hw hK) hstrict
 
 /-- **Formal refutation of `CodedSolution.silence` on local `UnifiedWorld`:**
-under `LocalPlayContract`, `LocalWeightOk c`, and `2 * U < silenceFloor`, `unifiedSolution`
-satisfies `UnifiedOptimalWithin dep lookahead c u (U - F)` while `CodedSolution.silence` provably
-fails it. -/
+under `LocalPlayContract`, `LocalWeightOk c`, `LocalKnobsContract knobs`, and `2 * U < silenceFloor`
+(strict inequality),
+`unifiedSolution` satisfies `UnifiedOptimalWithin dep lookahead c u (U - F)` while
+`CodedSolution.silence` provably fails it. -/
 theorem not_unifiedOptimalWithin_silence [Fintype H] [DecidableEq H] {dep : Deployment H R}
-    {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
-    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime)
-    (h2lt : 2 * unifiedSharpCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+    {lookahead : ℕ+} {c : Weights} {u : ℝ} {knobs : UnifiedKnobs ℝ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (hK : LocalKnobsContract knobs)
+    (h2lt : 2 * unifiedSharpCeiling dep lookahead c u knobs (1 / 16)
       < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
-    let U := unifiedSharpCeiling dep lookahead c u adaptTime ermWindow (1 / 16)
+    let U := unifiedSharpCeiling dep lookahead c u knobs (1 / 16)
     let F := unifiedNonGaugeFloor dep c u
     UnifiedOptimalWithin dep lookahead c u (U - F)
-        (unifiedSolution dep lookahead c u adaptTime ermWindow)
+        (unifiedSolution dep lookahead c u knobs)
       ∧ ¬ UnifiedOptimalWithin dep lookahead c u (U - F)
           (CodedSolution.silence : CodedSolution H R Unit) :=
   unifiedSolution_nonTrivial_optimal_refutes_silence dep lookahead c hC.hu_nonneg
-    (by linarith [hC.hu_le]) ha ermWindow (by norm_num) hC.hR
-    (by rw [← mul_assoc]; exact unifiedSolution_local_muted_longRun_le hC hw ha) h2lt
+    (by linarith [hC.hu_le]) hK.hvalid (by norm_num) hC.hR
+    (by rw [← mul_assoc]; exact unifiedSolution_local_muted_longRun_le hC hw hK) h2lt
 
 /-- **Concrete zero-hypothesis separation and silence refutation witness** on `48 kHz` local
-audio hardware (`localAudioWitnessDep`), strictly beating `CodedSolution.silence` by `> 2×`. -/
-theorem exists_local_strictly_beats_and_refutes_silence :
+audio hardware (`localAudioWitnessDep`), parametric in `knobs`, strictly beating
+`CodedSolution.silence` by `> 2×`. -/
+theorem exists_local_strictly_beats_and_refutes_silence {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) :
     let dep := localAudioWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c : Weights := ⟨0, 0, 0, 0, 1, 0⟩
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
-    let U := unifiedSharpCeiling dep lookahead c u 1 1 (1 / 16)
+    let σ := unifiedSolution dep lookahead c u knobs
+    let U := unifiedSharpCeiling dep lookahead c u knobs (1 / 16)
     let F := unifiedNonGaugeFloor dep c u
     σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c
         < (CodedSolution.silence : CodedSolution Unit 1 Unit).leastExpectedCost
@@ -1026,8 +1032,8 @@ theorem exists_local_strictly_beats_and_refutes_silence :
     lt_of_le_of_lt (by
       have : (1 : ℝ≥0∞) * U ≤ 2 * U := mul_le_mul_of_nonneg_right (by norm_num) zero_le
       rwa [one_mul] at this) h2lt
-  exact ⟨unifiedSolution_local_strictly_beats_silence hC (Or.inl rfl) zero_lt_one h1lt,
-    not_unifiedOptimalWithin_silence hC (Or.inl rfl) zero_lt_one h2lt⟩
+  exact ⟨unifiedSolution_local_strictly_beats_silence hC (Or.inl rfl) hK h1lt,
+    not_unifiedOptimalWithin_silence hC (Or.inl rfl) hK h2lt⟩
 
 /-- Concrete `48 kHz` / `168`-sample (`3.5 ms`) local **two-speaker** witness deployment
 (`R = 2`, active pairwise `syncCost`). -/
@@ -1062,16 +1068,17 @@ theorem allSixLocalWeights_ok : LocalWeightOk allSixLocalWeights := by
 theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
     (dep : Deployment Unit R) (hR : 0 < R) (hR2 : R ≤ 2)
     (hrate : dep.rate = 48000) (hbs : ∀ d, dep.devBlockSize d = 168)
-    (hlead : ∀ r, dep.speakerLead r = 1 / 400) (hcb : dep.captureBuffer = 6000) :
+    (hlead : ∀ r, dep.speakerLead r = 1 / 400) (hcb : dep.captureBuffer = 6000)
+    {knobs : UnifiedKnobs ℝ} (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    2 * unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+    2 * unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
       < ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate)) := by
   intro lookahead c u
-  set L := unifiedLocalHardLatencyCap dep lookahead c u 1 1
+  set L := unifiedLocalHardLatencyCap dep lookahead c u knobs
   set rOut := dep.rate * Real.exp maxClockLogRate
-  set rr := unifiedTightRoughRate dep lookahead c u 1 1 (1 / 16)
+  set rr := unifiedTightRoughRate dep lookahead c u knobs (1 / 16)
   have hek : Real.exp maxClockLogRate ≤ 10006 / 10000 := by
     have h := exp_emk_bounds.2.1; rw [certChecks.2.2.2.1] at h; unfold zToR zScale at h; linarith
   have he2k : Real.exp (2 * maxClockLogRate) ≤ 10011 / 10000 := by
@@ -1100,16 +1107,17 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
     (Real.exp_le_exp.mpr (by unfold maxClockLogRate; norm_num)).trans he1_lt3
   have hrOut_le : rOut ≤ 48029 := by
     dsimp only [rOut]; rw [hrate]; linarith
-  have hL_pos : 0 < L := unifiedLocalHardLatencyCap_pos dep lookahead c u 1 1
+  have hL_pos : 0 < L := unifiedLocalHardLatencyCap_pos dep lookahead c u hK.hvalid
   have hL_le : L ≤ 431 / 10 := by
     dsimp only [L]; unfold unifiedLocalHardLatencyCap unifiedHostHardLatencyCap
       unifiedHostCapRefLagCap depMaxLeadBlock UnifiedConfig.capBufDur UnifiedConfig.blockDur
       UnifiedConfig.capBlock UnifiedConfig.ofDeployment
     simp only [↓reduceIte, hlead, hbs, hrate, hcb]
     have hmax1 : max 1 168 = 168 := by decide
-    have hmaxL : (paramsOfDeployment dep lookahead c u 1 1).base.maxLat = 10 := rfl
+    have hageS : (paramsOfDeployment dep lookahead c u knobs).base.maxLat + knobs.ageSlack = 11 :=
+      hK.hageSum
     have hpr : (physRateBound : ℝ) = 10006 / 10000 := rfl
-    rw [hmax1, hmaxL, hpr]
+    rw [hmax1, hageS, hpr]
     have hsum_le : ∑ _r : Fin R, Real.exp maxClockLogRate * ((1 / 400 : ℝ) + (168 : ℝ) / 48000)
         ≤ 2 * (10006 / 10000 * ((1 / 400 : ℝ) + (168 : ℝ) / 48000)) := by
       rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
@@ -1129,9 +1137,9 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
       have hle : Real.exp (249 / 200) ≤ Real.exp (1 + 1) := Real.exp_le_exp.mpr (by norm_num)
       rw [Real.exp_add] at hle; nlinarith [Real.exp_pos (1 : ℝ)]
     linarith
-  have hcp_le : unifiedContPaceCap dep lookahead c u 1 1 ≤ 4 / 48000 := by
+  have hcp_le : unifiedContPaceCap dep lookahead c u knobs ≤ 4 / 48000 := by
     unfold unifiedContPaceCap
-    set up := paramsOfDeployment dep lookahead c u 1 1
+    set up := paramsOfDeployment dep lookahead c u knobs
     have hmaxB : depMaxOutBlock dep ≤ 168 := by
       unfold depMaxOutBlock; refine Finset.sup_le fun r _ => by rw [hbs]
     have hmaxBR : (depMaxOutBlock dep : ℝ) ≤ 168 := by exact_mod_cast hmaxB
@@ -1180,10 +1188,10 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
       refine ⟨by nlinarith, by nlinarith, mul_nonneg hd0_nn hs0_nn, mul_nonneg ha2_nn hd0_nn⟩
     have hu_eq : u = 1 / 500 := rfl
     rw [hrate, hu_eq]
-    nlinarith [hgain.1, hgain.2.1, hgain.2.2.1, hgain.2.2.2]
-  have hcp_nn : 0 ≤ unifiedContPaceCap dep lookahead c u 1 1 := by
+    nlinarith [hgain.1, hgain.2.1, hgain.2.2.1, hgain.2.2.2, hcd_hi, hK.hvalid.clampDur_nonneg]
+  have hcp_nn : 0 ≤ unifiedContPaceCap dep lookahead c u knobs := by
     unfold unifiedContPaceCap
-    set up := paramsOfDeployment dep lookahead c u 1 1
+    set up := paramsOfDeployment dep lookahead c u knobs
     have hg : 0 ≤ up.base.gain ∧ 0 ≤ up.base.gainE := by
       dsimp only [up, paramsOfDeployment, deriveUnifiedParams,
         UnifiedConfig.ofDeployment, deriveLqrGains,
@@ -1205,11 +1213,12 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
         calc Real.sqrt (a2 * y0) ≤ Real.sqrt (y0 ^ 2) := Real.sqrt_le_sqrt (by nlinarith)
           _ = y0 := Real.sqrt_sq hy0_nn
       exact ⟨mul_nonneg (by linarith) (Real.sqrt_nonneg _), mul_nonneg ha2_nn (by linarith)⟩
+    have hcd_nn : 0 ≤ knobs.clampDur := hK.hvalid.clampDur_nonneg
     exact add_nonneg (mul_nonneg hg.2 (by rw [hrate]; dsimp only [u]; positivity))
       (mul_nonneg hg.1 (by dsimp only [u]; norm_num))
   have hrr_le : rr ≤ 5700 := by
     dsimp only [rr]; unfold unifiedTightRoughRate unifiedJumpRoughCap
-    set cp := unifiedContPaceCap dep lookahead c u 1 1
+    set cp := unifiedContPaceCap dep lookahead c u knobs
     have hcp_sq : cp ^ 2 ≤ (4 / 48000 : ℝ) ^ 2 := pow_le_pow_left₀ hcp_nn hcp_le 2
     have hterm1 : 2 * dep.rate * Real.exp (5 * maxClockLogRate) * cp ^ 2 * rOut ≤ 100 := by
       have h1 : 2 * dep.rate * Real.exp (5 * maxClockLogRate) * cp ^ 2
@@ -1268,7 +1277,7 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
     rw [div_le_one hRpos]
     have h1 : 2 * (R - 1) ≤ R := by omega
     exact_mod_cast h1
-  have hU_le : unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+  have hU_le : unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
       ≤ ENNReal.ofReal 21000 := by
     unfold unifiedLocalTightCeiling
     have hc_sync : (c.sync : ℝ≥0∞) = ENNReal.ofReal 1 := by simp [c, allSixLocalWeights]
@@ -1321,7 +1330,7 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
               ← ENNReal.ofReal_add (by norm_num) (by norm_num),
               ← ENNReal.ofReal_add (by norm_num) (by norm_num)]
       _ ≤ ENNReal.ofReal 21000 := ENNReal.ofReal_le_ofReal (by norm_num)
-  calc 2 * unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+  calc 2 * unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
       ≤ 2 * ENNReal.ofReal 21000 := mul_le_mul_of_nonneg_left hU_le zero_le
     _ = ENNReal.ofReal 42000 := by
           rw [← ENNReal.ofReal_ofNat 2, ← ENNReal.ofReal_mul (by norm_num)]; norm_num
@@ -1335,13 +1344,14 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
 with all 6 objective weights strictly positive (`c = ⟨1, 1 / 5000, 1, 1, 1, 1⟩`), `unifiedSolution`
 strictly beats `CodedSolution.silence`, satisfies `UnifiedOptimalWithin` with tight margin `U - F`,
 and formally refutes `CodedSolution.silence` on the exact same certificate. -/
-theorem exists_local_all6_strictly_beats_and_refutes_silence :
+theorem exists_local_all6_strictly_beats_and_refutes_silence {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let dep := localAudioWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
-    let U := unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+    let σ := unifiedSolution dep lookahead c u knobs
+    let U := unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
     let F := unifiedNonGaugeFloor dep c u
     σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c
         < (CodedSolution.silence : CodedSolution Unit 1 Unit).leastExpectedCost
@@ -1353,24 +1363,25 @@ theorem exists_local_all6_strictly_beats_and_refutes_silence :
   have hC : LocalPlayContract dep lookahead u := by
     refine ⟨by decide, fun _ => rfl, ?_, ?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_,
       ?_, ?_, by norm_num, by norm_num⟩ <;> (dsimp [dep, localAudioWitnessDep, lookahead]; norm_num)
-  have hmute := unifiedSolution_local_muted_longRun_le (c := c) (adaptTime := 1) (ermWindow := 1)
-    hC allSixLocalWeights_ok zero_lt_one
+  have hmute := unifiedSolution_local_muted_longRun_le (c := c) (knobs := knobs)
+    hC allSixLocalWeights_ok hK
   exact unifiedSolution_nonTrivial_optimal_refutes_silence_local_tight dep lookahead c
-    hC.hu_nonneg (by dsimp [u]; norm_num) zero_lt_one 1 (by norm_num) hC.hR hC.hlocal
+    hC.hu_nonneg (by dsimp [u]; norm_num) hK.hvalid (by norm_num) hC.hR hC.hlocal
     (by rwa [← mul_assoc])
     (unifiedLocalTightCeiling_all6_lt_half_silence dep (by decide) (by decide) rfl
-      (fun _ => rfl) (fun _ => rfl) rfl)
+      (fun _ => rfl) (fun _ => rfl) rfl hK hcd_hi)
 
 /-- **All-6-nonzero zero-hypothesis silence refutation on `48 kHz` TWO-SPEAKER local audio
 (`R = 2`, active `c.sync = 1`):** proves strict beating of `Silence`, `UnifiedOptimalWithin`, and
 formal refutation of `Silence` with ALL 6 objective weights strictly positive simultaneously. -/
-theorem exists_local_two_speaker_all6_refutes_silence :
+theorem exists_local_two_speaker_all6_refutes_silence {knobs : UnifiedKnobs ℝ}
+    (hK : LocalKnobsContract knobs) (hcd_hi : knobs.clampDur ≤ 1 / 2) :
     let dep := localTwoSpeakerWitnessDep
     let lookahead : ℕ+ := ⟨1, by decide⟩
     let c := allSixLocalWeights
     let u : ℝ := 1 / 500
-    let σ := unifiedSolution dep lookahead c u 1 1
-    let U := unifiedLocalTightCeiling dep lookahead c u 1 1 (1 / 16)
+    let σ := unifiedSolution dep lookahead c u knobs
+    let U := unifiedLocalTightCeiling dep lookahead c u knobs (1 / 16)
     let F := unifiedNonGaugeFloor dep c u
     σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c
         < (CodedSolution.silence : CodedSolution Unit 2 Unit).leastExpectedCost
@@ -1383,13 +1394,13 @@ theorem exists_local_two_speaker_all6_refutes_silence :
     refine ⟨by decide, fun _ => rfl, ?_, ?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_,
       ?_, ?_, by norm_num, by norm_num⟩ <;>
       (dsimp [dep, localTwoSpeakerWitnessDep, lookahead]; norm_num)
-  have hmute := unifiedSolution_local_muted_longRun_le (c := c) (adaptTime := 1) (ermWindow := 1)
-    hC allSixLocalWeights_ok zero_lt_one
+  have hmute := unifiedSolution_local_muted_longRun_le (c := c) (knobs := knobs)
+    hC allSixLocalWeights_ok hK
   exact unifiedSolution_nonTrivial_optimal_refutes_silence_local_tight dep lookahead c
-    hC.hu_nonneg (by dsimp [u]; norm_num) zero_lt_one 1 (by norm_num) hC.hR hC.hlocal
+    hC.hu_nonneg (by dsimp [u]; norm_num) hK.hvalid (by norm_num) hC.hR hC.hlocal
     (by rwa [← mul_assoc])
     (unifiedLocalTightCeiling_all6_lt_half_silence dep (by decide) (by decide) rfl
-      (fun _ => rfl) (fun _ => rfl) rfl)
+      (fun _ => rfl) (fun _ => rfl) rfl hK hcd_hi)
 
 end ExpectedMutedAndHeadlines
 
