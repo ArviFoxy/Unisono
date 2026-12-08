@@ -1,6 +1,6 @@
 # The theorems
 
-All 1847 theorems indexed below live in `lean/Unisono` and are checked in
+All headline theorems indexed below live in `lean/Unisono` and are checked in
 `lean/Unisono/Audit.lean`, which pins the axioms each proof depends on via
 `#guard_msgs` and `#print axioms`. Every theorem depends solely on Lean's three
 standard classical axioms (`propext`, `Classical.choice`, `Quot.sound`). The
@@ -8,13 +8,17 @@ build fails if any proof contains `sorry` or introduces an unexpected axiom.
 
 The proofs fall into three groups:
 
-1. **Formal specification, models, topologies, and fundamental limits**
-   (`Unisono.Spec.*`, plus the abstract reference solutions
-   `Unisono.Solutions.FixedDelay`, `Unisono.Solutions.Controller`,
-   `Unisono.Solutions.BaselineErrors`, and `Unisono.Solutions.Optimal.*`):
-   definitions of the problem, the seven approved world models, communication
-   topologies, and impossibility, baseline-gap, and optimality theorems in the
-   official framework (`docs/specification.tex`).
+1. **Formal specification, unified hierarchical Bayesian model, and optimality**
+   (`Unisono.Spec.*`, `Unisono.Spec.Models.Unified*`, and
+   `Unisono.Solutions.Adaptive.Unified*`): definitions of the problem, the
+   **one and only active world model `UnifiedWorld`**, the zero-leakage adaptive
+   coded solution `unifiedSolution`, Bayes oracle lower bounds, unconditional
+   integrated and conditional optimality, and baseline separations in the
+   official framework (`docs/specification.tex`). Earlier models
+   (`Ideal`, `Bounded`, `Delays`, `SecondOrder`, `GenerativeWorld`,
+   `StreamingWorld`) and reference solutions (`FixedDelay`, `Controller`,
+   `adaptiveCodedSolutionOfTold`) are **deprecated** and retained only where
+   shared primitives are reused.
 2. **Supplementary analytical results** (`Unisono.Model.*`,
    `Unisono.Analysis.*`): component-level and centralized/oracle analyses in
    simplified settings (real numbers, fixed filtrations, per-cycle quadratic
@@ -35,6 +39,17 @@ integer overflow, out-of-bounds indexing, or panic for every state and every
 argument, whether or not reachable in a run.
 
 ## 1. Formal specification, models, topologies, and fundamental limits
+
+### 1.0 Unified hierarchical Bayesian world (`UnifiedWorld`) and zero-leakage adaptive optimality (`Spec.Models.Unified*`, `Solutions.Adaptive.Unified*`)
+
+| Theorem | What it says |
+|---|---|
+| `Spec.UnifiedWorld.exists_unifiedWorld`, `Unified.unifiedWorld_measurableWorld`, `Unified.unifiedWorld_four_regimes_pos` | Constructs the canonical hierarchical Bayesian world `UnifiedWorld` over arbitrary finite `Deployment H R` with zero environment leakage, proves full path measurability, and establishes Borel measurability and strictly positive `hyperMeasure` mass on all four continuous deployment regimes (`wiredLanSlice`, `hybridSlice`, `wifiSlice`, `congestedWifiSlice`). |
+| `Spec.UnifiedWorld.unifiedNonGaugeFloor_pos`, `UnifiedCompared.nonGaugeFloor_le_leastExpectedCost`, `Unified.unifiedGaugeFloor_le_leastExpectedCost`, `Unified.unifiedBayesFloor_pos`, `Unified.unifiedBayesFloor_le_leastExpectedCost` | **Combined Bayes oracle lower bounds on `UnifiedWorld`:** combines receiver hardware xruns, causal remote outage/pause delivery (`unifiedNonGaugeFloor`), and Graph-Laplacian peer-mesh asymmetry (`unifiedGaugeFloor`, valid with zero `CarriesFramesOn` restriction) into the strictly positive Bayes oracle floor `unifiedBayesFloor ≤ τ.leastExpectedCost`. |
+| `Unified.unifiedSolution_unifiedCompared`, `Unified.unifiedSolution_latency_bounds`, `Unified.unifiedSolution_avgExpectedCost_le`, `Unified.unifiedSolution_avgExpectedCost_lt_top` | **Comparison-class membership, deterministic latency cap, and finite integrated cost:** `unifiedSolution` satisfies `UnifiedCompared` (with host-clock capacity budgets `WithinHostClockBudget`), obeys a deterministic pathwise latency cap on every outcome/speaker/frame via causal ping-fencing, and has an explicit finite integrated `avgExpectedCost` for every finite deployment. |
+| `Unified.unifiedSolution_unifiedOptimalWithin`, `Unified.ae_longRun_targetSq_le`, `Unified.unifiedSolution_cond_avgExpectedCost_le_ae`, `Unified.unifiedSolution_unifiedConditionalOptimalWithin` | **Unconditional integrated and conditional optimality on `UnifiedWorld`:** establishes `UnifiedOptimalWithin` with explicit finite gap `unifiedOptimalGap < ⊤` against `unifiedNonGaugeFloor`, and via an almost-sure dyadic second-moment law for regime-switched target latency establishes per-hyperparameter `UnifiedConditionalOptimalWithin` on every measurable slice `S` (including `Set.univ` and all four positive-mass regime slices). |
+| `Unified.unifiedSolution_avgExpectedCost_le_of_muteRate`, `Unified.unifiedSolution_nonTrivial_optimal_refutes_silence`, `Unified.unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae`, `Unified.unifiedSolution_cond_nonTrivial_optimal_refutes_silence`, `Unified.unifiedSolution_sum_missedAt_le_of_gaps` | **Sharp mute-rate/gap-rate ceilings and formal refutation of `Silence`:** upgrades any long-run mute-rate bound into sharp integrated and conditional ceilings (`unifiedSharpCeiling`, `unifiedCondSharpCeiling`), proves that `CodedSolution.silence` formally fails the exact `UnifiedOptimalWithin` and `UnifiedConditionalOptimalWithin` certificates satisfied by `unifiedSolution` whenever `2 * U < silenceFloor`, and eliminates the `(exp (2κ) - 1 + u)` floor on continuous steps. |
+| `Unified.unified_all_baseline_lower_bounds`, `Unified.unified_targetBlind_leastExpectedCost_ge`, `Unified.unified_noArq_outage_missed_lower_bound`, `Unified.star_coded_plays_eq_of_peerSplit_change`, `Unified.unified_indep_pktLoss_mdsFec_arq_le`, `Unified.mdsFec_arq_strictly_beats_noArq`, `Unified.mdsFec_arq_strictly_beats_noFec` | **Baseline barriers and transport dominance on `UnifiedWorld`:** proves strictly positive unconditional lower bounds for `Silence`, `TargetBlind` (every `FixedDelay`), and `UnifiedHandoverOnly` (No-ARQ), proves Star playback invariance to peer-link asymmetries, and proves strict dominance of systematic MDS-FEC + ARQ over both No-ARQ and No-FEC on `UnifiedWorld`. |
 
 ### 1.1 Specification checks, run mechanics, and fixed-latency bounds (`Spec.Checks`, `Spec.Run`, `Spec.Held`, `Spec.EarliestArrival`, `Spec.Causality`, `Spec.Limiter`, `Spec.Follower`, `Spec.OwnEvents`, `Spec.PlayedSteps`, `Spec.FollowerSteps`, `Spec.FollowerCost`, `Spec.FollowerRun`, `Spec.NewGround`, `Spec.AccruedLower`, `Spec.BlockCounts`, `Spec.CellWindows`, `Spec.CellCount`, `Spec.AtLatency`, `Spec.ExactLatency`, `Spec.MissingSamples`, `Spec.OutputRate`, `Spec.FollowerNear`, `Spec.ViewOrder`)
 
