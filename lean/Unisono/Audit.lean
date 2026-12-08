@@ -8500,3 +8500,11 @@ info: 'Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_full_package
 -/
 #guard_msgs in
 #print axioms Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_full_package_twoSpeaker
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_remote_plays_of_good_anyWeights' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_remote_plays_of_good_anyWeights

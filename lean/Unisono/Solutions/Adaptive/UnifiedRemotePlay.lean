@@ -2009,7 +2009,8 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
       0 ≤ cand.1 → (ref : ℝ) ≤ cand.1 + (up.base.maxLat + 1) * dep.rate →
       cand.1 ≤ (ref : ℝ) + (dep.devBlockSize none : ℝ) + (lookahead : ℕ) →
       (∀ j : ℕ, |(j : ℝ) - cand.1| < (lookahead : ℕ) → InHeld st.held j) → 0 ≤ z →
-      PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref) + st.excess r ≤ up.base.maxLat →
+      PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref) + st.excess r
+        ≤ up.base.maxLat →
       (let rawTgt : ℕ → ℝ := fun j => (ref : ℝ) + (eSpk.readAt dep.rate Ds j
           - unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds j)
           - eCap.readAt dep.rate Dc ref
@@ -2091,7 +2092,8 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
     rw [hcapRef, hspkEst, houtDur]; dsimp only
     unfold unifiedClampBlockTarget; dsimp only
     have hrate_eq : (UnifiedConfig.ofDeployment dep).rate = dep.rate := rfl
-    have hu_eq : (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.speedBound = u := rfl
+    have hu_eq :
+        (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.speedBound = u := rfl
     have hmin_eq : min (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref)
         + (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead
             (dep.host r) n).excess r)
@@ -2114,6 +2116,212 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
   exact unifiedWorld_playout_latency_err_of_est dep p r bRefCap bRefSpk k eCap eSpk
     (unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds k)) (st.excess r)
     hbCap hbSpk horigCap hslopeCap horigSpk hslopeSpk hclk_err ref n_tgt hsameReg hz_nn
+
+private theorem unifiedBaseTarget_nonneg (p : ProtocolParams ℝ) {t : ℝ} (ht : 0 ≤ t) :
+    0 ≤ unifiedBaseTarget p t := by
+  unfold unifiedBaseTarget
+  split_ifs
+  · exact ht
+  · exact le_rfl
+  · exact le_max_left _ _
+
+private theorem unifiedBaseTarget_lipschitz (p : ProtocolParams ℝ) (a b : ℝ) :
+    |unifiedBaseTarget p a - unifiedBaseTarget p b| ≤ |a - b| := by
+  unfold unifiedBaseTarget
+  split_ifs
+  · exact le_rfl
+  · simp [abs_nonneg]
+  · rw [max_comm 0, max_comm 0]
+    exact (abs_max_sub_max_le_abs _ _ 0).trans_eq (by ring_nf)
+
+/-- **Closed-loop remote-speaker playout liveness & direct-RTT latency bound for arbitrary weights
+(all 4 objective-weight quadrants):** removes the `c.latency = 0` restriction of
+`unifiedSolution_remote_plays_of_good`, proving non-muted playout AND direct-RTT physical latency
+tracking around the exact 4-quadrant optimal base latency
+`unifiedBaseTarget up.base (w.target n_tgt) + st.excess r` (covering all-6-nonzero weights and
+low-latency mode `c.tracking = 0 < c.latency`). -/
+theorem unifiedSolution_remote_plays_of_good_anyWeights [Fintype H] [DecidableEq H]
+    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ)
+    (hC : RemotePlayContract dep lookahead u) (p : UnifiedSpace H R)
+    {r : Fin R} (hrem : dep.host r ≠ dep.sender) {b n k ref bRefCap bRefSpk n_tgt : ℕ}
+    {eCap eSpk : DevEst ℝ} {info : SyncInfo R ℝ} {edges : List (H × H × EdgeEst ℝ)}
+    {t_sync R_sh α β ε_origCap ε_slopeCap ε_origSpk ε_slopeSpk : ℝ} :
+    let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+    let w := unifiedWorld dep p; let θ := extractHyper p.1; let ω := extractDyn p.2
+    let cfg := UnifiedConfig.ofDeployment dep
+    let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
+    let st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead (dep.host r) n
+    let cand := unifiedStepAskedCand dep lookahead c u adaptTime ermWindow w lookahead r n b k
+    let z := unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow w lookahead r n b k
+    let act := freshEdges up.base.adaptTime info.refTime edges
+    let Dc := (dep.devBlockSize none : ℝ) / dep.rate
+    let Ds := (dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate
+    let t_cap := PathSample.devTimeOf θ ω dep none 0 ((bRefCap : ℝ) * Dc)
+    let t_spk := PathSample.devTimeOf θ ω dep (some (dep.device r))
+      (PathSample.devStartTime ω (dep.device r)) ((bRefSpk : ℝ) * Ds)
+    let t_out := (w.speaker r).out k; let t_ref := w.source.capture ref
+    let t_tgt := w.source.capture n_tgt; let dt := |t_out - t_sync|
+    let Δc := |(ref : ℝ) / dep.rate - (bRefCap : ℝ) * Dc|
+    let Δs := |(k : ℝ) / dep.rate - (bRefSpk : ℝ) * Ds|
+    let ε_spk := ε_origSpk + ε_slopeSpk * Δs + devLinErr θ dep (some (dep.device r)) Δs
+    let ε_clk := 2 * (α * Real.sqrt (act.length : ℝ) * max up.base.rttFloor R_sh + (1 / 2) * ε_spk
+      + (β * Real.sqrt (act.length : ℝ) * max up.base.rttFloor R_sh)
+          * (Real.exp maxClockLogRate * dt)
+      + Real.exp maxClockLogRate * (2 * maxRelSkew ^ 2 * dt
+          + (hostWanderLip θ dep.sender + hostWanderLip θ (dep.host r)) * dt ^ 2))
+    let baseRef := unifiedBaseTarget up.base
+      (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref))
+    k ∈ (w.speaker r).block b → (σ.states w lookahead n).askedNext r = b →
+      earliest ((σ.states w lookahead n).toState.key w) ((σ.states w lookahead n).toState.due)
+        = some (.asked r b) →
+      (w.speaker r).asked b < (w.speaker r).out k →
+      eCap.refBlock = bRefCap → eSpk.refBlock = bRefSpk →
+      st.ready = true →
+      st.capRef = some (ref, eCap.readAt dep.rate Dc ref,
+        PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref)) →
+      (w.clock (dep.host r)).read ((w.speaker r).asked b) - st.capRefRx
+        ≤ (up.base.maxLat + 1) * physRateBound →
+      unifiedNextSpkEst dep lookahead c u adaptTime ermWindow w lookahead r n b = some eSpk →
+      st.sync = some info → info.refTime = (w.clock dep.sender).read t_sync →
+      info.off = (blindBlueSolve cfg up.base edges info.refTime (dep.host r)).1 →
+      info.slope = (blindBlueSolve cfg up.base edges info.refTime (dep.host r)).2 →
+      |info.slope| ≤ 1 / 2 → AntisymmEdges act →
+      (∀ v : H, Relation.ReflTransGen (fun u v => u ≠ v ∧ (edgeLookup act u v).isSome)
+        dep.sender v) →
+      (∃ e_sh, edgeLookup act dep.sender (dep.host r) = some e_sh ∧ e_sh.minRtt ≤ R_sh) →
+      0 ≤ α → 0 ≤ β →
+      (∀ u v e, (u, v, e) ∈ act → u ≠ v →
+        |e.offsetAt info.refTime - ((w.clock v).read t_sync - (w.clock u).read t_sync)|
+          ≤ α * max up.base.rttFloor e.minRtt) →
+      (∀ u v e, (u, v, e) ∈ act → u ≠ v →
+        |e.slope - (PathSample.hostLogRateAt θ ω v t_sync
+            - PathSample.hostLogRateAt θ ω u t_sync)| ≤ β * max up.base.rttFloor e.minRtt) →
+      |eCap.origin - (PathSample.hostReading θ ω dep.sender t_cap - (bRefCap : ℝ) * Dc)|
+        ≤ ε_origCap →
+      |eCap.devSlope - (PathSample.hostLogRateAt θ ω dep.sender t_cap
+          - PathSample.devLogRateAt θ ω dep none t_cap)| ≤ ε_slopeCap →
+      |eSpk.origin - (PathSample.hostReading θ ω (dep.host r) t_spk - (bRefSpk : ℝ) * Ds)|
+        ≤ ε_origSpk →
+      |eSpk.devSlope - (PathSample.hostLogRateAt θ ω (dep.host r) t_spk
+          - PathSample.devLogRateAt θ ω dep (some (dep.device r)) t_spk)| ≤ ε_slopeSpk →
+      PathSample.targetRegime θ (PathSample.captureAt θ ω dep ref)
+        = PathSample.targetRegime θ (PathSample.captureAt θ ω dep n_tgt) →
+      0 ≤ cand.1 → (ref : ℝ) ≤ cand.1 + (up.base.maxLat + 1) * dep.rate →
+      cand.1 ≤ (ref : ℝ) + (dep.devBlockSize none : ℝ) + (lookahead : ℕ) →
+      (∀ j : ℕ, |(j : ℝ) - cand.1| < (lookahead : ℕ) → InHeld st.held j) → 0 ≤ z →
+      baseRef + st.excess r ≤ up.base.maxLat →
+      (let rawTgt : ℕ → ℝ := fun j => (ref : ℝ) + (eSpk.readAt dep.rate Ds j
+          - unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds j)
+          - eCap.readAt dep.rate Dc ref - (baseRef + st.excess r)) * dep.rate
+        let first := ((w.speaker r).block b).head?.getD 0
+        let anchor : ℝ := match st.lastPlayed r with
+          | none => max 0 (rawTgt first)
+          | some (kLast, xLast) =>
+              if first = kLast + 1
+                ∧ decide ((ref : ℝ) ≤ xLast + 1 + u + (up.base.maxLat + 1) * dep.rate)
+              then xLast + 1 else max (xLast + 1 + u) (max 0 (rawTgt first))
+        |rawTgt k - (anchor + ((k : ℝ) - (first : ℝ)))| ≤ dep.rate / 2) →
+      σ.plays w lookahead r k = some cand.1 ∧ σ.plays w lookahead r k ≠ none
+        ∧ |(t_out - w.captured z) - (unifiedBaseTarget up.base (w.target n_tgt) + st.excess r)|
+            ≤ ε_spk + ε_clk + (ε_origCap + ε_slopeCap * Δc + devLinErr θ dep none Δc)
+              + targetDriftLip θ (PathSample.targetRegime θ t_ref) * |t_tgt - t_ref|
+              + (Real.exp maxClockLogRate - 1) * |t_out - t_ref|
+              + (Real.exp maxClockLogRate - 1) * |z - (ref : ℝ)| / dep.rate := by
+  intro σ w θ ω cfg up st cand z act Dc Ds t_cap t_spk t_out t_ref t_tgt dt Δc Δs ε_spk ε_clk
+    baseRef hk hb he hask hbCap hbSpk hready hcapRef hfresh hspkEst hsync href hoff_eq hslp_eq
+    hslp_bd hA hconn hdirect hα hβ hedge_off hedge_slp horigCap hslopeCap horigSpk hslopeSpk
+    hsameReg hcand_nn hage_lo hage_hi hheld hz_nn hlvl_le hunsat
+  have hplays := unifiedStepAsked_remote_plays_of_cand dep lookahead c u adaptTime ermWindow w
+    hk hb he hask hready hcapRef hfresh hcand_nn hage_lo hage_hi hheld
+  refine ⟨hplays, by rw [hplays]; simp, ?_⟩
+  have hrtt_pos : 0 < up.base.rttFloor := (hC.params_spec c adaptTime ermWindow).2.2.2.2.2.2.2.2.2.1
+  have hc := coversNonSender_of_deployment dep
+  have hoff_bb : |info.off - ((w.clock (dep.host r)).read t_sync
+      - (w.clock dep.sender).read t_sync)|
+      ≤ α * Real.sqrt (act.length : ℝ) * max up.base.rttFloor R_sh := by
+    rw [hoff_eq]; exact blindBlueSolve_offset_err_le_directRtt cfg up.base edges info.refTime hc
+      hrtt_pos hA hconn (φ := fun v => (w.clock v).read t_sync - (w.clock dep.sender).read t_sync)
+      (sub_self _) hα (fun u v e hm hne => by
+        simpa [sub_sub_sub_cancel_right] using hedge_off u v e hm hne) (Or.inr hdirect)
+  have hslp_bb : |info.slope - (PathSample.hostLogRateAt θ ω (dep.host r) t_sync
+      - PathSample.hostLogRateAt θ ω dep.sender t_sync)|
+      ≤ β * Real.sqrt (act.length : ℝ) * max up.base.rttFloor R_sh := by
+    rw [hslp_eq]; exact blindBlueSolve_slope_err_le_directRtt cfg up.base edges info.refTime hc
+      hrtt_pos hA hconn (δ := fun v => PathSample.hostLogRateAt θ ω v t_sync
+        - PathSample.hostLogRateAt θ ω dep.sender t_sync) (sub_self _) hβ (fun u v e hm hne => by
+          simpa [sub_sub_sub_cancel_right] using hedge_slp u v e hm hne) (Or.inr hdirect)
+  have hspk_err : |eSpk.readAt dep.rate Ds k - (w.clock (dep.host r)).read ((w.speaker r).out k)|
+      ≤ ε_spk := by
+    have hdh_s : PathSample.devHost dep (some (dep.device r)) = dep.host r := dep.device_host r
+    simpa [hbSpk, hdh_s, θ, ω, Ds, w, unifiedWorld, Sample.buildWorld, PathSample.buildWorld,
+      PathSample.outAt] using unifiedWorld_devReadAt_error θ ω (extractRegular p.1 p.2) dep
+      (some (dep.device r)) (PathSample.devStartTime ω (dep.device r)) eSpk k
+      (by simpa [hbSpk, hdh_s, θ, ω] using horigSpk) (by simpa [hbSpk, hdh_s, θ, ω] using hslopeSpk)
+  have hcap_err : |eCap.readAt dep.rate Dc ref - (w.clock dep.sender).read t_ref|
+      ≤ ε_origCap + ε_slopeCap * Δc + devLinErr θ dep none Δc := by
+    have hdh_c : PathSample.devHost dep none = dep.sender := rfl
+    simpa [hbCap, hdh_c, θ, ω, Dc, Δc, t_ref, w, unifiedWorld, Sample.buildWorld,
+      PathSample.buildWorld, PathSample.captureAt] using unifiedWorld_devReadAt_error θ ω
+      (extractRegular p.1 p.2) dep none 0 eCap ref
+      (by simpa [hbCap, hdh_c, θ, ω] using horigCap) (by simpa [hbCap, hdh_c, θ, ω] using hslopeCap)
+  have hclk_err := unifiedOffsetFromSender_err_le dep p hrem st info hsync t_sync
+    ((w.speaker r).out k) (eSpk.readAt dep.rate Ds k) href hoff_bb hslp_bb hslp_bd hspk_err
+  have hmax_eq : max 0 (baseRef + st.excess r) = baseRef + st.excess r :=
+    max_eq_right (add_nonneg
+      (unifiedBaseTarget_nonneg up.base
+        (mul_pos (PathSample.logNorm_pos _ _ _) (Real.exp_pos _)).le)
+      (unifiedHostStateAt_excess_bounds dep lookahead c u adaptTime ermWindow w lookahead
+        (dep.host r) n r).1)
+  have hz_eq : z = (ref : ℝ) + (eSpk.readAt dep.rate Ds k
+      - unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds k)
+      - eCap.readAt dep.rate Dc ref - (baseRef + st.excess r)) * dep.rate := by
+    have houtDur : cfg.outBlockDur r = Ds := by
+      unfold UnifiedConfig.outBlockDur UnifiedConfig.outBlock cfg UnifiedConfig.ofDeployment Ds
+      rw [Nat.max_eq_right (dep.devBlockSize_pos (some (dep.device r)))]
+    dsimp only [z]; unfold unifiedStepAskedTargetAt unifiedAskedTarget unifiedAskedTargetK
+    unfold unifiedNextSpkEst at hspkEst
+    simp only [show w.host r = dep.host r from rfl] at hspkEst ⊢
+    dsimp only [st, up, cfg, baseRef] at hcapRef houtDur hmax_eq hlvl_le hunsat ⊢
+    rw [hcapRef, hspkEst, houtDur]; dsimp only
+    unfold unifiedClampBlockTarget; dsimp only
+    have hrate_eq : (UnifiedConfig.ofDeployment dep).rate = dep.rate := rfl
+    have hu_eq :
+        (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.speedBound = u := rfl
+    have hmin_eq : min (unifiedBaseTarget
+          (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+          (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref))
+        + (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead
+            (dep.host r) n).excess r)
+        (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat
+      = unifiedBaseTarget (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+          (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref))
+        + (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead
+            (dep.host r) n).excess r := min_eq_left hlvl_le
+    simp only [hrate_eq, hu_eq, hmin_eq, hmax_eq]
+    have hb := abs_le.mp hunsat
+    cases hlp : (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead
+        (dep.host r) n).lastPlayed r with
+    | none =>
+        rw [hlp] at hb; dsimp only at hb ⊢
+        rw [min_eq_right (by linarith), max_eq_right (by linarith)]
+    | some lp =>
+        rcases lp with ⟨kLast, xLast⟩
+        rw [hlp] at hb; dsimp only at hb ⊢
+        split_ifs at hb ⊢ <;> rw [min_eq_right (by linarith), max_eq_right (by linarith)]
+  have htgt_err : |baseRef - unifiedBaseTarget up.base (w.target n_tgt)|
+      ≤ targetDriftLip θ (PathSample.targetRegime θ t_ref) * |t_tgt - t_ref| := by
+    have h1 := unifiedBaseTarget_lipschitz up.base
+      (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref)) (w.target n_tgt)
+    have h2 := unifiedWorld_targetLatency_drift_le θ ω (extractRegular p.1 p.2) hsameReg
+    rw [abs_sub_comm] at h2
+    refine h1.trans ?_
+    simpa [t_ref, t_tgt, w, unifiedWorld, Sample.buildWorld, PathSample.buildWorld] using h2
+  rw [hz_eq] at hz_nn ⊢
+  exact unifiedAskedTarget_latency_err_le dep p (dep.host r) ref t_out
+    (eCap.readAt dep.rate Dc ref) (eSpk.readAt dep.rate Ds k)
+    (unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds k))
+    baseRef (unifiedBaseTarget up.base (w.target n_tgt)) (st.excess r)
+    hz_nn hspk_err hclk_err hcap_err htgt_err
 
 end RemotePlayLiveness
 
