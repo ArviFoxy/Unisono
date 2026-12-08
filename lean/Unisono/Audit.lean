@@ -213,6 +213,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTransportBound
 public import Unisono.Solutions.Adaptive.UnifiedBaselineBounds
 public import Unisono.Solutions.Adaptive.UnifiedTailBound
 public import Unisono.Solutions.Adaptive.UnifiedNoArqBound
+public import Unisono.Solutions.Adaptive.UnifiedStarBound
 public import Unisono.Solutions.Adaptive.UnifiedCondLaw
 public import Unisono.Solutions.Adaptive.UnifiedOptimal
 public import Unisono.Spec.MoreInMessages
@@ -8000,3 +8001,43 @@ info: 'Unisono.Solutions.Adaptive.Unified.unifiedWorld_four_regimes_pos' depends
 -/
 #guard_msgs in
 #print axioms Unisono.Solutions.Adaptive.Unified.unifiedWorld_four_regimes_pos
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.cond_star_longRun_gaugeAsym_lower' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.cond_star_longRun_gaugeAsym_lower
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_star_longRun_gaugeAsym_lower' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_star_longRun_gaugeAsym_lower
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_star_floor_strictly_gt_peer_floor' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_star_floor_strictly_gt_peer_floor
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedStarGaugeFloor_le_leastExpectedCost' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedStarGaugeFloor_le_leastExpectedCost
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedStarGaugeFloor_strictly_gt_peer_sup' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedStarGaugeFloor_strictly_gt_peer_sup

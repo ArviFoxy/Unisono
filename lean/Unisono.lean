@@ -213,6 +213,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTransportBound
 public import Unisono.Solutions.Adaptive.UnifiedBaselineBounds
 public import Unisono.Solutions.Adaptive.UnifiedTailBound
 public import Unisono.Solutions.Adaptive.UnifiedNoArqBound
+public import Unisono.Solutions.Adaptive.UnifiedStarBound
 public import Unisono.Solutions.Adaptive.UnifiedCondLaw
 public import Unisono.Solutions.Adaptive.UnifiedOptimal
 public import Unisono.Spec.MoreInMessages
