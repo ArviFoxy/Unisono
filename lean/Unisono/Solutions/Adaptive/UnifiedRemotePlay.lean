@@ -316,7 +316,7 @@ theorem exactGraphBlue_energy_le [Fintype H] [DecidableEq H] {nonSender : List H
       have hw : 0 ≤ W e := hw0 e.1 e.2; nlinarith [sq_nonneg ((err e.2 - err e.1) - δ e)]
   linarith
 
-private theorem blindBlue_directRtt_core [Fintype H] [DecidableEq H]
+private theorem blindBlue_pairRtt_core [Fintype H] [DecidableEq H]
     (cfg : UnifiedConfig H R ℝ) (p : ProtocolParams ℝ) (edges : List (H × H × EdgeEst ℝ))
     (now : ℝ) (hc : CoversNonSender cfg.remotes cfg.sender) (hrtt : 0 < p.rttFloor)
     (hA : AntisymmEdges (freshEdges p.adaptTime now edges))
@@ -327,17 +327,17 @@ private theorem blindBlue_directRtt_core [Fintype H] [DecidableEq H]
     {φ : H → ℝ} (hφ0 : φ cfg.sender = 0) {α : ℝ} (hα : 0 ≤ α)
     (hedge : ∀ u v e, (u, v, e) ∈ freshEdges p.adaptTime now edges → u ≠ v →
       |valOf e - (φ v - φ u)| ≤ α * max p.rttFloor e.minRtt)
-    {h : H} {R_sh : ℝ}
-    (hdirect : h = cfg.sender ∨ ∃ e_sh,
-      edgeLookup (freshEdges p.adaptTime now edges) cfg.sender h = some e_sh
-        ∧ e_sh.minRtt ≤ R_sh) :
+    {h₁ h₂ : H} {R_12 : ℝ}
+    (hpair : h₁ = h₂ ∨ ∃ e_12,
+      edgeLookup (freshEdges p.adaptTime now edges) h₁ h₂ = some e_12 ∧ e_12.minRtt ≤ R_12) :
     let active := freshEdges p.adaptTime now edges
     let w : H → H → ℝ := fun u v =>
       if u = v then 0 else ((edgeLookup active u v).map fun e =>
         measuredEdgeWeight p.rttFloor e.minRtt).getD 0
     let a : H → H → ℝ := fun u v => ((edgeLookup active u v).map valOf).getD 0
-    |exactGraphBlue cfg.remotes cfg.sender w a h - φ h|
-      ≤ α * Real.sqrt (active.length : ℝ) * max p.rttFloor R_sh := by
+    |(exactGraphBlue cfg.remotes cfg.sender w a h₂ - exactGraphBlue cfg.remotes cfg.sender w a h₁)
+        - (φ h₂ - φ h₁)|
+      ≤ α * Real.sqrt (active.length : ℝ) * max p.rttFloor R_12 := by
   intro active w a
   have hw0 : ∀ u v, 0 ≤ w u v := blindBlueSolve_weight_nonneg p edges now hrtt
   have hw_conn : ∀ v : H, Relation.ReflTransGen (fun u v => 0 < w u v ∨ 0 < w v u) cfg.sender v :=
@@ -346,14 +346,11 @@ private theorem blindBlue_directRtt_core [Fintype H] [DecidableEq H]
       refine Relation.ReflTransGen.head (Or.inl ?_) ih
       simp only [w, active, hne, ↓reduceIte, he, Option.map_some, Option.getD_some]
       exact measuredEdgeWeight_pos hrtt e.minRtt
-  have hmax_pos : 0 < max p.rttFloor R_sh := lt_of_lt_of_le hrtt (le_max_left _ _)
-  by_cases hh : h = cfg.sender
-  · subst hh
-    rw [(exactGraphBlue_spec hc (fun u v _ => hw0 u v) hw_conn a).1, hφ0, sub_self, abs_zero]
-    positivity
-  · obtain ⟨e_sh, hsh, hR_sh⟩ := hdirect.resolve_left hh
+  have hmax_pos : 0 < max p.rttFloor R_12 := lt_of_lt_of_le hrtt (le_max_left _ _)
+  by_cases hh : h₁ = h₂
+  · subst hh; simp only [sub_self, abs_zero]; positivity
+  · obtain ⟨e_12, h12, hR_12⟩ := hpair.resolve_left hh
     set x := exactGraphBlue cfg.remotes cfg.sender w a
-    have hx0 : x cfg.sender = 0 := (exactGraphBlue_spec hc (fun u v _ => hw0 u v) hw_conn a).1
     have henergy := exactGraphBlue_energy_le hc hw0 hw_conn a hφ0
     let S : Finset (H × H) := Finset.univ.filter fun e =>
       e.1 ≠ e.2 ∧ (edgeLookup active e.1 e.2).isSome
@@ -396,35 +393,127 @@ private theorem blindBlue_directRtt_core [Fintype H] [DecidableEq H]
       · rw [Finset.sum_const, nsmul_eq_mul]
         have : (S.card : ℝ) ≤ 2 * (active.length : ℝ) := by exact_mod_cast hS_card
         nlinarith [sq_nonneg α]
-    have hw_sh : w cfg.sender h = measuredEdgeWeight p.rttFloor e_sh.minRtt := by
-      simp [w, active, Ne.symm hh, hsh]
-    have hw_hs : w h cfg.sender = measuredEdgeWeight p.rttFloor e_sh.minRtt := by
-      have hswap := edgeLookup_swap_of_antisymm hA (Ne.symm hh); rw [hsh] at hswap
-      simp [w, active, hh, hswap, EdgeEst.reverse]
-    have hlhs_ge : 2 * measuredEdgeWeight p.rttFloor R_sh * (x h - φ h) ^ 2
+    have hw_12 : w h₁ h₂ = measuredEdgeWeight p.rttFloor e_12.minRtt := by
+      simp [w, active, hh, h12]
+    have hw_21 : w h₂ h₁ = measuredEdgeWeight p.rttFloor e_12.minRtt := by
+      have hswap := edgeLookup_swap_of_antisymm hA hh; rw [h12] at hswap
+      simp [w, active, Ne.symm hh, hswap, EdgeEst.reverse]
+    have hlhs_ge : 2 * measuredEdgeWeight p.rttFloor R_12
+          * ((x h₂ - x h₁) - (φ h₂ - φ h₁)) ^ 2
         ≤ ∑ e : H × H, w e.1 e.2 * ((x e.2 - φ e.2) - (x e.1 - φ e.1)) ^ 2 := by
       have hsum_ge := Finset.sum_le_sum_of_subset_of_nonneg
         (f := fun e : H × H => w e.1 e.2 * ((x e.2 - φ e.2) - (x e.1 - φ e.1)) ^ 2)
-        (Finset.subset_univ ({(cfg.sender, h), (h, cfg.sender)} : Finset (H × H)))
+        (Finset.subset_univ ({(h₁, h₂), (h₂, h₁)} : Finset (H × H)))
         fun e _ _ => mul_nonneg (hw0 e.1 e.2) (sq_nonneg _)
-      rw [Finset.sum_pair (fun heq => hh (congrArg Prod.fst heq).symm),
-        show w cfg.sender h * ((x h - φ h) - (x cfg.sender - φ cfg.sender)) ^ 2 + w h cfg.sender
-          * ((x cfg.sender - φ cfg.sender) - (x h - φ h)) ^ 2
-        = 2 * measuredEdgeWeight p.rttFloor e_sh.minRtt * (x h - φ h) ^ 2 by
-          rw [hw_sh, hw_hs, hx0, hφ0]; ring] at hsum_ge
+      rw [Finset.sum_pair (fun heq => hh (congrArg Prod.fst heq)),
+        show w h₁ h₂ * ((x h₂ - φ h₂) - (x h₁ - φ h₁)) ^ 2
+            + w h₂ h₁ * ((x h₁ - φ h₁) - (x h₂ - φ h₂)) ^ 2
+          = 2 * measuredEdgeWeight p.rttFloor e_12.minRtt
+              * ((x h₂ - x h₁) - (φ h₂ - φ h₁)) ^ 2 by
+          rw [hw_12, hw_21]; ring] at hsum_ge
       exact (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left
-        (measuredEdgeWeight_antitone hrtt hR_sh) zero_le_two) (sq_nonneg _)).trans hsum_ge
+        (measuredEdgeWeight_antitone hrtt hR_12) zero_le_two) (sq_nonneg _)).trans hsum_ge
     refine abs_le_of_sq_le_sq ?_ (by positivity)
     have hcomb := hlhs_ge.trans (henergy.trans hrhs_le)
     unfold measuredEdgeWeight at hcomb
-    have h2 := mul_le_mul_of_nonneg_left (show (1 / (max p.rttFloor R_sh * max p.rttFloor R_sh))
-      * (x h - φ h) ^ 2 ≤ (active.length : ℝ) * α ^ 2 by linarith) (mul_pos hmax_pos hmax_pos).le
-    rwa [show (max p.rttFloor R_sh * max p.rttFloor R_sh)
-          * ((1 / (max p.rttFloor R_sh * max p.rttFloor R_sh)) * (x h - φ h) ^ 2)
-        = (x h - φ h) ^ 2 by field_simp [hmax_pos.ne'],
-      show (max p.rttFloor R_sh * max p.rttFloor R_sh) * ((active.length : ℝ) * α ^ 2)
-        = (α * Real.sqrt (active.length : ℝ) * max p.rttFloor R_sh) ^ 2 by
+    have h2 := mul_le_mul_of_nonneg_left (show (1 / (max p.rttFloor R_12 * max p.rttFloor R_12))
+      * ((x h₂ - x h₁) - (φ h₂ - φ h₁)) ^ 2 ≤ (active.length : ℝ) * α ^ 2 by linarith)
+      (mul_pos hmax_pos hmax_pos).le
+    rwa [show (max p.rttFloor R_12 * max p.rttFloor R_12)
+          * ((1 / (max p.rttFloor R_12 * max p.rttFloor R_12))
+              * ((x h₂ - x h₁) - (φ h₂ - φ h₁)) ^ 2)
+        = ((x h₂ - x h₁) - (φ h₂ - φ h₁)) ^ 2 by field_simp [hmax_pos.ne'],
+      show (max p.rttFloor R_12 * max p.rttFloor R_12) * ((active.length : ℝ) * α ^ 2)
+        = (α * Real.sqrt (active.length : ℝ) * max p.rttFloor R_12) ^ 2 by
           rw [mul_pow, mul_pow, Real.sq_sqrt (Nat.cast_nonneg _)]; ring] at h2
+
+private theorem blindBlue_directRtt_core [Fintype H] [DecidableEq H]
+    (cfg : UnifiedConfig H R ℝ) (p : ProtocolParams ℝ) (edges : List (H × H × EdgeEst ℝ))
+    (now : ℝ) (hc : CoversNonSender cfg.remotes cfg.sender) (hrtt : 0 < p.rttFloor)
+    (hA : AntisymmEdges (freshEdges p.adaptTime now edges))
+    (hconn : ∀ v : H, Relation.ReflTransGen
+      (fun u v => u ≠ v ∧ (edgeLookup (freshEdges p.adaptTime now edges) u v).isSome)
+      cfg.sender v)
+    (valOf : EdgeEst ℝ → ℝ) (hval_rev : ∀ e : EdgeEst ℝ, valOf e.reverse = -valOf e)
+    {φ : H → ℝ} (hφ0 : φ cfg.sender = 0) {α : ℝ} (hα : 0 ≤ α)
+    (hedge : ∀ u v e, (u, v, e) ∈ freshEdges p.adaptTime now edges → u ≠ v →
+      |valOf e - (φ v - φ u)| ≤ α * max p.rttFloor e.minRtt)
+    {h : H} {R_sh : ℝ}
+    (hdirect : h = cfg.sender ∨ ∃ e_sh,
+      edgeLookup (freshEdges p.adaptTime now edges) cfg.sender h = some e_sh
+        ∧ e_sh.minRtt ≤ R_sh) :
+    let active := freshEdges p.adaptTime now edges
+    let w : H → H → ℝ := fun u v =>
+      if u = v then 0 else ((edgeLookup active u v).map fun e =>
+        measuredEdgeWeight p.rttFloor e.minRtt).getD 0
+    let a : H → H → ℝ := fun u v => ((edgeLookup active u v).map valOf).getD 0
+    |exactGraphBlue cfg.remotes cfg.sender w a h - φ h|
+      ≤ α * Real.sqrt (active.length : ℝ) * max p.rttFloor R_sh := by
+  intro active w a
+  have hw0 : ∀ u v, 0 ≤ w u v := blindBlueSolve_weight_nonneg p edges now hrtt
+  have hw_conn : ∀ v : H, Relation.ReflTransGen (fun u v => 0 < w u v ∨ 0 < w v u) cfg.sender v :=
+    fun v => (hconn v).head_induction_on Relation.ReflTransGen.refl fun hstep _ ih => by
+      obtain ⟨hne, hsome⟩ := hstep; obtain ⟨e, he⟩ := Option.isSome_iff_exists.mp hsome
+      refine Relation.ReflTransGen.head (Or.inl ?_) ih
+      simp only [w, active, hne, ↓reduceIte, he, Option.map_some, Option.getD_some]
+      exact measuredEdgeWeight_pos hrtt e.minRtt
+  have hx0 : exactGraphBlue cfg.remotes cfg.sender w a cfg.sender = 0 :=
+    (exactGraphBlue_spec hc (fun u v _ => hw0 u v) hw_conn a).1
+  have hpair := blindBlue_pairRtt_core cfg p edges now hc hrtt hA hconn valOf hval_rev hφ0 hα hedge
+    (h₁ := cfg.sender) (h₂ := h) (R_12 := R_sh) (hdirect.imp Eq.symm id)
+  change |(exactGraphBlue cfg.remotes cfg.sender w a h
+      - exactGraphBlue cfg.remotes cfg.sender w a cfg.sender) - (φ h - φ cfg.sender)|
+    ≤ α * Real.sqrt (active.length : ℝ) * max p.rttFloor R_sh at hpair
+  rwa [hx0, hφ0, sub_zero, sub_zero] at hpair
+
+/-- **Grounded-Laplacian peer-RTT relative offset error bound
+(`blindBlueSolve_rel_offset_err_le_peerRtt`):** bounds the relative clock-offset error between
+ANY two peer hosts `h₁, h₂` directly by `α * √|E| * max p.rttFloor R_12`, depending strictly on
+their peer-link RTT `R_12` (zero dependence on wireless sender-to-speaker RTT!). -/
+theorem blindBlueSolve_rel_offset_err_le_peerRtt [Fintype H] [DecidableEq H]
+    (cfg : UnifiedConfig H R ℝ) (p : ProtocolParams ℝ) (edges : List (H × H × EdgeEst ℝ))
+    (now : ℝ) (hc : CoversNonSender cfg.remotes cfg.sender) (hrtt : 0 < p.rttFloor)
+    (hA : AntisymmEdges (freshEdges p.adaptTime now edges))
+    (hconn : ∀ v : H, Relation.ReflTransGen
+      (fun u v => u ≠ v ∧ (edgeLookup (freshEdges p.adaptTime now edges) u v).isSome)
+      cfg.sender v)
+    {φ : H → ℝ} (hφ0 : φ cfg.sender = 0) {α : ℝ} (hα : 0 ≤ α)
+    (hedge : ∀ u v e, (u, v, e) ∈ freshEdges p.adaptTime now edges → u ≠ v →
+      |e.offsetAt now - (φ v - φ u)| ≤ α * max p.rttFloor e.minRtt)
+    {h₁ h₂ : H} {R_12 : ℝ}
+    (hpair : h₁ = h₂ ∨ ∃ e_12,
+      edgeLookup (freshEdges p.adaptTime now edges) h₁ h₂ = some e_12 ∧ e_12.minRtt ≤ R_12) :
+    |((blindBlueSolve cfg p edges now h₂).1 - (blindBlueSolve cfg p edges now h₁).1)
+        - (φ h₂ - φ h₁)|
+      ≤ α * Real.sqrt ((freshEdges p.adaptTime now edges).length : ℝ)
+          * max p.rttFloor R_12 := by
+  rw [blindBlueSolve_fst_eq, blindBlueSolve_fst_eq]
+  exact blindBlue_pairRtt_core cfg p edges now hc hrtt hA hconn
+    (fun e => e.offsetAt now) (fun e => edgeEst_reverse_offsetAt e now) hφ0 hα hedge hpair
+
+/-- **Grounded-Laplacian peer-RTT relative slope error bound
+(`blindBlueSolve_rel_slope_err_le_peerRtt`):** matching bound for relative clock slope between
+any two peer hosts `h₁, h₂`. -/
+theorem blindBlueSolve_rel_slope_err_le_peerRtt [Fintype H] [DecidableEq H]
+    (cfg : UnifiedConfig H R ℝ) (p : ProtocolParams ℝ) (edges : List (H × H × EdgeEst ℝ))
+    (now : ℝ) (hc : CoversNonSender cfg.remotes cfg.sender) (hrtt : 0 < p.rttFloor)
+    (hA : AntisymmEdges (freshEdges p.adaptTime now edges))
+    (hconn : ∀ v : H, Relation.ReflTransGen
+      (fun u v => u ≠ v ∧ (edgeLookup (freshEdges p.adaptTime now edges) u v).isSome)
+      cfg.sender v)
+    {δ : H → ℝ} (hδ0 : δ cfg.sender = 0) {β : ℝ} (hβ : 0 ≤ β)
+    (hedge : ∀ u v e, (u, v, e) ∈ freshEdges p.adaptTime now edges → u ≠ v →
+      |e.slope - (δ v - δ u)| ≤ β * max p.rttFloor e.minRtt)
+    {h₁ h₂ : H} {R_12 : ℝ}
+    (hpair : h₁ = h₂ ∨ ∃ e_12,
+      edgeLookup (freshEdges p.adaptTime now edges) h₁ h₂ = some e_12 ∧ e_12.minRtt ≤ R_12) :
+    |((blindBlueSolve cfg p edges now h₂).2 - (blindBlueSolve cfg p edges now h₁).2)
+        - (δ h₂ - δ h₁)|
+      ≤ β * Real.sqrt ((freshEdges p.adaptTime now edges).length : ℝ)
+          * max p.rttFloor R_12 := by
+  rw [blindBlueSolve_snd_eq, blindBlueSolve_snd_eq]
+  exact blindBlue_pairRtt_core cfg p edges now hc hrtt hA hconn
+    EdgeEst.slope (fun _ => rfl) hδ0 hβ hedge hpair
 
 /-- **Grounded-Laplacian direct-RTT offset error bound (`blindBlueSolve_offset_err_le_directRtt`):**
 bounds host `h`'s clock-offset error by `α * √|E| * max p.rttFloor R_sh`, depending strictly on
