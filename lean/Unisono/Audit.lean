@@ -192,6 +192,29 @@ public import Unisono.Spec.Models.StreamingLevelBridge
 public import Unisono.Spec.Models.StreamingLevelLower
 public import Unisono.Spec.Models.StreamingEndToEndObs
 public import Unisono.Spec.Models.StreamingEndToEndLower
+public import Unisono.Spec.Models.UnifiedProcesses
+public import Unisono.Spec.Models.UnifiedWorld
+public import Unisono.Spec.Models.UnifiedWorldLaws
+public import Unisono.Spec.Models.UnifiedWorldLower
+public import Unisono.Spec.Models.UnifiedWorldGauge
+public import Unisono.Solutions.Adaptive.UnifiedAlgorithm
+public import Unisono.Solutions.Adaptive.UnifiedInvariants
+public import Unisono.Solutions.Adaptive.UnifiedEstBound
+public import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
+public import Unisono.Solutions.Adaptive.UnifiedErmBound
+public import Unisono.Solutions.Adaptive.UnifiedEstProb
+public import Unisono.Solutions.Adaptive.UnifiedMeasurable
+public import Unisono.Solutions.Adaptive.UnifiedBaselines
+public import Unisono.Solutions.Adaptive.UnifiedRegimes
+public import Unisono.Solutions.Adaptive.UnifiedCostBridge
+public import Unisono.Solutions.Adaptive.UnifiedRunState
+public import Unisono.Solutions.Adaptive.UnifiedEstRun
+public import Unisono.Solutions.Adaptive.UnifiedTransportBound
+public import Unisono.Solutions.Adaptive.UnifiedBaselineBounds
+public import Unisono.Solutions.Adaptive.UnifiedTailBound
+public import Unisono.Solutions.Adaptive.UnifiedNoArqBound
+public import Unisono.Solutions.Adaptive.UnifiedCondLaw
+public import Unisono.Solutions.Adaptive.UnifiedOptimal
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Optimality
@@ -7707,3 +7730,273 @@ info: 'Unisono.Spec.StreamingWorld.Compared.end_to_end_combined_lower_bound' dep
 -/
 #guard_msgs in
 #print axioms Unisono.Spec.StreamingWorld.Compared.end_to_end_combined_lower_bound
+
+/-! ## Unified hierarchical Bayesian world (`UnifiedWorld`) and adaptive solution -/
+
+/-- info: 'Unisono.Spec.UnifiedWorld.exists_unifiedWorld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.UnifiedWorld.exists_unifiedWorld
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld
+
+/--
+info: 'Unisono.Spec.UnifiedWorld.unified_silence_leastExpectedCost_ge' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Spec.UnifiedWorld.unified_silence_leastExpectedCost_ge
+
+/-- info: 'Unisono.Spec.UnifiedWorld.unifiedNonGaugeFloor_pos' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.UnifiedWorld.unifiedNonGaugeFloor_pos
+
+/--
+info: 'Unisono.Spec.UnifiedWorld.unifiedNonGaugeFloor_le_leastExpectedCost' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Spec.UnifiedWorld.unifiedNonGaugeFloor_le_leastExpectedCost
+
+/--
+info: 'Unisono.Spec.UnifiedWorld.UnifiedCompared.nonGaugeFloor_le_leastExpectedCost' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Spec.UnifiedWorld.UnifiedCompared.nonGaugeFloor_le_leastExpectedCost
+
+/-- info: 'Unisono.Spec.UnifiedWorld.unified_longRun_gaugeAsym_lower' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Spec.UnifiedWorld.unified_longRun_gaugeAsym_lower
+
+/--
+info: 'Unisono.Spec.UnifiedWorld.unified_longRun_gaugeAsym_floor_pos' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Spec.UnifiedWorld.unified_longRun_gaugeAsym_floor_pos
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_unifiedCompared' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_unifiedCompared
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_latency_bounds' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_latency_bounds
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_avgExpectedCost_le' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_avgExpectedCost_le
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_avgExpectedCost_lt_top' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_avgExpectedCost_lt_top
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_indep_pktLoss_mdsFec_arq_le' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_indep_pktLoss_mdsFec_arq_le
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.mdsFec_arq_strictly_beats_noArq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.mdsFec_arq_strictly_beats_noArq
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.mdsFec_arq_strictly_beats_noFec' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.mdsFec_arq_strictly_beats_noFec
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_targetBlind_leastExpectedCost_ge' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_targetBlind_leastExpectedCost_ge
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_fixedDelay_leastExpectedCost_ge' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_fixedDelay_leastExpectedCost_ge
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_noArq_outage_missed_lower_bound' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_noArq_outage_missed_lower_bound
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_fixedDelay_noArq_missed_lower_bound' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_fixedDelay_noArq_missed_lower_bound
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.star_coded_plays_eq_of_peerSplit_change' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.star_coded_plays_eq_of_peerSplit_change
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedGaugeFloor_le_leastExpectedCost' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedGaugeFloor_le_leastExpectedCost
+
+/-- info: 'Unisono.Solutions.Adaptive.Unified.unifiedBayesFloor_pos' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedBayesFloor_pos
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedBayesFloor_le_leastExpectedCost' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedBayesFloor_le_leastExpectedCost
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_avgExpectedCost_le_of_muteRate' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_avgExpectedCost_le_of_muteRate
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_strictly_beats_silence_of_muteRate' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_strictly_beats_silence_of_muteRate
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_nonTrivial_optimal_refutes_silence' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_nonTrivial_optimal_refutes_silence
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_sum_missedAt_le_of_gaps' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_sum_missedAt_le_of_gaps
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_unifiedOptimalWithin' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_unifiedOptimalWithin
+
+/-- info: 'Unisono.Solutions.Adaptive.Unified.ae_longRun_targetSq_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.ae_longRun_targetSq_le
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_cond_avgExpectedCost_le_ae' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_cond_avgExpectedCost_le_ae
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_unifiedConditionalOptimalWithin' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_unifiedConditionalOptimalWithin
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_cond_avgExpectedCost_le_of_muteRate_ae
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_cond_silence_leastExpectedCost_ge' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_cond_silence_leastExpectedCost_ge
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_cond_nonTrivial_optimal_refutes_silence' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_cond_nonTrivial_optimal_refutes_silence
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_all_baseline_lower_bounds' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_all_baseline_lower_bounds
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedWorld_four_regimes_pos' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedWorld_four_regimes_pos
