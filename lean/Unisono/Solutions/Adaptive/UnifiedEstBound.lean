@@ -228,6 +228,49 @@ private theorem bestSlopeCand_spec {cands : List (ℝ × ℝ × ℝ)} {b : ℝ �
         · exact hx
         · exact hxs c hc'
 
+private theorem bestSlopeCandPen_spec {pen : ℝ} {xs : List (ℝ × ℝ × ℝ)} {b : ℝ × ℝ × ℝ}
+    (hb : bestSlopeCandPen pen xs = some b) :
+    b ∈ xs ∧ ∀ c ∈ xs, slopeCandScore pen c ≤ slopeCandScore pen b := by
+  cases xs with
+  | nil => simp [bestSlopeCandPen] at hb
+  | cons x xs =>
+      simp only [bestSlopeCandPen, Option.some.injEq] at hb
+      have key : ∀ (l : List (ℝ × ℝ × ℝ)) (acc : ℝ × ℝ × ℝ),
+          let r := l.foldl (fun best cur =>
+            if slopeCandScore pen best < slopeCandScore pen cur then cur else best) acc
+          (r = acc ∨ r ∈ l) ∧ slopeCandScore pen acc ≤ slopeCandScore pen r
+            ∧ ∀ c ∈ l, slopeCandScore pen c ≤ slopeCandScore pen r := by
+        intro l
+        induction l with
+        | nil => intro acc; exact ⟨Or.inl rfl, le_rfl, fun _ h => absurd h List.not_mem_nil⟩
+        | cons y ys ih =>
+            intro acc
+            dsimp only [List.foldl_cons]
+            set acc' := if slopeCandScore pen acc < slopeCandScore pen y then y else acc
+            obtain ⟨hmem, hacc', hall⟩ := ih acc'
+            have hle_acc : slopeCandScore pen acc ≤ slopeCandScore pen acc' := by
+              dsimp only [acc']; split_ifs with h <;> linarith
+            have hle_y : slopeCandScore pen y ≤ slopeCandScore pen acc' := by
+              dsimp only [acc']; split_ifs with h <;> linarith
+            refine ⟨?_, hle_acc.trans hacc', fun c hc => ?_⟩
+            · rcases hmem with h | h
+              · rw [h]; dsimp only [acc']; split_ifs
+                · exact Or.inr List.mem_cons_self
+                · exact Or.inl rfl
+              · exact Or.inr (List.mem_cons_of_mem _ h)
+            · rcases List.mem_cons.mp hc with rfl | hcy
+              · exact hle_y.trans hacc'
+              · exact hall c hcy
+      obtain ⟨hmem, hx, hxs⟩ := key xs x
+      rw [hb] at hmem hx hxs
+      refine ⟨?_, fun c hc => ?_⟩
+      · rcases hmem with rfl | h
+        · exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ h
+      · rcases List.mem_cons.mp hc with rfl | hc'
+        · exact hx
+        · exact hxs c hc'
+
 private theorem evalSlopeCand_spec {now s : ℝ} {recent : List (EdgeObs ℝ)}
     {rttEst offEst sEst : ℝ} (he : evalSlopeCand now recent s = some (rttEst, offEst, sEst)) :
     sEst = s ∧ ∃ fN bN, fN ∈ recent ∧ bN ∈ recent ∧ fN.sendTime ≤ now ∧ bN.recvTime ≤ now
@@ -306,10 +349,10 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
       ∧ x.recvTime - x.replySendTime ≤ -off₀ - δ * (x.recvTime - now) + d_b0 + ε_j) :
     ∃ e, driftCompOneWayEst maxReplyLag rttFloor now tCut xs = some e
       ∧ e.refTime = now
-      ∧ |e.slope - δ| ≤ 1 / 20000 + 4 * (ε_j + ε_w) / W
-      ∧ |e.off - (off₀ + (d_f0 - d_b0) / 2)| ≤ W / 20000 + 5 * (ε_j + ε_w)
-      ∧ (rttFloor ≤ d_f0 + d_b0 - W / 40000 - 2 * ε_w →
-          |e.minRtt - (d_f0 + d_b0)| ≤ W / 40000 + 2 * (ε_j + ε_w)) := by
+      ∧ |e.slope - δ| ≤ 1 / 12000 + 6 * (ε_j + ε_w) / W
+      ∧ |e.off - (off₀ + (d_f0 - d_b0) / 2)| ≤ W / 12000 + 7 * (ε_j + ε_w)
+      ∧ (rttFloor ≤ d_f0 + d_b0 - W / 20000 - 3 * (ε_j + ε_w) →
+          |e.minRtt - (d_f0 + d_b0)| ≤ W / 20000 + 3 * (ε_j + ε_w)) := by
   set valid := validExchanges maxReplyLag xs
   set recent := valid.filter fun x => decide (tCut ≤ x.sendTime)
   have hrecent_ne : recent ≠ [] := by
@@ -320,10 +363,14 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
   have hle_now : ∀ x ∈ recent, x.sendTime ≤ now ∧ x.recvTime ≤ now :=
     fun x hx => ⟨(hrecent_time x hx).2.1, (hrecent_time x hx).2.2.2⟩
   obtain ⟨rtt₀, off₀', hcand₀⟩ := evalSlopeCand_isSome (s := s₀) hrecent_ne hle_now
-  have hmem₀ : (rtt₀, off₀', s₀) ∈ slopeGrid.filterMap (evalSlopeCand now recent) :=
-    List.mem_filterMap.mpr ⟨s₀, hs₀_mem, hcand₀⟩
-  have hcands_ne : slopeGrid.filterMap (evalSlopeCand now recent) ≠ [] :=
+  set allSlopes : List ℝ := slopeGrid ++ pairSlopeKnots recent
+  have hmem₀ : (rtt₀, off₀', s₀) ∈ allSlopes.filterMap (evalSlopeCand now recent) :=
+    List.mem_filterMap.mpr ⟨s₀, List.mem_append_left _ hs₀_mem, hcand₀⟩
+  have hcands_ne : allSlopes.filterMap (evalSlopeCand now recent) ≠ [] :=
     List.ne_nil_of_mem hmem₀
+  set pen : ℝ := max 0 (now - tCut) / 8
+  have hpen_eq : pen = W / 8 := by
+    dsimp only [pen]; rw [← hW, max_eq_right hWpos.le]
   cases hbest_v : valid.argmin EdgeObs.rtt with
   | none => exact absurd (List.argmin_eq_none.mp hbest_v) hvalid_ne
   | some best =>
@@ -333,11 +380,12 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
           cases rest with
           | nil => rw [hrec_match] at hrecent_len; simp at hrecent_len
           | cons r₂ rest2 =>
-              cases hbc : bestSlopeCand (slopeGrid.filterMap (evalSlopeCand now recent)) with
+              cases hbc : bestSlopeCandPen pen
+                  (allSlopes.filterMap (evalSlopeCand now recent)) with
               | none =>
-                  cases hcm : slopeGrid.filterMap (evalSlopeCand now recent) with
+                  cases hcm : allSlopes.filterMap (evalSlopeCand now recent) with
                   | nil => exact absurd hcm hcands_ne
-                  | cons _ _ => rw [hcm] at hbc; simp [bestSlopeCand] at hbc
+                  | cons _ _ => rw [hcm] at hbc; simp [bestSlopeCandPen] at hbc
               | some b =>
                   rcases b with ⟨rttStar, offStar, sStar⟩
                   have hret : driftCompOneWayEst maxReplyLag rttFloor now tCut xs
@@ -349,13 +397,33 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                     rw [show valid.filter (fun x => decide (tCut ≤ x.sendTime)) = recent from rfl,
                       hrec_match]
                     dsimp only
-                    rw [← hrec_match, hbc]
-                  obtain ⟨hstar_mem, hstar_max⟩ := bestSlopeCand_spec hbc
+                    rw [← hrec_match]
+                    rw [show bestSlopeCandPen (max 0 (now - tCut) / 8)
+                        (List.filterMap (evalSlopeCand now recent)
+                          (slopeGrid ++ pairSlopeKnots recent))
+                      = some (rttStar, offStar, sStar) from hbc]
+                  obtain ⟨hstar_mem, hstar_max⟩ := bestSlopeCandPen_spec hbc
                   obtain ⟨s', -, hcandStar⟩ := List.mem_filterMap.mp hstar_mem
                   obtain ⟨rfl, fN, bN, hfN, hbN, -, -, hfN_min, hbN_min, hrttStar, hoffStar⟩ :=
                     evalSlopeCand_spec hcandStar
                   obtain ⟨-, f₀, b₀, hf₀, hb₀, -, -, -, -, hrtt₀, -⟩ := evalSlopeCand_spec hcand₀
-                  have hrtt_ge : rtt₀ ≤ rttStar := hstar_max (rtt₀, off₀', s₀) hmem₀
+                  have hscore_ge : slopeCandScore pen (rtt₀, off₀', s₀)
+                      ≤ slopeCandScore pen (rttStar, offStar, sStar) :=
+                    hstar_max (rtt₀, off₀', s₀) hmem₀
+                  have hscore_abs : ∀ r o s : ℝ, slopeCandScore pen (r, o, s) = r - pen * |s| := by
+                    intro r o s; unfold slopeCandScore; dsimp only
+                    by_cases h0 : 0 ≤ s
+                    · simp only [h0, ↓reduceIte, abs_of_nonneg h0]
+                    · simp only [h0, ↓reduceIte, abs_of_neg (not_le.mp h0)]
+                  rw [hscore_abs, hscore_abs, hpen_eq] at hscore_ge
+                  have htri : |s₀| - |sStar| ≤ |sStar - δ| + |s₀ - δ| := by
+                    have h1 : |s₀| - |sStar| ≤ |s₀ - sStar| := abs_sub_abs_le_abs_sub s₀ sStar
+                    have h2 : |s₀ - sStar| ≤ |sStar - δ| + |s₀ - δ| := by
+                      have hrew : s₀ - sStar = (s₀ - δ) - (sStar - δ) := by ring
+                      rw [hrew]; linarith [abs_sub (s₀ - δ) (sStar - δ)]
+                    linarith
+                  have hrtt_ge : rtt₀ - (W / 8) * (|sStar - δ| + 1 / 80000) ≤ rttStar := by
+                    nlinarith [hscore_ge, htri, hs₀_close, hWpos]
                   -- Step 1: Lower bound `rtt₀ ≥ d_f0 + d_b0 - W / 40000 - 2 * ε_w`.
                   have hf₀_lo : off₀ + d_f0 - (1 / 80000) * W - ε_w ≤ compFwdDelay now s₀ f₀ := by
                     have h1 := (hlower f₀ hf₀).1
@@ -377,8 +445,7 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                       exact mul_le_mul hs₀_close hdt (abs_nonneg _) (by norm_num)
                     have hhi := (abs_le.mp habs).2
                     unfold compBwdDelay; linarith
-                  have hrttStar_lo : d_f0 + d_b0 - W / 40000 - 2 * ε_w ≤ rttStar := by
-                    linarith
+                  have hrtt₀_lo : d_f0 + d_b0 - W / 40000 - 2 * ε_w ≤ rtt₀ := by linarith
                   -- Step 2: Upper bound `rttStar ≤ d_f0 + d_b0 - (W / 2) * |sStar - δ| + 2 * ε_j`.
                   obtain ⟨xFL, hxFL, hxFL_t, hxFL_q⟩ := hquietFL
                   obtain ⟨xFR, hxFR, hxFR_t, hxFR_q⟩ := hquietFR
@@ -422,11 +489,13 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                         nlinarith
                       linarith
                   -- Step 3: Deduce sharp slope, offset, and RTT bounds!
-                  have hslope_mul : |sStar - δ| * W ≤ W / 20000 + 4 * (ε_j + ε_w) := by linarith
-                  have hslope : |sStar - δ| ≤ 1 / 20000 + 4 * (ε_j + ε_w) / W := by
+                  have hslope_mul : |sStar - δ| * W ≤ W / 12000 + 6 * (ε_j + ε_w) := by linarith
+                  have hslope : |sStar - δ| ≤ 1 / 12000 + 6 * (ε_j + ε_w) / W := by
                     have hdiv := (le_div_iff₀ hWpos).mpr hslope_mul
-                    calc |sStar - δ| ≤ (W / 20000 + 4 * (ε_j + ε_w)) / W := hdiv
-                      _ = 1 / 20000 + 4 * (ε_j + ε_w) / W := by field_simp [hWpos.ne']
+                    calc |sStar - δ| ≤ (W / 12000 + 6 * (ε_j + ε_w)) / W := hdiv
+                      _ = 1 / 12000 + 6 * (ε_j + ε_w) / W := by field_simp [hWpos.ne']
+                  have hrttStar_lo : d_f0 + d_b0 - W / 20000 - 3 * (ε_j + ε_w) ≤ rttStar := by
+                    linarith
                   -- Lower and upper bounds on `fN` and `bN` at `sStar`:
                   have hfStar_lo : off₀ + d_f0 - |sStar - δ| * W - ε_w
                       ≤ compFwdDelay now sStar fN := by
@@ -471,7 +540,7 @@ theorem driftCompOneWayEst_error {maxReplyLag rttFloor now tCut W off₀ δ d_f0
                     have hlo := (abs_le.mp habs).1
                     linarith
                   have hoff : |offStar - (off₀ + (d_f0 - d_b0) / 2)|
-                      ≤ W / 20000 + 5 * (ε_j + ε_w) := by
+                      ≤ W / 12000 + 7 * (ε_j + ε_w) := by
                     rw [hoffStar, abs_le]
                     constructor <;> linarith
                   refine ⟨⟨offStar, sStar, now, max rttFloor rttStar⟩, hret, rfl, hslope, hoff,

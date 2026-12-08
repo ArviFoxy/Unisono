@@ -111,6 +111,24 @@ def deriveUnifiedParams {H : Type} {R : ℕ} {K : Type} [Field K] [LinearOrder K
 
 /-! ## Component 1: Drift-compensated joint slope + one-way-minimum edge estimator -/
 
+/-- Clamp a relative clock slope to `[-maxRelSkew, maxRelSkew]`. -/
+def clampSkew {K : Type} [Field K] [LinearOrder K] (s : K) : K :=
+  max (-maxRelSkew) (min maxRelSkew s)
+
+/-- Continuous pairwise slope knots from the earliest and latest probes in `recent` (clamped to
+`[-maxRelSkew, maxRelSkew]`), eliminating the `25 ppm` grid quantization floor in `O(1)` work. -/
+def pairSlopeKnots {K : Type} [Field K] [LinearOrder K] (recent : List (EdgeObs K)) : List K :=
+  let ends := recent.take 4 ++ recent.drop (recent.length - 4)
+  ends.flatMap fun x => ends.flatMap fun y =>
+    (if x.sendTime < y.sendTime then
+      [clampSkew (((y.replyRecvTime - y.sendTime) - (x.replyRecvTime - x.sendTime))
+        / (y.sendTime - x.sendTime))]
+    else []) ++
+    (if x.recvTime < y.recvTime then
+      [clampSkew (-(((y.recvTime - y.replySendTime) - (x.recvTime - x.replySendTime))
+        / (y.recvTime - x.recvTime)))]
+    else [])
+
 /-- Symmetric 81-point rational slope grid over `[-1000 ppm, +1000 ppm]` (step `25 ppm`). -/
 def slopeGrid {K : Type} [Field K] : List K :=
   (List.range 81).map fun i => (((i : ℤ) - 40 : ℤ) : K) / 40000
@@ -139,17 +157,31 @@ def evalSlopeCand {K : Type} [Field K] [LinearOrder K] (now : K) (recent : List 
       else none
   | _, _ => none
 
-/-- Pick the candidate with the largest compensated round-trip gap `f(s) + b(s)`. -/
+/-- Regularized candidate score `f(s) + b(s) - pen * |s|`: with `pen = max 0 (now - tCut) / 8`,
+retains zero bias at exact quiet clock skew (`W / 8 < W / 2`) while shrinking spurious high-jitter
+slope estimates toward `0`. -/
+def slopeCandScore {K : Type} [Ring K] [LinearOrder K] (pen : K) (c : K × K × K) : K :=
+  c.1 - pen * (if 0 ≤ c.2.2 then c.2.2 else -c.2.2)
+
+/-- Pick the candidate maximizing the regularized compensated round-trip gap `score`. -/
+def bestSlopeCandPen {K : Type} [Ring K] [LinearOrder K] (pen : K) :
+    List (K × K × K) → Option (K × K × K)
+  | [] => none
+  | x :: xs =>
+      some (xs.foldl (fun best cur =>
+        if slopeCandScore pen best < slopeCandScore pen cur then cur else best) x)
+
+/-- Unpenalized candidate selector (`pen = 0`). -/
 def bestSlopeCand {K : Type} [LinearOrder K] : List (K × K × K) → Option (K × K × K)
   | [] => none
   | x :: xs =>
       some (xs.foldl (fun best cur => if best.1 < cur.1 then cur else best) x)
 
-/-- **Drift-compensated joint slope + one-way-minimum edge estimator (`driftCompOneWayEst`):**
-searches `slopeGrid` over `[-1000 ppm, +1000 ppm]` on recent valid exchanges (`tCut ≤ sendTime`)
-to maximize `f(s) + b(s)`, yielding unbiased offset, tracked relative clock skew `s*`, and
-non-collapsing positive `minRtt = max rttFloor (f(s*) + b(s*))`. Falls back to exact 1-RTT
-bootstrap when only a single exchange or no recent exchange is available. -/
+/-- **Drift-compensated continuous-knot + regularized one-way-minimum edge estimator
+(`driftCompOneWayEst`):** searches `slopeGrid ++ pairSlopeKnots recent` over
+`[-1000 ppm, +1000 ppm]` on recent valid exchanges (`tCut ≤ sendTime`) to maximize
+`f(s) + b(s) - (W / 8) * |s|`, eliminating grid quantization error and `-δ W / 2` bias on wired
+LANs while shrinking spurious jitter-induced slopes on Wi-Fi. -/
 def driftCompOneWayEst {K : Type} [Field K] [LinearOrder K]
     (maxReplyLag rttFloor now tCut : K) (xs : List (EdgeObs K)) : Option (EdgeEst K) :=
   let valid := validExchanges maxReplyLag xs
@@ -161,18 +193,19 @@ def driftCompOneWayEst {K : Type} [Field K] [LinearOrder K]
       | [] => some ⟨best.offsetEst, 0, best.midTime, max rttFloor best.rtt⟩
       | [x] => some ⟨x.offsetEst, 0, x.midTime, max rttFloor x.rtt⟩
       | _ =>
-          let cands := slopeGrid.filterMap (evalSlopeCand now recent)
-          match bestSlopeCand cands with
+          let pen := max 0 (now - tCut) / 8
+          let cands := (slopeGrid ++ pairSlopeKnots recent).filterMap (evalSlopeCand now recent)
+          match bestSlopeCandPen pen cands with
           | some (rttEst, offEst, sEst) =>
               some ⟨offEst, sEst, now, max rttFloor rttEst⟩
           | none =>
               some ⟨best.offsetEst, 0, best.midTime, max rttFloor best.rtt⟩
 
-/-- Edge estimate from a peer's probe window using `driftCompOneWayEst` over
-`[now - adaptTime / 4, now]`. -/
+/-- Edge estimate from a peer's probe window using `driftCompOneWayEst` over the full
+`[now - adaptTime, now]` window. -/
 def unifiedPeerEdge {K : Type} [Field K] [LinearOrder K] (p : ProtocolParams K) (now : K)
     (xs : List (EdgeObs K)) : Option (EdgeEst K) :=
-  driftCompOneWayEst p.maxReplyLag p.rttFloor now (now - p.adaptTime / 4) xs
+  driftCompOneWayEst p.maxReplyLag p.rttFloor now (now - p.adaptTime) xs
 
 /-! ## Component 2: Audio-device oscillator skew + origin filter -/
 
@@ -189,10 +222,6 @@ structure DevEst (K : Type) where
 def DevEst.readAt {K : Type} [Field K] (rate blockDur : K) (e : DevEst K) (idx : ℕ) : K :=
   let nomT := (idx : K) / rate
   e.origin + nomT + e.devSlope * (nomT - (e.refBlock : K) * blockDur)
-
-/-- Clamp a relative device slope to `[-maxRelSkew, maxRelSkew]`. -/
-def clampSkew {K : Type} [Field K] [LinearOrder K] (s : K) : K :=
-  max (-maxRelSkew) (min maxRelSkew s)
 
 /-- Pairwise half-window slope estimates over sorted accepted `(block, residual)` pairs. -/
 def halfWindowSlopes {K : Type} [Field K] [LinearOrder K] (D : K)
@@ -354,6 +383,40 @@ variable {H : Type} {R : ℕ} {K : Type} [DecidableEq H] [Field K] [LinearOrder 
 def unifiedDelayPad (cfg : UnifiedConfig H R K) : K :=
   min (cfg.blockDur / 10) (1 / 1000)
 
+/-- Exact weight-aware base playout target before adding ERM `excess`:
+- When `w.tracking = 0` and `w.latency > 0` (low-latency mode): `0` (ERM drives playout down to the
+  minimum causal delivery latency).
+- When `w.tracking = 0` and `w.latency = 0`: `tgtLat`.
+- When `w.tracking > 0`: exact unconstrained minimizer
+  `max 0 (tgtLat - w.latency / (2 * w.tracking))` of
+  `w.latency * L + w.tracking * (L - tgtLat)²`. -/
+def unifiedBaseTarget (p : ProtocolParams K) (tgtLat : K) : K :=
+  if p.weights.tracking = 0 then
+    if p.weights.latency = 0 then tgtLat else 0
+  else max 0 (tgtLat - p.weights.latency / (2 * p.weights.tracking))
+
+/-- Anti-windup per-block target clamp around the causal playout anchor `anchor`:
+keeps normal tracking (`|rawTarget j - pred| ≤ rate / 2 = 500 ms`) bit-for-bit identical while
+deterministically bounding `|target j - s.1| ≤ rate + 1 + outBlock * u` on every continuous
+played sample, so `dep.rate` cancels completely in `roughnessCost`. When `last = some (kLast,
+xLast)` is older than `maxLat + 1` seconds behind `capRef`, `first` cannot play continuously so
+the anchor immediately snaps to the resume position `max (xLast + 1 + u) (max 0 (rawTarget first))`.
+-/
+def unifiedClampBlockTarget (rate u maxLat : K) (capRef : Option (ℕ × K × K))
+    (last : Option (ℕ × K)) (first : ℕ) (rawTarget : ℕ → K) (j : ℕ) : K :=
+  let notTooOld (x : K) : Bool :=
+    match capRef with
+    | none => false
+    | some (ref, _, _) => decide ((ref : K) ≤ x + (maxLat + 1) * rate)
+  let anchor : K := match last with
+    | none => max 0 (rawTarget first)
+    | some (kLast, xLast) =>
+        if first = kLast + 1 ∧ notTooOld (xLast + 1 + u) = true then xLast + 1
+        else max (xLast + 1 + u) (max 0 (rawTarget first))
+  let pred := anchor + ((j : K) - (first : K))
+  let cap := rate / 2
+  max (pred - cap) (min (pred + cap) (rawTarget j))
+
 def unifiedSyncFor (cfg : UnifiedConfig H R K) (p : ProtocolParams K)
     (st : UnifiedState H R K) (dst : H) : SyncInfo R K :=
   ⟨(st.blue dst).1, (st.blue dst).2, st.blueRef,
@@ -428,10 +491,11 @@ def unifiedStepHanded (cfg : UnifiedConfig H R K) (up : UnifiedParams K) (h : H)
         else []
       sys :: parities
   let pad := unifiedDelayPad cfg
+  let baseTgt := unifiedBaseTarget p tgtLat
   let stats1 := (cfg.speakersOn h).foldl (fun acc r =>
     let rawD := now - capRead + cfg.speakerLead r + cfg.outBlockDur r
       + ((p.lookahead : ℕ) : K) / cfg.rate + pad
-    let excD := max (max 0 (rawD - tgtLat)) (unifiedNeededExcess cfg p st r b)
+    let excD := max (max 0 (rawD - baseTgt)) (unifiedNeededExcess cfg p st r b)
     Function.update acc r
       (if lost then (acc r).recordUnrecovered else (acc r).recordRecovered p.maxLat excD))
     st.curRoundStats
@@ -460,15 +524,18 @@ def unifiedStepAsked (toNat : K → ℕ) (cfg : UnifiedConfig H R K) (up : Unifi
     (decide (h = cfg.sender) || st.ready) && candPlayable toNat p.lookahead st.held x
       && ageBounded cfg.rate cfg.capBlock p.lookahead p.maxLat st.capRef x
       && decide (now - st.capRefRx ≤ (p.maxLat + 1) * physRateBound)
-  let target : ℕ → K := fun j =>
+  let rawTarget : ℕ → K := fun j =>
     match st.capRef with
     | none => 0
     | some (ref, refRead, tgtLat) =>
         let outRead := match nextSpkEst with
           | some e => e.readAt cfg.rate (cfg.outBlockDur r) j
           | none => (j : K) / cfg.rate
-        let lvl := max 0 (tgtLat + st.excess r)
+        let lvl := max 0 (min (unifiedBaseTarget p tgtLat + st.excess r) p.maxLat)
         (ref : K) + (outRead - unifiedOffsetFromSender cfg h st outRead - refRead - lvl) * cfg.rate
+  let target : ℕ → K :=
+    unifiedClampBlockTarget cfg.rate p.speedBound p.maxLat st.capRef
+      (st.lastPlayed r) first rawTarget
   let pb := playBlock p guard target (st.lastPlayed r) (st.lqr r) outputs
   ⟨{ st with
       outRing := Function.update st.outRing r ring
@@ -524,6 +591,7 @@ def unifiedReceiveAudio (cfg : UnifiedConfig H R K) (p : ProtocolParams K) (h : 
   let effGrace := p.cacheCap - 1
   let expired := open1.filter fun s => decide (s + effGrace ≤ top)
   let pad := unifiedDelayPad cfg
+  let baseTgt := unifiedBaseTarget p tgtLat
   let stats1 := if st.ready then
       let sAfterArr := newlyArrived.foldl (fun acc (s : ℕ) =>
         let capReadS := capRead - ((seq : K) - (s : K)) * cfg.blockDur
@@ -531,7 +599,7 @@ def unifiedReceiveAudio (cfg : UnifiedConfig H R K) (p : ProtocolParams K) (h : 
         spks.foldl (fun acc2 r =>
           let rawD := netDelay + cfg.speakerLead r + cfg.outBlockDur r
             + ((p.lookahead : ℕ) : K) / cfg.rate + pad
-          let excD := max (max 0 (rawD - tgtLat)) (unifiedNeededExcess cfg p st r s)
+          let excD := max (max 0 (rawD - baseTgt)) (unifiedNeededExcess cfg p st r s)
           Function.update acc2 r ((acc2 r).recordRecovered p.maxLat excD)) acc) st.curRoundStats
       expired.foldl (fun acc _ =>
         spks.foldl (fun acc2 r =>
@@ -542,12 +610,16 @@ def unifiedReceiveAudio (cfg : UnifiedConfig H R K) (p : ProtocolParams K) (h : 
     | none => false
     | some (_, t3, t4) => decide (now - t4 ≤ fenceCap ∧ t3 - capRead ≤ fenceCap)
   let updRef := st.rxMax.all (· ≤ seq) && fenced
+  let missing1 := open1.filter fun s => decide (top < s + effGrace)
   let st1 := { st with
     rxSeen := seen.filter fun s => decide (top < s + p.cacheCap), rxMax := some top
-    missing := open1.filter fun s => decide (top < s + effGrace), curRoundStats := stats1
+    missing := missing1, curRoundStats := stats1
     capRef := if updRef then some (first, capRead, tgtLat) else st.capRef
     capRefRx := if updRef then now else st.capRefRx }
-  (st1, [])
+  let nack := if !gap.isEmpty ∧ !missing1.isEmpty then
+      [(cfg.sender, Msg.feedback st.epochId missing1 (spks.map fun r => (r, stats1 r)))]
+    else []
+  (st1, nack)
 
 /-- **Feedback at the sender (`unifiedReceiveFeedback`):** accepts stats belonging to the current
 round (`fbEpoch = st.epochId`) with larger `total`, and triggers urgency-ordered paced ARQ. -/
@@ -695,11 +767,11 @@ end Handlers
 
 /-! ## Kernel-checked rational verification of all six algorithmic upgrades -/
 
-/-- **1. Wired LAN with `50 ppm` clock skew:** `driftCompOneWayEst` recovers exact slope `50 ppm`,
-zero `-δ W / 2` offset bias (`off = 10` exactly), and positive exact `minRtt = 2 / 10000` (whereas
-fixed `slope = 0` would produce negative `f + b = -2 / 10000` and `-200 μs` bias over `W = 8 s`). -/
+/-- **1. Wired LAN with off-grid `37 ppm` clock skew:** `driftCompOneWayEst` recovers exact
+continuous-knot slope `37 ppm` (zero `25 ppm` grid quantization floor!), zero `-δ W / 2` offset
+bias (`off = 10` exactly), and positive exact `minRtt = 2 / 10000`. -/
 theorem driftCompOneWayEst_wired_skew_rat_check :
-    let δ : ℚ := 1 / 20000 -- 50 ppm relative clock skew
+    let δ : ℚ := 37 / 1000000 -- 37 ppm off-grid relative clock skew
     let rtt : ℚ := 2 / 10000 -- 0.2 ms wired LAN RTT (0.1 ms each way)
     let now : ℚ := 10
     let mkObs : ℚ → EdgeObs ℚ := fun t₁ =>
@@ -749,24 +821,45 @@ theorem forgetting_erm_regime_switch_rat_check :
       ∧ st3.excess 0 = 0 ∧ st3.epochId = 3 ∧ st3.roundHist.length = 2 := by
   decide +kernel
 
-/-- **4. Live dynamic `World.target n` tracking:** when `.handed` shifts `target` from `50 ms` to
-`120 ms`, `unifiedStepHanded` updates `capRef` and `unifiedStepAsked` immediately targets the
-frame `120 ms` earlier (`70 ms` shift = `7` frames at `100 Hz`) with zero epoch lag. -/
+/-- **4. Live dynamic `World.target n` tracking, low-latency mode, and exact `w_L/(2 w_Θ)` shift:**
+- With pure tracking (`w_L = 0, w_Θ = 100`), tracks `50 ms → 120 ms` (`95 → 88` frames at `100 Hz`),
+- With pure low-latency mode (`w_L = 10, w_Θ = 0`), immediately targets `0` base latency (`100`),
+- With mixed `(w_L = 1, w_Θ = 100)`, shifts by exact `w_L / (2 w_Θ) = 5 ms` (`95.5` frames). -/
 theorem live_target_tracking_rat_check :
     let cfg : UnifiedConfig Unit 1 ℚ :=
       { rate := 100, sender := (), host := fun _ => (), device := fun r => r
         messages := 200, frames := 1000, devBlockSize := fun _ => 4, capBuffer := 2
         speakerLead := fun _ => 1 / 10 }
-    let up := deriveUnifiedParams ratFloor ratSqrt cfg 1 ⟨0, 1, 100, 100, 0, 0⟩ (1 / 100) 5 4
+    let upTrk := deriveUnifiedParams ratFloor ratSqrt cfg 1 ⟨0, 0, 100, 100, 0, 0⟩ (1 / 100) 5 4
+    let upLow := deriveUnifiedParams ratFloor ratSqrt cfg 1 ⟨0, 10, 0, 100, 0, 0⟩ (1 / 100) 5 4
+    let upMix := deriveUnifiedParams ratFloor ratSqrt cfg 1 ⟨0, 1, 100, 100, 0, 0⟩ (1 / 100) 5 4
     let st0 : UnifiedState Unit 1 ℚ :=
       { UnifiedState.init with
         ticking := true, ready := true
         held := [(0, 200)], capRef := some (100, 1, 1 / 20)
         lastSpkEst := fun _ => some ⟨0, 0, 0⟩ }
-    let o1 := unifiedStepAsked ratFloor cfg up () st0 1 0 [100] 1
-    let o2 := unifiedStepAsked ratFloor cfg up ()
+    let o1 := unifiedStepAsked ratFloor cfg upTrk () st0 1 0 [100] 1
+    let o2 := unifiedStepAsked ratFloor cfg upTrk ()
       { st0 with capRef := some (100, 1, 12 / 100) } 1 0 [100] 1
-    o1.plays = [(100, 95)] ∧ o2.plays = [(100, 88)] := by
+    let oLow := unifiedStepAsked ratFloor cfg upLow () st0 1 0 [100] 1
+    let oMix := unifiedStepAsked ratFloor cfg upMix () st0 1 0 [100] 1
+    o1.plays = [(100, 95)] ∧ o2.plays = [(100, 88)]
+      ∧ oLow.plays = [(100, 100)] ∧ oMix.plays = [(100, 191 / 2)] := by
+  decide +kernel
+
+/-- **5. Event-driven ARQ NACK on gap detection:** when sequence `2` arrives after sequence `0`,
+`unifiedReceiveAudio` immediately emits a `.feedback` NACK for missing block `[1]` without
+waiting for a timer tick. -/
+theorem event_driven_nack_rat_check :
+    let cfg : UnifiedConfig (Fin 2) 1 ℚ :=
+      { rate := 100, sender := 0, host := fun _ => 1, device := fun r => r
+        messages := 200, frames := 1000, devBlockSize := fun _ => 4, capBuffer := 2
+        speakerLead := fun _ => 1 / 10 }
+    let up := deriveUnifiedParams ratFloor ratSqrt cfg 1 ⟨0, 0, 100, 100, 0, 0⟩ (1 / 100) 5 4
+    let st0 : UnifiedState (Fin 2) 1 ℚ :=
+      { UnifiedState.init with ready := true, rxMax := some 0, rxSeen := [0] }
+    let res := unifiedReceiveAudio cfg up.base 1 st0 1 2 8 1 (1 / 20) [8, 9, 10, 11]
+    res.1.missing = [1] ∧ res.2.length = 1 := by
   decide +kernel
 
 end Unisono.Solutions.Adaptive.Unified

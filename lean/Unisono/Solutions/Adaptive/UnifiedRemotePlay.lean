@@ -778,9 +778,12 @@ private theorem unifiedStepHost_emits_msgExcess [DecidableEq H] (cfg : UnifiedCo
             · obtain ⟨_, -, rfl⟩ := Option.map_eq_some_iff.mp hd; trivial
       | received origin contents _ _ =>
           cases contents with
-          | ping _ | sync _ | edgeReport _ _ | audio _ _ _ _ _ _ =>
-              simp only [unifiedStepReceived] at hmem; split_ifs at hmem <;>
-                simp [unifiedReceiveAudio] at hmem
+          | ping _ | sync _ | edgeReport _ _ =>
+              simp only [unifiedStepReceived] at hmem; split_ifs at hmem <;> simp at hmem
+          | audio _ _ _ _ _ _ =>
+              simp only [unifiedStepReceived, unifiedReceiveAudio] at hmem
+              split_ifs at hmem <;> simp at hmem
+              rcases hmem with ⟨_, ⟨rfl, rfl⟩, rfl⟩; trivial
           | pong _ _ _ =>
               simp only [unifiedStepReceived, unifiedReceivePong] at hmem
               by_cases hh : h = cfg.sender

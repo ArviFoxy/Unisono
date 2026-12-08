@@ -71,10 +71,34 @@ def unifiedCapRefLagCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
   (2 * unifiedFenceCap dep lookahead c u adaptTime ermWindow
     + (2 * p.maxLat + 1) * physRateBound + cfg.capBufDur) * Real.exp maxClockLogRate
 
+/-- Per-host `capRef` lag ceiling: on `dep.sender`, `capRef` is written directly by
+`unifiedStepHanded` with lag at most `exp κ * capBufDur`; on remote hosts it is bounded by
+`unifiedCapRefLagCap`. -/
+def unifiedHostCapRefLagCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u adaptTime : ℝ) (ermWindow : ℕ) (h : H) : ℝ :=
+  if h = dep.sender then Real.exp maxClockLogRate * (UnifiedConfig.ofDeployment dep).capBufDur
+  else unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow
+
 /-- Uniform speaker block + request lead ceiling across all speakers in `dep`. -/
 def depMaxLeadBlock (dep : Deployment H R) : ℝ :=
   ∑ r : Fin R, Real.exp maxClockLogRate
     * (dep.speakerLead r + (dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate)
+
+/-- Per-host hard latency ceiling: equals `unifiedLocalHardLatencyCap` (`≈ 22.1 s`) on
+`dep.sender` and `unifiedHardLatencyCap` (`≈ 91.6 s`) on remote hosts. -/
+def unifiedHostHardLatencyCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u adaptTime : ℝ) (ermWindow : ℕ) (h : H) : ℝ :=
+  let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+  depMaxLeadBlock dep
+    + Real.exp maxClockLogRate * ((p.maxLat + 1) * physRateBound + (p.maxLat + 1))
+    + unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow h
+    + Real.exp maxClockLogRate / dep.rate
+
+/-- **Local hard latency ceiling (`unifiedLocalHardLatencyCap`):** tight deterministic latency
+bound (`≈ 22.1 s`) for speakers colocated on `dep.sender`. -/
+def unifiedLocalHardLatencyCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u adaptTime : ℝ) (ermWindow : ℕ) : ℝ :=
+  unifiedHostHardLatencyCap dep lookahead c u adaptTime ermWindow dep.sender
 
 /-- **Deterministic hard latency ceiling (`unifiedHardLatencyCap`):** every frame played by
 `unifiedSolution` at every speaker on every outcome of `UnifiedWorld` has latency bounded above by
@@ -159,6 +183,47 @@ theorem speaker_lead_block_le_depMaxLeadBlock (dep : Deployment H R) (r : Fin R)
     (fun r' _ => mul_nonneg (Real.exp_pos _).le
       (add_nonneg (dep.speakerLead_pos r').le (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le)))
     (Finset.mem_univ r)
+
+theorem unifiedHostCapRefLagCap_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (h : H) :
+    unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow h
+      ≤ unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow := by
+  unfold unifiedHostCapRefLagCap
+  split_ifs
+  · unfold unifiedCapRefLagCap
+    have hfc := unifiedFenceCap_nonneg dep lookahead c u ha ermWindow
+    have hpr : (0 : ℝ) ≤ physRateBound := by unfold physRateBound; norm_num
+    have hM : (0 : ℝ) ≤ (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat := by
+      rw [unifiedBase_maxLat_eq]; norm_num
+    have h1 : (UnifiedConfig.ofDeployment dep).capBufDur
+        ≤ 2 * unifiedFenceCap dep lookahead c u adaptTime ermWindow
+          + (2 * (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat + 1)
+            * physRateBound
+          + (UnifiedConfig.ofDeployment dep).capBufDur := by nlinarith
+    have := mul_le_mul_of_nonneg_right h1 (Real.exp_pos maxClockLogRate).le
+    linarith
+  · exact le_rfl
+
+theorem unifiedHostHardLatencyCap_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (h : H) :
+    unifiedHostHardLatencyCap dep lookahead c u adaptTime ermWindow h
+      ≤ unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow := by
+  unfold unifiedHostHardLatencyCap unifiedHardLatencyCap
+  linarith [unifiedHostCapRefLagCap_le dep lookahead c u ha ermWindow h]
+
+theorem unifiedLocalHardLatencyCap_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u adaptTime : ℝ) (ermWindow : ℕ) :
+    0 < unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow := by
+  unfold unifiedLocalHardLatencyCap unifiedHostHardLatencyCap unifiedHostCapRefLagCap
+  simp only [↓reduceIte]
+  have h1 := depMaxLeadBlock_nonneg dep
+  have h2 := mul_nonneg (Real.exp_pos maxClockLogRate).le (unifiedCapBufDur_nonneg dep)
+  have hpr : (0 : ℝ) ≤ physRateBound := by unfold physRateBound; norm_num
+  have h3 : 0 < Real.exp maxClockLogRate / dep.rate := div_pos (Real.exp_pos _) dep.rate_pos
+  have h4 : 0 ≤ Real.exp maxClockLogRate * ((10 + 1) * physRateBound + (10 + 1)) :=
+    mul_nonneg (Real.exp_pos _).le (by nlinarith)
+  rw [unifiedBase_maxLat_eq]
+  linarith
 
 omit [DecidableEq H] in
 theorem unifiedHardLatencyCap_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
@@ -268,7 +333,7 @@ private structure UnifiedCausalInv (dep : Deployment H R) (lookahead : ℕ+) (c 
       st.capRef = some (ref, refRead, tgtLat) →
       ∃ t_rx : Time, (w.clock h).read t_rx = st.capRefRx
         ∧ t_rx - w.source.capture ref
-            ≤ unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow
+            ≤ unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow h
 
 private theorem unifiedWorld_brings_nonempty (dep : Deployment H R) (p : UnifiedSpace H R) (b : ℕ)
     (hne : (((unifiedWorld dep p).source.brings b).map
@@ -369,7 +434,7 @@ private theorem unifiedStepHost_handed_causal (dep : Deployment H R) (lookahead 
     (hcapRef : ∀ ref refRead tgtLat, st.capRef = some (ref, refRead, tgtLat) →
       ∃ t_rx : Time, ((unifiedWorld dep p).clock dep.sender).read t_rx = st.capRefRx
         ∧ t_rx - (unifiedWorld dep p).source.capture ref
-            ≤ unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow) :
+            ≤ unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow dep.sender) :
     let w := unifiedWorld dep p
     let cfg := UnifiedConfig.ofDeployment dep
     let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
@@ -383,7 +448,7 @@ private theorem unifiedStepHost_handed_causal (dep : Deployment H R) (lookahead 
       ∧ (∀ ref refRead tgtLat, res.1.capRef = some (ref, refRead, tgtLat) →
           ∃ t_rx : Time, (w.clock dep.sender).read t_rx = res.1.capRefRx
             ∧ t_rx - w.source.capture ref
-                ≤ unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow)
+                ≤ unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow dep.sender)
       ∧ (∀ dst msg sym, (dst, msg, sym) ∈ res.2.sends →
           (∀ t1, msg ≠ .ping t1) ∧ (∀ t1 t2 t3, msg ≠ .pong t1 t2 t3)
           ∧ (∀ seq first capRead tgtLat fresh info,
@@ -427,7 +492,7 @@ private theorem unifiedStepHost_handed_causal (dep : Deployment H R) (lookahead 
         ∧ (∀ ref refRead tgtLat, o.state.capRef = some (ref, refRead, tgtLat) →
             ∃ t_rx : Time, (w.clock dep.sender).read t_rx = o.state.capRefRx
               ∧ t_rx - w.source.capture ref
-                  ≤ unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow)
+                  ≤ unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow dep.sender)
         ∧ (∀ dst msg sym, (dst, msg, sym) ∈ gated.2 →
             (∀ t1, msg ≠ .ping t1) ∧ (∀ t1 t2 t3, msg ≠ .pong t1 t2 t3)
             ∧ (∀ seq first capRead tgtLat fresh info,
@@ -465,7 +530,8 @@ private theorem unifiedStepHost_handed_causal (dep : Deployment H R) (lookahead 
             Option.some.injEq, Prod.mk.injEq] at hcr' ⊢
           obtain ⟨rfl, -, -⟩ := hcr'
           refine ⟨w.source.handed b, rfl, ?_⟩
-          exact (hgood_cur hfe 0).2.2.trans hlag_le
+          unfold unifiedHostCapRefLagCap; simp only [↓reduceIte]
+          exact (hgood_cur hfe 0).2.2
     · intro dst msg sym hmem
       have hcand := gateSends_mem hmem
       simp only [List.map_nil, List.append_nil, List.mem_map] at hcand
@@ -531,7 +597,7 @@ private theorem unifiedStepHost_received_causal (dep : Deployment H R) (lookahea
     (hcr : ∀ ref refRead tgtLat, st.capRef = some (ref, refRead, tgtLat) →
       ∃ t_rx : Time, ((unifiedWorld dep p).clock h).read t_rx = st.capRefRx
         ∧ t_rx - (unifiedWorld dep p).source.capture ref
-            ≤ unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow) :
+            ≤ unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow h) :
     let w := unifiedWorld dep p
     let cfg := UnifiedConfig.ofDeployment dep
     let up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
@@ -551,7 +617,7 @@ private theorem unifiedStepHost_received_causal (dep : Deployment H R) (lookahea
       ∧ (∀ ref refRead tgtLat, res.1.capRef = some (ref, refRead, tgtLat) →
           ∃ t_rx : Time, (w.clock h).read t_rx = res.1.capRefRx
             ∧ t_rx - w.source.capture ref
-                ≤ unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow)
+                ≤ unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow h)
       ∧ (∀ dst msg sym, (dst, msg, sym) ∈ res.2.sends →
           (∀ t1, msg ≠ .ping t1) ∧ (∀ t1 t2 t3, msg ≠ .pong t1 t2 t3)
           ∧ (∀ seq first capRead tgtLat fresh info,
@@ -588,7 +654,7 @@ private theorem unifiedStepHost_received_causal (dep : Deployment H R) (lookahea
         ∧ (∀ ref refRead tgtLat, o.state.capRef = some (ref, refRead, tgtLat) →
             ∃ t_rx : Time, (w.clock h).read t_rx = o.state.capRefRx
               ∧ t_rx - w.source.capture ref
-                  ≤ unifiedCapRefLagCap dep lookahead c u adaptTime ermWindow)
+                  ≤ unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow h)
         ∧ (∀ dst msg sym, (dst, msg, sym) ∈ gated.2 →
             (∀ t1, msg ≠ .ping t1) ∧ (∀ t1 t2 t3, msg ≠ .pong t1 t2 t3)
             ∧ (∀ seq first capRead tgtLat fresh info,
@@ -724,7 +790,17 @@ private theorem unifiedStepHost_received_causal (dep : Deployment H R) (lookahea
         refine ⟨hk.1.trans hst0.1, hk.2.1.trans hst0.2.1,
           fun peer' t1' t2' hp => Or.inl (hst0.2.2.1 ▸ hk.2.2.1 ▸ hp),
           fun hh t1' t3' t4' hp => hpf hh t1' t3' t4' (hst0.2.2.2.1 ▸ hk.2.2.2.1 ▸ hp),
-          ?_, fun dst msg sym hs => by have hcand := gateSends_mem hs; simp at hcand⟩
+          ?_, fun dst msg sym hs => by
+            have hcand := gateSends_mem hs
+            rw [ite_eq_right hh_ne] at hcand
+            simp only [List.map_nil, List.nil_append, List.mem_map] at hcand
+            rcases hcand with ⟨a, ha, haeq⟩
+            have hmsg : a.2 = msg := congrArg (fun q => q.2.1) haeq
+            split at ha
+            · simp only [List.mem_singleton] at ha; subst ha; rw [← hmsg]
+              exact ⟨fun _ hc' => (by cases hc'), fun _ _ _ hc' => (by cases hc'),
+                fun _ _ _ _ _ _ hc' _ => (by cases hc')⟩
+            · cases ha⟩
         intro ref refRead tgtLat' hcr'
         split_ifs at hcr' ⊢ with hupd
         · simp only [Option.some.injEq, Prod.mk.injEq] at hcr'
@@ -771,6 +847,8 @@ private theorem unifiedStepHost_received_causal (dep : Deployment H R) (lookahea
               have hdt_hand_cap : w.source.handed seq - w.source.capture first
                   ≤ cfg.capBufDur * Real.exp maxClockLogRate := by
                 linarith [hgoodA.2.2]
+              unfold unifiedHostCapRefLagCap
+              rw [ite_eq_right (show h ≠ dep.sender from hh_ne)]
               unfold unifiedCapRefLagCap
               linarith
         · rw [hk.2.2.2.2.2, hst0.2.2.2.2.2]
@@ -1466,13 +1544,13 @@ whenever `(unifiedSolution ...).plays (unifiedWorld dep p) lookahead r k = some 
 sample playout time `(w.speaker r).out k` and the interpolated capture time `w.captured x` satisfy
 `-Real.exp maxClockLogRate / dep.rate ≤ out k - captured x ≤ unifiedHardLatencyCap - exp κ / rate`.
 -/
-theorem unifiedSolution_played_sample_lag_bounds (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedSolution_played_sample_lag_bounds_host (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
     (p : UnifiedSpace H R) (r : Fin R) {k : ℕ} {x : ℝ}
     (hx : (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
       (unifiedWorld dep p) lookahead r k = some x) :
     let w := unifiedWorld dep p
-    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    let L := unifiedHostHardLatencyCap dep lookahead c u adaptTime ermWindow (w.host r)
     0 ≤ x
       ∧ -(Real.exp maxClockLogRate / dep.rate) ≤ (w.speaker r).out k - w.captured x
       ∧ (w.speaker r).out (k + 1) - w.source.capture ⌊x⌋₊ ≤ L
@@ -1641,8 +1719,8 @@ theorem unifiedSolution_played_sample_lag_bounds (dep : Deployment H R) (lookahe
   have hout_mono : (w.speaker r).out k ≤ (w.speaker r).out (k + 1) :=
     ((w.speaker r).out_strictMono (Nat.lt_succ_self k)).le
   have hmain : (w.speaker r).out (k + 1) - w.source.capture ⌊x⌋₊
-      ≤ unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow := by
-    unfold unifiedHardLatencyCap
+      ≤ unifiedHostHardLatencyCap dep lookahead c u adaptTime ermWindow (w.host r) := by
+    unfold unifiedHostHardLatencyCap
     linarith
   exact ⟨hx0, by linarith, hmain, by linarith⟩
 where
@@ -1674,20 +1752,33 @@ where
         apply congrArg (fun q : Option (ℕ × ℝ) × (ℝ × ℝ) × List (ℕ × ℝ) => q.2.2)
         congr 1
 
-/-- **Deterministic hard latency bounds for every played frame of `unifiedSolution` on
-`UnifiedWorld` (`unifiedSolution_latency_bounds`):**
-on **every** outcome `p : UnifiedSpace H R`, **every** speaker `r : Fin R`, and **every** frame
-`n : ℕ` played by `unifiedSolution`, the realized latency `l` lies in
-`[-Real.exp maxClockLogRate / dep.rate, unifiedHardLatencyCap ...]`.
--/
-theorem unifiedSolution_latency_bounds (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem unifiedSolution_played_sample_lag_bounds (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (p : UnifiedSpace H R) (r : Fin R) {k : ℕ} {x : ℝ}
+    (hx : (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+      (unifiedWorld dep p) lookahead r k = some x) :
+    let w := unifiedWorld dep p
+    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    0 ≤ x
+      ∧ -(Real.exp maxClockLogRate / dep.rate) ≤ (w.speaker r).out k - w.captured x
+      ∧ (w.speaker r).out (k + 1) - w.source.capture ⌊x⌋₊ ≤ L
+      ∧ (w.speaker r).out k - w.captured x ≤ L := by
+  have h := unifiedSolution_played_sample_lag_bounds_host dep lookahead c u ha ermWindow p r hx
+  have hle := unifiedHostHardLatencyCap_le dep lookahead c u ha ermWindow
+    ((unifiedWorld dep p).host r)
+  exact ⟨h.1, h.2.1, h.2.2.1.trans hle, h.2.2.2.trans hle⟩
+
+/-- **Per-host hard latency bounds (`unifiedSolution_host_latency_bounds`)**: on `dep.sender`,
+gives the tight `unifiedLocalHardLatencyCap` (`≈ 22.1 s`). -/
+theorem unifiedSolution_host_latency_bounds (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
     (p : UnifiedSpace H R) (r : Fin R) (n : ℕ) {l : ℝ}
     (hl : (unifiedWorld dep p).latency
       ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
         (unifiedWorld dep p) lookahead) r n = some l) :
     -(Real.exp maxClockLogRate / dep.rate) ≤ l
-      ∧ l ≤ unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow := by
+      ∧ l ≤ unifiedHostHardLatencyCap dep lookahead c u adaptTime ermWindow
+          ((unifiedWorld dep p).host r) := by
   classical
   set w := unifiedWorld dep p
   set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
@@ -1710,7 +1801,7 @@ theorem unifiedSolution_latency_bounds (dep : Deployment H R) (lookahead : ℕ+)
     have ht_lo : (w.speaker r).out k ≤ t_play := by rw [← ht_play]; nlinarith
     have ht_hi : t_play ≤ (w.speaker r).out (k + 1) := by rw [← ht_play]; nlinarith
     obtain ⟨hx0, _, hhi_k, _⟩ :=
-      unifiedSolution_played_sample_lag_bounds dep lookahead c u ha ermWindow p r hkx
+      unifiedSolution_played_sample_lag_bounds_host dep lookahead c u ha ermWindow p r hkx
     obtain ⟨hy0, hcap_y⟩ := codedSolution_plays_capture_lt_out σ w lookahead r (k + 1) hky
     have hfl_y : ⌊y⌋.toNat = ⌊y⌋₊ := by
       rw [Int.floor_eq_iff.mpr ⟨Nat.floor_le hy0, by exact_mod_cast Nat.lt_floor_add_one y⟩]
@@ -1727,6 +1818,337 @@ theorem unifiedSolution_latency_bounds (dep : Deployment H R) (lookahead : ℕ+)
     rw [h1, mul_one_div] at hout_step
     exact ⟨by linarith, by linarith⟩
   · rw [dite_eq_right hex] at ht_play; cases ht_play
+
+theorem unifiedSolution_latency_bounds (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (p : UnifiedSpace H R) (r : Fin R) (n : ℕ) {l : ℝ}
+    (hl : (unifiedWorld dep p).latency
+      ((unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+        (unifiedWorld dep p) lookahead) r n = some l) :
+    -(Real.exp maxClockLogRate / dep.rate) ≤ l
+      ∧ l ≤ unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow := by
+  have h := unifiedSolution_host_latency_bounds dep lookahead c u ha ermWindow p r n hl
+  exact ⟨h.1, h.2.trans (unifiedHostHardLatencyCap_le dep lookahead c u ha ermWindow _)⟩
+
+/-- Exact count of ordered speaker pairs `q.1 < q.2` in `Fin R × Fin R`:
+`2 * card = R * (R - 1)`. -/
+theorem card_fin_pairs_lt (R : ℕ) :
+    2 * (Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2)).card = R * (R - 1) := by
+  set Slt := Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2)
+  set Sgt := Finset.univ.filter (fun q : Fin R × Fin R => q.2 < q.1)
+  set Seq := Finset.univ.filter (fun q : Fin R × Fin R => q.1 = q.2)
+  have hswap : Sgt.card = Slt.card :=
+    Finset.card_bij (fun q _ => (q.2, q.1))
+      (fun q hq => by simp [Slt, Sgt] at hq ⊢; exact hq)
+      (fun q₁ _ q₂ _ h => Prod.ext (congrArg Prod.snd h) (congrArg Prod.fst h))
+      (fun q hq => ⟨(q.2, q.1), by simp [Slt, Sgt] at hq ⊢; exact hq, rfl⟩)
+  have hdiag : Seq.card = R := by
+    have : Seq.card = (Finset.univ : Finset (Fin R)).card :=
+      Finset.card_bij (fun q _ => q.1) (fun _ _ => Finset.mem_univ _)
+        (fun q₁ h₁ q₂ h₂ h => by
+          simp only [Seq, Finset.mem_filter, Finset.mem_univ, true_and] at h₁ h₂
+          exact Prod.ext h (h₁.symm.trans (h.trans h₂)))
+        (fun i _ => ⟨(i, i), by simp [Seq], rfl⟩)
+    simpa using this
+  have hpart : Slt ∪ Sgt ∪ Seq = Finset.univ := by
+    ext ⟨a, b⟩
+    simp only [Slt, Sgt, Seq, Finset.mem_union, Finset.mem_filter, Finset.mem_univ,
+      true_and, iff_true]
+    rcases lt_trichotomy a b with h | h | h
+    · exact Or.inl (Or.inl h)
+    · exact Or.inr h
+    · exact Or.inl (Or.inr h)
+  have hd1 : Disjoint Slt Sgt := Finset.disjoint_filter.mpr fun _ _ h1 h2 => lt_asymm h1 h2
+  have hd2 : Disjoint (Slt ∪ Sgt) Seq := by
+    rw [Finset.disjoint_union_left]
+    exact ⟨Finset.disjoint_filter.mpr fun _ _ h1 h2 => ne_of_lt h1 h2,
+      Finset.disjoint_filter.mpr fun _ _ h1 h2 => ne_of_gt h1 h2⟩
+  have htot : Slt.card + Sgt.card + Seq.card = R * R := by
+    rw [← Finset.card_union_of_disjoint hd1, ← Finset.card_union_of_disjoint hd2, hpart,
+      Finset.card_univ, Fintype.card_prod, Fintype.card_fin]
+  rcases R with _ | R'
+  · simp [Slt]
+  · have : R' + 1 - 1 = R' := Nat.add_sub_cancel R' 1
+    rw [this]; nlinarith [htot, hswap, hdiag]
+
+/-- Tight per-frame `syncCost` bound for local deployments using the exact pair count
+`R * (R - 1) / 2` (`0` for `R = 1`, `L ^ 2` for `R = 2`, `< 2 * L ^ 2` for all `R`). -/
+theorem unifiedSolution_local_syncCost_le_tight (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (hlocal : ∀ r : Fin R, dep.host r = dep.sender)
+    (p : UnifiedSpace H R) (n : ℕ) :
+    let w := unifiedWorld dep p
+    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+    let L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
+    w.syncCost plays n ≤ ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2) := by
+  set w := unifiedWorld dep p
+  set plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+  set L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
+  have hstep_le : Real.exp maxClockLogRate / dep.rate ≤ L := by
+    dsimp only [L]; unfold unifiedLocalHardLatencyCap unifiedHostHardLatencyCap
+      unifiedHostCapRefLagCap
+    simp only [↓reduceIte]
+    have h1 := depMaxLeadBlock_nonneg dep
+    have h2 := mul_nonneg (Real.exp_pos maxClockLogRate).le (unifiedCapBufDur_nonneg dep)
+    have hpr : (0 : ℝ) ≤ physRateBound := by unfold physRateBound; norm_num
+    have h3 : 0 ≤ Real.exp maxClockLogRate * ((10 + 1) * physRateBound + (10 + 1)) :=
+      mul_nonneg (Real.exp_pos _).le (by nlinarith)
+    rw [unifiedBase_maxLat_eq]; linarith
+  have hpair : ∀ r r' : Fin R, w.pairCost plays r r' n ≤ ENNReal.ofReal ((2 * L) ^ 2) := by
+    intro r r'; unfold World.pairCost
+    cases hr : w.playTime plays r n with
+    | none => exact zero_le
+    | some t =>
+        cases hr' : w.playTime plays r' n with
+        | none => exact zero_le
+        | some t' =>
+            have hlt : w.latency plays r n = some (t - w.source.capture n) := by
+              unfold World.latency; rw [hr]; rfl
+            have hlt' : w.latency plays r' n = some (t' - w.source.capture n) := by
+              unfold World.latency; rw [hr']; rfl
+            obtain ⟨hl1, hl2⟩ :=
+              unifiedSolution_host_latency_bounds dep lookahead c u ha ermWindow p r n hlt
+            obtain ⟨hl1', hl2'⟩ :=
+              unifiedSolution_host_latency_bounds dep lookahead c u ha ermWindow p r' n hlt'
+            have hhr : w.host r = dep.sender := hlocal r
+            have hhr' : w.host r' = dep.sender := hlocal r'
+            rw [hhr] at hl2; rw [hhr'] at hl2'
+            change t - w.source.capture n ≤ L at hl2
+            change t' - w.source.capture n ≤ L at hl2'
+            refine ENNReal.ofReal_le_ofReal ?_
+            have habs : |t - t'| ≤ 2 * L := abs_le.mpr ⟨by linarith, by linarith⟩
+            rw [← sq_abs (t - t')]; exact pow_le_pow_left₀ (abs_nonneg _) habs 2
+  by_cases hR : R = 0
+  · subst hR; simp [World.syncCost]
+  · unfold World.syncCost
+    set Slt := Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2)
+    have hR_pos : (0 : ℝ) < (R : ℝ) := Nat.cast_pos.mpr (Nat.pos_of_ne_zero hR)
+    have hcard : (2 : ℝ) * (Slt.card : ℝ) = (R : ℝ) * ((R - 1 : ℕ) : ℝ) := by
+      exact_mod_cast card_fin_pairs_lt R
+    have hmul_eq : ((Slt.card : ℝ) / ((R : ℝ) ^ 2)) * (2 * L) ^ 2
+        = (2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2 := by
+      have h1 : (Slt.card : ℝ) = (R : ℝ) * ((R - 1 : ℕ) : ℝ) / 2 := by linarith
+      rw [h1]; field_simp [hR_pos.ne']
+    calc ((R : ℝ≥0∞) ^ 2)⁻¹ * ∑ q ∈ Slt, w.pairCost plays q.1 q.2 n
+        ≤ ((R : ℝ≥0∞) ^ 2)⁻¹ * ∑ _q ∈ Slt, ENNReal.ofReal ((2 * L) ^ 2) := by
+            gcongr with q _; exact hpair q.1 q.2
+      _ = ((R : ℝ≥0∞) ^ 2)⁻¹ * ((Slt.card : ℝ≥0∞) * ENNReal.ofReal ((2 * L) ^ 2)) := by
+            rw [Finset.sum_const, nsmul_eq_mul]
+      _ = ENNReal.ofReal (((Slt.card : ℝ) / ((R : ℝ) ^ 2)) * (2 * L) ^ 2) := by
+            rw [ENNReal.ofReal_mul (div_nonneg (Nat.cast_nonneg _) (sq_nonneg _)),
+              ENNReal.ofReal_div_of_pos (sq_pos_of_pos hR_pos), ENNReal.ofReal_natCast,
+              ENNReal.ofReal_pow (Nat.cast_nonneg R), ENNReal.ofReal_natCast, div_eq_mul_inv]
+            ring
+      _ = ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2) := by rw [hmul_eq]
+
+theorem unifiedSolution_local_syncCost_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (hlocal : ∀ r : Fin R, dep.host r = dep.sender)
+    (p : UnifiedSpace H R) (n : ℕ) :
+    let w := unifiedWorld dep p
+    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+    let L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
+    w.syncCost plays n ≤ ENNReal.ofReal ((2 * L) ^ 2) := by
+  set w := unifiedWorld dep p
+  set plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+  set L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
+  have hstep_le : Real.exp maxClockLogRate / dep.rate ≤ L := by
+    dsimp only [L]; unfold unifiedLocalHardLatencyCap unifiedHostHardLatencyCap
+      unifiedHostCapRefLagCap
+    simp only [↓reduceIte]
+    have h1 := depMaxLeadBlock_nonneg dep
+    have h2 := mul_nonneg (Real.exp_pos maxClockLogRate).le (unifiedCapBufDur_nonneg dep)
+    have hpr : (0 : ℝ) ≤ physRateBound := by unfold physRateBound; norm_num
+    have h3 : 0 ≤ Real.exp maxClockLogRate * ((10 + 1) * physRateBound + (10 + 1)) :=
+      mul_nonneg (Real.exp_pos _).le (by nlinarith)
+    rw [unifiedBase_maxLat_eq]; linarith
+  have hpair : ∀ r r' : Fin R, w.pairCost plays r r' n ≤ ENNReal.ofReal ((2 * L) ^ 2) := by
+    intro r r'; unfold World.pairCost
+    cases hr : w.playTime plays r n with
+    | none => exact zero_le
+    | some t =>
+        cases hr' : w.playTime plays r' n with
+        | none => exact zero_le
+        | some t' =>
+            have hlt : w.latency plays r n = some (t - w.source.capture n) := by
+              unfold World.latency; rw [hr]; rfl
+            have hlt' : w.latency plays r' n = some (t' - w.source.capture n) := by
+              unfold World.latency; rw [hr']; rfl
+            obtain ⟨hl1, hl2⟩ :=
+              unifiedSolution_host_latency_bounds dep lookahead c u ha ermWindow p r n hlt
+            obtain ⟨hl1', hl2'⟩ :=
+              unifiedSolution_host_latency_bounds dep lookahead c u ha ermWindow p r' n hlt'
+            have hhr : w.host r = dep.sender := hlocal r
+            have hhr' : w.host r' = dep.sender := hlocal r'
+            rw [hhr] at hl2; rw [hhr'] at hl2'
+            change t - w.source.capture n ≤ L at hl2
+            change t' - w.source.capture n ≤ L at hl2'
+            refine ENNReal.ofReal_le_ofReal ?_
+            have habs : |t - t'| ≤ 2 * L := abs_le.mpr ⟨by linarith, by linarith⟩
+            rw [← sq_abs (t - t')]; exact pow_le_pow_left₀ (abs_nonneg _) habs 2
+  by_cases hR : R = 0
+  · subst hR; simp [World.syncCost]
+  · unfold World.syncCost
+    calc ((R : ℝ≥0∞) ^ 2)⁻¹ * ∑ q ∈ Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2),
+            w.pairCost plays q.1 q.2 n
+        ≤ ((R : ℝ≥0∞) ^ 2)⁻¹ * ∑ _q ∈ Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2),
+            ENNReal.ofReal ((2 * L) ^ 2) := by gcongr with q _; exact hpair q.1 q.2
+      _ ≤ ((R : ℝ≥0∞) ^ 2)⁻¹ * ∑ _q : Fin R × Fin R, ENNReal.ofReal ((2 * L) ^ 2) :=
+            mul_le_mul_right (Finset.sum_le_sum_of_subset (Finset.filter_subset _ _)) _
+      _ = ((R : ℝ≥0∞) ^ 2)⁻¹ * ((R : ℝ≥0∞) ^ 2 * ENNReal.ofReal ((2 * L) ^ 2)) := by
+            rw [Finset.sum_const, Finset.card_univ, Fintype.card_prod, Fintype.card_fin,
+              nsmul_eq_mul, Nat.cast_mul, sq]
+      _ = ENNReal.ofReal ((2 * L) ^ 2) := by
+            rw [← mul_assoc, ENNReal.inv_mul_cancel (pow_ne_zero 2 (Nat.cast_ne_zero.mpr hR))
+              (ENNReal.pow_ne_top (ENNReal.natCast_ne_top R)), one_mul]
+
+theorem unifiedSolution_local_latencyCost_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (hlocal : ∀ r : Fin R, dep.host r = dep.sender)
+    (p : UnifiedSpace H R) (n : ℕ) :
+    let w := unifiedWorld dep p
+    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+    w.latencyCost plays n
+      ≤ ENNReal.ofReal (unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow) := by
+  set w := unifiedWorld dep p
+  set plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+  set L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
+  by_cases hR : R = 0
+  · subst hR; simp [World.latencyCost]
+  · unfold World.latencyCost
+    calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, w.latencyAt plays r n
+        ≤ (R : ℝ≥0∞)⁻¹ * ∑ _r : Fin R, ENNReal.ofReal L := by
+            gcongr with r _; unfold World.latencyAt
+            cases hl : w.latency plays r n with
+            | none => exact zero_le
+            | some l =>
+                have h := (unifiedSolution_host_latency_bounds dep lookahead c u ha ermWindow
+                  p r n hl).2
+                have hhr : w.host r = dep.sender := hlocal r
+                rw [hhr] at h
+                exact ENNReal.ofReal_le_ofReal h
+      _ = ENNReal.ofReal L := by
+            rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
+              ← mul_assoc, ENNReal.inv_mul_cancel (Nat.cast_ne_zero.mpr hR)
+                (ENNReal.natCast_ne_top R), one_mul]
+
+theorem unifiedSolution_local_trackingCost_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (hlocal : ∀ r : Fin R, dep.host r = dep.sender)
+    (p : UnifiedSpace H R) (n : ℕ) :
+    let w := unifiedWorld dep p
+    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+    let L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
+    w.trackingCost plays n
+      ≤ ENNReal.ofReal (2 * L ^ 2) + ENNReal.ofReal 2 * ENNReal.ofReal ((w.target n) ^ 2) := by
+  set w := unifiedWorld dep p
+  set plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+  set L := unifiedLocalHardLatencyCap dep lookahead c u adaptTime ermWindow
+  have hstep_le : Real.exp maxClockLogRate / dep.rate ≤ L := by
+    dsimp only [L]; unfold unifiedLocalHardLatencyCap unifiedHostHardLatencyCap
+      unifiedHostCapRefLagCap
+    simp only [↓reduceIte]
+    have h1 := depMaxLeadBlock_nonneg dep
+    have h2 := mul_nonneg (Real.exp_pos maxClockLogRate).le (unifiedCapBufDur_nonneg dep)
+    have hpr : (0 : ℝ) ≤ physRateBound := by unfold physRateBound; norm_num
+    have h3 : 0 ≤ Real.exp maxClockLogRate * ((10 + 1) * physRateBound + (10 + 1)) :=
+      mul_nonneg (Real.exp_pos _).le (by nlinarith)
+    rw [unifiedBase_maxLat_eq]; linarith
+  by_cases hR : R = 0
+  · subst hR; simp [World.trackingCost]
+  · unfold World.trackingCost
+    calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, w.trackingAt plays r n
+        ≤ (R : ℝ≥0∞)⁻¹ * ∑ _r : Fin R,
+            (ENNReal.ofReal (2 * L ^ 2)
+              + ENNReal.ofReal 2 * ENNReal.ofReal ((w.target n) ^ 2)) := by
+            gcongr with r _; unfold World.trackingAt
+            cases hl : w.latency plays r n with
+            | none => exact zero_le
+            | some l =>
+                obtain ⟨hl1, hl2⟩ :=
+                  unifiedSolution_host_latency_bounds dep lookahead c u ha ermWindow p r n hl
+                have hhr : w.host r = dep.sender := hlocal r
+                rw [hhr] at hl2
+                change l ≤ L at hl2
+                have hl_abs : |l| ≤ L := abs_le.mpr ⟨by linarith, hl2⟩
+                have hl_sq : l ^ 2 ≤ L ^ 2 := by
+                  rw [← sq_abs l]; exact pow_le_pow_left₀ (abs_nonneg _) hl_abs 2
+                have hquad : (l - w.target n) ^ 2 ≤ 2 * L ^ 2 + 2 * (w.target n) ^ 2 := by
+                  nlinarith [sq_nonneg (l + w.target n)]
+                calc ENNReal.ofReal ((l - w.target n) ^ 2)
+                    ≤ ENNReal.ofReal (2 * L ^ 2 + 2 * (w.target n) ^ 2) :=
+                        ENNReal.ofReal_le_ofReal hquad
+                  _ = ENNReal.ofReal (2 * L ^ 2)
+                        + ENNReal.ofReal 2 * ENNReal.ofReal ((w.target n) ^ 2) := by
+                        rw [ENNReal.ofReal_add (by positivity) (by positivity)]
+                        congr 1; exact ENNReal.ofReal_mul (by norm_num)
+      _ = ENNReal.ofReal (2 * L ^ 2) + ENNReal.ofReal 2 * ENNReal.ofReal ((w.target n) ^ 2) := by
+            rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
+              ← mul_assoc, ENNReal.inv_mul_cancel (Nat.cast_ne_zero.mpr hR)
+                (ENNReal.natCast_ne_top R), one_mul]
+
+/-- Tight per-frame `syncCost` bound for arbitrary deployments using the exact pair count
+`R * (R - 1) / 2` (`0` for `R = 1`, `L ^ 2` for `R = 2`, `< 2 * L ^ 2` for all `R`). -/
+theorem unifiedSolution_syncCost_le_tight (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
+    (p : UnifiedSpace H R) (n : ℕ) :
+    let w := unifiedWorld dep p
+    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    w.syncCost plays n ≤ ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2) := by
+  set w := unifiedWorld dep p
+  set plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+  set L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+  have hL_pos := unifiedHardLatencyCap_pos dep lookahead c u ha ermWindow
+  have hstep_le : Real.exp maxClockLogRate / dep.rate ≤ L := by
+    dsimp only [L]; unfold unifiedHardLatencyCap; dsimp only
+    have h1 := depMaxLeadBlock_nonneg dep
+    have h2 := unifiedCapRefLagCap_nonneg dep lookahead c u ha ermWindow
+    have hpr : (0 : ℝ) ≤ physRateBound := by unfold physRateBound; norm_num
+    have h3 : 0 ≤ Real.exp maxClockLogRate * ((10 + 1) * physRateBound + (10 + 1)) :=
+      mul_nonneg (Real.exp_pos _).le (by nlinarith)
+    rw [unifiedBase_maxLat_eq]; linarith
+  have hpair : ∀ r r' : Fin R, w.pairCost plays r r' n ≤ ENNReal.ofReal ((2 * L) ^ 2) := by
+    intro r r'; unfold World.pairCost
+    cases hr : w.playTime plays r n with
+    | none => exact zero_le
+    | some t =>
+        cases hr' : w.playTime plays r' n with
+        | none => exact zero_le
+        | some t' =>
+            have hlt : w.latency plays r n = some (t - w.source.capture n) := by
+              unfold World.latency; rw [hr]; rfl
+            have hlt' : w.latency plays r' n = some (t' - w.source.capture n) := by
+              unfold World.latency; rw [hr']; rfl
+            obtain ⟨hl1, hl2⟩ := unifiedSolution_latency_bounds dep lookahead c u ha ermWindow p r n
+              hlt
+            obtain ⟨hl1', hl2'⟩ := unifiedSolution_latency_bounds dep lookahead c u ha ermWindow p
+              r' n hlt'
+            refine ENNReal.ofReal_le_ofReal ?_
+            have habs : |t - t'| ≤ 2 * L := abs_le.mpr ⟨by linarith, by linarith⟩
+            rw [← sq_abs (t - t')]; exact pow_le_pow_left₀ (abs_nonneg _) habs 2
+  by_cases hR : R = 0
+  · subst hR; simp [World.syncCost]
+  · unfold World.syncCost
+    set Slt := Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2)
+    have hR_pos : (0 : ℝ) < (R : ℝ) := Nat.cast_pos.mpr (Nat.pos_of_ne_zero hR)
+    have hcard : (2 : ℝ) * (Slt.card : ℝ) = (R : ℝ) * ((R - 1 : ℕ) : ℝ) := by
+      exact_mod_cast card_fin_pairs_lt R
+    have hmul_eq : ((Slt.card : ℝ) / ((R : ℝ) ^ 2)) * (2 * L) ^ 2
+        = (2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2 := by
+      have h1 : (Slt.card : ℝ) = (R : ℝ) * ((R - 1 : ℕ) : ℝ) / 2 := by linarith
+      rw [h1]; field_simp [hR_pos.ne']
+    calc ((R : ℝ≥0∞) ^ 2)⁻¹ * ∑ q ∈ Slt, w.pairCost plays q.1 q.2 n
+        ≤ ((R : ℝ≥0∞) ^ 2)⁻¹ * ∑ _q ∈ Slt, ENNReal.ofReal ((2 * L) ^ 2) := by
+            gcongr with q _; exact hpair q.1 q.2
+      _ = ((R : ℝ≥0∞) ^ 2)⁻¹ * ((Slt.card : ℝ≥0∞) * ENNReal.ofReal ((2 * L) ^ 2)) := by
+            rw [Finset.sum_const, nsmul_eq_mul]
+      _ = ENNReal.ofReal (((Slt.card : ℝ) / ((R : ℝ) ^ 2)) * (2 * L) ^ 2) := by
+            rw [ENNReal.ofReal_mul (div_nonneg (Nat.cast_nonneg _) (sq_nonneg _)),
+              ENNReal.ofReal_div_of_pos (sq_pos_of_pos hR_pos), ENNReal.ofReal_natCast,
+              ENNReal.ofReal_pow (Nat.cast_nonneg R), ENNReal.ofReal_natCast, div_eq_mul_inv]
+            ring
+      _ = ENNReal.ofReal ((2 * ((R - 1 : ℕ) : ℝ) / (R : ℝ)) * L ^ 2) := by rw [hmul_eq]
 
 theorem unifiedSolution_syncCost_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
@@ -1930,7 +2352,16 @@ private theorem unifiedHostStateAt_lastPlayed_succ_of_ne (dep : Deployment H R) 
         | edgeReport _ _ => dsimp only; split_ifs <;> exact hst0
         | sync _ => unfold unifiedApplySync; dsimp only; split_ifs <;> exact hst0
         | audio _ _ _ _ _ _ =>
-            unfold unifiedReceiveAudio unifiedApplySync; dsimp only; split_ifs <;> exact hst0
+            have hrec : ∀ s : UnifiedState H R ℝ, ∀ seq first capRead tgtLat brought,
+                (unifiedReceiveAudio cfg up.base (w.host r) s now_ev seq first capRead tgtLat
+                  brought).1.lastPlayed = s.lastPlayed := fun _ _ _ _ _ _ => rfl
+            have happ : ∀ s : UnifiedState H R ℝ, ∀ info,
+                (unifiedApplySync s info).lastPlayed = s.lastPlayed := fun s info => by
+              unfold unifiedApplySync; dsimp only; split_ifs <;> rfl
+            dsimp only
+            split_ifs
+            · exact hst0
+            · exact (congrFun ((hrec ..).trans (happ ..)) r).trans hst0
         | feedback _ _ _ => unfold unifiedReceiveFeedback; dsimp only; split_ifs <;> exact hst0
     | asked r' outs' rep' =>
         by_cases hrr : r' = r
@@ -2108,6 +2539,473 @@ theorem unifiedSolution_adj_step (dep : Deployment H R) (lookahead : ℕ+) (c : 
     unfold playBlock PlaybackDevice.block at hy''
     rw [hfirst] at hy''
     exact fold_emit_first hu0 g₂ tg₂ hy''
+
+private def PosStepLE (u : ℝ) (a b : Option (ℕ × ℝ)) : Prop :=
+  ∀ j x, a = some (j, x) → ∃ k y, b = some (k, y) ∧
+    (k = j ∧ y = x ∨ k = j + 1 ∧ x + (1 - u) ≤ y ∨ j + 1 < k ∧ x + 1 ≤ y)
+
+private theorem PosStepLE.refl (u : ℝ) (a : Option (ℕ × ℝ)) : PosStepLE u a a :=
+  fun j x h => ⟨j, x, h, Or.inl ⟨rfl, rfl⟩⟩
+
+private theorem PosStepLE.trans {u : ℝ} (_hu0 : 0 ≤ u) (hu : u ≤ 1 / 2)
+    {a b c : Option (ℕ × ℝ)} (hab : PosStepLE u a b) (hbc : PosStepLE u b c) :
+    PosStepLE u a c := fun j x ha => by
+  obtain ⟨k, y, hb, h1⟩ := hab j x ha
+  obtain ⟨m, z, hc, h2⟩ := hbc k y hb
+  refine ⟨m, z, hc, ?_⟩
+  rcases h1 with ⟨rfl, rfl⟩ | ⟨rfl, hxy⟩ | ⟨hjk, hxy⟩
+  · exact h2
+  · rcases h2 with ⟨rfl, rfl⟩ | ⟨rfl, hyz⟩ | ⟨hkm, hyz⟩
+    · exact Or.inr (Or.inl ⟨rfl, hxy⟩)
+    · exact Or.inr (Or.inr ⟨by omega, by linarith⟩)
+    · exact Or.inr (Or.inr ⟨by omega, by linarith⟩)
+  · rcases h2 with ⟨rfl, rfl⟩ | ⟨rfl, hyz⟩ | ⟨hkm, hyz⟩
+    · exact Or.inr (Or.inr ⟨hjk, hxy⟩)
+    · exact Or.inr (Or.inr ⟨by omega, by linarith⟩)
+    · exact Or.inr (Or.inr ⟨by omega, by linarith⟩)
+
+private def LastLt (N : ℕ) (a : Option (ℕ × ℝ)) : Prop :=
+  ∀ j x, a = some (j, x) → j < N
+
+private theorem playSample_lastLt (p : ProtocolParams ℝ) (guard : ℝ → Bool) (target : ℝ)
+    {k : ℕ} {acc : Option (ℕ × ℝ) × (ℝ × ℝ) × List (ℕ × ℝ)} (hlt : LastLt k acc.1) :
+    LastLt (k + 1) (playSample p guard target k acc).1 := fun j x h => by
+  rcases playSample_cases p guard target k acc with hsame | ⟨y, hy1, -⟩
+  · rw [hsame] at h; exact Nat.lt_succ_of_lt (hlt j x h)
+  · rw [hy1] at h; cases h; exact Nat.lt_succ_self k
+
+private theorem playSample_posStepLE {p : ProtocolParams ℝ} (hu0 : 0 ≤ p.speedBound)
+    (guard : ℝ → Bool) (target : ℝ) {k : ℕ}
+    {acc : Option (ℕ × ℝ) × (ℝ × ℝ) × List (ℕ × ℝ)} (hlt : LastLt k acc.1) :
+    PosStepLE p.speedBound acc.1 (playSample p guard target k acc).1 := fun j x ha => by
+  rcases playSample_cases p guard target k acc with hsame | ⟨y, hy1, -⟩
+  · exact ⟨j, x, by rw [hsame, ha], Or.inl ⟨rfl, rfl⟩⟩
+  · refine ⟨k, y, hy1, ?_⟩
+    have hjk : j < k := hlt j x ha
+    by_cases hsucc : k = j + 1
+    · right; left; refine ⟨hsucc, ?_⟩
+      subst hsucc
+      rcases acc with ⟨a1, a2, a3⟩; simp only at ha; subst ha
+      have hs := playSample_step_le hu0 guard target hy1
+      linarith [(abs_le.mp hs).1]
+    · right; right; refine ⟨by omega, ?_⟩
+      rcases acc with ⟨a1, a2, a3⟩; simp only at ha; subst ha
+      unfold playSample at hy1; dsimp only at hy1
+      rw [ite_eq_right hsucc] at hy1
+      split_ifs at hy1
+      · simp only [Option.some.injEq, Prod.mk.injEq] at hy1
+        have hle : x + 1 + p.speedBound ≤ y := hy1.2 ▸ le_max_left _ _
+        linarith
+      · simp only [Option.some.injEq, Prod.mk.injEq] at hy1; omega
+
+private theorem fold_range'_lastLt_posStepLE {p : ProtocolParams ℝ} (hu0 : 0 ≤ p.speedBound)
+    (hu : p.speedBound ≤ 1 / 2) (guard : ℝ → Bool) (target : ℕ → ℝ) (s m : ℕ) :
+    ∀ acc : Option (ℕ × ℝ) × (ℝ × ℝ) × List (ℕ × ℝ), LastLt s acc.1 →
+      LastLt (s + m)
+        ((List.range' s m).foldl (fun a k => playSample p guard (target k) k a) acc).1
+      ∧ PosStepLE p.speedBound acc.1
+        ((List.range' s m).foldl (fun a k => playSample p guard (target k) k a) acc).1 := by
+  induction m generalizing s with
+  | zero => intro acc hlt; exact ⟨by simpa using hlt, PosStepLE.refl _ _⟩
+  | succ m ih =>
+      intro acc hlt
+      rw [List.range'_succ, List.foldl_cons]
+      have h1 := playSample_lastLt p guard (target s) hlt
+      have hp1 := playSample_posStepLE hu0 guard (target s) hlt
+      obtain ⟨h2, hp2⟩ := ih (s + 1) _ h1
+      rw [show s + 1 + m = s + (m + 1) by omega] at h2
+      exact ⟨h2, hp1.trans hu0 hu hp2⟩
+
+private theorem unifiedHostStateAt_lastLt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2) (adaptTime : ℝ) (ermWindow : ℕ) (w : World H R)
+    (la : ℕ+) (r : Fin R) : ∀ n : ℕ,
+    LastLt ((w.speaker r).first
+      (((unifiedSolution dep lookahead c u adaptTime ermWindow).states w la n).askedNext r))
+      ((unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la
+        (w.host r) n).lastPlayed r) := by
+  intro n; induction n with
+  | zero =>
+      intro j x h
+      change (UnifiedState.init : UnifiedState H R ℝ).lastPlayed r = some (j, x) at h
+      simp [UnifiedState.init] at h
+  | succ n ih =>
+      set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      by_cases he : earliest ((σ.states w la n).toState.key w) (σ.states w la n).toState.due
+          = some (.asked r ((σ.states w la n).askedNext r))
+      · obtain ⟨g, tg, q, hl, -⟩ :=
+          unifiedHostStateAt_lastPlayed_asked dep lookahead c u adaptTime ermWindow w la he
+        rw [askedNext_succ_of_asked σ w la he, hl]
+        have hlt := (w.speaker r).first_strictMono
+          (Nat.lt_add_one ((σ.states w la n).askedNext r))
+        have hstep := (fold_range'_lastLt_posStepLE (p := (paramsOfDeployment dep lookahead c u
+          adaptTime ermWindow).base) hu0 hu g tg
+          ((w.speaker r).first ((σ.states w la n).askedNext r))
+          ((w.speaker r).first ((σ.states w la n).askedNext r + 1)
+            - (w.speaker r).first ((σ.states w la n).askedNext r))
+          ((unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n).lastPlayed
+            r, q, []) ih).1
+        rw [show (w.speaker r).first ((σ.states w la n).askedNext r)
+          + ((w.speaker r).first ((σ.states w la n).askedNext r + 1)
+            - (w.speaker r).first ((σ.states w la n).askedNext r))
+          = (w.speaker r).first ((σ.states w la n).askedNext r + 1) by omega] at hstep
+        exact hstep
+      · rw [unifiedHostStateAt_lastPlayed_succ_of_ne dep lookahead c u adaptTime ermWindow w la r
+          n he]
+        have hmono := (w.speaker r).first_strictMono.monotone
+          (askedNext_monotone σ w la r (Nat.le_succ n))
+        exact fun j x h => lt_of_lt_of_le (ih j x h) hmono
+
+private theorem unifiedHostStateAt_lastPlayed_posStepLE (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2) (adaptTime : ℝ) (ermWindow : ℕ)
+    (w : World H R) (la : ℕ+) (r : Fin R) {n₁ n₂ : ℕ} (h : n₁ ≤ n₂) :
+    PosStepLE u
+      ((unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n₁).lastPlayed r)
+      ((unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la
+        (w.host r) n₂).lastPlayed r) := by
+  induction n₂, h using Nat.le_induction with
+  | base => exact PosStepLE.refl u _
+  | succ n hn ih =>
+      set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+      by_cases he : earliest ((σ.states w la n).toState.key w) (σ.states w la n).toState.due
+          = some (.asked r ((σ.states w la n).askedNext r))
+      · obtain ⟨g, tg, q, hl, -⟩ :=
+          unifiedHostStateAt_lastPlayed_asked dep lookahead c u adaptTime ermWindow w la he
+        rw [hl]
+        have hlt := unifiedHostStateAt_lastLt dep lookahead c hu0 hu adaptTime ermWindow w la r n
+        unfold playBlock PlaybackDevice.block
+        exact ih.trans hu0 hu (fold_range'_lastLt_posStepLE (p := (paramsOfDeployment dep lookahead
+          c u adaptTime ermWindow).base) hu0 hu g tg
+          ((w.speaker r).first ((σ.states w la n).askedNext r))
+          ((w.speaker r).first ((σ.states w la n).askedNext r + 1)
+            - (w.speaker r).first ((σ.states w la n).askedNext r))
+          ((unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n).lastPlayed
+            r, q, []) hlt).2
+      · rw [unifiedHostStateAt_lastPlayed_succ_of_ne dep lookahead c u adaptTime ermWindow w la r
+          n he]
+        exact ih
+
+private theorem fold_emit_posStepLE {p : ProtocolParams ℝ} (hu0 : 0 ≤ p.speedBound)
+    (hu : p.speedBound ≤ 1 / 2) (guard : ℝ → Bool) (target : ℕ → ℝ) {s m j : ℕ}
+    {acc : Option (ℕ × ℝ) × (ℝ × ℝ) × List (ℕ × ℝ)} (h0 : acc.2.2 = [])
+    (hlt : LastLt s acc.1) {y : ℝ}
+    (hy : (j, y) ∈ ((List.range' s m).foldl
+      (fun a k => playSample p guard (target k) k a) acc).2.2) :
+    PosStepLE p.speedBound acc.1 (some (j, y))
+      ∧ PosStepLE p.speedBound (some (j, y)) ((List.range' s m).foldl
+        (fun a k => playSample p guard (target k) k a) acc).1 := by
+  have hj : j ∈ List.range' s m := by
+    rcases fold_plays_mem p guard target _ acc _ hy with h | h
+    · rw [h0] at h; cases h
+    · exact h
+  obtain ⟨h1, h2⟩ := List.mem_range'_1.1 hj
+  rw [range'_split h1 h2] at hy ⊢
+  have he := fold_emit p guard target (by rw [List.mem_range'_1]; omega)
+    (by rw [List.mem_range'_1]; omega) (by rw [h0]; simp) hy
+  rw [List.foldl_append, List.foldl_cons]
+  obtain ⟨hlt_pre, hp_pre⟩ := fold_range'_lastLt_posStepLE hu0 hu guard target s (j - s) acc hlt
+  rw [show s + (j - s) = j by omega] at hlt_pre
+  have hp_j := playSample_posStepLE hu0 guard (target j) hlt_pre
+  have hlt_j := playSample_lastLt p guard (target j) hlt_pre
+  refine ⟨?_, ?_⟩
+  · have h := hp_pre.trans hu0 hu hp_j; rwa [he] at h
+  · rw [← he]; exact (fold_range'_lastLt_posStepLE hu0 hu guard target (j + 1) _ _ hlt_j).2
+
+/-- **Gap-step lower bound for `unifiedSolution` (`unifiedSolution_plays_gap_step`):** whenever
+`0 ≤ u ≤ 1 / 2`, any two played samples `k₁ + 1 < k₂` advance position by at least `1`
+(`x + 1 ≤ y`), even across muted gaps and xrun deadline drops. -/
+theorem unifiedSolution_plays_gap_step (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2) (adaptTime : ℝ) (ermWindow : ℕ)
+    (w : World H R) (la : ℕ+) (r : Fin R) {k₁ k₂ : ℕ} {x y : ℝ} (hlt : k₁ + 1 < k₂)
+    (hx : (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w la r k₁ = some x)
+    (hy : (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w la r k₂ = some y) :
+    x + 1 ≤ y := by
+  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  obtain ⟨b₁, n₁, hk₁, hb₁, he₁, hx'⟩ := exists_asked_step_of_plays σ w la hx
+  obtain ⟨b₂, n₂, hk₂, hb₂, he₂, hy'⟩ := exists_asked_step_of_plays σ w la hy
+  obtain ⟨g, tg, q, hl, hp⟩ :=
+    unifiedHostStateAt_lastPlayed_asked dep lookahead c u adaptTime ermWindow w la he₁
+  rw [hp] at hx'
+  have hlt₁ := unifiedHostStateAt_lastLt dep lookahead c hu0 hu adaptTime ermWindow w la r n₁
+  rw [hb₁] at hlt₁
+  have hps : PosStepLE u (some (k₁, x)) (some (k₂, y)) := by
+    rcases (block_le hk₁ hk₂ (by omega)).lt_or_eq with hb | rfl
+    · obtain ⟨g₂, tg₂, q₂, -, hp₂⟩ :=
+        unifiedHostStateAt_lastPlayed_asked dep lookahead c u adaptTime ermWindow w la he₂
+      rw [hp₂] at hy'
+      have hlt₂ := unifiedHostStateAt_lastLt dep lookahead c hu0 hu adaptTime ermWindow w la r n₂
+      rw [hb₂] at hlt₂
+      have h1 : PosStepLE u (some (k₁, x))
+          ((unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r)
+            (n₁ + 1)).lastPlayed r) := by
+        rw [hl]
+        exact (fold_emit_posStepLE (p := (paramsOfDeployment dep lookahead c u adaptTime
+          ermWindow).base) hu0 hu g tg (acc := (_, q, [])) rfl hlt₁ (playAt_mem hx')).2
+      have h2 := (fold_emit_posStepLE (p := (paramsOfDeployment dep lookahead c u adaptTime
+        ermWindow).base) hu0 hu g₂ tg₂ (acc := (_, q₂, [])) rfl hlt₂ (playAt_mem hy')).1
+      have hn := asked_step_lt σ w la hb₁ hb₂ hb
+      exact h1.trans hu0 hu ((unifiedHostStateAt_lastPlayed_posStepLE dep lookahead c hu0 hu
+        adaptTime ermWindow w la r hn).trans hu0 hu h2)
+    · obtain rfl := asked_step_eq σ w la hb₁ he₁ hb₂ he₂
+      rw [hp] at hy'
+      have hx_m := playAt_mem hx'
+      have hy_m := playAt_mem hy'
+      have hsub := mem_block_iff (w.speaker r) b₁ k₂ |>.mp hk₂
+      set s := (w.speaker r).first b₁
+      set m := (w.speaker r).first (b₁ + 1) - s
+      have h2 : k₂ < s + m := by
+        have := (w.speaker r).first_strictMono (Nat.lt_succ_self b₁); omega
+      set lp := (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la
+        (w.host r) n₁).lastPlayed r
+      change (k₁, x) ∈ ((List.range' s m).foldl
+        (fun a k => playSample (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+          g (tg k) k a) (lp, q, [])).2.2 at hx_m
+      change (k₂, y) ∈ ((List.range' s m).foldl
+        (fun a k => playSample (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+          g (tg k) k a) (lp, q, [])).2.2 at hy_m
+      rw [range'_split hsub.1 h2] at hx_m hy_m
+      have he := fold_emit (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base g tg
+        (by rw [List.mem_range'_1]; omega) (by rw [List.mem_range'_1]; omega) (by simp) hy_m
+      rw [List.foldl_append, List.foldl_cons] at hx_m
+      have hin : (k₁, x) ∈ ((List.range' s (k₂ - s)).foldl
+          (fun a k => playSample (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
+            g (tg k) k a) (lp, q, [])).2.2 := by
+        rcases fold_plays_mem _ g tg _ _ _ hx_m with h | h
+        · rcases playSample_cases _ g (tg k₂) k₂ _ with h3 | ⟨z, -, h3⟩
+          · rwa [h3] at h
+          · rw [h3] at h; rcases List.mem_append.1 h with h4 | h4
+            · exact h4
+            · simp only [List.mem_singleton, Prod.mk.injEq] at h4; omega
+        · simp only [List.mem_range'_1] at h; omega
+      have hA := (fold_emit_posStepLE (p := (paramsOfDeployment dep lookahead c u adaptTime
+        ermWindow).base) hu0 hu g tg rfl hlt₁ hin).2
+      have hlt_pre := (fold_range'_lastLt_posStepLE (p := (paramsOfDeployment dep lookahead c u
+        adaptTime ermWindow).base) hu0 hu g tg s (k₂ - s) (lp, q, []) hlt₁).1
+      rw [show s + (k₂ - s) = k₂ by omega] at hlt_pre
+      have hB := playSample_posStepLE (p := (paramsOfDeployment dep lookahead c u adaptTime
+        ermWindow).base) hu0 g (tg k₂) hlt_pre
+      rw [he] at hB
+      exact hA.trans hu0 hu hB
+  obtain ⟨k', y', hEq, hcase⟩ := hps k₁ x rfl
+  simp only [Option.some.injEq, Prod.mk.injEq] at hEq
+  obtain ⟨rfl, rfl⟩ := hEq
+  rcases hcase with ⟨h1, _⟩ | ⟨h1, _⟩ | ⟨_, hle⟩
+  · omega
+  · omega
+  · exact hle
+
+private theorem missedAt_gap_le_of_step {plays : ℕ → Option ℝ} {j k : ℕ} {x y : ℝ}
+    (hjk : j + 1 < k) (hxy : x + 1 ≤ y)
+    (hfg : Nat.findGreatest (fun i => (plays i).isSome) (k - 1) = j)
+    (hx : plays j = some x) (hy : plays k = some y) :
+    (missedAt plays k : ℝ) ≤ (y - x) - 1 := by
+  have hex : ∃ i < k, (plays i).isSome := ⟨j, by omega, by simp [hx]⟩
+  unfold missedAt; rw [hy]; dsimp only; rw [ite_eq_left hex, hfg, hx]; dsimp only
+  have hb0 : ⌊1 - (y - x)⌋.toNat = 0 :=
+    Int.toNat_eq_zero.mpr (Int.floor_le_iff.mpr (by norm_num; linarith))
+  rw [hb0, add_zero]
+  by_cases hp : 0 ≤ ⌊y - x - 1⌋ - ((k - 1 - j : ℕ) : ℤ)
+  · have hcast : ((⌊y - x - 1⌋ - ((k - 1 - j : ℕ) : ℤ)).toNat : ℝ)
+        = (⌊y - x - 1⌋ : ℝ) - ((k - 1 - j : ℕ) : ℝ) := by
+      have h := Int.toNat_of_nonneg hp
+      have hc : (((⌊y - x - 1⌋ - ((k - 1 - j : ℕ) : ℤ)).toNat : ℤ) : ℝ)
+          = ((⌊y - x - 1⌋ - ((k - 1 - j : ℕ) : ℤ)) : ℝ) := by exact_mod_cast h
+      simpa only [Int.cast_natCast, Int.cast_sub] using hc
+    rw [hcast]
+    have hfl : (⌊y - x - 1⌋ : ℝ) ≤ y - x - 1 := Int.floor_le _
+    have hnn : (0 : ℝ) ≤ ((k - 1 - j : ℕ) : ℝ) := Nat.cast_nonneg _
+    linarith
+  · have hf0 : (⌊y - x - 1⌋ - ((k - 1 - j : ℕ) : ℤ)).toNat = 0 :=
+      Int.toNat_eq_zero.mpr (by omega)
+    rw [hf0]; simp; linarith
+
+private theorem monotone_sum_missedAt_pot_tight {plays : ℕ → Option ℝ} {u : ℝ}
+    (hu0 : 0 ≤ u) (hu1 : u < 1)
+    (hadj : ∀ k x y, plays k = some x → plays (k + 1) = some y → |y - x - 1| ≤ u)
+    (hgap_step : ∀ j k x y, j + 1 < k → plays j = some x → plays k = some y → x + 1 ≤ y) :
+    ∀ K : ℕ,
+      let Nnone : ℕ := ((Finset.range K).filter fun k => plays k = none).card
+      (∀ k < K, plays k = none) ∧ (∑ k ∈ Finset.range K, (missedAt plays k : ℝ)) = (Nnone : ℝ)
+      ∨ ∃ (k₁ kₘ : ℕ) (x₁ xₘ : ℝ) (Nplay : ℕ),
+          k₁ ≤ kₘ ∧ kₘ < K ∧ plays k₁ = some x₁ ∧ plays kₘ = some xₘ
+          ∧ (∀ j, kₘ < j → j < K → plays j = none)
+          ∧ Nplay + Nnone + 1 = K
+          ∧ (∑ k ∈ Finset.range K, (missedAt plays k : ℝ))
+              ≤ (Nnone : ℝ) + (xₘ - x₁) - (1 - u) * (Nplay : ℝ) := by
+  intro K
+  induction K with
+  | zero => left; exact ⟨fun _ h => by omega, by simp⟩
+  | succ K ih =>
+      have hcard_none : ((Finset.range (K + 1)).filter fun k => plays k = none).card
+          = ((Finset.range K).filter fun k => plays k = none).card
+            + if plays K = none then 1 else 0 := by
+        rw [Finset.range_add_one, Finset.filter_insert]
+        split_ifs with hK
+        · rw [Finset.card_insert_of_notMem (by simp)]
+        · rfl
+      rcases ih with ⟨hall, hsum⟩ | ⟨k₁, kₘ, x₁, xₘ, Nplay, h1m, hmK, hx1, hxm, htail,
+          hcnt, hpot⟩
+      · cases hK : plays K with
+        | none =>
+            left; refine ⟨fun k hk => ?_, ?_⟩
+            · rcases Nat.lt_succ_iff_lt_or_eq.mp hk with hlt | rfl
+              · exact hall k hlt
+              · exact hK
+            · rw [Finset.sum_range_succ, hsum, hcard_none, ite_eq_left hK]
+              have hmK' : missedAt plays K = 1 := by simp [missedAt, hK]
+              rw [hmK']; push_cast; ring
+        | some y =>
+            right
+            have hK_ne : plays K ≠ none := by simp [hK]
+            have hmK' : missedAt plays K = 0 := by
+              unfold missedAt; rw [hK]; dsimp only
+              have hno : ¬ ∃ j < K, (plays j).isSome := by
+                rintro ⟨j, hj, hjs⟩; rw [hall j hj] at hjs; simp at hjs
+              simp [hno]
+            have hNnone_eq : ((Finset.range K).filter fun k => plays k = none).card = K := by
+              have : (Finset.range K).filter (fun k => plays k = none) = Finset.range K :=
+                Finset.filter_true_of_mem fun k hk => hall k (Finset.mem_range.mp hk)
+              rw [this, Finset.card_range]
+            refine ⟨K, K, y, y, 0, le_rfl, Nat.lt_succ_self K, hK, hK,
+              fun _ h1 h2 => by omega, ?_, ?_⟩
+            · rw [hcard_none, ite_eq_right hK_ne, add_zero, hNnone_eq]; omega
+            · rw [Finset.sum_range_succ, hsum, hmK', hcard_none, ite_eq_right hK_ne]; simp
+      · cases hK : plays K with
+        | none =>
+            right
+            have hmK' : missedAt plays K = 1 := by simp [missedAt, hK]
+            refine ⟨k₁, kₘ, x₁, xₘ, Nplay, h1m, by omega, hx1, hxm, ?_, ?_, ?_⟩
+            · intro j h1 h2
+              rcases Nat.lt_succ_iff_lt_or_eq.mp h2 with hlt | rfl
+              · exact htail j h1 hlt
+              · exact hK
+            · rw [hcard_none, ite_eq_left hK]; omega
+            · rw [Finset.sum_range_succ, hmK', hcard_none, ite_eq_left hK]; push_cast; linarith
+        | some y =>
+            right
+            have hK_ne : plays K ≠ none := by simp [hK]
+            have hfg : Nat.findGreatest (fun j => (plays j).isSome) (K - 1) = kₘ := by
+              refine le_antisymm ?_ (Nat.le_findGreatest (by omega) (by simp [hxm]))
+              by_contra hgt; push Not at hgt
+              have hle : Nat.findGreatest (fun j => (plays j).isSome) (K - 1) ≤ K - 1 :=
+                Nat.findGreatest_le (K - 1)
+              have hspec := Nat.findGreatest_spec (P := fun j => (plays j).isSome) (n := K - 1)
+                (m := kₘ) (by omega) (by simp [hxm])
+              have hnone := htail (Nat.findGreatest (fun j => (plays j).isSome) (K - 1)) hgt
+                (by omega)
+              rw [hnone] at hspec; simp at hspec
+            by_cases hcont : kₘ + 1 = K
+            · have hstep : |y - xₘ - 1| ≤ u := hadj kₘ xₘ y hxm (hcont ▸ hK)
+              have hmK' : missedAt plays K = 0 :=
+                hcont ▸ missedAt_eq_zero_of_continuous_withinStep hu1 hxm (hcont ▸ hK) hstep
+              have hyx : 1 - u ≤ y - xₘ := by linarith [(abs_le.mp hstep).1]
+              refine ⟨k₁, K, x₁, y, Nplay + 1, by omega, Nat.lt_succ_self K, hx1, hK,
+                fun _ h1 h2 => by omega, ?_, ?_⟩
+              · rw [hcard_none, ite_eq_right hK_ne]; omega
+              · rw [Finset.sum_range_succ, hmK', hcard_none, ite_eq_right hK_ne]
+                push_cast; linarith
+            · have hgap_lt : kₘ + 1 < K := by omega
+              have hstep_ge : xₘ + 1 ≤ y := hgap_step kₘ K xₘ y hgap_lt hxm hK
+              have hmK' := missedAt_gap_le_of_step hgap_lt hstep_ge hfg hxm hK
+              refine ⟨k₁, K, x₁, y, Nplay + 1, by omega, Nat.lt_succ_self K, hx1, hK,
+                fun _ h1 h2 => by omega, ?_, ?_⟩
+              · rw [hcard_none, ite_eq_right hK_ne]; omega
+              · rw [Finset.sum_range_succ, hcard_none, ite_eq_right hK_ne]; push_cast; linarith
+
+/-- **Tight `2 * muted` missed-sample bound (`unifiedSolution_sum_missedAt_le_tight`):** cuts the
+mute coefficient in half (`2` instead of `4`) for every `0 ≤ u ≤ 1 / 2` by using the `1 + u`
+gap-resume invariant (`unifiedSolution_plays_gap_step`). -/
+theorem unifiedSolution_sum_missedAt_le_tight (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2) {adaptTime : ℝ} (ha : 0 ≤ adaptTime)
+    (ermWindow : ℕ) (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let w := unifiedWorld dep p
+    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    (∑ k ∈ Finset.range K, (missedAt (plays r) k : ℝ))
+      ≤ (Real.exp (2 * maxClockLogRate) - 1 + u) * (K : ℝ)
+        + 2 * (((Finset.range K).filter fun k => plays r k = none).card : ℝ)
+        + 1 + dep.rate * Real.exp maxClockLogRate * (L + Real.exp maxClockLogRate / dep.rate) := by
+  set w := unifiedWorld dep p
+  set plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+  set L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+  set Nnone := ((Finset.range K).filter fun k => plays r k = none).card
+  have hu1 : u < 1 := by linarith
+  have hL_pos := unifiedHardLatencyCap_pos dep lookahead c u ha ermWindow
+  have hterm_nn : 0 ≤ dep.rate * Real.exp maxClockLogRate
+      * (L + Real.exp maxClockLogRate / dep.rate) :=
+    mul_nonneg (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le)
+      (add_nonneg hL_pos.le (div_nonneg (Real.exp_pos _).le dep.rate_pos.le))
+  have he2_ge1 : 1 ≤ Real.exp (2 * maxClockLogRate) :=
+    Real.one_le_exp (by unfold maxClockLogRate; norm_num)
+  have hpot_all := monotone_sum_missedAt_pot_tight (plays := plays r) hu0 hu1
+    (fun k x y hx hy => unifiedSolution_adj_step dep lookahead c hu0 adaptTime ermWindow w
+      lookahead r hx hy)
+    (fun j k x y hlt hx hy => unifiedSolution_plays_gap_step dep lookahead c hu0 hu adaptTime
+      ermWindow w lookahead r hlt hx hy) K
+  rcases hpot_all with ⟨_, hsum⟩ | ⟨k₁, kₘ, x₁, xₘ, Nplay, h1m, hmK, hx1, hxm, _, hcnt, hpot⟩
+  · have h1 : 0 ≤ (Real.exp (2 * maxClockLogRate) - 1 + u) * (K : ℝ) :=
+      mul_nonneg (by linarith) (Nat.cast_nonneg _)
+    have h2 : (0 : ℝ) ≤ (Nnone : ℝ) := Nat.cast_nonneg _
+    change (∑ k ∈ Finset.range K, (missedAt (plays r) k : ℝ)) ≤ _
+    change (∑ k ∈ Finset.range K, (missedAt (plays r) k : ℝ)) = (Nnone : ℝ) at hsum
+    linarith
+  · obtain ⟨hx1_nn, _, _, hlag1⟩ :=
+      unifiedSolution_played_sample_lag_bounds dep lookahead c u ha ermWindow p r hx1
+    obtain ⟨_, hlagm_lo, _, _⟩ :=
+      unifiedSolution_played_sample_lag_bounds dep lookahead c u ha ermWindow p r hxm
+    have hx1m : x₁ ≤ xₘ := by
+      rcases h1m.eq_or_lt with rfl | hlt
+      · rw [hx1] at hxm; cases hxm; exact le_rfl
+      · exact unifiedSolution_plays_mono dep lookahead c hu0 (le_of_lt hu1) adaptTime ermWindow w
+          lookahead r hlt hx1 hxm
+    have hcap_lo := (unifiedWorld_captured_sub_bounds dep p hx1_nn hx1m).1
+    have hout_hi := (unifiedWorld_out_sub_bounds dep p r h1m).2
+    have hcap_le : w.captured xₘ - w.captured x₁
+        ≤ Real.exp maxClockLogRate * (((kₘ : ℝ) - (k₁ : ℝ)) / dep.rate)
+          + (L + Real.exp maxClockLogRate / dep.rate) := by linarith
+    have hmul := mul_le_mul_of_nonneg_left (hcap_lo.trans hcap_le)
+      (mul_nonneg dep.rate_pos.le (Real.exp_pos maxClockLogRate).le)
+    have hlhs : dep.rate * Real.exp maxClockLogRate
+        * (Real.exp (-maxClockLogRate) * ((xₘ - x₁) / dep.rate)) = xₘ - x₁ := by
+      have hex : Real.exp maxClockLogRate * Real.exp (-maxClockLogRate) = 1 := by
+        rw [← Real.exp_add]; simp
+      calc dep.rate * Real.exp maxClockLogRate
+            * (Real.exp (-maxClockLogRate) * ((xₘ - x₁) / dep.rate))
+          = (Real.exp maxClockLogRate * Real.exp (-maxClockLogRate))
+            * (dep.rate * ((xₘ - x₁) / dep.rate)) := by ring
+        _ = 1 * (xₘ - x₁) := by rw [hex, mul_div_cancel₀ _ dep.rate_pos.ne']
+        _ = xₘ - x₁ := one_mul _
+    have hrhs_t1 : dep.rate * Real.exp maxClockLogRate
+        * (Real.exp maxClockLogRate * (((kₘ : ℝ) - (k₁ : ℝ)) / dep.rate))
+        = Real.exp (2 * maxClockLogRate) * ((kₘ : ℝ) - (k₁ : ℝ)) := by
+      have he2 : Real.exp maxClockLogRate * Real.exp maxClockLogRate
+          = Real.exp (2 * maxClockLogRate) := by rw [← Real.exp_add]; congr 1; ring
+      calc dep.rate * Real.exp maxClockLogRate
+            * (Real.exp maxClockLogRate * (((kₘ : ℝ) - (k₁ : ℝ)) / dep.rate))
+          = (Real.exp maxClockLogRate * Real.exp maxClockLogRate)
+            * (dep.rate * (((kₘ : ℝ) - (k₁ : ℝ)) / dep.rate)) := by ring
+        _ = Real.exp (2 * maxClockLogRate) * ((kₘ : ℝ) - (k₁ : ℝ)) := by
+            rw [he2, mul_div_cancel₀ _ dep.rate_pos.ne']
+    have hxm_x1 : xₘ - x₁
+        ≤ Real.exp (2 * maxClockLogRate) * (K : ℝ)
+          + dep.rate * Real.exp maxClockLogRate * (L + Real.exp maxClockLogRate / dep.rate) := by
+      have hkm_le : (kₘ : ℝ) - (k₁ : ℝ) ≤ (K : ℝ) := by
+        have : (kₘ : ℝ) ≤ (K : ℝ) := by exact_mod_cast hmK.le
+        have : (0 : ℝ) ≤ (k₁ : ℝ) := Nat.cast_nonneg _
+        linarith
+      have h1 : Real.exp (2 * maxClockLogRate) * ((kₘ : ℝ) - (k₁ : ℝ))
+          ≤ Real.exp (2 * maxClockLogRate) * (K : ℝ) :=
+        mul_le_mul_of_nonneg_left hkm_le (Real.exp_pos _).le
+      rw [hlhs, mul_add, hrhs_t1] at hmul; linarith
+    have hcnt' : Nplay + Nnone + 1 = K := hcnt
+    have hcnt_r : (Nplay : ℝ) = (K : ℝ) - 1 - (Nnone : ℝ) := by
+      have : (Nplay : ℝ) + (Nnone : ℝ) + 1 = (K : ℝ) := by exact_mod_cast hcnt'
+      linarith
+    have hNnone_nn : (0 : ℝ) ≤ (Nnone : ℝ) := Nat.cast_nonneg _
+    change (∑ k ∈ Finset.range K, (missedAt (plays r) k : ℝ))
+      ≤ (Nnone : ℝ) + (xₘ - x₁) - (1 - u) * (Nplay : ℝ) at hpot
+    rw [hcnt_r] at hpot
+    change (∑ k ∈ Finset.range K, (missedAt (plays r) k : ℝ)) ≤ _
+    nlinarith
 
 private theorem missedAt_gap_le_of_mono {plays : ℕ → Option ℝ} {j k : ℕ} {x y : ℝ}
     (hjk : j + 1 < k) (hxy : x ≤ y)
@@ -2817,6 +3715,139 @@ theorem unifiedSolution_accruedOutputs_missed_le (dep : Deployment H R) (lookahe
             * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
                 ∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
           + ENNReal.ofReal 4
+            * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+                ∑' k : ℕ, if (w.speaker r).out k < T
+                  then (if plays r k = none then (1 : ℝ≥0∞) else 0) else 0)
+          + ENNReal.ofReal C0 := by
+            rw [Finset.sum_add_distrib, Finset.sum_add_distrib, ← Finset.mul_sum, ← Finset.mul_sum,
+              Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, mul_add, mul_add]
+            congr 1
+            · congr 1 <;> ring
+            · rw [← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
+
+/-- **Tight `2 * muted` accrued missed-sample bound
+(`unifiedSolution_accruedOutputs_missed_le_tight`):**
+for `0 ≤ u ≤ 1 / 2`, cuts the mute coefficient in half (`2` instead of `4`). -/
+theorem unifiedSolution_accruedOutputs_missed_le_tight (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu : u ≤ 1 / 2) {adaptTime : ℝ} (ha : 0 ≤ adaptTime)
+    (ermWindow : ℕ) (p : UnifiedSpace H R) {T : Time} (_hT : 0 ≤ T) :
+    let w := unifiedWorld dep p
+    let plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+    let L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+    w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
+      ≤ ENNReal.ofReal (Real.exp (2 * maxClockLogRate) - 1 + u)
+          * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
+        + ENNReal.ofReal 2
+          * w.accruedOutputs (fun r k => if plays r k = none then (1 : ℝ≥0∞) else 0) T
+        + ENNReal.ofReal (1 + dep.rate * Real.exp maxClockLogRate
+            * (L + Real.exp maxClockLogRate / dep.rate)) := by
+  set w := unifiedWorld dep p
+  set plays := (unifiedSolution dep lookahead c u adaptTime ermWindow).plays w lookahead
+  set L := unifiedHardLatencyCap dep lookahead c u adaptTime ermWindow
+  set C0 : ℝ := 1 + dep.rate * Real.exp maxClockLogRate
+    * (L + Real.exp maxClockLogRate / dep.rate)
+  have hL_pos := unifiedHardLatencyCap_pos dep lookahead c u ha ermWindow
+  have hC0_nn : 0 ≤ C0 := by
+    dsimp only [C0]
+    have : 0 ≤ dep.rate * Real.exp maxClockLogRate * (L + Real.exp maxClockLogRate / dep.rate) :=
+      mul_nonneg (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le)
+        (add_nonneg hL_pos.le (div_nonneg (Real.exp_pos _).le dep.rate_pos.le))
+    linarith
+  have he2_ge1 : 1 ≤ Real.exp (2 * maxClockLogRate) :=
+    Real.one_le_exp (by unfold maxClockLogRate; norm_num)
+  have hα_nn : 0 ≤ Real.exp (2 * maxClockLogRate) - 1 + u := by linarith
+  by_cases hR : R = 0
+  · subst hR; simp [World.accruedOutputs]
+  · have hR_ne0 : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hR
+    have hR_top : (R : ℝ≥0∞) ≠ ⊤ := ENNReal.natCast_ne_top R
+    have hper_r : ∀ r : Fin R,
+        (∑' k : ℕ, if (w.speaker r).out k < T then (missedAt (plays r) k : ℝ≥0∞) else 0)
+        ≤ ENNReal.ofReal (Real.exp (2 * maxClockLogRate) - 1 + u)
+            * (∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
+          + ENNReal.ofReal 2
+            * (∑' k : ℕ, if (w.speaker r).out k < T
+                then (if plays r k = none then (1 : ℝ≥0∞) else 0) else 0)
+          + ENNReal.ofReal C0 := by
+      intro r
+      by_cases hex : ∃ k : ℕ, (w.speaker r).out k < T
+      · set B : ℝ := dep.rate * Real.exp maxClockLogRate
+          * (T + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)))
+        set K0 : ℕ := ⌈B⌉₊
+        have hB_ge : ∀ k : ℕ, (w.speaker r).out k < T → k < K0 := fun k hk => by
+          have hbd := unifiedWorld_out_lt_bound dep p r hk
+          have h1 : T - PathSample.devStartTime (extractDyn p.2) (dep.device r)
+              ≤ T + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)) := by
+            linarith [le_max_right (0 : ℝ)
+              (-PathSample.devStartTime (extractDyn p.2) (dep.device r))]
+          have h2 : dep.rate * Real.exp maxClockLogRate
+                * (T - PathSample.devStartTime (extractDyn p.2) (dep.device r)) ≤ B :=
+            mul_le_mul_of_nonneg_left h1 (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le)
+          have hK0 : B ≤ (K0 : ℝ) := Nat.le_ceil B
+          exact_mod_cast lt_of_lt_of_le hbd (h2.trans hK0)
+        set S := (Finset.range K0).filter fun k => (w.speaker r).out k < T
+        have hS_ne : S.Nonempty := by
+          obtain ⟨k, hk⟩ := hex
+          exact ⟨k, Finset.mem_filter.mpr ⟨Finset.mem_range.mpr (hB_ge k hk), hk⟩⟩
+        set K : ℕ := S.max' hS_ne + 1
+        have hiff : ∀ k : ℕ, (w.speaker r).out k < T ↔ k < K := fun k => by
+          constructor
+          · intro hk
+            exact Nat.lt_succ_of_le (Finset.le_max' S k
+              (Finset.mem_filter.mpr ⟨Finset.mem_range.mpr (hB_ge k hk), hk⟩))
+          · intro hk
+            have hM : (w.speaker r).out (S.max' hS_ne) < T :=
+              (Finset.mem_filter.mp (Finset.max'_mem S hS_ne)).2
+            exact lt_of_le_of_lt ((w.speaker r).out_strictMono.monotone (by omega)) hM
+        have hsum_eq : ∀ f : ℕ → ℝ≥0∞,
+            (∑' k : ℕ, if (w.speaker r).out k < T then f k else 0)
+              = ∑ k ∈ Finset.range K, f k := fun f => by
+          rw [tsum_eq_sum (s := Finset.range K) (fun k hk => by
+            rw [Finset.mem_range] at hk; rw [ite_eq_right (fun h => hk ((hiff k).mp h))])]
+          exact Finset.sum_congr rfl fun k hk => ite_eq_left ((hiff k).mpr (Finset.mem_range.mp hk))
+        rw [hsum_eq, hsum_eq, hsum_eq]
+        have h1 : (∑ k ∈ Finset.range K, (missedAt (plays r) k : ℝ≥0∞))
+            = ENNReal.ofReal (∑ k ∈ Finset.range K, (missedAt (plays r) k : ℝ)) := by
+          rw [ENNReal.ofReal_sum_of_nonneg fun _ _ => Nat.cast_nonneg _]
+          exact Finset.sum_congr rfl fun k _ => (ENNReal.ofReal_natCast _).symm
+        have h2 : (∑ _k ∈ Finset.range K, (1 : ℝ≥0∞)) = ENNReal.ofReal (K : ℝ) := by
+          simp [ENNReal.ofReal_natCast]
+        have h3 : (∑ k ∈ Finset.range K, if plays r k = none then (1 : ℝ≥0∞) else 0)
+            = ENNReal.ofReal (((Finset.range K).filter fun k => plays r k = none).card : ℝ) := by
+          rw [Finset.sum_boole, ENNReal.ofReal_natCast]
+        rw [h1, h2, h3]
+        refine (ENNReal.ofReal_le_ofReal
+          (unifiedSolution_sum_missedAt_le_tight dep lookahead c hu0 hu ha ermWindow p r
+            K)).trans_eq ?_
+        have h4 : (Real.exp (2 * maxClockLogRate) - 1 + u) * (K : ℝ)
+              + 2 * (((Finset.range K).filter fun k => plays r k = none).card : ℝ)
+              + 1 + dep.rate * Real.exp maxClockLogRate * (L + Real.exp maxClockLogRate / dep.rate)
+            = (Real.exp (2 * maxClockLogRate) - 1 + u) * (K : ℝ)
+              + 2 * (((Finset.range K).filter fun k => plays r k = none).card : ℝ) + C0 := by
+          dsimp only [C0]; ring
+        rw [h4, ENNReal.ofReal_add (add_nonneg (mul_nonneg hα_nn (Nat.cast_nonneg _))
+            (mul_nonneg (by norm_num) (Nat.cast_nonneg _))) hC0_nn,
+          ENNReal.ofReal_add (mul_nonneg hα_nn (Nat.cast_nonneg _))
+            (mul_nonneg (by norm_num) (Nat.cast_nonneg _)),
+          ENNReal.ofReal_mul hα_nn, ENNReal.ofReal_mul (by norm_num)]
+      · push Not at hex
+        have hzero : (∑' k : ℕ, if (w.speaker r).out k < T
+            then (missedAt (plays r) k : ℝ≥0∞) else 0) = 0 :=
+          tsum_eq_zero_iff.mpr fun k => ite_eq_right (not_lt.mpr (hex k))
+        rw [hzero]; exact zero_le
+    unfold World.accruedOutputs
+    calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+            (∑' k : ℕ, if (w.speaker r).out k < T then (missedAt (plays r) k : ℝ≥0∞) else 0)
+        ≤ (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+            (ENNReal.ofReal (Real.exp (2 * maxClockLogRate) - 1 + u)
+                * (∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
+              + ENNReal.ofReal 2
+                * (∑' k : ℕ, if (w.speaker r).out k < T
+                    then (if plays r k = none then (1 : ℝ≥0∞) else 0) else 0)
+              + ENNReal.ofReal C0) := by gcongr with r _; exact hper_r r
+      _ = ENNReal.ofReal (Real.exp (2 * maxClockLogRate) - 1 + u)
+            * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+                ∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
+          + ENNReal.ofReal 2
             * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
                 ∑' k : ℕ, if (w.speaker r).out k < T
                   then (if plays r k = none then (1 : ℝ≥0∞) else 0) else 0)

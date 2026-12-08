@@ -1075,15 +1075,17 @@ def unifiedAskedTargetK {K : Type} [Field K] [LinearOrder K] (cfg : UnifiedConfi
   let spkEst? := deviceFilter p.devWin (gateTol physRateBound p.devWin (cfg.outBlockDur r))
     (cfg.outBlockDur r) ring
   let nextSpkEst := spkEst?.or (st.lastSpkEst r)
-  fun j =>
+  let rawTarget : ℕ → K := fun j =>
     match st.capRef with
     | none => 0
     | some (ref, refRead, tgtLat) =>
         let outRead := match nextSpkEst with
           | some e => e.readAt cfg.rate (cfg.outBlockDur r) j
           | none => (j : K) / cfg.rate
-        let lvl := max 0 (tgtLat + st.excess r)
+        let lvl := max 0 (min (unifiedBaseTarget p tgtLat + st.excess r) p.maxLat)
         (ref : K) + (outRead - unifiedOffsetFromSender cfg h st outRead - refRead - lvl) * cfg.rate
+  unifiedClampBlockTarget cfg.rate p.speedBound p.maxLat st.capRef
+    (st.lastPlayed r) first rawTarget
 
 /-- The live-target playback target function of `unifiedStepAsked` specialized to `ℝ`. -/
 def unifiedAskedTarget (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ)

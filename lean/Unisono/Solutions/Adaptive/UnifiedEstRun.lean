@@ -823,11 +823,11 @@ theorem unifiedWorld_driftCompOneWayEst_error [DecidableEq H]
     let ε_tot := Real.exp maxClockLogRate * j_q + 2 * ε_w
     ∃ e, driftCompOneWayEst maxReplyLag rttFloor now tCut xs = some e
       ∧ e.refTime = now
-      ∧ |e.slope - δ| ≤ 1 / 20000 + 4 * ε_tot / W
+      ∧ |e.slope - δ| ≤ 1 / 12000 + 6 * ε_tot / W
       ∧ |e.off - (off₀ + (trueMinOneWay θ ω i j - trueMinOneWay θ ω j i) / 2)|
-          ≤ W / 20000 + 5 * ε_tot
-      ∧ (rttFloor ≤ trueMinRtt θ i j - W / 40000 - 2 * ε_w →
-          |e.minRtt - trueMinRtt θ i j| ≤ W / 40000 + 2 * ε_tot) := by
+          ≤ W / 12000 + 7 * ε_tot
+      ∧ (rttFloor ≤ trueMinRtt θ i j - W / 20000 - 3 * ε_tot →
+          |e.minRtt - trueMinRtt θ i j| ≤ W / 20000 + 3 * ε_tot) := by
   intro now off₀ δ ε_w ε_tot
   have hδ : |δ| ≤ 1 / 1000 := by
     have h := unifiedWorld_hostLogRate_diff_le θ ω i j t₀ t₀
