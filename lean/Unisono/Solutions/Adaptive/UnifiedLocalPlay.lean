@@ -1137,8 +1137,8 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
     have hmaxBR : (depMaxOutBlock dep : ℝ) ≤ 168 := by exact_mod_cast hmaxB
     have hgain : up.base.gain ≤ 9 / (2 * 48000) ∧ up.base.gainE ≤ 3 / (48000 * 48000)
         ∧ 0 ≤ up.base.gain ∧ 0 ≤ up.base.gainE := by
-      dsimp only [up, paramsOfDeployment, deriveUnifiedParams, deriveProtocolParams,
-        UnifiedConfig.toNeutralTold, UnifiedConfig.ofDeployment, deriveLqrGains,
+      dsimp only [up, paramsOfDeployment, deriveUnifiedParams,
+        UnifiedConfig.ofDeployment, deriveLqrGains,
         ObjectiveWeights.ofWeights, c, allSixLocalWeights]
       rw [hrate]
       have hcond : (0 : ℝ) < (1 : ℝ) ∧ (0 : ℝ) < (1 : ℝ) + (1 : ℝ) ∧ (0 : ℝ) < 48000 := by
@@ -1185,8 +1185,8 @@ theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
     unfold unifiedContPaceCap
     set up := paramsOfDeployment dep lookahead c u 1 1
     have hg : 0 ≤ up.base.gain ∧ 0 ≤ up.base.gainE := by
-      dsimp only [up, paramsOfDeployment, deriveUnifiedParams, deriveProtocolParams,
-        UnifiedConfig.toNeutralTold, UnifiedConfig.ofDeployment, deriveLqrGains,
+      dsimp only [up, paramsOfDeployment, deriveUnifiedParams,
+        UnifiedConfig.ofDeployment, deriveLqrGains,
         ObjectiveWeights.ofWeights, c, allSixLocalWeights]
       rw [hrate]
       have hcond : (0 : ℝ) < (1 : ℝ) ∧ (0 : ℝ) < (1 : ℝ) + (1 : ℝ) ∧ (0 : ℝ) < 48000 := by

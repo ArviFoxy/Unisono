@@ -801,6 +801,158 @@ theorem deviceFilter_error_of_acc {D orig_true δ_dev ε_r : ℝ} {gapMin span :
     rw [abs_le]; constructor <;> linarith
   exact ⟨hslope_bound, horig_bound⟩
 
+/-- **Persistent-excursion resistance of `devSafeReport` (`devSafeReport_mem_anchor_Icc`):**
+for every `biasTol ≥ 0`, `devSafeReport` ALWAYS stays inside the host-anchor band
+`[now + refOff - max (1/32) biasTol, now + refOff + biasTol]`, and whenever `adjRep` lies outside
+that band (e.g., during a `+16..128 ms` or `-40..-128 ms` persistent driver timestamp-bias episode),
+it returns `now + refOff` verbatim. -/
+theorem devSafeReport_mem_anchor_Icc {biasTol refOff now adjRep : ℝ} (htol : 0 ≤ biasTol) :
+    let anchor := now + refOff
+    let loTol := max (1 / 32) biasTol
+    let safe := devSafeReport biasTol refOff now adjRep
+    anchor - loTol ≤ safe ∧ safe ≤ anchor + biasTol
+      ∧ ((adjRep < anchor - loTol ∨ anchor + biasTol < adjRep) → safe = anchor) := by
+  intro anchor loTol safe
+  have hlo_nn : 0 ≤ loTol := le_trans (by norm_num) (le_max_left _ _)
+  unfold safe devSafeReport
+  dsimp only [anchor, loTol]
+  split_ifs with h
+  · exact ⟨h.1, h.2, fun hout => by rcases hout with hlt | hgt <;> linarith⟩
+  · exact ⟨by linarith, by linarith, fun _ => rfl⟩
+
+/-- **Long-horizon strided `deviceFilterWithSlow` accuracy (`deviceFilterWithSlow_error`):**
+once the strided `slowRing` holds `≥ 8` anchors with half-window separation `≥ gapSlow > 0`
+(e.g., `≈ 10 s` across an `81`-entry `0.25 s`-strided ring) and `< 1/4` outliers with clean error
+`≤ ε_s`, `deviceFilterWithSlow` achieves long-horizon slope accuracy `≤ 2 * ε_s / (gapSlow * D)`
+(e.g., `≤ 100 ppm` even under `0.5 ms` USB quantization at `1.33 ms` PipeWire quanta) and origin
+accuracy `≤ ε_r + 2 * (span / gapSlow) * ε_s` over the short `win` accepted window `acc`. -/
+theorem deviceFilterWithSlow_error {D orig_true δ_dev ε_s ε_r : ℝ} {gapSlow span : ℕ}
+    {acc nextSlow : List (ℕ × ℝ)} {bRef : ℕ}
+    (hD : 0 < D) (hgap : 0 < gapSlow) (hεs : 0 ≤ ε_s)
+    (hδ : |δ_dev| ≤ maxRelSkew)
+    (hslowLen : 8 ≤ nextSlow.length)
+    (hslowSep : ∀ p ∈ (nextSlow.take (nextSlow.length / 2)).zip
+        (nextSlow.drop (nextSlow.length - nextSlow.length / 2)),
+      p.1.1 + gapSlow ≤ p.2.1)
+    (hslowOut :
+      (nextSlow.filter fun x =>
+        !decide (|x.2 - (orig_true + δ_dev * (((x.1 : ℝ) - (bRef : ℝ)) * D))| ≤ ε_s)).length
+        < (nextSlow.length / 2) / 2 + 1
+      ∧ 2 * (nextSlow.filter fun x =>
+          !decide (|x.2 - (orig_true + δ_dev * (((x.1 : ℝ) - (bRef : ℝ)) * D))| ≤ ε_s)).length
+          < nextSlow.length / 2)
+    (hacc_ne : acc ≠ [])
+    (haccSpan : ∀ x ∈ acc, |((x.1 : ℝ) - (bRef : ℝ))| ≤ (span : ℝ))
+    (haccOut :
+      2 * (acc.filter fun x =>
+        !decide (|x.2 - (orig_true + δ_dev * (((x.1 : ℝ) - (bRef : ℝ)) * D))| ≤ ε_r)).length
+        < acc.length) :
+    let slopeSrc := if 8 ≤ nextSlow.length then nextSlow else acc
+    let slopes := halfWindowSlopes D slopeSrc
+    let slope := if slopes.isEmpty then 0 else medianOf slopes
+    let origs := acc.map fun (b, r) => r - slope * (((b : ℝ) - (bRef : ℝ)) * D)
+    |slope - δ_dev| ≤ 2 * ε_s / ((gapSlow : ℝ) * D)
+      ∧ |medianOf origs - orig_true| ≤ ε_r + 2 * ((span : ℝ) / (gapSlow : ℝ)) * ε_s := by
+  intro slopeSrc slopes slope origs
+  have hsrc : slopeSrc = nextSlow := by simp only [slopeSrc, hslowLen, ↓reduceIte]
+  have hslow_span : ∃ sp : ℕ, ∀ x ∈ nextSlow, |((x.1 : ℝ) - (bRef : ℝ))| ≤ (sp : ℝ) := by
+    refine ⟨nextSlow.foldl (fun m x => max m (x.1 + bRef)) 0, ?_⟩
+    have hge : ∀ (l : List (ℕ × ℝ)) (a : ℕ) (x : ℕ × ℝ),
+        x ∈ l → x.1 + bRef ≤ l.foldl (fun m y => max m (y.1 + bRef)) a := by
+      intro l
+      induction l with
+      | nil => intro _ _ h; cases h
+      | cons y ys ih =>
+          intro a x hx
+          rcases List.mem_cons.mp hx with rfl | hmem
+          · have hmono : ∀ (zs : List (ℕ × ℝ)) (c : ℕ),
+                c ≤ zs.foldl (fun m z => max m (z.1 + bRef)) c := by
+              intro zs
+              induction zs with
+              | nil => intro c; exact le_rfl
+              | cons z zs' ihz =>
+                  intro c; exact (le_max_left c _).trans (ihz _)
+            exact (le_max_right a _).trans (hmono ys _)
+          · exact ih _ x hmem
+    intro x hx
+    have hle : x.1 + bRef ≤ nextSlow.foldl (fun m y => max m (y.1 + bRef)) 0 := hge nextSlow 0 x hx
+    have hR : (x.1 : ℝ) + (bRef : ℝ)
+        ≤ ((nextSlow.foldl (fun m y => max m (y.1 + bRef)) 0 : ℕ) : ℝ) := by
+      have hcast : ((x.1 + bRef : ℕ) : ℝ)
+          ≤ ((nextSlow.foldl (fun m y => max m (y.1 + bRef)) 0 : ℕ) : ℝ) :=
+        Nat.cast_le.mpr hle
+      simpa [Nat.cast_add] using hcast
+    rw [abs_le]
+    constructor <;>
+      linarith [Nat.cast_nonneg (α := ℝ) x.1, Nat.cast_nonneg (α := ℝ) bRef]
+  obtain ⟨sp, hsp⟩ := hslow_span
+  have hslope_bound : |slope - δ_dev| ≤ 2 * ε_s / ((gapSlow : ℝ) * D) := by
+    have hbase := (deviceFilter_error_of_acc hD hgap hεs hδ (by omega) hslowSep hsp hslowOut).1
+    simpa only [slope, slopes, hsrc] using hbase
+  set errS : ℝ := 2 * ε_s / ((gapSlow : ℝ) * D)
+  set errO : ℝ := ε_r + 2 * ((span : ℝ) / (gapSlow : ℝ)) * ε_s
+  set badA : ℕ × ℝ → Bool := fun x =>
+    !decide (|x.2 - (orig_true + δ_dev * (((x.1 : ℝ) - (bRef : ℝ)) * D))| ≤ ε_r)
+  have horigs_ne : origs ≠ [] := fun h => hacc_ne (List.map_eq_nil_iff.mp h)
+  have hflt_le : ∀ (l : List (ℕ × ℝ)) (p q : ℕ × ℝ → Bool),
+      (∀ x ∈ l, p x = true → q x = true) → (l.filter p).length ≤ (l.filter q).length := by
+    intro l p q hpq
+    induction l with
+    | nil => simp
+    | cons x xs ih =>
+        have hih := ih fun y hy => hpq y (List.mem_cons_of_mem _ hy)
+        simp only [List.filter_cons]
+        cases hp : p x
+        · cases q x <;> simp <;> omega
+        · rw [hpq x List.mem_cons_self hp]; simp; omega
+  have hgood_origs :
+      origs.length / 2
+        < (origs.filter fun o => decide (orig_true - errO ≤ o ∧ o ≤ orig_true + errO)).length := by
+    have hacc_clean :
+        acc.length / 2 < (acc.filter fun x => !badA x).length := by
+      have hpart : ∀ (l : List (ℕ × ℝ)),
+          (l.filter fun x => !badA x).length + (l.filter badA).length = l.length := by
+        intro l; induction l with
+        | nil => rfl
+        | cons x xs ih =>
+            simp only [List.filter_cons, List.length_cons]
+            cases badA x <;> simp <;> omega
+      have := hpart acc
+      omega
+    rw [show origs.length = acc.length from List.length_map ..]
+    refine lt_of_lt_of_le hacc_clean ?_
+    dsimp only [origs]
+    rw [List.filter_map, List.length_map]
+    refine hflt_le acc _ _ fun x hx hclean => ?_
+    have hcx : |x.2 - (orig_true + δ_dev * (((x.1 : ℝ) - (bRef : ℝ)) * D))| ≤ ε_r := by
+      simpa [badA] using hclean
+    have hsp' := haccSpan x hx
+    simp only [Function.comp_def, decide_eq_true_eq]
+    have hrew : x.2 - slope * (((x.1 : ℝ) - (bRef : ℝ)) * D) - orig_true
+        = (x.2 - (orig_true + δ_dev * (((x.1 : ℝ) - (bRef : ℝ)) * D)))
+          - (slope - δ_dev) * (((x.1 : ℝ) - (bRef : ℝ)) * D) := by ring
+    have hterm : |(slope - δ_dev) * (((x.1 : ℝ) - (bRef : ℝ)) * D)|
+        ≤ 2 * ((span : ℝ) / (gapSlow : ℝ)) * ε_s := by
+      rw [abs_mul, abs_mul, abs_of_pos hD]
+      have hmul : |slope - δ_dev| * (|((x.1 : ℝ) - (bRef : ℝ))| * D)
+          ≤ errS * ((span : ℝ) * D) :=
+        mul_le_mul hslope_bound (mul_le_mul_of_nonneg_right hsp' hD.le)
+          (mul_nonneg (abs_nonneg _) hD.le) (by positivity)
+      have hsimp : errS * ((span : ℝ) * D) = 2 * ((span : ℝ) / (gapSlow : ℝ)) * ε_s := by
+        dsimp only [errS]
+        have hgp : (gapSlow : ℝ) ≠ 0 := by exact_mod_cast hgap.ne'
+        field_simp [hgp, hD.ne']
+      linarith
+    have htot : |x.2 - slope * (((x.1 : ℝ) - (bRef : ℝ)) * D) - orig_true| ≤ errO := by
+      rw [hrew]
+      have hsub := (abs_sub _ _).trans (add_le_add hcx hterm)
+      dsimp only [errO]; linarith
+    exact ⟨by linarith [(abs_le.mp htot).1], by linarith [(abs_le.mp htot).2]⟩
+  have horig_bound : |medianOf origs - orig_true| ≤ errO := by
+    have hmem := medianOf_mem_Icc_of_majority horigs_ne hgood_origs
+    rw [abs_le]; constructor <;> linarith
+  exact ⟨hslope_bound, horig_bound⟩
+
 /-! ## Section 4: Pure blind measured-RTT Graph-BLUE stability -/
 
 /-- The offset component of `blindBlueSolve` is literally `exactGraphBlue` with pure measured-RTT

@@ -2002,16 +2002,19 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
   set rawTgt2 : ℕ → ℝ := fun j =>
     let cfg := UnifiedConfig.ofDeployment dep
     let b0 := st2.outCount r
-    let ring := pushBounded (2 * up.base.devWin) (b0, now2, (w.speaker r).reported b2
-      - ((first2 : ℝ) - ((b0 * cfg.outBlock r : ℕ) : ℝ)) / cfg.rate) (st2.outRing r)
-    let nextSpkEst := (deviceFilter up.base.devWin
-      (gateTol physRateBound up.base.devWin (cfg.outBlockDur r)) (cfg.outBlockDur r) ring).or
+    let outD := cfg.outBlockDur r
+    let safeRep := devSafeReport (devBiasTol outD (cfg.speakerLead r)) (cfg.speakerLead r)
+      now2 ((w.speaker r).reported b2)
+      - ((first2 : ℝ) - ((b0 * cfg.outBlock r : ℕ) : ℝ)) / cfg.rate
+    let ring := pushBounded (2 * up.base.devWin) (b0, now2, safeRep) (st2.outRing r)
+    let nextSpkEst := (deviceFilterWithSlow up.base.devWin (devSlowStride Nat.floor outD)
+      (gateTol physRateBound up.base.devWin outD) outD ring (st2.outSlowRing r)).1.or
       (st2.lastSpkEst r)
     match st2.capRef with
     | none => 0
     | some (ref, refRead, tgtLat) =>
         let outRead := match nextSpkEst with
-          | some e => e.readAt cfg.rate (cfg.outBlockDur r) j
+          | some e => e.readAt cfg.rate outD j
           | none => (j : ℝ) / cfg.rate
         let lvl := max 0 (min (unifiedBaseTarget up.base tgtLat + st2.excess r) up.base.maxLat)
         (ref : ℝ) + (outRead - unifiedOffsetFromSender cfg (w.host r) st2 outRead - refRead - lvl)
@@ -2026,17 +2029,22 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
     | none => rfl
     | some q =>
         rcases q with ⟨ref, refRead, tgtLat⟩
-        cases (deviceFilter (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin
+        cases (deviceFilterWithSlow
+          (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin
+          (devSlowStride Nat.floor ((UnifiedConfig.ofDeployment dep).outBlockDur r))
           (gateTol physRateBound
             (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin
             ((UnifiedConfig.ofDeployment dep).outBlockDur r))
           ((UnifiedConfig.ofDeployment dep).outBlockDur r)
           (pushBounded
             (2 * (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin)
-            (st2.outCount r, now2, (w.speaker r).reported b2
+            (st2.outCount r, now2, devSafeReport
+              (devBiasTol ((UnifiedConfig.ofDeployment dep).outBlockDur r)
+                ((UnifiedConfig.ofDeployment dep).speakerLead r))
+              ((UnifiedConfig.ofDeployment dep).speakerLead r) now2 ((w.speaker r).reported b2)
               - ((first2 : ℝ) - ((st2.outCount r * (UnifiedConfig.ofDeployment dep).outBlock r : ℕ)
                 : ℝ)) / (UnifiedConfig.ofDeployment dep).rate)
-            (st2.outRing r))).or (st2.lastSpkEst r) <;> rfl
+            (st2.outRing r)) (st2.outSlowRing r)).1.or (st2.lastSpkEst r) <;> rfl
   have hdev_k2 : |tgt (k + 2) - y| ≤ dep.rate + 1 + (depMaxOutBlock dep : ℝ) * u := by
     set anchor := blockTargetAnchor dep.rate up.base.speedBound up.base.maxLat st2.capRef
       (st2.lastPlayed r) first2 rawTgt2
@@ -2094,8 +2102,8 @@ theorem unifiedSolution_cont_paceChange_le [Fintype H] [DecidableEq H]
       constructor <;> linarith
   -- Apply `abs_playStep_pace_sub_le` using nonnegativity of `up.base.gainE` and `up.base.gain`.
   have hg_nn : 0 ≤ up.base.gain ∧ 0 ≤ up.base.gainE := by
-    dsimp only [up, paramsOfDeployment, deriveUnifiedParams, deriveProtocolParams,
-      UnifiedConfig.toNeutralTold, UnifiedConfig.ofDeployment, deriveLqrGains]
+    dsimp only [up, paramsOfDeployment, deriveUnifiedParams,
+      UnifiedConfig.ofDeployment, deriveLqrGains]
     set tw := (c.sync : ℝ) + (c.tracking : ℝ)
     set a2 := if 0 < (c.roughness : ℝ) ∧ 0 < tw ∧ 0 < dep.rate
       then Real.sqrt (tw / (c.roughness : ℝ)) / (dep.rate * dep.rate)
@@ -2162,8 +2170,8 @@ theorem unifiedSolution_roughness_longRun_le [Fintype H] [DecidableEq H]
     dsimp only [cp, unifiedContPaceCap]
     set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
     have hg : 0 ≤ up.base.gain ∧ 0 ≤ up.base.gainE := by
-      dsimp only [up, paramsOfDeployment, deriveUnifiedParams, deriveProtocolParams,
-        UnifiedConfig.toNeutralTold, UnifiedConfig.ofDeployment, deriveLqrGains]
+      dsimp only [up, paramsOfDeployment, deriveUnifiedParams,
+        UnifiedConfig.ofDeployment, deriveLqrGains]
       set tw := (c.sync : ℝ) + (c.tracking : ℝ)
       set a2 := if 0 < (c.roughness : ℝ) ∧ 0 < tw ∧ 0 < dep.rate
         then Real.sqrt (tw / (c.roughness : ℝ)) / (dep.rate * dep.rate)

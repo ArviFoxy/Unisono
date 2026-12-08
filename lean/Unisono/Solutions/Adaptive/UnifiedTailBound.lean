@@ -84,8 +84,9 @@ def depMaxLeadBlock (dep : Deployment H R) : ℝ :=
   ∑ r : Fin R, Real.exp maxClockLogRate
     * (dep.speakerLead r + (dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate)
 
-/-- Per-host hard latency ceiling: equals `unifiedLocalHardLatencyCap` (`≈ 22.1 s`) on
-`dep.sender` and `unifiedHardLatencyCap` (`≈ 91.6 s`) on remote hosts. -/
+/-- Per-host hard latency ceiling: equals `unifiedLocalHardLatencyCap`
+(`≈ 22.1 s + exp κ * capBufDur`) on `dep.sender` and `unifiedHardLatencyCap`
+(`≈ 91.6 s + 4 * exp (2 κ) * capBufDur`) on remote hosts. -/
 def unifiedHostHardLatencyCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) (h : H) : ℝ :=
   let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
@@ -94,8 +95,8 @@ def unifiedHostHardLatencyCap (dep : Deployment H R) (lookahead : ℕ+) (c : Wei
     + unifiedHostCapRefLagCap dep lookahead c u adaptTime ermWindow h
     + Real.exp maxClockLogRate / dep.rate
 
-/-- **Local hard latency ceiling (`unifiedLocalHardLatencyCap`):** tight deterministic latency
-bound (`≈ 22.1 s`) for speakers colocated on `dep.sender`. -/
+/-- **Local hard latency ceiling (`unifiedLocalHardLatencyCap`):** deterministic latency bound
+(`≈ 22.1 s + exp κ * capBufDur` for `maxLat = 10 s`) for speakers colocated on `dep.sender`. -/
 def unifiedLocalHardLatencyCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) : ℝ :=
   unifiedHostHardLatencyCap dep lookahead c u adaptTime ermWindow dep.sender
@@ -134,11 +135,10 @@ omit [DecidableEq H] in
 private theorem unifiedBase_tick_nonneg (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ) :
     0 ≤ (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.tick := by
-  unfold paramsOfDeployment deriveUnifiedParams deriveProtocolParams
+  unfold paramsOfDeployment deriveUnifiedParams
   dsimp only
   split_ifs with h
-  · have hrb : (0 : ℝ) ≤ (UnifiedConfig.ofDeployment dep).toNeutralTold.rateBound := by
-      unfold UnifiedConfig.toNeutralTold physRateBound; norm_num
+  · have hrb : (0 : ℝ) ≤ physRateBound := by unfold physRateBound; norm_num
     exact div_nonneg hrb (Nat.cast_nonneg _)
   · exact ha
 
@@ -552,10 +552,12 @@ private theorem unifiedStepHost_handed_causal (dep : Deployment H R) (lookahead 
             rw [← hmsg]
             rcases ha1 with rfl | ha_p
             · exact ⟨_, _, _, _, rfl⟩
-            · split_ifs at ha_p with hpar
-              · simp only [List.mem_map] at ha_p
-                rcases ha_p with ⟨_, _, rfl⟩
-                exact ⟨_, _, _, _, rfl⟩
+            · split at ha_p
+              · split_ifs at ha_p
+                · simp only [List.mem_singleton] at ha_p
+                  rcases ha_p with rfl
+                  exact ⟨_, _, _, _, rfl⟩
+                · cases ha_p
               · cases ha_p
           rcases heq with ⟨rawCapRead, _, _, _, rfl⟩
           refine ⟨fun _ hc => (by cases hc), fun _ _ _ hc => (by cases hc),

@@ -6,6 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 module
 public import Unisono.Solutions.Adaptive.UnifiedCostBridge
 public import Unisono.Solutions.Adaptive.UnifiedEstBound
+public import Unisono.Solutions.Adaptive.UnifiedErmBound
 
 /-!
 # Run-Level State Invariants and Target-Error Bridge for `unifiedSolution` on `UnifiedWorld`
@@ -160,12 +161,12 @@ theorem latencyGrid_bounds {maxLat : ℝ} (hM : 0 ≤ maxLat) (j : Fin (gridStep
           hmono (Fin.mk_le_mk.mpr (Nat.le_of_lt_succ j.isLt))
       _ = maxLat := hlast
 
-/-- `chooseWindowExcess p stats r` lies in `[0, p.maxLat]` whenever `0 ≤ p.maxLat`. -/
-theorem chooseWindowExcess_bounds (p : ProtocolParams ℝ) (hM : 0 ≤ p.maxLat)
+/-- `chooseWindowExcess p tgtLat stats r` lies in `[0, p.maxLat]` whenever `0 ≤ p.maxLat`. -/
+theorem chooseWindowExcess_bounds (p : ProtocolParams ℝ) (hM : 0 ≤ p.maxLat) (tgtLat : ℝ)
     (stats : Fin R → SpeakerStats) (r : Fin R) :
-    0 ≤ chooseWindowExcess p stats r ∧ chooseWindowExcess p stats r ≤ p.maxLat := by
+    0 ≤ chooseWindowExcess p tgtLat stats r ∧ chooseWindowExcess p tgtLat stats r ≤ p.maxLat := by
   unfold chooseWindowExcess
-  split_ifs <;> exact latencyGrid_bounds hM _
+  split_ifs <;> exact ⟨unifiedLatencyGrid_nonneg hM _, unifiedLatencyGrid_le_maxLat hM _⟩
 
 /-- Predicate asserting that every speaker excess level carried by a `Msg` lies in `[0, maxLat]`. -/
 def MsgExcessInRange (maxLat : ℝ) : Msg H R ℝ → Prop
@@ -223,7 +224,7 @@ theorem unifiedStepHost_excess_bounds [DecidableEq H] (cfg : UnifiedConfig H R �
   | timer =>
       unfold unifiedStepTimer
       dsimp only
-      split_ifs <;> first | exact chooseWindowExcess_bounds up.base hM _ | exact hst0
+      split_ifs <;> first | exact fun r => chooseWindowExcess_bounds up.base hM _ _ r | exact hst0
   | received origin m brought stamp =>
       have hm := he origin m brought stamp rfl
       cases m with

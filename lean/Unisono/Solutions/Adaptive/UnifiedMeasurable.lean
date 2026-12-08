@@ -3113,6 +3113,9 @@ instance instMeasurableSpaceUnifiedState {H : Type} {R : ℕ} [MeasurableSpace H
   ⊔ MeasurableSpace.comap
       (fun s : UnifiedState H R ℝ => (s.excess, s.lastPlayed, s.lqr, s.needTop, s.pend))
       inferInstance
+  ⊔ MeasurableSpace.comap
+      (fun s : UnifiedState H R ℝ => (s.capSlowRing, s.outSlowRing, s.fecPar, s.dstNacks))
+      inferInstance
 
 /-- Standard Borel `MeasurableSpace` on `UnifiedOutcome H R ℝ`. -/
 instance instMeasurableSpaceUnifiedOutcome {H : Type} {R : ℕ} [MeasurableSpace H] :
@@ -3595,6 +3598,11 @@ private theorem us_g4b :
 private theorem us_g5 :
     Measurable fun s : UnifiedState H R ℝ =>
       (s.excess, s.lastPlayed, s.lqr, s.needTop, s.pend) :=
+  measurable_iff_comap_le.mpr
+    (by repeat first | exact le_sup_of_le_right le_rfl | apply le_sup_of_le_left)
+private theorem us_g6 :
+    Measurable fun s : UnifiedState H R ℝ =>
+      (s.capSlowRing, s.outSlowRing, s.fecPar, s.dstNacks) :=
   measurable_iff_comap_le.mpr (le_sup_of_le_right le_rfl)
 
 private theorem us_log : Measurable (UnifiedState.log (H := H) (R := R) (K := ℝ)) := us_g1a.fst
@@ -3662,6 +3670,14 @@ private theorem us_needTop : Measurable (UnifiedState.needTop (H := H) (R := R) 
   us_g5.snd.snd.snd.fst
 private theorem us_pend : Measurable (UnifiedState.pend (H := H) (R := R) (K := ℝ)) :=
   us_g5.snd.snd.snd.snd
+private theorem us_capSlowRing :
+    Measurable (UnifiedState.capSlowRing (H := H) (R := R) (K := ℝ)) := us_g6.fst
+private theorem us_outSlowRing :
+    Measurable (UnifiedState.outSlowRing (H := H) (R := R) (K := ℝ)) := us_g6.snd.fst
+private theorem us_fecPar :
+    Measurable (UnifiedState.fecPar (H := H) (R := R) (K := ℝ)) := us_g6.snd.snd.fst
+private theorem us_dstNacks :
+    Measurable (UnifiedState.dstNacks (H := H) (R := R) (K := ℝ)) := us_g6.snd.snd.snd
 
 private theorem us_with {f : β → UnifiedState H R ℝ}
     (h1a : Measurable fun x => ((f x).log, (f x).ticking, (f x).probes, (f x).edges) := by
@@ -3682,14 +3698,18 @@ private theorem us_with {f : β → UnifiedState H R ℝ}
       try dsimp only; exact us_g4b.comp (by assumption))
     (h5 : Measurable fun x =>
       ((f x).excess, (f x).lastPlayed, (f x).lqr, (f x).needTop, (f x).pend) := by
-      try dsimp only; exact us_g5.comp (by assumption)) :
+      try dsimp only; exact us_g5.comp (by assumption))
+    (h6 : Measurable fun x =>
+      ((f x).capSlowRing, (f x).outSlowRing, (f x).fecPar, (f x).dstNacks) := by
+      try dsimp only; exact us_g6.comp (by assumption)) :
     Measurable f := by
   rw [measurable_iff_comap_le, instMeasurableSpaceUnifiedState]
   simp only [MeasurableSpace.comap_sup, sup_le_iff, MeasurableSpace.comap_comp]
-  exact ⟨⟨⟨⟨⟨⟨⟨measurable_iff_comap_le.mp h1a, measurable_iff_comap_le.mp h1b⟩,
+  exact ⟨⟨⟨⟨⟨⟨⟨⟨measurable_iff_comap_le.mp h1a, measurable_iff_comap_le.mp h1b⟩,
     measurable_iff_comap_le.mp h2⟩, measurable_iff_comap_le.mp h3a⟩,
     measurable_iff_comap_le.mp h3b⟩, measurable_iff_comap_le.mp h4a⟩,
-    measurable_iff_comap_le.mp h4b⟩, measurable_iff_comap_le.mp h5⟩
+    measurable_iff_comap_le.mp h4b⟩, measurable_iff_comap_le.mp h5⟩,
+    measurable_iff_comap_le.mp h6⟩
 
 end StructProj4
 
@@ -4111,11 +4131,252 @@ theorem measurable_sumSpeakerStats {xs : β → List SpeakerStats} (hxs : Measur
     Measurable fun x => sumSpeakerStats (xs x) :=
   (Measurable.of_discrete (f := sumSpeakerStats)).comp hxs
 
-/-- Borel measurability of `chooseWindowExcess`. -/
+/-- Borel measurability of `devSafeReport`. -/
+theorem measurable_devSafeReport (biasTol refOff : ℝ) {now adjRep : β → ℝ}
+    (hnow : Measurable now) (hadj : Measurable adjRep) :
+    Measurable fun x => devSafeReport biasTol refOff (now x) (adjRep x) := by
+  unfold devSafeReport
+  have hanc : Measurable fun x => now x + refOff := hnow.add measurable_const
+  exact Measurable.ite
+    ((measurableSet_le (hanc.sub measurable_const) hadj).inter
+      (measurableSet_le hadj (hanc.add measurable_const)))
+    hadj hanc
+
+/-- Borel measurability of `updateSlowRing`. -/
+theorem measurable_updateSlowRing (stride : ℕ) {slowRing acc : β → List (ℕ × ℝ)}
+    (hslow : Measurable slowRing) (hacc : Measurable acc) :
+    Measurable fun x => updateSlowRing stride (slowRing x) (acc x) := by
+  have heq : (fun x => updateSlowRing stride (slowRing x) (acc x))
+      = fun x => (acc x).getLast?.elim (slowRing x) fun br =>
+          let canPush := (slowRing x).getLast?.elim true fun bl => decide (bl.1 + stride ≤ br.1)
+          if canPush then pushBounded devSlowCap br (slowRing x) else slowRing x := by
+    funext x; unfold updateSlowRing
+    cases (acc x).getLast? with
+    | none => rfl
+    | some br =>
+        cases (slowRing x).getLast? with
+        | none => rfl
+        | some bl => rfl
+  rw [heq]
+  refine measurable_option_elim hslow ?_ (measurable_list_getLast?' hacc)
+  have hcan : Measurable fun q : β × (ℕ × ℝ) =>
+      (slowRing q.1).getLast?.elim true fun bl => decide (bl.1 + stride ≤ q.2.1) :=
+    measurable_option_elim measurable_const
+      (measurable_decide' (measurableSet_le
+        ((measurable_fst.comp measurable_snd).add measurable_const)
+        (measurable_fst.comp (measurable_snd.comp measurable_fst))))
+      (measurable_list_getLast?' (hslow.comp measurable_fst))
+  exact measurable_cond' hcan
+    (measurable_pushBounded' devSlowCap measurable_snd (hslow.comp measurable_fst))
+    (hslow.comp measurable_fst)
+
+/-- Borel measurability of `deviceFilterWithSlow`. -/
+theorem measurable_deviceFilterWithSlow (win stride : ℕ) (tol D : ℝ)
+    {ring : β → List (ℕ × ℝ × ℝ)} {slowRing : β → List (ℕ × ℝ)}
+    (hring : Measurable ring) (hslow : Measurable slowRing) :
+    Measurable fun x => deviceFilterWithSlow win stride tol D (ring x) (slowRing x) := by
+  let accBlocks : β → List ℕ := fun x =>
+    (((ring x).drop ((ring x).length - win)).map Prod.fst).filter
+      (pauseGateAccepts win tol D (ringValue D Prod.fst (ring x)))
+  have hblocks : Measurable fun x => ((ring x).drop ((ring x).length - win)).map Prod.fst :=
+    measurable_map_of' measurable_fst (measurable_list_drop' hring
+      ((measurable_list_length hring).sub measurable_const))
+  have htcb : ∀ b : ℕ, Measurable fun x => ringValue D Prod.fst (ring x) b := fun b =>
+    (measurable_ringValue D measurable_fst hring).comp (measurable_id.prodMk measurable_const)
+  have haccB : Measurable accBlocks :=
+    measurable_list_filter' (measurable_pauseGateAccepts win tol D htcb) hblocks
+  let acc : β → List (ℕ × ℝ) := fun x =>
+    (accBlocks x).map fun b => (b, ringValue D Prod.snd (ring x) b - (b : ℝ) * D)
+  have hacc : Measurable acc :=
+    measurable_list_map
+      (measurable_snd.prodMk ((measurable_ringValue D measurable_snd hring).sub
+        ((measurable_natCast' measurable_snd).mul measurable_const))) haccB
+  let nextSlow : β → List (ℕ × ℝ) := fun x => updateSlowRing stride (slowRing x) (acc x)
+  have hnextSlow : Measurable nextSlow := measurable_updateSlowRing stride hslow hacc
+  have hest : Measurable fun x =>
+      (acc x).getLast?.elim (none : Option (DevEst ℝ)) fun br =>
+        let slopeSrc := if 8 ≤ (nextSlow x).length then nextSlow x else acc x
+        let slopes := halfWindowSlopes D slopeSrc
+        let slope := if slopes.isEmpty then 0 else medianOf slopes
+        let origs := (acc x).map fun (b, r) => r - slope * (((b : ℝ) - (br.1 : ℝ)) * D)
+        some ⟨br.1, medianOf origs, slope⟩ := by
+    refine measurable_option_elim measurable_const ?_ (measurable_list_getLast?' hacc)
+    have hsrc : Measurable fun q : β × (ℕ × ℝ) =>
+        if 8 ≤ (nextSlow q.1).length then nextSlow q.1 else acc q.1 :=
+      Measurable.ite (measurableSet_le measurable_const
+        (measurable_list_length (hnextSlow.comp measurable_fst)))
+        (hnextSlow.comp measurable_fst) (hacc.comp measurable_fst)
+    have hslopes : Measurable fun q : β × (ℕ × ℝ) =>
+        halfWindowSlopes D (if 8 ≤ (nextSlow q.1).length then nextSlow q.1 else acc q.1) :=
+      measurable_halfWindowSlopes D hsrc
+    have hslope : Measurable fun q : β × (ℕ × ℝ) =>
+        if (halfWindowSlopes D
+          (if 8 ≤ (nextSlow q.1).length then nextSlow q.1 else acc q.1)).isEmpty
+        then (0 : ℝ)
+        else medianOf (halfWindowSlopes D
+          (if 8 ≤ (nextSlow q.1).length then nextSlow q.1 else acc q.1)) :=
+      measurable_cond' (measurable_list_isEmpty' hslopes) measurable_const
+        (measurable_medianOf hslopes)
+    have horigs : Measurable fun q : β × (ℕ × ℝ) =>
+        (acc q.1).map fun br => br.2 - (if (halfWindowSlopes D
+          (if 8 ≤ (nextSlow q.1).length then nextSlow q.1 else acc q.1)).isEmpty
+          then 0 else medianOf (halfWindowSlopes D
+            (if 8 ≤ (nextSlow q.1).length then nextSlow q.1 else acc q.1)))
+          * (((br.1 : ℝ) - (q.2.1 : ℝ)) * D) :=
+      measurable_list_map
+        ((measurable_snd.comp measurable_snd).sub
+          ((hslope.comp measurable_fst).mul
+            (((measurable_natCast' (measurable_fst.comp measurable_snd)).sub
+              (measurable_natCast' (measurable_fst.comp (measurable_snd.comp measurable_fst)))).mul
+              measurable_const)))
+        (hacc.comp measurable_fst)
+    exact measurable_some.comp (de_mk (measurable_fst.comp measurable_snd)
+      (measurable_medianOf horigs) hslope)
+  have heq : (fun x => deviceFilterWithSlow win stride tol D (ring x) (slowRing x))
+      = fun x =>
+          ((acc x).getLast?.elim (none : Option (DevEst ℝ)) fun br =>
+            let slopeSrc := if 8 ≤ (nextSlow x).length then nextSlow x else acc x
+            let slopes := halfWindowSlopes D slopeSrc
+            let slope := if slopes.isEmpty then 0 else medianOf slopes
+            let origs := (acc x).map fun (b, r) => r - slope * (((b : ℝ) - (br.1 : ℝ)) * D)
+            some ⟨br.1, medianOf origs, slope⟩,
+          nextSlow x) := by
+    funext x; unfold deviceFilterWithSlow
+    dsimp only [nextSlow, acc, accBlocks]
+    cases (((((ring x).drop ((ring x).length - win)).map Prod.fst).filter
+        (pauseGateAccepts win tol D (ringValue D Prod.fst (ring x)))).map
+        fun b => (b, ringValue D Prod.snd (ring x) b - (b : ℝ) * D)).getLast? <;> rfl
+  rw [heq]
+  exact hest.prodMk hnextSlow
+
+/-- Borel measurability of `recordRecoveredUnified`. -/
+theorem measurable_recordRecoveredUnified (maxLat : ℝ) {s : β → SpeakerStats} {d : β → ℝ}
+    (hs : Measurable s) (hd : Measurable d) :
+    Measurable fun x => recordRecoveredUnified maxLat (s x) (d x) := by
+  have hb : Measurable fun x => unifiedBucketIdx maxLat (d x) := by
+    unfold unifiedBucketIdx
+    exact measurable_list_find?'
+      (measurable_decide' (measurableSet_le (hd.comp measurable_fst)
+        ((Measurable.of_discrete (f := unifiedLatencyGrid maxLat)).comp measurable_snd)))
+      measurable_const
+  have heq : (fun x => recordRecoveredUnified maxLat (s x) (d x))
+      = fun x => (unifiedBucketIdx maxLat (d x)).elim
+          ({ s x with unrecovered := (s x).unrecovered + 1, total := (s x).total + 1 })
+          (fun j => { s x with
+            counts := (s x).counts.set j.val ((s x).counts.getD j.val 0 + 1)
+            total := (s x).total + 1 }) := by
+    funext x; unfold recordRecoveredUnified; cases unifiedBucketIdx maxLat (d x) <;> rfl
+  rw [heq]
+  exact measurable_option_elim
+    ((Measurable.of_discrete (f := fun st : SpeakerStats =>
+      ({ st with
+          unrecovered := st.unrecovered + 1, total := st.total + 1 } : SpeakerStats))).comp hs)
+    ((Measurable.of_discrete (f := fun q : SpeakerStats × Fin (gridSteps + 1) =>
+      ({ q.1 with
+        counts := q.1.counts.set q.2.val (q.1.counts.getD q.2.val 0 + 1)
+        total := q.1.total + 1 } : SpeakerStats))).comp
+      ((hs.comp measurable_fst).prodMk measurable_snd))
+    hb
+
+/-- Borel measurability of `argminFin` for measurable score families (polymorphic in `n : ℕ`
+so `List.finRange (n + 1)` is never unfolded). -/
+private theorem measurable_argminFin {n : ℕ} {f : β → Fin (n + 1) → ℝ}
+    (hf : ∀ j, Measurable fun x => f x j) :
+    Measurable fun x => argminFin (f x) := by
+  unfold argminFin
+  refine measurable_list_foldl ?_ measurable_const (measurable_const (a := List.finRange (n + 1)))
+  have hfj : Measurable fun z : (β × Fin (n + 1)) × Fin (n + 1) => f z.1.1 z.2 :=
+    (measurable_from_prod_countable_left (f := fun q : β × Fin (n + 1) => f q.1 q.2) hf).comp
+      ((measurable_fst.comp measurable_fst).prodMk measurable_snd)
+  have hfb : Measurable fun z : (β × Fin (n + 1)) × Fin (n + 1) => f z.1.1 z.1.2 :=
+    (measurable_from_prod_countable_left (f := fun q : β × Fin (n + 1) => f q.1 q.2) hf).comp
+      measurable_fst
+  have hmin : (fun z : (β × Fin (n + 1)) × Fin (n + 1) => minStep (f z.1.1) z.1.2 z.2)
+      = fun z => if f z.1.1 z.2 < f z.1.1 z.1.2 then z.2 else z.1.2 := rfl
+  rw [hmin]
+  exact Measurable.ite (measurableSet_lt hfj hfb) measurable_snd
+    (measurable_snd.comp measurable_fst)
+
+/-- Borel measurability of `coupledIdx` for measurable cost families (polymorphic in `K : ℕ`
+so `Fin (K + 1)` is never unfolded). -/
+private theorem measurable_coupledIdx {K : ℕ} {cost : β → Fin R → Fin (K + 1) → Fin (K + 1) → ℝ}
+    (hcost : ∀ r m j, Measurable fun x => cost x r m j) (r : Fin R) :
+    Measurable fun x => coupledIdx (cost x) r := by
+  have hbest : ∀ m r', Measurable fun x => bestLevelIdx (cost x) m r' := fun m r' =>
+    measurable_argminFin fun j => hcost r' m j
+  have hcentre : Measurable fun x => bestCentreIdx (cost x) := by
+    unfold bestCentreIdx
+    refine measurable_argminFin fun m => ?_
+    unfold centreCost
+    refine Finset.measurable_sum Finset.univ fun r' _ => ?_
+    exact (measurable_from_prod_countable_left
+      (f := fun q : β × Fin (K + 1) => cost q.1 r' m q.2)
+      (fun j => hcost r' m j)).comp (measurable_id.prodMk (hbest m r'))
+  unfold coupledIdx
+  exact (measurable_from_prod_countable_left
+    (f := fun q : β × Fin (K + 1) => bestLevelIdx (cost q.1) q.2 r)
+    (fun m => hbest m r)).comp (measurable_id.prodMk hcentre)
+
+private theorem chooseWindowExcess_eq_of_sync_zero {R : ℕ}
+    (p : ProtocolParams ℝ) (tgt : ℝ) (ws : Fin R → SpeakerStats) (hs : p.weights.sync = 0) :
+    chooseWindowExcess p tgt ws
+      = fun r => unifiedLatencyGrid p.maxLat
+          (argminFin (excessLevelCostFromTab p tgt ws
+            (fun r' => suffixStrictSums (ws r').counts) r 0)) := by
+  dsimp only [chooseWindowExcess]
+  simp only [hs, ↓reduceIte]
+
+private theorem chooseWindowExcess_eq_of_sync_ne {R : ℕ}
+    (p : ProtocolParams ℝ) (tgt : ℝ) (ws : Fin R → SpeakerStats) (hs : p.weights.sync ≠ 0) :
+    chooseWindowExcess p tgt ws
+      = fun r => unifiedLatencyGrid p.maxLat
+          (@coupledIdx ℝ _ Real.instAddCommMonoid R gridSteps
+            (excessLevelCostFromTab p tgt ws
+              (fun r' => suffixStrictSums (ws r').counts)) r) := by
+  dsimp only [chooseWindowExcess]
+  simp only [hs, ↓reduceIte]
+
+/-- Borel measurability of `chooseWindowExcess` (jointly in live `tgtLat` and `winStats`). -/
 theorem measurable_chooseWindowExcess (p : ProtocolParams ℝ)
-    {winStats : β → Fin R → SpeakerStats} (hw : Measurable winStats) :
-    Measurable fun x => chooseWindowExcess p (winStats x) :=
-  (Measurable.of_discrete (f := chooseWindowExcess p)).comp hw
+    {tgtLat : β → ℝ} {winStats : β → Fin R → SpeakerStats}
+    (htgt : Measurable tgtLat) (hw : Measurable winStats) :
+    Measurable fun x => chooseWindowExcess p (tgtLat x) (winStats x) := by
+  have hfixed : ∀ ws0 : Fin R → SpeakerStats,
+      Measurable fun tgt : ℝ => chooseWindowExcess p tgt ws0 := fun ws0 => by
+    have hlin : Measurable fun tgt : ℝ => unifiedExcessLinearWeight p tgt := by
+      unfold unifiedExcessLinearWeight
+      by_cases hT : p.weights.tracking = 0
+      · simp only [hT, ↓reduceIte]; exact measurable_const
+      · simp only [hT, ↓reduceIte]
+        exact measurable_const.max (measurable_const.sub (measurable_const.mul measurable_id))
+    have hcost : ∀ r m j, Measurable fun tgt : ℝ =>
+        excessLevelCostFromTab p tgt ws0 (fun r' => suffixStrictSums (ws0 r').counts) r m j :=
+      fun r m j => by
+        unfold excessLevelCostFromTab
+        exact (measurable_const.add ((hlin.mul measurable_const).add measurable_const)).add
+          measurable_const
+    by_cases hs : p.weights.sync = 0
+    · have heq : (fun tgt : ℝ => chooseWindowExcess p tgt ws0) =
+          fun tgt r => unifiedLatencyGrid p.maxLat
+            (argminFin (excessLevelCostFromTab p tgt ws0
+              (fun r' => suffixStrictSums (ws0 r').counts) r 0)) :=
+        funext fun tgt => chooseWindowExcess_eq_of_sync_zero p tgt ws0 hs
+      rw [heq]
+      exact measurable_pi_iff.mpr fun r =>
+        (Measurable.of_discrete (f := unifiedLatencyGrid p.maxLat)).comp
+          (measurable_argminFin (n := gridSteps) fun j => hcost r 0 j)
+    · have heq : (fun tgt : ℝ => chooseWindowExcess p tgt ws0) =
+          fun tgt r => unifiedLatencyGrid p.maxLat
+            (coupledIdx (excessLevelCostFromTab p tgt ws0
+              (fun r' => suffixStrictSums (ws0 r').counts)) r) :=
+        funext fun tgt => chooseWindowExcess_eq_of_sync_ne p tgt ws0 hs
+      rw [heq]
+      exact measurable_pi_iff.mpr fun r =>
+        (Measurable.of_discrete (f := unifiedLatencyGrid p.maxLat)).comp
+          (measurable_coupledIdx (K := gridSteps) hcost r)
+  have hjoint : Measurable fun q : ℝ × (Fin R → SpeakerStats) => chooseWindowExcess p q.1 q.2 :=
+    measurable_from_prod_countable_left hfixed
+  exact Measurable.comp (f := fun x => (tgtLat x, winStats x)) hjoint (htgt.prodMk hw)
 
 end Components4
 
@@ -4271,13 +4532,17 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
   let b : β → ℕ := fun x => (st x).capCount
   let first : β → ℕ := fun x => ((frames x).head?.map Prod.fst).getD (b x * cfg.capBlock)
   let tgtLat : β → ℝ := fun x => ((frames x).head?.map Prod.snd).getD (st x).lastTarget
+  let safeReported : β → ℝ := fun x =>
+    devSafeReport (devBiasTol cfg.blockDur (-cfg.blockDur)) (-cfg.blockDur) (now x) (rep x)
   let ring : β → List (ℕ × ℝ × ℝ) := fun x =>
     pushBounded (2 * p.devWin)
-      (b x, now x, rep x - ((first x : ℝ) - ((b x * cfg.capBlock : ℕ) : ℝ)) / cfg.rate)
+      (b x, now x, safeReported x - ((first x : ℝ) - ((b x * cfg.capBlock : ℕ) : ℝ)) / cfg.rate)
       (st x).capRing
-  let nextCapEst : β → Option (DevEst ℝ) := fun x =>
-    (deviceFilter p.devWin (gateTol physRateBound p.devWin cfg.blockDur) cfg.blockDur
-      (ring x)).or (st x).lastCapEst
+  let filt : β → Option (DevEst ℝ) × List (ℕ × ℝ) := fun x =>
+    deviceFilterWithSlow p.devWin up.capSlowStride
+      (gateTol physRateBound p.devWin cfg.blockDur) cfg.blockDur (ring x) (st x).capSlowRing
+  let nextCapEst : β → Option (DevEst ℝ) := fun x => (filt x).1.or (st x).lastCapEst
+  let nextCapSlow : β → List (ℕ × ℝ) := fun x => (filt x).2
   let rawCapRead : β → ℝ := fun x =>
     (nextCapEst x).elim ((first x : ℝ) / cfg.rate) fun e => e.readAt cfg.rate cfg.blockDur (first x)
   let capRead : β → ℝ := fun x => max (now x - 2 * cfg.capBufDur) (min (now x) (rawCapRead x))
@@ -4292,7 +4557,8 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
       let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
         (unifiedNeededExcess cfg p (st x) r (b x))
       Function.update acc r
-        (if lost x then (acc r).recordUnrecovered else (acc r).recordRecovered p.maxLat excD))
+        (if lost x then (acc r).recordUnrecovered
+         else recordRecoveredUnified p.maxLat (acc r) excD))
       (st x).curRoundStats
   have hb : Measurable b := us_capCount.comp hst
   have hlost : Measurable lost := measurable_list_isEmpty' hframes
@@ -4301,12 +4567,16 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
     (measurable_option_map (measurable_fst.comp measurable_snd) (measurable_list_head?' hframes))
   have htgt : Measurable tgtLat := measurable_option_getD (us_lastTarget.comp hst)
     (measurable_option_map (measurable_snd.comp measurable_snd) (measurable_list_head?' hframes))
+  have hsafe : Measurable safeReported :=
+    measurable_devSafeReport (devBiasTol cfg.blockDur (-cfg.blockDur)) (-cfg.blockDur) hnow hrep
   have hring : Measurable ring := measurable_pushBounded' (2 * p.devWin)
-    (hb.prodMk (hnow.prodMk (hrep.sub (((measurable_natCast' hfirst).sub
+    (hb.prodMk (hnow.prodMk (hsafe.sub (((measurable_natCast' hfirst).sub
       ((Measurable.of_discrete (f := fun n : ℕ => ((n * cfg.capBlock : ℕ) : ℝ))).comp hb)).div
         measurable_const)))) (us_capRing.comp hst)
-  have hnextCap : Measurable nextCapEst := measurable_option_or'
-    (measurable_deviceFilter p.devWin _ _ hring) (us_lastCapEst.comp hst)
+  have hfilt : Measurable filt :=
+    measurable_deviceFilterWithSlow p.devWin up.capSlowStride _ _ hring (us_capSlowRing.comp hst)
+  have hnextCap : Measurable nextCapEst := measurable_option_or' hfilt.fst (us_lastCapEst.comp hst)
+  have hnextSlow : Measurable nextCapSlow := hfilt.snd
   have hrawCapRead : Measurable rawCapRead :=
     measurable_option_elim ((measurable_natCast' hfirst).div measurable_const)
       (measurable_devEst_readAt cfg.rate cfg.blockDur measurable_snd (hfirst.comp measurable_fst))
@@ -4331,7 +4601,7 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
       (measurable_cond' (hlost.comp measurable_fst)
         ((Measurable.of_discrete (f := SpeakerStats.recordUnrecovered)).comp
           ((measurable_pi_apply r).comp measurable_snd))
-        (measurable_speakerStats_recordRecovered p.maxLat
+        (measurable_recordRecoveredUnified p.maxLat
           ((measurable_pi_apply r).comp measurable_snd) hexc))) (us_curRoundStats.comp hst)
   have hheld := (Measurable.of_discrete (f := fun q : List (ℕ × ℕ) × List ℕ =>
     addHeld p.cacheCap q.1 q.2)).comp
@@ -4343,13 +4613,17 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
         else
           let sys := (dst, (Msg.audio (b x) (first x) (capRead x) (tgtLat x) true info :
             Msg H R ℝ), b x / (p.fecK : ℕ), b x % (p.fecK : ℕ))
+          let effPar := min p.fecParities ((st x).fecPar dst)
           let parities :=
-            if (b x + 1) % (p.fecK : ℕ) = 0
-                ∧ groupCached ((st x).cache.map Prod.fst) (b x) ((p.fecK : ℕ) - 1) = true then
-              (List.range p.fecParities).map fun j =>
-                (dst, (Msg.audio (b x) (first x) (capRead x) (tgtLat x) true info : Msg H R ℝ),
-                  b x / (p.fecK : ℕ), (p.fecK : ℕ) + j)
-            else []
+            match pacedParityIdx (p.fecK : ℕ) effPar (b x) with
+            | some j =>
+                let prevG := b x / (p.fecK : ℕ) - 1
+                if groupCached ((st x).cache.map Prod.fst) (prevG * (p.fecK : ℕ) + (p.fecK : ℕ))
+                    (p.fecK : ℕ) = true then
+                  [(dst, (Msg.audio (b x) (first x) (capRead x) (tgtLat x) true info : Msg H R ℝ),
+                    prevG, (p.fecK : ℕ) + j)]
+                else []
+            | none => []
           sys :: parities := by
     refine measurable_const_list_flatMap' cfg.remotes fun dst => ?_
     have hinfo := measurable_unifiedSyncFor cfg p hst dst
@@ -4364,34 +4638,65 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
       measurable_const.prodMk (hmsg.prodMk
         (((Measurable.of_discrete (f := fun n : ℕ => n / (p.fecK : ℕ))).comp hb).prodMk
           ((Measurable.of_discrete (f := fun n : ℕ => n % (p.fecK : ℕ))).comp hb)))
-    have hcond : MeasurableSet {x : β | (b x + 1) % (p.fecK : ℕ) = 0
-        ∧ groupCached ((st x).cache.map Prod.fst) (b x) ((p.fecK : ℕ) - 1) = true} :=
-      (measurableSet_eq_fun ((Measurable.of_discrete (f := fun n : ℕ => (n + 1) % (p.fecK : ℕ)))
-        |>.comp hb) measurable_const).inter
-      (measurableSet_eq_fun
+    have hpIdx : Measurable fun x =>
+        pacedParityIdx (p.fecK : ℕ) (min p.fecParities ((st x).fecPar dst)) (b x) :=
+      (Measurable.of_discrete (f := fun q : ℕ × ℕ =>
+        pacedParityIdx (p.fecK : ℕ) (min p.fecParities q.1) q.2)).comp
+          (((measurable_pi_apply dst).comp (us_fecPar.comp hst)).prodMk hb)
+    have hgc : MeasurableSet {x : β |
+        groupCached ((st x).cache.map Prod.fst)
+          ((b x / (p.fecK : ℕ) - 1) * (p.fecK : ℕ) + (p.fecK : ℕ)) (p.fecK : ℕ) = true} :=
+      measurableSet_eq_fun
         ((Measurable.of_discrete (f := fun q : List ℕ × ℕ =>
-          groupCached q.1 q.2 ((p.fecK : ℕ) - 1))).comp
+          groupCached q.1 ((q.2 / (p.fecK : ℕ) - 1) * (p.fecK : ℕ) + (p.fecK : ℕ))
+            (p.fecK : ℕ))).comp
             ((measurable_map_of' measurable_fst (us_cache.comp hst)).prodMk hb))
-        measurable_const)
+        measurable_const
+    have hpar_eq : (fun x =>
+          match pacedParityIdx (p.fecK : ℕ) (min p.fecParities ((st x).fecPar dst)) (b x) with
+          | some j =>
+              let prevG := b x / (p.fecK : ℕ) - 1
+              if groupCached ((st x).cache.map Prod.fst) (prevG * (p.fecK : ℕ) + (p.fecK : ℕ))
+                  (p.fecK : ℕ) = true then
+                [(dst, (Msg.audio (b x) (first x) (capRead x) (tgtLat x) true
+                  (unifiedSyncFor cfg p (st x) dst) : Msg H R ℝ), prevG, (p.fecK : ℕ) + j)]
+              else []
+          | none => [])
+        = fun x =>
+            (pacedParityIdx (p.fecK : ℕ) (min p.fecParities ((st x).fecPar dst)) (b x)).elim []
+              fun j =>
+                let prevG := b x / (p.fecK : ℕ) - 1
+                if groupCached ((st x).cache.map Prod.fst) (prevG * (p.fecK : ℕ) + (p.fecK : ℕ))
+                    (p.fecK : ℕ) = true then
+                  [(dst, (Msg.audio (b x) (first x) (capRead x) (tgtLat x) true
+                    (unifiedSyncFor cfg p (st x) dst) : Msg H R ℝ), prevG, (p.fecK : ℕ) + j)]
+                else [] := by
+      funext x
+      cases pacedParityIdx (p.fecK : ℕ) (min p.fecParities ((st x).fecPar dst)) (b x) <;> rfl
     have hpar : Measurable fun x =>
-        if (b x + 1) % (p.fecK : ℕ) = 0
-            ∧ groupCached ((st x).cache.map Prod.fst) (b x) ((p.fecK : ℕ) - 1) = true then
-          (List.range p.fecParities).map fun j =>
-            (dst, (Msg.audio (b x) (first x) (capRead x) (tgtLat x) true
-              (unifiedSyncFor cfg p (st x) dst) : Msg H R ℝ),
-              b x / (p.fecK : ℕ), (p.fecK : ℕ) + j)
-        else [] :=
-      Measurable.ite hcond
-        (measurable_const_list_map (List.range p.fecParities) fun j =>
-          measurable_const.prodMk (hmsg.prodMk
-            (((Measurable.of_discrete (f := fun n : ℕ => n / (p.fecK : ℕ))).comp hb).prodMk
-              measurable_const)))
+        match pacedParityIdx (p.fecK : ℕ) (min p.fecParities ((st x).fecPar dst)) (b x) with
+        | some j =>
+            let prevG := b x / (p.fecK : ℕ) - 1
+            if groupCached ((st x).cache.map Prod.fst) (prevG * (p.fecK : ℕ) + (p.fecK : ℕ))
+                (p.fecK : ℕ) = true then
+              [(dst, (Msg.audio (b x) (first x) (capRead x) (tgtLat x) true
+                (unifiedSyncFor cfg p (st x) dst) : Msg H R ℝ), prevG, (p.fecK : ℕ) + j)]
+            else []
+        | none => [] := by
+      rw [hpar_eq]
+      refine measurable_option_elim measurable_const ?_ hpIdx
+      refine Measurable.ite (hgc.preimage measurable_fst) ?_ measurable_const
+      exact measurable_list_cons
+        (measurable_const.prodMk ((hmsg.comp measurable_fst).prodMk
+          (((Measurable.of_discrete (f := fun n : ℕ => n / (p.fecK : ℕ) - 1)).comp
+            (hb.comp measurable_fst)).prodMk
+            ((Measurable.of_discrete (f := fun j : ℕ => (p.fecK : ℕ) + j)).comp measurable_snd))))
         measurable_const
     exact measurable_cond' hlost measurable_const (measurable_list_cons hsys hpar)
   have heq : (fun x => unifiedStepHanded cfg up h (st x) (now x) (frames x) (rep x))
       = fun x => ⟨{ st x with
             capRing := ring x, capCount := b x + 1, lastCapEst := nextCapEst x
-            lastTarget := tgtLat x, cache := cache x
+            lastTarget := tgtLat x, capSlowRing := nextCapSlow x, cache := cache x
             held := addHeld p.cacheCap (st x).held ((frames x).map Prod.fst)
             capRef := if lost x then (st x).capRef else some (first x, capRead x, tgtLat x)
             capRefRx := if lost x then (st x).capRefRx else now x
@@ -4403,25 +4708,32 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
             else
               let sys := (dst, Msg.audio (b x) (first x) (capRead x) (tgtLat x) true info,
                 b x / (p.fecK : ℕ), b x % (p.fecK : ℕ))
+              let effPar := min p.fecParities ((st x).fecPar dst)
               let parities :=
-                if (b x + 1) % (p.fecK : ℕ) = 0
-                    ∧ groupCached ((st x).cache.map Prod.fst) (b x) ((p.fecK : ℕ) - 1) = true then
-                  (List.range p.fecParities).map fun j =>
-                    (dst, Msg.audio (b x) (first x) (capRead x) (tgtLat x) true info,
-                      b x / (p.fecK : ℕ), (p.fecK : ℕ) + j)
-                else []
+                match pacedParityIdx (p.fecK : ℕ) effPar (b x) with
+                | some j =>
+                    let prevG := b x / (p.fecK : ℕ) - 1
+                    if groupCached ((st x).cache.map Prod.fst) (prevG * (p.fecK : ℕ) + (p.fecK : ℕ))
+                        (p.fecK : ℕ) = true then
+                      [(dst, Msg.audio (b x) (first x) (capRead x) (tgtLat x) true info,
+                        prevG, (p.fecK : ℕ) + j)]
+                    else []
+                | none => []
               sys :: parities,
           []⟩ := by
     funext x; unfold unifiedStepHanded
-    dsimp only [p, b, first, tgtLat, ring, nextCapEst, lost, cache, stats1, capRead, rawCapRead]
-    cases (deviceFilter up.base.devWin (gateTol physRateBound up.base.devWin cfg.blockDur)
-      cfg.blockDur (pushBounded (2 * up.base.devWin) ((st x).capCount, now x,
-        rep x - (((((frames x).head?.map Prod.fst).getD ((st x).capCount * cfg.capBlock) : ℕ) : ℝ)
-          - (((st x).capCount * cfg.capBlock : ℕ) : ℝ)) / cfg.rate)
-        (st x).capRing)).or (st x).lastCapEst <;> rfl
+    dsimp only [p, b, first, tgtLat, safeReported, ring, filt, nextCapEst, nextCapSlow,
+      lost, cache, stats1, capRead, rawCapRead]
+    cases (deviceFilterWithSlow up.base.devWin up.capSlowStride
+      (gateTol physRateBound up.base.devWin cfg.blockDur) cfg.blockDur
+      (pushBounded (2 * up.base.devWin) ((st x).capCount, now x,
+        devSafeReport (devBiasTol cfg.blockDur (-cfg.blockDur)) (-cfg.blockDur) (now x) (rep x)
+          - (((((frames x).head?.map Prod.fst).getD ((st x).capCount * cfg.capBlock) : ℕ) : ℝ)
+            - (((st x).capCount * cfg.capBlock : ℕ) : ℝ)) / cfg.rate)
+        (st x).capRing) (st x).capSlowRing).1.or (st x).lastCapEst <;> rfl
   rw [heq]
   refine uout_mk ?_ measurable_const haudio measurable_const
-  refine us_with (h2 := ?_) (h3a := ?_) (h3b := ?_) (h4b := ?_) <;> dsimp only
+  refine us_with (h2 := ?_) (h3a := ?_) (h3b := ?_) (h4b := ?_) (h6 := ?_) <;> dsimp only
   · exact hring.prodMk ((hb.add measurable_const).prodMk (hnextCap.prodMk (htgt.prodMk
       ((us_outRing.comp hst).prodMk ((us_outCount.comp hst).prodMk (us_lastSpkEst.comp hst))))))
   · exact hcache.prodMk (hheld.prodMk (us_lastRetx.comp hst))
@@ -4431,6 +4743,8 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
         ((us_pongFence.comp hst).prodMk
           ((us_rxMax.comp hst).prodMk ((us_rxSeen.comp hst).prodMk (us_missing.comp hst)))))
   · exact hstats1.prodMk (us_roundHist.comp hst)
+  · exact hnextSlow.prodMk ((us_outSlowRing.comp hst).prodMk
+      ((us_fecPar.comp hst).prodMk (us_dstNacks.comp hst)))
 
 omit [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) (up : UnifiedParams ℝ)
@@ -4443,12 +4757,18 @@ private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) 
   let p := up.base
   let b : β → ℕ := fun x => (st x).outCount r0
   let first : β → ℕ := fun x => (outputs x).head?.getD 0
+  let outD := cfg.outBlockDur r0
+  let safeReported : β → ℝ := fun x =>
+    devSafeReport (devBiasTol outD (cfg.speakerLead r0)) (cfg.speakerLead r0) (now x) (rep x)
   let ring : β → List (ℕ × ℝ × ℝ) := fun x => pushBounded (2 * p.devWin)
-    (b x, now x, rep x - ((first x : ℝ) - ((b x * cfg.outBlock r0 : ℕ) : ℝ)) / cfg.rate)
+    (b x, now x, safeReported x - ((first x : ℝ) - ((b x * cfg.outBlock r0 : ℕ) : ℝ)) / cfg.rate)
     ((st x).outRing r0)
-  let nextSpkEst : β → Option (DevEst ℝ) := fun x =>
-    (deviceFilter p.devWin (gateTol physRateBound p.devWin (cfg.outBlockDur r0))
-      (cfg.outBlockDur r0) (ring x)).or ((st x).lastSpkEst r0)
+  let outStride := devSlowStride Nat.floor outD
+  let filt : β → Option (DevEst ℝ) × List (ℕ × ℝ) := fun x =>
+    deviceFilterWithSlow p.devWin outStride
+      (gateTol physRateBound p.devWin outD) outD (ring x) ((st x).outSlowRing r0)
+  let nextSpkEst : β → Option (DevEst ℝ) := fun x => (filt x).1.or ((st x).lastSpkEst r0)
+  let nextOutSlow : β → List (ℕ × ℝ) := fun x => (filt x).2
   let guard : β → ℝ → Bool := fun x y =>
     (decide (h = cfg.sender) || (st x).ready) && candPlayable Nat.floor p.lookahead (st x).held y
       && ageBounded cfg.rate cfg.capBlock p.lookahead p.maxLat (st x).capRef y
@@ -4456,7 +4776,7 @@ private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) 
   let rawTarget : β → ℕ → ℝ := fun x j =>
     (st x).capRef.elim 0 fun cref =>
       let outRead := (nextSpkEst x).elim ((j : ℝ) / cfg.rate) fun e =>
-        e.readAt cfg.rate (cfg.outBlockDur r0) j
+        e.readAt cfg.rate outD j
       let lvl := max 0 (min (unifiedBaseTarget p cref.2.2 + (st x).excess r0) p.maxLat)
       (cref.1 : ℝ) + (outRead - unifiedOffsetFromSender cfg h (st x) outRead - cref.2.1 - lvl)
         * cfg.rate
@@ -4466,13 +4786,18 @@ private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) 
   have hb : Measurable b := (measurable_pi_apply r0).comp (us_outCount.comp hst)
   have hfirst : Measurable first := measurable_option_getD measurable_const
     (measurable_list_head?' houts)
+  have hsafe : Measurable safeReported :=
+    measurable_devSafeReport (devBiasTol outD (cfg.speakerLead r0)) (cfg.speakerLead r0) hnow hrep
   have hring : Measurable ring := measurable_pushBounded' (2 * p.devWin)
-    (hb.prodMk (hnow.prodMk (hrep.sub (((measurable_natCast' hfirst).sub
+    (hb.prodMk (hnow.prodMk (hsafe.sub (((measurable_natCast' hfirst).sub
       ((Measurable.of_discrete (f := fun n : ℕ => ((n * cfg.outBlock r0 : ℕ) : ℝ))).comp hb)).div
         measurable_const)))) ((measurable_pi_apply r0).comp (us_outRing.comp hst))
-  have hnextSpk : Measurable nextSpkEst := measurable_option_or'
-    (measurable_deviceFilter p.devWin _ _ hring)
+  have hfilt : Measurable filt :=
+    measurable_deviceFilterWithSlow p.devWin outStride _ _ hring
+      ((measurable_pi_apply r0).comp (us_outSlowRing.comp hst))
+  have hnextSpk : Measurable nextSpkEst := measurable_option_or' hfilt.fst
     ((measurable_pi_apply r0).comp (us_lastSpkEst.comp hst))
+  have hnextSlow : Measurable nextOutSlow := hfilt.snd
   have haged : Measurable fun q : β × ℝ =>
       ageBounded cfg.rate cfg.capBlock p.lookahead p.maxLat (st q.1).capRef q.2 :=
     measurable_ageBounded cfg.rate cfg.capBlock p.lookahead p.maxLat
@@ -4620,6 +4945,7 @@ private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) 
               outRing := Function.update (st x).outRing r0 (ring x)
               outCount := Function.update (st x).outCount r0 (b x + 1)
               lastSpkEst := Function.update (st x).lastSpkEst r0 (nextSpkEst x)
+              outSlowRing := Function.update (st x).outSlowRing r0 (nextOutSlow x)
               lastPlayed := Function.update (st x).lastPlayed r0 pb.1
               lqr := Function.update (st x).lqr r0 pb.2.1
               needTop := Function.update (st x).needTop r0
@@ -4634,6 +4960,7 @@ private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) 
               outRing := Function.update (st x).outRing r0 (ring x)
               outCount := Function.update (st x).outCount r0 (b x + 1)
               lastSpkEst := Function.update (st x).lastSpkEst r0 (nextSpkEst x)
+              outSlowRing := Function.update (st x).outSlowRing r0 (nextOutSlow x)
               lastPlayed := Function.update (st x).lastPlayed r0 pb.1
               lqr := Function.update (st x).lqr r0 pb.2.1
               needTop := Function.update (st x).needTop r0
@@ -4646,6 +4973,7 @@ private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) 
               outRing := Function.update (st x).outRing r0 (ring x)
               outCount := Function.update (st x).outCount r0 (b x + 1)
               lastSpkEst := Function.update (st x).lastSpkEst r0 (nextSpkEst x)
+              outSlowRing := Function.update (st x).outSlowRing r0 (nextOutSlow x)
               lastPlayed := Function.update (st x).lastPlayed r0 pb.1
               lqr := Function.update (st x).lqr r0 pb.2.1
               needTop := Function.update (st x).needTop r0
@@ -4655,20 +4983,22 @@ private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) 
             [], [], pb.2.2⟩) := by
       rintro f g rfl; rfl
     apply hfn
-    funext j; dsimp only [target, rawTarget, unifiedClampBlockTarget, p, b, first, ring, nextSpkEst]
+    funext j; dsimp only [target, rawTarget, unifiedClampBlockTarget, p, b, first, outD,
+      safeReported, ring, outStride, filt, nextSpkEst]
     cases (st x).capRef with
     | none => rfl
     | some cref =>
       rcases cref with ⟨ref, refRead, tgtLat⟩
-      cases (deviceFilter up.base.devWin
+      cases (deviceFilterWithSlow up.base.devWin (devSlowStride Nat.floor (cfg.outBlockDur r0))
         (gateTol physRateBound up.base.devWin (cfg.outBlockDur r0))
         (cfg.outBlockDur r0) (pushBounded (2 * up.base.devWin) ((st x).outCount r0, now x,
-          rep x - (((outputs x).head?.getD 0 : ℝ)
+          devSafeReport (devBiasTol (cfg.outBlockDur r0) (cfg.speakerLead r0))
+            (cfg.speakerLead r0) (now x) (rep x) - (((outputs x).head?.getD 0 : ℝ)
             - (((st x).outCount r0 * cfg.outBlock r0 : ℕ) : ℝ)) / cfg.rate)
-          ((st x).outRing r0))).or ((st x).lastSpkEst r0) <;> rfl
+          ((st x).outRing r0)) ((st x).outSlowRing r0)).1.or ((st x).lastSpkEst r0) <;> rfl
   rw [heq]
   refine uout_mk ?_ measurable_const measurable_const hpb.snd.snd
-  refine us_with (h2 := ?_) (h5 := ?_) <;> dsimp only
+  refine us_with (h2 := ?_) (h5 := ?_) (h6 := ?_) <;> dsimp only
   · exact (us_capRing.comp hst).prodMk ((us_capCount.comp hst).prodMk
       ((us_lastCapEst.comp hst).prodMk ((us_lastTarget.comp hst).prodMk
         ((measurable_function_update (us_outRing.comp hst) measurable_const hring).prodMk
@@ -4680,6 +5010,9 @@ private theorem measurable_unifiedStepAsked_fixed (cfg : UnifiedConfig H R ℝ) 
         ((measurable_function_update (us_lqr.comp hst) measurable_const hpb.snd.fst).prodMk
           ((measurable_function_update (us_needTop.comp hst) measurable_const htop).prodMk
             (us_pend.comp hst))))
+  · exact (us_capSlowRing.comp hst).prodMk
+      ((measurable_function_update (us_outSlowRing.comp hst) measurable_const hnextSlow).prodMk
+        ((us_fecPar.comp hst).prodMk (us_dstNacks.comp hst)))
 
 omit [Countable H] [DiscreteMeasurableSpace H] in
 /-- Borel measurability of `unifiedStepAsked`. -/
@@ -4852,7 +5185,7 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (p : Protoc
             + ((p.lookahead : ℕ) : ℝ) / cfg.rate + unifiedDelayPad cfg
           let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
             (unifiedNeededExcess cfg p (st x) r s)
-          Function.update acc2 r ((acc2 r).recordRecovered p.maxLat excD)) acc)
+          Function.update acc2 r (recordRecoveredUnified p.maxLat (acc2 r) excD)) acc)
         (st x).curRoundStats := by
     refine measurable_list_foldl ?_ (us_curRoundStats.comp hst) hnew
     have hq1 : Measurable fun z : (β × (Fin R → SpeakerStats)) × ℕ => z.1.1 :=
@@ -4882,7 +5215,7 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (p : Protoc
         (measurable_unifiedNeededExcess cfg p (hst.comp (hq1.comp measurable_fst)) r
           (measurable_snd.comp measurable_fst))
     exact measurable_function_update measurable_snd measurable_const
-      (measurable_speakerStats_recordRecovered p.maxLat
+      (measurable_recordRecoveredUnified p.maxLat
         ((measurable_pi_apply r).comp measurable_snd) hexc)
   have hstats1 : Measurable fun x =>
       if (st x).ready then
@@ -4908,7 +5241,7 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (p : Protoc
                   + ((p.lookahead : ℕ) : ℝ) / cfg.rate + unifiedDelayPad cfg
                 let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
                   (unifiedNeededExcess cfg p (st x) r s)
-                Function.update acc2 r ((acc2 r).recordRecovered p.maxLat excD)) acc)
+                Function.update acc2 r (recordRecoveredUnified p.maxLat (acc2 r) excD)) acc)
             (st x).curRoundStats)
       else (st x).curRoundStats :=
     measurable_cond' (us_ready.comp hst)
@@ -5014,7 +5347,7 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (p : Protoc
                         + ((p.lookahead : ℕ) : ℝ) / cfg.rate + unifiedDelayPad cfg
                       let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
                         (unifiedNeededExcess cfg p (st x) r s)
-                      Function.update acc2 r ((acc2 r).recordRecovered p.maxLat excD)) acc)
+                      Function.update acc2 r (recordRecoveredUnified p.maxLat (acc2 r) excD)) acc)
                   (st x).curRoundStats)
             else (st x).curRoundStats) r)) : Msg H R ℝ))]
       else [] := by
@@ -5052,7 +5385,7 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (p : Protoc
                         + ((p.lookahead : ℕ) : ℝ) / cfg.rate + unifiedDelayPad cfg
                       let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
                         (unifiedNeededExcess cfg p (st x) r s)
-                      Function.update acc2 r ((acc2 r).recordRecovered p.maxLat excD)) acc)
+                      Function.update acc2 r (recordRecoveredUnified p.maxLat (acc2 r) excD)) acc)
                   (st x).curRoundStats)
             else (st x).curRoundStats) r)) : Msg H R ℝ) :=
       msg_feedback' (us_epochId.comp hst) hmiss
@@ -5117,20 +5450,48 @@ theorem measurable_unifiedReceiveFeedback (cfg : UnifiedConfig H R ℝ) (p : Pro
           if (acc y.1).total ≤ y.2.total then Function.update acc y.1 y.2 else acc) q.2)).comp
         (hstats.prodMk (us_curRoundStats.comp hst)))
       (us_curRoundStats.comp hst)
+  have hqAll : Measurable fun x => sortNat (missing x).dedup :=
+    (Measurable.of_discrete (f := fun l : List ℕ => sortNat l.dedup)).comp hmiss
+  have hnewNacks : Measurable fun x => (st x).dstNacks orig0 + (sortNat (missing x).dedup).length :=
+    ((measurable_pi_apply orig0).comp (us_dstNacks.comp hst)).add (measurable_list_length hqAll)
+  have hnextNacks : Measurable fun x =>
+      if (sortNat (missing x).dedup).isEmpty then (st x).dstNacks
+      else Function.update (st x).dstNacks orig0
+        ((st x).dstNacks orig0 + (sortNat (missing x).dedup).length) :=
+    measurable_cond' (measurable_list_isEmpty' hqAll) (us_dstNacks.comp hst)
+      (measurable_function_update (us_dstNacks.comp hst) measurable_const hnewNacks)
+  have hnextFec : Measurable fun x =>
+      if (sortNat (missing x).dedup).isEmpty then (st x).fecPar
+      else Function.update (st x).fecPar orig0
+        (max ((st x).fecPar orig0)
+          (min p.fecParities
+            (if 4 ≤ (st x).dstNacks orig0 + (sortNat (missing x).dedup).length then 2 else 1))) :=
+    measurable_cond' (measurable_list_isEmpty' hqAll) (us_fecPar.comp hst)
+      (measurable_function_update (us_fecPar.comp hst) measurable_const
+        (((measurable_pi_apply orig0).comp (us_fecPar.comp hst)).max
+          ((Measurable.of_discrete (f := fun n : ℕ => min p.fecParities (if 4 ≤ n then 2 else 1)))
+            |>.comp hnewNacks)))
   let st1' : β → UnifiedState H R ℝ := fun x =>
+    let qAll := sortNat (missing x).dedup
+    let newNacks := (st x).dstNacks orig0 + qAll.length
     { st x with
       curRoundStats :=
         if fbEpoch x = (st x).epochId then
           (stats x).foldl (fun (acc : Fin R → SpeakerStats) y =>
             if (acc y.1).total ≤ y.2.total then Function.update acc y.1 y.2 else acc)
             (st x).curRoundStats
-        else (st x).curRoundStats }
+        else (st x).curRoundStats
+      dstNacks := if qAll.isEmpty then (st x).dstNacks
+        else Function.update (st x).dstNacks orig0 newNacks
+      fecPar := if qAll.isEmpty then (st x).fecPar
+        else Function.update (st x).fecPar orig0
+          (max ((st x).fecPar orig0) (min p.fecParities (if 4 ≤ newNacks then 2 else 1))) }
   have hst1 : Measurable st1' := by
     dsimp only [st1']
-    refine us_with (h4b := ?_); dsimp only
-    exact hnextStats.prodMk (us_roundHist.comp hst)
-  have hqAll : Measurable fun x => sortNat (missing x).dedup :=
-    (Measurable.of_discrete (f := fun l : List ℕ => sortNat l.dedup)).comp hmiss
+    refine us_with (h4b := ?_) (h6 := ?_) <;> dsimp only
+    · exact hnextStats.prodMk (us_roundHist.comp hst)
+    · exact (us_capSlowRing.comp hst).prodMk ((us_outSlowRing.comp hst).prodMk
+        (hnextFec.prodMk hnextNacks))
   have hinfo : Measurable fun x => unifiedSyncFor cfg p (st1' x) orig0 :=
     measurable_unifiedSyncFor cfg p hst1 orig0
   have hpaced : Measurable fun x =>
@@ -5282,10 +5643,12 @@ theorem measurable_unifiedReceiveFeedback (cfg : UnifiedConfig H R ℝ) (p : Pro
   rw [heq]
   refine Measurable.prodMk ?_ hres.fst
   dsimp only [st1']
-  refine us_with (h3a := ?_) (h4b := ?_) <;> dsimp only
+  refine us_with (h3a := ?_) (h4b := ?_) (h6 := ?_) <;> dsimp only
   · exact (us_cache.comp hst).prodMk ((us_held.comp hst).prodMk
       (measurable_function_update (us_lastRetx.comp hst) measurable_const hres.snd))
   · exact hnextStats.prodMk (us_roundHist.comp hst)
+  · exact (us_capSlowRing.comp hst).prodMk ((us_outSlowRing.comp hst).prodMk
+      (hnextFec.prodMk hnextNacks))
 
 /-- Borel measurability of `unifiedStepReceived`. -/
 theorem measurable_unifiedStepReceived (cfg : UnifiedConfig H R ℝ) (up : UnifiedParams ℝ) (h : H)
@@ -5498,13 +5861,36 @@ theorem measurable_unifiedStepTimer (cfg : UnifiedConfig H R ℝ) (up : UnifiedP
     have hnewExc : Measurable fun x =>
         if decide (0 < (st x).capCount - (st x).epochCap
             ∧ p.adaptTime ≤ (((st x).capCount - (st x).epochCap : ℕ) : ℝ) * cfg.blockDur)
-        then chooseWindowExcess p (fun r => sumSpeakerStats ((
+        then chooseWindowExcess p (st x).lastTarget (fun r => sumSpeakerStats ((
           if decide (0 < (st x).capCount - (st x).epochCap
               ∧ p.adaptTime ≤ (((st x).capCount - (st x).epochCap : ℕ) : ℝ) * cfg.blockDur)
           then pushBounded up.ermWindow (st x).curRoundStats (st x).roundHist
           else (st x).roundHist).map (· r)))
         else (st x).excess :=
-      measurable_cond' hrd (measurable_chooseWindowExcess p hwin) (us_excess.comp hst)
+      measurable_cond' hrd (measurable_chooseWindowExcess p (us_lastTarget.comp hst) hwin)
+        (us_excess.comp hst)
+    have hnextFec : Measurable fun x =>
+        if decide (0 < (st x).capCount - (st x).epochCap
+            ∧ p.adaptTime ≤ (((st x).capCount - (st x).epochCap : ℕ) : ℝ) * cfg.blockDur)
+        then fun d =>
+          let nacks := (st x).dstNacks d
+          if nacks = 0 then (st x).fecPar d - 1
+          else if nacks * 100 ≤ (st x).capCount - (st x).epochCap then min p.fecParities 1
+          else p.fecParities
+        else (st x).fecPar := by
+      refine measurable_cond' hrd (measurable_pi_iff.mpr fun d => ?_) (us_fecPar.comp hst)
+      exact (Measurable.of_discrete (f := fun q : ℕ × ℕ × ℕ =>
+        if q.1 = 0 then q.2.1 - 1
+        else if q.1 * 100 ≤ q.2.2 then min p.fecParities 1
+        else p.fecParities)).comp
+          (((measurable_pi_apply d).comp (us_dstNacks.comp hst)).prodMk
+            (((measurable_pi_apply d).comp (us_fecPar.comp hst)).prodMk hrb))
+    have hnextNacks : Measurable fun x =>
+        if decide (0 < (st x).capCount - (st x).epochCap
+            ∧ p.adaptTime ≤ (((st x).capCount - (st x).epochCap : ℕ) : ℝ) * cfg.blockDur)
+        then fun _ : H => (0 : ℕ)
+        else (st x).dstNacks :=
+      measurable_cond' hrd measurable_const (us_dstNacks.comp hst)
     let st1 : β → UnifiedState H R ℝ := fun x =>
       let roundBlocks := (st x).capCount - (st x).epochCap
       let roundDone := decide (0 < roundBlocks ∧ p.adaptTime ≤ (roundBlocks : ℝ) * cfg.blockDur)
@@ -5520,11 +5906,20 @@ theorem measurable_unifiedStepTimer (cfg : UnifiedConfig H R ℝ) (up : UnifiedP
         roundHist := nextHist
         curRoundStats := if roundDone then fun _ => SpeakerStats.empty else (st x).curRoundStats
         excess := if roundDone
-          then chooseWindowExcess p (fun r => sumSpeakerStats (nextHist.map (· r)))
-          else (st x).excess }
+          then chooseWindowExcess p (st x).lastTarget
+            (fun r => sumSpeakerStats (nextHist.map (· r)))
+          else (st x).excess
+        fecPar := if roundDone then fun d =>
+            let nacks := (st x).dstNacks d
+            if nacks = 0 then (st x).fecPar d - 1
+            else if nacks * 100 ≤ roundBlocks then min p.fecParities 1
+            else p.fecParities
+          else (st x).fecPar
+        dstNacks := if roundDone then fun _ => 0 else (st x).dstNacks }
     have hst1 : Measurable st1 := by
       dsimp only [st1]
-      refine us_with (h1a := ?_) (h1b := ?_) (h4a := ?_) (h4b := ?_) (h5 := ?_) <;> dsimp only
+      refine us_with (h1a := ?_) (h1b := ?_) (h4a := ?_) (h4b := ?_) (h5 := ?_) (h6 := ?_)
+        <;> dsimp only
       · exact (us_log.comp hst).prodMk ((us_ticking.comp hst).prodMk
           ((us_probes.comp hst).prodMk hact))
       · exact (measurable_blindBlueSolve cfg p hact hnow).prodMk
@@ -5536,6 +5931,8 @@ theorem measurable_unifiedStepTimer (cfg : UnifiedConfig H R ℝ) (up : UnifiedP
       · exact (measurable_cond' hrd measurable_const (us_curRoundStats.comp hst)).prodMk hnhist
       · exact hnewExc.prodMk ((us_lastPlayed.comp hst).prodMk ((us_lqr.comp hst).prodMk
           ((us_needTop.comp hst).prodMk (us_pend.comp hst))))
+      · exact (us_capSlowRing.comp hst).prodMk ((us_outSlowRing.comp hst).prodMk
+          (hnextFec.prodMk hnextNacks))
     have hsyncs : Measurable fun x =>
         cfg.remotes.map fun d => (d, (Msg.sync (unifiedSyncFor cfg p (st1 x) d) : Msg H R ℝ)) :=
       measurable_const_list_map cfg.remotes fun d =>

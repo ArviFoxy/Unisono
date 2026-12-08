@@ -1064,23 +1064,27 @@ def unifiedAskedGuard (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u
     && decide (now - st.capRefRx ≤ (p.maxLat + 1) * physRateBound)
 
 /-- Polymorphic playback target function matching `unifiedStepAsked` identically. -/
-def unifiedAskedTargetK {K : Type} [Field K] [LinearOrder K] (cfg : UnifiedConfig H R K)
-    (up : UnifiedParams K) (h : H) (st : UnifiedState H R K) (now : K) (r : Fin R)
-    (outputs : List ℕ) (reported : K) : ℕ → K :=
+def unifiedAskedTargetK {K : Type} [Field K] [LinearOrder K] (toNat : K → ℕ)
+    (cfg : UnifiedConfig H R K) (up : UnifiedParams K) (h : H) (st : UnifiedState H R K)
+    (now : K) (r : Fin R) (outputs : List ℕ) (reported : K) : ℕ → K :=
   let p := up.base
   let b := st.outCount r
   let first := outputs.head?.getD 0
-  let ring := pushBounded (2 * p.devWin)
-    (b, now, reported - ((first : K) - ((b * cfg.outBlock r : ℕ) : K)) / cfg.rate) (st.outRing r)
-  let spkEst? := deviceFilter p.devWin (gateTol physRateBound p.devWin (cfg.outBlockDur r))
-    (cfg.outBlockDur r) ring
+  let outD := cfg.outBlockDur r
+  let safeReported := devSafeReport (devBiasTol outD (cfg.speakerLead r)) (cfg.speakerLead r)
+    now reported
+  let safeRep := safeReported - ((first : K) - ((b * cfg.outBlock r : ℕ) : K)) / cfg.rate
+  let ring := pushBounded (2 * p.devWin) (b, now, safeRep) (st.outRing r)
+  let outStride := devSlowStride toNat outD
+  let spkEst? := (deviceFilterWithSlow p.devWin outStride
+    (gateTol physRateBound p.devWin outD) outD ring (st.outSlowRing r)).1
   let nextSpkEst := spkEst?.or (st.lastSpkEst r)
   let rawTarget : ℕ → K := fun j =>
     match st.capRef with
     | none => 0
     | some (ref, refRead, tgtLat) =>
         let outRead := match nextSpkEst with
-          | some e => e.readAt cfg.rate (cfg.outBlockDur r) j
+          | some e => e.readAt cfg.rate outD j
           | none => (j : K) / cfg.rate
         let lvl := max 0 (min (unifiedBaseTarget p tgtLat + st.excess r) p.maxLat)
         (ref : K) + (outRead - unifiedOffsetFromSender cfg h st outRead - refRead - lvl) * cfg.rate
@@ -1091,7 +1095,7 @@ def unifiedAskedTargetK {K : Type} [Field K] [LinearOrder K] (cfg : UnifiedConfi
 def unifiedAskedTarget (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ)
     (ermWindow : ℕ) (h : H) (st : UnifiedState H R ℝ) (now : ℝ) (r : Fin R)
     (outputs : List ℕ) (reported : ℝ) : ℕ → ℝ :=
-  unifiedAskedTargetK (UnifiedConfig.ofDeployment dep)
+  unifiedAskedTargetK Nat.floor (UnifiedConfig.ofDeployment dep)
     (paramsOfDeployment dep lookahead c u adaptTime ermWindow) h st now r outputs reported
 
 /-- The `(lastPlayed, lqr)` state immediately before sample `k` of block `b` handled at step `n`. -/

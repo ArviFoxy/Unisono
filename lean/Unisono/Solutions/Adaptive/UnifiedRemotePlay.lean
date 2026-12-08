@@ -749,10 +749,14 @@ private theorem unifiedStepHost_emits_msgExcess [DecidableEq H] (cfg : UnifiedCo
             cases frames with | nil => simp at hdst | cons _ _ =>
               simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hdst
               rcases hdst with rfl | hp; · exact unifiedSyncFor_msgExcess cfg up.base st0 dst hst0
-              · split_ifs at hp
-                · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hp
-                  exact unifiedSyncFor_msgExcess cfg up.base st0 dst hst0
-                · cases hp
+              · cases hpi : pacedParityIdx (up.base.fecK : ℕ)
+                    (min up.base.fecParities (st0.fecPar dst)) st0.capCount with
+                | none => rw [hpi] at hp; cases hp
+                | some j =>
+                    rw [hpi] at hp; dsimp only at hp; split_ifs at hp
+                    · rw [List.mem_singleton] at hp; subst hp
+                      exact unifiedSyncFor_msgExcess cfg up.base st0 dst hst0
+                    · cases hp
           · simp [hh] at hmem
       | timer =>
           have hao : (unifiedStepTimer cfg up h st0 now).audio = [] := by
@@ -764,7 +768,7 @@ private theorem unifiedStepHost_emits_msgExcess [DecidableEq H] (cfg : UnifiedCo
           · rcases hct with (⟨_, -, rfl⟩ | ⟨d, -, rfl⟩) | ⟨_, -, hd⟩
             · trivial
             · exact unifiedSyncFor_msgExcess cfg up.base _ d fun r => by
-                split_ifs; · exact chooseWindowExcess_bounds up.base hM _ r
+                split_ifs; · exact chooseWindowExcess_bounds up.base hM _ _ r
                 · exact hst0 r
             · obtain ⟨_, -, rfl⟩ := Option.map_eq_some_iff.mp hd; trivial
           · rcases hct with ((⟨_, -, rfl⟩ | hr) | hfb) | ⟨_, -, hd⟩
@@ -1167,16 +1171,34 @@ private theorem unifiedStepHanded_audio_bounds [DecidableEq H] (cfg : UnifiedCon
       unfold unifiedStepHanded; simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
       have h2 := filter_eq_length_le_one_of_nodup (l := cfg.remotes)
         ((List.nodup_dedup _).filter _) dst
-      refine ⟨fun a ha => ?_, (hflat _ (1 + up.base.fecParities) (fun _ => by split_ifs <;> simp)
+      refine ⟨fun a ha => ?_, (hflat _ (1 + up.base.fecParities) (fun d => by
+            cases hpi : pacedParityIdx (up.base.fecK : ℕ)
+                (min up.base.fecParities (st0.fecPar d)) st0.capCount with
+            | none => simp
+            | some j =>
+                dsimp only; split_ifs <;> simp only [List.length_cons, List.length_nil]
+                · have : 0 < min up.base.fecParities (st0.fecPar d) := by
+                    unfold pacedParityIdx at hpi; dsimp only at hpi
+                    split_ifs at hpi <;> omega
+                  omega
+                · omega)
         (fun d x hx => ?_) cfg.remotes).trans
           (by simpa using Nat.mul_le_mul_right (1 + up.base.fecParities) h2)⟩
       · obtain ⟨_, -, hd⟩ := List.mem_flatMap.mp ha
         rcases List.mem_cons.mp hd with rfl | hp; · rfl
-        · split_ifs at hp; · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hp; rfl
-          · cases hp
+        · cases hpi : pacedParityIdx _ _ _ with
+          | none => rw [hpi] at hp; cases hp
+          | some j =>
+              rw [hpi] at hp; dsimp only at hp; split_ifs at hp
+              · rw [List.mem_singleton] at hp; subst hp; rfl
+              · cases hp
       · rcases List.mem_cons.mp hx with rfl | hp; · rfl
-        · split_ifs at hp; · obtain ⟨_, -, rfl⟩ := List.mem_map.mp hp; rfl
-          · cases hp
+        · cases hpi : pacedParityIdx _ _ _ with
+          | none => rw [hpi] at hp; cases hp
+          | some j =>
+              rw [hpi] at hp; dsimp only at hp; split_ifs at hp
+              · rw [List.mem_singleton] at hp; subst hp; rfl
+              · cases hp
 
 /-- Capture handover on `cfg.sender` with `.audioFresh` room for `1 + fecParities` symbols emits
 every generated fresh audio symbol for `dst`. -/
@@ -1755,17 +1777,16 @@ theorem RemotePlayContract.params_spec {dep : Deployment H R} {lookahead : ℕ+}
       ∧ up.base.fecK = ⟨4, by omega⟩ ∧ up.base.fecParities = 2
       ∧ 0 < up.base.retxMsgs ∧ 0 < up.base.retxFrames
       ∧ 0 < up.base.tick ∧ 0 < up.base.rttFloor ∧ up.base.maxLat = 10 := by
-  dsimp only [paramsOfDeployment, deriveUnifiedParams, deriveProtocolParams,
-    UnifiedConfig.toNeutralTold, UnifiedConfig.ofDeployment, ToldConfig.capBlock,
-    ToldConfig.blockDur]
+  dsimp only [paramsOfDeployment, deriveUnifiedParams,
+    UnifiedConfig.ofDeployment, UnifiedConfig.capBlock, UnifiedConfig.blockDur, maxCtrlMsgsPerSec]
   simp only [Nat.max_eq_right (dep.devBlockSize_pos none)]
   set B := Nat.floor (dep.rate / (dep.devBlockSize none : ℝ) * physRateBound) + 1
   have hcb_pos := dep.devBlockSize_pos none
   have hmsg : 4 * B + 4 * dep.captureBuffer + 64 ≤ dep.messages := hC.messages_ge
   have hfr : 3 * (B + dep.captureBuffer + 4) * dep.devBlockSize none ≤ dep.frames := hC.frames_ge
   have hbuf := hC.capBuf_ge
-  set pm := min (dep.messages / 8) (max 4 ((dep.messages - min dep.messages B) / 18))
-  have hpm4 : 4 ≤ pm := le_min (by omega) (le_max_left _ _)
+  set pm := min (dep.messages / 8) (min 10 (max 4 ((dep.messages - min dep.messages B) / 18)))
+  have hpm4 : 4 ≤ pm := le_min (by omega) (le_min (by omega) (le_max_left _ _))
   have hpm_le : pm ≤ dep.messages / 8 := min_le_left _ _
   have hfec_m : 3 * B ≤ 2 * (dep.messages - pm - pm - pm - pm) := by omega
   have hfec_f : 3 * (B * dep.devBlockSize none) ≤ 2 * dep.frames :=
@@ -1818,11 +1839,12 @@ def unifiedNextSpkEst [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) 
   let st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n
   let now := (w.clock (w.host r)).read ((w.speaker r).asked b)
   let b0 := st.outCount r; let first := ((w.speaker r).block b).head?.getD 0
-  let ring := pushBounded (2 * p.devWin)
-    (b0, now, (w.speaker r).reported b - ((first : ℝ) - ((b0 * cfg.outBlock r : ℕ) : ℝ)) / cfg.rate)
-    (st.outRing r)
-  (deviceFilter p.devWin (gateTol physRateBound p.devWin (cfg.outBlockDur r))
-    (cfg.outBlockDur r) ring).or (st.lastSpkEst r)
+  let outD := cfg.outBlockDur r
+  let safeRep := devSafeReport (devBiasTol outD (cfg.speakerLead r)) (cfg.speakerLead r)
+    now ((w.speaker r).reported b) - ((first : ℝ) - ((b0 * cfg.outBlock r : ℕ) : ℝ)) / cfg.rate
+  let ring := pushBounded (2 * p.devWin) (b0, now, safeRep) (st.outRing r)
+  (deviceFilterWithSlow p.devWin (devSlowStride Nat.floor outD)
+    (gateTol physRateBound p.devWin outD) outD ring (st.outSlowRing r)).1.or (st.lastSpkEst r)
 
 /-- Exact `(pos, pace)` playout candidate computed by `unifiedStepAsked` at sample `k` of block `b`
 handled at global step `n`. -/

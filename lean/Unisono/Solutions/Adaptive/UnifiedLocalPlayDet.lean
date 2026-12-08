@@ -539,7 +539,7 @@ theorem local_host_eq_sender {dep : Deployment H R} {lookahead : ℕ+} {u : ℝ}
 private theorem unifiedBase_devWin_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) :
     (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.devWin = 131 := by
-  unfold paramsOfDeployment deriveUnifiedParams deriveProtocolParams UnifiedConfig.toNeutralTold
+  unfold paramsOfDeployment deriveUnifiedParams
   dsimp only
   rw [show (4 : ℝ) / ((1 / 2 - 1 / 4) * (1 / 2 - 1 / 4)) = ((64 : ℕ) : ℝ) by norm_num,
     Nat.floor_natCast]
@@ -547,7 +547,7 @@ private theorem unifiedBase_devWin_eq (dep : Deployment H R) (lookahead : ℕ+) 
 private theorem unifiedBase_cacheCap_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) :
     1 ≤ (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.cacheCap := by
-  unfold paramsOfDeployment deriveUnifiedParams deriveProtocolParams; dsimp only; omega
+  unfold paramsOfDeployment deriveUnifiedParams; dsimp only; omega
 
 variable [DecidableEq H]
 
@@ -699,6 +699,18 @@ abbrev localSt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptT
     (ermWindow : ℕ) (w : World H R) (n : ℕ) : UnifiedState H R ℝ :=
   unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead dep.sender n
 
+/-- Host-clock cross-checked capture device timestamp stored in `capRing`. -/
+def localCapSafeRep (dep : Deployment H R) (w : World H R) (b : ℕ) : ℝ :=
+  let Dc := (dep.devBlockSize none : ℝ) / dep.rate
+  devSafeReport (devBiasTol Dc (-Dc)) (-Dc)
+    ((w.clock dep.sender).read (w.source.handed b)) (w.source.reported b)
+
+/-- Host-clock cross-checked speaker device timestamp stored in `outRing r`. -/
+def localOutSafeRep (dep : Deployment H R) (w : World H R) (r : Fin R) (b : ℕ) : ℝ :=
+  let Ds := (dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate
+  devSafeReport (devBiasTol Ds (dep.speakerLead r)) (dep.speakerLead r)
+    ((w.clock dep.sender).read ((w.speaker r).asked b)) ((w.speaker r).reported b)
+
 /-- Full local-deployment state invariant along `unifiedSolution` on `UnifiedWorld`. -/
 structure LocalRunInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) (w : World H R) (n : ℕ) : Prop where
@@ -712,12 +724,12 @@ structure LocalRunInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
   hcapRing : (localSt dep lookahead c u adaptTime ermWindow w n).capRing
       = if (localS dep lookahead c u adaptTime ermWindow w n).handedNext = 0 then []
         else deviceRing 262 (fun b => (w.clock dep.sender).read (w.source.handed b))
-          (fun b => w.source.reported b)
+          (localCapSafeRep dep w)
           ((localS dep lookahead c u adaptTime ermWindow w n).handedNext - 1)
   houtRing : ∀ r : Fin R, (localSt dep lookahead c u adaptTime ermWindow w n).outRing r
       = if (localS dep lookahead c u adaptTime ermWindow w n).askedNext r = 0 then []
         else deviceRing 262 (fun b => (w.clock dep.sender).read ((w.speaker r).asked b))
-          (fun b => (w.speaker r).reported b)
+          (localOutSafeRep dep w r)
           ((localS dep lookahead c u adaptTime ermWindow w n).askedNext r - 1)
   hheldSub : ∀ j, inRanges (localSt dep lookahead c u adaptTime ermWindow w n).held j →
       j ∈ (localS dep lookahead c u adaptTime ermWindow w n).held dep.sender
@@ -747,9 +759,12 @@ structure LocalRunInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                   = (w.clock dep.sender).read (w.source.handed b_ref)
               ∧ capRead ≤ (localSt dep lookahead c u adaptTime ermWindow w n).capRefRx
               ∧ let Dc := (dep.devBlockSize none : ℝ) / dep.rate
-                ∀ e, deviceFilter 131 (gateTol physRateBound 131 Dc) Dc
+                ∃ slow : List (ℕ × ℝ),
+                ∀ e, (deviceFilterWithSlow 131
+                    (paramsOfDeployment dep lookahead c u adaptTime ermWindow).capSlowStride
+                    (gateTol physRateBound 131 Dc) Dc
                     (deviceRing 262 (fun b => (w.clock dep.sender).read (w.source.handed b))
-                      (fun b => w.source.reported b) b_ref) = some e →
+                      (localCapSafeRep dep w) b_ref) slow).1 = some e →
                   capRead = max ((localSt dep lookahead c u adaptTime ermWindow w n).capRefRx
                       - 2 * (UnifiedConfig.ofDeployment dep).capBufDur)
                     (min (localSt dep lookahead c u adaptTime ermWindow w n).capRefRx
@@ -832,7 +847,7 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
   have hcapBuf_nn : 0 ≤ cfg.capBufDur := by
     unfold UnifiedConfig.capBufDur; rw [hDc]; have := dep.rate_pos; positivity
   have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := by
-    unfold up paramsOfDeployment deriveUnifiedParams deriveProtocolParams; norm_num
+    unfold up paramsOfDeployment deriveUnifiedParams; norm_num
   have hs1 : localS dep lookahead c u adaptTime ermWindow w (n + 1)
       = { s.handle σ w lookahead dep.sender t obs with handedNext := b + 1 } := by
     change s.step σ w lookahead = _; unfold CodedState.step; rw [hev]; rfl
@@ -862,15 +877,15 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
     · obtain ⟨k, hk'⟩ : ∃ k, dep.devBlockSize none = k + 1 :=
         ⟨dep.devBlockSize none - 1, by have := dep.devBlockSize_pos none; omega⟩
       simp [hk', List.range'_succ]
-  set ring1 := pushBounded 262 (b, (w.clock dep.sender).read t, w.source.reported b) st.capRing
+  set ring1 := pushBounded 262 (b, (w.clock dep.sender).read t, localCapSafeRep dep w b) st.capRing
   have hst1_e :
     st1.capCount = b + 1 ∧ (∀ r', st1.outCount r' = st.outCount r')
       ∧ (∀ r', st1.outRing r' = st.outRing r') ∧ st1.capRing = ring1
       ∧ st1.held = addHeld up.base.cacheCap st.held (w.source.brings b)
       ∧ (w.source.kept b = false → st1.capRef = st.capRef ∧ st1.capRefRx = st.capRefRx)
       ∧ (w.source.kept b = true →
-          let capEst? := deviceFilter 131 (gateTol physRateBound 131 cfg.blockDur)
-            cfg.blockDur ring1
+          let capEst? := (deviceFilterWithSlow 131 up.capSlowStride
+            (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1 st.capSlowRing).1
           let raw := match capEst?.or st.lastCapEst with
             | some e => e.readAt cfg.rate cfg.blockDur (b * dep.devBlockSize none)
             | none => ((b * dep.devBlockSize none : ℕ) : ℝ) / cfg.rate
@@ -883,18 +898,21 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
           else { st with epochStart := (w.clock dep.sender).read t }
       st0.capCount = b ∧ st0.capRing = st.capRing ∧ st0.outCount = st.outCount
         ∧ st0.outRing = st.outRing ∧ st0.held = st.held ∧ st0.lastCapEst = st.lastCapEst
-        ∧ st0.capRef = st.capRef ∧ st0.capRefRx = st.capRefRx := by
-      dsimp only; split_ifs <;> exact ⟨ih.hcapCount, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    obtain ⟨hcc, hcr, hoc, hor, hhld, hlce, hcref, hcrx⟩ := hst0
+        ∧ st0.capRef = st.capRef ∧ st0.capRefRx = st.capRefRx
+        ∧ st0.capSlowRing = st.capSlowRing := by
+      dsimp only; split_ifs <;> exact ⟨ih.hcapCount, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    obtain ⟨hcc, hcr, hoc, hor, hhld, hlce, hcref, hcrx, hcsr⟩ := hst0
     have hmf : (((w.source.brings b).map fun k => (k, w.target k)).map Prod.fst)
         = w.source.brings b := by simp [List.map_map, Function.comp_def]
     have hsub0 : (((b * dep.devBlockSize none : ℕ) : ℝ) - ((b * cfg.capBlock : ℕ) : ℝ))
         / cfg.rate = 0 := by rw [hBcap, sub_self, zero_div]
     have hr_eq : pushBounded (2 * up.base.devWin) (b, (w.clock dep.sender).read t,
-        w.source.reported b - (((((w.source.brings b).map fun k =>
+        devSafeReport (devBiasTol cfg.blockDur (-cfg.blockDur)) (-cfg.blockDur)
+          ((w.clock dep.sender).read t) (w.source.reported b)
+        - (((((w.source.brings b).map fun k =>
           (k, w.target k)).head?.map Prod.fst).getD (b * cfg.capBlock) : ℝ)
           - ((b * cfg.capBlock : ℕ) : ℝ)) / cfg.rate) st.capRing = ring1 := by
-      dsimp only [ring1]; rw [hdevW, hfst, hsub0, sub_zero]
+      dsimp only [ring1]; rw [hdevW, hfst, hsub0, sub_zero, hDc]; rfl
     refine ⟨by rw [hcc], fun r' => by rw [hoc], fun r' => by rw [hor],
       by rw [hcc, hcr]; exact hr_eq, by rw [hhld, hmf], fun hkf => ?_, fun hk => ?_⟩
     · have hem : ((w.source.brings b).map fun k => (k, w.target k)).isEmpty = true := by
@@ -909,13 +927,14 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
             else { st with epochStart := (w.clock dep.sender).read t }).lastTarget
           = w.target (b * dep.devBlockSize none) := by
         rw [hbr, hk, hk']; simp [List.range'_succ]
-      rw [hcc, hcr, hlce, hr_eq, hdevW, hfst, htgt, hne_br]
+      rw [hcc, hcr, hlce, hcsr, hr_eq, hdevW, hfst, htgt, hne_br]
       simp only [Bool.false_eq_true, ↓reduceIte]
-      generalize deviceFilter 131 (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1 = ce
+      generalize (deviceFilterWithSlow 131 up.capSlowStride
+        (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1 st.capSlowRing).1 = ce
       exact ⟨by congr 3; cases ce <;> cases st.lastCapEst <;> simp [Option.or], trivial⟩
   have hcapR1 : st1.capRing = deviceRing 262
         (fun j => (w.clock dep.sender).read (w.source.handed j))
-        (fun j => w.source.reported j) b := by
+        (localCapSafeRep dep w) b := by
     rw [hst1_e.2.2.2.1]; dsimp only [ring1, t]; rw [ih.hcapRing]
     exact pushBounded_deviceRing_step _ _ b
   have hheld_step : SortedHeld st1.held ((b + 1) * dep.devBlockSize none)
@@ -967,7 +986,7 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
           ih.hexcess (fun _ _ _ _ h => by simp [obs, toObs] at h)),
     (by change st1.capRing = if (localS dep lookahead c u adaptTime ermWindow w (n + 1)).handedNext
           = 0 then [] else deviceRing 262 (fun j => (w.clock dep.sender).read (w.source.handed j))
-            (fun j => w.source.reported j)
+            (localCapSafeRep dep w)
             ((localS dep lookahead c u adaptTime ermWindow w (n + 1)).handedNext - 1)
         rw [hhn1]; simp only [Nat.succ_ne_zero, ↓reduceIte, Nat.add_sub_cancel]; exact hcapR1),
     fun r' => by rw [han1, hst1_e.2.2.1 r']; exact ih.houtRing r',
@@ -986,11 +1005,12 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
     rcases ih.hcapRef with ⟨hnone, hnil⟩ |
         ⟨b_ref, hblt, hkref, hnone_gt, hsr, capR, hcr, hcrx, hle, hflt⟩
     · exact Or.inl ⟨hcr_eq.trans hnone, by rw [hheld_eq, hnil]; simp⟩
-    · refine Or.inr ⟨b_ref, by rw [hhn1]; exact Nat.lt_succ_of_lt hblt, hkref, ?_,
+    · obtain ⟨slow0, hflt0⟩ := hflt
+      refine Or.inr ⟨b_ref, by rw [hhn1]; exact Nat.lt_succ_of_lt hblt, hkref, ?_,
         ⟨fun iv hiv => hsr.1 iv (by rw [hheld_eq] at hiv; exact List.mem_of_mem_drop hiv),
           by rw [hheld_eq]; exact List.Pairwise.drop hsr.2⟩,
         capR, hcr_eq.trans hcr, hcrx_eq.trans hcrx, by rw [hcrx_eq]; exact hle,
-        fun e he => by rw [hcrx_eq]; exact hflt e he⟩
+        slow0, fun e he => by rw [hcrx_eq]; exact hflt0 e he⟩
       intro j h1 h2; rw [hhn1] at h2
       rcases Nat.lt_or_eq_of_le (Nat.lt_succ_iff.mp h2) with hlt | rfl
       · exact hnone_gt j h1 hlt
@@ -999,8 +1019,9 @@ private theorem localRunInv_handed {dep : Deployment H R} {lookahead : ℕ+} {c 
     refine Or.inr ⟨b, by rw [hhn1]; exact Nat.lt_succ_self b, hkb,
       fun j h1 h2 => by rw [hhn1] at h2; omega, hheld_step.1, _, hcr, hcrx,
       by rw [hcrx]; exact max_le (sub_le_self _ (by linarith only [hcapBuf_nn])) (min_le_left _ _),
-      fun e he => ?_⟩
-    have he' : deviceFilter 131 (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1
+      st.capSlowRing, fun e he => ?_⟩
+    have he' : (deviceFilterWithSlow 131 up.capSlowStride
+        (gateTol physRateBound 131 cfg.blockDur) cfg.blockDur ring1 st.capSlowRing).1
         = some e := by rw [hDc, ← hst1_e.2.2.2.1, hcapR1]; exact he
     rw [hcrx, he']; dsimp only [Option.or]; rw [hDc]; rfl
 
@@ -1027,8 +1048,10 @@ private theorem localRunInv_asked {dep : Deployment H R} {lookahead : ℕ+} {c :
   have hdevW := unifiedBase_devWin_eq dep lookahead c u adaptTime ermWindow
   have hBout : cfg.outBlock r = dep.devBlockSize (some (dep.device r)) :=
     Nat.max_eq_right (dep.devBlockSize_pos (some (dep.device r)))
+  have hDout : cfg.outBlockDur r = (dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate := by
+    unfold UnifiedConfig.outBlockDur; rw [hBout]; rfl
   have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := by
-    unfold up paramsOfDeployment deriveUnifiedParams deriveProtocolParams; norm_num
+    unfold up paramsOfDeployment deriveUnifiedParams; norm_num
   have hwHost : w.host r = dep.sender := local_host_eq_sender hC (w.host r)
   have hs1 : localS dep lookahead c u adaptTime ermWindow w (n + 1)
       = { s.handle σ w lookahead dep.sender t obs with
@@ -1062,13 +1085,13 @@ private theorem localRunInv_asked {dep : Deployment H R} {lookahead : ℕ+} {c :
       ∧ st1.capRef = st.capRef ∧ st1.capRefRx = st.capRefRx
       ∧ st1.outCount = Function.update st.outCount r (b + 1)
       ∧ st1.outRing = Function.update st.outRing r
-          (pushBounded 262 (b, (w.clock dep.sender).read t, (w.speaker r).reported b)
+          (pushBounded 262 (b, (w.clock dep.sender).read t, localOutSafeRep dep w r b)
             (st.outRing r)) := by
     rw [hst1]; unfold unifiedStepHost; dsimp only [obs, toObs, unifiedStepAsked]
     have hsub0 : (((b * dep.devBlockSize (some (dep.device r)) : ℕ) : ℝ)
         - ((b * cfg.outBlock r : ℕ) : ℝ)) / cfg.rate = 0 := by rw [hBout, sub_self, zero_div]
     split_ifs <;> refine ⟨rfl, rfl, rfl, rfl, rfl, by rw [ih.houtCount r], ?_⟩ <;>
-      rw [ih.houtCount r, hdevW, hfst, hsub0, sub_zero]
+      (rw [ih.houtCount r, hdevW, hfst, hsub0, sub_zero, hDout]; rfl)
   refine ⟨by rw [hs1]; exact hinf1, by rw [hhn1]; exact hst1_e.1.trans ih.hcapCount, fun r' => ?_,
     (by change ∀ r', 0 ≤ st1.excess r' ∧ st1.excess r' ≤ 10
         rw [hst1]; exact unifiedStepHost_excess_bounds cfg up hmaxLat0 dep.sender st _
@@ -1110,7 +1133,7 @@ private theorem localRunInv_timer {dep : Deployment H R} {lookahead : ℕ+} {c :
   set st1 := localSt dep lookahead c u adaptTime ermWindow w (n + 1)
   set uT := s.timers[q]; have huH := local_host_eq_sender hC uT.host
   have hmaxLat0 : (0 : ℝ) ≤ up.base.maxLat := by
-    unfold up paramsOfDeployment deriveUnifiedParams deriveProtocolParams; norm_num
+    unfold up paramsOfDeployment deriveUnifiedParams; norm_num
   have hs1 : localS dep lookahead c u adaptTime ermWindow w (n + 1)
       = ({ s with timers := s.timers.eraseIdx q }).handle σ w lookahead dep.sender
           uT.time .timer := by
@@ -1364,7 +1387,7 @@ private theorem backlog_le_of_pauseGateAccepts (θ : HyperPaths H R) (ω : DynPa
         (fun i => PathSample.hostReading θ ω (PathSample.devHost dep x)
           (PathSample.devTimeOf θ ω dep x tStart ((i : ℝ) * D + shift) + fifo i + bl i))
         rep b)) j = true) :
-    bl j ≤ 8841 / 1000000 := by
+    fifo j + bl j ≤ 8841 / 1000000 := by
   set h := PathSample.devHost dep x
   set tcb : ℕ → ℝ := fun i => PathSample.hostReading θ ω h
     (PathSample.devTimeOf θ ω dep x tStart ((i : ℝ) * D + shift) + fifo i + bl i)
@@ -1379,11 +1402,10 @@ private theorem backlog_le_of_pauseGateAccepts (θ : HyperPaths H R) (ω : DynPa
   set rj := PathSample.devTimeOf θ ω dep x tStart ((j : ℝ) * D + shift)
   have hch := PathSample.continuous_hostLogRateAt θ ω hreg h
   have hbh := PathSample.abs_hostLogRateAt_le θ ω h
-  have htcb_j : PathSample.hostReading θ ω h rj + Real.exp (-maxClockLogRate) * bl j ≤ tcb j := by
+  have htcb_j : PathSample.hostReading θ ω h rj + Real.exp (-maxClockLogRate) * (fifo j + bl j)
+      ≤ tcb j := by
     have h1 := (StreamingWorld.clockAdvance_sub_bounds hch hbh (show rj ≤ rj + fifo j + bl j by
       linarith [hfifo0 j, hbl0 j])).1
-    have h2 := mul_le_mul_of_nonneg_left (show bl j ≤ fifo j + bl j by linarith [hfifo0 j])
-      (Real.exp_pos (-maxClockLogRate)).le
     unfold tcb PathSample.hostReading; linarith
   have htcb_i : tcb i₀ ≤ PathSample.hostReading θ ω h ri
       + Real.exp maxClockLogRate * zToR d2Z := by
@@ -1408,7 +1430,7 @@ private theorem backlog_le_of_pauseGateAccepts (θ : HyperPaths H R) (ω : DynPa
       (sub_nonneg.mpr (Real.one_le_exp (by norm_num : (0 : ℝ) ≤ 330 / 1000000)))
     rw [show 2 * (165 / 1000000 : ℝ) = 330 / 1000000 by norm_num] at h1; linarith
   obtain ⟨hek, he330⟩ := exp_kappa_and_330_le
-  have hbl_e : Real.exp (-maxClockLogRate) * bl j
+  have hbl_e : Real.exp (-maxClockLogRate) * (fifo j + bl j)
       ≤ Real.exp maxClockLogRate * zToR d2Z + gateTol physRateBound 131 D
         + (Real.exp (330 / 1000000) - 1) * (131 * (7 / 2000)) := by
     linarith only [hacc, hmin, htcb_j, htcb_i, hclk_lo]
@@ -1419,8 +1441,8 @@ private theorem backlog_le_of_pauseGateAccepts (θ : HyperPaths H R) (ω : DynPa
   norm_num at hmul hek he330 ⊢
   nlinarith only [hmul, hek, he330, hDhi, Real.exp_pos maxClockLogRate]
 
-private theorem deviceFilter_eq_some {win : ℕ} {tol D : ℝ} {ring : List (ℕ × ℝ × ℝ)}
-    {bRef : ℕ} {rRef : ℝ}
+private theorem deviceFilterWithSlow_eq_some {win stride : ℕ} {tol D : ℝ}
+    {ring : List (ℕ × ℝ × ℝ)} {slow : List (ℕ × ℝ)} {bRef : ℕ} {rRef : ℝ}
     (hlast : ((((ring.drop (ring.length - win)).map Prod.fst).filter
       (pauseGateAccepts win tol D (ringValue D Prod.fst ring))).map
         fun j => (j, ringValue D Prod.snd ring j - (j : ℝ) * D)).getLast?
@@ -1428,11 +1450,13 @@ private theorem deviceFilter_eq_some {win : ℕ} {tol D : ℝ} {ring : List (ℕ
     let acc := (((ring.drop (ring.length - win)).map Prod.fst).filter
       (pauseGateAccepts win tol D (ringValue D Prod.fst ring))).map
         fun j => (j, ringValue D Prod.snd ring j - (j : ℝ) * D)
-    let slopes := halfWindowSlopes D acc
+    let nextSlow := updateSlowRing stride slow acc
+    let slopeSrc := if 8 ≤ nextSlow.length then nextSlow else acc
+    let slopes := halfWindowSlopes D slopeSrc
     let slope := if slopes.isEmpty then (0 : ℝ) else medianOf slopes
     let origs := acc.map fun (j, r) => r - slope * (((j : ℝ) - (bRef : ℝ)) * D)
-    deviceFilter win tol D ring = some ⟨bRef, medianOf origs, slope⟩ := by
-  unfold deviceFilter; dsimp only; rw [hlast]
+    (deviceFilterWithSlow win stride tol D ring slow).1 = some ⟨bRef, medianOf origs, slope⟩ := by
+  unfold deviceFilterWithSlow; dsimp only; rw [hlast]
 
 private theorem abs_slope_of_halfWindowSlopes_le (D : ℝ) (acc : List (ℕ × ℝ)) :
     |(if (halfWindowSlopes D acc).isEmpty then (0 : ℝ)
@@ -1450,15 +1474,15 @@ private theorem abs_slope_of_halfWindowSlopes_le (D : ℝ) (acc : List (ℕ × �
     exact abs_le.mpr (medianOf_mem_Icc_of_majority hsne (by
       rw [hflt]; exact Nat.div_lt_self (List.length_pos_iff.mpr hsne) (by decide)))
 
-private theorem deviceFilter_readAt_bounds_of_acc (θ : HyperPaths H R) (ω : DynPaths H R)
+private theorem deviceFilterWithSlow_readAt_bounds_of_acc (θ : HyperPaths H R) (ω : DynPaths H R)
     (hreg : PathsRegular θ ω) (dep : Deployment H R) (x : Option (Fin R)) (tStart : Time)
-    {b idx : ℕ} {D ε_lo ε_hi : ℝ} (hD : D = (dep.devBlockSize x : ℝ) / dep.rate)
+    {b idx stride : ℕ} {D ε_lo ε_hi : ℝ} (hD : D = (dep.devBlockSize x : ℝ) / dep.rate)
     (hb261 : 261 ≤ b) (hidx_lo : b * dep.devBlockSize x ≤ idx)
     (hidx_hi : idx ≤ (b + 1) * dep.devBlockSize x)
     (hclk_h : ∀ t, |PathSample.hostLogRateAt θ ω (PathSample.devHost dep x) t| ≤ 165 / 1000000)
     (hclk_d : ∀ t, |PathSample.devLogRateAt θ ω dep x t| ≤ 165 / 1000000)
     (tcb rep : ℕ → ℝ) (hDhi : D ≤ 7 / 2000) (ring : List (ℕ × ℝ × ℝ))
-    (hring_def : ring = deviceRing 262 tcb rep b) :
+    (slow : List (ℕ × ℝ)) (hring_def : ring = deviceRing 262 tcb rep b) :
     let tol := gateTol physRateBound 131 D
     let accBlocks := ((ring.drop (ring.length - 131)).map Prod.fst).filter
       (pauseGateAccepts 131 tol D (ringValue D Prod.fst ring))
@@ -1468,7 +1492,7 @@ private theorem deviceFilter_readAt_bounds_of_acc (θ : HyperPaths H R) (ω : Dy
       ∧ rep j ≤ PathSample.hostReading θ ω (PathSample.devHost dep x)
           (PathSample.devTimeOf θ ω dep x tStart ((j : ℝ) * D)) + ε_hi)
     accBlocks ≠ [] → accBlocks.length / 2 < (accBlocks.filter good).length →
-    ∃ e, deviceFilter 131 tol D ring = some e
+    ∃ e, (deviceFilterWithSlow 131 stride tol D ring slow).1 = some e
       ∧ PathSample.hostReading θ ω (PathSample.devHost dep x)
             (PathSample.devTimeOf θ ω dep x tStart ((idx : ℝ) / dep.rate))
             - (ε_lo + zToR epsLinZ) ≤ e.readAt dep.rate D idx
@@ -1482,12 +1506,15 @@ private theorem deviceFilter_readAt_bounds_of_acc (θ : HyperPaths H R) (ω : Dy
   have hacc_ne : acc ≠ [] := fun h => hne (List.map_eq_nil_iff.mp h)
   obtain ⟨⟨bRef, rRef⟩, hlast⟩ := Option.ne_none_iff_exists'.mp
     (Option.isSome_iff_ne_none.mp (List.getLast?_isSome.mpr hacc_ne))
-  set slope := if (halfWindowSlopes D acc).isEmpty then (0 : ℝ)
-    else medianOf (halfWindowSlopes D acc)
+  set nextSlow := updateSlowRing stride slow acc
+  set slopeSrc := if 8 ≤ nextSlow.length then nextSlow else acc
+  set slope := if (halfWindowSlopes D slopeSrc).isEmpty then (0 : ℝ)
+    else medianOf (halfWindowSlopes D slopeSrc)
   set origs := acc.map fun (j, r) => r - slope * (((j : ℝ) - (bRef : ℝ)) * D)
-  have hdf : deviceFilter 131 tol D ring = some ⟨bRef, medianOf origs, slope⟩ :=
-    deviceFilter_eq_some hlast
-  have hslope_bd : |slope| ≤ 1 / 1000 := abs_slope_of_halfWindowSlopes_le D acc
+  have hdf : (deviceFilterWithSlow 131 stride tol D ring slow).1
+      = some ⟨bRef, medianOf origs, slope⟩ :=
+    deviceFilterWithSlow_eq_some hlast
+  have hslope_bd : |slope| ≤ 1 / 1000 := abs_slope_of_halfWindowSlopes_le D slopeSrc
   have hring_len : ring.length = 262 := by
     rw [hring_def]; unfold deviceRing lastBlocks; rw [List.length_map, List.length_range']; omega
   have hacc_sub : ∀ j ∈ accBlocks, b - 130 ≤ j ∧ j ≤ b ∧ j ∈ lastBlocks 262 b := fun j hj => by
@@ -2145,17 +2172,23 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
           (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep x tStart ((j : ℝ) * D))
           (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep x tStart
             ((j : ℝ) * D + shift) + fifo j))
-    (gpLo gpHi : ℝ)
+    (gpLo gpHi refOff : ℝ)
+    (hshift_le : |shift| ≤ 7 / 2000)
+    (hshift_ref : |shift + refOff| ≤ 1 / 44100)
+    (hgpLo : 15 / 10000 ≤ gpLo ∧ gpLo ≤ 9 / 1000)
+    (hgpHi : 15 / 10000 ≤ gpHi ∧ gpHi ≤ 9 / 1000)
     (hDevOk : DevBlockOk dep p x gpLo gpHi (fun j => PathSample.devTimeOf (extractHyper p.1)
       (extractDyn p.2) dep x tStart ((j : ℝ) * D)) (accBlocksOf D tcb b)) :
     let qS := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
       ((extractHyper p.1) (.devQuantStepG x))
     let ε_lo := gpLo + qS / 2 + zToR epsPbZ
     let ε_hi := gpHi + qS / 2 + zToR epsPbZ
-    let ring := deviceRing 262 tcb rep b
+    let safeRep : ℕ → ℝ := fun j => devSafeReport (devBiasTol D refOff) refOff (tcb j) (rep j)
+    let ring := deviceRing 262 tcb safeRep b
     let tol := gateTol physRateBound 131 D
-    ∀ idx, b * dep.devBlockSize x ≤ idx → idx ≤ (b + 1) * dep.devBlockSize x →
-      ∃ e, deviceFilter 131 tol D ring = some e
+    ∀ (stride : ℕ) (slow : List (ℕ × ℝ)) (idx : ℕ),
+      b * dep.devBlockSize x ≤ idx → idx ≤ (b + 1) * dep.devBlockSize x →
+      ∃ e, (deviceFilterWithSlow 131 stride tol D ring slow).1 = some e
         ∧ PathSample.hostReading (extractHyper p.1) (extractDyn p.2) dep.sender
               (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep x tStart
                 ((idx : ℝ) / dep.rate)) - (ε_lo + zToR epsLinZ) ≤ e.readAt dep.rate D idx
@@ -2163,7 +2196,7 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
             ≤ PathSample.hostReading (extractHyper p.1) (extractDyn p.2) dep.sender
               (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep x tStart
                 ((idx : ℝ) / dep.rate)) + (ε_hi + zToR epsLinZ) := by
-  intro qS ε_lo ε_hi ring tol idx hidx1 hidx2
+  intro qS ε_lo ε_hi safeRep ring tol stride slow idx hidx1 hidx2
   set θ := extractHyper p.1; set ω := extractDyn p.2; have hreg := extractRegular p.1 p.2
   have hdevH : PathSample.devHost dep x = dep.sender := local_host_eq_sender hC _
   have hclk_h : ∀ t, |PathSample.hostLogRateAt θ ω (PathSample.devHost dep x) t| ≤ 165 / 1000000 :=
@@ -2201,12 +2234,12 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
       dsimp only [acc]; rw [hdrop]
       simp only [List.mem_toFinset, List.mem_filter, List.mem_range'_1]
       refine ⟨⟨hj.1.1, by omega⟩, ?_⟩
-      rw [show ring = deviceRing 262 tcb rep b from rfl, htcb_f]
+      rw [show ring = deviceRing 262 tcb safeRep b from rfl, htcb_f]
       exact pauseGateAccepts_of_clean θ ω hreg dep x tStart shift hDlo hb261 hj.1 hclk_h hclk_d
-        fifo bl hfifo0 hbl0 hj.2.1 (le_antisymm hj.2.2 (hbl0 j)) rep
+        fifo bl hfifo0 hbl0 hj.2.1 (le_antisymm hj.2.2 (hbl0 j)) safeRep
     exact hcard_ok.trans ((Finset.card_le_card hsub).trans (List.toFinset_card_le _))
-  have hacc_eq : acc = accBlocksOf D tcb b := accBlocksOf_eq_any_rep D tcb rep b
-  have hbl_acc : ∀ j ∈ acc, bl j ≤ 8841 / 1000000 := fun j hj => by
+  have hacc_eq : acc = accBlocksOf D tcb b := accBlocksOf_eq_any_rep D tcb safeRep b
+  have hfbl_acc : ∀ j ∈ acc, fifo j + bl j ≤ 8841 / 1000000 := fun j hj => by
     have hj_b : b - 130 ≤ j ∧ j ≤ b := by
       have := (List.mem_filter.mp hj).1; rw [hdrop, List.mem_range'_1] at this; omega
     have hpg := (List.mem_filter.mp hj).2
@@ -2218,14 +2251,14 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
       have hlt := lt_of_le_of_lt (Finset.card_le_card hsub) hwin2
       rw [Nat.card_Icc] at hlt; omega
     obtain ⟨i₀, hi₀, hi₀_ok⟩ := hanc; push Not at hi₀_ok
-    rw [show ring = deviceRing 262 tcb rep b from rfl, htcb_f] at hpg
+    rw [show ring = deviceRing 262 tcb safeRep b from rfl, htcb_f] at hpg
     exact backlog_le_of_pauseGateAccepts θ ω hreg dep x tStart shift (by linarith) hDhi hb261
       hj_b (Finset.mem_Icc.mp hi₀) hclk_h hclk_d fifo bl hfifo0 hbl0 hi₀_ok.1
-      (le_antisymm hi₀_ok.2 (hbl0 i₀)) rep hpg
+      (le_antisymm hi₀_ok.2 (hbl0 i₀)) safeRep hpg
   set tNom : ℕ → Time := fun j => PathSample.devTimeOf θ ω dep x tStart ((j : ℝ) * D)
   let good (j : ℕ) : Bool := decide (
-    PathSample.hostReading θ ω (PathSample.devHost dep x) (tNom j) - ε_lo ≤ rep j
-    ∧ rep j ≤ PathSample.hostReading θ ω (PathSample.devHost dep x) (tNom j) + ε_hi)
+    PathSample.hostReading θ ω (PathSample.devHost dep x) (tNom j) - ε_lo ≤ safeRep j
+    ∧ safeRep j ≤ PathSample.hostReading θ ω (PathSample.devHost dep x) (tNom j) + ε_hi)
   have hmaj : acc.length / 2 < (acc.filter good).length := by
     rw [hacc_eq]
     set pO : ℕ → Bool := fun j => decide (extractDyn p.2 (.devOutU x j)
@@ -2249,7 +2282,8 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
       have hj_acc : j ∈ acc := by rw [hacc_eq]; exact hj
       have hj_b : b - 130 ≤ j ∧ j ≤ b := by
         have := (List.mem_filter.mp hj_acc).1; rw [hdrop, List.mem_range'_1] at this; omega
-      have hbl_j := hbl_acc j hj_acc
+      have hfbl_j := hfbl_acc j hj_acc
+      have hbl_j : bl j ≤ 8841 / 1000000 := by linarith [hfifo0 j]
       have hnoO' : ¬ (ω (.devOutU x j) < devOutProbAt θ dep x (tNom j)) := by simpa [pO] using hnoO
       have hnoG' : -gpLo ≤ devGpErrAt θ ω dep x (tNom j)
           ∧ devGpErrAt θ ω dep x (tNom j) ≤ gpHi := by
@@ -2306,28 +2340,87 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
           abs_le.mpr ⟨by linarith [Int.fract_nonneg (tNom j / qS + ω (.devQuantU x 0))],
             by linarith [Int.fract_lt_one (tNom j / qS + ω (.devQuantU x 0))]⟩
         exact mul_le_mul_of_nonneg_left h1 (PathSample.logNorm_pos _ _ _).le
-      simp only [good, decide_eq_true_eq, hdevH, hrep j]
-      have herr_eq : PathSample.devTotalReportErr θ ω dep x j (tNom j)
-            (PathSample.devTimeOf θ ω dep x tStart ((j : ℝ) * D + shift) + fifo j)
-          = devGpErrAt θ ω dep x (tNom j)
-            + qS * (Int.fract (tNom j / qS + ω (.devQuantU x 0)) - 1 / 2)
-            + PathSample.logNorm (Real.log (1 / 200) + (3 / 5) * PathSample.xiOs θ dep.sender)
-                (2 / 5) (θ (.devRegimeParam x 6 (PathSample.hostRegime θ dep.sender (tNom j))))
-                * Real.tanh (θ (.devRegimeParam x 7 (PathSample.hostRegime θ dep.sender (tNom j))))
-                * bl j := by
-        unfold PathSample.devTotalReportErr; dsimp only [devGpErrAt, qS]
-        have hout0 : (if ω (.devOutU x j) < (1 / 2) * sigmoid ((-5 + (2 / 5)
-              * PathSample.xiOs θ (PathSample.devHost dep x)
-              + (3 / 10) * θ (.devRegimeParam
-              x 4 (PathSample.hostRegime θ (PathSample.devHost dep x) (tNom j))))
-              + (1 / 2) * Real.tanh (PathSample.devGP θ x 2 (tNom j)))
-            then PathSample.logNorm (Real.log 1) (3 / 5) (θ (.devRegimeParam x 5
-              (PathSample.hostRegime θ (PathSample.devHost dep x) (tNom j))))
-              * ω (.devOutJumpG x j) else 0) = 0 := ite_eq_right (fun h => absurd h hnoO')
-        rw [hout0, add_zero, hdevH, hbl_def j]
-      rw [herr_eq]
-      have hq1 := abs_le.mp hq_j; have hp1 := abs_le.mp hpb_j
-      exact ⟨by dsimp only [ε_lo]; linarith, by dsimp only [ε_hi]; linarith⟩
+      have hrep_raw : PathSample.hostReading θ ω dep.sender (tNom j) - ε_lo ≤ rep j
+          ∧ rep j ≤ PathSample.hostReading θ ω dep.sender (tNom j) + ε_hi := by
+        rw [hrep j]
+        have herr_eq : PathSample.devTotalReportErr θ ω dep x j (tNom j)
+              (PathSample.devTimeOf θ ω dep x tStart ((j : ℝ) * D + shift) + fifo j)
+            = devGpErrAt θ ω dep x (tNom j)
+              + qS * (Int.fract (tNom j / qS + ω (.devQuantU x 0)) - 1 / 2)
+              + PathSample.logNorm (Real.log (1 / 200) + (3 / 5) * PathSample.xiOs θ dep.sender)
+                  (2 / 5) (θ (.devRegimeParam x 6 (PathSample.hostRegime θ dep.sender (tNom j))))
+                  * Real.tanh (θ (.devRegimeParam x 7
+                      (PathSample.hostRegime θ dep.sender (tNom j))))
+                  * bl j := by
+          unfold PathSample.devTotalReportErr; dsimp only [devGpErrAt, qS]
+          have hout0 : (if ω (.devOutU x j) < (1 / 2) * sigmoid ((-5 + (2 / 5)
+                * PathSample.xiOs θ (PathSample.devHost dep x)
+                + (3 / 10) * θ (.devRegimeParam
+                x 4 (PathSample.hostRegime θ (PathSample.devHost dep x) (tNom j))))
+                + (1 / 2) * Real.tanh (PathSample.devGP θ x 2 (tNom j)))
+              then PathSample.logNorm (Real.log 1) (3 / 5) (θ (.devRegimeParam x 5
+                (PathSample.hostRegime θ (PathSample.devHost dep x) (tNom j))))
+                * ω (.devOutJumpG x j) else 0) = 0 := ite_eq_right (fun h => absurd h hnoO')
+          rw [hout0, add_zero, hdevH, hbl_def j]
+        rw [herr_eq]
+        have hq1 := abs_le.mp hq_j; have hp1 := abs_le.mp hpb_j
+        exact ⟨by dsimp only [ε_lo]; linarith, by dsimp only [ε_hi]; linarith⟩
+      have hanc_bds :
+          PathSample.hostReading θ ω dep.sender (tNom j) - 1 / 10000 ≤ tcb j + refOff
+          ∧ tcb j + refOff ≤ PathSample.hostReading θ ω dep.sender (tNom j) + 89 / 10000 := by
+        set t1 := PathSample.devTimeOf θ ω dep x tStart ((j : ℝ) * D + shift)
+        have hch := PathSample.continuous_hostLogRateAt θ ω hreg dep.sender
+        have hbh := PathSample.abs_hostLogRateAt_le θ ω dep.sender
+        have hfbl_nn : 0 ≤ fifo j + bl j := add_nonneg (hfifo0 j) (hbl0 j)
+        have hca := StreamingWorld.clockAdvance_sub_bounds hch hbh
+          (show t1 ≤ t1 + fifo j + bl j by linarith)
+        have htcb_lo : PathSample.hostReading θ ω dep.sender t1 ≤ tcb j := by
+          rw [htcb j]; unfold PathSample.hostReading
+          have : 0 ≤ Real.exp (-maxClockLogRate) * (fifo j + bl j) :=
+            mul_nonneg (Real.exp_pos _).le hfbl_nn
+          linarith [hca.1]
+        have htcb_hi : tcb j ≤ PathSample.hostReading θ ω dep.sender t1
+            + Real.exp maxClockLogRate * (8841 / 1000000) := by
+          rw [htcb j]; unfold PathSample.hostReading
+          have : Real.exp maxClockLogRate * (fifo j + bl j)
+              ≤ Real.exp maxClockLogRate * (8841 / 1000000) :=
+            mul_le_mul_of_nonneg_left hfbl_j (Real.exp_pos _).le
+          linarith [hca.2]
+        have hclk := abs_hostReading_devTime_sub_le θ ω hreg dep x tStart hclk_h hclk_d
+          ((j : ℝ) * D) ((j : ℝ) * D + shift)
+        rw [hdevH, show (j : ℝ) * D + shift - (j : ℝ) * D = shift by ring,
+          show 2 * (165 / 1000000 : ℝ) = 330 / 1000000 by norm_num] at hclk
+        obtain ⟨hek, he330⟩ := exp_kappa_and_330_le
+        have hek_r : Real.exp maxClockLogRate ≤ 1000501 / 1000000 := by
+          dsimp only [zToR, zScale] at hek; norm_num at hek ⊢; linarith
+        have he330_r : Real.exp (330 / 1000000 : ℝ) ≤ 1000331 / 1000000 := by
+          dsimp only [zToR, zScale] at he330; norm_num at he330 ⊢; linarith
+        have hclk_bd : |(PathSample.hostReading θ ω dep.sender t1
+              - PathSample.hostReading θ ω dep.sender (tNom j)) - shift| ≤ 2 / 1000000 := by
+          have h1 : (Real.exp (330 / 1000000 : ℝ) - 1) * |shift|
+              ≤ (331 / 1000000) * (7 / 2000) :=
+            mul_le_mul (by linarith) hshift_le (abs_nonneg _) (by norm_num)
+          exact hclk.trans (by linarith)
+        have hcb := abs_le.mp hclk_bd
+        have hsr := abs_le.mp hshift_ref
+        exact ⟨by linarith, by linarith⟩
+      simp only [good, decide_eq_true_eq, hdevH]
+      dsimp only [safeRep]; unfold devSafeReport
+      dsimp only
+      split_ifs with hsafe
+      · exact hrep_raw
+      · have hbt : (1 / 100 : ℝ) ≤ devBiasTol D refOff := le_max_left _ _
+        have hlt : (1 / 32 : ℝ) ≤ max (1 / 32) (devBiasTol D refOff) := le_max_left _ _
+        have hqpos := PathSample.logNorm_pos (Real.log (1 / 2000)) (1 / 2)
+          (θ (.devQuantStepG x))
+        have hep : zToR epsPbZ = 45 / 100000 := by unfold zToR epsPbZ zScale; norm_num
+        refine ⟨by dsimp only [ε_lo]; linarith [hanc_bds.1, hgpLo.1, hqpos], ?_⟩
+        rw [not_and_or, not_le, not_le] at hsafe
+        rcases hsafe with hlt_r | hgt_r
+        · dsimp only [ε_lo, ε_hi] at hrep_raw ⊢
+          linarith [hrep_raw.1, hanc_bds.2, hlt, hgpLo.2, hgpHi.1]
+        · dsimp only [ε_hi] at hrep_raw ⊢
+          linarith [hrep_raw.2, hanc_bds.1, hanc_bds.2, hbt]
     have hsum := hsplit (accBlocksOf D tcb b) hgood_of
     have hDevOk' := hDevOk (by rw [← hacc_eq]; omega)
     have h1 : 36 * ((accBlocksOf D tcb b).filter pO).length < 14 * (accBlocksOf D tcb b).length :=
@@ -2335,8 +2428,8 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
     have h2 : 9 * ((accBlocksOf D tcb b).filter pG).length < (accBlocksOf D tcb b).length :=
       hDevOk'.2
     omega
-  have hres := deviceFilter_readAt_bounds_of_acc θ ω hreg dep x tStart hD hb261 hidx1 hidx2
-    hclk_h hclk_d tcb rep hDhi ring rfl
+  have hres := deviceFilterWithSlow_readAt_bounds_of_acc θ ω hreg dep x tStart (stride := stride)
+    hD hb261 hidx1 hidx2 hclk_h hclk_d tcb safeRep hDhi ring slow rfl
     (by intro h; change acc = [] at h; rw [h] at hacc36; simp at hacc36) hmaj
   rw [hdevH] at hres; exact hres
 
@@ -2674,37 +2767,17 @@ private theorem spk_deltaHi_le {dep : Deployment H R} {lookahead : ℕ+} {u : �
   rw [show zToR deltaHiZ = zToR (zMulHi ekZ (ldHiZ + 2 * dHiZ)) + zToR dCapZ by
     unfold deltaHiZ zToR; push_cast; ring]; linarith
 
-private theorem deviceFilter_devSlope_bounds {win : ℕ} {tol D : ℝ} {ring : List (ℕ × ℝ × ℝ)}
-    {e : DevEst ℝ} (he : deviceFilter win tol D ring = some e) :
+private theorem deviceFilterWithSlow_devSlope_bounds {win stride : ℕ} {tol D : ℝ}
+    {ring : List (ℕ × ℝ × ℝ)} {slow : List (ℕ × ℝ)} {e : DevEst ℝ}
+    (he : (deviceFilterWithSlow win stride tol D ring slow).1 = some e) :
     -(1 / 1000 : ℝ) ≤ e.devSlope ∧ e.devSlope ≤ 1 / 1000 := by
-  unfold deviceFilter at he
+  unfold deviceFilterWithSlow at he
   dsimp only at he
   split at he
   · cases he
   · injection he with heq; subst heq
     dsimp only
-    split_ifs with hne
-    · constructor <;> norm_num
-    · set slopes := halfWindowSlopes D
-        ((List.filter (pauseGateAccepts win tol D (ringValue D Prod.fst ring))
-          (List.map Prod.fst (List.drop (ring.length - win) ring))).map
-            fun b => (b, ringValue D Prod.snd ring b - (b : ℝ) * D))
-      have hlen : 0 < slopes.length := by
-        cases hs : slopes with
-        | nil => simp [hs] at hne
-        | cons _ _ => simp
-      refine medianOf_mem_Icc_of_majority (List.ne_nil_of_length_pos hlen) ?_
-      have hfilt : (slopes.filter fun x => decide (-(1 / 1000 : ℝ) ≤ x ∧ x ≤ 1 / 1000))
-          = slopes := by
-        refine List.filter_eq_self.mpr fun x hx => ?_
-        dsimp only [slopes] at hx; unfold halfWindowSlopes at hx
-        obtain ⟨⟨⟨b₁, r₁⟩, ⟨b₂, r₂⟩⟩, _, hfm⟩ := List.mem_filterMap.mp hx
-        dsimp only at hfm
-        split_ifs at hfm with hlt
-        injection hfm with hxeq; subst hxeq
-        unfold clampSkew maxRelSkew
-        exact decide_eq_true ⟨le_max_left _ _, max_le (by norm_num) (min_le_left _ _)⟩
-      rw [hfilt]; omega
+    exact abs_le.mp (abs_slope_of_halfWindowSlopes_le D _)
 
 private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
     {u adaptTime : ℝ} {ermWindow : ℕ} (hC : LocalPlayContract dep lookahead u)
@@ -2723,11 +2796,14 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
       ∧ (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
           = ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed b_ref)
       ∧ let Dc := (dep.devBlockSize none : ℝ) / dep.rate
-        ∀ e, deviceFilter 131 (gateTol physRateBound 131 Dc) Dc
+        ∃ slow : List (ℕ × ℝ),
+        ∀ e, (deviceFilterWithSlow 131
+            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).capSlowStride
+            (gateTol physRateBound 131 Dc) Dc
             (deviceRing 262
               (fun j => ((unifiedWorld dep p).clock dep.sender).read
                 ((unifiedWorld dep p).source.handed j))
-              (fun j => (unifiedWorld dep p).source.reported j) b_ref) = some e →
+              (localCapSafeRep dep (unifiedWorld dep p)) b_ref) slow).1 = some e →
           capRead = max
             ((localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
               - 2 * (UnifiedConfig.ofDeployment dep).capBufDur)
@@ -2797,6 +2873,8 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
   have hcap_eq : ∀ i : ℕ, PathSample.captureAt θ ω dep ((i + 1) * Bc - 1)
       = PathSample.devTimeOf θ ω dep none 0 ((i : ℝ) * Dc + ((Bc : ℝ) - 1) / dep.rate) :=
     fun i => by unfold PathSample.captureAt; congr 1; exact hcap_arg i
+  obtain ⟨capRead, hcapRef_eq, hcapRefRx_eq, slowC, hcapRead_flt⟩ := hinv_ref
+  have hepsGp_eq : zToR epsGpZ = 15 / 10000 := by unfold zToR epsGpZ zScale; norm_num
   obtain ⟨eS, heS_eq, heS_lo, heS_hi⟩ := devBlockOk_filter_good hC r p (some (dep.device r))
     (PathSample.devStartTime ω (dep.device r)) (-dep.speakerLead r) rfl
     (hC.houtDur_lo r) (hC.houtDur_hi r) hcp1 hClk (Or.inl rfl) (by omega) (by omega)
@@ -2818,13 +2896,16 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
       have hsp : PathSample.speakerPrePause θ ω dep r j
           = PathSample.requestAt θ ω dep r j + spkFifo dep r p j := by unfold spkFifo; ring
       rw [hsp, hreq_eq j]; unfold PathSample.outAt; rw [hmul_div j Bs])
-    (9 / 1000) (zToR epsGpZ)
+    (9 / 1000) (zToR epsGpZ) (dep.speakerLead r)
+    (by rw [abs_neg, abs_of_pos (dep.speakerLead_pos r)]; linarith [hC.hlead_hi r])
+    (by rw [neg_add_cancel, abs_zero]; norm_num)
+    (by norm_num) (by rw [hepsGp_eq]; norm_num)
     (by have hfn : (fun j : ℕ => PathSample.devTimeOf θ ω dep (some (dep.device r))
             (PathSample.devStartTime ω (dep.device r)) ((j : ℝ) * Ds))
           = (fun j : ℕ => PathSample.outAt θ ω dep r (j * Bs)) := funext fun j => by
           unfold PathSample.outAt; rw [hmul_div j Bs]
         rw [hfn]; exact hST.2.1)
-    k hk1 hk2.le
+    (devSlowStride Nat.floor Ds) (st.outSlowRing r) k hk1 hk2.le
   obtain ⟨eC, heC_eq, heC_lo, heC_hi⟩ := devBlockOk_filter_good hC r p none 0
     (((Bc : ℝ) - 1) / dep.rate) rfl hC.hcapDur_lo hC.hcapDur_hi
     (by dsimp only [c0, m] at hcp2 hbref_lo ⊢; omega) hClk (Or.inr rfl)
@@ -2851,14 +2932,24 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
           = PathSample.captureAt θ ω dep ((j + 1) * Bc - 1) + capFifo dep p j := by
         unfold capFifo; ring
       rw [hcp', hcap_eq j]; unfold PathSample.captureAt; rw [hmul_div j Bc])
-    (zToR epsGpZ) (9 / 1000)
+    (zToR epsGpZ) (9 / 1000) (-Dc)
+    (by have hBc1 : (1 : ℝ) ≤ (Bc : ℝ) := by exact_mod_cast hB
+        have hnn : 0 ≤ ((Bc : ℝ) - 1) / dep.rate := div_nonneg (by linarith) hrate.le
+        rw [abs_of_nonneg hnn]
+        have : ((Bc : ℝ) - 1) / dep.rate ≤ Dc := by
+          dsimp only [Dc]; rw [sub_div]; linarith [div_pos zero_lt_one hrate]
+        linarith [hC.hcapDur_hi])
+    (by have heq : ((Bc : ℝ) - 1) / dep.rate + -Dc = -(1 / dep.rate) := by
+          dsimp only [Dc]; field_simp [hrate.ne']; ring
+        rw [heq, abs_neg, abs_of_pos (one_div_pos.mpr hrate)]
+        exact one_div_le_one_div_of_le (by norm_num) hC.hrate)
+    (by rw [hepsGp_eq]; norm_num) (by norm_num)
     (by have hfn : (fun j : ℕ => PathSample.devTimeOf θ ω dep none 0 ((j : ℝ) * Dc))
           = (fun j : ℕ => PathSample.captureAt θ ω dep (j * Bc)) := funext fun j => by
           unfold PathSample.captureAt; rw [hmul_div j Bc]
         rw [hfn, hbref_eq]
         exact hST.2.2 (Finset.mem_Icc.mpr ⟨hbref_eq ▸ hbref_lo, hbref_eq ▸ hbref_hi⟩))
-    (b_ref * Bc) le_rfl (Nat.mul_le_mul_right Bc (Nat.le_succ b_ref))
-  obtain ⟨capRead, hcapRef_eq, hcapRefRx_eq, hcapRead_flt⟩ := hinv_ref
+    up.capSlowStride slowC (b_ref * Bc) le_rfl (Nat.mul_le_mul_right Bc (Nat.le_succ b_ref))
   have hcapRead_eq := hcapRead_flt eC heC_eq
   have hhd_blk : (((w.speaker r).block b).head?.getD 0) = b * Bs := by
     unfold PlaybackDevice.block
@@ -2867,39 +2958,54 @@ private theorem local_read_diff_bounds {dep : Deployment H R} {lookahead : ℕ+}
     rw [hsub]; obtain ⟨q, hq⟩ : ∃ q, Bs = q + 1 := ⟨Bs - 1, by omega⟩
     change (List.range' (b * Bs) Bs).head?.getD 0 = b * Bs
     rw [hq, List.range'_succ]; rfl
-  have hringS : pushBounded 262 (b, now, (w.speaker r).reported b
+  have hringS : pushBounded 262 (b, now,
+      devSafeReport (devBiasTol Ds (dep.speakerLead r)) (dep.speakerLead r) now
+        ((w.speaker r).reported b)
       - ((((w.speaker r).block b).head?.getD 0 : ℝ) - ((b * Bs : ℕ) : ℝ)) / dep.rate)
-      (st.outRing r) = deviceRing 262 tcbS repS b := by
+      (st.outRing r) = deviceRing 262 tcbS (localOutSafeRep dep w r) b := by
     rw [hhd_blk, sub_self, zero_div, sub_zero, hInv.houtRing r, hb]
     simp only [show b ≠ 0 by omega, ↓reduceIte]
-    have hpb := pushBounded_deviceRing 262 tcbS repS (b - 1)
+    have hpb := pushBounded_deviceRing 262 tcbS (localOutSafeRep dep w r) (b - 1)
     rwa [show b - 1 + 1 = b by omega] at hpb
   have htgt_eq : ∀ j, tgt j = unifiedClampBlockTarget dep.rate u up.base.maxLat st.capRef
       (st.lastPlayed r) (b * Bs) (fun i => (b_ref * Bc : ℝ)
         + (eS.readAt dep.rate Ds i - capRead
           - max 0 (min (unifiedBaseTarget up.base (w.target (b_ref * Bc)) + st.excess r)
               up.base.maxLat)) * dep.rate) j := fun j => by
-    have h1 : (deviceFilter 131 (gateTol physRateBound 131 Ds) Ds
-        (pushBounded 262 (b, now, (w.speaker r).reported b
+    have h1 : (deviceFilterWithSlow 131 (devSlowStride Nat.floor Ds)
+        (gateTol physRateBound 131 Ds) Ds
+        (pushBounded 262 (b, now,
+          devSafeReport (devBiasTol Ds (dep.speakerLead r)) (dep.speakerLead r) now
+            ((w.speaker r).reported b)
           - ((((w.speaker r).block b).head?.getD 0 : ℝ) - ((b * Bs : ℕ) : ℝ)) / dep.rate)
-          (st.outRing r))).or (st.lastSpkEst r) = some eS := by
-      rw [hringS, heS_eq]; rfl
+          (st.outRing r)) (st.outSlowRing r)).1.or (st.lastSpkEst r) = some eS := by
+      rw [hringS]
+      have heS' : (deviceFilterWithSlow 131 (devSlowStride Nat.floor Ds)
+          (gateTol physRateBound 131 Ds) Ds
+          (deviceRing 262 tcbS (localOutSafeRep dep w r) b) (st.outSlowRing r)).1 = some eS :=
+        heS_eq
+      rw [heS']; rfl
     dsimp only [tgt, unifiedAskedTarget, unifiedAskedTargetK]
     rw [hInv.houtCount r, hb, hdevW, hBs_eq, hDs_eq, hhd_blk]
     have h2 : (UnifiedConfig.ofDeployment dep).rate = dep.rate := rfl
     have h3 : up.base.speedBound = u := rfl
-    rw [h2, h3]
+    have h4 : (UnifiedConfig.ofDeployment dep).speakerLead r = dep.speakerLead r := rfl
+    rw [h2, h3, h4]
     refine congrArg (fun f => unifiedClampBlockTarget dep.rate u up.base.maxLat st.capRef
         (st.lastPlayed r) (b * Bs) f j) ?_
     funext i; rw [hcapRef_eq]; dsimp only
-    rw [show (deviceFilter 131 (gateTol physRateBound 131 Ds) Ds
-        (pushBounded (2 * 131) (b, now, (w.speaker r).reported b
-          - (((b * Bs : ℕ) : ℝ) - ((b * Bs : ℕ) : ℝ)) / dep.rate) (st.outRing r))).or
+    rw [show (deviceFilterWithSlow 131 (devSlowStride Nat.floor Ds)
+        (gateTol physRateBound 131 Ds) Ds
+        (pushBounded (2 * 131) (b, now,
+          devSafeReport (devBiasTol Ds (dep.speakerLead r)) (dep.speakerLead r) now
+            ((w.speaker r).reported b)
+          - (((b * Bs : ℕ) : ℝ) - ((b * Bs : ℕ) : ℝ)) / dep.rate)
+          (st.outRing r)) (st.outSlowRing r)).1.or
         (st.lastSpkEst r) = some eS by simpa only [hhd_blk] using h1]
     simp only [unifiedOffsetFromSender, UnifiedConfig.ofDeployment, ↓reduceIte, sub_zero]
     push_cast; rfl
   have heS_slope : -(1 / 1000 : ℝ) ≤ eS.devSlope ∧ eS.devSlope ≤ 1 / 1000 :=
-    deviceFilter_devSlope_bounds heS_eq
+    deviceFilterWithSlow_devSlope_bounds heS_eq
   have hek := exp_emk_bounds.2.1
   have hze : 0 ≤ zToR ekZ := div_nonneg (by exact_mod_cast (by decide +kernel : (0 : ℤ) ≤ ekZ))
     zScale_pos_real.le
@@ -3108,11 +3214,14 @@ private theorem local_spk_cap_raw_bounds {dep : Deployment H R} {lookahead : ℕ
       ∧ (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
           = ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed b_ref)
       ∧ let Dc := (dep.devBlockSize none : ℝ) / dep.rate
-        ∀ e, deviceFilter 131 (gateTol physRateBound 131 Dc) Dc
+        ∃ slow : List (ℕ × ℝ),
+        ∀ e, (deviceFilterWithSlow 131
+            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).capSlowStride
+            (gateTol physRateBound 131 Dc) Dc
             (deviceRing 262
               (fun j => ((unifiedWorld dep p).clock dep.sender).read
                 ((unifiedWorld dep p).source.handed j))
-              (fun j => (unifiedWorld dep p).source.reported j) b_ref) = some e →
+              (localCapSafeRep dep (unifiedWorld dep p)) b_ref) slow).1 = some e →
           capRead = max
             ((localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
               - 2 * (UnifiedConfig.ofDeployment dep).capBufDur)
@@ -3167,7 +3276,7 @@ private theorem local_spk_cap_raw_bounds {dep : Deployment H R} {lookahead : ℕ
   have hwtgt_eq : w.target (b_ref * Bc) = PathSample.targetLatencyAt θ tCap := rfl
   have hex_bds := hInv.hexcess r
   have hmaxLat : up.base.maxLat = 10 := by
-    unfold up paramsOfDeployment deriveUnifiedParams deriveProtocolParams UnifiedConfig.ofDeployment
+    unfold up paramsOfDeployment deriveUnifiedParams UnifiedConfig.ofDeployment
     norm_num
   have hqC_pos : 0 < qC := PathSample.logNorm_pos _ _ _
   have hqS_pos : 0 < qS := PathSample.logNorm_pos _ _ _
@@ -3415,11 +3524,14 @@ private theorem local_spk_cap_filter_bounds {dep : Deployment H R} {lookahead : 
       ∧ (localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
           = ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed b_ref)
       ∧ let Dc := (dep.devBlockSize none : ℝ) / dep.rate
-        ∀ e, deviceFilter 131 (gateTol physRateBound 131 Dc) Dc
+        ∃ slow : List (ℕ × ℝ),
+        ∀ e, (deviceFilterWithSlow 131
+            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).capSlowStride
+            (gateTol physRateBound 131 Dc) Dc
             (deviceRing 262
               (fun j => ((unifiedWorld dep p).clock dep.sender).read
                 ((unifiedWorld dep p).source.handed j))
-              (fun j => (unifiedWorld dep p).source.reported j) b_ref) = some e →
+              (localCapSafeRep dep (unifiedWorld dep p)) b_ref) slow).1 = some e →
           capRead = max
             ((localSt dep lookahead c u adaptTime ermWindow (unifiedWorld dep p) n).capRefRx
               - 2 * (UnifiedConfig.ofDeployment dep).capBufDur)
@@ -3457,7 +3569,7 @@ private theorem local_spk_cap_filter_bounds {dep : Deployment H R} {lookahead : 
     (capIdx_props hC r p hm (show 20 * (b / 20) ≤ b by omega)
       (show b ≤ 20 * (b / 20) + 19 by omega)).2.1
   have hmaxLat : up.base.maxLat = 10 := by
-    unfold up paramsOfDeployment deriveUnifiedParams deriveProtocolParams UnifiedConfig.ofDeployment
+    unfold up paramsOfDeployment deriveUnifiedParams UnifiedConfig.ofDeployment
     norm_num
   have hk_bds := (mem_block_iff (w.speaker r) b k).mp hk
   have hk_ge : ((b * Bs : ℕ) : ℝ) ≤ (k : ℝ) := by exact_mod_cast hk_bds.1
@@ -3778,7 +3890,7 @@ private theorem goodBlock_guard_and_target {dep : Deployment H R} {lookahead : �
     · exact h1.trans hr_hi
     · linarith
   have hmaxLat : (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat = 10 := by
-    unfold paramsOfDeployment deriveUnifiedParams deriveProtocolParams UnifiedConfig.ofDeployment
+    unfold paramsOfDeployment deriveUnifiedParams UnifiedConfig.ofDeployment
     norm_num
   have hBcap : (UnifiedConfig.ofDeployment dep).capBlock = Bc := Nat.max_eq_right hB
   have hgd_in : ∀ x, L ≤ x → x ≤ U → guard x = true := by

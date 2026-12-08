@@ -1247,8 +1247,8 @@ private theorem pBudget_of_forall₂ (dep : Deployment H R) (lookahead : ℕ+) (
   have hlanes : up.base.pingMsgs + up.base.pongMsgs + up.base.reportMsgs + up.base.fbMsgs
       + up.base.freshMsgs + up.base.retxMsgs = dep.messages
       ∧ up.base.freshFrames + up.base.retxFrames = dep.frames :=
-    deriveProtocolParams_lanes Nat.floor Real.sqrt cfg.toNeutralTold
-      lookahead (ObjectiveWeights.ofWeights c) u adaptTime
+    deriveUnifiedParams_lanes Nat.floor Real.sqrt cfg
+      lookahead (ObjectiveWeights.ofWeights c) u adaptTime ermWindow
   set q : ℝ × H × Msg H R ℝ × Option (ℕ × ℕ) → Bool := fun x =>
     decide (x.2.1 = j ∧ clk t ≤ x.1 ∧ x.1 < clk (t + 1)) with hq
   have hF := List.rel_filter
@@ -2052,9 +2052,12 @@ private theorem pStepOutcome_preserves (dep : Deployment H R) (lookahead : ℕ+)
               ⟨b, h1, max_le (by linarith) (min_le_left _ _), by rw [h1]; exact h2⟩
             rcases List.mem_cons.mp ha1 with rfl | ha1
             · unfold PGoodFlight; rw [hm3, ← hmsg]; exact fun _ => hga _
-            · split_ifs at ha1
-              · obtain ⟨_, _, rfl⟩ := List.mem_map.mp ha1
-                unfold PGoodFlight; rw [hm3, ← hmsg]; exact fun _ => hga _
+            · split at ha1
+              · split_ifs at ha1
+                · simp only [List.mem_singleton] at ha1
+                  rcases ha1 with rfl
+                  unfold PGoodFlight; rw [hm3, ← hmsg]; exact fun _ => hga _
+                · cases ha1
               · cases ha1
         · cases hnil
   | asked r outs rep =>

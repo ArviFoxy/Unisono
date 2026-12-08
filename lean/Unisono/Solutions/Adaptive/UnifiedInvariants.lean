@@ -471,8 +471,8 @@ theorem unifiedSolution_withinBudget (dep : Deployment H R) (lookahead : ℕ+) (
   have hlanes : up.base.pingMsgs + up.base.pongMsgs + up.base.reportMsgs + up.base.fbMsgs
       + up.base.freshMsgs + up.base.retxMsgs = dep.messages
       ∧ up.base.freshFrames + up.base.retxFrames = dep.frames :=
-    deriveProtocolParams_lanes Nat.floor Real.sqrt (UnifiedConfig.ofDeployment dep).toNeutralTold
-      lookahead (ObjectiveWeights.ofWeights c) u adaptTime
+    deriveUnifiedParams_lanes Nat.floor Real.sqrt (UnifiedConfig.ofDeployment dep)
+      lookahead (ObjectiveWeights.ofWeights c) u adaptTime ermWindow
   have hclock : ∀ i t, (w.clock i).read (t + 1) - (w.clock i).read t ≤ physRateBound :=
     fun i t => by
     have h1 := unifiedWorld_clock_sub_le dep p i (le_add_of_nonneg_right zero_le_one : t ≤ t + 1)
@@ -637,9 +637,8 @@ private theorem uTimerSpacing_handle (dep : Deployment H R) (lookahead : ℕ+) (
       (st₁.handle (unifiedSolution dep lookahead c u adaptTime ermWindow) w la h' t obs).views := by
   set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
   have htick : 0 < up.base.tick :=
-    deriveProtocolParams_tick_pos Nat.floor Real.sqrt (UnifiedConfig.ofDeployment dep).toNeutralTold
-      lookahead (ObjectiveWeights.ofWeights c) u adaptTime
-      (show (0 : ℝ) < physRateBound by unfold physRateBound; norm_num) hT
+    deriveUnifiedParams_tick_pos Nat.floor Real.sqrt (UnifiedConfig.ofDeployment dep)
+      lookahead (ObjectiveWeights.ofWeights c) u adaptTime ermWindow hT
   have htimers : ∀ view e,
       (unifiedSolution dep lookahead c u adaptTime ermWindow h' (view ++ [e])).timers = []
         ∨ ((unifiedSolution dep lookahead c u adaptTime ermWindow h' (view ++ [e])).timers
@@ -802,9 +801,8 @@ theorem unifiedSolution_nonZeno [Fintype H] (dep : Deployment H R) (lookahead : 
   set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
   set w := unifiedWorld dep p
   have htick : 0 < up.base.tick :=
-    deriveProtocolParams_tick_pos Nat.floor Real.sqrt (UnifiedConfig.ofDeployment dep).toNeutralTold
-      lookahead (ObjectiveWeights.ofWeights c) u adaptTime
-      (show (0 : ℝ) < physRateBound by unfold physRateBound; norm_num) hT
+    deriveUnifiedParams_tick_pos Nat.floor Real.sqrt (UnifiedConfig.ofDeployment dep)
+      lookahead (ObjectiveWeights.ofWeights c) u adaptTime ermWindow hT
   have hbud := unifiedSolution_withinBudget dep lookahead c u adaptTime ermWindow p la
   by_contra hall
   simp only [not_exists, not_lt] at hall
