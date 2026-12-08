@@ -2239,6 +2239,23 @@ $\Omega(\lambda)$ slow-adaptation restart lower bound
 (\lean{unified\_\allowbreak slow\_\allowbreak adaptation\_\allowbreak
 restart\_\allowbreak lower}).
 
+On local deployments, \path{UnifiedSeparations.lean} tightens the finite-horizon
+Poisson renewal bound using the anti-windup local ceiling and linear muted-sample
+expectation (\lean{unified\allowbreak Solution\_\allowbreak local\_\allowbreak
+tight\_\allowbreak restart\allowbreak Expected\allowbreak Cost\_\allowbreak le}),
+recovering the tight $\lambda \to 0^+$ limit (\lean{unified\allowbreak
+Solution\_\allowbreak local\_\allowbreak tight\_\allowbreak limsup\_\allowbreak
+restart\allowbreak Expected\allowbreak Cost\_\allowbreak le}), and proving
+zero-hypothesis finite-horizon Poisson-restart separation with all six weights
+positive, strictly beating \lean{CodedSolution.silence} for every sufficiently small
+restart rate $0 < \lambda \le \lambda_0$ on both single-speaker ($R = 1$,
+\lean{exists\_\allowbreak local\_\allowbreak all6\_\allowbreak restart\_\allowbreak
+strictly\_\allowbreak beats\_\allowbreak silence\_\allowbreak single\allowbreak Speaker})
+and two-speaker ($R = 2$, active $c_{\mathrm{sync}} = 1$,
+\lean{exists\_\allowbreak local\_\allowbreak all6\_\allowbreak restart\_\allowbreak
+strictly\_\allowbreak beats\_\allowbreak silence\_\allowbreak two\allowbreak Speaker})
+$48\,\mathrm{kHz}$ deployments.
+
 \section{Communication topologies and fundamental limits}\label{sec:limits}
 
 Communication topologies are classified directly on \lean{Solution}

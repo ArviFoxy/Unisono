@@ -852,6 +852,76 @@ theorem unifiedSolution_local_muted_longRun_le [DecidableEq H] {dep : Deployment
     _ = ENNReal.ofReal ((1 / 16 : ℝ) * rOut) * (N : ℝ≥0∞) + (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal Ctot := by
         rw [mul_add, ← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
 
+/-- **Finite-horizon linear expected muted-sample bound on local `UnifiedWorld`:**
+for every real horizon `T ≥ 0`, expected muted outputs up to `T` are bounded by
+`(1 / 16) * (dep.rate * exp maxClockLogRate) * T + C` for an explicit finite transient `C < ⊤`. -/
+theorem unifiedSolution_local_muted_lintegral_le [DecidableEq H] {dep : Deployment H R}
+    {lookahead : ℕ+} {c : Weights} {u adaptTime : ℝ} {ermWindow : ℕ}
+    (hC : LocalPlayContract dep lookahead u) (hw : LocalWeightOk c) (ha : 0 < adaptTime) :
+    ∃ C : ℝ≥0∞, C < ⊤ ∧ ∀ T : Time, 0 ≤ T →
+      ∫⁻ p : UnifiedSpace H R,
+        (unifiedWorld dep p).accruedOutputs
+          (fun r k => if (unifiedSolution dep lookahead c u adaptTime ermWindow).plays
+            (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
+        ∂unifiedMeasure
+      ≤ ENNReal.ofReal ((1 / 16 : ℝ) * (dep.rate * Real.exp maxClockLogRate))
+          * ENNReal.ofReal T + C := by
+  set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
+  set rOut := dep.rate * Real.exp maxClockLogRate
+  choose Cr hCr_nn hCr_bd using fun r =>
+    expected_muted_speaker_le (c := c) (ermWindow := ermWindow) hC hw ha r
+  set Ctot : ℝ := ∑ r : Fin R, Cr r
+  have hR_ne0 : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hC.hR.ne'
+  have hR_top : (R : ℝ≥0∞) ≠ ⊤ := ENNReal.natCast_ne_top R
+  refine ⟨(R : ℝ≥0∞)⁻¹ * ENNReal.ofReal Ctot,
+    ENNReal.mul_lt_top (ENNReal.inv_lt_top.mpr (pos_iff_ne_zero.mpr hR_ne0)) ENNReal.ofReal_lt_top,
+    fun T hT => ?_⟩
+  set N : ℕ := Nat.floor T
+  have hT_le : T ≤ (N : ℝ) + 1 := (Nat.lt_floor_add_one T).le
+  have hN_le : (N : ℝ) ≤ T := Nat.floor_le hT
+  choose gr hgr_m hgr_le hgr_int using fun r => hCr_bd r N
+  have hmono : ∀ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedOutputs
+          (fun r k => if σ.plays (unifiedWorld dep p) lookahead r k
+            = none then (1 : ℝ≥0∞) else 0) T
+        ≤ (unifiedWorld dep p).accruedOutputs
+            (fun r k => if σ.plays (unifiedWorld dep p) lookahead r k
+              = none then (1 : ℝ≥0∞) else 0) ((N : ℝ) + 1) := fun p => by
+    unfold World.accruedOutputs; gcongr with r _ k
+    split_ifs with h1 h2
+    · exact le_rfl
+    · exact False.elim (h2 (lt_of_lt_of_le h1 hT_le))
+    · exact zero_le
+    · exact le_rfl
+  have hpt : ∀ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedOutputs
+        (fun r k => if σ.plays (unifiedWorld dep p) lookahead r k
+          = none then (1 : ℝ≥0∞) else 0) ((N : ℝ) + 1)
+      ≤ (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, gr r p := fun p => by
+    unfold World.accruedOutputs; gcongr with r _; exact hgr_le r p
+  calc ∫⁻ p, (unifiedWorld dep p).accruedOutputs
+        (fun r k => if σ.plays (unifiedWorld dep p) lookahead r k
+          = none then (1 : ℝ≥0∞) else 0) T
+        ∂unifiedMeasure
+      ≤ ∫⁻ p, ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, gr r p) ∂unifiedMeasure :=
+        lintegral_mono fun p => (hmono p).trans (hpt p)
+    _ = (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∫⁻ p, gr r p ∂unifiedMeasure := by
+        rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
+          lp_lintegral_finset_sum Finset.univ fun r _ => hgr_m r]
+    _ ≤ (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, (ENNReal.ofReal ((1 / 16 : ℝ) * rOut) * (N : ℝ≥0∞)
+          + ENNReal.ofReal (Cr r)) :=
+        mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun r _ => hgr_int r) zero_le
+    _ = (R : ℝ≥0∞)⁻¹ * ((R : ℝ≥0∞) * (ENNReal.ofReal ((1 / 16 : ℝ) * rOut) * (N : ℝ≥0∞))
+          + ENNReal.ofReal Ctot) := by
+        rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
+          nsmul_eq_mul, ← ENNReal.ofReal_sum_of_nonneg fun r _ => hCr_nn r]
+    _ = ENNReal.ofReal ((1 / 16 : ℝ) * rOut) * (N : ℝ≥0∞)
+          + (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal Ctot := by
+        rw [mul_add, ← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
+    _ ≤ ENNReal.ofReal ((1 / 16 : ℝ) * rOut) * ENNReal.ofReal T
+          + (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal Ctot := by
+        gcongr; rw [← ENNReal.ofReal_natCast]; exact ENNReal.ofReal_le_ofReal hN_le
+
 /-- **Strict separation beating `CodedSolution.silence` on local `UnifiedWorld`:**
 under `LocalPlayContract`, whenever `unifiedSharpCeiling ... (1 / 16) < silenceFloor`,
 `unifiedSolution` strictly beats `CodedSolution.silence`. -/
@@ -985,11 +1055,11 @@ def localTwoSpeakerWitnessDep : Deployment Unit 2 where
 `c.tracking = 1`, `c.roughness = 1`, `c.missed = 1`, `c.discontinuities = 1`). -/
 def allSixLocalWeights : Weights := ⟨1, 1 / 5000, 1, 1, 1, 1⟩
 
-private theorem allSixLocalWeights_ok : LocalWeightOk allSixLocalWeights := by
+theorem allSixLocalWeights_ok : LocalWeightOk allSixLocalWeights := by
   right; refine ⟨by dsimp [allSixLocalWeights]; norm_num, ?_⟩
   dsimp [allSixLocalWeights]; norm_num
 
-private theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
+theorem unifiedLocalTightCeiling_all6_lt_half_silence {R : ℕ}
     (dep : Deployment Unit R) (hR : 0 < R) (hR2 : R ≤ 2)
     (hrate : dep.rate = 48000) (hbs : ∀ d, dep.devBlockSize d = 168)
     (hlead : ∀ r, dep.speakerLead r = 1 / 400) (hcb : dep.captureBuffer = 6000) :

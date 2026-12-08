@@ -8371,3 +8371,59 @@ info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_remote_plays_of_good' 
 -/
 #guard_msgs in
 #print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_remote_plays_of_good
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_muted_lintegral_le' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_muted_lintegral_le
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_tight_accruedCost_lintegral_le' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_tight_accruedCost_lintegral_le
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_tight_restartExpectedCost_le' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_tight_restartExpectedCost_le
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_tight_limsup_restartExpectedCost_le' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_tight_limsup_restartExpectedCost_le
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_restart_strictly_beats_silence' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_restart_strictly_beats_silence
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_strictly_beats_silence_singleSpeaker' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_strictly_beats_silence_singleSpeaker
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_strictly_beats_silence_twoSpeaker' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_strictly_beats_silence_twoSpeaker
