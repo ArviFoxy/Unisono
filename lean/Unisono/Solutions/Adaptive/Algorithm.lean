@@ -1933,7 +1933,11 @@ def adaptiveCodedSolution [DecidableEq H] (cfg : ToldConfig H R ℝ) (p : Protoc
   fun h view => (runHostStep Nat.floor Int.floor cfg p h (view.map toHostEvent)).2.toCodedAction
     p.fecK cfg.capBlock
 
-/-- **The adaptive coded solution for model `m` (`adaptiveCodedSolutionOfTold`).** -/
+/-- **DEPRECATED (legacy `StreamingWorld` entry point):**
+The adaptive coded solution for the deprecated `StreamingWorld.Told` model
+(`adaptiveCodedSolutionOfTold`). Retained only for backwards compatibility with legacy proofs;
+new specifications, theorems, audits, and documentation use the zero-leakage
+`Unisono.Solutions.Adaptive.Unified.unifiedSolution` parameterized solely by `Deployment H R`. -/
 def adaptiveCodedSolutionOfTold [DecidableEq H] (m : Told H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) : CodedSolution H R (Msg H R ℝ) :=
   adaptiveCodedSolution (ToldConfig.ofTold m) (paramsOfTold m lookahead c u adaptTime)

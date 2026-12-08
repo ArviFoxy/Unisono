@@ -521,11 +521,23 @@ a weighting by modulation rate should replace it, is open.
 
 A model of the world says which worlds can happen and, when the world is
 random, with which probabilities. Statements hold under a model, and the
-same solution can perform differently under different models. Six approved
-models live in \path{lean/Unisono/Spec/Models}, each in its own file and
-each accompanied by a non-emptiness witness in
-\path{lean/Unisono/Spec/Checks.lean}. Five are model classes; the sixth
-gives the world a probability law (Section~\ref{sec:generative}).
+same solution can perform differently under different models.
+
+The \textbf{one and only active world model} of this specification is the
+unified hierarchical Bayesian model \lean{UnifiedWorld}
+(Section~\ref{sec:unified},
+\path{lean/Unisono/Spec/Models/UnifiedWorld.lean}), which is polymorphic over
+arbitrary known finite topologies (\lean{Deployment}), leaks zero environment
+parameters to solutions, models all physical disturbances as continuous-time
+stochastic processes with per-entity Poisson regime switching, and covers
+wired, hybrid, and wireless deployments continuously under a single prior.
+The earlier deterministic, parametric, and spliced models summarized in
+Sections~\ref{sec:models}.1--\ref{sec:streaming}
+(\lean{IdealConstantWorld}, \lean{Bounded},
+\lean{StationaryNetworkDisturbances}, \lean{SecondOrderMoments},
+\lean{StochasticWorld}, \lean{GenerativeWorld}, and \lean{StreamingWorld})
+are \textbf{deprecated}: they are kept compiling solely where lower-level
+primitives are reused and are excluded from headline optimality claims.
 
 \subsection{Ideal constant worlds}
 
@@ -1521,6 +1533,138 @@ tight, proved finite-margin optimality bounds:
   margin for every weight vector $c \in \text{\lean{Weights}}$.
 \end{enumerate}
 
+\subsection{The unified hierarchical Bayesian world}\label{sec:unified}
+
+The unified hierarchical Bayesian model \lean{UnifiedWorld} is defined in
+\path{lean/Unisono/Spec/Models/UnifiedWorld.lean} and
+\path{lean/Unisono/Spec/Models/UnifiedProcesses.lean}, superseding the
+deprecated models above with one stochastic world model over arbitrary finite
+host and speaker topologies.
+
+\begin{definition}[Deployment contract]
+A known deployment contract $D \in \text{\lean{Deployment}}\ H\ R$ specifies
+the physical topology and local hardware interface: the finite host set
+$H$, the speaker count $R \in \N$, the sender host $h_* \in H$
+(\lean{sender}), each speaker's host (\lean{host}) and playback device
+(\lean{device}), the common nominal sample rate $\rho > 0$ (\lean{rate}),
+per-device block sizes $B_x \ge 1$ (\lean{devBlockSize}), per-speaker request
+leads $\lambda_r > 0$ (\lean{speakerLead}), the sender's capture buffer size
+(\lean{capBuffer}), and per-link host-clock message and frame budgets
+(\lean{msgBudget}, \lean{frameBudget}). No environment, link, clock,
+asymmetry, jitter, loss, or target-latency hyperparameter appears in $D$ or
+is ever disclosed to a solution.
+\end{definition}
+
+\begin{definition}[Hierarchical Bayesian prior and continuous-time processes]
+The canonical probability space
+$(\text{\lean{HyperSpace}}\ H\ R \times \text{\lean{DynSpace}}\ H\ R,\,
+\text{\lean{unifiedMeasure}})$ is the product of a hierarchical
+hyperparameter law \lean{hyperMeasure} and a dynamic realization law
+\lean{dynMeasure} (\lean{unifiedWorld}). Every physical component is a
+continuous-time stochastic process with all disturbances active almost surely:
+\begin{itemize}
+\item \emph{Regime hierarchy and four positive-mass deployment regimes.}
+  Per-host OS and network load latents (\lean{xiOs}, \lean{xiNet}), a shared
+  RF-channel latent (\lean{xiCh}), and per-pair asymmetry latents
+  (\lean{xiPair}) continuously span wired LAN, hybrid wired/Wi-Fi, Wi-Fi, and
+  congested Wi-Fi regimes. All four named deployment slices
+  (\lean{wiredLanSlice}, \lean{hybridSlice}, \lean{wifiSlice},
+  \lean{congestedWifiSlice} in
+  \path{lean/Unisono/Solutions/Adaptive/UnifiedRegimes.lean}) are Borel
+  measurable and carry strictly positive \lean{hyperMeasure} mass for every
+  finite topology (\lean{unifiedWorld\_\allowbreak four\_\allowbreak
+  regimes\_\allowbreak pos}).
+\item \emph{Per-entity Poisson regime switching.} Independent Poisson
+  switching processes for each host, each directed link, the shared RF
+  channel, and the target latency (whose switch rates themselves follow
+  log-normal hyperpriors) redraw the entity's disturbance hyperparameters
+  from the hyperprior while topology and continuous clock and audio timelines
+  persist (\lean{hostRegime}, \lean{linkRegime}, \lean{chRegime},
+  \lean{targetRegime}).
+\item \emph{Smooth bounded clocks and coupled oscillators.} Host and audio
+  device log-rates combine constant skew and two-scale Gaussian wander
+  smoothly saturated inside $[-\kappa, \kappa]$ with $\kappa = 10^{-3}$
+  (\lean{maxClockLogRate}, \lean{hostLogRateAt}, \lean{devLogRateAt}),
+  guaranteeing strictly monotone $C^1$ clock timelines and finite all-order
+  rate moments while blending host-clock coupling and independent oscillator
+  wander.
+\item \emph{Sub-unit-load Cox blocking processes.} Six GP-modulated
+  regime-switched Cox work processes---host OS scheduling pauses
+  (\lean{hostPaused}), host shared-medium storms (\lean{mediumStorm}),
+  directed FIFO link pauses (\lean{linkPaused}), clustered burst outages
+  (\lean{outage}), storm-gated burst loss (\lean{stormLoss}), and shared RF
+  channel storms (\lean{channelStorm})---each enforce strictly sub-unit
+  instantaneous load ($< 1$) everywhere, ensuring almost-sure tameness and
+  exponential backlog tails (\lean{unified\_\allowbreak all\_\allowbreak
+  six\_\allowbreak cox\_\allowbreak loads\_\allowbreak lt}).
+\item \emph{Dynamic baseline, bounded-volatility jitter, and MAC retries.}
+  Directed link delivery (\lean{arrivesAtRx}, \lean{lost}) combines random
+  base round-trip time and logit-normal directional split, smooth and
+  Poisson-jumping dynamic baseline delay (\lean{dynBaseDelay}), four-component
+  bounded-volatility jitter (\lean{txJitter}, \lean{rxJitter},
+  \lean{ownJitter}, \lean{pktJitter}), storm-coupled delay and jitter
+  inflation, independent packet drops (\lean{dropProbAt}), and IEEE~802.11
+  binary-exponential MAC retry backoff (\lean{macRetryDelay}) coupled directly
+  to retry-exhaustion packet drops ($u < p_{\mathrm{mac}}^5$, elevated during
+  active host or channel storms).
+\item \emph{Device jitter, corrupted timestamps, and time-varying target.}
+  Audio devices incur bounded-volatility callback jitter (\lean{devCbJitter})
+  and hardware timestamp errors combining correlated Gaussian noise,
+  quantization, sparse gross outliers strictly below breakdown probability
+  $1/2$, and pause-coupled bias (\lean{devTotalReportErr}). Target latency
+  $L^*(n)$ (\lean{targetLatencyAt}) is a positive, regime-switched,
+  GP-modulated stochastic process with finite moments.
+\end{itemize}
+\end{definition}
+
+\begin{definition}[Comparison class, integrated Bayes optimality, and
+conditional optimality]
+For a deployment $D$, resampler lookahead $a$, weights $w_c$, and speed bound
+$u \in [0, 1)$, a coded solution $\tau$ belongs to the comparison class
+\lean{UnifiedCompared} when it is almost surely within step bound $u$
+(\lean{WithinStep}), respects $D$'s per-link message and frame budgets
+measured on the sending host's own clock (\lean{WithinHostClockBudget},
+avoiding unbounded-clock vacuity), carries audio frames on sender-incident
+links (\lean{CarriesFramesOn}, while leaving peer timing and control traffic
+unrestricted), and has measurable accrued costs. A solution $\sigma$ is:
+\begin{itemize}
+\item \emph{integrated Bayes optimal within margin $\varepsilon \in
+  [0, \infty]$} (\lean{UnifiedOptimalWithin}) if $\sigma$ is in
+  \lean{UnifiedCompared} and satisfies
+  $\bar J(\sigma) \le \min(\mathbb{E}\,J(\tau), \bar J(\tau)) + \varepsilon$
+  under \lean{unifiedMeasure} for every compared $\tau$;
+\item \emph{conditionally optimal within margin $\varepsilon(\theta)$ on a
+  slice $S$ of hyperparameters}
+  (\lean{Unified\allowbreak Conditional\allowbreak Optimal\allowbreak Within})
+  if $\sigma$ is in \lean{UnifiedCompared} and for \lean{hyperMeasure}-a.e.\
+  $\theta \in S$,
+  $\bar J_\theta(\sigma) \le \min(\mathbb{E}_\theta\,J(\tau),
+  \bar J_\theta(\tau)) + \varepsilon(\theta)$ under \lean{dynMeasure} for
+  every compared $\tau$.
+\end{itemize}
+\end{definition}
+
+\begin{remark}[Dual-objective modeling boundaries]
+Achieving both physical realism and formally proved optimality requires
+explicit, documented boundaries:
+\begin{enumerate}
+\item \emph{Exogenous network delivery.} Delay and loss depend on the
+  stochastic medium and host/channel storm processes rather than feeding
+  back from a solution's own packet rate beyond the hard host-clock budgets
+  (\lean{WithinHostClockBudget}); Wi-Fi multicast, frame aggregation, and
+  power-save buffering are left outside the current transport layer.
+\item \emph{Monotone device oscillators.} Audio device sample clocks advance
+  continuously without hardware underrun resets or runtime block-size
+  reconfiguration, while playout failures remain penalized through
+  \lean{missedAt} and \lean{discontinuityAt}.
+\item \emph{Long-run average vs.\ finite-horizon startup.} The primary
+  criterion averages over $T \to \infty$ (with ongoing Poisson regime
+  switches preventing one-shot memorization), while finite-horizon startup
+  and session-restart costs are formalized separately in
+  Section~\ref{sec:restarts}.
+\end{enumerate}
+\end{remark}
+
 \section{Optimality in expected cost}\label{sec:optimality}
 
 When the world is random, a solution is judged by its expected cost: the
@@ -1824,9 +1968,81 @@ well. The compared solutions are limited by the speed bound alone: nothing
 is assumed about which frames they play. The margin
 is small when the offsets of the clocks are spread over a range much larger
 than the round-trip times, as for clocks that nothing has synchronized; it
-is not small otherwise. No solution is proved optimal among all solutions,
-in any member.
+is not small otherwise. In the deprecated \lean{GenerativeWorld} model alone,
+no solution was proved optimal among all solutions; unconditional end-to-end
+Bayes and conditional optimality on the active \lean{UnifiedWorld} model are
+established in Section~\ref{sec:unified-optimal}.
 \end{remark}
+
+\subsection{Unified adaptive solution, Bayes floors, and optimality on
+\lean{UnifiedWorld}}\label{sec:unified-optimal}
+
+The single zero-leakage adaptive coded algorithm \lean{unifiedSolution}
+(\path{lean/Unisono/Solutions/Adaptive/UnifiedAlgorithm.lean}) takes only
+$(D, a, w_c, u, T_{\mathrm{adapt}}, W_{\mathrm{erm}})$ with no environment
+parameters. It combines blind inverse-RTT-squared Graph-Laplacian peer clock
+estimation (\lean{blindBlueSolve}), robust median-of-three device timestamp
+filtering, sliding-window forgetting ERM level tracking over $W_{\mathrm{erm}}$
+recent epochs (tracking regime switches), clamped LQR playout regulation,
+causal ping-fenced audio reception, and systematic MDS-FEC with budgeted
+ARQ retransmission.
+
+\begin{theorem}[Bayes oracle floors and unconditional optimality on
+\lean{UnifiedWorld}]\label{thm:unified-optimal}
+For every finite deployment $D \in \text{\lean{Deployment}}\ H\ R$,
+lookahead $a \in \N_+$, weight vector $w_c \in \text{\lean{Weights}}$,
+speed bound $0 \le u < 1$, adaptation period $T_{\mathrm{adapt}} > 0$, and
+ERM window $W_{\mathrm{erm}} \in \N$:
+\begin{enumerate}
+\item \emph{Comparison-class membership and deterministic hard latency cap.}
+  \lean{unifiedSolution} belongs to \lean{UnifiedCompared}
+  (\lean{unifiedSolution\_\allowbreak unifiedCompared}) and satisfies a
+  deterministic pathwise latency cap on every outcome, speaker, and played
+  frame (\lean{unifiedSolution\_\allowbreak latency\_\allowbreak bounds}),
+  yielding an unconditional finite integrated cost ceiling
+  (\lean{unifiedSolution\_\allowbreak avgExpectedCost\_\allowbreak lt\_\allowbreak top}).
+\item \emph{Combined Bayes oracle lower bound.} For every compared solution
+  $\tau$, the non-gauge floor \lean{unifiedNonGaugeFloor} (combining receiver
+  hardware xruns and causal remote outage delivery,
+  \lean{UnifiedCompared.\allowbreak nonGaugeFloor\_\allowbreak le\_\allowbreak
+  leastExpectedCost}) and the Graph-Laplacian peer-mesh asymmetry floor
+  \lean{unifiedGaugeFloor} (valid for every path-measurable \lean{WithinStep}
+  coded solution with \emph{no} \lean{CarriesFramesOn} restriction,
+  \lean{unifiedGaugeFloor\_\allowbreak le\_\allowbreak leastExpectedCost})
+  combine into the strictly positive Bayes oracle floor
+  \lean{unifiedBayesFloor} (\lean{unifiedBayesFloor\_\allowbreak pos}).
+\item \emph{Unconditional integrated and conditional optimality.}
+  The unified algorithm satisfies integrated
+  \lean{Unified\allowbreak Optimal\allowbreak Within} with an explicit finite
+  gap \lean{unified\allowbreak Optimal\allowbreak Gap} $< \infty$
+  (\lean{unifiedSolution\_\allowbreak unifiedOptimalWithin}). By an
+  almost-sure dyadic second-moment law for regime-switched target latency
+  (\lean{ae\_\allowbreak longRun\_\allowbreak targetSq\_\allowbreak le}), it
+  satisfies per-hyperparameter conditional optimality
+  (\lean{Unified\allowbreak Conditional\allowbreak Optimal\allowbreak Within})
+  on every measurable slice $S$ (including \lean{Set.univ} and all four
+  positive-mass regime slices) with explicit finite ceiling
+  \lean{unified\allowbreak Cond\allowbreak Ceiling} $< \infty$
+  (\lean{unifiedSolution\_\allowbreak unified\allowbreak Conditional\allowbreak OptimalWithin}).
+\item \emph{Non-triviality and baseline barriers.}
+  Whenever the long-run mute rate $\mu$ of \lean{unifiedSolution} yields a
+  sharp ceiling \lean{unified\allowbreak Sharp\allowbreak Ceiling} (integrated)
+  or \lean{unified\allowbreak Cond\allowbreak Sharp\allowbreak Ceiling}
+  (conditional on a positive-mass slice $S$) strictly below half the silence
+  floor, \lean{unifiedSolution} satisfies the optimality certificate while
+  \lean{CodedSolution.\allowbreak silence} provably \emph{fails} the exact same
+  certificate (\lean{unified\allowbreak Solution\_\allowbreak nonTrivial\_\allowbreak
+  optimal\_\allowbreak refutes\_\allowbreak silence} and
+  \lean{unified\allowbreak Solution\_\allowbreak cond\_\allowbreak nonTrivial\_\allowbreak
+  optimal\_\allowbreak refutes\_\allowbreak silence}). All four canonical
+  baselines---\lean{Silence}, \lean{Target\allowbreak Blind} (including every
+  \lean{FixedDelay}), \lean{Unified\allowbreak Handover\allowbreak Only}
+  (No-ARQ), and \lean{Star}---incur strictly positive lower-bound barriers on
+  \lean{UnifiedWorld}
+  (\lean{unified\_\allowbreak all\_\allowbreak baseline\_\allowbreak
+  lower\_\allowbreak bounds}).
+\end{enumerate}
+\end{theorem}
 
 \subsection{Poisson restarts and finite-horizon renewal}\label{sec:restarts}
 
