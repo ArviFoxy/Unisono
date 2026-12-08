@@ -1609,11 +1609,14 @@ continuous-time stochastic process with all disturbances active almost surely:
   active host or channel storms).
 \item \emph{Device jitter, corrupted timestamps, and time-varying target.}
   Audio devices incur bounded-volatility callback jitter (\lean{devCbJitter})
-  and hardware timestamp errors combining correlated Gaussian noise,
-  quantization, sparse gross outliers strictly below breakdown probability
-  $1/2$, and pause-coupled bias (\lean{devTotalReportErr}). Target latency
-  $L^*(n)$ (\lean{targetLatencyAt}) is a positive, regime-switched,
-  GP-modulated stochastic process with finite moments.
+  and hardware timestamp errors combining $2\,\mathrm{s}$-correlated Gaussian
+  driver timing noise, phase-locked periodic frame-counter quantization
+  (\lean{Int.fract} sawtooth with random phase, preserving the gauge-shift
+  invariance of \lean{UnifiedWorldGauge}), OS-stress-coupled gross outliers
+  strictly below breakdown probability $1/2$, and pause-coupled bias
+  (\lean{devTotalReportErr}). Target latency $L^*(n)$ (\lean{targetLatencyAt})
+  is a positive, regime-switched, GP-modulated stochastic process with finite
+  moments.
 \end{itemize}
 \end{definition}
 
@@ -1660,14 +1663,18 @@ each exclusion favors \lean{unifiedSolution} or unrestricted oracle competitors:
   multicast and power-save buffering prevents solutions from exploiting
   hardware multicast or suffering wake-latency spikes not captured by the
   exogenous Cox storm processes.
-\item \emph{Monotone device oscillators.} Audio device sample clocks advance
-  continuously inside $[e^{-\kappa}, e^{\kappa}]$ without hardware underrun
-  resets or runtime block-size reconfiguration, while playout failures remain
-  penalized through \lean{missedAt} and \lean{discontinuityAt}.
-  \emph{Direction:} bounded crystal tolerances ($\pm 500\,\mathrm{ppm}$) let
-  \lean{unifiedSolution} enforce \lean{CodedSolution.WithinBudget} using only
-  local host clocks, while excluding hardware underrun resets avoids
-  discontinuous device-phase slips that would require explicit re-bootstrap.
+\item \emph{Monotone device oscillators vs.\ partial resets.} In the baseline
+  long-run model, audio device sample clocks advance continuously inside
+  $[e^{-\kappa}, e^{\kappa}]$ without runtime block-size reconfiguration, while
+  playout failures remain penalized through \lean{missedAt} and
+  \lean{discontinuityAt}; abrupt single-host reboots (\lean{withHostReboot})
+  and single-device resets or suspend-resume gaps (\lean{worldDeviceReset}) are
+  formalized separately in \path{lean/Unisono/Solutions/Adaptive/UnifiedRestarts.lean}
+  (Section~\ref{sec:restarts}). \emph{Direction:} bounded crystal tolerances
+  ($\pm 500\,\mathrm{ppm}$) let \lean{unifiedSolution} enforce
+  \lean{CodedSolution.WithinBudget} using only local host clocks, while the
+  partial-restart extensions verify budget, step-bound, and finite renewal-cost
+  preservation across discontinuous host or device resets.
 \item \emph{Sender-incident audio transport (\lean{CarriesFramesOn}).}
   \lean{UnifiedCompared} restricts audio-frame relay to sender-incident links
   while leaving peer timing and control messages unrestricted.
@@ -2003,15 +2010,19 @@ The single zero-leakage adaptive coded algorithm \lean{unifiedSolution}
 (\path{lean/Unisono/Solutions/Adaptive/UnifiedAlgorithm.lean}) takes only
 $(D, a, w_c, u, T_{\mathrm{adapt}}, W_{\mathrm{erm}})$ with no environment
 parameters. It combines drift-compensated joint slope and one-way-minimum edge
-estimation (\lean{driftComp\allowbreak OneWayEst}), blind inverse-RTT-squared
-Graph-Laplacian peer clock estimation (\lean{blind\allowbreak BlueSolve}), pause-gated
-sliding-window half-window median device oscillator and origin filtering
-(\lean{deviceFilter}), live dynamic \lean{World.target} tracking,
-sliding-window forgetting ERM over $W_{\mathrm{erm}}$ recent rounds
-(\lean{chooseWindowExcess}), clamped LQR playout regulation, causal ping-fenced
-audio reception, and systematic MDS-FEC with budgeted ARQ retransmission.
+estimation with continuous pairwise skew knots and $\ell_1$-regularized slope
+selection (\lean{driftComp\allowbreak OneWayEst},
+\lean{bestSlope\allowbreak CandPen}), blind inverse-RTT-squared
+Graph-Laplacian peer clock estimation (\lean{blind\allowbreak BlueSolve}),
+pause-gated sliding-window half-window median device oscillator and origin
+filtering (\lean{deviceFilter}), exact four-quadrant weight-aware base target
+selection (\lean{unified\allowbreak BaseTarget}), sliding-window forgetting ERM
+over $W_{\mathrm{erm}}$ recent rounds (\lean{chooseWindowExcess}), anti-windup
+clamped LQR playout regulation (\lean{unified\allowbreak ClampBlockTarget}),
+causal ping-fenced audio reception, and systematic MDS-FEC with event-driven
+and periodic budgeted ARQ retransmission.
 
-\begin{theorem}[Bayes oracle floors and unconditional optimality on
+\begin{theorem}[Bayes oracle floors, tight ceilings, and optimality on
 \lean{UnifiedWorld}]\label{thm:unified-optimal}
 For every finite deployment $D \in \text{\lean{Deployment}}\ H\ R$,
 lookahead $a \in \N_+$, weight vector $w_c \in \text{\lean{Weights}}$,
@@ -2025,53 +2036,102 @@ ERM window $W_{\mathrm{erm}} \in \N$:
   frame (\lean{unifiedSolution\_\allowbreak latency\_\allowbreak bounds}),
   yielding an unconditional finite integrated cost ceiling
   (\lean{unifiedSolution\_\allowbreak avgExpectedCost\_\allowbreak lt\_\allowbreak top}).
-\item \emph{Combined Bayes oracle lower bound.} For every compared solution
-  $\tau$, the non-gauge floor \lean{unifiedNonGaugeFloor} (combining receiver
-  hardware xruns and causal remote outage delivery,
-  \lean{UnifiedCompared.\allowbreak nonGaugeFloor\_\allowbreak le\_\allowbreak
-  leastExpectedCost}) and the Graph-Laplacian peer-mesh asymmetry floor
-  \lean{unifiedGaugeFloor} (valid for every path-measurable \lean{WithinStep}
-  coded solution with \emph{no} \lean{CarriesFramesOn} restriction,
-  \lean{unifiedGaugeFloor\_\allowbreak le\_\allowbreak leastExpectedCost})
-  combine into the strictly positive Bayes oracle floor
-  \lean{unifiedBayesFloor} (\lean{unifiedBayesFloor\_\allowbreak pos}).
-\item \emph{Unconditional finite-cost ceilings and optimality wrappers.}
-  The unified algorithm satisfies integrated
-  \lean{Unified\allowbreak Optimal\allowbreak Within} with the finite safety
-  margin \lean{unified\allowbreak Optimal\allowbreak Gap} $< \infty$
-  (\lean{unifiedSolution\_\allowbreak unifiedOptimalWithin}), and by an
-  almost-sure dyadic second-moment law for regime-switched target latency
-  (\lean{ae\_\allowbreak longRun\_\allowbreak targetSq\_\allowbreak le}) it
-  satisfies per-hyperparameter
+\item \emph{Integrated and per-hyperparameter Bayes oracle floors.} For every
+  compared solution $\tau$, the non-gauge floor
+  \lean{unified\allowbreak NonGaugeFloor} (receiver hardware xruns and causal
+  remote outage delivery,
+  \lean{Unified\allowbreak Compared.\allowbreak nonGaugeFloor\_\allowbreak
+  le\_\allowbreak least\allowbreak ExpectedCost}) and the Graph-Laplacian
+  peer-mesh asymmetry floor \lean{unified\allowbreak GaugeFloor} (using the
+  tightened $36/\nu^2$ Hellinger--Fisher bound in
+  \path{UnifiedWorldGauge.lean} with \emph{no}
+  \lean{Carries\allowbreak FramesOn} restriction,
+  \lean{unified\allowbreak GaugeFloor\_\allowbreak le\_\allowbreak
+  least\allowbreak ExpectedCost}) combine into the strictly positive integrated
+  floor \lean{unified\allowbreak BayesFloor}
+  (\lean{unified\allowbreak BayesFloor\_\allowbreak pos}). Conditioned on each
+  fixed hyperparameter draw $\theta$, the receiver-xrun floor
+  \lean{unified\allowbreak CondRxFloor} unconditionally lower-bounds every
+  coded solution under \lean{dynMeasure}
+  (\lean{unified\allowbreak CondRxFloor\_\allowbreak le\_\allowbreak
+  least\allowbreak ExpectedCost}) and satisfies
+  $0 < \text{\lean{unifiedCondRxFloor}}(\theta) < \infty$ for
+  \lean{hyperMeasure}-a.e.\ $\theta$ whenever $R > 0$ and
+  $w_{\mathrm{miss}} > 0$ (\lean{unified\allowbreak CondRxFloor\_\allowbreak
+  pos\_\allowbreak ae} in \path{UnifiedCondFloor.lean}).
+\item \emph{Anti-windup roughness, three-way decomposition, and zero-hypothesis
+  all-six-nonzero silence refutation.} Anti-windup clamping bounds every
+  continuous playout triple by an $O(1)$ pace-change cap
+  (\lean{unified\allowbreak Solution\_\allowbreak cont\_\allowbreak
+  pace\allowbreak Change\_\allowbreak le} and
+  \lean{unified\allowbreak Solution\_\allowbreak roughness\_\allowbreak
+  long\allowbreak Run\_\allowbreak le} in \path{UnifiedRoughnessBound.lean}),
+  yielding the tight integrated ceilings \lean{unified\allowbreak
+  Tight\allowbreak Ceiling} and \lean{unified\allowbreak Local\allowbreak
+  Tight\allowbreak Ceiling} with explicit estimation, level, and regulation
+  decomposition (\lean{unified\allowbreak Tight\allowbreak Ceiling\_\allowbreak
+  eq\_\allowbreak threeWay}, \lean{unified\allowbreak Local\allowbreak
+  Tight\allowbreak Ceiling\_\allowbreak eq\_\allowbreak threeWay}). For local
+  deployments satisfying \lean{Local\allowbreak Play\allowbreak Contract},
+  \lean{unified\allowbreak Solution\_\allowbreak local\_\allowbreak
+  muted\_\allowbreak long\allowbreak Run\_\allowbreak le}
+  (\path{UnifiedLocalPlay.lean}) proves an unconditional long-run mute rate
+  $\le 1/16$ over the full prior \lean{unifiedMeasure}. On both single-speaker
+  ($R = 1$) and two-speaker ($R = 2$, active $w_{\mathrm{sync}} = 1$)
+  $48\,\mathrm{kHz}$ local deployments with all six weights strictly positive
+  ($w_c = (1, 1/5000, 1, 1, 1, 1)$), the theorems
+  \lean{unified\allowbreak Solution\_\allowbreak threeWay\_\allowbreak
+  local\_\allowbreak all6\_\allowbreak single\allowbreak Speaker} and
+  \lean{unified\allowbreak Solution\_\allowbreak threeWay\_\allowbreak
+  local\_\allowbreak all6\_\allowbreak two\allowbreak Speaker} in
+  \path{UnifiedSeparations.lean} prove with zero extra hypotheses that
+  \lean{unifiedSolution} satisfies \lean{Unified\allowbreak Optimal\allowbreak
+  Within} with margin $U - F$ against $F > 0$, strictly beats
+  \lean{CodedSolution.\allowbreak silence}, and formally refutes
+  \lean{CodedSolution.\allowbreak silence} on the exact same certificate.
+\item \emph{Weight-aware level optimality, realistic baseline barriers, and
+  open remote closed-loop gaps.} Whenever $w_{\mathrm{track}} > 0$,
+  \lean{unified\allowbreak BaseTarget} globally minimizes
+  $w_{\mathrm{track}}(L - L^*)^2 + w_{\mathrm{lat}} L$ over $L \ge 0$
+  (\lean{unified\allowbreak BaseTarget\_\allowbreak tradeoff\_\allowbreak
+  minimizer}), and when $w_{\mathrm{track}} = 0 < w_{\mathrm{lat}}$ it sets
+  the base target to $0$ (\lean{unified\allowbreak BaseTarget\_\allowbreak
+  lowLatency\_\allowbreak eq\_\allowbreak zero}), whereas every
+  target-following coded solution incurs a strictly positive floor
+  (\lean{target\allowbreak Following\_\allowbreak lowLatency\_\allowbreak
+  floor\_\allowbreak ge}). Unconditional baseline barriers hold over the full
+  prior (\lean{unified\_\allowbreak all\_\allowbreak baseline\_\allowbreak
+  lower\_\allowbreak bounds} and
+  \lean{unified\allowbreak Star\allowbreak Gauge\allowbreak Floor\_\allowbreak
+  strictly\_\allowbreak gt\_\allowbreak peer\_\allowbreak sup}), as well as
+  on realistic $O(1\sigma\text{--}2.5\sigma)$ positive-mass boxes with median
+  $0\sigma$ regime switching for \lean{TargetBlind}
+  (\lean{realistic\allowbreak Local\_\allowbreak targetBlind\_\allowbreak
+  floor\_\allowbreak numeric}), handover-only No-ARQ
+  (\lean{Unified\allowbreak Handover\allowbreak Only},
+  \lean{realistic\allowbreak Wifi\_\allowbreak noArq\_\allowbreak
+  floor\_\allowbreak package}), and \lean{Star}
+  (\lean{realistic\allowbreak Hybrid\_\allowbreak star\_\allowbreak
+  floor\_\allowbreak numeric}). On per-$\theta$ conditional optimality,
+  \lean{unified\allowbreak Solution\_\allowbreak unified\allowbreak
+  Conditional\allowbreak Optimal\allowbreak Within\_\allowbreak
+  posFloor\_\allowbreak ae} and
+  \lean{unified\allowbreak Solution\_\allowbreak cond\_\allowbreak
+  non\allowbreak Trivial\_\allowbreak local\_\allowbreak tight\_\allowbreak
+  refutes\_\allowbreak silence} upgrade
   \lean{Unified\allowbreak Conditional\allowbreak Optimal\allowbreak Within}
-  on every measurable slice $S$ with finite ceiling
-  \lean{unified\allowbreak Cond\allowbreak Ceiling} $< \infty$
-  (\lean{unifiedSolution\_\allowbreak unified\allowbreak Conditional\allowbreak
-  OptimalWithin}, using floor $0$). Because these deterministic-cap ceilings
-  still charge worst-case mute, roughness, and latency bounds exceeding the
-  cost of \lean{CodedSolution.\allowbreak silence}, they establish finite
-  well-posedness rather than a tight optimality gap; proving tight
-  closed-loop optimality requires discharging the conditional run-rate
-  hypotheses below.
-\item \emph{Conditional silence-refutation wrappers and unconditional baseline barriers.}
-  Whenever the long-run mute rate $\mu$ of \lean{unifiedSolution} yields a
-  sharp ceiling \lean{unified\allowbreak Sharp\allowbreak Ceiling} (integrated)
-  or \lean{unified\allowbreak Cond\allowbreak Sharp\allowbreak Ceiling}
-  (conditional on a positive-mass slice $S$) strictly below half the silence
-  floor, \lean{unifiedSolution} satisfies the optimality certificate while
-  \lean{CodedSolution.\allowbreak silence} provably \emph{fails} that
-  certificate (\lean{unified\allowbreak Solution\_\allowbreak non\allowbreak Trivial\_\allowbreak
-  optimal\_\allowbreak refutes\_\allowbreak silence} and
-  \lean{unified\allowbreak Solution\_\allowbreak cond\_\allowbreak non\allowbreak Trivial\_\allowbreak
-  optimal\_\allowbreak refutes\_\allowbreak silence}); discharging those
-  closed-loop mute-rate hypotheses unconditionally is in progress. All four
-  canonical baselines---\lean{Silence}, \lean{Target\allowbreak Blind}
-  (including every \lean{FixedDelay}), \lean{Unified\allowbreak Handover\allowbreak
-  Only} (No-ARQ), and \lean{Star}---incur unconditional strictly positive
-  lower-bound barriers on \lean{UnifiedWorld}
-  (\lean{unified\_\allowbreak all\_\allowbreak baseline\_\allowbreak
-  lower\_\allowbreak bounds} and \lean{unifiedStarGaugeFloor\_\allowbreak
-  le\_\allowbreak leastExpectedCost}).
+  to the strictly positive floor \lean{unified\allowbreak CondRxFloor} and
+  tight per-$\theta$ roughness ceiling
+  \lean{unified\allowbreak Cond\allowbreak Local\allowbreak Tight\allowbreak
+  Ceiling}. \emph{Open gaps:} assembling the proved remote-host step bound
+  (\lean{unified\allowbreak Solution\_\allowbreak remote\_\allowbreak
+  plays\_\allowbreak of\_\allowbreak good}) and regime-switching-invariant
+  Cox/loss bounds (\path{UnifiedSliceRegimeSwitch.lean},
+  \path{UnifiedSliceRegimeCox.lean}) into an unconditional full-prior
+  remote-host mute-rate bound, discharging the per-$\theta$ conditional
+  mute-rate hypothesis $\mu(\theta)$ under \lean{dynMeasure}, and proving
+  closed-loop slice upper bounds that strictly beat the \lean{TargetBlind},
+  No-ARQ, and \lean{Star} lower bounds end-to-end remain open.
 \end{enumerate}
 \end{theorem}
 
@@ -2152,15 +2212,32 @@ Thus any protocol whose buffer or estimator freezes or adapts on a timescale
 $T$ comparable to or exceeding $1/\lambda$ incurs an irreducible
 $\Omega(\lambda)$ renewal penalty above the steady-state floor $C_\infty$.
 On \lean{UnifiedWorld}, the module
-\path{lean/Unisono/Solutions/Adaptive/UnifiedRestarts.lean} proves the explicit
-finite-horizon Poisson renewal ceiling for \lean{unifiedSolution}
-(\lean{unifiedSolution\_\allowbreak restart\allowbreak ExpectedCost\_\allowbreak le}),
-its $\lambda \to 0^+$ limit recovery
-(\lean{unifiedSolution\_\allowbreak limsup\_\allowbreak restart\allowbreak ExpectedCost\_\allowbreak le}),
-the unconditional silence restart floor
-(\lean{unified\_\allowbreak silence\_\allowbreak restart\allowbreak ExpectedCost\_\allowbreak ge}),
-and the $\Omega(\lambda)$ slow-adaptation restart lower bound
-(\lean{unified\_\allowbreak slow\_\allowbreak adaptation\_\allowbreak restart\_\allowbreak lower}).
+\path{lean/Unisono/Solutions/Adaptive/UnifiedRestarts.lean} proves explicit
+finite-horizon Poisson renewal ceilings for \lean{unifiedSolution} under
+whole-deployment restarts
+(\lean{unified\allowbreak Solution\_\allowbreak restart\allowbreak
+Expected\allowbreak Cost\_\allowbreak le}), single-host reboots
+(\lean{with\allowbreak Host\allowbreak Reboot},
+\lean{unified\allowbreak Solution\_\allowbreak host\allowbreak Reboot\_\allowbreak
+restart\allowbreak Expected\allowbreak Cost\_\allowbreak le}), and
+single-device resets or suspend-resume gaps
+(\lean{world\allowbreak Device\allowbreak Reset},
+\lean{unified\allowbreak Solution\_\allowbreak device\allowbreak Reset\_\allowbreak
+restart\allowbreak Expected\allowbreak Cost\_\allowbreak le}), together with
+$\lambda \to 0^+$ limit recovery
+(\lean{unified\allowbreak Solution\_\allowbreak limsup\_\allowbreak
+restart\allowbreak Expected\allowbreak Cost\_\allowbreak le}), unconditional
+silence restart floors for whole-deployment
+(\lean{unified\_\allowbreak silence\_\allowbreak restart\allowbreak
+Expected\allowbreak Cost\_\allowbreak ge}), single-host
+(\lean{unified\_\allowbreak silence\_\allowbreak host\allowbreak Reboot\_\allowbreak
+restart\allowbreak Expected\allowbreak Cost\_\allowbreak ge}), and
+single-device restarts
+(\lean{unified\_\allowbreak silence\_\allowbreak device\allowbreak Reset\_\allowbreak
+restart\allowbreak Expected\allowbreak Cost\_\allowbreak ge}), plus the
+$\Omega(\lambda)$ slow-adaptation restart lower bound
+(\lean{unified\_\allowbreak slow\_\allowbreak adaptation\_\allowbreak
+restart\_\allowbreak lower}).
 
 \section{Communication topologies and fundamental limits}\label{sec:limits}
 

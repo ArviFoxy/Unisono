@@ -29,23 +29,30 @@ simulation and integration tests (see `PRINCIPLES.md`):
     and RF-channel storms, storm-gated burst loss), dynamic baseline delay,
     four-component bounded-volatility jitter, IEEE 802.11 binary-exponential MAC
     retry backoff coupled with retry-exhaustion loss, device callback jitter,
-    corrupted/outlying timestamps, and regime-switched time-varying target
-    latency, with strictly positive prior mass on wired LAN, hybrid, Wi-Fi, and
-    congested Wi-Fi slices (`UnifiedRegimes.lean`). The unified algorithm
+    2 s correlated timestamp noise with phase-locked periodic frame-counter
+    quantization and OS-stress-coupled outliers, and regime-switched time-varying
+    target latency, with strictly positive prior mass on wired LAN, hybrid, Wi-Fi,
+    and congested Wi-Fi slices (`UnifiedRegimes.lean`). The unified algorithm
     `Unisono.Solutions.Adaptive.Unified.unifiedSolution`
     (`UnifiedAlgorithm.lean`) belongs to `UnifiedCompared` with host-clock
     capacity budgets (`UnifiedMeasurable.lean`), satisfies a deterministic
-    pathwise hard latency cap (`UnifiedTailBound.lean`), and achieves
-    unconditional finite integrated Bayes optimality (`UnifiedOptimalWithin` in
-    `UnifiedOptimal.lean`) and per-hyperparameter conditional optimality
-    (`UnifiedConditionalOptimalWithin` in `UnifiedCondLaw.lean`) against proved
-    Bayes oracle lower bounds (`UnifiedWorldLower.lean`, `UnifiedWorldGauge.lean`),
-    together with formal refutation of `CodedSolution.silence` under low mute
-    rates and strictly positive lower-bound barriers for `Silence`,
-    `TargetBlind`/`FixedDelay`, `UnifiedHandoverOnly` (No-ARQ), and `Star`
-    (`UnifiedBaselineBounds.lean`, `UnifiedNoArqBound.lean`, `UnifiedOptimal.lean`).
-    All headline theorems are axiom-pinned to `[propext, Classical.choice,
-    Quot.sound]` in `lean/Unisono/Audit.lean`. Earlier deterministic,
+    pathwise hard latency cap (`UnifiedTailBound.lean`) and an `O(1)`
+    anti-windup continuous-triple roughness bound (`UnifiedRoughnessBound.lean`),
+    and achieves zero-hypothesis all-6-nonzero integrated Bayes optimality and
+    formal refutation of `CodedSolution.silence` on both single-speaker (`R = 1`)
+    and two-speaker (`R = 2`, active `c.sync = 1`) local deployments over full
+    `unifiedMeasure` (`UnifiedLocalPlay.lean`, `UnifiedSeparations.lean`),
+    together with a strictly positive per-`θ` conditional Bayes floor
+    (`UnifiedCondFloor.lean`), weight-aware 4-quadrant level optimality and
+    low-latency barrier, realistic `O(1σ–2.5σ)` positive-mass lower-bound
+    barriers for `TargetBlind`/`FixedDelay`, `UnifiedHandoverOnly` (No-ARQ), and
+    `Star` (`UnifiedRealisticSlices.lean`, `UnifiedSeparations.lean`), and
+    whole-deployment, single-host reboot, and single-device reset Poisson renewal
+    bounds (`UnifiedRestarts.lean`); assembling a zero-hypothesis full-prior
+    remote-host mute-rate bound and end-to-end closed-loop slice upper bounds
+    beating the `TargetBlind`/No-ARQ/`Star` floors remains open. All headline
+    theorems are axiom-pinned to `[propext, Classical.choice, Quot.sound]` in
+    `lean/Unisono/Audit.lean`. Earlier deterministic,
     parametric, and spliced models (`Ideal`, `Bounded`, `Delays`, `SecondOrder`,
     `GenerativeWorld`, `StreamingWorld`) are deprecated and retained only where
     lower-level primitives are reused.
