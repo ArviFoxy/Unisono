@@ -225,6 +225,7 @@ public import Unisono.Solutions.Adaptive.UnifiedLocalPlay
 public import Unisono.Solutions.Adaptive.UnifiedRemotePlay
 public import Unisono.Solutions.Adaptive.UnifiedTailSplit
 public import Unisono.Solutions.Adaptive.UnifiedGapRunBridge
+public import Unisono.Solutions.Adaptive.UnifiedClosedLoopInvariants
 public import Unisono.Solutions.Adaptive.UnifiedRestarts
 public import Unisono.Solutions.Adaptive.UnifiedSliceProbs
 public import Unisono.Solutions.Adaptive.UnifiedSliceNoise
