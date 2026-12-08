@@ -1350,16 +1350,19 @@ theorem condMeasure_devGpErr_sq_randTime_lintegral_le (dep : Deployment H R)
     _ ≤ ∫⁻ _y₂, ENNReal.ofReal (6 / 10 ^ 8) ∂(μH₂.prod μD₂) := lintegral_mono hinner
     _ = ENNReal.ofReal (6 / 10 ^ 8) := by rw [lintegral_const, measure_univ, mul_one]
 
-/-- **Random-time Young-tightened median-of-131 device timestamp L2 bound on `condMeasure`:**
-for ANY measurable random callback times `tOf b q` independent of
-`{devRegimeParam x 2 m, devRegimeParam x 3 m, devReportGP x}` and ANY query times `qOf b q`,
-on the good event `G` (at most `54` outliers in `S` and `hostPaused = 0` at every `qOf b q`),
-any median `M` of `devTotalReportErr` over `S` satisfies:
+/-- **Generalized random-time Young-tightened median device timestamp L2 bound on `condMeasure`:**
+for ANY window parameters `(N_w m k_out : ℕ)` with `k_out ≤ m`, ANY measurable random callback
+times `tOf b q` independent of `{devRegimeParam x 2 m, devRegimeParam x 3 m, devReportGP x}`,
+and ANY query times `qOf b q`, on the good event `G` (at most `k_out` outliers in `S` and
+`hostPaused = 0` at every `qOf b q`), any median `M` of `devTotalReportErr` over `S` (`#S ≤ N_w`)
+satisfies:
 `∫⁻ q, G.indicator (fun q => ENNReal.ofReal (M q ^ 2)) q ∂condMeasure`
-`≤ ENNReal.ofReal ((131 / 11) * ((21 / 20) * (6 / 10 ^ 8) + 21 * (qStep / 2) ^ 2))`. -/
-theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : Option (Fin R))
+`≤ ENNReal.ofReal (((N_w : ℝ) / ((m + 1 - k_out : ℕ) : ℝ))`
+`    * ((21 / 20) * (6 / 10 ^ 8) + 21 * (qStep / 2) ^ 2))`. -/
+theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x : Option (Fin R))
     (θ_s : StaticHyperSpace H R)
-    (S : Finset ℕ) (hS : S.card ≤ 131)
+    (N_w m k_out : ℕ) (hk : k_out ≤ m)
+    (S : Finset ℕ) (hS : S.card ≤ N_w)
     (tOf qOf : ℕ → DynHyperSpace H R × DynSpace H R → Time)
     (ht_m : ∀ b ∈ S, Measurable (tOf b))
     (ht_indep : ∀ b ∈ S, ∀ q₁ q₂ : DynHyperSpace H R × DynSpace H R,
@@ -1367,10 +1370,10 @@ theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : 
       (∀ d : DynCoord H R, d ≠ .devReportGP x → q₁.2 d = q₂.2 d) →
       tOf b q₁ = tOf b q₂)
     (M : DynHyperSpace H R × DynSpace H R → ℝ)
-    (hM_lo : ∀ q, 66 ≤ (S.filter fun b =>
+    (hM_lo : ∀ q, m + 1 ≤ (S.filter fun b =>
       PathSample.devTotalReportErr (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
         dep x b (tOf b q) (qOf b q) ≤ M q).card)
-    (hM_hi : ∀ q, 66 ≤ (S.filter fun b =>
+    (hM_hi : ∀ q, m + 1 ≤ (S.filter fun b =>
       M q ≤ PathSample.devTotalReportErr (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
         dep x b (tOf b q) (qOf b q)).card) :
     let h := PathSample.devHost dep x
@@ -1381,14 +1384,17 @@ theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : 
                 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
                   h (tOf b q))))
                 + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
-                  x 2 (tOf b q)))).card ≤ 54
+                  x 2 (tOf b q)))).card ≤ k_out
           ∧ ∀ b ∈ S,
               backlog (hostPausedRaw (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2) h)
                 (qOf b q) = 0}
     ∫⁻ q, G.indicator (fun q => ENNReal.ofReal (M q ^ 2)) q ∂condMeasure
-      ≤ ENNReal.ofReal ((131 / 11 : ℝ) * ((21 / 20 : ℝ) * (6 / 10 ^ 8 : ℝ)
-          + 21 * (qStep / 2) ^ 2)) := by
+      ≤ ENNReal.ofReal (((N_w : ℝ) / ((m + 1 - k_out : ℕ) : ℝ))
+          * ((21 / 20 : ℝ) * (6 / 10 ^ 8 : ℝ) + 21 * (qStep / 2) ^ 2)) := by
   intro h qStep G
+  have hd_pos : (0 : ℝ) < ((m + 1 - k_out : ℕ) : ℝ) := by
+    have : 0 < m + 1 - k_out := by omega
+    exact Nat.cast_pos.mpr this
   let repTime := PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ_s ⟨.devReportTimeG x, rfl⟩)
   let gpErr : ℕ → DynHyperSpace H R × DynSpace H R → ℝ := fun b q =>
     PathSample.logNorm (Real.log (1 / 10000)) (2 / 5)
@@ -1402,8 +1408,9 @@ theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : 
   let qErr : ℕ → DynHyperSpace H R × DynSpace H R → ℝ := fun b q =>
     qStep * (max 0 (min 1 (q.2 (.devQuantU x b))) - 1 / 2)
   have hpt : ∀ q ∈ G, ENNReal.ofReal (M q ^ 2)
-      ≤ ENNReal.ofReal ((1 / 11 : ℝ) * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2
-          + 21 * (qStep / 2) ^ 2)) := fun q ⟨hout, hp0⟩ => by
+      ≤ ENNReal.ofReal ((1 / ((m + 1 - k_out : ℕ) : ℝ))
+          * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2 + 21 * (qStep / 2) ^ 2)) :=
+    fun q ⟨hout, hp0⟩ => by
     refine ENNReal.ofReal_le_ofReal ?_
     let f : ℕ → ℝ := fun b =>
       PathSample.devTotalReportErr (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
@@ -1436,7 +1443,7 @@ theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : 
               x 2 (tOf b q))) := hnot
       rw [ite_eq_right hnot', add_zero, sliceHyper_eq θ_s q]
       rfl
-    have hmed := median_sq_le_of_nonoutlier_sq S f g (M q) 65 54 (hM_lo q) (hM_hi q)
+    have hmed := median_sq_le_of_nonoutlier_sq S f g (M q) m k_out (hM_lo q) (hM_hi q)
       ((Finset.card_le_card hneq_sub).trans hout)
     have hsum_le : ∑ b ∈ S, g b ^ 2
         ≤ ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2 + 21 * (qStep / 2) ^ 2) := by
@@ -1449,23 +1456,23 @@ theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : 
           ≤ (21 / 20 : ℝ) * gpErr b q ^ 2 + 21 * qErr b q ^ 2 := by
         nlinarith [sq_nonneg (gpErr b q - 20 * qErr b q)]
       dsimp only [g]; linarith
-    norm_num at hmed
-    nlinarith [sq_nonneg (M q)]
+    rw [one_div_mul_eq_div, le_div_iff₀' hd_pos]
+    exact hmed.trans hsum_le
   have hmono_int : ∫⁻ q, G.indicator (fun q => ENNReal.ofReal (M q ^ 2)) q ∂condMeasure
       ≤ ∫⁻ q : DynHyperSpace H R × DynSpace H R,
-          ENNReal.ofReal ((1 / 11 : ℝ) * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2
-            + 21 * (qStep / 2) ^ 2)) ∂condMeasure := by
+          ENNReal.ofReal ((1 / ((m + 1 - k_out : ℕ) : ℝ))
+            * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2 + 21 * (qStep / 2) ^ 2)) ∂condMeasure := by
     refine lintegral_mono fun q => ?_
     by_cases hq : q ∈ G
     · rw [Set.indicator_of_mem hq]; exact hpt q hq
     · rw [Set.indicator_of_notMem hq]; exact zero_le
   have hrew : ∀ q : DynHyperSpace H R × DynSpace H R,
-      ENNReal.ofReal ((1 / 11 : ℝ) * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2
-        + 21 * (qStep / 2) ^ 2))
-      = ENNReal.ofReal (1 / 11 : ℝ) * ∑ b ∈ S,
+      ENNReal.ofReal ((1 / ((m + 1 - k_out : ℕ) : ℝ))
+        * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2 + 21 * (qStep / 2) ^ 2))
+      = ENNReal.ofReal (1 / ((m + 1 - k_out : ℕ) : ℝ)) * ∑ b ∈ S,
           (ENNReal.ofReal (21 / 20 : ℝ) * ENNReal.ofReal (gpErr b q ^ 2)
             + ENNReal.ofReal (21 * (qStep / 2) ^ 2)) := fun q => by
-    rw [ENNReal.ofReal_mul (by norm_num),
+    rw [ENNReal.ofReal_mul (by positivity),
       ENNReal.ofReal_sum_of_nonneg fun b _ => by positivity]
     congr 1; refine Finset.sum_congr rfl fun b _ => ?_
     rw [ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_mul (by norm_num)]
@@ -1576,10 +1583,55 @@ theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : 
         ← ENNReal.ofReal_add (by positivity) (by positivity)]
   refine (mul_le_mul_right (Finset.sum_le_sum hterm) _).trans ?_
   rw [Finset.sum_const, nsmul_eq_mul, ← ENNReal.ofReal_natCast,
-    ← ENNReal.ofReal_mul (Nat.cast_nonneg _), ← ENNReal.ofReal_mul (by norm_num)]
+    ← ENNReal.ofReal_mul (Nat.cast_nonneg _), ← ENNReal.ofReal_mul (by positivity)]
   refine ENNReal.ofReal_le_ofReal ?_
-  have hSc : (S.card : ℝ) ≤ 131 := Nat.cast_le.mpr hS
-  nlinarith [sq_nonneg (qStep / 2)]
+  have hSc : (S.card : ℝ) ≤ (N_w : ℝ) := Nat.cast_le.mpr hS
+  have hfac : (1 / ((m + 1 - k_out : ℕ) : ℝ)) * (S.card : ℝ)
+      ≤ (N_w : ℝ) / ((m + 1 - k_out : ℕ) : ℝ) := by
+    rw [one_div_mul_eq_div]
+    exact div_le_div_of_nonneg_right hSc hd_pos.le
+  rw [← mul_assoc]
+  exact mul_le_mul_of_nonneg_right hfac (by positivity)
+
+/-- **Random-time Young-tightened median-of-131 device timestamp L2 bound on `condMeasure`:**
+specialization of `condMeasure_devReport_median_sq_le_randTime_of` to `(131, 65, 54)`. -/
+theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : Option (Fin R))
+    (θ_s : StaticHyperSpace H R)
+    (S : Finset ℕ) (hS : S.card ≤ 131)
+    (tOf qOf : ℕ → DynHyperSpace H R × DynSpace H R → Time)
+    (ht_m : ∀ b ∈ S, Measurable (tOf b))
+    (ht_indep : ∀ b ∈ S, ∀ q₁ q₂ : DynHyperSpace H R × DynSpace H R,
+      (∀ c : DynHyperCoord H R, ¬ isDevGpHyperCoord x c → q₁.1 c = q₂.1 c) →
+      (∀ d : DynCoord H R, d ≠ .devReportGP x → q₁.2 d = q₂.2 d) →
+      tOf b q₁ = tOf b q₂)
+    (M : DynHyperSpace H R × DynSpace H R → ℝ)
+    (hM_lo : ∀ q, 66 ≤ (S.filter fun b =>
+      PathSample.devTotalReportErr (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
+        dep x b (tOf b q) (qOf b q) ≤ M q).card)
+    (hM_hi : ∀ q, 66 ≤ (S.filter fun b =>
+      M q ≤ PathSample.devTotalReportErr (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
+        dep x b (tOf b q) (qOf b q)).card) :
+    let h := PathSample.devHost dep x
+    let qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ_s ⟨.devQuantStepG x, rfl⟩)
+    let G : Set (DynHyperSpace H R × DynSpace H R) :=
+      {q | (S.filter fun b => q.2 (.devOutU x b) <
+              (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+                (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
+                  h (tOf b q))))
+                + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
+                  x 2 (tOf b q)))).card ≤ 54
+          ∧ ∀ b ∈ S,
+              backlog (hostPausedRaw (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2) h)
+                (qOf b q) = 0}
+    ∫⁻ q, G.indicator (fun q => ENNReal.ofReal (M q ^ 2)) q ∂condMeasure
+      ≤ ENNReal.ofReal ((131 / 11 : ℝ) * ((21 / 20 : ℝ) * (6 / 10 ^ 8 : ℝ)
+          + 21 * (qStep / 2) ^ 2)) := by
+  intro h qStep G
+  have h1 := condMeasure_devReport_median_sq_le_randTime_of dep x θ_s 131 65 54 (by norm_num)
+    S hS tOf qOf ht_m ht_indep M hM_lo hM_hi
+  refine h1.trans (ENNReal.ofReal_le_ofReal ?_)
+  have h12 : ((131 : ℝ) / ((65 + 1 - 54 : ℕ) : ℝ)) ≤ 131 / 11 := by norm_num
+  exact mul_le_mul_of_nonneg_right h12 (by positivity)
 
 /-- `PathSample.devLogRateAt` depends ONLY on clock-wander coordinates, never on
 `{devRegimeParam x 2 m, devRegimeParam x 3 m, devReportGP x}`. -/
