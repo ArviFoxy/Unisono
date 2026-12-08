@@ -2087,7 +2087,7 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
   have hmax_eq : max 0 (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref)
       + st.excess r) = PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref)
       + st.excess r :=
-    max_eq_right (add_nonneg (mul_pos (PathSample.logNorm_pos _ _ _) (Real.exp_pos _)).le
+    max_eq_right (add_nonneg (PathSample.targetLatencyAt_pos θ _).le
       (unifiedHostStateAt_excess_bounds dep lookahead c u adaptTime ermWindow w lookahead
         (dep.host r) n r).1)
   have hbase_eq : unifiedBaseTarget up.base
@@ -2098,7 +2098,7 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
     simp only [hwl, ↓reduceIte, zero_div, sub_zero]
     split_ifs
     · rfl
-    · exact max_eq_right (mul_pos (PathSample.logNorm_pos _ _ _) (Real.exp_pos _)).le
+    · exact max_eq_right (PathSample.targetLatencyAt_pos θ _).le
   have hz_eq : z = (ref : ℝ) + (eSpk.readAt dep.rate Ds k
       - unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds k)
       - eCap.readAt dep.rate Dc ref
@@ -2290,8 +2290,7 @@ theorem unifiedSolution_remote_plays_of_good_anyWeights [Fintype H] [DecidableEq
     ((w.speaker r).out k) (eSpk.readAt dep.rate Ds k) href hoff_bb hslp_bb hslp_bd hspk_err
   have hmax_eq : max 0 (baseRef + st.excess r) = baseRef + st.excess r :=
     max_eq_right (add_nonneg
-      (unifiedBaseTarget_nonneg up.base
-        (mul_pos (PathSample.logNorm_pos _ _ _) (Real.exp_pos _)).le)
+      (unifiedBaseTarget_nonneg up.base (PathSample.targetLatencyAt_pos θ _).le)
       (unifiedHostStateAt_excess_bounds dep lookahead c u adaptTime ermWindow w lookahead
         (dep.host r) n r).1)
   have hz_eq : z = (ref : ℝ) + (eSpk.readAt dep.rate Ds k

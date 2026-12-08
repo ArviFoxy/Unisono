@@ -983,7 +983,7 @@ theorem hybridPeerQuiet_star_leastExpectedCost_ge {Msg : Type} (dep : Deployment
     calc _ ≤ 42000 * (1 / R_slow ^ 2) :=
             mul_le_mul hfac hsh_sq (sq_nonneg _) (by norm_num)
       _ = 42000 / R_slow ^ 2 := by ring
-  have hI_le : starLaplacianInfo dep θ hybridPeerSyncShift ≤ 84000 / R_slow ^ 2 + 1 / 200 := by
+  have hI_le : starLaplacianInfo dep θ hybridPeerSyncShift ≤ 84000 / R_slow ^ 2 + 5 := by
     unfold starLaplacianInfo
     rw [hstarPairs, Finset.sum_pair hz01_ne_z02]
     have ht1 := he_term_ub 1 (by decide) (Or.inl rfl)
@@ -1011,12 +1011,12 @@ theorem hybridPeerQuiet_star_leastExpectedCost_ge {Msg : Type} (dep : Deployment
         div_le_div₀ (by norm_num) hex2 (by norm_num)
           (mul_le_mul_of_nonneg_left (pow_le_pow_left₀ (by norm_num) (hsc 2) 2) (by norm_num))
       norm_num at h1 h2 ⊢; linarith
-    have hdev : ∑ d : Fin 2, (1 / 800 : ℝ) * (hybridPeerSyncShift (dep.host d)) ^ 2 = 1 / 400 := by
+    have hdev : ∑ d : Fin 2, (2 : ℝ) * (hybridPeerSyncShift (dep.host d)) ^ 2 = 4 := by
       simp only [Fin.sum_univ_two, hh0, hh1, hybridPeerSyncShift]; norm_num
     have hsum2 : 42000 / R_slow ^ 2 + 42000 / R_slow ^ 2 = 84000 / R_slow ^ 2 := by ring
     dsimp only [z01, z02]; linarith
   have hden_le : starGaugeLongRunDenom dep θ c hybridPeerSyncShift
-      ≤ max (8 * (84000 / R_slow ^ 2 + 1 / 200))
+      ≤ max (8 * (84000 / R_slow ^ 2 + 5))
           (6 * ((c.sync : ℝ) + (c.tracking : ℝ))
             / ((c.missed : ℝ) * (dep.rate * Real.exp (-maxClockLogRate)))) := by
     unfold starGaugeLongRunDenom

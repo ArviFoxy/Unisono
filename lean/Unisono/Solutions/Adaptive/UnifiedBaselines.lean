@@ -199,6 +199,16 @@ theorem unifiedWorld_starEq_of_peerSplit_change [DecidableEq H] (dep : Deploymen
       = PathSample.devCbJitter (extractHyper θ) (extractDyn ω) dep x b t := fun x b t => by
     unfold PathSample.devCbJitter
     rw [hnc (.devCbExp x b) (fun _ hc => by cases hc)]
+  have hdevBias : ∀ x t, PathSample.devBiasStep (extractHyper θ) (extractDyn ω') dep x t
+      = PathSample.devBiasStep (extractHyper θ) (extractDyn ω) dep x t := fun x t => by
+    unfold PathSample.devBiasStep PathSample.devBiasEp
+    have h0 : (fun m => extractDyn ω' (.devBiasCells x 0 m))
+        = fun m => extractDyn ω (.devBiasCells x 0 m) :=
+      funext fun m => hnc (.devBiasCells x 0 m) (fun _ hc => by cases hc)
+    have h1 : (fun m => extractDyn ω' (.devBiasCells x 1 m))
+        = fun m => extractDyn ω (.devBiasCells x 1 m) :=
+      funext fun m => hnc (.devBiasCells x 1 m) (fun _ hc => by cases hc)
+    rw [h0, h1]
   have hrepErr : ∀ x b t q,
       PathSample.devTotalReportErr (extractHyper θ) (extractDyn ω') dep x b t q
         = PathSample.devTotalReportErr (extractHyper θ) (extractDyn ω) dep x b t q :=
@@ -208,7 +218,7 @@ theorem unifiedWorld_starEq_of_peerSplit_change [DecidableEq H] (dep : Deploymen
     rw [hnc (.devReportGP x) (fun _ hc => by cases hc),
       hnc (.devQuantU x 0) (fun _ hc => by cases hc),
       hnc (.devOutU x b) (fun _ hc => by cases hc),
-      hnc (.devOutJumpG x b) (fun _ hc => by cases hc), hhostP]
+      hnc (.devOutJumpG x b) (fun _ hc => by cases hc), hhostP, hdevBias]
   have hcapPre : ∀ b, PathSample.capturePrePause (extractHyper θ) (extractDyn ω') dep b
       = PathSample.capturePrePause (extractHyper θ) (extractDyn ω) dep b := fun b => by
     unfold PathSample.capturePrePause
@@ -306,10 +316,25 @@ theorem unifiedWorld_starEq_of_peerSplit_change [DecidableEq H] (dep : Deploymen
       rw [hlv, hrel, hct, hmedS, hchS, hout, hstL,
         hnc (.pktMacU i j q) (fun _ hc => by cases hc),
         hnc (.pktDropU i j q) (fun _ hc => by cases hc)]
+    have hmacHol : PathSample.macHolPaused (extractHyper θ) (extractDyn ω') i j
+        = PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j := by
+      unfold PathSample.macHolPaused
+      have h0 : (fun m => extractDyn ω' (.macHolCells i j 0 m))
+          = fun m => extractDyn ω (.macHolCells i j 0 m) :=
+        funext fun m => hnc (.macHolCells i j 0 m) (fun _ hc => by cases hc)
+      have h1 : (fun m => extractDyn ω' (.macHolCells i j 1 m))
+          = fun m => extractDyn ω (.macHolCells i j 1 m) :=
+        funext fun m => hnc (.macHolCells i j 1 m) (fun _ hc => by cases hc)
+      rw [h0, h1]
+    have hbc : ∀ u, PathSample.beaconWait (extractHyper θ) (extractDyn ω') i j u
+        = PathSample.beaconWait (extractHyper θ) (extractDyn ω) i j u := fun u => by
+      unfold PathSample.beaconWait
+      rw [hnc (.linkBeaconPhaseU i j) (fun _ hc => by cases hc)]
     have harr : PathSample.arrivesAtRx (extractHyper θ) (extractDyn ω') dep i j s q
         = PathSample.arrivesAtRx (extractHyper θ) (extractDyn ω) dep i j s q := by
       unfold PathSample.arrivesAtRx; dsimp only
-      rw [hlv, hrel, hct, hmedS, hchS, htxNic, htxJ, h.baseSplit_eq hij, hdynB, hmacD, hownJ, hpktJ]
+      rw [hlv, hrel, hct, hmacHol, hbc, hmedS, hchS, htxNic, htxJ, h.baseSplit_eq hij,
+        hdynB, hmacD, hownJ, hpktJ]
     have hreach : PathSample.reaches (extractHyper θ) (extractDyn ω') dep i j s q
         = PathSample.reaches (extractHyper θ) (extractDyn ω) dep i j s q := by
       unfold PathSample.reaches; rw [harr, hrxNic, hrxJ]
@@ -550,32 +575,12 @@ theorem targetLatencyAt_const_sq_floor (t : Time) (L : ℝ) :
       ≤ ∫⁻ θ : HyperSpace H R,
           ENNReal.ofReal ((PathSample.targetLatencyAt (extractHyper θ) t - L) ^ 2)
           ∂hyperMeasure := by
-  have hgp_abs : ∀ θ : HyperSpace H R, |PathSample.targetGP (extractHyper θ) t| ≤ 1 := fun θ => by
-    unfold PathSample.targetGP
-    exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _)
-      (extractHyper θ .targetModGP) t
-  have hamp_le : ∀ θ : HyperSpace H R,
-      |(1 / 2) * sigmoid (extractHyper θ (.targetRegimeParam 1
-          (PathSample.targetRegime (extractHyper θ) t)))
-        * PathSample.targetGP (extractHyper θ) t| ≤ 1 / 2 := fun θ => by
-    have hs0 : 0 < sigmoid (extractHyper θ (.targetRegimeParam 1
-        (PathSample.targetRegime (extractHyper θ) t))) := sigmoid_pos _
-    have hs1 : sigmoid (extractHyper θ (.targetRegimeParam 1
-        (PathSample.targetRegime (extractHyper θ) t))) < 1 := sigmoid_lt_one _
-    rw [abs_mul, abs_mul, abs_of_pos (by norm_num : (0 : ℝ) < 1 / 2), abs_of_pos hs0]
-    calc (1 / 2) * sigmoid _ * |PathSample.targetGP (extractHyper θ) t|
-        ≤ (1 / 2) * 1 * 1 := by
-            have := hgp_abs θ
-            nlinarith
-      _ = 1 / 2 := by ring
   -- Lower/upper envelopes of `targetLatencyAt` on `g ≤ -2` and `3 ≤ g`:
   have hexp_neg : Real.exp (-(1 / 5 : ℝ)) ≤ 5 / 6 := by
     have h1 : (6 / 5 : ℝ) ≤ Real.exp (1 / 5 : ℝ) := by
       have := Real.add_one_le_exp (1 / 5 : ℝ); linarith
     rw [Real.exp_neg, ← inv_inv (5 / 6 : ℝ)]
     exact inv_anti₀ (by norm_num) (by linarith)
-  have hexp_pos : (31 / 20 : ℝ) ≤ Real.exp (11 / 20 : ℝ) := by
-    have := Real.add_one_le_exp (11 / 20 : ℝ); linarith
   by_cases hL : L ≤ 62 / 1000
   · -- When `L ≤ 62 ms`, on `{g ≥ 3}` we have `target ≥ 85 ms`, so `|target - L| ≥ 23 ms > 20 ms`.
     have hexp_pos8 : (17 / 10 : ℝ) ≤ Real.exp (11 / 20 : ℝ) := by
@@ -590,34 +595,14 @@ theorem targetLatencyAt_const_sq_floor (t : Time) (L : ℝ) :
       {θ | (3 : ℝ) ≤ θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t))}
     have hE_val : ∀ θ ∈ E, (2 / 100 : ℝ) ^ 2
         ≤ (PathSample.targetLatencyAt (extractHyper θ) t - L) ^ 2 := fun θ hθ => by
-      have hrew : Real.exp (Real.log (1 / 20) + 7 / 20 *
-            extractHyper θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t)))
-          * Real.exp (1 / 2 * sigmoid (extractHyper θ (.targetRegimeParam 1
-              (PathSample.targetRegime (extractHyper θ) t)))
-            * PathSample.targetGP (extractHyper θ) t)
-          = Real.exp (Real.log (1 / 20) + 7 / 20 *
-              θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t))
-            + 1 / 2 * sigmoid (extractHyper θ (.targetRegimeParam 1
-                (PathSample.targetRegime (extractHyper θ) t)))
-              * PathSample.targetGP (extractHyper θ) t) := by
-        rw [← Real.exp_add]; rfl
       have htarget : PathSample.targetLatencyAt (extractHyper θ) t
           = Real.exp (Real.log (1 / 20) + 7 / 20 *
-              θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t))
-            + 1 / 2 * sigmoid (extractHyper θ (.targetRegimeParam 1
-                (PathSample.targetRegime (extractHyper θ) t)))
-              * PathSample.targetGP (extractHyper θ) t) := by
-        unfold PathSample.targetLatencyAt PathSample.logNorm
-        exact hrew
+              θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t))) := rfl
       have htgt : 85 / 1000 ≤ PathSample.targetLatencyAt (extractHyper θ) t := by
         rw [htarget]
-        have hamp := (abs_le.mp (hamp_le θ)).1
         have hcomb : Real.log (1 / 20) + 11 / 20
             ≤ Real.log (1 / 20) + 7 / 20 * θ (.targetRegimeParam 0
-                (PathSample.targetRegime (extractHyper θ) t))
-              + 1 / 2 * sigmoid (extractHyper θ (.targetRegimeParam 1
-                  (PathSample.targetRegime (extractHyper θ) t)))
-                * PathSample.targetGP (extractHyper θ) t := by
+                (PathSample.targetRegime (extractHyper θ) t)) := by
           have hg : (3 : ℝ) ≤ θ (.targetRegimeParam 0
               (PathSample.targetRegime (extractHyper θ) t)) := hθ
           linarith
@@ -647,33 +632,13 @@ theorem targetLatencyAt_const_sq_floor (t : Time) (L : ℝ) :
       {θ | θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t)) ≤ (-2 : ℝ)}
     have hE_val : ∀ θ ∈ E, (2 / 100 : ℝ) ^ 2
         ≤ (PathSample.targetLatencyAt (extractHyper θ) t - L) ^ 2 := fun θ hθ => by
-      have hrew : Real.exp (Real.log (1 / 20) + 7 / 20 *
-            extractHyper θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t)))
-          * Real.exp (1 / 2 * sigmoid (extractHyper θ (.targetRegimeParam 1
-              (PathSample.targetRegime (extractHyper θ) t)))
-            * PathSample.targetGP (extractHyper θ) t)
-          = Real.exp (Real.log (1 / 20) + 7 / 20 *
-              θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t))
-            + 1 / 2 * sigmoid (extractHyper θ (.targetRegimeParam 1
-                (PathSample.targetRegime (extractHyper θ) t)))
-              * PathSample.targetGP (extractHyper θ) t) := by
-        rw [← Real.exp_add]; rfl
       have htarget : PathSample.targetLatencyAt (extractHyper θ) t
           = Real.exp (Real.log (1 / 20) + 7 / 20 *
-              θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t))
-            + 1 / 2 * sigmoid (extractHyper θ (.targetRegimeParam 1
-                (PathSample.targetRegime (extractHyper θ) t)))
-              * PathSample.targetGP (extractHyper θ) t) := by
-        unfold PathSample.targetLatencyAt PathSample.logNorm
-        exact hrew
+              θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t))) := rfl
       have htgt : PathSample.targetLatencyAt (extractHyper θ) t ≤ 42 / 1000 := by
         rw [htarget]
-        have hamp := (abs_le.mp (hamp_le θ)).2
         have hcomb : Real.log (1 / 20) + 7 / 20 * θ (.targetRegimeParam 0
                 (PathSample.targetRegime (extractHyper θ) t))
-              + 1 / 2 * sigmoid (extractHyper θ (.targetRegimeParam 1
-                  (PathSample.targetRegime (extractHyper θ) t)))
-                * PathSample.targetGP (extractHyper θ) t
             ≤ Real.log (1 / 20) + (-(1 / 5)) := by
           have hg : θ (.targetRegimeParam 0
               (PathSample.targetRegime (extractHyper θ) t)) ≤ (-2 : ℝ) := hθ

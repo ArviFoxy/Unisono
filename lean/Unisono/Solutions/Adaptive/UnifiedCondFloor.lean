@@ -1152,7 +1152,7 @@ private theorem requestAt_eq_of_eq_non_cbExp (dep : Deployment H R) (r : Fin R) 
   have hst : PathSample.devStartTime (extractDyn ω₁) (dep.device r)
       = PathSample.devStartTime (extractDyn ω₂) (dep.device r) := by
     unfold PathSample.devStartTime
-    exact congrArg (fun v => 10 * v) (h (.devStartG (dep.device r)) (by simp))
+    exact congrArg (fun v => (1 / 4 : ℝ) * v) (h (.devStartG (dep.device r)) (by simp))
   unfold PathSample.requestAt PathSample.devTimeOf
   rw [hlog, hst]
 
@@ -1471,8 +1471,8 @@ theorem unifiedCondRxFloor_pos_ae (dep : Deployment H R) {c : Weights}
           ∧ PathSample.devStartTime (extractDyn ω) (dep.device r₀) ≤ 1 := by
         have hI := hω (dep.device r₀)
         unfold PathSample.devStartTime
-        change -1 ≤ 10 * ω (.devStartG (dep.device r₀))
-          ∧ 10 * ω (.devStartG (dep.device r₀)) ≤ 1
+        change -1 ≤ (1 / 4 : ℝ) * ω (.devStartG (dep.device r₀))
+          ∧ (1 / 4 : ℝ) * ω (.devStartG (dep.device r₀)) ≤ 1
         constructor <;> linarith [hI.1, hI.2]
       have hreq0_bounds :
           PathSample.devStartTime (extractDyn ω) (dep.device r₀)
@@ -1693,7 +1693,7 @@ theorem unifiedCondRxFloor_pos_ae (dep : Deployment H R) {c : Weights}
         by_cases hband : ω ∈ startBandDyn dep
         · have hsg : (θ, ω) ∈ startGoodSet dep (1 : ℝ) := fun r => by
             unfold PathSample.devStartTime
-            change 10 * ω (.devStartG (dep.device r)) ≤ 1
+            change (1 / 4 : ℝ) * ω (.devStartG (dep.device r)) ≤ 1
             linarith [(hband (dep.device r)).2]
           unfold rxSpeakerObs
           rw [Set.indicator_of_mem hsg, div_eq_mul_inv, div_eq_mul_inv, mul_right_comm]

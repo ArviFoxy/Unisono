@@ -473,18 +473,13 @@ def pGpOneZ (eps : ℤ) : ℤ :=
     cutsZZ (zScale / 2)
 def pGpZ : ℤ := 18 * (pGpOneZ epsGpZ + pGpOneZ (9 * zScale / 1000))
 def pPbZ : ℤ :=
-  zMulHi (2 * (zScale + 400000)) (zGtailHi (zDivLo (231 * (zScale / 100)) 72111100))
+  zMulHi (2 * (zScale + 400000)) (zGtailHi (zDivLo (231 * (zScale / 100)) 72111100)) + 4000
 def pOutZ : ℤ := 2 * (zMulHi (zScale + 400000) (zGtailHi (446 * (zScale / 100))) + 9100)
 def pTgtZ : ℤ :=
   let pLo (L : ℤ) : ℤ :=
-    let l20 := zLogHi (20 * L)
-    let b0 := zGtailHi (zDivLo (-(l20 + lipMarginZ)) (7 * zScale / 20))
-    let bInf := zGtailHi (zDivLo (-(l20 + lipMarginZ + zScale / 2)) (7 * zScale / 20))
-    let fG (g : ℤ) : ℤ :=
-      zGtailHi (zDivLo (-(l20 + lipMarginZ + (zSigmoidHi g + 1) / 2)) (7 * zScale / 20))
-    (b0 + zAbelPos fG cutsG1Z bInf + 1) / 2
+    zGtailHi (zDivLo (-zLogHi (20 * L)) (7 * zScale / 20))
   zAbelMax2 (fun m => pLo (lBaseZ + (zExpHi (m / 2) + 1999) / 2000)) cutsQZ zScale
-    + (zDivHi (zMulHi (zExpHi (zScale / 2)) lSupZ) (600 * zScale) + zGtailHi (7 * zScale / 2))
+    + zDivHi (zMulHi (zExpHi (zScale / 2)) lSupZ) (600 * zScale)
     + zGtailHi (5 * zScale)
 def loPenZ : ℤ := zDivHi zScale (44100 * dLoZ)
 def mBlkZ : ℤ := zScale + loPenZ + zDivHi (zMulHi ekZ deltaHiZ + laOverRZ) dLoZ
@@ -2070,12 +2065,14 @@ def PbOk (dep : Deployment H R) (r : Fin R) (p : UnifiedSpace H R) (m : ℕ) : P
       let t0 := PathSample.outAt θ ω dep r (j * dep.devBlockSize (some (dep.device r)))
       let rm := PathSample.hostRegime θ dep.sender t0
       (3 / 5) * PathSample.xiOs θ dep.sender
-        + (2 / 5) * θ (.devRegimeParam (some (dep.device r)) 6 rm) ≤ 231 / 100)
+        + (2 / 5) * θ (.devRegimeParam (some (dep.device r)) 6 rm) ≤ 231 / 100
+      ∧ GenerativeWorld.backlog (PathSample.devBiasEp θ ω dep (some (dep.device r))) t0 = 0)
     ∧ (∀ j ∈ Finset.Icc (c0 - 133) (c0 + 23),
         let t0 := PathSample.captureAt θ ω dep (j * dep.devBlockSize none)
         let rm := PathSample.hostRegime θ dep.sender t0
         (3 / 5) * PathSample.xiOs θ dep.sender
-          + (2 / 5) * θ (.devRegimeParam none 6 rm) ≤ 231 / 100)
+          + (2 / 5) * θ (.devRegimeParam none 6 rm) ≤ 231 / 100
+        ∧ GenerativeWorld.backlog (PathSample.devBiasEp θ ω dep none) t0 = 0)
 
 def TgtOk (dep : Deployment H R) (r : Fin R) (p : UnifiedSpace H R) (m : ℕ) : Prop :=
   let θ := extractHyper p.1; let ω := extractDyn p.2
@@ -2158,7 +2155,9 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
         ((j : ℝ) * D)
       (3 / 5) * PathSample.xiOs (extractHyper p.1) dep.sender
         + (2 / 5) * (extractHyper p.1) (.devRegimeParam x 6
-            (PathSample.hostRegime (extractHyper p.1) dep.sender t0)) ≤ 231 / 100)
+            (PathSample.hostRegime (extractHyper p.1) dep.sender t0)) ≤ 231 / 100
+      ∧ GenerativeWorld.backlog
+          (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep x) t0 = 0)
     (htcb : ∀ i, tcb i = PathSample.hostReading (extractHyper p.1) (extractDyn p.2) dep.sender
       (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep x tStart
         ((i : ℝ) * D + shift) + fifo i + bl i))
@@ -2302,7 +2301,7 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
               + (2 / 5) * θ (.devRegimeParam x 6 (PathSample.hostRegime θ dep.sender (tNom j))))
             by ring, Real.exp_add, Real.exp_log (by norm_num)]
           exact mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr
-            (hPb j (Finset.mem_Icc.mpr ⟨hwLo.trans hj_b.1, hj_b.2.trans hwHi⟩))) (by norm_num)
+            (hPb j (Finset.mem_Icc.mpr ⟨hwLo.trans hj_b.1, hj_b.2.trans hwHi⟩)).1) (by norm_num)
         have he231 : Real.exp (231 / 100 : ℝ) ≤ 1015 / 100 := by
           have h1 := zExpHi_ge (x := 231 * (zScale / 100)) (by unfold zScale; decide)
           have h2 : zExpHi (231 * (zScale / 100)) ≤ 1015000000 := by decide +kernel
@@ -2361,7 +2360,12 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
               then PathSample.logNorm (Real.log 1) (3 / 5) (θ (.devRegimeParam x 5
                 (PathSample.hostRegime θ (PathSample.devHost dep x) (tNom j))))
                 * ω (.devOutJumpG x j) else 0) = 0 := ite_eq_right (fun h => absurd h hnoO')
-          rw [hout0, add_zero, hdevH, hbl_def j]
+          have hbias0 : PathSample.devBiasStep θ ω dep x (tNom j) = 0 := by
+            have h0 : GenerativeWorld.backlog (PathSample.devBiasEp θ ω dep x) (tNom j) = 0 :=
+              (hPb j (Finset.mem_Icc.mpr ⟨hwLo.trans hj_b.1, hj_b.2.trans hwHi⟩)).2
+            unfold PathSample.devBiasStep
+            exact ite_eq_right (by rw [h0]; exact lt_irrefl 0)
+          rw [hout0, add_zero, hbias0, add_zero, hdevH, hbl_def j]
         rw [herr_eq]
         have hq1 := abs_le.mp hq_j; have hp1 := abs_le.mp hpb_j
         exact ⟨by dsimp only [ε_lo]; linarith, by dsimp only [ε_hi]; linarith⟩

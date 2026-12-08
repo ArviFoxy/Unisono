@@ -973,18 +973,18 @@ private theorem lintegral_max_neg_devStartTime_lt_top (d : Fin R) :
       unifiedMeasure (gaussianReal 0 1) :=
     (measurePreserving_eval_infinitePi dynCoordLaw (.devStartG d)).comp
       (MeasureTheory.measurePreserving_snd (μ := hyperMeasure) (ν := dynMeasure))
-  have hm : Measurable fun g : ℝ => ENNReal.ofReal (max 0 (-(10 * g))) :=
+  have hm : Measurable fun g : ℝ => ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * g))) :=
     ENNReal.measurable_ofReal.comp (measurable_const.max (measurable_const.mul measurable_id).neg)
   have heq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn p.2) d)) ∂unifiedMeasure
-      = ∫⁻ g : ℝ, ENNReal.ofReal (max 0 (-(10 * g))) ∂(gaussianReal 0 1) := by
+      = ∫⁻ g : ℝ, ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * g))) ∂(gaussianReal 0 1) := by
     rw [← hmp.lintegral_comp hm]
     rfl
   rw [heq]
   have hint : Integrable (fun g : ℝ => g) (gaussianReal 0 1) :=
     (memLp_id_gaussianReal 1).integrable le_rfl
   have hfin : ∫⁻ g : ℝ, ‖g‖ₑ ∂(gaussianReal 0 1) < ⊤ := hint.2
-  have hle : ∫⁻ g : ℝ, ENNReal.ofReal (max 0 (-(10 * g))) ∂(gaussianReal 0 1)
+  have hle : ∫⁻ g : ℝ, ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * g))) ∂(gaussianReal 0 1)
       ≤ 10 * ∫⁻ g : ℝ, ‖g‖ₑ ∂(gaussianReal 0 1) := by
     rw [← lintegral_const_mul' (10 : ℝ≥0∞) _ (by simp)]
     refine lintegral_mono fun g => ?_
@@ -992,7 +992,7 @@ private theorem lintegral_max_neg_devStartTime_lt_top (d : Fin R) :
       ← ENNReal.ofReal_mul (by norm_num)]
     refine ENNReal.ofReal_le_ofReal ?_
     have habs : -g ≤ |g| := neg_le_abs g
-    exact max_le (by positivity) (by linarith)
+    exact max_le (by positivity) (by linarith [abs_nonneg g])
   exact lt_of_le_of_lt hle (ENNReal.mul_lt_top (by simp) hfin)
 
 /-- **Upper bound on `CodedSolution.silence.avgExpectedCost`** on `UnifiedWorld` (all `R`). -/
@@ -1503,7 +1503,7 @@ def startGoodRem (dep : Deployment H R) (M₀ : ℝ) : Set (NonMacroSpace H R) :
 theorem measurableSet_startGoodSet (dep : Deployment H R) (M₀ : ℝ) :
     MeasurableSet (startGoodSet dep M₀) := by
   have heq : startGoodSet dep M₀ = ⋂ r : Fin R,
-      {p : UnifiedSpace H R | 10 * p.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
+      {p : UnifiedSpace H R | (1 / 4 : ℝ) * p.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
     ext p; simp [startGoodSet, PathSample.devStartTime, extractDyn, extractDynCoord]
   rw [heq]
   exact MeasurableSet.iInter fun r => measurableSet_le
@@ -1513,7 +1513,7 @@ theorem measurableSet_startGoodSet (dep : Deployment H R) (M₀ : ℝ) :
 theorem measurableSet_startGoodRem (dep : Deployment H R) (M₀ : ℝ) :
     MeasurableSet (startGoodRem dep M₀) := by
   have heq : startGoodRem dep M₀ = ⋂ r : Fin R,
-      {rem : NonMacroSpace H R | 10 * rem.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
+      {rem : NonMacroSpace H R | (1 / 4 : ℝ) * rem.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
     ext rem; simp [startGoodRem, PathSample.devStartTime, extractDyn, extractDynCoord]
   rw [heq]
   exact MeasurableSet.iInter fun r => measurableSet_le
@@ -1950,7 +1950,7 @@ theorem nonMacroMeasure_startGood_inter_rxSuffEvent [DecidableEq H] (dep : Deplo
       have hst : ∀ d : Fin R, PathSample.devStartTime (extractDyn rem'.2) d
           = PathSample.devStartTime (extractDyn rem.2) d := fun d => by
         unfold PathSample.devStartTime
-        change 10 * rem'.2 (.devStartG d) = 10 * rem.2 (.devStartG d)
+        change (1 / 4 : ℝ) * rem'.2 (.devStartG d) = (1 / 4 : ℝ) * rem.2 (.devStartG d)
         rw [h2eq (.devStartG d) (by simp)]
       have hreq : PathSample.requestAt (extractHyper (combineMacro mc rem').1)
             (extractDyn (combineMacro mc rem').2) dep r b
@@ -2621,8 +2621,14 @@ private theorem released_le_reaches [DecidableEq H] (θ : HyperPaths H R) (ω : 
   have h9 : 0 ≤ PathSample.pktJitter θ ω i j rel q := PathSample.pktJitter_nonneg θ ω i j rel q
   have h10 : 0 ≤ PathSample.rxJitter θ ω j (PathSample.arrivesAtRx θ ω dep i j s q) :=
     PathSample.rxJitter_nonneg θ ω j _
+  have hhol : 0 ≤ backlog (PathSample.macHolPaused θ ω i j) rel := backlog_nonneg _ _
+  have hbc : 0 ≤ PathSample.beaconWait θ ω i j
+      (rel + backlog (PathSample.macHolPaused θ ω i j) rel) :=
+    PathSample.beaconWait_nonneg θ ω i j _
   have hre : PathSample.reaches θ ω dep i j s q
-      = rel + PathSample.txNicBase θ ω i + PathSample.stormCouplingAt θ i lv * sb
+      = rel + backlog (PathSample.macHolPaused θ ω i j) rel
+        + PathSample.beaconWait θ ω i j (rel + backlog (PathSample.macHolPaused θ ω i j) rel)
+        + PathSample.txNicBase θ ω i + PathSample.stormCouplingAt θ i lv * sb
         + PathSample.channelCouplingAt θ i j rel ct * chb
         + PathSample.txJitter θ ω i lv + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
         + PathSample.dynBaseDelay θ ω i j rel ct
@@ -5768,7 +5774,8 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
     have hst : PathSample.devStartTime (extractDyn rem'.2) (dep.device r)
         = PathSample.devStartTime (extractDyn rem.2) (dep.device r) := by
       unfold PathSample.devStartTime
-      change 10 * rem'.2 (.devStartG (dep.device r)) = 10 * rem.2 (.devStartG (dep.device r))
+      change (1 / 4 : ℝ) * rem'.2 (.devStartG (dep.device r))
+        = (1 / 4 : ℝ) * rem.2 (.devStartG (dep.device r))
       rw [hD _ (fun _ _ => by simp)]
     dsimp only [tm]
     unfold PathSample.outAt PathSample.devTimeOf

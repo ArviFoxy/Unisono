@@ -368,7 +368,7 @@ private theorem lipOut_longRun_le_i (dep : Deployment H R)
       refine (hm_lip.comp measurable_fst).mul (measurable_const.mul
         (Finset.measurable_sum Finset.univ fun r _ => ?_))
       change Measurable fun p : UnifiedSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-        + max 0 (-(10 * p.2 (.devStartG (dep.device r))))) + 1)
+        + max 0 (-((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r))))) + 1)
       fun_prop
     calc ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))
             * (unifiedWorld dep p).accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) ((N : ℝ) + 1)
@@ -389,7 +389,7 @@ private theorem lipOut_longRun_le_i (dep : Deployment H R)
             rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
               lintegral_finsetSum _ fun r _ => by
                 change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-                  + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+                  + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
                 fun_prop]
             have hper : ∀ r : Fin R,
                 ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (((N : ℝ) + 1)

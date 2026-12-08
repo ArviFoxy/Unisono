@@ -433,7 +433,7 @@ private theorem cs_lintegral_max_sub_devStartTime_ge (d : Fin R) (t : Time) :
     (measurePreserving_eval_infinitePi dynCoordLaw (.devStartG d)).map_eq
   have hsymm : Measure.map (fun g : ℝ => -g) (gaussianReal 0 1) = gaussianReal 0 1 := by
     rw [gaussianReal_map_neg, neg_zero]
-  set f : ℝ → ℝ≥0∞ := fun g => ENNReal.ofReal (max 0 (t - 10 * g))
+  set f : ℝ → ℝ≥0∞ := fun g => ENNReal.ofReal (max 0 (t - (1 / 4) * g))
   have hf_m : Measurable f := by unfold f; fun_prop
   have hmap : ∫⁻ ω : DynSpace H R,
         ENNReal.ofReal (max 0 (t - PathSample.devStartTime (extractDyn ω) d)) ∂dynMeasure
@@ -448,8 +448,8 @@ private theorem cs_lintegral_max_sub_devStartTime_ge (d : Fin R) (t : Time) :
     dsimp only [f]
     rw [← ENNReal.ofReal_add (le_max_left _ _) (le_max_left _ _)]
     refine ENNReal.ofReal_le_ofReal ?_
-    have h1 : t - 10 * g ≤ max 0 (t - 10 * g) := le_max_right _ _
-    have h2 : t - 10 * (-g) ≤ max 0 (t - 10 * (-g)) := le_max_right _ _
+    have h1 : t - (1 / 4) * g ≤ max 0 (t - (1 / 4) * g) := le_max_right _ _
+    have h2 : t - (1 / 4) * (-g) ≤ max 0 (t - (1 / 4) * (-g)) := le_max_right _ _
     linarith
   have h2 : ENNReal.ofReal 2 * ENNReal.ofReal t
       ≤ ENNReal.ofReal 2 * ∫⁻ g : ℝ, f g ∂(gaussianReal 0 1) := by
@@ -617,7 +617,7 @@ theorem unified_cond_silence_restartExpectedCost_ge (dep : Deployment H R) (look
         lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
         cs_lintegral_finsetSum Finset.univ fun r _ => by
           change Measurable fun ω : DynSpace H R =>
-            ENNReal.ofReal (ρ * max 0 (t - 10 * ω (.devStartG (dep.device r))))
+            ENNReal.ofReal (ρ * max 0 (t - (1 / 4 : ℝ) * ω (.devStartG (dep.device r))))
           fun_prop]
       have hper : ∀ r : Fin R,
           ENNReal.ofReal ρ * ENNReal.ofReal t

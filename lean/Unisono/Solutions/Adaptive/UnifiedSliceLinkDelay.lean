@@ -1288,12 +1288,18 @@ their upper bounds, every packet sent at `s ∈ [t₀, t₀ + W]` is observed wi
 `+ D_dyn + J_pkt + D_mac` of `s`. -/
 theorem observed_sub_le_of_good [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (s : Time) (pkt : ℕ)
-    {B_L J_tx J_rx J_own D_dyn J_pkt D_mac : ℝ}
+    {B_L B_hol B_bc J_tx J_rx J_own D_dyn J_pkt D_mac : ℝ}
     (h_hp_i : backlog (PathSample.hostPaused θ ω i) s = 0)
     (h_sb : backlog (PathSample.mediumStorm θ ω i) s = 0)
     (h_ch : backlog (PathSample.channelStorm θ ω)
       (s + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender) = 0)
     (h_lp : backlog (PathSample.linkPaused θ ω i j) s ≤ B_L)
+    (h_hol : backlog (PathSample.macHolPaused θ ω i j)
+      (s + backlog (PathSample.linkPaused θ ω i j) s) ≤ B_hol)
+    (h_bc : PathSample.beaconWait θ ω i j
+      ((s + backlog (PathSample.linkPaused θ ω i j) s)
+        + backlog (PathSample.macHolPaused θ ω i j)
+            (s + backlog (PathSample.linkPaused θ ω i j) s)) ≤ B_bc)
     (h_tx : PathSample.txJitter θ ω i s ≤ J_tx)
     (h_own : PathSample.ownJitter θ ω i j (s + backlog (PathSample.linkPaused θ ω i j) s) ≤ J_own)
     (h_dyn : PathSample.dynBaseDelay θ ω i j
@@ -1309,7 +1315,7 @@ theorem observed_sub_le_of_good [DecidableEq H] (dep : Deployment H R)
     (h_hp_j : backlog (PathSample.hostPaused θ ω j)
       (PathSample.reaches θ ω dep i j s pkt) = 0) :
     PathSample.observed θ ω dep i j s pkt - s
-      ≤ B_L + (1 / 2 : ℝ) * PathSample.hostNicScale θ i
+      ≤ B_L + B_hol + B_bc + (1 / 2 : ℝ) * PathSample.hostNicScale θ i
         + (1 / 2 : ℝ) * PathSample.hostNicScale θ j
         + PathSample.baseRtt θ i j + J_tx + J_rx + J_own + D_dyn + J_pkt + D_mac := by
   have hlv : PathSample.leaves θ ω i s = s := by
@@ -1320,7 +1326,7 @@ theorem observed_sub_le_of_good [DecidableEq H] (dep : Deployment H R)
       = s + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender := by
     unfold PathSample.channelTime; rw [hlv]
   have harr : PathSample.arrivesAtRx θ ω dep i j s pkt - s
-      ≤ B_L + (1 / 2 : ℝ) * PathSample.hostNicScale θ i + PathSample.baseRtt θ i j
+      ≤ B_L + B_hol + B_bc + (1 / 2 : ℝ) * PathSample.hostNicScale θ i + PathSample.baseRtt θ i j
         + J_tx + J_own + D_dyn + J_pkt + D_mac := by
     unfold PathSample.arrivesAtRx
     dsimp only

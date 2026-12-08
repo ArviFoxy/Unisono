@@ -292,7 +292,7 @@ theorem lintegral_neg_devStartTime_le (d : Fin R) :
       max 0 (-PathSample.devStartTime (extractDyn ω) d)
         ≤ 10 * (1 + (ω (.devStartG d)) ^ 2) / 2 := by
     intro ω
-    change max 0 (-(10 * ω (.devStartG d))) ≤ _
+    change max 0 (-((1 / 4 : ℝ) * ω (.devStartG d))) ≤ _
     refine max_le (by positivity) ?_
     nlinarith [sq_nonneg (ω (.devStartG d) + 1)]
   have hm : Measurable fun g : ℝ => ENNReal.ofReal (10 * (1 + g ^ 2) / 2) := by fun_prop
@@ -435,7 +435,7 @@ theorem unifiedWorld_accruedOutputs_roughness_lintegral_le [DecidableEq H]
           + 1) := fun r => by
       change Measurable fun ω : DynSpace H R =>
         ENNReal.ofReal cr * ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate
-          * ((N : ℝ) + 1 + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+          * ((N : ℝ) + 1 + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
       fun_prop
     have hr_int : ∀ r : Fin R,
         ∫⁻ ω : DynSpace H R, ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate

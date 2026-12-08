@@ -1393,9 +1393,12 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
                   h (tOf b q))))
                 + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
                   x 2 (tOf b q)))).card ≤ k_out
-          ∧ ∀ b ∈ S,
+          ∧ (∀ b ∈ S,
               backlog (hostPausedRaw (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2) h)
-                (qOf b q) = 0}
+                (qOf b q) = 0)
+          ∧ (∀ b ∈ S,
+              backlog (PathSample.devBiasEp (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
+                dep x) (tOf b q) = 0)}
     ∫⁻ q, G.indicator (fun q => ENNReal.ofReal (M q ^ 2)) q ∂condMeasure
       ≤ ENNReal.ofReal (((N_w : ℝ) / ((m + 1 - k_out : ℕ) : ℝ))
           * ((21 / 20 : ℝ) * (6 / 10 ^ 8 : ℝ) + 21 * (qStep / 2) ^ 2)) := by
@@ -1418,7 +1421,7 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
   have hpt : ∀ q ∈ G, ENNReal.ofReal (M q ^ 2)
       ≤ ENNReal.ofReal ((1 / ((m + 1 - k_out : ℕ) : ℝ))
           * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2 + 21 * (qStep / 2) ^ 2)) :=
-    fun q ⟨hout, hp0⟩ => by
+    fun q ⟨hout, hp0, hdb0⟩ => by
     refine ENNReal.ofReal_le_ofReal ?_
     let f : ℕ → ℝ := fun b =>
       PathSample.devTotalReportErr (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
@@ -1451,7 +1454,10 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
               h (tOf b q))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
               x 2 (tOf b q))) := hnot
-      rw [ite_eq_right hnot', add_zero, sliceHyper_eq θ_s q]
+      have hbias0 : PathSample.devBiasStep (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
+          dep x (tOf b q) = 0 := by
+        unfold PathSample.devBiasStep; simp only [hdb0 b hbS, lt_self_iff_false, ↓reduceIte]
+      rw [ite_eq_right hnot', add_zero, hbias0, add_zero, sliceHyper_eq θ_s q]
       rfl
     have hmed := median_sq_le_of_nonoutlier_sq S f g (M q) m k_out (hM_lo q) (hM_hi q)
       ((Finset.card_le_card hneq_sub).trans hout)
@@ -1632,9 +1638,12 @@ theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : 
                   h (tOf b q))))
                 + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
                   x 2 (tOf b q)))).card ≤ 54
-          ∧ ∀ b ∈ S,
+          ∧ (∀ b ∈ S,
               backlog (hostPausedRaw (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2) h)
-                (qOf b q) = 0}
+                (qOf b q) = 0)
+          ∧ (∀ b ∈ S,
+              backlog (PathSample.devBiasEp (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
+                dep x) (tOf b q) = 0)}
     ∫⁻ q, G.indicator (fun q => ENNReal.ofReal (M q ^ 2)) q ∂condMeasure
       ≤ ENNReal.ofReal ((131 / 11 : ℝ) * ((21 / 20 : ℝ) * (6 / 10 ^ 8 : ℝ)
           + 21 * (qStep / 2) ^ 2)) := by

@@ -100,7 +100,7 @@ private theorem lintegral_neg_devStartTime_unified (d : Fin R) :
     have hds : Measurable fun p : UnifiedSpace H R =>
         PathSample.devStartTime (extractDyn p.2) d := by
       have : (fun p : UnifiedSpace H R => PathSample.devStartTime (extractDyn p.2) d)
-          = fun p => 10 * (p.2 (.devStartG d) : ℝ) := funext fun _ => rfl
+          = fun p => (1 / 4 : ℝ) * (p.2 (.devStartG d) : ℝ) := funext fun _ => rfl
       rw [this]
       exact measurable_const.mul ((measurable_pi_apply (DynCoord.devStartG d)).comp measurable_snd)
     exact ENNReal.measurable_ofReal.comp (measurable_const.max hds.neg)
@@ -353,7 +353,7 @@ private theorem expected_muted_speaker_le [DecidableEq H] {dep : Deployment H R}
     have hds : Measurable fun p : UnifiedSpace H R =>
         PathSample.devStartTime (extractDyn p.2) (dep.device r) := by
       have : (fun p : UnifiedSpace H R => PathSample.devStartTime (extractDyn p.2) (dep.device r))
-          = fun p => 10 * (p.2 (.devStartG (dep.device r)) : ℝ) := funext fun _ => rfl
+          = fun p => (1 / 4 : ℝ) * (p.2 (.devStartG (dep.device r)) : ℝ) := funext fun _ => rfl
       rw [this]
       exact measurable_const.mul
         ((measurable_pi_apply (DynCoord.devStartG (dep.device r))).comp measurable_snd)

@@ -336,9 +336,12 @@ theorem localQuiet_devReport_median_sq_le (dep : Deployment Unit 1) (x : Option 
                   h (tOf b q))))
                 + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
                   x 2 (tOf b q)))).card ≤ 54
-          ∧ ∀ b ∈ S,
+          ∧ (∀ b ∈ S,
               backlog (hostPausedRaw (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2) h)
-                (qOf b q) = 0}
+                (qOf b q) = 0)
+          ∧ (∀ b ∈ S,
+              backlog (PathSample.devBiasEp (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
+                dep x) (tOf b q) = 0)}
     ∫⁻ q, G.indicator (fun q => ENNReal.ofReal (M q ^ 2)) q ∂condMeasure
       ≤ ENNReal.ofReal (76 / 10 ^ 8 : ℝ) := by
   obtain ⟨hq, _, _, _⟩ := localQuietStaticBox_envelopes hθ dep
@@ -680,7 +683,7 @@ theorem hybridPeerQuiet_star_floor_numeric {Msg : Type} (dep : Deployment (Fin 3
   have hexp1 : (999 / 1000 : ℝ) ≤ Real.exp (-maxClockLogRate) := by
     unfold maxClockLogRate; linarith [Real.add_one_le_exp (-(5 / 10000 : ℝ))]
   have hden2 : 6 * ((10 ^ 9 : ℝ) + 1) / (10 ^ 6 * (dep.rate * Real.exp (-maxClockLogRate)))
-      ≤ 8 * (84000 / 4 ^ 2 + 1 / 200) := by
+      ≤ 8 * (84000 / 4 ^ 2 + 5) := by
     have hprod : (999 / 10 : ℝ) ≤ dep.rate * Real.exp (-maxClockLogRate) := by
       have := mul_le_mul hr100 hexp1 (by norm_num) (by linarith)
       linarith

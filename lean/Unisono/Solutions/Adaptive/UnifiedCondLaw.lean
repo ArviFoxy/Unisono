@@ -666,21 +666,9 @@ private theorem det_accruedFrames_targetSq_le [DecidableEq H] (dep : Deployment 
             + (7 / 20)
               * θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t))) := by
         unfold PathSample.targetLatencyAt PathSample.logNorm
-        rw [← Real.exp_add]
         refine Real.exp_le_exp.mpr ?_
-        have hgp : |PathSample.targetGP (extractHyper θ) t| ≤ 1 := by
-          unfold PathSample.targetGP
-          exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t
-        have hs0 := sigmoid_pos (extractHyper θ (.targetRegimeParam 1
-          (PathSample.targetRegime (extractHyper θ) t)))
-        have hs1 := sigmoid_lt_one (extractHyper θ (.targetRegimeParam 1
-          (PathSample.targetRegime (extractHyper θ) t)))
-        have h1 := (abs_le.mp hgp).2
-        have hmul : (1 / 2 : ℝ) * sigmoid (extractHyper θ (.targetRegimeParam 1
-              (PathSample.targetRegime (extractHyper θ) t)))
-            * PathSample.targetGP (extractHyper θ) t ≤ 1 / 2 := by nlinarith
-        change Real.log (1 / 20) + 7 / 20 * θ (.targetRegimeParam 0
-            (PathSample.targetRegime (extractHyper θ) t)) + _ ≤ _
+        change Real.log (1 / 20) + (7 / 20) * θ (.targetRegimeParam 0
+            (PathSample.targetRegime (extractHyper θ) t)) ≤ _
         linarith
       have hsq : (w.target n) ^ 2 ≤ targetSqAtRegime (fun x => θ x.1) m := by
         have hpos := PathSample.targetLatencyAt_pos (extractHyper θ) t
@@ -1798,7 +1786,7 @@ private theorem cond_longRun_outputs_le (dep : Deployment H R) (θ : HyperSpace 
               rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
                 lintegral_finsetSum _ fun r _ => by
                   change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-                    + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+                    + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
                   fun_prop]
       _ ≤ (R : ℝ≥0∞)⁻¹ * ∑ _r : Fin R,
             (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1)) := by

@@ -2201,17 +2201,7 @@ private theorem continuous_chGP (p : UnifiedSpace H R) :
     Continuous (PathSample.chGP (hyp p)) :=
   (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
 
-private theorem measurable_targetGP {β : Type*} [MeasurableSpace β]
-    {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
-    Measurable fun x => PathSample.targetGP (hyp (q x)) (t x) := by
-  unfold PathSample.targetGP
-  exact measurable_scaledBand_comp measurable_const
-    ((measurable_logNorm measurable_const measurable_const
-      (measurable_rawH .targetModTimeG)).comp hq)
-    ht (measurable_gp_eval ((measurable_rawH .targetModGP).comp (hq.comp measurable_fst))
-      measurable_snd)
-
-/-! ### All six regime-switched GP-modulated Cox episode processes -/
+/-! ### All regime-switched GP-modulated Cox episode processes -/
 
 private theorem measurable_hostBlockLoad (h : H) (m : ℤ) (k : Fin 2) :
     Measurable fun q : UnifiedSpace H R × Time => PathSample.hostBlockLoad (hyp q.1) h m q.2 k := by
@@ -2551,6 +2541,167 @@ private theorem measurable_channelStorm :
     (fun _ _ _ => (mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le).trans (by norm_num))
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
+
+private theorem measurable_macHolPaused (i j : H) :
+    Measurable (fun p : UnifiedSpace H R => PathSample.macHolPaused (hyp p) (dyn p) i j)
+    ∧ ∀ (p : UnifiedSpace H R) (t : Time),
+        ContinuousWithinAt (PathSample.macHolPaused (hyp p) (dyn p) i j) (Set.Ici t) t := by
+  have hpt : ∀ p : UnifiedSpace H R, PathSample.macHolPaused (hyp p) (dyn p) i j
+      = switchedCox (hyp p (.swLinkCells i j)) (PathSample.linkSwRate (hyp p) i j)
+          (fun m _ => (1 / 2 : ℝ) * PathSample.macHolLoad (hyp p) i j m
+            / ((1 / 2) * PathSample.macHolMean (hyp p) i j m
+              + (1 - 1 / 2) * PathSample.macHolMean (hyp p) i j m))
+          (fun m _ => (1 - 1 / 2 : ℝ) * PathSample.macHolLoad (hyp p) i j m
+            / ((1 / 2) * PathSample.macHolMean (hyp p) i j m
+              + (1 - 1 / 2) * PathSample.macHolMean (hyp p) i j m))
+          (PathSample.macHolMean (hyp p) i j) (PathSample.macHolMean (hyp p) i j)
+          (fun m => dyn p (.macHolCells i j 0 m)) (fun m => dyn p (.macHolCells i j 1 m)) := by
+    intro p; unfold PathSample.macHolPaused; dsimp only
+    have hr1 : (fun m (_ : Time) => PathSample.macHolLoad (hyp p) i j m
+          / (2 * PathSample.macHolMean (hyp p) i j m))
+        = fun m _ => (1 / 2 : ℝ) * PathSample.macHolLoad (hyp p) i j m
+            / ((1 / 2) * PathSample.macHolMean (hyp p) i j m
+              + (1 - 1 / 2) * PathSample.macHolMean (hyp p) i j m) := by funext m _; ring
+    have hr2 : (fun m (_ : Time) => PathSample.macHolLoad (hyp p) i j m
+          / (2 * PathSample.macHolMean (hyp p) i j m))
+        = fun m _ => (1 - 1 / 2 : ℝ) * PathSample.macHolLoad (hyp p) i j m
+            / ((1 / 2) * PathSample.macHolMean (hyp p) i j m
+              + (1 - 1 / 2) * PathSample.macHolMean (hyp p) i j m) := by funext m _; ring
+    exact congrArg (fun f => switchedCox _ _ f _ _ _ _ _) hr1 |>.trans
+      (congrArg (fun f => switchedCox _ _ _ f _ _ _ _) hr2)
+  simp_rw [hpt]
+  have hm_load : ∀ m : ℤ, Measurable fun q : UnifiedSpace H R × Time =>
+      PathSample.macHolLoad (hyp q.1) i j m := fun m => by
+    unfold PathSample.macHolLoad
+    exact (measurable_const.mul (measurable_sigmoid.comp
+      ((measurable_const.add (measurable_const.mul (measurable_xiPairNet i j))).add
+        (measurable_const.mul (measurable_rawH (.linkMacHolParam i j 0 m)))))).comp measurable_fst
+  have hm_mean : ∀ m : ℤ, Measurable fun p : UnifiedSpace H R =>
+      PathSample.macHolMean (hyp p) i j m := fun m => by
+    unfold PathSample.macHolMean
+    exact measurable_logNorm measurable_const measurable_const
+      (measurable_rawH (.linkMacHolParam i j 1 m))
+  exact measurable_switchedCox_twoPhase
+    (load := fun p m _ => PathSample.macHolLoad (hyp p) i j m)
+    (w := fun _ _ => (1 / 2 : ℝ))
+    (measurable_rawH (.swLinkCells i j)) (measurable_linkSwRate i j)
+    hm_load (fun _ => measurable_const) hm_mean hm_mean
+    (fun m => measurable_rawD (.macHolCells i j 0 m))
+    (fun m => measurable_rawD (.macHolCells i j 1 m))
+    (fun _ => (PathSample.logNorm_pos _ _ _).le)
+    (fun _ _ => continuous_const)
+    (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le).trans (by norm_num))
+    (fun _ _ => by norm_num) (fun _ _ => by norm_num)
+    (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
+
+private theorem measurable_devBiasEp (dep : Deployment H R) (x : Option (Fin R)) :
+    Measurable (fun p : UnifiedSpace H R => PathSample.devBiasEp (hyp p) (dyn p) dep x)
+    ∧ ∀ (p : UnifiedSpace H R) (t : Time),
+        ContinuousWithinAt (PathSample.devBiasEp (hyp p) (dyn p) dep x) (Set.Ici t) t := by
+  set h := PathSample.devHost dep x
+  have hpt : ∀ p : UnifiedSpace H R, PathSample.devBiasEp (hyp p) (dyn p) dep x
+      = switchedCox (hyp p (.swHostCells h)) (PathSample.hostSwRate (hyp p) h)
+          (fun m _ => (1 / 2 : ℝ) * PathSample.devBiasLoad (hyp p) dep x m
+            / ((1 / 2) * PathSample.devBiasMean (hyp p) x m
+              + (1 - 1 / 2) * PathSample.devBiasMean (hyp p) x m))
+          (fun m _ => (1 - 1 / 2 : ℝ) * PathSample.devBiasLoad (hyp p) dep x m
+            / ((1 / 2) * PathSample.devBiasMean (hyp p) x m
+              + (1 - 1 / 2) * PathSample.devBiasMean (hyp p) x m))
+          (PathSample.devBiasMean (hyp p) x) (PathSample.devBiasMean (hyp p) x)
+          (fun m => dyn p (.devBiasCells x 0 m)) (fun m => dyn p (.devBiasCells x 1 m)) := by
+    intro p; unfold PathSample.devBiasEp; dsimp only
+    have hr1 : (fun m (_ : Time) => PathSample.devBiasLoad (hyp p) dep x m
+          / (2 * PathSample.devBiasMean (hyp p) x m))
+        = fun m _ => (1 / 2 : ℝ) * PathSample.devBiasLoad (hyp p) dep x m
+            / ((1 / 2) * PathSample.devBiasMean (hyp p) x m
+              + (1 - 1 / 2) * PathSample.devBiasMean (hyp p) x m) := by funext m _; ring
+    have hr2 : (fun m (_ : Time) => PathSample.devBiasLoad (hyp p) dep x m
+          / (2 * PathSample.devBiasMean (hyp p) x m))
+        = fun m _ => (1 - 1 / 2 : ℝ) * PathSample.devBiasLoad (hyp p) dep x m
+            / ((1 / 2) * PathSample.devBiasMean (hyp p) x m
+              + (1 - 1 / 2) * PathSample.devBiasMean (hyp p) x m) := by funext m _; ring
+    exact congrArg (fun f => switchedCox _ _ f _ _ _ _ _) hr1 |>.trans
+      (congrArg (fun f => switchedCox _ _ _ f _ _ _ _) hr2)
+  simp_rw [hpt]
+  have hm_load : ∀ m : ℤ, Measurable fun q : UnifiedSpace H R × Time =>
+      PathSample.devBiasLoad (hyp q.1) dep x m := fun m => by
+    unfold PathSample.devBiasLoad
+    exact (measurable_const.mul (measurable_sigmoid.comp
+      ((measurable_const.add (measurable_const.mul (measurable_xiOs h))).add
+        (measurable_const.mul (measurable_rawH (.devBiasParam x 0 m)))))).comp measurable_fst
+  have hm_mean : ∀ m : ℤ, Measurable fun p : UnifiedSpace H R =>
+      PathSample.devBiasMean (hyp p) x m := fun m => by
+    unfold PathSample.devBiasMean
+    exact measurable_logNorm measurable_const measurable_const
+      (measurable_rawH (.devBiasParam x 1 m))
+  exact measurable_switchedCox_twoPhase
+    (load := fun p m _ => PathSample.devBiasLoad (hyp p) dep x m)
+    (w := fun _ _ => (1 / 2 : ℝ))
+    (measurable_rawH (.swHostCells h)) (measurable_hostSwRate h)
+    hm_load (fun _ => measurable_const) hm_mean hm_mean
+    (fun m => measurable_rawD (.devBiasCells x 0 m))
+    (fun m => measurable_rawD (.devBiasCells x 1 m))
+    (fun _ => (PathSample.logNorm_pos _ _ _).le)
+    (fun _ _ => continuous_const)
+    (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le).trans (by norm_num))
+    (fun _ _ => by norm_num) (fun _ _ => by norm_num)
+    (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
+
+private theorem measurable_backlog_macHolPaused {β : Type*} [MeasurableSpace β] (i j : H)
+    {q : β → UnifiedSpace H R} {τ : β → Time} (hq : Measurable q) (hτ : Measurable τ) :
+    Measurable fun x => backlog (PathSample.macHolPaused (hyp (q x)) (dyn (q x)) i j) (τ x) :=
+  measurable_backlog_of_pair (measurable_macHolPaused i j) (fun _ => switchedCox_tame ..)
+    (fun _ => switchedCox_monotone ..) hq hτ
+
+private theorem measurable_backlog_devBiasEp {β : Type*} [MeasurableSpace β]
+    (dep : Deployment H R) (d : Option (Fin R))
+    {q : β → UnifiedSpace H R} {τ : β → Time} (hq : Measurable q) (hτ : Measurable τ) :
+    Measurable fun x => backlog (PathSample.devBiasEp (hyp (q x)) (dyn (q x)) dep d) (τ x) :=
+  measurable_backlog_of_pair (measurable_devBiasEp dep d) (fun _ => switchedCox_tame ..)
+    (fun _ => switchedCox_monotone ..) hq hτ
+
+private theorem measurable_beaconWait {β : Type*} [MeasurableSpace β] (i j : H)
+    {q : β → UnifiedSpace H R} {τ : β → Time} (hq : Measurable q) (hτ : Measurable τ) :
+    Measurable fun x => PathSample.beaconWait (hyp (q x)) (dyn (q x)) i j (τ x) := by
+  unfold PathSample.beaconWait PathSample.beaconPeriod PathSample.beaconAmp
+  have hT : Measurable fun x =>
+      PathSample.logNorm (Real.log (1 / 10)) (1 / 5) (hyp (q x) (.linkBeaconPerG i j)) :=
+    (measurable_logNorm measurable_const measurable_const
+      (measurable_rawH (.linkBeaconPerG i j))).comp hq
+  have hm := measurable_linkRegime i j hq hτ
+  have hamp : Measurable fun x => (9 / 10 : ℝ) * sigmoid (-12 + 4 * PathSample.xiPairNet (hyp (q x))
+      i j + (2 / 5) * hyp (q x) (.linkBeaconAmpParam i j (PathSample.linkRegime (hyp (q x)) i j
+        (τ x)))) :=
+    measurable_const.mul (measurable_sigmoid.comp
+      ((measurable_const.add (measurable_const.mul ((measurable_xiPairNet i j).comp hq))).add
+        (measurable_const.mul (measurable_int_lookup
+          (fun m => (measurable_rawH (.linkBeaconAmpParam i j m)).comp hq) hm))))
+  exact (hamp.mul hT).mul (measurable_const.sub (measurable_fract.comp
+    ((hτ.div hT).add ((measurable_rawD (.linkBeaconPhaseU i j)).comp hq))))
+
+private theorem measurable_devBiasStep (dep : Deployment H R) (x : Option (Fin R))
+    {t : UnifiedSpace H R → Time} (ht : Measurable t) :
+    Measurable fun p : UnifiedSpace H R =>
+      PathSample.devBiasStep (hyp p) (dyn p) dep x (t p) := by
+  unfold PathSample.devBiasStep
+  let h := PathSample.devHost dep x
+  have hm := measurable_hostRegime h measurable_id ht
+  have hamp : Measurable fun p : UnifiedSpace H R =>
+      PathSample.logNorm (Real.log (1 / 20)) (1 / 2)
+        (hyp p (.devBiasParam x 2 (PathSample.hostRegime (hyp p) h (t p)))) :=
+    measurable_logNorm measurable_const measurable_const
+      (measurable_int_lookup (fun m => measurable_rawH (.devBiasParam x 2 m)) hm)
+  have hsgn : Measurable fun p : UnifiedSpace H R =>
+      if 0 ≤ hyp p (.devBiasParam x 3 (PathSample.hostRegime (hyp p) h (t p))) then (1 : ℝ)
+      else -1 :=
+    Measurable.ite (measurableSet_le measurable_const
+      (measurable_int_lookup (fun m => measurable_rawH (.devBiasParam x 3 m)) hm))
+      measurable_const measurable_const
+  exact Measurable.ite
+    (measurableSet_lt measurable_const (measurable_backlog_devBiasEp dep x measurable_id ht))
+    (hsgn.mul hamp) measurable_const
 
 private theorem measurable_backlog_hostPaused {β : Type*} [MeasurableSpace β] (h : H)
     {q : β → UnifiedSpace H R} {τ : β → Time} (hq : Measurable q) (hτ : Measurable τ) :
@@ -2901,7 +3052,21 @@ private theorem measurable_arrivesAtRx_fixed [DecidableEq H] (dep : Deployment H
       (measurable_stormJitterFactorAt i measurable_fst hlv) measurable_const)).add
       (Measurable.ite (measurableSet_lt measurable_const hchb)
         (measurable_channelJitterFactorAt i j measurable_fst hrel hct) measurable_const)
-  exact ((((((((hrel.add ((measurable_txNicBase i).comp measurable_fst)).add
+  have hhol : Measurable fun x : UnifiedSpace H R × Time =>
+      PathSample.released (hyp x.1) (dyn x.1) i j x.2
+        + backlog (PathSample.macHolPaused (hyp x.1) (dyn x.1) i j)
+            (PathSample.released (hyp x.1) (dyn x.1) i j x.2) :=
+    hrel.add (measurable_backlog_macHolPaused i j measurable_fst hrel)
+  have htx : Measurable fun x : UnifiedSpace H R × Time =>
+      (PathSample.released (hyp x.1) (dyn x.1) i j x.2
+        + backlog (PathSample.macHolPaused (hyp x.1) (dyn x.1) i j)
+            (PathSample.released (hyp x.1) (dyn x.1) i j x.2))
+        + PathSample.beaconWait (hyp x.1) (dyn x.1) i j
+            (PathSample.released (hyp x.1) (dyn x.1) i j x.2
+              + backlog (PathSample.macHolPaused (hyp x.1) (dyn x.1) i j)
+                  (PathSample.released (hyp x.1) (dyn x.1) i j x.2)) :=
+    hhol.add (measurable_beaconWait i j measurable_fst hhol)
+  exact ((((((((htx.add ((measurable_txNicBase i).comp measurable_fst)).add
     ((measurable_stormCouplingAt i measurable_fst hlv).mul hsb)).add
     ((measurable_channelCouplingAt i j measurable_fst hrel hct).mul hchb)).add
     (measurable_txJitter i measurable_fst hlv)).add
@@ -2978,7 +3143,7 @@ private theorem measurable_devTotalReportErr (dep : Deployment H R) (x : Option 
   unfold PathSample.devTotalReportErr
   let h := PathSample.devHost dep x
   have hm := measurable_hostRegime h measurable_id ht
-  refine Measurable.add (Measurable.add (Measurable.add ?_ ?_) ?_) ?_
+  refine Measurable.add (Measurable.add (Measurable.add (Measurable.add ?_ ?_) ?_) ?_) ?_
   · refine ((measurable_logNorm measurable_const measurable_const
       (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x 2 m)) hm)).mul
       (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
@@ -3009,16 +3174,14 @@ private theorem measurable_devTotalReportErr (dep : Deployment H R) (x : Option 
       (measurable_real_tanh.comp
         (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x 7 m)) hm))).mul
       (measurable_backlog_hostPaused h measurable_id hq)
+  · exact measurable_devBiasStep dep x ht
 
 private theorem measurable_targetLatencyAt {t : UnifiedSpace H R → Time} (ht : Measurable t) :
     Measurable fun p : UnifiedSpace H R => PathSample.targetLatencyAt (hyp p) (t p) := by
   unfold PathSample.targetLatencyAt
   have hm := measurable_targetRegime measurable_id ht
-  refine (measurable_logNorm measurable_const measurable_const
-    (measurable_int_lookup (fun m => measurable_rawH (.targetRegimeParam 0 m)) hm)).mul
-    (Real.measurable_exp.comp ((measurable_const.mul (measurable_sigmoid.comp
-      (measurable_int_lookup (fun m => measurable_rawH (.targetRegimeParam 1 m)) hm))).mul
-      (measurable_targetGP measurable_id ht)))
+  exact measurable_logNorm measurable_const measurable_const
+    (measurable_int_lookup (fun m => measurable_rawH (.targetRegimeParam 0 m)) hm)
 
 /-- **Every primitive observable of `unifiedWorld dep` is everywhere Borel measurable on
 `UnifiedSpace H R`.** -/

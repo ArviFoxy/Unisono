@@ -344,26 +344,14 @@ theorem condMeasure_targetLatency_interval_gt_sw_le (θ_s : StaticHyperSpace H R
     have hz_le : q.1 (param m) ≤ z₀ := hnot m hm_mem
     have hlat_le : PathSample.targetLatencyAt (extractHyper (assembleRaw θ_s q).1) t ≤ L_hi := by
       rw [sliceHyper_eq θ_s q]
-      unfold PathSample.targetLatencyAt PathSample.logNorm
-      dsimp only
-      rw [Real.exp_add, Real.exp_log (by norm_num), mul_assoc, ← Real.exp_add]
-      have hgp : |PathSample.targetGP (sliceHyper θ_s q.1) t| ≤ 1 := by
-        unfold PathSample.targetGP
-        exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t
-      have hs0 := sigmoid_pos (sliceHyper θ_s q.1 (.targetRegimeParam 1 m))
-      have hs1 := sigmoid_lt_one (sliceHyper θ_s q.1 (.targetRegimeParam 1 m))
-      have h1 := (abs_le.mp hgp).2
-      have hmul : (1 / 2 : ℝ) * sigmoid (sliceHyper θ_s q.1 (.targetRegimeParam 1 m))
-          * PathSample.targetGP (sliceHyper θ_s q.1) t ≤ 1 / 2 := by nlinarith
-      have harg : (7 / 20 : ℝ) * sliceHyper θ_s q.1 (.targetRegimeParam 0 m)
-          + (1 / 2 : ℝ) * sigmoid (sliceHyper θ_s q.1 (.targetRegimeParam 1 m))
-            * PathSample.targetGP (sliceHyper θ_s q.1) t
-          ≤ (7 / 20 : ℝ) * z₀ + 1 / 2 := by
-        have hparam : sliceHyper θ_s q.1 (.targetRegimeParam 0 m) = q.1 (param m) := rfl
-        linarith
+      unfold PathSample.targetLatencyAt PathSample.logNorm; dsimp only
+      rw [Real.exp_add, Real.exp_log (by norm_num)]
       have hmeq2 : PathSample.targetRegime (sliceHyper θ_s q.1) t = m := by
         dsimp only [m]; rw [sliceHyper_eq θ_s q]
       rw [hmeq2]
+      have hparam : sliceHyper θ_s q.1 (.targetRegimeParam 0 m) = q.1 (param m) := rfl
+      have harg : (7 / 20 : ℝ) * sliceHyper θ_s q.1 (.targetRegimeParam 0 m)
+          ≤ (7 / 20 : ℝ) * z₀ + 1 / 2 := by linarith
       exact (mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr harg) (by norm_num)).trans hL
     linarith
   calc condMeasure _ ≤ condMeasure (B ×ˢ Set.univ) := measure_mono hsub

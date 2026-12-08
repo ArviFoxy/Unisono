@@ -387,9 +387,17 @@ theorem unifiedWorld_reaches_ge_min [DecidableEq H] (θ : HyperPaths H R) (ω : 
   have h9 : 0 ≤ PathSample.pktJitter θ ω i j rel q := PathSample.pktJitter_nonneg θ ω i j rel q
   have h10 : 0 ≤ PathSample.rxJitter θ ω j (PathSample.arrivesAtRx θ ω dep i j s q) :=
     PathSample.rxJitter_nonneg θ ω j _
+  have hhol : 0 ≤ GenerativeWorld.backlog (PathSample.macHolPaused θ ω i j) rel :=
+    backlog_nonneg _ _
+  have hbc : 0 ≤ PathSample.beaconWait θ ω i j
+      (rel + GenerativeWorld.backlog (PathSample.macHolPaused θ ω i j) rel) :=
+    PathSample.beaconWait_nonneg θ ω i j _
   have hre : PathSample.reaches θ ω dep i j s q
       = s + GenerativeWorld.backlog (PathSample.hostPaused θ ω i) s
         + GenerativeWorld.backlog (PathSample.linkPaused θ ω i j) lv
+        + GenerativeWorld.backlog (PathSample.macHolPaused θ ω i j) rel
+        + PathSample.beaconWait θ ω i j
+            (rel + GenerativeWorld.backlog (PathSample.macHolPaused θ ω i j) rel)
         + PathSample.txNicBase θ ω i
         + PathSample.stormCouplingAt θ i lv * sb
         + PathSample.channelCouplingAt θ i j rel ct * chb
@@ -1020,67 +1028,14 @@ theorem targetDriftLip_pos (θ : HyperPaths H R) (m : ℤ) : 0 < targetDriftLip 
 /-- **Within-regime smooth target-latency drift bound (`unifiedWorld_targetLatency_drift_le`):**
 whenever `targetRegime θ t₁ = targetRegime θ t₂`, the live target latency moves by at most
 `targetDriftLip θ (targetRegime θ t₁) * |t₂ - t₁|`. -/
-theorem unifiedWorld_targetLatency_drift_le (θ : HyperPaths H R) (ω : DynPaths H R)
-    (hreg : PathsRegular θ ω) {t₁ t₂ : Time}
+theorem unifiedWorld_targetLatency_drift_le (θ : HyperPaths H R) (_ω : DynPaths H R)
+    (_hreg : PathsRegular θ _ω) {t₁ t₂ : Time}
     (hsame : PathSample.targetRegime θ t₁ = PathSample.targetRegime θ t₂) :
     |PathSample.targetLatencyAt θ t₂ - PathSample.targetLatencyAt θ t₁|
       ≤ targetDriftLip θ (PathSample.targetRegime θ t₁) * |t₂ - t₁| := by
   unfold PathSample.targetLatencyAt
-  rw [← hsame]
-  set m := PathSample.targetRegime θ t₁
-  set base := PathSample.logNorm (Real.log (1 / 20)) (7 / 20) (θ (.targetRegimeParam 0 m))
-  set amp := (1 / 2) * sigmoid (θ (.targetRegimeParam 1 m))
-  set τ := PathSample.logNorm (Real.log 180) (3 / 5) (θ .targetModTimeG)
-  have hbase_pos : 0 < base := PathSample.logNorm_pos _ _ _
-  have hτ_pos : 0 < τ := PathSample.logNorm_pos _ _ _
-  have hamp_pos : 0 < amp := mul_pos (by norm_num) (sigmoid_pos _)
-  have hamp_lt : amp < 1 / 2 := by
-    dsimp only [amp]; linarith [sigmoid_lt_one (θ (.targetRegimeParam 1 m))]
-  have hgp_le : ∀ t, |PathSample.targetGP θ t| ≤ 1 := fun t => by
-    unfold PathSample.targetGP
-    exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t
-  have hgp_lip : |PathSample.targetGP θ t₂ - PathSample.targetGP θ t₁| ≤ (2 / τ) * |t₂ - t₁| := by
-    unfold PathSample.targetGP
-    have h := abs_scaledBand_sub_le zero_le_one hτ_pos hreg.targetMod_cont t₁ t₂
-    simpa [τ] using h
-  have harg_le : ∀ t, amp * PathSample.targetGP θ t ≤ 1 / 2 := fun t => by
-    have h1 := (abs_le.mp (hgp_le t)).2
-    nlinarith
-  -- MVT for `Real.exp` on `(-∞, 1/2]`: `|exp a - exp b| ≤ exp (1/2) * |a - b| ≤ 2 * |a - b|`.
-  have hexp_half : Real.exp (1 / 2 : ℝ) ≤ 2 := by
-    have hneg : 1 - (1 / 2 : ℝ) ≤ Real.exp (-(1 / 2 : ℝ)) := by
-      linarith [Real.add_one_le_exp (-(1 / 2 : ℝ))]
-    have hmul : Real.exp (1 / 2 : ℝ) * (1 / 2 : ℝ) ≤ 1 := by
-      calc Real.exp (1 / 2 : ℝ) * (1 / 2 : ℝ)
-          ≤ Real.exp (1 / 2 : ℝ) * Real.exp (-(1 / 2 : ℝ)) :=
-            mul_le_mul_of_nonneg_left (by linarith) (Real.exp_pos _).le
-        _ = 1 := by rw [← Real.exp_add]; simp
-    linarith
-  have hexp_lip : ∀ a b : ℝ, a ≤ 1 / 2 → b ≤ 1 / 2 →
-      |Real.exp a - Real.exp b| ≤ 2 * |a - b| := fun a b ha hb => by
-    have h := Convex.norm_image_sub_le_of_norm_hasDerivWithin_le
-      (f := Real.exp) (f' := Real.exp) (s := Set.Iic (1 / 2 : ℝ)) (C := 2)
-      (fun z _ => (Real.hasDerivAt_exp z).hasDerivWithinAt)
-      (fun z hz => by
-        rw [Real.norm_eq_abs, abs_of_pos (Real.exp_pos z)]
-        exact (Real.exp_le_exp.mpr hz).trans hexp_half)
-      (convex_Iic (1 / 2 : ℝ)) hb ha
-    simpa only [Real.norm_eq_abs] using h
-  have hrew : base * Real.exp (amp * PathSample.targetGP θ t₂)
-        - base * Real.exp (amp * PathSample.targetGP θ t₁)
-      = base * (Real.exp (amp * PathSample.targetGP θ t₂)
-        - Real.exp (amp * PathSample.targetGP θ t₁)) := by ring
-  rw [hrew, abs_mul, abs_of_pos hbase_pos]
-  calc base * |Real.exp (amp * PathSample.targetGP θ t₂)
-          - Real.exp (amp * PathSample.targetGP θ t₁)|
-      ≤ base * (2 * |amp * PathSample.targetGP θ t₂ - amp * PathSample.targetGP θ t₁|) :=
-          mul_le_mul_of_nonneg_left (hexp_lip _ _ (harg_le t₂) (harg_le t₁)) hbase_pos.le
-    _ = base * (2 * amp * |PathSample.targetGP θ t₂ - PathSample.targetGP θ t₁|) := by
-          rw [← mul_sub, abs_mul, abs_of_pos hamp_pos]; ring
-    _ ≤ base * (1 * ((2 / τ) * |t₂ - t₁|)) := by
-          refine mul_le_mul_of_nonneg_left ?_ hbase_pos.le
-          exact mul_le_mul (by linarith) hgp_lip (abs_nonneg _) zero_le_one
-    _ = targetDriftLip θ m * |t₂ - t₁| := by unfold targetDriftLip; dsimp only [base, τ]; ring
+  rw [← hsame, sub_self, abs_zero]
+  exact mul_nonneg (targetDriftLip_pos θ _).le (abs_nonneg _)
 
 /-- **Combined end-to-end playout target-latency error from blind estimators on `UnifiedWorld`:**
 plugs the capture device filter `e_cap`, speaker device filter `e_spk`, blind Graph-BLUE clock

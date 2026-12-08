@@ -38,8 +38,9 @@ finite topologies `dep : Deployment H R` and restart rates `lam > 0`:
      `C_inf + lam * α * T * Δ * exp (-lam * T)` under Poisson restarts on `UnifiedWorld`.
 4. **Partial restarts — single-host reboot and single-device timeline reset (`Section 4`):**
    - `withHostReboot` / `hostRebootPlays` / `hostRebootExpectedCost`: host `h₀ : H` reboots at
-     true time `t_r` with fresh clock offset `δ_r : ℝ` and empty state `UnifiedState.init`, while
-     all other hosts `h ≠ h₀` keep their running state and uninterrupted clocks.
+     true time `t_r`, stays offline for `max 0 Δ_down` seconds (zero sends, zero timers, silence),
+     and wakes at `t_r + max 0 Δ_down` with fresh clock offset `δ_r : ℝ` and empty state
+     `UnifiedState.init`, while all other hosts `h ≠ h₀` keep their running state and clocks.
    - `worldDeviceReset` / `deviceResetExpectedCost`: playback device `r₀ : Fin R` undergoes a
      suspend gap `[t_r, t_r + max 0 Δ_s]` and arbitrary device-clock jump `δ_d : ℝ`.
    - Proves step safety (`WithinStep`), budget safety (`WithinBudget`), deterministic latency
@@ -211,7 +212,7 @@ private theorem unifiedWorld_accruedOutputs_one_lintegral_le (dep : Deployment H
             refine MeasureTheory.lintegral_prod _ (Measurable.aemeasurable ?_)
             refine measurable_const.mul (Finset.measurable_sum Finset.univ fun r _ => ?_)
             change Measurable fun p : UnifiedSpace H R => ENNReal.ofReal (rOut * (T
-              + max 0 (-(10 * p.2 (.devStartG (dep.device r))))) + 1)
+              + max 0 (-((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r))))) + 1)
             fun_prop
       _ ≤ ∫⁻ _θ, (ENNReal.ofReal rOut * ENNReal.ofReal T + ENNReal.ofReal (10 * rOut + 1))
             ∂hyperMeasure := by
@@ -219,7 +220,7 @@ private theorem unifiedWorld_accruedOutputs_one_lintegral_le (dep : Deployment H
             rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
               lintegral_finsetSum _ fun r _ => by
                 change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (T
-                  + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+                  + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
                 fun_prop]
             have hper : ∀ r : Fin R,
                 ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (T
@@ -598,7 +599,7 @@ private theorem lintegral_max_sub_devStartTime_ge (d : Fin R) (t : Time) :
     (measurePreserving_eval_infinitePi dynCoordLaw (.devStartG d)).map_eq
   have hsymm : Measure.map (fun g : ℝ => -g) (gaussianReal 0 1) = gaussianReal 0 1 := by
     rw [gaussianReal_map_neg, neg_zero]
-  set f : ℝ → ℝ≥0∞ := fun g => ENNReal.ofReal (max 0 (t - 10 * g))
+  set f : ℝ → ℝ≥0∞ := fun g => ENNReal.ofReal (max 0 (t - (1 / 4 : ℝ) * g))
   have hf_m : Measurable f := by unfold f; fun_prop
   have hmap : ∫⁻ ω : DynSpace H R,
         ENNReal.ofReal (max 0 (t - PathSample.devStartTime (extractDyn ω) d)) ∂dynMeasure
@@ -615,8 +616,8 @@ private theorem lintegral_max_sub_devStartTime_ge (d : Fin R) (t : Time) :
     dsimp only [f]
     rw [← ENNReal.ofReal_add (le_max_left _ _) (le_max_left _ _)]
     refine ENNReal.ofReal_le_ofReal ?_
-    have h1 : t - 10 * g ≤ max 0 (t - 10 * g) := le_max_right _ _
-    have h2 : t - 10 * (-g) ≤ max 0 (t - 10 * (-g)) := le_max_right _ _
+    have h1 : t - (1 / 4 : ℝ) * g ≤ max 0 (t - (1 / 4 : ℝ) * g) := le_max_right _ _
+    have h2 : t - (1 / 4 : ℝ) * (-g) ≤ max 0 (t - (1 / 4 : ℝ) * (-g)) := le_max_right _ _
     linarith
   have h2 : ENNReal.ofReal 2 * ENNReal.ofReal t
       ≤ ENNReal.ofReal 2 * ∫⁻ g : ℝ, f g ∂(gaussianReal 0 1) := by
@@ -792,7 +793,7 @@ theorem unified_silence_restartExpectedCost_ge (dep : Deployment H R) (lookahead
         refine measurable_const.mul (measurable_const.mul
           (Finset.measurable_sum Finset.univ fun r _ => ?_))
         change Measurable fun p : UnifiedSpace H R =>
-          ENNReal.ofReal (ρ * max 0 (t - 10 * p.2 (.devStartG (dep.device r))))
+          ENNReal.ofReal (ρ * max 0 (t - (1 / 4 : ℝ) * p.2 (.devStartG (dep.device r))))
         fun_prop
       rw [show unifiedMeasure = hyperMeasure.prod dynMeasure from rfl,
         MeasureTheory.lintegral_prod _ hm_in.aemeasurable]
@@ -807,7 +808,7 @@ theorem unified_silence_restartExpectedCost_ge (dep : Deployment H R) (lookahead
           lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
           lintegral_finsetSum _ fun r _ => by
             change Measurable fun ω : DynSpace H R =>
-              ENNReal.ofReal (ρ * max 0 (t - 10 * ω (.devStartG (dep.device r))))
+              ENNReal.ofReal (ρ * max 0 (t - (1 / 4 : ℝ) * ω (.devStartG (dep.device r))))
             fun_prop]
         have hper : ∀ r : Fin R,
             ENNReal.ofReal ρ * ENNReal.ofReal t
@@ -936,37 +937,43 @@ def postRebootView {Msg : Type} (r_r δ_r : ℝ)
   (dropFirstAsked (fun _ => false) (view.filter fun e => decide (r_r ≤ e.reading))).map
     (shiftEvent δ_r)
 
-/-- **Single-host reboot wrapper (`withHostReboot`):** hosts `h ≠ h₀` run `σ h` uninterrupted;
-host `h₀` runs `σ h₀` before `r_r`, then restarts from empty state on its shifted post-`r_r` stream
-(timers shifted back by `- δ_r`), muting the single reboot-interrupted DMA block per speaker. -/
+/-- **Single-host reboot wrapper with explicit offline downtime (`withHostReboot`):** hosts
+`h ≠ h₀` run `σ h` uninterrupted; host `h₀` runs `σ h₀` before `r_r`, remains offline (zero sends,
+zero timers, silence) during `[r_r, r_wake)`, and restarts from empty state on its shifted
+post-`r_wake` stream (timers shifted back by `- δ_r`), muting the single post-wake interrupted DMA
+block per speaker. -/
 def withHostReboot [DecidableEq H] {Msg : Type} (σ : CodedSolution H R Msg)
-    (h₀ : H) (r_r δ_r : ℝ) : CodedSolution H R Msg :=
+    (h₀ : H) (r_r r_wake δ_r : ℝ) : CodedSolution H R Msg :=
   fun h view =>
     if h = h₀ then match view.getLast? with
       | none => σ h₀ []
       | some last =>
           if last.reading < r_r then σ h₀ view
-          else if isFirstPostAsked r_r view.dropLast last then ⟨[], [], fun _ => none⟩
-          else let act := σ h₀ (postRebootView r_r δ_r view)
+          else if last.reading < r_wake then ⟨[], [], fun _ => none⟩
+          else if isFirstPostAsked r_wake view.dropLast last then ⟨[], [], fun _ => none⟩
+          else let act := σ h₀ (postRebootView r_wake δ_r view)
             ⟨act.sends, act.timers.map (· - δ_r), act.plays⟩
     else σ h view
 
-/-- Combined playback when host `h₀` reboots at true time `t_r` with fresh clock offset `δ_r`. -/
+/-- Combined playback when host `h₀` reboots at true time `t_r`, remains offline for
+`max 0 Δ_down` seconds until `t_r + max 0 Δ_down`, and wakes with fresh clock offset `δ_r`. -/
 def hostRebootPlays [DecidableEq H] {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R)
-    (lookahead : ℕ+) (h₀ : H) (t_r δ_r : ℝ) : Fin R → ℕ → Option ℝ :=
-  (withHostReboot σ h₀ ((w.clock h₀).read t_r) δ_r).plays w lookahead
+    (lookahead : ℕ+) (h₀ : H) (t_r Δ_down δ_r : ℝ) : Fin R → ℕ → Option ℝ :=
+  (withHostReboot σ h₀ ((w.clock h₀).read t_r) ((w.clock h₀).read (t_r + max 0 Δ_down)) δ_r).plays
+    w lookahead
 
-/-- Renewal-reward Poisson-restart cost at rate `lam > 0` under single-host reboot `(h₀, t_r, δ_r)`.
--/
+/-- Renewal-reward Poisson-restart cost at rate `lam > 0` under single-host reboot
+`(h₀, t_r, Δ_down, δ_r)`. -/
 def hostRebootCost [DecidableEq H] {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R)
-    (lookahead : ℕ+) (c : Weights) (lam : ℝ) (h₀ : H) (t_r δ_r : ℝ) : ℝ≥0∞ :=
-  renewalCost lam fun T => w.accruedCost (hostRebootPlays σ w lookahead h₀ t_r δ_r) c T
+    (lookahead : ℕ+) (c : Weights) (lam : ℝ) (h₀ : H) (t_r Δ_down δ_r : ℝ) : ℝ≥0∞ :=
+  renewalCost lam fun T => w.accruedCost (hostRebootPlays σ w lookahead h₀ t_r Δ_down δ_r) c T
 
-/-- Expected Poisson-restart cost on `UnifiedWorld` under single-host reboot `(h₀, t_r, δ_r)`. -/
+/-- Expected Poisson-restart cost on `UnifiedWorld` under single-host reboot
+`(h₀, t_r, Δ_down, δ_r)`. -/
 def hostRebootExpectedCost [DecidableEq H] {Msg : Type} (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (lam : ℝ) (h₀ : H) (t_r δ_r : ℝ) (σ : CodedSolution H R Msg) : ℝ≥0∞ :=
+    (c : Weights) (lam : ℝ) (h₀ : H) (t_r Δ_down δ_r : ℝ) (σ : CodedSolution H R Msg) : ℝ≥0∞ :=
   ∫⁻ p : UnifiedSpace H R,
-    hostRebootCost σ (unifiedWorld dep p) lookahead c lam h₀ t_r δ_r ∂unifiedMeasure
+    hostRebootCost σ (unifiedWorld dep p) lookahead c lam h₀ t_r Δ_down δ_r ∂unifiedMeasure
 
 /-- **Single-speaker device timeline reset (`worldDeviceReset`):** speaker `r₀ : Fin R` undergoes
 a suspend gap `[t_r, t_r + max 0 Δ_s]` and a device-clock jump `+ δ_d : ℝ` on reported timestamps
@@ -1084,26 +1091,34 @@ private theorem postRebootView_sorted (r_r δ_r : ℝ)
     change _ + δ_r ≤ _ + δ_r; linarith
 
 private theorem withHostReboot_append_pre [DecidableEq H] {Msg : Type} (σ : CodedSolution H R Msg)
-    (h₀ : H) (r_r δ_r : ℝ) (v : List (Event H R (Msg × CodedSend)))
+    (h₀ : H) (r_r r_wake δ_r : ℝ) (v : List (Event H R (Msg × CodedSend)))
     {e : Event H R (Msg × CodedSend)} (hlt : e.reading < r_r) :
-    withHostReboot σ h₀ r_r δ_r h₀ (v ++ [e]) = σ h₀ (v ++ [e]) := by
+    withHostReboot σ h₀ r_r r_wake δ_r h₀ (v ++ [e]) = σ h₀ (v ++ [e]) := by
   unfold withHostReboot; simp [hlt]
 
+private theorem withHostReboot_append_offline [DecidableEq H] {Msg : Type}
+    (σ : CodedSolution H R Msg) (h₀ : H) (r_r r_wake δ_r : ℝ)
+    (v : List (Event H R (Msg × CodedSend))) {e : Event H R (Msg × CodedSend)}
+    (hge : r_r ≤ e.reading) (hlt : e.reading < r_wake) :
+    withHostReboot σ h₀ r_r r_wake δ_r h₀ (v ++ [e]) = ⟨[], [], fun _ => none⟩ := by
+  unfold withHostReboot; simp [not_lt.mpr hge, hlt]
+
 private theorem withHostReboot_append_post_first [DecidableEq H] {Msg : Type}
-    (σ : CodedSolution H R Msg) (h₀ : H) (r_r δ_r : ℝ) (v : List (Event H R (Msg × CodedSend)))
-    {e : Event H R (Msg × CodedSend)} (hge : r_r ≤ e.reading)
-    (hfa : isFirstPostAsked r_r v e = true) :
-    withHostReboot σ h₀ r_r δ_r h₀ (v ++ [e]) = ⟨[], [], fun _ => none⟩ := by
-  unfold withHostReboot; simp [not_lt.mpr hge, hfa]
+    (σ : CodedSolution H R Msg) (h₀ : H) {r_r r_wake : ℝ} (hrrw : r_r ≤ r_wake) (δ_r : ℝ)
+    (v : List (Event H R (Msg × CodedSend))) {e : Event H R (Msg × CodedSend)}
+    (hge : r_wake ≤ e.reading) (hfa : isFirstPostAsked r_wake v e = true) :
+    withHostReboot σ h₀ r_r r_wake δ_r h₀ (v ++ [e]) = ⟨[], [], fun _ => none⟩ := by
+  unfold withHostReboot; simp [not_lt.mpr (hrrw.trans hge), not_lt.mpr hge, hfa]
 
 private theorem withHostReboot_append_post_step [DecidableEq H] {Msg : Type}
-    (σ : CodedSolution H R Msg) (h₀ : H) (r_r δ_r : ℝ) (v : List (Event H R (Msg × CodedSend)))
-    {e : Event H R (Msg × CodedSend)} (hge : r_r ≤ e.reading)
-    (hfa : isFirstPostAsked r_r v e = false) :
-    let act := σ h₀ (postRebootView r_r δ_r v ++ [shiftEvent δ_r e])
-    withHostReboot σ h₀ r_r δ_r h₀ (v ++ [e]) =
+    (σ : CodedSolution H R Msg) (h₀ : H) {r_r r_wake : ℝ} (hrrw : r_r ≤ r_wake) (δ_r : ℝ)
+    (v : List (Event H R (Msg × CodedSend))) {e : Event H R (Msg × CodedSend)}
+    (hge : r_wake ≤ e.reading) (hfa : isFirstPostAsked r_wake v e = false) :
+    let act := σ h₀ (postRebootView r_wake δ_r v ++ [shiftEvent δ_r e])
+    withHostReboot σ h₀ r_r r_wake δ_r h₀ (v ++ [e]) =
       ⟨act.sends, act.timers.map (· - δ_r), act.plays⟩ := by
-  unfold withHostReboot; simp [not_lt.mpr hge, hfa, postRebootView_append_ge r_r δ_r v hge]
+  unfold withHostReboot
+  simp [not_lt.mpr (hrrw.trans hge), not_lt.mpr hge, hfa, postRebootView_append_ge r_wake δ_r v hge]
 
 /-! ### 4.2 Budget and step safety under single-device reset and single-host reboot -/
 
@@ -1283,12 +1298,14 @@ private theorem pBudget_of_forall₂ (dep : Deployment H R) (lookahead : ℕ+) (
 
 private theorem pWithinBudget_core (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R) (w : World H R)
-    (hclk_eq : w.clock = (unifiedWorld dep p).clock) (rb : Option (H × Time × ℝ)) (la : ℕ+)
+    (hclk_eq : w.clock = (unifiedWorld dep p).clock) (rb : Option (H × Time × ℝ × ℝ)) (la : ℕ+)
     (n : ℕ) (i j : H) (t : Time)
-    (hi : match rb with | none => True | some (h₀, t_r, _) => i ≠ h₀ ∨ t_r ≤ t) :
+    (hi : match rb with | none => True | some (h₀, t_r, _, _) => i ≠ h₀ ∨ t_r ≤ t) :
     let σ := unifiedSolution dep lookahead c u adaptTime ermWindow
     let σ_eff := match rb with
-      | none => σ | some (h₀, t_r, δ_r) => withHostReboot σ h₀ ((w.clock h₀).read t_r) δ_r
+      | none => σ
+      | some (h₀, t_r, Δ_down, δ_r) =>
+          withHostReboot σ h₀ ((w.clock h₀).read t_r) ((w.clock h₀).read (t_r + max 0 Δ_down)) δ_r
     let win := (σ_eff.states w la n).sent.filter fun s =>
       s.origin = i ∧ s.destination = j ∧ t ≤ s.time ∧ s.time < t + 1
     win.length ≤ dep.messages ∧ (win.map Sent.frames).sum ≤ dep.frames := by
@@ -1336,16 +1353,20 @@ private theorem pWithinBudget_core (dep : Deployment H R) (lookahead : ℕ+) (c 
       ((List.pairwise_map (f := toHostEvent)).2 (views_reading_sorted σ' w la i n).1) (hF0 n)
   cases rb with
   | none => exact hUnmod σ fun _ => rfl
-  | some p3 =>
-      rcases p3 with ⟨h₀, t_r, δ_r⟩; set r_r := (w.clock h₀).read t_r
-      set σ_r := withHostReboot σ h₀ r_r δ_r
+  | some p4 =>
+      rcases p4 with ⟨h₀, t_r, Δ_down, δ_r⟩
+      set t_wake := t_r + max 0 Δ_down
+      set r_r := (w.clock h₀).read t_r; set r_wake := (w.clock h₀).read t_wake
+      have htw : t_r ≤ t_wake := le_add_of_nonneg_right (le_max_left 0 Δ_down)
+      have hrrw : r_r ≤ r_wake := (w.clock h₀).strictMono.monotone htw
+      set σ_r := withHostReboot σ h₀ r_r r_wake δ_r
       rcases eq_or_ne i h₀ with rfl | hne
       · have ht : t_r ≤ t := hi.resolve_left (not_not.mpr rfl)
         set clk : Time → ℝ := fun τ => (w.clock i).read τ + δ_r
         have hF0 : ∀ m, List.Forall₂ (fun (s : Sent H) (x : ℝ × H × Msg H R ℝ × Option (ℕ × ℕ)) =>
               clk s.time = x.1 ∧ s.destination = x.2.1 ∧ s.frames ≤ pSendCost cfg x.2.2.2)
             ((σ_r.states w la m).sent.filter fun s => decide (s.origin = i ∧ t_r ≤ s.time))
-            (pRunSends cfg up i ((postRebootView r_r δ_r ((σ_r.states w la m).views i)).map
+            (pRunSends cfg up i ((postRebootView r_wake δ_r ((σ_r.states w la m).views i)).map
               toHostEvent)) := fun m => by
           induction m with
           | zero => exact List.Forall₂.nil
@@ -1356,31 +1377,42 @@ private theorem pWithinBudget_core (dep : Deployment H R) (lookahead : ℕ+) (c 
                 set ev : Event H R (Msg H R ℝ × CodedSend) :=
                   ⟨(w.clock h).read (σ_r.eventTime w la m), obs⟩
                 by_cases htr : σ_r.eventTime w la m < t_r
-                · rw [postRebootView_append_lt r_r δ_r _ ((w.clock h).strictMono htr),
+                · rw [postRebootView_append_lt r_wake δ_r _
+                      ((w.clock h).strictMono (lt_of_lt_of_le htr htw)),
                     (List.filter_eq_nil_iff (l := List.map _ _)).2 fun s hs' => by
                       obtain ⟨_, -, rfl⟩ := List.mem_map.1 hs'; simp [not_le.mpr htr],
                     List.append_nil]; exact ih
                 · push Not at htr
-                  have hge : r_r ≤ ev.reading := (w.clock h).strictMono.monotone htr
-                  rw [postRebootView_append_ge r_r δ_r _ hge]
-                  by_cases hfa : isFirstPostAsked r_r ((σ_r.states w la m).views h) ev = true
-                  · have h0 := withHostReboot_append_post_first σ h r_r δ_r _ hge hfa
-                    rw [ite_eq_left hfa]; change List.Forall₂ _
-                      (_ ++ (List.map _ (withHostReboot σ h r_r δ_r h _).sends).filter _) _
-                    rw [h0, List.map_nil, List.filter_nil, List.append_nil]; exact ih
-                  · have h1 := withHostReboot_append_post_step σ h r_r δ_r _ hge
-                      (Bool.eq_false_iff.mpr hfa)
-                    rw [ite_eq_right hfa, List.map_append, List.map_singleton, pRunSends_append]
+                  by_cases htw_lt : σ_r.eventTime w la m < t_wake
+                  · have hge_r : r_r ≤ ev.reading := (w.clock h).strictMono.monotone htr
+                    have hlt_w : ev.reading < r_wake := (w.clock h).strictMono htw_lt
+                    have h0 := withHostReboot_append_offline σ h r_r r_wake δ_r
+                      ((σ_r.states w la m).views h) hge_r hlt_w
+                    rw [postRebootView_append_lt r_wake δ_r _ hlt_w]
                     change List.Forall₂ _
-                      (_ ++ (List.map _ (withHostReboot σ h r_r δ_r h _).sends).filter _) _
-                    rw [h1]; refine List.rel_append ih ?_
-                    rw [List.filter_eq_self.2 fun s hs' => by
-                      obtain ⟨_, -, rfl⟩ := List.mem_map.1 hs'; simp [htr]]
-                    simp only [σ, unifiedSolution, HostAction.toCodedAction, List.map_map,
-                      List.map_append, List.map_singleton, runUnifiedHostStep, List.foldl_append,
-                      List.foldl_cons, List.foldl_nil]
-                    rw [List.forall₂_map_left_iff, List.forall₂_map_right_iff, List.forall₂_same]
-                    exact fun _ _ => ⟨rfl, rfl, codedSendOf_cost_le cfg.toNeutralTold _ _ _⟩
+                      (_ ++ (List.map _ (withHostReboot σ h r_r r_wake δ_r h _).sends).filter _) _
+                    rw [h0, List.map_nil, List.filter_nil, List.append_nil]; exact ih
+                  · push Not at htw_lt
+                    have hge : r_wake ≤ ev.reading := (w.clock h).strictMono.monotone htw_lt
+                    rw [postRebootView_append_ge r_wake δ_r _ hge]
+                    by_cases hfa : isFirstPostAsked r_wake ((σ_r.states w la m).views h) ev = true
+                    · have h0 := withHostReboot_append_post_first σ h hrrw δ_r _ hge hfa
+                      rw [ite_eq_left hfa]; change List.Forall₂ _
+                        (_ ++ (List.map _ (withHostReboot σ h r_r r_wake δ_r h _).sends).filter _) _
+                      rw [h0, List.map_nil, List.filter_nil, List.append_nil]; exact ih
+                    · have h1 := withHostReboot_append_post_step σ h hrrw δ_r _ hge
+                        (Bool.eq_false_iff.mpr hfa)
+                      rw [ite_eq_right hfa, List.map_append, List.map_singleton, pRunSends_append]
+                      change List.Forall₂ _
+                        (_ ++ (List.map _ (withHostReboot σ h r_r r_wake δ_r h _).sends).filter _) _
+                      rw [h1]; refine List.rel_append ih ?_
+                      rw [List.filter_eq_self.2 fun s hs' => by
+                        obtain ⟨_, -, rfl⟩ := List.mem_map.1 hs'; simp [htr]]
+                      simp only [σ, unifiedSolution, HostAction.toCodedAction, List.map_map,
+                        List.map_append, List.map_singleton, runUnifiedHostStep, List.foldl_append,
+                        List.foldl_cons, List.foldl_nil]
+                      rw [List.forall₂_map_left_iff, List.forall₂_map_right_iff, List.forall₂_same]
+                      exact fun _ _ => ⟨rfl, rfl, codedSendOf_cost_le cfg.toNeutralTold _ _ _⟩
               · rw [Function.update_of_ne (Ne.symm hh),
                   (List.filter_eq_nil_iff (l := List.map _ _)).2
                     fun s hs' => by obtain ⟨_, -, rfl⟩ := List.mem_map.1 hs'; simp [hh],
@@ -1397,7 +1429,7 @@ private theorem pWithinBudget_core (dep : Deployment H R) (lookahead : ℕ+) (c 
         exact pBudget_of_forall₂ dep lookahead c u adaptTime ermWindow i j t
           (fun _ _ hab => by dsimp only [clk]; linarith [(w.clock i).strictMono hab])
           (by dsimp only [clk]; linarith)
-          (postRebootView_sorted r_r δ_r (views_reading_sorted σ_r w la i n).1) (hF0 n)
+          (postRebootView_sorted r_wake δ_r (views_reading_sorted σ_r w la i n).1) (hF0 n)
       · exact hUnmod σ_r fun v => by dsimp only [σ_r, withHostReboot]; rw [ite_eq_right hne]
 
 /-- **Deterministic per-link budget (`WithinBudget`) under single-speaker device reset.** -/
@@ -1409,20 +1441,22 @@ theorem unifiedSolution_deviceReset_withinBudget (dep : Deployment H R) (lookahe
   fun n i j t => pWithinBudget_core dep lookahead c u adaptTime ermWindow p
     (worldDeviceReset (unifiedWorld dep p) r₀ t_r Δ_s δ_d) rfl none la n i j t trivial
 
-/-- **Per-host budget safety under single-host reboot:** every host `i ≠ h₀` obeys
-`(dep.messages, dep.frames)` in every 1-second window `[t, t + 1)`, and `h₀` obeys
-`(dep.messages, dep.frames)` in every window of its fresh post-reboot epoch (`t_r ≤ t`). -/
+/-- **Per-host budget safety under single-host reboot with offline downtime:** every host `i ≠ h₀`
+obeys `(dep.messages, dep.frames)` in every 1-second window `[t, t + 1)`, and `h₀` obeys
+`(dep.messages, dep.frames)` in every window from reboot onward (`t_r ≤ t`, emitting zero packets
+during offline downtime `[t_r, t_r + max 0 Δ_down)`). -/
 theorem unifiedSolution_hostReboot_withinBudget (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R)
-    (h₀ : H) (t_r δ_r : ℝ) (la : ℕ+) (n : ℕ) (i j : H) (t : Time) (hi : i ≠ h₀ ∨ t_r ≤ t) :
+    (h₀ : H) (t_r Δ_down δ_r : ℝ) (la : ℕ+) (n : ℕ) (i j : H) (t : Time)
+    (hi : i ≠ h₀ ∨ t_r ≤ t) :
     let w := unifiedWorld dep p
     let σ_r := withHostReboot (unifiedSolution dep lookahead c u adaptTime ermWindow)
-      h₀ ((w.clock h₀).read t_r) δ_r
+      h₀ ((w.clock h₀).read t_r) ((w.clock h₀).read (t_r + max 0 Δ_down)) δ_r
     let inWindow := (σ_r.states w la n).sent.filter fun s =>
       s.origin = i ∧ s.destination = j ∧ t ≤ s.time ∧ s.time < t + 1
     inWindow.length ≤ dep.messages ∧ (inWindow.map Sent.frames).sum ≤ dep.frames :=
-  pWithinBudget_core dep lookahead c u adaptTime ermWindow p _ rfl (some (h₀, t_r, δ_r)) la n i j t
-    hi
+  pWithinBudget_core dep lookahead c u adaptTime ermWindow p _ rfl (some (h₀, t_r, Δ_down, δ_r))
+    la n i j t hi
 
 private theorem views_asked_lt_askedNext {Msg : Type} (σ : CodedSolution H R Msg)
     (w : World H R) (la : ℕ+) (r : Fin R) :
@@ -1447,24 +1481,29 @@ private theorem views_asked_lt_askedNext {Msg : Type} (σ : CodedSolution H R Ms
       · rw [Function.update_of_ne (Ne.symm hh)] at he
         obtain ⟨b, hb, hr⟩ := ih e he outs rep hEq; exact ⟨b, lt_of_lt_of_le hb hmono, hr⟩
 
-/-- **Adjacent-sample speed bound under single-host reboot:** for EVERY speaker `r : Fin R`
-(whether on `h₀` or on `h ≠ h₀`), adjacent played samples satisfy `|y - x - 1| ≤ u`. -/
+/-- **Adjacent-sample speed bound under single-host reboot with offline downtime:** for EVERY
+speaker `r : Fin R` (whether on `h₀` or on `h ≠ h₀`), adjacent played samples satisfy
+`|y - x - 1| ≤ u`. -/
 theorem unifiedSolution_hostReboot_adj_step (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ)
-    (w : World H R) (h₀ : H) (t_r δ_r : ℝ) (la : ℕ+) (r : Fin R) {k : ℕ} {x y : ℝ}
+    (w : World H R) (h₀ : H) (t_r Δ_down δ_r : ℝ) (la : ℕ+) (r : Fin R) {k : ℕ} {x y : ℝ}
     (hx : hostRebootPlays (unifiedSolution dep lookahead c u adaptTime ermWindow)
-      w la h₀ t_r δ_r r k = some x)
+      w la h₀ t_r Δ_down δ_r r k = some x)
     (hy : hostRebootPlays (unifiedSolution dep lookahead c u adaptTime ermWindow)
-      w la h₀ t_r δ_r r (k + 1) = some y) :
+      w la h₀ t_r Δ_down δ_r r (k + 1) = some y) :
     |y - x - 1| ≤ u := by
   set σ := unifiedSolution dep lookahead c u adaptTime ermWindow
-  set r_r := (w.clock h₀).read t_r; set σ_r := withHostReboot σ h₀ r_r δ_r
+  set r_r := (w.clock h₀).read t_r
+  set r_wake := (w.clock h₀).read (t_r + max 0 Δ_down)
+  have hrrw : r_r ≤ r_wake :=
+    (w.clock h₀).strictMono.monotone (le_add_of_nonneg_right (le_max_left 0 Δ_down))
+  set σ_r := withHostReboot σ h₀ r_r r_wake δ_r
   set cfg := UnifiedConfig.ofDeployment dep
   set up := paramsOfDeployment dep lookahead c u adaptTime ermWindow
   obtain ⟨b₁, n₁, hk₁, hb₁, he₁, hx'⟩ := exists_asked_step_of_plays σ_r w la hx
   obtain ⟨b₂, n₂, hk₂, hb₂, he₂, hy'⟩ := exists_asked_step_of_plays σ_r w la hy
   let selView (usePost : Bool) (v : List (Event H R (Msg H R ℝ × CodedSend))) :=
-    if usePost then postRebootView r_r δ_r v else v
+    if usePost then postRebootView r_wake δ_r v else v
   let lastAt (usePost : Bool) (n : ℕ) : Option (ℕ × ℝ) :=
     (runUnifiedHostStep Nat.floor Int.floor cfg up (w.host r)
       ((selView usePost ((σ_r.states w la n).views (w.host r))).map toHostEvent)).1.lastPlayed r
@@ -1499,9 +1538,9 @@ theorem unifiedSolution_hostReboot_adj_step (dep : Deployment H R) (lookahead : 
           exact hlp_ne _ e' h'
       cases usePost with
       | true =>
-          dsimp only [selView]; simp only [↓reduceIte]; by_cases hlt : ev.reading < r_r
-          · rw [postRebootView_append_lt r_r δ_r _ hlt]
-          · rw [postRebootView_append_ge r_r δ_r _ (not_lt.mp hlt)]; split_ifs
+          dsimp only [selView]; simp only [↓reduceIte]; by_cases hlt : ev.reading < r_wake
+          · rw [postRebootView_append_lt r_wake δ_r _ hlt]
+          · rw [postRebootView_append_ge r_wake δ_r _ (not_lt.mp hlt)]; split_ifs
             · rfl
             · rw [List.map_append, List.map_singleton]
               exact hstep _ _ fun _ _ hc => by
@@ -1519,7 +1558,7 @@ theorem unifiedSolution_hostReboot_adj_step (dep : Deployment H R) (lookahead : 
       (σ_r (w.host r) ((σ_r.states w la n).views (w.host r)
         ++ [⟨(w.clock (w.host r)).read ((w.speaker r).asked b),
           .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays k₀ = some z →
-      let usePost := decide (w.host r = h₀ ∧ r_r ≤ (w.clock h₀).read ((w.speaker r).asked b))
+      let usePost := decide (w.host r = h₀ ∧ r_wake ≤ (w.clock h₀).read ((w.speaker r).asked b))
       ∃ g tg q, lastAt usePost (n + 1)
           = (playBlock up.base g tg (lastAt usePost n) q ((w.speaker r).block b)).1
         ∧ ∀ j, (σ_r (w.host r) ((σ_r.states w la n).views (w.host r)
@@ -1560,41 +1599,50 @@ theorem unifiedSolution_hostReboot_adj_step (dep : Deployment H R) (lookahead : 
       · simp only [runUnifiedHostStep, List.foldl_append, List.foldl_cons, List.foldl_nil]; exact h1
       · simp only [HostAction.toCodedAction, runUnifiedHostStep, List.foldl_append, List.foldl_cons,
           List.foldl_nil]; exact congrArg (fun l => playAt l j) h2
-    by_cases hup : w.host r = h₀ ∧ r_r ≤ (w.clock h₀).read ((w.speaker r).asked b)
+    by_cases hup : w.host r = h₀ ∧ r_wake ≤ (w.clock h₀).read ((w.speaker r).asked b)
     · obtain ⟨hh, hge⟩ := hup
-      have hge' : r_r ≤ ev.reading := by dsimp only [ev]; rw [hh]; exact hge
-      have hfa : isFirstPostAsked r_r ((σ_r.states w la n).views (w.host r)) ev = false := by
+      have hge' : r_wake ≤ ev.reading := by dsimp only [ev]; rw [hh]; exact hge
+      have hfa : isFirstPostAsked r_wake ((σ_r.states w la n).views (w.host r)) ev = false := by
         by_contra ht
-        have h0 : withHostReboot σ h₀ r_r δ_r (w.host r)
+        have h0 : withHostReboot σ h₀ r_r r_wake δ_r (w.host r)
             ((σ_r.states w la n).views (w.host r) ++ [ev]) = ⟨[], [], fun _ => none⟩ := by
           have ht' := Bool.eq_true_of_not_eq_false ht
-          rw [hh] at ht' ⊢; exact withHostReboot_append_post_first σ h₀ r_r δ_r _ hge' ht'
-        change (withHostReboot σ h₀ r_r δ_r (w.host r) _).plays k₀ = some z at hz
+          rw [hh] at ht' ⊢; exact withHostReboot_append_post_first σ h₀ hrrw δ_r _ hge' ht'
+        change (withHostReboot σ h₀ r_r r_wake δ_r (w.host r) _).plays k₀ = some z at hz
         rw [h0] at hz; cases hz
-      have hact : (withHostReboot σ h₀ r_r δ_r (w.host r)
+      have hact : (withHostReboot σ h₀ r_r r_wake δ_r (w.host r)
             ((σ_r.states w la n).views (w.host r) ++ [ev])).plays
-          = (σ (w.host r) (postRebootView r_r δ_r ((σ_r.states w la n).views (w.host r))
+          = (σ (w.host r) (postRebootView r_wake δ_r ((σ_r.states w la n).views (w.host r))
               ++ [shiftEvent δ_r ev])).plays := by
         have hfa' := hfa; rw [hh] at hfa' ⊢
-        rw [withHostReboot_append_post_step σ h₀ r_r δ_r _ hge' hfa']
+        rw [withHostReboot_append_post_step σ h₀ hrrw δ_r _ hge' hfa']
       obtain ⟨g, tg, q, h1, h2⟩ := hrun
-        ((postRebootView r_r δ_r ((σ_r.states w la n).views (w.host r))).map toHostEvent)
+        ((postRebootView r_wake δ_r ((σ_r.states w la n).views (w.host r))).map toHostEvent)
         (ev.reading + δ_r) ((w.speaker r).reported b + δ_r)
       refine ⟨g, tg, q, ?_, fun j => ?_⟩
       · dsimp only [lastAt, selView]; rw [decide_eq_true ⟨hh, hge⟩]; simp only [↓reduceIte]
         rw [asked_step_views σ_r w la he, Function.update_self,
-          postRebootView_append_ge r_r δ_r _ hge', hfa]
+          postRebootView_append_ge r_wake δ_r _ hge', hfa]
         simp only [Bool.false_eq_true, ↓reduceIte, List.map_append, List.map_singleton]; exact h1
       · dsimp only [lastAt, selView]; rw [decide_eq_true ⟨hh, hge⟩]; simp only [↓reduceIte]
-        change (withHostReboot σ h₀ r_r δ_r (w.host r) _).plays j = _
+        change (withHostReboot σ h₀ r_r r_wake δ_r (w.host r) _).plays j = _
         rw [hact]; dsimp only [σ, unifiedSolution]; rw [List.map_append, List.map_singleton]
         exact h2 j
-    · have hact : withHostReboot σ h₀ r_r δ_r (w.host r)
+    · have hact : withHostReboot σ h₀ r_r r_wake δ_r (w.host r)
             ((σ_r.states w la n).views (w.host r) ++ [ev])
           = σ (w.host r) ((σ_r.states w la n).views (w.host r) ++ [ev]) := by
         by_cases hh : w.host r = h₀
-        · have hlt : ev.reading < r_r := not_le.mp fun hle => hup ⟨hh, by simpa [ev, hh] using hle⟩
-          rw [hh]; exact withHostReboot_append_pre σ h₀ r_r δ_r _ hlt
+        · have hlt_w : ev.reading < r_wake :=
+            not_le.mp fun hle => hup ⟨hh, by simpa [ev, hh] using hle⟩
+          by_cases hlt_r : ev.reading < r_r
+          · rw [hh]; exact withHostReboot_append_pre σ h₀ r_r r_wake δ_r _ hlt_r
+          · exfalso
+            have h0 : withHostReboot σ h₀ r_r r_wake δ_r (w.host r)
+                ((σ_r.states w la n).views (w.host r) ++ [ev]) = ⟨[], [], fun _ => none⟩ := by
+              rw [hh]; exact withHostReboot_append_offline σ h₀ r_r r_wake δ_r _
+                (not_lt.mp hlt_r) hlt_w
+            change (withHostReboot σ h₀ r_r r_wake δ_r (w.host r) _).plays k₀ = some z at hz
+            rw [h0] at hz; cases hz
         · unfold withHostReboot; rw [ite_eq_right hh]
       obtain ⟨g, tg, q, h1, h2⟩ := hrun (((σ_r.states w la n).views (w.host r)).map toHostEvent)
         ev.reading ((w.speaker r).reported b)
@@ -1605,23 +1653,24 @@ theorem unifiedSolution_hostReboot_adj_step (dep : Deployment H R) (lookahead : 
         exact h1
       · dsimp only [lastAt, selView]
         rw [decide_eq_false hup]; simp only [Bool.false_eq_true, ↓reduceIte]
-        change (withHostReboot σ h₀ r_r δ_r (w.host r) _).plays j = _
+        change (withHostReboot σ h₀ r_r r_wake δ_r (w.host r) _).plays j = _
         rw [hact]; dsimp only [σ, unifiedSolution]; rw [List.map_append, List.map_singleton]
         exact h2 j
   obtain ⟨g₁, tg₁, q₁, hl₁, hp₁⟩ := hasked_at he₁ hx'; rw [hp₁] at hx'
   rcases block_succ hk₁ hk₂ with rfl | ⟨rfl, hfirst⟩
   · obtain rfl := asked_step_eq σ_r w la hb₁ he₁ hb₂ he₂; rw [hp₁] at hy'
     exact fold_emit_step hu0 g₁ tg₁ (acc := (_, q₁, [])) rfl (playAt_mem hx') (playAt_mem hy')
-  · have hsame_ep : decide (w.host r = h₀ ∧ r_r ≤ (w.clock h₀).read ((w.speaker r).asked (b₁ + 1)))
-        = decide (w.host r = h₀ ∧ r_r ≤ (w.clock h₀).read ((w.speaker r).asked b₁)) := by
+  · have hsame_ep :
+        decide (w.host r = h₀ ∧ r_wake ≤ (w.clock h₀).read ((w.speaker r).asked (b₁ + 1)))
+        = decide (w.host r = h₀ ∧ r_wake ≤ (w.clock h₀).read ((w.speaker r).asked b₁)) := by
       by_cases hh : w.host r = h₀
-      · by_cases hge1 : r_r ≤ (w.clock h₀).read ((w.speaker r).asked b₁)
+      · by_cases hge1 : r_wake ≤ (w.clock h₀).read ((w.speaker r).asked b₁)
         · have hge2 := hge1.trans ((w.clock h₀).strictMono.monotone
             ((w.speaker r).asked_mono (Nat.le_succ b₁))); simp [hh, hge1, hge2]
-        · by_cases hge2 : r_r ≤ (w.clock h₀).read ((w.speaker r).asked (b₁ + 1))
+        · by_cases hge2 : r_wake ≤ (w.clock h₀).read ((w.speaker r).asked (b₁ + 1))
           · exfalso
             have hno : hasAskedFor r (((σ_r.states w la n₂).views (w.host r)).filter
-                fun e => decide (r_r ≤ e.reading)) = false := by
+                fun e => decide (r_wake ≤ e.reading)) = false := by
               rw [hasAskedFor, List.any_eq_false]; intro e he
               obtain ⟨he1, he2⟩ := List.mem_filter.mp he
               cases hobs : e.observation with
@@ -1633,20 +1682,20 @@ theorem unifiedSolution_hostReboot_adj_step (dep : Deployment H R) (lookahead : 
                     rw [hb₂] at hb'
                     have hle := (w.clock h₀).strictMono.monotone
                       ((w.speaker r').asked_mono (by omega : b' ≤ b₁))
-                    have hge' : r_r ≤ e.reading := decide_eq_true_eq.mp he2
+                    have hge' : r_wake ≤ e.reading := decide_eq_true_eq.mp he2
                     rw [hrb, hh] at hge'; exact absurd (hge'.trans hle) hge1
                   · simp [hrr]
               | _ => simp
-            have hfa2 : isFirstPostAsked r_r ((σ_r.states w la n₂).views h₀)
+            have hfa2 : isFirstPostAsked r_wake ((σ_r.states w la n₂).views h₀)
                 ⟨(w.clock h₀).read ((w.speaker r).asked (b₁ + 1)),
                   .asked r ((w.speaker r).block (b₁ + 1))
                     ((w.speaker r).reported (b₁ + 1))⟩ = true := by
               simp [isFirstPostAsked, ← hh, hno]
-            have h0 := withHostReboot_append_post_first σ h₀ r_r δ_r _ hge2 hfa2
+            have h0 := withHostReboot_append_post_first σ h₀ hrrw δ_r _ hge2 hfa2
             rw [hh] at hy'; dsimp only [σ_r] at hy'; rw [h0] at hy'; cases hy'
           · simp [hh, hge1, hge2]
       · simp [hh]
-    set up1 := decide (w.host r = h₀ ∧ r_r ≤ (w.clock h₀).read ((w.speaker r).asked b₁))
+    set up1 := decide (w.host r = h₀ ∧ r_wake ≤ (w.clock h₀).read ((w.speaker r).asked b₁))
     have hlt₁ := (w.speaker r).first_strictMono (Nat.lt_add_one b₁)
     have hk : k = (w.speaker r).first b₁
         + ((w.speaker r).first (b₁ + 1) - (w.speaker r).first b₁) - 1 := by omega
@@ -1671,25 +1720,27 @@ theorem unifiedSolution_hostReboot_adj_step (dep : Deployment H R) (lookahead : 
     unfold playBlock PlaybackDevice.block at hy''; rw [hfirst] at hy''
     exact fold_emit_first hu0 g₂ tg₂ hy''
 
-/-- **Deterministic step safety (`WithinStep`) under single-host reboot:** for EVERY speaker
-`r : Fin R` (whether on `h₀` or on `h ≠ h₀`), adjacent played samples satisfy `|y - x - 1| ≤ u`. -/
+/-- **Deterministic step safety (`WithinStep`) under single-host reboot with offline downtime:**
+for EVERY speaker `r : Fin R` (whether on `h₀` or on `h ≠ h₀`), adjacent played samples satisfy
+`|y - x - 1| ≤ u`. -/
 theorem unifiedSolution_hostReboot_withinStep (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (adaptTime : ℝ) (ermWindow : ℕ)
-    (w : World H R) (h₀ : H) (t_r δ_r : ℝ) (la : ℕ+) :
+    (w : World H R) (h₀ : H) (t_r Δ_down δ_r : ℝ) (la : ℕ+) :
     (withHostReboot (unifiedSolution dep lookahead c u adaptTime ermWindow)
-      h₀ ((w.clock h₀).read t_r) δ_r).WithinStep w la u :=
+      h₀ ((w.clock h₀).read t_r) ((w.clock h₀).read (t_r + max 0 Δ_down)) δ_r).WithinStep w la u :=
   fun r _ _ _ hx hy _ _ =>
-    unifiedSolution_hostReboot_adj_step dep lookahead c hu0 adaptTime ermWindow w h₀ t_r δ_r la r
-      hx hy
+    unifiedSolution_hostReboot_adj_step dep lookahead c hu0 adaptTime ermWindow w h₀ t_r Δ_down δ_r
+      la r hx hy
 
-/-- **Exact `Silence` lower bound under arbitrary single-host reboots.** -/
+/-- **Exact `Silence` lower bound under arbitrary single-host reboots with offline downtime.** -/
 theorem unified_silence_hostReboot_restartExpectedCost_ge (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (hR : 0 < R) {lam : ℝ} (hlam : 0 < lam) (h₀ : H) (t_r δ_r : ℝ) :
+    (c : Weights) (hR : 0 < R) {lam : ℝ} (hlam : 0 < lam) (h₀ : H) (t_r Δ_down δ_r : ℝ) :
     ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))
-      ≤ hostRebootExpectedCost dep lookahead c lam h₀ t_r δ_r
+      ≤ hostRebootExpectedCost dep lookahead c lam h₀ t_r Δ_down δ_r
           (CodedSolution.silence : CodedSolution H R Unit) := by
-  have hsil : ∀ r_r : ℝ, withHostReboot (CodedSolution.silence : CodedSolution H R Unit) h₀ r_r δ_r
-      = CodedSolution.silence := fun r_r => funext fun h => funext fun view => by
+  have hsil : ∀ r_r r_wake : ℝ,
+      withHostReboot (CodedSolution.silence : CodedSolution H R Unit) h₀ r_r r_wake δ_r
+      = CodedSolution.silence := fun r_r r_wake => funext fun h => funext fun view => by
     unfold withHostReboot CodedSolution.silence; by_cases hh : h = h₀
     · rw [ite_eq_left hh]; cases view.getLast? with
       | none => rfl | some _ => dsimp only; split_ifs <;> rfl
@@ -1756,30 +1807,31 @@ private structure PartialWorldLike (dep : Deployment H R) (p : UnifiedSpace H R)
   first : ∀ r, (w.speaker r).first = ((unifiedWorld dep p).speaker r).first
   asked_ge : ∀ r b, ((unifiedWorld dep p).speaker r).asked b ≤ (w.speaker r).asked b
 
-private def effClk (w : World H R) (rb : Option (H × Time × ℝ)) (h : H) (t : Time) : ℝ :=
+private def effClk (w : World H R) (rb : Option (H × Time × ℝ × ℝ)) (h : H) (t : Time) : ℝ :=
   (w.clock h).read t + match rb with
     | none => 0
-    | some (h₀, t_r, δ_r) => if h = h₀ ∧ t_r ≤ t then δ_r else 0
+    | some (h₀, t_r, Δ_down, δ_r) => if h = h₀ ∧ t_r + max 0 Δ_down ≤ t then δ_r else 0
 
-private def rbJump : Option (H × Time × ℝ) → ℝ
+private def rbJump : Option (H × Time × ℝ × ℝ) → ℝ
   | none => 0
-  | some (_, _, δ_r) => |δ_r|
+  | some (_, _, _, δ_r) => |δ_r|
 
 private def effSol {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R) :
-    Option (H × Time × ℝ) → CodedSolution H R Msg
+    Option (H × Time × ℝ × ℝ) → CodedSolution H R Msg
   | none => σ
-  | some (h₀, t_r, δ_r) => withHostReboot σ h₀ ((w.clock h₀).read t_r) δ_r
+  | some (h₀, t_r, Δ_down, δ_r) =>
+      withHostReboot σ h₀ ((w.clock h₀).read t_r) ((w.clock h₀).read (t_r + max 0 Δ_down)) δ_r
 
-private def activeView (w : World H R) (rb : Option (H × Time × ℝ)) (h : H)
+private def activeView (w : World H R) (rb : Option (H × Time × ℝ × ℝ)) (h : H)
     (v : List (Event H R (Msg H R ℝ × CodedSend))) : List (Event H R (Msg H R ℝ × CodedSend)) :=
   match rb with
   | none => v
-  | some (h₀, t_r, δ_r) =>
+  | some (h₀, t_r, Δ_down, δ_r) =>
       if h = h₀ ∧ v.any (fun e => decide ((w.clock h₀).read t_r ≤ e.reading))
-      then postRebootView ((w.clock h₀).read t_r) δ_r v else v
+      then postRebootView ((w.clock h₀).read (t_r + max 0 Δ_down)) δ_r v else v
 
 private theorem effClk_time_sub_le (dep : Deployment H R) (p : UnifiedSpace H R)
-    (rb : Option (H × Time × ℝ)) (h : H) {t₁ t₂ B : Time} (hB : 0 ≤ B)
+    (rb : Option (H × Time × ℝ × ℝ)) (h : H) {t₁ t₂ B : Time} (hB : 0 ≤ B)
     (hcl : effClk (unifiedWorld dep p) rb h t₂ - effClk (unifiedWorld dep p) rb h t₁ ≤ B) :
     t₂ - t₁ ≤ (B + rbJump rb) * Real.exp maxClockLogRate := by
   have hrj : 0 ≤ rbJump rb := by cases rb <;> [exact le_rfl; exact abs_nonneg _]
@@ -1789,7 +1841,7 @@ private theorem effClk_time_sub_le (dep : Deployment H R) (p : UnifiedSpace H R)
     cases rb with
     | none => linarith
     | some q =>
-        rcases q with ⟨h₀, t_r, δ_r⟩; dsimp only at hcl ⊢
+        rcases q with ⟨h₀, t_r, Δ_down, δ_r⟩; dsimp only at hcl ⊢
         split_ifs at hcl <;> linarith [neg_abs_le δ_r, le_abs_self δ_r]
   rcases le_total t₂ t₁ with hle | hle
   · have : 0 ≤ (B + rbJump rb) * Real.exp maxClockLogRate := by positivity
@@ -1910,14 +1962,14 @@ private theorem pStepHost_fields (cfg : UnifiedConfig H R ℝ) (up : UnifiedPara
   cases obs <;> exact ⟨rfl, rfl, rfl, rfl, rfl, fun dst msg sym hm => hs _ dst msg sym hm⟩
 
 private def PGoodAudio (dep : Deployment H R) (p : UnifiedSpace H R)
-    (rb : Option (H × Time × ℝ)) (first : ℕ) (capRead : ℝ) : Prop :=
+    (rb : Option (H × Time × ℝ × ℝ)) (first : ℕ) (capRead : ℝ) : Prop :=
   let w := unifiedWorld dep p; let cfg := UnifiedConfig.ofDeployment dep
   ∃ b : ℕ, first = b * cfg.capBlock
     ∧ capRead ≤ effClk w rb dep.sender (w.source.handed b)
     ∧ w.source.handed b - w.source.capture first ≤ Real.exp maxClockLogRate * cfg.capBufDur
 
 private def PGoodFlight (dep : Deployment H R) (p : UnifiedSpace H R)
-    (rb : Option (H × Time × ℝ)) (m : InFlight H (Msg H R ℝ × CodedSend)) : Prop :=
+    (rb : Option (H × Time × ℝ × ℝ)) (m : InFlight H (Msg H R ℝ × CodedSend)) : Prop :=
   let w := unifiedWorld dep p
   match m.contents.1 with
   | .ping t1 => ∃ s₁ < m.arrival, effClk w rb m.origin s₁ = t1
@@ -1929,7 +1981,7 @@ private def PGoodFlight (dep : Deployment H R) (p : UnifiedSpace H R)
 
 private structure PGoodHost (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R) (w : World H R)
-    (rb : Option (H × Time × ℝ)) (stS : CodedState H R (Msg H R ℝ))
+    (rb : Option (H × Time × ℝ × ℝ)) (stS : CodedState H R (Msg H R ℝ))
     (h : H) (st : UnifiedState H R ℝ) : Prop where
   cache : h = dep.sender → ∀ e ∈ st.cache, PGoodAudio dep p rb e.2.1 e.2.2.1
   pend : h = dep.sender → ∀ peer t1 t2, st.pend peer = some (t1, t2) →
@@ -1947,7 +1999,7 @@ private structure PGoodHost (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
 
 private theorem pGoodHost_init (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R) (w : World H R)
-    (rb : Option (H × Time × ℝ)) (stS : CodedState H R (Msg H R ℝ)) (h : H) :
+    (rb : Option (H × Time × ℝ × ℝ)) (stS : CodedState H R (Msg H R ℝ)) (h : H) :
     PGoodHost dep lookahead c u adaptTime ermWindow p w rb stS h UnifiedState.init :=
   ⟨fun _ _ h => (by cases h), fun _ _ _ _ h => (by cases h),
     fun _ _ _ _ h => (by cases h), fun _ _ _ h => (by cases h)⟩
@@ -1962,7 +2014,7 @@ private theorem pDueFrom_le {Msg : Type} {st : State H R Msg} {w : World H R} {a
 
 private theorem pGoodHost_mono {dep : Deployment H R} {lookahead : ℕ+} {c : Weights}
     {u adaptTime : ℝ} {ermWindow : ℕ} {p : UnifiedSpace H R} {w : World H R}
-    {rb : Option (H × Time × ℝ)} {stS stS' : CodedState H R (Msg H R ℝ)} {t : Time}
+    {rb : Option (H × Time × ℝ × ℝ)} {stS stS' : CodedState H R (Msg H R ℝ)} {t : Time}
     {h : H} {st : UnifiedState H R ℝ}
     (hG : PGoodHost dep lookahead c u adaptTime ermWindow p w rb stS h st)
     (hle : ∀ a, stS.toState.DueFrom w a → a ≤ t) (hdue' : stS'.toState.DueFrom w t) :
@@ -1976,7 +2028,7 @@ private theorem pGoodHost_mono {dep : Deployment H R} {lookahead : ℕ+} {c : We
 
 private theorem pStepOutcome_preserves (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (p : UnifiedSpace H R)
-    (w : World H R) (rb : Option (H × Time × ℝ)) (stS stS' : CodedState H R (Msg H R ℝ))
+    (w : World H R) (rb : Option (H × Time × ℝ × ℝ)) (stS stS' : CodedState H R (Msg H R ℝ))
     (h : H) (t : Time) (st0 : UnifiedState H R ℝ) (hobs : Obs H R ℝ)
     (hG : PGoodHost dep lookahead c u adaptTime ermWindow p w rb stS h st0)
     (hle : ∀ a, stS.toState.DueFrom w a → a ≤ t) (hdue' : stS'.toState.DueFrom w t)
@@ -2279,7 +2331,7 @@ private theorem pStepOutcome_preserves (dep : Deployment H R) (lookahead : ℕ+)
 
 private theorem pStepHost_preserves (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (p : UnifiedSpace H R)
-    (w : World H R) (rb : Option (H × Time × ℝ)) (stS stS' : CodedState H R (Msg H R ℝ))
+    (w : World H R) (rb : Option (H × Time × ℝ × ℝ)) (stS stS' : CodedState H R (Msg H R ℝ))
     (h : H) (t : Time) (st : UnifiedState H R ℝ) (hobs : Obs H R ℝ)
     (hG : PGoodHost dep lookahead c u adaptTime ermWindow p w rb stS h st)
     (hle : ∀ a, stS.toState.DueFrom w a → a ≤ t) (hdue' : stS'.toState.DueFrom w t)
@@ -2319,7 +2371,7 @@ private theorem pStepHost_preserves (dep : Deployment H R) (lookahead : ℕ+) (c
 
 private theorem pStep_dispatch (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u adaptTime : ℝ) (ermWindow : ℕ) (p : UnifiedSpace H R) (w : World H R)
-    (hw : PartialWorldLike dep p w) (rb : Option (H × Time × ℝ)) (la : ℕ+) (n : ℕ)
+    (hw : PartialWorldLike dep p w) (rb : Option (H × Time × ℝ × ℝ)) (la : ℕ+) (n : ℕ)
     (h : H) (t : Time) (obs : Observation H R (Msg H R ℝ × CodedSend))
     (ht : (effSol (unifiedSolution dep lookahead c u adaptTime ermWindow) w rb).eventTime
       w la n = t)
@@ -2337,7 +2389,7 @@ private theorem pStep_dispatch (dep : Deployment H R) (lookahead : ℕ+) (c : We
         (runUnifiedHostStep Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
           (paramsOfDeployment dep lookahead c u adaptTime ermWindow) h (v_base.map toHostEvent)).1
       ∧ ((activeView w rb h (v ++ [ev]) = v_base ∧ σ_eff h (v ++ [ev]) = ⟨[], [], fun _ => none⟩)
-        ∨ ∃ δ : ℝ, (δ = 0 ∨ ∃ t_r, rb = some (h, t_r, δ))
+        ∨ ∃ δ : ℝ, (δ = 0 ∨ ∃ t_r Δ_down, rb = some (h, t_r, Δ_down, δ))
             ∧ activeView w rb h (v ++ [ev]) = v_base ++ [shiftEvent δ ev]
             ∧ (shiftEvent δ ev).reading = effClk (unifiedWorld dep p) rb h t
             ∧ (σ_eff h (v ++ [ev])).sends = (σ h (v_base ++ [shiftEvent δ ev])).sends
@@ -2352,87 +2404,124 @@ private theorem pStep_dispatch (dep : Deployment H R) (lookahead : ℕ+) (c : We
         by dsimp only [effClk, ev]; rw [hsh0, ← hw.clock]; ring,
         by dsimp only [effSol]; rw [hsh0], by dsimp only [effSol]; rw [hsh0]⟩⟩
   | some q =>
-      rcases q with ⟨h₀, t_r, δ_r⟩
-      set σ_r := withHostReboot σ h₀ ((w.clock h₀).read t_r) δ_r
+      rcases q with ⟨h₀, t_r, Δ_down, δ_r⟩
+      set t_wake := t_r + max 0 Δ_down
+      set r_r := (w.clock h₀).read t_r; set r_wake := (w.clock h₀).read t_wake
+      have htw : t_r ≤ t_wake := le_add_of_nonneg_right (le_max_left 0 Δ_down)
+      have hrrw : r_r ≤ r_wake := (w.clock h₀).strictMono.monotone htw
+      set σ_r := withHostReboot σ h₀ r_r r_wake δ_r
       set v := (σ_r.states w la n).views h
       by_cases hh : h = h₀
       · rcases hh with rfl
         by_cases hlt : t < t_r
-        · have hrl : ev.reading < (w.clock h).read t_r := (w.clock h).strictMono hlt
-          have hno : v.any (fun e => decide ((w.clock h).read t_r ≤ e.reading)) = false := by
+        · have hrl : ev.reading < r_r := (w.clock h).strictMono hlt
+          have hno : v.any (fun e => decide (r_r ≤ e.reading)) = false := by
             rw [List.any_eq_false]; intro e he; simp only [decide_eq_true_eq, not_le]
             exact lt_of_le_of_lt
               (by change e.reading ≤ (w.clock h).read t; rw [← ht]
                   exact (views_reading_sorted σ_r w la h n).2 e he) hrl
-          have hno2 : (v ++ [ev]).any
-              (fun e => decide ((w.clock h).read t_r ≤ e.reading)) = false := by
+          have hno2 : (v ++ [ev]).any (fun e => decide (r_r ≤ e.reading)) = false := by
             simp [List.any_append, hno, not_le.mpr hrl]
-          have hpre := withHostReboot_append_pre σ h ((w.clock h).read t_r) δ_r v hrl
-          have hG' : PGoodHost dep lookahead c u adaptTime ermWindow p w (some (h, t_r, δ_r))
-              (σ_r.states w la n) h (runUnifiedHostStep Nat.floor Int.floor
-                (UnifiedConfig.ofDeployment dep)
+          have hpre := withHostReboot_append_pre σ h r_r r_wake δ_r v hrl
+          have hG' : PGoodHost dep lookahead c u adaptTime ermWindow p w
+              (some (h, t_r, Δ_down, δ_r)) (σ_r.states w la n) h
+              (runUnifiedHostStep Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
                 (paramsOfDeployment dep lookahead c u adaptTime ermWindow)
                 h (v.map toHostEvent)).1 := by
             dsimp only [activeView, effSol] at hG
-            have hact_eq : (if h = h ∧
-                (v.any fun e => decide ((w.clock h).read t_r ≤ e.reading)) = true
-                then postRebootView ((w.clock h).read t_r) δ_r v else v) = v :=
+            have hact_eq : (if h = h ∧ (v.any fun e => decide (r_r ≤ e.reading)) = true
+                then postRebootView r_wake δ_r v else v) = v :=
               ite_eq_right (by simp [hno])
             change PGoodHost _ _ _ _ _ _ _ _ _ _ _ (runUnifiedHostStep _ _ _ _ _
-              ((if h = h ∧ (v.any fun e => decide ((w.clock h).read t_r ≤ e.reading)) = true
-                then postRebootView ((w.clock h).read t_r) δ_r v else v).map toHostEvent)).1 at hG
+              ((if h = h ∧ (v.any fun e => decide (r_r ≤ e.reading)) = true
+                then postRebootView r_wake δ_r v else v).map toHostEvent)).1 at hG
             rwa [hact_eq] at hG
           refine ⟨v, hG',
             Or.inr ⟨0, Or.inl rfl,
-              by dsimp only [activeView, effSol]; change (if h = h ∧ ((v ++ [ev]).any fun e =>
-                  decide ((w.clock h).read t_r ≤ e.reading)) = true then _ else v ++ [ev]) = _
+              by dsimp only [activeView, effSol]
+                 change (if h = h ∧ ((v ++ [ev]).any fun e => decide (r_r ≤ e.reading)) = true
+                   then _ else v ++ [ev]) = _
                  rw [ite_eq_right (by simp [hno2]), hsh0],
               by
                 dsimp only [effClk, ev]
-                rw [hsh0, ite_eq_right (by simp [not_le.mpr hlt]), ← hw.clock]; ring,
+                rw [hsh0, ite_eq_right (fun ⟨_, hle⟩ => not_le.mpr (lt_of_lt_of_le hlt htw) hle),
+                  ← hw.clock]
+                ring,
               by dsimp only [effSol]; rw [hpre, hsh0], by dsimp only [effSol]; rw [hpre, hsh0]⟩⟩
         · push Not at hlt
-          have hge : (w.clock h).read t_r ≤ ev.reading := (w.clock h).strictMono.monotone hlt
-          have hyes : (v ++ [ev]).any
-              (fun e => decide ((w.clock h).read t_r ≤ e.reading)) = true := by
-            simp [List.any_append, hge]
-          have hGb : PGoodHost dep lookahead c u adaptTime ermWindow p w (some (h, t_r, δ_r))
-              (σ_r.states w la n) h (runUnifiedHostStep Nat.floor Int.floor
-                (UnifiedConfig.ofDeployment dep)
-                (paramsOfDeployment dep lookahead c u adaptTime ermWindow)
-                h ((postRebootView ((w.clock h).read t_r) δ_r v).map toHostEvent)).1 := by
-            cases ha' : v.any (fun e => decide ((w.clock h).read t_r ≤ e.reading)) with
-            | true =>
-                dsimp only [activeView, effSol] at hG; rw [ite_eq_left ⟨rfl, ha'⟩] at hG; exact hG
-            | false =>
-                have hnil : v.filter (fun e => decide ((w.clock h).read t_r ≤ e.reading)) = [] :=
-                  List.filter_eq_nil_iff.2 fun e he => by
-                    have := (List.any_eq_false.mp ha') e he; simpa using this
-                have hpv : postRebootView ((w.clock h).read t_r) δ_r v = [] := by
-                  simp [postRebootView, hnil, dropFirstAsked]
-                rw [hpv]; dsimp only [List.map_nil, runUnifiedHostStep, List.foldl_nil]
-                exact pGoodHost_init dep lookahead c u adaptTime ermWindow p w (some (h, t_r, δ_r))
-                  (σ_r.states w la n) h
-          by_cases hfa : isFirstPostAsked ((w.clock h).read t_r) v ev = true
-          · refine ⟨postRebootView ((w.clock h).read t_r) δ_r v, hGb, Or.inl ⟨?_, ?_⟩⟩
+          have hge_r : r_r ≤ ev.reading := (w.clock h).strictMono.monotone hlt
+          have hyes : (v ++ [ev]).any (fun e => decide (r_r ≤ e.reading)) = true := by
+            simp [List.any_append, hge_r]
+          by_cases hlt_w : t < t_wake
+          · have hlt_rw : ev.reading < r_wake := (w.clock h).strictMono hlt_w
+            have hnil_v : v.filter (fun e => decide (r_wake ≤ e.reading)) = [] :=
+              List.filter_eq_nil_iff.2 fun e he => by
+                simp only [decide_eq_true_eq, not_le]
+                exact lt_of_le_of_lt
+                  (by change e.reading ≤ (w.clock h).read t; rw [← ht]
+                      exact (views_reading_sorted σ_r w la h n).2 e he) hlt_rw
+            have hpv : postRebootView r_wake δ_r v = [] := by
+              simp [postRebootView, hnil_v, dropFirstAsked]
+            have hGb0 : PGoodHost dep lookahead c u adaptTime ermWindow p w
+                (some (h, t_r, Δ_down, δ_r)) (σ_r.states w la n) h
+                (runUnifiedHostStep Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
+                  (paramsOfDeployment dep lookahead c u adaptTime ermWindow)
+                  h (([] : List (Event H R (Msg H R ℝ × CodedSend))).map toHostEvent)).1 := by
+              dsimp only [List.map_nil, runUnifiedHostStep, List.foldl_nil]
+              exact pGoodHost_init dep lookahead c u adaptTime ermWindow p w
+                (some (h, t_r, Δ_down, δ_r)) (σ_r.states w la n) h
+            refine ⟨[], hGb0, Or.inl ⟨?_, ?_⟩⟩
             · dsimp only [activeView, effSol]
-              change (if h = h ∧ ((v ++ [ev]).any _) = true then _ else _) = _
-              rw [ite_eq_left ⟨rfl, hyes⟩,
-                postRebootView_append_ge ((w.clock h).read t_r) δ_r v hge,
-                ite_eq_left hfa]
-            · exact withHostReboot_append_post_first σ h ((w.clock h).read t_r) δ_r v hge hfa
-          · have hf := Bool.eq_false_iff.mpr hfa
-            have hst := withHostReboot_append_post_step σ h ((w.clock h).read t_r) δ_r v hge hf
-            refine ⟨postRebootView ((w.clock h).read t_r) δ_r v, hGb,
-              Or.inr ⟨δ_r, Or.inr ⟨t_r, rfl⟩, ?_, ?_, ?_, ?_⟩⟩
-            · dsimp only [activeView, effSol]
-              change (if h = h ∧ ((v ++ [ev]).any _) = true then _ else _) = _
-              rw [ite_eq_left ⟨rfl, hyes⟩,
-                postRebootView_append_ge ((w.clock h).read t_r) δ_r v hge,
-                ite_eq_right hfa]
-            · dsimp only [effClk, shiftEvent, ev]; rw [ite_eq_left ⟨rfl, hlt⟩, ← hw.clock]
-            · dsimp only [effSol]; rw [hst]
-            · dsimp only [effSol]; rw [hst]
+              change (if h = h ∧ ((v ++ [ev]).any fun e => decide (r_r ≤ e.reading)) = true
+                then postRebootView r_wake δ_r (v ++ [ev]) else _) = []
+              rw [ite_eq_left ⟨rfl, hyes⟩, postRebootView_append_lt r_wake δ_r v hlt_rw, hpv]
+            · exact withHostReboot_append_offline σ h r_r r_wake δ_r v hge_r hlt_rw
+          · push Not at hlt_w
+            have hge : r_wake ≤ ev.reading := (w.clock h).strictMono.monotone hlt_w
+            have hGb : PGoodHost dep lookahead c u adaptTime ermWindow p w
+                (some (h, t_r, Δ_down, δ_r)) (σ_r.states w la n) h
+                (runUnifiedHostStep Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
+                  (paramsOfDeployment dep lookahead c u adaptTime ermWindow)
+                  h ((postRebootView r_wake δ_r v).map toHostEvent)).1 := by
+              cases ha' : v.any (fun e => decide (r_r ≤ e.reading)) with
+              | true =>
+                  dsimp only [activeView, effSol] at hG
+                  change PGoodHost _ _ _ _ _ _ _ _ _ _ _ (runUnifiedHostStep _ _ _ _ _
+                    ((if h = h ∧ (v.any fun e => decide (r_r ≤ e.reading)) = true
+                      then postRebootView r_wake δ_r v else v).map toHostEvent)).1 at hG
+                  rw [ite_eq_left ⟨rfl, ha'⟩] at hG; exact hG
+              | false =>
+                  have hnil : v.filter (fun e => decide (r_wake ≤ e.reading)) = [] :=
+                    List.filter_eq_nil_iff.2 fun e he => by
+                      have hlt_e : e.reading < r_r := by
+                        have := (List.any_eq_false.mp ha') e he; simpa using this
+                      simp [not_le.mpr (lt_of_lt_of_le hlt_e hrrw)]
+                  have hpv : postRebootView r_wake δ_r v = [] := by
+                    simp [postRebootView, hnil, dropFirstAsked]
+                  rw [hpv]; dsimp only [List.map_nil, runUnifiedHostStep, List.foldl_nil]
+                  exact pGoodHost_init dep lookahead c u adaptTime ermWindow p w
+                    (some (h, t_r, Δ_down, δ_r)) (σ_r.states w la n) h
+            by_cases hfa : isFirstPostAsked r_wake v ev = true
+            · refine ⟨postRebootView r_wake δ_r v, hGb, Or.inl ⟨?_, ?_⟩⟩
+              · dsimp only [activeView, effSol]
+                change (if h = h ∧ ((v ++ [ev]).any fun e => decide (r_r ≤ e.reading)) = true
+                  then postRebootView r_wake δ_r (v ++ [ev]) else _) = _
+                rw [ite_eq_left ⟨rfl, hyes⟩, postRebootView_append_ge r_wake δ_r v hge,
+                  ite_eq_left hfa]
+              · exact withHostReboot_append_post_first σ h hrrw δ_r v hge hfa
+            · have hf := Bool.eq_false_iff.mpr hfa
+              have hst := withHostReboot_append_post_step σ h hrrw δ_r v hge hf
+              refine ⟨postRebootView r_wake δ_r v, hGb,
+                Or.inr ⟨δ_r, Or.inr ⟨t_r, Δ_down, rfl⟩, ?_, ?_, ?_, ?_⟩⟩
+              · dsimp only [activeView, effSol]
+                change (if h = h ∧ ((v ++ [ev]).any fun e => decide (r_r ≤ e.reading)) = true
+                  then postRebootView r_wake δ_r (v ++ [ev]) else _) = _
+                rw [ite_eq_left ⟨rfl, hyes⟩, postRebootView_append_ge r_wake δ_r v hge,
+                  ite_eq_right hfa]
+              · dsimp only [effClk, shiftEvent, ev]
+                rw [ite_eq_left ⟨rfl, hlt_w⟩, ← hw.clock]
+              · dsimp only [effSol]; rw [hst]
+              · dsimp only [effSol]; rw [hst]
       · refine ⟨v, by
             dsimp only [activeView, effSol] at hG
             rw [ite_eq_right (by simp [hh])] at hG; exact hG,
@@ -2444,7 +2533,7 @@ private theorem pStep_dispatch (dep : Deployment H R) (lookahead : ℕ+) (c : We
 
 private theorem pCausalInv_states (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (p : UnifiedSpace H R)
-    (w : World H R) (hw : PartialWorldLike dep p w) (rb : Option (H × Time × ℝ)) (la : ℕ+)
+    (w : World H R) (hw : PartialWorldLike dep p w) (rb : Option (H × Time × ℝ × ℝ)) (la : ℕ+)
     (n : ℕ) :
     let σ_eff := effSol (unifiedSolution dep lookahead c u adaptTime ermWindow) w rb
     (∀ h, PGoodHost dep lookahead c u adaptTime ermWindow p w rb (σ_eff.states w la n) h
@@ -2596,7 +2685,7 @@ private theorem pPlayBlock_mem_guard (p : ProtocolParams ℝ) (guard : ℝ → B
 
 private theorem partial_played_lag_and_latency (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (p : UnifiedSpace H R)
-    (w : World H R) (hw : PartialWorldLike dep p w) (rb : Option (H × Time × ℝ)) :
+    (w : World H R) (hw : PartialWorldLike dep p w) (rb : Option (H × Time × ℝ × ℝ)) :
     let σ_eff := effSol (unifiedSolution dep lookahead c u adaptTime ermWindow) w rb
     let plays := σ_eff.plays w lookahead
     let w₀ := unifiedWorld dep p
@@ -2811,20 +2900,20 @@ theorem unifiedSolution_deviceReset_latency_bounds (dep : Deployment H R) (looka
   simpa only [rbJump, mul_zero, zero_mul, add_zero] using
     (partial_played_lag_and_latency dep lookahead c u ha ermWindow p _ hw none).2 r n l hl
 
-/-- **Deterministic latency bounds under single-host reboot:** for any rebooted host `h₀`, reboot
-time `t_r`, and fresh clock offset `δ_r : ℝ`, every played frame's latency lies in
-`[-exp κ / dep.rate, hostRebootHardLatencyCap ... δ_r]`. -/
+/-- **Deterministic latency bounds under single-host reboot with offline downtime:** for any
+rebooted host `h₀`, reboot time `t_r`, offline downtime `Δ_down`, and fresh clock offset `δ_r : ℝ`,
+every played frame's latency lies in `[-exp κ / dep.rate, hostRebootHardLatencyCap ... δ_r]`. -/
 theorem unifiedSolution_hostReboot_latency_bounds (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (u : ℝ) {adaptTime : ℝ} (ha : 0 ≤ adaptTime) (ermWindow : ℕ)
-    (p : UnifiedSpace H R) (h₀ : H) (t_r δ_r : ℝ) (r : Fin R) (n : ℕ) {l : ℝ}
+    (p : UnifiedSpace H R) (h₀ : H) (t_r Δ_down δ_r : ℝ) (r : Fin R) (n : ℕ) {l : ℝ}
     (hl : (unifiedWorld dep p).latency
       (hostRebootPlays (unifiedSolution dep lookahead c u adaptTime ermWindow)
-        (unifiedWorld dep p) lookahead h₀ t_r δ_r) r n = some l) :
+        (unifiedWorld dep p) lookahead h₀ t_r Δ_down δ_r) r n = some l) :
     -(Real.exp maxClockLogRate / dep.rate) ≤ l
       ∧ l ≤ hostRebootHardLatencyCap dep lookahead c u adaptTime ermWindow δ_r :=
   (partial_played_lag_and_latency dep lookahead c u ha ermWindow p _
     ⟨rfl, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, fun _ _ => le_rfl⟩
-    (some (h₀, t_r, δ_r))).2 r n l hl
+    (some (h₀, t_r, Δ_down, δ_r))).2 r n l hl
 
 end PartialLatency
 
@@ -3451,17 +3540,18 @@ theorem unifiedSolution_deviceReset_restartExpectedCost_le (dep : Deployment H R
         (partial_played_lag_and_latency dep lookahead c u ha ermWindow p _
           (deviceReset_partialWorldLike dep p r₀ t_r Δ_s δ_d) none).2 r n l hl)).2 hlam
 
-/-- **Bounded expected accrued cost under a single-host reboot:** for any rebooted host `h₀ : H`,
-reboot time `t_r`, and fresh monotonic clock offset `δ_r : ℝ`, `unifiedSolution`'s expected accrued
-cost over `[0, T]` stays bounded linearly in `T` by finite constants. -/
+/-- **Bounded expected accrued cost under a single-host reboot with offline downtime:** for any
+rebooted host `h₀ : H`, reboot time `t_r`, offline downtime `Δ_down`, and fresh monotonic clock
+offset `δ_r : ℝ`, `unifiedSolution`'s expected accrued cost over `[0, T]` stays bounded linearly
+in `T` by finite constants. -/
 theorem unifiedSolution_hostReboot_accruedCost_lintegral_le (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ}
-    (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (h₀ : H) (t_r δ_r : ℝ) {T : Time} (hT : 0 ≤ T) :
+    (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (h₀ : H) (t_r Δ_down δ_r : ℝ) {T : Time} (hT : 0 ≤ T) :
     let L := hostRebootHardLatencyCap dep lookahead c u adaptTime ermWindow δ_r
     ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedCost
           (hostRebootPlays (unifiedSolution dep lookahead c u adaptTime ermWindow)
-            (unifiedWorld dep p) lookahead h₀ t_r δ_r) c T
+            (unifiedWorld dep p) lookahead h₀ t_r Δ_down δ_r) c T
         ∂unifiedMeasure
       ≤ partialBootTransient dep c u L + partialTailCeiling dep c u L * ENNReal.ofReal T := by
   dsimp only
@@ -3473,26 +3563,27 @@ theorem unifiedSolution_hostReboot_accruedCost_lintegral_le (dep : Deployment H 
         (Real.exp_pos maxClockLogRate).le]
   exact (partial_accrued_and_renewal_le dep c hu0 hu1 hs0L
     (fun p => hostRebootPlays (unifiedSolution dep lookahead c u adaptTime ermWindow)
-      (unifiedWorld dep p) lookahead h₀ t_r δ_r)
+      (unifiedWorld dep p) lookahead h₀ t_r Δ_down δ_r)
     (fun p r k x hx => codedSolution_plays_nonneg _ _ _ r k hx)
     (fun p r _ _ _ hx hy => unifiedSolution_hostReboot_adj_step dep lookahead c hu0 adaptTime
-      ermWindow (unifiedWorld dep p) h₀ t_r δ_r lookahead r hx hy)
+      ermWindow (unifiedWorld dep p) h₀ t_r Δ_down δ_r lookahead r hx hy)
     (fun p r k x hx => (partial_played_lag_and_latency dep lookahead c u ha ermWindow p _
       ⟨rfl, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, fun _ _ => le_rfl⟩
-      (some (h₀, t_r, δ_r))).1 r k x hx)
+      (some (h₀, t_r, Δ_down, δ_r))).1 r k x hx)
     (fun p r n l hl => (partial_played_lag_and_latency dep lookahead c u ha ermWindow p _
       ⟨rfl, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, fun _ _ => le_rfl⟩
-      (some (h₀, t_r, δ_r))).2 r n l hl)).1 hT
+      (some (h₀, t_r, Δ_down, δ_r))).2 r n l hl)).1 hT
 
-/-- **Bounded Poisson partial-restart renewal expected cost under a single-host reboot:** for any
-reboot rate `lam > 0`, rebooted host `h₀ : H`, reboot time `t_r`, and fresh monotonic clock offset
-`δ_r : ℝ`, `hostRebootExpectedCost` stays finite and bounded by
-`partialTailCeiling + lam * partialBootTransient`. -/
+/-- **Bounded Poisson partial-restart renewal expected cost under a single-host reboot with
+offline downtime:** for any reboot rate `lam > 0`, rebooted host `h₀ : H`, reboot time `t_r`,
+offline downtime `Δ_down`, and fresh monotonic clock offset `δ_r : ℝ`, `hostRebootExpectedCost`
+stays finite and bounded by `partialTailCeiling + lam * partialBootTransient`. -/
 theorem unifiedSolution_hostReboot_restartExpectedCost_le (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ}
-    (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (h₀ : H) (t_r δ_r : ℝ) {lam : ℝ} (hlam : 0 < lam) :
+    (ha : 0 ≤ adaptTime) (ermWindow : ℕ) (h₀ : H) (t_r Δ_down δ_r : ℝ) {lam : ℝ}
+    (hlam : 0 < lam) :
     let L := hostRebootHardLatencyCap dep lookahead c u adaptTime ermWindow δ_r
-    hostRebootExpectedCost dep lookahead c lam h₀ t_r δ_r
+    hostRebootExpectedCost dep lookahead c lam h₀ t_r Δ_down δ_r
         (unifiedSolution dep lookahead c u adaptTime ermWindow)
       ≤ partialTailCeiling dep c u L + ENNReal.ofReal lam * partialBootTransient dep c u L := by
   dsimp only; unfold hostRebootExpectedCost hostRebootCost
@@ -3504,16 +3595,16 @@ theorem unifiedSolution_hostReboot_restartExpectedCost_le (dep : Deployment H R)
         (Real.exp_pos maxClockLogRate).le]
   exact (partial_accrued_and_renewal_le dep c hu0 hu1 hs0L
     (fun p => hostRebootPlays (unifiedSolution dep lookahead c u adaptTime ermWindow)
-      (unifiedWorld dep p) lookahead h₀ t_r δ_r)
+      (unifiedWorld dep p) lookahead h₀ t_r Δ_down δ_r)
     (fun p r k x hx => codedSolution_plays_nonneg _ _ _ r k hx)
     (fun p r _ _ _ hx hy => unifiedSolution_hostReboot_adj_step dep lookahead c hu0 adaptTime
-      ermWindow (unifiedWorld dep p) h₀ t_r δ_r lookahead r hx hy)
+      ermWindow (unifiedWorld dep p) h₀ t_r Δ_down δ_r lookahead r hx hy)
     (fun p r k x hx => (partial_played_lag_and_latency dep lookahead c u ha ermWindow p _
       ⟨rfl, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, fun _ _ => le_rfl⟩
-      (some (h₀, t_r, δ_r))).1 r k x hx)
+      (some (h₀, t_r, Δ_down, δ_r))).1 r k x hx)
     (fun p r n l hl => (partial_played_lag_and_latency dep lookahead c u ha ermWindow p _
       ⟨rfl, rfl, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, fun _ _ => le_rfl⟩
-      (some (h₀, t_r, δ_r))).2 r n l hl)).2 hlam
+      (some (h₀, t_r, Δ_down, δ_r))).2 r n l hl)).2 hlam
 
 end PartialExpectedBounds
 

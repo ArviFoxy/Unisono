@@ -2740,9 +2740,9 @@ delay tail, exact integrated exponential MAC retry-delay tail, exact integrated 
 per-packet jitter tail, and shared jitter tails. -/
 theorem unified_observed_sub_tail_le [DecidableEq H] (θ : HyperSpace H R) (dep : Deployment H R)
     (i j : H) (s : Time) (q : ℕ)
-    {D d_hp d_lp d_sb d_chb d_rxp d_dyn d_mac d_txj d_ownj d_pktj d_rxj : ℝ}
+    {D d_hp d_lp d_hol d_bc d_sb d_chb d_rxp d_dyn d_mac d_txj d_ownj d_pktj d_rxj : ℝ}
     (hd_mac : 0 ≤ d_mac) (hd_pktj : 0 ≤ d_pktj)
-    (hD : basePropCap (extractHyper θ) i j + d_hp + d_lp + d_sb + d_chb + d_rxp
+    (hD : basePropCap (extractHyper θ) i j + d_hp + d_lp + d_hol + d_bc + d_sb + d_chb + d_rxp
       + d_dyn + d_mac + d_txj + d_ownj + d_pktj + d_rxj ≤ D) :
     dynMeasure {ω : DynSpace H R |
         D < PathSample.observed (extractHyper θ) (extractDyn ω) dep i j s q - s}
@@ -2751,6 +2751,14 @@ theorem unified_observed_sub_tail_le [DecidableEq H] (θ : HyperSpace H R) (dep 
         + dynMeasure {ω : DynSpace H R |
           d_lp < backlog (PathSample.linkPaused (extractHyper θ) (extractDyn ω) i j)
             (PathSample.leaves (extractHyper θ) (extractDyn ω) i s)}
+        + dynMeasure {ω : DynSpace H R |
+          d_hol < backlog (PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j)
+            (PathSample.released (extractHyper θ) (extractDyn ω) i j s)}
+        + dynMeasure {ω : DynSpace H R |
+          d_bc < PathSample.beaconWait (extractHyper θ) (extractDyn ω) i j
+            (PathSample.released (extractHyper θ) (extractDyn ω) i j s
+              + backlog (PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j)
+                  (PathSample.released (extractHyper θ) (extractDyn ω) i j s))}
         + dynMeasure {ω : DynSpace H R |
           d_sb < PathSample.stormCouplingAt (extractHyper θ) i
               (PathSample.leaves (extractHyper θ) (extractDyn ω) i s)
@@ -2864,6 +2872,13 @@ theorem unified_observed_sub_tail_le [DecidableEq H] (θ : HyperSpace H R) (dep 
   let E₂ : Set (DynSpace H R) :=
     {ω | d_lp < backlog (PathSample.linkPaused (extractHyper θ) (extractDyn ω) i j)
       (PathSample.leaves (extractHyper θ) (extractDyn ω) i s)}
+  let E₂a : Set (DynSpace H R) :=
+    {ω | d_hol < backlog (PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j)
+      (env ω).1}
+  let E₂b : Set (DynSpace H R) :=
+    {ω | d_bc < PathSample.beaconWait (extractHyper θ) (extractDyn ω) i j
+      ((env ω).1 + backlog (PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j)
+        (env ω).1)}
   let E₃ : Set (DynSpace H R) :=
     {ω | d_sb < PathSample.stormCouplingAt (extractHyper θ) i
       (PathSample.leaves (extractHyper θ) (extractDyn ω) i s) * (env ω).2.2.1}
@@ -2895,12 +2910,13 @@ theorem unified_observed_sub_tail_le [DecidableEq H] (θ : HyperSpace H R) (dep 
       (PathSample.arrivesAtRx (extractHyper θ) (extractDyn ω) dep i j s q)}
   have hcov :
       {ω : DynSpace H R | D < PathSample.observed (extractHyper θ) (extractDyn ω) dep i j s q - s}
-      ⊆ (((((((((E₁ ∪ E₂) ∪ E₃) ∪ E₄) ∪ E₅) ∪ E₆) ∪ E₇) ∪ E₈) ∪ E₉) ∪ E₁₀) ∪ E₁₁ := by
+      ⊆ (((((((((((E₁ ∪ E₂) ∪ E₂a) ∪ E₂b) ∪ E₃) ∪ E₄) ∪ E₅) ∪ E₆) ∪ E₇) ∪ E₈) ∪ E₉)
+          ∪ E₁₀) ∪ E₁₁ := by
     intro ω hlt
     by_contra hnot
-    simp only [Set.mem_union, not_or, E₁, E₂, E₃, E₄, E₅, E₆, E₇, E₈, E₉, E₁₀, E₁₁,
+    simp only [Set.mem_union, not_or, E₁, E₂, E₂a, E₂b, E₃, E₄, E₅, E₆, E₇, E₈, E₉, E₁₀, E₁₁,
       Set.mem_ofPred_eq, not_lt] at hnot
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩ := hnot
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h2a⟩, h2b⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩ := hnot
     have hbp := baseProp_le_basePropCap (extractHyper θ) (extractDyn ω) i j
     have hobs : PathSample.observed (extractHyper θ) (extractDyn ω) dep i j s q - s
         = (PathSample.txNicBase (extractHyper θ) (extractDyn ω) i
@@ -2910,6 +2926,10 @@ theorem unified_observed_sub_tail_le [DecidableEq H] (θ : HyperSpace H R) (dep 
           + backlog (PathSample.hostPaused (extractHyper θ) (extractDyn ω) i) s
           + backlog (PathSample.linkPaused (extractHyper θ) (extractDyn ω) i j)
               (PathSample.leaves (extractHyper θ) (extractDyn ω) i s)
+          + backlog (PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j) (env ω).1
+          + PathSample.beaconWait (extractHyper θ) (extractDyn ω) i j
+              ((env ω).1 + backlog (PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j)
+                (env ω).1)
           + PathSample.stormCouplingAt (extractHyper θ) i
               (PathSample.leaves (extractHyper θ) (extractDyn ω) i s) * (env ω).2.2.1
           + PathSample.channelCouplingAt (extractHyper θ) i j (env ω).1 (env ω).2.1 * (env ω).2.2.2
@@ -2942,7 +2962,12 @@ theorem unified_observed_sub_tail_le [DecidableEq H] (θ : HyperSpace H R) (dep 
             + PathSample.rxJitter (extractHyper θ) (extractDyn ω) j
                 (PathSample.arrivesAtRx (extractHyper θ) (extractDyn ω) dep i j s q) := rfl
       have h3_eq : PathSample.arrivesAtRx (extractHyper θ) (extractDyn ω) dep i j s q
-          = (env ω).1 + PathSample.txNicBase (extractHyper θ) (extractDyn ω) i
+          = (env ω).1
+            + backlog (PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j) (env ω).1
+            + PathSample.beaconWait (extractHyper θ) (extractDyn ω) i j
+                ((env ω).1 + backlog (PathSample.macHolPaused (extractHyper θ) (extractDyn ω) i j)
+                  (env ω).1)
+            + PathSample.txNicBase (extractHyper θ) (extractDyn ω) i
             + PathSample.stormCouplingAt (extractHyper θ) i
                 (PathSample.leaves (extractHyper θ) (extractDyn ω) i s) * (env ω).2.2.1
             + PathSample.channelCouplingAt (extractHyper θ) i j (env ω).1 (env ω).2.1
@@ -2964,10 +2989,13 @@ theorem unified_observed_sub_tail_le [DecidableEq H] (θ : HyperSpace H R) (dep 
       linarith
     change D < PathSample.observed (extractHyper θ) (extractDyn ω) dep i j s q - s at hlt
     linarith
-  have hu : dynMeasure ((((((((((E₁ ∪ E₂) ∪ E₃) ∪ E₄) ∪ E₅) ∪ E₆) ∪ E₇) ∪ E₈) ∪ E₉) ∪ E₁₀) ∪ E₁₁)
-      ≤ dynMeasure E₁ + dynMeasure E₂ + dynMeasure E₃ + dynMeasure E₄ + dynMeasure E₅
-        + dynMeasure E₆ + dynMeasure E₇ + dynMeasure E₈ + dynMeasure E₉ + dynMeasure E₁₀
-        + dynMeasure E₁₁ := by
+  have hu : dynMeasure ((((((((((((E₁ ∪ E₂) ∪ E₂a) ∪ E₂b) ∪ E₃) ∪ E₄) ∪ E₅) ∪ E₆) ∪ E₇) ∪ E₈)
+          ∪ E₉) ∪ E₁₀) ∪ E₁₁)
+      ≤ dynMeasure E₁ + dynMeasure E₂ + dynMeasure E₂a + dynMeasure E₂b + dynMeasure E₃
+        + dynMeasure E₄ + dynMeasure E₅ + dynMeasure E₆ + dynMeasure E₇ + dynMeasure E₈
+        + dynMeasure E₉ + dynMeasure E₁₀ + dynMeasure E₁₁ := by
+    refine (measure_union_le _ _).trans (add_le_add ?_ le_rfl)
+    refine (measure_union_le _ _).trans (add_le_add ?_ le_rfl)
     refine (measure_union_le _ _).trans (add_le_add ?_ le_rfl)
     refine (measure_union_le _ _).trans (add_le_add ?_ le_rfl)
     refine (measure_union_le _ _).trans (add_le_add ?_ le_rfl)

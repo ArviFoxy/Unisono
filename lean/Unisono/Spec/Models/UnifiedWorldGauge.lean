@@ -205,6 +205,13 @@ def stormLossRate (θ : HyperPaths H R) (i j : H) (ph : Fin 2) (m : ℤ) (t : Ti
   let μ := w * stormLossMean₁ θ i j m + (1 - w) * stormLossMean₂ θ i j m
   (if ph = 0 then w else 1 - w) * stormLossLoad θ i j m t / μ
 
+def macHolRate (θ : HyperPaths H R) (i j : H) (m : ℤ) (_ : Time) : ℝ :=
+  PathSample.macHolLoad θ i j m / (2 * PathSample.macHolMean θ i j m)
+
+def devBiasRate (dep : Deployment H R) (θ : HyperPaths H R) (x : Option (Fin R)) (m : ℤ)
+    (_ : Time) : ℝ :=
+  PathSample.devBiasLoad θ dep x m / (2 * PathSample.devBiasMean θ x m)
+
 private theorem continuous_softmaxLoad_fin2 {a : Fin 2 → Time → ℝ}
     (h0 : Continuous (a 0)) (h1 : Continuous (a 1)) (k : Fin 2) :
     Continuous fun t => softmaxLoad (fun j => a j t) k := by
@@ -456,6 +463,10 @@ def shiftHyperPaths (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R
   | .devRegimeParam x idx m =>
       θ (.devRegimeParam x idx (m + hostSwIdx θ Δ (PathSample.devHost dep x)))
   | .linkRegimeParam i j idx m => θ (.linkRegimeParam i j idx (m + linkSwIdx θ Δ i j))
+  | .devBiasParam x idx m =>
+      θ (.devBiasParam x idx (m + hostSwIdx θ Δ (PathSample.devHost dep x)))
+  | .linkMacHolParam i j idx m => θ (.linkMacHolParam i j idx (m + linkSwIdx θ Δ i j))
+  | .linkBeaconAmpParam i j m => θ (.linkBeaconAmpParam i j (m + linkSwIdx θ Δ i j))
   | .hostModGP h idx => fun v =>
       let τ := PathSample.logNorm (Real.log 120) (3 / 5) (θ (.hostModTimeG h idx))
       θ (.hostModGP h idx) (v + -(Δ h / τ))
@@ -538,6 +549,19 @@ def shiftDynPaths (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) 
       let a := regimeCumIntensity (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
         (stormLossRate θ i j ph) (m + k) (-Δ i)
       ω (.stormLossCells i j ph (m + k)) (v + a) - ω (.stormLossCells i j ph (m + k)) a
+  | .devBiasCells x ph m => fun v =>
+      let h := PathSample.devHost dep x
+      let k := hostSwIdx θ Δ h
+      let a := regimeCumIntensity (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+        (devBiasRate dep θ x) (m + k) (-Δ h)
+      ω (.devBiasCells x ph (m + k)) (v + a) - ω (.devBiasCells x ph (m + k)) a
+  | .macHolCells i j ph m => fun v =>
+      let k := linkSwIdx θ Δ i j
+      let a := regimeCumIntensity (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+        (macHolRate θ i j) (m + k) (-Δ i)
+      ω (.macHolCells i j ph (m + k)) (v + a) - ω (.macHolCells i j ph (m + k)) a
+  | .linkBeaconPhaseU i j =>
+      Int.fract (ω (.linkBeaconPhaseU i j) - Δ i / PathSample.beaconPeriod θ i j)
   | c => ω c
 
 /-- Exact gauge shift on `DynPaths H R` combining `shiftDynPaths` with the split, offset, and
@@ -552,14 +576,14 @@ def gaugeShiftDyn [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
       else ω (.pairSplitG z)
   | .hostOffsetG h =>
       ω (.hostOffsetG h) + offsetShift θ ω h (Δ h) / PathSample.hostOffsetScale θ h
-  | .devStartG d => ω (.devStartG d) + Δ (dep.host d) / 10
+  | .devStartG d => ω (.devStartG d) + 4 * Δ (dep.host d)
   | c => shiftDynPaths dep Δ θ ω c
 
 /-- Exact host-time gauge shift on `HyperPaths H R × DynPaths H R`: shifts all time/regime
 coordinates via `shiftHyperPaths` and `shiftDynPaths`, shifts `pairSplitG` so
 `baseSplit' i j = baseSplit i j + (Δ j - Δ i) / baseRtt θ i j`, shifts `hostOffsetG h` by
 `+offsetShift θ ω h (Δ h) / hostOffsetScale θ h`, and shifts `devStartG d` by
-`+Δ (dep.host d) / 10`. -/
+`+4 * Δ (dep.host d)`. -/
 def gaugeShift [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
     (p : HyperPaths H R × DynPaths H R) : HyperPaths H R × DynPaths H R :=
   (shiftHyperPaths dep Δ p.1, gaugeShiftDyn dep Δ p.1 p.2)
@@ -671,6 +695,14 @@ theorem PathsRegular.gaugeShift [DecidableEq H] {θ : HyperPaths H R} {ω : DynP
     sub_le_sub_right (hreg.stormLoss_mono i j ph _ (by linarith)) _
   chStorm_zero ph m := hreg.chStorm_zero ph m
   chStorm_mono ph m := hreg.chStorm_mono ph m
+  devBias_zero x ph m := by
+    simp [Unisono.Spec.UnifiedWorld.gaugeShift, gaugeShiftDyn, shiftDynPaths]
+  devBias_mono x ph m _ _ hab :=
+    sub_le_sub_right (hreg.devBias_mono x ph _ (by linarith)) _
+  macHol_zero i j ph m := by
+    simp [Unisono.Spec.UnifiedWorld.gaugeShift, gaugeShiftDyn, shiftDynPaths]
+  macHol_mono i j ph m _ _ hab :=
+    sub_le_sub_right (hreg.macHol_mono i j ph _ (by linarith)) _
 
 section WorldShift
 
@@ -906,7 +938,7 @@ private theorem outAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (k : �
   have hst : PathSample.devStartTime (gaugeShift dep Δ (θ, ω)).2 (dep.device r)
       = PathSample.devStartTime ω (dep.device r) + Δ (dep.host r) := by
     unfold PathSample.devStartTime
-    change 10 * (ω (.devStartG (dep.device r)) + Δ (dep.host (dep.device r)) / 10) = _
+    change (1 / 4 : ℝ) * (ω (.devStartG (dep.device r)) + 4 * Δ (dep.host (dep.device r))) = _
     rw [dep.device_host r]
     ring
   unfold PathSample.outAt
@@ -924,7 +956,7 @@ private theorem requestAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (b 
   have hst : PathSample.devStartTime (gaugeShift dep Δ (θ, ω)).2 (dep.device r)
       = PathSample.devStartTime ω (dep.device r) + Δ (dep.host r) := by
     unfold PathSample.devStartTime
-    change 10 * (ω (.devStartG (dep.device r)) + Δ (dep.host (dep.device r)) / 10) = _
+    change (1 / 4 : ℝ) * (ω (.devStartG (dep.device r)) + 4 * Δ (dep.host (dep.device r))) = _
     rw [dep.device_host r]
     ring
   unfold PathSample.requestAt
@@ -1275,6 +1307,179 @@ private theorem stormLoss_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIn
     (stormLossMean₂ (gaugeShift dep Δ (θ, ω)).1 i j) _ _ t = _
   rw [hr1, hr2, hm1, hm2, hp1, hp2]
   exact h1
+
+private theorem macHolPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+    (i j : H) (t : Time) :
+    PathSample.macHolPaused (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j t
+      = PathSample.macHolPaused θ ω i j (t - Δ i) - PathSample.macHolPaused θ ω i j (-Δ i) := by
+  obtain ⟨k₀, hk₀⟩ := hint.swLink_int i j
+  have hk' : linkSwIdx θ Δ i j = k₀ := by unfold linkSwIdx; rw [hk₀, Int.floor_intCast]
+  have h1 := switchedCox_shift (hreg.swLink_zero i j) (hreg.swLink_mono i j)
+    (PathSample.logNorm_pos _ _ _).le hk₀
+    (rate₁ := macHolRate θ i j) (rate₂ := macHolRate θ i j)
+    (mean₁ := PathSample.macHolMean θ i j) (mean₂ := PathSample.macHolMean θ i j)
+    (M₁ := fun m => macHolRate θ i j m 0) (M₂ := fun m => macHolRate θ i j m 0)
+    (fun _ => continuous_const) (fun _ => continuous_const)
+    (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
+    (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
+    (fun _ _ => le_rfl) (fun _ _ => le_rfl)
+    (fun _ => (PathSample.logNorm_pos _ _ _).le) (fun _ => (PathSample.logNorm_pos _ _ _).le)
+    (fun m => hreg.macHol_zero i j 0 m) (fun m => hreg.macHol_zero i j 1 m)
+    (fun m => hreg.macHol_mono i j 0 m) (fun m => hreg.macHol_mono i j 1 m) t
+  dsimp only at h1
+  have hm : PathSample.macHolMean (gaugeShift dep Δ (θ, ω)).1 i j
+      = fun m => PathSample.macHolMean θ i j (m + k₀) := by funext m; rw [← hk']; rfl
+  have hr : macHolRate (gaugeShift dep Δ (θ, ω)).1 i j
+      = fun m u => macHolRate θ i j (m + k₀) (u - Δ i) := by funext m u; rw [← hk']; rfl
+  have hp1 : (fun m => (gaugeShift dep Δ (θ, ω)).2 (.macHolCells i j 0 m))
+      = fun m v => ω (.macHolCells i j 0 (m + k₀))
+          (v + regimeCumIntensity (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+            (macHolRate θ i j) (m + k₀) (-Δ i))
+        - ω (.macHolCells i j 0 (m + k₀))
+          (regimeCumIntensity (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+            (macHolRate θ i j) (m + k₀) (-Δ i)) := by funext m v; rw [← hk']; rfl
+  have hp2 : (fun m => (gaugeShift dep Δ (θ, ω)).2 (.macHolCells i j 1 m))
+      = fun m v => ω (.macHolCells i j 1 (m + k₀))
+          (v + regimeCumIntensity (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+            (macHolRate θ i j) (m + k₀) (-Δ i))
+        - ω (.macHolCells i j 1 (m + k₀))
+          (regimeCumIntensity (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+            (macHolRate θ i j) (m + k₀) (-Δ i)) := by funext m v; rw [← hk']; rfl
+  change switchedCox _ (PathSample.linkSwRate θ i j)
+    (macHolRate (gaugeShift dep Δ (θ, ω)).1 i j) (macHolRate (gaugeShift dep Δ (θ, ω)).1 i j)
+    (PathSample.macHolMean (gaugeShift dep Δ (θ, ω)).1 i j)
+    (PathSample.macHolMean (gaugeShift dep Δ (θ, ω)).1 i j) _ _ t = _
+  rw [hr, hm, hp1, hp2]
+  exact h1
+
+private theorem backlog_macHolPaused_gaugeShift (hreg : PathsRegular θ ω)
+    (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time) :
+    backlog (PathSample.macHolPaused (gaugeShift dep Δ (θ, ω)).1
+        (gaugeShift dep Δ (θ, ω)).2 i j) (t + Δ i)
+      = backlog (PathSample.macHolPaused θ ω i j) t := by
+  have hfun : PathSample.macHolPaused (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j
+      = fun u => PathSample.macHolPaused θ ω i j (u + -Δ i)
+        - PathSample.macHolPaused θ ω i j (-Δ i) := by
+    funext u
+    rw [macHolPaused_gaugeShift dep Δ θ ω hreg hint i j u, show u + -Δ i = u - Δ i by ring]
+  rw [hfun]
+  exact backlog_shift_sub (PathSample.macHolPaused θ ω i j) (Δ i) t
+
+private theorem beaconWait_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time) :
+    PathSample.beaconWait (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j (t + Δ i)
+      = PathSample.beaconWait θ ω i j t := by
+  unfold PathSample.beaconWait
+  dsimp only
+  have hper : PathSample.beaconPeriod (gaugeShift dep Δ (θ, ω)).1 i j
+      = PathSample.beaconPeriod θ i j := rfl
+  have hm : PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j
+      = PathSample.linkRegime θ i j t := by
+    rw [linkRegime_gaugeShift dep Δ θ ω hint i j (t + Δ i), add_sub_cancel_right, sub_add_cancel]
+  have hamp : PathSample.beaconAmp (gaugeShift dep Δ (θ, ω)).1 i j
+        (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i))
+      = PathSample.beaconAmp θ i j (PathSample.linkRegime θ i j t) := by
+    unfold PathSample.beaconAmp
+    have hxi : PathSample.xiPairNet (gaugeShift dep Δ (θ, ω)).1 i j
+        = PathSample.xiPairNet θ i j := rfl
+    rw [hxi]
+    change (9 / 10 : ℝ) * sigmoid (-12 + 4 * PathSample.xiPairNet θ i j
+      + (2 / 5) * θ (.linkBeaconAmpParam i j
+        (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)))
+      = _
+    rw [hm]
+  have hph : Int.fract ((t + Δ i) / PathSample.beaconPeriod θ i j
+        + (gaugeShift dep Δ (θ, ω)).2 (.linkBeaconPhaseU i j))
+      = Int.fract (t / PathSample.beaconPeriod θ i j + ω (.linkBeaconPhaseU i j)) := by
+    set T := PathSample.beaconPeriod θ i j
+    change Int.fract ((t + Δ i) / T + Int.fract (ω (.linkBeaconPhaseU i j) - Δ i / T))
+      = Int.fract (t / T + ω (.linkBeaconPhaseU i j))
+    have hrew : (t + Δ i) / T + Int.fract (ω (.linkBeaconPhaseU i j) - Δ i / T)
+        = (t / T + ω (.linkBeaconPhaseU i j))
+          + ((-⌊ω (.linkBeaconPhaseU i j) - Δ i / T⌋ : ℤ) : ℝ) := by
+      rw [Int.fract, Int.cast_neg]; ring
+    rw [hrew, Int.fract_add_intCast]
+  rw [hper, hamp, hph]
+
+private theorem devBiasEp_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+    (x : Option (Fin R)) (t : Time) :
+    PathSample.devBiasEp (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep x t
+      = PathSample.devBiasEp θ ω dep x (t - Δ (PathSample.devHost dep x))
+        - PathSample.devBiasEp θ ω dep x (-Δ (PathSample.devHost dep x)) := by
+  set h := PathSample.devHost dep x
+  obtain ⟨k₀, hk₀⟩ := hint.swHost_int h
+  have hk' : hostSwIdx θ Δ h = k₀ := by unfold hostSwIdx; rw [hk₀, Int.floor_intCast]
+  have h1 := switchedCox_shift (hreg.swHost_zero h) (hreg.swHost_mono h)
+    (PathSample.logNorm_pos _ _ _).le hk₀
+    (rate₁ := devBiasRate dep θ x) (rate₂ := devBiasRate dep θ x)
+    (mean₁ := PathSample.devBiasMean θ x) (mean₂ := PathSample.devBiasMean θ x)
+    (M₁ := fun m => devBiasRate dep θ x m 0) (M₂ := fun m => devBiasRate dep θ x m 0)
+    (fun _ => continuous_const) (fun _ => continuous_const)
+    (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
+    (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
+    (fun _ _ => le_rfl) (fun _ _ => le_rfl)
+    (fun _ => (PathSample.logNorm_pos _ _ _).le) (fun _ => (PathSample.logNorm_pos _ _ _).le)
+    (fun m => hreg.devBias_zero x 0 m) (fun m => hreg.devBias_zero x 1 m)
+    (fun m => hreg.devBias_mono x 0 m) (fun m => hreg.devBias_mono x 1 m) t
+  dsimp only at h1
+  have hm : PathSample.devBiasMean (gaugeShift dep Δ (θ, ω)).1 x
+      = fun m => PathSample.devBiasMean θ x (m + k₀) := by funext m; rw [← hk']; rfl
+  have hr : devBiasRate dep (gaugeShift dep Δ (θ, ω)).1 x
+      = fun m u => devBiasRate dep θ x (m + k₀) (u - Δ h) := by funext m u; rw [← hk']; rfl
+  have hp1 : (fun m => (gaugeShift dep Δ (θ, ω)).2 (.devBiasCells x 0 m))
+      = fun m v => ω (.devBiasCells x 0 (m + k₀))
+          (v + regimeCumIntensity (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+            (devBiasRate dep θ x) (m + k₀) (-Δ h))
+        - ω (.devBiasCells x 0 (m + k₀))
+          (regimeCumIntensity (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+            (devBiasRate dep θ x) (m + k₀) (-Δ h)) := by funext m v; rw [← hk']; rfl
+  have hp2 : (fun m => (gaugeShift dep Δ (θ, ω)).2 (.devBiasCells x 1 m))
+      = fun m v => ω (.devBiasCells x 1 (m + k₀))
+          (v + regimeCumIntensity (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+            (devBiasRate dep θ x) (m + k₀) (-Δ h))
+        - ω (.devBiasCells x 1 (m + k₀))
+          (regimeCumIntensity (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+            (devBiasRate dep θ x) (m + k₀) (-Δ h)) := by funext m v; rw [← hk']; rfl
+  change switchedCox _ (PathSample.hostSwRate θ h)
+    (devBiasRate dep (gaugeShift dep Δ (θ, ω)).1 x) (devBiasRate dep (gaugeShift dep Δ (θ, ω)).1 x)
+    (PathSample.devBiasMean (gaugeShift dep Δ (θ, ω)).1 x)
+    (PathSample.devBiasMean (gaugeShift dep Δ (θ, ω)).1 x) _ _ t = _
+  rw [hr, hm, hp1, hp2]
+  exact h1
+
+private theorem devBiasStep_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+    (x : Option (Fin R)) (t : Time) :
+    PathSample.devBiasStep (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep x
+        (t + Δ (PathSample.devHost dep x))
+      = PathSample.devBiasStep θ ω dep x t := by
+  set h := PathSample.devHost dep x
+  have hbl : backlog (PathSample.devBiasEp (gaugeShift dep Δ (θ, ω)).1
+        (gaugeShift dep Δ (θ, ω)).2 dep x) (t + Δ h)
+      = backlog (PathSample.devBiasEp θ ω dep x) t := by
+    have hfun : PathSample.devBiasEp (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep x
+        = fun u => PathSample.devBiasEp θ ω dep x (u + -Δ h)
+          - PathSample.devBiasEp θ ω dep x (-Δ h) := by
+      funext u
+      rw [devBiasEp_gaugeShift dep Δ θ ω hreg hint x u, show u + -Δ h = u - Δ h by ring]
+    rw [hfun]
+    exact backlog_shift_sub (PathSample.devBiasEp θ ω dep x) (Δ h) t
+  have hm : PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h
+      = PathSample.hostRegime θ h t := by
+    rw [hostRegime_gaugeShift dep Δ θ ω hint h (t + Δ h), add_sub_cancel_right, sub_add_cancel]
+  unfold PathSample.devBiasStep
+  dsimp only
+  rw [hbl]
+  change (if 0 < backlog (PathSample.devBiasEp θ ω dep x) t then
+      (if 0 ≤ θ (.devBiasParam x 3
+        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h))
+        then (1 : ℝ) else -1)
+      * PathSample.logNorm (Real.log (1 / 20)) (1 / 2) (θ (.devBiasParam x 2
+        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
+    else 0) = _
+  rw [hm]
 
 private theorem backlog_hostPaused_gaugeShift (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (h : H) (t : Time) :
@@ -1749,6 +1954,13 @@ private theorem arrivesAtRx_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ de
   dsimp only
   rw [leaves_gaugeShift dep Δ θ ω hreg hint i s,
     released_gaugeShift dep Δ θ ω hreg hint i j s,
+    backlog_macHolPaused_gaugeShift dep Δ θ ω hreg hint i j,
+    show PathSample.released θ ω i j (s - Δ i) + Δ i
+        + backlog (PathSample.macHolPaused θ ω i j) (PathSample.released θ ω i j (s - Δ i))
+      = (PathSample.released θ ω i j (s - Δ i)
+        + backlog (PathSample.macHolPaused θ ω i j) (PathSample.released θ ω i j (s - Δ i)))
+        + Δ i by ring,
+    beaconWait_gaugeShift dep Δ θ ω hint i j,
     channelTime_gaugeShift dep Δ θ ω hreg hΔs hsplit hint i s,
     backlog_mediumStorm_gaugeShift dep Δ θ ω hreg hint i,
     stormCouplingAt_gaugeShift dep Δ θ ω hint,
@@ -1869,7 +2081,8 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
       rw [Int.fract, Int.cast_neg]; ring
     rw [hrew, Int.fract_add_intCast]
   have hbl := backlog_hostPaused_gaugeShift dep Δ θ ω hreg hint h q
-  rw [hgp1, hgp2, hrt, hqs, hxi, hbl]
+  have hdb := devBiasStep_gaugeShift dep Δ θ ω hreg hint x t
+  rw [hgp1, hgp2, hrt, hqs, hxi, hbl, hdb]
   change PathSample.logNorm _ _ (θ (.devRegimeParam x 2
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
       * Real.exp (sigmoid (-1 / 2 + 1 / 2 * θ (.devRegimeParam x 3
@@ -1893,7 +2106,8 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
           (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
       * Real.tanh (θ (.devRegimeParam x 7
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
-      * backlog (PathSample.hostPaused θ ω h) q = _
+      * backlog (PathSample.hostPaused θ ω h) q
+    + PathSample.devBiasStep θ ω dep x t = _
   rw [hm, hrep, hquant]
 
 private theorem capturePrePause_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
@@ -1982,8 +2196,14 @@ theorem hnet_of_unifiedGaugeShift (hreg : PathsRegular θ ω)
         = PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j + (Δ j - Δ i) := by
       field_simp [hrt.ne']
     linarith
+  have hhol : 0 ≤ backlog (PathSample.macHolPaused θ ω i j) rel := backlog_nonneg _ _
+  have hbc : 0 ≤ PathSample.beaconWait θ ω i j
+      (rel + backlog (PathSample.macHolPaused θ ω i j) rel) :=
+    PathSample.beaconWait_nonneg θ ω i j _
   have hre : PathSample.reaches θ ω dep i j s q
       = s + backlog (PathSample.hostPaused θ ω i) s + backlog (PathSample.linkPaused θ ω i j) lv
+        + backlog (PathSample.macHolPaused θ ω i j) rel
+        + PathSample.beaconWait θ ω i j (rel + backlog (PathSample.macHolPaused θ ω i j) rel)
         + PathSample.txNicBase θ ω i + PathSample.stormCouplingAt θ i lv * sb
         + PathSample.channelCouplingAt θ i j rel ct * chb
         + PathSample.txJitter θ ω i lv + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
@@ -2187,7 +2407,8 @@ private theorem measurable_extractDynCoord (c : DynCoord H R) :
       exact measurable_stationaryPath 1 1
   | txJitCount _ | rxJitCount _ | ownJitCount _ _ | routeJumpCount _ _
   | hostPauseCells _ _ _ | hostStormCells _ _ _ | linkPauseCells _ _ _ _
-  | outageCells _ _ _ _ | stormLossCells _ _ _ _ | chStormCells _ _ =>
+  | outageCells _ _ _ _ | stormLossCells _ _ _ _ | chStormCells _ _
+  | devBiasCells _ _ _ | macHolCells _ _ _ _ =>
       exact measurable_pausedPath_pi
   | _ => exact measurable_id
 
@@ -2666,6 +2887,16 @@ private theorem meas_stormLossCells (i j : H) (ph : Fin 2) (m : ℤ) :
       (fun ω => ω (.stormLossCells i j ph m)) :=
   measurable_pi_apply (DynCoord.stormLossCells i j ph m)
 
+private theorem meas_devBiasCells (x : Option (Fin R)) (ph : Fin 2) (m : ℤ) :
+    @Measurable (DynPaths H R) (Time → ℝ) _ MeasurableSpace.pi
+      (fun ω => ω (.devBiasCells x ph m)) :=
+  measurable_pi_apply (DynCoord.devBiasCells x ph m)
+
+private theorem meas_macHolCells (i j : H) (ph : Fin 2) (m : ℤ) :
+    @Measurable (DynPaths H R) (Time → ℝ) _ MeasurableSpace.pi
+      (fun ω => ω (.macHolCells i j ph m)) :=
+  measurable_pi_apply (DynCoord.macHolCells i j ph m)
+
 private theorem measurable_logNorm (μ σ : ℝ) : Measurable (PathSample.logNorm μ σ) := by
   unfold PathSample.logNorm; fun_prop
 
@@ -2889,6 +3120,39 @@ private theorem measurable_stormLossRateM (i j : H) (ph : Fin 2) (m : ℤ) :
   · exact Real.continuous_exp.measurable.comp (measurable_const.add (measurable_const.mul
       ((measurable_pi_apply (HyperCoord.linkRegimeParam i j 13 m)).comp measurable_fst)))
 
+private theorem measurable_macHolRate (i j : H) (m : ℤ) :
+    Measurable fun p : HyperPaths H R × ℝ => macHolRate p.1 i j m p.2 := by
+  unfold macHolRate PathSample.macHolLoad PathSample.macHolMean
+  have hload : Measurable fun p : HyperPaths H R × ℝ =>
+      (1 / 4 : ℝ) * sigmoid (-12 + 3 * PathSample.xiPairNet p.1 i j
+        + (2 / 5) * p.1 (.linkMacHolParam i j 0 m)) :=
+    measurable_const.mul (measurable_sigmoid.comp
+      ((measurable_const.add (measurable_const.mul ((measurable_xiPairNet i j).comp
+        measurable_fst))).add (measurable_const.mul
+        ((measurable_pi_apply (HyperCoord.linkMacHolParam i j 0 m)).comp measurable_fst))))
+  have hmean : Measurable fun p : HyperPaths H R × ℝ =>
+      2 * PathSample.logNorm (Real.log (5 / 1000)) (3 / 5) (p.1 (.linkMacHolParam i j 1 m)) :=
+    measurable_const.mul ((measurable_logNorm _ _).comp
+      ((measurable_pi_apply (HyperCoord.linkMacHolParam i j 1 m)).comp measurable_fst))
+  exact hload.div hmean
+
+private theorem measurable_devBiasRate (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) :
+    Measurable fun p : HyperPaths H R × ℝ => devBiasRate dep p.1 x m p.2 := by
+  unfold devBiasRate PathSample.devBiasLoad PathSample.devBiasMean
+  have hload : Measurable fun p : HyperPaths H R × ℝ =>
+      (1 / 4 : ℝ) * sigmoid (-11 + (3 / 2) * PathSample.xiOs p.1 (PathSample.devHost dep x)
+        + (2 / 5) * p.1 (.devBiasParam x 0 m)) :=
+    measurable_const.mul (measurable_sigmoid.comp
+      ((measurable_const.add (measurable_const.mul
+        ((measurable_pi_apply (HyperCoord.xiHostOs (PathSample.devHost dep x))).comp
+          measurable_fst))).add (measurable_const.mul
+        ((measurable_pi_apply (HyperCoord.devBiasParam x 0 m)).comp measurable_fst))))
+  have hmean : Measurable fun p : HyperPaths H R × ℝ =>
+      2 * PathSample.logNorm (Real.log 2) (1 / 2) (p.1 (.devBiasParam x 1 m)) :=
+    measurable_const.mul ((measurable_logNorm _ _).comp
+      ((measurable_pi_apply (HyperCoord.devBiasParam x 1 m)).comp measurable_fst))
+  exact hload.div hmean
+
 private theorem measurable_cumIntensityM_host {rate : HyperPaths H R → ℤ → ℝ}
     (hr : ∀ m, Measurable fun θ => rate θ m) (h : H) (t : Time) :
     Measurable fun θ : HyperPaths H R =>
@@ -2956,13 +3220,15 @@ def isDynHyper : HyperCoord H R → Bool
   | .swHostCells _ | .swLinkCells _ _ | .swChannelCells | .swTargetCells
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
   | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconAmpParam _ _ _
   | .hostModGP _ _ | .linkModGP _ _ _ | .pairModGP _ | .devModGP _ _
   | .chModGP | .targetModGP => true
   | _ => false
 
 /-- Indicator of host/device/link regime-parameter coordinates within `HyperCoord H R`. -/
 def isShiftedRegimeParam : HyperCoord H R → Bool
-  | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _ => true
+  | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
+  | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconAmpParam _ _ _ => true
   | _ => false
 
 /-- Indicator of the 4 jitter/route-jump exponential sequences within `DynCoord H R`. -/
@@ -3196,6 +3462,10 @@ def shiftHyperStep1 (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R
   | .devRegimeParam x idx m =>
       θ (.devRegimeParam x idx (m + hostSwIdxM θ Δ (PathSample.devHost dep x)))
   | .linkRegimeParam i j idx m => θ (.linkRegimeParam i j idx (m + linkSwIdxM θ Δ i j))
+  | .devBiasParam x idx m =>
+      θ (.devBiasParam x idx (m + hostSwIdxM θ Δ (PathSample.devHost dep x)))
+  | .linkMacHolParam i j idx m => θ (.linkMacHolParam i j idx (m + linkSwIdxM θ Δ i j))
+  | .linkBeaconAmpParam i j m => θ (.linkBeaconAmpParam i j (m + linkSwIdxM θ Δ i j))
   | c => θ c
 
 /-- Step H2: measurable time-shifting of switch counts and modulating GPs (using `valueAfter`). -/
@@ -3305,6 +3575,21 @@ def shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) 
         (stormLossRateM θ i j ph) m' (-Δ i)
       valueAfter (ω (.stormLossCells i j ph m')) (v + c)
         - valueAfter (ω (.stormLossCells i j ph m')) c
+  | .devBiasCells x ph m => fun v =>
+      let h := PathSample.devHost dep x
+      let m' := m + hostSwIdxM θ Δ h
+      let c := regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+        (devBiasRate dep θ x) m' (-Δ h)
+      valueAfter (ω (.devBiasCells x ph m')) (v + c)
+        - valueAfter (ω (.devBiasCells x ph m')) c
+  | .macHolCells i j ph m => fun v =>
+      let m' := m + linkSwIdxM θ Δ i j
+      let c := regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+        (macHolRate θ i j) m' (-Δ i)
+      valueAfter (ω (.macHolCells i j ph m')) (v + c)
+        - valueAfter (ω (.macHolCells i j ph m')) c
+  | .linkBeaconPhaseU i j =>
+      Int.fract (ω (.linkBeaconPhaseU i j) - Δ i / PathSample.beaconPeriod θ i j)
   | c => ω c
 
 /-- Jointly measurable version of `shiftDynPaths`, equal to `shiftDynPaths` on all
@@ -3365,6 +3650,8 @@ structure PathsRightCont (θ : HyperPaths H R) (ω : DynPaths H R) : Prop where
   linkPause_rc : ∀ i j ph m t, ContinuousWithinAt (ω (.linkPauseCells i j ph m)) (Set.Ici t) t
   outage_rc : ∀ i j ph m t, ContinuousWithinAt (ω (.outageCells i j ph m)) (Set.Ici t) t
   stormLoss_rc : ∀ i j ph m t, ContinuousWithinAt (ω (.stormLossCells i j ph m)) (Set.Ici t) t
+  devBias_rc : ∀ x ph m t, ContinuousWithinAt (ω (.devBiasCells x ph m)) (Set.Ici t) t
+  macHol_rc : ∀ i j ph m t, ContinuousWithinAt (ω (.macHolCells i j ph m)) (Set.Ici t) t
 
 theorem extractRightCont (θ : HyperSpace H R) (ω : DynSpace H R) :
     PathsRightCont (extractHyper θ) (extractDyn ω) where
@@ -3391,6 +3678,8 @@ theorem extractRightCont (θ : HyperSpace H R) (ω : DynSpace H R) :
   linkPause_rc i j ph m t := pausedPath_rightContinuous (ω (.linkPauseCells i j ph m)) t
   outage_rc i j ph m t := pausedPath_rightContinuous (ω (.outageCells i j ph m)) t
   stormLoss_rc i j ph m t := pausedPath_rightContinuous (ω (.stormLossCells i j ph m)) t
+  devBias_rc x ph m t := pausedPath_rightContinuous (ω (.devBiasCells x ph m)) t
+  macHol_rc i j ph m t := pausedPath_rightContinuous (ω (.macHolCells i j ph m)) t
 
 theorem shiftPathsM_eq_shiftPaths {θ : HyperPaths H R} {ω : DynPaths H R}
     (hrc : PathsRightCont θ ω) (dep : Deployment H R) (Δ : H → ℝ) :
@@ -3458,6 +3747,15 @@ theorem shiftPathsM_eq_shiftPaths {θ : HyperPaths H R} {ω : DynPaths H R}
       rw [hsh]; rfl
     | linkRegimeParam i j idx m =>
       show θ (.linkRegimeParam i j idx (m + linkSwIdxM θ Δ i j)) = _
+      rw [hsl]; rfl
+    | devBiasParam x idx m =>
+      show θ (.devBiasParam x idx (m + hostSwIdxM θ Δ (PathSample.devHost dep x))) = _
+      rw [hsh]; rfl
+    | linkMacHolParam i j idx m =>
+      show θ (.linkMacHolParam i j idx (m + linkSwIdxM θ Δ i j)) = _
+      rw [hsl]; rfl
+    | linkBeaconAmpParam i j m =>
+      show θ (.linkBeaconAmpParam i j (m + linkSwIdxM θ Δ i j)) = _
       rw [hsl]; rfl
     | hostModGP h idx =>
       funext u
@@ -3550,6 +3848,18 @@ theorem shiftPathsM_eq_shiftPaths {θ : HyperPaths H R} {ω : DynPaths H R}
         - valueAfter (ω (.stormLossCells i j ph (m + linkSwIdxM θ Δ i j))) _ = _
       rw [valueAfter_eq (hrc.stormLoss_rc i j ph _ _), valueAfter_eq (hrc.stormLoss_rc i j ph _ _),
         hsl, hslr, hrcil]; rfl
+    | devBiasCells x ph m =>
+      funext v
+      show valueAfter (ω (.devBiasCells x ph (m + hostSwIdxM θ Δ (PathSample.devHost dep x)))) _
+        - valueAfter (ω (.devBiasCells x ph (m + hostSwIdxM θ Δ (PathSample.devHost dep x)))) _ = _
+      rw [valueAfter_eq (hrc.devBias_rc x ph _ _), valueAfter_eq (hrc.devBias_rc x ph _ _),
+        hsh, hrcih]; rfl
+    | macHolCells i j ph m =>
+      funext v
+      show valueAfter (ω (.macHolCells i j ph (m + linkSwIdxM θ Δ i j))) _
+        - valueAfter (ω (.macHolCells i j ph (m + linkSwIdxM θ Δ i j))) _ = _
+      rw [valueAfter_eq (hrc.macHol_rc i j ph _ _), valueAfter_eq (hrc.macHol_rc i j ph _ _),
+        hsl, hrcil]; rfl
     | _ => rfl
 
 /-! ### Measurability of `shiftHyperPathsM`, `shiftDynPathsM`, and `shiftPathsM` -/
@@ -3573,6 +3883,23 @@ theorem measurable_shiftHyperStep1 (dep : Deployment H R) (Δ : H → ℝ) :
         p.1 (.linkRegimeParam i j idx (m + p.2)) :=
       measurable_from_prod_countable_left fun k =>
         measurable_pi_apply (HyperCoord.linkRegimeParam i j idx (m + k))
+    exact heval.comp (measurable_id.prodMk (measurable_linkSwIdxM Δ i j))
+  | devBiasParam x idx m =>
+    have heval : Measurable fun p : HyperPaths H R × ℤ => p.1 (.devBiasParam x idx (m + p.2)) :=
+      measurable_from_prod_countable_left fun k =>
+        measurable_pi_apply (HyperCoord.devBiasParam x idx (m + k))
+    exact heval.comp (measurable_id.prodMk (measurable_hostSwIdxM Δ (PathSample.devHost dep x)))
+  | linkMacHolParam i j idx m =>
+    have heval : Measurable fun p : HyperPaths H R × ℤ =>
+        p.1 (.linkMacHolParam i j idx (m + p.2)) :=
+      measurable_from_prod_countable_left fun k =>
+        measurable_pi_apply (HyperCoord.linkMacHolParam i j idx (m + k))
+    exact heval.comp (measurable_id.prodMk (measurable_linkSwIdxM Δ i j))
+  | linkBeaconAmpParam i j m =>
+    have heval : Measurable fun p : HyperPaths H R × ℤ =>
+        p.1 (.linkBeaconAmpParam i j (m + p.2)) :=
+      measurable_from_prod_countable_left fun k =>
+        measurable_pi_apply (HyperCoord.linkBeaconAmpParam i j (m + k))
     exact heval.comp (measurable_id.prodMk (measurable_linkSwIdxM Δ i j))
   | _ => exact measurable_pi_apply _
 
@@ -3901,6 +4228,55 @@ theorem measurable_shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) :
           (measurable_valueAfter_of hw hc)
     exact measurable_comp_prod (F := F) heval measurable_id
       ((measurable_linkSwIdxM Δ i j).comp measurable_fst)
+  | devBiasCells x ph m =>
+    dsimp only [shiftDynStep2]
+    refine measurable_pi_iff.mpr fun v => ?_
+    set h := PathSample.devHost dep x
+    let F : PathSpace H R → ℤ → ℝ := fun p k =>
+      let m' := m + k
+      let c := regimeCumIntensityM (p.1 (.swHostCells h)) (PathSample.hostSwRate p.1 h)
+        (devBiasRate dep p.1 x) m' (-Δ h)
+      valueAfter (p.2 (.devBiasCells x ph m')) (v + c)
+        - valueAfter (p.2 (.devBiasCells x ph m')) c
+    have heval : Measurable fun q : PathSpace H R × ℤ => F q.1 q.2 :=
+      measurable_from_prod_countable_left fun k => by
+        have hc := (measurable_regimeCumIntensityM_host (rate := fun θ => devBiasRate dep θ x)
+          (measurable_devBiasRate dep x) h (m + k) (-Δ h)).comp
+          (measurable_fst : Measurable fun p : PathSpace H R => p.1)
+        have hw := (meas_devBiasCells (R := R) x ph (m + k)).comp
+          (measurable_snd : Measurable fun p : PathSpace H R => p.2)
+        exact (measurable_valueAfter_of hw (measurable_const.add hc)).sub
+          (measurable_valueAfter_of hw hc)
+    exact measurable_comp_prod (F := F) heval measurable_id
+      ((measurable_hostSwIdxM Δ h).comp measurable_fst)
+  | macHolCells i j ph m =>
+    dsimp only [shiftDynStep2]
+    refine measurable_pi_iff.mpr fun v => ?_
+    let F : PathSpace H R → ℤ → ℝ := fun p k =>
+      let m' := m + k
+      let c := regimeCumIntensityM (p.1 (.swLinkCells i j)) (PathSample.linkSwRate p.1 i j)
+        (macHolRate p.1 i j) m' (-Δ i)
+      valueAfter (p.2 (.macHolCells i j ph m')) (v + c)
+        - valueAfter (p.2 (.macHolCells i j ph m')) c
+    have heval : Measurable fun q : PathSpace H R × ℤ => F q.1 q.2 :=
+      measurable_from_prod_countable_left fun k => by
+        have hc := (measurable_regimeCumIntensityM_link (rate := fun θ => macHolRate θ i j)
+          (measurable_macHolRate (R := R) i j) i j (m + k) (-Δ i)).comp
+          (measurable_fst : Measurable fun p : PathSpace H R => p.1)
+        have hw := (meas_macHolCells (R := R) i j ph (m + k)).comp
+          (measurable_snd : Measurable fun p : PathSpace H R => p.2)
+        exact (measurable_valueAfter_of hw (measurable_const.add hc)).sub
+          (measurable_valueAfter_of hw hc)
+    exact measurable_comp_prod (F := F) heval measurable_id
+      ((measurable_linkSwIdxM Δ i j).comp measurable_fst)
+  | linkBeaconPhaseU i j =>
+    dsimp only [shiftDynStep2]
+    have hper : Measurable fun p : PathSpace H R => PathSample.beaconPeriod p.1 i j :=
+      (measurable_logNorm _ _).comp
+        ((measurable_pi_apply (HyperCoord.linkBeaconPerG i j)).comp measurable_fst)
+    have hu : Measurable fun p : PathSpace H R => (p.2 (.linkBeaconPhaseU i j) : ℝ) :=
+      (measurable_pi_apply (DynCoord.linkBeaconPhaseU i j)).comp measurable_snd
+    exact measurable_fract.comp (hu.sub (measurable_const.div hper))
   | _ => exact (measurable_pi_apply _).comp measurable_snd
 
 theorem measurable_shiftDynPathsM (dep : Deployment H R) (Δ : H → ℝ) :
@@ -3962,11 +4338,17 @@ private theorem mp_shiftDynHyperStep1 (dep : Deployment H R) (Δ : H → ℝ)
       | .hostRegimeParam h idx m => .hostRegimeParam h idx (m - kh h)
       | .devRegimeParam x idx m => .devRegimeParam x idx (m - kh (PathSample.devHost dep x))
       | .linkRegimeParam i j idx m => .linkRegimeParam i j idx (m - kl i j)
+      | .devBiasParam x idx m => .devBiasParam x idx (m - kh (PathSample.devHost dep x))
+      | .linkMacHolParam i j idx m => .linkMacHolParam i j idx (m - kl i j)
+      | .linkBeaconAmpParam i j m => .linkBeaconAmpParam i j (m - kl i j)
       | c => c
     let invC : HyperCoord H R → HyperCoord H R
       | .hostRegimeParam h idx m => .hostRegimeParam h idx (m + kh h)
       | .devRegimeParam x idx m => .devRegimeParam x idx (m + kh (PathSample.devHost dep x))
       | .linkRegimeParam i j idx m => .linkRegimeParam i j idx (m + kl i j)
+      | .devBiasParam x idx m => .devBiasParam x idx (m + kh (PathSample.devHost dep x))
+      | .linkMacHolParam i j idx m => .linkMacHolParam i j idx (m + kl i j)
+      | .linkBeaconAmpParam i j m => .linkBeaconAmpParam i j (m + kl i j)
       | c => c
     let fwd : S → S := fun ⟨⟨c, hd⟩, hp⟩ =>
       ⟨⟨fwdC c, by cases c <;> exact hd⟩,
@@ -4003,6 +4385,19 @@ private theorem mp_shiftDynHyperStep1 (dep : Deployment H R) (Δ : H → ℝ)
       | linkRegimeParam i j idx m =>
         change θ_y x (.linkRegimeParam i j idx (m - kl i j + linkSwIdxM (θ_y x) Δ i j))
           = x ⟨⟨.linkRegimeParam i j idx m, hd⟩, hp⟩
+        rw [hswL, sub_add_cancel]; rfl
+      | devBiasParam d idx m =>
+        change θ_y x (.devBiasParam d idx
+            (m - kh (PathSample.devHost dep d) + hostSwIdxM (θ_y x) Δ (PathSample.devHost dep d)))
+          = x ⟨⟨.devBiasParam d idx m, hd⟩, hp⟩
+        rw [hswH, sub_add_cancel]; rfl
+      | linkMacHolParam i j idx m =>
+        change θ_y x (.linkMacHolParam i j idx (m - kl i j + linkSwIdxM (θ_y x) Δ i j))
+          = x ⟨⟨.linkMacHolParam i j idx m, hd⟩, hp⟩
+        rw [hswL, sub_add_cancel]; rfl
+      | linkBeaconAmpParam i j m =>
+        change θ_y x (.linkBeaconAmpParam i j (m - kl i j + linkSwIdxM (θ_y x) Δ i j))
+          = x ⟨⟨.linkBeaconAmpParam i j m, hd⟩, hp⟩
         rw [hswL, sub_add_cancel]; rfl
       | _ => simp [isShiftedRegimeParam] at hp
     · rcases j with ⟨⟨c, hd⟩, hp⟩
@@ -4262,128 +4657,219 @@ private theorem unitUniform_mp_fract_sub (c : ℝ) :
     MeasureTheory.measure_preimage_add_right volume (1 - a) (Set.Ico (1 - a) 1 ∩ S)
   rw [h1, h2]
 
+private def dynStep2Fwd (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) :
+    DynCoord H R → DynCoord H R
+  | .hostPauseCells h ph m => .hostPauseCells h ph (m - hostSwIdxM θ Δ h)
+  | .hostStormCells h ph m => .hostStormCells h ph (m - hostSwIdxM θ Δ h)
+  | .linkPauseCells i j ph m => .linkPauseCells i j ph (m - linkSwIdxM θ Δ i j)
+  | .outageCells i j ph m => .outageCells i j ph (m - linkSwIdxM θ Δ i j)
+  | .stormLossCells i j ph m => .stormLossCells i j ph (m - linkSwIdxM θ Δ i j)
+  | .devBiasCells x ph m => .devBiasCells x ph (m - hostSwIdxM θ Δ (PathSample.devHost dep x))
+  | .macHolCells i j ph m => .macHolCells i j ph (m - linkSwIdxM θ Δ i j)
+  | c => c
+
+private def dynStep2Inv (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) :
+    DynCoord H R → DynCoord H R
+  | .hostPauseCells h ph m => .hostPauseCells h ph (m + hostSwIdxM θ Δ h)
+  | .hostStormCells h ph m => .hostStormCells h ph (m + hostSwIdxM θ Δ h)
+  | .linkPauseCells i j ph m => .linkPauseCells i j ph (m + linkSwIdxM θ Δ i j)
+  | .outageCells i j ph m => .outageCells i j ph (m + linkSwIdxM θ Δ i j)
+  | .stormLossCells i j ph m => .stormLossCells i j ph (m + linkSwIdxM θ Δ i j)
+  | .devBiasCells x ph m => .devBiasCells x ph (m + hostSwIdxM θ Δ (PathSample.devHost dep x))
+  | .macHolCells i j ph m => .macHolCells i j ph (m + linkSwIdxM θ Δ i j)
+  | c => c
+
+private def dynStep2Equiv (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) :
+    DynCoord H R ≃ DynCoord H R where
+  toFun := dynStep2Fwd dep Δ θ
+  invFun := dynStep2Inv dep Δ θ
+  left_inv c := by cases c <;> simp [dynStep2Fwd, dynStep2Inv, sub_add_cancel]
+  right_inv c := by cases c <;> simp [dynStep2Fwd, dynStep2Inv, add_sub_cancel_right]
+
+private def dynStep2CoordMap (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) :
+    (j : DynCoord H R) → j.PathVal → (dynStep2Equiv dep Δ θ j).PathVal
+  | .hostWanderGP h k => fun g u =>
+      valueAfter g (u + -(Δ h / PathSample.hostWanderTime θ h k))
+  | .devWanderGP x k => fun g u =>
+      valueAfter g (u + -(Δ (PathSample.devHost dep x) / PathSample.devWanderTime θ x k))
+  | .devReportGP x => fun g u =>
+      valueAfter g (u + -(Δ (PathSample.devHost dep x)
+        / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))))
+  | .devQuantU x _ => fun (u : ℝ) =>
+      (Int.fract (u - Δ (PathSample.devHost dep x)
+        / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))) : ℝ)
+  | .txJitCount h => fun g v =>
+      let c := cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+        (PathSample.txJitRate θ h) (-Δ h)
+      valueAfter g (v + c) - valueAfter g c
+  | .rxJitCount h => fun g v =>
+      let c := cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+        (PathSample.rxJitRate θ h) (-Δ h)
+      valueAfter g (v + c) - valueAfter g c
+  | .ownJitCount i j => fun g v =>
+      let c := cumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+        (PathSample.ownJitRate θ i j) (-Δ i)
+      valueAfter g (v + c) - valueAfter g c
+  | .routeJumpCount i j => fun g v =>
+      let c := cumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+        (PathSample.routeJumpRate θ i j) (-Δ i)
+      valueAfter g (v + c) - valueAfter g c
+  | .hostPauseCells h ph m => fun g v =>
+      let c := regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+        (hostPauseRateM θ h ph) m (-Δ h)
+      valueAfter g (v + c) - valueAfter g c
+  | .hostStormCells h ph m => fun g v =>
+      let c := regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+        (hostStormRateM θ h ph) m (-Δ h)
+      valueAfter g (v + c) - valueAfter g c
+  | .linkPauseCells i j ph m => fun g v =>
+      let c := regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+        (linkPauseRateM θ i j ph) m (-Δ i)
+      valueAfter g (v + c) - valueAfter g c
+  | .outageCells i j ph m => fun g v =>
+      let c := regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+        (outageRateM θ i j ph) m (-Δ i)
+      valueAfter g (v + c) - valueAfter g c
+  | .stormLossCells i j ph m => fun g v =>
+      let c := regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+        (stormLossRateM θ i j ph) m (-Δ i)
+      valueAfter g (v + c) - valueAfter g c
+  | .devBiasCells x _ m => fun g v =>
+      let h := PathSample.devHost dep x
+      let c := regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+        (devBiasRate dep θ x) m (-Δ h)
+      valueAfter g (v + c) - valueAfter g c
+  | .macHolCells i j _ m => fun g v =>
+      let c := regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+        (macHolRate θ i j) m (-Δ i)
+      valueAfter g (v + c) - valueAfter g c
+  | .linkBeaconPhaseU i j => fun (u : ℝ) =>
+      (Int.fract (u - Δ i / PathSample.beaconPeriod θ i j) : ℝ)
+  | .pairSplitG _ | .hostNicSplitG _ | .devStartG _ | .hostOffsetG _ | .hostLogRateG _
+  | .devLogRateG _ | .devCbExp _ _ | .devOutU _ _ | .devOutJumpG _ _
+  | .txJitExp _ _ | .rxJitExp _ _ | .ownJitExp _ _ _ | .pktJitExp _ _ _
+  | .routeJumpExp _ _ _ | .pktMacU _ _ _ | .pktMacExp _ _ _ | .pktDropU _ _ _
+  | .chStormCells _ _ => id
+
+private theorem shiftDynStep2_eq_coordMap (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R)
+    (x : DynPaths H R) (j : DynCoord H R) :
+    shiftDynStep2 dep Δ θ x (dynStep2Equiv dep Δ θ j) = dynStep2CoordMap dep Δ θ j (x j) := by
+  cases j with
+  | hostWanderGP h k =>
+    funext u
+    change valueAfter (x (.hostWanderGP h k)) (u - Δ h / PathSample.hostWanderTime θ h k) = _
+    rw [sub_eq_add_neg]; rfl
+  | devWanderGP d k =>
+    funext u
+    change valueAfter (x (.devWanderGP d k))
+      (u - Δ (PathSample.devHost dep d) / PathSample.devWanderTime θ d k) = _
+    rw [sub_eq_add_neg]; rfl
+  | devReportGP d =>
+    funext u
+    change valueAfter (x (.devReportGP d))
+      (u - Δ (PathSample.devHost dep d)
+        / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG d))) = _
+    rw [sub_eq_add_neg]; rfl
+  | txJitCount _ | rxJitCount _ | ownJitCount _ _ | routeJumpCount _ _
+  | devQuantU _ _ | linkBeaconPhaseU _ _ => rfl
+  | hostPauseCells h ph m =>
+    funext v
+    change valueAfter (x (.hostPauseCells h ph (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h)))
+        (v + regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+          (hostPauseRateM θ h ph) (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h) (-Δ h))
+      - valueAfter (x (.hostPauseCells h ph (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h)))
+        (regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+          (hostPauseRateM θ h ph) (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h) (-Δ h)) = _
+    rw [sub_add_cancel]; rfl
+  | hostStormCells h ph m =>
+    funext v
+    change valueAfter (x (.hostStormCells h ph (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h)))
+        (v + regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+          (hostStormRateM θ h ph) (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h) (-Δ h))
+      - valueAfter (x (.hostStormCells h ph (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h)))
+        (regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+          (hostStormRateM θ h ph) (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h) (-Δ h)) = _
+    rw [sub_add_cancel]; rfl
+  | linkPauseCells i j ph m =>
+    funext v
+    change valueAfter (x (.linkPauseCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)))
+        (v + regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+          (linkPauseRateM θ i j ph) (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j) (-Δ i))
+      - valueAfter (x (.linkPauseCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)))
+        (regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+          (linkPauseRateM θ i j ph) (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j) (-Δ i)) = _
+    rw [sub_add_cancel]; rfl
+  | outageCells i j ph m =>
+    funext v
+    change valueAfter (x (.outageCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)))
+        (v + regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+          (outageRateM θ i j ph) (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j) (-Δ i))
+      - valueAfter (x (.outageCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)))
+        (regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+          (outageRateM θ i j ph) (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j) (-Δ i)) = _
+    rw [sub_add_cancel]; rfl
+  | stormLossCells i j ph m =>
+    funext v
+    change valueAfter (x (.stormLossCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)))
+        (v + regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+          (stormLossRateM θ i j ph) (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j) (-Δ i))
+      - valueAfter (x (.stormLossCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)))
+        (regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+          (stormLossRateM θ i j ph) (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j) (-Δ i)) = _
+    rw [sub_add_cancel]; rfl
+  | devBiasCells d ph m =>
+    funext v
+    set h := PathSample.devHost dep d
+    change valueAfter (x (.devBiasCells d ph (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h)))
+        (v + regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+          (devBiasRate dep θ d) (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h) (-Δ h))
+      - valueAfter (x (.devBiasCells d ph (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h)))
+        (regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
+          (devBiasRate dep θ d) (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h) (-Δ h)) = _
+    rw [sub_add_cancel]; rfl
+  | macHolCells i j ph m =>
+    funext v
+    change valueAfter (x (.macHolCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)))
+        (v + regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+          (macHolRate θ i j) (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j) (-Δ i))
+      - valueAfter (x (.macHolCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)))
+        (regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
+          (macHolRate θ i j) (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j) (-Δ i)) = _
+    rw [sub_add_cancel]; rfl
+  | pairSplitG _ | hostNicSplitG _ | devStartG _ | hostOffsetG _ | hostLogRateG _
+  | devLogRateG _ | devCbExp _ _ | devOutU _ _ | devOutJumpG _ _
+  | txJitExp _ _ | rxJitExp _ _ | ownJitExp _ _ _ | pktJitExp _ _ _
+  | routeJumpExp _ _ _ | pktMacU _ _ _ | pktMacExp _ _ _ | pktDropU _ _ _
+  | chStormCells _ _ => rfl
+
+private theorem dynStep2CoordMap_mp (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R)
+    (j : DynCoord H R) :
+    MeasurePreserving (dynStep2CoordMap dep Δ θ j) (dynPathLaw j)
+      (dynPathLaw (dynStep2Equiv dep Δ θ j)) := by
+  cases j with
+  | hostWanderGP _ _ | devWanderGP _ _ | devReportGP _ => exact stationaryPathLaw_mp_shift _
+  | devQuantU _ _ | linkBeaconPhaseU _ _ =>
+    change MeasurePreserving _ (Measure.map id unitUniform) (Measure.map id unitUniform)
+    rw [Measure.map_id]
+    exact unitUniform_mp_fract_sub _
+  | txJitCount _ | rxJitCount _ | ownJitCount _ _ | routeJumpCount _ _ =>
+    exact pausedPathLaw_mp_shift_sub dirac_one_Iic_zero _
+  | hostPauseCells _ _ _ | hostStormCells _ _ _
+  | linkPauseCells _ _ _ _ | outageCells _ _ _ _ | stormLossCells _ _ _ _
+  | devBiasCells _ _ _ | macHolCells _ _ _ _ =>
+    exact pausedPathLaw_mp_shift_sub unitExp_Iic_zero' _
+  | pairSplitG _ | hostNicSplitG _ | devStartG _ | hostOffsetG _ | hostLogRateG _
+  | devLogRateG _ | devCbExp _ _ | devOutU _ _ | devOutJumpG _ _
+  | txJitExp _ _ | rxJitExp _ _ | ownJitExp _ _ _ | pktJitExp _ _ _
+  | routeJumpExp _ _ _ | pktMacU _ _ _ | pktMacExp _ _ _ | pktDropU _ _ _
+  | chStormCells _ _ => exact MeasurePreserving.id _
+
 private theorem mp_shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) :
     MeasurePreserving (shiftDynStep2 dep Δ θ) dynPathMeasure dynPathMeasure := by
   have hTm : Measurable (shiftDynStep2 dep Δ θ) :=
     measurable_comp_prod (measurable_shiftDynStep2 dep Δ) measurable_const measurable_id
-  let kh (h : H) : ℤ := hostSwIdxM θ Δ h
-  let kl (i j : H) : ℤ := linkSwIdxM θ Δ i j
-  let fwd : DynCoord H R → DynCoord H R
-    | .hostPauseCells h ph m => .hostPauseCells h ph (m - kh h)
-    | .hostStormCells h ph m => .hostStormCells h ph (m - kh h)
-    | .linkPauseCells i j ph m => .linkPauseCells i j ph (m - kl i j)
-    | .outageCells i j ph m => .outageCells i j ph (m - kl i j)
-    | .stormLossCells i j ph m => .stormLossCells i j ph (m - kl i j)
-    | c => c
-  let inv : DynCoord H R → DynCoord H R
-    | .hostPauseCells h ph m => .hostPauseCells h ph (m + kh h)
-    | .hostStormCells h ph m => .hostStormCells h ph (m + kh h)
-    | .linkPauseCells i j ph m => .linkPauseCells i j ph (m + kl i j)
-    | .outageCells i j ph m => .outageCells i j ph (m + kl i j)
-    | .stormLossCells i j ph m => .stormLossCells i j ph (m + kl i j)
-    | c => c
-  let e : DynCoord H R ≃ DynCoord H R :=
-    { toFun := fwd
-      invFun := inv
-      left_inv := fun c => by cases c <;> simp [fwd, inv, sub_add_cancel]
-      right_inv := fun c => by cases c <;> simp [fwd, inv, add_sub_cancel_right] }
-  have hval : ∀ j : DynCoord H R, j.PathVal = (e j).PathVal := fun j => by cases j <;> rfl
-  let f : (j : DynCoord H R) → j.PathVal → (e j).PathVal
-    | .hostWanderGP h k => fun g u =>
-        valueAfter g (u + -(Δ h / PathSample.hostWanderTime θ h k))
-    | .devWanderGP x k => fun g u =>
-        valueAfter g (u + -(Δ (PathSample.devHost dep x) / PathSample.devWanderTime θ x k))
-    | .devReportGP x => fun g u =>
-        valueAfter g (u + -(Δ (PathSample.devHost dep x)
-          / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))))
-    | .devQuantU x _ => fun (u : ℝ) =>
-        (Int.fract (u - Δ (PathSample.devHost dep x)
-          / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))) : ℝ)
-    | .txJitCount h => fun g v =>
-        let c := cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
-          (PathSample.txJitRate θ h) (-Δ h)
-        valueAfter g (v + c) - valueAfter g c
-    | .rxJitCount h => fun g v =>
-        let c := cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
-          (PathSample.rxJitRate θ h) (-Δ h)
-        valueAfter g (v + c) - valueAfter g c
-    | .ownJitCount i j => fun g v =>
-        let c := cumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
-          (PathSample.ownJitRate θ i j) (-Δ i)
-        valueAfter g (v + c) - valueAfter g c
-    | .routeJumpCount i j => fun g v =>
-        let c := cumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
-          (PathSample.routeJumpRate θ i j) (-Δ i)
-        valueAfter g (v + c) - valueAfter g c
-    | .hostPauseCells h ph m => fun g v =>
-        let c := regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
-          (hostPauseRateM θ h ph) m (-Δ h)
-        valueAfter g (v + c) - valueAfter g c
-    | .hostStormCells h ph m => fun g v =>
-        let c := regimeCumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
-          (hostStormRateM θ h ph) m (-Δ h)
-        valueAfter g (v + c) - valueAfter g c
-    | .linkPauseCells i j ph m => fun g v =>
-        let c := regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
-          (linkPauseRateM θ i j ph) m (-Δ i)
-        valueAfter g (v + c) - valueAfter g c
-    | .outageCells i j ph m => fun g v =>
-        let c := regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
-          (outageRateM θ i j ph) m (-Δ i)
-        valueAfter g (v + c) - valueAfter g c
-    | .stormLossCells i j ph m => fun g v =>
-        let c := regimeCumIntensityM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
-          (stormLossRateM θ i j ph) m (-Δ i)
-        valueAfter g (v + c) - valueAfter g c
-    | c => fun v => (hval c) ▸ v
-  refine infinitePi_map_bijective _ hTm e f (fun x j => ?_) (fun j => ?_)
-  · cases j with
-    | hostWanderGP h k => funext u; simp [e, fwd, f, shiftDynStep2, sub_eq_add_neg]
-    | devWanderGP x k => funext u; simp [e, fwd, f, shiftDynStep2, sub_eq_add_neg]
-    | devReportGP x => funext u; simp [e, fwd, f, shiftDynStep2, sub_eq_add_neg]
-    | txJitCount h | rxJitCount h | ownJitCount i j | routeJumpCount i j => rfl
-    | hostPauseCells h ph m =>
-      funext v; simp only [e, fwd, f, shiftDynStep2, kh, Equiv.coe_fn_mk]
-      rw [show (x (.hostPauseCells h ph (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h)) : Time → ℝ)
-          = x (.hostPauseCells h ph m) from
-        congrArg (fun n => (x (.hostPauseCells h ph n) : Time → ℝ)) (sub_add_cancel _ _),
-        sub_add_cancel]
-    | hostStormCells h ph m =>
-      funext v; simp only [e, fwd, f, shiftDynStep2, kh, Equiv.coe_fn_mk]
-      rw [show (x (.hostStormCells h ph (m - hostSwIdxM θ Δ h + hostSwIdxM θ Δ h)) : Time → ℝ)
-          = x (.hostStormCells h ph m) from
-        congrArg (fun n => (x (.hostStormCells h ph n) : Time → ℝ)) (sub_add_cancel _ _),
-        sub_add_cancel]
-    | linkPauseCells i j ph m =>
-      funext v; simp only [e, fwd, f, shiftDynStep2, kl, Equiv.coe_fn_mk]
-      rw [show (x (.linkPauseCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)) : Time → ℝ)
-          = x (.linkPauseCells i j ph m) from
-        congrArg (fun n => (x (.linkPauseCells i j ph n) : Time → ℝ)) (sub_add_cancel _ _),
-        sub_add_cancel]
-    | outageCells i j ph m =>
-      funext v; simp only [e, fwd, f, shiftDynStep2, kl, Equiv.coe_fn_mk]
-      rw [show (x (.outageCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)) : Time → ℝ)
-          = x (.outageCells i j ph m) from
-        congrArg (fun n => (x (.outageCells i j ph n) : Time → ℝ)) (sub_add_cancel _ _),
-        sub_add_cancel]
-    | stormLossCells i j ph m =>
-      funext v; simp only [e, fwd, f, shiftDynStep2, kl, Equiv.coe_fn_mk]
-      rw [show (x (.stormLossCells i j ph (m - linkSwIdxM θ Δ i j + linkSwIdxM θ Δ i j)) : Time → ℝ)
-          = x (.stormLossCells i j ph m) from
-        congrArg (fun n => (x (.stormLossCells i j ph n) : Time → ℝ)) (sub_add_cancel _ _),
-        sub_add_cancel]
-    | _ => rfl
-  · cases j with
-    | hostWanderGP _ _ | devWanderGP _ _ | devReportGP _ => exact stationaryPathLaw_mp_shift _
-    | devQuantU _ _ =>
-      simpa only [f, e, fwd, Equiv.coe_fn_mk, dynPathLaw, dynCoordLaw, extractDynCoord,
-        Measure.map_id] using unitUniform_mp_fract_sub _
-    | txJitCount _ | rxJitCount _ | ownJitCount _ _ | routeJumpCount _ _ =>
-      exact pausedPathLaw_mp_shift_sub dirac_one_Iic_zero _
-    | hostPauseCells _ _ _ | hostStormCells _ _ _
-    | linkPauseCells _ _ _ _ | outageCells _ _ _ _ | stormLossCells _ _ _ _ =>
-      exact pausedPathLaw_mp_shift_sub unitExp_Iic_zero' _
-    | _ => exact MeasurePreserving.id _
+  exact infinitePi_map_bijective _ hTm (dynStep2Equiv dep Δ θ) (dynStep2CoordMap dep Δ θ)
+    (shiftDynStep2_eq_coordMap dep Δ θ) (dynStep2CoordMap_mp dep Δ θ)
 
 theorem mp_shiftDynPathsM (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) :
     MeasurePreserving (shiftDynPathsM dep Δ θ) dynPathMeasure dynPathMeasure :=
@@ -5295,7 +5781,7 @@ def shiftGaugeFinDynM [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
   | .pairSplitG z => splitShift1D (edgeSpread θ z) (edgeShift θ Δ z) (ω (.pairSplitG z))
   | .hostOffsetG h =>
       ω (.hostOffsetG h) + offsetShiftBackM θ ω h (Δ h) / PathSample.hostOffsetScale θ h
-  | .devStartG d => ω (.devStartG d) + Δ (dep.host d) / 10
+  | .devStartG d => ω (.devStartG d) + 4 * Δ (dep.host d)
   | c => ω c
 
 /-- `shiftGaugeFinDynM` lifted to `PathSpace H R` (fixing `θ`). -/
@@ -5368,7 +5854,7 @@ def gaugeRNAt [Fintype H] [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ
   (∏ z : HostPair H, splitRN1D (edgeSpread p.1 z) (edgeShift p.1 Δ z) (p.2 (.pairSplitG z)))
     * (∏ h : H, gaussRN1D (offsetShiftM p.1 p.2 h (Δ h) / PathSample.hostOffsetScale p.1 h)
         (p.2 (.hostOffsetG h)))
-    * (∏ d : Fin R, gaussRN1D (Δ (dep.host d) / 10) (p.2 (.devStartG d)))
+    * (∏ d : Fin R, gaussRN1D (4 * Δ (dep.host d)) (p.2 (.devStartG d)))
 
 theorem gaugeRNAt_lt_top [Fintype H] [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
     (p : PathSpace H R) : gaugeRNAt dep Δ p < ⊤ := by
@@ -5549,7 +6035,7 @@ theorem measurable_gaugeRNAt [Fintype H] [DecidableEq H] (dep : Deployment H R) 
       (measurable_pi_apply (DynCoord.hostOffsetG h)).comp measurable_snd
     exact (Real.continuous_exp.measurable.comp
       ((hb.neg.mul hg).sub ((hb.pow_const 2).div_const 2))).ennreal_ofReal
-  · exact (measurable_gaussRN1D (Δ (dep.host d) / 10)).comp
+  · exact (measurable_gaussRN1D (4 * Δ (dep.host d))).comp
       ((measurable_pi_apply (DynCoord.devStartG d)).comp measurable_snd)
 
 /-! ### Exact Radon–Nikodym change of variables on `dynPathMeasure` and `pathMeasure` -/
@@ -5708,11 +6194,11 @@ theorem lintegral_shiftGaugeFinDynM [Fintype H] [DecidableEq H]
   let T : GaugeFinIdx H R → ℝ → ℝ
     | .inl z => splitShift1D (edgeSpread θ z) (edgeShift θ Δ z)
     | .inr (.inl h) => fun g => g + bH h
-    | .inr (.inr d) => fun g => g + Δ (dep.host d) / 10
+    | .inr (.inr d) => fun g => g + 4 * Δ (dep.host d)
   let w : GaugeFinIdx H R → ℝ → ℝ≥0∞
     | .inl z => splitRN1D (edgeSpread θ z) (-edgeShift θ Δ z)
     | .inr (.inl h) => gaussRN1D (-bH h)
-    | .inr (.inr d) => gaussRN1D (-(Δ (dep.host d) / 10))
+    | .inr (.inr d) => gaussRN1D (-(4 * Δ (dep.host d)))
   have hA_m : ∀ idx, MeasurableSet (A idx) := fun idx => by
     rcases idx with z | h | d
     · exact measurableSet_Ioo.preimage
@@ -5736,7 +6222,7 @@ theorem lintegral_shiftGaugeFinDynM [Fintype H] [DecidableEq H]
     rcases idx with z | h | d
     · exact lintegral_splitShift1D_indicator (edgeSpread_pos θ z) (edgeShift θ Δ z) hφ
     · simpa [A, T, w] using lintegral_gaussianReal_add (bH h) hφ
-    · simpa [A, T, w] using lintegral_gaussianReal_add (Δ (dep.host d) / 10) hφ
+    · simpa [A, T, w] using lintegral_gaussianReal_add (4 * Δ (dep.host d)) hφ
   let Φy : (GaugeFinIdx H R → ℝ) → ℝ≥0∞ := fun v => Φ (mergePi isGaugeFinCoord (pack v, y))
   have hΦy_m : Measurable Φy :=
     hΦ.comp ((measurable_mergePi isGaugeFinCoord).comp (hpack_m.prodMk measurable_const))
@@ -5789,7 +6275,7 @@ theorem lintegral_shiftGaugeFinDynM [Fintype H] [DecidableEq H]
         rw [hb]; rfl
     · refine Finset.prod_congr rfl fun d _ => ?_
       dsimp only [w]
-      rw [show -(Δ (dep.host d) / 10) = (-Δ) (dep.host d) / 10 by simp [neg_div]]; rfl
+      rw [show -(4 * Δ (dep.host d)) = 4 * (-Δ) (dep.host d) by simp [mul_neg]]; rfl
 
 /-- **Exact conditional Radon–Nikodym change-of-variables for full `gaugeShiftM`** given ANY
 static hyperparameter draw `θ_s : StaticHyperPaths H R` under `condPathMeasure`. -/
@@ -6880,13 +7366,13 @@ theorem splitCutoffMean_static [Fintype H] [DecidableEq H] (_θ_s : StaticHyperP
 `θ_s`, invariant across all dynamic switching/GP/disturbance realizations):
 * Pair-split Graph-Laplacian term: `∑_{z={i,j}} (36 / (ν_z^2 * baseRtt_z^2)) * (u j - u i)^2`
 * Host clock-offset prior term: `∑_h (exp(2 * maxClockLogRate) / (8 * σ_{off,h}^2)) * (u h)^2`
-* Device startup-stagger prior term: `∑_d (1 / 800) * (u (dep.host d))^2`. -/
+* Device startup-stagger prior term: `∑_d 2 * (u (dep.host d))^2`. -/
 def gaugeLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (u : H → ℝ) : ℝ :=
   (∑ z : HostPair H, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
     + (∑ h : H, (Real.exp (2 * maxClockLogRate) / (8 * (PathSample.hostOffsetScale θ h) ^ 2))
         * (u h) ^ 2)
-    + (∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2)
+    + (∑ d : Fin R, (2 : ℝ) * (u (dep.host d)) ^ 2)
 
 theorem gaugeLaplacianInfo_nonneg [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (u : H → ℝ) : 0 ≤ gaugeLaplacianInfo dep θ u := by
@@ -6911,8 +7397,8 @@ theorem gaugeLaplacianInfo_smul [Fintype H] [DecidableEq H] (dep : Deployment H 
       = ε ^ 2 * ∑ h : H, Real.exp (2 * maxClockLogRate)
         / (8 * PathSample.hostOffsetScale θ h ^ 2) * u h ^ 2 := by
     rw [Finset.mul_sum]; refine Finset.sum_congr rfl fun h _ => by ring
-  have hS3 : ∑ d : Fin R, (1 / 800 : ℝ) * ε ^ 2 * u (dep.host d) ^ 2
-      = ε ^ 2 * ∑ d : Fin R, (1 / 800 : ℝ) * u (dep.host d) ^ 2 := by
+  have hS3 : ∑ d : Fin R, (2 : ℝ) * ε ^ 2 * u (dep.host d) ^ 2
+      = ε ^ 2 * ∑ d : Fin R, (2 : ℝ) * u (dep.host d) ^ 2 := by
     rw [Finset.mul_sum]; refine Finset.sum_congr rfl fun d _ => by ring
   rw [hS1, hS2, hS3]; ring
 
@@ -6922,7 +7408,7 @@ theorem gaugeLaplacianInfo_pos_of_ne_zero [Fintype H] [DecidableEq H] (dep : Dep
   unfold gaugeLaplacianInfo
   have h1 : 0 ≤ ∑ z : HostPair H, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
     Finset.sum_nonneg fun z _ => by positivity
-  have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2 :=
+  have h3 : 0 ≤ ∑ d : Fin R, (2 : ℝ) * (u (dep.host d)) ^ 2 :=
     Finset.sum_nonneg fun d _ => by positivity
   have hterm : 0 < (Real.exp (2 * maxClockLogRate)
       / (8 * (PathSample.hostOffsetScale θ h₀) ^ 2)) * (u h₀) ^ 2 := by
@@ -6978,7 +7464,7 @@ theorem edgeShift_abs_le_of_info [Fintype H] [DecidableEq H] (dep : Deployment H
     have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
         / (8 * (PathSample.hostOffsetScale θ h) ^ 2)) * (Δ h) ^ 2 :=
       Finset.sum_nonneg fun h _ => by positivity
-    have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (Δ (dep.host d)) ^ 2 :=
+    have h3 : 0 ≤ ∑ d : Fin R, (2 : ℝ) * (Δ (dep.host d)) ^ 2 :=
       Finset.sum_nonneg fun d _ => by positivity
     have h1 : (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ Δ z) ^ 2
         ≤ ∑ z' : HostPair H, (36 / (edgeSpread θ z') ^ 2) * (edgeShift θ Δ z') ^ 2 :=
@@ -7478,8 +7964,8 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
   let B' : (GaugeFinIdx H R → ℝ) → ℝ := fun v =>
     (∏ z : HostPair H, splitRN1DReal (edgeSpread θ z) (-aZ z) (v (.inl z)))
       * (∏ h : H, Real.exp (-(bH h) * v (.inr (.inl h)) - (bH h) ^ 2 / 2))
-      * (∏ d : Fin R, Real.exp (-((-Δ) (dep.host d) / 10) * v (.inr (.inr d))
-          - ((-Δ) (dep.host d) / 10) ^ 2 / 2))
+      * (∏ d : Fin R, Real.exp (-(4 * (-Δ) (dep.host d)) * v (.inr (.inr d))
+          - (4 * (-Δ) (dep.host d)) ^ 2 / 2))
   have hAm : Measurable A := measurable_const
   have hBm : Measurable B' := by
     refine ((Finset.measurable_prod _ fun z _ => ?_).mul
@@ -7541,7 +8027,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     let fB : GaugeFinIdx H R → ℝ → ℝ≥0∞
       | .inl z => splitRN1D (edgeSpread θ z) (-aZ z)
       | .inr (.inl h) => gaussRN1D (bH h)
-      | .inr (.inr d) => gaussRN1D ((-Δ) (dep.host d) / 10)
+      | .inr (.inr d) => gaussRN1D (4 * (-Δ) (dep.host d))
     have hfB_m : ∀ idx, Measurable (fB idx) := fun idx => by
       rcases idx with z | h | d
       · exact measurable_splitRN1D _ _
@@ -7570,7 +8056,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     have hH1 : (∏ h : H, ∫⁻ g, fB (.inr (.inl h)) g ∂gaussianReal 0 1) = 1 :=
       Finset.prod_eq_one fun h _ => hG1 (bH h)
     have hD1 : (∏ d : Fin R, ∫⁻ g, fB (.inr (.inr d)) g ∂gaussianReal 0 1) = 1 :=
-      Finset.prod_eq_one fun d _ => hG1 ((-Δ) (dep.host d) / 10)
+      Finset.prod_eq_one fun d _ => hG1 (4 * (-Δ) (dep.host d))
     rw [hH1, hD1, mul_one, mul_one]
     have hZ_le : ∀ z : HostPair H, ∫⁻ g, fB (.inl z) g ∂gaussianReal 0 1 ≤ 1 := fun z => by
       dsimp only [fB]
@@ -7592,7 +8078,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
       | .inr (.inl h) => fun g => ENNReal.ofReal (Real.sqrt (Real.exp
           (-(bH h) * g - (bH h) ^ 2 / 2)))
       | .inr (.inr d) => fun g => ENNReal.ofReal (Real.sqrt (Real.exp
-          (-((-Δ) (dep.host d) / 10) * g - ((-Δ) (dep.host d) / 10) ^ 2 / 2)))
+          (-(4 * (-Δ) (dep.host d)) * g - (4 * (-Δ) (dep.host d)) ^ 2 / 2)))
     have hfS_m : ∀ idx, Measurable (fS idx) := fun idx => by
       rcases idx with z | h | d
       · have hs : Measurable fun g : ℝ => sigmoid (edgeSpread θ z * g) :=
@@ -7633,7 +8119,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     let r : GaugeFinIdx H R → ℝ
       | .inl z => max 0 (1 - (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2)
       | .inr (.inl h) => Real.exp (-(bH h) ^ 2 / 8)
-      | .inr (.inr d) => Real.exp (-((-Δ) (dep.host d) / 10) ^ 2 / 8)
+      | .inr (.inr d) => Real.exp (-(4 * (-Δ) (dep.host d)) ^ 2 / 8)
     have hr0 : ∀ idx, 0 ≤ r idx := fun idx => by
       rcases idx with z | h | d
       · exact le_max_left _ _
@@ -7645,7 +8131,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
         have hnn : 0 ≤ (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 := by positivity
         linarith
       · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg (bH h)])
-      · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg ((-Δ) (dep.host d) / 10)])
+      · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg (4 * (-Δ) (dep.host d))])
     have hfac_z : ∀ z : HostPair H,
         ENNReal.ofReal (r (.inl z))
           ≤ ∫⁻ g, fS (.inl z) g ∂gaussianReal 0 1 := fun z =>
@@ -7655,7 +8141,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
       (lintegral_sqrt_gaussRN1D (bH h)).symm
     have hfac_d : ∀ d : Fin R, ENNReal.ofReal (r (.inr (.inr d)))
         = ∫⁻ g, fS (.inr (.inr d)) g ∂gaussianReal 0 1 := fun d =>
-      (lintegral_sqrt_gaussRN1D ((-Δ) (dep.host d) / 10)).symm
+      (lintegral_sqrt_gaussRN1D (4 * (-Δ) (dep.host d))).symm
     have hprod_le : ENNReal.ofReal (∏ idx : GaugeFinIdx H R, r idx)
         ≤ (∏ z : HostPair H, ∫⁻ g, fS (.inl z) g ∂gaussianReal 0 1)
           * (∏ h : H, ∫⁻ g, fS (.inr (.inl h)) g ∂gaussianReal 0 1)
@@ -7688,7 +8174,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
           have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
               / (8 * (PathSample.hostOffsetScale θ h) ^ 2)) * (Δ h) ^ 2 :=
             Finset.sum_nonneg fun _ _ => by positivity
-          have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (Δ (dep.host d)) ^ 2 :=
+          have h3 : 0 ≤ ∑ d : Fin R, (2 : ℝ) * (Δ (dep.host d)) ^ 2 :=
             Finset.sum_nonneg fun _ _ => by positivity
           have h1 : (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2
               ≤ ∑ z' : HostPair H, (36 / (edgeSpread θ z') ^ 2) * (aZ z') ^ 2 :=
@@ -7711,8 +8197,8 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
         linarith
       · refine Finset.sum_le_sum fun d _ => ?_
         dsimp only [r]
-        have hexp := Real.add_one_le_exp (-((-Δ) (dep.host d) / 10) ^ 2 / 8)
-        have hsq : ((-Δ) (dep.host d) / 10) ^ 2 / 8 = (1 / 800 : ℝ) * (Δ (dep.host d)) ^ 2 := by
+        have hexp := Real.add_one_le_exp (-(4 * (-Δ) (dep.host d)) ^ 2 / 8)
+        have hsq : (4 * (-Δ) (dep.host d)) ^ 2 / 8 = (2 : ℝ) * (Δ (dep.host d)) ^ 2 := by
           simp only [Pi.neg_apply]; ring
         linarith
     linarith
@@ -7860,6 +8346,8 @@ def defaultDynHyperPaths : DynHyperPaths H R := fun ⟨c, _⟩ =>
   | .swHostRateG _ | .swLinkRateG _ _ | .swChannelRateG | .swTargetRateG
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
   | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconPerG _ _
+  | .linkBeaconAmpParam _ _ _
   | .hostModTimeG _ _ | .linkModTimeG _ _ _ | .pairModTimeG _
   | .devModTimeG _ _ | .chModTimeG | .targetModTimeG => 0
 

@@ -140,6 +140,14 @@ inductive HyperCoord (H : Type) (R : ℕ) where
   | chRegimeParam (idx : Fin 5) (m : ℤ)
   -- Application target-latency regime-indexed hyperparameter draws (`ℤ → ℝ`)
   | targetRegimeParam (idx : Fin 2) (m : ℤ)
+  -- Persistent multi-second driver timestamp-bias episode parameters (`0`: load, `1`: mean,
+  -- `2`: magnitude, `3`: sign)
+  | devBiasParam (x : Option (Fin R)) (idx : Fin 4) (m : ℤ)
+  -- Per-link FIFO MAC retry head-of-line stall parameters (`0`: load, `1`: mean duration)
+  | linkMacHolParam (i j : H) (idx : Fin 2) (m : ℤ)
+  -- Per-link periodic beacon power-save period (static) and duty amplitude (regime-indexed)
+  | linkBeaconPerG (i j : H)
+  | linkBeaconAmpParam (i j : H) (m : ℤ)
   -- Continuous-time unit OU modulating GPs (`stationaryLaw 1 1`) and their log-timescales
   | hostModGP (h : H) (idx : Fin 4)
   | hostModTimeG (h : H) (idx : Fin 4)
@@ -193,6 +201,8 @@ instance : (c : HyperCoord H R) → MeasurableSpace c.Val
   | .swHostRateG _ | .swLinkRateG _ _ | .swChannelRateG | .swTargetRateG
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
   | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconPerG _ _
+  | .linkBeaconAmpParam _ _ _
   | .hostModTimeG _ _ | .linkModTimeG _ _ _ | .pairModTimeG _
   | .devModTimeG _ _ | .chModTimeG | .targetModTimeG => inferInstanceAs (MeasurableSpace ℝ)
 
@@ -208,6 +218,8 @@ instance : (c : HyperCoord H R) → MeasurableSpace c.PathVal
   | .swHostRateG _ | .swLinkRateG _ _ | .swChannelRateG | .swTargetRateG
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
   | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconPerG _ _
+  | .linkBeaconAmpParam _ _ _
   | .hostModTimeG _ _ | .linkModTimeG _ _ _ | .pairModTimeG _
   | .devModTimeG _ _ | .chModTimeG | .targetModTimeG => inferInstanceAs (MeasurableSpace ℝ)
 
@@ -225,6 +237,8 @@ def hyperCoordLaw : (c : HyperCoord H R) → Measure c.Val
   | .swHostRateG _ | .swLinkRateG _ _ | .swChannelRateG | .swTargetRateG
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
   | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconPerG _ _
+  | .linkBeaconAmpParam _ _ _
   | .hostModTimeG _ _ | .linkModTimeG _ _ _ | .pairModTimeG _
   | .devModTimeG _ _ | .chModTimeG | .targetModTimeG => gaussianReal 0 1
 
@@ -241,6 +255,8 @@ instance : (c : HyperCoord H R) → IsProbabilityMeasure (hyperCoordLaw c)
   | .swHostRateG _ | .swLinkRateG _ _ | .swChannelRateG | .swTargetRateG
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
   | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconPerG _ _
+  | .linkBeaconAmpParam _ _ _
   | .hostModTimeG _ _ | .linkModTimeG _ _ _ | .pairModTimeG _
   | .devModTimeG _ _ | .chModTimeG | .targetModTimeG =>
       inferInstanceAs (IsProbabilityMeasure (gaussianReal 0 1))
@@ -264,6 +280,8 @@ def extractHyperCoord : (c : HyperCoord H R) → c.Val → c.PathVal
   | .swHostRateG _ | .swLinkRateG _ _ | .swChannelRateG | .swTargetRateG
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
   | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconPerG _ _
+  | .linkBeaconAmpParam _ _ _
   | .hostModTimeG _ _ | .linkModTimeG _ _ _ | .pairModTimeG _
   | .devModTimeG _ _ | .chModTimeG | .targetModTimeG => id
 
@@ -311,13 +329,17 @@ inductive DynCoord (H : Type) (R : ℕ) where
   | pktMacU (i j : H) (q : ℕ)
   | pktMacExp (i j : H) (q : ℕ)
   | pktDropU (i j : H) (q : ℕ)
-  -- Per-regime unit-rate Exp(1) compound-Poisson pairs for all 6 Cox episode families
+  -- Per-regime unit-rate Exp(1) compound-Poisson pairs for all Cox episode families
   | hostPauseCells (h : H) (phase : Fin 2) (m : ℤ)
   | hostStormCells (h : H) (phase : Fin 2) (m : ℤ)
   | linkPauseCells (i j : H) (phase : Fin 2) (m : ℤ)
   | outageCells (i j : H) (phase : Fin 2) (m : ℤ)
   | stormLossCells (i j : H) (phase : Fin 2) (m : ℤ)
   | chStormCells (phase : Fin 2) (m : ℤ)
+  -- Persistent multi-second driver timestamp-bias episodes, FIFO MAC HOL stalls, and beacon phase
+  | devBiasCells (x : Option (Fin R)) (phase : Fin 2) (m : ℤ)
+  | macHolCells (i j : H) (phase : Fin 2) (m : ℤ)
+  | linkBeaconPhaseU (i j : H)
 
 abbrev DynCoord.Val : DynCoord H R → Type
   | .hostWanderGP _ _ => ℝ≥0 → ℝ
@@ -333,6 +355,8 @@ abbrev DynCoord.Val : DynCoord H R → Type
   | .outageCells _ _ _ _ => Cells
   | .stormLossCells _ _ _ _ => Cells
   | .chStormCells _ _ => Cells
+  | .devBiasCells _ _ _ => Cells
+  | .macHolCells _ _ _ _ => Cells
   | _ => ℝ
 
 abbrev DynCoord.PathVal : DynCoord H R → Type
@@ -349,6 +373,8 @@ abbrev DynCoord.PathVal : DynCoord H R → Type
   | .outageCells _ _ _ _ => Time → ℝ
   | .stormLossCells _ _ _ _ => Time → ℝ
   | .chStormCells _ _ => Time → ℝ
+  | .devBiasCells _ _ _ => Time → ℝ
+  | .macHolCells _ _ _ _ => Time → ℝ
   | _ => ℝ
 
 instance : (c : DynCoord H R) → MeasurableSpace c.Val
@@ -356,36 +382,42 @@ instance : (c : DynCoord H R) → MeasurableSpace c.Val
       inferInstanceAs (MeasurableSpace (ℝ≥0 → ℝ))
   | .txJitCount _ | .rxJitCount _ | .ownJitCount _ _ | .routeJumpCount _ _
   | .hostPauseCells _ _ _ | .hostStormCells _ _ _ | .linkPauseCells _ _ _ _
-  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _ =>
+  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _
+  | .devBiasCells _ _ _ | .macHolCells _ _ _ _ =>
       inferInstanceAs (MeasurableSpace Cells)
   | .pairSplitG _ | .hostNicSplitG _ | .devStartG _ | .hostOffsetG _ | .hostLogRateG _
   | .devLogRateG _ | .devQuantU _ _ | .devCbExp _ _ | .devOutU _ _ | .devOutJumpG _ _
   | .txJitExp _ _ | .rxJitExp _ _ | .ownJitExp _ _ _ | .pktJitExp _ _ _
-  | .routeJumpExp _ _ _ | .pktMacU _ _ _ | .pktMacExp _ _ _ | .pktDropU _ _ _ =>
+  | .routeJumpExp _ _ _ | .pktMacU _ _ _ | .pktMacExp _ _ _ | .pktDropU _ _ _
+  | .linkBeaconPhaseU _ _ =>
       inferInstanceAs (MeasurableSpace ℝ)
 
 instance : (c : DynCoord H R) → MeasurableSpace c.PathVal
   | .hostWanderGP _ _ | .devWanderGP _ _ | .devReportGP _
   | .txJitCount _ | .rxJitCount _ | .ownJitCount _ _ | .routeJumpCount _ _
   | .hostPauseCells _ _ _ | .hostStormCells _ _ _ | .linkPauseCells _ _ _ _
-  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _ =>
+  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _
+  | .devBiasCells _ _ _ | .macHolCells _ _ _ _ =>
       inferInstanceAs (MeasurableSpace (Time → ℝ))
   | .pairSplitG _ | .hostNicSplitG _ | .devStartG _ | .hostOffsetG _ | .hostLogRateG _
   | .devLogRateG _ | .devQuantU _ _ | .devCbExp _ _ | .devOutU _ _ | .devOutJumpG _ _
   | .txJitExp _ _ | .rxJitExp _ _ | .ownJitExp _ _ _ | .pktJitExp _ _ _
-  | .routeJumpExp _ _ _ | .pktMacU _ _ _ | .pktMacExp _ _ _ | .pktDropU _ _ _ =>
+  | .routeJumpExp _ _ _ | .pktMacU _ _ _ | .pktMacExp _ _ _ | .pktDropU _ _ _
+  | .linkBeaconPhaseU _ _ =>
       inferInstanceAs (MeasurableSpace ℝ)
 
 /-- Standard probability law on each coordinate of `DynCoord H R`. -/
 def dynCoordLaw : (c : DynCoord H R) → Measure c.Val
   | .hostWanderGP _ _ | .devWanderGP _ _ | .devReportGP _ => stationaryLaw 1 1
-  | .devQuantU _ _ | .devOutU _ _ | .pktMacU _ _ _ | .pktDropU _ _ _ => unitUniform
+  | .devQuantU _ _ | .devOutU _ _ | .pktMacU _ _ _ | .pktDropU _ _ _
+  | .linkBeaconPhaseU _ _ => unitUniform
   | .devCbExp _ _ | .txJitExp _ _ | .rxJitExp _ _ | .ownJitExp _ _ _
   | .pktJitExp _ _ _ | .routeJumpExp _ _ _ | .pktMacExp _ _ _ => unitExp
   | .txJitCount _ | .rxJitCount _ | .ownJitCount _ _ | .routeJumpCount _ _ =>
       cellsLaw 1 (Measure.dirac 1)
   | .hostPauseCells _ _ _ | .hostStormCells _ _ _ | .linkPauseCells _ _ _ _
-  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _ =>
+  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _
+  | .devBiasCells _ _ _ | .macHolCells _ _ _ _ =>
       cellsLaw 1 unitExp
   | .pairSplitG _ | .hostNicSplitG _ | .devStartG _ | .hostOffsetG _ | .hostLogRateG _
   | .devLogRateG _ | .devOutJumpG _ _ => gaussianReal 0 1
@@ -393,7 +425,8 @@ def dynCoordLaw : (c : DynCoord H R) → Measure c.Val
 instance : (c : DynCoord H R) → IsProbabilityMeasure (dynCoordLaw c)
   | .hostWanderGP _ _ | .devWanderGP _ _ | .devReportGP _ =>
       inferInstanceAs (IsProbabilityMeasure (stationaryLaw 1 1))
-  | .devQuantU _ _ | .devOutU _ _ | .pktMacU _ _ _ | .pktDropU _ _ _ =>
+  | .devQuantU _ _ | .devOutU _ _ | .pktMacU _ _ _ | .pktDropU _ _ _
+  | .linkBeaconPhaseU _ _ =>
       inferInstanceAs (IsProbabilityMeasure unitUniform)
   | .devCbExp _ _ | .txJitExp _ _ | .rxJitExp _ _ | .ownJitExp _ _ _
   | .pktJitExp _ _ _ | .routeJumpExp _ _ _ | .pktMacExp _ _ _ =>
@@ -401,7 +434,8 @@ instance : (c : DynCoord H R) → IsProbabilityMeasure (dynCoordLaw c)
   | .txJitCount _ | .rxJitCount _ | .ownJitCount _ _ | .routeJumpCount _ _ =>
       inferInstanceAs (IsProbabilityMeasure (cellsLaw 1 (Measure.dirac (1 : ℝ))))
   | .hostPauseCells _ _ _ | .hostStormCells _ _ _ | .linkPauseCells _ _ _ _
-  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _ =>
+  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _
+  | .devBiasCells _ _ _ | .macHolCells _ _ _ _ =>
       inferInstanceAs (IsProbabilityMeasure (cellsLaw 1 unitExp))
   | .pairSplitG _ | .hostNicSplitG _ | .devStartG _ | .hostOffsetG _ | .hostLogRateG _
   | .devLogRateG _ | .devOutJumpG _ _ =>
@@ -418,11 +452,13 @@ def extractDynCoord : (c : DynCoord H R) → c.Val → c.PathVal
   | .hostWanderGP _ _ | .devWanderGP _ _ | .devReportGP _ => stationaryPath 1 1
   | .txJitCount _ | .rxJitCount _ | .ownJitCount _ _ | .routeJumpCount _ _
   | .hostPauseCells _ _ _ | .hostStormCells _ _ _ | .linkPauseCells _ _ _ _
-  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _ => pausedPath
+  | .outageCells _ _ _ _ | .stormLossCells _ _ _ _ | .chStormCells _ _
+  | .devBiasCells _ _ _ | .macHolCells _ _ _ _ => pausedPath
   | .pairSplitG _ | .hostNicSplitG _ | .devStartG _ | .hostOffsetG _ | .hostLogRateG _
   | .devLogRateG _ | .devQuantU _ _ | .devCbExp _ _ | .devOutU _ _ | .devOutJumpG _ _
   | .txJitExp _ _ | .rxJitExp _ _ | .ownJitExp _ _ _ | .pktJitExp _ _ _
-  | .routeJumpExp _ _ _ | .pktMacU _ _ _ | .pktMacExp _ _ _ | .pktDropU _ _ _ => id
+  | .routeJumpExp _ _ _ | .pktMacU _ _ _ | .pktMacExp _ _ _ | .pktDropU _ _ _
+  | .linkBeaconPhaseU _ _ => id
 
 def extractDyn (ω : DynSpace H R) : DynPaths H R := fun c => extractDynCoord c (ω c)
 
@@ -483,6 +519,10 @@ structure PathsRegular (θ : HyperPaths H R) (ω : DynPaths H R) : Prop where
   stormLoss_mono : ∀ i j ph m, Monotone (ω (.stormLossCells i j ph m))
   chStorm_zero : ∀ ph m, ω (.chStormCells ph m) 0 = 0
   chStorm_mono : ∀ ph m, Monotone (ω (.chStormCells ph m))
+  devBias_zero : ∀ x ph m, ω (.devBiasCells x ph m) 0 = 0
+  devBias_mono : ∀ x ph m, Monotone (ω (.devBiasCells x ph m))
+  macHol_zero : ∀ i j ph m, ω (.macHolCells i j ph m) 0 = 0
+  macHol_mono : ∀ i j ph m, Monotone (ω (.macHolCells i j ph m))
 
 /-- Every raw outcome `(θ, ω) : UnifiedSpace H R` deterministically extracts a regular path
 tuple. -/
@@ -525,6 +565,10 @@ theorem extractRegular (θ : HyperSpace H R) (ω : DynSpace H R) :
   stormLoss_mono _ _ _ _ := pausedPath_monotone _
   chStorm_zero _ _ := pausedPath_zero _
   chStorm_mono _ _ := pausedPath_monotone _
+  devBias_zero _ _ _ := pausedPath_zero _
+  devBias_mono _ _ _ := pausedPath_monotone _
+  macHol_zero _ _ _ _ := pausedPath_zero _
+  macHol_mono _ _ _ _ := pausedPath_monotone _
 
 /-! ## Extracting hierarchical hyperparameters and continuous-time stochastic processes -/
 
@@ -945,6 +989,80 @@ def channelStorm : Time → ℝ :=
   switchedCox (θ .swChannelCells) (chSwRate θ) r₁ r₂ d₁ d₂
     (fun m => ω (.chStormCells 0 m)) (fun m => ω (.chStormCells 1 m))
 
+/-- Regime-switched per-link FIFO MAC retry head-of-line blocking load (`< 1/4` everywhere,
+negligible on wired LAN `xiPairNet ≈ 0`, active `5–30 ms` burst stalls on Wi-Fi). -/
+def macHolLoad (i j : H) (m : ℤ) : ℝ :=
+  (1 / 4) * sigmoid (-12 + 3 * xiPairNet θ i j + (2 / 5) * θ (.linkMacHolParam i j 0 m))
+
+/-- Mean duration of a per-link FIFO MAC retry head-of-line stall (median `5 ms`). -/
+def macHolMean (i j : H) (m : ℤ) : ℝ :=
+  logNorm (Real.log (5 / 1000)) (3 / 5) (θ (.linkMacHolParam i j 1 m))
+
+/-- Per-link continuous-time in-order FIFO MAC retry head-of-line blocking work process. -/
+def macHolPaused (i j : H) : Time → ℝ :=
+  let r : ℤ → Time → ℝ := fun m _ => macHolLoad θ i j m / (2 * macHolMean θ i j m)
+  switchedCox (θ (.swLinkCells i j)) (linkSwRate θ i j) r r
+    (macHolMean θ i j) (macHolMean θ i j)
+    (fun m => ω (.macHolCells i j 0 m)) (fun m => ω (.macHolCells i j 1 m))
+
+/-- Beacon power-save interval `T_b > 0` on link `(i, j)` (median `100 ms`, continuously covering
+standard `102.4 ms` 802.11 TBTT beacon periods). -/
+def beaconPeriod (i j : H) : ℝ :=
+  logNorm (Real.log (1 / 10)) (1 / 5) (θ (.linkBeaconPerG i j))
+
+/-- Power-save buffering duty amplitude `a_ps ∈ (0, 9/10)` on link `(i, j)` in regime `m`
+(`< 1 µs` wait on wired LAN `xiPairNet = 0`, up to `~80 ms` sawtooth wakeups on Wi-Fi). -/
+def beaconAmp (i j : H) (m : ℤ) : ℝ :=
+  (9 / 10) * sigmoid (-12 + 4 * xiPairNet θ i j + (2 / 5) * θ (.linkBeaconAmpParam i j m))
+
+/-- Beacon-aligned periodic power-save buffering wait on link `(i, j)` at link-frame time `t`:
+nonnegative and strictly FIFO (`t ↦ t + beaconWait i j t` is strictly increasing within each
+regime, compressing packets arriving during sleep into a beacon-aligned burst). -/
+def beaconWait (i j : H) (t : Time) : ℝ :=
+  let T_b := beaconPeriod θ i j
+  let a_ps := beaconAmp θ i j (linkRegime θ i j t)
+  a_ps * T_b * (1 - Int.fract (t / T_b + ω (.linkBeaconPhaseU i j)))
+
+theorem beaconWait_nonneg (i j : H) (t : Time) : 0 ≤ beaconWait θ ω i j t := by
+  unfold beaconWait beaconAmp beaconPeriod
+  have h1 : 0 ≤ (9 / 10 : ℝ) * sigmoid (-12 + 4 * xiPairNet θ i j
+      + (2 / 5) * θ (.linkBeaconAmpParam i j (linkRegime θ i j t))) :=
+    mul_nonneg (by norm_num) (sigmoid_pos _).le
+  have h2 : 0 ≤ logNorm (Real.log (1 / 10)) (1 / 5) (θ (.linkBeaconPerG i j)) :=
+    (logNorm_pos _ _ _).le
+  have h3 : 0 ≤ 1 - Int.fract (t / logNorm (Real.log (1 / 10)) (1 / 5) (θ (.linkBeaconPerG i j))
+      + ω (.linkBeaconPhaseU i j)) := by
+    linarith [Int.fract_lt_one (t / logNorm (Real.log (1 / 10)) (1 / 5) (θ (.linkBeaconPerG i j))
+      + ω (.linkBeaconPhaseU i j))]
+  exact mul_nonneg (mul_nonneg h1 h2) h3
+
+/-- Persistent multi-second driver timestamp-bias episode load on device `x` (`< 1/4` everywhere,
+`~4.2e-6` on clean OS `xiOs = 0`, active a.s. on long runs). -/
+def devBiasLoad (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) : ℝ :=
+  let h := devHost dep x
+  (1 / 4) * sigmoid (-11 + (3 / 2) * xiOs θ h + (2 / 5) * θ (.devBiasParam x 0 m))
+
+/-- Mean duration of a persistent driver timestamp-bias episode (median `2 s`, `0.5..10 s`). -/
+def devBiasMean (x : Option (Fin R)) (m : ℤ) : ℝ :=
+  logNorm (Real.log 2) (1 / 2) (θ (.devBiasParam x 1 m))
+
+/-- Continuous-time Cox episode process governing persistent multi-second driver timestamp-bias
+excursions on device `x`. -/
+def devBiasEp (dep : Deployment H R) (x : Option (Fin R)) : Time → ℝ :=
+  let h := devHost dep x
+  let r : ℤ → Time → ℝ := fun m _ => devBiasLoad θ dep x m / (2 * devBiasMean θ x m)
+  switchedCox (θ (.swHostCells h)) (hostSwRate θ h) r r
+    (devBiasMean θ x) (devBiasMean θ x)
+    (fun m => ω (.devBiasCells x 0 m)) (fun m => ω (.devBiasCells x 1 m))
+
+/-- Signed persistent driver timestamp-bias step (median `±50 ms`, `[18 ms, 136 ms]` at `±2σ`)
+active during `0 < backlog (devBiasEp θ ω dep x) t`, identically `0` outside episodes. -/
+def devBiasStep (dep : Deployment H R) (x : Option (Fin R)) (t : Time) : ℝ :=
+  let m := hostRegime θ (devHost dep x) t
+  let amp := logNorm (Real.log (1 / 20)) (1 / 2) (θ (.devBiasParam x 2 m))
+  let sgn : ℝ := if 0 ≤ θ (.devBiasParam x 3 m) then 1 else -1
+  if 0 < backlog (devBiasEp θ ω dep x) t then sgn * amp else 0
+
 /-! ### Dynamic link baseline, bounded-volatility jitter, MAC retries, storm couplings & drops -/
 
 /-- Regime-dependent Poisson redraw rate for route/MCS shifts on `(i, j)`. -/
@@ -1126,12 +1244,14 @@ def lost [DecidableEq H] (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
 def arrivesAtRx [DecidableEq H] (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) : Time :=
   let lv := leaves θ ω i s
   let rel := released θ ω i j s
+  let hol := rel + backlog (macHolPaused θ ω i j) rel
+  let tx := hol + beaconWait θ ω i j hol
   let ct := channelTime θ ω dep i s
   let sb := backlog (mediumStorm θ ω i) lv
   let chb := backlog (channelStorm θ ω) ct
   let jScale := 1 + (if 0 < sb then stormJitterFactorAt θ i lv else 0)
     + (if 0 < chb then channelJitterFactorAt θ i j rel ct else 0)
-  rel + txNicBase θ ω i + stormCouplingAt θ i lv * sb + channelCouplingAt θ i j rel ct * chb
+  tx + txNicBase θ ω i + stormCouplingAt θ i lv * sb + channelCouplingAt θ i j rel ct * chb
     + txJitter θ ω i lv + baseSplit θ ω i j * baseRtt θ i j + dynBaseDelay θ ω i j rel ct
     + macRetryDelay θ ω i j rel ct sb chb q
     + jScale * ownJitter θ ω i j rel + pktJitter θ ω i j rel q
@@ -1146,11 +1266,14 @@ theorem s_lt_reaches [DecidableEq H] (dep : Deployment H R) (i j : H) (s : Time)
     s < reaches θ ω dep i j s q := by
   set lv := leaves θ ω i s
   set rel := released θ ω i j s
+  set hol := rel + backlog (macHolPaused θ ω i j) rel
   set ct := channelTime θ ω dep i s
   set sb := backlog (mediumStorm θ ω i) lv
   set chb := backlog (channelStorm θ ω) ct
   have h1 : 0 ≤ backlog (hostPaused θ ω i) s := backlog_nonneg _ _
   have h2 : 0 ≤ backlog (linkPaused θ ω i j) lv := backlog_nonneg _ _
+  have hhol : 0 ≤ backlog (macHolPaused θ ω i j) rel := backlog_nonneg _ _
+  have hbc : 0 ≤ beaconWait θ ω i j hol := beaconWait_nonneg θ ω i j hol
   have htxb : 0 < txNicBase θ ω i := txNicBase_pos θ ω i
   have hrxb : 0 < rxNicBase θ ω j := rxNicBase_pos θ ω j
   have h3 : 0 ≤ stormCouplingAt θ i lv * sb :=
@@ -1179,6 +1302,7 @@ theorem s_lt_reaches [DecidableEq H] (dep : Deployment H R) (i j : H) (s : Time)
   have h10 : 0 ≤ rxJitter θ ω j (arrivesAtRx θ ω dep i j s q) := rxJitter_nonneg θ ω j _
   have hre : reaches θ ω dep i j s q
       = s + backlog (hostPaused θ ω i) s + backlog (linkPaused θ ω i j) lv
+        + backlog (macHolPaused θ ω i j) rel + beaconWait θ ω i j hol
         + txNicBase θ ω i + stormCouplingAt θ i lv * sb + channelCouplingAt θ i j rel ct * chb
         + txJitter θ ω i lv + baseSplit θ ω i j * baseRtt θ i j + dynBaseDelay θ ω i j rel ct
         + macRetryDelay θ ω i j rel ct sb chb q
@@ -1231,25 +1355,24 @@ def devTotalReportErr (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t q
   let outErr := if ω (.devOutU x b) < outProb then outAmp * ω (.devOutJumpG x b) else 0
   let pBias := logNorm (Real.log (1 / 200) + (3 / 5) * xiOs θ h) (2 / 5)
     (θ (.devRegimeParam x 6 m)) * Real.tanh (θ (.devRegimeParam x 7 m))
-  gpErr + qErr + outErr + pBias * backlog (hostPaused θ ω h) q
+  gpErr + qErr + outErr + pBias * backlog (hostPaused θ ω h) q + devBiasStep θ ω dep x t
 
-/-- Regime-switched $C^1$-smooth GP-modulated lip-sync target latency process `L*(t) > 0`
-(bounded GP excursion factor `∈ (e^{-1/2}, e^{1/2})`, all moments finite). -/
+/-- Piecewise-constant regime-switched lip-sync target latency process `L*(t) > 0`
+(discrete configuration/video-path jumps at independent Poisson regime switches; all moments
+finite). -/
 def targetLatencyAt (t : Time) : ℝ :=
   let m := targetRegime θ t
-  let base := logNorm (Real.log (1 / 20)) (7 / 20) (θ (.targetRegimeParam 0 m))
-  let amp := (1 / 2) * sigmoid (θ (.targetRegimeParam 1 m))
-  base * Real.exp (amp * targetGP θ t)
+  logNorm (Real.log (1 / 20)) (7 / 20) (θ (.targetRegimeParam 0 m))
 
 theorem targetLatencyAt_pos (t : Time) : 0 < targetLatencyAt θ t :=
-  mul_pos (logNorm_pos _ _ _) (Real.exp_pos _)
+  logNorm_pos _ _ _
 
 /-! ## Deterministic `World H R` construction (decoupled device startup staggers) -/
 
 /-- Physical start time of playback device `d = dep.device r`: drawn around true time `0` with
-standard deviation `10 s`, independent across physical DACs and completely decoupled from
-`hostOffset`. -/
-def devStartTime (d : Fin R) : Time := 10 * ω (.devStartG d)
+realistic standard deviation `250 ms` (`1 / 4 s`), independent across physical DACs and completely
+decoupled from `hostOffset`. -/
+def devStartTime (d : Fin R) : Time := (1 / 4) * ω (.devStartG d)
 
 /-- Capture true time of frame `n` (frame 0 captured at true time `0`). -/
 def captureAt (dep : Deployment H R) (n : ℕ) : Time :=

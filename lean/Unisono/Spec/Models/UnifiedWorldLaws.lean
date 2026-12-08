@@ -93,7 +93,8 @@ theorem measurable_extractDynCoord (c : DynCoord H R) :
       exact measurable_stationaryPath 1 1
   | txJitCount _ | rxJitCount _ | ownJitCount _ _ | routeJumpCount _ _
   | hostPauseCells _ _ _ | hostStormCells _ _ _ | linkPauseCells _ _ _ _
-  | outageCells _ _ _ _ | stormLossCells _ _ _ _ | chStormCells _ _ =>
+  | outageCells _ _ _ _ | stormLossCells _ _ _ _ | chStormCells _ _
+  | devBiasCells _ _ _ | macHolCells _ _ _ _ =>
       exact measurable_pausedPath_pi
   | _ => exact measurable_id
 
@@ -3026,60 +3027,47 @@ theorem integrable_baseRtt [DecidableEq H] (i j : H) :
     (Eventually.of_forall fun p => (PathSample.baseRtt_pos _ i j).le)]
   exact lintegral_baseRtt_lt_top i j
 
-private theorem measurable_targetGP (t : Time) :
-    Measurable fun θ : HyperSpace H R => PathSample.targetGP (extractHyper θ) t := by
-  have heq : (fun θ : HyperSpace H R => PathSample.targetGP (extractHyper θ) t)
-      = fun θ => ∫ w, Real.tanh (stationaryPath 1 1 (θ .targetModGP)
-          (w + (t / Real.exp (Real.log 180 + (3 / 5) * θ .targetModTimeG) - 1)))
-          ∂(volume.restrict (Set.Ioc (0 : ℝ) 1)) := by
-    funext θ
-    let τ : ℝ := PathSample.logNorm (Real.log 180) (3 / 5) (θ .targetModTimeG)
-    have hτ : 0 < τ := PathSample.logNorm_pos _ _ _
-    unfold PathSample.targetGP scaledBand StreamingWorld.smoothBand
-    dsimp only [extractHyper, extractHyperCoord, id]
-    change (1 / τ) * ∫ u in (t - τ)..t, Real.tanh (stationaryPath 1 1 (θ .targetModGP) (u / τ)) = _
-    have hsub1 := intervalIntegral.integral_comp_div
-      (f := fun v => Real.tanh (stationaryPath 1 1 (θ .targetModGP) v)) (a := t - τ) (b := t) hτ.ne'
-    have hmul : (1 / τ) * ∫ u in (t - τ)..t,
-          Real.tanh (stationaryPath 1 1 (θ .targetModGP) (u / τ))
-        = ∫ v in ((t - τ) / τ)..(t / τ), Real.tanh (stationaryPath 1 1 (θ .targetModGP) v) := by
-      rw [hsub1, smul_eq_mul, one_div, inv_mul_cancel_left₀ hτ.ne']
-    rw [hmul, show (t - τ) / τ = t / τ - 1 by field_simp [hτ.ne']]
-    have hsub2 := intervalIntegral.integral_comp_add_right
-      (f := fun v => Real.tanh (stationaryPath 1 1 (θ .targetModGP) v))
-      (a := (0 : ℝ)) (b := 1) (t / τ - 1)
-    rw [zero_add, show 1 + (t / τ - 1) = t / τ by ring] at hsub2
-    rw [← hsub2, intervalIntegral.integral_of_le zero_le_one]
-    rfl
-  rw [heq]
-  have h1 : Measurable fun p : HyperSpace H R × ℝ => p.1 .targetModGP :=
-    (measurable_pi_apply (HyperCoord.targetModGP (H := H) (R := R))).comp measurable_fst
-  have h2 : Measurable fun p : HyperSpace H R × ℝ =>
-      p.2 + (t / Real.exp (Real.log 180 + (3 / 5) * p.1 .targetModTimeG) - 1) := by fun_prop
-  have hint_m : Measurable fun p : HyperSpace H R × ℝ =>
-      Real.tanh (stationaryPath 1 1 (p.1 .targetModGP)
-        (p.2 + (t / Real.exp (Real.log 180 + (3 / 5) * p.1 .targetModTimeG) - 1))) :=
-    StreamingWorld.continuous_tanh.measurable.comp
-      ((measurable_stationaryPath_uncurry 1 1).comp (h1.prodMk h2))
-  exact hint_m.stronglyMeasurable.integral_prod_right'.measurable
+/-- **Within-regime strict FIFO ordering of periodic beacon power-save buffering:**
+because `beaconAmp < 9/10 < 1`, the map `t ↦ t + beaconWait i j t` is strictly increasing within
+every link regime (compressing packets arriving during sleep into an in-order beacon-aligned burst
+with zero reordering). -/
+theorem add_beaconWait_strictMono_within_regime (θ : HyperPaths H R) (ω : DynPaths H R)
+    (i j : H) {t₁ t₂ : Time} (hlt : t₁ < t₂)
+    (hreg : PathSample.linkRegime θ i j t₁ = PathSample.linkRegime θ i j t₂) :
+    t₁ + PathSample.beaconWait θ ω i j t₁ < t₂ + PathSample.beaconWait θ ω i j t₂ := by
+  unfold PathSample.beaconWait
+  rw [← hreg]
+  set T := PathSample.beaconPeriod θ i j
+  set a := PathSample.beaconAmp θ i j (PathSample.linkRegime θ i j t₁)
+  set φ := ω (.linkBeaconPhaseU i j)
+  have hT : 0 < T := PathSample.logNorm_pos _ _ _
+  have ha0 : 0 < a := mul_pos (by norm_num) (sigmoid_pos _)
+  have ha1 : a < 1 := by
+    have hs : sigmoid (-12 + 4 * PathSample.xiPairNet θ i j
+        + (2 / 5) * θ (.linkBeaconAmpParam i j (PathSample.linkRegime θ i j t₁))) < 1 :=
+      sigmoid_lt_one _
+    unfold a PathSample.beaconAmp; linarith
+  have hxlt : t₁ / T + φ < t₂ / T + φ := by linarith [div_lt_div_of_pos_right hlt hT]
+  have hfl : ⌊t₁ / T + φ⌋ ≤ ⌊t₂ / T + φ⌋ := Int.floor_mono hxlt.le
+  have hdiff : Int.fract (t₂ / T + φ) - Int.fract (t₁ / T + φ) ≤ (t₂ - t₁) / T := by
+    have hflR : (⌊t₁ / T + φ⌋ : ℝ) ≤ (⌊t₂ / T + φ⌋ : ℝ) := Int.cast_le.mpr hfl
+    have h1 : Int.fract (t₁ / T + φ) = t₁ / T + φ - (⌊t₁ / T + φ⌋ : ℝ) := rfl
+    have h2 : Int.fract (t₂ / T + φ) = t₂ / T + φ - (⌊t₂ / T + φ⌋ : ℝ) := rfl
+    rw [h1, h2, sub_div]; linarith
+  have hmul : a * T * (Int.fract (t₂ / T + φ) - Int.fract (t₁ / T + φ)) ≤ a * (t₂ - t₁) := by
+    have h1 := mul_le_mul_of_nonneg_left hdiff (mul_pos ha0 hT).le
+    have h2 : a * T * ((t₂ - t₁) / T) = a * (t₂ - t₁) := by field_simp [hT.ne']
+    linarith
+  nlinarith
 
 theorem measurable_targetLatencyAt (t : Time) :
     Measurable fun p : UnifiedSpace H R => PathSample.targetLatencyAt (extractHyper p.1) t := by
   have hreg := measurable_targetRegime (H := H) (R := R) t
   let F : ℤ × HyperSpace H R → ℝ := fun q =>
     PathSample.logNorm (Real.log (1 / 20)) (7 / 20) (q.2 (.targetRegimeParam 0 q.1))
-      * Real.exp ((1 / 2) * sigmoid (q.2 (.targetRegimeParam 1 q.1))
-          * PathSample.targetGP (extractHyper q.2) t)
-  have hF : Measurable F := measurable_from_prod_countable_right fun m => by
-    have hm1 : Measurable fun θ : HyperSpace H R =>
-        PathSample.logNorm (Real.log (1 / 20)) (7 / 20) (θ (.targetRegimeParam 0 m)) :=
-      (((measurable_pi_apply (HyperCoord.targetRegimeParam 0 m)).const_mul
-        (7 / 20)).const_add _).exp
-    have hm2 : Measurable fun θ : HyperSpace H R =>
-        (1 / 2) * sigmoid (θ (.targetRegimeParam 1 m)) :=
-      measurable_const.mul (measurable_sigmoid.comp
-        (measurable_pi_apply (HyperCoord.targetRegimeParam 1 m)))
-    exact hm1.mul ((hm2.mul (measurable_targetGP t)).exp)
+  have hF : Measurable F := measurable_from_prod_countable_right fun m =>
+    (((measurable_pi_apply (HyperCoord.targetRegimeParam 0 m)).const_mul
+      (7 / 20)).const_add _).exp
   have hcomp : (fun p : UnifiedSpace H R => PathSample.targetLatencyAt (extractHyper p.1) t)
       = (F ∘ fun θ : HyperSpace H R => (PathSample.targetRegime (extractHyper θ) t, θ))
           ∘ Prod.fst := rfl
@@ -3100,22 +3088,10 @@ theorem lintegral_targetLatencyAt_lt_top (t : Time) :
     refine ENNReal.ofReal_le_ofReal ?_
     unfold PathSample.targetLatencyAt
     dsimp only [extractHyper, extractHyperCoord, id]
-    have hgp : |PathSample.targetGP (extractHyper p.1) t| ≤ 1 :=
-      abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t
-    have hamp_pos : 0 < (1 / 2 : ℝ) * sigmoid (p.1 (.targetRegimeParam 1 m)) :=
-      mul_pos (by norm_num) (sigmoid_pos _)
-    have hamp_lt : (1 / 2 : ℝ) * sigmoid (p.1 (.targetRegimeParam 1 m)) < 1 / 2 := by
-      have := sigmoid_lt_one (p.1 (.targetRegimeParam 1 m))
-      linarith
-    have hexp : Real.exp ((1 / 2) * sigmoid (p.1 (.targetRegimeParam 1 m))
-        * PathSample.targetGP (extractHyper p.1) t) ≤ Real.exp (1 / 2) := by
-      refine Real.exp_le_exp.mpr ?_
-      have h1 := (abs_le.mp hgp).2
-      nlinarith [mul_nonneg hamp_pos.le (sub_nonneg.mpr h1)]
     have hbase := (PathSample.logNorm_pos (Real.log (1 / 20)) (7 / 20)
       (p.1 (.targetRegimeParam 0 m))).le
-    rw [mul_comm (Real.exp (1 / 2))]
-    exact mul_le_mul_of_nonneg_left hexp hbase
+    have he1 : (1 : ℝ) ≤ Real.exp (1 / 2) := Real.one_le_exp (by norm_num)
+    nlinarith
   refine lt_of_le_of_lt (lintegral_mono hle) ?_
   have hreg_m := measurable_targetRegime (H := H) (R := R) t
   have hbase_m : Measurable fun θ : HyperSpace H R =>

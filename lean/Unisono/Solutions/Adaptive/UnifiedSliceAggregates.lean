@@ -2871,16 +2871,6 @@ theorem condMeasure_targetLatency_interval_gt_le (θ_s : StaticHyperSpace H R)
       have hle_L : PathSample.targetLatencyAt (sliceHyper θ_s q.1) t ≤ L_hi := by
         unfold PathSample.targetLatencyAt
         rw [hreg]
-        have hgp : PathSample.targetGP (sliceHyper θ_s q.1) t ≤ 1 := by
-          unfold PathSample.targetGP
-          exact (le_abs_self _).trans
-            (abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ _)
-        have hamp0 : 0 ≤ (1 / 2 : ℝ)
-            * sigmoid (sliceHyper θ_s q.1 (.targetRegimeParam 1 (mOf q.1))) :=
-          mul_nonneg (by norm_num) (sigmoid_pos _).le
-        have hamp1 : (1 / 2 : ℝ)
-            * sigmoid (sliceHyper θ_s q.1 (.targetRegimeParam 1 (mOf q.1))) ≤ 1 / 2 := by
-          linarith [sigmoid_lt_one (sliceHyper θ_s q.1 (.targetRegimeParam 1 (mOf q.1)))]
         have hbase : PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
               (sliceHyper θ_s q.1 (.targetRegimeParam 0 (mOf q.1)))
             ≤ (1 / 20 : ℝ) * Real.exp ((7 / 20 : ℝ) * z₀) := by
@@ -2890,14 +2880,11 @@ theorem condMeasure_targetLatency_interval_gt_le (θ_s : StaticHyperSpace H R)
           have hz' : q.1 ⟨.targetRegimeParam 0 (mOf q.1), rfl⟩ ≤ z₀ := hz
           change (7 / 20 : ℝ) * q.1 ⟨.targetRegimeParam 0 (mOf q.1), rfl⟩ ≤ _
           linarith
-        have hexp : Real.exp ((1 / 2 : ℝ)
-              * sigmoid (sliceHyper θ_s q.1 (.targetRegimeParam 1 (mOf q.1)))
-              * PathSample.targetGP (sliceHyper θ_s q.1) t)
-            ≤ Real.exp (1 / 2 : ℝ) := Real.exp_le_exp.mpr (by nlinarith)
-        calc _ ≤ ((1 / 20 : ℝ) * Real.exp ((7 / 20 : ℝ) * z₀)) * Real.exp (1 / 2 : ℝ) :=
-              mul_le_mul hbase hexp (Real.exp_pos _).le (by positivity)
-          _ = (1 / 20 : ℝ) * Real.exp ((7 / 20 : ℝ) * z₀ + 1 / 2) := by
-              rw [mul_assoc, ← Real.exp_add]
+        calc PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
+              (sliceHyper θ_s q.1 (.targetRegimeParam 0 (mOf q.1)))
+            ≤ (1 / 20 : ℝ) * Real.exp ((7 / 20 : ℝ) * z₀) := hbase
+          _ ≤ (1 / 20 : ℝ) * Real.exp ((7 / 20 : ℝ) * z₀ + 1 / 2) :=
+              mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr (by linarith)) (by norm_num)
           _ ≤ L_hi := hL
       linarith
   refine (measure_mono hsub).trans ((measure_union_le _ _).trans ?_)
@@ -2972,16 +2959,6 @@ theorem condMeasure_targetLatency_interval_lt_le (θ_s : StaticHyperSpace H R)
       have hge_L : L_lo ≤ PathSample.targetLatencyAt (sliceHyper θ_s q.1) t := by
         unfold PathSample.targetLatencyAt
         rw [hreg]
-        have hgp : -1 ≤ PathSample.targetGP (sliceHyper θ_s q.1) t := by
-          unfold PathSample.targetGP
-          exact neg_le_of_abs_le
-            (abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ _)
-        have hamp0 : 0 ≤ (1 / 2 : ℝ)
-            * sigmoid (sliceHyper θ_s q.1 (.targetRegimeParam 1 (mOf q.1))) :=
-          mul_nonneg (by norm_num) (sigmoid_pos _).le
-        have hamp1 : (1 / 2 : ℝ)
-            * sigmoid (sliceHyper θ_s q.1 (.targetRegimeParam 1 (mOf q.1))) ≤ 1 / 2 := by
-          linarith [sigmoid_lt_one (sliceHyper θ_s q.1 (.targetRegimeParam 1 (mOf q.1)))]
         have hbase : (1 / 20 : ℝ) * Real.exp (-((7 / 20 : ℝ) * z₀))
             ≤ PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
                 (sliceHyper θ_s q.1 (.targetRegimeParam 0 (mOf q.1))) := by
@@ -2991,15 +2968,10 @@ theorem condMeasure_targetLatency_interval_lt_le (θ_s : StaticHyperSpace H R)
           have hz' : -z₀ ≤ q.1 ⟨.targetRegimeParam 0 (mOf q.1), rfl⟩ := hz
           change _ ≤ (7 / 20 : ℝ) * q.1 ⟨.targetRegimeParam 0 (mOf q.1), rfl⟩
           linarith
-        have hexp : Real.exp (-(1 / 2 : ℝ))
-            ≤ Real.exp ((1 / 2 : ℝ)
-                * sigmoid (sliceHyper θ_s q.1 (.targetRegimeParam 1 (mOf q.1)))
-                * PathSample.targetGP (sliceHyper θ_s q.1) t) :=
-          Real.exp_le_exp.mpr (by nlinarith)
         calc L_lo ≤ (1 / 20 : ℝ) * Real.exp (-((7 / 20 : ℝ) * z₀) - 1 / 2) := hL
-          _ = ((1 / 20 : ℝ) * Real.exp (-((7 / 20 : ℝ) * z₀))) * Real.exp (-(1 / 2 : ℝ)) := by
-              rw [mul_assoc, ← Real.exp_add]; rfl
-          _ ≤ _ := mul_le_mul hbase hexp (Real.exp_pos _).le (PathSample.logNorm_pos _ _ _).le
+          _ ≤ (1 / 20 : ℝ) * Real.exp (-((7 / 20 : ℝ) * z₀)) :=
+              mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr (by linarith)) (by norm_num)
+          _ ≤ _ := hbase
       linarith
   refine (measure_mono hsub).trans ((measure_union_le _ _).trans ?_)
   unfold condMeasure
@@ -3049,9 +3021,12 @@ theorem condMeasure_devReport_median_sq_le (dep : Deployment H R) (x : Option (F
                   h (tOf b))))
                 + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
                   x 2 (tOf b)))).card ≤ 54
-          ∧ ∀ b ∈ S,
+          ∧ (∀ b ∈ S,
               backlog (hostPausedRaw (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2) h)
-                (qOf b) = 0}
+                (qOf b) = 0)
+          ∧ (∀ b ∈ S,
+              backlog (PathSample.devBiasEp (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
+                dep x) (tOf b) = 0)}
     ∫⁻ q, G.indicator (fun q => ENNReal.ofReal (M q ^ 2)) q ∂condMeasure
       ≤ ENNReal.ofReal ((131 / 11 : ℝ) * ((21 / 20 : ℝ) * (6 / 10 ^ 8 : ℝ)
           + 21 * (qStep / 2) ^ 2)) := by
@@ -3070,7 +3045,7 @@ theorem condMeasure_devReport_median_sq_le (dep : Deployment H R) (x : Option (F
     qStep * (Int.fract (tOf b / qStep + q.2 (.devQuantU x 0)) - 1 / 2)
   have hpt : ∀ q ∈ G, ENNReal.ofReal (M q ^ 2)
       ≤ ENNReal.ofReal ((1 / 11 : ℝ) * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2
-          + 21 * (qStep / 2) ^ 2)) := fun q ⟨hout, hp0⟩ => by
+          + 21 * (qStep / 2) ^ 2)) := fun q ⟨hout, hp0, hdb0⟩ => by
     refine ENNReal.ofReal_le_ofReal ?_
     let f : ℕ → ℝ := fun b =>
       PathSample.devTotalReportErr (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
@@ -3103,7 +3078,10 @@ theorem condMeasure_devReport_median_sq_le (dep : Deployment H R) (x : Option (F
               h (tOf b))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
               x 2 (tOf b))) := hnot
-      rw [ite_eq_right hnot', add_zero, sliceHyper_eq θ_s q]
+      have hbias0 : PathSample.devBiasStep (extractHyper (assembleRaw θ_s q).1) (extractDyn q.2)
+          dep x (tOf b) = 0 := by
+        unfold PathSample.devBiasStep; simp only [hdb0 b hbS, lt_self_iff_false, ↓reduceIte]
+      rw [ite_eq_right hnot', add_zero, hbias0, add_zero, sliceHyper_eq θ_s q]
       rfl
     have hmed := median_sq_le_of_nonoutlier_sq S f g (M q) 65 54 (hM_lo q) (hM_hi q)
       ((Finset.card_le_card hneq_sub).trans hout)

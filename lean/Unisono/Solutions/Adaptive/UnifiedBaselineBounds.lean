@@ -1430,13 +1430,43 @@ theorem unifiedWorld_sameExceptTarget [DecidableEq H] (dep : Deployment H R)
     have hm := hhostReg (PathSample.devHost dep x) t
     generalize PathSample.hostRegime (extractHyper p₁.1) (PathSample.devHost dep x) t = m₁ at hm ⊢
     subst hm; exact hnot_tb _ (by simp [isTargetBaseCoord])
+  have hdevBiasEp : ∀ x, PathSample.devBiasEp (extractHyper p₁.1) (extractDyn p₁.2) dep x
+      = PathSample.devBiasEp (extractHyper p₂.1) (extractDyn p₂.2) dep x := fun x => by
+    unfold PathSample.devBiasEp PathSample.hostSwRate PathSample.devBiasLoad PathSample.devBiasMean
+    dsimp only
+    have hswC := hnot_tb (.swHostCells (PathSample.devHost dep x)) (by simp [isTargetBaseCoord])
+    have hswR := hnot_tb (.swHostRateG (PathSample.devHost dep x)) (by simp [isTargetBaseCoord])
+    have h0 : ∀ m, extractHyper p₁.1 (.devBiasParam x 0 m)
+        = extractHyper p₂.1 (.devBiasParam x 0 m) := fun m =>
+      hnot_tb _ (by simp [isTargetBaseCoord])
+    have h1 : ∀ m, extractHyper p₁.1 (.devBiasParam x 1 m)
+        = extractHyper p₂.1 (.devBiasParam x 1 m) := fun m =>
+      hnot_tb _ (by simp [isTargetBaseCoord])
+    simp only [hswC, hswR, hxiOs, h0, h1, hdyn]
+  have hdevBiasStep : ∀ x t, PathSample.devBiasStep (extractHyper p₁.1) (extractDyn p₁.2) dep x t
+      = PathSample.devBiasStep (extractHyper p₂.1) (extractDyn p₂.2) dep x t := fun x t => by
+    unfold PathSample.devBiasStep; dsimp only
+    have hm := hhostReg (PathSample.devHost dep x) t
+    have h2 : extractHyper p₁.1 (.devBiasParam x 2
+          (PathSample.hostRegime (extractHyper p₁.1) (PathSample.devHost dep x) t))
+        = extractHyper p₂.1 (.devBiasParam x 2
+          (PathSample.hostRegime (extractHyper p₂.1) (PathSample.devHost dep x) t)) := by
+      generalize PathSample.hostRegime (extractHyper p₁.1) (PathSample.devHost dep x) t = m₁ at hm ⊢
+      subst hm; exact hnot_tb _ (by simp [isTargetBaseCoord])
+    have h3 : extractHyper p₁.1 (.devBiasParam x 3
+          (PathSample.hostRegime (extractHyper p₁.1) (PathSample.devHost dep x) t))
+        = extractHyper p₂.1 (.devBiasParam x 3
+          (PathSample.hostRegime (extractHyper p₂.1) (PathSample.devHost dep x) t)) := by
+      generalize PathSample.hostRegime (extractHyper p₁.1) (PathSample.devHost dep x) t = m₁ at hm ⊢
+      subst hm; exact hnot_tb _ (by simp [isTargetBaseCoord])
+    rw [hdevBiasEp, h2, h3]
   have hdevRep : ∀ x b t q,
       PathSample.devTotalReportErr (extractHyper p₁.1) (extractDyn p₁.2) dep x b t q
       = PathSample.devTotalReportErr (extractHyper p₂.1) (extractDyn p₂.2) dep x b t q := by
     intro x b t q
     unfold PathSample.devTotalReportErr
     dsimp only
-    simp only [hdevRP_t, hhostPaused, hxiOs, hdevGP]
+    simp only [hdevRP_t, hhostPaused, hxiOs, hdevGP, hdevBiasStep]
     simp only [hdyn,
       hnot_tb (.devReportTimeG x) (by simp [isTargetBaseCoord]),
       hnot_tb (.devQuantStepG x) (by simp [isTargetBaseCoord])]
@@ -1757,6 +1787,36 @@ theorem unifiedWorld_sameExceptTarget [DecidableEq H] (dep : Deployment H R)
                   (PathSample.released (extractHyper p₂.1) (extractDyn p₂.2) i j s))⌋) := by
         rw [hidx, hdyn]
       simp only [hlinkRP_rel, hrel, hct, hxiPairNet, hxiPair, hpairGP, hlinkGP, hexp]
+    have hmacHol : ∀ i j, PathSample.macHolPaused (extractHyper p₁.1) (extractDyn p₁.2) i j
+        = PathSample.macHolPaused (extractHyper p₂.1) (extractDyn p₂.2) i j := fun i j => by
+      unfold PathSample.macHolPaused PathSample.linkSwRate PathSample.macHolLoad
+        PathSample.macHolMean
+      dsimp only
+      have hswC := hnot_tb (.swLinkCells i j) (by simp [isTargetBaseCoord])
+      have hswR := hnot_tb (.swLinkRateG i j) (by simp [isTargetBaseCoord])
+      have h0 : ∀ m, extractHyper p₁.1 (.linkMacHolParam i j 0 m)
+          = extractHyper p₂.1 (.linkMacHolParam i j 0 m) := fun m =>
+        hnot_tb _ (by simp [isTargetBaseCoord])
+      have h1 : ∀ m, extractHyper p₁.1 (.linkMacHolParam i j 1 m)
+          = extractHyper p₂.1 (.linkMacHolParam i j 1 m) := fun m =>
+        hnot_tb _ (by simp [isTargetBaseCoord])
+      simp only [hswC, hswR, hxiPairNet, h0, h1, hdyn]
+    have hbeacon : ∀ i j u, PathSample.beaconWait (extractHyper p₁.1) (extractDyn p₁.2) i j u
+        = PathSample.beaconWait (extractHyper p₂.1) (extractDyn p₂.2) i j u := fun i j u => by
+      unfold PathSample.beaconWait PathSample.beaconPeriod PathSample.beaconAmp; dsimp only
+      have hper := hnot_tb (.linkBeaconPerG i j) (by simp [isTargetBaseCoord])
+      have hm : PathSample.linkRegime (extractHyper p₁.1) i j u
+          = PathSample.linkRegime (extractHyper p₂.1) i j u := by
+        unfold PathSample.linkRegime PathSample.linkSwRate
+        rw [hnot_tb (.swLinkCells i j) (by simp [isTargetBaseCoord]),
+          hnot_tb (.swLinkRateG i j) (by simp [isTargetBaseCoord])]
+      have hamp : extractHyper p₁.1 (.linkBeaconAmpParam i j
+            (PathSample.linkRegime (extractHyper p₁.1) i j u))
+          = extractHyper p₂.1 (.linkBeaconAmpParam i j
+            (PathSample.linkRegime (extractHyper p₂.1) i j u)) := by
+        generalize PathSample.linkRegime (extractHyper p₁.1) i j u = m₁ at hm ⊢
+        subst hm; exact hnot_tb _ (by simp [isTargetBaseCoord])
+      rw [hper, hxiPairNet, hamp, hdyn]
     have harr : ∀ i j s q, PathSample.arrivesAtRx (extractHyper p₁.1) (extractDyn p₁.2) dep i j s q
         = PathSample.arrivesAtRx (extractHyper p₂.1) (extractDyn p₂.2) dep i j s q := by
       intro i j s q
@@ -1766,7 +1826,7 @@ theorem unifiedWorld_sameExceptTarget [DecidableEq H] (dep : Deployment H R)
         PathSample.channelJitterFactorAt
       dsimp only
       rw [hownJit, hdynBase]
-      simp only [hhostRP_lv, hlinkRP_rel, hleaves, hrel, hct, hmedStorm,
+      simp only [hhostRP_lv, hlinkRP_rel, hleaves, hrel, hct, hmacHol, hbeacon, hmedStorm,
         hchStorm, htxNic, hbaseSplit, htxJit, hbaseRtt, hxiNet, hxiPairNet, hhostGP, hlinkGP,
         hchGP]
       rw [hdyn]
@@ -1856,12 +1916,10 @@ private theorem targetLatencyAt_splitTarget (rem : NonTargetSpace H R) (t : Time
     (tb : TargetBaseSpace H R) :
     let p0 : UnifiedSpace H R := splitTargetEquiv.symm (zeroTargetBase, rem)
     let m : ℤ := PathSample.targetRegime (extractHyper p0.1) t
-    let amp : ℝ := (1 / 2) * sigmoid (extractHyper p0.1 (.targetRegimeParam 1 m))
-    let α : ℝ := Real.exp (amp * PathSample.targetGP (extractHyper p0.1) t)
     PathSample.targetLatencyAt (extractHyper (splitTargetEquiv.symm (tb, rem)).1) t
       = PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-          (tb ⟨.targetRegimeParam 0 m, trivial⟩) * α := by
-  intro p0 m amp α
+          (tb ⟨.targetRegimeParam 0 m, trivial⟩) * (1 : ℝ) := by
+  intro p0 m
   have hnot : ∀ c : HyperCoord H R, ¬ isTargetBaseCoord c →
       extractHyper (splitTargetEquiv.symm (tb, rem)).1 c = extractHyper p0.1 c := fun c hc => by
     unfold extractHyper
@@ -1874,18 +1932,10 @@ private theorem targetLatencyAt_splitTarget (rem : NonTargetSpace H R) (t : Time
     unfold PathSample.targetRegime PathSample.targetSwRate
     rw [hnot .swTargetCells (by simp [isTargetBaseCoord]),
       hnot .swTargetRateG (by simp [isTargetBaseCoord])]
-  have hgp : PathSample.targetGP (extractHyper (splitTargetEquiv.symm (tb, rem)).1) t
-      = PathSample.targetGP (extractHyper p0.1) t := by
-    unfold PathSample.targetGP
-    rw [hnot .targetModTimeG (by simp [isTargetBaseCoord]),
-      hnot .targetModGP (by simp [isTargetBaseCoord])]
-  have hamp : (1 / 2 : ℝ) * sigmoid (extractHyper (splitTargetEquiv.symm (tb, rem)).1
-      (.targetRegimeParam 1 m)) = amp := by
-    dsimp only [amp]; rw [hnot (.targetRegimeParam 1 m) (by simp [isTargetBaseCoord])]
   unfold PathSample.targetLatencyAt
   dsimp only
-  rw [hreg, hgp, hamp]
-  congr 1
+  rw [hreg, mul_one]
+  rfl
 
 /-- For EVERY fixed `rem : NonTargetSpace H R`, EVERY true time `t : Time`, and EVERY constant
 `l : ℝ` (independent of `tb`), the conditional expectation over `tb ~ targetBaseMeasure` of
@@ -1900,20 +1950,9 @@ theorem lintegral_targetBase_sq_cap_ge (rem : NonTargetSpace H R) (t : Time) (l 
         ∂targetBaseMeasure := by
   set p0 : UnifiedSpace H R := splitTargetEquiv.symm (zeroTargetBase, rem)
   set m : ℤ := PathSample.targetRegime (extractHyper p0.1) t
-  set amp : ℝ := (1 / 2) * sigmoid (extractHyper p0.1 (.targetRegimeParam 1 m))
-  set α : ℝ := Real.exp (amp * PathSample.targetGP (extractHyper p0.1) t)
-  have hα_ge : Real.exp (-1 / 2 : ℝ) ≤ α := by
-    dsimp only [α]
-    apply Real.exp_le_exp.mpr
-    have hgp : |PathSample.targetGP (extractHyper p0.1) t| ≤ 1 := by
-      unfold PathSample.targetGP
-      exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t
-    have hamp0 : 0 < amp := mul_pos (by norm_num) (sigmoid_pos _)
-    have hamp1 : amp < 1 / 2 := by
-      dsimp only [amp]; linarith [sigmoid_lt_one (extractHyper p0.1 (.targetRegimeParam 1 m))]
-    have hlo := (abs_le.mp hgp).1
-    nlinarith
-  have hα_pos : 0 < α := Real.exp_pos _
+  set α : ℝ := 1
+  have hα_ge : Real.exp (-1 / 2 : ℝ) ≤ α := Real.exp_le_one_iff.mpr (by norm_num)
+  have hα_pos : 0 < α := by norm_num
   let cm : {c : HyperCoord H R // isTargetBaseCoord c} := ⟨.targetRegimeParam 0 m, trivial⟩
   have hfn : ∀ tb : TargetBaseSpace H R,
       PathSample.targetLatencyAt (extractHyper (splitTargetEquiv.symm (tb, rem)).1) t
@@ -2151,7 +2190,8 @@ theorem unified_targetBlind_leastExpectedCost_ge [DecidableEq H] (dep : Deployme
         {rem | ∀ r : Fin R, PathSample.devStartTime (extractDyn rem.2) (dep.device r) ≤ (M₀ : ℝ)}
       have hsg_m : MeasurableSet startGoodNT := by
         have heq : startGoodNT = ⋂ r : Fin R,
-            {rem : NonTargetSpace H R | 10 * rem.2 (.devStartG (dep.device r)) ≤ (M₀ : ℝ)} := by
+            {rem : NonTargetSpace H R | (1 / 4 : ℝ) * rem.2 (.devStartG (dep.device r))
+              ≤ (M₀ : ℝ)} := by
           ext rem; simp [startGoodNT, PathSample.devStartTime, extractDyn, extractDynCoord]
         rw [heq]
         exact MeasurableSet.iInter fun r => measurableSet_le

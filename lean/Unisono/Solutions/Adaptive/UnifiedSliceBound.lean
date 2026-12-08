@@ -311,21 +311,9 @@ theorem unifiedWorld_accruedFrames_target_pow_lintegral_prod_le [DecidableEq H]
             + (7 / 20) * p.1 (.targetRegimeParam 0
               (PathSample.targetRegime (extractHyper p.1) t))) := by
         unfold PathSample.targetLatencyAt PathSample.logNorm
-        rw [← Real.exp_add]
         refine Real.exp_le_exp.mpr ?_
-        have hgp : |PathSample.targetGP (extractHyper p.1) t| ≤ 1 := by
-          unfold PathSample.targetGP
-          exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t
-        have hs0 := sigmoid_pos (extractHyper p.1 (.targetRegimeParam 1
-          (PathSample.targetRegime (extractHyper p.1) t)))
-        have hs1 := sigmoid_lt_one (extractHyper p.1 (.targetRegimeParam 1
-          (PathSample.targetRegime (extractHyper p.1) t)))
-        have h1 := (abs_le.mp hgp).2
-        have hmul : (1 / 2 : ℝ) * sigmoid (extractHyper p.1 (.targetRegimeParam 1
-              (PathSample.targetRegime (extractHyper p.1) t)))
-            * PathSample.targetGP (extractHyper p.1) t ≤ 1 / 2 := by nlinarith
-        change Real.log (1 / 20) + 7 / 20 * p.1 (.targetRegimeParam 0
-            (PathSample.targetRegime (extractHyper p.1) t)) + _ ≤ _
+        change Real.log (1 / 20) + (7 / 20) * p.1 (.targetRegimeParam 0
+            (PathSample.targetRegime (extractHyper p.1) t)) ≤ _
         linarith
       have hpow := pow_le_pow_left₀ hpos.le hbase k
       have hexpk : Real.exp ((Real.log (1 / 20) + 1 / 2)
@@ -932,7 +920,7 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
         refine (hm_lip.comp measurable_fst).mul (measurable_const.mul
           (Finset.measurable_sum Finset.univ fun r _ => ?_))
         change Measurable fun p : UnifiedSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-          + max 0 (-(10 * p.2 (.devStartG (dep.device r))))) + 1)
+          + max 0 (-((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r))))) + 1)
         fun_prop
       calc fLipOut ((N : ℝ) + 1)
           ≤ ∫⁻ p, ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))
@@ -951,7 +939,7 @@ theorem unifiedSolution_avgExpectedCost_le_gapWindow_prod [Countable H] (dep : D
               rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
                 lintegral_finsetSum _ fun r _ => by
                   change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-                    + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+                    + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
                   fun_prop]
               have hper : ∀ r : Fin R,
                   ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (((N : ℝ) + 1)
@@ -2143,7 +2131,8 @@ theorem prod_targetBlind_leastExpectedCost_ge (dep : Deployment H R)
         {rem | ∀ r : Fin R, PathSample.devStartTime (extractDyn rem.2) (dep.device r) ≤ (M₀ : ℝ)}
       have hsg_m : MeasurableSet startGoodNT := by
         have heq : startGoodNT = ⋂ r : Fin R,
-            {rem : NonTargetSpace H R | 10 * rem.2 (.devStartG (dep.device r)) ≤ (M₀ : ℝ)} := by
+            {rem : NonTargetSpace H R | (1 / 4 : ℝ) * rem.2 (.devStartG (dep.device r))
+              ≤ (M₀ : ℝ)} := by
           ext rem; simp [startGoodNT, PathSample.devStartTime, extractDyn, extractDynCoord]
         rw [heq]
         exact MeasurableSet.iInter fun r => measurableSet_le

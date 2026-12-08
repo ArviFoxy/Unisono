@@ -378,7 +378,7 @@ theorem unifiedSolution_avgExpectedCost_le_of_muteRate (dep : Deployment H R) (l
                 refine MeasureTheory.lintegral_prod _ (Measurable.aemeasurable ?_)
                 refine measurable_const.mul (Finset.measurable_sum Finset.univ fun r _ => ?_)
                 change Measurable fun p : UnifiedSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-                  + max 0 (-(10 * p.2 (.devStartG (dep.device r))))) + 1)
+                  + max 0 (-((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r))))) + 1)
                 fun_prop
         _ ≤ ∫⁻ _θ, (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1))
               ∂hyperMeasure := by
@@ -386,7 +386,7 @@ theorem unifiedSolution_avgExpectedCost_le_of_muteRate (dep : Deployment H R) (l
                 rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
                   lintegral_finsetSum _ fun r _ => by
                     change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-                      + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+                      + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
                     fun_prop]
                 have hper : ∀ r : Fin R,
                     ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (((N : ℝ) + 1)
@@ -942,7 +942,7 @@ private theorem unifiedSolution_avgExpectedCost_le_tight_aux [Fintype H]
                 refine MeasureTheory.lintegral_prod _ (Measurable.aemeasurable ?_)
                 refine measurable_const.mul (Finset.measurable_sum Finset.univ fun r _ => ?_)
                 change Measurable fun p : UnifiedSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-                  + max 0 (-(10 * p.2 (.devStartG (dep.device r))))) + 1)
+                  + max 0 (-((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r))))) + 1)
                 fun_prop
         _ ≤ ∫⁻ _θ, (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1))
               ∂hyperMeasure := by
@@ -950,7 +950,7 @@ private theorem unifiedSolution_avgExpectedCost_le_tight_aux [Fintype H]
                 rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
                   lintegral_finsetSum _ fun r _ => by
                     change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-                      + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+                      + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
                     fun_prop]
                 have hper : ∀ r : Fin R,
                     ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (((N : ℝ) + 1)

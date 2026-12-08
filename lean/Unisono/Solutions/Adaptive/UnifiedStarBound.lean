@@ -109,7 +109,7 @@ def starLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deployment H R)
   (∑ z ∈ starPairs dep, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
     + (∑ h : H, (Real.exp (2 * maxClockLogRate) / (8 * (PathSample.hostOffsetScale θ h) ^ 2))
         * (u h) ^ 2)
-    + (∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2)
+    + (∑ d : Fin R, (2 : ℝ) * (u (dep.host d)) ^ 2)
 
 theorem starLaplacianInfo_nonneg [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (u : H → ℝ) : 0 ≤ starLaplacianInfo dep θ u := by
@@ -125,7 +125,7 @@ theorem starLaplacianInfo_pos_of_ne_zero [Fintype H] [DecidableEq H] (dep : Depl
   unfold starLaplacianInfo
   have h1 : 0 ≤ ∑ z ∈ starPairs dep, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
     Finset.sum_nonneg fun z _ => by positivity
-  have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2 :=
+  have h3 : 0 ≤ ∑ d : Fin R, (2 : ℝ) * (u (dep.host d)) ^ 2 :=
     Finset.sum_nonneg fun d _ => by positivity
   have hterm : 0 < (Real.exp (2 * maxClockLogRate)
       / (8 * (PathSample.hostOffsetScale θ h₀) ^ 2)) * (u h₀) ^ 2 := by
@@ -779,6 +779,58 @@ private theorem PeerHyperOnlyDiff.channelStorm_eq {sender : H} {θ θ' : HyperPa
   unfold PathSample.channelStorm
   simp only [h.non_peer .swChannelCells (fun _ => ⟨by simp, by simp⟩), hsw, hch, hgp, hcp]
 
+private theorem PeerHyperOnlyDiff.macHolPaused_eq {sender : H} {θ θ' : HyperPaths H R}
+    {ω : DynPaths H R} (h : PeerHyperOnlyDiff sender θ θ') (i j : H) :
+    PathSample.macHolPaused θ' ω i j = PathSample.macHolPaused θ ω i j := by
+  have hsw : PathSample.linkSwRate θ' i j = PathSample.linkSwRate θ i j := by
+    unfold PathSample.linkSwRate; rw [h.non_peer (.swLinkRateG i j) (fun _ => ⟨by simp, by simp⟩)]
+  have hload : PathSample.macHolLoad θ' i j = PathSample.macHolLoad θ i j :=
+    funext fun m => by
+      unfold PathSample.macHolLoad
+      rw [h.xiPairNet_eq i j, h.non_peer (.linkMacHolParam i j 0 m) (fun _ => ⟨by simp, by simp⟩)]
+  have hmean : PathSample.macHolMean θ' i j = PathSample.macHolMean θ i j :=
+    funext fun m => by
+      unfold PathSample.macHolMean
+      rw [h.non_peer (.linkMacHolParam i j 1 m) (fun _ => ⟨by simp, by simp⟩)]
+  unfold PathSample.macHolPaused
+  rw [h.non_peer (.swLinkCells i j) (fun _ => ⟨by simp, by simp⟩), hsw, hload, hmean]
+
+private theorem PeerHyperOnlyDiff.beaconWait_eq {sender : H} {θ θ' : HyperPaths H R}
+    {ω : DynPaths H R} (h : PeerHyperOnlyDiff sender θ θ') (i j : H) (t : Time) :
+    PathSample.beaconWait θ' ω i j t = PathSample.beaconWait θ ω i j t := by
+  unfold PathSample.beaconWait PathSample.beaconPeriod PathSample.beaconAmp
+  dsimp only
+  rw [h.non_peer (.linkBeaconPerG i j) (fun _ => ⟨by simp, by simp⟩), h.linkRegime_eq i j t,
+    h.xiPairNet_eq i j, h.non_peer (.linkBeaconAmpParam i j _) (fun _ => ⟨by simp, by simp⟩)]
+
+private theorem PeerHyperOnlyDiff.devBiasEp_eq {sender : H} {θ θ' : HyperPaths H R}
+    {ω : DynPaths H R} (dep : Deployment H R) (h : PeerHyperOnlyDiff sender θ θ')
+    (x : Option (Fin R)) :
+    PathSample.devBiasEp θ' ω dep x = PathSample.devBiasEp θ ω dep x := by
+  set host := PathSample.devHost dep x
+  have hsw : PathSample.hostSwRate θ' host = PathSample.hostSwRate θ host := by
+    unfold PathSample.hostSwRate; rw [h.non_peer (.swHostRateG host) (fun _ => ⟨by simp, by simp⟩)]
+  have hload : PathSample.devBiasLoad θ' dep x = PathSample.devBiasLoad θ dep x :=
+    funext fun m => by
+      unfold PathSample.devBiasLoad PathSample.xiOs; dsimp only
+      rw [h.non_peer (.xiHostOs _) (fun _ => ⟨by simp, by simp⟩),
+        h.non_peer (.devBiasParam x 0 m) (fun _ => ⟨by simp, by simp⟩)]
+  have hmean : PathSample.devBiasMean θ' x = PathSample.devBiasMean θ x :=
+    funext fun m => by
+      unfold PathSample.devBiasMean
+      rw [h.non_peer (.devBiasParam x 1 m) (fun _ => ⟨by simp, by simp⟩)]
+  unfold PathSample.devBiasEp; dsimp only
+  rw [h.non_peer (.swHostCells host) (fun _ => ⟨by simp, by simp⟩), hsw, hload, hmean]
+
+private theorem PeerHyperOnlyDiff.devBiasStep_eq {sender : H} {θ θ' : HyperPaths H R}
+    {ω : DynPaths H R} (dep : Deployment H R) (h : PeerHyperOnlyDiff sender θ θ')
+    (x : Option (Fin R)) (t : Time) :
+    PathSample.devBiasStep θ' ω dep x t = PathSample.devBiasStep θ ω dep x t := by
+  unfold PathSample.devBiasStep
+  dsimp only
+  rw [h.hostRegime_eq, h.non_peer (.devBiasParam x 2 _) (fun _ => ⟨by simp, by simp⟩),
+    h.non_peer (.devBiasParam x 3 _) (fun _ => ⟨by simp, by simp⟩), h.devBiasEp_eq dep x]
+
 private theorem PeerHyperOnlyDiff.clock_dev_target_eq {sender : H} {θ θ' : HyperPaths H R}
     {ω : DynPaths H R} (dep : Deployment H R) (h : PeerHyperOnlyDiff sender θ θ') :
     (∀ i t, PathSample.hostReading θ' ω i t = PathSample.hostReading θ ω i t)
@@ -840,16 +892,12 @@ private theorem PeerHyperOnlyDiff.clock_dev_target_eq {sender : H} {θ θ' : Hyp
       h.non_peer (.devRegimeParam x 7 _) (fun _ => ⟨by simp, by simp⟩),
       h.non_peer (.devReportTimeG x) (fun _ => ⟨by simp, by simp⟩),
       h.non_peer (.devQuantStepG x) (fun _ => ⟨by simp, by simp⟩),
-      h.devGP_eq, h.devGP_eq, h.hostPaused_eq]
+      h.devGP_eq, h.devGP_eq, h.hostPaused_eq, h.devBiasStep_eq dep x]
   · unfold PathSample.targetLatencyAt PathSample.targetRegime PathSample.targetSwRate
-      PathSample.targetGP
     dsimp only
     rw [h.non_peer .swTargetCells (fun _ => ⟨by simp, by simp⟩),
       h.non_peer .swTargetRateG (fun _ => ⟨by simp, by simp⟩),
-      h.non_peer (.targetRegimeParam 0 _) (fun _ => ⟨by simp, by simp⟩),
-      h.non_peer (.targetRegimeParam 1 _) (fun _ => ⟨by simp, by simp⟩),
-      h.non_peer .targetModTimeG (fun _ => ⟨by simp, by simp⟩),
-      h.non_peer .targetModGP (fun _ => ⟨by simp, by simp⟩)]
+      h.non_peer (.targetRegimeParam 0 _) (fun _ => ⟨by simp, by simp⟩)]
 
 private theorem PeerHyperOnlyDiff.link_delay_drop_eq [DecidableEq H] {sender : H}
     {θ θ' : HyperPaths H R} {ω : DynPaths H R} (h : PeerHyperOnlyDiff sender θ θ')
@@ -1002,7 +1050,8 @@ theorem buildWorld_starEq_of_peerHyper_change [DecidableEq H] (dep : Deployment 
     have harr : PathSample.arrivesAtRx θ' ω dep i j s q
         = PathSample.arrivesAtRx θ ω dep i j s q := by
       unfold PathSample.arrivesAtRx; dsimp only
-      rw [hlv, hrel, hct, h.mediumStorm_eq, h.channelStorm_eq, htxNic, hstC, hchC, htxJ,
+      rw [hlv, hrel, hct, h.macHolPaused_eq i j, h.beaconWait_eq i j,
+        h.mediumStorm_eq, h.channelStorm_eq, htxNic, hstC, hchC, htxJ,
         h.baseSplit_eq hij, h.baseRtt_eq hij, hdynB, hmacD, hstJ, hchJ, hownJ, hpktJ]
     have hreach : PathSample.reaches θ' ω dep i j s q = PathSample.reaches θ ω dep i j s q := by
       unfold PathSample.reaches; rw [harr, hrxNic, hrxJ]
@@ -1720,7 +1769,7 @@ theorem unified_star_floor_strictly_gt_peer_floor [Fintype H] [DecidableEq H]
           have h2 : 0 ≤ ∑ h : H, Real.exp (2 * maxClockLogRate)
               / (8 * (PathSample.hostOffsetScale (emb θ_s) h) ^ 2) * (u h) ^ 2 :=
             Finset.sum_nonneg fun _ _ => by positivity
-          have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2 :=
+          have h3 : 0 ≤ ∑ d : Fin R, (2 : ℝ) * (u (dep.host d)) ^ 2 :=
             Finset.sum_nonneg fun _ _ => by positivity
           linarith
         have hrtt_le : edgeRtt (emb θ_s) z₀ ≤ (1 / 1000) * Real.exp ((7 / 20 : ℝ) * M₀) := by

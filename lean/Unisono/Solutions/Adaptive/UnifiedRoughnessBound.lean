@@ -2223,7 +2223,7 @@ theorem unifiedSolution_roughness_longRun_le [Fintype H] [DecidableEq H]
     dsimp only [gOut]
     refine measurable_const.mul (Finset.measurable_sum Finset.univ fun r _ => ?_)
     change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (max 0 T
-      + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+      + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
     fun_prop
   have hgOut_ge : ∀ T, 0 ≤ T → ∀ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T ≤ gOut T p.2 := fun T hT p => by
@@ -2243,7 +2243,7 @@ theorem unifiedSolution_roughness_longRun_le [Fintype H] [DecidableEq H]
       rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
         lintegral_finsetSum _ fun r _ => by
           change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (max 0 ((N : ℝ) + 1)
-            + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+            + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
           fun_prop]
       have hper : ∀ r : Fin R,
           ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (max 0 ((N : ℝ) + 1)

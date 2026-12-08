@@ -839,6 +839,10 @@ private theorem shiftPaths_rightCont {θ : HyperPaths H R} {ω : DynPaths H R}
     continuousWithinAt_const
   stormLoss_rc i j ph _ t := (continuousWithinAt_Ici_add_const _ (hrc.stormLoss_rc i j ph _) t).sub
     continuousWithinAt_const
+  devBias_rc x ph _ t := (continuousWithinAt_Ici_add_const _ (hrc.devBias_rc x ph _) t).sub
+    continuousWithinAt_const
+  macHol_rc i j ph _ t := (continuousWithinAt_Ici_add_const _ (hrc.macHol_rc i j ph _) t).sub
+    continuousWithinAt_const
 
 private theorem linkBlockLoad_shiftHyper (dep : Deployment H R) (Δ : H → ℝ)
     (θ : HyperPaths H R) (i j : H) (m : ℤ) (u : Time) (k : Fin 2) :

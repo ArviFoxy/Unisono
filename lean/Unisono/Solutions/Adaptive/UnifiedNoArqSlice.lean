@@ -1149,6 +1149,12 @@ private theorem shiftPaths_rightCont_s [DecidableEq H] {θ : HyperPaths H R} {ω
   stormLoss_rc i j ph _ t :=
     (continuousWithinAt_Ici_add_const_s _ (hrc.stormLoss_rc i j ph _) t).sub
       continuousWithinAt_const
+  devBias_rc x ph _ t :=
+    (continuousWithinAt_Ici_add_const_s _ (hrc.devBias_rc x ph _) t).sub
+      continuousWithinAt_const
+  macHol_rc i j ph _ t :=
+    (continuousWithinAt_Ici_add_const_s _ (hrc.macHol_rc i j ph _) t).sub
+      continuousWithinAt_const
 
 /-- **Stationary sub-`1/4` link-pause backlog probability under `condMeasure`:**
 for any `θ_s` at which `linkPausedRaw` is `condMeasure`-a.s. tame and any `h > 0`,

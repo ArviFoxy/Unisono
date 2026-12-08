@@ -420,24 +420,12 @@ theorem lintegral_targetLatencyAt_pow_le (t : Time) (p : ℕ) :
     intro θ
     refine pow_le_pow_left₀ (PathSample.targetLatencyAt_pos _ t).le ?_ p
     unfold PathSample.targetLatencyAt PathSample.logNorm
-    rw [← Real.exp_add]
     refine Real.exp_le_exp.mpr ?_
-    have hgp : |PathSample.targetGP (extractHyper θ) t| ≤ 1 := by
-      unfold PathSample.targetGP
-      exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _)
-        (extractHyper θ .targetModGP) t
-    have hs0 : 0 < sigmoid (extractHyper θ (.targetRegimeParam 1
-        (PathSample.targetRegime (extractHyper θ) t))) := sigmoid_pos _
-    have hs1 : sigmoid (extractHyper θ (.targetRegimeParam 1
-        (PathSample.targetRegime (extractHyper θ) t))) < 1 := sigmoid_lt_one _
-    have hmul : (1 / 2 : ℝ) * sigmoid (extractHyper θ (.targetRegimeParam 1
-          (PathSample.targetRegime (extractHyper θ) t)))
-        * PathSample.targetGP (extractHyper θ) t ≤ 1 / 2 := by
-      have h1 := (abs_le.mp hgp).2
-      nlinarith
     have heq : extractHyper θ (.targetRegimeParam 0
           (PathSample.targetRegime (extractHyper θ) t))
         = θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t)) := rfl
+    change Real.log (1 / 20) + (7 / 20) * extractHyper θ (.targetRegimeParam 0
+        (PathSample.targetRegime (extractHyper θ) t)) ≤ _
     rw [heq]; linarith
   -- Law of `G θ := θ (.targetRegimeParam 0 (targetRegime θ t))` is exact `N(0, 1)` by
   -- `hyperMeasure_activeTargetParam_mem`!

@@ -310,21 +310,12 @@ theorem targetFollowing_lowLatency_floor_ge [DecidableEq H] {Msg : Type} (dep : 
     refine not_le_of_gt hlt ?_
     change latLo ≤ PathSample.targetLatencyAt (extractHyper p.1)
       ((unifiedWorld dep p).source.capture m)
-    unfold PathSample.targetLatencyAt PathSample.logNorm
+    unfold PathSample.targetLatencyAt PathSample.logNorm; dsimp only
     set t := (unifiedWorld dep p).source.capture m
-    rw [← Real.exp_add, show latLo = Real.exp (Real.log (1 / 20) - 31 / 20) by
+    rw [show latLo = Real.exp (Real.log (1 / 20) - 31 / 20) by
       dsimp only [latLo]
       rw [Real.exp_sub, Real.exp_log (by norm_num), Real.exp_neg, div_eq_mul_inv]; ring]
     refine Real.exp_le_exp.mpr ?_
-    have hgp : -1 ≤ PathSample.targetGP (extractHyper p.1) t :=
-      (abs_le.mp (abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t)).1
-    have hs0 := sigmoid_pos (extractHyper p.1 (.targetRegimeParam 1
-      (PathSample.targetRegime (extractHyper p.1) t)))
-    have hs1 := sigmoid_lt_one (extractHyper p.1 (.targetRegimeParam 1
-      (PathSample.targetRegime (extractHyper p.1) t)))
-    have hmul : -(1 / 2 : ℝ) ≤ (1 / 2 : ℝ) * sigmoid (extractHyper p.1 (.targetRegimeParam 1
-        (PathSample.targetRegime (extractHyper p.1) t)))
-        * PathSample.targetGP (extractHyper p.1) t := by nlinarith
     have hge' : (-3 : ℝ) ≤ extractHyper p.1 (.targetRegimeParam 0
         (PathSample.targetRegime (extractHyper p.1) t)) := hge
     linarith
@@ -441,7 +432,8 @@ theorem targetFollowing_lowLatency_floor_ge [DecidableEq H] {Msg : Type} (dep : 
         {rem | ∀ r : Fin R, PathSample.devStartTime (extractDyn rem.2) (dep.device r) ≤ (M₀ : ℝ)}
       have hsg_m : MeasurableSet startGoodNT := by
         have heq : startGoodNT = ⋂ r : Fin R,
-            {rem : NonTargetSpace H R | 10 * rem.2 (.devStartG (dep.device r)) ≤ (M₀ : ℝ)} := by
+            {rem : NonTargetSpace H R | (1 / 4 : ℝ) * rem.2 (.devStartG (dep.device r))
+              ≤ (M₀ : ℝ)} := by
           ext rem; simp [startGoodNT, PathSample.devStartTime, extractDyn, extractDynCoord]
         rw [heq]
         exact MeasurableSet.iInter fun r => measurableSet_le
@@ -891,7 +883,7 @@ def realisticHybridStarFloorLB (rate : ℝ) (c : Weights) (uMax : ℝ) : ℝ :=
   if (c.missed : ℝ) = 0 then 0
   else
     ((c.sync : ℝ) + (c.tracking : ℝ)) * (1 - uMax) * Real.exp (-4 * maxClockLogRate)
-      / (16 * max (8 * (163267 : ℝ))
+      / (16 * max (8 * (163271 : ℝ))
         (6 * ((c.sync : ℝ) + (c.tracking : ℝ))
           / ((c.missed : ℝ) * (rate * Real.exp (-maxClockLogRate)))))
 
@@ -901,8 +893,8 @@ theorem realisticHybridStarFloorLB_pos {rate : ℝ} {c : Weights} {uMax : ℝ}
     0 < realisticHybridStarFloorLB rate c uMax := by
   unfold realisticHybridStarFloorLB
   rw [ite_eq_right hm.ne']
-  have h1 : (0 : ℝ) < 8 * 163267 := by norm_num
-  have hden : 0 < 16 * max (8 * (163267 : ℝ))
+  have h1 : (0 : ℝ) < 8 * 163271 := by norm_num
+  have hden : 0 < 16 * max (8 * (163271 : ℝ))
       (6 * ((c.sync : ℝ) + (c.tracking : ℝ))
         / ((c.missed : ℝ) * (rate * Real.exp (-maxClockLogRate)))) :=
     mul_pos (by norm_num) (lt_of_lt_of_le h1 (le_max_left _ _))
@@ -1113,7 +1105,7 @@ theorem realisticHybrid_star_floor_numeric {Msg : Type} (dep : Deployment (Fin 3
         ≤ 64 * (1 / (28 / 1000 : ℝ) ^ 2) :=
           mul_le_mul hcoef hsh_sq (sq_nonneg _) (by norm_num)
       _ ≤ 81633 := by norm_num
-  have hI_le : starLaplacianInfo dep θ hybridPeerSyncShift ≤ 163267 := by
+  have hI_le : starLaplacianInfo dep θ hybridPeerSyncShift ≤ 163271 := by
     unfold starLaplacianInfo
     rw [hstarPairs, Finset.sum_pair hz01_ne_z02]
     have ht1 := hpair_term 1 (by decide) (Or.inl rfl)
@@ -1143,11 +1135,11 @@ theorem realisticHybrid_star_floor_numeric {Msg : Type} (dep : Deployment (Fin 3
           ≤ 2 / (8 * 1000 ^ 2) :=
         div_le_div₀ (by norm_num) he2 (by positivity) (by linarith)
       linarith
-    have hdev : ∑ d : Fin 2, (1 / 800 : ℝ) * (hybridPeerSyncShift (dep.host d)) ^ 2 ≤ 1 / 400 := by
+    have hdev : ∑ d : Fin 2, (2 : ℝ) * (hybridPeerSyncShift (dep.host d)) ^ 2 ≤ 4 := by
       rw [Fin.sum_univ_two, hh0, hh1]; simp [hybridPeerSyncShift]; norm_num
     linarith
   have hden_le : starGaugeLongRunDenom dep θ c hybridPeerSyncShift
-      ≤ max (8 * (163267 : ℝ))
+      ≤ max (8 * (163271 : ℝ))
           (6 * ((c.sync : ℝ) + (c.tracking : ℝ))
             / ((c.missed : ℝ) * (dep.rate * Real.exp (-maxClockLogRate)))) := by
     unfold starGaugeLongRunDenom
@@ -1341,7 +1333,7 @@ private theorem cond_longRun_outputs_le_aux [DecidableEq H] (dep : Deployment H 
     dsimp only [gOut]
     refine (Finset.measurable_sum _ fun r _ => ?_).const_mul _
     change Measurable fun ω : DynSpace H R =>
-      ENNReal.ofReal (rOut * (T + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+      ENNReal.ofReal (rOut * (T + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
     fun_prop
   have hmono : Monotone fun T : Time => ∫⁻ ω : DynSpace H R, gOut T ω ∂dynMeasure :=
     fun T₁ T₂ h12 => lintegral_mono fun ω => by
@@ -1362,7 +1354,7 @@ private theorem cond_longRun_outputs_le_aux [DecidableEq H] (dep : Deployment H 
       lintegral_finsetSum _ fun r _ => by
         change Measurable fun ω : DynSpace H R =>
           ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-            + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+            + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
         fun_prop]
     calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∫⁻ ω, ENNReal.ofReal (rOut * (((N : ℝ) + 1)
             + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1) ∂dynMeasure
@@ -1992,7 +1984,7 @@ private theorem sep_gOut_weighted_lintegral_le [DecidableEq H] (dep : Deployment
     dsimp only [gOut]
     refine measurable_const.mul (Finset.measurable_sum Finset.univ fun r _ => ?_)
     change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (T
-      + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+      + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
     fun_prop
   have hlip_m : Measurable fun θ : HyperSpace H R =>
       ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper θ)) := by
@@ -2033,7 +2025,7 @@ private theorem sep_gOut_weighted_lintegral_le [DecidableEq H] (dep : Deployment
       rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
         sep_lintegral_finsetSum Finset.univ fun r _ => by
           change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (T
-            + max 0 (-(10 * ω (.devStartG (dep.device r))))) + 1)
+            + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
           fun_prop]
       have hper : ∀ r : Fin R,
           ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (T

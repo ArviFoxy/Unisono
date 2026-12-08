@@ -201,21 +201,9 @@ theorem unifiedWorld_accruedFrames_target_sq_badEnv_prod_le [DecidableEq H]
                 + (7 / 20) * p.1 (.targetRegimeParam 0
                   (PathSample.targetRegime (extractHyper p.1) t))) := by
             unfold PathSample.targetLatencyAt PathSample.logNorm
-            rw [← Real.exp_add]
             refine Real.exp_le_exp.mpr ?_
-            have hgp : |PathSample.targetGP (extractHyper p.1) t| ≤ 1 := by
-              unfold PathSample.targetGP
-              exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t
-            have hs0 := sigmoid_pos (extractHyper p.1 (.targetRegimeParam 1
-              (PathSample.targetRegime (extractHyper p.1) t)))
-            have hs1 := sigmoid_lt_one (extractHyper p.1 (.targetRegimeParam 1
-              (PathSample.targetRegime (extractHyper p.1) t)))
-            have h1 := (abs_le.mp hgp).2
-            have hmul : (1 / 2 : ℝ) * sigmoid (extractHyper p.1 (.targetRegimeParam 1
-                  (PathSample.targetRegime (extractHyper p.1) t)))
-                * PathSample.targetGP (extractHyper p.1) t ≤ 1 / 2 := by nlinarith
-            change Real.log (1 / 20) + 7 / 20 * p.1 (.targetRegimeParam 0
-                (PathSample.targetRegime (extractHyper p.1) t)) + _ ≤ _
+            change Real.log (1 / 20) + (7 / 20) * p.1 (.targetRegimeParam 0
+                (PathSample.targetRegime (extractHyper p.1) t)) ≤ _
             linarith
           have hpow := pow_le_pow_left₀ hpos.le hbase 2
           have hexp2 : Real.exp ((Real.log (1 / 20) + 1 / 2)
@@ -541,21 +529,9 @@ theorem unifiedWorld_accruedFrames_target_sq_tail_prod_le [DecidableEq H]
           unfold L
           change PathSample.targetLatencyAt (extractHyper p.1) t ≤ _
           unfold PathSample.targetLatencyAt PathSample.logNorm
-          rw [← Real.exp_add]
           refine Real.exp_le_exp.mpr ?_
-          have hgp : |PathSample.targetGP (extractHyper p.1) t| ≤ 1 := by
-            unfold PathSample.targetGP
-            exact abs_scaledBand_le zero_le_one (PathSample.logNorm_pos _ _ _) _ t
-          have hs0 := sigmoid_pos (extractHyper p.1 (.targetRegimeParam 1
-            (PathSample.targetRegime (extractHyper p.1) t)))
-          have hs1 := sigmoid_lt_one (extractHyper p.1 (.targetRegimeParam 1
-            (PathSample.targetRegime (extractHyper p.1) t)))
-          have h1 := (abs_le.mp hgp).2
-          have hmul : (1 / 2 : ℝ) * sigmoid (extractHyper p.1 (.targetRegimeParam 1
-                (PathSample.targetRegime (extractHyper p.1) t)))
-              * PathSample.targetGP (extractHyper p.1) t ≤ 1 / 2 := by nlinarith
-          change Real.log (1 / 20) + 7 / 20 * p.1 (.targetRegimeParam 0
-              (PathSample.targetRegime (extractHyper p.1) t)) + _ ≤ _
+          change Real.log (1 / 20) + (7 / 20) * p.1 (.targetRegimeParam 0
+              (PathSample.targetRegime (extractHyper p.1) t)) ≤ _
           linarith
         have hrpow : L ^ (2 + lam)
             ≤ Real.exp ((2 + lam) * (Real.log (1 / 20) + 1 / 2)
@@ -847,7 +823,7 @@ def hybridPeerStarFloorLB (rate R_slow : ℝ) (c : Weights) (uMax : ℝ) : ℝ :
   else
     (1 / 9 : ℝ) * ((c.sync : ℝ) + (c.tracking : ℝ)) * (1 - uMax)
       * Real.exp (-4 * maxClockLogRate)
-      / (16 * max (8 * (84000 / R_slow ^ 2 + 1 / 200))
+      / (16 * max (8 * (84000 / R_slow ^ 2 + 5))
         (6 * ((c.sync : ℝ) + (c.tracking : ℝ))
           / ((c.missed : ℝ) * (rate * Real.exp (-maxClockLogRate)))))
 
@@ -857,8 +833,8 @@ theorem hybridPeerStarFloorLB_pos {rate R_slow : ℝ} {c : Weights} {uMax : ℝ}
     0 < hybridPeerStarFloorLB rate R_slow c uMax := by
   unfold hybridPeerStarFloorLB
   rw [ite_eq_right hm.ne']
-  have h1 : 0 < 8 * (84000 / R_slow ^ 2 + 1 / 200) := by positivity
-  have hden : 0 < 16 * max (8 * (84000 / R_slow ^ 2 + 1 / 200))
+  have h1 : 0 < 8 * (84000 / R_slow ^ 2 + 5) := by positivity
+  have hden : 0 < 16 * max (8 * (84000 / R_slow ^ 2 + 5))
       (6 * ((c.sync : ℝ) + (c.tracking : ℝ))
         / ((c.missed : ℝ) * (rate * Real.exp (-maxClockLogRate)))) :=
     mul_pos (by norm_num) (lt_of_lt_of_le h1 (le_max_left _ _))
@@ -1147,7 +1123,7 @@ theorem hybridPeer_star_leastExpectedCost_ge {Msg : Type} (dep : Deployment (Fin
     calc _ ≤ 42000 * (1 / R_slow ^ 2) :=
             mul_le_mul hfac hsh_sq (sq_nonneg _) (by norm_num)
       _ = 42000 / R_slow ^ 2 := by ring
-  have hI_le : starLaplacianInfo dep θ hybridPeerSyncShift ≤ 84000 / R_slow ^ 2 + 1 / 200 := by
+  have hI_le : starLaplacianInfo dep θ hybridPeerSyncShift ≤ 84000 / R_slow ^ 2 + 5 := by
     unfold starLaplacianInfo
     rw [hstarPairs, Finset.sum_pair hz01_ne_z02]
     have ht1 := he_term_ub 1 (by decide) (Or.inl rfl)
@@ -1175,14 +1151,14 @@ theorem hybridPeer_star_leastExpectedCost_ge {Msg : Type} (dep : Deployment (Fin
         div_le_div₀ (by norm_num) hex2 (by norm_num)
           (mul_le_mul_of_nonneg_left (pow_le_pow_left₀ (by norm_num) (hsc 2) 2) (by norm_num))
       norm_num at h1 h2 ⊢; linarith
-    have hdev : ∑ d : Fin 2, (1 / 800 : ℝ) * (hybridPeerSyncShift (dep.host d)) ^ 2 = 1 / 400 := by
+    have hdev : ∑ d : Fin 2, (2 : ℝ) * (hybridPeerSyncShift (dep.host d)) ^ 2 = 4 := by
       simp only [Fin.sum_univ_two, hh0, hh1, hybridPeerSyncShift]; norm_num
     have hsum2 : 42000 / R_slow ^ 2 + 42000 / R_slow ^ 2 = 84000 / R_slow ^ 2 := by ring
     dsimp only [z01, z02]
     linarith
   -- 4. Combine numerator & denominator inequalities.
   have hden_le : starGaugeLongRunDenom dep θ c hybridPeerSyncShift
-      ≤ max (8 * (84000 / R_slow ^ 2 + 1 / 200))
+      ≤ max (8 * (84000 / R_slow ^ 2 + 5))
           (6 * ((c.sync : ℝ) + (c.tracking : ℝ))
             / ((c.missed : ℝ) * (dep.rate * Real.exp (-maxClockLogRate)))) := by
     unfold starGaugeLongRunDenom
