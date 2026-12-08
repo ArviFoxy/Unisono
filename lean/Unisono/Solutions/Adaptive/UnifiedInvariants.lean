@@ -73,7 +73,7 @@ private theorem unifiedStepReceived_keeps {K : Type} [Field K] [LinearOrder K]
       by_cases hh : h = cfg.sender
       · simp only [hh, ↓reduceIte]
         cases unifiedPeerEdge up.base now _ <;> exact ⟨rfl, rfl, rfl⟩
-      · simp [hh]
+      · simp only [hh, ↓reduceIte]; split_ifs <;> exact ⟨rfl, rfl, rfl⟩
   | edgeReport peer e =>
       simp only [unifiedStepReceived]; split_ifs <;> exact ⟨rfl, rfl, rfl⟩
   | sync info =>

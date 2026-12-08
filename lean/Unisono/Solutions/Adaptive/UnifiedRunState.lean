@@ -235,6 +235,7 @@ theorem unifiedStepHost_excess_bounds [DecidableEq H] (cfg : UnifiedConfig H R �
           · cases unifiedPeerEdge up.base now _ <;> exact hst0
           · cases unifiedPeerEdge up.base now _ <;> exact hst0
           · exact hst0
+          · exact hst0
       | edgeReport peer er =>
           unfold unifiedStepReceived; dsimp only; split_ifs <;> exact hst0
       | sync info =>
@@ -254,18 +255,23 @@ theorem unifiedStepHost_excess_bounds [DecidableEq H] (cfg : UnifiedConfig H R �
           · unfold unifiedReceiveFeedback; dsimp only; exact hst0
           · exact hst0
 
-/-- Whenever `unifiedAskedGuard` accepts position `x`, `st.capRef` is `some (ref, refRead, tgtLat)`
-and `x` satisfies the `ageBounded` window around `ref`. -/
+/-- Whenever `unifiedAskedGuard` accepts position `x`, `st.capRef` is `some (ref, refRead, tgtLat)`,
+`x` satisfies the `ageBounded` window around `ref`, and `now - st.capRefRx` is bounded by
+`(p.maxLat + 1) * physRateBound`. -/
 theorem unifiedAskedGuard_ageBounded [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (h : H) (st : UnifiedState H R ℝ) {x : ℝ}
-    (hg : unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st x = true) :
+    (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ) (h : H) (st : UnifiedState H R ℝ) {now x : ℝ}
+    (hg : unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st now x = true) :
     let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
     ∃ ref refRead tgtLat, st.capRef = some (ref, refRead, tgtLat)
       ∧ (ref : ℝ) ≤ x + (p.maxLat + 1) * dep.rate
-      ∧ x ≤ (ref : ℝ) + (dep.devBlockSize none : ℝ) + (lookahead : ℕ) := by
+      ∧ x ≤ (ref : ℝ) + (dep.devBlockSize none : ℝ) + (lookahead : ℕ)
+      ∧ now - st.capRefRx ≤ (p.maxLat + 1) * physRateBound := by
   unfold unifiedAskedGuard at hg
   simp only [Bool.and_eq_true] at hg
-  have hage := hg.2
+  have hage := hg.1.2
+  have hfresh : now - st.capRefRx
+      ≤ ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat + 1)
+          * physRateBound := decide_eq_true_eq.mp hg.2
   unfold ageBounded at hage
   cases hcr : st.capRef with
   | none => rw [hcr] at hage; cases hage
@@ -273,7 +279,7 @@ theorem unifiedAskedGuard_ageBounded [DecidableEq H] (dep : Deployment H R) (loo
       rcases triple with ⟨ref, refRead, tgtLat⟩
       rw [hcr] at hage
       simp only [decide_eq_true_eq] at hage
-      refine ⟨ref, refRead, tgtLat, rfl, hage.1, ?_⟩
+      refine ⟨ref, refRead, tgtLat, rfl, hage.1, ?_, hfresh⟩
       have hmax : max 1 (dep.devBlockSize none) = dep.devBlockSize none :=
         Nat.max_eq_right (dep.devBlockSize_pos none)
       have hcb : (UnifiedConfig.ofDeployment dep).capBlock = dep.devBlockSize none := by

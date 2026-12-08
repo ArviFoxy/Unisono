@@ -82,6 +82,8 @@ def capBlock : ℕ := max 1 (cfg.devBlockSize none)
 def outBlock (r : Fin R) : ℕ := max 1 (cfg.devBlockSize (some (cfg.device r)))
 def blockDur [Field K] : K := (cfg.capBlock : K) / cfg.rate
 def outBlockDur [Field K] (r : Fin R) : K := (cfg.outBlock r : K) / cfg.rate
+/-- Nominal duration of the capture ring buffer (`capBuffer` capture blocks). -/
+def capBufDur [Field K] : K := (cfg.capBuffer : K) * cfg.blockDur
 
 /-- Embed into `ToldConfig` using strictly neutral universal defaults (only for reusing pure
 arithmetic helpers; never reads any environment parameter). -/
@@ -303,6 +305,10 @@ structure UnifiedState (H : Type) (R : ℕ) (K : Type) where
   lastRetx : H → List (ℕ × K)
   held : List (ℕ × ℕ)
   capRef : Option (ℕ × K × K)
+  /-- Host clock reading when `capRef` was last written (prevents stale playback during stalls). -/
+  capRefRx : K
+  /-- Latest bounded-RTT pong fence `(t1, t3, t4)` from `sender` (bounds audio flight age). -/
+  pongFence : Option (K × K × K)
   rxMax : Option ℕ
   rxSeen : List ℕ
   missing : List ℕ
@@ -327,6 +333,7 @@ def UnifiedState.init {H : Type} {R : ℕ} {K : Type} [Field K] : UnifiedState H
     capRing := [], capCount := 0, lastCapEst := none, lastTarget := 1 / 20
     outRing := fun _ => [], outCount := fun _ => 0, lastSpkEst := fun _ => none
     cache := [], lastRetx := fun _ => [], held := [], capRef := none
+    capRefRx := 0, pongFence := none
     rxMax := none, rxSeen := [], missing := []
     epochId := 0, epochStart := 0, epochCap := 0
     curRoundStats := fun _ => SpeakerStats.empty, roundHist := []
@@ -401,9 +408,10 @@ def unifiedStepHanded (cfg : UnifiedConfig H R K) (up : UnifiedParams K) (h : H)
   let capEst? := deviceFilter p.devWin (gateTol physRateBound p.devWin cfg.blockDur)
     cfg.blockDur ring
   let nextCapEst := capEst?.or st.lastCapEst
-  let capRead := match nextCapEst with
+  let rawCapRead := match nextCapEst with
     | some e => e.readAt cfg.rate cfg.blockDur first
     | none => (first : K) / cfg.rate
+  let capRead := max (now - 2 * cfg.capBufDur) (min now rawCapRead)
   let lost := frames.isEmpty
   let cache := if lost then st.cache
     else pushBounded p.cacheCap (b, first, capRead, tgtLat) st.cache
@@ -430,7 +438,9 @@ def unifiedStepHanded (cfg : UnifiedConfig H R K) (up : UnifiedParams K) (h : H)
   ⟨{ st with
       capRing := ring, capCount := b + 1, lastCapEst := nextCapEst, lastTarget := tgtLat
       cache := cache, held := addHeld p.cacheCap st.held (frames.map Prod.fst)
-      capRef := some (first, capRead, tgtLat), curRoundStats := stats1 }, [], audio, []⟩
+      capRef := if lost then st.capRef else some (first, capRead, tgtLat)
+      capRefRx := if lost then st.capRefRx else now
+      curRoundStats := stats1 }, [], audio, []⟩
 
 /-- **Playback block request (`unifiedStepAsked`):** estimates speaker device origin + oscillator
 skew via `deviceFilter`, computes live playout target using live `tgtLat` from `capRef` plus
@@ -449,6 +459,7 @@ def unifiedStepAsked (toNat : K → ℕ) (cfg : UnifiedConfig H R K) (up : Unifi
   let guard : K → Bool := fun x =>
     (decide (h = cfg.sender) || st.ready) && candPlayable toNat p.lookahead st.held x
       && ageBounded cfg.rate cfg.capBlock p.lookahead p.maxLat st.capRef x
+      && decide (now - st.capRefRx ≤ (p.maxLat + 1) * physRateBound)
   let target : ℕ → K := fun j =>
     match st.capRef with
     | none => 0
@@ -488,7 +499,12 @@ def unifiedReceivePong (cfg : UnifiedConfig H R K) (p : ProtocolParams K) (h ori
           else []
         (st2, syncNow)
     | none => (st1, [])
-  else (st1, [])
+  else
+    let st2 :=
+      if origin = cfg.sender ∧ now - x.sendTime ≤ (2 * p.maxLat + 1) * physRateBound then
+        { st1 with pongFence := some (x.sendTime, x.replySendTime, now) }
+      else st1
+    (st2, [])
 
 /-- **Audio arrival at a non-sender (`unifiedReceiveAudio`):** records target-relative excess
 delays `max 0 (rawD - tgtLat)` into the current round's fresh stats `curRoundStats`. -/
@@ -521,10 +537,16 @@ def unifiedReceiveAudio (cfg : UnifiedConfig H R K) (p : ProtocolParams K) (h : 
         spks.foldl (fun acc2 r =>
           Function.update acc2 r (acc2 r).recordUnrecovered) acc) sAfterArr
     else st.curRoundStats
+  let fenceCap := (2 * p.maxLat + 2 * cfg.capBufDur + 2 * p.tick + 2) * physRateBound
+  let fenced := match st.pongFence with
+    | none => false
+    | some (_, t3, t4) => decide (now - t4 ≤ fenceCap ∧ t3 - capRead ≤ fenceCap)
+  let updRef := st.rxMax.all (· ≤ seq) && fenced
   let st1 := { st with
     rxSeen := seen.filter fun s => decide (top < s + p.cacheCap), rxMax := some top
     missing := open1.filter fun s => decide (top < s + effGrace), curRoundStats := stats1
-    capRef := if st.rxMax.all (· ≤ seq) then some (first, capRead, tgtLat) else st.capRef }
+    capRef := if updRef then some (first, capRead, tgtLat) else st.capRef
+    capRefRx := if updRef then now else st.capRefRx }
   (st1, [])
 
 /-- **Feedback at the sender (`unifiedReceiveFeedback`):** accepts stats belonging to the current
@@ -578,7 +600,7 @@ def unifiedStepReceived (cfg : UnifiedConfig H R K) (up : UnifiedParams K) (h : 
       else ⟨st0, [], [], []⟩
   | .sync info => ⟨if h = cfg.sender then st0 else unifiedApplySync st0 info, [], [], []⟩
   | .audio seq first capRead tgtLat _ info =>
-      if h = cfg.sender then ⟨st0, [], [], []⟩
+      if h = cfg.sender ∨ origin ≠ cfg.sender then ⟨st0, [], [], []⟩
       else
         let res := unifiedReceiveAudio cfg p h (unifiedApplySync st0 info) now seq first capRead
           tgtLat brought

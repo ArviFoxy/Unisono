@@ -1056,11 +1056,12 @@ def unifiedHostStateAt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (
 
 /-- The playback guard of `unifiedStepAsked`. -/
 def unifiedAskedGuard (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ)
-    (ermWindow : ℕ) (h : H) (st : UnifiedState H R ℝ) (x : ℝ) : Bool :=
+    (ermWindow : ℕ) (h : H) (st : UnifiedState H R ℝ) (now x : ℝ) : Bool :=
   let cfg := UnifiedConfig.ofDeployment dep
   let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
   (decide (h = cfg.sender) || st.ready) && candPlayable Nat.floor p.lookahead st.held x
     && ageBounded cfg.rate cfg.capBlock p.lookahead p.maxLat st.capRef x
+    && decide (now - st.capRefRx ≤ (p.maxLat + 1) * physRateBound)
 
 /-- Polymorphic playback target function matching `unifiedStepAsked` identically. -/
 def unifiedAskedTargetK {K : Type} [Field K] [LinearOrder K] (cfg : UnifiedConfig H R K)
@@ -1099,7 +1100,7 @@ def unifiedStepAskedPre (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) 
   let st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n
   let now := (w.clock (w.host r)).read ((w.speaker r).asked b)
   let acc := playBlockPreState p
-    (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st)
+    (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st now)
     (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r
       ((w.speaker r).block b) ((w.speaker r).reported b))
     (st.lastPlayed r) (st.lqr r) ((w.speaker r).first b) k
@@ -1113,7 +1114,7 @@ def unifiedStepAskedPost (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
   let st := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n
   let now := (w.clock (w.host r)).read ((w.speaker r).asked b)
   let acc := playBlockPostState p
-    (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st)
+    (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st now)
     (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st now r
       ((w.speaker r).block b) ((w.speaker r).reported b))
     (st.lastPlayed r) (st.lqr r) ((w.speaker r).first b) k
@@ -1147,21 +1148,21 @@ private theorem unifiedStepHost_asked_exact (dep : Deployment H R) (lookahead : 
         (paramsOfDeployment dep lookahead c u adaptTime ermWindow) h st
         ⟨now, .asked r outputs reported⟩).2.plays
       = (playBlock (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
-          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st)
+          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st now)
           (unifiedAskedTarget dep lookahead c u adaptTime ermWindow h st now r outputs reported)
           (st.lastPlayed r) (st.lqr r) outputs).2.2
     ∧ (unifiedStepHost Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
         (paramsOfDeployment dep lookahead c u adaptTime ermWindow) h st
         ⟨now, .asked r outputs reported⟩).1.lastPlayed r
       = (playBlock (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
-          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st)
+          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st now)
           (unifiedAskedTarget dep lookahead c u adaptTime ermWindow h st now r outputs reported)
           (st.lastPlayed r) (st.lqr r) outputs).1
     ∧ (unifiedStepHost Nat.floor Int.floor (UnifiedConfig.ofDeployment dep)
         (paramsOfDeployment dep lookahead c u adaptTime ermWindow) h st
         ⟨now, .asked r outputs reported⟩).1.lqr r
       = (playBlock (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
-          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st)
+          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st now)
           (unifiedAskedTarget dep lookahead c u adaptTime ermWindow h st now r outputs reported)
           (st.lastPlayed r) (st.lqr r) outputs).2.1 := by
   have hoff : ∀ t, unifiedOffsetFromSender (UnifiedConfig.ofDeployment dep) h
@@ -1173,16 +1174,19 @@ private theorem unifiedStepHost_asked_exact (dep : Deployment H R) (lookahead : 
         && ageBounded (UnifiedConfig.ofDeployment dep).rate
             (UnifiedConfig.ofDeployment dep).capBlock
             (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.lookahead
-            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat st.capRef x)
-      = unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st := rfl
+            (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat st.capRef x
+        && decide (now - st.capRefRx
+            ≤ ((paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat + 1)
+              * physRateBound))
+      = unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st now := rfl
   have hpb_eq : ∀ f : ℕ → ℝ,
       (∀ j, f j = unifiedAskedTarget dep lookahead c u adaptTime ermWindow h st now r outputs
         reported j) →
       playBlock (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
-          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st) f
+          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st now) f
           (st.lastPlayed r) (st.lqr r) outputs
         = playBlock (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
-          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st)
+          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow h st now)
           (unifiedAskedTarget dep lookahead c u adaptTime ermWindow h st now r outputs reported)
           (st.lastPlayed r) (st.lqr r) outputs := fun f hf => by
     rw [funext hf]
@@ -1230,7 +1234,7 @@ private theorem unifiedReceivePong_keeps_playout (cfg : UnifiedConfig H R ℝ) (
     cases unifiedPeerEdge p now _ with
     | none => exact ⟨rfl, rfl⟩
     | some _ => exact ⟨rfl, rfl⟩
-  · simp only [hh, ↓reduceIte, and_self]
+  · simp only [hh, ↓reduceIte]; split_ifs <;> exact ⟨rfl, rfl⟩
 
 private theorem unifiedStepHost_keeps_playout (cfg : UnifiedConfig H R ℝ) (up : UnifiedParams ℝ)
     (h : H) (st : UnifiedState H R ℝ) (e : HostEvent H R ℝ) (r : Fin R)
@@ -1323,7 +1327,8 @@ theorem unifiedStepAskedPost_eq_gapStep (dep : Deployment H R) (lookahead : ℕ+
     unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w la r n b k
       = gapStep p.gainE p.gain p.speedBound
         (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r)
-          (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n))
+          (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n)
+          ((w.clock (w.host r)).read ((w.speaker r).asked b)))
         (unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow w la r n b k) k
         (unifiedStepAskedPre dep lookahead c u adaptTime ermWindow w la r n b k) :=
   playSample_eq_gapStep _ _ _ k _
@@ -1361,7 +1366,8 @@ theorem unifiedStepAskedPre_succ (dep : Deployment H R) (lookahead : ℕ+) (c : 
         + ((w.speaker r).first (b₁ + 1) - (w.speaker r).first b₁) - 1 := by omega
     set st₁ := unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) n₁
     have hpost_full := playBlockPostState_last p
-      (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st₁)
+      (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st₁
+        ((w.clock (w.host r)).read ((w.speaker r).asked b₁)))
       (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st₁
         ((w.clock (w.host r)).read ((w.speaker r).asked b₁)) r ((w.speaker r).block b₁)
         ((w.speaker r).reported b₁))
@@ -1369,13 +1375,15 @@ theorem unifiedStepAskedPre_succ (dep : Deployment H R) (lookahead : ℕ+) (c : 
       (m := (w.speaker r).first (b₁ + 1) - (w.speaker r).first b₁) (by omega)
     rw [← hk_last] at hpost_full
     have hblk : playBlock p
-          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st₁)
+          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st₁
+            ((w.clock (w.host r)).read ((w.speaker r).asked b₁)))
           (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st₁
             ((w.clock (w.host r)).read ((w.speaker r).asked b₁)) r ((w.speaker r).block b₁)
             ((w.speaker r).reported b₁))
           (st₁.lastPlayed r) (st₁.lqr r) ((w.speaker r).block b₁)
         = playBlockPostState p
-          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st₁)
+          (unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r) st₁
+            ((w.clock (w.host r)).read ((w.speaker r).asked b₁)))
           (unifiedAskedTarget dep lookahead c u adaptTime ermWindow (w.host r) st₁
             ((w.clock (w.host r)).read ((w.speaker r).asked b₁)) r ((w.speaker r).block b₁)
             ((w.speaker r).reported b₁))
@@ -1426,7 +1434,8 @@ theorem unifiedHostPlayback_gapRun (dep : Deployment H R) (lookahead : ℕ+) (c 
     let p := (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base
     GapRun p.gainE p.gain p.speedBound
       (fun k => unifiedAskedGuard dep lookahead c u adaptTime ermWindow (w.host r)
-        (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) (n k)))
+        (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w la (w.host r) (n k))
+        ((w.clock (w.host r)).read ((w.speaker r).asked (B k))))
       (fun k => unifiedStepAskedTargetAt dep lookahead c u adaptTime ermWindow w la r (n k) (B k) k)
       (fun k =>
         unifiedStepAskedPost dep lookahead c u adaptTime ermWindow w la r (n k) (B k) k) := by
@@ -1467,7 +1476,7 @@ theorem unifiedHostPlayback_gapRun (dep : Deployment H R) (lookahead : ℕ+) (c 
       (hreq (k + 1)).1 (hreq (k + 1)).2.1 (hreq (k + 1)).2.2]
   · unfold unifiedAskedGuard at hx
     simp only [Bool.and_eq_true] at hx
-    exact ((candPlayable_eq_true_iff p.lookahead _ x).1 hx.1.2).1
+    exact ((candPlayable_eq_true_iff p.lookahead _ x).1 hx.1.1.2).1
 
 end UnifiedGapRun
 
