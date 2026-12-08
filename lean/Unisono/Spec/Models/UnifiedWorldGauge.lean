@@ -30,11 +30,12 @@ the sender (`Δ dep.sender = 0`), this module establishes:
    (both unconditionally and conditionally given static hyperparameters), while the three
    finite-dimensional Gaussian families obey the exact Logit-Normal + Gaussian Radon–Nikodym
    change-of-variables law.
-4. **Graph-Laplacian peer-mesh Bayes asymmetry lower bound on `UnifiedWorld`:** using a
-   Lipschitz trapezoid cutoff on splits and Hellinger / Hammersley–Chapman–Robbins /
-   Cauchy–Schwarz bounds, proves strictly positive per-sample and long-run (`leastExpectedCost`)
-   Graph-Laplacian asymmetry lower bounds for arbitrary finite `dep : Deployment H R`, both
-   conditionally given static hyperparameters and integrated over `unifiedMeasure`.
+4. **Graph-Laplacian peer-mesh Bayes asymmetry lower bound on `UnifiedWorld`:** using the exact
+   1D Logit-Normal Hellinger–Fisher inequality (`(1/2) ∫ (d/ds √f_ν)^2 ds ≤ 36 / ν^2`, with no
+   cutoff decay) together with Le Cam / Cauchy–Schwarz coupling bounds, proves strictly positive
+   per-sample and long-run (`leastExpectedCost`) Graph-Laplacian asymmetry lower bounds for
+   arbitrary finite `dep : Deployment H R`, both conditionally given static hyperparameters and
+   integrated over `unifiedMeasure`.
 -/
 
 @[expose] public noncomputable section
@@ -5758,218 +5759,100 @@ private theorem real_prod_le_one {ι : Type*} (s : Finset ι) {f : ι → ℝ}
     ∏ i ∈ s, f i ≤ 1 := by
   simpa using real_prod_le_prod s hf0 hf1
 
-/-! ### Part 6.1: Lipschitz trapezoid cutoff, 1D Logit-Normal Hellinger, and 1D Gaussian affinity -/
+/-! ### Part 6.1: Exact 1D Logit-Normal Hellinger–Fisher bound and 1D Gaussian affinity -/
 
-/-- 8-Lipschitz trapezoid cutoff on `[0, 1]`: equal to `1` on `[1/4, 3/4]` and `0` outside
-`[1/8, 7/8]`. -/
-def trapezoid1D (s : ℝ) : ℝ :=
-  max 0 (min 1 (min (8 * (s - 1 / 8)) (8 * (7 / 8 - s))))
+/-- Unit 1D cutoff factor (`1`, retained for API compatibility after replacing the trapezoid
+cutoff by the exact global Logit-Normal Hellinger–Fisher bound). -/
+def splitCutoffMean1D (_ν : ℝ) : ℝ := 1
 
-theorem trapezoid1D_nonneg (s : ℝ) : 0 ≤ trapezoid1D s := le_max_left _ _
+theorem one_third_le_splitCutoffMean1D {ν : ℝ} (_hν0 : 0 < ν) (_hν1 : ν < 1) :
+    1 / 3 ≤ splitCutoffMean1D ν := by
+  unfold splitCutoffMean1D; norm_num
 
-theorem trapezoid1D_le_one (s : ℝ) : trapezoid1D s ≤ 1 :=
-  max_le zero_le_one (min_le_left _ _)
+theorem splitCutoffMean1D_le_one (ν : ℝ) : splitCutoffMean1D ν ≤ 1 := le_rfl
 
-theorem trapezoid1D_eq_one {s : ℝ} (h1 : 1 / 4 ≤ s) (h2 : s ≤ 3 / 4) : trapezoid1D s = 1 := by
-  unfold trapezoid1D
-  have ha : 1 ≤ 8 * (s - 1 / 8) := by linarith
-  have hb : 1 ≤ 8 * (7 / 8 - s) := by linarith
-  rw [min_eq_left (le_min ha hb), max_eq_right zero_le_one]
+theorem splitCutoffMean1D_pos {ν : ℝ} (_hν0 : 0 < ν) (_hν1 : ν < 1) :
+    0 < splitCutoffMean1D ν := by
+  unfold splitCutoffMean1D; norm_num
 
-theorem trapezoid1D_eq_zero_of_le {s : ℝ} (h : s ≤ 1 / 8) : trapezoid1D s = 0 := by
-  unfold trapezoid1D
-  have ha : 8 * (s - 1 / 8) ≤ 0 := by linarith
-  exact max_eq_left ((min_le_right _ _).trans ((min_le_left _ _).trans ha))
+/-- Exact 1D standard-Gaussian MGF in `ℝ≥0∞`: `E[exp (a * g)] = exp (a^2 / 2)`. -/
+private theorem lintegral_exp_mul_gaussianReal (a : ℝ) :
+    ∫⁻ g : ℝ, ENNReal.ofReal (Real.exp (a * g)) ∂gaussianReal 0 1
+      = ENNReal.ofReal (Real.exp (a ^ 2 / 2)) := by
+  have hrew : ∀ g : ℝ, ENNReal.ofReal (Real.exp (a * g))
+      = ENNReal.ofReal (Real.exp (a ^ 2 / 2)) * gaussRN1D (-a) g := fun g => by
+    unfold gaussRN1D
+    rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
+    congr 2; ring
+  simp_rw [hrew]
+  rw [lintegral_const_mul _ (measurable_gaussRN1D (-a))]
+  have h1 := lintegral_gaussianReal_add a (φ := fun _ => (1 : ℝ≥0∞)) measurable_const
+  simp only [mul_one, lintegral_const, measure_univ] at h1
+  rw [← h1, mul_one]
 
-theorem trapezoid1D_eq_zero_of_ge {s : ℝ} (h : 7 / 8 ≤ s) : trapezoid1D s = 0 := by
-  unfold trapezoid1D
-  have hb : 8 * (7 / 8 - s) ≤ 0 := by linarith
-  exact max_eq_left ((min_le_right _ _).trans ((min_le_right _ _).trans hb))
+/-- Exact shifted second moment of `N(0, 1)` in `ℝ≥0∞`: `E[(g + a)^2] = 1 + a^2`. -/
+private theorem lintegral_sq_add_gaussianReal (a : ℝ) :
+    ∫⁻ g : ℝ, ENNReal.ofReal ((g + a) ^ 2) ∂gaussianReal 0 1
+      = ENNReal.ofReal (1 + a ^ 2) := by
+  have hmem2 : MemLp (fun g : ℝ => g) 2 (gaussianReal 0 1) := memLp_id_gaussianReal 2
+  have hint1 : Integrable (fun g : ℝ => g) (gaussianReal 0 1) := hmem2.integrable (by norm_num)
+  have hint2 : Integrable (fun g : ℝ => g ^ 2) (gaussianReal 0 1) := hmem2.integrable_sq
+  have hint_all : Integrable (fun g : ℝ => (g + a) ^ 2) (gaussianReal 0 1) := by
+    have hrew : (fun g : ℝ => (g + a) ^ 2) = fun g => (g ^ 2 + (2 * a) * g) + a ^ 2 :=
+      funext fun g => by ring
+    rw [hrew]
+    exact (hint2.add (hint1.const_mul _)).add (integrable_const _)
+  have hmean : ∫ g : ℝ, g ∂gaussianReal 0 1 = 0 := integral_id_gaussianReal
+  have hsq : ∫ g : ℝ, g ^ 2 ∂gaussianReal 0 1 = 1 := by
+    have hv := variance_fun_id_gaussianReal (μ := (0 : ℝ)) (v := (1 : ℝ≥0))
+    rw [variance_eq_integral measurable_id'.aemeasurable, integral_id_gaussianReal] at hv
+    simpa using hv
+  have hint_eq : ∫ g : ℝ, (g + a) ^ 2 ∂gaussianReal 0 1 = 1 + a ^ 2 := by
+    have hrew : (fun g : ℝ => (g + a) ^ 2) = fun g => (g ^ 2 + (2 * a) * g) + a ^ 2 :=
+      funext fun g => by ring
+    have hint12 : Integrable (fun g : ℝ => g ^ 2 + (2 * a) * g) (gaussianReal 0 1) :=
+      hint2.add (hint1.const_mul (2 * a))
+    rw [hrew, integral_add hint12 (integrable_const (a ^ 2)),
+      integral_add hint2 (hint1.const_mul (2 * a)), integral_const_mul, integral_const]
+    simp [hsq, hmean]
+  rw [← ofReal_integral_eq_lintegral_ofReal hint_all (Eventually.of_forall fun _ => sq_nonneg _),
+    hint_eq]
 
-theorem continuous_trapezoid1D : Continuous trapezoid1D := by
-  unfold trapezoid1D
-  fun_prop
+/-- Exact 1D Gaussian tilted second moment in `ℝ≥0∞`:
+`E[g^2 * exp (a * g)] = (1 + a^2) * exp (a^2 / 2)`. -/
+private theorem lintegral_sq_mul_exp_gaussianReal (a : ℝ) :
+    ∫⁻ g : ℝ, ENNReal.ofReal (g ^ 2 * Real.exp (a * g)) ∂gaussianReal 0 1
+      = ENNReal.ofReal ((1 + a ^ 2) * Real.exp (a ^ 2 / 2)) := by
+  have hrew : ∀ g : ℝ, ENNReal.ofReal (g ^ 2 * Real.exp (a * g))
+      = ENNReal.ofReal (Real.exp (a ^ 2 / 2)) * (gaussRN1D (-a) g * ENNReal.ofReal (g ^ 2)) :=
+    fun g => by
+      unfold gaussRN1D
+      rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (Real.exp_pos _).le,
+        ← mul_assoc, ← Real.exp_add]
+      congr 1
+      rw [show a ^ 2 / 2 + (-(-a) * g - (-a) ^ 2 / 2) = a * g by ring, mul_comm]
+  simp_rw [hrew]
+  have hm_prod : Measurable fun g : ℝ => gaussRN1D (-a) g * ENNReal.ofReal (g ^ 2) :=
+    (measurable_gaussRN1D (-a)).mul ((measurable_id.pow_const 2).ennreal_ofReal)
+  have hm_sq : Measurable fun g : ℝ => ENNReal.ofReal (g ^ 2) :=
+    (measurable_id.pow_const 2).ennreal_ofReal
+  rw [lintegral_const_mul _ hm_prod, ← lintegral_gaussianReal_add a hm_sq,
+    lintegral_sq_add_gaussianReal a, ← ENNReal.ofReal_mul (Real.exp_pos _).le, mul_comm]
 
-theorem trapezoid1D_lipschitz (s₁ s₂ : ℝ) :
-    |trapezoid1D s₁ - trapezoid1D s₂| ≤ 8 * |s₁ - s₂| := by
-  have hmax : ∀ a b : ℝ, |max 0 a - max 0 b| ≤ |a - b| := fun a b => by
-    rcases le_total 0 a with ha | ha <;> rcases le_total 0 b with hb | hb <;>
-      simp only [max_eq_right, max_eq_left, ha, hb, sub_self, abs_zero]
-    · exact le_rfl
-    · rw [sub_zero, abs_of_nonneg ha, abs_of_nonneg (by linarith)]; linarith
-    · rw [zero_sub, abs_neg, abs_of_nonneg hb, abs_of_nonpos (by linarith)]; linarith
-    · exact abs_nonneg _
-  have hmin1 : ∀ a b : ℝ, |min 1 a - min 1 b| ≤ |a - b| := fun a b => by
-    rcases le_total a 1 with ha | ha <;> rcases le_total b 1 with hb | hb <;>
-      simp only [min_eq_right, min_eq_left, ha, hb, sub_self, abs_zero]
-    · exact le_rfl
-    · rw [abs_of_nonpos (by linarith), abs_of_nonpos (by linarith)]; linarith
-    · rw [abs_of_nonneg (by linarith), abs_of_nonneg (by linarith)]; linarith
-    · exact abs_nonneg _
-  have hmin2 : ∀ a₁ a₂ b₁ b₂ : ℝ, |min a₁ b₁ - min a₂ b₂| ≤ max |a₁ - a₂| |b₁ - b₂| := by
-    intro a₁ a₂ b₁ b₂
-    have ha := abs_le.mp (le_max_left |a₁ - a₂| |b₁ - b₂|)
-    have hb := abs_le.mp (le_max_right |a₁ - a₂| |b₁ - b₂|)
-    rcases le_total a₁ b₁ with h1 | h1 <;> rcases le_total a₂ b₂ with h2 | h2 <;>
-      simp only [min_eq_left, min_eq_right, h1, h2, abs_le] <;> constructor <;> linarith
-  unfold trapezoid1D
-  refine (hmax _ _).trans ((hmin1 _ _).trans ((hmin2 _ _ _ _).trans ?_))
-  refine max_le ?_ ?_
-  · rw [show 8 * (s₁ - 1 / 8) - 8 * (s₂ - 1 / 8) = 8 * (s₁ - s₂) by ring, abs_mul,
-      abs_of_pos (by norm_num : (0 : ℝ) < 8)]
-  · rw [show 8 * (7 / 8 - s₁) - 8 * (7 / 8 - s₂) = -(8 * (s₁ - s₂)) by ring, abs_neg, abs_mul,
-      abs_of_pos (by norm_num : (0 : ℝ) < 8)]
-
-/-- Squared trapezoid cutoff `splitCutoff1D s = (trapezoid1D s)^2 ∈ [0, 1]`. -/
-def splitCutoff1D (s : ℝ) : ℝ := (trapezoid1D s) ^ 2
-
-theorem splitCutoff1D_nonneg (s : ℝ) : 0 ≤ splitCutoff1D s := sq_nonneg _
-
-theorem splitCutoff1D_le_one (s : ℝ) : splitCutoff1D s ≤ 1 := by
-  unfold splitCutoff1D
-  nlinarith [trapezoid1D_nonneg s, trapezoid1D_le_one s]
-
-theorem continuous_splitCutoff1D : Continuous splitCutoff1D :=
-  continuous_trapezoid1D.pow 2
-
-/-- Expected value `E_{g ~ N(0,1)}[(trapezoid1D (sigmoid (ν * g)))^2]` of the 1D split cutoff. -/
-def splitCutoffMean1D (ν : ℝ) : ℝ :=
-  ∫ g, splitCutoff1D (sigmoid (ν * g)) ∂gaussianReal 0 1
-
-private theorem exp_half_lt_two : Real.exp (1 / 2) < 2 := by
+private theorem exp_half_lt_165 : Real.exp (1 / 2) < 165 / 100 := by
   have h1 : Real.exp (1 / 2) ^ 2 = Real.exp 1 := by
     rw [← Real.exp_natCast_mul]; norm_num
-  have h2 : Real.exp 1 < 4 := by linarith [Real.exp_one_lt_d9]
+  have h2 : Real.exp 1 < (165 / 100 : ℝ) ^ 2 := by
+    have := Real.exp_one_lt_d9
+    norm_num at this ⊢; linarith
   nlinarith [Real.exp_pos (1 / 2)]
 
-private theorem sqrt_two_pi_lt_three : Real.sqrt (2 * Real.pi) < 3 := by
-  have hpi : 2 * Real.pi < 9 := by linarith [Real.pi_le_four]
-  calc Real.sqrt (2 * Real.pi)
-      < Real.sqrt (3 ^ 2) := Real.sqrt_lt_sqrt (by positivity) (by linarith)
-    _ = 3 := Real.sqrt_sq (by norm_num)
-
-theorem one_third_le_splitCutoffMean1D {ν : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
-    1 / 3 ≤ splitCutoffMean1D ν := by
-  have hlog3 : (1 : ℝ) < Real.log 3 :=
-    (Real.lt_log_iff_exp_lt (by norm_num)).mpr (by linarith [Real.exp_one_lt_d9])
-  have hsig_pos : sigmoid (Real.log 3) = 3 / 4 := by
-    unfold sigmoid
-    rw [Real.exp_neg, Real.exp_log (by norm_num : (0 : ℝ) < 3)]
-    norm_num
-  have hsig_neg : sigmoid (-Real.log 3) = 1 / 4 := by
-    unfold sigmoid
-    rw [neg_neg, Real.exp_log (by norm_num : (0 : ℝ) < 3)]
-    norm_num
-  have hcut_one : ∀ g ∈ Set.Icc (-1 : ℝ) 1, splitCutoff1D (sigmoid (ν * g)) = 1 := fun g hg => by
-    have hlo : -Real.log 3 ≤ ν * g := by nlinarith [hg.1, hν0, hν1, hlog3]
-    have hhi : ν * g ≤ Real.log 3 := by nlinarith [hg.2, hν0, hν1, hlog3]
-    have hs1 : 1 / 4 ≤ sigmoid (ν * g) := hsig_neg ▸ sigmoid_strictMono.monotone hlo
-    have hs2 : sigmoid (ν * g) ≤ 3 / 4 := hsig_pos ▸ sigmoid_strictMono.monotone hhi
-    unfold splitCutoff1D
-    rw [trapezoid1D_eq_one hs1 hs2, one_pow]
-  have hpdf_lb : ∀ g ∈ Set.Icc (-1 : ℝ) 1, (1 / 6 : ℝ) ≤ gaussianPDFReal 0 1 g := fun g hg => by
-    unfold gaussianPDFReal
-    simp only [NNReal.coe_one, sub_zero, mul_one]
-    have hg2 : g ^ 2 ≤ 1 := by nlinarith [hg.1, hg.2]
-    have hexp : (1 / 2 : ℝ) ≤ Real.exp (-g ^ 2 / 2) := by
-      have h1 : Real.exp (-1 / 2) ≤ Real.exp (-g ^ 2 / 2) := Real.exp_le_exp.mpr (by linarith)
-      have h2 : (1 / 2 : ℝ) < Real.exp (-1 / 2) := by
-        rw [show (-1 / 2 : ℝ) = -(1 / 2) by ring, Real.exp_neg]
-        simpa [one_div] using inv_strictAnti₀ (Real.exp_pos (1 / 2)) exp_half_lt_two
-      linarith
-    have hinv : (1 / 3 : ℝ) ≤ (Real.sqrt (2 * Real.pi))⁻¹ := by
-      rw [one_div]
-      exact (inv_strictAnti₀ (Real.sqrt_pos.mpr (by positivity)) sqrt_two_pi_lt_three).le
-    nlinarith [Real.exp_pos (-g ^ 2 / 2)]
-  have hm : Measurable fun g : ℝ => splitCutoff1D (sigmoid (ν * g)) :=
-    continuous_splitCutoff1D.measurable.comp
-      (continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id))
-  have hint : Integrable (fun g : ℝ => splitCutoff1D (sigmoid (ν * g))) (gaussianReal 0 1) :=
-    Integrable.of_bound hm.aestronglyMeasurable 1 (Eventually.of_forall fun g => by
-      rw [Real.norm_of_nonneg (splitCutoff1D_nonneg _)]; exact splitCutoff1D_le_one _)
-  have hlint : ENNReal.ofReal (1 / 3)
-      ≤ ∫⁻ g, ENNReal.ofReal (splitCutoff1D (sigmoid (ν * g))) ∂gaussianReal 0 1 := by
-    rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
-      lintegral_withDensity_eq_lintegral_mul volume (measurable_gaussianPDF 0 1) hm.ennreal_ofReal]
-    calc ENNReal.ofReal (1 / 3)
-        = ENNReal.ofReal (1 / 6) * ENNReal.ofReal ((1 : ℝ) - (-1)) := by
-            rw [← ENNReal.ofReal_mul (by norm_num)]; norm_num
-      _ = ∫⁻ _ in Set.Icc (-1 : ℝ) 1, ENNReal.ofReal (1 / 6) ∂volume := by
-            rw [setLIntegral_const, Real.volume_Icc]
-      _ ≤ ∫⁻ g in Set.Icc (-1 : ℝ) 1,
-            (gaussianPDF 0 1 * fun g => ENNReal.ofReal (splitCutoff1D (sigmoid (ν * g)))) g
-              ∂volume := by
-            refine setLIntegral_mono_ae (by fun_prop) (Eventually.of_forall fun g hg => ?_)
-            dsimp only [Pi.mul_apply]
-            rw [hcut_one g hg, ENNReal.ofReal_one, mul_one, gaussianPDF_def]
-            exact ENNReal.ofReal_le_ofReal (hpdf_lb g hg)
-      _ ≤ ∫⁻ g, (gaussianPDF 0 1 * fun g => ENNReal.ofReal (splitCutoff1D (sigmoid (ν * g)))) g
-            ∂volume := setLIntegral_le_lintegral _ _
-  rw [← ofReal_integral_eq_lintegral_ofReal hint
-    (Eventually.of_forall fun g => splitCutoff1D_nonneg _)] at hlint
-  exact (ENNReal.ofReal_le_ofReal_iff (integral_nonneg fun _ => splitCutoff1D_nonneg _)).mp hlint
-
-theorem splitCutoffMean1D_le_one (ν : ℝ) : splitCutoffMean1D ν ≤ 1 := by
-  have hm : Measurable fun g : ℝ => splitCutoff1D (sigmoid (ν * g)) :=
-    continuous_splitCutoff1D.measurable.comp
-      (continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id))
-  have hint : Integrable (fun g : ℝ => splitCutoff1D (sigmoid (ν * g))) (gaussianReal 0 1) :=
-    Integrable.of_bound hm.aestronglyMeasurable 1 (Eventually.of_forall fun g => by
-      rw [Real.norm_of_nonneg (splitCutoff1D_nonneg _)]; exact splitCutoff1D_le_one _)
-  calc splitCutoffMean1D ν ≤ ∫ _ : ℝ, (1 : ℝ) ∂gaussianReal 0 1 :=
-        integral_mono hint (integrable_const 1) fun g => splitCutoff1D_le_one _
-    _ = 1 := by simp
-
-theorem splitCutoffMean1D_pos {ν : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
-    0 < splitCutoffMean1D ν := lt_of_lt_of_le (by norm_num) (one_third_le_splitCutoffMean1D hν0 hν1)
-
-/-- Elementary 1D Gaussian second-moment bound `∫⁻ g, ofReal (g^2) dN(0,1) ≤ ofReal 16`. -/
-private theorem lintegral_sq_gaussianReal_le :
-    ∫⁻ g : ℝ, ENNReal.ofReal (g ^ 2) ∂gaussianReal 0 1 ≤ ENNReal.ofReal 16 := by
-  have hpt : ∀ g : ℝ, g ^ 2 ≤ 4 * (Real.exp g + Real.exp (-g)) := fun g => by
-    have hpos : |g| ^ 2 ≤ 4 * Real.exp |g| := by
-      have h1 : |g| / 2 + 1 ≤ Real.exp (|g| / 2) := Real.add_one_le_exp _
-      have hsq : (|g| / 2 + 1) ^ 2 ≤ Real.exp (|g| / 2) ^ 2 :=
-        pow_le_pow_left₀ (by positivity) h1 2
-      have hexp : Real.exp (|g| / 2) ^ 2 = Real.exp |g| := by
-        rw [← Real.exp_natCast_mul]; congr 1; ring
-      rw [hexp] at hsq
-      nlinarith [abs_nonneg g]
-    have habs_le : Real.exp |g| ≤ Real.exp g + Real.exp (-g) := by
-      rcases le_total 0 g with hg | hg
-      · rw [abs_of_nonneg hg]; linarith [Real.exp_pos (-g)]
-      · rw [abs_of_nonpos hg]; linarith [Real.exp_pos g]
-    rw [sq_abs] at hpos
-    linarith
-  have hexp_int : ∀ b : ℝ, ∫⁻ g : ℝ, ENNReal.ofReal (Real.exp (b * g)) ∂gaussianReal 0 1
-      = ENNReal.ofReal (Real.exp (b ^ 2 / 2)) := fun b => by
-    have hrew : ∀ g : ℝ, ENNReal.ofReal (Real.exp (b * g))
-        = ENNReal.ofReal (Real.exp (b ^ 2 / 2)) * gaussRN1D (-b) g := fun g => by
-      unfold gaussRN1D
-      rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
-      congr 2; ring
-    simp_rw [hrew]
-    rw [lintegral_const_mul _ (measurable_gaussRN1D (-b))]
-    have h1 := lintegral_gaussianReal_add b (φ := fun _ => (1 : ℝ≥0∞)) measurable_const
-    simp only [mul_one, lintegral_const, measure_univ] at h1
-    rw [← h1, mul_one]
-  calc ∫⁻ g : ℝ, ENNReal.ofReal (g ^ 2) ∂gaussianReal 0 1
-      ≤ ∫⁻ g : ℝ, (ENNReal.ofReal 4 * (ENNReal.ofReal (Real.exp (1 * g))
-          + ENNReal.ofReal (Real.exp ((-1) * g)))) ∂gaussianReal 0 1 := by
-        refine lintegral_mono fun g => ?_
-        rw [← ENNReal.ofReal_add (Real.exp_pos _).le (Real.exp_pos _).le,
-          ← ENNReal.ofReal_mul (by norm_num)]
-        exact ENNReal.ofReal_le_ofReal (by simpa using hpt g)
-    _ = ENNReal.ofReal 4 * ((∫⁻ g, ENNReal.ofReal (Real.exp (1 * g)) ∂gaussianReal 0 1)
-          + (∫⁻ g, ENNReal.ofReal (Real.exp ((-1) * g)) ∂gaussianReal 0 1)) := by
-        rw [lintegral_const_mul _ (by fun_prop), lintegral_add_left (by fun_prop)]
-    _ = ENNReal.ofReal 4 * (ENNReal.ofReal (Real.exp (1 / 2))
-          + ENNReal.ofReal (Real.exp (1 / 2))) := by
-        rw [hexp_int 1, hexp_int (-1)]; norm_num
-    _ ≤ ENNReal.ofReal 16 := by
-        rw [← ENNReal.ofReal_add (Real.exp_pos _).le (Real.exp_pos _).le,
-          ← ENNReal.ofReal_mul (by norm_num)]
-        exact ENNReal.ofReal_le_ofReal (by linarith [exp_half_lt_two])
+private theorem exp_two_lt_74 : Real.exp 2 < 74 / 10 := by
+  have h1 : Real.exp 2 = Real.exp 1 ^ 2 := by
+    rw [← Real.exp_natCast_mul]; norm_num
+  have h2 := Real.exp_one_lt_d9
+  have hpos := Real.exp_pos 1
+  nlinarith
 
 /-- Exact 1D Gaussian Hellinger affinity: `E[√(gaussRN1D b g)] = exp (-b^2 / 8)`. -/
 theorem lintegral_sqrt_gaussRN1D (b : ℝ) :
@@ -5990,6 +5873,10 @@ theorem lintegral_sqrt_gaussRN1D (b : ℝ) :
 private def sqrtLogitNormalDeriv (ν s : ℝ) : ℝ :=
   (-(logit s) / (2 * ν ^ 2 * s * (1 - s)) - (1 - 2 * s) / (2 * s * (1 - s)))
     * Real.sqrt (gaugeLogitNormalPDF ν s)
+
+/-- Zero-extended derivative of `s ↦ √(gaugeLogitNormalPDF ν s)` on `ℝ`. -/
+private def sqrtLogitNormalDerivZero (ν s : ℝ) : ℝ :=
+  if s ∈ Set.Ioo (0 : ℝ) 1 then sqrtLogitNormalDeriv ν s else 0
 
 private theorem hasDerivAt_sqrt_gaugeLogitNormalPDF {ν s : ℝ} (hν : 0 < ν)
     (hs : s ∈ Set.Ioo (0 : ℝ) 1) :
@@ -6016,7 +5903,8 @@ private theorem hasDerivAt_sqrt_gaugeLogitNormalPDF {ν s : ℝ} (hν : 0 < ν)
       field_simp [hν.ne', hu0.ne', hu1.ne', hsqrt_ne]
     rw [hrew, Real.sqrt_mul (inv_nonneg.mpr hC.le), Real.sqrt_inv,
       Real.sqrt_mul (Real.exp_pos _).le, Real.sqrt_inv, ← Real.exp_half]
-    congr 2; ring
+    congr 2
+    rw [show (-(logit u / ν) ^ 2 / 2) / 2 = -(logit u / ν) ^ 2 / 4 by ring]
   have hlogit : HasDerivAt (fun u => logit u / ν) (1 / (ν * s * (1 - s))) s := by
     have h1 := (hasDerivAt_logit hs0 hs.2).div_const ν
     refine h1.congr_deriv ?_; field_simp [hν.ne', hs0.ne', hs1.ne']
@@ -6066,6 +5954,141 @@ private theorem hasDerivAt_sqrt_gaugeLogitNormalPDF {ν s : ℝ} (hν : 0 < ν)
   dsimp only [g]
   ring
 
+private theorem gaugeLogitNormalPDF_tail_le {ν s : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1)
+    (hs : s ∈ Set.Ioo (0 : ℝ) 1) :
+    let C := (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (8 * Real.exp 2)
+    (s ≤ 1 / 2 → gaugeLogitNormalPDF ν s ≤ C * s)
+      ∧ (1 / 2 ≤ s → gaugeLogitNormalPDF ν s ≤ C * (1 - s)) := by
+  intro C
+  have hs0 : 0 < s := hs.1
+  have hs1 : 0 < 1 - s := sub_pos.mpr hs.2
+  have hprod : 0 < s * (1 - s) := mul_pos hs0 hs1
+  let x : ℝ := logit s
+  have hexp_x : Real.exp x = s / (1 - s) := Real.exp_log (div_pos hs0 hs1)
+  have hexp_nx : Real.exp (-x) = (1 - s) / s := by
+    rw [Real.exp_neg, hexp_x, inv_div]
+  have hrecip : 1 / (s * (1 - s)) = 2 + Real.exp x + Real.exp (-x) := by
+    rw [hexp_x, hexp_nx]
+    field_simp [hs0.ne', hs1.ne']; ring
+  have hrecip_le : 1 / (s * (1 - s)) ≤ 4 * Real.exp |x| := by
+    rw [hrecip]
+    have h1 : (1 : ℝ) ≤ Real.exp |x| := Real.one_le_exp (abs_nonneg x)
+    have h2 : Real.exp x ≤ Real.exp |x| := Real.exp_le_exp.mpr (le_abs_self x)
+    have h3 : Real.exp (-x) ≤ Real.exp |x| := Real.exp_le_exp.mpr (neg_le_abs x)
+    linarith
+  have hexp_bd : Real.exp (-(x / ν) ^ 2 / 2) ≤ Real.exp (2 - 2 * |x|) := by
+    refine Real.exp_le_exp.mpr ?_
+    have hν2_pos : 0 < ν ^ 2 := pow_pos hν0 2
+    have hν2_le : ν ^ 2 ≤ 1 := by nlinarith
+    have hx_le : |x| ^ 2 ≤ (x / ν) ^ 2 := by
+      rw [sq_abs, div_pow, le_div_iff₀ hν2_pos]
+      nlinarith [sq_nonneg x]
+    have hquad : 2 * |x| - 2 ≤ |x| ^ 2 / 2 := by nlinarith [sq_nonneg (|x| - 2)]
+    linarith
+  have hcore : Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s))
+      ≤ 4 * Real.exp 2 * Real.exp (-|x|) := by
+    calc Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s))
+        = Real.exp (-(x / ν) ^ 2 / 2) * (1 / (s * (1 - s))) := by ring
+      _ ≤ Real.exp (2 - 2 * |x|) * (4 * Real.exp |x|) :=
+            mul_le_mul hexp_bd hrecip_le (by positivity) (Real.exp_pos _).le
+      _ = 4 * Real.exp 2 * Real.exp (-|x|) := by
+            have hsum : Real.exp (2 - 2 * |x|) * Real.exp |x|
+                = Real.exp 2 * Real.exp (-|x|) := by
+              rw [← Real.exp_add, ← Real.exp_add]; congr 1; ring
+            linarith
+  have hpdf_eq : gaugeLogitNormalPDF ν s
+      = (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s))) := by
+    unfold gaugeLogitNormalPDF
+    rw [ite_eq_left hs]
+    dsimp only [gaussianPDFReal, x]
+    simp only [NNReal.coe_one, sub_zero, mul_one]
+    have hsqrt_ne : Real.sqrt (2 * Real.pi) ≠ 0 := (Real.sqrt_pos.mpr (by positivity)).ne'
+    field_simp [hν0.ne', hs0.ne', hs1.ne', hsqrt_ne]
+  have hpre_pos : 0 ≤ (Real.sqrt (2 * Real.pi) * ν)⁻¹ := by positivity
+  constructor
+  · intro hle
+    have hdiv_le : s / (1 - s) ≤ 1 := (div_le_one hs1).mpr (by linarith)
+    have hx_np : x ≤ 0 := Real.log_nonpos (div_pos hs0 hs1).le hdiv_le
+    have habs : Real.exp (-|x|) ≤ 2 * s := by
+      rw [abs_of_nonpos hx_np, neg_neg, hexp_x, div_le_iff₀ hs1]
+      nlinarith
+    rw [hpdf_eq]
+    calc (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s)))
+        ≤ (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (4 * Real.exp 2 * (2 * s)) :=
+          mul_le_mul_of_nonneg_left
+            (hcore.trans (mul_le_mul_of_nonneg_left habs (by positivity))) hpre_pos
+      _ = C * s := by dsimp only [C]; ring
+  · intro hge
+    have hdiv_ge : 1 ≤ s / (1 - s) := (one_le_div hs1).mpr (by linarith)
+    have hx_nn : 0 ≤ x := Real.log_nonneg hdiv_ge
+    have habs : Real.exp (-|x|) ≤ 2 * (1 - s) := by
+      rw [abs_of_nonneg hx_nn, hexp_nx, div_le_iff₀ hs0]
+      nlinarith
+    rw [hpdf_eq]
+    calc (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s)))
+        ≤ (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (4 * Real.exp 2 * (2 * (1 - s))) :=
+          mul_le_mul_of_nonneg_left
+            (hcore.trans (mul_le_mul_of_nonneg_left habs (by positivity))) hpre_pos
+      _ = C * (1 - s) := by dsimp only [C]; ring
+
+/-- For `0 < ν < 1`, `s ↦ √(gaugeLogitNormalPDF ν s)` is continuous on all of `ℝ`
+(vanishing smoothly at `s = 0` and `s = 1`). -/
+private theorem continuous_sqrt_gaugeLogitNormalPDF {ν : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
+    Continuous (fun s => Real.sqrt (gaugeLogitNormalPDF ν s)) := by
+  have hpdf_cont : Continuous (gaugeLogitNormalPDF ν) := by
+    rw [continuous_iff_continuousAt]
+    intro s₀
+    let C : ℝ := (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (8 * Real.exp 2)
+    have hC0 : 0 ≤ C := by positivity
+    rcases lt_trichotomy s₀ 0 with hlt0 | rfl | hgt0
+    · have heq : gaugeLogitNormalPDF ν =ᶠ[𝓝 s₀] fun _ => (0 : ℝ) := by
+        filter_upwards [isOpen_Iio.mem_nhds hlt0] with s hs
+        exact gaugeLogitNormalPDF_eq_zero (fun h => lt_asymm hs h.1)
+      exact continuousAt_const.congr heq.symm
+    · have hval0 : gaugeLogitNormalPDF ν 0 = 0 :=
+        gaugeLogitNormalPDF_eq_zero (fun h => lt_irrefl 0 h.1)
+      rw [ContinuousAt, hval0]
+      refine squeeze_zero' (g := fun s : ℝ => C * |s|)
+        (Eventually.of_forall fun s => gaugeLogitNormalPDF_nonneg hν0 s) ?_ ?_
+      · filter_upwards [isOpen_Iio.mem_nhds (show (0 : ℝ) < 1 / 2 by norm_num)] with s hs
+        by_cases hs0 : 0 < s
+        · have hmem : s ∈ Set.Ioo (0 : ℝ) 1 := ⟨hs0, by linarith [Set.mem_Iio.mp hs]⟩
+          have h1 := (gaugeLogitNormalPDF_tail_le hν0 hν1 hmem).1 (Set.mem_Iio.mp hs).le
+          rw [abs_of_pos hs0]; exact h1
+        · rw [gaugeLogitNormalPDF_eq_zero (fun h => hs0 h.1)]
+          exact mul_nonneg hC0 (abs_nonneg s)
+      · have h0 : Tendsto (fun s : ℝ => C * |s|) (𝓝 0) (𝓝 (C * |(0 : ℝ)|)) :=
+          (continuous_const.mul continuous_abs).continuousAt.tendsto
+        simpa using h0
+    · rcases lt_trichotomy s₀ 1 with hlt1 | rfl | hgt1
+      · have hsq_c : ContinuousAt (fun s => Real.sqrt (gaugeLogitNormalPDF ν s)) s₀ :=
+          (hasDerivAt_sqrt_gaugeLogitNormalPDF hν0 ⟨hgt0, hlt1⟩).continuousAt
+        have heq : gaugeLogitNormalPDF ν = fun s => (Real.sqrt (gaugeLogitNormalPDF ν s)) ^ 2 :=
+          funext fun s => (Real.sq_sqrt (gaugeLogitNormalPDF_nonneg hν0 s)).symm
+        rw [heq]
+        exact hsq_c.pow 2
+      · have hval1 : gaugeLogitNormalPDF ν 1 = 0 :=
+          gaugeLogitNormalPDF_eq_zero (fun h => lt_irrefl 1 h.2)
+        rw [ContinuousAt, hval1]
+        refine squeeze_zero' (g := fun s : ℝ => C * |1 - s|)
+          (Eventually.of_forall fun s => gaugeLogitNormalPDF_nonneg hν0 s) ?_ ?_
+        · filter_upwards [isOpen_Ioi.mem_nhds (show (1 / 2 : ℝ) < 1 by norm_num)] with s hs
+          by_cases hs1 : s < 1
+          · have hmem : s ∈ Set.Ioo (0 : ℝ) 1 := ⟨by linarith [Set.mem_Ioi.mp hs], hs1⟩
+            have h1 := (gaugeLogitNormalPDF_tail_le hν0 hν1 hmem).2 (Set.mem_Ioi.mp hs).le
+            rwa [← abs_of_pos (sub_pos.mpr hs1)] at h1
+          · rw [gaugeLogitNormalPDF_eq_zero (fun h => hs1 h.2)]
+            exact mul_nonneg hC0 (abs_nonneg (1 - s))
+        · have h1 : Tendsto (fun s : ℝ => C * |1 - s|) (𝓝 1) (𝓝 (C * |(1 : ℝ) - 1|)) :=
+            (continuous_const.mul (continuous_abs.comp
+              (continuous_const.sub continuous_id))).continuousAt.tendsto
+          simpa using h1
+      · have heq : gaugeLogitNormalPDF ν =ᶠ[𝓝 s₀] fun _ => (0 : ℝ) := by
+          filter_upwards [isOpen_Ioi.mem_nhds hgt1] with s hs
+          exact gaugeLogitNormalPDF_eq_zero (fun h => lt_asymm hs h.2)
+        exact continuousAt_const.congr heq.symm
+  exact Real.continuous_sqrt.comp hpdf_cont
+
 private theorem continuousOn_sqrtLogitNormalDeriv {ν : ℝ} (hν : 0 < ν) :
     ContinuousOn (sqrtLogitNormalDeriv ν) (Set.Ioo (0 : ℝ) 1) := by
   have hlogit_c : ContinuousOn logit (Set.Ioo (0 : ℝ) 1) := by
@@ -6112,22 +6135,240 @@ private theorem sq_intervalIntegral_le {a : ℝ} (ha : 0 ≤ a) {g : ℝ → ℝ
         - 2 * m * (∫ t in (0 : ℝ)..a, g t) + m ^ 2 * a) := mul_nonneg ha h1
     nlinarith [hma, sq_nonneg (m * a)]
 
-/-- **1D Logit-Normal trapezoid Hellinger bound:** for `0 < ν < 1` and `|a| ≤ 1 / 16`,
-`∫ (trapezoid1D s * √f_ν(s) - trapezoid1D (s - a) * √f_ν(s - a))^2 ds ≤ (5636 / ν^2) * a^2`. -/
-private theorem lintegral_sq_trapezoid_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1)
-    (ha : |a| ≤ 1 / 16) :
-    ∫⁻ s, ENNReal.ofReal ((trapezoid1D s * Real.sqrt (gaugeLogitNormalPDF ν s)
-        - trapezoid1D (s - a) * Real.sqrt (gaugeLogitNormalPDF ν (s - a))) ^ 2) ∂volume
-      ≤ ENNReal.ofReal ((5636 / ν ^ 2) * a ^ 2) := by
-  let h : ℝ → ℝ := fun s => trapezoid1D s * Real.sqrt (gaugeLogitNormalPDF ν s)
+/-- **Tight 1D Logit-Normal Fisher integral bound:** for all `0 < ν < 1`,
+`∫ (d/du √f_ν(u))^2 du ≤ 72 / ν^2` (so `(1/2) * ∫ (d/du √f_ν(u))^2 du ≤ 36 / ν^2`). -/
+private theorem lintegral_sq_sqrtLogitNormalDerivZero_le {ν : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
+    ∫⁻ u, ENNReal.ofReal ((sqrtLogitNormalDerivZero ν u) ^ 2) ∂volume
+      ≤ ENNReal.ofReal (72 / ν ^ 2) := by
+  let ψ : ℝ → ℝ≥0∞ := fun u =>
+    ENNReal.ofReal ((1 / 2) * ((logit u / ν) ^ 2 / ν ^ 2 + 1) * (1 / (u * (1 - u))) ^ 2)
+  have hψ_m : Measurable ψ :=
+    ((measurable_const.mul (((measurable_logit.div_const ν).pow_const 2).div_const (ν ^ 2)
+      |>.add measurable_const)).mul
+      ((measurable_const.div (measurable_id.mul (measurable_const.sub measurable_id))).pow_const
+        2)).ennreal_ofReal
+  have hpt : ∀ u : ℝ, ENNReal.ofReal ((sqrtLogitNormalDerivZero ν u) ^ 2)
+      ≤ ENNReal.ofReal (gaugeLogitNormalPDF ν u) * ψ u := fun u => by
+    by_cases hu : u ∈ Set.Ioo (0 : ℝ) 1
+    · unfold sqrtLogitNormalDerivZero
+      rw [ite_eq_left hu]
+      dsimp only [ψ]
+      rw [← ENNReal.ofReal_mul (gaugeLogitNormalPDF_nonneg hν0 u)]
+      refine ENNReal.ofReal_le_ofReal ?_
+      unfold sqrtLogitNormalDeriv
+      rw [mul_pow, Real.sq_sqrt (gaugeLogitNormalPDF_nonneg hν0 u), mul_comm]
+      refine mul_le_mul_of_nonneg_left ?_ (gaugeLogitNormalPDF_nonneg hν0 u)
+      have hprod : 0 < u * (1 - u) := mul_pos hu.1 (sub_pos.mpr hu.2)
+      have h12u2 : (1 - 2 * u) ^ 2 ≤ 1 := by
+        have h12u : |1 - 2 * u| ≤ 1 := abs_le.mpr ⟨by linarith [hu.2], by linarith [hu.1]⟩
+        rw [← sq_abs]; nlinarith [abs_nonneg (1 - 2 * u)]
+      have hsq_sum : (-(logit u) / (2 * ν ^ 2 * u * (1 - u)) - (1 - 2 * u) / (2 * u * (1 - u))) ^ 2
+          ≤ 2 * (logit u / (2 * ν ^ 2 * u * (1 - u))) ^ 2
+            + 2 * ((1 - 2 * u) / (2 * u * (1 - u))) ^ 2 := by
+        have h1 : (-(logit u) / (2 * ν ^ 2 * u * (1 - u)) - (1 - 2 * u) / (2 * u * (1 - u))) ^ 2
+            = (logit u / (2 * ν ^ 2 * u * (1 - u)) + (1 - 2 * u) / (2 * u * (1 - u))) ^ 2 := by
+          ring
+        rw [h1]
+        nlinarith [sq_nonneg (logit u / (2 * ν ^ 2 * u * (1 - u))
+          - (1 - 2 * u) / (2 * u * (1 - u)))]
+      have hA : 2 * (logit u / (2 * ν ^ 2 * u * (1 - u))) ^ 2
+          = (1 / 2) * ((logit u / ν) ^ 2 / ν ^ 2) * (1 / (u * (1 - u))) ^ 2 := by
+        field_simp [hν0.ne', hprod.ne']
+      have hB : 2 * ((1 - 2 * u) / (2 * u * (1 - u))) ^ 2
+          = (1 / 2) * (1 - 2 * u) ^ 2 * (1 / (u * (1 - u))) ^ 2 := by
+        field_simp [hprod.ne']
+      have hB_le : (1 / 2) * (1 - 2 * u) ^ 2 * (1 / (u * (1 - u))) ^ 2
+          ≤ (1 / 2) * 1 * (1 / (u * (1 - u))) ^ 2 := by
+        nlinarith [sq_nonneg (1 / (u * (1 - u)))]
+      linarith
+    · unfold sqrtLogitNormalDerivZero
+      rw [ite_eq_right hu, zero_pow two_ne_zero, ENNReal.ofReal_zero]
+      exact zero_le
+  have hsig_m : Measurable fun g : ℝ => sigmoid (ν * g) :=
+    continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id)
+  have hpush : ∫⁻ u, ENNReal.ofReal (gaugeLogitNormalPDF ν u) * ψ u ∂volume
+      = ∫⁻ g, ψ (sigmoid (ν * g)) ∂gaussianReal 0 1 := by
+    have hwd := lintegral_withDensity_eq_lintegral_mul volume
+      (measurable_gaugeLogitNormalPDF ν).ennreal_ofReal hψ_m
+    change ∫⁻ u, (ENNReal.ofReal ∘ gaugeLogitNormalPDF ν) u * ψ u ∂volume = _
+    rw [show (∫⁻ u, (ENNReal.ofReal ∘ gaugeLogitNormalPDF ν) u * ψ u ∂volume)
+        = ∫⁻ u, ψ u ∂volume.withDensity (fun s => ENNReal.ofReal (gaugeLogitNormalPDF ν s)) from
+      hwd.symm, ← map_sigmoid_gauss_gauge hν0, lintegral_map hψ_m hsig_m]
+  -- Expand `(1 / (sigmoid (ν * g) * (1 - sigmoid (ν * g))))^2` in exponentials of `ν * g`.
+  have hsig_recip : ∀ x : ℝ, (1 / (sigmoid x * (1 - sigmoid x))) ^ 2
+      = 6 + 4 * Real.exp x + 4 * Real.exp (-x) + Real.exp (2 * x) + Real.exp (-2 * x) := fun x => by
+    have hden : 0 < 1 + Real.exp (-x) := by positivity
+    have h1 : 1 / (sigmoid x * (1 - sigmoid x)) = 2 + Real.exp x + Real.exp (-x) := by
+      unfold sigmoid
+      have hexp : Real.exp x * Real.exp (-x) = 1 := by rw [← Real.exp_add]; simp
+      have hsub : 1 - (1 + Real.exp (-x))⁻¹ = Real.exp (-x) / (1 + Real.exp (-x)) := by
+        field_simp [hden.ne']; ring
+      rw [hsub]
+      have hne : Real.exp (-x) ≠ 0 := (Real.exp_pos (-x)).ne'
+      field_simp [hden.ne', hne]
+      nlinarith [hexp]
+    rw [h1]
+    have hprod1 : Real.exp x * Real.exp (-x) = 1 := by rw [← Real.exp_add]; simp
+    have hsq1 : Real.exp x ^ 2 = Real.exp (2 * x) := by
+      rw [← Real.exp_natCast_mul]; norm_num
+    have hsq2 : Real.exp (-x) ^ 2 = Real.exp (-2 * x) := by
+      rw [← Real.exp_natCast_mul]; congr 1; ring
+    nlinarith [hprod1, hsq1, hsq2]
+  -- Evaluate the exact Gaussian integral of `ψ (sigmoid (ν * g))`.
+  let G1 : ℝ → ℝ := fun g =>
+    6 * (g ^ 2 * Real.exp (0 * g))
+      + 4 * (g ^ 2 * Real.exp (ν * g)) + 4 * (g ^ 2 * Real.exp ((-ν) * g))
+      + g ^ 2 * Real.exp ((2 * ν) * g) + g ^ 2 * Real.exp ((-2 * ν) * g)
+  let G0 : ℝ → ℝ := fun g =>
+    6 * Real.exp (0 * g)
+      + 4 * Real.exp (ν * g) + 4 * Real.exp ((-ν) * g)
+      + Real.exp ((2 * ν) * g) + Real.exp ((-2 * ν) * g)
+  have hG1_nn : ∀ g : ℝ, 0 ≤ G1 g := fun g => by dsimp only [G1]; positivity
+  have hG0_nn : ∀ g : ℝ, 0 ≤ G0 g := fun g => by dsimp only [G0]; positivity
+  have hψ_eq : ∀ g : ℝ, ψ (sigmoid (ν * g))
+      = ENNReal.ofReal (1 / (2 * ν ^ 2)) * ENNReal.ofReal (G1 g)
+        + ENNReal.ofReal (1 / 2) * ENNReal.ofReal (G0 g) := fun g => by
+    dsimp only [ψ]
+    rw [logit_sigmoid, mul_div_cancel_left₀ g hν0.ne', hsig_recip (ν * g),
+      ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by norm_num),
+      ← ENNReal.ofReal_add (mul_nonneg (by positivity) (hG1_nn g))
+        (mul_nonneg (by norm_num) (hG0_nn g))]
+    congr 1
+    dsimp only [G1, G0]
+    have h0 : Real.exp (0 * g) = 1 := by simp
+    have h1 : -(ν * g) = (-ν) * g := by ring
+    have h2 : 2 * (ν * g) = (2 * ν) * g := by ring
+    have h3 : -2 * (ν * g) = (-2 * ν) * g := by ring
+    rw [h0, h1, h2, h3]
+    field_simp [hν0.ne']
+  have hG1_int : ∫⁻ g, ENNReal.ofReal (G1 g) ∂gaussianReal 0 1
+      = ENNReal.ofReal (6 + 8 * (1 + ν ^ 2) * Real.exp (ν ^ 2 / 2)
+          + 2 * (1 + 4 * ν ^ 2) * Real.exp (2 * ν ^ 2)) := by
+    have hsplit : (fun g : ℝ => ENNReal.ofReal (G1 g))
+        = fun g =>
+            ENNReal.ofReal 6 * ENNReal.ofReal (g ^ 2 * Real.exp (0 * g))
+              + ENNReal.ofReal 4 * ENNReal.ofReal (g ^ 2 * Real.exp (ν * g))
+              + ENNReal.ofReal 4 * ENNReal.ofReal (g ^ 2 * Real.exp ((-ν) * g))
+              + ENNReal.ofReal (g ^ 2 * Real.exp ((2 * ν) * g))
+              + ENNReal.ofReal (g ^ 2 * Real.exp ((-2 * ν) * g)) := by
+      funext g; dsimp only [G1]
+      repeat rw [ENNReal.ofReal_add (by positivity) (by positivity)]
+      rw [ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 6),
+        ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 4),
+        ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 4)]
+    rw [hsplit]
+    repeat rw [lintegral_add_left (by fun_prop)]
+    repeat rw [lintegral_const_mul _ (by fun_prop)]
+    rw [lintegral_sq_mul_exp_gaussianReal 0, lintegral_sq_mul_exp_gaussianReal ν,
+      lintegral_sq_mul_exp_gaussianReal (-ν), lintegral_sq_mul_exp_gaussianReal (2 * ν),
+      lintegral_sq_mul_exp_gaussianReal (-2 * ν)]
+    repeat rw [← ENNReal.ofReal_mul (by norm_num)]
+    repeat rw [← ENNReal.ofReal_add (by positivity) (by positivity)]
+    congr 1
+    have h0 : Real.exp ((0 : ℝ) ^ 2 / 2) = 1 := by simp
+    have h1 : (-ν) ^ 2 / 2 = ν ^ 2 / 2 := by ring
+    have h2 : (2 * ν) ^ 2 / 2 = 2 * ν ^ 2 := by ring
+    have h3 : (-2 * ν) ^ 2 / 2 = 2 * ν ^ 2 := by ring
+    rw [h0, h1, h2, h3]; ring
+  have hG0_int : ∫⁻ g, ENNReal.ofReal (G0 g) ∂gaussianReal 0 1
+      = ENNReal.ofReal (6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2)) := by
+    have hsplit : (fun g : ℝ => ENNReal.ofReal (G0 g))
+        = fun g =>
+            ENNReal.ofReal 6 * ENNReal.ofReal (Real.exp (0 * g))
+              + ENNReal.ofReal 4 * ENNReal.ofReal (Real.exp (ν * g))
+              + ENNReal.ofReal 4 * ENNReal.ofReal (Real.exp ((-ν) * g))
+              + ENNReal.ofReal (Real.exp ((2 * ν) * g))
+              + ENNReal.ofReal (Real.exp ((-2 * ν) * g)) := by
+      funext g; dsimp only [G0]
+      repeat rw [ENNReal.ofReal_add (by positivity) (by positivity)]
+      repeat rw [ENNReal.ofReal_mul (by norm_num)]
+    rw [hsplit]
+    repeat rw [lintegral_add_left (by fun_prop)]
+    repeat rw [lintegral_const_mul _ (by fun_prop)]
+    rw [lintegral_exp_mul_gaussianReal 0, lintegral_exp_mul_gaussianReal ν,
+      lintegral_exp_mul_gaussianReal (-ν), lintegral_exp_mul_gaussianReal (2 * ν),
+      lintegral_exp_mul_gaussianReal (-2 * ν)]
+    repeat rw [← ENNReal.ofReal_mul (by norm_num)]
+    repeat rw [← ENNReal.ofReal_add (by positivity) (by positivity)]
+    congr 1
+    have h0 : Real.exp ((0 : ℝ) ^ 2 / 2) = 1 := by simp
+    have h1 : (-ν) ^ 2 / 2 = ν ^ 2 / 2 := by ring
+    have h2 : (2 * ν) ^ 2 / 2 = 2 * ν ^ 2 := by ring
+    have h3 : (-2 * ν) ^ 2 / 2 = 2 * ν ^ 2 := by ring
+    rw [h0, h1, h2, h3]; ring
+  calc ∫⁻ u, ENNReal.ofReal ((sqrtLogitNormalDerivZero ν u) ^ 2) ∂volume
+      ≤ ∫⁻ u, ENNReal.ofReal (gaugeLogitNormalPDF ν u) * ψ u ∂volume := lintegral_mono hpt
+    _ = ∫⁻ g, ψ (sigmoid (ν * g)) ∂gaussianReal 0 1 := hpush
+    _ = ∫⁻ g, (ENNReal.ofReal (1 / (2 * ν ^ 2)) * ENNReal.ofReal (G1 g)
+          + ENNReal.ofReal (1 / 2) * ENNReal.ofReal (G0 g)) ∂gaussianReal 0 1 :=
+        lintegral_congr hψ_eq
+    _ = ENNReal.ofReal (1 / (2 * ν ^ 2)) * (∫⁻ g, ENNReal.ofReal (G1 g) ∂gaussianReal 0 1)
+          + ENNReal.ofReal (1 / 2) * (∫⁻ g, ENNReal.ofReal (G0 g) ∂gaussianReal 0 1) := by
+        rw [lintegral_add_left (by fun_prop), lintegral_const_mul _ (by fun_prop),
+          lintegral_const_mul _ (by fun_prop)]
+    _ = ENNReal.ofReal ((1 / (2 * ν ^ 2))
+            * (6 + 8 * (1 + ν ^ 2) * Real.exp (ν ^ 2 / 2)
+              + 2 * (1 + 4 * ν ^ 2) * Real.exp (2 * ν ^ 2))
+          + (1 / 2) * (6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2))) := by
+        rw [hG1_int, hG0_int, ← ENNReal.ofReal_mul (by positivity),
+          ← ENNReal.ofReal_mul (by norm_num), ← ENNReal.ofReal_add (by positivity) (by positivity)]
+    _ ≤ ENNReal.ofReal (72 / ν ^ 2) := by
+        refine ENNReal.ofReal_le_ofReal ?_
+        have hν2_pos : 0 < ν ^ 2 := pow_pos hν0 2
+        have hν2_le : ν ^ 2 ≤ 1 := by nlinarith
+        have he1 : Real.exp (ν ^ 2 / 2) ≤ 165 / 100 :=
+          (Real.exp_le_exp.mpr (by linarith)).trans exp_half_lt_165.le
+        have he2 : Real.exp (2 * ν ^ 2) ≤ 74 / 10 :=
+          (Real.exp_le_exp.mpr (by linarith)).trans exp_two_lt_74.le
+        have hB1 : 6 + 8 * (1 + ν ^ 2) * Real.exp (ν ^ 2 / 2)
+              + 2 * (1 + 4 * ν ^ 2) * Real.exp (2 * ν ^ 2) ≤ 107 := by
+          have h1 : 8 * (1 + ν ^ 2) * Real.exp (ν ^ 2 / 2) ≤ 8 * 2 * (165 / 100) := by
+            nlinarith [Real.exp_pos (ν ^ 2 / 2)]
+          have h2 : 2 * (1 + 4 * ν ^ 2) * Real.exp (2 * ν ^ 2) ≤ 2 * 5 * (74 / 10) := by
+            nlinarith [Real.exp_pos (2 * ν ^ 2)]
+          linarith
+        have hB0 : 6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2) ≤ 35 := by
+          linarith
+        have hinv : (1 : ℝ) ≤ 1 / ν ^ 2 := by rw [le_div_iff₀ hν2_pos]; linarith
+        have hterm1 : (1 / (2 * ν ^ 2)) * (6 + 8 * (1 + ν ^ 2) * Real.exp (ν ^ 2 / 2)
+              + 2 * (1 + 4 * ν ^ 2) * Real.exp (2 * ν ^ 2)) ≤ (107 / 2) / ν ^ 2 := by
+          have hmul := mul_le_mul_of_nonneg_left hB1 (by positivity : 0 ≤ 1 / (2 * ν ^ 2))
+          linarith [show (1 / (2 * ν ^ 2)) * 107 = (107 / 2) / ν ^ 2 by ring]
+        have hterm0 : (1 / 2) * (6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2))
+            ≤ (35 / 2) / ν ^ 2 := by
+          have h1 : (1 / 2) * (6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2))
+              ≤ 35 / 2 := by linarith
+          have h2 : (35 / 2 : ℝ) ≤ (35 / 2) * (1 / ν ^ 2) := by nlinarith
+          linarith [show (35 / 2 : ℝ) * (1 / ν ^ 2) = (35 / 2) / ν ^ 2 by ring]
+        have hsum : (107 / 2) / ν ^ 2 + (35 / 2) / ν ^ 2 = 71 / ν ^ 2 := by ring
+        have h71 : 71 / ν ^ 2 ≤ 72 / ν ^ 2 :=
+          div_le_div_of_nonneg_right (by norm_num) hν2_pos.le
+        linarith
+
+/-- **Global 1D Logit-Normal Hellinger bound (no cutoff, all `a : ℝ`):** for `0 < ν < 1` and
+ALL `a : ℝ`, `∫ (√f_ν(s) - √f_ν(s - a))^2 ds ≤ (72 / ν^2) * a^2`. -/
+private theorem lintegral_sq_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
+    ∫⁻ s, ENNReal.ofReal ((Real.sqrt (gaugeLogitNormalPDF ν s)
+        - Real.sqrt (gaugeLogitNormalPDF ν (s - a))) ^ 2) ∂volume
+      ≤ ENNReal.ofReal ((72 / ν ^ 2) * a ^ 2) := by
+  let h : ℝ → ℝ := fun s => Real.sqrt (gaugeLogitNormalPDF ν s)
+  let h' : ℝ → ℝ := sqrtLogitNormalDerivZero ν
+  have hcont : Continuous h := continuous_sqrt_gaugeLogitNormalPDF hν0 hν1
+  have hm_h' : Measurable h' := by
+    unfold h' sqrtLogitNormalDerivZero sqrtLogitNormalDeriv
+    refine Measurable.ite measurableSet_Ioo ?_ measurable_const
+    exact ((((measurable_logit.neg).div ((measurable_const.mul measurable_id).mul
+      (measurable_const.sub measurable_id))).sub
+      ((measurable_const.sub (measurable_const.mul measurable_id)).div
+        ((measurable_const.mul measurable_id).mul (measurable_const.sub measurable_id)))).mul
+      ((measurable_gaugeLogitNormalPDF ν).sqrt))
   -- Reduce to `0 ≤ a` by translating `s ↦ s + a` when `a < 0`.
-  suffices hnn : ∀ b : ℝ, 0 ≤ b → b ≤ 1 / 16 →
+  suffices hnn : ∀ b : ℝ, 0 ≤ b →
       ∫⁻ s, ENNReal.ofReal ((h s - h (s - b)) ^ 2) ∂volume
-        ≤ ENNReal.ofReal ((5636 / ν ^ 2) * b ^ 2) by
+        ≤ ENNReal.ofReal ((72 / ν ^ 2) * b ^ 2) by
     rcases le_total 0 a with ha0 | ha0
-    · exact hnn a ha0 (by rwa [abs_of_nonneg ha0] at ha)
+    · exact hnn a ha0
     · have hb0 : 0 ≤ -a := neg_nonneg.mpr ha0
-      have hb16 : -a ≤ 1 / 16 := by rwa [abs_of_nonpos ha0] at ha
       have htr := MeasureTheory.lintegral_add_right_eq_self
         (μ := volume) (fun s => ENNReal.ofReal ((h s - h (s - a)) ^ 2)) a
       have hrew : (fun s : ℝ => ENNReal.ofReal ((h (s + a) - h (s + a - a)) ^ 2))
@@ -6136,343 +6377,218 @@ private theorem lintegral_sq_trapezoid_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < �
         rw [add_sub_cancel_right, sub_neg_eq_add, show (h (s + a) - h s) ^ 2 = (h s - h (s + a)) ^ 2
           by ring]
       rw [← htr, hrew]
-      simpa [neg_sq] using hnn (-a) hb0 hb16
-  intro b hb0 hb16
-  have hsplit_pt : ∀ s : ℝ, (h s - h (s - b)) ^ 2
-      ≤ 128 * b ^ 2 * gaugeLogitNormalPDF ν s
-        + 2 * (Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator
-            (fun s => (Real.sqrt (gaugeLogitNormalPDF ν s)
-              - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2) s := fun s => by
-    have hdec : h s - h (s - b)
-        = (trapezoid1D s - trapezoid1D (s - b)) * Real.sqrt (gaugeLogitNormalPDF ν s)
-          + trapezoid1D (s - b) * (Real.sqrt (gaugeLogitNormalPDF ν s)
-              - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) := by
-      dsimp only [h]; ring
-    have hsq2 : (h s - h (s - b)) ^ 2
-        ≤ 2 * ((trapezoid1D s - trapezoid1D (s - b)) * Real.sqrt (gaugeLogitNormalPDF ν s)) ^ 2
-          + 2 * (trapezoid1D (s - b) * (Real.sqrt (gaugeLogitNormalPDF ν s)
-              - Real.sqrt (gaugeLogitNormalPDF ν (s - b)))) ^ 2 := by
-      rw [hdec]; nlinarith [sq_nonneg ((trapezoid1D s - trapezoid1D (s - b))
-        * Real.sqrt (gaugeLogitNormalPDF ν s)
-        - trapezoid1D (s - b) * (Real.sqrt (gaugeLogitNormalPDF ν s)
-            - Real.sqrt (gaugeLogitNormalPDF ν (s - b))))]
-    have hterm1 : 2 * ((trapezoid1D s - trapezoid1D (s - b))
-          * Real.sqrt (gaugeLogitNormalPDF ν s)) ^ 2
-        ≤ 128 * b ^ 2 * gaugeLogitNormalPDF ν s := by
-      rw [mul_pow, Real.sq_sqrt (gaugeLogitNormalPDF_nonneg hν0 s)]
-      have hlip := trapezoid1D_lipschitz s (s - b)
-      rw [sub_sub_cancel, abs_of_nonneg hb0] at hlip
-      have hsq_lip : (trapezoid1D s - trapezoid1D (s - b)) ^ 2 ≤ (8 * b) ^ 2 := by
-        rw [← sq_abs]; exact pow_le_pow_left₀ (abs_nonneg _) hlip 2
-      nlinarith [gaugeLogitNormalPDF_nonneg hν0 s]
-    have hterm2 : (trapezoid1D (s - b) * (Real.sqrt (gaugeLogitNormalPDF ν s)
-          - Real.sqrt (gaugeLogitNormalPDF ν (s - b)))) ^ 2
-        ≤ (Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator
-            (fun s => (Real.sqrt (gaugeLogitNormalPDF ν s)
-              - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2) s := by
-      by_cases hs : s ∈ Set.Icc (1 / 8 + b) (7 / 8 + b)
-      · rw [Set.indicator_of_mem hs, mul_pow]
-        have ht1 : trapezoid1D (s - b) ^ 2 ≤ 1 := by
-          nlinarith [trapezoid1D_nonneg (s - b), trapezoid1D_le_one (s - b)]
-        nlinarith [sq_nonneg (Real.sqrt (gaugeLogitNormalPDF ν s)
-          - Real.sqrt (gaugeLogitNormalPDF ν (s - b)))]
-      · rw [Set.indicator_of_notMem hs]
-        have hzero : trapezoid1D (s - b) = 0 := by
-          simp only [Set.mem_Icc, not_and_or, not_le] at hs
-          rcases hs with hlt | hgt
-          · exact trapezoid1D_eq_zero_of_le (by linarith)
-          · exact trapezoid1D_eq_zero_of_ge (by linarith)
-        rw [hzero, zero_mul, zero_pow two_ne_zero]
-    linarith
-  have hpdf_int : ∫⁻ s, ENNReal.ofReal (gaugeLogitNormalPDF ν s) ∂volume = 1 := by
-    have hsig_m : Measurable fun g : ℝ => sigmoid (ν * g) :=
-      continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id)
-    have h1 := congrArg (fun μ : Measure ℝ => μ Set.univ) (map_sigmoid_gauss_gauge hν0)
-    rw [Measure.map_apply hsig_m MeasurableSet.univ,
-      Set.preimage_univ, measure_univ, withDensity_apply _ MeasurableSet.univ,
-      Measure.restrict_univ] at h1
-    exact h1.symm
-  have hterm1_int : ∫⁻ s, ENNReal.ofReal (128 * b ^ 2 * gaugeLogitNormalPDF ν s) ∂volume
-      ≤ ENNReal.ofReal ((128 / ν ^ 2) * b ^ 2) := by
-    have hrew : (fun s => ENNReal.ofReal (128 * b ^ 2 * gaugeLogitNormalPDF ν s))
-        = fun s => ENNReal.ofReal (128 * b ^ 2) * ENNReal.ofReal (gaugeLogitNormalPDF ν s) := by
-      funext s; exact ENNReal.ofReal_mul (by positivity)
-    rw [hrew, lintegral_const_mul _ (measurable_gaugeLogitNormalPDF ν).ennreal_ofReal, hpdf_int,
-      mul_one]
-    refine ENNReal.ofReal_le_ofReal ?_
-    have hν2 : ν ^ 2 ≤ 1 := by nlinarith
-    have hle : (128 : ℝ) ≤ 128 / ν ^ 2 := by
-      rw [le_div_iff₀ (pow_pos hν0 2)]; nlinarith
-    nlinarith [sq_nonneg b]
-  have hftc : ∀ s ∈ Set.Icc (1 / 8 + b) (7 / 8 + b),
-      (Real.sqrt (gaugeLogitNormalPDF ν s) - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2
-        ≤ b * ∫ t in (0 : ℝ)..b, (sqrtLogitNormalDeriv ν (s - t)) ^ 2 := fun s hs => by
-    have hsub_ioo : ∀ u ∈ Set.uIcc (s - b) s, u ∈ Set.Ioo (0 : ℝ) 1 := fun u hu => by
-      rw [Set.uIcc_of_le (by linarith)] at hu
-      exact ⟨by linarith [hs.1, hu.1, hb0], by linarith [hs.2, hu.2, hb16]⟩
-    have hderiv_c : ContinuousOn (sqrtLogitNormalDeriv ν) (Set.uIcc (s - b) s) :=
-      (continuousOn_sqrtLogitNormalDeriv hν0).mono hsub_ioo
-    have hftc1 : ∫ u in (s - b)..s, sqrtLogitNormalDeriv ν u
-        = Real.sqrt (gaugeLogitNormalPDF ν s) - Real.sqrt (gaugeLogitNormalPDF ν (s - b)) :=
-      intervalIntegral.integral_eq_sub_of_hasDerivAt
-        (fun u hu => hasDerivAt_sqrt_gaugeLogitNormalPDF hν0 (hsub_ioo u hu))
-        hderiv_c.intervalIntegrable
-    have hchg := intervalIntegral.integral_comp_sub_left
-      (f := sqrtLogitNormalDeriv ν) (a := (0 : ℝ)) (b := b) s
-    rw [sub_zero] at hchg
-    rw [← hftc1, ← hchg]
-    have hg_c : ContinuousOn (fun t => sqrtLogitNormalDeriv ν (s - t)) (Set.uIcc 0 b) :=
-      (continuousOn_sqrtLogitNormalDeriv hν0).comp
-        (continuousOn_const.sub continuousOn_id) fun t ht => by
-          rw [Set.uIcc_of_le hb0] at ht
-          exact ⟨by linarith [hs.1, ht.2], by linarith [hs.2, ht.1, hb16]⟩
-    exact sq_intervalIntegral_le hb0 hg_c
-  have hderiv_sq_bd : ∀ u ∈ Set.Icc (1 / 16 : ℝ) (15 / 16),
-      (sqrtLogitNormalDeriv ν u) ^ 2
-        ≤ 162 * ((logit u / ν) ^ 2 / ν ^ 2 + 1) * gaugeLogitNormalPDF ν u := fun u hu => by
-    unfold sqrtLogitNormalDeriv
-    rw [mul_pow, Real.sq_sqrt (gaugeLogitNormalPDF_nonneg hν0 u)]
-    have hprod_lb : (1 / 18 : ℝ) ≤ u * (1 - u) := by nlinarith [hu.1, hu.2]
-    have hinv_ub : 1 / (u * (1 - u)) ≤ 18 := by
-      rw [div_le_iff₀ (by linarith)]; linarith
-    have h12u : |1 - 2 * u| ≤ 1 := abs_le.mpr ⟨by linarith [hu.2], by linarith [hu.1]⟩
-    have hsq_sum : (-(logit u) / (2 * ν ^ 2 * u * (1 - u)) - (1 - 2 * u) / (2 * u * (1 - u))) ^ 2
-        ≤ 2 * (logit u / (2 * ν ^ 2 * u * (1 - u))) ^ 2
-          + 2 * ((1 - 2 * u) / (2 * u * (1 - u))) ^ 2 := by
-      have h1 : (-(logit u) / (2 * ν ^ 2 * u * (1 - u)) - (1 - 2 * u) / (2 * u * (1 - u))) ^ 2
-          = (logit u / (2 * ν ^ 2 * u * (1 - u)) + (1 - 2 * u) / (2 * u * (1 - u))) ^ 2 := by ring
-      rw [h1]
-      nlinarith [sq_nonneg (logit u / (2 * ν ^ 2 * u * (1 - u))
-        - (1 - 2 * u) / (2 * u * (1 - u)))]
-    have hA : (logit u / (2 * ν ^ 2 * u * (1 - u))) ^ 2
-        = ((logit u / ν) ^ 2 / ν ^ 2) * (1 / (u * (1 - u))) ^ 2 / 4 := by
-      field_simp [hν0.ne', (by linarith : u * (1 - u) ≠ 0)]; ring
-    have hB : ((1 - 2 * u) / (2 * u * (1 - u))) ^ 2
-        = (1 - 2 * u) ^ 2 * (1 / (u * (1 - u))) ^ 2 / 4 := by
-      field_simp [(by linarith : u * (1 - u) ≠ 0)]; ring
-    have hinv2 : (1 / (u * (1 - u))) ^ 2 ≤ 324 := by
-      have h0 : 0 ≤ 1 / (u * (1 - u)) := by positivity
-      nlinarith
-    have h12u2 : (1 - 2 * u) ^ 2 ≤ 1 := by
-      rw [← sq_abs]; nlinarith [abs_nonneg (1 - 2 * u)]
-    have hcoef : 2 * (logit u / (2 * ν ^ 2 * u * (1 - u))) ^ 2
-          + 2 * ((1 - 2 * u) / (2 * u * (1 - u))) ^ 2
-        ≤ 162 * ((logit u / ν) ^ 2 / ν ^ 2 + 1) := by
-      rw [hA, hB]
-      nlinarith [sq_nonneg (logit u / ν), pow_pos hν0 2,
-        div_nonneg (sq_nonneg (logit u / ν)) (pow_pos hν0 2).le]
-    exact mul_le_mul_of_nonneg_right (hsq_sum.trans hcoef) (gaugeLogitNormalPDF_nonneg hν0 u)
-  have hfish_int : ∫⁻ u, ENNReal.ofReal (((logit u / ν) ^ 2 / ν ^ 2 + 1)
-        * gaugeLogitNormalPDF ν u) ∂volume
-      ≤ ENNReal.ofReal (17 / ν ^ 2) := by
-    let ψ : ℝ → ℝ≥0∞ := fun u => ENNReal.ofReal ((logit u / ν) ^ 2 / ν ^ 2 + 1)
-    have hψ_m : Measurable ψ :=
-      (((measurable_logit.div_const ν).pow_const 2).div_const (ν ^ 2) |>.add
-        measurable_const).ennreal_ofReal
-    have hrew : (fun u => ENNReal.ofReal (((logit u / ν) ^ 2 / ν ^ 2 + 1)
-          * gaugeLogitNormalPDF ν u))
-        = fun u => ENNReal.ofReal (gaugeLogitNormalPDF ν u) * ψ u := by
-      funext u
-      rw [mul_comm, ENNReal.ofReal_mul (gaugeLogitNormalPDF_nonneg hν0 u)]
-    rw [hrew]
-    have hwd := lintegral_withDensity_eq_lintegral_mul volume
-      (measurable_gaugeLogitNormalPDF ν).ennreal_ofReal hψ_m
-    change ∫⁻ u, (ENNReal.ofReal ∘ gaugeLogitNormalPDF ν) u * ψ u ∂volume ≤ _
-    have hsig_m : Measurable fun g : ℝ => sigmoid (ν * g) :=
-      continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id)
-    rw [show (∫⁻ u, (ENNReal.ofReal ∘ gaugeLogitNormalPDF ν) u * ψ u ∂volume)
-        = ∫⁻ u, ψ u ∂volume.withDensity (fun s => ENNReal.ofReal (gaugeLogitNormalPDF ν s)) from
-      hwd.symm, ← map_sigmoid_gauss_gauge hν0, lintegral_map hψ_m hsig_m]
-    have hsimp : (fun g : ℝ => ψ (sigmoid (ν * g)))
-        = fun g : ℝ => ENNReal.ofReal (ν ^ 2)⁻¹ * ENNReal.ofReal (g ^ 2) + 1 := by
-      funext g
-      dsimp only [ψ]
-      rw [logit_sigmoid, mul_div_cancel_left₀ g hν0.ne', div_eq_mul_inv, mul_comm,
-        ENNReal.ofReal_add (by positivity) zero_le_one, ENNReal.ofReal_one,
-        ENNReal.ofReal_mul (by positivity)]
-    have hsq_m : Measurable fun g : ℝ => ENNReal.ofReal (g ^ 2) :=
-      (measurable_id.pow_const 2).ennreal_ofReal
-    rw [hsimp, lintegral_add_right _ measurable_const,
-      lintegral_const_mul _ hsq_m,
-      lintegral_const, measure_univ, one_mul]
-    have hle := add_le_add
-      (mul_le_mul_right lintegral_sq_gaussianReal_le (ENNReal.ofReal (ν ^ 2)⁻¹))
-      (le_refl (1 : ℝ≥0∞))
-    refine hle.trans ?_
-    rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_one,
-      ← ENNReal.ofReal_add (by positivity) zero_le_one]
-    refine ENNReal.ofReal_le_ofReal ?_
-    have hν2 : ν ^ 2 ≤ 1 := by nlinarith
-    have h1 : (1 : ℝ) ≤ 1 / ν ^ 2 := by rw [le_div_iff₀ (pow_pos hν0 2)]; linarith
-    have h2 : (ν ^ 2)⁻¹ * 16 = 16 / ν ^ 2 := by ring
-    have h3 : 16 / ν ^ 2 + 1 / ν ^ 2 = 17 / ν ^ 2 := by ring
-    linarith
-  have hterm2_int : ∫⁻ s, (Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator
-        (fun s => ENNReal.ofReal ((Real.sqrt (gaugeLogitNormalPDF ν s)
-          - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2)) s ∂volume
-      ≤ ENNReal.ofReal ((2754 / ν ^ 2) * b ^ 2) := by
-    let F : ℝ × ℝ → ℝ≥0∞ := fun p =>
-      (Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator (fun s =>
-        (Set.Ioc (0 : ℝ) b).indicator (fun t =>
-          ENNReal.ofReal ((sqrtLogitNormalDeriv ν (s - t)) ^ 2)) p.2) p.1
-    have hF_m : Measurable F := by
-      have hd_m : Measurable (sqrtLogitNormalDeriv ν) := by
-        unfold sqrtLogitNormalDeriv
-        exact ((((measurable_logit.neg).div ((measurable_const.mul measurable_id).mul
-          (measurable_const.sub measurable_id))).sub
-          ((measurable_const.sub (measurable_const.mul measurable_id)).div
-            ((measurable_const.mul measurable_id).mul (measurable_const.sub measurable_id)))).mul
-          ((measurable_gaugeLogitNormalPDF ν).sqrt))
-      have hinner : Measurable fun p : ℝ × ℝ =>
-          (Set.Ioc (0 : ℝ) b).indicator (fun t =>
-            ENNReal.ofReal ((sqrtLogitNormalDeriv ν (p.1 - t)) ^ 2)) p.2 := by
-        have hm1 : Measurable fun p : ℝ × ℝ =>
-            if p.2 ∈ Set.Ioc (0 : ℝ) b then
-              ENNReal.ofReal ((sqrtLogitNormalDeriv ν (p.1 - p.2)) ^ 2) else 0 :=
-          Measurable.ite (measurableSet_Ioc.preimage measurable_snd)
-            ((hd_m.comp (measurable_fst.sub measurable_snd)).pow_const 2).ennreal_ofReal
-            measurable_const
-        have heq : (fun p : ℝ × ℝ => (Set.Ioc (0 : ℝ) b).indicator (fun t =>
-              ENNReal.ofReal ((sqrtLogitNormalDeriv ν (p.1 - t)) ^ 2)) p.2)
-            = fun p => if p.2 ∈ Set.Ioc (0 : ℝ) b then
-                ENNReal.ofReal ((sqrtLogitNormalDeriv ν (p.1 - p.2)) ^ 2) else 0 := by
-          funext p; by_cases ht : p.2 ∈ Set.Ioc (0 : ℝ) b <;> simp [ht]
-        rw [heq]; exact hm1
-      have heqF : F = (Prod.fst ⁻¹' Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator
-          (fun p : ℝ × ℝ => (Set.Ioc (0 : ℝ) b).indicator (fun t =>
-            ENNReal.ofReal ((sqrtLogitNormalDeriv ν (p.1 - t)) ^ 2)) p.2) := by
-        funext p
-        by_cases hs : p.1 ∈ Set.Icc (1 / 8 + b) (7 / 8 + b)
-        · rw [Set.indicator_of_mem (show p ∈ Prod.fst ⁻¹' Set.Icc (1 / 8 + b) (7 / 8 + b) from hs)]
-          dsimp only [F]; rw [Set.indicator_of_mem hs]
-        · rw [Set.indicator_of_notMem
-            (show p ∉ Prod.fst ⁻¹' Set.Icc (1 / 8 + b) (7 / 8 + b) from hs)]
-          dsimp only [F]; rw [Set.indicator_of_notMem hs]
-      rw [heqF]
-      exact hinner.indicator (measurableSet_Icc.preimage measurable_fst)
-    have hstep : ∫⁻ s, (Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator
-          (fun s => ENNReal.ofReal ((Real.sqrt (gaugeLogitNormalPDF ν s)
-            - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2)) s ∂volume
-        ≤ ENNReal.ofReal b * ∫⁻ s, (∫⁻ t, F (s, t) ∂volume) ∂volume := by
-      rw [← lintegral_const_mul _ hF_m.lintegral_prod_right']
-      refine lintegral_mono fun s => ?_
-      by_cases hs : s ∈ Set.Icc (1 / 8 + b) (7 / 8 + b)
-      · rw [Set.indicator_of_mem hs]
-        have hft := hftc s hs
-        have hio : ∫ t in (0 : ℝ)..b, (sqrtLogitNormalDeriv ν (s - t)) ^ 2
-            = ∫ t in Set.Ioc (0 : ℝ) b, (sqrtLogitNormalDeriv ν (s - t)) ^ 2 :=
-          intervalIntegral.integral_of_le hb0
-        have hg_c : ContinuousOn (fun t => (sqrtLogitNormalDeriv ν (s - t)) ^ 2) (Set.uIcc 0 b) :=
-          ((continuousOn_sqrtLogitNormalDeriv hν0).comp
-            (continuousOn_const.sub continuousOn_id) fun t ht => by
-              rw [Set.uIcc_of_le hb0] at ht
-              show s - t ∈ Set.Ioo (0 : ℝ) 1
-              exact ⟨by linarith [hs.1, ht.2], by linarith [hs.2, ht.1, hb16]⟩).pow 2
-        rw [Set.uIcc_of_le hb0] at hg_c
-        have hint_t : IntegrableOn (fun t => (sqrtLogitNormalDeriv ν (s - t)) ^ 2)
-            (Set.Ioc (0 : ℝ) b) volume :=
-          hg_c.integrableOn_Icc.mono_set Set.Ioc_subset_Icc_self
-        calc ENNReal.ofReal ((Real.sqrt (gaugeLogitNormalPDF ν s)
-                - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2)
-            ≤ ENNReal.ofReal (b * ∫ t in (0 : ℝ)..b, (sqrtLogitNormalDeriv ν (s - t)) ^ 2) :=
-              ENNReal.ofReal_le_ofReal hft
-          _ = ENNReal.ofReal b * ENNReal.ofReal (∫ t in Set.Ioc (0 : ℝ) b,
-                (sqrtLogitNormalDeriv ν (s - t)) ^ 2) := by
-              rw [hio, ENNReal.ofReal_mul hb0]
-          _ = ENNReal.ofReal b * ∫⁻ t in Set.Ioc (0 : ℝ) b,
-                ENNReal.ofReal ((sqrtLogitNormalDeriv ν (s - t)) ^ 2) ∂volume := by
-              rw [ofReal_integral_eq_lintegral_ofReal hint_t
-                (Eventually.of_forall fun _ => sq_nonneg _)]
-          _ = ENNReal.ofReal b * ∫⁻ t, F (s, t) ∂volume := by
-              congr 1
-              rw [← lintegral_indicator measurableSet_Ioc]
-              refine lintegral_congr fun t => ?_
-              simp only [F, Set.indicator_of_mem hs]
-      · rw [Set.indicator_of_notMem hs]; exact zero_le
-    refine hstep.trans ?_
-    rw [lintegral_lintegral_swap hF_m.aemeasurable]
-    have hinner_t : ∀ t : ℝ, ∫⁻ s, F (s, t) ∂volume
-        ≤ (Set.Ioc (0 : ℝ) b).indicator (fun _ => ENNReal.ofReal (2754 / ν ^ 2)) t := fun t => by
-      by_cases ht : t ∈ Set.Ioc (0 : ℝ) b
-      · rw [Set.indicator_of_mem ht]
-        have htr := MeasureTheory.lintegral_add_right_eq_self
-          (μ := volume) (fun s => F (s, t)) t
-        rw [← htr]
-        calc ∫⁻ u, F (u + t, t) ∂volume
-            ≤ ∫⁻ u, ENNReal.ofReal (162 * ((logit u / ν) ^ 2 / ν ^ 2 + 1)
-                * gaugeLogitNormalPDF ν u) ∂volume := by
-              refine lintegral_mono fun u => ?_
-              dsimp only [F]
-              by_cases hu : u + t ∈ Set.Icc (1 / 8 + b) (7 / 8 + b)
-              · rw [Set.indicator_of_mem hu, Set.indicator_of_mem ht, add_sub_cancel_right]
-                exact ENNReal.ofReal_le_ofReal (hderiv_sq_bd u
-                  ⟨by linarith [hu.1, ht.2], by linarith [hu.2, ht.1, hb16]⟩)
-              · rw [Set.indicator_of_notMem hu]; exact zero_le
-          _ = ENNReal.ofReal 162 * ∫⁻ u, ENNReal.ofReal (((logit u / ν) ^ 2 / ν ^ 2 + 1)
-                * gaugeLogitNormalPDF ν u) ∂volume := by
-              have hrew : (fun u => ENNReal.ofReal (162 * ((logit u / ν) ^ 2 / ν ^ 2 + 1)
-                    * gaugeLogitNormalPDF ν u))
-                  = fun u => ENNReal.ofReal 162 * ENNReal.ofReal (((logit u / ν) ^ 2 / ν ^ 2 + 1)
-                    * gaugeLogitNormalPDF ν u) := by
-                funext u; rw [mul_assoc, ENNReal.ofReal_mul (by norm_num)]
-              have hm_fish : Measurable fun u : ℝ => ENNReal.ofReal
-                  (((logit u / ν) ^ 2 / ν ^ 2 + 1) * gaugeLogitNormalPDF ν u) :=
-                ((((measurable_logit.div_const ν).pow_const 2).div_const (ν ^ 2) |>.add
-                  measurable_const).mul (measurable_gaugeLogitNormalPDF ν)).ennreal_ofReal
-              rw [hrew, lintegral_const_mul _ hm_fish]
-          _ ≤ ENNReal.ofReal 162 * ENNReal.ofReal (17 / ν ^ 2) := mul_le_mul_right hfish_int _
-          _ = ENNReal.ofReal (2754 / ν ^ 2) := by
-              rw [← ENNReal.ofReal_mul (by norm_num)]; congr 1; ring
-      · rw [Set.indicator_of_notMem ht]
-        have hzero : ∀ s, F (s, t) = 0 := fun s => by
-          dsimp only [F]
-          by_cases hs : s ∈ Set.Icc (1 / 8 + b) (7 / 8 + b)
-          · rw [Set.indicator_of_mem hs, Set.indicator_of_notMem ht]
-          · rw [Set.indicator_of_notMem hs]
-        simp [hzero]
-    calc ENNReal.ofReal b * ∫⁻ t, (∫⁻ s, F (s, t) ∂volume) ∂volume
-        ≤ ENNReal.ofReal b * ∫⁻ t, (Set.Ioc (0 : ℝ) b).indicator
-            (fun _ => ENNReal.ofReal (2754 / ν ^ 2)) t ∂volume :=
-          mul_le_mul_right (lintegral_mono hinner_t) _
-      _ = ENNReal.ofReal b * (ENNReal.ofReal (2754 / ν ^ 2) * ENNReal.ofReal b) := by
-          rw [lintegral_indicator measurableSet_Ioc, setLIntegral_const, Real.volume_Ioc, sub_zero]
-      _ = ENNReal.ofReal ((2754 / ν ^ 2) * b ^ 2) := by
-          rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul hb0]
-          congr 1; ring
+      simpa [neg_sq] using hnn (-a) hb0
+  intro b hb0
+  rcases hb0.eq_or_lt with rfl | hb_pos
+  · simp
+  -- Pointwise bound via interior FTC + Cauchy–Schwarz + letting `ε → 0⁺`.
+  have hpt_s : ∀ s : ℝ, ENNReal.ofReal ((h s - h (s - b)) ^ 2)
+      ≤ ENNReal.ofReal b * ∫⁻ t in Set.Ioo (0 : ℝ) b, ENNReal.ofReal ((h' (s - t)) ^ 2) ∂volume :=
+    fun s => by
+      have hchg : ∫⁻ u in Set.Ioo (s - b) s, ENNReal.ofReal ((h' u) ^ 2) ∂volume
+          = ∫⁻ t in Set.Ioo (0 : ℝ) b, ENNReal.ofReal ((h' (s - t)) ^ 2) ∂volume := by
+        have hm2 : Measurable fun u : ℝ => ENNReal.ofReal ((h' u) ^ 2) :=
+          (hm_h'.pow_const 2).ennreal_ofReal
+        have hsub_m : Measurable fun t : ℝ => s - t := measurable_const.sub measurable_id
+        calc ∫⁻ u in Set.Ioo (s - b) s, ENNReal.ofReal ((h' u) ^ 2) ∂volume
+            = ∫⁻ u, (Set.Ioo (s - b) s).indicator (fun u => ENNReal.ofReal ((h' u) ^ 2)) u
+                ∂volume := (lintegral_indicator measurableSet_Ioo _).symm
+          _ = ∫⁻ u, (Set.Ioo (s - b) s).indicator (fun u => ENNReal.ofReal ((h' u) ^ 2)) u
+                ∂volume.map (fun t : ℝ => s - t) := by
+                rw [(Measure.measurePreserving_sub_left (volume : Measure ℝ) s).map_eq]
+          _ = ∫⁻ t, (Set.Ioo (s - b) s).indicator (fun u => ENNReal.ofReal ((h' u) ^ 2)) (s - t)
+                ∂volume := lintegral_map (hm2.indicator measurableSet_Ioo) hsub_m
+          _ = ∫⁻ t, (Set.Ioo (0 : ℝ) b).indicator (fun t => ENNReal.ofReal ((h' (s - t)) ^ 2)) t
+                ∂volume := by
+                refine lintegral_congr fun t => ?_
+                have hiff : s - t ∈ Set.Ioo (s - b) s ↔ t ∈ Set.Ioo (0 : ℝ) b := by
+                  simp only [Set.mem_Ioo]
+                  constructor <;> intro ⟨h1, h2⟩ <;> constructor <;> linarith
+                by_cases ht : t ∈ Set.Ioo (0 : ℝ) b
+                · rw [Set.indicator_of_mem (hiff.mpr ht), Set.indicator_of_mem ht]
+                · rw [Set.indicator_of_notMem (mt hiff.mp ht), Set.indicator_of_notMem ht]
+          _ = ∫⁻ t in Set.Ioo (0 : ℝ) b, ENNReal.ofReal ((h' (s - t)) ^ 2) ∂volume :=
+                lintegral_indicator measurableSet_Ioo _
+      rw [← hchg]
+      set p : ℝ := max 0 (s - b)
+      set q : ℝ := min 1 s
+      rcases le_or_gt q p with hqp | hqp
+      · have hzero : h s = 0 ∧ h (s - b) = 0 := by
+          have hcases : (1 : ℝ) ≤ s - b ∨ s ≤ 0 := by
+            rcases le_total 1 s with h1s | h1s <;> rcases le_total 0 (s - b) with h0sb | h0sb
+            · simp only [q, p, min_eq_left h1s, max_eq_right h0sb] at hqp; exact Or.inl hqp
+            · simp only [q, p, min_eq_left h1s, max_eq_left h0sb] at hqp; linarith
+            · simp only [q, p, min_eq_right h1s, max_eq_right h0sb] at hqp; linarith
+            · simp only [q, p, min_eq_right h1s, max_eq_left h0sb] at hqp; exact Or.inr hqp
+          rcases hcases with h1 | h0
+          · exact ⟨by
+                dsimp only [h]
+                rw [gaugeLogitNormalPDF_eq_zero (fun hx => by linarith [hx.2]), Real.sqrt_zero],
+              by
+                dsimp only [h]
+                rw [gaugeLogitNormalPDF_eq_zero (fun hx => by linarith [hx.2]), Real.sqrt_zero]⟩
+          · exact ⟨by
+                dsimp only [h]
+                rw [gaugeLogitNormalPDF_eq_zero (fun hx => by linarith [hx.1]), Real.sqrt_zero],
+              by
+                dsimp only [h]
+                rw [gaugeLogitNormalPDF_eq_zero (fun hx => by linarith [hx.1]), Real.sqrt_zero]⟩
+        rw [hzero.1, hzero.2, sub_self, zero_pow two_ne_zero, ENNReal.ofReal_zero]
+        exact zero_le
+      · have hhs : h s = h q := by
+          rcases le_total s 1 with hs1 | hs1
+          · rw [show q = s from min_eq_right hs1]
+          · rw [show q = 1 from min_eq_left hs1]
+            dsimp only [h]
+            rw [gaugeLogitNormalPDF_eq_zero (fun hx => by linarith [hx.2]),
+              gaugeLogitNormalPDF_eq_zero (fun hx => lt_irrefl 1 hx.2)]
+        have hhsb : h (s - b) = h p := by
+          rcases le_total 0 (s - b) with hsb0 | hsb0
+          · rw [show p = s - b from max_eq_right hsb0]
+          · rw [show p = 0 from max_eq_left hsb0]
+            dsimp only [h]
+            rw [gaugeLogitNormalPDF_eq_zero (fun hx => by linarith [hx.1]),
+              gaugeLogitNormalPDF_eq_zero (fun hx => lt_irrefl 0 hx.1)]
+        have hp0 : 0 ≤ p := le_max_left _ _
+        have hpsb : s - b ≤ p := le_max_right _ _
+        have hq1 : q ≤ 1 := min_le_left _ _
+        have hqs : q ≤ s := min_le_right _ _
+        have hstep_n : ∀ n : ℕ,
+            let ε := (q - p) / ((n : ℝ) + 3)
+            ENNReal.ofReal ((h (q - ε) - h (p + ε)) ^ 2)
+              ≤ ENNReal.ofReal b * ∫⁻ u in Set.Ioo (s - b) s,
+                  ENNReal.ofReal ((h' u) ^ 2) ∂volume := fun n => by
+          intro ε
+          have hε_pos : 0 < ε := div_pos (sub_pos.mpr hqp) (by positivity)
+          have h2ε : 2 * ε < q - p := by
+            dsimp only [ε]
+            rw [mul_div_assoc', div_lt_iff₀ (by positivity)]
+            have hqp_pos : 0 < q - p := sub_pos.mpr hqp
+            nlinarith
+          let a' : ℝ := p + ε
+          let b' : ℝ := q - ε
+          let L : ℝ := b' - a'
+          have hL_pos : 0 < L := by dsimp only [L, a', b']; linarith
+          have hL_le : L ≤ b := by dsimp only [L, a', b']; linarith
+          have hsub_ioo : ∀ u ∈ Set.uIcc a' b', u ∈ Set.Ioo (0 : ℝ) 1 := fun u hu => by
+            rw [Set.uIcc_of_le (by linarith : a' ≤ b')] at hu
+            exact ⟨by linarith [hu.1], by linarith [hu.2]⟩
+          have hderiv_c : ContinuousOn (sqrtLogitNormalDeriv ν) (Set.uIcc a' b') :=
+            (continuousOn_sqrtLogitNormalDeriv hν0).mono hsub_ioo
+          have hftc1 : ∫ u in a'..b', sqrtLogitNormalDeriv ν u = h b' - h a' :=
+            intervalIntegral.integral_eq_sub_of_hasDerivAt
+              (fun u hu => hasDerivAt_sqrt_gaugeLogitNormalPDF hν0 (hsub_ioo u hu))
+              hderiv_c.intervalIntegrable
+          have hchg_L : ∫ t in (0 : ℝ)..L, sqrtLogitNormalDeriv ν (a' + t)
+              = ∫ u in a'..b', sqrtLogitNormalDeriv ν u := by
+            have hab' : a' + L = b' := by dsimp only [L]; ring
+            have h1 := intervalIntegral.integral_comp_add_left
+              (f := sqrtLogitNormalDeriv ν) (a := (0 : ℝ)) (b := L) a'
+            rw [add_zero, hab'] at h1
+            exact h1
+          have hg_c : ContinuousOn (fun t => sqrtLogitNormalDeriv ν (a' + t)) (Set.uIcc 0 L) :=
+            (continuousOn_sqrtLogitNormalDeriv hν0).comp
+              (continuousOn_const.add continuousOn_id) fun t ht => by
+                rw [Set.uIcc_of_le hL_pos.le] at ht
+                exact ⟨by linarith [ht.1], by linarith [ht.2]⟩
+          have hcs : (h b' - h a') ^ 2
+              ≤ L * ∫ u in a'..b', (sqrtLogitNormalDeriv ν u) ^ 2 := by
+            rw [← hftc1, ← hchg_L]
+            have hcs1 := sq_intervalIntegral_le hL_pos.le hg_c
+            have hchg2 := intervalIntegral.integral_comp_add_left
+              (f := fun u => (sqrtLogitNormalDeriv ν u) ^ 2) (a := (0 : ℝ)) (b := L) a'
+            have hab' : a' + L = b' := by dsimp only [L]; ring
+            rw [add_zero, hab'] at hchg2
+            exact hcs1.trans_eq (congrArg (L * ·) hchg2)
+          have hab_le : a' ≤ b' := by linarith
+          have hio_eq : ∫ u in a'..b', (sqrtLogitNormalDeriv ν u) ^ 2
+              = ∫ u in Set.Ioc a' b', (sqrtLogitNormalDeriv ν u) ^ 2 :=
+            intervalIntegral.integral_of_le hab_le
+          have hint_ab : IntegrableOn (fun u => (sqrtLogitNormalDeriv ν u) ^ 2)
+              (Set.Ioc a' b') volume := by
+            have hcc := (hderiv_c.pow 2)
+            rw [Set.uIcc_of_le hab_le] at hcc
+            exact hcc.integrableOn_Icc.mono_set Set.Ioc_subset_Icc_self
+          have hsub_s : Set.Ioc a' b' ⊆ Set.Ioo (s - b) s := fun u hu =>
+            ⟨by linarith [hu.1], by linarith [hu.2]⟩
+          calc ENNReal.ofReal ((h b' - h a') ^ 2)
+              ≤ ENNReal.ofReal (L * ∫ u in a'..b', (sqrtLogitNormalDeriv ν u) ^ 2) :=
+                ENNReal.ofReal_le_ofReal hcs
+            _ = ENNReal.ofReal L * ∫⁻ u in Set.Ioc a' b',
+                  ENNReal.ofReal ((sqrtLogitNormalDeriv ν u) ^ 2) ∂volume := by
+                rw [hio_eq, ENNReal.ofReal_mul hL_pos.le,
+                  ofReal_integral_eq_lintegral_ofReal hint_ab
+                    (Eventually.of_forall fun _ => sq_nonneg _)]
+            _ = ENNReal.ofReal L * ∫⁻ u in Set.Ioc a' b',
+                  ENNReal.ofReal ((h' u) ^ 2) ∂volume := by
+                congr 1
+                refine setLIntegral_congr_fun measurableSet_Ioc fun u hu => ?_
+                have hu_ioo : u ∈ Set.Ioo (0 : ℝ) 1 := ⟨by linarith [hu.1], by linarith [hu.2]⟩
+                dsimp only [h', sqrtLogitNormalDerivZero]
+                rw [ite_eq_left hu_ioo]
+            _ ≤ ENNReal.ofReal b * ∫⁻ u in Set.Ioo (s - b) s,
+                  ENNReal.ofReal ((h' u) ^ 2) ∂volume :=
+                mul_le_mul' (ENNReal.ofReal_le_ofReal hL_le) (lintegral_mono_set hsub_s)
+        have hε_tend : Tendsto (fun n : ℕ => (q - p) / ((n : ℝ) + 3)) atTop (𝓝 0) := by
+          have hden : Tendsto (fun n : ℕ => (n : ℝ) + 3) atTop atTop :=
+            tendsto_natCast_atTop_atTop.atTop_add tendsto_const_nhds
+          simpa [div_eq_mul_inv] using (tendsto_inv_atTop_zero.comp hden).const_mul (q - p)
+        have hq_tend : Tendsto (fun n : ℕ => q - (q - p) / ((n : ℝ) + 3)) atTop (𝓝 q) := by
+          simpa using tendsto_const_nhds.sub hε_tend
+        have hp_tend : Tendsto (fun n : ℕ => p + (q - p) / ((n : ℝ) + 3)) atTop (𝓝 p) := by
+          simpa using tendsto_const_nhds.add hε_tend
+        have hlhs_tend : Tendsto (fun n : ℕ => ENNReal.ofReal
+              ((h (q - (q - p) / ((n : ℝ) + 3)) - h (p + (q - p) / ((n : ℝ) + 3))) ^ 2))
+            atTop (𝓝 (ENNReal.ofReal ((h q - h p) ^ 2))) :=
+          ENNReal.continuous_ofReal.continuousAt.tendsto.comp
+            (((hcont.continuousAt.tendsto.comp hq_tend).sub
+              (hcont.continuousAt.tendsto.comp hp_tend)).pow 2)
+        rw [hhs, hhsb]
+        exact le_of_tendsto hlhs_tend (Eventually.of_forall hstep_n)
+  -- Integrate over `s ∈ ℝ`, swap via Tonelli, and apply `lintegral_sq_sqrtLogitNormalDerivZero_le`.
+  let F : ℝ × ℝ → ℝ≥0∞ := fun p =>
+    (Set.Ioo (0 : ℝ) b).indicator (fun t => ENNReal.ofReal ((h' (p.1 - t)) ^ 2)) p.2
+  have hF_m : Measurable F := by
+    have hm1 : Measurable fun p : ℝ × ℝ =>
+        if p.2 ∈ Set.Ioo (0 : ℝ) b then ENNReal.ofReal ((h' (p.1 - p.2)) ^ 2) else 0 :=
+      Measurable.ite (measurableSet_Ioo.preimage measurable_snd)
+        ((hm_h'.comp (measurable_fst.sub measurable_snd)).pow_const 2).ennreal_ofReal
+        measurable_const
+    have heq : F = fun p : ℝ × ℝ =>
+        if p.2 ∈ Set.Ioo (0 : ℝ) b then ENNReal.ofReal ((h' (p.1 - p.2)) ^ 2) else 0 := by
+      funext p; dsimp only [F]
+      by_cases ht : p.2 ∈ Set.Ioo (0 : ℝ) b <;> simp [ht]
+    rw [heq]; exact hm1
+  have hF_inner : ∀ s : ℝ, ∫⁻ t in Set.Ioo (0 : ℝ) b, ENNReal.ofReal ((h' (s - t)) ^ 2) ∂volume
+      = ∫⁻ t, F (s, t) ∂volume := fun s => (lintegral_indicator measurableSet_Ioo _).symm
+  have hfish := lintegral_sq_sqrtLogitNormalDerivZero_le hν0 hν1
   calc ∫⁻ s, ENNReal.ofReal ((h s - h (s - b)) ^ 2) ∂volume
-      ≤ ∫⁻ s, (ENNReal.ofReal (128 * b ^ 2 * gaugeLogitNormalPDF ν s)
-          + ENNReal.ofReal 2 * (Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator
-            (fun s => ENNReal.ofReal ((Real.sqrt (gaugeLogitNormalPDF ν s)
-              - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2)) s) ∂volume := by
+      ≤ ∫⁻ s, ENNReal.ofReal b * ∫⁻ t, F (s, t) ∂volume ∂volume := by
         refine lintegral_mono fun s => ?_
-        refine (ENNReal.ofReal_le_ofReal (hsplit_pt s)).trans ?_
-        rw [ENNReal.ofReal_add (mul_nonneg (by positivity) (gaugeLogitNormalPDF_nonneg hν0 s))
-          (mul_nonneg (by norm_num) (Set.indicator_nonneg (fun _ _ => sq_nonneg _) s))]
-        refine add_le_add le_rfl ?_
-        by_cases hs : s ∈ Set.Icc (1 / 8 + b) (7 / 8 + b)
-        · rw [Set.indicator_of_mem hs, Set.indicator_of_mem hs, ENNReal.ofReal_mul (by norm_num)]
-        · rw [Set.indicator_of_notMem hs, Set.indicator_of_notMem hs, mul_zero, mul_zero,
-            ENNReal.ofReal_zero]
-    _ = (∫⁻ s, ENNReal.ofReal (128 * b ^ 2 * gaugeLogitNormalPDF ν s) ∂volume)
-          + ENNReal.ofReal 2 * ∫⁻ s, (Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator
-              (fun s => ENNReal.ofReal ((Real.sqrt (gaugeLogitNormalPDF ν s)
-                - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2)) s ∂volume := by
-        have hm1 : Measurable fun s : ℝ => ENNReal.ofReal (128 * b ^ 2 * gaugeLogitNormalPDF ν s) :=
-          (measurable_const.mul (measurable_gaugeLogitNormalPDF ν)).ennreal_ofReal
-        have hm2 : Measurable fun s : ℝ => (Set.Icc (1 / 8 + b) (7 / 8 + b)).indicator
-            (fun s => ENNReal.ofReal ((Real.sqrt (gaugeLogitNormalPDF ν s)
-              - Real.sqrt (gaugeLogitNormalPDF ν (s - b))) ^ 2)) s :=
-          ((((measurable_gaugeLogitNormalPDF ν).sqrt.sub
-            ((measurable_gaugeLogitNormalPDF ν).comp
-              (measurable_id.sub measurable_const)).sqrt).pow_const 2).ennreal_ofReal).indicator
-            measurableSet_Icc
-        rw [lintegral_add_left hm1, lintegral_const_mul _ hm2]
-    _ ≤ ENNReal.ofReal ((128 / ν ^ 2) * b ^ 2)
-          + ENNReal.ofReal 2 * ENNReal.ofReal ((2754 / ν ^ 2) * b ^ 2) :=
-        add_le_add hterm1_int (mul_le_mul_right hterm2_int _)
-    _ = ENNReal.ofReal ((5636 / ν ^ 2) * b ^ 2) := by
-        rw [← ENNReal.ofReal_mul (by norm_num),
-          ← ENNReal.ofReal_add (by positivity) (by positivity)]
+        rw [← hF_inner s]; exact hpt_s s
+    _ = ENNReal.ofReal b * ∫⁻ s, (∫⁻ t, F (s, t) ∂volume) ∂volume :=
+        lintegral_const_mul _ hF_m.lintegral_prod_right'
+    _ = ENNReal.ofReal b * ∫⁻ t, (∫⁻ s, F (s, t) ∂volume) ∂volume := by
+        rw [lintegral_lintegral_swap hF_m.aemeasurable]
+    _ ≤ ENNReal.ofReal b * ∫⁻ t, (Set.Ioo (0 : ℝ) b).indicator
+          (fun _ => ENNReal.ofReal (72 / ν ^ 2)) t ∂volume := by
+        refine mul_le_mul_right (lintegral_mono fun t => ?_) _
+        by_cases ht : t ∈ Set.Ioo (0 : ℝ) b
+        · rw [Set.indicator_of_mem ht]
+          have hrew : (fun s : ℝ => F (s, t)) = fun s => ENNReal.ofReal ((h' (s - t)) ^ 2) :=
+            funext fun s => by dsimp only [F]; rw [Set.indicator_of_mem ht]
+          rw [hrew]
+          have htr := MeasureTheory.lintegral_add_right_eq_self
+            (μ := volume) (fun u => ENNReal.ofReal ((h' u) ^ 2)) (-t)
+          simpa [sub_eq_add_neg] using htr.le.trans hfish
+        · rw [Set.indicator_of_notMem ht]
+          have hzero : ∀ s, F (s, t) = 0 := fun s => by
+            dsimp only [F]; rw [Set.indicator_of_notMem ht]
+          simp [hzero]
+    _ = ENNReal.ofReal b * (ENNReal.ofReal (72 / ν ^ 2) * ENNReal.ofReal b) := by
+        rw [lintegral_indicator measurableSet_Ioo, setLIntegral_const, Real.volume_Ioo, sub_zero]
+    _ = ENNReal.ofReal ((72 / ν ^ 2) * b ^ 2) := by
+        rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul hb_pos.le]
         congr 1; ring
 
 /-- Real-valued version of `splitRN1D` for Hellinger affinity computations. -/
@@ -6491,70 +6607,43 @@ theorem ofReal_splitRN1DReal (ν a g : ℝ) :
   unfold splitRN1DReal splitRN1D; dsimp only
   split_ifs <;> simp
 
-/-- **1D Logit-Normal trapezoid Hellinger affinity lower bound:** for `0 < ν < 1` and `|a| ≤ 1/16`,
-`E[trap(s) * trap(s - a) * √(splitRN1DReal ν (-a) g)]` is at least
-`splitCutoffMean1D ν * (1 - (8454 / ν^2) * a^2)`. -/
-theorem split1D_affinity_ge {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) (ha : |a| ≤ 1 / 16) :
-    ENNReal.ofReal (splitCutoffMean1D ν * max 0 (1 - (8454 / ν ^ 2) * a ^ 2))
-      ≤ ∫⁻ g, ENNReal.ofReal (trapezoid1D (sigmoid (ν * g)) * trapezoid1D (sigmoid (ν * g) - a)
-          * Real.sqrt (splitRN1DReal ν (-a) g)) ∂gaussianReal 0 1 := by
-  let h : ℝ → ℝ := fun s => trapezoid1D s * Real.sqrt (gaugeLogitNormalPDF ν s)
-  have hm_h : Measurable h := continuous_trapezoid1D.measurable.mul
-    (measurable_gaugeLogitNormalPDF ν).sqrt
-  have hm_cut : Measurable fun g : ℝ => splitCutoff1D (sigmoid (ν * g)) :=
-    continuous_splitCutoff1D.measurable.comp
-      (continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id))
-  have hint_cut : Integrable (fun g : ℝ => splitCutoff1D (sigmoid (ν * g))) (gaussianReal 0 1) :=
-    Integrable.of_bound hm_cut.aestronglyMeasurable 1 (Eventually.of_forall fun g => by
-      rw [Real.norm_of_nonneg (splitCutoff1D_nonneg _)]; exact splitCutoff1D_le_one _)
-  have hmean_eq : ∫⁻ s, ENNReal.ofReal ((h s) ^ 2) ∂volume
-      = ENNReal.ofReal (splitCutoffMean1D ν) := by
-    have hrew : (fun s : ℝ => ENNReal.ofReal ((h s) ^ 2))
-        = fun s => ENNReal.ofReal (gaugeLogitNormalPDF ν s) * ENNReal.ofReal (splitCutoff1D s) := by
-      funext s
-      dsimp only [h, splitCutoff1D]
-      rw [mul_pow, Real.sq_sqrt (gaugeLogitNormalPDF_nonneg hν0 s), mul_comm,
-        ENNReal.ofReal_mul (gaugeLogitNormalPDF_nonneg hν0 s)]
-    rw [hrew]
-    have hwd := lintegral_withDensity_eq_lintegral_mul volume
-      (measurable_gaugeLogitNormalPDF ν).ennreal_ofReal
-      continuous_splitCutoff1D.measurable.ennreal_ofReal
-    change ∫⁻ s, (ENNReal.ofReal ∘ gaugeLogitNormalPDF ν) s
-        * ENNReal.ofReal (splitCutoff1D s) ∂volume = _
+/-- **Exact 1D Logit-Normal Hellinger affinity lower bound (no cutoff, all `a : ℝ`):**
+for `0 < ν < 1` and ALL `a : ℝ`,
+`max 0 (1 - (36 / ν^2) * a^2) ≤ E[√(splitRN1DReal ν (-a) g)]`. -/
+theorem split1D_affinity_ge {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
+    ENNReal.ofReal (max 0 (1 - (36 / ν ^ 2) * a ^ 2))
+      ≤ ∫⁻ g, ENNReal.ofReal (Real.sqrt (splitRN1DReal ν (-a) g)) ∂gaussianReal 0 1 := by
+  let h : ℝ → ℝ := fun s => Real.sqrt (gaugeLogitNormalPDF ν s)
+  have hm_h : Measurable h := (measurable_gaugeLogitNormalPDF ν).sqrt
+  have hpdf_int : ∫⁻ s, ENNReal.ofReal (gaugeLogitNormalPDF ν s) ∂volume = 1 := by
     have hsig_m : Measurable fun g : ℝ => sigmoid (ν * g) :=
       continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id)
-    rw [show (∫⁻ s, (ENNReal.ofReal ∘ gaugeLogitNormalPDF ν) s
-          * ENNReal.ofReal (splitCutoff1D s) ∂volume)
-        = ∫⁻ s, ENNReal.ofReal (splitCutoff1D s)
-            ∂volume.withDensity (fun s => ENNReal.ofReal (gaugeLogitNormalPDF ν s)) from hwd.symm,
-      ← map_sigmoid_gauss_gauge hν0,
-      lintegral_map continuous_splitCutoff1D.measurable.ennreal_ofReal hsig_m,
-      ← ofReal_integral_eq_lintegral_ofReal hint_cut
-        (Eventually.of_forall fun _ => splitCutoff1D_nonneg _)]
-    rfl
-  have hmean_shift : ∫⁻ s, ENNReal.ofReal ((h (s - a)) ^ 2) ∂volume
-      = ENNReal.ofReal (splitCutoffMean1D ν) := by
+    have h1 := congrArg (fun μ : Measure ℝ => μ Set.univ) (map_sigmoid_gauss_gauge hν0)
+    rw [Measure.map_apply hsig_m MeasurableSet.univ,
+      Set.preimage_univ, measure_univ, withDensity_apply _ MeasurableSet.univ,
+      Measure.restrict_univ] at h1
+    exact h1.symm
+  have hmean_eq : ∫⁻ s, ENNReal.ofReal ((h s) ^ 2) ∂volume = 1 := by
+    have hrew : (fun s : ℝ => ENNReal.ofReal ((h s) ^ 2))
+        = fun s => ENNReal.ofReal (gaugeLogitNormalPDF ν s) := by
+      funext s; dsimp only [h]; rw [Real.sq_sqrt (gaugeLogitNormalPDF_nonneg hν0 s)]
+    rw [hrew, hpdf_int]
+  have hmean_shift : ∫⁻ s, ENNReal.ofReal ((h (s - a)) ^ 2) ∂volume = 1 := by
     have htr := MeasureTheory.lintegral_add_right_eq_self
       (μ := volume) (fun s => ENNReal.ofReal ((h s) ^ 2)) (-a)
     simpa [sub_eq_add_neg] using htr.trans hmean_eq
-  have haff_eq : ∫⁻ g, ENNReal.ofReal (trapezoid1D (sigmoid (ν * g))
-          * trapezoid1D (sigmoid (ν * g) - a) * Real.sqrt (splitRN1DReal ν (-a) g))
-        ∂gaussianReal 0 1
+  have haff_eq : ∫⁻ g, ENNReal.ofReal (Real.sqrt (splitRN1DReal ν (-a) g)) ∂gaussianReal 0 1
       = ∫⁻ s, ENNReal.ofReal (h s * h (s - a)) ∂volume := by
     let ψ : ℝ → ℝ≥0∞ := fun s =>
-      ENNReal.ofReal (trapezoid1D s * trapezoid1D (s - a)
-        * Real.sqrt (if s - a ∈ Set.Ioo (0 : ℝ) 1 then
-            gaugeLogitNormalPDF ν (s - a) / gaugeLogitNormalPDF ν s else 0))
-    have hψ_m : Measurable ψ := by
-      refine ((continuous_trapezoid1D.measurable.mul
-        (continuous_trapezoid1D.measurable.comp (measurable_id.sub measurable_const))).mul
-        (Measurable.sqrt (Measurable.ite
-          (measurableSet_Ioo.preimage (measurable_id.sub measurable_const))
-          (((measurable_gaugeLogitNormalPDF ν).comp (measurable_id.sub measurable_const)).div
-            (measurable_gaugeLogitNormalPDF ν))
-          measurable_const))).ennreal_ofReal
-    have hcongr : (fun g : ℝ => ENNReal.ofReal (trapezoid1D (sigmoid (ν * g))
-            * trapezoid1D (sigmoid (ν * g) - a) * Real.sqrt (splitRN1DReal ν (-a) g)))
+      ENNReal.ofReal (Real.sqrt (if s - a ∈ Set.Ioo (0 : ℝ) 1 then
+        gaugeLogitNormalPDF ν (s - a) / gaugeLogitNormalPDF ν s else 0))
+    have hψ_m : Measurable ψ :=
+      (Measurable.sqrt (Measurable.ite
+        (measurableSet_Ioo.preimage (measurable_id.sub measurable_const))
+        (((measurable_gaugeLogitNormalPDF ν).comp (measurable_id.sub measurable_const)).div
+          (measurable_gaugeLogitNormalPDF ν))
+        measurable_const)).ennreal_ofReal
+    have hcongr : (fun g : ℝ => ENNReal.ofReal (Real.sqrt (splitRN1DReal ν (-a) g)))
         = fun g => ψ (sigmoid (ν * g)) := by
       funext g; simp only [ψ, splitRN1DReal, sub_eq_add_neg]
     have hsig_m : Measurable fun g : ℝ => sigmoid (ν * g) :=
@@ -6578,67 +6667,54 @@ theorem split1D_affinity_ge {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) (ha : |
         have hsq : gaugeLogitNormalPDF ν s = Real.sqrt (gaugeLogitNormalPDF ν s) ^ 2 :=
           (Real.sq_sqrt hfpos.le).symm
         have hne : Real.sqrt (gaugeLogitNormalPDF ν s) ≠ 0 := (Real.sqrt_pos.mpr hfpos).ne'
-        calc gaugeLogitNormalPDF ν s * (trapezoid1D s * trapezoid1D (s - a)
-                * (Real.sqrt (gaugeLogitNormalPDF ν (s - a)) / Real.sqrt (gaugeLogitNormalPDF ν s)))
-            = Real.sqrt (gaugeLogitNormalPDF ν s) ^ 2 * (trapezoid1D s * trapezoid1D (s - a)
+        calc gaugeLogitNormalPDF ν s
+                * (Real.sqrt (gaugeLogitNormalPDF ν (s - a)) / Real.sqrt (gaugeLogitNormalPDF ν s))
+            = Real.sqrt (gaugeLogitNormalPDF ν s) ^ 2
                 * (Real.sqrt (gaugeLogitNormalPDF ν (s - a))
-                  / Real.sqrt (gaugeLogitNormalPDF ν s))) := by rw [← hsq]
-          _ = trapezoid1D s * Real.sqrt (gaugeLogitNormalPDF ν s)
-                * (trapezoid1D (s - a) * Real.sqrt (gaugeLogitNormalPDF ν (s - a))) := by
+                  / Real.sqrt (gaugeLogitNormalPDF ν s)) := by rw [← hsq]
+          _ = Real.sqrt (gaugeLogitNormalPDF ν s) * Real.sqrt (gaugeLogitNormalPDF ν (s - a)) := by
               field_simp [hne]
-      · rw [ite_eq_right hsa, Real.sqrt_zero, mul_zero, mul_zero,
-          gaugeLogitNormalPDF_eq_zero hsa, Real.sqrt_zero, mul_zero, mul_zero]
-    · rw [gaugeLogitNormalPDF_eq_zero hs, zero_mul, Real.sqrt_zero, mul_zero, zero_mul]
+      · rw [ite_eq_right hsa, Real.sqrt_zero, mul_zero,
+          gaugeLogitNormalPDF_eq_zero hsa, Real.sqrt_zero, mul_zero]
+    · rw [gaugeLogitNormalPDF_eq_zero hs, zero_mul, Real.sqrt_zero, zero_mul]
   rw [haff_eq]
   have hid : ∀ s : ℝ, (h s) ^ 2 + (h (s - a)) ^ 2 = 2 * (h s * h (s - a)) + (h s - h (s - a)) ^ 2 :=
     fun s => by ring
-  have hsum_eq : ENNReal.ofReal (2 * splitCutoffMean1D ν)
+  have hsum_eq : ENNReal.ofReal 2
       = ENNReal.ofReal 2 * (∫⁻ s, ENNReal.ofReal (h s * h (s - a)) ∂volume)
         + ∫⁻ s, ENNReal.ofReal ((h s - h (s - a)) ^ 2) ∂volume := by
-    have hL : ENNReal.ofReal (2 * splitCutoffMean1D ν)
+    have hL : ENNReal.ofReal 2
         = (∫⁻ s, ENNReal.ofReal ((h s) ^ 2) ∂volume)
           + ∫⁻ s, ENNReal.ofReal ((h (s - a)) ^ 2) ∂volume := by
-      rw [hmean_eq, hmean_shift, ← ENNReal.ofReal_add
-        (splitCutoffMean1D_pos hν0 hν1).le (splitCutoffMean1D_pos hν0 hν1).le]
-      congr 1; ring
+      rw [hmean_eq, hmean_shift, ← ENNReal.ofReal_one, ← ENNReal.ofReal_add zero_le_one zero_le_one]
+      norm_num
     have hm_prod : Measurable fun s : ℝ => ENNReal.ofReal (h s * h (s - a)) :=
       (hm_h.mul (hm_h.comp (measurable_id.sub measurable_const))).ennreal_ofReal
     have hm_2prod : Measurable fun s : ℝ => ENNReal.ofReal 2 * ENNReal.ofReal (h s * h (s - a)) :=
       measurable_const.mul hm_prod
-    rw [hL, ← lintegral_add_left (hm_h.pow_const 2).ennreal_ofReal,
+    conv_lhs => rw [hL]
+    rw [← lintegral_add_left (hm_h.pow_const 2).ennreal_ofReal,
       ← lintegral_const_mul _ hm_prod, ← lintegral_add_left hm_2prod]
     refine lintegral_congr fun s => ?_
-    have hnn1 : 0 ≤ h s * h (s - a) :=
-      mul_nonneg (mul_nonneg (trapezoid1D_nonneg _) (Real.sqrt_nonneg _))
-        (mul_nonneg (trapezoid1D_nonneg _) (Real.sqrt_nonneg _))
+    have hnn1 : 0 ≤ h s * h (s - a) := mul_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _)
     rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _),
       ← ENNReal.ofReal_mul (by norm_num),
       ← ENNReal.ofReal_add (by positivity) (sq_nonneg _), hid s]
-  have hdiff := lintegral_sq_trapezoid_sqrtPDF_sub_le hν0 hν1 ha
-  rcases le_total (1 - (8454 / ν ^ 2) * a ^ 2) 0 with hneg | hpos
-  · rw [max_eq_left hneg, mul_zero, ENNReal.ofReal_zero]; exact zero_le
+  have hdiff := lintegral_sq_sqrtPDF_sub_le (a := a) hν0 hν1
+  rcases le_total (1 - (36 / ν ^ 2) * a ^ 2) 0 with hneg | hpos
+  · rw [max_eq_left hneg, ENNReal.ofReal_zero]; exact zero_le
   · rw [max_eq_right hpos]
-    have hmean_lb := one_third_le_splitCutoffMean1D hν0 hν1
-    have hmean_pos := splitCutoffMean1D_pos hν0 hν1
-    have hineq : ENNReal.ofReal (2 * (splitCutoffMean1D ν * (1 - (8454 / ν ^ 2) * a ^ 2)))
-          + ENNReal.ofReal ((5636 / ν ^ 2) * a ^ 2)
-        ≤ ENNReal.ofReal (2 * splitCutoffMean1D ν) := by
+    have hineq : ENNReal.ofReal (2 * (1 - (36 / ν ^ 2) * a ^ 2))
+          + ENNReal.ofReal ((72 / ν ^ 2) * a ^ 2)
+        ≤ ENNReal.ofReal 2 := by
       rw [← ENNReal.ofReal_add (by positivity) (by positivity)]
-      refine ENNReal.ofReal_le_ofReal ?_
-      have hterm : (5636 / ν ^ 2) * a ^ 2 ≤ 2 * splitCutoffMean1D ν * ((8454 / ν ^ 2) * a ^ 2) := by
-        have h23 : (2 / 3 : ℝ) ≤ 2 * splitCutoffMean1D ν := by linarith
-        have hpos_a : 0 ≤ (8454 / ν ^ 2) * a ^ 2 := by positivity
-        have hmul := mul_le_mul_of_nonneg_right h23 hpos_a
-        have h5636 : (2 / 3 : ℝ) * ((8454 / ν ^ 2) * a ^ 2) = (5636 / ν ^ 2) * a ^ 2 := by ring
-        linarith
-      linarith
-    have hmul2 : ENNReal.ofReal 2
-          * ENNReal.ofReal (splitCutoffMean1D ν * (1 - (8454 / ν ^ 2) * a ^ 2))
+      exact ENNReal.ofReal_le_ofReal
+        (by linarith [show 2 * (1 - 36 / ν ^ 2 * a ^ 2) + 72 / ν ^ 2 * a ^ 2 = 2 by ring])
+    have hmul2 : ENNReal.ofReal 2 * ENNReal.ofReal (1 - (36 / ν ^ 2) * a ^ 2)
         ≤ ENNReal.ofReal 2 * ∫⁻ s, ENNReal.ofReal (h s * h (s - a)) ∂volume := by
       have hfin : ∫⁻ s, ENNReal.ofReal ((h s - h (s - a)) ^ 2) ∂volume ≠ ⊤ :=
         (hdiff.trans_lt ENNReal.ofReal_lt_top).ne
-      have h1 : ENNReal.ofReal 2
-            * ENNReal.ofReal (splitCutoffMean1D ν * (1 - (8454 / ν ^ 2) * a ^ 2))
+      have h1 : ENNReal.ofReal 2 * ENNReal.ofReal (1 - (36 / ν ^ 2) * a ^ 2)
             + ∫⁻ s, ENNReal.ofReal ((h s - h (s - a)) ^ 2) ∂volume
           ≤ ENNReal.ofReal 2 * ∫⁻ s, ENNReal.ofReal (h s * h (s - a)) ∂volume
             + ∫⁻ s, ENNReal.ofReal ((h s - h (s - a)) ^ 2) ∂volume := by
@@ -6650,44 +6726,35 @@ theorem split1D_affinity_ge {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) (ha : |
 
 /-! ### Part 6.2: Graph-Laplacian information, tensorized affinity, and Le Cam / HCR bounds -/
 
-/-- Product split-cutoff mean `∏_{z : HostPair H} splitCutoffMean1D (edgeSpread θ z) ∈ (0, 1]`. -/
-def splitCutoffMean [Fintype H] [DecidableEq H] (θ : HyperPaths H R) : ℝ :=
-  ∏ z : HostPair H, splitCutoffMean1D (edgeSpread θ z)
+/-- Unit product cutoff factor (`1`, retained for API compatibility after removing the trapezoid
+cutoff from the 1D Logit-Normal Hellinger–Fisher bound). -/
+def splitCutoffMean [Fintype H] [DecidableEq H] (_θ : HyperPaths H R) : ℝ := 1
 
 theorem splitCutoffMean_ge [Fintype H] [DecidableEq H] (θ : HyperPaths H R) :
     (1 / 3 : ℝ) ^ Fintype.card (HostPair H) ≤ splitCutoffMean θ := by
   unfold splitCutoffMean
-  calc (1 / 3 : ℝ) ^ Fintype.card (HostPair H)
-      = ∏ _ : HostPair H, (1 / 3 : ℝ) := by rw [Finset.prod_const, Finset.card_univ]
-    _ ≤ ∏ z : HostPair H, splitCutoffMean1D (edgeSpread θ z) :=
-        real_prod_le_prod Finset.univ (fun _ _ => by norm_num)
-          fun z _ => one_third_le_splitCutoffMean1D (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)
+  exact pow_le_one₀ (by norm_num) (by norm_num)
 
 theorem splitCutoffMean_pos [Fintype H] [DecidableEq H] (θ : HyperPaths H R) :
-    0 < splitCutoffMean θ :=
-  lt_of_lt_of_le (by positivity) (splitCutoffMean_ge θ)
+    0 < splitCutoffMean θ := by
+  unfold splitCutoffMean; norm_num
 
 theorem splitCutoffMean_le_one [Fintype H] [DecidableEq H] (θ : HyperPaths H R) :
-    splitCutoffMean θ ≤ 1 := by
-  unfold splitCutoffMean
-  exact real_prod_le_one Finset.univ (fun z _ => (splitCutoffMean1D_pos (edgeSpread_pos θ z)
-      (edgeSpread_lt_one θ z)).le)
-    fun z _ => splitCutoffMean1D_le_one _
+    splitCutoffMean θ ≤ 1 := le_rfl
 
-theorem splitCutoffMean_static [Fintype H] [DecidableEq H] (θ_s : StaticHyperPaths H R)
-    (θ_d₁ θ_d₂ : DynHyperPaths H R) :
-    splitCutoffMean (assembleHyper θ_s θ_d₁) = splitCutoffMean (assembleHyper θ_s θ_d₂) :=
-  Finset.prod_congr rfl fun z _ => by rw [edgeSpread_static θ_s θ_d₁ θ_d₂ z]
+theorem splitCutoffMean_static [Fintype H] [DecidableEq H] (_θ_s : StaticHyperPaths H R)
+    (_θ_d₁ _θ_d₂ : DynHyperPaths H R) :
+    splitCutoffMean (assembleHyper _θ_s _θ_d₁) = splitCutoffMean (assembleHyper _θ_s _θ_d₂) := rfl
 
 /-- **Graph-Laplacian peer-mesh gauge information functional `I_θ(u) ≥ 0`** for deployment
 `dep : Deployment H R` and host-shift vector `u : H → ℝ` (depends ONLY on static hyperparameters
 `θ_s`, invariant across all dynamic switching/GP/disturbance realizations):
-* Pair-split Graph-Laplacian term: `∑_{z={i,j}} (8454 / (ν_z^2 * baseRtt_z^2)) * (u j - u i)^2`
+* Pair-split Graph-Laplacian term: `∑_{z={i,j}} (36 / (ν_z^2 * baseRtt_z^2)) * (u j - u i)^2`
 * Host clock-offset prior term: `∑_h (exp(2 * maxClockLogRate) / (8 * σ_{off,h}^2)) * (u h)^2`
 * Device startup-stagger prior term: `∑_d (1 / 800) * (u (dep.host d))^2`. -/
 def gaugeLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (u : H → ℝ) : ℝ :=
-  (∑ z : HostPair H, (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
+  (∑ z : HostPair H, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
     + (∑ h : H, (Real.exp (2 * maxClockLogRate) / (8 * (PathSample.hostOffsetScale θ h) ^ 2))
         * (u h) ^ 2)
     + (∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2)
@@ -6707,8 +6774,8 @@ theorem gaugeLaplacianInfo_smul [Fintype H] [DecidableEq H] (dep : Deployment H 
   have h1 : ∀ z : HostPair H, edgeShift θ (fun h => ε * u h) z = ε * edgeShift θ u z := fun z => by
     unfold edgeShift; ring
   simp_rw [h1, mul_pow, ← mul_assoc]
-  have hS1 : ∑ z : HostPair H, 8454 / edgeSpread θ z ^ 2 * ε ^ 2 * edgeShift θ u z ^ 2
-      = ε ^ 2 * ∑ z : HostPair H, 8454 / edgeSpread θ z ^ 2 * edgeShift θ u z ^ 2 := by
+  have hS1 : ∑ z : HostPair H, 36 / edgeSpread θ z ^ 2 * ε ^ 2 * edgeShift θ u z ^ 2
+      = ε ^ 2 * ∑ z : HostPair H, 36 / edgeSpread θ z ^ 2 * edgeShift θ u z ^ 2 := by
     rw [Finset.mul_sum]; refine Finset.sum_congr rfl fun z _ => by ring
   have hS2 : ∑ h : H, Real.exp (2 * maxClockLogRate) / (8 * PathSample.hostOffsetScale θ h ^ 2)
         * ε ^ 2 * u h ^ 2
@@ -6724,7 +6791,7 @@ theorem gaugeLaplacianInfo_pos_of_ne_zero [Fintype H] [DecidableEq H] (dep : Dep
     (θ : HyperPaths H R) {u : H → ℝ} {h₀ : H} (hu : u h₀ ≠ 0) :
     0 < gaugeLaplacianInfo dep θ u := by
   unfold gaugeLaplacianInfo
-  have h1 : 0 ≤ ∑ z : HostPair H, (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
+  have h1 : 0 ≤ ∑ z : HostPair H, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
     Finset.sum_nonneg fun z _ => by positivity
   have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2 :=
     Finset.sum_nonneg fun d _ => by positivity
@@ -6759,9 +6826,9 @@ theorem gaugeLaplacianInfo_static [Fintype H] [DecidableEq H] (dep : Deployment 
     gaugeLaplacianInfo dep (assembleHyper θ_s θ_d₁) u
       = gaugeLaplacianInfo dep (assembleHyper θ_s θ_d₂) u := by
   unfold gaugeLaplacianInfo
-  have h1 : (∑ z : HostPair H, (8454 / (edgeSpread (assembleHyper θ_s θ_d₁) z) ^ 2)
+  have h1 : (∑ z : HostPair H, (36 / (edgeSpread (assembleHyper θ_s θ_d₁) z) ^ 2)
         * (edgeShift (assembleHyper θ_s θ_d₁) u z) ^ 2)
-      = ∑ z : HostPair H, (8454 / (edgeSpread (assembleHyper θ_s θ_d₂) z) ^ 2)
+      = ∑ z : HostPair H, (36 / (edgeSpread (assembleHyper θ_s θ_d₂) z) ^ 2)
         * (edgeShift (assembleHyper θ_s θ_d₂) u z) ^ 2 :=
     Finset.sum_congr rfl fun z _ => by
       rw [edgeSpread_static θ_s θ_d₁ θ_d₂ z, edgeShift_static θ_s θ_d₁ θ_d₂ u z]
@@ -6776,7 +6843,7 @@ theorem edgeShift_abs_le_of_info [Fintype H] [DecidableEq H] (dep : Deployment H
     (θ : HyperPaths H R) (Δ : H → ℝ)
     (hI : gaugeLaplacianInfo dep θ Δ ≤ 1 / 8) (z : HostPair H) :
     |edgeShift θ Δ z| ≤ 1 / 16 := by
-  have hterm : (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ Δ z) ^ 2
+  have hterm : (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ Δ z) ^ 2
       ≤ gaugeLaplacianInfo dep θ Δ := by
     unfold gaugeLaplacianInfo
     have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
@@ -6784,16 +6851,16 @@ theorem edgeShift_abs_le_of_info [Fintype H] [DecidableEq H] (dep : Deployment H
       Finset.sum_nonneg fun h _ => by positivity
     have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (Δ (dep.host d)) ^ 2 :=
       Finset.sum_nonneg fun d _ => by positivity
-    have h1 : (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ Δ z) ^ 2
-        ≤ ∑ z' : HostPair H, (8454 / (edgeSpread θ z') ^ 2) * (edgeShift θ Δ z') ^ 2 :=
-      Finset.single_le_sum (f := fun z' => (8454 / (edgeSpread θ z') ^ 2) * (edgeShift θ Δ z') ^ 2)
+    have h1 : (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ Δ z) ^ 2
+        ≤ ∑ z' : HostPair H, (36 / (edgeSpread θ z') ^ 2) * (edgeShift θ Δ z') ^ 2 :=
+      Finset.single_le_sum (f := fun z' => (36 / (edgeSpread θ z') ^ 2) * (edgeShift θ Δ z') ^ 2)
         (fun z' _ => by positivity) (Finset.mem_univ z)
     linarith
   have hν2 : (edgeSpread θ z) ^ 2 ≤ 1 := by
     nlinarith [edgeSpread_pos θ z, edgeSpread_lt_one θ z]
-  have h8454 : 8454 * (edgeShift θ Δ z) ^ 2 ≤ (8454 / (edgeSpread θ z) ^ 2)
+  have h36 : 36 * (edgeShift θ Δ z) ^ 2 ≤ (36 / (edgeSpread θ z) ^ 2)
       * (edgeShift θ Δ z) ^ 2 := by
-    have hge : (8454 : ℝ) ≤ 8454 / (edgeSpread θ z) ^ 2 := by
+    have hge : (36 : ℝ) ≤ 36 / (edgeSpread θ z) ^ 2 := by
       rw [le_div_iff₀ (pow_pos (edgeSpread_pos θ z) 2)]; nlinarith
     exact mul_le_mul_of_nonneg_right hge (sq_nonneg _)
   have hsq : (edgeShift θ Δ z) ^ 2 ≤ (1 / 16 : ℝ) ^ 2 := by nlinarith
@@ -6904,105 +6971,157 @@ private theorem lintegral_infinitePi_finset_prod {ι : Type*} [DecidableEq ι]
     simp_rw [hconst]
     rw [lintegral_const, measure_univ, mul_one]
 
-/-- Pointwise Le Cam total-variation lower bound from Hellinger affinity: for any nonnegative
-measurable functions `A, B : α → ℝ` on a probability space with `∫ A = ∫ B = m ≥ 0`,
-`ENNReal.ofReal m - ENNReal.ofReal (√(2 * m * (m - aff))) ≤ ∫⁻ min (ofReal A) (ofReal B)`. -/
-private theorem lintegral_min_ge_of_affinity {α : Type*} [MeasurableSpace α] {μ : Measure α}
+/-- **Exact Le Cam overlap inequality for sub-probability densities:** if `A, B ≥ 0` satisfy
+`∫ A = 1`, `∫ B ≤ 1`, and `∫ √(A * B) ≥ H` with `0 ≤ H ≤ 1`, then
+`1 - √(1 - H^2) ≤ ∫ min A B`. -/
+private theorem lintegral_min_ge_of_affinity_subprob {α : Type*} [MeasurableSpace α] {μ : Measure α}
     {A B : α → ℝ} (hAm : Measurable A) (hBm : Measurable B)
     (hA0 : ∀ x, 0 ≤ A x) (hB0 : ∀ x, 0 ≤ B x)
-    {m H : ℝ} (hm0 : 0 ≤ m) (hH0 : 0 ≤ H) (hHle : H ≤ m)
-    (hIntA : ∫⁻ x, ENNReal.ofReal (A x) ∂μ = ENNReal.ofReal m)
-    (hIntB : ∫⁻ x, ENNReal.ofReal (B x) ∂μ = ENNReal.ofReal m)
+    {H : ℝ} (hH0 : 0 ≤ H) (hH1 : H ≤ 1)
+    (hIntA : ∫⁻ x, ENNReal.ofReal (A x) ∂μ = 1)
+    (hIntB : ∫⁻ x, ENNReal.ofReal (B x) ∂μ ≤ 1)
     (hAff : ENNReal.ofReal H ≤ ∫⁻ x, ENNReal.ofReal (Real.sqrt (A x * B x)) ∂μ) :
-    ENNReal.ofReal (m - Real.sqrt (2 * m * (m - H)))
+    ENNReal.ofReal (1 - Real.sqrt (1 - H ^ 2))
       ≤ ∫⁻ x, min (ENNReal.ofReal (A x)) (ENNReal.ofReal (B x)) ∂μ := by
-  have hDiff_le : ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ
-      ≤ ENNReal.ofReal (2 * (m - H)) := by
+  set mB_enn : ℝ≥0∞ := ∫⁻ x, ENNReal.ofReal (B x) ∂μ
+  set H_enn : ℝ≥0∞ := ∫⁻ x, ENNReal.ofReal (Real.sqrt (A x * B x)) ∂μ
+  have hmB_ne_top : mB_enn ≠ ⊤ := ne_top_of_le_ne_top ENNReal.one_ne_top hIntB
+  set mB : ℝ := mB_enn.toReal
+  have hmB_0 : 0 ≤ mB := ENNReal.toReal_nonneg
+  have hmB_1 : mB ≤ 1 := by
+    have := ENNReal.toReal_mono ENNReal.one_ne_top hIntB
+    simpa [mB] using this
+  have hmB_ofReal : ENNReal.ofReal mB = mB_enn := ENNReal.ofReal_toReal hmB_ne_top
+  -- AM-GM: `2 * √(A * B) ≤ A + B`, hence `2 * H_enn ≤ 1 + mB_enn ≤ 2`.
+  have h2H_le : ENNReal.ofReal 2 * H_enn ≤ 1 + mB_enn := by
+    have hm_sq : Measurable fun x : α => ENNReal.ofReal (Real.sqrt (A x * B x)) :=
+      (hAm.mul hBm).sqrt.ennreal_ofReal
+    dsimp only [H_enn, mB_enn]
+    rw [← lintegral_const_mul _ hm_sq, ← hIntA, ← lintegral_add_left hAm.ennreal_ofReal]
+    refine lintegral_mono fun x => ?_
+    rw [← ENNReal.ofReal_mul (by norm_num), ← ENNReal.ofReal_add (hA0 x) (hB0 x)]
+    refine ENNReal.ofReal_le_ofReal ?_
+    rw [Real.sqrt_mul (hA0 x)]
+    have ha := Real.sq_sqrt (hA0 x)
+    have hb := Real.sq_sqrt (hB0 x)
+    nlinarith [sq_nonneg (Real.sqrt (A x) - Real.sqrt (B x))]
+  have hH_le_one : H_enn ≤ 1 := by
+    have h1 : ENNReal.ofReal 2 * H_enn ≤ ENNReal.ofReal 2 * 1 := by
+      refine h2H_le.trans ?_
+      calc (1 : ℝ≥0∞) + mB_enn ≤ 1 + 1 := add_le_add le_rfl hIntB
+        _ = ENNReal.ofReal 2 * 1 := by
+            rw [mul_one, ← ENNReal.ofReal_one, ← ENNReal.ofReal_add zero_le_one zero_le_one]
+            norm_num
+    exact ennreal_le_of_mul_le_mul_left (ENNReal.ofReal_pos.mpr (by norm_num)).ne'
+      ENNReal.ofReal_ne_top h1
+  have hH_ne_top : H_enn ≠ ⊤ := ne_top_of_le_ne_top ENNReal.one_ne_top hH_le_one
+  set H_act : ℝ := H_enn.toReal
+  have hHact_ofReal : ENNReal.ofReal H_act = H_enn := ENNReal.ofReal_toReal hH_ne_top
+  have hH_le_act : H ≤ H_act := by
+    have := ENNReal.toReal_mono hH_ne_top hAff
+    rwa [ENNReal.toReal_ofReal hH0] at this
+  set s : ℝ := 1 + mB
+  have hs_le2 : s ≤ 2 := by linarith
+  have h2Hact_le_s : 2 * H_act ≤ s := by
+    have hsum_ne_top : (1 : ℝ≥0∞) + mB_enn ≠ ⊤ :=
+      ENNReal.add_ne_top.mpr ⟨ENNReal.one_ne_top, hmB_ne_top⟩
+    have h1 := ENNReal.toReal_mono hsum_ne_top h2H_le
+    rw [ENNReal.toReal_mul, ENNReal.toReal_ofReal (by norm_num),
+      ENNReal.toReal_add ENNReal.one_ne_top hmB_ne_top, ENNReal.toReal_one] at h1
+    exact h1
+  set u : ℝ := s - 2 * H_act
+  set v : ℝ := s + 2 * H_act
+  have hu0 : 0 ≤ u := by linarith
+  have hv0 : 0 ≤ v := by linarith [ENNReal.toReal_nonneg (a := H_enn)]
+  have hs_ofReal : ENNReal.ofReal s = 1 + mB_enn := by
+    dsimp only [s]
+    rw [ENNReal.ofReal_add zero_le_one hmB_0, ENNReal.ofReal_one, hmB_ofReal]
+  -- Exact squared Hellinger integrals: `∫ (√A - √B)^2 = u` and `∫ (√A + √B)^2 = v`.
+  have hDiff_eq : ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ
+      = ENNReal.ofReal u := by
     have hpt : ∀ x, ENNReal.ofReal (A x) + ENNReal.ofReal (B x)
         = ENNReal.ofReal 2 * ENNReal.ofReal (Real.sqrt (A x * B x))
           + ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) := fun x => by
       rw [← ENNReal.ofReal_add (hA0 x) (hB0 x), ← ENNReal.ofReal_mul (by norm_num),
         ← ENNReal.ofReal_add (by positivity) (sq_nonneg _)]
-      congr 1
-      rw [Real.sqrt_mul (hA0 x)]
-      have ha : Real.sqrt (A x) ^ 2 = A x := Real.sq_sqrt (hA0 x)
-      have hb : Real.sqrt (B x) ^ 2 = B x := Real.sq_sqrt (hB0 x)
+      congr 1; rw [Real.sqrt_mul (hA0 x)]
+      have ha := Real.sq_sqrt (hA0 x)
+      have hb := Real.sq_sqrt (hB0 x)
       nlinarith
-    have hsum : ENNReal.ofReal (2 * m)
-        = ENNReal.ofReal 2 * (∫⁻ x, ENNReal.ofReal (Real.sqrt (A x * B x)) ∂μ)
+    have hsum : ENNReal.ofReal s
+        = ENNReal.ofReal (2 * H_act)
           + ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ := by
-      calc ENNReal.ofReal (2 * m)
-          = ENNReal.ofReal m + ENNReal.ofReal m := by
-              rw [← ENNReal.ofReal_add hm0 hm0]; congr 1; ring
-        _ = (∫⁻ x, ENNReal.ofReal (A x) ∂μ) + ∫⁻ x, ENNReal.ofReal (B x) ∂μ := by
-              rw [hIntA, hIntB]
+      calc ENNReal.ofReal s
+          = (∫⁻ x, ENNReal.ofReal (A x) ∂μ) + ∫⁻ x, ENNReal.ofReal (B x) ∂μ := by
+              rw [hs_ofReal, hIntA]
         _ = ∫⁻ x, (ENNReal.ofReal (A x) + ENNReal.ofReal (B x)) ∂μ :=
               (lintegral_add_left hAm.ennreal_ofReal _).symm
         _ = ∫⁻ x, (ENNReal.ofReal 2 * ENNReal.ofReal (Real.sqrt (A x * B x))
               + ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2)) ∂μ :=
               lintegral_congr hpt
-        _ = ENNReal.ofReal 2 * (∫⁻ x, ENNReal.ofReal (Real.sqrt (A x * B x)) ∂μ)
+        _ = ENNReal.ofReal (2 * H_act)
               + ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ := by
               rw [lintegral_add_left (by fun_prop), lintegral_const_mul _ (by fun_prop)]
-    have hfin : ENNReal.ofReal (2 * H) ≠ ⊤ := ENNReal.ofReal_ne_top
-    have hle1 : ENNReal.ofReal (2 * H)
+              change ENNReal.ofReal 2 * H_enn + _ = _
+              rw [← hHact_ofReal, ← ENNReal.ofReal_mul (by norm_num)]
+    have hEq : ENNReal.ofReal (2 * H_act)
           + ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ
-        ≤ ENNReal.ofReal (2 * H) + ENNReal.ofReal (2 * (m - H)) := by
-      calc ENNReal.ofReal (2 * H)
-            + ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ
-          = ENNReal.ofReal 2 * ENNReal.ofReal H
-              + ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ := by
-              rw [← ENNReal.ofReal_mul (by norm_num)]
-        _ ≤ ENNReal.ofReal 2 * (∫⁻ x, ENNReal.ofReal (Real.sqrt (A x * B x)) ∂μ)
-              + ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ :=
-              add_le_add (mul_le_mul_right hAff _) le_rfl
-        _ = ENNReal.ofReal (2 * m) := hsum.symm
-        _ = ENNReal.ofReal (2 * H) + ENNReal.ofReal (2 * (m - H)) := by
-              rw [← ENNReal.ofReal_add (by positivity) (by linarith)]; congr 1; ring
-    exact (ENNReal.add_le_add_iff_left hfin).mp hle1
+        = ENNReal.ofReal (2 * H_act) + ENNReal.ofReal u := by
+      rw [← hsum, ← ENNReal.ofReal_add (by linarith) hu0]
+      congr 1; dsimp only [u]; ring
+    exact (ENNReal.add_right_inj ENNReal.ofReal_ne_top).mp hEq
+  have hSumSq_eq : ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) + Real.sqrt (B x)) ^ 2) ∂μ
+      = ENNReal.ofReal v := by
+    have hpt : ∀ x, ENNReal.ofReal ((Real.sqrt (A x) + Real.sqrt (B x)) ^ 2)
+        = (ENNReal.ofReal (A x) + ENNReal.ofReal (B x))
+          + ENNReal.ofReal 2 * ENNReal.ofReal (Real.sqrt (A x * B x)) := fun x => by
+      rw [← ENNReal.ofReal_add (hA0 x) (hB0 x), ← ENNReal.ofReal_mul (by norm_num),
+        ← ENNReal.ofReal_add (add_nonneg (hA0 x) (hB0 x)) (by positivity)]
+      congr 1; rw [Real.sqrt_mul (hA0 x)]
+      have ha := Real.sq_sqrt (hA0 x)
+      have hb := Real.sq_sqrt (hB0 x)
+      nlinarith
+    have hm_ab : Measurable fun x : α => ENNReal.ofReal (A x) + ENNReal.ofReal (B x) :=
+      hAm.ennreal_ofReal.add hBm.ennreal_ofReal
+    calc ∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) + Real.sqrt (B x)) ^ 2) ∂μ
+        = ∫⁻ x, ((ENNReal.ofReal (A x) + ENNReal.ofReal (B x))
+            + ENNReal.ofReal 2 * ENNReal.ofReal (Real.sqrt (A x * B x))) ∂μ := lintegral_congr hpt
+      _ = ((∫⁻ x, ENNReal.ofReal (A x) ∂μ) + ∫⁻ x, ENNReal.ofReal (B x) ∂μ)
+            + ENNReal.ofReal 2 * H_enn := by
+            rw [lintegral_add_left hm_ab, lintegral_add_left hAm.ennreal_ofReal,
+              lintegral_const_mul _ (by fun_prop)]
+      _ = ENNReal.ofReal s + ENNReal.ofReal (2 * H_act) := by
+            rw [hIntA, ← hs_ofReal, ← hHact_ofReal, ← ENNReal.ofReal_mul (by norm_num)]
+      _ = ENNReal.ofReal v := by
+            rw [← ENNReal.ofReal_add (by linarith) (by linarith)]
+  -- Cauchy–Schwarz via weighted AM-GM: `∫ |A - B| ≤ √(u * v) ≤ √(s^2 - 4 * H^2)`.
   have hAbs_le : ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ
-      ≤ ENNReal.ofReal (2 * Real.sqrt (2 * m * (m - H))) := by
-    rcases eq_or_lt_of_le (show 0 ≤ 2 * m * (m - H) by nlinarith) with h0 | hpos
-    · have hcase : m = 0 ∨ m - H = 0 := by
-        rcases mul_eq_zero.mp h0.symm with h2m | hmH
-        · left; linarith
-        · right; exact hmH
-      rcases hcase with rfl | hmH
-      · simp only [mul_zero, zero_mul, Real.sqrt_zero, ENNReal.ofReal_zero]
-        have hA_ae : ∀ᵐ x ∂μ, ENNReal.ofReal (A x) = 0 :=
-          (lintegral_eq_zero_iff hAm.ennreal_ofReal).mp (by simpa using hIntA)
-        have hB_ae : ∀ᵐ x ∂μ, ENNReal.ofReal (B x) = 0 :=
-          (lintegral_eq_zero_iff hBm.ennreal_ofReal).mp (by simpa using hIntB)
-        refine (lintegral_mono_ae ?_).trans_eq lintegral_zero
-        filter_upwards [hA_ae, hB_ae] with x hxA hxB
-        have hAx0 : A x = 0 := le_antisymm (ENNReal.ofReal_eq_zero.mp hxA) (hA0 x)
-        have hBx0 : B x = 0 := le_antisymm (ENNReal.ofReal_eq_zero.mp hxB) (hB0 x)
-        simp [hAx0, hBx0]
-      · rw [hmH, mul_zero, Real.sqrt_zero, mul_zero, ENNReal.ofReal_zero]
-        rw [hmH, mul_zero, ENNReal.ofReal_zero, nonpos_iff_eq_zero] at hDiff_le
-        have hsq_ae :=
-          (lintegral_eq_zero_iff ((hAm.sqrt.sub hBm.sqrt).pow_const 2).ennreal_ofReal).mp hDiff_le
-        refine (lintegral_mono_ae ?_).trans_eq lintegral_zero
-        filter_upwards [hsq_ae] with x hx
-        have h0' : (Real.sqrt (A x) - Real.sqrt (B x)) ^ 2 = 0 :=
-          le_antisymm (ENNReal.ofReal_eq_zero.mp hx) (sq_nonneg _)
-        have hsq_eq : Real.sqrt (A x) = Real.sqrt (B x) := sub_eq_zero.mp (sq_eq_zero_iff.mp h0')
-        have hAB : A x = B x := by
-          rw [← Real.sq_sqrt (hA0 x), ← Real.sq_sqrt (hB0 x), hsq_eq]
-        simp [hAB]
-    · -- Weighted AM-GM (`|u * v| ≤ λ * u^2 / 2 + v^2 / (2 * λ)`) gives Cauchy–Schwarz in `ℝ≥0∞`!
-      have hm_pos : 0 < m := by
-        by_contra hle; push Not at hle
-        have : m = 0 := le_antisymm hle hm0; subst this; simp at hpos
-      have hmH_pos : 0 < m - H := by
-        by_contra hle; push Not at hle
-        have : m - H = 0 := le_antisymm hle (sub_nonneg.mpr hHle); rw [this, mul_zero] at hpos
-        exact lt_irrefl 0 hpos
-      set t : ℝ := Real.sqrt (2 * m / (m - H))
-      have ht_pos : 0 < t := Real.sqrt_pos.mpr (by positivity)
+      ≤ ENNReal.ofReal (Real.sqrt (s ^ 2 - 4 * H ^ 2)) := by
+    have huv_le : Real.sqrt (u * v) ≤ Real.sqrt (s ^ 2 - 4 * H ^ 2) := by
+      refine Real.sqrt_le_sqrt ?_
+      have hprod : u * v = s ^ 2 - 4 * H_act ^ 2 := by dsimp only [u, v]; ring
+      rw [hprod]
+      nlinarith [hH0, hH_le_act]
+    refine le_trans ?_ (ENNReal.ofReal_le_ofReal huv_le)
+    rcases hu0.eq_or_lt with hu_eq | hu_pos
+    · rw [← hu_eq, zero_mul, Real.sqrt_zero, ENNReal.ofReal_zero]
+      rw [← hu_eq, ENNReal.ofReal_zero] at hDiff_eq
+      have hsq_ae :=
+        (lintegral_eq_zero_iff ((hAm.sqrt.sub hBm.sqrt).pow_const 2).ennreal_ofReal).mp hDiff_eq
+      refine (lintegral_mono_ae ?_).trans_eq lintegral_zero
+      filter_upwards [hsq_ae] with x hx
+      have h0' : (Real.sqrt (A x) - Real.sqrt (B x)) ^ 2 = 0 :=
+        le_antisymm (ENNReal.ofReal_eq_zero.mp hx) (sq_nonneg _)
+      have hsq_eq : Real.sqrt (A x) = Real.sqrt (B x) := sub_eq_zero.mp (sq_eq_zero_iff.mp h0')
+      have hAB : A x = B x := by
+        rw [← Real.sq_sqrt (hA0 x), ← Real.sq_sqrt (hB0 x), hsq_eq]
+      simp [hAB]
+    · have hv_pos : 0 < v := by linarith
+      set t : ℝ := Real.sqrt (v / u)
+      have ht_pos : 0 < t := Real.sqrt_pos.mpr (div_pos hv_pos hu_pos)
       have hpt_am : ∀ x, |A x - B x|
           ≤ (t / 2) * (Real.sqrt (A x) - Real.sqrt (B x)) ^ 2
-            + (1 / t) * (A x + B x) := fun x => by
+            + (1 / (2 * t)) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2 := fun x => by
         have hfac : |A x - B x| = |Real.sqrt (A x) - Real.sqrt (B x)|
             * (Real.sqrt (A x) + Real.sqrt (B x)) := by
           rw [← abs_of_nonneg (add_nonneg (Real.sqrt_nonneg (A x)) (Real.sqrt_nonneg (B x))),
@@ -7012,78 +7131,78 @@ private theorem lintegral_min_ge_of_affinity {α : Type*} [MeasurableSpace α] {
           have hb := Real.sq_sqrt (hB0 x)
           nlinarith
         rw [hfac]
-        have hsum_sq : (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2 ≤ 2 * (A x + B x) := by
-          have ha := Real.sq_sqrt (hA0 x)
-          have hb := Real.sq_sqrt (hB0 x)
-          nlinarith [sq_nonneg (Real.sqrt (A x) - Real.sqrt (B x))]
-        have ham : |Real.sqrt (A x) - Real.sqrt (B x)| * (Real.sqrt (A x) + Real.sqrt (B x))
-            ≤ (t / 2) * |Real.sqrt (A x) - Real.sqrt (B x)| ^ 2
-              + (1 / (2 * t)) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2 := by
-          have hsq := sq_nonneg (Real.sqrt t * |Real.sqrt (A x) - Real.sqrt (B x)|
-            - (Real.sqrt t)⁻¹ * (Real.sqrt (A x) + Real.sqrt (B x)))
-          have hst : Real.sqrt t ^ 2 = t := Real.sq_sqrt ht_pos.le
-          have hst_ne : Real.sqrt t ≠ 0 := (Real.sqrt_pos.mpr ht_pos).ne'
-          have hinv2 : ((Real.sqrt t)⁻¹) ^ 2 = 1 / t := by rw [inv_pow, hst, one_div]
-          have hcross : Real.sqrt t * (Real.sqrt t)⁻¹ = 1 := mul_inv_cancel₀ hst_ne
-          have h2 : 0 ≤ t * |Real.sqrt (A x) - Real.sqrt (B x)| ^ 2
-              - 2 * (|Real.sqrt (A x) - Real.sqrt (B x)| * (Real.sqrt (A x) + Real.sqrt (B x)))
-              + (1 / t) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2 := by
-            have hex : (Real.sqrt t * |Real.sqrt (A x) - Real.sqrt (B x)|
-                - (Real.sqrt t)⁻¹ * (Real.sqrt (A x) + Real.sqrt (B x))) ^ 2
-                = Real.sqrt t ^ 2 * |Real.sqrt (A x) - Real.sqrt (B x)| ^ 2
-                  - 2 * (Real.sqrt t * (Real.sqrt t)⁻¹)
-                    * (|Real.sqrt (A x) - Real.sqrt (B x)| * (Real.sqrt (A x) + Real.sqrt (B x)))
-                  + ((Real.sqrt t)⁻¹) ^ 2 * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2 := by ring
-            rw [hex, hst, hcross, hinv2, mul_one] at hsq
-            exact hsq
-          have hdiv : (1 / (2 * t)) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2
-              = (1 / 2) * ((1 / t) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2) := by ring
-          linarith
-        rw [sq_abs] at ham
-        have hstep : (1 / (2 * t)) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2
-            ≤ (1 / t) * (A x + B x) := by
-          have h1 := mul_le_mul_of_nonneg_left hsum_sq (by positivity : 0 ≤ 1 / (2 * t))
-          linarith [show (1 / (2 * t)) * (2 * (A x + B x)) = (1 / t) * (A x + B x) by
-            field_simp [ht_pos.ne']]
+        have hsq := sq_nonneg (Real.sqrt t * |Real.sqrt (A x) - Real.sqrt (B x)|
+          - (Real.sqrt t)⁻¹ * (Real.sqrt (A x) + Real.sqrt (B x)))
+        have hst : Real.sqrt t ^ 2 = t := Real.sq_sqrt ht_pos.le
+        have hst_ne : Real.sqrt t ≠ 0 := (Real.sqrt_pos.mpr ht_pos).ne'
+        have hinv2 : ((Real.sqrt t)⁻¹) ^ 2 = 1 / t := by rw [inv_pow, hst, one_div]
+        have hcross : Real.sqrt t * (Real.sqrt t)⁻¹ = 1 := mul_inv_cancel₀ hst_ne
+        have h2 : 0 ≤ t * |Real.sqrt (A x) - Real.sqrt (B x)| ^ 2
+            - 2 * (|Real.sqrt (A x) - Real.sqrt (B x)| * (Real.sqrt (A x) + Real.sqrt (B x)))
+            + (1 / t) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2 := by
+          have hex : (Real.sqrt t * |Real.sqrt (A x) - Real.sqrt (B x)|
+              - (Real.sqrt t)⁻¹ * (Real.sqrt (A x) + Real.sqrt (B x))) ^ 2
+              = Real.sqrt t ^ 2 * |Real.sqrt (A x) - Real.sqrt (B x)| ^ 2
+                - 2 * (Real.sqrt t * (Real.sqrt t)⁻¹)
+                  * (|Real.sqrt (A x) - Real.sqrt (B x)| * (Real.sqrt (A x) + Real.sqrt (B x)))
+                + ((Real.sqrt t)⁻¹) ^ 2 * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2 := by ring
+          rw [hex, hst, hcross, hinv2, mul_one] at hsq
+          exact hsq
+        rw [sq_abs] at h2
+        have hdiv : (1 / (2 * t)) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2
+            = (1 / 2) * ((1 / t) * (Real.sqrt (A x) + Real.sqrt (B x)) ^ 2) := by ring
         linarith
       calc ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ
           ≤ ∫⁻ x, (ENNReal.ofReal (t / 2)
                 * ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2)
-              + ENNReal.ofReal (1 / t)
-                * (ENNReal.ofReal (A x) + ENNReal.ofReal (B x))) ∂μ := by
+              + ENNReal.ofReal (1 / (2 * t))
+                * ENNReal.ofReal ((Real.sqrt (A x) + Real.sqrt (B x)) ^ 2)) ∂μ := by
             refine lintegral_mono fun x => ?_
             refine (ENNReal.ofReal_le_ofReal (hpt_am x)).trans ?_
-            rw [ENNReal.ofReal_add (by positivity) (mul_nonneg (by positivity)
-                (add_nonneg (hA0 x) (hB0 x))),
-              ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_mul (by positivity),
-              ENNReal.ofReal_add (hA0 x) (hB0 x)]
-        _ = ENNReal.ofReal (t / 2)
-              * (∫⁻ x, ENNReal.ofReal ((Real.sqrt (A x) - Real.sqrt (B x)) ^ 2) ∂μ)
-            + ENNReal.ofReal (1 / t)
-              * ((∫⁻ x, ENNReal.ofReal (A x) ∂μ) + ∫⁻ x, ENNReal.ofReal (B x) ∂μ) := by
+            rw [ENNReal.ofReal_add (by positivity) (by positivity),
+              ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_mul (by positivity)]
+        _ = ENNReal.ofReal (t / 2) * ENNReal.ofReal u
+              + ENNReal.ofReal (1 / (2 * t)) * ENNReal.ofReal v := by
             rw [lintegral_add_left (by fun_prop), lintegral_const_mul _ (by fun_prop),
-              lintegral_const_mul _ (by fun_prop), lintegral_add_left hAm.ennreal_ofReal]
-        _ ≤ ENNReal.ofReal (t / 2) * ENNReal.ofReal (2 * (m - H))
-            + ENNReal.ofReal (1 / t) * (ENNReal.ofReal m + ENNReal.ofReal m) := by
-            rw [hIntA, hIntB]
-            exact add_le_add (mul_le_mul_right hDiff_le _) le_rfl
-        _ = ENNReal.ofReal (2 * Real.sqrt (2 * m * (m - H))) := by
-            rw [← ENNReal.ofReal_add hm0 hm0, ← ENNReal.ofReal_mul (by positivity),
-              ← ENNReal.ofReal_mul (by positivity),
+              lintegral_const_mul _ (by fun_prop), hDiff_eq, hSumSq_eq]
+        _ = ENNReal.ofReal (Real.sqrt (u * v)) := by
+            rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
               ← ENNReal.ofReal_add (by positivity) (by positivity)]
             congr 1
-            have ht2 : t ^ 2 = 2 * m / (m - H) := Real.sq_sqrt (by positivity)
-            have h1 : t * (m - H) = Real.sqrt (2 * m * (m - H)) := by
-              have hsq_eq : (t * (m - H)) ^ 2 = 2 * m * (m - H) := by
-                rw [mul_pow, ht2]; field_simp [hmH_pos.ne']
-              rw [← hsq_eq, Real.sqrt_sq (mul_nonneg ht_pos.le hmH_pos.le)]
-            have h2 : (m + m) / t = Real.sqrt (2 * m * (m - H)) := by
+            have ht2 : t ^ 2 = v / u := Real.sq_sqrt (div_nonneg hv_pos.le hu_pos.le)
+            have h1 : t * u = Real.sqrt (u * v) := by
+              have hsq_eq : (t * u) ^ 2 = u * v := by rw [mul_pow, ht2]; field_simp [hu_pos.ne']
+              rw [← hsq_eq, Real.sqrt_sq (mul_nonneg ht_pos.le hu_pos.le)]
+            have h2 : v / t = Real.sqrt (u * v) := by
               rw [div_eq_iff ht_pos.ne', ← h1]
-              have : t * (t * (m - H)) = t ^ 2 * (m - H) := by ring
-              rw [mul_comm, this, ht2]; field_simp [hmH_pos.ne']; ring
-            have h3 : t / 2 * (2 * (m - H)) + 1 / t * (m + m) = t * (m - H) + (m + m) / t := by
-              ring
+              have : t * (t * u) = t ^ 2 * u := by ring
+              rw [mul_comm, this, ht2]; field_simp [hu_pos.ne']
+            have h3 : t / 2 * u + 1 / (2 * t) * v = (t * u + v / t) / 2 := by ring
             linarith
+  -- Monotonicity of `s ↦ s - √(s^2 - 4 H^2)` on `[2 H, 2]`: minimum at `s = 2`!
+  have hmono : 2 * (1 - Real.sqrt (1 - H ^ 2)) + Real.sqrt (s ^ 2 - 4 * H ^ 2) ≤ s := by
+    set a := Real.sqrt (s ^ 2 - 4 * H ^ 2)
+    set b := Real.sqrt (4 - 4 * H ^ 2)
+    have ha0 : 0 ≤ a := Real.sqrt_nonneg _
+    have hb0 : 0 ≤ b := Real.sqrt_nonneg _
+    have hs_ge2H : 2 * H ≤ s := by linarith
+    have ha2 : a ^ 2 = s ^ 2 - 4 * H ^ 2 := Real.sq_sqrt (by nlinarith)
+    have hb2 : b ^ 2 = 4 - 4 * H ^ 2 := Real.sq_sqrt (by nlinarith)
+    have ha_le : a ≤ s := by nlinarith [ha0, ha2, hH0]
+    have hb_le : b ≤ 2 := by nlinarith [hb0, hb2, hH0]
+    have h2b : 2 * Real.sqrt (1 - H ^ 2) = b := by
+      have hsq : (2 * Real.sqrt (1 - H ^ 2)) ^ 2 = 4 - 4 * H ^ 2 := by
+        rw [mul_pow, Real.sq_sqrt (by nlinarith)]; ring
+      rw [← Real.sqrt_sq (mul_nonneg (by norm_num) (Real.sqrt_nonneg _)), hsq]
+    have hba : 2 - s ≤ b - a := by
+      rcases (add_nonneg hb0 ha0).eq_or_lt with h0 | hpos
+      · have hb_eq : b = 0 := by linarith
+        have ha_eq : a = 0 := by linarith
+        have hH_eq : H = 1 := by nlinarith [hb2, hb_eq, hH0]
+        linarith
+      · have hprod : (2 - s) * (b + a) ≤ (b - a) * (b + a) := by nlinarith [ha2, hb2]
+        nlinarith
+    linarith
   -- Combine `2 * min A B + |A - B| = A + B`.
   have hmin_id : ∀ x, ENNReal.ofReal 2 * min (ENNReal.ofReal (A x)) (ENNReal.ofReal (B x))
         + ENNReal.ofReal |A x - B x|
@@ -7099,27 +7218,29 @@ private theorem lintegral_min_ge_of_affinity {α : Type*} [MeasurableSpace α] {
       congr 1; ring
   have hsum2 : ENNReal.ofReal 2 * (∫⁻ x, min (ENNReal.ofReal (A x)) (ENNReal.ofReal (B x)) ∂μ)
         + ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ
-      = ENNReal.ofReal (2 * m) := by
+      = ENNReal.ofReal s := by
     rw [← lintegral_const_mul _ (hAm.ennreal_ofReal.min hBm.ennreal_ofReal),
       ← lintegral_add_left (by fun_prop), lintegral_congr hmin_id,
-      lintegral_add_left hAm.ennreal_ofReal, hIntA, hIntB, ← ENNReal.ofReal_add hm0 hm0]
-    congr 1; ring
-  rcases le_total (m - Real.sqrt (2 * m * (m - H))) 0 with hle0 | hge0
-  · rw [ENNReal.ofReal_of_nonpos hle0]; exact zero_le
-  · have hfin : ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ ≠ ⊤ :=
-      (hAbs_le.trans_lt ENNReal.ofReal_lt_top).ne
-    have hmul2 : ENNReal.ofReal 2 * ENNReal.ofReal (m - Real.sqrt (2 * m * (m - H)))
-          + ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ
-        ≤ ENNReal.ofReal 2 * (∫⁻ x, min (ENNReal.ofReal (A x)) (ENNReal.ofReal (B x)) ∂μ)
-          + ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ := by
-      rw [hsum2]
-      refine (add_le_add le_rfl hAbs_le).trans ?_
-      rw [← ENNReal.ofReal_mul (by norm_num),
-        ← ENNReal.ofReal_add (by positivity) (by positivity)]
-      exact ENNReal.ofReal_le_ofReal (by ring_nf; rfl)
-    have hmul2' := (ENNReal.add_le_add_iff_right hfin).mp hmul2
-    exact ennreal_le_of_mul_le_mul_left (ENNReal.ofReal_pos.mpr (by norm_num)).ne'
-      ENNReal.ofReal_ne_top hmul2'
+      lintegral_add_left hAm.ennreal_ofReal, hIntA, hs_ofReal]
+  have h1sub_nn : 0 ≤ 1 - Real.sqrt (1 - H ^ 2) := by
+    have : Real.sqrt (1 - H ^ 2) ≤ 1 := by
+      calc Real.sqrt (1 - H ^ 2) ≤ Real.sqrt 1 := Real.sqrt_le_sqrt (by nlinarith)
+        _ = 1 := Real.sqrt_one
+    linarith
+  have hfin : ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ ≠ ⊤ :=
+    (hAbs_le.trans_lt ENNReal.ofReal_lt_top).ne
+  have hmul2 : ENNReal.ofReal 2 * ENNReal.ofReal (1 - Real.sqrt (1 - H ^ 2))
+        + ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ
+      ≤ ENNReal.ofReal 2 * (∫⁻ x, min (ENNReal.ofReal (A x)) (ENNReal.ofReal (B x)) ∂μ)
+        + ∫⁻ x, ENNReal.ofReal |A x - B x| ∂μ := by
+    rw [hsum2]
+    refine (add_le_add le_rfl hAbs_le).trans ?_
+    rw [← ENNReal.ofReal_mul (by norm_num),
+      ← ENNReal.ofReal_add (by positivity) (Real.sqrt_nonneg _)]
+    exact ENNReal.ofReal_le_ofReal hmono
+  have hmul2' := (ENNReal.add_le_add_iff_right hfin).mp hmul2
+  exact ennreal_le_of_mul_le_mul_left (ENNReal.ofReal_pos.mpr (by norm_num)).ne'
+    ENNReal.ofReal_ne_top hmul2'
 
 /-- **Exact Graph-Laplacian total-variation overlap lower bound** for `gaugeRNAt dep (-Δ)` under
 `dynPathMeasure` for ANY fixed `θ : HyperPaths H R` and shift `Δ` with
@@ -7207,7 +7328,6 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
   let ω₀ : DynPaths H R := mergePi isGaugeFinCoord (pack 0, y)
   let bH : H → ℝ := fun h => offsetShiftM θ ω₀ h (-Δ h) / PathSample.hostOffsetScale θ h
   let aZ : HostPair H → ℝ := fun z => edgeShift θ Δ z
-  have haZ : ∀ z, |aZ z| ≤ 1 / 16 := edgeShift_abs_le_of_info dep θ Δ hI
   have hbH_bd : ∀ h : H, bH h ^ 2
       ≤ (Real.exp (2 * maxClockLogRate) / (PathSample.hostOffsetScale θ h) ^ 2) * (Δ h) ^ 2 := by
     intro h
@@ -7222,19 +7342,16 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
         * |Δ h|) ^ 2 := by
       rw [← sq_abs]; exact pow_le_pow_left₀ (abs_nonneg _) h2 2
     refine hsq.trans_eq ?_
-    rw [mul_pow, div_pow, sq_abs, ← Real.exp_natCast_mul]; ring_nf
-  -- Define `A` (cutoff on `v`) and `B'` (shifted cutoff times exact RN weight on `v`).
-  let A : (GaugeFinIdx H R → ℝ) → ℝ := fun v =>
-    ∏ z : HostPair H, splitCutoff1D (sigmoid (edgeSpread θ z * v (.inl z)))
+    rw [mul_pow, div_pow, sq_abs, ← Real.exp_natCast_mul]
+    push_cast; ring
+  -- Define `A ≡ 1` and `B'` (exact RN weight on `v`, with no cutoff).
+  let A : (GaugeFinIdx H R → ℝ) → ℝ := fun _ => 1
   let B' : (GaugeFinIdx H R → ℝ) → ℝ := fun v =>
-    (∏ z : HostPair H, splitCutoff1D (sigmoid (edgeSpread θ z * v (.inl z)) - aZ z)
-        * splitRN1DReal (edgeSpread θ z) (-aZ z) (v (.inl z)))
+    (∏ z : HostPair H, splitRN1DReal (edgeSpread θ z) (-aZ z) (v (.inl z)))
       * (∏ h : H, Real.exp (-(bH h) * v (.inr (.inl h)) - (bH h) ^ 2 / 2))
       * (∏ d : Fin R, Real.exp (-((-Δ) (dep.host d) / 10) * v (.inr (.inr d))
           - ((-Δ) (dep.host d) / 10) ^ 2 / 2))
-  have hAm : Measurable A := Finset.measurable_prod _ fun z _ =>
-    continuous_splitCutoff1D.measurable.comp (continuous_sigmoid.measurable.comp
-      (measurable_const.mul (measurable_pi_apply (Sum.inl z : GaugeFinIdx H R))))
+  have hAm : Measurable A := measurable_const
   have hBm : Measurable B' := by
     refine ((Finset.measurable_prod _ fun z _ => ?_).mul
       (Finset.measurable_prod _ fun h _ => ?_)).mul
@@ -7243,49 +7360,30 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
           sigmoid (edgeSpread θ z * v (.inl z)) :=
         continuous_sigmoid.measurable.comp
           (measurable_const.mul (measurable_pi_apply (Sum.inl z : GaugeFinIdx H R)))
-      have hrn : Measurable fun v : GaugeFinIdx H R → ℝ =>
-          splitRN1DReal (edgeSpread θ z) (-aZ z) (v (.inl z)) := by
-        unfold splitRN1DReal
-        exact Measurable.ite (measurableSet_Ioo.preimage (hs.add measurable_const))
-          (((measurable_gaugeLogitNormalPDF _).comp (hs.add measurable_const)).div
-            ((measurable_gaugeLogitNormalPDF _).comp hs))
-          measurable_const
-      exact (continuous_splitCutoff1D.measurable.comp (hs.sub measurable_const)).mul hrn
+      unfold splitRN1DReal
+      exact Measurable.ite (measurableSet_Ioo.preimage (hs.add measurable_const))
+        (((measurable_gaugeLogitNormalPDF _).comp (hs.add measurable_const)).div
+          ((measurable_gaugeLogitNormalPDF _).comp hs))
+        measurable_const
     · exact Real.continuous_exp.measurable.comp
         ((measurable_const.mul
           (measurable_pi_apply (Sum.inr (Sum.inl h) : GaugeFinIdx H R))).sub measurable_const)
     · exact Real.continuous_exp.measurable.comp
         ((measurable_const.mul
           (measurable_pi_apply (Sum.inr (Sum.inr d) : GaugeFinIdx H R))).sub measurable_const)
-  have hA0 : ∀ v, 0 ≤ A v := fun v => Finset.prod_nonneg fun z _ => splitCutoff1D_nonneg _
+  have hA0 : ∀ v, 0 ≤ A v := fun _ => zero_le_one
   have hB0 : ∀ v, 0 ≤ B' v := fun v =>
     mul_nonneg (mul_nonneg (Finset.prod_nonneg fun z _ =>
-      mul_nonneg (splitCutoff1D_nonneg _) (splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _))
+      splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)
       (Finset.prod_nonneg fun _ _ => (Real.exp_pos _).le))
       (Finset.prod_nonneg fun _ _ => (Real.exp_pos _).le)
-  -- Pointwise domination: `min (ofReal (A v)) (ofReal (B' v)) ≤ min (gaugeRNAt dep (-Δ)) 1`.
+  -- Exact identification: `min (ofReal (A v)) (ofReal (B' v)) = min (gaugeRNAt dep (-Δ)) 1`.
   have hdom : ∀ v : GaugeFinIdx H R → ℝ,
       min (ENNReal.ofReal (A v)) (ENNReal.ofReal (B' v))
         ≤ min (gaugeRNAt dep (-Δ) (θ, mergePi isGaugeFinCoord (pack v, y))) 1 := fun v => by
-    have hA1 : ENNReal.ofReal (A v) ≤ 1 := by
-      rw [← ENNReal.ofReal_one]
-      exact ENNReal.ofReal_le_ofReal (real_prod_le_one Finset.univ
-        (fun _ _ => splitCutoff1D_nonneg _) fun _ _ => splitCutoff1D_le_one _)
     have hBrn : ENNReal.ofReal (B' v)
-        ≤ gaugeRNAt dep (-Δ) (θ, mergePi isGaugeFinCoord (pack v, y)) := by
-      have h1 : B' v
-          ≤ (∏ z : HostPair H, splitRN1DReal (edgeSpread θ z) (-aZ z) (v (.inl z)))
-            * (∏ h : H, Real.exp (-(bH h) * v (.inr (.inl h)) - (bH h) ^ 2 / 2))
-            * (∏ d : Fin R, Real.exp (-((-Δ) (dep.host d) / 10) * v (.inr (.inr d))
-                - ((-Δ) (dep.host d) / 10) ^ 2 / 2)) := by
-        refine mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_right ?_
-          (Finset.prod_nonneg fun _ _ => (Real.exp_pos _).le))
-          (Finset.prod_nonneg fun _ _ => (Real.exp_pos _).le)
-        refine real_prod_le_prod Finset.univ (fun z _ => mul_nonneg (splitCutoff1D_nonneg _)
-            (splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)) fun z _ => ?_
-        have hle1 := splitCutoff1D_le_one (sigmoid (edgeSpread θ z * v (.inl z)) - aZ z)
-        nlinarith [splitRN1DReal_nonneg (edgeSpread_pos θ z) (-aZ z) (v (.inl z))]
-      refine (ENNReal.ofReal_le_ofReal h1).trans_eq ?_
+        = gaugeRNAt dep (-Δ) (θ, mergePi isGaugeFinCoord (pack v, y)) := by
+      dsimp only [B']
       rw [ENNReal.ofReal_mul (mul_nonneg (Finset.prod_nonneg fun z _ =>
             splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)
           (Finset.prod_nonneg fun _ _ => (Real.exp_pos _).le)),
@@ -7305,53 +7403,19 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
             offsetShiftM_mergePi_indep θ y (pack 0) (pack v) h (-Δ h)]
         rw [hb]; rfl
       · exact Finset.prod_congr rfl fun d _ => rfl
-    exact le_min ((min_le_right _ _).trans hBrn) ((min_le_left _ _).trans hA1)
-  -- Exact expectation `∫⁻ A = ofReal (splitCutoffMean θ)` and `∫⁻ B' = ofReal (splitCutoffMean θ)`.
-  have hIntA : ∫⁻ v, ENNReal.ofReal (A v) ∂μIdx = ENNReal.ofReal (splitCutoffMean θ) := by
-    let fA : GaugeFinIdx H R → ℝ → ℝ≥0∞
-      | .inl z => fun g => ENNReal.ofReal (splitCutoff1D (sigmoid (edgeSpread θ z * g)))
-      | .inr (.inl _) => fun _ => 1
-      | .inr (.inr _) => fun _ => 1
-    have hfA_m : ∀ idx, Measurable (fA idx) := fun idx => by
-      rcases idx with z | h | d
-      · exact (continuous_splitCutoff1D.measurable.comp
-          (continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id))).ennreal_ofReal
-      · exact measurable_const
-      · exact measurable_const
-    have hprod_eq : (fun v : GaugeFinIdx H R → ℝ => ENNReal.ofReal (A v))
-        = fun v => ∏ idx : GaugeFinIdx H R, fA idx (v idx) := by
-      funext v
-      rw [Fintype.prod_sum_type, Fintype.prod_sum_type]
-      simp only [fA, Finset.prod_const_one, mul_one, A]
-      exact ENNReal.ofReal_prod_of_nonneg fun z _ => splitCutoff1D_nonneg _
-    rw [hprod_eq, lintegral_infinitePi_finset_prod _ fA hfA_m Finset.univ,
-      Fintype.prod_sum_type, Fintype.prod_sum_type]
-    simp only [fA, lintegral_const, measure_univ, Finset.prod_const_one, mul_one]
-    unfold splitCutoffMean
-    rw [ENNReal.ofReal_prod_of_nonneg fun z _ =>
-      (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le]
-    refine Finset.prod_congr rfl fun z _ => ?_
-    have hm_cut : Measurable fun g : ℝ => splitCutoff1D (sigmoid (edgeSpread θ z * g)) :=
-      continuous_splitCutoff1D.measurable.comp
-        (continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id))
-    have hint_cut : Integrable (fun g : ℝ => splitCutoff1D (sigmoid (edgeSpread θ z * g)))
-        (gaussianReal 0 1) :=
-      Integrable.of_bound hm_cut.aestronglyMeasurable 1 (Eventually.of_forall fun g => by
-        rw [Real.norm_of_nonneg (splitCutoff1D_nonneg _)]; exact splitCutoff1D_le_one _)
-    exact (ofReal_integral_eq_lintegral_ofReal hint_cut
-      (Eventually.of_forall fun _ => splitCutoff1D_nonneg _)).symm
-  have hIntB : ∫⁻ v, ENNReal.ofReal (B' v) ∂μIdx = ENNReal.ofReal (splitCutoffMean θ) := by
+    dsimp only [A]
+    rw [ENNReal.ofReal_one, hBrn, min_comm]
+  -- Exact expectations: `∫⁻ A = 1` and `∫⁻ B' ≤ 1`.
+  have hIntA : ∫⁻ v, ENNReal.ofReal (A v) ∂μIdx = 1 := by
+    simp [A]
+  have hIntB : ∫⁻ v, ENNReal.ofReal (B' v) ∂μIdx ≤ 1 := by
     let fB : GaugeFinIdx H R → ℝ → ℝ≥0∞
-      | .inl z => fun g => splitRN1D (edgeSpread θ z) (-aZ z) g
-          * ENNReal.ofReal (splitCutoff1D (sigmoid (edgeSpread θ z * g) - aZ z))
+      | .inl z => splitRN1D (edgeSpread θ z) (-aZ z)
       | .inr (.inl h) => gaussRN1D (bH h)
       | .inr (.inr d) => gaussRN1D ((-Δ) (dep.host d) / 10)
     have hfB_m : ∀ idx, Measurable (fB idx) := fun idx => by
       rcases idx with z | h | d
-      · exact (measurable_splitRN1D _ _).mul
-          ((continuous_splitCutoff1D.measurable.comp
-            ((continuous_sigmoid.measurable.comp
-              (measurable_const.mul measurable_id)).sub measurable_const)).ennreal_ofReal)
+      · exact measurable_splitRN1D _ _
       · exact measurable_gaussRN1D _
       · exact measurable_gaussRN1D _
     have hprod_eq : (fun v : GaugeFinIdx H R → ℝ => ENNReal.ofReal (B' v))
@@ -7360,18 +7424,15 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
       rw [Fintype.prod_sum_type, Fintype.prod_sum_type, ← mul_assoc]
       dsimp only [B', fB]
       rw [ENNReal.ofReal_mul (mul_nonneg (Finset.prod_nonneg fun z _ =>
-            mul_nonneg (splitCutoff1D_nonneg _) (splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _))
+            splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)
           (Finset.prod_nonneg fun _ _ => (Real.exp_pos _).le)),
         ENNReal.ofReal_mul (Finset.prod_nonneg fun z _ =>
-          mul_nonneg (splitCutoff1D_nonneg _) (splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)),
-        ENNReal.ofReal_prod_of_nonneg (fun z _ =>
-          mul_nonneg (splitCutoff1D_nonneg _) (splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)),
+          splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _),
+        ENNReal.ofReal_prod_of_nonneg (fun z _ => splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _),
         ENNReal.ofReal_prod_of_nonneg (fun _ _ => (Real.exp_pos _).le),
         ENNReal.ofReal_prod_of_nonneg (fun _ _ => (Real.exp_pos _).le)]
-      congr 1
-      congr 1
-      refine Finset.prod_congr rfl fun z _ => ?_
-      rw [ENNReal.ofReal_mul (splitCutoff1D_nonneg _), ofReal_splitRN1DReal, mul_comm]
+      congr 1; congr 1
+      exact Finset.prod_congr rfl fun z _ => ofReal_splitRN1DReal _ _ _
     rw [hprod_eq, lintegral_infinitePi_finset_prod _ fB hfB_m Finset.univ,
       Fintype.prod_sum_type, Fintype.prod_sum_type]
     have hG1 : ∀ b : ℝ, ∫⁻ g, gaussRN1D b g ∂gaussianReal 0 1 = 1 := fun b => by
@@ -7382,55 +7443,23 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     have hD1 : (∏ d : Fin R, ∫⁻ g, fB (.inr (.inr d)) g ∂gaussianReal 0 1) = 1 :=
       Finset.prod_eq_one fun d _ => hG1 ((-Δ) (dep.host d) / 10)
     rw [hH1, hD1, mul_one, mul_one]
-    unfold splitCutoffMean
-    rw [ENNReal.ofReal_prod_of_nonneg fun z _ =>
-      (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le]
-    refine Finset.prod_congr rfl fun z _ => ?_
-    have hφ_m : Measurable fun g : ℝ =>
-        ENNReal.ofReal (splitCutoff1D (sigmoid (edgeSpread θ z * g) - aZ z)) :=
-      (continuous_splitCutoff1D.measurable.comp
-        ((continuous_sigmoid.measurable.comp
-          (measurable_const.mul measurable_id)).sub measurable_const)).ennreal_ofReal
-    have hchg := lintegral_splitShift1D_indicator (edgeSpread_pos θ z) (aZ z) hφ_m
-    rw [← hchg]
-    have hcongr : (fun g : ℝ =>
-          {x : ℝ | sigmoid (edgeSpread θ z * x) + aZ z ∈ Set.Ioo (0 : ℝ) 1}.indicator
-            (fun x => ENNReal.ofReal (splitCutoff1D (sigmoid (edgeSpread θ z *
-              splitShift1D (edgeSpread θ z) (aZ z) x) - aZ z))) g)
-        = fun g => ENNReal.ofReal (splitCutoff1D (sigmoid (edgeSpread θ z * g))) := by
-      funext g
-      by_cases hg : sigmoid (edgeSpread θ z * g) + aZ z ∈ Set.Ioo (0 : ℝ) 1
-      · have hmem : g ∈ {x : ℝ | sigmoid (edgeSpread θ z * x) + aZ z ∈ Set.Ioo (0 : ℝ) 1} := hg
-        rw [Set.indicator_of_mem hmem]
-        unfold splitShift1D
-        rw [ite_eq_left hg, mul_div_cancel₀ _ (edgeSpread_pos θ z).ne',
-          sigmoid_logit hg.1 hg.2, add_sub_cancel_right]
-      · have hnot : g ∉ {x : ℝ | sigmoid (edgeSpread θ z * x) + aZ z ∈ Set.Ioo (0 : ℝ) 1} := hg
-        rw [Set.indicator_of_notMem hnot]
-        have hzero : trapezoid1D (sigmoid (edgeSpread θ z * g)) = 0 := by
-          simp only [Set.mem_Ioo, not_and_or, not_lt] at hg
-          have hab := abs_le.mp (haZ z)
-          rcases hg with hlo | hhi
-          · exact trapezoid1D_eq_zero_of_le (by linarith)
-          · exact trapezoid1D_eq_zero_of_ge (by linarith)
-        simp [splitCutoff1D, hzero]
-    rw [hcongr]
-    have hm_cut : Measurable fun g : ℝ => splitCutoff1D (sigmoid (edgeSpread θ z * g)) :=
-      continuous_splitCutoff1D.measurable.comp
-        (continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id))
-    have hint_cut : Integrable (fun g : ℝ => splitCutoff1D (sigmoid (edgeSpread θ z * g)))
-        (gaussianReal 0 1) :=
-      Integrable.of_bound hm_cut.aestronglyMeasurable 1 (Eventually.of_forall fun g => by
-        rw [Real.norm_of_nonneg (splitCutoff1D_nonneg _)]; exact splitCutoff1D_le_one _)
-    exact (ofReal_integral_eq_lintegral_ofReal hint_cut
-      (Eventually.of_forall fun _ => splitCutoff1D_nonneg _)).symm
-  -- Tensorized Hellinger affinity lower bound: `∫⁻ √(A * B') ≥ m * (1 - I)`.
-  have hAff : ENNReal.ofReal (splitCutoffMean θ * (1 - gaugeLaplacianInfo dep θ Δ))
+    have hZ_le : ∀ z : HostPair H, ∫⁻ g, fB (.inl z) g ∂gaussianReal 0 1 ≤ 1 := fun z => by
+      dsimp only [fB]
+      have hchg := lintegral_splitShift1D_indicator (edgeSpread_pos θ z) (aZ z)
+        (φ := fun _ => (1 : ℝ≥0∞)) measurable_const
+      simp only [mul_one] at hchg
+      rw [← hchg]
+      calc ∫⁻ g, {x : ℝ | sigmoid (edgeSpread θ z * x) + aZ z ∈ Set.Ioo (0 : ℝ) 1}.indicator
+              (fun _ => (1 : ℝ≥0∞)) g ∂gaussianReal 0 1
+          ≤ ∫⁻ _ : ℝ, (1 : ℝ≥0∞) ∂gaussianReal 0 1 :=
+            lintegral_mono fun g => Set.indicator_le_self _ _ g
+        _ = 1 := by simp
+    exact Finset.prod_le_one (fun z _ => hZ_le z)
+  -- Tensorized Hellinger affinity lower bound: `∫⁻ √(A * B') ≥ 1 - I`.
+  have hAff : ENNReal.ofReal (1 - gaugeLaplacianInfo dep θ Δ)
       ≤ ∫⁻ v, ENNReal.ofReal (Real.sqrt (A v * B' v)) ∂μIdx := by
     let fS : GaugeFinIdx H R → ℝ → ℝ≥0∞
-      | .inl z => fun g => ENNReal.ofReal (trapezoid1D (sigmoid (edgeSpread θ z * g))
-          * trapezoid1D (sigmoid (edgeSpread θ z * g) - aZ z)
-          * Real.sqrt (splitRN1DReal (edgeSpread θ z) (-aZ z) g))
+      | .inl z => fun g => ENNReal.ofReal (Real.sqrt (splitRN1DReal (edgeSpread θ z) (-aZ z) g))
       | .inr (.inl h) => fun g => ENNReal.ofReal (Real.sqrt (Real.exp
           (-(bH h) * g - (bH h) ^ 2 / 2)))
       | .inr (.inr d) => fun g => ENNReal.ofReal (Real.sqrt (Real.exp
@@ -7445,9 +7474,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
             (((measurable_gaugeLogitNormalPDF _).comp (hs.add measurable_const)).div
               ((measurable_gaugeLogitNormalPDF _).comp hs))
             measurable_const
-        exact ((continuous_trapezoid1D.measurable.comp hs).mul
-          (continuous_trapezoid1D.measurable.comp (hs.sub measurable_const)) |>.mul
-            hrn.sqrt).ennreal_ofReal
+        exact hrn.sqrt.ennreal_ofReal
       · exact ((Real.continuous_exp.measurable.comp
           ((measurable_const.mul measurable_id).sub measurable_const)).sqrt).ennreal_ofReal
       · exact ((Real.continuous_exp.measurable.comp
@@ -7455,25 +7482,14 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     have hprod_sqrt : (fun v : GaugeFinIdx H R → ℝ => ENNReal.ofReal (Real.sqrt (A v * B' v)))
         = fun v => ∏ idx : GaugeFinIdx H R, fS idx (v idx) := by
       funext v
-      have hre : A v * B' v
-          = ((∏ z : HostPair H, (trapezoid1D (sigmoid (edgeSpread θ z * v (.inl z)))
-                * trapezoid1D (sigmoid (edgeSpread θ z * v (.inl z)) - aZ z)) ^ 2
-                * splitRN1DReal (edgeSpread θ z) (-aZ z) (v (.inl z)))
-              * (∏ h : H, Real.exp (-(bH h) * v (.inr (.inl h)) - (bH h) ^ 2 / 2)))
-            * (∏ d : Fin R, Real.exp (-((-Δ) (dep.host d) / 10) * v (.inr (.inr d))
-                - ((-Δ) (dep.host d) / 10) ^ 2 / 2)) := by
-        dsimp only [A, B']
-        rw [← mul_assoc, ← mul_assoc, ← Finset.prod_mul_distrib]
-        refine congrArg₂ (· * ·) (congrArg₂ (· * ·) ?_ rfl) rfl
-        refine Finset.prod_congr rfl fun z _ => ?_
-        unfold splitCutoff1D; ring
-      rw [hre, Real.sqrt_mul (mul_nonneg (Finset.prod_nonneg fun z _ =>
-            mul_nonneg (sq_nonneg _) (splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _))
+      dsimp only [A, B']
+      rw [one_mul,
+        Real.sqrt_mul (mul_nonneg (Finset.prod_nonneg fun z _ =>
+            splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)
           (Finset.prod_nonneg fun _ _ => (Real.exp_pos _).le)),
         Real.sqrt_mul (Finset.prod_nonneg fun z _ =>
-          mul_nonneg (sq_nonneg _) (splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)),
-        Real.sqrt_prod _ (fun z _ =>
-          mul_nonneg (sq_nonneg _) (splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _)),
+          splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _),
+        Real.sqrt_prod _ (fun z _ => splitRN1DReal_nonneg (edgeSpread_pos θ z) _ _),
         Real.sqrt_prod _ (fun _ _ => (Real.exp_pos _).le),
         Real.sqrt_prod _ (fun _ _ => (Real.exp_pos _).le),
         ENNReal.ofReal_mul (mul_nonneg (Finset.prod_nonneg fun _ _ => Real.sqrt_nonneg _)
@@ -7483,16 +7499,10 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
         ENNReal.ofReal_prod_of_nonneg (fun _ _ => Real.sqrt_nonneg _),
         ENNReal.ofReal_prod_of_nonneg (fun _ _ => Real.sqrt_nonneg _),
         Fintype.prod_sum_type, Fintype.prod_sum_type, ← mul_assoc]
-      dsimp only [fS]
-      refine congrArg₂ (· * ·) (congrArg₂ (· * ·) ?_ rfl) rfl
-      refine Finset.prod_congr rfl fun z _ => ?_
-      rw [Real.sqrt_mul (sq_nonneg _),
-        Real.sqrt_sq (mul_nonneg (trapezoid1D_nonneg _) (trapezoid1D_nonneg _))]
     rw [hprod_sqrt, lintegral_infinitePi_finset_prod _ fS hfS_m Finset.univ,
       Fintype.prod_sum_type, Fintype.prod_sum_type, ← mul_assoc]
-    -- Bound each factor from below!
     let r : GaugeFinIdx H R → ℝ
-      | .inl z => max 0 (1 - (8454 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2)
+      | .inl z => max 0 (1 - (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2)
       | .inr (.inl h) => Real.exp (-(bH h) ^ 2 / 8)
       | .inr (.inr d) => Real.exp (-((-Δ) (dep.host d) / 10) ^ 2 / 8)
     have hr0 : ∀ idx, 0 ≤ r idx := fun idx => by
@@ -7503,39 +7513,32 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     have hr1 : ∀ idx, r idx ≤ 1 := fun idx => by
       rcases idx with z | h | d
       · refine max_le zero_le_one ?_
-        have hnn : 0 ≤ (8454 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 := by positivity
+        have hnn : 0 ≤ (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 := by positivity
         linarith
       · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg (bH h)])
       · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg ((-Δ) (dep.host d) / 10)])
     have hfac_z : ∀ z : HostPair H,
-        ENNReal.ofReal (splitCutoffMean1D (edgeSpread θ z) * r (.inl z))
+        ENNReal.ofReal (r (.inl z))
           ≤ ∫⁻ g, fS (.inl z) g ∂gaussianReal 0 1 := fun z =>
-      split1D_affinity_ge (edgeSpread_pos θ z) (edgeSpread_lt_one θ z) (haZ z)
+      split1D_affinity_ge (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)
     have hfac_h : ∀ h : H, ENNReal.ofReal (r (.inr (.inl h)))
         = ∫⁻ g, fS (.inr (.inl h)) g ∂gaussianReal 0 1 := fun h =>
       (lintegral_sqrt_gaussRN1D (bH h)).symm
     have hfac_d : ∀ d : Fin R, ENNReal.ofReal (r (.inr (.inr d)))
         = ∫⁻ g, fS (.inr (.inr d)) g ∂gaussianReal 0 1 := fun d =>
       (lintegral_sqrt_gaussRN1D ((-Δ) (dep.host d) / 10)).symm
-    have hprod_le : ENNReal.ofReal (splitCutoffMean θ * ∏ idx : GaugeFinIdx H R, r idx)
+    have hprod_le : ENNReal.ofReal (∏ idx : GaugeFinIdx H R, r idx)
         ≤ (∏ z : HostPair H, ∫⁻ g, fS (.inl z) g ∂gaussianReal 0 1)
           * (∏ h : H, ∫⁻ g, fS (.inr (.inl h)) g ∂gaussianReal 0 1)
           * (∏ d : Fin R, ∫⁻ g, fS (.inr (.inr d)) g ∂gaussianReal 0 1) := by
-      have hre : splitCutoffMean θ * ∏ idx : GaugeFinIdx H R, r idx
-          = (∏ z : HostPair H, splitCutoffMean1D (edgeSpread θ z) * r (.inl z))
+      have hre : ∏ idx : GaugeFinIdx H R, r idx
+          = (∏ z : HostPair H, r (.inl z))
             * (∏ h : H, r (.inr (.inl h))) * (∏ d : Fin R, r (.inr (.inr d))) := by
-        rw [Fintype.prod_sum_type, Fintype.prod_sum_type]
-        unfold splitCutoffMean; rw [Finset.prod_mul_distrib]; ring
-      rw [hre, ENNReal.ofReal_mul (mul_nonneg (Finset.prod_nonneg fun z _ =>
-            mul_nonneg (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le
-              (hr0 (.inl z)))
+        rw [Fintype.prod_sum_type, Fintype.prod_sum_type]; ring
+      rw [hre, ENNReal.ofReal_mul (mul_nonneg (Finset.prod_nonneg fun z _ => hr0 (.inl z))
           (Finset.prod_nonneg fun h _ => hr0 (.inr (.inl h)))),
-        ENNReal.ofReal_mul (Finset.prod_nonneg fun z _ =>
-          mul_nonneg (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le
-            (hr0 (.inl z))),
-        ENNReal.ofReal_prod_of_nonneg (fun z _ =>
-          mul_nonneg (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le
-            (hr0 (.inl z))),
+        ENNReal.ofReal_mul (Finset.prod_nonneg fun z _ => hr0 (.inl z)),
+        ENNReal.ofReal_prod_of_nonneg (fun z _ => hr0 (.inl z)),
         ENNReal.ofReal_prod_of_nonneg (fun h _ => hr0 (.inr (.inl h))),
         ENNReal.ofReal_prod_of_nonneg (fun d _ => hr0 (.inr (.inr d)))]
       refine mul_le_mul' (mul_le_mul' ?_ ?_) ?_
@@ -7543,7 +7546,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
       · exact le_of_eq (Finset.prod_congr rfl fun h _ => hfac_h h)
       · exact le_of_eq (Finset.prod_congr rfl fun d _ => hfac_d d)
     refine le_trans ?_ hprod_le
-    refine ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left ?_ (splitCutoffMean_pos θ).le)
+    refine ENNReal.ofReal_le_ofReal ?_
     have htens := one_sub_prod_le_sum (Finset.univ : Finset (GaugeFinIdx H R))
       (fun idx _ => hr0 idx) (fun idx _ => hr1 idx)
     have hsum_le : ∑ idx : GaugeFinIdx H R, (1 - r idx) ≤ gaugeLaplacianInfo dep θ Δ := by
@@ -7551,22 +7554,19 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
       unfold gaugeLaplacianInfo
       refine add_le_add (add_le_add ?_ ?_) ?_
       · refine Finset.sum_le_sum fun z _ => ?_
-        have hz : (8454 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 ≤ 1 / 8 := by
-          have := edgeShift_abs_le_of_info dep θ Δ hI z
-          have hterm : (8454 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 ≤ gaugeLaplacianInfo dep θ Δ := by
-            unfold gaugeLaplacianInfo
-            have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
-                / (8 * (PathSample.hostOffsetScale θ h) ^ 2)) * (Δ h) ^ 2 :=
-              Finset.sum_nonneg fun _ _ => by positivity
-            have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (Δ (dep.host d)) ^ 2 :=
-              Finset.sum_nonneg fun _ _ => by positivity
-            have h1 : (8454 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2
-                ≤ ∑ z' : HostPair H, (8454 / (edgeSpread θ z') ^ 2) * (aZ z') ^ 2 :=
-              Finset.single_le_sum (f := fun z' => (8454 / (edgeSpread θ z') ^ 2) * (aZ z') ^ 2)
-                (fun _ _ => by positivity) (Finset.mem_univ z)
-            linarith
+        have hterm : (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 ≤ gaugeLaplacianInfo dep θ Δ := by
+          unfold gaugeLaplacianInfo
+          have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
+              / (8 * (PathSample.hostOffsetScale θ h) ^ 2)) * (Δ h) ^ 2 :=
+            Finset.sum_nonneg fun _ _ => by positivity
+          have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (Δ (dep.host d)) ^ 2 :=
+            Finset.sum_nonneg fun _ _ => by positivity
+          have h1 : (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2
+              ≤ ∑ z' : HostPair H, (36 / (edgeSpread θ z') ^ 2) * (aZ z') ^ 2 :=
+            Finset.single_le_sum (f := fun z' => (36 / (edgeSpread θ z') ^ 2) * (aZ z') ^ 2)
+              (fun _ _ => by positivity) (Finset.mem_univ z)
           linarith
-        dsimp only [r]; rw [max_eq_right (by linarith)]; ring_nf; exact le_rfl
+        dsimp only [r]; rw [max_eq_right (by linarith)]; linarith
       · refine Finset.sum_le_sum fun h _ => ?_
         dsimp only [r]
         have hexp := Real.add_one_le_exp (-(bH h) ^ 2 / 8)
@@ -7587,21 +7587,17 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
           simp only [Pi.neg_apply]; ring
         linarith
     linarith
-  have hlecam := lintegral_min_ge_of_affinity hAm hBm hA0 hB0
-    (splitCutoffMean_pos θ).le
-    (mul_nonneg (splitCutoffMean_pos θ).le (by linarith))
-    (by nlinarith [splitCutoffMean_pos θ, gaugeLaplacianInfo_nonneg dep θ Δ])
-    hIntA hIntB hAff
-  have hrew_sq : splitCutoffMean θ
-        - Real.sqrt (2 * splitCutoffMean θ
-          * (splitCutoffMean θ - splitCutoffMean θ * (1 - gaugeLaplacianInfo dep θ Δ)))
-      = splitCutoffMean θ * (1 - Real.sqrt (2 * gaugeLaplacianInfo dep θ Δ)) := by
-    have h1 : 2 * splitCutoffMean θ
-          * (splitCutoffMean θ - splitCutoffMean θ * (1 - gaugeLaplacianInfo dep θ Δ))
-        = (splitCutoffMean θ) ^ 2 * (2 * gaugeLaplacianInfo dep θ Δ) := by ring
-    rw [h1, Real.sqrt_mul (sq_nonneg _), Real.sqrt_sq (splitCutoffMean_pos θ).le]; ring
-  rw [hrew_sq] at hlecam
-  exact hlecam.trans (lintegral_mono hdom)
+  have hI0 : 0 ≤ gaugeLaplacianInfo dep θ Δ := gaugeLaplacianInfo_nonneg dep θ Δ
+  have hlecam := lintegral_min_ge_of_affinity_subprob hAm hBm hA0 hB0
+    (by linarith) (by linarith) hIntA hIntB hAff
+  have hlb : splitCutoffMean θ * (1 - Real.sqrt (2 * gaugeLaplacianInfo dep θ Δ))
+      ≤ 1 - Real.sqrt (1 - (1 - gaugeLaplacianInfo dep θ Δ) ^ 2) := by
+    unfold splitCutoffMean; rw [one_mul]
+    have hsq : 1 - (1 - gaugeLaplacianInfo dep θ Δ) ^ 2 ≤ 2 * gaugeLaplacianInfo dep θ Δ := by
+      nlinarith [sq_nonneg (gaugeLaplacianInfo dep θ Δ)]
+    have hrt := Real.sqrt_le_sqrt hsq
+    linarith
+  exact ((ENNReal.ofReal_le_ofReal hlb).trans hlecam).trans (lintegral_mono hdom)
 
 /-- **Master two-world gauge coupling weight on `PathSpace H R`:**
 `w(p) = 1_{Feas(p, Δ)} * min 1 (gaugeRNAt dep (-Δ) (gaugeShiftM dep Δ p))⁻¹ ∈ [0, 1]`. -/
@@ -7777,14 +7773,8 @@ theorem gaugeAsymSampleFloor_static [Fintype H] [DecidableEq H] (dep : Deploymen
   rw [splitCutoffMean_static θ_s θ_d₁ θ_d₂, gaugeLaplacianInfo_static dep θ_s θ_d₁ θ_d₂ u]
 
 theorem measurable_splitCutoffMean [Fintype H] [DecidableEq H] :
-    Measurable fun θ : HyperPaths H R => splitCutoffMean θ := by
-  unfold splitCutoffMean splitCutoffMean1D
-  refine Finset.measurable_prod _ fun z _ => ?_
-  have h1 : Measurable fun p : HyperPaths H R × ℝ =>
-      splitCutoff1D (sigmoid (edgeSpread p.1 z * p.2)) :=
-    continuous_splitCutoff1D.measurable.comp (continuous_sigmoid.measurable.comp
-      (((measurable_edgeSpread z).comp measurable_fst).mul measurable_snd))
-  exact h1.stronglyMeasurable.integral_prod_right.measurable
+    Measurable fun _θ : HyperPaths H R => splitCutoffMean (H := H) (R := R) _θ :=
+  measurable_const
 
 theorem measurable_gaugeLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (u : H → ℝ) : Measurable fun θ : HyperPaths H R => gaugeLaplacianInfo dep θ u := by

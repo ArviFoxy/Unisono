@@ -1136,13 +1136,13 @@ theorem hybridPeer_star_leastExpectedCost_ge {Msg : Type} (dep : Deployment (Fin
         (pow_le_pow_left₀ hRs.le hr_le 2)
     exact ⟨hr_le, hs_le, hsh_sq⟩
   have he_term_ub : ∀ (h : Fin 3) (hne : (0 : Fin 3) ≠ h) (h1 : h = 1 ∨ h = 2),
-      (8454 / (edgeSpread θ (pairOf 0 h hne)) ^ 2)
+      (36 / (edgeSpread θ (pairOf 0 h hne)) ^ 2)
         * (edgeShift θ hybridPeerSyncShift (pairOf 0 h hne)) ^ 2
       ≤ 42000 / R_slow ^ 2 := fun h hne h1 => by
     obtain ⟨_, hs_le, hsh_sq⟩ := hedge_ub h hne h1
     have hsp_sq : (9 / 20 : ℝ) ^ 2 ≤ (edgeSpread θ (pairOf 0 h hne)) ^ 2 :=
       pow_le_pow_left₀ (by norm_num) hs_le 2
-    have hfac : 8454 / (edgeSpread θ (pairOf 0 h hne)) ^ 2 ≤ 42000 :=
+    have hfac : 36 / (edgeSpread θ (pairOf 0 h hne)) ^ 2 ≤ 42000 :=
       (div_le_div_of_nonneg_left (by norm_num) (by norm_num) hsp_sq).trans (by norm_num)
     calc _ ≤ 42000 * (1 / R_slow ^ 2) :=
             mul_le_mul hfac hsh_sq (sq_nonneg _) (by norm_num)

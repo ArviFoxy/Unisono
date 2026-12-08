@@ -7,6 +7,7 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTailBound
 public import Unisono.Solutions.Adaptive.UnifiedCondLaw
 public import Unisono.Solutions.Adaptive.UnifiedNoArqBound
+public import Unisono.Solutions.Adaptive.UnifiedStarBound
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
 public import Unisono.Spec.Models.UnifiedWorldGauge
 
@@ -1056,15 +1057,15 @@ theorem unified_all_baseline_lower_bounds [Fintype H] (dep : Deployment H R) (lo
           (∀ᵐ p ∂unifiedMeasure, τ.WithinStep (unifiedWorld dep p) lookahead u) →
           unifiedNoArqMissedFloor dep c u
             ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c)
-    ∧ (0 < unifiedGaugeFloor dep c u
-      ∧ ∀ (Msg : Type) (τ : CodedSolution H R Msg),
+    ∧ (0 < unifiedStarGaugeFloor dep c u
+      ∧ ∀ (Msg : Type) (τ : CodedSolution H R Msg), τ.IsStar dep.sender →
           (∀ n : ℕ, ∃ F : PathSpace H R → ℝ≥0∞, Measurable F ∧
             ∀ (θ : HyperPaths H R) (ω : DynPaths H R) (hreg : PathsRegular θ ω),
               (PathSample.buildWorld θ ω hreg dep).accruedCost
                 (τ.plays (PathSample.buildWorld θ ω hreg dep) lookahead) c ((n : ℝ) + 1)
                 = F (θ, ω)) →
           (∀ᵐ p ∂unifiedMeasure, τ.WithinStep (unifiedWorld dep p) lookahead u) →
-          unifiedGaugeFloor dep c u
+          unifiedStarGaugeFloor dep c u
             ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c) := by
   have hm_r : (0 : ℝ) < (c.missed : ℝ) := NNReal.coe_pos.mpr hm
   have ht_r : (0 : ℝ) < (c.tracking : ℝ) := NNReal.coe_pos.mpr ht
@@ -1076,9 +1077,9 @@ theorem unified_all_baseline_lower_bounds [Fintype H] (dep : Deployment H R) (lo
     ⟨unifiedNoArqMissedFloor_pos dep hrem hm hu1,
       fun _ τ hho hm_a hst =>
         unified_noArq_outage_missed_lower_bound dep τ lookahead c hu0 hu1 hho hm_a hst⟩,
-    ⟨unifiedGaugeFloor_pos_of_tracking dep hrem hu1 hm_r ht_r,
-      fun _ τ hacc hst =>
-        unifiedGaugeFloor_le_leastExpectedCost dep hR lookahead c hu0 hu1 τ hacc hst⟩⟩
+    ⟨unifiedStarGaugeFloor_pos_of_tracking dep hrem hu1 hm_r ht_r,
+      fun _ τ hstar hacc hst =>
+        unifiedStarGaugeFloor_le_leastExpectedCost dep hR lookahead c hu0 hu1 τ hstar hacc hst⟩⟩
 
 /-- **Positive-mass regime-slice coverage summary on `UnifiedWorld`:** all four realistic
 deployment regimes (`wiredLanSlice`, `hybridSlice`, `wifiSlice`, `congestedWifiSlice`) are

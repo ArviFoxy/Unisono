@@ -20,10 +20,10 @@ travel to or from `dep.sender`), polymorphic over arbitrary finite deployments
      `gaugeLaplacianInfo` to sender-incident pairs (`dep.sender ∈ z.1`), proved strictly smaller
      (`starLaplacianInfo_lt_gaugeLaplacianInfo`) whenever two distinct non-sender hosts receive
      distinct shifts (`u h₁ ≠ u h₂`).
-   - `starSplitCutoffMean dep θ`: restricts the split-cutoff product to sender-incident pairs,
-     proved strictly larger than `splitCutoffMean θ` whenever any non-sender host pair exists.
-   - `starGaugeAsymLongRunFloor dep θ c uMax u`: strictly dominates `gaugeAsymLongRunFloor`
-     pointwise (`gaugeAsymLongRunFloor_lt_starGaugeAsymLongRunFloor`).
+   - `starSplitCutoffMean dep θ`: equals `1` (matching `splitCutoffMean θ = 1` from the exact
+     cutoff-free Hellinger–Fisher bound in `UnifiedWorldGauge`).
+   - `starGaugeAsymLongRunFloor dep θ c uMax u`: dominates `gaugeAsymLongRunFloor` everywhere and
+     strictly dominates it whenever `8 * gaugeLaplacianInfo` exceeds the skip-payment cap.
 2. **Far-peers static deformation & `StarEq` invariance (`Section 2–3`):**
    - Deforming `pairBaseRttG z ↦ 10 * M` and `pairSplitSpreadG z ↦ -M` on non-sender pairs
      (`dep.sender ∉ z.1`) yields a `StarEq` world (`unifiedWorld_starEq_farPeersStatic`),
@@ -82,133 +82,23 @@ private theorem real_prod_le_one_aux {ι : Type*} (s : Finset ι) {f : ι → �
         (fun i hi => h1 i (Finset.mem_insert_of_mem hi))
     nlinarith
 
-private theorem splitCutoffMean1D_lt_one {ν : ℝ} (hν0 : 0 < ν) :
-    splitCutoffMean1D ν < 1 := by
-  have hlog7 : 0 < Real.log 7 := Real.log_pos (by norm_num)
-  have hsig7 : sigmoid (Real.log 7) = 7 / 8 := by
-    unfold sigmoid
-    rw [Real.exp_neg, Real.exp_log (by norm_num : (0 : ℝ) < 7)]
-    norm_num
-  set a : ℝ := Real.log 7 / ν
-  set b : ℝ := a + 1
-  have ha0 : 0 < a := div_pos hlog7 hν0
-  have hab : a < b := by linarith
-  have hcut0 : ∀ g ∈ Set.Icc a b, splitCutoff1D (sigmoid (ν * g)) = 0 := fun g hg => by
-    have hlo : Real.log 7 ≤ ν * g := by
-      have h1 : ν * a ≤ ν * g := mul_le_mul_of_nonneg_left hg.1 hν0.le
-      rwa [mul_div_cancel₀ _ hν0.ne'] at h1
-    have hsig : 7 / 8 ≤ sigmoid (ν * g) := hsig7 ▸ sigmoid_strictMono.monotone hlo
-    unfold splitCutoff1D
-    rw [trapezoid1D_eq_zero_of_ge hsig, zero_pow (by norm_num)]
-  set c₀ : ℝ := (Real.sqrt (2 * Real.pi))⁻¹ * Real.exp (-b ^ 2 / 2)
-  have hc0 : 0 < c₀ := by positivity
-  have hpdf_lb : ∀ g ∈ Set.Icc a b, c₀ ≤ gaussianPDFReal 0 1 g := fun g hg => by
-    unfold gaussianPDFReal
-    simp only [NNReal.coe_one, sub_zero, mul_one]
-    have hg2 : g ^ 2 ≤ b ^ 2 := by nlinarith [hg.1, hg.2, ha0]
-    have hexp : Real.exp (-b ^ 2 / 2) ≤ Real.exp (-g ^ 2 / 2) :=
-      Real.exp_le_exp.mpr (by linarith)
-    exact mul_le_mul_of_nonneg_left hexp (by positivity)
-  have hm_cut : Measurable fun g : ℝ => splitCutoff1D (sigmoid (ν * g)) :=
-    continuous_splitCutoff1D.measurable.comp
-      (continuous_sigmoid.measurable.comp (measurable_const.mul measurable_id))
-  have hm_sub : Measurable fun g : ℝ => 1 - splitCutoff1D (sigmoid (ν * g)) :=
-    measurable_const.sub hm_cut
-  have hsub_nn : ∀ g : ℝ, 0 ≤ 1 - splitCutoff1D (sigmoid (ν * g)) := fun g =>
-    sub_nonneg.mpr (splitCutoff1D_le_one _)
-  have hint_cut : Integrable (fun g : ℝ => splitCutoff1D (sigmoid (ν * g))) (gaussianReal 0 1) :=
-    Integrable.of_bound hm_cut.aestronglyMeasurable 1 (Eventually.of_forall fun g => by
-      rw [Real.norm_of_nonneg (splitCutoff1D_nonneg _)]; exact splitCutoff1D_le_one _)
-  have hint_sub : Integrable (fun g : ℝ => 1 - splitCutoff1D (sigmoid (ν * g)))
-      (gaussianReal 0 1) := (integrable_const (1 : ℝ)).sub hint_cut
-  have hlint : ENNReal.ofReal c₀
-      ≤ ∫⁻ g, ENNReal.ofReal (1 - splitCutoff1D (sigmoid (ν * g))) ∂gaussianReal 0 1 := by
-    rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
-      lintegral_withDensity_eq_lintegral_mul volume (measurable_gaussianPDF 0 1)
-        hm_sub.ennreal_ofReal]
-    calc ENNReal.ofReal c₀
-        = ENNReal.ofReal c₀ * ENNReal.ofReal (b - a) := by
-            have hba : b - a = 1 := by dsimp only [b]; ring
-            rw [hba, ENNReal.ofReal_one, mul_one]
-      _ = ∫⁻ _ in Set.Icc a b, ENNReal.ofReal c₀ ∂volume := by
-            rw [setLIntegral_const, Real.volume_Icc]
-      _ ≤ ∫⁻ g in Set.Icc a b,
-            (gaussianPDF 0 1 * fun g => ENNReal.ofReal (1 - splitCutoff1D (sigmoid (ν * g)))) g
-              ∂volume := by
-            refine setLIntegral_mono_ae (by fun_prop) (Eventually.of_forall fun g hg => ?_)
-            dsimp only [Pi.mul_apply]
-            rw [hcut0 g hg, sub_zero, ENNReal.ofReal_one, mul_one, gaussianPDF_def]
-            exact ENNReal.ofReal_le_ofReal (hpdf_lb g hg)
-      _ ≤ ∫⁻ g,
-            (gaussianPDF 0 1 * fun g => ENNReal.ofReal (1 - splitCutoff1D (sigmoid (ν * g)))) g
-              ∂volume := setLIntegral_le_lintegral _ _
-  have hint_eq : ∫ g, (1 - splitCutoff1D (sigmoid (ν * g))) ∂gaussianReal 0 1
-      = 1 - splitCutoffMean1D ν := by
-    rw [integral_sub (integrable_const (1 : ℝ)) hint_cut]
-    simp [splitCutoffMean1D]
-  rw [← ofReal_integral_eq_lintegral_ofReal hint_sub (Eventually.of_forall hsub_nn),
-    hint_eq] at hlint
-  have hle : c₀ ≤ 1 - splitCutoffMean1D ν :=
-    (ENNReal.ofReal_le_ofReal_iff (sub_nonneg.mpr (splitCutoffMean1D_le_one ν))).mp hlint
-  linarith
+theorem starSplitCutoffMean_eq_one [Fintype H] [DecidableEq H] (dep : Deployment H R)
+    (θ : HyperPaths H R) : starSplitCutoffMean dep θ = 1 := by
+  unfold starSplitCutoffMean splitCutoffMean1D
+  exact Finset.prod_const_one
 
 theorem starSplitCutoffMean_pos [Fintype H] [DecidableEq H] (dep : Deployment H R)
-    (θ : HyperPaths H R) : 0 < starSplitCutoffMean dep θ :=
-  Finset.prod_pos fun z _ => splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)
+    (θ : HyperPaths H R) : 0 < starSplitCutoffMean dep θ := by
+  rw [starSplitCutoffMean_eq_one]; norm_num
 
 theorem starSplitCutoffMean_le_one [Fintype H] [DecidableEq H] (dep : Deployment H R)
-    (θ : HyperPaths H R) : starSplitCutoffMean dep θ ≤ 1 :=
-  real_prod_le_one_aux (starPairs dep)
-    (fun z _ => (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le)
-    (fun _ _ => splitCutoffMean1D_le_one _)
+    (θ : HyperPaths H R) : starSplitCutoffMean dep θ ≤ 1 := by
+  rw [starSplitCutoffMean_eq_one]
 
 theorem splitCutoffMean_le_starSplitCutoffMean [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) : splitCutoffMean θ ≤ starSplitCutoffMean dep θ := by
-  unfold splitCutoffMean starSplitCutoffMean starPairs
-  rw [← Finset.prod_filter_mul_prod_filter_not Finset.univ (fun z : HostPair H => dep.sender ∈ z.1)]
-  have hrest : ∏ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1),
-      splitCutoffMean1D (edgeSpread θ z) ≤ 1 :=
-    real_prod_le_one_aux _
-      (fun z _ => (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le)
-      (fun _ _ => splitCutoffMean1D_le_one _)
-  have hstar : 0 ≤ ∏ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∈ z.1),
-      splitCutoffMean1D (edgeSpread θ z) :=
-    Finset.prod_nonneg fun z _ =>
-      (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le
-  nlinarith
-
-theorem splitCutoffMean_lt_starSplitCutoffMean [Fintype H] [DecidableEq H] (dep : Deployment H R)
-    (θ : HyperPaths H R)
-    (hpeer : ∃ h₁ h₂ : H, h₁ ≠ dep.sender ∧ h₂ ≠ dep.sender ∧ h₁ ≠ h₂) :
-    splitCutoffMean θ < starSplitCutoffMean dep θ := by
-  obtain ⟨h₁, h₂, h₁s, h₂s, h₁₂⟩ := hpeer
-  let z₀ : HostPair H := pairOf h₁ h₂ h₁₂
-  have hz₀_not : dep.sender ∉ z₀.1 := by
-    intro hmem
-    rcases Sym2.mem_iff.mp hmem with rfl | rfl
-    · exact h₁s rfl
-    · exact h₂s rfl
-  have hz₀_mem : z₀ ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1) :=
-    Finset.mem_filter.mpr ⟨Finset.mem_univ z₀, hz₀_not⟩
-  have hrest_lt : ∏ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1),
-      splitCutoffMean1D (edgeSpread θ z) < 1 := by
-    rw [← Finset.mul_prod_erase _ _ hz₀_mem]
-    have hz0_lt : splitCutoffMean1D (edgeSpread θ z₀) < 1 :=
-      splitCutoffMean1D_lt_one (edgeSpread_pos θ z₀)
-    have hz0_pos : 0 < splitCutoffMean1D (edgeSpread θ z₀) :=
-      splitCutoffMean1D_pos (edgeSpread_pos θ z₀) (edgeSpread_lt_one θ z₀)
-    have herase_le : ∏ z ∈ (Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1)).erase z₀,
-        splitCutoffMean1D (edgeSpread θ z) ≤ 1 :=
-      real_prod_le_one_aux _
-        (fun z _ => (splitCutoffMean1D_pos (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)).le)
-        (fun _ _ => splitCutoffMean1D_le_one _)
-    nlinarith
-  have hstar_pos : 0 < starSplitCutoffMean dep θ := starSplitCutoffMean_pos dep θ
-  unfold splitCutoffMean
-  rw [← Finset.prod_filter_mul_prod_filter_not Finset.univ (fun z : HostPair H => dep.sender ∈ z.1)]
-  change starSplitCutoffMean dep θ * (∏ z ∈ Finset.univ.filter
-      (fun z : HostPair H => dep.sender ∉ z.1), splitCutoffMean1D (edgeSpread θ z)) < _
-  nlinarith
+  rw [starSplitCutoffMean_eq_one]
+  exact splitCutoffMean_le_one θ
 
 /-- **Star-only Graph-Laplacian gauge information functional `I^*_θ(u) ≥ 0`** for deployment
 `dep : Deployment H R` and host-shift vector `u : H → ℝ`: identical to `gaugeLaplacianInfo`
@@ -216,7 +106,7 @@ except the pair-split Graph-Laplacian sum runs ONLY over sender-incident pairs `
 -/
 def starLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (u : H → ℝ) : ℝ :=
-  (∑ z ∈ starPairs dep, (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
+  (∑ z ∈ starPairs dep, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
     + (∑ h : H, (Real.exp (2 * maxClockLogRate) / (8 * (PathSample.hostOffsetScale θ h) ^ 2))
         * (u h) ^ 2)
     + (∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2)
@@ -233,7 +123,7 @@ theorem starLaplacianInfo_pos_of_ne_zero [Fintype H] [DecidableEq H] (dep : Depl
     (θ : HyperPaths H R) {u : H → ℝ} {h₀ : H} (hu : u h₀ ≠ 0) :
     0 < starLaplacianInfo dep θ u := by
   unfold starLaplacianInfo
-  have h1 : 0 ≤ ∑ z ∈ starPairs dep, (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
+  have h1 : 0 ≤ ∑ z ∈ starPairs dep, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
     Finset.sum_nonneg fun z _ => by positivity
   have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2 :=
     Finset.sum_nonneg fun d _ => by positivity
@@ -270,7 +160,7 @@ theorem starLaplacianInfo_le_gaugeLaplacianInfo [Fintype H] [DecidableEq H]
   have hsub : Finset.univ.filter (fun z : HostPair H => dep.sender ∈ z.1) ⊆ Finset.univ :=
     Finset.filter_subset _ _
   have hsum := Finset.sum_le_sum_of_subset_of_nonneg hsub
-    (f := fun z : HostPair H => (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
+    (f := fun z : HostPair H => (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
     (fun z _ _ => by positivity)
   linarith
 
@@ -311,14 +201,14 @@ theorem starLaplacianInfo_lt_gaugeLaplacianInfo [Fintype H] [DecidableEq H]
     · rw [hp]; exact sub_ne_zero.mpr hu₁₂
   have hshift_ne : edgeShift θ u z₀ ≠ 0 :=
     div_ne_zero hdiff_ne (edgeRtt_pos θ z₀).ne'
-  have hterm_pos : 0 < (8454 / (edgeSpread θ z₀) ^ 2) * (edgeShift θ u z₀) ^ 2 := by
+  have hterm_pos : 0 < (36 / (edgeSpread θ z₀) ^ 2) * (edgeShift θ u z₀) ^ 2 := by
     have hsp : 0 < edgeSpread θ z₀ := edgeSpread_pos θ z₀
     have hsq : 0 < (edgeShift θ u z₀) ^ 2 := sq_pos_of_ne_zero hshift_ne
     positivity
   have hrest_pos : 0 < ∑ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1),
-      (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
+      (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
     lt_of_lt_of_le hterm_pos (Finset.single_le_sum
-      (f := fun z : HostPair H => (8454 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
+      (f := fun z : HostPair H => (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
       (fun z _ => by positivity) hz₀_mem)
   unfold starLaplacianInfo gaugeLaplacianInfo starPairs
   rw [← Finset.sum_filter_add_sum_filter_not Finset.univ (fun z : HostPair H => dep.sender ∈ z.1)]
@@ -420,49 +310,33 @@ theorem gaugeAsymLongRunFloor_le_starGaugeAsymLongRunFloor [Fintype H] [Decidabl
     exact (div_le_div_of_nonneg_right hnum_le (by linarith [hDstar_pos, hD_le])).trans
       (div_le_div_of_nonneg_left hnum_nn (by positivity) (by linarith))
 
-/-- **Pointwise strict dominance of the Star-only floor over the universal peer-mesh floor:**
-for every static hyperparameter point `θ`, whenever `0 < c.missed`, `uMax < 1`,
-`0 < shiftCost c (u ∘ dep.host)`, and two distinct non-sender hosts receive distinct shifts
-(`u h₁ ≠ u h₂`), `gaugeAsymLongRunFloor < starGaugeAsymLongRunFloor`. -/
-theorem gaugeAsymLongRunFloor_lt_starGaugeAsymLongRunFloor [Fintype H] [DecidableEq H]
+/-- **Pointwise strict dominance of the Star-only floor over the universal peer-mesh floor**
+whenever `starGaugeLongRunDenom < gaugeLongRunDenom` (which holds whenever `8 * gaugeLaplacianInfo`
+exceeds the missed-sample skip-payment budget and two non-sender hosts receive distinct shifts). -/
+theorem gaugeAsymLongRunFloor_lt_starGaugeAsymLongRunFloor_of_denom_lt [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (θ : HyperPaths H R) (c : Weights) {uMax : ℝ} (hu1 : uMax < 1)
     (u : H → ℝ) (hcm : 0 < (c.missed : ℝ))
     (hpos : 0 < shiftCost c (fun r => u (dep.host r)))
-    (hpeer : ∃ h₁ h₂ : H, h₁ ≠ dep.sender ∧ h₂ ≠ dep.sender ∧ h₁ ≠ h₂ ∧ u h₁ ≠ u h₂) :
+    (hD_lt : starGaugeLongRunDenom dep θ c u < gaugeLongRunDenom dep θ c u) :
     gaugeAsymLongRunFloor dep θ c uMax u < starGaugeAsymLongRunFloor dep θ c uMax u := by
   have hIpos : 0 < gaugeLaplacianInfo dep θ u :=
     gaugeLaplacianInfo_pos_of_shiftCost_pos dep θ hpos
   have hIstar : 0 < starLaplacianInfo dep θ u :=
     starLaplacianInfo_pos_of_shiftCost_pos dep θ hpos
-  have hDpos : 0 < gaugeLongRunDenom dep θ c u := gaugeLongRunDenom_pos dep θ c u hIpos
   have hDstar_pos : 0 < starGaugeLongRunDenom dep θ c u :=
     starGaugeLongRunDenom_pos dep θ c u hIstar
-  have hD_le := starGaugeLongRunDenom_le_gaugeLongRunDenom dep θ c u
   have hc1 : ¬ ((c.missed : ℝ) = 0 ∨ gaugeLaplacianInfo dep θ u = 0) :=
     not_or.mpr ⟨hcm.ne', hIpos.ne'⟩
   have hc2 : ¬ ((c.missed : ℝ) = 0 ∨ starLaplacianInfo dep θ u = 0) :=
     not_or.mpr ⟨hcm.ne', hIstar.ne'⟩
   unfold gaugeAsymLongRunFloor starGaugeAsymLongRunFloor
-  rw [ite_eq_right hc1, ite_eq_right hc2]
-  obtain ⟨h₁, h₂, h₁s, h₂s, h₁₂, _⟩ := hpeer
-  have hsm_lt : splitCutoffMean θ < starSplitCutoffMean dep θ :=
-    splitCutoffMean_lt_starSplitCutoffMean dep θ ⟨h₁, h₂, h₁s, h₂s, h₁₂⟩
-  have hK_pos : 0 < shiftCost c (fun r => u (dep.host r)) * (1 - uMax)
+  rw [ite_eq_right hc1, ite_eq_right hc2, starSplitCutoffMean_eq_one,
+    show splitCutoffMean θ = 1 from rfl]
+  have hK_pos : 0 < 1 * shiftCost c (fun r => u (dep.host r)) * (1 - uMax)
       * Real.exp (-4 * maxClockLogRate) := by
     have hu : 0 < 1 - uMax := sub_pos.mpr hu1
     positivity
-  have hnum_lt : splitCutoffMean θ * shiftCost c (fun r => u (dep.host r)) * (1 - uMax)
-        * Real.exp (-4 * maxClockLogRate)
-      < starSplitCutoffMean dep θ * shiftCost c (fun r => u (dep.host r)) * (1 - uMax)
-        * Real.exp (-4 * maxClockLogRate) := by
-    have h1 := mul_lt_mul_of_pos_right hsm_lt hK_pos
-    linarith
-  have hnum_nn : 0 ≤ starSplitCutoffMean dep θ * shiftCost c (fun r => u (dep.host r))
-      * (1 - uMax) * Real.exp (-4 * maxClockLogRate) := by
-    have hsm := (starSplitCutoffMean_pos dep θ).le
-    linarith [mul_nonneg hsm hK_pos.le]
-  exact (div_lt_div_of_pos_right hnum_lt (by positivity)).trans_le
-    (div_le_div_of_nonneg_left hnum_nn (by positivity) (by linarith))
+  exact div_lt_div_of_pos_left hK_pos (by positivity) (by linarith)
 
 /-! ### Measurability and uniform upper bound for integrated comparison -/
 
@@ -516,13 +390,8 @@ private theorem measurable_hostOffsetScale_aux (h : H) :
 
 theorem measurable_starSplitCutoffMean [Fintype H] [DecidableEq H] (dep : Deployment H R) :
     Measurable fun θ : HyperPaths H R => starSplitCutoffMean dep θ := by
-  unfold starSplitCutoffMean splitCutoffMean1D
-  refine Finset.measurable_prod _ fun z _ => ?_
-  have h1 : Measurable fun p : HyperPaths H R × ℝ =>
-      splitCutoff1D (sigmoid (edgeSpread p.1 z * p.2)) :=
-    continuous_splitCutoff1D.measurable.comp (continuous_sigmoid.measurable.comp
-      (((measurable_edgeSpread_aux z).comp measurable_fst).mul measurable_snd))
-  exact h1.stronglyMeasurable.integral_prod_right.measurable
+  simp only [starSplitCutoffMean_eq_one]
+  exact measurable_const
 
 theorem measurable_starLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (u : H → ℝ) : Measurable fun θ : HyperPaths H R => starLaplacianInfo dep θ u := by
@@ -1202,28 +1071,8 @@ section FarPeersLimit
 
 private theorem tendsto_splitCutoffMean1D_zero :
     Tendsto splitCutoffMean1D (𝓝 (0 : ℝ)) (𝓝 (1 : ℝ)) := by
-  have h1 : (1 : ℝ) = ∫ _ : ℝ, (1 : ℝ) ∂gaussianReal 0 1 := by simp
-  rw [h1]
-  refine MeasureTheory.tendsto_integral_filter_of_dominated_convergence
-    (fun _ : ℝ => (1 : ℝ)) ?_ ?_ (integrable_const (1 : ℝ)) ?_
-  · refine Eventually.of_forall fun ν => ?_
-    exact (continuous_splitCutoff1D.comp
-      (continuous_sigmoid.comp (continuous_const.mul continuous_id))).aestronglyMeasurable
-  · refine Eventually.of_forall fun ν => Eventually.of_forall fun g => ?_
-    rw [Real.norm_of_nonneg (splitCutoff1D_nonneg _)]
-    exact splitCutoff1D_le_one _
-  · refine Eventually.of_forall fun g => ?_
-    have hmul : Tendsto (fun ν : ℝ => ν * g) (𝓝 0) (𝓝 (0 * g)) :=
-      tendsto_id.mul tendsto_const_nhds
-    have hsig : Tendsto (fun ν : ℝ => splitCutoff1D (sigmoid (ν * g))) (𝓝 0)
-        (𝓝 (splitCutoff1D (sigmoid (0 * g)))) :=
-      (continuous_splitCutoff1D.comp continuous_sigmoid).continuousAt.tendsto.comp hmul
-    have hval : splitCutoff1D (sigmoid (0 * g)) = 1 := by
-      rw [zero_mul]
-      have hs0 : sigmoid 0 = 1 / 2 := by unfold sigmoid; norm_num
-      rw [hs0]; unfold splitCutoff1D
-      rw [trapezoid1D_eq_one (by norm_num) (by norm_num), one_pow]
-    rwa [hval] at hsig
+  unfold splitCutoffMean1D
+  exact tendsto_const_nhds
 
 private theorem farPeers_staticToHyper_other [DecidableEq H] (dep : Deployment H R) (M : ℝ)
     (θ_s : StaticHyperSpace H R) (c : HyperCoord H R)
@@ -1336,53 +1185,9 @@ private theorem tendsto_splitCutoffMean_farPeers [Fintype H] [DecidableEq H]
     Tendsto (fun M : ℝ =>
         splitCutoffMean (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))))
       atTop (𝓝 (starSplitCutoffMean dep (staticToHyper (extractStaticHyper θ_s)))) := by
-  set θ₀ := staticToHyper (extractStaticHyper θ_s)
-  have hrew : (fun M : ℝ =>
-        splitCutoffMean (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))))
-      = fun M => starSplitCutoffMean dep θ₀
-          * ∏ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1),
-              splitCutoffMean1D (edgeSpread
-                (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z) := by
-    funext M
-    set θM := staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))
-    have hsplit := (Finset.prod_filter_mul_prod_filter_not Finset.univ
-      (fun z : HostPair H => dep.sender ∈ z.1)
-      (f := fun z => splitCutoffMean1D (edgeSpread θM z))).symm
-    have hstar : ∏ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∈ z.1),
-          splitCutoffMean1D (edgeSpread θM z)
-        = starSplitCutoffMean dep θ₀ :=
-      Finset.prod_congr rfl fun z hz => by
-        rw [(farPeers_star_edge_eq dep M θ_s (Finset.mem_filter.mp hz).2).1]
-    exact hsplit.trans (congrArg (· * _) hstar)
-  rw [hrew]
-  have hrest : Tendsto (fun M : ℝ =>
-        ∏ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1),
-          splitCutoffMean1D (edgeSpread
-            (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z))
-      atTop (𝓝 1) := by
-    have h1 : (1 : ℝ) = ∏ _z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1),
-        (1 : ℝ) := by simp
-    rw [h1]
-    refine tendsto_finsetProd _ fun z hz => ?_
-    obtain ⟨C₁, _, hform⟩ := farPeers_nonStar_pair_formulas dep θ_s (Finset.mem_filter.mp hz).2
-    have hsp : Tendsto (fun M : ℝ =>
-        edgeSpread (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z)
-        atTop (𝓝 0) := by
-      have heq : (fun M : ℝ =>
-            edgeSpread (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z)
-          = fun M => (9 / 10) * (1 + Real.exp (-(C₁ - (3 / 10) * M)))⁻¹ :=
-        funext fun M => by rw [(hform M).1]; rfl
-      rw [heq]
-      have hexp : Tendsto (fun M : ℝ => Real.exp (-(C₁ - (3 / 10) * M))) atTop atTop :=
-        Real.tendsto_exp_atTop.comp (tendsto_neg_atBot_atTop.comp
-          (tendsto_neg_mul_atBot (by norm_num)))
-      have hden : Tendsto (fun M : ℝ => 1 + Real.exp (-(C₁ - (3 / 10) * M))) atTop atTop :=
-        tendsto_atTop_add_const_left atTop 1 hexp
-      have hinv : Tendsto (fun M : ℝ => (1 + Real.exp (-(C₁ - (3 / 10) * M)))⁻¹) atTop (𝓝 0) :=
-        tendsto_inv_atTop_zero.comp hden
-      simpa using hinv.const_mul (9 / 10 : ℝ)
-    exact tendsto_splitCutoffMean1D_zero.comp hsp
-  simpa using hrest.const_mul (starSplitCutoffMean dep θ₀)
+  simp only [show ∀ θ : HyperPaths H R, splitCutoffMean θ = 1 from fun _ => rfl,
+    starSplitCutoffMean_eq_one]
+  exact tendsto_const_nhds
 
 private theorem tendsto_gaugeLaplacianInfo_farPeers [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (θ_s : StaticHyperSpace H R) (u : H → ℝ) :
@@ -1394,7 +1199,7 @@ private theorem tendsto_gaugeLaplacianInfo_farPeers [Fintype H] [DecidableEq H]
         gaugeLaplacianInfo dep (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) u)
       = fun M => starLaplacianInfo dep θ₀ u
           + ∑ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1),
-              (8454 / (edgeSpread
+              (36 / (edgeSpread
                 (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z) ^ 2)
               * (edgeShift
                 (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) u z) ^ 2 := by
@@ -1402,12 +1207,12 @@ private theorem tendsto_gaugeLaplacianInfo_farPeers [Fintype H] [DecidableEq H]
     unfold gaugeLaplacianInfo starLaplacianInfo starPairs
     rw [← Finset.sum_filter_add_sum_filter_not Finset.univ (fun z : HostPair H => dep.sender ∈ z.1)]
     have hstar : ∑ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∈ z.1),
-          (8454 / (edgeSpread
+          (36 / (edgeSpread
             (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z) ^ 2)
           * (edgeShift
             (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) u z) ^ 2
         = ∑ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∈ z.1),
-          (8454 / (edgeSpread θ₀ z) ^ 2) * (edgeShift θ₀ u z) ^ 2 := by
+          (36 / (edgeSpread θ₀ z) ^ 2) * (edgeShift θ₀ u z) ^ 2 := by
       refine Finset.sum_congr rfl fun z hz => ?_
       have hpair := farPeers_star_edge_eq dep M θ_s (Finset.mem_filter.mp hz).2
       unfold edgeShift
@@ -1423,7 +1228,7 @@ private theorem tendsto_gaugeLaplacianInfo_farPeers [Fintype H] [DecidableEq H]
   rw [hrew]
   have hrest : Tendsto (fun M : ℝ =>
         ∑ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∉ z.1),
-          (8454 / (edgeSpread
+          (36 / (edgeSpread
             (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z) ^ 2)
           * (edgeShift
             (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) u z) ^ 2)
@@ -1464,11 +1269,11 @@ private theorem tendsto_gaugeLaplacianInfo_farPeers [Fintype H] [DecidableEq H]
         Real.tendsto_exp_atBot.comp (tendsto_neg_mul_atBot (by norm_num))
       simpa using (ht1.add ht2).const_mul (10 / 9 : ℝ)
     have hterm_eq : (fun M : ℝ =>
-          (8454 / (edgeSpread
+          (36 / (edgeSpread
             (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z) ^ 2)
           * (edgeShift
             (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) u z) ^ 2)
-        = fun M => (8454 * du ^ 2)
+        = fun M => (36 * du ^ 2)
             * ((edgeSpread (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z
               * edgeRtt (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z)⁻¹) ^ 2 :=
       funext fun M => by
@@ -1477,7 +1282,7 @@ private theorem tendsto_gaugeLaplacianInfo_farPeers [Fintype H] [DecidableEq H]
         rw [div_pow, inv_pow, mul_pow]
         ring
     rw [hterm_eq]
-    simpa using (hprod_inv.pow 2).const_mul (8454 * du ^ 2)
+    simpa using (hprod_inv.pow 2).const_mul (36 * du ^ 2)
   simpa using hrest.const_add (starLaplacianInfo dep θ₀ u)
 
 private theorem tendsto_gaugeAsymLongRunFloor_farPeers [Fintype H] [DecidableEq H]
@@ -1507,12 +1312,12 @@ private theorem tendsto_gaugeAsymLongRunFloor_farPeers [Fintype H] [DecidableEq 
           = starLaplacianInfo dep θ₀ u := by
         unfold starLaplacianInfo starPairs
         have hs1 : ∑ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∈ z.1),
-              (8454 / (edgeSpread
+              (36 / (edgeSpread
                 (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) z) ^ 2)
               * (edgeShift
                 (staticToHyper (extractStaticHyper (farPeersStatic dep M θ_s))) u z) ^ 2
             = ∑ z ∈ Finset.univ.filter (fun z : HostPair H => dep.sender ∈ z.1),
-              (8454 / (edgeSpread θ₀ z) ^ 2) * (edgeShift θ₀ u z) ^ 2 :=
+              (36 / (edgeSpread θ₀ z) ^ 2) * (edgeShift θ₀ u z) ^ 2 :=
           Finset.sum_congr rfl fun z hz => by
             have hp := farPeers_star_edge_eq dep M θ_s (Finset.mem_filter.mp hz).2
             unfold edgeShift; rw [hp.1, hp.2]
@@ -1780,14 +1585,13 @@ theorem unified_star_floor_strictly_gt_peer_floor [Fintype H] [DecidableEq H]
   let g : StaticHyperSpace H R → ℝ := fun θ_s => starGaugeAsymLongRunFloor dep (emb θ_s) c uMax u
   have hf_m : Measurable f := (measurable_gaugeAsymLongRunFloor dep c uMax u).comp hemb_m
   have hg_m : Measurable g := (measurable_starGaugeAsymLongRunFloor dep c uMax u).comp hemb_m
-  have hdiff_pos_pt : ∀ θ_s : StaticHyperSpace H R, 0 < g θ_s - f θ_s := fun θ_s =>
-    sub_pos.mpr (gaugeAsymLongRunFloor_lt_starGaugeAsymLongRunFloor dep (emb θ_s) c hu1 u hcm
-      hpos hpeer)
+  have hdiff_nn : ∀ θ_s : StaticHyperSpace H R, 0 ≤ g θ_s - f θ_s := fun θ_s =>
+    sub_nonneg.mpr (gaugeAsymLongRunFloor_le_starGaugeAsymLongRunFloor dep (emb θ_s) c hu1.le u)
   have hsplit : ∀ θ_s : StaticHyperSpace H R,
       ENNReal.ofReal (g θ_s) = ENNReal.ofReal (f θ_s) + ENNReal.ofReal (g θ_s - f θ_s) :=
     fun θ_s => by
     rw [← ENNReal.ofReal_add (gaugeAsymLongRunFloor_nonneg dep (emb θ_s) c hu1.le u)
-      (hdiff_pos_pt θ_s).le]
+      (hdiff_nn θ_s)]
     congr 1; ring
   have hsum : ∫⁻ θ_s, ENNReal.ofReal (g θ_s) ∂staticHyperMeasure
       = (∫⁻ θ_s, ENNReal.ofReal (f θ_s) ∂staticHyperMeasure)
@@ -1795,14 +1599,235 @@ theorem unified_star_floor_strictly_gt_peer_floor [Fintype H] [DecidableEq H]
     rw [← lintegral_add_left hf_m.ennreal_ofReal]
     exact lintegral_congr hsplit
   have hdiff_int_pos : 0 < ∫⁻ θ_s, ENNReal.ofReal (g θ_s - f θ_s) ∂staticHyperMeasure := by
+    obtain ⟨h₁, h₂, h₁s, h₂s, h₁₂, hu₁₂⟩ := hpeer
+    let z₀ : HostPair H := pairOf h₁ h₂ h₁₂
+    set C_skip : ℝ := (3 / 2) * (∑ r : Fin R, speakerShiftCost c (fun r' => u (dep.host r')) r)
+      / ((c.missed : ℝ) * (dep.rate * Real.exp (-maxClockLogRate)))
+    have hdu_pos : 0 < (u (refOrientation H z₀).1.2 - u (refOrientation H z₀).1.1) ^ 2 := by
+      have hne : u (refOrientation H z₀).1.2 - u (refOrientation H z₀).1.1 ≠ 0 := by
+        rcases refOrientation_pairOf h₁ h₂ h₁₂ with hp | hp
+        · rw [hp]; exact sub_ne_zero.mpr (Ne.symm hu₁₂)
+        · rw [hp]; exact sub_ne_zero.mpr hu₁₂
+      exact sq_pos_of_ne_zero hne
+    set B : ℝ := max 1 (|C_skip| / (288 * (u (refOrientation H z₀).1.2
+      - u (refOrientation H z₀).1.1) ^ 2) + 1)
+    have hB_pos : 0 < B := lt_of_lt_of_le zero_lt_one (le_max_left _ _)
+    set M₀ : ℝ := -(10 / 7 : ℝ) * Real.log B - 1
+    let S_box : Set (StaticHyperSpace H R) :=
+      {θ_s | (θ_s ⟨.xiGlobalNet, rfl⟩ : ℝ) ∈ Set.Icc (-1 : ℝ) 0
+        ∧ (θ_s ⟨.xiHostNet h₁, rfl⟩ : ℝ) ∈ Set.Icc (-1 : ℝ) 0
+        ∧ (θ_s ⟨.xiHostNet h₂, rfl⟩ : ℝ) ∈ Set.Icc (-1 : ℝ) 0
+        ∧ (θ_s ⟨.xiPairRoute z₀, rfl⟩ : ℝ) ∈ Set.Icc (-1 : ℝ) 0
+        ∧ (θ_s ⟨.pairBaseRttG z₀, rfl⟩ : ℝ) ∈ Set.Icc (M₀ - 1) M₀}
+    have hpos_gauss : ∀ a b : ℝ, a < b → 0 < gaussianReal 0 1 (Set.Icc a b) := fun a b hab => by
+      set c₀ : ℝ := (Real.sqrt (2 * Real.pi))⁻¹ * Real.exp (-(max |a| |b|) ^ 2 / 2)
+      have hc0 : 0 < c₀ := by positivity
+      have hba : 0 < b - a := sub_pos.mpr hab
+      have hlb : ENNReal.ofReal (c₀ * (b - a)) ≤ gaussianReal 0 1 (Set.Icc a b) := by
+        rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
+          withDensity_apply _ measurableSet_Icc]
+        calc ENNReal.ofReal (c₀ * (b - a))
+            = ENNReal.ofReal c₀ * ENNReal.ofReal (b - a) := ENNReal.ofReal_mul hc0.le
+          _ = ∫⁻ _ in Set.Icc a b, ENNReal.ofReal c₀ ∂volume := by
+                rw [setLIntegral_const, Real.volume_Icc]
+          _ ≤ ∫⁻ x in Set.Icc a b, gaussianPDF 0 1 x ∂volume := by
+                refine setLIntegral_mono' measurableSet_Icc fun x hx => ?_
+                rw [gaussianPDF_def]
+                refine ENNReal.ofReal_le_ofReal ?_
+                unfold gaussianPDFReal; simp only [NNReal.coe_one, sub_zero, mul_one]
+                have hx_le : |x| ≤ max |a| |b| := by
+                  rcases le_total x 0 with hle | hge
+                  · rw [abs_of_nonpos hle]
+                    exact (show -x ≤ -a by linarith [hx.1]).trans
+                      ((neg_le_abs a).trans (le_max_left _ _))
+                  · rw [abs_of_nonneg hge]
+                    exact hx.2.trans ((le_abs_self b).trans (le_max_right _ _))
+                have hx2 : x ^ 2 ≤ (max |a| |b|) ^ 2 := by
+                  rw [← sq_abs]
+                  exact sq_le_sq' (by linarith [abs_nonneg x, le_max_left |a| |b|]) hx_le
+                exact mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr (by linarith)) (by positivity)
+      exact lt_of_lt_of_le (ENNReal.ofReal_pos.mpr (mul_pos hc0 hba)) hlb
+    have hS_pos : 0 < staticHyperMeasure S_box := by
+      classical
+      let c1 : StaticHyperCoord H R := ⟨.xiGlobalNet, rfl⟩
+      let c2 : StaticHyperCoord H R := ⟨.xiHostNet h₁, rfl⟩
+      let c3 : StaticHyperCoord H R := ⟨.xiHostNet h₂, rfl⟩
+      let c4 : StaticHyperCoord H R := ⟨.xiPairRoute z₀, rfl⟩
+      let c5 : StaticHyperCoord H R := ⟨.pairBaseRttG z₀, rfl⟩
+      let I : Finset (StaticHyperCoord H R) := {c1, c2, c3, c4, c5}
+      let boxSet : (c : StaticHyperCoord H R) → Set c.1.Val := fun c =>
+        if h : c = c5 then h ▸ Set.Icc (M₀ - 1) M₀
+        else if h1 : c = c1 then h1 ▸ Set.Icc (-1 : ℝ) 0
+        else if h2 : c = c2 then h2 ▸ Set.Icc (-1 : ℝ) 0
+        else if h3 : c = c3 then h3 ▸ Set.Icc (-1 : ℝ) 0
+        else if h4 : c = c4 then h4 ▸ Set.Icc (-1 : ℝ) 0
+        else Set.univ
+      have hsub : Set.pi (I : Set (StaticHyperCoord H R)) boxSet ⊆ S_box := by
+        intro θ_s hθ
+        refine ⟨?_, ?_, ?_, ?_, ?_⟩
+        · have hm := hθ c1 (by simp [I])
+          have hne : c1 ≠ c5 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c1, c5])
+          simpa [boxSet, hne] using hm
+        · have hm := hθ c2 (by simp [I])
+          have h15 : c2 ≠ c5 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c2, c5])
+          have h11 : c2 ≠ c1 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c2, c1])
+          simpa [boxSet, h15, h11] using hm
+        · have hm := hθ c3 (by simp [I])
+          have h5 : c3 ≠ c5 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c3, c5])
+          have h1' : c3 ≠ c1 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c3, c1])
+          have h2' : c3 ≠ c2 := by
+            intro h; exact h₁₂ (HyperCoord.xiHostNet.inj (congrArg Subtype.val h)).symm
+          simpa [boxSet, h5, h1', h2'] using hm
+        · have hm := hθ c4 (by simp [I])
+          have h5 : c4 ≠ c5 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c4, c5])
+          have h1' : c4 ≠ c1 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c4, c1])
+          have h2' : c4 ≠ c2 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c4, c2])
+          have h3' : c4 ≠ c3 := by intro h; exact absurd (congrArg Subtype.val h) (by simp [c4, c3])
+          simpa [boxSet, h5, h1', h2', h3'] using hm
+        · have hm := hθ c5 (by simp [I])
+          simpa [boxSet] using hm
+      have hpi_pos : 0 < staticHyperMeasure (Set.pi (I : Set (StaticHyperCoord H R)) boxSet) := by
+        unfold staticHyperMeasure
+        rw [Measure.infinitePi_pi _ fun c _ => by
+          dsimp only [boxSet]
+          split_ifs with h5 h1 h2 h3 h4
+          · subst h5; exact measurableSet_Icc
+          · subst h1; exact measurableSet_Icc
+          · subst h2; exact measurableSet_Icc
+          · subst h3; exact measurableSet_Icc
+          · subst h4; exact measurableSet_Icc
+          · exact MeasurableSet.univ]
+        refine pos_iff_ne_zero.mpr (Finset.prod_ne_zero_iff.mpr fun c _ => ne_of_gt ?_)
+        dsimp only [boxSet]
+        split_ifs with h5 h1 h2 h3 h4
+        · subst h5; exact hpos_gauss (M₀ - 1) M₀ (by linarith)
+        · subst h1; exact hpos_gauss (-1) 0 (by norm_num)
+        · subst h2; exact hpos_gauss (-1) 0 (by norm_num)
+        · subst h3; exact hpos_gauss (-1) 0 (by norm_num)
+        · subst h4; exact hpos_gauss (-1) 0 (by norm_num)
+        · simp [measure_univ]
+      exact lt_of_lt_of_le hpi_pos (measure_mono hsub)
+    have hpos_on_S : ∀ θ_s ∈ S_box, 0 < g θ_s - f θ_s := fun θ_s hθ => by
+      obtain ⟨hg, hh1, hh2, hr, hb⟩ := hθ
+      have hI_gt : C_skip < 8 * gaugeLaplacianInfo dep (emb θ_s) u := by
+        have hI_ge_term : (36 / (edgeSpread (emb θ_s) z₀) ^ 2) * (edgeShift (emb θ_s) u z₀) ^ 2
+            ≤ gaugeLaplacianInfo dep (emb θ_s) u := by
+          unfold gaugeLaplacianInfo
+          have h1 := Finset.single_le_sum
+            (f := fun z : HostPair H =>
+              (36 / (edgeSpread (emb θ_s) z) ^ 2) * (edgeShift (emb θ_s) u z) ^ 2)
+            (fun z _ => by positivity) (Finset.mem_univ z₀)
+          have h2 : 0 ≤ ∑ h : H, Real.exp (2 * maxClockLogRate)
+              / (8 * (PathSample.hostOffsetScale (emb θ_s) h) ^ 2) * (u h) ^ 2 :=
+            Finset.sum_nonneg fun _ _ => by positivity
+          have h3 : 0 ≤ ∑ d : Fin R, (1 / 800 : ℝ) * (u (dep.host d)) ^ 2 :=
+            Finset.sum_nonneg fun _ _ => by positivity
+          linarith
+        have hrtt_le : edgeRtt (emb θ_s) z₀ ≤ (1 / 1000) * Real.exp ((7 / 20 : ℝ) * M₀) := by
+          unfold edgeRtt PathSample.baseRtt PathSample.logNorm
+          set i := (refOrientation H z₀).1.1
+          set j := (refOrientation H z₀).1.2
+          have hmem_ij : (i = h₁ ∧ j = h₂) ∨ (i = h₂ ∧ j = h₁) := by
+            rcases refOrientation_pairOf h₁ h₂ h₁₂ with hp | hp
+            · exact Or.inl ⟨congrArg Prod.fst hp, congrArg Prod.snd hp⟩
+            · exact Or.inr ⟨congrArg Prod.fst hp, congrArg Prod.snd hp⟩
+          have hij : i ≠ j := by
+            rcases hmem_ij with ⟨hi, hj⟩ | ⟨hi, hj⟩
+            · rw [hi, hj]; exact h₁₂
+            · rw [hi, hj]; exact h₁₂.symm
+          rw [dite_eq_right hij]
+          have hpair_eq : pairOf i j hij = z₀ := Subtype.ext (refOrientation H z₀).2
+          have hxi_le : PathSample.xiPairNet (emb θ_s) i j ≤ 0 := by
+            unfold PathSample.xiPairNet PathSample.xiNet
+            have hg0 : emb θ_s .xiGlobalNet ≤ 0 := hg.2
+            have hi0 : emb θ_s (.xiHostNet i) ≤ 0 := by
+              rcases hmem_ij with ⟨hi, _⟩ | ⟨hi, _⟩ <;> rw [hi]
+              · exact hh1.2
+              · exact hh2.2
+            have hj0 : emb θ_s (.xiHostNet j) ≤ 0 := by
+              rcases hmem_ij with ⟨_, hj⟩ | ⟨_, hj⟩ <;> rw [hj]
+              · exact hh2.2
+              · exact hh1.2
+            exact max_le (by linarith) (by linarith)
+          have hr0 : emb θ_s (.xiPairRoute (pairOf i j hij)) ≤ 0 := by
+            rw [hpair_eq]; exact hr.2
+          have hb0 : emb θ_s (.pairBaseRttG (pairOf i j hij)) ≤ M₀ := by
+            rw [hpair_eq]; exact hb.2
+          dsimp only
+          rw [add_assoc, Real.exp_add, Real.exp_log (by norm_num)]
+          exact mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr (by linarith)) (by norm_num)
+        have hsp_lt1 : edgeSpread (emb θ_s) z₀ < 1 := edgeSpread_lt_one (emb θ_s) z₀
+        have hsp_pos : 0 < edgeSpread (emb θ_s) z₀ := edgeSpread_pos (emb θ_s) z₀
+        have hterm_ge : 36 * (u (refOrientation H z₀).1.2 - u (refOrientation H z₀).1.1) ^ 2
+              / ((1 / 1000) * Real.exp ((7 / 20 : ℝ) * M₀)) ^ 2
+            ≤ (36 / (edgeSpread (emb θ_s) z₀) ^ 2) * (edgeShift (emb θ_s) u z₀) ^ 2 := by
+          unfold edgeShift
+          have hrtt_pos := edgeRtt_pos (emb θ_s) z₀
+          have h1 : (edgeRtt (emb θ_s) z₀) ^ 2 ≤ ((1 / 1000) * Real.exp ((7 / 20 : ℝ) * M₀)) ^ 2 :=
+            pow_le_pow_left₀ hrtt_pos.le hrtt_le 2
+          have h2 : (edgeSpread (emb θ_s) z₀) ^ 2 ≤ 1 := by nlinarith
+          have hden : (edgeSpread (emb θ_s) z₀) ^ 2 * (edgeRtt (emb θ_s) z₀) ^ 2
+              ≤ 1 * ((1 / 1000) * Real.exp ((7 / 20 : ℝ) * M₀)) ^ 2 :=
+            mul_le_mul h2 h1 (sq_nonneg _) zero_le_one
+          rw [one_mul] at hden
+          have hrew : (36 / (edgeSpread (emb θ_s) z₀) ^ 2)
+                * ((u (refOrientation H z₀).1.2 - u (refOrientation H z₀).1.1)
+                  / edgeRtt (emb θ_s) z₀) ^ 2
+              = 36 * (u (refOrientation H z₀).1.2 - u (refOrientation H z₀).1.1) ^ 2
+                / ((edgeSpread (emb θ_s) z₀) ^ 2 * (edgeRtt (emb θ_s) z₀) ^ 2) := by
+            rw [div_pow]; ring
+          rw [hrew]
+          exact div_le_div_of_nonneg_left (by positivity) (by positivity) hden
+        have hexp_inv : B ≤ (((1 / 1000) * Real.exp ((7 / 20 : ℝ) * M₀)) ^ 2)⁻¹ := by
+          have harg : 2 * ((7 / 20 : ℝ) * M₀) = -Real.log B - 7 / 10 := by
+            dsimp only [M₀]; ring
+          have hex : ((1 / 1000 : ℝ) * Real.exp ((7 / 20 : ℝ) * M₀)) ^ 2
+              = (1 / 1000000 : ℝ) * (Real.exp (-Real.log B) * Real.exp (-(7 / 10 : ℝ))) := by
+            rw [mul_pow, ← Real.exp_natCast_mul, show ((2 : ℕ) : ℝ) = 2 by norm_num, harg,
+              sub_eq_add_neg, Real.exp_add]
+            norm_num
+          rw [hex, Real.exp_neg, Real.exp_log hB_pos]
+          have hle1 : (1 / 1000000 : ℝ) * (B⁻¹ * Real.exp (-(7 / 10 : ℝ))) ≤ B⁻¹ := by
+            have he1 : Real.exp (-(7 / 10 : ℝ)) ≤ 1 := Real.exp_le_one_iff.mpr (by norm_num)
+            have hbi : 0 < B⁻¹ := inv_pos.mpr hB_pos
+            nlinarith
+          have hinv := inv_anti₀ (by positivity) hle1
+          simpa [inv_inv] using hinv
+        have hB_ge : |C_skip| / (288 * (u (refOrientation H z₀).1.2
+            - u (refOrientation H z₀).1.1) ^ 2) + 1 ≤ B := le_max_right _ _
+        have hprod : |C_skip| < 288 * (u (refOrientation H z₀).1.2
+            - u (refOrientation H z₀).1.1) ^ 2 * B := by
+          have h288 : 0 < 288 * (u (refOrientation H z₀).1.2
+              - u (refOrientation H z₀).1.1) ^ 2 := by positivity
+          have hm := mul_le_mul_of_nonneg_left hB_ge h288.le
+          rw [mul_add, mul_div_cancel₀ _ h288.ne', mul_one] at hm
+          linarith
+        have hprod2 : 288 * (u (refOrientation H z₀).1.2 - u (refOrientation H z₀).1.1) ^ 2 * B
+            ≤ 8 * (36 * (u (refOrientation H z₀).1.2 - u (refOrientation H z₀).1.1) ^ 2
+              / ((1 / 1000) * Real.exp ((7 / 20 : ℝ) * M₀)) ^ 2) := by
+          rw [div_eq_mul_inv]
+          have hm := mul_le_mul_of_nonneg_left hexp_inv
+            (show 0 ≤ 288 * (u (refOrientation H z₀).1.2 - u (refOrientation H z₀).1.1) ^ 2 by
+              positivity)
+          linarith
+        have hC_le_abs : C_skip ≤ |C_skip| := le_abs_self _
+        linarith
+      have hIstar_lt : starLaplacianInfo dep (emb θ_s) u < gaugeLaplacianInfo dep (emb θ_s) u :=
+        starLaplacianInfo_lt_gaugeLaplacianInfo dep (emb θ_s) u ⟨h₁, h₂, h₁s, h₂s, h₁₂, hu₁₂⟩
+      have hD_lt : starGaugeLongRunDenom dep (emb θ_s) c u
+          < gaugeLongRunDenom dep (emb θ_s) c u := by
+        unfold starGaugeLongRunDenom gaugeLongRunDenom
+        exact max_lt (lt_of_lt_of_le (by linarith) (le_max_left _ _))
+          (lt_of_lt_of_le hI_gt (le_max_left _ _))
+      exact sub_pos.mpr (gaugeAsymLongRunFloor_lt_starGaugeAsymLongRunFloor_of_denom_lt
+        dep (emb θ_s) c hu1 u hcm hpos hD_lt)
     refine pos_iff_ne_zero.mpr fun h0 => ?_
     have hae := (lintegral_eq_zero_iff (hg_m.sub hf_m).ennreal_ofReal).mp h0
-    have hne : ∀ᵐ θ_s : StaticHyperSpace H R ∂staticHyperMeasure, False :=
-      hae.mono fun θ_s hθ => (ENNReal.ofReal_pos.mpr (hdiff_pos_pt θ_s)).ne' hθ
-    have huniv : staticHyperMeasure (Set.univ : Set (StaticHyperSpace H R)) = 0 := by
-      rw [ae_iff] at hne; simp at hne
-    rw [measure_univ] at huniv
-    exact one_ne_zero huniv
+    have hsub : S_box ⊆ {θ_s : StaticHyperSpace H R | ENNReal.ofReal (g θ_s - f θ_s) ≠ 0} :=
+      fun θ_s hθ => (ENNReal.ofReal_pos.mpr (hpos_on_S θ_s hθ)).ne'
+    have hzero : staticHyperMeasure S_box = 0 :=
+      measure_mono_null hsub (ae_iff.mp hae)
+    exact hS_pos.ne' hzero
   have hne_top : ∫⁻ θ_s, ENNReal.ofReal (f θ_s) ∂staticHyperMeasure ≠ ⊤ :=
     lintegral_gaugeAsymLongRunFloor_ne_top dep c uMax u
   change ∫⁻ θ_s, ENNReal.ofReal (f θ_s) ∂staticHyperMeasure
