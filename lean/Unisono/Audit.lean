@@ -242,6 +242,7 @@ public import Unisono.Solutions.Adaptive.UnifiedRealisticSlices
 public import Unisono.Solutions.Adaptive.UnifiedSliceRegimeSwitch
 public import Unisono.Solutions.Adaptive.UnifiedSliceRegimeCox
 public import Unisono.Solutions.Adaptive.UnifiedSeparations
+public import Unisono.Solutions.Adaptive.UnifiedCondSeparation
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Optimality
@@ -8427,3 +8428,75 @@ info: 'Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_strictly_bea
 -/
 #guard_msgs in
 #print axioms Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_strictly_beats_silence_twoSpeaker
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.lintegral_codedCondRestartExpectedCost_eq' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.lintegral_codedCondRestartExpectedCost_eq
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedCondRestartRxFloor_le_codedCondRestartExpectedCost' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedCondRestartRxFloor_le_codedCondRestartExpectedCost
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedRestartRxFloor_le_codedRestartExpectedCost' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedRestartRxFloor_le_codedRestartExpectedCost
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedCondRestartRxFloor_pos_ae' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedCondRestartRxFloor_pos_ae
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedRestartRxFloor_pos' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedRestartRxFloor_pos
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unified_cond_silence_restartExpectedCost_ge' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unified_cond_silence_restartExpectedCost_ge
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_restart_full_package' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.unifiedSolution_local_restart_full_package
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_full_package_singleSpeaker' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_full_package_singleSpeaker
+
+/--
+info: 'Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_full_package_twoSpeaker' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Unisono.Solutions.Adaptive.Unified.exists_local_all6_restart_full_package_twoSpeaker

@@ -49,9 +49,10 @@ simulation and integration tests (see `PRINCIPLES.md`):
     `Star` (`UnifiedRealisticSlices.lean`, `UnifiedSeparations.lean`), and
     whole-deployment, single-host reboot, and single-device reset Poisson renewal
     bounds (`UnifiedRestarts.lean`), including zero-hypothesis all-6-nonzero
-    finite-horizon Poisson-restart separation strictly beating
-    `CodedSolution.silence` on `R = 1` and `R = 2` local deployments
-    (`UnifiedSeparations.lean`); assembling a zero-hypothesis full-prior
+    integrated and per-`θ` conditional finite-horizon Poisson-restart optimality
+    refuting `CodedSolution.silence` (beating `Silence` on `hyperMeasure > 1/2`
+    with no assumed mute-rate hypothesis) on `R = 1` and `R = 2` local deployments
+    (`UnifiedSeparations.lean`, `UnifiedCondSeparation.lean`); assembling a zero-hypothesis full-prior
     remote-host mute-rate bound and end-to-end closed-loop slice upper bounds
     beating the `TargetBlind`/No-ARQ/`Star` floors remains open. All headline
     theorems are axiom-pinned to `[propext, Classical.choice, Quot.sound]` in

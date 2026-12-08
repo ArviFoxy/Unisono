@@ -2255,6 +2255,22 @@ and two-speaker ($R = 2$, active $c_{\mathrm{sync}} = 1$,
 \lean{exists\_\allowbreak local\_\allowbreak all6\_\allowbreak restart\_\allowbreak
 strictly\_\allowbreak beats\_\allowbreak silence\_\allowbreak two\allowbreak Speaker})
 $48\,\mathrm{kHz}$ deployments.
+Building on the exact Tonelli identity
+\lean{lintegral\_\allowbreak coded\allowbreak Cond\allowbreak Restart\allowbreak
+Expected\allowbreak Cost\_\allowbreak eq} and unconditional strictly positive
+Poisson-restart Bayes oracle floors (\lean{unified\allowbreak Restart\allowbreak
+Rx\allowbreak Floor}, \lean{unified\allowbreak Cond\allowbreak Restart\allowbreak
+Rx\allowbreak Floor}), \path{UnifiedCondSeparation.lean} further delivers
+zero-hypothesis all-six-nonzero integrated and per-$\theta$ conditional
+Poisson-restart optimality certificates refuting \lean{CodedSolution.silence}
+(with pointwise per-$\theta$ beating of silence on a measurable set of
+\lean{hyperMeasure} mass strictly above $1/2$, and per-$\theta$ conditional
+optimality refuting silence on positive-mass hyperparameters with no assumed
+mute-rate hypothesis) for both single-speaker
+(\lean{exists\_\allowbreak local\_\allowbreak all6\_\allowbreak restart\_\allowbreak
+full\_\allowbreak package\_\allowbreak single\allowbreak Speaker}) and two-speaker
+(\lean{exists\_\allowbreak local\_\allowbreak all6\_\allowbreak restart\_\allowbreak
+full\_\allowbreak package\_\allowbreak two\allowbreak Speaker}) local deployments.
 
 \section{Communication topologies and fundamental limits}\label{sec:limits}
 
