@@ -90,19 +90,22 @@ theorem localQuiet_devOutlier_ge_55_le (dep : Deployment Unit 1) (x : Option (Fi
     (ht : ∀ q, ∀ b ∈ S, t₀ ≤ tOf b q ∧ tOf b q ≤ t₀ + W) :
     condMeasure {q : DynHyperSpace Unit 1 × DynSpace Unit 1 |
         55 ≤ (S.filter fun b => q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1)
+              (PathSample.devHost dep x)
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               (PathSample.devHost dep x) (tOf b q))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
               x 2 (tOf b q)))).card}
       ≤ ENNReal.ofReal (2 / 10 ^ 11 : ℝ) := by
+  obtain ⟨_, _, hxi, _⟩ := localQuietStaticBox_envelopes hθ dep
   let z : Fin 4 → ℝ := fun i =>
     if i.val = 0 then 4 else if i.val = 1 then 55 / 10
     else if i.val = 2 then 68 / 10 else 82 / 10
   let p_hi : Fin 4 → ℝ := fun i =>
     if i.val = 0 then 1 / 10 else if i.val = 1 then 17 / 100
     else if i.val = 2 then 25 / 100 else 33 / 100
-  have hp_ge : ∀ i : Fin 4, (1 / 2 : ℝ) * sigmoid (-7 / 2 + (1 / 2) * z i) ≤ p_hi i := by
+  have hp_ge_old : ∀ i : Fin 4, (1 / 2 : ℝ) * sigmoid (-7 / 2 + (1 / 2) * z i) ≤ p_hi i := by
     intro i
     fin_cases i <;> simp only [z, p_hi, ↓reduceIte, Nat.one_ne_zero, OfNat.ofNat_ne_zero,
       OfNat.ofNat_ne_one, Nat.reduceEqDiff]
@@ -148,6 +151,16 @@ theorem localQuiet_devOutlier_ge_55_le (dep : Deployment Unit 1) (x : Option (Fi
         calc (1 - 66 / 100 : ℝ) / (66 / 100) ≤ (19 / 10 : ℝ)⁻¹ := by norm_num
           _ ≤ (Real.exp (3 / 5 : ℝ))⁻¹ := inv_anti₀ hpos hle
       linarith
+  have hp_ge : ∀ i : Fin 4,
+      (1 / 2 : ℝ) * sigmoid (-9 / 2 + (2 / 5) * θ_s ⟨.xiHostOs (PathSample.devHost dep x), rfl⟩
+        + (3 / 10) * z i) ≤ p_hi i := fun i => by
+    have hz_nn : 0 ≤ z i := by fin_cases i <;> simp [z] <;> norm_num
+    have harg : -9 / 2 + (2 / 5) * (θ_s ⟨.xiHostOs (PathSample.devHost dep x), rfl⟩ : ℝ)
+        + (3 / 10) * z i ≤ -7 / 2 + (1 / 2) * z i := by
+      have : (θ_s ⟨.xiHostOs (PathSample.devHost dep x), rfl⟩ : ℝ) ≤ -48 := hxi
+      linarith
+    exact (mul_le_mul_of_nonneg_left (sigmoid_strictMono.monotone harg) (by norm_num)).trans
+      (hp_ge_old i)
   have hmb := condMeasure_devOutlier_ge_randTime_multiband_le dep x θ_s t₀ W hW0 S
     (N := 131) (K := 55) (M := 3) hS (by norm_num) (by norm_num) tOf ht z p_hi
     (by simp [z])
@@ -316,7 +329,9 @@ theorem localQuiet_devReport_median_sq_le (dep : Deployment Unit 1) (x : Option 
     let h := PathSample.devHost dep x
     let G : Set (DynHyperSpace Unit 1 × DynSpace Unit 1) :=
       {q | (S.filter fun b => q.2 (.devOutU x b) <
-              (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+              (1 / 2) * sigmoid ((-5 + (2 / 5)
+                  * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+                + (3 / 10) * extractHyper (assembleRaw θ_s q).1
                 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
                   h (tOf b q))))
                 + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)

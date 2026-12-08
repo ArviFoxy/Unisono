@@ -2990,10 +2990,12 @@ private theorem measurable_devTotalReportErr (dep : Deployment H R) (x : Option 
           (measurable_rawH (.devReportTimeG x)))))
   · exact (measurable_logNorm measurable_const measurable_const
       (measurable_rawH (.devQuantStepG x))).mul
-      ((measurable_const.max (measurable_const.min (measurable_rawD (.devQuantU x b)))).sub
+      ((measurable_fract.comp ((ht.div (measurable_logNorm measurable_const measurable_const
+        (measurable_rawH (.devQuantStepG x)))).add (measurable_rawD (.devQuantU x 0)))).sub
         measurable_const)
   · exact Measurable.ite (measurableSet_lt (measurable_rawD (.devOutU x b))
-      (measurable_const.mul (measurable_sigmoid.comp ((measurable_const.add
+      (measurable_const.mul (measurable_sigmoid.comp (((measurable_const.add
+        (measurable_const.mul (measurable_xiOs h))).add
         (measurable_const.mul (measurable_int_lookup
           (fun m => measurable_rawH (.devRegimeParam x 4 m)) hm))).add
         (measurable_const.mul (measurable_real_tanh.comp

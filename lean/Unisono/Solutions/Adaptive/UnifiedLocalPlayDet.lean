@@ -2045,14 +2045,16 @@ def devGpErrAt (θ : HyperPaths H R) (ω : DynPaths H R) (dep : Deployment H R)
   let h := PathSample.devHost dep x; let m := PathSample.hostRegime θ h t
   let repStd := PathSample.logNorm (Real.log (1 / 10000)) (2 / 5) (θ (.devRegimeParam x 2 m))
   let repVol := sigmoid (-1 / 2 + (1 / 2) * θ (.devRegimeParam x 3 m))
-  let repTime := PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ (.devReportTimeG x))
+  let repTime := PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))
   repStd * Real.exp (repVol * Real.tanh (PathSample.devGP θ x 1 t))
     * ω (.devReportGP x) (t / repTime)
 
 def devOutProbAt (θ : HyperPaths H R) (dep : Deployment H R) (x : Option (Fin R))
     (t : Time) : ℝ :=
-  let m := PathSample.hostRegime θ (PathSample.devHost dep x) t
-  (1 / 2) * sigmoid ((-4 + (1 / 2) * θ (.devRegimeParam x 4 m))
+  let h := PathSample.devHost dep x
+  let m := PathSample.hostRegime θ h t
+  (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs θ h
+    + (3 / 10) * θ (.devRegimeParam x 4 m))
     + (1 / 2) * Real.tanh (PathSample.devGP θ x 2 t))
 
 def DevBlockOk (dep : Deployment H R) (p : UnifiedSpace H R) (x : Option (Fin R))
@@ -2269,24 +2271,26 @@ private theorem devBlockOk_filter_good {dep : Deployment H R} {lookahead : ℕ+}
             hbl_j (hbl0 j) (by norm_num)
         have hep : zToR epsPbZ = 45 / 100000 := by unfold zToR epsPbZ zScale; norm_num
         linarith
-      have hq_j : |qS * (max 0 (min 1 (ω (.devQuantU x j))) - 1 / 2)| ≤ qS / 2 := by
+      have hq_j : |qS * (Int.fract (tNom j / qS + ω (.devQuantU x 0)) - 1 / 2)| ≤ qS / 2 := by
         rw [abs_mul, abs_of_nonneg (PathSample.logNorm_pos _ _ _).le,
           show qS / 2 = qS * (1 / 2) by ring]
-        have h1 : |max (0 : ℝ) (min 1 (ω (.devQuantU x j))) - 1 / 2| ≤ 1 / 2 := by
-          rw [abs_le]; constructor <;> linarith [le_max_left (0 : ℝ) (min 1 (ω (.devQuantU x j))),
-            max_le (by norm_num : (0 : ℝ) ≤ 1) (min_le_left 1 (ω (.devQuantU x j)))]
+        have h1 : |Int.fract (tNom j / qS + ω (.devQuantU x 0)) - 1 / 2| ≤ 1 / 2 :=
+          abs_le.mpr ⟨by linarith [Int.fract_nonneg (tNom j / qS + ω (.devQuantU x 0))],
+            by linarith [Int.fract_lt_one (tNom j / qS + ω (.devQuantU x 0))]⟩
         exact mul_le_mul_of_nonneg_left h1 (PathSample.logNorm_pos _ _ _).le
       simp only [good, decide_eq_true_eq, hdevH, hrep j]
       have herr_eq : PathSample.devTotalReportErr θ ω dep x j (tNom j)
             (PathSample.devTimeOf θ ω dep x tStart ((j : ℝ) * D + shift) + fifo j)
           = devGpErrAt θ ω dep x (tNom j)
-            + qS * (max 0 (min 1 (ω (.devQuantU x j))) - 1 / 2)
+            + qS * (Int.fract (tNom j / qS + ω (.devQuantU x 0)) - 1 / 2)
             + PathSample.logNorm (Real.log (1 / 200) + (3 / 5) * PathSample.xiOs θ dep.sender)
                 (2 / 5) (θ (.devRegimeParam x 6 (PathSample.hostRegime θ dep.sender (tNom j))))
                 * Real.tanh (θ (.devRegimeParam x 7 (PathSample.hostRegime θ dep.sender (tNom j))))
                 * bl j := by
         unfold PathSample.devTotalReportErr; dsimp only [devGpErrAt, qS]
-        have hout0 : (if ω (.devOutU x j) < (1 / 2) * sigmoid ((-4 + (1 / 2) * θ (.devRegimeParam
+        have hout0 : (if ω (.devOutU x j) < (1 / 2) * sigmoid ((-5 + (2 / 5)
+              * PathSample.xiOs θ (PathSample.devHost dep x)
+              + (3 / 10) * θ (.devRegimeParam
               x 4 (PathSample.hostRegime θ (PathSample.devHost dep x) (tNom j))))
               + (1 / 2) * Real.tanh (PathSample.devGP θ x 2 (tNom j)))
             then PathSample.logNorm (Real.log 1) (3 / 5) (θ (.devRegimeParam x 5

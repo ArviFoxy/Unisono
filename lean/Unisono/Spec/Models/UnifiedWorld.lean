@@ -1211,21 +1211,22 @@ theorem devCbJitter_nonneg (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ)
   mul_nonneg (mul_nonneg (logNorm_pos _ _ _).le (Real.exp_pos _).le) (le_max_left _ _)
 
 /-- Combined hardware timestamp report error on device `x`, block `b`, true time `t`:
-bounded-volatility correlated OU GP (with persistent driver timescale `devReportTimeG`) +
-bounded quantization + sparse Cox outliers (probability strictly `< 1/2` everywhere) +
-signed pause-coupled bias. All moments finite. -/
+bounded-volatility correlated OU GP (with seconds-scale persistent driver timescale
+`devReportTimeG`) + phase-locked bounded quantization (`devQuantU x 0` initial hardware phase) +
+OS-stress-coupled sparse Cox outliers (probability strictly `< 1/2` everywhere) + signed
+pause-coupled bias. All moments finite. -/
 def devTotalReportErr (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t q : Time) : ℝ :=
   let h := devHost dep x
   let m := hostRegime θ h t
   let repStd := logNorm (Real.log (1 / 10000)) (2 / 5) (θ (.devRegimeParam x 2 m))
   let repVol := sigmoid (-1 / 2 + (1 / 2) * θ (.devRegimeParam x 3 m))
-  let repTime := logNorm (Real.log (1 / 50)) (3 / 5) (θ (.devReportTimeG x))
+  let repTime := logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))
   let gpErr := repStd * Real.exp (repVol * Real.tanh (devGP θ x 1 t))
     * ω (.devReportGP x) (t / repTime)
   let qStep := logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))
-  let qErr := qStep * (max 0 (min 1 (ω (.devQuantU x b))) - 1 / 2)
-  let outProb := (1 / 2) * sigmoid ((-4 + (1 / 2) * θ (.devRegimeParam x 4 m))
-    + (1 / 2) * Real.tanh (devGP θ x 2 t))
+  let qErr := qStep * (Int.fract (t / qStep + ω (.devQuantU x 0)) - 1 / 2)
+  let outProb := (1 / 2) * sigmoid ((-5 + (2 / 5) * xiOs θ h
+    + (3 / 10) * θ (.devRegimeParam x 4 m)) + (1 / 2) * Real.tanh (devGP θ x 2 t))
   let outAmp := logNorm (Real.log 1) (3 / 5) (θ (.devRegimeParam x 5 m))
   let outErr := if ω (.devOutU x b) < outProb then outAmp * ω (.devOutJumpG x b) else 0
   let pBias := logNorm (Real.log (1 / 200) + (3 / 5) * xiOs θ h) (2 / 5)

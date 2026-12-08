@@ -476,8 +476,11 @@ def shiftDynPaths (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) 
   | .devWanderGP x k => fun v =>
       ω (.devWanderGP x k) (v + -(Δ (PathSample.devHost dep x) / PathSample.devWanderTime θ x k))
   | .devReportGP x => fun v =>
-      let repTime := PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ (.devReportTimeG x))
+      let repTime := PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))
       ω (.devReportGP x) (v + -(Δ (PathSample.devHost dep x) / repTime))
+  | .devQuantU x b =>
+      let qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))
+      Int.fract (ω (.devQuantU x b) - Δ (PathSample.devHost dep x) / qStep)
   | .txJitCount h => fun v =>
       let a := cumIntensity (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
         (PathSample.txJitRate θ h) (-Δ h)
@@ -1849,10 +1852,22 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
   have hqs : (gaugeShift dep Δ (θ, ω)).1 (.devQuantStepG x) = θ (.devQuantStepG x) := rfl
   have hxi : PathSample.xiOs (gaugeShift dep Δ (θ, ω)).1 h = PathSample.xiOs θ h := rfl
   have hrep : (gaugeShift dep Δ (θ, ω)).2 (.devReportGP x)
-        ((t + Δ h) / PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ (.devReportTimeG x)))
+        ((t + Δ h) / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x)))
       = ω (.devReportGP x)
-        (t / PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ (.devReportTimeG x))) :=
+        (t / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))) :=
     congrArg (ω (.devReportGP x)) (by ring)
+  have hquant : Int.fract ((t + Δ h) / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
+          (θ (.devQuantStepG x))
+        + (gaugeShift dep Δ (θ, ω)).2 (.devQuantU x 0))
+      = Int.fract (t / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))
+        + ω (.devQuantU x 0)) := by
+    set qS := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))
+    change Int.fract ((t + Δ h) / qS + Int.fract (ω (.devQuantU x 0) - Δ h / qS))
+      = Int.fract (t / qS + ω (.devQuantU x 0))
+    have hrew : (t + Δ h) / qS + Int.fract (ω (.devQuantU x 0) - Δ h / qS)
+        = (t / qS + ω (.devQuantU x 0)) + ((-⌊ω (.devQuantU x 0) - Δ h / qS⌋ : ℤ) : ℝ) := by
+      rw [Int.fract, Int.cast_neg]; ring
+    rw [hrew, Int.fract_add_intCast]
   have hbl := backlog_hostPaused_gaugeShift dep Δ θ ω hreg hint h q
   rw [hgp1, hgp2, hrt, hqs, hxi, hbl]
   change PathSample.logNorm _ _ (θ (.devRegimeParam x 2
@@ -1861,9 +1876,12 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
         * Real.tanh (PathSample.devGP θ x 1 t))
       * (gaugeShift dep Δ (θ, ω)).2 (.devReportGP x)
-          ((t + Δ h) / PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ (.devReportTimeG x)))
-    + PathSample.logNorm _ _ (θ (.devQuantStepG x)) * (max 0 (min 1 (ω (.devQuantU x b))) - 1 / 2)
-    + (if ω (.devOutU x b) < (1 / 2) * sigmoid ((-4 + 1 / 2 * θ (.devRegimeParam x 4
+          ((t + Δ h) / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x)))
+    + PathSample.logNorm _ _ (θ (.devQuantStepG x))
+        * (Int.fract ((t + Δ h) / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
+            (θ (.devQuantStepG x)) + (gaugeShift dep Δ (θ, ω)).2 (.devQuantU x 0)) - 1 / 2)
+    + (if ω (.devOutU x b) < (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs θ h
+        + (3 / 10) * θ (.devRegimeParam x 4
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
         + 1 / 2 * Real.tanh (PathSample.devGP θ x 2 t))
       then PathSample.logNorm _ _ (θ (.devRegimeParam x 5
@@ -1876,7 +1894,7 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
       * Real.tanh (θ (.devRegimeParam x 7
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
       * backlog (PathSample.hostPaused θ ω h) q = _
-  rw [hm, hrep]
+  rw [hm, hrep, hquant]
 
 private theorem capturePrePause_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
     (hint : GaugeIntCounts θ ω Δ) (b : ℕ) :
@@ -3237,7 +3255,10 @@ def shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) 
   | .devReportGP x => fun u =>
       valueAfter (ω (.devReportGP x))
         (u - Δ (PathSample.devHost dep x)
-          / PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ (.devReportTimeG x)))
+          / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x)))
+  | .devQuantU x b =>
+      Int.fract (ω (.devQuantU x b) - Δ (PathSample.devHost dep x)
+        / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x)))
   | .txJitCount h => fun v =>
       let c := cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
         (PathSample.txJitRate θ h) (-Δ h)
@@ -3729,12 +3750,21 @@ theorem measurable_shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) :
     dsimp only [shiftDynStep2]
     refine measurable_pi_iff.mpr fun _ => ?_
     have hτ : Measurable fun p : PathSpace H R =>
-        PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (p.1 (.devReportTimeG x)) :=
+        PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)) :=
       (measurable_logNorm _ _).comp
         ((measurable_pi_apply (HyperCoord.devReportTimeG x)).comp measurable_fst)
     have hw := (meas_devReportGP (R := R) x).comp
       (measurable_snd : Measurable fun p : PathSpace H R => p.2)
     exact measurable_valueAfter_of hw (measurable_const.sub (measurable_const.div hτ))
+  | devQuantU x b =>
+    dsimp only [shiftDynStep2]
+    have hq : Measurable fun p : PathSpace H R =>
+        PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (p.1 (.devQuantStepG x)) :=
+      (measurable_logNorm _ _).comp
+        ((measurable_pi_apply (HyperCoord.devQuantStepG x)).comp measurable_fst)
+    have hu : Measurable fun p : PathSpace H R => (p.2 (.devQuantU x b) : ℝ) :=
+      (measurable_pi_apply (DynCoord.devQuantU x b)).comp measurable_snd
+    exact measurable_fract.comp (hu.sub (measurable_const.div hq))
   | txJitCount h =>
     dsimp only [shiftDynStep2]
     refine measurable_pi_iff.mpr fun _ => ?_
@@ -4139,6 +4169,99 @@ private theorem mp_shiftDynStep1 (Δ : H → ℝ) (θ : HyperPaths H R) :
       cases c <;> simp [isDynJitExp] at hp
       all_goals exact MeasurePreserving.id _
 
+private theorem unitUniform_mp_fract_sub (c : ℝ) :
+    MeasurePreserving (fun u : ℝ => Int.fract (u - c)) unitUniform unitUniform := by
+  have hm : Measurable (fun u : ℝ => Int.fract (u - c)) :=
+    measurable_fract.comp (measurable_id.sub measurable_const)
+  refine ⟨hm, Measure.ext fun S hS => ?_⟩
+  rw [Measure.map_apply hm hS]
+  have hvol : ∀ T : Set ℝ, unitUniform T = volume (Set.Ico (0 : ℝ) 1 ∩ T) := fun T => by
+    unfold unitUniform
+    rw [ProbabilityTheory.cond_apply measurableSet_Ioo, Real.volume_Ioo, sub_zero,
+      ENNReal.ofReal_one, inv_one, one_mul]
+    have hdiff : Set.Ico (0 : ℝ) 1 ∩ T = (Set.Ioo (0 : ℝ) 1 ∩ T) ∪ ({0} ∩ T) := by
+      ext x; simp only [Set.mem_inter_iff, Set.mem_Ico, Set.mem_Ioo, Set.mem_union,
+        Set.mem_singleton_iff]
+      constructor
+      · rintro ⟨⟨h0, h1⟩, hx⟩
+        rcases eq_or_lt_of_le h0 with rfl | h0'
+        · exact Or.inr ⟨rfl, hx⟩
+        · exact Or.inl ⟨⟨h0', h1⟩, hx⟩
+      · rintro (⟨⟨h0, h1⟩, hx⟩ | ⟨rfl, hx⟩)
+        · exact ⟨⟨h0.le, h1⟩, hx⟩
+        · exact ⟨⟨le_rfl, zero_lt_one⟩, hx⟩
+    have h0 : volume ({(0 : ℝ)} ∩ T) = 0 :=
+      measure_mono_null Set.inter_subset_left Real.volume_singleton
+    rw [hdiff]
+    exact le_antisymm (measure_mono Set.subset_union_left)
+      ((measure_union_le _ _).trans (by rw [h0, add_zero]))
+  rw [hvol, hvol]
+  set a : ℝ := Int.fract c
+  have ha0 : 0 ≤ a := Int.fract_nonneg c
+  have ha1 : a < 1 := Int.fract_lt_one c
+  have hfc : ∀ u : ℝ, Int.fract (u - c) = Int.fract (u - a) := fun u => by
+    have h1 : u - c = (u - a) + ((-⌊c⌋ : ℤ) : ℝ) := by
+      rw [Int.cast_neg]; change u - c = (u - Int.fract c) + -(⌊c⌋ : ℝ); rw [Int.fract]; ring
+    rw [h1, Int.fract_add_intCast]
+  have hsplitL : Set.Ico (0 : ℝ) 1 ∩ (fun u => Int.fract (u - c)) ⁻¹' S
+      = ((fun u => u - a) ⁻¹' (Set.Ico 0 (1 - a) ∩ S))
+        ∪ ((fun u => u + (1 - a)) ⁻¹' (Set.Ico (1 - a) 1 ∩ S)) := by
+    ext u
+    simp only [Set.mem_inter_iff, Set.mem_Ico, Set.mem_preimage, Set.mem_union, hfc u]
+    constructor
+    · rintro ⟨⟨hu0, hu1⟩, huS⟩
+      by_cases hle : a ≤ u
+      · left
+        have hf : Int.fract (u - a) = u - a :=
+          Int.fract_eq_self.mpr ⟨by linarith, by linarith⟩
+        rw [hf] at huS
+        exact ⟨⟨by linarith, by linarith⟩, huS⟩
+      · right
+        push Not at hle
+        have hadd : u - a = (u + (1 - a)) + ((-1 : ℤ) : ℝ) := by push_cast; ring
+        have hf : Int.fract (u - a) = u + (1 - a) := by
+          rw [hadd, Int.fract_add_intCast]
+          exact Int.fract_eq_self.mpr ⟨by linarith, by linarith⟩
+        rw [hf] at huS
+        exact ⟨⟨by linarith, by linarith⟩, huS⟩
+    · rintro (⟨⟨h1, h2⟩, hS'⟩ | ⟨⟨h1, h2⟩, hS'⟩)
+      · have hf : Int.fract (u - a) = u - a :=
+          Int.fract_eq_self.mpr ⟨by linarith, by linarith⟩
+        rw [hf]; exact ⟨⟨by linarith, by linarith⟩, hS'⟩
+      · have hadd : u - a = (u + (1 - a)) + ((-1 : ℤ) : ℝ) := by push_cast; ring
+        have hf : Int.fract (u - a) = u + (1 - a) := by
+          rw [hadd, Int.fract_add_intCast]
+          exact Int.fract_eq_self.mpr ⟨by linarith, by linarith⟩
+        rw [hf]; exact ⟨⟨by linarith, by linarith⟩, hS'⟩
+  have hdisjL : Disjoint ((fun u => u - a) ⁻¹' (Set.Ico 0 (1 - a) ∩ S))
+      ((fun u => u + (1 - a)) ⁻¹' (Set.Ico (1 - a) 1 ∩ S)) :=
+    Set.disjoint_left.mpr fun u hu1 hu2 => by
+      simp only [Set.mem_preimage, Set.mem_inter_iff, Set.mem_Ico] at hu1 hu2; linarith
+  have hsplitR : Set.Ico (0 : ℝ) 1 ∩ S
+      = (Set.Ico 0 (1 - a) ∩ S) ∪ (Set.Ico (1 - a) 1 ∩ S) := by
+    ext x
+    simp only [Set.mem_inter_iff, Set.mem_Ico, Set.mem_union]
+    constructor
+    · rintro ⟨⟨hx0, hx1⟩, hxS⟩
+      by_cases hlt : x < 1 - a
+      · exact Or.inl ⟨⟨hx0, hlt⟩, hxS⟩
+      · push Not at hlt; exact Or.inr ⟨⟨hlt, hx1⟩, hxS⟩
+    · rintro (⟨⟨hx0, hx1⟩, hxS⟩ | ⟨⟨hx0, hx1⟩, hxS⟩) <;> exact ⟨⟨by linarith, by linarith⟩, hxS⟩
+  have hdisjR : Disjoint (Set.Ico (0 : ℝ) (1 - a) ∩ S) (Set.Ico (1 - a) 1 ∩ S) :=
+    Set.disjoint_left.mpr fun x hx1 hx2 => by
+      simp only [Set.mem_inter_iff, Set.mem_Ico] at hx1 hx2; linarith
+  rw [hsplitL, hsplitR,
+    measure_union hdisjL ((measurableSet_Ico.inter hS).preimage (measurable_id.add_const _)),
+    measure_union hdisjR (measurableSet_Ico.inter hS)]
+  have h1 : volume ((fun u => u - a) ⁻¹' (Set.Ico 0 (1 - a) ∩ S))
+      = volume (Set.Ico 0 (1 - a) ∩ S) := by
+    simpa only [sub_eq_add_neg] using
+      MeasureTheory.measure_preimage_add_right volume (-a) (Set.Ico 0 (1 - a) ∩ S)
+  have h2 : volume ((fun u => u + (1 - a)) ⁻¹' (Set.Ico (1 - a) 1 ∩ S))
+      = volume (Set.Ico (1 - a) 1 ∩ S) :=
+    MeasureTheory.measure_preimage_add_right volume (1 - a) (Set.Ico (1 - a) 1 ∩ S)
+  rw [h1, h2]
+
 private theorem mp_shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) :
     MeasurePreserving (shiftDynStep2 dep Δ θ) dynPathMeasure dynPathMeasure := by
   have hTm : Measurable (shiftDynStep2 dep Δ θ) :=
@@ -4172,7 +4295,10 @@ private theorem mp_shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) (θ : H
         valueAfter g (u + -(Δ (PathSample.devHost dep x) / PathSample.devWanderTime θ x k))
     | .devReportGP x => fun g u =>
         valueAfter g (u + -(Δ (PathSample.devHost dep x)
-          / PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ (.devReportTimeG x))))
+          / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))))
+    | .devQuantU x _ => fun (u : ℝ) =>
+        (Int.fract (u - Δ (PathSample.devHost dep x)
+          / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))) : ℝ)
     | .txJitCount h => fun g v =>
         let c := cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
           (PathSample.txJitRate θ h) (-Δ h)
@@ -4249,6 +4375,9 @@ private theorem mp_shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) (θ : H
     | _ => rfl
   · cases j with
     | hostWanderGP _ _ | devWanderGP _ _ | devReportGP _ => exact stationaryPathLaw_mp_shift _
+    | devQuantU _ _ =>
+      simpa only [f, e, fwd, Equiv.coe_fn_mk, dynPathLaw, dynCoordLaw, extractDynCoord,
+        Measure.map_id] using unitUniform_mp_fract_sub _
     | txJitCount _ | rxJitCount _ | ownJitCount _ _ | routeJumpCount _ _ =>
       exact pausedPathLaw_mp_shift_sub dirac_one_Iic_zero _
     | hostPauseCells _ _ _ | hostStormCells _ _ _

@@ -600,12 +600,15 @@ theorem condMeasure_devOutlier_ge_randTime_multiband_le (dep : Deployment H R)
     (ht : ∀ q, ∀ b ∈ S, t₀ ≤ tOf b q ∧ tOf b q ≤ t₀ + W)
     (z p_hi : Fin (M + 1) → ℝ)
     (hz0 : 0 < z 0) (hz_mono : ∀ j : Fin M, z j.castSucc ≤ z j.succ)
-    (hp_ge : ∀ i : Fin (M + 1), (1 / 2 : ℝ) * sigmoid (-7 / 2 + (1 / 2) * z i) ≤ p_hi i)
+    (hp_ge : ∀ i : Fin (M + 1),
+      (1 / 2 : ℝ) * sigmoid (-9 / 2 + (2 / 5) * θ_s ⟨.xiHostOs (PathSample.devHost dep x), rfl⟩
+        + (3 / 10) * z i) ≤ p_hi i)
     (hp_le : ∀ i : Fin (M + 1), (N : ℝ) * p_hi i ≤ (K : ℝ)) :
     let h := PathSample.devHost dep x
     condMeasure {q : DynHyperSpace H R × DynSpace H R |
         K ≤ (S.filter fun b => q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               h (tOf b q))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -646,7 +649,8 @@ theorem condMeasure_devOutlier_ge_randTime_multiband_le (dep : Deployment H R)
     E_zgt (z j.castSucc) ×ˢ E_bin (p_hi j.succ)
   have hsub : {q : DynHyperSpace H R × DynSpace H R |
         K ≤ (S.filter fun b => q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               h (tOf b q))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -679,7 +683,9 @@ theorem condMeasure_devOutlier_ge_randTime_multiband_le (dep : Deployment H R)
       let z4 : ℝ := q.1 ⟨.devRegimeParam x 4 (mOf q.1), rfl⟩
       have hout_le : ∀ (i : Fin (M + 1)), z4 ≤ z i → q.2 ∈ E_bin (p_hi i) := fun i hzi => by
         have hprob_le : ∀ b ∈ S,
-            (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+            (1 / 2) * sigmoid ((-5 + (2 / 5)
+                * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+              + (3 / 10) * extractHyper (assembleRaw θ_s q).1
               (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
                 h (tOf b q))))
               + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -691,8 +697,8 @@ theorem condMeasure_devOutlier_ge_randTime_multiband_le (dep : Deployment H R)
           refine inv_anti₀ (by positivity) (add_le_add_right (Real.exp_le_exp.mpr ?_) 1)
           have ht1 : Real.tanh (PathSample.devGP (sliceHyper θ_s q.1) x 2 (tOf b q)) ≤ 1 :=
             (le_abs_self _).trans (StreamingWorld.abs_tanh_lt_one _).le
-          change -(-7 / 2 + (1 / 2) * z i)
-            ≤ -(-4 + (1 / 2) * z4
+          change -(-9 / 2 + (2 / 5) * (θ_s ⟨.xiHostOs h, rfl⟩ : ℝ) + (3 / 10) * z i)
+            ≤ -(-5 + (2 / 5) * (θ_s ⟨.xiHostOs h, rfl⟩ : ℝ) + (3 / 10) * z4
               + (1 / 2) * Real.tanh (PathSample.devGP (sliceHyper θ_s q.1) x 2 (tOf b q)))
           linarith
         refine le_trans hcard (Finset.card_le_card fun b hb => ?_)
@@ -985,7 +991,7 @@ theorem condMeasure_devGpErr_sq_randTime_lintegral_le (dep : Deployment H R)
       (∀ d : DynCoord H R, d ≠ .devReportGP x → q₁.2 d = q₂.2 d) →
       tOf q₁ = tOf q₂) :
     let h := PathSample.devHost dep x
-    let repTime := PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ_s ⟨.devReportTimeG x, rfl⟩)
+    let repTime := PathSample.logNorm (Real.log 2) (3 / 5) (θ_s ⟨.devReportTimeG x, rfl⟩)
     ∫⁻ q : DynHyperSpace H R × DynSpace H R,
         ENNReal.ofReal ((
           PathSample.logNorm (Real.log (1 / 10000)) (2 / 5)
@@ -1380,7 +1386,9 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
     let qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ_s ⟨.devQuantStepG x, rfl⟩)
     let G : Set (DynHyperSpace H R × DynSpace H R) :=
       {q | (S.filter fun b => q.2 (.devOutU x b) <
-              (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+              (1 / 2) * sigmoid ((-5 + (2 / 5)
+                  * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+                + (3 / 10) * extractHyper (assembleRaw θ_s q).1
                 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
                   h (tOf b q))))
                 + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -1395,7 +1403,7 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
   have hd_pos : (0 : ℝ) < ((m + 1 - k_out : ℕ) : ℝ) := by
     have : 0 < m + 1 - k_out := by omega
     exact Nat.cast_pos.mpr this
-  let repTime := PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ_s ⟨.devReportTimeG x, rfl⟩)
+  let repTime := PathSample.logNorm (Real.log 2) (3 / 5) (θ_s ⟨.devReportTimeG x, rfl⟩)
   let gpErr : ℕ → DynHyperSpace H R × DynSpace H R → ℝ := fun b q =>
     PathSample.logNorm (Real.log (1 / 10000)) (2 / 5)
       (q.1 ⟨.devRegimeParam x 2 (regimeIdx (pausedPath (q.1 ⟨.swHostCells h, rfl⟩))
@@ -1406,7 +1414,7 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
         * Real.tanh (PathSample.devGP (sliceHyper θ_s q.1) x 1 (tOf b q)))
     * stationaryPath 1 1 (q.2 (.devReportGP x)) (tOf b q / repTime)
   let qErr : ℕ → DynHyperSpace H R × DynSpace H R → ℝ := fun b q =>
-    qStep * (max 0 (min 1 (q.2 (.devQuantU x b))) - 1 / 2)
+    qStep * (Int.fract (tOf b q / qStep + q.2 (.devQuantU x 0)) - 1 / 2)
   have hpt : ∀ q ∈ G, ENNReal.ofReal (M q ^ 2)
       ≤ ENNReal.ofReal ((1 / ((m + 1 - k_out : ℕ) : ℝ))
           * ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2 + 21 * (qStep / 2) ^ 2)) :=
@@ -1418,7 +1426,8 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
     let g : ℕ → ℝ := fun b => gpErr b q + qErr b q
     have hneq_sub : (S.filter fun b => f b ≠ g b) ⊆
         (S.filter fun b => q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               h (tOf b q))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -1436,7 +1445,8 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
       dsimp only
       rw [show PathSample.devHost dep x = h from rfl, hbl0, mul_zero, add_zero]
       have hnot' : ¬ extractDyn q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               h (tOf b q))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -1448,7 +1458,7 @@ theorem condMeasure_devReport_median_sq_le_randTime_of (dep : Deployment H R) (x
     have hsum_le : ∑ b ∈ S, g b ^ 2
         ≤ ∑ b ∈ S, ((21 / 20 : ℝ) * gpErr b q ^ 2 + 21 * (qStep / 2) ^ 2) := by
       refine Finset.sum_le_sum fun b _ => ?_
-      have hqabs : |qErr b q| ≤ qStep / 2 := devQuantErr_abs_le x b θ_s q.2
+      have hqabs : |qErr b q| ≤ qStep / 2 := devQuantErr_abs_le x (tOf b q) θ_s q.2
       have hqsq : qErr b q ^ 2 ≤ (qStep / 2) ^ 2 := by
         rw [← sq_abs (qErr b q)]
         exact pow_le_pow_left₀ (abs_nonneg _) hqabs 2
@@ -1615,7 +1625,9 @@ theorem condMeasure_devReport_median_sq_le_randTime (dep : Deployment H R) (x : 
     let qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ_s ⟨.devQuantStepG x, rfl⟩)
     let G : Set (DynHyperSpace H R × DynSpace H R) :=
       {q | (S.filter fun b => q.2 (.devOutU x b) <
-              (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+              (1 / 2) * sigmoid ((-5 + (2 / 5)
+                  * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+                + (3 / 10) * extractHyper (assembleRaw θ_s q).1
                 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
                   h (tOf b q))))
                 + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)

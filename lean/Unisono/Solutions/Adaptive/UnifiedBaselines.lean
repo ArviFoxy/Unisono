@@ -206,7 +206,7 @@ theorem unifiedWorld_starEq_of_peerSplit_change [DecidableEq H] (dep : Deploymen
     unfold PathSample.devTotalReportErr
     dsimp only
     rw [hnc (.devReportGP x) (fun _ hc => by cases hc),
-      hnc (.devQuantU x b) (fun _ hc => by cases hc),
+      hnc (.devQuantU x 0) (fun _ hc => by cases hc),
       hnc (.devOutU x b) (fun _ hc => by cases hc),
       hnc (.devOutJumpG x b) (fun _ hc => by cases hc), hhostP]
   have hcapPre : ∀ b, PathSample.capturePrePause (extractHyper θ) (extractDyn ω') dep b

@@ -3198,7 +3198,7 @@ private theorem prob_devGpErr_one_le [DecidableEq H] (dep : Deployment H R) (x :
   set sw : Time → ℝ := pausedPath (u.1 ⟨.swHostCells h, rfl⟩)
   set lam : ℝ := PathSample.logNorm (Real.log (1 / 300)) 1 (u.1 ⟨.swHostRateG h, rfl⟩)
   set τ : ℝ := PathSample.logNorm (Real.log 120) (3 / 5) (u.1 ⟨.devModTimeG x 1, rfl⟩)
-  set rT : ℝ := PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (u.1 ⟨.devReportTimeG x, rfl⟩)
+  set rT : ℝ := PathSample.logNorm (Real.log 2) (3 / 5) (u.1 ⟨.devReportTimeG x, rfl⟩)
   set m0 : ℤ := regimeIdx sw lam t
   set c2 : {c : HyperCoord H R // P c = false} := ⟨.devRegimeParam x 2 m0, by simp [P, isGpH]⟩
   set c3 : {c : HyperCoord H R // P c = false} := ⟨.devRegimeParam x 3 m0, by simp [P, isGpH]⟩
@@ -3593,7 +3593,7 @@ private theorem prob_devGpErr_bad_le [DecidableEq H] (dep : Deployment H R) (x :
           set m0 := regimeIdx (pausedPath (u.1 ⟨.swHostCells h, rfl⟩))
             (PathSample.logNorm (Real.log (1 / 300)) 1 (u.1 ⟨.swHostRateG h, rfl⟩)) t
           set τ := PathSample.logNorm (Real.log 120) (3 / 5) (u.1 ⟨.devModTimeG x 1, rfl⟩)
-          set rT := PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (u.1 ⟨.devReportTimeG x, rfl⟩)
+          set rT := PathSample.logNorm (Real.log 2) (3 / 5) (u.1 ⟨.devReportTimeG x, rfl⟩)
           set c2 : {c : HyperCoord H R // P c = false} :=
             ⟨.devRegimeParam x 2 m0, by simp [P, isGpH]⟩
           set c3 : {c : HyperCoord H R // P c = false} :=
@@ -3950,7 +3950,8 @@ private theorem prob_devOutReg_le [DecidableEq H] (dep : Deployment H R) (dx : O
     unifiedMeasure {p : UnifiedSpace H R |
       ∃ k ∈ Finset.Icc (PathSample.hostRegime (extractHyper p.1) dep.sender (T0 p))
         (PathSample.hostRegime (extractHyper p.1) dep.sender (T1 p)),
-        446 / 100 < (extractHyper p.1) (.devRegimeParam dx 4 k)}
+        446 / 100 < (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+          + (3 / 5) * (extractHyper p.1) (.devRegimeParam dx 4 k)}
     ≤ ENNReal.ofReal (zToR (zMulHi (zScale + 400000) (zGtailHi (446 * (zScale / 100))))) := by
   have hm_reg_c : ∀ {T : UnifiedSpace H R → Time}, Measurable T →
       Measurable fun p : UnifiedSpace H R =>
@@ -3972,64 +3973,97 @@ private theorem prob_devOutReg_le [DecidableEq H] (dep : Deployment H R) (dx : O
       (fun u => (Unisono.Spec.GenerativeWorld.measurable_pausedPath u).comp hsw_c)
       (fun _ u => pausedPath_rightContinuous _ u)
       ((lp_measurable_logNorm _ _).comp hsw_r)).comp (measurable_fst.prodMk hT)
+  have hm_w : ∀ k : ℤ, Measurable fun p : UnifiedSpace H R =>
+      (4 / 5 : ℝ) * (p.1 (.xiHostOs dep.sender) : ℝ)
+        + (3 / 5 : ℝ) * (p.1 (.devRegimeParam dx 4 k) : ℝ) := fun k =>
+    (measurable_const.mul
+      ((measurable_pi_apply (HyperCoord.xiHostOs dep.sender)).comp measurable_fst)).add
+    (measurable_const.mul
+      ((measurable_pi_apply (HyperCoord.devRegimeParam dx 4 k)).comp measurable_fst))
   have hm_s : ∀ {S0 S1 : UnifiedSpace H R → Time}, Measurable S0 → Measurable S1 →
       MeasurableSet {p : UnifiedSpace H R |
         ∃ k ∈ Finset.Icc (PathSample.hostRegime (extractHyper p.1) dep.sender (S0 p))
           (PathSample.hostRegime (extractHyper p.1) dep.sender (S1 p)),
-          446 / 100 < (extractHyper p.1) (.devRegimeParam dx 4 k)} := fun {S0 S1} hS0 hS1 => by
+          446 / 100 < (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+            + (3 / 5) * (extractHyper p.1) (.devRegimeParam dx 4 k)} := fun {S0 S1} hS0 hS1 => by
     have heq : {p : UnifiedSpace H R |
           ∃ k ∈ Finset.Icc (PathSample.hostRegime (extractHyper p.1) dep.sender (S0 p))
             (PathSample.hostRegime (extractHyper p.1) dep.sender (S1 p)),
-            446 / 100 < (extractHyper p.1) (.devRegimeParam dx 4 k)}
+            446 / 100 < (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+              + (3 / 5) * (extractHyper p.1) (.devRegimeParam dx 4 k)}
         = ⋃ k : ℤ, ({p | PathSample.hostRegime (extractHyper p.1) dep.sender (S0 p) ≤ k}
             ∩ {p | k ≤ PathSample.hostRegime (extractHyper p.1) dep.sender (S1 p)}
-            ∩ {p | 446 / 100 < (p.1 (.devRegimeParam dx 4 k) : ℝ)}) := by
-      ext p; simp only [Set.mem_ofPred_eq, Set.mem_iUnion, Set.mem_inter_iff, Finset.mem_Icc]; rfl
+            ∩ {p | 446 / 100 < (4 / 5) * (p.1 (.xiHostOs dep.sender) : ℝ)
+              + (3 / 5) * (p.1 (.devRegimeParam dx 4 k) : ℝ)}) := by
+      ext p
+      simp only [Set.mem_ofPred_eq, Set.mem_iUnion, Set.mem_inter_iff, Finset.mem_Icc]
+      rfl
     rw [heq]
     exact MeasurableSet.iUnion fun k => ((measurableSet_le (hm_reg_c hS0) measurable_const).inter
       (measurableSet_le measurable_const (hm_reg_c hS1))).inter
-      (measurableSet_lt measurable_const
-        ((measurable_pi_apply (HyperCoord.devRegimeParam dx 4 k)).comp measurable_fst))
+      (measurableSet_lt measurable_const (hm_w k))
   refine measure_of_isClockStart_slice (hm_s hT0 hT1) (fun p => (T0 p, T1 p))
     (fun x y₁ y₂ => Prod.ext (hT0_cs x y₁ y₂) (hT1_cs x y₁ y₂))
     (fun q => q.1 ≤ q.2 ∧ q.2 - q.1 ≤ 5463 / 10000)
     (fun q => {p | ∃ k ∈ Finset.Icc (PathSample.hostRegime (extractHyper p.1) dep.sender q.1)
-      (PathSample.hostRegime (extractHyper p.1) dep.sender q.2), 446 / 100
-        < (extractHyper p.1) (.devRegimeParam dx 4 k)})
+      (PathSample.hostRegime (extractHyper p.1) dep.sender q.2),
+      446 / 100 < (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+        + (3 / 5) * (extractHyper p.1) (.devRegimeParam dx 4 k)})
     (fun q _ => hm_s measurable_const measurable_const)
     (fun q _ x₁ x₂ y => by
-      simp only [Set.mem_ofPred_eq, (isClockStart_indep_dist dep x₁ x₂ y).2.2.1,
+      have hxi_eq : (extractHyper (mergeUnified isClockStartH isClockStartD (x₁, y)).1)
+            (.xiHostOs dep.sender)
+          = (extractHyper (mergeUnified isClockStartH isClockStartD (x₂, y)).1)
+            (.xiHostOs dep.sender) := (isClockStart_indep_dist dep x₁ x₂ y).2.2.2.1 dep.sender
+      simp only [Set.mem_ofPred_eq, hxi_eq, (isClockStart_indep_dist dep x₁ x₂ y).2.2.1,
         (isClockStart_indep_dist dep x₁ x₂ y).2.2.2.2.1])
     (fun p hp => ⟨hspan p, hp⟩)
     (fun q hq => by
       have hgt_nn : 0 ≤ zToR (zGtailHi (446 * (zScale / 100))) :=
         div_nonneg (by exact_mod_cast zGtailHi_nonneg _) zScale_pos_real.le
       have h1 := prob_exists_hostRegime_le dep.sender hq.1
-        (E :=
-          fun k => {p : UnifiedSpace H R | 446 / 100 < (extractHyper p.1) (.devRegimeParam dx 4 k)})
-        (fun k =>
-          measurableSet_lt measurable_const
-          ((measurable_pi_apply (HyperCoord.devRegimeParam dx 4 k)).comp measurable_fst))
+        (E := fun k => {p : UnifiedSpace H R |
+          446 / 100 < (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+            + (3 / 5) * (extractHyper p.1) (.devRegimeParam dx 4 k)})
+        (fun k => measurableSet_lt measurable_const (hm_w k))
         (fun k x₁ x₂ y => by
           simp only [Set.mem_ofPred_eq, extractHyper, extractHyperCoord, mergeUnified, mergePi,
             isHostSwH, Bool.false_eq_true, ↓reduceDIte, id_eq])
         hgt_nn (fun k => by
-          have hm : Measurable fun θ : HyperSpace H R => (θ (.devRegimeParam dx 4 k) : ℝ) :=
-            measurable_pi_apply _
-          have hpre : {p : UnifiedSpace H R | 446 / 100
-            < (extractHyper p.1) (.devRegimeParam dx 4 k)}
-              = ((fun θ : HyperSpace H R => (θ (.devRegimeParam dx 4 k) : ℝ)) ∘ Prod.fst)
-                  ⁻¹' Set.Ioi (zToR (446 * (zScale / 100))) := by
-            ext p; simp only [Set.mem_ofPred_eq, Set.mem_preimage, Set.mem_Ioi, Function.comp_def,
-              show zToR (446 * (zScale / 100)) = 446 / 100 by unfold zToR zScale; norm_num]; rfl
-          rw [hpre, ← Measure.map_apply (hm.comp measurable_fst) measurableSet_Ioi]
-          have hlaw : unifiedMeasure.map ((fun θ : HyperSpace H R =>
-            (θ (.devRegimeParam dx 4 k) : ℝ)) ∘ Prod.fst)
-              = gaussianReal 0 1 := by
+          let S_k : Set (HyperSpace H R) :=
+            {θ | 446 / 100 < (4 / 5 : ℝ) * (θ (.xiHostOs dep.sender) : ℝ)
+              + (3 / 5 : ℝ) * (θ (.devRegimeParam dx 4 k) : ℝ)}
+          have hSkm : MeasurableSet S_k :=
+            measurableSet_lt measurable_const
+              ((measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs dep.sender))).add
+               (measurable_const.mul (measurable_pi_apply (HyperCoord.devRegimeParam dx 4 k))))
+          have hpre : {p : UnifiedSpace H R |
+                446 / 100 < (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+                  + (3 / 5) * (extractHyper p.1) (.devRegimeParam dx 4 k)}
+              = Prod.fst ⁻¹' S_k := rfl
+          rw [hpre, ← Measure.map_apply measurable_fst hSkm]
+          have hfst : unifiedMeasure.map (Prod.fst : UnifiedSpace H R → HyperSpace H R)
+              = hyperMeasure := by
             unfold unifiedMeasure
-            rw [← Measure.map_map hm measurable_fst, Measure.map_fst_prod, measure_univ, one_smul]
-            exact (hasLaw_infinitePi_eval hyperCoordLaw (.devRegimeParam dx 4 k)).map_eq
-          rw [hlaw]; exact gaussianReal_Ioi_le_zGtailHi _)
+            rw [Measure.map_fst_prod, measure_univ, one_smul]
+          rw [hfst]
+          have hX : HasLaw (fun θ : HyperSpace H R => (θ (.xiHostOs dep.sender) : ℝ))
+              (gaussianReal 0 1) hyperMeasure :=
+            hasLaw_infinitePi_eval hyperCoordLaw (.xiHostOs dep.sender)
+          have hY : HasLaw (fun θ : HyperSpace H R => (θ (.devRegimeParam dx 4 k) : ℝ))
+              (gaussianReal 0 1) hyperMeasure :=
+            hasLaw_infinitePi_eval hyperCoordLaw (.devRegimeParam dx 4 k)
+          have hind : IndepFun (fun θ : HyperSpace H R => (θ (.xiHostOs dep.sender) : ℝ))
+              (fun θ : HyperSpace H R => (θ (.devRegimeParam dx 4 k) : ℝ)) hyperMeasure :=
+            indepFun_infinitePi_ne hyperCoordLaw (by simp)
+          have hlin := prob_gaussian_linear_gt hX hY hind (a := 4 / 5) (b := 3 / 5)
+            (by norm_num) (446 / 100)
+          have hnorm : (446 / 100 : ℝ) / Real.sqrt ((4 / 5 : ℝ) ^ 2 + (3 / 5 : ℝ) ^ 2)
+              = zToR (446 * (zScale / 100)) := by
+            rw [show (4 / 5 : ℝ) ^ 2 + (3 / 5 : ℝ) ^ 2 = 1 by norm_num, Real.sqrt_one, div_one]
+            unfold zToR zScale; norm_num
+          rw [hlin, hnorm]
+          exact gaussianReal_Ioi_le_zGtailHi _)
       exact h1.trans (ENNReal.ofReal_le_ofReal ((mul_le_mul_of_nonneg_right (swFactor_le (q.2
         - q.1) hq.2) hgt_nn).trans
         (zMulHi_ge _ _))))
@@ -4241,19 +4275,19 @@ private theorem measurable_devGpErrAt [DecidableEq H] (dep : Deployment H R) (dx
       (hgp.prodMk (hT.div ((lp_measurable_logNorm _ _).comp htm)))
   have hm_rep : Measurable fun p : UnifiedSpace H R =>
       (extractDyn p.2) (.devReportGP dx)
-        (T p / PathSample.logNorm (Real.log (1 / 50)) (3 / 5)
+        (T p / PathSample.logNorm (Real.log 2) (3 / 5)
             ((extractHyper p.1) (.devReportTimeG dx))) := by
     have hgp : Measurable fun p : UnifiedSpace H R => (p.2 (.devReportGP dx) : ℝ≥0 → ℝ) :=
       (measurable_pi_apply _).comp measurable_snd
     have htm : Measurable fun p : UnifiedSpace H R => (p.1 (.devReportTimeG dx) : ℝ) :=
       (measurable_pi_apply _).comp measurable_fst
     have heq : (fun p : UnifiedSpace H R => (extractDyn p.2) (.devReportGP dx)
-          (T p / PathSample.logNorm (Real.log (1 / 50)) (3 / 5)
+          (T p / PathSample.logNorm (Real.log 2) (3 / 5)
             ((extractHyper p.1) (.devReportTimeG dx))))
         = (fun q : (ℝ≥0 → ℝ) × ℝ => stationaryPath 1 1 q.1 q.2) ∘
           fun p =>
             (p.2 (.devReportGP dx),
-            T p / PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (p.1 (.devReportTimeG dx))) :=
+            T p / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG dx))) :=
       funext fun p => by simp only [Function.comp_def, extractHyper, extractDyn, extractHyperCoord,
         extractDynCoord, id_eq]
     rw [heq]
@@ -4264,7 +4298,7 @@ private theorem measurable_devGpErrAt [DecidableEq H] (dep : Deployment H R) (dx
         * Real.exp (sigmoid (-1 / 2 + (1 / 2) * (p.1 (.devRegimeParam dx 3 m) : ℝ))
             * Real.tanh (PathSample.devGP (extractHyper p.1) dx 1 (T p)))
         * (extractDyn p.2) (.devReportGP dx)
-            (T p / PathSample.logNorm (Real.log (1 / 50)) (3 / 5)
+            (T p / PathSample.logNorm (Real.log 2) (3 / 5)
               ((extractHyper p.1) (.devReportTimeG dx))) := fun m =>
     (((lp_measurable_logNorm _ _).comp ((measurable_pi_apply _).comp measurable_fst)).mul
       (Real.continuous_exp.measurable.comp ((continuous_sigmoid.measurable.comp
@@ -4278,7 +4312,7 @@ private theorem measurable_devGpErrAt [DecidableEq H] (dep : Deployment H R) (dx
             * Real.exp (sigmoid (-1 / 2 + (1 / 2) * (q.2.1 (.devRegimeParam dx 3 q.1) : ℝ))
                 * Real.tanh (PathSample.devGP (extractHyper q.2.1) dx 1 (T q.2)))
             * (extractDyn q.2.2) (.devReportGP dx)
-                (T q.2 / PathSample.logNorm (Real.log (1 / 50)) (3 / 5)
+                (T q.2 / PathSample.logNorm (Real.log 2) (3 / 5)
                   ((extractHyper q.2.1) (.devReportTimeG dx))))
         ∘ fun p => (PathSample.hostRegime (extractHyper p.1) h (T p), p) := funext fun p => by
     dsimp only [Function.comp_def]; unfold devGpErrAt; dsimp only
@@ -4327,16 +4361,21 @@ private theorem measurable_devOutProbAt [DecidableEq H] (dep : Deployment H R) (
     exact (measurable_stationaryPath_uncurry 1 1).comp
       (hgp.prodMk (hT.div ((lp_measurable_logNorm _ _).comp htm)))
   have hm_m : ∀ m : ℤ, Measurable fun p : UnifiedSpace H R =>
-      (1 / 2 : ℝ) * sigmoid ((-4 + (1 / 2) * (p.1 (.devRegimeParam dx 4 m) : ℝ))
+      (1 / 2 : ℝ) * sigmoid ((-5 + (2 / 5) * (p.1 (.xiHostOs h) : ℝ)
+        + (3 / 10) * (p.1 (.devRegimeParam dx 4 m) : ℝ))
         + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper p.1) dx 2 (T p))) := fun m => by
+    have hxi : Measurable fun p : UnifiedSpace H R => (p.1 (.xiHostOs h) : ℝ) :=
+      (measurable_pi_apply (HyperCoord.xiHostOs h)).comp measurable_fst
     have hp4 : Measurable fun p : UnifiedSpace H R => (p.1 (.devRegimeParam dx 4 m) : ℝ) :=
       (measurable_pi_apply (HyperCoord.devRegimeParam dx 4 m)).comp measurable_fst
     exact measurable_const.mul (continuous_sigmoid.measurable.comp
-      (((measurable_const (a := (-4 : ℝ))).add ((measurable_const (a := (1 / 2 : ℝ))).mul hp4)).add
+      ((((measurable_const (a := (-5 : ℝ))).add ((measurable_const (a := (2 / 5 : ℝ))).mul hxi)).add
+        ((measurable_const (a := (3 / 10 : ℝ))).mul hp4)).add
         ((measurable_const (a := (1 / 2 : ℝ))).mul (hm_tanh.comp hm_gp2))))
   have hcomp : (fun p : UnifiedSpace H R => devOutProbAt (extractHyper p.1) dep dx (T p))
       = (fun q : ℤ × UnifiedSpace H R => (1 / 2 : ℝ)
-        * sigmoid ((-4 + (1 / 2) * (q.2.1 (.devRegimeParam dx 4 q.1) : ℝ))
+        * sigmoid ((-5 + (2 / 5) * (q.2.1 (.xiHostOs h) : ℝ)
+          + (3 / 10) * (q.2.1 (.devRegimeParam dx 4 q.1) : ℝ))
           + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper q.2.1) dx 2 (T q.2))))
         ∘ fun p => (PathSample.hostRegime (extractHyper p.1) h (T p), p) := funext fun p => by
     dsimp only [Function.comp_def]; unfold devOutProbAt; dsimp only
@@ -4672,12 +4711,16 @@ theorem prob_not_BlockSafe_le [DecidableEq H] {dep : Deployment H R} {lookahead 
   let tNomC : ℕ → UnifiedSpace H R → Time := fun j p =>
     PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (j * Bc)
   have hdevOut_le11 : ∀ (dx : Option (Fin R)) (p : UnifiedSpace H R) (t : Time),
-      (extractHyper p.1)
-        (.devRegimeParam dx 4 (PathSample.hostRegime (extractHyper p.1) dep.sender t)) ≤ 446 / 100 →
+      (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+        + (3 / 5) * (extractHyper p.1)
+          (.devRegimeParam dx 4 (PathSample.hostRegime (extractHyper p.1) dep.sender t))
+        ≤ 446 / 100 →
       devOutProbAt (extractHyper p.1) dep dx t ≤ 11 / 100 := fun dx p t hle => by
-    unfold devOutProbAt; rw [local_host_eq_sender hC (PathSample.devHost dep dx)]; dsimp only
+    unfold devOutProbAt PathSample.xiOs
+    rw [local_host_eq_sender hC (PathSample.devHost dep dx)]; dsimp only
     have hth : Real.tanh (PathSample.devGP (extractHyper p.1) dx 2 t) ≤ 1 := (Real.tanh_lt_one _).le
-    have harg : -4 + (1 / 2) * (extractHyper p.1) (.devRegimeParam dx 4
+    have harg : -5 + (2 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+        + (3 / 10) * (extractHyper p.1) (.devRegimeParam dx 4
           (PathSample.hostRegime (extractHyper p.1) dep.sender t))
         + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper p.1) dx 2 t)
         ≤ zToR (-350 * (zScale / 100) + 223 * (zScale / 100)) := by
@@ -4780,7 +4823,8 @@ theorem prob_not_BlockSafe_le [DecidableEq H] {dep : Deployment H R} {lookahead 
   have hsub_all : {p : UnifiedSpace H R | ¬ BlockSafe dep r p b}
       ⊆ (({p | ∃ k ∈ Finset.Icc (PathSample.hostRegime (extractHyper p.1) dep.sender (Ts0 p))
             (PathSample.hostRegime (extractHyper p.1) dep.sender (Ts1 p)),
-            446 / 100 < (extractHyper p.1) (.devRegimeParam (some (dep.device r)) 4 k)}
+            446 / 100 < (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+              + (3 / 5) * (extractHyper p.1) (.devRegimeParam (some (dep.device r)) 4 k)}
           ∪ {p | 36 ≤ (accS p).length
             ∧ (∀ j ∈ accS p, devOutProbAt (extractHyper p.1) dep (some (dep.device r)) (tNomS j p)
             ≤ 11 / 100)
@@ -4789,7 +4833,8 @@ theorem prob_not_BlockSafe_le [DecidableEq H] {dep : Deployment H R} {lookahead 
                 < devOutProbAt (extractHyper p.1) dep (some (dep.device r)) (tNomS j p))).length})
         ∪ ({p | ∃ k ∈ Finset.Icc (PathSample.hostRegime (extractHyper p.1) dep.sender (Tc0 p))
             (PathSample.hostRegime (extractHyper p.1) dep.sender (Tc1 p)),
-            446 / 100 < (extractHyper p.1) (.devRegimeParam none 4 k)}
+            446 / 100 < (4 / 5) * (extractHyper p.1) (.xiHostOs dep.sender)
+              + (3 / 5) * (extractHyper p.1) (.devRegimeParam none 4 k)}
           ∪ {p | 36 ≤ (accC p).length
             ∧ (∀ j ∈ accC p, devOutProbAt (extractHyper p.1) dep none (tNomC j p) ≤ 11 / 100)
             ∧ 14 * (accC p).length ≤ 36 * ((accC p).filter fun j =>

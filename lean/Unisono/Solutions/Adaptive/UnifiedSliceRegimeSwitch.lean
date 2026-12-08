@@ -521,13 +521,16 @@ theorem condMeasure_devOutlier_ge_randTime_multiband_sw_le (dep : Deployment H R
     (z : Fin (M + 1) → ℝ) (p_hi : Fin (M + 1) → ℝ)
     (hz0_pos : 0 < z 0)
     (hz_mono : ∀ j : Fin M, z j.castSucc ≤ z j.succ)
-    (hp_ge : ∀ i : Fin (M + 1), (1 / 2 : ℝ) * sigmoid (-7 / 2 + (1 / 2) * z i) ≤ p_hi i)
+    (hp_ge : ∀ i : Fin (M + 1),
+      (1 / 2 : ℝ) * sigmoid (-9 / 2 + (2 / 5) * θ_s ⟨.xiHostOs (PathSample.devHost dep x), rfl⟩
+        + (3 / 10) * z i) ≤ p_hi i)
     (hp_le : ∀ i : Fin (M + 1), p_hi i ≤ (K : ℝ) / (N : ℝ)) :
     let h := PathSample.devHost dep x
     let mult : ℝ := 2 + staticHostSwRate θ_s h * W
     condMeasure {q : DynHyperSpace H R × DynSpace H R |
         K ≤ (S.filter fun b => q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               h (tOf b q))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -566,7 +569,8 @@ theorem condMeasure_devOutlier_ge_randTime_multiband_sw_le (dep : Deployment H R
   have hcard_le : ∀ (q : DynHyperSpace H R × DynSpace H R) (i : Fin (M + 1)),
       q.1 ∉ E_zgt (z i) →
       (S.filter fun b => q.2 (.devOutU x b) <
-        (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+        (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+          + (3 / 10) * extractHyper (assembleRaw θ_s q).1
           (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
             h (tOf b q))))
           + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -587,19 +591,24 @@ theorem condMeasure_devOutlier_ge_randTime_multiband_sw_le (dep : Deployment H R
       exact ⟨Int.floor_mono (pausedPath_monotone _ (by nlinarith [htb.1])),
         Int.floor_mono (pausedPath_monotone _ (by nlinarith [htb.2]))⟩
     have hz_le : q.1 (param m) ≤ z i := hz_not m hm_mem
-    have harg : -4 + (1 / 2 : ℝ) * extractHyper (assembleRaw θ_s q).1 (.devRegimeParam x 4 m)
+    have harg : -5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+        + (3 / 10 : ℝ) * extractHyper (assembleRaw θ_s q).1 (.devRegimeParam x 4 m)
         + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1) x 2 (tOf b q))
-        ≤ -7 / 2 + (1 / 2) * z i := by
+        ≤ -9 / 2 + (2 / 5) * (θ_s ⟨.xiHostOs h, rfl⟩ : ℝ) + (3 / 10) * z i := by
       have hth : Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1) x 2 (tOf b q))
           ≤ 1 := (le_abs_self _).trans (StreamingWorld.abs_tanh_lt_one _).le
       have hp' : extractHyper (assembleRaw θ_s q).1 (.devRegimeParam x 4 m) = q.1 (param m) := by
+        rw [sliceHyper_eq θ_s q]; rfl
+      have hxi' : PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+          = (θ_s ⟨.xiHostOs h, rfl⟩ : ℝ) := by
         rw [sliceHyper_eq θ_s q]; rfl
       linarith
     exact (mul_le_mul_of_nonneg_left (sigmoid_strictMono.monotone harg) (by norm_num)).trans
       (hp_ge i)
   have hsub : {q : DynHyperSpace H R × DynSpace H R |
         K ≤ (S.filter fun b => q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               h (tOf b q))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)

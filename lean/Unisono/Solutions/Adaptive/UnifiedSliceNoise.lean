@@ -771,7 +771,7 @@ for any static hyperparameter `θ_s`, device `x`, and true time `t`,
 theorem condMeasure_devGpErr_sq_lintegral_le (dep : Deployment H R) (x : Option (Fin R))
     (θ_s : StaticHyperSpace H R) (t : Time) :
     let h := PathSample.devHost dep x
-    let repTime := PathSample.logNorm (Real.log (1 / 50)) (3 / 5) (θ_s ⟨.devReportTimeG x, rfl⟩)
+    let repTime := PathSample.logNorm (Real.log 2) (3 / 5) (θ_s ⟨.devReportTimeG x, rfl⟩)
     ∫⁻ q : DynHyperSpace H R × DynSpace H R,
         ENNReal.ofReal ((
           PathSample.logNorm (Real.log (1 / 10000)) (2 / 5)
@@ -966,18 +966,18 @@ theorem condMeasure_devGpErr_sq_lintegral_le (dep : Deployment H R) (x : Option 
   nlinarith
 
 /-- Deterministic quantization error bound on `devTotalReportErr`. -/
-theorem devQuantErr_abs_le (x : Option (Fin R)) (b : ℕ) (θ_s : StaticHyperSpace H R)
+theorem devQuantErr_abs_le (x : Option (Fin R)) (t : Time) (θ_s : StaticHyperSpace H R)
     (ω : DynSpace H R) :
     let qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ_s ⟨.devQuantStepG x, rfl⟩)
-    |qStep * (max 0 (min 1 (ω (.devQuantU x b))) - 1 / 2)| ≤ qStep / 2 := by
+    |qStep * (Int.fract (t / qStep + ω (.devQuantU x 0)) - 1 / 2)| ≤ qStep / 2 := by
   intro qStep
   have hqs : 0 ≤ qStep := (PathSample.logNorm_pos _ _ _).le
-  have h0 : (0 : ℝ) ≤ max 0 (min 1 (ω (.devQuantU x b))) := le_max_left _ _
-  have h1 : max 0 (min 1 (ω (.devQuantU x b))) ≤ 1 := max_le (by norm_num) (min_le_left _ _)
-  have habs : |max 0 (min 1 (ω (.devQuantU x b))) - 1 / 2| ≤ 1 / 2 :=
+  have h0 : (0 : ℝ) ≤ Int.fract (t / qStep + ω (.devQuantU x 0)) := Int.fract_nonneg _
+  have h1 : Int.fract (t / qStep + ω (.devQuantU x 0)) < 1 := Int.fract_lt_one _
+  have habs : |Int.fract (t / qStep + ω (.devQuantU x 0)) - 1 / 2| ≤ 1 / 2 :=
     abs_le.mpr ⟨by linarith, by linarith⟩
   rw [abs_mul, abs_of_nonneg hqs]
-  calc qStep * |max 0 (min 1 (ω (.devQuantU x b))) - 1 / 2|
+  calc qStep * |Int.fract (t / qStep + ω (.devQuantU x 0)) - 1 / 2|
       ≤ qStep * (1 / 2) := mul_le_mul_of_nonneg_left habs hqs
     _ = qStep / 2 := by ring
 
@@ -996,12 +996,16 @@ private theorem exp_neg_nat_le {n : ℕ} :
 for any `S : Finset ℕ` with `S.card ≤ 131` and block times `tOf b ∈ [t₀, t₀ + W]`,
 `P(≥ 55 outliers in S | θ_s) ≤ staticHostSwRate θ_s h * W + 1 / 10 ^ 9`. -/
 theorem condMeasure_devOutlier_ge_55_le (dep : Deployment H R) (x : Option (Fin R))
-    (θ_s : StaticHyperSpace H R) (t₀ W : Time) (hW : 0 ≤ W)
+    (θ_s : StaticHyperSpace H R)
+    (hxi : (θ_s ⟨.xiHostOs (PathSample.devHost dep x), rfl⟩ : ℝ) ≤ 5 / 2)
+    (t₀ W : Time) (hW : 0 ≤ W)
     (S : Finset ℕ) (hS : S.card ≤ 131) (tOf : ℕ → Time)
     (ht : ∀ b ∈ S, t₀ ≤ tOf b ∧ tOf b ≤ t₀ + W) :
     condMeasure {q : DynHyperSpace H R × DynSpace H R |
         55 ≤ (S.filter fun b => q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1)
+              (PathSample.devHost dep x)
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               (PathSample.devHost dep x) (tOf b))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -1027,7 +1031,8 @@ theorem condMeasure_devOutlier_ge_55_le (dep : Deployment H R) (x : Option (Fin 
     {θ_d : DynHyperSpace H R | (7 : ℝ) < θ_d ⟨.devRegimeParam x 4 (mOf θ_d), rfl⟩}
   have hsub : {q : DynHyperSpace H R × DynSpace H R |
         55 ≤ (S.filter fun b => q.2 (.devOutU x b) <
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               h (tOf b))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
@@ -1057,26 +1062,33 @@ theorem condMeasure_devOutlier_ge_55_le (dep : Deployment H R) (x : Option (Fin 
             = pausedPath (q.1 ⟨.swHostCells h, rfl⟩) (lamSw * t₀) by linarith]
       let z4 : ℝ := q.1 ⟨.devRegimeParam x 4 (mOf q.1), rfl⟩
       have hout_le : ∀ b ∈ S,
-          (1 / 2) * sigmoid ((-4 + (1 / 2) * extractHyper (assembleRaw θ_s q).1
+          (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper (assembleRaw θ_s q).1) h
+            + (3 / 10) * extractHyper (assembleRaw θ_s q).1
             (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper (assembleRaw θ_s q).1)
               h (tOf b))))
             + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper (assembleRaw θ_s q).1)
               x 2 (tOf b)))
-            ≤ (1 / 2) * sigmoid (-7 / 2 + (1 / 2) * z4) := fun b hb => by
+            ≤ (1 / 2) * sigmoid (-7 / 2 + (1 / 2) * max 0 z4) := fun b hb => by
         rw [hreg_eq b hb, sliceHyper_eq θ_s q]
         refine mul_le_mul_of_nonneg_left ?_ (by norm_num)
         unfold sigmoid
         refine inv_anti₀ (by positivity) (add_le_add_right (Real.exp_le_exp.mpr ?_) 1)
         have ht1 : Real.tanh (PathSample.devGP (sliceHyper θ_s q.1) x 2 (tOf b)) ≤ 1 :=
           (le_abs_self _).trans (StreamingWorld.abs_tanh_lt_one _).le
-        change -(-7 / 2 + (1 / 2) * z4)
-          ≤ -(-4 + (1 / 2) * z4
+        have hxi_q : PathSample.xiOs (sliceHyper θ_s q.1) h ≤ 5 / 2 := hxi
+        have hz4_le : (3 / 10 : ℝ) * z4 ≤ (1 / 2 : ℝ) * max 0 z4 := by
+          rcases le_or_gt 0 z4 with h0 | h0
+          · rw [max_eq_right h0]; linarith
+          · rw [max_eq_left h0.le]; linarith
+        change -(-7 / 2 + (1 / 2) * max 0 z4)
+          ≤ -(-5 + (2 / 5) * PathSample.xiOs (sliceHyper θ_s q.1) h + (3 / 10) * z4
             + (1 / 2) * Real.tanh (PathSample.devGP (sliceHyper θ_s q.1) x 2 (tOf b)))
         linarith
       by_cases hz1 : z4 ≤ 26 / 5
       · left; refine ⟨Set.mem_univ _, ?_⟩
-        have hp1 : (1 / 2 : ℝ) * sigmoid (-7 / 2 + (1 / 2) * z4) ≤ 3 / 20 := by
-          have h1 : sigmoid (-7 / 2 + (1 / 2) * z4) ≤ sigmoid (-9 / 10) := by
+        have hmz1 : max 0 z4 ≤ 26 / 5 := max_le (by norm_num) hz1
+        have hp1 : (1 / 2 : ℝ) * sigmoid (-7 / 2 + (1 / 2) * max 0 z4) ≤ 3 / 20 := by
+          have h1 : sigmoid (-7 / 2 + (1 / 2) * max 0 z4) ≤ sigmoid (-9 / 10) := by
             unfold sigmoid
             refine inv_anti₀ (by positivity)
               (add_le_add_right (Real.exp_le_exp.mpr (by linarith)) 1)
@@ -1097,8 +1109,9 @@ theorem condMeasure_devOutlier_ge_55_le (dep : Deployment H R) (x : Option (Fin 
       · push Not at hz1
         by_cases hz2 : z4 ≤ 7
         · right; left; refine ⟨hz1, ?_⟩
-          have hp2 : (1 / 2 : ℝ) * sigmoid (-7 / 2 + (1 / 2) * z4) ≤ 1 / 4 := by
-            have h1 : sigmoid (-7 / 2 + (1 / 2) * z4) ≤ sigmoid 0 := by
+          have hmz2 : max 0 z4 ≤ 7 := max_le (by norm_num) hz2
+          have hp2 : (1 / 2 : ℝ) * sigmoid (-7 / 2 + (1 / 2) * max 0 z4) ≤ 1 / 4 := by
+            have h1 : sigmoid (-7 / 2 + (1 / 2) * max 0 z4) ≤ sigmoid 0 := by
               unfold sigmoid
               refine inv_anti₀ (by positivity)
                 (add_le_add_right (Real.exp_le_exp.mpr (by linarith)) 1)
