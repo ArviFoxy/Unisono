@@ -45,6 +45,12 @@ Follow these non-negotiable architectural invariants:
   bounded-memory, real-time-implementable adaptive algorithm polymorphic over arbitrary finite
   topologies (no static wired-vs-Wi-Fi variants), proving a tight certified optimality gap
   against the Bayes oracle floor on `UnifiedWorld`.
+- **Unconditional bounds only — no conditioned-model or side-by-side scenario side-quests:**
+  Prove **unconditional** error and optimality bounds directly over the full `UnifiedWorld`
+  prior (`unifiedMeasure`). Do **not** go on side-quests proving bounds on conditioned
+  sub-models or prior slices, nor side-by-side (SxS) scenario or baseline-ablation suites.
+  The **only** reason to split on parameters is as an internal case-by-case decomposition
+  within a proof whose resulting theorem is an unconditional bound over the full prior.
 - **Commit and push as you go:** Commit and push clean milestones to the working branch as
   work progresses. Never merge PRs.
 
