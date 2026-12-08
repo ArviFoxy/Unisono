@@ -783,7 +783,7 @@ private theorem unifiedStepHost_emits_msgExcess [DecidableEq H] (cfg : UnifiedCo
           | audio _ _ _ _ _ _ =>
               simp only [unifiedStepReceived, unifiedReceiveAudio] at hmem
               split_ifs at hmem <;> simp at hmem
-              rcases hmem with ⟨_, ⟨rfl, rfl⟩, rfl⟩; trivial
+              all_goals (rcases hmem with ⟨_, ⟨rfl, rfl⟩, rfl⟩; trivial)
           | pong _ _ _ =>
               simp only [unifiedStepReceived, unifiedReceivePong] at hmem
               by_cases hh : h = cfg.sender
@@ -1943,7 +1943,7 @@ edge table with direct edge `(dep.sender, dep.host r)` (`minRtt ≤ R_sh`), and 
 the lookahead window, `unifiedSolution.plays w lookahead r k = some cand.1` (non-muted) AND the
 target position satisfies the closed-loop direct-RTT physical latency tracking bound. -/
 theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (u adaptTime : ℝ) (ermWindow : ℕ)
+    (lookahead : ℕ+) {c : Weights} (hc_lat : c.latency = 0) (u adaptTime : ℝ) (ermWindow : ℕ)
     (hC : RemotePlayContract dep lookahead u) (p : UnifiedSpace H R)
     {r : Fin R} (hrem : dep.host r ≠ dep.sender) {b n k ref bRefCap bRefSpk n_tgt : ℕ}
     {eCap eSpk : DevEst ℝ} {info : SyncInfo R ℝ} {edges : List (H × H × EdgeEst ℝ)}
@@ -2009,6 +2009,20 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
       0 ≤ cand.1 → (ref : ℝ) ≤ cand.1 + (up.base.maxLat + 1) * dep.rate →
       cand.1 ≤ (ref : ℝ) + (dep.devBlockSize none : ℝ) + (lookahead : ℕ) →
       (∀ j : ℕ, |(j : ℝ) - cand.1| < (lookahead : ℕ) → InHeld st.held j) → 0 ≤ z →
+      PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref) + st.excess r ≤ up.base.maxLat →
+      (let rawTgt : ℕ → ℝ := fun j => (ref : ℝ) + (eSpk.readAt dep.rate Ds j
+          - unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds j)
+          - eCap.readAt dep.rate Dc ref
+          - (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref) + st.excess r))
+          * dep.rate
+        let first := ((w.speaker r).block b).head?.getD 0
+        let anchor : ℝ := match st.lastPlayed r with
+          | none => max 0 (rawTgt first)
+          | some (kLast, xLast) =>
+              if first = kLast + 1
+                ∧ decide ((ref : ℝ) ≤ xLast + 1 + u + (up.base.maxLat + 1) * dep.rate)
+              then xLast + 1 else max (xLast + 1 + u) (max 0 (rawTgt first))
+        |rawTgt k - (anchor + ((k : ℝ) - (first : ℝ)))| ≤ dep.rate / 2) →
       σ.plays w lookahead r k = some cand.1 ∧ σ.plays w lookahead r k ≠ none
         ∧ |(t_out - w.captured z) - (w.target n_tgt + st.excess r)|
             ≤ ε_spk + ε_clk + (ε_origCap + ε_slopeCap * Δc + devLinErr θ dep none Δc)
@@ -2018,7 +2032,7 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
   intro σ w θ ω cfg up st cand z act Dc Ds t_cap t_spk t_out t_ref t_tgt dt Δc Δs ε_spk ε_clk
     hk hb he hask hbCap hbSpk hready hcapRef hfresh hspkEst hsync href hoff_eq hslp_eq hslp_bd
     hA hconn hdirect hα hβ hedge_off hedge_slp horigCap hslopeCap horigSpk hslopeSpk hsameReg
-    hcand_nn hage_lo hage_hi hheld hz_nn
+    hcand_nn hage_lo hage_hi hheld hz_nn hlvl_le hunsat
   have hplays := unifiedStepAsked_remote_plays_of_cand dep lookahead c u adaptTime ermWindow w
     hk hb he hask hready hcapRef hfresh hcand_nn hage_lo hage_hi hheld
   refine ⟨hplays, by rw [hplays]; simp, ?_⟩
@@ -2053,6 +2067,15 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
     max_eq_right (add_nonneg (mul_pos (PathSample.logNorm_pos _ _ _) (Real.exp_pos _)).le
       (unifiedHostStateAt_excess_bounds dep lookahead c u adaptTime ermWindow w lookahead
         (dep.host r) n r).1)
+  have hbase_eq : unifiedBaseTarget up.base
+      (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref))
+      = PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref) := by
+    unfold unifiedBaseTarget
+    have hwl : up.base.weights.latency = 0 := by change (c.latency : ℝ) = 0; simp [hc_lat]
+    simp only [hwl, ↓reduceIte, zero_div, sub_zero]
+    split_ifs
+    · rfl
+    · exact max_eq_right (mul_pos (PathSample.logNorm_pos _ _ _) (Real.exp_pos _)).le
   have hz_eq : z = (ref : ℝ) + (eSpk.readAt dep.rate Ds k
       - unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds k)
       - eCap.readAt dep.rate Dc ref
@@ -2064,8 +2087,29 @@ theorem unifiedSolution_remote_plays_of_good [Fintype H] [DecidableEq H] (dep : 
     dsimp only [z]; unfold unifiedStepAskedTargetAt unifiedAskedTarget unifiedAskedTargetK
     unfold unifiedNextSpkEst at hspkEst
     simp only [show w.host r = dep.host r from rfl] at hspkEst ⊢
-    dsimp only [st, up, cfg] at hcapRef houtDur hmax_eq ⊢
-    rw [hcapRef, hspkEst, houtDur]; dsimp only; rw [hmax_eq]; rfl
+    dsimp only [st, up, cfg] at hcapRef houtDur hmax_eq hbase_eq hlvl_le hunsat ⊢
+    rw [hcapRef, hspkEst, houtDur]; dsimp only
+    unfold unifiedClampBlockTarget; dsimp only
+    have hrate_eq : (UnifiedConfig.ofDeployment dep).rate = dep.rate := rfl
+    have hu_eq : (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.speedBound = u := rfl
+    have hmin_eq : min (PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref)
+        + (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead
+            (dep.host r) n).excess r)
+        (paramsOfDeployment dep lookahead c u adaptTime ermWindow).base.maxLat
+      = PathSample.targetLatencyAt θ (PathSample.captureAt θ ω dep ref)
+        + (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead
+            (dep.host r) n).excess r := min_eq_left hlvl_le
+    simp only [hrate_eq, hu_eq, hbase_eq, hmin_eq, hmax_eq]
+    have hb := abs_le.mp hunsat
+    cases hlp : (unifiedHostStateAt dep lookahead c u adaptTime ermWindow w lookahead
+        (dep.host r) n).lastPlayed r with
+    | none =>
+        rw [hlp] at hb; dsimp only at hb ⊢
+        rw [min_eq_right (by linarith), max_eq_right (by linarith)]
+    | some lp =>
+        rcases lp with ⟨kLast, xLast⟩
+        rw [hlp] at hb; dsimp only at hb ⊢
+        split_ifs at hb ⊢ <;> rw [min_eq_right (by linarith), max_eq_right (by linarith)]
   rw [hz_eq] at hz_nn ⊢
   exact unifiedWorld_playout_latency_err_of_est dep p r bRefCap bRefSpk k eCap eSpk
     (unifiedOffsetFromSender cfg (dep.host r) st (eSpk.readAt dep.rate Ds k)) (st.excess r)

@@ -2141,14 +2141,14 @@ private theorem pStepOutcome_preserves (dep : Deployment H R) (lookahead : ℕ+)
               dsimp only [st1]; unfold unifiedApplySync; dsimp only; split_ifs <;> rfl
             refine ⟨⟨fun hh => absurd hh hne_s, fun hh => absurd hh hne_s,
               fun hh t1 t3 t4 hf => hG0.fence hh t1 t3 t4 (hA_pf ▸ hf), fun ref rr tl hcr => ?_⟩,
-              fun _ _ hs => by
+              fun dst msg hs m _ _ hm3 _ => by
                 rcases hs with ⟨_, _, ha', _⟩ | hc
                 · cases ha'
-                · split at hc
+                · split_ifs at hc
                   · simp only [List.mem_singleton, Prod.mk.injEq] at hc
-                    obtain ⟨_, rfl⟩ := hc
-                    exact ⟨fun _ h => by cases h, fun _ _ _ h => by cases h,
-                      fun _ _ _ _ _ _ h _ => by cases h⟩
+                    unfold PGoodFlight; rw [hm3, hc.2]; trivial
+                  · simp only [List.mem_singleton, Prod.mk.injEq] at hc
+                    unfold PGoodFlight; rw [hm3, hc.2]; trivial
                   · cases hc⟩
             dsimp only at hcr ⊢
             rw [hA_pf, hA_cr] at hcr; rw [hA_pf, hA_rx]
