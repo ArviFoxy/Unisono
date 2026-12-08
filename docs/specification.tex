@@ -1549,8 +1549,8 @@ $H$, the speaker count $R \in \N$, the sender host $h_* \in H$
 (\lean{device}), the common nominal sample rate $\rho > 0$ (\lean{rate}),
 per-device block sizes $B_x \ge 1$ (\lean{devBlockSize}), per-speaker request
 leads $\lambda_r > 0$ (\lean{speakerLead}), the sender's capture buffer size
-(\lean{capBuffer}), and per-link host-clock message and frame budgets
-(\lean{msgBudget}, \lean{frameBudget}). No environment, link, clock,
+(\lean{captureBuffer}), and per-link message and frame budgets
+(\lean{messages}, \lean{frames}). No environment, link, clock,
 asymmetry, jitter, loss, or target-latency hyperparameter appears in $D$ or
 is ever disclosed to a solution.
 \end{definition}
@@ -1583,7 +1583,7 @@ continuous-time stochastic process with all disturbances active almost surely:
   \lean{targetRegime}).
 \item \emph{Smooth bounded clocks and coupled oscillators.} Host and audio
   device log-rates combine constant skew and two-scale Gaussian wander
-  smoothly saturated inside $[-\kappa, \kappa]$ with $\kappa = 10^{-3}$
+  smoothly saturated inside $[-\kappa, \kappa]$ with $\kappa = 5 \times 10^{-4}$
   (\lean{maxClockLogRate}, \lean{hostLogRateAt}, \lean{devLogRateAt}),
   guaranteeing strictly monotone $C^1$ clock timelines and finite all-order
   rate moments while blending host-clock coupling and independent oscillator
@@ -1622,11 +1622,12 @@ conditional optimality]
 For a deployment $D$, resampler lookahead $a$, weights $w_c$, and speed bound
 $u \in [0, 1)$, a coded solution $\tau$ belongs to the comparison class
 \lean{UnifiedCompared} when it is almost surely within step bound $u$
-(\lean{WithinStep}), respects $D$'s per-link message and frame budgets
-measured on the sending host's own clock (\lean{WithinHostClockBudget},
-avoiding unbounded-clock vacuity), carries audio frames on sender-incident
-links (\lean{CarriesFramesOn}, while leaving peer timing and control traffic
-unrestricted), and has measurable accrued costs. A solution $\sigma$ is:
+(\lean{WithinStep}), respects $D$'s per-link true-time message and frame budgets
+(\lean{CodedSolution.WithinBudget}, enforceable locally on every host's own
+clock via the universal oscillator bound $e^{\kappa} < \text{\lean{physRateBound}}$),
+carries audio frames on sender-incident links (\lean{CarriesFramesOn}, while
+leaving peer timing and control traffic unrestricted), and has measurable
+accrued costs. A solution $\sigma$ is:
 \begin{itemize}
 \item \emph{integrated Bayes optimal within margin $\varepsilon \in
   [0, \infty]$} (\lean{UnifiedOptimalWithin}) if $\sigma$ is in
@@ -1644,24 +1645,45 @@ unrestricted), and has measurable accrued costs. A solution $\sigma$ is:
 \end{itemize}
 \end{definition}
 
-\begin{remark}[Dual-objective modeling boundaries]
+\begin{remark}[Dual-objective modeling boundaries and direction of exclusions]
 Achieving both physical realism and formally proved optimality requires
-explicit, documented boundaries:
+explicit, documented boundaries, together with an honest accounting of whether
+each exclusion favors \lean{unifiedSolution} or unrestricted oracle competitors:
 \begin{enumerate}
 \item \emph{Exogenous network delivery.} Delay and loss depend on the
   stochastic medium and host/channel storm processes rather than feeding
-  back from a solution's own packet rate beyond the hard host-clock budgets
-  (\lean{WithinHostClockBudget}); Wi-Fi multicast, frame aggregation, and
+  back from a solution's own packet rate beyond the hard per-link budgets
+  (\lean{CodedSolution.WithinBudget}); Wi-Fi multicast, frame aggregation, and
   power-save buffering are left outside the current transport layer.
+  \emph{Direction:} exogenous loss favors high-rate senders up to the budget
+  cap (both \lean{unifiedSolution} and competitors), whereas omitting Wi-Fi
+  multicast and power-save buffering prevents solutions from exploiting
+  hardware multicast or suffering wake-latency spikes not captured by the
+  exogenous Cox storm processes.
 \item \emph{Monotone device oscillators.} Audio device sample clocks advance
-  continuously without hardware underrun resets or runtime block-size
-  reconfiguration, while playout failures remain penalized through
-  \lean{missedAt} and \lean{discontinuityAt}.
+  continuously inside $[e^{-\kappa}, e^{\kappa}]$ without hardware underrun
+  resets or runtime block-size reconfiguration, while playout failures remain
+  penalized through \lean{missedAt} and \lean{discontinuityAt}.
+  \emph{Direction:} bounded crystal tolerances ($\pm 500\,\mathrm{ppm}$) let
+  \lean{unifiedSolution} enforce \lean{CodedSolution.WithinBudget} using only
+  local host clocks, while excluding hardware underrun resets avoids
+  discontinuous device-phase slips that would require explicit re-bootstrap.
+\item \emph{Sender-incident audio transport (\lean{CarriesFramesOn}).}
+  \lean{UnifiedCompared} restricts audio-frame relay to sender-incident links
+  while leaving peer timing and control messages unrestricted.
+  \emph{Direction:} this excludes multi-hop peer audio relaying (which could
+  otherwise bypass a blocked sender-to-speaker link via a third host); the
+  Graph-Laplacian gauge floor (\lean{unifiedGaugeFloor}) requires \emph{no}
+  \lean{CarriesFramesOn} assumption and applies to arbitrary peer relays.
 \item \emph{Long-run average vs.\ finite-horizon startup.} The primary
   criterion averages over $T \to \infty$ (with ongoing Poisson regime
   switches preventing one-shot memorization), while finite-horizon startup
   and session-restart costs are formalized separately in
-  Section~\ref{sec:restarts}.
+  Section~\ref{sec:restarts}. \emph{Direction:} the $T \to \infty$ criterion
+  discounts initial startup transients (favoring any protocol with a bounded
+  warm-up); the Poisson renewal criterion in Section~\ref{sec:restarts}
+  restores an explicit $\Omega(\lambda)$ penalty for slow startup or
+  non-forgetting adaptation.
 \end{enumerate}
 \end{remark}
 
@@ -1980,12 +2002,14 @@ established in Section~\ref{sec:unified-optimal}.
 The single zero-leakage adaptive coded algorithm \lean{unifiedSolution}
 (\path{lean/Unisono/Solutions/Adaptive/UnifiedAlgorithm.lean}) takes only
 $(D, a, w_c, u, T_{\mathrm{adapt}}, W_{\mathrm{erm}})$ with no environment
-parameters. It combines blind inverse-RTT-squared Graph-Laplacian peer clock
-estimation (\lean{blindBlueSolve}), robust median-of-three device timestamp
-filtering, sliding-window forgetting ERM level tracking over $W_{\mathrm{erm}}$
-recent epochs (tracking regime switches), clamped LQR playout regulation,
-causal ping-fenced audio reception, and systematic MDS-FEC with budgeted
-ARQ retransmission.
+parameters. It combines drift-compensated joint slope and one-way-minimum edge
+estimation (\lean{driftComp\allowbreak OneWayEst}), blind inverse-RTT-squared
+Graph-Laplacian peer clock estimation (\lean{blind\allowbreak BlueSolve}), pause-gated
+sliding-window half-window median device oscillator and origin filtering
+(\lean{deviceFilter}), live dynamic \lean{World.target} tracking,
+sliding-window forgetting ERM over $W_{\mathrm{erm}}$ recent rounds
+(\lean{chooseWindowExcess}), clamped LQR playout regulation, causal ping-fenced
+audio reception, and systematic MDS-FEC with budgeted ARQ retransmission.
 
 \begin{theorem}[Bayes oracle floors and unconditional optimality on
 \lean{UnifiedWorld}]\label{thm:unified-optimal}
@@ -2120,6 +2144,16 @@ restart rate $\lambda > 0$:
 Thus any protocol whose buffer or estimator freezes or adapts on a timescale
 $T$ comparable to or exceeding $1/\lambda$ incurs an irreducible
 $\Omega(\lambda)$ renewal penalty above the steady-state floor $C_\infty$.
+On \lean{UnifiedWorld}, the module
+\path{lean/Unisono/Solutions/Adaptive/UnifiedRestarts.lean} proves the explicit
+finite-horizon Poisson renewal ceiling for \lean{unifiedSolution}
+(\lean{unifiedSolution\_\allowbreak restart\allowbreak ExpectedCost\_\allowbreak le}),
+its $\lambda \to 0^+$ limit recovery
+(\lean{unifiedSolution\_\allowbreak limsup\_\allowbreak restart\allowbreak ExpectedCost\_\allowbreak le}),
+the unconditional silence restart floor
+(\lean{unified\_\allowbreak silence\_\allowbreak restart\allowbreak ExpectedCost\_\allowbreak ge}),
+and the $\Omega(\lambda)$ slow-adaptation restart lower bound
+(\lean{unified\_\allowbreak slow\_\allowbreak adaptation\_\allowbreak restart\_\allowbreak lower}).
 
 \section{Communication topologies and fundamental limits}\label{sec:limits}
 
