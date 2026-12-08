@@ -51,6 +51,36 @@ Follow these non-negotiable architectural invariants:
   sub-models or prior slices, nor side-by-side (SxS) scenario or baseline-ablation suites.
   The **only** reason to split on parameters is as an internal case-by-case decomposition
   within a proof whose resulting theorem is an unconditional bound over the full prior.
+- **Numbers first — evaluate every bound in physical units before claiming progress:**
+  Before treating any upper bound, lower bound, or gap as a milestone, evaluate every term
+  numerically on a standard concrete networked deployment (e.g. 48 kHz, 5 ms blocks, 500 ms
+  buffer, multi-host, all-6-nonzero weights): all 6 cost components, the Bayes oracle floor,
+  `Silence`'s cost, and `upper / floor` and `upper / silence`. If any term is physically
+  absurd or `upper ≥ silence`, explicitly label it a **coarse finiteness bound** (vacuous
+  for optimality).
+- **No vacuous optimality certificates (must exclude `Silence` and have a positive floor):**
+  Never label a `UnifiedOptimalWithin` theorem "optimality" or pin it as a headline
+  optimality result unless a Lean theorem proves the same unconditional gap excludes
+  `CodedSolution.silence` and uses a strictly positive oracle floor.
+- **No hypothesis-laundering (never count assumed-performance lemmas as results):**
+  Lemmas taking unproved hypotheses on the solution's own closed-loop behavior (mute rate,
+  sync error, `noEvict`, delivery rate, etc.) are internal scaffolding only — never count
+  them as achieved results until every such hypothesis is unconditionally discharged from
+  the algorithm and world definitions alone.
+- **No local-only substitutes for networked streaming:**
+  Theorems restricting all speakers to the sending host (`dep.host r = dep.sender`) are unit
+  checks only, never end-to-end streaming results. Headline bounds must cover multi-host
+  networked deployments (`∃ r, dep.host r ≠ dep.sender` and cross-host speaker sync).
+- **Bottleneck-first filter — justify every new file by its direct effect on the gap:**
+  Before creating a new Lean file or proof campaign, state in one sentence which numerical
+  term in `(unconditionalUpperBound - bayesOracleFloor)` it directly shrinks (or which
+  verified realism bug in `UnifiedWorld` it fixes). Do not write side-proofs or polish
+  docs/audits around coarse or vacuous bounds while the core unconditional gap is open.
+- **Honest naming and status reporting — zero hype:**
+  Name theorems and report progress strictly by what is literally proved (no "tight",
+  "sharp", "optimal", or "headline" without the networked numerical ratio to back it).
+  Every status update must separate unconditionally proved networked numbers, internal
+  scaffolding with open hypotheses, and the remaining gap.
 - **Commit and push as you go:** Commit and push clean milestones to the working branch as
   work progresses. Never merge PRs.
 
