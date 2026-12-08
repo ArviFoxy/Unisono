@@ -2123,13 +2123,17 @@ ERM window $W_{\mathrm{erm}} \in \N$:
   to the strictly positive floor \lean{unified\allowbreak CondRxFloor} and
   tight per-$\theta$ roughness ceiling
   \lean{unified\allowbreak Cond\allowbreak Local\allowbreak Tight\allowbreak
-  Ceiling}. \emph{Open gaps:} assembling the proved remote-host step bound
+  Ceiling}.
+
+  \emph{Open gaps:} assembling the proved remote-host step bound
   (\lean{unified\allowbreak Solution\_\allowbreak remote\_\allowbreak
   plays\_\allowbreak of\_\allowbreak good}) and regime-switching-invariant
   Cox/loss bounds (\path{UnifiedSliceRegimeSwitch.lean},
   \path{UnifiedSliceRegimeCox.lean}) into an unconditional full-prior
-  remote-host mute-rate bound, discharging the per-$\theta$ conditional
-  mute-rate hypothesis $\mu(\theta)$ under \lean{dynMeasure}, and proving
+  remote-host mute-rate bound, discharging the long-run per-$\theta$ conditional
+  mute-rate hypothesis $\mu(\theta)$ under \lean{dynMeasure} (whereas
+  \path{UnifiedCondSeparation.lean} already discharges per-$\theta$ conditional
+  Poisson-restart optimality without any mute-rate hypothesis), and proving
   closed-loop slice upper bounds that strictly beat the \lean{TargetBlind},
   No-ARQ, and \lean{Star} lower bounds end-to-end remain open.
 \end{enumerate}

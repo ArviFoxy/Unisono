@@ -3495,7 +3495,7 @@ theorem prob_hostPaused_backlog_pos_det [DecidableEq H] (dep : Deployment H R) (
           = wbE (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) M₀ δ := by
       filter_upwards [hostPausedRawM_shift_extract dep h δ, hostPaused_ae_eq_raw h] with p hsh hraw
       rw [hraw]; unfold wbE; refine iSup_congr fun q => ?_; split_ifs
-      · rw [hsh 0, hsh (0 - (q : ℝ))]; congr 1; ring
+      · rw [hsh 0, hsh (0 - (q : ℝ))]; congr 1; ring_nf
       · rfl
     have hpt2 : ∀ᵐ p : UnifiedSpace H R ∂unifiedMeasure,
         wbE (lp_hostPausedRawM (extractPaths p) h) M₀ 0
@@ -3734,7 +3734,7 @@ theorem prob_hostPaused_backlog_pos_det [DecidableEq H] (dep : Deployment H R) (
     have heq : wbE (lp_hostPausedRawM (shiftPathsM dep (fun _ => -t) (extractPaths p)) h) M₀ 0
         = wbE (hostPausedRaw (extractHyper p.1) (extractDyn p.2) h) M₀ t := by
       unfold wbE; refine iSup_congr fun q => ?_; split_ifs
-      · rw [hsh 0, hsh (0 - (q : ℝ))]; congr 1; ring
+      · rw [hsh 0, hsh (0 - (q : ℝ))]; congr 1; ring_nf
       · rfl
     rw [heq]
   have hae_0 : ∀ᵐ p : UnifiedSpace H R ∂unifiedMeasure,
@@ -4654,7 +4654,7 @@ private theorem prob_devCbJitter_gt_det [DecidableEq H] (dep : Deployment H R)
         = G ∘ fun yH => (((1 / 2) * (yH cxi : ℝ) + (2 / 5) * (yH c0 : ℝ)) / σ,
             ((yH c1 : ℝ), stationaryPath 1 1 (yH cw : ℝ≥0 → ℝ) (t / τ))) := by
       funext yH; dsimp only [G, Function.comp_def]
-      rw [mul_div_cancel₀ _ hσ_pos.ne']; congr 4; ring
+      rw [mul_div_cancel₀ _ hσ_pos.ne']; congr 4; ring_nf
     have hmap :=
       lintegral_map' (μ := hyperSubMeasure P false) hmG.aemeasurable hlaw_all.aemeasurable
     rw [hlaw_all.map_eq] at hmap

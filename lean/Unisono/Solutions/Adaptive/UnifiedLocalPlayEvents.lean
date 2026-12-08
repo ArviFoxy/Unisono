@@ -3402,7 +3402,7 @@ private theorem prob_devGpErr_one_le [DecidableEq H] (dep : Deployment H R) (x :
                 * Real.tanh (stationaryPath 1 1 (yH cw : ℝ≥0 → ℝ) (t / τ)))))))
           = fun yH =>
               G ((yH c2 : ℝ), ((yH c3 : ℝ), stationaryPath 1 1 (yH cw : ℝ≥0 → ℝ) (t / τ))) := by
-        funext yH; dsimp only [G]; congr 5; ring
+        funext yH; dsimp only [G]; congr 5; ring_nf
       rw [heq, ← hmap, MeasureTheory.lintegral_prod G hmG.aemeasurable,
         MeasureTheory.lintegral_lintegral_swap hmG.aemeasurable]
     rw [hG_int]

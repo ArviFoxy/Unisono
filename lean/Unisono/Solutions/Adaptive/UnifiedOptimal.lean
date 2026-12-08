@@ -737,11 +737,12 @@ theorem unifiedSolution_strictly_beats_silence_of_muteRate (dep : Deployment H R
     (unifiedSolution_avgExpectedCost_le_of_muteRate dep lookahead c hu0 hu1 ha ermWindow hμ0 hmute)
     (lt_of_lt_of_le hstrict (unified_silence_leastExpectedCost_ge dep lookahead c hR))
 
-/-- **Non-triviality & formal refutation of `CodedSolution.silence` on `UnifiedWorld`:**
-whenever `2 * U < silenceFloor` (where `U = unifiedSharpCeiling ... μ` and
-`F = unifiedNonGaugeFloor dep c u`), `unifiedSolution` satisfies
-`UnifiedOptimalWithin dep lookahead c u (U - F)` while **`CodedSolution.silence` PROVABLY FAILS**
-the exact same `UnifiedOptimalWithin dep lookahead c u (U - F)` optimality certificate! -/
+/-- **Parametric non-triviality & formal refutation of `CodedSolution.silence` on `UnifiedWorld`:**
+given a long-run muted-sample rate bound `hmute` with `2 * U < silenceFloor` (where
+`U = unifiedSharpCeiling ... μ` and `F = unifiedNonGaugeFloor dep c u`), `unifiedSolution`
+satisfies `UnifiedOptimalWithin dep lookahead c u (U - F)` while `CodedSolution.silence` fails the
+same certificate. Zero-hypothesis instantiations discharging `hmute` on local deployments live in
+`UnifiedLocalPlay.lean`, `UnifiedSeparations.lean`, and `UnifiedCondSeparation.lean`. -/
 theorem unifiedSolution_nonTrivial_optimal_refutes_silence [Fintype H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     {adaptTime : ℝ} (ha : 0 < adaptTime) (ermWindow : ℕ) {μ : ℝ} (hμ0 : 0 ≤ μ) (hR : 0 < R)
@@ -1660,10 +1661,13 @@ theorem unifiedOptimalGap_lt_top (dep : Deployment H R) (lookahead : ℕ+) (c : 
     unifiedOptimalGap dep lookahead c u adaptTime ermWindow < ⊤ :=
   lt_of_le_of_lt tsub_le_self (unifiedTailCeiling_lt_top dep lookahead c u adaptTime ermWindow)
 
-/-- **Unconditional integrated Bayes optimality of `unifiedSolution` on `UnifiedWorld`:**
+/-- **Universal finite-gap integrated optimality of `unifiedSolution` on `UnifiedWorld`:**
 holds for **every** finite deployment topology `dep : Deployment H R`, every `lookahead`, `c`,
-`0 ≤ u < 1`, `0 < adaptTime`, and `ermWindow`, with **zero** unproved hypotheses and an explicit
-finite optimality gap `unifiedOptimalGap < ⊤`. -/
+`0 ≤ u < 1`, `0 < adaptTime`, and `ermWindow`, with **zero** extra hypotheses and an explicit
+finite worst-case margin `unifiedOptimalGap < ⊤`. Because `unifiedTailCeiling` bounds arbitrary
+topologies without a closed-loop mute-rate bound, this universal margin exceeds the cost of
+`CodedSolution.silence`; zero-hypothesis silence-refuting optimality certificates live in
+`UnifiedLocalPlay.lean`, `UnifiedSeparations.lean`, and `UnifiedCondSeparation.lean`. -/
 theorem unifiedSolution_unifiedOptimalWithin [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1) {adaptTime : ℝ} (ha : 0 < adaptTime)
     (ermWindow : ℕ) :
