@@ -48,13 +48,77 @@ private theorem dcs_ofReal_min (a b : ℝ) :
   · rw [min_eq_left h, min_eq_left (ENNReal.ofReal_le_ofReal h)]
   · rw [min_eq_right h, min_eq_right (ENNReal.ofReal_le_ofReal h)]
 
+/-- Measurable majorant wrapper (`HasMeasMajorant μ f B`): asserts there exists a measurable
+upper bound `F ≥ f` with `∫⁻ F ∂μ ≤ B`. Unlike bare `∫⁻ f ≤ B` (which is NOT sub-additive on
+non-measurable functions), `HasMeasMajorant` is closed under arbitrary finite sums, non-negative
+scalar multiplication, and pointwise monotonicity with ZERO measurability proofs on `f`. -/
+def HasMeasMajorant {α : Type*} [MeasurableSpace α] (μ : Measure α)
+    (f : α → ℝ≥0∞) (B : ℝ≥0∞) : Prop :=
+  ∃ F : α → ℝ≥0∞, Measurable F ∧ (∀ a, f a ≤ F a) ∧ ∫⁻ a, F a ∂μ ≤ B
+
+theorem HasMeasMajorant.lintegral_le {α : Type*} [MeasurableSpace α] {μ : Measure α}
+    {f : α → ℝ≥0∞} {B : ℝ≥0∞} (h : HasMeasMajorant μ f B) :
+    ∫⁻ a, f a ∂μ ≤ B := by
+  obtain ⟨F, _, hle, hint⟩ := h
+  exact (lintegral_mono hle).trans hint
+
+theorem HasMeasMajorant.mono {α : Type*} [MeasurableSpace α] {μ : Measure α}
+    {f g : α → ℝ≥0∞} {B : ℝ≥0∞} (hfg : ∀ a, f a ≤ g a) (h : HasMeasMajorant μ g B) :
+    HasMeasMajorant μ f B := by
+  obtain ⟨F, hFm, hle, hint⟩ := h
+  exact ⟨F, hFm, fun a => (hfg a).trans (hle a), hint⟩
+
+theorem HasMeasMajorant.le_bound {α : Type*} [MeasurableSpace α] {μ : Measure α}
+    {f : α → ℝ≥0∞} {B₁ B₂ : ℝ≥0∞} (h : HasMeasMajorant μ f B₁) (hB : B₁ ≤ B₂) :
+    HasMeasMajorant μ f B₂ := by
+  obtain ⟨F, hFm, hle, hint⟩ := h
+  exact ⟨F, hFm, hle, hint.trans hB⟩
+
+theorem HasMeasMajorant.add {α : Type*} [MeasurableSpace α] {μ : Measure α}
+    {f g : α → ℝ≥0∞} {B₁ B₂ : ℝ≥0∞}
+    (hf : HasMeasMajorant μ f B₁) (hg : HasMeasMajorant μ g B₂) :
+    HasMeasMajorant μ (fun a => f a + g a) (B₁ + B₂) := by
+  obtain ⟨F, hFm, hFle, hFi⟩ := hf
+  obtain ⟨G, hGm, hGle, hGi⟩ := hg
+  refine ⟨fun a => F a + G a, hFm.add hGm, fun a => add_le_add (hFle a) (hGle a), ?_⟩
+  rw [lintegral_add_left hFm]
+  exact add_le_add hFi hGi
+
+theorem HasMeasMajorant.const_mul {α : Type*} [MeasurableSpace α] {μ : Measure α}
+    {f : α → ℝ≥0∞} {B c : ℝ≥0∞} (hc : c ≠ ⊤) (h : HasMeasMajorant μ f B) :
+    HasMeasMajorant μ (fun a => c * f a) (c * B) := by
+  obtain ⟨F, hFm, hFle, hFi⟩ := h
+  refine ⟨fun a => c * F a, measurable_const.mul hFm, fun a => mul_le_mul' le_rfl (hFle a), ?_⟩
+  rw [lintegral_const_mul' _ _ hc]
+  exact mul_le_mul' le_rfl hFi
+
+theorem HasMeasMajorant.of_meas {α : Type*} [MeasurableSpace α] {μ : Measure α}
+    {f : α → ℝ≥0∞} {B : ℝ≥0∞} (hm : Measurable f) (hint : ∫⁻ a, f a ∂μ ≤ B) :
+    HasMeasMajorant μ f B :=
+  ⟨f, hm, fun _ => le_rfl, hint⟩
+
+theorem HasMeasMajorant.of_const {α : Type*} [MeasurableSpace α] {μ : Measure α}
+    [IsProbabilityMeasure μ] (c : ℝ≥0∞) : HasMeasMajorant μ (fun _ => c) c :=
+  ⟨fun _ => c, measurable_const, fun _ => le_rfl, by rw [lintegral_const, measure_univ, mul_one]⟩
+
+theorem HasMeasMajorant.of_set {α : Type*} [MeasurableSpace α] {μ : Measure α}
+    {S : Set α} {B : ℝ≥0∞} (hS : μ S ≤ B) :
+    HasMeasMajorant μ (S.indicator (1 : α → ℝ≥0∞)) B := by
+  let U := toMeasurable μ S
+  have hUm : MeasurableSet U := measurableSet_toMeasurable μ S
+  refine ⟨U.indicator 1, measurable_const.indicator hUm, fun a => ?_, ?_⟩
+  · by_cases ha : a ∈ S
+    · rw [Set.indicator_of_mem ha, Set.indicator_of_mem (subset_toMeasurable μ S ha)]
+    · rw [Set.indicator_of_notMem ha]; exact zero_le
+  · rw [lintegral_indicator_one hUm, measure_toMeasurable]; exact hS
+
 open Classical in
-/-- **Generic pure-chunk bad-block and exit-block lintegral bound:**
+/-- **Generic pure-chunk bad-block and exit-block measurable-majorant bound:**
 for ANY global predicate `G` with failure probability `≤ p_G`, ANY chunk predicate `C` of chunk
 size `L ≥ 1` with warm-up `q₀` chunks and uniform failure probability `≤ p_C ≤ 1`, letting
-`Good p b := G p ∧ q₀ ≤ b / L ∧ C p (b / L)` yields BOTH:
-- `E[#{b < N_b | ¬ Good p b}] ≤ N_b * (p_G + p_C) + (q₀ + 1) * L`
-- `E[#{b < N_b | 0 < b ∧ ¬ Good p (b - 1) ∧ Good p b}] ≤ N_b * (p_C / L) + 2`
+`Good p b := G p ∧ q₀ ≤ b / L ∧ C p (b / L)` yields `HasMeasMajorant` bounds for BOTH:
+- `#{b < N_b | ¬ Good p b} ≤ N_b * (p_G + p_C) + (q₀ + 1) * L`
+- `#{b < N_b | 0 < b ∧ ¬ Good p (b - 1) ∧ Good p b} ≤ N_b * (p_C / L) + 2`
 with ZERO measurability hypotheses on `G` or `C` (via `toMeasurable`). -/
 theorem chunk_bad_and_exit_lintegral_le
     {G : UnifiedSpace H R → Prop} {C : UnifiedSpace H R → ℕ → Prop}
@@ -63,13 +127,15 @@ theorem chunk_bad_and_exit_lintegral_le
     (hC : ∀ q, q₀ ≤ q → unifiedMeasure {p : UnifiedSpace H R | ¬ C p q} ≤ ENNReal.ofReal p_C)
     (N_b : ℕ) :
     let Good : UnifiedSpace H R → ℕ → Prop := fun p b => G p ∧ q₀ ≤ b / L ∧ C p (b / L)
-    (∫⁻ p : UnifiedSpace H R,
-        ((((Finset.range N_b).filter fun b => ¬ Good p b).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
-      ≤ ENNReal.ofReal ((N_b : ℝ) * (p_G + p_C) + (((q₀ + 1) * L : ℕ) : ℝ)))
-    ∧ (∫⁻ p : UnifiedSpace H R,
+    HasMeasMajorant unifiedMeasure
+      (fun p : UnifiedSpace H R =>
+        ((((Finset.range N_b).filter fun b => ¬ Good p b).card : ℕ) : ℝ≥0∞))
+      (ENNReal.ofReal ((N_b : ℝ) * (p_G + p_C) + (((q₀ + 1) * L : ℕ) : ℝ)))
+    ∧ HasMeasMajorant unifiedMeasure
+      (fun p : UnifiedSpace H R =>
         ((((Finset.range N_b).filter fun b =>
-          0 < b ∧ ¬ Good p (b - 1) ∧ Good p b).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
-      ≤ ENNReal.ofReal ((N_b : ℝ) * (p_C / (L : ℝ)) + 2)) := by
+          0 < b ∧ ¬ Good p (b - 1) ∧ Good p b).card : ℕ) : ℝ≥0∞))
+      (ENNReal.ofReal ((N_b : ℝ) * (p_C / (L : ℝ)) + 2)) := by
   classical
   intro Good
   let N_q : ℕ := N_b / L + 1
@@ -200,13 +266,15 @@ theorem chunk_bad_and_exit_lintegral_le
     have hm2 : Measurable fun p : UnifiedSpace H R =>
         ENNReal.ofReal (N_b : ℝ) * UG.indicator 1 p + ENNReal.ofReal ((q₀ * L : ℕ) : ℝ) :=
       hm1.add measurable_const
-    calc ∫⁻ p, ((((Finset.range N_b).filter fun b => ¬ Good p b).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
-        ≤ ∫⁻ p, (ENNReal.ofReal (N_b : ℝ) * UG.indicator 1 p
+    have hm3 : Measurable fun p : UnifiedSpace H R =>
+        ENNReal.ofReal (L : ℝ) * ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p :=
+      measurable_const.mul (Finset.measurable_sum _ fun q _ => measurable_const.indicator (hUC_m q))
+    refine ⟨_, hm2.add hm3, hpt, ?_⟩
+    calc ∫⁻ p, (ENNReal.ofReal (N_b : ℝ) * UG.indicator 1 p
             + ENNReal.ofReal ((q₀ * L : ℕ) : ℝ)
             + ENNReal.ofReal (L : ℝ)
-              * ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p) ∂unifiedMeasure :=
-          lintegral_mono hpt
-      _ = ENNReal.ofReal (N_b : ℝ) * unifiedMeasure UG
+              * ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p) ∂unifiedMeasure
+        = ENNReal.ofReal (N_b : ℝ) * unifiedMeasure UG
             + ENNReal.ofReal ((q₀ * L : ℕ) : ℝ)
             + ENNReal.ofReal (L : ℝ)
               * ∫⁻ p, ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p ∂unifiedMeasure := by
@@ -314,11 +382,16 @@ theorem chunk_bad_and_exit_lintegral_le
             rw [ENNReal.ofReal_one]; exact_mod_cast hcard
         _ ≤ ENNReal.ofReal 1
             + ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p := add_le_add le_rfl hSbad_le
-    calc ∫⁻ p, ((((Finset.range N_b).filter fun b =>
-            0 < b ∧ ¬ Good p (b - 1) ∧ Good p b).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
-        ≤ ∫⁻ p, (ENNReal.ofReal 1
-            + ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p) ∂unifiedMeasure := lintegral_mono hpt
-      _ = ENNReal.ofReal 1
+    have hme : Measurable fun p : UnifiedSpace H R =>
+        ENNReal.ofReal 1 + ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p := by
+      have hsum_m : Measurable fun p : UnifiedSpace H R =>
+          ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator (1 : UnifiedSpace H R → ℝ≥0∞) p :=
+        Finset.measurable_sum _ fun q _ => measurable_const.indicator (hUC_m q)
+      exact measurable_const.add hsum_m
+    refine ⟨_, hme, hpt, ?_⟩
+    calc ∫⁻ p, (ENNReal.ofReal 1
+            + ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p) ∂unifiedMeasure
+        = ENNReal.ofReal 1
             + ∫⁻ p, ∑ q ∈ Finset.Ico q₀ N_q, (UC q).indicator 1 p ∂unifiedMeasure := by
           rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one]
       _ ≤ ENNReal.ofReal 1 + ENNReal.ofReal ((N_q : ℝ) * p_C) := add_le_add le_rfl hUC_sum
@@ -687,14 +760,16 @@ theorem unified_devWin_bad_and_exit_at_xiOs_le
     let Good := fun p b => DevWinGood dep x tBase t0 tRegLo tRegHi qPre win z_os ap
       (unifiedFreezeHyper Ph v p) b
     let p_ch := devWinChunkFailProb z_os win D L_reg L_ch_cb L_ch_bias L_ch_h ap
-    (∫⁻ p : UnifiedSpace H R,
-        ((((Finset.range N_b).filter fun b => ¬ Good p b).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
-      ≤ ENNReal.ofReal ((N_b : ℝ) * (komatsuTail ap.z_q + p_ch)
+    HasMeasMajorant unifiedMeasure
+      (fun p : UnifiedSpace H R =>
+        ((((Finset.range N_b).filter fun b => ¬ Good p b).card : ℕ) : ℝ≥0∞))
+      (ENNReal.ofReal ((N_b : ℝ) * (komatsuTail ap.z_q + p_ch)
           + (((devWinWarmChunks win ap + 1) * ap.L_blk : ℕ) : ℝ)))
-    ∧ (∫⁻ p : UnifiedSpace H R,
+    ∧ HasMeasMajorant unifiedMeasure
+      (fun p : UnifiedSpace H R =>
         ((((Finset.range N_b).filter fun b =>
-          0 < b ∧ ¬ Good p (b - 1) ∧ Good p b).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
-      ≤ ENNReal.ofReal ((N_b : ℝ) * (p_ch / (ap.L_blk : ℝ)) + 2)) := by
+          0 < b ∧ ¬ Good p (b - 1) ∧ Good p b).card : ℕ) : ℝ≥0∞))
+      (ENNReal.ofReal ((N_b : ℝ) * (p_ch / (ap.L_blk : ℝ)) + 2)) := by
   classical
   intro qPre Good p_ch
   set h := PathSample.devHost dep x
@@ -1513,14 +1588,16 @@ theorem unified_devSlow_bad_and_exit_at_xiOs_le
       qPre tcb z_os δ_cb sp (unifiedFreezeHyper Ph v p) b
     let p_s :=
       devSlowChunkFailProb z_os slowCap stride D δ_cb L_reg_s L_cb_s L_h_f L_bias_s L_h_s sp
-    (∫⁻ p : UnifiedSpace H R,
-        ((((Finset.range N_b).filter fun b => ¬ Good p b).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
-      ≤ ENNReal.ofReal ((N_b : ℝ) * p_s
+    HasMeasMajorant unifiedMeasure
+      (fun p : UnifiedSpace H R =>
+        ((((Finset.range N_b).filter fun b => ¬ Good p b).card : ℕ) : ℝ≥0∞))
+      (ENNReal.ofReal ((N_b : ℝ) * p_s
           + (((devSlowWarmChunks slowCap stride win sp + 1) * sp.L_exit : ℕ) : ℝ)))
-    ∧ (∫⁻ p : UnifiedSpace H R,
+    ∧ HasMeasMajorant unifiedMeasure
+      (fun p : UnifiedSpace H R =>
         ((((Finset.range N_b).filter fun b =>
-          0 < b ∧ ¬ Good p (b - 1) ∧ Good p b).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
-      ≤ ENNReal.ofReal ((N_b : ℝ) * (p_s / (sp.L_exit : ℝ)) + 2)) := by
+          0 < b ∧ ¬ Good p (b - 1) ∧ Good p b).card : ℕ) : ℝ≥0∞))
+      (ENNReal.ofReal ((N_b : ℝ) * (p_s / (sp.L_exit : ℝ)) + 2)) := by
   classical
   intro h qPre tcb Good p_s
   set span_blk := devSlowSpanBlk slowCap stride sp
