@@ -334,7 +334,7 @@ theorem playSampleStep_props {u gain : ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool
 
 /-- Folding `playSampleStep` over consecutive indices `List.range' start n`: tracks exact output
 indices, adjacent step bound `|y - x - 1| ≤ u`, and final `lastPlayed` value. -/
-private def foldPlayStep (u gain : ℝ) (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ)
+def foldPlayStep (u gain : ℝ) (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ)
     (init : Option (ℕ × ℝ) × List (ℕ × ℝ)) (outs : List ℕ) :
     Option (ℕ × ℝ) × List (ℕ × ℝ) :=
   outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) k =>
@@ -343,7 +343,7 @@ private def foldPlayStep (u gain : ℝ) (guardOf : ℕ → ℝ → Bool) (target
     | some x => (nl, (k, x) :: acc.2)
     | none => (nl, acc.2)) init
 
-private theorem foldPlayStep_mem_fst_lt {u gain : ℝ} (guardOf : ℕ → ℝ → Bool)
+theorem foldPlayStep_mem_fst_lt {u gain : ℝ} (guardOf : ℕ → ℝ → Bool)
     (targetOf : ℕ → ℝ) (start : ℕ) :
     ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
       (∀ p ∈ acc.2, p.1 < start) →
@@ -497,17 +497,17 @@ private theorem foldPlayStep_first {u gain : ℝ} (hu : 0 ≤ u) (guardOf : ℕ 
         · cases hnil
       · omega
 
-private def runTightHost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+def runTightHost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (view : List (AlgEvent H R ℝ)) : AlgState H R ℝ :=
   (runHostStep cfg p h view).1
 
-private theorem runTightHost_concat (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+theorem runTightHost_concat (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (view : List (AlgEvent H R ℝ)) (e : AlgEvent H R ℝ) :
     runTightHost cfg p h (view ++ [e])
       = (stepHost cfg p h (runTightHost cfg p h view) e).1 := by
   simp [runTightHost, runHostStep]
 
-private theorem unifiedTightSolution_append (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem unifiedTightSolution_append (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (h : H)
     (view : List (Event H R (AlgMsg H R ℝ × CodedSend)))
     (e : Event H R (AlgMsg H R ℝ × CodedSend)) :
