@@ -923,6 +923,8 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
               let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
               let latX := sSub syncedOut capTimeX
               AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
+                && AlgScalar.le (sSub refF x)
+                  (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
             let target := sAdd refF (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
             let (nextLast, played?) :=
               playSampleStep kn.speedBound p.lqrGain guard target acc.1 k

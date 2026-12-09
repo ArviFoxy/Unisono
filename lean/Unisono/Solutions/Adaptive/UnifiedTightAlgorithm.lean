@@ -684,6 +684,8 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
         let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
         let latX := sSub syncedOut capTimeX
         AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
+          && AlgScalar.le (sSub refF x)
+            (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
       let targetOf : ℕ → ℝ := fun k =>
         let syncedOut := sAdd syncPair.1 (sMul syncPair.2 (sMul (AlgScalar.ofNat k) invRate))
         sAdd refF (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
