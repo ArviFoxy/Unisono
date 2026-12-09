@@ -10,6 +10,11 @@ Whenever you modify `crates/unisono-core`, `just prove` automatically
 regenerates the gitignored Lean translation in `lean/UnisonoCore/` via
 `tools/extract.sh` before checking the proofs in `lean/Unisono`.
 
+For Lean development, use `tools/lean-check.sh <file.lean>` for concurrent
+read-only checking and `tools/lean-build.sh [Target ...]` for locked `lake build`
+invocations backed by the shared per-project artifact cache; see
+[AGENTS.md](AGENTS.md).
+
 CI also checks dependencies against `deny.toml` for known security advisories,
 allowed licences, and approved sources. If `cargo-deny` is installed locally,
 run `just dependencies` to execute the same check.

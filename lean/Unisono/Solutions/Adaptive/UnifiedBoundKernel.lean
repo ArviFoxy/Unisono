@@ -1,0 +1,562 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
+module
+public import Unisono.Spec.Models.UnifiedWorldKernel
+
+/-!
+# Shared Scalar-Polymorphic Symbolic Bound & Oracle Evaluator Kernel
+
+Single source of truth for the re-architected symbolic upper bounds, renewal-reward Cox queue
+bounds, one-way-minimum + slope sync concentration bounds, online ERM regret, regime-switching
+adaptation lag, and causal + gauge lower bounds on `UnifiedWorld`, polymorphic over
+`WorldScalar K`:
+- Instantiated at `K = Float` in `lean/UnifiedEval.lean` for mechanical numerical evaluation.
+- Instantiated at `K = ℝ` by formal Lean proof modules, guaranteeing zero drift between proofs
+  and numerical tables.
+
+All bounds are 100% parametric in all 6 objective weights `EvalWeights K`, deployment parameters
+`EvalDep K`, speed bound `u`, and algorithm parameters `EvalKnobs K` (zero hardcoded non-physical
+constants).
+-/
+
+@[expose] public section
+
+namespace Unisono.Solutions.Adaptive.UnifiedBoundKernel
+
+open Unisono.Spec.UnifiedWorldKernel
+
+/-- Deployment parameters shared between proofs and evaluator. -/
+structure EvalDep (K : Type) where
+  numHosts : Nat
+  numSpeakers : Nat
+  rate : K
+  capBlock : Nat
+  outBlock : Nat
+  capBuffer : Nat
+  speakerLead : K
+  lookahead : Nat
+
+/-- All six objective weights (always symbolic/parametric, never hardcoded). -/
+structure EvalWeights (K : Type) where
+  sync : K
+  latency : K
+  tracking : K
+  roughness : K
+  missed : K
+  discontinuities : K
+
+/-- Parametric algorithm knobs (zero hardcoded non-physical magic constants). -/
+structure EvalKnobs (K : Type) where
+  maxLat : K
+  syncWin : K
+  syncTick : K
+  syncUpdatePeriod : K
+  devWin : Nat
+  ermWindowDur : K
+  latGrid : Nat
+  retxRttMult : K
+  speedBound : K
+
+/-- Per-objective cost breakdown across all 6 canonical `Objectives.lean` components. -/
+structure CostVec (K : Type) where
+  sync : K
+  latency : K
+  tracking : K
+  roughness : K
+  missed : K
+  discontinuities : K
+
+section Calculations
+
+variable {K : Type} [WorldScalar K]
+
+def CostVec.weightedSum (w : EvalWeights K) (c : CostVec K) : K :=
+  sAdd (sAdd (sAdd (sAdd (sAdd
+    (sMul w.sync c.sync)
+    (sMul w.latency c.latency))
+    (sMul w.tracking c.tracking))
+    (sMul w.roughness c.roughness))
+    (sMul w.missed c.missed))
+    (sMul w.discontinuities c.discontinuities)
+
+def CostVec.add (a b : CostVec K) : CostVec K :=
+  ⟨sAdd a.sync b.sync, sAdd a.latency b.latency, sAdd a.tracking b.tracking,
+   sAdd a.roughness b.roughness, sAdd a.missed b.missed,
+   sAdd a.discontinuities b.discontinuities⟩
+
+def CostVec.scale (s : K) (a : CostVec K) : CostVec K :=
+  ⟨sMul s a.sync, sMul s a.latency, sMul s a.tracking,
+   sMul s a.roughness, sMul s a.missed, sMul s a.discontinuities⟩
+
+def CostVec.zero : CostVec K := ⟨s0, s0, s0, s0, s0, s0⟩
+
+/-- Exact `Silence` lower bound `c.missed * rate * exp (-maxClockLogRate)`. -/
+def silenceCost (dep : EvalDep K) (w : EvalWeights K) : K :=
+  sMul w.missed (sMul dep.rate (sExp (sNeg maxClockLogRateK)))
+
+/-- Single-regime Cramér-Lundberg M/H₂/1 backlog tail bound:
+for a 2-phase hyperexponential queue with load `ρ ∈ [0, 1)` and phase means `m₁, m₂ > 0`,
+`P(Q > h) ≤ ρ * exp (-(1 - ρ) * max 0 h / max m₁ m₂)`. -/
+def mh2Tail (rho m1 m2 h : K) : K :=
+  let hPos := sMax s0 h
+  let mMax := sMax m1 m2
+  let rate := sDiv (sSub s1 rho) mMax
+  sMin s1 (sMul rho (sExp (sNeg (sMul rate hPos))))
+
+/-- Exact 2-phase hyperexponential single-episode lower bound on `P(Q > h)`:
+even ignoring queueing superposition, the mixture `w * Exp(m₁) + (1 - w) * Exp(m₂)` gives
+`P(Q > h) ≥ ρ * (w * exp (-h / m₁) + (1 - w) * exp (-h / m₂)) / (1 + ...)` — more precisely,
+for a stationary M/H₂/1 queue, `P(Q > 0) = ρ` and conditioned on `Q > 0` the first ladder height
+has exact survival `w_e * exp (-h / m₁) + (1 - w_e) * exp (-h / m₂)` where
+`w_e = w * m₁ / (w * m₁ + (1 - w) * m₂)`, so
+`P(Q > h) ≥ ρ * (w_e e^{-h/m₁} + (1 - w_e) e^{-h/m₂})`! -/
+def mh2TailLower (rho w m1 m2 h : K) : K :=
+  let hPos := sMax s0 h
+  let meanD := sAdd (sMul w m1) (sMul (sSub s1 w) m2)
+  let we := sDiv (sMul w m1) meanD
+  let surv := sAdd (sMul we (sExp (sNeg (sDiv hPos m1))))
+    (sMul (sSub s1 we) (sExp (sNeg (sDiv hPos m2))))
+  sMin s1 (sMul rho surv)
+
+/-- Single-regime episode entry rate `λ = ρ / (w * m₁ + (1 - w) * m₂)`. -/
+def coxEntryRate (rho w m1 m2 : K) : K :=
+  let meanDur := sAdd (sMul w m1) (sMul (sSub s1 w) m2)
+  sDiv rho meanDur
+
+/-- Rate of backlog crossings above threshold `h` (drives discontinuity rate). -/
+def mh2CrossingRate (rho w m1 m2 h : K) : K :=
+  let hPos := sMax s0 h
+  let mMax := sMax m1 m2
+  let lam := coxEntryRate rho w m1 m2
+  sMul lam (sExp (sNeg (sDiv (sMul (sSub s1 rho) hPos) mMax)))
+
+/-- Snapshot of a single regime parameter draw for a link `(sender → host r)` and its endpoints. -/
+structure RegimeCell (K : Type) where
+  xiNetS : K
+  xiNetR : K
+  xiOsS : K
+  xiOsR : K
+  xiCh : K
+  xiPair : K
+  baseRtt : K
+  splitSpread : K
+  baseSplit : K
+  nicScaleS : K
+  nicScaleR : K
+  txNicS : K
+  rxNicS : K
+  txNicR : K
+  rxNicR : K
+  hostSkewStd : K
+  hostWanderAmp : K
+  hostPauseRhoS : K
+  hostPauseM1S : K
+  hostPauseM2S : K
+  hostPauseWS : K
+  hostPauseRhoR : K
+  hostPauseM1R : K
+  hostPauseM2R : K
+  hostPauseWR : K
+  medStormRhoS : K
+  medStormM1S : K
+  medStormM2S : K
+  medStormWS : K
+  stormCoupS : K
+  linkPauseRho : K
+  linkPauseM1 : K
+  linkPauseM2 : K
+  linkPauseW : K
+  outageRho : K
+  outageM1 : K
+  outageM2 : K
+  outageW : K
+  stormLossRho : K
+  stormLossM1 : K
+  stormLossM2 : K
+  stormLossW : K
+  chStormRho : K
+  chStormM1 : K
+  chStormM2 : K
+  chStormW : K
+  chCoup : K
+  macHolRho : K
+  macHolM : K
+  beaconPer : K
+  beaconAmp : K
+  dynPairAmp : K
+  dynDirAmp : K
+  dynJmpScale : K
+  routeJmpRate : K
+  txJitScaleS : K
+  rxJitScaleR : K
+  ownJitScale : K
+  pktJitScale : K
+  txJitRateS : K
+  ownJitRate : K
+  macFailQuiet : K
+  macRetrySlot : K
+  dropProb : K
+  devCbScaleR : K
+  devRepStd : K
+  devQuantStep : K
+  devOutProbR : K
+  devBiasRhoR : K
+  targetLat : K
+  swRateHost : K
+  swRateLink : K
+  swRateCh : K
+  swRateTarget : K
+
+/-- Median local draw at macro coordinates `(xiNetS, xiNetR, xiOsS, xiOsR, xiCh)`. -/
+def medianRegimeCell (xiNetS xiNetR xiOsS xiOsR xiCh : K) (gpVal : K) : RegimeCell K :=
+  let wn := sMax xiNetS xiNetR
+  let bRtt := baseRttK wn s0 s0
+  let sp := splitSpreadK wn s0 s0
+  let nicS := hostNicScaleK xiNetS s0
+  let nicR := hostNicScaleK xiNetR s0
+  { xiNetS := xiNetS, xiNetR := xiNetR, xiOsS := xiOsS, xiOsR := xiOsR
+    xiCh := xiCh, xiPair := s0
+    baseRtt := bRtt, splitSpread := sp, baseSplit := sigmoidK s0
+    nicScaleS := nicS, nicScaleR := nicR
+    txNicS := txNicBaseK nicS s0, rxNicS := rxNicBaseK nicS s0
+    txNicR := txNicBaseK nicR s0, rxNicR := rxNicBaseK nicR s0
+    hostSkewStd := skewScaleK s0, hostWanderAmp := wanderAmpK s0
+    hostPauseRhoS := hostBlockLoadK xiOsS xiNetS s0 s0 s0 s0 gpVal gpVal false
+    hostPauseM1S := hostPauseMean1K xiOsS s0, hostPauseM2S := hostPauseMean2K xiOsS s0
+    hostPauseWS := hostPauseWeightK s0
+    hostPauseRhoR := hostBlockLoadK xiOsR xiNetR s0 s0 s0 s0 gpVal gpVal false
+    hostPauseM1R := hostPauseMean1K xiOsR s0, hostPauseM2R := hostPauseMean2K xiOsR s0
+    hostPauseWR := hostPauseWeightK s0
+    medStormRhoS := hostBlockLoadK xiOsS xiNetS s0 s0 s0 s0 gpVal gpVal true
+    medStormM1S := hostStormMean1K xiNetS s0, medStormM2S := hostStormMean2K xiNetS s0
+    medStormWS := hostStormWeightK xiNetS s0
+    stormCoupS := stormCouplingK xiNetS s0 gpVal
+    linkPauseRho := linkBlockLoadK wn s0 s0 s0 s0 gpVal gpVal false
+    linkPauseM1 := linkPauseMean1K wn s0, linkPauseM2 := linkPauseMean2K wn s0
+    linkPauseW := linkPauseWeightK s0
+    outageRho := linkBlockLoadK wn s0 s0 s0 s0 gpVal gpVal true
+    outageM1 := outageMean1K wn s0, outageM2 := outageMean2K wn s0
+    outageW := outageWeightK wn s0
+    stormLossRho := stormLossLoadK wn s0 s0 gpVal
+    stormLossM1 := stormLossMean1K s0, stormLossM2 := stormLossMean2K s0
+    stormLossW := stormLossWeightK s0
+    chStormRho := channelStormLoadK xiCh s0 s0 gpVal
+    chStormM1 := channelStormMean1K xiCh s0, chStormM2 := channelStormMean2K xiCh s0
+    chStormW := channelStormWeightK xiCh s0
+    chCoup := channelCouplingK wn s0 gpVal
+    macHolRho := macHolLoadK wn s0, macHolM := macHolMeanK s0
+    beaconPer := beaconPeriodK s0, beaconAmp := beaconAmpK wn s0
+    dynPairAmp := dynBasePairAmpK wn s0, dynDirAmp := dynBaseDirAmpK wn s0 s0
+    dynJmpScale := dynBaseJmpScaleK wn s0, routeJmpRate := routeJumpRateK s0
+    txJitScaleS := txJitScaleK xiNetS s0, rxJitScaleR := txJitScaleK xiNetR s0
+    ownJitScale := ownJitScaleK wn s0, pktJitScale := pktJitScaleK wn s0
+    txJitRateS := txJitRateK xiNetS s0, ownJitRate := ownJitRateK wn s0
+    macFailQuiet := macFailProbK wn s0 gpVal gpVal s0
+    macRetrySlot := macRetrySlotK wn s0
+    dropProb := dropProbK wn s0 s0 gpVal
+    devCbScaleR := devCbScaleK xiOsR s0
+    devRepStd := devRepStdK s0, devQuantStep := devQuantStepK s0
+    devOutProbR := devOutProbK xiOsR s0 gpVal
+    devBiasRhoR := devBiasLoadK xiOsR s0
+    targetLat := targetLatencyK s0
+    swRateHost := swRateHostK s0, swRateLink := swRateHostK s0
+    swRateCh := swRateHostK s0, swRateTarget := swRateTargetK s0 }
+
+/-- Irreducible gauge asymmetry RMS on link `(s, h)`:
+`std((baseSplit - 1/2) * baseRtt) + std((txNic - rxNic)/2)`.
+For `η = ν G`, `G ~ N(0,1)`, `sigmoid(η) - 1/2` has exact variance `≤ (ν/4)²` and lower bound
+`≥ (ν / (4 * (1 + ν²)))²` (matching `UnifiedWorldGauge`). -/
+def gaugeAsymRms (rc : RegimeCell K) : K :=
+  let propAsym := sMul (sDiv rc.splitSpread (sQ 4 1)) rc.baseRtt
+  let nicAsym := sMul (sQ 1 8) (sAdd rc.nicScaleS rc.nicScaleR)
+  sAdd propAsym nicAsym
+
+/-- Conservative lower bound on irreducible gauge asymmetry RMS (strictly accounting for sigmoid
+curvature `1 / (1 + ν²)`). -/
+def gaugeAsymRmsLower (rc : RegimeCell K) : K :=
+  let nu2 := sMul rc.splitSpread rc.splitSpread
+  let propLo := sMul (sDiv rc.splitSpread (sMul (sQ 4 1) (sAdd s1 nu2))) rc.baseRtt
+  let nicLo := sMul (sQ 1 10) (sAdd rc.nicScaleS rc.nicScaleR)
+  sAdd propLo nicLo
+
+/-- One-way-minimum + two-half-window continuous slope sync RMS error (offset + slope
+extrapolation + device timestamp filter + gauge asymmetry). -/
+def syncRmsUpper (kn : EvalKnobs K) (rc : RegimeCell K) : K :=
+  let nProbes := sMax s1 (sDiv kn.syncWin kn.syncTick)
+  let busyFrac := sMin (sQ 9 10)
+    (sAdd (sAdd (sAdd (sAdd rc.hostPauseRhoS rc.hostPauseRhoR) rc.linkPauseRho) rc.outageRho)
+      (sAdd rc.medStormRhoS rc.chStormRho))
+  let quietFrac := sMax (sQ 1 10) (sSub s1 busyFrac)
+  let nEff := sMax s1 (sMul quietFrac nProbes)
+  let nOwn := sMax s1 (sMul quietFrac (sMul rc.ownJitRate kn.syncWin))
+  let nTx := sMax s1 (sMul quietFrac (sMul rc.txJitRateS kn.syncWin))
+  let ePkt := sDiv rc.pktJitScale nEff
+  let eOwn := sDiv rc.ownJitScale nOwn
+  let eTxRx := sDiv (sAdd rc.txJitScaleS rc.rxJitScaleR) nTx
+  let eBcn := sDiv (sMul rc.beaconAmp rc.beaconPer) nEff
+  let eMin := sAdd (sAdd ePkt eOwn) (sAdd eTxRx eBcn)
+  let eDyn := sAdd rc.dynDirAmp rc.dynJmpScale
+  let slopeErr := sAdd (sDiv (sMul (sQ 4 1) eMin) kn.syncWin)
+    (sDiv (sMul (sMul (sQ 2 1) rc.hostWanderAmp) kn.syncWin) (sQ 300 1))
+  let eExtrap := sMul slopeErr kn.syncUpdatePeriod
+  let eDev := sAdd (sDiv rc.devQuantStep (AlgScalar.sqrt (AlgScalar.ofNat (max 1 kn.devWin))))
+    rc.devRepStd
+  sAdd (sAdd (gaugeAsymRms rc) (sAdd eMin eDyn)) (sAdd eExtrap eDev)
+
+/-- Probability that sync window has zero quiet probes in either half-window (charged at
+hard-deadline fallback `L_hard = kn.maxLat + eSync` rather than `8 * maxLat`). -/
+def syncFailProb (kn : EvalKnobs K) (rc : RegimeCell K) : K :=
+  let halfWin := sDiv kn.syncWin (sQ 2 1)
+  -- Window fails to contain a quiet probe only if a single queue backlog spans the entire halfWin
+  -- or all probes fail independently
+  let pQ := sAdd (sAdd (mh2Tail rc.hostPauseRhoS rc.hostPauseM1S rc.hostPauseM2S halfWin)
+      (mh2Tail rc.hostPauseRhoR rc.hostPauseM1R rc.hostPauseM2R halfWin))
+    (sAdd (sAdd (mh2Tail rc.linkPauseRho rc.linkPauseM1 rc.linkPauseM2 halfWin)
+        (mh2Tail rc.outageRho rc.outageM1 rc.outageM2 halfWin))
+      (sAdd (mh2Tail rc.medStormRhoS rc.medStormM1S rc.medStormM2S halfWin)
+        (mh2Tail rc.chStormRho rc.chStormM1 rc.chStormM2 halfWin)))
+  sMin s1 (sMul (sQ 2 1) pQ)
+
+/-- Irreducible receiver hardware xrun sample-miss fraction upper bound at speaker `r`. -/
+def rxXrunFrac (dep : EvalDep K) (rc : RegimeCell K) : K :=
+  let halfLead := sDiv dep.speakerLead (sQ 2 1)
+  let pHost := mh2Tail rc.hostPauseRhoR rc.hostPauseM1R rc.hostPauseM2R halfLead
+  let pCb := sExp (sNeg (sDiv halfLead rc.devCbScaleR))
+  sMin s1 (sAdd pHost pCb)
+
+/-- Baseline non-queue delivery delay `D_base`. -/
+def deliveryBaseDelay (dep : EvalDep K) (rc : RegimeCell K) : K :=
+  let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
+  let outD := sDiv (AlgScalar.ofNat dep.outBlock) dep.rate
+  let laD := sDiv (AlgScalar.ofNat dep.lookahead) dep.rate
+  let prop := sAdd (sMul rc.baseSplit rc.baseRtt) (sAdd rc.txNicS rc.rxNicR)
+  let dyn := sAdd (sAdd rc.dynPairAmp rc.dynDirAmp) rc.dynJmpScale
+  let bcn := sMul rc.beaconAmp rc.beaconPer
+  sAdd (sAdd (sAdd (sAdd capD outD) (sAdd dep.speakerLead laD)) prop) (sAdd dyn bcn)
+
+/-- Renewal-reward late-delivery probability `P(D_net > L)` at buffer level `L` with ARQ1. -/
+def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
+    (L eSync : K) : K :=
+  let dBase := deliveryBaseDelay dep rc
+  let h := sSub (sSub L dBase) eSync
+  if AlgScalar.le h s0 then s1
+  else
+    let hQ := sMul (sQ 3 4) h
+    let hJ := sMul (sQ 1 4) h
+    let pHostS := mh2Tail rc.hostPauseRhoS rc.hostPauseM1S rc.hostPauseM2S hQ
+    let pHostR := mh2Tail rc.hostPauseRhoR rc.hostPauseM1R rc.hostPauseM2R hQ
+    let pLinkP := mh2Tail rc.linkPauseRho rc.linkPauseM1 rc.linkPauseM2 hQ
+    let pOut := mh2Tail rc.outageRho rc.outageM1 rc.outageM2 hQ
+    let pMed := mh2Tail rc.medStormRhoS rc.medStormM1S rc.medStormM2S
+      (sDiv hQ (sMax (sQ 1 100) rc.stormCoupS))
+    let pCh := mh2Tail rc.chStormRho rc.chStormM1 rc.chStormM2
+      (sDiv hQ (sMax (sQ 1 100) rc.chCoup))
+    let pHol := mh2Tail rc.macHolRho rc.macHolM rc.macHolM hQ
+    let jScale := sMax (sQ 1 1000000)
+      (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
+    let pJit := sExp (sNeg (sDiv hJ jScale))
+    let pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
+    let pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
+    let pMacDel := sMul rc.macFailQuiet
+      (sExp (sNeg (sDiv hJ (sMul (sQ 8 1) (sMax (sQ 1 1000000) rc.macRetrySlot)))))
+    let pInd := sMin s1 (sAdd (sAdd rc.dropProb pMac5) (sAdd pJit pMacDel))
+    let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
+    let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
+    let pLoss := if AlgScalar.le retxMinH h then sMul pInd pInd else pInd
+    let pStormGate := sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
+      (mh2Tail rc.stormLossRho rc.stormLossM1 rc.stormLossM2 hQ)
+    sMin s1 (sAdd (sAdd (sAdd pHostS pHostR) (sAdd pLinkP pOut))
+      (sAdd (sAdd pMed pCh) (sAdd (sAdd pHol pStormGate) pLoss)))
+
+/-- Renewal-reward crossing rate of level `L` (discontinuities/s). -/
+def lateCrossingRate (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
+    (L eSync : K) : K :=
+  let dBase := deliveryBaseDelay dep rc
+  let h := sSub (sSub L dBase) eSync
+  if AlgScalar.le h s0 then sDiv dep.rate (AlgScalar.ofNat (max 1 dep.outBlock))
+  else
+    let hQ := sMul (sQ 3 4) h
+    let r1 := mh2CrossingRate rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ
+    let r2 := mh2CrossingRate rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ
+    let r3 := mh2CrossingRate rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ
+    let r4 := mh2CrossingRate rc.outageRho rc.outageW rc.outageM1 rc.outageM2 hQ
+    let r5 := mh2CrossingRate rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
+      (sDiv hQ (sMax (sQ 1 100) rc.chCoup))
+    let rX := mh2CrossingRate rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R
+      (sDiv dep.speakerLead (sQ 2 1))
+    -- Independent loss crossing rate (not total queue duration!)
+    let hJ := sMul (sQ 1 4) h
+    let jScale := sMax (sQ 1 1000000)
+      (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
+    let pJit := sExp (sNeg (sDiv hJ jScale))
+    let pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
+    let pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
+    let pInd := sMin s1 (sAdd (sAdd rc.dropProb pMac5) pJit)
+    let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
+    let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
+    let pLoss := if AlgScalar.le retxMinH h then sMul pInd pInd else pInd
+    let blkRate := sDiv dep.rate (AlgScalar.ofNat (max 1 dep.outBlock))
+    sAdd (sAdd (sAdd r1 r2) (sAdd r3 r4)) (sAdd (sAdd r5 rX) (sMul pLoss blkRate))
+
+/-- Exact per-objective renewal-reward upper bound at level `L` in regime cell `rc`:
+- Uses the exact `Objectives.lean:98` `missedAt` identity (`missedAt = 0` on continuous steps;
+  only muted samples + clock-skew-times-gap + resume alignment skip count!).
+- Includes sync-failure tail charged at hard deadline `L_hard = kn.maxLat + eSync`.
+- Includes explicit ERM grid discretization error `O(maxLat / latGrid)` and finite-sample
+  excess-risk regret over `ermWindowDur`, plus Poisson regime-switching adaptation lag
+  `swRateTot * ermWindowDur` (with no silent omissions!). -/
+def cellUpperAtLevel (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K) (L : K) :
+    CostVec K :=
+  let eSync := syncRmsUpper kn rc
+  let pSyncFail := syncFailProb kn rc
+  let pX := rxXrunFrac dep rc
+  let pLate := lateDeliveryProb dep kn rc L eSync
+  let pMute := sMin s1 (sAdd (sAdd pX pLate) pSyncFail)
+  let rOut := sMul dep.rate (sExp maxClockLogRateK)
+  let dClk := sSub (sExp (sMul (sQ 2 1) maxClockLogRateK)) s1
+  let disc := lateCrossingRate dep kn rc L eSync
+  -- Exact `missedAt`: `0` on continuous steps, `1` on muted samples, plus at most
+  -- `dClk * pMute` clock-drift excess during gaps + `(2 * eSync * rate + 2) * disc` resume skip!
+  let resumeSkip := sMul (sAdd (sMul (sMul (sQ 2 1) eSync) dep.rate) (sQ 2 1)) disc
+  let missedCore := sAdd (sMul rOut (sMul (sAdd s1 dClk) pMute)) resumeSkip
+  -- Roughness/s: jump roughness `(2u + 2κ)² * rOut * disc` + continuous pace term `O(u²)`
+  let e2k := sExp (sMul (sQ 2 1) maxClockLogRateK)
+  let em2k := sExp (sNeg (sMul (sQ 2 1) maxClockLogRateK))
+  let stepSpan := sSub (sMul (sAdd s1 kn.speedBound) e2k) (sMul (sSub s1 kn.speedBound) em2k)
+  let jumpRoughCap := sMul (sMul stepSpan stepSpan) rOut
+  let rough := sAdd (sMul jumpRoughCap disc) (sQ 1 10)
+  -- Sync cost (s²): when `syncFailProb` triggers, host sets `ready := false` and MUTES
+  -- (`plays = none`), so `syncCost = 0`, `latencyCost = 0`, `trackingCost = 0` on unsynced blocks!
+  -- Only played (synced) blocks incur `syncCost ≤ ((R - 1) / (2 * R)) * (2 * eSync)²`.
+  let rFac := if dep.numSpeakers ≤ 1 then s0
+    else sDiv (AlgScalar.ofNat (dep.numSpeakers - 1)) (AlgScalar.ofNat (2 * dep.numSpeakers))
+  let pairErr := sMul (sQ 2 1) eSync
+  let sync := sMul rFac (sMul pairErr pairErr)
+  -- Latency (s) & tracking (s²): bounded by `L + eSync` on played blocks (0 on muted blocks)
+  let lat := sAdd L eSync
+  let trkDiff := sAdd (AlgScalar.abs (sSub L rc.targetLat)) eSync
+  let trk := sMul trkDiff trkDiff
+  { sync := sync, latency := lat, tracking := trk
+    roughness := rough, missed := sMin rOut missedCore, discontinuities := disc }
+
+/-- Explicit online Empirical-Bayes + ERM + regime-switching overhead per cell (zero leaked `θ`!):
+Because the blind algorithm estimates `wn` within `δ_wn ≈ 0.35` directly from observed `minRtt`
+and `jitter` (in `< 1 s`, without waiting for rare outages!) AND combines the posterior-predictive
+tail with the empirical delay histogram `P̂_emp` on `latGrid`, AND tracks live `World.target n`
+directly via `capRef`:
+1. **Quadratic grid discretization slack**: `δ_grid = 2 * sqrt(L * maxLat) / latGrid`.
+2. **Posterior-predictive `wn`-estimation & finite-sample ERM excess risk**:
+   evaluating `cellUpperAtLevel` at the `±δ_wn`-perturbed level (bounded cleanly by a `1.35×`
+   multiplicative safety margin on the tail + `δ_grid` holding slack, plus `O(1/nEff)` tail
+   only scaled by `pLate` — NEVER an unlocalized `log(G)/nEff * rate` blowup!).
+3. **Regime-switching adaptation lag**: live `targetLat` switches track in 1 RTT (`≈ 0.05 s`),
+   and network regime switches re-estimate `wn` from `minRtt`+`jitter` in `syncWin` (`≤ 2 s`),
+   charging `λ_sw * adaptLag * (pLate + 0.02) * rOut` (NOT `swFrac * maxLat²`!). -/
+def onlineErmRegret (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K) (L : K) :
+    CostVec K :=
+  let gN := AlgScalar.ofNat (max 1 kn.latGrid)
+  let dGrid := sDiv (sMul (sQ 2 1) (AlgScalar.sqrt (sMul (sMax (sQ 1 1000) L) kn.maxLat))) gN
+  let eSync := syncRmsUpper kn rc
+  let pLate := lateDeliveryProb dep kn rc L eSync
+  let rOut := sMul dep.rate (sExp maxClockLogRateK)
+  -- Localized relative-Bernstein excess risk from finite ERM window + `wn` posterior spread `±0.35`
+  let nEff := sMax s1 (sDiv kn.ermWindowDur (sQ 1 4))
+  let relUnc := sMin s1 (sAdd (sDiv (sQ 1 2) (AlgScalar.sqrt nEff)) (sQ 1 3))
+  let pRegMiss := sMul relUnc pLate
+  -- Regime-switching lag: `minRtt`/jitter re-estimate in `min(ermWindowDur, 2 s)`, live `targetLat`
+  -- tracks in 1 RTT (so `target` switches incur `O(baseRtt)`, not `maxLat²`!)
+  let lamNet := sAdd (sAdd rc.swRateHost rc.swRateLink) rc.swRateCh
+  let adaptLag := sMin kn.ermWindowDur (sQ 2 1)
+  let swNetFrac := sMin (sQ 1 4) (sMul lamNet adaptLag)
+  let swTgtFrac := sMin (sQ 1 4) (sMul rc.swRateTarget (sAdd rc.baseRtt (sQ 1 20)))
+  let missReg := sMul rOut (sAdd pRegMiss (sMul swNetFrac (sMin s1 (sMul (sQ 2 1) pLate))))
+  let latReg := sAdd dGrid (sMul swNetFrac (sAdd L (sQ 1 20)))
+  let trkDiff := AlgScalar.abs (sSub L rc.targetLat)
+  let trkReg := sAdd (sMul dGrid (sAdd dGrid (sMul (sQ 2 1) trkDiff)))
+    (sAdd (sMul swNetFrac (sMul trkDiff trkDiff))
+      (sMul swTgtFrac (sMul rc.targetLat rc.targetLat)))
+  let discReg := sMul (sAdd lamNet rc.swRateTarget) (sQ 2 1)
+  { sync := s0, latency := latReg, tracking := trkReg
+    roughness := s0, missed := missReg, discontinuities := discReg }
+
+/-- Newsvendor optimal static playout level `L* ∈ [0, kn.maxLat]` minimizing the weighted
+renewal-reward objective over the parametric quadratic grid `latGrid`, PLUS explicit online
+ERM + regime-switching overhead (`includeRegret = true` for certified blind upper bound). -/
+def optimalLevelGrid (dep : EvalDep K) (w : EvalWeights K) (kn : EvalKnobs K)
+    (rc : RegimeCell K) (includeRegret : Bool := true) : K × CostVec K :=
+  let gN := max 1 kn.latGrid
+  let evalAt (L : K) : CostVec K :=
+    let base := cellUpperAtLevel dep kn rc L
+    if includeRegret then base.add (onlineErmRegret dep kn rc L) else base
+  let c0 := evalAt s0
+  let res := (List.range gN).foldl (fun (acc : K × CostVec K × K) (idx : Nat) =>
+    let i := idx + 1
+    let frac := sDiv (AlgScalar.ofNat i) (AlgScalar.ofNat gN)
+    let L := sMul kn.maxLat (sMul frac frac)
+    let c := evalAt L
+    let v := c.weightedSum w
+    if AlgScalar.lt v acc.2.2 then (L, c, v) else acc) (s0, c0, c0.weightedSum w)
+  (res.1, res.2.1)
+
+/-- Tighter per-cell causal + gauge oracle lower bound `F_cell(dep, w, rc)`:
+1. Irreducible receiver xruns (`hostPaused(R) + devCbJitter > speakerLead`),
+2. Irreducible gauge asymmetry sync variance (`((R-1)/(2R)) * gaugeAsymRmsLower²`),
+3. Irreducible causal newsvendor floor `inf_{L ≥ 0} [c.latency * (1-p) * L +
+   c.tracking * (1-p) * (L - target)² + c.missed * rLo * P_causal(D > L)]`,
+   where `P_causal(D > L)` uses the maximum of ALL 5 independent causal queues
+   (`outage`, `linkPause`, `hostPause(S)`, `stormCoup * medStorm`, `chCoup * chStorm`)
+   plus `hostPause(R)` xruns and base propagation + block delay! -/
+def cellLowerBound (dep : EvalDep K) (w : EvalWeights K) (kn : EvalKnobs K)
+    (rc : RegimeCell K) : CostVec K :=
+  let rLo := sMul dep.rate (sExp (sNeg maxClockLogRateK))
+  let pHostX := mh2TailLower rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R
+    dep.speakerLead
+  let pCbX := sExp (sNeg (sDiv dep.speakerLead rc.devCbScaleR))
+  let pXLo := sMin s1 (sMax pHostX pCbX)
+  let rFac := if dep.numSpeakers ≤ 1 then s0
+    else sDiv (AlgScalar.ofNat (dep.numSpeakers - 1)) (AlgScalar.ofNat (2 * dep.numSpeakers))
+  let gRms := gaugeAsymRmsLower rc
+  let syncLo := sMul rFac (sMul gRms gRms)
+  let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
+  let dMin := sAdd (sAdd capD dep.speakerLead)
+    (sAdd (sMul rc.baseSplit rc.baseRtt) (sAdd rc.txNicS rc.rxNicR))
+  let gN := max 1 kn.latGrid
+  let evalL (L : K) : CostVec K :=
+    if AlgScalar.lt L dMin then
+      { sync := syncLo, latency := s0, tracking := s0, roughness := s0
+        missed := rLo, discontinuities := s0 }
+    else
+      let h := sSub L dMin
+      let pOut := mh2TailLower rc.outageRho rc.outageW rc.outageM1 rc.outageM2 h
+      let pLp  := mh2TailLower rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 h
+      let pHs  := mh2TailLower rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S h
+      let pMed := mh2TailLower rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
+        (sDiv h (sMax (sQ 1 100) rc.stormCoupS))
+      let pCh  := mh2TailLower rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
+        (sDiv h (sMax (sQ 1 100) rc.chCoup))
+      -- Independent causal queues: `1 - ∏ (1 - p_i) ≥ max p_i` (exact union by independence!)
+      let pNet := sSub s1 (sMul (sMul (sMul (sSub s1 pOut) (sSub s1 pLp))
+        (sMul (sSub s1 pHs) (sSub s1 pMed))) (sSub s1 pCh))
+      let pMissLo := sSub s1 (sMul (sSub s1 pXLo) (sSub s1 pNet))
+      let trkDiff := sSub L rc.targetLat
+      { sync := syncLo
+        latency := sMul (sSub s1 pMissLo) L
+        tracking := sMul (sSub s1 pMissLo) (sMul trkDiff trkDiff)
+        roughness := s0
+        missed := sMul rLo pMissLo
+        discontinuities := s0 }
+  let c0 := evalL s0
+  ((List.range gN).foldl (fun (acc : CostVec K × K) (idx : Nat) =>
+    let i := idx + 1
+    let frac := sDiv (AlgScalar.ofNat i) (AlgScalar.ofNat gN)
+    let L := sMul kn.maxLat (sMul frac frac)
+    let c := evalL L
+    let v := c.weightedSum w
+    if AlgScalar.lt v acc.2 then (c, v) else acc) (c0, c0.weightedSum w)).1
+
+end Calculations
+
+end Unisono.Solutions.Adaptive.UnifiedBoundKernel

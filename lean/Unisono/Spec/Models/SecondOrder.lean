@@ -13,7 +13,11 @@ public import Mathlib.MeasureTheory.Integral.Bochner.Set
 public import Mathlib.MeasureTheory.Measure.Lebesgue.Basic
 
 /-!
-# A second-order noise model of the world
+# [DEPRECATED] A second-order noise model of the world
+
+**DEPRECATED:** Superseded by the single unified hierarchical Bayesian world model
+`Unisono.Spec.Models.UnifiedWorld`. Kept compiling only for legacy reference; excluded from
+headline specification theorems, audits, and documentation.
 
 The second-order model specifies the means and covariances of continuous timing
 noise in a random world: host clocks, network link jitter, audio device clocks,
