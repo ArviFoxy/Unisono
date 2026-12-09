@@ -231,6 +231,7 @@ public import Unisono.Solutions.Adaptive.UnifiedClosedLoopControl
 public import Unisono.Solutions.Adaptive.UnifiedClosedLoopPlayout
 public import Unisono.Solutions.Adaptive.UnifiedClosedLoopLiveness
 public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDet
+public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDev
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
