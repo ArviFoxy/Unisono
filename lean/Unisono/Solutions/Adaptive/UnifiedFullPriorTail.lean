@@ -1687,4 +1687,575 @@ theorem switchedCoxRaw_slot_jumps_chernoff_le {Ω : Type*} [MeasurableSpace Ω] 
 
 end CompoundPoissonChernoff
 
+/-! ## Section 5: Elementary alternating-Taylor tight Gaussian tail (`gaussTailTight`) -/
+
+section PolyGaussTail
+
+/-- Alternating Taylor partial sum of `exp (-u)`: `∑_{k < N} (-1)^k u^k / k!`. -/
+def altExpSum (N : ℕ) (u : ℝ) : ℝ :=
+  ∑ k ∈ Finset.range N, (-1 : ℝ) ^ k * u ^ k / (k.factorial : ℝ)
+
+private theorem altExpSum_zero_eval (N : ℕ) (hN : 0 < N) : altExpSum N 0 = 1 := by
+  cases N with
+  | zero => omega
+  | succ n =>
+      unfold altExpSum
+      rw [Finset.sum_range_succ']
+      have h0 : ∑ k ∈ Finset.range n,
+          (-1 : ℝ) ^ (k + 1) * (0 : ℝ) ^ (k + 1) / ((k + 1).factorial : ℝ) = 0 :=
+        Finset.sum_eq_zero fun k _ => by simp
+      rw [h0]; simp
+
+private theorem hasDerivAt_altExpSum_succ (N : ℕ) (u : ℝ) :
+    HasDerivAt (altExpSum (N + 1)) (-altExpSum N u) u := by
+  have heq : altExpSum (N + 1)
+      = fun x => (∑ k ∈ Finset.range N,
+          (-1 : ℝ) ^ (k + 1) * x ^ (k + 1) / ((k + 1).factorial : ℝ)) + 1 := by
+    funext x; unfold altExpSum; rw [Finset.sum_range_succ']; simp
+  rw [heq]
+  have hsum : HasDerivAt (fun x => ∑ k ∈ Finset.range N,
+        (-1 : ℝ) ^ (k + 1) * x ^ (k + 1) / ((k + 1).factorial : ℝ))
+      (∑ k ∈ Finset.range N, -((-1 : ℝ) ^ k * u ^ k / (k.factorial : ℝ))) u := by
+    refine HasDerivAt.fun_sum fun k _ => ?_
+    have h1 := ((hasDerivAt_pow (k + 1) u).const_mul ((-1 : ℝ) ^ (k + 1))).div_const
+      (((k + 1).factorial : ℕ) : ℝ)
+    refine h1.congr_deriv ?_
+    have hfac : (((k + 1).factorial : ℕ) : ℝ) = ((k + 1 : ℕ) : ℝ) * (k.factorial : ℝ) := by
+      rw [Nat.factorial_succ]; push_cast; ring
+    have hne : ((k + 1 : ℕ) : ℝ) ≠ 0 := Nat.cast_ne_zero.mpr (Nat.succ_ne_zero k)
+    have hsub : k + 1 - 1 = k := Nat.add_sub_cancel k 1
+    rw [hsub, hfac, pow_succ]; field_simp [hne]
+  have h1 := hsum.add (hasDerivAt_const u (1 : ℝ))
+  refine h1.congr_deriv ?_
+  rw [add_zero, Finset.sum_neg_distrib]; rfl
+
+/-- Alternating Taylor bounds for `exp (-u)` on `u ≥ 0`:
+`altExpSum (2 * n) u ≤ exp (-u) ≤ altExpSum (2 * n + 1) u` for EVERY `n : ℕ` and `u ≥ 0`. -/
+theorem altExpSum_bounds (n : ℕ) :
+    ∀ {u : ℝ}, 0 ≤ u → altExpSum (2 * n) u ≤ Real.exp (-u) ∧ Real.exp (-u) ≤ altExpSum (2 * n + 1) u
+  := by
+  induction n with
+  | zero =>
+      intro u hu
+      refine ⟨by simp [altExpSum, (Real.exp_pos _).le], ?_⟩
+      simpa [altExpSum] using Real.exp_le_one_iff.mpr (show -u ≤ 0 by linarith)
+  | succ n ih =>
+      intro u hu
+      have hlo : ∀ {v : ℝ}, 0 ≤ v → altExpSum (2 * (n + 1)) v ≤ Real.exp (-v) := by
+        intro v hv
+        let f : ℝ → ℝ := fun t => Real.exp (-t) - altExpSum (2 * n + 2) t
+        have hfd : ∀ t, HasDerivAt f (altExpSum (2 * n + 1) t - Real.exp (-t)) t := fun t => by
+          have hd1 : HasDerivAt (fun x => Real.exp (-x)) (-Real.exp (-t)) t := by
+            have := (hasDerivAt_neg t).exp
+            simpa using this
+          have hd2 := hasDerivAt_altExpSum_succ (2 * n + 1) t
+          exact (hd1.sub hd2).congr_deriv (by ring)
+        have hmono : MonotoneOn f (Set.Ici 0) :=
+          monotoneOn_of_deriv_nonneg (convex_Ici 0)
+            (fun t _ => (hfd t).continuousAt.continuousWithinAt)
+            (fun t _ => (hfd t).differentiableAt.differentiableWithinAt)
+            (fun t ht => by
+              rw [(hfd t).deriv]; linarith [(ih (interior_subset ht)).2])
+        have hf0 : f 0 = 0 := by
+          dsimp only [f]; rw [neg_zero, Real.exp_zero, altExpSum_zero_eval _ (by omega), sub_self]
+        have hfv : f 0 ≤ f v := hmono (le_refl (0 : ℝ)) hv hv
+        rw [hf0] at hfv; dsimp only [f] at hfv
+        show altExpSum (2 * n + 2) v ≤ Real.exp (-v); linarith
+      refine ⟨hlo hu, ?_⟩
+      let g : ℝ → ℝ := fun t => altExpSum (2 * n + 3) t - Real.exp (-t)
+      have hgd : ∀ t, HasDerivAt g (Real.exp (-t) - altExpSum (2 * n + 2) t) t := fun t => by
+        have hd1 := hasDerivAt_altExpSum_succ (2 * n + 2) t
+        have hd2 : HasDerivAt (fun x => Real.exp (-x)) (-Real.exp (-t)) t := by
+          have := (hasDerivAt_neg t).exp; simpa using this
+        exact (hd1.sub hd2).congr_deriv (by ring)
+      have hmono : MonotoneOn g (Set.Ici 0) :=
+        monotoneOn_of_deriv_nonneg (convex_Ici 0)
+          (fun t _ => (hgd t).continuousAt.continuousWithinAt)
+          (fun t _ => (hgd t).differentiableAt.differentiableWithinAt)
+          (fun t ht => by
+            rw [(hgd t).deriv]
+            have hle : altExpSum (2 * n + 2) t ≤ Real.exp (-t) := hlo (interior_subset ht)
+            linarith)
+      have hg0 : g 0 = 0 := by
+        dsimp only [g]; rw [neg_zero, Real.exp_zero, altExpSum_zero_eval _ (by omega), sub_self]
+      have hgu : g 0 ≤ g u := hmono (le_refl (0 : ℝ)) hu hu
+      rw [hg0] at hgu; dsimp only [g] at hgu
+      show Real.exp (-u) ≤ altExpSum (2 * n + 3) u; linarith
+
+/-- Antiderivative `∫_0^x altExpSum N (t^2 / 2) dt`. -/
+def gaussPolyInt (N : ℕ) (x : ℝ) : ℝ :=
+  ∑ k ∈ Finset.range N,
+    (-1 : ℝ) ^ k * x ^ (2 * k + 1) / ((2 : ℝ) ^ k * (k.factorial : ℝ) * (2 * k + 1 : ℝ))
+
+private theorem hasDerivAt_gaussPolyInt (N : ℕ) (x : ℝ) :
+    HasDerivAt (gaussPolyInt N) (altExpSum N (x ^ 2 / 2)) x := by
+  unfold gaussPolyInt altExpSum
+  refine HasDerivAt.fun_sum fun k _ => ?_
+  have h1 := ((hasDerivAt_pow (2 * k + 1) x).const_mul ((-1 : ℝ) ^ k)).div_const
+    ((2 : ℝ) ^ k * (k.factorial : ℝ) * (2 * k + 1 : ℝ))
+  refine h1.congr_deriv ?_
+  have hne : (2 * (k : ℝ) + 1) ≠ 0 := by positivity
+  rw [div_pow, ← pow_mul, mul_comm 2 k]
+  push_cast
+  field_simp [hne]
+
+private theorem gaussianReal_Ioi_zero : gaussianReal 0 1 (Set.Ioi 0) = 1 / 2 := by
+  have hsym : gaussianReal 0 1 (Set.Iic 0) = gaussianReal 0 1 (Set.Ioi 0) := by
+    rw [gaussianReal_Iic_eq_Iio, gaussianReal_Iio_eq_Ioi_neg, neg_zero]
+  have h1 := gaussianReal_Iic_eq_one_sub_Ioi 0
+  rw [hsym] at h1
+  set p := gaussianReal 0 1 (Set.Ioi 0)
+  have hle1 : p ≤ 1 := prob_le_one
+  have hadd : p + p = 1 := by
+    have := congrArg (· + p) h1
+    rwa [tsub_add_cancel_of_le hle1] at this
+  have h2 : (2 : ℝ≥0∞) * p = 1 := by rw [two_mul, hadd]
+  have h2ne0 : (2 : ℝ≥0∞) ≠ 0 := by norm_num
+  have h2top : (2 : ℝ≥0∞) ≠ ⊤ := by norm_num
+  calc p = (2 : ℝ≥0∞)⁻¹ * ((2 : ℝ≥0∞) * p) := by
+        rw [← mul_assoc, ENNReal.inv_mul_cancel h2ne0 h2top, one_mul]
+    _ = (2 : ℝ≥0∞)⁻¹ * 1 := by rw [h2]
+    _ = 1 / 2 := by rw [mul_one, one_div]
+
+/-- Elementary alternating-Taylor Gaussian upper tail bound of degree `n : ℕ` (exact to `< 2e-6`
+on `[-1.5, 1.5]` already at `n = 4`). -/
+def gaussTailPoly (n : ℕ) (x : ℝ) : ℝ :=
+  if 0 ≤ x then
+    max 0 (1 / 2 - gaussPolyInt (2 * n) x / Real.sqrt (2 * Real.pi))
+  else
+    min 1 (1 / 2 + gaussPolyInt (2 * n + 1) (-x) / Real.sqrt (2 * Real.pi))
+
+/-- Combined elementary upper bound on `P(N(0,1) > x)`: minimum of Komatsu and degree-`n`
+alternating Taylor polynomial (exact to `< 2e-4` for ALL `x : ℝ` at `n = 4`). -/
+def gaussTailTight (n : ℕ) (x : ℝ) : ℝ :=
+  min (komatsuTail x) (gaussTailPoly n x)
+
+/-- Combined elementary lower bound on `P(N(0,1) ≤ x)`. -/
+def gaussCdfLoTight (n : ℕ) (x : ℝ) : ℝ :=
+  max 0 (1 - gaussTailTight n x)
+
+private theorem gaussianReal_Ioc_zero_bounds (n : ℕ) {x : ℝ} (hx : 0 ≤ x) :
+    ENNReal.ofReal (gaussPolyInt (2 * n) x / Real.sqrt (2 * Real.pi))
+        ≤ gaussianReal 0 1 (Set.Ioc 0 x)
+      ∧ gaussianReal 0 1 (Set.Ioc 0 x)
+        ≤ ENNReal.ofReal (gaussPolyInt (2 * n + 1) x / Real.sqrt (2 * Real.pi)) := by
+  have heq : gaussianReal 0 1 (Set.Ioc 0 x)
+      = ENNReal.ofReal (∫ t in (0 : ℝ)..x, gaussianPDFReal 0 1 t) := by
+    rw [gaussianReal_of_var_ne_zero 0 one_ne_zero, withDensity_apply _ measurableSet_Ioc,
+      intervalIntegral.integral_of_le hx]
+    simp only [gaussianPDF]
+    rw [ofReal_integral_eq_lintegral_ofReal (integrable_gaussianPDFReal 0 1).integrableOn
+      (Eventually.of_forall fun _ => gaussianPDFReal_nonneg 0 1 _)]
+  have hpdf : ∀ t : ℝ, gaussianPDFReal 0 1 t
+      = (Real.sqrt (2 * Real.pi))⁻¹ * Real.exp (-(t ^ 2 / 2)) := fun t => by
+    unfold gaussianPDFReal; simp only [NNReal.coe_one, mul_one, sub_zero, div_eq_inv_mul]
+    ring_nf
+  have hint_eq : (∫ t in (0 : ℝ)..x, gaussianPDFReal 0 1 t)
+      = (∫ t in (0 : ℝ)..x, Real.exp (-(t ^ 2 / 2))) / Real.sqrt (2 * Real.pi) := by
+    simp_rw [hpdf]
+    rw [intervalIntegral.integral_const_mul, div_eq_inv_mul]
+  have hcont_alt : ∀ N : ℕ, Continuous fun t : ℝ => altExpSum N (t ^ 2 / 2) := fun N => by
+    unfold altExpSum; fun_prop
+  have hpoly_int : ∀ N : ℕ, (∫ t in (0 : ℝ)..x, altExpSum N (t ^ 2 / 2)) = gaussPolyInt N x :=
+    fun N => by
+    have hftc := intervalIntegral.integral_eq_sub_of_hasDerivAt
+      (fun t _ => hasDerivAt_gaussPolyInt N t) ((hcont_alt N).intervalIntegrable 0 x)
+    have h0 : gaussPolyInt N 0 = 0 := Finset.sum_eq_zero fun k _ => by simp
+    rw [hftc, h0, sub_zero]
+  have hcont_exp : Continuous fun t : ℝ => Real.exp (-(t ^ 2 / 2)) := by fun_prop
+  have hlo_int : gaussPolyInt (2 * n) x ≤ ∫ t in (0 : ℝ)..x, Real.exp (-(t ^ 2 / 2)) := by
+    rw [← hpoly_int (2 * n)]
+    exact intervalIntegral.integral_mono_on hx ((hcont_alt (2 * n)).intervalIntegrable 0 x)
+      (hcont_exp.intervalIntegrable 0 x) fun t _ => (altExpSum_bounds n (by positivity)).1
+  have hhi_int : (∫ t in (0 : ℝ)..x, Real.exp (-(t ^ 2 / 2))) ≤ gaussPolyInt (2 * n + 1) x := by
+    rw [← hpoly_int (2 * n + 1)]
+    exact intervalIntegral.integral_mono_on hx (hcont_exp.intervalIntegrable 0 x)
+      ((hcont_alt (2 * n + 1)).intervalIntegrable 0 x)
+      fun t _ => (altExpSum_bounds n (by positivity)).2
+  have hsq : 0 < Real.sqrt (2 * Real.pi) := Real.sqrt_pos.mpr (by positivity)
+  rw [heq, hint_eq]
+  exact ⟨ENNReal.ofReal_le_ofReal (div_le_div_of_nonneg_right hlo_int hsq.le),
+    ENNReal.ofReal_le_ofReal (div_le_div_of_nonneg_right hhi_int hsq.le)⟩
+
+/-- Alternating-Taylor upper bound on `P(N(0,1) > x)` for all `n : ℕ` and `x : ℝ`. -/
+theorem gaussianReal_Ioi_le_gaussTailPoly (n : ℕ) (x : ℝ) :
+    gaussianReal 0 1 (Set.Ioi x) ≤ ENNReal.ofReal (gaussTailPoly n x) := by
+  unfold gaussTailPoly
+  by_cases hx : 0 ≤ x
+  · rw [ite_eq_left hx]
+    have hsplit : Set.Ioi (0 : ℝ) = Set.Ioc 0 x ∪ Set.Ioi x := by
+      ext t; simp only [Set.mem_Ioi, Set.mem_union, Set.mem_Ioc]
+      constructor
+      · intro ht; by_cases htx : t ≤ x; exact Or.inl ⟨ht, htx⟩; exact Or.inr (lt_of_not_ge htx)
+      · rintro (⟨h1, _⟩ | h2); exact h1; linarith
+    have hdisj : Disjoint (Set.Ioc (0 : ℝ) x) (Set.Ioi x) :=
+      Set.disjoint_left.mpr fun _ h1 h2 => not_lt_of_ge h1.2 h2
+    have hadd : gaussianReal 0 1 (Set.Ioc 0 x) + gaussianReal 0 1 (Set.Ioi x) = 1 / 2 := by
+      rw [← measure_union hdisj measurableSet_Ioi, ← hsplit, gaussianReal_Ioi_zero]
+    have hlo := (gaussianReal_Ioc_zero_bounds n hx).1
+    have hsub : gaussianReal 0 1 (Set.Ioi x) = 1 / 2 - gaussianReal 0 1 (Set.Ioc 0 x) := by
+      have hne : (1 / 2 : ℝ≥0∞) ≠ ⊤ := by simp
+      exact ENNReal.eq_sub_of_add_eq' hne (by rwa [add_comm] at hadd)
+    rw [hsub]
+    refine (tsub_le_tsub_left hlo (1 / 2)).trans ?_
+    have hhalf : (1 / 2 : ℝ≥0∞) = ENNReal.ofReal (1 / 2) := by
+      rw [ENNReal.ofReal_div_of_pos (by norm_num : (0 : ℝ) < 2), ENNReal.ofReal_one,
+        ENNReal.ofReal_ofNat]
+    rw [hhalf]
+    by_cases hp : 0 ≤ gaussPolyInt (2 * n) x / Real.sqrt (2 * Real.pi)
+    · rw [← ENNReal.ofReal_sub (1 / 2) hp]
+      exact ENNReal.ofReal_le_ofReal (le_max_right _ _)
+    · push Not at hp
+      rw [ENNReal.ofReal_eq_zero.mpr hp.le, tsub_zero]
+      exact ENNReal.ofReal_le_ofReal
+        ((by linarith : (1 / 2 : ℝ) ≤ 1 / 2 - _).trans (le_max_right _ _))
+  · rw [ite_eq_right hx]
+    have hnx : 0 ≤ -x := by linarith
+    have hsplit : Set.Ioi x = Set.Ioc x 0 ∪ Set.Ioi 0 := by
+      ext t; simp only [Set.mem_Ioi, Set.mem_union, Set.mem_Ioc]
+      constructor
+      · intro ht; by_cases ht0 : t ≤ 0; exact Or.inl ⟨ht, ht0⟩; exact Or.inr (lt_of_not_ge ht0)
+      · rintro (⟨h1, _⟩ | h2); exact h1; linarith
+    have hdisj : Disjoint (Set.Ioc x 0) (Set.Ioi (0 : ℝ)) :=
+      Set.disjoint_left.mpr fun _ h1 h2 => not_lt_of_ge h1.2 h2
+    have hsym : gaussianReal 0 1 (Set.Ioc x 0) = gaussianReal 0 1 (Set.Ioc 0 (-x)) := by
+      have h1 : gaussianReal 0 1 (Set.Ioc x 0) = gaussianReal 0 1 (Set.Ioo x 0) := by
+        have hdiff : Set.Ioc x 0 = Set.Ioo x 0 ∪ {0} := by
+          ext t; simp only [Set.mem_Ioc, Set.mem_union, Set.mem_Ioo, Set.mem_singleton_iff]
+          constructor
+          · rintro ⟨h1, h2⟩; rcases eq_or_lt_of_le h2 with rfl | hlt
+            exact Or.inr rfl; exact Or.inl ⟨h1, hlt⟩
+          · rintro (⟨h1, h2⟩ | rfl); exact ⟨h1, h2.le⟩; exact ⟨by linarith, le_rfl⟩
+        have h0 : gaussianReal 0 1 ({0} : Set ℝ) = 0 := by
+          rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
+            withDensity_apply _ (measurableSet_singleton 0),
+            Measure.restrict_singleton, Real.volume_singleton, zero_smul, lintegral_zero_measure]
+        refine le_antisymm ?_ (measure_mono Set.Ioo_subset_Ioc_self)
+        rw [hdiff]
+        exact (measure_union_le (μ := gaussianReal 0 1) _ _).trans (by rw [h0, add_zero])
+      have h2 : gaussianReal 0 1 (Set.Ioc 0 (-x)) = gaussianReal 0 1 (Set.Ioo 0 (-x)) := by
+        have hdiff : Set.Ioc 0 (-x) = Set.Ioo 0 (-x) ∪ {-x} := by
+          ext t; simp only [Set.mem_Ioc, Set.mem_union, Set.mem_Ioo, Set.mem_singleton_iff]
+          constructor
+          · rintro ⟨h1, h2⟩; rcases eq_or_lt_of_le h2 with rfl | hlt
+            exact Or.inr rfl; exact Or.inl ⟨h1, hlt⟩
+          · rintro (⟨h1, h2⟩ | rfl); exact ⟨h1, h2.le⟩; exact ⟨by linarith, le_rfl⟩
+        have h0 : gaussianReal 0 1 ({-x} : Set ℝ) = 0 := by
+          rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
+            withDensity_apply _ (measurableSet_singleton (-x)),
+            Measure.restrict_singleton, Real.volume_singleton, zero_smul, lintegral_zero_measure]
+        refine le_antisymm ?_ (measure_mono Set.Ioo_subset_Ioc_self)
+        rw [hdiff]
+        exact (measure_union_le (μ := gaussianReal 0 1) _ _).trans (by rw [h0, add_zero])
+      rw [h1, h2]
+      have hmap : Measure.map Neg.neg (gaussianReal 0 1) = gaussianReal 0 1 := by
+        have hm := gaussianReal_map_const_mul (μ := (0 : ℝ)) (v := (1 : ℝ≥0)) (-1 : ℝ)
+        rw [mul_zero] at hm
+        have hv1 : NNReal.mk ((-1 : ℝ) ^ 2) (sq_nonneg _) * (1 : ℝ≥0) = 1 := by
+          apply NNReal.eq; norm_num
+        rw [hv1] at hm
+        have hfn : (Neg.neg : ℝ → ℝ) = fun z => (-1 : ℝ) * z := funext fun z => by ring
+        rw [hfn, hm]
+      have hpre : Neg.neg ⁻¹' Set.Ioo (0 : ℝ) (-x) = Set.Ioo x 0 := by
+        ext t; simp only [Set.mem_preimage, Set.mem_Ioo]; constructor <;> intro ⟨a, b⟩ <;>
+          constructor <;> linarith
+      calc gaussianReal 0 1 (Set.Ioo x 0)
+          = gaussianReal 0 1 (Neg.neg ⁻¹' Set.Ioo (0 : ℝ) (-x)) := by rw [hpre]
+        _ = (Measure.map Neg.neg (gaussianReal 0 1)) (Set.Ioo (0 : ℝ) (-x)) :=
+            (Measure.map_apply measurable_neg measurableSet_Ioo).symm
+        _ = gaussianReal 0 1 (Set.Ioo (0 : ℝ) (-x)) := by rw [hmap]
+    have hhi := (gaussianReal_Ioc_zero_bounds n hnx).2
+    have hle_sum : gaussianReal 0 1 (Set.Ioi x)
+        ≤ ENNReal.ofReal (1 / 2 + gaussPolyInt (2 * n + 1) (-x) / Real.sqrt (2 * Real.pi)) := by
+      rw [hsplit, measure_union hdisj measurableSet_Ioi, hsym, gaussianReal_Ioi_zero]
+      have hhalf : (1 / 2 : ℝ≥0∞) = ENNReal.ofReal (1 / 2) := by
+        rw [ENNReal.ofReal_div_of_pos (by norm_num : (0 : ℝ) < 2), ENNReal.ofReal_one,
+          ENNReal.ofReal_ofNat]
+      rw [hhalf, add_comm]
+      have hpos_int : 0 ≤ gaussPolyInt (2 * n + 1) (-x) / Real.sqrt (2 * Real.pi) := by
+        by_contra hneg; push Not at hneg
+        have hle' := hhi
+        rw [ENNReal.ofReal_eq_zero.mpr hneg.le] at hle'
+        have hgt0 : 0 < gaussianReal 0 1 (Set.Ioc 0 (-x)) := by
+          rw [gaussianReal_of_var_ne_zero 0 one_ne_zero, withDensity_apply _ measurableSet_Ioc]
+          simp only [gaussianPDF]
+          rw [← ofReal_integral_eq_lintegral_ofReal (integrable_gaussianPDFReal 0 1).integrableOn
+            (Eventually.of_forall fun _ => gaussianPDFReal_nonneg 0 1 _), ENNReal.ofReal_pos]
+          refine (setIntegral_pos_iff_support_of_nonneg_ae
+            (Eventually.of_forall fun _ => gaussianPDFReal_nonneg 0 1 _)
+            (integrable_gaussianPDFReal 0 1).integrableOn).mpr ?_
+          have hsup : Function.support (gaussianPDFReal 0 1) = Set.univ := by
+            ext t; simp only [Function.mem_support, Set.mem_univ, iff_true]
+            exact (gaussianPDFReal_pos 0 1 t one_ne_zero).ne'
+          rw [hsup, Set.univ_inter, Real.volume_Ioc]
+          exact ENNReal.ofReal_pos.mpr (by linarith)
+        exact not_lt_of_ge hle' hgt0
+      rw [ENNReal.ofReal_add (by norm_num) hpos_int]
+      exact add_le_add le_rfl hhi
+    rcases le_total (1 : ℝ) (1 / 2 + gaussPolyInt (2 * n + 1) (-x) / Real.sqrt (2 * Real.pi))
+      with h | h
+    · rw [min_eq_left h, ENNReal.ofReal_one]; exact prob_le_one
+    · rw [min_eq_right h]; exact hle_sum
+
+/-- Tight combined Gaussian upper tail bound (`gaussianReal_Ioi_le_gaussTailTight`). -/
+theorem gaussianReal_Ioi_le_gaussTailTight (n : ℕ) (x : ℝ) :
+    gaussianReal 0 1 (Set.Ioi x) ≤ ENNReal.ofReal (gaussTailTight n x) := by
+  unfold gaussTailTight
+  rcases le_total (komatsuTail x) (gaussTailPoly n x) with h | h
+  · rw [min_eq_left h]; exact gaussianReal_Ioi_le_komatsuTail x
+  · rw [min_eq_right h]; exact gaussianReal_Ioi_le_gaussTailPoly n x
+
+theorem gaussTailTight_nonneg (n : ℕ) (x : ℝ) : 0 ≤ gaussTailTight n x := by
+  have h0 := gaussianReal_Ioi_le_gaussTailTight n x
+  by_contra hneg; push Not at hneg
+  rw [ENNReal.ofReal_eq_zero.mpr hneg.le, nonpos_iff_eq_zero] at h0
+  have hpos : 0 < gaussianReal 0 1 (Set.Ioi x) := by
+    rw [gaussianReal_Ioi_eq_ofReal_integral x, ENNReal.ofReal_pos]
+    exact (setIntegral_pos_iff_support_of_nonneg_ae
+      (Eventually.of_forall fun _ => gaussianPDFReal_nonneg 0 1 _)
+      (integrable_gaussianPDFReal 0 1).integrableOn).mpr (by
+        have hsup : Function.support (gaussianPDFReal 0 1) = Set.univ := by
+          ext t; simp only [Function.mem_support, Set.mem_univ, iff_true]
+          exact (gaussianPDFReal_pos 0 1 t one_ne_zero).ne'
+        rw [hsup, Set.univ_inter, Real.volume_Ioi]; exact ENNReal.zero_lt_top)
+  exact hpos.ne' h0
+
+/-- Tight combined Gaussian lower CDF bound (`gaussCdfLoTight_le_gaussianReal_Iic`). -/
+theorem gaussCdfLoTight_le_gaussianReal_Iic (n : ℕ) (x : ℝ) :
+    ENNReal.ofReal (gaussCdfLoTight n x) ≤ gaussianReal 0 1 (Set.Iic x) := by
+  unfold gaussCdfLoTight
+  rw [gaussianReal_Iic_eq_one_sub_Ioi]
+  by_cases h1 : 1 - gaussTailTight n x ≤ 0
+  · rw [max_eq_left h1, ENNReal.ofReal_zero]; exact bot_le
+  · push Not at h1
+    rw [max_eq_right h1.le, ENNReal.ofReal_sub 1 (gaussTailTight_nonneg n x), ENNReal.ofReal_one]
+    exact tsub_le_tsub_left (gaussianReal_Ioi_le_gaussTailTight n x) 1
+
+/-- Tight elementary upper bound on `P(max_{h : H} xiNet h > z)` using `gaussTailTight nPoly`. -/
+def maxXiNetTailBoundTight (nPoly m : ℕ) (z : ℝ) {n : ℕ} (g : Fin (n + 1) → ℝ) : ℝ :=
+  let fs : Fin (n + 1) → ℝ := fun i =>
+    1 - (gaussCdfLoTight nPoly ((z - (4 / 5) * g i) / (3 / 5))) ^ m
+  min 1 (fs 0
+    + (∑ i : Fin n, max 0 (fs i.succ - fs i.castSucc) * gaussTailTight nPoly (g i.castSucc))
+    + (1 - fs (Fin.last n)) * gaussTailTight nPoly (g (Fin.last n)))
+
+/-- **Tight parametric `max_{h : H} xiNet h` tail bound (`tail_max_xiNet_le_tight`):**
+same 1D Abel summation as `tail_max_xiNet_le_komatsu` with exact-near-0 `gaussTailTight nPoly`. -/
+theorem tail_max_xiNet_le_tight [Fintype H] (nPoly : ℕ) (z : ℝ) {n : ℕ} (g : Fin (n + 1) → ℝ)
+    (hg_mono : Monotone g) :
+    hyperMeasure (H := H) (R := R) {θ | ∃ h : H, z < PathSample.xiNet (extractHyper θ) h}
+      ≤ ENNReal.ofReal (maxXiNetTailBoundTight nPoly (Fintype.card H) z g) := by
+  classical
+  set m := Fintype.card H
+  set fs : Fin (n + 1) → ℝ := fun i =>
+    1 - (gaussCdfLoTight nPoly ((z - (4 / 5) * g i) / (3 / 5))) ^ m
+  have hcdf_01 : ∀ x : ℝ, 0 ≤ gaussCdfLoTight nPoly x ∧ gaussCdfLoTight nPoly x ≤ 1 := fun x =>
+    ⟨le_max_left _ _, max_le zero_le_one (by linarith [gaussTailTight_nonneg nPoly x])⟩
+  have hfs_01 : ∀ i, 0 ≤ fs i ∧ fs i ≤ 1 := fun i => by
+    dsimp only [fs]
+    have h := hcdf_01 ((z - (4 / 5) * g i) / (3 / 5))
+    exact ⟨sub_nonneg.mpr (pow_le_one₀ h.1 h.2), by linarith [pow_nonneg h.1 m]⟩
+  let val : Fin (n + 1) → ℝ := fun i =>
+    min 1 (fs 0 + ∑ j ∈ (Finset.univ : Finset (Fin n)).filter (fun j => j.val < i.val),
+      max 0 (fs j.succ - fs j.castSucc))
+  have hval_mono : Monotone val := fun i₁ i₂ hle =>
+    min_le_min_left 1 (add_le_add le_rfl (Finset.sum_le_sum_of_subset_of_nonneg
+      (fun j hj => by
+        simp only [Finset.mem_filter, Finset.mem_univ, true_and] at hj ⊢
+        exact lt_of_lt_of_le hj hle)
+      (fun _ _ _ => le_max_left _ _)))
+  have hval_ge_fs : ∀ i, fs i ≤ val i := fun i => by
+    refine le_min (hfs_01 i).2 ?_
+    have htele : fs i - fs 0
+        ≤ ∑ j ∈ (Finset.univ : Finset (Fin n)).filter (fun j => j.val < i.val),
+            max 0 (fs j.succ - fs j.castSucc) := by
+      have h1 : fs i - fs 0
+          = ∑ j ∈ (Finset.univ : Finset (Fin n)).filter (fun j => j.val < i.val),
+              (fs j.succ - fs j.castSucc) := by
+        obtain ⟨k, hk⟩ := i
+        induction k with
+        | zero => simp
+        | succ k ih =>
+            have hk_lt : k < n := by omega
+            have hset : (Finset.univ : Finset (Fin n)).filter (fun j => j.val < k + 1)
+                = insert ⟨k, hk_lt⟩
+                    ((Finset.univ : Finset (Fin n)).filter (fun j => j.val < k)) := by
+              ext j; simp only [Finset.mem_filter, Finset.mem_univ, true_and, Finset.mem_insert,
+                Fin.ext_iff]; omega
+            have hnot : (⟨k, hk_lt⟩ : Fin n)
+                ∉ (Finset.univ : Finset (Fin n)).filter (fun j => j.val < k) := by simp
+            rw [hset, Finset.sum_insert hnot, ← ih (by omega)]
+            have hs1 : (⟨k, hk_lt⟩ : Fin n).succ = ⟨k + 1, hk⟩ := rfl
+            have hs2 : (⟨k, hk_lt⟩ : Fin n).castSucc = ⟨k, by omega⟩ := rfl
+            rw [hs1, hs2]; ring
+      rw [h1]; exact Finset.sum_le_sum fun j _ => le_max_right _ _
+    linarith
+  have hval0 : val 0 = fs 0 := by
+    dsimp only [val]
+    have hemp : (Finset.univ : Finset (Fin n)).filter (fun j => j.val < (0 : Fin (n + 1)).val)
+        = ∅ := by ext j; simp
+    rw [hemp, Finset.sum_empty, add_zero, min_eq_right (hfs_01 0).2]
+  let P_g : HyperCoord H R → Prop := fun c => c = .xiGlobalNet
+  let e := splitPiEquiv P_g (fun c : HyperCoord H R => c.Val)
+  let μ₁ := Measure.infinitePi (fun c : {c : HyperCoord H R // P_g c} => hyperCoordLaw c.1)
+  let μ₂ := Measure.infinitePi (fun c : {c : HyperCoord H R // ¬ P_g c} => hyperCoordLaw c.1)
+  have hmp : MeasurePreserving e hyperMeasure (μ₁.prod μ₂) :=
+    measurePreserving_splitPiEquiv P_g (hyperCoordLaw (H := H) (R := R))
+  let A : Set (HyperSpace H R) := {θ | ∃ h : H, z < PathSample.xiNet (extractHyper θ) h}
+  have hA_m : MeasurableSet A := by
+    have heq : A = ⋃ h : H, {θ : HyperSpace H R | z < PathSample.xiNet (extractHyper θ) h} := by
+      ext θ; simp [A]
+    rw [heq]
+    refine MeasurableSet.iUnion fun h => measurableSet_lt measurable_const ?_
+    unfold PathSample.xiNet extractHyper extractHyperCoord; dsimp only
+    exact (measurable_const.mul (measurable_pi_apply (HyperCoord.xiGlobalNet : HyperCoord H R))).add
+      (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostNet h : HyperCoord H R)))
+  have hA_eq : hyperMeasure A = ∫⁻ u, μ₂ {v | e.symm (u, v) ∈ A} ∂μ₁ := by
+    have hpre_m : MeasurableSet (e.symm ⁻¹' A) := e.symm.measurable hA_m
+    have hsym : MeasurePreserving e.symm (μ₁.prod μ₂) hyperMeasure := hmp.symm e
+    rw [← hsym.measure_preimage hA_m.nullMeasurableSet, Measure.prod_apply hpre_m]; rfl
+  rw [hA_eq]
+  let X : ((c : {c : HyperCoord H R // P_g c}) → c.1.Val) → ℝ := fun u => u ⟨.xiGlobalNet, rfl⟩
+  have hXm : Measurable X :=
+    measurable_pi_apply (⟨.xiGlobalNet, rfl⟩ : {c : HyperCoord H R // P_g c})
+  have hX_law : HasLaw X (gaussianReal 0 1) μ₁ := by
+    refine ⟨hXm.aemeasurable, ?_⟩
+    simpa [μ₁, X, hyperCoordLaw] using
+      (measurePreserving_eval_infinitePi
+        (fun c : {c : HyperCoord H R // P_g c} => hyperCoordLaw c.1)
+        ⟨HyperCoord.xiGlobalNet, rfl⟩).map_eq
+  have hfib_bd : ∀ i : Fin (n + 1), ∀ u, X u ≤ g i →
+      μ₂ {v | e.symm (u, v) ∈ A} ≤ ENNReal.ofReal (val i) := fun i u hu => by
+    set cut := (z - (4 / 5) * g i) / (3 / 5)
+    have hsub : {v | e.symm (u, v) ∈ A}
+        ⊆ (⋂ h : H, {v | v ⟨.xiHostNet h, by simp [P_g]⟩ ≤ cut})ᶜ := by
+      intro v hv
+      simp only [Set.mem_compl_iff, Set.mem_iInter, Set.mem_ofPred_eq, not_forall, not_le]
+      obtain ⟨h, hh⟩ := hv
+      refine ⟨h, ?_⟩
+      unfold PathSample.xiNet extractHyper extractHyperCoord at hh
+      simp only [id_eq] at hh
+      have hg_eq : e.symm (u, v) .xiGlobalNet = X u := by simp [e, splitPiEquiv, P_g, X]
+      have hh_eq : e.symm (u, v) (.xiHostNet h) = v ⟨.xiHostNet h, by simp [P_g]⟩ := by
+        simp [e, splitPiEquiv, P_g]
+      rw [hg_eq, hh_eq] at hh; dsimp only [cut]; linarith
+    have hmeas_int : MeasurableSet (⋂ h : H,
+        {v : (c : {c : HyperCoord H R // ¬ P_g c}) → c.1.Val |
+          v ⟨.xiHostNet h, by simp [P_g]⟩ ≤ cut}) :=
+      MeasurableSet.iInter fun h => measurableSet_le (measurable_pi_apply _) measurable_const
+    have hind_h : iIndepFun (fun (h : H) v => v ⟨.xiHostNet h, by simp [P_g]⟩) μ₂ := by
+      have h0 := iIndepFun_infinitePi
+        (P := fun c : {c : HyperCoord H R // ¬ P_g c} => hyperCoordLaw c.1)
+        (X := fun _ x => x) (fun _ => measurable_id)
+      have hinj : Function.Injective (fun h : H => (⟨.xiHostNet h, by simp [P_g]⟩ :
+          {c : HyperCoord H R // ¬ P_g c})) := fun h₁ h₂ heq =>
+        HyperCoord.xiHostNet.inj (congrArg Subtype.val heq)
+      exact h0.precomp hinj
+    have hinter_eq : μ₂ (⋂ h : H, {v | v ⟨.xiHostNet h, by simp [P_g]⟩ ≤ cut})
+        = ∏ h : H, μ₂ {v | v ⟨.xiHostNet h, by simp [P_g]⟩ ≤ cut} := by
+      have h1 := iIndepFun_iff_measure_inter_preimage_eq_mul.mp hind_h Finset.univ
+        (sets := fun _ => Set.Iic cut) (fun _ _ => measurableSet_Iic)
+      simp only [Finset.mem_univ, Set.iInter_true] at h1; exact h1
+    have hfactor : ∀ h : H, ENNReal.ofReal (gaussCdfLoTight nPoly cut)
+        ≤ μ₂ {v | v ⟨.xiHostNet h, by simp [P_g]⟩ ≤ cut} := fun h => by
+      have hlaw_h : HasLaw (fun v => v ⟨.xiHostNet h, by simp [P_g]⟩) (gaussianReal 0 1) μ₂ := by
+        refine ⟨(measurable_pi_apply _).aemeasurable, ?_⟩
+        simpa [μ₂, hyperCoordLaw] using
+          (measurePreserving_eval_infinitePi (fun c : {c : HyperCoord H R // ¬ P_g c} =>
+            hyperCoordLaw c.1) ⟨.xiHostNet h, by simp [P_g]⟩).map_eq
+      have heq' : μ₂ {v | v ⟨.xiHostNet h, by simp [P_g]⟩ ≤ cut}
+          = gaussianReal 0 1 (Set.Iic cut) := by
+        rw [← hlaw_h.map_eq, Measure.map_apply (measurable_pi_apply _) measurableSet_Iic]; rfl
+      rw [heq']; exact gaussCdfLoTight_le_gaussianReal_Iic nPoly cut
+    have hprod_ge : ENNReal.ofReal ((gaussCdfLoTight nPoly cut) ^ m)
+        ≤ μ₂ (⋂ h : H, {v | v ⟨.xiHostNet h, by simp [P_g]⟩ ≤ cut}) := by
+      rw [hinter_eq]
+      calc ENNReal.ofReal ((gaussCdfLoTight nPoly cut) ^ m)
+          = (ENNReal.ofReal (gaussCdfLoTight nPoly cut)) ^ m := ENNReal.ofReal_pow (hcdf_01 cut).1 m
+        _ = ∏ _h : H, ENNReal.ofReal (gaussCdfLoTight nPoly cut) := by
+            rw [Finset.prod_const, Finset.card_univ]
+        _ ≤ ∏ h : H, μ₂ {v | v ⟨.xiHostNet h, by simp [P_g]⟩ ≤ cut} :=
+            Finset.prod_le_prod fun h _ => hfactor h
+    refine (measure_mono hsub).trans ?_
+    rw [prob_compl_eq_one_sub hmeas_int]
+    refine (tsub_le_tsub_left hprod_ge 1).trans ?_
+    rw [← ENNReal.ofReal_one, ← ENNReal.ofReal_sub 1 (pow_nonneg (hcdf_01 cut).1 m)]
+    exact ENNReal.ofReal_le_ofReal (hval_ge_fs i)
+  have habel := lintegral_le_abel_sum (P := μ₁) hXm g val hg_mono hval_mono
+    (by rw [hval0]; exact (hfs_01 0).1) (min_le_left _ _) (fun u => prob_le_one) hfib_bd
+  have htail_u : ∀ x : ℝ, μ₁ {u | x < X u} ≤ ENNReal.ofReal (gaussTailTight nPoly x) := fun x => by
+    have heq' : μ₁ {u | x < X u} = gaussianReal 0 1 (Set.Ioi x) := by
+      rw [← hX_law.map_eq, Measure.map_apply hXm measurableSet_Ioi]; rfl
+    rw [heq']; exact gaussianReal_Ioi_le_gaussTailTight nPoly x
+  have hstep_le : ∀ i : Fin n,
+      val i.succ - val i.castSucc ≤ max 0 (fs i.succ - fs i.castSucc) := fun i => by
+    dsimp only [val]
+    set S1 := ∑ j ∈ (Finset.univ : Finset (Fin n)).filter (fun j => j.val < i.castSucc.val),
+      max 0 (fs j.succ - fs j.castSucc)
+    set S2 := ∑ j ∈ (Finset.univ : Finset (Fin n)).filter (fun j => j.val < i.succ.val),
+      max 0 (fs j.succ - fs j.castSucc)
+    have hS2_eq : S2 = S1 + max 0 (fs i.succ - fs i.castSucc) := by
+      dsimp only [S1, S2]
+      have hset : (Finset.univ : Finset (Fin n)).filter (fun j => j.val < i.succ.val)
+          = insert i ((Finset.univ : Finset (Fin n)).filter (fun j => j.val < i.castSucc.val)) := by
+        ext j; simp only [Finset.mem_filter, Finset.mem_univ, true_and, Finset.mem_insert,
+          Fin.val_succ, Fin.val_castSucc, Fin.ext_iff]; omega
+      have hnot : i ∉ (Finset.univ : Finset (Fin n)).filter (fun j => j.val < i.castSucc.val) := by
+        simp
+      rw [hset, Finset.sum_insert hnot, add_comm]
+    rw [hS2_eq]
+    have hnn : 0 ≤ max 0 (fs i.succ - fs i.castSucc) := le_max_left _ _
+    rcases le_total (fs 0 + S1) 1 with h1 | h1
+    · rw [min_eq_right h1]
+      exact sub_le_iff_le_add'.mpr (le_trans (min_le_right _ _) (by linarith))
+    · rw [min_eq_left h1, min_eq_left (by linarith)]; linarith
+  dsimp only [maxXiNetTailBoundTight]
+  have hmin_eq : ∀ y : ℝ, ENNReal.ofReal (min (1 : ℝ) y) = min (1 : ℝ≥0∞) (ENNReal.ofReal y) :=
+    fun y => by
+      rcases le_total (1 : ℝ) y with h | h
+      · rw [min_eq_left h, ENNReal.ofReal_one, min_eq_left]
+        exact ENNReal.ofReal_one ▸ ENNReal.ofReal_le_ofReal h
+      · rw [min_eq_right h, min_eq_right]
+        exact ENNReal.ofReal_one ▸ ENNReal.ofReal_le_ofReal h
+  rw [hmin_eq]
+  refine le_min (by
+    calc ∫⁻ u, μ₂ {v | e.symm (u, v) ∈ A} ∂μ₁
+        ≤ ∫⁻ _u, (1 : ℝ≥0∞) ∂μ₁ := lintegral_mono fun _ => prob_le_one
+      _ = 1 := by rw [lintegral_const, measure_univ, mul_one]) ?_
+  calc ∫⁻ u, μ₂ {v | e.symm (u, v) ∈ A} ∂μ₁
+      ≤ ENNReal.ofReal (val 0)
+        + (∑ i : Fin n, ENNReal.ofReal (val i.succ - val i.castSucc) * μ₁ {u | g i.castSucc < X u})
+        + ENNReal.ofReal (1 - val (Fin.last n)) * μ₁ {u | g (Fin.last n) < X u} := habel
+    _ ≤ ENNReal.ofReal (fs 0)
+        + (∑ i : Fin n, ENNReal.ofReal (max 0 (fs i.succ - fs i.castSucc))
+            * ENNReal.ofReal (gaussTailTight nPoly (g i.castSucc)))
+        + ENNReal.ofReal (1 - fs (Fin.last n))
+            * ENNReal.ofReal (gaussTailTight nPoly (g (Fin.last n))) := by
+        rw [hval0]
+        refine add_le_add (add_le_add le_rfl (Finset.sum_le_sum fun i _ => ?_)) ?_
+        · exact mul_le_mul' (ENNReal.ofReal_le_ofReal (hstep_le i)) (htail_u _)
+        · exact mul_le_mul' (ENNReal.ofReal_le_ofReal (by linarith [hval_ge_fs (Fin.last n)]))
+            (htail_u _)
+    _ = ENNReal.ofReal (fs 0
+        + (∑ i : Fin n, max 0 (fs i.succ - fs i.castSucc) * gaussTailTight nPoly (g i.castSucc))
+        + (1 - fs (Fin.last n)) * gaussTailTight nPoly (g (Fin.last n))) := by
+        have hsum_eq : ∑ i : Fin n, ENNReal.ofReal (max 0 (fs i.succ - fs i.castSucc))
+              * ENNReal.ofReal (gaussTailTight nPoly (g i.castSucc))
+            = ENNReal.ofReal (∑ i : Fin n,
+                max 0 (fs i.succ - fs i.castSucc) * gaussTailTight nPoly (g i.castSucc)) := by
+          rw [ENNReal.ofReal_sum_of_nonneg fun i _ =>
+            mul_nonneg (le_max_left _ _) (gaussTailTight_nonneg nPoly _)]
+          refine Finset.sum_congr rfl fun i _ => ?_
+          rw [ENNReal.ofReal_mul (le_max_left _ _)]
+        rw [hsum_eq, ← ENNReal.ofReal_mul (sub_nonneg.mpr (hfs_01 (Fin.last n)).2),
+          ← ENNReal.ofReal_add (hfs_01 0).1
+            (Finset.sum_nonneg fun i _ =>
+              mul_nonneg (le_max_left _ _) (gaussTailTight_nonneg nPoly _)),
+          ← ENNReal.ofReal_add
+            (add_nonneg (hfs_01 0).1 (Finset.sum_nonneg fun i _ =>
+              mul_nonneg (le_max_left _ _) (gaussTailTight_nonneg nPoly _)))
+            (mul_nonneg (sub_nonneg.mpr (hfs_01 (Fin.last n)).2) (gaussTailTight_nonneg nPoly _))]
+
+end PolyGaussTail
+
 end Unisono.Solutions.Adaptive.Unified
