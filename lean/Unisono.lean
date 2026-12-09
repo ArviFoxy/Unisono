@@ -270,6 +270,9 @@ public import Unisono.Solutions.Adaptive.UnifiedSliceRegimeSwitch
 public import Unisono.Solutions.Adaptive.UnifiedSliceRegimeCox
 public import Unisono.Solutions.Adaptive.UnifiedSeparations
 public import Unisono.Solutions.Adaptive.UnifiedCondSeparation
+public import Unisono.Spec.Models.UnifiedWorldKernel
+public import Unisono.Spec.Models.UnifiedWorldKernelBridge
+public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Objectives

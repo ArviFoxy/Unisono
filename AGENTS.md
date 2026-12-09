@@ -75,13 +75,21 @@ Follow these non-negotiable architectural invariants:
   sub-models or prior slices, nor side-by-side (SxS) scenario or baseline-ablation suites.
   The **only** reason to split on parameters is as an internal case-by-case decomposition
   within a proof whose resulting theorem is an unconditional bound over the full prior.
-- **Numbers first — evaluate every bound in physical units before claiming progress:**
-  Before treating any upper bound, lower bound, or gap as a milestone, evaluate every term
-  numerically on a standard concrete networked deployment (e.g. 48 kHz, 5 ms blocks, 500 ms
-  buffer, multi-host, all-6-nonzero weights): all 6 cost components, the Bayes oracle floor,
-  `Silence`'s cost, and `upper / floor` and `upper / silence`. If any term is physically
-  absurd or `upper ≥ silence`, explicitly label it a **coarse finiteness bound** (vacuous
-  for optimality).
+- **Numbers first — one canonical Lean simulator & evaluator gating all new proofs:**
+  Never duplicate the simulator or bound evaluator in ad-hoc scripts with placeholders or
+  hand-copied tables. Maintain **one** version-controlled native Lean simulator & evaluator
+  (`lean/UnifiedEval.lean`, built via `./tools/lean-build.sh unified-eval` and sharing
+  `UnifiedWorldKernel` and `UnifiedBoundKernel` directly with formal proofs). Before writing
+  new Lean proof modules or claiming progress, evaluate every term mechanically in physical
+  units across a parametric sweep of weight profiles (keeping all 6 weights `c : Weights`
+  100% parametric in all theorems — never hardcoding weights!): unit weights, realistic
+  multi-room sync weights (e.g. 1 ms RMS sync ≈ 0.1% audio drop), low-latency live weights,
+  and lip-sync tracking weights. Report per-objective `U / F`, `Sim_Blind / Sim_Oracle`,
+  `2 * U / Silence`, and the explicit non-vacuous region of weight space. If any term is
+  physically absurd or `upper ≥ silence`, explicitly label it a **coarse finiteness bound**
+  (vacuous for optimality). Keep "excludes `Silence`" only as a minimum baseline check; the
+  real target is a tight parametric `U / F` across realistic physical weight ranges with
+  non-saturating tails up to `max xiNet ≈ 3`.
 - **No vacuous optimality certificates (must exclude `Silence` and have a positive floor):**
   Never label a `UnifiedOptimalWithin` theorem "optimality" or pin it as a headline
   optimality result unless a Lean theorem proves the same unconditional gap excludes
