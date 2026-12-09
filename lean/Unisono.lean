@@ -242,6 +242,7 @@ public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevTightProb
 public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevSlow
 public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevChernoff
 public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevChernoffDev
+public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevChernoffMain
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
