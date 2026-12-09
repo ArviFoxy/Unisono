@@ -5,24 +5,28 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 import Unisono.Spec.Models.UnifiedWorldKernel
 import Unisono.Solutions.Adaptive.UnifiedBoundKernel
+import Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 /-!
 # Canonical Native Lean Simulator and Bound Evaluator (`unified-eval`)
 
-Single-source-of-truth executable evaluator for `UnifiedWorld` and the re-architected
-renewal-reward + one-way-minimum sync bounds:
-1. Imports `UnifiedWorldKernel` and `UnifiedBoundKernel` directly at `K = Float` (zero duplicated
-   model constants, zero duplicated bound formulas, zero Python placeholders).
+Single-source-of-truth executable evaluator for `UnifiedWorld`, the **exact** Lean algorithm
+(`UnifiedAlgKernel.stepHost`), and the re-architected renewal-reward + sync concentration bounds:
+1. Imports `UnifiedWorldKernel`, `UnifiedBoundKernel`, and `UnifiedAlgKernel` directly at
+   `K = Float` (zero duplicated model constants, zero duplicated algorithm code, zero duplicated
+   bound formulas, zero Python placeholders).
 2. Evaluates `U_cert`, `F_cert`, and per-objective `U_cert / F_cert` across 10 macro cells and
    full-prior Monte Carlo draws over `unifiedMeasure`, for multiple parametric weight profiles.
-3. Simulates `UnifiedWorld` discrete-event sample paths (clocks, regime-switched 2-phase Cox
-   queues, OU GPs, beacons, dynamic base delay, jitter, MAC backoff/drops, ARQ1, device noise,
-   and continuous one-way-minimum sync + hard-deadline playout) vs. a clairvoyant oracle, scoring
-   all 6 canonical `Objectives.lean` costs.
+3. Simulates a full discrete-event 3-host `CodedTransport` run of `UnifiedWorld` executing
+   `UnifiedAlgKernel.stepHost` directly (arbitrary `±500 s` host clock offsets, OU clock wander,
+   regime-switched 2-phase Cox queues, beacons, MAC backoff/drops, MDS-FEC, ARQ, device report
+   noise, continuous two-half-window sync, Empirical-Bayes + ERM, synced-clock hard deadline)
+   vs. a clairvoyant oracle, scoring all 6 canonical `Objectives.lean` costs.
 -/
 
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 /-! ## Deterministic PRNG (`SplitMix64` / `xoshiro256**`) -/
 
@@ -279,21 +283,70 @@ def redrawRegime (rc : RegimeCell Float) (r : Rng) (swH swL swC swT : Bool) :
   else (rc3, r)
   (rc4, r)
 
-/-- Simulate a 3-host, 2-remote-speaker `UnifiedWorld` episode of `nBlocks` 5 ms blocks
-WITH live Poisson regime switching (`swRateHost`, `swRateLink`, `swRateCh`, `swRateTarget`),
-realistic device timestamp noise (`devQuantStep`, `devRepStd`, `devOutProbR`), and 2-band clock
-wander, scoring all 6 `Objectives.lean` costs for BOTH:
-1. The clairvoyant regime-aware oracle (knows true clocks + current regime's `Lstar`), AND
-2. The **100% blind online** candidate policy (continuous two-half-window one-way-minimum + slope
-   sync, blind Empirical-Bayes + ERM level selector, live `targetLat` tracking, median device
-   timestamp filter, ARQ1, hard deadline `maxLat`). -/
-def simulateCell (dep : EvalDep Float) (w : EvalWeights Float) (kn : EvalKnobs Float)
+/-- An in-flight network message scheduled to arrive at true time `tArr`. -/
+structure InFlightMsg where
+  tArr : Float
+  src : Fin 3
+  dst : Fin 3
+  msg : AlgMsg (Fin 3) 2 Float
+  sym? : Option (Nat × Nat)
+
+/-- Track received MDS-FEC symbols per coding group at one receiver, returning newly recovered
+source frame indices exactly per `CodedTransport.FecGroup.recovered`. -/
+def fecRecordSymbol (fecK capBlock : Nat) (groups : Array (Nat × List Nat))
+    (g s : Nat) : Array (Nat × List Nat) × List Nat :=
+  let blockFrames (b : Nat) : List Nat :=
+    (List.range capBlock).map fun j => b * capBlock + j
+  let groupFrames (gid : Nat) : List Nat :=
+    (List.range (fecK * capBlock)).map fun j => gid * fecK * capBlock + j
+  match groups.findIdx? fun e => e.1 == g with
+  | some idx =>
+      let (_, syms) := groups[idx]!
+      if syms.contains s then (groups, [])
+      else
+        let syms1 := s :: syms
+        let groups1 := groups.set! idx (g, syms1)
+        if syms.length < fecK && fecK ≤ syms1.length then
+          (groups1, groupFrames g)
+        else if s < fecK then
+          (groups1, blockFrames (g * fecK + s))
+        else (groups1, [])
+  | none =>
+      let groups1 :=
+        let gPush := groups.push (g, [s])
+        if gPush.size > 64 then gPush.extract (gPush.size - 64) gPush.size else gPush
+      if fecK ≤ 1 then (groups1, groupFrames g)
+      else if s < fecK then (groups1, blockFrames (g * fecK + s))
+      else (groups1, [])
+
+/-- Simulate a 3-host, 2-remote-speaker `UnifiedWorld` discrete-event run of `nBlocks` 5 ms blocks
+executing the **EXACT `UnifiedAlgKernel.stepHost`** on every host (`Fin 3`), WITH live Poisson
+regime switching, arbitrary `±500 s` host clock offsets (testing 100% gauge invariance), OU clock
+wander, real `AlgMsg` wire packets + MDS-FEC + ARQ, and device report noise, scoring all 6
+canonical `Objectives.lean` costs vs. a clairvoyant regime-aware oracle. -/
+def simulateCell (dep : EvalDep Float) (w : EvalWeights Float) (tkn : TightKnobs Float)
     (rc0 : RegimeCell Float) (nBlocks : Nat) (r0 : Rng) : SimResult × Rng :=
+  let cfg : AlgConfig (Fin 3) 2 Float :=
+    { rate := dep.rate, sender := 0
+      host := fun r => if r.val == 0 then 1 else 2
+      device := fun r => r
+      messages := 2000, frames := 500000
+      devBlockSize := fun _ => dep.outBlock
+      capBuffer := dep.capBuffer
+      speakerLead := fun _ => dep.speakerLead }
+  let params := deriveParams cfg dep.lookahead w tkn
+  let kn := tkn.toEvalKnobs params.tick
   let dt := dep.outBlock.toFloat / dep.rate
   let (Lstar0, _) := optimalLevelGrid dep w kn rc0 false
   let rc := rc0
-  -- True hidden clock offsets & skews for sender (0) and remote speakers (1, 2)
-  let (sk0, r) := r0.nextNormal
+  -- True hidden host clock offsets (±500 s!) & skews for sender (0) and remote speakers (1, 2)
+  let (offG0, r) := r0.nextNormal
+  let (offG1, r) := r.nextNormal
+  let (offG2, r) := r.nextNormal
+  let initClk0 := 500.0 * offG0
+  let initClk1 := 500.0 * offG1
+  let initClk2 := 500.0 * offG2
+  let (sk0, r) := r.nextNormal
   let (sk1, r) := r.nextNormal
   let (sk2, r) := r.nextNormal
   let r0s := clampLogRateK (rc.hostSkewStd * sk0)
@@ -321,44 +374,9 @@ def simulateCell (dep : EvalDep Float) (w : EvalWeights Float) (kn : EvalKnobs F
   let qHol1  : CoxQueue := ⟨0.0, rc.macHolRho, 0.5, rc.macHolM, rc.macHolM⟩
   let qHol2  : CoxQueue := ⟨0.0, rc.macHolRho, 0.5, rc.macHolM, rc.macHolM⟩
   let warm := 1200
-  let halfSyncBlks := max 1 ((kn.syncWin / 2.0) / dt).toUInt64.toNat
-  let probeEvery := max 1 (kn.syncTick / dt).toUInt64.toNat
-  let ermRoundBlks := max 1 ((kn.ermWindowDur / 2.0) / dt).toUInt64.toNat
-  let gN := max 1 kn.latGrid
-  let chooseBlindBayesErm (tgtLat minRttObs meanJitObs : Float)
-      (hist : Array Nat) (tot : Nat) : Float :=
-    let rttSafe := if minRttObs < 5e-5 then 5e-5 else minRttObs
-    let jitSafe := if meanJitObs < 5e-5 then 5e-5 else meanJitObs
-    let wnRtt := Float.log (rttSafe / 0.001) / 1.4
-    let wnJit := Float.log (jitSafe / 0.00034) / 1.6
-    let wnRaw := 0.55 * wnRtt + 0.45 * wnJit
-    let wnHat := 0.90 * wnRaw + 0.35
-    let wnClamped := if wnHat < -2.5 then -2.5 else if wnHat > 3.5 then 3.5 else wnHat
-    let rcPred :=
-      { medianRegimeCell wnClamped wnClamped 0.0 0.0 wnClamped 2.0 with
-        targetLat := tgtLat }
-    let eSyncPred := syncRmsUpper kn rcPred
-    Id.run do
-      let mut bestL := tgtLat
-      let mut bestV := 1e30
-      let mut cumLe : Nat := 0
-      for j in [:gN + 1] do
-        cumLe := cumLe + hist.getD j 0
-        let frac := j.toFloat / gN.toFloat
-        let L := kn.maxLat * frac * frac
-        let pEmp := if tot == 0 then 0.0 else (tot - cumLe).toFloat / tot.toFloat
-        let pPred := lateDeliveryProb dep kn rcPred L eSyncPred
-        let pComb := if pEmp < pPred then pPred else pEmp
-        let trk := (L - tgtLat) * (L - tgtLat)
-        let v := w.latency * L + w.tracking * trk + w.missed * dep.rate * pComb
-        if v < bestV then bestV := v; bestL := L
-      bestL
-  let bucketOf (d : Float) : Nat :=
-    if d ≤ 0.0 then 0
-    else if d ≥ kn.maxLat then gN + 1
-    else
-      let idx := Float.ceil (Float.sqrt (d / kn.maxLat) * gN.toFloat)
-      min gN idx.toUInt64.toNat
+  let capD := dep.capBlock.toFloat / dep.rate
+  let phiW := Float.exp (-dt / 300.0)
+  let sigW := Float.sqrt (1.0 - phiW * phiW)
   Id.run do
     let mut stR := r
     let mut curRc := rc0
@@ -368,35 +386,32 @@ def simulateCell (dep : EvalDep Float) (w : EvalWeights Float) (kn : EvalKnobs F
     let mut qL1 := qLp1; let mut qL2 := qLp2
     let mut qO1 := qOut1; let mut qO2 := qOut2
     let mut qM1 := qHol1; let mut qM2 := qHol2
-    let mut curF1 := 1e9; let mut curB1 := 1e9; let mut curT1 := 0.0
-    let mut prvF1 := 1e9; let mut prvB1 := 1e9; let mut prvT1 := 0.0
-    let mut curF2 := 1e9; let mut curB2 := 1e9; let mut curT2 := 0.0
-    let mut prvF2 := 1e9; let mut prvB2 := 1e9; let mut prvT2 := 0.0
-    let mut syncAge := 0
-    let mut offEst1 := 0.0; let mut slpEst1 := 0.0; let mut refT1 := 0.0
-    let mut offEst2 := 0.0; let mut slpEst2 := 0.0; let mut refT2 := 0.0
-    -- Smooth OU clock wander state (300 s timescale, ±hostWanderAmp)
     let mut wand0 := 0.0; let mut wand1 := 0.0; let mut wand2 := 0.0
-    let mut clkOff1 := 0.0; let mut clkOff2 := 0.0
-    let zeroHist := Array.replicate (gN + 1) 0
-    let mut curH1 := zeroHist; let mut prvH1 := zeroHist; let mut curTot1 := 0; let mut prvTot1 := 0
-    let mut curH2 := zeroHist; let mut prvH2 := zeroHist; let mut curTot2 := 0; let mut prvTot2 := 0
-    let mut jitSum1 := 0.0; let mut jitCnt1 := 0
-    let mut jitSum2 := 0.0; let mut jitCnt2 := 0
-    let mut minD1 := 1e9; let mut minD2 := 1e9
-    let mut lHat1 := curRc.targetLat; let mut lHat2 := curRc.targetLat
-    let mut ermAge := 0
+    let mut clk0 := initClk0; let mut clk1 := initClk1; let mut clk2 := initClk2
+    let mut rate0 := Float.exp r0s; let mut rate1 := Float.exp r1s; let mut rate2 := Float.exp r2s
+    -- Exact Lean `AlgState` per host + scheduled timer readings + FEC tables + in-flight queue
+    let mut stH0 : AlgState (Fin 3) 2 Float := AlgState.init tkn.latGrid
+    let mut stH1 : AlgState (Fin 3) 2 Float := AlgState.init tkn.latGrid
+    let mut stH2 : AlgState (Fin 3) 2 Float := AlgState.init tkn.latGrid
+    let mut tmr0 : Option Float := none
+    let mut tmr1 : Option Float := none
+    let mut tmr2 : Option Float := none
+    let mut fec1 : Array (Nat × List Nat) := #[]
+    let mut fec2 : Array (Nat × List Nat) := #[]
+    let mut inFlight : Array InFlightMsg := #[]
+    -- Objective accumulators (oracle vs EXACT `UnifiedAlgKernel` candidate)
     let mut prevOr1 := false; let mut prevOr2 := false
-    let mut prevCa1 := false; let mut prevCa2 := false
     let mut orMiss := 0.0; let mut orDisc := 0.0
-    let mut caMiss := 0.0; let mut caDisc := 0.0
-    let mut orLat := 0.0; let mut orTrk := 0.0; let mut orSync := 0.0
-    let mut caLat := 0.0; let mut caTrk := 0.0; let mut caSync := 0.0
-    let mut syncErrSqSum := 0.0
-    let mut measCount : Nat := 0
-    let capD := dep.capBlock.toFloat / dep.rate
-    let phiW := Float.exp (-dt / 300.0)
-    let sigW := Float.sqrt (1.0 - phiW * phiW)
+    let mut orLat := 0.0; let mut orTrk := 0.0
+    let mut prevPlay1 : Option (Nat × Float) := none
+    let mut prevPlay2 : Option (Nat × Float) := none
+    let mut prevSpd1 : Option Float := none
+    let mut prevSpd2 : Option Float := none
+    let mut caMissSamps : Float := 0.0; let mut caDiscCnt : Float := 0.0
+    let mut caRoughSum : Float := 0.0
+    let mut caLatSum : Float := 0.0; let mut caTrkSum : Float := 0.0
+    let mut caSyncSum : Float := 0.0; let mut syncErrSqSum : Float := 0.0
+    let mut measBlks : Nat := 0
     for i in [:warm + nBlocks] do
       let t := i.toFloat * dt
       -- Live Poisson regime switches every 100 blocks (0.5 s granularity)
@@ -442,10 +457,10 @@ def simulateCell (dep : EvalDep Float) (w : EvalWeights Float) (kn : EvalKnobs F
       let lr0 := clampLogRateK (r0s + curRc.hostWanderAmp * Float.tanh wand0)
       let lr1 := clampLogRateK (r1s + curRc.hostWanderAmp * Float.tanh wand1)
       let lr2 := clampLogRateK (r2s + curRc.hostWanderAmp * Float.tanh wand2)
-      clkOff1 := clkOff1 + (lr1 - lr0) * dt
-      clkOff2 := clkOff2 + (lr2 - lr0) * dt
-      let trueOff1 := clkOff1
-      let trueOff2 := clkOff2
+      rate0 := Float.exp lr0; rate1 := Float.exp lr1; rate2 := Float.exp lr2
+      clk0 := clk0 + rate0 * dt
+      clk1 := clk1 + rate1 * dt
+      clk2 := clk2 + rate2 * dt
       let jitTot := curRc.pktJitScale + curRc.ownJitScale + curRc.txJitScaleS + curRc.rxJitScaleR
       let pMac1 := curRc.macFailQuiet
       let pMac5 := pMac1 * pMac1 * pMac1 * pMac1 * pMac1
@@ -464,118 +479,170 @@ def simulateCell (dep : EvalDep Float) (w : EvalWeights Float) (kn : EvalKnobs F
         (1.0 - WorldScalar.fract (t / curRc.beaconPer + bph1))
       let bcn2 := curRc.beaconAmp * curRc.beaconPer *
         (1.0 - WorldScalar.fract (t / curRc.beaconPer + bph2))
-      if i % probeEvery == 0 then
-        let (jF1, st1) := stR.nextExp jitTot; stR := st1
-        let (jB1, st1) := stR.nextExp jitTot; stR := st1
-        let (jF2, st1) := stR.nextExp jitTot; stR := st1
-        let (jB2, st1) := stR.nextExp jitTot; stR := st1
-        let obsF1 := trueOff1 + fwd1 + qHS.q + qL1.q + qM1.q + bcn1 + jF1
-        let obsB1 := -trueOff1 + bwd1 + qH1.q + qL1.q + qM1.q + bcn1 + jB1
-        let obsF2 := trueOff2 + fwd2 + qHS.q + qL2.q + qM2.q + bcn2 + jF2
-        let obsB2 := -trueOff2 + bwd2 + qH2.q + qL2.q + qM2.q + bcn2 + jB2
-        if syncAge >= halfSyncBlks then
-          prvF1 := curF1; prvB1 := curB1; prvT1 := curT1
-          prvF2 := curF2; prvB2 := curB2; prvT2 := curT2
-          curF1 := obsF1; curB1 := obsB1; curT1 := t
-          curF2 := obsF2; curB2 := obsB2; curT2 := t
-          syncAge := 0
+      -- Helper: transmit outbound `sends` from `src` over `UnifiedWorld` links at true time `tSend`
+      let enqueueSends (tSend : Float) (src : Fin 3)
+          (sends : List (Fin 3 × AlgMsg (Fin 3) 2 Float × Option (Nat × Nat)))
+          (q : Array InFlightMsg) (rng : Rng) : Array InFlightMsg × Rng :=
+        Id.run do
+          let mut qOut := q
+          let mut rg := rng
+          for (dst, msg, sym?) in sends do
+            if src == dst then continue
+            let isLink1 := (src == 0 && dst == 1) || (src == 1 && dst == 0)
+            let isLink2 := (src == 0 && dst == 2) || (src == 2 && dst == 0)
+            let isFwd := src == 0
+            let qOutL := if isLink1 then qO1.q else if isLink2 then qO2.q else 0.5 * (qO1.q + qO2.q)
+            let (uD, rg1) := rg.nextUniform; rg := rg1
+            let (uM, rg1) := rg.nextUniform; rg := rg1
+            let dropped := qOutL > 0.0 || uD < curRc.dropProb || uM < pMac5
+            if !dropped then
+              let (pj, rg1) := rg.nextExp jitTot; rg := rg1
+              let (mE, rg1) := rg.nextExp curRc.macRetrySlot; rg := rg1
+              let macD := macRetryBackoffK pMac1 uM * mE
+              let baseD :=
+                if isLink1 then (if isFwd then fwd1 else bwd1)
+                else if isLink2 then (if isFwd then fwd2 else bwd2)
+                else curRc.baseRtt * 0.5
+              let qSrc := if src == 0 then qHS.q else if src == 1 then qH1.q else qH2.q
+              let qDst := if dst == 0 then qHS.q else if dst == 1 then qH1.q else qH2.q
+              let qLp := if isLink1 then qL1.q else if isLink2 then qL2.q else 0.0
+              let qHol := if isLink1 then qM1.q else if isLink2 then qM2.q else 0.0
+              let bcn := if isLink1 then bcn1 else if isLink2 then bcn2 else 0.0
+              let dTot := baseD + qSrc + qDst + qLp + qHol
+                + curRc.stormCoupS * qMS.q + curRc.chCoup * qC.q + bcn + pj + macD
+              qOut := qOut.push ⟨tSend + dTot, src, dst, msg, sym?⟩
+          (qOut, rg)
+      -- 1. Deliver all in-flight network messages arriving in `(t - dt, t]`
+      let mut stillInFlight : Array InFlightMsg := #[]
+      let mut newlySent : Array (Float × Fin 3 ×
+          List (Fin 3 × AlgMsg (Fin 3) 2 Float × Option (Nat × Nat))) := #[]
+      for m in inFlight do
+        if m.tArr ≤ t then
+          let dtBack := t - m.tArr
+          let readAt :=
+            if m.dst == 0 then clk0 - rate0 * dtBack
+            else if m.dst == 1 then clk1 - rate1 * dtBack
+            else clk2 - rate2 * dtBack
+          let mut brought : List Nat := []
+          if let some (g, s) := m.sym? then
+            if m.dst == 1 then
+              let (f1', fr) := fecRecordSymbol params.fecK cfg.capBlock fec1 g s
+              fec1 := f1'; brought := fr
+            else if m.dst == 2 then
+              let (f2', fr) := fecRecordSymbol params.fecK cfg.capBlock fec2 g s
+              fec2 := f2'; brought := fr
+          let ev : AlgEvent (Fin 3) 2 Float :=
+            ⟨readAt, .received m.src m.msg brought readAt⟩
+          if m.dst == 0 then
+            let (st', act) := stepHost cfg params 0 stH0 ev
+            stH0 := st'
+            if let some nt := act.timers.head? then tmr0 := some nt
+            if !act.sends.isEmpty then newlySent := newlySent.push (m.tArr, 0, act.sends)
+          else if m.dst == 1 then
+            let (st', act) := stepHost cfg params 1 stH1 ev
+            stH1 := st'
+            if let some nt := act.timers.head? then tmr1 := some nt
+            if !act.sends.isEmpty then newlySent := newlySent.push (m.tArr, 1, act.sends)
+          else
+            let (st', act) := stepHost cfg params 2 stH2 ev
+            stH2 := st'
+            if let some nt := act.timers.head? then tmr2 := some nt
+            if !act.sends.isEmpty then newlySent := newlySent.push (m.tArr, 2, act.sends)
         else
-          if obsF1 < curF1 then curF1 := obsF1; curT1 := t
-          if obsB1 < curB1 then curB1 := obsB1
-          if obsF2 < curF2 then curF2 := obsF2; curT2 := t
-          if obsB2 < curB2 then curB2 := obsB2
-          syncAge := syncAge + probeEvery
-        let oCur1 := 0.5 * (curF1 - curB1)
-        let oCur2 := 0.5 * (curF2 - curB2)
-        if prvF1 < 1e8 && curT1 > prvT1 + 0.5 then
-          let oPrv1 := 0.5 * (prvF1 - prvB1)
-          let sRaw := (oCur1 - oPrv1) / (curT1 - prvT1)
-          slpEst1 := if sRaw > 0.001 then 0.001 else if sRaw < -0.001 then -0.001 else sRaw
-        if prvF2 < 1e8 && curT2 > prvT2 + 0.5 then
-          let oPrv2 := 0.5 * (prvF2 - prvB2)
-          let sRaw := (oCur2 - oPrv2) / (curT2 - prvT2)
-          slpEst2 := if sRaw > 0.001 then 0.001 else if sRaw < -0.001 then -0.001 else sRaw
-        offEst1 := oCur1; refT1 := curT1
-        offEst2 := oCur2; refT2 := curT2
-      let liveOff1 := offEst1 + slpEst1 * (t - refT1)
-      let liveOff2 := offEst2 + slpEst2 * (t - refT2)
-      -- Device report residual error (median-filtered over devWin: O(q/sqrt(devWin) + std))
+          stillInFlight := stillInFlight.push m
+      inFlight := stillInFlight
+      for (ts, src, ss) in newlySent do
+        let (q', rg') := enqueueSends ts src ss inFlight stR
+        inFlight := q'; stR := rg'
+      -- 2. Fire due host timers (`tmr_h ≤ clk_h`) at exact true firing time `tFire`
+      if let some tr := tmr0 then
+        if tr ≤ clk0 then
+          let tFire := t - (clk0 - tr) / rate0
+          let (st', act) := stepHost cfg params 0 stH0 ⟨tr, .timer⟩
+          stH0 := st'; tmr0 := act.timers.head?
+          let (q', rg') := enqueueSends tFire 0 act.sends inFlight stR
+          inFlight := q'; stR := rg'
+      if let some tr := tmr1 then
+        if tr ≤ clk1 then
+          let tFire := t - (clk1 - tr) / rate1
+          let (st', act) := stepHost cfg params 1 stH1 ⟨tr, .timer⟩
+          stH1 := st'; tmr1 := act.timers.head?
+          let (q', rg') := enqueueSends tFire 1 act.sends inFlight stR
+          inFlight := q'; stR := rg'
+      if let some tr := tmr2 then
+        if tr ≤ clk2 then
+          let tFire := t - (clk2 - tr) / rate2
+          let (st', act) := stepHost cfg params 2 stH2 ⟨tr, .timer⟩
+          stH2 := st'; tmr2 := act.timers.head?
+          let (q', rg') := enqueueSends tFire 2 act.sends inFlight stR
+          inFlight := q'; stR := rg'
+      -- 3. Capture handover on sender (host 0)
+      let (zDev0, st1) := stR.nextNormal; stR := st1
+      let devNoise := curRc.devQuantStep * 0.5 + curRc.devRepStd
+      let capFrames : List (Nat × Float) :=
+        if qHS.q < dep.capBuffer.toFloat * capD then
+          (List.range dep.capBlock).map fun j => (i * dep.capBlock + j, curRc.targetLat)
+        else []
+      let capRep := clk0 - capD + devNoise * zDev0
+      let (st0', act0) := stepHost cfg params 0 stH0 ⟨clk0, .handed capFrames capRep⟩
+      stH0 := st0'
+      if let some nt := act0.timers.head? then tmr0 := some nt
+      let (q', rg') := enqueueSends t 0 act0.sends inFlight stR
+      inFlight := q'; stR := rg'
+      -- 4. Speaker playback callbacks on remote hosts 1 (r=0) and 2 (r=1)
       let (zDev1, st1) := stR.nextNormal; stR := st1
       let (zDev2, st1) := stR.nextNormal; stR := st1
-      let devSig := curRc.devQuantStep / Float.sqrt (max 1 kn.devWin).toFloat + curRc.devRepStd
-      let devErr1 := devSig * zDev1
-      let devErr2 := devSig * zDev2
       let (cb1, st1) := stR.nextExp curRc.devCbScaleR; stR := st1
       let (cb2, st1) := stR.nextExp curRc.devCbScaleR; stR := st1
-      let (pj1, st1) := stR.nextExp jitTot; stR := st1
-      let (pj2, st1) := stR.nextExp jitTot; stR := st1
-      let (uDrop1, st1) := stR.nextUniform; stR := st1
-      let (uDrop2, st1) := stR.nextUniform; stR := st1
-      let (uDrop1b, st1) := stR.nextUniform; stR := st1
-      let (uDrop2b, st1) := stR.nextUniform; stR := st1
-      let (uMac1, st1) := stR.nextUniform; stR := st1
-      let (uMac2, st1) := stR.nextUniform; stR := st1
-      let (macE1, st1) := stR.nextExp curRc.macRetrySlot; stR := st1
-      let (macE2, st1) := stR.nextExp curRc.macRetrySlot; stR := st1
-      let macD1 := macRetryBackoffK pMac1 uMac1 * macE1
-      let macD2 := macRetryBackoffK pMac1 uMac2 * macE2
-      let dNet1 := capD + dt + dep.speakerLead + fwd1 + qHS.q + qL1.q + qM1.q + qH1.q
-        + curRc.stormCoupS * qMS.q + curRc.chCoup * qC.q + bcn1 + pj1 + macD1
-      let dNet2 := capD + dt + dep.speakerLead + fwd2 + qHS.q + qL2.q + qM2.q + qH2.q
-        + curRc.stormCoupS * qMS.q + curRc.chCoup * qC.q + bcn2 + pj2 + macD2
-      let lost1a := qO1.q > 0.0 || uDrop1 < curRc.dropProb || uMac1 < pMac5
-      let lost2a := qO2.q > 0.0 || uDrop2 < curRc.dropProb || uMac2 < pMac5
-      let retxD := kn.retxRttMult * curRc.baseRtt + capD
-      let dEff1 := if qO1.q > 0.0 then
-          if uDrop1b < curRc.dropProb + pMac5 then 1e9 else dNet1 + qO1.q + retxD
-        else if lost1a then
-          if uDrop1b < curRc.dropProb + pMac5 then 1e9 else dNet1 + retxD
-        else dNet1
-      let dEff2 := if qO2.q > 0.0 then
-          if uDrop2b < curRc.dropProb + pMac5 then 1e9 else dNet2 + qO2.q + retxD
-        else if lost2a then
-          if uDrop2b < curRc.dropProb + pMac5 then 1e9 else dNet2 + retxD
-        else dNet2
-      let e1 := liveOff1 - trueOff1 + devErr1
-      let e2 := liveOff2 - trueOff2 + devErr2
-      let obsD1 := dEff1 + e1
-      let obsD2 := dEff2 + e2
-      let b1 := bucketOf obsD1
-      let b2 := bucketOf obsD2
-      if dEff1 < 1e8 then
-        if obsD1 < minD1 then minD1 := obsD1
-        let exc1 := obsD1 - minD1
-        if exc1 ≥ 0.0 && exc1 < 0.2 then jitSum1 := jitSum1 + exc1; jitCnt1 := jitCnt1 + 1
-      if dEff2 < 1e8 then
-        if obsD2 < minD2 then minD2 := obsD2
-        let exc2 := obsD2 - minD2
-        if exc2 ≥ 0.0 && exc2 < 0.2 then jitSum2 := jitSum2 + exc2; jitCnt2 := jitCnt2 + 1
-      curTot1 := curTot1 + 1
-      curTot2 := curTot2 + 1
-      if b1 ≤ gN then curH1 := curH1.set! b1 (curH1.getD b1 0 + 1)
-      if b2 ≤ gN then curH2 := curH2.set! b2 (curH2.getD b2 0 + 1)
-      ermAge := ermAge + 1
-      if ermAge >= ermRoundBlks || i == 400 || i == warm - 1 then
-        let comb1 := Array.ofFn (n := gN + 1) fun idx => curH1.getD idx.val 0 + prvH1.getD idx.val 0
-        let comb2 := Array.ofFn (n := gN + 1) fun idx => curH2.getD idx.val 0 + prvH2.getD idx.val 0
-        let rttObs1 := if curF1 + curB1 < 1e8 then curF1 + curB1 else 0.002
-        let rttObs2 := if curF2 + curB2 < 1e8 then curF2 + curB2 else 0.002
-        let jitObs1 := if jitCnt1 > 0 then jitSum1 / jitCnt1.toFloat else 0.0005
-        let jitObs2 := if jitCnt2 > 0 then jitSum2 / jitCnt2.toFloat else 0.0005
-        lHat1 := chooseBlindBayesErm curRc.targetLat rttObs1 jitObs1 comb1 (curTot1 + prvTot1)
-        lHat2 := chooseBlindBayesErm curRc.targetLat rttObs2 jitObs2 comb2 (curTot2 + prvTot2)
-        let lShared := if w.sync > w.latency then
-          (if lHat1 < lHat2 then lHat2 else lHat1) else lHat1
-        if w.sync > w.latency then lHat1 := lShared; lHat2 := lShared
-        if ermAge >= ermRoundBlks then
-          prvH1 := curH1; prvTot1 := curTot1; curH1 := zeroHist; curTot1 := 0
-          prvH2 := curH2; prvTot2 := curTot2; curH2 := zeroHist; curTot2 := 0
-          jitSum1 := 0.0; jitCnt1 := 0; jitSum2 := 0.0; jitCnt2 := 0
-          minD1 := 1e9; minD2 := 1e9
-          ermAge := 0
       let xrun1 := qH1.q + cb1 >= dep.speakerLead
       let xrun2 := qH2.q + cb2 >= dep.speakerLead
+      let outs := (List.range dep.outBlock).map fun j => i * dep.outBlock + j
+      let mut plays1 : List (Nat × Float) := []
+      if !xrun1 then
+        let rep1 := clk1 + dep.speakerLead + devNoise * zDev1
+        let (st1', act1) := stepHost cfg params 1 stH1 ⟨clk1, .asked ⟨0, by decide⟩ outs rep1⟩
+        stH1 := st1'
+        if let some nt := act1.timers.head? then tmr1 := some nt
+        plays1 := act1.plays
+      let mut plays2 : List (Nat × Float) := []
+      if !xrun2 then
+        let rep2 := clk2 + dep.speakerLead + devNoise * zDev2
+        let (st2', act2) := stepHost cfg params 2 stH2 ⟨clk2, .asked ⟨1, by decide⟩ outs rep2⟩
+        stH2 := st2'
+        if let some nt := act2.timers.head? then tmr2 := some nt
+        plays2 := act2.plays
+      -- 5. Score clairvoyant oracle AND exact `Objectives.lean` costs of `plays1, plays2`
       if i >= warm then
+        -- Oracle causal delivery check
+        let (pj1, st1) := stR.nextExp jitTot; stR := st1
+        let (pj2, st1) := stR.nextExp jitTot; stR := st1
+        let (uD1, st1) := stR.nextUniform; stR := st1
+        let (uD2, st1) := stR.nextUniform; stR := st1
+        let (uD1b, st1) := stR.nextUniform; stR := st1
+        let (uD2b, st1) := stR.nextUniform; stR := st1
+        let (uM1, st1) := stR.nextUniform; stR := st1
+        let (uM2, st1) := stR.nextUniform; stR := st1
+        let (mE1, st1) := stR.nextExp curRc.macRetrySlot; stR := st1
+        let (mE2, st1) := stR.nextExp curRc.macRetrySlot; stR := st1
+        let dNet1 := capD + dt + dep.speakerLead + fwd1 + qHS.q + qL1.q + qM1.q + qH1.q
+          + curRc.stormCoupS * qMS.q + curRc.chCoup * qC.q + bcn1 + pj1
+          + macRetryBackoffK pMac1 uM1 * mE1
+        let dNet2 := capD + dt + dep.speakerLead + fwd2 + qHS.q + qL2.q + qM2.q + qH2.q
+          + curRc.stormCoupS * qMS.q + curRc.chCoup * qC.q + bcn2 + pj2
+          + macRetryBackoffK pMac1 uM2 * mE2
+        let retxD := tkn.retxRttMult * curRc.baseRtt + capD
+        let lost1a := qO1.q > 0.0 || uD1 < curRc.dropProb || uM1 < pMac5
+        let lost2a := qO2.q > 0.0 || uD2 < curRc.dropProb || uM2 < pMac5
+        let dEff1 := if qO1.q > 0.0 then
+            if uD1b < curRc.dropProb + pMac5 then 1e9 else dNet1 + qO1.q + retxD
+          else if lost1a then
+            if uD1b < curRc.dropProb + pMac5 then 1e9 else dNet1 + retxD
+          else dNet1
+        let dEff2 := if qO2.q > 0.0 then
+            if uD2b < curRc.dropProb + pMac5 then 1e9 else dNet2 + qO2.q + retxD
+          else if lost2a then
+            if uD2b < curRc.dropProb + pMac5 then 1e9 else dNet2 + retxD
+          else dNet2
         let okOr1 := (!xrun1) && dEff1 ≤ Lstar
         let okOr2 := (!xrun2) && dEff2 ≤ Lstar
         orMiss := orMiss + ((if okOr1 then 0.0 else 1.0) + (if okOr2 then 0.0 else 1.0)) / 2.0
@@ -588,42 +655,100 @@ def simulateCell (dep : EvalDep Float) (w : EvalWeights Float) (kn : EvalKnobs F
           (Lstar - curRc.targetLat) * (Lstar - curRc.targetLat) else 0.0
         orTrk := orTrk + (orTrk1 + orTrk2) / 2.0
         prevOr1 := okOr1; prevOr2 := okOr2
-        let lCa1 := lHat1 - e1
-        let lCa2 := lHat2 - e2
-        let okCa1 := (!xrun1) && dEff1 ≤ lCa1 && lCa1 ≥ 0.0 && lCa1 ≤ kn.maxLat + Float.abs e1
-        let okCa2 := (!xrun2) && dEff2 ≤ lCa2 && lCa2 ≥ 0.0 && lCa2 ≤ kn.maxLat + Float.abs e2
-        caMiss := caMiss + ((if okCa1 then 0.0 else 1.0) + (if okCa2 then 0.0 else 1.0)) / 2.0
-        caDisc := caDisc + ((if prevCa1 && !okCa1 then 1.0 else 0.0)
-          + (if prevCa2 && !okCa2 then 1.0 else 0.0)) / 2.0
-        caLat := caLat + ((if okCa1 then lCa1 else 0.0) + (if okCa2 then lCa2 else 0.0)) / 2.0
-        let caTrk1 := if okCa1 then
-          (lCa1 - curRc.targetLat) * (lCa1 - curRc.targetLat) else 0.0
-        let caTrk2 := if okCa2 then
-          (lCa2 - curRc.targetLat) * (lCa2 - curRc.targetLat) else 0.0
-        caTrk := caTrk + (caTrk1 + caTrk2) / 2.0
-        if okCa1 && okCa2 then
-          caSync := caSync + 0.25 * (lCa1 - lCa2) * (lCa1 - lCa2)
+        -- Score EXACT `UnifiedAlgKernel` outputs `plays1` and `plays2` via `Objectives.lean`
+        let scoreBlock (plays : List (Nat × Float)) (prevP : Option (Nat × Float))
+            (prevSpd : Option Float) :
+            Option (Nat × Float) × Option Float × Float × Float × Float × Option Float :=
+          Id.run do
+            let mut pp := prevP
+            let mut ps := prevSpd
+            let mut miss : Float := 0.0
+            let mut disc : Float := 0.0
+            let mut rough : Float := 0.0
+            let mut midLat : Option Float := none
+            let midK := i * dep.outBlock + dep.outBlock / 2
+            let mut rem := plays
+            for k in outs do
+              match rem with
+              | (kp, y) :: rest =>
+                  if kp == k then
+                    rem := rest
+                    if k == midK then
+                      let tOutK := t + dep.speakerLead + (k - i * dep.outBlock).toFloat / dep.rate
+                      let tCapY := y / dep.rate
+                      midLat := some (tOutK - tCapY)
+                    match pp with
+                    | some (kLast, xLast) =>
+                        let gap := k - kLast - 1
+                        let dy := y - xLast
+                        if gap == 0 && 0.0 < dy && dy < 2.0 then
+                          let spd := dy
+                          if let some sOld := ps then
+                            rough := rough + (spd - sOld) * (spd - sOld) * dep.rate
+                          ps := some spd
+                        else
+                          disc := disc + 1.0
+                          let skipF := Float.floor (dy - 1.0) - gap.toFloat
+                          let dupF := Float.floor (1.0 - dy)
+                          if skipF > 0.0 then miss := miss + skipF
+                          if dupF > 0.0 then miss := miss + dupF
+                          ps := none
+                    | none => ps := none
+                    pp := some (k, y)
+                  else
+                    miss := miss + 1.0
+                    if let some (kLast, _) := pp then
+                      if kLast + 1 == k then disc := disc + 1.0
+                    ps := none
+              | [] =>
+                  miss := miss + 1.0
+                  if let some (kLast, _) := pp then
+                    if kLast + 1 == k then disc := disc + 1.0
+                  ps := none
+            (pp, ps, miss, disc, rough, midLat)
+        let (pp1, ps1, m1, d1, rg1, lat1?) := scoreBlock plays1 prevPlay1 prevSpd1
+        let (pp2, ps2, m2, d2, rg2, lat2?) := scoreBlock plays2 prevPlay2 prevSpd2
+        prevPlay1 := pp1; prevSpd1 := ps1
+        prevPlay2 := pp2; prevSpd2 := ps2
+        caMissSamps := caMissSamps + 0.5 * (m1 + m2)
+        caDiscCnt := caDiscCnt + 0.5 * (d1 + d2)
+        caRoughSum := caRoughSum + 0.5 * (rg1 + rg2)
+        let l1 := lat1?.getD 0.0
+        let l2 := lat2?.getD 0.0
+        caLatSum := caLatSum + 0.5 * (l1 + l2)
+        let trk1 := match lat1? with
+          | some l => (l - curRc.targetLat) * (l - curRc.targetLat) | none => 0.0
+        let trk2 := match lat2? with
+          | some l => (l - curRc.targetLat) * (l - curRc.targetLat) | none => 0.0
+        caTrkSum := caTrkSum + 0.5 * (trk1 + trk2)
+        match lat1?, lat2? with
+        | some a, some b => caSyncSum := caSyncSum + 0.25 * (a - b) * (a - b)
+        | _, _ => pure ()
+        let estOff1 := offsetFromSender cfg 1 stH1 clk1
+        let estOff2 := offsetFromSender cfg 2 stH2 clk2
+        let e1 := estOff1 - (clk1 - clk0)
+        let e2 := estOff2 - (clk2 - clk0)
         syncErrSqSum := syncErrSqSum + 0.5 * (e1 * e1 + e2 * e2)
-        prevCa1 := okCa1; prevCa2 := okCa2
-        measCount := measCount + 1
-    let nF := (max 1 measCount).toFloat
+        measBlks := measBlks + 1
+    let nF := (max 1 measBlks).toFloat
+    let dur := nF * dt
     let rOut := dep.rate
     let e2k := Float.exp (2.0 * maxClockLogRateK)
     let em2k := Float.exp (-2.0 * maxClockLogRateK)
     let stepSpan := (1.0 + kn.speedBound) * e2k - (1.0 - kn.speedBound) * em2k
     let jCap := stepSpan * stepSpan * rOut
-    let orDiscRate := orDisc / (nF * dt)
-    let caDiscRate := caDisc / (nF * dt)
+    let orDiscRate := orDisc / dur
     let orC : CostVec Float :=
-      { sync := orSync / nF, latency := orLat / nF, tracking := orTrk / nF
+      { sync := 0.0, latency := orLat / nF, tracking := orTrk / nF
         roughness := jCap * orDiscRate, missed := rOut * (orMiss / nF)
         discontinuities := orDiscRate }
     let caC : CostVec Float :=
-      { sync := caSync / nF, latency := caLat / nF, tracking := caTrk / nF
-        roughness := jCap * caDiscRate + 0.1, missed := rOut * (caMiss / nF)
-        discontinuities := caDiscRate }
+      { sync := caSyncSum / nF, latency := caLatSum / nF, tracking := caTrkSum / nF
+        roughness := caRoughSum / dur, missed := caMissSamps / dur
+        discontinuities := caDiscCnt / dur }
     ({ oracle := orC, candidate := caC
-       candSyncRms := Float.sqrt (syncErrSqSum / nF), candLevel := lHat1 }, stR)
+       candSyncRms := Float.sqrt (syncErrSqSum / nF)
+       candLevel := assocGet stH0.levels ⟨0, by decide⟩ 0.0 }, stR)
 
 /-! ## Formatting & Reporting Helpers -/
 
@@ -643,12 +768,18 @@ def fmtF (x : Float) (dec : Nat := 3) : String :=
     (if neg then "-" else "") ++ toString ip ++ (if dec > 0 then "." ++ pad ++ fpStr else "")
 
 def runWeightProfile (label : String) (dep : EvalDep Float) (w : EvalWeights Float)
-    (kn : EvalKnobs Float) : IO Unit := do
+    (tkn : TightKnobs Float) : IO Unit := do
+  let cfg : AlgConfig (Fin 3) 2 Float :=
+    { rate := dep.rate, sender := 0, host := fun r => if r.val == 0 then 1 else 2
+      device := fun r => r, messages := 2000, frames := 500000
+      devBlockSize := fun _ => dep.outBlock, capBuffer := dep.capBuffer
+      speakerLead := fun _ => dep.speakerLead }
+  let kn := tkn.toEvalKnobs (deriveParams cfg dep.lookahead w tkn).tick
   let sil := silenceCost dep w
   IO.println s!"\n=== Weight Profile: {label} (Silence = {fmtF sil 1}) ==="
   IO.println "  Macro-cell sweep (U_stat=renewal, U_blind=U_stat+ERM/switch regret):"
   IO.println ("  wn   | L*(ms) | eSync(ms) |  F_cert  |  U_stat  | U_s/F  |" ++
-    " U_blind  | Sim_Or   | Sim_Blind | 2Ub/Sil")
+    " U_blind  | Sim_Or   | Sim_Exact | 2Ub/Sil")
   let cells : List Float := [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
   let mut rng : Rng := ⟨42⟩
   for wn in cells do
@@ -661,7 +792,7 @@ def runWeightProfile (label : String) (dep : EvalDep Float) (w : EvalWeights Flo
     let uBlind := uBlindVec.weightedSum w
     let fVal := fVec.weightedSum w
     let eSync := syncRmsUpper kn rcHi
-    let (sim, rng1) := simulateCell dep w kn rcMed 8000 rng
+    let (sim, rng1) := simulateCell dep w tkn rcMed 2400 rng
     rng := rng1
     let sOr := sim.oracle.weightedSum w
     let sCa := sim.candidate.weightedSum w
@@ -687,12 +818,12 @@ def runWeightProfile (label : String) (dep : EvalDep Float) (w : EvalWeights Flo
   let uStatMean := uStatSum.scale (1.0 / nAn.toFloat)
   let uBlindMean := uBlindSum.scale (1.0 / nAn.toFloat)
   let fMean := fSum.scale (1.0 / nAn.toFloat)
-  let nSim := 60
+  let nSim := 12
   let mut sOrSum := CostVec.zero (K := Float)
   let mut sCaSum := CostVec.zero (K := Float)
   for _ in List.range nSim do
     let (rc, rng1) := sampleRegimeCell rng none false
-    let (sim, rng2) := simulateCell dep w kn rc 4000 rng1
+    let (sim, rng2) := simulateCell dep w tkn rc 2000 rng1
     rng := rng2
     sOrSum := sOrSum.add sim.oracle
     sCaSum := sCaSum.add sim.candidate
@@ -714,42 +845,59 @@ def runWeightProfile (label : String) (dep : EvalDep Float) (w : EvalWeights Flo
   IO.println s!"  --- Full-Prior Unconditional Expectation (N_an={nAn}, N_sim={nSim}) ---"
   let totA := s!"  Total: F_cert={fmtF fTot 2} | U_stat={fmtF uSTot 2} ({fmtF (uSTot/fDen) 2}x F)"
   let totB := s!" | U_blind={fmtF uBTot 2} ({fmtF (uBTot/fDen) 2}x F)"
-  let totC := s!" | Sim_Or={fmtF oTot 2} | Sim_Blind={fmtF cTot 2}" ++
+  let totC := s!" | Sim_Or={fmtF oTot 2} | Sim_Exact={fmtF cTot 2}" ++
     s!" | 2Ub/Sil={fmtF (2.0 * uBTot / sil) 5}"
   IO.println (totA ++ totB ++ totC)
   IO.println (fmtObj "U_stat " uStatMean)
   IO.println (fmtObj "U_blind" uBlindMean)
   IO.println (fmtObj "F_cert " fMean)
-  IO.println (fmtObj "Sim_Bld" sCaMean)
+  IO.println (fmtObj "Sim_Ext" sCaMean)
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
   -- Standard 3-host, 2-remote-speaker networked deployment (48 kHz, 5 ms blocks, 500 ms buffer)
   let dep : EvalDep Float :=
     { numHosts := 3, numSpeakers := 2, rate := 48000.0
       capBlock := 240, outBlock := 240, capBuffer := 100
       speakerLead := 0.015, lookahead := 2 }
-  -- Sane, Rust-portable knobs (NOT 7.6 s maxLat / 160 s adaptTime!)
-  let kn : EvalKnobs Float :=
-    { maxLat := 2.0, syncWin := 15.0, syncTick := 0.05, syncUpdatePeriod := 1.0
-      devWin := 400, ermWindowDur := 20.0, latGrid := 100
-      retxRttMult := 2.5, speedBound := 1.0 / 1200.0 }
+  -- Sane, Rust-portable knobs passed identically to `UnifiedAlgKernel` & `UnifiedBoundKernel`
+  let tkn : TightKnobs Float :=
+    { maxLat := 2.0, syncWin := 15.0, syncUpdatePeriod := 1.0, maxReplyLag := 0.5
+      ctrlMsgsCap := 22, devWinHalf := 40, devClampTol := 0.025
+      ermRoundDur := 10.0, ermWindow := 2, latGrid := 100
+      bayesMargin := 0.35, bayesShrink := 0.9, bayesRttWeight := 0.55
+      bayesMinZ := -2.5, bayesMaxZ := 3.5, jitCap := 0.2, rttFloor := 5e-5
+      fecK := 8, fecHighNacks := 4, fecLowNackInv := 100
+      retxCooldown := 0.1, retxPace := 0.02, retxRttMult := 2.5
+      delayPad := 0.002, lqrClampDur := 0.05, speedBound := 1.0 / 1200.0 }
+  if args.contains "--diag" then
+    let w : EvalWeights Float := ⟨1.0, 1.0, 1.0, 1.0, 1.0, 1.0⟩
+    let mut rng : Rng := ⟨42⟩
+    for wn in ([-1.5, -1.0, -0.5, 0.0, 0.5, 1.0] : List Float) do
+      let rc := medianRegimeCell wn wn wn wn wn 0.0
+      let (sim, rng1) := simulateCell dep w tkn rc 2000 rng
+      rng := rng1
+      let c := sim.candidate
+      IO.println (s!"wn={fmtF wn 1} miss={fmtF c.missed 1} lat={fmtF c.latency 3} " ++
+        s!"sync={fmtF c.sync 6} disc={fmtF c.discontinuities 2} rough={fmtF c.roughness 1} " ++
+        s!"syncRms={fmtF (sim.candSyncRms * 1000.0) 3}ms lvl={fmtF (sim.candLevel * 1000.0) 1}ms")
+    return
   IO.println "================================================================================="
-  IO.println "Unisono UnifiedWorld Canonical Lean Evaluator & Discrete-Event Simulator"
+  IO.println "Unisono UnifiedWorld Canonical Lean Evaluator & EXACT UnifiedAlgKernel Simulator"
   let depStr := s!"Deployment: H={dep.numHosts}, R={dep.numSpeakers} remote, " ++
     s!"rate={fmtF dep.rate 0} Hz, block={dep.outBlock} (5ms), " ++
     s!"lead={fmtF (dep.speakerLead * 1000.0) 1}ms"
-  let knStr := s!"Knobs: maxLat={fmtF kn.maxLat 2}s, syncWin={fmtF kn.syncWin 1}s, " ++
-    s!"tick={fmtF (kn.syncTick * 1000.0) 0}ms, upd={fmtF kn.syncUpdatePeriod 1}s, " ++
-    s!"u={fmtF (kn.speedBound * 10000.0) 2}e-4"
+  let knStr := s!"Knobs: maxLat={fmtF tkn.maxLat 2}s, syncWin={fmtF tkn.syncWin 1}s, " ++
+    s!"ctrlCap={tkn.ctrlMsgsCap}/s, upd={fmtF tkn.syncUpdatePeriod 1}s, " ++
+    s!"u={fmtF (tkn.speedBound * 10000.0) 2}e-4"
   IO.println depStr
   IO.println knStr
   IO.println "================================================================================="
   -- Sweep 4 physically distinct parametric weight profiles (NEVER hardcoded to one weight vector)
   runWeightProfile "Unit (1, 1, 1, 1, 1, 1)" dep
-    ⟨1.0, 1.0, 1.0, 1.0, 1.0, 1.0⟩ kn
+    ⟨1.0, 1.0, 1.0, 1.0, 1.0, 1.0⟩ tkn
   runWeightProfile "Multi-room Hi-Fi Sync (c.sync = 5e7 -> 1ms RMS ~= 0.1% audio drop)" dep
-    ⟨5.0e7, 10.0, 100.0, 1.0, 1.0, 1.0⟩ kn
+    ⟨5.0e7, 10.0, 100.0, 1.0, 1.0, 1.0⟩ tkn
   runWeightProfile "Low-Latency Live (c.latency = 2000, c.sync = 1e7)" dep
-    ⟨1.0e7, 2000.0, 100.0, 1.0, 1.0, 1.0⟩ kn
+    ⟨1.0e7, 2000.0, 100.0, 1.0, 1.0, 1.0⟩ tkn
   runWeightProfile "Lip-Sync Tracking (c.tracking = 5e4, c.sync = 1e7)" dep
-    ⟨1.0e7, 10.0, 5.0e4, 1.0, 1.0, 1.0⟩ kn
+    ⟨1.0e7, 10.0, 5.0e4, 1.0, 1.0, 1.0⟩ tkn

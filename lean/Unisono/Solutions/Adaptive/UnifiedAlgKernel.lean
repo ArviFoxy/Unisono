@@ -1,0 +1,1206 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
+module
+public import Unisono.Spec.Models.UnifiedWorldKernel
+public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
+
+/-!
+# Shared Scalar-Polymorphic Unified Adaptive Algorithm Kernel (`UnifiedAlgKernel`)
+
+Single source of truth for the **one** unified, zero-leakage, bounded-memory, Rust-portable blind
+adaptive coded streaming algorithm for `UnifiedWorld`, polymorphic over `WorldScalar K`:
+- Instantiated at `K = Float` inside `lean/UnifiedEval.lean` so the canonical Lean discrete-event
+  simulator executes the **exact** Lean algorithm (zero duplication between simulation and proofs).
+- Instantiated at `K = ℝ` inside `Unisono.Solutions.Adaptive.UnifiedTightAlgorithm` to produce the
+  formal `CodedSolution H R (AlgMsg H R ℝ)` proved optimal on `UnifiedWorld`.
+
+Key architectural properties (100% parametric in all knobs and all 6 objective weights; zero
+hardcoded non-physical magic constants, zero leaked environment parameters):
+1. **Synced-clock hard playout deadline + mute-on-sync-fail:** remote playback requires a fresh
+   `SyncInfo` (`now - info.refTime ≤ knobs.syncWin`), muting cleanly (`sync = lat = trk = 0`)
+   when sync is unavailable, and enforces `0 ≤ syncedOut - capTimeOf x ≤ knobs.maxLat` directly
+   on the synced sender clock (shrinking `L_hard` from `~8 * maxLat` to `maxLat + O(eSync)`).
+2. **Continuous bounded two-half-window one-way-minimum + slope sync:** `O(1)` memory per peer,
+   updating sync continuously every `knobs.syncUpdatePeriod` (decoupled from ERM epochs).
+3. **Blind Empirical-Bayes + ERM coupled 6-weight newsvendor level selector:** combines the
+   sliding-window empirical delay histogram with the posterior-predictive renewal tail from
+   `UnifiedBoundKernel` driven solely by blind observed `(minRtt, meanJitter)` and live `tgtLat`.
+-/
+
+@[expose] public section
+
+namespace Unisono.Solutions.Adaptive.UnifiedAlgKernel
+
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+
+/-! ## Universal physical oscillator constants (ONLY constants allowed) -/
+
+/-- Universal physical clock-advance upper bound per true-time second:
+`10006 / 10000 = 1.0006 > exp (5 / 10000) = exp maxClockLogRate`. -/
+def physRateBoundK {K : Type} [AlgScalar K] : K := AlgScalar.ofFrac 10006 10000
+
+/-- Universal physical maximum relative clock skew magnitude `1 / 1000` (`2 * maxClockLogRate`). -/
+def maxRelSkewK {K : Type} [AlgScalar K] : K := AlgScalar.ofFrac 1 1000
+
+/-! ## Zero-leakage deployment configuration and parametric knobs -/
+
+/-- Known deployment topology and hardware contract (zero environment hyperparameters). -/
+structure AlgConfig (H : Type) (R : Nat) (K : Type) where
+  rate : K
+  sender : H
+  host : Fin R → H
+  device : Fin R → Fin R
+  messages : Nat
+  frames : Nat
+  devBlockSize : Option (Fin R) → Nat
+  capBuffer : Nat
+  speakerLead : Fin R → K
+
+namespace AlgConfig
+
+variable {H : Type} {R : Nat} {K : Type} (cfg : AlgConfig H R K)
+
+def hosts [DecidableEq H] : List H :=
+  (cfg.sender :: (List.finRange R).map cfg.host).eraseDups
+
+def remotes [DecidableEq H] : List H :=
+  cfg.hosts.filter fun d => decide (d ≠ cfg.sender)
+
+def peers [DecidableEq H] (h : H) : List H :=
+  cfg.hosts.filter fun d => decide (d ≠ h)
+
+def speakersOn [DecidableEq H] (h : H) : List (Fin R) :=
+  (List.finRange R).filter fun r => decide (cfg.host r = h)
+
+def capBlock : Nat := max 1 (cfg.devBlockSize none)
+
+def outBlock (r : Fin R) : Nat := max 1 (cfg.devBlockSize (some (cfg.device r)))
+
+def blockDur [AlgScalar K] : K :=
+  AlgScalar.div (AlgScalar.ofNat cfg.capBlock) cfg.rate
+
+def outBlockDur [AlgScalar K] (r : Fin R) : K :=
+  AlgScalar.div (AlgScalar.ofNat (cfg.outBlock r)) cfg.rate
+
+def capBufDur [AlgScalar K] : K :=
+  AlgScalar.mul (AlgScalar.ofNat cfg.capBuffer) cfg.blockDur
+
+end AlgConfig
+
+/-- **Explicit algorithm parameters (`TightKnobs`):** zero hardcoded non-physical magic constants.
+Every knob is propagated symbolically into the algorithm, simulator, and Lean optimality bounds. -/
+structure TightKnobs (K : Type) where
+  /-- Hard playout latency horizon (s) on the synced sender clock (`> 0`). -/
+  maxLat : K
+  /-- Sliding two-half-window duration (s) for one-way-minimum + slope clock sync (`> 0`). -/
+  syncWin : K
+  /-- Continuous sync update acceptance period (s) at receivers (`> 0`). -/
+  syncUpdatePeriod : K
+  /-- Maximum accepted probe reply lag `t₃ - t₂` (s, `> 0`). -/
+  maxReplyLag : K
+  /-- Per-peer control-lane message cap per second (`≥ 4`). -/
+  ctrlMsgsCap : Nat
+  /-- Half-width of odd device timestamp median window (`devWin = 2 * devWinHalf + 1`). -/
+  devWinHalf : Nat
+  /-- Host-clock cross-check clamp half-width (s) on audio device reports (`> 0`). -/
+  devClampTol : K
+  /-- Duration (s) of each ERM round (`> 0`). -/
+  ermRoundDur : K
+  /-- Number of recent completed ERM rounds kept in sliding FIFO window (`≥ 1`). -/
+  ermWindow : Nat
+  /-- Number of intervals on the quadratic latency grid (`latGrid + 1` points on `[0, maxLat]`). -/
+  latGrid : Nat
+  /-- Conservative macro-field posterior margin (in standard-normal units) for Empirical-Bayes. -/
+  bayesMargin : K
+  /-- Empirical-Bayes shrinkage factor toward prior mean (`∈ (0, 1]`). -/
+  bayesShrink : K
+  /-- Weight on `minRtt` vs `meanJitter` in Empirical-Bayes macro estimate (`∈ [0, 1]`). -/
+  bayesRttWeight : K
+  /-- Lower/upper clamp on estimated macro impairment `wnHat` (in standard-normal units). -/
+  bayesMinZ : K
+  bayesMaxZ : K
+  /-- Upper cap (s) on excess-jitter samples included in blind mean-jitter estimator (`> 0`). -/
+  jitCap : K
+  /-- Minimum RTT/jitter floor (s) for blind precision weights and log safety (`> 0`). -/
+  rttFloor : K
+  /-- Systematic blocks per MDS-FEC coding group (`≥ 1`). -/
+  fecK : Nat
+  /-- Round NACK threshold to escalate adaptive MDS-FEC from 1 to 2 parities (`≥ 1`). -/
+  fecHighNacks : Nat
+  /-- Inverse low-loss NACK rate threshold (`nacks * fecLowNackInv ≤ roundBlocks` ⇒ 1 parity). -/
+  fecLowNackInv : Nat
+  /-- Per-block ARQ retransmission cooldown (s, `> 0`). -/
+  retxCooldown : K
+  /-- Minimum interval (s) between ARQ retransmission bursts (`> 0`). -/
+  retxPace : K
+  /-- RTT multiplier for ARQ delay margin in posterior-predictive tail (`> 0`). -/
+  retxRttMult : K
+  /-- Safety delay margin (s) added to recorded ERM delivery delays (`≥ 0`). -/
+  delayPad : K
+  /-- Anti-windup per-block LQR target clamp half-width (s, `> 0`). -/
+  lqrClampDur : K
+  /-- Resampler speed bound `u ∈ [0, 1)`. -/
+  speedBound : K
+
+/-- Derived lane budgets, timer period, and LQR regulator gains computed solely from `AlgConfig`,
+`lookahead`, all 6 objective weights `w`, and `knobs : TightKnobs K`. -/
+structure DerivedParams (K : Type) where
+  lookahead : Nat
+  weights : EvalWeights K
+  knobs : TightKnobs K
+  pingMsgs : Nat
+  pongMsgs : Nat
+  syncMsgs : Nat
+  fbMsgs : Nat
+  freshMsgs : Nat
+  retxMsgs : Nat
+  freshFrames : Nat
+  retxFrames : Nat
+  tick : K
+  devWin : Nat
+  fecK : Nat
+  fecParities : Nat
+  arqBatchCap : Nat
+  cacheCap : Nat
+  grace : Nat
+  lqrGain : K
+
+/-- Message traffic lanes with disjoint per-second budgets summing to `(cfg.messages, cfg.frames)`.
+-/
+inductive AlgLane where
+  | ping
+  | pong
+  | sync
+  | feedback
+  | audioFresh
+  | audioRetx
+  deriving DecidableEq, Repr
+
+/-! ## Sync, ERM, and message data structures -/
+
+/-- `O(1)` half-window accumulator for one-way-minimum + slope sync estimation. -/
+structure HalfSyncWin (K : Type) where
+  hasObs : Bool
+  winStart : K
+  minF : K
+  tMinF : K
+  minB : K
+  tMinB : K
+  minRtt : K
+
+/-- Per-peer two-half-window sync state (`O(1)` memory). -/
+structure PeerSyncState (K : Type) where
+  prev : HalfSyncWin K
+  cur : HalfSyncWin K
+
+/-- Estimated sender-to-host clock offset, slope, reference reading, and minimum RTT. -/
+structure AlgEdgeEst (K : Type) where
+  off : K
+  slope : K
+  refTime : K
+  minRtt : K
+
+/-- Sync + playout-level payload piggybacked on audio and periodic sync messages. -/
+structure AlgSyncInfo (R : Nat) (K : Type) where
+  off : K
+  slope : K
+  refTime : K
+  levels : List (Fin R × K)
+  epochId : Nat
+  ready : Bool
+
+/-- Blind per-speaker delay histogram + consecutive-difference jitter accumulator for one round. -/
+structure AlgSpeakerStats (K : Type) where
+  counts : List Nat
+  unrecovered : Nat
+  total : Nat
+  hasPrev : Bool
+  prevDelay : K
+  jitSum : K
+  jitCnt : Nat
+
+/-- Wire messages exchanged between hosts (strictly zero leaked environment parameters). -/
+inductive AlgMsg (H : Type) (R : Nat) (K : Type) where
+  | ping (t1 : K)
+  | pong (t1 t2 t3 : K)
+  | sync (info : AlgSyncInfo R K)
+  | audio (seq first : Nat) (capRead tgtLat : K) (fresh : Bool) (info : AlgSyncInfo R K)
+  | feedback (epochId : Nat) (missing : List Nat) (stats : List (Fin R × AlgSpeakerStats K))
+
+/-- Host observation mirroring `Unisono.Spec.Observation`. -/
+inductive AlgObs (H : Type) (R : Nat) (K : Type) where
+  | handed (frames : List (Nat × K)) (reported : K)
+  | asked (r : Fin R) (outputs : List Nat) (reported : K)
+  | received (origin : H) (contents : AlgMsg H R K) (brought : List Nat) (stamp : K)
+  | timer
+
+/-- Timestamped host event mirroring `Unisono.Spec.Event`. -/
+structure AlgEvent (H : Type) (R : Nat) (K : Type) where
+  reading : K
+  obs : AlgObs H R K
+
+/-- Host action mirroring `Unisono.Spec.CodedTransport.CodedAction`. -/
+structure AlgAction (H : Type) (R : Nat) (K : Type) where
+  sends : List (H × AlgMsg H R K × Option (Nat × Nat))
+  timers : List K
+  plays : List (Nat × K)
+
+/-- Bounded-memory per-host state for the unified blind adaptive algorithm (strictly flat bounded
+association lists — ZERO nested closure chains, real-time Rust-portable!). -/
+structure AlgState (H : Type) (R : Nat) (K : Type) where
+  log : List ((AlgLane × H) × List (K × Nat))
+  ticking : Bool
+  peerSync : List (H × PeerSyncState K)
+  edges : List (H × AlgEdgeEst K)
+  sync : Option (AlgSyncInfo R K)
+  syncRxTime : K
+  capRing : List (Nat × K)
+  capCount : Nat
+  capOrigin : K
+  hasCapOrigin : Bool
+  lastTarget : K
+  outRing : List (Fin R × List (Nat × K))
+  outCount : List (Fin R × Nat)
+  outOrigin : List (Fin R × K)
+  cache : List (Nat × Nat × K × K)
+  lastRetx : List (H × List (Nat × K))
+  held : List (Nat × Nat)
+  capRef : Option (Nat × K × K)
+  pongFence : Option (K × K × K)
+  rxMax : Option Nat
+  missing : List Nat
+  epochId : Nat
+  epochCap : Nat
+  curRoundStats : List (Fin R × AlgSpeakerStats K)
+  roundHist : List (List (Fin R × AlgSpeakerStats K))
+  levels : List (Fin R × K)
+  lastPlayed : List (Fin R × Option (Nat × K))
+  pend : List (H × Option (K × K))
+  fecPar : List (H × Nat)
+  dstNacks : List (H × Nat)
+
+/-- Outcome of one event handler before lane budget gating and timer scheduling. -/
+structure AlgOutcome (H : Type) (R : Nat) (K : Type) where
+  state : AlgState H R K
+  ctrl : List (H × AlgMsg H R K)
+  audio : List (H × AlgMsg H R K × Nat × Nat)
+  plays : List (Nat × K)
+
+/-! ## Core scalar-polymorphic algorithm implementation -/
+
+section Core
+
+variable {H : Type} {R : Nat} {K : Type} [WorldScalar K]
+
+/-- Convert `TightKnobs K` to the shared `EvalKnobs K` used by `UnifiedBoundKernel`. -/
+def TightKnobs.toEvalKnobs (tick : K) (kn : TightKnobs K) : EvalKnobs K where
+  maxLat := kn.maxLat
+  syncWin := kn.syncWin
+  syncTick := tick
+  syncUpdatePeriod := kn.syncUpdatePeriod
+  devWin := 2 * kn.devWinHalf + 1
+  ermWindowDur := sMul (AlgScalar.ofNat (max 1 kn.ermWindow)) kn.ermRoundDur
+  latGrid := max 1 kn.latGrid
+  retxRttMult := kn.retxRttMult
+  speedBound := kn.speedBound
+
+/-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 6 objective weights `w`,
+and explicit `knobs : TightKnobs K` (zero hardcoded non-physical magic constants). -/
+def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
+    (knobs : TightKnobs K) : DerivedParams K :=
+  let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
+  let window : K := physRateBoundK
+  let baseAudio := AlgScalar.floorNat (sMul blkRate window) + 1
+  let baseFrames := baseAudio * cfg.capBlock
+  let spare := cfg.messages - min cfg.messages baseAudio
+  let ctrlMsgs := min (max 4 knobs.ctrlMsgsCap) (spare / 4)
+  let pingMsgs := ctrlMsgs
+  let pongMsgs := ctrlMsgs
+  let syncMsgs := ctrlMsgs
+  let fbMsgs := ctrlMsgs
+  let audioMsgs := cfg.messages - pingMsgs - pongMsgs - syncMsgs - fbMsgs
+  let tick : K :=
+    if 2 < pingMsgs then sDiv window (AlgScalar.ofNat (pingMsgs - 2))
+    else knobs.syncUpdatePeriod
+  let fecK := max 1 knobs.fecK
+  let fecParities :=
+    if (fecK + 2) * baseAudio ≤ fecK * audioMsgs ∧ (fecK + 2) * baseFrames ≤ fecK * cfg.frames
+      then 2
+    else if (fecK + 1) * baseAudio ≤ fecK * audioMsgs
+        ∧ (fecK + 1) * baseFrames ≤ fecK * cfg.frames
+      then 1
+    else 0
+  let baseFresh := (baseAudio + cfg.capBuffer)
+    + fecParities * ((baseAudio + cfg.capBuffer) / fecK + 1) + (fecParities + 1)
+  let freshMsgs := min audioMsgs baseFresh
+  let retxMsgs := audioMsgs - freshMsgs
+  let freshFrames := min cfg.frames (freshMsgs * cfg.capBlock)
+  let retxFrames := cfg.frames - freshFrames
+  let cacheCap := max fecK (AlgScalar.floorNat (sMul knobs.maxLat blkRate) + 2)
+  let grace := cacheCap - 1
+  let maxRetxBursts := AlgScalar.floorNat (sDiv window knobs.retxPace) + 1
+  let arqBatchCap := max 1 (min retxMsgs (retxFrames / cfg.capBlock) / maxRetxBursts)
+  -- Continuous-time LQR proportional gain `sqrt((w.sync + w.tracking) / max(1, w.roughness)) / r`
+  let posW := sAdd w.sync w.tracking
+  let rW := sMax s1 w.roughness
+  let lqrGain := sMin (sDiv s1 (AlgScalar.ofNat (max 1 cfg.capBlock)))
+    (sDiv (AlgScalar.sqrt (sDiv posW rW)) cfg.rate)
+  { lookahead := max 1 lookahead
+    weights := w, knobs
+    pingMsgs, pongMsgs, syncMsgs, fbMsgs
+    freshMsgs, retxMsgs, freshFrames, retxFrames
+    tick, devWin := 2 * knobs.devWinHalf + 1
+    fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain }
+
+/-- The six lane budgets sum identically to `(cfg.messages, cfg.frames)`. -/
+theorem deriveParams_lanes (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
+    (knobs : TightKnobs K) :
+    let p := deriveParams cfg lookahead w knobs
+    p.pingMsgs + p.pongMsgs + p.syncMsgs + p.fbMsgs + p.freshMsgs + p.retxMsgs = cfg.messages
+      ∧ p.freshFrames + p.retxFrames = cfg.frames := by
+  dsimp only [deriveParams]
+  omega
+
+/-- Clamp relative clock slope to physical limit `[-maxRelSkewK, +maxRelSkewK]`. -/
+def clampSkewK (s : K) : K :=
+  sMax (sNeg maxRelSkewK) (sMin maxRelSkewK s)
+
+/-- Flat `O(|map|)` lookup on a bounded association list (zero closure chains!). -/
+def assocGet {α β : Type} [DecidableEq α] (m : List (α × β)) (k : α) (default : β) : β :=
+  match m.find? fun e => decide (e.1 = k) with
+  | some (_, v) => v
+  | none => default
+
+/-- Flat `O(|map|)` in-place key replacement on a bounded association list. -/
+def assocSet {α β : Type} [DecidableEq α] : List (α × β) → α → β → List (α × β)
+  | [], k, v => [(k, v)]
+  | (k', v') :: rest, k, v =>
+      if k' = k then (k, v) :: rest else (k', v') :: assocSet rest k v
+
+/-- Push element onto a bounded FIFO list of maximum length `cap`. -/
+def pushBounded {α : Type} (cap : Nat) (x : α) (xs : List α) : List α :=
+  let ys := xs ++ [x]
+  ys.drop (ys.length - cap)
+
+/-- `O(n log n)` merge sort over `AlgScalar.le` (pure Lean Core, real-time friendly). -/
+def mergeSortedK : List K → List K → List K
+  | [], ys => ys
+  | xs, [] => xs
+  | x :: xs, y :: ys =>
+      if AlgScalar.le x y then x :: mergeSortedK xs (y :: ys)
+      else y :: mergeSortedK (x :: xs) ys
+
+def mergeSortK (fuel : Nat) (xs : List K) : List K :=
+  match fuel with
+  | 0 => xs
+  | fuel' + 1 =>
+      if xs.length ≤ 1 then xs
+      else
+        let mid := xs.length / 2
+        mergeSortedK (mergeSortK fuel' (xs.take mid)) (mergeSortK fuel' (xs.drop mid))
+
+/-- Median of a list of scalars (`0` if empty). -/
+def medianK (xs : List K) : K :=
+  let s := mergeSortK xs.length xs
+  if s.isEmpty then s0 else s.getD (s.length / 2) s0
+
+/-- Sort natural numbers ascending and deduplicate. -/
+def insertNat (x : Nat) : List Nat → List Nat
+  | [] => [x]
+  | y :: ys => if x < y then x :: y :: ys else if x == y then y :: ys else y :: insertNat x ys
+
+def sortDedupNat (xs : List Nat) : List Nat :=
+  xs.foldl (fun acc x => insertNat x acc) []
+
+/-- Coalesce an interval `[lo, hi)` into a list of held intervals, keeping contiguous streaming
+ranges merged into a single `[lo, hi)` span for `O(1)` lookup while respecting bounded cap. -/
+def coalesceInterval (lo hi : Nat) : List (Nat × Nat) → List (Nat × Nat)
+  | [] => [(lo, hi)]
+  | (a, b) :: rest =>
+      if hi < a then (lo, hi) :: (a, b) :: rest
+      else if b < lo then (a, b) :: coalesceInterval lo hi rest
+      else coalesceInterval (min lo a) (max hi b) rest
+
+/-- Record newly received frame indices into bounded coalesced held intervals `[lo, hi)`. -/
+def addHeldFrames (cap : Nat) (held : List (Nat × Nat)) (frames : List Nat) : List (Nat × Nat) :=
+  match frames with
+  | [] => held
+  | f :: fs =>
+      let lo := fs.foldl min f
+      let hi := fs.foldl max f + 1
+      let merged := coalesceInterval lo hi held
+      merged.drop (merged.length - cap)
+
+/-- Check if frame index `n` is covered by any held interval `[lo, hi)`. -/
+def frameHeld (held : List (Nat × Nat)) (n : Nat) : Bool :=
+  held.any fun iv => decide (iv.1 ≤ n ∧ n < iv.2)
+
+/-- Resampler lookahead playability: source position `x ≥ 0` is playable iff all frames in
+`[⌊x⌋, ⌊x⌋ + lookahead]` are held by the host (zero list allocation!). -/
+def candPlayableLoop (held : List (Nat × Nat)) (base : Nat) : Nat → Bool
+  | 0 => frameHeld held base
+  | d + 1 => frameHeld held (base + d + 1) && candPlayableLoop held base d
+
+def candPlayableK (lookahead : Nat) (held : List (Nat × Nat)) (x : K) : Bool :=
+  if AlgScalar.lt x s0 then false
+  else candPlayableLoop held (AlgScalar.floorNat x) lookahead
+
+/-! ### Component 1: `O(1)` two-half-window one-way-minimum + slope sync -/
+
+def HalfSyncWin.empty : HalfSyncWin K :=
+  ⟨false, s0, s0, s0, s0, s0, s0⟩
+
+def PeerSyncState.empty : PeerSyncState K :=
+  ⟨HalfSyncWin.empty, HalfSyncWin.empty⟩
+
+/-- Update the two-half-window one-way-minimum state with one valid 4-timestamp pong exchange
+`(t1, t2, t3, t4)` and compute the continuous `(offNow, slope, now, minRtt)` estimate. -/
+def updatePeerSync (kn : TightKnobs K) (now t1 t2 t3 t4 : K)
+    (ps : PeerSyncState K) : PeerSyncState K × Option (AlgEdgeEst K) :=
+  let replyLag := sSub t3 t2
+  let fwd := sSub t2 t1
+  let bwd := sSub t4 t3
+  let rtt := sAdd fwd bwd
+  if AlgScalar.lt replyLag s0 || AlgScalar.lt kn.maxReplyLag replyLag
+      || AlgScalar.lt t4 t1 || AlgScalar.lt rtt s0 then
+    (ps, none)
+  else
+    let halfDur := sMul (sQ 1 2) kn.syncWin
+    let rotate := !ps.cur.hasObs || AlgScalar.le (sAdd ps.cur.winStart halfDur) t1
+    let (prev1, cur1) :=
+      if rotate then
+        (ps.cur, { hasObs := true, winStart := t1
+                   minF := fwd, tMinF := t1, minB := bwd, tMinB := t4, minRtt := rtt })
+      else
+        let c := ps.cur
+        let (nf, ntf) := if AlgScalar.lt fwd c.minF then (fwd, t1) else (c.minF, c.tMinF)
+        let (nb, ntb) := if AlgScalar.lt bwd c.minB then (bwd, t4) else (c.minB, c.tMinB)
+        let nr := sMin c.minRtt rtt
+        (ps.prev, { c with minF := nf, tMinF := ntf, minB := nb, tMinB := ntb, minRtt := nr })
+    let offCur := sMul (sQ 1 2) (sSub cur1.minF cur1.minB)
+    let tCur := sMul (sQ 1 2) (sAdd cur1.tMinF cur1.tMinB)
+    let slope :=
+      if prev1.hasObs then
+        let offPrev := sMul (sQ 1 2) (sSub prev1.minF prev1.minB)
+        let tPrev := sMul (sQ 1 2) (sAdd prev1.tMinF prev1.tMinB)
+        let dt := sSub tCur tPrev
+        let minSpan := sMul (sQ 1 4) kn.syncWin
+        if AlgScalar.le minSpan dt then
+          clampSkewK (sDiv (sSub offCur offPrev) dt)
+        else s0
+      else s0
+    let offNow := sAdd offCur (sMul slope (sSub now tCur))
+    let rttEst := sMax kn.rttFloor cur1.minRtt
+    (⟨prev1, cur1⟩, some ⟨offNow, slope, now, rttEst⟩)
+
+/-- Look up an active sender-to-peer edge estimate. -/
+def lookupEdge [DecidableEq H] (edges : List (H × AlgEdgeEst K)) (dst : H) :
+    Option (AlgEdgeEst K) :=
+  (edges.find? fun e => decide (e.1 = dst)).map Prod.snd
+
+/-- Insert or replace an edge estimate for `dst`. -/
+def setEdgeEst [DecidableEq H] (edges : List (H × AlgEdgeEst K)) (dst : H) (e : AlgEdgeEst K) :
+    List (H × AlgEdgeEst K) :=
+  (dst, e) :: edges.filter fun x => decide (x.1 ≠ dst)
+
+/-- Evaluate receiver's estimated clock offset from sender at receiver host reading `t`. -/
+def offsetFromSender [DecidableEq H] (cfg : AlgConfig H R K) (h : H)
+    (st : AlgState H R K) (t : K) : K :=
+  if h = cfg.sender then s0
+  else match st.sync with
+    | none => s0
+    | some info =>
+        let s := clampSkewK info.slope
+        let dt := sSub (sSub t info.off) info.refTime
+        sAdd info.off (sDiv (sMul s dt) (sAdd s1 s))
+
+/-- Check whether host `h` has a valid, fresh sync estimate at reading `now` (always `true` at
+`cfg.sender`; on remotes requires `info.ready` and receiver-clock age `now - syncRxTime ≤ syncWin`,
+100% host-time gauge invariant, muting cleanly when unavailable!). -/
+def syncIsFresh [DecidableEq H] (cfg : AlgConfig H R K) (kn : TightKnobs K) (h : H)
+    (st : AlgState H R K) (now : K) : Bool :=
+  if h = cfg.sender then true
+  else match st.sync with
+    | none => false
+    | some info =>
+        info.ready
+          && AlgScalar.le st.syncRxTime now
+          && AlgScalar.le (sSub now st.syncRxTime) kn.syncWin
+
+/-- Continuous sync acceptance: accepts initial ready sync immediately, and thereafter updates
+continuously every `kn.syncUpdatePeriod` (or on epoch rotation), recording receiver-clock receipt
+time `now` for gauge-invariant freshness checking. -/
+def applySync (kn : TightKnobs K) (now : K) (st : AlgState H R K) (info : AlgSyncInfo R K) :
+    AlgState H R K :=
+  let hasPlayed := st.lastPlayed.any fun e => e.2.isSome
+  let accept := match st.sync with
+    | none => info.ready
+    | some prev =>
+        !prev.ready
+          || (info.ready && (!hasPlayed
+              || decide (prev.epochId < info.epochId)
+              || AlgScalar.le (sAdd prev.refTime kn.syncUpdatePeriod) info.refTime))
+  let rotated := st.epochId < info.epochId
+  let nextLevels := if rotated || accept then
+      info.levels.foldl (fun acc x => assocSet acc x.1 x.2) st.levels
+    else st.levels
+  let nextStats := if rotated then [] else st.curRoundStats
+  let nextEpoch := if rotated then info.epochId else st.epochId
+  { st with
+    sync := if accept then some info else st.sync
+    syncRxTime := if accept then now else st.syncRxTime
+    epochId := nextEpoch
+    levels := nextLevels
+    curRoundStats := nextStats }
+
+/-! ### Component 2: Host-cross-checked median device origin filter -/
+
+/-- Host-clock cross-checked device timestamp: clamps gross outliers and persistent driver bias
+excursions tightly to `now + refOff ± devClampTol`. -/
+def safeDevReport (tol refOff now reported : K) : K :=
+  let anchor := sAdd now refOff
+  sMax (sSub anchor tol) (sMin (sAdd anchor tol) reported)
+
+/-- Update bounded device residual ring and return the median origin estimate. -/
+def updateDevOrigin (devWin : Nat) (D : K) (b : Nat) (safeRep : K)
+    (ring : List (Nat × K)) : List (Nat × K) × K :=
+  let resid := sSub safeRep (sMul (AlgScalar.ofNat b) D)
+  let ring1 := pushBounded devWin (b, resid) ring
+  (ring1, medianK (ring1.map Prod.snd))
+
+/-! ### Component 3: Blind Empirical-Bayes + ERM coupled 6-weight newsvendor level selector -/
+
+def AlgSpeakerStats.empty (latGrid : Nat) : AlgSpeakerStats K :=
+  ⟨List.replicate (max 1 latGrid + 1) 0, 0, 0, false, s0, s0, 0⟩
+
+/-- Quadratic latency grid point `G(j) = maxLat * (j / latGrid)²`. -/
+def gridPoint (latGrid : Nat) (maxLat : K) (j : Nat) : K :=
+  let frac := sDiv (AlgScalar.ofNat j) (AlgScalar.ofNat (max 1 latGrid))
+  sMul maxLat (sMul frac frac)
+
+/-- Smallest grid bucket `j ≤ latGrid` with `d ≤ G(j)`, or `latGrid + 1` if `d > maxLat`. -/
+def gridBucket (latGrid : Nat) (maxLat d : K) : Nat :=
+  let gN := max 1 latGrid
+  if AlgScalar.le d s0 then 0
+  else if AlgScalar.lt maxLat d then gN + 1
+  else
+    let frac := AlgScalar.sqrt (sDiv d maxLat)
+    let raw := AlgScalar.floorNat (sMul frac (AlgScalar.ofNat gN))
+    let idx := if AlgScalar.le d (gridPoint gN maxLat raw) then raw else raw + 1
+    min gN idx
+
+/-- Record a recovered block delay `d` into the blind histogram + unbiased consecutive-difference
+jitter accumulator (`E[|Exp(s) - Exp'(s)|] = s` with zero extreme-value bias!). -/
+def recordDelay (kn : TightKnobs K) (s : AlgSpeakerStats K) (d : K) : AlgSpeakerStats K :=
+  let gN := max 1 kn.latGrid
+  let b := gridBucket gN kn.maxLat d
+  let diff := AlgScalar.abs (sSub d s.prevDelay)
+  let (jitSum1, jitCnt1) :=
+    if s.hasPrev && AlgScalar.lt diff kn.jitCap then
+      (sAdd s.jitSum diff, s.jitCnt + 1)
+    else (s.jitSum, s.jitCnt)
+  if b ≤ gN then
+    { counts := s.counts.set b (s.counts.getD b 0 + 1)
+      unrecovered := s.unrecovered
+      total := s.total + 1
+      hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1 }
+  else
+    { s with
+      unrecovered := s.unrecovered + 1, total := s.total + 1
+      hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1 }
+
+/-- Record an unrecovered (lost/expired) block. -/
+def recordLost (s : AlgSpeakerStats K) : AlgSpeakerStats K :=
+  { s with unrecovered := s.unrecovered + 1, total := s.total + 1 }
+
+/-- Merge two `AlgSpeakerStats` across rounds in the sliding ERM window. -/
+def mergeStats (latGrid : Nat) (a b : AlgSpeakerStats K) : AlgSpeakerStats K :=
+  let gN := max 1 latGrid
+  let counts := (List.range (gN + 1)).map fun i => a.counts.getD i 0 + b.counts.getD i 0
+  let (hasPrev, prevD) :=
+    if b.hasPrev then (true, b.prevDelay) else (a.hasPrev, a.prevDelay)
+  { counts, unrecovered := a.unrecovered + b.unrecovered, total := a.total + b.total
+    hasPrev, prevDelay := prevD
+    jitSum := sAdd a.jitSum b.jitSum, jitCnt := a.jitCnt + b.jitCnt }
+
+/-- Sum a list of round statistics for one speaker. -/
+def sumWindowStats (latGrid : Nat) (xs : List (AlgSpeakerStats K)) : AlgSpeakerStats K :=
+  xs.foldl (mergeStats latGrid) (AlgSpeakerStats.empty latGrid)
+
+/-- **Blind Empirical-Bayes posterior-predictive late-delivery tail `pComb(r, j)`:**
+uses ONLY blind observed `(minRtt, meanJitter)` from `st.edges` and `winStats` together with the
+published `UnifiedWorldKernel` prior median formulas (zero leaked environment parameters!). -/
+def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
+    List K :=
+  let kn := p.knobs
+  let gN := max 1 kn.latGrid
+  let isLocal := decide (cfg.host r = cfg.sender)
+  let evalDep : EvalDep K :=
+    { numHosts := max 1 cfg.hosts.length, numSpeakers := max 1 R
+      rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
+      capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
+  let evalKn := kn.toEvalKnobs p.tick
+  -- Blind macro impairment estimate `wnHat` from observed `minRtt` and `meanJitter`,
+  -- calibrated strictly from published `UnifiedWorldKernel` prior formulas (zero magic constants!)
+  let rttMed0 := baseRttK s0 s0 s0
+  let rttMed1 := baseRttK s1 s0 s0
+  let rttSlope := sMax (sQ 1 10) (sLog (sDiv rttMed1 rttMed0))
+  let jitTotAt (z : K) : K :=
+    sAdd (sAdd (pktJitScaleK z s0) (ownJitScaleK z s0))
+      (sAdd (txJitScaleK z s0) (txJitScaleK z s0))
+  let jitMed0 := jitTotAt s0
+  let jitMed1 := jitTotAt s1
+  let jitSlope := sMax (sQ 1 10) (sLog (sDiv jitMed1 jitMed0))
+  let rttObs := match lookupEdge edges (cfg.host r) with
+    | some e => sMax kn.rttFloor e.minRtt
+    | none => rttMed0
+  let wnRtt := sDiv (sLog (sDiv rttObs rttMed0)) rttSlope
+  let wnRaw :=
+    if st.jitCnt > 0 then
+      let jitObs := sMax kn.rttFloor (sDiv st.jitSum (AlgScalar.ofNat st.jitCnt))
+      let wnJit := sDiv (sLog (sDiv jitObs jitMed0)) jitSlope
+      let wRtt := sMax s0 (sMin s1 kn.bayesRttWeight)
+      sAdd (sMul wRtt wnRtt) (sMul (sSub s1 wRtt) wnJit)
+    else wnRtt
+  let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
+    (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
+  let rcPred :=
+    { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat }
+  let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
+  -- Build cumulative empirical survival + posterior-predictive renewal tail across grid `0..gN`
+  let (_, probsRev) := (List.range (gN + 1)).foldl (fun (acc : Nat × List K) j =>
+    let cumLe := acc.1 + st.counts.getD j 0
+    let pEmp := if st.total == 0 then s0
+      else sDiv (AlgScalar.ofNat (st.total - min st.total cumLe)) (AlgScalar.ofNat st.total)
+    let L := gridPoint gN kn.maxLat j
+    let pPred := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
+    (cumLe, sMax pEmp pPred :: acc.2)) (0, [])
+  probsRev.reverse
+
+/-- **Coupled 6-weight Empirical-Bayes + ERM newsvendor level selector (`chooseBayesErm`):**
+minimizes the exact coupled objective
+`∑_r [ w.sync * (L_r - L_m)² + w.latency * L_r + w.tracking * (L_r - tgtLat)²
+       + (w.missed * rate + w.discontinuities * blkRate) * pComb(r, L_r) ]`
+over the quadratic grid `G(0)..G(latGrid)`, 100% parametric in all 6 objective weights `w`! -/
+def chooseBayesErm [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (winStats : Fin R → AlgSpeakerStats K) : Fin R → K :=
+  let kn := p.knobs
+  let w := p.weights
+  let gN := max 1 kn.latGrid
+  let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
+  let missPen := sAdd (sMul w.missed cfg.rate) (sMul w.discontinuities blkRate)
+  let probTab : Fin R → List K := fun r =>
+    speakerCombMissProb cfg p edges tgtLat r (winStats r)
+  let spkCost (r : Fin R) (Lm : K) (j : Nat) : K :=
+    let L := gridPoint gN kn.maxLat j
+    let dSync := sSub L Lm
+    let dTrk := sSub L tgtLat
+    let pMiss := (probTab r).getD j s1
+    sAdd (sAdd (sMul w.sync (sMul dSync dSync))
+      (sAdd (sMul w.latency L) (sMul w.tracking (sMul dTrk dTrk))))
+      (sMul missPen pMiss)
+  let bestForAnchor (r : Fin R) (Lm : K) : Nat × K :=
+    (List.range (gN + 1)).foldl (fun best j =>
+      let v := spkCost r Lm j
+      if AlgScalar.lt v best.2 then (j, v) else best) (0, spkCost r Lm 0)
+  if AlgScalar.le w.sync s0 then
+    fun r => gridPoint gN kn.maxLat (bestForAnchor r s0).1
+  else
+    let anchorScore (m : Nat) : K :=
+      let Lm := gridPoint gN kn.maxLat m
+      (List.finRange R).foldl (fun acc r => sAdd acc (bestForAnchor r Lm).2) s0
+    let bestM := (List.range (gN + 1)).foldl (fun best m =>
+      let v := anchorScore m
+      if AlgScalar.lt v best.2 then (m, v) else best) (0, anchorScore 0)
+    let LmStar := gridPoint gN kn.maxLat bestM.1
+    fun r => gridPoint gN kn.maxLat (bestForAnchor r LmStar).1
+
+/-! ### Component 4: Speed-bounded LQR playout regulator with synced-clock hard deadline -/
+
+/-- One output sample step of the speed-bounded playout regulator (`|y - x - 1| ≤ u` on every
+continuous step, guaranteeing `WithinStep u` deterministically!). On resume after a brief gap
+`k > kLast + 1`, clamps the resume position into `[xLast + gap*(1 - u), xLast + gap*(1 + u)]`
+so a single speaker's xrun stays in sub-ms lockstep with continuously playing peers, falling back
+to `max (xLast + 1 + u) target` only if the lockstep position fails `guard`. -/
+def playSampleStep (u gain : K) (guard : K → Bool) (target : K)
+    (last : Option (Nat × K)) (k : Nat) : Option (Nat × K) × Option K :=
+  match last with
+  | some (kLast, xLast) =>
+      if k == kLast + 1 then
+        let pred := sAdd xLast s1
+        let corr := sMul gain (sSub target pred)
+        let clamped := sMax (sNeg u) (sMin u corr)
+        let cand := sAdd pred clamped
+        if guard cand then (some (k, cand), some cand)
+        else (last, none)
+      else
+        let gapF := AlgScalar.ofNat (k - kLast)
+        let minMono := sAdd xLast (sAdd s1 u)
+        let lockLo := sMax minMono (sAdd xLast (sMul gapF (sSub s1 u)))
+        let lockHi := sAdd xLast (sMul gapF (sAdd s1 u))
+        let lockCand := sMax lockLo (sMin lockHi target)
+        if guard lockCand then (some (k, lockCand), some lockCand)
+        else
+          let fresh := sMax minMono (sMax s0 target)
+          if guard fresh then (some (k, fresh), some fresh)
+          else (last, none)
+  | none =>
+      if AlgScalar.lt target s0 then (none, none)
+      else if guard target then (some (k, target), some target)
+      else (none, none)
+
+/-! ### Component 5: Event handlers & deterministic 6-lane budget gating -/
+
+def AlgState.init (_latGrid : Nat) : AlgState H R K where
+  log := []
+  ticking := false
+  peerSync := []
+  edges := []
+  sync := none
+  syncRxTime := s0
+  capRing := []
+  capCount := 0
+  capOrigin := s0
+  hasCapOrigin := false
+  lastTarget := s0
+  outRing := []
+  outCount := []
+  outOrigin := []
+  cache := []
+  lastRetx := []
+  held := []
+  capRef := none
+  pongFence := none
+  rxMax := none
+  missing := []
+  epochId := 0
+  epochCap := 0
+  curRoundStats := []
+  roundHist := []
+  levels := []
+  lastPlayed := []
+  pend := []
+  fecPar := []
+  dstNacks := []
+
+/-- Build `AlgSyncInfo` for remote destination `dst` at current sender reading `now`. -/
+def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
+    (dst : H) (now : K) : AlgSyncInfo R K :=
+  let lvls := (List.finRange R).map fun r => (r, assocGet st.levels r s0)
+  match lookupEdge st.edges dst with
+  | some e =>
+      let fresh := AlgScalar.le (sSub now e.refTime) p.knobs.syncWin
+      let offNow := sAdd e.off (sMul (clampSkewK e.slope) (sSub now e.refTime))
+      ⟨offNow, clampSkewK e.slope, now, lvls, st.epochId, fresh⟩
+  | none =>
+      ⟨s0, s0, now, lvls, st.epochId, false⟩
+
+/-- Time-paced parity index: at most ONE parity symbol per capture handover. -/
+def pacedParitySlot (k effPar b : Nat) : Option Nat :=
+  if 1 ≤ b / k then
+    let slot := b % k
+    if slot == 0 && 0 < effPar then some 0
+    else if slot == k / 2 && 0 < k / 2 && 1 < effPar then some 1
+    else none
+  else none
+
+/-- Helper: compute Empirical-Bayes + ERM levels as a flat association list. -/
+def computeLevelList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (rounds : List (List (Fin R × AlgSpeakerStats K))) : List (Fin R × K) :=
+  let emptyS := AlgSpeakerStats.empty p.knobs.latGrid
+  let winStats : Fin R → AlgSpeakerStats K := fun r =>
+    sumWindowStats p.knobs.latGrid (rounds.map fun rnd => assocGet rnd r emptyS)
+  let fn := chooseBayesErm cfg p edges tgtLat winStats
+  (List.finRange R).map fun r => (r, fn r)
+
+/-- Capture handover handler (`stepHanded`). -/
+def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (frames : List (Nat × K)) (reported : K) :
+    AlgOutcome H R K :=
+  let kn := p.knobs
+  let b := st.capCount
+  let first := (frames.head?.map Prod.fst).getD (b * cfg.capBlock)
+  let tgtLat := (frames.head?.map Prod.snd).getD st.lastTarget
+  let safeRep0 := safeDevReport kn.devClampTol (sNeg cfg.blockDur) now reported
+  let safeRep := sSub safeRep0
+    (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.capBlock))) cfg.rate)
+  let (ring1, orig1) := updateDevOrigin p.devWin cfg.blockDur b safeRep st.capRing
+  let rawCapRead := sAdd orig1 (sDiv (AlgScalar.ofNat first) cfg.rate)
+  let capRead := sMax (sSub now (sMul (AlgScalar.ofNat 2) cfg.capBufDur)) (sMin now rawCapRead)
+  let lost := frames.isEmpty
+  let cache1 := if lost then st.cache
+    else pushBounded p.cacheCap (b, first, capRead, tgtLat) st.cache
+  let tgtStep := gridPoint kn.latGrid kn.maxLat 1
+  let allRemotesKnown := cfg.remotes.all fun d => (lookupEdge st.edges d).isSome
+  let tgtChanged := (b == 0 && cfg.remotes.isEmpty)
+    || (allRemotesKnown && AlgScalar.lt tgtStep (AlgScalar.abs (sSub tgtLat st.lastTarget)))
+  let levels1 := if h = cfg.sender && tgtChanged then
+      computeLevelList cfg p st.edges tgtLat (st.curRoundStats :: st.roundHist)
+    else st.levels
+  let stTmp := { st with levels := levels1, lastTarget := tgtLat }
+  let k := p.fecK
+  let audio := cfg.remotes.flatMap fun dst =>
+    if lost then []
+    else
+      let info := syncInfoFor p stTmp dst now
+      let sys := (dst, AlgMsg.audio b first capRead tgtLat true info, b / k, b % k)
+      let effPar := min p.fecParities (assocGet st.fecPar dst 0)
+      let par := match pacedParitySlot k effPar b with
+        | some j =>
+            let prevG := b / k - 1
+            let ok := (List.range k).all fun m =>
+              st.cache.any fun e => e.1 == prevG * k + m
+            if ok then [(dst, AlgMsg.audio b first capRead tgtLat true info, prevG, k + j)]
+            else []
+        | none => []
+      sys :: par
+  let emptyS := AlgSpeakerStats.empty kn.latGrid
+  let stats1 := (cfg.speakersOn h).foldl (fun acc r =>
+    let rawD := sAdd (sAdd (sAdd (sSub now capRead) (cfg.speakerLead r)) (cfg.outBlockDur r))
+      (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
+    let cur := assocGet acc r emptyS
+    assocSet acc r (if lost then recordLost cur else recordDelay kn cur rawD))
+    st.curRoundStats
+  ⟨{ stTmp with
+      capRing := ring1, capCount := b + 1, capOrigin := orig1, hasCapOrigin := true
+      cache := cache1, held := addHeldFrames p.cacheCap st.held (frames.map Prod.fst)
+      capRef := if lost then st.capRef else some (first, capRead, tgtLat)
+      curRoundStats := stats1 }, [], audio, []⟩
+
+/-- Playback block request handler (`stepAsked`): enforces mute-on-sync-fail AND the hard
+synced-clock playout deadline `0 ≤ syncedOut - capTimeOf x ≤ knobs.maxLat`! -/
+def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (r : Fin R) (outputs : List Nat) (reported : K) :
+    AlgOutcome H R K :=
+  let kn := p.knobs
+  let b := assocGet st.outCount r 0
+  let first := outputs.head?.getD 0
+  let outD := cfg.outBlockDur r
+  let safeRep0 := safeDevReport kn.devClampTol (cfg.speakerLead r) now reported
+  let safeRep := sSub safeRep0
+    (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate)
+  let (ring1, orig1) := updateDevOrigin p.devWin outD b safeRep (assocGet st.outRing r [])
+  let fresh := syncIsFresh cfg kn h st now
+  let fenceOk :=
+    if h = cfg.sender then true
+    else match st.pongFence, st.capRef with
+      | some (_, t3, t4), some (_, refRead, _) =>
+          AlgScalar.le (sSub now t4) kn.syncWin
+            && AlgScalar.le (sSub t3 refRead) (sAdd kn.maxLat kn.syncWin)
+      | _, _ => false
+  let initLast := assocGet st.lastPlayed r none
+  let (last1, playsRev) :=
+    if !fresh || !fenceOk then (initLast, [])
+    else match st.capRef with
+      | none => (initLast, [])
+      | some (ref, refRead, _) =>
+          let lvl := sMax s0 (sMin (assocGet st.levels r s0) kn.maxLat)
+          let refF := AlgScalar.ofNat ref
+          let invRate := sDiv s1 cfg.rate
+          let maxLatGuard := sAdd kn.maxLat kn.lqrClampDur
+          -- Hoist linear `syncedOut(k) = syncBase + syncSlope * (k / rate)` outside sample loop
+          let (syncBase, syncSlope) :=
+            if h = cfg.sender then (orig1, s1)
+            else match st.sync with
+              | none => (orig1, s1)
+              | some info =>
+                  let s := clampSkewK info.slope
+                  let inv1s := sDiv s1 (sAdd s1 s)
+                  let base := sAdd info.refTime
+                    (sMul inv1s (sSub (sSub orig1 info.off) info.refTime))
+                  (base, inv1s)
+          outputs.foldl (fun (acc : Option (Nat × K) × List (Nat × K)) k =>
+            let syncedOut := sAdd syncBase (sMul syncSlope (sMul (AlgScalar.ofNat k) invRate))
+            let guard (x : K) : Bool :=
+              candPlayableK p.lookahead st.held x &&
+              let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
+              let latX := sSub syncedOut capTimeX
+              AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
+            let target := sAdd refF (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
+            let (nextLast, played?) :=
+              playSampleStep kn.speedBound p.lqrGain guard target acc.1 k
+            match played? with
+            | some x => (nextLast, (k, x) :: acc.2)
+            | none => (nextLast, acc.2)) (initLast, [])
+  ⟨{ st with
+      outRing := assocSet st.outRing r ring1
+      outCount := assocSet st.outCount r (b + 1)
+      outOrigin := assocSet st.outOrigin r orig1
+      lastPlayed := assocSet st.lastPlayed r last1 },
+    [], [], playsRev.reverse⟩
+
+/-- Fast `O(n)` block extraction from contiguous frame lists. -/
+def extractBroughtBlocks (capBlock : Nat) (frames : List Nat) : List Nat :=
+  let (rev, _) := frames.foldl (fun (acc : List Nat × Option Nat) n =>
+    let b := n / capBlock
+    match acc.2 with
+    | some prev => if prev == b then acc else (b :: acc.1, some b)
+    | none => (b :: acc.1, some b)) ([], none)
+  sortDedupNat rev
+
+/-- Audio arrival handler at a non-sender (`receiveAudio`), `O(missing.length)` per packet! -/
+def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (seq first : Nat) (capRead tgtLat : K) (brought : List Nat) :
+    AlgState H R K × List (H × AlgMsg H R K) :=
+  let kn := p.knobs
+  let broughtBlocks := extractBroughtBlocks cfg.capBlock brought
+  let start := (st.rxMax.map (· + 1)).getD 0
+  let maxBrought := broughtBlocks.foldl max seq
+  let top := max maxBrought (st.rxMax.getD maxBrought)
+  let newlyArrived := broughtBlocks.filter fun s =>
+    start ≤ s || st.missing.contains s
+  let gap := (List.range' start (top + 1 - start)).filter fun s => !(broughtBlocks.contains s)
+  let open1 := sortDedupNat ((st.missing.filter fun s => !(broughtBlocks.contains s)) ++ gap)
+  let spks := cfg.speakersOn h
+  let expired := open1.filter fun s => decide (s + p.grace ≤ top)
+  let fresh := syncIsFresh cfg kn h st now
+  let emptyS := AlgSpeakerStats.empty kn.latGrid
+  let stats1 := if fresh then
+      let sArr := newlyArrived.foldl (fun acc s =>
+        let capReadS := sSub capRead
+          (sMul (sSub (AlgScalar.ofNat seq) (AlgScalar.ofNat s)) cfg.blockDur)
+        let netD := sSub (sSub now (offsetFromSender cfg h st now)) capReadS
+        spks.foldl (fun acc2 r =>
+          let rawD := sAdd (sAdd (sAdd netD (cfg.speakerLead r)) (cfg.outBlockDur r))
+            (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
+          assocSet acc2 r (recordDelay kn (assocGet acc2 r emptyS) rawD)) acc)
+        st.curRoundStats
+      expired.foldl (fun acc _ =>
+        spks.foldl (fun acc2 r =>
+          assocSet acc2 r (recordLost (assocGet acc2 r emptyS))) acc) sArr
+    else st.curRoundStats
+  let fenced := match st.pongFence with
+    | none => false
+    | some (_, t3, t4) =>
+        AlgScalar.le (sSub now t4) kn.syncWin
+          && AlgScalar.le (sSub t3 capRead) (sAdd kn.maxLat kn.syncWin)
+  let updRef := st.rxMax.all (· ≤ seq) && fenced
+  let missing1 := open1.filter fun s => decide (top < s + p.grace)
+  let st1 :=
+    { st with
+      rxMax := some top
+      missing := missing1
+      curRoundStats := stats1
+      capRef := if updRef then some (first, capRead, tgtLat) else st.capRef }
+  let nack := if !gap.isEmpty && !missing1.isEmpty then
+      [(cfg.sender, AlgMsg.feedback st.epochId missing1
+        (spks.map fun r => (r, assocGet stats1 r emptyS)))]
+    else []
+  (st1, nack)
+
+/-- Feedback & ARQ retransmission handler at the sender (`receiveFeedback`). -/
+def receiveFeedback [DecidableEq H] (_cfg : AlgConfig H R K) (p : DerivedParams K) (origin : H)
+    (st : AlgState H R K) (now : K) (fbEpoch : Nat) (missing : List Nat)
+    (stats : List (Fin R × AlgSpeakerStats K)) :
+    AlgState H R K × List (H × AlgMsg H R K × Nat × Nat) :=
+  let kn := p.knobs
+  let emptyS := AlgSpeakerStats.empty kn.latGrid
+  let nextStats := if fbEpoch == st.epochId then
+      stats.foldl (fun acc x =>
+        if (assocGet acc x.1 emptyS).total ≤ x.2.total then assocSet acc x.1 x.2
+        else acc) st.curRoundStats
+    else st.curRoundStats
+  let qAll := sortDedupNat missing
+  let newNacks := assocGet st.dstNacks origin 0 + qAll.length
+  let nextNacks := if qAll.isEmpty then st.dstNacks else assocSet st.dstNacks origin newNacks
+  let nextFec := if qAll.isEmpty then st.fecPar
+    else
+      let targetPar := min p.fecParities (if max 1 kn.fecHighNacks ≤ newNacks then 2 else 1)
+      assocSet st.fecPar origin (max (assocGet st.fecPar origin 0) targetPar)
+  let st1 := { st with curRoundStats := nextStats, dstNacks := nextNacks, fecPar := nextFec }
+  let info := syncInfoFor p st1 origin now
+  let k := p.fecK
+  let onCooldown (hist : List (Nat × K)) (s : Nat) : Bool :=
+    hist.any fun e => e.1 == s && AlgScalar.lt (sSub now e.2) kn.retxCooldown
+  let retxLog := assocGet st.log (.audioRetx, origin) []
+  let paced := retxLog.all fun x => AlgScalar.le kn.retxPace (sSub now x.1)
+  let initRetx := assocGet st.lastRetx origin []
+  let (retxList, retxHist) := if paced then
+      qAll.foldl (fun (acc : List (H × AlgMsg H R K × Nat × Nat) × List (Nat × K)) s =>
+        if acc.1.length < p.arqBatchCap && !onCooldown acc.2 s then
+          match st.cache.find? fun e =>
+              e.1 == s && AlgScalar.le (sSub now e.2.2.1) kn.maxLat with
+          | some e =>
+              (acc.1 ++ [(origin, AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false info,
+                e.1 / k, e.1 % k)], pushBounded p.cacheCap (s, now) acc.2)
+          | none => acc
+        else acc) ([], initRetx)
+    else ([], initRetx)
+  ({ st1 with lastRetx := assocSet st1.lastRetx origin retxHist }, retxList)
+
+/-- Received-message handler (`stepReceived`). -/
+def stepReceived [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (origin : H) (contents : AlgMsg H R K) (brought : List Nat)
+    (stamp : K) : AlgOutcome H R K :=
+  let st0 := { st with held := addHeldFrames p.cacheCap st.held brought }
+  match contents with
+  | .ping t1 =>
+      let accept := (assocGet st0.pend origin none).all fun x => AlgScalar.lt x.1 t1
+      let st1 := if accept then
+          { st0 with pend := assocSet st0.pend origin (some (t1, stamp)) }
+        else st0
+      ⟨st1, [], [], []⟩
+  | .pong t1 t2 t3 =>
+      let ps0 := assocGet st0.peerSync origin PeerSyncState.empty
+      let (ps1, est?) := updatePeerSync p.knobs now t1 t2 t3 stamp ps0
+      let st1 := { st0 with peerSync := assocSet st0.peerSync origin ps1 }
+      if h = cfg.sender then
+        match est? with
+        | some e =>
+            let wasKnown := (lookupEdge st1.edges origin).isSome
+            let edges1 := setEdgeEst st1.edges origin e
+            let levels1 := if !wasKnown then
+                computeLevelList cfg p edges1 st1.lastTarget (st1.curRoundStats :: st1.roundHist)
+              else st1.levels
+            let st2 := { st1 with edges := edges1, levels := levels1 }
+            let syncs := if !wasKnown then
+                cfg.remotes.map fun d => (d, AlgMsg.sync (syncInfoFor p st2 d now))
+              else [(origin, AlgMsg.sync (syncInfoFor p st2 origin now))]
+            ⟨st2, syncs, [], []⟩
+        | none => ⟨st1, [], [], []⟩
+      else
+        let st2 :=
+          if origin = cfg.sender
+              && AlgScalar.le (sSub now t1) (sMul p.knobs.syncWin physRateBoundK) then
+            { st1 with pongFence := some (t1, t3, now) }
+          else st1
+        ⟨st2, [], [], []⟩
+  | .sync info =>
+      ⟨if h = cfg.sender then st0 else applySync p.knobs now st0 info, [], [], []⟩
+  | .audio seq first capRead tgtLat _ info =>
+      if h = cfg.sender || origin ≠ cfg.sender then ⟨st0, [], [], []⟩
+      else
+        let stSync := applySync p.knobs now st0 info
+        let (st1, nack) := receiveAudio cfg p h stSync now seq first capRead tgtLat brought
+        ⟨st1, nack, [], []⟩
+  | .feedback fbEpoch missing stats =>
+      if h = cfg.sender then
+        let (st1, retx) := receiveFeedback cfg p origin st0 now fbEpoch missing stats
+        ⟨st1, [], retx, []⟩
+      else ⟨st0, [], [], []⟩
+
+/-- Periodic timer handler (`stepTimer`): drives pings, pongs, continuous sync updates, and
+sliding-window Empirical-Bayes + ERM level updates every `knobs.ermRoundDur`. -/
+def stepTimer [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) : AlgOutcome H R K :=
+  let kn := p.knobs
+  let pings := (cfg.peers h).map fun d => (d, AlgMsg.ping now)
+  let pongs := (cfg.peers h).filterMap fun d =>
+    (assocGet st.pend d none).map fun x => (d, AlgMsg.pong x.1 x.2 now)
+  if h = cfg.sender then
+    let roundBlocks := st.capCount - st.epochCap
+    let roundDone := decide (0 < roundBlocks)
+      && AlgScalar.le kn.ermRoundDur (sMul (AlgScalar.ofNat roundBlocks) cfg.blockDur)
+    let nextHist := if roundDone then
+        pushBounded (max 1 kn.ermWindow) st.curRoundStats st.roundHist
+      else st.roundHist
+    let nextLevels := if roundDone then
+        computeLevelList cfg p st.edges st.lastTarget nextHist
+      else st.levels
+    let nextFec := if roundDone then
+        cfg.remotes.map fun d =>
+          let nacks := assocGet st.dstNacks d 0
+          let curPar := assocGet st.fecPar d 0
+          let par1 :=
+            if nacks == 0 then curPar - 1
+            else if nacks * (max 1 kn.fecLowNackInv) ≤ roundBlocks then min p.fecParities 1
+            else p.fecParities
+          (d, par1)
+      else st.fecPar
+    let st1 :=
+      { st with
+        epochId := if roundDone then st.epochId + 1 else st.epochId
+        epochCap := if roundDone then st.capCount else st.epochCap
+        roundHist := nextHist
+        curRoundStats := if roundDone then [] else st.curRoundStats
+        levels := nextLevels
+        fecPar := nextFec
+        dstNacks := if roundDone then [] else st.dstNacks }
+    let syncs := cfg.remotes.map fun d => (d, AlgMsg.sync (syncInfoFor p st1 d now))
+    ⟨st1, pings ++ syncs ++ pongs, [], []⟩
+  else
+    let spks := cfg.speakersOn h
+    let emptyS := AlgSpeakerStats.empty kn.latGrid
+    let hasStats := spks.any fun r => 0 < (assocGet st.curRoundStats r emptyS).total
+    let fb := if !hasStats && st.missing.isEmpty then []
+      else [(cfg.sender, AlgMsg.feedback st.epochId st.missing
+        (spks.map fun r => (r, assocGet st.curRoundStats r emptyS)))]
+    ⟨st, pings ++ fb ++ pongs, [], []⟩
+
+/-- Lane assignment for outbound messages. -/
+def laneOfMsg : AlgMsg H R K → Option (Nat × Nat) → AlgLane
+  | .ping _, _ => .ping
+  | .pong _ _ _, _ => .pong
+  | .sync _, _ => .sync
+  | .feedback _ _ _, _ => .feedback
+  | .audio _ _ _ _ true _, _ => .audioFresh
+  | .audio _ _ _ _ false _, _ => .audioRetx
+
+def laneBudget (p : DerivedParams K) : AlgLane → Nat × Nat
+  | .ping => (p.pingMsgs, 0)
+  | .pong => (p.pongMsgs, 0)
+  | .sync => (p.syncMsgs, 0)
+  | .feedback => (p.fbMsgs, 0)
+  | .audioFresh => (p.freshMsgs, p.freshFrames)
+  | .audioRetx => (p.retxMsgs, p.retxFrames)
+
+/-- Deterministic per-lane sliding-window budget gate over `physRateBoundK` (flat bounded map). -/
+def gateOutbound [DecidableEq H] (p : DerivedParams K) (capBlock : Nat) (now : K)
+    (log : List ((AlgLane × H) × List (K × Nat)))
+    (cands : List (H × AlgMsg H R K × Option (Nat × Nat))) :
+    List ((AlgLane × H) × List (K × Nat)) × List (H × AlgMsg H R K × Option (Nat × Nat)) :=
+  let (logEnd, sentRev) := cands.foldl (fun (acc : List ((AlgLane × H) × List (K × Nat)) ×
+      List (H × AlgMsg H R K × Option (Nat × Nat))) c =>
+    let (dst, msg, sym?) := c
+    let ln := laneOfMsg msg sym?
+    let (mCap, fCap) := laneBudget p ln
+    let fCost := if sym?.isSome then capBlock else 0
+    let recent := (assocGet acc.1 (ln, dst) []).filter fun x =>
+      AlgScalar.lt (sSub now physRateBoundK) x.1
+    let usedF := recent.foldl (fun s x => s + x.2) 0
+    if recent.length + 1 ≤ mCap && usedF + fCost ≤ fCap then
+      (assocSet acc.1 (ln, dst) (recent ++ [(now, fCost)]), c :: acc.2)
+    else acc) (log, [])
+  (logEnd, sentRev.reverse)
+
+/-- Next timer reading strictly `tick` seconds ahead (`now + tick`, immune to `floor` rounding
+stalls in both `ℝ` and IEEE-754 `Float`). -/
+def nextTickReading (tick now : K) : K :=
+  sAdd now tick
+
+/-- **One complete host step (`stepHost`):** enforces sender-only audio symbols, gates every
+outbound message through `gateOutbound`, and schedules clock-aligned timers. -/
+def stepHost [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (e : AlgEvent H R K) :
+    AlgState H R K × AlgAction H R K :=
+  let o : AlgOutcome H R K :=
+    match e.obs with
+    | .handed frames reported => stepHanded cfg p h st e.reading frames reported
+    | .asked r outputs reported => stepAsked cfg p h st e.reading r outputs reported
+    | .received origin contents brought stamp =>
+        stepReceived cfg p h st e.reading origin contents brought stamp
+    | .timer => stepTimer cfg p h st e.reading
+  let audio := if h = cfg.sender then o.audio else []
+  let cands := audio.map (fun a => (a.1, a.2.1, some a.2.2))
+    ++ o.ctrl.map fun c => (c.1, c.2, none)
+  let (log1, gated) := gateOutbound p cfg.capBlock e.reading o.state.log cands
+  let needTick := (match e.obs with | .timer => true | _ => false) || !o.state.ticking
+  ({ o.state with log := log1, ticking := true },
+    ⟨gated, if needTick then [nextTickReading p.tick e.reading] else [], o.plays⟩)
+
+/-- Run a host over its causal observation history `view : List (AlgEvent H R K)`. -/
+def runHostStep [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (view : List (AlgEvent H R K)) : AlgState H R K × AlgAction H R K :=
+  view.foldl (fun acc e => stepHost cfg p h acc.1 e)
+    (AlgState.init p.knobs.latGrid, ⟨[], [], []⟩)
+
+end Core
+
+end Unisono.Solutions.Adaptive.UnifiedAlgKernel

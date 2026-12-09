@@ -1,0 +1,1322 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
+module
+public import Unisono.Solutions.Adaptive.UnifiedAlgKernel
+public import Unisono.Solutions.Adaptive.AlgorithmInvariants
+public import Unisono.Spec.Models.UnifiedWorldKernelBridge
+
+/-!
+# The Unified Tight Coded Solution on `UnifiedWorld` (`UnifiedTightAlgorithm`)
+
+Lifts the scalar-polymorphic kernel `UnifiedAlgKernel` (the exact same executable algorithm driven
+at `K = Float` in `lean/UnifiedEval.lean`) at `K = ℝ` into the **one** unified, zero-leakage,
+bounded-memory, Rust-portable `CodedSolution H R (AlgMsg H R ℝ)` on `UnifiedWorld`:
+
+* **`unifiedTightSolution`:** parameterized strictly by `dep : Deployment H R`, `lookahead`,
+  all 6 objective weights `c : Weights`, and explicit algorithm parameters `knobs : TightKnobs ℝ`
+  (zero hardcoded non-physical magic constants, zero leaked environment parameters).
+* **`unifiedTightSolution_carriesFrames`:** sends coded audio symbols strictly on sender-incident
+  links (`h = dep.sender ∨ dst = dep.sender`).
+* **`playSampleStep_props` & `unifiedTightSolution_withinStep`:** every continuous step satisfies
+  `|y - x - 1| ≤ knobs.speedBound` deterministically, and every resume jump across a gap advances
+  strictly (`x + 1 + u ≤ y`).
+* **`unifiedTightSolution_withinBudget`:** every directed link obeys `(dep.messages, dep.frames)`
+  per true-time second deterministically on every outcome `p : UnifiedSpace H R` via the 6-lane
+  `gateOutbound` sliding window over `physRateBoundK = 10006 / 10000 > exp maxClockLogRate`.
+-/
+
+@[expose] public noncomputable section
+
+namespace Unisono.Solutions.Tight
+
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt playAt_mem
+  exists_asked_step_of_plays block_succ asked_step_eq asked_step_lt askedNext_monotone
+  askedNext_succ_of_asked asked_step_views states_succ_cases views_reading_sorted
+  forall₂_sum_le)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+
+variable {H : Type} {R : ℕ}
+
+/-! ## Section 1: Lifting `UnifiedAlgKernel` at `K = ℝ` to a `CodedSolution` -/
+
+/-- Construct the zero-leakage `AlgConfig` purely from `dep : Deployment H R`. -/
+def AlgConfig.ofDeployment (dep : Deployment H R) : AlgConfig H R ℝ where
+  rate := dep.rate
+  sender := dep.sender
+  host := dep.host
+  device := dep.device
+  messages := dep.messages
+  frames := dep.frames
+  devBlockSize := dep.devBlockSize
+  capBuffer := dep.captureBuffer
+  speakerLead := dep.speakerLead
+
+/-- Convert `Spec.Weights` into `EvalWeights ℝ` (100% parametric in all 6 weights). -/
+def EvalWeights.ofWeights (c : Weights) : EvalWeights ℝ where
+  sync := (c.sync : ℝ)
+  latency := (c.latency : ℝ)
+  tracking := (c.tracking : ℝ)
+  roughness := (c.roughness : ℝ)
+  missed := (c.missed : ℝ)
+  discontinuities := (c.discontinuities : ℝ)
+
+/-- Derive protocol parameters purely from `dep`, `lookahead`, `c : Weights`, and `knobs`. -/
+def tightParamsOfDeployment (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) : DerivedParams ℝ :=
+  deriveParams (AlgConfig.ofDeployment dep) (lookahead : ℕ) (EvalWeights.ofWeights c) knobs
+
+/-- Convert a `CodedTransport` observation into an `AlgObs`. -/
+def toAlgObs : Observation H R (AlgMsg H R ℝ × CodedSend) → AlgObs H R ℝ
+  | .handed frames reported => .handed frames reported
+  | .asked r outputs reported => .asked r outputs reported
+  | .received origin contents brought stamp =>
+      .received origin contents.1 (brought.sort (· ≤ ·)) stamp
+  | .timer => .timer
+
+/-- Convert a `CodedTransport` event into an `AlgEvent`. -/
+def toAlgEvent (e : Event H R (AlgMsg H R ℝ × CodedSend)) : AlgEvent H R ℝ :=
+  ⟨e.reading, toAlgObs e.observation⟩
+
+/-- Convert an `AlgAction` into a `CodedAction`, using the derived positive `fecK` and `capBlock`.
+-/
+def AlgAction.toCodedAction (k : ℕ+) (bs : ℕ) (a : AlgAction H R ℝ) :
+    CodedAction H (AlgMsg H R ℝ) where
+  sends := a.sends.map fun s => (s.1, s.2.1, codedSendOf k bs s.2.2)
+  timers := a.timers
+  plays := playAt a.plays
+
+/-- Positive FEC group size `max 1 knobs.fecK` as `ℕ+`. -/
+def DerivedParams.fecKPos (p : DerivedParams ℝ) : ℕ+ :=
+  ⟨max 1 p.fecK, by omega⟩
+
+/-- **The unified tight blind adaptive coded solution (`unifiedTightSolution`)** over `ℝ` for
+`UnifiedWorld`, executing the exact same `UnifiedAlgKernel.runHostStep` code simulated at
+`K = Float` in `lean/UnifiedEval.lean`. -/
+def unifiedTightSolution [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) : CodedSolution H R (AlgMsg H R ℝ) :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep lookahead c knobs
+  fun h view =>
+    AlgAction.toCodedAction (DerivedParams.fecKPos p) cfg.capBlock
+      (runHostStep cfg p h (view.map toAlgEvent)).2
+
+/-! ## Section 2: Association-list & real-scalar helpers -/
+
+section Helpers
+
+theorem assocGet_assocSet_self {α β : Type} [DecidableEq α] (m : List (α × β)) (k : α)
+    (v defV : β) :
+    assocGet (assocSet m k v) k defV = v := by
+  induction m with
+  | nil => simp [assocSet, assocGet]
+  | cons hd tl ih =>
+      rcases hd with ⟨k', v'⟩
+      unfold assocSet
+      split_ifs with h
+      · subst h; simp [assocGet]
+      · simp only [assocGet, List.find?_cons]
+        have hf : decide (k' = k) = false := decide_eq_false h
+        rw [hf]; exact ih
+
+theorem assocGet_assocSet_ne {α β : Type} [DecidableEq α] (m : List (α × β)) {k₁ k₂ : α}
+    (hne : k₁ ≠ k₂) (v defV : β) :
+    assocGet (assocSet m k₁ v) k₂ defV = assocGet m k₂ defV := by
+  induction m with
+  | nil => simp [assocSet, assocGet, hne]
+  | cons hd tl ih =>
+      rcases hd with ⟨k', v'⟩
+      unfold assocSet
+      split_ifs with h
+      · subst h; simp [assocGet, hne]
+      · by_cases h2 : k' = k₂
+        · subst h2; simp [assocGet]
+        · simp only [assocGet, List.find?_cons]
+          have hf : decide (k' = k₂) = false := decide_eq_false h2
+          rw [hf]; exact ih
+
+theorem physRateBoundK_real : (physRateBoundK : ℝ) = 10006 / 10000 := rfl
+
+theorem exp_maxClockLogRate_lt_physRateBoundK :
+    Real.exp maxClockLogRate < (physRateBoundK : ℝ) := by
+  rw [physRateBoundK_real]
+  unfold maxClockLogRate
+  have h1 : (1 - (5 / 10000 : ℝ)) ≤ Real.exp (-(5 / 10000 : ℝ)) := by
+    linarith [Real.add_one_le_exp (-(5 / 10000 : ℝ))]
+  have h2 : Real.exp (5 / 10000 : ℝ) ≤ (1 - (5 / 10000 : ℝ))⁻¹ := by
+    rw [← inv_inv (Real.exp (5 / 10000 : ℝ)), ← Real.exp_neg]
+    exact inv_anti₀ (by norm_num) h1
+  exact lt_of_le_of_lt h2 (by norm_num)
+
+theorem unifiedWorld_clock_sub_lt_phys [DecidableEq H] (dep : Deployment H R)
+    (p : UnifiedSpace H R) (h : H) {t₁ t₂ : Time} (h12 : t₁ < t₂) :
+    ((unifiedWorld dep p).clock h).read t₂ - ((unifiedWorld dep p).clock h).read t₁
+      < (physRateBoundK : ℝ) * (t₂ - t₁) := by
+  have hca := (StreamingWorld.clockAdvance_sub_bounds
+    (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) h)
+    (PathSample.abs_hostLogRateAt_le _ _ h) h12.le).2
+  have hsub : ((unifiedWorld dep p).clock h).read t₂ - ((unifiedWorld dep p).clock h).read t₁
+      = clockAdvance (PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) h) t₂
+        - clockAdvance (PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) h) t₁ := by
+    change PathSample.hostReading _ _ h t₂ - PathSample.hostReading _ _ h t₁ = _
+    unfold PathSample.hostReading; ring
+  rw [hsub]
+  exact lt_of_le_of_lt hca (mul_lt_mul_of_pos_right exp_maxClockLogRate_lt_physRateBoundK
+    (sub_pos.mpr h12))
+
+end Helpers
+
+/-! ## Section 3: Direct sender-incident audio transport (`CarriesFramesOn`) -/
+
+section CarriesFrames
+
+variable [DecidableEq H]
+
+private theorem gateOutbound_mem {p : DerivedParams ℝ} {capBlock : ℕ} {now : ℝ}
+    {log : List ((AlgLane × H) × List (ℝ × ℕ))}
+    {cands : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))}
+    {c : H × AlgMsg H R ℝ × Option (ℕ × ℕ)}
+    (hc : c ∈ (gateOutbound p capBlock now log cands).2) :
+    c ∈ cands := by
+  unfold gateOutbound at hc
+  have hgen : ∀ (initL : List ((AlgLane × H) × List (ℝ × ℕ)))
+      (initS : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
+      (cs : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))),
+      c ∈ (cs.foldl (fun acc x =>
+        let (dst, msg, sym?) := x
+        let ln := laneOfMsg msg sym?
+        let (mCap, fCap) := laneBudget p ln
+        let fCost := if sym?.isSome then capBlock else 0
+        let recent := (assocGet acc.1 (ln, dst) []).filter fun y =>
+          AlgScalar.lt (sSub now physRateBoundK) y.1
+        let usedF := recent.foldl (fun s y => s + y.2) 0
+        if recent.length + 1 ≤ mCap && usedF + fCost ≤ fCap then
+          (assocSet acc.1 (ln, dst) (recent ++ [(now, fCost)]), x :: acc.2)
+        else acc) (initL, initS)).2 → c ∈ initS ∨ c ∈ cs := by
+    intro initL initS cs
+    induction cs generalizing initL initS with
+    | nil => intro h; exact Or.inl h
+    | cons x xs ih =>
+        intro h
+        dsimp only [List.foldl_cons] at h
+        by_cases hok :
+            (decide (((assocGet initL (laneOfMsg x.2.1 x.2.2, x.1) []).filter fun y =>
+                AlgScalar.lt (sSub now physRateBoundK) y.1).length + 1
+                ≤ (laneBudget p (laneOfMsg x.2.1 x.2.2)).1)
+              && decide (((assocGet initL (laneOfMsg x.2.1 x.2.2, x.1) []).filter fun y =>
+                AlgScalar.lt (sSub now physRateBoundK) y.1).foldl (fun s y => s + y.2) 0
+                + (if x.2.2.isSome then capBlock else 0)
+                ≤ (laneBudget p (laneOfMsg x.2.1 x.2.2)).2)) = true
+        · simp only [hok, ↓reduceIte] at h
+          rcases ih _ _ h with h1 | h2
+          · rcases List.mem_cons.mp h1 with rfl | htl
+            · exact Or.inr (List.mem_cons_self ..)
+            · exact Or.inl htl
+          · exact Or.inr (List.mem_cons_of_mem x h2)
+        · simp only [hok, Bool.false_eq_true, ↓reduceIte] at h
+          rcases ih _ _ h with h1 | h2
+          · exact Or.inl h1
+          · exact Or.inr (List.mem_cons_of_mem x h2)
+  rw [List.mem_reverse] at hc
+  rcases hgen log [] cands hc with h0 | h1
+  · simp at h0
+  · exact h1
+
+/-- Only `cfg.sender` ever emits coded audio symbols in `stepHost`. -/
+theorem stepHost_symbol_sender (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (e : AlgEvent H R ℝ)
+    {c : H × AlgMsg H R ℝ × Option (ℕ × ℕ)}
+    (hc : c ∈ (stepHost cfg p h st e).2.sends) (hs : c.2.2.isSome) :
+    h = cfg.sender := by
+  by_contra hne
+  unfold stepHost at hc
+  dsimp only at hc
+  have hmem := gateOutbound_mem hc
+  simp only [hne, ↓reduceIte, List.map_nil, List.nil_append, List.mem_map] at hmem
+  obtain ⟨a, -, rfl⟩ := hmem
+  simp at hs
+
+/-- **Direct sender-incident audio transport (`unifiedTightSolution_carriesFrames`):**
+`unifiedTightSolution` sends coded audio symbols strictly from `dep.sender`, satisfying
+`UnifiedCompared.carriesFrames`. -/
+theorem unifiedTightSolution_carriesFrames (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) :
+    (unifiedTightSolution dep lookahead c knobs).CarriesFramesOn
+      fun h dst => h = dep.sender ∨ dst = dep.sender := by
+  intro h view dst msg send hmem hne
+  unfold unifiedTightSolution at hmem
+  simp only [AlgAction.toCodedAction, List.mem_map] at hmem
+  obtain ⟨s, hs, hseq⟩ := hmem
+  have hsend : send = codedSendOf
+      (DerivedParams.fecKPos (tightParamsOfDeployment dep lookahead c knobs))
+      (AlgConfig.ofDeployment dep).capBlock s.2.2 := (congrArg (fun x => x.2.2) hseq).symm
+  cases hs2 : s.2.2 with
+  | none =>
+      rw [hsend, hs2] at hne
+      simp [codedSendOf, CodedSend.needs] at hne
+  | some g =>
+      cases hview : view.reverse with
+      | nil =>
+          have hv : view = [] := List.reverse_eq_nil_iff.mp hview
+          rw [hv] at hs
+          simp [runHostStep] at hs
+      | cons last revInit =>
+          have hv : view = revInit.reverse ++ [last] := by
+            have := congrArg List.reverse hview
+            simpa using this
+          rw [hv, List.map_append, List.map_singleton] at hs
+          unfold runHostStep at hs
+          rw [List.foldl_append, List.foldl_cons, List.foldl_nil] at hs
+          exact Or.inl (stepHost_symbol_sender _ _ _ _ _ hs (by simp [hs2]))
+
+end CarriesFrames
+
+/-! ## Section 4: Deterministic `WithinStep` and strict monotonicity across breaks -/
+
+section StepBound
+
+variable [DecidableEq H]
+
+/-- Core step properties of `playSampleStep` at `K = ℝ`:
+- adjacent steps satisfy `|y - x - 1| ≤ u`,
+- gap resumptions advance strictly (`x + 1 + u ≤ y`),
+- `last` updates to `some (k, y)` iff `some y` is played. -/
+theorem playSampleStep_props {u gain : ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool) (target : ℝ)
+    (last : Option (ℕ × ℝ)) (k : ℕ) :
+    let res := playSampleStep u gain guard target last k
+    (match res.2 with
+      | some y => res.1 = some (k, y)
+      | none => res.1 = last)
+    ∧ (∀ kLast xLast y, last = some (kLast, xLast) → res.2 = some y →
+        (k = kLast + 1 → |y - xLast - 1| ≤ u)
+        ∧ (k ≠ kLast + 1 → xLast + 1 + u ≤ y)) := by
+  dsimp only
+  unfold playSampleStep
+  cases last with
+  | none =>
+      split_ifs <;> refine ⟨rfl, fun _ _ _ h _ => by cases h⟩
+  | some p =>
+      rcases p with ⟨kLast, xLast⟩
+      by_cases hadj : (k == kLast + 1) = true
+      · simp only [hadj, ↓reduceIte]
+        have hkeq : k = kLast + 1 := beq_iff_eq.mp hadj
+        split_ifs with hg
+        · refine ⟨rfl, fun k' x' y h1 h2 => ?_⟩
+          cases h1; cases h2
+          refine ⟨fun _ => ?_, fun hne => absurd hkeq hne⟩
+          show |xLast + 1 + max (-u) (min u (gain * (target - (xLast + 1)))) - xLast - 1| ≤ u
+          have hsimp : xLast + 1 + max (-u) (min u (gain * (target - (xLast + 1)))) - xLast - 1
+              = max (-u) (min u (gain * (target - (xLast + 1)))) := by ring
+          rw [hsimp, abs_le]
+          exact ⟨le_max_left _ _, max_le (by linarith) (min_le_left _ _)⟩
+        · exact ⟨rfl, fun _ _ _ _ h2 => by cases h2⟩
+      · simp only [hadj, Bool.false_eq_true, ↓reduceIte]
+        have hkne : k ≠ kLast + 1 := fun h => hadj (beq_iff_eq.mpr h)
+        split_ifs with hg1 hg2
+        · refine ⟨rfl, fun k' x' y h1 h2 => ?_⟩
+          cases h1; cases h2
+          refine ⟨fun heq => absurd heq hkne, fun _ => ?_⟩
+          show xLast + 1 + u ≤ max (max (xLast + (1 + u)) _) _
+          have h1 : xLast + 1 + u = xLast + (1 + u) := by ring
+          rw [h1]; exact (le_max_left _ _).trans (le_max_left _ _)
+        · refine ⟨rfl, fun k' x' y h1 h2 => ?_⟩
+          cases h1; cases h2
+          refine ⟨fun heq => absurd heq hkne, fun _ => ?_⟩
+          show xLast + 1 + u ≤ max (xLast + (1 + u)) _
+          have h1 : xLast + 1 + u = xLast + (1 + u) := by ring
+          rw [h1]; exact le_max_left _ _
+        · exact ⟨rfl, fun _ _ _ _ h2 => by cases h2⟩
+
+/-- Folding `playSampleStep` over consecutive indices `List.range' start n`: tracks exact output
+indices, adjacent step bound `|y - x - 1| ≤ u`, and final `lastPlayed` value. -/
+private def foldPlayStep (u gain : ℝ) (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ)
+    (init : Option (ℕ × ℝ) × List (ℕ × ℝ)) (outs : List ℕ) :
+    Option (ℕ × ℝ) × List (ℕ × ℝ) :=
+  outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) k =>
+    let (nl, p?) := playSampleStep u gain (guardOf k) (targetOf k) acc.1 k
+    match p? with
+    | some x => (nl, (k, x) :: acc.2)
+    | none => (nl, acc.2)) init
+
+private theorem foldPlayStep_mem_fst_lt {u gain : ℝ} (guardOf : ℕ → ℝ → Bool)
+    (targetOf : ℕ → ℝ) (start : ℕ) :
+    ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
+      (∀ p ∈ acc.2, p.1 < start) →
+      (∀ p ∈ (foldPlayStep u gain guardOf targetOf acc (List.range' start n)).2,
+        p ∈ acc.2 ∨ (start ≤ p.1 ∧ p.1 < start + n)) := by
+  intro n
+  induction n generalizing start with
+  | zero => intro acc _ p hp; exact Or.inl hp
+  | succ n ih =>
+      intro acc hlt p hp
+      simp only [foldPlayStep, List.range'_succ, List.foldl_cons] at hp
+      set res := playSampleStep u gain (guardOf start) (targetOf start) acc.1 start
+      cases h2 : res.2 with
+      | none =>
+          simp only [h2] at hp
+          rcases ih (start + 1) (res.1, acc.2)
+              (fun q hq => Nat.lt_succ_of_lt (hlt q hq)) p hp with h1 | h2'
+          · exact Or.inl h1
+          · exact Or.inr ⟨by omega, by omega⟩
+      | some y =>
+          simp only [h2] at hp
+          rcases ih (start + 1) (res.1, (start, y) :: acc.2)
+              (fun q hq => by
+                rcases List.mem_cons.mp hq with rfl | hq'
+                · exact Nat.lt_succ_self start
+                · exact Nat.lt_succ_of_lt (hlt q hq')) p hp with h1 | h2'
+          · rcases List.mem_cons.mp h1 with rfl | h1'
+            · exact Or.inr ⟨le_rfl, by omega⟩
+            · exact Or.inl h1'
+          · exact Or.inr ⟨by omega, by omega⟩
+
+private theorem foldPlayStep_step {u gain : ℝ} (hu : 0 ≤ u) (guardOf : ℕ → ℝ → Bool)
+    (targetOf : ℕ → ℝ) (start : ℕ) :
+    ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
+      (∀ p ∈ acc.2, p.1 < start) →
+      (∀ k x y, (k, x) ∈ acc.2 → (k + 1, y) ∈ acc.2 → |y - x - 1| ≤ u) →
+      (∀ x, (start - 1, x) ∈ acc.2 → 0 < start → acc.1 = some (start - 1, x)) →
+      ∀ k x y,
+        (k, x) ∈ (foldPlayStep u gain guardOf targetOf acc (List.range' start n)).2 →
+        (k + 1, y) ∈ (foldPlayStep u gain guardOf targetOf acc (List.range' start n)).2 →
+        |y - x - 1| ≤ u := by
+  intro n
+  induction n generalizing start with
+  | zero => intro acc _ hst _ k x y hx hy; exact hst k x y hx hy
+  | succ n ih =>
+      intro acc hlt hst hlast k x y hx hy
+      simp only [foldPlayStep, List.range'_succ, List.foldl_cons] at hx hy
+      have hprop := playSampleStep_props (gain := gain) hu (guardOf start)
+        (targetOf start) acc.1 start
+      set res := playSampleStep u gain (guardOf start) (targetOf start) acc.1 start
+      cases h2 : res.2 with
+      | none =>
+          simp only [h2] at hx hy
+          exact ih (start + 1) (res.1, acc.2)
+            (fun q hq => Nat.lt_succ_of_lt (hlt q hq)) hst
+            (fun x' hx' _ => absurd (hlt _ hx') (by omega)) k x y hx hy
+      | some z =>
+          simp only [h2] at hx hy
+          have hres1 : res.1 = some (start, z) := by
+            have := hprop.1; rw [h2] at this; exact this
+          refine ih (start + 1) (res.1, (start, z) :: acc.2)
+            (fun q hq => by
+              rcases List.mem_cons.mp hq with rfl | hq'
+              · exact Nat.lt_succ_self start
+              · exact Nat.lt_succ_of_lt (hlt q hq'))
+            (fun k' x' y' hx' hy' => by
+              rcases List.mem_cons.mp hx' with hx0 | hxt <;>
+                rcases List.mem_cons.mp hy' with hy0 | hyt
+              · cases hx0; cases hy0
+              · cases hx0; exact absurd (hlt _ hyt) (by omega)
+              · cases hy0
+                have hl : acc.1 = some (k', x') := hlast x' hxt (Nat.succ_pos k')
+                exact (hprop.2 k' x' z hl h2).1 rfl
+              · exact hst k' x' y' hxt hyt)
+            (fun x' hx' _ => by
+              rcases List.mem_cons.mp hx' with h0 | ht
+              · cases h0; simpa using hres1
+              · exact absurd (hlt _ ht) (by omega)) k x y hx hy
+
+private theorem foldPlayStep_last {u gain : ℝ} (hu : 0 ≤ u) (guardOf : ℕ → ℝ → Bool)
+    (targetOf : ℕ → ℝ) (start : ℕ) :
+    ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) (x : ℝ),
+      0 < n →
+      (∀ p ∈ acc.2, p.1 < start) →
+      (start + n - 1, x) ∈ (foldPlayStep u gain guardOf targetOf acc (List.range' start n)).2 →
+      (foldPlayStep u gain guardOf targetOf acc (List.range' start n)).1
+        = some (start + n - 1, x) := by
+  intro n
+  induction n generalizing start with
+  | zero => intro _ _ h0; omega
+  | succ n ih =>
+      intro acc x _ hlt hmem
+      simp only [foldPlayStep, List.range'_succ, List.foldl_cons] at hmem ⊢
+      have hprop := playSampleStep_props (gain := gain) hu (guardOf start)
+        (targetOf start) acc.1 start
+      set res := playSampleStep u gain (guardOf start) (targetOf start) acc.1 start
+      rcases n with _ | n'
+      · simp only [List.range'_zero, List.foldl_nil] at hmem ⊢
+        cases h2 : res.2 with
+        | none =>
+            simp only [h2] at hmem
+            exact absurd (hlt _ hmem) (by omega)
+        | some z =>
+            simp only [h2, List.mem_cons] at hmem
+            rcases hmem with h0 | ht
+            · cases h0
+              have := hprop.1; rw [h2] at this; simpa using this
+            · exact absurd (hlt _ ht) (by omega)
+      · have hidx : start + (n' + 1 + 1) - 1 = (start + 1) + (n' + 1) - 1 := by omega
+        rw [hidx] at hmem ⊢
+        cases h2 : res.2 with
+        | none =>
+            simp only [h2] at hmem ⊢
+            exact ih (start + 1) (res.1, acc.2) x (Nat.succ_pos n')
+              (fun q hq => Nat.lt_succ_of_lt (hlt q hq)) hmem
+        | some z =>
+            simp only [h2] at hmem ⊢
+            exact ih (start + 1) (res.1, (start, z) :: acc.2) x (Nat.succ_pos n')
+              (fun q hq => by
+                rcases List.mem_cons.mp hq with rfl | hq'
+                · exact Nat.lt_succ_self start
+                · exact Nat.lt_succ_of_lt (hlt q hq')) hmem
+
+private theorem foldPlayStep_first {u gain : ℝ} (hu : 0 ≤ u) (guardOf : ℕ → ℝ → Bool)
+    (targetOf : ℕ → ℝ) (k n : ℕ) {x y : ℝ} (hn : 0 < n)
+    (hmem : (k + 1, y) ∈ (foldPlayStep u gain guardOf targetOf
+      (some (k, x), []) (List.range' (k + 1) n)).2) :
+    |y - x - 1| ≤ u := by
+  rcases n with _ | n'
+  · omega
+  simp only [foldPlayStep, List.range'_succ, List.foldl_cons] at hmem
+  have hprop := playSampleStep_props (gain := gain) hu (guardOf (k + 1))
+    (targetOf (k + 1)) (some (k, x)) (k + 1)
+  set res := playSampleStep u gain (guardOf (k + 1)) (targetOf (k + 1)) (some (k, x)) (k + 1)
+  cases h2 : res.2 with
+  | none =>
+      simp only [h2] at hmem
+      rcases foldPlayStep_mem_fst_lt guardOf targetOf (k + 2) n' (res.1, [])
+          (fun _ h => by cases h) (k + 1, y) hmem with h1 | h2'
+      · cases h1
+      · omega
+  | some z =>
+      simp only [h2] at hmem
+      rcases foldPlayStep_mem_fst_lt guardOf targetOf (k + 2) n' (res.1, [(k + 1, z)])
+          (fun q hq => by
+            rcases List.mem_cons.mp hq with rfl | hnil
+            · exact Nat.lt_succ_self (k + 1)
+            · cases hnil) (k + 1, y) hmem with h1 | h2'
+      · rcases List.mem_cons.mp h1 with h0 | hnil
+        · cases h0; exact (hprop.2 k x y rfl h2).1 rfl
+        · cases hnil
+      · omega
+
+private def runTightHost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (view : List (AlgEvent H R ℝ)) : AlgState H R ℝ :=
+  (runHostStep cfg p h view).1
+
+private theorem runTightHost_concat (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (view : List (AlgEvent H R ℝ)) (e : AlgEvent H R ℝ) :
+    runTightHost cfg p h (view ++ [e])
+      = (stepHost cfg p h (runTightHost cfg p h view) e).1 := by
+  simp [runTightHost, runHostStep]
+
+private theorem unifiedTightSolution_append (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (h : H)
+    (view : List (Event H R (AlgMsg H R ℝ × CodedSend)))
+    (e : Event H R (AlgMsg H R ℝ × CodedSend)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep lookahead c knobs
+    unifiedTightSolution dep lookahead c knobs h (view ++ [e])
+      = AlgAction.toCodedAction (DerivedParams.fecKPos p) cfg.capBlock
+          (stepHost cfg p h (runTightHost cfg p h (view.map toAlgEvent)) (toAlgEvent e)).2 := by
+  simp [unifiedTightSolution, runTightHost, runHostStep]
+
+private theorem stepReceived_keeps_lastPlayed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (h : H) (st : AlgState H R ℝ) (now : ℝ) (origin : H) (contents : AlgMsg H R ℝ)
+    (brought : List ℕ) (stamp : ℝ) :
+    (stepReceived cfg p h st now origin contents brought stamp).state.lastPlayed = st.lastPlayed
+      ∧ (stepReceived cfg p h st now origin contents brought stamp).state.log = st.log := by
+  cases contents with
+  | ping t1 => simp only [stepReceived]; split_ifs <;> exact ⟨rfl, rfl⟩
+  | pong t1 t2 t3 =>
+      simp only [stepReceived]
+      by_cases hh : h = cfg.sender
+      · simp only [hh, ↓reduceIte]
+        cases (updatePeerSync p.knobs now t1 t2 t3 stamp
+          (assocGet st.peerSync origin PeerSyncState.empty)).2 <;> exact ⟨rfl, rfl⟩
+      · simp only [hh, ↓reduceIte]; split_ifs <;> exact ⟨rfl, rfl⟩
+  | sync info => simp only [stepReceived, applySync]; split_ifs <;> exact ⟨rfl, rfl⟩
+  | audio seq first capRead tgtLat fresh info =>
+      simp only [stepReceived, receiveAudio, applySync]
+      split_ifs <;> exact ⟨rfl, rfl⟩
+  | feedback fbEpoch missing stats =>
+      simp only [stepReceived, receiveFeedback]
+      split_ifs <;> exact ⟨rfl, rfl⟩
+
+private theorem stepHost_lastPlayed_eq_of_ne (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (h : H) (st : AlgState H R ℝ) (e : AlgEvent H R ℝ) (r : Fin R)
+    (hr : ∀ outs rep, e.obs ≠ .asked r outs rep) :
+    assocGet (stepHost cfg p h st e).1.lastPlayed r none = assocGet st.lastPlayed r none := by
+  rcases e with ⟨now, obs⟩
+  unfold stepHost
+  dsimp only
+  cases obs with
+  | handed frames rep => simp [stepHanded]
+  | asked r' outs rep =>
+      have hne : r' ≠ r := fun hEq => hr outs rep (by rw [hEq])
+      simp [stepAsked, assocGet_assocSet_ne _ hne]
+  | received origin contents brought stamp =>
+      rw [(stepReceived_keeps_lastPlayed cfg p h st now origin contents brought stamp).1]
+  | timer => simp only [stepTimer]; split_ifs <;> rfl
+
+private def tLastAt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
+    (w : World H R) (la : ℕ+) (r : Fin R) (n : ℕ) : Option (ℕ × ℝ) :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep lookahead c knobs
+  assocGet (runTightHost cfg p (w.host r)
+    ((((unifiedTightSolution dep lookahead c knobs).states w la n).views
+      (w.host r)).map toAlgEvent)).lastPlayed r none
+
+private theorem tLastAt_succ_of_ne (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (r : Fin R) (n : ℕ)
+    (hne : earliest
+      (((unifiedTightSolution dep lookahead c knobs).states w la n).toState.key w)
+      ((unifiedTightSolution dep lookahead c knobs).states w la n).toState.due
+      ≠ some (.asked r
+        (((unifiedTightSolution dep lookahead c knobs).states w la n).askedNext r))) :
+    tLastAt dep lookahead c knobs w la r (n + 1)
+      = tLastAt dep lookahead c knobs w la r n := by
+  obtain ⟨h, obs, hv, -, hobs⟩ :=
+    states_succ_cases (unifiedTightSolution dep lookahead c knobs) w la n
+  unfold tLastAt
+  rw [hv]
+  by_cases hh : h = w.host r
+  · subst hh
+    rw [Function.update_self, List.map_append, List.map_singleton]
+    dsimp only
+    rw [runTightHost_concat]
+    refine stepHost_lastPlayed_eq_of_ne _ _ _ _ _ r fun outs rep heq => ?_
+    cases obs with
+    | handed _ _ => cases heq
+    | received _ _ _ _ => cases heq
+    | timer => cases heq
+    | asked r' outs' rep' =>
+        simp only [toAlgEvent, toAlgObs, AlgObs.asked.injEq] at heq
+        rcases heq with ⟨rfl, -, -⟩
+        exact hne (hobs r' outs' rep' rfl).2
+  · rw [Function.update_of_ne (Ne.symm hh)]
+
+private theorem tLastAt_eq_of_no_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (r : Fin R) {n₁ n₂ : ℕ} (h : n₁ ≤ n₂)
+    (hno : ∀ n, n₁ ≤ n → n < n₂ →
+      earliest
+        (((unifiedTightSolution dep lookahead c knobs).states w la n).toState.key w)
+        ((unifiedTightSolution dep lookahead c knobs).states w la n).toState.due
+        ≠ some (.asked r
+          (((unifiedTightSolution dep lookahead c knobs).states w la n).askedNext r))) :
+    tLastAt dep lookahead c knobs w la r n₂ = tLastAt dep lookahead c knobs w la r n₁ := by
+  induction n₂, h using Nat.le_induction with
+  | base => rfl
+  | succ n hn ih =>
+      rw [tLastAt_succ_of_ne dep lookahead c knobs w la r n (hno n hn (Nat.lt_succ_self n)),
+        ih fun j hj hjn => hno j hj (by omega)]
+
+private theorem foldPlayStep_false (u gain : ℝ) (init : Option (ℕ × ℝ)) (ks : List ℕ) :
+    foldPlayStep u gain (fun _ _ => false) (fun _ => 0) (init, []) ks = (init, []) := by
+  induction ks with
+  | nil => rfl
+  | cons k ks ih =>
+      simp only [foldPlayStep, List.foldl_cons] at ih ⊢
+      have hstep : playSampleStep u gain (fun _ => false) 0 init k = (init, none) := by
+        unfold playSampleStep
+        cases init with
+        | none => simp only [Bool.false_eq_true, ↓reduceIte]; split_ifs <;> rfl
+        | some q =>
+            rcases q with ⟨kl, xl⟩
+            simp only [Bool.false_eq_true, ↓reduceIte]; split_ifs <;> rfl
+      rw [hstep]; exact ih
+
+private theorem foldl_playSampleStep_eq (u gain : ℝ)
+    (g₁ g₂ : ℕ → ℝ → Bool) (t₁ t₂ : ℕ → ℝ) (init : Option (ℕ × ℝ) × List (ℕ × ℝ)) (outs : List ℕ)
+    (hg : ∀ k x, g₁ k x = g₂ k x) (ht : ∀ k, t₁ k = t₂ k) :
+    outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) k =>
+      match (playSampleStep u gain (g₁ k) (t₁ k) acc.1 k).2 with
+      | some x => ((playSampleStep u gain (g₁ k) (t₁ k) acc.1 k).1, (k, x) :: acc.2)
+      | none => ((playSampleStep u gain (g₁ k) (t₁ k) acc.1 k).1, acc.2)) init
+    = foldPlayStep u gain g₂ t₂ init outs := by
+  have hge : g₁ = g₂ := funext fun k => funext fun x => hg k x
+  have hte : t₁ = t₂ := funext ht
+  subst hge; subst hte
+  unfold foldPlayStep
+  rfl
+
+private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (outs : List ℕ) (rep : ℝ) :
+    ∃ (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ),
+      assocGet (stepHost cfg p h st ⟨now, .asked r outs rep⟩).1.lastPlayed r none
+        = (foldPlayStep p.knobs.speedBound p.lqrGain guardOf targetOf
+            (assocGet st.lastPlayed r none, []) outs).1
+      ∧ (stepHost cfg p h st ⟨now, .asked r outs rep⟩).2.plays
+        = (foldPlayStep p.knobs.speedBound p.lqrGain guardOf targetOf
+            (assocGet st.lastPlayed r none, []) outs).2.reverse := by
+  unfold stepHost stepAsked
+  dsimp only
+  simp only [assocGet_assocSet_self]
+  cases st.capRef with
+  | none =>
+      refine ⟨fun _ _ => false, fun _ => 0, ?_, ?_⟩
+      · rw [foldPlayStep_false]; split_ifs <;> rfl
+      · rw [foldPlayStep_false]; split_ifs <;> rfl
+  | some refTri =>
+      rcases refTri with ⟨ref, refRead, tgtLat⟩
+      let kn := p.knobs
+      let b := assocGet st.outCount r 0
+      let first := outs.head?.getD 0
+      let outD := cfg.outBlockDur r
+      let safeRep0 := safeDevReport kn.devClampTol (cfg.speakerLead r) now rep
+      let safeRep := sSub safeRep0
+        (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate)
+      let orig1 := (updateDevOrigin p.devWin outD b safeRep (assocGet st.outRing r [])).2
+      let lvl := sMax s0 (sMin (assocGet st.levels r s0) kn.maxLat)
+      let refF : ℝ := AlgScalar.ofNat ref
+      let invRate := sDiv s1 cfg.rate
+      let maxLatGuard := sAdd kn.maxLat kn.lqrClampDur
+      let syncPair :=
+        if h = cfg.sender then (orig1, s1)
+        else match st.sync with
+          | none => (orig1, s1)
+          | some info =>
+              let s := clampSkewK info.slope
+              let inv1s := sDiv s1 (sAdd s1 s)
+              let base := sAdd info.refTime
+                (sMul inv1s (sSub (sSub orig1 info.off) info.refTime))
+              (base, inv1s)
+      let guardOf : ℕ → ℝ → Bool := fun k x =>
+        let syncedOut := sAdd syncPair.1 (sMul syncPair.2 (sMul (AlgScalar.ofNat k) invRate))
+        candPlayableK p.lookahead st.held x &&
+        let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
+        let latX := sSub syncedOut capTimeX
+        AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
+      let targetOf : ℕ → ℝ := fun k =>
+        let syncedOut := sAdd syncPair.1 (sMul syncPair.2 (sMul (AlgScalar.ofNat k) invRate))
+        sAdd refF (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
+      cases st.pongFence with
+      | none =>
+          dsimp only
+          by_cases hs : h = cfg.sender
+          · simp only [hs, ↓reduceIte, Bool.not_true, Bool.or_false]
+            cases hfr : syncIsFresh cfg p.knobs cfg.sender st now
+            · simp only [Bool.not_false, ↓reduceIte]
+              exact ⟨fun _ _ => false, fun _ => 0,
+                by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩
+            · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+              have hfold := foldl_playSampleStep_eq p.knobs.speedBound p.lqrGain
+                guardOf guardOf targetOf targetOf
+                (assocGet st.lastPlayed r none, []) outs (fun _ _ => rfl) (fun _ => rfl)
+              refine ⟨guardOf, targetOf, ?_, ?_⟩
+              · rw [← hfold]
+                congr 1; congr 1; funext acc k
+                dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
+                  safeRep, safeRep0, outD, first, b, kn]
+                simp only [hs, ↓reduceIte]
+                split <;> rename_i heq <;> simp [heq]
+              · rw [← hfold]
+                congr 1; congr 1; congr 1; funext acc k
+                dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
+                  safeRep, safeRep0, outD, first, b, kn]
+                simp only [hs, ↓reduceIte]
+                split <;> rename_i heq <;> simp [heq]
+          · simp only [hs, ↓reduceIte, Bool.not_false, Bool.or_true]
+            exact ⟨fun _ _ => false, fun _ => 0,
+              by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩
+      | some pf =>
+          rcases pf with ⟨t2, t3, t4⟩
+          dsimp only
+          by_cases hm : (!syncIsFresh cfg p.knobs h st now ||
+            !(if h = cfg.sender then true
+              else AlgScalar.le (sSub now t4) p.knobs.syncWin
+                && AlgScalar.le (sSub t3 refRead)
+                  (sAdd p.knobs.maxLat p.knobs.syncWin))) = true
+          · simp only [hm, ↓reduceIte]
+            exact ⟨fun _ _ => false, fun _ => 0,
+              by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩
+          · simp only [hm, Bool.false_eq_true, ↓reduceIte]
+            have hfold := foldl_playSampleStep_eq p.knobs.speedBound p.lqrGain
+              guardOf guardOf targetOf targetOf
+              (assocGet st.lastPlayed r none, []) outs (fun _ _ => rfl) (fun _ => rfl)
+            refine ⟨guardOf, targetOf, ?_, ?_⟩
+            · rw [← hfold]
+              congr 1; congr 1; funext acc k
+              dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
+                safeRep, safeRep0, outD, first, b, kn]
+              by_cases hs : h = cfg.sender
+              · simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq]
+              · cases st.sync <;>
+                  (simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq])
+            · rw [← hfold]
+              congr 1; congr 1; congr 1; funext acc k
+              dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
+                safeRep, safeRep0, outD, first, b, kn]
+              by_cases hs : h = cfg.sender
+              · simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq]
+              · cases st.sync <;>
+                  (simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq])
+
+private theorem tLastAt_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) {r : Fin R} {b n : ℕ}
+    (he : earliest
+      (((unifiedTightSolution dep lookahead c knobs).states w la n).toState.key w)
+      ((unifiedTightSolution dep lookahead c knobs).states w la n).toState.due
+      = some (.asked r b)) :
+    let σ := unifiedTightSolution dep lookahead c knobs
+    let p := tightParamsOfDeployment dep lookahead c knobs
+    let st := σ.states w la n
+    let h := w.host r
+    let t := (w.speaker r).asked b
+    let ev : Event H R (AlgMsg H R ℝ × CodedSend) :=
+      ⟨(w.clock h).read t, .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩
+    ∃ (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ),
+      tLastAt dep lookahead c knobs w la r (n + 1)
+        = (foldPlayStep p.knobs.speedBound p.lqrGain guardOf targetOf
+            (tLastAt dep lookahead c knobs w la r n, []) ((w.speaker r).block b)).1
+      ∧ ∀ k, (σ h (st.views h ++ [ev])).plays k
+        = playAt (foldPlayStep p.knobs.speedBound p.lqrGain guardOf targetOf
+            (tLastAt dep lookahead c knobs w la r n, []) ((w.speaker r).block b)).2.reverse k := by
+  intro σ p st h t ev
+  obtain ⟨guardOf, targetOf, h1, h2⟩ := stepHost_asked_playout (AlgConfig.ofDeployment dep) p h
+    (runTightHost (AlgConfig.ofDeployment dep) p h ((st.views h).map toAlgEvent))
+    ((w.clock h).read t) r ((w.speaker r).block b) ((w.speaker r).reported b)
+  refine ⟨guardOf, targetOf, ?_, fun k => ?_⟩
+  · have hv := asked_step_views (unifiedTightSolution dep lookahead c knobs) w la he
+    unfold tLastAt
+    rw [hv, Function.update_self, List.map_append, List.map_singleton]
+    dsimp only
+    rw [runTightHost_concat]
+    exact h1
+  · dsimp only [σ]
+    rw [unifiedTightSolution_append]
+    exact congrArg (fun l => playAt l k) h2
+
+/-- **Deterministic speed bound (`unifiedTightSolution_withinStep`):** on every world `w` (and
+hence every outcome of `UnifiedWorld`), adjacent played samples of every speaker satisfy
+`|y - x - 1| ≤ knobs.speedBound` whenever `0 ≤ knobs.speedBound`. -/
+theorem unifiedTightSolution_withinStep (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (w : World H R) (la : ℕ+) :
+    (unifiedTightSolution dep lookahead c knobs).WithinStep w la knobs.speedBound := by
+  set p := tightParamsOfDeployment dep lookahead c knobs
+  have hsp : p.knobs.speedBound = knobs.speedBound := rfl
+  intro r k x y hx hy _ _
+  obtain ⟨b₁, n₁, hk₁, hb₁, he₁, hx'⟩ :=
+    exists_asked_step_of_plays (unifiedTightSolution dep lookahead c knobs) w la hx
+  obtain ⟨b₂, n₂, hk₂, hb₂, he₂, hy'⟩ :=
+    exists_asked_step_of_plays (unifiedTightSolution dep lookahead c knobs) w la hy
+  obtain ⟨g₁, tg₁, hl₁, hp₁⟩ := tLastAt_asked dep lookahead c knobs w la he₁
+  rw [hp₁] at hx'
+  rw [← hsp]
+  rcases block_succ hk₁ hk₂ with rfl | ⟨rfl, hfirst⟩
+  · obtain rfl := asked_step_eq (unifiedTightSolution dep lookahead c knobs) w la hb₁ he₁ hb₂ he₂
+    rw [hp₁] at hy'
+    have hxM := List.mem_reverse.mp (playAt_mem hx')
+    have hyM := List.mem_reverse.mp (playAt_mem hy')
+    exact foldPlayStep_step (hsp ▸ hu0) g₁ tg₁ ((w.speaker r).first b₂)
+      ((w.speaker r).first (b₂ + 1) - (w.speaker r).first b₂)
+      (tLastAt dep lookahead c knobs w la r n₁, [])
+      (fun _ h => by cases h) (fun _ _ _ h => by cases h) (fun _ h => by cases h) k x y hxM hyM
+  · have hlt₁ := (w.speaker r).first_strictMono (Nat.lt_add_one b₁)
+    have hk : k = (w.speaker r).first b₁
+        + ((w.speaker r).first (b₁ + 1) - (w.speaker r).first b₁) - 1 := by omega
+    have hxM := List.mem_reverse.mp (playAt_mem hx')
+    rw [hk] at hxM
+    have hlast : tLastAt dep lookahead c knobs w la r (n₁ + 1) = some (k, x) := by
+      rw [hl₁, hk]
+      exact foldPlayStep_last (hsp ▸ hu0) g₁ tg₁ ((w.speaker r).first b₁)
+        ((w.speaker r).first (b₁ + 1) - (w.speaker r).first b₁)
+        (tLastAt dep lookahead c knobs w la r n₁, []) x (by omega)
+        (fun _ h => by cases h) hxM
+    have hn : n₁ + 1 ≤ n₂ := by
+      by_contra hcon
+      have hm := askedNext_monotone (unifiedTightSolution dep lookahead c knobs) w la r
+        (show n₂ ≤ n₁ by omega)
+      dsimp only at hm
+      omega
+    have hsame : tLastAt dep lookahead c knobs w la r n₂
+        = tLastAt dep lookahead c knobs w la r (n₁ + 1) :=
+      tLastAt_eq_of_no_asked dep lookahead c knobs w la r hn fun n h1 h2 he => by
+        have ha1 := askedNext_monotone (unifiedTightSolution dep lookahead c knobs) w la r h1
+        have ha2 := askedNext_monotone (unifiedTightSolution dep lookahead c knobs) w la r h2.le
+        simp only [askedNext_succ_of_asked (unifiedTightSolution dep lookahead c knobs)
+          w la he₁] at ha1 ha2
+        have hbn : ((unifiedTightSolution dep lookahead c knobs).states w la n).askedNext r
+            = b₁ + 1 := by omega
+        rw [hbn] at he
+        exact absurd (asked_step_eq (unifiedTightSolution dep lookahead c knobs) w la
+          hbn he hb₂ he₂) (by omega)
+    obtain ⟨g₂, tg₂, -, hp₂⟩ := tLastAt_asked dep lookahead c knobs w la he₂
+    rw [hp₂] at hy'
+    have hyM := List.mem_reverse.mp (playAt_mem hy')
+    rw [hsame, hlast] at hyM
+    unfold PlaybackDevice.block at hyM
+    rw [hfirst] at hyM
+    have hlt₂ := (w.speaker r).first_strictMono (Nat.lt_add_one (b₁ + 1))
+    exact foldPlayStep_first (hsp ▸ hu0) g₂ tg₂ k
+      ((w.speaker r).first (b₁ + 1 + 1) - (k + 1)) (by omega) hyM
+
+end StepBound
+
+/-! ## Section 5: Deterministic per-link network budget (`WithinBudget`) -/
+
+section BudgetBound
+
+variable [DecidableEq H]
+
+private def tSendCost (cfg : AlgConfig H R ℝ) (o : Option (ℕ × ℕ)) : ℕ :=
+  if o.isSome then cfg.capBlock else 0
+
+private def tRunSendsStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (acc : AlgState H R ℝ × List (ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
+    (e : AlgEvent H R ℝ) :
+    AlgState H R ℝ × List (ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ)) :=
+  let r := stepHost cfg p h acc.1 e
+  (r.1, acc.2 ++ r.2.sends.map (Prod.mk e.reading))
+
+private def tRunSends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (view : List (AlgEvent H R ℝ)) : List (ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ)) :=
+  (view.foldl (tRunSendsStep cfg p h) (AlgState.init p.knobs.latGrid, [])).2
+
+private theorem tRunSends_fst (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (view : List (AlgEvent H R ℝ)) :
+    (view.foldl (tRunSendsStep cfg p h) (AlgState.init p.knobs.latGrid, [])).1
+      = runTightHost cfg p h view := by
+  induction view using List.reverseRecOn with
+  | nil => rfl
+  | append_singleton xs x ih =>
+      rw [List.foldl_append, List.foldl_cons, List.foldl_nil, runTightHost_concat]
+      simp [tRunSendsStep, ih]
+
+private theorem tRunSends_append (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (view : List (AlgEvent H R ℝ)) (e : AlgEvent H R ℝ) :
+    tRunSends cfg p h (view ++ [e])
+      = tRunSends cfg p h view
+        ++ (stepHost cfg p h (runTightHost cfg p h view) e).2.sends.map (Prod.mk e.reading) := by
+  unfold tRunSends
+  rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
+  simp [tRunSendsStep, tRunSends_fst]
+
+private def tLaneSends (cfg : AlgConfig H R ℝ) (l : AlgLane) (j : H)
+    (G : List (ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ))) : List (ℝ × ℕ) :=
+  (G.filter fun x => decide (laneOfMsg x.2.2.1 x.2.2.2 = l ∧ x.2.1 = j)).map fun x =>
+    (x.1, tSendCost cfg x.2.2.2)
+
+private theorem foldl_add_snd_eq_sum (xs : List (ℝ × ℕ)) (init : ℕ) :
+    xs.foldl (fun s y => s + y.2) init = init + (xs.map Prod.snd).sum := by
+  induction xs generalizing init with
+  | nil => simp
+  | cons x xs ih =>
+      simp only [List.foldl_cons, List.map_cons, List.sum_cons, ih]
+      omega
+
+private theorem gateOutbound_fits (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (now : ℝ)
+    (log : List ((AlgLane × H) × List (ℝ × ℕ)))
+    (G : List (ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
+    (cands : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
+    (hge : ∀ x ∈ G, x.1 ≤ now)
+    (hlog : ∀ l j, ((tLaneSends cfg l j G).filter fun y =>
+        decide (now - (physRateBoundK : ℝ) < y.1)).Sublist (assocGet log (l, j) []))
+    (hcap : ∀ l j (T : ℝ),
+        let w := (tLaneSends cfg l j G).filter fun y =>
+          decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1)
+        w.length ≤ (laneBudget p l).1 ∧ (w.map Prod.snd).sum ≤ (laneBudget p l).2) :
+    let res := gateOutbound p cfg.capBlock now log cands
+    let G' := G ++ res.2.map (Prod.mk now)
+    (∀ l j, ((tLaneSends cfg l j G').filter fun y =>
+        decide (now - (physRateBoundK : ℝ) < y.1)).Sublist (assocGet res.1 (l, j) []))
+    ∧ (∀ l j (T : ℝ),
+        let w := (tLaneSends cfg l j G').filter fun y =>
+          decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1)
+        w.length ≤ (laneBudget p l).1 ∧ (w.map Prod.snd).sum ≤ (laneBudget p l).2) := by
+  -- Prove by induction on `cands` tracking `(log, sentRev)`
+  have hfold : ∀ (cs : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
+      (log0 : List ((AlgLane × H) × List (ℝ × ℕ)))
+      (sent0 : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))),
+      (∀ x ∈ G ++ sent0.reverse.map (Prod.mk now), x.1 ≤ now) →
+      (∀ l j, ((tLaneSends cfg l j (G ++ sent0.reverse.map (Prod.mk now))).filter fun y =>
+          decide (now - (physRateBoundK : ℝ) < y.1)).Sublist (assocGet log0 (l, j) [])) →
+      (∀ l j (T : ℝ),
+          let w := (tLaneSends cfg l j (G ++ sent0.reverse.map (Prod.mk now))).filter fun y =>
+            decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1)
+          w.length ≤ (laneBudget p l).1 ∧ (w.map Prod.snd).sum ≤ (laneBudget p l).2) →
+      let out := cs.foldl (fun (acc : List ((AlgLane × H) × List (ℝ × ℕ)) ×
+          List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))) c =>
+        let (dst, msg, sym?) := c
+        let ln := laneOfMsg msg sym?
+        let (mCap, fCap) := laneBudget p ln
+        let fCost := if sym?.isSome then cfg.capBlock else 0
+        let recent := (assocGet acc.1 (ln, dst) []).filter fun x =>
+          AlgScalar.lt (sSub now physRateBoundK) x.1
+        let usedF := recent.foldl (fun s x => s + x.2) 0
+        if recent.length + 1 ≤ mCap && usedF + fCost ≤ fCap then
+          (assocSet acc.1 (ln, dst) (recent ++ [(now, fCost)]), c :: acc.2)
+        else acc) (log0, sent0)
+      (∀ l j, ((tLaneSends cfg l j (G ++ out.2.reverse.map (Prod.mk now))).filter fun y =>
+          decide (now - (physRateBoundK : ℝ) < y.1)).Sublist (assocGet out.1 (l, j) []))
+      ∧ (∀ l j (T : ℝ),
+          let w := (tLaneSends cfg l j (G ++ out.2.reverse.map (Prod.mk now))).filter fun y =>
+            decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1)
+          w.length ≤ (laneBudget p l).1 ∧ (w.map Prod.snd).sum ≤ (laneBudget p l).2) := by
+    intro cs
+    induction cs with
+    | nil => intro log0 sent0 _ hl hc; exact ⟨hl, hc⟩
+    | cons c cs ih =>
+        intro log0 sent0 hge0 hl0 hc0
+        rcases c with ⟨dst, msg, sym?⟩
+        dsimp only [List.foldl_cons]
+        set ln := laneOfMsg msg sym?
+        set fCost := if sym?.isSome then cfg.capBlock else 0
+        set recent := (assocGet log0 (ln, dst) []).filter fun x =>
+          AlgScalar.lt (sSub now physRateBoundK) x.1
+        set usedF := recent.foldl (fun s x => s + x.2) 0
+        by_cases hok : (decide (recent.length + 1 ≤ (laneBudget p ln).1)
+            && decide (usedF + fCost ≤ (laneBudget p ln).2)) = true
+        · simp only [hok, ↓reduceIte]
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hok
+          obtain ⟨hmlen, hfcost⟩ := hok
+          dsimp only [usedF] at hfcost
+          rw [foldl_add_snd_eq_sum, zero_add] at hfcost
+          set G0 := G ++ sent0.reverse.map (Prod.mk now)
+          have hG1 : G ++ ((dst, msg, sym?) :: sent0).reverse.map (Prod.mk now)
+              = G0 ++ [(now, dst, msg, sym?)] := by
+            simp [G0, List.reverse_cons, List.map_append, List.append_assoc]
+          have hge1 : ∀ x ∈ G ++ ((dst, msg, sym?) :: sent0).reverse.map (Prod.mk now),
+              x.1 ≤ now := by
+            rw [hG1]
+            intro x hx
+            rcases List.mem_append.mp hx with h0 | h1
+            · exact hge0 x h0
+            · simp only [List.mem_singleton] at h1; rw [h1]
+          have hphysPos : (0 : ℝ) < (physRateBoundK : ℝ) := by
+            rw [physRateBoundK_real]; norm_num
+          have hltNow : now - (physRateBoundK : ℝ) < now := by linarith
+          refine ih _ _ hge1 (fun l j => ?_) (fun l j T => ?_)
+          · rw [hG1]
+            unfold tLaneSends
+            rw [List.filter_append, List.map_append, List.filter_append]
+            by_cases hlj : ln = l ∧ dst = j
+            · rcases hlj with ⟨rfl, rfl⟩
+              rw [assocGet_assocSet_self]
+              have hnew : (([(now, dst, msg, sym?)].filter fun x =>
+                  decide (laneOfMsg x.2.2.1 x.2.2.2 = ln ∧ x.2.1 = dst)).map fun x =>
+                    (x.1, tSendCost cfg x.2.2.2)).filter
+                  (fun y => decide (now - (physRateBoundK : ℝ) < y.1))
+                  = [(now, fCost)] := by
+                simp [ln, fCost, tSendCost, hltNow]
+              rw [hnew]
+              refine List.Sublist.append ?_ (List.Sublist.refl _)
+              have hsub := hl0 ln dst
+              have hf := hsub.filter (fun y : ℝ × ℕ => decide (now - (physRateBoundK : ℝ) < y.1))
+              rw [List.filter_filter] at hf
+              have hid : ((tLaneSends cfg ln dst G0).filter fun y =>
+                    decide (now - (physRateBoundK : ℝ) < y.1)
+                      && decide (now - (physRateBoundK : ℝ) < y.1))
+                  = (tLaneSends cfg ln dst G0).filter fun y =>
+                      decide (now - (physRateBoundK : ℝ) < y.1) := by
+                refine List.filter_congr fun y _ => by simp
+              rw [hid] at hf
+              exact hf
+            · have hne : (ln, dst) ≠ (l, j) := fun heq => hlj ⟨congrArg Prod.fst heq,
+                congrArg Prod.snd heq⟩
+              rw [assocGet_assocSet_ne _ hne]
+              have hnil : ([(now, dst, msg, sym?)].filter fun x =>
+                  decide (laneOfMsg x.2.2.1 x.2.2.2 = l ∧ x.2.1 = j)) = [] := by
+                simp only [List.filter_cons, List.filter_nil, decide_eq_true_eq]
+                split_ifs with h
+                · exact absurd ⟨h.1, h.2⟩ hlj
+                · rfl
+              rw [hnil]; simp only [List.map_nil, List.filter_nil, List.append_nil]
+              exact hl0 l j
+          · dsimp only
+            rw [hG1]
+            unfold tLaneSends
+            rw [List.filter_append, List.map_append, List.filter_append]
+            by_cases hlj : ln = l ∧ dst = j
+            · rcases hlj with ⟨rfl, rfl⟩
+              by_cases hT : now ≤ T ∧ T - (physRateBoundK : ℝ) < now
+              · have hnew : (([(now, dst, msg, sym?)].filter fun x =>
+                    decide (laneOfMsg x.2.2.1 x.2.2.2 = ln ∧ x.2.1 = dst)).map fun x =>
+                      (x.1, tSendCost cfg x.2.2.2)).filter
+                    (fun y => decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1))
+                    = [(now, fCost)] := by
+                  simp [ln, fCost, tSendCost, hT.1, hT.2]
+                rw [hnew]
+                have hsubW : ((tLaneSends cfg ln dst G0).filter fun y =>
+                    decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1)).Sublist recent := by
+                  have h1 : ((tLaneSends cfg ln dst G0).filter fun y =>
+                      decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1)).Sublist
+                      ((tLaneSends cfg ln dst G0).filter fun y =>
+                        decide (now - (physRateBoundK : ℝ) < y.1)) := by
+                    refine List.monotone_filter_right _ fun y hy => ?_
+                    simp only [decide_eq_true_eq] at hy ⊢
+                    linarith [hT.1, hy.2]
+                  have h2 := (hl0 ln dst).filter
+                    (fun y : ℝ × ℕ => decide (now - (physRateBoundK : ℝ) < y.1))
+                  rw [List.filter_filter] at h2
+                  have hid : ((tLaneSends cfg ln dst G0).filter fun y =>
+                        decide (now - (physRateBoundK : ℝ) < y.1)
+                          && decide (now - (physRateBoundK : ℝ) < y.1))
+                      = (tLaneSends cfg ln dst G0).filter fun y =>
+                          decide (now - (physRateBoundK : ℝ) < y.1) :=
+                    List.filter_congr fun _ _ => by simp
+                  rw [hid] at h2
+                  exact h1.trans h2
+                have hlenW := hsubW.length_le
+                have hsumW : (((tLaneSends cfg ln dst G0).filter fun y =>
+                    decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1)).map Prod.snd).sum
+                    ≤ (recent.map Prod.snd).sum :=
+                  (hsubW.map Prod.snd).sum_le_sum (fun _ _ => Nat.zero_le _)
+                simp only [List.length_append, List.length_singleton, List.map_append,
+                  List.map_singleton, List.sum_append, List.sum_singleton]
+                unfold tLaneSends at hlenW hsumW
+                exact ⟨by omega, by omega⟩
+              · have hnew : (([(now, dst, msg, sym?)].filter fun x =>
+                    decide (laneOfMsg x.2.2.1 x.2.2.2 = ln ∧ x.2.1 = dst)).map fun x =>
+                      (x.1, tSendCost cfg x.2.2.2)).filter
+                    (fun y => decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1))
+                    = [] := by
+                  simp [ln, hT]
+                rw [hnew, List.append_nil]
+                exact hc0 ln dst T
+            · have hnil : ([(now, dst, msg, sym?)].filter fun x =>
+                  decide (laneOfMsg x.2.2.1 x.2.2.2 = l ∧ x.2.1 = j)) = [] := by
+                simp only [List.filter_cons, List.filter_nil, decide_eq_true_eq]
+                split_ifs with h
+                · exact absurd ⟨h.1, h.2⟩ hlj
+                · rfl
+              rw [hnil]; simp only [List.map_nil, List.filter_nil, List.append_nil]
+              exact hc0 l j T
+        · simp only [hok, Bool.false_eq_true, ↓reduceIte]
+          exact ih log0 sent0 hge0 hl0 hc0
+  simpa [gateOutbound] using hfold cands log [] (by simpa using hge) (by simpa using hlog)
+    (by simpa using hcap)
+
+private theorem tRunSends_fits (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    {view : List (AlgEvent H R ℝ)} (hsort : view.Pairwise fun a b => a.reading ≤ b.reading) :
+    let st := runTightHost cfg p h view
+    let G := tRunSends cfg p h view
+    (∀ x ∈ G, ∀ e, (∀ y ∈ view, y.reading ≤ e) → x.1 ≤ e)
+    ∧ (∀ l j (now : ℝ), (∀ y ∈ view, y.reading ≤ now) →
+        ((tLaneSends cfg l j G).filter fun y =>
+          decide (now - (physRateBoundK : ℝ) < y.1)).Sublist (assocGet st.log (l, j) []))
+    ∧ (∀ l j (T : ℝ),
+        let w := (tLaneSends cfg l j G).filter fun y =>
+          decide (y.1 ≤ T ∧ T - (physRateBoundK : ℝ) < y.1)
+        w.length ≤ (laneBudget p l).1 ∧ (w.map Prod.snd).sum ≤ (laneBudget p l).2) := by
+  induction view using List.reverseRecOn with
+  | nil =>
+      exact ⟨(fun _ h => by cases h), (fun _ _ _ _ => List.nil_sublist _),
+        (fun _ _ _ => ⟨Nat.zero_le _, Nat.zero_le _⟩)⟩
+  | append_singleton xs e ih =>
+      rcases e with ⟨now, obs⟩
+      have hxs : xs.Pairwise fun a b => a.reading ≤ b.reading :=
+        (List.pairwise_append.mp hsort).1
+      have hle_e : ∀ y ∈ xs, y.reading ≤ now := fun y hy =>
+        (List.pairwise_append.mp hsort).2.2 y hy ⟨now, obs⟩ (List.mem_singleton_self _)
+      obtain ⟨hge_xs, hlog_xs, hcap_xs⟩ := ih hxs
+      let o : AlgOutcome H R ℝ := match obs with
+        | .handed frames reported =>
+            stepHanded cfg p h (runTightHost cfg p h xs) now frames reported
+        | .asked r outputs reported =>
+            stepAsked cfg p h (runTightHost cfg p h xs) now r outputs reported
+        | .received origin contents brought stamp =>
+            stepReceived cfg p h (runTightHost cfg p h xs) now origin contents
+              brought stamp
+        | .timer => stepTimer cfg p h (runTightHost cfg p h xs) now
+      let cands : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)) :=
+        (if h = cfg.sender then o.audio else []).map (fun a => (a.1, a.2.1, some a.2.2))
+          ++ o.ctrl.map fun (c : H × AlgMsg H R ℝ) => (c.1, c.2, none)
+      have hkeep : o.state.log = (runTightHost cfg p h xs).log := by
+        dsimp only [o]
+        cases obs with
+        | handed _ _ => rfl
+        | asked _ _ _ => rfl
+        | received o' c' b' s' => exact (stepReceived_keeps_lastPlayed cfg p h _ _ o' c' b' s').2
+        | timer => simp only [stepTimer]; split_ifs <;> rfl
+      have hlog_eq : (stepHost cfg p h (runTightHost cfg p h xs) ⟨now, obs⟩).1.log
+          = (gateOutbound p cfg.capBlock now (runTightHost cfg p h xs).log cands).1 := by
+        unfold stepHost; dsimp only
+        cases obs <;> (dsimp only [o, cands] at hkeep ⊢; rw [hkeep])
+      have hgate := gateOutbound_fits cfg p now (runTightHost cfg p h xs).log
+        (tRunSends cfg p h xs) cands
+        (fun x hx => hge_xs x hx now hle_e)
+        (fun l j => hlog_xs l j now hle_e) hcap_xs
+      have hGeq : tRunSends cfg p h (xs ++ [⟨now, obs⟩])
+          = tRunSends cfg p h xs
+            ++ (gateOutbound p cfg.capBlock now (runTightHost cfg p h xs).log cands).2.map
+              (Prod.mk now) := by
+        rw [tRunSends_append]
+        unfold stepHost; dsimp only
+        cases obs <;> (dsimp only [o, cands] at hkeep ⊢; rw [hkeep])
+      refine ⟨?_, ?_, ?_⟩
+      · intro x hx now' hnow
+        rw [hGeq] at hx
+        rcases List.mem_append.mp hx with h1 | h2
+        · exact hge_xs x h1 now' fun y hy => hnow y (List.mem_append_left _ hy)
+        · obtain ⟨_, -, rfl⟩ := List.mem_map.mp h2
+          exact hnow ⟨now, obs⟩ (List.mem_append_right _ (List.mem_singleton_self _))
+      · intro l j now' hnow
+        rw [runTightHost_concat, hlog_eq, hGeq]
+        have he_le : now ≤ now' :=
+          hnow ⟨now, obs⟩ (List.mem_append_right _ (List.mem_singleton_self _))
+        exact (List.monotone_filter_right _ fun y hy => by
+            simp only [decide_eq_true_eq] at hy ⊢; linarith).trans (hgate.1 l j)
+      · intro l j T
+        rw [hGeq]
+        exact hgate.2 l j T
+
+private theorem tSent_forall₂_runSends (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (i : H) (n : ℕ) :
+    List.Forall₂ (fun (s : Sent H) (x : ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ)) =>
+        (w.clock i).read s.time = x.1 ∧ s.destination = x.2.1
+          ∧ s.frames ≤ tSendCost (AlgConfig.ofDeployment dep) x.2.2.2)
+      (((unifiedTightSolution dep lookahead c knobs).states w la n).sent.filter
+        fun s => s.origin = i)
+      (tRunSends (AlgConfig.ofDeployment dep)
+        (tightParamsOfDeployment dep lookahead c knobs) i
+        ((((unifiedTightSolution dep lookahead c knobs).states w la n).views i).map
+          toAlgEvent)) := by
+  induction n with
+  | zero => exact List.Forall₂.nil
+  | succ n ih =>
+      obtain ⟨h, obs, hv, hs, -⟩ :=
+        states_succ_cases (unifiedTightSolution dep lookahead c knobs) w la n
+      rw [hv, hs, List.filter_append]
+      by_cases hh : h = i
+      · subst hh
+        rw [Function.update_self, List.map_append, List.map_singleton, tRunSends_append,
+          unifiedTightSolution_append]
+        refine List.rel_append ih ?_
+        rw [List.filter_eq_self.2 fun s hs => ?_]
+        · simp only [AlgAction.toCodedAction, List.map_map]
+          rw [List.forall₂_map_left_iff, List.forall₂_map_right_iff, List.forall₂_same]
+          intro x _
+          refine ⟨rfl, rfl, ?_⟩
+          rcases x with ⟨dst, msg, sym?⟩
+          cases sym? with
+          | none => simp [CodedSend.authorize, codedSendOf, CodedSend.cost, tSendCost]
+          | some g =>
+              simp only [codedSendOf, tSendCost, Option.isSome_some, ↓reduceIte]
+              set fk := DerivedParams.fecKPos (tightParamsOfDeployment dep lookahead c knobs)
+              have hle : ∀ (H0 : Finset ℕ), (CodedSend.authorize H0 (CodedSend.fec (fecGroup
+                  fk (AlgConfig.ofDeployment dep).capBlock g.1) g.2)).cost
+                  ≤ (fecGroup fk (AlgConfig.ofDeployment dep).capBlock g.1).maxBlockSize := by
+                intro H0
+                unfold CodedSend.authorize
+                dsimp only
+                split_ifs <;> simp [CodedSend.cost]
+              refine (hle _).trans (Finset.sup_le fun j _ => ?_)
+              simp only [fecGroup, Nat.card_Ico]
+              have : (g.1 * (fk : ℕ) + j + 1) * (AlgConfig.ofDeployment dep).capBlock
+                  - (g.1 * (fk : ℕ) + j) * (AlgConfig.ofDeployment dep).capBlock
+                  = (AlgConfig.ofDeployment dep).capBlock := by
+                rw [← Nat.sub_mul]; simp
+              omega
+        · obtain ⟨x, -, rfl⟩ := List.mem_map.1 hs; simp
+      · rw [Function.update_of_ne (Ne.symm hh),
+          (List.filter_eq_nil_iff (l := List.map _ _)).2 fun s hs => ?_, List.append_nil]
+        · exact ih
+        · obtain ⟨x, -, rfl⟩ := List.mem_map.1 hs; simpa using hh
+
+private theorem sum_filter_algLanes {α : Type} (lane : α → AlgLane) (f : α → ℕ)
+    (q : α → Bool) (xs : List α) :
+    ((xs.filter q).map f).sum
+      = ((xs.filter fun x => q x && decide (lane x = .ping)).map f).sum
+        + ((xs.filter fun x => q x && decide (lane x = .pong)).map f).sum
+        + ((xs.filter fun x => q x && decide (lane x = .sync)).map f).sum
+        + ((xs.filter fun x => q x && decide (lane x = .feedback)).map f).sum
+        + ((xs.filter fun x => q x && decide (lane x = .audioFresh)).map f).sum
+        + ((xs.filter fun x => q x && decide (lane x = .audioRetx)).map f).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+      by_cases hq : q x = true
+      · cases hl : lane x <;>
+          simp [hq, hl, ih] <;> omega
+      · simp only [List.filter_cons, hq, Bool.false_and, Bool.false_eq_true, ↓reduceIte, ih]
+
+/-- **Deterministic per-link network budget (`unifiedTightSolution_withinBudget`):** on **every**
+outcome `p : UnifiedSpace H R` of `UnifiedWorld`, every directed link carries at most
+`(dep.messages, dep.frames)` per true-time second. -/
+theorem unifiedTightSolution_withinBudget (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) :
+    (unifiedTightSolution dep lookahead c knobs).WithinBudget
+      (unifiedWorld dep p) la dep.messages dep.frames := by
+  set dp := tightParamsOfDeployment dep lookahead c knobs
+  set cfg := AlgConfig.ofDeployment dep
+  set w := unifiedWorld dep p
+  have hlanes : dp.pingMsgs + dp.pongMsgs + dp.syncMsgs + dp.fbMsgs
+      + dp.freshMsgs + dp.retxMsgs = dep.messages
+      ∧ dp.freshFrames + dp.retxFrames = dep.frames :=
+    deriveParams_lanes cfg (lookahead : ℕ) (EvalWeights.ofWeights c) knobs
+  have hclock : ∀ i t, (w.clock i).read (t + 1) - (w.clock i).read t < (physRateBoundK : ℝ) :=
+    fun i t => by
+    have h1 := unifiedWorld_clock_sub_lt_phys dep p i (lt_add_of_pos_right t zero_lt_one)
+    rwa [add_sub_cancel_left, mul_one] at h1
+  intro n i j t
+  dsimp only
+  set st := (unifiedTightSolution dep lookahead c knobs).states w la n
+  set G := tRunSends cfg dp i ((st.views i).map toAlgEvent)
+  set q : ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ) → Bool := fun x =>
+    decide (x.2.1 = j ∧ (w.clock i).read t ≤ x.1 ∧ x.1 < (w.clock i).read (t + 1))
+  have hmono := (w.clock i).strictMono
+  have hF := List.rel_filter
+    (p := fun s : Sent H => decide (s.destination = j ∧ t ≤ s.time ∧ s.time < t + 1)) (q := q)
+    (fun s x hsx => by
+      obtain ⟨h1, h2, -⟩ := hsx
+      simp only [q, decide_eq_true_eq]
+      rw [← h1, ← h2, hmono.le_iff_le, hmono.lt_iff_lt])
+    (tSent_forall₂_runSends dep lookahead c knobs w la i n)
+  have hwin : (st.sent.filter fun s => s.origin = i ∧ s.destination = j ∧ t ≤ s.time
+      ∧ s.time < t + 1) = (st.sent.filter fun s => s.origin = i).filter
+        fun s => decide (s.destination = j ∧ t ≤ s.time ∧ s.time < t + 1) := by
+    rw [List.filter_filter]
+    refine List.filter_congr fun s _ => ?_
+    by_cases ho : s.origin = i <;> simp [ho]
+  have hfits := (tRunSends_fits cfg dp i
+    ((List.pairwise_map (f := toAlgEvent)).2
+      (views_reading_sorted (unifiedTightSolution dep lookahead c knobs) w la i n).1)).2.2
+  have hlane : ∀ l, (G.filter fun x => q x && decide (laneOfMsg x.2.2.1 x.2.2.2 = l)).length
+        ≤ (laneBudget dp l).1
+      ∧ ((G.filter fun x => q x && decide (laneOfMsg x.2.2.1 x.2.2.2 = l)).map
+        fun x => tSendCost cfg x.2.2.2).sum ≤ (laneBudget dp l).2 := by
+    intro l
+    have hsub : ((G.filter fun x => q x && decide (laneOfMsg x.2.2.1 x.2.2.2 = l)).map
+        fun x => (x.1, tSendCost cfg x.2.2.2)).Sublist
+        ((tLaneSends cfg l j G).filter fun x =>
+          decide (x.1 ≤ (w.clock i).read (t + 1)
+            ∧ (w.clock i).read (t + 1) - (physRateBoundK : ℝ) < x.1)) := by
+      unfold tLaneSends
+      rw [List.filter_map, List.filter_filter]
+      refine (List.monotone_filter_right _ fun x hx => ?_).map _
+      simp only [q, Bool.and_eq_true, decide_eq_true_eq, Function.comp_apply] at hx ⊢
+      obtain ⟨⟨hj, h1, h2⟩, hl⟩ := hx
+      have hlt : (w.clock i).read (t + 1) - (physRateBoundK : ℝ) < x.1 := by
+        linarith [hclock i t, h1]
+      exact ⟨⟨le_of_lt h2, hlt⟩, hl, hj⟩
+    obtain ⟨h1, h2⟩ := hfits l j ((w.clock i).read (t + 1))
+    refine ⟨?_, ?_⟩
+    · have hl := hsub.length_le; rw [List.length_map] at hl; exact hl.trans h1
+    · have hs := (hsub.map Prod.snd).sum_le_sum (fun _ _ => Nat.zero_le _)
+      rw [List.map_map] at hs
+      exact hs.trans h2
+  rw [hwin]
+  refine ⟨?_, (forall₂_sum_le (fun s x hsx => hsx.2.2) hF).trans ?_⟩
+  · have hsum1 : ∀ (xs : List (ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ))),
+        (xs.map fun _ => (1 : ℕ)).sum = xs.length := by
+      intro xs
+      induction xs with
+      | nil => simp
+      | cons _ _ ih => simp only [List.map_cons, List.sum_cons, List.length_cons, ih]; omega
+    rw [hF.length_eq, ← hsum1,
+      sum_filter_algLanes (fun x => laneOfMsg x.2.2.1 x.2.2.2) (fun _ => 1) q G,
+      hsum1, hsum1, hsum1, hsum1, hsum1, hsum1, ← hlanes.1]
+    have h1 := (hlane .ping).1; have h2 := (hlane .pong).1; have h3 := (hlane .sync).1
+    have h4 := (hlane .feedback).1; have h5 := (hlane .audioFresh).1
+    have h6 := (hlane .audioRetx).1
+    simp only [laneBudget] at h1 h2 h3 h4 h5 h6
+    omega
+  · change ((G.filter q).map fun x => tSendCost cfg x.2.2.2).sum ≤ dep.frames
+    rw [sum_filter_algLanes (fun x => laneOfMsg x.2.2.1 x.2.2.2) _ q G, ← hlanes.2]
+    have h1 := (hlane .ping).2; have h2 := (hlane .pong).2; have h3 := (hlane .sync).2
+    have h4 := (hlane .feedback).2; have h5 := (hlane .audioFresh).2
+    have h6 := (hlane .audioRetx).2
+    simp only [laneBudget] at h1 h2 h3 h4 h5 h6
+    omega
+
+end BudgetBound
+
+end Unisono.Solutions.Tight
