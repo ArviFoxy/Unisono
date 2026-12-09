@@ -2108,15 +2108,15 @@ private theorem gapRun_xlast_of_played {h g u : ℝ} (hu : 0 ≤ u)
     (hr : GapRun h g u G tgt A) {k : ℕ} {x : ℝ} (hk : (A k).1 = some (k, x)) :
     (A k).2.1 = x := (hr.inv hu k k x hk).2.1
 
-private theorem gapRun_mhi_gt {h g u E_est R_tube : ℝ} (hu0 : 0 ≤ u) (hE0 : 0 ≤ E_est)
-    (hR : E_est + 1 + u < R_tube)
+private theorem gapRun_mhi_gt_tube {h g u E_est R_tube : ℝ} (hu0 : 0 ≤ u) (_hE0 : 0 ≤ E_est)
+    (hR : E_est < R_tube)
     {G : ℕ → ℝ → Bool} {tgt X : ℕ → ℝ} {A : ℕ → Option (ℕ × ℝ) × (ℝ × ℝ)}
     (hr : GapRun h g u G tgt A) {EstOk TubeOk : ℕ → Prop}
     (hEst : ∀ k, EstOk k → 0 ≤ tgt k ∧ |tgt k - X k| ≤ E_est)
     (hTube : ∀ k, TubeOk k → ∀ x, |x - X k| ≤ R_tube → G k x = true)
     {k : ℕ} (hk_pos : 0 < k) (hEk : EstOk k) (hTk : TubeOk k) (hmk : grMuted A k)
     (hnot_lo : ¬ (¬ grMuted A (k - 1) ∧ grCand h g u tgt A k < X k - R_tube)) :
-    X k - E_est < grXLast X A k + 1 + u := by
+    X k + R_tube < grXLast X A k + 1 + u := by
   obtain ⟨j, rfl⟩ : ∃ j, k = j + 1 := ⟨k - 1, by omega⟩
   have hmut_step := gapRun_muted_pos_eq hr j hmk
   have hgd_false : G (j + 1) (grCand h g u tgt A (j + 1)) = false := by
@@ -2157,258 +2157,15 @@ private theorem gapRun_mhi_gt {h g u E_est R_tube : ℝ} (hu0 : 0 ≤ u) (hE0 : 
         have hlt_x : tgt (j + 1) < x' + 1 + u := by
           by_contra hge; push Not at hge
           exact hne_tgt (hc.trans (max_eq_right hge))
-        have := (abs_le.mp (hEst (j + 1) hEk).2).1
-        linarith
-
-private theorem gapRun_exists_gapS {A : ℕ → Option (ℕ × ℝ) × (ℝ × ℝ)} {k : ℕ}
-    (hk : grMuted A k) :
-    ∃ s ≤ k, (∀ j, s ≤ j → j ≤ k → grMuted A j) ∧ (s = 0 ∨ ¬ grMuted A (s - 1)) := by
-  induction k with
-  | zero => exact ⟨0, le_rfl, fun j h1 h2 => by rwa [show j = 0 by omega], Or.inl rfl⟩
-  | succ m ih =>
-      by_cases hm : grMuted A m
-      · obtain ⟨s, hs, hall, hst⟩ := ih hm
-        refine ⟨s, by omega, fun j h1 h2 => ?_, hst⟩
-        rcases Nat.le_or_eq_of_le_succ h2 with hle | rfl
-        · exact hall j h1 hle
-        · exact hk
-      · exact ⟨m + 1, le_rfl, fun j h1 h2 => by rwa [show j = m + 1 by omega],
-          Or.inr (by simpa using hm)⟩
-
-open Classical in
-private theorem gapRun_resTgt_card_le {h g u E_est R_tube δ_X : ℝ}
-    (hu0 : 0 ≤ u) (hδ0 : 0 ≤ δ_X) (hRE_pos : 0 < R_tube - E_est)
-    {G : ℕ → ℝ → Bool} {tgt X : ℕ → ℝ} {A : ℕ → Option (ℕ × ℝ) × (ℝ × ℝ)}
-    (hr : GapRun h g u G tgt A) (EstOk TubeOk : ℕ → Prop)
-    (hEst : ∀ k, EstOk k → 0 ≤ tgt k ∧ |tgt k - X k| ≤ E_est)
-    (hTube : ∀ k, TubeOk k → ∀ x, |x - X k| ≤ R_tube → G k x = true) (K : ℕ) :
-    let Good := fun k => EstOk k ∧ TubeOk k
-    let Jump := fun k => δ_X < |X (k + 1) - X k - 1|
-    let Mlo := (Finset.range K).filter fun k =>
-      0 < k ∧ Good k ∧ grMuted A k ∧ ¬ grMuted A (k - 1) ∧ grCand h g u tgt A k < X k - R_tube
-    let Mhi := (Finset.range K).filter fun k =>
-      0 < k ∧ Good k ∧ grMuted A k ∧ ¬ (¬ grMuted A (k - 1) ∧ grCand h g u tgt A k < X k - R_tube)
-    let ResTgt := (Finset.range K).filter fun k =>
-      grMuted A k ∧ ¬ grMuted A (k + 1) ∧ EstOk (k + 1) ∧ grXLast X A k + 1 + u ≤ tgt (k + 1)
-    let NbadStart := ((Finset.range K).filter fun s =>
-      grMuted A s ∧ ¬ Good s ∧ (s = 0 ∨ ¬ grMuted A (s - 1))).card
-    let NbadEntry := ((Finset.range K).filter fun j =>
-      ¬ Good j ∧ (j = 0 ∨ Good (j - 1))).card
-    let Njump := ((Finset.range K).filter Jump).card
-    (ResTgt.card : ℝ) ≤ (NbadStart : ℝ) + (NbadEntry : ℝ) + 1 + (Njump : ℝ) + (Mlo.card : ℝ)
-      + (1 + δ_X) / (R_tube - E_est) * (Mhi.card : ℝ) := by
-  intro Good Jump Mlo Mhi ResTgt NbadStart NbadEntry Njump
-  let gapS : ℕ → ℕ := fun k =>
-    if hm : grMuted A k then (gapRun_exists_gapS hm).choose else 0
-  have hgapS : ∀ k ∈ ResTgt, gapS k ≤ k ∧ (∀ j, gapS k ≤ j → j ≤ k → grMuted A j)
-      ∧ (gapS k = 0 ∨ ¬ grMuted A (gapS k - 1)) := fun k hk => by
-    have hm := (Finset.mem_filter.mp hk).2.1
-    dsimp only [gapS]; rw [dite_eq_left hm]; exact (gapRun_exists_gapS hm).choose_spec
-  have hdisj : ∀ k₁ ∈ ResTgt, ∀ k₂ ∈ ResTgt, k₁ ≠ k₂ →
-      Disjoint (Finset.Icc (gapS k₁) k₁) (Finset.Icc (gapS k₂) k₂) := by
-    intro k₁ h1 k₂ h2 hne
-    rw [Finset.disjoint_left]; intro j hj1 hj2
-    simp only [Finset.mem_Icc] at hj1 hj2
-    rcases lt_or_gt_of_ne hne with hlt | hgt
-    · exact (Finset.mem_filter.mp h1).2.2.1 ((hgapS k₂ h2).2.1 (k₁ + 1) (by omega) (by omega))
-    · exact (Finset.mem_filter.mp h2).2.2.1 ((hgapS k₁ h1).2.1 (k₂ + 1) (by omega) (by omega))
-  set R0 := ResTgt.filter fun k => gapS k = 0
-  set Rbad := ResTgt.filter fun k => gapS k ≠ 0 ∧ ∃ j ∈ Finset.Icc (gapS k) k, ¬ Good j
-  set Rlo := ResTgt.filter fun k =>
-    gapS k ≠ 0 ∧ (∀ j ∈ Finset.Icc (gapS k) k, Good j)
-      ∧ grCand h g u tgt A (gapS k) < X (gapS k) - R_tube
-  set Rjump := ResTgt.filter fun k =>
-    gapS k ≠ 0 ∧ (∀ j ∈ Finset.Icc (gapS k) k, Good j)
-      ∧ ¬ (grCand h g u tgt A (gapS k) < X (gapS k) - R_tube)
-      ∧ ∃ j ∈ Finset.Icc (gapS k) k, Jump j
-  set Rhi := ResTgt.filter fun k =>
-    gapS k ≠ 0 ∧ (∀ j ∈ Finset.Icc (gapS k) k, Good j)
-      ∧ ¬ (grCand h g u tgt A (gapS k) < X (gapS k) - R_tube)
-      ∧ ∀ j ∈ Finset.Icc (gapS k) k, ¬ Jump j
-  have hR_cover : ResTgt.card ≤ R0.card + Rbad.card + Rlo.card + Rjump.card + Rhi.card := by
-    have hsub : ResTgt ⊆ R0 ∪ Rbad ∪ Rlo ∪ Rjump ∪ Rhi := by
-      intro k hk
-      simp only [Finset.mem_union, R0, Rbad, Rlo, Rjump, Rhi, Finset.mem_filter]
-      by_cases h0 : gapS k = 0
-      · exact Or.inl (Or.inl (Or.inl (Or.inl ⟨hk, h0⟩)))
-      · by_cases hb : ∃ j ∈ Finset.Icc (gapS k) k, ¬ Good j
-        · exact Or.inl (Or.inl (Or.inl (Or.inr ⟨hk, h0, hb⟩)))
-        · push Not at hb
-          by_cases hlo : grCand h g u tgt A (gapS k) < X (gapS k) - R_tube
-          · exact Or.inl (Or.inl (Or.inr ⟨hk, h0, hb, hlo⟩))
-          · by_cases hj : ∃ j ∈ Finset.Icc (gapS k) k, Jump j
-            · exact Or.inl (Or.inr ⟨hk, h0, hb, hlo, hj⟩)
-            · push Not at hj; exact Or.inr ⟨hk, h0, hb, hlo, hj⟩
-    calc ResTgt.card ≤ (R0 ∪ Rbad ∪ Rlo ∪ Rjump ∪ Rhi).card := Finset.card_le_card hsub
-      _ ≤ (R0 ∪ Rbad ∪ Rlo ∪ Rjump).card + Rhi.card := Finset.card_union_le _ _
-      _ ≤ (R0 ∪ Rbad ∪ Rlo).card + Rjump.card + Rhi.card :=
-          Nat.add_le_add_right (Finset.card_union_le _ _) _
-      _ ≤ (R0 ∪ Rbad).card + Rlo.card + Rjump.card + Rhi.card :=
-          Nat.add_le_add_right (Nat.add_le_add_right (Finset.card_union_le _ _) _) _
-      _ ≤ R0.card + Rbad.card + Rlo.card + Rjump.card + Rhi.card :=
-          Nat.add_le_add_right (Nat.add_le_add_right
-            (Nat.add_le_add_right (Finset.card_union_le _ _) _) _) _
-  have hR0 : R0.card ≤ 1 := Finset.card_le_one.mpr fun a ha b hb => by
-    by_contra hne
-    have hd := hdisj a (Finset.mem_filter.mp ha).1 b (Finset.mem_filter.mp hb).1 hne
-    exact Finset.disjoint_left.mp hd
-      (Finset.mem_Icc.mpr ⟨by rw [(Finset.mem_filter.mp ha).2], Nat.zero_le _⟩)
-      (Finset.mem_Icc.mpr ⟨by rw [(Finset.mem_filter.mp hb).2], Nat.zero_le _⟩)
-  have hRbad : Rbad.card ≤ NbadStart + NbadEntry := by
-    let pickB : ℕ → ℕ := fun k =>
-      if h : ∃ j, j ∈ Finset.Icc (gapS k) k ∧ ¬ Good j then Nat.find h else 0
-    have hmem : ∀ k ∈ Rbad,
-        pickB k ∈ ((Finset.range K).filter fun s =>
-            grMuted A s ∧ ¬ Good s ∧ (s = 0 ∨ ¬ grMuted A (s - 1)))
-          ∪ ((Finset.range K).filter fun j => ¬ Good j ∧ (j = 0 ∨ Good (j - 1))) := by
-      intro k hk
-      obtain ⟨hkR, _, j0, hj0, hng0⟩ := Finset.mem_filter.mp hk
-      have hex : ∃ j, j ∈ Finset.Icc (gapS k) k ∧ ¬ Good j := ⟨j0, hj0, hng0⟩
-      have hsp := Nat.find_spec hex
-      have hmin : ∀ m, m < Nat.find hex → ¬ (m ∈ Finset.Icc (gapS k) k ∧ ¬ Good m) :=
-        fun m hm => Nat.find_min hex hm
-      dsimp only [pickB]; rw [dite_eq_left hex]
-      set j := Nat.find hex
-      have hjs := Finset.mem_Icc.mp hsp.1
-      have hj_lt : j < K := lt_of_le_of_lt hjs.2 (Finset.mem_range.mp (Finset.mem_filter.mp hkR).1)
-      rw [Finset.mem_union]
-      by_cases hjeq : j = gapS k
-      · left; rw [Finset.mem_filter, Finset.mem_range]
-        exact ⟨hj_lt, (hgapS k hkR).2.1 j hjs.1 hjs.2, hsp.2, hjeq ▸ (hgapS k hkR).2.2⟩
-      · right; rw [Finset.mem_filter, Finset.mem_range]
-        refine ⟨hj_lt, hsp.2, Or.inr ?_⟩
-        by_contra hng'
-        exact hmin (j - 1) (by omega) ⟨Finset.mem_Icc.mpr ⟨by omega, by omega⟩, hng'⟩
-    have hinj : Set.InjOn pickB (Rbad : Set ℕ) := by
-      intro a ha b hb heq; by_contra hne
-      have ha' := Finset.mem_filter.mp ha; have hb' := Finset.mem_filter.mp hb
-      obtain ⟨ja, hja, hnga⟩ := ha'.2.2; obtain ⟨jb, hjb, hngb⟩ := hb'.2.2
-      have hexa : ∃ j, j ∈ Finset.Icc (gapS a) a ∧ ¬ Good j := ⟨ja, hja, hnga⟩
-      have hexb : ∃ j, j ∈ Finset.Icc (gapS b) b ∧ ¬ Good j := ⟨jb, hjb, hngb⟩
-      have hpa : pickB a ∈ Finset.Icc (gapS a) a := by
-        dsimp only [pickB]; rw [dite_eq_left hexa]; exact (Nat.find_spec hexa).1
-      have hpb : pickB b ∈ Finset.Icc (gapS b) b := by
-        dsimp only [pickB]; rw [dite_eq_left hexb]; exact (Nat.find_spec hexb).1
-      exact Finset.disjoint_left.mp (hdisj a ha'.1 b hb'.1 hne) hpa (heq ▸ hpb)
-    exact (Finset.card_le_card_of_injOn pickB hmem hinj).trans (Finset.card_union_le _ _)
-  have hRlo : Rlo.card ≤ Mlo.card := by
-    refine Finset.card_le_card_of_injOn gapS (fun k hk => ?_) (fun a ha b hb heq => ?_)
-    · obtain ⟨hkR, hne0, hgood, hlo⟩ := Finset.mem_filter.mp hk
-      have hsp := hgapS k hkR
-      have hs_lt : gapS k < K := lt_of_le_of_lt hsp.1
-        (Finset.mem_range.mp (Finset.mem_filter.mp hkR).1)
-      rw [Finset.mem_coe, Finset.mem_filter, Finset.mem_range]
-      exact ⟨hs_lt, Nat.pos_of_ne_zero hne0, hgood (gapS k) (Finset.mem_Icc.mpr ⟨le_rfl, hsp.1⟩),
-        hsp.2.1 (gapS k) le_rfl hsp.1, hsp.2.2.resolve_left hne0, hlo⟩
-    · by_contra hne
-      have ha' := Finset.mem_filter.mp ha; have hb' := Finset.mem_filter.mp hb
-      exact Finset.disjoint_left.mp (hdisj a ha'.1 b hb'.1 hne)
-        (Finset.mem_Icc.mpr ⟨le_rfl, (hgapS a ha'.1).1⟩)
-        (heq.symm ▸ Finset.mem_Icc.mpr ⟨le_rfl, (hgapS b hb'.1).1⟩)
-  have hRjump : Rjump.card ≤ Njump := by
-    let pickJ : ℕ → ℕ := fun k =>
-      if h : ∃ j, j ∈ Finset.Icc (gapS k) k ∧ Jump j then Nat.find h else 0
-    refine Finset.card_le_card_of_injOn pickJ (fun k hk => ?_) (fun a ha b hb heq => ?_)
-    · obtain ⟨hkR, _, _, _, j0, hj0, hJ0⟩ := Finset.mem_filter.mp hk
-      have hex : ∃ j, j ∈ Finset.Icc (gapS k) k ∧ Jump j := ⟨j0, hj0, hJ0⟩
-      have hsp := Nat.find_spec hex
-      dsimp only [pickJ]; rw [dite_eq_left hex, Finset.mem_coe, Finset.mem_filter, Finset.mem_range]
-      exact ⟨lt_of_le_of_lt (Finset.mem_Icc.mp hsp.1).2
-        (Finset.mem_range.mp (Finset.mem_filter.mp hkR).1), hsp.2⟩
-    · by_contra hne
-      have ha' := Finset.mem_filter.mp ha; have hb' := Finset.mem_filter.mp hb
-      obtain ⟨ja, hja, hJa⟩ := ha'.2.2.2.2; obtain ⟨jb, hjb, hJb⟩ := hb'.2.2.2.2
-      have hexa : ∃ j, j ∈ Finset.Icc (gapS a) a ∧ Jump j := ⟨ja, hja, hJa⟩
-      have hexb : ∃ j, j ∈ Finset.Icc (gapS b) b ∧ Jump j := ⟨jb, hjb, hJb⟩
-      have h1 : pickJ a ∈ Finset.Icc (gapS a) a := by
-        dsimp only [pickJ]; rw [dite_eq_left hexa]; exact (Nat.find_spec hexa).1
-      have h2 : pickJ b ∈ Finset.Icc (gapS b) b := by
-        dsimp only [pickJ]; rw [dite_eq_left hexb]; exact (Nat.find_spec hexb).1
-      exact Finset.disjoint_left.mp (hdisj a ha'.1 b hb'.1 hne) h1 (heq ▸ h2)
-  have hRhi : (Rhi.card : ℝ) ≤ (1 + δ_X) / (R_tube - E_est) * (Mhi.card : ℝ) := by
-    have hsub_bi : Rhi.biUnion (fun k => Finset.Icc (gapS k) k) ⊆ Mhi := by
-      intro j hj; rw [Finset.mem_biUnion] at hj; obtain ⟨k, hk, hj_icc⟩ := hj
-      obtain ⟨hkR, hne0, hgood, hnot_lo, _⟩ := Finset.mem_filter.mp hk
-      have hsp := hgapS k hkR; have hj_m := Finset.mem_Icc.mp hj_icc
-      rw [Finset.mem_filter, Finset.mem_range]
-      refine ⟨lt_of_le_of_lt hj_m.2 (Finset.mem_range.mp (Finset.mem_filter.mp hkR).1),
-        by omega, hgood j hj_icc, hsp.2.1 j hj_m.1 hj_m.2, ?_⟩
-      intro ⟨hnm, hlt⟩
-      by_cases hjeq : j = gapS k
-      · rw [hjeq] at hlt; exact hnot_lo hlt
-      · exact hnm (hsp.2.1 (j - 1) (by omega) (by omega))
-    have hcard_each : ∀ k ∈ Rhi,
-        R_tube - E_est ≤ (((Finset.Icc (gapS k) k).card : ℕ) : ℝ) * (1 + δ_X) := by
-      intro k hk; obtain ⟨hkR, hne0, hgood, hnot_lo, hnoJ⟩ := Finset.mem_filter.mp hk
-      have hsp := hgapS k hkR; set s := gapS k
-      obtain ⟨s0, hs_eq⟩ : ∃ s0, s = s0 + 1 := ⟨s - 1, by omega⟩
-      have hAs0 : (A s0).1 = some (s0, (A s0).2.1) := by
-        have hnm := hsp.2.2.resolve_left hne0; rw [hs_eq] at hnm
-        dsimp only [grMuted] at hnm; push Not at hnm; exact hnm
-      have hxL_eq : ∀ j, s0 ≤ j → j ≤ k → (A j).1 = some (s0, (A s0).2.1) := fun j h1 h2 => by
-        induction j, h1 using Nat.le_induction with
-        | base => exact hAs0
-        | succ m hm ih =>
-            rw [gapRun_muted_pos_eq hr m (hsp.2.1 (m + 1) (by omega) h2)]; exact ih (by omega)
-      have hxL_k : grXLast X A k = (A s0).2.1 := by
-        unfold grXLast; rw [hxL_eq k (by omega) le_rfl]
-      have hs_mut : grMuted A (s0 + 1) := by rw [← hs_eq]; exact hsp.2.1 s le_rfl hsp.1
-      have hgd_f : G (s0 + 1) (grCand h g u tgt A (s0 + 1)) = false := by
-        have hst := hr.succ s0; unfold gapStep at hst; rw [← grCand_succ] at hst
-        by_cases hg : G (s0 + 1) (grCand h g u tgt A (s0 + 1)) = true
-        · rw [ite_eq_left hg] at hst; exfalso; apply hs_mut; rw [hst]; rfl
-        · exact Bool.eq_false_iff.mpr hg
-      have hGs : Good (s0 + 1) := by
-        rw [← hs_eq]; exact hgood s (Finset.mem_Icc.mpr ⟨le_rfl, hsp.1⟩)
-      have hfar : R_tube < |grCand h g u tgt A (s0 + 1) - X (s0 + 1)| := by
-        by_contra hle; push Not at hle
-        have := hTube (s0 + 1) hGs.2 _ hle; rw [this] at hgd_f; cases hgd_f
-      have hge_s : X (s0 + 1) - R_tube ≤ grCand h g u tgt A (s0 + 1) := by
-        by_contra hlt; push Not at hlt; rw [← hs_eq] at hlt; exact hnot_lo hlt
-      have hhi_s : X (s0 + 1) + R_tube < grCand h g u tgt A (s0 + 1) := by
-        rcases lt_or_ge (grCand h g u tgt A (s0 + 1) - X (s0 + 1)) 0 with hn | hp
+        have hcand_eq : grCand h g u tgt A (j + 1) = x' + 1 + u := hc.trans (max_eq_left hlt_x.le)
+        have hlo_t := (abs_le.mp (hEst (j + 1) hEk).2).1
+        rw [hcand_eq] at hfar
+        rcases lt_or_ge (x' + 1 + u - X (j + 1)) 0 with hn | hp
         · rw [abs_of_neg hn] at hfar; linarith
         · rw [abs_of_nonneg hp] at hfar; linarith
-      have hstep_s := (abs_le.mp (gapRun_cand_step_of_some hu0 hr hAs0)).2
-      have hx_lo : X s + R_tube - 1 - u < (A s0).2.1 := by rw [hs_eq]; linarith
-      have hkR_sp := (Finset.mem_filter.mp hkR).2
-      have htgt_hi := (abs_le.mp (hEst (k + 1) hkR_sp.2.2.1).2).2
-      have hx_hi : (A s0).2.1 + 1 + u ≤ X (k + 1) + E_est := by
-        rw [← hxL_k]; linarith [hkR_sp.2.2.2]
-      have hX_diff : X (k + 1) - X s ≤ ((k + 1 - s : ℕ) : ℝ) * (1 + δ_X) := by
-        rw [← sum_Ico_succ_sub X (show s ≤ k + 1 by omega)]
-        have hbd : ∀ j ∈ Finset.Ico s (k + 1), X (j + 1) - X j ≤ 1 + δ_X := fun j hj => by
-          have hj' := Finset.mem_Ico.mp hj
-          have hnj := hnoJ j (Finset.mem_Icc.mpr ⟨hj'.1, by omega⟩)
-          dsimp only [Jump] at hnj; push Not at hnj; linarith [(abs_le.mp hnj).2]
-        exact (Finset.sum_le_sum hbd).trans (by rw [Finset.sum_const, Nat.card_Ico, nsmul_eq_mul])
-      rw [show (Finset.Icc s k).card = k + 1 - s by rw [Nat.card_Icc]]; linarith
-    have hsum_disj : ∑ k ∈ Rhi, (((Finset.Icc (gapS k) k).card : ℕ) : ℝ) ≤ (Mhi.card : ℝ) := by
-      have hpw : (Rhi : Set ℕ).PairwiseDisjoint (fun k => Finset.Icc (gapS k) k) :=
-        fun a ha b hb hne =>
-        hdisj a (Finset.mem_filter.mp ha).1 b (Finset.mem_filter.mp hb).1 hne
-      have hnat : ∑ k ∈ Rhi, (Finset.Icc (gapS k) k).card ≤ Mhi.card := by
-        rw [← Finset.card_biUnion hpw]; exact Finset.card_le_card hsub_bi
-      exact_mod_cast hnat
-    have hmul : (R_tube - E_est) * (Rhi.card : ℝ) ≤ (Mhi.card : ℝ) * (1 + δ_X) :=
-      calc (R_tube - E_est) * (Rhi.card : ℝ)
-          = ∑ _k ∈ Rhi, (R_tube - E_est) := by rw [Finset.sum_const, nsmul_eq_mul, mul_comm]
-        _ ≤ ∑ k ∈ Rhi, (((Finset.Icc (gapS k) k).card : ℕ) : ℝ) * (1 + δ_X) :=
-            Finset.sum_le_sum hcard_each
-        _ = (∑ k ∈ Rhi, (((Finset.Icc (gapS k) k).card : ℕ) : ℝ)) * (1 + δ_X) := by
-            rw [← Finset.sum_mul]
-        _ ≤ (Mhi.card : ℝ) * (1 + δ_X) := mul_le_mul_of_nonneg_right hsum_disj (by linarith)
-    rw [div_mul_eq_mul_div, le_div_iff₀ hRE_pos]; linarith
-  have h1 : (ResTgt.card : ℝ) ≤ (R0.card : ℝ) + (Rbad.card : ℝ) + (Rlo.card : ℝ)
-      + (Rjump.card : ℝ) + (Rhi.card : ℝ) := by exact_mod_cast hR_cover
-  have h2 : (R0.card : ℝ) ≤ 1 := by exact_mod_cast hR0
-  have h3 : (Rbad.card : ℝ) ≤ (NbadStart : ℝ) + (NbadEntry : ℝ) := by exact_mod_cast hRbad
-  have h4 : (Rlo.card : ℝ) ≤ (Mlo.card : ℝ) := by exact_mod_cast hRlo
-  have h5 : (Rjump.card : ℝ) ≤ (Njump : ℝ) := by exact_mod_cast hRjump
-  linarith
 
 open Classical in
-private theorem gapRun_D_bound_le {h g u E_est R_tube δ_X M_bad : ℝ}
+private theorem gapRun_Dhi_bound_le {h g u E_est R_tube δ_X M_bad : ℝ}
     (hu0 : 0 ≤ u) (hE0 : 0 ≤ E_est) (hδ0 : 0 ≤ δ_X) (hδ1 : δ_X < 1) (hM0 : 0 ≤ M_bad)
     (hR : E_est + 1 + u < R_tube)
     {G : ℕ → ℝ → Bool} {tgt X : ℕ → ℝ} {A : ℕ → Option (ℕ × ℝ) × (ℝ × ℝ)}
@@ -2419,31 +2176,25 @@ private theorem gapRun_D_bound_le {h g u E_est R_tube δ_X M_bad : ℝ}
     let Good := fun k => EstOk k ∧ TubeOk k
     let Mhi := (Finset.range K).filter fun k =>
       0 < k ∧ Good k ∧ grMuted A k ∧ ¬ (¬ grMuted A (k - 1) ∧ grCand h g u tgt A k < X k - R_tube)
-    let ResTgt := (Finset.range K).filter fun k =>
-      grMuted A k ∧ ¬ grMuted A (k + 1) ∧ EstOk (k + 1) ∧ grXLast X A k + 1 + u ≤ tgt (k + 1)
     let NbadEstRes := ((Finset.range K).filter fun k =>
       ¬ EstOk (k + 1) ∧ grMuted A k ∧ ¬ grMuted A (k + 1)).card
     let sumJumpDown := ∑ k ∈ Finset.range K, max 0 ((1 - δ_X) - (X (k + 1) - X k))
     (1 - δ_X) * (Mhi.card : ℝ)
-      ≤ max 0 (grXLast X A 0 + (1 + u) + E_est - X 0)
-        + (u + 2 * δ_X) * (K : ℝ) + sumJumpDown
-        + (1 + u + 2 * E_est) * (ResTgt.card : ℝ)
-        + (M_bad + 1 + u + E_est) * (NbadEstRes : ℝ) := by
-  intro Good Mhi ResTgt NbadEstRes sumJumpDown
-  set D : ℕ → ℝ := fun k => max 0 (grXLast X A k + (1 + u) + E_est - X k)
+      ≤ max 0 (grXLast X A 0 + (1 + u) - (X 0 + R_tube))
+        + (u + δ_X) * (K : ℝ) + sumJumpDown + M_bad * (NbadEstRes : ℝ) := by
+  intro Good Mhi NbadEstRes sumJumpDown
+  set D : ℕ → ℝ := fun k => max 0 (grXLast X A k + (1 + u) - (X k + R_tube))
   have hD_step : ∀ k ∈ Finset.range K,
       (if k + 1 ∈ Mhi then 1 - δ_X else 0)
-        ≤ D k - D (k + 1) + (u + 2 * δ_X) + max 0 ((1 - δ_X) - (X (k + 1) - X k))
-          + (if k ∈ ResTgt then 1 + u + 2 * E_est else 0)
+        ≤ D k - D (k + 1) + (u + δ_X) + max 0 ((1 - δ_X) - (X (k + 1) - X k))
           + (if ¬ EstOk (k + 1) ∧ grMuted A k ∧ ¬ grMuted A (k + 1)
-              then M_bad + 1 + u + E_est else 0) := by
-    intro k hk
+              then M_bad else 0) := by
+    intro k _
     have hjd_nn : 0 ≤ max 0 ((1 - δ_X) - (X (k + 1) - X k)) := le_max_left _ _
-    have hrt_nn : 0 ≤ (if k ∈ ResTgt then 1 + u + 2 * E_est else 0) := by split_ifs <;> linarith
     have hbe_nn : 0 ≤ (if ¬ EstOk (k + 1) ∧ grMuted A k ∧ ¬ grMuted A (k + 1)
-        then M_bad + 1 + u + E_est else 0) := by split_ifs <;> linarith
+        then M_bad else 0) := by split_ifs <;> linarith
     have hDk_ge0 : 0 ≤ D k := le_max_left _ _
-    have hDk_ge1 : grXLast X A k + (1 + u) + E_est - X k ≤ D k := le_max_right _ _
+    have hDk_ge1 : grXLast X A k + (1 + u) - (X k + R_tube) ≤ D k := le_max_right _ _
     have hX_lb : 1 - δ_X - max 0 ((1 - δ_X) - (X (k + 1) - X k)) ≤ X (k + 1) - X k := by
       linarith [le_max_right (0 : ℝ) ((1 - δ_X) - (X (k + 1) - X k))]
     by_cases hmk1 : grMuted A (k + 1)
@@ -2462,10 +2213,10 @@ private theorem gapRun_D_bound_le {h g u E_est R_tube δ_X M_bad : ℝ}
             have hst := hr.succ k; unfold gapStep at hst; rw [← grCand_succ, ite_eq_left hg] at hst
             exact hmk1 (by rw [hst]; rfl)
           rw [ite_eq_right hnot_hi]
-          have hDk_eq : D k = max 0 ((1 + u) + E_est) := by
-            dsimp only [D, grXLast]; rw [hAk]; ring_nf
-          have hDk1_eq : D (k + 1) = max 0 ((1 + u) + E_est) := by
-            dsimp only [D, grXLast]; rw [hA1n]; ring_nf
+          have hDk_eq : D k = 0 := by
+            dsimp only [D, grXLast]; rw [hAk]; exact max_eq_left (by linarith)
+          have hDk1_eq : D (k + 1) = 0 := by
+            dsimp only [D, grXLast]; rw [hA1n]; exact max_eq_left (by linarith)
           linarith
       | some px =>
           have hx_eq : grXLast X A (k + 1) = grXLast X A k := by
@@ -2473,9 +2224,9 @@ private theorem gapRun_D_bound_le {h g u E_est R_tube δ_X M_bad : ℝ}
           by_cases hhi1 : k + 1 ∈ Mhi
           · rw [ite_eq_left hhi1]
             have hhi_m := (Finset.mem_filter.mp hhi1).2
-            have hgt := gapRun_mhi_gt hu0 hE0 hR hr hEst hTube hhi_m.1 hhi_m.2.1.1 hhi_m.2.1.2
-              hhi_m.2.2.1 hhi_m.2.2.2
-            have hDk1 : D (k + 1) = grXLast X A k + (1 + u) + E_est - X (k + 1) := by
+            have hgt := gapRun_mhi_gt_tube hu0 hE0 (by linarith) hr hEst hTube
+              hhi_m.1 hhi_m.2.1.1 hhi_m.2.1.2 hhi_m.2.2.1 hhi_m.2.2.2
+            have hDk1 : D (k + 1) = grXLast X A k + (1 + u) - (X (k + 1) + R_tube) := by
               dsimp only [D]; rw [max_eq_right (by linarith), hx_eq]
             rw [hDk1]; linarith
           · rw [ite_eq_right hhi1]
@@ -2526,19 +2277,15 @@ private theorem gapRun_D_bound_le {h g u E_est R_tube δ_X M_bad : ℝ}
                 rw [← hx']; exact max_eq_right htgt_ge.le
           by_cases hEk1 : EstOk (k + 1)
           · have ht0 := (hEst (k + 1) hEk1).1
-            have hk_rt : k ∈ ResTgt := Finset.mem_filter.mpr
-              ⟨hk, hmk, hmk1, hEk1, by rw [max_eq_right ht0] at htgt_ge; exact htgt_ge.le⟩
-            rw [ite_eq_left hk_rt]
-            have hDk1_le : D (k + 1) ≤ 1 + u + 2 * E_est := by
+            have hDk1_eq : D (k + 1) = 0 := by
               dsimp only [D]; rw [hx1, hA1_eq, max_eq_right ht0]
               have := (abs_le.mp (hEst (k + 1) hEk1).2).2
-              exact max_le (by linarith) (by linarith)
+              exact max_eq_left (by linarith)
             linarith
-          · have hnot_rt : k ∉ ResTgt := fun h => hEk1 (Finset.mem_filter.mp h).2.2.2.1
-            rw [ite_eq_right hnot_rt, ite_eq_left ⟨hEk1, hmk, hmk1⟩]
+          · rw [ite_eq_left ⟨hEk1, hmk, hmk1⟩]
             have hbp := (abs_le.mp (hBadPos (k + 1) hEk1 (A (k + 1)).2.1 hA1)).2
-            have hDk1_le : D (k + 1) ≤ M_bad + 1 + u + E_est := by
-              dsimp only [D]; rw [hx1]; exact max_le (by linarith) (by linarith)
+            have hDk1_le : D (k + 1) ≤ M_bad := by
+              dsimp only [D]; rw [hx1]; exact max_le hM0 (by linarith)
             linarith
       · have hAk : (A k).1 = some (k, (A k).2.1) := by
           dsimp only [grMuted] at hmk; push Not at hmk; exact hmk
@@ -2565,18 +2312,12 @@ private theorem gapRun_D_bound_le {h g u E_est R_tube δ_X M_bad : ℝ}
   have htel : ∑ k ∈ Finset.range K, (D k - D (k + 1)) = D 0 - D K := by
     have := Finset.sum_range_sub (fun k => -D k) K; simp only [neg_sub_neg] at this; exact this
   have hDK_nn : 0 ≤ D K := le_max_left _ _
-  have hrt_sum : ∑ k ∈ Finset.range K, (if k ∈ ResTgt then 1 + u + 2 * E_est else 0)
-      = (ResTgt.card : ℝ) * (1 + u + 2 * E_est) := by
-    rw [Finset.sum_ite, Finset.sum_const, nsmul_eq_mul, Finset.sum_const_zero, add_zero]
-    have hfe : ((Finset.range K).filter fun k => k ∈ ResTgt) = ResTgt := by
-      rw [Finset.filter_mem_eq_inter, Finset.inter_eq_right.mpr (Finset.filter_subset _ _)]
-    rw [hfe]
   have hbe_sum : ∑ k ∈ Finset.range K, (if ¬ EstOk (k + 1) ∧ grMuted A k ∧ ¬ grMuted A (k + 1)
-        then M_bad + 1 + u + E_est else 0)
-      = (NbadEstRes : ℝ) * (M_bad + 1 + u + E_est) := by
+        then M_bad else 0)
+      = (NbadEstRes : ℝ) * M_bad := by
     rw [Finset.sum_ite, Finset.sum_const, nsmul_eq_mul, Finset.sum_const_zero, add_zero]
   simp_rw [Finset.sum_add_distrib] at hsum
-  simp only [htel, Finset.sum_const, Finset.card_range, nsmul_eq_mul, hrt_sum, hbe_sum] at hsum
+  simp only [htel, Finset.sum_const, Finset.card_range, nsmul_eq_mul, hbe_sum] at hsum
   linarith
 
 open Classical in
@@ -2769,132 +2510,19 @@ private theorem gapRun_Ldef_bound_le {h g u E_est R_tube δ_X M_bad : ℝ}
   simp only [hMlo'_sum, htel, Finset.sum_const, Finset.card_range, nsmul_eq_mul, hbe_sum] at hsum
   linarith
 
-private theorem gapRun_solve_2x2 {u E_est R_tube δ_X M_bad α Nmut Nbad NbadStart NbadEntry
-    NbadEstRes Njump Mlo Mlo' Mhi ResTgt K sumJumpDown sumJumpUp D0 L0 : ℝ}
-    (hu0 : 0 ≤ u) (hE0 : 0 ≤ E_est) (hδ0 : 0 ≤ δ_X) (hδ8 : δ_X < 1 / 8) (hM0 : 0 ≤ M_bad)
-    (hα0 : 0 < α) (hα6 : α ≤ 1 / 6)
-    (hNbad : 0 ≤ Nbad) (hNbs : 0 ≤ NbadStart) (hNbe : 0 ≤ NbadEntry)
-    (hNber : 0 ≤ NbadEstRes) (hNj : 0 ≤ Njump)
-    (_hMlo0 : 0 ≤ Mlo) (hMlo'0 : 0 ≤ Mlo') (hMhi0 : 0 ≤ Mhi) (hK0 : 0 ≤ K)
-    (hsjd0 : 0 ≤ sumJumpDown) (hsju0 : 0 ≤ sumJumpUp) (hD0 : 0 ≤ D0) (hL0 : 0 ≤ L0)
-    (hR_ge : 1 + u + 2 * E_est ≤ α * (R_tube - E_est - 1 - u))
-    (hpart : Nmut ≤ 1 + Nbad + Mlo + Mhi)
-    (hMlo_sp : Mlo ≤ Mlo' + NbadEntry + 1 + Njump)
-    (hResTgt : ResTgt ≤ NbadStart + NbadEntry + 1 + Njump + Mlo
-      + (1 + δ_X) / (R_tube - E_est) * Mhi)
-    (hD : (1 - δ_X) * Mhi ≤ D0 + (u + 2 * δ_X) * K + sumJumpDown
-      + (1 + u + 2 * E_est) * ResTgt + (M_bad + 1 + u + E_est) * NbadEstRes)
-    (hL : (R_tube - E_est - 1 - u) * Mlo' ≤ L0 + (u + δ_X) * K + sumJumpUp
-      + (1 + δ_X) * (Nmut + 1) + E_est + M_bad * NbadEstRes) :
-    Nmut ≤ (1 + 6 * α) * Nbad
-      + 3 * (1 + u + 2 * E_est) * (NbadStart + 2 * NbadEntry + 2 + 2 * Njump)
-      + (2 + 6 * α) * (NbadEntry + 3 + Njump)
-      + 3 * (M_bad + 1 + u + E_est + 2 * α * M_bad) * NbadEstRes
-      + 3 * (u + 2 * δ_X + 2 * α * (u + δ_X)) * K
-      + 3 * (sumJumpDown + 2 * α * sumJumpUp)
-      + 3 * (D0 + L0) + 6 * α * E_est := by
-  set C_g : ℝ := 1 + u + 2 * E_est
-  have hCg_pos : 1 ≤ C_g := by dsimp only [C_g]; linarith only [hu0, hE0]
-  have hR_lb : 6 * C_g ≤ R_tube - E_est - 1 - u := by nlinarith only [hR_ge, hα0, hα6, hCg_pos]
-  have hRE_pos : 0 < R_tube - E_est := by linarith only [hR_lb, hCg_pos, hu0]
-  have hcoef1 : C_g * ((1 + δ_X) / (R_tube - E_est)) ≤ (9 / 8) * α := by
-    rw [mul_div_assoc', div_le_iff₀ hRE_pos]
-    have h1 : C_g ≤ α * (R_tube - E_est) := by nlinarith only [hR_ge, hα0, hu0]
-    nlinarith only [h1, hδ8, hCg_pos, hα0, hRE_pos]
-  set B_L : ℝ := L0 + (u + δ_X) * K + sumJumpUp
-    + (9 / 8) * (Nbad + NbadEntry + 3 + Njump) + E_est + M_bad * NbadEstRes
-  have hBL_nn : 0 ≤ B_L := by dsimp only [B_L]; positivity
-  have hMlo'_elim : C_g * Mlo' ≤ (5 / 4) * α * B_L + (45 / 32) * α * Mhi := by
-    have h1 : C_g * Mlo' ≤ α * ((R_tube - E_est - 1 - u) * Mlo') := by
-      rw [← mul_assoc]; exact mul_le_mul_of_nonneg_right hR_ge hMlo'0
-    have h2 : (1 + δ_X) * (Nmut + 1)
-        ≤ (9 / 8) * (Nbad + NbadEntry + 3 + Njump + Mlo' + Mhi) := by
-      have hmut_le : Nmut + 1 ≤ Nbad + NbadEntry + 3 + Njump + Mlo' + Mhi := by
-        linarith only [hpart, hMlo_sp]
-      have hnn : 0 ≤ Nbad + NbadEntry + 3 + Njump + Mlo' + Mhi := by
-        linarith only [hNbad, hNbe, hNj, hMlo'0, hMhi0]
-      nlinarith only [hmut_le, hnn, hδ0, hδ8]
-    have h3 : (R_tube - E_est - 1 - u) * Mlo' ≤ B_L + (9 / 8) * Mlo' + (9 / 8) * Mhi := by
-      dsimp only [B_L]; linarith only [hL, h2]
-    have h4 := mul_le_mul_of_nonneg_left h3 hα0.le
-    have h5 : (9 / 8) * α * Mlo' ≤ (1 / 5) * (C_g * Mlo') := by
-      have : Mlo' ≤ C_g * Mlo' := by nlinarith only [hCg_pos, hMlo'0]
-      nlinarith only [this, hα0, hα6, hMlo'0]
-    linarith only [h1, h4, h5]
-  have hMlo'_le : Mlo' ≤ (5 / 4) * α * B_L + (45 / 32) * α * Mhi :=
-    (show Mlo' ≤ C_g * Mlo' by nlinarith only [hCg_pos, hMlo'0]).trans hMlo'_elim
-  have hMhi_le : Mhi ≤ (9 / 4) * (D0 + (u + 2 * δ_X) * K + sumJumpDown
-      + C_g * (NbadStart + 2 * NbadEntry + 2 + 2 * Njump)
-      + (5 / 4) * α * B_L + (M_bad + 1 + u + E_est) * NbadEstRes) := by
-    have h_res : C_g * ResTgt ≤ C_g * (NbadStart + 2 * NbadEntry + 2 + 2 * Njump)
-        + C_g * Mlo' + (9 / 8) * α * Mhi := by
-      have hm := mul_le_mul_of_nonneg_left hResTgt (by linarith only [hCg_pos] : 0 ≤ C_g)
-      have h1 : C_g * ((1 + δ_X) / (R_tube - E_est) * Mhi) ≤ (9 / 8) * α * Mhi := by
-        rw [← mul_assoc]; exact mul_le_mul_of_nonneg_right hcoef1 hMhi0
-      have h2 := mul_le_mul_of_nonneg_left hMlo_sp (by linarith only [hCg_pos] : 0 ≤ C_g)
-      linarith only [hm, h1, h2]
-    have h_lhs : (7 / 8) * Mhi ≤ (1 - δ_X) * Mhi := by nlinarith only [hδ8, hMhi0]
-    have h_cm : (9 / 8) * α * Mhi + (45 / 32) * α * Mhi ≤ (27 / 64) * Mhi := by
-      nlinarith only [hα6, hMhi0]
-    have hRhs_nn : 0 ≤ D0 + (u + 2 * δ_X) * K + sumJumpDown
-        + C_g * (NbadStart + 2 * NbadEntry + 2 + 2 * Njump)
-        + (5 / 4) * α * B_L + (M_bad + 1 + u + E_est) * NbadEstRes := by positivity
-    linarith only [hD, h_res, hMlo'_elim, h_lhs, h_cm, hRhs_nn]
-  have hcomb_mhi : Mhi + (45 / 32) * α * Mhi ≤ (5 / 4) * Mhi := by nlinarith only [hα6, hMhi0]
-  have h_all : (5 / 4) * α * B_L + (5 / 4) * Mhi
-      ≤ 3 * (D0 + (u + 2 * δ_X) * K + sumJumpDown
-          + C_g * (NbadStart + 2 * NbadEntry + 2 + 2 * Njump)
-          + (M_bad + 1 + u + E_est) * NbadEstRes) + 5 * α * B_L := by
-    have h1 := mul_le_mul_of_nonneg_left hMhi_le (by norm_num : (0 : ℝ) ≤ 5 / 4)
-    have hnn : 0 ≤ D0 + (u + 2 * δ_X) * K + sumJumpDown
-        + C_g * (NbadStart + 2 * NbadEntry + 2 + 2 * Njump)
-        + (M_bad + 1 + u + E_est) * NbadEstRes := by positivity
-    nlinarith only [h1, hnn, mul_nonneg hα0.le hBL_nn]
-  have h5aBL : 5 * α * B_L
-      ≤ 3 * L0 + 6 * α * (u + δ_X) * K + 6 * α * sumJumpUp
-        + 6 * α * (Nbad + NbadEntry + 3 + Njump) + 6 * α * E_est
-        + 6 * α * M_bad * NbadEstRes := by
-    have h1 : 5 * α * L0 ≤ 3 * L0 := by nlinarith only [hα6, hL0]
-    have h2 : 5 * α * ((u + δ_X) * K) ≤ 6 * α * (u + δ_X) * K := by
-      have hnn : 0 ≤ (u + δ_X) * K := by nlinarith only [hu0, hδ0, hK0]
-      nlinarith only [hα0, hnn]
-    have h3 : 5 * α * sumJumpUp ≤ 6 * α * sumJumpUp := by nlinarith only [hα0, hsju0]
-    have h4 : 5 * α * (9 / 8 * (Nbad + NbadEntry + 3 + Njump))
-        ≤ 6 * α * (Nbad + NbadEntry + 3 + Njump) := by nlinarith only [hα0, hNbad, hNbe, hNj]
-    have h5 : 5 * α * E_est ≤ 6 * α * E_est := by nlinarith only [hα0, hE0]
-    have h6 : 5 * α * (M_bad * NbadEstRes) ≤ 6 * α * M_bad * NbadEstRes := by
-      have hnn : 0 ≤ M_bad * NbadEstRes := mul_nonneg hM0 hNber
-      nlinarith only [hα0, hnn]
-    dsimp only [B_L]
-    rw [mul_add, mul_add, mul_add, mul_add, mul_add]
-    linarith only [h1, h2, h3, h4, h5, h6]
-  have hgoal_eq : (1 + 6 * α) * Nbad
-        + 3 * C_g * (NbadStart + 2 * NbadEntry + 2 + 2 * Njump)
-        + (2 + 6 * α) * (NbadEntry + 3 + Njump)
-        + 3 * (M_bad + 1 + u + E_est + 2 * α * M_bad) * NbadEstRes
-        + 3 * (u + 2 * δ_X + 2 * α * (u + δ_X)) * K
-        + 3 * (sumJumpDown + 2 * α * sumJumpUp)
-        + 3 * (D0 + L0) + 6 * α * E_est
-      = Nbad + 6 * α * (Nbad + NbadEntry + 3 + Njump)
-        + 2 * (NbadEntry + 3 + Njump)
-        + 3 * (D0 + (u + 2 * δ_X) * K + sumJumpDown
-            + C_g * (NbadStart + 2 * NbadEntry + 2 + 2 * Njump)
-            + (M_bad + 1 + u + E_est) * NbadEstRes)
-        + 3 * L0 + 6 * α * (u + δ_X) * K + 6 * α * sumJumpUp
-        + 6 * α * E_est + 6 * α * M_bad * NbadEstRes := by ring
-  rw [hgoal_eq]
-  linarith only [hpart, hMlo_sp, hMlo'_le, hcomb_mhi, h_all, h5aBL, hNbe, hNj]
-
 open Classical in
-/-- **General symbolic two-potential `GapRun` mute-count bound (`gapRun_mute_count_le`):**
-for ANY `GapRun h g u G tgt A` (`0 ≤ u`), ANY reference trajectory `X : ℕ → ℝ`, ANY tube ratio
-`α ∈ (0, 1 / 6]` (`1 + u + 2 * E_est ≤ α * (R_tube - E_est - 1 - u)`), and ANY per-sample
-predicates `EstOk`, `TubeOk : ℕ → Prop`, bounds `#{k < K : muted k}` symbolically with
-`(1 + 6 * α) * Nbad`, ZERO `1 / (u - δ)` factor, ZERO `4 / B_s` factor, and ZERO LQR assumptions! -/
+/-- **Sharp decoupled two-potential `GapRun` mute-count bound (`gapRun_mute_count_le`):**
+for ANY `GapRun h g u G tgt A` (`0 ≤ u`), ANY reference trajectory `X : ℕ → ℝ`, ANY `δ_X ∈ [0, 1)`,
+ANY `α ∈ (0, 1)` with `1 + δ_X ≤ α * (R_tube - E_est - 1 - u)` and
+`E_est + 2 * (1 + u) + δ_X < R_tube`,
+and ANY per-sample predicates `EstOk`, `TubeOk : ℕ → Prop`, bounds `#{k < K : muted k}` symbolically
+with ZERO `NbadStart`, ZERO `E_est * NbadEntry` coupling, and tube slack only `O(1 / α)` above
+`E_est`! -/
 theorem gapRun_mute_count_le {h g u E_est R_tube δ_X M_bad α : ℝ}
-    (hu0 : 0 ≤ u) (hE0 : 0 ≤ E_est) (hδ0 : 0 ≤ δ_X) (hδ8 : δ_X < 1 / 8) (hM0 : 0 ≤ M_bad)
-    (hα0 : 0 < α) (hα6 : α ≤ 1 / 6)
-    (hR_ge : 1 + u + 2 * E_est ≤ α * (R_tube - E_est - 1 - u))
+    (hu0 : 0 ≤ u) (hE0 : 0 ≤ E_est) (hδ0 : 0 ≤ δ_X) (hδ1 : δ_X < 1) (hM0 : 0 ≤ M_bad)
+    (hα0 : 0 < α) (hα1 : α < 1)
+    (hR_lo : E_est + 2 * (1 + u) + δ_X < R_tube)
+    (hR_ge : 1 + δ_X ≤ α * (R_tube - E_est - 1 - u))
     {G : ℕ → ℝ → Bool} {tgt X : ℕ → ℝ} {A : ℕ → Option (ℕ × ℝ) × (ℝ × ℝ)}
     (hr : GapRun h g u G tgt A)
     (EstOk TubeOk : ℕ → Prop)
@@ -2906,8 +2534,6 @@ theorem gapRun_mute_count_le {h g u E_est R_tube δ_X M_bad α : ℝ}
     let muted := fun k => (A k).1 ≠ some (k, (A k).2.1)
     let Jump := fun k => δ_X < |X (k + 1) - X k - 1|
     let Nbad := ((Finset.range K).filter fun k => ¬ Good k).card
-    let NbadStart := ((Finset.range K).filter fun s =>
-      muted s ∧ ¬ Good s ∧ (s = 0 ∨ ¬ muted (s - 1))).card
     let NbadEntry := ((Finset.range K).filter fun j =>
       ¬ Good j ∧ (j = 0 ∨ Good (j - 1))).card
     let NbadEstRes := ((Finset.range K).filter fun k =>
@@ -2916,25 +2542,18 @@ theorem gapRun_mute_count_le {h g u E_est R_tube δ_X M_bad α : ℝ}
     let sumJumpDown := ∑ k ∈ Finset.range K, max 0 ((1 - δ_X) - (X (k + 1) - X k))
     let sumJumpUp := ∑ k ∈ Finset.range K, max 0 ((X (k + 1) - X k) - (1 + δ_X))
     let x0 := match (A 0).1 with | none => X 0 | some (_, x) => x
-    let initPen := max 0 (x0 + (1 + u) + E_est - X 0) + max 0 (X 0 - x0)
+    let D0 := max 0 (x0 + (1 + u) - (X 0 + R_tube))
+    let L0 := max 0 (X 0 - x0)
     (((Finset.range K).filter muted).card : ℝ)
-      ≤ (1 + 6 * α) * (Nbad : ℝ)
-        + 3 * (1 + u + 2 * E_est) * ((NbadStart + 2 * NbadEntry + 2 + 2 * Njump : ℕ) : ℝ)
-        + (2 + 6 * α) * ((NbadEntry + 3 + Njump : ℕ) : ℝ)
-        + 3 * (M_bad + 1 + u + E_est + 2 * α * M_bad) * (NbadEstRes : ℝ)
-        + 3 * (u + 2 * δ_X + 2 * α * (u + δ_X)) * (K : ℝ)
-        + 3 * (sumJumpDown + 2 * α * sumJumpUp)
-        + 3 * initPen + 6 * α * E_est := by
-  intro Good muted Jump Nbad NbadStart NbadEntry NbadEstRes Njump sumJumpDown sumJumpUp x0 initPen
-  have hR_lb : 6 * (1 + u + 2 * E_est) ≤ R_tube - E_est - 1 - u := by nlinarith
-  have hRE_pos : 0 < R_tube - E_est := by linarith
+      ≤ (1 / (1 - α)) * ((Nbad : ℝ) + (NbadEntry : ℝ) + (Njump : ℝ) + 2 + α
+          + (D0 + (u + δ_X) * (K : ℝ) + sumJumpDown + M_bad * (NbadEstRes : ℝ)) / (1 - δ_X)
+          + α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + E_est + M_bad * (NbadEstRes : ℝ))) := by
+  intro Good muted Jump Nbad NbadEntry NbadEstRes Njump sumJumpDown sumJumpUp x0 D0 L0
   let Mlo := (Finset.range K).filter fun k =>
     0 < k ∧ Good k ∧ grMuted A k ∧ ¬ grMuted A (k - 1) ∧ grCand h g u tgt A k < X k - R_tube
   let Mhi := (Finset.range K).filter fun k =>
     0 < k ∧ Good k ∧ grMuted A k ∧ ¬ (¬ grMuted A (k - 1) ∧ grCand h g u tgt A k < X k - R_tube)
   let Mlo' := Mlo.filter fun k => Good (k + 1) ∧ ¬ Jump k
-  let ResTgt := (Finset.range K).filter fun k =>
-    grMuted A k ∧ ¬ grMuted A (k + 1) ∧ EstOk (k + 1) ∧ grXLast X A k + 1 + u ≤ tgt (k + 1)
   have hpart : ((Finset.range K).filter (grMuted A)).card ≤ 1 + Nbad + Mlo.card + Mhi.card := by
     have hsub : (Finset.range K).filter (grMuted A)
         ⊆ ({0} ∪ ((Finset.range K).filter fun k => ¬ Good k)) ∪ Mlo ∪ Mhi := by
@@ -2984,63 +2603,84 @@ theorem gapRun_mute_count_le {h g u E_est R_tube δ_X M_bad α : ℝ}
       ((Finset.range K).filter Jump)
     have hu2 := Finset.card_union_le Mlo' ((Finset.range K).filter fun k => Good k ∧ ¬ Good (k + 1))
     have hle := Finset.card_le_card hsub; omega
-  have hNbs_eq : ((Finset.range K).filter fun s =>
-        grMuted A s ∧ ¬ Good s ∧ (s = 0 ∨ ¬ grMuted A (s - 1))).card = NbadStart := by
-    congr 1; ext s; simp [muted, grMuted]
   have hNber_eq : ((Finset.range K).filter fun k =>
         ¬ EstOk (k + 1) ∧ grMuted A k ∧ ¬ grMuted A (k + 1)).card = NbadEstRes := by
     congr 1; ext k; simp [muted, grMuted]
-  have hResTgt : (ResTgt.card : ℝ)
-      ≤ (NbadStart : ℝ) + (NbadEntry : ℝ) + 1 + (Njump : ℝ) + (Mlo.card : ℝ)
-        + (1 + δ_X) / (R_tube - E_est) * (Mhi.card : ℝ) := by
-    have h := gapRun_resTgt_card_le hu0 hδ0 hRE_pos hr EstOk TubeOk hEst hTube K
-    dsimp only at h; rw [hNbs_eq] at h; exact h
   have hD : (1 - δ_X) * (Mhi.card : ℝ)
-      ≤ max 0 (x0 + (1 + u) + E_est - X 0)
-        + (u + 2 * δ_X) * (K : ℝ) + sumJumpDown
-        + (1 + u + 2 * E_est) * (ResTgt.card : ℝ)
-        + (M_bad + 1 + u + E_est) * (NbadEstRes : ℝ) := by
-    have h := gapRun_D_bound_le hu0 hE0 hδ0 (by linarith) hM0 (by linarith) hr EstOk TubeOk
+      ≤ D0 + (u + δ_X) * (K : ℝ) + sumJumpDown + M_bad * (NbadEstRes : ℝ) := by
+    have h := gapRun_Dhi_bound_le hu0 hE0 hδ0 hδ1 hM0 (by linarith) hr EstOk TubeOk
       hEst hTube hBadPos K
     dsimp only at h; rw [hNber_eq] at h; exact h
-  have hL_raw := gapRun_Ldef_bound_le hu0 hE0 hδ0 hM0 (by linarith) hr EstOk TubeOk
-    hEst hTube hBadPos K
-  have hpart_r : (((Finset.range K).filter (grMuted A)).card : ℝ)
-      ≤ 1 + (Nbad : ℝ) + (Mlo.card : ℝ) + (Mhi.card : ℝ) := by exact_mod_cast hpart
-  have hMlo_r : (Mlo.card : ℝ) ≤ (Mlo'.card : ℝ) + (NbadEntry : ℝ) + 1 + (Njump : ℝ) := by
-    have : (Mlo.card : ℝ) ≤ ((Mlo'.card + (NbadEntry + 1) + Njump : ℕ) : ℝ) := by
-      exact_mod_cast hMlo_split
-    push_cast at this; linarith
-  have hL_r : (R_tube - E_est - 1 - u) * (Mlo'.card : ℝ)
-      ≤ max 0 (X 0 - x0) + (u + δ_X) * (K : ℝ) + sumJumpUp
+  have hL_raw := gapRun_Ldef_bound_le hu0 hE0 hδ0 hM0 hR_lo hr EstOk TubeOk hEst hTube hBadPos K
+  have hL : (R_tube - E_est - 1 - u) * (Mlo'.card : ℝ)
+      ≤ L0 + (u + δ_X) * (K : ℝ) + sumJumpUp
         + (1 + δ_X) * ((((Finset.range K).filter (grMuted A)).card : ℝ) + 1)
         + E_est + M_bad * (NbadEstRes : ℝ) := by
     dsimp only at hL_raw; rw [hNber_eq, Nat.cast_add, Nat.cast_one] at hL_raw; exact hL_raw
   have hmut_eq : (Finset.range K).filter muted = (Finset.range K).filter (grMuted A) := by
     ext k; simp [muted, grMuted]
-  have hcast1 : ((NbadStart + 2 * NbadEntry + 2 + 2 * Njump : ℕ) : ℝ)
-      = (NbadStart : ℝ) + 2 * (NbadEntry : ℝ) + 2 + 2 * (Njump : ℝ) := by push_cast; ring
-  have hcast2 : ((NbadEntry + 3 + Njump : ℕ) : ℝ) = (NbadEntry : ℝ) + 3 + (Njump : ℝ) := by
-    push_cast; ring
-  rw [hmut_eq, hcast1, hcast2]
-  exact gapRun_solve_2x2 hu0 hE0 hδ0 hδ8 hM0 hα0 hα6
-    (Nat.cast_nonneg _) (Nat.cast_nonneg _) (Nat.cast_nonneg _) (Nat.cast_nonneg _)
-    (Nat.cast_nonneg _) (Nat.cast_nonneg _) (Nat.cast_nonneg _) (Nat.cast_nonneg _)
-    (Nat.cast_nonneg _) (Finset.sum_nonneg fun _ _ => le_max_left _ _)
-    (Finset.sum_nonneg fun _ _ => le_max_left _ _) (le_max_left _ _) (le_max_left _ _)
-    hR_ge hpart_r hMlo_r hResTgt hD hL_r
+  rw [hmut_eq]
+  set Nmut : ℝ := (((Finset.range K).filter (grMuted A)).card : ℝ)
+  have hpart_r : Nmut ≤ 1 + (Nbad : ℝ) + (Mlo.card : ℝ) + (Mhi.card : ℝ) := by
+    dsimp only [Nmut]; exact_mod_cast hpart
+  have hMlo_r : (Mlo.card : ℝ) ≤ (Mlo'.card : ℝ) + (NbadEntry : ℝ) + 1 + (Njump : ℝ) := by
+    have : (Mlo.card : ℝ) ≤ ((Mlo'.card + (NbadEntry + 1) + Njump : ℕ) : ℝ) := by
+      exact_mod_cast hMlo_split
+    push_cast at this; linarith
+  have hMhi_div : (Mhi.card : ℝ)
+      ≤ (D0 + (u + δ_X) * (K : ℝ) + sumJumpDown + M_bad * (NbadEstRes : ℝ)) / (1 - δ_X) := by
+    rw [le_div_iff₀ (by linarith : (0 : ℝ) < 1 - δ_X)]; linarith
+  have hMlo'_le : (Mlo'.card : ℝ)
+      ≤ α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + E_est + M_bad * (NbadEstRes : ℝ))
+        + α * (Nmut + 1) := by
+    have hRpos : 0 < R_tube - E_est - 1 - u := by linarith
+    have hB_nn : 0 ≤ L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + E_est + M_bad * (NbadEstRes : ℝ) := by
+      have hju : 0 ≤ sumJumpUp := Finset.sum_nonneg fun _ _ => le_max_left _ _
+      have hL0 : 0 ≤ L0 := le_max_left _ _
+      positivity
+    have hmul : (1 + δ_X) * (Mlo'.card : ℝ)
+        ≤ α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp
+            + (1 + δ_X) * (Nmut + 1) + E_est + M_bad * (NbadEstRes : ℝ)) := by
+      calc (1 + δ_X) * (Mlo'.card : ℝ)
+          ≤ α * (R_tube - E_est - 1 - u) * (Mlo'.card : ℝ) :=
+            mul_le_mul_of_nonneg_right hR_ge (Nat.cast_nonneg _)
+        _ = α * ((R_tube - E_est - 1 - u) * (Mlo'.card : ℝ)) := by ring
+        _ ≤ α * _ := mul_le_mul_of_nonneg_left hL hα0.le
+    have h1 : (Mlo'.card : ℝ) ≤ (1 + δ_X) * (Mlo'.card : ℝ) := by
+      nlinarith only [hδ0, Nat.cast_nonneg (α := ℝ) Mlo'.card]
+    have h2 : α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp
+          + (1 + δ_X) * (Nmut + 1) + E_est + M_bad * (NbadEstRes : ℝ))
+        = (1 + δ_X) * (α * (Nmut + 1))
+          + α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + E_est + M_bad * (NbadEstRes : ℝ)) := by
+      ring
+    have h3 : (1 + δ_X) * (Mlo'.card : ℝ)
+        ≤ (1 + δ_X) * (α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + E_est
+            + M_bad * (NbadEstRes : ℝ)) + α * (Nmut + 1)) := by
+      rw [h2] at hmul; rw [mul_add]
+      have hαB : 0 ≤ α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + E_est
+          + M_bad * (NbadEstRes : ℝ)) := mul_nonneg hα0.le hB_nn
+      nlinarith only [hmul, hδ0, hαB]
+    exact le_of_mul_le_mul_left h3 (by linarith)
+  have h1a : (1 - α) * Nmut
+      ≤ (Nbad : ℝ) + (NbadEntry : ℝ) + (Njump : ℝ) + 2 + α
+        + (D0 + (u + δ_X) * (K : ℝ) + sumJumpDown + M_bad * (NbadEstRes : ℝ)) / (1 - δ_X)
+        + α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + E_est + M_bad * (NbadEstRes : ℝ)) := by
+    linarith only [hpart_r, hMlo_r, hMhi_div, hMlo'_le]
+  rw [one_div_mul_eq_div, le_div_iff₀ (by linarith : (0 : ℝ) < 1 - α)]
+  linarith only [h1a]
 
 open Classical in
 /-- **Zero-hypothesis symbolic remote mute-count bound for `unifiedSolution`
 (`unifiedSolution_remote_mute_count_le`):** instantiates `gapRun_mute_count_le` on the exact
 closed-loop `GapRun` of ANY speaker `r : Fin R` (local or remote) on ANY finite deployment
-`dep : Deployment H R`, bounding `#{k < K : σ.plays w lookahead r k = none}` by the `GapRun`
+`dep : Deployment H R`, bounding `#{k < K : σ.plays w lookahead r k = none}` by the decoupled
 two-potential mute bound plus the speaker deadline-xrun count. -/
 theorem unifiedSolution_remote_mute_count_le (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {u E_est R_tube δ_X M_bad α : ℝ}
-    (hu0 : 0 ≤ u) (hE0 : 0 ≤ E_est) (hδ0 : 0 ≤ δ_X) (hδ8 : δ_X < 1 / 8) (hM0 : 0 ≤ M_bad)
-    (hα0 : 0 < α) (hα6 : α ≤ 1 / 6)
-    (hR_ge : 1 + u + 2 * E_est ≤ α * (R_tube - E_est - 1 - u))
+    (hu0 : 0 ≤ u) (hE0 : 0 ≤ E_est) (hδ0 : 0 ≤ δ_X) (hδ1 : δ_X < 1) (hM0 : 0 ≤ M_bad)
+    (hα0 : 0 < α) (hα1 : α < 1)
+    (hR_lo : E_est + 2 * (1 + u) + δ_X < R_tube)
+    (hR_ge : 1 + δ_X ≤ α * (R_tube - E_est - 1 - u))
     (knobs : UnifiedKnobs ℝ) (w : World H R) {r : Fin R} {B n : ℕ → ℕ}
     (hreq : ∀ k,
       let σ := unifiedSolution dep lookahead c u knobs
@@ -3066,8 +2706,6 @@ theorem unifiedSolution_remote_mute_count_le (dep : Deployment H R)
     let muted := fun k => (A k).1 ≠ some (k, (A k).2.1)
     let Jump := fun k => δ_X < |X (k + 1) - X k - 1|
     let Nbad := ((Finset.range K).filter fun k => ¬ Good k).card
-    let NbadStart := ((Finset.range K).filter fun s =>
-      muted s ∧ ¬ Good s ∧ (s = 0 ∨ ¬ muted (s - 1))).card
     let NbadEntry := ((Finset.range K).filter fun j =>
       ¬ Good j ∧ (j = 0 ∨ Good (j - 1))).card
     let NbadEstRes := ((Finset.range K).filter fun k =>
@@ -3078,17 +2716,14 @@ theorem unifiedSolution_remote_mute_count_le (dep : Deployment H R)
     let sumJumpDown := ∑ k ∈ Finset.range K, max 0 ((1 - δ_X) - (X (k + 1) - X k))
     let sumJumpUp := ∑ k ∈ Finset.range K, max 0 ((X (k + 1) - X k) - (1 + δ_X))
     let x0 := match (A 0).1 with | none => X 0 | some (_, x) => x
-    let initPen := max 0 (x0 + (1 + u) + E_est - X 0) + max 0 (X 0 - x0)
+    let D0 := max 0 (x0 + (1 + u) - (X 0 + R_tube))
+    let L0 := max 0 (X 0 - x0)
     (((Finset.range K).filter fun k => σ.plays w lookahead r k = none).card : ℝ)
-      ≤ (Nxrun : ℝ) + (1 + 6 * α) * (Nbad : ℝ)
-        + 3 * (1 + u + 2 * E_est) * ((NbadStart + 2 * NbadEntry + 2 + 2 * Njump : ℕ) : ℝ)
-        + (2 + 6 * α) * ((NbadEntry + 3 + Njump : ℕ) : ℝ)
-        + 3 * (M_bad + 1 + u + E_est + 2 * α * M_bad) * (NbadEstRes : ℝ)
-        + 3 * (u + 2 * δ_X + 2 * α * (u + δ_X)) * (K : ℝ)
-        + 3 * (sumJumpDown + 2 * α * sumJumpUp)
-        + 3 * initPen + 6 * α * E_est := by
-  intro σ A Good muted Jump Nbad NbadStart NbadEntry NbadEstRes Njump Nxrun
-    sumJumpDown sumJumpUp x0 initPen
+      ≤ (Nxrun : ℝ) + (1 / (1 - α)) * ((Nbad : ℝ) + (NbadEntry : ℝ) + (Njump : ℝ) + 2 + α
+          + (D0 + (u + δ_X) * (K : ℝ) + sumJumpDown + M_bad * (NbadEstRes : ℝ)) / (1 - δ_X)
+          + α * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + E_est + M_bad * (NbadEstRes : ℝ))) := by
+  intro σ A Good muted Jump Nbad NbadEntry NbadEstRes Njump Nxrun
+    sumJumpDown sumJumpUp x0 D0 L0
   have hrun := unifiedHostPlayback_gapRun dep lookahead c u knobs w lookahead r hreq
   have hsub : (Finset.range K).filter (fun k => σ.plays w lookahead r k = none)
       ⊆ ((Finset.range K).filter fun k => ¬ ((w.speaker r).asked (B k) < (w.speaker r).out k))
@@ -3110,7 +2745,7 @@ theorem unifiedSolution_remote_mute_count_le (dep : Deployment H R)
     (Finset.card_le_card hsub).trans (Finset.card_union_le _ _)
   have hcard_r : (((Finset.range K).filter fun k => σ.plays w lookahead r k = none).card : ℝ)
       ≤ (Nxrun : ℝ) + (((Finset.range K).filter muted).card : ℝ) := by exact_mod_cast hcard_nat
-  have hgr := gapRun_mute_count_le hu0 hE0 hδ0 hδ8 hM0 hα0 hα6 hR_ge hrun EstOk TubeOk
+  have hgr := gapRun_mute_count_le hu0 hE0 hδ0 hδ1 hM0 hα0 hα1 hR_lo hR_ge hrun EstOk TubeOk
     hEst hTube hBadPos K
   linarith only [hcard_r, hgr]
 
