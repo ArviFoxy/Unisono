@@ -892,9 +892,12 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
       ∧ ∃ ref refRead tgtLat,
           st.capRef = some (ref, refRead, tgtLat)
           ∧ (h ≠ cfg.sender →
-              ∃ t1 t3 t4, st.pongFence = some (t1, t3, t4)
+              ∃ t1 t3 t4 info, st.pongFence = some (t1, t3, t4)
+                ∧ st.sync = some info
+                ∧ t4 ≤ now
                 ∧ now - t4 ≤ p.knobs.syncWin
-                ∧ t3 - refRead ≤ p.knobs.maxLat + p.knobs.syncWin)
+                ∧ t3 - refRead ≤ p.knobs.maxLat + p.knobs.syncWin
+                ∧ |t3 - info.refTime| ≤ 2 * p.knobs.syncWin)
           ∧ stepAskedGuard cfg p h st orig1 ref refRead k x = true := by
   intro orig1
   unfold stepAsked at hmem
@@ -943,49 +946,89 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
           | some pf =>
               rcases pf with ⟨t1, t3, t4⟩
               simp only [hpf] at hmem
-              by_cases hfen :
-                  (if h = cfg.sender then true
-                    else AlgScalar.le (sSub now t4) p.knobs.syncWin
-                      && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin))
-                    = true
-              · simp only [hfen, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hmem
-                refine ⟨rfl, ref, refRead, tgtLat, rfl, ?_, ?_⟩
-                · intro hne
-                  simp only [hne, ↓reduceIte, Bool.and_eq_true] at hfen
-                  exact ⟨t1, t3, t4, rfl, of_decide_eq_true hfen.1, of_decide_eq_true hfen.2⟩
-                · let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
-                  let sp := stepAskedSyncPair cfg h st orig1
-                  let tgtOf : ℕ → ℝ := fun j =>
-                    sAdd (AlgScalar.ofNat ref)
-                      (sMul (sSub (sSub (sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j)
-                        (sDiv s1 cfg.rate)))) refRead) lvl) cfg.rate)
-                  have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
-                    (stepAskedGuard cfg p h st orig1 ref refRead)
-                    (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf tgtOf
-                    (fun _ _ => rfl) (fun _ => rfl) (assocGet st.lastPlayed r none, []) outs
-                  have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.lqrGain
-                      (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf
-                      (assocGet st.lastPlayed r none, []) outs).2 := by
-                    rw [← hfold]
-                    convert hmem using 2
-                    congr 1; funext acc j
-                    by_cases hs : h = cfg.sender
-                    · unfold stepAskedGuard
+              cases hsy : st.sync with
+              | none =>
+                  simp only [hsy] at hmem
+                  by_cases hs : h = cfg.sender
+                  · simp only [hs, ↓reduceIte, Bool.not_true, Bool.false_eq_true] at hmem
+                    refine ⟨rfl, ref, refRead, tgtLat, rfl, fun hne => absurd hs hne, ?_⟩
+                    let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+                    let sp := stepAskedSyncPair cfg h st orig1
+                    let tgtOf : ℕ → ℝ := fun j =>
+                      sAdd (AlgScalar.ofNat ref)
+                        (sMul (sSub (sSub (sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j)
+                          (sDiv s1 cfg.rate)))) refRead) lvl) cfg.rate)
+                    have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
+                      (stepAskedGuard cfg p h st orig1 ref refRead)
+                      (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf tgtOf
+                      (fun _ _ => rfl) (fun _ => rfl) (assocGet st.lastPlayed r none, []) outs
+                    have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.lqrGain
+                        (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf
+                        (assocGet st.lastPlayed r none, []) outs).2 := by
+                      rw [← hfold]
+                      convert hmem using 2
+                      congr 1; funext acc j
+                      unfold stepAskedGuard
                       simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvl, hs,
                         ↓reduceIte]
                       split <;> rename_i heq <;> simp [heq]
-                    · cases hsy : st.sync <;>
-                        (unfold stepAskedGuard
-                         simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvl, hs,
-                           hsy, ↓reduceIte]
-                         split <;> rename_i heq <;> simp [heq])
-                  exact foldPlayStep_mem_guard (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf
-                    outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem'
-              · have hff : (if h = cfg.sender then true
-                    else AlgScalar.le (sSub now t4) p.knobs.syncWin
-                      && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin))
-                    = false := Bool.eq_false_iff.mpr hfen
-                simp [hff] at hmem
+                    exact foldPlayStep_mem_guard (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf
+                      outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem'
+                  · simp [hs] at hmem
+              | some info =>
+                  simp only [hsy] at hmem
+                  by_cases hfen :
+                      (if h = cfg.sender then true
+                        else AlgScalar.le t4 now
+                          && AlgScalar.le (sSub now t4) p.knobs.syncWin
+                          && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin)
+                          && AlgScalar.le (sSub t3 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
+                          && AlgScalar.le (sSub info.refTime t3) (sMul (sQ 2 1) p.knobs.syncWin))
+                        = true
+                  · simp only [hfen, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hmem
+                    refine ⟨rfl, ref, refRead, tgtLat, rfl, ?_, ?_⟩
+                    · intro hne
+                      simp only [hne, ↓reduceIte, Bool.and_eq_true] at hfen
+                      obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := hfen
+                      refine ⟨t1, t3, t4, info, rfl, rfl, of_decide_eq_true h1,
+                        of_decide_eq_true h2, of_decide_eq_true h3, ?_⟩
+                      have h4' : t3 - info.refTime ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * p.knobs.syncWin :=
+                        of_decide_eq_true h4
+                      have h5' : info.refTime - t3 ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * p.knobs.syncWin :=
+                        of_decide_eq_true h5
+                      norm_num at h4' h5'
+                      rw [abs_le]; constructor <;> linarith
+                    · let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+                      let sp := stepAskedSyncPair cfg h st orig1
+                      let tgtOf : ℕ → ℝ := fun j =>
+                        sAdd (AlgScalar.ofNat ref)
+                          (sMul (sSub (sSub (sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j)
+                            (sDiv s1 cfg.rate)))) refRead) lvl) cfg.rate)
+                      have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
+                        (stepAskedGuard cfg p h st orig1 ref refRead)
+                        (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf tgtOf
+                        (fun _ _ => rfl) (fun _ => rfl) (assocGet st.lastPlayed r none, []) outs
+                      have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.lqrGain
+                          (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf
+                          (assocGet st.lastPlayed r none, []) outs).2 := by
+                        rw [← hfold]
+                        convert hmem using 2
+                        congr 1; funext acc j
+                        by_cases hs : h = cfg.sender <;>
+                          (unfold stepAskedGuard
+                           simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvl, hs,
+                             hsy, ↓reduceIte]
+                           split <;> rename_i heq <;> simp [heq])
+                      exact foldPlayStep_mem_guard (stepAskedGuard cfg p h st orig1 ref refRead) tgtOf
+                        outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem'
+                  · have hff : (if h = cfg.sender then true
+                        else AlgScalar.le t4 now
+                          && AlgScalar.le (sSub now t4) p.knobs.syncWin
+                          && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin)
+                          && AlgScalar.le (sSub t3 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
+                          && AlgScalar.le (sSub info.refTime t3) (sMul (sQ 2 1) p.knobs.syncWin))
+                        = false := Bool.eq_false_iff.mpr hfen
+                    simp [hff] at hmem
 
 /-- **Run-level playout guard extraction (`unifiedTightSolution_plays_guard`):**
 whenever `unifiedTightSolution` emits `plays r k = some x`, there exist the exact asked step `n`
@@ -1012,9 +1055,12 @@ theorem unifiedTightSolution_plays_guard (dep : Deployment H R) (lookahead : ℕ
         ∧ ∃ ref refRead tgtLat,
             st.capRef = some (ref, refRead, tgtLat)
             ∧ (h ≠ dep.sender →
-                ∃ t1 t3 t4, st.pongFence = some (t1, t3, t4)
+                ∃ t1 t3 t4 info, st.pongFence = some (t1, t3, t4)
+                  ∧ st.sync = some info
+                  ∧ t4 ≤ now
                   ∧ now - t4 ≤ knobs.syncWin
-                  ∧ t3 - refRead ≤ knobs.maxLat + knobs.syncWin)
+                  ∧ t3 - refRead ≤ knobs.maxLat + knobs.syncWin
+                  ∧ |t3 - info.refTime| ≤ 2 * knobs.syncWin)
             ∧ stepAskedGuard cfg tp h st orig1 ref refRead k x = true := by
   intro σ cfg tp
   obtain ⟨b, n, hk, hnext, he, hplay⟩ :=

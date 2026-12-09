@@ -280,6 +280,8 @@ public import Unisono.Solutions.Adaptive.UnifiedRenewalCox
 public import Unisono.Solutions.Adaptive.UnifiedTightDeadline
 public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightCausal
+public import Unisono.Solutions.Adaptive.UnifiedSyncConcentration
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Objectives

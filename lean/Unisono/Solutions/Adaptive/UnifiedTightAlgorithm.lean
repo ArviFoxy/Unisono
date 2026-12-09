@@ -720,36 +720,65 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
               by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩
       | some pf =>
           rcases pf with ⟨t2, t3, t4⟩
-          dsimp only
-          by_cases hm : (!syncIsFresh cfg p.knobs h st now ||
-            !(if h = cfg.sender then true
-              else AlgScalar.le (sSub now t4) p.knobs.syncWin
-                && AlgScalar.le (sSub t3 refRead)
-                  (sAdd p.knobs.maxLat p.knobs.syncWin))) = true
-          · simp only [hm, ↓reduceIte]
-            exact ⟨fun _ _ => false, fun _ => 0,
-              by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩
-          · simp only [hm, Bool.false_eq_true, ↓reduceIte]
-            have hfold := foldl_playSampleStep_eq p.knobs.speedBound p.lqrGain
-              guardOf guardOf targetOf targetOf
-              (assocGet st.lastPlayed r none, []) outs (fun _ _ => rfl) (fun _ => rfl)
-            refine ⟨guardOf, targetOf, ?_, ?_⟩
-            · rw [← hfold]
-              congr 1; congr 1; funext acc k
-              dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
-                safeRep, safeRep0, outD, first, b, kn]
+          cases hsy : st.sync with
+          | none =>
+              dsimp only
               by_cases hs : h = cfg.sender
-              · simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq]
-              · cases st.sync <;>
-                  (simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq])
-            · rw [← hfold]
-              congr 1; congr 1; congr 1; funext acc k
-              dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
-                safeRep, safeRep0, outD, first, b, kn]
-              by_cases hs : h = cfg.sender
-              · simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq]
-              · cases st.sync <;>
-                  (simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq])
+              · simp only [hs, ↓reduceIte, Bool.not_true, Bool.or_false]
+                cases hfr : syncIsFresh cfg p.knobs cfg.sender st now
+                · simp only [Bool.not_false, ↓reduceIte]
+                  exact ⟨fun _ _ => false, fun _ => 0,
+                    by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩
+                · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                  have hfold := foldl_playSampleStep_eq p.knobs.speedBound p.lqrGain
+                    guardOf guardOf targetOf targetOf
+                    (assocGet st.lastPlayed r none, []) outs (fun _ _ => rfl) (fun _ => rfl)
+                  refine ⟨guardOf, targetOf, ?_, ?_⟩
+                  · rw [← hfold]
+                    congr 1; congr 1; funext acc k
+                    dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
+                      safeRep, safeRep0, outD, first, b, kn]
+                    simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq]
+                  · rw [← hfold]
+                    congr 1; congr 1; congr 1; funext acc k
+                    dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
+                      safeRep, safeRep0, outD, first, b, kn]
+                    simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq]
+              · simp only [hs, ↓reduceIte, Bool.not_false, Bool.or_true]
+                exact ⟨fun _ _ => false, fun _ => 0,
+                  by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩
+          | some info =>
+              dsimp only
+              by_cases hm : (!syncIsFresh cfg p.knobs h st now ||
+                !(if h = cfg.sender then true
+                  else AlgScalar.le t4 now
+                    && AlgScalar.le (sSub now t4) p.knobs.syncWin
+                    && AlgScalar.le (sSub t3 refRead)
+                      (sAdd p.knobs.maxLat p.knobs.syncWin)
+                    && AlgScalar.le (sSub t3 info.refTime)
+                      (sMul (sQ 2 1) p.knobs.syncWin)
+                    && AlgScalar.le (sSub info.refTime t3)
+                      (sMul (sQ 2 1) p.knobs.syncWin))) = true
+              · simp only [hm, ↓reduceIte]
+                exact ⟨fun _ _ => false, fun _ => 0,
+                  by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩
+              · simp only [hm, Bool.false_eq_true, ↓reduceIte]
+                have hfold := foldl_playSampleStep_eq p.knobs.speedBound p.lqrGain
+                  guardOf guardOf targetOf targetOf
+                  (assocGet st.lastPlayed r none, []) outs (fun _ _ => rfl) (fun _ => rfl)
+                refine ⟨guardOf, targetOf, ?_, ?_⟩
+                · rw [← hfold]
+                  congr 1; congr 1; funext acc k
+                  dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
+                    safeRep, safeRep0, outD, first, b, kn]
+                  by_cases hs : h = cfg.sender <;>
+                    (simp only [hs, hsy, ↓reduceIte]; split <;> rename_i heq <;> simp [heq])
+                · rw [← hfold]
+                  congr 1; congr 1; congr 1; funext acc k
+                  dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
+                    safeRep, safeRep0, outD, first, b, kn]
+                  by_cases hs : h = cfg.sender <;>
+                    (simp only [hs, hsy, ↓reduceIte]; split <;> rename_i heq <;> simp [heq])
 
 private theorem tLastAt_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) {r : Fin R} {b n : ℕ}

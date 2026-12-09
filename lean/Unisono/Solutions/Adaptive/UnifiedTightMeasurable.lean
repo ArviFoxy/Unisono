@@ -890,15 +890,18 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ)
   have hbad : Measurable fun x =>
       AlgScalar.lt (rep x) s0 || AlgScalar.lt kn.maxReplyLag (rep x)
         || AlgScalar.lt (t4 x) (t1 x) || AlgScalar.lt (now x) (t4 x)
+        || AlgScalar.lt kn.syncWin (sSub (now x) (t1 x))
         || AlgScalar.lt (rtt x) s0 || AlgScalar.lt (sMul (sQ 2 1) kn.maxLat) (rtt x) :=
     measurable_bool_or
       (measurable_bool_or
         (measurable_bool_or
           (measurable_bool_or
-            (measurable_bool_or (measurable_sLt hrep measurable_const)
-              (measurable_sLt measurable_const hrep))
-            (measurable_sLt h4 h1))
-          (measurable_sLt hn h4))
+            (measurable_bool_or
+              (measurable_bool_or (measurable_sLt hrep measurable_const)
+                (measurable_sLt measurable_const hrep))
+              (measurable_sLt h4 h1))
+            (measurable_sLt hn h4))
+          (measurable_sLt measurable_const (hn.sub h1)))
         (measurable_sLt hrtt measurable_const))
       (measurable_sLt measurable_const hrtt)
   refine measurable_cond' hbad (hps.prodMk measurable_const) ?_
@@ -996,11 +999,37 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ)
   let useP12Fn : β → Bool := fun x => p1FreshFn x && (p2 x).hasObs
   have huseP12 : Measurable useP12Fn :=
     measurable_bool_and hp1Fresh ((comap_measurable halfSyncWinEmbed).fst.comp hp2)
-  let actFn : β → HalfSyncWin ℝ := fun x => if useP12Fn x = true then p1 x else c1 x
+  have hc1_ho : Measurable fun x => (c1 x).hasObs := (comap_measurable halfSyncWinEmbed).fst.comp hc1
+  have hc1_tmf : Measurable fun x => (c1 x).tMinF :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.snd.fst.comp hc1
+  have hc1_tmb : Measurable fun x => (c1 x).tMinB :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.fst.comp hc1
+  let c1FreshFn : β → Bool := fun x =>
+    (c1 x).hasObs
+      && AlgScalar.le (c1 x).tMinF (now x)
+      && AlgScalar.le (sSub (now x) (c1 x).tMinF) (sMul (sQ 3 2) kn.syncWin)
+      && AlgScalar.le (c1 x).tMinB (now x)
+      && AlgScalar.le (sSub (now x) (c1 x).tMinB) (sMul (sQ 3 2) kn.syncWin)
+  have hc1Fresh : Measurable c1FreshFn :=
+    measurable_bool_and
+      (measurable_bool_and
+        (measurable_bool_and
+          (measurable_bool_and hc1_ho (measurable_sLe hc1_tmf hn))
+          (measurable_sLe (hn.sub hc1_tmf) measurable_const))
+        (measurable_sLe hc1_tmb hn))
+      (measurable_sLe (hn.sub hc1_tmb) measurable_const)
+  let freshWFn : β → HalfSyncWin ℝ := fun x =>
+    { hasObs := true, winStart := t1 x
+      minF := fwd x, tMinF := t1 x, minB := bwd x, tMinB := t4 x, minRtt := rtt x }
+  have hfreshW : Measurable freshWFn :=
+    measurable_halfSyncWin_mk measurable_const h1 hfwd h1 hbwd h4 hrtt
+  let actFn : β → HalfSyncWin ℝ := fun x =>
+    if useP12Fn x = true then p1 x else if c1FreshFn x = true then c1 x else freshWFn x
   let oldFn : β → HalfSyncWin ℝ := fun x =>
     if useP12Fn x = true then p2 x
     else if p1FreshFn x = true then p1 x else HalfSyncWin.empty
-  have hact : Measurable actFn := measurable_cond' huseP12 hp1 hc1
+  have hact : Measurable actFn :=
+    measurable_cond' huseP12 hp1 (measurable_cond' hc1Fresh hc1 hfreshW)
   have hold : Measurable oldFn :=
     measurable_cond' huseP12 hp2 (measurable_cond' hp1Fresh hp1 measurable_const)
   let offCur : β → ℝ := fun x => sMul (sQ 1 2) (sSub (actFn x).minF (actFn x).minB)
@@ -2186,8 +2215,12 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
   let fenFn : Q → Bool := fun q =>
     if h = cfg.sender then true
     else q.1.pongFence.elim false fun pf => q.1.capRef.elim false fun cr =>
-      AlgScalar.le (sSub q.2.1 pf.2.2) p.knobs.syncWin
-        && AlgScalar.le (sSub pf.2.1 cr.2.1) (sAdd p.knobs.maxLat p.knobs.syncWin)
+      q.1.sync.elim false fun info =>
+        AlgScalar.le pf.2.2 q.2.1
+          && AlgScalar.le (sSub q.2.1 pf.2.2) p.knobs.syncWin
+          && AlgScalar.le (sSub pf.2.1 cr.2.1) (sAdd p.knobs.maxLat p.knobs.syncWin)
+          && AlgScalar.le (sSub pf.2.1 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
+          && AlgScalar.le (sSub info.refTime pf.2.1) (sMul (sQ 2 1) p.knobs.syncWin)
   have hfen : Measurable fenFn := by
     dsimp only [fenFn]
     by_cases hs : h = cfg.sender
@@ -2195,13 +2228,36 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
     · simp only [hs, ↓reduceIte]
       refine measurable_opt_elim (measurable_const (a := false)) ?_ hg4.snd.fst
       refine measurable_opt_elim (measurable_const (a := false)) ?_ (hg4.fst.comp measurable_fst)
+      refine measurable_opt_elim (measurable_const (a := false)) ?_
+        (hg1.snd.snd.snd.snd.fst.comp (measurable_fst.comp measurable_fst))
+      have hnow3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.1.1.1.2.1 := hnow.comp (measurable_fst.comp (measurable_fst.comp measurable_fst))
+      have ht4_3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.1.1.2.2.2 :=
+        measurable_snd.comp (measurable_snd.comp (measurable_snd.comp
+          (measurable_fst.comp measurable_fst)))
+      have ht3_3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.1.1.2.2.1 :=
+        measurable_fst.comp (measurable_snd.comp (measurable_snd.comp
+          (measurable_fst.comp measurable_fst)))
+      have href3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.1.2.2.1 :=
+        measurable_fst.comp (measurable_snd.comp (measurable_snd.comp measurable_fst))
+      have hirt3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.2.refTime :=
+        (comap_measurable algSyncInfoEmbed).snd.snd.fst.comp measurable_snd
       exact measurable_bool_and
-        (measurable_sLe ((hnow.comp (measurable_fst.comp measurable_fst)).sub
-          (measurable_snd.comp (measurable_snd.comp (measurable_snd.comp measurable_fst))))
-          (measurable_const (a := p.knobs.syncWin)))
-        (measurable_sLe ((measurable_fst.comp (measurable_snd.comp (measurable_snd.comp
-          measurable_fst))).sub (measurable_fst.comp (measurable_snd.comp measurable_snd)))
-          (measurable_const (a := sAdd p.knobs.maxLat p.knobs.syncWin)))
+        (measurable_bool_and
+          (measurable_bool_and
+            (measurable_bool_and
+              (measurable_sLe ht4_3 hnow3)
+              (measurable_sLe (hnow3.sub ht4_3) (measurable_const (a := p.knobs.syncWin))))
+            (measurable_sLe (ht3_3.sub href3)
+              (measurable_const (a := sAdd p.knobs.maxLat p.knobs.syncWin))))
+          (measurable_sLe (ht3_3.sub hirt3)
+            (measurable_const (a := sMul (sQ 2 1) p.knobs.syncWin))))
+        (measurable_sLe (hirt3.sub ht3_3)
+          (measurable_const (a := sMul (sQ 2 1) p.knobs.syncWin)))
   let initLFn : Q → Option (ℕ × ℝ) := fun q => assocGet q.1.lastPlayed q.2.2.1 none
   have hinitL : Measurable initLFn :=
     measurable_assocGet hg5.snd.snd.snd.fst hr (measurable_const (a := none))
@@ -2338,18 +2394,25 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
       (assocGet st.outRing r []) = uDev
   rcases uDev with ⟨ring1, orig1⟩
   have hfenEq : (if h = cfg.sender then true
-      else match st.pongFence, st.capRef with
-        | some (_, t3, t4), some (_, refRead, _) =>
-            AlgScalar.le (sSub now t4) p.knobs.syncWin
+      else match st.pongFence, st.capRef, st.sync with
+        | some (_, t3, t4), some (_, refRead, _), some info =>
+            AlgScalar.le t4 now
+              && AlgScalar.le (sSub now t4) p.knobs.syncWin
               && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin)
-        | _, _ => false)
+              && AlgScalar.le (sSub t3 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
+              && AlgScalar.le (sSub info.refTime t3) (sMul (sQ 2 1) p.knobs.syncWin)
+        | _, _, _ => false)
       = (if h = cfg.sender then true
         else st.pongFence.elim false fun pf => st.capRef.elim false fun cr =>
-          AlgScalar.le (sSub now pf.2.2) p.knobs.syncWin
-            && AlgScalar.le (sSub pf.2.1 cr.2.1) (sAdd p.knobs.maxLat p.knobs.syncWin)) := by
+          st.sync.elim false fun info =>
+            AlgScalar.le pf.2.2 now
+              && AlgScalar.le (sSub now pf.2.2) p.knobs.syncWin
+              && AlgScalar.le (sSub pf.2.1 cr.2.1) (sAdd p.knobs.maxLat p.knobs.syncWin)
+              && AlgScalar.le (sSub pf.2.1 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
+              && AlgScalar.le (sSub info.refTime pf.2.1) (sMul (sQ 2 1) p.knobs.syncWin)) := by
     by_cases hs : h = cfg.sender
     · simp only [hs, ↓reduceIte]
-    · simp only [hs, ↓reduceIte]; cases st.pongFence <;> cases st.capRef <;> rfl
+    · simp only [hs, ↓reduceIte]; cases st.pongFence <;> cases st.capRef <;> cases st.sync <;> rfl
   have hOutEq : ∀ a b : Option (ℕ × ℝ) × List (ℕ × ℝ), a = b →
       (match a with
         | (last1, playsRev) =>
@@ -2393,18 +2456,11 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
         | none => simp only [Option.elim, Bool.not_false, Bool.or_true, ↓reduceIte]
         | some cr =>
             rcases cr with ⟨ref, refRead, tgtLat⟩
-            dsimp only [Option.elim]
-            refine ite_congr rfl (fun _ => rfl) (fun _ => ?_)
             cases hsy : st.sync with
-            | none =>
-                dsimp only [Option.elim]
-                refine congrArg (fun f => outs.foldl f _) ?_
-                funext acc k
-                generalize playSampleStep p.knobs.speedBound p.lqrGain _ _ acc.1 k = pr
-                rcases pr with ⟨nl, p?⟩
-                cases p? <;> rfl
+            | none => simp only [Option.elim, Bool.not_false, Bool.or_true, ↓reduceIte]
             | some info =>
                 dsimp only [Option.elim]
+                refine ite_congr rfl (fun _ => rfl) (fun _ => ?_)
                 refine congrArg (fun f => outs.foldl f _) ?_
                 funext acc k
                 generalize playSampleStep p.knobs.speedBound p.lqrGain _ _ acc.1 k = pr

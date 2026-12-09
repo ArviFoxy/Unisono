@@ -155,12 +155,12 @@ section PhysicalClockDeviceBounds
 variable [DecidableEq H]
 
 omit [DecidableEq H] in
-private theorem capBlock_eq (dep : Deployment H R) :
+theorem capBlock_eq (dep : Deployment H R) :
     (AlgConfig.ofDeployment dep).capBlock = dep.devBlockSize none :=
   Nat.max_eq_right (dep.devBlockSize_pos none)
 
 omit [DecidableEq H] in
-private theorem outBlock_eq (dep : Deployment H R) (r : Fin R) :
+theorem outBlock_eq (dep : Deployment H R) (r : Fin R) :
     (AlgConfig.ofDeployment dep).outBlock r = dep.devBlockSize (some (dep.device r)) :=
   Nat.max_eq_right (dep.devBlockSize_pos (some (dep.device r)))
 
@@ -522,19 +522,19 @@ theorem medianK_mem {xs : List ℝ} (hne : xs ≠ []) :
   rw [hget]
   exact (mergeSortK_mem xs.length xs _).mp (List.getElem_mem hlt)
 
-private theorem pushBounded_mem {α : Type} (cap : ℕ) (x : α) (xs : List α) {y : α}
+theorem pushBounded_mem {α : Type} (cap : ℕ) (x : α) (xs : List α) {y : α}
     (hy : y ∈ pushBounded cap x xs) : y ∈ xs ∨ y = x := by
   unfold pushBounded at hy
   have h1 := List.mem_of_mem_drop hy
   rwa [List.mem_append, List.mem_singleton] at h1
 
-private theorem pushBounded_length {α : Type} (cap : ℕ) (x : α) (xs : List α) :
+theorem pushBounded_length {α : Type} (cap : ℕ) (x : α) (xs : List α) :
     (pushBounded cap x xs).length = min cap (xs.length + 1) := by
   unfold pushBounded
   rw [List.length_drop, List.length_append, List.length_singleton]
   omega
 
-private theorem pushBounded_consec {α : Type} {cap b : ℕ} (hcap : 1 ≤ cap)
+theorem pushBounded_consec {α : Type} {cap b : ℕ} (hcap : 1 ≤ cap)
     (xs : List (ℕ × α)) (v : α)
     (hxs : ∀ (i : ℕ) (hi : i < xs.length), xs[i].1 + xs.length = b + i) :
     ∀ (i : ℕ) (hi : i < (pushBounded cap (b, v) xs).length),
@@ -643,7 +643,7 @@ private theorem candPlayableK_lt_of_snd_le (la M : ℕ) (held : List (ℕ × ℕ
     have hcast : ((Nat.floor x : ℝ) + 1) ≤ (M : ℝ) := by exact_mod_cast hltM
     exact ⟨hx0, lt_of_lt_of_le hltR hcast⟩
 
-private theorem safeDevReport_bounds {tol : ℝ} (htol : 0 ≤ tol) (refOff now rep : ℝ) :
+theorem safeDevReport_bounds {tol : ℝ} (htol : 0 ≤ tol) (refOff now rep : ℝ) :
     now + refOff - tol ≤ safeDevReport tol refOff now rep
       ∧ safeDevReport tol refOff now rep ≤ now + refOff + tol := by
   unfold safeDevReport
@@ -651,7 +651,7 @@ private theorem safeDevReport_bounds {tol : ℝ} (htol : 0 ≤ tol) (refOff now 
     ∧ max (now + refOff - tol) (min (now + refOff + tol) rep) ≤ now + refOff + tol
   exact ⟨le_max_left _ _, max_le (by linarith) (min_le_left _ _)⟩
 
-private theorem gateOutbound_mem' [DecidableEq H] {p : DerivedParams ℝ} {capBlock : ℕ} {now : ℝ}
+theorem gateOutbound_mem' [DecidableEq H] {p : DerivedParams ℝ} {capBlock : ℕ} {now : ℝ}
     {log : List ((AlgLane × H) × List (ℝ × ℕ))}
     {cands : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))}
     {c : H × AlgMsg H R ℝ × Option (ℕ × ℕ)}
@@ -702,13 +702,13 @@ private theorem gateOutbound_mem' [DecidableEq H] {p : DerivedParams ℝ} {capBl
   · cases h0
   · exact h1
 
-private theorem mem_sendAll_inFlight_exact' [DecidableEq H] {Msg : Type} (w : World H R)
+theorem mem_sendAll_inFlight_reached [DecidableEq H] {Msg : Type} (w : World H R)
     (h : H) (t : Time) (held : Finset ℕ) (sends : List (H × Msg × CodedSend))
     (st : CodedState H R Msg) {m : InFlight H (Msg × CodedSend)}
     (hm : m ∈ (st.sendAll w h t held sends).inFlight) :
     m ∈ st.inFlight ∨
       ∃ dst msg cs, (dst, msg, cs) ∈ sends ∧ m.origin = h ∧ m.destination = dst
-        ∧ m.contents = (msg, cs.authorize held) ∧ t < m.arrival := by
+        ∧ m.contents = (msg, cs.authorize held) ∧ t < m.reached ∧ m.reached ≤ m.arrival := by
   induction sends generalizing st with
   | nil => exact Or.inl hm
   | cons hd tl ih =>
@@ -726,17 +726,27 @@ private theorem mem_sendAll_inFlight_exact' [DecidableEq H] {Msg : Type} (w : Wo
             · rw [List.mem_singleton] at hnew
               subst hnew
               obtain ⟨h1', h2'⟩ := w.network.reach_mem h dst t (st.sentCount h dst) a hdel
-              exact Or.inr ⟨dst, msg, cs, List.mem_cons_self .., rfl, rfl, rfl,
-                lt_of_lt_of_le h1' h2'⟩
-      · obtain ⟨dst', msg', cs', hmem', ho, hd', hc, ht⟩ := h2
-        exact Or.inr ⟨dst', msg', cs', List.mem_cons_of_mem _ hmem', ho, hd', hc, ht⟩
+              exact Or.inr ⟨dst, msg, cs, List.mem_cons_self .., rfl, rfl, rfl, h1', h2'⟩
+      · obtain ⟨dst', msg', cs', hmem', ho, hd', hc, ht1, ht2⟩ := h2
+        exact Or.inr ⟨dst', msg', cs', List.mem_cons_of_mem _ hmem', ho, hd', hc, ht1, ht2⟩
 
-private theorem dueFrom_mono_time' {Msg : Type} {st : State H R Msg} {w : World H R}
+theorem mem_sendAll_inFlight_exact' [DecidableEq H] {Msg : Type} (w : World H R)
+    (h : H) (t : Time) (held : Finset ℕ) (sends : List (H × Msg × CodedSend))
+    (st : CodedState H R Msg) {m : InFlight H (Msg × CodedSend)}
+    (hm : m ∈ (st.sendAll w h t held sends).inFlight) :
+    m ∈ st.inFlight ∨
+      ∃ dst msg cs, (dst, msg, cs) ∈ sends ∧ m.origin = h ∧ m.destination = dst
+        ∧ m.contents = (msg, cs.authorize held) ∧ t < m.arrival := by
+  rcases mem_sendAll_inFlight_reached w h t held sends st hm with h1 | ⟨d, ms, cs, h2, h3, h4, h5, h6, h7⟩
+  · exact Or.inl h1
+  · exact Or.inr ⟨d, ms, cs, h2, h3, h4, h5, lt_of_lt_of_le h6 h7⟩
+
+theorem dueFrom_mono_time' {Msg : Type} {st : State H R Msg} {w : World H R}
     {t₁ t₂ : Time} (hle : t₁ ≤ t₂) (hd : st.DueFrom w t₂) : st.DueFrom w t₁ :=
   ⟨hle.trans hd.1, fun r => hle.trans (hd.2.1 r),
     fun m hm => hle.trans (hd.2.2.1 m hm), fun u hu => hle.trans (hd.2.2.2 u hu)⟩
 
-private theorem dueFrom_le_of_mem_due' [DecidableEq H] {Msg : Type} {st : State H R Msg}
+theorem dueFrom_le_of_mem_due' [DecidableEq H] {Msg : Type} {st : State H R Msg}
     {w : World H R} {t : Time} (hd : st.DueFrom w t) {e : Due R} (he : e ∈ st.due) :
     t ≤ (st.key w e).1 := by
   rcases st.mem_due he with rfl | ⟨r, rfl⟩ | ⟨idx, hidx, rfl⟩ | ⟨idx, hidx, rfl⟩
@@ -848,7 +858,7 @@ private structure TightCausalInv (dep : Deployment H R) (lookahead : ℕ+) (c : 
             + dep.speakerLead r - knobs.devClampTol
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r ≤ e.2)
 
-private theorem sendAll_views_eq {Msg : Type} (w : World H R) (h : H) (t : Time)
+theorem sendAll_views_eq {Msg : Type} (w : World H R) (h : H) (t : Time)
     (held : Finset ℕ) (sends : List (H × Msg × CodedSend)) (st : CodedState H R Msg) :
     (st.sendAll w h t held sends).views = st.views := by
   induction sends generalizing st with
@@ -857,7 +867,7 @@ private theorem sendAll_views_eq {Msg : Type} (w : World H R) (h : H) (t : Time)
       simp only [CodedState.sendAll, List.foldl_cons]
       exact ih _
 
-private theorem tightHostStateAt_handle_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightHostStateAt_handle_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (n : ℕ) (h h' : H)
     (t : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
     (st0 : CodedState H R (AlgMsg H R ℝ))
@@ -882,7 +892,38 @@ private theorem tightHostStateAt_handle_eq (dep : Deployment H R) (lookahead : �
     exact runTightHost_concat _ _ _ _ _
   · simp only [Function.update_of_ne hEq, hEq, ↓reduceIte]; rfl
 
-private theorem tightHostStateAt_step_sends_mem (dep : Deployment H R) (lookahead : ℕ+)
+theorem tightHostStateAt_step_sends_reached (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (n : ℕ) (h : H)
+    (t : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
+    (st0 : CodedState H R (AlgMsg H R ℝ))
+    (hv : st0.views = ((unifiedTightSolution dep lookahead c knobs).states w la n).views)
+    {m : InFlight H (AlgMsg H R ℝ × CodedSend)}
+    (hm : m ∈ (st0.handle (unifiedTightSolution dep lookahead c knobs) w la h t obs).inFlight) :
+    m ∈ st0.inFlight ∨
+      ∃ dst msg sym?,
+        (dst, msg, sym?) ∈
+          (stepHost (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep lookahead c knobs) h
+            (tightHostStateAt dep lookahead c knobs w la h n)
+            ⟨(w.clock h).read t, toAlgObs obs⟩).2.sends
+        ∧ m.origin = h ∧ m.destination = dst
+        ∧ m.contents = (msg, (codedSendOf
+            (DerivedParams.fecKPos (tightParamsOfDeployment dep lookahead c knobs))
+            (AlgConfig.ofDeployment dep).capBlock sym?).authorize (st0.held h ∪ obs.frames))
+        ∧ t < m.reached ∧ m.reached ≤ m.arrival := by
+  dsimp only [CodedState.handle] at hm
+  rcases mem_sendAll_inFlight_reached w h t _ _ _ hm with hold | hnew
+  · exact Or.inl hold
+  · obtain ⟨dst, msg, cs, hcs, ho, hd, hc, ht1, ht2⟩ := hnew
+    rw [hv] at hcs
+    rw [unifiedTightSolution_append] at hcs
+    simp only [AlgAction.toCodedAction, List.mem_map] at hcs
+    obtain ⟨⟨dst', msg', sym?⟩, hmem', heq⟩ := hcs
+    injection heq with h1 h2
+    injection h2 with h3 h4
+    subst h1; subst h3; subst h4
+    exact Or.inr ⟨dst', msg', sym?, hmem', ho, hd, hc, ht1, ht2⟩
+
+theorem tightHostStateAt_step_sends_mem (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (n : ℕ) (h : H)
     (t : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
     (st0 : CodedState H R (AlgMsg H R ℝ))
@@ -937,7 +978,7 @@ private theorem gateOutbound_outcome_mem (cfg : AlgConfig H R ℝ) (p : DerivedP
     obtain ⟨rfl, rfl, rfl⟩ := heq
     exact Or.inr ⟨rfl, hm'⟩
 
-private theorem stepHost_handed_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+theorem stepHost_handed_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (fs : List (ℕ × ℝ)) (rep : ℝ)
     {dst : H} {msg : AlgMsg H R ℝ} {sym? : Option (ℕ × ℕ)}
     (hs : (dst, msg, sym?) ∈ (stepHost cfg p h st ⟨now, .handed fs rep⟩).2.sends) :
@@ -946,7 +987,7 @@ private theorem stepHost_handed_sends (cfg : AlgConfig H R ℝ) (p : DerivedPara
   unfold stepHost at hs; dsimp only at hs
   exact gateOutbound_outcome_mem cfg p h now (stepHanded cfg p h st now fs rep) hs
 
-private theorem stepHost_asked_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+theorem stepHost_asked_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (outs : List ℕ) (rep : ℝ)
     {dst : H} {msg : AlgMsg H R ℝ} {sym? : Option (ℕ × ℕ)}
     (hs : (dst, msg, sym?) ∈ (stepHost cfg p h st ⟨now, .asked r outs rep⟩).2.sends) :
@@ -956,7 +997,7 @@ private theorem stepHost_asked_sends (cfg : AlgConfig H R ℝ) (p : DerivedParam
   · obtain ⟨_, _, _, _, haudio⟩ := ha; simp [stepAsked] at haudio
   · obtain ⟨_, hctrl⟩ := hc; simp [stepAsked] at hctrl
 
-private theorem stepHost_received_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+theorem stepHost_received_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (org : H) (cnt : AlgMsg H R ℝ) (br : List ℕ) (stp : ℝ)
     {dst : H} {msg : AlgMsg H R ℝ} {sym? : Option (ℕ × ℕ)}
     (hs : (dst, msg, sym?) ∈ (stepHost cfg p h st ⟨now, .received org cnt br stp⟩).2.sends) :
@@ -966,7 +1007,7 @@ private theorem stepHost_received_sends (cfg : AlgConfig H R ℝ) (p : DerivedPa
   unfold stepHost at hs; dsimp only at hs
   exact gateOutbound_outcome_mem cfg p h now (stepReceived cfg p h st now org cnt br stp) hs
 
-private theorem stepHost_timer_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+theorem stepHost_timer_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) {dst : H} {msg : AlgMsg H R ℝ} {sym? : Option (ℕ × ℕ)}
     (hs : (dst, msg, sym?) ∈ (stepHost cfg p h st ⟨now, .timer⟩).2.sends) :
     sym? = none ∧ (dst, msg) ∈ (stepTimer cfg p h st now).ctrl := by
@@ -978,7 +1019,7 @@ private theorem stepHost_timer_sends (cfg : AlgConfig H R ℝ) (p : DerivedParam
     cases haudio
   · exact hc
 
-private theorem receiveFeedback_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem receiveFeedback_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (origin : H) (st : AlgState H R ℝ) (now : ℝ) (fbEpoch : ℕ) (missing : List ℕ)
     (stats : List (Fin R × AlgSpeakerStats ℝ)) {x : H × AlgMsg H R ℝ × ℕ × ℕ}
     (hx : x ∈ (receiveFeedback cfg p origin st now fbEpoch missing stats).2) :
@@ -1055,7 +1096,7 @@ private theorem receiveAudio_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParam
     simp only [hcf, Bool.false_eq_true, ↓reduceIte] at hx
     cases hx
 
-private theorem tightHostStateAt_zero (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightHostStateAt_zero (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (h : H) :
     tightHostStateAt dep lookahead c knobs w la h 0 = AlgState.init knobs.latGrid := rfl
 
@@ -2400,7 +2441,7 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
   · -- Remote networked speaker (`dep.host r ≠ dep.sender`)
     unfold tightSpeakerHardLatencyCap
     simp only [hloc, ↓reduceIte]
-    obtain ⟨t1, t3, t4, hpf, hnow_t4, ht3_ref⟩ := hfen hloc
+    obtain ⟨t1, t3, t4, _, hpf, _, _, hnow_t4, ht3_ref, _⟩ := hfen hloc
     obtain ⟨s₁, s₃, s₄, h13, h34, hs1, hs3, hs4, ht4_t1⟩ :=
       hinv.pongFence_good (dep.host r) t1 t3 t4 hloc hpf
     have h1 : (w.speaker r).asked b - s₄ ≤ Real.exp maxClockLogRate * knobs.syncWin :=

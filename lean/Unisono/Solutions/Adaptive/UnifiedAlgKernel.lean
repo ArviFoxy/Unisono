@@ -479,8 +479,8 @@ def updatePeerSync (kn : TightKnobs K) (now t1 t2 t3 t4 : K)
   let rtt := sAdd fwd bwd
   let maxRtt := sMul (sQ 2 1) kn.maxLat
   if AlgScalar.lt replyLag s0 || AlgScalar.lt kn.maxReplyLag replyLag
-      || AlgScalar.lt t4 t1 || AlgScalar.lt now t4 || AlgScalar.lt rtt s0
-      || AlgScalar.lt maxRtt rtt then
+      || AlgScalar.lt t4 t1 || AlgScalar.lt now t4 || AlgScalar.lt kn.syncWin (sSub now t1)
+      || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt then
     (ps, none)
   else
     let halfDur := sMul (sQ 1 2) kn.syncWin
@@ -501,7 +501,10 @@ def updatePeerSync (kn : TightKnobs K) (now t1 t2 t3 t4 : K)
       && AlgScalar.le p1.tMinF now && AlgScalar.le (sSub now p1.tMinF) ageCap
       && AlgScalar.le p1.tMinB now && AlgScalar.le (sSub now p1.tMinB) ageCap
     let useP12 := p1Fresh && p2.hasObs
-    let active := if useP12 then p1 else c1
+    let c1Fresh := c1.hasObs
+      && AlgScalar.le c1.tMinF now && AlgScalar.le (sSub now c1.tMinF) ageCap
+      && AlgScalar.le c1.tMinB now && AlgScalar.le (sSub now c1.tMinB) ageCap
+    let active := if useP12 then p1 else if c1Fresh then c1 else freshW
     let older := if useP12 then p2 else if p1Fresh then p1 else HalfSyncWin.empty
     let offCur := sMul (sQ 1 2) (sSub active.minF active.minB)
     let tCur := sMul (sQ 1 2) (sAdd active.tMinF active.tMinB)
@@ -913,11 +916,14 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
   let fresh := syncIsFresh cfg kn h st now
   let fenceOk :=
     if h = cfg.sender then true
-    else match st.pongFence, st.capRef with
-      | some (_, t3, t4), some (_, refRead, _) =>
-          AlgScalar.le (sSub now t4) kn.syncWin
+    else match st.pongFence, st.capRef, st.sync with
+      | some (_, t3, t4), some (_, refRead, _), some info =>
+          AlgScalar.le t4 now
+            && AlgScalar.le (sSub now t4) kn.syncWin
             && AlgScalar.le (sSub t3 refRead) (sAdd kn.maxLat kn.syncWin)
-      | _, _ => false
+            && AlgScalar.le (sSub t3 info.refTime) (sMul (sQ 2 1) kn.syncWin)
+            && AlgScalar.le (sSub info.refTime t3) (sMul (sQ 2 1) kn.syncWin)
+      | _, _, _ => false
   let initLast := assocGet st.lastPlayed r none
   let (last1, playsRev) :=
     if !fresh || !fenceOk then (initLast, [])
