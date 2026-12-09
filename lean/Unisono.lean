@@ -242,6 +242,8 @@ public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevTightProb
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
+public import Unisono.Solutions.Adaptive.UnifiedFullPriorTail
+public import Unisono.Solutions.Adaptive.UnifiedFullPriorCoxTail
 public import Unisono.Solutions.Adaptive.UnifiedRestarts
 public import Unisono.Solutions.Adaptive.UnifiedSliceProbs
 public import Unisono.Solutions.Adaptive.UnifiedSliceNoise
