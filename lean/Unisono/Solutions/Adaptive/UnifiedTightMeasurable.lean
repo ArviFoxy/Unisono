@@ -59,8 +59,9 @@ def halfSyncWinEmbed (w : HalfSyncWin ℝ) : Bool × ℝ × ℝ × ℝ × ℝ ×
 instance instMeasurableSpaceHalfSyncWin : MeasurableSpace (HalfSyncWin ℝ) :=
   MeasurableSpace.comap halfSyncWinEmbed inferInstance
 
-def peerSyncStateEmbed (ps : PeerSyncState ℝ) : HalfSyncWin ℝ × HalfSyncWin ℝ :=
-  (ps.prev, ps.cur)
+def peerSyncStateEmbed (ps : PeerSyncState ℝ) :
+    HalfSyncWin ℝ × HalfSyncWin ℝ × HalfSyncWin ℝ :=
+  (ps.prev2, ps.prev1, ps.cur)
 
 instance instMeasurableSpacePeerSyncState : MeasurableSpace (PeerSyncState ℝ) :=
   MeasurableSpace.comap peerSyncStateEmbed inferInstance
@@ -652,12 +653,12 @@ private theorem measurable_halfSyncWin_mk {ho : β → Bool} {ws mf tmf mb tmb m
   exact measurable_iff_comap_le.mp
     (h1.prodMk (h2.prodMk (h3.prodMk (h4.prodMk (h5.prodMk (h6.prodMk h7))))))
 
-private theorem measurable_peerSyncState_mk {a b : β → HalfSyncWin ℝ}
-    (ha : Measurable a) (hb : Measurable b) :
-    Measurable fun x => PeerSyncState.mk (a x) (b x) := by
+private theorem measurable_peerSyncState_mk {a b c : β → HalfSyncWin ℝ}
+    (ha : Measurable a) (hb : Measurable b) (hc : Measurable c) :
+    Measurable fun x => PeerSyncState.mk (a x) (b x) (c x) := by
   refine measurable_iff_comap_le.mpr ?_
   rw [instMeasurableSpacePeerSyncState, MeasurableSpace.comap_comp]
-  exact measurable_iff_comap_le.mp (ha.prodMk hb)
+  exact measurable_iff_comap_le.mp (ha.prodMk (hb.prodMk hc))
 
 private theorem measurable_algEdgeEst_mk {a b c d : β → ℝ}
     (ha : Measurable a) (hb : Measurable b) (hc : Measurable c) (hd : Measurable d) :
@@ -888,14 +889,25 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ)
   have hrtt : Measurable rtt := hfwd.add hbwd
   have hbad : Measurable fun x =>
       AlgScalar.lt (rep x) s0 || AlgScalar.lt kn.maxReplyLag (rep x)
-        || AlgScalar.lt (t4 x) (t1 x) || AlgScalar.lt (rtt x) s0 :=
+        || AlgScalar.lt (t4 x) (t1 x) || AlgScalar.lt (now x) (t4 x)
+        || AlgScalar.lt (rtt x) s0 || AlgScalar.lt (sMul (sQ 2 1) kn.maxLat) (rtt x) :=
     measurable_bool_or
-      (measurable_bool_or (measurable_bool_or (measurable_sLt hrep measurable_const)
-        (measurable_sLt measurable_const hrep)) (measurable_sLt h4 h1))
-      (measurable_sLt hrtt measurable_const)
+      (measurable_bool_or
+        (measurable_bool_or
+          (measurable_bool_or
+            (measurable_bool_or (measurable_sLt hrep measurable_const)
+              (measurable_sLt measurable_const hrep))
+            (measurable_sLt h4 h1))
+          (measurable_sLt hn h4))
+        (measurable_sLt hrtt measurable_const))
+      (measurable_sLt measurable_const hrtt)
   refine measurable_cond' hbad (hps.prodMk measurable_const) ?_
-  have hprev : Measurable fun x => (ps x).prev := (comap_measurable peerSyncStateEmbed).fst.comp hps
-  have hcur : Measurable fun x => (ps x).cur := (comap_measurable peerSyncStateEmbed).snd.comp hps
+  have hprev2 : Measurable fun x => (ps x).prev2 :=
+    (comap_measurable peerSyncStateEmbed).fst.comp hps
+  have hprev1 : Measurable fun x => (ps x).prev1 :=
+    (comap_measurable peerSyncStateEmbed).snd.fst.comp hps
+  have hcur : Measurable fun x => (ps x).cur :=
+    (comap_measurable peerSyncStateEmbed).snd.snd.comp hps
   have hc_ho : Measurable fun x => (ps x).cur.hasObs :=
     (comap_measurable halfSyncWinEmbed).fst.comp hcur
   have hc_ws : Measurable fun x => (ps x).cur.winStart :=
@@ -935,12 +947,12 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ)
         else ((ps x).cur.minB, (ps x).cur.tMinB)).2 :=
     measurable_snd.comp
       (measurable_cond' (measurable_sLt hbwd hc_mb) (hbwd.prodMk h4) (hc_mb.prodMk hc_tmb))
-  let pairFn : β → HalfSyncWin ℝ × HalfSyncWin ℝ := fun x =>
+  let triFn : β → HalfSyncWin ℝ × HalfSyncWin ℝ × HalfSyncWin ℝ := fun x =>
     if (!((ps x).cur.hasObs)
         || AlgScalar.le (sAdd (ps x).cur.winStart (sMul (sQ 1 2) kn.syncWin)) (t1 x)) then
-      ((ps x).cur, HalfSyncWin.mk true (t1 x) (fwd x) (t1 x) (bwd x) (t4 x) (rtt x))
+      ((ps x).prev1, (ps x).cur, HalfSyncWin.mk true (t1 x) (fwd x) (t1 x) (bwd x) (t4 x) (rtt x))
     else
-      ((ps x).prev, HalfSyncWin.mk (ps x).cur.hasObs (ps x).cur.winStart
+      ((ps x).prev2, (ps x).prev1, HalfSyncWin.mk (ps x).cur.hasObs (ps x).cur.winStart
         (if AlgScalar.lt (fwd x) (ps x).cur.minF then (fwd x, t1 x)
           else ((ps x).cur.minF, (ps x).cur.tMinF)).1
         (if AlgScalar.lt (fwd x) (ps x).cur.minF then (fwd x, t1 x)
@@ -950,49 +962,82 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ)
         (if AlgScalar.lt (bwd x) (ps x).cur.minB then (bwd x, t4 x)
           else ((ps x).cur.minB, (ps x).cur.tMinB)).2
         (sMin (ps x).cur.minRtt (rtt x)))
-  have hpair : Measurable pairFn :=
+  have htri : Measurable triFn :=
     measurable_cond' hrot
-      (hcur.prodMk (measurable_halfSyncWin_mk measurable_const h1 hfwd h1 hbwd h4 hrtt))
-      (hprev.prodMk (measurable_halfSyncWin_mk hc_ho hc_ws hnf1 hnf2 hnb1 hnb2 (hc_mr.min hrtt)))
-  let p1 : β → HalfSyncWin ℝ := fun x => (pairFn x).1
-  let c1 : β → HalfSyncWin ℝ := fun x => (pairFn x).2
-  have hp1 : Measurable p1 := measurable_fst.comp hpair
-  have hc1 : Measurable c1 := measurable_snd.comp hpair
-  let offCur : β → ℝ := fun x => sMul (sQ 1 2) (sSub (c1 x).minF (c1 x).minB)
-  let tCur : β → ℝ := fun x => sMul (sQ 1 2) (sAdd (c1 x).tMinF (c1 x).tMinB)
-  let offPrev : β → ℝ := fun x => sMul (sQ 1 2) (sSub (p1 x).minF (p1 x).minB)
-  let tPrev : β → ℝ := fun x => sMul (sQ 1 2) (sAdd (p1 x).tMinF (p1 x).tMinB)
+      (hprev1.prodMk
+        (hcur.prodMk (measurable_halfSyncWin_mk measurable_const h1 hfwd h1 hbwd h4 hrtt)))
+      (hprev2.prodMk
+        (hprev1.prodMk (measurable_halfSyncWin_mk hc_ho hc_ws hnf1 hnf2 hnb1 hnb2 (hc_mr.min hrtt))))
+  let p2 : β → HalfSyncWin ℝ := fun x => (triFn x).1
+  let p1 : β → HalfSyncWin ℝ := fun x => (triFn x).2.1
+  let c1 : β → HalfSyncWin ℝ := fun x => (triFn x).2.2
+  have hp2 : Measurable p2 := measurable_fst.comp htri
+  have hp1 : Measurable p1 := measurable_fst.comp (measurable_snd.comp htri)
+  have hc1 : Measurable c1 := measurable_snd.comp (measurable_snd.comp htri)
+  have hp1_ho : Measurable fun x => (p1 x).hasObs := (comap_measurable halfSyncWinEmbed).fst.comp hp1
+  have hp1_tmf : Measurable fun x => (p1 x).tMinF :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.snd.fst.comp hp1
+  have hp1_tmb : Measurable fun x => (p1 x).tMinB :=
+    (comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.fst.comp hp1
+  let p1FreshFn : β → Bool := fun x =>
+    (p1 x).hasObs
+      && AlgScalar.le (p1 x).tMinF (now x)
+      && AlgScalar.le (sSub (now x) (p1 x).tMinF) (sMul (sQ 3 2) kn.syncWin)
+      && AlgScalar.le (p1 x).tMinB (now x)
+      && AlgScalar.le (sSub (now x) (p1 x).tMinB) (sMul (sQ 3 2) kn.syncWin)
+  have hp1Fresh : Measurable p1FreshFn :=
+    measurable_bool_and
+      (measurable_bool_and
+        (measurable_bool_and
+          (measurable_bool_and hp1_ho (measurable_sLe hp1_tmf hn))
+          (measurable_sLe (hn.sub hp1_tmf) measurable_const))
+        (measurable_sLe hp1_tmb hn))
+      (measurable_sLe (hn.sub hp1_tmb) measurable_const)
+  let useP12Fn : β → Bool := fun x => p1FreshFn x && (p2 x).hasObs
+  have huseP12 : Measurable useP12Fn :=
+    measurable_bool_and hp1Fresh ((comap_measurable halfSyncWinEmbed).fst.comp hp2)
+  let actFn : β → HalfSyncWin ℝ := fun x => if useP12Fn x = true then p1 x else c1 x
+  let oldFn : β → HalfSyncWin ℝ := fun x =>
+    if useP12Fn x = true then p2 x
+    else if p1FreshFn x = true then p1 x else HalfSyncWin.empty
+  have hact : Measurable actFn := measurable_cond' huseP12 hp1 hc1
+  have hold : Measurable oldFn :=
+    measurable_cond' huseP12 hp2 (measurable_cond' hp1Fresh hp1 measurable_const)
+  let offCur : β → ℝ := fun x => sMul (sQ 1 2) (sSub (actFn x).minF (actFn x).minB)
+  let tCur : β → ℝ := fun x => sMul (sQ 1 2) (sAdd (actFn x).tMinF (actFn x).tMinB)
+  let offPrev : β → ℝ := fun x => sMul (sQ 1 2) (sSub (oldFn x).minF (oldFn x).minB)
+  let tPrev : β → ℝ := fun x => sMul (sQ 1 2) (sAdd (oldFn x).tMinF (oldFn x).tMinB)
   have h_offCur : Measurable offCur :=
-    (((comap_measurable halfSyncWinEmbed).snd.snd.fst.comp hc1).sub
-      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.fst.comp hc1)).const_mul _
+    (((comap_measurable halfSyncWinEmbed).snd.snd.fst.comp hact).sub
+      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.fst.comp hact)).const_mul _
   have h_tCur : Measurable tCur :=
-    (((comap_measurable halfSyncWinEmbed).snd.snd.snd.fst.comp hc1).add
-      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.fst.comp hc1)).const_mul _
+    (((comap_measurable halfSyncWinEmbed).snd.snd.snd.fst.comp hact).add
+      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.fst.comp hact)).const_mul _
   have h_offPrev : Measurable offPrev :=
-    (((comap_measurable halfSyncWinEmbed).snd.snd.fst.comp hp1).sub
-      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.fst.comp hp1)).const_mul _
+    (((comap_measurable halfSyncWinEmbed).snd.snd.fst.comp hold).sub
+      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.fst.comp hold)).const_mul _
   have h_tPrev : Measurable tPrev :=
-    (((comap_measurable halfSyncWinEmbed).snd.snd.snd.fst.comp hp1).add
-      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.fst.comp hp1)).const_mul _
+    (((comap_measurable halfSyncWinEmbed).snd.snd.snd.fst.comp hold).add
+      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.fst.comp hold)).const_mul _
   let dt : β → ℝ := fun x => sSub (tCur x) (tPrev x)
   have hdt : Measurable dt := h_tCur.sub h_tPrev
   let slFn : β → ℝ := fun x =>
-    if (p1 x).hasObs then
+    if (oldFn x).hasObs = true then
       if AlgScalar.le (sMul (sQ 1 4) kn.syncWin) (dt x) then
         clampSkewK (sDiv (sSub (offCur x) (offPrev x)) (dt x))
       else s0
     else s0
   have hslope : Measurable slFn :=
-    measurable_cond' ((comap_measurable halfSyncWinEmbed).fst.comp hp1)
+    measurable_cond' ((comap_measurable halfSyncWinEmbed).fst.comp hold)
       (measurable_cond' (measurable_sLe measurable_const hdt)
         (measurable_clampSkewK ((h_offCur.sub h_offPrev).div hdt)) measurable_const)
       measurable_const
   have hoffNow : Measurable fun x => sAdd (offCur x) (sMul (slFn x) (sSub (now x) (tCur x))) :=
     h_offCur.add (hslope.mul (hn.sub h_tCur))
-  have hrttEst : Measurable fun x => sMax kn.rttFloor (c1 x).minRtt :=
+  have hrttEst : Measurable fun x => sMax kn.rttFloor (actFn x).minRtt :=
     (measurable_const (a := kn.rttFloor)).max
-      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.snd.comp hc1)
-  exact (measurable_peerSyncState_mk hp1 hc1).prodMk
+      ((comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.snd.comp hact)
+  exact (measurable_peerSyncState_mk hp2 hp1 hc1).prodMk
     (measurable_some.comp (measurable_algEdgeEst_mk hoffNow hslope hn hrttEst))
 
 private theorem measurable_lookupEdge {edges : β → List (H × AlgEdgeEst ℝ)} {dst : β → H}
@@ -1115,7 +1160,7 @@ private theorem measurable_applySync (kn : TightKnobs ℝ) {now : β → ℝ} {s
       (measurable_assocSet (measurable_snd.comp measurable_fst)
         (measurable_fst.comp measurable_snd) (measurable_snd.comp measurable_snd))
       hlv hi_lv
-  have hlv1 := measurable_cond' (measurable_bool_or hrot hacc) hfold hlv
+  have hlv1 := measurable_cond' (measurable_bool_or (measurable_bool_or hrot hacc) hi_rd) hfold hlv
   have hsync1 := measurable_cond' hacc (measurable_some.comp hi) hsync
   have hrx1 := measurable_cond' hacc hn hrx
   have hep1 := measurable_cond' hrot hi_ep hep
@@ -1124,7 +1169,7 @@ private theorem measurable_applySync (kn : TightKnobs ℝ) {now : β → ℝ} {s
       { st x with
         sync := if accFn x = true then some (info x) else (st x).sync
         syncRxTime := if accFn x = true then now x else (st x).syncRxTime
-        levels := if (decide ((st x).epochId < (info x).epochId) || accFn x) = true then
+        levels := if (decide ((st x).epochId < (info x).epochId) || accFn x || (info x).ready) = true then
             (info x).levels.foldl (fun acc (y : Fin R × ℝ) => assocSet acc y.1 y.2) (st x).levels
           else (st x).levels
         curRoundStats := if decide ((st x).epochId < (info x).epochId) = true then []
@@ -1164,7 +1209,8 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
       AlgSyncInfo.mk
         (sAdd e.off (sMul (clampSkewK e.slope) (sSub (now x) e.refTime)))
         (clampSkewK e.slope) (now x) (lvlsFn x) (st x).epochId
-        (AlgScalar.le (sSub (now x) e.refTime) p.knobs.syncWin) := by
+        (AlgScalar.le (sSub (now x) e.refTime) p.knobs.syncWin
+          && AlgScalar.le e.minRtt (sMul (sQ 2 1) p.syncErrGate)) := by
     refine measurable_opt_elim
       (measurable_algSyncInfo_mk (measurable_const (a := (0 : ℝ))) (measurable_const (a := (0 : ℝ)))
         hn hlvls hg4.snd.snd.snd.snd.fst (measurable_const (a := false))) ?_
@@ -1175,8 +1221,12 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
       measurable_clampSkewK ((comap_measurable algEdgeEstEmbed).snd.fst.comp measurable_snd)
     have he_ref : Measurable fun p : β × AlgEdgeEst ℝ => p.2.refTime :=
       (comap_measurable algEdgeEstEmbed).snd.snd.fst.comp measurable_snd
-    have hfr := measurable_sLe ((hn.comp measurable_fst).sub he_ref)
-      (measurable_const (a := p.knobs.syncWin))
+    have he_rtt : Measurable fun p : β × AlgEdgeEst ℝ => p.2.minRtt :=
+      (comap_measurable algEdgeEstEmbed).snd.snd.snd.comp measurable_snd
+    have hfr := measurable_bool_and
+      (measurable_sLe ((hn.comp measurable_fst).sub he_ref)
+        (measurable_const (a := p.knobs.syncWin)))
+      (measurable_sLe he_rtt (measurable_const (a := sMul (sQ 2 1) p.syncErrGate)))
     have hoff := he_off.add (he_sl.mul ((hn.comp measurable_fst).sub he_ref))
     exact measurable_algSyncInfo_mk hoff he_sl (hn.comp measurable_fst) (hlvls.comp measurable_fst)
       (hg4.snd.snd.snd.snd.fst.comp measurable_fst) hfr

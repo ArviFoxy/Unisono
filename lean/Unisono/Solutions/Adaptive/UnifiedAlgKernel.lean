@@ -168,6 +168,7 @@ structure DerivedParams (K : Type) where
   cacheCap : Nat
   grace : Nat
   lqrGain : K
+  syncErrGate : K
 
 /-- Message traffic lanes with disjoint per-second budgets summing to `(cfg.messages, cfg.frames)`.
 -/
@@ -192,9 +193,10 @@ structure HalfSyncWin (K : Type) where
   tMinB : K
   minRtt : K
 
-/-- Per-peer two-half-window sync state (`O(1)` memory). -/
+/-- Per-peer two-completed-half-window + active-half-window sync state (`O(1)` memory). -/
 structure PeerSyncState (K : Type) where
-  prev : HalfSyncWin K
+  prev2 : HalfSyncWin K
+  prev1 : HalfSyncWin K
   cur : HalfSyncWin K
 
 /-- Estimated sender-to-host clock offset, slope, reference reading, and minimum RTT. -/
@@ -349,12 +351,20 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
   let rW := sMax s1 w.roughness
   let lqrGain := sMin (sDiv s1 (AlgScalar.ofNat (max 1 cfg.capBlock)))
     (sDiv (AlgScalar.sqrt (sDiv posW rW)) cfg.rate)
+  -- Exact Bayes mute-vs-play sync uncertainty gate: playing with worst-case offset error `E`
+  -- costs `w.sync * (2 E)^2`, which exceeds muting (`w.missed * rate`) iff
+  -- `E > (1/2) * sqrt(w.missed * rate / w.sync)`. 100% parametric, zero magic constants!
+  let syncErrGate : K :=
+    if AlgScalar.lt s0 w.sync && AlgScalar.lt s0 w.missed then
+      sMin knobs.maxLat
+        (sMul (sQ 1 2) (AlgScalar.sqrt (sDiv (sMul w.missed cfg.rate) w.sync)))
+    else knobs.maxLat
   { lookahead := max 1 lookahead
     weights := w, knobs
     pingMsgs, pongMsgs, syncMsgs, fbMsgs
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
-    fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain }
+    fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain, syncErrGate }
 
 /-- The six lane budgets sum identically to `(cfg.messages, cfg.frames)`. -/
 theorem deriveParams_lanes (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
@@ -455,38 +465,50 @@ def HalfSyncWin.empty : HalfSyncWin K :=
   ⟨false, s0, s0, s0, s0, s0, s0⟩
 
 def PeerSyncState.empty : PeerSyncState K :=
-  ⟨HalfSyncWin.empty, HalfSyncWin.empty⟩
+  ⟨HalfSyncWin.empty, HalfSyncWin.empty, HalfSyncWin.empty⟩
 
-/-- Update the two-half-window one-way-minimum state with one valid 4-timestamp pong exchange
-`(t1, t2, t3, t4)` and compute the continuous `(offNow, slope, now, minRtt)` estimate. -/
+/-- Update the two-completed-half-window one-way-minimum state with one valid 4-timestamp pong
+exchange `(t1, t2, t3, t4)` and compute the continuous `(offNow, slope, now, minRtt)` estimate.
+Using completed half-windows `(prev2, prev1)` eliminates 1-probe rotation noise while bounding
+probe age deterministically by `(3/2) * syncWin` and probe RTT by `2 * maxLat`. -/
 def updatePeerSync (kn : TightKnobs K) (now t1 t2 t3 t4 : K)
     (ps : PeerSyncState K) : PeerSyncState K × Option (AlgEdgeEst K) :=
   let replyLag := sSub t3 t2
   let fwd := sSub t2 t1
   let bwd := sSub t4 t3
   let rtt := sAdd fwd bwd
+  let maxRtt := sMul (sQ 2 1) kn.maxLat
   if AlgScalar.lt replyLag s0 || AlgScalar.lt kn.maxReplyLag replyLag
-      || AlgScalar.lt t4 t1 || AlgScalar.lt rtt s0 then
+      || AlgScalar.lt t4 t1 || AlgScalar.lt now t4 || AlgScalar.lt rtt s0
+      || AlgScalar.lt maxRtt rtt then
     (ps, none)
   else
     let halfDur := sMul (sQ 1 2) kn.syncWin
+    let freshW : HalfSyncWin K :=
+      { hasObs := true, winStart := t1
+        minF := fwd, tMinF := t1, minB := bwd, tMinB := t4, minRtt := rtt }
     let rotate := !ps.cur.hasObs || AlgScalar.le (sAdd ps.cur.winStart halfDur) t1
-    let (prev1, cur1) :=
-      if rotate then
-        (ps.cur, { hasObs := true, winStart := t1
-                   minF := fwd, tMinF := t1, minB := bwd, tMinB := t4, minRtt := rtt })
+    let (p2, p1, c1) :=
+      if rotate then (ps.prev1, ps.cur, freshW)
       else
         let c := ps.cur
         let (nf, ntf) := if AlgScalar.lt fwd c.minF then (fwd, t1) else (c.minF, c.tMinF)
         let (nb, ntb) := if AlgScalar.lt bwd c.minB then (bwd, t4) else (c.minB, c.tMinB)
         let nr := sMin c.minRtt rtt
-        (ps.prev, { c with minF := nf, tMinF := ntf, minB := nb, tMinB := ntb, minRtt := nr })
-    let offCur := sMul (sQ 1 2) (sSub cur1.minF cur1.minB)
-    let tCur := sMul (sQ 1 2) (sAdd cur1.tMinF cur1.tMinB)
+        (ps.prev2, ps.prev1, { c with minF := nf, tMinF := ntf, minB := nb, tMinB := ntb, minRtt := nr })
+    let ageCap := sMul (sQ 3 2) kn.syncWin
+    let p1Fresh := p1.hasObs
+      && AlgScalar.le p1.tMinF now && AlgScalar.le (sSub now p1.tMinF) ageCap
+      && AlgScalar.le p1.tMinB now && AlgScalar.le (sSub now p1.tMinB) ageCap
+    let useP12 := p1Fresh && p2.hasObs
+    let active := if useP12 then p1 else c1
+    let older := if useP12 then p2 else if p1Fresh then p1 else HalfSyncWin.empty
+    let offCur := sMul (sQ 1 2) (sSub active.minF active.minB)
+    let tCur := sMul (sQ 1 2) (sAdd active.tMinF active.tMinB)
     let slope :=
-      if prev1.hasObs then
-        let offPrev := sMul (sQ 1 2) (sSub prev1.minF prev1.minB)
-        let tPrev := sMul (sQ 1 2) (sAdd prev1.tMinF prev1.tMinB)
+      if older.hasObs then
+        let offPrev := sMul (sQ 1 2) (sSub older.minF older.minB)
+        let tPrev := sMul (sQ 1 2) (sAdd older.tMinF older.tMinB)
         let dt := sSub tCur tPrev
         let minSpan := sMul (sQ 1 4) kn.syncWin
         if AlgScalar.le minSpan dt then
@@ -494,8 +516,8 @@ def updatePeerSync (kn : TightKnobs K) (now t1 t2 t3 t4 : K)
         else s0
       else s0
     let offNow := sAdd offCur (sMul slope (sSub now tCur))
-    let rttEst := sMax kn.rttFloor cur1.minRtt
-    (⟨prev1, cur1⟩, some ⟨offNow, slope, now, rttEst⟩)
+    let rttEst := sMax kn.rttFloor active.minRtt
+    (⟨p2, p1, c1⟩, some ⟨offNow, slope, now, rttEst⟩)
 
 /-- Look up an active sender-to-peer edge estimate. -/
 def lookupEdge [DecidableEq H] (edges : List (H × AlgEdgeEst K)) (dst : H) :
@@ -545,7 +567,7 @@ def applySync (kn : TightKnobs K) (now : K) (st : AlgState H R K) (info : AlgSyn
               || decide (prev.epochId < info.epochId)
               || AlgScalar.le (sAdd prev.refTime kn.syncUpdatePeriod) info.refTime))
   let rotated := st.epochId < info.epochId
-  let nextLevels := if rotated || accept then
+  let nextLevels := if rotated || accept || info.ready then
       info.levels.foldl (fun acc x => assocSet acc x.1 x.2) st.levels
     else st.levels
   let nextStats := if rotated then [] else st.curRoundStats
@@ -796,6 +818,7 @@ def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
   match lookupEdge st.edges dst with
   | some e =>
       let fresh := AlgScalar.le (sSub now e.refTime) p.knobs.syncWin
+        && AlgScalar.le e.minRtt (sMul (sQ 2 1) p.syncErrGate)
       let offNow := sAdd e.off (sMul (clampSkewK e.slope) (sSub now e.refTime))
       ⟨offNow, clampSkewK e.slope, now, lvls, st.epochId, fresh⟩
   | none =>
