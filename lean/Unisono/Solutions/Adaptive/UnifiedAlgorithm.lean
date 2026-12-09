@@ -759,13 +759,16 @@ def unifiedSyncFor (cfg : UnifiedConfig H R K) (p : ProtocolParams K)
     (List.finRange R).map fun r => (r, st.excess r), st.epochId,
     (edgeLookup (freshEdges p.adaptTime st.blueRef st.edges) cfg.sender dst).isSome⟩
 
-/-- Apply sync updates: when `info.epochId` advances, updates `excess` levels AND resets the
-receiver's current-round stats `curRoundStats` so stale regimes are cleanly forgotten! -/
+/-- Apply sync updates: adopts the first ready `SyncInfo` immediately at startup, and once ready
+rotates `sync` at most once per adaptation epoch (`prev.epochId < info.epochId`) alongside
+`excess` so intra-epoch clock extrapolation stays smooth without per-pong phase thrashing. -/
 def unifiedApplySync (latGrid : ℕ+) (st : UnifiedState H R K) (info : SyncInfo R K) :
     UnifiedState H R K :=
   let accept := match st.sync with
     | none => true
-    | some prev => !prev.ready || (info.ready && decide (prev.refTime ≤ info.refTime))
+    | some prev => !prev.ready
+        || (info.ready && decide (prev.epochId < info.epochId)
+            && decide (prev.refTime ≤ info.refTime))
   let rotated := st.epochId < info.epochId
   let nextExcess := if rotated
     then info.levels.foldl (fun f x => Function.update f x.1 x.2) st.excess else st.excess

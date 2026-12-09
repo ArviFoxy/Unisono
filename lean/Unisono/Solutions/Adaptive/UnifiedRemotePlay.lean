@@ -696,7 +696,9 @@ private theorem unifiedApplySync_ready_sync (latGrid : ℕ+) (st : UnifiedState 
       refine ⟨fun hr => by simp [hr], fun _ p hp hpr => ?_, fun _ hir => by simp [hir]⟩
       simp only [↓reduceIte, Option.some.injEq] at hp; subst hp; simp [hpr]
   | some prev =>
-      cases hacc : (!prev.ready || info.ready && decide (prev.refTime ≤ info.refTime)) with
+      cases hacc : (!prev.ready
+          || info.ready && decide (prev.epochId < info.epochId)
+              && decide (prev.refTime ≤ info.refTime)) with
       | true =>
           simp only [hacc, ↓reduceIte]
           refine ⟨fun hr => by simp [hr], fun _ p hp hpr => ?_, fun _ hir => by simp [hir]⟩

@@ -4586,18 +4586,26 @@ private theorem measurable_unifiedApplySync (latGrid : ℕ+) {st : β → Unifie
     Measurable fun x => unifiedApplySync latGrid (st x) (info x) := by
   let accept : β → Bool := fun x =>
     ((st x).sync).elim true fun prev =>
-      !prev.ready || ((info x).ready && decide (prev.refTime ≤ (info x).refTime))
+      !prev.ready
+        || ((info x).ready && decide (prev.epochId < (info x).epochId)
+            && decide (prev.refTime ≤ (info x).refTime))
   have hacc : Measurable accept := by
     refine measurable_option_elim measurable_const ?_ (us_sync.comp hst)
     have h1 : Measurable fun q : β × SyncInfo R ℝ => !q.2.ready :=
       (Measurable.of_discrete (f := Bool.not)).comp (si_ready'.comp measurable_snd)
     have h2 : Measurable fun q : β × SyncInfo R ℝ => (info q.1).ready :=
       si_ready'.comp (hinfo.comp measurable_fst)
+    have h2e : Measurable fun q : β × SyncInfo R ℝ =>
+        decide (q.2.epochId < (info q.1).epochId) :=
+      measurable_decide'
+        (measurableSet_lt (si_epochId'.comp measurable_snd)
+          (si_epochId'.comp (hinfo.comp measurable_fst)))
     have h3 : Measurable fun q : β × SyncInfo R ℝ => decide (q.2.refTime ≤ (info q.1).refTime) :=
       measurable_decide'
         (measurableSet_le (si_ref'.comp measurable_snd) (si_ref'.comp (hinfo.comp measurable_fst)))
-    exact (Measurable.of_discrete (f := fun t : Bool × Bool × Bool => t.1 || (t.2.1 && t.2.2)))
-      |>.comp (h1.prodMk (h2.prodMk h3))
+    exact (Measurable.of_discrete
+        (f := fun t : Bool × Bool × Bool × Bool => t.1 || (t.2.1 && t.2.2.1 && t.2.2.2)))
+      |>.comp (h1.prodMk (h2.prodMk (h2e.prodMk h3)))
   have hrot : MeasurableSet {x : β | (st x).epochId < (info x).epochId} :=
     measurableSet_lt (us_epochId.comp hst) (si_epochId'.comp hinfo)
   let nextExcess : β → Fin R → ℝ := fun x =>
