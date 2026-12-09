@@ -2065,14 +2065,15 @@ private theorem gapRun_exit_Bclamp_card_le {h g u E_est δ_X M_first_lo cap : �
       EstBlk b ∧ ¬ JumpBlk b ∧ 0 < b ∧ ¬ exMuted A (b * B_s - 1)
         ∧ (∃ k ∈ Finset.Ico (b * B_s) (min K ((b + 1) * B_s)), exMuted A k)
         ∧ capEff < X (b * B_s - 1) - (A (b * B_s - 1)).2.1
-    let NbadEstBlk := ((Finset.range (K / B_s + 1)).filter fun b => ¬ EstBlk b).card
+    let NbadEstExit := ((Finset.range (K / B_s + 1)).filter fun b =>
+      0 < b ∧ ¬ EstBlk (b - 1) ∧ EstBlk b).card
     let Njump := ((Finset.range (K + B_s)).filter Jump).card
     let sumJumpUp := ∑ k ∈ Finset.range K, max 0 ((X (k + 1) - X k) - (1 + δ_X))
     let Nmut := ((Finset.range K).filter (exMuted A)).card
     let L0 := max 0 (X 0 - exXLast X A 0)
-    (capEff - E_est) * ((B_clamp.card : ℝ) - 1 - (NbadEstBlk : ℝ) - 2 * (Njump : ℝ))
+    (capEff - E_est) * ((B_clamp.card : ℝ) - 1 - (NbadEstExit : ℝ) - 2 * (Njump : ℝ))
       ≤ L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + (1 + δ_X) * ((Nmut + 1 : ℕ) : ℝ) + M_first_lo := by
-  intro Jump JumpBlk capEff B_clamp NbadEstBlk Njump sumJumpUp Nmut L0
+  intro Jump JumpBlk capEff B_clamp NbadEstExit Njump sumJumpUp Nmut L0
   have hB_spec : ∀ {b}, b ∈ B_clamp →
       b ∈ Finset.range (K / B_s + 1) ∧ EstBlk b ∧ ¬ JumpBlk b ∧ 0 < b
         ∧ ¬ exMuted A (b * B_s - 1)
@@ -2110,13 +2111,13 @@ private theorem gapRun_exit_Bclamp_card_le {h g u E_est δ_X M_first_lo cap : �
     have : (K : ℝ) * (u + δ_X) = (u + δ_X) * (K : ℝ) := mul_comm _ _
     linarith
   by_cases hcard1 : B_clamp.card ≤ 1
-  · have hle0 : (B_clamp.card : ℝ) - 1 - (NbadEstBlk : ℝ) - 2 * (Njump : ℝ) ≤ 0 := by
+  · have hle0 : (B_clamp.card : ℝ) - 1 - (NbadEstExit : ℝ) - 2 * (Njump : ℝ) ≤ 0 := by
       have h1 : (B_clamp.card : ℝ) ≤ 1 := by exact_mod_cast hcard1
-      have h2 : (0 : ℝ) ≤ NbadEstBlk := Nat.cast_nonneg _
+      have h2 : (0 : ℝ) ≤ NbadEstExit := Nat.cast_nonneg _
       have h3 : (0 : ℝ) ≤ Njump := Nat.cast_nonneg _
       linarith
     have hprod_le : (capEff - E_est)
-        * ((B_clamp.card : ℝ) - 1 - (NbadEstBlk : ℝ) - 2 * (Njump : ℝ)) ≤ 0 :=
+        * ((B_clamp.card : ℝ) - 1 - (NbadEstExit : ℝ) - 2 * (Njump : ℝ)) ≤ 0 :=
       mul_nonpos_of_nonneg_of_nonpos (by dsimp only [capEff]; linarith) hle0
     have hrhs_nn : 0 ≤ L0 + (u + δ_X) * (K : ℝ) + sumJumpUp
         + (1 + δ_X) * ((Nmut + 1 : ℕ) : ℝ) + M_first_lo := by
@@ -2184,7 +2185,7 @@ private theorem gapRun_exit_Bclamp_card_le {h g u E_est δ_X M_first_lo cap : �
         exact Nat.find_min (hex_m' i) hj2 ⟨by omega, hle, hnm⟩
     let Igood : Finset (Fin M) := Finset.univ.filter fun i =>
       EstBlk (mMin i / B_s) ∧ ¬ JumpBlk (mMin i / B_s) ∧ ¬ Jump (bAt i * B_s - 1)
-    have hbad_card : (Finset.univ \ Igood).card ≤ NbadEstBlk + 2 * Njump := by
+    have hbad_card : (Finset.univ \ Igood).card ≤ NbadEstExit + 2 * Njump := by
       have hsub : Finset.univ \ Igood
           ⊆ ((Finset.univ.filter fun i : Fin M => ¬ EstBlk (mMin i / B_s))
             ∪ (Finset.univ.filter fun i : Fin M => JumpBlk (mMin i / B_s)))
@@ -2203,14 +2204,44 @@ private theorem gapRun_exit_Bclamp_card_le {h g u E_est δ_X M_first_lo cap : �
         have h5 : bAt j ≤ mMin j / B_s := (Nat.le_div_iff_mul_le hBs).mpr h4
         dsimp only; omega
       have h1_le : (Finset.univ.filter fun i : Fin M => ¬ EstBlk (mMin i / B_s)).card
-          ≤ NbadEstBlk := by
-        refine Finset.card_le_card_of_injOn (fun i : Fin M => mMin i / B_s) (fun i hi => ?_)
-          (fun i₁ _ i₂ _ heq => hblk_strict.injective heq)
+          ≤ NbadEstExit := by
+        have hex_e : ∀ i : Fin M, ∃ e, mMin i / B_s < e ∧ EstBlk e := fun i => by
+          have h1 : mMin i < bNext i * B_s := by
+            have := (hmMin_spec i).2.1; have := Nat.mul_pos (hbNext_pos i) hBs; omega
+          exact ⟨bNext i, (Nat.div_lt_iff_lt_mul hBs).mpr h1, (hB_spec (hbNext_mem i)).2.1⟩
+        let ePick : Fin M → ℕ := fun i => Nat.find (hex_e i)
+        have hePick_gt : ∀ i : Fin M, mMin i / B_s < ePick i := fun i =>
+          (Nat.find_spec (hex_e i)).1
+        have hePick_est : ∀ i : Fin M, EstBlk (ePick i) := fun i =>
+          (Nat.find_spec (hex_e i)).2
+        have hePick_le : ∀ i : Fin M, ePick i ≤ bNext i := fun i => by
+          have h1 : mMin i < bNext i * B_s := by
+            have := (hmMin_spec i).2.1; have := Nat.mul_pos (hbNext_pos i) hBs; omega
+          exact Nat.find_min' (hex_e i) ⟨(Nat.div_lt_iff_lt_mul hBs).mpr h1,
+            (hB_spec (hbNext_mem i)).2.1⟩
+        have hePick_strict : StrictMono ePick := fun i j hij => by
+          have h1 : ePick i ≤ bNext i := hePick_le i
+          have h2 : bNext i ≤ bAt j := hb_mono i j hij
+          have h3 : bAt j * B_s ≤ mMin j := by
+            have := (Finset.mem_Ico.mp (hkMin_spec j).1).1; have := (hmMin_spec j).1; omega
+          have h4 : bAt j ≤ mMin j / B_s := (Nat.le_div_iff_mul_le hBs).mpr h3
+          have h5 : mMin j / B_s < ePick j := hePick_gt j
+          omega
+        refine Finset.card_le_card_of_injOn ePick (fun i hi => ?_)
+          (fun i₁ _ i₂ _ heq => hePick_strict.injective heq)
         have hi' := (Finset.mem_filter.mp hi).2
-        have hltK : mMin i < K := lt_of_le_of_lt (hmMin_spec i).2.1 (hbNext_ltK i)
-        have hle : mMin i / B_s ≤ K / B_s := Nat.div_le_div_right hltK.le
+        have hlt_r : ePick i < K / B_s + 1 :=
+          lt_of_le_of_lt (hePick_le i) (Finset.mem_range.mp (hB_spec (hbNext_mem i)).1)
+        have hpos_e : 0 < ePick i := Nat.lt_of_le_of_lt (Nat.zero_le _) (hePick_gt i)
+        have hprev_neg : ¬ EstBlk (ePick i - 1) := by
+          by_cases hEq : ePick i - 1 = mMin i / B_s
+          · rwa [hEq]
+          · intro he
+            have hlt1 : ePick i - 1 < ePick i := by omega
+            have hgt1 : mMin i / B_s < ePick i - 1 := by have := hePick_gt i; omega
+            exact Nat.find_min (hex_e i) hlt1 ⟨hgt1, he⟩
         exact Finset.mem_coe.mpr (Finset.mem_filter.mpr
-          ⟨Finset.mem_range.mpr (by dsimp only; omega), hi'⟩)
+          ⟨Finset.mem_range.mpr hlt_r, hpos_e, hprev_neg, hePick_est i⟩)
       have h2_le : (Finset.univ.filter fun i : Fin M => JumpBlk (mMin i / B_s)).card ≤ Njump := by
         let pick : Fin M → ℕ := fun i =>
           if h : JumpBlk (mMin i / B_s) then Classical.choose h else 0
@@ -2416,30 +2447,30 @@ private theorem gapRun_exit_Bclamp_card_le {h g u E_est δ_X M_first_lo cap : �
     have hcard_split : M ≤ Igood.card + (Finset.univ \ Igood).card := by
       have h1 := Finset.card_sdiff_add_card_eq_card (Finset.subset_univ Igood)
       simp only [Finset.card_univ, Fintype.card_fin] at h1; omega
-    have hIgood_ge : (B_clamp.card : ℝ) - 1 - (NbadEstBlk : ℝ) - 2 * (Njump : ℝ)
+    have hIgood_ge : (B_clamp.card : ℝ) - 1 - (NbadEstExit : ℝ) - 2 * (Njump : ℝ)
         ≤ (Igood.card : ℝ) := by
-      have hnat : B_clamp.card ≤ Igood.card + 1 + NbadEstBlk + 2 * Njump := by omega
-      have hcast : (B_clamp.card : ℝ) ≤ (Igood.card : ℝ) + 1 + (NbadEstBlk : ℝ)
+      have hnat : B_clamp.card ≤ Igood.card + 1 + NbadEstExit + 2 * Njump := by omega
+      have hcast : (B_clamp.card : ℝ) ≤ (Igood.card : ℝ) + 1 + (NbadEstExit : ℝ)
           + 2 * (Njump : ℝ) := by exact_mod_cast hnat
       linarith
     have hmul_le : (capEff - E_est)
-        * ((B_clamp.card : ℝ) - 1 - (NbadEstBlk : ℝ) - 2 * (Njump : ℝ))
+        * ((B_clamp.card : ℝ) - 1 - (NbadEstExit : ℝ) - 2 * (Njump : ℝ))
         ≤ (Igood.card : ℝ) * (capEff - E_est) := by
       rw [mul_comm]
       exact mul_le_mul_of_nonneg_right hIgood_ge (by dsimp only [capEff]; linarith)
     linarith [hmul_le, hlow_sum, hdisj_sum, hsum_s]
 
-private theorem ex_mute_combine {Nmut B_s NbadBlk NbadEstBlk Njump B_clamp Mlo' Mhi
+private theorem ex_mute_combine {Nmut B_s NbadBlk Njump B_clamp Mlo' Mhi
     D0 L0 u δ_X K sumJumpDown sumJumpUp M_bad_hi NbadEstExit M_first_lo α β : ℝ}
     (h1mαβ : 0 < 1 - (α + β)) (h1mδ : 0 < 1 - δ_X)
     (hpart : Nmut ≤ (B_s + 1) * (NbadBlk + 2 * Njump) + B_s * B_clamp + Mlo' + Mhi + 2)
     (hMhi : Mhi ≤ (D0 + (u + δ_X) * K + sumJumpDown
       + (M_bad_hi + (1 - δ_X)) * NbadEstExit) / (1 - δ_X))
     (hMlo : Mlo' ≤ α * ((L0 + (u + δ_X) * K + sumJumpUp + M_first_lo) + Nmut + 1))
-    (hBc : B_s * B_clamp ≤ B_s * (1 + NbadEstBlk + 2 * Njump)
+    (hBc : B_s * B_clamp ≤ B_s * (1 + NbadEstExit + 2 * Njump)
       + β * ((L0 + (u + δ_X) * K + sumJumpUp + M_first_lo) + Nmut + 1)) :
     Nmut ≤ (1 / (1 - (α + β)))
-      * ((B_s + 1) * NbadBlk + (4 * B_s + 2) * Njump + B_s * NbadEstBlk + B_s + 2 + α + β
+      * ((B_s + 1) * NbadBlk + (4 * B_s + 2) * Njump + B_s * NbadEstExit + B_s + 2 + α + β
         + (D0 + (u + δ_X) * K + sumJumpDown + (M_bad_hi + (1 - δ_X)) * NbadEstExit) / (1 - δ_X)
         + (α + β) * (L0 + (u + δ_X) * K + sumJumpUp + M_first_lo)) := by
   have _ := h1mδ
@@ -2491,7 +2522,6 @@ theorem gapRun_clamped_mute_count_sample_exit_le
     let muted := fun k => (A k).1 ≠ some (k, (A k).2.1)
     let Jump := fun k => δ_X < |X (k + 1) - X k - 1|
     let NbadBlk := ((Finset.range (K / B_s + 1)).filter fun b => ¬ GoodBlk b).card
-    let NbadEstBlk := ((Finset.range (K / B_s + 1)).filter fun b => ¬ EstBlk b).card
     let NbadEstExit := ((Finset.range (K / B_s + 1)).filter fun b =>
       0 < b ∧ ¬ EstBlk (b - 1) ∧ EstBlk b).card
     let Njump := ((Finset.range (K + B_s)).filter Jump).card
@@ -2505,11 +2535,11 @@ theorem gapRun_clamped_mute_count_sample_exit_le
       ≤ (1 / (1 - (α + β)))
         * ((((B_s + 1 : ℕ) : ℝ) * (NbadBlk : ℝ))
           + (((4 * B_s + 2 : ℕ) : ℝ)) * (Njump : ℝ)
-          + (B_s : ℝ) * (NbadEstBlk : ℝ) + (B_s : ℝ) + 2 + α + β
+          + (B_s : ℝ) * (NbadEstExit : ℝ) + (B_s : ℝ) + 2 + α + β
           + (D0 + (u + δ_X) * (K : ℝ) + sumJumpDown
               + (M_bad_hi + (1 - δ_X)) * (NbadEstExit : ℝ)) / (1 - δ_X)
           + (α + β) * (L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + M_first_lo)) := by
-  intro GoodBlk muted Jump NbadBlk NbadEstBlk NbadEstExit Njump sumJumpDown sumJumpUp x0 D0 L0 Nmut
+  intro GoodBlk muted Jump NbadBlk NbadEstExit Njump sumJumpDown sumJumpUp x0 D0 L0 Nmut
   have hNmut_eq : ((Finset.range K).filter (exMuted A)).card = Nmut := by
     dsimp only [Nmut]; congr 1; ext k; simp [Finset.mem_filter, exMuted, muted]
   have hEst_mid' : ∀ k, EstBlk (k / B_s) →
@@ -2824,12 +2854,12 @@ theorem gapRun_clamped_mute_count_sample_exit_le
       _ ≤ Lsup * (α / (1 + δ_X)) := mul_le_mul_of_nonneg_left hfrac hLsup_nn
       _ = α * (Lsup / (1 + δ_X)) := by ring
   have hBc_le : (B_s : ℝ) * (B_clamp.card : ℝ)
-      ≤ (B_s : ℝ) * (1 + (NbadEstBlk : ℝ) + 2 * (Njump : ℝ)) + β * (Lsup / (1 + δ_X)) := by
+      ≤ (B_s : ℝ) * (1 + (NbadEstExit : ℝ) + 2 * (Njump : ℝ)) + β * (Lsup / (1 + δ_X)) := by
     have hcapE_pos : 0 < capEff - E_est := by dsimp only [capEff]; linarith
-    have hdiv : (B_clamp.card : ℝ) - 1 - (NbadEstBlk : ℝ) - 2 * (Njump : ℝ)
+    have hdiv : (B_clamp.card : ℝ) - 1 - (NbadEstExit : ℝ) - 2 * (Njump : ℝ)
         ≤ Lsup / (capEff - E_est) := by
       have hBc' : (capEff - E_est)
-          * ((B_clamp.card : ℝ) - 1 - (NbadEstBlk : ℝ) - 2 * (Njump : ℝ)) ≤ Lsup := by
+          * ((B_clamp.card : ℝ) - 1 - (NbadEstExit : ℝ) - 2 * (Njump : ℝ)) ≤ Lsup := by
         dsimp only at hBc
         have hbc_e : B_clamp.card = ({b ∈ Finset.range (K / B_s + 1) |
             EstBlk b ∧ (¬ ∃ j ∈ Finset.Ico (b * B_s) ((b + 1) * B_s), δ_X < |X (j + 1) - X j - 1|)
@@ -2895,7 +2925,7 @@ theorem gapRun_clamped_mute_count_sample_exit_le
     push_cast at hcast_r; linarith only [hcast_r]
   have hMlo'_le2 := hMlo'_le.trans (mul_le_mul_of_nonneg_left hLsup_div hα0.le)
   have hBc_le2 : (B_s : ℝ) * (B_clamp.card : ℝ)
-      ≤ (B_s : ℝ) * (1 + (NbadEstBlk : ℝ) + 2 * (Njump : ℝ))
+      ≤ (B_s : ℝ) * (1 + (NbadEstExit : ℝ) + 2 * (Njump : ℝ))
         + β * ((L0 + (u + δ_X) * (K : ℝ) + sumJumpUp + M_first_lo) + (Nmut : ℝ) + 1) :=
     hBc_le.trans (add_le_add le_rfl (mul_le_mul_of_nonneg_left hLsup_div hβ0.le))
   have hfin := ex_mute_combine h1mαβ h1mδ hpart_r hMhi_le hMlo'_le2 hBc_le2

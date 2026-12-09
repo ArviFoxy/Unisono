@@ -2677,7 +2677,6 @@ theorem unifiedSolution_multihost_clamped_mute_count_le (dep : Deployment H R) (
     let Nxrun := ((Finset.range K).filter fun k =>
       ¬ ((w.speaker r).asked (unifiedSampleBlock dep r k) < (w.speaker r).out k)).card
     let NbadBlk := ((Finset.range (K / B_r + 1)).filter fun b => ¬ (EstBlk b ∧ TubeBlk b)).card
-    let NbadEstBlk := ((Finset.range (K / B_r + 1)).filter fun b => ¬ EstBlk b).card
     let NbadEstExit := ((Finset.range (K / B_r + 1)).filter fun b =>
       0 < b ∧ ¬ EstBlk (b - 1) ∧ EstBlk b).card
     let M_bad_hi := max 0 (dep.rate * (Real.exp maxClockLogRate * Δ_ask + P.maxLat + E_aff)
@@ -2693,11 +2692,11 @@ theorem unifiedSolution_multihost_clamped_mute_count_le (dep : Deployment H R) (
         + (1 / (1 - (α + β)))
           * ((((B_r + 1 : ℕ) : ℝ) * (NbadBlk : ℝ))
             + (((4 * B_r + 2 : ℕ) : ℝ)) * ((2 * N_ep + 1 + N_tgt : ℕ) : ℝ)
-            + (B_r : ℝ) * (NbadEstBlk : ℝ) + (B_r : ℝ) + 2 + α + β
+            + (B_r : ℝ) * (NbadEstExit : ℝ) + (B_r : ℝ) + 2 + α + β
             + (D0 + (u + δ_X) * (K : ℝ) + sumJumpBd
                 + (M_bad_hi + (1 - δ_X)) * (NbadEstExit : ℝ)) / (1 - δ_X)
             + (α + β) * (L0 + (u + δ_X) * (K : ℝ) + sumJumpBd + M_first_lo)) := by
-  intro w σ P B_r B_top δ_X st N_ep N_tgt Nxrun NbadBlk NbadEstBlk NbadEstExit
+  intro w σ P B_r B_top δ_X st N_ep N_tgt Nxrun NbadBlk NbadEstExit
     M_bad_hi M_first_lo sumJumpBd D0 L0
   have hBr : 0 < B_r := dep.devBlockSize_pos (some (dep.device r))
   set B := unifiedSampleBlock dep r
@@ -2834,7 +2833,7 @@ theorem unifiedSolution_multihost_clamped_mute_count_le (dep : Deployment H R) (
       ≤ (1 / (1 - (α + β)))
         * ((((B_r + 1 : ℕ) : ℝ) * (NbadBlk : ℝ))
           + (((4 * B_r + 2 : ℕ) : ℝ)) * ((2 * N_ep + 1 + N_tgt : ℕ) : ℝ)
-          + (B_r : ℝ) * (NbadEstBlk : ℝ) + (B_r : ℝ) + 2 + α + β
+          + (B_r : ℝ) * (NbadEstExit : ℝ) + (B_r : ℝ) + 2 + α + β
           + (D0 + (u + δ_X) * (K : ℝ) + sumJumpBd
               + (M_bad_hi + (1 - δ_X)) * (NbadEstExit : ℝ)) / (1 - δ_X)
           + (α + β) * (L0 + (u + δ_X) * (K : ℝ) + sumJumpBd + M_first_lo)) := by
@@ -2858,7 +2857,7 @@ theorem unifiedSolution_multihost_clamped_mute_count_le (dep : Deployment H R) (
         ≤ (α + β) * (L0 + (u + δ_X) * (K : ℝ) + sumJumpBd + M_first_lo) := by
       refine mul_le_mul_of_nonneg_left ?_ (by linarith)
       have hj2 := hjmp.2.2; dsimp only [sumJumpBd, X, δ_X] at hj2 ⊢; linarith
-    dsimp only [NbadBlk, NbadEstBlk, NbadEstExit, A, B, n] at h1 h2 h3 ⊢
+    dsimp only [NbadBlk, NbadEstExit, A, B, n] at h1 h2 h3 ⊢
     cases hA0 : (unifiedStepAskedPost dep lookahead c u knobs w lookahead r
         (unifiedAskedStep dep lookahead c u hk p r (unifiedSampleBlock dep r 0))
         (unifiedSampleBlock dep r 0) 0).1 <;>
