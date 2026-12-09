@@ -793,7 +793,14 @@ def unifiedOffsetFromSender (cfg : UnifiedConfig H R K) (h : H) (st : UnifiedSta
 def unifiedNeededExcess (cfg : UnifiedConfig H R K) (delayPad : K) (p : ProtocolParams K)
     (st : UnifiedState H R K) (r : Fin R) (s : ℕ) : K :=
   if ((s * cfg.capBlock : ℕ) : K) < st.needTop r + ((p.lookahead : ℕ) : K)
-  then st.excess r + delayPad else 0
+  then min p.maxLat (st.excess r + delayPad) else 0
+
+/-- Clamp safety-padded ERM excess delay into `[0, maxLat]` whenever the unpadded excess
+`rawNoPad - baseTgt` itself fits within `maxLat`, while preserving `unrecovered` (`> maxLat`)
+for genuinely late arrivals (`maxLat < rawNoPad - baseTgt`). -/
+def unifiedPaddedExcess (maxLat pad baseTgt rawNoPad neededExc : K) : K :=
+  if maxLat < rawNoPad - baseTgt then rawNoPad - baseTgt
+  else min maxLat (max (max 0 (rawNoPad + pad - baseTgt)) neededExc)
 
 /-- **Capture handover (`unifiedStepHanded`):** tracks live `tgtLat` from `.handed` frames,
 cross-checks device reports against the host clock (`devSafeReport`), estimates capture device
@@ -843,9 +850,10 @@ def unifiedStepHanded (cfg : UnifiedConfig H R K) (up : UnifiedParams K) (h : H)
   let pad := up.knobs.delayPad
   let baseTgt := unifiedBaseTarget p tgtLat
   let stats1 := (cfg.speakersOn h).foldl (fun acc r =>
-    let rawD := now - capRead + cfg.speakerLead r + cfg.outBlockDur r
-      + ((p.lookahead : ℕ) : K) / cfg.rate + pad
-    let excD := max (max 0 (rawD - baseTgt)) (unifiedNeededExcess cfg pad p st r b)
+    let rawDNoPad := now - capRead + cfg.speakerLead r + cfg.outBlockDur r
+      + ((p.lookahead : ℕ) : K) / cfg.rate
+    let excD := unifiedPaddedExcess p.maxLat pad baseTgt rawDNoPad
+      (unifiedNeededExcess cfg pad p st r b)
     Function.update acc r
       (if lost then (acc r).recordUnrecovered
        else recordRecoveredUnified up.knobs.latGrid p.maxLat (acc r) excD))
@@ -959,9 +967,10 @@ def unifiedReceiveAudio (cfg : UnifiedConfig H R K) (knobs : UnifiedKnobs K) (p 
         let capReadS := capRead - ((seq : K) - (s : K)) * cfg.blockDur
         let netDelay := now - unifiedOffsetFromSender cfg h st now - capReadS
         spks.foldl (fun acc2 r =>
-          let rawD := netDelay + cfg.speakerLead r + cfg.outBlockDur r
-            + ((p.lookahead : ℕ) : K) / cfg.rate + pad
-          let excD := max (max 0 (rawD - baseTgt)) (unifiedNeededExcess cfg pad p st r s)
+          let rawDNoPad := netDelay + cfg.speakerLead r + cfg.outBlockDur r
+            + ((p.lookahead : ℕ) : K) / cfg.rate
+          let excD := unifiedPaddedExcess p.maxLat pad baseTgt rawDNoPad
+            (unifiedNeededExcess cfg pad p st r s)
           Function.update acc2 r
             (recordRecoveredUnified knobs.latGrid p.maxLat (acc2 r) excD)) acc) st.curRoundStats
       expired.foldl (fun acc _ =>

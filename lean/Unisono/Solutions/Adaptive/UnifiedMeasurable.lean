@@ -4698,7 +4698,17 @@ private theorem measurable_unifiedNeededExcess (cfg : UnifiedConfig H R ℝ) (de
     (measurableSet_lt
       ((Measurable.of_discrete (f := fun n : ℕ => ((n * cfg.capBlock : ℕ) : ℝ))).comp hs)
       (((measurable_pi_apply r).comp (us_needTop.comp hst)).add measurable_const))
-    (((measurable_pi_apply r).comp (us_excess.comp hst)).add measurable_const) measurable_const
+    (measurable_const.min
+      (((measurable_pi_apply r).comp (us_excess.comp hst)).add measurable_const))
+    measurable_const
+
+private theorem measurable_unifiedPaddedExcess (maxLat pad : ℝ)
+    {baseTgt rawNoPad neededExc : β → ℝ} (hb : Measurable baseTgt) (hr : Measurable rawNoPad)
+    (hn : Measurable neededExc) :
+    Measurable fun x => unifiedPaddedExcess maxLat pad (baseTgt x) (rawNoPad x) (neededExc x) := by
+  unfold unifiedPaddedExcess
+  exact Measurable.ite (measurableSet_lt measurable_const (hr.sub hb)) (hr.sub hb)
+    (measurable_const.min ((measurable_const.max ((hr.add measurable_const).sub hb)).max hn))
 
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_unifiedAgeBounded (rate : ℝ) (capBlock lookahead : ℕ)
@@ -4760,10 +4770,10 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
     else pushBounded p.cacheCap (b x, first x, capRead x, tgtLat x) (st x).cache
   let stats1 : β → Fin R → SpeakerStats := fun x =>
     (cfg.speakersOn h).foldl (fun acc r =>
-      let rawD := now x - capRead x + cfg.speakerLead r + cfg.outBlockDur r
-        + ((p.lookahead : ℕ) : ℝ) / cfg.rate + up.knobs.delayPad
-      let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
-        (unifiedNeededExcess cfg up.knobs.delayPad p (st x) r (b x))
+      let rawDNoPad := now x - capRead x + cfg.speakerLead r + cfg.outBlockDur r
+        + ((p.lookahead : ℕ) : ℝ) / cfg.rate
+      let excD := unifiedPaddedExcess p.maxLat up.knobs.delayPad (unifiedBaseTarget p (tgtLat x))
+        rawDNoPad (unifiedNeededExcess cfg up.knobs.delayPad p (st x) r (b x))
       Function.update acc r
         (if lost x then (acc r).recordUnrecovered
          else recordRecoveredUnified up.knobs.latGrid p.maxLat (acc r) excD))
@@ -4798,14 +4808,14 @@ theorem measurable_unifiedStepHanded (cfg : UnifiedConfig H R ℝ) (up : Unified
       (hb.prodMk (hfirst.prodMk (hcapRead.prodMk htgt))) (us_cache.comp hst))
   have hstats1 : Measurable stats1 := measurable_const_list_foldl' (cfg.speakersOn h) (fun r => by
     have hexc : Measurable fun q : β × (Fin R → SpeakerStats) =>
-        max (max 0 (now q.1 - capRead q.1 + cfg.speakerLead r + cfg.outBlockDur r
-          + ((p.lookahead : ℕ) : ℝ) / cfg.rate + up.knobs.delayPad
-          - unifiedBaseTarget p (tgtLat q.1)))
+        unifiedPaddedExcess p.maxLat up.knobs.delayPad (unifiedBaseTarget p (tgtLat q.1))
+          (now q.1 - capRead q.1 + cfg.speakerLead r + cfg.outBlockDur r
+            + ((p.lookahead : ℕ) : ℝ) / cfg.rate)
           (unifiedNeededExcess cfg up.knobs.delayPad p (st q.1) r (b q.1)) :=
-      (measurable_const.max
-        (((((((hnow.comp measurable_fst).sub (hcapRead.comp measurable_fst)).add
-          measurable_const).add measurable_const).add measurable_const).add measurable_const).sub
-          (measurable_unifiedBaseTarget p (htgt.comp measurable_fst)))).max
+      measurable_unifiedPaddedExcess p.maxLat up.knobs.delayPad
+        (measurable_unifiedBaseTarget p (htgt.comp measurable_fst))
+        ((((((hnow.comp measurable_fst).sub (hcapRead.comp measurable_fst)).add
+          measurable_const).add measurable_const).add measurable_const))
         (measurable_unifiedNeededExcess cfg up.knobs.delayPad p (hst.comp measurable_fst) r
           (hb.comp measurable_fst))
     exact measurable_function_update measurable_snd measurable_const
@@ -5418,9 +5428,10 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (knobs : Un
         let capReadS := capRead x - ((seq x : ℝ) - (s : ℝ)) * cfg.blockDur
         let netDelay := now x - unifiedOffsetFromSender cfg h (st x) (now x) - capReadS
         (cfg.speakersOn h).foldl (fun acc2 r =>
-          let rawD := netDelay + cfg.speakerLead r + cfg.outBlockDur r
-            + ((p.lookahead : ℕ) : ℝ) / cfg.rate + knobs.delayPad
-          let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
+          let rawDNoPad := netDelay + cfg.speakerLead r + cfg.outBlockDur r
+            + ((p.lookahead : ℕ) : ℝ) / cfg.rate
+          let excD := unifiedPaddedExcess p.maxLat knobs.delayPad
+            (unifiedBaseTarget p (tgtLat x)) rawDNoPad
             (unifiedNeededExcess cfg knobs.delayPad p (st x) r s)
           Function.update acc2 r (recordRecoveredUnified knobs.latGrid p.maxLat (acc2 r) excD))
             acc)
@@ -5440,16 +5451,15 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (knobs : Un
     refine measurable_const_list_foldl' (cfg.speakersOn h) (fun r => ?_)
       (measurable_snd.comp measurable_fst)
     have hexc : Measurable fun w : ((β × (Fin R → SpeakerStats)) × ℕ) × (Fin R → SpeakerStats) =>
-        max (max 0 ((now w.1.1.1 - unifiedOffsetFromSender cfg h (st w.1.1.1) (now w.1.1.1)
-          - (capRead w.1.1.1 - ((seq w.1.1.1 : ℝ) - (w.1.2 : ℝ)) * cfg.blockDur))
-          + cfg.speakerLead r + cfg.outBlockDur r
-          + ((p.lookahead : ℕ) : ℝ) / cfg.rate + knobs.delayPad
-          - unifiedBaseTarget p (tgtLat w.1.1.1)))
+        unifiedPaddedExcess p.maxLat knobs.delayPad (unifiedBaseTarget p (tgtLat w.1.1.1))
+          ((now w.1.1.1 - unifiedOffsetFromSender cfg h (st w.1.1.1) (now w.1.1.1)
+            - (capRead w.1.1.1 - ((seq w.1.1.1 : ℝ) - (w.1.2 : ℝ)) * cfg.blockDur))
+            + cfg.speakerLead r + cfg.outBlockDur r + ((p.lookahead : ℕ) : ℝ) / cfg.rate)
           (unifiedNeededExcess cfg knobs.delayPad p (st w.1.1.1) r w.1.2) :=
-      (measurable_const.max
-        ((((((hnet.comp measurable_fst).add measurable_const).add measurable_const).add
-          measurable_const).add measurable_const).sub
-          (measurable_unifiedBaseTarget p (htgt.comp (hq1.comp measurable_fst))))).max
+      measurable_unifiedPaddedExcess p.maxLat knobs.delayPad
+        (measurable_unifiedBaseTarget p (htgt.comp (hq1.comp measurable_fst)))
+        (((((hnet.comp measurable_fst).add measurable_const).add measurable_const).add
+          measurable_const))
         (measurable_unifiedNeededExcess cfg knobs.delayPad p (hst.comp (hq1.comp measurable_fst)) r
           (measurable_snd.comp measurable_fst))
     exact measurable_function_update measurable_snd measurable_const
@@ -5475,9 +5485,10 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (knobs : Un
               let capReadS := capRead x - ((seq x : ℝ) - (s : ℝ)) * cfg.blockDur
               let netDelay := now x - unifiedOffsetFromSender cfg h (st x) (now x) - capReadS
               (cfg.speakersOn h).foldl (fun acc2 r =>
-                let rawD := netDelay + cfg.speakerLead r + cfg.outBlockDur r
-                  + ((p.lookahead : ℕ) : ℝ) / cfg.rate + knobs.delayPad
-                let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
+                let rawDNoPad := netDelay + cfg.speakerLead r + cfg.outBlockDur r
+                  + ((p.lookahead : ℕ) : ℝ) / cfg.rate
+                let excD := unifiedPaddedExcess p.maxLat knobs.delayPad
+                  (unifiedBaseTarget p (tgtLat x)) rawDNoPad
                   (unifiedNeededExcess cfg knobs.delayPad p (st x) r s)
                 Function.update acc2 r
                   (recordRecoveredUnified knobs.latGrid p.maxLat (acc2 r) excD)) acc)
@@ -5583,9 +5594,10 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (knobs : Un
                     let capReadS := capRead x - ((seq x : ℝ) - (s : ℝ)) * cfg.blockDur
                     let netDelay := now x - unifiedOffsetFromSender cfg h (st x) (now x) - capReadS
                     (cfg.speakersOn h).foldl (fun acc2 r =>
-                      let rawD := netDelay + cfg.speakerLead r + cfg.outBlockDur r
-                        + ((p.lookahead : ℕ) : ℝ) / cfg.rate + knobs.delayPad
-                      let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
+                      let rawDNoPad := netDelay + cfg.speakerLead r + cfg.outBlockDur r
+                        + ((p.lookahead : ℕ) : ℝ) / cfg.rate
+                      let excD := unifiedPaddedExcess p.maxLat knobs.delayPad
+                        (unifiedBaseTarget p (tgtLat x)) rawDNoPad
                         (unifiedNeededExcess cfg knobs.delayPad p (st x) r s)
                       Function.update acc2 r
                         (recordRecoveredUnified knobs.latGrid p.maxLat (acc2 r) excD)) acc)
@@ -5622,9 +5634,10 @@ theorem measurable_unifiedReceiveAudio (cfg : UnifiedConfig H R ℝ) (knobs : Un
                     let capReadS := capRead x - ((seq x : ℝ) - (s : ℝ)) * cfg.blockDur
                     let netDelay := now x - unifiedOffsetFromSender cfg h (st x) (now x) - capReadS
                     (cfg.speakersOn h).foldl (fun acc2 r =>
-                      let rawD := netDelay + cfg.speakerLead r + cfg.outBlockDur r
-                        + ((p.lookahead : ℕ) : ℝ) / cfg.rate + knobs.delayPad
-                      let excD := max (max 0 (rawD - unifiedBaseTarget p (tgtLat x)))
+                      let rawDNoPad := netDelay + cfg.speakerLead r + cfg.outBlockDur r
+                        + ((p.lookahead : ℕ) : ℝ) / cfg.rate
+                      let excD := unifiedPaddedExcess p.maxLat knobs.delayPad
+                        (unifiedBaseTarget p (tgtLat x)) rawDNoPad
                         (unifiedNeededExcess cfg knobs.delayPad p (st x) r s)
                       Function.update acc2 r
                         (recordRecoveredUnified knobs.latGrid p.maxLat (acc2 r) excD)) acc)
