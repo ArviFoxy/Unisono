@@ -784,9 +784,8 @@ def unifiedOffsetFromSender (cfg : UnifiedConfig H R K) (h : H) (st : UnifiedSta
   else match st.sync with
     | none => 0
     | some info =>
-        let base := info.off + info.slope * (t - info.off - info.refTime)
-        let denom := 1 + info.slope
-        if denom = 0 then base else info.off + info.slope * (t - info.off - info.refTime) / denom
+        let s := max (-(2 * maxRelSkew)) (min (2 * maxRelSkew) info.slope)
+        info.off + s * (t - info.off - info.refTime) / (1 + s)
 
 def unifiedNeededExcess (cfg : UnifiedConfig H R K) (delayPad : K) (p : ProtocolParams K)
     (st : UnifiedState H R K) (r : Fin R) (s : ℕ) : K :=

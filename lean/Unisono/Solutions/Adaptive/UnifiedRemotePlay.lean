@@ -576,7 +576,7 @@ theorem unifiedOffsetFromSender_err_le [DecidableEq H] (dep : Deployment H R)
       - ((unifiedWorld dep p).clock dep.sender).read t_ref)| ≤ ε_off)
     (hslp : |info.slope - (PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) h t_ref
       - PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) dep.sender t_ref)| ≤ ε_slp)
-    (hslp_bd : |info.slope| ≤ 1 / 2)
+    (_hslp_bd : |info.slope| ≤ 1 / 2)
     (hspk : |outRead - ((unifiedWorld dep p).clock h).read t_out| ≤ ε_spk) :
     let w := unifiedWorld dep p; let θ := extractHyper p.1; let dt := |t_out - t_ref|
     |unifiedOffsetFromSender (UnifiedConfig.ofDeployment dep) h st outRead
@@ -586,15 +586,37 @@ theorem unifiedOffsetFromSender_err_le [DecidableEq H] (dep : Deployment H R)
               + (hostWanderLip θ dep.sender + hostWanderLip θ h) * dt ^ 2)) := by
   intro w θ dt
   set ω := extractDyn p.2; set cs := (w.clock dep.sender).read; set ch := (w.clock h).read
-  set s := info.slope
+  set s := max (-(2 * maxRelSkew)) (min (2 * maxRelSkew) info.slope)
   set δ := PathSample.hostLogRateAt θ ω h t_ref - PathSample.hostLogRateAt θ ω dep.sender t_ref
-  have hden_ge : (1 / 2 : ℝ) ≤ 1 + s := by linarith [(abs_le.mp hslp_bd).1]
+  have hs_abs : |s| ≤ 2 * maxRelSkew := by
+    rw [abs_le]; constructor
+    · exact le_max_left _ _
+    · exact max_le (by unfold maxRelSkew; norm_num) (min_le_left _ _)
+  have hs_half : |s| ≤ 1 / 2 := hs_abs.trans (by unfold maxRelSkew; norm_num)
+  have hδ_abs : |δ| ≤ 2 * maxRelSkew := by
+    have h1 := PathSample.abs_hostLogRateAt_le θ ω h t_ref
+    have h2 := PathSample.abs_hostLogRateAt_le θ ω dep.sender t_ref
+    have h3 : |δ| ≤ maxClockLogRate + maxClockLogRate := (abs_sub _ _).trans (add_le_add h1 h2)
+    unfold maxClockLogRate at h3; unfold maxRelSkew; linarith
+  have hs_sub : |s - δ| ≤ ε_slp := by
+    have hδb := abs_le.mp hδ_abs
+    have hcl : |s - δ| ≤ |info.slope - δ| := by
+      dsimp only [s]
+      by_cases hhi : 2 * maxRelSkew ≤ info.slope
+      · rw [min_eq_left hhi, max_eq_right (by unfold maxRelSkew; norm_num)]
+        rw [abs_of_nonneg (by linarith), abs_of_nonneg (by linarith)]; linarith
+      · rw [min_eq_right (le_of_not_ge hhi)]
+        by_cases hlo : info.slope ≤ -(2 * maxRelSkew)
+        · rw [max_eq_left hlo, abs_of_nonpos (by linarith), abs_of_nonpos (by linarith)]; linarith
+        · rw [max_eq_right (le_of_not_ge hlo)]
+    exact hcl.trans hslp
+  have hden_ge : (1 / 2 : ℝ) ≤ 1 + s := by linarith [(abs_le.mp hs_half).1]
   have hden_pos : 0 < 1 + s := by linarith
   have hEval : unifiedOffsetFromSender (UnifiedConfig.ofDeployment dep) h st outRead
       = info.off + s * (outRead - info.off - cs t_ref) / (1 + s) := by
     unfold unifiedOffsetFromSender
     simp only [show h ≠ (UnifiedConfig.ofDeployment dep).sender from hh, ↓reduceIte, hsync, href,
-      hden_pos.ne', cs, s]
+      cs, s]
   rw [hEval, show info.off + s * (outRead - info.off - cs t_ref) / (1 + s) - (ch t_out - cs t_out)
       = ((info.off - (ch t_ref - cs t_ref)) + s * (outRead - ch t_out)
           + (s - δ) * (cs t_out - cs t_ref)
@@ -636,9 +658,9 @@ theorem unifiedOffsetFromSender_err_le [DecidableEq H] (dep : Deployment H R)
   set num := (info.off - (ch t_ref - cs t_ref)) + s * (outRead - ch t_out)
     + (s - δ) * (cs t_out - cs t_ref) - ((ch t_out - ch t_ref) - (1 + δ) * (cs t_out - cs t_ref))
   have h4 : |s * (outRead - ch t_out)| ≤ (1 / 2) * ε_spk :=
-    (abs_mul ..).trans_le (mul_le_mul hslp_bd hspk (abs_nonneg _) (by norm_num))
+    (abs_mul ..).trans_le (mul_le_mul hs_half hspk (abs_nonneg _) (by norm_num))
   have h5 : |(s - δ) * (cs t_out - cs t_ref)| ≤ ε_slp * (Real.exp maxClockLogRate * dt) :=
-    (abs_mul ..).trans_le (mul_le_mul hslp hcs_bd (abs_nonneg _) (le_trans (abs_nonneg _) hslp))
+    (abs_mul ..).trans_le (mul_le_mul hs_sub hcs_bd (abs_nonneg _) (le_trans (abs_nonneg _) hs_sub))
   have hnum : |num| ≤ ε_off + (1 / 2) * ε_spk + ε_slp * (Real.exp maxClockLogRate * dt)
       + Real.exp maxClockLogRate * (2 * maxRelSkew ^ 2 * dt
           + (hostWanderLip θ dep.sender + hostWanderLip θ h) * dt ^ 2) := by

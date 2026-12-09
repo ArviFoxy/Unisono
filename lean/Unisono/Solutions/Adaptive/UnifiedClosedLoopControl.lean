@@ -1215,13 +1215,12 @@ theorem unifiedHostStateAt_sync_slope_abs_le [Fintype H] [DecidableEq H] (dep : 
                       (fun _ _ _ _ heq => by cases heq; exact ih.2 m hm_in)
   exact (hall n).1 h |>.2.2
 
-/-- Whenever `|e.devSlope| ≤ 1 / 1000` and `|info.slope| ≤ 1 / 4`, the clamped playout target
-`unifiedAskedTarget` advances by at most `2` capture frames per output sample. -/
+/-- Whenever `|e.devSlope| ≤ 1 / 1000`, the clamped playout target `unifiedAskedTarget` advances
+by at most `2` capture frames per output sample on arbitrary finite topologies. -/
 theorem unifiedAskedTarget_step_le [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (u : ℝ) (knobs : UnifiedKnobs ℝ) (h : H) (st : UnifiedState H R ℝ) (now : ℝ)
     (r : Fin R) (outs : List ℕ) (rep : ℝ)
-    (hsl_spk : ∀ e, st.lastSpkEst r = some e → |e.devSlope| ≤ 1 / 1000)
-    (hsl_sync : ∀ info, st.sync = some info → |info.slope| ≤ 1 / 4) (j : ℕ) :
+    (hsl_spk : ∀ e, st.lastSpkEst r = some e → |e.devSlope| ≤ 1 / 1000) (j : ℕ) :
     unifiedAskedTarget dep lookahead c u knobs h st now r outs rep (j + 1)
       - unifiedAskedTarget dep lookahead c u knobs h st now r outs rep j ≤ 2 := by
   set cfg := UnifiedConfig.ofDeployment dep
@@ -1313,15 +1312,16 @@ theorem unifiedAskedTarget_step_le [DecidableEq H] (dep : Deployment H R) (looka
         · cases hsy : st.sync with
           | none => linarith [hdout.1]
           | some info =>
-              have hsl := abs_le.mp (hsl_sync info hsy)
-              have hden_pos : 0 < 1 + info.slope := by linarith
+              set s := max (-(2 * maxRelSkew)) (min (2 * maxRelSkew) info.slope)
+              have hs_ge : -(2 * maxRelSkew) ≤ s := le_max_left _ _
+              have hden_ge : (3 / 4 : ℝ) ≤ 1 + s := by unfold maxRelSkew at hs_ge; linarith
+              have hden_pos : 0 < 1 + s := by linarith
               dsimp only
-              simp only [hden_pos.ne', ↓reduceIte]
-              have halg : (outRead (j + 1) - (info.off + info.slope * (outRead (j + 1) - info.off
-                    - info.refTime) / (1 + info.slope)))
-                  - (outRead j - (info.off + info.slope * (outRead j - info.off
-                    - info.refTime) / (1 + info.slope)))
-                  = (outRead (j + 1) - outRead j) / (1 + info.slope) := by
+              have halg : (outRead (j + 1) - (info.off + s * (outRead (j + 1) - info.off
+                    - info.refTime) / (1 + s)))
+                  - (outRead j - (info.off + s * (outRead j - info.off
+                    - info.refTime) / (1 + s)))
+                  = (outRead (j + 1) - outRead j) / (1 + s) := by
                 field_simp [hden_pos.ne']; ring
               rw [halg, div_le_iff₀ hden_pos]
               nlinarith [hdout.1]
@@ -1775,13 +1775,13 @@ theorem playBlock_interior_disc_card_le (p : ProtocolParams ℝ) (hu0 : 0 ≤ p.
   linarith
 
 /-- **Unconditional 4-per-block discontinuity bound for `unifiedSolution`:**
-for any deployment with `Fintype.card H ≤ 3`, `0 ≤ u < 1`, `0 < adaptTime`, and
+for any finite deployment, `0 ≤ u < 1`, `0 < adaptTime`, and
 `dep.devBlockSize (some (dep.device r)) ≤ dep.devBlockSize none`, every playback block `b` of
 speaker `r` has at most `4` discontinuities (`discontinuityAt (plays r) k = 1`) on EVERY outcome
 `p : UnifiedSpace H R`. -/
 theorem unifiedSolution_block_discontinuityAt_le [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hcard : Fintype.card H ≤ 3)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     (p : UnifiedSpace H R) (r : Fin R)
     (hBout_le : dep.devBlockSize (some (dep.device r)) ≤ dep.devBlockSize none) (b : ℕ) :
     let w := unifiedWorld dep p
@@ -2030,10 +2030,7 @@ theorem unifiedSolution_block_discontinuityAt_le [Fintype H] [DecidableEq H]
     unifiedAskedTarget_step_le dep lookahead c u knobs (w.host r) st now r blk
       ((w.speaker r).reported b)
       (fun e he => unifiedHostStateAt_lastSpkEst_slope_le dep lookahead c u knobs
-        w lookahead (w.host r) n r e he)
-      (fun info hi => (unifiedHostStateAt_sync_slope_abs_le dep lookahead c u knobs
-        w lookahead hcard (w.host r) n info hi).trans (by norm_num))
-      j
+        w lookahead (w.host r) n r e he) j
   have hM_le : max (1 + up.base.speedBound) (2 : ℝ) * (Bs : ℝ) ≤ (2 : ℕ) * (Bc : ℝ) := by
     have hsb : up.base.speedBound = u := rfl
     rw [hsb, max_eq_right (by linarith : 1 + u ≤ 2)]
@@ -2110,12 +2107,12 @@ theorem unifiedSolution_block_discontinuityAt_le [Fintype H] [DecidableEq H]
   omega
 
 /-- **Unconditional accrued discontinuity bound (`≤ 4 / B_min` per output sample):**
-on every outcome `p : UnifiedSpace H R` and every `T ≥ 0`, whenever `Fintype.card H ≤ 3` and every
-speaker has `B_min ≤ B_out r ≤ B_c` (`0 < B_min`), the accrued discontinuity count is at most
+on every outcome `p : UnifiedSpace H R` and every `T ≥ 0`, whenever every speaker has
+`B_min ≤ B_out r ≤ B_c` (`0 < B_min`), the accrued discontinuity count is at most
 `(4 / B_min) * accruedOutputs 1 T + 4`. -/
 theorem unifiedSolution_accruedOutputs_disc_le_per_block [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hcard : Fintype.card H ≤ 3)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     {B_min : ℕ} (hBmin_pos : 0 < B_min)
     (hBmin_le : ∀ r : Fin R, B_min ≤ dep.devBlockSize (some (dep.device r)))
     (hBout_le : ∀ r : Fin R, dep.devBlockSize (some (dep.device r)) ≤ dep.devBlockSize none)
@@ -2202,7 +2199,7 @@ theorem unifiedSolution_accruedOutputs_disc_le_per_block [Fintype H] [DecidableE
             _ ≤ ∑ _b ∈ Finset.range (K / Bs + 1), 4 :=
                 Finset.sum_le_sum fun b _ =>
                   unifiedSolution_block_discontinuityAt_le dep lookahead c hu0 hu1 hk
-                    hcard p r (hBout_le r) b
+                    p r (hBout_le r) b
             _ = 4 * (K / Bs + 1) := by simp [mul_comm]
         have hreal : ((∑ k ∈ Finset.range K, discontinuityAt (plays r) k : ℕ) : ℝ)
             ≤ (4 / (B_min : ℝ)) * (K : ℝ) + 4 := by
@@ -2306,12 +2303,12 @@ private theorem gOut_lintegral_nat_le (dep : Deployment H R) (N : ℕ) :
               ← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
 
 /-- **Unconditional long-run discontinuity bound (`unifiedSolution_disc_longRun_le_uncond`):**
-for `Fintype.card H ≤ 3`, `0 ≤ u < 1`, `0 < adaptTime`, and `B_min ≤ B_out r ≤ B_c`,
+for arbitrary finite `H`, `0 ≤ u < 1`, `0 < adaptTime`, and `B_min ≤ B_out r ≤ B_c`,
 the unconditional expected long-run discontinuity rate over `unifiedMeasure` is at most
-`(4 / B_min) * dep.rate * exp maxClockLogRate` (`≈ 800.4` on 48 kHz / 240-sample blocks). -/
+`(4 / B_min) * dep.rate * exp maxClockLogRate`. -/
 theorem unifiedSolution_disc_longRun_le_uncond [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hcard : Fintype.card H ≤ 3)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     {B_min : ℕ} (hBmin_pos : 0 < B_min)
     (hBmin_le : ∀ r : Fin R, B_min ≤ dep.devBlockSize (some (dep.device r)))
     (hBout_le : ∀ r : Fin R, dep.devBlockSize (some (dep.device r)) ≤ dep.devBlockSize none) :
@@ -2355,7 +2352,7 @@ theorem unifiedSolution_disc_longRun_le_uncond [Fintype H] [DecidableEq H]
             (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
           ≤ ENNReal.ofReal (4 / (B_min : ℝ)) * gOut T p.2 + 4 := fun p =>
       (unifiedSolution_accruedOutputs_disc_le_per_block dep lookahead c hu0 hu1 hk
-        hcard hBmin_pos hBmin_le hBout_le p hT).trans (by gcongr; exact hgOut_ge T hT p)
+        hBmin_pos hBmin_le hBout_le p hT).trans (by gcongr; exact hgOut_ge T hT p)
     calc _ ≤ ∫⁻ p : UnifiedSpace H R, (ENNReal.ofReal (4 / (B_min : ℝ)) * gOut T p.2 + 4)
               ∂unifiedMeasure := lintegral_mono hpt
       _ = ENNReal.ofReal (4 / (B_min : ℝ)) * (∫⁻ p : UnifiedSpace H R, gOut T p.2 ∂unifiedMeasure)
@@ -2393,10 +2390,11 @@ theorem unifiedSolution_disc_longRun_le_uncond [Fintype H] [DecidableEq H]
         rw [mul_add, ← mul_assoc, ENNReal.ofReal_mul h4B_nn, add_assoc]
 
 /-- **Unconditional long-run roughness bound (`unifiedSolution_roughness_longRun_le_uncond`):**
-independent of mute rate, using the unconditional `4 / B_min` block-discontinuity bound! -/
+for arbitrary finite `H`, independent of mute rate, using the unconditional `4 / B_min`
+block-discontinuity bound! -/
 theorem unifiedSolution_roughness_longRun_le_uncond [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs) (hcard : Fintype.card H ≤ 3)
+    {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
     {B_min : ℕ} (hBmin_pos : 0 < B_min)
     (hBmin_le : ∀ r : Fin R, B_min ≤ dep.devBlockSize (some (dep.device r)))
     (hBout_le : ∀ r : Fin R, dep.devBlockSize (some (dep.device r)) ≤ dep.devBlockSize none) :
@@ -2505,7 +2503,7 @@ theorem unifiedSolution_roughness_longRun_le_uncond [Fintype H] [DecidableEq H]
                           hx hy hz) 2
         · simp
       have hdisc := unifiedSolution_accruedOutputs_disc_le_per_block dep lookahead c hu0 hu1 hk
-        hcard hBmin_pos hBmin_le hBout_le p hT
+        hBmin_pos hBmin_le hBout_le p hT
       have h1 : ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate))
             * w.accruedOutputs (paceChangeSq plays) T
           ≤ ENNReal.ofReal c1 * gOut T p.2 := by

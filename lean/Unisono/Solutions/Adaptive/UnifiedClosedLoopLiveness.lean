@@ -442,15 +442,15 @@ theorem blindBlueSolve_slope_err_le_general (dep : Deployment H R) (p : Protocol
 omit [Fintype H] in
 /-- **Symbolic clock-offset extrapolation error (`unifiedOffsetFromSender_err_le_general`):**
 bounds `|unifiedOffsetFromSender cfg h st t - off_true|` for a remote host `h ≠ cfg.sender`
-holding `st.sync = some info` with `|info.slope| ≤ S_max < 1`, offset error
-`|info.off - off_ref| ≤ ε_off`, slope error `|info.slope - sl_ref| ≤ ε_sl`, reading error
-`|t - c_h| ≤ ε_read`, and clock-wander linearization
+holding `st.sync = some info`, with physical reference slope `|sl_ref| ≤ 2 * maxRelSkew`,
+offset error `|info.off - off_ref| ≤ ε_off`, slope error `|info.slope - sl_ref| ≤ ε_sl`,
+reading error `|t - c_h| ≤ ε_read`, and clock-wander linearization
 `|off_true - (off_ref + sl_ref * (c_s - info.refTime))| ≤ ε_w` (where `c_h - c_s = off_true`). -/
 theorem unifiedOffsetFromSender_err_le_general (cfg : UnifiedConfig H R ℝ) {h : H}
     (hh : h ≠ cfg.sender) (st : UnifiedState H R ℝ) {info : SyncInfo R ℝ}
     (hsync : st.sync = some info)
-    {t c_h c_s off_true off_ref sl_ref S_max ε_off ε_sl ε_read ε_w Δs : ℝ}
-    (hS0 : 0 ≤ S_max) (hS1 : S_max < 1) (hsl_le : |info.slope| ≤ S_max)
+    {t c_h c_s off_true off_ref sl_ref ε_off ε_sl ε_read ε_w Δs : ℝ}
+    (hsl_ref_bd : |sl_ref| ≤ 2 * maxRelSkew)
     (hrel : c_h - c_s = off_true)
     (hoff : |info.off - off_ref| ≤ ε_off)
     (hsl : |info.slope - sl_ref| ≤ ε_sl)
@@ -458,43 +458,59 @@ theorem unifiedOffsetFromSender_err_le_general (cfg : UnifiedConfig H R ℝ) {h 
     (hdt : |c_s - info.refTime| ≤ Δs)
     (hw : |off_true - (off_ref + sl_ref * (c_s - info.refTime))| ≤ ε_w) :
     |unifiedOffsetFromSender cfg h st t - off_true|
-      ≤ (1 / (1 - S_max)) * (ε_off + ε_w + S_max * ε_read + ε_sl * Δs) := by
+      ≤ (1 / (1 - 2 * maxRelSkew))
+          * (ε_off + ε_w + (2 * maxRelSkew) * ε_read + ε_sl * Δs) := by
   unfold unifiedOffsetFromSender
   rw [ite_eq_right hh, hsync]; dsimp only
-  have hden_pos : 0 < 1 + info.slope := by linarith [(abs_le.mp hsl_le).1]
-  have hden_ge : 1 - S_max ≤ 1 + info.slope := by linarith [(abs_le.mp hsl_le).1]
-  rw [ite_eq_right hden_pos.ne']
-  have hnum : (info.off + info.slope * (t - info.off - info.refTime) / (1 + info.slope)) - off_true
+  set s := max (-(2 * maxRelSkew)) (min (2 * maxRelSkew) info.slope)
+  have hs_le : |s| ≤ 2 * maxRelSkew := by
+    rw [abs_le]; exact ⟨le_max_left _ _, max_le (by unfold maxRelSkew; norm_num) (min_le_left _ _)⟩
+  have hS0 : (0 : ℝ) ≤ 2 * maxRelSkew := by unfold maxRelSkew; norm_num
+  have hden_ge : 1 - 2 * maxRelSkew ≤ 1 + s := by linarith [(abs_le.mp hs_le).1]
+  have hden_pos : 0 < 1 + s := by unfold maxRelSkew at hden_ge; linarith
+  have hs_sub : |s - sl_ref| ≤ ε_sl := by
+    have hrb := abs_le.mp hsl_ref_bd
+    have hcl : |s - sl_ref| ≤ |info.slope - sl_ref| := by
+      dsimp only [s]
+      by_cases hhi : 2 * maxRelSkew ≤ info.slope
+      · rw [min_eq_left hhi, max_eq_right (by unfold maxRelSkew; norm_num)]
+        rw [abs_of_nonneg (by linarith), abs_of_nonneg (by linarith)]; linarith
+      · rw [min_eq_right (le_of_not_ge hhi)]
+        by_cases hlo : info.slope ≤ -(2 * maxRelSkew)
+        · rw [max_eq_left hlo, abs_of_nonpos (by linarith), abs_of_nonpos (by linarith)]; linarith
+        · rw [max_eq_right (le_of_not_ge hlo)]
+    exact hcl.trans hsl
+  have hnum : (info.off + s * (t - info.off - info.refTime) / (1 + s)) - off_true
       = ((info.off - off_ref)
           - (off_true - (off_ref + sl_ref * (c_s - info.refTime)))
-          + info.slope * (t - c_h)
-          + (info.slope - sl_ref) * (c_s - info.refTime)) / (1 + info.slope) := by
+          + s * (t - c_h)
+          + (s - sl_ref) * (c_s - info.refTime)) / (1 + s) := by
     field_simp [hden_pos.ne']
     have : c_h = c_s + off_true := by linarith
     rw [this]; ring
   rw [hnum, abs_div, abs_of_pos hden_pos, one_div_mul_eq_div]
   have htri : |(info.off - off_ref)
         - (off_true - (off_ref + sl_ref * (c_s - info.refTime)))
-        + info.slope * (t - c_h)
-        + (info.slope - sl_ref) * (c_s - info.refTime)|
-      ≤ ε_off + ε_w + S_max * ε_read + ε_sl * Δs := by
+        + s * (t - c_h)
+        + (s - sl_ref) * (c_s - info.refTime)|
+      ≤ ε_off + ε_w + (2 * maxRelSkew) * ε_read + ε_sl * Δs := by
     have h1 := abs_add_le
       ((info.off - off_ref) - (off_true - (off_ref + sl_ref * (c_s - info.refTime)))
-        + info.slope * (t - c_h))
-      ((info.slope - sl_ref) * (c_s - info.refTime))
+        + s * (t - c_h))
+      ((s - sl_ref) * (c_s - info.refTime))
     have h2 := abs_add_le
       ((info.off - off_ref) - (off_true - (off_ref + sl_ref * (c_s - info.refTime))))
-      (info.slope * (t - c_h))
+      (s * (t - c_h))
     have h3 := abs_sub (info.off - off_ref) (off_true - (off_ref + sl_ref * (c_s - info.refTime)))
-    have h4 : |info.slope * (t - c_h)| ≤ S_max * ε_read := by
-      rw [abs_mul]; exact mul_le_mul hsl_le hread (abs_nonneg _) hS0
-    have h5 : |(info.slope - sl_ref) * (c_s - info.refTime)| ≤ ε_sl * Δs := by
-      rw [abs_mul]; exact mul_le_mul hsl hdt (abs_nonneg _) ((abs_nonneg _).trans hsl)
+    have h4 : |s * (t - c_h)| ≤ (2 * maxRelSkew) * ε_read := by
+      rw [abs_mul]; exact mul_le_mul hs_le hread (abs_nonneg _) hS0
+    have h5 : |(s - sl_ref) * (c_s - info.refTime)| ≤ ε_sl * Δs := by
+      rw [abs_mul]; exact mul_le_mul hs_sub hdt (abs_nonneg _) ((abs_nonneg _).trans hs_sub)
     linarith
-  have hnum_nn : 0 ≤ ε_off + ε_w + S_max * ε_read + ε_sl * Δs :=
+  have hnum_nn : 0 ≤ ε_off + ε_w + (2 * maxRelSkew) * ε_read + ε_sl * Δs :=
     (abs_nonneg _).trans htri
   exact (div_le_div_of_nonneg_right htri hden_pos.le).trans
-    (div_le_div_of_nonneg_left hnum_nn (by linarith) hden_ge)
+    (div_le_div_of_nonneg_left hnum_nn (by unfold maxRelSkew; norm_num) hden_ge)
 
 end ExactGraphBlueCutBound
 

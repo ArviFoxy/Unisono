@@ -4664,22 +4664,21 @@ private theorem measurable_unifiedOffsetFromSender (cfg : UnifiedConfig H R ℝ)
     rw [heq]; exact measurable_const
   · have heq : (fun x => unifiedOffsetFromSender cfg h (st x) (t x))
         = fun x => (st x).sync.elim (0 : ℝ) fun info =>
-            let base := info.off + info.slope * (t x - info.off - info.refTime)
-            let denom := 1 + info.slope
-            if denom = 0 then base
-            else info.off + info.slope * (t x - info.off - info.refTime) / denom := by
+            let s := max (-(2 * maxRelSkew)) (min (2 * maxRelSkew) info.slope)
+            info.off + s * (t x - info.off - info.refTime) / (1 + s) := by
       funext x; unfold unifiedOffsetFromSender; simp only [hh, ↓reduceIte]
       cases (st x).sync <;> rfl
     rw [heq]
     refine measurable_option_elim measurable_const ?_ (us_sync.comp hst)
     have hoff : Measurable fun q : β × SyncInfo R ℝ => q.2.off := si_off'.comp measurable_snd
-    have hsl : Measurable fun q : β × SyncInfo R ℝ => q.2.slope := si_slope'.comp measurable_snd
+    have hsl0 : Measurable fun q : β × SyncInfo R ℝ => q.2.slope := si_slope'.comp measurable_snd
+    have hsl : Measurable fun q : β × SyncInfo R ℝ =>
+        max (-(2 * maxRelSkew)) (min (2 * maxRelSkew) q.2.slope) :=
+      measurable_const.max (measurable_const.min hsl0)
     have href : Measurable fun q : β × SyncInfo R ℝ => q.2.refTime := si_ref'.comp measurable_snd
     have hdiff := ((ht.comp measurable_fst).sub hoff).sub href
     have hdenom := (measurable_const (a := (1 : ℝ))).add hsl
-    exact Measurable.ite (measurableSet_eq_fun hdenom measurable_const)
-      (hoff.add (hsl.mul hdiff))
-      (hoff.add ((hsl.mul hdiff).div hdenom))
+    exact hoff.add ((hsl.mul hdiff).div hdenom)
 
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_unifiedNeededExcess (cfg : UnifiedConfig H R ℝ) (delayPad : ℝ)
