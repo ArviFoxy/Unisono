@@ -1545,6 +1545,21 @@ private theorem unifiedCausalInv_states (dep : Deployment H R) (lookahead : ℕ+
               · simp only [hh, ↓reduceIte] at hcr ⊢
                 exact ih.capRef_good h' ref refRead tgtLat hcr
 
+/-- Public projection of `UnifiedCausalInv.capRef_good`: every populated `st.capRef` on host `h`
+at step `n` was received at some true time `t_rx` with `(w.clock h).read t_rx = st.capRefRx` and
+`t_rx - w.source.capture ref ≤ unifiedHostCapRefLagCap dep lookahead c u knobs h`. -/
+theorem unifiedHostStateAt_capRef_good (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (u : ℝ) {knobs : UnifiedKnobs ℝ} (hk : UnifiedKnobsValid knobs)
+    (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) (h : H) {ref : ℕ} {refRead tgtLat : ℝ}
+    (hcr : (unifiedHostStateAt dep lookahead c u knobs (unifiedWorld dep p) la h n).capRef
+      = some (ref, refRead, tgtLat)) :
+    ∃ t_rx : Time,
+      ((unifiedWorld dep p).clock h).read t_rx
+        = (unifiedHostStateAt dep lookahead c u knobs (unifiedWorld dep p) la h n).capRefRx
+      ∧ t_rx - (unifiedWorld dep p).source.capture ref
+          ≤ unifiedHostCapRefLagCap dep lookahead c u knobs h :=
+  (unifiedCausalInv_states dep lookahead c u hk p la n).capRef_good h ref refRead tgtLat hcr
+
 private theorem playSample_mem_guard (p : ProtocolParams ℝ) (guard : ℝ → Bool) (target : ℝ)
     (k : ℕ) (acc : Option (ℕ × ℝ) × (ℝ × ℝ) × List (ℕ × ℝ)) {j : ℕ} {x : ℝ}
     (hmem : (j, x) ∈ (playSample p guard target k acc).2.2) :
