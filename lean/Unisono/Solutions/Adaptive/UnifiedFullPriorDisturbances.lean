@@ -144,7 +144,7 @@ def fpNonCoxDelayMean : ℝ :=
   -- (6) `ownJitter + pktJitter` (storm-free: `jScale = 1`)
   + (18 / 100000) * 2 * Real.exp (1 + (8 / 5 : ℝ) ^ 2 / 2 + (7 / 20 : ℝ) ^ 2 / 2)
   -- (7) `macRetryDelay` (storm-free, p = 1/2 AM-GM, `E[backoff] ≤ (16/5) * p_mac`)
-  + (3 / 2500) * (16 / 5)
+  + (3 / 10000) * (16 / 5)
       * Real.exp ((-16 / 5 + 5 / 6) / 2 + (21 / 10 : ℝ) ^ 2 / 2
           + (1 / 4 : ℝ) ^ 2 / 2 + (7 / 20 : ℝ) ^ 2 / 2)
 

@@ -232,6 +232,7 @@ public import Unisono.Solutions.Adaptive.UnifiedClosedLoopPlayout
 public import Unisono.Solutions.Adaptive.UnifiedClosedLoopLiveness
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
+public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
 public import Unisono.Solutions.Adaptive.UnifiedRestarts
 public import Unisono.Solutions.Adaptive.UnifiedSliceProbs
 public import Unisono.Solutions.Adaptive.UnifiedSliceNoise
