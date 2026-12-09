@@ -228,6 +228,7 @@ public import Unisono.Solutions.Adaptive.UnifiedGapRunBridge
 public import Unisono.Solutions.Adaptive.UnifiedClosedLoopInvariants
 public import Unisono.Solutions.Adaptive.UnifiedClosedLoopRoom
 public import Unisono.Solutions.Adaptive.UnifiedClosedLoopControl
+public import Unisono.Solutions.Adaptive.UnifiedClosedLoopPlayout
 public import Unisono.Solutions.Adaptive.UnifiedRestarts
 public import Unisono.Solutions.Adaptive.UnifiedSliceProbs
 public import Unisono.Solutions.Adaptive.UnifiedSliceNoise
