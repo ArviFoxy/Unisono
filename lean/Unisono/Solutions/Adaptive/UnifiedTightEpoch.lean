@@ -2182,13 +2182,18 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
     let w := unifiedWorld dep p
     let cfg := AlgConfig.ofDeployment dep
     let tp := tightParamsOfDeployment dep lookahead c knobs
-    ∃ (e : TightEpoch R) (k b m b_c : ℕ) (x tgtLat : ℝ),
+    ∃ (e : TightEpoch R) (k0 k b m b_c : ℕ) (x tgtLat : ℝ),
       canonicalEpochAt dep lookahead c knobs w lookahead n = some e
       ∧ GoodEpoch dep lookahead c knobs p e
       ∧ 0 ≤ e.lv r ∧ e.lv r ≤ knobs.maxLat
+      ∧ Covers (σ.plays w lookahead r) k0 n
+      ∧ (∀ j < k0, ¬ Covers (σ.plays w lookahead r) j n)
+      ∧ (k = k0 ∨ k = k0 + 1)
+      ∧ |t - (w.speaker r).out k| ≤ Real.exp maxClockLogRate / dep.rate
       ∧ σ.plays w lookahead r k = some x
       ∧ k ∈ (w.speaker r).block b
       ∧ (σ.states w lookahead m).askedNext r = b
+      ∧ (w.speaker r).asked b < (w.speaker r).out k
       ∧ 0 ≤ x ∧ |(n : ℝ) - x| < 2
       ∧ b_c < (σ.states w lookahead m).handedNext
       ∧ let h := dep.host r
@@ -2204,12 +2209,13 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
         ∧ |((b_c * cfg.capBlock : ℕ) : ℝ) - x|
             ≤ (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) * dep.rate
         ∧ |(syncedOut - capTimeX) - e.lv r| ≤ knobs.lqrGateFrac * tp.syncErrGate
-        ∧ ∀ eSync eDevR eDevS : ℝ,
+        ∧ ∀ eSync eDevR eDevS eLqr : ℝ,
             |syncedOut - (w.clock dep.sender).read ((w.speaker r).out k)| ≤ eSync + eDevR →
             |capTimeX - (w.clock dep.sender).read (w.source.capture n)| ≤ eDevS →
+            |(syncedOut - capTimeX) - e.lv r| ≤ eLqr →
             |t - (w.source.capture n + e.lv r)|
               ≤ Real.exp maxClockLogRate
-                  * (eSync + eDevR + eDevS + knobs.lqrGateFrac * tp.syncErrGate
+                  * (eSync + eDevR + eDevS + eLqr
                     + (Real.exp maxClockLogRate - 1) * e.lv r)
                 + Real.exp maxClockLogRate / dep.rate := by
   intro σ w cfg tp
@@ -2375,14 +2381,20 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
             then levelListFn knobs.maxLat (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) m').prevLevels r
             else levelListFn knobs.maxLat (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) m').levels r)
           = e.lv r)
-        (ht_cl : |t - (w.speaker r).out k'| ≤ Real.exp maxClockLogRate / dep.rate),
-        ∃ (e' : TightEpoch R) (k b m b_c : ℕ) (x tgtLat : ℝ),
+        (ht_cl : |t - (w.speaker r).out k'| ≤ Real.exp maxClockLogRate / dep.rate)
+        (hk'_or : k' = k0 ∨ k' = k0 + 1),
+        ∃ (e' : TightEpoch R) (k0' k b m b_c : ℕ) (x tgtLat : ℝ),
           canonicalEpochAt dep lookahead c knobs w lookahead n = some e'
           ∧ GoodEpoch dep lookahead c knobs p e'
           ∧ 0 ≤ e'.lv r ∧ e'.lv r ≤ knobs.maxLat
+          ∧ Covers (σ.plays w lookahead r) k0' n
+          ∧ (∀ j < k0', ¬ Covers (σ.plays w lookahead r) j n)
+          ∧ (k = k0' ∨ k = k0' + 1)
+          ∧ |t - (w.speaker r).out k| ≤ Real.exp maxClockLogRate / dep.rate
           ∧ σ.plays w lookahead r k = some x
           ∧ k ∈ (w.speaker r).block b
           ∧ (σ.states w lookahead m).askedNext r = b
+          ∧ (w.speaker r).asked b < (w.speaker r).out k
           ∧ 0 ≤ x ∧ |(n : ℝ) - x| < 2
           ∧ b_c < (σ.states w lookahead m).handedNext
           ∧ let h := dep.host r
@@ -2398,15 +2410,19 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
             ∧ |((b_c * cfg.capBlock : ℕ) : ℝ) - x|
                 ≤ (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) * dep.rate
             ∧ |(syncedOut - capTimeX) - e'.lv r| ≤ knobs.lqrGateFrac * tp.syncErrGate
-            ∧ ∀ eSync eDevR eDevS : ℝ,
+            ∧ ∀ eSync eDevR eDevS eLqr : ℝ,
                 |syncedOut - (w.clock dep.sender).read ((w.speaker r).out k)| ≤ eSync + eDevR →
                 |capTimeX - (w.clock dep.sender).read (w.source.capture n)| ≤ eDevS →
+                |(syncedOut - capTimeX) - e'.lv r| ≤ eLqr →
                 |t - (w.source.capture n + e'.lv r)|
                   ≤ Real.exp maxClockLogRate
-                      * (eSync + eDevR + eDevS + knobs.lqrGateFrac * tp.syncErrGate
+                      * (eSync + eDevR + eDevS + eLqr
                         + (Real.exp maxClockLogRate - 1) * e'.lv r)
                     + Real.exp maxClockLogRate / dep.rate := by
-      intro k' b' m' ref' x' refRead' tgt' hpk' hk'_blk hnext' hx'_nn hdist' hcr' hfr' hgd' hlvl' ht_cl
+      intro k' b' m' ref' x' refRead' tgt' hpk' hk'_blk hnext' hx'_nn hdist' hcr' hfr' hgd' hlvl' ht_cl hk'_or
+      have halt' : (w.speaker r).asked b' < (w.speaker r).out k' :=
+        (σ.toUncoded lookahead).asked_lt_out_of_plays w lookahead hk'_blk
+          (by rw [σ.toUncoded_plays_eq]; exact hpk')
       obtain ⟨bc, hbc_lt, href_eq, hread_eq⟩ :=
         (tightEpochInv_run dep lookahead c hk p lookahead hR m').capRef_exact (dep.host r)
           ref' refRead' tgt' hcr'
@@ -2440,12 +2456,14 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
               (AlgScalar.ofNat (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) m').switchFrame)
               = false := decide_eq_false hlt'
           rw [ite_eq_right hlt']; simp only [hd', Bool.false_eq_true, ↓reduceIte] at hlqr_raw; exact hlqr_raw
-      refine ⟨e, k', b', m', bc, x', tgt', hcan_n, hgood_e, helv_bounds.1, helv_bounds.2,
-        hpk', hk'_blk, hnext', hx'_nn, hdist', hbc_lt, hcr', hfr', hdepth, hlqr, fun eSync eDevR eDevS hsy hcp => ?_⟩
+      refine ⟨e, k0, k', b', m', bc, x', tgt', hcan_n, hgood_e, helv_bounds.1, helv_bounds.2,
+        Nat.find_spec hcov, fun j hj => Nat.find_min hcov hj, hk'_or, ht_cl,
+        hpk', hk'_blk, hnext', halt', hx'_nn, hdist', hbc_lt, hcr', hfr', hdepth, hlqr,
+        fun eSync eDevR eDevS eLqr hsy hcp hlq => ?_⟩
       have hend := synced_endpoint_sub_capture_le (κ := maxClockLogRate) (by unfold maxClockLogRate; norm_num)
         (fun a b hab => (unifiedWorld_clock_sub_bounds dep p dep.sender hab).1)
         (fun a b hab => (unifiedWorld_clock_sub_bounds dep p dep.sender hab).2)
-        hsy hcp hlqr
+        hsy hcp hlq
       rw [abs_of_nonneg helv_bounds.1] at hend
       have htri : |t - (w.source.capture n + e.lv r)|
           ≤ |(w.speaker r).out k' - (w.source.capture n + e.lv r)| + |t - (w.speaker r).out k'| := by
@@ -2462,7 +2480,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
         rw [hcan_x] at h1; injection h1
       subst hex_e
       exact hpack hxk0 hk0_blk hnext0 hx0_nn (by rw [abs_lt]; constructor <;> linarith)
-        hcr0 hfresh0 hguard0 hlvl_x ht_close_k0
+        hcr0 hfresh0 hguard0 hlvl_x ht_close_k0 (Or.inl rfl)
     · have hey_e : ey = e := by
         have h1 : canonicalEpochAt dep lookahead c knobs w lookahead ⌊y0⌋₊ = some e := by
           rw [canonicalEpochAt_eq_of_step dep lookahead c hk p lookahead hR hhistM_ne hfly_ltM]
@@ -2470,7 +2488,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
         rw [hcan_y] at h1; injection h1
       subst hey_e
       exact hpack hyk0 hk1_blk hnext1 hy0_nn (by rw [abs_lt]; constructor <;> linarith)
-        hcr1 hfresh1 hguard1 hlvl_y ht_close_k1
+        hcr1 hfresh1 hguard1 hlvl_y ht_close_k1 (Or.inr rfl)
   · rw [dite_eq_right hcov] at hpt; cases hpt
 
 end CanonicalLevelAndPlayTimeDecomp
