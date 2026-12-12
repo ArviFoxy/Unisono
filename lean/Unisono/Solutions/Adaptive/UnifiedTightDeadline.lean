@@ -146,7 +146,7 @@ private theorem stepReceived_ticking_eq (cfg : AlgConfig H R ℝ) (p : DerivedPa
       simp only [stepReceived]
       by_cases hh : h = cfg.sender
       · simp only [hh, ↓reduceIte]
-        cases (updatePeerSync p.knobs now t1 t2 t3 stamp
+        cases (updatePeerSync p.knobs p.syncSlopeCap now t1 t2 t3 stamp
           (assocGet st.peerSync origin PeerSyncState.empty)).2 <;> rfl
       · simp only [hh, ↓reduceIte]; split_ifs <;> rfl
   | sync info => simp only [stepReceived, applySync]; split_ifs <;> rfl
@@ -899,9 +899,9 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
               ∃ t1 t3 t4 info, st.pongFence = some (t1, t3, t4)
                 ∧ st.sync = some info
                 ∧ t4 ≤ now
-                ∧ now - t4 ≤ p.knobs.syncWin
+                ∧ now - t4 ≤ p.fenceAge
                 ∧ t3 - refRead ≤ p.knobs.maxLat + p.knobs.syncWin
-                ∧ |t3 - info.refTime| ≤ 2 * p.knobs.syncWin)
+                ∧ |t3 - info.refTime| ≤ p.fenceAge)
           ∧ stepAskedGuard cfg p h st r orig1 ref refRead k x = true := by
   intro orig1
   unfold stepAsked at hmem
@@ -990,10 +990,10 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                   by_cases hfen :
                       (if h = cfg.sender then true
                         else AlgScalar.le t4 now
-                          && AlgScalar.le (sSub now t4) p.knobs.syncWin
+                          && AlgScalar.le (sSub now t4) p.fenceAge
                           && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin)
-                          && AlgScalar.le (sSub t3 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
-                          && AlgScalar.le (sSub info.refTime t3) (sMul (sQ 2 1) p.knobs.syncWin))
+                          && AlgScalar.le (sSub t3 info.refTime) p.fenceAge
+                          && AlgScalar.le (sSub info.refTime t3) p.fenceAge)
                         = true
                   · simp only [hfen, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hmem
                     refine ⟨rfl, ref, refRead, tgtLat, rfl, ?_, ?_⟩
@@ -1002,11 +1002,8 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                       obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := hfen
                       refine ⟨t1, t3, t4, info, rfl, rfl, of_decide_eq_true h1,
                         of_decide_eq_true h2, of_decide_eq_true h3, ?_⟩
-                      have h4' : t3 - info.refTime ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * p.knobs.syncWin :=
-                        of_decide_eq_true h4
-                      have h5' : info.refTime - t3 ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * p.knobs.syncWin :=
-                        of_decide_eq_true h5
-                      norm_num at h4' h5'
+                      have h4' : t3 - info.refTime ≤ p.fenceAge := of_decide_eq_true h4
+                      have h5' : info.refTime - t3 ≤ p.fenceAge := of_decide_eq_true h5
                       rw [abs_le]; constructor <;> linarith
                     · let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
                       let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
@@ -1036,10 +1033,10 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                         outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem'
                   · have hff : (if h = cfg.sender then true
                         else AlgScalar.le t4 now
-                          && AlgScalar.le (sSub now t4) p.knobs.syncWin
+                          && AlgScalar.le (sSub now t4) p.fenceAge
                           && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin)
-                          && AlgScalar.le (sSub t3 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
-                          && AlgScalar.le (sSub info.refTime t3) (sMul (sQ 2 1) p.knobs.syncWin))
+                          && AlgScalar.le (sSub t3 info.refTime) p.fenceAge
+                          && AlgScalar.le (sSub info.refTime t3) p.fenceAge)
                         = false := Bool.eq_false_iff.mpr hfen
                     simp [hff] at hmem
 
@@ -1071,9 +1068,9 @@ theorem unifiedTightSolution_plays_guard (dep : Deployment H R) (lookahead : ℕ
                 ∃ t1 t3 t4 info, st.pongFence = some (t1, t3, t4)
                   ∧ st.sync = some info
                   ∧ t4 ≤ now
-                  ∧ now - t4 ≤ knobs.syncWin
+                  ∧ now - t4 ≤ tp.fenceAge
                   ∧ t3 - refRead ≤ knobs.maxLat + knobs.syncWin
-                  ∧ |t3 - info.refTime| ≤ 2 * knobs.syncWin)
+                  ∧ |t3 - info.refTime| ≤ tp.fenceAge)
             ∧ stepAskedGuard cfg tp h st r orig1 ref refRead k x = true := by
   intro σ cfg tp
   obtain ⟨b, n, hk, hnext, he, hplay⟩ :=

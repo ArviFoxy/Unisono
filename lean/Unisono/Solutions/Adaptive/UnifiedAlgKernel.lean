@@ -172,6 +172,9 @@ structure DerivedParams (K : Type) where
   grace : Nat
   lqrGain : K
   syncErrGate : K
+  fenceAge : K
+  pongRttCap : K
+  syncSlopeCap : K
 
 /-- Message traffic lanes with disjoint per-second budgets summing to `(cfg.messages, cfg.frames)`.
 -/
@@ -366,12 +369,29 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
       sMin knobs.maxLat
         (sMul (sQ 1 2) (AlgScalar.sqrt (sDiv (sMul w.missed cfg.rate) posW)))
     else knobs.maxLat
+  -- Tight derived fence age and pong RTT cap (100% derived from `TightKnobs`, zero magic constants!):
+  let fenceAge : K := sMin knobs.syncWin
+    (sAdd (sMul (sQ 2 1) knobs.syncUpdatePeriod) (sMul (sQ 2 1) knobs.maxLat))
+  let pongRttCap : K := sMin (sMul knobs.syncWin physRateBoundK)
+    (sMul (sMul (sQ 2 1) knobs.maxLat) physRateBoundK)
+  -- Exact sync-slope cap derived from `syncErrGate` and worst-case slope lever arm across
+  -- `GoodEdgeEst` `(3/2)*syncWin`, `syncInfoFor` `fenceAge`, and
+  -- `tightSyncAgeCap = exp(2κ) * (maxLead + maxOutDur + fenceAge + pongRttCap) + fenceAge`:
+  -- guarantees `|s| * totalSlopeArm ≤ syncErrGate / 4` deterministically for ALL `c.sync ∈ (0, ∞)`!
+  let maxLead := (List.finRange R).foldl (fun acc r => sMax acc (cfg.speakerLead r)) s0
+  let maxOutDur := (List.finRange R).foldl (fun acc r => sMax acc (cfg.outBlockDur r)) s0
+  let syncAgeCap := sAdd
+    (sAdd (sMul (sQ 3 2) knobs.syncWin) (sMul (sQ 2 1) fenceAge))
+    (sMul (sExp (sMul (sQ 2 1) maxClockLogRateK))
+      (sAdd (sAdd maxLead maxOutDur) (sAdd fenceAge pongRttCap)))
+  let syncSlopeCap := sMin maxRelSkewK (sDiv syncErrGate (sMul (sQ 4 1) syncAgeCap))
   { lookahead := max 1 lookahead
     weights := w, knobs
     pingMsgs, pongMsgs, syncMsgs, fbMsgs
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
-    fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain, syncErrGate }
+    fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain, syncErrGate
+    fenceAge, pongRttCap, syncSlopeCap }
 
 /-- The six lane budgets sum identically to `(cfg.messages, cfg.frames)`. -/
 theorem deriveParams_lanes (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
@@ -385,6 +405,10 @@ theorem deriveParams_lanes (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWe
 /-- Clamp relative clock slope to physical limit `[-maxRelSkewK, +maxRelSkewK]`. -/
 def clampSkewK (s : K) : K :=
   sMax (sNeg maxRelSkewK) (sMin maxRelSkewK s)
+
+/-- Symmetric clamp `[-cap, +cap]` (used with `p.syncSlopeCap ≤ maxRelSkewK`). -/
+def clampSymK (cap s : K) : K :=
+  sMax (sNeg cap) (sMin cap s)
 
 /-- Flat `O(|map|)` lookup on a bounded association list (zero closure chains!). -/
 def assocGet {α β : Type} [DecidableEq α] (m : List (α × β)) (k : α) (default : β) : β :=
@@ -478,7 +502,7 @@ def PeerSyncState.empty : PeerSyncState K :=
 exchange `(t1, t2, t3, t4)` and compute the continuous `(offNow, slope, now, minRtt)` estimate.
 Using completed half-windows `(prev2, prev1)` eliminates 1-probe rotation noise while bounding
 probe age deterministically by `(3/2) * syncWin` and probe RTT by `2 * maxLat`. -/
-def updatePeerSync (kn : TightKnobs K) (now t1 t2 t3 t4 : K)
+def updatePeerSync (kn : TightKnobs K) (slopeCap now t1 t2 t3 t4 : K)
     (ps : PeerSyncState K) : PeerSyncState K × Option (AlgEdgeEst K) :=
   let replyLag := sSub t3 t2
   let fwd := sSub t2 t1
@@ -522,7 +546,7 @@ def updatePeerSync (kn : TightKnobs K) (now t1 t2 t3 t4 : K)
         let dt := sSub tCur tPrev
         let minSpan := sMul (sQ 1 4) kn.syncWin
         if AlgScalar.le minSpan dt then
-          clampSkewK (sDiv (sSub offCur offPrev) dt)
+          clampSymK slopeCap (sDiv (sSub offCur offPrev) dt)
         else s0
       else s0
     let offNow := sAdd offCur (sMul slope (sSub now tCur))
@@ -788,17 +812,8 @@ def evalBayesErmScore [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams
     (List.range (gN + 1)).foldl (fun best m =>
       sMin best (evalAt (gridPoint gN kn.maxLat m))) (evalAt (gridPoint gN kn.maxLat 0))
 
-/-- **Hysteresis-stabilized coupled 6-weight level selector (`chooseLevelsHyst`):**
-starts from `L_new := chooseBayesErm ...` and compares `evalBayesErmScore L_old` vs
-`evalBayesErmScore L_new` against the exact zero-magic-constant slew-vs-jump threshold
-`R * w.missed * rate * u` (derived from `ΔJ * (ΔL / u) = w.missed * rate * ΔL`):
-1. On startup (`prevLevels.isEmpty`), when `max_r |L_new r - L_old r| ≤ p.syncErrGate`, or when
-   `scoreOld - scoreNew > R * w.missed * rate * u`: adopt `L_new` directly.
-2. Otherwise: smoothly step `L_old` toward `L_new` onto the quadratic grid by at most
-   `min p.syncErrGate ((u / 2) * ermRoundDur)` (when doing so does not raise `evalBayesErmScore`,
-   else keep `L_old`), guaranteeing zero mutes on small ERM fluctuations, exact grid membership
-   for all outputs, and `evalBayesErmScore L_chosen ≤ evalBayesErmScore L_new + R * w.missed * rate * u`. -/
-def chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+/-- Unfloored hysteresis step used internally by `chooseLevelsHyst`. -/
+def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : Fin R → K :=
   let Lnew := chooseBayesErm cfg p edges tgtLat winStats
@@ -834,6 +849,36 @@ def chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams 
           else Lnew r
         let scoreStep := evalBayesErmScore cfg p probTab tgtLat Lstep
         if AlgScalar.le scoreStep scoreOld then Lstep else Lold
+
+/-- Exact cost-vs-skip break-even predicate for discontinuous downward latency reductions:
+true iff holding `1 s` of excess latency for an ERM window costs at least skipping `1 s` of audio. -/
+def allowDownwardJump (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
+  let kn := p.knobs
+  let w := p.weights
+  let ermWinDur := sMul (AlgScalar.ofNat (max 1 kn.ermWindow)) kn.ermRoundDur
+  AlgScalar.le (sMul w.missed cfg.rate)
+    (sMul (sAdd w.latency (sMul (sQ 2 1) (sMul w.tracking kn.maxLat))) ermWinDur)
+
+/-- **Hysteresis-stabilized coupled 6-weight level selector (`chooseLevelsHyst`):**
+starts from `Lraw := chooseLevelsHystRaw ...` and, when `¬ allowDownwardJump cfg p`, floors
+downward reductions smoothly at `oldMax - maxStep` (1-Lipschitz on cross-speaker sync, monotone on
+`pComb`, zero magic constants). -/
+def chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : Fin R → K :=
+  let Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
+  if prevLevels.isEmpty || allowDownwardJump cfg p then Lraw
+  else
+    let kn := p.knobs
+    let gN := max 1 kn.latGrid
+    let Lold : Fin R → K := fun r =>
+      gridPoint gN kn.maxLat
+        (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
+    let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
+    let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
+    let oldMax := (List.finRange R).foldl (fun acc r => sMax acc (Lold r)) s0
+    let downFloor := gridPoint gN kn.maxLat (min gN (gridBucket gN kn.maxLat (sSub oldMax maxStep)))
+    fun r => sMax (Lraw r) downFloor
 
 /-- Memoized list-returning implementation of `chooseBayesErm`: computes `probList` and `LmStar`
 once (avoiding `Fin R → K` closure eta-expansion recomputation), provably identical to
@@ -893,9 +938,8 @@ def evalBayesErmScoreList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPa
     (List.range (gN + 1)).foldl (fun best m =>
       sMin best (evalAt (gridPoint gN kn.maxLat m))) (evalAt (gridPoint gN kn.maxLat 0))
 
-/-- Memoized list-returning implementation of `chooseLevelsHyst`: computes `probList`, `LnewList`,
-`LoldList`, and `LstepList` once per call, provably identical to `chooseLevelsHyst`. -/
-def chooseLevelsHystList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+/-- Memoized list-returning implementation of `chooseLevelsHystRaw`. -/
+def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : List K :=
   let probList : List (List K) :=
@@ -933,6 +977,25 @@ def chooseLevelsHystList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPar
           else lnew
         let scoreStep := evalBayesErmScoreList cfg p probList tgtLat LstepList
         if AlgScalar.le scoreStep scoreOld then LstepList else LoldList
+
+/-- Memoized list-returning implementation of `chooseLevelsHyst`: computes `probList`, `LnewList`,
+`LoldList`, and `LstepList` once per call, provably identical to `chooseLevelsHyst`. -/
+def chooseLevelsHystList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : List K :=
+  let LrawList := chooseLevelsHystRawList cfg p edges tgtLat winStats prevLevels
+  if prevLevels.isEmpty || allowDownwardJump cfg p then LrawList
+  else
+    let kn := p.knobs
+    let gN := max 1 kn.latGrid
+    let LoldList : List K := (List.finRange R).map fun r =>
+      gridPoint gN kn.maxLat
+        (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
+    let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
+    let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
+    let oldMax := (List.finRange R).foldl (fun acc r => sMax acc (LoldList.getD r.val s0)) s0
+    let downFloor := gridPoint gN kn.maxLat (min gN (gridBucket gN kn.maxLat (sSub oldMax maxStep)))
+    (List.finRange R).map fun r => sMax (LrawList.getD r.val s0) downFloor
 
 theorem finRange_map_getD {R : Nat} {α : Type} (f : Fin R → α) (d : α) (r : Fin R) :
     ((List.finRange R).map f).getD r.val d = f r := by
@@ -993,18 +1056,12 @@ theorem evalBayesErmScoreList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : De
     simp only [finRange_map_getD]
   simp only [hEval]
 
-theorem chooseLevelsHystList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+theorem chooseLevelsHystRawList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) (r : Fin R) :
-    (chooseLevelsHystList cfg p edges tgtLat winStats prevLevels).getD r.val s0
-      = chooseLevelsHyst cfg p edges tgtLat winStats prevLevels r := by
-  unfold chooseLevelsHystList chooseLevelsHyst
-  have hNew : ∀ r' : Fin R,
-      (chooseBayesErmList cfg p
-        ((List.finRange R).map fun q => speakerCombMissProb cfg p edges tgtLat q (winStats q))
-        tgtLat).getD r'.val s0
-      = chooseBayesErm cfg p edges tgtLat winStats r' :=
-    fun r' => chooseBayesErmList_getD_eq cfg p edges tgtLat winStats r'
+    (chooseLevelsHystRawList cfg p edges tgtLat winStats prevLevels).getD r.val s0
+      = chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels r := by
+  unfold chooseLevelsHystRawList chooseLevelsHystRaw
   have hNewList :
       chooseBayesErmList cfg p
         ((List.finRange R).map fun q => speakerCombMissProb cfg p edges tgtLat q (winStats q))
@@ -1026,6 +1083,18 @@ theorem chooseLevelsHystList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p 
     · split
       · exact finRange_map_getD _ s0 r
       · split <;> exact finRange_map_getD _ s0 r
+
+theorem chooseLevelsHystList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) (r : Fin R) :
+    (chooseLevelsHystList cfg p edges tgtLat winStats prevLevels).getD r.val s0
+      = chooseLevelsHyst cfg p edges tgtLat winStats prevLevels r := by
+  unfold chooseLevelsHystList chooseLevelsHyst
+  dsimp only
+  split
+  · exact chooseLevelsHystRawList_getD_eq cfg p edges tgtLat winStats prevLevels r
+  · rw [finRange_map_getD]
+    simp only [finRange_map_getD, chooseLevelsHystRawList_getD_eq]
 
 /-! ### Component 4: Speed-bounded LQR playout regulator with synced-clock hard deadline -/
 
@@ -1111,10 +1180,11 @@ def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
     else (List.finRange R).map fun r => (r, assocGet st.levels r s0)
   match lookupEdge st.edges dst with
   | some e =>
-      let fresh := AlgScalar.le (sSub now e.refTime) p.knobs.syncWin
+      let fresh := AlgScalar.le (sSub now e.refTime) p.fenceAge
         && AlgScalar.le e.minRtt (sMul (sQ 2 1) p.syncErrGate)
-      let offNow := sAdd e.off (sMul (clampSkewK e.slope) (sSub now e.refTime))
-      ⟨offNow, clampSkewK e.slope, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh⟩
+      let sl := clampSymK p.syncSlopeCap e.slope
+      let offNow := sAdd e.off (sMul sl (sSub now e.refTime))
+      ⟨offNow, sl, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh⟩
   | none =>
       ⟨s0, s0, now, prevLvls, lvls, st.switchFrame, st.epochId, false⟩
 
@@ -1250,10 +1320,10 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
     else match st.pongFence, st.capRef, st.sync with
       | some (_, t3, t4), some (_, refRead, _), some info =>
           AlgScalar.le t4 now
-            && AlgScalar.le (sSub now t4) kn.syncWin
+            && AlgScalar.le (sSub now t4) p.fenceAge
             && AlgScalar.le (sSub t3 refRead) (sAdd kn.maxLat kn.syncWin)
-            && AlgScalar.le (sSub t3 info.refTime) (sMul (sQ 2 1) kn.syncWin)
-            && AlgScalar.le (sSub info.refTime t3) (sMul (sQ 2 1) kn.syncWin)
+            && AlgScalar.le (sSub t3 info.refTime) p.fenceAge
+            && AlgScalar.le (sSub info.refTime t3) p.fenceAge
       | _, _, _ => false
   let initLast := assocGet st.lastPlayed r none
   let (last1, playsRev) :=
@@ -1420,7 +1490,7 @@ def stepReceived [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
       ⟨st1, [], [], []⟩
   | .pong t1 t2 t3 =>
       let ps0 := assocGet st0.peerSync origin PeerSyncState.empty
-      let (ps1, est?) := updatePeerSync p.knobs now t1 t2 t3 stamp ps0
+      let (ps1, est?) := updatePeerSync p.knobs p.syncSlopeCap now t1 t2 t3 stamp ps0
       let st1 := { st0 with peerSync := assocSet st0.peerSync origin ps1 }
       if h = cfg.sender then
         match est? with
@@ -1441,7 +1511,7 @@ def stepReceived [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
       else
         let st2 :=
           if origin = cfg.sender
-              && AlgScalar.le (sSub now t1) (sMul p.knobs.syncWin physRateBoundK) then
+              && AlgScalar.le (sSub now t1) p.pongRttCap then
             { st1 with pongFence := some (t1, t3, now) }
           else st1
         ⟨st2, [], [], []⟩

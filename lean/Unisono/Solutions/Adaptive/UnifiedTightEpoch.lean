@@ -777,7 +777,7 @@ private theorem tightEpochInv_step_arrival_pong (dep : Deployment H R) (lookahea
     · simp [hEq, st0]
   have hcap_eq : stS.capCount = st.handedNext :=
     (tightDevRings_exact_run dep lookahead c knobs p la n).1
-  set up := updatePeerSync tp.knobs ((w.clock dep.sender).read t_ev) t1 t2 t3
+  set up := updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock dep.sender).read t_ev) t1 t2 t3
     ((w.clock dep.sender).read m0.reached) (assocGet stS.peerSync m0.origin PeerSyncState.empty)
   have hhist_next : tightEpochHist dep lookahead c knobs w la (n + 1)
       = if h = dep.sender then
@@ -849,12 +849,12 @@ private theorem tightEpochInv_step_arrival_pong (dep : Deployment H R) (lookahea
       dsimp only [stepHost, obs, toAlgObs]; rw [hmsg]; unfold stepReceived; dsimp only
       have hcfg_s : dep.sender = cfg.sender := rfl
       rw [ite_eq_left hcfg_s, hclk_r]
-      have hup_eq : updatePeerSync tp.knobs ((w.clock dep.sender).read t_ev) t1 t2 t3
+      have hup_eq : updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock dep.sender).read t_ev) t1 t2 t3
           ((w.clock dep.sender).read m0.reached)
           (assocGet stS.peerSync m0.origin PeerSyncState.empty) = up := rfl
       cases hup2 : up.2 with
       | none =>
-          have hpair : updatePeerSync tp.knobs ((w.clock dep.sender).read t_ev) t1 t2 t3
+          have hpair : updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock dep.sender).read t_ev) t1 t2 t3
               ((w.clock dep.sender).read m0.reached)
               (assocGet stS.peerSync m0.origin PeerSyncState.empty) = (up.1, none) := by
             rw [hup_eq]; exact Prod.ext rfl hup2
@@ -864,7 +864,7 @@ private theorem tightEpochInv_step_arrival_pong (dep : Deployment H R) (lookahea
             fun _ _ _ hold => hold, sender_switchFrame_ge_hist dep lookahead c knobs p la ih,
             id, rfl, rfl, rfl⟩
       | some e0 =>
-          have hpair : updatePeerSync tp.knobs ((w.clock dep.sender).read t_ev) t1 t2 t3
+          have hpair : updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock dep.sender).read t_ev) t1 t2 t3
               ((w.clock dep.sender).read m0.reached)
               (assocGet stS.peerSync m0.origin PeerSyncState.empty) = (up.1, some e0) := by
             rw [hup_eq]; exact Prod.ext rfl hup2
@@ -936,7 +936,7 @@ private theorem tightEpochInv_step_arrival_pong (dep : Deployment H R) (lookahea
     by_cases hs : h = cfg.sender
     · rw [ite_eq_left hs] at hcand
       have hs' : h = dep.sender := hs
-      generalize hup_g : updatePeerSync tp.knobs ((w.clock h).read t_ev) t1 t2 t3
+      generalize hup_g : updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock h).read t_ev) t1 t2 t3
           ((w.clock h).read m0.reached)
           (assocGet (tightHostStateAt dep lookahead c knobs w la h n).peerSync m0.origin
             PeerSyncState.empty) = up' at hcand
@@ -1785,6 +1785,7 @@ private theorem tightEpochHist_step_cases (dep : Deployment H R) (lookahead : �
                   simp only [tightEpochHist, he, hget, hmsg]
                   split_ifs
                   · cases (updatePeerSync (tightParamsOfDeployment dep lookahead c knobs).knobs
+                        (tightParamsOfDeployment dep lookahead c knobs).syncSlopeCap
                         (((unifiedWorld dep p).clock dep.sender).read m0.arrival) t1 t2 t3
                         (((unifiedWorld dep p).clock dep.sender).read m0.reached)
                         (assocGet (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).peerSync
@@ -1792,6 +1793,7 @@ private theorem tightEpochHist_step_cases (dep : Deployment H R) (lookahead : �
                     | none => exact Or.inl rfl
                     | some e => exact hstep_hist _ _ _
                   · cases (updatePeerSync (tightParamsOfDeployment dep lookahead c knobs).knobs
+                        (tightParamsOfDeployment dep lookahead c knobs).syncSlopeCap
                         (((unifiedWorld dep p).clock dep.sender).read m0.arrival) t1 t2 t3
                         (((unifiedWorld dep p).clock dep.sender).read m0.reached)
                         (assocGet (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).peerSync

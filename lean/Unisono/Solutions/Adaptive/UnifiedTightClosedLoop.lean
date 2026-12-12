@@ -1325,9 +1325,9 @@ private theorem applySync_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) (c
   · exact hcur s hs hr
 
 private theorem updatePeerSync_rtt_floor (dep : Deployment H R) (p : UnifiedSpace H R)
-    (knobs : TightKnobs ℝ) (peer : H) {now t1 t2 t3 t4 : ℝ} {ps ps1 : PeerSyncState ℝ}
+    (knobs : TightKnobs ℝ) (slopeCap : ℝ) (peer : H) {now t1 t2 t3 t4 : ℝ} {ps ps1 : PeerSyncState ℝ}
     {est? : Option (AlgEdgeEst ℝ)}
-    (hupd : updatePeerSync knobs now t1 t2 t3 t4 ps = (ps1, est?))
+    (hupd : updatePeerSync knobs slopeCap now t1 t2 t3 t4 ps = (ps1, est?))
     (hps : (ps.prev2.hasObs = true → tightRttFloor dep p knobs peer ≤ ps.prev2.minRtt)
       ∧ (ps.prev1.hasObs = true → tightRttFloor dep p knobs peer ≤ ps.prev1.minRtt)
       ∧ (ps.cur.hasObs = true → tightRttFloor dep p knobs peer ≤ ps.cur.minRtt))
@@ -2029,7 +2029,7 @@ private theorem tightRttFloorInv_step_arrival (dep : Deployment H R) (lookahead 
               unfold stepHost; dsimp only [obs, toAlgObs]; rw [hmsg]; unfold stepReceived; dsimp only
               by_cases hs : h = cfg.sender
               · rw [ite_eq_left hs]
-                cases (updatePeerSync tp.knobs ((w.clock h).read t_ev) t1 t2 t3
+                cases (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock h).read t_ev) t1 t2 t3
                   ((w.clock h).read m0.reached)
                   (assocGet (tightHostStateAt dep lookahead c knobs w la h n).peerSync
                     m0.origin PeerSyncState.empty)).2 <;> exact ⟨rfl, rfl⟩
@@ -2037,7 +2037,7 @@ private theorem tightRttFloorInv_step_arrival (dep : Deployment H R) (lookahead 
             · rw [ite_eq_right hEq]; exact ⟨rfl, rfl⟩
           by_cases hs : h = dep.sender
           · have hcfg_s : h = cfg.sender := hs
-            cases hupd : updatePeerSync tp.knobs ((w.clock h).read t_ev) t1 t2 t3
+            cases hupd : updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock h).read t_ev) t1 t2 t3
                 ((w.clock h).read m0.reached)
                 (assocGet (tightHostStateAt dep lookahead c knobs w la h n).peerSync
                   m0.origin PeerSyncState.empty) with
@@ -2051,7 +2051,7 @@ private theorem tightRttFloorInv_step_arrival (dep : Deployment H R) (lookahead 
                     ih.inFlight_pong_rtt m0 hm0_mem hs horig t1 t2 t3 hmsg
                   have hps_orig := ih.peerSync_rtt m0.origin horig
                   rw [← hs] at hps_orig
-                  refine updatePeerSync_rtt_floor dep p knobs m0.origin hupd hps_orig fun hrep => ?_
+                  refine updatePeerSync_rtt_floor dep p knobs tp.syncSlopeCap m0.origin hupd hps_orig fun hrep => ?_
                   rw [← hr2, ← hr3] at hrep
                   rw [← hr1, ← hr2, ← hr3]
                   have hcl_eq : (w.clock h).read m0.reached = (w.clock dep.sender).read m0.reached := by rw [hs]

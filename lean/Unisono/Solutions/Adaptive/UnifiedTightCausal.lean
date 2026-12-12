@@ -1643,7 +1643,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
             simp only [stepReceived]
             by_cases hEq : m0.destination = cfg.sender
             · simp only [hEq, ↓reduceIte]
-              cases (updatePeerSync tp.knobs _ _ _ _ _ _).2 <;> rfl
+              cases (updatePeerSync tp.knobs tp.syncSlopeCap _ _ _ _ _ _).2 <;> rfl
             · simp only [hEq, ↓reduceIte]; split_ifs <;> rfl
         | sync _ => simp only [stepReceived]; split_ifs <;> rfl
         | audio _ _ _ _ _ _ => simp only [stepReceived]; split_ifs <;> rfl
@@ -1662,7 +1662,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
             simp only [stepReceived]
             by_cases hEq : m0.destination = cfg.sender
             · simp only [hEq, ↓reduceIte]
-              cases (updatePeerSync tp.knobs _ _ _ _ _ _).2 <;> exact ⟨rfl, rfl⟩
+              cases (updatePeerSync tp.knobs tp.syncSlopeCap _ _ _ _ _ _).2 <;> exact ⟨rfl, rfl⟩
             · simp only [hEq, ↓reduceIte]; split_ifs <;> exact ⟨rfl, rfl⟩
         | sync _ => simp only [stepReceived]; split_ifs <;> exact ⟨rfl, rfl⟩
         | audio _ _ _ _ _ _ =>
@@ -1714,7 +1714,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
               · exact lift_old (hEq ▸ hp)
           | pong t1' t2' t3' =>
               simp only [stepReceived, hmsg, hDs, ↓reduceIte] at hp
-              rcases hup : (updatePeerSync tp.knobs ((w.clock cfg.sender).read m0.arrival)
+              rcases hup : (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock cfg.sender).read m0.arrival)
                 t1' t2' t3' ((w.clock cfg.sender).read m0.reached)
                 (assocGet stD0.peerSync m0.origin PeerSyncState.empty)).2 with _ | e <;>
                 (simp only [hup] at hp; exact lift_old (hEq ▸ hp))
@@ -1744,7 +1744,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
             | ping _ => simp only [stepReceived, hmsg] at haudio; cases haudio
             | pong t1' t2' t3' =>
                 simp only [stepReceived, hmsg, hDs, ↓reduceIte] at haudio
-                rcases hup : (updatePeerSync tp.knobs ((w.clock cfg.sender).read m0.arrival)
+                rcases hup : (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock cfg.sender).read m0.arrival)
                   t1' t2' t3' ((w.clock cfg.sender).read m0.reached)
                   (assocGet stD0.peerSync m0.origin PeerSyncState.empty)).2 with _ | e <;>
                   (simp only [hup] at haudio; cases haudio)
@@ -1781,7 +1781,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
                 simp only [stepReceived, hmsg] at hctrl_mem
                 by_cases hDs : m0.destination = cfg.sender
                 · simp only [hDs, ↓reduceIte] at hctrl_mem
-                  rcases hup : (updatePeerSync tp.knobs ((w.clock cfg.sender).read m0.arrival)
+                  rcases hup : (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock cfg.sender).read m0.arrival)
                     t1' t2' t3' ((w.clock cfg.sender).read m0.reached)
                     (assocGet stD0.peerSync m0.origin PeerSyncState.empty)).2 with _ | e
                   · simp only [hup] at hctrl_mem; cases hctrl_mem
@@ -1831,14 +1831,16 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
               simp only [stepReceived, hmsg, hne_c, ↓reduceIte] at hf
               by_cases hcond : (m0.origin = cfg.sender
                   && AlgScalar.le (sSub ((w.clock m0.destination).read m0.arrival) t1')
-                    (sMul tp.knobs.syncWin physRateBoundK)) = true
+                    tp.pongRttCap) = true
               · simp only [hcond, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hf
                 obtain ⟨rfl, rfl, rfl⟩ := hf
                 rw [Bool.and_eq_true] at hcond
                 have hor : m0.origin = dep.sender := of_decide_eq_true hcond.1
+                have hle_cap : (w.clock m0.destination).read m0.arrival - t1' ≤ tp.pongRttCap :=
+                  of_decide_eq_true hcond.2
                 have hle : (w.clock m0.destination).read m0.arrival - t1'
                     ≤ knobs.syncWin * (physRateBoundK : ℝ) :=
-                  of_decide_eq_true hcond.2
+                  hle_cap.trans (min_le_left _ _)
                 have hpg := hm0_good.2
                 rw [hmsg] at hpg
                 obtain ⟨s₁, s₃, h13, h34, hs1, hs3⟩ := hpg hor
@@ -1862,7 +1864,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
               simp only [stepReceived, hmsg] at hcr
               by_cases hDs : m0.destination = cfg.sender
               · simp only [hDs, ↓reduceIte] at hcr
-                rcases hup : (updatePeerSync tp.knobs ((w.clock cfg.sender).read m0.arrival)
+                rcases hup : (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock cfg.sender).read m0.arrival)
                   t1' t2' t3' ((w.clock cfg.sender).read m0.reached)
                   (assocGet stD0.peerSync m0.origin PeerSyncState.empty)).2 with _ | e <;>
                   (simp only [hup] at hcr; exact ih.capRef_good m0.destination ref refRead tgtLat hcr)
@@ -1925,7 +1927,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
             | ping _ => simp only [stepReceived]; split_ifs <;> exact ⟨hadd, rfl⟩
             | pong t1' t2' t3' =>
                 simp only [stepReceived, hDs, ↓reduceIte]
-                generalize (updatePeerSync tp.knobs ((w.clock cfg.sender).read m0.arrival)
+                generalize (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock cfg.sender).read m0.arrival)
                   t1' t2' t3' ((w.clock cfg.sender).read m0.reached)
                   (assocGet stD0.peerSync m0.origin PeerSyncState.empty)).2 = opt
                 cases opt <;> exact ⟨hadd, rfl⟩
@@ -2445,7 +2447,8 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
     obtain ⟨s₁, s₃, s₄, h13, h34, hs1, hs3, hs4, ht4_t1⟩ :=
       hinv.pongFence_good (dep.host r) t1 t3 t4 hloc hpf
     have h1 : (w.speaker r).asked b - s₄ ≤ Real.exp maxClockLogRate * knobs.syncWin :=
-      unifiedWorld_clock_sub_le_inv dep p (dep.host r) hk.syncWin_pos.le (hs4.symm ▸ hnow_t4)
+      unifiedWorld_clock_sub_le_inv dep p (dep.host r) hk.syncWin_pos.le
+        ((hs4.symm ▸ hnow_t4).trans (min_le_left _ _))
     have hpr_nn : (0 : ℝ) ≤ (physRateBoundK : ℝ) := by rw [physRateBoundK_real]; norm_num
     have h2 : s₄ - s₃ ≤ Real.exp maxClockLogRate * (knobs.syncWin * (physRateBoundK : ℝ)) := by
       have h41 : s₄ - s₁ ≤ Real.exp maxClockLogRate * (knobs.syncWin * (physRateBoundK : ℝ)) :=

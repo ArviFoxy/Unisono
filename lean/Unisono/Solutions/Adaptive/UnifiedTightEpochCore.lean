@@ -732,7 +732,7 @@ def tightEpochHist (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
                     let now := (w.clock dep.sender).read m0.arrival
                     let stamp := (w.clock dep.sender).read m0.reached
                     let ps0 := assocGet stS.peerSync m0.origin PeerSyncState.empty
-                    let (_, est?) := updatePeerSync tp.knobs now t1 t2 t3 stamp ps0
+                    let (_, est?) := updatePeerSync tp.knobs tp.syncSlopeCap now t1 t2 t3 stamp ps0
                     match est? with
                     | some e =>
                         let wasKnown := (lookupEdge stS.edges m0.origin).isSome
@@ -1180,7 +1180,7 @@ theorem sender_handle_schedules_timer (dep : Deployment H R) (lookahead : ℕ+)
         | ping _ => dsimp only; split_ifs <;> rfl
         | pong _ _ _ =>
             dsimp only
-            generalize updatePeerSync tp.knobs _ _ _ _ _ _ = up
+            generalize updatePeerSync tp.knobs tp.syncSlopeCap _ _ _ _ _ _ = up
             rcases up with ⟨_, est?⟩
             have hcfg_s : dep.sender = cfg.sender := rfl
             rw [ite_eq_left hcfg_s]

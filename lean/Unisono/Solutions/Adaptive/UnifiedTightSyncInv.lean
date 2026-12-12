@@ -85,11 +85,13 @@ theorem lookupEdge_setEdgeEst_ne (edges : List (H × AlgEdgeEst ℝ)) {peer₁ p
 /-- If every stored sender edge for `dst` satisfies `GoodEdgeEst` with `e.refTime ≤ now`, then
 `syncInfoFor tp st dst now` satisfies `GoodSyncInfo` at `tNow` (`rs tNow = now`). -/
 theorem syncInfoFor_good (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (st : AlgState H R ℝ) (dst : H)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
+    (st : AlgState H R ℝ) (dst : H)
     {now : ℝ} {tNow : Time}
     (hnow : ((unifiedWorld dep p).clock dep.sender).read tNow = now)
     (hedge : ∀ e, lookupEdge st.edges dst = some e →
-      GoodEdgeEst dep p knobs dst e ∧ e.refTime ≤ now) :
+      GoodEdgeEst dep p knobs (tightParamsOfDeployment dep lookahead c knobs).syncSlopeCap dst e
+        ∧ e.refTime ≤ now) :
     GoodSyncInfo dep lookahead c knobs p dst
       (syncInfoFor (tightParamsOfDeployment dep lookahead c knobs) st dst now) := by
   set tp := tightParamsOfDeployment dep lookahead c knobs
@@ -104,35 +106,40 @@ theorem syncInfoFor_good (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
       obtain ⟨⟨_, hrtt_nn, t_e, hte_read, hoff_e⟩, hte_le⟩ := hedge e hlk
       simp only [Bool.and_eq_true] at hready
       obtain ⟨hfresh, hgate⟩ := hready
-      have hage_le : now - e.refTime ≤ knobs.syncWin := of_decide_eq_true hfresh
+      have hage_le : now - e.refTime ≤ tp.fenceAge := of_decide_eq_true hfresh
       have hage_nn : 0 ≤ now - e.refTime := sub_nonneg.mpr hte_le
       have hrtt_le : e.minRtt ≤ 2 * tp.syncErrGate := by
         have h : e.minRtt ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * tp.syncErrGate :=
           of_decide_eq_true hgate
         norm_num at h; exact h
-      have hcl : |clampSkewK e.slope| ≤ 1 / 1000 := clampSkewK_abs_le e.slope
-      refine ⟨hcl, tNow, hnow, ?_⟩
+      have hcap_nn : 0 ≤ tp.syncSlopeCap := tightParams_syncSlopeCap_nonneg dep lookahead c hk
+      have hcl : |clampSymK tp.syncSlopeCap e.slope| ≤ tp.syncSlopeCap :=
+        clampSymK_abs_le hcap_nn e.slope
+      refine ⟨hcl, tNow, hnow, e.minRtt, hrtt_nn, hrtt_le, ?_⟩
       set rs := ((unifiedWorld dep p).clock dep.sender).read
       set rh := ((unifiedWorld dep p).clock dst).read
-      have hdrift : |(rh tNow - rs tNow) - (rh t_e - rs t_e)|
-          ≤ tightSkewSlope * (now - e.refTime) := by
-        have h1 := unifiedWorld_clockOffset_sub_abs_le dep p dst t_e tNow
-        simpa [rs, rh, hnow, hte_read, abs_of_nonneg hage_nn] using h1
-      have hdrift_w : |(rh tNow - rs tNow) - (rh t_e - rs t_e)|
-          ≤ tightSkewSlope * knobs.syncWin :=
-        hdrift.trans (mul_le_mul_of_nonneg_left hage_le tightSkewSlope_pos.le)
-      have hcl_age : |clampSkewK e.slope * (now - e.refTime)| ≤ (1 / 1000) * knobs.syncWin := by
+      set κp := hostPairClockRate dep p dst
+      have hκp_nn : 0 ≤ κp := hostPairClockRate_nonneg dep p dst
+      have hdrift : |(rh tNow - rs tNow) - (rh t_e - rs t_e)| ≤ κp * (now - e.refTime) := by
+        have h1 := unifiedWorld_clockOffset_sub_abs_le_pair dep p dst t_e tNow
+        simpa [rs, rh, κp, hnow, hte_read, abs_of_nonneg hage_nn] using h1
+      have hdrift_w : |(rh tNow - rs tNow) - (rh t_e - rs t_e)| ≤ κp * tp.fenceAge :=
+        hdrift.trans (mul_le_mul_of_nonneg_left hage_le hκp_nn)
+      have hcl_age : |clampSymK tp.syncSlopeCap e.slope * (now - e.refTime)|
+          ≤ tp.syncSlopeCap * tp.fenceAge := by
         rw [abs_mul, abs_of_nonneg hage_nn]
-        exact mul_le_mul hcl hage_le hage_nn (by norm_num)
-      have hsplit : (rh tNow - rs tNow) - (e.off + clampSkewK e.slope * (now - e.refTime))
+        exact mul_le_mul hcl hage_le hage_nn hcap_nn
+      have hsplit : (rh tNow - rs tNow)
+            - (e.off + clampSymK tp.syncSlopeCap e.slope * (now - e.refTime))
           = ((rh tNow - rs tNow) - (rh t_e - rs t_e))
             + ((rh t_e - rs t_e) - e.off)
-            - clampSkewK e.slope * (now - e.refTime) := by ring
-      change |(rh tNow - rs tNow) - (e.off + clampSkewK e.slope * (now - e.refTime))| ≤ _
+            - clampSymK tp.syncSlopeCap e.slope * (now - e.refTime) := by ring
+      change |(rh tNow - rs tNow)
+        - (e.off + clampSymK tp.syncSlopeCap e.slope * (now - e.refTime))| ≤ _
       rw [hsplit]
       have htri1 := abs_sub
         (((rh tNow - rs tNow) - (rh t_e - rs t_e)) + ((rh t_e - rs t_e) - e.off))
-        (clampSkewK e.slope * (now - e.refTime))
+        (clampSymK tp.syncSlopeCap e.slope * (now - e.refTime))
       have htri2 := abs_add_le
         ((rh tNow - rs tNow) - (rh t_e - rs t_e))
         ((rh t_e - rs t_e) - e.off)
@@ -198,7 +205,7 @@ structure TightSyncInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
       lookupEdge
         (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).edges peer
         = some e →
-      GoodEdgeEst dep p knobs peer e
+      GoodEdgeEst dep p knobs (tightParamsOfDeployment dep lookahead c knobs).syncSlopeCap peer e
         ∧ ∃ t_e : Time,
             ((unifiedWorld dep p).clock dep.sender).read t_e = e.refTime
             ∧ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la
@@ -221,7 +228,7 @@ structure TightSyncInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
         ∧ ((unifiedWorld dep p).clock h).read s₁ = t1
         ∧ ((unifiedWorld dep p).clock dep.sender).read s₃ = t3
         ∧ ((unifiedWorld dep p).clock h).read s₄ = t4
-        ∧ t4 - t1 ≤ knobs.syncWin * (physRateBoundK : ℝ)
+        ∧ t4 - t1 ≤ (tightParamsOfDeployment dep lookahead c knobs).pongRttCap
   outRing_good :
     ∀ r : Fin R,
       let h := dep.host r
@@ -256,7 +263,7 @@ private theorem edges_refTime_le_of_due (dep : Deployment H R) (lookahead : ℕ+
     (hlk : lookupEdge
       (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).edges peer
       = some ed) :
-    GoodEdgeEst dep p knobs peer ed
+    GoodEdgeEst dep p knobs (tightParamsOfDeployment dep lookahead c knobs).syncSlopeCap peer ed
       ∧ ed.refTime ≤ ((unifiedWorld dep p).clock dep.sender).read t_ev := by
   obtain ⟨hg, t_e, hte_read, hte_due⟩ := ih.edges_good peer ed hlk
   have hle : t_e ≤ t_ev := ht ▸ dueFrom_le_of_mem_due' hte_due (earliest_spec _ _ _ he).1
@@ -323,7 +330,7 @@ private theorem tightSyncInv_of_states_eq (dep : Deployment H R) (lookahead : �
         dsimp only; rw [hst (dep.host r), heq]; exact ih.outRing_good r }
 
 private theorem stepHost_sends_from_handed (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) (b : ℕ)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) (b : ℕ)
     (ih : TightSyncInv dep lookahead c knobs p la n)
     (he : earliest
       (((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).toState.key
@@ -364,11 +371,11 @@ private theorem stepHost_sends_from_handed (dep : Deployment H R) (lookahead : �
     have hkey : (((unifiedTightSolution dep lookahead c knobs).states w la n).toState.key w
         (.handed b)).1 = t_ev := rfl
     have hedge : ∀ ed, lookupEdge stS.edges d' = some ed →
-        GoodEdgeEst dep p knobs d' ed ∧ ed.refTime ≤ now := fun ed hlk =>
+        GoodEdgeEst dep p knobs tp.syncSlopeCap d' ed ∧ ed.refTime ≤ now := fun ed hlk =>
       edges_refTime_le_of_due dep lookahead c knobs p la n he hkey ih d' ed hlk
     have hsync : ∀ st' : AlgState H R ℝ, st'.edges = stS.edges →
         GoodSyncInfo dep lookahead c knobs p d' (syncInfoFor tp st' d' now) := fun st' hed =>
-      syncInfoFor_good dep lookahead c knobs p st' d' rfl (fun ed hlk => hedge ed (hed ▸ hlk))
+      syncInfoFor_good dep lookahead c hk p st' d' rfl (fun ed hlk => hedge ed (hed ▸ hlk))
     rcases List.mem_cons.mp hd' with rfl | hpar
     · refine ⟨fun _ h => (by cases h), fun _ _ _ h => (by cases h), fun _ h => (by cases h), ?_⟩
       intro _ _ _ _ _ info heq; injection heq with _ _ _ _ _ hinfo; subst hinfo; exact hsync _ rfl
@@ -414,7 +421,7 @@ private theorem stepHost_timer_state_fields (cfg : AlgConfig H R ℝ) (tp : Deri
   unfold stepHost stepTimer; dsimp only; split_ifs <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem tightSyncInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    {knobs : TightKnobs ℝ} (p : UnifiedSpace H R) (la : ℕ+) (n b : ℕ)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+) (n b : ℕ)
     (ih : TightSyncInv dep lookahead c knobs p la n)
     (he : earliest
       (((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).toState.key
@@ -450,7 +457,7 @@ private theorem tightSyncInv_step_handed (dep : Deployment H R) (lookahead : ℕ
     (tightHostStateAt dep lookahead c knobs w la dep.sender n)
     ((w.clock dep.sender).read t_ev) ((w.source.brings b).map fun k => (k, w.target k))
     (w.source.reported b)
-  have hsend := stepHost_sends_from_handed dep lookahead c knobs p la n b ih he
+  have hsend := stepHost_sends_from_handed dep lookahead c hk p la n b ih he
   have hfield_eq : ∀ h',
       (tightHostStateAt dep lookahead c knobs w la h' (n + 1)).pend
         = (tightHostStateAt dep lookahead c knobs w la h' n).pend
@@ -780,7 +787,7 @@ private theorem receiveFeedback_snd_info (cfg : AlgConfig H R ℝ) (p : DerivedP
   · rw [ite_eq_right hp] at hx; cases hx
 
 private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n idx : ℕ)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+) (n idx : ℕ)
     (ih : TightSyncInv dep lookahead c knobs p la n)
     (he : earliest
       (((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).toState.key
@@ -845,7 +852,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
         · split_ifs <;> exact ⟨rfl, rfl⟩
         · by_cases hss : h = cfg.sender
           · rw [ite_eq_left hss]
-            cases (updatePeerSync tp.knobs ((w.clock h).read t_ev) _ _ _ stamp _).2 <;>
+            cases (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock h).read t_ev) _ _ _ stamp _).2 <;>
               exact ⟨rfl, rfl⟩
           · rw [ite_eq_right hss]; split_ifs <;> exact ⟨rfl, rfl⟩
         · split_ifs <;> exact ⟨rfl, rfl⟩
@@ -898,7 +905,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
         exact ⟨s₁, a₂, h12, dueFrom_mono_time' ha_le hdue_step, h1, h2⟩
       have hedge_adv : ∀ peer ed,
           lookupEdge (tightHostStateAt dep lookahead c knobs w la dep.sender n).edges peer = some ed →
-          GoodEdgeEst dep p knobs peer ed
+          GoodEdgeEst dep p knobs tp.syncSlopeCap peer ed
             ∧ ∃ t_e : Time, (w.clock dep.sender).read t_e = ed.refTime
               ∧ (σ.states w la (n + 1)).toState.DueFrom w t_e := fun peer ed hlk => by
         obtain ⟨hg, t_e, hte, hde⟩ := ih.edges_good peer ed hlk
@@ -971,19 +978,20 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
               unfold stepHost; dsimp only [obs, toAlgObs]; rw [hmsg]; unfold stepReceived; dsimp only
               by_cases hss : h = cfg.sender
               · rw [ite_eq_left hss]
-                cases (updatePeerSync tp.knobs ((w.clock h).read t_ev) t1 t2 t3 stamp _).2 <;>
+                cases (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock h).read t_ev) t1 t2 t3 stamp _).2 <;>
                   exact ⟨rfl, rfl⟩
               · rw [ite_eq_right hss]; split_ifs <;> exact ⟨rfl, rfl⟩
             · rw [ite_eq_right hEq]; exact ⟨rfl, rfl⟩
           -- Prove sender `peerSync_good`, `edges_good`, and emitted `.sync` `GoodSyncInfo`
           by_cases hs : h = dep.sender
           · have hr1_s : (w.clock dep.sender).read s₁ = t1 := by rwa [← hs]
-            have hupd := updatePeerSync_good dep p (knobs := knobs) m0.origin (tNow := t_ev) h12 h3r
+            have hupd := updatePeerSync_good dep p (knobs := knobs) tp.syncSlopeCap
+              (tightParams_syncSlopeCap_nonneg dep lookahead c hk) m0.origin (tNow := t_ev) h12 h3r
               hr1_s hr2 hr3 rfl rfl
               (ih.peerSync_good m0.origin).1 (ih.peerSync_good m0.origin).2.1
               (ih.peerSync_good m0.origin).2.2
             set stS := tightHostStateAt dep lookahead c knobs w la dep.sender n
-            set res := updatePeerSync tp.knobs ((w.clock dep.sender).read t_ev) t1 t2 t3
+            set res := updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock dep.sender).read t_ev) t1 t2 t3
               ((w.clock dep.sender).read m0.reached)
               (assocGet stS.peerSync m0.origin PeerSyncState.empty)
             have hstep_eq : (stepHost cfg tp h (tightHostStateAt dep lookahead c knobs w la h n)
@@ -1009,7 +1017,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                   = assocSet stS.peerSync m0.origin res.1 := by
                 unfold stepHost stepReceived; dsimp only
                 simp only [show dep.sender = cfg.sender from rfl, ↓reduceIte]
-                cases (updatePeerSync tp.knobs ((w.clock cfg.sender).read t_ev) t1 t2 t3
+                cases (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock cfg.sender).read t_ev) t1 t2 t3
                   ((w.clock cfg.sender).read m0.reached)
                   (assocGet stS.peerSync m0.origin PeerSyncState.empty)).2 <;> rfl
               rw [hps_eq]
@@ -1019,13 +1027,13 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
             have hedges_next : ∀ peer ed,
                 lookupEdge (tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1)).edges
                     peer = some ed →
-                GoodEdgeEst dep p knobs peer ed
+                GoodEdgeEst dep p knobs tp.syncSlopeCap peer ed
                   ∧ ∃ t_e : Time, (w.clock dep.sender).read t_e = ed.refTime
                     ∧ (σ.states w la (n + 1)).toState.DueFrom w t_e := fun peer ed hlk => by
               rw [hviews_eq dep.sender, ite_eq_left hs.symm, hstep_eq] at hlk
               unfold stepHost stepReceived at hlk; dsimp only at hlk
               simp only [show dep.sender = cfg.sender from rfl, ↓reduceIte] at hlk
-              cases hres2 : (updatePeerSync tp.knobs ((w.clock cfg.sender).read t_ev) t1 t2 t3
+              cases hres2 : (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock cfg.sender).read t_ev) t1 t2 t3
                   ((w.clock cfg.sender).read m0.reached)
                   (assocGet stS.peerSync m0.origin PeerSyncState.empty)).2 with
               | none =>
@@ -1051,7 +1059,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
               dsimp only [stepHost] at hcand
               unfold stepReceived at hcand; dsimp only at hcand
               simp only [show dep.sender = cfg.sender from rfl, ↓reduceIte] at hcand
-              cases hres2 : (updatePeerSync tp.knobs ((w.clock cfg.sender).read t_ev) t1 t2 t3
+              cases hres2 : (updatePeerSync tp.knobs tp.syncSlopeCap ((w.clock cfg.sender).read t_ev) t1 t2 t3
                   ((w.clock cfg.sender).read m0.reached)
                   (assocGet stS.peerSync m0.origin PeerSyncState.empty)).2 with
               | none =>
@@ -1064,7 +1072,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                   subst hd'; subst hm'
                   obtain ⟨hge_new, href_new⟩ := hupd.2.2.2 eNew hres2
                   have hed_new : ∀ peer ed, lookupEdge (setEdgeEst stS.edges m0.origin eNew) peer
-                      = some ed → GoodEdgeEst dep p knobs peer ed
+                      = some ed → GoodEdgeEst dep p knobs tp.syncSlopeCap peer ed
                         ∧ ed.refTime ≤ (w.clock dep.sender).read t_ev := fun peer ed hlk => by
                     by_cases hpe : peer = m0.origin
                     · subst hpe; rw [lookupEdge_setEdgeEst_self] at hlk
@@ -1075,10 +1083,10 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                   · rw [List.mem_map] at hdm
                     obtain ⟨d0, _, hd0⟩ := hdm
                     injection hd0 with hdd hmm; subst hdd; subst hmm
-                    exact ⟨_, rfl, syncInfoFor_good dep lookahead c knobs p _ d0 rfl (hed_new d0)⟩
+                    exact ⟨_, rfl, syncInfoFor_good dep lookahead c hk p _ d0 rfl (hed_new d0)⟩
                   · rw [List.mem_singleton] at hdm
                     injection hdm with hdd hmm; subst hdd; subst hmm
-                    exact ⟨_, rfl, syncInfoFor_good dep lookahead c knobs p _ m0.origin rfl
+                    exact ⟨_, rfl, syncInfoFor_good dep lookahead c hk p _ m0.origin rfl
                       (hed_new m0.origin)⟩
             refine
               { pend_good := fun h' peer t1' t2' hp => by
@@ -1141,7 +1149,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                     rw [ite_eq_right hne_cfg] at hpf; dsimp only at hpf
                     by_cases hcond : (decide (m0.origin = cfg.sender)
                         && AlgScalar.le (sSub ((w.clock h).read t_ev) t1)
-                            (sMul tp.knobs.syncWin physRateBoundK)) = true
+                            tp.pongRttCap) = true
                     · rw [ite_eq_left hcond] at hpf
                       injection hpf with hp'; injection hp' with h1' hrest
                       injection hrest with h3' h4'; subst h1'; subst h3'; subst h4'
@@ -1323,11 +1331,12 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
               rw [hd_orig, hm_aud]
               have hs' : h = dep.sender := hs
               have hedge : ∀ ed, lookupEdge st1.edges m0.origin = some ed →
-                  GoodEdgeEst dep p knobs m0.origin ed ∧ ed.refTime ≤ (w.clock h).read t_ev := by
+                  GoodEdgeEst dep p knobs tp.syncSlopeCap m0.origin ed
+                    ∧ ed.refTime ≤ (w.clock h).read t_ev := by
                 intro ed hlk; rw [hst1_ed, hs'] at hlk; rw [hs']
                 exact edges_refTime_le_of_due dep lookahead c knobs p la n he hkey_eq ih m0.origin ed hlk
               exact ⟨_, _, _, _, _, _, rfl,
-                syncInfoFor_good dep lookahead c knobs p st1 m0.origin (by rw [hs']) hedge⟩
+                syncInfoFor_good dep lookahead c hk p st1 m0.origin (by rw [hs']) hedge⟩
             · rw [ite_eq_right hs, ite_eq_right hs] at hcand; cases hcand
           refine
             { pend_good := fun h' peer t1' t2' hp => by
@@ -1360,7 +1369,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
               outRing_good := houtRing_next }
 
 private theorem tightSyncInv_step_timer (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n idx : ℕ)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+) (n idx : ℕ)
     (ih : TightSyncInv dep lookahead c knobs p la n)
     (he : earliest
       (((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).toState.key
@@ -1466,11 +1475,12 @@ private theorem tightSyncInv_step_timer (dep : Deployment H R) (lookahead : ℕ+
             have hs' : h = dep.sender := hs
             have hedge : ∀ ed, lookupEdge
                 (tightHostStateAt dep lookahead c knobs w la h n).edges d0 = some ed →
-                GoodEdgeEst dep p knobs d0 ed ∧ ed.refTime ≤ (w.clock h).read t_ev := by
+                GoodEdgeEst dep p knobs tp.syncSlopeCap d0 ed
+                  ∧ ed.refTime ≤ (w.clock h).read t_ev := by
               intro ed hlk; rw [hs'] at hlk ⊢
               exact edges_refTime_le_of_due dep lookahead c knobs p la n he hkey_eq ih d0 ed hlk
             exact Or.inr (Or.inr (Or.inl ⟨_, rfl,
-              syncInfoFor_good dep lookahead c knobs p _ d0 (by rw [hs']) hedge⟩))
+              syncInfoFor_good dep lookahead c hk p _ d0 (by rw [hs']) hedge⟩))
           · rw [List.mem_filterMap] at hpong; obtain ⟨d0, _, h2⟩ := hpong
             cases hp : assocGet (tightHostStateAt dep lookahead c knobs w la h n).pend d0 none with
             | none => simp [hp] at h2
@@ -1592,10 +1602,10 @@ theorem tightSyncInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
           exact tightSyncInv_of_states_eq dep lookahead c knobs p la hsame ih
       | some e =>
           cases e with
-          | handed b => exact tightSyncInv_step_handed dep lookahead c p la n b ih he
+          | handed b => exact tightSyncInv_step_handed dep lookahead c hk p la n b ih he
           | asked r b => exact tightSyncInv_step_asked dep lookahead c hk p la n r b ih he
-          | arrival idx => exact tightSyncInv_step_arrival dep lookahead c knobs p la n idx ih he
-          | timer idx => exact tightSyncInv_step_timer dep lookahead c knobs p la n idx ih he
+          | arrival idx => exact tightSyncInv_step_arrival dep lookahead c hk p la n idx ih he
+          | timer idx => exact tightSyncInv_step_timer dep lookahead c hk p la n idx ih he
 
 end TightSyncInvariant
 
@@ -1613,20 +1623,25 @@ def tightOutDevErrCap (dep : Deployment H R) (r : Fin R) (knobs : TightKnobs ℝ
       * (AlgConfig.ofDeployment dep).outBlockDur r + knobs.devClampTol)
 
 /-- Deterministic maximum sender-clock age `|r_s(out k) - info.refTime|` for any played remote
-sample on speaker `r` (guaranteed by `fenceOk`'s `t4 ≤ now ∧ |t3 - info.refTime| ≤ 2 * syncWin`). -/
-def tightSyncAgeCap (dep : Deployment H R) (r : Fin R) (knobs : TightKnobs ℝ) : ℝ :=
+sample on speaker `r` (guaranteed by `fenceOk`'s `t4 ≤ now ∧ now - t4 ≤ fenceAge ∧
+|t3 - info.refTime| ≤ fenceAge` and `pongFence`'s `t4 - t1 ≤ pongRttCap`). -/
+def tightSyncAgeCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (r : Fin R) (knobs : TightKnobs ℝ) : ℝ :=
+  let tp := tightParamsOfDeployment dep lookahead c knobs
   Real.exp (2 * maxClockLogRate)
     * (dep.speakerLead r + (AlgConfig.ofDeployment dep).outBlockDur r
-      + (1 + (physRateBoundK : ℝ)) * knobs.syncWin)
-    + 2 * knobs.syncWin
+      + tp.fenceAge + tp.pongRttCap)
+    + tp.fenceAge
 
 /-- Deterministic offset-error cap at `info.refTime` on any played remote sample (symbolic in
 `dep`, `lookahead`, all 6 weights `c`, and `knobs`), with
-`c.sync * tp.syncErrGate ^ 2 ≤ c.missed * dep.rate / 4`! -/
+`c.sync * tp.syncErrGate^2 ≤ c.missed * dep.rate / 4`! -/
 def tightRemoteOffErrCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
-  (tightParamsOfDeployment dep lookahead c knobs).syncErrGate
-    + (19 / 4) * tightSkewSlope * knobs.syncWin + (5 / 2000) * knobs.syncWin
+  let tp := tightParamsOfDeployment dep lookahead c knobs
+  tp.syncErrGate
+    + tightSkewSlope * ((9 / 4) * knobs.syncWin + tp.fenceAge)
+    + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)
 
 /-- **Deterministic two-sided playback `outEst` error bound for EVERY speaker (`r : Fin R`,
 local or remote!)** at any asked step `n`, block `b` (`askedNext r = b`, `k ∈ block b`,
@@ -1910,12 +1925,17 @@ private theorem exists_asked_step_of_plays_lt {Msg : Type} (σ : CodedSolution H
 (`unifiedTightSolution_played_syncedOut_err_det`):**
 whenever `unifiedTightSolution` emits `plays r k = some x` on a remote speaker
 (`dep.host r ≠ dep.sender`), at the asked step `n` and block `b` (`k ∈ block b`, `asked b < out k`),
-there exist `s, e_dev, e_slope, e_off : ℝ` such that:
-1. `syncedOut - r_s(out k) = (e_dev + e_slope + e_off) / (1 + s)` with `|s| ≤ 1 / 1000`,
-2. `|e_dev| ≤ tightOutDevErrCap dep r knobs`,
-3. `|e_slope| ≤ (tightSkewSlope + 1 / 1000) * tightSyncAgeCap dep r knobs`,
-4. `|e_off| ≤ tightRemoteOffErrCap dep lookahead c knobs`
-   (where `c.sync * tp.syncErrGate^2 ≤ c.missed * dep.rate / 4`!). -/
+there exist `s, e_dev, e_slope, e_off, rtt : ℝ` such that:
+1. `|s| ≤ tp.syncSlopeCap ≤ 1 / 1000`,
+2. `syncedOut - r_s(out k) = (e_dev + e_slope + e_off) / (1 + s)`,
+3. `|e_dev| ≤ tightOutDevErrCap dep r knobs`,
+4. `|e_slope| ≤ (hostPairClockRate dep p h + tp.syncSlopeCap) * tightSyncAgeCap dep lookahead c r knobs`,
+5. `0 ≤ rtt ≤ 2 * tp.syncErrGate` and
+   `|e_off| ≤ rtt / 2 + hostPairClockRate dep p h * ((9 / 4) * knobs.syncWin + tp.fenceAge)
+     + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)`,
+6. Combined: `|e_slope + e_off| ≤ rtt / 2 + tp.syncErrGate / 4
+     + hostPairClockRate dep p h * ((9 / 4) * knobs.syncWin + tp.fenceAge
+       + tightSyncAgeCap dep lookahead c r knobs)`. -/
 theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     (r : Fin R) (hrem : dep.host r ≠ dep.sender) {k : ℕ} {x : ℝ}
@@ -1935,13 +1955,20 @@ theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lo
           ((w.speaker r).reported b)
         let sp := stepAskedSyncPair cfg h stH orig1
         let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
-        ∃ s e_dev e_slope e_off : ℝ,
-          |s| ≤ 1 / 1000
+        ∃ s e_dev e_slope e_off rtt : ℝ,
+          |s| ≤ tp.syncSlopeCap
           ∧ syncedOut - (w.clock dep.sender).read ((w.speaker r).out k)
               = (e_dev + e_slope + e_off) / (1 + s)
           ∧ |e_dev| ≤ tightOutDevErrCap dep r knobs
-          ∧ |e_slope| ≤ (tightSkewSlope + 1 / 1000) * tightSyncAgeCap dep r knobs
-          ∧ |e_off| ≤ tightRemoteOffErrCap dep lookahead c knobs := by
+          ∧ |e_slope| ≤ (hostPairClockRate dep p h + tp.syncSlopeCap)
+              * tightSyncAgeCap dep lookahead c r knobs
+          ∧ 0 ≤ rtt ∧ rtt ≤ 2 * tp.syncErrGate
+          ∧ |e_off| ≤ rtt / 2
+              + hostPairClockRate dep p h * ((9 / 4) * knobs.syncWin + tp.fenceAge)
+              + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)
+          ∧ |e_slope + e_off| ≤ rtt / 2 + tp.syncErrGate / 4
+              + hostPairClockRate dep p h * ((9 / 4) * knobs.syncWin + tp.fenceAge
+                + tightSyncAgeCap dep lookahead c r knobs) := by
   intro w cfg tp h
   set σ := unifiedTightSolution dep lookahead c knobs
   obtain ⟨b, n, hk_blk, hnext, hlt_out, he, hplay⟩ :=
@@ -1969,7 +1996,7 @@ theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lo
     rw [ite_eq_right (show h ≠ cfg.sender from hrem), hsy] at hfresh
     simp only [Bool.and_eq_true] at hfresh
     exact hfresh.1.1
-  obtain ⟨hsl_info, t_i, hti_read, hoff_i⟩ := hgi hready
+  obtain ⟨hsl_info, t_i, hti_read, rtt, hrtt_nn, hrtt_le, hoff_i⟩ := hgi hready
   obtain ⟨s₁, s₃, s₄, hs13, hs34, hrs1, hrs3, hrs4, ht41⟩ :=
     hinv.remote_pongFence_good h t1 t3 t4 hrem hpf
   refine ⟨b, n, hk_blk, hnext, hlt_out, ?_⟩
@@ -1980,6 +2007,9 @@ theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lo
   set s := clampSkewK info.slope
   set rs := (w.clock dep.sender).read
   set rh := (w.clock h).read
+  have hs_eq_info : s = info.slope :=
+    clampSkewK_eq_self_of_abs_le (hsl_info.trans (tightParams_syncSlopeCap_le_maxRelSkew dep lookahead c knobs))
+  have hs_le_cap : |s| ≤ tp.syncSlopeCap := hs_eq_info ▸ hsl_info
   have hsync_eq :
       let sp := stepAskedSyncPair cfg h stH orig1
       sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
@@ -1993,12 +2023,8 @@ theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lo
   set e_slope : ℝ := (rh ((w.speaker r).out k) - rh t_i)
     - (1 + s) * (rs ((w.speaker r).out k) - rs t_i)
   set e_off : ℝ := (rh t_i - rs t_i) - info.off
-  refine ⟨s, e_dev, e_slope, e_off, clampSkewK_abs_le info.slope, ?_, ?_, ?_, ?_⟩
-  · rw [hsync_eq, ← hti_read]
-    exact syncedOut_sub_senderRead_eq outEst (rh ((w.speaker r).out k)) (rs ((w.speaker r).out k))
-      (rs t_i) (rh t_i) info.off info.slope
-  · exact unifiedTightSolution_outEst_err_det dep lookahead c hk p r hnext hk_blk hlt_out
-  · -- Bound `|e_slope| ≤ (tightSkewSlope + 1/1000) * tightSyncAgeCap dep r knobs`
+  have he_slope_le : |e_slope|
+      ≤ (hostPairClockRate dep p h + tp.syncSlopeCap) * tightSyncAgeCap dep lookahead c r knobs := by
     have hs4_le : s₄ ≤ (w.speaker r).asked b := by
       by_contra hlt
       push Not at hlt
@@ -2008,64 +2034,78 @@ theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lo
     have hdt1 : (w.speaker r).out k - (w.speaker r).asked b
         ≤ Real.exp maxClockLogRate * (dep.speakerLead r + cfg.outBlockDur r) :=
       unifiedWorld_out_sub_asked_le dep p r hk_blk
-    have hdt2 : (w.speaker r).asked b - s₄ ≤ Real.exp maxClockLogRate * knobs.syncWin :=
-      unifiedWorld_clock_sub_le_inv dep p h hk.syncWin_pos.le
+    have hfa_nn := (tightParams_fenceAge_pos dep lookahead c hk).le
+    have hpr_nn := (tightParams_pongRttCap_pos dep lookahead c hk).le
+    have hdt2 : (w.speaker r).asked b - s₄ ≤ Real.exp maxClockLogRate * tp.fenceAge :=
+      unifiedWorld_clock_sub_le_inv dep p h hfa_nn
         (by change rh ((w.speaker r).asked b) - rh s₄ ≤ _; rw [hrs4]; exact hnow_t4)
-    have hdt3 : s₄ - s₁ ≤ Real.exp maxClockLogRate * (knobs.syncWin * (physRateBoundK : ℝ)) := by
-      have hpr : (0 : ℝ) ≤ (physRateBoundK : ℝ) := by rw [physRateBoundK_real]; norm_num
-      exact unifiedWorld_clock_sub_le_inv dep p h (mul_nonneg hk.syncWin_pos.le hpr)
+    have hdt3 : s₄ - s₁ ≤ Real.exp maxClockLogRate * tp.pongRttCap :=
+      unifiedWorld_clock_sub_le_inv dep p h hpr_nn
         (by change rh s₄ - rh s₁ ≤ _; rw [hrs4, hrs1]; exact ht41)
     have hdt_tot : (w.speaker r).out k - s₃
         ≤ Real.exp maxClockLogRate
-          * (dep.speakerLead r + cfg.outBlockDur r + (1 + (physRateBoundK : ℝ)) * knobs.syncWin) := by
+          * (dep.speakerLead r + cfg.outBlockDur r + tp.fenceAge + tp.pongRttCap) := by
       have : (w.speaker r).out k - s₃ ≤ ((w.speaker r).out k - (w.speaker r).asked b)
           + ((w.speaker r).asked b - s₄) + (s₄ - s₁) := by linarith
       linarith
     have hrs_s3 : |rs ((w.speaker r).out k) - rs s₃|
         ≤ Real.exp (2 * maxClockLogRate)
-          * (dep.speakerLead r + cfg.outBlockDur r + (1 + (physRateBoundK : ℝ)) * knobs.syncWin) := by
+          * (dep.speakerLead r + cfg.outBlockDur r + tp.fenceAge + tp.pongRttCap) := by
       have hpos_d : 0 ≤ rs ((w.speaker r).out k) - rs s₃ :=
         sub_nonneg.mpr ((w.clock dep.sender).strictMono.monotone hs3_lt_out.le)
       rw [abs_of_nonneg hpos_d]
-      have hpr : (0 : ℝ) ≤ (physRateBoundK : ℝ) := by rw [physRateBoundK_real]; norm_num
-      have hsum_nn : 0 ≤ dep.speakerLead r + cfg.outBlockDur r
-          + (1 + (physRateBoundK : ℝ)) * knobs.syncWin :=
-        add_nonneg (add_nonneg (dep.speakerLead_pos r).le
-          (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le))
-          (mul_nonneg (by linarith) hk.syncWin_pos.le)
+      have hsum_nn : 0 ≤ dep.speakerLead r + cfg.outBlockDur r + tp.fenceAge + tp.pongRttCap :=
+        add_nonneg (add_nonneg (add_nonneg (dep.speakerLead_pos r).le
+          (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le)) hfa_nn) hpr_nn
       have h1 := unifiedWorld_clock_sub_le_of_time_le dep p dep.sender
         (mul_nonneg (Real.exp_pos _).le hsum_nn) hdt_tot
       have hexp : Real.exp maxClockLogRate * (Real.exp maxClockLogRate * (dep.speakerLead r
-          + cfg.outBlockDur r + (1 + (physRateBoundK : ℝ)) * knobs.syncWin))
+          + cfg.outBlockDur r + tp.fenceAge + tp.pongRttCap))
           = Real.exp (2 * maxClockLogRate) * (dep.speakerLead r + cfg.outBlockDur r
-            + (1 + (physRateBoundK : ℝ)) * knobs.syncWin) := by
+            + tp.fenceAge + tp.pongRttCap) := by
         rw [← mul_assoc, ← Real.exp_add, two_mul]
       rwa [hexp] at h1
-    have hage : |rs ((w.speaker r).out k) - rs t_i| ≤ tightSyncAgeCap dep r knobs := by
+    have hage : |rs ((w.speaker r).out k) - rs t_i| ≤ tightSyncAgeCap dep lookahead c r knobs := by
       have htri : |rs ((w.speaker r).out k) - rs t_i|
           ≤ |rs ((w.speaker r).out k) - rs s₃| + |rs s₃ - rs t_i| := by
         have hrew : rs ((w.speaker r).out k) - rs t_i
             = (rs ((w.speaker r).out k) - rs s₃) + (rs s₃ - rs t_i) := by ring
         rw [hrew]; exact abs_add_le _ _
-      have ht3i : |rs s₃ - rs t_i| ≤ 2 * knobs.syncWin := by
+      have ht3i : |rs s₃ - rs t_i| ≤ tp.fenceAge := by
         rw [hrs3, hti_read]; exact ht3_ref
       unfold tightSyncAgeCap; linarith
     have he_rew : e_slope
         = ((rh ((w.speaker r).out k) - rs ((w.speaker r).out k)) - (rh t_i - rs t_i))
           - s * (rs ((w.speaker r).out k) - rs t_i) := by
       dsimp only [e_slope]; ring
-    have hdrift := unifiedWorld_clockOffset_sub_abs_le dep p h t_i ((w.speaker r).out k)
+    have hdrift := unifiedWorld_clockOffset_sub_abs_le_pair dep p h t_i ((w.speaker r).out k)
     have hs_mul : |s * (rs ((w.speaker r).out k) - rs t_i)|
-        ≤ (1 / 1000) * |rs ((w.speaker r).out k) - rs t_i| := by
+        ≤ tp.syncSlopeCap * |rs ((w.speaker r).out k) - rs t_i| := by
       rw [abs_mul]
-      exact mul_le_mul_of_nonneg_right (clampSkewK_abs_le info.slope) (abs_nonneg _)
+      exact mul_le_mul_of_nonneg_right hs_le_cap (abs_nonneg _)
     have htri := abs_sub
       ((rh ((w.speaker r).out k) - rs ((w.speaker r).out k)) - (rh t_i - rs t_i))
       (s * (rs ((w.speaker r).out k) - rs t_i))
-    have hstep1 : |e_slope| ≤ (tightSkewSlope + 1 / 1000) * |rs ((w.speaker r).out k) - rs t_i| := by
+    have hstep1 : |e_slope|
+        ≤ (hostPairClockRate dep p h + tp.syncSlopeCap) * |rs ((w.speaker r).out k) - rs t_i| := by
       rw [he_rew]; linarith
-    exact hstep1.trans (mul_le_mul_of_nonneg_left hage (by linarith [tightSkewSlope_pos]))
-  · exact hoff_i
+    exact hstep1.trans (mul_le_mul_of_nonneg_left hage
+      (add_nonneg (hostPairClockRate_nonneg dep p h) (tightParams_syncSlopeCap_nonneg dep lookahead c hk)))
+  refine ⟨s, e_dev, e_slope, e_off, rtt, hs_le_cap, ?_, ?_, he_slope_le, hrtt_nn, hrtt_le, hoff_i, ?_⟩
+  · rw [hsync_eq, ← hti_read]
+    exact syncedOut_sub_senderRead_eq outEst (rh ((w.speaker r).out k)) (rs ((w.speaker r).out k))
+      (rs t_i) (rh t_i) info.off info.slope
+  · exact unifiedTightSolution_outEst_err_det dep lookahead c hk p r hnext hk_blk hlt_out
+  · have hcomb := tightParams_syncSlopeCap_mul_totalArm_le dep lookahead c hk r
+    have htri := abs_add_le e_slope e_off
+    have heq_arm : tp.syncSlopeCap * tightSyncAgeCap dep lookahead c r knobs
+          + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)
+        = tp.syncSlopeCap
+          * ((3 / 2) * knobs.syncWin + 2 * tp.fenceAge
+              + Real.exp (2 * maxClockLogRate)
+                  * (dep.speakerLead r + cfg.outBlockDur r + tp.fenceAge + tp.pongRttCap)) := by
+      unfold tightSyncAgeCap; ring
+    linarith
 
 end DeterministicSyncedOutError
 

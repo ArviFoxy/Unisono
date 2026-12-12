@@ -529,7 +529,7 @@ private theorem stepReceived_keeps_lastPlayed (cfg : AlgConfig H R ℝ) (p : Der
       simp only [stepReceived]
       by_cases hh : h = cfg.sender
       · simp only [hh, ↓reduceIte]
-        cases (updatePeerSync p.knobs now t1 t2 t3 stamp
+        cases (updatePeerSync p.knobs p.syncSlopeCap now t1 t2 t3 stamp
           (assocGet st.peerSync origin PeerSyncState.empty)).2 <;> exact ⟨rfl, rfl⟩
       · simp only [hh, ↓reduceIte]; split_ifs <;> exact ⟨rfl, rfl⟩
   | sync info => simp only [stepReceived, applySync]; split_ifs <;> exact ⟨rfl, rfl⟩
@@ -761,13 +761,11 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
               by_cases hm : (!syncIsFresh cfg p.knobs h st now ||
                 !(if h = cfg.sender then true
                   else AlgScalar.le t4 now
-                    && AlgScalar.le (sSub now t4) p.knobs.syncWin
+                    && AlgScalar.le (sSub now t4) p.fenceAge
                     && AlgScalar.le (sSub t3 refRead)
                       (sAdd p.knobs.maxLat p.knobs.syncWin)
-                    && AlgScalar.le (sSub t3 info.refTime)
-                      (sMul (sQ 2 1) p.knobs.syncWin)
-                    && AlgScalar.le (sSub info.refTime t3)
-                      (sMul (sQ 2 1) p.knobs.syncWin))) = true
+                    && AlgScalar.le (sSub t3 info.refTime) p.fenceAge
+                    && AlgScalar.le (sSub info.refTime t3) p.fenceAge)) = true
               · simp only [hm, ↓reduceIte]
                 exact ⟨fun _ _ => false, fun _ => 0,
                   by rw [foldPlayStep_false], by rw [foldPlayStep_false]⟩

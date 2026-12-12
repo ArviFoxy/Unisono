@@ -1246,7 +1246,7 @@ theorem tightDevRings_exact_run (dep : Deployment H R) (lookahead : ℕ+) (c : W
                     | ping _ => dsimp only; split_ifs <;> exact ⟨rfl, rfl, rfl, rfl⟩
                     | pong _ _ _ =>
                         dsimp only
-                        generalize updatePeerSync tp.knobs now _ _ _ st' (assocGet s.peerSync o PeerSyncState.empty) = up
+                        generalize updatePeerSync tp.knobs tp.syncSlopeCap now _ _ _ st' (assocGet s.peerSync o PeerSyncState.empty) = up
                         rcases up with ⟨ps1, est?⟩
                         by_cases hs : h = cfg.sender
                         · simp only [hs, ↓reduceIte]
