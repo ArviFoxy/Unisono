@@ -5,7 +5,7 @@ file, You can obtain a copy of the MPL at https://mozilla.org/MPL/2.0/.
 -/
 module
 
-public import Unisono.Solutions.Adaptive.UnifiedTightDevMoments
+public import Unisono.Solutions.Adaptive.UnifiedTightDevBiasSharp
 
 /-!
 # Closed-Loop Device `L²` Bounds (`UnifiedTightDevClosedLoop`)
@@ -56,7 +56,7 @@ open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
   unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds
   fpDevBiasLoad fpDevBiasRate fpDevBiasLoad_nonneg fpDevBiasRate_nonneg
   unified_devBiasEp_inc_and_jump_le
-  fp_measurable_hostRegime)
+  fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord)
 
 variable {H : Type} {R : ℕ}
 
@@ -1305,22 +1305,125 @@ def capGpWinMaxSq (dep : Deployment H R) (knobs : TightKnobs ℝ) (b_n : ℕ)
     (devGpErrAt dep none
       (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p) ^ 2
 
-/-- Regime-sum envelope of squared pause-coupled bias scale over capture blocks
-`[b_n - (D_cap + 2*h), b_n + D_cap]`. -/
-def capPBiasWinSq (dep : Deployment H R) (knobs : TightKnobs ℝ) (b_n : ℕ)
+/-- Generic measurability of a regime-indexed coordinate function `(m, θ) ↦ f m θ`
+evaluated at `(M p, p.1)`. -/
+theorem measurable_regime_apply_cl {Ω : Type*} [MeasurableSpace Ω] {α β : Type*}
+    [MeasurableSpace α] [MeasurableSpace β] (f : ℤ → α → β) (hf : ∀ m, Measurable (f m))
+    {M : Ω → ℤ} {g : Ω → α} (hM : Measurable M) (hg : Measurable g) :
+    Measurable fun ω => f (M ω) (g ω) :=
+  (measurable_from_prod_countable_right (f := fun q : ℤ × α => f q.1 q.2) hf).comp (hM.prodMk hg)
+
+/-- Measurability of `devPBiasBlWinSq dep x B τ_lo τ_hi_reg τ_hi` for any measurable random times. -/
+theorem measurable_devPBiasBlWinSq (dep : Deployment H R) (x : Option (Fin R)) (B : ℝ)
+    {τ_lo τ_hi_reg τ_hi : UnifiedSpace H R → Time}
+    (hlo : Measurable τ_lo) (hhr : Measurable τ_hi_reg) (hhi : Measurable τ_hi) :
+    Measurable (devPBiasBlWinSq dep x B τ_lo τ_hi_reg τ_hi) := by
+  let h := PathSample.devHost dep x
+  let mLo : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ_lo p)
+  let mHi : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ_hi_reg p)
+  have hmLo : Measurable mLo := fp_measurable_hostRegime h hlo
+  have hmHi : Measurable mHi := fp_measurable_hostRegime h hhr
+  have hm_cnt : Measurable fun p : UnifiedSpace H R => (mHi p - mLo p).toNat + 1 :=
+    ((Measurable.of_discrete (f := Int.toNat)).comp (hmHi.sub hmLo)).add measurable_const
+  have htanh_m : Measurable Real.tanh := by
+    have : Real.tanh = fun z => Real.sinh z / Real.cosh z := funext Real.tanh_eq_sinh_div_cosh
+    rw [this]; exact Real.continuous_sinh.measurable.div Real.continuous_cosh.measurable
+  have hm_term : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
+      Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))
+        * Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2 := fun k => by
+    let f : ℤ → HyperSpace H R → ℝ := fun m θ =>
+      Real.exp ((4 / 5 : ℝ) * θ (.devRegimeParam x 6 m)) * Real.tanh (θ (.devRegimeParam x 7 m)) ^ 2
+    exact @measurable_regime_apply_cl (UnifiedSpace H R) _ (HyperSpace H R) ℝ _ _ f
+      (fun m => (Real.measurable_exp.comp (measurable_const.mul
+        (measurable_pi_apply (HyperCoord.devRegimeParam x 6 m : HyperCoord H R)))).mul
+        ((htanh_m.comp (measurable_pi_apply (HyperCoord.devRegimeParam x 7 m : HyperCoord H R))).pow_const 2))
+      (fun p => mLo p + (k : ℤ)) Prod.fst (hmLo.add measurable_const) measurable_fst
+  have hm_sum_at : ∀ N : ℕ, Measurable fun p : UnifiedSpace H R =>
+      ∑ k ∈ Finset.range N,
+        Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))
+          * Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2 := fun N =>
+    Finset.measurable_sum _ fun k _ => hm_term k
+  let gSum : ℕ → UnifiedSpace H R → ℝ := fun N p =>
+    ∑ k ∈ Finset.range N,
+      Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))
+        * Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2
+  have hm_sum : Measurable fun p : UnifiedSpace H R => gSum ((mHi p - mLo p).toNat + 1) p :=
+    (measurable_from_prod_countable_right (f := fun q : ℕ × UnifiedSpace H R => gSum q.1 q.2)
+      hm_sum_at).comp (hm_cnt.prodMk measurable_id)
+  have hm_xi : Measurable fun p : UnifiedSpace H R =>
+      (1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) :=
+    measurable_const.mul (Real.measurable_exp.comp (measurable_const.mul
+      ((measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)).comp measurable_fst)))
+  have hm_bl : Measurable fun p : UnifiedSpace H R =>
+      min B (backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) (τ_lo p)) ^ 2
+        + 2 * B * (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (τ_hi p)
+          - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (τ_lo p)) :=
+    ((measurable_const.min (measurable_backlog_hostPaused h hlo)).pow_const 2).add
+      (measurable_const.mul ((measurable_hostPaused_at h hhi).sub (measurable_hostPaused_at h hlo)))
+  exact (hm_xi.mul hm_sum).mul hm_bl
+
+/-- Measurability of `devBiasStepWinSq dep x τ_lo τ_hi` for any measurable random times. -/
+theorem measurable_devBiasStepWinSq (dep : Deployment H R) (x : Option (Fin R))
+    {τ_lo τ_hi : UnifiedSpace H R → Time} (hlo : Measurable τ_lo) (hhi : Measurable τ_hi) :
+    Measurable (devBiasStepWinSq dep x τ_lo τ_hi) := by
+  let h := PathSample.devHost dep x
+  let mLo : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ_lo p)
+  let mHi : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ_hi p)
+  have hmLo : Measurable mLo := fp_measurable_hostRegime h hlo
+  have hmHi : Measurable mHi := fp_measurable_hostRegime h hhi
+  have hm_cnt : Measurable fun p : UnifiedSpace H R => (mHi p - mLo p).toNat + 1 :=
+    ((Measurable.of_discrete (f := Int.toNat)).comp (hmHi.sub hmLo)).add measurable_const
+  have hm_term : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
+      Real.exp (p.1 (.devBiasParam x 2 (mLo p + (k : ℤ)))) := fun k => by
+    let f : ℤ → HyperSpace H R → ℝ := fun m θ => Real.exp (θ (.devBiasParam x 2 m))
+    exact @measurable_regime_apply_cl (UnifiedSpace H R) _ (HyperSpace H R) ℝ _ _ f
+      (fun m => Real.measurable_exp.comp
+        (measurable_pi_apply (HyperCoord.devBiasParam x 2 m : HyperCoord H R)))
+      (fun p => mLo p + (k : ℤ)) Prod.fst (hmLo.add measurable_const) measurable_fst
+  have hm_sum_at : ∀ N : ℕ, Measurable fun p : UnifiedSpace H R =>
+      ∑ k ∈ Finset.range N, Real.exp (p.1 (.devBiasParam x 2 (mLo p + (k : ℤ)))) := fun N =>
+    Finset.measurable_sum _ fun k _ => hm_term k
+  let gSum : ℕ → UnifiedSpace H R → ℝ := fun N p =>
+    ∑ k ∈ Finset.range N, Real.exp (p.1 (.devBiasParam x 2 (mLo p + (k : ℤ))))
+  have hm_sum : Measurable fun p : UnifiedSpace H R => gSum ((mHi p - mLo p).toNat + 1) p :=
+    (measurable_from_prod_countable_right (f := fun q : ℕ × UnifiedSpace H R => gSum q.1 q.2)
+      hm_sum_at).comp (hm_cnt.prodMk measurable_id)
+  have hm_ev : MeasurableSet {p : UnifiedSpace H R |
+      0 < backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep x) (τ_lo p)
+        ∨ PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep x (τ_lo p)
+          < PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep x (τ_hi p)} :=
+    (measurableSet_lt measurable_const (measurable_backlog_devBiasEp dep x hlo)).union
+      (measurableSet_lt (measurable_devBiasEp_random dep x hlo)
+        (measurable_devBiasEp_random dep x hhi))
+  exact Measurable.ite hm_ev (measurable_const.mul hm_sum) measurable_const
+
+/-- Sharpened squared window envelope for `(pBias * backlog (hostPaused dep.sender))^2` over
+capture blocks `[b_n - (D_cap + 2*h), b_n + D_cap]` (using `devPBiasBlWinSq`). -/
+def capPBiasBlWinSq (dep : Deployment H R) (knobs : TightKnobs ℝ) (b_n : ℕ)
     (p : UnifiedSpace H R) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let D := capRefRadius dep knobs
   let h := knobs.devWinHalf
-  let tLo := PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-    ((b_n - (D + 2 * h)) * cfg.capBlock)
-  let tHi := PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-    ((b_n + D) * cfg.capBlock)
-  let mLo := PathSample.hostRegime (extractHyper p.1) dep.sender tLo
-  let mHi := PathSample.hostRegime (extractHyper p.1) dep.sender tHi
-  (1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs dep.sender))
-    * ∑ k ∈ Finset.range ((mHi - mLo).toNat + 1),
-        Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam none 6 (mLo + (k : ℤ))))
+  devPBiasBlWinSq dep none (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
+    (fun q => PathSample.captureAt (extractHyper q.1) (extractDyn q.2) dep
+      ((b_n - (D + 2 * h)) * cfg.capBlock))
+    (fun q => PathSample.captureAt (extractHyper q.1) (extractDyn q.2) dep
+      ((b_n + D) * cfg.capBlock))
+    (fun q => PathSample.captureAt (extractHyper q.1) (extractDyn q.2) dep
+      ((b_n + D + dep.captureBuffer) * cfg.capBlock)) p
+
+/-- Sharpened squared window envelope for `devBiasStep^2` over capture blocks
+`[b_n - (D_cap + 2*h), b_n + D_cap]` (using `W_0`-lookback `devBiasStepWinSq`). -/
+def capBiasStepWinSq (dep : Deployment H R) (knobs : TightKnobs ℝ) (b_n : ℕ)
+    (p : UnifiedSpace H R) : ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let D := capRefRadius dep knobs
+  let h := knobs.devWinHalf
+  devBiasStepWinSq dep none
+    (fun q => PathSample.captureAt (extractHyper q.1) (extractDyn q.2) dep
+      ((b_n - (D + 2 * h)) * cfg.capBlock))
+    (fun q => PathSample.captureAt (extractHyper q.1) (extractDyn q.2) dep
+      ((b_n + D) * cfg.capBlock)) p
 
 /-- Clean-event capture read error envelope at capture block `b_n` (step-independent). -/
 def capCleanEnv (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
@@ -1329,8 +1432,8 @@ def capCleanEnv (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpac
   let h := knobs.devWinHalf
   devQErrEnv p none
     + Real.sqrt (capGpWinMaxSq dep knobs b_n p)
-    + (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-        * Real.sqrt (capPBiasWinSq dep knobs b_n p)
+    + Real.sqrt (capPBiasBlWinSq dep knobs b_n p)
+    + Real.sqrt (capBiasStepWinSq dep knobs b_n p)
     + Real.exp (2 * maxClockLogRate)
         * (hostClockRateEnv p dep.sender + devClockRateEnv dep p none)
         * ((2 * h : ℕ) : ℝ) * cfg.blockDur
@@ -1348,25 +1451,15 @@ def capBadOut (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace 
         (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p)
       (Classical.decPred _) (Finset.Icc (b_c - 2 * h) b_c)).card
 
-/-- Bad capture persistent-bias event at capture block `b_n`: some block in
-`[b_n - (D_cap + 2*h), b_n + D_cap]` lies inside an active `devBiasEp` episode. -/
-def capBadBias (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
-    (b_n : ℕ) : Prop :=
-  let cfg := AlgConfig.ofDeployment dep
-  let D := capRefRadius dep knobs
-  let h := knobs.devWinHalf
-  ∃ b' ∈ Finset.Icc (b_n - (D + 2 * h)) (b_n + D),
-    0 < backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep none)
-      (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock))
-
-/-- Step-independent capture read error bound at capture block `b_n` (disjoint bad events add in
-quadrature via deterministic `2 * capBufDur` clamp cap). -/
+/-- Step-independent capture read error bound at capture block `b_n` (outlier bad event adds in
+quadrature via deterministic `2 * capBufDur` clamp cap; `devBiasStep` and `pBias * backlog` are
+bounded directly in `capCleanEnv`). -/
 def capReadErrSup (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
     (b_n : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let D := capRefRadius dep knobs
   let h := knobs.devWinHalf
-  @ite ℝ (b_n < D + 2 * h ∨ capBadOut dep knobs p b_n ∨ capBadBias dep knobs p b_n)
+  @ite ℝ (b_n < D + 2 * h ∨ capBadOut dep knobs p b_n)
     (Classical.propDecidable _) (2 * cfg.capBufDur) (capCleanEnv dep knobs p b_n)
 
 /-- Step-independent clock-slip envelope between `capRef` and frame `n`. -/
@@ -1384,7 +1477,8 @@ def capDevErrSup (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpa
     + capRefSlipEnv dep knobs p + 2 / dep.rate
 
 /-- **100% parametric full-prior capture device `L²` bound `fpCapDevL2Sq dep knobs`**
-(`≈ (4.17 ms)²` at default knobs). Notice `min (h + 1) 18` is the proof-only analytic minimizer
+(`≈ (5.4 ms)²` at default knobs, sharpened via `fpDevGpErrPow6Sharp`, `fpPBiasBacklogSq`, and
+`W_0`-lookback `fpDevBiasWinProb`). Notice `min (h + 1) 18` is the proof-only analytic minimizer
 of the world prior's fixed outlier exponent `-(9/2) * m + m^2 / 8` (zero algorithm constants). -/
 def fpCapDevL2Sq (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
@@ -1392,20 +1486,20 @@ def fpCapDevL2Sq (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℝ :=
   let h := knobs.devWinHalf
   let L_win : ℕ := 2 * D + 2 * h + 1
   let W_cap : ℝ := Real.exp maxClockLogRate * ((2 * D + 2 * h : ℕ) : ℝ) * cfg.blockDur
+  let W_cap_inc : ℝ := Real.exp maxClockLogRate
+    * ((2 * D + 2 * h + dep.captureBuffer : ℕ) : ℝ) * cfg.blockDur
+  let B_cap : ℝ := Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)
   let cleanRms : ℝ :=
     Real.sqrt fpDevQErrSq
-    + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6) ^ (1 / 3 : ℝ))
-    + (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-        * Real.sqrt (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap))
+    + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+    + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
+    + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
     + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
         * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
   let outProb : ℝ := ((2 * D + 1 : ℕ) : ℝ)
     * fpDevOutCountTail (2 * h + 1) (h + 1) (min (h + 1) 18)
-  let biasProb : ℝ := Real.exp (4 * maxClockLogRate)
-    * (fpDevBiasLoad + 2 * (L_win : ℝ) * cfg.blockDur * fpDevBiasRate)
   let capReadSq : ℝ :=
     Real.exp (2 * maxClockLogRate) * (cleanRms ^ 2 + (2 * cfg.capBufDur) ^ 2 * outProb)
-    + (2 * cfg.capBufDur) ^ 2 * biasProb
   let slipRms : ℝ :=
     Real.exp (2 * maxClockLogRate)
     * (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur + 2 / dep.rate)
@@ -1444,11 +1538,11 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
       max_le (by linarith [cfg_capBufDur_nonneg dep]) (min_le_left _ _)
     rw [abs_le]; constructor <;> linarith [hclamp.1, hclamp.2]
   unfold capReadErrSup; dsimp only
-  by_cases hbad : b_n < D + 2 * h ∨ capBadOut dep knobs p b_n ∨ capBadBias dep knobs p b_n
+  by_cases hbad : b_n < D + 2 * h ∨ capBadOut dep knobs p b_n
   · rw [ite_eq_left hbad]; exact hcap_bd
   · rw [ite_eq_right hbad]
     push Not at hbad
-    obtain ⟨hbn_ge, hnoOut, hnoBias⟩ := hbad
+    obtain ⟨hbn_ge, hnoOut⟩ := hbad
     have hbc_ge : 2 * h ≤ b_c := by omega
     have hlen_eq : min (b_c + 1) (2 * h + 1) = 2 * h + 1 := min_eq_right (by omega)
     have hstart_eq : b_c + 1 - (2 * h + 1) = b_c - 2 * h := by omega
@@ -1526,9 +1620,6 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
       hb'_notOut ((@Finset.mem_filter _ _ (Classical.decPred _) _ _).mpr ⟨hb'_Icc, ho⟩)
     have hb'_in_win : b' ∈ Finset.Icc (b_n - (D + 2 * h)) (b_n + D) :=
       Finset.mem_Icc.mpr ⟨by omega, by omega⟩
-    have hbias0 : backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep none)
-        (t0 b') = 0 :=
-      le_antisymm (not_lt.mp fun hlt => hnoBias ⟨b', hb'_in_win, hlt⟩) (backlog_nonneg _ _)
     refine hmed_le.trans ?_
     -- Split `capDevResid b' - center` into safeReport error + within-window clock slip
     have htri : |capDevResid dep p knobs b' - center|
@@ -1544,12 +1635,12 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
         ≤ |w.source.reported b' - rs (t0 b')| := by
       unfold safeCapReport; dsimp only
       exact abs_safeDevReport_sub_le_of_mem hsafe.1 hsafe.2
-    -- Clean report error at `b'`
+    -- Clean report error at `b'` (with sharpened `devPBiasBlWinSq` and `devBiasStepWinSq`)
     have hrep_clean : |w.source.reported b' - rs (t0 b')|
         ≤ devQErrEnv p none
           + Real.sqrt (capGpWinMaxSq dep knobs b_n p)
-          + (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-              * Real.sqrt (capPBiasWinSq dep knobs b_n p) := by
+          + Real.sqrt (capPBiasBlWinSq dep knobs b_n p)
+          + Real.sqrt (capBiasStepWinSq dep knobs b_n p) := by
       have hdiff_eq : w.source.reported b' - rs (t0 b')
           = PathSample.devTotalReportErr (extractHyper p.1) (extractDyn p.2) dep none b'
               (t0 b') (PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b') := by
@@ -1573,38 +1664,32 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
                 (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep none) (t0 b'))))
               * (extractDyn p.2) (.devOutJumpG none b')
           else 0) = 0 := ite_eq_right hb'_not_out
-      have hdb0 : PathSample.devBiasStep (extractHyper p.1) (extractDyn p.2) dep none (t0 b') = 0 := by
-        unfold PathSample.devBiasStep; dsimp only
-        exact ite_eq_right (by linarith [hbias0])
-      rw [hout0, hdb0, add_zero, add_zero]
-      -- Bound `qErr`, `gpErr`, and `pBias * backlog`
+      rw [hout0, add_zero]
       have hq_le := abs_devQErr_le_env p none (t0 b')
       have hgp_le : |devGpErrAt dep none (t0 b') p| ≤ Real.sqrt (capGpWinMaxSq dep knobs b_n p) := by
         have hsq : (devGpErrAt dep none (t0 b') p) ^ 2 ≤ capGpWinMaxSq dep knobs b_n p :=
           Finset.le_sup' (f := fun j => (devGpErrAt dep none (t0 j) p) ^ 2) hb'_in_win
         rw [← Real.sqrt_sq_eq_abs]; exact Real.sqrt_le_sqrt hsq
-      -- Deterministic `backlog (hostPaused dep.sender) (capturePrePause b') ≤ exp κ * capClampSpan`
-      have hbl_le : backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender)
-            (PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b')
+      set q := PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b'
+      have ht0_le_q : t0 b' ≤ q := by
+        have h1 : t0 b' ≤ w.source.capture ((b' + 1) * dep.devBlockSize none - 1) := by
+          refine w.source.capture_strictMono.monotone ?_
+          rw [hcb_eq, add_mul, one_mul]; omega
+        have h2 : w.source.capture ((b' + 1) * dep.devBlockSize none - 1) ≤ q := by
+          unfold q PathSample.capturePrePause
+          exact (le_add_of_nonneg_right (PathSample.devCbJitter_nonneg _ _ dep none b' _)).trans
+            (le_fifoMax (fun j =>
+              let lastCap := PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
+                ((j + 1) * dep.devBlockSize none - 1)
+              lastCap + PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep none j lastCap) b')
+        exact h1.trans h2
+      have hhand_eq : w.source.handed b' = q + backlog (PathSample.hostPaused (extractHyper p.1)
+          (extractDyn p.2) dep.sender) q := rfl
+      have hkept_lt : w.source.handed b_c < w.source.capture ((b_c + dep.captureBuffer) * cfg.capBlock) := by
+        have h1 := of_decide_eq_true hkept; rwa [hcb_eq]
+      have hhand_le : w.source.handed b' ≤ w.source.handed b_c := w.source.handed_mono hb'_le
+      have hbl_le : backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender) q
           ≤ Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1) := by
-        set q := PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b'
-        have hhand_eq : w.source.handed b' = q + backlog (PathSample.hostPaused (extractHyper p.1)
-            (extractDyn p.2) dep.sender) q := rfl
-        have ht0_le_q : t0 b' ≤ q := by
-          have h1 : t0 b' ≤ w.source.capture ((b' + 1) * dep.devBlockSize none - 1) := by
-            refine w.source.capture_strictMono.monotone ?_
-            rw [hcb_eq, add_mul, one_mul]; omega
-          have h2 : w.source.capture ((b' + 1) * dep.devBlockSize none - 1) ≤ q := by
-            unfold q PathSample.capturePrePause
-            exact (le_add_of_nonneg_right (PathSample.devCbJitter_nonneg _ _ dep none b' _)).trans
-              (le_fifoMax (fun j =>
-                let lastCap := PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-                  ((j + 1) * dep.devBlockSize none - 1)
-                lastCap + PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep none j lastCap) b')
-          exact h1.trans h2
-        have hkept_lt : w.source.handed b_c < w.source.capture ((b_c + dep.captureBuffer) * cfg.capBlock) := by
-          have h1 := of_decide_eq_true hkept; rwa [hcb_eq]
-        have hhand_le : w.source.handed b' ≤ w.source.handed b_c := w.source.handed_mono hb'_le
         have hidx_le : b' * cfg.capBlock ≤ (b_c + dep.captureBuffer) * cfg.capBlock :=
           Nat.mul_le_mul_right _ (by omega)
         have hdt := (unifiedWorld_capture_sub_bounds dep p hidx_le).2
@@ -1626,93 +1711,78 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
           ring
         have hdt2 := hdt.trans (mul_le_mul_of_nonneg_left hnum (Real.exp_pos _).le)
         linarith
-      -- Bound `|pBias|` by `Real.sqrt (capPBiasWinSq dep knobs b_n p)`
-      set m := PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b')
-      have hpB_le : |PathSample.logNorm (Real.log (1 / 200) + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender)
-            (2 / 5) ((extractHyper p.1) (.devRegimeParam none 6 m))
-            * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7 m))|
-          ≤ Real.sqrt (capPBiasWinSq dep knobs b_n p) := by
-        rw [abs_mul, abs_of_pos (PathSample.logNorm_pos _ _ _)]
-        have hth : |Real.tanh ((extractHyper p.1) (.devRegimeParam none 7 m))| ≤ 1 :=
-          (Real.abs_tanh_lt_one _).le
-        have hln_le : PathSample.logNorm (Real.log (1 / 200) + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender)
-              (2 / 5) ((extractHyper p.1) (.devRegimeParam none 6 m))
-            ≤ Real.sqrt (capPBiasWinSq dep knobs b_n p) := by
-          rw [← Real.sqrt_sq (PathSample.logNorm_pos _ _ _).le]
-          refine Real.sqrt_le_sqrt ?_
-          unfold capPBiasWinSq PathSample.logNorm
-          change (Real.exp (Real.log (1 / 200) + 3 / 5 * p.1 (.xiHostOs dep.sender)
-                + 2 / 5 * p.1 (.devRegimeParam none 6 m))) ^ 2 ≤ _
-          have hsq_eq : (Real.exp (Real.log (1 / 200) + 3 / 5 * p.1 (.xiHostOs dep.sender)
-                + 2 / 5 * p.1 (.devRegimeParam none 6 m))) ^ 2
-              = (1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs dep.sender))
-                * Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam none 6 m)) := by
-            rw [Real.exp_add, Real.exp_add, Real.exp_log (by norm_num), mul_pow, mul_pow,
-              ← Real.exp_natCast_mul, ← Real.exp_natCast_mul]
-            congr 1
-            · congr 1; congr 1; push_cast; ring
-            · congr 1; push_cast; ring
-          rw [hsq_eq]
-          refine mul_le_mul_of_nonneg_left ?_ (by positivity)
-          set tLo := t0 (b_n - (D + 2 * h))
-          set tHi := t0 (b_n + D)
-          set mLo := PathSample.hostRegime (extractHyper p.1) dep.sender tLo
-          set mHi := PathSample.hostRegime (extractHyper p.1) dep.sender tHi
-          have hle1 : tLo ≤ t0 b' :=
-            w.source.capture_strictMono.monotone (Nat.mul_le_mul_right _ (Finset.mem_Icc.mp hb'_in_win).1)
-          have hle2 : t0 b' ≤ tHi :=
-            w.source.capture_strictMono.monotone (Nat.mul_le_mul_right _ (Finset.mem_Icc.mp hb'_in_win).2)
-          have hmLo : mLo ≤ m := by
-            unfold mLo m PathSample.hostRegime regimeIdx
-            exact Int.floor_mono (pausedPath_monotone _ (mul_le_mul_of_nonneg_left hle1 (PathSample.logNorm_pos _ _ _).le))
-          have hmHi : m ≤ mHi := by
-            unfold m mHi PathSample.hostRegime regimeIdx
-            exact Int.floor_mono (pausedPath_monotone _ (mul_le_mul_of_nonneg_left hle2 (PathSample.logNorm_pos _ _ _).le))
-          have hk_lt : (m - mLo).toNat ∈ Finset.range ((mHi - mLo).toNat + 1) := by
-            rw [Finset.mem_range]; omega
-          have hm_eq : m = mLo + ((m - mLo).toNat : ℤ) := by omega
-          rw [hm_eq]
-          change Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam none 6 (mLo + ((m - mLo).toNat : ℤ))))
-            ≤ ∑ k ∈ Finset.range ((mHi - mLo).toNat + 1),
-                Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam none 6 (mLo + (k : ℤ))))
-          exact Finset.single_le_sum
-            (f := fun k : ℕ => Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam none 6 (mLo + (k : ℤ)))))
-            (fun k _ => (Real.exp_pos _).le) hk_lt
-        nlinarith [PathSample.logNorm_pos (Real.log (1 / 200) + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender)
-          (2 / 5) ((extractHyper p.1) (.devRegimeParam none 6 m))]
-      have hpB_mul : |PathSample.logNorm (Real.log (1 / 200) + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender)
-            (2 / 5) ((extractHyper p.1) (.devRegimeParam none 6 m))
-            * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7 m))
-            * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender)
-                (PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b')|
-          ≤ (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-              * Real.sqrt (capPBiasWinSq dep knobs b_n p) := by
-        rw [abs_mul, abs_of_nonneg (backlog_nonneg _ _)]
-        calc _ ≤ Real.sqrt (capPBiasWinSq dep knobs b_n p)
-                  * (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)) :=
-                mul_le_mul hpB_le hbl_le (backlog_nonneg _ _) (Real.sqrt_nonneg _)
-          _ = _ := mul_comm _ _
-      have htri3 : ∀ a b c : ℝ, |a + b + c| ≤ |a| + |b| + |c| := fun a b c =>
-        (abs_add_le (a + b) c).trans (add_le_add (abs_add_le a b) le_rfl)
-      have hsum := htri3 (devGpErrAt dep none (t0 b') p)
-        (PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) ((extractHyper p.1) (.devQuantStepG none))
-          * (Int.fract (t0 b' / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
-              ((extractHyper p.1) (.devQuantStepG none)) + (extractDyn p.2) (.devQuantU none 0)) - 1 / 2))
-        (PathSample.logNorm (Real.log (1 / 200) + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender)
-            (2 / 5) ((extractHyper p.1) (.devRegimeParam none 6 m))
-            * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7 m))
-            * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender)
-                (PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b'))
-      change |devGpErrAt dep none (t0 b') p
+      have hle_t1 : t0 (b_n - (D + 2 * h)) ≤ t0 b' :=
+        w.source.capture_strictMono.monotone (Nat.mul_le_mul_right _ (Finset.mem_Icc.mp hb'_in_win).1)
+      have hle_t2 : t0 b' ≤ t0 (b_n + D) :=
+        w.source.capture_strictMono.monotone (Nat.mul_le_mul_right _ (Finset.mem_Icc.mp hb'_in_win).2)
+      have hq_lo : t0 (b_n - (D + 2 * h)) ≤ q := hle_t1.trans ht0_le_q
+      have hq_hi : q ≤ t0 (b_n + D + dep.captureBuffer) := by
+        have h1 : q ≤ w.source.capture ((b_c + dep.captureBuffer) * cfg.capBlock) := by
+          linarith [backlog_nonneg (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender) q]
+        have h2 : w.source.capture ((b_c + dep.captureBuffer) * cfg.capBlock)
+            ≤ t0 (b_n + D + dep.captureBuffer) :=
+          w.source.capture_strictMono.monotone (Nat.mul_le_mul_right _ (by omega))
+        exact h1.trans h2
+      have hB_nn : 0 ≤ Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1) := by
+        have hbd_nn : 0 ≤ cfg.blockDur := div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
+        have hsp_nn : 0 ≤ capClampSpan cfg (2 * h + 1) := by
+          change 0 ≤ cfg.capBufDur + ((2 * h + 1 : ℕ) : ℝ) * cfg.blockDur
+          exact add_nonneg (cfg_capBufDur_nonneg dep) (mul_nonneg (Nat.cast_nonneg _) hbd_nn)
+        exact mul_nonneg (Real.exp_pos _).le hsp_nn
+      have hpB_mul : |PathSample.logNorm (Real.log (1 / 200)
+            + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender) (2 / 5)
+            ((extractHyper p.1) (.devRegimeParam none 6
+              (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
+            * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7
+              (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
+            * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender) q|
+          ≤ Real.sqrt (capPBiasBlWinSq dep knobs b_n p) :=
+        abs_devPBias_mul_backlog_le_sqrt dep none hB_nn
+          (τ_lo := fun u => PathSample.captureAt (extractHyper u.1) (extractDyn u.2) dep
+            ((b_n - (D + 2 * h)) * cfg.capBlock))
+          (τ_hi_reg := fun u => PathSample.captureAt (extractHyper u.1) (extractDyn u.2) dep
+            ((b_n + D) * cfg.capBlock))
+          (τ_hi := fun u => PathSample.captureAt (extractHyper u.1) (extractDyn u.2) dep
+            ((b_n + D + dep.captureBuffer) * cfg.capBlock))
+          p hle_t1 hle_t2 hq_lo hq_hi hbl_le
+      have hdb_le : |PathSample.devBiasStep (extractHyper p.1) (extractDyn p.2) dep none (t0 b')|
+          ≤ Real.sqrt (capBiasStepWinSq dep knobs b_n p) :=
+        abs_devBiasStep_le_sqrt_winSq dep none
+          (τ_lo := fun u => PathSample.captureAt (extractHyper u.1) (extractDyn u.2) dep
+            ((b_n - (D + 2 * h)) * cfg.capBlock))
+          (τ_hi := fun u => PathSample.captureAt (extractHyper u.1) (extractDyn u.2) dep
+            ((b_n + D) * cfg.capBlock))
+          p hle_t1 hle_t2
+      have htri4 : ∀ a b c d : ℝ, |a + b + c + d| ≤ |a| + |b| + |c| + |d| := fun a b c d =>
+        (abs_add_le (a + b + c) d).trans
+          (add_le_add ((abs_add_le (a + b) c).trans (add_le_add (abs_add_le a b) le_rfl)) le_rfl)
+      have hsum : |devGpErrAt dep none (t0 b') p
           + PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) ((extractHyper p.1) (.devQuantStepG none))
             * (Int.fract (t0 b' / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
                 ((extractHyper p.1) (.devQuantStepG none)) + (extractDyn p.2) (.devQuantU none 0)) - 1 / 2)
-          + PathSample.logNorm (Real.log (1 / 200) + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender)
-              (2 / 5) ((extractHyper p.1) (.devRegimeParam none 6 m))
-              * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7 m))
-              * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender)
-                  (PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b')| ≤ _
-      linarith
+          + PathSample.logNorm (Real.log (1 / 200)
+              + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender) (2 / 5)
+              ((extractHyper p.1) (.devRegimeParam none 6
+                (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
+              * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7
+                (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
+              * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender) q
+          + PathSample.devBiasStep (extractHyper p.1) (extractDyn p.2) dep none (t0 b')|
+          ≤ |devGpErrAt dep none (t0 b') p|
+            + |PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) ((extractHyper p.1) (.devQuantStepG none))
+              * (Int.fract (t0 b' / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
+                  ((extractHyper p.1) (.devQuantStepG none)) + (extractDyn p.2) (.devQuantU none 0)) - 1 / 2)|
+            + |PathSample.logNorm (Real.log (1 / 200)
+                + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender) (2 / 5)
+                ((extractHyper p.1) (.devRegimeParam none 6
+                  (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
+                * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7
+                  (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
+                * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender) q|
+            + |PathSample.devBiasStep (extractHyper p.1) (extractDyn p.2) dep none (t0 b')| :=
+        htri4 _ _ _ _
+      exact (hsum.trans (add_le_add (add_le_add (add_le_add hgp_le hq_le) hpB_mul) hdb_le)).trans_eq
+        (by ring)
     -- Within-window clock slip `b' → b_c` (`|b' - b_c| ≤ 2 * h`)
     have hslip : |(rs (t0 b') - rs (t0 b_c)) - (((b' : ℝ) - (b_c : ℝ)) * cfg.blockDur)|
         ≤ Real.exp (2 * maxClockLogRate)
@@ -1741,8 +1811,8 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
         mul_nonneg (Real.exp_pos _).le (add_nonneg (hostClockRateEnv_nonneg p dep.sender)
           ((hostClockRateEnv_nonneg p (PathSample.devHost dep none)).trans (le_max_left _ _)))
       have h2 := h1.trans (mul_le_mul_of_nonneg_left habs_cast hη_nn)
-      linarith
-    unfold capCleanEnv; dsimp only; linarith
+      linarith only [h2]
+    unfold capCleanEnv; dsimp only; linarith only [htri, hrep_le, hrep_clean, hslip]
 
 /-- **Deterministic domination of `|capTimeX - r_s(capture n)|` by `capDevErrSup`:**
 for every frame `n`, kept capture block `b_c`, and fractional index `x` satisfying the
@@ -1944,58 +2014,21 @@ private theorem measurable_capGpWinMaxSq [DecidableEq H] (dep : Deployment H R) 
   rw [hrew]
   exact Finset.measurable_sup' hne fun b' _ => (measurable_capGpErrAt dep b').pow_const 2
 
-private theorem measurable_capPBiasWinSq [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
-    (b_n : ℕ) :
-    Measurable fun p : UnifiedSpace H R => capPBiasWinSq dep knobs b_n p := by
-  set cfg := AlgConfig.ofDeployment dep
-  set D := capRefRadius dep knobs
-  set h := knobs.devWinHalf
-  have hm_cap : ∀ b' : ℕ, Measurable fun p : UnifiedSpace H R =>
-      PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock) := fun b' =>
-    (Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture (b' * cfg.capBlock)
-  unfold capPBiasWinSq; dsimp only
-  have hmLo := fp_measurable_hostRegime dep.sender (hm_cap (b_n - (D + 2 * h)))
-  have hmHi := fp_measurable_hostRegime dep.sender (hm_cap (b_n + D))
-  have hm_cnt : Measurable fun p : UnifiedSpace H R =>
-      (PathSample.hostRegime (extractHyper p.1) dep.sender
-          (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_n + D) * cfg.capBlock))
-        - PathSample.hostRegime (extractHyper p.1) dep.sender
-          (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_n - (D + 2 * h)) * cfg.capBlock))).toNat + 1 :=
-    ((Measurable.of_discrete (f := Int.toNat)).comp (hmHi.sub hmLo)).add measurable_const
-  have hm_at : ∀ N : ℕ, Measurable fun p : UnifiedSpace H R =>
-      ∑ k ∈ Finset.range N, Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam none 6
-        (PathSample.hostRegime (extractHyper p.1) dep.sender
-          (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_n - (D + 2 * h)) * cfg.capBlock))
-          + (k : ℤ)))) := fun N =>
-    Finset.measurable_sum _ fun k _ => Real.measurable_exp.comp
-      (measurable_const.mul (measurable_capDevRegimeParam dep 6 (b_n - (D + 2 * h)) (k : ℤ)))
-  have hm_sum : Measurable fun p : UnifiedSpace H R =>
-      ∑ k ∈ Finset.range ((PathSample.hostRegime (extractHyper p.1) dep.sender
-            (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_n + D) * cfg.capBlock))
-          - PathSample.hostRegime (extractHyper p.1) dep.sender
-            (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_n - (D + 2 * h)) * cfg.capBlock))).toNat + 1),
-        Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam none 6
-          (PathSample.hostRegime (extractHyper p.1) dep.sender
-            (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_n - (D + 2 * h)) * cfg.capBlock))
-            + (k : ℤ)))) :=
-    (measurable_from_prod_countable_left
-      (f := fun q : UnifiedSpace H R × ℕ => ∑ k ∈ Finset.range q.2,
-        Real.exp ((4 / 5 : ℝ) * q.1.1 (.devRegimeParam none 6
-          (PathSample.hostRegime (extractHyper q.1.1) dep.sender
-            (PathSample.captureAt (extractHyper q.1.1) (extractDyn q.1.2) dep ((b_n - (D + 2 * h)) * cfg.capBlock))
-            + (k : ℤ))))) hm_at).comp (measurable_id.prodMk hm_cnt)
-  exact (measurable_const.mul (Real.measurable_exp.comp (measurable_const.mul
-    ((measurable_pi_apply (HyperCoord.xiHostOs dep.sender : HyperCoord H R)).comp measurable_fst)))).mul hm_sum
-
 private theorem measurable_capCleanEnv [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
     (b_n : ℕ) :
     Measurable fun p : UnifiedSpace H R => capCleanEnv dep knobs p b_n := by
+  have hm_cap : ∀ b' : ℕ, Measurable fun p : UnifiedSpace H R =>
+      PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
+        (b' * (AlgConfig.ofDeployment dep).capBlock) := fun b' =>
+    (Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture _
   have hm_q : Measurable fun p : UnifiedSpace H R => devQErrEnv p none := by
     unfold devQErrEnv; fun_prop
   have hm_gp : Measurable fun p : UnifiedSpace H R => capGpWinMaxSq dep knobs b_n p :=
     measurable_capGpWinMaxSq dep knobs b_n
-  have hm_pb : Measurable fun p : UnifiedSpace H R => capPBiasWinSq dep knobs b_n p :=
-    measurable_capPBiasWinSq dep knobs b_n
+  have hm_pb : Measurable fun p : UnifiedSpace H R => capPBiasBlWinSq dep knobs b_n p :=
+    measurable_devPBiasBlWinSq dep none _ (hm_cap _) (hm_cap _) (hm_cap _)
+  have hm_db : Measurable fun p : UnifiedSpace H R => capBiasStepWinSq dep knobs b_n p :=
+    measurable_devBiasStepWinSq dep none (hm_cap _) (hm_cap _)
   have hm_hce : Measurable fun p : UnifiedSpace H R => hostClockRateEnv p dep.sender := by
     unfold hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp PathSample.logNorm
       extractHyper extractHyperCoord extractDyn extractDynCoord
@@ -2005,8 +2038,9 @@ private theorem measurable_capCleanEnv [DecidableEq H] (dep : Deployment H R) (k
       PathSample.devWanderAmp PathSample.logNorm extractHyper extractHyperCoord extractDyn extractDynCoord
     exact hm_hce.max (by fun_prop)
   unfold capCleanEnv; dsimp only
-  exact ((hm_q.add (Real.continuous_sqrt.measurable.comp hm_gp)).add
-    (measurable_const.mul (Real.continuous_sqrt.measurable.comp hm_pb))).add
+  exact (((hm_q.add (Real.continuous_sqrt.measurable.comp hm_gp)).add
+    (Real.continuous_sqrt.measurable.comp hm_pb)).add
+    (Real.continuous_sqrt.measurable.comp hm_db)).add
     (((measurable_const.mul (hm_hce.add hm_dce)).mul measurable_const).mul measurable_const)
 
 private theorem measurable_capRefSlipEnv (dep : Deployment H R) (knobs : TightKnobs ℝ) :
@@ -2029,16 +2063,19 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
     let h := knobs.devWinHalf
     let L_win : ℕ := 2 * D + 2 * h + 1
     let W_cap : ℝ := Real.exp maxClockLogRate * ((2 * D + 2 * h : ℕ) : ℝ) * cfg.blockDur
+    let W_cap_inc : ℝ := Real.exp maxClockLogRate
+      * ((2 * D + 2 * h + dep.captureBuffer : ℕ) : ℝ) * cfg.blockDur
+    let B_cap : ℝ := Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)
     let cleanRms : ℝ :=
       Real.sqrt fpDevQErrSq
-      + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6) ^ (1 / 3 : ℝ))
-      + (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-          * Real.sqrt (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap))
+      + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
+      + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
       + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
           * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
     ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (cleanRms ^ 2) := by
-  intro cfg D h L_win W_cap cleanRms
+  intro cfg D h L_win W_cap W_cap_inc B_cap cleanRms
   have hm_cap : ∀ b' : ℕ, Measurable fun p : UnifiedSpace H R =>
       PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock) := fun b' =>
     (Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture (b' * cfg.capBlock)
@@ -2046,13 +2083,16 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
   have hsp_nn : 0 ≤ capClampSpan cfg (2 * h + 1) := by
     change 0 ≤ cfg.capBufDur + ((2 * h + 1 : ℕ) : ℝ) * cfg.blockDur
     exact add_nonneg (cfg_capBufDur_nonneg dep) (mul_nonneg (Nat.cast_nonneg _) hbd_nn)
+  have hB_nn : 0 ≤ B_cap := mul_nonneg (Real.exp_pos _).le hsp_nn
+  have hWcap_nn : 0 ≤ W_cap := by dsimp only [W_cap]; positivity
+  have hWinc_nn : 0 ≤ W_cap_inc := by dsimp only [W_cap_inc]; positivity
   -- Component 1: `devQErrEnv`
   have hQ_sq : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devQErrEnv p none) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal fpDevQErrSq := (unified_devQErrEnv_sq_lintegral_eq none).le
-  -- Component 2: `√(capGpWinMaxSq)`
+  -- Component 2: `√(capGpWinMaxSq)` using sharpened `fpDevGpErrPow6Sharp` (`40.8×` smaller 6th moment!)
   have hGP_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((Real.sqrt (capGpWinMaxSq dep knobs b_n p)) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (((L_win : ℝ) * fpDevGpErrPow6) ^ (1 / 3 : ℝ)) := by
+      ≤ ENNReal.ofReal (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ)) := by
     let I := Finset.Icc (b_n - (D + 2 * h)) (b_n + D)
     have hne : I.Nonempty := Finset.nonempty_Icc.mpr (by omega)
     have hnn : ∀ p, 0 ≤ capGpWinMaxSq dep knobs b_n p := fun p => by
@@ -2063,7 +2103,7 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
     have hrew : ∀ p, (Real.sqrt (capGpWinMaxSq dep knobs b_n p)) ^ 2 = capGpWinMaxSq dep knobs b_n p :=
       fun p => Real.sq_sqrt (hnn p)
     simp_rw [hrew]
-    have hfp6_pos : 0 < fpDevGpErrPow6 := by unfold fpDevGpErrPow6; positivity
+    have hfp6_pos : 0 < fpDevGpErrPow6Sharp := fpDevGpErrPow6Sharp_pos
     have hcube : ∀ p, (capGpWinMaxSq dep knobs b_n p) ^ 3
         ≤ ∑ b' ∈ I, (devGpErrAt dep none
             (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p) ^ 6 := fun p => by
@@ -2088,10 +2128,16 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
           (b' * cfg.capBlock)) p := fun b' _ => measurable_capGpErrAt dep b'
     have h6 : ∀ b' ∈ I, ∫⁻ p, ENNReal.ofReal ((devGpErrAt dep none
           (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p) ^ 6)
-        ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6 := fun b' _ =>
-      unified_devGpErr_pow6_le dep none (hm_cap b')
+        ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp := fun b' _ =>
+      unified_devGpErr_pow6_sharp_le dep none (hm_cap b')
         (fun θ ω₁ ω₂ hne' => captureAt_eq_of_dyn_eq dep _ (hne' _ (by simp))
           (fun k => hne' _ (by simp)) (hne' _ (by simp)) (fun k => hne' _ (by simp)))
+        (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+        (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
         (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
           (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
           (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
@@ -2099,57 +2145,91 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
       (measurable_capGpWinMaxSq dep knobs b_n) hnn hcube
     refine hmax_bd.trans (ENNReal.ofReal_le_ofReal ?_)
     exact Real.rpow_le_rpow (by positivity) (mul_le_mul_of_nonneg_right hcard hfp6_pos.le) (by norm_num)
-  -- Component 3: `(exp κ * capClampSpan) * √(capPBiasWinSq)`
-  have hPB_sq : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (((Real.exp maxClockLogRate
-        * capClampSpan cfg (2 * h + 1)) * Real.sqrt (capPBiasWinSq dep knobs b_n p)) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (((Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)) ^ 2)
-          * (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap))) := by
-    have hnn : ∀ p, 0 ≤ capPBiasWinSq dep knobs b_n p := fun p => by
-      unfold capPBiasWinSq; dsimp only
-      exact mul_nonneg (by positivity) (Finset.sum_nonneg fun _ _ => (Real.exp_pos _).le)
-    have hrew : ∀ p, ENNReal.ofReal (((Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-          * Real.sqrt (capPBiasWinSq dep knobs b_n p)) ^ 2)
-        = ENNReal.ofReal ((Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)) ^ 2)
-          * ENNReal.ofReal (capPBiasWinSq dep knobs b_n p) := fun p => by
-      rw [mul_pow, Real.sq_sqrt (hnn p), ENNReal.ofReal_mul (sq_nonneg _)]
+  -- Helper: capture span bound for any block pair `a ≤ b`
+  have hcap_span : ∀ (a b d : ℕ) (p : UnifiedSpace H R), a ≤ b → b - a ≤ d →
+      PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b * cfg.capBlock)
+        - PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (a * cfg.capBlock)
+      ≤ Real.exp maxClockLogRate * (d : ℝ) * cfg.blockDur := fun a b d p hab hbd => by
+    have hidx : a * cfg.capBlock ≤ b * cfg.capBlock := Nat.mul_le_mul_right _ hab
+    have hsub := (unifiedWorld_capture_sub_bounds dep p hidx).2
+    have hdiff : (((b * cfg.capBlock : ℕ) : ℝ) - ((a * cfg.capBlock : ℕ) : ℝ)) / dep.rate
+        ≤ (d : ℝ) * cfg.blockDur := by
+      have hnat : b * cfg.capBlock - a * cfg.capBlock ≤ d * cfg.capBlock := by
+        rw [← Nat.sub_mul]; exact Nat.mul_le_mul_right _ hbd
+      have hcast : (((b * cfg.capBlock : ℕ) : ℝ) - ((a * cfg.capBlock : ℕ) : ℝ))
+          ≤ ((d * cfg.capBlock : ℕ) : ℝ) := by
+        rw [← Nat.cast_sub hidx]; exact Nat.cast_le.mpr hnat
+      refine (div_le_div_of_nonneg_right hcast dep.rate_pos.le).trans_eq ?_
+      unfold AlgConfig.blockDur; push_cast
+      change ((d : ℝ) * (cfg.capBlock : ℝ)) / dep.rate = (d : ℝ) * ((cfg.capBlock : ℝ) / dep.rate)
+      ring
+    exact (hsub.trans (mul_le_mul_of_nonneg_left hdiff (Real.exp_pos _).le)).trans_eq (by ring)
+  -- Component 3: `√(capPBiasBlWinSq)` via `unified_devPBiasBlWinSq_le`!
+  have hPB_sq : ∫⁻ p : UnifiedSpace H R,
+        ENNReal.ofReal ((Real.sqrt (capPBiasBlWinSq dep knobs b_n p)) ^ 2) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (fpPBiasBacklogSq B_cap W_cap W_cap_inc) := by
+    have hle_inc : ∀ p : UnifiedSpace H R,
+        PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep ((b_n - (D + 2 * h)) * cfg.capBlock)
+          ≤ PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
+              ((b_n + D + dep.captureBuffer) * cfg.capBlock) := fun p =>
+      (PathSample.captureAt_strictMono _ _ (extractRegular p.1 p.2) dep).monotone
+        (Nat.mul_le_mul_right _ (by omega))
+    have hrew : ∀ p, (Real.sqrt (capPBiasBlWinSq dep knobs b_n p)) ^ 2 = capPBiasBlWinSq dep knobs b_n p :=
+      fun p => Real.sq_sqrt (devPBiasBlWinSq_nonneg dep none hB_nn
+        (τ_hi_reg := fun q => PathSample.captureAt (extractHyper q.1) (extractDyn q.2) dep
+          ((b_n + D) * cfg.capBlock)) hle_inc p)
     simp_rw [hrew]
-    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-    have hpb := unified_devPBias_window_max_sq_le dep none
-      (W := W_cap)
-      (τ_lo := fun p => PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-        ((b_n - (D + 2 * h)) * cfg.capBlock))
-      (τ_hi := fun p => PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-        ((b_n + D) * cfg.capBlock))
-      (hm_cap _) (hm_cap _) (by positivity)
+    let _ : DecidablePred (isHostPauseHyperCoord (R := R) (PathSample.devHost dep none)) := Classical.decPred _
+    let _ : DecidablePred (isHostPauseDynCoord (R := R) (PathSample.devHost dep none)) := Classical.decPred _
+    have hcap_ind : ∀ (n : ℕ) u_h₁ u_h₂ v_h u_d₁ u_d₂ v_d,
+        PathSample.captureAt
+            (extractHyper ((splitPiEquiv (isHostPauseHyperCoord (R := R) (PathSample.devHost dep none))
+              (fun c : HyperCoord H R => c.Val)).symm (u_h₁, v_h)))
+            (extractDyn ((splitPiEquiv (isHostPauseDynCoord (R := R) (PathSample.devHost dep none))
+              (fun c : DynCoord H R => c.Val)).symm (u_d₁, v_d))) dep n
+          = PathSample.captureAt
+            (extractHyper ((splitPiEquiv (isHostPauseHyperCoord (R := R) (PathSample.devHost dep none))
+              (fun c : HyperCoord H R => c.Val)).symm (u_h₂, v_h)))
+            (extractDyn ((splitPiEquiv (isHostPauseDynCoord (R := R) (PathSample.devHost dep none))
+              (fun c : DynCoord H R => c.Val)).symm (u_d₂, v_d))) dep n := by
+      intro n u_h₁ u_h₂ v_h u_d₁ u_d₂ v_d
+      have hnh : ∀ {c : HyperCoord H R}, ¬ isHostPauseHyperCoord (R := R) (PathSample.devHost dep none) c →
+          (splitPiEquiv (isHostPauseHyperCoord (R := R) (PathSample.devHost dep none))
+              (fun c : HyperCoord H R => c.Val)).symm (u_h₁, v_h) c
+          = (splitPiEquiv (isHostPauseHyperCoord (R := R) (PathSample.devHost dep none))
+              (fun c : HyperCoord H R => c.Val)).symm (u_h₂, v_h) c := fun {c} hnc => by
+        simp only [splitPiEquiv, MeasurableEquiv.symm_mk, MeasurableEquiv.coe_mk,
+          Equiv.coe_fn_symm_mk, dite_eq_right hnc]
+      have hnd : ∀ {d : DynCoord H R}, ¬ isHostPauseDynCoord (R := R) (PathSample.devHost dep none) d →
+          (splitPiEquiv (isHostPauseDynCoord (R := R) (PathSample.devHost dep none))
+              (fun c : DynCoord H R => c.Val)).symm (u_d₁, v_d) d
+          = (splitPiEquiv (isHostPauseDynCoord (R := R) (PathSample.devHost dep none))
+              (fun c : DynCoord H R => c.Val)).symm (u_d₂, v_d) d := fun {d} hnd' => by
+        simp only [splitPiEquiv, MeasurableEquiv.symm_mk, MeasurableEquiv.coe_mk,
+          Equiv.coe_fn_symm_mk, dite_eq_right hnd']
+      calc _ = PathSample.captureAt
+              (extractHyper ((splitPiEquiv (isHostPauseHyperCoord (R := R) (PathSample.devHost dep none))
+                (fun c : HyperCoord H R => c.Val)).symm (u_h₂, v_h)))
+              (extractDyn ((splitPiEquiv (isHostPauseDynCoord (R := R) (PathSample.devHost dep none))
+                (fun c : DynCoord H R => c.Val)).symm (u_d₁, v_d))) dep n :=
+            captureAt_eq_of_hyper_eq dep n
+              (hnh (by simp [isHostPauseHyperCoord])) (hnh (by simp [isHostPauseHyperCoord]))
+              (fun k => hnh (by simp [isHostPauseHyperCoord]))
+              (fun k => hnh (by simp [isHostPauseHyperCoord]))
+              (hnh (by simp [isHostPauseHyperCoord]))
+              (fun k => hnh (by simp [isHostPauseHyperCoord]))
+              (fun k => hnh (by simp [isHostPauseHyperCoord]))
+        _ = _ :=
+            captureAt_eq_of_dyn_eq dep n
+              (hnd (by simp [isHostPauseDynCoord])) (fun k => hnd (by simp [isHostPauseDynCoord]))
+              (hnd (by simp [isHostPauseDynCoord])) (fun k => hnd (by simp [isHostPauseDynCoord]))
+    exact unified_devPBiasBlWinSq_le dep none hB_nn hWcap_nn hWinc_nn
+      (hm_cap _) (hm_cap _) (hm_cap _)
       (fun p => (PathSample.captureAt_strictMono _ _ (extractRegular p.1 p.2) dep).monotone
         (Nat.mul_le_mul_right _ (by omega)))
-      (fun p => by
-        have hidx : (b_n - (D + 2 * h)) * cfg.capBlock ≤ (b_n + D) * cfg.capBlock :=
-          Nat.mul_le_mul_right _ (by omega)
-        have hsub := (unifiedWorld_capture_sub_bounds dep p hidx).2
-        have hdiff : ((((b_n + D) * cfg.capBlock : ℕ) : ℝ)
-              - (((b_n - (D + 2 * h)) * cfg.capBlock : ℕ) : ℝ)) / dep.rate
-            ≤ ((2 * D + 2 * h : ℕ) : ℝ) * cfg.blockDur := by
-          have hnat : (b_n + D) * cfg.capBlock - (b_n - (D + 2 * h)) * cfg.capBlock
-              ≤ (2 * D + 2 * h) * cfg.capBlock := by
-            rw [← Nat.sub_mul]; exact Nat.mul_le_mul_right _ (by omega)
-          have hcast : (((b_n + D) * cfg.capBlock : ℕ) : ℝ)
-                - (((b_n - (D + 2 * h)) * cfg.capBlock : ℕ) : ℝ)
-              ≤ (((2 * D + 2 * h) * cfg.capBlock : ℕ) : ℝ) := by
-            rw [← Nat.cast_sub hidx]; exact Nat.cast_le.mpr hnat
-          refine (div_le_div_of_nonneg_right hcast dep.rate_pos.le).trans_eq ?_
-          unfold AlgConfig.blockDur; push_cast
-          change ((2 * (D : ℝ) + 2 * (h : ℝ)) * (cfg.capBlock : ℝ)) / dep.rate
-            = (2 * (D : ℝ) + 2 * (h : ℝ)) * ((cfg.capBlock : ℝ) / dep.rate)
-          ring
-        have h2 := hsub.trans (mul_le_mul_of_nonneg_left hdiff (Real.exp_pos _).le)
-        exact h2.trans_eq (by dsimp only [W_cap]; ring))
-      (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
-        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
-        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
-      (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
-        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
-        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      hle_inc
+      (fun p => hcap_span _ _ (2 * D + 2 * h) p (by omega) (by omega))
+      (fun p => hcap_span _ _ (2 * D + 2 * h + dep.captureBuffer) p (by omega) (by omega))
       (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
         (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
         (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
@@ -2162,8 +2242,69 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
       (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
         (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
         (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
-    exact (mul_le_mul_of_nonneg_left hpb zero_le).trans_eq (by rw [← ENNReal.ofReal_mul (sq_nonneg _)])
-  -- Component 4: clock-slip term
+      (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      (hcap_ind _) (hcap_ind _) (hcap_ind _)
+  -- Component 4: `√(capBiasStepWinSq)` via `unified_devBiasStepWinSq_le` (`W_0`-lookback)!
+  have hDB_sq : ∫⁻ p : UnifiedSpace H R,
+        ENNReal.ofReal ((Real.sqrt (capBiasStepWinSq dep knobs b_n p)) ^ 2) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap)) := by
+    have hrew : ∀ p, (Real.sqrt (capBiasStepWinSq dep knobs b_n p)) ^ 2 = capBiasStepWinSq dep knobs b_n p :=
+      fun p => by
+        unfold capBiasStepWinSq
+        exact Real.sq_sqrt (devBiasStepWinSq_nonneg dep none _ _ p)
+    simp_rw [hrew]
+    exact unified_devBiasStepWinSq_le dep none (hm_cap _) (hm_cap _) hWcap_nn
+      (fun p => (PathSample.captureAt_strictMono _ _ (extractRegular p.1 p.2) dep).monotone
+        (Nat.mul_le_mul_right _ (by omega)))
+      (fun p => hcap_span _ _ (2 * D + 2 * h) p (by omega) (by omega))
+      (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _
+        (hne' _ (by simp) (by simp)) (hne' _ (by simp) (by simp))
+        (fun k => hne' _ (by simp) (by simp)) (fun k => hne' _ (by simp) (by simp))
+        (hne' _ (by simp) (by simp)) (fun k => hne' _ (by simp) (by simp))
+        (fun k => hne' _ (by simp) (by simp)))
+      (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _
+        (hne' _ (by simp) (by simp)) (hne' _ (by simp) (by simp))
+        (fun k => hne' _ (by simp) (by simp)) (fun k => hne' _ (by simp) (by simp))
+        (hne' _ (by simp) (by simp)) (fun k => hne' _ (by simp) (by simp))
+        (fun k => hne' _ (by simp) (by simp)))
+      (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+        (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _
+        (hne' _ (by simp [isDevBiasHyperCoord])) (hne' _ (by simp [isDevBiasHyperCoord]))
+        (fun k => hne' _ (by simp [isDevBiasHyperCoord]))
+        (fun k => hne' _ (by simp [isDevBiasHyperCoord]))
+        (hne' _ (by simp [isDevBiasHyperCoord]))
+        (fun k => hne' _ (by simp [isDevBiasHyperCoord]))
+        (fun k => hne' _ (by simp [isDevBiasHyperCoord])))
+      (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _
+        (hne' _ (by simp [isDevBiasHyperCoord])) (hne' _ (by simp [isDevBiasHyperCoord]))
+        (fun k => hne' _ (by simp [isDevBiasHyperCoord]))
+        (fun k => hne' _ (by simp [isDevBiasHyperCoord]))
+        (hne' _ (by simp [isDevBiasHyperCoord]))
+        (fun k => hne' _ (by simp [isDevBiasHyperCoord]))
+        (fun k => hne' _ (by simp [isDevBiasHyperCoord])))
+      (fun θ ω₁ ω₂ hne' => captureAt_eq_of_dyn_eq dep _
+        (hne' _ (by simp [isDevBiasDynCoord])) (fun k => hne' _ (by simp [isDevBiasDynCoord]))
+        (hne' _ (by simp [isDevBiasDynCoord])) (fun k => hne' _ (by simp [isDevBiasDynCoord])))
+      (fun θ ω₁ ω₂ hne' => captureAt_eq_of_dyn_eq dep _
+        (hne' _ (by simp [isDevBiasDynCoord])) (fun k => hne' _ (by simp [isDevBiasDynCoord]))
+        (hne' _ (by simp [isDevBiasDynCoord])) (fun k => hne' _ (by simp [isDevBiasDynCoord])))
+  -- Component 5: clock-slip term
   have hHD_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((hostClockRateEnv p dep.sender + devClockRateEnv dep p none) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp) ^ 2) := by
@@ -2193,42 +2334,47 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
     rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
     exact (mul_le_mul_of_nonneg_left hHD_sq zero_le).trans_eq
       (by rw [← ENNReal.ofReal_mul (sq_nonneg _)]; congr 1; dsimp only [C_sl]; ring)
-  -- Combine all 4 components via parameter-free Minkowski `lintegral_sq_add_le_sqrt_add`!
+  -- Combine all 5 components via parameter-free Minkowski `lintegral_sq_add_le_sqrt_add`!
   have hm_q : Measurable fun p : UnifiedSpace H R => devQErrEnv p none := by
     unfold devQErrEnv; fun_prop
   have hm_gp_r : Measurable fun p : UnifiedSpace H R => Real.sqrt (capGpWinMaxSq dep knobs b_n p) :=
     Real.continuous_sqrt.measurable.comp (measurable_capGpWinMaxSq dep knobs b_n)
-  have hm_pb_r : Measurable fun p : UnifiedSpace H R =>
-      (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)) * Real.sqrt (capPBiasWinSq dep knobs b_n p) :=
-    measurable_const.mul (Real.continuous_sqrt.measurable.comp (measurable_capPBiasWinSq dep knobs b_n))
+  have hm_pb_r : Measurable fun p : UnifiedSpace H R => Real.sqrt (capPBiasBlWinSq dep knobs b_n p) :=
+    Real.continuous_sqrt.measurable.comp
+      (measurable_devPBiasBlWinSq dep none _ (hm_cap _) (hm_cap _) (hm_cap _))
+  have hm_db_r : Measurable fun p : UnifiedSpace H R => Real.sqrt (capBiasStepWinSq dep knobs b_n p) :=
+    Real.continuous_sqrt.measurable.comp
+      (measurable_devBiasStepWinSq dep none (hm_cap _) (hm_cap _))
+  have hDB_nn : 0 ≤ fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap) := by
+    have := fpDevBiasWinProb_nonneg hWcap_nn
+    have := fpHostSwRateMean_nonneg
+    unfold fpDevBiasAmpSq; positivity
   have h12 := lintegral_sq_add_le_sqrt_add hm_q (by unfold fpDevQErrSq; positivity)
-    (by unfold fpDevGpErrPow6; positivity) hQ_sq hGP_sq
-  have hPB_nn : 0 ≤ (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)) ^ 2
-      * (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap)) := by
-    have : 0 ≤ fpDevPBiasSq := by unfold fpDevPBiasSq; positivity
-    have : 0 ≤ fpHostSwRateMean := by unfold fpHostSwRateMean; positivity
-    have : 0 ≤ W_cap := by dsimp only [W_cap]; positivity
-    positivity
-  have h123 := lintegral_sq_add_le_sqrt_add (hm_q.add hm_gp_r) (sq_nonneg _) hPB_nn h12 hPB_sq
+    (by have := fpDevGpErrPow6Sharp_pos; positivity) hQ_sq hGP_sq
+  have h123 := lintegral_sq_add_le_sqrt_add (hm_q.add hm_gp_r) (sq_nonneg _)
+    (fpPBiasBacklogSq_nonneg hB_nn hWcap_nn hWinc_nn) h12 hPB_sq
   have h1234 := lintegral_sq_add_le_sqrt_add ((hm_q.add hm_gp_r).add hm_pb_r) (sq_nonneg _)
-    (sq_nonneg _) h123 hSl_sq
-  refine h1234.trans_eq (congrArg ENNReal.ofReal ?_)
-  have hsq1 : Real.sqrt ((Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6) ^ (1 / 3 : ℝ))) ^ 2)
-      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6) ^ (1 / 3 : ℝ)) :=
-    Real.sqrt_sq (add_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _))
-  have hsq2 : Real.sqrt ((Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)) ^ 2
-        * (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap)))
-      = (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-        * Real.sqrt (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap)) := by
-    rw [Real.sqrt_mul (sq_nonneg _), Real.sqrt_sq (mul_nonneg (Real.exp_pos _).le hsp_nn)]
-  have hsq3 : Real.sqrt ((Real.sqrt ((Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6) ^ (1 / 3 : ℝ))) ^ 2)
-        + Real.sqrt ((Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)) ^ 2
-            * (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap)))) ^ 2)
-      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6) ^ (1 / 3 : ℝ))
-        + (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-            * Real.sqrt (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap)) := by
-    rw [hsq1, hsq2]
-    exact Real.sqrt_sq (by positivity)
+    hDB_nn h123 hDB_sq
+  have h12345 := lintegral_sq_add_le_sqrt_add (((hm_q.add hm_gp_r).add hm_pb_r).add hm_db_r)
+    (sq_nonneg _) (sq_nonneg _) h1234 hSl_sq
+  refine h12345.trans_eq (congrArg ENNReal.ofReal ?_)
+  have hsq1 : Real.sqrt ((Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ)) :=
+    Real.sqrt_sq (by positivity)
+  have hsq2 : Real.sqrt ((Real.sqrt ((Real.sqrt fpDevQErrSq
+        + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
+        + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)) ^ 2)
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+        + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc) := by
+    rw [hsq1]; exact Real.sqrt_sq (by positivity)
+  have hsq3 : Real.sqrt ((Real.sqrt ((Real.sqrt ((Real.sqrt fpDevQErrSq
+        + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
+        + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)) ^ 2)
+        + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))) ^ 2)
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+        + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
+        + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap)) := by
+    rw [hsq2]; exact Real.sqrt_sq (by positivity)
   have hsq4 : Real.sqrt ((Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
         * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)) ^ 2)
       = Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
@@ -2299,20 +2445,20 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
   set h := knobs.devWinHalf
   set L_win : ℕ := 2 * D + 2 * h + 1
   set W_cap : ℝ := Real.exp maxClockLogRate * ((2 * D + 2 * h : ℕ) : ℝ) * cfg.blockDur
+  set W_cap_inc : ℝ := Real.exp maxClockLogRate
+    * ((2 * D + 2 * h + dep.captureBuffer : ℕ) : ℝ) * cfg.blockDur
+  set B_cap : ℝ := Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)
   set cleanRms : ℝ :=
     Real.sqrt fpDevQErrSq
-    + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6) ^ (1 / 3 : ℝ))
-    + (Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1))
-        * Real.sqrt (fpDevPBiasSq * (1 + fpHostSwRateMean * W_cap))
+    + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+    + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
+    + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
     + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
         * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
   set outProb : ℝ := ((2 * D + 1 : ℕ) : ℝ)
     * fpDevOutCountTail (2 * h + 1) (h + 1) (min (h + 1) 18)
-  set biasProb : ℝ := Real.exp (4 * maxClockLogRate)
-    * (fpDevBiasLoad + 2 * (L_win : ℝ) * cfg.blockDur * fpDevBiasRate)
   set capReadSq : ℝ :=
     Real.exp (2 * maxClockLogRate) * (cleanRms ^ 2 + (2 * cfg.capBufDur) ^ 2 * outProb)
-    + (2 * cfg.capBufDur) ^ 2 * biasProb
   set slipRms : ℝ :=
     Real.exp (2 * maxClockLogRate)
     * (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur + 2 / dep.rate)
@@ -2395,16 +2541,7 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
       rw [hrew]
       exact Finset.measurable_sum _ fun b' _ => measurable_const.indicator (hm_one b')
     exact measurableSet_le measurable_const hm_card
-  have hm_bias : ∀ b_n : ℕ, MeasurableSet {p : UnifiedSpace H R | capBadBias dep knobs p b_n} := fun b_n => by
-    have heq : {p : UnifiedSpace H R | capBadBias dep knobs p b_n}
-        = ⋃ b' ∈ Finset.Icc (b_n - (D + 2 * h)) (b_n + D), {p : UnifiedSpace H R |
-            0 < backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep none)
-              (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock))} := by
-      ext p; simp only [capBadBias, Set.mem_ofPred_eq, Set.mem_iUnion, exists_prop]; rfl
-    rw [heq]
-    exact Finset.measurableSet_biUnion _ fun b' _ =>
-      measurableSet_lt measurable_const (measurable_backlog_devBiasEp dep none (hm_cap b'))
-  -- Step 1: Quadrature bound on `capReadErrSup`
+  -- Step 1: Quadrature bound on `capReadErrSup` (directly via `longRun_accruedFrames_capBlock_unif_le`!)
   have hRead_lr : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedFrames
           (fun n => ENNReal.ofReal ((capReadErrSup dep knobs p (n / cfg.capBlock)) ^ 2)) T
@@ -2415,179 +2552,73 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
         + (if b_n < D + 2 * h then ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2) else 0)
         + ({p' : UnifiedSpace H R | capBadOut dep knobs p' b_n}).indicator
             (fun _ => ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2)) p
-    let g2 : UnifiedSpace H R → ℕ → ℝ≥0∞ := fun p b_n =>
-      ({p' : UnifiedSpace H R | capBadBias dep knobs p' b_n}).indicator
-        (fun _ => ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2)) p
     have hg1_m : ∀ b_n, Measurable fun p => g1 p b_n := fun b_n =>
       ((ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)).add
         measurable_const).add (measurable_const.indicator (hm_out b_n))
     have hpt_sq : ∀ p b_n, ENNReal.ofReal ((capReadErrSup dep knobs p b_n) ^ 2)
-        ≤ g1 p b_n + g2 p b_n := fun p b_n => by
+        ≤ g1 p b_n := fun p b_n => by
       unfold capReadErrSup
-      by_cases hbad : b_n < D + 2 * h ∨ capBadOut dep knobs p b_n ∨ capBadBias dep knobs p b_n
+      by_cases hbad : b_n < D + 2 * h ∨ capBadOut dep knobs p b_n
       · rw [ite_eq_left hbad]
-        rcases hbad with hlt | hout | hbi
-        · dsimp only [g1, g2]
+        rcases hbad with hlt | hout
+        · dsimp only [g1]
           rw [ite_eq_left hlt]
-          exact le_trans (le_add_left le_rfl) (le_trans (le_add_right le_rfl) (le_add_right le_rfl))
-        · dsimp only [g1, g2]
-          rw [Set.indicator_of_mem hout]
           exact le_trans (le_add_left le_rfl) (le_add_right le_rfl)
-        · have hbi' : g2 p b_n = ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2) :=
-            Set.indicator_of_mem hbi _
-          rw [hbi']; exact le_add_left le_rfl
-      · rw [ite_eq_right hbad]; dsimp only [g1, g2]
-        exact le_trans (le_add_right le_rfl) (le_trans (le_add_right le_rfl) (le_add_right le_rfl))
-    have hacc_m : ∀ T : Time, Measurable fun p : UnifiedSpace H R =>
-        (unifiedWorld dep p).accruedFrames (fun n => g1 p (n / cfg.capBlock)) T := fun T => by
-      unfold World.accruedFrames
-      have hrew : (fun p : UnifiedSpace H R => ∑' n,
-            if (unifiedWorld dep p).source.capture n < T then
-              g1 p (n / cfg.capBlock)
-                * ENNReal.ofReal ((unifiedWorld dep p).source.capture (n + 1)
-                  - (unifiedWorld dep p).source.capture n)
-            else 0)
-          = fun p => ⨆ N : ℕ, ∑ n ∈ Finset.range N,
-            if (unifiedWorld dep p).source.capture n < T then
-              g1 p (n / cfg.capBlock)
-                * ENNReal.ofReal ((unifiedWorld dep p).source.capture (n + 1)
-                  - (unifiedWorld dep p).source.capture n)
-            else 0 := funext fun p => ENNReal.tsum_eq_iSup_nat
-      rw [hrew]
-      refine Measurable.iSup fun N => Finset.measurable_sum _ fun n _ => ?_
-      have hcap := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture
-      exact Measurable.ite (measurableSet_lt (hcap n) measurable_const)
-        ((hg1_m _).mul (ENNReal.measurable_ofReal.comp ((hcap (n + 1)).sub (hcap n)))) measurable_const
-    have hsplit : ∀ T : Time,
+        · dsimp only [g1]
+          rw [Set.indicator_of_mem hout]
+          exact le_add_left le_rfl
+      · rw [ite_eq_right hbad]; dsimp only [g1]
+        exact le_trans (le_add_right le_rfl) (le_add_right le_rfl)
+    have hmono : ∀ T : Time,
         (∫⁻ p, (unifiedWorld dep p).accruedFrames
             (fun n => ENNReal.ofReal ((capReadErrSup dep knobs p (n / cfg.capBlock)) ^ 2)) T ∂unifiedMeasure)
-          ≤ (∫⁻ p, (unifiedWorld dep p).accruedFrames (fun n => g1 p (n / cfg.capBlock)) T ∂unifiedMeasure)
-            + (∫⁻ p, (unifiedWorld dep p).accruedFrames (fun n => g2 p (n / cfg.capBlock)) T ∂unifiedMeasure) := fun T => by
-      have hpt : ∀ p, (unifiedWorld dep p).accruedFrames
-            (fun n => ENNReal.ofReal ((capReadErrSup dep knobs p (n / cfg.capBlock)) ^ 2)) T
-          ≤ (unifiedWorld dep p).accruedFrames (fun n => g1 p (n / cfg.capBlock)) T
-            + (unifiedWorld dep p).accruedFrames (fun n => g2 p (n / cfg.capBlock)) T := fun p => by
+          ≤ (∫⁻ p, (unifiedWorld dep p).accruedFrames (fun n => g1 p (n / cfg.capBlock)) T ∂unifiedMeasure) :=
+      fun T => lintegral_mono fun p => by
         unfold World.accruedFrames
-        rw [← tsum_add]
         refine tsum_le_tsum fun n => ?_
         by_cases hlt : (unifiedWorld dep p).source.capture n < T
-        · rw [ite_eq_left hlt, ite_eq_left hlt, ite_eq_left hlt, ← add_mul]
+        · rw [ite_eq_left hlt, ite_eq_left hlt]
           exact mul_le_mul_of_nonneg_right (hpt_sq p _) zero_le
-        · rw [ite_eq_right hlt, ite_eq_right hlt, ite_eq_right hlt]; simp
-      exact (lintegral_mono hpt).trans_eq (lintegral_add_left (hacc_m T) _)
-    -- Bound part 1 (`g1`) via `longRun_accruedFrames_capBlock_unif_le`
-    have hg1_lr : longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedFrames
-          (fun n => g1 p (n / cfg.capBlock)) T ∂unifiedMeasure)
-        ≤ ENNReal.ofReal (Real.exp (2 * maxClockLogRate)
-            * (cleanRms ^ 2 + (2 * cfg.capBufDur) ^ 2 * outProb)) := by
-      refine longRun_accruedFrames_capBlock_unif_le dep hg1_m (D + 2 * h)
-        (by have := fpDevOutCountTail_nonneg (2 * h + 1) (h + 1) (min (h + 1) 18); positivity)
-        (by positivity : 0 ≤ cleanRms ^ 2 + 2 * (2 * cfg.capBufDur) ^ 2) ?_ ?_
-      · intro b_n hge
-        have hnotlt : ¬ b_n < D + 2 * h := by omega
-        dsimp only [g1]
-        simp_rw [ite_eq_right hnotlt, add_zero]
-        rw [lintegral_add_left
-            (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2))
-            (ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)),
-          lintegral_indicator_const (hm_out b_n)]
-        have h1 := unified_capCleanEnv_sq_le dep knobs b_n
-        have h2 := mul_le_mul_of_nonneg_left (unified_capBadOut_prob_le dep knobs hge) zero_le
-          (a := ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2))
-        refine (add_le_add h1 h2).trans_eq ?_
-        rw [← ENNReal.ofReal_mul (sq_nonneg _), ← ENNReal.ofReal_add (sq_nonneg _)
-          (mul_nonneg (sq_nonneg _) (by have := fpDevOutCountTail_nonneg (2 * h + 1) (h + 1) (min (h + 1) 18); positivity))]
-      · intro b_n hlt
-        dsimp only [g1]
-        simp_rw [ite_eq_left hlt]
-        rw [lintegral_add_left
-            (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2)
-              + ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2))
-            ((ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)).add
-              measurable_const),
-          lintegral_add_left
-            (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2))
-            (ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)),
-          lintegral_const, lintegral_indicator_const (hm_out b_n), measure_univ, mul_one]
-        have h1 := unified_capCleanEnv_sq_le dep knobs b_n
-        have h2 : ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2)
-            * unifiedMeasure {p : UnifiedSpace H R | capBadOut dep knobs p b_n}
-            ≤ ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2) :=
-          (mul_le_mul_of_nonneg_left prob_le_one zero_le).trans_eq (mul_one _)
-        refine (add_le_add (add_le_add h1 le_rfl) h2).trans_eq ?_
-        rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _),
-          ← ENNReal.ofReal_add (by positivity) (sq_nonneg _)]
-        congr 1; ring
-    -- Bound part 2 (`g2`, `capBadBias`) via `unified_devBiasEp_window_longRun_le`!
-    have hg2_lr : longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedFrames
-          (fun n => g2 p (n / cfg.capBlock)) T ∂unifiedMeasure)
-        ≤ ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2 * biasProb) := by
-      have hEv : ∀ᶠ T : Time in atTop,
-          (∫⁻ p, (unifiedWorld dep p).accruedFrames (fun n => g2 p (n / cfg.capBlock)) T ∂unifiedMeasure)
-            ≤ ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2 * Real.exp maxClockLogRate)
-              * ∫⁻ p : UnifiedSpace H R,
-                  (((Finset.range (Nat.ceil (Real.exp maxClockLogRate * T / cfg.blockDur) + 1)).filter fun b =>
-                    ∃ b' ∈ Finset.Icc (b - (D + 2 * h)) (b + D),
-                      0 < backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep none)
-                        (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock))).card : ℝ≥0∞)
-                  * ENNReal.ofReal cfg.blockDur ∂unifiedMeasure := by
-        filter_upwards [Filter.eventually_ge_atTop (0 : ℝ)] with T hT
-        set M := Nat.ceil (Real.exp maxClockLogRate * T / cfg.blockDur) + 1
-        have hpt : ∀ p, (unifiedWorld dep p).accruedFrames (fun n => g2 p (n / cfg.capBlock)) T
-            ≤ ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2 * Real.exp maxClockLogRate)
-              * ((((Finset.range M).filter fun b =>
-                    ∃ b' ∈ Finset.Icc (b - (D + 2 * h)) (b + D),
-                      0 < backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep none)
-                        (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock))).card : ℝ≥0∞)
-                  * ENNReal.ofReal cfg.blockDur) := fun p => by
-          refine (accruedFrames_le_sum_capBlocks dep p (g2 p) hT).trans_eq ?_
-          rw [ENNReal.ofReal_mul (Real.exp_pos _).le, ENNReal.ofReal_mul (sq_nonneg _),
-            Finset.card_filter, Nat.cast_sum, Finset.sum_mul, Finset.mul_sum]
-          refine Finset.sum_congr rfl fun b _ => ?_
-          dsimp only [g2]
-          by_cases hb : capBadBias dep knobs p b
-          · have hb' : ∃ b' ∈ Finset.Icc (b - (D + 2 * h)) (b + D),
-                0 < backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep none)
-                  (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) := hb
-            rw [Set.indicator_of_mem hb, ite_eq_left hb', Nat.cast_one, one_mul]; ring
-          · have hb' : ¬ ∃ b' ∈ Finset.Icc (b - (D + 2 * h)) (b + D),
-                0 < backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep none)
-                  (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) := hb
-            rw [Set.indicator_of_notMem hb, ite_eq_right hb', Nat.cast_zero, zero_mul, zero_mul, mul_zero]
-        exact (lintegral_mono hpt).trans_eq (lintegral_const_mul' _ _ ENNReal.ofReal_ne_top)
-      refine (longRun_mono_eventually_cl hEv).trans ?_
-      refine (longRun_const_mul_le ENNReal.ofReal_ne_top _).trans ?_
-      have hwin := unified_devBiasEp_window_longRun_le dep (D + 2 * h) D
-      refine (mul_le_mul_of_nonneg_left hwin zero_le).trans_eq ?_
-      rw [← ENNReal.ofReal_mul (by positivity)]
-      congr 1; dsimp only [biasProb, L_win]
-      have hexp4 : Real.exp maxClockLogRate * Real.exp (3 * maxClockLogRate)
-          = Real.exp (4 * maxClockLogRate) := by rw [← Real.exp_add]; congr 1; ring
-      have hcast : (((D + 2 * h + D + 1 : ℕ) : ℝ)) = ((2 * D + 2 * h + 1 : ℕ) : ℝ) := by
-        congr 1; omega
-      rw [hcast]
-      change (2 * cfg.capBufDur) ^ 2 * Real.exp maxClockLogRate
-          * (Real.exp (3 * maxClockLogRate)
-              * (fpDevBiasLoad + 2 * ((2 * D + 2 * h + 1 : ℕ) : ℝ) * cfg.blockDur * fpDevBiasRate))
-        = (2 * cfg.capBufDur) ^ 2
-          * (Real.exp (4 * maxClockLogRate)
-              * (fpDevBiasLoad + 2 * ((2 * D + 2 * h + 1 : ℕ) : ℝ) * cfg.blockDur * fpDevBiasRate))
-      rw [show (2 * cfg.capBufDur) ^ 2 * Real.exp maxClockLogRate
-            * (Real.exp (3 * maxClockLogRate)
-                * (fpDevBiasLoad + 2 * ((2 * D + 2 * h + 1 : ℕ) : ℝ) * cfg.blockDur * fpDevBiasRate))
-          = (2 * cfg.capBufDur) ^ 2
-            * ((Real.exp maxClockLogRate * Real.exp (3 * maxClockLogRate))
-                * (fpDevBiasLoad + 2 * ((2 * D + 2 * h + 1 : ℕ) : ℝ) * cfg.blockDur * fpDevBiasRate)) by ring,
-        hexp4]
-    let F1 : Time → ℝ≥0∞ := fun T => ∫⁻ p, (unifiedWorld dep p).accruedFrames
-      (fun n => g1 p (n / cfg.capBlock)) T ∂unifiedMeasure
-    let F2 : Time → ℝ≥0∞ := fun T => ∫⁻ p, (unifiedWorld dep p).accruedFrames
-      (fun n => g2 p (n / cfg.capBlock)) T ∂unifiedMeasure
-    have htot := (longRun_mono_eventually_cl (Eventually.of_forall hsplit)).trans
-      ((longRun_add_le F1 F2).trans (add_le_add hg1_lr hg2_lr))
-    refine htot.trans_eq ?_
-    rw [← ENNReal.ofReal_add (by have := fpDevOutCountTail_nonneg (2 * h + 1) (h + 1) (min (h + 1) 18); positivity)
-      (by have := fpDevBiasLoad_nonneg; have := fpDevBiasRate_nonneg; positivity)]
+        · rw [ite_eq_right hlt, ite_eq_right hlt]
+    refine (longRun_mono_eventually_cl (Eventually.of_forall hmono)).trans ?_
+    refine longRun_accruedFrames_capBlock_unif_le dep hg1_m (D + 2 * h)
+      (by have := fpDevOutCountTail_nonneg (2 * h + 1) (h + 1) (min (h + 1) 18); positivity)
+      (by positivity : 0 ≤ cleanRms ^ 2 + 2 * (2 * cfg.capBufDur) ^ 2) ?_ ?_
+    · intro b_n hge
+      have hnotlt : ¬ b_n < D + 2 * h := by omega
+      dsimp only [g1]
+      simp_rw [ite_eq_right hnotlt, add_zero]
+      rw [lintegral_add_left
+          (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2))
+          (ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)),
+        lintegral_indicator_const (hm_out b_n)]
+      have h1 := unified_capCleanEnv_sq_le dep knobs b_n
+      have h2 := mul_le_mul_of_nonneg_left (unified_capBadOut_prob_le dep knobs hge) zero_le
+        (a := ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2))
+      refine (add_le_add h1 h2).trans_eq ?_
+      rw [← ENNReal.ofReal_mul (sq_nonneg _), ← ENNReal.ofReal_add (sq_nonneg _)
+        (mul_nonneg (sq_nonneg _) (by have := fpDevOutCountTail_nonneg (2 * h + 1) (h + 1) (min (h + 1) 18); positivity))]
+    · intro b_n hlt
+      dsimp only [g1]
+      simp_rw [ite_eq_left hlt]
+      rw [lintegral_add_left
+          (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2)
+            + ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2))
+          ((ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)).add
+            measurable_const),
+        lintegral_add_left
+          (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2))
+          (ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)),
+        lintegral_const, lintegral_indicator_const (hm_out b_n), measure_univ, mul_one]
+      have h1 := unified_capCleanEnv_sq_le dep knobs b_n
+      have h2 : ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2)
+          * unifiedMeasure {p : UnifiedSpace H R | capBadOut dep knobs p b_n}
+          ≤ ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2) :=
+        (mul_le_mul_of_nonneg_left prob_le_one zero_le).trans_eq (mul_one _)
+      refine (add_le_add (add_le_add h1 le_rfl) h2).trans_eq ?_
+      rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _),
+        ← ENNReal.ofReal_add (by positivity) (sq_nonneg _)]
+      congr 1; ring
   -- Step 2: Factor-`1.000` `longRun` bound on `capRefSlipEnv` and `2 / dep.rate`
   have hSlip_lr : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedFrames
@@ -2631,25 +2662,20 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
       capReadErrSup dep knobs p (n / cfg.capBlock) := fun n => by
     unfold capReadErrSup; dsimp only
     have hms : MeasurableSet {p : UnifiedSpace H R |
-        n / cfg.capBlock < D + 2 * h ∨ capBadOut dep knobs p (n / cfg.capBlock)
-          ∨ capBadBias dep knobs p (n / cfg.capBlock)} := by
+        n / cfg.capBlock < D + 2 * h ∨ capBadOut dep knobs p (n / cfg.capBlock)} := by
       by_cases hlt : n / cfg.capBlock < D + 2 * h
       · have : {p : UnifiedSpace H R | n / cfg.capBlock < D + 2 * h
-            ∨ capBadOut dep knobs p (n / cfg.capBlock)
-            ∨ capBadBias dep knobs p (n / cfg.capBlock)} = Set.univ := by
+            ∨ capBadOut dep knobs p (n / cfg.capBlock)} = Set.univ := by
           ext p; simp [hlt]
         rw [this]; exact MeasurableSet.univ
       · have : {p : UnifiedSpace H R | n / cfg.capBlock < D + 2 * h
-            ∨ capBadOut dep knobs p (n / cfg.capBlock)
-            ∨ capBadBias dep knobs p (n / cfg.capBlock)}
-            = {p | capBadOut dep knobs p (n / cfg.capBlock)}
-              ∪ {p | capBadBias dep knobs p (n / cfg.capBlock)} := by
+            ∨ capBadOut dep knobs p (n / cfg.capBlock)}
+            = {p | capBadOut dep knobs p (n / cfg.capBlock)} := by
           ext p; simp [hlt]
-        rw [this]; exact (hm_out _).union (hm_bias _)
+        rw [this]; exact hm_out _
     exact Measurable.ite hms measurable_const (measurable_capCleanEnv dep knobs _)
   have hReadSq_nn : 0 ≤ capReadSq := by
     have := fpDevOutCountTail_nonneg (2 * h + 1) (h + 1) (min (h + 1) 18)
-    have := fpDevBiasLoad_nonneg; have := fpDevBiasRate_nonneg
     positivity
   have h12 := longRun_accruedFrames_sq_add_le_sqrt_add dep hm_read hReadSq_nn (sq_nonneg _)
     hRead_lr hSlip_lr
