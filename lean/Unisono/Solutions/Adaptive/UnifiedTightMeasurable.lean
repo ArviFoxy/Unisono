@@ -1612,7 +1612,7 @@ private def speakerCombStep (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : E
       (gridPoint gN maxLat j)
       (syncRmsUpper evalKn
         { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgt })
-  (cumLe, sMax pEmp pPred :: acc.2)
+  (cumLe, sAdd pEmp pPred :: acc.2)
 
 omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
 private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep ℝ)
@@ -1656,7 +1656,7 @@ private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep �
         fun _ => rfl
     · simp only [↓reduceIte]; exact measurable_const
   unfold speakerCombStep
-  exact hcum.prodMk (measurable_list_cons (hpEmp.max hpPred) (measurable_snd.comp measurable_snd))
+  exact hcum.prodMk (measurable_list_cons (hpEmp.add hpPred) (measurable_snd.comp measurable_snd))
 
 private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
@@ -1692,15 +1692,15 @@ private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : De
     if (st x).jitCnt > 0 then
       let jitObs := sMax p.knobs.rttFloor (sDiv (st x).jitSum (AlgScalar.ofNat (st x).jitCnt))
       let wnJit := sDiv (sLog (sDiv jitObs jitMed0)) jitSlope
-      sAdd (sMul (sMax s0 (sMin s1 p.knobs.bayesRttWeight)) (wnRtt x))
-        (sMul (sSub s1 (sMax s0 (sMin s1 p.knobs.bayesRttWeight))) wnJit)
+      sMax (wnRtt x) (sAdd (sMul (sMax s0 (sMin s1 p.knobs.bayesRttWeight)) (wnRtt x))
+        (sMul (sSub s1 (sMax s0 (sMin s1 p.knobs.bayesRttWeight))) wnJit))
     else wnRtt x
   have hwnRaw : Measurable wnRaw := by
     refine Measurable.ite (measurableSet_lt measurable_const hjc) ?_ hwnRtt
     have hjitObs := (measurable_const (a := p.knobs.rttFloor)).max
       (hjs.div (measurable_natCast' hjc))
     have hwnJit := (Real.measurable_log.comp (hjitObs.div_const jitMed0)).div_const jitSlope
-    exact (hwnRtt.const_mul _).add (hwnJit.const_mul _)
+    exact hwnRtt.max ((hwnRtt.const_mul _).add (hwnJit.const_mul _))
   let wnHat : β → ℝ := fun x =>
     sMax p.knobs.bayesMinZ (sMin p.knobs.bayesMaxZ
       (sAdd (sMul p.knobs.bayesShrink (wnRaw x)) p.knobs.bayesMargin))
@@ -1855,36 +1855,37 @@ private theorem measurable_evalBayesErmScore (cfg : AlgConfig H R ℝ) (p : Deri
   let gN := max 1 p.knobs.latGrid
   let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
   let missPen := sAdd (sMul p.weights.missed cfg.rate) (sMul p.weights.discontinuities blkRate)
-  have hsumL : Measurable fun x =>
-      (List.finRange R).foldl (fun acc r => sAdd acc (lv x r)) s0 :=
-    measurable_list_foldl_const (List.finRange R)
-      (fun r => measurable_snd.add ((hlv r).comp measurable_fst)) measurable_const
-  have hmean : Measurable fun x =>
-      if (R == 0) = true then s0
-      else sDiv ((List.finRange R).foldl (fun acc r => sAdd acc (lv x r)) s0)
-        (AlgScalar.ofNat R) := by
-    by_cases hR : (R == 0) = true
-    · simp only [hR, ↓reduceIte]; exact measurable_const
-    · simp only [hR, Bool.false_eq_true, ↓reduceIte]
-      exact hsumL.div_const (AlgScalar.ofNat R)
-  refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
-  have hL : Measurable fun q : β × ℝ => lv q.1 r := (hlv r).comp measurable_fst
-  have hjLo : Measurable fun q : β × ℝ => gridFloorIdx gN p.knobs.maxLat (lv q.1 r) :=
-    measurable_gridFloorIdx gN p.knobs.maxLat hL
-  have hdSync : Measurable fun q : β × ℝ =>
-      sSub (lv q.1 r) (if (R == 0) = true then s0
-        else sDiv ((List.finRange R).foldl (fun acc r' => sAdd acc (lv q.1 r')) s0)
-          (AlgScalar.ofNat R)) :=
-    hL.sub (hmean.comp measurable_fst)
-  have hdTrk : Measurable fun q : β × ℝ => sSub (lv q.1 r) (tgt q.1) :=
-    hL.sub (ht.comp measurable_fst)
-  have hpMiss : Measurable fun q : β × ℝ =>
-      (probTab q.1 r).getD (gridFloorIdx gN p.knobs.maxLat (lv q.1 r)) s1 :=
-    measurable_list_getD' ((hprob r).comp measurable_fst) hjLo measurable_const
-  exact measurable_snd.add
-    (((measurable_const.mul (hdSync.mul hdSync)).add
-      ((measurable_const.mul hL).add (measurable_const.mul (hdTrk.mul hdTrk)))).add
-      (measurable_const.mul hpMiss))
+  have hevalAt : ∀ Lm : ℝ, Measurable fun x =>
+      (List.finRange R).foldl (fun acc r =>
+        let L := lv x r
+        let jLo := gridFloorIdx gN p.knobs.maxLat L
+        let dSync := sSub L Lm
+        let dTrk := sSub L (tgt x)
+        let pMiss := (probTab x r).getD jLo s1
+        let c := sAdd (sAdd (sMul p.weights.sync (sMul dSync dSync))
+          (sAdd (sMul p.weights.latency L) (sMul p.weights.tracking (sMul dTrk dTrk))))
+          (sMul missPen pMiss)
+        sAdd acc c) s0 := fun Lm => by
+    refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
+    have hL : Measurable fun q : β × ℝ => lv q.1 r := (hlv r).comp measurable_fst
+    have hjLo : Measurable fun q : β × ℝ => gridFloorIdx gN p.knobs.maxLat (lv q.1 r) :=
+      measurable_gridFloorIdx gN p.knobs.maxLat hL
+    have hdSync : Measurable fun q : β × ℝ => sSub (lv q.1 r) Lm := hL.sub_const Lm
+    have hdTrk : Measurable fun q : β × ℝ => sSub (lv q.1 r) (tgt q.1) :=
+      hL.sub (ht.comp measurable_fst)
+    have hpMiss : Measurable fun q : β × ℝ =>
+        (probTab q.1 r).getD (gridFloorIdx gN p.knobs.maxLat (lv q.1 r)) s1 :=
+      measurable_list_getD' ((hprob r).comp measurable_fst) hjLo measurable_const
+    exact measurable_snd.add
+      (((measurable_const.mul (hdSync.mul hdSync)).add
+        ((measurable_const.mul hL).add (measurable_const.mul (hdTrk.mul hdTrk)))).add
+        (measurable_const.mul hpMiss))
+  by_cases hsy : AlgScalar.le p.weights.sync s0 = true
+  · simp only [hsy, ↓reduceIte]; exact hevalAt s0
+  · simp only [hsy, Bool.false_eq_true, ↓reduceIte]
+    exact measurable_list_foldl_const (List.range (gN + 1))
+      (fun m => measurable_snd.min ((hevalAt (gridPoint gN p.knobs.maxLat m)).comp measurable_fst))
+      (hevalAt (gridPoint gN p.knobs.maxLat 0))
 
 private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
@@ -1894,7 +1895,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
     (hpl : Measurable prevLevels) :
     Measurable fun x =>
       computeLevelList cfg p (edges x) (tgt x) (rounds x) (prevLevels x) := by
-  unfold computeLevelList
+  simp_rw [computeLevelList_eq_chooseLevelsHyst]
   let winS : β → Fin R → AlgSpeakerStats ℝ := fun x r =>
     sumWindowStats p.knobs.latGrid
       ((rounds x).map fun rnd => assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))
@@ -1917,32 +1918,41 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
     by_cases hsy : AlgScalar.le p.weights.sync s0 = true
     · simp only [hsy, ↓reduceIte]
     · simp only [hsy]; rfl
-  have hLold : ∀ r : Fin R, Measurable fun x =>
-      sMax s0 (sMin (assocGet (prevLevels x) r s0) p.knobs.maxLat) := fun r =>
-    measurable_const.max
-      ((measurable_assocGet hpl (measurable_const (a := r)) measurable_const).min measurable_const)
+  let gN := max 1 p.knobs.latGrid
+  let LoldOf : β → Fin R → ℝ := fun x r =>
+    gridPoint gN p.knobs.maxLat
+      (gridFloorIdx gN p.knobs.maxLat (sMax s0 (sMin (assocGet (prevLevels x) r s0) p.knobs.maxLat)))
+  have hLold : ∀ r : Fin R, Measurable fun x => LoldOf x r := fun r =>
+    (Measurable.of_discrete (f := gridPoint gN p.knobs.maxLat)).comp
+      (measurable_gridFloorIdx gN p.knobs.maxLat
+        (measurable_const.max
+          ((measurable_assocGet hpl (measurable_const (a := r)) measurable_const).min measurable_const)))
   have hmaxD : Measurable fun x =>
       (List.finRange R).foldl (fun acc r =>
         sMax acc (AlgScalar.abs (sSub (chooseBayesErm cfg p (edges x) (tgt x) (winS x) r)
-          (sMax s0 (sMin (assocGet (prevLevels x) r s0) p.knobs.maxLat))))) s0 :=
+          (LoldOf x r)))) s0 :=
     measurable_list_foldl_const (List.finRange R) (fun r =>
       measurable_snd.max (((hLnew r).comp measurable_fst).sub
         ((hLold r).comp measurable_fst)).abs) measurable_const
   let maxStep := sMin p.syncErrGate (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
-  have hLstep : ∀ r : Fin R, Measurable fun x =>
-      let Lold := sMax s0 (sMin (assocGet (prevLevels x) r s0) p.knobs.maxLat)
-      let Lnew := chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
-      let d := sSub Lnew Lold
-      if AlgScalar.lt maxStep (AlgScalar.abs d) then
-        if AlgScalar.le s0 d then sAdd Lold maxStep else sSub Lold maxStep
-      else Lnew := fun r => by
+  let LstepOf : β → Fin R → ℝ := fun x r =>
+    let d := sSub (chooseBayesErm cfg p (edges x) (tgt x) (winS x) r) (LoldOf x r)
+    if AlgScalar.lt maxStep (AlgScalar.abs d) then
+      if AlgScalar.le s0 d then
+        gridPoint gN p.knobs.maxLat (gridFloorIdx gN p.knobs.maxLat (sAdd (LoldOf x r) maxStep))
+      else
+        gridPoint gN p.knobs.maxLat (min gN (gridBucket gN p.knobs.maxLat (sSub (LoldOf x r) maxStep)))
+    else chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
+  have hLstep : ∀ r : Fin R, Measurable fun x => LstepOf x r := fun r => by
     have hd : Measurable fun x =>
-        sSub (chooseBayesErm cfg p (edges x) (tgt x) (winS x) r)
-          (sMax s0 (sMin (assocGet (prevLevels x) r s0) p.knobs.maxLat)) :=
+        sSub (chooseBayesErm cfg p (edges x) (tgt x) (winS x) r) (LoldOf x r) :=
       (hLnew r).sub (hLold r)
     exact measurable_cond' (measurable_sLt measurable_const hd.abs)
       (measurable_cond' (measurable_sLe measurable_const hd)
-        ((hLold r).add measurable_const) ((hLold r).sub measurable_const))
+        ((Measurable.of_discrete (f := gridPoint gN p.knobs.maxLat)).comp
+          (measurable_gridFloorIdx gN p.knobs.maxLat ((hLold r).add measurable_const)))
+        ((Measurable.of_discrete (f := fun j => gridPoint gN p.knobs.maxLat (min gN j))).comp
+          (measurable_gridBucket gN p.knobs.maxLat ((hLold r).sub measurable_const))))
       (hLnew r)
   have hscOld := measurable_evalBayesErmScore cfg p hprob ht hLold
   have hscNew := measurable_evalBayesErmScore cfg p hprob ht hLnew
@@ -1960,36 +1970,25 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
           else if AlgScalar.le
               ((List.finRange R).foldl (fun acc r' =>
                 sMax acc (AlgScalar.abs (sSub (chooseBayesErm cfg p (edges x) (tgt x) (winS x) r')
-                  (sMax s0 (sMin (assocGet (prevLevels x) r' s0) p.knobs.maxLat))))) s0)
+                  (LoldOf x r')))) s0)
               p.syncErrGate then
             chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
           else if AlgScalar.lt
               (sMul (AlgScalar.ofNat (max 1 R))
                 (sMul p.weights.missed (sMul cfg.rate p.knobs.speedBound)))
               (sSub (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
-                  (tgt x) (fun r' => sMax s0 (sMin (assocGet (prevLevels x) r' s0) p.knobs.maxLat)))
+                  (tgt x) (LoldOf x))
                 (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
                   (tgt x) (chooseBayesErm cfg p (edges x) (tgt x) (winS x)))) then
             chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
           else if AlgScalar.le
               (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
-                (tgt x) (fun r' =>
-                  let Lold := sMax s0 (sMin (assocGet (prevLevels x) r' s0) p.knobs.maxLat)
-                  let Lnew := chooseBayesErm cfg p (edges x) (tgt x) (winS x) r'
-                  let d := sSub Lnew Lold
-                  if AlgScalar.lt maxStep (AlgScalar.abs d) then
-                    if AlgScalar.le s0 d then sAdd Lold maxStep else sSub Lold maxStep
-                  else Lnew))
+                (tgt x) (LstepOf x))
               (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
-                (tgt x) (fun r' => sMax s0 (sMin (assocGet (prevLevels x) r' s0) p.knobs.maxLat))) then
-            let Lold := sMax s0 (sMin (assocGet (prevLevels x) r s0) p.knobs.maxLat)
-            let Lnew := chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
-            let d := sSub Lnew Lold
-            if AlgScalar.lt maxStep (AlgScalar.abs d) then
-              if AlgScalar.le s0 d then sAdd Lold maxStep else sSub Lold maxStep
-            else Lnew
-          else sMax s0 (sMin (assocGet (prevLevels x) r s0) p.knobs.maxLat) := by
-      funext x; unfold chooseLevelsHyst; dsimp only [maxStep]
+                (tgt x) (LoldOf x)) then
+            LstepOf x r
+          else LoldOf x r := by
+      funext x; unfold chooseLevelsHyst; dsimp only [maxStep, LoldOf, LstepOf, gN]
       split_ifs <;> simp_all
     rw [heq]
     exact measurable_cond' hemp (hLnew r)

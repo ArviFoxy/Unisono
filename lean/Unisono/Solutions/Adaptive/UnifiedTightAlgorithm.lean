@@ -1032,6 +1032,19 @@ private theorem tLastAt_mono_inv (dep : Deployment H R) (lookahead : ℕ+) (c : 
           · subst hmn; exact ⟨a, ha, le_rfl, le_rfl⟩
           · rw [hsame]; exact ih2 m (by omega) a ha
 
+/-- At any step `n` of a run, any recorded `lastPlayed` index for speaker `r` lies strictly
+before `(w.speaker r).first ((σ.states w la n).askedNext r)`. -/
+theorem unifiedTightSolution_lastPlayed_lt_first (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (hu1 : knobs.speedBound < 1)
+    (w : World H R) (la : ℕ+) (r : Fin R) (n : ℕ) {a : ℕ × ℝ}
+    (ha : assocGet (runTightHost (AlgConfig.ofDeployment dep)
+        (tightParamsOfDeployment dep lookahead c knobs) (w.host r)
+        ((((unifiedTightSolution dep lookahead c knobs).states w la n).views (w.host r)).map
+          toAlgEvent)).lastPlayed r none = some a) :
+    a.1 < (w.speaker r).first
+      (((unifiedTightSolution dep lookahead c knobs).states w la n).askedNext r) :=
+  (tLastAt_mono_inv dep lookahead c knobs hu0 hu1 w la r n).1 a ha
+
 /-- **Deterministic strict monotonicity of played capture positions
 (`unifiedTightSolution_plays_strictMono`):** whenever `0 ≤ knobs.speedBound < 1`, any two played
 samples `i < k` of speaker `r` satisfy `x < y` (even across hardware xruns!). -/
