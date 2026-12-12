@@ -2201,7 +2201,7 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
   obtain ⟨bc, hbc_first, href_read, hhand_cap⟩ := hinv.capRef_good (dep.host r) ref refRead tgtLat hcr
   unfold stepAskedGuard at hguard
   simp only [Bool.and_eq_true] at hguard
-  obtain ⟨hcand, ⟨hlat0, hlatHi⟩, hdepth⟩ := hguard
+  obtain ⟨hcand, ⟨⟨hlat0, hlatHi⟩, _hsnap⟩, hdepth⟩ := hguard
   have hdepth' : (ref : ℝ) - x ≤ (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) * dep.rate :=
     of_decide_eq_true hdepth
   have hcap_ref_n : w.source.capture ref - w.source.capture n

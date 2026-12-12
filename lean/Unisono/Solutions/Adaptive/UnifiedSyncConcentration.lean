@@ -1301,52 +1301,60 @@ theorem unifiedWorld_clockOffset_sub_abs_le (dep : Deployment H R) (p : UnifiedS
 
 omit [DecidableEq H] in
 /-- **Key deterministic `syncErrGate` energy identity (`tightParams_syncErrGate_sq_mul_le`):**
-for EVERY `c : Weights` with `0 < c.sync` and `0 < c.missed`, the derived Bayes mute-vs-play
-uncertainty gate satisfies `c.sync * (tp.syncErrGate) ^ 2 ≤ c.missed * dep.rate / 4`!
-This eliminates any `c.sync / c.missed` blowup on rare bad events across the entire weight orthant.
--/
+for EVERY `c : Weights` with `0 < c.sync + c.tracking` and `0 < c.missed`, the derived Bayes
+mute-vs-play uncertainty gate satisfies
+`(c.sync + c.tracking) * (tp.syncErrGate) ^ 2 ≤ c.missed * dep.rate / 4`!
+This eliminates any `(c.sync + c.tracking) / c.missed` blowup on rare bad events across the
+entire weight orthant. -/
 theorem tightParams_syncErrGate_sq_mul_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
-    (hcs : 0 < c.sync) (hcm : 0 < c.missed) :
-    (c.sync : ℝ) * ((tightParamsOfDeployment dep lookahead c knobs).syncErrGate) ^ 2
+    (hpos : 0 < (c.sync : ℝ) + (c.tracking : ℝ)) (hcm : 0 < c.missed) :
+    ((c.sync : ℝ) + (c.tracking : ℝ))
+        * ((tightParamsOfDeployment dep lookahead c knobs).syncErrGate) ^ 2
       ≤ (c.missed : ℝ) * dep.rate / 4 := by
-  have hcsR : (0 : ℝ) < (c.sync : ℝ) := NNReal.coe_pos.mpr hcs
   have hcmR : (0 : ℝ) < (c.missed : ℝ) := NNReal.coe_pos.mpr hcm
   have hgate_le : (tightParamsOfDeployment dep lookahead c knobs).syncErrGate
-      ≤ (1 / 2) * Real.sqrt ((c.missed : ℝ) * dep.rate / (c.sync : ℝ)) := by
+      ≤ (1 / 2) * Real.sqrt ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ))) := by
     unfold tightParamsOfDeployment deriveParams AlgConfig.ofDeployment EvalWeights.ofWeights
     dsimp only
-    have h1 : AlgScalar.lt (s0 : ℝ) (c.sync : ℝ) = true := decide_eq_true hcsR
+    have h1 : AlgScalar.lt (s0 : ℝ) ((c.sync : ℝ) + (c.tracking : ℝ)) = true := decide_eq_true hpos
     have h2 : AlgScalar.lt (s0 : ℝ) (c.missed : ℝ) = true := decide_eq_true hcmR
+    change (if AlgScalar.lt (s0 : ℝ) ((c.sync : ℝ) + (c.tracking : ℝ))
+        && AlgScalar.lt (s0 : ℝ) (c.missed : ℝ) then _ else _) ≤ _
     simp only [h1, h2, Bool.and_self, ↓reduceIte]
     have hq12 : (sQ 1 2 : ℝ) = 1 / 2 := by
       change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) = 1 / 2; norm_num
-    change min knobs.maxLat ((sQ 1 2 : ℝ) * Real.sqrt ((c.missed : ℝ) * dep.rate / (c.sync : ℝ))) ≤ _
+    change min knobs.maxLat
+      ((sQ 1 2 : ℝ) * Real.sqrt ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ)))) ≤ _
     rw [hq12]
     exact min_le_right _ _
   have hgate_nn : 0 ≤ (tightParamsOfDeployment dep lookahead c knobs).syncErrGate := by
     unfold tightParamsOfDeployment deriveParams AlgConfig.ofDeployment EvalWeights.ofWeights
     dsimp only
-    have h1 : AlgScalar.lt (s0 : ℝ) (c.sync : ℝ) = true := decide_eq_true hcsR
+    have h1 : AlgScalar.lt (s0 : ℝ) ((c.sync : ℝ) + (c.tracking : ℝ)) = true := decide_eq_true hpos
     have h2 : AlgScalar.lt (s0 : ℝ) (c.missed : ℝ) = true := decide_eq_true hcmR
+    change 0 ≤ (if AlgScalar.lt (s0 : ℝ) ((c.sync : ℝ) + (c.tracking : ℝ))
+        && AlgScalar.lt (s0 : ℝ) (c.missed : ℝ) then _ else _)
     simp only [h1, h2, Bool.and_self, ↓reduceIte]
     have hq12 : (sQ 1 2 : ℝ) = 1 / 2 := by
       change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) = 1 / 2; norm_num
-    change 0 ≤ min knobs.maxLat ((sQ 1 2 : ℝ) * Real.sqrt ((c.missed : ℝ) * dep.rate / (c.sync : ℝ)))
+    change 0 ≤ min knobs.maxLat
+      ((sQ 1 2 : ℝ) * Real.sqrt ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ))))
     rw [hq12]
     exact le_min hk.maxLat_pos.le (mul_nonneg (by norm_num) (Real.sqrt_nonneg _))
   have hsq : ((tightParamsOfDeployment dep lookahead c knobs).syncErrGate) ^ 2
-      ≤ ((1 / 2) * Real.sqrt ((c.missed : ℝ) * dep.rate / (c.sync : ℝ))) ^ 2 :=
+      ≤ ((1 / 2) * Real.sqrt ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ)))) ^ 2 :=
     pow_le_pow_left₀ hgate_nn hgate_le 2
-  have hq : ((1 / 2) * Real.sqrt ((c.missed : ℝ) * dep.rate / (c.sync : ℝ))) ^ 2
-      = ((c.missed : ℝ) * dep.rate / (c.sync : ℝ)) / 4 := by
-    rw [mul_pow, Real.sq_sqrt (div_nonneg (mul_nonneg hcmR.le dep.rate_pos.le) hcsR.le)]
+  have hq : ((1 / 2) * Real.sqrt ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ)))) ^ 2
+      = ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ))) / 4 := by
+    rw [mul_pow, Real.sq_sqrt (div_nonneg (mul_nonneg hcmR.le dep.rate_pos.le) hpos.le)]
     ring
   rw [hq] at hsq
-  have hmul := mul_le_mul_of_nonneg_left hsq hcsR.le
-  have hcancel : (c.sync : ℝ) * (((c.missed : ℝ) * dep.rate / (c.sync : ℝ)) / 4)
+  have hmul := mul_le_mul_of_nonneg_left hsq hpos.le
+  have hcancel : ((c.sync : ℝ) + (c.tracking : ℝ))
+        * (((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ))) / 4)
       = (c.missed : ℝ) * dep.rate / 4 := by
-    field_simp [hcsR.ne']
+    field_simp [hpos.ne']
   rwa [hcancel] at hmul
 
 /-- Causal validity of a single `HalfSyncWin` accumulated on `dep.sender` for remote host `peer`. -/

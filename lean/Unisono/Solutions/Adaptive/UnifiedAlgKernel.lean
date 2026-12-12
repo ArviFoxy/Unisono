@@ -352,12 +352,12 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
   let lqrGain := sMin (sDiv s1 (AlgScalar.ofNat (max 1 cfg.capBlock)))
     (sDiv (AlgScalar.sqrt (sDiv posW rW)) cfg.rate)
   -- Exact Bayes mute-vs-play sync uncertainty gate: playing with worst-case offset error `E`
-  -- costs `w.sync * (2 E)^2`, which exceeds muting (`w.missed * rate`) iff
-  -- `E > (1/2) * sqrt(w.missed * rate / w.sync)`. 100% parametric, zero magic constants!
+  -- costs `(w.sync + w.tracking) * (2 E)^2`, which exceeds muting (`w.missed * rate`) iff
+  -- `E > (1/2) * sqrt(w.missed * rate / (w.sync + w.tracking))`. 100% parametric, zero constants!
   let syncErrGate : K :=
-    if AlgScalar.lt s0 w.sync && AlgScalar.lt s0 w.missed then
+    if AlgScalar.lt s0 posW && AlgScalar.lt s0 w.missed then
       sMin knobs.maxLat
-        (sMul (sQ 1 2) (AlgScalar.sqrt (sDiv (sMul w.missed cfg.rate) w.sync)))
+        (sMul (sQ 1 2) (AlgScalar.sqrt (sDiv (sMul w.missed cfg.rate) posW)))
     else knobs.maxLat
   { lookahead := max 1 lookahead
     weights := w, knobs
@@ -746,6 +746,74 @@ def chooseBayesErm [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     let LmStar := gridPoint gN kn.maxLat bestM.1
     fun r => gridPoint gN kn.maxLat (bestForAnchor r LmStar).1
 
+/-- Conservative lower grid index `jLo ≤ gN` with `G(jLo) ≤ L` (whenever `0 ≤ L`). -/
+def gridFloorIdx (latGrid : Nat) (maxLat L : K) : Nat :=
+  let gN := max 1 latGrid
+  let j := min gN (gridBucket gN maxLat L)
+  if AlgScalar.le (gridPoint gN maxLat j) L then j else j - 1
+
+/-- Evaluate the coupled 6-weight stationary ERM objective for a candidate level vector `lv`. -/
+def evalBayesErmScore [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (probTab : Fin R → List K) (tgtLat : K) (lv : Fin R → K) : K :=
+  let kn := p.knobs
+  let w := p.weights
+  let gN := max 1 kn.latGrid
+  let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
+  let missPen := sAdd (sMul w.missed cfg.rate) (sMul w.discontinuities blkRate)
+  let meanL :=
+    if R == 0 then s0
+    else sDiv ((List.finRange R).foldl (fun acc r => sAdd acc (lv r)) s0) (AlgScalar.ofNat R)
+  (List.finRange R).foldl (fun acc r =>
+    let L := lv r
+    let jLo := gridFloorIdx gN kn.maxLat L
+    let dSync := sSub L meanL
+    let dTrk := sSub L tgtLat
+    let pMiss := (probTab r).getD jLo s1
+    let c := sAdd (sAdd (sMul w.sync (sMul dSync dSync))
+      (sAdd (sMul w.latency L) (sMul w.tracking (sMul dTrk dTrk))))
+      (sMul missPen pMiss)
+    sAdd acc c) s0
+
+/-- **Hysteresis-stabilized coupled 6-weight level selector (`chooseLevelsHyst`):**
+starts from `L_new := chooseBayesErm ...` and compares `evalBayesErmScore L_old` vs
+`evalBayesErmScore L_new` against the exact zero-magic-constant slew-vs-jump threshold
+`R * w.missed * rate * u` (derived from `ΔJ * (ΔL / u) = w.missed * rate * ΔL`):
+1. On startup (`prevLevels.isEmpty`), when `max_r |L_new r - L_old r| ≤ p.syncErrGate`, or when
+   `scoreOld - scoreNew > R * w.missed * rate * u`: adopt `L_new` directly.
+2. Otherwise: smoothly step `L_old` toward `L_new` by at most
+   `min p.syncErrGate ((u / 2) * ermRoundDur)` (when doing so does not raise `evalBayesErmScore`,
+   else keep `L_old`), guaranteeing zero mutes on small ERM fluctuations AND the deterministic bound
+   `evalBayesErmScore L_chosen ≤ evalBayesErmScore L_new + R * w.missed * rate * u`. -/
+def chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : Fin R → K :=
+  let Lnew := chooseBayesErm cfg p edges tgtLat winStats
+  if prevLevels.isEmpty then Lnew
+  else
+    let kn := p.knobs
+    let w := p.weights
+    let Lold : Fin R → K := fun r => sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)
+    let maxDelta := (List.finRange R).foldl (fun acc r =>
+      sMax acc (AlgScalar.abs (sSub (Lnew r) (Lold r)))) s0
+    if AlgScalar.le maxDelta p.syncErrGate then Lnew
+    else
+      let probTab : Fin R → List K := fun r =>
+        speakerCombMissProb cfg p edges tgtLat r (winStats r)
+      let scoreOld := evalBayesErmScore cfg p probTab tgtLat Lold
+      let scoreNew := evalBayesErmScore cfg p probTab tgtLat Lnew
+      let jumpThresh := sMul (AlgScalar.ofNat (max 1 R))
+        (sMul w.missed (sMul cfg.rate kn.speedBound))
+      if AlgScalar.lt jumpThresh (sSub scoreOld scoreNew) then Lnew
+      else
+        let maxStep := sMin p.syncErrGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
+        let Lstep : Fin R → K := fun r =>
+          let d := sSub (Lnew r) (Lold r)
+          if AlgScalar.lt maxStep (AlgScalar.abs d) then
+            if AlgScalar.le s0 d then sAdd (Lold r) maxStep else sSub (Lold r) maxStep
+          else Lnew r
+        let scoreStep := evalBayesErmScore cfg p probTab tgtLat Lstep
+        if AlgScalar.le scoreStep scoreOld then Lstep else Lold
+
 /-! ### Component 4: Speed-bounded LQR playout regulator with synced-clock hard deadline -/
 
 /-- One output sample step of the speed-bounded playout regulator (`|y - x - 1| ≤ u` on every
@@ -836,14 +904,15 @@ def pacedParitySlot (k effPar b : Nat) : Option Nat :=
     else none
   else none
 
-/-- Helper: compute Empirical-Bayes + ERM levels as a flat association list. -/
+/-- Helper: compute hysteresis-stabilized Empirical-Bayes + ERM levels as a flat list. -/
 def computeLevelList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
-    (rounds : List (List (Fin R × AlgSpeakerStats K))) : List (Fin R × K) :=
+    (rounds : List (List (Fin R × AlgSpeakerStats K)))
+    (prevLevels : List (Fin R × K)) : List (Fin R × K) :=
   let emptyS := AlgSpeakerStats.empty p.knobs.latGrid
   let winStats : Fin R → AlgSpeakerStats K := fun r =>
     sumWindowStats p.knobs.latGrid (rounds.map fun rnd => assocGet rnd r emptyS)
-  let fn := chooseBayesErm cfg p edges tgtLat winStats
+  let fn := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
   (List.finRange R).map fun r => (r, fn r)
 
 /-- Capture handover handler (`stepHanded`). -/
@@ -868,7 +937,7 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
   let tgtChanged := (b == 0 && cfg.remotes.isEmpty)
     || (allRemotesKnown && AlgScalar.lt tgtStep (AlgScalar.abs (sSub tgtLat st.lastTarget)))
   let levels1 := if h = cfg.sender && tgtChanged then
-      computeLevelList cfg p st.edges tgtLat (st.curRoundStats :: st.roundHist)
+      computeLevelList cfg p st.edges tgtLat (st.curRoundStats :: st.roundHist) st.levels
     else st.levels
   let stTmp := { st with levels := levels1, lastTarget := tgtLat }
   let k := p.fecK
@@ -952,6 +1021,7 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
               let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
               let latX := sSub syncedOut capTimeX
               AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
+                && AlgScalar.le (AlgScalar.abs (sSub latX lvl)) (sMul (sQ 2 1) p.syncErrGate)
                 && AlgScalar.le (sSub refF x)
                   (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
             let target := sAdd refF (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
@@ -1088,7 +1158,8 @@ def stepReceived [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
             let wasKnown := (lookupEdge st1.edges origin).isSome
             let edges1 := setEdgeEst st1.edges origin e
             let levels1 := if !wasKnown then
-                computeLevelList cfg p edges1 st1.lastTarget (st1.curRoundStats :: st1.roundHist)
+                computeLevelList cfg p edges1 st1.lastTarget
+                  (st1.curRoundStats :: st1.roundHist) st1.levels
               else st1.levels
             let st2 := { st1 with edges := edges1, levels := levels1 }
             let syncs := if !wasKnown then
@@ -1133,7 +1204,7 @@ def stepTimer [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
         pushBounded (max 1 kn.ermWindow) st.curRoundStats st.roundHist
       else st.roundHist
     let nextLevels := if roundDone then
-        computeLevelList cfg p st.edges st.lastTarget nextHist
+        computeLevelList cfg p st.edges st.lastTarget nextHist st.levels
       else st.levels
     let nextFec := if roundDone then
         cfg.remotes.map fun d =>

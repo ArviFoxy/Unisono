@@ -87,12 +87,12 @@ theorem missedAt_succ_eq_zero_of_playsContinuously {plays : ℕ → Option ℝ} 
   have hz2 : ⌊1 - (y - x)⌋.toNat = 0 := Int.toNat_eq_zero.mpr h2
   omega
 
-/-- If `plays (k + 1) = some y` and the previous played sample `j ≤ k` has `plays j = some x`
-with `x + 1 ≤ y` (no backward jump or duplicate frame), then `missedAt plays (k + 1)` equals
+/-- If `plays (k + 1) = some y` and every earlier played sample `j < k + 1` has `x < y`
+(strict monotonicity, no backward jump or duplicate frame), then `missedAt plays (k + 1)` equals
 solely the excess forward skip `(⌊y - x - 1⌋ - (k - j)).toNat`. -/
-theorem missedAt_succ_of_prev_le {plays : ℕ → Option ℝ} {k : ℕ} {y : ℝ}
+theorem missedAt_succ_of_prev_lt {plays : ℕ → Option ℝ} {k : ℕ} {y : ℝ}
     (hy : plays (k + 1) = some y)
-    (hmono : ∀ j < k + 1, ∀ x, plays j = some x → x + 1 ≤ y) :
+    (hmono : ∀ j < k + 1, ∀ x, plays j = some x → x < y) :
     missedAt plays (k + 1) =
       if ∃ j < k + 1, (plays j).isSome then
         let j := Nat.findGreatest (fun j => (plays j).isSome) k
@@ -108,11 +108,28 @@ theorem missedAt_succ_of_prev_le {plays : ℕ → Option ℝ} {k : ℕ} {y : ℝ
     cases hj : plays j with
     | none => rfl
     | some x =>
-        have hxy : x + 1 ≤ y := hmono j (Nat.lt_succ_of_le hj_le) x hj
-        have hdup : ⌊1 - (y - x)⌋ ≤ 0 := Int.floor_le_iff.mpr (by norm_num; linarith)
+        have hxy : x < y := hmono j (Nat.lt_succ_of_le hj_le) x hj
+        have hdup : ⌊1 - (y - x)⌋ ≤ 0 := by
+          have : 1 - (y - x) < (1 : ℤ) := by norm_num; linarith
+          exact Int.lt_add_one_iff.mp (Int.floor_lt.mpr this)
         have hdup0 : ⌊1 - (y - x)⌋.toNat = 0 := Int.toNat_eq_zero.mpr hdup
         simp only [hdup0, add_zero]
   · rfl
+
+/-- If `plays (k + 1) = some y` and the previous played sample `j ≤ k` has `plays j = some x`
+with `x + 1 ≤ y` (no backward jump or duplicate frame), then `missedAt plays (k + 1)` equals
+solely the excess forward skip `(⌊y - x - 1⌋ - (k - j)).toNat`. -/
+theorem missedAt_succ_of_prev_le {plays : ℕ → Option ℝ} {k : ℕ} {y : ℝ}
+    (hy : plays (k + 1) = some y)
+    (hmono : ∀ j < k + 1, ∀ x, plays j = some x → x + 1 ≤ y) :
+    missedAt plays (k + 1) =
+      if ∃ j < k + 1, (plays j).isSome then
+        let j := Nat.findGreatest (fun j => (plays j).isSome) k
+        match plays j with
+        | some x => (⌊y - x - 1⌋ - ((k - j : ℕ) : ℤ)).toNat
+        | none => 0
+      else 0 :=
+  missedAt_succ_of_prev_lt hy fun j hj x hx => by linarith [hmono j hj x hx]
 
 /-- Monotone forward-skip upper bound on a resume step `k + 1`: if `y - x ≤ (k + 1 - j) + S`
 with `0 ≤ S`, then `(⌊y - x - 1⌋ - (k - j)).toNat ≤ ⌊S⌋.toNat`. -/

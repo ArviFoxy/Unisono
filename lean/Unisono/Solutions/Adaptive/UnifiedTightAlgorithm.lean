@@ -684,6 +684,7 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
         let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
         let latX := sSub syncedOut capTimeX
         AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
+          && AlgScalar.le (AlgScalar.abs (sSub latX lvl)) (sMul (sQ 2 1) p.syncErrGate)
           && AlgScalar.le (sSub refF x)
             (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
       let targetOf : ℕ → ℝ := fun k =>
@@ -815,15 +816,17 @@ private theorem tLastAt_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Wei
     rw [unifiedTightSolution_append]
     exact congrArg (fun l => playAt l k) h2
 
-/-- **Deterministic speed bound (`unifiedTightSolution_withinStep`):** on every world `w` (and
-hence every outcome of `UnifiedWorld`), adjacent played samples of every speaker satisfy
-`|y - x - 1| ≤ knobs.speedBound` whenever `0 ≤ knobs.speedBound`. -/
-theorem unifiedTightSolution_withinStep (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (w : World H R) (la : ℕ+) :
-    (unifiedTightSolution dep lookahead c knobs).WithinStep w la knobs.speedBound := by
+/-- **Deterministic adjacent step bound (`unifiedTightSolution_adj_step`):** on every world `w`,
+adjacent played samples of every speaker satisfy `|y - x - 1| ≤ knobs.speedBound` whenever
+`0 ≤ knobs.speedBound` (without extra `x < y, y < x + 2` hypotheses). -/
+theorem unifiedTightSolution_adj_step (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (w : World H R) (la : ℕ+) (r : Fin R)
+    {k : ℕ} {x y : ℝ}
+    (hx : (unifiedTightSolution dep lookahead c knobs).plays w la r k = some x)
+    (hy : (unifiedTightSolution dep lookahead c knobs).plays w la r (k + 1) = some y) :
+    |y - x - 1| ≤ knobs.speedBound := by
   set p := tightParamsOfDeployment dep lookahead c knobs
   have hsp : p.knobs.speedBound = knobs.speedBound := rfl
-  intro r k x y hx hy _ _
   obtain ⟨b₁, n₁, hk₁, hb₁, he₁, hx'⟩ :=
     exists_asked_step_of_plays (unifiedTightSolution dep lookahead c knobs) w la hx
   obtain ⟨b₂, n₂, hk₂, hb₂, he₂, hy'⟩ :=
@@ -878,6 +881,219 @@ theorem unifiedTightSolution_withinStep (dep : Deployment H R) (lookahead : ℕ+
     have hlt₂ := (w.speaker r).first_strictMono (Nat.lt_add_one (b₁ + 1))
     exact foldPlayStep_first (hsp ▸ hu0) g₂ tg₂ k
       ((w.speaker r).first (b₁ + 1 + 1) - (k + 1)) (by omega) hyM
+
+/-- **Deterministic speed bound (`unifiedTightSolution_withinStep`):** on every world `w` (and
+hence every outcome of `UnifiedWorld`), adjacent played samples of every speaker satisfy
+`|y - x - 1| ≤ knobs.speedBound` whenever `0 ≤ knobs.speedBound`. -/
+theorem unifiedTightSolution_withinStep (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (w : World H R) (la : ℕ+) :
+    (unifiedTightSolution dep lookahead c knobs).WithinStep w la knobs.speedBound :=
+  fun r _ _ _ hx hy _ _ =>
+    unifiedTightSolution_adj_step dep lookahead c knobs hu0 w la r hx hy
+
+private theorem foldPlayStep_strictMono {u gain : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
+    (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ) (start : ℕ) :
+    ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
+      (∀ a, acc.1 = some a → a.1 < start) →
+      (∀ q ∈ acc.2, q.1 < start) →
+      let res := foldPlayStep u gain guardOf targetOf acc (List.range' start n)
+      (∀ a, res.1 = some a → a.1 < start + n)
+      ∧ (∀ a, acc.1 = some a → ∃ a', res.1 = some a' ∧ a.1 ≤ a'.1 ∧ a.2 ≤ a'.2)
+      ∧ (∀ q ∈ res.2, q ∉ acc.2 → ∃ a', res.1 = some a' ∧ q.1 ≤ a'.1 ∧ q.2 ≤ a'.2)
+      ∧ (∀ k y, (k, y) ∈ res.2 → (k, y) ∉ acc.2 →
+          (∀ a, acc.1 = some a → a.2 < y)
+          ∧ (∀ i x, (i, x) ∈ res.2 → (i, x) ∉ acc.2 → i < k → x < y)) := by
+  intro n
+  induction n generalizing start with
+  | zero =>
+      intro acc ha_lt _
+      refine ⟨fun a ha => by simpa using ha_lt a ha,
+        fun a ha => ⟨a, ha, le_rfl, le_rfl⟩,
+        fun _ h1 h2 => absurd h1 h2,
+        fun _ _ h1 h2 => absurd h1 h2⟩
+  | succ n ih =>
+      intro acc ha_lt hl_lt
+      simp only [foldPlayStep, List.range'_succ, List.foldl_cons]
+      have hprop := playSampleStep_props (gain := gain) hu0 (guardOf start)
+        (targetOf start) acc.1 start
+      set res0 := playSampleStep u gain (guardOf start) (targetOf start) acc.1 start
+      cases h2 : res0.2 with
+      | none =>
+          have hres0_eq : res0.1 = acc.1 := by have := hprop.1; rw [h2] at this; exact this
+          have hrec := ih (start + 1) (res0.1, acc.2)
+            (fun a ha => Nat.lt_succ_of_lt (ha_lt a (hres0_eq ▸ ha)))
+            (fun q hq => Nat.lt_succ_of_lt (hl_lt q hq))
+          obtain ⟨g1, g2, g3, g4⟩ := hrec
+          refine ⟨fun a ha => by have := g1 a ha; omega,
+            fun a ha => g2 a (hres0_eq.symm ▸ ha), g3, fun k y hky hnot => ?_⟩
+          obtain ⟨ga, gb⟩ := g4 k y hky hnot
+          exact ⟨fun a ha => ga a (hres0_eq.symm ▸ ha), gb⟩
+      | some z =>
+          have hres0_eq : res0.1 = some (start, z) := by
+            have := hprop.1; rw [h2] at this; exact this
+          have hstep_a : ∀ a, acc.1 = some a → a.2 < z := fun a ha => by
+            have hp2 := hprop.2 a.1 a.2 z ha h2
+            by_cases heq : start = a.1 + 1
+            · linarith [(abs_le.mp (hp2.1 heq)).1]
+            · linarith [hp2.2 heq]
+          set acc1 : Option (ℕ × ℝ) × List (ℕ × ℝ) := (res0.1, (start, z) :: acc.2)
+          have hrec := ih (start + 1) acc1
+            (fun a ha => by rw [hres0_eq] at ha; injection ha with h; rw [← h]; exact Nat.lt_succ_self _)
+            (fun q hq => by
+              rcases List.mem_cons.mp hq with rfl | htl
+              · exact Nat.lt_succ_self start
+              · exact Nat.lt_succ_of_lt (hl_lt q htl))
+          obtain ⟨g1, g2, g3, g4⟩ := hrec
+          refine ⟨fun a ha => by have := g1 a ha; omega,
+            fun a ha => ?_,
+            fun q hq hnot => ?_,
+            fun k y hky hnot => ?_⟩
+          · obtain ⟨a', ha', h1, h2'⟩ := g2 (start, z) hres0_eq
+            have hlt_a : a.1 < start := ha_lt a ha
+            exact ⟨a', ha', by omega, (hstep_a a ha).le.trans h2'⟩
+          · by_cases hq1 : q ∈ acc1.2
+            · rcases List.mem_cons.mp hq1 with rfl | htl
+              · exact g2 (start, z) hres0_eq
+              · exact absurd htl hnot
+            · exact g3 q hq hq1
+          · by_cases hky1 : (k, y) ∈ acc1.2
+            · rcases List.mem_cons.mp hky1 with hEq | htl
+              · injection hEq with hk_eq hy_eq; rw [hk_eq, hy_eq]
+                refine ⟨hstep_a, fun i x hix hnotx hilt => ?_⟩
+                rcases foldPlayStep_mem_fst_lt guardOf targetOf (start + 1) n acc1
+                    (fun q hq => by
+                      rcases List.mem_cons.mp hq with rfl | htl'
+                      · exact Nat.lt_succ_self start
+                      · exact Nat.lt_succ_of_lt (hl_lt q htl'))
+                    (i, x) hix with hm | ⟨hge, _⟩
+                · rcases List.mem_cons.mp hm with h0 | htl'
+                  · injection h0 with hi0 _; omega
+                  · exact absurd htl' hnotx
+                · omega
+              · exact absurd htl hnot
+            · obtain ⟨ga, gb⟩ := g4 k y hky hky1
+              have hzy : z < y := ga (start, z) hres0_eq
+              refine ⟨fun a ha => (hstep_a a ha).trans hzy, fun i x hix hnotx hilt => ?_⟩
+              by_cases hix1 : (i, x) ∈ acc1.2
+              · rcases List.mem_cons.mp hix1 with hEq | htl
+                · injection hEq with hi_eq hx_eq; subst hi_eq; subst hx_eq
+                  exact hzy
+                · exact absurd htl hnotx
+              · exact gb i x hix hix1 hilt
+
+private theorem tLastAt_mono_inv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (hu1 : knobs.speedBound < 1)
+    (w : World H R) (la : ℕ+) (r : Fin R) :
+    ∀ n : ℕ,
+      (∀ a, tLastAt dep lookahead c knobs w la r n = some a →
+        a.1 < (w.speaker r).first (((unifiedTightSolution dep lookahead c knobs).states w la n).askedNext r))
+      ∧ (∀ m ≤ n, ∀ a, tLastAt dep lookahead c knobs w la r m = some a →
+        ∃ a', tLastAt dep lookahead c knobs w la r n = some a' ∧ a.1 ≤ a'.1 ∧ a.2 ≤ a'.2) := by
+  set σ := unifiedTightSolution dep lookahead c knobs
+  set p := tightParamsOfDeployment dep lookahead c knobs
+  have hsp : p.knobs.speedBound = knobs.speedBound := rfl
+  intro n
+  induction n with
+  | zero =>
+      have ht0 : tLastAt dep lookahead c knobs w la r 0 = none := by
+        simp [tLastAt, CodedSolution.states, CodedState.start, State.start,
+          runTightHost, runHostStep, AlgState.init, assocGet]
+      refine ⟨fun a ha => ?_, fun m hm a ha => ?_⟩
+      · rw [ht0] at ha; cases ha
+      · obtain rfl : m = 0 := by omega
+        rw [ht0] at ha; cases ha
+  | succ n ih =>
+      obtain ⟨ih1, ih2⟩ := ih
+      by_cases he : earliest ((σ.states w la n).toState.key w) (σ.states w la n).toState.due
+          = some (.asked r ((σ.states w la n).askedNext r))
+      · obtain ⟨g, tg, hl, _⟩ := tLastAt_asked dep lookahead c knobs w la he
+        set b := (σ.states w la n).askedNext r
+        have hlt_b := (w.speaker r).first_strictMono (Nat.lt_add_one b)
+        have hmono := foldPlayStep_strictMono (gain := p.lqrGain) (hsp ▸ hu0) (hsp ▸ hu1) g tg
+          ((w.speaker r).first b) ((w.speaker r).first (b + 1) - (w.speaker r).first b)
+          (tLastAt dep lookahead c knobs w la r n, [])
+          ih1 (fun _ h => by cases h)
+        have hsucc_b : (σ.states w la (n + 1)).askedNext r = b + 1 :=
+          askedNext_succ_of_asked σ w la he
+        refine ⟨fun a ha => ?_, fun m hm a ha => ?_⟩
+        · rw [hl] at ha; rw [hsucc_b]; have := hmono.1 a ha; omega
+        · by_cases hmn : m = n + 1
+          · subst hmn; exact ⟨a, ha, le_rfl, le_rfl⟩
+          · obtain ⟨a1, ha1, h11, h12⟩ := ih2 m (by omega) a ha
+            obtain ⟨a2, ha2, h21, h22⟩ := hmono.2.1 a1 ha1
+            exact ⟨a2, hl ▸ ha2, h11.trans h21, h12.trans h22⟩
+      · have hsame := tLastAt_succ_of_ne dep lookahead c knobs w la r n he
+        have hb_mono : (σ.states w la n).askedNext r ≤ (σ.states w la (n + 1)).askedNext r :=
+          askedNext_monotone σ w la r (Nat.le_succ n)
+        refine ⟨fun a ha => ?_, fun m hm a ha => ?_⟩
+        · rw [hsame] at ha
+          exact lt_of_lt_of_le (ih1 a ha) ((w.speaker r).first_strictMono.monotone hb_mono)
+        · by_cases hmn : m = n + 1
+          · subst hmn; exact ⟨a, ha, le_rfl, le_rfl⟩
+          · rw [hsame]; exact ih2 m (by omega) a ha
+
+/-- **Deterministic strict monotonicity of played capture positions
+(`unifiedTightSolution_plays_strictMono`):** whenever `0 ≤ knobs.speedBound < 1`, any two played
+samples `i < k` of speaker `r` satisfy `x < y` (even across hardware xruns!). -/
+theorem unifiedTightSolution_plays_strictMono (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (hu1 : knobs.speedBound < 1)
+    (w : World H R) (la : ℕ+) (r : Fin R) {i k : ℕ} {x y : ℝ}
+    (hik : i < k)
+    (hx : (unifiedTightSolution dep lookahead c knobs).plays w la r i = some x)
+    (hy : (unifiedTightSolution dep lookahead c knobs).plays w la r k = some y) :
+    x < y := by
+  set σ := unifiedTightSolution dep lookahead c knobs
+  set p := tightParamsOfDeployment dep lookahead c knobs
+  have hsp : p.knobs.speedBound = knobs.speedBound := rfl
+  obtain ⟨b₁, n₁, hi₁, hb₁, he₁, hx'⟩ := exists_asked_step_of_plays σ w la hx
+  obtain ⟨b₂, n₂, hk₂, hb₂, he₂, hy'⟩ := exists_asked_step_of_plays σ w la hy
+  have hi_bounds : (w.speaker r).first b₁ ≤ i ∧ i < (w.speaker r).first (b₁ + 1) := by
+    simp only [PlaybackDevice.block, List.mem_range'] at hi₁
+    obtain ⟨m, hm, hm_eq⟩ := hi₁
+    have hlt := (w.speaker r).first_strictMono (Nat.lt_add_one b₁)
+    omega
+  have hk_bounds : (w.speaker r).first b₂ ≤ k ∧ k < (w.speaker r).first (b₂ + 1) := by
+    simp only [PlaybackDevice.block, List.mem_range'] at hk₂
+    obtain ⟨m, hm, hm_eq⟩ := hk₂
+    have hlt := (w.speaker r).first_strictMono (Nat.lt_add_one b₂)
+    omega
+  have hb_le : b₁ ≤ b₂ := by
+    by_contra hcon
+    have hlt : b₂ + 1 ≤ b₁ := by omega
+    have hmono := (w.speaker r).first_strictMono.monotone hlt
+    omega
+  obtain ⟨g₂, tg₂, _, hp₂⟩ := tLastAt_asked dep lookahead c knobs w la he₂
+  rw [hp₂] at hy'
+  have hyM := List.mem_reverse.mp (playAt_mem hy')
+  have hinv₂ := tLastAt_mono_inv dep lookahead c knobs hu0 hu1 w la r n₂
+  have hmono₂ := foldPlayStep_strictMono (gain := p.lqrGain) (hsp ▸ hu0) (hsp ▸ hu1) g₂ tg₂
+    ((w.speaker r).first b₂) ((w.speaker r).first (b₂ + 1) - (w.speaker r).first b₂)
+    (tLastAt dep lookahead c knobs w la r n₂, [])
+    (fun a ha => hb₂ ▸ hinv₂.1 a ha) (fun _ h => by cases h)
+  obtain ⟨ha2_fn, hb2_fn⟩ := hmono₂.2.2.2 k y hyM (fun h => by cases h)
+  by_cases hbeq : b₁ = b₂
+  · subst hbeq
+    obtain rfl := asked_step_eq σ w la hb₁ he₁ hb₂ he₂
+    rw [hp₂] at hx'
+    have hxM := List.mem_reverse.mp (playAt_mem hx')
+    exact hb2_fn i x hxM (fun h => by cases h) hik
+  · have hb_lt : b₁ < b₂ := by omega
+    have hn_le : n₁ + 1 ≤ n₂ := by
+      by_contra hcon
+      have hm := askedNext_monotone σ w la r (show n₂ ≤ n₁ by omega)
+      dsimp only at hm; omega
+    obtain ⟨g₁, tg₁, hl₁, hp₁⟩ := tLastAt_asked dep lookahead c knobs w la he₁
+    rw [hp₁] at hx'
+    have hxM := List.mem_reverse.mp (playAt_mem hx')
+    have hinv₁ := tLastAt_mono_inv dep lookahead c knobs hu0 hu1 w la r n₁
+    have hmono₁ := foldPlayStep_strictMono (gain := p.lqrGain) (hsp ▸ hu0) (hsp ▸ hu1) g₁ tg₁
+      ((w.speaker r).first b₁) ((w.speaker r).first (b₁ + 1) - (w.speaker r).first b₁)
+      (tLastAt dep lookahead c knobs w la r n₁, [])
+      (fun a ha => hb₁ ▸ hinv₁.1 a ha) (fun _ h => by cases h)
+    obtain ⟨a₁, ha₁, _, hx_le_a₁⟩ := hmono₁.2.2.1 (i, x) hxM (fun h => by cases h)
+    obtain ⟨a₂, ha₂, _, ha₁_le_a₂⟩ := hinv₂.2 (n₁ + 1) hn_le a₁ (hl₁.symm ▸ ha₁)
+    have ha₂_lt_y : a₂.2 < y := ha2_fn a₂ ha₂
+    linarith
 
 end StepBound
 
