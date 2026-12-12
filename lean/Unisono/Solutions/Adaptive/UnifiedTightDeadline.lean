@@ -869,7 +869,7 @@ def stepAskedGuard (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) (st
   let lvlX := if AlgScalar.lt x swF then lvlOld else lvlNew
   AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
     && AlgScalar.le (AlgScalar.abs (sSub latX lvlX)) (sMul p.knobs.lqrGateFrac p.syncErrGate)
-    && AlgScalar.le (sSub (AlgScalar.ofNat ref) x)
+    && AlgScalar.le (AlgScalar.abs (sSub (AlgScalar.ofNat ref) x))
       (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
     && AlgScalar.le swF (sAdd x swCoolF)
 

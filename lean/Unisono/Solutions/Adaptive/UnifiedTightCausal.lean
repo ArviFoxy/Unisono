@@ -2287,7 +2287,7 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
   simp only [Bool.and_eq_true] at hguard
   obtain ⟨hcand, ⟨⟨⟨⟨hlat0, hlatHi⟩, _hsnap⟩, hdepth⟩, _hsw⟩⟩ := hguard
   have hdepth' : (ref : ℝ) - x ≤ (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) * dep.rate :=
-    of_decide_eq_true hdepth
+    (le_abs_self ((ref : ℝ) - x)).trans (of_decide_eq_true hdepth)
   have hcap_ref_n : w.source.capture ref - w.source.capture n
       ≤ Real.exp maxClockLogRate * (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) := by
     by_cases hnr : n ≤ ref

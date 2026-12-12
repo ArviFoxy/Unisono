@@ -1344,7 +1344,8 @@ private theorem updatePeerSync_rtt_floor (dep : Deployment H R) (p : UnifiedSpac
   set rtt := sAdd fwd bwd
   set maxRtt := sMul (sQ 2 1) knobs.maxLat
   set bad : Bool := AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
-    || AlgScalar.lt t4 t1 || AlgScalar.lt now t4 || AlgScalar.lt knobs.syncWin (sSub now t1)
+    || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
+    || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
     || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt
   change (if bad = true then (ps, none) else _) = (ps1, est?) at hupd
   by_cases hbad : bad = true
@@ -1359,8 +1360,8 @@ private theorem updatePeerSync_rtt_floor (dep : Deployment H R) (p : UnifiedSpac
       exact not_lt.mp (fun hlt => hnb (decide_eq_true hlt))
     have hfresh_ok : tightRttFloor dep p knobs peer ≤ rtt := hrtt_ge hrep
     set freshW : HalfSyncWin ℝ :=
-      { hasObs := true, winStart := t1, minF := fwd, tMinF := t1, minB := bwd, tMinB := t4, minRtt := rtt }
-    set rot : Bool := !ps.cur.hasObs || AlgScalar.le (sAdd ps.cur.winStart (sMul (sQ 1 2) knobs.syncWin)) t1
+      { hasObs := true, winStart := now, minF := fwd, tMinF := t1, minB := bwd, tMinB := t4, minRtt := rtt }
+    set rot : Bool := !ps.cur.hasObs || AlgScalar.le (sAdd ps.cur.winStart (sMul (sQ 1 2) knobs.syncWin)) now
     have hstep_triple :
         let tr := if rot = true then (ps.prev1, ps.cur, freshW)
           else (ps.prev2, ps.prev1,

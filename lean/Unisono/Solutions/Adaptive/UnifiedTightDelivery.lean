@@ -1799,7 +1799,7 @@ theorem stepAskedGuard_target_eq_true (cfg : AlgConfig H R ℝ) (p : DerivedPara
     let target := if AlgScalar.lt tgtOld swF then tgtOld
       else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
     candPlayableK p.lookahead st.held target = true →
-    (ref : ℝ) - target ≤ (p.knobs.maxLat + p.knobs.lqrClampDur + cfg.capBufDur) * cfg.rate →
+    |(ref : ℝ) - target| ≤ (p.knobs.maxLat + p.knobs.lqrClampDur + cfg.capBufDur) * cfg.rate →
     (tgtOld < swF ∨ swF ≤ target) →
     swF ≤ target + (levelSwitchCooldown cfg p.knobs : ℝ) →
     stepAskedGuard cfg p h st r orig1 ref refRead k target = true := by

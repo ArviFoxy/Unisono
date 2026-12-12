@@ -2201,7 +2201,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
           (sMul (sSub x (AlgScalar.ofNat (b_c * cfg.capBlock))) (sDiv s1 cfg.rate))
         stH.capRef = some (b_c * cfg.capBlock, capReadExact dep p knobs b_c, tgtLat)
         ∧ syncIsFresh cfg knobs h stH now = true
-        ∧ ((b_c * cfg.capBlock : ℕ) : ℝ) - x
+        ∧ |((b_c * cfg.capBlock : ℕ) : ℝ) - x|
             ≤ (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) * dep.rate
         ∧ |(syncedOut - capTimeX) - e.lv r| ≤ knobs.lqrGateFrac * tp.syncErrGate
         ∧ ∀ eSync eDevR eDevS : ℝ,
@@ -2395,7 +2395,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
               (sMul (sSub x (AlgScalar.ofNat (b_c * cfg.capBlock))) (sDiv s1 cfg.rate))
             stH.capRef = some (b_c * cfg.capBlock, capReadExact dep p knobs b_c, tgtLat)
             ∧ syncIsFresh cfg knobs h stH now = true
-            ∧ ((b_c * cfg.capBlock : ℕ) : ℝ) - x
+            ∧ |((b_c * cfg.capBlock : ℕ) : ℝ) - x|
                 ≤ (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) * dep.rate
             ∧ |(syncedOut - capTimeX) - e'.lv r| ≤ knobs.lqrGateFrac * tp.syncErrGate
             ∧ ∀ eSync eDevR eDevS : ℝ,
@@ -2412,7 +2412,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
           ref' refRead' tgt' hcr'
       subst href_eq; subst hread_eq
       unfold stepAskedGuard at hgd'; simp only [Bool.and_eq_true] at hgd'
-      have hdepth : ((bc * cfg.capBlock : ℕ) : ℝ) - x'
+      have hdepth : |((bc * cfg.capBlock : ℕ) : ℝ) - x'|
           ≤ (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) * dep.rate :=
         of_decide_eq_true hgd'.2.1.2
       have hlqr_raw := of_decide_eq_true hgd'.2.1.1.2

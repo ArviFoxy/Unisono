@@ -1396,7 +1396,7 @@ theorem unifiedWorld_clockOffset_sub_abs_le (dep : Deployment H R) (p : UnifiedS
       have h2 := mul_le_mul_of_nonneg_left hdt_ge (Real.exp_pos (-maxClockLogRate)).le
       have hexp : Real.exp (-maxClockLogRate) * (Real.exp (-maxClockLogRate) * (rs b - rs a))
           = Real.exp (-2 * maxClockLogRate) * (rs b - rs a) := by
-        rw [← mul_assoc, ← Real.exp_add]; congr 1; ring
+        rw [← mul_assoc, ← Real.exp_add]; congr 2; ring
       linarith
     have hexp_symm : 1 - Real.exp (-2 * maxClockLogRate) ≤ Real.exp (2 * maxClockLogRate) - 1 := by
       have hpos : (0 : ℝ) < Real.exp (2 * maxClockLogRate) := Real.exp_pos _
@@ -2181,12 +2181,14 @@ theorem updatePeerSync_good (dep : Deployment H R) (p : UnifiedSpace H R)
   have hbwd_eq : bwd = t4 - t3 := rfl
   have hrtt_eq : rtt = fwd + bwd := rfl
   by_cases hbad : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
-      || AlgScalar.lt t4 t1 || AlgScalar.lt now t4 || AlgScalar.lt knobs.syncWin (sSub now t1)
+      || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
+      || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
       || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt) = true
   · simp only [hbad, ↓reduceIte]
     exact ⟨hp2, hp1, hc, fun _ h => by cases h⟩
   · have hbf : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
-        || AlgScalar.lt t4 t1 || AlgScalar.lt now t4 || AlgScalar.lt knobs.syncWin (sSub now t1)
+        || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
+        || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
         || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt) = false := Bool.eq_false_iff.mpr hbad
     simp only [hbf, Bool.false_eq_true, ↓reduceIte]
     simp only [Bool.or_eq_false_iff] at hbf
@@ -2195,9 +2197,11 @@ theorem updatePeerSync_good (dep : Deployment H R) (p : UnifiedSpace H R)
       have : AlgScalar.lt t4 t1 = true := decide_eq_true h; rw [this] at ht14'; cases ht14'
     have ht4now : t4 ≤ now := not_lt.mp fun h => by
       have : AlgScalar.lt now t4 = true := decide_eq_true h; rw [this] at ht4now'; cases ht4now'
-    have hnow_t1 : now - t1 ≤ knobs.syncWin := not_lt.mp fun h => by
-      have : AlgScalar.lt knobs.syncWin (sSub now t1) = true := decide_eq_true h
-      rw [this] at hnow_t1'; cases hnow_t1'
+    have hnow_t1 : now - t1 ≤ (1 / 4) * knobs.syncWin := by
+      have h1 : now - t1 ≤ ((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ) * knobs.syncWin := not_lt.mp fun h => by
+        have : AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1) = true := decide_eq_true h
+        rw [this] at hnow_t1'; cases hnow_t1'
+      norm_num at h1; linarith
     have hrtt0 : 0 ≤ rtt := not_lt.mp fun h => by
       have : AlgScalar.lt rtt (s0 : ℝ) = true := decide_eq_true h
       rw [this] at hrtt0'; cases hrtt0'
@@ -2205,9 +2209,9 @@ theorem updatePeerSync_good (dep : Deployment H R) (p : UnifiedSpace H R)
       have h1 : rtt ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * knobs.maxLat := not_lt.mp fun h => by
         have : AlgScalar.lt maxRtt rtt = true := decide_eq_true h
         rw [this] at hrttMax'; cases hrttMax'
-      norm_num at h1; exact h1
+      norm_num at h1; linarith
     set freshW : HalfSyncWin ℝ :=
-      { hasObs := true, winStart := t1, minF := fwd, tMinF := t1,
+      { hasObs := true, winStart := now, minF := fwd, tMinF := t1,
         minB := bwd, tMinB := t4, minRtt := rtt }
     have hfresh_good : GoodHalfWin dep p knobs peer freshW := fun _ =>
       ⟨hrtt_eq.symm.le, hrtt0, hrttMax,
@@ -2220,14 +2224,14 @@ theorem updatePeerSync_good (dep : Deployment H R) (p : UnifiedSpace H R)
     have hfb2 : now - freshW.tMinB ≤ (3 / 2) * knobs.syncWin := by
       change now - t4 ≤ _; linarith
     by_cases hrot : (!ps.cur.hasObs
-        || AlgScalar.le (sAdd ps.cur.winStart (sMul (sQ 1 2) knobs.syncWin)) t1) = true
+        || AlgScalar.le (sAdd ps.cur.winStart (sMul (sQ 1 2) knobs.syncWin)) now) = true
     · simp only [hrot, ↓reduceIte]
       refine ⟨hp1, hc, hfresh_good, fun e he => ?_⟩
       injection he with heq; subst heq
       exact ⟨goodEdgeEst_of_triple dep p knobs slopeCap hcap peer hnow ps.prev1 ps.cur freshW freshW
         hc hfresh_good hfresh_good rfl hff1 hff2 hfb1 hfb2, rfl⟩
     · have hrf : (!ps.cur.hasObs
-          || AlgScalar.le (sAdd ps.cur.winStart (sMul (sQ 1 2) knobs.syncWin)) t1) = false :=
+          || AlgScalar.le (sAdd ps.cur.winStart (sMul (sQ 1 2) knobs.syncWin)) now) = false :=
         Bool.eq_false_iff.mpr hrot
       simp only [hrf, Bool.false_eq_true, ↓reduceIte]
       rw [Bool.or_eq_false_iff] at hrf

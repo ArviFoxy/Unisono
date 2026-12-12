@@ -510,15 +510,16 @@ def updatePeerSync (kn : TightKnobs K) (slopeCap now t1 t2 t3 t4 : K)
   let rtt := sAdd fwd bwd
   let maxRtt := sMul (sQ 2 1) kn.maxLat
   if AlgScalar.lt replyLag s0 || AlgScalar.lt kn.maxReplyLag replyLag
-      || AlgScalar.lt t4 t1 || AlgScalar.lt now t4 || AlgScalar.lt kn.syncWin (sSub now t1)
+      || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
+      || AlgScalar.lt (sMul (sQ 1 4) kn.syncWin) (sSub now t1)
       || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt then
     (ps, none)
   else
     let halfDur := sMul (sQ 1 2) kn.syncWin
     let freshW : HalfSyncWin K :=
-      { hasObs := true, winStart := t1
+      { hasObs := true, winStart := now
         minF := fwd, tMinF := t1, minB := bwd, tMinB := t4, minRtt := rtt }
-    let rotate := !ps.cur.hasObs || AlgScalar.le (sAdd ps.cur.winStart halfDur) t1
+    let rotate := !ps.cur.hasObs || AlgScalar.le (sAdd ps.cur.winStart halfDur) now
     let (p2, p1, c1) :=
       if rotate then (ps.prev1, ps.cur, freshW)
       else
@@ -1382,7 +1383,7 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
               AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
                 && AlgScalar.le (AlgScalar.abs (sSub latX lvlX))
                   (sMul kn.lqrGateFrac p.syncErrGate)
-                && AlgScalar.le (sSub refF x)
+                && AlgScalar.le (AlgScalar.abs (sSub refF x))
                   (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
                 && AlgScalar.le swF (sAdd x swCoolF)
             let tgtOld := sAdd refF (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)

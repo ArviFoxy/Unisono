@@ -920,7 +920,7 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ) (slopeCap : ℝ)
   have hbad : Measurable fun x =>
       AlgScalar.lt (rep x) s0 || AlgScalar.lt kn.maxReplyLag (rep x)
         || AlgScalar.lt (t4 x) (t1 x) || AlgScalar.lt (now x) (t4 x)
-        || AlgScalar.lt kn.syncWin (sSub (now x) (t1 x))
+        || AlgScalar.lt (sMul (sQ 1 4) kn.syncWin) (sSub (now x) (t1 x))
         || AlgScalar.lt (rtt x) s0 || AlgScalar.lt (sMul (sQ 2 1) kn.maxLat) (rtt x) :=
     measurable_bool_or
       (measurable_bool_or
@@ -957,9 +957,9 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ) (slopeCap : ℝ)
     (comap_measurable halfSyncWinEmbed).snd.snd.snd.snd.snd.snd.comp hcur
   have hrot : Measurable fun x =>
       !((ps x).cur.hasObs)
-        || AlgScalar.le (sAdd (ps x).cur.winStart (sMul (sQ 1 2) kn.syncWin)) (t1 x) :=
+        || AlgScalar.le (sAdd (ps x).cur.winStart (sMul (sQ 1 2) kn.syncWin)) (now x) :=
     measurable_bool_or (measurable_bool_not hc_ho)
-      (measurable_sLe (hc_ws.add_const (sMul (sQ 1 2) kn.syncWin)) h1)
+      (measurable_sLe (hc_ws.add_const (sMul (sQ 1 2) kn.syncWin)) hn)
   have hnf1 : Measurable fun x =>
       (if AlgScalar.lt (fwd x) (ps x).cur.minF then (fwd x, t1 x)
         else ((ps x).cur.minF, (ps x).cur.tMinF)).1 :=
@@ -982,8 +982,8 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ) (slopeCap : ℝ)
       (measurable_cond' (measurable_sLt hbwd hc_mb) (hbwd.prodMk h4) (hc_mb.prodMk hc_tmb))
   let triFn : β → HalfSyncWin ℝ × HalfSyncWin ℝ × HalfSyncWin ℝ := fun x =>
     if (!((ps x).cur.hasObs)
-        || AlgScalar.le (sAdd (ps x).cur.winStart (sMul (sQ 1 2) kn.syncWin)) (t1 x)) then
-      ((ps x).prev1, (ps x).cur, HalfSyncWin.mk true (t1 x) (fwd x) (t1 x) (bwd x) (t4 x) (rtt x))
+        || AlgScalar.le (sAdd (ps x).cur.winStart (sMul (sQ 1 2) kn.syncWin)) (now x)) then
+      ((ps x).prev1, (ps x).cur, HalfSyncWin.mk true (now x) (fwd x) (t1 x) (bwd x) (t4 x) (rtt x))
     else
       ((ps x).prev2, (ps x).prev1, HalfSyncWin.mk (ps x).cur.hasObs (ps x).cur.winStart
         (if AlgScalar.lt (fwd x) (ps x).cur.minF then (fwd x, t1 x)
@@ -998,7 +998,7 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ) (slopeCap : ℝ)
   have htri : Measurable triFn :=
     measurable_cond' hrot
       (hprev1.prodMk
-        (hcur.prodMk (measurable_halfSyncWin_mk measurable_const h1 hfwd h1 hbwd h4 hrtt)))
+        (hcur.prodMk (measurable_halfSyncWin_mk measurable_const hn hfwd h1 hbwd h4 hrtt)))
       (hprev2.prodMk
         (hprev1.prodMk (measurable_halfSyncWin_mk hc_ho hc_ws hnf1 hnf2 hnb1 hnb2 (hc_mr.min hrtt))))
   let p2 : β → HalfSyncWin ℝ := fun x => (triFn x).1
@@ -1049,10 +1049,10 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ) (slopeCap : ℝ)
         (measurable_sLe hc1_tmb hn))
       (measurable_sLe (hn.sub hc1_tmb) measurable_const)
   let freshWFn : β → HalfSyncWin ℝ := fun x =>
-    { hasObs := true, winStart := t1 x
+    { hasObs := true, winStart := now x
       minF := fwd x, tMinF := t1 x, minB := bwd x, tMinB := t4 x, minRtt := rtt x }
   have hfreshW : Measurable freshWFn :=
-    measurable_halfSyncWin_mk measurable_const h1 hfwd h1 hbwd h4 hrtt
+    measurable_halfSyncWin_mk measurable_const hn hfwd h1 hbwd h4 hrtt
   let actFn : β → HalfSyncWin ℝ := fun x =>
     if useP12Fn x = true then p1 x else if c1FreshFn x = true then c1 x else freshWFn x
   let oldFn : β → HalfSyncWin ℝ := fun x =>
@@ -2446,7 +2446,7 @@ private def stepAskedPlayGuard (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   AlgScalar.le s0 latX && AlgScalar.le latX (sAdd p.knobs.maxLat p.knobs.lqrClampDur)
     && AlgScalar.le (AlgScalar.abs (sSub latX lvlX))
       (sMul p.knobs.lqrGateFrac p.syncErrGate)
-    && AlgScalar.le (sSub (AlgScalar.ofNat ref) x)
+    && AlgScalar.le (AlgScalar.abs (sSub (AlgScalar.ofNat ref) x))
       (sMul (sAdd (sAdd p.knobs.maxLat p.knobs.lqrClampDur) cfg.capBufDur) cfg.rate)
     && AlgScalar.le swF (sAdd x (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
 
@@ -2541,7 +2541,7 @@ private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : Deri
               (measurable_sLe hlatX (measurable_const (a := sAdd p.knobs.maxLat p.knobs.lqrClampDur))))
             (measurable_sLe (hlatX.sub hlvlX).abs
               (measurable_const (a := sMul p.knobs.lqrGateFrac p.syncErrGate))))
-          (measurable_sLe ((hrefF.comp measurable_fst).sub measurable_snd)
+          (measurable_sLe ((hrefF.comp measurable_fst).sub measurable_snd).abs
             (measurable_const (a := sMul (sAdd (sAdd p.knobs.maxLat p.knobs.lqrClampDur)
               cfg.capBufDur) cfg.rate))))
         (measurable_sLe hswFw

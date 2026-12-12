@@ -690,7 +690,7 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
         AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
           && AlgScalar.le (AlgScalar.abs (sSub latX lvlX))
             (sMul kn.lqrGateFrac p.syncErrGate)
-          && AlgScalar.le (sSub refF x)
+          && AlgScalar.le (AlgScalar.abs (sSub refF x))
             (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
           && AlgScalar.le swF (sAdd x swCoolF)
       let targetOf : ℕ → ℝ := fun k =>
