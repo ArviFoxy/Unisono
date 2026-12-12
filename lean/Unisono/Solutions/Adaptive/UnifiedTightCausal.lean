@@ -660,18 +660,20 @@ theorem safeOutReport_bounds (dep : Deployment H R) {knobs : TightKnobs ℝ} (hk
     let sp := outClampSpan cfg (2 * knobs.devWinHalf + 1) r
     now + dep.speakerLead r - 2 * sp - knobs.devClampTol ≤ safeOutReport cfg knobs r now rep
       ∧ safeOutReport cfg knobs r now rep
-        ≤ now + (physRateBoundK : ℝ) * dep.speakerLead r + knobs.devClampTol := by
+        ≤ now + ((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r + knobs.devClampTol := by
   intro cfg sp
   have hsp_nn : 0 ≤ sp := add_nonneg (dep.speakerLead_pos r).le
     (mul_nonneg (Nat.cast_nonneg _) (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le))
   have htol : 0 ≤ sp + knobs.devClampTol := add_nonneg hsp_nn hk.devClampTol_pos.le
-  have hbd := safeDevReport_bounds htol (sSub (sMul physRateBoundK (cfg.speakerLead r)) sp) now rep
-  have h1le : (1 : ℝ) ≤ (physRateBoundK : ℝ) := by rw [physRateBoundK_real]; norm_num
+  have hbd := safeDevReport_bounds htol
+    (sSub (sMul (sMul physRateBoundK physRateBoundK) (cfg.speakerLead r)) sp) now rep
+  have h1le : (1 : ℝ) ≤ (physRateBoundK : ℝ) * (physRateBoundK : ℝ) := by
+    rw [physRateBoundK_real]; norm_num
   have hlead_pos := dep.speakerLead_pos r
-  change now + ((physRateBoundK : ℝ) * dep.speakerLead r - sp) - (sp + knobs.devClampTol)
+  change now + (((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r - sp) - (sp + knobs.devClampTol)
       ≤ safeOutReport cfg knobs r now rep
     ∧ safeOutReport cfg knobs r now rep
-      ≤ now + ((physRateBoundK : ℝ) * dep.speakerLead r - sp) + (sp + knobs.devClampTol) at hbd
+      ≤ now + (((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r - sp) + (sp + knobs.devClampTol) at hbd
   exact ⟨by nlinarith, by linarith⟩
 
 theorem gateOutbound_mem' [DecidableEq H] {p : DerivedParams ℝ} {capBlock : ℕ} {now : ℝ}

@@ -2611,9 +2611,11 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
       safeOutReport cfg p.knobs q.2.2.1 q.2.1 q.2.2.2.2 := by
     have hsp : Measurable fun q : Q => outClampSpan cfg (2 * p.knobs.devWinHalf + 1) q.2.2.1 :=
       (Measurable.of_discrete (f := fun r => outClampSpan cfg (2 * p.knobs.devWinHalf + 1) r)).comp hr
-    have hhi : Measurable fun q : Q => sMul (physRateBoundK : ℝ) (cfg.speakerLead q.2.2.1) :=
+    have hhi : Measurable fun q : Q =>
+        sMul (sMul (physRateBoundK : ℝ) (physRateBoundK : ℝ)) (cfg.speakerLead q.2.2.1) :=
       measurable_const.mul hlead
-    have hanc : Measurable fun q : Q => q.2.1 + (sMul (physRateBoundK : ℝ) (cfg.speakerLead q.2.2.1)
+    have hanc : Measurable fun q : Q =>
+        q.2.1 + (sMul (sMul (physRateBoundK : ℝ) (physRateBoundK : ℝ)) (cfg.speakerLead q.2.2.1)
         - outClampSpan cfg (2 * p.knobs.devWinHalf + 1) q.2.2.1) := hnow.add (hhi.sub hsp)
     have htol : Measurable fun q : Q => outClampSpan cfg (2 * p.knobs.devWinHalf + 1) q.2.2.1
         + p.knobs.devClampTol := hsp.add measurable_const

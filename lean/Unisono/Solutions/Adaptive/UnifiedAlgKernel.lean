@@ -643,10 +643,10 @@ def outClampSpan (cfg : AlgConfig H R K) (devWin : Nat) (r : Fin R) : K :=
   sAdd (cfg.speakerLead r) (sMul (AlgScalar.ofNat devWin) (cfg.outBlockDur r))
 
 /-- Playback-side hardware timestamp outlier clamp
-(`[now + exp κ * lead - 2 * outClampSpan - tol, now + exp κ * lead + tol]`). -/
+(`[now + physRateBoundK² * lead - 2 * outClampSpan - tol, now + physRateBoundK² * lead + tol]`). -/
 def safeOutReport (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) (now reported : K) : K :=
   let sp := outClampSpan cfg (2 * kn.devWinHalf + 1) r
-  let hiLead := sMul physRateBoundK (cfg.speakerLead r)
+  let hiLead := sMul (sMul physRateBoundK physRateBoundK) (cfg.speakerLead r)
   safeDevReport (sAdd sp kn.devClampTol) (sSub hiLead sp) now reported
 
 /-- Update bounded device residual ring and return the median origin estimate. -/

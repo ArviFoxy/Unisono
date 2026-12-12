@@ -259,7 +259,7 @@ structure TightSyncInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
             - knobs.devClampTol
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r ≤ e.2
           ∧ e.2 ≤ ((unifiedWorld dep p).clock h).read (((unifiedWorld dep p).speaker r).asked e.1)
-            + (physRateBoundK : ℝ) * dep.speakerLead r + knobs.devClampTol
+            + ((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r + knobs.devClampTol
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r)
 
 private theorem edges_refTime_le_of_due (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
@@ -296,7 +296,7 @@ private theorem outRing_good_congr (dep : Deployment H R) (p : UnifiedSpace H R)
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r ≤ e.2
           ∧ e.2 ≤ ((unifiedWorld dep p).clock (dep.host r)).read
               (((unifiedWorld dep p).speaker r).asked e.1)
-            + (physRateBoundK : ℝ) * dep.speakerLead r + knobs.devClampTol
+            + ((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r + knobs.devClampTol
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r)) :
     cnt1 = ax1 ∧ ring1.length ≤ tp.devWin
       ∧ (∀ (i : ℕ) (hi : i < ring1.length), ring1[i].1 + ring1.length = ax1 + i)
@@ -308,7 +308,7 @@ private theorem outRing_good_congr (dep : Deployment H R) (p : UnifiedSpace H R)
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r ≤ e.2
           ∧ e.2 ≤ ((unifiedWorld dep p).clock (dep.host r)).read
               (((unifiedWorld dep p).speaker r).asked e.1)
-            + (physRateBoundK : ℝ) * dep.speakerLead r + knobs.devClampTol
+            + ((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r + knobs.devClampTol
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r) := by
   subst hcnt; subst hring; subst hax; exact h0
 
@@ -705,7 +705,7 @@ private theorem tightSyncInv_step_asked (dep : Deployment H R) (lookahead : ℕ+
                   - (b : ℝ) * cfg.outBlockDur r'
                   ≤ safeRep - (b : ℝ) * cfg.outBlockDur r'
                 ∧ safeRep - (b : ℝ) * cfg.outBlockDur r'
-                  ≤ now + (physRateBoundK : ℝ) * dep.speakerLead r' + knobs.devClampTol
+                  ≤ now + ((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r' + knobs.devClampTol
                   - (b : ℝ) * cfg.outBlockDur r'
               rw [hsr]; constructor <;> linarith
         · simp only [Function.update_of_ne hrr]
@@ -891,7 +891,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                 - 2 * outClampSpan cfg (2 * knobs.devWinHalf + 1) r' - knobs.devClampTol
                 - (e.1 : ℝ) * cfg.outBlockDur r' ≤ e.2
               ∧ e.2 ≤ (w.clock h').read ((w.speaker r').asked e.1)
-                + (physRateBoundK : ℝ) * dep.speakerLead r'
+                + ((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r'
                 + knobs.devClampTol - (e.1 : ℝ) * cfg.outBlockDur r') := fun r' => by
         dsimp only
         have hcnt_eq : assocGet (tightHostStateAt dep lookahead c knobs w la (dep.host r')
@@ -1664,7 +1664,7 @@ variable [DecidableEq H]
 `dep` and `knobs`). -/
 def tightOutDevErrCap (dep : Deployment H R) (r : Fin R) (knobs : TightKnobs ℝ) : ℝ :=
   max (tightLocalDevSlip dep r knobs)
-    ((physRateBoundK : ℝ) * dep.speakerLead r
+    (((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r
       + ((2 * knobs.devWinHalf + 1 : ℕ) : ℝ)
         * (AlgConfig.ofDeployment dep).outBlockDur r + knobs.devClampTol)
 
@@ -1743,7 +1743,7 @@ theorem unifiedTightSolution_outEst_err_det (dep : Deployment H R) (lookahead : 
         - 2 * outClampSpan cfg (2 * knobs.devWinHalf + 1) r - knobs.devClampTol
         - (b' : ℝ) * cfg.outBlockDur r ≤ rval
       ∧ rval ≤ (w.clock h).read ((w.speaker r).asked b')
-        + (physRateBoundK : ℝ) * dep.speakerLead r + knobs.devClampTol
+        + ((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r + knobs.devClampTol
         - (b' : ℝ) * cfg.outBlockDur r := by
     rcases pushBounded_mem tp.devWin (b, resid) (assocGet stH.outRing r []) hbr_mem with hold | hnew
     · exact hmem0 (b', rval) hold
@@ -1874,7 +1874,7 @@ theorem unifiedTightSolution_outEst_err_det (dep : Deployment H R) (lookahead : 
     have hrh_lt : (w.clock h).read ((w.speaker r).asked b')
         < (w.clock h).read ((w.speaker r).out k) :=
       (w.clock h).strictMono hask_lt
-    have hmax : (physRateBoundK : ℝ) * dep.speakerLead r
+    have hmax : ((physRateBoundK : ℝ) * (physRateBoundK : ℝ)) * dep.speakerLead r
         + ((2 * knobs.devWinHalf + 1 : ℕ) : ℝ) * cfg.outBlockDur r
         + knobs.devClampTol ≤ tightOutDevErrCap dep r knobs := le_max_right _ _
     rw [houtEst_eq]
