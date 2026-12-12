@@ -1666,7 +1666,7 @@ theorem tightParams_syncSlopeCap_nonneg (dep : Deployment H R) (lookahead : ℕ+
   unfold tightParamsOfDeployment deriveParams at hgate hf hp ⊢; dsimp only at hgate hf hp ⊢
   refine le_min (by rw [maxRelSkewK_real]; norm_num) ?_
   refine div_nonneg hgate ?_
-  have hq4 : ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4 := by norm_num
+  have hq8 : ((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 8 := by norm_num
   have hq32 : ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) = 3 / 2 := by norm_num
   have hq2 : ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2 := by norm_num
   have hml := foldl_sMax_nonneg (fun r : Fin R => (AlgConfig.ofDeployment dep).speakerLead r)
@@ -1678,10 +1678,10 @@ theorem tightParams_syncSlopeCap_nonneg (dep : Deployment H R) (lookahead : ℕ+
     change ((5 : ℤ) : ℝ) / ((10000 : ℕ) : ℝ) = 5 / 10000; norm_num
   have hwin := hk.syncWin_pos.le
   have hexp := (Real.exp_pos (2 * maxClockLogRate)).le
-  change 0 ≤ (((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))
+  change 0 ≤ (((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))
     * ((((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin + ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * _)
       + Real.exp (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * (maxClockLogRateK : ℝ)) * ((_ + _) + (_ + _)))
-  rw [hq4, hq32, hq2, hmk]
+  rw [hq8, hq32, hq2, hmk]
   exact mul_nonneg (by norm_num)
     (add_nonneg (add_nonneg (mul_nonneg (by norm_num) hwin) (mul_nonneg (by norm_num) hf))
       (mul_nonneg hexp (add_nonneg (add_nonneg hml hmo) (add_nonneg hf hp))))
@@ -1698,7 +1698,7 @@ omit [DecidableEq H] in
 /-- **Deterministic sync-slope cap lever-arm identity (`tightParams_syncSlopeCap_mul_totalArm_le`):**
 for EVERY deployment `dep`, ALL 6 weights `c : Weights`, EVERY `knobs`, and EVERY speaker `r`,
 the total slope-cap contribution across `GoodEdgeEst`, `syncInfoFor`, and `e_slope` is bounded
-deterministically by `tp.syncErrGate / 4`! -/
+deterministically by `tp.syncErrGate / 8`! -/
 theorem tightParams_syncSlopeCap_mul_totalArm_le (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (r : Fin R) :
     let tp := tightParamsOfDeployment dep lookahead c knobs
@@ -1707,7 +1707,7 @@ theorem tightParams_syncSlopeCap_mul_totalArm_le (dep : Deployment H R) (lookahe
           + Real.exp (2 * maxClockLogRate)
               * (dep.speakerLead r + (AlgConfig.ofDeployment dep).outBlockDur r
                   + tp.fenceAge + tp.pongRttCap))
-      ≤ tp.syncErrGate / 4 := by
+      ≤ tp.syncErrGate / 8 := by
   intro tp
   have hgate := tightParams_syncErrGate_nonneg dep lookahead c hk
   have hf := tightParams_fenceAge_pos dep lookahead c hk
@@ -1736,21 +1736,21 @@ theorem tightParams_syncSlopeCap_mul_totalArm_le (dep : Deployment H R) (lookahe
     have h2 : 0 ≤ Real.exp (2 * maxClockLogRate) * ((maxLead + maxOut) + (tp.fenceAge + tp.pongRttCap)) :=
       mul_nonneg hexp.le (add_nonneg (add_nonneg hml hmo) (add_nonneg hf.le hp.le))
     dsimp only [armAll]; linarith
-  have hcap_le : tp.syncSlopeCap ≤ tp.syncErrGate / (4 * armAll) := by
-    have hq4 : ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4 := by norm_num
+  have hcap_le : tp.syncSlopeCap ≤ tp.syncErrGate / (8 * armAll) := by
+    have hq8 : ((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 8 := by norm_num
     have hq32 : ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) = 3 / 2 := by norm_num
     have hq2 : ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2 := by norm_num
     have hmk : (maxClockLogRateK : ℝ) = maxClockLogRate := by
       unfold maxClockLogRateK maxClockLogRate
       change ((5 : ℤ) : ℝ) / ((10000 : ℕ) : ℝ) = 5 / 10000; norm_num
-    have heq : tp.syncSlopeCap = min (maxRelSkewK : ℝ) (tp.syncErrGate / (4 * armAll)) := by
+    have heq : tp.syncSlopeCap = min (maxRelSkewK : ℝ) (tp.syncErrGate / (8 * armAll)) := by
       unfold tp tightParamsOfDeployment deriveParams
       dsimp only
-      change min (maxRelSkewK : ℝ) (_ / ((((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))
+      change min (maxRelSkewK : ℝ) (_ / ((((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))
         * ((((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin + ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * _)
           + Real.exp (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * (maxClockLogRateK : ℝ))
               * ((maxLead + maxOut) + (_ + _))))) = _
-      rw [hq4, hq32, hq2, hmk]; rfl
+      rw [hq8, hq32, hq2, hmk]; rfl
     rw [heq]; exact min_le_right _ _
   have harm_le : (3 / 2) * knobs.syncWin + 2 * tp.fenceAge
       + Real.exp (2 * maxClockLogRate)
@@ -1762,9 +1762,93 @@ theorem tightParams_syncSlopeCap_mul_totalArm_le (dep : Deployment H R) (lookahe
   have hcap_nn := tightParams_syncSlopeCap_nonneg dep lookahead c hk
   calc tp.syncSlopeCap * _
       ≤ tp.syncSlopeCap * armAll := mul_le_mul_of_nonneg_left harm_le hcap_nn
-    _ ≤ (tp.syncErrGate / (4 * armAll)) * armAll :=
+    _ ≤ (tp.syncErrGate / (8 * armAll)) * armAll :=
         mul_le_mul_of_nonneg_right hcap_le harm_pos.le
-    _ = tp.syncErrGate / 4 := by field_simp [harm_pos.ne']
+    _ = tp.syncErrGate / 8 := by field_simp [harm_pos.ne']
+
+theorem baseRtt_symm_sc (θ : HyperPaths H R) (i j : H) :
+    PathSample.baseRtt θ i j = PathSample.baseRtt θ j i := by
+  unfold PathSample.baseRtt
+  by_cases h : i = j
+  · subst h; simp
+  · have hji : j ≠ i := Ne.symm h
+    rw [dite_eq_right h, dite_eq_right hji]; dsimp only
+    have hz : GenerativeWorld.pairOf i j h = GenerativeWorld.pairOf j i hji :=
+      Subtype.ext Sym2.eq_swap
+    rw [hz]; simp only [PathSample.xiPairNet, max_comm]
+
+theorem baseSplit_add_symm_sc (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) :
+    PathSample.baseSplit θ ω i j + PathSample.baseSplit θ ω j i = 1 :=
+  PathSample.baseSplit_symm_add θ ω i j
+
+theorem baseRtt_pos_sc (θ : HyperPaths H R) (i j : H) : 0 < PathSample.baseRtt θ i j := by
+  unfold PathSample.baseRtt
+  by_cases h : i = j
+  · rw [dite_eq_left h]; norm_num
+  · rw [dite_eq_right h]; exact PathSample.logNorm_pos _ _ _
+
+theorem s_add_baseSplit_mul_baseRtt_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+    (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
+    s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+      ≤ PathSample.reaches θ ω dep i j s q := by
+  have hrxj := PathSample.rxJitter_nonneg θ ω j (PathSample.arrivesAtRx θ ω dep i j s q)
+  set lv := s + GenerativeWorld.backlog (PathSample.hostPaused θ ω i) s
+  set rel := lv + GenerativeWorld.backlog (PathSample.linkPaused θ ω i j) lv
+  set hol := rel + GenerativeWorld.backlog (PathSample.macHolPaused θ ω i j) rel
+  set tx := hol + PathSample.beaconWait θ ω i j hol
+  set ct := lv + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
+  set sb := GenerativeWorld.backlog (PathSample.mediumStorm θ ω i) lv
+  set chb := GenerativeWorld.backlog (PathSample.channelStorm θ ω) ct
+  have h1 : 0 ≤ GenerativeWorld.backlog (PathSample.hostPaused θ ω i) s :=
+    StreamingWorld.backlog_nonneg _ _
+  have h2 : 0 ≤ GenerativeWorld.backlog (PathSample.linkPaused θ ω i j) lv :=
+    StreamingWorld.backlog_nonneg _ _
+  have hhol : 0 ≤ GenerativeWorld.backlog (PathSample.macHolPaused θ ω i j) rel :=
+    StreamingWorld.backlog_nonneg _ _
+  have hbc : 0 ≤ PathSample.beaconWait θ ω i j hol := PathSample.beaconWait_nonneg θ ω i j hol
+  have h3 : 0 ≤ PathSample.stormCouplingAt θ i lv * sb :=
+    mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (StreamingWorld.backlog_nonneg _ _)
+  have h4 : 0 ≤ PathSample.channelCouplingAt θ i j rel ct * chb :=
+    mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (StreamingWorld.backlog_nonneg _ _)
+  have h5 : 0 ≤ PathSample.txJitter θ ω i lv := PathSample.txJitter_nonneg θ ω i lv
+  have h7 : 0 ≤ PathSample.dynBaseDelay θ ω i j rel ct :=
+    PathSample.dynBaseDelay_nonneg θ ω i j rel ct
+  have hmac : 0 ≤ PathSample.macRetryDelay θ ω i j rel ct sb chb q :=
+    PathSample.macRetryDelay_nonneg θ ω i j rel ct sb chb q
+  have hsc1 : 0 ≤ if 0 < sb then PathSample.stormJitterFactorAt θ i lv else 0 := by
+    split_ifs
+    · exact mul_nonneg (PathSample.logNorm_pos _ _ _).le (Real.exp_pos _).le
+    · exact le_rfl
+  have hsc2 : 0 ≤ if 0 < chb then PathSample.channelJitterFactorAt θ i j rel ct else 0 := by
+    split_ifs
+    · exact mul_nonneg (PathSample.logNorm_pos _ _ _).le (Real.exp_pos _).le
+    · exact le_rfl
+  have h8 : 0 ≤ (1 + (if 0 < sb then PathSample.stormJitterFactorAt θ i lv else 0)
+      + (if 0 < chb then PathSample.channelJitterFactorAt θ i j rel ct else 0))
+      * PathSample.ownJitter θ ω i j rel :=
+    mul_nonneg (by linarith) (PathSample.ownJitter_nonneg θ ω i j rel)
+  have h9 : 0 ≤ PathSample.pktJitter θ ω i j rel q := PathSample.pktJitter_nonneg θ ω i j rel q
+  have htxN : 0 ≤ PathSample.txNicBase θ ω i := by
+    unfold PathSample.txNicBase PathSample.hostNicScale
+    exact mul_nonneg (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le) (sigmoid_pos _).le
+  have hrxN : 0 ≤ PathSample.rxNicBase θ ω j := by
+    unfold PathSample.rxNicBase PathSample.hostNicScale
+    exact mul_nonneg (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le)
+      (sigmoid_pos _).le
+  have harr : PathSample.arrivesAtRx θ ω dep i j s q
+      = tx + PathSample.txNicBase θ ω i + PathSample.stormCouplingAt θ i lv * sb
+          + PathSample.channelCouplingAt θ i j rel ct * chb + PathSample.txJitter θ ω i lv
+          + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+          + PathSample.dynBaseDelay θ ω i j rel ct
+          + PathSample.macRetryDelay θ ω i j rel ct sb chb q
+          + (1 + (if 0 < sb then PathSample.stormJitterFactorAt θ i lv else 0)
+              + (if 0 < chb then PathSample.channelJitterFactorAt θ i j rel ct else 0))
+              * PathSample.ownJitter θ ω i j rel
+          + PathSample.pktJitter θ ω i j rel q := rfl
+  have hreach : PathSample.reaches θ ω dep i j s q
+      = PathSample.arrivesAtRx θ ω dep i j s q + PathSample.rxNicBase θ ω j
+          + PathSample.rxJitter θ ω j (PathSample.arrivesAtRx θ ω dep i j s q) := rfl
+  linarith
 
 /-- Causal validity of a single `HalfSyncWin` accumulated on `dep.sender` for remote host `peer`. -/
 def GoodHalfWin (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnobs ℝ)
@@ -1772,51 +1856,91 @@ def GoodHalfWin (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnob
   hw.hasObs = true →
     hw.minF + hw.minB ≤ hw.minRtt
     ∧ 0 ≤ hw.minRtt ∧ hw.minRtt ≤ 2 * knobs.maxLat
-    ∧ (∃ s₁ a₂ : Time, s₁ < a₂
+    ∧ (∃ s₁ a₂ : Time,
+        s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
+            * PathSample.baseRtt (extractHyper p.1) dep.sender peer ≤ a₂
         ∧ ((unifiedWorld dep p).clock dep.sender).read s₁ = hw.tMinF
         ∧ ((unifiedWorld dep p).clock peer).read a₂
             - ((unifiedWorld dep p).clock dep.sender).read s₁ = hw.minF)
-    ∧ (∃ s₃ a₄ : Time, s₃ < a₄
+    ∧ (∃ s₃ a₄ : Time,
+        s₃ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender
+            * PathSample.baseRtt (extractHyper p.1) peer dep.sender ≤ a₄
         ∧ ((unifiedWorld dep p).clock dep.sender).read a₄ = hw.tMinB
         ∧ ((unifiedWorld dep p).clock dep.sender).read a₄
             - ((unifiedWorld dep p).clock peer).read s₃ = hw.minB)
 
-/-- **Deterministic offset-error bound on any `GoodHalfWin` (`goodHalfWin_off_err_le`):**
-using ONLY positivity of forward and backward physical travel times (`s₁ < a₂`, `s₃ < a₄`),
-`|(minF - minB)/2 - (Δ(s₁) + Δ(a₄))/2| ≤ minRtt / 2 + (1/2) * hostPairClockRate * |tMinF - tMinB|`.
--/
+/-- **Deterministic base-split-aware offset-error bound on any `GoodHalfWin`
+(`goodHalfWin_off_err_le`):** separates the irreducible static propagation asymmetry
+`|(baseSplit - 1/2) * baseRtt|` from the excess RTT `max 0 (minRtt - exp(-κ) * baseRtt) / 2`! -/
 theorem goodHalfWin_off_err_le (dep : Deployment H R) (p : UnifiedSpace H R)
     (knobs : TightKnobs ℝ) (peer : H) {hw : HalfSyncWin ℝ}
     (hg : GoodHalfWin dep p knobs peer hw) (hobs : hw.hasObs = true) :
     let rs := ((unifiedWorld dep p).clock dep.sender).read
     let rh := ((unifiedWorld dep p).clock peer).read
+    let sp := PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
+    let bRtt := PathSample.baseRtt (extractHyper p.1) dep.sender peer
     ∃ s₁ a₄ : Time,
       rs s₁ = hw.tMinF ∧ rs a₄ = hw.tMinB
       ∧ |(hw.minF - hw.minB) / 2 - ((rh s₁ - rs s₁) + (rh a₄ - rs a₄)) / 2|
-          ≤ hw.minRtt / 2 + (1 / 2) * hostPairClockRate dep p peer * |hw.tMinF - hw.tMinB| := by
-  intro rs rh
+          ≤ |(sp - 1 / 2) * bRtt|
+            + max 0 (hw.minRtt - Real.exp (-maxClockLogRate) * bRtt) / 2
+            + (1 / 2) * hostPairClockRate dep p peer * |hw.tMinF - hw.tMinB| := by
+  intro rs rh sp bRtt
   obtain ⟨hsum, _, _, ⟨s₁, a₂, h12, ht1, hminF⟩, ⟨s₃, a₄, h34, ht4, hminB⟩⟩ := hg hobs
   refine ⟨s₁, a₄, ht1, ht4, ?_⟩
   set DF := rh a₂ - rh s₁
   set DB := rh a₄ - rh s₃
-  have hDF : 0 < DF := sub_pos.mpr (((unifiedWorld dep p).clock peer).strictMono h12)
-  have hDB : 0 < DB := sub_pos.mpr (((unifiedWorld dep p).clock peer).strictMono h34)
+  have hb_pos : 0 < bRtt := baseRtt_pos_sc (extractHyper p.1) dep.sender peer
+  have hsp_pos : 0 < sp := PathSample.baseSplit_pos _ _ dep.sender peer
+  have hsp_lt1 : sp < 1 := PathSample.baseSplit_lt_one _ _ dep.sender peer
+  have hsp_sym : PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender = 1 - sp := by
+    have h := baseSplit_add_symm_sc (extractHyper p.1) (extractDyn p.2) dep.sender peer
+    linarith
+  have hbr_sym : PathSample.baseRtt (extractHyper p.1) peer dep.sender = bRtt :=
+    baseRtt_symm_sc (extractHyper p.1) peer dep.sender
+  have hs12 : s₁ ≤ a₂ := by nlinarith
+  have hs34 : s₃ ≤ a₄ := by rw [hsp_sym, hbr_sym] at h34; nlinarith
+  have hDF_ge : Real.exp (-maxClockLogRate) * (sp * bRtt) ≤ DF := by
+    have hlo := (unifiedWorld_clock_sub_bounds dep p peer hs12).1
+    have hm : Real.exp (-maxClockLogRate) * (sp * bRtt) ≤ Real.exp (-maxClockLogRate) * (a₂ - s₁) :=
+      mul_le_mul_of_nonneg_left (by linarith) (Real.exp_pos _).le
+    exact hm.trans hlo
+  have hDB_ge : Real.exp (-maxClockLogRate) * ((1 - sp) * bRtt) ≤ DB := by
+    have hlo := (unifiedWorld_clock_sub_bounds dep p peer hs34).1
+    rw [hsp_sym, hbr_sym] at h34
+    have hm : Real.exp (-maxClockLogRate) * ((1 - sp) * bRtt) ≤ Real.exp (-maxClockLogRate) * (a₄ - s₃) :=
+      mul_le_mul_of_nonneg_left (by linarith) (Real.exp_pos _).le
+    exact hm.trans hlo
+  set eM : ℝ := Real.exp (-maxClockLogRate)
+  set dF : ℝ := DF - eM * (sp * bRtt)
+  set dB : ℝ := DB - eM * ((1 - sp) * bRtt)
+  have hdF : 0 ≤ dF := sub_nonneg.mpr hDF_ge
+  have hdB : 0 ≤ dB := sub_nonneg.mpr hDB_ge
   have hF_eq : hw.minF = (rh s₁ - rs s₁) + DF := by dsimp only [DF]; linarith
   have hB_eq : hw.minB = -(rh a₄ - rs a₄) + DB := by dsimp only [DB]; linarith
   have hdiff_eq : (hw.minF - hw.minB) / 2 - ((rh s₁ - rs s₁) + (rh a₄ - rs a₄)) / 2
-      = (DF - DB) / 2 := by linarith
-  have hsum_eq : DF + DB = hw.minF + hw.minB - ((rh s₁ - rs s₁) - (rh a₄ - rs a₄)) := by linarith
+      = eM * ((sp - 1 / 2) * bRtt) + (dF - dB) / 2 := by dsimp only [dF, dB]; linarith
+  have hsum_eq : dF + dB = hw.minF + hw.minB - eM * bRtt - ((rh s₁ - rs s₁) - (rh a₄ - rs a₄)) := by
+    dsimp only [dF, dB]; linarith
   have hskew := unifiedWorld_clockOffset_sub_abs_le_pair dep p peer a₄ s₁
   have hskew' : |(rh s₁ - rs s₁) - (rh a₄ - rs a₄)|
       ≤ hostPairClockRate dep p peer * |hw.tMinF - hw.tMinB| := by
     simpa [rs, rh, ht1, ht4] using hskew
-  have hDFB : |DF - DB| ≤ DF + DB := by
-    rw [abs_le]; constructor <;> linarith
-  rw [hdiff_eq, abs_div, abs_of_pos (by norm_num : (0 : ℝ) < 2)]
-  have h1 : DF + DB ≤ hw.minRtt + |(rh s₁ - rs s₁) - (rh a₄ - rs a₄)| := by
+  have heM_le1 : eM ≤ 1 := Real.exp_le_one_iff.mpr (by unfold maxClockLogRate; norm_num)
+  have heM_pos : 0 < eM := Real.exp_pos _
+  have htri : |eM * ((sp - 1 / 2) * bRtt) + (dF - dB) / 2|
+      ≤ eM * |(sp - 1 / 2) * bRtt| + |dF - dB| / 2 := by
+    have h1 := abs_add_le (eM * ((sp - 1 / 2) * bRtt)) ((dF - dB) / 2)
+    rw [abs_mul, abs_of_pos heM_pos, abs_div, abs_of_pos (by norm_num : (0 : ℝ) < 2)] at h1
+    exact h1
+  have hdFB : |dF - dB| ≤ dF + dB := by rw [abs_le]; constructor <;> linarith
+  have h1 : dF + dB ≤ max 0 (hw.minRtt - eM * bRtt) + |(rh s₁ - rs s₁) - (rh a₄ - rs a₄)| := by
     have hlo := (abs_le.mp (le_refl |(rh s₁ - rs s₁) - (rh a₄ - rs a₄)|)).1
+    have hmax : hw.minRtt - eM * bRtt ≤ max 0 (hw.minRtt - eM * bRtt) := le_max_right _ _
     linarith
-  linarith
+  have hasym : eM * |(sp - 1 / 2) * bRtt| ≤ |(sp - 1 / 2) * bRtt| :=
+    mul_le_of_le_one_left (abs_nonneg _) heM_le1
+  rw [hdiff_eq]; linarith
 
 /-- Causal validity of an `AlgEdgeEst` stored at `dep.sender` for remote host `peer`. -/
 def GoodEdgeEst (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnobs ℝ)
@@ -1827,7 +1951,11 @@ def GoodEdgeEst (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnob
       ((unifiedWorld dep p).clock dep.sender).read t_e = e.refTime
       ∧ |(((unifiedWorld dep p).clock peer).read t_e
             - ((unifiedWorld dep p).clock dep.sender).read t_e) - e.off|
-          ≤ e.minRtt / 2 + (9 / 4) * hostPairClockRate dep p peer * knobs.syncWin
+          ≤ |(PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer - 1 / 2)
+              * PathSample.baseRtt (extractHyper p.1) dep.sender peer|
+            + max 0 (e.minRtt - Real.exp (-maxClockLogRate)
+                * PathSample.baseRtt (extractHyper p.1) dep.sender peer) / 2
+            + (9 / 4) * hostPairClockRate dep p peer * knobs.syncWin
             + (3 / 2) * slopeCap * knobs.syncWin
 
 /-- Causal validity of an `AlgSyncInfo` (in flight or stored at remote host `peer ≠ dep.sender`). -/
@@ -1841,7 +1969,10 @@ def GoodSyncInfo (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs 
         ∧ ∃ rtt : ℝ, 0 ≤ rtt ∧ rtt ≤ 2 * tp.syncErrGate
           ∧ |(((unifiedWorld dep p).clock peer).read t_i
                 - ((unifiedWorld dep p).clock dep.sender).read t_i) - info.off|
-              ≤ rtt / 2
+              ≤ |(PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer - 1 / 2)
+                  * PathSample.baseRtt (extractHyper p.1) dep.sender peer|
+                + max 0 (rtt - Real.exp (-maxClockLogRate)
+                    * PathSample.baseRtt (extractHyper p.1) dep.sender peer) / 2
                 + hostPairClockRate dep p peer * ((9 / 4) * knobs.syncWin + tp.fenceAge)
                 + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)
 
@@ -1918,7 +2049,11 @@ private theorem goodEdgeEst_of_active (dep : Deployment H R) (p : UnifiedSpace H
             - ((act.minF - act.minB) / 2 - ((rh s1' - rs s1') + (rh a4' - rs a4')) / 2)|
           + |sl * (now - (act.tMinF + act.tMinB) / 2)| := abs_sub _ _
       _ ≤ _ := add_le_add_left (abs_sub _ _) _
-  have hrtt_le : act.minRtt ≤ max knobs.rttFloor act.minRtt := le_max_right _ _
+  have hrtt_le : max 0 (act.minRtt - Real.exp (-maxClockLogRate)
+        * PathSample.baseRtt (extractHyper p.1) dep.sender peer)
+      ≤ max 0 (max knobs.rttFloor act.minRtt - Real.exp (-maxClockLogRate)
+        * PathSample.baseRtt (extractHyper p.1) dep.sender peer) :=
+    max_le_max_left 0 (sub_le_sub_right (le_max_right _ _) _)
   nlinarith
 
 private theorem goodEdgeEst_of_triple (dep : Deployment H R) (p : UnifiedSpace H R)
@@ -2017,7 +2152,10 @@ causally valid 4-timestamp pong exchange `(s₁ < a₂, s₃ < a₄, a₄ ≤ t_
 theorem updatePeerSync_good (dep : Deployment H R) (p : UnifiedSpace H R)
     {knobs : TightKnobs ℝ} (slopeCap : ℝ) (hcap : 0 ≤ slopeCap) (peer : H)
     {now t1 t2 t3 t4 : ℝ} {s₁ a₂ s₃ a₄ tNow : Time}
-    (h12 : s₁ < a₂) (h34 : s₃ < a₄)
+    (h12 : s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
+        * PathSample.baseRtt (extractHyper p.1) dep.sender peer ≤ a₂)
+    (h34 : s₃ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender
+        * PathSample.baseRtt (extractHyper p.1) peer dep.sender ≤ a₄)
     (ht1 : ((unifiedWorld dep p).clock dep.sender).read s₁ = t1)
     (ht2 : ((unifiedWorld dep p).clock peer).read a₂ = t2)
     (ht3 : ((unifiedWorld dep p).clock peer).read s₃ = t3)
@@ -2165,7 +2303,7 @@ theorem iIndep_unitExp_min_tail_eq {Ω : Type*} [MeasurableSpace Ω] {P : Measur
     exact unitExp_Ioi ht
   simp_rw [hterm, Finset.prod_const, Finset.card_univ, Fintype.card_fin]
   rw [← ENNReal.ofReal_pow (Real.exp_pos _).le, ← Real.exp_natCast_mul]
-  congr 1; ring
+  congr 2; ring
 
 private theorem measurable_finset_inf' {Ω ι : Type*} [MeasurableSpace Ω] [DecidableEq ι]
     (S : Finset ι) (hS : S.Nonempty) (f : ι → Ω → ℝ) (hf : ∀ i ∈ S, Measurable (f i)) :
@@ -2281,7 +2419,7 @@ theorem unified_pktJitter_min_tail_le (θ : HyperPaths H R) (i j : H) (t : Time)
       ↔ x / sc < max 0 (ω (DynCoord.pktJitExp i j (qs k)))
     rw [div_lt_iff₀ hsc, mul_comm]
   rw [hset, iIndep_unitExp_min_tail_eq hind hlaw (div_nonneg hx hsc.le)]
-  congr 1; ring
+  congr 2; ring
 
 /-- **Deterministic all-busy interval lemma (`backlog_pos_on_Icc_imp_work_ge`):**
 if a tame, monotone cumulative-work process `X` has strictly positive queue `backlog X u > 0`

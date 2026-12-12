@@ -175,7 +175,9 @@ structure TightSyncInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     ∀ h peer t1 t2,
       assocGet (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).pend peer none
         = some (t1, t2) →
-      ∃ s₁ a₂ : Time, s₁ < a₂
+      ∃ s₁ a₂ : Time,
+        s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer h
+            * PathSample.baseRtt (extractHyper p.1) peer h ≤ a₂
         ∧ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la
             n).toState.DueFrom (unifiedWorld dep p) a₂
         ∧ ((unifiedWorld dep p).clock peer).read s₁ = t1
@@ -183,12 +185,21 @@ structure TightSyncInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
   inFlight_ping_good :
     ∀ m ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).inFlight,
       ∀ t1, m.contents.1 = .ping t1 →
-        ∃ s₁ : Time, s₁ < m.reached ∧ m.reached ≤ m.arrival
+        ∃ s₁ : Time,
+          s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) m.origin m.destination
+              * PathSample.baseRtt (extractHyper p.1) m.origin m.destination ≤ m.reached
+          ∧ m.reached ≤ m.arrival
           ∧ ((unifiedWorld dep p).clock m.origin).read s₁ = t1
   inFlight_pong_good :
     ∀ m ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).inFlight,
       ∀ t1 t2 t3, m.contents.1 = .pong t1 t2 t3 →
-        ∃ s₁ a₂ s₃ : Time, s₁ < a₂ ∧ a₂ ≤ s₃ ∧ s₃ < m.reached ∧ m.reached ≤ m.arrival
+        ∃ s₁ a₂ s₃ : Time,
+          s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) m.destination m.origin
+              * PathSample.baseRtt (extractHyper p.1) m.destination m.origin ≤ a₂
+          ∧ a₂ ≤ s₃
+          ∧ s₃ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) m.origin m.destination
+              * PathSample.baseRtt (extractHyper p.1) m.origin m.destination ≤ m.reached
+          ∧ m.reached ≤ m.arrival
           ∧ ((unifiedWorld dep p).clock m.destination).read s₁ = t1
           ∧ ((unifiedWorld dep p).clock m.origin).read a₂ = t2
           ∧ ((unifiedWorld dep p).clock m.origin).read s₃ = t3
@@ -898,7 +909,10 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
         · rw [hnil] at hsm; cases hsm
       have hpend_adv : ∀ h' peer t1 t2,
           assocGet (tightHostStateAt dep lookahead c knobs w la h' n).pend peer none = some (t1, t2) →
-          ∃ s₁ a₂ : Time, s₁ < a₂ ∧ (σ.states w la (n + 1)).toState.DueFrom w a₂
+          ∃ s₁ a₂ : Time,
+            s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer h'
+                * PathSample.baseRtt (extractHyper p.1) peer h' ≤ a₂
+            ∧ (σ.states w la (n + 1)).toState.DueFrom w a₂
             ∧ (w.clock peer).read s₁ = t1 ∧ (w.clock h').read a₂ = t2 := fun h' peer t1 t2 hp => by
         obtain ⟨s₁, a₂, h12, hda, h1, h2⟩ := ih.pend_good h' peer t1 t2 hp
         have ha_le : a₂ ≤ t_ev := hkey_eq ▸ dueFrom_le_of_mem_due' hda (earliest_spec _ _ _ he).1
@@ -985,8 +999,12 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
           -- Prove sender `peerSync_good`, `edges_good`, and emitted `.sync` `GoodSyncInfo`
           by_cases hs : h = dep.sender
           · have hr1_s : (w.clock dep.sender).read s₁ = t1 := by rwa [← hs]
+            have h12_s : s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender m0.origin
+                * PathSample.baseRtt (extractHyper p.1) dep.sender m0.origin ≤ a₂ := by rwa [← hs]
+            have h3r_s : s₃ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) m0.origin dep.sender
+                * PathSample.baseRtt (extractHyper p.1) m0.origin dep.sender ≤ m0.reached := by rwa [← hs]
             have hupd := updatePeerSync_good dep p (knobs := knobs) tp.syncSlopeCap
-              (tightParams_syncSlopeCap_nonneg dep lookahead c hk) m0.origin (tNow := t_ev) h12 h3r
+              (tightParams_syncSlopeCap_nonneg dep lookahead c hk) m0.origin (tNow := t_ev) h12_s h3r_s
               hr1_s hr2 hr3 rfl rfl
               (ih.peerSync_good m0.origin).1 (ih.peerSync_good m0.origin).2.1
               (ih.peerSync_good m0.origin).2.2
@@ -1156,8 +1174,18 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                       simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
                       obtain ⟨horig, hle⟩ := hcond
                       have horig' : m0.origin = dep.sender := horig
-                      have h13 : s₁ < s₃ := lt_of_lt_of_le h12 h23
-                      have h34 : s₃ < t_ev := lt_of_lt_of_le h3r hra
+                      have h12_lt : s₁ < a₂ := by
+                        have hpos := mul_pos (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2)
+                            m0.destination m0.origin)
+                          (baseRtt_pos_sc (extractHyper p.1) m0.destination m0.origin)
+                        linarith
+                      have h3r_lt : s₃ < m0.reached := by
+                        have hpos := mul_pos (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2)
+                            m0.origin m0.destination)
+                          (baseRtt_pos_sc (extractHyper p.1) m0.origin m0.destination)
+                        linarith
+                      have h13 : s₁ < s₃ := lt_of_lt_of_le h12_lt h23
+                      have h34 : s₃ < t_ev := lt_of_lt_of_le h3r_lt hra
                       exact ⟨s₁, s₃, t_ev, h13, h34, hr1, horig' ▸ hr3, rfl, of_decide_eq_true hle⟩
                     · rw [ite_eq_right hcond] at hpf
                       exact ih.remote_pongFence_good h t1' t3' t4' hne hpf
@@ -1430,17 +1458,18 @@ private theorem tightSyncInv_step_timer (dep : Deployment H R) (lookahead : ℕ+
         · subst hEq; rw [ite_eq_left rfl]; exact hf
         · rw [ite_eq_right hEq]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       have hinf_step : ∀ m ∈ (σ.states w la (n + 1)).inFlight, m ∈ st.inFlight ∨
-          ∃ dst msg sym?,
+          ∃ dst msg sym? q,
             (dst, msg, sym?) ∈ (stepHost cfg tp h
               (tightHostStateAt dep lookahead c knobs w la h n)
               ⟨(w.clock h).read t_ev, toAlgObs obs⟩).2.sends
             ∧ m.origin = h ∧ m.destination = dst ∧ m.contents.1 = msg
+            ∧ m.reached = w.network.reach h dst t_ev q
             ∧ t_ev < m.reached ∧ m.reached ≤ m.arrival := by
         intro m hm; rw [hnext] at hm
-        rcases tightHostStateAt_step_sends_reached dep lookahead c knobs w la n h t_ev obs st0
-          rfl hm with h1 | ⟨dst, msg, sym?, hsm, ho, hd, hc, hr1, hr2⟩
+        rcases tightHostStateAt_step_sends_reached_eq dep lookahead c knobs w la n h t_ev obs st0
+          rfl hm with h1 | ⟨dst, msg, sym?, q, hsm, ho, hd, hc, hr0, hr1, hr2⟩
         · exact Or.inl h1
-        · exact Or.inr ⟨dst, msg, sym?, hsm, ho, hd, congrArg Prod.fst hc, hr1, hr2⟩
+        · exact Or.inr ⟨dst, msg, sym?, q, hsm, ho, hd, congrArg Prod.fst hc, hr0, hr1, hr2⟩
       have hsends_cases : ∀ dst msg sym?,
           (dst, msg, sym?) ∈ (stepHost cfg tp h
             (tightHostStateAt dep lookahead c knobs w la h n)
@@ -1511,16 +1540,19 @@ private theorem tightSyncInv_step_timer (dep : Deployment H R) (lookahead : ℕ+
             have ha_le : a₂ ≤ t_ev := hkey_eq ▸ dueFrom_le_of_mem_due' hda (earliest_spec _ _ _ he).1
             exact ⟨s₁, a₂, h12, dueFrom_mono_time' ha_le hdue_step, h1, h2⟩
           inFlight_ping_good := fun m hm t1' hm1 => by
-            rcases hinf_step m hm with hold | ⟨dst, msg, sym?, hsm, ho, _, hmc, hr1, hr2⟩
+            rcases hinf_step m hm with hold | ⟨dst, msg, sym?, q, hsm, ho, hd, hmc, hr0, _, hr2⟩
             · exact ih.inFlight_ping_good m hold t1' hm1
             · rcases hsends_cases dst msg sym? hsm with rfl | ⟨_, _, _, rfl⟩ | ⟨_, rfl, _⟩ | ⟨_, _, _, rfl⟩
               · rw [hmc] at hm1; injection hm1 with ht1; subst ht1
-                exact ⟨t_ev, hr1, hr2, ho ▸ rfl⟩
+                have hreach_ge : t_ev + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) h dst
+                    * PathSample.baseRtt (extractHyper p.1) h dst ≤ m.reached := by
+                  rw [hr0]; exact s_add_baseSplit_mul_baseRtt_le_reaches _ _ dep h dst t_ev q
+                exact ⟨t_ev, ho ▸ hd ▸ hreach_ge, hr2, ho ▸ rfl⟩
               · rw [hmc] at hm1; cases hm1
               · rw [hmc] at hm1; cases hm1
               · rw [hmc] at hm1; cases hm1
           inFlight_pong_good := fun m hm t1' t2' t3' hm1 => by
-            rcases hinf_step m hm with hold | ⟨dst, msg, sym?, hsm, ho, hd, hmc, hr1, hr2⟩
+            rcases hinf_step m hm with hold | ⟨dst, msg, sym?, q, hsm, ho, hd, hmc, hr0, _, hr2⟩
             · exact ih.inFlight_pong_good m hold t1' t2' t3' hm1
             · rcases hsends_cases dst msg sym? hsm with rfl | ⟨x1, x2, hpend, rfl⟩ | ⟨_, rfl, _⟩ | ⟨_, _, _, rfl⟩
               · rw [hmc] at hm1; cases hm1
@@ -1528,7 +1560,11 @@ private theorem tightSyncInv_step_timer (dep : Deployment H R) (lookahead : ℕ+
                 obtain ⟨s₁, a₂, h12, hda, hr1', hr2'⟩ := ih.pend_good h dst x1 x2 hpend
                 have ha_le : a₂ ≤ t_ev :=
                   hkey_eq ▸ dueFrom_le_of_mem_due' hda (earliest_spec _ _ _ he).1
-                exact ⟨s₁, a₂, t_ev, h12, ha_le, hr1, hr2, hd ▸ hr1', ho ▸ hr2', ho ▸ rfl⟩
+                have hreach_ge : t_ev + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) h dst
+                    * PathSample.baseRtt (extractHyper p.1) h dst ≤ m.reached := by
+                  rw [hr0]; exact s_add_baseSplit_mul_baseRtt_le_reaches _ _ dep h dst t_ev q
+                exact ⟨s₁, a₂, t_ev, hd ▸ ho ▸ h12, ha_le, ho ▸ hd ▸ hreach_ge, hr2,
+                  hd ▸ hr1', ho ▸ hr2', ho ▸ rfl⟩
               · rw [hmc] at hm1; cases hm1
               · rw [hmc] at hm1; cases hm1
           peerSync_good := fun peer => by
@@ -1539,7 +1575,7 @@ private theorem tightSyncInv_step_timer (dep : Deployment H R) (lookahead : ℕ+
             have hle : t_e ≤ t_ev := hkey_eq ▸ dueFrom_le_of_mem_due' hde (earliest_spec _ _ _ he).1
             exact ⟨hg, t_e, hte, dueFrom_mono_time' hle hdue_step⟩
           inFlight_sync_good := fun m hm => by
-            rcases hinf_step m hm with hold | ⟨dst, msg, sym?, hsm, _, hd, hmc, _, _⟩
+            rcases hinf_step m hm with hold | ⟨dst, msg, sym?, _, hsm, _, hd, hmc, _, _, _⟩
             · exact ih.inFlight_sync_good m hold
             · rcases hsends_cases dst msg sym? hsm with rfl | ⟨_, _, _, rfl⟩ | ⟨info, rfl, hgi⟩ | ⟨_, _, _, rfl⟩
               · exact ⟨fun _ hi => (by rw [hmc] at hi; cases hi),
@@ -1963,10 +1999,17 @@ theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lo
           ∧ |e_slope| ≤ (hostPairClockRate dep p h + tp.syncSlopeCap)
               * tightSyncAgeCap dep lookahead c r knobs
           ∧ 0 ≤ rtt ∧ rtt ≤ 2 * tp.syncErrGate
-          ∧ |e_off| ≤ rtt / 2
+          ∧ |e_off| ≤ |(PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender h - 1 / 2)
+                * PathSample.baseRtt (extractHyper p.1) dep.sender h|
+              + max 0 (rtt - Real.exp (-maxClockLogRate)
+                  * PathSample.baseRtt (extractHyper p.1) dep.sender h) / 2
               + hostPairClockRate dep p h * ((9 / 4) * knobs.syncWin + tp.fenceAge)
               + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)
-          ∧ |e_slope + e_off| ≤ rtt / 2 + tp.syncErrGate / 4
+          ∧ |e_slope + e_off| ≤ |(PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender h - 1 / 2)
+                * PathSample.baseRtt (extractHyper p.1) dep.sender h|
+              + max 0 (rtt - Real.exp (-maxClockLogRate)
+                  * PathSample.baseRtt (extractHyper p.1) dep.sender h) / 2
+              + tp.syncErrGate / 8
               + hostPairClockRate dep p h * ((9 / 4) * knobs.syncWin + tp.fenceAge
                 + tightSyncAgeCap dep lookahead c r knobs) := by
   intro w cfg tp h

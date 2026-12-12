@@ -384,7 +384,7 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     (sAdd (sMul (sQ 3 2) knobs.syncWin) (sMul (sQ 2 1) fenceAge))
     (sMul (sExp (sMul (sQ 2 1) maxClockLogRateK))
       (sAdd (sAdd maxLead maxOutDur) (sAdd fenceAge pongRttCap)))
-  let syncSlopeCap := sMin maxRelSkewK (sDiv syncErrGate (sMul (sQ 4 1) syncAgeCap))
+  let syncSlopeCap := sMin maxRelSkewK (sDiv syncErrGate (sMul (sQ 8 1) syncAgeCap))
   { lookahead := max 1 lookahead
     weights := w, knobs
     pingMsgs, pongMsgs, syncMsgs, fbMsgs
@@ -855,9 +855,8 @@ true iff holding `1 s` of excess latency for an ERM window costs at least skippi
 def allowDownwardJump (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
   let kn := p.knobs
   let w := p.weights
-  let ermWinDur := sMul (AlgScalar.ofNat (max 1 kn.ermWindow)) kn.ermRoundDur
-  AlgScalar.le (sMul w.missed cfg.rate)
-    (sMul (sAdd w.latency (sMul (sQ 2 1) (sMul w.tracking kn.maxLat))) ermWinDur)
+  AlgScalar.le (sMul (sQ 2 1) (sMul w.missed cfg.rate))
+    (sMul (sAdd w.latency (sMul w.tracking kn.maxLat)) kn.ermRoundDur)
 
 /-- **Hysteresis-stabilized coupled 6-weight level selector (`chooseLevelsHyst`):**
 starts from `Lraw := chooseLevelsHystRaw ...` and, when `¬ allowDownwardJump cfg p`, floors

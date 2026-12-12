@@ -702,6 +702,36 @@ theorem gateOutbound_mem' [DecidableEq H] {p : DerivedParams ℝ} {capBlock : �
   · cases h0
   · exact h1
 
+theorem mem_sendAll_inFlight_reached_eq [DecidableEq H] {Msg : Type} (w : World H R)
+    (h : H) (t : Time) (held : Finset ℕ) (sends : List (H × Msg × CodedSend))
+    (st : CodedState H R Msg) {m : InFlight H (Msg × CodedSend)}
+    (hm : m ∈ (st.sendAll w h t held sends).inFlight) :
+    m ∈ st.inFlight ∨
+      ∃ dst msg cs q, (dst, msg, cs) ∈ sends ∧ m.origin = h ∧ m.destination = dst
+        ∧ m.contents = (msg, cs.authorize held)
+        ∧ m.reached = w.network.reach h dst t q ∧ t < m.reached ∧ m.reached ≤ m.arrival := by
+  induction sends generalizing st with
+  | nil => exact Or.inl hm
+  | cons hd tl ih =>
+      rcases hd with ⟨dst, msg, cs⟩
+      simp only [CodedState.sendAll, List.foldl_cons] at hm
+      rcases ih _ hm with h1 | h2
+      · unfold CodedState.send at h1
+        dsimp only at h1
+        cases hdel : w.network.deliver h dst t (st.sentCount h dst) with
+        | none => rw [hdel] at h1; exact Or.inl h1
+        | some a =>
+            rw [hdel] at h1
+            rcases List.mem_append.mp h1 with hst | hnew
+            · exact Or.inl hst
+            · rw [List.mem_singleton] at hnew
+              subst hnew
+              obtain ⟨h1', h2'⟩ := w.network.reach_mem h dst t (st.sentCount h dst) a hdel
+              exact Or.inr ⟨dst, msg, cs, st.sentCount h dst, List.mem_cons_self .., rfl, rfl,
+                rfl, rfl, h1', h2'⟩
+      · obtain ⟨dst', msg', cs', q, hmem', ho, hd', hc, hr0, ht1, ht2⟩ := h2
+        exact Or.inr ⟨dst', msg', cs', q, List.mem_cons_of_mem _ hmem', ho, hd', hc, hr0, ht1, ht2⟩
+
 theorem mem_sendAll_inFlight_reached [DecidableEq H] {Msg : Type} (w : World H R)
     (h : H) (t : Time) (held : Finset ℕ) (sends : List (H × Msg × CodedSend))
     (st : CodedState H R Msg) {m : InFlight H (Msg × CodedSend)}
@@ -891,6 +921,36 @@ theorem tightHostStateAt_handle_eq (dep : Deployment H R) (lookahead : ℕ+) (c 
     simp only [Function.update_self, ↓reduceIte, List.map_append, List.map_singleton]
     exact runTightHost_concat _ _ _ _ _
   · simp only [Function.update_of_ne hEq, hEq, ↓reduceIte]; rfl
+
+theorem tightHostStateAt_step_sends_reached_eq (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (n : ℕ) (h : H)
+    (t : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
+    (st0 : CodedState H R (AlgMsg H R ℝ))
+    (hv : st0.views = ((unifiedTightSolution dep lookahead c knobs).states w la n).views)
+    {m : InFlight H (AlgMsg H R ℝ × CodedSend)}
+    (hm : m ∈ (st0.handle (unifiedTightSolution dep lookahead c knobs) w la h t obs).inFlight) :
+    m ∈ st0.inFlight ∨
+      ∃ dst msg sym? q,
+        (dst, msg, sym?) ∈
+          (stepHost (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep lookahead c knobs) h
+            (tightHostStateAt dep lookahead c knobs w la h n)
+            ⟨(w.clock h).read t, toAlgObs obs⟩).2.sends
+        ∧ m.origin = h ∧ m.destination = dst
+        ∧ m.contents = (msg, (codedSendOf
+            (DerivedParams.fecKPos (tightParamsOfDeployment dep lookahead c knobs))
+            (AlgConfig.ofDeployment dep).capBlock sym?).authorize (st0.held h ∪ obs.frames))
+        ∧ m.reached = w.network.reach h dst t q ∧ t < m.reached ∧ m.reached ≤ m.arrival := by
+  dsimp only [CodedState.handle] at hm
+  rcases mem_sendAll_inFlight_reached_eq w h t _ _ _ hm with hold | hnew
+  · exact Or.inl hold
+  · obtain ⟨dst, msg, cs, q, hcs, ho, hd, hc, hr0, ht1, ht2⟩ := hnew
+    rw [hv] at hcs
+    rw [unifiedTightSolution_append] at hcs
+    simp only [AlgAction.toCodedAction, List.mem_map] at hcs
+    obtain ⟨⟨dst', msg', sym?⟩, hmem', heq⟩ := hcs
+    injection heq with hd' hrest; injection hrest with hm' hcs'
+    subst hd'; subst hm'; subst hcs'
+    exact Or.inr ⟨dst', msg', sym?, q, hmem', ho, hd, hc, hr0, ht1, ht2⟩
 
 theorem tightHostStateAt_step_sends_reached (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (n : ℕ) (h : H)
