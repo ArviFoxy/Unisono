@@ -302,6 +302,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightSyncStop
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncCox
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncDelay
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncCoxTail
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Objectives
