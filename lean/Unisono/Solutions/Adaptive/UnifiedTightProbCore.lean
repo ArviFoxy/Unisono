@@ -183,6 +183,27 @@ theorem tight_sync_tracking_bad_cap [DecidableEq H] (dep : Deployment H R) (look
         * ((tightParamsOfDeployment dep lookahead c knobs).syncErrGate) ^ 2) := by ring
   rw [heq]; linarith
 
+/-- **Sharp deterministic LQR-guard quadratic cost cap (`tight_sync_tracking_lqrGuard_cap`):**
+for ANY deployment, positive `c.sync + c.tracking` and `c.missed`, and valid `knobs`,
+the deterministic playout guard `|latX - lvlX| ≤ knobs.lqrGateFrac * tp.syncErrGate` caps the
+combined sync + tracking penalty of `(knobs.lqrGateFrac * tp.syncErrGate)²` at
+`≤ (knobs.lqrGateFrac² / 4) * c.missed * dep.rate`. -/
+theorem tight_sync_tracking_lqrGuard_cap [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
+    (hpos : 0 < (c.sync : ℝ) + (c.tracking : ℝ)) (hcm : 0 < c.missed) :
+    ((c.sync : ℝ) + (c.tracking : ℝ))
+        * (knobs.lqrGateFrac * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate) ^ 2
+      ≤ (knobs.lqrGateFrac ^ 2 / 4) * ((c.missed : ℝ) * dep.rate) := by
+  have h1 := tightParams_syncErrGate_sq_mul_le dep lookahead c hk hpos hcm
+  have hsq : 0 ≤ knobs.lqrGateFrac ^ 2 := sq_nonneg _
+  calc ((c.sync : ℝ) + (c.tracking : ℝ))
+          * (knobs.lqrGateFrac * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate) ^ 2
+      = knobs.lqrGateFrac ^ 2 * (((c.sync : ℝ) + (c.tracking : ℝ))
+          * ((tightParamsOfDeployment dep lookahead c knobs).syncErrGate) ^ 2) := by ring
+    _ ≤ knobs.lqrGateFrac ^ 2 * ((c.missed : ℝ) * dep.rate / 4) :=
+          mul_le_mul_of_nonneg_left h1 hsq
+    _ = (knobs.lqrGateFrac ^ 2 / 4) * ((c.missed : ℝ) * dep.rate) := by ring
+
 end LqrLyapunov
 
 /-! ## Section 2: Master Fubini-to-`longRun` & Tail-Uniform Accrued Cost Lemmas -/
@@ -721,7 +742,7 @@ def tightSmoothRoughRate [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ
   let u := knobs.speedBound
   let capInt := tightInteriorPaceCap dep lookahead c knobs
   let bMin := (tightMinOutBlock dep : ℝ)
-  (2 * dep.rate * Real.exp (5 * maxClockLogRate) * (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+  (2 * dep.rate * Real.exp (5 * maxClockLogRate) * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
     + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
       * ((R : ℝ) / 10 ^ 10) / dep.rate) * rOut
 
@@ -760,9 +781,9 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
   set capInt : ℝ := tightInteriorPaceCap dep lookahead c knobs
   set bMin : ℝ := (tightMinOutBlock dep : ℝ)
   set c1 : ℝ := 2 * dep.rate * Real.exp (5 * maxClockLogRate)
-    * (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+    * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
   set c2 : ℝ := 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate) / dep.rate
-  set cConst : ℝ := 4 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2
+  set cConst : ℝ := 6 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2
   set cJ : ℝ := unifiedJumpRoughCap dep u
   have hrp : 0 < dep.rate := dep.rate_pos
   have hbMin_pos : 0 < bMin := Nat.cast_pos.mpr (tightMinOutBlock_pos dep)
@@ -887,7 +908,7 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
             + ENNReal.ofReal c2 * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1)) := by
         rw [ENNReal.ofReal_add hc1_nn (mul_nonneg hc2_nn hlip_nn), ENNReal.ofReal_mul hc2_nn]
       have heq_coef : 2 * dep.rate * Real.exp (5 * maxClockLogRate)
-              * (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+              * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
             + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
               * maxDevWanderLipSq dep (extractHyper p.1) / dep.rate
           = c1 + c2 * maxDevWanderLipSq dep (extractHyper p.1) := by

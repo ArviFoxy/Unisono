@@ -868,7 +868,7 @@ def main (args : List String) : IO Unit := do
       bayesMinZ := -2.5, bayesMaxZ := 3.5, jitCap := 0.2, rttFloor := 5e-5
       fecK := 8, fecHighNacks := 4, fecLowNackInv := 100
       retxCooldown := 0.1, retxPace := 0.02, retxRttMult := 2.5
-      delayPad := 0.002, lqrClampDur := 0.05, speedBound := 1.0 / 1200.0 }
+      delayPad := 0.002, lqrClampDur := 0.05, lqrGateFrac := 1.0 / 3.0, speedBound := 1.0 / 1200.0 }
   if args.contains "--diag" then
     let w : EvalWeights Float := ⟨1.0, 1.0, 1.0, 1.0, 1.0, 1.0⟩
     let mut rng : Rng := ⟨42⟩

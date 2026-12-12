@@ -76,8 +76,13 @@ def algSyncInfoEmbed {R : ℕ} (i : AlgSyncInfo R ℝ) :
     ℝ × ℝ × ℝ × List (Fin R × ℝ) × ℕ × Bool :=
   (i.off, i.slope, i.refTime, i.levels, i.epochId, i.ready)
 
+def algSyncInfoLevelEmbed {R : ℕ} (i : AlgSyncInfo R ℝ) :
+    List (Fin R × ℝ) × ℕ :=
+  (i.prevLevels, i.switchFrame)
+
 instance instMeasurableSpaceAlgSyncInfo {R : ℕ} : MeasurableSpace (AlgSyncInfo R ℝ) :=
   MeasurableSpace.comap algSyncInfoEmbed inferInstance
+  ⊔ MeasurableSpace.comap algSyncInfoLevelEmbed inferInstance
 
 def algSpeakerStatsEmbed (s : AlgSpeakerStats ℝ) :
     List ℕ × ℕ × ℕ × Bool × ℝ × ℝ × ℕ :=
@@ -142,6 +147,8 @@ instance instMeasurableSpaceAlgState {H : Type} {R : ℕ} [MeasurableSpace H] :
   ⊔ MeasurableSpace.comap (fun s : AlgState H R ℝ =>
       (s.curRoundStats, s.roundHist, s.levels, s.lastPlayed, s.pend, s.fecPar, s.dstNacks))
       inferInstance
+  ⊔ MeasurableSpace.comap (fun s : AlgState H R ℝ =>
+      (s.prevLevels, s.switchFrame)) inferInstance
 
 def algOutcomeEmbed {H : Type} {R : ℕ} (o : AlgOutcome H R ℝ) :
     AlgState H R ℝ × List (H × AlgMsg H R ℝ) × List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ) :=
@@ -667,13 +674,25 @@ private theorem measurable_algEdgeEst_mk {a b c d : β → ℝ}
   rw [instMeasurableSpaceAlgEdgeEst, MeasurableSpace.comap_comp]
   exact measurable_iff_comap_le.mp (ha.prodMk (hb.prodMk (hc.prodMk hd)))
 
-private theorem measurable_algSyncInfo_mk {a b c : β → ℝ} {l : β → List (Fin R × ℝ)}
-    {ep : β → ℕ} {rd : β → Bool} (ha : Measurable a) (hb : Measurable b) (hc : Measurable c)
-    (hl : Measurable l) (hep : Measurable ep) (hrd : Measurable rd) :
-    Measurable fun x => AlgSyncInfo.mk (a x) (b x) (c x) (l x) (ep x) (rd x) := by
+private theorem measurable_algSyncInfoEmbed :
+    Measurable (algSyncInfoEmbed (R := R)) :=
+  Measurable.mono (comap_measurable _) le_sup_left le_rfl
+
+private theorem measurable_algSyncInfoLevelEmbed :
+    Measurable (algSyncInfoLevelEmbed (R := R)) :=
+  Measurable.mono (comap_measurable _) le_sup_right le_rfl
+
+private theorem measurable_algSyncInfo_mk {a b c : β → ℝ} {pl l : β → List (Fin R × ℝ)}
+    {sw ep : β → ℕ} {rd : β → Bool} (ha : Measurable a) (hb : Measurable b) (hc : Measurable c)
+    (hpl : Measurable pl) (hl : Measurable l) (hsw : Measurable sw) (hep : Measurable ep)
+    (hrd : Measurable rd) :
+    Measurable fun x => AlgSyncInfo.mk (a x) (b x) (c x) (pl x) (l x) (sw x) (ep x) (rd x) := by
   refine measurable_iff_comap_le.mpr ?_
-  rw [instMeasurableSpaceAlgSyncInfo, MeasurableSpace.comap_comp]
-  exact measurable_iff_comap_le.mp (ha.prodMk (hb.prodMk (hc.prodMk (hl.prodMk (hep.prodMk hrd)))))
+  rw [instMeasurableSpaceAlgSyncInfo, MeasurableSpace.comap_sup, MeasurableSpace.comap_comp,
+    MeasurableSpace.comap_comp]
+  refine sup_le ?_ ?_
+  · exact measurable_iff_comap_le.mp (ha.prodMk (hb.prodMk (hc.prodMk (hl.prodMk (hep.prodMk hrd)))))
+  · exact measurable_iff_comap_le.mp (hpl.prodMk hsw)
 
 private theorem measurable_algSpeakerStats_mk {cnt : β → List ℕ} {u t : β → ℕ} {hp : β → Bool}
     {pd js : β → ℝ} {jc : β → ℕ} (h1 : Measurable cnt) (h2 : Measurable u) (h3 : Measurable t)
@@ -711,44 +730,51 @@ private theorem measurable_algState_of_groups {f : β → AlgState H R ℝ}
     (g4 : Measurable fun x => ((f x).capRef, (f x).pongFence, (f x).rxMax, (f x).missing,
       (f x).epochId, (f x).epochCap))
     (g5 : Measurable fun x => ((f x).curRoundStats, (f x).roundHist, (f x).levels,
-      (f x).lastPlayed, (f x).pend, (f x).fecPar, (f x).dstNacks)) :
+      (f x).lastPlayed, (f x).pend, (f x).fecPar, (f x).dstNacks))
+    (g6 : Measurable fun x => ((f x).prevLevels, (f x).switchFrame)) :
     Measurable f := by
   refine measurable_iff_comap_le.mpr ?_
   rw [instMeasurableSpaceAlgState]
   simp only [MeasurableSpace.comap_sup, MeasurableSpace.comap_comp]
-  refine sup_le (sup_le (sup_le (sup_le ?_ ?_) ?_) ?_) ?_
+  refine sup_le (sup_le (sup_le (sup_le (sup_le ?_ ?_) ?_) ?_) ?_) ?_
   · exact measurable_iff_comap_le.mp g1
   · exact measurable_iff_comap_le.mp g2
   · exact measurable_iff_comap_le.mp g3
   · exact measurable_iff_comap_le.mp g4
   · exact measurable_iff_comap_le.mp g5
+  · exact measurable_iff_comap_le.mp g6
 
 private theorem measurable_algState_g1 :
     Measurable fun s : AlgState H R ℝ =>
       (s.log, s.ticking, s.peerSync, s.edges, s.sync, s.syncRxTime) :=
-  Measurable.mono (comap_measurable _) (le_trans (le_trans (le_trans (le_trans le_sup_left
-    le_sup_left) le_sup_left) le_sup_left) le_rfl) le_rfl
+  Measurable.mono (comap_measurable _) (le_trans (le_trans (le_trans (le_trans (le_trans
+    le_sup_left le_sup_left) le_sup_left) le_sup_left) le_sup_left) le_rfl) le_rfl
 
 private theorem measurable_algState_g2 :
     Measurable fun s : AlgState H R ℝ =>
       (s.capRing, s.capCount, s.capOrigin, s.hasCapOrigin, s.lastTarget) :=
-  Measurable.mono (comap_measurable _) (le_trans (le_trans (le_trans le_sup_right
-    le_sup_left) le_sup_left) le_sup_left) le_rfl
+  Measurable.mono (comap_measurable _) (le_trans (le_trans (le_trans (le_trans
+    le_sup_right le_sup_left) le_sup_left) le_sup_left) le_sup_left) le_rfl
 
 private theorem measurable_algState_g3 :
     Measurable fun s : AlgState H R ℝ =>
       (s.outRing, s.outCount, s.outOrigin, s.cache, s.lastRetx, s.held) :=
-  Measurable.mono (comap_measurable _) (le_trans (le_trans le_sup_right le_sup_left) le_sup_left)
-    le_rfl
+  Measurable.mono (comap_measurable _) (le_trans (le_trans (le_trans
+    le_sup_right le_sup_left) le_sup_left) le_sup_left) le_rfl
 
 private theorem measurable_algState_g4 :
     Measurable fun s : AlgState H R ℝ =>
       (s.capRef, s.pongFence, s.rxMax, s.missing, s.epochId, s.epochCap) :=
-  Measurable.mono (comap_measurable _) (le_trans le_sup_right le_sup_left) le_rfl
+  Measurable.mono (comap_measurable _) (le_trans (le_trans le_sup_right le_sup_left) le_sup_left)
+    le_rfl
 
 private theorem measurable_algState_g5 :
     Measurable fun s : AlgState H R ℝ =>
       (s.curRoundStats, s.roundHist, s.levels, s.lastPlayed, s.pend, s.fecPar, s.dstNacks) :=
+  Measurable.mono (comap_measurable _) (le_trans le_sup_right le_sup_left) le_rfl
+
+private theorem measurable_algState_g6 :
+    Measurable fun s : AlgState H R ℝ => (s.prevLevels, s.switchFrame) :=
   Measurable.mono (comap_measurable _) le_sup_right le_rfl
 
 omit [MeasurableSpace H] in
@@ -1102,11 +1128,11 @@ private theorem measurable_offsetFromSender (cfg : AlgConfig H R ℝ) (h : H)
         sAdd info.off (sDiv (sMul s dt) (sAdd s1 s)) := by
       refine measurable_opt_elim (measurable_const (a := (0 : ℝ))) ?_ hsync
       have hoff : Measurable fun p : β × AlgSyncInfo R ℝ => p.2.off :=
-        (comap_measurable algSyncInfoEmbed).fst.comp measurable_snd
+        measurable_algSyncInfoEmbed.fst.comp measurable_snd
       have hsl : Measurable fun p : β × AlgSyncInfo R ℝ => clampSkewK p.2.slope :=
-        measurable_clampSkewK ((comap_measurable algSyncInfoEmbed).snd.fst.comp measurable_snd)
+        measurable_clampSkewK (measurable_algSyncInfoEmbed.snd.fst.comp measurable_snd)
       have href : Measurable fun p : β × AlgSyncInfo R ℝ => p.2.refTime :=
-        (comap_measurable algSyncInfoEmbed).snd.snd.fst.comp measurable_snd
+        measurable_algSyncInfoEmbed.snd.snd.fst.comp measurable_snd
       have hdt := ((ht.comp measurable_fst).sub hoff).sub href
       exact hoff.add ((hsl.mul hdt).div ((measurable_const (a := (1 : ℝ))).add hsl))
     convert h0 using 1
@@ -1130,7 +1156,7 @@ private theorem measurable_syncIsFresh (cfg : AlgConfig H R ℝ) (kn : TightKnob
       refine measurable_opt_elim (measurable_const (a := false)) ?_ hsync
       exact measurable_bool_and
         (measurable_bool_and
-          ((comap_measurable algSyncInfoEmbed).snd.snd.snd.snd.snd.comp measurable_snd)
+          (measurable_algSyncInfoEmbed.snd.snd.snd.snd.snd.comp measurable_snd)
           (measurable_sLe (hrx.comp measurable_fst) (hn.comp measurable_fst)))
         (measurable_sLe ((hn.comp measurable_fst).sub (hrx.comp measurable_fst)) measurable_const)
     convert h0 using 1
@@ -1146,20 +1172,27 @@ private theorem measurable_applySync (kn : TightKnobs ℝ) {now : β → ℝ} {s
   have hg3 := measurable_algState_g3.comp hst
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
   have hsync : Measurable fun x => (st x).sync := hg1.snd.snd.snd.snd.fst
   have hrx : Measurable fun x => (st x).syncRxTime := hg1.snd.snd.snd.snd.snd
   have hep : Measurable fun x => (st x).epochId := hg4.snd.snd.snd.snd.fst
   have hcur : Measurable fun x => (st x).curRoundStats := hg5.fst
   have hlv : Measurable fun x => (st x).levels := hg5.snd.snd.fst
   have hlp : Measurable fun x => (st x).lastPlayed := hg5.snd.snd.snd.fst
+  have hplv : Measurable fun x => (st x).prevLevels := hg6.fst
+  have hsw : Measurable fun x => (st x).switchFrame := hg6.snd
   have hi_ref : Measurable fun x => (info x).refTime :=
-    (comap_measurable algSyncInfoEmbed).snd.snd.fst.comp hi
+    measurable_algSyncInfoEmbed.snd.snd.fst.comp hi
   have hi_lv : Measurable fun x => (info x).levels :=
-    (comap_measurable algSyncInfoEmbed).snd.snd.snd.fst.comp hi
+    measurable_algSyncInfoEmbed.snd.snd.snd.fst.comp hi
   have hi_ep : Measurable fun x => (info x).epochId :=
-    (comap_measurable algSyncInfoEmbed).snd.snd.snd.snd.fst.comp hi
+    measurable_algSyncInfoEmbed.snd.snd.snd.snd.fst.comp hi
   have hi_rd : Measurable fun x => (info x).ready :=
-    (comap_measurable algSyncInfoEmbed).snd.snd.snd.snd.snd.comp hi
+    measurable_algSyncInfoEmbed.snd.snd.snd.snd.snd.comp hi
+  have hi_plv : Measurable fun x => (info x).prevLevels :=
+    measurable_algSyncInfoLevelEmbed.fst.comp hi
+  have hi_sw : Measurable fun x => (info x).switchFrame :=
+    measurable_algSyncInfoLevelEmbed.snd.comp hi
   have hplayed : Measurable fun x => (st x).lastPlayed.any fun e => e.2.isSome :=
     measurable_list_any' (measurable_option_isSome (measurable_snd.comp measurable_snd)) hlp
   let accFn : β → Bool := fun x => (st x).sync.elim (info x).ready fun prev =>
@@ -1169,11 +1202,11 @@ private theorem measurable_applySync (kn : TightKnobs ℝ) {now : β → ℝ} {s
   have hacc : Measurable accFn := by
     refine measurable_opt_elim hi_rd ?_ hsync
     have hp_rd : Measurable fun p : β × AlgSyncInfo R ℝ => p.2.ready :=
-      (comap_measurable algSyncInfoEmbed).snd.snd.snd.snd.snd.comp measurable_snd
+      measurable_algSyncInfoEmbed.snd.snd.snd.snd.snd.comp measurable_snd
     have hp_ep : Measurable fun p : β × AlgSyncInfo R ℝ => p.2.epochId :=
-      (comap_measurable algSyncInfoEmbed).snd.snd.snd.snd.fst.comp measurable_snd
+      measurable_algSyncInfoEmbed.snd.snd.snd.snd.fst.comp measurable_snd
     have hp_ref : Measurable fun p : β × AlgSyncInfo R ℝ => p.2.refTime :=
-      (comap_measurable algSyncInfoEmbed).snd.snd.fst.comp measurable_snd
+      measurable_algSyncInfoEmbed.snd.snd.fst.comp measurable_snd
     refine measurable_bool_or (measurable_bool_not hp_rd)
       (measurable_bool_and (hi_rd.comp measurable_fst) ?_)
     refine measurable_bool_or (measurable_bool_or (measurable_bool_not (hplayed.comp measurable_fst))
@@ -1183,13 +1216,22 @@ private theorem measurable_applySync (kn : TightKnobs ℝ) {now : β → ℝ} {s
     measurableSet_lt hep hi_ep
   have hrot : Measurable fun x => decide ((st x).epochId < (info x).epochId) :=
     measurable_decide' hrotSet
-  have hfold : Measurable fun x =>
-      (info x).levels.foldl (fun acc y => assocSet acc y.1 y.2) (st x).levels :=
-    measurable_list_foldl
-      (measurable_assocSet (measurable_snd.comp measurable_fst)
-        (measurable_fst.comp measurable_snd) (measurable_snd.comp measurable_snd))
-      hlv hi_lv
-  have hlv1 := measurable_cond' (measurable_bool_or (measurable_bool_or hrot hacc) hi_rd) hfold hlv
+  have hi_lvEmp : Measurable fun x => (info x).levels.isEmpty := by
+    have h1 : Measurable fun x => (info x).levels.length == 0 :=
+      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hi_lv)
+    convert h1 using 1; funext x; cases (info x).levels <;> rfl
+  have hlvEmp : Measurable fun x => (st x).levels.isEmpty := by
+    have h1 : Measurable fun x => (st x).levels.length == 0 :=
+      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hlv)
+    convert h1 using 1; funext x; cases (st x).levels <;> rfl
+  let updLvFn : β → Bool := fun x =>
+    !(info x).levels.isEmpty && ((st x).levels.isEmpty || decide ((st x).switchFrame < (info x).switchFrame))
+  have hupdLv : Measurable updLvFn :=
+    measurable_bool_and (measurable_bool_not hi_lvEmp)
+      (measurable_bool_or hlvEmp (measurable_decide' (measurableSet_lt hsw hi_sw)))
+  have hplv1 := measurable_cond' hupdLv hi_plv hplv
+  have hlv1 := measurable_cond' hupdLv hi_lv hlv
+  have hsw1 := measurable_cond' hupdLv hi_sw hsw
   have hsync1 := measurable_cond' hacc (measurable_some.comp hi) hsync
   have hrx1 := measurable_cond' hacc hn hrx
   have hep1 := measurable_cond' hrot hi_ep hep
@@ -1198,9 +1240,9 @@ private theorem measurable_applySync (kn : TightKnobs ℝ) {now : β → ℝ} {s
       { st x with
         sync := if accFn x = true then some (info x) else (st x).sync
         syncRxTime := if accFn x = true then now x else (st x).syncRxTime
-        levels := if (decide ((st x).epochId < (info x).epochId) || accFn x || (info x).ready) = true then
-            (info x).levels.foldl (fun acc (y : Fin R × ℝ) => assocSet acc y.1 y.2) (st x).levels
-          else (st x).levels
+        prevLevels := if updLvFn x = true then (info x).prevLevels else (st x).prevLevels
+        levels := if updLvFn x = true then (info x).levels else (st x).levels
+        switchFrame := if updLvFn x = true then (info x).switchFrame else (st x).switchFrame
         curRoundStats := if decide ((st x).epochId < (info x).epochId) = true then []
           else (st x).curRoundStats
         epochId := if decide ((st x).epochId < (info x).epochId) = true then (info x).epochId
@@ -1212,9 +1254,10 @@ private theorem measurable_applySync (kn : TightKnobs ℝ) {now : β → ℝ} {s
       (hg4.fst.prodMk (hg4.snd.fst.prodMk (hg4.snd.snd.fst.prodMk
         (hg4.snd.snd.snd.fst.prodMk (hep1.prodMk hg4.snd.snd.snd.snd.snd)))))
       (hcur1.prodMk (hg5.snd.fst.prodMk (hlv1.prodMk hg5.snd.snd.snd)))
+      (hplv1.prodMk hsw1)
   convert hres using 1
   funext x
-  dsimp only [applySync, accFn]
+  dsimp only [applySync, accFn, updLvFn]
   rcases Option.eq_none_or_eq_some (st x).sync with hs | ⟨prev, hs⟩ <;>
     simp only [hs, Option.elim, decide_eq_true_eq]
 
@@ -1226,23 +1269,45 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
   have hg1 := measurable_algState_g1.comp hst
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
+  have hplvEmp : Measurable fun x => (st x).prevLevels.isEmpty := by
+    have h1 : Measurable fun x => (st x).prevLevels.length == 0 :=
+      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hg6.fst)
+    convert h1 using 1; funext x; cases (st x).prevLevels <;> rfl
+  have hlvEmp : Measurable fun x => (st x).levels.isEmpty := by
+    have h1 : Measurable fun x => (st x).levels.length == 0 :=
+      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp
+        (measurable_list_length hg5.snd.snd.fst)
+    convert h1 using 1; funext x; cases (st x).levels <;> rfl
+  let prevLvlsFn : β → List (Fin R × ℝ) := fun x =>
+    if (st x).prevLevels.isEmpty then []
+    else (List.finRange R).map fun r => (r, assocGet (st x).prevLevels r s0)
+  have hprevLvls : Measurable prevLvlsFn :=
+    measurable_cond' hplvEmp (measurable_const (a := []))
+      (measurable_list_map
+        (measurable_snd.prodMk
+          (measurable_assocGet (hg6.fst.comp measurable_fst) measurable_snd measurable_const))
+        measurable_const)
   let lvlsFn : β → List (Fin R × ℝ) := fun x =>
-    (List.finRange R).map fun r => (r, assocGet (st x).levels r s0)
+    if (st x).levels.isEmpty then []
+    else (List.finRange R).map fun r => (r, assocGet (st x).levels r s0)
   have hlvls : Measurable lvlsFn :=
-    measurable_list_map
-      (measurable_snd.prodMk
-        (measurable_assocGet (hg5.snd.snd.fst.comp measurable_fst) measurable_snd measurable_const))
-      measurable_const
+    measurable_cond' hlvEmp (measurable_const (a := []))
+      (measurable_list_map
+        (measurable_snd.prodMk
+          (measurable_assocGet (hg5.snd.snd.fst.comp measurable_fst) measurable_snd measurable_const))
+        measurable_const)
   have hres : Measurable fun x => (lookupEdge (st x).edges (dst x)).elim
-      (AlgSyncInfo.mk s0 s0 (now x) (lvlsFn x) (st x).epochId false) fun e =>
+      (AlgSyncInfo.mk s0 s0 (now x) (prevLvlsFn x) (lvlsFn x) (st x).switchFrame (st x).epochId false)
+      fun e =>
       AlgSyncInfo.mk
         (sAdd e.off (sMul (clampSkewK e.slope) (sSub (now x) e.refTime)))
-        (clampSkewK e.slope) (now x) (lvlsFn x) (st x).epochId
+        (clampSkewK e.slope) (now x) (prevLvlsFn x) (lvlsFn x) (st x).switchFrame (st x).epochId
         (AlgScalar.le (sSub (now x) e.refTime) p.knobs.syncWin
           && AlgScalar.le e.minRtt (sMul (sQ 2 1) p.syncErrGate)) := by
     refine measurable_opt_elim
       (measurable_algSyncInfo_mk (measurable_const (a := (0 : ℝ))) (measurable_const (a := (0 : ℝ)))
-        hn hlvls hg4.snd.snd.snd.snd.fst (measurable_const (a := false))) ?_
+        hn hprevLvls hlvls hg6.snd hg4.snd.snd.snd.snd.fst (measurable_const (a := false))) ?_
       (measurable_lookupEdge hg1.snd.snd.snd.fst hd)
     have he_off : Measurable fun p : β × AlgEdgeEst ℝ => p.2.off :=
       (comap_measurable algEdgeEstEmbed).fst.comp measurable_snd
@@ -1257,7 +1322,8 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
         (measurable_const (a := p.knobs.syncWin)))
       (measurable_sLe he_rtt (measurable_const (a := sMul (sQ 2 1) p.syncErrGate)))
     have hoff := he_off.add (he_sl.mul ((hn.comp measurable_fst).sub he_ref))
-    exact measurable_algSyncInfo_mk hoff he_sl (hn.comp measurable_fst) (hlvls.comp measurable_fst)
+    exact measurable_algSyncInfo_mk hoff he_sl (hn.comp measurable_fst)
+      (hprevLvls.comp measurable_fst) (hlvls.comp measurable_fst) (hg6.snd.comp measurable_fst)
       (hg4.snd.snd.snd.snd.fst.comp measurable_fst) hfr
   convert hres using 1
   funext x; cases lookupEdge (st x).edges (dst x) <;> rfl
@@ -1934,7 +2000,8 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
     measurable_list_foldl_const (List.finRange R) (fun r =>
       measurable_snd.max (((hLnew r).comp measurable_fst).sub
         ((hLold r).comp measurable_fst)).abs) measurable_const
-  let maxStep := sMin p.syncErrGate (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
+  let smoothGate := sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
+  let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
   let LstepOf : β → Fin R → ℝ := fun x r =>
     let d := sSub (chooseBayesErm cfg p (edges x) (tgt x) (winS x) r) (LoldOf x r)
     if AlgScalar.lt maxStep (AlgScalar.abs d) then
@@ -1971,7 +2038,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
               ((List.finRange R).foldl (fun acc r' =>
                 sMax acc (AlgScalar.abs (sSub (chooseBayesErm cfg p (edges x) (tgt x) (winS x) r')
                   (LoldOf x r')))) s0)
-              p.syncErrGate then
+              smoothGate then
             chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
           else if AlgScalar.lt
               (sMul (AlgScalar.ofNat (max 1 R))
@@ -1988,7 +2055,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
                 (tgt x) (LoldOf x)) then
             LstepOf x r
           else LoldOf x r := by
-      funext x; unfold chooseLevelsHyst; dsimp only [maxStep, LoldOf, LstepOf, gN]
+      funext x; unfold chooseLevelsHyst; dsimp only [smoothGate, maxStep, LoldOf, LstepOf, gN]
       split_ifs <;> simp_all
     rw [heq]
     exact measurable_cond' hemp (hLnew r)
@@ -2000,6 +2067,33 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
     (measurable_from_prod_countable_left
       (f := fun q : β × Fin R =>
         chooseLevelsHyst cfg p (edges q.1) (tgt q.1) (winS q.1) (prevLevels q.1) q.2) hfn)
+
+private theorem measurable_updateSenderLevels (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {st : β → AlgState H R ℝ} {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
+    {rounds : β → List (List (Fin R × AlgSpeakerStats ℝ))}
+    (hst : Measurable st) (hed : Measurable edges) (ht : Measurable tgt) (hr : Measurable rounds) :
+    Measurable fun x => updateSenderLevels cfg p (st x) (edges x) (tgt x) (rounds x) := by
+  unfold updateSenderLevels
+  have hg2 := measurable_algState_g2.comp hst
+  have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
+  have hlv : Measurable fun x => (st x).levels := hg5.snd.snd.fst
+  have hplv : Measurable fun x => (st x).prevLevels := hg6.fst
+  have hsw : Measurable fun x => (st x).switchFrame := hg6.snd
+  have hnf : Measurable fun x => (st x).capCount * cfg.capBlock :=
+    (Measurable.of_discrete (f := fun n : ℕ => n * cfg.capBlock)).comp hg2.snd.fst
+  have hemp : Measurable fun x => (st x).levels.isEmpty := by
+    have h1 : Measurable fun x => (st x).levels.length == 0 :=
+      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hlv)
+    convert h1 using 1; funext x; cases (st x).levels <;> rfl
+  have hcomp := measurable_computeLevelList cfg p hed ht hr hlv
+  have hcool : MeasurableSet {x | (st x).switchFrame + levelSwitchCooldown cfg p.knobs
+      ≤ (st x).capCount * cfg.capBlock} :=
+    measurableSet_le
+      ((Measurable.of_discrete (f := fun n : ℕ => n + levelSwitchCooldown cfg p.knobs)).comp hsw)
+      hnf
+  refine measurable_cond' hemp (hcomp.prodMk (hcomp.prodMk (measurable_const (a := 0)))) ?_
+  exact Measurable.ite hcool (hlv.prodMk (hcomp.prodMk hnf)) (hplv.prodMk (hlv.prodMk hsw))
 
 private theorem measurable_candPlayableK (la : ℕ)
     {held : β → List (ℕ × ℕ)} {x : β → ℝ} (hh : Measurable held) (hx : Measurable x) :
@@ -2028,9 +2122,8 @@ private theorem measurable_playSampleStep (u gain : ℝ)
             else
               let gapF := AlgScalar.ofNat (k b - q.1)
               let minMono := sAdd q.2 (sAdd s1 u)
-              let lockLo := sMax minMono (sAdd q.2 (sMul gapF (sSub s1 u)))
               let lockHi := sAdd q.2 (sMul gapF (sAdd s1 u))
-              let lockCand := sMax lockLo (sMin lockHi (tgt b))
+              let lockCand := sMax minMono (sMin lockHi (tgt b))
               if guard b lockCand then (some (k b, lockCand), some lockCand)
               else
                 let fresh := sMax minMono (sMax s0 (tgt b))
@@ -2059,9 +2152,8 @@ private theorem measurable_playSampleStep (u gain : ℝ)
     · have hgap := measurable_natCast'
         ((Measurable.of_discrete (f := fun q : ℕ × ℕ => q.1 - q.2)).comp (hk'.prodMk hkl))
       have hminM := hxl.add_const (1 + u)
-      have hlo := hminM.max (hxl.add (hgap.mul_const (1 - u)))
       have hhi := hxl.add (hgap.mul_const (1 + u))
-      have hlc := hlo.max (hhi.min ht')
+      have hlc := hminM.max (hhi.min ht')
       have hfr := hminM.max ((measurable_const (a := (0 : ℝ))).max ht')
       refine measurable_cond' (hg.comp (hb.prodMk hlc))
         ((measurable_some.comp (hk'.prodMk hlc)).prodMk (measurable_some.comp hlc)) ?_
@@ -2086,6 +2178,7 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
   have hg3 := measurable_algState_g3.comp hst
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
   have hb : Measurable fun q : Q => q.1.capCount := hg2.snd.fst
   let firstFn : Q → ℕ := fun q => (q.2.2.1.head?.map Prod.fst).getD (q.1.capCount * cfg.capBlock)
   have hfirst : Measurable firstFn :=
@@ -2147,27 +2240,34 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
       (measurable_bool_and hallKnown
         (measurable_sLt (measurable_const (a := gridPoint p.knobs.latGrid p.knobs.maxLat 1))
           (htgt.sub hg2.snd.snd.snd.snd).abs))
-  let lvls1Fn : Q → List (Fin R × ℝ) := fun q =>
+  let updLvFn : Q → List (Fin R × ℝ) × List (Fin R × ℝ) × ℕ := fun q =>
     if (decide (h = cfg.sender) && tgtChgFn q) = true then
-      computeLevelList cfg p q.1.edges (tgtFn q) (q.1.curRoundStats :: q.1.roundHist) q.1.levels
-    else q.1.levels
-  have hlvls1 : Measurable lvls1Fn := by
-    dsimp only [lvls1Fn]
+      updateSenderLevels cfg p q.1 q.1.edges (tgtFn q) (q.1.curRoundStats :: q.1.roundHist)
+    else (q.1.prevLevels, q.1.levels, q.1.switchFrame)
+  have hupdLv : Measurable updLvFn := by
+    dsimp only [updLvFn]
     by_cases hs : h = cfg.sender
     · simp only [decide_eq_true hs, Bool.true_and]
       exact measurable_cond' htgtChg
-        (measurable_computeLevelList cfg p hg1.snd.snd.snd.fst htgt
-          (measurable_list_cons hg5.fst hg5.snd.fst) hg5.snd.snd.fst)
-        hg5.snd.snd.fst
+        (measurable_updateSenderLevels cfg p hst hg1.snd.snd.snd.fst htgt
+          (measurable_list_cons hg5.fst hg5.snd.fst))
+        (hg6.fst.prodMk (hg5.snd.snd.fst.prodMk hg6.snd))
     · simp only [decide_eq_false hs, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-      exact hg5.snd.snd.fst
+      exact hg6.fst.prodMk (hg5.snd.snd.fst.prodMk hg6.snd)
+  have hplv1 : Measurable fun q : Q => (updLvFn q).1 := measurable_fst.comp hupdLv
+  have hlvls1 : Measurable fun q : Q => (updLvFn q).2.1 :=
+    measurable_fst.comp (measurable_snd.comp hupdLv)
+  have hsw1 : Measurable fun q : Q => (updLvFn q).2.2 :=
+    measurable_snd.comp (measurable_snd.comp hupdLv)
   let stTmpFn : Q → AlgState H R ℝ := fun q =>
-    { q.1 with levels := lvls1Fn q, lastTarget := tgtFn q }
+    { q.1 with prevLevels := (updLvFn q).1, levels := (updLvFn q).2.1
+               switchFrame := (updLvFn q).2.2, lastTarget := tgtFn q }
   have hstTmp : Measurable stTmpFn :=
     measurable_algState_of_groups hg1
       (hg2.fst.prodMk (hg2.snd.fst.prodMk (hg2.snd.snd.fst.prodMk (hg2.snd.snd.snd.fst.prodMk htgt))))
       hg3 hg4
       (hg5.fst.prodMk (hg5.snd.fst.prodMk (hlvls1.prodMk hg5.snd.snd.snd)))
+      (hplv1.prodMk hsw1)
   let audioFn : Q → List (H × AlgMsg H R ℝ × ℕ × ℕ) := fun q =>
     cfg.remotes.flatMap fun dst =>
       if lostFn q then []
@@ -2278,16 +2378,164 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
         (hcache1.prodMk (hg3.snd.snd.snd.snd.fst.prodMk hheld1)))))
       (hcapRef1.prodMk hg4.snd)
       (hstats1.prodMk (hg5.snd.fst.prodMk (hlvls1.prodMk hg5.snd.snd.snd)))
+      (hplv1.prodMk hsw1)
   convert measurable_algOutcome_mk hstOut (measurable_const (a := [])) haudio
     (measurable_const (a := [])) using 1
   funext ⟨st, now, fs, rep⟩
-  dsimp only [stepHanded, audioFn, stTmpFn, lvls1Fn, tgtChgFn, capRFn, orig1Fn, updFn, srFn,
+  dsimp only [stepHanded, audioFn, stTmpFn, updLvFn, tgtChgFn, capRFn, orig1Fn, updFn, srFn,
     firstFn, tgtFn, lostFn]
+  generalize (if (decide (h = cfg.sender) &&
+      (((st.capCount == 0) && cfg.remotes.isEmpty)
+        || ((cfg.remotes.all fun d => (lookupEdge st.edges d).isSome)
+            && AlgScalar.lt (gridPoint p.knobs.latGrid p.knobs.maxLat 1)
+              (AlgScalar.abs (sSub ((fs.head?.map Prod.snd).getD st.lastTarget) st.lastTarget))))) = true then
+      updateSenderLevels cfg p st st.edges ((fs.head?.map Prod.snd).getD st.lastTarget)
+        (st.curRoundStats :: st.roundHist)
+    else (st.prevLevels, st.levels, st.switchFrame)) = uLv
+  rcases uLv with ⟨pl1, lv1, sw1⟩
   congr 1; congr 1; funext dst
   by_cases h1 : fs.isEmpty = true
   · simp only [h1, ↓reduceIte]
   · simp only [h1, Bool.false_eq_true, ↓reduceIte]
     cases pacedParitySlot p.fecK (min p.fecParities (assocGet st.fecPar dst 0)) st.capCount <;> rfl
+
+private def stepAskedPlayGuard (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (held : List (ℕ × ℕ)) (ref : ℕ) (refRead lvlOld lvlNew swF syncedOut x : ℝ) : Bool :=
+  candPlayableK p.lookahead held x &&
+  let capTimeX := sAdd refRead (sMul (sSub x (AlgScalar.ofNat ref)) (sDiv s1 cfg.rate))
+  let latX := sSub syncedOut capTimeX
+  let lvlX := if AlgScalar.lt x swF then lvlOld else lvlNew
+  AlgScalar.le s0 latX && AlgScalar.le latX (sAdd p.knobs.maxLat p.knobs.lqrClampDur)
+    && AlgScalar.le (AlgScalar.abs (sSub latX lvlX))
+      (sMul p.knobs.lqrGateFrac p.syncErrGate)
+    && AlgScalar.le (sSub (AlgScalar.ofNat ref) x)
+      (sMul (sAdd (sAdd p.knobs.maxLat p.knobs.lqrClampDur) cfg.capBufDur) cfg.rate)
+    && AlgScalar.le swF (sAdd x (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
+
+private def stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (ctx : List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ)
+    (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) (k : ℕ) :
+    Option (ℕ × ℝ) × List (ℕ × ℝ) :=
+  let (held, ref, refRead, lvlOld, lvlNew, swF, syncBase, syncSlope) := ctx
+  let syncedOut := sAdd syncBase (sMul syncSlope (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
+  let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+  let target := if AlgScalar.lt tgtOld swF then tgtOld
+    else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
+  let res := playSampleStep p.knobs.speedBound p.lqrGain
+    (stepAskedPlayGuard cfg p held ref refRead lvlOld lvlNew swF syncedOut) target acc.1 k
+  res.2.elim (res.1, acc.2) fun x => (res.1, (k, x) :: acc.2)
+
+private def stepAskedPlayLoop (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (ctx : List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ)
+    (init : Option (ℕ × ℝ)) (outs : List ℕ) : Option (ℕ × ℝ) × List (ℕ × ℝ) :=
+  outs.foldl (stepAskedPlayStep cfg p ctx) (init, [])
+
+omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
+private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    Measurable fun u : ((List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ) ×
+        (Option (ℕ × ℝ) × List (ℕ × ℝ))) × ℕ =>
+      stepAskedPlayStep cfg p u.1.1 u.1.2 u.2 := by
+  have : DiscreteMeasurableSpace (List (ℕ × ℕ)) := measurable_list_discrete
+  let C := List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ
+  let U := (C × (Option (ℕ × ℝ) × List (ℕ × ℝ))) × ℕ
+  have hc : Measurable fun u : U => u.1.1 := measurable_fst.comp measurable_fst
+  have hacc : Measurable fun u : U => u.1.2 := measurable_snd.comp measurable_fst
+  have hk : Measurable fun u : U => u.2 := measurable_snd
+  have hheld : Measurable fun u : U => u.1.1.1 := measurable_fst.comp hc
+  have href : Measurable fun u : U => u.1.1.2.1 := measurable_fst.comp (measurable_snd.comp hc)
+  have hrefF : Measurable fun u : U => (u.1.1.2.1 : ℝ) := measurable_natCast' href
+  have hrefR : Measurable fun u : U => u.1.1.2.2.1 :=
+    measurable_fst.comp (measurable_snd.comp (measurable_snd.comp hc))
+  have hlvlOld : Measurable fun u : U => u.1.1.2.2.2.1 :=
+    measurable_fst.comp (measurable_snd.comp (measurable_snd.comp (measurable_snd.comp hc)))
+  have hlvlNew : Measurable fun u : U => u.1.1.2.2.2.2.1 :=
+    measurable_fst.comp (measurable_snd.comp (measurable_snd.comp
+      (measurable_snd.comp (measurable_snd.comp hc))))
+  have hswF : Measurable fun u : U => u.1.1.2.2.2.2.2.1 :=
+    measurable_fst.comp (measurable_snd.comp (measurable_snd.comp
+      (measurable_snd.comp (measurable_snd.comp (measurable_snd.comp hc)))))
+  have hsb : Measurable fun u : U => u.1.1.2.2.2.2.2.2.1 :=
+    measurable_fst.comp (measurable_snd.comp (measurable_snd.comp
+      (measurable_snd.comp (measurable_snd.comp (measurable_snd.comp (measurable_snd.comp hc))))))
+  have hss : Measurable fun u : U => u.1.1.2.2.2.2.2.2.2 :=
+    measurable_snd.comp (measurable_snd.comp (measurable_snd.comp
+      (measurable_snd.comp (measurable_snd.comp (measurable_snd.comp (measurable_snd.comp hc))))))
+  let soFn : U → ℝ := fun u =>
+    sAdd u.1.1.2.2.2.2.2.2.1 (sMul u.1.1.2.2.2.2.2.2.2 (sMul (AlgScalar.ofNat u.2) (sDiv s1 cfg.rate)))
+  have hso : Measurable soFn :=
+    hsb.add (hss.mul ((measurable_natCast' hk).mul_const (sDiv s1 cfg.rate)))
+  let tgtOldFn : U → ℝ := fun u =>
+    sAdd (AlgScalar.ofNat u.1.1.2.1) (sMul (sSub (sSub (soFn u) u.1.1.2.2.1) u.1.1.2.2.2.1) cfg.rate)
+  have htgtOld : Measurable tgtOldFn :=
+    hrefF.add (((hso.sub hrefR).sub hlvlOld).mul_const cfg.rate)
+  let tgtNewFn : U → ℝ := fun u =>
+    sAdd (AlgScalar.ofNat u.1.1.2.1)
+      (sMul (sSub (sSub (soFn u) u.1.1.2.2.1) u.1.1.2.2.2.2.1) cfg.rate)
+  have htgtNew : Measurable tgtNewFn :=
+    hrefF.add (((hso.sub hrefR).sub hlvlNew).mul_const cfg.rate)
+  let tgtFn : U → ℝ := fun u =>
+    if AlgScalar.lt (tgtOldFn u) u.1.1.2.2.2.2.2.1 then tgtOldFn u else tgtNewFn u
+  have htgt : Measurable tgtFn := measurable_cond' (measurable_sLt htgtOld hswF) htgtOld htgtNew
+  have hguard : Measurable fun w : U × ℝ =>
+      stepAskedPlayGuard cfg p w.1.1.1.1 w.1.1.1.2.1 w.1.1.1.2.2.1 w.1.1.1.2.2.2.1
+        w.1.1.1.2.2.2.2.1 w.1.1.1.2.2.2.2.2.1 (soFn w.1) w.2 := by
+    unfold stepAskedPlayGuard
+    have hcapT : Measurable fun w : U × ℝ =>
+        sAdd w.1.1.1.2.2.1 (sMul (sSub w.2 (AlgScalar.ofNat w.1.1.1.2.1)) (sDiv s1 cfg.rate)) :=
+      (hrefR.comp measurable_fst).add
+        ((measurable_snd.sub (hrefF.comp measurable_fst)).mul_const (sDiv s1 cfg.rate))
+    have hlatX : Measurable fun w : U × ℝ =>
+        sSub (soFn w.1)
+          (sAdd w.1.1.1.2.2.1 (sMul (sSub w.2 (AlgScalar.ofNat w.1.1.1.2.1)) (sDiv s1 cfg.rate))) :=
+      (hso.comp measurable_fst).sub hcapT
+    have hswFw : Measurable fun w : U × ℝ => w.1.1.1.2.2.2.2.2.1 :=
+      hswF.comp measurable_fst
+    have hlvlX : Measurable fun w : U × ℝ =>
+        if AlgScalar.lt w.2 w.1.1.1.2.2.2.2.2.1 then w.1.1.1.2.2.2.1 else w.1.1.1.2.2.2.2.1 :=
+      measurable_cond' (measurable_sLt measurable_snd hswFw)
+        (hlvlOld.comp measurable_fst) (hlvlNew.comp measurable_fst)
+    exact measurable_bool_and
+      (measurable_candPlayableK p.lookahead (hheld.comp measurable_fst) measurable_snd)
+      (measurable_bool_and
+        (measurable_bool_and
+          (measurable_bool_and
+            (measurable_bool_and (measurable_sLe (measurable_const (a := s0)) hlatX)
+              (measurable_sLe hlatX (measurable_const (a := sAdd p.knobs.maxLat p.knobs.lqrClampDur))))
+            (measurable_sLe (hlatX.sub hlvlX).abs
+              (measurable_const (a := sMul p.knobs.lqrGateFrac p.syncErrGate))))
+          (measurable_sLe ((hrefF.comp measurable_fst).sub measurable_snd)
+            (measurable_const (a := sMul (sAdd (sAdd p.knobs.maxLat p.knobs.lqrClampDur)
+              cfg.capBufDur) cfg.rate))))
+        (measurable_sLe hswFw
+          (measurable_snd.add_const (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))))
+  have hres := measurable_playSampleStep p.knobs.speedBound p.lqrGain
+    (guard := fun u : U => stepAskedPlayGuard cfg p u.1.1.1 u.1.1.2.1 u.1.1.2.2.1 u.1.1.2.2.2.1
+      u.1.1.2.2.2.2.1 u.1.1.2.2.2.2.2.1 (soFn u))
+    hguard htgt (measurable_fst.comp hacc) hk
+  refine measurable_opt_elim
+    ((measurable_fst.comp hres).prodMk (measurable_snd.comp hacc)) ?_ (measurable_snd.comp hres)
+  exact (measurable_fst.comp (hres.comp measurable_fst)).prodMk
+    (measurable_list_cons ((hk.comp measurable_fst).prodMk measurable_snd)
+      (measurable_snd.comp (hacc.comp measurable_fst)))
+
+omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
+private theorem measurable_stepAskedPlayLoop (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    Measurable fun z : (List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ) ×
+        Option (ℕ × ℝ) × List ℕ =>
+      stepAskedPlayLoop cfg p z.1 z.2.1 z.2.2 := by
+  have : DiscreteMeasurableSpace (List (ℕ × ℕ)) := measurable_list_discrete
+  have : DiscreteMeasurableSpace (List ℕ) := measurable_list_discrete
+  let C := List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ
+  let Z := C × Option (ℕ × ℝ) × List ℕ
+  let V := (Z × (Option (ℕ × ℝ) × List (ℕ × ℝ))) × ℕ
+  unfold stepAskedPlayLoop
+  refine measurable_list_foldl ?_
+    ((measurable_fst.comp measurable_snd).prodMk (measurable_const (a := [])))
+    (measurable_snd.comp measurable_snd)
+  have hmap : Measurable fun v : V => ((v.1.1.1, v.1.2), v.2) :=
+    ((measurable_fst.comp (measurable_fst.comp measurable_fst)).prodMk
+      (measurable_snd.comp measurable_fst)).prodMk measurable_snd
+  exact measurable_comp_eq (measurable_stepAskedPlayStep cfg p) hmap fun _ => rfl
 
 omit [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
@@ -2309,6 +2557,7 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
   have hg3 := measurable_algState_g3.comp hst
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
   let bFn : Q → ℕ := fun q => assocGet q.1.outCount q.2.2.1 0
   have hb : Measurable bFn := measurable_assocGet hg3.snd.fst hr (measurable_const (a := 0))
   let firstFn : Q → ℕ := fun q => q.2.2.2.1.head?.getD 0
@@ -2380,7 +2629,7 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
         measurable_fst.comp (measurable_snd.comp (measurable_snd.comp measurable_fst))
       have hirt3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
           z.2.refTime :=
-        (comap_measurable algSyncInfoEmbed).snd.snd.fst.comp measurable_snd
+        measurable_algSyncInfoEmbed.snd.snd.fst.comp measurable_snd
       exact measurable_bool_and
         (measurable_bool_and
           (measurable_bool_and
@@ -2396,118 +2645,64 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
   let initLFn : Q → Option (ℕ × ℝ) := fun q => assocGet q.1.lastPlayed q.2.2.1 none
   have hinitL : Measurable initLFn :=
     measurable_assocGet hg5.snd.snd.snd.fst hr (measurable_const (a := none))
+  let lvlOldFn : Q → ℝ := fun q =>
+    sMax s0 (sMin (assocGet q.1.prevLevels q.2.2.1 s0) p.knobs.maxLat)
+  have hlvlOld : Measurable lvlOldFn :=
+    (measurable_const (a := (s0 : ℝ))).max
+      ((measurable_assocGet hg6.fst hr (measurable_const (a := (s0 : ℝ)))).min
+        (measurable_const (a := p.knobs.maxLat)))
+  let lvlNewFn : Q → ℝ := fun q =>
+    sMax s0 (sMin (assocGet q.1.levels q.2.2.1 s0) p.knobs.maxLat)
+  have hlvlNew : Measurable lvlNewFn :=
+    (measurable_const (a := (s0 : ℝ))).max
+      ((measurable_assocGet hg5.snd.snd.fst hr (measurable_const (a := (s0 : ℝ)))).min
+        (measurable_const (a := p.knobs.maxLat)))
+  let swFFn : Q → ℝ := fun q => AlgScalar.ofNat q.1.switchFrame
+  have hswF : Measurable swFFn := measurable_natCast' hg6.snd
+  let spFn : Q → ℝ × ℝ := fun q =>
+    if h = cfg.sender then (orig1Fn q, s1)
+    else q.1.sync.elim (orig1Fn q, s1) fun info =>
+      let s := clampSkewK info.slope
+      let inv1s := sDiv s1 (sAdd s1 s)
+      (sAdd info.refTime (sMul inv1s (sSub (sSub (orig1Fn q) info.off) info.refTime)), inv1s)
+  have hsp : Measurable spFn := by
+    dsimp only [spFn]
+    by_cases hs : h = cfg.sender
+    · simp only [hs, ↓reduceIte]; exact horig1.prodMk (measurable_const (a := s1))
+    · simp only [hs, ↓reduceIte]
+      refine measurable_opt_elim (horig1.prodMk (measurable_const (a := s1))) ?_
+        hg1.snd.snd.snd.snd.fst
+      have hoff : Measurable fun p' : Q × AlgSyncInfo R ℝ => p'.2.off :=
+        measurable_algSyncInfoEmbed.fst.comp measurable_snd
+      have hsl : Measurable fun p' : Q × AlgSyncInfo R ℝ => clampSkewK p'.2.slope :=
+        measurable_clampSkewK (measurable_algSyncInfoEmbed.snd.fst.comp measurable_snd)
+      have href : Measurable fun p' : Q × AlgSyncInfo R ℝ => p'.2.refTime :=
+        measurable_algSyncInfoEmbed.snd.snd.fst.comp measurable_snd
+      have hinv := (measurable_const (a := (s1 : ℝ))).div ((measurable_const (a := s1)).add hsl)
+      exact (href.add (hinv.mul (((horig1.comp measurable_fst).sub hoff).sub href))).prodMk hinv
   let playPairFn : Q → Option (ℕ × ℝ) × List (ℕ × ℝ) := fun q =>
     if !frFn q || !fenFn q then (initLFn q, ([] : List (ℕ × ℝ)))
     else q.1.capRef.elim (initLFn q, []) fun cr =>
-      let lvl := sMax s0 (sMin (assocGet q.1.levels q.2.2.1 s0) p.knobs.maxLat)
-      let sp := if h = cfg.sender then (orig1Fn q, s1)
-        else q.1.sync.elim (orig1Fn q, s1) fun info =>
-          let s := clampSkewK info.slope
-          let inv1s := sDiv s1 (sAdd s1 s)
-          (sAdd info.refTime (sMul inv1s (sSub (sSub (orig1Fn q) info.off) info.refTime)), inv1s)
-      q.2.2.2.1.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) k =>
-        let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
-        let guard (x : ℝ) : Bool :=
-          candPlayableK p.lookahead q.1.held x &&
-          let capTimeX := sAdd cr.2.1 (sMul (sSub x (AlgScalar.ofNat cr.1)) (sDiv s1 cfg.rate))
-          let latX := sSub syncedOut capTimeX
-          AlgScalar.le s0 latX && AlgScalar.le latX (sAdd p.knobs.maxLat p.knobs.lqrClampDur)
-            && AlgScalar.le (AlgScalar.abs (sSub latX lvl)) (sMul (sQ 2 1) p.syncErrGate)
-            && AlgScalar.le (sSub (AlgScalar.ofNat cr.1) x)
-              (sMul (sAdd (sAdd p.knobs.maxLat p.knobs.lqrClampDur) cfg.capBufDur) cfg.rate)
-        let target := sAdd (AlgScalar.ofNat cr.1)
-          (sMul (sSub (sSub syncedOut cr.2.1) lvl) cfg.rate)
-        let res := playSampleStep p.knobs.speedBound p.lqrGain guard target acc.1 k
-        res.2.elim (res.1, acc.2) fun x => (res.1, (k, x) :: acc.2)) (initLFn q, [])
+      stepAskedPlayLoop cfg p
+        (q.1.held, cr.1, cr.2.1, lvlOldFn q, lvlNewFn q, swFFn q, (spFn q).1, (spFn q).2)
+        (initLFn q) q.2.2.2.1
   have hplayPair : Measurable playPairFn := by
     refine measurable_cond' (measurable_bool_or (measurable_bool_not hfr) (measurable_bool_not hfen))
-      (hinitL.prodMk (measurable_const (a := []))) ?_
-    refine measurable_opt_elim (hinitL.prodMk (measurable_const (a := []))) ?_ hg4.fst
-    let Z := Q × (ℕ × ℝ × ℝ)
-    have hq : Measurable fun z : Z => z.1 := measurable_fst
-    have hcr : Measurable fun z : Z => z.2 := measurable_snd
-    let lvlFn : Z → ℝ := fun z =>
-      sMax s0 (sMin (assocGet z.1.1.levels z.1.2.2.1 s0) p.knobs.maxLat)
-    have hlvl : Measurable lvlFn :=
-      (measurable_const (a := (s0 : ℝ))).max
-        ((measurable_assocGet (hg5.snd.snd.fst.comp hq) (hr.comp hq)
-          (measurable_const (a := (s0 : ℝ)))).min (measurable_const (a := p.knobs.maxLat)))
-    let spFn : Z → ℝ × ℝ := fun z =>
-      if h = cfg.sender then (orig1Fn z.1, s1)
-      else z.1.1.sync.elim (orig1Fn z.1, s1) fun info =>
-        let s := clampSkewK info.slope
-        let inv1s := sDiv s1 (sAdd s1 s)
-        (sAdd info.refTime (sMul inv1s (sSub (sSub (orig1Fn z.1) info.off) info.refTime)), inv1s)
-    have hsp : Measurable spFn := by
-      dsimp only [spFn]
-      by_cases hs : h = cfg.sender
-      · simp only [hs, ↓reduceIte]; exact (horig1.comp hq).prodMk (measurable_const (a := s1))
-      · simp only [hs, ↓reduceIte]
-        refine measurable_opt_elim ((horig1.comp hq).prodMk (measurable_const (a := s1))) ?_
-          (hg1.snd.snd.snd.snd.fst.comp hq)
-        have hoff : Measurable fun p' : Z × AlgSyncInfo R ℝ => p'.2.off :=
-          (comap_measurable algSyncInfoEmbed).fst.comp measurable_snd
-        have hsl : Measurable fun p' : Z × AlgSyncInfo R ℝ => clampSkewK p'.2.slope :=
-          measurable_clampSkewK ((comap_measurable algSyncInfoEmbed).snd.fst.comp measurable_snd)
-        have href : Measurable fun p' : Z × AlgSyncInfo R ℝ => p'.2.refTime :=
-          (comap_measurable algSyncInfoEmbed).snd.snd.fst.comp measurable_snd
-        have hinv := (measurable_const (a := (s1 : ℝ))).div ((measurable_const (a := s1)).add hsl)
-        exact (href.add (hinv.mul (((horig1.comp (hq.comp measurable_fst)).sub hoff).sub href))).prodMk hinv
-    refine measurable_list_foldl ?_ ((hinitL.comp hq).prodMk (measurable_const (a := [])))
-      (houts.comp hq)
-    let U := (Z × (Option (ℕ × ℝ) × List (ℕ × ℝ))) × ℕ
-    have hz : Measurable fun u : U => u.1.1 := measurable_fst.comp measurable_fst
-    have hacc : Measurable fun u : U => u.1.2 := measurable_snd.comp measurable_fst
-    have hk : Measurable fun u : U => u.2 := measurable_snd
-    let soFn : U → ℝ := fun u =>
-      sAdd (spFn u.1.1).1 (sMul (spFn u.1.1).2 (sMul (AlgScalar.ofNat u.2) (sDiv s1 cfg.rate)))
-    have hso : Measurable soFn := (measurable_fst.comp (hsp.comp hz)).add
-      ((measurable_snd.comp (hsp.comp hz)).mul
-        ((measurable_natCast' hk).mul_const (sDiv s1 cfg.rate)))
-    have hrefF : Measurable fun u : U => (u.1.1.2.1 : ℝ) :=
-      measurable_natCast' (measurable_fst.comp (hcr.comp hz))
-    have hrefR : Measurable fun u : U => u.1.1.2.2.1 :=
-      measurable_fst.comp (measurable_snd.comp (hcr.comp hz))
-    let tgtPFn : U → ℝ := fun u =>
-      sAdd (AlgScalar.ofNat u.1.1.2.1)
-        (sMul (sSub (sSub (soFn u) u.1.1.2.2.1) (lvlFn u.1.1)) cfg.rate)
-    have htgtP : Measurable tgtPFn :=
-      hrefF.add (((hso.sub hrefR).sub (hlvl.comp hz)).mul_const cfg.rate)
-    have hres : Measurable fun u : U =>
-        playSampleStep p.knobs.speedBound p.lqrGain (fun x =>
-          candPlayableK p.lookahead u.1.1.1.1.held x &&
-          let capTimeX := sAdd u.1.1.2.2.1 (sMul (sSub x (AlgScalar.ofNat u.1.1.2.1)) (sDiv s1 cfg.rate))
-          let latX := sSub (soFn u) capTimeX
-          AlgScalar.le s0 latX && AlgScalar.le latX (sAdd p.knobs.maxLat p.knobs.lqrClampDur)
-            && AlgScalar.le (AlgScalar.abs (sSub latX (lvlFn u.1.1))) (sMul (sQ 2 1) p.syncErrGate)
-            && AlgScalar.le (sSub (AlgScalar.ofNat u.1.1.2.1) x)
-              (sMul (sAdd (sAdd p.knobs.maxLat p.knobs.lqrClampDur) cfg.capBufDur) cfg.rate))
-          (tgtPFn u) u.1.2.1 u.2 := by
-      refine measurable_playSampleStep p.knobs.speedBound p.lqrGain ?_ htgtP
-        (measurable_fst.comp hacc) hk
-      have hcapT : Measurable fun w : U × ℝ =>
-          sAdd w.1.1.1.2.2.1 (sMul (sSub w.2 (AlgScalar.ofNat w.1.1.1.2.1)) (sDiv s1 cfg.rate)) :=
-        (hrefR.comp measurable_fst).add
-          ((measurable_snd.sub (hrefF.comp measurable_fst)).mul_const (sDiv s1 cfg.rate))
-      have hlatX := (hso.comp measurable_fst).sub hcapT
-      have hsnap := measurable_sLe (hlatX.sub (hlvl.comp (hz.comp measurable_fst))).abs
-        (measurable_const (a := sMul (sQ 2 1) p.syncErrGate))
-      exact measurable_bool_and
-        (measurable_candPlayableK p.lookahead
-          (hg3.snd.snd.snd.snd.snd.comp (hq.comp (hz.comp measurable_fst))) measurable_snd)
-        (measurable_bool_and
-          (measurable_bool_and
-            (measurable_bool_and (measurable_sLe (measurable_const (a := s0)) hlatX)
-              (measurable_sLe hlatX (measurable_const (a := sAdd p.knobs.maxLat p.knobs.lqrClampDur))))
-            hsnap)
-          (measurable_sLe ((hrefF.comp measurable_fst).sub measurable_snd)
-            (measurable_const (a := sMul (sAdd (sAdd p.knobs.maxLat p.knobs.lqrClampDur)
-              cfg.capBufDur) cfg.rate))))
-    refine measurable_opt_elim
-      ((measurable_fst.comp hres).prodMk (measurable_snd.comp hacc)) ?_ (measurable_snd.comp hres)
-    exact (measurable_fst.comp (hres.comp measurable_fst)).prodMk
-      (measurable_list_cons ((hk.comp measurable_fst).prodMk measurable_snd)
-        (measurable_snd.comp (hacc.comp measurable_fst)))
+      (hinitL.prodMk (measurable_const (a := ([] : List (ℕ × ℝ))))) ?_
+    refine measurable_opt_elim (hinitL.prodMk (measurable_const (a := ([] : List (ℕ × ℝ))))) ?_ hg4.fst
+    have hq : Measurable fun z : Q × (ℕ × ℝ × ℝ) => z.1 := measurable_fst
+    have hcr : Measurable fun z : Q × (ℕ × ℝ × ℝ) => z.2 := measurable_snd
+    have hctx : Measurable fun z : Q × (ℕ × ℝ × ℝ) =>
+        (z.1.1.held, z.2.1, z.2.2.1, lvlOldFn z.1, lvlNewFn z.1, swFFn z.1,
+          (spFn z.1).1, (spFn z.1).2) :=
+      (hg3.snd.snd.snd.snd.snd.comp hq).prodMk
+        ((measurable_fst.comp hcr).prodMk
+          ((measurable_fst.comp (measurable_snd.comp hcr)).prodMk
+            ((hlvlOld.comp hq).prodMk
+              ((hlvlNew.comp hq).prodMk
+                ((hswF.comp hq).prodMk (hsp.comp hq))))))
+    exact measurable_comp_eq (measurable_stepAskedPlayLoop cfg p)
+      (hctx.prodMk ((hinitL.comp hq).prodMk (houts.comp hq))) fun _ => rfl
   have hstOut : Measurable fun q : Q =>
       { q.1 with
         outRing := assocSet q.1.outRing q.2.2.1 (ring1Fn q)
@@ -2523,37 +2718,18 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
       (hg5.fst.prodMk (hg5.snd.fst.prodMk (hg5.snd.snd.fst.prodMk
         ((measurable_assocSet hg5.snd.snd.snd.fst hr (measurable_fst.comp hplayPair)).prodMk
           hg5.snd.snd.snd.snd))))
+      hg6
   convert measurable_algOutcome_mk hstOut (measurable_const (a := [])) (measurable_const (a := []))
     (measurable_list_reverse' (measurable_snd.comp hplayPair)) using 1
   funext ⟨st, now, r, outs, rep⟩
-  dsimp only [stepAsked, playPairFn, frFn, fenFn, initLFn, ring1Fn, orig1Fn, updFn, srFn, firstFn,
-    bFn, ring0Fn, Function.comp_apply]
+  dsimp only [stepAsked, playPairFn, frFn, fenFn, initLFn, lvlOldFn, lvlNewFn, swFFn, spFn,
+    ring1Fn, orig1Fn, updFn, srFn, firstFn, bFn, ring0Fn, Function.comp_apply]
   generalize updateDevOrigin p.devWin (cfg.outBlockDur r) (assocGet st.outCount r 0)
       (sSub (safeDevReport p.knobs.devClampTol (cfg.speakerLead r) now rep)
         (sDiv (sSub (AlgScalar.ofNat (outs.head?.getD 0))
           (AlgScalar.ofNat (assocGet st.outCount r 0 * cfg.outBlock r))) cfg.rate))
       (assocGet st.outRing r []) = uDev
   rcases uDev with ⟨ring1, orig1⟩
-  have hfenEq : (if h = cfg.sender then true
-      else match st.pongFence, st.capRef, st.sync with
-        | some (_, t3, t4), some (_, refRead, _), some info =>
-            AlgScalar.le t4 now
-              && AlgScalar.le (sSub now t4) p.knobs.syncWin
-              && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin)
-              && AlgScalar.le (sSub t3 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
-              && AlgScalar.le (sSub info.refTime t3) (sMul (sQ 2 1) p.knobs.syncWin)
-        | _, _, _ => false)
-      = (if h = cfg.sender then true
-        else st.pongFence.elim false fun pf => st.capRef.elim false fun cr =>
-          st.sync.elim false fun info =>
-            AlgScalar.le pf.2.2 now
-              && AlgScalar.le (sSub now pf.2.2) p.knobs.syncWin
-              && AlgScalar.le (sSub pf.2.1 cr.2.1) (sAdd p.knobs.maxLat p.knobs.syncWin)
-              && AlgScalar.le (sSub pf.2.1 info.refTime) (sMul (sQ 2 1) p.knobs.syncWin)
-              && AlgScalar.le (sSub info.refTime pf.2.1) (sMul (sQ 2 1) p.knobs.syncWin)) := by
-    by_cases hs : h = cfg.sender
-    · simp only [hs, ↓reduceIte]
-    · simp only [hs, ↓reduceIte]; cases st.pongFence <;> cases st.capRef <;> cases st.sync <;> rfl
   have hOutEq : ∀ a b : Option (ℕ × ℝ) × List (ℕ × ℝ), a = b →
       (match a with
         | (last1, playsRev) =>
@@ -2582,9 +2758,11 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
     | none => rfl
     | some cr =>
         rcases cr with ⟨ref, refRead, tgtLat⟩
-        dsimp only [Option.elim]
+        unfold stepAskedPlayLoop
         refine congrArg (fun f => outs.foldl f _) ?_
         funext acc k
+        unfold stepAskedPlayStep stepAskedPlayGuard
+        dsimp only
         generalize playSampleStep p.knobs.speedBound p.lqrGain _ _ acc.1 k = pr
         rcases pr with ⟨nl, p?⟩
         cases p? <;> rfl
@@ -2602,8 +2780,11 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
             | some info =>
                 dsimp only [Option.elim]
                 refine ite_congr rfl (fun _ => rfl) (fun _ => ?_)
+                unfold stepAskedPlayLoop
                 refine congrArg (fun f => outs.foldl f _) ?_
                 funext acc k
+                unfold stepAskedPlayStep stepAskedPlayGuard
+                dsimp only
                 generalize playSampleStep p.knobs.speedBound p.lqrGain _ _ acc.1 k = pr
                 rcases pr with ⟨nl, p?⟩
                 cases p? <;> rfl
@@ -2633,6 +2814,7 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
   have hg3 := measurable_algState_g3.comp hst
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
   let bbFn : Q → List ℕ := fun q => extractBroughtBlocks cfg.capBlock q.2.2.2.2.2.2
   have hbb : Measurable bbFn :=
     (Measurable.of_discrete (f := extractBroughtBlocks cfg.capBlock)).comp hbr
@@ -2754,6 +2936,7 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
         (hg4.snd.fst.prodMk ((measurable_some.comp htop).prodMk
           (hmiss1.prodMk hg4.snd.snd.snd.snd))))
       (hstats1.prodMk hg5.snd)
+      hg6
   have hnack : Measurable fun q : Q =>
       if !(gapFn q).isEmpty && !(miss1Fn q).isEmpty then
         [(cfg.sender, AlgMsg.feedback (H := H) q.1.epochId (miss1Fn q)
@@ -2796,6 +2979,7 @@ private theorem measurable_receiveFeedback (cfg : AlgConfig H R ℝ) (p : Derive
   have hg3 := measurable_algState_g3.comp hst
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
   let nextStatsFn : Q → List (Fin R × AlgSpeakerStats ℝ) := fun q =>
     if (q.2.2.2.1 == q.2.1.epochId) = true then
       q.2.2.2.2.2.foldl (fun acc x =>
@@ -2849,6 +3033,7 @@ private theorem measurable_receiveFeedback (cfg : AlgConfig H R ℝ) (p : Derive
     measurable_algState_of_groups hg1 hg2 hg3 hg4
       (hnextStats.prodMk (hg5.snd.fst.prodMk (hg5.snd.snd.fst.prodMk (hg5.snd.snd.snd.fst.prodMk
         (hg5.snd.snd.snd.snd.fst.prodMk (hnextFec.prodMk hnextNacks))))))
+      hg6
   let infoFn : Q → AlgSyncInfo R ℝ := fun q => syncInfoFor p (st1Fn q) q.1 q.2.2.1
   have hinfo : Measurable infoFn := measurable_syncInfoFor p hst1 horg hnow
   let retxLogFn : Q → List (ℝ × ℕ) := fun q => assocGet q.2.1.log (AlgLane.audioRetx, q.1) []
@@ -2936,6 +3121,7 @@ private theorem measurable_receiveFeedback (cfg : AlgConfig H R ℝ) (p : Derive
       hg4
       (hnextStats.prodMk (hg5.snd.fst.prodMk (hg5.snd.snd.fst.prodMk (hg5.snd.snd.snd.fst.prodMk
         (hg5.snd.snd.snd.snd.fst.prodMk (hnextFec.prodMk hnextNacks))))))
+      hg6
   convert hstOut.prodMk (measurable_fst.comp hpair) using 1
   funext ⟨org, st, now, ep, ms, stats⟩
   dsimp only [receiveFeedback, pairFn, pacedFn, qAllFn, initRFn, retxLogFn, infoFn, st1Fn,
@@ -2978,6 +3164,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
   have hg3 := measurable_algState_g3.comp hst
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
   let st0Fn : Q → AlgState H R ℝ := fun q =>
     { q.1 with held := addHeldFrames p.cacheCap q.1.held q.2.2.2.2.1 }
   have hst0 : Measurable st0Fn :=
@@ -2986,7 +3173,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         (hg3.snd.snd.snd.snd.fst.prodMk
           ((Measurable.of_discrete (f := fun u : List (ℕ × ℕ) × List ℕ =>
             addHeldFrames p.cacheCap u.1 u.2)).comp (hg3.snd.snd.snd.snd.snd.prodMk hbr)))))))
-      hg4 hg5
+      hg4 hg5 hg6
   have hbr1 : Measurable fun z : Q × ℝ =>
       let pend0 := assocGet z.1.1.pend z.1.2.2.1 none
       let acc := pend0.all fun (x : ℝ × ℝ) => AlgScalar.lt x.1 z.2
@@ -3011,6 +3198,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
     have hg3' := measurable_algState_g3.comp (hst0.comp hq)
     have hg4' := measurable_algState_g4.comp (hst0.comp hq)
     have hg5' := measurable_algState_g5.comp (hst0.comp hq)
+    have hg6' := measurable_algState_g6.comp (hst0.comp hq)
     have hst1 : Measurable fun z : Q × ℝ =>
         if (pend0Fn z).all fun x => AlgScalar.lt x.1 z.2 then
           { st0Fn z.1 with pend := assocSet (st0Fn z.1).pend z.1.2.2.1 (some (z.2, z.1.2.2.2.2.2)) }
@@ -3024,7 +3212,8 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
             (hg5'.snd.snd.snd.fst.prodMk
               ((measurable_assocSet hg5'.snd.snd.snd.snd.fst (horg.comp hq)
                 (measurable_some.comp (ht1.prodMk (hstamp.comp hq)))).prodMk
-                hg5'.snd.snd.snd.snd.snd))))))
+                hg5'.snd.snd.snd.snd.snd)))))
+          hg6')
         (hst0.comp hq)
     exact measurable_algOutcome_mk hst1 (measurable_const (a := [])) (measurable_const (a := []))
       (measurable_const (a := []))
@@ -3037,11 +3226,12 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         | some e =>
             let wasKnown := (lookupEdge st1.edges z.1.2.2.1).isSome
             let edges1 := setEdgeEst st1.edges z.1.2.2.1 e
-            let levels1 := if !wasKnown then
-                computeLevelList cfg p edges1 st1.lastTarget
-                  (st1.curRoundStats :: st1.roundHist) st1.levels
-              else st1.levels
-            let st2 := { st1 with edges := edges1, levels := levels1 }
+            let updLv := if !wasKnown then
+                updateSenderLevels cfg p st1 edges1 st1.lastTarget
+                  (st1.curRoundStats :: st1.roundHist)
+              else (st1.prevLevels, st1.levels, st1.switchFrame)
+            let st2 := { st1 with edges := edges1, prevLevels := updLv.1
+                                  levels := updLv.2.1, switchFrame := updLv.2.2 }
             let syncs := if !wasKnown then
                 cfg.remotes.map fun d => (d, AlgMsg.sync (syncInfoFor p st2 d z.1.2.1))
               else [(z.1.2.2.1, AlgMsg.sync (syncInfoFor p st2 z.1.2.2.1 z.1.2.1))]
@@ -3074,12 +3264,13 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
     have hg3_0 := measurable_algState_g3.comp (hst0.comp hq)
     have hg4_0 := measurable_algState_g4.comp (hst0.comp hq)
     have hg5_0 := measurable_algState_g5.comp (hst0.comp hq)
+    have hg6_0 := measurable_algState_g6.comp (hst0.comp hq)
     have hst1 : Measurable st1Fn :=
       measurable_algState_of_groups (f := st1Fn)
         (hg1_0.fst.prodMk (hg1_0.snd.fst.prodMk
           ((measurable_assocSet hg1_0.snd.snd.fst (horg.comp hq) (measurable_fst.comp hupd)).prodMk
             hg1_0.snd.snd.snd)))
-        hg2_0 hg3_0 hg4_0 hg5_0
+        hg2_0 hg3_0 hg4_0 hg5_0 hg6_0
     by_cases hs : h = cfg.sender
     · simp only [hs, ↓reduceIte]
       have heq : (fun z : Z =>
@@ -3087,11 +3278,12 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
           | some e =>
               let wasKnown := (lookupEdge (st1Fn z).edges z.1.2.2.1).isSome
               let edges1 := setEdgeEst (st1Fn z).edges z.1.2.2.1 e
-              let levels1 := if !wasKnown then
-                  computeLevelList cfg p edges1 (st1Fn z).lastTarget
-                    ((st1Fn z).curRoundStats :: (st1Fn z).roundHist) (st1Fn z).levels
-                else (st1Fn z).levels
-              let st2 := { st1Fn z with edges := edges1, levels := levels1 }
+              let updLv := if !wasKnown then
+                  updateSenderLevels cfg p (st1Fn z) edges1 (st1Fn z).lastTarget
+                    ((st1Fn z).curRoundStats :: (st1Fn z).roundHist)
+                else ((st1Fn z).prevLevels, (st1Fn z).levels, (st1Fn z).switchFrame)
+              let st2 := { st1Fn z with edges := edges1, prevLevels := updLv.1
+                                        levels := updLv.2.1, switchFrame := updLv.2.2 }
               let syncs := if !wasKnown then
                   cfg.remotes.map fun d => (d, AlgMsg.sync (syncInfoFor p st2 d z.1.2.1))
                 else [(z.1.2.2.1, AlgMsg.sync (syncInfoFor p st2 z.1.2.2.1 z.1.2.1))]
@@ -3100,11 +3292,12 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         = fun z => (updFn z).2.elim (AlgOutcome.mk (st1Fn z) [] [] []) fun e =>
             let wasKnown := (lookupEdge (st1Fn z).edges z.1.2.2.1).isSome
             let edges1 := setEdgeEst (st1Fn z).edges z.1.2.2.1 e
-            let levels1 := if !wasKnown then
-                computeLevelList cfg p edges1 (st1Fn z).lastTarget
-                  ((st1Fn z).curRoundStats :: (st1Fn z).roundHist) (st1Fn z).levels
-              else (st1Fn z).levels
-            let st2 := { st1Fn z with edges := edges1, levels := levels1 }
+            let updLv := if !wasKnown then
+                updateSenderLevels cfg p (st1Fn z) edges1 (st1Fn z).lastTarget
+                  ((st1Fn z).curRoundStats :: (st1Fn z).roundHist)
+              else ((st1Fn z).prevLevels, (st1Fn z).levels, (st1Fn z).switchFrame)
+            let st2 := { st1Fn z with edges := edges1, prevLevels := updLv.1
+                                      levels := updLv.2.1, switchFrame := updLv.2.2 }
             let syncs := if !wasKnown then
                 cfg.remotes.map fun d => (d, AlgMsg.sync (syncInfoFor p st2 d z.1.2.1))
               else [(z.1.2.2.1, AlgMsg.sync (syncInfoFor p st2 z.1.2.2.1 z.1.2.1))]
@@ -3122,6 +3315,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
       have hg3' := measurable_algState_g3.comp (hst1.comp hz)
       have hg4' := measurable_algState_g4.comp (hst1.comp hz)
       have hg5' := measurable_algState_g5.comp (hst1.comp hz)
+      have hg6' := measurable_algState_g6.comp (hst1.comp hz)
       let wkFn : Z × AlgEdgeEst ℝ → Bool := fun u => (lookupEdge (st1Fn u.1).edges u.1.1.2.2.1).isSome
       have hwk : Measurable wkFn :=
         measurable_option_isSome (measurable_lookupEdge hg1'.snd.snd.snd.fst (horg.comp (hq.comp hz)))
@@ -3129,21 +3323,28 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         setEdgeEst (st1Fn u.1).edges u.1.1.2.2.1 u.2
       have hed1 : Measurable ed1Fn :=
         measurable_setEdgeEst hg1'.snd.snd.snd.fst (horg.comp (hq.comp hz)) he
-      let lv1Fn : Z × AlgEdgeEst ℝ → List (Fin R × ℝ) := fun u =>
+      let updLvFn : Z × AlgEdgeEst ℝ → List (Fin R × ℝ) × List (Fin R × ℝ) × ℕ := fun u =>
         if !wkFn u then
-          computeLevelList cfg p (ed1Fn u) (st1Fn u.1).lastTarget
-            ((st1Fn u.1).curRoundStats :: (st1Fn u.1).roundHist) (st1Fn u.1).levels
-        else (st1Fn u.1).levels
-      have hlv1 : Measurable lv1Fn := measurable_cond' (measurable_bool_not hwk)
-        (measurable_computeLevelList cfg p hed1 hg2'.snd.snd.snd.snd
-          (measurable_list_cons hg5'.fst hg5'.snd.fst) hg5'.snd.snd.fst)
-        hg5'.snd.snd.fst
+          updateSenderLevels cfg p (st1Fn u.1) (ed1Fn u) (st1Fn u.1).lastTarget
+            ((st1Fn u.1).curRoundStats :: (st1Fn u.1).roundHist)
+        else ((st1Fn u.1).prevLevels, (st1Fn u.1).levels, (st1Fn u.1).switchFrame)
+      have hupdLv : Measurable updLvFn := measurable_cond' (measurable_bool_not hwk)
+        (measurable_updateSenderLevels cfg p (hst1.comp hz) hed1 hg2'.snd.snd.snd.snd
+          (measurable_list_cons hg5'.fst hg5'.snd.fst))
+        (hg6'.fst.prodMk (hg5'.snd.snd.fst.prodMk hg6'.snd))
+      have hplv1 : Measurable fun u => (updLvFn u).1 := measurable_fst.comp hupdLv
+      have hlv1 : Measurable fun u => (updLvFn u).2.1 :=
+        measurable_fst.comp (measurable_snd.comp hupdLv)
+      have hsw1 : Measurable fun u => (updLvFn u).2.2 :=
+        measurable_snd.comp (measurable_snd.comp hupdLv)
       let st2Fn : Z × AlgEdgeEst ℝ → AlgState H R ℝ := fun u =>
-        { st1Fn u.1 with edges := ed1Fn u, levels := lv1Fn u }
+        { st1Fn u.1 with edges := ed1Fn u, prevLevels := (updLvFn u).1
+                         levels := (updLvFn u).2.1, switchFrame := (updLvFn u).2.2 }
       have hst2 : Measurable st2Fn := measurable_algState_of_groups
         (hg1'.fst.prodMk (hg1'.snd.fst.prodMk (hg1'.snd.snd.fst.prodMk
           (hed1.prodMk hg1'.snd.snd.snd.snd))))
         hg2' hg3' hg4' (hg5'.fst.prodMk (hg5'.snd.fst.prodMk (hlv1.prodMk hg5'.snd.snd.snd)))
+        (hplv1.prodMk hsw1)
       have hsyncMap : Measurable fun u : Z × AlgEdgeEst ℝ =>
           cfg.remotes.map fun d => (d, AlgMsg.sync (H := H) (syncInfoFor p (st2Fn u) d u.1.1.2.1)) := by
         refine measurable_list_map' ?_ measurable_const
@@ -3166,6 +3367,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
       have hg3' := measurable_algState_g3.comp hst1
       have hg4' := measurable_algState_g4.comp hst1
       have hg5' := measurable_algState_g5.comp hst1
+      have hg6' := measurable_algState_g6.comp hst1
       have hst2 : Measurable fun z : Z =>
           if (decide (z.1.2.2.1 = cfg.sender) &&
               AlgScalar.le (sSub z.1.2.1 z.2.1) (sMul p.knobs.syncWin physRateBoundK)) = true then
@@ -3177,7 +3379,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
             hg1' hg2' hg3'
             (hg4'.fst.prodMk ((measurable_some.comp (ht1.prodMk (ht3.prodMk (hnow.comp hq)))).prodMk
               hg4'.snd.snd))
-            hg5')
+            hg5' hg6')
           hst1
       exact measurable_algOutcome_mk hst2 (measurable_const (a := [])) (measurable_const (a := []))
         (measurable_const (a := []))
@@ -3256,11 +3458,12 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         | some e =>
             let wasKnown := (lookupEdge st1.edges q.2.2.1).isSome
             let edges1 := setEdgeEst st1.edges q.2.2.1 e
-            let levels1 := if !wasKnown then
-                computeLevelList cfg p edges1 st1.lastTarget
-                  (st1.curRoundStats :: st1.roundHist) st1.levels
-              else st1.levels
-            let st2 := { st1 with edges := edges1, levels := levels1 }
+            let updLv := if !wasKnown then
+                updateSenderLevels cfg p st1 edges1 st1.lastTarget
+                  (st1.curRoundStats :: st1.roundHist)
+              else (st1.prevLevels, st1.levels, st1.switchFrame)
+            let st2 := { st1 with edges := edges1, prevLevels := updLv.1
+                                  levels := updLv.2.1, switchFrame := updLv.2.2 }
             let syncs := if !wasKnown then
                 cfg.remotes.map fun d => (d, AlgMsg.sync (syncInfoFor p st2 d q.2.1))
               else [(q.2.2.1, AlgMsg.sync (syncInfoFor p st2 q.2.2.1 q.2.1))]
@@ -3313,6 +3516,7 @@ private theorem measurable_stepTimer (cfg : AlgConfig H R ℝ) (p : DerivedParam
   have hg3 := measurable_algState_g3.comp hst
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
+  have hg6 := measurable_algState_g6.comp hst
   have hpings : Measurable fun q : AlgState H R ℝ × ℝ =>
       (cfg.peers h).map fun d => (d, AlgMsg.ping (H := H) (R := R) q.2) :=
     measurable_list_map' (measurable_snd.prodMk
@@ -3346,13 +3550,17 @@ private theorem measurable_stepTimer (cfg : AlgConfig H R ℝ) (p : DerivedParam
       else q.1.roundHist
     have hhist : Measurable histFn := measurable_cond' hrd
       (measurable_pushBounded (cap := max 1 p.knobs.ermWindow) hg5.fst hg5.snd.fst) hg5.snd.fst
-    let lvlsFn : AlgState H R ℝ × ℝ → List (Fin R × ℝ) := fun q =>
-      if rdFn q then computeLevelList cfg p q.1.edges q.1.lastTarget (histFn q) q.1.levels
-      else q.1.levels
-    have hlvls : Measurable lvlsFn := measurable_cond' hrd
-      (measurable_computeLevelList cfg p hg1.snd.snd.snd.fst hg2.snd.snd.snd.snd hhist
-        hg5.snd.snd.fst)
-      hg5.snd.snd.fst
+    let updLvFn : AlgState H R ℝ × ℝ → List (Fin R × ℝ) × List (Fin R × ℝ) × ℕ := fun q =>
+      if rdFn q then updateSenderLevels cfg p q.1 q.1.edges q.1.lastTarget (histFn q)
+      else (q.1.prevLevels, q.1.levels, q.1.switchFrame)
+    have hupdLv : Measurable updLvFn := measurable_cond' hrd
+      (measurable_updateSenderLevels cfg p hst hg1.snd.snd.snd.fst hg2.snd.snd.snd.snd hhist)
+      (hg6.fst.prodMk (hg5.snd.snd.fst.prodMk hg6.snd))
+    have hplv : Measurable fun q => (updLvFn q).1 := measurable_fst.comp hupdLv
+    have hlvls : Measurable fun q => (updLvFn q).2.1 :=
+      measurable_fst.comp (measurable_snd.comp hupdLv)
+    have hsw : Measurable fun q => (updLvFn q).2.2 :=
+      measurable_snd.comp (measurable_snd.comp hupdLv)
     let fecFn : AlgState H R ℝ × ℝ → List (H × ℕ) := fun q =>
       if rdFn q then
         cfg.remotes.map fun d =>
@@ -3388,7 +3596,9 @@ private theorem measurable_stepTimer (cfg : AlgConfig H R ℝ) (p : DerivedParam
         epochCap := if rdFn q then q.1.capCount else q.1.epochCap
         roundHist := histFn q
         curRoundStats := if rdFn q then [] else q.1.curRoundStats
-        levels := lvlsFn q
+        prevLevels := (updLvFn q).1
+        levels := (updLvFn q).2.1
+        switchFrame := (updLvFn q).2.2
         fecPar := fecFn q
         dstNacks := if rdFn q then [] else q.1.dstNacks }
     have hst1 : Measurable st1Fn := measurable_algState_of_groups hg1 hg2 hg3
@@ -3401,6 +3611,7 @@ private theorem measurable_stepTimer (cfg : AlgConfig H R ℝ) (p : DerivedParam
         (hg5.snd.snd.snd.fst.prodMk (hg5.snd.snd.snd.snd.fst.prodMk
           (hfec.prodMk (measurable_cond' hrd (measurable_const (a := []))
             hg5.snd.snd.snd.snd.snd.snd)))))))
+      (hplv.prodMk hsw)
     have hsyncs : Measurable fun q : AlgState H R ℝ × ℝ =>
         cfg.remotes.map fun d =>
           (d, AlgMsg.sync (H := H) (syncInfoFor p (st1Fn q) d q.2)) := by
@@ -3408,7 +3619,8 @@ private theorem measurable_stepTimer (cfg : AlgConfig H R ℝ) (p : DerivedParam
       exact measurable_snd.prodMk (measurable_algMsg_sync (H := H)
         (measurable_syncInfoFor p (hst1.comp measurable_fst) measurable_snd
           (hnow.comp measurable_fst)))
-    exact measurable_algOutcome_mk hst1 (measurable_list_append (measurable_list_append hpings hsyncs) hpongs)
+    exact measurable_algOutcome_mk hst1
+      (measurable_list_append (measurable_list_append hpings hsyncs) hpongs)
       (measurable_const (a := [])) (measurable_const (a := []))
   · simp only [hs, ↓reduceIte]
     have hhas : Measurable fun q : AlgState H R ℝ × ℝ =>
@@ -3556,13 +3768,14 @@ private theorem measurable_stepHostCombine (tick : ℝ) :
   have hg3 := measurable_algState_g3.comp host
   have hg4 := measurable_algState_g4.comp host
   have hg5 := measurable_algState_g5.comp host
+  have hg6 := measurable_algState_g6.comp host
   have hneed := measurable_bool_or hisT (measurable_bool_not hg1.snd.fst)
   have hstOut : Measurable fun q : Q =>
       { q.2.2.1.state with log := q.2.2.2.1, ticking := true } :=
     measurable_algState_of_groups
       (f := fun q : Q => { q.2.2.1.state with log := q.2.2.2.1, ticking := true })
       ((measurable_fst.comp hg).prodMk ((measurable_const (a := true)).prodMk hg1.snd.snd))
-      hg2 hg3 hg4 hg5
+      hg2 hg3 hg4 hg5 hg6
   have hactOut := measurable_algAction_mk (measurable_snd.comp hg)
     (measurable_cond' hneed
       (measurable_list_cons (hread.add_const tick) (measurable_const (a := [])))

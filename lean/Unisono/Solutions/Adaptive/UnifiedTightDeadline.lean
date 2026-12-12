@@ -74,6 +74,7 @@ structure TightKnobsValid (kn : TightKnobs ℝ) : Prop where
   retxRttMult_pos : 0 < kn.retxRttMult
   delayPad_nonneg : 0 ≤ kn.delayPad
   lqrClampDur_pos : 0 < kn.lqrClampDur
+  lqrGateFrac_pos : 0 < kn.lqrGateFrac
   speedBound_nonneg : 0 ≤ kn.speedBound
   speedBound_lt_one : kn.speedBound < 1
 
@@ -589,8 +590,7 @@ theorem playSampleStep_lockstep_or_fresh {u gain : ℝ} (hu : 0 ≤ u) (guard : 
     (hy : (playSampleStep u gain guard target (some (kLast, xLast)) k).2 = some y) :
     guard y = true
       ∧ (y ≤ xLast + ((k - kLast : ℕ) : ℝ) * (1 + u)
-          ∨ (guard (max (max (xLast + (1 + u))
-                (xLast + ((k - kLast : ℕ) : ℝ) * (1 - u)))
+          ∨ (guard (max (xLast + (1 + u))
               (min (xLast + ((k - kLast : ℕ) : ℝ) * (1 + u)) target)) = false)) := by
   refine ⟨playSampleStep_guard_true guard target (some (kLast, xLast)) k hy, ?_⟩
   dsimp only [playSampleStep] at hy
@@ -598,15 +598,12 @@ theorem playSampleStep_lockstep_or_fresh {u gain : ℝ} (hu : 0 ≤ u) (guard : 
   simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hy
   set gapF : ℝ := ((k - kLast : ℕ) : ℝ)
   set minMono : ℝ := xLast + (1 + u)
-  set lockLo : ℝ := max minMono (xLast + gapF * (1 - u))
   set lockHi : ℝ := xLast + gapF * (1 + u)
-  set lockCand : ℝ := max lockLo (min lockHi target)
+  set lockCand : ℝ := max minMono (min lockHi target)
   have hgap1 : (1 : ℝ) ≤ gapF := by
     dsimp only [gapF]; exact_mod_cast (show 1 ≤ k - kLast by omega)
-  have hlo_le_hi : lockLo ≤ lockHi := by
-    refine max_le ?_ ?_
-    · dsimp only [minMono, lockHi]; nlinarith
-    · dsimp only [lockHi]; nlinarith
+  have hlo_le_hi : minMono ≤ lockHi := by
+    dsimp only [minMono, lockHi]; nlinarith
   by_cases hg : guard lockCand = true
   · left
     change (if guard lockCand = true then (some (k, lockCand), some lockCand) else _).2 = some y
@@ -859,17 +856,22 @@ def stepAskedOrig1 (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (st : AlgSt
 def stepAskedGuard (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) (st : AlgState H R ℝ)
     (r : Fin R) (orig1 : ℝ) (ref : ℕ) (refRead : ℝ) (k : ℕ) : ℝ → Bool := fun x =>
   let sp := stepAskedSyncPair cfg h st orig1
-  let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+  let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
+  let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+  let swF : ℝ := AlgScalar.ofNat st.switchFrame
+  let swCoolF : ℝ := AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)
   let invRate := sDiv s1 cfg.rate
   let maxLatGuard := sAdd p.knobs.maxLat p.knobs.lqrClampDur
   let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) invRate))
   candPlayableK p.lookahead st.held x &&
   let capTimeX := sAdd refRead (sMul (sSub x (AlgScalar.ofNat ref)) invRate)
   let latX := sSub syncedOut capTimeX
+  let lvlX := if AlgScalar.lt x swF then lvlOld else lvlNew
   AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
-    && AlgScalar.le (AlgScalar.abs (sSub latX lvl)) (sMul (sQ 2 1) p.syncErrGate)
+    && AlgScalar.le (AlgScalar.abs (sSub latX lvlX)) (sMul p.knobs.lqrGateFrac p.syncErrGate)
     && AlgScalar.le (sSub (AlgScalar.ofNat ref) x)
       (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
+    && AlgScalar.le swF (sAdd x swCoolF)
 
 private theorem stepAsked_foldl_eq_foldPlayStep (u gain : ℝ) (g₁ g₂ : ℕ → ℝ → Bool)
     (t₁ t₂ : ℕ → ℝ) (hg : ∀ j z, g₁ j z = g₂ j z) (ht : ∀ j, t₁ j = t₂ j)
@@ -922,12 +924,15 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
               by_cases hs : h = cfg.sender
               · simp only [hs, ↓reduceIte, Bool.not_true, Bool.false_eq_true] at hmem
                 refine ⟨rfl, ref, refRead, tgtLat, rfl, fun hne => absurd hs hne, ?_⟩
-                let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+                let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
+                let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+                let swF : ℝ := AlgScalar.ofNat st.switchFrame
                 let sp := stepAskedSyncPair cfg h st orig1
                 let tgtOf : ℕ → ℝ := fun j =>
-                  sAdd (AlgScalar.ofNat ref)
-                    (sMul (sSub (sSub (sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j)
-                      (sDiv s1 cfg.rate)))) refRead) lvl) cfg.rate)
+                  let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate)))
+                  let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+                  if AlgScalar.lt tgtOld swF then tgtOld
+                  else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
                 have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
                   (stepAskedGuard cfg p h st r orig1 ref refRead)
                   (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf tgtOf
@@ -939,8 +944,8 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                   convert hmem using 2
                   congr 1; funext acc j
                   unfold stepAskedGuard
-                  simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvl, hs,
-                    ↓reduceIte]
+                  simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvlOld, lvlNew,
+                    swF, hs, ↓reduceIte]
                   split <;> rename_i heq <;> simp [heq]
                 exact foldPlayStep_mem_guard (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf
                   outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem'
@@ -954,12 +959,15 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                   by_cases hs : h = cfg.sender
                   · simp only [hs, ↓reduceIte, Bool.not_true, Bool.false_eq_true] at hmem
                     refine ⟨rfl, ref, refRead, tgtLat, rfl, fun hne => absurd hs hne, ?_⟩
-                    let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+                    let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
+                    let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+                    let swF : ℝ := AlgScalar.ofNat st.switchFrame
                     let sp := stepAskedSyncPair cfg h st orig1
                     let tgtOf : ℕ → ℝ := fun j =>
-                      sAdd (AlgScalar.ofNat ref)
-                        (sMul (sSub (sSub (sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j)
-                          (sDiv s1 cfg.rate)))) refRead) lvl) cfg.rate)
+                      let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate)))
+                      let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+                      if AlgScalar.lt tgtOld swF then tgtOld
+                      else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
                     have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
                       (stepAskedGuard cfg p h st r orig1 ref refRead)
                       (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf tgtOf
@@ -971,8 +979,8 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                       convert hmem using 2
                       congr 1; funext acc j
                       unfold stepAskedGuard
-                      simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvl, hs,
-                        ↓reduceIte]
+                      simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvlOld, lvlNew,
+                        swF, hs, ↓reduceIte]
                       split <;> rename_i heq <;> simp [heq]
                     exact foldPlayStep_mem_guard (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf
                       outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem'
@@ -1000,12 +1008,15 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                         of_decide_eq_true h5
                       norm_num at h4' h5'
                       rw [abs_le]; constructor <;> linarith
-                    · let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+                    · let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
+                      let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+                      let swF : ℝ := AlgScalar.ofNat st.switchFrame
                       let sp := stepAskedSyncPair cfg h st orig1
                       let tgtOf : ℕ → ℝ := fun j =>
-                        sAdd (AlgScalar.ofNat ref)
-                          (sMul (sSub (sSub (sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j)
-                            (sDiv s1 cfg.rate)))) refRead) lvl) cfg.rate)
+                        let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate)))
+                        let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+                        if AlgScalar.lt tgtOld swF then tgtOld
+                        else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
                       have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
                         (stepAskedGuard cfg p h st r orig1 ref refRead)
                         (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf tgtOf
@@ -1018,8 +1029,8 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                         congr 1; funext acc j
                         by_cases hs : h = cfg.sender <;>
                           (unfold stepAskedGuard
-                           simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvl, hs,
-                             hsy, ↓reduceIte]
+                           simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvlOld,
+                             lvlNew, swF, hs, hsy, ↓reduceIte]
                            split <;> rename_i heq <;> simp [heq])
                       exact foldPlayStep_mem_guard (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf
                         outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem'

@@ -762,10 +762,11 @@ private def handedMkAud (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
   let allRemotesKnown := cfg.remotes.all fun d' => (lookupEdge st.edges d').isSome
   let tgtChanged := (b == 0 && cfg.remotes.isEmpty)
     || (allRemotesKnown && AlgScalar.lt tgtStep (AlgScalar.abs (sSub tgtLat st.lastTarget)))
-  let levels1 := if cfg.sender = cfg.sender && tgtChanged then
-      computeLevelList cfg tp st.edges tgtLat (st.curRoundStats :: st.roundHist) st.levels
-    else st.levels
-  let stTmp := { st with levels := levels1, lastTarget := tgtLat }
+  let (prevLevels1, levels1, switchFrame1) := if cfg.sender = cfg.sender && tgtChanged then
+      updateSenderLevels cfg tp st st.edges tgtLat (st.curRoundStats :: st.roundHist)
+    else (st.prevLevels, st.levels, st.switchFrame)
+  let stTmp := { st with prevLevels := prevLevels1, levels := levels1
+                         switchFrame := switchFrame1, lastTarget := tgtLat }
   let k := tp.fecK
   let info := syncInfoFor tp stTmp d now
   let sys := (d, AlgMsg.audio b first capRead tgtLat true info, b / k, b % k)
@@ -1493,15 +1494,15 @@ theorem unifiedTightSolution_handed_audio_noDrop (dep : Deployment H R) (lookahe
   let orig1 := (updateDevOrigin tp.devWin cfg.blockDur st.capCount safeRep st.capRing).2
   let rawCapRead := sAdd orig1 (sDiv (AlgScalar.ofNat first) cfg.rate)
   let capRead := sMax (sSub now (sMul (AlgScalar.ofNat 2) cfg.capBufDur)) (sMin now rawCapRead)
-  let stTmp := { st with
-    levels := if cfg.sender = cfg.sender &&
+  let updLv := if cfg.sender = cfg.sender &&
         ((st.capCount == 0 && cfg.remotes.isEmpty)
           || ((cfg.remotes.all fun d => (lookupEdge st.edges d).isSome)
             && AlgScalar.lt (gridPoint tp.knobs.latGrid tp.knobs.maxLat 1)
               (AlgScalar.abs (sSub tgtLat st.lastTarget))))
-      then computeLevelList cfg tp st.edges tgtLat (st.curRoundStats :: st.roundHist) st.levels
-      else st.levels
-    lastTarget := tgtLat }
+      then updateSenderLevels cfg tp st st.edges tgtLat (st.curRoundStats :: st.roundHist)
+      else (st.prevLevels, st.levels, st.switchFrame)
+  let stTmp := { st with prevLevels := updLv.1, levels := updLv.2.1, switchFrame := updLv.2.2
+                         lastTarget := tgtLat }
   let info := syncInfoFor tp stTmp dst now
   refine ⟨capRead, tgtLat, info, ?_⟩
   have hfirst_eq : first = b * cfg.capBlock := by
@@ -1640,15 +1641,15 @@ theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookah
   let orig1 := (updateDevOrigin tp.devWin cfg.blockDur st.capCount safeRep st.capRing).2
   let rawCapRead := sAdd orig1 (sDiv (AlgScalar.ofNat first) cfg.rate)
   let capRead := sMax (sSub now (sMul (AlgScalar.ofNat 2) cfg.capBufDur)) (sMin now rawCapRead)
-  let stTmp := { st with
-    levels := if cfg.sender = cfg.sender &&
+  let updLv := if cfg.sender = cfg.sender &&
         ((st.capCount == 0 && cfg.remotes.isEmpty)
           || ((cfg.remotes.all fun d => (lookupEdge st.edges d).isSome)
             && AlgScalar.lt (gridPoint tp.knobs.latGrid tp.knobs.maxLat 1)
               (AlgScalar.abs (sSub tgtLat st.lastTarget))))
-      then computeLevelList cfg tp st.edges tgtLat (st.curRoundStats :: st.roundHist) st.levels
-      else st.levels
-    lastTarget := tgtLat }
+      then updateSenderLevels cfg tp st st.edges tgtLat (st.curRoundStats :: st.roundHist)
+      else (st.prevLevels, st.levels, st.switchFrame)
+  let stTmp := { st with prevLevels := updLv.1, levels := updLv.2.1, switchFrame := updLv.2.2
+                         lastTarget := tgtLat }
   let info := syncInfoFor tp stTmp dst now
   refine ⟨capRead, tgtLat, info, ?_⟩
   have hfirst_eq : first = b * cfg.capBlock := by
@@ -1729,10 +1730,11 @@ section PlayoutGuardAndMissedPathwise
 
 variable [DecidableEq H]
 
-/-- **Deterministic `2 * syncErrGate` tracking cap on EVERY played sample:**
+/-- **Deterministic `lqrGateFrac * syncErrGate` tracking cap on EVERY played sample:**
 whenever `unifiedTightSolution` emits `plays r k = some x`, at the asked step `n` and block `b`,
-the synced latency `latX = syncedOut - capTimeX` stays within `2 * tp.syncErrGate` of the clamped
-playout level `lvl = max 0 (min (assocGet st.levels r 0) knobs.maxLat)`! -/
+the synced latency `latX = syncedOut - capTimeX` stays within `knobs.lqrGateFrac * tp.syncErrGate`
+of the frame-coordinated clamped playout level `lvlX` (`prevLevels` for `x < swF`, else `levels`),
+and `st.switchFrame ≤ x + levelSwitchCooldown cfg knobs`! -/
 theorem unifiedTightSolution_played_lat_sub_lvl_le (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (hwh : w.host = dep.host) (r : Fin R)
     {k : ℕ} {x : ℝ}
@@ -1750,66 +1752,92 @@ theorem unifiedTightSolution_played_lat_sub_lvl_le (dep : Deployment H R) (looka
         let sp := stepAskedSyncPair cfg h st orig1
         let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
         let capTimeX := sAdd refRead (sMul (sSub x (AlgScalar.ofNat ref)) (sDiv s1 cfg.rate))
-        let lvl := max 0 (min (assocGet st.levels r 0) knobs.maxLat)
+        let lvlOld := max 0 (min (assocGet st.prevLevels r 0) knobs.maxLat)
+        let lvlNew := max 0 (min (assocGet st.levels r 0) knobs.maxLat)
+        let lvlX := if x < (st.switchFrame : ℝ) then lvlOld else lvlNew
         st.capRef = some (ref, refRead, tgtLat)
-        ∧ |(syncedOut - capTimeX) - lvl| ≤ 2 * tp.syncErrGate := by
+        ∧ |(syncedOut - capTimeX) - lvlX| ≤ knobs.lqrGateFrac * tp.syncErrGate
+        ∧ (st.switchFrame : ℝ) ≤ x + (levelSwitchCooldown cfg knobs : ℝ) := by
   intro σ cfg tp
   obtain ⟨b, n, _, hk_blk, hnext, _, ref, refRead, tgtLat, hcr, _, hguard⟩ :=
     unifiedTightSolution_plays_guard dep lookahead c knobs hwh r hx
-  refine ⟨b, n, ref, refRead, tgtLat, hk_blk, hnext, hcr, ?_⟩
-  unfold stepAskedGuard at hguard
-  simp only [Bool.and_eq_true] at hguard
-  obtain ⟨_, ⟨⟨_, _⟩, hsnap⟩, _⟩ := hguard
-  have h1 : |(sSub (sAdd (stepAskedSyncPair cfg (dep.host r)
-        (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) n)
-        (stepAskedOrig1 cfg tp (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) n)
-          ((w.clock (dep.host r)).read ((w.speaker r).asked b)) r ((w.speaker r).block b)
-          ((w.speaker r).reported b))).1
-        (sMul (stepAskedSyncPair cfg (dep.host r)
-          (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) n)
-          (stepAskedOrig1 cfg tp (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) n)
-            ((w.clock (dep.host r)).read ((w.speaker r).asked b)) r ((w.speaker r).block b)
-            ((w.speaker r).reported b))).2
-          (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate))))
-      (sAdd refRead (sMul (sSub x (AlgScalar.ofNat ref)) (sDiv s1 cfg.rate))))
-      - max 0 (min (assocGet (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) n).levels r 0)
-          knobs.maxLat)|
-      ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * tp.syncErrGate := of_decide_eq_true hsnap
-  norm_num at h1
-  exact h1
+  refine ⟨b, n, ref, refRead, tgtLat, hk_blk, hnext, hcr, ?_, ?_⟩
+  · unfold stepAskedGuard at hguard
+    simp only [Bool.and_eq_true] at hguard
+    obtain ⟨_, ⟨⟨⟨⟨_, _⟩, hsnap⟩, _⟩, _⟩⟩ := hguard
+    have h1 := of_decide_eq_true hsnap
+    by_cases hlt : x < ((tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) n).switchFrame : ℝ)
+    · have hd : AlgScalar.lt x
+          (AlgScalar.ofNat (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) n).switchFrame)
+          = true := decide_eq_true hlt
+      unfold tightHostStateAt at hd
+      rw [ite_eq_left hlt]; rw [ite_eq_left hd] at h1; exact h1
+    · have hd : AlgScalar.lt x
+          (AlgScalar.ofNat (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) n).switchFrame)
+          = false := decide_eq_false hlt
+      unfold tightHostStateAt at hd
+      rw [ite_eq_right hlt]; simp only [hd, Bool.false_eq_true, ↓reduceIte] at h1; exact h1
+  · unfold stepAskedGuard at hguard
+    simp only [Bool.and_eq_true] at hguard
+    obtain ⟨_, ⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hsw⟩⟩ := hguard
+    exact of_decide_eq_true hsw
 
 /-- **Characterization of `stepAskedGuard` at `target`:**
-since `lat(target) = lvl ∈ [0, maxLat]`, `|lat(target) - lvl| = 0 ≤ 2 * p.syncErrGate`,
-`stepAskedGuard` accepts `target` whenever `candPlayableK` and the buffer-depth bound hold! -/
+whenever `target` selects a level branch consistent with `x < swF` (`tgtOld < swF ∨ swF ≤ target`),
+satisfies `candPlayableK`, buffer-depth, and the switch cooldown bound `swF ≤ target + swCool`,
+`stepAskedGuard` accepts `target`! -/
 theorem stepAskedGuard_target_eq_true (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (r : Fin R) (orig1 : ℝ) (ref : ℕ) (refRead : ℝ) (k : ℕ)
     (hrate : 0 < cfg.rate) (hmax : 0 ≤ p.knobs.maxLat) (hcl : 0 ≤ p.knobs.lqrClampDur)
-    (hsg : 0 ≤ p.syncErrGate) :
+    (hlf : 0 ≤ p.knobs.lqrGateFrac) (hsg : 0 ≤ p.syncErrGate) :
     let sp := stepAskedSyncPair cfg h st orig1
-    let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+    let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
+    let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+    let swF : ℝ := AlgScalar.ofNat st.switchFrame
     let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
-    let target := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
+    let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+    let target := if AlgScalar.lt tgtOld swF then tgtOld
+      else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
     candPlayableK p.lookahead st.held target = true →
     (ref : ℝ) - target ≤ (p.knobs.maxLat + p.knobs.lqrClampDur + cfg.capBufDur) * cfg.rate →
+    (tgtOld < swF ∨ swF ≤ target) →
+    swF ≤ target + (levelSwitchCooldown cfg p.knobs : ℝ) →
     stepAskedGuard cfg p h st r orig1 ref refRead k target = true := by
-  intro sp lvl syncedOut target hcand hdepth
+  intro sp lvlOld lvlNew swF syncedOut tgtOld target hcand hdepth hbr hsw
   unfold stepAskedGuard
+  set lvlEff := if AlgScalar.lt tgtOld swF then lvlOld else lvlNew
   have hlat_eq : sSub syncedOut
-      (sAdd refRead (sMul (sSub target (AlgScalar.ofNat ref)) (sDiv s1 cfg.rate))) = lvl := by
-    change syncedOut - (refRead + ((ref : ℝ) + ((syncedOut - refRead) - lvl) * cfg.rate - (ref : ℝ))
-      * (1 / cfg.rate)) = lvl
-    field_simp [hrate.ne']
-    ring
-  have hlvl0 : 0 ≤ lvl := le_max_left _ _
-  have hlvl_hi : lvl ≤ p.knobs.maxLat := max_le hmax (min_le_right _ _)
+      (sAdd refRead (sMul (sSub target (AlgScalar.ofNat ref)) (sDiv s1 cfg.rate))) = lvlEff := by
+    by_cases hlt : AlgScalar.lt tgtOld swF = true
+    · simp only [target, lvlEff, hlt, ↓reduceIte]
+      change syncedOut - (refRead + ((ref : ℝ) + ((syncedOut - refRead) - lvlOld) * cfg.rate - (ref : ℝ))
+        * (1 / cfg.rate)) = lvlOld
+      field_simp [hrate.ne']; ring
+    · simp only [target, lvlEff, hlt, Bool.false_eq_true, ↓reduceIte]
+      change syncedOut - (refRead + ((ref : ℝ) + ((syncedOut - refRead) - lvlNew) * cfg.rate - (ref : ℝ))
+        * (1 / cfg.rate)) = lvlNew
+      field_simp [hrate.ne']; ring
+  have hlvlX_eq : (if AlgScalar.lt target swF = true then lvlOld else lvlNew) = lvlEff := by
+    by_cases hlt : AlgScalar.lt tgtOld swF = true
+    · have ht_eq : target = tgtOld := by simp [target, hlt]
+      simp only [lvlEff, hlt, ht_eq, ↓reduceIte]
+    · have hnot : ¬ tgtOld < swF := fun h' => hlt (decide_eq_true h')
+      have hge : swF ≤ target := hbr.resolve_left hnot
+      have ht_not : AlgScalar.lt target swF = false := decide_eq_false (not_lt.mpr hge)
+      simp only [lvlEff, hlt, ht_not, Bool.false_eq_true, ↓reduceIte]
+  have hlvl0 : 0 ≤ lvlEff := by
+    dsimp only [lvlEff]; split_ifs <;> exact le_max_left _ _
+  have hlvl_hi : lvlEff ≤ p.knobs.maxLat := by
+    dsimp only [lvlEff]; split_ifs <;> exact max_le hmax (min_le_right _ _)
   simp only [hcand, Bool.true_and, Bool.and_eq_true]
-  refine ⟨⟨⟨decide_eq_true (by rw [hlat_eq]; exact hlvl0),
-      decide_eq_true (by rw [hlat_eq]; change lvl ≤ p.knobs.maxLat + p.knobs.lqrClampDur; linarith)⟩,
+  refine ⟨⟨⟨⟨decide_eq_true (by rw [hlat_eq]; exact hlvl0),
+      decide_eq_true (by rw [hlat_eq]; change lvlEff ≤ p.knobs.maxLat + p.knobs.lqrClampDur; linarith)⟩,
     decide_eq_true (by
-      rw [hlat_eq]
-      change |lvl - lvl| ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * p.syncErrGate
-      rw [sub_self, abs_zero]; norm_num; linarith)⟩,
-    decide_eq_true hdepth⟩
+      rw [hlat_eq, hlvlX_eq]
+      change |lvlEff - lvlEff| ≤ p.knobs.lqrGateFrac * p.syncErrGate
+      rw [sub_self, abs_zero]; exact mul_nonneg hlf hsg)⟩,
+    decide_eq_true hdepth⟩,
+    decide_eq_true hsw⟩
 
 /-- **`coalesceInterval` exact membership:** inserting `[lo, hi)` into `held` covers `n` iff
 `n ∈ [lo, hi)` or `n` was already covered by `held`! -/
@@ -2260,16 +2288,19 @@ private theorem stepAsked_plays_mem_foldPlayStep (cfg : AlgConfig H R ℝ) (p : 
     {ref : ℕ} {refRead tgtLat : ℝ} (hcap : st.capRef = some (ref, refRead, tgtLat)) :
     let orig1 := stepAskedOrig1 cfg p st now r outs rep
     let sp := stepAskedSyncPair cfg h st orig1
-    let lvl := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+    let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
+    let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+    let swF : ℝ := AlgScalar.ofNat st.switchFrame
     let tgtOf : ℕ → ℝ := fun j =>
-      sAdd (AlgScalar.ofNat ref)
-        (sMul (sSub (sSub (sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate))))
-          refRead) lvl) cfg.rate)
+      let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate)))
+      let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+      if AlgScalar.lt tgtOld swF then tgtOld
+      else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
     ∀ q ∈ (stepAsked cfg p h st now r outs rep).plays,
       q ∈ (foldPlayStep p.knobs.speedBound p.lqrGain
         (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf
         (assocGet st.lastPlayed r none, []) outs).2 := by
-  intro orig1 sp lvl tgtOf q hq
+  intro orig1 sp lvlOld lvlNew swF tgtOf q hq
   unfold stepAsked at hq
   dsimp only at hq
   rw [List.mem_reverse] at hq
@@ -2294,7 +2325,8 @@ private theorem stepAsked_plays_mem_foldPlayStep (cfg : AlgConfig H R ℝ) (p : 
         convert hq using 2
         congr 1; funext acc j
         unfold stepAskedGuard
-        simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvl, hs, ↓reduceIte]
+        simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvlOld, lvlNew, swF,
+          hs, ↓reduceIte]
         split <;> rename_i heq <;> simp [heq]
       · simp only [hs, hcap] at hq
         cases hpf : st.pongFence with
@@ -2311,183 +2343,292 @@ private theorem stepAsked_plays_mem_foldPlayStep (cfg : AlgConfig H R ℝ) (p : 
                   convert hq using 2
                   congr 1; funext acc j
                   unfold stepAskedGuard
-                  simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvl, hs, hsy,
-                    ↓reduceIte]
+                  simp only [tgtOf, sp, stepAskedSyncPair, orig1, stepAskedOrig1, lvlOld, lvlNew,
+                    swF, hs, hsy, ↓reduceIte]
                   split <;> rename_i heq <;> simp [heq]
 
-/-- **Interior continuous-triple `paceChangeSq` bound (`unifiedTightSolution_interior_paceChangeSq_le`):**
-whenever `k, k + 1, k + 2` all lie in the same playback block
-(`k % dep.devBlockSize (some (dep.device r)) + 2 < dep.devBlockSize (some (dep.device r))`),
-`paceChangeSq plays r k ≤ (tightInteriorPaceCap dep lookahead c knobs)²`,
-shrinking smooth interior roughness by `~10⁵×` relative to `(2 * u)²`! -/
-theorem unifiedTightSolution_interior_paceChangeSq_le (dep : Deployment H R) (lookahead : ℕ+)
+/-- **Per-block interior continuous-triple `paceChangeSq` bound:**
+within any playback block `b`, EVERY interior index `k` (`k / B = b ∧ k % B + 2 < B`) satisfies
+`paceChangeSq ≤ (tightInteriorPaceCap)²`, with at most ONE exception per block (the unique
+index where the strictly increasing `tgtOld` crosses `st.switchFrame`)! -/
+theorem unifiedTightSolution_block_interior_atMostOne_gt (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
-    (r : Fin R) {k : ℕ}
-    (hint : k % dep.devBlockSize (some (dep.device r)) + 2
-      < dep.devBlockSize (some (dep.device r))) :
-    paceChangeSq ((unifiedTightSolution dep lookahead c knobs).plays (unifiedWorld dep p) lookahead)
-      r k ≤ ENNReal.ofReal ((tightInteriorPaceCap dep lookahead c knobs) ^ 2) := by
+    (r : Fin R) (b : ℕ) {k₁ k₂ : ℕ}
+    (hb1 : k₁ / dep.devBlockSize (some (dep.device r)) = b)
+    (hb2 : k₂ / dep.devBlockSize (some (dep.device r)) = b)
+    (hint1 : k₁ % dep.devBlockSize (some (dep.device r)) + 2
+      < dep.devBlockSize (some (dep.device r)))
+    (hint2 : k₂ % dep.devBlockSize (some (dep.device r)) + 2
+      < dep.devBlockSize (some (dep.device r)))
+    (hgt1 : ENNReal.ofReal ((tightInteriorPaceCap dep lookahead c knobs) ^ 2)
+      < paceChangeSq ((unifiedTightSolution dep lookahead c knobs).plays (unifiedWorld dep p) lookahead)
+          r k₁)
+    (hgt2 : ENNReal.ofReal ((tightInteriorPaceCap dep lookahead c knobs) ^ 2)
+      < paceChangeSq ((unifiedTightSolution dep lookahead c knobs).plays (unifiedWorld dep p) lookahead)
+          r k₂) :
+    k₁ = k₂ := by
   set σ := unifiedTightSolution dep lookahead c knobs
   set w := unifiedWorld dep p
   set cfg := AlgConfig.ofDeployment dep
   set tp := tightParamsOfDeployment dep lookahead c knobs
   set B := dep.devBlockSize (some (dep.device r))
-  unfold paceChangeSq
-  cases h0 : σ.plays w lookahead r k with
-  | none => exact zero_le
-  | some x =>
-      cases h1 : σ.plays w lookahead r (k + 1) with
-      | none => exact zero_le
-      | some y =>
-          cases h2 : σ.plays w lookahead r (k + 2) with
-          | none => exact zero_le
-          | some z =>
-              obtain ⟨b0, n0, hk0, hnx0, he0, hpl0⟩ := exists_asked_step_of_plays σ w lookahead h0
-              obtain ⟨b1, n1, hk1, hnx1, he1, hpl1⟩ := exists_asked_step_of_plays σ w lookahead h1
-              obtain ⟨b2, n2, hk2, hnx2, he2, hpl2⟩ := exists_asked_step_of_plays σ w lookahead h2
-              have hB_pos : 0 < B := dep.devBlockSize_pos (some (dep.device r))
-              have hblk_div : ∀ m b, m ∈ (w.speaker r).block b → m / B = b := by
-                intro m b hm
-                have hfirst_eq : ∀ q, (w.speaker r).first q = q * B := fun _ => rfl
-                unfold PlaybackDevice.block at hm
-                rw [hfirst_eq b, hfirst_eq (b + 1), List.mem_range'] at hm
-                obtain ⟨i, hi, rfl⟩ := hm
-                have hsub : (b + 1) * B - b * B = B := by rw [add_mul, one_mul]; omega
-                rw [hsub] at hi
-                have hcomm : b * B + 1 * i = B * b + i := by ring
-                rw [hcomm, Nat.mul_add_div hB_pos, Nat.div_eq_of_lt hi, Nat.add_zero]
-              have hb0_eq : b0 = k / B := (hblk_div k b0 hk0).symm
-              have hb1_eq : b1 = k / B := by
-                have hd1 := hblk_div (k + 1) b1 hk1
-                have hdiv1 : (k + 1) / B = k / B := by
-                  have hdm := Nat.div_add_mod k B
-                  have h1 : k + 1 = B * (k / B) + (k % B + 1) := by omega
-                  have hlt1 : k % B + 1 < B := by omega
-                  rw [h1, Nat.mul_add_div hB_pos, Nat.div_eq_of_lt hlt1, Nat.add_zero]
-                omega
-              have hb2_eq : b2 = k / B := by
-                have hd2 := hblk_div (k + 2) b2 hk2
-                have hdiv2 : (k + 2) / B = k / B := by
-                  have hdm := Nat.div_add_mod k B
-                  have h2 : k + 2 = B * (k / B) + (k % B + 2) := by omega
-                  have hlt2 : k % B + 2 < B := by omega
-                  rw [h2, Nat.mul_add_div hB_pos, Nat.div_eq_of_lt hlt2, Nat.add_zero]
-                omega
-              have hb10 : b0 = b1 := hb0_eq.trans hb1_eq.symm
-              have hb20 : b0 = b2 := hb0_eq.trans hb2_eq.symm
-              rcases hb10 with rfl; rcases hb20 with rfl
-              have hn10 : n0 = n1 := codedSolution_asked_step_unique σ w lookahead hnx0 hnx1 he0 he1
-              have hn20 : n0 = n2 := codedSolution_asked_step_unique σ w lookahead hnx0 hnx2 he0 he2
-              rcases hn10 with rfl; rcases hn20 with rfl
-              have hhost : w.host r = dep.host r := rfl
-              rw [hhost] at hpl0 hpl1 hpl2
-              have hstep_eq := unifiedTightSolution_append dep lookahead c knobs (dep.host r)
-                ((σ.states w lookahead n0).views (dep.host r))
-                ⟨(w.clock (dep.host r)).read ((w.speaker r).asked b0),
-                  .asked r ((w.speaker r).block b0) ((w.speaker r).reported b0)⟩
-              change (unifiedTightSolution dep lookahead c knobs (dep.host r)
-                (((σ.states w lookahead n0).views (dep.host r)) ++
-                  [⟨(w.clock (dep.host r)).read ((w.speaker r).asked b0),
-                    .asked r ((w.speaker r).block b0) ((w.speaker r).reported b0)⟩])).plays k = some x at hpl0
-              change (unifiedTightSolution dep lookahead c knobs (dep.host r)
-                (((σ.states w lookahead n0).views (dep.host r)) ++
-                  [⟨(w.clock (dep.host r)).read ((w.speaker r).asked b0),
-                    .asked r ((w.speaker r).block b0) ((w.speaker r).reported b0)⟩])).plays (k + 1) = some y at hpl1
-              change (unifiedTightSolution dep lookahead c knobs (dep.host r)
-                (((σ.states w lookahead n0).views (dep.host r)) ++
-                  [⟨(w.clock (dep.host r)).read ((w.speaker r).asked b0),
-                    .asked r ((w.speaker r).block b0) ((w.speaker r).reported b0)⟩])).plays (k + 2) = some z at hpl2
-              rw [hstep_eq] at hpl0 hpl1 hpl2
-              simp only [AlgAction.toCodedAction] at hpl0 hpl1 hpl2
-              have hmem0 := playAt_mem hpl0
-              have hmem1 := playAt_mem hpl1
-              have hmem2 := playAt_mem hpl2
-              set st := runTightHost cfg tp (dep.host r)
-                (((σ.states w lookahead n0).views (dep.host r)).map toAlgEvent)
-              set now := (w.clock (dep.host r)).read ((w.speaker r).asked b0)
-              set outs := (w.speaker r).block b0
-              set rep := (w.speaker r).reported b0
-              change (k, x) ∈ (stepAsked cfg tp (dep.host r) st now r outs rep).plays at hmem0
-              change (k + 1, y) ∈ (stepAsked cfg tp (dep.host r) st now r outs rep).plays at hmem1
-              change (k + 2, z) ∈ (stepAsked cfg tp (dep.host r) st now r outs rep).plays at hmem2
-              obtain ⟨ref, refRead, tgtLat, hcap, _⟩ :=
-                (stepAsked_mem_plays_guard cfg tp (dep.host r) st now r outs rep hmem0).2
-              set orig1 := stepAskedOrig1 cfg tp st now r outs rep
-              set sp := stepAskedSyncPair cfg (dep.host r) st orig1
-              set lvl := sMax s0 (sMin (assocGet st.levels r s0) knobs.maxLat)
-              set targetOf : ℕ → ℝ := fun j =>
+  have hB_pos : 0 < B := dep.devBlockSize_pos (some (dep.device r))
+  have hblk_div : ∀ m b', m ∈ (w.speaker r).block b' → m / B = b' := by
+    intro m b' hm
+    have hfirst_eq : ∀ q, (w.speaker r).first q = q * B := fun _ => rfl
+    unfold PlaybackDevice.block at hm
+    rw [hfirst_eq b', hfirst_eq (b' + 1), List.mem_range'] at hm
+    obtain ⟨i, hi, rfl⟩ := hm
+    have hsub : (b' + 1) * B - b' * B = B := by rw [add_mul, one_mul]; omega
+    rw [hsub] at hi
+    have hcomm : b' * B + 1 * i = B * b' + i := by ring
+    rw [hcomm, Nat.mul_add_div hB_pos, Nat.div_eq_of_lt hi, Nat.add_zero]
+  have hcross : ∀ k : ℕ, k / B = b → k % B + 2 < B →
+      ENNReal.ofReal ((tightInteriorPaceCap dep lookahead c knobs) ^ 2)
+        < paceChangeSq (σ.plays w lookahead) r k →
+      ∃ n0, (σ.states w lookahead n0).askedNext r = b
+        ∧ earliest ((σ.states w lookahead n0).toState.key w) (σ.states w lookahead n0).toState.due
+            = some (.asked r b)
+        ∧ let st := runTightHost cfg tp (dep.host r)
+              (((σ.states w lookahead n0).views (dep.host r)).map toAlgEvent)
+          let now := (w.clock (dep.host r)).read ((w.speaker r).asked b)
+          let outs := (w.speaker r).block b
+          let rep := (w.speaker r).reported b
+          let orig1 := stepAskedOrig1 cfg tp st now r outs rep
+          let sp := stepAskedSyncPair cfg (dep.host r) st orig1
+          let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) knobs.maxLat)
+          let swF : ℝ := AlgScalar.ofNat st.switchFrame
+          ∃ ref refRead tgtLat, st.capRef = some (ref, refRead, tgtLat)
+            ∧ (let tgtOldOf : ℕ → ℝ := fun j =>
                 let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate)))
-                sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
-              have hpw_outs : outs.Pairwise (· < ·) := by
-                change (List.range' (b0 * B) ((b0 + 1) * B - b0 * B)).Pairwise (· < ·)
-                exact List.pairwise_lt_range'
-              have hlast_lt : ∀ a, assocGet st.lastPlayed r none = some a →
-                  a.1 < outs.headD (k + 3) := by
-                intro a ha
-                have hhead_outs : outs.headD (k + 3) = b0 * B := by
-                  change (List.range' (b0 * B) ((b0 + 1) * B - b0 * B)).headD (k + 3) = b0 * B
-                  have hsub : (b0 + 1) * B - b0 * B = B := by rw [add_mul, one_mul]; omega
-                  rw [hsub]
-                  cases hB : B with
-                  | zero => omega
-                  | succ m => rfl
-                rw [hhead_outs]
-                have ha_lt := unifiedTightSolution_lastPlayed_lt_first dep lookahead c knobs
-                  hk.speedBound_nonneg hk.speedBound_lt_one w lookahead r n0 (by
-                    simpa [st, hhost] using ha)
-                rw [hnx0] at ha_lt
-                exact ha_lt
-              have hgain_nn : 0 ≤ tp.lqrGain := by
-                unfold tp tightParamsOfDeployment deriveParams
-                dsimp only
-                change 0 ≤ min (1 / ((max 1 cfg.capBlock : ℕ) : ℝ))
-                  (Real.sqrt (((c.sync : ℝ) + (c.tracking : ℝ)) / max 1 (c.roughness : ℝ)) / cfg.rate)
-                exact le_min (by positivity)
-                  (div_nonneg (Real.sqrt_nonneg _) dep.rate_pos.le)
-              have hmem0' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k, x) hmem0
-              have hmem1' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k + 1, y) hmem1
-              have hmem2' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k + 2, z) hmem2
-              have hpace_le := foldPlayStep_cont_triple_pace hk.speedBound_nonneg hgain_nn
-                (stepAskedGuard cfg tp (dep.host r) st r orig1 ref refRead) targetOf k outs
-                (assocGet st.lastPlayed r none, [])
-                hpw_outs (fun _ h => by cases h) hlast_lt hk0 hk1 hk2 hmem0' hmem1' hmem2'
-              have hslope_diff : |targetOf (k + 2) - targetOf (k + 1) - 1| ≤ 1 / 999 := by
-                have htdiff : targetOf (k + 2) - targetOf (k + 1) = sp.2 := by
-                  dsimp only [targetOf]
-                  change ((ref : ℝ) + ((sp.1 + sp.2 * (((k + 2 : ℕ) : ℝ) * (1 / cfg.rate))
-                      - refRead - lvl) * cfg.rate))
-                    - ((ref : ℝ) + ((sp.1 + sp.2 * (((k + 1 : ℕ) : ℝ) * (1 / cfg.rate))
-                      - refRead - lvl) * cfg.rate)) = sp.2
+                sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+              tgtOldOf (k + 1) < swF ∧ swF ≤ tgtOldOf (k + 2)) := by
+    intro k hkb hint hgt
+    unfold paceChangeSq at hgt
+    cases h0 : σ.plays w lookahead r k with
+    | none => simp [h0] at hgt
+    | some x =>
+        cases h1 : σ.plays w lookahead r (k + 1) with
+        | none => simp [h0, h1] at hgt
+        | some y =>
+            cases h2 : σ.plays w lookahead r (k + 2) with
+            | none => simp [h0, h1, h2] at hgt
+            | some z =>
+                simp only [h0, h1, h2] at hgt
+                obtain ⟨b0, n0, hk0, hnx0, he0, hpl0⟩ := exists_asked_step_of_plays σ w lookahead h0
+                obtain ⟨b1, n1, hk1, hnx1, he1, hpl1⟩ := exists_asked_step_of_plays σ w lookahead h1
+                obtain ⟨b2, n2, hk2, hnx2, he2, hpl2⟩ := exists_asked_step_of_plays σ w lookahead h2
+                have hb0_eq : b0 = b := (hblk_div k b0 hk0).symm.trans hkb
+                have hb1_eq : b1 = b := by
+                  have hd1 := hblk_div (k + 1) b1 hk1
+                  have hdiv1 : (k + 1) / B = k / B := by
+                    have hdm := Nat.div_add_mod k B
+                    have h1' : k + 1 = B * (k / B) + (k % B + 1) := by omega
+                    have hlt1 : k % B + 1 < B := by omega
+                    rw [h1', Nat.mul_add_div hB_pos, Nat.div_eq_of_lt hlt1, Nat.add_zero]
+                  omega
+                have hb2_eq : b2 = b := by
+                  have hd2 := hblk_div (k + 2) b2 hk2
+                  have hdiv2 : (k + 2) / B = k / B := by
+                    have hdm := Nat.div_add_mod k B
+                    have h2' : k + 2 = B * (k / B) + (k % B + 2) := by omega
+                    have hlt2 : k % B + 2 < B := by omega
+                    rw [h2', Nat.mul_add_div hB_pos, Nat.div_eq_of_lt hlt2, Nat.add_zero]
+                  omega
+                rcases hb0_eq.symm with rfl; rcases hb1_eq.symm with rfl; rcases hb2_eq.symm with rfl
+                have hn10 : n0 = n1 := codedSolution_asked_step_unique σ w lookahead hnx0 hnx1 he0 he1
+                have hn20 : n0 = n2 := codedSolution_asked_step_unique σ w lookahead hnx0 hnx2 he0 he2
+                rcases hn10 with rfl; rcases hn20 with rfl
+                have hhost : w.host r = dep.host r := rfl
+                rw [hhost] at hpl0 hpl1 hpl2
+                have hstep_eq := unifiedTightSolution_append dep lookahead c knobs (dep.host r)
+                  ((σ.states w lookahead n0).views (dep.host r))
+                  ⟨(w.clock (dep.host r)).read ((w.speaker r).asked b),
+                    .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩
+                change (unifiedTightSolution dep lookahead c knobs (dep.host r)
+                  (((σ.states w lookahead n0).views (dep.host r)) ++
+                    [⟨(w.clock (dep.host r)).read ((w.speaker r).asked b),
+                      .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays k = some x at hpl0
+                change (unifiedTightSolution dep lookahead c knobs (dep.host r)
+                  (((σ.states w lookahead n0).views (dep.host r)) ++
+                    [⟨(w.clock (dep.host r)).read ((w.speaker r).asked b),
+                      .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays (k + 1) = some y at hpl1
+                change (unifiedTightSolution dep lookahead c knobs (dep.host r)
+                  (((σ.states w lookahead n0).views (dep.host r)) ++
+                    [⟨(w.clock (dep.host r)).read ((w.speaker r).asked b),
+                      .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays (k + 2) = some z at hpl2
+                rw [hstep_eq] at hpl0 hpl1 hpl2
+                simp only [AlgAction.toCodedAction] at hpl0 hpl1 hpl2
+                have hmem0 := playAt_mem hpl0
+                have hmem1 := playAt_mem hpl1
+                have hmem2 := playAt_mem hpl2
+                set st := runTightHost cfg tp (dep.host r)
+                  (((σ.states w lookahead n0).views (dep.host r)).map toAlgEvent)
+                set now := (w.clock (dep.host r)).read ((w.speaker r).asked b)
+                set outs := (w.speaker r).block b
+                set rep := (w.speaker r).reported b
+                change (k, x) ∈ (stepAsked cfg tp (dep.host r) st now r outs rep).plays at hmem0
+                change (k + 1, y) ∈ (stepAsked cfg tp (dep.host r) st now r outs rep).plays at hmem1
+                change (k + 2, z) ∈ (stepAsked cfg tp (dep.host r) st now r outs rep).plays at hmem2
+                obtain ⟨ref, refRead, tgtLat, hcap, _⟩ :=
+                  (stepAsked_mem_plays_guard cfg tp (dep.host r) st now r outs rep hmem0).2
+                set orig1 := stepAskedOrig1 cfg tp st now r outs rep
+                set sp := stepAskedSyncPair cfg (dep.host r) st orig1
+                set lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) knobs.maxLat)
+                set lvlNew := sMax s0 (sMin (assocGet st.levels r s0) knobs.maxLat)
+                set swF : ℝ := AlgScalar.ofNat st.switchFrame
+                set tgtOldOf : ℕ → ℝ := fun j =>
+                  let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate)))
+                  sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+                set targetOf : ℕ → ℝ := fun j =>
+                  let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate)))
+                  if AlgScalar.lt (tgtOldOf j) swF then tgtOldOf j
+                  else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
+                refine ⟨n0, hnx0, he0, ref, refRead, tgtLat, hcap, ?_⟩
+                have hsp2_diff : |sp.2 - 1| ≤ 1 / 999 := by
+                  dsimp only [sp, stepAskedSyncPair]
+                  by_cases hloc : dep.host r = cfg.sender
+                  · simp only [hloc, ↓reduceIte]; change |(1 : ℝ) - 1| ≤ 1 / 999; norm_num
+                  · simp only [hloc, ↓reduceIte]
+                    cases st.sync with
+                    | none => change |(1 : ℝ) - 1| ≤ 1 / 999; norm_num
+                    | some info =>
+                        dsimp only
+                        have hs := clampSkewK_abs_le info.slope
+                        have h1s := one_add_clampSkewK_ge info.slope
+                        have h1s_pos : 0 < 1 + clampSkewK info.slope := by linarith
+                        change |1 / (1 + clampSkewK info.slope) - 1| ≤ 1 / 999
+                        have hrew : 1 / (1 + clampSkewK info.slope) - 1
+                            = -(clampSkewK info.slope) / (1 + clampSkewK info.slope) := by
+                          field_simp [ne_of_gt h1s_pos]; ring
+                        rw [hrew, abs_div, abs_neg, abs_of_pos h1s_pos, div_le_iff₀ h1s_pos]
+                        linarith [abs_le.mp hs]
+                have hsp2_pos : 0 < sp.2 := by linarith [(abs_le.mp hsp2_diff).1]
+                have htold_step : ∀ j, tgtOldOf (j + 1) - tgtOldOf j = sp.2 := by
+                  intro j; dsimp only [tgtOldOf]
+                  change ((ref : ℝ) + ((sp.1 + sp.2 * (((j + 1 : ℕ) : ℝ) * (1 / cfg.rate))
+                      - refRead - lvlOld) * cfg.rate))
+                    - ((ref : ℝ) + ((sp.1 + sp.2 * ((j : ℝ) * (1 / cfg.rate))
+                      - refRead - lvlOld) * cfg.rate)) = sp.2
                   have hrate_ne : cfg.rate ≠ 0 := ne_of_gt dep.rate_pos
-                  push_cast
-                  field_simp [hrate_ne]
-                  ring
-                rw [htdiff]
-                dsimp only [sp, stepAskedSyncPair]
-                by_cases hloc : dep.host r = cfg.sender
-                · simp only [hloc, ↓reduceIte]; change |(1 : ℝ) - 1| ≤ 1 / 999; norm_num
-                · simp only [hloc, ↓reduceIte]
-                  cases st.sync with
-                  | none => change |(1 : ℝ) - 1| ≤ 1 / 999; norm_num
-                  | some info =>
-                      dsimp only
-                      have hs := clampSkewK_abs_le info.slope
-                      have h1s := one_add_clampSkewK_ge info.slope
-                      have h1s_pos : 0 < 1 + clampSkewK info.slope := by linarith
-                      change |1 / (1 + clampSkewK info.slope) - 1| ≤ 1 / 999
-                      have hrew : 1 / (1 + clampSkewK info.slope) - 1
-                          = -(clampSkewK info.slope) / (1 + clampSkewK info.slope) := by
-                        field_simp [ne_of_gt h1s_pos]; ring
-                      rw [hrew, abs_div, abs_neg, abs_of_pos h1s_pos]
-                      rw [div_le_iff₀ h1s_pos]
-                      linarith [abs_le.mp hs]
-              have hcap_le : |(z - y) - (y - x)| ≤ tightInteriorPaceCap dep lookahead c knobs := by
-                refine hpace_le.trans ?_
-                unfold tightInteriorPaceCap
-                exact min_le_min le_rfl (mul_le_mul_of_nonneg_left (by linarith) hgain_nn)
-              refine ENNReal.ofReal_le_ofReal ?_
-              rw [← sq_abs ((z - y) - (y - x))]
-              exact pow_le_pow_left₀ (abs_nonneg _) hcap_le 2
+                  push_cast; field_simp [hrate_ne]; ring
+                by_contra hnot
+                have hsame : targetOf (k + 2) - targetOf (k + 1) = sp.2 := by
+                  have hlt_step : tgtOldOf (k + 1) < tgtOldOf (k + 2) := by
+                    linarith [htold_step (k + 1)]
+                  by_cases hc1 : tgtOldOf (k + 1) < swF
+                  · have hc2 : tgtOldOf (k + 2) < swF := by
+                      by_contra hge; push Not at hge; exact hnot ⟨hc1, hge⟩
+                    have hd1 : AlgScalar.lt (tgtOldOf (k + 1)) swF = true := decide_eq_true hc1
+                    have hd2 : AlgScalar.lt (tgtOldOf (k + 2)) swF = true := decide_eq_true hc2
+                    dsimp only [targetOf]
+                    rw [hd1, hd2]; simp only [↓reduceIte]; exact htold_step (k + 1)
+                  · push Not at hc1
+                    have hc2 : swF ≤ tgtOldOf (k + 2) := le_trans hc1 hlt_step.le
+                    have hd1 : AlgScalar.lt (tgtOldOf (k + 1)) swF = false :=
+                      decide_eq_false (not_lt.mpr hc1)
+                    have hd2 : AlgScalar.lt (tgtOldOf (k + 2)) swF = false :=
+                      decide_eq_false (not_lt.mpr hc2)
+                    dsimp only [targetOf]
+                    rw [hd1, hd2]; simp only [Bool.false_eq_true, ↓reduceIte]
+                    change ((ref : ℝ) + ((sp.1 + sp.2 * (((k + 2 : ℕ) : ℝ) * (1 / cfg.rate))
+                        - refRead - lvlNew) * cfg.rate))
+                      - ((ref : ℝ) + ((sp.1 + sp.2 * (((k + 1 : ℕ) : ℝ) * (1 / cfg.rate))
+                        - refRead - lvlNew) * cfg.rate)) = sp.2
+                    have hrate_ne : cfg.rate ≠ 0 := ne_of_gt dep.rate_pos
+                    push_cast; field_simp [hrate_ne]; ring
+                have hpw_outs : outs.Pairwise (· < ·) := by
+                  change (List.range' (b * B) ((b + 1) * B - b * B)).Pairwise (· < ·)
+                  exact List.pairwise_lt_range'
+                have hlast_lt : ∀ a, assocGet st.lastPlayed r none = some a →
+                    a.1 < outs.headD (k + 3) := by
+                  intro a ha
+                  have hhead_outs : outs.headD (k + 3) = b * B := by
+                    change (List.range' (b * B) ((b + 1) * B - b * B)).headD (k + 3) = b * B
+                    have hsub : (b + 1) * B - b * B = B := by rw [add_mul, one_mul]; omega
+                    rw [hsub]
+                    cases hB : B with
+                    | zero => omega
+                    | succ m => rfl
+                  rw [hhead_outs]
+                  have ha_lt := unifiedTightSolution_lastPlayed_lt_first dep lookahead c knobs
+                    hk.speedBound_nonneg hk.speedBound_lt_one w lookahead r n0 (by
+                      simpa [st, hhost] using ha)
+                  rw [hnx0] at ha_lt
+                  exact ha_lt
+                have hgain_nn : 0 ≤ tp.lqrGain := by
+                  unfold tp tightParamsOfDeployment deriveParams
+                  dsimp only
+                  change 0 ≤ min (1 / ((max 1 cfg.capBlock : ℕ) : ℝ))
+                    (Real.sqrt (((c.sync : ℝ) + (c.tracking : ℝ)) / max 1 (c.roughness : ℝ)) / cfg.rate)
+                  exact le_min (by positivity)
+                    (div_nonneg (Real.sqrt_nonneg _) dep.rate_pos.le)
+                have hmem0' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k, x) hmem0
+                have hmem1' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k + 1, y) hmem1
+                have hmem2' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k + 2, z) hmem2
+                have hpace_le := foldPlayStep_cont_triple_pace hk.speedBound_nonneg hgain_nn
+                  (stepAskedGuard cfg tp (dep.host r) st r orig1 ref refRead) targetOf k outs
+                  (assocGet st.lastPlayed r none, [])
+                  hpw_outs (fun _ h => by cases h) hlast_lt hk0 hk1 hk2 hmem0' hmem1' hmem2'
+                have hcap_le : |(z - y) - (y - x)| ≤ tightInteriorPaceCap dep lookahead c knobs := by
+                  refine hpace_le.trans ?_
+                  unfold tightInteriorPaceCap
+                  rw [hsame]
+                  exact min_le_min le_rfl (mul_le_mul_of_nonneg_left (by linarith) hgain_nn)
+                have hle_enn : ENNReal.ofReal (((z - y) - (y - x)) ^ 2)
+                    ≤ ENNReal.ofReal ((tightInteriorPaceCap dep lookahead c knobs) ^ 2) := by
+                  refine ENNReal.ofReal_le_ofReal ?_
+                  rw [← sq_abs ((z - y) - (y - x))]
+                  exact pow_le_pow_left₀ (abs_nonneg _) hcap_le 2
+                exact not_lt.mpr hle_enn hgt
+  obtain ⟨n1, hnx1, he1, ref1, refRead1, tgtLat1, hcap1, hc1_lo, hc1_hi⟩ :=
+    hcross k₁ hb1 hint1 hgt1
+  obtain ⟨n2, hnx2, he2, ref2, refRead2, tgtLat2, hcap2, hc2_lo, hc2_hi⟩ :=
+    hcross k₂ hb2 hint2 hgt2
+  have hn_eq : n1 = n2 := codedSolution_asked_step_unique σ w lookahead hnx1 hnx2 he1 he2
+  subst hn_eq
+  rw [hcap1] at hcap2
+  cases hcap2
+  set st := runTightHost cfg tp (dep.host r)
+    (((σ.states w lookahead n1).views (dep.host r)).map toAlgEvent)
+  set now := (w.clock (dep.host r)).read ((w.speaker r).asked b)
+  set outs := (w.speaker r).block b
+  set rep := (w.speaker r).reported b
+  set orig1 := stepAskedOrig1 cfg tp st now r outs rep
+  set sp := stepAskedSyncPair cfg (dep.host r) st orig1
+  set lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) knobs.maxLat)
+  have hsp2_pos : 0 < sp.2 := by
+    dsimp only [sp, stepAskedSyncPair]
+    by_cases hloc : dep.host r = cfg.sender
+    · simp only [hloc, ↓reduceIte]; change 0 < (1 : ℝ); norm_num
+    · simp only [hloc, ↓reduceIte]
+      cases st.sync with
+      | none => change 0 < (1 : ℝ); norm_num
+      | some info =>
+          dsimp only
+          have h1s := one_add_clampSkewK_ge info.slope
+          change 0 < 1 / (1 + clampSkewK info.slope)
+          positivity
+  set tgtOldOf : ℕ → ℝ := fun j =>
+    let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat j) (sDiv s1 cfg.rate)))
+    sAdd (AlgScalar.ofNat ref1) (sMul (sSub (sSub syncedOut refRead1) lvlOld) cfg.rate)
+  have htold_mono : StrictMono tgtOldOf := by
+    refine strictMono_nat_of_lt_succ fun j => ?_
+    have hstep : tgtOldOf (j + 1) - tgtOldOf j = sp.2 := by
+      dsimp only [tgtOldOf]
+      change ((ref1 : ℝ) + ((sp.1 + sp.2 * (((j + 1 : ℕ) : ℝ) * (1 / cfg.rate))
+          - refRead1 - lvlOld) * cfg.rate))
+        - ((ref1 : ℝ) + ((sp.1 + sp.2 * ((j : ℝ) * (1 / cfg.rate))
+          - refRead1 - lvlOld) * cfg.rate)) = sp.2
+      have hrate_ne : cfg.rate ≠ 0 := ne_of_gt dep.rate_pos
+      push_cast; field_simp [hrate_ne]; ring
+    linarith
+  by_contra hne
+  rcases lt_or_gt_of_ne hne with hlt | hgt
+  · have hle : tgtOldOf (k₁ + 2) ≤ tgtOldOf (k₂ + 1) := htold_mono.monotone (by omega)
+    linarith
+  · have hle : tgtOldOf (k₂ + 2) ≤ tgtOldOf (k₁ + 1) := htold_mono.monotone (by omega)
+    linarith
 
 /-- Cardinality of block-boundary indices (`k % B ≥ B - 2`) in `[0, N)`: at most
 `(2 / B) * N + 2` for every `N : ℕ` and `0 < B`. -/
@@ -2575,11 +2716,11 @@ theorem unifiedTightSolution_accruedOutputs_roughness_le (dep : Deployment H R) 
     let bMin := (tightMinOutBlock dep : ℝ)
     w.accruedOutputs (w.roughnessCost (σ.plays w lookahead)) T
       ≤ ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate)
-              * (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+              * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
             + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
               * maxDevWanderLipSq dep θ / dep.rate)
           * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
-        + ENNReal.ofReal (4 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2)
+        + ENNReal.ofReal (6 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2)
         + ENNReal.ofReal (unifiedJumpRoughCap dep u)
           * (w.accruedOutputs (fun r k => (discontinuityAt (σ.plays w lookahead r) k : ℝ≥0∞)) T + 1) := by
   intro σ w θ u capInt bMin
@@ -2599,17 +2740,17 @@ theorem unifiedTightSolution_accruedOutputs_roughness_le (dep : Deployment H R) 
     hk.speedBound_lt_one hstep hcont hcausal T
   have hbMin_pos : 0 < bMin := Nat.cast_pos.mpr (tightMinOutBlock_pos dep)
   have hpace : w.accruedOutputs (paceChangeSq (σ.plays w lookahead)) T
-      ≤ ENNReal.ofReal (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+      ≤ ENNReal.ofReal (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
           * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
-        + ENNReal.ofReal (2 * (2 * u) ^ 2) := by
+        + ENNReal.ofReal (3 * (2 * u) ^ 2) := by
     unfold World.accruedOutputs
     by_cases hR : R = 0
     · subst hR; simp
     · have hspk : ∀ r : Fin R,
           (∑' k : ℕ, if (w.speaker r).out k < T then paceChangeSq (σ.plays w lookahead) r k else 0)
-            ≤ ENNReal.ofReal (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+            ≤ ENNReal.ofReal (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
                 * (∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
-              + ENNReal.ofReal (2 * (2 * u) ^ 2) := by
+              + ENNReal.ofReal (3 * (2 * u) ^ 2) := by
         intro r
         set B := dep.devBlockSize (some (dep.device r))
         have hB_pos : 0 < B := dep.devBlockSize_pos (some (dep.device r))
@@ -2643,42 +2784,89 @@ theorem unifiedTightSolution_accruedOutputs_roughness_le (dep : Deployment H R) 
           rw [this, tsum_eq_sum (s := Finset.range N) (fun k hk => by simp [hk])]
           exact Finset.sum_congr rfl fun k hk => by simp [hk]
         rw [hcnt_eq, hts_eq]
+        classical
+        let badInt : Finset ℕ := (Finset.range N).filter fun k =>
+          k % B + 2 < B ∧ ENNReal.ofReal (capInt ^ 2) < paceChangeSq (σ.plays w lookahead) r k
+        let bdSet : Finset ℕ := (Finset.range N).filter fun k => ¬ (k % B + 2 < B)
         have hpart : ∑ k ∈ Finset.range N, paceChangeSq (σ.plays w lookahead) r k
             ≤ ∑ k ∈ Finset.range N, (ENNReal.ofReal (capInt ^ 2)
-                + if ¬ (k % B + 2 < B) then ENNReal.ofReal ((2 * u) ^ 2) else 0) := by
-          refine Finset.sum_le_sum fun k _ => ?_
+                + (if k ∈ bdSet then ENNReal.ofReal ((2 * u) ^ 2) else 0)
+                + (if k ∈ badInt then ENNReal.ofReal ((2 * u) ^ 2) else 0)) := by
+          refine Finset.sum_le_sum fun k hkN => ?_
           by_cases hint : k % B + 2 < B
-          · simp only [hint, not_true_eq_false, ↓reduceIte, add_zero]
-            exact unifiedTightSolution_interior_paceChangeSq_le dep lookahead c hk p r hint
-          · simp only [hint, not_false_eq_true, ↓reduceIte]
+          · have hnbd : k ∉ bdSet := by simp [bdSet, hint]
+            by_cases hgt : ENNReal.ofReal (capInt ^ 2) < paceChangeSq (σ.plays w lookahead) r k
+            · have hmem : k ∈ badInt := by simp [badInt, hkN, hint, hgt]
+              simp only [hnbd, hmem, ↓reduceIte, add_zero]
+              exact (unifiedTightSolution_paceChangeSq_le_step dep lookahead c hk w r k).trans
+                le_add_self
+            · have hnm : k ∉ badInt := by simp [badInt, hgt]
+              simp only [hnbd, hnm, ↓reduceIte, add_zero]
+              exact not_lt.mp hgt
+          · have hbd : k ∈ bdSet := Finset.mem_filter.mpr ⟨hkN, hint⟩
+            have hnm : k ∉ badInt := by simp [badInt, hint]
+            simp only [hbd, hnm, ↓reduceIte, add_zero]
             exact (unifiedTightSolution_paceChangeSq_le_step dep lookahead c hk w r k).trans
               le_add_self
         refine hpart.trans ?_
-        rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_range, nsmul_eq_mul,
-          Finset.sum_ite, Finset.sum_const_zero, add_zero, Finset.sum_const, nsmul_eq_mul]
+        rw [Finset.sum_add_distrib, Finset.sum_add_distrib, Finset.sum_const, Finset.card_range,
+          nsmul_eq_mul, Finset.sum_ite_mem, Finset.sum_ite_mem,
+          Finset.inter_eq_right.mpr (Finset.filter_subset _ _),
+          Finset.inter_eq_right.mpr (Finset.filter_subset _ _),
+          Finset.sum_const, Finset.sum_const, nsmul_eq_mul, nsmul_eq_mul]
+        have hbadInt_card : badInt.card ≤ N / B + 1 := by
+          have hinj : Set.InjOn (fun k => k / B) (badInt : Set ℕ) := by
+            intro k₁ hk₁ k₂ hk₂ heq
+            simp only [Finset.mem_coe, badInt, Finset.mem_filter] at hk₁ hk₂
+            exact unifiedTightSolution_block_interior_atMostOne_gt dep lookahead c hk p r
+              (k₁ / B) rfl heq.symm hk₁.2.1 hk₂.2.1 hk₁.2.2 hk₂.2.2
+          have hmaps : Set.MapsTo (fun k => k / B) (badInt : Set ℕ)
+              ((Finset.range (N / B + 1) : Finset ℕ) : Set ℕ) := by
+            intro k hk'
+            simp only [Finset.mem_coe, badInt, Finset.mem_filter, Finset.mem_range] at hk' ⊢
+            exact Nat.lt_succ_of_le (Nat.div_le_div_right hk'.1.le)
+          simpa using Finset.card_le_card_of_injOn (fun k => k / B) hmaps hinj
+        have hB_posR : (0 : ℝ) < (B : ℝ) := Nat.cast_pos.mpr hB_pos
+        have hdiv : ((N / B : ℕ) : ℝ) ≤ (N : ℝ) / (B : ℝ) := by
+          rw [le_div_iff₀ hB_posR]; exact_mod_cast Nat.div_mul_le_self N B
+        have hbadInt_R : (badInt.card : ℝ) ≤ (1 / (B : ℝ)) * (N : ℝ) + 1 := by
+          have hcR : (badInt.card : ℝ) ≤ ((N / B : ℕ) : ℝ) + 1 := by exact_mod_cast hbadInt_card
+          calc (badInt.card : ℝ) ≤ ((N / B : ℕ) : ℝ) + 1 := hcR
+            _ ≤ (N : ℝ) / (B : ℝ) + 1 := by linarith
+            _ = (1 / (B : ℝ)) * (N : ℝ) + 1 := by ring
         have hbd_card := card_blockBoundary_lt_le hB_pos N
         have hbMin_le : bMin ≤ (B : ℝ) := Nat.cast_le.mpr (tightMinOutBlock_le dep r)
-        have h2B_le : 2 / (B : ℝ) ≤ 2 / bMin :=
+        have h3B_le : 3 / (B : ℝ) ≤ 3 / bMin :=
           div_le_div_of_nonneg_left (by norm_num) hbMin_pos hbMin_le
-        have hbd_le : (((Finset.range N).filter fun k => ¬ (k % B + 2 < B)).card : ℝ)
-            ≤ (2 / bMin) * (N : ℝ) + 2 :=
-          hbd_card.trans (by nlinarith [Nat.cast_nonneg (α := ℝ) N])
-        have hbd_enn : (((Finset.range N).filter fun k => ¬ (k % B + 2 < B)).card : ℝ≥0∞)
-            ≤ ENNReal.ofReal ((2 / bMin) * (N : ℝ) + 2) := by
-          rw [← ENNReal.ofReal_natCast]; exact ENNReal.ofReal_le_ofReal hbd_le
+        have htot_le : ((bdSet.card : ℝ) + (badInt.card : ℝ)) ≤ (3 / bMin) * (N : ℝ) + 3 := by
+          have hsumB : (bdSet.card : ℝ) + (badInt.card : ℝ) ≤ (3 / (B : ℝ)) * (N : ℝ) + 3 := by
+            have h3eq : (2 / (B : ℝ)) * (N : ℝ) + (1 / (B : ℝ)) * (N : ℝ) = (3 / (B : ℝ)) * (N : ℝ) := by
+              ring
+            change (((Finset.range N).filter fun k => ¬ (k % B + 2 < B)).card : ℝ)
+              + (badInt.card : ℝ) ≤ (3 / (B : ℝ)) * (N : ℝ) + 3
+            linarith
+          exact hsumB.trans (by nlinarith [Nat.cast_nonneg (α := ℝ) N])
+        have htot_enn : (bdSet.card : ℝ≥0∞) + (badInt.card : ℝ≥0∞)
+            ≤ ENNReal.ofReal ((3 / bMin) * (N : ℝ) + 3) := by
+          rw [← ENNReal.ofReal_natCast, ← ENNReal.ofReal_natCast,
+            ← ENNReal.ofReal_add (Nat.cast_nonneg _) (Nat.cast_nonneg _)]
+          exact ENNReal.ofReal_le_ofReal htot_le
         calc (N : ℝ≥0∞) * ENNReal.ofReal (capInt ^ 2)
-              + (((Finset.range N).filter fun k => ¬ (k % B + 2 < B)).card : ℝ≥0∞)
-                * ENNReal.ofReal ((2 * u) ^ 2)
-            ≤ (N : ℝ≥0∞) * ENNReal.ofReal (capInt ^ 2)
-              + ENNReal.ofReal ((2 / bMin) * (N : ℝ) + 2) * ENNReal.ofReal ((2 * u) ^ 2) := by
+              + (bdSet.card : ℝ≥0∞) * ENNReal.ofReal ((2 * u) ^ 2)
+              + (badInt.card : ℝ≥0∞) * ENNReal.ofReal ((2 * u) ^ 2)
+            = (N : ℝ≥0∞) * ENNReal.ofReal (capInt ^ 2)
+              + ((bdSet.card : ℝ≥0∞) + (badInt.card : ℝ≥0∞)) * ENNReal.ofReal ((2 * u) ^ 2) := by
+                rw [add_assoc, add_mul]
+          _ ≤ (N : ℝ≥0∞) * ENNReal.ofReal (capInt ^ 2)
+              + ENNReal.ofReal ((3 / bMin) * (N : ℝ) + 3) * ENNReal.ofReal ((2 * u) ^ 2) := by
                 gcongr
-          _ = ENNReal.ofReal ((capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2) * (N : ℝ) + 2 * (2 * u) ^ 2) := by
+          _ = ENNReal.ofReal ((capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2) * (N : ℝ) + 3 * (2 * u) ^ 2) := by
                 rw [← ENNReal.ofReal_natCast N, ← ENNReal.ofReal_mul (Nat.cast_nonneg N),
                   ← ENNReal.ofReal_mul (by positivity),
                   ← ENNReal.ofReal_add (by positivity) (by positivity)]
                 congr 1; ring
-          _ = ENNReal.ofReal (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2) * (N : ℝ≥0∞)
-              + ENNReal.ofReal (2 * (2 * u) ^ 2) := by
+          _ = ENNReal.ofReal (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2) * (N : ℝ≥0∞)
+              + ENNReal.ofReal (3 * (2 * u) ^ 2) := by
                 rw [ENNReal.ofReal_add (by positivity) (by positivity),
                   ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_natCast]
       have hR_ne : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hR
@@ -2686,14 +2874,14 @@ theorem unifiedTightSolution_accruedOutputs_roughness_le (dep : Deployment H R) 
       calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∑' k : ℕ,
               (if (w.speaker r).out k < T then paceChangeSq (σ.plays w lookahead) r k else 0)
             ≤ (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-                (ENNReal.ofReal (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+                (ENNReal.ofReal (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
                   * (∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
-                + ENNReal.ofReal (2 * (2 * u) ^ 2)) :=
+                + ENNReal.ofReal (3 * (2 * u) ^ 2)) :=
               mul_le_mul_right (Finset.sum_le_sum fun r _ => hspk r) _
-          _ = ENNReal.ofReal (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+          _ = ENNReal.ofReal (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
                 * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∑' k : ℕ,
                     if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
-              + ENNReal.ofReal (2 * (2 * u) ^ 2) := by
+              + ENNReal.ofReal (3 * (2 * u) ^ 2) := by
               rw [Finset.sum_add_distrib, ← Finset.mul_sum, Finset.sum_const,
                 Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, mul_add]
               congr 1
@@ -2704,23 +2892,23 @@ theorem unifiedTightSolution_accruedOutputs_roughness_le (dep : Deployment H R) 
   rw [mul_add, ← mul_assoc,
     ← ENNReal.ofReal_mul (mul_nonneg (mul_nonneg (by norm_num) dep.rate_pos.le) (Real.exp_pos _).le),
     ← ENNReal.ofReal_mul (mul_nonneg (mul_nonneg (by norm_num) dep.rate_pos.le) (Real.exp_pos _).le)] at h1
-  have h4eq : 2 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * (2 * u) ^ 2)
-      = 4 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2 := by ring
-  rw [h4eq] at h1
+  have h6eq : 2 * dep.rate * Real.exp (5 * maxClockLogRate) * (3 * (2 * u) ^ 2)
+      = 6 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2 := by ring
+  rw [h6eq] at h1
   have hcomb : ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate))
           * w.accruedOutputs (paceChangeSq (σ.plays w lookahead)) T
         + ENNReal.ofReal (200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
             * maxDevWanderLipSq dep θ / dep.rate)
           * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
       ≤ ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate)
-              * (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2)
+              * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
             + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
               * maxDevWanderLipSq dep θ / dep.rate)
           * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
-        + ENNReal.ofReal (4 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2) := by
+        + ENNReal.ofReal (6 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2) := by
     refine (add_le_add h1 le_rfl).trans_eq ?_
     have hnn1 : 0 ≤ 2 * dep.rate * Real.exp (5 * maxClockLogRate)
-        * (capInt ^ 2 + (2 / bMin) * (2 * u) ^ 2) :=
+        * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2) :=
       mul_nonneg (mul_nonneg (mul_nonneg (by norm_num) dep.rate_pos.le) (Real.exp_pos _).le)
         (add_nonneg (sq_nonneg _) (by positivity))
     rw [add_right_comm, ← add_mul, ← ENNReal.ofReal_add hnn1
@@ -3065,7 +3253,8 @@ theorem chooseLevelsHyst_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams �
       let Lold := gridPoint gN p.knobs.maxLat
         (gridFloorIdx gN p.knobs.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) p.knobs.maxLat)))
       let d := sSub (chooseBayesErm cfg p edges tgtLat winStats r) Lold
-      let maxStep := sMin p.syncErrGate (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
+      let maxStep := sMin (sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate))
+        (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
       if AlgScalar.lt maxStep (AlgScalar.abs d) then
         if AlgScalar.le s0 d then gridFloorIdx gN p.knobs.maxLat (sAdd Lold maxStep)
         else min gN (gridBucket gN p.knobs.maxLat (sSub Lold maxStep))

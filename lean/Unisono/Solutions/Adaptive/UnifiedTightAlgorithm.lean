@@ -321,9 +321,9 @@ theorem playSampleStep_props {u gain : ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool
         · refine ⟨rfl, fun k' x' y h1 h2 => ?_⟩
           cases h1; cases h2
           refine ⟨fun heq => absurd heq hkne, fun _ => ?_⟩
-          show xLast + 1 + u ≤ max (max (xLast + (1 + u)) _) _
+          show xLast + 1 + u ≤ max (xLast + (1 + u)) _
           have h1 : xLast + 1 + u = xLast + (1 + u) := by ring
-          rw [h1]; exact (le_max_left _ _).trans (le_max_left _ _)
+          rw [h1]; exact le_max_left _ _
         · refine ⟨rfl, fun k' x' y h1 h2 => ?_⟩
           cases h1; cases h2
           refine ⟨fun heq => absurd heq hkne, fun _ => ?_⟩
@@ -664,7 +664,10 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
       let safeRep := sSub safeRep0
         (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate)
       let orig1 := (updateDevOrigin p.devWin outD b safeRep (assocGet st.outRing r [])).2
-      let lvl := sMax s0 (sMin (assocGet st.levels r s0) kn.maxLat)
+      let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) kn.maxLat)
+      let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) kn.maxLat)
+      let swF : ℝ := AlgScalar.ofNat st.switchFrame
+      let swCoolF : ℝ := AlgScalar.ofNat (levelSwitchCooldown cfg kn)
       let refF : ℝ := AlgScalar.ofNat ref
       let invRate := sDiv s1 cfg.rate
       let maxLatGuard := sAdd kn.maxLat kn.lqrClampDur
@@ -683,13 +686,18 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
         candPlayableK p.lookahead st.held x &&
         let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
         let latX := sSub syncedOut capTimeX
+        let lvlX := if AlgScalar.lt x swF then lvlOld else lvlNew
         AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
-          && AlgScalar.le (AlgScalar.abs (sSub latX lvl)) (sMul (sQ 2 1) p.syncErrGate)
+          && AlgScalar.le (AlgScalar.abs (sSub latX lvlX))
+            (sMul kn.lqrGateFrac p.syncErrGate)
           && AlgScalar.le (sSub refF x)
             (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
+          && AlgScalar.le swF (sAdd x swCoolF)
       let targetOf : ℕ → ℝ := fun k =>
         let syncedOut := sAdd syncPair.1 (sMul syncPair.2 (sMul (AlgScalar.ofNat k) invRate))
-        sAdd refF (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
+        let tgtOld := sAdd refF (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+        if AlgScalar.lt tgtOld swF then tgtOld
+        else sAdd refF (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
       cases st.pongFence with
       | none =>
           dsimp only
@@ -706,14 +714,14 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
               refine ⟨guardOf, targetOf, ?_, ?_⟩
               · rw [← hfold]
                 congr 1; congr 1; funext acc k
-                dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
-                  safeRep, safeRep0, outD, first, b, kn]
+                dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvlOld, lvlNew,
+                  swF, swCoolF, maxLatGuard, safeRep, safeRep0, outD, first, b, kn]
                 simp only [hs, ↓reduceIte]
                 split <;> rename_i heq <;> simp [heq]
               · rw [← hfold]
                 congr 1; congr 1; congr 1; funext acc k
-                dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
-                  safeRep, safeRep0, outD, first, b, kn]
+                dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvlOld, lvlNew,
+                  swF, swCoolF, maxLatGuard, safeRep, safeRep0, outD, first, b, kn]
                 simp only [hs, ↓reduceIte]
                 split <;> rename_i heq <;> simp [heq]
           · simp only [hs, ↓reduceIte, Bool.not_false, Bool.or_true]
@@ -737,13 +745,13 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
                   refine ⟨guardOf, targetOf, ?_, ?_⟩
                   · rw [← hfold]
                     congr 1; congr 1; funext acc k
-                    dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
-                      safeRep, safeRep0, outD, first, b, kn]
+                    dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvlOld, lvlNew,
+                      swF, swCoolF, maxLatGuard, safeRep, safeRep0, outD, first, b, kn]
                     simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq]
                   · rw [← hfold]
                     congr 1; congr 1; congr 1; funext acc k
-                    dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
-                      safeRep, safeRep0, outD, first, b, kn]
+                    dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvlOld, lvlNew,
+                      swF, swCoolF, maxLatGuard, safeRep, safeRep0, outD, first, b, kn]
                     simp only [hs, ↓reduceIte]; split <;> rename_i heq <;> simp [heq]
               · simp only [hs, ↓reduceIte, Bool.not_false, Bool.or_true]
                 exact ⟨fun _ _ => false, fun _ => 0,
@@ -770,14 +778,14 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
                 refine ⟨guardOf, targetOf, ?_, ?_⟩
                 · rw [← hfold]
                   congr 1; congr 1; funext acc k
-                  dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
-                    safeRep, safeRep0, outD, first, b, kn]
+                  dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvlOld, lvlNew,
+                    swF, swCoolF, maxLatGuard, safeRep, safeRep0, outD, first, b, kn]
                   by_cases hs : h = cfg.sender <;>
                     (simp only [hs, hsy, ↓reduceIte]; split <;> rename_i heq <;> simp [heq])
                 · rw [← hfold]
                   congr 1; congr 1; congr 1; funext acc k
-                  dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvl, maxLatGuard,
-                    safeRep, safeRep0, outD, first, b, kn]
+                  dsimp only [guardOf, targetOf, syncPair, orig1, invRate, refF, lvlOld, lvlNew,
+                    swF, swCoolF, maxLatGuard, safeRep, safeRep0, outD, first, b, kn]
                   by_cases hs : h = cfg.sender <;>
                     (simp only [hs, hsy, ↓reduceIte]; split <;> rename_i heq <;> simp [heq])
 

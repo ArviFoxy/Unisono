@@ -143,6 +143,9 @@ structure TightKnobs (K : Type) where
   delayPad : K
   /-- Anti-windup per-block LQR target clamp half-width (s, `> 0`). -/
   lqrClampDur : K
+  /-- Per-speaker LQR playout guard fraction of `syncErrGate` (`> 0`, e.g. `1/3`):
+  deterministically caps `(c.sync + c.tracking) * (latX - lvl)² ≤ (lqrGateFrac² / 4) * c.missed * rate`. -/
+  lqrGateFrac : K
   /-- Resampler speed bound `u ∈ [0, 1)`. -/
   speedBound : K
 
@@ -206,12 +209,14 @@ structure AlgEdgeEst (K : Type) where
   refTime : K
   minRtt : K
 
-/-- Sync + playout-level payload piggybacked on audio and periodic sync messages. -/
+/-- Sync + frame-synchronized playout-level payload piggybacked on audio and periodic sync messages. -/
 structure AlgSyncInfo (R : Nat) (K : Type) where
   off : K
   slope : K
   refTime : K
+  prevLevels : List (Fin R × K)
   levels : List (Fin R × K)
+  switchFrame : Nat
   epochId : Nat
   ready : Bool
 
@@ -279,7 +284,9 @@ structure AlgState (H : Type) (R : Nat) (K : Type) where
   epochCap : Nat
   curRoundStats : List (Fin R × AlgSpeakerStats K)
   roundHist : List (List (Fin R × AlgSpeakerStats K))
+  prevLevels : List (Fin R × K)
   levels : List (Fin R × K)
+  switchFrame : Nat
   lastPlayed : List (Fin R × Option (Nat × K))
   pend : List (H × Option (K × K))
   fecPar : List (H × Nat)
@@ -570,16 +577,19 @@ def applySync (kn : TightKnobs K) (now : K) (st : AlgState H R K) (info : AlgSyn
               || decide (prev.epochId < info.epochId)
               || AlgScalar.le (sAdd prev.refTime kn.syncUpdatePeriod) info.refTime))
   let rotated := st.epochId < info.epochId
-  let nextLevels := if rotated || accept || info.ready then
-      info.levels.foldl (fun acc x => assocSet acc x.1 x.2) st.levels
-    else st.levels
+  let updLv := !info.levels.isEmpty && (st.levels.isEmpty || st.switchFrame < info.switchFrame)
+  let nextPrevLevels := if updLv then info.prevLevels else st.prevLevels
+  let nextLevels := if updLv then info.levels else st.levels
+  let nextSwitchFrame := if updLv then info.switchFrame else st.switchFrame
   let nextStats := if rotated then [] else st.curRoundStats
   let nextEpoch := if rotated then info.epochId else st.epochId
   { st with
     sync := if accept then some info else st.sync
     syncRxTime := if accept then now else st.syncRxTime
     epochId := nextEpoch
+    prevLevels := nextPrevLevels
     levels := nextLevels
+    switchFrame := nextSwitchFrame
     curRoundStats := nextStats }
 
 /-! ### Component 2: Host-cross-checked median device origin filter -/
@@ -802,7 +812,8 @@ def chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams 
         (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
     let maxDelta := (List.finRange R).foldl (fun acc r =>
       sMax acc (AlgScalar.abs (sSub (Lnew r) (Lold r)))) s0
-    if AlgScalar.le maxDelta p.syncErrGate then Lnew
+    let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
+    if AlgScalar.le maxDelta smoothGate then Lnew
     else
       let probTab : Fin R → List K := fun r =>
         speakerCombMissProb cfg p edges tgtLat r (winStats r)
@@ -812,7 +823,7 @@ def chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams 
         (sMul w.missed (sMul cfg.rate kn.speedBound))
       if AlgScalar.lt jumpThresh (sSub scoreOld scoreNew) then Lnew
       else
-        let maxStep := sMin p.syncErrGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
+        let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
         let Lstep : Fin R → K := fun r =>
           let d := sSub (Lnew r) (Lold r)
           if AlgScalar.lt maxStep (AlgScalar.abs d) then
@@ -900,7 +911,8 @@ def chooseLevelsHystList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPar
         (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
     let maxDelta := (List.finRange R).foldl (fun acc r =>
       sMax acc (AlgScalar.abs (sSub (LnewList.getD r.val s0) (LoldList.getD r.val s0)))) s0
-    if AlgScalar.le maxDelta p.syncErrGate then LnewList
+    let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
+    if AlgScalar.le maxDelta smoothGate then LnewList
     else
       let scoreOld := evalBayesErmScoreList cfg p probList tgtLat LoldList
       let scoreNew := evalBayesErmScoreList cfg p probList tgtLat LnewList
@@ -908,7 +920,7 @@ def chooseLevelsHystList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPar
         (sMul w.missed (sMul cfg.rate kn.speedBound))
       if AlgScalar.lt jumpThresh (sSub scoreOld scoreNew) then LnewList
       else
-        let maxStep := sMin p.syncErrGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
+        let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
         let LstepList : List K := (List.finRange R).map fun r =>
           let lnew := LnewList.getD r.val s0
           let lold := LoldList.getD r.val s0
@@ -1036,9 +1048,8 @@ def playSampleStep (u gain : K) (guard : K → Bool) (target : K)
       else
         let gapF := AlgScalar.ofNat (k - kLast)
         let minMono := sAdd xLast (sAdd s1 u)
-        let lockLo := sMax minMono (sAdd xLast (sMul gapF (sSub s1 u)))
         let lockHi := sAdd xLast (sMul gapF (sAdd s1 u))
-        let lockCand := sMax lockLo (sMin lockHi target)
+        let lockCand := sMax minMono (sMin lockHi target)
         if guard lockCand then (some (k, lockCand), some lockCand)
         else
           let fresh := sMax minMono (sMax s0 target)
@@ -1077,24 +1088,35 @@ def AlgState.init (_latGrid : Nat) : AlgState H R K where
   epochCap := 0
   curRoundStats := []
   roundHist := []
+  prevLevels := []
   levels := []
+  switchFrame := 0
   lastPlayed := []
   pend := []
   fecPar := []
   dstNacks := []
 
+/-- Minimum frame spacing between consecutive coordinated level switches (derived purely from
+`maxLat`, `lqrClampDur`, `capBufDur`, `rate`, and `capBlock`; zero magic constants). -/
+def levelSwitchCooldown (cfg : AlgConfig H R K) (kn : TightKnobs K) : Nat :=
+  AlgScalar.floorNat (sMul (sAdd (sAdd kn.maxLat kn.lqrClampDur) cfg.capBufDur) cfg.rate)
+    + 2 * cfg.capBlock + 1
+
 /-- Build `AlgSyncInfo` for remote destination `dst` at current sender reading `now`. -/
 def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
     (dst : H) (now : K) : AlgSyncInfo R K :=
-  let lvls := (List.finRange R).map fun r => (r, assocGet st.levels r s0)
+  let prevLvls := if st.prevLevels.isEmpty then []
+    else (List.finRange R).map fun r => (r, assocGet st.prevLevels r s0)
+  let lvls := if st.levels.isEmpty then []
+    else (List.finRange R).map fun r => (r, assocGet st.levels r s0)
   match lookupEdge st.edges dst with
   | some e =>
       let fresh := AlgScalar.le (sSub now e.refTime) p.knobs.syncWin
         && AlgScalar.le e.minRtt (sMul (sQ 2 1) p.syncErrGate)
       let offNow := sAdd e.off (sMul (clampSkewK e.slope) (sSub now e.refTime))
-      ⟨offNow, clampSkewK e.slope, now, lvls, st.epochId, fresh⟩
+      ⟨offNow, clampSkewK e.slope, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh⟩
   | none =>
-      ⟨s0, s0, now, lvls, st.epochId, false⟩
+      ⟨s0, s0, now, prevLvls, lvls, st.switchFrame, st.epochId, false⟩
 
 /-- Time-paced parity index: at most ONE parity symbol per capture handover. -/
 def pacedParitySlot (k effPar b : Nat) : Option Nat :=
@@ -1136,6 +1158,24 @@ theorem computeLevelList_eq_chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H 
   congr 1; funext r'
   exact finRange_map_getD _ _ r'
 
+/-- Coordinated frame-boundary level update at the sender: sets `prevLevels := st.levels`,
+`levels := newLevels`, and `switchFrame := st.capCount * cfg.capBlock` (respecting
+`levelSwitchCooldown` so no active frame ever spans two level switches). -/
+def updateSenderLevels [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (st : AlgState H R K) (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (rounds : List (List (Fin R × AlgSpeakerStats K))) :
+    List (Fin R × K) × List (Fin R × K) × Nat :=
+  let swCool := levelSwitchCooldown cfg p.knobs
+  let nextFrame := st.capCount * cfg.capBlock
+  if st.levels.isEmpty then
+    let lv := computeLevelList cfg p edges tgtLat rounds st.levels
+    (lv, lv, 0)
+  else if st.switchFrame + swCool ≤ nextFrame then
+    let lv := computeLevelList cfg p edges tgtLat rounds st.levels
+    (st.levels, lv, nextFrame)
+  else
+    (st.prevLevels, st.levels, st.switchFrame)
+
 /-- Capture handover handler (`stepHanded`). -/
 def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (now : K) (frames : List (Nat × K)) (reported : K) :
@@ -1157,10 +1197,11 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
   let allRemotesKnown := cfg.remotes.all fun d => (lookupEdge st.edges d).isSome
   let tgtChanged := (b == 0 && cfg.remotes.isEmpty)
     || (allRemotesKnown && AlgScalar.lt tgtStep (AlgScalar.abs (sSub tgtLat st.lastTarget)))
-  let levels1 := if h = cfg.sender && tgtChanged then
-      computeLevelList cfg p st.edges tgtLat (st.curRoundStats :: st.roundHist) st.levels
-    else st.levels
-  let stTmp := { st with levels := levels1, lastTarget := tgtLat }
+  let (prevLevels1, levels1, switchFrame1) := if h = cfg.sender && tgtChanged then
+      updateSenderLevels cfg p st st.edges tgtLat (st.curRoundStats :: st.roundHist)
+    else (st.prevLevels, st.levels, st.switchFrame)
+  let stTmp := { st with prevLevels := prevLevels1, levels := levels1
+                         switchFrame := switchFrame1, lastTarget := tgtLat }
   let k := p.fecK
   let audio := cfg.remotes.flatMap fun dst =>
     if lost then []
@@ -1220,7 +1261,10 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
     else match st.capRef with
       | none => (initLast, [])
       | some (ref, refRead, _) =>
-          let lvl := sMax s0 (sMin (assocGet st.levels r s0) kn.maxLat)
+          let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) kn.maxLat)
+          let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) kn.maxLat)
+          let swF := AlgScalar.ofNat st.switchFrame
+          let swCoolF := AlgScalar.ofNat (levelSwitchCooldown cfg kn)
           let refF := AlgScalar.ofNat ref
           let invRate := sDiv s1 cfg.rate
           let maxLatGuard := sAdd kn.maxLat kn.lqrClampDur
@@ -1241,11 +1285,16 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
               candPlayableK p.lookahead st.held x &&
               let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
               let latX := sSub syncedOut capTimeX
+              let lvlX := if AlgScalar.lt x swF then lvlOld else lvlNew
               AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
-                && AlgScalar.le (AlgScalar.abs (sSub latX lvl)) (sMul (sQ 2 1) p.syncErrGate)
+                && AlgScalar.le (AlgScalar.abs (sSub latX lvlX))
+                  (sMul kn.lqrGateFrac p.syncErrGate)
                 && AlgScalar.le (sSub refF x)
                   (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
-            let target := sAdd refF (sMul (sSub (sSub syncedOut refRead) lvl) cfg.rate)
+                && AlgScalar.le swF (sAdd x swCoolF)
+            let tgtOld := sAdd refF (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
+            let target := if AlgScalar.lt tgtOld swF then tgtOld
+              else sAdd refF (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
             let (nextLast, played?) :=
               playSampleStep kn.speedBound p.lqrGain guard target acc.1 k
             match played? with
@@ -1378,11 +1427,12 @@ def stepReceived [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
         | some e =>
             let wasKnown := (lookupEdge st1.edges origin).isSome
             let edges1 := setEdgeEst st1.edges origin e
-            let levels1 := if !wasKnown then
-                computeLevelList cfg p edges1 st1.lastTarget
-                  (st1.curRoundStats :: st1.roundHist) st1.levels
-              else st1.levels
-            let st2 := { st1 with edges := edges1, levels := levels1 }
+            let (prevLevels1, levels1, switchFrame1) := if !wasKnown then
+                updateSenderLevels cfg p st1 edges1 st1.lastTarget
+                  (st1.curRoundStats :: st1.roundHist)
+              else (st1.prevLevels, st1.levels, st1.switchFrame)
+            let st2 := { st1 with edges := edges1, prevLevels := prevLevels1
+                                  levels := levels1, switchFrame := switchFrame1 }
             let syncs := if !wasKnown then
                 cfg.remotes.map fun d => (d, AlgMsg.sync (syncInfoFor p st2 d now))
               else [(origin, AlgMsg.sync (syncInfoFor p st2 origin now))]
@@ -1424,9 +1474,9 @@ def stepTimer [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
     let nextHist := if roundDone then
         pushBounded (max 1 kn.ermWindow) st.curRoundStats st.roundHist
       else st.roundHist
-    let nextLevels := if roundDone then
-        computeLevelList cfg p st.edges st.lastTarget nextHist st.levels
-      else st.levels
+    let (nextPrevLevels, nextLevels, nextSwitchFrame) := if roundDone then
+        updateSenderLevels cfg p st st.edges st.lastTarget nextHist
+      else (st.prevLevels, st.levels, st.switchFrame)
     let nextFec := if roundDone then
         cfg.remotes.map fun d =>
           let nacks := assocGet st.dstNacks d 0
@@ -1443,7 +1493,9 @@ def stepTimer [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
         epochCap := if roundDone then st.capCount else st.epochCap
         roundHist := nextHist
         curRoundStats := if roundDone then [] else st.curRoundStats
+        prevLevels := nextPrevLevels
         levels := nextLevels
+        switchFrame := nextSwitchFrame
         fecPar := nextFec
         dstNacks := if roundDone then [] else st.dstNacks }
     let syncs := cfg.remotes.map fun d => (d, AlgMsg.sync (syncInfoFor p st1 d now))
