@@ -619,10 +619,34 @@ def applySync (kn : TightKnobs K) (now : K) (st : AlgState H R K) (info : AlgSyn
 /-! ### Component 2: Host-cross-checked median device origin filter -/
 
 /-- Host-clock cross-checked device timestamp: clamps gross outliers and persistent driver bias
-excursions tightly to `now + refOff ± devClampTol`. -/
+excursions tightly to `now + refOff ± tol`. -/
 def safeDevReport (tol refOff now reported : K) : K :=
   let anchor := sAdd now refOff
   sMax (sSub anchor tol) (sMin (sAdd anchor tol) reported)
+
+/-- Physical lower-side window span for capture timestamp outlier clamping: covers the full
+capture buffer plus the median filter window so OS pauses never clip accurate hardware DMA
+timestamps on kept capture blocks. -/
+def capClampSpan (cfg : AlgConfig H R K) (devWin : Nat) : K :=
+  sAdd cfg.capBufDur (sMul (AlgScalar.ofNat devWin) cfg.blockDur)
+
+/-- Capture-side hardware timestamp outlier clamp (`[now - 2 * capClampSpan - tol, now + tol]`). -/
+def safeCapReport (cfg : AlgConfig H R K) (kn : TightKnobs K) (now reported : K) : K :=
+  let sp := capClampSpan cfg (2 * kn.devWinHalf + 1)
+  safeDevReport (sAdd sp kn.devClampTol) (sNeg sp) now reported
+
+/-- Physical lower-side window span for playback timestamp outlier clamping: covers `speakerLead`
+plus the median filter window so OS pauses never clip accurate hardware DMA timestamps on any
+non-xrun playback block. -/
+def outClampSpan (cfg : AlgConfig H R K) (devWin : Nat) (r : Fin R) : K :=
+  sAdd (cfg.speakerLead r) (sMul (AlgScalar.ofNat devWin) (cfg.outBlockDur r))
+
+/-- Playback-side hardware timestamp outlier clamp
+(`[now + exp κ * lead - 2 * outClampSpan - tol, now + exp κ * lead + tol]`). -/
+def safeOutReport (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) (now reported : K) : K :=
+  let sp := outClampSpan cfg (2 * kn.devWinHalf + 1) r
+  let hiLead := sMul physRateBoundK (cfg.speakerLead r)
+  safeDevReport (sAdd sp kn.devClampTol) (sSub hiLead sp) now reported
 
 /-- Update bounded device residual ring and return the median origin estimate. -/
 def updateDevOrigin (devWin : Nat) (D : K) (b : Nat) (safeRep : K)
@@ -1253,7 +1277,7 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
   let b := st.capCount
   let first := (frames.head?.map Prod.fst).getD (b * cfg.capBlock)
   let tgtLat := (frames.head?.map Prod.snd).getD st.lastTarget
-  let safeRep0 := safeDevReport kn.devClampTol (sNeg cfg.blockDur) now reported
+  let safeRep0 := safeCapReport cfg kn now reported
   let safeRep := sSub safeRep0
     (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.capBlock))) cfg.rate)
   let (ring1, orig1) := updateDevOrigin p.devWin cfg.blockDur b safeRep st.capRing
@@ -1309,7 +1333,7 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
   let b := assocGet st.outCount r 0
   let first := outputs.head?.getD 0
   let outD := cfg.outBlockDur r
-  let safeRep0 := safeDevReport kn.devClampTol (cfg.speakerLead r) now reported
+  let safeRep0 := safeOutReport cfg kn r now reported
   let safeRep := sSub safeRep0
     (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate)
   let (ring1, orig1) := updateDevOrigin p.devWin outD b safeRep (assocGet st.outRing r [])

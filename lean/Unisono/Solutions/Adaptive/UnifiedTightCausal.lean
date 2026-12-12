@@ -58,6 +58,9 @@ def tightLocalDevSlip (dep : Deployment H R) (r : Fin R) (knobs : TightKnobs ℝ
     * (((2 * knobs.devWinHalf + 1 : ℕ) : ℝ)
         * ((dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate)
       + dep.speakerLead r)
+    + 2 * (dep.speakerLead r
+      + ((2 * knobs.devWinHalf + 1 : ℕ) : ℝ)
+        * ((dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate))
     + knobs.devClampTol
 
 /-- Per-speaker deterministic symbolic hard latency upper bound for `unifiedTightSolution`
@@ -651,6 +654,26 @@ theorem safeDevReport_bounds {tol : ℝ} (htol : 0 ≤ tol) (refOff now rep : �
     ∧ max (now + refOff - tol) (min (now + refOff + tol) rep) ≤ now + refOff + tol
   exact ⟨le_max_left _ _, max_le (by linarith) (min_le_left _ _)⟩
 
+theorem safeOutReport_bounds (dep : Deployment H R) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
+    (r : Fin R) (now rep : ℝ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let sp := outClampSpan cfg (2 * knobs.devWinHalf + 1) r
+    now + dep.speakerLead r - 2 * sp - knobs.devClampTol ≤ safeOutReport cfg knobs r now rep
+      ∧ safeOutReport cfg knobs r now rep
+        ≤ now + (physRateBoundK : ℝ) * dep.speakerLead r + knobs.devClampTol := by
+  intro cfg sp
+  have hsp_nn : 0 ≤ sp := add_nonneg (dep.speakerLead_pos r).le
+    (mul_nonneg (Nat.cast_nonneg _) (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le))
+  have htol : 0 ≤ sp + knobs.devClampTol := add_nonneg hsp_nn hk.devClampTol_pos.le
+  have hbd := safeDevReport_bounds htol (sSub (sMul physRateBoundK (cfg.speakerLead r)) sp) now rep
+  have h1le : (1 : ℝ) ≤ (physRateBoundK : ℝ) := by rw [physRateBoundK_real]; norm_num
+  have hlead_pos := dep.speakerLead_pos r
+  change now + ((physRateBoundK : ℝ) * dep.speakerLead r - sp) - (sp + knobs.devClampTol)
+      ≤ safeOutReport cfg knobs r now rep
+    ∧ safeOutReport cfg knobs r now rep
+      ≤ now + ((physRateBoundK : ℝ) * dep.speakerLead r - sp) + (sp + knobs.devClampTol) at hbd
+  exact ⟨by nlinarith, by linarith⟩
+
 theorem gateOutbound_mem' [DecidableEq H] {p : DerivedParams ℝ} {capBlock : ℕ} {now : ℝ}
     {log : List ((AlgLane × H) × List (ℝ × ℕ))}
     {cands : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))}
@@ -885,7 +908,8 @@ private structure TightCausalInv (dep : Deployment H R) (lookahead : ℕ+) (c : 
       ∧ (∀ e ∈ assocGet (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la
             dep.sender n).outRing r [],
           ((unifiedWorld dep p).clock dep.sender).read (((unifiedWorld dep p).speaker r).asked e.1)
-            + dep.speakerLead r - knobs.devClampTol
+            + dep.speakerLead r - 2 * outClampSpan (AlgConfig.ofDeployment dep) (2 * knobs.devWinHalf + 1) r
+            - knobs.devClampTol
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r ≤ e.2)
 
 theorem sendAll_views_eq {Msg : Type} (w : World H R) (h : H) (t : Time)
@@ -1229,7 +1253,7 @@ private theorem tightCausalInv_handed (dep : Deployment H R) (lookahead : ℕ+) 
     ⟨_, by rw [hstate dep.sender]; simp only [↓reduceIte]; rfl⟩
   set stS0 := tightHostStateAt dep lookahead c knobs w la dep.sender n
   set first := (frames.head?.map Prod.fst).getD (stS0.capCount * cfg.capBlock)
-  set safeRep0 := safeDevReport knobs.devClampTol (sNeg cfg.blockDur) now (w.source.reported b)
+  set safeRep0 := safeCapReport cfg knobs now (w.source.reported b)
   set safeRep := sSub safeRep0
     (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (stS0.capCount * cfg.capBlock))) cfg.rate)
   set orig1 := (updateDevOrigin tp.devWin cfg.blockDur stS0.capCount safeRep stS0.capRing).2
@@ -1517,7 +1541,7 @@ private theorem tightCausalInv_asked (dep : Deployment H R) (lookahead : ℕ+) (
         obtain ⟨hcnt0, hlen0, hcon0, hmem0⟩ := ih.sender_outRing_good r' hr'
         have hcnt_b : assocGet (tightHostStateAt dep lookahead c knobs w la dep.sender n).outCount
             r' 0 = b := hcnt0.trans hb_eq.symm
-        set safeRep0 := safeDevReport knobs.devClampTol (cfg.speakerLead r')
+        set safeRep0 := safeOutReport cfg knobs r'
           ((w.clock dep.sender).read ((w.speaker r').asked b)) ((w.speaker r').reported b)
         set safeRep := sSub safeRep0
           (sDiv (sSub (AlgScalar.ofNat (((w.speaker r').block b).head?.getD 0))
@@ -1587,11 +1611,9 @@ private theorem tightCausalInv_asked (dep : Deployment H R) (lookahead : ℕ+) (
                 / cfg.rate = safeRep0
               ring
             dsimp only
-            have hbd := (safeDevReport_bounds hk.devClampTol_pos.le (cfg.speakerLead r')
+            have hbd := (safeOutReport_bounds dep hk r'
               ((w.clock dep.sender).read ((w.speaker r').asked b))
               ((w.speaker r').reported b)).1
-            change (w.clock dep.sender).read ((w.speaker r').asked b) + dep.speakerLead r'
-                - knobs.devClampTol ≤ safeRep0 at hbd
             change _ ≤ safeRep - (b : ℝ) * cfg.outBlockDur r'
             rw [hsr]; linarith
       · simp only [Function.update_of_ne hrr]
@@ -2332,7 +2354,7 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
     have hdev_pos : 1 ≤ tp.devWin := by
       unfold tp tightParamsOfDeployment deriveParams; dsimp only; omega
     set now := (w.clock dep.sender).read ((w.speaker r).asked b)
-    set safeRep0 := safeDevReport knobs.devClampTol (cfg.speakerLead r) now ((w.speaker r).reported b)
+    set safeRep0 := safeOutReport cfg knobs r now ((w.speaker r).reported b)
     set safeRep := sSub safeRep0
       (sDiv (sSub (AlgScalar.ofNat (((w.speaker r).block b).head?.getD 0))
         (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate)
@@ -2361,7 +2383,8 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
     have hb'_le : b' ≤ b := by omega
     have hb'_gap : b + 1 - b' ≤ tp.devWin := by omega
     have hrval_lo : (w.clock dep.sender).read ((w.speaker r).asked b') + dep.speakerLead r
-        - knobs.devClampTol - (b' : ℝ) * cfg.outBlockDur r ≤ rval := by
+        - 2 * outClampSpan cfg (2 * knobs.devWinHalf + 1) r - knobs.devClampTol
+        - (b' : ℝ) * cfg.outBlockDur r ≤ rval := by
       rcases pushBounded_mem tp.devWin (b, resid) (assocGet stS.outRing r []) hbr_mem with hold | hnew
       · exact hmem0 (b', rval) hold
       · obtain ⟨rfl, rfl⟩ := hnew
@@ -2386,10 +2409,7 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
           change safeRep0 - (((b * cfg.outBlock r : ℕ) : ℝ) - ((b * cfg.outBlock r : ℕ) : ℝ))
             / dep.rate = safeRep0
           ring
-        have hbd := (safeDevReport_bounds hk.devClampTol_pos.le (cfg.speakerLead r) now
-          ((w.speaker r).reported b)).1
-        change (w.clock dep.sender).read ((w.speaker r).asked b) + dep.speakerLead r
-            - knobs.devClampTol ≤ safeRep0 at hbd
+        have hbd := (safeOutReport_bounds dep hk r now ((w.speaker r).reported b)).1
         change _ ≤ safeRep - (b : ℝ) * cfg.outBlockDur r
         rw [hsr]; linarith
     have hk_bounds : b * dep.devBlockSize (some (dep.device r)) ≤ k
@@ -2449,7 +2469,8 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
           = Real.exp (2 * maxClockLogRate) * Δ := by
         rw [← mul_assoc, ← Real.exp_add, two_mul]
       rwa [hexp] at h1
-    have horig_lo : (w.clock dep.sender).read ((w.speaker r).asked b') + Δ - knobs.devClampTol
+    have horig_lo : (w.clock dep.sender).read ((w.speaker r).asked b') + Δ
+        - 2 * outClampSpan cfg (2 * knobs.devWinHalf + 1) r - knobs.devClampTol
         ≤ rval + (k : ℝ) * (1 / dep.rate) := by
       have heqΔ : (k : ℝ) * (1 / dep.rate) - (b' : ℝ) * cfg.outBlockDur r + dep.speakerLead r
           = Δ := by
@@ -2467,9 +2488,14 @@ theorem unifiedTightSolution_played_sample_lag_le (dep : Deployment H R) (lookah
       have hexp_nn : 0 ≤ Real.exp (2 * maxClockLogRate) - 1 := by
         have hpos : (0 : ℝ) < 2 * maxClockLogRate := by unfold maxClockLogRate; norm_num
         linarith [Real.add_one_lt_exp hpos.ne']
-      have h1 : (Real.exp (2 * maxClockLogRate) - 1) * Δ + knobs.devClampTol
+      have hsp_eq : outClampSpan cfg (2 * knobs.devWinHalf + 1) r
+          = dep.speakerLead r + ((2 * knobs.devWinHalf + 1 : ℕ) : ℝ)
+              * ((dep.devBlockSize (some (dep.device r)) : ℝ) / dep.rate) := by
+        unfold outClampSpan AlgConfig.outBlockDur; rw [outBlock_eq dep r]; rfl
+      have h1 : (Real.exp (2 * maxClockLogRate) - 1) * Δ
+          + 2 * outClampSpan cfg (2 * knobs.devWinHalf + 1) r + knobs.devClampTol
           ≤ tightLocalDevSlip dep r knobs := by
-        unfold tightLocalDevSlip
+        unfold tightLocalDevSlip; rw [hsp_eq]
         linarith [mul_le_mul_of_nonneg_left hΔ_le hexp_nn]
       linarith
     have hread_out_hand : (w.clock dep.sender).read ((w.speaker r).out k)

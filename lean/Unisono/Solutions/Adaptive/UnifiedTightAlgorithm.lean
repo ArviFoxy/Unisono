@@ -660,7 +660,7 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
       let b := assocGet st.outCount r 0
       let first := outs.head?.getD 0
       let outD := cfg.outBlockDur r
-      let safeRep0 := safeDevReport kn.devClampTol (cfg.speakerLead r) now rep
+      let safeRep0 := safeOutReport cfg kn r now rep
       let safeRep := sSub safeRep0
         (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate)
       let orig1 := (updateDevOrigin p.devWin outD b safeRep (assocGet st.outRing r [])).2

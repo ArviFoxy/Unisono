@@ -927,7 +927,7 @@ def outDevResid (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnob
   let cfg := AlgConfig.ofDeployment dep
   let h := dep.host r
   let now := (w.clock h).read ((w.speaker r).asked b')
-  let safeRep0 := safeDevReport knobs.devClampTol (cfg.speakerLead r) now ((w.speaker r).reported b')
+  let safeRep0 := safeOutReport cfg knobs r now ((w.speaker r).reported b')
   safeRep0 - (b' : ℝ) * cfg.outBlockDur r
 
 /-- Exact playback device origin `orig1` computed at block `b` (independent of run step `n`!). -/
@@ -944,7 +944,7 @@ def capDevResid (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnob
   let w := unifiedWorld dep p
   let cfg := AlgConfig.ofDeployment dep
   let now := (w.clock dep.sender).read (w.source.handed b')
-  let safeRep0 := safeDevReport knobs.devClampTol (-cfg.blockDur) now (w.source.reported b')
+  let safeRep0 := safeCapReport cfg knobs now (w.source.reported b')
   safeRep0 - (b' : ℝ) * cfg.blockDur
 
 /-- Exact capture device `capRead` computed at capture block `b` (independent of run step `n`!). -/
@@ -1100,14 +1100,14 @@ theorem tightDevRings_exact_run (dep : Deployment H R) (lookahead : ℕ+) (c : W
                   · simp [hkp]
                 have hkn : tp.knobs = knobs := rfl
                 rw [hkn]
-                have hres_eq : sSub (sSub (safeDevReport knobs.devClampTol (sNeg cfg.blockDur)
+                have hres_eq : sSub (sSub (safeCapReport cfg knobs
                         ((w.clock dep.sender).read (w.source.handed b)) (w.source.reported b))
                       (sDiv (sSub (AlgScalar.ofNat ((((w.source.brings b).map fun m =>
                         (m, w.target m)).head?.map Prod.fst).getD (b * cfg.capBlock)))
                         (AlgScalar.ofNat (b * cfg.capBlock))) cfg.rate))
                     (sMul (AlgScalar.ofNat b) cfg.blockDur) = capDevResid dep p knobs b := by
                   rw [hhead]; unfold capDevResid
-                  change (safeDevReport knobs.devClampTol (-cfg.blockDur)
+                  change (safeCapReport cfg knobs
                       ((w.clock dep.sender).read (w.source.handed b)) (w.source.reported b)
                     - (((b * cfg.capBlock : ℕ) : ℝ) - ((b * cfg.capBlock : ℕ) : ℝ)) / cfg.rate)
                     - (b : ℝ) * cfg.blockDur = _
@@ -1181,14 +1181,14 @@ theorem tightDevRings_exact_run (dep : Deployment H R) (lookahead : ℕ+) (c : W
                         rw [outBlock_eq dep r, hsz]
                   have hkn : tp.knobs = knobs := rfl
                   rw [hkn]
-                  have hres_eq : sSub (sSub (safeDevReport knobs.devClampTol (cfg.speakerLead r)
+                  have hres_eq : sSub (sSub (safeOutReport cfg knobs r
                           ((w.clock (dep.host r)).read ((w.speaker r).asked b))
                           ((w.speaker r).reported b))
                         (sDiv (sSub (AlgScalar.ofNat (((w.speaker r).block b).head?.getD 0))
                           (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate))
                       (sMul (AlgScalar.ofNat b) (cfg.outBlockDur r)) = outDevResid dep p knobs r b := by
                     rw [hhead]; unfold outDevResid
-                    change (safeDevReport knobs.devClampTol (cfg.speakerLead r)
+                    change (safeOutReport cfg knobs r
                         ((w.clock (dep.host r)).read ((w.speaker r).asked b))
                         ((w.speaker r).reported b)
                       - (((b * cfg.outBlock r : ℕ) : ℝ) - ((b * cfg.outBlock r : ℕ) : ℝ)) / cfg.rate)
@@ -1374,13 +1374,13 @@ theorem stepAskedOrig1_eq_outOriginExact (dep : Deployment H R) (lookahead : ℕ
         rw [outBlock_eq dep r, hsz]
   have hkn : tp.knobs = knobs := rfl
   rw [hkn]
-  have hres : sSub (sSub (safeDevReport knobs.devClampTol (cfg.speakerLead r) now
+  have hres : sSub (sSub (safeOutReport cfg knobs r now
           ((w.speaker r).reported b))
         (sDiv (sSub (AlgScalar.ofNat (((w.speaker r).block b).head?.getD 0))
           (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate))
       (sMul (AlgScalar.ofNat b) (cfg.outBlockDur r)) = outDevResid dep p knobs r b := by
     rw [hhead]; unfold outDevResid
-    change (safeDevReport knobs.devClampTol (cfg.speakerLead r) now ((w.speaker r).reported b)
+    change (safeOutReport cfg knobs r now ((w.speaker r).reported b)
       - (((b * cfg.outBlock r : ℕ) : ℝ) - ((b * cfg.outBlock r : ℕ) : ℝ)) / cfg.rate)
       - (b : ℝ) * cfg.outBlockDur r = _
     ring
@@ -1404,7 +1404,7 @@ theorem outDevResid_sub_trueOrigin_abs_le (dep : Deployment H R) (p : UnifiedSpa
     let cfg := AlgConfig.ofDeployment dep
     let h := dep.host r
     let t0 := (w.speaker r).out (b' * cfg.outBlock r)
-    let safeRep := safeDevReport knobs.devClampTol (cfg.speakerLead r)
+    let safeRep := safeOutReport cfg knobs r
       ((w.clock h).read ((w.speaker r).asked b')) ((w.speaker r).reported b')
     |outDevResid dep p knobs r b' - ((w.clock h).read ((w.speaker r).out k) - (k : ℝ) / dep.rate)|
       ≤ |safeRep - (w.clock h).read t0|
@@ -1505,7 +1505,7 @@ theorem capDevResid_sub_trueOrigin_abs_le (dep : Deployment H R) (p : UnifiedSpa
     let cfg := AlgConfig.ofDeployment dep
     let t0 := w.source.capture (b' * cfg.capBlock)
     let tb := w.source.capture (b * cfg.capBlock)
-    let safeRep := safeDevReport knobs.devClampTol (-cfg.blockDur)
+    let safeRep := safeCapReport cfg knobs
       ((w.clock dep.sender).read (w.source.handed b')) (w.source.reported b')
     |capDevResid dep p knobs b' - ((w.clock dep.sender).read tb - (b : ℝ) * cfg.blockDur)|
       ≤ |safeRep - (w.clock dep.sender).read t0|

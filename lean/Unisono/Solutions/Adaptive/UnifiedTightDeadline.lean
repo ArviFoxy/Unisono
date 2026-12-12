@@ -847,7 +847,7 @@ def stepAskedOrig1 (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (st : AlgSt
   let b := assocGet st.outCount r 0
   let first := outs.head?.getD 0
   let outD := cfg.outBlockDur r
-  let safeRep0 := safeDevReport p.knobs.devClampTol (cfg.speakerLead r) now rep
+  let safeRep0 := safeOutReport cfg p.knobs r now rep
   let safeRep := sSub safeRep0
     (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate)
   (updateDevOrigin p.devWin outD b safeRep (assocGet st.outRing r [])).2

@@ -2227,11 +2227,12 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
     measurable_option_getD hg2.snd.snd.snd.snd
       (measurable_option_map (measurable_snd.comp measurable_snd) (measurable_list_head?' hfs))
   let srFn : Q → ℝ := fun q =>
-    sSub (safeDevReport p.knobs.devClampTol (sNeg cfg.blockDur) q.2.1 q.2.2.2)
+    sSub (safeCapReport cfg p.knobs q.2.1 q.2.2.2)
       (sDiv (sSub (AlgScalar.ofNat (firstFn q)) (AlgScalar.ofNat (q.1.capCount * cfg.capBlock)))
         cfg.rate)
   have hsr : Measurable srFn :=
-    (measurable_safeDevReport p.knobs.devClampTol (sNeg cfg.blockDur) hnow hrep).sub
+    (measurable_safeDevReport (sAdd (capClampSpan cfg (2 * p.knobs.devWinHalf + 1)) p.knobs.devClampTol)
+        (sNeg (capClampSpan cfg (2 * p.knobs.devWinHalf + 1))) hnow hrep).sub
       (((measurable_natCast' hfirst).sub
         (measurable_natCast' ((Measurable.of_discrete (f := fun n : ℕ => n * cfg.capBlock)).comp
           hb))).div_const cfg.rate)
@@ -2607,11 +2608,18 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
   have houtB : Measurable fun q : Q => cfg.outBlock q.2.2.1 :=
     (Measurable.of_discrete (f := cfg.outBlock)).comp hr
   have hsr0 : Measurable fun q : Q =>
-      safeDevReport p.knobs.devClampTol (cfg.speakerLead q.2.2.1) q.2.1 q.2.2.2.2 :=
-    ((hnow.add hlead).sub_const p.knobs.devClampTol).max
-      (((hnow.add hlead).add_const p.knobs.devClampTol).min hrep)
+      safeOutReport cfg p.knobs q.2.2.1 q.2.1 q.2.2.2.2 := by
+    have hsp : Measurable fun q : Q => outClampSpan cfg (2 * p.knobs.devWinHalf + 1) q.2.2.1 :=
+      (Measurable.of_discrete (f := fun r => outClampSpan cfg (2 * p.knobs.devWinHalf + 1) r)).comp hr
+    have hhi : Measurable fun q : Q => sMul (physRateBoundK : ℝ) (cfg.speakerLead q.2.2.1) :=
+      measurable_const.mul hlead
+    have hanc : Measurable fun q : Q => q.2.1 + (sMul (physRateBoundK : ℝ) (cfg.speakerLead q.2.2.1)
+        - outClampSpan cfg (2 * p.knobs.devWinHalf + 1) q.2.2.1) := hnow.add (hhi.sub hsp)
+    have htol : Measurable fun q : Q => outClampSpan cfg (2 * p.knobs.devWinHalf + 1) q.2.2.1
+        + p.knobs.devClampTol := hsp.add measurable_const
+    exact (hanc.sub htol).max ((hanc.add htol).min hrep)
   let srFn : Q → ℝ := fun q =>
-    sSub (safeDevReport p.knobs.devClampTol (cfg.speakerLead q.2.2.1) q.2.1 q.2.2.2.2)
+    sSub (safeOutReport cfg p.knobs q.2.2.1 q.2.1 q.2.2.2.2)
       (sDiv (sSub (AlgScalar.ofNat (firstFn q)) (AlgScalar.ofNat (bFn q * cfg.outBlock q.2.2.1)))
         cfg.rate)
   have hsr : Measurable srFn :=
@@ -2762,7 +2770,7 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
   dsimp only [stepAsked, playPairFn, frFn, fenFn, initLFn, lvlOldFn, lvlNewFn, swFFn, spFn,
     ring1Fn, orig1Fn, updFn, srFn, firstFn, bFn, ring0Fn, Function.comp_apply]
   generalize updateDevOrigin p.devWin (cfg.outBlockDur r) (assocGet st.outCount r 0)
-      (sSub (safeDevReport p.knobs.devClampTol (cfg.speakerLead r) now rep)
+      (sSub (safeOutReport cfg p.knobs r now rep)
         (sDiv (sSub (AlgScalar.ofNat (outs.head?.getD 0))
           (AlgScalar.ofNat (assocGet st.outCount r 0 * cfg.outBlock r))) cfg.rate))
       (assocGet st.outRing r []) = uDev

@@ -1344,7 +1344,7 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
       sMax (sSub ((w.clock dep.sender).read t_ev) (sMul (AlgScalar.ofNat 2) cfg.capBufDur))
         (sMin ((w.clock dep.sender).read t_ev)
           (sAdd (updateDevOrigin tp.devWin cfg.blockDur b
-              (sSub (safeDevReport tp.knobs.devClampTol (sNeg cfg.blockDur)
+              (sSub (safeCapReport cfg tp.knobs
                   ((w.clock dep.sender).read t_ev) (w.source.reported b))
                 (sDiv (sSub (AlgScalar.ofNat ((frames.head?.map Prod.fst).getD (b * cfg.capBlock)))
                   (AlgScalar.ofNat (b * cfg.capBlock))) cfg.rate))
@@ -1354,12 +1354,12 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
     rw [hfirst_eq, hring_eq]
     unfold updateDevOrigin capReadExact
     dsimp only
-    have hres : sSub (sSub (safeDevReport tp.knobs.devClampTol (sNeg cfg.blockDur)
+    have hres : sSub (sSub (safeCapReport cfg tp.knobs
           ((w.clock dep.sender).read t_ev) (w.source.reported b))
         (sDiv (sSub (AlgScalar.ofNat (b * cfg.capBlock)) (AlgScalar.ofNat (b * cfg.capBlock))) cfg.rate))
         (sMul (AlgScalar.ofNat b) cfg.blockDur) = capDevResid dep p knobs b := by
       unfold capDevResid
-      change (safeDevReport knobs.devClampTol (-cfg.blockDur) ((w.clock dep.sender).read t_ev)
+      change (safeCapReport cfg knobs ((w.clock dep.sender).read t_ev)
         (w.source.reported b) - (((b * cfg.capBlock : ℕ) : ℝ) - ((b * cfg.capBlock : ℕ) : ℝ)) / cfg.rate)
         - (b : ℝ) * cfg.blockDur = _
       ring

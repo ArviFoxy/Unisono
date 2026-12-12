@@ -752,7 +752,7 @@ private def handedMkAud (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
   let b := st.capCount
   let first := (frames.head?.map Prod.fst).getD (b * cfg.capBlock)
   let tgtLat := (frames.head?.map Prod.snd).getD st.lastTarget
-  let safeRep0 := safeDevReport kn.devClampTol (sNeg cfg.blockDur) now rep
+  let safeRep0 := safeCapReport cfg kn now rep
   let safeRep := sSub safeRep0
     (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.capBlock))) cfg.rate)
   let orig1 := (updateDevOrigin tp.devWin cfg.blockDur b safeRep st.capRing).2
@@ -1488,7 +1488,7 @@ theorem unifiedTightSolution_handed_audio_noDrop (dep : Deployment H R) (lookahe
   have hdst_pre : dst ∉ preR := fun h => hndR.2.2 dst h dst (List.mem_cons_self ..) rfl
   let first := (frames.head?.map Prod.fst).getD (st.capCount * cfg.capBlock)
   let tgtLat := (frames.head?.map Prod.snd).getD st.lastTarget
-  let safeRep0 := safeDevReport tp.knobs.devClampTol (sNeg cfg.blockDur) now rep
+  let safeRep0 := safeCapReport cfg tp.knobs now rep
   let safeRep := sSub safeRep0
     (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (st.capCount * cfg.capBlock))) cfg.rate)
   let orig1 := (updateDevOrigin tp.devWin cfg.blockDur st.capCount safeRep st.capRing).2
@@ -1635,7 +1635,7 @@ theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookah
   have hdst_pre : dst ∉ preR := fun h => hndR.2.2 dst h dst (List.mem_cons_self ..) rfl
   let first := (frames.head?.map Prod.fst).getD (st.capCount * cfg.capBlock)
   let tgtLat := (frames.head?.map Prod.snd).getD st.lastTarget
-  let safeRep0 := safeDevReport tp.knobs.devClampTol (sNeg cfg.blockDur) now rep
+  let safeRep0 := safeCapReport cfg tp.knobs now rep
   let safeRep := sSub safeRep0
     (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (st.capCount * cfg.capBlock))) cfg.rate)
   let orig1 := (updateDevOrigin tp.devWin cfg.blockDur st.capCount safeRep st.capRing).2
