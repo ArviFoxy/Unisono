@@ -293,6 +293,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightMutes
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
 public import Unisono.Solutions.Adaptive.UnifiedTightDevL2
 public import Unisono.Solutions.Adaptive.UnifiedTightDevMoments
+public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Objectives
