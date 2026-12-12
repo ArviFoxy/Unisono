@@ -283,6 +283,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightCausal
 public import Unisono.Solutions.Adaptive.UnifiedSyncConcentration
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
+public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Objectives
