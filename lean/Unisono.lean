@@ -300,6 +300,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightOutDevL2
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncStop
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncCox
 public import Unisono.Spec.MoreInMessages
 public import Unisono.Spec.NewGround
 public import Unisono.Spec.Objectives
