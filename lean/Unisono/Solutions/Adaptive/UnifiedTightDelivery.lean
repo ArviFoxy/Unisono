@@ -651,7 +651,7 @@ private theorem stepHost_nonHanded_freshAudio (cfg : AlgConfig H R ℝ) (tp : De
       cases contents with
       | ping t1 =>
           dsimp only [stepReceived]
-          set st0 := { st with held := addHeldFrames tp.cacheCap st.held brought }
+          set st0 := { st with held := addHeldFrames cfg.capBlock tp.cacheCap st.held brought }
           have hcap : (if (assocGet st0.pend origin none).all (fun x => AlgScalar.lt x.1 t1) = true
               then { st0 with pend := assocSet st0.pend origin (some (t1, stamp)) }
               else st0).capCount = st.capCount := by split_ifs <;> rfl
@@ -693,7 +693,7 @@ private theorem stepHost_nonHanded_freshAudio (cfg : AlgConfig H R ℝ) (tp : De
       | feedback fbEpoch missing stats =>
           dsimp only [stepReceived]
           simp only [↓reduceIte]
-          set st0 := { st with held := addHeldFrames tp.cacheCap st.held brought }
+          set st0 := { st with held := addHeldFrames cfg.capBlock tp.cacheCap st.held brought }
           have hrf_cap : (receiveFeedback cfg tp origin st0 now fbEpoch missing stats).1.capCount
               = st.capCount := rfl
           have hrf_log : (receiveFeedback cfg tp origin st0 now fbEpoch missing stats).1.log

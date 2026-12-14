@@ -679,7 +679,7 @@ private theorem hasLaw_gaussian_add_indep {Ω : Type*} [MeasurableSpace Ω] {P :
   exact hconv
 
 /-- **Exact closed-form full-prior `baseRtt` upper tail (`unified_baseRtt_gt_prob_le`):**
-for ANY threshold `B > 0` (such as `2 * tp.syncErrGate` in `syncInfoFor`!),
+for ANY threshold `B > 0` (such as `2 * tp.syncBudget` in `syncInfoFor`!),
 `P(B < baseRtt θ i j) ≤ exp (-(max 0 (log (1000 * B))) ^ 2 / (2 * (23226 / 10000)))`
 (with `σ² = (7/5)² + (49/100)² + (7/20)² = 23226 / 10000`; at `B = 31 ms`, `≤ 0.079`!). -/
 def fpBaseRttTail (B : ℝ) : ℝ :=

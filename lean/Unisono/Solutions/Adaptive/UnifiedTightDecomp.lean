@@ -15,7 +15,7 @@ objectives (`sync`, `latency`, `tracking`, `roughness`, `missed`, `discontinuiti
 parametric in `dep`, `lookahead`, all 6 weights `c : Weights`, and all `knobs : TightKnobs ℝ`:
 
 1. **Section 1 (`HighRttGateSplit`):**
-   - `tightInGate` (`HyperSpace`-measurable RTT gate `host r = sender ∨ tightRttFloorH ≤ 2 * syncErrGate`),
+   - `tightInGate` (`HyperSpace`-measurable RTT gate `host r = sender ∨ tightRttFloorH ≤ 2 * syncBudget`),
    - Exact auto-mute vanishing on `(inGate r)ᶜ` (`playTime = none`, `pairCost = 0`, `latencyAt = 0`,
      `trackingAt = 0`, `discontinuityAt = 0`, `missedAt = 1`),
    - Exact discontinuity characterization `unifiedTightSolution_discontinuityAt_eq_some_none`,
@@ -69,12 +69,12 @@ def tightRttFloorH (dep : Deployment H R) (θ : HyperSpace H R) (knobs : TightKn
     - (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag
 
 /-- `HyperSpace`-measurable RTT gate for speaker `r`: either `r` is local on `dep.sender`, or its
-physical RTT floor stays within the algorithm's `2 * syncErrGate` auto-mute threshold. -/
+physical RTT floor stays within the algorithm's `2 * syncBudget` auto-mute threshold. -/
 def tightInGate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (r : Fin R) (θ : HyperSpace H R) : Prop :=
   dep.host r = dep.sender
     ∨ tightRttFloorH dep θ knobs (dep.host r)
-        ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate
+        ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget
 
 theorem measurable_baseRtt_hyper (i j : H) :
     Measurable fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j := by
@@ -120,17 +120,17 @@ theorem measurableSet_tightInGate (dep : Deployment H R) (lookahead : ℕ+) (c :
   · have : {θ : HyperSpace H R | dep.host r = dep.sender
         ∨ Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper θ) dep.sender (dep.host r)
             - (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag
-          ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate} = Set.univ := by
+          ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget} = Set.univ := by
       ext θ; simp [hloc]
     rw [this]; exact MeasurableSet.univ
   · have : {θ : HyperSpace H R | dep.host r = dep.sender
         ∨ Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper θ) dep.sender (dep.host r)
             - (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag
-          ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate}
+          ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget}
         = {θ : HyperSpace H R |
             Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper θ) dep.sender (dep.host r)
               - (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag
-            ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate} := by
+            ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget} := by
       ext θ; simp [hloc]
     rw [this]
     exact measurableSet_le

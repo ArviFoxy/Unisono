@@ -18,7 +18,7 @@ Bridges the deterministic sync-gate invariant (`UnifiedTightSyncInv`) with ping-
 in all deployment parameters, all 6 objective weights `c : Weights`, and all `knobs : TightKnobs ℝ`;
 zero hardcoded magic constants):
 
-- `syncBaseRttGate`: tight single-pong `baseRtt` ceiling implied by `minRtt ≤ 2 * tp.syncErrGate`.
+- `syncBaseRttGate`: tight single-pong `baseRtt` ceiling implied by `minRtt ≤ 2 * tp.syncBudget`.
 - `goodHalfWin_off_err_le_sumFB`: separates `hw.minF` and `hw.minB` inside `GoodHalfWin` so
   forward and backward delays minimize independently across a closed half-window.
 - `TightSyncWinInv` & `tightSyncWinInv_run`: inductive run invariant proving that every ready
@@ -53,20 +53,20 @@ section SinglePongBaseRttAndWindowCov
 
 variable [DecidableEq H]
 
-/-- Tight single-pong `baseRtt` ceiling implied by `minRtt ≤ 2 * tp.syncErrGate`
+/-- Tight single-pong `baseRtt` ceiling implied by `minRtt ≤ 2 * tp.syncBudget`
 (`≈ 31.5 ms` at HiFi weights — 100% parametric in `dep`, `lookahead`, `c`, `knobs`). -/
 def syncBaseRttGate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
   let tp := tightParamsOfDeployment dep lookahead c knobs
   Real.exp maxClockLogRate
-    * (2 * tp.syncErrGate + (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag)
+    * (2 * tp.syncBudget + (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag)
 
 omit [DecidableEq H] in
 theorem syncBaseRttGate_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :
     0 < syncBaseRttGate dep lookahead c knobs := by
   unfold syncBaseRttGate
-  have h1 : 0 < (tightParamsOfDeployment dep lookahead c knobs).syncErrGate := by
+  have hg : 0 < (tightParamsOfDeployment dep lookahead c knobs).syncErrGate := by
     unfold tightParamsOfDeployment deriveParams; dsimp only
     split_ifs with h
     · simp only [Bool.and_eq_true] at h
@@ -79,6 +79,10 @@ theorem syncBaseRttGate_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
           * Real.sqrt ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ)))
         linarith)
     · exact hk.maxLat_pos
+  have h1 : 0 < (tightParamsOfDeployment dep lookahead c knobs).syncBudget :=
+    lt_min hk.maxLat_pos (mul_pos (by
+      change (0 : ℝ) < ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)
+      norm_num) hg)
   have h2 : 0 ≤ Real.exp (2 * maxClockLogRate) - 1 :=
     sub_nonneg.mpr (Real.one_le_exp (by unfold maxClockLogRate; norm_num))
   have h3 : 0 ≤ knobs.maxReplyLag := hk.maxReplyLag_pos.le
@@ -445,7 +449,7 @@ def SyncInfoWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
     ∧ ∃ t_i t_e : Time,
         rs t_i = info.refTime
         ∧ rs t_e ≤ rs t_i ∧ rs t_i - rs t_e ≤ tp.fenceAge
-        ∧ ∃ sumFB : ℝ, sumFB ≤ 2 * tp.syncErrGate
+        ∧ ∃ sumFB : ℝ, sumFB ≤ 2 * tp.syncBudget
           ∧ |(rh t_i - rs t_i) - info.off|
               ≤ |(sp - 1 / 2) * bRtt|
                 + max 0 (sumFB - Real.exp (-maxClockLogRate) * bRtt) / 2
@@ -491,15 +495,12 @@ theorem syncInfoFor_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       obtain ⟨hfresh, hgate⟩ := hready
       have hage_le : now - e.refTime ≤ tp.fenceAge := of_decide_eq_true hfresh
       have hage_nn : 0 ≤ now - e.refTime := sub_nonneg.mpr hte_le
-      have hrtt_le : e.minRtt ≤ 2 * tp.syncErrGate := by
-        have h : e.minRtt ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * tp.syncErrGate :=
-          of_decide_eq_true hgate
-        norm_num at h; exact h
+      have hrtt_le : e.minRtt ≤ 2 * tp.syncBudget := rtt_le_of_sync_radius hgate
       have hbr_gate : PathSample.baseRtt (extractHyper p.1) dep.sender dst
           ≤ syncBaseRttGate dep lookahead c knobs := by
         unfold syncBaseRttGate
         have h1 : Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper p.1) dep.sender dst
-            ≤ 2 * tp.syncErrGate + (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag := by
+            ≤ 2 * tp.syncBudget + (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag := by
           linarith
         have h2 := mul_le_mul_of_nonneg_left h1 (Real.exp_pos maxClockLogRate).le
         have hprod : Real.exp maxClockLogRate * Real.exp (-maxClockLogRate) = 1 := by
@@ -1985,7 +1986,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                     have hfb_only : ∀ x ∈ (receiveAudio cfg tp h
                         (applySync tp.knobs ((w.clock h).read t_ev)
                           { (tightHostStateAt dep lookahead c knobs w la h n) with
-                            held := addHeldFrames tp.cacheCap
+                            held := addHeldFrames cfg.capBlock tp.cacheCap
                               (tightHostStateAt dep lookahead c knobs w la h n).held
                               (brought.sort (· ≤ ·)) } info)
                         ((w.clock h).read t_ev) seq first capR tgt (brought.sort (· ≤ ·))).2,
@@ -1994,51 +1995,51 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                       by_cases hn : (!((List.range'
                           (((applySync tp.knobs ((w.clock h).read t_ev)
                             { (tightHostStateAt dep lookahead c knobs w la h n) with
-                              held := addHeldFrames tp.cacheCap
+                              held := addHeldFrames cfg.capBlock tp.cacheCap
                                 (tightHostStateAt dep lookahead c knobs w la h n).held
                                 (brought.sort (· ≤ ·)) } info).rxMax.map (· + 1)).getD 0)
                           (max ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq)
                             ((applySync tp.knobs ((w.clock h).read t_ev)
                               { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                held := addHeldFrames tp.cacheCap
+                                held := addHeldFrames cfg.capBlock tp.cacheCap
                                   (tightHostStateAt dep lookahead c knobs w la h n).held
                                   (brought.sort (· ≤ ·)) } info).rxMax.getD
                               ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq))
                             + 1 - (((applySync tp.knobs ((w.clock h).read t_ev)
                               { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                held := addHeldFrames tp.cacheCap
+                                held := addHeldFrames cfg.capBlock tp.cacheCap
                                   (tightHostStateAt dep lookahead c knobs w la h n).held
                                   (brought.sort (· ≤ ·)) } info).rxMax.map (· + 1)).getD 0))).filter
                           fun s => !((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).contains s)).isEmpty
                         && !((sortDedupNat (((applySync tp.knobs ((w.clock h).read t_ev)
                           { (tightHostStateAt dep lookahead c knobs w la h n) with
-                            held := addHeldFrames tp.cacheCap
+                            held := addHeldFrames cfg.capBlock tp.cacheCap
                               (tightHostStateAt dep lookahead c knobs w la h n).held
                               (brought.sort (· ≤ ·)) } info).missing.filter
                           fun s => !((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).contains s))
                           ++ ((List.range'
                             (((applySync tp.knobs ((w.clock h).read t_ev)
                               { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                held := addHeldFrames tp.cacheCap
+                                held := addHeldFrames cfg.capBlock tp.cacheCap
                                   (tightHostStateAt dep lookahead c knobs w la h n).held
                                   (brought.sort (· ≤ ·)) } info).rxMax.map (· + 1)).getD 0)
                             (max ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq)
                               ((applySync tp.knobs ((w.clock h).read t_ev)
                                 { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                  held := addHeldFrames tp.cacheCap
+                                  held := addHeldFrames cfg.capBlock tp.cacheCap
                                     (tightHostStateAt dep lookahead c knobs w la h n).held
                                     (brought.sort (· ≤ ·)) } info).rxMax.getD
                                 ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq))
                               + 1 - (((applySync tp.knobs ((w.clock h).read t_ev)
                                 { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                  held := addHeldFrames tp.cacheCap
+                                  held := addHeldFrames cfg.capBlock tp.cacheCap
                                     (tightHostStateAt dep lookahead c knobs w la h n).held
                                     (brought.sort (· ≤ ·)) } info).rxMax.map (· + 1)).getD 0))).filter
                             fun s => !((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).contains s)))).filter
                           fun s => decide (max ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq)
                             ((applySync tp.knobs ((w.clock h).read t_ev)
                               { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                held := addHeldFrames tp.cacheCap
+                                held := addHeldFrames cfg.capBlock tp.cacheCap
                                   (tightHostStateAt dep lookahead c knobs w la h n).held
                                   (brought.sort (· ≤ ·)) } info).rxMax.getD
                               ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq))

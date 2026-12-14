@@ -589,42 +589,39 @@ private theorem coalesceInterval_snd_le (lo hi M : ℕ) (held : List (ℕ × ℕ
         · exact ih lo hi hhi htl iv hrest
       · exact ih (min lo a) (max hi b) (max_le hhi hb) htl iv hiv
 
-private theorem foldl_max_le (fs : List ℕ) (init M : ℕ)
-    (hinit : init ≤ M) (hfs : ∀ f ∈ fs, f ≤ M) :
-    fs.foldl max init ≤ M := by
-  induction fs generalizing init with
-  | nil => exact hinit
-  | cons f fs ih =>
-      simp only [List.foldl_cons]
-      exact ih (max init f) (max_le hinit (hfs f (List.mem_cons_self ..)))
-        (fun x hx => hfs x (List.mem_cons_of_mem _ hx))
-
-private theorem addHeldFrames_snd_le (cap M : ℕ) (held : List (ℕ × ℕ)) (frames : List ℕ)
+private theorem mergeHeldBlocks_snd_le (cb M : ℕ) (held : List (ℕ × ℕ)) (frames : List ℕ)
     (hheld : ∀ iv ∈ held, iv.2 ≤ M) (hfr : ∀ f ∈ frames, f < M) :
-    ∀ iv ∈ addHeldFrames cap held frames, iv.2 ≤ M := by
+    ∀ iv ∈ mergeHeldBlocks cb held frames, iv.2 ≤ M := by
+  unfold mergeHeldBlocks
+  induction frames generalizing held with
+  | nil => exact hheld
+  | cons f fs ih =>
+      rw [List.foldl_cons]
+      apply ih _ _ (fun x hx => hfr x (List.mem_cons_of_mem _ hx))
+      split
+      · exact coalesceInterval_snd_le _ _ M held (hfr f List.mem_cons_self) hheld
+      · exact hheld
+
+private theorem addHeldFrames_snd_le (cb cap M : ℕ) (held : List (ℕ × ℕ)) (frames : List ℕ)
+    (hheld : ∀ iv ∈ held, iv.2 ≤ M) (hfr : ∀ f ∈ frames, f < M) :
+    ∀ iv ∈ addHeldFrames cb cap held frames, iv.2 ≤ M := by
   cases frames with
   | nil => exact hheld
   | cons f fs =>
       intro iv hiv
       unfold addHeldFrames at hiv
-      have hm := List.mem_of_mem_drop hiv
-      have hmax : fs.foldl max f + 1 ≤ M := by
-        have hle : fs.foldl max f ≤ M - 1 :=
-          foldl_max_le fs f (M - 1) (by have := hfr f (List.mem_cons_self ..); omega)
-            (fun x hx => by have := hfr x (List.mem_cons_of_mem _ hx); omega)
-        have hpos : 0 < M := by have := hfr f (List.mem_cons_self ..); omega
-        omega
-      exact coalesceInterval_snd_le _ _ M held hmax hheld iv hm
+      exact mergeHeldBlocks_snd_le cb M held (f :: fs) hheld hfr iv (List.mem_of_mem_drop hiv)
 
-private theorem candPlayableLoop_zero (held : List (ℕ × ℕ)) (base d : ℕ)
-    (h : candPlayableLoop held base d = true) :
-    frameHeld held base = true := by
+private theorem candPlayableLoop_mem (held : List (ℕ × ℕ)) (base d q : ℕ)
+    (h : candPlayableLoop held base d = true) (hl : base ≤ q) (hu : q ≤ base + d) :
+    frameHeld held q = true := by
   induction d with
-  | zero => exact h
+  | zero => rw [show q = base by omega]; exact h
   | succ d ih =>
-      unfold candPlayableLoop at h
-      rw [Bool.and_eq_true] at h
-      exact ih h.2
+      rw [candPlayableLoop, Bool.and_eq_true] at h
+      by_cases he : q = base + d + 1
+      · exact he.symm ▸ h.1
+      · exact ih h.2 (by omega)
 
 /-- If `candPlayableK la held x = true` and every held interval has `iv.2 ≤ M`, then `0 ≤ x` and
 `x < M`. -/
@@ -636,7 +633,8 @@ private theorem candPlayableK_lt_of_snd_le (la M : ℕ) (held : List (ℕ × ℕ
   · simp only [hneg, ↓reduceIte] at hc; cases hc
   · simp only [hneg] at hc
     have hx0 : 0 ≤ x := not_lt.mp fun hlt => hneg (decide_eq_true hlt)
-    have hfh := candPlayableLoop_zero held (AlgScalar.floorNat x) la hc
+    unfold candWindow at hc
+    have hfh := candPlayableLoop_mem held _ _ (AlgScalar.floorNat x) hc (by omega) (by omega)
     unfold frameHeld at hfh
     rw [List.any_eq_true] at hfh
     obtain ⟨iv, hiv_mem, hiv_ok⟩ := hfh
@@ -1379,7 +1377,7 @@ private theorem tightCausalInv_handed (dep : Deployment H R) (lookahead : ℕ+) 
     by_cases hlost : frames.isEmpty = true
     · simp only [hlost, ↓reduceIte]
       have hfr_nil : frames = [] := by cases hfr : frames <;> simp_all
-      have hadd : addHeldFrames tp.cacheCap stS0.held (frames.map Prod.fst) = stS0.held := by
+      have hadd : addHeldFrames cfg.capBlock tp.cacheCap stS0.held (frames.map Prod.fst) = stS0.held := by
         rw [hfr_nil]; rfl
       rw [hadd]
       refine ⟨ih.sender_held_le.1, fun ref refRead tgtLat hcr => ?_⟩
@@ -1406,7 +1404,7 @@ private theorem tightCausalInv_handed (dep : Deployment H R) (lookahead : ℕ+) 
         change first ≤ (b + 1) * cfg.capBlock
         rw [hfirst']; exact Nat.mul_le_mul_right _ (Nat.le_succ b)
       · rw [← href_eq]
-        change ∀ iv ∈ addHeldFrames tp.cacheCap stS0.held (frames.map Prod.fst),
+        change ∀ iv ∈ addHeldFrames cfg.capBlock tp.cacheCap stS0.held (frames.map Prod.fst),
           iv.2 ≤ first + cfg.capBlock
         rw [hfirst']
         have hheld0 : ∀ iv ∈ stS0.held, iv.2 ≤ b * cfg.capBlock + cfg.capBlock := by
@@ -1418,7 +1416,7 @@ private theorem tightCausalInv_handed (dep : Deployment H R) (lookahead : ℕ+) 
               obtain ⟨href0, hheld0'⟩ := ih.sender_held_le.2 ref0 rr0 tl0 hcr0
               intro iv hiv
               exact (hheld0' iv hiv).trans (Nat.add_le_add_right (hb_eq ▸ href0) _)
-        exact addHeldFrames_snd_le tp.cacheCap (b * cfg.capBlock + cfg.capBlock) stS0.held
+        exact addHeldFrames_snd_le cfg.capBlock tp.cacheCap (b * cfg.capBlock + cfg.capBlock) stS0.held
           (frames.map Prod.fst) hheld0 hfr_lt
   · -- sender_outRing_good
     intro r hr
@@ -1840,7 +1838,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
                 have horig_ne : m0.origin ≠ dep.sender := by
                   have := hm0_good.2; rw [hmsg] at this; exact this
                 simp only [stepReceived, hmsg, hDs, ↓reduceIte] at haudio
-                set held' := addHeldFrames tp.cacheCap stD0.held ((st.brought m0).sort (· ≤ ·))
+                set held' := addHeldFrames cfg.capBlock tp.cacheCap stD0.held ((st.brought m0).sort (· ≤ ·))
                 set stD0' : AlgState H R ℝ := { stD0 with held := held' }
                 obtain ⟨rfl, e, he_mem, info, rfl⟩ := receiveFeedback_snd_mem cfg tp m0.origin
                   stD0' ((w.clock cfg.sender).read m0.arrival) ep ms stats haudio
@@ -1883,7 +1881,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
                 · cases hctrl_mem
                 · have hne_s : m0.destination ≠ dep.sender := by
                     intro hEq; apply hbad; simp [cfg, AlgConfig.ofDeployment, hEq]
-                  set held' := addHeldFrames tp.cacheCap stD0.held ((st.brought m0).sort (· ≤ ·))
+                  set held' := addHeldFrames cfg.capBlock tp.cacheCap stD0.held ((st.brought m0).sort (· ≤ ·))
                   set stD0' : AlgState H R ℝ := { stD0 with held := held' }
                   obtain ⟨ep, ms, st', rfl⟩ := receiveAudio_snd_mem cfg tp m0.destination
                     (applySync tp.knobs ((w.clock m0.destination).read m0.arrival) stD0' info)
@@ -2005,7 +2003,7 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
               ⟨(w.clock m0.destination).read m0.arrival, toAlgObs obs⟩).1.capRef = stD0.capRef := by
             change (stepReceived _ _ _ _ _ _ _ _ _).state.held = _
               ∧ (stepReceived _ _ _ _ _ _ _ _ _).state.capRef = _
-            have hadd : addHeldFrames tp.cacheCap stD0.held ((st.brought m0).sort (· ≤ ·))
+            have hadd : addHeldFrames cfg.capBlock tp.cacheCap stD0.held ((st.brought m0).sort (· ≤ ·))
                 = stD0.held := by rw [hbr_empty]; rfl
             cases m0.contents.1 with
             | ping _ => simp only [stepReceived]; split_ifs <;> exact ⟨hadd, rfl⟩

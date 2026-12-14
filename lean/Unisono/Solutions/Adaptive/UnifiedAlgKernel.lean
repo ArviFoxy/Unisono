@@ -15,7 +15,7 @@ adaptive coded streaming algorithm for `UnifiedWorld`, polymorphic over `WorldSc
 - Instantiated at `K = Float` inside `lean/UnifiedEval.lean` so the canonical Lean discrete-event
   simulator executes the **exact** Lean algorithm (zero duplication between simulation and proofs).
 - Instantiated at `K = ℝ` inside `Unisono.Solutions.Adaptive.UnifiedTightAlgorithm` to produce the
-  formal `CodedSolution H R (AlgMsg H R ℝ)` proved optimal on `UnifiedWorld`.
+  formal `CodedSolution H R (AlgMsg H R ℝ)` analyzed on `UnifiedWorld`.
 
 Key architectural properties (100% parametric in all knobs and all 6 objective weights; zero
 hardcoded non-physical magic constants, zero leaked environment parameters):
@@ -361,9 +361,8 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
   let rW := sMax s1 w.roughness
   let lqrGain := sMin (sDiv s1 (AlgScalar.ofNat (max 1 cfg.capBlock)))
     (sDiv (AlgScalar.sqrt (sDiv posW rW)) cfg.rate)
-  -- Exact Bayes mute-vs-play sync uncertainty gate: playing with worst-case offset error `E`
-  -- costs `(w.sync + w.tracking) * (2 E)^2`, which exceeds muting (`w.missed * rate`) iff
-  -- `E > (1/2) * sqrt(w.missed * rate / (w.sync + w.tracking))`. 100% parametric, zero constants!
+  -- Keep the actuator and slope limits on their own half-radius budget.
+  -- Sender admission uses syncBudget below, without changing those limits.
   let syncErrGate : K :=
     if AlgScalar.lt s0 posW && AlgScalar.lt s0 w.missed then
       sMin knobs.maxLat
@@ -392,6 +391,14 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     tick, devWin := 2 * knobs.devWinHalf + 1
     fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain, syncErrGate
     fenceAge, pongRttCap, syncSlopeCap }
+
+/-- Radius allocated to synchronization, in seconds. The normalized pair cost is a
+variance, bounded by the mean squared offset around a common reference. For
+positive weights compare (sync + tracking) * radius² with missed * rate.
+The budget covers the offset component only. It is not a posterior estimate
+or a bound on the total cost of playback. -/
+def DerivedParams.syncBudget (p : DerivedParams K) : K :=
+  sMin p.knobs.maxLat (sMul (sQ 2 1) p.syncErrGate)
 
 /-- The six lane budgets sum identically to `(cfg.messages, cfg.frames)`. -/
 theorem deriveParams_lanes (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
@@ -466,29 +473,41 @@ def coalesceInterval (lo hi : Nat) : List (Nat × Nat) → List (Nat × Nat)
       else if b < lo then (a, b) :: coalesceInterval lo hi rest
       else coalesceInterval (min lo a) (max hi b) rest
 
-/-- Record newly received frame indices into bounded coalesced held intervals `[lo, hi)`. -/
-def addHeldFrames (cap : Nat) (held : List (Nat × Nat)) (frames : List Nat) : List (Nat × Nat) :=
+/-- Capture and systematic FEC observations are unions of whole capture blocks.
+Only the last frame of each block triggers insertion. Never fill the span
+between two disjoint blocks. Evict only after all coalescing is complete. -/
+def mergeHeldBlocks (cb : Nat) (held : List (Nat × Nat)) (frames : List Nat) :=
+  frames.foldl (fun acc q =>
+    if (q+1) % cb == 0 then coalesceInterval (q+1-cb) (q+1) acc else acc) held
+
+def addHeldFrames (cb cap : Nat) (held : List (Nat × Nat)) (frames : List Nat) :=
   match frames with
   | [] => held
   | f :: fs =>
-      let lo := fs.foldl min f
-      let hi := fs.foldl max f + 1
-      let merged := coalesceInterval lo hi held
+      let merged := mergeHeldBlocks cb held (f :: fs)
       merged.drop (merged.length - cap)
 
 /-- Check if frame index `n` is covered by any held interval `[lo, hi)`. -/
 def frameHeld (held : List (Nat × Nat)) (n : Nat) : Bool :=
   held.any fun iv => decide (iv.1 ≤ n ∧ n < iv.2)
 
-/-- Resampler lookahead playability: source position `x ≥ 0` is playable iff all frames in
-`[⌊x⌋, ⌊x⌋ + lookahead]` are held by the host (zero list allocation!). -/
+/-- Check all frame indices from base through base + d, inclusive. -/
 def candPlayableLoop (held : List (Nat × Nat)) (base : Nat) : Nat → Bool
   | 0 => frameHeld held base
   | d + 1 => frameHeld held (base + d + 1) && candPlayableLoop held base d
 
+/-- Integers strictly within the lookahead distance of x. At an exact
+integer, both endpoints of the open interval are excluded. -/
+def candWindow (lookahead base : Nat) (fractional : Bool) (held : List (Nat × Nat)) : Bool :=
+  let lo := base - (lookahead - 1)
+  let right := if fractional then lookahead else lookahead - 1
+  candPlayableLoop held lo (base - lo + right)
+
 def candPlayableK (lookahead : Nat) (held : List (Nat × Nat)) (x : K) : Bool :=
   if AlgScalar.lt x s0 then false
-  else candPlayableLoop held (AlgScalar.floorNat x) lookahead
+  else
+    let base := AlgScalar.floorNat x
+    candWindow lookahead base (AlgScalar.lt (AlgScalar.ofNat base) x) held
 
 /-! ### Component 1: `O(1)` two-half-window one-way-minimum + slope sync -/
 
@@ -1204,10 +1223,15 @@ def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
     else (List.finRange R).map fun r => (r, assocGet st.levels r s0)
   match lookupEdge st.edges dst with
   | some e =>
-      let fresh := AlgScalar.le (sSub now e.refTime) p.fenceAge
-        && AlgScalar.le e.minRtt (sMul (sQ 2 1) p.syncErrGate)
+      let age := sSub now e.refTime
       let sl := clampSymK p.syncSlopeCap e.slope
-      let offNow := sAdd e.off (sMul sl (sSub now e.refTime))
+      let movement := sMul sl age
+      -- Use the observed half-RTT as the asymmetry radius and reserve
+      -- the extrapolated offset movement since the last probe. This is
+      -- a decision proxy. Drift and delay still enter the error analysis.
+      let radius := sAdd (sMul (sQ 1 2) e.minRtt) (AlgScalar.abs movement)
+      let fresh := AlgScalar.le age p.fenceAge && AlgScalar.le radius p.syncBudget
+      let offNow := sAdd e.off movement
       ⟨offNow, sl, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh⟩
   | none =>
       ⟨s0, s0, now, prevLvls, lvls, st.switchFrame, st.epochId, false⟩
@@ -1321,7 +1345,7 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
     st.curRoundStats
   ⟨{ stTmp with
       capRing := ring1, capCount := b + 1, capOrigin := orig1, hasCapOrigin := true
-      cache := cache1, held := addHeldFrames p.cacheCap st.held (frames.map Prod.fst)
+      cache := cache1, held := addHeldFrames cfg.capBlock p.cacheCap st.held (frames.map Prod.fst)
       capRef := if lost then st.capRef else some (first, capRead, tgtLat)
       curRoundStats := stats1 }, [], audio, []⟩
 
@@ -1504,7 +1528,7 @@ def receiveFeedback [DecidableEq H] (_cfg : AlgConfig H R K) (p : DerivedParams 
 def stepReceived [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (now : K) (origin : H) (contents : AlgMsg H R K) (brought : List Nat)
     (stamp : K) : AlgOutcome H R K :=
-  let st0 := { st with held := addHeldFrames p.cacheCap st.held brought }
+  let st0 := { st with held := addHeldFrames cfg.capBlock p.cacheCap st.held brought }
   match contents with
   | .ping t1 =>
       let accept := (assocGet st0.pend origin none).all fun x => AlgScalar.lt x.1 t1

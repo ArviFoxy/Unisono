@@ -692,7 +692,7 @@ private theorem stepHost_nonTimer_no_ping_pong (cfg : AlgConfig H R ℝ) (p : De
               simp only [stepReceived, ↓reduceIte] at ha_mem
               obtain ⟨_, e, _, inf, hmsg⟩ :=
                 receiveFeedback_snd_mem cfg p origin
-                  { st with held := addHeldFrames p.cacheCap st.held brought }
+                  { st with held := addHeldFrames cfg.capBlock p.cacheCap st.held brought }
                   now fbEp miss stats ha_mem
               have hln' : laneOfMsg a.2.1 (some a.2.2) = .audioRetx := by rw [hmsg]; rfl
               have h1 : laneOfMsg a.2.1 (some a.2.2) = ln := congrArg Prod.fst heq
@@ -1958,6 +1958,37 @@ def GoodEdgeEst (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnob
             + (9 / 4) * hostPairClockRate dep p peer * knobs.syncWin
             + (3 / 2) * slopeCap * knobs.syncWin
 
+omit [DecidableEq H] in
+/-- The sender's uncertainty budget spends at most one missed-sample stream
+on the offset component. The actuator's smaller limit is unchanged. -/
+theorem tightParams_syncBudget_sq_mul_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
+    (hpos : 0 < (c.sync : ℝ) + (c.tracking : ℝ)) (hcm : 0 < c.missed) :
+    ((c.sync : ℝ) + (c.tracking : ℝ)) *
+      (tightParamsOfDeployment dep lookahead c knobs).syncBudget ^ 2 ≤ (c.missed : ℝ) * dep.rate := by
+  let tp := tightParamsOfDeployment dep lookahead c knobs
+  have hg : 0 ≤ tp.syncErrGate := tightParams_syncErrGate_nonneg dep lookahead c hk
+  have hb : tp.syncBudget = min knobs.maxLat (2 * tp.syncErrGate) := by
+    change min knobs.maxLat (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * tp.syncErrGate) = _
+    norm_num
+  have hs : tp.syncBudget ^ 2 ≤ (2 * tp.syncErrGate) ^ 2 := by
+    rw [hb]
+    exact pow_le_pow_left₀ (le_min hk.maxLat_pos.le (by positivity)) (min_le_right _ _) 2
+  refine (mul_le_mul_of_nonneg_left hs hpos.le).trans ?_
+  have h := tightParams_syncErrGate_sq_mul_le dep lookahead c hk hpos hcm
+  dsimp only [tp]
+  linarith only [h]
+
+/-- The sender compares the observed half RTT plus extrapolation movement
+with its error budget. Dropping the latter gives a necessary RTT condition. -/
+theorem rtt_le_of_sync_radius {rtt movement budget : ℝ}
+    (h : AlgScalar.le (sAdd (sMul (sQ 1 2) rtt) (AlgScalar.abs movement)) budget = true) :
+    rtt ≤ 2 * budget := by
+  have hr : ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * rtt + |movement| ≤ budget :=
+    of_decide_eq_true h
+  norm_num at hr
+  linarith only [hr, abs_nonneg movement]
+
 /-- Causal validity of an `AlgSyncInfo` (in flight or stored at remote host `peer ≠ dep.sender`). -/
 def GoodSyncInfo (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (p : UnifiedSpace H R) (peer : H) (info : AlgSyncInfo R ℝ) : Prop :=
@@ -1966,7 +1997,7 @@ def GoodSyncInfo (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs 
     |info.slope| ≤ tp.syncSlopeCap
     ∧ ∃ t_i : Time,
         ((unifiedWorld dep p).clock dep.sender).read t_i = info.refTime
-        ∧ ∃ rtt : ℝ, 0 ≤ rtt ∧ rtt ≤ 2 * tp.syncErrGate
+        ∧ ∃ rtt : ℝ, 0 ≤ rtt ∧ rtt ≤ 2 * tp.syncBudget
           ∧ |(((unifiedWorld dep p).clock peer).read t_i
                 - ((unifiedWorld dep p).clock dep.sender).read t_i) - info.off|
               ≤ |(PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer - 1 / 2)

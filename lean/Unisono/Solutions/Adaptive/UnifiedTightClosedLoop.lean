@@ -31,7 +31,7 @@ zero hardcoded magic constants):
      `exp (-maxClockLogRate) * baseRtt θ dep.sender peer ≤ e.minRtt` deterministically for every
      stored sender edge `e` at every step `n`.
    - `unifiedTightSolution_plays_none_of_baseRtt_gt`: whenever
-     `2 * tp.syncErrGate < tightRttFloor dep p knobs (dep.host r)`, `unifiedTightSolution`
+     `2 * tp.syncBudget < tightRttFloor dep p knobs (dep.host r)`, `unifiedTightSolution`
      deterministically outputs `plays r k = none` for every sample `k` (giving zero sync,
      latency, tracking, roughness, and discontinuity cost on that high-RTT tail!).
 -/
@@ -1280,45 +1280,41 @@ structure TightRttFloorInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       m.destination ≠ dep.sender →
       (∀ info, m.contents.1 = .sync info → info.ready = true →
         tightRttFloor dep p knobs m.destination
-          ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate)
+          ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget)
       ∧ (∀ seq first capR tgt fr info, m.contents.1 = .audio seq first capR tgt fr info →
         info.ready = true →
         tightRttFloor dep p knobs m.destination
-          ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate)
+          ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget)
   remote_sync_rtt :
     ∀ h info, h ≠ dep.sender →
       (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).sync = some info →
       info.ready = true →
       tightRttFloor dep p knobs h
-        ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate
+        ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget
 
 private theorem syncInfoFor_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) {st : AlgState H R ℝ} {dst : H} {now : ℝ}
     (hready : (syncInfoFor (tightParamsOfDeployment dep lookahead c knobs) st dst now).ready = true)
     (hedges : ∀ e, lookupEdge st.edges dst = some e → tightRttFloor dep p knobs dst ≤ e.minRtt) :
     tightRttFloor dep p knobs dst
-      ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate := by
+      ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget := by
   unfold syncInfoFor at hready; dsimp only at hready
   cases hlk : lookupEdge st.edges dst with
   | none => rw [hlk] at hready; cases hready
   | some e =>
       rw [hlk] at hready; dsimp only at hready
       simp only [Bool.and_eq_true] at hready
-      have hgate : e.minRtt ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)
-          * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate :=
-        of_decide_eq_true hready.2
-      norm_num at hgate
-      exact (hedges e hlk).trans hgate
+      exact (hedges e hlk).trans (rtt_le_of_sync_radius hready.2)
 
 private theorem applySync_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (h : H) (now : ℝ)
     (st : AlgState H R ℝ) (info : AlgSyncInfo R ℝ)
     (hcur : ∀ s, st.sync = some s → s.ready = true →
-      tightRttFloor dep p knobs h ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate)
+      tightRttFloor dep p knobs h ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget)
     (hnew : info.ready = true →
-      tightRttFloor dep p knobs h ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate)
+      tightRttFloor dep p knobs h ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget)
     (s : AlgSyncInfo R ℝ) (hs : (applySync knobs now st info).sync = some s) (hr : s.ready = true) :
-    tightRttFloor dep p knobs h ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate := by
+    tightRttFloor dep p knobs h ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget := by
   unfold applySync at hs; dsimp only at hs
   split_ifs at hs
   · injection hs with heq; subst heq; exact hnew hr
@@ -1482,7 +1478,7 @@ private theorem tightRttFloorInv_step_handed (dep : Deployment H R) (lookahead :
         ⟨(w.clock dep.sender).read t_ev, toAlgObs obs⟩).2.sends →
       ∃ seq first capR tgt fr info, msg = .audio seq first capR tgt fr info
         ∧ (dst ≠ dep.sender → info.ready = true →
-            tightRttFloor dep p knobs dst ≤ 2 * tp.syncErrGate) := by
+            tightRttFloor dep p knobs dst ≤ 2 * tp.syncBudget) := by
     intro dst msg sym? hsm
     have hcand := gateOutbound_mem' hsm
     dsimp only [stepHost, obs, toAlgObs] at hcand
@@ -1714,7 +1710,7 @@ private theorem tightRttFloorInv_step_timer (dep : Deployment H R) (lookahead : 
                 = some (t1, t2) ∧ msg = .pong t1 t2 ((w.clock h).read t_ev))
           ∨ (∃ info, msg = .sync info ∧ h = dep.sender ∧
               (dst ≠ dep.sender → info.ready = true →
-                tightRttFloor dep p knobs dst ≤ 2 * tp.syncErrGate))
+                tightRttFloor dep p knobs dst ≤ 2 * tp.syncBudget))
           ∨ (∃ ep ms stats, msg = .feedback ep ms stats) := by
         intro dst msg sym? hsm
         have hcand := gateOutbound_mem' hsm
@@ -1848,7 +1844,7 @@ private theorem receiveFeedback_retx_mem (dep : Deployment H R) (lookahead : ℕ
       ∃ seq first capR tgt fr info, x.2.1 = .audio seq first capR tgt fr info
         ∧ (origin ≠ dep.sender → info.ready = true →
             tightRttFloor dep p knobs origin
-              ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate) := by
+              ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget) := by
   set tp := tightParamsOfDeployment dep lookahead c knobs
   unfold receiveFeedback at hx; dsimp only at hx
   by_cases hpaced : ((assocGet st.log (.audioRetx, origin) []).all fun y =>
@@ -1870,13 +1866,13 @@ private theorem receiveFeedback_retx_mem (dep : Deployment H R) (lookahead : ℕ
           else assocSet st.dstNacks origin
             (assocGet st.dstNacks origin 0 + (sortDedupNat miss).length) }
     have hinfo_ok : origin ≠ dep.sender → (syncInfoFor tp st1 origin now).ready = true →
-        tightRttFloor dep p knobs origin ≤ 2 * tp.syncErrGate := fun hne hr =>
+        tightRttFloor dep p knobs origin ≤ 2 * tp.syncBudget := fun hne hr =>
       syncInfoFor_ready_rtt dep lookahead c knobs p hr fun ed hlk => hedges hne ed hlk
     have hacc0 : ∀ y ∈ (([] : List (H × AlgMsg H R ℝ × ℕ × ℕ)),
         assocGet st.lastRetx origin []).1, y.1 = origin ∧
         ∃ seq first capR tgt fr inf, y.2.1 = .audio seq first capR tgt fr inf
           ∧ (origin ≠ dep.sender → inf.ready = true →
-              tightRttFloor dep p knobs origin ≤ 2 * tp.syncErrGate) := fun _ h => by cases h
+              tightRttFloor dep p knobs origin ≤ 2 * tp.syncBudget) := fun _ h => by cases h
     revert hx hinfo_ok
     generalize syncInfoFor tp st1 origin now = info
     intro hx hinfo_ok
@@ -2100,7 +2096,7 @@ private theorem tightRttFloorInv_step_arrival (dep : Deployment H R) (lookahead 
                       ⟨(w.clock h).read t_ev, toAlgObs obs⟩).2.sends →
                     ∃ info, msg = .sync info ∧
                       (dst ≠ dep.sender → info.ready = true →
-                        tightRttFloor dep p knobs dst ≤ 2 * tp.syncErrGate) := by
+                        tightRttFloor dep p knobs dst ≤ 2 * tp.syncBudget) := by
                   intro dst msg sym? hsm
                   have hcand := gateOutbound_mem' hsm
                   dsimp only [stepHost, obs, toAlgObs] at hcand; rw [hmsg] at hcand
@@ -2327,7 +2323,7 @@ private theorem tightRttFloorInv_step_arrival (dep : Deployment H R) (lookahead 
                 ⟨(w.clock h).read t_ev, toAlgObs obs⟩).2.sends →
               ∃ seq first capR tgt fr info, msg = .audio seq first capR tgt fr info
                 ∧ (dst ≠ dep.sender → info.ready = true →
-                    tightRttFloor dep p knobs dst ≤ 2 * tp.syncErrGate) := by
+                    tightRttFloor dep p knobs dst ≤ 2 * tp.syncBudget) := by
             intro dst msg sym? hsm
             have hcand := gateOutbound_mem' hsm
             dsimp only [stepHost, obs, toAlgObs] at hcand; rw [hmsg] at hcand
@@ -2422,14 +2418,14 @@ theorem unifiedTightSolution_edge_minRtt_ge_baseRtt (dep : Deployment H R) (look
   (tightRttFloorInv_run dep lookahead c knobs p la n).edges_rtt peer e hne hlk
 
 /-- **Deterministic high-RTT auto-mute (`unifiedTightSolution_plays_none_of_baseRtt_gt`):**
-whenever a remote speaker's link has `2 * tp.syncErrGate < tightRttFloor dep p knobs (dep.host r)`,
+whenever a remote speaker's link has `2 * tp.syncBudget < tightRttFloor dep p knobs (dep.host r)`,
 `unifiedTightSolution` deterministically outputs `plays r k = none` for EVERY output sample `k`
 (yielding ZERO sync, latency, tracking, roughness, and discontinuity cost on that high-RTT tail,
 and ONLY `1 × rOut` missed samples instead of `2 × rOut`!). -/
 theorem unifiedTightSolution_plays_none_of_baseRtt_gt (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)
     (hrem : dep.host r ≠ dep.sender)
-    (hgt : 2 * (tightParamsOfDeployment dep lookahead c knobs).syncErrGate
+    (hgt : 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget
       < tightRttFloor dep p knobs (dep.host r))
     (k : ℕ) :
     (unifiedTightSolution dep lookahead c knobs).plays (unifiedWorld dep p) lookahead r k = none := by

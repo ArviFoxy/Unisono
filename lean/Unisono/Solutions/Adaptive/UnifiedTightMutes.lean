@@ -256,117 +256,107 @@ theorem alignedSepHeld_drop_pres {cb bMax cap q : ℕ} {l : List (ℕ × ℕ)}
   rw [← hget]
   exact List.getElem_mem hidx
 
-/-- Helper: `foldl min` and `foldl max` over a non-empty list `f :: fs` attain the exact minimum
-and maximum of `f :: fs`. -/
-private theorem foldl_min_spec (f : ℕ) (fs : List ℕ) :
-    fs.foldl min f ∈ f :: fs ∧ ∀ x ∈ f :: fs, fs.foldl min f ≤ x := by
-  induction fs generalizing f with
-  | nil => exact ⟨List.mem_cons_self, fun x hx => by simp at hx; subst hx; simp⟩
-  | cons a tl ih =>
-      simp only [List.foldl_cons]
-      obtain ⟨hmem, hle⟩ := ih (min f a)
-      refine ⟨?_, fun x hx => ?_⟩
-      · rcases List.mem_cons.mp hmem with heq | htl
-        · rcases min_cases f a with ⟨hm, _⟩ | ⟨hm, _⟩
-          · rw [heq, hm]; exact List.mem_cons_self
-          · rw [heq, hm]; exact List.mem_cons_of_mem _ List.mem_cons_self
-        · exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ htl)
-      · rcases List.mem_cons.mp hx with hxf | hx1
-        · rw [hxf]; exact (hle _ List.mem_cons_self).trans (min_le_left f a)
-        · rcases List.mem_cons.mp hx1 with hxa | hx2
-          · rw [hxa]; exact (hle _ List.mem_cons_self).trans (min_le_right f a)
-          · exact hle x (List.mem_cons_of_mem _ hx2)
+private theorem blockEnd_bounds {cb : ℕ} (hcb : 0 < cb) (q : ℕ) :
+    q / cb * cb ≤ q ∧ q < (q / cb + 1) * cb := by
+  exact ⟨Nat.div_mul_le_self q cb, (Nat.div_lt_iff_lt_mul hcb).mp (Nat.lt_succ_self _)⟩
 
-private theorem foldl_max_spec (f : ℕ) (fs : List ℕ) :
-    fs.foldl max f ∈ f :: fs ∧ ∀ x ∈ f :: fs, x ≤ fs.foldl max f := by
-  induction fs generalizing f with
-  | nil => exact ⟨List.mem_cons_self, fun x hx => by simp at hx; subst hx; simp⟩
-  | cons a tl ih =>
-      simp only [List.foldl_cons]
-      obtain ⟨hmem, hge⟩ := ih (max f a)
-      refine ⟨?_, fun x hx => ?_⟩
-      · rcases List.mem_cons.mp hmem with heq | htl
-        · rcases max_cases f a with ⟨hm, _⟩ | ⟨hm, _⟩
-          · rw [heq, hm]; exact List.mem_cons_self
-          · rw [heq, hm]; exact List.mem_cons_of_mem _ List.mem_cons_self
-        · exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ htl)
-      · rcases List.mem_cons.mp hx with hxf | hx1
-        · rw [hxf]; exact (le_max_left f a).trans (hge _ List.mem_cons_self)
-        · rcases List.mem_cons.mp hx1 with hxa | hx2
-          · rw [hxa]; exact (le_max_right f a).trans (hge _ List.mem_cons_self)
-          · exact hge x (List.mem_cons_of_mem _ hx2)
+/-- For a union of whole blocks, the last frame determines membership.
+This also accounts for reordering or repetition of the observation. -/
+private theorem blockEnd_mem_iff {cb : ℕ} (hcb : 0 < cb) {frames : List ℕ}
+    (hall : ∀ q ∈ frames, ∀ x, q / cb * cb ≤ x → x < (q / cb + 1) * cb → x ∈ frames)
+    (q : ℕ) : (q / cb + 1) * cb - 1 ∈ frames ↔ q ∈ frames := by
+  obtain ⟨hl, hu⟩ := blockEnd_bounds hcb q
+  have he : ((q / cb + 1) * cb - 1) / cb = q / cb :=
+    le_antisymm (Nat.le_of_lt_succ ((Nat.div_lt_iff_lt_mul hcb).mpr (by rw [Nat.succ_eq_add_one]; omega)))
+      ((Nat.le_div_iff_mul_le hcb).mpr (by omega))
+  constructor
+  · intro h
+    apply hall _ h q <;> rw [he] <;> assumption
+  · exact fun h => hall q h _ (by omega) (by omega)
+
+/-- Coalescing preserves holes. Prior to eviction an index is present exactly
+when it was already held or its block end was in this observation. -/
+private theorem mergeHeldBlocks_spec {cb M : ℕ} (hcb : 0 < cb)
+    {held : List (ℕ × ℕ)} {frames : List ℕ} (hal : AlignedSepHeld cb held)
+    (hub : ∀ iv ∈ held, iv.2 ≤ M) (hfr : ∀ q ∈ frames, q < M) :
+    AlignedSepHeld cb (mergeHeldBlocks cb held frames) ∧
+    (∀ iv ∈ mergeHeldBlocks cb held frames, iv.2 ≤ M) ∧
+    ∀ q, frameHeld (mergeHeldBlocks cb held frames) q = true ↔
+      frameHeld held q = true ∨ (q / cb + 1) * cb - 1 ∈ frames := by
+  unfold mergeHeldBlocks
+  induction frames generalizing held with
+  | nil => exact ⟨hal, hub, fun _ => by simp⟩
+  | cons f fs ih =>
+      have htail : ∀ q ∈ fs, q < M := fun q h => hfr q (List.mem_cons_of_mem _ h)
+      rw [List.foldl_cons]
+      split
+      next h =>
+        have hd : cb ∣ f + 1 := Nat.dvd_of_mod_eq_zero (by simpa using h)
+        have hlo : cb ∣ f + 1 - cb := Nat.dvd_sub hd (dvd_refl _)
+        obtain ⟨ha, hb, hm⟩ := ih (coalesceInterval_alignedSep hal hlo hd (by omega))
+          (coalesceInterval_ub (hfr f List.mem_cons_self) hub) htail
+        refine ⟨ha, hb, fun q => ?_⟩
+        rw [hm, frameHeld_coalesceInterval, Bool.or_eq_true, decide_eq_true_eq, List.mem_cons]
+        obtain ⟨hl, hu⟩ := blockEnd_bounds hcb q
+        have iff_end : (f + 1 - cb ≤ q ∧ q < f + 1) ↔ (q / cb + 1) * cb - 1 = f := by
+          constructor
+          · intro hq
+            obtain ⟨k, hk⟩ := hd
+            have hk0 : 0 < k := by by_contra! hz; simp [Nat.eq_zero_of_le_zero hz] at hk
+            have he : q / cb + 1 = k := by
+              have h1 : q / cb < k := (Nat.div_lt_iff_lt_mul hcb).mpr (by rw [mul_comm, ← hk]; omega)
+              have h2 : k - 1 ≤ q / cb := (Nat.le_div_iff_mul_le hcb).mpr (by
+                rw [Nat.sub_mul, one_mul, mul_comm k, ← hk]; omega)
+              omega
+            rw [he, mul_comm, ← hk]; omega
+          · intro he
+            rw [add_mul, one_mul] at he hu
+            omega
+        rw [iff_end]
+        tauto
+      next h =>
+        obtain ⟨ha, hb, hm⟩ := ih hal hub htail
+        refine ⟨ha, hb, fun q => ?_⟩
+        have hne : (q / cb + 1) * cb - 1 ≠ f := by
+          intro he
+          have hu := (blockEnd_bounds hcb q).2
+          have eq : f + 1 = (q / cb + 1) * cb := by omega
+          exact h (by simp [eq])
+        rw [hm, List.mem_cons, or_iff_right hne]
 
 /-- If a list `frames : List ℕ` is a union of whole `cb`-blocks (every `q ∈ frames` belongs to
 some `[b * cb, (b + 1) * cb)` completely contained in `frames`, with `b < bMax`), then
-`addHeldFrames cap held frames` preserves `AlignedSepHeld cb`, preserves `p.2 ≤ bMax * cb`, and
+`addHeldFrames cb cap held frames` preserves `AlignedSepHeld cb`, preserves `p.2 ≤ bMax * cb`, and
 keeps every `q` (either already in `held` or newly in `frames`) whenever `bMax ≤ q / cb + 2 * cap`! -/
 theorem addHeldFrames_blockUnion_pres {cb bMax cap : ℕ} (hcb : 0 < cb)
     {held : List (ℕ × ℕ)} {frames : List ℕ}
     (hal : AlignedSepHeld cb held) (hub : ∀ p ∈ held, p.2 ≤ bMax * cb)
     (hblks : ∀ q ∈ frames,
       q / cb < bMax ∧ ∀ x, (q / cb) * cb ≤ x → x < (q / cb + 1) * cb → x ∈ frames) :
-    AlignedSepHeld cb (addHeldFrames cap held frames)
-      ∧ (∀ p ∈ addHeldFrames cap held frames, p.2 ≤ bMax * cb)
+    AlignedSepHeld cb (addHeldFrames cb cap held frames)
+      ∧ (∀ p ∈ addHeldFrames cb cap held frames, p.2 ≤ bMax * cb)
+      ∧ (∀ q, frameHeld (addHeldFrames cb cap held frames) q = true →
+          frameHeld held q = true ∨ q ∈ frames)
       ∧ ∀ q, (frameHeld held q = true ∨ q ∈ frames) → bMax ≤ q / cb + 2 * cap →
-          frameHeld (addHeldFrames cap held frames) q = true := by
+          frameHeld (addHeldFrames cb cap held frames) q = true := by
   cases frames with
-  | nil =>
-      refine ⟨hal, hub, fun q hq _ => ?_⟩
-      rcases hq with h1 | h2
-      · exact h1
-      · cases h2
+  | nil => exact ⟨hal, hub, fun _ h => Or.inl h, fun _ hq _ => by simpa [addHeldFrames] using hq⟩
   | cons f fs =>
-      unfold addHeldFrames; dsimp only
-      set lo := fs.foldl min f
-      set hi := fs.foldl max f + 1
-      obtain ⟨hlo_mem, hlo_le⟩ := foldl_min_spec f fs
-      obtain ⟨hhi_mem, hhi_ge⟩ := foldl_max_spec f fs
-      have hlo_div : cb ∣ lo := by
-        have h0 := (hblks lo hlo_mem).2 ((lo / cb) * cb) le_rfl (by
-          rw [add_mul, one_mul]; omega)
-        have hle : lo ≤ (lo / cb) * cb := hlo_le ((lo / cb) * cb) h0
-        have hge : (lo / cb) * cb ≤ lo := Nat.div_mul_le_self lo cb
-        have heq : lo = (lo / cb) * cb := le_antisymm hle hge
-        exact ⟨lo / cb, by rw [mul_comm, ← heq]⟩
-      have hhi_div : cb ∣ hi := by
-        set m := fs.foldl max f
-        have hlast := (hblks m hhi_mem).2 ((m / cb + 1) * cb - 1) (by
-          have : (m / cb) * cb + cb = (m / cb + 1) * cb := by rw [add_mul, one_mul]
-          omega) (by
-          have : 0 < (m / cb + 1) * cb := Nat.mul_pos (Nat.succ_pos _) hcb
-          omega)
-        have hge := hhi_ge ((m / cb + 1) * cb - 1) hlast
-        have hlt : m < (m / cb + 1) * cb := by
-          have := Nat.lt_div_mul_add (a := m) hcb
-          rw [add_mul, one_mul]; omega
-        have heq : hi = (m / cb + 1) * cb := by
-          dsimp only [hi]; omega
-        exact ⟨m / cb + 1, by rw [heq, mul_comm]⟩
-      have hlt_lh : lo < hi := by
-        have hle : lo ≤ fs.foldl max f := hlo_le _ hhi_mem
-        dsimp only [hi]; omega
-      have hhi_ub : hi ≤ bMax * cb := by
-        set m := fs.foldl max f
-        have hmb : m / cb < bMax := (hblks m hhi_mem).1
-        have hlt : m < (m / cb + 1) * cb := by
-          have := Nat.lt_div_mul_add (a := m) hcb
-          rw [add_mul, one_mul]; omega
-        have h1 : (m / cb + 1) * cb ≤ bMax * cb := Nat.mul_le_mul_right cb hmb
-        dsimp only [hi]; omega
-      have hal_m : AlignedSepHeld cb (coalesceInterval lo hi held) :=
-        coalesceInterval_alignedSep hal hlo_div hhi_div hlt_lh
-      have hub_m : ∀ p ∈ coalesceInterval lo hi held, p.2 ≤ bMax * cb :=
-        coalesceInterval_ub hhi_ub hub
-      refine ⟨hal_m.drop _, fun p hp => hub_m p (List.mem_of_mem_drop hp), fun q hq hgap => ?_⟩
-      have hfh_m : frameHeld (coalesceInterval lo hi held) q = true := by
-        rw [frameHeld_coalesceInterval]
-        rcases hq with h1 | h2
-        · simp [h1]
-        · have h1' : lo ≤ q := hlo_le q h2
-          have h2' := hhi_ge q h2
-          have hltq : q < hi := by dsimp only [hi]; omega
-          simp [h1', hltq]
-      exact alignedSepHeld_drop_pres hal_m hub_m hfh_m hgap
+      have hfr : ∀ q ∈ f :: fs, q < bMax * cb :=
+        fun q h => (Nat.div_lt_iff_lt_mul hcb).mp (hblks q h).1
+      obtain ⟨ha, hb, hm⟩ := mergeHeldBlocks_spec hcb hal hub hfr
+      unfold addHeldFrames
+      have hexact (q : ℕ) : frameHeld (mergeHeldBlocks cb held (f :: fs)) q = true ↔
+          frameHeld held q = true ∨ q ∈ f :: fs := by
+        rw [hm, blockEnd_mem_iff hcb (fun x hx => (hblks x hx).2)]
+      refine ⟨ha.drop _, fun p hp => hb p (List.mem_of_mem_drop hp), ?_,
+        fun q hq hgap => alignedSepHeld_drop_pres ha hb ((hexact q).mpr hq) hgap⟩
+      intro q hq
+      apply (hexact q).mp
+      unfold frameHeld at hq ⊢
+      rw [List.any_eq_true] at hq ⊢
+      obtain ⟨iv, hiv, hq⟩ := hq
+      exact ⟨iv, List.mem_of_mem_drop hiv, hq⟩
 
 open scoped Classical
 variable [DecidableEq H]
@@ -386,6 +376,9 @@ structure TightHeldInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
   held_ub : ∀ h : H, ∀ iv ∈ (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).held,
     iv.2 ≤ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext
       * (AlgConfig.ofDeployment dep).capBlock
+  held_sound : ∀ h : H, ∀ q : ℕ,
+    frameHeld (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).held q = true →
+    q ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).held h
   held_nonEvict : ∀ h : H, ∀ q : ℕ,
     q ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).held h →
     ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext
@@ -426,7 +419,7 @@ private theorem stepReceived_held_eq (cfg : AlgConfig H R ℝ) (tp : DerivedPara
     (h : H) (st : AlgState H R ℝ) (now : ℝ) (o : H) (msg : AlgMsg H R ℝ)
     (br : List ℕ) (stamp : ℝ) :
     (stepHost cfg tp h st ⟨now, .received o msg br stamp⟩).1.held
-      = addHeldFrames tp.cacheCap st.held br := by
+      = addHeldFrames cfg.capBlock tp.cacheCap st.held br := by
   unfold stepHost; dsimp only; unfold stepReceived; dsimp only
   cases msg with
   | ping _ => dsimp only; split_ifs <;> rfl
@@ -468,6 +461,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
         { inFlight_fec_aligned := fun _ hm => by cases hm
           held_aligned := fun h => by rw [hst0]; trivial
           held_ub := fun h _ hm => by rw [hst0] at hm; cases hm
+          held_sound := fun h _ hq => by rw [hst0] at hq; cases hq
           held_nonEvict := fun h _ hq => by cases hq }
   | succ n ih =>
       set st := σ.states w la n
@@ -484,6 +478,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
             { inFlight_fec_aligned := by rw [hsame]; exact ih.inFlight_fec_aligned
               held_aligned := fun h => by rw [hv h]; exact ih.held_aligned h
               held_ub := fun h => by rw [hv h, hsame]; exact ih.held_ub h
+              held_sound := fun h => by rw [hv h, hsame]; exact ih.held_sound h
               held_nonEvict := fun h => by rw [hv h, hsame]; exact ih.held_nonEvict h }
       | some ev =>
           cases ev with
@@ -565,11 +560,22 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                     · rw [ite_eq_right hEq] at hiv
                       exact (ih.held_ub h' iv hiv).trans
                         (by rw [hbn]; exact Nat.mul_le_mul_right _ (Nat.le_succ b))
+                  held_sound := fun h' q hq => by
+                    rw [hv h'] at hq
+                    rw [hheld_next h']
+                    by_cases hEq : h' = dep.sender
+                    · subst hEq; rw [ite_eq_left rfl] at hq ⊢
+                      apply Finset.mem_union.mpr
+                      rcases hadd_s.2.2.1 q hq with hold | hnew
+                      · exact Or.inl (ih.held_sound dep.sender q hold)
+                      · exact Or.inr (List.mem_toFinset.mpr hnew)
+                    · rw [ite_eq_right hEq] at hq ⊢
+                      exact ih.held_sound h' q hq
                   held_nonEvict := fun h' q hq hgap => by
                     rw [hhc1] at hgap; rw [hheld_next h'] at hq; rw [hv h']
                     by_cases hEq : h' = dep.sender
                     · subst hEq; rw [ite_eq_left rfl] at hq ⊢
-                      refine hadd_s.2.2 q ?_ hgap
+                      refine hadd_s.2.2.2 q ?_ hgap
                       rcases Finset.mem_union.mp hq with hold | hnew
                       · exact Or.inl (ih.held_nonEvict dep.sender q hold (by rw [hbn]; omega))
                       · refine Or.inr ?_
@@ -609,6 +615,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                       ((w.speaker r).asked b) obs st rfl ih.inFlight_fec_aligned m hm
                   held_aligned := fun h' => by rw [hstH_held h']; exact ih.held_aligned h'
                   held_ub := fun h' => by rw [hstH_held h', hhc]; exact ih.held_ub h'
+                  held_sound := fun h' => by rw [hstH_held h', hheld_eq h']; exact ih.held_sound h'
                   held_nonEvict := fun h' => by
                     rw [hstH_held h', hheld_eq h', hhc]; exact ih.held_nonEvict h' }
           | timer idx =>
@@ -624,6 +631,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                     { inFlight_fec_aligned := by rw [hsame]; exact ih.inFlight_fec_aligned
                       held_aligned := fun h => by rw [hv h]; exact ih.held_aligned h
                       held_ub := fun h => by rw [hv h, hsame]; exact ih.held_ub h
+                      held_sound := fun h => by rw [hv h, hsame]; exact ih.held_sound h
                       held_nonEvict := fun h => by rw [hv h, hsame]; exact ih.held_nonEvict h }
               | some tm =>
                   set st0 : CodedState H R (AlgMsg H R ℝ) := { st with timers := st.timers.eraseIdx idx }
@@ -653,6 +661,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                           tm.time .timer st0 rfl ih.inFlight_fec_aligned m hm
                       held_aligned := fun h' => by rw [hstH_held h']; exact ih.held_aligned h'
                       held_ub := fun h' => by rw [hstH_held h', hhc]; exact ih.held_ub h'
+                      held_sound := fun h' => by rw [hstH_held h', hheld_eq h']; exact ih.held_sound h'
                       held_nonEvict := fun h' => by
                         rw [hstH_held h', hheld_eq h', hhc]; exact ih.held_nonEvict h' }
           | arrival idx =>
@@ -668,6 +677,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                     { inFlight_fec_aligned := by rw [hsame]; exact ih.inFlight_fec_aligned
                       held_aligned := fun h => by rw [hv h]; exact ih.held_aligned h
                       held_ub := fun h => by rw [hv h, hsame]; exact ih.held_ub h
+                      held_sound := fun h => by rw [hv h, hsame]; exact ih.held_sound h
                       held_nonEvict := fun h => by rw [hv h, hsame]; exact ih.held_nonEvict h }
               | some m0 =>
                   set h := m0.destination; set t_ev := m0.arrival
@@ -688,7 +698,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                   have hstH_held : ∀ h',
                       (tightHostStateAt dep lookahead c knobs w la h' (n + 1)).held
                         = if h' = h then
-                            addHeldFrames tp.cacheCap
+                            addHeldFrames cfg.capBlock tp.cacheCap
                               (tightHostStateAt dep lookahead c knobs w la h n).held
                               ((st.brought m0).sort (· ≤ ·))
                           else (tightHostStateAt dep lookahead c knobs w la h' n).held := fun h' => by
@@ -770,11 +780,22 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                         by_cases hEq : h' = h
                         · subst hEq; rw [ite_eq_left rfl] at hiv; exact hadd_h.2.1 iv hiv
                         · rw [ite_eq_right hEq] at hiv; exact ih.held_ub h' iv hiv
+                      held_sound := fun h' q hq => by
+                        rw [hstH_held h'] at hq
+                        rw [hheld_next h']
+                        by_cases hEq : h' = h
+                        · subst hEq; rw [ite_eq_left rfl] at hq ⊢
+                          apply Finset.mem_union.mpr
+                          rcases hadd_h.2.2.1 q hq with hold | hnew
+                          · exact Or.inl (ih.held_sound h q hold)
+                          · exact Or.inr ((Finset.mem_sort (· ≤ ·)).mp hnew)
+                        · rw [ite_eq_right hEq] at hq ⊢
+                          exact ih.held_sound h' q hq
                       held_nonEvict := fun h' q hq hgap => by
                         rw [hhc] at hgap; rw [hheld_next h'] at hq; rw [hstH_held h']
                         by_cases hEq : h' = h
                         · subst hEq; rw [ite_eq_left rfl] at hq ⊢
-                          refine hadd_h.2.2 q ?_ hgap
+                          refine hadd_h.2.2.2 q ?_ hgap
                           rcases Finset.mem_union.mp hq with hold | hnew
                           · exact Or.inl (ih.held_nonEvict h q hold hgap)
                           · exact Or.inr (Finset.mem_sort (· ≤ ·) |>.mpr hnew)
@@ -796,6 +817,68 @@ theorem candPlayableLoop_eq_true_iff (held : List (ℕ × ℕ)) (base d : ℕ) :
         · exact h2 j (Nat.lt_succ_iff.mp hlt)
       · intro h
         exact ⟨h (d + 1) le_rfl, fun j hj => h j (Nat.le_succ_of_le hj)⟩
+
+/-- On every run a positive controller check suffices for the transport's
+strict lookahead test. Neither delivery nor cache retention is assumed. -/
+theorem playable_of_candPlayableK_run (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
+    (hR : 0 < R) (h : H) (n : ℕ) {x : ℝ}
+    (hc : candPlayableK (max 1 (la : ℕ))
+      (tightHostStateAt dep la c knobs (unifiedWorld dep p) la h n).held x = true) :
+    playable la (((unifiedTightSolution dep la c knobs).states (unifiedWorld dep p) la n).held h)
+      (some x) = some x := by
+  have hla : 1 ≤ (la : ℕ) := la.pos
+  rw [max_eq_right hla] at hc
+  unfold candPlayableK at hc
+  split at hc
+  next => contradiction
+  next hn =>
+    have hx : 0 ≤ x := not_lt.mp (fun hlt => hn (decide_eq_true hlt))
+    have hf : AlgScalar.floorNat x = ⌊x⌋₊ := rfl
+    rw [hf] at hc
+    unfold candWindow at hc
+    rw [candPlayableLoop_eq_true_iff] at hc
+    unfold playable
+    simp only
+    apply ite_eq_left
+    refine ⟨hx, fun q hq => ?_⟩
+    rw [abs_lt] at hq
+    have hl : ⌊x⌋₊ < q + (la : ℕ) := by
+      exact_mod_cast (show (⌊x⌋₊ : ℝ) < (q : ℝ) + (la : ℕ) by linarith [Nat.floor_le hx])
+    let lo := ⌊x⌋₊ - ((la : ℕ) - 1)
+    have he : lo + (q - lo) = q := by unfold lo; omega
+    apply (tightHeldInv_run dep la c hk p la hR n).held_sound h q
+    rw [← he]
+    apply hc (q - lo)
+    unfold lo
+    split
+    · have hu : q < ⌊x⌋₊ + (la : ℕ) + 1 := by
+        exact_mod_cast (show (q : ℝ) < (⌊x⌋₊ : ℝ) + (la : ℕ) + 1 by
+          linarith [Nat.lt_floor_add_one x])
+      omega
+    next hnf =>
+      have hle : x ≤ (⌊x⌋₊ : ℝ) := not_lt.mp (fun hlt => hnf (decide_eq_true hlt))
+      have hu : q < ⌊x⌋₊ + (la : ℕ) := by
+        exact_mod_cast (show (q : ℝ) < (⌊x⌋₊ : ℝ) + (la : ℕ) by linarith)
+      omega
+
+/-- Every position proposed by the real-valued controller on a run passes
+the transport's held-frame check. This does not imply that a callback was
+on time or that the controller proposed any playback. -/
+theorem stepAsked_proposed_playable (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
+    (r : Fin R) (n : ℕ) (now : ℝ) (outs : List ℕ) (rep : ℝ) {k : ℕ} {x : ℝ}
+    (hmem : (k, x) ∈ (stepAsked (AlgConfig.ofDeployment dep)
+      (tightParamsOfDeployment dep la c knobs) (dep.host r)
+      (tightHostStateAt dep la c knobs (unifiedWorld dep p) la (dep.host r) n)
+      now r outs rep).plays) :
+    playable la (((unifiedTightSolution dep la c knobs).states (unifiedWorld dep p) la n).held
+      (dep.host r)) (some x) = some x := by
+  obtain ⟨_, _, _, _, _, _, hg⟩ := stepAsked_mem_plays_guard _ _ _ _ _ _ _ _ hmem
+  unfold stepAskedGuard at hg
+  rw [Bool.and_eq_true] at hg
+  exact playable_of_candPlayableK_run dep la c hk p (lt_of_le_of_lt
+    (Nat.zero_le r.val) r.isLt) (dep.host r) n hg.1
 
 /-- **Joint `candPlayableK` + `playable` sufficiency (`candPlayableK_and_playable_of_stHeld`):**
 at any run step `n` and host `h`, if `0 ≤ x` and every frame `q` in `[⌊x⌋₊ - (la - 1), ⌊x⌋₊ + la]`
@@ -819,6 +902,7 @@ theorem candPlayableK_and_playable_of_stHeld (dep : Deployment H R) (lookahead :
   · unfold candPlayableK
     have hnotlt : AlgScalar.lt x (s0 : ℝ) = false := decide_eq_false (not_lt.mpr hx0)
     simp only [hnotlt, Bool.false_eq_true, ↓reduceIte, hmax_eq]
+    unfold candWindow
     rw [candPlayableLoop_eq_true_iff]
     intro j hj
     have hfl_eq : AlgScalar.floorNat x = ⌊x⌋₊ := by
@@ -829,9 +913,10 @@ theorem candPlayableK_and_playable_of_stHeld (dep : Deployment H R) (lookahead :
       have h1 : ((Int.floor x).toNat : ℝ) ≤ x := by rw [hcast]; exact Int.floor_le x
       have h2 : x < ((Int.floor x).toNat : ℝ) + 1 := by rw [hcast]; exact Int.lt_floor_add_one x
       exact ((Nat.floor_eq_iff hx0).mpr ⟨h1, h2⟩).symm
-    rw [hfl_eq]
-    have hq := hwin (⌊x⌋₊ + j) (by omega) (by omega)
-    exact hinv.held_nonEvict h (⌊x⌋₊ + j) hq.1 hq.2
+    rw [hfl_eq] at hj ⊢
+    let q := ⌊x⌋₊ - ((la : ℕ) - 1) + j
+    have hq := hwin q (by unfold q; omega) (by unfold q; split at hj <;> omega)
+    exact hinv.held_nonEvict h q hq.1 hq.2
   · unfold playable; dsimp only
     have hcond : 0 ≤ x ∧ ∀ q : ℕ, |(q : ℝ) - x| < (la : ℕ) →
         q ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).held h := by

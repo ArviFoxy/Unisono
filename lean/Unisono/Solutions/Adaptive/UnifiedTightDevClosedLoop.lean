@@ -1040,7 +1040,7 @@ private theorem tightCapKeptInv_run (dep : Deployment H R) (lookahead : ℕ+) (c
                             have hDs_cfg : m0.destination = cfg.sender := hDs
                             simp only [hDs_cfg, ↓reduceIte] at haudio
                             let stD1 : AlgState H R ℝ :=
-                              { stD0 with held := addHeldFrames tp.cacheCap stD0.held ((st.brought m0).sort (· ≤ ·)) }
+                              { stD0 with held := addHeldFrames cfg.capBlock tp.cacheCap stD0.held ((st.brought m0).sort (· ≤ ·)) }
                             have haudio' : (dst, msg, g, i) ∈ (receiveFeedback cfg tp m0.origin
                                 stD1 ((w.clock cfg.sender).read m0.arrival) fbEp miss stats).2 := haudio
                             obtain ⟨_, e, he_cache, info', he_msg⟩ := receiveFeedback_snd_mem cfg tp m0.origin

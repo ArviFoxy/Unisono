@@ -25,8 +25,8 @@ objective weights `c : Weights`, and all `knobs : TightKnobs ℝ`; zero hardcode
    `outEst` error bound (`unifiedTightSolution_played_outEst_err_det`) for EVERY speaker
    and the exact decoupled `syncedOut - r_s(out k) = (e_dev + e_slope + e_off) / (1 + s)`
    deterministic bound (`unifiedTightSolution_played_syncedOut_err_det`) for EVERY remote
-   speaker, with `|e_off| ≤ tp.syncErrGate + O(κ * syncWin)` where
-   `c.sync * tp.syncErrGate^2 ≤ c.missed * dep.rate / 4`.
+   speaker, with `|e_off| ≤ tp.syncBudget + O(κ * syncWin)` where
+   `c.sync * tp.syncBudget^2 ≤ c.missed * dep.rate`.
 4. **Section 4 (`SwitchedCoxAllBusyBounds`):** connects `backlog_pos_on_Icc_imp_work_ge` and
    `backlog_gt_grid_imp_work_ge` with `switchedCoxRaw_sub_chernoff_le` to prove non-saturating
    exponential half-window `allBusy` probability bounds (`switchedCox_allBusy_Icc_prob_le` and
@@ -108,10 +108,7 @@ theorem syncInfoFor_good (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
       obtain ⟨hfresh, hgate⟩ := hready
       have hage_le : now - e.refTime ≤ tp.fenceAge := of_decide_eq_true hfresh
       have hage_nn : 0 ≤ now - e.refTime := sub_nonneg.mpr hte_le
-      have hrtt_le : e.minRtt ≤ 2 * tp.syncErrGate := by
-        have h : e.minRtt ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * tp.syncErrGate :=
-          of_decide_eq_true hgate
-        norm_num at h; exact h
+      have hrtt_le : e.minRtt ≤ 2 * tp.syncBudget := rtt_le_of_sync_radius hgate
       have hcap_nn : 0 ≤ tp.syncSlopeCap := tightParams_syncSlopeCap_nonneg dep lookahead c hk
       have hcl : |clampSymK tp.syncSlopeCap e.slope| ≤ tp.syncSlopeCap :=
         clampSymK_abs_le hcap_nn e.slope
@@ -1681,11 +1678,11 @@ def tightSyncAgeCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
 
 /-- Deterministic offset-error cap at `info.refTime` on any played remote sample (symbolic in
 `dep`, `lookahead`, all 6 weights `c`, and `knobs`), with
-`c.sync * tp.syncErrGate^2 ≤ c.missed * dep.rate / 4`! -/
+`c.sync * tp.syncBudget^2 ≤ c.missed * dep.rate`! -/
 def tightRemoteOffErrCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
   let tp := tightParamsOfDeployment dep lookahead c knobs
-  tp.syncErrGate
+  tp.syncBudget
     + tightSkewSlope * ((9 / 4) * knobs.syncWin + tp.fenceAge)
     + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)
 
@@ -1981,10 +1978,10 @@ there exist `s, e_dev, e_slope, e_off, rtt : ℝ` such that:
 2. `syncedOut - r_s(out k) = (e_dev + e_slope + e_off) / (1 + s)`,
 3. `|e_dev| ≤ tightOutDevErrCap dep r knobs`,
 4. `|e_slope| ≤ (hostPairClockRate dep p h + tp.syncSlopeCap) * tightSyncAgeCap dep lookahead c r knobs`,
-5. `0 ≤ rtt ≤ 2 * tp.syncErrGate` and
+5. `0 ≤ rtt ≤ 2 * tp.syncBudget` and
    `|e_off| ≤ rtt / 2 + hostPairClockRate dep p h * ((9 / 4) * knobs.syncWin + tp.fenceAge)
      + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)`,
-6. Combined: `|e_slope + e_off| ≤ rtt / 2 + tp.syncErrGate / 4
+6. Combined: `|e_slope + e_off| ≤ rtt / 2 + tp.syncErrGate / 8
      + hostPairClockRate dep p h * ((9 / 4) * knobs.syncWin + tp.fenceAge
        + tightSyncAgeCap dep lookahead c r knobs)`. -/
 theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lookahead : ℕ+)
@@ -2013,7 +2010,7 @@ theorem unifiedTightSolution_played_syncedOut_err_det (dep : Deployment H R) (lo
           ∧ |e_dev| ≤ tightOutDevErrCap dep r knobs
           ∧ |e_slope| ≤ (hostPairClockRate dep p h + tp.syncSlopeCap)
               * tightSyncAgeCap dep lookahead c r knobs
-          ∧ 0 ≤ rtt ∧ rtt ≤ 2 * tp.syncErrGate
+          ∧ 0 ≤ rtt ∧ rtt ≤ 2 * tp.syncBudget
           ∧ |e_off| ≤ |(PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender h - 1 / 2)
                 * PathSample.baseRtt (extractHyper p.1) dep.sender h|
               + max 0 (rtt - Real.exp (-maxClockLogRate)
