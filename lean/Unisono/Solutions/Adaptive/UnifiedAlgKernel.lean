@@ -114,6 +114,8 @@ structure TightKnobs (K : Type) where
   ermWindow : Nat
   /-- Number of intervals on the quadratic latency grid (`latGrid + 1` points on `[0, maxLat]`). -/
   latGrid : Nat
+  /-- Effective observations assigned to the model tail (at least one block). -/
+  priorBlocks : Nat
   /-- Conservative macro-field posterior margin (in standard-normal units) for Empirical-Bayes. -/
   bayesMargin : K
   /-- Empirical-Bayes shrinkage factor toward prior mean (`∈ (0, 1]`). -/
@@ -734,9 +736,26 @@ def mergeStats (latGrid : Nat) (a b : AlgSpeakerStats K) : AlgSpeakerStats K :=
 def sumWindowStats (latGrid : Nat) (xs : List (AlgSpeakerStats K)) : AlgSpeakerStats K :=
   xs.foldl (mergeStats latGrid) (AlgSpeakerStats.empty latGrid)
 
-/-- **Blind Empirical-Bayes posterior-predictive late-delivery tail `pComb(r, j)`:**
-uses ONLY blind observed `(minRtt, meanJitter)` from `st.edges` and `winStats` together with the
-published `UnifiedWorldKernel` prior median formulas (zero leaked environment parameters!). -/
+/-- Before any feedback arrives, allow for a capture block, an output block,
+the hardware lead, resampler lookahead and the configured retransmission margin
+on the observed RTT. This is a starting estimate, not a delivery guarantee. -/
+def startupDelay (dep : EvalDep K) (kn : TightKnobs K) (isLocal : Bool) (rtt : K) : K :=
+  let hardware := sAdd dep.speakerLead (sDiv
+    (AlgScalar.ofNat (dep.capBlock + dep.outBlock + dep.lookahead)) dep.rate)
+  sAdd (sAdd hardware kn.delayPad) (if isLocal then s0 else sMul kn.retxRttMult rtt)
+
+/-- Model contribution to the delay survival estimate. Before feedback, the
+hardware/RTT estimate sets a delay floor while the prior prices longer stalls.
+Afterwards the model contributes k pseudo-observations alongside n observations. -/
+def forecastContribution (prior total : Nat) (startup level model : K) : K :=
+  if total == 0 then
+    sMax (if AlgScalar.lt level startup then s1 else s0) model
+  else
+    let k := max 1 prior
+    sMul (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (total + k))) model
+
+/-- Both sources estimate the same miss event. Use a weighted average so
+the model cannot impose a permanent tail after many successful deliveries. -/
 def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
     List K :=
@@ -769,20 +788,23 @@ def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
       let wnJit := sDiv (sLog (sDiv jitObs jitMed0)) jitSlope
       let wRtt := sMax s0 (sMin s1 kn.bayesRttWeight)
       sMax wnRtt (sAdd (sMul wRtt wnRtt) (sMul (sSub s1 wRtt) wnJit))
-    else wnRtt
+    -- A first RTT prices the startup delay but does not identify jitter or
+    -- outage severity. Center those at the prior until jitter is observable.
+    else s0
   let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
     (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
   let rcPred :=
     { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat }
   let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
-  -- Build cumulative empirical survival + posterior-predictive renewal tail across grid `0..gN`
+  let startup := startupDelay evalDep kn isLocal rttObs
   let (_, probsRev) := (List.range (gN + 1)).foldl (fun (acc : Nat × List K) j =>
     let cumLe := acc.1 + st.counts.getD j 0
-    let pEmp := if st.total == 0 then s0
-      else sDiv (AlgScalar.ofNat (st.total - min st.total cumLe)) (AlgScalar.ofNat st.total)
+    let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
+      (AlgScalar.ofNat (st.total + max 1 kn.priorBlocks))
     let L := gridPoint gN kn.maxLat j
     let pPred := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
-    (cumLe, sAdd pEmp pPred :: acc.2)) (0, [])
+    let forecast := forecastContribution kn.priorBlocks st.total startup L pPred
+    (cumLe, sAdd pEmp forecast :: acc.2)) (0, [])
   probsRev.reverse
 
 /-- **Coupled 6-weight Empirical-Bayes + ERM newsvendor level selector (`chooseBayesErm`):**

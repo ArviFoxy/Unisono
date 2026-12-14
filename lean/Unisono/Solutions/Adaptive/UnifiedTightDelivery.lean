@@ -3506,13 +3506,13 @@ theorem chooseBayesErm_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     rw [← hspk_eq r (gridPoint gN kn.maxLat m₀) (jCand r)]
     exact (hbest_prop r (gridPoint gN kn.maxLat m₀)).2.2 (jCand r) (hjCand r)
 
-/-- Empirical survival tail `pEmp(st, j)` of `speakerCombMissProb` at grid index `j`. -/
-def speakerEmpProbAt (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
-  if st.total = 0 then 0
-  else ((st.total - min st.total (∑ i ∈ Finset.range (j + 1), st.counts.getD i 0) : ℕ) : ℝ)
-    / (st.total : ℝ)
+/-- Observed contribution to the miss probability, diluted by the model's
+effective block count. Missing blocks remain in the numerator at every level. -/
+def speakerEmpProbAt (prior : ℕ) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
+  ((st.total - min st.total (∑ i ∈ Finset.range (j + 1), st.counts.getD i 0) : ℕ) : ℝ)
+    / ((st.total + max 1 prior : ℕ) : ℝ)
 
-/-- Posterior-predictive tail `pPred(r, j)` of `speakerCombMissProb` at grid index `j`. -/
+/-- Weighted model contribution, including the cold start before delivery feedback. -/
 def speakerPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
@@ -3543,40 +3543,40 @@ def speakerPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       let wnJit := sDiv (sLog (sDiv jitObs jitMed0)) jitSlope
       let wRtt := sMax s0 (sMin s1 kn.bayesRttWeight)
       sMax wnRtt (sAdd (sMul wRtt wnRtt) (sMul (sSub s1 wRtt) wnJit))
-    else wnRtt
+    else s0
   let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
     (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
   let rcPred :=
     { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat }
   let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
-  if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred (gridPoint gN kn.maxLat j) eSyncPred
+  let L := gridPoint gN kn.maxLat j
+  let model := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
+  forecastContribution kn.priorBlocks st.total (startupDelay evalDep kn isLocal rttObs) L model
 
-theorem speakerEmpProbAt_antitone (st : AlgSpeakerStats ℝ) {j₁ j₂ : ℕ} (h : j₁ ≤ j₂) :
-    speakerEmpProbAt st j₂ ≤ speakerEmpProbAt st j₁ := by
+theorem speakerEmpProbAt_antitone (prior : ℕ) (st : AlgSpeakerStats ℝ) {j₁ j₂ : ℕ} (h : j₁ ≤ j₂) :
+    speakerEmpProbAt prior st j₂ ≤ speakerEmpProbAt prior st j₁ := by
   unfold speakerEmpProbAt
-  split_ifs with htot
-  · exact le_rfl
-  · refine div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _)
-    have hsum : ∑ i ∈ Finset.range (j₁ + 1), st.counts.getD i 0
-        ≤ ∑ i ∈ Finset.range (j₂ + 1), st.counts.getD i 0 :=
-      Finset.sum_le_sum_of_subset (Finset.range_mono (Nat.succ_le_succ h))
-    exact_mod_cast Nat.sub_le_sub_left (min_le_min_left st.total hsum) st.total
+  refine div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _)
+  have hsum : ∑ i ∈ Finset.range (j₁ + 1), st.counts.getD i 0
+      ≤ ∑ i ∈ Finset.range (j₂ + 1), st.counts.getD i 0 :=
+    Finset.sum_le_sum_of_subset (Finset.range_mono (Nat.succ_le_succ h))
+  exact_mod_cast Nat.sub_le_sub_left (min_le_min_left st.total hsum) st.total
 
 theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     (speakerCombMissProb cfg p edges tgtLat r st).getD j 1
-      = speakerEmpProbAt st j + speakerPredProbAt cfg p edges tgtLat r st j := by
+      = speakerEmpProbAt p.knobs.priorBlocks st j + speakerPredProbAt cfg p edges tgtLat r st j := by
   set gN := max 1 p.knobs.latGrid
   let pPredAt : ℕ → ℝ := speakerPredProbAt cfg p edges tgtLat r st
   have hfold : ∀ m : ℕ,
       let res := (List.range m).foldl (fun (acc : ℕ × List ℝ) k =>
         let cumLe := acc.1 + st.counts.getD k 0
-        let pEmp := if (st.total == 0) = true then (s0 : ℝ)
-          else sDiv (AlgScalar.ofNat (st.total - min st.total cumLe)) (AlgScalar.ofNat st.total)
+        let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
+          (AlgScalar.ofNat (st.total + max 1 p.knobs.priorBlocks))
         (cumLe, sAdd pEmp (pPredAt k) :: acc.2)) (0, [])
       res.1 = ∑ i ∈ Finset.range m, st.counts.getD i 0
-      ∧ res.2.reverse = (List.range m).map fun k => speakerEmpProbAt st k + pPredAt k := by
+      ∧ res.2.reverse = (List.range m).map fun k => speakerEmpProbAt p.knobs.priorBlocks st k + pPredAt k := by
     intro m
     induction m with
     | zero => simp
@@ -3588,18 +3588,16 @@ theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams
         rw [ih1, Finset.sum_range_succ, List.reverse_cons, ih2, List.map_append, List.map_singleton]
         refine ⟨rfl, ?_⟩
         congr 2
-        have hemp_eq : (if (st.total == 0) = true then (s0 : ℝ)
-            else sDiv (AlgScalar.ofNat (st.total - min st.total
+        have hemp_eq : (sDiv (AlgScalar.ofNat (st.total - min st.total
                 (∑ i ∈ Finset.range m, st.counts.getD i 0 + st.counts.getD m 0)))
-              (AlgScalar.ofNat st.total)) = speakerEmpProbAt st m := by
+              (AlgScalar.ofNat (st.total + max 1 p.knobs.priorBlocks)) : ℝ)
+              = speakerEmpProbAt p.knobs.priorBlocks st m := by
           unfold speakerEmpProbAt
           rw [Finset.sum_range_succ]
-          by_cases h0 : st.total = 0
-          · simp only [h0, beq_self_eq_true, ↓reduceIte]; rfl
-          · simp only [h0, beq_iff_eq, ↓reduceIte]; rfl
+          rfl
         rw [hemp_eq]; rfl
   have hlist : speakerCombMissProb cfg p edges tgtLat r st
-      = (List.range (gN + 1)).map fun k => speakerEmpProbAt st k + pPredAt k := by
+      = (List.range (gN + 1)).map fun k => speakerEmpProbAt p.knobs.priorBlocks st k + pPredAt k := by
     have hspec := (hfold (gN + 1)).2
     have hmatch : ∀ a b : ℕ × List ℝ, a = b →
         (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
@@ -3608,10 +3606,7 @@ theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams
     refine (hmatch _ _ (congrArg (fun f => (List.range (gN + 1)).foldl f (0, [])) ?_)).trans hspec
     funext acc j
     dsimp only [pPredAt, speakerPredProbAt]
-    by_cases hloc : cfg.host r = cfg.sender
-    · simp only [decide_eq_true_eq, hloc, ↓reduceIte]
-    · simp only [decide_eq_true_eq, hloc, ↓reduceIte]
-      cases lookupEdge edges (cfg.host r) <;> rfl
+    cases lookupEdge edges (cfg.host r) <;> rfl
   rw [hlist, List.getD_eq_getElem?_getD, List.getElem?_map,
     List.getElem?_range (Nat.lt_succ_of_le hj)]
   rfl
@@ -3739,15 +3734,113 @@ private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn :
     exact le_min zero_le_one (add_nonneg (add_nonneg (add_nonneg h1 h2) (add_nonneg h3 h4))
       (add_nonneg (add_nonneg h5 h6) (add_nonneg (add_nonneg h7 h8) hpLoss)))
 
+private theorem coldMiss_nonneg (L d : ℝ) :
+    0 ≤ (if AlgScalar.lt L d then (s1 : ℝ) else s0) := by
+  split
+  · exact zero_le_one
+  · exact le_rfl
+
+private theorem coldMiss_antitone (d : ℝ) {x y : ℝ} (h : x ≤ y) :
+    (if AlgScalar.lt y d then (s1 : ℝ) else s0) ≤
+      (if AlgScalar.lt x d then s1 else s0) := by
+  change (if decide (y < d) then (1 : ℝ) else 0) ≤ (if decide (x < d) then 1 else 0)
+  simp only [decide_eq_true_eq]
+  split
+  next hlt => rw [ite_eq_left (lt_of_le_of_lt h hlt)]
+  next => split <;> first | exact zero_le_one | exact le_rfl
+
 theorem speakerPredProbAt_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) :
     0 ≤ speakerPredProbAt cfg p edges tgtLat r st j := by
   unfold speakerPredProbAt; dsimp only
+  unfold forecastContribution
+  split
+  · exact le_max_of_le_left (coldMiss_nonneg _ _)
+  refine mul_nonneg (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)) ?_
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
     exact lateDeliveryProb_nonneg_median _ _ _ tgtLat _ _
+
+private theorem modelTail_le_one (dep : EvalDep ℝ) (kn : EvalKnobs ℝ) (rc : RegimeCell ℝ)
+    (L e : ℝ) : lateDeliveryProb dep kn rc L e ≤ 1 := by
+  unfold lateDeliveryProb
+  dsimp only
+  split
+  · exact le_rfl
+  · exact min_le_left _ _
+
+private theorem forecastContribution_le (k n : ℕ) (d L model : ℝ) (hm : model ≤ 1) :
+    forecastContribution k n d L model ≤ ((max 1 k : ℕ) : ℝ) / ((n + max 1 k : ℕ) : ℝ) := by
+  unfold forecastContribution
+  split
+  next he =>
+    have hz : n = 0 := by simpa using he
+    have hk : 0 < ((max 1 k : ℕ) : ℝ) :=
+      Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
+    rw [hz, Nat.zero_add, div_self hk.ne']
+    refine max_le ?_ hm
+    split
+    · exact le_rfl
+    · exact zero_le_one
+  exact mul_le_of_le_one_right (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)) hm
+
+theorem speakerPredProbAt_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
+    (st : AlgSpeakerStats ℝ) (j : ℕ) :
+    speakerPredProbAt cfg p edges tgtLat r st j ≤
+      ((max 1 p.knobs.priorBlocks : ℕ) : ℝ) / ((st.total + max 1 p.knobs.priorBlocks : ℕ) : ℝ) := by
+  unfold speakerPredProbAt
+  dsimp only
+  refine forecastContribution_le _ _ _ _ _ ?_
+  by_cases hloc : cfg.host r = cfg.sender
+  · simp only [decide_eq_true hloc, ↓reduceIte]; exact zero_le_one
+  · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
+    exact modelTail_le_one _ _ _ _ _
+
+theorem missMixture_bounds (b n k : ℕ) (hb : b ≤ n) (hk : 0 < k)
+    (v : ℝ) (hv : 0 ≤ v) (hu : v ≤ (k : ℝ) / ((n+k : ℕ) : ℝ)) :
+    let est := (b : ℝ) / ((n+k : ℕ) : ℝ) + v
+    0 ≤ est ∧ est ≤ 1 ∧ |est - (b : ℝ) / n| ≤ (k : ℝ) / ((n+k : ℕ) : ℝ) := by
+  have hd : 0 < ((n+k : ℕ) : ℝ) := Nat.cast_pos.mpr (by omega)
+  refine ⟨add_nonneg (by positivity) hv, (add_le_add le_rfl hu).trans ?_, ?_⟩
+  · rw [← add_div]
+    apply (div_le_one hd).mpr
+    exact_mod_cast Nat.add_le_add_right hb k
+  · by_cases hn : n = 0
+    · have hz : b = 0 := by omega
+      simp only [hz, Nat.cast_zero, zero_div, zero_add, sub_zero, abs_of_nonneg hv]
+      exact hu
+    have hn' : 0 < (n : ℝ) := Nat.cast_pos.mpr (Nat.pos_of_ne_zero hn)
+    have hr : (b : ℝ) / n ≤ 1 := (div_le_one hn').mpr (Nat.cast_le.mpr hb)
+    have hid : (b : ℝ) / n - (b : ℝ) / ((n+k : ℕ) : ℝ) =
+        (b : ℝ) / n * ((k : ℝ) / ((n+k : ℕ) : ℝ)) := by
+      field_simp
+      push_cast
+      ring
+    have hhi := mul_le_of_le_one_left (div_nonneg (Nat.cast_nonneg k) hd.le) hr
+    have hlo : 0 ≤ (b : ℝ) / n * ((k : ℝ) / ((n+k : ℕ) : ℝ)) := by positivity
+    rw [abs_le]
+    constructor <;> linarith only [hid, hhi, hlo, hv, hu]
+
+/-- At every grid point the blind selector uses a probability in [0,1].
+Its absolute deviation from the raw observed miss fraction (zero at an
+empty window) is at most k/(n+k), including on arbitrary network traces.
+This controls the forecast's influence, not the sampling error of the window. -/
+theorem speakerCombMissProb_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
+    (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
+    let k := max 1 p.knobs.priorBlocks
+    let b := st.total - min st.total (∑ i ∈ Finset.range (j+1), st.counts.getD i 0)
+    let v := (speakerCombMissProb cfg p edges tgtLat r st).getD j 1
+    0 ≤ v ∧ v ≤ 1 ∧ |v - (b : ℝ) / st.total| ≤ (k : ℝ) / ((st.total + k : ℕ) : ℝ) := by
+  dsimp only
+  rw [speakerCombMissProb_getD_eq cfg p edges tgtLat r st hj]
+  exact missMixture_bounds _ _ _ (Nat.sub_le _ _)
+    (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _)) _
+    (speakerPredProbAt_nonneg cfg p edges tgtLat r st j)
+    (speakerPredProbAt_le cfg p edges tgtLat r st j)
 
 private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (z tgtLat L₁ L₂ eSync : ℝ) (hL : L₁ ≤ L₂) :
@@ -3905,16 +3998,20 @@ private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn
     exact add_le_add (add_le_add (add_le_add hpHS hpHR) (add_le_add hpLP hpOut))
       (add_le_add (add_le_add hpMed hpCh) (add_le_add (add_le_add hpHol hpSG) hpLoss))
 
+private theorem forecastContribution_mono (k n : ℕ) (d : ℝ) {x y a b : ℝ}
+    (hxy : x ≤ y) (hba : b ≤ a) :
+    forecastContribution k n d y b ≤ forecastContribution k n d x a := by
+  unfold forecastContribution
+  split
+  · exact max_le_max (coldMiss_antitone d hxy) hba
+  · exact mul_le_mul_of_nonneg_left hba (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
+
 theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (hmax : 0 < p.knobs.maxLat) {j₁ j₂ : ℕ} (h : j₁ ≤ j₂) :
     speakerPredProbAt cfg p edges tgtLat r st j₂ ≤ speakerPredProbAt cfg p edges tgtLat r st j₁ := by
-  unfold speakerPredProbAt
-  dsimp only
-  by_cases hloc : cfg.host r = cfg.sender
-  · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
-  · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    refine lateDeliveryProb_antitone_median _ _ _ tgtLat _ _ _ ?_
+  have hlevel : gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j₁ ≤
+      gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j₂ := by
     unfold gridPoint
     have hgN_pos : (0 : ℝ) < ((max 1 (max 1 p.knobs.latGrid) : ℕ) : ℝ) :=
       Nat.cast_pos.mpr (Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left 1 _))
@@ -3926,6 +4023,14 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     change p.knobs.maxLat * (((j₁ : ℝ) / _) * ((j₁ : ℝ) / _))
       ≤ p.knobs.maxLat * (((j₂ : ℝ) / _) * ((j₂ : ℝ) / _))
     exact mul_le_mul_of_nonneg_left (mul_le_mul hfab hfab hfa (hfa.trans hfab)) hmax.le
+
+  unfold speakerPredProbAt
+  dsimp only
+  refine forecastContribution_mono _ _ _ hlevel ?_
+  by_cases hloc : cfg.host r = cfg.sender
+  · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
+  · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
+    exact lateDeliveryProb_antitone_median _ _ _ tgtLat _ _ _ hlevel
 
 /-- **Deterministic hysteresis score bound (`chooseLevelsHyst_score_le`):**
 `chooseLevelsHyst` exceeds `chooseBayesErm` by at most the slew-vs-jump threshold plus
@@ -4029,7 +4134,7 @@ theorem chooseLevelsHyst_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
       have hpcomb : (probTab r).getD (max (jRaw r) jFloor) 1 ≤ (probTab r).getD (jRaw r) 1 := by
         rw [speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjCh r).2,
           speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
-        exact add_le_add (speakerEmpProbAt_antitone (winStats r) (le_max_left _ _))
+        exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (le_max_left _ _))
           (speakerPredProbAt_antitone cfg p edges tgtLat r (winStats r) hmax (le_max_left _ _))
       have hmp_le := mul_le_mul_of_nonneg_left hpcomb hmp
       have hLr_b := hgp_bounds (jRaw r) (hjRaw r).2
@@ -4228,12 +4333,12 @@ theorem chooseLevelsHyst_pPred_le_of_lt (cfg : AlgConfig H R ℝ) (p : DerivedPa
           ≤ w.sync * (Lraw r - gridPoint gN kn.maxLat mStar) ^ 2 := hgpC ▸ hsync_ge
       rw [hjC, speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2,
         speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) hj₀]
-      have hemp_ge := speakerEmpProbAt_antitone (winStats r) hlt.le
+      have hemp_ge := speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) hlt.le
       have hLraw_nn : 0 ≤ Lraw r := by rw [hLraw_eq]; exact hgp_nn (jRaw r)
       have hwl_nn : 0 ≤ w.latency * Lraw r := mul_nonneg hwl hLraw_nn
       have hwt_nn : 0 ≤ w.tracking * (Lraw r - tgtLat) ^ 2 := mul_nonneg hwt (sq_nonneg _)
-      have hmp_ge : missPen * speakerEmpProbAt (winStats r) j₀
-          ≤ missPen * speakerEmpProbAt (winStats r) (jRaw r) :=
+      have hmp_ge : missPen * speakerEmpProbAt p.knobs.priorBlocks (winStats r) j₀
+          ≤ missPen * speakerEmpProbAt p.knobs.priorBlocks (winStats r) (jRaw r) :=
         mul_le_mul_of_nonneg_left hemp_ge hmp
       have hch_pred : (if jCh r < j₀ then
             missPen * speakerPredProbAt cfg p edges tgtLat r (winStats r) (jCh r) else 0)

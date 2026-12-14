@@ -1060,7 +1060,7 @@ theorem playSampleStep_inBall_of_good {u gain R_ball δ_max R_B target : ℝ} {f
       · exact playSampleStep_resume_ball hu0.le hu_half (by omega) hRB_ge hxB htgt
           (fun j hj1 hj2 => (hfstep j hj1 hj2).trans hδu) hguard
 
-/-- **3-line deterministic ratio bound for `speakerEmpProbAt` (`empProb_le_linear_split`):**
+/-- **Deterministic ratio bound for the raw observed miss fraction (`empProb_le_linear_split`):**
 for ANY `0 < α < 1`, ANY reference block count `N_comp > 0`, and ANY counts `B ≤ N` with
 `N_comp - N ≤ U` (where `B` is bad blocks and `U` is unrecorded blocks among `N_comp`):
 `(if N = 0 then 0 else B / N) ≤ (1 / α) * (B / N_comp) + (1 / (1 - α)) * (U / N_comp)`. -/
@@ -1179,7 +1179,7 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
       dsimp only [probTab]
       rw [speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
         speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
-      exact add_le_add (speakerEmpProbAt_antitone (winStats r) (hjMax_ge r))
+      exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (hjMax_ge r))
         (hpred_anti r (jRaw r) jMax (hjMax_ge r) hjMax_le)
     have hmp_le : missPen * (probTab r).getD jMax 1 ≤ missPen * (probTab r).getD (jRaw r) 1 :=
       mul_le_mul_of_nonneg_left hprob_le hmp
