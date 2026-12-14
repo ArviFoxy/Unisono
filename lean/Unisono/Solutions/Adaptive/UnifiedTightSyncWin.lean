@@ -54,7 +54,7 @@ section SinglePongBaseRttAndWindowCov
 variable [DecidableEq H]
 
 /-- Tight single-pong `baseRtt` ceiling implied by `minRtt ≤ 2 * tp.syncBudget`
-(`≈ 31.5 ms` at HiFi weights — 100% parametric in `dep`, `lookahead`, `c`, `knobs`). -/
+for arbitrary weights and controller parameters. -/
 def syncBaseRttGate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
   let tp := tightParamsOfDeployment dep lookahead c knobs
@@ -81,7 +81,7 @@ theorem syncBaseRttGate_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
     · exact hk.maxLat_pos
   have h1 : 0 < (tightParamsOfDeployment dep lookahead c knobs).syncBudget :=
     lt_min hk.maxLat_pos (mul_pos (by
-      change (0 : ℝ) < ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)
+      change (0 : ℝ) < ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)
       norm_num) hg)
   have h2 : 0 ≤ Real.exp (2 * maxClockLogRate) - 1 :=
     sub_nonneg.mpr (Real.one_le_exp (by unfold maxClockLogRate; norm_num))

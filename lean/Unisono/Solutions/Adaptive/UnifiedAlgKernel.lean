@@ -394,13 +394,13 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain, syncErrGate
     fenceAge, pongRttCap, syncSlopeCap }
 
-/-- Radius allocated to synchronization, in seconds. The normalized pair cost is a
-variance, bounded by the mean squared offset around a common reference. For
-positive weights compare (sync + tracking) * radius² with missed * rate.
-The budget covers the offset component only. It is not a posterior estimate
-or a bound on the total cost of playback. -/
+/-- Admission threshold in half-RTT units. The logistic split is 1/4-Lipschitz
+with sub-unit logit spread. Its static RMS offset at a fixed base RTT is at most
+one quarter of that RTT. Compare this proxy with the cost of losing one stream,
+using the observed minimum RTT plus twice the extrapolated movement as the RTT
+proxy. This neither conditions on measured RTT nor bounds dynamic delay error. -/
 def DerivedParams.syncBudget (p : DerivedParams K) : K :=
-  sMin p.knobs.maxLat (sMul (sQ 2 1) p.syncErrGate)
+  sMin p.knobs.maxLat (sMul (sQ 4 1) p.syncErrGate)
 
 /-- The six lane budgets sum identically to `(cfg.messages, cfg.frames)`. -/
 theorem deriveParams_lanes (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)

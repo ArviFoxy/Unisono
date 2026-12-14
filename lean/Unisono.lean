@@ -300,6 +300,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightDevBiasSharp
 public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
 public import Unisono.Solutions.Adaptive.UnifiedTightOutDevL2
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncStop
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncCox

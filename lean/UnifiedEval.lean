@@ -438,10 +438,12 @@ structure SpeakerScore where
   skipped : Nat := 0
   breaks : Nat := 0
   pendingRough : Bool := false
+  coveredSeconds : Float := 0
   deriving Inhabited
 
 def scoreSpeaker (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerScore := Id.run do
   let mut first := FloatArray.empty
+  let mut coveredSeconds := 0.0
   let mut rough := 0.0
   let mut muted := 0
   let mut skipped := 0
@@ -480,8 +482,12 @@ def scoreSpeaker (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerSc
     let n0 := natFloor (Float.ceil y)
     for n in [n0:natFloor z + 1] do
       while first.size ≤ n do first := first.push (0/0)
-      if first[n]!.isNaN then first := first.set! n (interpolate y z t u n)
-  return ⟨first,rough,muted,skipped,breaks,charged⟩
+      if first[n]!.isNaN then
+        first := first.set! n (interpolate y z t u n)
+        -- Charge the same capture interval once as in World.accruedFrames.
+        let start := cap.time n
+        if w.inside start then coveredSeconds := coveredSeconds + (cap.time (n+1) - start)
+  return ⟨first,rough,muted,skipped,breaks,charged,coveredSeconds⟩
 
 structure Measured where
   costs : CostVec Float
@@ -786,6 +792,9 @@ structure Trial where
   late : Float
   unavailable : Float
   stale : Float
+  forcedMute : Float
+  inGateStale : Float
+  staticSq : Float
   riskBlocked : Float
   policy : Float
   duringRise : Float
@@ -918,6 +927,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut scores := #[]
   let mut late := 0
   let mut unavailable := 0
+  let ceiling := baseRttCeiling params.syncBudget params.knobs.maxReplyLag
+  let mut forced := 0
+  let mut residual := 0
+  let mut staticSq := 0.0
   let mut stale := 0
   let mut policy := 0
   let mut duringRise := 0
@@ -936,6 +949,17 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       throw "Mute totals disagree with the scored playback"
     late := late + missedDeadline
     unavailable := unavailable + p.unavailable
+    -- Evaluator only. Both directions already include their complementary
+    -- fractions of the propagation floor. No latent values enter stepHost.
+    if let some f := world.links[cfg.sender][cfg.host r] then
+      let some b := world.links[cfg.host r][cfg.sender] | throw "Missing reverse link"
+      if ceiling < f.base + b.base then
+        for y in ys do
+          if y ≥ 0 then throw "Playback above the physical RTT ceiling"
+        forced := forced + score.muted
+      else
+        residual := residual + p.stale
+        staticSq := staticSq + square ((f.base - b.base)/2) * score.coveredSeconds / (w.stop - w.warm)
     stale := stale + p.stale
     policy := policy + p.policy
     duringRise := duringRise + p.duringRise
@@ -944,7 +968,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let rate (n : Nat) := n.toFloat / ((w.stop-w.warm)*R.toFloat)
   let audit ← if windows then auditWindows cfg params w world.cap.line first snapshots else pure {}
   return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
-    rate late,rate unavailable,rate stale,rate riskBlocked,rate policy,rate duringRise,decisions,audit⟩
+    rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,
+    rate riskBlocked,rate policy,rate duringRise,decisions,audit⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -974,8 +999,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let a := scoreSpeaker line line (floats [0,1,-1,5,6.5,8,9.5,11]) w
   check (a.breaks == 1 && a.muted == 1 && a.skipped == 2) "gap and skip accounting"
   check (close a.rough (0.25/3)) "roughness across silence"
+  check (close a.coveredSeconds 3) "covered duration excludes muted and skipped source frames"
   check (a.first[3]!.isNaN && close a.first[6]! (3+1/1.5)) "no cover across gaps"
   let b := scoreSpeaker line line (floats [0.5,1.5,0.5,1.5]) w
+  check (close b.coveredSeconds 1) "repeated cover counts once"
   check (close b.first[1]! 0.5 && b.skipped == 2) "first interpolated cover and repeated frames"
   let c := scoreSpeaker line line (floats [0,1,-1,-1,4,5]) ⟨2,4,2⟩
   check (c.breaks == 0 && c.muted == 2 && c.skipped == 0) "charge break at previous output"
@@ -1024,9 +1051,21 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
       edges := [(1,⟨0,slope,0,rtt⟩)] }
     (syncInfoFor p st 1 age).ready
-  check (close p.syncBudget 1 && accepts 2 0 0 && !accepts 2.1 0 0 &&
-    !accepts 2 p.syncSlopeCap 1 && !accepts 2 (-p.syncSlopeCap) 1 &&
+  check (close p.syncBudget 2 && accepts 4 0 0 && !accepts 4.1 0 0 &&
+    !accepts 4 p.syncSlopeCap 1 && !accepts 4 (-p.syncSlopeCap) 1 &&
     !accepts 0 0 (p.fenceAge+1)) "uncertainty budget, extrapolation and freshness"
+  let scaled := deriveParams cfg 2 { costs with tracking := 3 * cfg.rate } kn
+  check (close scaled.syncBudget 1 && close scaled.syncErrGate 0.25)
+    "tracking adds to sync weight before the square root"
+  let bMax := baseRttCeiling scaled.syncBudget kn.maxReplyLag
+  let k : Float := maxClockLogRateK
+  let floor := Float.exp (-k) * bMax - (Float.exp (2*k)-1)*kn.maxReplyLag
+  check (close floor (2*scaled.syncBudget)) "RTT ceiling inverts the clock-corrected floor"
+  let pi := Float.acos (-1)
+  check (close (forcedMuteProbUpper pi 0) 1 && close (staticOffsetSqUpper pi 0) 0 &&
+    forcedMuteProbUpper pi bMax < forcedMuteProbUpper pi (bMax/2) &&
+    staticOffsetSqUpper pi bMax > staticOffsetSqUpper pi (bMax/2))
+    "RTT tail and truncated offset move in opposite directions"
   let empty := AlgSpeakerStats.empty kn.latGrid
   let edge : AlgEdgeEst Float := ⟨0,0,0,0.02⟩
   let risks (stats : AlgSpeakerStats Float) :=
@@ -1127,6 +1166,13 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     (o : Options) (label : String) (weights : EvalWeights Float) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
   let params := deriveParams cfg la weights tkn
+  let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
+  let pi := Float.acos (-1)
+  let forced := cfg.rate * Float.exp maxClockLogRateK * forcedMuteProbUpper pi b
+  let staticSq := staticOffsetSqUpper pi b
+  IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*b)} ms, per remote upper terms " ++
+    s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
+    s!"weighted miss {fmtF (weights.missed*forced) 5} static {fmtF ((weights.sync+weights.tracking)*staticSq) 5}")
   let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
   let mut trials := []
   for (i,task) in tasks.zipIdx.map Prod.swap do
@@ -1154,6 +1200,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println s!"  muted /s {mean (·.result.muted)} extra misses /s {mean (·.result.skipped)}"
   IO.println s!"  late /s {mean (·.late)} unauthorized /s {mean (·.unavailable)}"
   IO.println s!"  no sync /s {mean (·.stale)} other policy /s {mean (·.policy)}"
+  IO.println (s!"  forced mute /s {mean (·.forcedMute)} in-gate no sync /s {mean (·.inGateStale)} " ++
+    s!"played static ms² {mean (fun t => 1e6*t.staticSq)}")
   IO.println s!"  of other policy /s, during an upward delay transition {mean (·.duringRise)}"
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.riskBlocked)} " ++
     s!"(radius {fmtF (1000*params.syncBudget)} ms)")

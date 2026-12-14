@@ -97,6 +97,47 @@ def CostVec.zero : CostVec K := ⟨s0, s0, s0, s0, s0, s0⟩
 def silenceCost (dep : EvalDep K) (w : EvalWeights K) : K :=
   sMul w.missed (sMul dep.rate (sExp (sNeg maxClockLogRateK)))
 
+/-- Propagation RTT ceiling for a ready remote estimate. The second term
+accounts for the two clocks measuring a reply lag at different rates. -/
+def baseRttCeiling (budget replyLag : K) : K :=
+  sMul (sExp maxClockLogRateK) (sAdd (sMul (sQ 2 1) budget)
+    (sMul (sSub (sExp (sMul (sQ 2 1) maxClockLogRateK)) s1) replyLag))
+
+/-- Positive-argument Komatsu expression with denominator parameter c. -/
+def gaussianRatio (pi c x : K) : K :=
+  let sq := sMul x x
+  sDiv (sMul (AlgScalar.sqrt (sDiv (sQ 2 1) pi)) (sExp (sNeg (sDiv sq (sQ 2 1)))))
+    (sAdd x (AlgScalar.sqrt (sAdd sq c)))
+
+def normalTailUpper (pi x : K) : K :=
+  if AlgScalar.le s0 x then gaussianRatio pi (sQ 2 1) x
+  else sSub s1 (gaussianRatio pi (sQ 4 1) (sNeg x))
+
+def normalCdfUpper (pi x : K) : K :=
+  if AlgScalar.le s0 x then sSub s1 (gaussianRatio pi (sQ 4 1) x)
+  else normalTailUpper pi (sNeg x)
+
+/-- Single-host log RTT variance from the world kernel's Gaussian coefficients. -/
+def rttLogVariance : K := sQ 23226 10000
+
+def rttZ (b : K) : K :=
+  sDiv (sLog (sMul (sQ 1000 1) b)) (AlgScalar.sqrt rttLogVariance)
+
+/-- Full-prior mass of structurally muted paths, bounded per remote. -/
+def forcedMuteProbUpper (pi b : K) : K :=
+  if AlgScalar.le (sMul (sQ 1000 1) b) s1 then s1
+  else sMin s1 (sMul (sQ 2 1) (normalTailUpper pi (rttZ b)))
+
+/-- Truncated second moment of the static offset in seconds squared. The
+factor (0.9/4)² uses the prior's global spread limit only in the analysis. -/
+def staticOffsetSqUpper (pi b : K) : K :=
+  if AlgScalar.le b s0 then s0
+  else
+    let tilt := sMul (sQ 2 1) (AlgScalar.sqrt rttLogVariance)
+    let moment := sMul (sQ 2 1000000) (sExp (sMul (sQ 2 1) rttLogVariance))
+    sMul (sQ 81 1600) (sMin (sMul b b)
+      (sMul moment (normalCdfUpper pi (sSub (rttZ b) tilt))))
+
 /-- Single-regime Cramér-Lundberg M/H₂/1 backlog tail bound:
 for a 2-phase hyperexponential queue with load `ρ ∈ [0, 1)` and phase means `m₁, m₂ > 0`,
 `P(Q > h) ≤ ρ * exp (-(1 - ρ) * max 0 h / max m₁ m₂)`. -/

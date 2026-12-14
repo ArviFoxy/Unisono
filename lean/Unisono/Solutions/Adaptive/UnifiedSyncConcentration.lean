@@ -1959,25 +1959,26 @@ def GoodEdgeEst (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnob
             + (3 / 2) * slopeCap * knobs.syncWin
 
 omit [DecidableEq H] in
-/-- The sender's uncertainty budget spends at most one missed-sample stream
-on the offset component. The actuator's smaller limit is unchanged. -/
-theorem tightParams_syncBudget_sq_mul_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+/-- The RMS proxy (one quarter of the admitted RTT) costs at most one
+missed stream. The deterministic half-RTT radius can be twice this large.
+The full-prior static-offset integral is bounded separately. -/
+theorem tightParams_syncBudget_rms_sq_mul_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (hpos : 0 < (c.sync : ℝ) + (c.tracking : ℝ)) (hcm : 0 < c.missed) :
     ((c.sync : ℝ) + (c.tracking : ℝ)) *
-      (tightParamsOfDeployment dep lookahead c knobs).syncBudget ^ 2 ≤ (c.missed : ℝ) * dep.rate := by
+      ((tightParamsOfDeployment dep lookahead c knobs).syncBudget / 2) ^ 2 ≤ (c.missed : ℝ) * dep.rate := by
   let tp := tightParamsOfDeployment dep lookahead c knobs
   have hg : 0 ≤ tp.syncErrGate := tightParams_syncErrGate_nonneg dep lookahead c hk
-  have hb : tp.syncBudget = min knobs.maxLat (2 * tp.syncErrGate) := by
-    change min knobs.maxLat (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * tp.syncErrGate) = _
+  have hb : tp.syncBudget = min knobs.maxLat (4 * tp.syncErrGate) := by
+    change min knobs.maxLat (((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * tp.syncErrGate) = _
     norm_num
-  have hs : tp.syncBudget ^ 2 ≤ (2 * tp.syncErrGate) ^ 2 := by
+  have hs : tp.syncBudget ^ 2 ≤ (4 * tp.syncErrGate) ^ 2 := by
     rw [hb]
     exact pow_le_pow_left₀ (le_min hk.maxLat_pos.le (by positivity)) (min_le_right _ _) 2
-  refine (mul_le_mul_of_nonneg_left hs hpos.le).trans ?_
+  have hs' := mul_le_mul_of_nonneg_left hs hpos.le
   have h := tightParams_syncErrGate_sq_mul_le dep lookahead c hk hpos hcm
-  dsimp only [tp]
-  linarith only [h]
+  dsimp only [tp] at hs'
+  linarith only [h, hs']
 
 /-- The sender compares the observed half RTT plus extrapolation movement
 with its error budget. Dropping the latter gives a necessary RTT condition. -/
