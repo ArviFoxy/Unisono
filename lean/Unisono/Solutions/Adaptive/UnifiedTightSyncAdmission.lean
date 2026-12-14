@@ -9,6 +9,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
 public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
+public import Unisono.Solutions.Adaptive.UnifiedTightResume
 
 /-!
 # Propagation delay and the synchronization decision
@@ -199,5 +200,71 @@ theorem longRun_playedStaticSq_le (dep : Deployment H R) (la : ℕ+) (c : Weight
   split
   · exact mul_le_mul_of_nonneg_right (hpt p n) zero_le
   · exact le_rfl
+
+/-- Missed-sample cap remaining after charging the propagation tail.
+The indicator only partitions the integrand. The law stays unchanged. -/
+def inGateMissCap (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℝ≥0∞ :=
+  if tightInGate dep la c kn r p.1 then
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la r
+    (if f k = none then (1 : ℝ≥0∞) else 0) + extraCapAt dep w r f k
+  else 0
+
+private theorem forcedMiss_measurable (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (T : Time) :
+    Measurable fun p : UnifiedSpace H R =>
+      (unifiedWorld dep p).accruedOutputs (forcedMiss dep la c kn p) T := by
+  let P := fun (p : UnifiedSpace H R) (r : Fin R) (_ : ℕ) =>
+    ¬ tightInGate dep la c kn r p.1
+  have he : forcedMiss dep la c kn = fun p r k => if P p r k then 1 else 0 := by
+    funext p r k
+    rw [congrFun (forcedMiss_eq dep la c kn r k) p]
+    by_cases hg : tightInGate dep la c kn r p.1 <;> simp [P, hg]
+  rw [he]
+  exact Unisono.Solutions.Adaptive.Unified.measurable_accruedOutputs_indicator dep P
+    (fun r _ => measurable_fst (measurableSet_tightInGate dep la c kn r).compl) T
+
+private theorem accrued_missed_le_forced_add (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (T : Time) :
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la
+    w.accruedOutputs (fun r k => missedAt (f r) k) T ≤
+      w.accruedOutputs (forcedMiss dep la c kn p) T +
+      w.accruedOutputs (inGateMissCap dep la c kn p) T := by
+  intro w f
+  unfold World.accruedOutputs
+  rw [← mul_add, ← Finset.sum_add_distrib]
+  refine mul_le_mul_right (Finset.sum_le_sum fun r _ => ?_) _
+  rw [← tsum_add]
+  refine tsum_le_tsum fun k => ?_
+  by_cases ht : (w.speaker r).out k < T
+  · simp only [ht, ↓reduceIte, forcedMiss, inGateMissCap]
+    by_cases hg : tightInGate dep la c kn r p.1
+    · simp only [hg, ↓reduceIte, zero_add]
+      have h := unifiedTightSolution_missedAt_le_resume dep la c hk p r k
+      dsimp only at h
+      exact_mod_cast h
+    · simp only [hg, ↓reduceIte, add_zero]
+      exact le_rfl
+  · simp [ht]
+
+/-- The forced-mute term is a parameter-only charge. All remaining silence
+and whole-frame resume losses are integrated over the original full prior.
+No drift or resume cost is charged to a permanently silent speaker. -/
+theorem unifiedTightSolution_longRun_missed_le_forced_add (dep : Deployment H R)
+    (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
+      ENNReal.ofReal (forcedMuteProbUpper Real.pi (syncBaseRttGate dep la c kn)) *
+        ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) +
+      longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+        (unifiedWorld dep p).accruedOutputs (inGateMissCap dep la c kn p) T ∂unifiedMeasure) := by
+  refine le_trans ?_ ((Unisono.Solutions.Adaptive.Unified.longRun_add_le _ _).trans
+    (add_le_add (longRun_forcedMiss_le dep la c hk) le_rfl))
+  unfold tightOutputRate longRun
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_add_left (forcedMiss_measurable dep la c kn T)]
+  exact lintegral_mono fun p => accrued_missed_le_forced_add dep la c hk p T
 
 end Unisono.Solutions.Tight

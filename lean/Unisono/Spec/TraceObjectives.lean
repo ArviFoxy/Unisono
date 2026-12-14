@@ -36,6 +36,28 @@ variable {K : Type} [WorldScalar K]
   let a := capture n
   sAdd a (sMul (sSub x (AlgScalar.ofNat n)) (sSub (capture (n+1)) a))
 
+/-- Worst relative rate error between the output and source oscillators.
+The resume calculation uses this only on intervals containing silence. -/
+def clockExcess : K :=
+  sSub (sExp (sMul (sQ 2 1) maxClockLogRateK)) s1
+
+/-- Allow for clock drift from the preceding played sample through the
+first sample after a gap. The gap itself was already counted as silence. -/
+def resumeDrift (gap : Nat) : K :=
+  sMul clockExcess (AlgScalar.ofNat (gap + 1))
+
+/-- Positive decrease in physical playback latency across a gap, in
+source frames at the maximum source clock rate. -/
+def resumeDrop (rate : K) (capture : Nat → K) (x y before after : K) : K :=
+  let oldLag := sSub before (captured capture x)
+  let newLag := sSub after (captured capture y)
+  sMul (sMul rate (sExp maxClockLogRateK)) (sMax s0 (sSub oldLag newLag))
+
+/-- Whole frames only. A fractional discrepancy never crosses a gap
+boundary to combine with a later one. -/
+def resumeCap (drift drop : K) : Nat :=
+  AlgScalar.floorNat (sAdd drift drop)
+
 @[inline] def speed (capture : Nat → K) (x y a b : K) : K :=
   sDiv (sSub (captured capture y) (captured capture x)) (sSub b a)
 

@@ -288,6 +288,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 public import Unisono.Solutions.Adaptive.UnifiedTightClosedLoop
+public import Unisono.Solutions.Adaptive.UnifiedTightResume
 public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
 public import Unisono.Solutions.Adaptive.UnifiedTightEpochCore
 public import Unisono.Solutions.Adaptive.UnifiedTightEpoch

@@ -439,14 +439,26 @@ structure SpeakerScore where
   breaks : Nat := 0
   pendingRough : Bool := false
   coveredSeconds : Float := 0
+  resumeClock : Float := 0
+  resumeLatency : Float := 0
+  resumeLimit : Nat := 0
+  carry : Nat := 0
+  validResume : Bool := true
   deriving Inhabited
 
-def scoreSpeaker (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerScore := Id.run do
+def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerScore := Id.run do
   let mut first := FloatArray.empty
   let mut coveredSeconds := 0.0
   let mut rough := 0.0
   let mut muted := 0
   let mut skipped := 0
+  let mut clock := 0.0
+  let mut drop := 0.0
+  let mut capSum := 0
+  let mut valid := true
+  let mut carry := 0
+  let mut priorGap := 0
+  let mut completed := 0
   let mut breaks := 0
   let mut last := -1.0
   let mut gap := 0
@@ -460,9 +472,26 @@ def scoreSpeaker (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerSc
     let inside := w.inside t
     if y < 0 then
       if inside then muted := muted+1
+      else if t < w.warm then priorGap := priorGap+1
       gap := gap+1
       continue
-    if inside && last ≥ 0 then skipped := skipped + extraMissed last y gap
+    if inside && last ≥ 0 then
+      let extra := extraMissed last y gap
+      skipped := skipped + extra
+      if gap > 0 then
+        let drift : Float := resumeDrift gap
+        let latency := resumeDrop rate cap.time last y (out.time (k-gap-1)) t
+        let limit := resumeCap drift latency
+        valid := valid && last < y && latency.isFinite && extra ≤ limit
+        completed := completed + gap
+        clock := clock + drift
+        drop := drop + latency
+        capSum := capSum + limit
+        -- An interval starting before warm-up is charged at its right endpoint.
+        carry := carry + priorGap
+      else
+        valid := valid && continuous last y && extra == 0
+    priorGap := 0
     last := y
     gap := 0
     if k+1 >= ys.size then break
@@ -487,12 +516,19 @@ def scoreSpeaker (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerSc
         -- Charge the same capture interval once as in World.accruedFrames.
         let start := cap.time n
         if w.inside start then coveredSeconds := coveredSeconds + (cap.time (n+1) - start)
-  return ⟨first,rough,muted,skipped,breaks,charged,coveredSeconds⟩
+  -- Check the integer counting lemma before scaling by clockExcess.
+  -- Each completed gap has at least one mute to pay for its last step.
+  return ⟨first,rough,muted,skipped,breaks,charged,coveredSeconds,clock,drop,capSum,carry,
+    valid && completed ≤ muted + carry⟩
 
 structure Measured where
   costs : CostVec Float
   muted : Float
   skipped : Float
+  resumeClock : Float
+  resumeLatency : Float
+  resumeLimit : Float
+  carry : Float
   pending : Nat
 
 def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
@@ -517,7 +553,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mute := avg (fun s => s.muted.toFloat)
   let skip := avg (fun s => s.skipped.toFloat)
   let costs := ⟨sync/dt,lat/dt,trk/dt,avg (·.rough),mute+skip,avg (fun s => s.breaks.toFloat)⟩
-  return ⟨costs,mute,skip,(speakers.filter (·.pendingRough)).size⟩
+  return ⟨costs,mute,skip,avg (·.resumeClock),avg (·.resumeLatency),
+    avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size⟩
 
 variable {H R : Nat}
 
@@ -980,7 +1017,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     while ys.size < capacity && d.line.time ys.size < limit do
       if w.inside (d.line.time ys.size) then missedDeadline := missedDeadline+1
       ys := ys.push (-1)
-    let score := scoreSpeaker world.cap.line d.line ys w
+    let score := scoreSpeaker cfg.rate world.cap.line d.line ys w
+    unless score.validResume do
+      throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
     if score.muted != missedDeadline + p.unavailable + p.stale + p.policy then
       throw "Mute totals disagree with the scored playback"
     late := late + missedDeadline
@@ -1032,18 +1071,33 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let w : Window := ⟨0,6,2⟩
   -- One break, one mute, two skipped frames. A speed change 1 -> 1.5
   -- spans midpoints 0.5 and 3.5, even though silence intervened.
-  let a := scoreSpeaker line line (floats [0,1,-1,5,6.5,8,9.5,11]) w
+  let a := scoreSpeaker 1 line line (floats [0,1,-1,5,6.5,8,9.5,11]) w
   check (a.breaks == 1 && a.muted == 1 && a.skipped == 2) "gap and skip accounting"
+  check (a.validResume && a.resumeLimit == 2 && a.resumeClock > 0 && a.resumeLatency ≥ 2)
+    "the two extra frames are charged once at resumption"
+  let short := scoreSpeaker 1 line line (floats [0,-1,2.5,3.5]) w
+  check (short.validResume && short.resumeLimit == 0 && short.resumeLatency > 0)
+    "a fractional forward correction has no extra whole-frame charge"
+  let cross := scoreSpeaker 1 line line (floats [0,-1,-1,3,4]) ⟨3,5,1⟩
+  check (cross.validResume && cross.muted == 0 && cross.carry == 2 && cross.resumeClock > 0)
+    "the warm-up boundary preserves an open gap"
+  let ends := scoreSpeaker 1 line line (floats [-1,-1,2,3,-1,-1,6]) w
+  check (ends.validResume && ends.muted == 4 && ends.resumeClock == 0 && ends.resumeLimit == 0)
+    "startup and a return during drain do not charge a resume in the window"
+  let badStep := scoreSpeaker 1 line line (floats [0,2]) w
+  check (!badStep.validResume) "reject an adjacent jump of two frames"
+  let badClock := scoreSpeaker 1 line ⟨4,floats [0,8,16]⟩ (floats [0,-1,4]) w
+  check (!badClock.validResume) "reject output timing outside the oscillator envelope"
   check (close a.rough (0.25/3)) "roughness across silence"
   check (close a.coveredSeconds 3) "covered duration excludes muted and skipped source frames"
   check (a.first[3]!.isNaN && close a.first[6]! (3+1/1.5)) "no cover across gaps"
-  let b := scoreSpeaker line line (floats [0.5,1.5,0.5,1.5]) w
+  let b := scoreSpeaker 1 line line (floats [0.5,1.5,0.5,1.5]) w
   check (close b.coveredSeconds 1) "repeated cover counts once"
   check (close b.first[1]! 0.5 && b.skipped == 2) "first interpolated cover and repeated frames"
-  let c := scoreSpeaker line line (floats [0,1,-1,-1,4,5]) ⟨2,4,2⟩
+  let c := scoreSpeaker 1 line line (floats [0,1,-1,-1,4,5]) ⟨2,4,2⟩
   check (c.breaks == 0 && c.muted == 2 && c.skipped == 0) "charge break at previous output"
-  let d := scoreSpeaker line line (floats [-1,0,1,2,3,4,5,6,7]) w
-  let e := scoreSpeaker line line (floats [-1,-1,0,1,2,3,4,5,6]) w
+  let d := scoreSpeaker 1 line line (floats [-1,0,1,2,3,4,5,6,7]) w
+  let e := scoreSpeaker 1 line line (floats [-1,-1,0,1,2,3,4,5,6]) w
   let v := (scoreTrace line (.path (fun t => if t < 3 then 1 else 2)) #[d,e] w).costs
   check (close v.sync 0.25 && close v.latency 1.5 && close v.tracking 0.5 &&
     close v.missed 0.25 && close v.discontinuities 0 && close v.roughness 0) "source-frame scoring"
@@ -1264,10 +1318,21 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println s!"  tracking ms² {c (fun v => v.tracking*1e6)} roughness /s² {c (·.roughness)}"
   IO.println s!"  missed /s {c (·.missed)} breaks /s {c (·.discontinuities)}"
   IO.println s!"  muted /s {mean (·.result.muted)} extra misses /s {mean (·.result.skipped)}"
+  IO.println (s!"  resume drift /s {mean (·.result.resumeClock)} latency drop /s {mean (·.result.resumeLatency)} " ++
+    s!"whole-frame cap /s {mean (·.result.resumeLimit)}")
+  IO.println (s!"  missed cap /s {mean (fun t => t.result.muted + t.result.resumeLimit)} " ++
+    s!"aggregate cap /s {mean (fun t => t.result.muted + 2 * clockExcess * (t.result.muted + t.result.carry) +
+      t.result.resumeLatency)} warm carry /s {mean (·.result.carry)}")
   IO.println s!"  late /s {mean (·.late)} unauthorized /s {mean (·.unavailable)}"
   IO.println s!"  no sync /s {mean (·.stale)} other policy /s {mean (·.policy)}"
   IO.println (s!"  forced mute /s {mean (·.forcedMute)} in-gate no sync /s {mean (·.inGateStale)} " ++
     s!"played static ms² {mean (fun t => 1e6*t.staticSq)}")
+  -- Forced silence has no resumptions. Keep the deterministic prior term
+  -- outside the likelihood-weighted mean of the remaining trace charges.
+  let residual (t : Trial) := t.result.muted - t.forcedMute + t.result.resumeLimit
+  let estimate := forced + (trials.map fun t => t.weight * residual t).sum / o.runs.toFloat
+  IO.println (s!"  in-gate missed cap /s {mean residual} " ++
+    s!"plus analytic forced term /s {fmtF estimate 5} (estimate only)")
   IO.println s!"  of other policy /s, during an upward delay transition {mean (·.duringRise)}"
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.riskBlocked)} " ++
     s!"(radius {fmtF (1000*params.syncBudget)} ms)")
