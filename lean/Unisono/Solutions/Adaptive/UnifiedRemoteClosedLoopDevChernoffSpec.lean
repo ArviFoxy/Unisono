@@ -467,7 +467,7 @@ def DevWinChunkGood (dep : Deployment H R) (x : Option (Fin R))
       ∧ p.1 (.devRegimeParam x 6 m) ≤ ap.z_p)
   ∧ ((Finset.Ico a (a + W_ch)).filter fun j => tBase p j + ap.δ_cb < qPre p j).card < ap.θ_cb
   ∧ ((Finset.Ico a (a + W_ch)).filter fun j =>
-      p.2 (.devOutU x j) < devOutProbAt z_os ap.z_o).card < ap.θ_out
+      p.2 (.devOutU x j) < devOutProbAtThreshold z_os ap.z_o).card < ap.θ_out
   ∧ ((Finset.Ico a (a + W_ch)).filter fun j =>
       ap.z_g < |stationaryPath 1 1 (p.2 (.devReportGP x))
         (t0 p j / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)))|).card
@@ -493,7 +493,7 @@ def devWinChunkFailProb (z_os : ℝ) (win : ℕ) (D L_reg L_ch_cb L_ch_bias L_ch
       * (1 + fpHostSwRateMean * L_reg)
     + komatsuTail ap.z_cb * (1 + fpHostSwRateMean * L_ch_cb)
     + devCbSubWinFailProbAt z_os ap.z_cb D ap.δ_cb ap.s_skip W_ch ap.t_cb (ap.θ_cb : ℝ)
-    + Real.exp ((W_ch : ℝ) * Real.log (1 + devOutProbAt z_os ap.z_o * (Real.exp ap.t_out - 1))
+    + Real.exp ((W_ch : ℝ) * Real.log (1 + devOutProbAtThreshold z_os ap.z_o * (Real.exp ap.t_out - 1))
         - ap.t_out * (ap.θ_out : ℝ))
     + (W_ch : ℝ) * (2 * komatsuTail ap.z_g) / (ap.θ_gp : ℝ)
     + (devBiasPosProbAt z_os ap.W_bias + devBiasRateAt z_os * L_ch_bias)
@@ -585,9 +585,9 @@ theorem devWinGood_imp_maj_and_tail (dep : Deployment H R) (x : Option (Fin R))
       (Finset.filter_subset_filter (fun j => tBase p j + ap.δ_cb < qPre p j) hW_sub)
     omega
   have hB2 : ((Finset.Icc (b + 1 - win) b).filter fun j =>
-      p.2 (.devOutU x j) < devOutProbAt z_os ap.z_o).card ≤ ap.θ_out - 1 := by
+      p.2 (.devOutU x j) < devOutProbAtThreshold z_os ap.z_o).card ≤ ap.θ_out - 1 := by
     have := Finset.card_le_card
-      (Finset.filter_subset_filter (fun j => p.2 (.devOutU x j) < devOutProbAt z_os ap.z_o) hW_sub)
+      (Finset.filter_subset_filter (fun j => p.2 (.devOutU x j) < devOutProbAtThreshold z_os ap.z_o) hW_sub)
     omega
   have hB3 : ((Finset.Icc (b + 1 - win) b).filter fun j =>
       ap.z_g < |stationaryPath 1 1 (p.2 (.devReportGP x))
@@ -626,7 +626,7 @@ theorem devWinGood_imp_maj_and_tail (dep : Deployment H R) (x : Option (Fin R))
       ∧ |PathSample.devTotalReportErr θ ω dep x j (t0 p j) (qPre p j)|
           ≤ devChernoffErrCore z_os ap.z_r ap.z_q ap.z_p ap.z_g ap.δ_cb
     let B1 := W.filter fun j => tBase p j + ap.δ_cb < qPre p j
-    let B2 := W.filter fun j => p.2 (.devOutU x j) < devOutProbAt z_os ap.z_o
+    let B2 := W.filter fun j => p.2 (.devOutU x j) < devOutProbAtThreshold z_os ap.z_o
     let B3 := W.filter fun j => ap.z_g < |stationaryPath 1 1 (p.2 (.devReportGP x))
       (t0 p j / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)))|
     let B4 := W.filter fun j => 0 < backlog (PathSample.hostPaused θ ω h) (tBase p j + ap.δ_cb)
@@ -644,7 +644,7 @@ theorem devWinGood_imp_maj_and_tail (dep : Deployment H R) (x : Option (Fin R))
       refine Finset.mem_union_left _ (Finset.mem_filter.mpr ⟨hj, ?_⟩)
       have hncb : ¬ (tBase p j + ap.δ_cb < qPre p j) :=
         fun hc => h1 (Finset.mem_filter.mpr ⟨hj, hc⟩)
-      have hnout : ¬ (p.2 (.devOutU x j) < devOutProbAt z_os ap.z_o) :=
+      have hnout : ¬ (p.2 (.devOutU x j) < devOutProbAtThreshold z_os ap.z_o) :=
         fun hc => h2 (Finset.mem_filter.mpr ⟨hj, hc⟩)
       have hngp : ¬ (ap.z_g < |stationaryPath 1 1 (p.2 (.devReportGP x))
           (t0 p j / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)))|) :=
@@ -830,7 +830,7 @@ theorem unified_devWin_bad_and_exit_at_xiOs_le
         + PathSample.devCbJitter (extractHyper (hyperFreeze Ph v p.1)) (extractDyn p.2)
             dep x b' (tBase p b')) j).card : ℝ)}
     let E_out := {p : UnifiedSpace H R | (ap.θ_out : ℝ) ≤ (((Finset.Ico a (a + W_ch)).filter
-      fun j => p.2 (.devOutU x j) < devOutProbAt z_os ap.z_o).card : ℝ)}
+      fun j => p.2 (.devOutU x j) < devOutProbAtThreshold z_os ap.z_o).card : ℝ)}
     let E_gp := {p : UnifiedSpace H R | (ap.θ_gp : ℝ) ≤ (((Finset.Ico a (a + W_ch)).filter fun j =>
       ap.z_g < |stationaryPath 1 1 (p.2 (.devReportGP x))
         (t0 p j / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)))|).card : ℝ)}
@@ -960,7 +960,7 @@ theorem unified_devWin_bad_and_exit_at_xiOs_le
         (add_nonneg zero_le_one (mul_nonneg fpHostSwRateMean_nonneg hLcb)))
         (devCbSubWinFailProbAt_nonneg z_os ap.z_cb hv.D_pos hv.δ_cb_pos ap.s_skip W_ch ap.t_cb _)
     have hnn_out : 0 ≤ Real.exp ((W_ch : ℝ) * Real.log
-        (1 + devOutProbAt z_os ap.z_o * (Real.exp ap.t_out - 1)) - ap.t_out * (ap.θ_out : ℝ)) :=
+        (1 + devOutProbAtThreshold z_os ap.z_o * (Real.exp ap.t_out - 1)) - ap.t_out * (ap.θ_out : ℝ)) :=
       (Real.exp_pos _).le
     have hnn_gp : 0 ≤ (W_ch : ℝ) * (2 * komatsuTail ap.z_g) / (ap.θ_gp : ℝ) :=
       div_nonneg (mul_nonneg (Nat.cast_nonneg _) (mul_nonneg (by norm_num) (komatsuTail_nonneg _)))
@@ -1083,7 +1083,7 @@ def DevSlowChunkGood (dep : Deployment H R) (x : Option (Fin R))
   ∧ ((Finset.Ico k₀ (k₀ + W_s)).filter fun j =>
       0 < backlog (PathSample.hostPaused θ ω h) (tBase p j + δ_cb)).card < sp.θ_h_f
   ∧ ((Finset.Ico k₀ (k₀ + W_s)).filter fun j => tBase p j + sp.δ_cb_s < qPre p j).card < sp.θ_cb_s
-  ∧ (tl.toFinset.filter fun j => p.2 (.devOutU x j) < devOutProbAt z_os sp.z_o_s).card < sp.k_out
+  ∧ (tl.toFinset.filter fun j => p.2 (.devOutU x j) < devOutProbAtThreshold z_os sp.z_o_s).card < sp.k_out
   ∧ (∀ j ∈ tl.toFinset, |stationaryPath 1 1 (p.2 (.devReportGP x))
       (t0 p j / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)))| ≤ sp.z_g_s)
   ∧ (Finset.univ.filter fun i : Fin tl.length =>
@@ -1117,7 +1117,7 @@ def devSlowChunkFailProb (z_os : ℝ) (slowCap : ℕ+) (stride : ℕ)
     + (komatsuTail sp.z_cb_s * (1 + fpHostSwRateMean * L_cb_s)
         + devCbSubWinFailProbAt z_os sp.z_cb_s D sp.δ_cb_s sp.s_skip_s W_s sp.t_cb_s
             (sp.θ_cb_s : ℝ))
-    + Real.exp ((M : ℝ) * Real.log (1 + devOutProbAt z_os sp.z_o_s * (Real.exp sp.t_out_s - 1))
+    + Real.exp ((M : ℝ) * Real.log (1 + devOutProbAtThreshold z_os sp.z_o_s * (Real.exp sp.t_out_s - 1))
         - sp.t_out_s * (sp.k_out : ℝ))
     + (M : ℝ) * (2 * komatsuTail sp.z_g_s)
     + (devBiasPosProbAt z_os sp.W_bias_s
@@ -1283,7 +1283,7 @@ theorem devSlowGood_imp_sr_props (dep : Deployment H R) (x : Option (Fin R))
   have htl_props := devSlowTail_props slowCap hv.hstr hv.hwin tol D tcbCh (safeRep p)
     (b₀ := b₀) (L_exit := sp.L_exit) (k₀ := k₀)
   let D1 : Finset ℕ := (Finset.Ico k₀ (k₀ + W_s)).filter fun j => tBase p j + sp.δ_cb_s < qPre p j
-  let D2 : Finset ℕ := tl.toFinset.filter fun j => p.2 (.devOutU x j) < devOutProbAt z_os sp.z_o_s
+  let D2 : Finset ℕ := tl.toFinset.filter fun j => p.2 (.devOutU x j) < devOutProbAtThreshold z_os sp.z_o_s
   let D3 : Finset ℕ := (Finset.univ.filter fun i : Fin tl.length =>
     0 < backlog (PathSample.devBiasEp θ ω dep x) (t0 p tl[i])).image fun i => tl[i]
   let D4 : Finset ℕ := (Finset.univ.filter fun i : Fin tl.length =>
@@ -1307,7 +1307,7 @@ theorem devSlowGood_imp_sr_props (dep : Deployment H R) (x : Option (Fin R))
     by_contra hnot
     have hncb : qPre p e.1 ≤ tBase p e.1 + sp.δ_cb_s :=
       not_lt.mp fun hc => hnot (Finset.mem_union_left _ (Finset.mem_filter.mpr ⟨he_ico, hc⟩))
-    have hnout : devOutProbAt z_os sp.z_o_s ≤ p.2 (.devOutU x e.1) :=
+    have hnout : devOutProbAtThreshold z_os sp.z_o_s ≤ p.2 (.devOutU x e.1) :=
       not_lt.mp fun hc => hnot (Finset.mem_union_right _ (Finset.mem_union_left _
         (Finset.mem_filter.mpr ⟨List.mem_toFinset.mpr he_in_tl, hc⟩)))
     have hnbias : ¬ 0 < backlog (PathSample.devBiasEp θ ω dep x) (t0 p e.1) := fun hc =>
@@ -1696,7 +1696,7 @@ theorem unified_devSlow_bad_and_exit_at_xiOs_le
         + PathSample.devCbJitter (extractHyper (hyperFreeze Ph v p.1)) (extractDyn p.2)
             dep x b' (tBase p b')) j).card : ℝ)}
     let E_out := {p : UnifiedSpace H R | (sp.k_out : ℝ) ≤ (((tlF p).toFinset.filter fun j =>
-      p.2 (.devOutU x j) < devOutProbAt z_os sp.z_o_s).card : ℝ)}
+      p.2 (.devOutU x j) < devOutProbAtThreshold z_os sp.z_o_s).card : ℝ)}
     let E_gp := {p : UnifiedSpace H R | ∃ j ∈ (tlF p).toFinset, sp.z_g_s
       < |stationaryPath 1 1 (p.2 (.devReportGP x))
           (t0 p j / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)))|}
@@ -1746,7 +1746,7 @@ theorem unified_devSlow_bad_and_exit_at_xiOs_le
       dsimp only [C, DevSlowChunkGood]
       have hgoal_iff : ∀ (l₁ l₂ : List ℕ), l₁ = l₂ →
           ((l₂.toFinset.filter fun j =>
-              (unifiedFreezeHyper Ph v p).2 (.devOutU x j) < devOutProbAt z_os sp.z_o_s).card
+              (unifiedFreezeHyper Ph v p).2 (.devOutU x j) < devOutProbAtThreshold z_os sp.z_o_s).card
               < sp.k_out
             ∧ (∀ j ∈ l₂.toFinset, |stationaryPath 1 1
                 ((unifiedFreezeHyper Ph v p).2 (.devReportGP x))
@@ -1761,7 +1761,7 @@ theorem unified_devSlow_bad_and_exit_at_xiOs_le
                   (extractDyn (unifiedFreezeHyper Ph v p).2) h)
                   (tBase (unifiedFreezeHyper Ph v p) l₂[i] + sp.δ_cb_s)).card < sp.k_h) →
           ((l₁.toFinset.filter fun j =>
-              (unifiedFreezeHyper Ph v p).2 (.devOutU x j) < devOutProbAt z_os sp.z_o_s).card
+              (unifiedFreezeHyper Ph v p).2 (.devOutU x j) < devOutProbAtThreshold z_os sp.z_o_s).card
               < sp.k_out
             ∧ (∀ j ∈ l₁.toFinset, |stationaryPath 1 1
                 ((unifiedFreezeHyper Ph v p).2 (.devReportGP x))
@@ -2037,7 +2037,7 @@ theorem unified_devSlow_bad_and_exit_at_xiOs_le
         (add_nonneg zero_le_one (mul_nonneg fpHostSwRateMean_nonneg hLcb)))
         (devCbSubWinFailProbAt_nonneg z_os sp.z_cb_s hv.hD hv.hδ_s _ _ _ _)
     have hnn7 : 0 ≤ Real.exp ((M : ℝ) * Real.log
-        (1 + devOutProbAt z_os sp.z_o_s * (Real.exp sp.t_out_s - 1))
+        (1 + devOutProbAtThreshold z_os sp.z_o_s * (Real.exp sp.t_out_s - 1))
         - sp.t_out_s * (sp.k_out : ℝ)) := (Real.exp_pos _).le
     have hnn8 : 0 ≤ (M : ℝ) * (2 * komatsuTail sp.z_g_s) :=
       mul_nonneg (Nat.cast_nonneg _) (mul_nonneg (by norm_num) (komatsuTail_nonneg _))

@@ -296,7 +296,7 @@ theorem unifiedFreezeHyper_staticClockDevOk_iff {Ph : HyperCoord H R → Prop} [
   rfl
 
 /-- Shifting a backlog query forward in time: `s ≤ t → backlog X s ≤ backlog X t + (t - s)`. -/
-theorem backlog_le_backlog_add_sub {X : Time → ℝ} (hXmono : Monotone X)
+private theorem backlog_le_backlog_add_sub {X : Time → ℝ} (hXmono : Monotone X)
     (hbl : ∀ u, GenerativeWorld.IsBacklog X u (backlog X u)) {s t : Time} (hst : s ≤ t) :
     backlog X s ≤ backlog X t + (t - s) := by
   refine (hbl s).2 ?_

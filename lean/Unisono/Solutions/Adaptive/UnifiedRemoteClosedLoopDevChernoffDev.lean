@@ -971,10 +971,10 @@ end DevCbAtXiOs
 section DevOutAndReportGP
 
 /-- Fixed-`ξ_os ≤ z_os` outlier probability cap under `devRegimeParam x 4 m ≤ z_o`. -/
-def devOutProbAt (z_os z_o : ℝ) : ℝ :=
+def devOutProbAtThreshold (z_os z_o : ℝ) : ℝ :=
   (1 / 2) * sigmoid (-9 / 2 + (2 / 5) * z_os + (3 / 10) * z_o)
 
-theorem devOutProbAt_pos (z_os z_o : ℝ) : 0 < devOutProbAt z_os z_o :=
+theorem devOutProbAt_pos (z_os z_o : ℝ) : 0 < devOutProbAtThreshold z_os z_o :=
   mul_pos (by norm_num) (sigmoid_pos _)
 
 /-- Pointwise bound of the `UnifiedWorld` outlier probability under `hyperFreeze Ph v`. -/
@@ -993,7 +993,7 @@ theorem devOutProb_freeze_le {Ph : HyperCoord H R → Prop} [DecidablePred Ph]
     (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper θ') h
         + (3 / 10) * (extractHyper θ') (.devRegimeParam x 4 m))
         + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper θ') x 2 t))
-      ≤ devOutProbAt z_os z_o := by
+      ≤ devOutProbAtThreshold z_os z_o := by
   intro θ' h m
   have hm_eq : m = PathSample.hostRegime (extractHyper θ) h t :=
     hyperFreeze_hostRegime_eq hPh v θ h t
@@ -1004,7 +1004,7 @@ theorem devOutProb_freeze_le {Ph : HyperCoord H R → Prop} [DecidablePred Ph]
     hyperFreeze_of_not_macro hPh v θ (by simp [isMacroHyperCoord])
   have htanh : Real.tanh (PathSample.devGP (extractHyper θ') x 2 t) ≤ 1 :=
     (abs_le.mp (abs_tanh_le_one _)).2
-  unfold devOutProbAt
+  unfold devOutProbAtThreshold
   refine mul_le_mul_of_nonneg_left (sigmoid_mono_dev ?_) (by norm_num)
   rw [hp4, hm_eq]; linarith
 

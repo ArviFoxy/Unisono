@@ -369,7 +369,7 @@ theorem devTotalReportErr_abs_le_of_clean (dep : Deployment H R) (x : Option (Fi
     (hq_le : p.1 (.devQuantStepG x) ≤ z_q)
     (hgp : |stationaryPath 1 1 (p.2 (.devReportGP x))
       (t0 / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)))| ≤ z_g)
-    (hout : devOutProbAt z_os z_o ≤ p.2 (.devOutU x j))
+    (hout : devOutProbAtThreshold z_os z_o ≤ p.2 (.devOutU x j))
     (hbl : backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2)
       (PathSample.devHost dep x)) q ≤ P_h)
     (hbias : ¬ 0 < backlog (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep x) t0) :
@@ -438,8 +438,8 @@ theorem devTotalReportErr_abs_le_of_clean (dep : Deployment H R) (x : Option (Fi
       exact inv_anti₀ (by positivity) (by linarith [Real.exp_le_exp.mpr (neg_le_neg hab)])
     have hprob_le : (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs θ h
           + (3 / 10) * θ (.devRegimeParam x 4 m)) + (1 / 2) * Real.tanh (PathSample.devGP θ x 2 t0))
-        ≤ devOutProbAt z_os z_o := by
-      unfold devOutProbAt
+        ≤ devOutProbAtThreshold z_os z_o := by
+      unfold devOutProbAtThreshold
       refine mul_le_mul_of_nonneg_left (hsig ?_) (by norm_num)
       change (-5 + (2 / 5) * p.1 (.xiHostOs h) + (3 / 10) * p.1 (.devRegimeParam x 4 m)) + _ ≤ _
       linarith
