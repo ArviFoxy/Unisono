@@ -26,6 +26,28 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {H : Type} {R : ℕ} [DecidableEq H]
 
+/-- At this sender state, changing the level or the time of the next
+announcement cannot admit a blocked receiver. A new RTT can change the state. -/
+theorem coldSyncBlocked_no_ready (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s : AlgState H R ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
+    (hb : coldSyncBlocked cfg p s.edges r st = true) (now : ℝ) :
+    (syncInfoFor p s (cfg.host r) now).ready = false := by
+  simp only [coldSyncBlocked, Bool.and_eq_true] at hb
+  unfold syncInfoFor
+  cases h : lookupEdge s.edges (cfg.host r) with
+  | none => rfl
+  | some e =>
+    rw [h] at hb
+    have hlt : p.syncBudget < ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * e.minRtt :=
+      of_decide_eq_true hb.2
+    norm_num at hlt
+    apply Bool.eq_false_iff.mpr
+    intro hy
+    dsimp only at hy
+    simp only [Bool.and_eq_true] at hy
+    have hr := rtt_le_of_sync_radius hy.2
+    linarith only [hr, hlt]
+
 def windowBadBlocks (st : AlgSpeakerStats ℝ) (j : ℕ) : ℕ :=
   st.total - min st.total (∑ i ∈ Finset.range (j + 1), st.counts.getD i 0)
 
@@ -76,53 +98,6 @@ theorem speakerCombMissProb_difference (cfg : AlgConfig H R ℝ) (p : DerivedPar
     linarith only [hl]
   · have hu := (abs_le.mp (interval_shift cfg p edges tgt r st hmax h hi)).2
     linarith only [hu]
-
-/-- Compare the applied level vector with any grid alternative on the
-reported blocks, including the chosen sync anchor. The excess is the exact
-hysteresis score increment plus one prior share per speaker, priced in
-misses and discontinuities per second. The score excludes playout roughness. -/
-theorem chooseLevelsHyst_observed_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
-    (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
-    (hp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
-    let g := max 1 p.knobs.latGrid
-    let G := gridPoint g p.knobs.maxLat
-    let w := p.weights
-    let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
-    let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
-    let score := evalBayesErmScore cfg p q tgt
-    let chosen := chooseLevelsHyst cfg p edges tgt win prev
-    let best := chooseBayesErm cfg p edges tgt win
-    let cost := fun L a : ℝ => w.sync * (L - a)^2 + w.latency * L + w.tracking * (L - tgt)^2
-    ∃ (i : Fin R → ℕ) (m : ℕ), (∀ r, chosen r = G (i r) ∧ i r ≤ g) ∧ m ≤ g ∧
-      ∀ (j : Fin R → ℕ) (a : ℕ), (∀ r, j r ≤ g) → a ≤ g →
-        ∑ r, (cost (chosen r) (G m) + pen * observedMiss (win r) (i r)) ≤
-          (∑ r, (cost (G (j r)) (G a) + pen * observedMiss (win r) (j r))) +
-          (score chosen - score best) + ∑ r, pen * priorShare p (win r) := by
-  intro g G w pen q score chosen best cost
-  obtain ⟨i, hi⟩ := chooseLevelsHyst_grid_mem cfg p edges tgt win prev hs
-  obtain ⟨m, hm, heq, _⟩ := evalBayesErmScore_grid_eq cfg p q tgt hi hmax hs
-  refine ⟨i, m, hi, hm, ?_⟩
-  intro j a hj ha
-  let x := fun r => cost (chosen r) (G m)
-  let y := fun r => cost (G (j r)) (G a)
-  have hchosen : score chosen = ∑ r, (x r + pen * (q r).getD (i r) 1) := heq
-  have hbest : score best ≤ ∑ r, (y r + pen * (q r).getD (j r) 1) :=
-    chooseBayesErm_le_any_grid cfg p edges tgt win ha hj hmax hs
-  have hshift : (∑ r, (x r + pen * observedMiss (win r) (i r))) -
-      (∑ r, (y r + pen * observedMiss (win r) (j r))) ≤
-      (∑ r, (x r + pen * (q r).getD (i r) 1)) -
-      (∑ r, (y r + pen * (q r).getD (j r) 1)) + ∑ r, pen * priorShare p (win r) := by
-    rw [← Finset.sum_sub_distrib, ← Finset.sum_sub_distrib, ← Finset.sum_add_distrib]
-    refine Finset.sum_le_sum fun r _ => ?_
-    have h := speakerCombMissProb_difference cfg p edges tgt r (win r) hmax (hi r).2 (hj r)
-    change observedMiss (win r) (i r) - observedMiss (win r) (j r) ≤
-      (q r).getD (i r) 1 - (q r).getD (j r) 1 + priorShare p (win r) at h
-    have hpen := mul_le_mul_of_nonneg_left h (show 0 ≤ pen from hp)
-    linarith only [hpen]
-  rw [← hchosen] at hshift
-  exact (sub_le_iff_le_add.mp (hshift.trans (add_le_add
-    (sub_le_sub_left hbest (score chosen)) le_rfl))).trans_eq (by rw [add_comm, ← add_assoc])
 
 /-- The native evaluator and the comparison theorem use the same miss fraction,
 including the conventions for lost blocks and empty windows. -/
@@ -274,7 +249,7 @@ theorem intervalCharge_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     let q := speakerCombMissProb cfg p edges tgt r st
     let charge := intervalCharge cfg p st.total raw q i j
     gridPenalty cfg p * ((raw.getD i 1 - raw.getD j 1) - (q.getD i 1 - q.getD j 1)) ≤ charge ∧
-      charge ≤ priorCharge cfg p st := by
+      charge ≤ decisionPriorCharge cfg p edges r st := by
   intro raw q charge
   let w := priorShare p st
   let x := raw.getD i 1 - raw.getD j 1
@@ -289,6 +264,19 @@ theorem intervalCharge_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     rw [hx, speakerCombMissProb_getD_eq cfg p edges tgt r st hi,
       speakerCombMissProb_getD_eq cfg p edges tgt r st hj,
       empirical_scale, empirical_scale, add_sub_add_comm, ← mul_sub]
+  unfold decisionPriorCharge
+  by_cases hb : coldSyncBlocked cfg p edges r st = true
+  · rw [ite_eq_left hb]
+    have hx0 : x = 0 := by
+      rw [hx]
+      simp [observedMiss, coldSyncBlocked_empty cfg p edges r st hb]
+    have hy0 : y = 0 := by
+      rw [hy, hx0]
+      simp [pred, speakerPredProbAt, hb]
+    change gridPenalty cfg p * (x-y) ≤ gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ∧
+      gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ≤ 0
+    simp [hx0, hy0]
+  rw [ite_eq_right hb]
   change gridPenalty cfg p * (x-y) ≤ gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ∧
     gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ≤ gridPenalty cfg p * w
   constructor <;> apply mul_le_mul_of_nonneg_left _ hp <;> split
@@ -303,6 +291,54 @@ theorem intervalCharge_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   · have hi0 : 0 ≤ pred i := speakerPredProbAt_nonneg cfg p edges tgt r st i
     have hjw : pred j ≤ w := speakerPredProbAt_le cfg p edges tgt r st j
     linarith only [hy, hi0, hjw]
+
+/-- Compare the applied level vector with any grid alternative on the
+reported blocks, including the chosen sync anchor. The excess is the exact
+hysteresis score increment plus one prior share per nonconstant forecast, priced in
+misses and discontinuities per second. The score excludes playout roughness. -/
+theorem chooseLevelsHyst_observed_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+    (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (hp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    let g := max 1 p.knobs.latGrid
+    let G := gridPoint g p.knobs.maxLat
+    let w := p.weights
+    let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+    let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
+    let score := evalBayesErmScore cfg p q tgt
+    let chosen := chooseLevelsHyst cfg p edges tgt win prev
+    let best := chooseBayesErm cfg p edges tgt win
+    let cost := fun L a : ℝ => w.sync * (L - a)^2 + w.latency * L + w.tracking * (L - tgt)^2
+    ∃ (i : Fin R → ℕ) (m : ℕ), (∀ r, chosen r = G (i r) ∧ i r ≤ g) ∧ m ≤ g ∧
+      ∀ (j : Fin R → ℕ) (a : ℕ), (∀ r, j r ≤ g) → a ≤ g →
+        ∑ r, (cost (chosen r) (G m) + pen * observedMiss (win r) (i r)) ≤
+          (∑ r, (cost (G (j r)) (G a) + pen * observedMiss (win r) (j r))) +
+          (score chosen - score best) + ∑ r, decisionPriorCharge cfg p edges r (win r) := by
+  intro g G w pen q score chosen best cost
+  obtain ⟨i, hi⟩ := chooseLevelsHyst_grid_mem cfg p edges tgt win prev hs
+  obtain ⟨m, hm, heq, _⟩ := evalBayesErmScore_grid_eq cfg p q tgt hi hmax hs
+  refine ⟨i, m, hi, hm, ?_⟩
+  intro j a hj ha
+  let x := fun r => cost (chosen r) (G m)
+  let y := fun r => cost (G (j r)) (G a)
+  have hchosen : score chosen = ∑ r, (x r + pen * (q r).getD (i r) 1) := heq
+  have hbest : score best ≤ ∑ r, (y r + pen * (q r).getD (j r) 1) :=
+    chooseBayesErm_le_any_grid cfg p edges tgt win ha hj hmax hs
+  have hshift : (∑ r, (x r + pen * observedMiss (win r) (i r))) -
+      (∑ r, (y r + pen * observedMiss (win r) (j r))) ≤
+      (∑ r, (x r + pen * (q r).getD (i r) 1)) -
+      (∑ r, (y r + pen * (q r).getD (j r) 1)) + ∑ r, decisionPriorCharge cfg p edges r (win r) := by
+    rw [← Finset.sum_sub_distrib, ← Finset.sum_sub_distrib, ← Finset.sum_add_distrib]
+    refine Finset.sum_le_sum fun r _ => ?_
+    have h := intervalCharge_bounds cfg p edges tgt r (win r) hmax hp (hi r).2 (hj r)
+    have hpen := h.1.trans h.2
+    rw [rawTable_getD _ _ (hi r).2, rawTable_getD _ _ (hj r)] at hpen
+    change pen * ((observedMiss (win r) (i r) - observedMiss (win r) (j r)) -
+      ((q r).getD (i r) 1 - (q r).getD (j r) 1)) ≤ decisionPriorCharge cfg p edges r (win r) at hpen
+    linarith only [hpen]
+  rw [← hchosen] at hshift
+  exact (sub_le_iff_le_add.mp (hshift.trans (add_le_add
+    (sub_le_sub_left hbest (score chosen)) le_rfl))).trans_eq (by rw [add_comm, ← add_assoc])
 
 /-- Evaluate the interval allowance at the actual grid indices. -/
 def decisionCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)

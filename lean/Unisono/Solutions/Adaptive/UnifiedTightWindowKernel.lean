@@ -43,6 +43,17 @@ def priorCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgSpeakerSt
   let k := max 1 p.knobs.priorBlocks
   sMul pen (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (st.total + k)))
 
+/-- A constant forecast cannot move the ranking of two deadlines. -/
+def decisionPriorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : K :=
+  if coldSyncBlocked cfg p edges r st then s0 else priorCharge cfg p st
+
+/-- Extra latency and tracking price when the downward limit raises a level.
+Keep the sign of the tracking change, including moves toward the target. -/
+def floorPrice (p : DerivedParams K) (target raw chosen : K) : K :=
+  sMul (sSub chosen raw) (sAdd p.weights.latency
+    (sMul p.weights.tracking (sSub (sAdd chosen raw) (sAdd target target))))
+
 /-- Charge only the interval between the two deadlines. For a shorter
 chosen delay, only dilution of the observed mass can hurt. For a longer
 delay, only the model mass can hurt. The model contribution is the combined

@@ -187,8 +187,43 @@ def feedbackStart (n : ℕ) : ℕ :=
     else acc) [0]
   starts.head?.getD 0
 
+/-- Price a commitment from the speed bound and the actual additional
+delay imposed on each speaker. No future deliveries enter this term. -/
+def senderHysteresisCap (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) : ℝ :=
+  let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+  (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound +
+    ∑ r, floorPrice p t.lastTarget (raw r) (assocGet t.levels r 0)
+
+theorem storedTerms_hysteresis_le (hk : TightKnobsValid kn) (n : ℕ)
+    (past future : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := senderAt dep la c kn w n
+    let t := senderAt dep la c kn w (n+1)
+    committed s t = true →
+      (storedTerms cfg p s t past future alt).hysteresis ≤ senderHysteresisCap cfg p s t := by
+  intro cfg p s t hc
+  have hs : 0 ≤ (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound :=
+    mul_nonneg (mul_nonneg (mul_nonneg (le_max_of_le_left zero_le_one)
+      c.missed.coe_nonneg) dep.rate_pos.le) hk.speedBound_nonneg
+  have hp : 0 ≤ gridPenalty cfg p :=
+    add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+      (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+  have hr := chooseLevelsHystRaw_score_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels hs
+  have hf := (chooseLevelsHyst_floor_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+    hk.maxLat_pos c.sync.coe_nonneg c.latency.coe_nonneg c.tracking.coe_nonneg hp).1
+  have heq : (fun r => assocGet t.levels r 0) =
+      chooseLevelsHyst cfg p t.edges t.lastTarget (decisionStats p s t) s.levels :=
+    sender_commit_eq dep la c kn w n hc
+  dsimp only [storedTerms, compareWindow, senderHysteresisCap]
+  rw [evalBayesErmScoreList_eq, evalBayesErmScoreList_eq, heq]
+  simp only [show ∀ r, assocGet t.levels r 0 = _ from fun r => congrFun heq r]
+  exact sub_le_iff_le_add'.mpr (hf.trans ((add_le_add hr le_rfl).trans_eq (add_assoc _ _ _)))
+
 structure DeliveryComparison where
   terms : WindowTerms ℝ
+  hysteresisCap : ℝ
   priorCap : ℝ
   reportingCost : ℝ
   driftCost : ℝ
@@ -212,13 +247,14 @@ def deliveryComparison (lo hi N n : ℕ) (j : Fin R → ℕ) : DeliveryCompariso
     let future := deliveredWindow dep la c kn w start stop
     let alt := fun r => gridPoint (max 1 kn.latGrid) kn.maxLat (min (j r) (max 1 kn.latGrid))
     ⟨storedTerms cfg p (s n) (s (n+1)) past future alt,
+      senderHysteresisCap cfg p (s n) (s (n+1)),
       decisionCharge cfg p (s (n+1)).edges (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1)))
         (fun r => assocGet (s (n+1)).levels r 0) alt,
       movementCost cfg p (decisionStats p (s n) (s (n+1))) past
         (fun r => assocGet (s (n+1)).levels r 0) alt,
       movementCost cfg p past future (fun r => assocGet (s (n+1)).levels r 0) alt,
       ((stop-start : ℕ) : ℝ) / (((hi-lo)*R : ℕ) : ℝ)⟩
-  else ⟨⟨0,0,0,0,0,0,0⟩,0,0,0,0⟩
+  else ⟨⟨0,0,0,0,0,0,0⟩,0,0,0,0,0⟩
 
 def DeliveryComparison.gap (d : DeliveryComparison) : ℝ :=
   d.weight * (d.terms.applied - d.terms.alternative)
@@ -273,6 +309,22 @@ theorem deliveryComparison_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : F
       (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
   · simp only [DeliveryComparison.gap, DeliveryComparison.bound, zero_mul, le_refl]
 
+/-- Replace the realized difference of two forecast scores by the
+speed allowance and signed per-speaker floor prices. -/
+def DeliveryComparison.pricedBound (d : DeliveryComparison) : ℝ :=
+  d.weight * (d.hysteresisCap + d.priorCap + d.reportingCost + d.driftCost - d.terms.rejected)
+
+theorem deliveryComparison_bound_le_priced (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+    let d := deliveryComparison dep la c kn w lo hi N n j
+    d.bound ≤ d.pricedBound := by
+  dsimp only [deliveryComparison]
+  split
+  next hc =>
+    refine mul_le_mul_of_nonneg_left ?_ (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
+    exact sub_le_sub (add_le_add (add_le_add (add_le_add
+      (storedTerms_hysteresis_le dep la c kn w hk n _ _ _ hc) le_rfl) le_rfl) le_rfl) le_rfl
+  · exact le_rfl
+
 end Run
 
 /-- Full-prior lower-integral comparison of the positive part of the cumulative
@@ -290,5 +342,20 @@ theorem unified_deliveryComparison_lintegral_le (dep : Deployment H R) (la : ℕ
   intro row
   exact lintegral_mono fun ω => ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun n _ =>
     deliveryComparison_le dep la c kn (unifiedWorld dep ω) hk (lo ω) (hi ω) (N ω) n (j ω n))
+
+/-- Full-prior delivery comparison with the sender hysteresis term
+bounded before future blocks arrive. Reporting and drift still depend
+on the actual network trajectory. -/
+theorem unified_deliveryComparison_priced_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
+    (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    let row := fun (ω : UnifiedSpace H R) (n : ℕ) =>
+      deliveryComparison dep la c kn (unifiedWorld dep ω) (lo ω) (hi ω) (N ω) n (j ω n)
+    (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (row ω n).gap) ∂unifiedMeasure) ≤
+       ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (row ω n).pricedBound) ∂unifiedMeasure := by
+  intro row
+  refine (unified_deliveryComparison_lintegral_le dep la c hk lo hi N j).trans ?_
+  exact lintegral_mono fun ω => ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun n _ =>
+    deliveryComparison_bound_le_priced dep la c kn (unifiedWorld dep ω) hk (lo ω) (hi ω) (N ω) n (j ω n))
 
 end Unisono.Solutions.Tight

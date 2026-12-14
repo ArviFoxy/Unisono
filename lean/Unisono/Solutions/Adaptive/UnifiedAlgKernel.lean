@@ -756,7 +756,7 @@ def forecastContribution (prior total : Nat) (startup level model : K) : K :=
 
 /-- Both sources estimate the same miss event. Use a weighted average so
 the model cannot impose a permanent tail after many successful deliveries. -/
-def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
     List K :=
   let kn := p.knobs
@@ -806,6 +806,25 @@ def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
     let forecast := forecastContribution kn.priorBlocks st.total startup L pPred
     (cumLe, sAdd pEmp forecast :: acc.2)) (0, [])
   probsRev.reverse
+
+/-- With no delivery observations, a remote whose measured RTT alone
+exceeds the admission budget cannot be made ready by adding playback delay.
+A missing RTT is different: the first probe can still admit the receiver.
+Keep using real delivery feedback whenever any remains in the window. -/
+def coldSyncBlocked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : Bool :=
+  st.total == 0 && decide (cfg.host r ≠ cfg.sender) &&
+    (lookupEdge edges (cfg.host r)).elim false fun e =>
+      AlgScalar.lt p.syncBudget (sMul (sQ 1 2) e.minRtt)
+
+/-- A blocked cold receiver pays the full miss penalty at every grid point.
+The penalty cancels in comparisons, while the common anchor and level
+constraints still apply. Reevaluate eligibility at every sender decision. -/
+def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
+    List K :=
+  if coldSyncBlocked cfg p edges r st then List.replicate (max 1 p.knobs.latGrid + 1) s1
+  else speakerDeliveryForecast cfg p edges tgtLat r st
 
 /-- **Coupled 6-weight Empirical-Bayes + ERM newsvendor level selector (`chooseBayesErm`):**
 minimizes the exact coupled objective

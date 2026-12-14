@@ -670,7 +670,9 @@ structure Decision where
   forecast : List (List Float)
   reported : List (List Float)
   levels : List Float
+  raw : List Float
   priorCap : Float
+  excludedPrior : Float
   totals : List Nat
 
 def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastStart : Nat)
@@ -679,8 +681,12 @@ def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastSt
   let rows := (List.finRange R).map fun r =>
     speakerCombMissProb cfg p st.edges st.lastTarget r
       (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))
+  let cap := ((List.finRange R).map fun r => decisionPriorCharge cfg p st.edges r
+    (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))).sum
+  let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget (decisionStats p old st) old.levels
   ⟨pastStart, old.capCount, st.lastTarget, rows, stats.map (rawTable p.knobs.latGrid),
-    (List.finRange R).map (fun r => assocGet st.levels r 0), (stats.map (priorCharge cfg p)).sum, stats.map (·.total)⟩
+    (List.finRange R).map (fun r => assocGet st.levels r 0), raw, cap,
+    (stats.map (priorCharge cfg p)).sum - cap, stats.map (·.total)⟩
 
 /-- Source blocks are grouped by the sender's commitment boundaries. Delayed
 recovery is credited once, even if learned by the sender in a later epoch. -/
@@ -696,8 +702,13 @@ structure WindowAudit where
   terms : WindowTerms Float := ⟨0,0,0,0,0,0,0⟩
   uncovered : Nat := 0
   priorCap : Float := 0
+  excludedPrior : Float := 0
   intervalCap : Float := 0
   directBound : Float := 0
+  rawGap : Float := 0
+  floorCap : Float := 0
+  heldDelay : Float := 0
+  pricedBound : Float := 0
 
 /-- Average over all scored capture blocks and speakers. Blocks before the
 first sender decision contribute zero to this decision-only diagnostic and
@@ -711,8 +722,13 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   while stop+1 < cap.starts.size && cap.starts[stop]! < w.stop do stop := stop+1
   let mut uncovered := stop-start
   let mut priorCap := 0.0
+  let mut excludedPrior := 0.0
   let mut intervalCap := 0.0
   let mut directBound := 0.0
+  let mut rawGap := 0.0
+  let mut floorCap := 0.0
+  let mut heldDelay := 0.0
+  let mut pricedBound := 0.0
   let mut acc := ({} : WindowAudit).terms
   for h : ix in [:ds.size] do
     let d := ds[ix]
@@ -736,21 +752,36 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let bound := v.hysteresis + charge + reporting + drift - v.rejected
     let gap := v.applied - v.alternative
     let check := v.hysteresis + v.prior + v.reporting + v.drift - v.rejected
+    let score := evalBayesErmScoreList cfg p d.forecast d.target
+    let rawLoss := score d.raw - score best
+    let raised := d.raw.zipWith (fun x y => y-x) d.levels
+    let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum
+    let slew := (max 1 R).toFloat * p.weights.missed * cfg.rate * p.knobs.speedBound
+    let priced := slew + price + charge + reporting + drift - v.rejected
     let tol := 1e-8 * (1 + v.applied + v.alternative)
+    unless d.raw.length == R && d.levels.length == R && price.isFinite &&
+        priced.isFinite && bound ≤ priced + tol && raised.all (· ≥ -tol) && v.hysteresis ≤ rawLoss + price + tol &&
+        rawLoss ≤ slew + tol do
+      throw s!"Invalid downward limit at block {lo}, raw={rawLoss}, floor={price}, total={v.hysteresis}"
     unless gap.isFinite && check.isFinite && bound.isFinite && gap ≤ bound + tol &&
         (v.reporting - reporting).abs ≤ tol && (v.drift - drift).abs ≤ tol && v.prior ≤ charge + tol &&
         charge ≤ d.priorCap + tol && charge ≥ -tol && gap ≥ -tol && v.rejected ≥ -tol &&
         v.hysteresis ≥ -tol && (gap-check).abs ≤ tol do
       throw s!"Inconsistent window scores at block {lo}, gap={gap}, decomposition={check}"
     let f := (hi-lo).toFloat / ((stop-start)*R).toFloat
+    pricedBound := pricedBound + f*priced
+    rawGap := rawGap + f*rawLoss
+    floorCap := floorCap + f*price
+    heldDelay := heldDelay + f*raised.sum
     priorCap := priorCap + f*d.priorCap
+    excludedPrior := excludedPrior + f*d.excludedPrior
     intervalCap := intervalCap + f*charge
     directBound := directBound + f*bound
     acc := ⟨acc.applied + f*v.applied, acc.alternative + f*v.alternative,
       acc.hysteresis + f*v.hysteresis, acc.prior + f*v.prior, acc.reporting + f*v.reporting,
       acc.drift + f*v.drift, acc.rejected + f*v.rejected⟩
     uncovered := uncovered - (hi-lo)
-  return ⟨acc,uncovered,priorCap,intervalCap,directBound⟩
+  return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,heldDelay,pricedBound⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -771,13 +802,12 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
     let row := probs.getD r.val []
     let rtt := ((lookupEdge st.edges (cfg.host r)).map (·.minRtt)).getD 0
-    -- Evaluating the shared forecast at unit risk gives exactly the radius
-    -- in speakerCombMissProb_bounds. This is a model influence bound only.
-    let radius := forecastContribution p.knobs.priorBlocks (win r).total 0 0 (1 : Float)
+    let blocked := coldSyncBlocked cfg p st.edges r (win r)
+    let charge := decisionPriorCharge cfg p st.edges r (win r)
     msg := msg ++ s!" r{r.val}[n={(win r).total} minRttMs={1000*rtt} " ++
       s!"bestMs={1000*best.getD r.val 0} rawMs={1000*raw.getD r.val 0} " ++
       s!"chosenMs={1000*chosen.getD r.val 0} risk0={row.getD 0 0} riskChosen={row.getD idx 0} " ++
-      s!"maxPriorShiftPerSec={cfg.rate*radius}]"
+      s!"coldBlocked={blocked} priorCharge={charge}]"
   return msg
 
 structure Trial where
@@ -1070,6 +1100,23 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let edge : AlgEdgeEst Float := ⟨0,0,0,0.02⟩
   let risks (stats : AlgSpeakerStats Float) :=
     speakerCombMissProb cfg p [(1,edge)] 0 0 stats
+  let gate := deriveParams cfg 2 { costs with sync := 1024 * cfg.rate } kn
+  let atBudget := 2 * gate.syncBudget
+  let row (rtt : Float) (st : AlgSpeakerStats Float) :=
+    speakerCombMissProb cfg gate [(1,{ edge with minRtt := rtt })] 0 0 st
+  let over := atBudget + edge.minRtt
+  check (row over empty == List.replicate (max 1 kn.latGrid + 1) 1 &&
+    (row atBudget empty).getLast?.any (· < 1) &&
+    (row over (recordDelay kn empty 0.01)).getLast?.any (· < 1) &&
+    (speakerCombMissProb cfg gate [] 0 0 empty).getLast?.any (· < 1))
+    "only a blocked remote without feedback gets a constant miss forecast"
+  let bad := [(1,{ edge with minRtt := over })]
+  check (decisionPriorCharge cfg gate bad 0 empty == 0 &&
+    !coldSyncBlocked { cfg with host := fun _ => cfg.sender } gate [(cfg.sender,{ edge with minRtt := over })] 0 empty)
+    "local playback ignores network admission and a constant forecast has no ranking charge"
+  let pricing := { p with weights := { costs with latency := 0, tracking := 1 } }
+  check (close (floorPrice pricing 1 0 0.5) (-0.75) && close (floorPrice pricing 0 0 0.5) 0.25 &&
+    floorPrice pricing 1 0.5 0.5 == 0) "raising a level toward the target credits tracking"
   let first := risks empty
   let filled := risks (recordDelay kn empty 0.01)
   for row in [first, filled, risks (recordLost empty)] do
@@ -1213,6 +1260,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println s!"  drift {term (·.drift)} minus rejected advantage {term (·.rejected)}"
     IO.println s!"  prior cap {mean (·.audit.priorCap)} gap using cap {mean (fun t =>
       t.audit.terms.applied - t.audit.terms.alternative - t.audit.terms.prior + t.audit.priorCap)}"
+    IO.println (s!"  before downward limit {mean (·.audit.rawGap)} floor price {mean (·.audit.floorCap)} " ++
+      s!"held ms {mean (fun t => 1000*t.audit.heldDelay)}")
+    IO.println s!"  gap using speed and floor prices {mean (·.audit.pricedBound)}"
+    IO.println s!"  constant forecast allowance removed {mean (·.audit.excludedPrior)}"
     IO.println s!"  interval cap {mean (·.audit.intervalCap)} gap using interval {mean (·.audit.directBound)}"
   let wc := (trials.map fun t => t.result.costs.scale t.weight).foldl CostVec.add CostVec.zero
   let a := wc.scale (1/o.runs.toFloat)

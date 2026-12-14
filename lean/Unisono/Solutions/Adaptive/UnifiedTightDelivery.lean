@@ -6,6 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
+public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightMissed
 public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
@@ -52,6 +53,7 @@ open Unisono.Solutions.Adaptive.Unified (unifiedJumpRoughCap unifiedJumpRoughCap
   unifiedWorld_accruedOutputs_roughness_split_le lintegral_devWanderLip_pair_sq_le)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (floorPrice)
 
 variable {H : Type} {R : ℕ}
 
@@ -3513,7 +3515,7 @@ def speakerEmpProbAt (prior : ℕ) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
     / ((st.total + max 1 prior : ℕ) : ℝ)
 
 /-- Weighted model contribution, including the cold start before delivery feedback. -/
-def speakerPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def deliveryPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
   let kn := p.knobs
@@ -3553,6 +3555,19 @@ def speakerPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let model := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
   forecastContribution kn.priorBlocks st.total (startupDelay evalDep kn isLocal rttObs) L model
 
+/-- The predicted component of the combined row. A blocked receiver
+has no observations and pays a constant unit miss penalty. -/
+def speakerPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
+    (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
+  if coldSyncBlocked cfg p edges r st then 1 else deliveryPredProbAt cfg p edges tgtLat r st j
+
+theorem coldSyncBlocked_empty (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ)
+    (hb : coldSyncBlocked cfg p edges r st = true) : st.total = 0 := by
+  simp only [coldSyncBlocked, Bool.and_eq_true, beq_iff_eq] at hb
+  exact hb.1.1
+
 theorem speakerEmpProbAt_antitone (prior : ℕ) (st : AlgSpeakerStats ℝ) {j₁ j₂ : ℕ} (h : j₁ ≤ j₂) :
     speakerEmpProbAt prior st j₂ ≤ speakerEmpProbAt prior st j₁ := by
   unfold speakerEmpProbAt
@@ -3567,8 +3582,15 @@ theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams
     (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     (speakerCombMissProb cfg p edges tgtLat r st).getD j 1
       = speakerEmpProbAt p.knobs.priorBlocks st j + speakerPredProbAt cfg p edges tgtLat r st j := by
+  unfold speakerCombMissProb speakerPredProbAt
+  by_cases hb : coldSyncBlocked cfg p edges r st = true
+  · rw [ite_eq_left hb, ite_eq_left hb]
+    simp [speakerEmpProbAt, coldSyncBlocked_empty cfg p edges r st hb, List.getD_eq_getElem?_getD,
+      Nat.lt_succ_of_le hj]
+    rfl
+  rw [ite_eq_right hb, ite_eq_right hb]
   set gN := max 1 p.knobs.latGrid
-  let pPredAt : ℕ → ℝ := speakerPredProbAt cfg p edges tgtLat r st
+  let pPredAt : ℕ → ℝ := deliveryPredProbAt cfg p edges tgtLat r st
   have hfold : ∀ m : ℕ,
       let res := (List.range m).foldl (fun (acc : ℕ × List ℝ) k =>
         let cumLe := acc.1 + st.counts.getD k 0
@@ -3596,24 +3618,23 @@ theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams
           rw [Finset.sum_range_succ]
           rfl
         rw [hemp_eq]; rfl
-  have hlist : speakerCombMissProb cfg p edges tgtLat r st
+  have hlist : speakerDeliveryForecast cfg p edges tgtLat r st
       = (List.range (gN + 1)).map fun k => speakerEmpProbAt p.knobs.priorBlocks st k + pPredAt k := by
     have hspec := (hfold (gN + 1)).2
     have hmatch : ∀ a b : ℕ × List ℝ, a = b →
         (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
       rintro ⟨_, _⟩ _ rfl; rfl
-    unfold speakerCombMissProb
+    unfold speakerDeliveryForecast
     refine (hmatch _ _ (congrArg (fun f => (List.range (gN + 1)).foldl f (0, [])) ?_)).trans hspec
     funext acc j
-    dsimp only [pPredAt, speakerPredProbAt]
+    dsimp only [pPredAt, deliveryPredProbAt]
     cases lookupEdge edges (cfg.host r) <;> rfl
   rw [hlist, List.getD_eq_getElem?_getD, List.getElem?_map,
     List.getElem?_range (Nat.lt_succ_of_le hj)]
   rfl
 
-/-- Deterministic ceiling on the extra latency+tracking cost from the smooth downward-drain
-floor (`0` whenever `allowDownwardJump cfg p = true`, and automatically bounded by
-`(maxLat / ermWinDur) * R * w.missed * rate` whenever `allowDownwardJump cfg p = false`). -/
+/-- Coarse full-range latency and tracking allowance. The actual
+increment is bounded by the sum of the per-speaker `floorPrice` terms. -/
 def downFloorSlack (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) : ℝ :=
   if allowDownwardJump cfg p then 0
   else (R : ℝ) * (p.weights.latency * p.knobs.maxLat + p.weights.tracking * p.knobs.maxLat ^ 2)
@@ -3753,7 +3774,10 @@ theorem speakerPredProbAt_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) :
     0 ≤ speakerPredProbAt cfg p edges tgtLat r st j := by
-  unfold speakerPredProbAt; dsimp only
+  unfold speakerPredProbAt
+  split
+  · exact zero_le_one
+  unfold deliveryPredProbAt; dsimp only
   unfold forecastContribution
   split
   · exact le_max_of_le_left (coldMiss_nonneg _ _)
@@ -3792,6 +3816,12 @@ theorem speakerPredProbAt_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     speakerPredProbAt cfg p edges tgtLat r st j ≤
       ((max 1 p.knobs.priorBlocks : ℕ) : ℝ) / ((st.total + max 1 p.knobs.priorBlocks : ℕ) : ℝ) := by
   unfold speakerPredProbAt
+  split
+  next hb =>
+    have hk : (0 : ℝ) < ((max 1 p.knobs.priorBlocks : ℕ) : ℝ) :=
+      Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
+    rw [coldSyncBlocked_empty cfg p edges r st hb, zero_add, div_self hk.ne']
+  unfold deliveryPredProbAt
   dsimp only
   refine forecastContribution_le _ _ _ _ _ ?_
   by_cases hloc : cfg.host r = cfg.sender
@@ -4025,6 +4055,9 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     exact mul_le_mul_of_nonneg_left (mul_le_mul hfab hfab hfa (hfa.trans hfab)) hmax.le
 
   unfold speakerPredProbAt
+  split
+  · exact le_rfl
+  unfold deliveryPredProbAt
   dsimp only
   refine forecastContribution_mono _ _ _ hlevel ?_
   by_cases hloc : cfg.host r = cfg.sender
@@ -4032,24 +4065,27 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
     exact lateDeliveryProb_antitone_median _ _ _ tgtLat _ _ _ hlevel
 
-/-- **Deterministic hysteresis score bound (`chooseLevelsHyst_score_le`):**
-`chooseLevelsHyst` exceeds `chooseBayesErm` by at most the slew-vs-jump threshold plus
-`downFloorSlack cfg p` (`0` when `allowDownwardJump cfg p = true`, and automatically bounded by
-`(maxLat / ermWinDur) * R * w.missed * rate` when `allowDownwardJump cfg p = false`). -/
-theorem chooseLevelsHyst_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+/-- A common downward limit contracts distances to the correspondingly
+raised anchor. It can only reduce forecast misses. Charge the exact change
+in latency and tracking, which vanishes for each unaffected speaker. -/
+theorem chooseLevelsHyst_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
-    (htgt : 0 ≤ tgtLat) (hmax : 0 < p.knobs.maxLat)
+    (hmax : 0 < p.knobs.maxLat)
     (hws : 0 ≤ p.weights.sync) (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
-    (hmp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
-    (hjump_nn : 0 ≤ (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound) :
-    let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
-    evalBayesErmScore cfg p probTab tgtLat (chooseLevelsHyst cfg p edges tgtLat winStats prevLevels)
-      ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
-        + (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
-        + downFloorSlack cfg p := by
+    (hmp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    let probTab := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+    let raw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
+    let chosen := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
+    let price := ∑ r, floorPrice p tgtLat (raw r) (chosen r)
+    evalBayesErmScore cfg p probTab tgtLat chosen ≤ evalBayesErmScore cfg p probTab tgtLat raw + price ∧
+      (0 ≤ tgtLat → price ≤ downFloorSlack cfg p) := by
   intro probTab
-  have hraw := chooseLevelsHystRaw_score_le cfg p edges tgtLat winStats prevLevels hjump_nn
+  have hprice (x y : ℝ) : floorPrice p tgtLat x y =
+      p.weights.latency * y + p.weights.tracking * (y - tgtLat)^2 -
+        (p.weights.latency * x + p.weights.tracking * (x - tgtLat)^2) := by
+    change (y - x) * (p.weights.latency + p.weights.tracking * (y + x - (tgtLat + tgtLat))) = _
+    ring
   have hslack_nn : 0 ≤ downFloorSlack cfg p := by
     unfold downFloorSlack; split_ifs
     · exact le_rfl
@@ -4058,7 +4094,8 @@ theorem chooseLevelsHyst_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   unfold chooseLevelsHyst
   dsimp only
   split_ifs with hskip
-  · linarith
+  · simp only [hprice, sub_self, Finset.sum_const_zero, add_zero, le_refl, true_and]
+    exact fun _ => hslack_nn
   · simp only [Bool.or_eq_true] at hskip
     have hnot_adj : allowDownwardJump cfg p = false :=
       Bool.eq_false_iff.mpr fun h => hskip (Or.inr h)
@@ -4110,16 +4147,9 @@ theorem chooseLevelsHyst_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     obtain ⟨_, _, _, hle_ch⟩ :=
       evalBayesErmScore_grid_eq cfg p probTab tgtLat hjCh hmax hws
     have hmCand : max mRaw jFloor ≤ gN := max_le hmRaw (Nat.min_le_left _ _)
-    have hch_le : evalBayesErmScore cfg p probTab tgtLat Lch
-        ≤ evalBayesErmScore cfg p probTab tgtLat Lraw + downFloorSlack cfg p := by
-      refine (hle_ch (max mRaw jFloor) hmCand).trans ?_
-      rw [heq_raw]
-      have hslack_eq : downFloorSlack cfg p
-          = ∑ _r : Fin R, (p.weights.latency * p.knobs.maxLat
-              + p.weights.tracking * p.knobs.maxLat ^ 2) := by
-        unfold downFloorSlack; rw [ite_eq_right (by rw [hnot_adj]; exact Bool.false_ne_true)]
-        simp only [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
-      rw [hslack_eq, ← Finset.sum_add_distrib]
+    constructor
+    · refine (hle_ch (max mRaw jFloor) hmCand).trans ?_
+      rw [heq_raw, ← Finset.sum_add_distrib]
       refine Finset.sum_le_sum fun r _ => ?_
       have hsync : (Lch r - gridPoint gN p.knobs.maxLat (max mRaw jFloor)) ^ 2
           ≤ (Lraw r - gridPoint gN p.knobs.maxLat mRaw) ^ 2 := by
@@ -4137,6 +4167,19 @@ theorem chooseLevelsHyst_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
         exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (le_max_left _ _))
           (speakerPredProbAt_antitone cfg p edges tgtLat r (winStats r) hmax (le_max_left _ _))
       have hmp_le := mul_le_mul_of_nonneg_left hpcomb hmp
+      change _ ≤ _ + floorPrice p tgtLat (Lraw r) (Lch r)
+      rw [hprice]
+      linarith only [hsync_w, hmp_le]
+    · intro htgt
+      have hslack_eq : downFloorSlack cfg p
+          = ∑ _r : Fin R, (p.weights.latency * p.knobs.maxLat
+              + p.weights.tracking * p.knobs.maxLat ^ 2) := by
+        unfold downFloorSlack; rw [ite_eq_right (by rw [hnot_adj]; exact Bool.false_ne_true)]
+        simp only [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
+      rw [hslack_eq]
+      refine Finset.sum_le_sum fun r _ => ?_
+      change floorPrice p tgtLat (Lraw r) (Lch r) ≤ _
+      rw [hprice]
       have hLr_b := hgp_bounds (jRaw r) (hjRaw r).2
       have hLc_b := hgp_bounds (max (jRaw r) jFloor) (hjCh r).2
       rw [← (hjRaw r).1] at hLr_b; rw [← (hjCh r).1] at hLc_b
@@ -4149,8 +4192,27 @@ theorem chooseLevelsHyst_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
         have hsq : (Lch r - tgtLat) ^ 2 - (Lraw r - tgtLat) ^ 2 ≤ p.knobs.maxLat ^ 2 := by
           nlinarith [hLr_b.1, hLc_b.2, hge, htgt]
         nlinarith
-      linarith
-    linarith
+      linarith only [hlat, htrk]
+
+/-- Uniform version of the sender score bound, using the full grid range
+when the downward limit is active. -/
+theorem chooseLevelsHyst_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
+    (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
+    (htgt : 0 ≤ tgtLat) (hmax : 0 < p.knobs.maxLat)
+    (hws : 0 ≤ p.weights.sync) (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
+    (hmp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
+    (hjump_nn : 0 ≤ (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound) :
+    let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+    evalBayesErmScore cfg p probTab tgtLat (chooseLevelsHyst cfg p edges tgtLat winStats prevLevels)
+      ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
+        + (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
+        + downFloorSlack cfg p := by
+  intro probTab
+  have hraw := chooseLevelsHystRaw_score_le cfg p edges tgtLat winStats prevLevels hjump_nn
+  obtain ⟨hfloor, hcap⟩ := chooseLevelsHyst_floor_le cfg p edges tgtLat winStats prevLevels
+    hmax hws hwl hwt hmp
+  exact hfloor.trans (add_le_add hraw (hcap htgt))
 
 /-- **Full coupled 6-weight optimality of `chooseLevelsHyst` (`chooseLevelsHyst_total_le`):**
 for ANY common comparison grid index `j₀ ≤ max 1 latGrid` (`L₀ := G(j₀)`), the selected levels

@@ -1733,11 +1733,11 @@ private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep �
   · exact (measurable_cond' (measurable_sLt measurable_const hstart) measurable_const measurable_const).max hpPred
   · exact (measurable_const.div hden).mul hpPred
 
-private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
     {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
     (hst : Measurable st) :
-    Measurable fun x => speakerCombMissProb cfg p (edges x) (tgt x) r (st x) := by
+    Measurable fun x => speakerDeliveryForecast cfg p (edges x) (tgt x) r (st x) := by
   let rttObs : β → ℝ := fun x => match lookupEdge (edges x) (cfg.host r) with
     | some e => sMax p.knobs.rttFloor e.minRtt | none => baseRttK (s0 : ℝ) s0 s0
   have hrttObs : Measurable rttObs := by
@@ -1806,7 +1806,7 @@ private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : De
           ((ht.comp measurable_fst).prodMk
             ((hst.comp measurable_fst).prodMk (hstart.comp measurable_fst)))).prodMk measurable_snd))
       (measurable_const (a := (0, ([] : List ℝ))))
-  have heq : (fun x => speakerCombMissProb cfg p (edges x) (tgt x) r (st x))
+  have heq : (fun x => speakerDeliveryForecast cfg p (edges x) (tgt x) r (st x))
       = fun x => ((List.range (gN + 1)).foldl
           (fun acc j => speakerCombStep isLocal evalDep evalKn gN p.knobs.priorBlocks p.knobs.maxLat
             (wnHat x) (tgt x) (start x) (st x) acc j) (0, [])).2.reverse := by
@@ -1814,7 +1814,7 @@ private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : De
         (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
       rintro ⟨_, _⟩ _ rfl; rfl
     funext x
-    unfold speakerCombMissProb
+    unfold speakerDeliveryForecast
     refine hpr _ _ (congrArg (fun f => (List.range (gN + 1)).foldl f (0, [])) ?_)
     funext acc j
     unfold speakerCombStep start
@@ -1826,6 +1826,27 @@ private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : De
       cases lookupEdge (edges x) (cfg.host r) <;> rfl
   rw [heq]
   exact measurable_list_reverse' (measurable_snd.comp hfold)
+
+private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {st : β → AlgSpeakerStats ℝ}
+    (hed : Measurable edges) (hst : Measurable st) :
+    Measurable fun x => coldSyncBlocked cfg p (edges x) r (st x) := by
+  have htot := ((comap_measurable algSpeakerStatsEmbed).comp hst).snd.snd.fst
+  unfold coldSyncBlocked
+  refine measurable_bool_and (measurable_bool_and
+    ((Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp htot) measurable_const) ?_
+  exact measurable_opt_elim measurable_const
+    (measurable_sLt measurable_const (measurable_const.mul
+      ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp measurable_snd)))
+    (measurable_lookupEdge hed measurable_const)
+
+private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
+    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
+    (hst : Measurable st) :
+    Measurable fun x => speakerCombMissProb cfg p (edges x) (tgt x) r (st x) :=
+  measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
+    (measurable_speakerDeliveryForecast cfg p r hed ht hst)
 
 private def spkCostAux (gN : ℕ) (maxLat missPen : ℝ) (w : EvalWeights ℝ)
     (tgt : ℝ) (probTab : Fin R → List ℝ) (r' : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
