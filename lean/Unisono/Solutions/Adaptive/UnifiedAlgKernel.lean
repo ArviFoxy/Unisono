@@ -943,25 +943,33 @@ def allowDownwardJump (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
   AlgScalar.le (sMul (sQ 2 1) (sMul w.missed cfg.rate))
     (sMul (sAdd w.latency (sMul w.tracking kn.maxLat)) kn.ermRoundDur)
 
-/-- **Hysteresis-stabilized coupled 6-weight level selector (`chooseLevelsHyst`):**
-starts from `Lraw := chooseLevelsHystRaw ...` and, when `¬ allowDownwardJump cfg p`, floors
-downward reductions smoothly at `oldMax - maxStep` (1-Lipschitz on cross-speaker sync, monotone on
-`pComb`, zero magic constants). -/
+/-- Per-decision descent budget shared by the timing gate and speed regulator. -/
+def drainStep (p : DerivedParams K) : K :=
+  sMin (sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate))
+    (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
+
+/-- Keep the commanded delay continuous between histogram deadlines. Reading
+the previous *actual* command preserves partial progress on the next decision.
+The common floor cannot increase pairwise speaker separation. -/
+def drainFloor (p : DerivedParams K) (prev : List (Fin R × K)) : K :=
+  let oldMax := (List.finRange R).foldl (fun acc r =>
+    sMax acc (sMin (assocGet prev r s0) p.knobs.maxLat)) s0
+  sMax s0 (sMin p.knobs.maxLat (sSub oldMax (drainStep p)))
+
+/-- Lower deadline used to price a continuous command on the delivery grid. -/
+def gridSnap (p : DerivedParams K) (x : K) : K :=
+  let g := max 1 p.knobs.latGrid
+  gridPoint g p.knobs.maxLat (gridFloorIdx g p.knobs.maxLat x)
+
+/-- Limit descent after the empirical risk comparison, without rounding
+the common floor back up to the previous grid point. -/
 def chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : Fin R → K :=
   let Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
   if prevLevels.isEmpty || allowDownwardJump cfg p then Lraw
   else
-    let kn := p.knobs
-    let gN := max 1 kn.latGrid
-    let Lold : Fin R → K := fun r =>
-      gridPoint gN kn.maxLat
-        (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
-    let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
-    let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
-    let oldMax := (List.finRange R).foldl (fun acc r => sMax acc (Lold r)) s0
-    let downFloor := gridPoint gN kn.maxLat (min gN (gridBucket gN kn.maxLat (sSub oldMax maxStep)))
+    let downFloor := drainFloor p prevLevels
     fun r => sMax (Lraw r) downFloor
 
 /-- Memoized list-returning implementation of `chooseBayesErm`: computes `probList` and `LmStar`
@@ -1070,15 +1078,7 @@ def chooseLevelsHystList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPar
   let LrawList := chooseLevelsHystRawList cfg p edges tgtLat winStats prevLevels
   if prevLevels.isEmpty || allowDownwardJump cfg p then LrawList
   else
-    let kn := p.knobs
-    let gN := max 1 kn.latGrid
-    let LoldList : List K := (List.finRange R).map fun r =>
-      gridPoint gN kn.maxLat
-        (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
-    let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
-    let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
-    let oldMax := (List.finRange R).foldl (fun acc r => sMax acc (LoldList.getD r.val s0)) s0
-    let downFloor := gridPoint gN kn.maxLat (min gN (gridBucket gN kn.maxLat (sSub oldMax maxStep)))
+    let downFloor := drainFloor p prevLevels
     (List.finRange R).map fun r => sMax (LrawList.getD r.val s0) downFloor
 
 theorem finRange_map_getD {R : Nat} {α : Type} (f : Fin R → α) (d : α) (r : Fin R) :
@@ -1178,7 +1178,7 @@ theorem chooseLevelsHystList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p 
   split
   · exact chooseLevelsHystRawList_getD_eq cfg p edges tgtLat winStats prevLevels r
   · rw [finRange_map_getD]
-    simp only [finRange_map_getD, chooseLevelsHystRawList_getD_eq]
+    rw [chooseLevelsHystRawList_getD_eq]
 
 /-! ### Component 4: Speed-bounded LQR playout regulator with synced-clock hard deadline -/
 

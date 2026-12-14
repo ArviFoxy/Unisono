@@ -2311,24 +2311,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
     have helv_bounds : 0 ≤ e.lv r ∧ e.lv r ≤ knobs.maxLat := by
       obtain ⟨edges, winStats, prevLv, _, hlv_eq⟩ := hgood_e
       rw [hlv_eq]
-      obtain ⟨jCh, hjCh⟩ := chooseLevelsHyst_grid_mem cfg tp edges e.tgtLat winStats prevLv c.sync.coe_nonneg
-      obtain ⟨hval, hjle⟩ := hjCh r
-      rw [hval]
-      set gN := max 1 knobs.latGrid
-      have hgN_pos : (0 : ℝ) < ((max 1 gN : ℕ) : ℝ) :=
-        Nat.cast_pos.mpr (Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left 1 gN))
-      have hfrac_nn : 0 ≤ (jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ) :=
-        div_nonneg (Nat.cast_nonneg _) hgN_pos.le
-      have hfrac_le1 : (jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ) ≤ 1 := by
-        rw [div_le_one hgN_pos]; exact Nat.cast_le.mpr (hjle.trans (le_max_right 1 gN))
-      unfold gridPoint
-      change 0 ≤ knobs.maxLat * (((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ))
-          * ((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ)))
-        ∧ knobs.maxLat * (((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ))
-          * ((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ))) ≤ knobs.maxLat
-      have hsq : ((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ))
-          * ((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ)) ≤ 1 := by nlinarith
-      exact ⟨mul_nonneg hk.maxLat_pos.le (mul_nonneg hfrac_nn hfrac_nn), by nlinarith [hk.maxLat_pos]⟩
+      exact chooseLevelsHyst_bounds cfg tp edges e.tgtLat winStats prevLv hk.maxLat_pos.le c.sync.coe_nonneg r
     -- Convexity helper for `t = out k0 + α * (out (k0+1) - out k0)`
     have hout_gap : (w.speaker r).out (k0 + 1) - (w.speaker r).out k0
         ≤ Real.exp maxClockLogRate / dep.rate := by

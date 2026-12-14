@@ -113,6 +113,128 @@ theorem sender_commit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : 
 
 open scoped ENNReal
 
+/-- Exact signed decrease at a sender commitment with the smooth limit
+enabled. A positive request below the previous maximum spends the smaller
+of the requested decrease and the available budget, even between bins. -/
+theorem sender_drain_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (w : World H R) (hk : TightKnobsValid kn) (n : ℕ) (r : Fin R) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := tightHostStateAt dep la c kn w la dep.sender n
+    let t := tightHostStateAt dep la c kn w la dep.sender (n+1)
+    let old := (List.finRange R).foldl (fun acc q =>
+      max acc (min (assocGet s.levels q 0) kn.maxLat)) 0
+    let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+    committed s t = true → s.levels.isEmpty = false → allowDownwardJump cfg p = false →
+      old - assocGet t.levels r 0 = min (old - raw r) (drainStep p) := by
+  intro cfg p s t old raw hc hn hj
+  have hold : old ≤ kn.maxLat := by
+    have h (ls : List (Fin R)) (init : ℝ) (hi : init ≤ kn.maxLat) :
+        ls.foldl (fun acc q => max acc (min (assocGet s.levels q 0) kn.maxLat)) init ≤ kn.maxLat := by
+      induction ls generalizing init with
+      | nil => exact hi
+      | cons q qs ih => exact ih _ (max_le hi (min_le_right _ _))
+    exact h _ _ hk.maxLat_pos.le
+  have hstep : 0 ≤ drainStep p := by
+    have hhalf : (0 : ℝ) ≤ sQ 1 2 := by
+      change (0 : ℝ) ≤ ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)
+      norm_num
+    exact le_min (mul_nonneg hhalf (mul_nonneg hk.lqrGateFrac_pos.le
+      (tightParams_syncErrGate_nonneg dep la c hk)))
+      (mul_nonneg (mul_nonneg hhalf hk.speedBound_nonneg) hk.ermRoundDur_pos.le)
+  have hraw : 0 ≤ raw r := by
+    obtain ⟨j, h⟩ := chooseLevelsHystRaw_grid_mem cfg p t.edges t.lastTarget
+      (decisionStats p s t) s.levels c.sync.coe_nonneg
+    unfold raw
+    rw [(h r).1]
+    exact mul_nonneg hk.maxLat_pos.le (mul_self_nonneg _)
+  rw [show assocGet t.levels r 0 = _ from congrFun (sender_commit_eq dep la c kn w n hc) r]
+  change old - chooseLevelsHyst cfg p t.edges t.lastTarget (decisionStats p s t) s.levels r = _
+  simp only [chooseLevelsHyst, hn, hj, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+  change old - max (raw r) (max 0 (min kn.maxLat (old - drainStep p))) = _
+  rw [min_eq_right ((sub_le_self _ hstep).trans hold), ← max_assoc, max_eq_left hraw]
+  rcases le_total (raw r) (old - drainStep p) with h | h
+  · rw [max_eq_right h, sub_sub_cancel, min_eq_right (by linarith only [h])]
+  · rw [max_eq_left h, min_eq_left (by linarith only [h])]
+
+/-- Last fully covered deadline for each actual command. -/
+def storedGrid (p : DerivedParams ℝ) (t : AlgState H R ℝ) (r : Fin R) : ℝ :=
+  gridSnap p (assocGet t.levels r 0)
+
+/-- Restore the exact latency and tracking price after scoring delivery
+at the lower bin. The synchronization price stays conservative. -/
+def commandAdjustment (p : DerivedParams ℝ) (t : AlgState H R ℝ) : ℝ :=
+  ∑ r, floorPrice p t.lastTarget (storedGrid p t r) (assocGet t.levels r 0)
+
+private theorem sender_grid_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (w : World H R) (hk : TightKnobsValid kn) (n : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := tightHostStateAt dep la c kn w la dep.sender n
+    let t := tightHostStateAt dep la c kn w la dep.sender (n+1)
+    committed s t = true →
+      storedGrid p t = chooseLevelsGrid cfg p t.edges t.lastTarget (decisionStats p s t) s.levels := by
+  intro cfg p s t hc
+  funext r
+  unfold storedGrid
+  rw [show assocGet t.levels r 0 = _ from congrFun (sender_commit_eq dep la c kn w n hc) r]
+  exact chooseLevelsGrid_eq cfg p _ _ _ _ hk.maxLat_pos c.sync.coe_nonneg r
+
+/-- The actual commands are obtained by raising all lower grid deadlines
+to the same floor. Consequently the grid comparison cannot undercharge
+synchronization, even if some speakers are already above the floor. -/
+theorem sender_command_score_le (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (w : World H R) (hk : TightKnobsValid kn) (n : ℕ) (anchor : ℝ) :
+    let p := tightParamsOfDeployment dep la c kn
+    let s := tightHostStateAt dep la c kn w la dep.sender n
+    let t := tightHostStateAt dep la c kn w la dep.sender (n+1)
+    let cost := fun x a : ℝ => p.weights.sync * (x-a)^2 + p.weights.latency * x +
+      p.weights.tracking * (x-t.lastTarget)^2
+    committed s t = true →
+      ∃ a : ℝ, (∑ r : Fin R, cost (assocGet t.levels r 0) a) ≤
+        (∑ r : Fin R, cost (storedGrid p t r) anchor) + commandAdjustment p t := by
+  intro p s t cost hc
+  let cfg := AlgConfig.ofDeployment dep
+  let win := decisionStats p s t
+  let floor := drainFloor p s.levels
+  have hf : gridSnap p floor ≤ floor :=
+    (gridSnap_spec p hk.maxLat_pos (x := floor) (le_max_left _ _)
+      (max_le hk.maxLat_pos.le (min_le_left _ _))).1
+  let raise := fun x : ℝ =>
+    if s.levels.isEmpty || allowDownwardJump cfg p then x else max x floor
+  have he (r : Fin R) : assocGet t.levels r 0 = raise (storedGrid p t r) := by
+    have heq : storedGrid p t = chooseLevelsGrid cfg p t.edges t.lastTarget win s.levels :=
+      sender_grid_eq dep la c kn w hk n hc
+    rw [show assocGet t.levels r 0 = _ from congrFun (sender_commit_eq dep la c kn w n hc) r, heq]
+    change chooseLevelsHyst cfg p t.edges t.lastTarget win s.levels r = _
+    unfold chooseLevelsHyst chooseLevelsGrid raise
+    dsimp only
+    split
+    · rfl
+    · change max _ floor = max (max _ (gridSnap p floor)) floor
+      rw [max_assoc, max_eq_right hf]
+  refine ⟨raise anchor, ?_⟩
+  unfold commandAdjustment
+  rw [← Finset.sum_add_distrib]
+  refine Finset.sum_le_sum fun r _ => ?_
+  have hs : |raise (storedGrid p t r) - raise anchor| ≤ |storedGrid p t r - anchor| := by
+    unfold raise
+    split
+    · exact le_rfl
+    · exact abs_max_sub_max_le_abs _ _ _
+  have hsq := mul_le_mul_of_nonneg_left (pow_le_pow_left₀ (abs_nonneg _) hs 2)
+    (show 0 ≤ p.weights.sync from c.sync.coe_nonneg)
+  rw [sq_abs, sq_abs] at hsq
+  rw [he]
+  have hprice (x y : ℝ) : floorPrice p t.lastTarget x y =
+      p.weights.latency*y + p.weights.tracking*(y-t.lastTarget)^2 -
+        (p.weights.latency*x + p.weights.tracking*(x-t.lastTarget)^2) := by
+    change (y-x) * (p.weights.latency + p.weights.tracking * (y+x-(t.lastTarget+t.lastTarget))) = _
+    ring
+  rw [hprice]
+  unfold cost
+  linarith only [hsq]
+
 /-- Score a sender commitment using its actual stored levels. In particular,
 the initial levels and the pre-rollover history are taken from the run. -/
 def storedTerms (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgState H R ℝ)
@@ -123,7 +245,7 @@ def storedTerms (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgStat
   compareWindow cfg p t.lastTarget
     (rs.map fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r))
     (table win) (table past) (table future)
-    (rs.map fun r => assocGet t.levels r 0)
+    (rs.map (storedGrid p t))
     (rs.map (chooseBayesErm cfg p t.edges t.lastTarget win)) (rs.map alt)
 
 /-- Directly price the change in interval mass using the same histograms
@@ -202,7 +324,7 @@ theorem storedTerms_hysteresis_le (hk : TightKnobsValid kn) (n : ℕ)
     let s := senderAt dep la c kn w n
     let t := senderAt dep la c kn w (n+1)
     committed s t = true →
-      (storedTerms cfg p s t past future alt).hysteresis ≤ senderHysteresisCap cfg p s t := by
+      (storedTerms cfg p s t past future alt).hysteresis + commandAdjustment p t ≤ senderHysteresisCap cfg p s t := by
   intro cfg p s t hc
   have hs : 0 ≤ (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound :=
     mul_nonneg (mul_nonneg (mul_nonneg (le_max_of_le_left zero_le_one)
@@ -211,18 +333,29 @@ theorem storedTerms_hysteresis_le (hk : TightKnobsValid kn) (n : ℕ)
     add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
       (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
   have hr := chooseLevelsHystRaw_score_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels hs
-  have hf := (chooseLevelsHyst_floor_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+  have hf := (chooseLevelsGrid_floor_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
     hk.maxLat_pos c.sync.coe_nonneg c.latency.coe_nonneg c.tracking.coe_nonneg hp).1
-  have heq : (fun r => assocGet t.levels r 0) =
-      chooseLevelsHyst cfg p t.edges t.lastTarget (decisionStats p s t) s.levels :=
-    sender_commit_eq dep la c kn w n hc
-  dsimp only [storedTerms, compareWindow, senderHysteresisCap]
+  have heq : storedGrid p t =
+      chooseLevelsGrid cfg p t.edges t.lastTarget (decisionStats p s t) s.levels :=
+    sender_grid_eq dep la c kn w hk n hc
+  dsimp only [storedTerms, compareWindow, senderHysteresisCap, commandAdjustment]
   rw [evalBayesErmScoreList_eq, evalBayesErmScoreList_eq, heq]
-  simp only [show ∀ r, assocGet t.levels r 0 = _ from fun r => congrFun heq r]
-  exact sub_le_iff_le_add'.mpr (hf.trans ((add_le_add hr le_rfl).trans_eq (add_assoc _ _ _)))
+  refine (add_le_add (sub_le_iff_le_add'.mpr (hf.trans
+    ((add_le_add hr le_rfl).trans_eq (add_assoc _ _ _)))) le_rfl).trans_eq ?_
+  rw [add_assoc, ← Finset.sum_add_distrib]
+  refine congrArg (_ + ·) (Finset.sum_congr rfl fun r _ => ?_)
+  have h (a b c : ℝ) : floorPrice p t.lastTarget a b + floorPrice p t.lastTarget b c =
+      floorPrice p t.lastTarget a c := by
+    let cost := fun x y : ℝ => (y-x) * (p.weights.latency + p.weights.tracking *
+      (y+x-(t.lastTarget+t.lastTarget)))
+    change cost a b + cost b c = cost a c
+    unfold cost
+    ring
+  exact h _ _ _
 
 structure DeliveryComparison where
   terms : WindowTerms ℝ
+  adjustment : ℝ
   hysteresisCap : ℝ
   priorCap : ℝ
   reportingCost : ℝ
@@ -247,21 +380,21 @@ def deliveryComparison (lo hi N n : ℕ) (j : Fin R → ℕ) : DeliveryCompariso
     let future := deliveredWindow dep la c kn w start stop
     let alt := fun r => gridPoint (max 1 kn.latGrid) kn.maxLat (min (j r) (max 1 kn.latGrid))
     ⟨storedTerms cfg p (s n) (s (n+1)) past future alt,
-      senderHysteresisCap cfg p (s n) (s (n+1)),
+      commandAdjustment p (s (n+1)), senderHysteresisCap cfg p (s n) (s (n+1)),
       decisionCharge cfg p (s (n+1)).edges (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1)))
-        (fun r => assocGet (s (n+1)).levels r 0) alt,
+        (storedGrid p (s (n+1))) alt,
       movementCost cfg p (decisionStats p (s n) (s (n+1))) past
-        (fun r => assocGet (s (n+1)).levels r 0) alt,
-      movementCost cfg p past future (fun r => assocGet (s (n+1)).levels r 0) alt,
+        (storedGrid p (s (n+1))) alt,
+      movementCost cfg p past future (storedGrid p (s (n+1))) alt,
       ((stop-start : ℕ) : ℝ) / (((hi-lo)*R : ℕ) : ℝ)⟩
-  else ⟨⟨0,0,0,0,0,0,0⟩,0,0,0,0,0⟩
+  else ⟨⟨0,0,0,0,0,0,0⟩,0,0,0,0,0,0⟩
 
 def DeliveryComparison.gap (d : DeliveryComparison) : ℝ :=
-  d.weight * (d.terms.applied - d.terms.alternative)
+  d.weight * (d.terms.applied - d.terms.alternative + d.adjustment)
 
 def DeliveryComparison.bound (d : DeliveryComparison) : ℝ :=
   d.weight * (d.terms.hysteresis + d.priorCap + d.reportingCost +
-    d.driftCost - d.terms.rejected)
+    d.driftCost - d.terms.rejected + d.adjustment)
 
 /-- A pathwise bound for the delivery-grid component at any sender step,
 including unchanged states, cold starts and arbitrary outages. -/
@@ -280,19 +413,19 @@ theorem deliveryComparison_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : F
       let v := storedTerms cfg p (s n) (s (n+1)) past future alt
       v.applied - v.alternative ≤ v.hysteresis +
         decisionCharge cfg p (s (n+1)).edges (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1)))
-          (fun r => assocGet (s (n+1)).levels r 0) alt +
+          (storedGrid p (s (n+1))) alt +
         movementCost cfg p (decisionStats p (s n) (s (n+1))) past
-          (fun r => assocGet (s (n+1)).levels r 0) alt +
-        movementCost cfg p past future (fun r => assocGet (s (n+1)).levels r 0) alt - v.rejected := by
+          (storedGrid p (s (n+1))) alt +
+        movementCost cfg p past future (storedGrid p (s (n+1))) alt - v.rejected := by
     intro past future hcommit alt v
     have heq : v = decisionTerms cfg p (s (n+1)).edges (s (n+1)).lastTarget
         (decisionStats p (s n) (s (n+1))) past future (s n).levels alt := by
       unfold v storedTerms
-      rw [show (fun r => assocGet (s (n+1)).levels r 0) = _ from
-        sender_commit_eq dep la c kn w n hcommit]
+      rw [show (storedGrid p (s (n+1))) = _ from
+        sender_grid_eq dep la c kn w hk n hcommit]
       rfl
-    rw [heq, show (fun r => assocGet (s (n+1)).levels r 0) = _ from
-      sender_commit_eq dep la c kn w n hcommit]
+    rw [heq, show (storedGrid p (s (n+1))) = _ from
+      sender_grid_eq dep la c kn w hk n hcommit]
     have hj : ∀ r, alt r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
         (min (j r) (max 1 kn.latGrid)) ∧ min (j r) (max 1 kn.latGrid) ≤ max 1 p.knobs.latGrid :=
       fun _ => ⟨rfl, Nat.min_le_right _ _⟩
@@ -305,7 +438,7 @@ theorem deliveryComparison_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : F
   dsimp only [deliveryComparison]
   split
   next hc =>
-    exact mul_le_mul_of_nonneg_left (hrun _ _ hc)
+    exact mul_le_mul_of_nonneg_left (add_le_add (hrun _ _ hc) le_rfl)
       (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
   · simp only [DeliveryComparison.gap, DeliveryComparison.bound, zero_mul, le_refl]
 
@@ -314,6 +447,9 @@ speed allowance and signed per-speaker floor prices. -/
 def DeliveryComparison.pricedBound (d : DeliveryComparison) : ℝ :=
   d.weight * (d.hysteresisCap + d.priorCap + d.reportingCost + d.driftCost - d.terms.rejected)
 
+private theorem add_command_price {a b c : ℝ} (i j k l : ℝ) (h : a + b ≤ c) :
+    a + i + j + k - l + b ≤ c + i + j + k - l := by linarith only [h]
+
 theorem deliveryComparison_bound_le_priced (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let d := deliveryComparison dep la c kn w lo hi N n j
     d.bound ≤ d.pricedBound := by
@@ -321,9 +457,8 @@ theorem deliveryComparison_bound_le_priced (hk : TightKnobsValid kn) (lo hi N n 
   split
   next hc =>
     refine mul_le_mul_of_nonneg_left ?_ (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
-    exact sub_le_sub (add_le_add (add_le_add (add_le_add
-      (storedTerms_hysteresis_le dep la c kn w hk n _ _ _ hc) le_rfl) le_rfl) le_rfl) le_rfl
-  · exact le_rfl
+    exact add_command_price _ _ _ _ (storedTerms_hysteresis_le dep la c kn w hk n _ _ _ hc)
+  · simp only [DeliveryComparison.bound, DeliveryComparison.pricedBound, zero_mul, le_refl]
 
 end Run
 

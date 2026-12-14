@@ -126,33 +126,11 @@ theorem levelListFn_computeLevelList [DecidableEq H] (cfg : AlgConfig H R ℝ) (
   funext r
   unfold levelListFn
   rw [assocGet_computeLevelList]
-  obtain ⟨jCh, hjCh⟩ := chooseLevelsHyst_grid_mem cfg p edges tgtLat
+  have h := chooseLevelsHyst_bounds cfg p edges tgtLat
     (fun r' => sumWindowStats p.knobs.latGrid
       (rounds.map fun rnd => assocGet rnd r' (AlgSpeakerStats.empty p.knobs.latGrid)))
-    prev hws
-  obtain ⟨hval, hjle⟩ := hjCh r
-  rw [hval]
-  set gN := max 1 p.knobs.latGrid
-  have hgN_pos : (0 : ℝ) < ((max 1 gN : ℕ) : ℝ) :=
-    Nat.cast_pos.mpr (Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left 1 gN))
-  have hfrac_nn : 0 ≤ (jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ) :=
-    div_nonneg (Nat.cast_nonneg _) hgN_pos.le
-  have hfrac_le1 : (jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ) ≤ 1 := by
-    rw [div_le_one hgN_pos]
-    exact Nat.cast_le.mpr (hjle.trans (le_max_right 1 gN))
-  have hgp_nn : 0 ≤ gridPoint gN p.knobs.maxLat (jCh r) := by
-    unfold gridPoint
-    change 0 ≤ p.knobs.maxLat * (((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ))
-      * ((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ)))
-    exact mul_nonneg hmax (mul_nonneg hfrac_nn hfrac_nn)
-  have hgp_le : gridPoint gN p.knobs.maxLat (jCh r) ≤ p.knobs.maxLat := by
-    unfold gridPoint
-    change p.knobs.maxLat * (((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ))
-      * ((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ))) ≤ p.knobs.maxLat
-    have hsq : ((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ))
-        * ((jCh r : ℝ) / ((max 1 gN : ℕ) : ℝ)) ≤ 1 := by nlinarith
-    nlinarith
-  rw [min_eq_left hgp_le, max_eq_right hgp_nn]
+    prev hmax hws r
+  rw [min_eq_left h.2, max_eq_right h.1]
 
 theorem syncInfoFor_levels_isEmpty [DecidableEq H] (p : DerivedParams ℝ) (st : AlgState H R ℝ)
     (dst : H) (now : ℝ) (hR : 0 < R) :

@@ -207,7 +207,7 @@ def decisionTerms (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let table := fun s : Fin R → AlgSpeakerStats ℝ => rs.map fun r => rawTable p.knobs.latGrid (s r)
   compareWindow cfg p tgt (rs.map fun r => speakerCombMissProb cfg p edges tgt r (win r))
     (table win) (table past) (table future)
-    (rs.map (chooseLevelsHyst cfg p edges tgt win prev)) (rs.map (chooseBayesErm cfg p edges tgt win))
+    (rs.map (chooseLevelsGrid cfg p edges tgt win prev)) (rs.map (chooseBayesErm cfg p edges tgt win))
     (rs.map alt)
 
 private theorem empirical_scale (p : DerivedParams ℝ) (st : AlgSpeakerStats ℝ) (i : ℕ) :
@@ -296,7 +296,7 @@ theorem intervalCharge_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 reported blocks, including the chosen sync anchor. The excess is the exact
 hysteresis score increment plus one prior share per nonconstant forecast, priced in
 misses and discontinuities per second. The score excludes playout roughness. -/
-theorem chooseLevelsHyst_observed_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsGrid_observed_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (hp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
@@ -306,7 +306,7 @@ theorem chooseLevelsHyst_observed_le (cfg : AlgConfig H R ℝ) (p : DerivedParam
     let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
     let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
     let score := evalBayesErmScore cfg p q tgt
-    let chosen := chooseLevelsHyst cfg p edges tgt win prev
+    let chosen := chooseLevelsGrid cfg p edges tgt win prev
     let best := chooseBayesErm cfg p edges tgt win
     let cost := fun L a : ℝ => w.sync * (L - a)^2 + w.latency * L + w.tracking * (L - tgt)^2
     ∃ (i : Fin R → ℕ) (m : ℕ), (∀ r, chosen r = G (i r) ∧ i r ≤ g) ∧ m ≤ g ∧
@@ -315,7 +315,7 @@ theorem chooseLevelsHyst_observed_le (cfg : AlgConfig H R ℝ) (p : DerivedParam
           (∑ r, (cost (G (j r)) (G a) + pen * observedMiss (win r) (j r))) +
           (score chosen - score best) + ∑ r, decisionPriorCharge cfg p edges r (win r) := by
   intro g G w pen q score chosen best cost
-  obtain ⟨i, hi⟩ := chooseLevelsHyst_grid_mem cfg p edges tgt win prev hs
+  obtain ⟨i, hi⟩ := chooseLevelsGrid_grid_mem cfg p edges tgt win prev hs
   obtain ⟨m, hm, heq, _⟩ := evalBayesErmScore_grid_eq cfg p q tgt hi hmax hs
   refine ⟨i, m, hi, hm, ?_⟩
   intro j a hj ha
@@ -361,15 +361,15 @@ theorem decisionTerms_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     let pen := gridPenalty cfg p
     v.applied - v.alternative = v.hysteresis + v.prior + v.reporting + v.drift - v.rejected ∧
     0 ≤ v.hysteresis ∧ 0 ≤ v.rejected ∧ v.prior ≤
-      decisionCharge cfg p edges tgt win (chooseLevelsHyst cfg p edges tgt win prev) alt ∧
+      decisionCharge cfg p edges tgt win (chooseLevelsGrid cfg p edges tgt win prev) alt ∧
     ∃ i : Fin R → ℕ,
-      (∀ r, chooseLevelsHyst cfg p edges tgt win prev r =
+      (∀ r, chooseLevelsGrid cfg p edges tgt win prev r =
         gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧ i r ≤ max 1 p.knobs.latGrid) ∧
       v.reporting = ∑ r, pen * intervalChange (win r) (past r) (i r) (j r) ∧
       v.drift = ∑ r, pen * intervalChange (past r) (future r) (i r) (j r) := by
-  let x := chooseLevelsHyst cfg p edges tgt win prev
+  let x := chooseLevelsGrid cfg p edges tgt win prev
   let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
-  obtain ⟨i, hi⟩ := chooseLevelsHyst_grid_mem cfg p edges tgt win prev hs
+  obtain ⟨i, hi⟩ := chooseLevelsGrid_grid_mem cfg p edges tgt win prev hs
   dsimp only [decisionTerms, compareWindow]
   simp only [evalBayesErmScoreList_eq]
   refine ⟨?_, sub_nonneg.mpr (forecast_min_le cfg p edges tgt win x hi hmax hs),

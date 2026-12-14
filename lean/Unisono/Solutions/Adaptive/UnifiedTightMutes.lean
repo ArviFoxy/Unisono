@@ -1116,34 +1116,25 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
         ≤ speakerPredProbAt cfg p edges tgtLat r (winStats r) j₁) :
     let kn := p.knobs
     let w := p.weights
-    let gN := max 1 kn.latGrid
     let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
-    ∃ mStar : ℕ, mStar ≤ gN ∧
-      ∑ r : Fin R, w.sync * (Lch r - gridPoint gN kn.maxLat mStar) ^ 2
+    ∃ anchor : ℝ,
+      ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
         ≤ (R : ℝ) * (w.latency * kn.maxLat + w.tracking * (kn.maxLat ^ 2 + tgtLat ^ 2))
           + (max 1 R : ℝ) * w.missed * cfg.rate * kn.speedBound := by
-  intro kn w gN Lch
+  intro kn w Lch
+  let gN := max 1 kn.latGrid
   set blkRate := cfg.rate / (cfg.capBlock : ℝ)
   set missPen := w.missed * cfg.rate + w.discontinuities * blkRate
   set probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
   set Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
   obtain ⟨jRaw, hjRaw⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws
-  obtain ⟨mRaw, hmRaw, heq_raw, _⟩ :=
+  obtain ⟨mRaw, _, heq_raw, _⟩ :=
     evalBayesErmScore_grid_eq cfg p probTab tgtLat hjRaw hmax hws
   set jMax : ℕ := Finset.univ.sup'
     (Finset.univ_nonempty_iff.mpr ⟨⟨0, hR⟩⟩) jRaw
   have hjMax_ge : ∀ r, jRaw r ≤ jMax := fun r => Finset.le_sup' jRaw (Finset.mem_univ r)
   have hjMax_le : jMax ≤ gN := Finset.sup'_le _ _ fun r _ => (hjRaw r).2
   set Lmax := gridPoint gN kn.maxLat jMax
-  have hgp_mono : Monotone (gridPoint gN kn.maxLat) := fun a b hab => by
-    unfold gridPoint
-    have hgN_pos : (0 : ℝ) < ((max 1 gN : ℕ) : ℝ) :=
-      Nat.cast_pos.mpr (Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left 1 gN))
-    have hfa : 0 ≤ (a : ℝ) / ((max 1 gN : ℕ) : ℝ) := div_nonneg (Nat.cast_nonneg _) hgN_pos.le
-    have hfab : (a : ℝ) / ((max 1 gN : ℕ) : ℝ) ≤ (b : ℝ) / ((max 1 gN : ℕ) : ℝ) :=
-      div_le_div_of_nonneg_right (Nat.cast_le.mpr hab) hgN_pos.le
-    change kn.maxLat * (((a : ℝ) / _) * ((a : ℝ) / _)) ≤ kn.maxLat * (((b : ℝ) / _) * ((b : ℝ) / _))
-    exact mul_le_mul_of_nonneg_left (mul_le_mul hfab hfab hfa (hfa.trans hfab)) hmax.le
   have hgp_bounds : ∀ k ≤ gN, 0 ≤ gridPoint gN kn.maxLat k ∧ gridPoint gN kn.maxLat k ≤ kn.maxLat := by
     intro k hk
     unfold gridPoint
@@ -1202,21 +1193,11 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
         + (max 1 R : ℝ) * w.missed * cfg.rate * kn.speedBound := by linarith
   dsimp only [Lch]; unfold chooseLevelsHyst; dsimp only
   split_ifs
-  · exact ⟨mRaw, hmRaw, hraw_bd⟩
-  · set Lold : Fin R → ℝ := fun r =>
-      gridPoint gN kn.maxLat
-        (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
-    set maxStep : ℝ := sMin (sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate))
-      (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
-    set oldMax : ℝ := (List.finRange R).foldl (fun acc r => sMax acc (Lold r)) s0
-    set jFloor : ℕ := min gN (gridBucket gN kn.maxLat (sSub oldMax maxStep))
-    set downFloor : ℝ := gridPoint gN kn.maxLat jFloor
-    refine ⟨max mRaw jFloor, max_le hmRaw (Nat.min_le_left _ _), ?_⟩
+  · exact ⟨_, hraw_bd⟩
+  · set downFloor := drainFloor p prevLevels
+    refine ⟨max (gridPoint gN kn.maxLat mRaw) downFloor, ?_⟩
     refine (Finset.sum_le_sum fun r _ => ?_).trans hraw_bd
     refine mul_le_mul_of_nonneg_left ?_ hws
-    have h1 : gridPoint gN kn.maxLat (max mRaw jFloor)
-        = max (gridPoint gN kn.maxLat mRaw) downFloor := hgp_mono.map_max
-    rw [h1]
     have habs : |max (Lraw r) downFloor - max (gridPoint gN kn.maxLat mRaw) downFloor|
         ≤ |Lraw r - gridPoint gN kn.maxLat mRaw| := abs_max_sub_max_le_abs _ _ _
     change (max (Lraw r) downFloor - max (gridPoint gN kn.maxLat mRaw) downFloor) ^ 2 ≤ _
@@ -2383,32 +2364,17 @@ theorem chooseLevelsHystRaw_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : Derive
           exact hle.trans hms_le
       · intro r; simp only [sub_self, abs_zero]; exact hsg'
 
-/-- **Smooth downward-drain step bound (`chooseLevelsHyst_down_step_le`):**
-whenever `prevLevels ≠ []`, `allowDownwardJump cfg p = false`, and `0 < maxLat`, every speaker's
-level drops by at most `maxStep ≤ (1/2) * u * ermRoundDur` relative to its previous level `Lold r`! -/
+/-- The descent bound is relative to the previous *continuous* level.
+There is no grid error term, even after arbitrarily many updates. -/
 theorem chooseLevelsHyst_down_step_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) {prevLevels : List (Fin R × ℝ)}
     (hne : prevLevels ≠ []) (hnot_adj : allowDownwardJump cfg p = false)
-    (hmax : 0 < p.knobs.maxLat)
-    (hstep_nn : 0 ≤ sMin (sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate))
-      (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)) :
-    let kn := p.knobs
-    let gN := max 1 kn.latGrid
-    let Lold : Fin R → ℝ := fun r =>
-      gridPoint gN kn.maxLat
-        (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
-    let maxStep : ℝ := sMin (sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate))
-      (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
-    ∀ r : Fin R, Lold r - chooseLevelsHyst cfg p edges tgtLat winStats prevLevels r ≤ maxStep := by
-  intro kn gN Lold maxStep r
-  have hne_emp : prevLevels.isEmpty = false := by
-    cases prevLevels with | nil => exact absurd rfl hne | cons _ _ => rfl
-  unfold chooseLevelsHyst
-  simp only [hne_emp, hnot_adj, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
-  set oldMax : ℝ := (List.finRange R).foldl (fun acc r' => sMax acc (Lold r')) s0
-  set jFloor : ℕ := min gN (gridBucket gN kn.maxLat (sSub oldMax maxStep))
-  set downFloor : ℝ := gridPoint gN kn.maxLat jFloor
+    (hstep_nn : 0 ≤ drainStep p) (r : Fin R) :
+    min (assocGet prevLevels r 0) p.knobs.maxLat -
+      chooseLevelsHyst cfg p edges tgtLat winStats prevLevels r ≤ drainStep p := by
+  let Lold := fun q : Fin R => sMin (assocGet prevLevels q s0) p.knobs.maxLat
+  let oldMax := (List.finRange R).foldl (fun acc q => sMax acc (Lold q)) s0
   have hfold_ge : Lold r ≤ oldMax := by
     have haux : ∀ (l : List (Fin R)) (init : ℝ), r ∈ l →
         Lold r ≤ l.foldl (fun acc r' => sMax acc (Lold r')) init := by
@@ -2428,35 +2394,12 @@ theorem chooseLevelsHyst_down_step_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
             exact (le_max_right init (Lold r)).trans (hmono tl _)
           · exact ih _ htl
     exact haux (List.finRange R) s0 (List.mem_finRange r)
-  have holdMax_le : oldMax ≤ kn.maxLat := by
-    have hgN_eq : max 1 gN = gN := max_eq_right (le_max_left 1 kn.latGrid)
-    have hgN_pos : (0 : ℝ) < (gN : ℝ) :=
-      Nat.cast_pos.mpr (Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left 1 kn.latGrid))
-    have htop : gridPoint gN kn.maxLat gN = kn.maxLat := by
-      unfold gridPoint; rw [hgN_eq]
-      change kn.maxLat * (((gN : ℝ) / (gN : ℝ)) * ((gN : ℝ) / (gN : ℝ))) = kn.maxLat
-      rw [div_self hgN_pos.ne']; ring
-    have hLold_le : ∀ r' : Fin R, Lold r' ≤ kn.maxLat := fun r' => by
-      have hj_le : gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r' s0) kn.maxLat)) ≤ gN := by
-        unfold gridFloorIdx; rw [hgN_eq]; dsimp only
-        split_ifs
-        · exact Nat.min_le_left _ _
-        · exact (Nat.sub_le _ 1).trans (Nat.min_le_left _ _)
-      exact (gridPoint_mono_real hmax hj_le).trans htop.le
-    have haux : ∀ (l : List (Fin R)) (init : ℝ), init ≤ kn.maxLat →
-        l.foldl (fun acc r' => sMax acc (Lold r')) init ≤ kn.maxLat := by
-      intro l; induction l with
-      | nil => intro init hi; exact hi
-      | cons hd tl ih =>
-          intro init hi; simp only [List.foldl_cons]
-          exact ih _ (max_le hi (hLold_le hd))
-    exact haux (List.finRange R) s0 hmax.le
-  have hsub_le : oldMax - maxStep ≤ downFloor :=
-    gridPoint_min_gridBucket_ge hmax (by linarith)
-  have hch_ge_fl : downFloor
-      ≤ sMax (chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels r) downFloor :=
-    le_max_right _ _
-  linarith
+  unfold chooseLevelsHyst
+  simp only [List.isEmpty_eq_false_iff.mpr hne, hnot_adj, Bool.or_self,
+    Bool.false_eq_true, ↓reduceIte]
+  rw [sub_le_comm]
+  refine le_max_of_le_right (le_max_of_le_right (le_min ?_ (sub_le_sub_right hfold_ge _)))
+  exact (sub_le_self _ hstep_nn).trans (min_le_right _ _)
 
 end AlgPlayedAndMutePathwise
 

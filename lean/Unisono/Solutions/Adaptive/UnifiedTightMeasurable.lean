@@ -2100,23 +2100,12 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
       (measurable_cond' (measurable_sLe hmaxD measurable_const) (hLnew r)
         (measurable_cond' (measurable_sLt measurable_const (hscOld.sub hscNew)) (hLnew r)
           (measurable_cond' (measurable_sLe hscStep hscOld) (hLstep r) (hLold r))))
-  have holdMax : Measurable fun x =>
-      (List.finRange R).foldl (fun acc r' => sMax acc (LoldOf x r')) s0 := by
-    have hfold : ∀ (ls : List (Fin R)) (acc : β → ℝ), Measurable acc →
-        Measurable fun x => ls.foldl (fun a r' => sMax a (LoldOf x r')) (acc x) := by
-      intro ls
-      induction ls with
-      | nil => intro acc ha; exact ha
-      | cons r' tl ih =>
-          intro acc ha
-          exact ih (fun x => sMax (acc x) (LoldOf x r')) (ha.max (hLold r'))
-    exact hfold (List.finRange R) (fun _ => s0) measurable_const
-  have hdownFloor : Measurable fun x =>
-      gridPoint gN p.knobs.maxLat
-        (min gN (gridBucket gN p.knobs.maxLat
-          (sSub ((List.finRange R).foldl (fun acc r' => sMax acc (LoldOf x r')) s0) maxStep))) :=
-    (Measurable.of_discrete (f := fun j : ℕ => gridPoint gN p.knobs.maxLat (min gN j))).comp
-      (measurable_gridBucket gN p.knobs.maxLat (holdMax.sub measurable_const))
+  have hdownFloor : Measurable fun x => drainFloor p (prevLevels x) := by
+    unfold drainFloor
+    refine measurable_const.max (measurable_const.min (Measurable.sub ?_ measurable_const))
+    refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
+    exact measurable_snd.max (((measurable_assocGet hpl (measurable_const (a := r))
+      measurable_const).min measurable_const).comp measurable_fst)
   have hfn : ∀ r : Fin R, Measurable fun x =>
       chooseLevelsHyst cfg p (edges x) (tgt x) (winS x) (prevLevels x) r := fun r => by
     have heq : (fun x => chooseLevelsHyst cfg p (edges x) (tgt x) (winS x) (prevLevels x) r)
@@ -2125,10 +2114,8 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
             chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r
           else
             sMax (chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r)
-              (gridPoint gN p.knobs.maxLat
-                (min gN (gridBucket gN p.knobs.maxLat
-                  (sSub ((List.finRange R).foldl (fun acc r' => sMax acc (LoldOf x r')) s0) maxStep)))) := by
-      funext x; unfold chooseLevelsHyst; dsimp only [smoothGate, maxStep, LoldOf, gN]
+              (drainFloor p (prevLevels x)) := by
+      funext x; unfold chooseLevelsHyst; dsimp only
       split_ifs <;> rfl
     rw [heq]
     exact measurable_cond' (measurable_bool_or hemp measurable_const) (hfnRaw r)

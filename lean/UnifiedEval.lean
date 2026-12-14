@@ -739,14 +739,18 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let future := physicalTable cfg p cap first lo hi
     let best := chooseBayesErmList cfg p d.forecast d.target
     let alt := chooseBayesErmList cfg p future d.target
-    let v := compareWindow cfg p d.target d.forecast d.reported past future d.levels best alt
+    -- Price the last fully covered bin, then restore the actual latency
+    -- and tracking cost. The common floor contracts the spread further.
+    let grid := d.levels.map (gridSnap p)
+    let lift := (grid.zipWith (floorPrice p d.target) d.levels).sum
+    let v := compareWindow cfg p d.target d.forecast d.reported past future grid best alt
     let index := fun L => gridFloorIdx p.knobs.latGrid p.knobs.maxLat L
     let charge := ((List.finRange R).map fun r =>
       intervalCharge cfg p (d.totals.getD r.val 0) (d.reported.getD r.val [])
-        (d.forecast.getD r.val []) (index (d.levels.getD r.val 0)) (index (alt.getD r.val 0))).sum
+        (d.forecast.getD r.val []) (index (grid.getD r.val 0)) (index (alt.getD r.val 0))).sum
     let movement := fun (a b : List (List Float)) => ((List.finRange R).map fun r =>
       intervalMovement cfg p (a.getD r.val []) (b.getD r.val [])
-        (index (d.levels.getD r.val 0)) (index (alt.getD r.val 0))).sum
+        (index (grid.getD r.val 0)) (index (alt.getD r.val 0))).sum
     let reporting := movement d.reported past
     let drift := movement past future
     let bound := v.hysteresis + charge + reporting + drift - v.rejected
@@ -758,9 +762,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum
     let slew := (max 1 R).toFloat * p.weights.missed * cfg.rate * p.knobs.speedBound
     let priced := slew + price + charge + reporting + drift - v.rejected
+    let adjusted := bound + lift
     let tol := 1e-8 * (1 + v.applied + v.alternative)
     unless d.raw.length == R && d.levels.length == R && price.isFinite &&
-        priced.isFinite && bound ≤ priced + tol && raised.all (· ≥ -tol) && v.hysteresis ≤ rawLoss + price + tol &&
+        priced.isFinite && adjusted ≤ priced + tol && raised.all (· ≥ -tol) &&
+        v.hysteresis + lift ≤ rawLoss + price + tol &&
         rawLoss ≤ slew + tol do
       throw s!"Invalid downward limit at block {lo}, raw={rawLoss}, floor={price}, total={v.hysteresis}"
     unless gap.isFinite && check.isFinite && bound.isFinite && gap ≤ bound + tol &&
@@ -776,9 +782,9 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     priorCap := priorCap + f*d.priorCap
     excludedPrior := excludedPrior + f*d.excludedPrior
     intervalCap := intervalCap + f*charge
-    directBound := directBound + f*bound
-    acc := ⟨acc.applied + f*v.applied, acc.alternative + f*v.alternative,
-      acc.hysteresis + f*v.hysteresis, acc.prior + f*v.prior, acc.reporting + f*v.reporting,
+    directBound := directBound + f*adjusted
+    acc := ⟨acc.applied + f*(v.applied+lift), acc.alternative + f*v.alternative,
+      acc.hysteresis + f*(v.hysteresis+lift), acc.prior + f*v.prior, acc.reporting + f*v.reporting,
       acc.drift + f*v.drift, acc.rejected + f*v.rejected⟩
     uncovered := uncovered - (hi-lo)
   return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,heldDelay,pricedBound⟩
@@ -797,7 +803,7 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let chosen := (List.finRange R).map fun r => assocGet st.levels r 0
   let score := evalBayesErmScoreList cfg p probs st.lastTarget
   let mut msg := s!"t={t} targetMs={1000*st.lastTarget} bestScore={score best} " ++
-    s!"rawScore={score raw} chosenScore={score chosen}"
+    s!"rawScore={score raw} lowerGridScore={score (chosen.map (gridSnap p))}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
     let row := probs.getD r.val []
@@ -1117,6 +1123,19 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let pricing := { p with weights := { costs with latency := 0, tracking := 1 } }
   check (close (floorPrice pricing 1 0 0.5) (-0.75) && close (floorPrice pricing 0 0 0.5) 0.25 &&
     floorPrice pricing 1 0.5 0.5 == 0) "raising a level toward the target credits tracking"
+  let top := gate.knobs.maxLat
+  let step := drainStep gate
+  let once := drainFloor gate (R := 2) [(0,top),(1,top)]
+  let twice := drainFloor gate (R := 2) [(0,once),(1,once)]
+  check (0 < step && step < top && close (top-once) step && close (once-twice) step &&
+    gridSnap gate once < once && drainFloor gate (R := 2) [(0,0.0),(1,0.0)] == 0)
+    "accumulate sub-bin descent from the actual previous commands"
+  let drain := { gate with weights := { gate.weights with latency := cfg.rate / kn.ermRoundDur } }
+  let blocked := [(1,{ edge with minRtt := over }),(2,{ edge with minRtt := over })]
+  let descend (x : Float) := chooseLevelsHystList cfg drain blocked 0 (fun _ => empty) [(0,x),(1,0)]
+  check (descend top == [once,once] && descend once == [twice,twice] &&
+    descend (gridSnap gate once) != descend once)
+    "the sender carries the fractional command forward across two decisions"
   let first := risks empty
   let filled := risks (recordDelay kn empty 0.01)
   for row in [first, filled, risks (recordLost empty)] do
