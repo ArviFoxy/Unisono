@@ -5,7 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 import Unisono.Spec.Models.UnifiedWorldKernel
 import Unisono.Solutions.Adaptive.UnifiedBoundKernel
-import Unisono.Solutions.Adaptive.UnifiedAlgKernel
+import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 import Unisono.Spec.TraceObjectives
 import Std.Data.HashMap
@@ -20,6 +20,7 @@ open Unisono.Spec.TraceObjectives
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 structure Rng where
   s : UInt64
@@ -654,15 +655,103 @@ def hostRank (cfg : AlgConfig (Fin H) R Float) (h : Fin H) :=
   if h == cfg.sender then 0 else
     ((List.finRange R).find? fun r => cfg.host r == h).elim (R+1) fun r => 1+r.val
 
+abbrev FirstReceipts := Std.HashMap (Nat × Nat) Float
+
+structure Decision where
+  pastStart : Nat
+  start : Nat
+  target : Float
+  forecast : List (List Float)
+  reported : List (List Float)
+  levels : List Float
+  priorCap : Float
+  totals : List Nat
+
+def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastStart : Nat)
+    (old st : AlgState (Fin H) R Float) : Decision :=
+  let stats := (List.finRange R).map (decisionStats p old st)
+  let rows := (List.finRange R).map fun r =>
+    speakerCombMissProb cfg p st.edges st.lastTarget r
+      (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))
+  ⟨pastStart, old.capCount, st.lastTarget, rows, stats.map (rawTable p.knobs.latGrid),
+    (List.finRange R).map (fun r => assocGet st.levels r 0), (stats.map (priorCharge cfg p)).sum, stats.map (·.total)⟩
+
+/-- Source blocks are grouped by the sender's commitment boundaries. Delayed
+recovery is credited once, even if learned by the sender in a later epoch. -/
+def physicalTable (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (cap : Timeline) (first : FirstReceipts) (lo hi : Nat) : List (List Float) :=
+  (List.finRange R).map fun r => Id.run do
+    let mut stats := AlgSpeakerStats.empty p.knobs.latGrid
+    for b in [lo:hi] do
+      stats := physicalBlock cfg p r cap.starts[b]! first[((cfg.host r).val,b)]? stats
+    return rawTable p.knobs.latGrid stats
+
+structure WindowAudit where
+  terms : WindowTerms Float := ⟨0,0,0,0,0,0,0⟩
+  uncovered : Nat := 0
+  priorCap : Float := 0
+  intervalCap : Float := 0
+  directBound : Float := 0
+
+/-- Average over all scored capture blocks and speakers. Blocks before the
+first sender decision contribute zero to this decision-only diagnostic and
+are counted separately. They still enter the playback cost unconditionally. -/
+def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w : Window)
+    (cap : Timeline) (first : FirstReceipts) (ds : Array Decision) : Except String WindowAudit := do
+  if w.drain < p.knobs.maxLat then throw "Window audit needs drain >= maxLat"
+  let mut start := 0
+  while start+1 < cap.starts.size && cap.starts[start]! < w.warm do start := start+1
+  let mut stop := start
+  while stop+1 < cap.starts.size && cap.starts[stop]! < w.stop do stop := stop+1
+  let mut uncovered := stop-start
+  let mut priorCap := 0.0
+  let mut intervalCap := 0.0
+  let mut directBound := 0.0
+  let mut acc := ({} : WindowAudit).terms
+  for h : ix in [:ds.size] do
+    let d := ds[ix]
+    let lo := max start d.start
+    let hi := min stop ((ds[ix+1]?.map (·.start)).getD stop)
+    if hi ≤ lo then continue
+    let past := physicalTable cfg p cap first d.pastStart d.start
+    let future := physicalTable cfg p cap first lo hi
+    let best := chooseBayesErmList cfg p d.forecast d.target
+    let alt := chooseBayesErmList cfg p future d.target
+    let v := compareWindow cfg p d.target d.forecast d.reported past future d.levels best alt
+    let index := fun L => gridFloorIdx p.knobs.latGrid p.knobs.maxLat L
+    let charge := ((List.finRange R).map fun r =>
+      intervalCharge cfg p (d.totals.getD r.val 0) (d.reported.getD r.val [])
+        (d.forecast.getD r.val []) (index (d.levels.getD r.val 0)) (index (alt.getD r.val 0))).sum
+    let movement := fun (a b : List (List Float)) => ((List.finRange R).map fun r =>
+      intervalMovement cfg p (a.getD r.val []) (b.getD r.val [])
+        (index (d.levels.getD r.val 0)) (index (alt.getD r.val 0))).sum
+    let reporting := movement d.reported past
+    let drift := movement past future
+    let bound := v.hysteresis + charge + reporting + drift - v.rejected
+    let gap := v.applied - v.alternative
+    let check := v.hysteresis + v.prior + v.reporting + v.drift - v.rejected
+    let tol := 1e-8 * (1 + v.applied + v.alternative)
+    unless gap.isFinite && check.isFinite && bound.isFinite && gap ≤ bound + tol &&
+        (v.reporting - reporting).abs ≤ tol && (v.drift - drift).abs ≤ tol && v.prior ≤ charge + tol &&
+        charge ≤ d.priorCap + tol && charge ≥ -tol && gap ≥ -tol && v.rejected ≥ -tol &&
+        v.hysteresis ≥ -tol && (gap-check).abs ≤ tol do
+      throw s!"Inconsistent window scores at block {lo}, gap={gap}, decomposition={check}"
+    let f := (hi-lo).toFloat / ((stop-start)*R).toFloat
+    priorCap := priorCap + f*d.priorCap
+    intervalCap := intervalCap + f*charge
+    directBound := directBound + f*bound
+    acc := ⟨acc.applied + f*v.applied, acc.alternative + f*v.alternative,
+      acc.hysteresis + f*v.hysteresis, acc.prior + f*v.prior, acc.reporting + f*v.reporting,
+      acc.drift + f*v.drift, acc.rejected + f*v.rejected⟩
+    uncovered := uncovered - (hi-lo)
+  return ⟨acc,uncovered,priorCap,intervalCap,directBound⟩
+
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
 def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (t : Float) (old st : AlgState (Fin H) R Float) : String := Id.run do
-  let history := if old.epochId != st.epochId then st.roundHist
-    else old.curRoundStats :: old.roundHist
+  let stats := (List.finRange R).map (decisionStats p old st)
   let empty := AlgSpeakerStats.empty p.knobs.latGrid
-  let stats := (List.finRange R).map fun r =>
-    sumWindowStats p.knobs.latGrid (history.map fun row => assocGet row r empty)
   let win (r : Fin R) := stats.getD r.val empty
   let probs := (List.finRange R).map fun r =>
     speakerCombMissProb cfg p st.edges st.lastTarget r (win r)
@@ -701,11 +790,15 @@ structure Trial where
   policy : Float
   duringRise : Float
   decisions : Array String
+  audit : WindowAudit
 
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (world : Sample H R) (w : Window) (traceLevels : Bool) : Except String Trial := do
+    (world : Sample H R) (w : Window) (traceLevels windows : Bool) : Except String Trial := do
+  let mut first : FirstReceipts := ∅
+  let mut epochs := [0]
+  let mut snapshots := #[]
   let mut decisions := #[]
   let limit := w.stop + w.drain
   let mut queue : Calendar H R := ∅
@@ -739,7 +832,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if b+1 < d.callbacks.size then
           queue := queue.insert (d.callbacks[b+1]!.atT,0,b+1) (.cap (b+1))
         let kept := t < d.line.time ((b+cfg.capBuffer)*bs)
-        if kept then held := held.insert (cfg.sender.val,b)
+        if kept then
+          held := held.insert (cfg.sender.val,b)
+          if windows then first := first.insert (cfg.sender.val,b) t
         let frames := if kept then (List.range' (b*bs) bs).map fun n =>
             (n,world.target (d.line.time n))
           else []
@@ -761,7 +856,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           let seen := if seen.contains i then seen else i :: seen
           symbols := symbols.insert (dst.val,g) seen
           let blocks := (recovered k seen).map (g*k+·)
-          for b in blocks do held := held.insert (dst.val,b)
+          for b in blocks do
+            if windows && !held.contains (dst.val,b) then first := first.insert (dst.val,b) t
+            held := held.insert (dst.val,b)
           frames := blocks.flatMap fun b => List.range' (b*cfg.capBlock) cfg.capBlock
         pure (dst,AlgObs.received src msg frames (world.hosts[dst].clk.read reach))
     let clk := world.hosts[h].clk
@@ -791,9 +888,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           if atSender - edge.refTime ≤ params.fenceAge &&
               !(syncInfoFor params sender h atSender).ready then
             riskBlocked := riskBlocked + (traces[r.val]!.stale - beforeStale)
-    if traceLevels && h == cfg.sender && !st.levels.isEmpty &&
-        (states[h].levels.isEmpty || st.switchFrame != states[h].switchFrame) then
-      decisions := decisions.push (levelTrace cfg params t states[h] st)
+    if (windows || traceLevels) && h == cfg.sender then
+      if st.epochId != states[h].epochId then
+        epochs := pushBounded (max 1 params.knobs.ermWindow + 1) st.epochCap epochs
+      if committed states[h] st then
+        if traceLevels then decisions := decisions.push (levelTrace cfg params t states[h] st)
+        if windows then
+          snapshots := snapshots.push (snapshot cfg params (epochs.head?.getD 0) states[h] st)
     states := states.set h st
     for alarm in act.timers do
       if now < alarm then
@@ -841,8 +942,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     scores := scores.push score
   let result := scoreTrace world.cap.line world.target scores w
   let rate (n : Nat) := n.toFloat / ((w.stop-w.warm)*R.toFloat)
+  let audit ← if windows then auditWindows cfg params w world.cap.line first snapshots else pure {}
   return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
-    rate late,rate unavailable,rate stale,rate riskBlocked,rate policy,rate duringRise,decisions⟩
+    rate late,rate unavailable,rate stale,rate riskBlocked,rate policy,rate duringRise,decisions,audit⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -939,6 +1041,33 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     filled.head? == some 1 && filled.all (fun v => 0 ≤ v && v ≤ 1)) "single miss probability"
   check (close (forecastContribution 3 9 0 0 (1.0 : Float)) 0.25 &&
     close (forecastContribution 3 0 0.1 0.1 (0.25 : Float)) 0.25) "prior weight and startup boundary"
+  let lost := recordLost empty
+  let delayed := physicalBlock cfg p 0 0 (some 0.1) lost
+  let survival := rawTable kn.latGrid delayed
+  check (survival.head? == some 1 && survival.getLast? == some 0.5 &&
+    (rawTable kn.latGrid empty).all (· == 0)) "future table counts losses and delayed recovery"
+  let absent : FirstReceipts := ∅
+  let receipts := absent.insert (1,0) 0.1
+  let tabs := physicalTable cfg p line receipts 0 2
+  check (tabs[0]?.bind List.getLast? == some 0.5 && tabs[1]?.bind List.getLast? == some 1)
+    "speaker-specific receipts and missing blocks"
+  check (close (intervalMovement cfg p [1,0.5] [0.75,0] 0 1) (cfg.rate/4) &&
+    close (intervalMovement cfg p [1,0.5] [0.75,0.25] 0 1) 0) "common losses cancel"
+  let short := intervalCharge cfg p kn.priorBlocks [1,0] [1,0.25] 0 1
+  let long := intervalCharge cfg p kn.priorBlocks [1,0] [1,0.25] 1 0
+  check (close short (cfg.rate/2) && close long (cfg.rate/4) &&
+    close (intervalCharge cfg p 0 [0,0] [1,0] 0 0) 0) "one-sided prior charges"
+  -- An inconsistent table must violate the charge, as a check on the audit.
+  check (intervalCharge cfg p kn.priorBlocks [1,0] [0,0] 1 0 < 0) "detect inconsistent forecast"
+  let unassigned ← IO.ofExcept (auditWindows cfg p w line absent #[])
+  check (unassigned.uncovered == 2) "unassigned scored blocks are visible"
+  let noDrain := auditWindows cfg p {w with drain := 0} line absent #[]
+  check (noDrain matches .error _) "truncated future audit is rejected"
+  let old : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
+    curRoundStats := [(0,lost)], roundHist := [[(0,delayed)]] }
+  let rolled := { old with epochId := old.epochId+1, roundHist := [old.curRoundStats] }
+  check ((decisionStats p old old 0).total == 3 && (decisionStats p old rolled 0).total == 1)
+    "rollover uses trimmed feedback exactly once"
   IO.println "Trace, transport, controller, sampling and clock tests passed."
 
 structure Options where
@@ -952,9 +1081,11 @@ structure Options where
   netTilt : Nat := 0
   diag : Bool := false
   traceLevels : Bool := false
+  windows : Bool := false
 
 def parseOptions (o : Options) : List String → Except String Options
   | [] => .ok o
+  | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
   | "--diag" :: xs => parseOptions { o with diag := true } xs
   | k :: arg :: xs => do
@@ -990,7 +1121,7 @@ def summarize (ts : List Trial) (g : Trial → Float) : String :=
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (i : Nat) : IO Trial := do
   let world := sampleWorld cfg w ⟨(o.seed+i).toUInt64⟩ (o.meshUs.toFloat/1000000) o.bands o.netTilt.toFloat
-  IO.ofExcept (simulateCell cfg params world w o.traceLevels)
+  IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows)
 
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) : IO Unit := do
@@ -1026,6 +1157,15 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println s!"  of other policy /s, during an upward delay transition {mean (·.duringRise)}"
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.riskBlocked)} " ++
     s!"(radius {fmtF (1000*params.syncBudget)} ms)")
+  if o.windows then
+    let term (get : WindowTerms Float → Float) := mean fun t => get t.audit.terms
+    IO.println s!"  delivery grid only, uncovered blocks {mean (fun t => t.audit.uncovered.toFloat)}"
+    IO.println s!"  applied {term (·.applied)} hindsight {term (·.alternative)} gap {term (fun x => x.applied-x.alternative)}"
+    IO.println s!"  hysteresis {term (·.hysteresis)} prior {term (·.prior)} reporting {term (·.reporting)}"
+    IO.println s!"  drift {term (·.drift)} minus rejected advantage {term (·.rejected)}"
+    IO.println s!"  prior cap {mean (·.audit.priorCap)} gap using cap {mean (fun t =>
+      t.audit.terms.applied - t.audit.terms.alternative - t.audit.terms.prior + t.audit.priorCap)}"
+    IO.println s!"  interval cap {mean (·.audit.intervalCap)} gap using interval {mean (·.audit.directBound)}"
   let wc := (trials.map fun t => t.result.costs.scale t.weight).foldl CostVec.add CostVec.zero
   let a := wc.scale (1/o.runs.toFloat)
   IO.println (s!"  Weighted sync={fmtF (a.sync*weights.sync)} lat={fmtF (a.latency*weights.latency)} " ++
@@ -1035,7 +1175,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--net-tilt N] [--trace-levels] [--diag] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--net-tilt N] [--trace-levels] [--windows] [--diag] | --self-test"
+    IO.println "--windows scores subsequent block availability at the decision target, excluding playout."
     IO.println "net-tilt shifts half the global network draws by N standard deviations."
     IO.println "The reported means and standard errors include the likelihood ratio."
     return
