@@ -6,7 +6,7 @@ default:
     @just --list
 
 # Everything that continuous integration runs.
-check: sizes format-check lint test targets realtime cost prove translation-check pdfs-check pdfs
+check: sizes format-check lint test targets realtime cost prove translation-check unified-eval-check pdfs-check pdfs
 
 # No tracked file in the repository is larger than a megabyte.
 sizes:
@@ -80,6 +80,12 @@ translate: proof-tools
 prove: translate
     tools/lean-build.sh --lake exe cache get
     tools/lean-build.sh
+
+# Exercise the native Lean trace scorer and the complete event scheduler.
+unified-eval-check:
+    tools/lean-build.sh unified-eval
+    LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --self-test
+    LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --runs 1 --warm 1 --seconds 1 --drain 1
 
 # Evaluate the Lean translation on the inputs the Rust was run on, and compare.
 translation-check: translate

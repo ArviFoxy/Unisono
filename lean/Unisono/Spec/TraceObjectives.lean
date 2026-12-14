@@ -1,0 +1,62 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
+module
+public import Unisono.Spec.Models.UnifiedWorldKernel
+
+/-!
+Executable arithmetic for the six objectives in Objectives. The caller supplies
+true capture/output times and the actual, authorized playback trace. A finite
+trace can only see covers and successor steps through the end of its drain.
+-/
+@[expose] public section
+namespace Unisono.Spec.TraceObjectives
+open UnifiedWorldKernel
+
+variable {K : Type} [WorldScalar K]
+
+@[inline] def square (v : K) := sMul v v
+
+@[inline] def continuous (x y : K) : Bool :=
+  AlgScalar.lt x y && AlgScalar.lt y (sAdd x (sQ 2 1))
+
+/-- Extra missed samples on resumption. The preceding silence was already counted. -/
+@[inline] def extraMissed (x y : K) (gap : Nat) : Nat :=
+  let dy := sSub y x
+  (AlgScalar.floorInt (sSub dy s1) - (gap : Int)).toNat +
+    (AlgScalar.floorInt (sSub s1 dy)).toNat
+
+@[inline] def interpolate (x y a b : K) (n : Nat) : K :=
+  sAdd a (sMul (sDiv (sSub (AlgScalar.ofNat n) x) (sSub y x)) (sSub b a))
+
+@[inline] def captured (capture : Nat → K) (x : K) : K :=
+  let n := AlgScalar.floorNat x
+  let a := capture n
+  sAdd a (sMul (sSub x (AlgScalar.ofNat n)) (sSub (capture (n+1)) a))
+
+@[inline] def speed (capture : Nat → K) (x y a b : K) : K :=
+  sDiv (sSub (captured capture y) (captured capture x)) (sSub b a)
+
+@[inline] def roughness (v v' mid mid' : K) : K :=
+  sDiv (square (sSub v' v)) (sSub mid' mid)
+
+/-- Sum over *unordered* speaker pairs, including only speakers covering this frame.
+The normalization uses the entire deployment, even on partial playback. -/
+@[inline] def frameCosts (times : Array (Option K)) (cap target dt : K) : K × K × K := Id.run do
+  let mut sync := s0
+  let mut lat := s0
+  let mut trk := s0
+  for i in [:times.size] do
+    if let some t := times[i]?.join then
+      let l := sSub t cap
+      lat := sAdd lat (sMax s0 l)
+      trk := sAdd trk (square (sSub l target))
+      for j in [:i] do
+        if let some t' := times[j]?.join then
+          sync := sAdd sync (square (sSub t t'))
+  let r : K := AlgScalar.ofNat (max 1 times.size)
+  return (sMul dt (sDiv sync (square r)), sMul dt (sDiv lat r), sMul dt (sDiv trk r))
+
+end Unisono.Spec.TraceObjectives
