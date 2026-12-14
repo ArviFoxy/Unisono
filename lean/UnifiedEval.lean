@@ -522,11 +522,22 @@ structure Sample (H R : Nat) where
   target : Field
   switches : Nat
   maxNet : Float
+  weight : Float
 
 def changes (sw : Jumps Nat) (w : Window) := sw.get w.stop - sw.get w.warm
 
+/-- Optional importance sampling for the network tail. Draw the global Gaussian
+from an equal mixture of N(0,1) and N(shift,1). The likelihood ratio is
+bounded by two. Other coordinates retain their original joint distribution.
+Only the evaluator sees the weight. Zero shift gives ordinary Monte Carlo. -/
+def networkDraw (seed : Rng) (shift : Float) : Float × Float :=
+  let tilted := (seed.split 11).nextUniform.1 < 0.5
+  let x := seed.g 1 + (if tilted then shift else 0)
+  (x, 2 / (1 + Float.exp (shift*x - shift*shift/2)))
+
 def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (seed : Rng)
-    (meshStep : Float) (resolution : Nat) : Sample H R := Id.run do
+    (meshStep : Float) (resolution : Nat) (shift : Float) : Sample H R := Id.run do
+  let (global,weight) := networkDraw seed shift
   let starts := Vector.ofFn fun r : Fin R => 0.25 * (seed.split 0).g (cfg.device r).val
   let mut early := 0.0
   for r in List.finRange R do
@@ -535,7 +546,7 @@ def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (seed : Rng)
   let beginT := early - w.warm
   let m : Mesh := ⟨beginT,meshStep,natFloor ((stop - beginT)/meshStep) + 1⟩
   let hosts := Vector.ofFn fun h : Fin H =>
-    hostPath m resolution (seed.g 1) ((seed.split 2).split h.val)
+    hostPath m resolution global ((seed.split 2).split h.val)
   let ch := channelPath m (seed.split 3)
   let links := Vector.ofFn fun i : Fin H => Vector.ofFn fun j : Fin H =>
     if i == j then none else
@@ -556,7 +567,7 @@ def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (seed : Rng)
     maxNet := max maxNet hosts[i].net
     for j in List.finRange H do
       if let some l := links[i][j] then switches := switches + changes l.sw w
-  return ⟨hosts,links,cap,outs,(.path (fun t => targetLatencyK (p t 0))),switches,maxNet⟩
+  return ⟨hosts,links,cap,outs,(.path (fun t => targetLatencyK (p t 0))),switches,maxNet,weight⟩
 
 abbrev SymbolId := Nat × Nat
 abbrev Held := Std.HashSet (Nat × Nat)
@@ -644,11 +655,13 @@ structure Trial where
   outliers : Nat
   rounds : Nat
   maxNet : Float
+  weight : Float
   sent : Nat
   lost : Nat
   late : Float
   unavailable : Float
   stale : Float
+  rttBlocked : Float
   policy : Float
 
 /-- Run the shared controller on a single chronologically ordered queue.
@@ -670,6 +683,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut lost := 0
   let mut outliers := 0
   let mut counts := Array.replicate (H*H) 0
+  let mut rttBlocked := 0
   let mut prev := -(1.0/0)
   while let some (key,ev) := queue.minEntry? do
     let t := key.1
@@ -715,8 +729,20 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let now := clk.read t
     let (st,act) := stepHost cfg params h states[h] ⟨now,obs⟩
     if let .out r _ := ev then
+      let fresh := syncIsFresh cfg params.knobs h states[h] now
+      let beforeStale := traces[r.val]!.stale
       traces := traces.modify r.val (recordBlock world.outs[r].line t h.val cfg.capBlock
-        params.lookahead held act.plays w (syncIsFresh cfg params.knobs h states[h] now))
+        params.lookahead held act.plays w fresh)
+      -- Of the samples muted without fresh sync, count those where the
+      -- sender currently has a recent estimate but syncInfoFor rejects it
+      -- on minimum RTT. This is a snapshot, not a causal attribution.
+      if !fresh then
+        let sender := states[cfg.sender]
+        let atSender := world.hosts[cfg.sender].clk.read t
+        if let some edge := lookupEdge sender.edges h then
+          if atSender - edge.refTime ≤ params.fenceAge &&
+              !(syncInfoFor params sender h atSender).ready then
+            rttBlocked := rttBlocked + (traces[r.val]!.stale - beforeStale)
     states := states.set h st
     for alarm in act.timers do
       if now < alarm then
@@ -762,8 +788,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     scores := scores.push score
   let result := scoreTrace world.cap.line world.target scores w
   let rate (n : Nat) := n.toFloat / ((w.stop-w.warm)*R.toFloat)
-  return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,sent,lost,
-    rate late,rate unavailable,rate stale,rate policy⟩
+  return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
+    rate late,rate unavailable,rate stale,rate rttBlocked,rate policy⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -818,7 +844,18 @@ def selfTest : IO Unit := do
     dueOrder (2,0,0) (1,1,1) == .gt) "event order"
   let clk := clockPath ⟨-1,0.1,40⟩ (fun t => t/10000) 1000
   check (close (clk.timeAt (clk.read 1.234)) 1.234 && close (clk.read 0) 1000) "clock inversion"
-  IO.println "Trace, transport and clock tests passed."
+  let (x0,w0) := networkDraw ⟨42⟩ 0
+  let (x,w1) := networkDraw ⟨42⟩ 3
+  let phi (y : Float) := Float.exp (-y*y/2)
+  check (w0 == 1 && x0 == Rng.g ⟨42⟩ 1 && close (w1*(phi x+phi (x-3))/2) (phi x))
+    "network mixture density correction"
+  -- A disjoint FEC group does not authorize the intervening block. The
+  -- actual receiver must suppress even a proposed play in the missing block.
+  let hole := held.insert (0,2)
+  let gated := recordBlock line (-1) 0 4 1 hole [(0,5)] w true {}
+  check (gated.unavailable == 1 && gated.samples[0]! < 0 && gated.policy == 3)
+    "transport rejects a hole in the receiver's history"
+  IO.println "Trace, transport, sampling and clock tests passed."
 
 structure Options where
   runs : Nat := 12
@@ -828,6 +865,7 @@ structure Options where
   seed : Nat := 42
   meshUs : Nat := 5000
   bands : Nat := 128
+  netTilt : Nat := 0
   diag : Bool := false
 
 def parseOptions (o : Options) : List String → Except String Options
@@ -842,6 +880,7 @@ def parseOptions (o : Options) : List String → Except String Options
       | "--drain" => pure { o with drain := n }
       | "--runs" => pure { o with runs := n }
       | "--mesh-us" => pure { o with meshUs := n }
+      | "--net-tilt" => pure { o with netTilt := n }
       | "--bands" => pure { o with bands := n }
       | _ => throw s!"Unknown argument {k}"
     parseOptions next xs
@@ -851,7 +890,10 @@ def profiles : List (String × EvalWeights Float) :=
   [("Unit",⟨1,1,1,1,1,1⟩),("HiFi",⟨5e7,10,100,1,1,1⟩),
    ("Live",⟨1e7,2000,100,1,1,1⟩),("LipSync",⟨1e7,10,5e4,1,1,1⟩)]
 
-def summarize (ts : List Trial) (f : Trial → Float) : String :=
+/-- Unnormalized importance estimator. Estimate variance across independent
+worlds, never across the highly correlated samples within a run. -/
+def summarize (ts : List Trial) (g : Trial → Float) : String :=
+  let f (t : Trial) := t.weight * g t
   let n := ts.length.toFloat
   let mean := (ts.map f).sum / n
   let ss := (ts.map fun t => square (f t - mean)).sum
@@ -861,7 +903,7 @@ def summarize (ts : List Trial) (f : Trial → Float) : String :=
 -- Keep world generation and scoring inside the task, even after optimization.
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (i : Nat) : IO Trial := do
-  let world := sampleWorld cfg w ⟨(o.seed+i).toUInt64⟩ (o.meshUs.toFloat/1000000) o.bands
+  let world := sampleWorld cfg w ⟨(o.seed+i).toUInt64⟩ (o.meshUs.toFloat/1000000) o.bands o.netTilt.toFloat
   IO.ofExcept (simulateCell cfg params world w)
 
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
@@ -875,11 +917,16 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let cost := t.result.costs.weightedSum weights
     if !cost.isFinite then throw (IO.userError s!"Non-finite cost, seed {o.seed+i}")
     trials := t :: trials
-    IO.println (s!"{label} seed={o.seed+i} maxNet={fmtF t.maxNet} cost={fmtF cost} " ++
+    IO.println (s!"{label} seed={o.seed+i} maxNet={fmtF t.maxNet} weight={fmtF t.weight 6} cost={fmtF cost} " ++
       s!"switches={t.switches} reportsWithOutliers={t.outliers} roundsThroughDrain={t.rounds} " ++
       s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} " ++
       s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
-      s!"noSync={fmtF t.stale} otherMute={fmtF t.policy}")
+      s!"noSync={fmtF t.stale} ofWhichRttBlocked={fmtF t.rttBlocked} otherMute={fmtF t.policy}")
+  let sumW := (trials.map (·.weight)).sum
+  let sumW2 := (trials.map fun t => square t.weight).sum
+  if sumW2 == 0 then throw (IO.userError "All likelihood ratios underflowed")
+  IO.println (s!"{label} meanWeight={fmtF (sumW/o.runs.toFloat)} " ++
+    s!"effectiveSeeds={fmtF (square sumW / sumW2)}")
   let mean := summarize trials
   let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
   IO.println s!"{label} weighted total {c (CostVec.weightedSum weights)}"
@@ -889,13 +936,21 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println s!"  muted /s {mean (·.result.muted)} extra misses /s {mean (·.result.skipped)}"
   IO.println s!"  late /s {mean (·.late)} unauthorized /s {mean (·.unavailable)}"
   IO.println s!"  no sync /s {mean (·.stale)} other policy /s {mean (·.policy)}"
-  let wc := (trials.map (·.result.costs)).foldl CostVec.add CostVec.zero
+  IO.println (s!"  of no sync /s, recent sender estimate above RTT gate {mean (·.rttBlocked)} " ++
+    s!"(gate {fmtF (2000*params.syncErrGate)} ms)")
+  let wc := (trials.map fun t => t.result.costs.scale t.weight).foldl CostVec.add CostVec.zero
   let a := wc.scale (1/o.runs.toFloat)
   IO.println (s!"  Weighted sync={fmtF (a.sync*weights.sync)} lat={fmtF (a.latency*weights.latency)} " ++
     s!"track={fmtF (a.tracking*weights.tracking)} rough={fmtF (a.roughness*weights.roughness)} " ++
     s!"miss={fmtF (a.missed*weights.missed)} breaks={fmtF (a.discontinuities*weights.discontinuities)}")
 
 def main (args : List String) : IO Unit := do
+  if args == ["--help"] then
+    IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--seconds S] [--drain S]"
+    IO.println "             [--mesh-us N] [--bands N] [--net-tilt N] [--diag] | --self-test"
+    IO.println "net-tilt shifts half the global network draws by N standard deviations."
+    IO.println "The reported means and standard errors include the likelihood ratio."
+    return
   if args == ["--self-test"] then return ← selfTest
   let o ← IO.ofExcept (parseOptions {} args)
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
@@ -922,7 +977,7 @@ def main (args : List String) : IO Unit := do
       capBuffer := dep.capBuffer, speakerLead := fun _ => dep.speakerLead }
   IO.println "Finite-horizon Float simulation of stepHost. No certified U, F or oracle comparison."
   IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s " ++
-    s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands}")
+    s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands} netTilt={o.netTilt}")
   IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
   if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
     IO.println "Warning: warm-up shorter than the configured learning history."
