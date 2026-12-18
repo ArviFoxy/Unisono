@@ -1310,7 +1310,7 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
         (AlgScalar.le (sSub (now x) e.refTime) p.fenceAge
           && AlgScalar.le (sAdd (sMul (sQ 1 2) e.minRtt)
             (AlgScalar.abs (sMul (clampSymK p.syncSlopeCap e.slope)
-              (sSub (now x) e.refTime)))) p.syncBudget) := by
+              (sSub (now x) e.refTime)))) p.syncBudget && !(st x).levels.isEmpty) := by
     refine measurable_opt_elim
       (measurable_algSyncInfo_mk (measurable_const (a := (0 : ℝ))) (measurable_const (a := (0 : ℝ)))
         hn hprevLvls hlvls hg6.snd hg4.snd.snd.snd.snd.fst (measurable_const (a := false))) ?_
@@ -1331,7 +1331,8 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
     have hoff := he_off.add (he_sl.mul ((hn.comp measurable_fst).sub he_ref))
     exact measurable_algSyncInfo_mk hoff he_sl (hn.comp measurable_fst)
       (hprevLvls.comp measurable_fst) (hlvls.comp measurable_fst) (hg6.snd.comp measurable_fst)
-      (hg4.snd.snd.snd.snd.fst.comp measurable_fst) hfr
+      (hg4.snd.snd.snd.snd.fst.comp measurable_fst)
+      (measurable_bool_and hfr (measurable_bool_not (hlvEmp.comp measurable_fst)))
   convert hres using 1
   funext x; cases lookupEdge (st x).edges (dst x) <;> rfl
 
@@ -1468,15 +1469,12 @@ private theorem measurable_softmaxLoad2K {a0 a1 : β → ℝ} (ha0 : Measurable 
 
 private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L : ℝ) :
     Measurable fun q : ℝ × ℝ =>
-      let rc := { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with targetLat := q.2 }
+      let rc := { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
       lateDeliveryProb evalDep evalKn rc L (syncRmsUpper evalKn rc) := by
   let wn : ℝ × ℝ → ℝ := fun q => sMax q.1 q.1
   have hw : Measurable fun q : ℝ × ℝ => q.1 := measurable_fst
   have hwn : Measurable wn := hw.max hw
-  have hbrtt : Measurable fun q : ℝ × ℝ => baseRttK (wn q) s0 s0 := by
-    unfold baseRttK
-    exact measurable_logNormK (measurable_const.add (measurable_const.mul (hwn.add measurable_const)))
-      measurable_const measurable_const
+  have hbrtt : Measurable fun q : ℝ × ℝ => q.2 := measurable_snd
   have hsp : Measurable fun q : ℝ × ℝ => splitSpreadK (wn q) s0 s0 := by
     unfold splitSpreadK
     exact measurable_const.mul (measurable_sigmoidK
@@ -1609,7 +1607,7 @@ private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKn
     exact measurable_sigmoidK
       (((measurable_const.add (measurable_const.mul hwn)).add measurable_const).add measurable_const)
   have heSync : Measurable fun q : ℝ × ℝ =>
-      syncRmsUpper evalKn { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with targetLat := q.2 } := by
+      syncRmsUpper evalKn { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 } := by
     unfold syncRmsUpper gaugeAsymRms medianRegimeCell
     dsimp only
     have hbusy := (measurable_const (a := (sQ 9 10 : ℝ))).min
@@ -1634,7 +1632,7 @@ private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKn
       (sAdd (sDiv (devQuantStepK s0) (AlgScalar.sqrt (AlgScalar.ofNat (max 1 evalKn.devWin))))
         (devRepStdK s0)))
   have hdBase : Measurable fun q : ℝ × ℝ =>
-      deliveryBaseDelay evalDep { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with targetLat := q.2 } := by
+      deliveryBaseDelay evalDep { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 } := by
     unfold deliveryBaseDelay medianRegimeCell
     dsimp only
     exact (measurable_const.add ((hbrtt.const_mul (sigmoidK s0)).add (htx.add hrx))).add
@@ -1674,17 +1672,17 @@ private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKn
     ((hp4.add hp5).add ((hp6.add hpSG).add hpLoss)))
 
 private def speakerCombStep (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (gN prior : ℕ) (maxLat : ℝ) (wnHat tgt startup : ℝ) (st : AlgSpeakerStats ℝ) (acc : ℕ × List ℝ)
+    (gN prior : ℕ) (maxLat : ℝ) (wnHat rtt startup : ℝ) (st : AlgSpeakerStats ℝ) (acc : ℕ × List ℝ)
     (j : ℕ) : ℕ × List ℝ :=
   let cumLe := acc.1 + st.counts.getD j 0
   let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
     (AlgScalar.ofNat (st.total + max 1 prior))
   let pPred := if isLocal then s0
     else lateDeliveryProb evalDep evalKn
-      { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgt }
+      { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt }
       (gridPoint gN maxLat j)
       (syncRmsUpper evalKn
-        { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgt })
+        { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt })
   (cumLe, sAdd pEmp (forecastContribution prior st.total startup
     (gridPoint gN maxLat j) pPred) :: acc.2)
 
@@ -1695,7 +1693,7 @@ private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep �
       speakerCombStep isLocal evalDep evalKn gN prior maxLat q.1.1 q.1.2.1 q.1.2.2.2 q.1.2.2.1 q.2 j := by
   let Q := (ℝ × ℝ × AlgSpeakerStats ℝ × ℝ) × (ℕ × List ℝ)
   have hwn : Measurable fun q : Q => q.1.1 := measurable_fst.comp measurable_fst
-  have htgt : Measurable fun q : Q => q.1.2.1 :=
+  have hrtt : Measurable fun q : Q => q.1.2.1 :=
     measurable_fst.comp (measurable_snd.comp measurable_fst)
   have hst : Measurable fun q : Q => q.1.2.2.1 :=
     measurable_fst.comp (measurable_snd.comp (measurable_snd.comp measurable_fst))
@@ -1716,15 +1714,15 @@ private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep �
   have hpPred : Measurable fun q : Q =>
       if isLocal = true then (s0 : ℝ)
       else lateDeliveryProb evalDep evalKn
-        { medianRegimeCell q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with targetLat := q.1.2.1 }
+        { medianRegimeCell q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with baseRtt := q.1.2.1 }
         (gridPoint gN maxLat j)
         (syncRmsUpper evalKn
-          { medianRegimeCell q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with targetLat := q.1.2.1 }) := by
+          { medianRegimeCell q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with baseRtt := q.1.2.1 }) := by
     cases isLocal
     · simp only [Bool.false_eq_true, ↓reduceIte]
       exact measurable_comp_eq
         (measurable_predLateProb evalDep evalKn (gridPoint gN maxLat j))
-        (hwn.prodMk htgt)
+        (hwn.prodMk hrtt)
         fun _ => rfl
     · simp only [↓reduceIte]; exact measurable_const
   unfold speakerCombStep forecastContribution
@@ -1735,7 +1733,7 @@ private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep �
 
 private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
-    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
+    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (_ht : Measurable tgt)
     (hst : Measurable st) :
     Measurable fun x => speakerDeliveryForecast cfg p (edges x) (tgt x) r (st x) := by
   let rttObs : β → ℝ := fun x => match lookupEdge (edges x) (cfg.host r) with
@@ -1799,17 +1797,17 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
   have hfold : Measurable fun x =>
       (List.range (gN + 1)).foldl
         (fun acc j => speakerCombStep isLocal evalDep evalKn gN p.knobs.priorBlocks p.knobs.maxLat
-          (wnHat x) (tgt x) (start x) (st x) acc j) (0, []) :=
+          (wnHat x) (rttObs x) (start x) (st x) acc j) (0, []) :=
     measurable_list_foldl_const (List.range (gN + 1))
       (fun j => (measurable_speakerCombStep isLocal evalDep evalKn gN p.knobs.priorBlocks p.knobs.maxLat j).comp
         (((hwnHat.comp measurable_fst).prodMk
-          ((ht.comp measurable_fst).prodMk
+          ((hrttObs.comp measurable_fst).prodMk
             ((hst.comp measurable_fst).prodMk (hstart.comp measurable_fst)))).prodMk measurable_snd))
       (measurable_const (a := (0, ([] : List ℝ))))
   have heq : (fun x => speakerDeliveryForecast cfg p (edges x) (tgt x) r (st x))
       = fun x => ((List.range (gN + 1)).foldl
           (fun acc j => speakerCombStep isLocal evalDep evalKn gN p.knobs.priorBlocks p.knobs.maxLat
-            (wnHat x) (tgt x) (start x) (st x) acc j) (0, [])).2.reverse := by
+            (wnHat x) (rttObs x) (start x) (st x) acc j) (0, [])).2.reverse := by
     have hpr : ∀ a b : ℕ × List ℝ, a = b →
         (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
       rintro ⟨_, _⟩ _ rfl; rfl
@@ -2277,6 +2275,24 @@ private theorem measurable_playSampleStep (u gain : ℝ)
         ((measurable_some.comp (hk'.prodMk hfr)).prodMk (measurable_some.comp hfr))
         ((measurable_some.comp measurable_snd).prodMk measurable_const)
 
+private theorem measurable_speakerEdgesKnown (cfg : AlgConfig H R ℝ)
+    {edges : β → List (H × AlgEdgeEst ℝ)} (he : Measurable edges) :
+    Measurable fun x => speakerEdgesKnown cfg (edges x) := by
+  unfold speakerEdgesKnown
+  refine measurable_list_all' ?_ measurable_const
+  exact measurable_bool_or
+    ((Measurable.of_discrete (f := fun r : Fin R => decide (cfg.host r = cfg.sender))).comp
+      measurable_snd)
+    (measurable_option_isSome (measurable_lookupEdge (he.comp measurable_fst)
+      ((Measurable.of_discrete (f := cfg.host)).comp measurable_snd)))
+
+omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
+private theorem measurable_levelEmpty {levels : β → List (Fin R × ℝ)}
+    (hl : Measurable levels) : Measurable fun x => (levels x).isEmpty := by
+  have hm : Measurable fun x => (levels x).length == 0 :=
+    (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hl)
+  convert hm using 1; funext x; cases levels x <;> rfl
+
 private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × ℝ × List (ℕ × ℝ) × ℝ =>
       stepHanded cfg p h q.1 q.2.1 q.2.2.1 q.2.2.2 := by
@@ -2340,20 +2356,14 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
   have hcache1 : Measurable cache1Fn := measurable_cond' hlost hg3.snd.snd.snd.fst
     (measurable_pushBounded (cap := p.cacheCap)
       (hb.prodMk (hfirst.prodMk (hcapR.prodMk htgt))) hg3.snd.snd.snd.fst)
-  have hallKnown : Measurable fun q : Q => cfg.remotes.all fun d => (lookupEdge q.1.edges d).isSome :=
-    measurable_list_all'
-      (measurable_option_isSome (measurable_lookupEdge (hg1.snd.snd.snd.fst.comp measurable_fst)
-        measurable_snd))
-      measurable_const
-  let tgtChgFn : Q → Bool := fun q =>
-    ((q.1.capCount == 0) && cfg.remotes.isEmpty)
-      || ((cfg.remotes.all fun d => (lookupEdge q.1.edges d).isSome)
-          && AlgScalar.lt (gridPoint p.knobs.latGrid p.knobs.maxLat 1)
-            (AlgScalar.abs (sSub (tgtFn q) q.1.lastTarget)))
+  have hallKnown := measurable_speakerEdgesKnown cfg hg1.snd.snd.snd.fst
+  let tgtChgFn : Q → Bool := fun q => handoverDecision cfg p q.1 (tgtFn q)
   have htgtChg : Measurable tgtChgFn :=
-    measurable_bool_or
-      (measurable_bool_and ((Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp hb)
-        measurable_const)
+    measurable_cond' (measurable_levelEmpty hg5.snd.snd.fst)
+      (measurable_bool_or hallKnown
+        ((Measurable.of_discrete (f := fun b : ℕ =>
+          AlgScalar.le (sMin p.knobs.maxReplyLag p.knobs.maxLat)
+            (sMul (AlgScalar.ofNat b) cfg.blockDur))).comp hb))
       (measurable_bool_and hallKnown
         (measurable_sLt (measurable_const (a := gridPoint p.knobs.latGrid p.knobs.maxLat 1))
           (htgt.sub hg2.snd.snd.snd.snd).abs))
@@ -2502,10 +2512,7 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
   dsimp only [stepHanded, audioFn, stTmpFn, updLvFn, tgtChgFn, capRFn, orig1Fn, updFn, srFn,
     firstFn, tgtFn, lostFn]
   generalize (if (decide (h = cfg.sender) &&
-      (((st.capCount == 0) && cfg.remotes.isEmpty)
-        || ((cfg.remotes.all fun d => (lookupEdge st.edges d).isSome)
-            && AlgScalar.lt (gridPoint p.knobs.latGrid p.knobs.maxLat 1)
-              (AlgScalar.abs (sSub ((fs.head?.map Prod.snd).getD st.lastTarget) st.lastTarget))))) = true then
+      handoverDecision cfg p st ((fs.head?.map Prod.snd).getD st.lastTarget)) = true then
       updateSenderLevels cfg p st st.edges ((fs.head?.map Prod.snd).getD st.lastTarget)
         (st.curRoundStats :: st.roundHist)
     else (st.prevLevels, st.levels, st.switchFrame)) = uLv
@@ -3352,7 +3359,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         | some e =>
             let wasKnown := (lookupEdge st1.edges z.1.2.2.1).isSome
             let edges1 := setEdgeEst st1.edges z.1.2.2.1 e
-            let updLv := if !wasKnown then
+            let updLv := if probeDecision cfg st1.levels edges1 wasKnown then
                 updateSenderLevels cfg p st1 edges1 st1.lastTarget
                   (st1.curRoundStats :: st1.roundHist)
               else (st1.prevLevels, st1.levels, st1.switchFrame)
@@ -3404,7 +3411,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
           | some e =>
               let wasKnown := (lookupEdge (st1Fn z).edges z.1.2.2.1).isSome
               let edges1 := setEdgeEst (st1Fn z).edges z.1.2.2.1 e
-              let updLv := if !wasKnown then
+              let updLv := if probeDecision cfg (st1Fn z).levels edges1 wasKnown then
                   updateSenderLevels cfg p (st1Fn z) edges1 (st1Fn z).lastTarget
                     ((st1Fn z).curRoundStats :: (st1Fn z).roundHist)
                 else ((st1Fn z).prevLevels, (st1Fn z).levels, (st1Fn z).switchFrame)
@@ -3418,7 +3425,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         = fun z => (updFn z).2.elim (AlgOutcome.mk (st1Fn z) [] [] []) fun e =>
             let wasKnown := (lookupEdge (st1Fn z).edges z.1.2.2.1).isSome
             let edges1 := setEdgeEst (st1Fn z).edges z.1.2.2.1 e
-            let updLv := if !wasKnown then
+            let updLv := if probeDecision cfg (st1Fn z).levels edges1 wasKnown then
                 updateSenderLevels cfg p (st1Fn z) edges1 (st1Fn z).lastTarget
                   ((st1Fn z).curRoundStats :: (st1Fn z).roundHist)
               else ((st1Fn z).prevLevels, (st1Fn z).levels, (st1Fn z).switchFrame)
@@ -3450,11 +3457,14 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
       have hed1 : Measurable ed1Fn :=
         measurable_setEdgeEst hg1'.snd.snd.snd.fst (horg.comp (hq.comp hz)) he
       let updLvFn : Z × AlgEdgeEst ℝ → List (Fin R × ℝ) × List (Fin R × ℝ) × ℕ := fun u =>
-        if !wkFn u then
+        if probeDecision cfg (st1Fn u.1).levels (ed1Fn u) (wkFn u) then
           updateSenderLevels cfg p (st1Fn u.1) (ed1Fn u) (st1Fn u.1).lastTarget
             ((st1Fn u.1).curRoundStats :: (st1Fn u.1).roundHist)
         else ((st1Fn u.1).prevLevels, (st1Fn u.1).levels, (st1Fn u.1).switchFrame)
-      have hupdLv : Measurable updLvFn := measurable_cond' (measurable_bool_not hwk)
+      have hupdLv : Measurable updLvFn := measurable_cond'
+        (measurable_bool_and (measurable_bool_not hwk)
+          (measurable_bool_or (measurable_bool_not (measurable_levelEmpty hg5'.snd.snd.fst))
+            (measurable_speakerEdgesKnown cfg hed1)))
         (measurable_updateSenderLevels cfg p (hst1.comp hz) hed1 hg2'.snd.snd.snd.snd
           (measurable_list_cons hg5'.fst hg5'.snd.fst))
         (hg6'.fst.prodMk (hg5'.snd.snd.fst.prodMk hg6'.snd))
@@ -3584,7 +3594,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         | some e =>
             let wasKnown := (lookupEdge st1.edges q.2.2.1).isSome
             let edges1 := setEdgeEst st1.edges q.2.2.1 e
-            let updLv := if !wasKnown then
+            let updLv := if probeDecision cfg st1.levels edges1 wasKnown then
                 updateSenderLevels cfg p st1 edges1 st1.lastTarget
                   (st1.curRoundStats :: st1.roundHist)
               else (st1.prevLevels, st1.levels, st1.switchFrame)

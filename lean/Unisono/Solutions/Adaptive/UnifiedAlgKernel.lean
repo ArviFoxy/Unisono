@@ -756,13 +756,13 @@ def mergeStats (latGrid : Nat) (a b : AlgSpeakerStats K) : AlgSpeakerStats K :=
 def sumWindowStats (latGrid : Nat) (xs : List (AlgSpeakerStats K)) : AlgSpeakerStats K :=
   xs.foldl (mergeStats latGrid) (AlgSpeakerStats.empty latGrid)
 
-/-- Before any feedback arrives, allow for a capture block, an output block,
-the hardware lead, resampler lookahead and the configured retransmission margin
-on the observed RTT. This is a starting estimate, not a delivery guarantee. -/
+/-- Before feedback, use the hardware lead, lookahead and nominal
+one-way transit. Retransmission time enters the late-delivery forecast
+only on the probability mass that needs another attempt. -/
 def startupDelay (dep : EvalDep K) (kn : TightKnobs K) (isLocal : Bool) (rtt : K) : K :=
   let hardware := sAdd dep.speakerLead (sDiv
     (AlgScalar.ofNat (dep.capBlock + dep.outBlock + dep.lookahead)) dep.rate)
-  sAdd (sAdd hardware kn.delayPad) (if isLocal then s0 else sMul kn.retxRttMult rtt)
+  sAdd (sAdd hardware kn.delayPad) (if isLocal then s0 else sMul (sQ 1 2) rtt)
 
 /-- Model contribution to the delay survival estimate. Before feedback, the
 hardware/RTT estimate sets a delay floor while the prior prices longer stalls.
@@ -813,8 +813,10 @@ def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
     else s0
   let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
     (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
+  -- The observed RTT sets transit and the recovery interval directly.
+  -- It need not identify the hidden disturbance or outage regime.
   let rcPred :=
-    { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat }
+    { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat, baseRtt := rttObs }
   let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
   let startup := startupDelay evalDep kn isLocal rttObs
   let (_, probsRev) := (List.range (gN + 1)).foldl (fun (acc : Nat × List K) j =>
@@ -1389,7 +1391,7 @@ def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
       let radius := sAdd (sMul (sQ 1 2) e.minRtt) (AlgScalar.abs movement)
       let fresh := AlgScalar.le age p.fenceAge && AlgScalar.le radius p.syncBudget
       let offNow := sAdd e.off movement
-      ⟨offNow, sl, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh⟩
+      ⟨offNow, sl, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh && !st.levels.isEmpty⟩
   | none =>
       ⟨s0, s0, now, prevLvls, lvls, st.switchFrame, st.epochId, false⟩
 
@@ -1453,6 +1455,31 @@ theorem computeLevelList_eq_chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H 
   congr 1; funext r'
   exact finRange_map_getD _ _ r'
 
+/-- Only the hosts serving a speaker participate in the initial delay
+decision. The sender already has its own clock. -/
+def speakerEdgesKnown [DecidableEq H] (cfg : AlgConfig H R K) (edges : List (H × AlgEdgeEst K)) :
+    Bool :=
+  (List.finRange R).all fun r =>
+    decide (cfg.host r = cfg.sender) || (lookupEdge edges (cfg.host r)).isSome
+
+/-- Give slow links time to answer before committing the common delay.
+A missing response cannot defer the decision past the first handover at
+the smaller of the reply allowance and the maximum playout delay. -/
+def handoverDecision [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (st : AlgState H R K) (target : K) : Bool :=
+  let known := speakerEdgesKnown cfg st.edges
+  if st.levels.isEmpty then
+    known || AlgScalar.le (sMin p.knobs.maxReplyLag p.knobs.maxLat)
+      (sMul (AlgScalar.ofNat st.capCount) cfg.blockDur)
+  else
+    known && AlgScalar.lt (gridPoint p.knobs.latGrid p.knobs.maxLat 1)
+      (AlgScalar.abs (sSub target st.lastTarget))
+
+/-- A new edge can complete the initial set or revise an existing command. -/
+def probeDecision [DecidableEq H] (cfg : AlgConfig H R K)
+    (levels : List (Fin R × K)) (edges : List (H × AlgEdgeEst K)) (wasKnown : Bool) : Bool :=
+  !wasKnown && (!levels.isEmpty || speakerEdgesKnown cfg edges)
+
 /-- Coordinated frame-boundary level update at the sender: sets `prevLevels := st.levels`,
 `levels := newLevels`, and `switchFrame := st.capCount * cfg.capBlock` (respecting
 `levelSwitchCooldown` so no active frame ever spans two level switches). -/
@@ -1488,10 +1515,7 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
   let lost := frames.isEmpty
   let cache1 := if lost then st.cache
     else pushBounded p.cacheCap (b, first, capRead, tgtLat) st.cache
-  let tgtStep := gridPoint kn.latGrid kn.maxLat 1
-  let allRemotesKnown := cfg.remotes.all fun d => (lookupEdge st.edges d).isSome
-  let tgtChanged := (b == 0 && cfg.remotes.isEmpty)
-    || (allRemotesKnown && AlgScalar.lt tgtStep (AlgScalar.abs (sSub tgtLat st.lastTarget)))
+  let tgtChanged := handoverDecision cfg p st tgtLat
   let (prevLevels1, levels1, switchFrame1) := if h = cfg.sender && tgtChanged then
       updateSenderLevels cfg p st st.edges tgtLat (st.curRoundStats :: st.roundHist)
     else (st.prevLevels, st.levels, st.switchFrame)
@@ -1722,7 +1746,7 @@ def stepReceived [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
         | some e =>
             let wasKnown := (lookupEdge st1.edges origin).isSome
             let edges1 := setEdgeEst st1.edges origin e
-            let (prevLevels1, levels1, switchFrame1) := if !wasKnown then
+            let (prevLevels1, levels1, switchFrame1) := if probeDecision cfg st1.levels edges1 wasKnown then
                 updateSenderLevels cfg p st1 edges1 st1.lastTarget
                   (st1.curRoundStats :: st1.roundHist)
               else (st1.prevLevels, st1.levels, st1.switchFrame)

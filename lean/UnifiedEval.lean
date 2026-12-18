@@ -1562,6 +1562,12 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
               !(syncInfoFor params sender h atSender).ready then
             riskBlocked := riskBlocked + (traces[r.val]!.stale - beforeStale)
     if (windows || traceLevels) && h == cfg.sender then
+      -- Check the Float controller against the sender deadline at the
+      -- actual handover. Keep this separate from receipt and playout.
+      if let .cap b := ev then
+        if 0 < R && st.levels.isEmpty &&
+            min params.knobs.maxReplyLag params.knobs.maxLat ≤ b.toFloat * cfg.blockDur then
+          throw s!"No sender schedule after handover {b}"
       if windows && w.inside t then
         if let .cap b := ev then prices := prices.insert b st.levels
       if st.epochId != states[h].epochId then
@@ -1844,9 +1850,32 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (holdCharge price price == price && holdCharge price (price+1) == 0 &&
     holdCharge price (-1) == 0 && holdCharge base price < price)
     "a tie can hold, accepting clears the charge, and speed alone can underprice a large rise"
+  let emptyStart : AlgState (Fin 3) 2 Float := AlgState.init kn.latGrid
+  let fast := {emptyStart with edges := [(1,⟨0,0,0,0.01⟩)]}
+  let both := setEdgeEst fast.edges 2 ⟨0,0,0,0.18⟩
+  check (!probeDecision cfg [] fast.edges false && probeDecision cfg [] both false &&
+      !probeDecision cfg old both true && probeDecision cfg old both false &&
+      !(syncInfoFor p fast 1 0).ready && (syncInfoFor p {fast with levels := old} 1 0).ready)
+    "a fast reply cannot authorize playout before the initial levels"
+  let deadline := min kn.maxReplyLag kn.maxLat
+  let cutoff := natFloor (Float.ceil (deadline / cfg.blockDur))
+  let handed (s : AlgState (Fin 3) 2 Float) (b : Nat) :=
+    let t := b.toFloat * cfg.blockDur
+    (stepHanded cfg p cfg.sender {s with capCount := b} t [] t).state
+  check ((handed fast (cutoff-1)).levels.isEmpty &&
+      (handed fast cutoff).levels.length == 2 &&
+      (handed emptyStart cutoff).levels.length == 2 &&
+      (handed {fast with edges := both} 0).levels.length == 2)
+    "capture handovers set every level at timeout, even for a missing capture block"
+  check (!handoverDecision cfg p {fast with capCount := cutoff-1} 0 &&
+      handoverDecision cfg p {fast with capCount := cutoff} 0 &&
+      handoverDecision cfg p {emptyStart with capCount := cutoff} 0 &&
+      handoverDecision {cfg with host := fun r => if r == 0 then 0 else 1} p fast 0 &&
+      handoverDecision {cfg with host := fun _ => 1} p fast 0)
+    "offline speakers have a bounded wait and unrelated hosts never delay startup"
   let accepts (rtt slope age : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
-      edges := [(1,⟨0,slope,0,rtt⟩)] }
+      edges := [(1,⟨0,slope,0,rtt⟩)], levels := old }
     (syncInfoFor p st 1 age).ready
   check (close p.syncBudget 2 && accepts 4 0 0 && !accepts 4.1 0 0 &&
     !accepts 4 p.syncSlopeCap 1 && !accepts 4 (-p.syncSlopeCap) 1 &&
@@ -1874,6 +1903,17 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "RTT tail and truncated offset move in opposite directions"
   let empty := AlgSpeakerStats.empty kn.latGrid
   let edge : AlgEdgeEst Float := ⟨0,0,0,0.02⟩
+  let measured (rtt : Float) := speakerDeliveryForecast cfg p [(1,{edge with minRtt := rtt})] 0 0 empty
+  let observedRtt := 0.18
+  let direct := cfg.speakerLead 0 + (cfg.capBlock + cfg.outBlock 0 + p.lookahead).toFloat / cfg.rate +
+    kn.delayPad + observedRtt/2
+  let deadlines := List.range (kn.latGrid+1)
+  let grid := gridPoint kn.latGrid kn.maxLat
+  let forecast := measured observedRtt
+  check (deadlines.all (fun j => decide (direct ≤ grid j) || forecast.getD j 0 == 1) &&
+    deadlines.any (fun j => grid j < kn.retxRttMult * observedRtt && forecast.getD j 1 < 1) &&
+    deadlines.any (fun j => grid j < observedRtt/2 && (measured 0).getD j 1 < 1))
+    "one-way startup floor and partial risk before a retransmission can arrive"
   let risks (stats : AlgSpeakerStats Float) :=
     speakerCombMissProb cfg p [(1,edge)] 0 0 stats
   let gate := deriveParams cfg 2 { costs with sync := 1024 * cfg.rate } kn
@@ -2209,6 +2249,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
     s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
   if o.windows then
+    let wait := min tkn.maxReplyLag tkn.maxLat
+    let cutoff := natFloor (Float.ceil (wait / cfg.blockDur))
+    IO.println (s!"{label} sender schedule due by handover index {cutoff} " ++
+      s!"({cutoff*cfg.capBlock} prior frames, {fmtF (1000*cutoff.toFloat*cfg.blockDur)} nominal ms)")
     let n := freshSlots cfg params
     IO.println (s!"{label} fresh audio capacity per link, need/available messages {n}/{params.freshMsgs}, " ++
       s!"frames {n*cfg.capBlock}/{params.freshFrames}, sufficient {freshCapacity cfg params}, " ++

@@ -1304,7 +1304,7 @@ private theorem syncInfoFor_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) 
   | some e =>
       rw [hlk] at hready; dsimp only at hready
       simp only [Bool.and_eq_true] at hready
-      exact (hedges e hlk).trans (rtt_le_of_sync_radius hready.2)
+      exact (hedges e hlk).trans (rtt_le_of_sync_radius hready.1.2)
 
 private theorem applySync_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (h : H) (now : ℝ)
@@ -2112,8 +2112,9 @@ private theorem tightRttFloorInv_step_arrival (dep : Deployment H R) (lookahead 
                       obtain ⟨⟨d', m'⟩, hdm, heq⟩ := hcand
                       injection heq with hd' hrest; injection hrest with hm' _
                       subst hd'; subst hm'
-                      split_ifs at hdm with hwk
-                      · rw [List.mem_map] at hdm; obtain ⟨d0, _, h2⟩ := hdm
+                      by_cases hwk : (!(lookupEdge (tightHostStateAt dep lookahead c knobs w la h n).edges m0.origin).isSome) = true
+                      · simp only [hwk, ↓reduceIte, List.mem_map] at hdm
+                        obtain ⟨d0, _, h2⟩ := hdm
                         injection h2 with hd0 hm0; subst hd0; subst hm0
                         refine ⟨_, rfl, fun hne hr =>
                           syncInfoFor_ready_rtt dep lookahead c knobs p hr fun ed hlk => ?_⟩
@@ -2124,7 +2125,7 @@ private theorem tightRttFloorInv_step_arrival (dep : Deployment H R) (lookahead 
                           exact (hupd_rtt hne).2 e0 hest
                         · rw [lookupEdge_setEdgeEst_ne _ hp] at hlk
                           exact ih.edges_rtt d0 ed hne (hs ▸ hlk)
-                      · rw [List.mem_singleton] at hdm
+                      · simp only [hwk, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hdm
                         injection hdm with hd0 hm0; subst hd0; subst hm0
                         refine ⟨_, rfl, fun hne hr =>
                           syncInfoFor_ready_rtt dep lookahead c knobs p hr fun ed hlk => ?_⟩

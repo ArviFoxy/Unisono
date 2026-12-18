@@ -28,14 +28,14 @@ all `knobs : TightKnobs ℝ`:
    - `TightEpochInv` & `tightEpochInv_run`: tracks `ValidLevelTriple` on every host and in-flight
      message, `FecGroup.exists_needs_of_mem_recovered` propagation from sender `held` through
      `inFlight` and `symbols` to receiver `held`, exact `cache`/`capRef` → `capReadExact`, and
-     the sender startup readiness timer invariant (`sender_ready_or_timer`).
+     the bound on blocks handed over without a schedule (`startup_blocks`).
 3. **Section 3 (`CanonicalLevelAndPlayTimeDecomp`):**
    - Step-independent `canonicalEpochAt dep lookahead c knobs w la n`,
    - `unifiedTightSolution_remote_levels_nonempty_of_plays` and
-     `unifiedTightSolution_local_levels_nonempty_of_plays`,
+     `unifiedTightSolution_sender_schedule_of_held`,
    - `unifiedTightSolution_played_lvlX_eq_canonical` and
-     `unifiedTightSolution_playTime_sub_canonical_le`: every played frame `n` across ALL speakers
-     aligns to the exact same `canonicalEpochAt ... n` with zero cross-speaker epoch desync.
+     `unifiedTightSolution_playTime_sub_canonical_le`: each qualifying played frame `n`
+     uses the same `canonicalEpochAt ... n` across speakers.
 -/
 
 @[expose] public noncomputable section
@@ -493,10 +493,11 @@ theorem three_le_levelSwitchCooldown (dep : Deployment H R) (knobs : TightKnobs 
     rw [capBlock_eq dep]; exact dep.devBlockSize_pos none
   omega
 
-/-- Deterministic initial capture-block threshold guaranteeing `roundDone = true` on the next
-sender timer. -/
-def tightInitRoundBlocks (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℕ :=
-  ⌈knobs.ermRoundDur / (AlgConfig.ofDeployment dep).blockDur⌉₊ + 1
+/-- Maximum number of capture blocks that can be handed over before the
+sender chooses its first coordinated schedule. The next handover sets it
+even when no probe has succeeded. -/
+def tightStartupBlocks (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℕ :=
+  ⌈min knobs.maxReplyLag knobs.maxLat / (AlgConfig.ofDeployment dep).blockDur⌉₊
 
 /-- `UnifiedWorld` clocks are surjective and advance at most `exp κ * δ` in true time for a `+δ`
 clock-reading increment (`unifiedWorld_clock_timeAt_add`). -/
@@ -619,28 +620,6 @@ theorem sendAll_handedNext_eq {Msg : Type} [DecidableEq H] (w : World H R) (h : 
   | nil => rfl
   | cons m rest ih => exact ih _
 
-theorem list_mem_eraseIdx_or_eq {α : Type} {l : List α} {idx : ℕ} {a b : α}
-    (hb : b ∈ l) (hget : l[idx]? = some a) :
-    b ∈ l.eraseIdx idx ∨ b = a := by
-  induction l generalizing idx with
-  | nil => cases hb
-  | cons hd tl ih =>
-      cases idx with
-      | zero =>
-          simp only [List.getElem?_cons_zero, Option.some.injEq] at hget
-          subst hget
-          rcases List.mem_cons.mp hb with rfl | htl
-          · exact Or.inr rfl
-          · exact Or.inl htl
-      | succ idx' =>
-          simp only [List.getElem?_cons_succ] at hget
-          simp only [List.eraseIdx_cons_succ, List.mem_cons]
-          rcases List.mem_cons.mp hb with rfl | htl
-          · exact Or.inl (Or.inl rfl)
-          · rcases ih htl hget with h1 | h2
-            · exact Or.inl (Or.inr h1)
-            · exact Or.inr h2
-
 end EpochHelpers
 
 /-! ## Section 2: Recursive Epoch History & Inductive `TightEpochInv` -/
@@ -679,10 +658,7 @@ def tightEpochHist (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
       | some (.handed b) =>
           let frames := (w.source.brings b).map fun m => (m, w.target m)
           let tgtLat := (frames.head?.map Prod.snd).getD stS.lastTarget
-          let tgtStep := gridPoint tp.knobs.latGrid tp.knobs.maxLat 1
-          let allRemotesKnown := cfg.remotes.all fun d => (lookupEdge stS.edges d).isSome
-          let tgtChanged := (stS.capCount == 0 && cfg.remotes.isEmpty)
-            || (allRemotesKnown && AlgScalar.lt tgtStep (AlgScalar.abs (sSub tgtLat stS.lastTarget)))
+          let tgtChanged := handoverDecision cfg tp stS tgtLat
           if tgtChanged then
             stepEpochHist cfg tp stS stS.edges tgtLat (stS.curRoundStats :: stS.roundHist) prev
           else prev
@@ -714,8 +690,8 @@ def tightEpochHist (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
                     match est? with
                     | some e =>
                         let wasKnown := (lookupEdge stS.edges m0.origin).isSome
-                        if !wasKnown then
-                          let edges1 := setEdgeEst stS.edges m0.origin e
+                        let edges1 := setEdgeEst stS.edges m0.origin e
+                        if probeDecision cfg stS.levels edges1 wasKnown then
                           stepEpochHist cfg tp stS edges1 stS.lastTarget
                             (stS.curRoundStats :: stS.roundHist) prev
                         else prev
@@ -776,9 +752,6 @@ structure TightEpochInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                 (tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la n).length - 2]'(by omega)).lv
             else ((tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la n).getLast hne).lv
     else (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).switchFrame = 0
-  edges_nonempty_levels :
-    (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).edges ≠ [] →
-      (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).levels.isEmpty = false
   host_triple :
     ∀ h, ValidLevelTriple (tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la n) knobs.maxLat
       (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).prevLevels
@@ -838,14 +811,10 @@ structure TightEpochInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
       ∃ b_c < ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext,
         ref = b_c * (AlgConfig.ofDeployment dep).capBlock
         ∧ refRead = capReadExact dep p knobs b_c
-  sender_ready_or_timer :
-    (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).levels.isEmpty = true →
-      (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).epochCap = 0
-      ∧ ((tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).ticking = true →
-          ∃ u ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).timers,
-            u.host = dep.sender
-            ∧ u.time ≤ (unifiedWorld dep p).source.handed (tightInitRoundBlocks dep knobs)
-                + Real.exp maxClockLogRate * (tightParamsOfDeployment dep lookahead c knobs).tick)
+  startup_blocks :
+    tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la n = [] →
+      ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext
+        ≤ tightStartupBlocks dep knobs
 
 /-- Helper: extract `GoodEpoch`, `ValidLevelTriple`, and `sender_at_tip` across a single
 `updateSenderLevels` + `stepEpochHist` call. -/
@@ -1054,7 +1023,6 @@ theorem sender_switchFrame_ge_hist (dep : Deployment H R) (lookahead : ℕ+) (c 
 theorem syncInfoFor_validLevelTriple (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (hR : 0 < R) {hist : List (TightEpoch R)} {stS : AlgState H R ℝ}
     (hv : ValidLevelTriple hist knobs.maxLat stS.prevLevels stS.levels stS.switchFrame)
-    (hedge : stS.edges ≠ [] → stS.levels.isEmpty = false)
     (dst : H) (now : ℝ) :
     let info := syncInfoFor (tightParamsOfDeployment dep lookahead c knobs) stS dst now
     ValidLevelTriple hist knobs.maxLat info.prevLevels info.levels info.switchFrame
@@ -1071,137 +1039,10 @@ theorem syncInfoFor_validLevelTriple (dep : Deployment H R) (lookahead : ℕ+) (
       · rw [← hkn, levelListFn_syncInfoFor_prevLevels_eq _ stS dst now, hkn]; exact hprevj
   · intro hready
     rw [he]
-    apply hedge
-    intro hnil
-    unfold info syncInfoFor at hready
-    rw [hnil] at hready
-    simp [lookupEdge] at hready
-
-/-- Helper: `stS.ticking = false` implies `st.views dep.sender = []` and `st.handedNext = 0`. -/
-theorem sender_ticking_false_handedNext_zero (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ)
-    (htk : (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).ticking = false) :
-    ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext = 0 := by
-  set st := (unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n
-  have hview_nil : st.views dep.sender = [] := by
-    by_contra hnv
-    cases hrev : (st.views dep.sender).reverse with
-    | nil => exact hnv (List.reverse_eq_nil_iff.mp hrev)
-    | cons last initRev =>
-        have hv_eq : st.views dep.sender = initRev.reverse ++ [last] := by
-          have := congrArg List.reverse hrev; simpa using this
-        have htk_t : (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).ticking
-            = true := by
-          unfold tightHostStateAt
-          rw [hv_eq, List.map_append, List.map_singleton, runTightHost_concat]; rfl
-        rw [htk] at htk_t; cases htk_t
-  have hcc := (tightDevRings_exact_run dep lookahead c knobs p la n).1
-  have hinit : tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n
-      = AlgState.init knobs.latGrid := by
-    unfold tightHostStateAt; rw [hview_nil]; rfl
-  rw [hinit] at hcc; exact hcc.symm
-
-/-- Helper: whenever `dep.sender` executes an event at time `t_ev ≤ handed B_round` with either
-`obs = .timer` or `stS.ticking = false`, `CodedState.handle` schedules a sender timer at time
-`≤ handed B_round + exp κ * tp.tick`. -/
-theorem sender_handle_schedules_timer (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
-    (la : ℕ+) (n : ℕ) (t_ev : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
-    (st0 : CodedState H R (AlgMsg H R ℝ))
-    (hv0 : st0.views = ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).views)
-    (hneed : obs = .timer ∨
-      (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).ticking = false)
-    (htev_le : t_ev ≤ (unifiedWorld dep p).source.handed (tightInitRoundBlocks dep knobs)) :
-    ∃ u ∈ (st0.handle (unifiedTightSolution dep lookahead c knobs) (unifiedWorld dep p) la
-        dep.sender t_ev obs).timers,
-      u.host = dep.sender
-      ∧ u.time ≤ (unifiedWorld dep p).source.handed (tightInitRoundBlocks dep knobs)
-          + Real.exp maxClockLogRate * (tightParamsOfDeployment dep lookahead c knobs).tick := by
-  set σ := unifiedTightSolution dep lookahead c knobs
-  set w := unifiedWorld dep p
-  set cfg := AlgConfig.ofDeployment dep
-  set tp := tightParamsOfDeployment dep lookahead c knobs
-  have htick_pos : 0 < tp.tick := tightParams_tick_pos dep lookahead c hk.syncUpdatePeriod_pos
-  obtain ⟨u, hta, _, hle_u⟩ := unifiedWorld_clock_timeAt_add dep p dep.sender t_ev htick_pos
-  refine ⟨⟨u, dep.sender⟩, ?_, rfl, by linarith⟩
-  dsimp only [CodedState.handle]
-  refine List.mem_append_right _ ?_
-  have hact : σ dep.sender (st0.views dep.sender ++ [⟨(w.clock dep.sender).read t_ev, obs⟩])
-      = AlgAction.toCodedAction (DerivedParams.fecKPos tp) cfg.capBlock
-          (stepHost cfg tp dep.sender (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-            ⟨(w.clock dep.sender).read t_ev, toAlgObs obs⟩).2 := by
-    rw [hv0]; exact unifiedTightSolution_append dep lookahead c knobs dep.sender _ _
-  rw [hact]
-  have hkeep : ∀ (o : AlgObs H R ℝ),
-      (match o with
-        | .handed frames rep => stepHanded cfg tp dep.sender
-            (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-            ((w.clock dep.sender).read t_ev) frames rep
-        | .asked r outs rep => stepAsked cfg tp dep.sender
-            (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-            ((w.clock dep.sender).read t_ev) r outs rep
-        | .received orig cont br stp => stepReceived cfg tp dep.sender
-            (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-            ((w.clock dep.sender).read t_ev) orig cont br stp
-        | .timer => stepTimer cfg tp dep.sender
-            (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-            ((w.clock dep.sender).read t_ev)).state.ticking
-      = (tightHostStateAt dep lookahead c knobs w la dep.sender n).ticking := by
-    intro o
-    cases o with
-    | handed _ _ => rfl
-    | asked _ _ _ => rfl
-    | timer => unfold stepTimer; dsimp only; split_ifs <;> rfl
-    | received _ cont _ _ =>
-        unfold stepReceived; dsimp only
-        cases cont with
-        | ping _ => dsimp only; split_ifs <;> rfl
-        | pong _ _ _ =>
-            dsimp only
-            generalize updatePeerSync tp.knobs tp.syncSlopeCap _ _ _ _ _ _ = up
-            rcases up with ⟨_, est?⟩
-            have hcfg_s : dep.sender = cfg.sender := rfl
-            rw [ite_eq_left hcfg_s]
-            cases est? <;> rfl
-        | sync _ => dsimp only; split_ifs <;> rfl
-        | audio _ _ _ _ _ _ =>
-            dsimp only; split_ifs
-            · rfl
-            · unfold receiveAudio; dsimp only; rfl
-        | feedback _ _ _ =>
-            dsimp only
-            have hcfg_s : dep.sender = cfg.sender := rfl
-            rw [ite_eq_left hcfg_s]; unfold receiveFeedback; rfl
-  have htm_list : (AlgAction.toCodedAction (DerivedParams.fecKPos tp) cfg.capBlock
-      (stepHost cfg tp dep.sender (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-        ⟨(w.clock dep.sender).read t_ev, toAlgObs obs⟩).2).timers
-      = [(w.clock dep.sender).read t_ev + tp.tick] := by
-    unfold AlgAction.toCodedAction stepHost
-    dsimp only
-    rcases hneed with rfl | htk_f
-    · simp only [toAlgObs, Bool.true_or, ↓reduceIte]; rfl
-    · cases obs with
-      | handed fr rp =>
-          have hk' : (stepHanded cfg tp dep.sender
-              (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-              ((w.clock dep.sender).read t_ev) fr rp).state.ticking = false := htk_f
-          simp only [toAlgObs, hk', Bool.not_false, Bool.or_true, ↓reduceIte]; rfl
-      | asked r' outs rp =>
-          have hk' : (stepAsked cfg tp dep.sender
-              (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-              ((w.clock dep.sender).read t_ev) r' outs rp).state.ticking = false := htk_f
-          simp only [toAlgObs, hk', Bool.not_false, Bool.or_true, ↓reduceIte]; rfl
-      | received o' cont br stp =>
-          have hk' : (stepReceived cfg tp dep.sender
-              (tightHostStateAt dep lookahead c knobs w la dep.sender n)
-              ((w.clock dep.sender).read t_ev) o' cont.1 (br.sort (· ≤ ·)) stp).state.ticking = false :=
-            (hkeep (.received o' cont.1 (br.sort (· ≤ ·)) stp)).trans htk_f
-          simp only [toAlgObs, hk', Bool.not_false, Bool.or_true, ↓reduceIte]; rfl
-      | timer => simp only [toAlgObs, Bool.true_or, ↓reduceIte]; rfl
-  rw [htm_list, List.filterMap_cons, List.filterMap_nil]
-  have hlt_c : (w.clock dep.sender).read t_ev < (w.clock dep.sender).read t_ev + tp.tick := by
-    linarith
-  rw [ite_eq_left hlt_c, hta]; simp
+    cases hlev : stS.levels.isEmpty
+    · rfl
+    · unfold info syncInfoFor at hready
+      cases hedge : lookupEdge stS.edges dst <;> simp [hedge, hlev] at hready
 
 /-- Helper: `TightEpochInv` preserved when `states (n+1) = states n` and `hist (n+1) = hist n`. -/
 theorem tightEpochInv_of_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
@@ -1222,7 +1063,6 @@ theorem tightEpochInv_of_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
       hist_sw_le := by rw [hhist, hst]; exact ih.hist_sw_le
       hist_good := by rw [hhist]; exact ih.hist_good
       sender_at_tip := by simp only [hhist, hhost]; exact ih.sender_at_tip
-      edges_nonempty_levels := by simp only [hhost]; exact ih.edges_nonempty_levels
       host_triple := fun h => by simp only [hhist, hhost]; exact ih.host_triple h
       remote_ready_nonempty := fun h info hne => by
         simp only [hhost]; exact ih.remote_ready_nonempty h info hne
@@ -1231,19 +1071,7 @@ theorem tightEpochInv_of_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
       held_inv := fun h => by simp only [hhist, hst, hhost]; exact ih.held_inv h
       cache_capRead := by simp only [hst, hhost]; exact ih.cache_capRead
       capRef_exact := fun h => by simp only [hst, hhost]; exact ih.capRef_exact h
-      sender_ready_or_timer := by simp only [hst, hhost]; exact ih.sender_ready_or_timer }
-
-/-- Helper: extract the `earliest` bound `t_ev ≤ w.source.handed st.handedNext`. -/
-theorem earliest_time_le_handed (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (n : ℕ) {ev : Due R}
-    (he : earliest
-      (((unifiedTightSolution dep lookahead c knobs).states w la n).toState.key w)
-      ((unifiedTightSolution dep lookahead c knobs).states w la n).toState.due = some ev) :
-    (((unifiedTightSolution dep lookahead c knobs).states w la n).toState.key w ev).1
-      ≤ w.source.handed ((unifiedTightSolution dep lookahead c knobs).states w la n).handedNext := by
-  exact (earliest_spec _ _ _ he).2
-    (.handed ((unifiedTightSolution dep lookahead c knobs).states w la n).handedNext)
-    (by simp [State.due])
+      startup_blocks := by rw [hhist, hst]; exact ih.startup_blocks }
 
 /-- Helper: every `h` in `cfg.remotes` satisfies `h ≠ dep.sender`. -/
 theorem mem_remotes_ne_sender (dep : Deployment H R) {dst : H}
@@ -1377,10 +1205,7 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
           + ((b * cfg.capBlock : ℕ) : ℝ) / cfg.rate)) = _
     norm_num; rfl
   set tgtLat := (frames.head?.map Prod.snd).getD stS.lastTarget
-  set tgtStep := gridPoint tp.knobs.latGrid tp.knobs.maxLat 1
-  set allRemotesKnown := cfg.remotes.all fun d => (lookupEdge stS.edges d).isSome
-  set tgtChanged := (stS.capCount == 0 && cfg.remotes.isEmpty)
-    || (allRemotesKnown && AlgScalar.lt tgtStep (AlgScalar.abs (sSub tgtLat stS.lastTarget)))
+  set tgtChanged := handoverDecision cfg tp stS tgtLat
   have hhist_next : tightEpochHist dep lookahead c knobs w la (n + 1)
       = if tgtChanged then
           stepEpochHist cfg tp stS stS.edges tgtLat (stS.curRoundStats :: stS.roundHist) hist
@@ -1408,8 +1233,6 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
                 = if h1 : 1 < hist1.length then (hist1[hist1.length - 2]'(by omega)).lv
                   else (hist1.getLast hne).lv
           else (tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1)).switchFrame = 0)
-      ∧ ((tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1)).edges ≠ [] →
-          (tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1)).levels.isEmpty = false)
       ∧ (∀ prevLv0 lv0 sw0, ValidLevelTriple hist knobs.maxLat prevLv0 lv0 sw0 →
           ValidLevelTriple hist1 knobs.maxLat prevLv0 lv0 sw0)
       ∧ (∀ q < b * cfg.capBlock, ∀ sw0, (∀ e ∈ hist, e.sw ≤ q → e.sw ≤ sw0) →
@@ -1431,27 +1254,21 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
         (fun e he => hbn ▸ ih.hist_sw_le e he) ih.hist_good ih.sender_at_tip
         (fun peer est hne hlk => unifiedTightSolution_edge_minRtt_ge_baseRtt dep lookahead c knobs p la n hne hlk)
         (tgtLat := tgtLat) (rounds := stS.curRoundStats :: stS.roundHist)
-      have htc_u : ((stS.capCount == 0 && cfg.remotes.isEmpty)
-          || ((cfg.remotes.all fun d => (lookupEdge stS.edges d).isSome)
-              && AlgScalar.lt (gridPoint tp.knobs.latGrid tp.knobs.maxLat 1)
-                (AlgScalar.abs (sSub ((frames.head?.map Prod.snd).getD stS.lastTarget) stS.lastTarget))))
+      have htc_u : handoverDecision cfg tp stS ((frames.head?.map Prod.snd).getD stS.lastTarget)
           = true := htc
       simp only [htc, htc_u, hcfg_s, decide_true, Bool.true_and, ↓reduceIte]
       obtain ⟨h1, h2, h3, h4, h5, h6, hne_lv, hval, hq, hsw_all⟩ := hres
-      exact ⟨h1, h2, h3, h4, h5, h6, fun _ => hne_lv, hval, hq, hsw_all,
+      exact ⟨h1, h2, h3, h4, h5, h6, hval, hq, hsw_all,
         fun h => by have hc := h.symm.trans hne_lv; cases hc⟩
     · have htc_f : tgtChanged = false := Bool.eq_false_iff.mpr htc
-      have htc_u : ((stS.capCount == 0 && cfg.remotes.isEmpty)
-          || ((cfg.remotes.all fun d => (lookupEdge stS.edges d).isSome)
-              && AlgScalar.lt (gridPoint tp.knobs.latGrid tp.knobs.maxLat 1)
-                (AlgScalar.abs (sSub ((frames.head?.map Prod.snd).getD stS.lastTarget) stS.lastTarget))))
+      have htc_u : handoverDecision cfg tp stS ((frames.head?.map Prod.snd).getD stS.lastTarget)
           = false := htc_f
       simp only [htc_f, htc_u, hcfg_s, decide_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
       exact ⟨ih.hist_empty_iff, ih.hist_head_zero, ih.hist_spaced,
         fun e he => hbn ▸ ih.hist_sw_le e he, ih.hist_good, ih.sender_at_tip,
-        ih.edges_nonempty_levels, fun _ _ _ hv => hv, fun _ _ _ hold => hold,
+        fun _ _ _ hv => hv, fun _ _ _ hold => hold,
         sender_switchFrame_ge_hist dep lookahead c knobs p la ih, id⟩
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, hval_up, hq_up, hsw_all, hlv_mono⟩ :=
+  obtain ⟨h1, h2, h3, h4, h5, h6, hval_up, hq_up, hsw_all, hlv_mono⟩ :=
     hupd_aux (tightEpochHist dep lookahead c knobs w la (n + 1)) hhist_next
   have hsends_audio : ∀ dst msg sym?,
       (dst, msg, sym?) ∈ (stepHost cfg tp dep.sender stS
@@ -1560,7 +1377,6 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
       hist_sw_le := fun e he => by rw [hhc1]; exact (h4 e he).trans hlt_succ.le
       hist_good := h5
       sender_at_tip := h6
-      edges_nonempty_levels := h7
       host_triple := fun h' => by
         by_cases hEq : h' = dep.sender
         · subst hEq; exact hstS_vt
@@ -1590,7 +1406,7 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
           set info := syncInfoFor tp
             (tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1))
             dst ((w.clock dep.sender).read t_ev)
-          have hinfo_vt := syncInfoFor_validLevelTriple dep lookahead c knobs hR hstS_vt h7 dst
+          have hinfo_vt := syncInfoFor_validLevelTriple dep lookahead c knobs hR hstS_vt dst
             ((w.clock dep.sender).read t_ev)
           have hmsg' : m.contents.1 = .audio b (b * cfg.capBlock) (capReadExact dep p knobs b)
               tgtLat true info := hm1.trans hmsg_eq
@@ -1674,28 +1490,28 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
         · rw [ite_eq_right hEq] at hcr
           obtain ⟨bc, hlt, h1', h2'⟩ := ih.capRef_exact h' ref refRead tgt hcr
           rw [hhc1]; rw [hbn] at hlt; exact ⟨bc, Nat.lt_succ_of_lt hlt, h1', h2'⟩
-      sender_ready_or_timer := fun he_lv => by
-        have hstS_e : stS.levels.isEmpty = true := hlv_mono he_lv
-        obtain ⟨hep0, htm_ih⟩ := ih.sender_ready_or_timer hstS_e
-        have hep0' : (tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1)).epochCap = 0 := by
-          rw [hv dep.sender, ite_eq_left rfl]; exact hep0
-        refine ⟨hep0', fun _ => ?_⟩
-        by_cases htk : stS.ticking = true
-        · obtain ⟨u, hu_mem, hu_h, hu_t⟩ := htm_ih htk
-          refine ⟨u, ?_, hu_h, hu_t⟩
-          rw [hstep]; dsimp only [CodedState.handle]
-          rw [sendAll_timers_eq]; exact List.mem_append_left _ hu_mem
-        · have htk_f : stS.ticking = false := Bool.eq_false_iff.mpr htk
-          have hb0 : b = 0 := hbn.symm.trans (sender_ticking_false_handedNext_zero dep lookahead c knobs p la n htk_f)
-          have htev_le : t_ev ≤ w.source.handed (tightInitRoundBlocks dep knobs) := by
-            dsimp only [t_ev]; rw [hb0]; exact w.source.handed_mono (Nat.zero_le _)
-          obtain ⟨u, hu_m, hu_h, hu_t⟩ := sender_handle_schedules_timer dep lookahead c hk p la n
-            t_ev obs st rfl (Or.inr htk_f) htev_le
-          exact ⟨u, by rw [hstep]; exact hu_m, hu_h, hu_t⟩ }
+      startup_blocks := fun he_hist => by
+        rw [hhc1]
+        by_contra! hlate
+        have hle : tightStartupBlocks dep knobs ≤ b := Nat.le_of_lt_succ hlate
+        have hbd : 0 < cfg.blockDur := by
+          unfold AlgConfig.blockDur
+          rw [capBlock_eq dep]
+          exact div_pos (Nat.cast_pos.mpr (dep.devBlockSize_pos none)) dep.rate_pos
+        have htime : min knobs.maxReplyLag knobs.maxLat ≤ (stS.capCount : ℝ) * cfg.blockDur := by
+          rw [hcap_eq, ← div_le_iff₀ hbd]
+          exact (Nat.le_ceil _).trans (Nat.cast_le.mpr hle)
+        have hempty := hlv_mono (h1.mp he_hist)
+        have hdec : tgtChanged = true := by
+          unfold tgtChanged handoverDecision
+          rw [ite_eq_left hempty]
+          exact Bool.or_eq_true_iff.mpr (.inr (decide_eq_true htime))
+        rw [hhist_next, ite_eq_left hdec] at he_hist
+        simp [stepEpochHist, hempty] at he_hist }
 
 /-- Helper: `stepAsked` preserves `TightEpochInv`. -/
 theorem tightEpochInv_step_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
+    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+)
     (n : ℕ) (r : Fin R) (b : ℕ)
     (ih : TightEpochInv dep lookahead c knobs p la n)
     (he : earliest
@@ -1791,9 +1607,6 @@ theorem tightEpochInv_step_asked (dep : Deployment H R) (lookahead : ℕ+) (c : 
       sender_at_tip := by
         simp only [hhist, (hpres dep.sender).1, (hpres dep.sender).2.1, (hpres dep.sender).2.2.1]
         exact ih.sender_at_tip
-      edges_nonempty_levels := by
-        simp only [(hpres dep.sender).2.1, (hpres dep.sender).2.2.2.1]
-        exact ih.edges_nonempty_levels
       host_triple := fun h' => by
         simp only [hhist, (hpres h').1, (hpres h').2.1, (hpres h').2.2.1]; exact ih.host_triple h'
       remote_ready_nonempty := fun h' info hne => by
@@ -1811,28 +1624,7 @@ theorem tightEpochInv_step_asked (dep : Deployment H R) (lookahead : ℕ+) (c : 
         simp only [hhc, (hpres dep.sender).2.2.2.2.2.1]; exact ih.cache_capRead
       capRef_exact := fun h' => by
         simp only [hhc, (hpres h').2.2.2.2.2.2.1]; exact ih.capRef_exact h'
-      sender_ready_or_timer := fun he_lv => by
-        rw [(hpres dep.sender).2.1] at he_lv
-        obtain ⟨hep0, htm_ih⟩ := ih.sender_ready_or_timer he_lv
-        refine ⟨by rw [(hpres dep.sender).2.2.2.2.2.2.2]; exact hep0, fun htk' => ?_⟩
-        by_cases htk : (tightHostStateAt dep lookahead c knobs w la dep.sender n).ticking = true
-        · obtain ⟨u, hu_mem, hu_h, hu_t⟩ := htm_ih htk
-          refine ⟨u, ?_, hu_h, hu_t⟩
-          rw [hstep]; dsimp only [CodedState.handle]
-          rw [sendAll_timers_eq]; exact List.mem_append_left _ hu_mem
-        · have htk_f : (tightHostStateAt dep lookahead c knobs w la dep.sender n).ticking = false :=
-            Bool.eq_false_iff.mpr htk
-          have hEq : dep.sender = h := by
-            by_contra hne
-            rw [hv dep.sender, ite_eq_right hne] at htk'; exact htk htk'
-          have hhc0 := sender_ticking_false_handedNext_zero dep lookahead c knobs p la n htk_f
-          have htev_le : t_ev ≤ w.source.handed (tightInitRoundBlocks dep knobs) := by
-            have h1 := earliest_time_le_handed dep lookahead c knobs w la n he
-            rw [hhc0] at h1
-            exact h1.trans (w.source.handed_mono (Nat.zero_le _))
-          obtain ⟨u, hu_m, hu_h, hu_t⟩ := sender_handle_schedules_timer dep lookahead c hk p la n
-            t_ev obs st rfl (Or.inr htk_f) htev_le
-          exact ⟨u, by rw [hstep, ← hEq]; exact hu_m, hu_h, hu_t⟩ }
+      startup_blocks := by rw [hhist, hhc]; exact ih.startup_blocks }
 
 
 end TightEpochInvariant

@@ -105,7 +105,7 @@ theorem syncInfoFor_good (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
       dsimp only at hready ⊢
       obtain ⟨⟨_, hrtt_nn, t_e, hte_read, hoff_e⟩, hte_le⟩ := hedge e hlk
       simp only [Bool.and_eq_true] at hready
-      obtain ⟨hfresh, hgate⟩ := hready
+      obtain ⟨⟨hfresh, hgate⟩, _⟩ := hready
       have hage_le : now - e.refTime ≤ tp.fenceAge := of_decide_eq_true hfresh
       have hage_nn : 0 ≤ now - e.refTime := sub_nonneg.mpr hte_le
       have hrtt_le : e.minRtt ≤ 2 * tp.syncBudget := rtt_le_of_sync_radius hgate
@@ -1103,12 +1103,12 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                       injection hlk with heq'; subst heq'; exact ⟨hge_new, href_new.le⟩
                     · rw [lookupEdge_setEdgeEst_ne _ (Ne.symm hpe)] at hlk
                       exact edges_refTime_le_of_due dep lookahead c knobs p la n he hkey_eq ih peer ed hlk
-                  split_ifs at hdm
-                  · rw [List.mem_map] at hdm
+                  by_cases hwk : (!(lookupEdge stS.edges m0.origin).isSome) = true
+                  · simp only [hwk, ↓reduceIte, List.mem_map] at hdm
                     obtain ⟨d0, _, hd0⟩ := hdm
                     injection hd0 with hdd hmm; subst hdd; subst hmm
                     exact ⟨_, rfl, syncInfoFor_good dep lookahead c hk p _ d0 rfl (hed_new d0)⟩
-                  · rw [List.mem_singleton] at hdm
+                  · simp only [hwk, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hdm
                     injection hdm with hdd hmm; subst hdd; subst hmm
                     exact ⟨_, rfl, syncInfoFor_good dep lookahead c hk p _ m0.origin rfl
                       (hed_new m0.origin)⟩

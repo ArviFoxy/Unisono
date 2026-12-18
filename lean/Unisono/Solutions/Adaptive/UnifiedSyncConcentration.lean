@@ -712,12 +712,12 @@ private theorem stepHost_nonTimer_no_ping_pong (cfg : AlgConfig H R ℝ) (p : De
               | none => rw [hupd] at hc_mem; cases hc_mem
               | some e =>
                   rw [hupd] at hc_mem; dsimp only at hc_mem
-                  split_ifs at hc_mem
-                  · rw [List.mem_map] at hc_mem
+                  by_cases hwk : (!(lookupEdge st.edges origin).isSome) = true
+                  · simp only [hwk, ↓reduceIte, List.mem_map] at hc_mem
                     obtain ⟨d, _, hcd⟩ := hc_mem
                     have h2 : c.2 = AlgMsg.sync _ := (congrArg Prod.snd hcd).symm
                     rw [h2] at hln_eq; rcases hln with rfl | rfl <;> cases hln_eq
-                  · rw [List.mem_singleton] at hc_mem
+                  · simp only [hwk, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hc_mem
                     have h2 : c.2 = AlgMsg.sync _ := congrArg Prod.snd hc_mem
                     rw [h2] at hln_eq; rcases hln with rfl | rfl <;> cases hln_eq
             · simp only [hs, ↓reduceIte] at hc_mem

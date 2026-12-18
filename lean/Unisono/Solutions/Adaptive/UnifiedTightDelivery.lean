@@ -668,9 +668,11 @@ private theorem stepHost_nonHanded_freshAudio (cfg : AlgConfig H R ℝ) (tp : De
               simp only [List.map_nil, List.nil_append, List.mem_map] at hx
               obtain ⟨c, hc, rfl⟩ := hx
               have hln : laneOfMsg c.2 none = .audioFresh := congrArg Prod.fst heq
-              split_ifs at hc
-              · rw [List.mem_map] at hc; obtain ⟨_, _, rfl⟩ := hc; cases hln
-              · simp only [List.mem_singleton] at hc; subst hc; cases hln
+              by_cases hwk : (!(lookupEdge st.edges origin).isSome) = true
+              · simp only [hwk, ↓reduceIte, List.mem_map] at hc
+                obtain ⟨_, _, rfl⟩ := hc; cases hln
+              · simp only [hwk, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hc
+                subst hc; cases hln
       | sync info =>
           dsimp only [stepReceived]
           simp only [↓reduceIte]
@@ -749,10 +751,7 @@ private def handedMkAud (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
   let orig1 := (updateDevOrigin tp.devWin cfg.blockDur b safeRep st.capRing).2
   let rawCapRead := sAdd orig1 (sDiv (AlgScalar.ofNat first) cfg.rate)
   let capRead := sMax (sSub now (sMul (AlgScalar.ofNat 2) cfg.capBufDur)) (sMin now rawCapRead)
-  let tgtStep := gridPoint kn.latGrid kn.maxLat 1
-  let allRemotesKnown := cfg.remotes.all fun d' => (lookupEdge st.edges d').isSome
-  let tgtChanged := (b == 0 && cfg.remotes.isEmpty)
-    || (allRemotesKnown && AlgScalar.lt tgtStep (AlgScalar.abs (sSub tgtLat st.lastTarget)))
+  let tgtChanged := handoverDecision cfg tp st tgtLat
   let (prevLevels1, levels1, switchFrame1) := if cfg.sender = cfg.sender && tgtChanged then
       updateSenderLevels cfg tp st st.edges tgtLat (st.curRoundStats :: st.roundHist)
     else (st.prevLevels, st.levels, st.switchFrame)
@@ -1455,10 +1454,7 @@ theorem unifiedTightSolution_handed_audio_noDrop (dep : Deployment H R) (lookahe
   let rawCapRead := sAdd orig1 (sDiv (AlgScalar.ofNat first) cfg.rate)
   let capRead := sMax (sSub now (sMul (AlgScalar.ofNat 2) cfg.capBufDur)) (sMin now rawCapRead)
   let updLv := if cfg.sender = cfg.sender &&
-        ((st.capCount == 0 && cfg.remotes.isEmpty)
-          || ((cfg.remotes.all fun d => (lookupEdge st.edges d).isSome)
-            && AlgScalar.lt (gridPoint tp.knobs.latGrid tp.knobs.maxLat 1)
-              (AlgScalar.abs (sSub tgtLat st.lastTarget))))
+        handoverDecision cfg tp st tgtLat
       then updateSenderLevels cfg tp st st.edges tgtLat (st.curRoundStats :: st.roundHist)
       else (st.prevLevels, st.levels, st.switchFrame)
   let stTmp := { st with prevLevels := updLv.1, levels := updLv.2.1, switchFrame := updLv.2.2
@@ -1602,10 +1598,7 @@ theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookah
   let rawCapRead := sAdd orig1 (sDiv (AlgScalar.ofNat first) cfg.rate)
   let capRead := sMax (sSub now (sMul (AlgScalar.ofNat 2) cfg.capBufDur)) (sMin now rawCapRead)
   let updLv := if cfg.sender = cfg.sender &&
-        ((st.capCount == 0 && cfg.remotes.isEmpty)
-          || ((cfg.remotes.all fun d => (lookupEdge st.edges d).isSome)
-            && AlgScalar.lt (gridPoint tp.knobs.latGrid tp.knobs.maxLat 1)
-              (AlgScalar.abs (sSub tgtLat st.lastTarget))))
+        handoverDecision cfg tp st tgtLat
       then updateSenderLevels cfg tp st st.edges tgtLat (st.curRoundStats :: st.roundHist)
       else (st.prevLevels, st.levels, st.switchFrame)
   let stTmp := { st with prevLevels := updLv.1, levels := updLv.2.1, switchFrame := updLv.2.2
@@ -3836,7 +3829,7 @@ def deliveryPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
     (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
   let rcPred :=
-    { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat }
+    { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat, baseRtt := rttObs }
   let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
   let L := gridPoint gN kn.maxLat j
   let model := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
@@ -3964,8 +3957,8 @@ private theorem mh2Tail_nonneg {rho m1 m2 h : ℝ} (hr0 : 0 ≤ rho) : 0 ≤ mh2
   exact le_min zero_le_one (mul_nonneg hr0 (Real.exp_pos _).le)
 
 private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (z tgtLat L eSync : ℝ) :
-    let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat }
+    (z tgtLat rttObs L eSync : ℝ) :
+    let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
     0 ≤ lateDeliveryProb evalDep evalKn rc L eSync := by
   intro rc
   unfold lateDeliveryProb
@@ -4072,7 +4065,7 @@ theorem speakerPredProbAt_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    exact lateDeliveryProb_nonneg_median _ _ _ tgtLat _ _
+    exact lateDeliveryProb_nonneg_median _ _ _ tgtLat _ _ _
 
 private theorem modelTail_le_one (dep : EvalDep ℝ) (kn : EvalKnobs ℝ) (rc : RegimeCell ℝ)
     (L e : ℝ) : lateDeliveryProb dep kn rc L e ≤ 1 := by
@@ -4160,8 +4153,8 @@ theorem speakerCombMissProb_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (speakerPredProbAt_le cfg p edges tgtLat r st j)
 
 private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (z tgtLat L₁ L₂ eSync : ℝ) (hL : L₁ ≤ L₂) :
-    let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat }
+    (z tgtLat rttObs L₁ L₂ eSync : ℝ) (hL : L₁ ≤ L₂) :
+    let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
     lateDeliveryProb evalDep evalKn rc L₂ eSync ≤ lateDeliveryProb evalDep evalKn rc L₁ eSync := by
   intro rc
   unfold lateDeliveryProb
@@ -4350,7 +4343,7 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    exact lateDeliveryProb_antitone_median _ _ _ tgtLat _ _ _ hlevel
+    exact lateDeliveryProb_antitone_median _ _ _ tgtLat _ _ _ _ hlevel
 
 /-- A common downward limit contracts distances to the correspondingly
 raised anchor. It can only reduce forecast misses. Charge the exact change

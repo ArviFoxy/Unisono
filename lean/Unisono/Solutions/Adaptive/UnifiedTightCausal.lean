@@ -1868,11 +1868,12 @@ private theorem tightCausalInv_arrival (dep : Deployment H R) (lookahead : ℕ+)
                     (assocGet stD0.peerSync m0.origin PeerSyncState.empty)).2 with _ | e
                   · simp only [hup] at hctrl_mem; cases hctrl_mem
                   · simp only [hup] at hctrl_mem
-                    split_ifs at hctrl_mem with hwk
-                    · rw [List.mem_map] at hctrl_mem
+                    by_cases hwk : (!(lookupEdge stD0.edges m0.origin).isSome) = true
+                    · simp only [hwk, ↓reduceIte] at hctrl_mem
+                      rw [List.mem_map] at hctrl_mem
                       obtain ⟨d', -, heq⟩ := hctrl_mem
                       injection heq with _ h2; subst h2; trivial
-                    · simp only [List.mem_singleton] at hctrl_mem
+                    · simp only [hwk, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hctrl_mem
                       injection hctrl_mem with _ h2; subst h2; trivial
                 · simp only [hDs, ↓reduceIte] at hctrl_mem; cases hctrl_mem
             | audio seq first capR tl fr info =>

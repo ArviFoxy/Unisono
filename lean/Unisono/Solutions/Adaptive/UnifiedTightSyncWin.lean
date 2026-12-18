@@ -476,7 +476,7 @@ theorem syncInfoFor_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       rw [hlk] at hready; dsimp only at hready ⊢
       obtain ⟨⟨hbr_lo, t_e, hte_read, sumFB, hsum_le, hoff_e, hbranch⟩, hte_le⟩ := hedge e hlk
       simp only [Bool.and_eq_true] at hready
-      obtain ⟨hfresh, hgate⟩ := hready
+      obtain ⟨⟨hfresh, hgate⟩, _⟩ := hready
       have hage_le : now - e.refTime ≤ tp.fenceAge := of_decide_eq_true hfresh
       have hage_nn : 0 ≤ now - e.refTime := sub_nonneg.mpr hte_le
       have hrtt_le : e.minRtt ≤ 2 * tp.syncBudget := rtt_le_of_sync_radius hgate
@@ -1849,13 +1849,14 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                             obtain ⟨_, t_e, hte_r, hte_d⟩ := hsync_inv.edges_good peer ed hlk
                             exact ⟨ih.edges_cov peer ed hlk,
                               hte_r ▸ (w.clock dep.sender).strictMono.monotone (hdue_n hte_d)⟩
-                        split_ifs at hdm
-                        · rw [List.mem_map] at hdm; obtain ⟨d0, _, hd0⟩ := hdm
+                        by_cases hwk : (!(lookupEdge stS.edges m0.origin).isSome) = true
+                        · simp only [hwk, ↓reduceIte, List.mem_map] at hdm
+                          obtain ⟨d0, _, hd0⟩ := hdm
                           injection hd0 with hdd hmm; subst hdd; rw [← hmm] at hmc
                           refine ⟨fun info' hi => ?_, fun _ _ _ _ _ _ hi => (by rw [hmc] at hi; cases hi)⟩
                           rw [hmc] at hi; injection hi with hinf; subst hinf; rw [hd]
                           exact syncInfoFor_winCov dep lookahead c hk p la _ d0 rfl (hed_new d0)
-                        · rw [List.mem_singleton] at hdm
+                        · simp only [hwk, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hdm
                           injection hdm with hdd hmm; subst hdd; rw [hmm] at hmc
                           refine ⟨fun info' hi => ?_, fun _ _ _ _ _ _ hi => (by rw [hmc] at hi; cases hi)⟩
                           rw [hmc] at hi; injection hi with hinf; subst hinf; rw [hd]

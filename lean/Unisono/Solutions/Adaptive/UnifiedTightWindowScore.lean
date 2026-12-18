@@ -45,7 +45,7 @@ theorem coldSyncBlocked_no_ready (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     intro hy
     dsimp only at hy
     simp only [Bool.and_eq_true] at hy
-    have hr := rtt_le_of_sync_radius hy.2
+    have hr := rtt_le_of_sync_radius hy.1.2
     linarith only [hr, hlt]
 
 def windowBadBlocks (st : AlgSpeakerStats ℝ) (j : ℕ) : ℕ :=
