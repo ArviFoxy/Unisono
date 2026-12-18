@@ -281,6 +281,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightDeadline
 public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightBlockLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightDemand
+public import Unisono.Solutions.Adaptive.UnifiedTightPhysical
 public import Unisono.Solutions.Adaptive.UnifiedTightCausal
 public import Unisono.Solutions.Adaptive.UnifiedSyncConcentration
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv

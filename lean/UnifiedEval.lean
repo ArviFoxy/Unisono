@@ -5,7 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 import Unisono.Spec.Models.UnifiedWorldKernel
 import Unisono.Solutions.Adaptive.UnifiedBoundKernel
-import Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
+import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
 
 import Unisono.Spec.TraceObjectives
@@ -23,6 +23,7 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 open Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt)
 
 structure Rng where
@@ -299,7 +300,7 @@ def channelPath (m : Mesh) (seed : Rng) : Channel :=
 structure LinkPath where
   sw : Jumps Nat
   base : Float
-  reach : Float → Float → Nat → Option Float
+  reach : Float → Float → Nat → Except Loss Float
 
 /-- Pair draws and pair modulation use an unordered key. The two directed
 links have separate queues, switch clocks, jitter and packet coordinates. -/
@@ -331,7 +332,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
   let jump := redraw m (seed.split 12) fun t => routeJumpRateK (p t 17)
   let own := redraw m (seed.split 13) fun t => ownJitRateK wn (p t 19)
   let packets := seed.split 14
-  let reach (s channelBase : Float) (q : Nat) := Id.run do
+  let reach (s channelBase : Float) (q : Nat) : Except Loss Float := Id.run do
     let lv := s + src.pause s
     let rel := lv + pause lv
     let ct := lv + channelBase
@@ -341,9 +342,9 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let fail := macFailProbK wn (p rel 28) (gp 6 rel) (ch.gp ct) boost
     let (u,r) := (packets.split q).nextUniform
     let (drop,r) := r.nextUniform
-    if outage rel > 0 || u < fail*fail*fail*fail*fail ||
-        drop < dropProbK wn (p rel 26) (p rel 27) (gp 6 rel) ||
-        (boost > 0 && loss lv > 0) then return none
+    if let some why := packetLoss (outage rel > 0) (boost > 0 && loss lv > 0)
+        (u < fail*fail*fail*fail*fail) (drop < dropProbK wn (p rel 26) (p rel 27) (gp 6 rel)) then
+      return .error why
     let h := rel + hol rel
     let wait := beaconAmpK wn (beacon h 0) * period * (1 - WorldScalar.fract (h/period + phase))
     let dyn := dynBasePairAmpK wn (p rel 15) * unitModK (shared ct) +
@@ -357,7 +358,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let arrival := h + wait + src.txNic + src.coupling lv * sb +
       channelCouplingK wn (p rel 24) (ch.gp ct) * cb + src.tx lv + base + dyn +
       macRetryBackoffK fail u * retry + scale * ownJ + pktJ
-    return some (arrival + dst.rxNic + dst.rx arrival)
+    return .ok (arrival + dst.rxNic + dst.rx arrival)
   ⟨sw,base,reach⟩
 
 /-- Device timeline with a linear interpolant per hardware block. -/
@@ -381,6 +382,9 @@ structure Device where
   line : Timeline
   callbacks : Array Callback
   deriving Inhabited
+
+def Device.kept (d : Device) (buffer b : Nat) : Bool :=
+  d.callbacks[b]!.atT < d.line.time ((b+buffer)*d.line.block)
 
 def devicePath (m : Mesh) (resolution : Nat) (seed : Rng) (host : HostPath)
     (rate : Float) (block : Nat) (start stop lead : Float) (capture : Bool) : Device := Id.run do
@@ -810,6 +814,77 @@ def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
 
 abbrev SenderPrices (R : Nat) := Std.HashMap Nat (List (Fin R × Float))
 
+abbrev Originals := Std.HashMap (Nat × Nat) (Original Float)
+
+/-- Packet arrival times fixed at send, independent of the decoder's state. -/
+abbrev WireGroups := Std.HashMap (Nat × Nat) (List (Nat × Float))
+
+structure PhysicalCounts (α : Type) where
+  capture : α
+  handover : α
+  gate : α
+  outage : α
+  storm : α
+  mac : α
+  drop : α
+  transit : α
+  receiver : α
+  recoveredLoss : α
+  recoveredOther : α
+  copy : α
+  decode : α
+  deriving Inhabited
+
+def PhysicalCounts.total {α : Type} [Add α] (a : PhysicalCounts α) :=
+  a.capture + a.handover + a.gate + a.outage + a.storm + a.mac + a.drop + a.transit + a.receiver
+
+def PhysicalCounts.bump (a : PhysicalCounts Nat) (why : Failure) (n : Nat) :=
+  match why with
+  | .capture => {a with capture := a.capture+n}
+  | .handover => {a with handover := a.handover+n}
+  | .gate => {a with gate := a.gate+n}
+  | .loss .outage => {a with outage := a.outage+n}
+  | .loss .storm => {a with storm := a.storm+n}
+  | .loss .mac => {a with mac := a.mac+n}
+  | .loss .drop => {a with drop := a.drop+n}
+  | .transit => {a with transit := a.transit+n}
+  | .receiver => {a with receiver := a.receiver+n}
+
+/-- Test original arrivals against the same prices and the independently
+maintained transport history. Recovery can happen before a delayed original. -/
+def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r : Fin R)
+    (cap : Device) (prices : SenderPrices R) (first : FirstReceipts) (packets : Originals) (wire : WireGroups)
+    (expected : Nat) (acc : PhysicalCounts Nat) : Except String (PhysicalCounts Nat) := do
+  let mut a := acc
+  let dst := (cfg.host r).val
+  for (b,levels) in prices do
+    let handed := cap.callbacks[b]!.atT
+    let packet := if cfg.host r == cfg.sender then Original.delivered handed handed
+      else packets.getD (dst,b) .unsent
+    let level := gridSnap p (assocGet levels r 0)
+    let actual := meetsGrid cfg p r (fun j => cap.line.starts[j]!) (fun j => first[(dst,j)]?) b level
+    match failure cfg p r cap.line.starts[b]! handed level (cap.kept cfg.capBuffer b) packet with
+    | none =>
+      unless actual do throw s!"Timely systematic packet absent at speaker {r.val}, block {b}"
+    | some why =>
+      a := a.bump why cfg.capBlock
+      let group := wire.getD (dst,b / p.fecK) []
+      let arrived (i : Nat) := group.any fun (j,t) =>
+        i == j && physicalDelay cfg p r cap.line.starts[b]! t ≤ level
+      let how := repair p.fecK p.fecParities b arrived
+      unless how.isSome == actual do
+        throw s!"Wire recovery disagrees with receiver at speaker {r.val}, block {b}"
+      if let some reason := how then
+        a := match reason with
+          | .copy => {a with copy := a.copy + cfg.capBlock}
+          | .decode => {a with decode := a.decode + cfg.capBlock}
+        match why with
+        | .loss _ => a := {a with recoveredLoss := a.recoveredLoss + cfg.capBlock}
+        | _ => a := {a with recoveredOther := a.recoveredOther + cfg.capBlock}
+  unless a.total == expected + a.recoveredLoss + a.recoveredOther do
+    throw "Physical charges disagree with sender grid misses"
+  return a
+
 structure DemandCounts (α : Type) where
   nominal : α
   unused : α
@@ -1051,6 +1126,7 @@ structure Trial where
   audit : WindowAudit
   supply : ServiceCounts Float
   demand : DemandCounts Float
+  physical : PhysicalCounts Float
 
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
@@ -1058,6 +1134,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     (world : Sample H R) (w : Window) (traceLevels windows : Bool) : Except String Trial := do
   let mut first : FirstReceipts := ∅
   let mut prices : SenderPrices R := ∅
+  let mut packets : Originals := ∅
+  let mut wire : WireGroups := ∅
   let mut epochs := [0]
   let mut snapshots := #[]
   let mut decisions := #[]
@@ -1092,7 +1170,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if cb.outlier && w.inside t then outliers := outliers + 1
         if b+1 < d.callbacks.size then
           queue := queue.insert (d.callbacks[b+1]!.atT,0,b+1) (.cap (b+1))
-        let kept := t < d.line.time ((b+cfg.capBuffer)*bs)
+        let kept := d.kept cfg.capBuffer b
         if kept then
           held := held.insert (cfg.sender.val,b)
           if windows then first := first.insert (cfg.sender.val,b) t
@@ -1170,6 +1248,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if fire ≤ t then throw "Timer failed to advance"
         serial := serial + 1
         queue := queue.insert (fire,1+R+(R+2),serial) (.timer h)
+    let mut wanted : List (Fin H × Nat) := []
+    if windows && w.inside t then
+      if let .cap b := ev then
+        for dst in cfg.remotes do
+          let start := counts[h.val*H + dst.val]!
+          if let some q := systematicIndex dst (b / params.fecK,b % params.fecK) start act.sends then
+            wanted := (dst,q) :: wanted
     for (dst,msg,sym) in act.sends do
       let some path := world.links[h][dst] | throw "Unexpected self-send"
       let idx := h.val*H + dst.val
@@ -1177,12 +1262,27 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       counts := counts.set! idx (q+1)
       let base := (world.links[h][cfg.sender].map (·.base)).getD (1/20000)
       if w.inside t then sent := sent+1
-      if let some reach := path.reach t base q then
-        let arrival := reach + world.hosts[dst].pause reach
-        serial := serial + 1
-        let event := Due.msg h dst msg (authorize held h.val params.fecK sym) reach
-        queue := queue.insert (arrival,1+R+hostRank cfg h,serial) event
-      else if w.inside t then lost := lost+1
+      let packet ← match path.reach t base q with
+        | .ok reach => do
+          let arrival := reach + world.hosts[dst].pause reach
+          serial := serial + 1
+          let authorized := authorize held h.val params.fecK sym
+          if windows then
+            if let some (g,i) := authorized then
+              wire := wire.insert (dst.val,g) ((i,arrival) :: wire.getD (dst.val,g) [])
+          let event := Due.msg h dst msg authorized reach
+          queue := queue.insert (arrival,1+R+hostRank cfg h,serial) event
+          pure (Original.delivered reach arrival)
+        | .error why => do
+          if w.inside t then lost := lost+1
+          pure (.lost why)
+      if wanted.contains (dst,q) then
+        let .cap b := ev | throw "Systematic packet outside a capture handover"
+        unless authorize held h.val params.fecK sym == some (b / params.fecK,b % params.fecK) do
+          throw "Wrong or unauthorized systematic symbol at predicted packet index"
+        packets := packets.insert (dst.val,b) packet
+        wanted := wanted.erase (dst,q)
+    unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
   let mut late := 0
   let mut unavailable := 0
@@ -1194,6 +1294,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut policy := 0
   let mut supply : ServiceCounts Nat := default
   let mut demand : DemandCounts Nat := default
+  let mut physical : PhysicalCounts Nat := default
   let mut duringRise := 0
   for r in List.finRange R do
     let d := world.outs[r]
@@ -1203,6 +1304,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       supply ← auditRequests cfg params r limit world.cap.line first p.runs supply
       demand ← auditDemand cfg params r limit world.cap.line first prices p.runs
         (supply.grid - before) demand
+      physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical
     let mut ys := p.samples
     let mut missedDeadline := p.late
     -- A callback past the drain cannot authorize any earlier output.
@@ -1251,7 +1353,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate supply.scheduled⟩,
     ⟨rate demand.nominal, rate demand.unused, rate demand.excess, rate demand.credit,
       rate demand.boundary, rate demand.unpositioned, rate demand.reprice, rate demand.fringe,
-      rate demand.overlap, rate demand.upper⟩⟩
+      rate demand.overlap, rate demand.upper⟩,
+    ⟨rate physical.capture, rate physical.handover, rate physical.gate, rate physical.outage,
+      rate physical.storm, rate physical.mac, rate physical.drop, rate physical.transit,
+      rate physical.receiver, rate physical.recoveredLoss, rate physical.recoveredOther,
+      rate physical.copy, rate physical.decode⟩⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -1485,6 +1591,35 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     some .boundary && correction priced timely (some (none,none)) false == some .unpositioned &&
     saved (fun _ => some 0) timely (some q) (served q timely) == 1 && blockCharge cfg.capBlock 0 == 0)
     "fallback credit, earlier block, accounting boundaries and unused capacity"
+  let sends : List (Nat × Unit × Option SymbolId) :=
+    [(1,(),none),(2,(),some (0,0)),(1,(),some (0,1)),(1,(),some (0,0))]
+  check (systematicIndex 1 (0,0) 9 sends == some 11 && systematicIndex 1 (1,0) 9 sends == none &&
+    packetLoss true true true true == some .outage && packetLoss false true true true == some .storm &&
+    packetLoss false false true true == some .mac && packetLoss false false false true == some .drop)
+    "directed offsets, symbol identity and competing packet losses"
+  let shortBuffer := {cfg with capBuffer := 1}
+  let cap : Device := ⟨line,#[⟨0.05,0,false⟩]⟩
+  let timelyPacket : Originals := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1)
+  let missing := auditPhysical shortBuffer p 0 cap prices absent timelyPacket ∅ cfg.capBlock default
+  check (missing matches .error _) "a timely systematic packet must have a transport receipt"
+  let lostPacket : Originals := (∅ : Originals).insert (1,0) (.lost .outage)
+  let wire : WireGroups := (∅ : WireGroups).insert (1,0) [(0,0.1)]
+  let repaired ← IO.ofExcept (auditPhysical shortBuffer p 0 cap prices receipts lostPacket wire 0 default)
+  let noWire := auditPhysical shortBuffer p 0 cap prices receipts lostPacket ∅ 0 default
+  check (noWire matches .error _) "reject recovery without a packet witness"
+  check (repair 3 2 0 ([0].contains ·) == some .copy &&
+    repair 3 2 0 ([1,2,3].contains ·) == some .decode &&
+    repair 3 2 0 ([1,1,3].contains ·) == none &&
+    repair 3 1 0 ([1,2,4].contains ·) == none) "duplicate and unallocated symbols add no rank"
+  check (repaired.outage == cfg.capBlock && repaired.recoveredLoss == repaired.total)
+    "recovery cancels an original packet outage"
+  let deadline := physicalDelay cfg p 0 0 0.1
+  let diagnose := failure cfg p 0 0 0.05 deadline true
+  check (diagnose (.delivered 0.1 0.1) == none && diagnose (.delivered 0.1 0.2) == some .receiver &&
+    diagnose (.delivered 0.2 0.2) == some .transit && diagnose .unsent == some .gate &&
+    failure cfg p 0 0 0.2 deadline true (.lost .drop) == some .handover &&
+    failure cfg p 0 0 0.2 deadline false .unsent == some .capture)
+    "inclusive deadlines, userspace pause and late handover precedence"
   let tabs := physicalTable cfg p line receipts 0 2
   check (tabs[0]?.bind List.getLast? == some 0.5 && tabs[1]?.bind List.getLast? == some 1)
     "speaker-specific receipts and missing blocks"
@@ -1643,6 +1778,19 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"delivery {mean (fun t => t.demand.upper + t.supply.floorEarly - t.supply.floorSlack)} " ++
       s!"missed cap {mean (fun t => lower t - t.causes.delivery + t.demand.upper +
         t.supply.floorEarly - t.supply.floorSlack + t.causes.catchup + t.rescued + t.result.resumeLimit)}")
+    IO.println (s!"  physical source /s capture {mean (·.physical.capture)} " ++
+      s!"handover {mean (·.physical.handover)} gate {mean (·.physical.gate)}")
+    IO.println (s!"  packet loss /s outage {mean (·.physical.outage)} storm {mean (·.physical.storm)} " ++
+      s!"MAC {mean (·.physical.mac)} independent {mean (·.physical.drop)}")
+    IO.println (s!"  packet deadline /s transit {mean (·.physical.transit)} receiver {mean (·.physical.receiver)} " ++
+      s!"recovered loss {mean (·.physical.recoveredLoss)} recovered other {mean (·.physical.recoveredOther)}")
+    IO.println (s!"  original bound /s nominal {mean (·.physical.total)} " ++
+      s!"extra {mean (fun t => t.physical.total - t.demand.nominal)} " ++
+      s!"missed cap {mean (fun t => lower t - t.causes.delivery + t.demand.upper +
+        t.supply.floorEarly - t.supply.floorSlack + t.causes.catchup + t.rescued + t.result.resumeLimit +
+        t.physical.total - t.demand.nominal)}")
+    IO.println (s!"  coded recovery /s copy {mean (·.physical.copy)} decode {mean (·.physical.decode)} " ++
+      s!"remaining {mean (fun t => t.physical.total - t.physical.copy - t.physical.decode)}")
     let term (get : WindowTerms Float → Float) := mean fun t => get t.audit.terms
     IO.println s!"  delivery grid only, uncovered blocks {mean (fun t => t.audit.uncovered.toFloat)}"
     IO.println s!"  applied {term (·.applied)} hindsight {term (·.alternative)} gap {term (fun x => x.applied-x.alternative)}"
