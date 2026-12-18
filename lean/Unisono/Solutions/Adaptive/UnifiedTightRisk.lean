@@ -165,10 +165,57 @@ theorem freshCapacity_iff (dep : Deployment H R) (la : ℕ+) (c : Weights)
   have ht : (sQ 2 1 : ℝ) = 2 := by
     change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
     norm_num
-  simp only [freshCapacity, freshSlots, ceilSlots_eq, ht, maxClockLogRateK_eq,
+  simp only [freshCapacity, freshSlots, freshSpan, ceilSlots_eq, ht, maxClockLogRateK_eq,
     tightFreshAudioBudgetOk, tightMaxKeptPerPhysSec, Nat.add_sub_cancel, decide_eq_true_eq,
     capBlock_eq]
   rfl
+
+/-- Audio slots remaining after control traffic, measured in whole blocks. -/
+def audioSlots (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) : ℕ :=
+  min (cfg.messages - tp.pingMsgs - tp.pongMsgs - tp.syncMsgs - tp.fbMsgs)
+    (cfg.frames / cfg.capBlock)
+
+/-- The inversion is exact for the conservative reserve. This is the
+largest quota with at most one repair per handover that fits it. -/
+theorem parityLimit_spec {span k slots : ℕ} (h : span + 2 ≤ slots) (n : ℕ) :
+    n ≤ parityLimit span k slots ↔ n ≤ k ∧ freshReserve span k n ≤ slots := by
+  rw [parityLimit, le_min_iff, Nat.le_div_iff_mul_le (show 0 < span / k + 1 from Nat.succ_pos _),
+    freshReserve]
+  omega
+
+/-- For every topology the two-dimensional budget check reduces to a
+single headroom test. At any supported quota the fresh lane is large
+enough for all the systematic packets and enabled parity packets. -/
+theorem tightFreshAudioBudgetOk_iff_slots (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (n : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    tightFreshAudioBudgetOk dep la c kn ∧ n ≤ tp.fecParities ↔
+      n ≤ tp.fecK ∧ freshReserve (freshSpan cfg) tp.fecK n ≤ audioSlots cfg tp := by
+  intro cfg tp
+  let span := freshSpan cfg
+  let slots := audioSlots cfg tp
+  let m := cfg.messages - tp.pingMsgs - tp.pongMsgs - tp.syncMsgs - tp.fbMsgs
+  let need := freshReserve span tp.fecK tp.fecParities
+  have he : tp.fecParities = parityLimit span tp.fecK slots := rfl
+  have hm : tp.freshMsgs = min m need := rfl
+  have hf : tp.freshFrames = min cfg.frames (tp.freshMsgs * cfg.capBlock) := rfl
+  have hc : 0 < cfg.capBlock := Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left ..)
+  have hbudget : tightFreshAudioBudgetOk dep la c kn ↔ need ≤ slots := by
+    rw [← freshCapacity_iff, freshCapacity, decide_eq_true_eq]
+    change need ≤ tp.freshMsgs ∧ need * cfg.capBlock ≤ tp.freshFrames ↔
+      need ≤ min m (cfg.frames / cfg.capBlock)
+    rw [hf, hm, le_min_iff, le_min_iff, le_min_iff, Nat.le_div_iff_mul_le hc]
+    exact ⟨fun h => ⟨h.1.1,h.2.1⟩, fun h => ⟨⟨h.1,le_rfl⟩,h.2,
+      Nat.mul_le_mul_right _ (le_min h.1 le_rfl)⟩⟩
+  rw [hbudget, he]
+  constructor
+  · rintro ⟨h,hn⟩
+    have h0 : span + 2 ≤ slots := le_trans (by unfold need freshReserve; omega) h
+    exact (parityLimit_spec h0 n).mp hn
+  · intro h
+    have h0 : span + 2 ≤ slots := le_trans (by unfold freshReserve; omega) h.2
+    exact ⟨((parityLimit_spec h0 tp.fecParities).mp he.le).2, (parityLimit_spec h0 n).mpr h⟩
 
 end Capacity
 
@@ -635,7 +682,7 @@ private theorem no_frames_no_sends (cfg : AlgConfig H R ℝ) (tp : DerivedParams
   simp only [stepHost,he,hc,ite_self,List.map_nil,List.append_nil]
   rfl
 
-private theorem originalIndex_none (p : UnifiedSpace H R)
+theorem originalIndex_none (p : UnifiedSpace H R)
     (h : (unifiedWorld dep p).source.kept b = false) :
     originalIndex dep la c hk p r b = none := by
   have he : handoverBatch dep la c hk p b = [] := by
@@ -950,17 +997,13 @@ private theorem measurable_deadline {t : UnifiedSpace H R → Option Time} (ht :
   cases t p <;> simp [cfg,tp]
 
 omit [Fintype H] in
-private theorem measurable_attempt {Ω M : Type} [MeasurableSpace Ω] [MeasurableSpace H]
+private theorem measurable_send_code {Ω M : Type} [MeasurableSpace Ω] [MeasurableSpace H]
     [Countable H] [DiscreteMeasurableSpace H] [MeasurableSpace M]
     {w : Ω → World H R} {σ : CodedSolution H R M} (hw : Adaptive.Unified.MeasurableWorld dep w)
-    (hσ : StreamingWorld.CodedMeasurableSolution σ) (n l q : ℕ) (code : CodedSend)
-    (P : Ω → Time → Prop)
-    (hp : ∀ {t : Ω → Option Time}, Measurable t → MeasurableSet {p | ∃ a, t p = some a ∧ P p a}) :
-    MeasurableSet {p | numberAt σ (w p) la dep.sender (dep.host r) n l ≤ q ∧
-      (∃ msg cs, (sendsAt σ (w p) la n dep.sender)[l]? = some (dep.host r,msg,cs) ∧
-        CodedSend.authorize ((σ.states (w p) la (n+1)).held dep.sender) cs = code) ∧
-      ∃ a, (w p).network.deliver dep.sender (dep.host r) (σ.eventTime (w p) la n)
-        (numberAt σ (w p) la dep.sender (dep.host r) n l) = some a ∧ P p a} := by
+    (hσ : StreamingWorld.CodedMeasurableSolution σ) (n l : ℕ) (code : CodedSend)
+    : (Measurable fun p => numberAt σ (w p) la dep.sender (dep.host r) n l) ∧
+      MeasurableSet {p | ∃ msg cs, (sendsAt σ (w p) la n dep.sender)[l]? = some (dep.host r,msg,cs) ∧
+        CodedSend.authorize ((σ.states (w p) la (n+1)).held dep.sender) cs = code} := by
   let st := fun p n => σ.states (w p) la n
   have hs (n) : Measurable fun p => (st p n).toState :=
     measurable_codedState_toState.comp (measurable_codedStates_of_world hw hσ la n)
@@ -977,12 +1020,27 @@ private theorem measurable_attempt {Ω M : Type} [MeasurableSpace Ω] [Measurabl
     exact hm.add (measurable_countTo ha l (dep.host r))
   have hh : Measurable fun p => (st p (n+1)).held dep.sender :=
     (measurable_pi_apply _).comp ((comap_measurable _).snd.snd.snd.snd.snd.snd.fst.comp (hs (n+1)))
+  exact ⟨hn, measurable_code ha hh l (dep.host r) code⟩
+
+omit [Fintype H] in
+private theorem measurable_attempt {Ω M : Type} [MeasurableSpace Ω] [MeasurableSpace H]
+    [Countable H] [DiscreteMeasurableSpace H] [MeasurableSpace M]
+    {w : Ω → World H R} {σ : CodedSolution H R M} (hw : Adaptive.Unified.MeasurableWorld dep w)
+    (hσ : StreamingWorld.CodedMeasurableSolution σ) (n l q : ℕ) (code : CodedSend)
+    (P : Ω → Time → Prop)
+    (hp : ∀ {t : Ω → Option Time}, Measurable t → MeasurableSet {p | ∃ a, t p = some a ∧ P p a}) :
+    MeasurableSet {p | numberAt σ (w p) la dep.sender (dep.host r) n l ≤ q ∧
+      (∃ msg cs, (sendsAt σ (w p) la n dep.sender)[l]? = some (dep.host r,msg,cs) ∧
+        CodedSend.authorize ((σ.states (w p) la (n+1)).held dep.sender) cs = code) ∧
+      ∃ a, (w p).network.deliver dep.sender (dep.host r) (σ.eventTime (w p) la n)
+        (numberAt σ (w p) la dep.sender (dep.host r) n l) = some a ∧ P p a} := by
+  obtain ⟨hn,hcode⟩ := measurable_send_code dep la r hw hσ n l code
   let arrival := fun p => (w p).network.deliver dep.sender (dep.host r) (σ.eventTime (w p) la n)
     (numberAt σ (w p) la dep.sender (dep.host r) n l)
   have ht : Measurable arrival := (hw.deliver dep.sender (dep.host r)).comp ((measurable_id.prodMk
     (Adaptive.Unified.measurable_codedEventTime_of_world hw hσ la n)).prodMk hn)
   exact (measurableSet_le hn (measurable_const (a := q))).inter
-    ((measurable_code ha hh l (dep.host r) code).inter (hp ht))
+    (hcode.inter (hp ht))
 
 private theorem measurable_timelyThrough (q i : ℕ) :
     MeasurableSet {p | timelyThrough dep la c hk r b p q i} := by
@@ -1496,6 +1554,18 @@ def offered (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (i : ℕ) : Prop :=
     CodedSend.authorize ((σ.states w la (n+1)).held dep.sender) cs =
       .fec (fecGroup k (AlgConfig.ofDeployment dep).capBlock (b/k)) i
 
+theorem measurable_offered (kn : TightKnobs ℝ) (i : ℕ) :
+    MeasurableSet {p | offered dep la c r b q kn p i} := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let k := DerivedParams.fecKPos (tightParamsOfDeployment dep la c kn)
+  let code := CodedSend.fec (fecGroup k (AlgConfig.ofDeployment dep).capBlock (b/k)) i
+  simp only [offered, exists_and_left, Set.ofPred_exists]
+  refine MeasurableSet.iUnion fun n => MeasurableSet.iUnion fun l => ?_
+  obtain ⟨hn,hc⟩ := measurable_send_code dep la r (unifiedWorld_measurableWorld dep)
+    (unifiedTightSolution_codedMeasurable dep la c kn) n l code
+  exact (hn (measurableSet_singleton q)).inter hc
+
 def sendInstant (kn : TightKnobs ℝ) (p : UnifiedSpace H R) :=
   issuedAt (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la dep.sender (dep.host r) q
 
@@ -1800,6 +1870,15 @@ private theorem refreshed_delivery (dep : Deployment H R) (p : UnifiedSpace H R)
 
 variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (r : Fin R) (b : ℕ) (T : Time) (j q : ℕ) (p : UnifiedSpace H R)
+
+omit [Fintype H] in
+/-- A packet's own MAC and drop draws cannot determine its symbol. -/
+theorem refreshed_offer (kn : TightKnobs ℝ) (i : ℕ) (u v : ℝ) :
+    offered dep la c r b q kn (redrawPacket p dep.sender (dep.host r) q u v) i ↔
+      offered dep la c r b q kn p i := by
+  have he := redraw_off p dep.sender (dep.host r) q u v le_rfl
+  exact ⟨fun h => (transfer_offer dep la c r b q p.1 (fun d hd => (he d hd).symm) kn i h).1,
+    fun h => (transfer_offer dep la c r b q p.1 he kn i h).1⟩
 
 /-- Refreshing the selected packet or any later one preserves both
 the choice of original and its committed deadline. -/

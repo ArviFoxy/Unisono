@@ -972,12 +972,11 @@ def auditRecovery (k parity b original : Nat) (group : List WireAttempt)
     let how := repair k parity b ((s.i :: seen).contains ·)
     let ok := s.arrival.any timely
     let mass := serviceCredit original s.q how.isSome ok fun _ => s.timelyMass timely
-    if s.q ≤ original then
-      a := {a with initial := a.initial + mass}
-    else if how.isSome then
-      a := {a with attempts := a.attempts + 1}
-      a := if how == some .copy then {a with copy := a.copy + mass}
-           else {a with rank := a.rank + mass}
+    if how.isSome then
+      match serviceKind original s.q (s.i == b % k) with
+      | .initial => a := {a with initial := a.initial + mass}
+      | .copy => a := {a with attempts := a.attempts + 1, copy := a.copy + mass}
+      | .decode => a := {a with attempts := a.attempts + 1, rank := a.rank + mass}
     if ok then
       if how.isSome then return {a with before := s.q ≤ original, recovered := true}
       seen := s.i :: seen
@@ -1033,9 +1032,12 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
     (expected : Nat) (acc : PhysicalCounts Nat) : Except String (PhysicalCounts Nat) := do
   let mut a := acc
   let dst := (cfg.host r).val
+  let protectedLane := freshCapacity cfg p && cfg.host r != cfg.sender
   for (b,levels) in prices do
     let handed := cap.callbacks[b]!.atT
     let original := if cfg.host r == cfg.sender then none else packets[(dst,b)]?
+    if protectedLane && original.isSome != cap.kept cfg.capBuffer b then
+      throw s!"Fresh lane and capture disagree at speaker {r.val}, block {b}"
     let packet := if cfg.host r == cfg.sender then Original.delivered handed handed
       else (original.map Prod.fst).getD .unsent
     let level := gridSnap p (assocGet levels r 0)
@@ -1945,6 +1947,22 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     packetLoss true true true true == some .outage && packetLoss false true true true == some .storm &&
     packetLoss false false true true == some .mac && packetLoss false false false true == some .drop)
     "directed offsets, symbol identity and competing packet losses"
+  let span := freshSpan cfg
+  let group := p.fecK
+  for quota in [:group+1] do
+    let room := freshReserve span group quota
+    check (parityLimit span group room == quota &&
+      (quota == 0 || parityLimit span group (room-1) == quota-1))
+      "the next enabled parity consumes one slot for every intersected group"
+    let paced := (List.range' group group).filterMap (pacedParitySlot group quota)
+    check (paced == List.range quota && (List.range group).all fun i =>
+      (pacedParitySlot group quota i).isNone)
+      "distinct previous-group repairs start only after a full group"
+  let frameBound := deriveParams {cfg with frames := (freshReserve span group 1) * cfg.capBlock - 1}
+    2 costs kn
+  check (freshCapacity cfg p && p.fecParities == group && frameBound.fecParities == 0 &&
+    feedbackParity p (max 1 kn.fecHighNacks) == group && p.cacheCap ≥ group + (group - 1))
+    "frame headroom, feedback escalation and retention until the final paced repair"
   let slots := freshSlots cfg p
   let fullLane := {p with freshMsgs := slots, freshFrames := slots * cfg.capBlock}
   check (ceilSlots (1.0 : Float) == 1 && ceilSlots (1.25 : Float) == 2 &&
@@ -1982,6 +2000,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     send 2 0 none,send 1 1 (some 0.1)] (· ≤ 0.2)
   check (rank.recovered && !rank.before && rank.attempts == 2 && rank.copy == 0.75 &&
     rank.rank == 0.75 && rank.initial == 0.75) "failed copy counts once before parity, later copy earns nothing"
+  let other := auditRecovery 2 2 0 0 [send 4 0 (some 0.1), send 3 1 (some 0.1),
+    send 2 2 (some 0.1), send 1 2 (some 0.1), send 0 0 none] (· ≤ 0.2)
+  check (other.recovered && other.attempts == 1 && other.rank == 0.75 && other.copy == 0)
+    "another systematic symbol can complete rank, duplicate parity cannot"
   let ok := auditRecovery 2 1 0 0 [send 0 0 (some 0.1)] (· ≤ 0.2)
   let prior := auditRecovery 2 1 0 1 [send 1 0 none,send 0 0 (some 0.1)] (· ≤ 0.2)
   check (ok.initial == 0.75 && prior.initial == 1 && prior.recovered)
@@ -2111,7 +2133,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   if o.windows then
     let n := freshSlots cfg params
     IO.println (s!"{label} fresh audio capacity per link, need/available messages {n}/{params.freshMsgs}, " ++
-      s!"frames {n*cfg.capBlock}/{params.freshFrames}, sufficient {freshCapacity cfg params}")
+      s!"frames {n*cfg.capBlock}/{params.freshFrames}, sufficient {freshCapacity cfg params}, " ++
+      s!"parity limit {params.fecParities}/{params.fecK}, retransmit batch {params.arqBatchCap}")
   let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
   let mut trials := []
   for (i,task) in tasks.zipIdx.map Prod.swap do

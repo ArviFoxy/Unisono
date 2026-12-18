@@ -1482,9 +1482,8 @@ private theorem tightEpochInv_step_arrival (dep : Deployment H R) (lookahead : �
                       fecPar := if (sortDedupNat miss).isEmpty = true then st0'.fecPar
                         else assocSet st0'.fecPar m0.origin
                           (max (assocGet st0'.fecPar m0.origin 0)
-                            (min tp.fecParities
-                              (if max 1 tp.knobs.fecHighNacks
-                                  ≤ assocGet st0'.dstNacks m0.origin 0 + (sortDedupNat miss).length then 2 else 1))) }
+                            (feedbackParity tp
+                              (assocGet st0'.dstNacks m0.origin 0 + (sortDedupNat miss).length))) }
                   have hinfo_eq : syncInfoFor tp st1 m0.origin now0 = syncInfoFor tp st0' m0.origin now0 := by
                     unfold syncInfoFor; rfl
                   have hacc0 : ∀ y ∈ (([] : List (H × AlgMsg H R ℝ × ℕ × ℕ)),

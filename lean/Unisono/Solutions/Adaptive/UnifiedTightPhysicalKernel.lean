@@ -70,18 +70,10 @@ def retryMass [WorldScalar K] (fail drop : K) (timely : K → Bool) : K :=
   sMul (sSub s1 drop) (sAdd (sAdd (sAdd (sAdd (band s1) (band fail)) (band p2))
     (band p3)) (band p4))
 
-/-- Natural ceiling without an extra slot at an integral boundary. -/
-def ceilSlots [WorldScalar K] (x : K) : Nat :=
-  let n := AlgScalar.floorNat x
-  if AlgScalar.lt (AlgScalar.ofNat n) x then n+1 else n
-
 /-- Sufficient lane capacity for all retained originals, including the
 paced parity traffic that can use the same window. -/
 def freshSlots [WorldScalar K] (cfg : AlgConfig H R K) (p : DerivedParams K) : Nat :=
-  let drift := sExp (sMul (sQ 2 1) maxClockLogRateK)
-  let span := cfg.capBuffer + ceilSlots (sMul (sMul drift physRateBoundK)
-    (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
-  span + min 2 p.fecParities * (span / p.fecK + 1) + 2
+  freshReserve (freshSpan cfg) p.fecK p.fecParities
 
 def freshCapacity [WorldScalar K] (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
   let n := freshSlots cfg p
@@ -123,6 +115,15 @@ def repair (k parity b : Nat) (arrived : Nat → Bool) : Option Repair :=
   if arrived (b % k) then some .copy
   else if k ≤ ((List.range (k + parity)).filter arrived).length then some .decode
   else none
+
+/-- Attribute the first timely service in send order. A later copy supplies
+the missing symbol itself. Any other pivotal symbol completes the rank. -/
+inductive ServiceKind where
+  | initial | copy | decode
+  deriving DecidableEq, Repr
+
+def serviceKind (original q : Nat) (own : Bool) : ServiceKind :=
+  if q ≤ original then .initial else if own then .copy else .decode
 
 /-- Credit only the first symbol that completes delivery. Before the
 original is selected its history is fixed. Starting with the original,

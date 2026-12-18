@@ -3146,11 +3146,11 @@ private theorem measurable_receiveFeedback (cfg : AlgConfig H R ℝ) (p : Derive
   let nextFecFn : Q → List (H × ℕ) := fun q =>
     if qEmpFn q then q.2.1.fecPar
     else assocSet q.2.1.fecPar q.1 (max (assocGet q.2.1.fecPar q.1 0)
-      (min p.fecParities (if max 1 p.knobs.fecHighNacks ≤ newNacksFn q then 2 else 1)))
+      (feedbackParity p (newNacksFn q)))
   have hnextFec : Measurable nextFecFn := measurable_cond' hqEmp hg5.snd.snd.snd.snd.snd.fst
     (measurable_assocSet hg5.snd.snd.snd.snd.snd.fst horg
       ((Measurable.of_discrete (f := fun u : ℕ × ℕ =>
-        max u.1 (min p.fecParities (if max 1 p.knobs.fecHighNacks ≤ u.2 then 2 else 1)))).comp
+        max u.1 (feedbackParity p u.2))).comp
         ((measurable_assocGet hg5.snd.snd.snd.snd.snd.fst horg (measurable_const (a := 0))).prodMk
           hnewNacks)))
   let st1Fn : Q → AlgState H R ℝ := fun q =>

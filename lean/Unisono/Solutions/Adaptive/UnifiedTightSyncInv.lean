@@ -758,7 +758,7 @@ private theorem receiveFeedback_snd_info (cfg : AlgConfig H R ℝ) (p : DerivedP
   let nextNacks := if qAll.isEmpty then st.dstNacks else assocSet st.dstNacks origin newNacks
   let nextFec := if qAll.isEmpty then st.fecPar
     else
-      let targetPar := min p.fecParities (if max 1 p.knobs.fecHighNacks ≤ newNacks then 2 else 1)
+      let targetPar := feedbackParity p newNacks
       assocSet st.fecPar origin (max (assocGet st.fecPar origin 0) targetPar)
   let st1 : AlgState H R ℝ :=
     { st with curRoundStats := nextStats, dstNacks := nextNacks, fecPar := nextFec }

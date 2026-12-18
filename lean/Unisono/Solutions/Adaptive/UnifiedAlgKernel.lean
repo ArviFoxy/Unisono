@@ -131,7 +131,7 @@ structure TightKnobs (K : Type) where
   rttFloor : K
   /-- Systematic blocks per MDS-FEC coding group (`≥ 1`). -/
   fecK : Nat
-  /-- Round NACK threshold to escalate adaptive MDS-FEC from 1 to 2 parities (`≥ 1`). -/
+  /-- Round NACK threshold to escalate adaptive MDS-FEC from one symbol to the affordable group limit (`≥ 1`). -/
   fecHighNacks : Nat
   /-- Inverse low-loss NACK rate threshold (`nacks * fecLowNackInv ≤ roundBlocks` ⇒ 1 parity). -/
   fecLowNackInv : Nat
@@ -322,6 +322,28 @@ def TightKnobs.toEvalKnobs (tick : K) (kn : TightKnobs K) : EvalKnobs K where
   retxRttMult := kn.retxRttMult
   speedBound := kn.speedBound
 
+/-- Natural ceiling without an extra slot at an integral boundary. -/
+def ceilSlots (x : K) : Nat :=
+  let n := AlgScalar.floorNat x
+  if AlgScalar.lt (AlgScalar.ofNat n) x then n+1 else n
+
+/-- Maximum index distance to a retained handover in the same send window.
+A pause can release the capture buffer all at once. -/
+def freshSpan (cfg : AlgConfig H R K) : Nat :=
+  let drift := sExp (sMul (sQ 2 1) maxClockLogRateK)
+  cfg.capBuffer + ceilSlots (sMul (sMul drift physRateBoundK)
+    (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+
+/-- At most one previous transmission per block per enabled residue per group.
+The current handover needs room for the original and at most one repair. -/
+def freshReserve (span k parities : Nat) : Nat :=
+  span + parities * (span / k + 1) + 2
+
+/-- Each parity index consumes one slot per intersected group. Both wire budgets
+must cover the reserve, and pacing permits at most one symbol per handover. -/
+def parityLimit (span k slots : Nat) : Nat :=
+  min k ((slots - (span + 2)) / (span / k + 1))
+
 /-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 6 objective weights `w`,
 and explicit `knobs : TightKnobs K` (zero hardcoded non-physical magic constants). -/
 def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
@@ -329,7 +351,6 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
   let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
   let window : K := physRateBoundK
   let baseAudio := AlgScalar.floorNat (sMul blkRate window) + 1
-  let baseFrames := baseAudio * cfg.capBlock
   let spare := cfg.messages - min cfg.messages baseAudio
   let ctrlMsgs := min (max 4 knobs.ctrlMsgsCap) (spare / 4)
   let pingMsgs := ctrlMsgs
@@ -341,20 +362,15 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     if 2 < pingMsgs then sDiv window (AlgScalar.ofNat (pingMsgs - 2))
     else knobs.syncUpdatePeriod
   let fecK := max 1 knobs.fecK
-  let fecParities :=
-    if (fecK + 2) * baseAudio ≤ fecK * audioMsgs ∧ (fecK + 2) * baseFrames ≤ fecK * cfg.frames
-      then 2
-    else if (fecK + 1) * baseAudio ≤ fecK * audioMsgs
-        ∧ (fecK + 1) * baseFrames ≤ fecK * cfg.frames
-      then 1
-    else 0
-  let baseFresh := (baseAudio + cfg.capBuffer)
-    + fecParities * ((baseAudio + cfg.capBuffer) / fecK + 1) + (fecParities + 1)
+  let span := freshSpan cfg
+  let fecParities := parityLimit span fecK (min audioMsgs (cfg.frames / cfg.capBlock))
+  let baseFresh := freshReserve span fecK fecParities
   let freshMsgs := min audioMsgs baseFresh
   let retxMsgs := audioMsgs - freshMsgs
   let freshFrames := min cfg.frames (freshMsgs * cfg.capBlock)
   let retxFrames := cfg.frames - freshFrames
-  let cacheCap := max fecK (AlgScalar.floorNat (sMul knobs.maxLat blkRate) + 2)
+  -- The last paced repair still needs the entire preceding group.
+  let cacheCap := max (fecK + (fecParities - 1)) (AlgScalar.floorNat (sMul knobs.maxLat blkRate) + 2)
   let grace := cacheCap - 1
   let maxRetxBursts := AlgScalar.floorNat (sDiv window knobs.retxPace) + 1
   let arqBatchCap := max 1 (min retxMsgs (retxFrames / cfg.capBlock) / maxRetxBursts)
@@ -1373,14 +1389,16 @@ def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
   | none =>
       ⟨s0, s0, now, prevLvls, lvls, st.switchFrame, st.epochId, false⟩
 
-/-- Time-paced parity index: at most ONE parity symbol per capture handover. -/
+/-- Send distinct repairs of the preceding group in its earliest available
+slots. Using the residue as the symbol index prevents repeats when feedback
+changes the quota mid-group. -/
 def pacedParitySlot (k effPar b : Nat) : Option Nat :=
-  if 1 ≤ b / k then
-    let slot := b % k
-    if slot == 0 && 0 < effPar then some 0
-    else if slot == k / 2 && 0 < k / 2 && 1 < effPar then some 1
-    else none
-  else none
+  if 1 ≤ b / k ∧ b % k < effPar then some (b % k) else none
+
+/-- A first report requests one repair. At the round's NACK threshold, use
+every paced slot that the deployment can afford. -/
+def feedbackParity (p : DerivedParams K) (nacks : Nat) : Nat :=
+  if max 1 p.knobs.fecHighNacks ≤ nacks then p.fecParities else min p.fecParities 1
 
 /-- Helper: compute hysteresis-stabilized Empirical-Bayes + ERM levels as a flat list
 (memoized per speaker, provably identical to `(List.finRange R).map fun r => (r, chooseLevelsHyst ... r)`). -/
@@ -1638,7 +1656,7 @@ def receiveFeedback [DecidableEq H] (_cfg : AlgConfig H R K) (p : DerivedParams 
   let nextNacks := if qAll.isEmpty then st.dstNacks else assocSet st.dstNacks origin newNacks
   let nextFec := if qAll.isEmpty then st.fecPar
     else
-      let targetPar := min p.fecParities (if max 1 kn.fecHighNacks ≤ newNacks then 2 else 1)
+      let targetPar := feedbackParity p newNacks
       assocSet st.fecPar origin (max (assocGet st.fecPar origin 0) targetPar)
   let st1 := { st with curRoundStats := nextStats, dstNacks := nextNacks, fecPar := nextFec }
   let info := syncInfoFor p st1 origin now

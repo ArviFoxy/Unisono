@@ -76,7 +76,7 @@ def tightFreshAudioBudgetOk (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
     (knobs : TightKnobs ℝ) : Prop :=
   let tp := tightParamsOfDeployment dep lookahead c knobs
   let B := tightMaxKeptPerPhysSec dep
-  let maxSends := (B - 1) + min 2 tp.fecParities * ((B - 1) / tp.fecK + 1) + 2
+  let maxSends := freshReserve (B - 1) tp.fecK tp.fecParities
   maxSends ≤ tp.freshMsgs
     ∧ maxSends * (AlgConfig.ofDeployment dep).capBlock ≤ tp.freshFrames
 
@@ -382,29 +382,18 @@ theorem gateOutbound_admits_pair_audio (p : DerivedParams ℝ) (capBlock : ℕ) 
   simp only [Option.isSome_some, ↓reduceIte, hcond2]
   exact List.mem_cons_self ..
 
-/-- Predicate describing a valid paced-parity slot for `(tp, b)`: only possible when
-`0 < tp.fecParities`, at `b % tp.fecK = 0` (always) or `b % tp.fecK = tp.fecK / 2` (when
-`1 < tp.fecParities`). -/
+/-- Only the first affordable residues of a group can carry a repair,
+even if the receiver's feedback changes in the middle of a group. -/
 def ValidParitySlot (tp : DerivedParams ℝ) (b : ℕ) : Prop :=
-  (0 < tp.fecParities ∧ b % tp.fecK = 0)
-    ∨ (1 < tp.fecParities ∧ b % tp.fecK = tp.fecK / 2)
+  b % tp.fecK < tp.fecParities
 
 private theorem validParitySlot_of_pacedParitySlot {tp : DerivedParams ℝ} {effPar b j : ℕ}
     (heff : effPar ≤ tp.fecParities) (hslot : pacedParitySlot tp.fecK effPar b = some j) :
     ValidParitySlot tp b := by
   unfold pacedParitySlot at hslot
-  by_cases h1 : 1 ≤ b / tp.fecK
-  · simp only [h1, ↓reduceIte] at hslot
-    by_cases h2 : (b % tp.fecK == 0 && decide (0 < effPar)) = true
-    · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h2
-      exact Or.inl ⟨by omega, h2.1⟩
-    · simp only [Bool.eq_false_iff.mpr h2, Bool.false_eq_true, ↓reduceIte] at hslot
-      by_cases h3 : (b % tp.fecK == tp.fecK / 2 && decide (0 < tp.fecK / 2) && decide (1 < effPar)) = true
-      · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h3
-        exact Or.inr ⟨by omega, h3.1.1⟩
-      · simp only [Bool.eq_false_iff.mpr h3, Bool.false_eq_true, ↓reduceIte] at hslot
-        cases hslot
-  · simp only [h1, ↓reduceIte] at hslot; cases hslot
+  split at hslot
+  next h => exact lt_of_lt_of_le h.2 heff
+  next => contradiction
 
 /-- Inductive `.audioFresh` log invariant for sender `dep.sender` at step `n` of
 `unifiedTightSolution`: every logged `.audioFresh` entry for destination `dst` carries frame cost
@@ -1280,7 +1269,7 @@ theorem freshAudioLogInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weig
 /-- Cardinality bound on the `.audioFresh` recent log at handover step `n` (`handedNext = b`)
 when `w.source.kept b = true`: using `freshAudioLogInv_run`, `kept_handed_index_gap_le`, and
 `card_Ico_mod_eq_le`, the number of entries in `(now - physRateBoundK, now]` is at most
-`(B - 1) + min 2 tp.fecParities * ((B - 1) / tp.fecK + 1)`. -/
+`(B - 1) + tp.fecParities * ((B - 1) / tp.fecK + 1)`. -/
 theorem freshAudio_recent_length_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n b : ℕ}
     (hnext : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext = b)
@@ -1292,7 +1281,7 @@ theorem freshAudio_recent_length_le (dep : Deployment H R) (lookahead : ℕ+) (c
     let B := tightMaxKeptPerPhysSec dep
     ((assocGet st.log (.audioFresh, dst) []).filter fun y =>
         AlgScalar.lt (sSub now physRateBoundK) y.1).length
-      ≤ (B - 1) + min 2 tp.fecParities * ((B - 1) / tp.fecK + 1) := by
+      ≤ (B - 1) + tp.fecParities * ((B - 1) / tp.fecK + 1) := by
   intro w tp st now B
   obtain ⟨hcap_eq, hlog_all⟩ := freshAudioLogInv_run dep lookahead c knobs p la n
   obtain ⟨ws, hlen, hnd, hprop⟩ := hlog_all dst
@@ -1374,57 +1363,26 @@ theorem freshAudio_recent_length_le (dep : Deployment H R) (lookahead : ℕ+) (c
       _ = b - (b + 1 - B) := Nat.card_Ico ..
       _ ≤ B - 1 := by unfold B tightMaxKeptPerPhysSec; omega
   have hfk_pos : 0 < tp.fecK := by unfold tp tightParamsOfDeployment deriveParams; dsimp only; omega
-  have hpar_le : S_par.card ≤ min 2 tp.fecParities * ((B - 1) / tp.fecK + 1) := by
-    rcases Nat.eq_zero_or_pos tp.fecParities with h0 | hpos
-    · have hemp : S_par = ∅ := by
-        ext x; simp only [S_par, Finset.mem_filter, Finset.notMem_empty, iff_false, not_and]
-        intro hx ht
-        rcases (hwsRec_mem x (List.mem_toFinset.mp hx)).2 ht with ⟨h1, _⟩ | ⟨h1, _⟩ <;> omega
-      rw [hemp, Finset.card_empty]; exact Nat.zero_le _
-    · by_cases h1 : tp.fecParities = 1
-      · have hmin : min 2 tp.fecParities = 1 := by omega
-        rw [hmin, one_mul]
-        have hmaps : ∀ x ∈ S_par,
-            x.1 ∈ (Finset.Ico (b + 1 - B) b).filter fun m => m % tp.fecK = 0 := fun x hx => by
-          obtain ⟨hxS, hxt⟩ := Finset.mem_filter.mp hx
-          obtain ⟨hico, hvs⟩ := hwsRec_mem x (List.mem_toFinset.mp hxS)
-          refine Finset.mem_filter.mpr ⟨hico, ?_⟩
-          rcases hvs hxt with ⟨_, hm0⟩ | ⟨hgt1, _⟩
-          · exact hm0
-          · omega
-        have hinj : Set.InjOn Prod.fst (S_par : Set (ℕ × Bool)) := fun x hx y hy hxy =>
-          Prod.ext hxy ((Finset.mem_filter.mp (Finset.mem_coe.mp hx)).2.trans
-            (Finset.mem_filter.mp (Finset.mem_coe.mp hy)).2.symm)
-        calc S_par.card
-            ≤ ((Finset.Ico (b + 1 - B) b).filter fun m => m % tp.fecK = 0).card :=
-              Finset.card_le_card_of_injOn Prod.fst hmaps hinj
-          _ ≤ (b - (b + 1 - B)) / tp.fecK + 1 := card_Ico_mod_eq_le _ _ _ 0 hfk_pos
-          _ ≤ (B - 1) / tp.fecK + 1 :=
-              Nat.add_le_add_right (Nat.div_le_div_right (by unfold B tightMaxKeptPerPhysSec; omega)) 1
-      · have hmin : min 2 tp.fecParities = 2 := by omega
-        rw [hmin]
-        set F0 := (Finset.Ico (b + 1 - B) b).filter fun m => m % tp.fecK = 0
-        set F1 := (Finset.Ico (b + 1 - B) b).filter fun m => m % tp.fecK = tp.fecK / 2
-        have hmaps : ∀ x ∈ S_par, x.1 ∈ F0 ∪ F1 := fun x hx => by
-          obtain ⟨hxS, hxt⟩ := Finset.mem_filter.mp hx
-          obtain ⟨hico, hvs⟩ := hwsRec_mem x (List.mem_toFinset.mp hxS)
-          rw [Finset.mem_union]
-          rcases hvs hxt with ⟨_, hm0⟩ | ⟨_, hm1⟩
-          · exact Or.inl (Finset.mem_filter.mpr ⟨hico, hm0⟩)
-          · exact Or.inr (Finset.mem_filter.mpr ⟨hico, hm1⟩)
-        have hinj : Set.InjOn Prod.fst (S_par : Set (ℕ × Bool)) := fun x hx y hy hxy =>
-          Prod.ext hxy ((Finset.mem_filter.mp (Finset.mem_coe.mp hx)).2.trans
-            (Finset.mem_filter.mp (Finset.mem_coe.mp hy)).2.symm)
-        have hsub_le : b - (b + 1 - B) ≤ B - 1 := by unfold B tightMaxKeptPerPhysSec; omega
-        have hc0 : F0.card ≤ (B - 1) / tp.fecK + 1 :=
-          (card_Ico_mod_eq_le _ _ _ 0 hfk_pos).trans
-            (Nat.add_le_add_right (Nat.div_le_div_right hsub_le) 1)
-        have hc1 : F1.card ≤ (B - 1) / tp.fecK + 1 :=
-          (card_Ico_mod_eq_le _ _ _ (tp.fecK / 2) hfk_pos).trans
-            (Nat.add_le_add_right (Nat.div_le_div_right hsub_le) 1)
-        calc S_par.card ≤ (F0 ∪ F1).card := Finset.card_le_card_of_injOn Prod.fst hmaps hinj
-          _ ≤ F0.card + F1.card := Finset.card_union_le F0 F1
-          _ ≤ 2 * ((B - 1) / tp.fecK + 1) := by omega
+  have hpar_le : S_par.card ≤ tp.fecParities * ((B - 1) / tp.fecK + 1) := by
+    let residues := Finset.range tp.fecParities
+    let slots := fun j => (Finset.Ico (b + 1 - B) b).filter fun m => m % tp.fecK = j
+    have hmaps : ∀ x ∈ S_par, x.1 ∈ residues.biUnion slots := by
+      intro x hx
+      obtain ⟨hxS, hxt⟩ := Finset.mem_filter.mp hx
+      obtain ⟨hico, hvs⟩ := hwsRec_mem x (List.mem_toFinset.mp hxS)
+      exact Finset.mem_biUnion.mpr ⟨_, Finset.mem_range.mpr (hvs hxt),
+        Finset.mem_filter.mpr ⟨hico, rfl⟩⟩
+    have hinj : Set.InjOn Prod.fst (S_par : Set (ℕ × Bool)) := fun x hx y hy hxy =>
+      Prod.ext hxy ((Finset.mem_filter.mp (Finset.mem_coe.mp hx)).2.trans
+        (Finset.mem_filter.mp (Finset.mem_coe.mp hy)).2.symm)
+    have hspan : b - (b + 1 - B) ≤ B - 1 := by unfold B tightMaxKeptPerPhysSec; omega
+    calc S_par.card ≤ (residues.biUnion slots).card :=
+           Finset.card_le_card_of_injOn Prod.fst hmaps hinj
+      _ ≤ residues.card * ((B - 1) / tp.fecK + 1) :=
+        Finset.card_biUnion_le_card_mul residues slots _ fun j _ =>
+          (card_Ico_mod_eq_le _ _ _ j hfk_pos).trans
+            (Nat.add_le_add_right (Nat.div_le_div_right hspan) 1)
+      _ = _ := by rw [Finset.card_range]
   omega
 
 /-- **Deterministic zero-drop fresh systematic audio (`unifiedTightSolution_handed_audio_noDrop`):**
@@ -1541,12 +1499,12 @@ theorem unifiedTightSolution_handed_audio_noDrop (dep : Deployment H R) (lookahe
   have hrec_le' : ((assocGet st.log (.audioFresh, dst) []).filter fun y =>
       AlgScalar.lt (sSub now physRateBoundK) y.1).length
       ≤ (tightMaxKeptPerPhysSec dep - 1)
-        + min 2 tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) := hrec_le
+        + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) := hrec_le
   have hbud1 : (tightMaxKeptPerPhysSec dep - 1)
-      + min 2 tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2
+      + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2
       ≤ tp.freshMsgs := hbud.1
   have hbud2 : ((tightMaxKeptPerPhysSec dep - 1)
-      + min 2 tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2)
+      + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2)
       * cfg.capBlock ≤ tp.freshFrames := hbud.2
   have hmCap : ((assocGet st.log (.audioFresh, dst) []).filter fun y =>
       AlgScalar.lt (sSub now physRateBoundK) y.1).length + 1 ≤ tp.freshMsgs := by omega
@@ -1555,7 +1513,7 @@ theorem unifiedTightSolution_handed_audio_noDrop (dep : Deployment H R) (lookahe
     have hle1 : ((assocGet st.log (.audioFresh, dst) []).filter fun y =>
         AlgScalar.lt (sSub now physRateBoundK) y.1).length + 1
         ≤ (tightMaxKeptPerPhysSec dep - 1)
-          + min 2 tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2 := by omega
+          + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2 := by omega
     exact (Nat.mul_le_mul_right cfg.capBlock hle1).trans hbud2
   refine gateOutbound_admits_split_audio tp cfg.capBlock now st.log
     ((preR.flatMap mkAud).map fun a => (a.1, a.2.1, some a.2.2))
@@ -1696,12 +1654,12 @@ theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookah
   have hrec_le' : ((assocGet st.log (.audioFresh, dst) []).filter fun y =>
       AlgScalar.lt (sSub now physRateBoundK) y.1).length
       ≤ (tightMaxKeptPerPhysSec dep - 1)
-        + min 2 tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) := hrec_le
+        + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) := hrec_le
   have hbud1 : (tightMaxKeptPerPhysSec dep - 1)
-      + min 2 tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2
+      + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2
       ≤ tp.freshMsgs := hbud.1
   have hbud2 : ((tightMaxKeptPerPhysSec dep - 1)
-      + min 2 tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2)
+      + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2)
       * cfg.capBlock ≤ tp.freshFrames := hbud.2
   have hmCap : ((assocGet st.log (.audioFresh, dst) []).filter fun y =>
       AlgScalar.lt (sSub now physRateBoundK) y.1).length + 2 ≤ tp.freshMsgs := by omega
@@ -1710,7 +1668,7 @@ theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookah
     have hle1 : ((assocGet st.log (.audioFresh, dst) []).filter fun y =>
         AlgScalar.lt (sSub now physRateBoundK) y.1).length + 2
         ≤ (tightMaxKeptPerPhysSec dep - 1)
-          + min 2 tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2 := by omega
+          + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2 := by omega
     exact (Nat.mul_le_mul_right cfg.capBlock hle1).trans hbud2
   refine gateOutbound_admits_pair_audio tp cfg.capBlock now st.log
     ((preR.flatMap mkAud).map fun a => (a.1, a.2.1, some a.2.2))

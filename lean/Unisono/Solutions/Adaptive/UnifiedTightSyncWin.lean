@@ -2137,7 +2137,7 @@ where
     let nextNacks := if qAll.isEmpty then st.dstNacks else assocSet st.dstNacks origin newNacks
     let nextFec := if qAll.isEmpty then st.fecPar
       else
-        let targetPar := min tp.fecParities (if max 1 tp.knobs.fecHighNacks ≤ newNacks then 2 else 1)
+        let targetPar := feedbackParity tp newNacks
         assocSet st.fecPar origin (max (assocGet st.fecPar origin 0) targetPar)
     let st1 : AlgState H R ℝ :=
       { st with curRoundStats := nextStats, dstNacks := nextNacks, fecPar := nextFec }

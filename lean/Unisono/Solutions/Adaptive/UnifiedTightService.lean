@@ -32,7 +32,7 @@ variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
 section Send
 variable (b : ℕ) (T : Time) (j q : ℕ)
 
-private def serviceEvent (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def serviceEvent (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if originalSelected dep la c hk r b j T p ∧ firstRepair dep la c hk r b p q then 1 else 0
 
 private theorem measurable_serviceEvent :
@@ -45,7 +45,7 @@ def packetCredit (p : UnifiedSpace H R) : ℝ≥0∞ :=
   ENNReal.ofReal (serviceCredit j q (decide (pivotal dep la c hk r b q p))
     (decide (packetTimely dep la c hk r b q p)) (fun _ => timelyMass dep la c hk r b q p))
 
-private def serviceMass (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def serviceMass (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if originalSelected dep la c hk r b j T p then packetCredit dep la c hk r b j q p else 0
 
 private theorem refreshed_service (hj : j ≤ q) (p : UnifiedSpace H R) (u v : ℝ) :
@@ -110,6 +110,47 @@ private theorem lintegral_serviceEvent :
   rw [lintegral_avg _ (measurable_avg _ (measurable_serviceEvent ..)),
     lintegral_avg _ (measurable_serviceEvent ..)]
 
+/-- Partition by send order and the offered symbol. This test is independent
+of whether the channel delivers that symbol. -/
+def servicePart (kn : TightKnobs ℝ) (kind : ServiceKind)
+    (f : UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  let own := b % (tightParamsOfDeployment dep la c kn).fecK
+  if serviceKind j q (decide (offered dep la c r b q kn p own)) = kind then f p else 0
+
+private theorem measurable_servicePart (kn : TightKnobs ℝ) (kind : ServiceKind)
+    {f : UnifiedSpace H R → ℝ≥0∞} (hf : Measurable f) :
+    Measurable (servicePart dep la c r b j q kn kind f) := by
+  let own := b % (tightParamsOfDeployment dep la c kn).fecK
+  have hm : Measurable fun p => decide (offered dep la c r b q kn p own) := by
+    apply measurable_to_bool
+    simpa only [Set.preimage, Set.mem_singleton_iff, decide_eq_true_eq] using
+      measurable_offered dep la c r b q kn own
+  exact Measurable.ite (hm ((Set.to_countable {a | serviceKind j q a = kind}).measurableSet))
+    hf measurable_const
+
+/-- The expectation identity holds for each mechanism separately, even
+though later feedback and repair decisions can depend on this outcome. -/
+private theorem lintegral_servicePart (kind : ServiceKind) :
+    let part := servicePart dep la c r b j q kn kind
+    let event := serviceEvent dep la c hk r b T j q
+    let mass := serviceMass dep la c hk r b T j q
+    ∫⁻ p, part event p ∂unifiedMeasure = ∫⁻ p, part mass p ∂unifiedMeasure := by
+  intro part event mass
+  have hm : Measurable (part event) :=
+    measurable_servicePart dep la c r b j q kn kind (measurable_serviceEvent ..)
+  unfold mass
+  rw [serviceMass_eq]
+  dsimp only
+  split
+  · rfl
+  rw [← lintegral_avg (.pktDropU dep.sender (dep.host r) q) hm,
+    ← lintegral_avg (.pktMacU dep.sender (dep.host r) q) (measurable_avg _ hm)]
+  refine lintegral_congr fun p => ?_
+  change (∫⁻ u, ∫⁻ v, part event (redrawPacket p dep.sender (dep.host r) q u v)
+    ∂unitUniform ∂unitUniform) = _
+  simp only [part,servicePart,refreshed_offer]
+  split <;> first | rfl | simp
+
 end Send
 
 variable (T : Time)
@@ -119,6 +160,22 @@ section Block
 /-- Remote blocks with a systematic send in the actual handover batch. -/
 def remoteIssued (p : UnifiedSpace H R) (b : ℕ) : Bool :=
   decide (dep.host r ≠ dep.sender) && (originalIndex dep la c hk p r b).isSome
+
+/-- For a lane satisfying the hardware headroom test, a remote original is
+issued exactly when the source kept the block. No history condition is needed. -/
+theorem remoteIssued_of_slots (p : UnifiedSpace H R) (b : ℕ)
+    (headroom : freshSpan (AlgConfig.ofDeployment dep) + 2 ≤
+      audioSlots (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)) :
+    remoteIssued dep la c hk r p b =
+      (decide (dep.host r ≠ dep.sender) && (unifiedWorld dep p).source.kept b) := by
+  have hb := ((tightFreshAudioBudgetOk_iff_slots dep la c kn 0).mpr
+    ⟨Nat.zero_le _,by simpa only [freshReserve,zero_mul,add_zero] using headroom⟩).1
+  unfold remoteIssued
+  by_cases hr : dep.host r = dep.sender
+  · simp [hr]
+  cases h : (unifiedWorld dep p).source.kept b
+  · simp [originalIndex_none dep la c hk r b p h]
+  · rw [originalIndex_of_budget dep la c hk p r b hb hr h]
 
 def servedFrames (p : UnifiedSpace H R) : ℕ :=
   (AlgConfig.ofDeployment dep).capBlock * ∑ b ∈ handoversBefore dep p T,
@@ -200,6 +257,43 @@ theorem lintegral_servedFrames :
     (fun b => measurable_serviceMass dep la c hk r b T)
     (fun b => lintegral_serviceEvent dep la c hk r b T)
 
+/-- Timely frames credited to a single delivery mechanism, with each
+packet averaged only after the sender has selected its symbol. -/
+def serviceFramesBy (kind : ServiceKind) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (AlgConfig.ofDeployment dep).capBlock * ∑' b, ∑' j, ∑' q,
+    servicePart dep la c r b j q kn kind (serviceMass dep la c hk r b T j q) p
+
+/-- Count realized first successes using the very same partition. -/
+def firstFramesBy (kind : ServiceKind) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (AlgConfig.ofDeployment dep).capBlock * ∑' b, ∑' j, ∑' q,
+    servicePart dep la c r b j q kn kind (serviceEvent dep la c hk r b T j q) p
+
+theorem lintegral_firstFramesBy (kind : ServiceKind) :
+    ∫⁻ p, firstFramesBy dep la c hk r T kind p ∂unifiedMeasure =
+      ∫⁻ p, serviceFramesBy dep la c hk r T kind p ∂unifiedMeasure :=
+  frame_integrals _ (fun b j q => measurable_servicePart dep la c r b j q kn kind
+      (measurable_serviceEvent dep la c hk r b T j q))
+    (fun b j q => measurable_servicePart dep la c r b j q kn kind
+      (measurable_serviceMass dep la c hk r b T j q))
+    (fun b j q => lintegral_servicePart dep la c hk r b T j q kind)
+
+private theorem measurable_serviceFramesBy (kind : ServiceKind) :
+    Measurable (serviceFramesBy dep la c hk r T kind) :=
+  measurable_const.mul (.tsum fun b => .tsum fun j => .tsum fun q =>
+    measurable_servicePart dep la c r b j q kn kind (measurable_serviceMass dep la c hk r b T j q))
+
+private theorem splitService (p : UnifiedSpace H R) :
+    let byKind := serviceFramesBy dep la c hk r T
+    averagedServiceFrames dep la c hk r T p =
+      byKind .initial p + byKind .copy p + byKind .decode p := by
+  intro byKind
+  rw [averagedServiceFrames_eq]
+  simp only [byKind,serviceFramesBy,← mul_add,← tsum_add]
+  refine congrArg (_ * ·) (tsum_congr fun b => tsum_congr fun j => tsum_congr fun q => ?_)
+  simp only [servicePart]
+  cases serviceKind j q (decide (offered dep la c r b q kn p
+    (b % (tightParamsOfDeployment dep la c kn).fecK))) <;> simp
+
 end Block
 
 section Playback
@@ -264,6 +358,30 @@ The first integral retains endpoint counts and other playback causes. -/
 def serviceCharge : ℝ≥0∞ :=
   (∫⁻ p, roomMean (fun r p => ENNReal.ofReal (serviceDebit dep la c hk r T p)) p ∂unifiedMeasure) -
   (∫⁻ p, roomMean (fun r p => averagedServiceFrames dep la c hk r T p) p ∂unifiedMeasure)
+
+/-- Full-prior recovery credit in frames per speaker up to time T. -/
+def expectedServiceBy (kind : ServiceKind) : ℝ≥0∞ :=
+  ∫⁻ p, roomMean (fun r => serviceFramesBy dep la c hk r T kind) p ∂unifiedMeasure
+
+/-- Each credit reduces the same unconditional charge. Take the expectations
+before subtracting. A failed transmission can still have positive mass. -/
+theorem serviceCharge_eq :
+    let credit := expectedServiceBy dep la c hk T
+    serviceCharge dep la c hk T =
+      (∫⁻ p, roomMean (fun r p => ENNReal.ofReal (serviceDebit dep la c hk r T p)) p
+        ∂unifiedMeasure) - credit .initial - credit .copy - credit .decode := by
+  intro credit
+  have hm (k : ServiceKind) := fun r => measurable_serviceFramesBy dep la c hk r T k
+  unfold serviceCharge
+  rw [← tsub_add_eq_tsub_tsub,← tsub_add_eq_tsub_tsub]
+  apply congrArg (_ - ·)
+  simp only [credit,expectedServiceBy]
+  rw [lintegral_mean (fun r => measurable_averagedServiceFrames dep la c hk r T),
+    lintegral_mean (hm .initial),lintegral_mean (hm .copy),lintegral_mean (hm .decode),
+    ← mul_add,← mul_add,← sum_add_distrib,← sum_add_distrib]
+  refine congrArg (_ * ·) (sum_congr rfl fun r _ => ?_)
+  simp_rw [splitService dep la c hk r T]
+  rw [lintegral_add_right _ (hm .decode r),lintegral_add_left (hm .initial r),add_assoc]
 
 theorem playback_le_serviceCharge :
     (∫⁻ p, (unifiedWorld dep p).accruedOutputs

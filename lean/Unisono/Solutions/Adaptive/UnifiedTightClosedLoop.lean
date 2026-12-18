@@ -1859,9 +1859,7 @@ private theorem receiveFeedback_retx_mem (dep : Deployment H R) (lookahead : ℕ
           else st.curRoundStats
         fecPar := if (sortDedupNat miss).isEmpty = true then st.fecPar
           else assocSet st.fecPar origin (max (assocGet st.fecPar origin 0)
-            (min tp.fecParities (if max 1 tp.knobs.fecHighNacks
-                ≤ assocGet st.dstNacks origin 0 + (sortDedupNat miss).length
-              then 2 else 1)))
+            (feedbackParity tp (assocGet st.dstNacks origin 0 + (sortDedupNat miss).length)))
         dstNacks := if (sortDedupNat miss).isEmpty = true then st.dstNacks
           else assocSet st.dstNacks origin
             (assocGet st.dstNacks origin 0 + (sortDedupNat miss).length) }
