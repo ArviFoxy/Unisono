@@ -996,21 +996,52 @@ def cheapestCap (g : Nat) (cost : Nat → K) : Nat × K :=
     let v := cost j
     if AlgScalar.lt v incumbent.2 then (j,v) else incumbent) (0, cost 0)
 
+/-- Carrying one second of extra delay over a round, using the
+zero-target cost at the configured horizon as a reference slope. -/
+def roundCarry (p : DerivedParams K) : K :=
+  let w := p.weights
+  sMul (sAdd w.latency (sMul w.tracking p.knobs.maxLat)) p.knobs.ermRoundDur
+
+/-- Filling and later discarding one second of buffered audio each
+cost one second of missed frames. -/
+def replacePrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMul (sQ 2 1) (sMul p.weights.missed cfg.rate)
+
+/-- When a downward jump cannot pay for itself in one round, amortize
+the initial fill over the same break-even horizon. The steady forecast
+and the charge for later increases are unchanged. -/
+def initialShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let price := replacePrice cfg p
+  if AlgScalar.lt s0 price then sMin s1 (sMax s0 (sDiv (roundCarry p) price)) else s1
+
+/-- Nominal initial fill charge per second. This decision proxy
+does not assume a bound on actual startup mutes. -/
+def initialPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
+  if prev.isEmpty then sMul (initialShare cfg p) (sMax s0 (bufferCost cfg p prev lv)) else s0
+
+/-- The speed threshold deters changes during playback. There is no
+ongoing playback at the first decision. -/
+def capPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
+  if prev.isEmpty then initialPrice cfg p prev lv else sMax s0 (jumpThreshold cfg p prev lv)
+
 /-- Compare intermediate deadlines using the same reported delivery
 histogram and the full coupled forecast. Each candidate must pay for
 its own buffering, even when it changes only some speakers. -/
 def capCost (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
     (best : Fin R → K) (score : (Fin R → K) → K) (j : Nat) : K :=
   let lv := cappedLevels p prev best j
-  sAdd (score lv) (sMax s0 (jumpThreshold cfg p prev lv))
+  sAdd (score lv) (capPrice cfg p prev lv)
 
-/-- Only search when hysteresis has left a forecast deficit. Return the
-selected levels and the guaranteed improvement after the switch price.
+/-- At startup search all caps including intermediate delays. During playback
+search only if hysteresis left a forecast deficit. Return the selected
+levels and the remaining improvement after charging for buffering.
 All candidates are evaluated against the same input window. -/
 def refineLevels (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
     (best base : Fin R → K) (score : (Fin R → K) → K) : (Fin R → K) × K :=
-  let incumbent := score base
-  if AlgScalar.lt (score best) incumbent then
+  let incumbent := sAdd (score base) (initialPrice cfg p prev base)
+  if prev.isEmpty || AlgScalar.lt (score best) incumbent then
     let offer := cheapestCap (max 1 p.knobs.latGrid) (capCost cfg p prev best score)
     if AlgScalar.lt offer.2 incumbent then
       (cappedLevels p prev best offer.1, sSub incumbent offer.2)
@@ -1025,13 +1056,10 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
   let prob := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
   (refineLevels cfg p prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
 
-/-- Exact cost-vs-skip break-even predicate for discontinuous downward latency reductions:
-true iff holding `1 s` of excess latency for an ERM window costs at least skipping `1 s` of audio. -/
+/-- Permit an abrupt reduction when the reference cost of carrying excess delay for
+one round covers both discarding that audio and filling the buffer again. -/
 def allowDownwardJump (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
-  let kn := p.knobs
-  let w := p.weights
-  AlgScalar.le (sMul (sQ 2 1) (sMul w.missed cfg.rate))
-    (sMul (sAdd w.latency (sMul w.tracking kn.maxLat)) kn.ermRoundDur)
+  AlgScalar.le (replacePrice cfg p) (roundCarry p)
 
 /-- Per-decision descent budget shared by the timing gate and speed regulator. -/
 def drainStep (p : DerivedParams K) : K :=

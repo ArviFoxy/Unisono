@@ -705,30 +705,34 @@ def coverageOk (s gap : Float) (frames covered missed : Nat) : Bool :=
 
 /-- Between consecutive prices the capped sum minus the uncovered
 allowance has slope (number above the cap) - deficit. Select the
-descending order statistic at floor(deficit), including ties. Only
-the offline evaluator holds per-frame prices. -/
+descending order statistic at floor(deficit), including ties.
+
+The bit patterns of nonnegative finite doubles are ordered by value
+after normalizing signed zero. Select one byte per pass, most
+significant first. Even strongly correlated frame prices take at
+most eight passes and a fixed histogram in this offline evaluator. -/
 private def arrivalCut (prices : FloatArray) (maxPrice deficit : Float) : Float := Id.run do
   if deficit ≤ 0 then return maxPrice
   if prices.size.toFloat ≤ deficit then return 0
   let mut rank := natFloor deficit
-  let mut rest := prices
-  -- Every pass removes at least its pivot and all equal prices.
-  for _ in [:prices.size] do
-    let pivot := rest[rest.size/2]!
-    let mut above := FloatArray.empty
-    let mut below := FloatArray.empty
-    for i in [:rest.size] do
-      let v := rest[i]!
-      if v > pivot then above := above.push v
-      if v < pivot then below := below.push v
-    if rank < above.size then
-      rest := above
-    else if rank < rest.size - below.size then
-      return min pivot maxPrice
-    else
-      rank := rank - (rest.size - below.size)
-      rest := below
-  return 0
+  let mut keyBits : UInt64 := 0
+  let byteBits := UInt8.size.log2
+  let bytes := UInt64.size.log2 / byteBits
+  for pass in [:bytes] do
+    let shift := ((bytes - 1 - pass) * byteBits).toUInt64
+    let mut counts := Array.replicate UInt8.size 0
+    for i in [:prices.size] do
+      let v := prices[i]!
+      let head := (if v == 0 then 0 else v.toBits) >>> shift
+      if head >>> byteBits.toUInt64 == keyBits then
+        let j := head.toUInt8.toNat
+        counts := counts.set! j (counts[j]! + 1)
+    let mut digit := UInt8.size - 1
+    while digit > 0 && rank ≥ counts[digit]! do
+      rank := rank - counts[digit]!
+      digit := digit - 1
+    keyBits := (keyBits <<< byteBits.toUInt64) ||| digit.toUInt64
+  return min maxPrice (Float.ofBits keyBits)
 
 /-- Check both one-sided slopes on every trace. At an endpoint only
 the direction into the feasible interval matters. -/
@@ -740,6 +744,7 @@ private def arrivalCharge (prices : FloatArray) (maxPrice deficit : Float) :
   let mut atLeast := 0
   for i in [:prices.size] do
     let v := prices[i]!
+    unless v.isFinite && 0 ≤ v do throw "Invalid frame price"
     if v > cut then above := above+1
     if v ≥ cut then atLeast := atLeast+1
     total := total + min cut v
@@ -1446,20 +1451,28 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let rawLoss := score d.raw - score best
     let raised := d.raw.zipWith (fun x y => y-x) d.levels
     let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum
-    let threshold := jumpThreshold cfg p d.previous (fun r => best.getD r.val 0)
+    let threshold := capPrice cfg p d.previous (fun r => best.getD r.val 0)
     let old := (List.finRange R).map (previousGrid p d.previous)
     let gain := score old - score best
     let base := chooseLevelsHystBaseList cfg p d.forecast d.target d.previous best
     let (selected,credit) := refineLevelsList cfg p d.forecast d.target d.previous best base
-    let saved := score base - score d.raw
-    let hold := (if d.previous.isEmpty then 0 else holdCharge threshold gain) - saved
-    let ceiling := jumpThreshold cfg p d.previous (fun _ => p.knobs.maxLat)
+    let initial := initialPrice cfg p d.previous (fun r => base.getD r.val 0)
+    let saved := score base + initial - score d.raw
+    let hold := (if d.previous.isEmpty then initial else holdCharge threshold gain) - saved
+    let ceiling := capPrice cfg p d.previous (fun _ => p.knobs.maxLat)
     let raw := fun r : Fin R => d.raw.getD r.val 0
     let large := isLargeStep p d.previous raw
     let buffer := largeStepPrice cfg p d.previous raw
-    let budget := switchBudget d.previous.isEmpty threshold gain - credit
+    let budget := switchBudget d.previous.isEmpty initial threshold gain - credit
+    if d.previous.isEmpty then
+      let opt := score d.raw + buffer
+      for j in [:(max 1 p.knobs.latGrid)+1] do
+        let alt := cappedLevels p d.previous (fun r => best.getD r.val 0) j
+        let v := score ((List.finRange R).map alt) + initialPrice cfg p [] alt
+        unless opt ≤ v + 1e-8 * (1+v) do
+          throw s!"First command is more expensive than startup cap {j}"
     let stepGain := score old - score d.raw
-    let stepPrice := jumpThreshold cfg p d.previous raw
+    let stepPrice := capPrice cfg p d.previous raw
     let priced := hold + price + charge + reporting + drift - v.rejected
     let command := evalBayesErmScoreList cfg p onTime d.target grid + lift
     let lateLimit := lateBudget priced v.alternative command
@@ -1973,6 +1986,24 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (holdCharge price price == price && holdCharge price (price+1) == 0 &&
     holdCharge price (-1) == 0 && holdCharge base price < price)
     "a tie can hold, accepting clears the charge, and speed alone can underprice a large rise"
+  -- Three possible deadlines. Waiting for the longest removes the
+  -- remaining forecast risk but costs more than the exposed audio.
+  let small := {p with knobs := {kn with latGrid := 2, maxLat := 1}
+                       weights := {costs with latency := 2*cfg.rate/kn.ermRoundDur}}
+  let full := fun _ : Fin 2 => 1.0
+  let risk := fun lv : Fin 2 → Float =>
+    if lv 0 < 0.25 then 2*cfg.rate else if lv 0 < 1 then cfg.rate / kn.ermRoundDur else 0
+  let durable := {small with weights := {costs with latency := cfg.rate/kn.ermRoundDur}}
+  check (close (initialShare cfg small) 1 && close (initialShare cfg durable) 0.5 &&
+      close (initialPrice cfg durable [] full) (cfg.rate/kn.ermRoundDur) &&
+      initialPrice cfg p [] full == 0 && !allowDownwardJump cfg durable)
+    "amortize a persistent initial delay over its carrying break-even time"
+  let first := refineLevels cfg small [] full full risk
+  let free := refineLevels cfg {small with weights := {costs with missed := 0}} [] full full risk
+  check (first.1 0 == 0.25 && first.1 1 == 0.25 &&
+      close first.2 (cfg.rate * 0.5 / kn.ermRoundDur) && free.1 0 == 1 && free.2 == 0 &&
+      initialPrice cfg small old full == 0)
+    "price initial filling once, retain the incumbent on ties, and honor zero missed weight"
   let emptyStart : AlgState (Fin 3) 2 Float := AlgState.init kn.latGrid
   let fast := {emptyStart with edges := [(1,⟨0,0,0,0.01⟩)]}
   let both := setEdgeEst fast.edges 2 ⟨0,0,0,0.18⟩
@@ -2230,6 +2261,12 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     arrivalCut offers 10 0 == 10 && arrivalCut offers 10 6 == 0 &&
     arrivalCut offers 10 4 == 1)
     "arrival cap counts within-block spikes, repeated prices and fractional omissions"
+  let adjacent := Float.ofBits ((1.0 : Float).toBits + 1)
+  let varied := floats [0,-0.0,1,adjacent,0.25,1,3,1e-180]
+  for (rank,expected) in [(1,adjacent),(2,1.0),(3,1),(4,0.25),(5,1e-180),(6,0),(7,0)] do
+    check (arrivalCut varied 3 rank == expected) "rank across exponents, adjacent doubles and signed zeros"
+  check (arrivalCharge (floats [-1,3]) 1 1 matches .error _)
+    "negative prices cannot participate in unsigned rank selection"
   let queueWait (t x : Float) := max 0 (t-x)
   check (readyAfter (queueWait 3) (queueWait 4) (queueWait 7) (queueWait 8) (queueWait 10) (2:Float) 1 1 1 == 12 &&
     readyAfter (queueWait 3) (queueWait 4) (queueWait 7) (queueWait 8) (queueWait 16) (2:Float) 1 1 1 == 16)
@@ -2395,6 +2432,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let cutoff := natFloor (Float.ceil (wait / cfg.blockDur))
     IO.println (s!"{label} sender schedule due by handover index {cutoff} " ++
       s!"({cutoff*cfg.capBlock} prior frames, {fmtF (1000*cutoff.toFloat*cfg.blockDur)} nominal ms)")
+    let top := fun _ : Fin R => tkn.maxLat
+    IO.println (s!"{label} initial fill share {fmtF (initialShare cfg params) 7}, " ++
+      s!"maximum nominal cost/s across speakers {fmtF (capPrice cfg params [] top) 5} " ++
+      s!"for {fmtF (1000*tkn.maxLat)} ms each")
     let n := freshSlots cfg params
     IO.println (s!"{label} fresh audio capacity per link, need/available messages {n}/{params.freshMsgs}, " ++
       s!"frames {n*cfg.capBlock}/{params.freshFrames}, sufficient {freshCapacity cfg params}, " ++
@@ -2572,9 +2613,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       t.audit.terms.applied - t.audit.terms.alternative - t.audit.terms.prior + t.audit.priorCap)}"
     IO.println (s!"  before downward limit {mean (·.audit.rawGap)} floor price {mean (·.audit.floorCap)} " ++
       s!"held ms {mean (fun t => 1000*t.audit.heldDelay)}")
-    IO.println (s!"  intermediate deadlines, forecast savings {mean (·.audit.scoreSaved)} " ++
+    IO.println (s!"  intermediate deadlines, savings before new buffer price {mean (·.audit.scoreSaved)} " ++
       s!"after switch price {mean (·.audit.capCredit)}")
-    IO.println (s!"  large steps, nominal buffer price {mean (·.audit.bufferPrice)} " ++
+    IO.println (s!"  initial and large steps, nominal buffer price {mean (·.audit.bufferPrice)} " ++
       s!"forecast gain {mean (·.audit.jumpGain)} coarse hold ceiling {mean (·.audit.holdCeiling)}")
     IO.println (s!"  hold cap {mean (·.audit.holdCap)} " ++
       s!"gap using hold and floor prices {mean (·.audit.pricedBound)}")

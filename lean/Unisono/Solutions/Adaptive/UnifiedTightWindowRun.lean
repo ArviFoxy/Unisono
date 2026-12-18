@@ -111,6 +111,75 @@ theorem sender_commit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : 
   rw [heq]
   exact assocGet_computeLevelList _ _ _ _ _ _ _
 
+omit [DecidableEq H] in
+/-- The initial price per second of delay is the lesser of the
+one-round filling cost and half the reference carrying cost. This
+also covers zero missed weight without assuming positive prices. -/
+theorem initialPrice_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lv : Fin R → ℝ) :
+    initialPrice (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) [] lv =
+      min (c.missed * dep.rate / kn.ermRoundDur)
+        ((c.latency + c.tracking * kn.maxLat) / 2) * ∑ r, max 0 (lv r) := by
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let m := c.missed * dep.rate
+  let a := c.latency + c.tracking * kn.maxLat
+  let d := kn.ermRoundDur
+  have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have ha : 0 ≤ a := add_nonneg c.latency.coe_nonneg
+    (mul_nonneg c.tracking.coe_nonneg hk.maxLat_pos.le)
+  have hd : 0 < d := hk.ermRoundDur_pos
+  have hb : bufferCost cfg p [] lv = m / d * ∑ r, max 0 (lv r) := by
+    rw [bufferCost_eq]
+    change m / d * (∑ r, max 0 (lv r - 0)) = _
+    simp only [sub_zero]
+  change initialShare cfg p * max 0 (bufferCost cfg p [] lv) = min (m/d) (a/2) * _
+  rw [hb, max_eq_right (mul_nonneg (div_nonneg hm hd.le)
+    (Finset.sum_nonneg fun _ _ => le_max_left _ _)), ← mul_assoc]
+  refine congrArg (· * ∑ r, max 0 (lv r)) ?_
+  have hr : replacePrice cfg p = 2 * m := by
+    change (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)) * m = _
+    norm_num
+  unfold initialShare
+  rw [hr]
+  change (if decide (0 < 2*m) then min (1 : ℝ) (max 0 (a*d/(2*m))) else 1) * (m/d) = _
+  rcases hm.eq_or_lt with h | h
+  · rw [← h, zero_div, mul_zero, min_eq_left (div_nonneg ha (by norm_num))]
+  have hp : 0 < 2*m := by positivity
+  rw [decide_eq_true hp, ite_eq_left rfl, max_eq_right (div_nonneg (mul_nonneg ha hd.le) hp.le),
+    min_mul_of_nonneg _ _ (div_nonneg hm hd.le), one_mul]
+  congr 1
+  field_simp
+
+/-- At the first commitment the actual stored levels minimize the
+forecast plus initial fill cost over all common caps. The forecast
+uses precisely the sender's feedback and edges at that transition. -/
+theorem sender_first_cap_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+    (w : World H R) (n : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := tightHostStateAt dep la c kn w la dep.sender n
+    let t := tightHostStateAt dep la c kn w la dep.sender (n+1)
+    let win := decisionStats p s t
+    let best := chooseBayesErm cfg p t.edges t.lastTarget win
+    let score := evalBayesErmScore cfg p
+      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+    let price := min (c.missed * dep.rate / kn.ermRoundDur)
+      ((c.latency + c.tracking * kn.maxLat) / 2)
+    let cost := fun lv => score lv + price * ∑ r, max 0 (lv r)
+    s.levels = [] → committed s t = true →
+      ∀ j ≤ max 1 p.knobs.latGrid,
+        cost (fun r => assocGet t.levels r 0) ≤ cost (cappedLevels p [] best j) := by
+  intro cfg p s t win best score price cost hfirst hc j hj
+  have hs : (fun r => assocGet t.levels r 0) =
+      chooseLevelsHyst cfg p t.edges t.lastTarget win s.levels := sender_commit_eq dep la c kn w n hc
+  rw [hs, hfirst]
+  have h := (first_cap_le cfg p best score).2 j hj
+  dsimp only [cfg, p] at h
+  rw [initialPrice_eq dep la c hk, initialPrice_eq dep la c hk] at h
+  exact h
+
 open scoped ENNReal
 
 /-- Exact signed decrease at a sender commitment with the smooth limit
@@ -310,20 +379,21 @@ def feedbackStart (n : ℕ) : ℕ :=
   starts.head?.getD 0
 
 /-- The smaller of the available forecast gain and the switch threshold.
-The first command has no predecessor and consumes no switch budget. -/
+The first command can instead spend its amortized filling cost. -/
 def baseSwitchAllowance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
   let best := chooseBayesErm cfg p edges tgt win
-  switchBudget prev.isEmpty (jumpThreshold cfg p prev best) (score (previousGrid p prev) - score best)
+  switchBudget prev.isEmpty (initialPrice cfg p prev best) (jumpThreshold cfg p prev best)
+    (score (previousGrid p prev) - score best)
 
 omit [DecidableEq H] in
 private theorem largeStepPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (raw : Fin R → ℝ) :
     let gate := sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
     largeStepPrice cfg p prev raw =
-      if prev.isEmpty ∨ ∀ r, |raw r - previousGrid p prev r| ≤ gate then 0
+      if prev.isEmpty ∨ ∀ r, |raw r - previousGrid p prev r| ≤ gate then initialPrice cfg p prev raw
       else bufferCost cfg p prev raw := by
   intro gate
   have h : isLargeStep p prev raw = true ↔
@@ -337,7 +407,6 @@ private theorem largeStepPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   next ht => rw [ite_eq_right (h.mp ht)]
   next ht =>
     rw [ite_eq_left (not_not.mp (mt h.mpr ht))]
-    rfl
 
 private theorem previousGrid_mem (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) :
     ∃ i : Fin R → ℕ, ∀ r,
@@ -360,7 +429,7 @@ private theorem base_hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c
     let p := tightParamsOfDeployment dep la c kn
     let raw := chooseLevelsHystBase cfg p edges tgt win prev
     decisionHoldCharge cfg p edges tgt win prev + largeStepPrice cfg p prev raw ≤
-      baseSwitchAllowance cfg p edges tgt win prev := by
+      baseSwitchAllowance cfg p edges tgt win prev + initialPrice cfg p prev raw := by
   intro cfg p raw
   let best := chooseBayesErm cfg p edges tgt win
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
@@ -376,9 +445,14 @@ private theorem base_hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c
   unfold decisionHoldCharge baseSwitchAllowance switchBudget
   dsimp only
   by_cases hn : prev.isEmpty = true
-  · simp only [hn, true_or, ↓reduceIte, add_zero]
+  · simp only [hn, true_or, ↓reduceIte]
     exact le_rfl
   rw [ite_eq_right hn, ite_eq_right hn]
+  have hi : initialPrice cfg p prev raw = 0 := by
+    unfold initialPrice
+    rw [ite_eq_right hn]
+    rfl
+  rw [hi,add_zero]
   split
   · rw [add_zero]
     change holdCharge (jumpThreshold cfg p prev best) gain ≤ min gain (jumpThreshold cfg p prev best)
@@ -414,14 +488,15 @@ def refinementCredit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   (refineLevels cfg p prev (chooseBayesErm cfg p edges tgt win)
     (chooseLevelsHystBase cfg p edges tgt win prev) score).2
 
-/-- Deduct the entire forecast improvement from holding alone. -/
+/-- Deduct the improvement before charging the new buffer. At startup
+this leaves just the forecast cost of selecting a shorter deadline. -/
 def netHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let base := chooseLevelsHystBase cfg p edges tgt win prev
   decisionHoldCharge cfg p edges tgt win prev -
-    (score (chooseLevelsHystBase cfg p edges tgt win prev) -
-      score (chooseLevelsHystRaw cfg p edges tgt win prev))
+    (score base + initialPrice cfg p prev base - score (chooseLevelsHystRaw cfg p edges tgt win prev))
 
 /-- Only the improvement remaining after the switch price is deducted
 from the joint bound. This prevents counting the same saving twice. -/
@@ -437,11 +512,12 @@ theorem chooseLevelsHystRaw_score_le_net (cfg : AlgConfig H R ℝ) (p : DerivedP
     score (chooseLevelsHystRaw cfg p edges tgt win prev) ≤
       score (chooseBayesErm cfg p edges tgt win) + netHoldCharge cfg p edges tgt win prev := by
   intro score
-  have h : score (chooseLevelsHystBase cfg p edges tgt win prev) ≤
+  let base := chooseLevelsHystBase cfg p edges tgt win prev
+  have h : score base + initialPrice cfg p prev base ≤
       score (chooseBayesErm cfg p edges tgt win) + decisionHoldCharge cfg p edges tgt win prev :=
     chooseLevelsHystBase_score_le cfg p edges tgt win prev
   change _ ≤ score (chooseBayesErm cfg p edges tgt win) +
-    (decisionHoldCharge cfg p edges tgt win prev - (score (chooseLevelsHystBase cfg p edges tgt win prev)
+    (decisionHoldCharge cfg p edges tgt win prev - (score base + initialPrice cfg p prev base
       - score (chooseLevelsHystRaw cfg p edges tgt win prev)))
   linarith only [h]
 
@@ -457,19 +533,31 @@ private theorem refineLevels_price_le (dep : Deployment H R) (la : ℕ+) (c : We
   rcases (refineLevels_spec cfg p prev best base score).2.2.1 with he | he
   · change x = (base, 0) at he
     rw [he, add_zero]
+  by_cases hf : prev.isEmpty = true
+  · have he' : score x.1 + initialPrice cfg p prev x.1 + x.2 =
+        score base + initialPrice cfg p prev base := by
+      simpa only [capPrice, hf, ↓reduceIte] using he
+    simpa only [largeStepPrice, isLargeStep, hf, Bool.not_true, Bool.false_and,
+      Bool.false_eq_true, ↓reduceIte] using he'.le
+  have hz (lv : Fin R → ℝ) : initialPrice cfg p prev lv = 0 := by
+    unfold initialPrice
+    rw [ite_eq_right hf]
+    rfl
   have h0 : 0 ≤ largeStepPrice cfg p prev base := by
     unfold largeStepPrice
     split
     · rw [bufferCost_eq]
       exact mul_nonneg (div_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
         hk.ermRoundDur_pos.le) (Finset.sum_nonneg fun _ _ => le_max_left _ _)
-    · exact le_rfl
-  have hp : largeStepPrice cfg p prev x.1 ≤ max 0 (jumpThreshold cfg p prev x.1) := by
-    unfold largeStepPrice
+    · exact (hz _).ge
+  have hp : largeStepPrice cfg p prev x.1 ≤ capPrice cfg p prev x.1 := by
+    unfold largeStepPrice capPrice
+    rw [ite_eq_right hf]
     split
     · exact le_max_of_le_right (le_max_right _ _)
-    · exact le_max_left _ _
-  exact ((add_le_add (add_le_add le_rfl hp) le_rfl).trans_eq he).trans (le_add_of_nonneg_right h0)
+    · rw [hz]; exact le_max_left _ _
+  exact ((add_le_add (add_le_add le_rfl hp) le_rfl).trans_eq he).trans
+    (add_le_add le_rfl ((hz _).le.trans h0))
 
 /-- The combined charge on the actual raw command pays for large moves
 and deducts the best available credit on the intermediate grid. -/
@@ -485,12 +573,12 @@ theorem hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
   let base := chooseLevelsHystBase cfg p edges tgt win prev
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
   have hb : decisionHoldCharge cfg p edges tgt win prev + largeStepPrice cfg p prev base ≤
-      baseSwitchAllowance cfg p edges tgt win prev :=
+      baseSwitchAllowance cfg p edges tgt win prev + initialPrice cfg p prev base :=
     base_hold_add_largeStep_le dep la c hk edges tgt win prev
   have hr : score raw + largeStepPrice cfg p prev raw + refinementCredit cfg p edges tgt win prev ≤
       score base + largeStepPrice cfg p prev base :=
     refineLevels_price_le dep la c hk prev (chooseBayesErm cfg p edges tgt win) base score
-  change decisionHoldCharge cfg p edges tgt win prev - (score base - score raw) +
+  change decisionHoldCharge cfg p edges tgt win prev - (score base + initialPrice cfg p prev base - score raw) +
     largeStepPrice cfg p prev raw ≤
       baseSwitchAllowance cfg p edges tgt win prev - refinementCredit cfg p edges tgt win prev
   linarith only [hb, hr]
@@ -659,8 +747,8 @@ theorem deliveryComparison_bound_le_priced (hk : TightKnobsValid kn) (lo hi N n 
     exact add_command_price _ _ _ _ (storedTerms_hysteresis_le dep la c kn w hk n _ _ _ hc)
   · simp only [DeliveryComparison.bound, DeliveryComparison.pricedBound, zero_mul, le_refl]
 
-/-- The nominal cost of large upward buffering and the cost of holding
-share a single allowance. The same signed floor correction, prior, report
+/-- Initial filling, large upward buffering and holding share one
+allowance. The same signed floor correction, prior, report
 and drift terms apply on both sides of the decision. -/
 def DeliveryComparison.withBuffer (d : DeliveryComparison) : ℝ :=
   d.gap + d.weight * d.buffer
@@ -716,8 +804,8 @@ theorem unified_deliveryComparison_priced_le (dep : Deployment H R) (la : ℕ+) 
     deliveryComparison_bound_le_priced dep la c kn (unifiedWorld dep ω) hk (lo ω) (hi ω) (N ω) n (j ω n))
 
 /-- Unconditional comparison with the nominal buffering cost included.
-The charge covers the large raw command changes only. Turning these
-prices into bounds on receiver timing mutes requires additional work. -/
+The charge covers the amortized initial fill and large raw command
+changes. It does not bound receiver timing mutes. -/
 theorem unified_deliveryComparison_withBuffer_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
     (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :

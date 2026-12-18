@@ -3145,13 +3145,29 @@ theorem jumpThreshold_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   congr 1
   ring
 
-/-- A forecast-only bound on the score lost to hysteresis. The first
-decision and improvements strictly above the jump price incur no charge. -/
+omit [DecidableEq H] in
+theorem initialShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    0 ≤ initialShare cfg p ∧ initialShare cfg p ≤ 1 := by
+  dsimp only [initialShare]
+  split
+  · exact ⟨le_min zero_le_one (le_max_left ..),min_le_left ..⟩
+  exact ⟨zero_le_one, le_rfl⟩
+
+omit [DecidableEq H] in
+private theorem initialPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (lv : Fin R → ℝ) : 0 ≤ initialPrice cfg p prev lv := by
+  unfold initialPrice
+  split
+  · exact mul_nonneg (initialShare_bounds cfg p).1 (le_max_left ..)
+  exact le_rfl
+
+/-- The initial decision may trade forecast loss for less buffering.
+Later rounds charge only the forecast improvement forgone in a hold. -/
 def decisionHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) : ℝ :=
-  if prevLevels.isEmpty then 0 else
-    let best := chooseBayesErm cfg p edges tgtLat winStats
+  let best := chooseBayesErm cfg p edges tgtLat winStats
+  if prevLevels.isEmpty then initialPrice cfg p prevLevels best else
     let score := evalBayesErmScore cfg p
       (fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)) tgtLat
     holdCharge (jumpThreshold cfg p prevLevels best)
@@ -3164,7 +3180,7 @@ theorem decisionHoldCharge_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   unfold decisionHoldCharge holdCharge
   dsimp only
   split_ifs
-  · exact le_rfl
+  · exact initialPrice_nonneg ..
   · exact le_rfl
   · exact le_max_left _ _
 
@@ -3188,39 +3204,70 @@ theorem cheapestCap_spec (g : ℕ) (cost : ℕ → ℝ) :
     · exact Nat.le_succ_of_le ih
 
 omit [DecidableEq H] in
-/-- The returned credit is nonnegative. When the base decision leaves a
-deficit, the credit covers the savings offered by every intermediate cap,
-after charging that cap's own switch threshold. -/
+/-- The credit is the improvement after accounting for the initial fill
+or the new switch price. The first search always covers every cap. -/
 theorem refineLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
     let x := refineLevels cfg p prev best base score
-    0 ≤ x.2 ∧ score x.1 + x.2 ≤ score base ∧
-      (x = (base, 0) ∨ score x.1 + max 0 (jumpThreshold cfg p prev x.1) + x.2 = score base) ∧
-      (score best < score base → ∀ j ≤ max 1 p.knobs.latGrid,
-        score base - x.2 ≤ capCost cfg p prev best score j) := by
+    let incumbent := score base + initialPrice cfg p prev base
+    0 ≤ x.2 ∧ score x.1 + x.2 ≤ incumbent ∧
+      (x = (base, 0) ∨ score x.1 + capPrice cfg p prev x.1 + x.2 = incumbent) ∧
+      (prev.isEmpty ∨ score best < incumbent → ∀ j ≤ max 1 p.knobs.latGrid,
+        incumbent - x.2 ≤ capCost cfg p prev best score j) := by
   let cost := capCost cfg p prev best score
   let offer := cheapestCap (max 1 p.knobs.latGrid) cost
   have hspec := cheapestCap_spec (max 1 p.knobs.latGrid) cost
   let lv := cappedLevels p prev best offer.1
-  have he : offer.2 = score lv + max 0 (jumpThreshold cfg p prev lv) := hspec.2.1
+  let inc := score base + initialPrice cfg p prev base
+  have he : offer.2 = score lv + capPrice cfg p prev lv := hspec.2.1
+  have hc : 0 ≤ capPrice cfg p prev lv := by
+    unfold capPrice
+    split
+    · exact initialPrice_nonneg ..
+    exact le_max_left _ _
+  have hb : score base + 0 ≤ inc := add_le_add le_rfl (initialPrice_nonneg ..)
   dsimp only [refineLevels]
   split
   · split
     next h =>
-      have hlt : offer.2 < score base := of_decide_eq_true h
-      have hc : score lv + max 0 (jumpThreshold cfg p prev lv) + (score base - offer.2)
-          = score base := by rw [← he, add_sub_cancel]
-      refine ⟨sub_nonneg.mpr hlt.le, ?_, Or.inr hc, fun _ j hj => ?_⟩
-      · exact (add_le_add_left (le_add_of_nonneg_right (le_max_left _ _)) _).trans_eq hc
-      · change score base - (score base - offer.2) ≤ cost j
+      have hlt : offer.2 < inc := of_decide_eq_true h
+      have hx : score lv + capPrice cfg p prev lv + (inc - offer.2)
+          = inc := by rw [← he, add_sub_cancel]
+      refine ⟨sub_nonneg.mpr hlt.le, ?_, Or.inr hx, fun _ j hj => ?_⟩
+      · exact (add_le_add_left (le_add_of_nonneg_right hc) _).trans_eq hx
+      · change inc - (inc - offer.2) ≤ cost j
         rw [sub_sub_cancel]
         exact hspec.2.2 j hj
     next h =>
-      have hl : score base ≤ offer.2 := le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))
-      refine ⟨le_rfl, (add_zero _).le, Or.inl rfl, fun _ j hj => ?_⟩
-      exact (sub_zero _).le.trans (hl.trans (hspec.2.2 j hj))
+      have hl : inc ≤ offer.2 := le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))
+      refine ⟨le_rfl, hb, Or.inl rfl, fun _ j hj => ?_⟩
+      exact (sub_zero inc).le.trans (hl.trans (hspec.2.2 j hj))
   next h =>
-    exact ⟨le_rfl, (add_zero _).le, Or.inl rfl, fun hl => (h (decide_eq_true hl)).elim⟩
+    refine ⟨le_rfl, hb, Or.inl rfl, fun hl => ?_⟩
+    apply False.elim
+    apply h
+    exact Bool.or_eq_true_iff.mpr (hl.imp_right (fun ht => decide_eq_true ht))
+
+omit [DecidableEq H] in
+/-- The first decision attains the lowest forecast plus amortized
+buffer cost among all common caps and the uncapped command.
+This statement concerns the information available at commitment. -/
+theorem first_cap_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
+    let x := refineLevels cfg p [] best best score
+    let charge := fun lv => score lv + initialPrice cfg p [] lv
+    charge x.1 + x.2 = charge best ∧
+      ∀ j ≤ max 1 p.knobs.latGrid, charge x.1 ≤ charge (cappedLevels p [] best j) := by
+  intro x charge
+  obtain ⟨_,_,he,hl⟩ := refineLevels_spec cfg p [] best best score
+  have hx : charge x.1 + x.2 = charge best := by
+    rcases he with he | he
+    · change x = (best,0) at he
+      rw [he, add_zero]
+    exact he
+  refine ⟨hx,fun j hj => ?_⟩
+  have heq : charge x.1 = charge best - x.2 := eq_sub_of_add_eq hx
+  exact heq.le.trans (hl (Or.inl rfl) j hj)
 
 /-- The fallback step never scores worse than the previous grid command.
 This also covers sub-bin commands and exact ties at the jump price. -/
@@ -3228,7 +3275,8 @@ theorem chooseLevelsHystBase_score_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
     let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
-    evalBayesErmScore cfg p probTab tgtLat (chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels)
+    let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
+    evalBayesErmScore cfg p probTab tgtLat base + initialPrice cfg p prevLevels base
       ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
         + decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
   intro probTab
@@ -3237,22 +3285,25 @@ theorem chooseLevelsHystBase_score_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
   set best := chooseBayesErm cfg p edges tgtLat winStats
   let score := evalBayesErmScore cfg p probTab tgtLat
   dsimp only
-  split_ifs with h1 h2 h3 h4
-  · exact le_add_of_nonneg_right h0
+  by_cases h1 : prevLevels.isEmpty = true
+  · simp only [decisionHoldCharge, h1, ↓reduceIte]
+    exact le_rfl
+  simp only [initialPrice,ite_eq_right h1, show (s0 : ℝ) = 0 from rfl, add_zero]
+  split_ifs with h2 h3 h4
   · exact le_add_of_nonneg_right h0
   · exact le_add_of_nonneg_right h0
   · have hs : score _ ≤ score (previousGrid p prevLevels) := of_decide_eq_true h4
     refine hs.trans (sub_le_iff_le_add'.mp ?_)
     unfold decisionHoldCharge holdCharge
-    rw [ite_eq_right h1]
     dsimp only
+    rw [ite_eq_right h1]
     split
     · contradiction
     · exact le_max_right _ _
   · refine sub_le_iff_le_add'.mp ?_
     unfold decisionHoldCharge holdCharge
-    rw [ite_eq_right h1]
     dsimp only
+    rw [ite_eq_right h1]
     split
     · contradiction
     · exact le_max_right _ _
@@ -3406,7 +3457,7 @@ private theorem drain_grid_bounds (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.max
 /-- Coarse envelope for comparisons that must eliminate the forecast
 altogether. The window bound uses the smaller decision-specific charge. -/
 def holdCeiling (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
-  max 0 (jumpThreshold cfg p prev (fun _ => p.knobs.maxLat))
+  capPrice cfg p prev (fun _ => p.knobs.maxLat)
 
 theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
@@ -3414,18 +3465,20 @@ theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedPara
     (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     decisionHoldCharge cfg p edges tgtLat winStats prev ≤ holdCeiling cfg p prev := by
-  have htop : jumpThreshold cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
-      jumpThreshold cfg p prev (fun _ => p.knobs.maxLat) := by
-    rw [jumpThreshold_eq, jumpThreshold_eq]
+  have hbuf : bufferCost cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
+      bufferCost cfg p prev (fun _ => p.knobs.maxLat) := by
+    rw [bufferCost_eq, bufferCost_eq]
     obtain ⟨_, j, hj, _⟩ := chooseBayesErm_total_le cfg p edges tgtLat winStats
       (j₀ := 0) (Nat.zero_le _) hs
-    refine max_le_max le_rfl (mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun r _ => ?_) hp)
+    refine mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun r _ => ?_) hp
     rw [(hj r).1]
     exact max_le_max le_rfl (sub_le_sub (drain_grid_bounds p hm (hj r).2).2 le_rfl)
-  unfold decisionHoldCharge holdCharge holdCeiling
+  have htop : jumpThreshold cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
+      jumpThreshold cfg p prev (fun _ => p.knobs.maxLat) := max_le_max le_rfl hbuf
+  unfold decisionHoldCharge holdCharge holdCeiling capPrice initialPrice
   dsimp only
   split_ifs with _ h
-  · exact le_max_left _ _
+  · exact mul_le_mul_of_nonneg_left (max_le_max le_rfl hbuf) (initialShare_bounds cfg p).1
   · exact le_max_left _ _
   · exact max_le_max le_rfl ((le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))).trans htop)
 

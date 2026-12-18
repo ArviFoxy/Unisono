@@ -34,11 +34,12 @@ def isLargeStep (p : DerivedParams K) (prev : List (Fin R × K)) (raw : Fin R �
 
 def largeStepPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (raw : Fin R → K) : K :=
-  if isLargeStep p prev raw then bufferCost cfg p prev raw else s0
+  if isLargeStep p prev raw then bufferCost cfg p prev raw else initialPrice cfg p prev raw
 
-/-- Joint charge for holding or making a large move, before the common floor. -/
-def switchBudget (first : Bool) (threshold gain : K) : K :=
-  if first then s0 else sMin gain threshold
+/-- The first command pays for filling an empty buffer. Later rounds
+can spend at most the available improvement or the switch threshold. -/
+def switchBudget (first : Bool) (initial threshold gain : K) : K :=
+  if first then initial else sMin gain threshold
 
 /-- The exact feedback history passed to the selector. A timer rollover
 has already trimmed the completed rounds. Other updates use the open round. -/
