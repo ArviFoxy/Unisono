@@ -1212,32 +1212,6 @@ section AlgPlayedAndMutePathwise
 
 variable [DecidableEq H]
 
-/-- Concrete fence-freshness check used by `stepAsked`. -/
-def stepAskedFenceOk (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
-    (st : AlgState H R ℝ) (now : ℝ) : Bool :=
-  if h = cfg.sender then true
-  else match st.pongFence, st.capRef, st.sync with
-    | some (_, t3, t4), some (_, refRead, _), some info =>
-        AlgScalar.le t4 now
-          && AlgScalar.le (sSub now t4) p.fenceAge
-          && AlgScalar.le (sSub t3 refRead) (sAdd p.knobs.maxLat p.knobs.syncWin)
-          && AlgScalar.le (sSub t3 info.refTime) p.fenceAge
-          && AlgScalar.le (sSub info.refTime t3) p.fenceAge
-    | _, _, _ => false
-
-/-- Concrete target frame position computed by `stepAsked` at sample `k`. -/
-def stepAskedTarget (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
-    (st : AlgState H R ℝ) (r : Fin R) (orig1 : ℝ) (ref : ℕ) (refRead : ℝ) (k : ℕ) : ℝ :=
-  let sp := stepAskedSyncPair cfg h st orig1
-  let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
-  let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
-  let swF : ℝ := AlgScalar.ofNat st.switchFrame
-  let invRate := sDiv s1 cfg.rate
-  let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) invRate))
-  let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
-  if AlgScalar.lt tgtOld swF then tgtOld
-  else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
-
 open scoped Classical
 
 /-- Every playback block `b` of every speaker `r` has a unique asked step `n` in

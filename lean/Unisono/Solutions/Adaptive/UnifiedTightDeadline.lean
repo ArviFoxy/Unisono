@@ -6,6 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightAlgorithm
+public import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightMissed
 public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 
@@ -828,50 +829,6 @@ theorem foldPlayStep_mem_guard {u gain : ℝ} (guardOf : ℕ → ℝ → Bool) (
           rcases List.mem_cons.mp hp with rfl | htl
           · exact playSampleStep_guard_true (guardOf k) (targetOf k) init.1 k h2
           · exact hinit p htl
-
-/-- Synchronized `(syncBase, syncSlope)` affine map evaluated by `stepAsked` at host `h`. -/
-def stepAskedSyncPair (cfg : AlgConfig H R ℝ) (h : H) (st : AlgState H R ℝ) (orig1 : ℝ) :
-    ℝ × ℝ :=
-  if h = cfg.sender then (orig1, s1)
-  else match st.sync with
-    | none => (orig1, s1)
-    | some info =>
-        let s := clampSkewK info.slope
-        let inv1s := sDiv s1 (sAdd s1 s)
-        (sAdd info.refTime (sMul inv1s (sSub (sSub orig1 info.off) info.refTime)), inv1s)
-
-/-- Device-origin estimate computed by `stepAsked` on block `b` with outputs `outs` and report
-`rep`. -/
-def stepAskedOrig1 (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (st : AlgState H R ℝ)
-    (now : ℝ) (r : Fin R) (outs : List ℕ) (rep : ℝ) : ℝ :=
-  let b := assocGet st.outCount r 0
-  let first := outs.head?.getD 0
-  let outD := cfg.outBlockDur r
-  let safeRep0 := safeOutReport cfg p.knobs r now rep
-  let safeRep := sSub safeRep0
-    (sDiv (sSub (AlgScalar.ofNat first) (AlgScalar.ofNat (b * cfg.outBlock r))) cfg.rate)
-  (updateDevOrigin p.devWin outD b safeRep (assocGet st.outRing r [])).2
-
-/-- Concrete playout guard predicate enforced by `stepAsked` on every emitted sample `(k, x)`. -/
-def stepAskedGuard (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) (st : AlgState H R ℝ)
-    (r : Fin R) (orig1 : ℝ) (ref : ℕ) (refRead : ℝ) (k : ℕ) : ℝ → Bool := fun x =>
-  let sp := stepAskedSyncPair cfg h st orig1
-  let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
-  let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
-  let swF : ℝ := AlgScalar.ofNat st.switchFrame
-  let swCoolF : ℝ := AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)
-  let invRate := sDiv s1 cfg.rate
-  let maxLatGuard := sAdd p.knobs.maxLat p.knobs.lqrClampDur
-  let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) invRate))
-  candPlayableK p.lookahead st.held x &&
-  let capTimeX := sAdd refRead (sMul (sSub x (AlgScalar.ofNat ref)) invRate)
-  let latX := sSub syncedOut capTimeX
-  let lvlX := if AlgScalar.lt x swF then lvlOld else lvlNew
-  AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
-    && AlgScalar.le (AlgScalar.abs (sSub latX lvlX)) (sMul p.knobs.lqrGateFrac p.syncErrGate)
-    && AlgScalar.le (AlgScalar.abs (sSub (AlgScalar.ofNat ref) x))
-      (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
-    && AlgScalar.le swF (sAdd x swCoolF)
 
 private theorem stepAsked_foldl_eq_foldPlayStep (u gain : ℝ) (g₁ g₂ : ℕ → ℝ → Bool)
     (t₁ t₂ : ℕ → ℝ) (hg : ∀ j z, g₁ j z = g₂ j z) (ht : ∀ j, t₁ j = t₂ j)

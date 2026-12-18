@@ -293,6 +293,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
 public import Unisono.Solutions.Adaptive.UnifiedTightEpochCore
 public import Unisono.Solutions.Adaptive.UnifiedTightEpoch
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
+public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
 public import Unisono.Solutions.Adaptive.UnifiedTightDevL2
 public import Unisono.Solutions.Adaptive.UnifiedTightDevMoments

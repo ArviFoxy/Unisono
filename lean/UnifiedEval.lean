@@ -6,6 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import Unisono.Spec.Models.UnifiedWorldKernel
 import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
 
 import Unisono.Spec.TraceObjectives
 import Std.Data.HashMap
@@ -21,6 +22,7 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt)
 
 structure Rng where
   s : UInt64
@@ -636,6 +638,26 @@ def playableAt (held : Held) (host bs lookahead : Nat) (y : Float) : Bool := Id.
     if !held.contains (host,b) then return false
   return true
 
+structure FreshCounts (α : Type) where
+  fence : α
+  startup : α
+  delivery : α
+  cache : α
+  timing : α
+  catchup : α
+  deriving Inhabited
+
+def FreshCounts.bump (s : FreshCounts Nat) : FreshMute → FreshCounts Nat
+  | .fence => { s with fence := s.fence + 1 }
+  | .startup => { s with startup := s.startup + 1 }
+  | .delivery => { s with delivery := s.delivery + 1 }
+  | .cache => { s with cache := s.cache + 1 }
+  | .timing => { s with timing := s.timing + 1 }
+  | .catchup => { s with catchup := s.catchup + 1 }
+
+def FreshCounts.total (s : FreshCounts Nat) :=
+  s.fence + s.startup + s.delivery + s.cache + s.timing + s.catchup
+
 /-- Disjoint accounting of muted samples in the scored interval. Priority is
 deadline, failed transport authorization, missing sync and remaining policy.
 This classifies observed decisions, without attributing counterfactual causes. -/
@@ -646,11 +668,15 @@ structure Playback where
   stale : Nat := 0
   policy : Nat := 0
   duringRise : Nat := 0
+  causes : FreshCounts Nat := default
+  rescued : Nat := 0
+  consistent : Bool := true
   deriving Inhabited
 
 def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (held : Held) (plays : List (Nat × Float)) (w : Window) (fresh : Bool)
-    (rise : Float × Float) (p : Playback) : Playback := Id.run do
+    (rise : Float × Float) (init : Option (Nat × Float))
+    (reason : Option (Nat × Float) → Nat → Option FreshMute) (p : Playback) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
@@ -658,6 +684,10 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut stale := p.stale
   let mut policy := p.policy
   let mut duringRise := p.duringRise
+  let mut causes := p.causes
+  let mut rescued := p.rescued
+  let mut consistent := p.consistent
+  let mut last := init
   for _ in [:line.block] do
     let k := trace.size
     let out := line.time k
@@ -667,6 +697,15 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
       if k == idx then
         rem := rest
         y := pos
+        consistent := consistent && fresh && pos.isFinite && pos ≥ 0
+        -- Only a gap can offer a second candidate after the first
+        -- cached one failed its timing check.
+        if inside && t < out && fresh && last.any (fun prev => k != prev.1+1) then
+          if let some why := reason last k then
+            consistent := consistent && why == .catchup
+            rescued := rescued+1
+        -- The regulator updates lastPlayed before the device deadline check.
+        last := some (idx,pos)
     if t >= out then
       if inside then late := late+1
     else if y >= 0 then
@@ -677,10 +716,13 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     else if inside then
       if fresh then
         policy := policy+1
+        match reason last k with
+        | some why => causes := causes.bump why
+        | none => consistent := false
         if rise.1 ≤ out && out < rise.2 then duringRise := duringRise+1
       else stale := stale+1
     trace := trace.push (-1)
-  return ⟨trace,late,unavailable,stale,policy,duringRise⟩
+  return ⟨trace,late,unavailable,stale,policy,duringRise,causes,rescued,consistent⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -871,6 +913,8 @@ structure Trial where
   riskBlocked : Float
   policy : Float
   duringRise : Float
+  causes : FreshCounts Float
+  rescued : Float
   decisions : Array String
   audit : WindowAudit
 
@@ -958,8 +1002,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           let boundary := world.cap.line.starts[sw]!
           (boundary + assocGet rx.prevLevels r 0, boundary + assocGet rx.levels r 0)
         else (0,0)
+      let reason := freshMuteAt cfg params h rx now r (assocGet st.outOrigin r 0)
+        (playableAt held h.val cfg.capBlock params.lookahead)
       traces := traces.modify r.val (recordBlock world.outs[r].line t h.val cfg.capBlock
-        params.lookahead held act.plays w fresh rise)
+        params.lookahead held act.plays w fresh rise (assocGet rx.lastPlayed r none) reason)
       -- Of the samples muted without fresh sync, count those where the
       -- sender currently has a recent estimate but syncInfoFor rejects it
       -- on its uncertainty budget. This is a snapshot, not a causal attribution.
@@ -1022,6 +1068,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
     if score.muted != missedDeadline + p.unavailable + p.stale + p.policy then
       throw "Mute totals disagree with the scored playback"
+    -- stepAsked_proposed_playable rules out unauthorized proposals in
+    -- the real model. Refuse to report the input bounds on a divergent run.
+    unless p.consistent && p.unavailable == 0 && p.causes.total == p.policy do
+      throw s!"Playback input checks failed on speaker {r.val}, unauthorized={p.unavailable}"
     late := late + missedDeadline
     unavailable := unavailable + p.unavailable
     -- Evaluator only. Both directions already include their complementary
@@ -1041,10 +1091,15 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     scores := scores.push score
   let result := scoreTrace world.cap.line world.target scores w
   let rate (n : Nat) := n.toFloat / ((w.stop-w.warm)*R.toFloat)
+  let count (get : FreshCounts Nat → Nat) := rate (traces.foldl (fun n p => n + get p.causes) 0)
+  let causes : FreshCounts Float :=
+    ⟨count (·.fence), count (·.startup), count (·.delivery), count (·.cache),
+      count (·.timing), count (·.catchup)⟩
   let audit ← if windows then auditWindows cfg params w world.cap.line first snapshots else pure {}
   return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,
-    rate riskBlocked,rate policy,rate duringRise,decisions,audit⟩
+    rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
+    decisions,audit⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -1104,7 +1159,8 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let (s,l,t) := frameCosts #[some 2,none,some 5] 1 2 0.5
   check (close s 0.5 && close l (5/6) && close t (5/6)) "partial coverage normalization"
   let held : Held := (∅ : Held).insert (0,0)
-  let ys := recordBlock line 1 0 4 1 held [(0,0),(1,1),(2,2),(3,3)] w true (1,3) {}
+  let ys := recordBlock line 1 0 4 1 held [(0,0),(1,1),(2,2),(3,3)] w true (1,3)
+    none (fun _ _ => none) {}
   check (ys.late == 2 && ys.policy == 0) "deadline accounting"
   let ys := ys.samples
   check (ys[0]! < 0 && ys[1]! < 0 && ys[2]! == 2 && ys[3]! == 3) "partial late callback"
@@ -1124,9 +1180,33 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   -- A disjoint FEC group does not authorize the intervening block. The
   -- actual receiver must suppress even a proposed play in the missing block.
   let hole := held.insert (0,2)
-  let gated := recordBlock line (-1) 0 4 1 hole [(0,5)] w true (1,3) {}
+  let gated := recordBlock line (-1) 0 4 1 hole [(0,5)] w true (1,3)
+    none (fun last _ => some (if last == some (0,5) then .delivery else .startup)) {}
   check (gated.unavailable == 1 && gated.samples[0]! < 0 && gated.policy == 3 && gated.duringRise == 2)
     "transport rejects a hole in the receiver's history"
+  check (gated.causes.delivery == 3) "classification uses proposals even when authorization fails"
+  let why := candidateFailure (0.25 : Float) 1 8 (some (0,0)) 2
+  let no : Float → Bool := fun _ => false
+  let recoveredOnly : Float → Bool := fun x => x == 8
+  check (why no no no == some .delivery && why no recoveredOnly no == some .cache &&
+    why recoveredOnly recoveredOnly no == some .timing &&
+    why recoveredOnly recoveredOnly recoveredOnly == none) "check both resume candidates before charging delivery"
+  check (candidateFailure (0.25 : Float) 1 8 (some (1,0)) 2 no recoveredOnly no == some .delivery)
+    "continuous playback cannot jump to a buffered but unreachable target"
+  check (candidateFailure (0.25 : Float) 1 (-1) none 2 no no no == some .startup)
+    "a target before capture is not a missing network packet"
+  let allPositions : Float → Bool := fun _ => true
+  let rescue := playSampleStep (0.25 : Float) 1 recoveredOnly 8 (some (0,0)) 2
+  check (why allPositions allPositions recoveredOnly == some .catchup && rescue.2 == some 8)
+    "a failed timing check can be rescued by the second position"
+  check (candidateFailure (0.25 : Float) 1 2.5 (some (0,0)) 2 allPositions allPositions no ==
+    some .timing) "no second position when the target equals the speed ceiling"
+  let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true (0,0)
+    none (fun _ k => some (if k == 2 then .catchup else .timing)) {}
+  check (rescued.consistent && rescued.rescued == 1 && rescued.causes.timing == 2)
+    "a rescue is excluded from actual mutes and counted once in the upper bound"
+  let broken := recordBlock line (-1) 0 4 1 hole [] w true (0,0) none (fun _ _ => none) {}
+  check (!broken.consistent) "reject unaccounted fresh mutes"
   let cache := addHeldFrames 4 2 [] ([0,1,2,3] ++ [8,9,10,11])
   check (cache == [(0,4),(8,12)] && !frameHeld cache 5) "FEC preserves missing blocks"
   check (addHeldFrames 4 1 cache [4,5,6,7] == [(0,12)] &&
@@ -1325,6 +1405,15 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       t.result.resumeLatency)} warm carry /s {mean (·.result.carry)}")
   IO.println s!"  late /s {mean (·.late)} unauthorized /s {mean (·.unavailable)}"
   IO.println s!"  no sync /s {mean (·.stale)} other policy /s {mean (·.policy)}"
+  IO.println (s!"  fresh mutes /s by cause, fence or no reference {mean (·.causes.fence)} " ++
+    s!"startup {mean (·.causes.startup)} undelivered {mean (·.causes.delivery)} " ++
+    s!"cache {mean (·.causes.cache)} timing {mean (·.causes.timing)} " ++
+    s!"timing with later target {mean (·.causes.catchup)}")
+  let lower (t : Trial) := t.late + t.stale + t.causes.fence + t.causes.startup +
+    t.causes.delivery + t.causes.cache + t.causes.timing
+  IO.println (s!"  missed from input checks /s lower {mean lower} " ++
+    s!"upper {mean (fun t => lower t + t.causes.catchup + t.rescued + t.result.resumeLimit)} " ++
+    s!"timing flags rescued by fallback {mean (·.rescued)}")
   IO.println (s!"  forced mute /s {mean (·.forcedMute)} in-gate no sync /s {mean (·.inGateStale)} " ++
     s!"played static ms² {mean (fun t => 1e6*t.staticSq)}")
   -- Forced silence has no resumptions. Keep the deterministic prior term
