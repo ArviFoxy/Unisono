@@ -40,6 +40,40 @@ def packetLoss (outage storm mac drop : Bool) : Option Loss :=
   if outage then some .outage else if storm then some .storm
   else if mac then some .mac else if drop then some .drop else none
 
+/-- Loss environment at the instant of a send. The MAC threshold is
+the probability of exhausting all retries, already raised to power five. -/
+structure LossInputs (K : Type) where
+  outage : Bool
+  storm : Bool
+  mac : K
+  drop : K
+  deriving Inhabited
+
+def LossInputs.sample [WorldScalar K] (x : LossInputs K) (u v : K) : Option Loss :=
+  packetLoss x.outage x.storm (AlgScalar.lt u x.mac) (AlgScalar.lt v x.drop)
+
+/-- Average over just the two fresh uniforms. Keep the common environment
+fixed, including any correlation between the two thresholds. -/
+def LossInputs.risk [WorldScalar K] (x : LossInputs K) : K :=
+  if x.outage || x.storm then s1 else sAdd x.mac (sMul (sSub s1 x.mac) x.drop)
+
+/-- Natural ceiling without an extra slot at an integral boundary. -/
+def ceilSlots [WorldScalar K] (x : K) : Nat :=
+  let n := AlgScalar.floorNat x
+  if AlgScalar.lt (AlgScalar.ofNat n) x then n+1 else n
+
+/-- Sufficient lane capacity for all retained originals, including the
+paced parity traffic that can use the same window. -/
+def freshSlots [WorldScalar K] (cfg : AlgConfig H R K) (p : DerivedParams K) : Nat :=
+  let drift := sExp (sMul (sQ 2 1) maxClockLogRateK)
+  let span := cfg.capBuffer + ceilSlots (sMul (sMul drift physRateBoundK)
+    (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  span + min 2 p.fecParities * (span / p.fecK + 1) + 2
+
+def freshCapacity [WorldScalar K] (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
+  let n := freshSlots cfg p
+  decide (n ≤ p.freshMsgs ∧ n * cfg.capBlock ≤ p.freshFrames)
+
 inductive Original (K : Type) where
   | unsent
   | lost (why : Loss)

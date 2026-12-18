@@ -164,8 +164,8 @@ open PathSample
 
 /-- All four competing loss tests on the same packet draw. The channel
 time uses the source's link to the deployment sender, as in UnifiedWorld. -/
-def lossAtSend (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
-    (s : Time) (q : ℕ) : Option Loss :=
+def lossInputsAt (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
+    (s : Time) : LossInputs ℝ :=
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let lv := leaves θ ω i s
@@ -173,10 +173,13 @@ def lossAtSend (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
   let ct := channelTime θ ω dep i s
   let sb := backlog (mediumStorm θ ω i) lv
   let cb := backlog (channelStorm θ ω) ct
-  packetLoss (decide (0 < backlog (outage θ ω i j) rel))
-    (decide ((0 < sb ∨ 0 < cb) ∧ 0 < backlog (stormLoss θ ω i j) lv))
-    (decide (ω (.pktMacU i j q) < macFailProb θ i j rel ct sb cb ^ 5))
-    (decide (ω (.pktDropU i j q) < dropProbAt θ i j rel))
+  ⟨decide (0 < backlog (outage θ ω i j) rel),
+    decide ((0 < sb ∨ 0 < cb) ∧ 0 < backlog (stormLoss θ ω i j) lv),
+    macFailProb θ i j rel ct sb cb ^ 5, dropProbAt θ i j rel⟩
+
+def lossAtSend (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
+    (s : Time) (q : ℕ) : Option Loss :=
+  (lossInputsAt dep p i j s).sample (p.2 (.pktMacU i j q)) (p.2 (.pktDropU i j q))
 
 omit [DecidableEq H] in
 private theorem packetLoss_none (a b c d : Bool) :
@@ -186,7 +189,10 @@ private theorem packetLoss_none (a b c d : Bool) :
 theorem lossAtSend_none (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
     (s : Time) (q : ℕ) :
     lossAtSend dep p i j s q = none ↔ ¬lost (extractHyper p.1) (extractDyn p.2) dep i j s q := by
-  simp only [lossAtSend, packetLoss_none, decide_eq_true_eq, lost]
+  rw [lossAtSend, LossInputs.sample, packetLoss_none]
+  have he (a b : ℝ) : AlgScalar.lt a b = true ↔ a < b := decide_eq_true_iff
+  simp only [he, lossInputsAt, decide_eq_true_eq, lost]
+  rfl
 
 def channelPacket (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
     (s : Time) (q : ℕ) : Original ℝ :=
@@ -286,7 +292,23 @@ theorem originalIndex_of_budget (b : ℕ) (hb : tightFreshAudioBudgetOk dep la c
   obtain ⟨_,_,_,hs⟩ := unifiedTightSolution_handed_audio_noDrop dep la c kn p la hb hn.1 hkept hm
   exact index_some _ _ _ _ _ hs
 
-private theorem handover_facts (b : ℕ) :
+theorem handover_views (b : ℕ) :
+    let σ := unifiedTightSolution dep la c kn
+    let w := unifiedWorld dep p
+    let n := handoverStep dep la c hk p b
+    let obs : Observation H R (AlgMsg H R ℝ × CodedSend) :=
+      .handed ((w.source.brings b).map fun m => (m,w.target m)) (w.source.reported b)
+    (σ.states w la (n+1)).views dep.sender = (σ.states w la n).views dep.sender ++
+        [⟨(w.clock dep.sender).read (w.source.handed b),obs⟩] := by
+  intro σ w n obs
+  have he : earliest ((σ.states w la n).toState.key w) (σ.states w la n).toState.due =
+      some (.handed b) :=
+    (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la b)).2
+  rw [CodedSolution.states, CodedState.step, he]
+  change ((σ.states w la n).handle σ w la dep.sender (w.source.handed b) obs).views _ = _
+  rw [handle_views_eq, Function.update_self]
+
+theorem handover_facts (b : ℕ) :
     let σ := unifiedTightSolution dep la c kn
     let w := unifiedWorld dep p
     let n := handoverStep dep la c hk p b
@@ -302,15 +324,9 @@ private theorem handover_facts (b : ℕ) :
     (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la b)).2
   refine ⟨by rw [CodedSolution.eventTime,he]; rfl,?_,?_⟩
   · rw [CodedSolution.states, CodedState.step, he]
-  · let obs : Observation H R (AlgMsg H R ℝ × CodedSend) :=
-      .handed ((w.source.brings b).map fun m => (m,w.target m)) (w.source.reported b)
-    have hv : (σ.states w la (n+1)).views dep.sender = (σ.states w la n).views dep.sender ++
-        [⟨(w.clock dep.sender).read (w.source.handed b),obs⟩] := by
-      rw [CodedSolution.states, CodedState.step, he]
-      change ((σ.states w la n).handle σ w la dep.sender (w.source.handed b) obs).views _ = _
-      rw [handle_views_eq, Function.update_self]
+  · have hv := handover_views dep la c hk p b
     unfold sendsAt
-    rw [hv, List.length_append, List.length_singleton, ite_eq_right (by omega)]
+    rw [hv, List.length_append, List.length_singleton, ite_eq_right (Nat.succ_ne_self _)]
     unfold σ
     rw [unifiedTightSolution_append]
     rfl

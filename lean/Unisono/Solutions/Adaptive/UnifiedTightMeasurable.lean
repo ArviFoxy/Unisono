@@ -4042,6 +4042,16 @@ section UnifiedTightCompared
 
 variable {H : Type} {R : ℕ}
 
+/-- The host's raw send batch is measurable before transport authorization.
+This retains the symbol identifiers used to select a packet ordinal. -/
+theorem measurable_tightBatch [DecidableEq H] [Countable H] [MeasurableSpace H]
+    [DiscreteMeasurableSpace H] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H) :
+    Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
+      (runHostStep cfg tp h (v.map toAlgEvent)).2.sends :=
+  (comap_measurable algActionEmbed).fst.comp (measurable_snd.comp
+    ((measurable_runHostStep cfg tp h).comp
+      (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id)))
+
 /-- **Borel measurability of `unifiedTightSolution`** (`CodedMeasurableSolution`). -/
 theorem unifiedTightSolution_codedMeasurable [DecidableEq H] [Countable H] [MeasurableSpace H]
     [DiscreteMeasurableSpace H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)

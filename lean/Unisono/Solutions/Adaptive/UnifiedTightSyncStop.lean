@@ -59,7 +59,7 @@ def isLinkPktCoordGe (i j : H) (Q : ℕ) : DynCoord H R → Prop
 
 /-- Helper: agreeing off `isLinkPktCoordGe i j Q` preserves clocks, source, speakers, targets, and
 all network deliveries/reaches except possibly `(i, j, q)` with `q ≥ Q`. -/
-private theorem unifiedWorld_eq_off_pktGe (dep : Deployment H R) (θ : HyperSpace H R)
+theorem unifiedWorld_eq_off_pktGe (dep : Deployment H R) (θ : HyperSpace H R)
     (i j : H) (Q : ℕ) {ω₁ ω₂ : DynSpace H R}
     (heq : ∀ c : DynCoord H R, ¬ isLinkPktCoordGe i j Q c → ω₁ c = ω₂ c) :
     let w₁ := unifiedWorld dep (θ, ω₁)
