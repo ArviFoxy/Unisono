@@ -28,7 +28,7 @@ and all knobs `knobs : TightKnobs ℝ`:
    - `empProb_le_linear_split`: 3-line deterministic ratio inequality bounding empirical miss
      probability `B / N ≤ (1 / α) * (B / N_comp) + (1 / (1 - α)) * (U / N_comp)` for any `α ∈ (0, 1)`.
    - `chooseLevelsHyst_sync_le_of_max`: `pEmp`-free, `pPred`-free `L_max` cancellation proving
-     `c.sync * ∑ (e.lv r - L_bar)^2 ≤ ∑ (c.lat * (L_max - e.lv r) + c.trk * ((L_max - tgt)^2 - (e.lv r - tgt)^2)) + jumpThresh`
+     `c.sync * ∑ (e.lv r - L_bar)^2 ≤ ∑ (c.lat * (L_max - e.lv r) + c.trk * ((L_max - tgt)^2 - (e.lv r - tgt)^2)) + holdCeiling`
      identically for all `c.sync ≥ 0`.
 3. **Section 3 (`AlgPlayedAndMutePathwise`):**
    - `unifiedTightSolution_exists_asked_step` & `unifiedTightSolution_exists_handed_step` (from
@@ -1145,7 +1145,7 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 ≤ p.weights.sync)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
     (hmp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
-    (hjump_nn : 0 ≤ (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound)
+    (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
     (hpred_anti : ∀ r (j₁ j₂ : ℕ), j₁ ≤ j₂ → j₂ ≤ max 1 p.knobs.latGrid →
       speakerPredProbAt cfg p edges tgtLat r (winStats r) j₂
         ≤ speakerPredProbAt cfg p edges tgtLat r (winStats r) j₁) :
@@ -1155,7 +1155,7 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
         ≤ (R : ℝ) * (w.latency * kn.maxLat + w.tracking * (kn.maxLat ^ 2 + tgtLat ^ 2))
-          + (max 1 R : ℝ) * w.missed * cfg.rate * kn.speedBound := by
+          + holdCeiling cfg p prevLevels := by
   intro kn w Lch
   let gN := max 1 kn.latGrid
   set blkRate := cfg.rate / (cfg.capBlock : ℝ)
@@ -1185,9 +1185,10 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
   have hscore : evalBayesErmScore cfg p probTab tgtLat Lraw
       ≤ ∑ r : Fin R, (w.sync * (Lmax - Lmax) ^ 2 + w.latency * Lmax + w.tracking * (Lmax - tgtLat) ^ 2
             + missPen * (probTab r).getD jMax 1)
-        + (max 1 R : ℝ) * w.missed * cfg.rate * kn.speedBound := by
-    refine (chooseLevelsHystRaw_score_le cfg p edges tgtLat winStats prevLevels hjump_nn).trans ?_
-    gcongr
+        + holdCeiling cfg p prevLevels := by
+    refine (chooseLevelsHystRaw_score_le cfg p edges tgtLat winStats prevLevels).trans
+      (add_le_add ?_ (decisionHoldCharge_le_ceiling cfg p edges tgtLat winStats prevLevels
+        hmax.le hws hprice))
     exact chooseBayesErm_le_any_grid cfg p edges tgtLat winStats hjMax_le (fun _ => hjMax_le) hmax hws
   rw [heq_raw] at hscore
   have hper : ∀ r : Fin R,
@@ -1225,7 +1226,7 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
     Fintype.card_fin, nsmul_eq_mul] at hsum
   have hraw_bd : ∑ r : Fin R, w.sync * (Lraw r - gridPoint gN kn.maxLat mRaw) ^ 2
       ≤ (R : ℝ) * (w.latency * kn.maxLat + w.tracking * (kn.maxLat ^ 2 + tgtLat ^ 2))
-        + (max 1 R : ℝ) * w.missed * cfg.rate * kn.speedBound := by linarith
+        + holdCeiling cfg p prevLevels := by linarith
   dsimp only [Lch]; unfold chooseLevelsHyst; dsimp only
   split_ifs
   · exact ⟨_, hraw_bd⟩
@@ -2053,10 +2054,9 @@ private theorem gridPoint_min_gridBucket_ge {latGrid : ℕ} {maxLat d : ℝ} (hm
         rwa [mul_div_cancel₀ d hmax.ne'] at this
       · rw [Nat.min_eq_left hgr, Nat.min_self, hgp_top]; exact hd
 
-/-- **Hysteresis dichotomy (`chooseLevelsHystRaw_smooth_or_jump`):** whenever `prevLevels ≠ []` and
-`0 < maxLat`, `chooseLevelsHystRaw` EITHER moves every speaker by at most `smoothGate = (1/2) * lqrGateFrac * syncErrGate`
-(zero LQR guard trips!), OR triggers a genuine large-jump round where
-`jumpThresh < evalBayesErmScore Lold - evalBayesErmScore Lnew`. -/
+/-- Relative to the previous grid deadlines, a raw decision either stays
+within the smooth gate or accepts the optimizer with a strict forecast
+gain above the cost of buffering its increases. -/
 theorem chooseLevelsHystRaw_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
@@ -2073,10 +2073,9 @@ theorem chooseLevelsHystRaw_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : Derive
     let probTab : Fin R → List ℝ := fun r =>
       speakerCombMissProb cfg p edges tgtLat r (winStats r)
     let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
-    let jumpThresh := sMul (AlgScalar.ofNat (max 1 R))
-      (sMul p.weights.missed (sMul cfg.rate kn.speedBound))
+    let jumpThresh := jumpThreshold cfg p prevLevels Lnew
     (∀ r : Fin R, |Lch r - Lold r| ≤ smoothGate)
-      ∨ jumpThresh < evalBayesErmScore cfg p probTab tgtLat Lold
+      ∨ Lch = Lnew ∧ jumpThresh < evalBayesErmScore cfg p probTab tgtLat Lold
           - evalBayesErmScore cfg p probTab tgtLat Lnew := by
   intro kn gN Lnew Lold Lch probTab smoothGate jumpThresh
   have hne_emp : prevLevels.isEmpty = false := by cases prevLevels with | nil => exact absurd rfl hprev | cons _ _ => rfl
@@ -2129,7 +2128,11 @@ theorem chooseLevelsHystRaw_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : Derive
     set scoreOld := evalBayesErmScore cfg p probTab tgtLat Lold
     set scoreNew := evalBayesErmScore cfg p probTab tgtLat Lnew
     by_cases hjmp : AlgScalar.lt jumpThresh (sSub scoreOld scoreNew) = true
-    · right; exact of_decide_eq_true hjmp
+    · right
+      refine ⟨?_, of_decide_eq_true hjmp⟩
+      rw [hLch_eq]
+      dsimp only
+      rw [ite_eq_right hsm, ite_eq_left hjmp]
     · left
       have hjmpf : AlgScalar.lt jumpThresh (sSub scoreOld scoreNew) = false := Bool.eq_false_iff.mpr hjmp
       rw [hLch_eq]; dsimp only

@@ -2023,9 +2023,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
     · simp only [hsy, ↓reduceIte]
     · simp only [hsy]; rfl
   let gN := max 1 p.knobs.latGrid
-  let LoldOf : β → Fin R → ℝ := fun x r =>
-    gridPoint gN p.knobs.maxLat
-      (gridFloorIdx gN p.knobs.maxLat (sMax s0 (sMin (assocGet (prevLevels x) r s0) p.knobs.maxLat)))
+  let LoldOf : β → Fin R → ℝ := fun x => previousGrid p (prevLevels x)
   have hLold : ∀ r : Fin R, Measurable fun x => LoldOf x r := fun r =>
     (Measurable.of_discrete (f := gridPoint gN p.knobs.maxLat)).comp
       (measurable_gridFloorIdx gN p.knobs.maxLat
@@ -2067,6 +2065,14 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
       (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hpl)
     convert h1 using 1
     funext x; cases prevLevels x <;> rfl
+  have hjump : Measurable fun x =>
+      jumpThreshold cfg p (prevLevels x) (chooseBayesErm cfg p (edges x) (tgt x) (winS x)) := by
+    unfold jumpThreshold bufferCost
+    refine measurable_const.max (measurable_const.mul (Measurable.div_const ?_ _))
+    refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
+    exact measurable_snd.add (measurable_const.max
+      (((hLnew r).sub (measurable_assocGet hpl (measurable_const (a := r))
+        measurable_const)).comp measurable_fst))
   have hfnRaw : ∀ r : Fin R, Measurable fun x =>
       chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r := fun r => by
     have heq : (fun x => chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r)
@@ -2079,8 +2085,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
               smoothGate then
             chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
           else if AlgScalar.lt
-              (sMul (AlgScalar.ofNat (max 1 R))
-                (sMul p.weights.missed (sMul cfg.rate p.knobs.speedBound)))
+              (jumpThreshold cfg p (prevLevels x) (chooseBayesErm cfg p (edges x) (tgt x) (winS x)))
               (sSub (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
                   (tgt x) (LoldOf x))
                 (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
@@ -2098,7 +2103,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
     rw [heq]
     exact measurable_cond' hemp (hLnew r)
       (measurable_cond' (measurable_sLe hmaxD measurable_const) (hLnew r)
-        (measurable_cond' (measurable_sLt measurable_const (hscOld.sub hscNew)) (hLnew r)
+        (measurable_cond' (measurable_sLt hjump (hscOld.sub hscNew)) (hLnew r)
           (measurable_cond' (measurable_sLe hscStep hscOld) (hLstep r) (hLold r))))
   have hdownFloor : Measurable fun x => drainFloor p (prevLevels x) := by
     unfold drainFloor

@@ -141,7 +141,7 @@ private theorem score_table_sub (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
 
 /-- The forecast minimizer is no worse than an arbitrary alternative, including
 the minimizer of a subsequently revealed delivery table. -/
-private theorem forecast_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem forecast_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (lv : Fin R → ℝ) {i : Fin R → ℕ}
     (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧

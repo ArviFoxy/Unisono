@@ -18,7 +18,7 @@ Provides the self-contained, 100% symbolic parametric building blocks shared by 
      reference `m : Time` (`r_s m = r_s (capture n) + meanL`), eliminating `(exp κ - 1) * e.lv r`
      identically in `syncCost_le_avg_sq_sub`,
    - `chooseLevelsHyst_sync_quad_le`: exact quadratic-completion level-spread bound
-     `(b / √w.sync + √H_hyst)²` (zero dependence on `pEmp`, `pPred`, `e.tgtLat`, or `downFloorSlack`),
+     `(b / √w.sync + √H_hyst)²` with a separate forecast-independent ceiling,
    - Sharper Minkowski `L²` clock-rate bounds (`fpHostLogRateSqSharp`,
      `unified_hostPairClockRate_sq_sharp_le`, `unified_devClockRateEnv_sq_sharp_le`),
    - `card_covered_in_block_le`: exact deterministic combinatorial bound
@@ -287,14 +287,11 @@ theorem sum_max_sub_sq_le_card_mul_pred_var (hR : 0 < R) (L : Fin R → ℝ) (m 
       _ ≤ (R : ℝ) * ((R - 1 : ℕ) : ℝ) * ∑ r : Fin R, (L r - m) ^ 2 :=
             mul_le_mul_of_nonneg_left hvar_min (by positivity)
 
-/-- **Quadratic-completion `pEmp`/`pPred`/`tgtLat`-free sync-spread bound
-(`chooseLevelsHyst_sync_quad_le`):**
-for EVERY `w.sync > 0`, comparing `Lraw` against `(Lmax, ..., Lmax)` WITHOUT discarding
-`- (w.latency * Lraw r + w.tracking * (Lraw r - tgtLat)²)` gives
+/-- For positive sync weight, compare the selected levels with their
+common maximum and keep the signed latency and tracking differences. This gives
 `∑ r, w.sync * (Lch r - mStar)² ≤ ((b / √w.sync) + √H_hyst)²`, where
 `b = (w.latency + 2 * w.tracking * maxLat) * √(R * (R - 1))` and
-`H_hyst = (max 1 R) * w.missed * rate * u`!
-Zero dependence on `e.tgtLat`, `pEmp`, `pPred`, or `downFloorSlack`! -/
+`H_hyst` is the decision-specific hold charge. -/
 theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
@@ -302,7 +299,6 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
     (hmp : 0 ≤ p.weights.missed * cfg.rate
       + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
-    (hjump_nn : 0 ≤ (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound)
     (hpred_anti : ∀ r (j₁ j₂ : ℕ), j₁ ≤ j₂ → j₂ ≤ max 1 p.knobs.latGrid →
       speakerPredProbAt cfg p edges tgtLat r (winStats r) j₂
         ≤ speakerPredProbAt cfg p edges tgtLat r (winStats r) j₁) :
@@ -310,7 +306,7 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
     let w := p.weights
     let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
     let b := (w.latency + 2 * w.tracking * kn.maxLat) * Real.sqrt ((R : ℝ) * ((R - 1 : ℕ) : ℝ))
-    let H_hyst := (max 1 R : ℝ) * w.missed * cfg.rate * kn.speedBound
+    let H_hyst := decisionHoldCharge cfg p edges tgtLat winStats prevLevels
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
         ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 := by
@@ -360,8 +356,8 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
       ≤ ∑ r : Fin R, (w.sync * (Lmax - Lmax) ^ 2 + w.latency * Lmax + w.tracking * (Lmax - tgtLat) ^ 2
             + missPen * (probTab r).getD jMax 1)
         + H_hyst := by
-    refine (chooseLevelsHystRaw_score_le cfg p edges tgtLat winStats prevLevels hjump_nn).trans ?_
-    gcongr
+    refine (chooseLevelsHystRaw_score_le cfg p edges tgtLat winStats prevLevels).trans
+      (add_le_add ?_ le_rfl)
     exact chooseBayesErm_le_any_grid cfg p edges tgtLat winStats hjMax_le (fun _ => hjMax_le) hmax hws.le
   rw [heq_raw] at hscore
   have hper : ∀ r : Fin R,
@@ -436,7 +432,8 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
     have hVS : w.sync * S ^ 2 = ∑ r : Fin R, w.sync * (Lraw r - gridPoint gN kn.maxLat mRaw) ^ 2 := by
       rw [Real.sq_sqrt hV_nn, Finset.mul_sum]
     rw [← hVS]
-    exact quad_le_of_sq_le_linear_add hws (by dsimp only [b]; positivity) hjump_nn
+    exact quad_le_of_sq_le_linear_add hws (by dsimp only [b]; positivity)
+      (decisionHoldCharge_nonneg cfg p edges tgtLat winStats prevLevels)
       (Real.sqrt_nonneg _) hquad_in
   dsimp only [Lch]; unfold chooseLevelsHyst; dsimp only
   split_ifs
@@ -450,6 +447,35 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
     change (max (Lraw r) downFloor - max (gridPoint gN kn.maxLat mRaw) downFloor) ^ 2 ≤ _
     rw [← sq_abs (max (Lraw r) downFloor - _), ← sq_abs (Lraw r - _)]
     exact pow_le_pow_left₀ (abs_nonneg _) habs 2
+
+/-- Coarse version independent of the forecast and target. The command
+history still enters through the possible rise up to the delay horizon. -/
+theorem chooseLevelsHyst_sync_quad_le_ceiling (cfg : AlgConfig H R ℝ)
+    (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
+    (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
+    (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 < p.weights.sync)
+    (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
+    (hmp : 0 ≤ p.weights.missed * cfg.rate
+      + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
+    (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
+    (hpred_anti : ∀ r (j₁ j₂ : ℕ), j₁ ≤ j₂ → j₂ ≤ max 1 p.knobs.latGrid →
+      speakerPredProbAt cfg p edges tgtLat r (winStats r) j₂
+        ≤ speakerPredProbAt cfg p edges tgtLat r (winStats r) j₁) :
+    let kn := p.knobs
+    let w := p.weights
+    let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
+    let b := (w.latency + 2 * w.tracking * kn.maxLat) * Real.sqrt ((R : ℝ) * ((R - 1 : ℕ) : ℝ))
+    let H_hyst := holdCeiling cfg p prevLevels
+    ∃ anchor : ℝ,
+      ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
+        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 := by
+  intro kn w Lch b H_hyst
+  obtain ⟨a, ha⟩ := chooseLevelsHyst_sync_quad_le cfg p edges tgtLat winStats prevLevels
+    hR hmax htgt_nn hws hwl hwt hmp hpred_anti
+  refine ⟨a, ha.trans (pow_le_pow_left₀ ?_ (add_le_add le_rfl (Real.sqrt_le_sqrt ?_)) 2)⟩
+  · positivity
+  · exact decisionHoldCharge_le_ceiling cfg p edges tgtLat winStats prevLevels
+      hmax.le hws.le hprice
 
 omit [DecidableEq H] in
 /-- Sharper Minkowski second-moment cap for `hostClockRateEnv` (`(1/40000)² * exp(8/25)` =

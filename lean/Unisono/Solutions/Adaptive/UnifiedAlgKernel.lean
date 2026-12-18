@@ -897,6 +897,35 @@ def evalBayesErmScore [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams
     (List.range (gN + 1)).foldl (fun best m =>
       sMin best (evalAt (gridPoint gN kn.maxLat m))) (evalAt (gridPoint gN kn.maxLat 0))
 
+/-- Conservative grid deadline for the previous continuous command. -/
+def previousGrid (p : DerivedParams K) (prev : List (Fin R × K)) (r : Fin R) : K :=
+  let gN := max 1 p.knobs.latGrid
+  let top := p.knobs.maxLat
+  gridPoint gN top (gridFloorIdx gN top (sMax s0 (sMin (assocGet prev r s0) top)))
+
+/-- Price an upward step in the same units as the predicted score improvement.
+Each second of added playout delay can require a second of buffering. Charge
+the nominal frame cost over one decision round, starting from the actual
+previous command including any fractional descent. -/
+def bufferCost (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
+  let rise := (List.finRange R).foldl (fun acc r =>
+    sAdd acc (sMax s0 (sSub (next r) (assocGet prev r s0)))) s0
+  sMul (sMul p.weights.missed cfg.rate) (sDiv rise p.knobs.ermRoundDur)
+
+/-- Retain the speed threshold for small moves. Neither component is a
+bound on receiver clock error or on the duration of actual timing mutes. -/
+def jumpThreshold (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
+  let speed := sMul (AlgScalar.ofNat (max 1 R))
+    (sMul p.weights.missed (sMul cfg.rate p.knobs.speedBound))
+  sMax speed (bufferCost cfg p prev next)
+
+/-- Charge at most the positive improvement forgone by holding the old
+grid levels. Above the threshold the controller always accepts the optimum. -/
+def holdCharge (threshold improvement : K) : K :=
+  if AlgScalar.lt threshold improvement then s0 else sMax s0 improvement
+
 /-- Unfloored hysteresis step used internally by `chooseLevelsHyst`. -/
 def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
@@ -905,11 +934,8 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
   if prevLevels.isEmpty then Lnew
   else
     let kn := p.knobs
-    let w := p.weights
     let gN := max 1 kn.latGrid
-    let Lold : Fin R → K := fun r =>
-      gridPoint gN kn.maxLat
-        (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
+    let Lold := previousGrid p prevLevels
     let maxDelta := (List.finRange R).foldl (fun acc r =>
       sMax acc (AlgScalar.abs (sSub (Lnew r) (Lold r)))) s0
     let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
@@ -919,8 +945,7 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
         speakerCombMissProb cfg p edges tgtLat r (winStats r)
       let scoreOld := evalBayesErmScore cfg p probTab tgtLat Lold
       let scoreNew := evalBayesErmScore cfg p probTab tgtLat Lnew
-      let jumpThresh := sMul (AlgScalar.ofNat (max 1 R))
-        (sMul w.missed (sMul cfg.rate kn.speedBound))
+      let jumpThresh := jumpThreshold cfg p prevLevels Lnew
       if AlgScalar.lt jumpThresh (sSub scoreOld scoreNew) then Lnew
       else
         let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)
@@ -1040,11 +1065,8 @@ def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
   if prevLevels.isEmpty then LnewList
   else
     let kn := p.knobs
-    let w := p.weights
     let gN := max 1 kn.latGrid
-    let LoldList : List K := (List.finRange R).map fun r =>
-      gridPoint gN kn.maxLat
-        (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
+    let LoldList := (List.finRange R).map (previousGrid p prevLevels)
     let maxDelta := (List.finRange R).foldl (fun acc r =>
       sMax acc (AlgScalar.abs (sSub (LnewList.getD r.val s0) (LoldList.getD r.val s0)))) s0
     let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
@@ -1052,8 +1074,7 @@ def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
     else
       let scoreOld := evalBayesErmScoreList cfg p probList tgtLat LoldList
       let scoreNew := evalBayesErmScoreList cfg p probList tgtLat LnewList
-      let jumpThresh := sMul (AlgScalar.ofNat (max 1 R))
-        (sMul w.missed (sMul cfg.rate kn.speedBound))
+      let jumpThresh := jumpThreshold cfg p prevLevels (fun r => LnewList.getD r.val s0)
       if AlgScalar.lt jumpThresh (sSub scoreOld scoreNew) then LnewList
       else
         let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) kn.speedBound) kn.ermRoundDur)

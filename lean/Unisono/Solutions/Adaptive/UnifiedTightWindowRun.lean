@@ -5,7 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowScore
-public import Unisono.Solutions.Adaptive.UnifiedTightEpochCore
+public import Unisono.Solutions.Adaptive.UnifiedTightMutes
 
 /-!
 # Delivery comparisons at actual sender transitions
@@ -309,12 +309,109 @@ def feedbackStart (n : ℕ) : ℕ :=
     else acc) [0]
   starts.head?.getD 0
 
-/-- Price a commitment from the speed bound and the actual additional
+/-- The smaller of the available forecast gain and the switch threshold.
+The first command has no predecessor and consumes no switch budget. -/
+def switchAllowance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
+  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let best := chooseBayesErm cfg p edges tgt win
+  switchBudget prev.isEmpty (jumpThreshold cfg p prev best) (score (previousGrid p prev) - score best)
+
+omit [DecidableEq H] in
+private theorem largeStepPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (raw : Fin R → ℝ) :
+    let gate := sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
+    largeStepPrice cfg p prev raw =
+      if prev.isEmpty ∨ ∀ r, |raw r - previousGrid p prev r| ≤ gate then 0
+      else bufferCost cfg p prev raw := by
+  intro gate
+  have h : isLargeStep p prev raw = true ↔
+      ¬ (prev.isEmpty ∨ ∀ r, |raw r - previousGrid p prev r| ≤ gate) := by
+    simp only [isLargeStep, Bool.and_eq_true, Bool.not_eq_true', List.any_eq_true,
+      List.mem_finRange, true_and, not_or, not_forall, not_le, Bool.not_eq_true]
+    refine and_congr Iff.rfl (exists_congr fun r => ?_)
+    exact decide_eq_true_iff
+  unfold largeStepPrice
+  split
+  next ht => rw [ite_eq_right (h.mp ht)]
+  next ht =>
+    rw [ite_eq_left (not_not.mp (mt h.mpr ht))]
+    rfl
+
+private theorem previousGrid_mem (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) :
+    ∃ i : Fin R → ℕ, ∀ r,
+      previousGrid p prev r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
+        i r ≤ max 1 p.knobs.latGrid := by
+  let g := max 1 p.knobs.latGrid
+  refine ⟨fun r => gridFloorIdx g p.knobs.maxLat (max 0 (min (assocGet prev r 0) p.knobs.maxLat)),
+    fun r => ⟨rfl, ?_⟩⟩
+  unfold gridFloorIdx
+  dsimp only
+  rw [show max 1 g = g from max_eq_right (le_max_left 1 _)]
+  split <;> omega
+
+/-- A large step pays the buffering price and leaves no hold charge.
+In a smooth round the hold charge alone is bounded by the available gain. -/
+theorem hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
+    (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    decisionHoldCharge cfg p edges tgt win prev + largeStepPrice cfg p prev raw ≤
+      switchAllowance cfg p edges tgt win prev := by
+  intro cfg p raw
+  let best := chooseBayesErm cfg p edges tgt win
+  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let gain := score (previousGrid p prev) - score best
+  have hg : 0 ≤ gain := by
+    obtain ⟨_, hi⟩ := previousGrid_mem p prev
+    exact sub_nonneg.mpr (forecast_min_le cfg p edges tgt win _ hi hk.maxLat_pos c.sync.coe_nonneg)
+  have ht : 0 ≤ jumpThreshold cfg p prev best := by
+    rw [jumpThreshold_eq]
+    exact le_max_of_le_left (mul_nonneg (mul_nonneg (mul_nonneg (le_max_of_le_left zero_le_one)
+      c.missed.coe_nonneg) dep.rate_pos.le) hk.speedBound_nonneg)
+  rw [largeStepPrice_eq]
+  unfold decisionHoldCharge switchAllowance switchBudget
+  dsimp only
+  by_cases hn : prev.isEmpty = true
+  · simp only [hn, true_or, ↓reduceIte, add_zero]
+    exact le_rfl
+  rw [ite_eq_right hn, ite_eq_right hn]
+  split
+  · rw [add_zero]
+    change holdCharge (jumpThreshold cfg p prev best) gain ≤ min gain (jumpThreshold cfg p prev best)
+    unfold holdCharge
+    split
+    · exact le_min hg ht
+    next h =>
+      exact (max_le hg le_rfl).trans (le_min le_rfl
+        (le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))))
+  next h =>
+    have hgate : 0 ≤ (1 / 2 : ℝ) * (p.knobs.lqrGateFrac * p.syncErrGate) :=
+      mul_nonneg (by norm_num) (mul_nonneg hk.lqrGateFrac_pos.le
+        (tightParams_syncErrGate_nonneg dep la c hk))
+    have hprev : prev ≠ [] := List.isEmpty_eq_false_iff.mp (Bool.eq_false_iff.mpr hn)
+    rcases chooseLevelsHystRaw_smooth_or_jump cfg p edges tgt win prev hprev hk.maxLat_pos
+        hgate hk.speedBound_nonneg hk.ermRoundDur_pos.le with hs | ⟨he, hj⟩
+    · exact (h (Or.inr hs)).elim
+    have hj' : jumpThreshold cfg p prev best < gain := hj
+    have hz : holdCharge (jumpThreshold cfg p prev best) gain = 0 := by
+      unfold holdCharge
+      rw [ite_eq_left (show AlgScalar.lt (jumpThreshold cfg p prev best) gain = true from
+        decide_eq_true hj')]
+      rfl
+    rw [show raw = best from he]
+    refine le_trans (add_le_add (le_of_eq hz) ?_) ((zero_add _).le.trans (le_min hj'.le le_rfl))
+    exact le_max_right _ _
+
+/-- Price a commitment from the forgone forecast improvement and the additional
 delay imposed on each speaker. No future deliveries enter this term. -/
 def senderHysteresisCap (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
-  (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound +
+  decisionHoldCharge cfg p t.edges t.lastTarget (decisionStats p s t) s.levels +
     ∑ r, floorPrice p t.lastTarget (raw r) (assocGet t.levels r 0)
 
 theorem storedTerms_hysteresis_le (hk : TightKnobsValid kn) (n : ℕ)
@@ -326,13 +423,10 @@ theorem storedTerms_hysteresis_le (hk : TightKnobsValid kn) (n : ℕ)
     committed s t = true →
       (storedTerms cfg p s t past future alt).hysteresis + commandAdjustment p t ≤ senderHysteresisCap cfg p s t := by
   intro cfg p s t hc
-  have hs : 0 ≤ (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound :=
-    mul_nonneg (mul_nonneg (mul_nonneg (le_max_of_le_left zero_le_one)
-      c.missed.coe_nonneg) dep.rate_pos.le) hk.speedBound_nonneg
   have hp : 0 ≤ gridPenalty cfg p :=
     add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
       (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
-  have hr := chooseLevelsHystRaw_score_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels hs
+  have hr := chooseLevelsHystRaw_score_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
   have hf := (chooseLevelsGrid_floor_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
     hk.maxLat_pos c.sync.coe_nonneg c.latency.coe_nonneg c.tracking.coe_nonneg hp).1
   have heq : storedGrid p t =
@@ -357,6 +451,9 @@ structure DeliveryComparison where
   terms : WindowTerms ℝ
   adjustment : ℝ
   hysteresisCap : ℝ
+  hold : ℝ
+  buffer : ℝ
+  switchCap : ℝ
   priorCap : ℝ
   reportingCost : ℝ
   driftCost : ℝ
@@ -381,13 +478,19 @@ def deliveryComparison (lo hi N n : ℕ) (j : Fin R → ℕ) : DeliveryCompariso
     let alt := fun r => gridPoint (max 1 kn.latGrid) kn.maxLat (min (j r) (max 1 kn.latGrid))
     ⟨storedTerms cfg p (s n) (s (n+1)) past future alt,
       commandAdjustment p (s (n+1)), senderHysteresisCap cfg p (s n) (s (n+1)),
+      decisionHoldCharge cfg p (s (n+1)).edges (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1)))
+        (s n).levels,
+      largeStepPrice cfg p (s n).levels (chooseLevelsHystRaw cfg p (s (n+1)).edges
+        (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1))) (s n).levels),
+      switchAllowance cfg p (s (n+1)).edges (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1)))
+        (s n).levels,
       decisionCharge cfg p (s (n+1)).edges (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1)))
         (storedGrid p (s (n+1))) alt,
       movementCost cfg p (decisionStats p (s n) (s (n+1))) past
         (storedGrid p (s (n+1))) alt,
       movementCost cfg p past future (storedGrid p (s (n+1))) alt,
       ((stop-start : ℕ) : ℝ) / (((hi-lo)*R : ℕ) : ℝ)⟩
-  else ⟨⟨0,0,0,0,0,0,0⟩,0,0,0,0,0,0⟩
+  else ⟨⟨0,0,0,0,0,0,0⟩,0,0,0,0,0,0,0,0,0⟩
 
 def DeliveryComparison.gap (d : DeliveryComparison) : ℝ :=
   d.weight * (d.terms.applied - d.terms.alternative + d.adjustment)
@@ -443,7 +546,7 @@ theorem deliveryComparison_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : F
   · simp only [DeliveryComparison.gap, DeliveryComparison.bound, zero_mul, le_refl]
 
 /-- Replace the realized difference of two forecast scores by the
-speed allowance and signed per-speaker floor prices. -/
+hold charge and signed per-speaker floor prices. -/
 def DeliveryComparison.pricedBound (d : DeliveryComparison) : ℝ :=
   d.weight * (d.hysteresisCap + d.priorCap + d.reportingCost + d.driftCost - d.terms.rejected)
 
@@ -459,6 +562,29 @@ theorem deliveryComparison_bound_le_priced (hk : TightKnobsValid kn) (lo hi N n 
     refine mul_le_mul_of_nonneg_left ?_ (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
     exact add_command_price _ _ _ _ (storedTerms_hysteresis_le dep la c kn w hk n _ _ _ hc)
   · simp only [DeliveryComparison.bound, DeliveryComparison.pricedBound, zero_mul, le_refl]
+
+/-- The nominal cost of large upward buffering and the cost of holding
+share a single allowance. The same signed floor correction, prior, report
+and drift terms apply on both sides of the decision. -/
+def DeliveryComparison.withBuffer (d : DeliveryComparison) : ℝ :=
+  d.gap + d.weight * d.buffer
+
+def DeliveryComparison.switchBound (d : DeliveryComparison) : ℝ :=
+  d.pricedBound + d.weight * (d.switchCap - d.hold)
+
+theorem deliveryComparison_withBuffer_le (hk : TightKnobsValid kn) (lo hi N n : ℕ)
+    (j : Fin R → ℕ) :
+    let d := deliveryComparison dep la c kn w lo hi N n j
+    d.withBuffer ≤ d.switchBound := by
+  have h := (deliveryComparison_le dep la c kn w hk lo hi N n j).trans
+    (deliveryComparison_bound_le_priced dep la c kn w hk lo hi N n j)
+  refine add_le_add h ?_
+  dsimp only [deliveryComparison]
+  split
+  · refine mul_le_mul_of_nonneg_left (le_sub_iff_add_le'.mpr ?_)
+      (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
+    exact hold_add_largeStep_le dep la c hk _ _ _ _
+  · rw [zero_mul, zero_mul]
 
 end Run
 
@@ -492,5 +618,19 @@ theorem unified_deliveryComparison_priced_le (dep : Deployment H R) (la : ℕ+) 
   refine (unified_deliveryComparison_lintegral_le dep la c hk lo hi N j).trans ?_
   exact lintegral_mono fun ω => ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun n _ =>
     deliveryComparison_bound_le_priced dep la c kn (unifiedWorld dep ω) hk (lo ω) (hi ω) (N ω) n (j ω n))
+
+/-- Unconditional comparison with the nominal buffering cost included.
+The charge covers the large raw command changes only. Turning these
+prices into bounds on receiver timing mutes requires additional work. -/
+theorem unified_deliveryComparison_withBuffer_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
+    (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    let row := fun (ω : UnifiedSpace H R) (n : ℕ) =>
+      deliveryComparison dep la c kn (unifiedWorld dep ω) (lo ω) (hi ω) (N ω) n (j ω n)
+    (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (row ω n).withBuffer) ∂unifiedMeasure) ≤
+       ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (row ω n).switchBound) ∂unifiedMeasure := by
+  intro row
+  exact lintegral_mono fun ω => ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun n _ =>
+    deliveryComparison_withBuffer_le dep la c kn (unifiedWorld dep ω) hk (lo ω) (hi ω) (N ω) n (j ω n))
 
 end Unisono.Solutions.Tight

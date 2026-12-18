@@ -1028,7 +1028,8 @@ def auditDemand (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r :
     throw s!"Demand charges disagree with receipt audit for speaker {r.val}"
   return {a with credit := a.credit + credit, upper := a.upper + (charge + spill - credit)}
 
-structure Decision where
+structure Decision (R : Nat) where
+  previous : List (Fin R × Float)
   pastStart : Nat
   start : Nat
   target : Float
@@ -1041,7 +1042,7 @@ structure Decision where
   totals : List Nat
 
 def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastStart : Nat)
-    (old st : AlgState (Fin H) R Float) : Decision :=
+    (old st : AlgState (Fin H) R Float) : Decision R :=
   let stats := (List.finRange R).map (decisionStats p old st)
   let rows := (List.finRange R).map fun r =>
     speakerCombMissProb cfg p st.edges st.lastTarget r
@@ -1049,7 +1050,7 @@ def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastSt
   let cap := ((List.finRange R).map fun r => decisionPriorCharge cfg p st.edges r
     (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))).sum
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget (decisionStats p old st) old.levels
-  ⟨pastStart, old.capCount, st.lastTarget, rows, stats.map (rawTable p.knobs.latGrid),
+  ⟨old.levels, pastStart, old.capCount, st.lastTarget, rows, stats.map (rawTable p.knobs.latGrid),
     (List.finRange R).map (fun r => assocGet st.levels r 0), raw, cap,
     (stats.map (priorCharge cfg p)).sum - cap, stats.map (·.total)⟩
 
@@ -1073,13 +1074,18 @@ structure WindowAudit where
   rawGap : Float := 0
   floorCap : Float := 0
   heldDelay : Float := 0
+  holdCeiling : Float := 0
+  bufferPrice : Float := 0
+  jumpGain : Float := 0
+  switchCap : Float := 0
+  holdCap : Float := 0
   pricedBound : Float := 0
 
 /-- Average over all scored capture blocks and speakers. Blocks before the
 first sender decision contribute zero to this decision-only diagnostic and
 are counted separately. They still enter the playback cost unconditionally. -/
 def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w : Window)
-    (cap : Timeline) (first : FirstReceipts) (ds : Array Decision) : Except String WindowAudit := do
+    (cap : Timeline) (first : FirstReceipts) (ds : Array (Decision R)) : Except String WindowAudit := do
   if w.drain < p.knobs.maxLat then throw "Window audit needs drain >= maxLat"
   let mut start := 0
   while start+1 < cap.starts.size && cap.starts[start]! < w.warm do start := start+1
@@ -1093,6 +1099,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut rawGap := 0.0
   let mut floorCap := 0.0
   let mut heldDelay := 0.0
+  let mut holdCeiling := 0.0
+  let mut bufferPrice := 0.0
+  let mut jumpGain := 0.0
+  let mut switchCap := 0.0
+  let mut holdCap := 0.0
   let mut pricedBound := 0.0
   let mut acc := ({} : WindowAudit).terms
   for h : ix in [:ds.size] do
@@ -1125,21 +1136,38 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let rawLoss := score d.raw - score best
     let raised := d.raw.zipWith (fun x y => y-x) d.levels
     let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum
-    let slew := (max 1 R).toFloat * p.weights.missed * cfg.rate * p.knobs.speedBound
-    let priced := slew + price + charge + reporting + drift - v.rejected
+    let threshold := jumpThreshold cfg p d.previous (fun r => best.getD r.val 0)
+    let old := (List.finRange R).map (previousGrid p d.previous)
+    let gain := score old - score best
+    let hold := if d.previous.isEmpty then 0 else holdCharge threshold gain
+    let ceiling := jumpThreshold cfg p d.previous (fun _ => p.knobs.maxLat)
+    let raw := fun r : Fin R => d.raw.getD r.val 0
+    let large := isLargeStep p d.previous raw
+    let buffer := largeStepPrice cfg p d.previous raw
+    let budget := switchBudget d.previous.isEmpty threshold gain
+    let priced := hold + price + charge + reporting + drift - v.rejected
     let adjusted := bound + lift
     let tol := 1e-8 * (1 + v.applied + v.alternative)
     unless d.raw.length == R && d.levels.length == R && price.isFinite &&
         priced.isFinite && adjusted ≤ priced + tol && raised.all (· ≥ -tol) &&
         v.hysteresis + lift ≤ rawLoss + price + tol &&
-        rawLoss ≤ slew + tol do
-      throw s!"Invalid downward limit at block {lo}, raw={rawLoss}, floor={price}, total={v.hysteresis}"
+        hold.isFinite && hold ≤ threshold + tol && rawLoss ≤ hold + tol &&
+        threshold ≤ ceiling + tol && hold + buffer ≤ budget + tol &&
+        gap + lift + buffer ≤ priced + (budget - hold) + tol &&
+        (!large ||
+          (d.raw == best && buffer ≤ threshold + tol && threshold < gain && hold == 0)) do
+      throw s!"Invalid switch price at block {lo}, raw={rawLoss}, hold={hold}, floor={price}, total={v.hysteresis}"
     unless gap.isFinite && check.isFinite && bound.isFinite && gap ≤ bound + tol &&
         (v.reporting - reporting).abs ≤ tol && (v.drift - drift).abs ≤ tol && v.prior ≤ charge + tol &&
         charge ≤ d.priorCap + tol && charge ≥ -tol && gap ≥ -tol && v.rejected ≥ -tol &&
         v.hysteresis ≥ -tol && (gap-check).abs ≤ tol do
       throw s!"Inconsistent window scores at block {lo}, gap={gap}, decomposition={check}"
     let f := (hi-lo).toFloat / ((stop-start)*R).toFloat
+    holdCeiling := holdCeiling + f*ceiling
+    bufferPrice := bufferPrice + f*buffer
+    if large then jumpGain := jumpGain + f*gain
+    switchCap := switchCap + f*budget
+    holdCap := holdCap + f*hold
     pricedBound := pricedBound + f*priced
     rawGap := rawGap + f*rawLoss
     floorCap := floorCap + f*price
@@ -1152,7 +1180,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       acc.hysteresis + f*(v.hysteresis+lift), acc.prior + f*v.prior, acc.reporting + f*v.reporting,
       acc.drift + f*v.drift, acc.rejected + f*v.rejected⟩
     uncovered := uncovered - (hi-lo)
-  return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,heldDelay,pricedBound⟩
+  return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,heldDelay,
+    holdCeiling,bufferPrice,jumpGain,switchCap,holdCap,pricedBound⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -1561,6 +1590,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       check (candPlayableK la cache y == playableAt hole 0 4 la y) "controller lookahead vs transport"
   let costs : EvalWeights Float := ⟨cfg.rate,0,0,0,1,0⟩
   let p := deriveParams cfg 2 costs kn
+  -- Only speaker 0 needs to buffer. Speaker 1's falling level cannot pay for that pause.
+  let old : List (Fin 2 × Float) := [(0,0.125), (1,0.75)]
+  let price := jumpThreshold cfg p old (fun r => if r == 0 then 0.625 else 0.25)
+  let base := 2 * cfg.rate * kn.speedBound
+  check (close price (cfg.rate * 0.5 / kn.ermRoundDur) && base < price &&
+    close (jumpThreshold cfg p old (fun _ => 0)) base)
+    "charge only positive delay changes from the actual previous commands"
+  check (holdCharge price price == price && holdCharge price (price+1) == 0 &&
+    holdCharge price (-1) == 0 && holdCharge base price < price)
+    "a tie can hold, accepting clears the charge, and speed alone can underprice a large rise"
   let accepts (rtt slope age : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
       edges := [(1,⟨0,slope,0,rtt⟩)] }
@@ -1610,6 +1649,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "accumulate sub-bin descent from the actual previous commands"
   let drain := { gate with weights := { gate.weights with latency := cfg.rate / kn.ermRoundDur } }
   let blocked := [(1,{ edge with minRtt := over }),(2,{ edge with minRtt := over })]
+  -- The flat forecasts cancel. The gain for two identical moves from zero
+  -- to the horizon is twice tracking * top², and the buffering price is
+  -- twice rate * top / round. Test both sides of that break-even point.
+  let breakEven := cfg.rate / (kn.ermRoundDur * top)
+  let rise (tracking : Float) :=
+    let params := { gate with weights := { gate.weights with tracking := tracking } }
+    chooseLevelsHystRawList cfg params blocked top (fun _ => empty) [(0,0),(1,0)]
+  check (base < breakEven * top * top && (rise (breakEven / 2)).all (· ≤ step) &&
+    rise (2 * breakEven) == [top,top])
+    "only forecast gains that pay for a large buffering step can trigger it"
   let descend (x : Float) := chooseLevelsHystList cfg drain blocked 0 (fun _ => empty) [(0,x),(1,0)]
   check (descend top == [once,once] && descend once == [twice,twice] &&
     descend (gridSnap gate once) != descend once)
@@ -1930,7 +1979,13 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       t.audit.terms.applied - t.audit.terms.alternative - t.audit.terms.prior + t.audit.priorCap)}"
     IO.println (s!"  before downward limit {mean (·.audit.rawGap)} floor price {mean (·.audit.floorCap)} " ++
       s!"held ms {mean (fun t => 1000*t.audit.heldDelay)}")
-    IO.println s!"  gap using speed and floor prices {mean (·.audit.pricedBound)}"
+    IO.println (s!"  large steps, nominal buffer price {mean (·.audit.bufferPrice)} " ++
+      s!"forecast gain {mean (·.audit.jumpGain)} coarse hold ceiling {mean (·.audit.holdCeiling)}")
+    IO.println (s!"  hold cap {mean (·.audit.holdCap)} " ++
+      s!"gap using hold and floor prices {mean (·.audit.pricedBound)}")
+    IO.println (s!"  joint switch cap {mean (·.audit.switchCap)} gap plus nominal buffering " ++
+      s!"{mean (fun t => t.audit.terms.applied - t.audit.terms.alternative + t.audit.bufferPrice)} " ++
+      s!"bound {mean (fun t => t.audit.pricedBound + (t.audit.switchCap - t.audit.holdCap))}")
     IO.println s!"  constant forecast allowance removed {mean (·.audit.excludedPrior)}"
     IO.println s!"  interval cap {mean (·.audit.intervalCap)} gap using interval {mean (·.audit.directBound)}"
   let wc := (trials.map fun t => t.result.costs.scale t.weight).foldl CostVec.add CostVec.zero

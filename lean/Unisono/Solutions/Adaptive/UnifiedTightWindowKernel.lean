@@ -25,6 +25,21 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {K H : Type} {R : Nat} [WorldScalar K]
 
+/-- A large raw step moves at least one speaker outside the smooth gate.
+There is no transition on the first decision. -/
+def isLargeStep (p : DerivedParams K) (prev : List (Fin R × K)) (raw : Fin R → K) : Bool :=
+  let gate := sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
+  !prev.isEmpty && (List.finRange R).any fun r =>
+    AlgScalar.lt gate (AlgScalar.abs (sSub (raw r) (previousGrid p prev r)))
+
+def largeStepPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (raw : Fin R → K) : K :=
+  if isLargeStep p prev raw then bufferCost cfg p prev raw else s0
+
+/-- Joint charge for holding or making a large move, before the common floor. -/
+def switchBudget (first : Bool) (threshold gain : K) : K :=
+  if first then s0 else sMin gain threshold
+
 /-- The exact feedback history passed to the selector. A timer rollover
 has already trimmed the completed rounds. Other updates use the open round. -/
 def decisionHistory (old st : AlgState H R K) :=
