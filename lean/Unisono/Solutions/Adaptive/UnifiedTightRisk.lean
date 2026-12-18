@@ -217,6 +217,136 @@ theorem tightFreshAudioBudgetOk_iff_slots (dep : Deployment H R) (la : ℕ+) (c 
     have h0 : span + 2 ≤ slots := le_trans (by unfold freshReserve; omega) h.2
     exact ⟨((parityLimit_spec h0 tp.fecParities).mp he.le).2, (parityLimit_spec h0 n).mpr h⟩
 
+private theorem insertNat_spec (x : ℕ) {xs : List ℕ} (h : xs.Pairwise (· < ·)) :
+    (insertNat x xs).Pairwise (· < ·) ∧ (insertNat x xs).toFinset = insert x xs.toFinset := by
+  induction xs with
+  | nil => simp [insertNat]
+  | cons y ys ih =>
+    obtain ⟨hy,hys⟩ := List.pairwise_cons.mp h
+    rw [insertNat]
+    split
+    next hxy =>
+      refine ⟨List.pairwise_cons.mpr ⟨?_,h⟩,List.toFinset_cons⟩
+      intro z hz
+      rcases List.mem_cons.mp hz with rfl | hz
+      · exact hxy
+      exact hxy.trans (hy z hz)
+    split
+    next hxy =>
+      obtain rfl := beq_iff_eq.mp hxy
+      exact ⟨h,by simp⟩
+    next hxy =>
+      obtain ⟨hp,he⟩ := ih hys
+      refine ⟨List.pairwise_cons.mpr ⟨?_,hp⟩,by rw [List.toFinset_cons,he,List.toFinset_cons,
+        Finset.insert_comm]⟩
+      intro z hz
+      rw [← List.mem_toFinset,he,Finset.mem_insert,List.mem_toFinset] at hz
+      rcases hz with rfl | hz
+      · rw [beq_iff_eq] at hxy
+        omega
+      exact hy z hz
+
+private theorem sortDedupNat_spec (xs : List ℕ) :
+    (sortDedupNat xs).Pairwise (· < ·) ∧ (sortDedupNat xs).toFinset = xs.toFinset := by
+  induction xs using List.reverseRecOn with
+  | nil => simp [sortDedupNat]
+  | append_singleton xs x ih =>
+    have he : sortDedupNat (xs ++ [x]) = insertNat x (sortDedupNat xs) := by
+      rw [sortDedupNat,List.foldl_append]; rfl
+    rw [he]
+    obtain ⟨hs,hf⟩ := insertNat_spec x ih.1
+    exact ⟨hs,by rw [hf,ih.2]; ext; simp⟩
+
+private def groupCount (k : ℕ) (xs : List ℕ) (g : ℕ) :=
+  (xs.toFinset.filter fun b => b / k = g).card
+
+/-- The running count is exact for any possible continuation of the sorted
+report. The running maximum bounds each group, with the converse as well. -/
+private theorem demand_scan (k : ℕ) {xs : List ℕ} (hs : xs.Pairwise (· < ·)) :
+    let a := xs.foldl (groupDemandStep k) (0,0,0)
+    (∀ y, (∀ z ∈ xs, z ≤ y) →
+      groupCount k xs (y/k) = if y/k = a.1 then a.2.1 else 0) ∧
+    (∀ n, a.2.2 ≤ n ↔ ∀ g, groupCount k xs g ≤ n) := by
+  induction xs using List.reverseRecOn with
+  | nil => simp [groupCount]
+  | append_singleton xs x ih =>
+    obtain ⟨hxs,_,hlt⟩ := List.pairwise_append.mp hs
+    have hlt' (z) (hz : z ∈ xs) : z < x := hlt z hz x (List.mem_singleton_self _)
+    let a := xs.foldl (groupDemandStep k) (0,0,0)
+    let t := groupCount k xs (x/k) + 1
+    obtain ⟨hrun,hpeak⟩ := ih hxs
+    have ht : groupDemandStep k a x = (x/k,t,max a.2.2 t) := by
+      have ha : groupCount k xs (x/k) = if x/k = a.1 then a.2.1 else 0 :=
+        hrun x fun z hz => (hlt' z hz).le
+      simp only [groupDemandStep,beq_iff_eq,t,ha]
+      split <;> rfl
+    have hcount (g) : groupCount k (xs ++ [x]) g =
+        if x/k = g then t else groupCount k xs g := by
+      have he : (xs ++ [x]).toFinset = insert x xs.toFinset := by ext; simp
+      unfold groupCount
+      rw [he,Finset.filter_insert]
+      split
+      next hg =>
+        subst g
+        exact Finset.card_insert_of_notMem (fun h =>
+          (lt_irrefl x) (hlt' x (List.mem_toFinset.mp (Finset.mem_filter.mp h).1)))
+      rfl
+    rw [List.foldl_append,List.foldl_cons,List.foldl_nil,ht]
+    constructor
+    · intro y hy
+      have hxy := Nat.div_le_div_right (c := k) (hy x (by simp))
+      rw [hcount]
+      by_cases h : x/k = y/k
+      · simp [h]
+      have he : (xs.toFinset.filter fun b => b / k = y/k) = ∅ := by
+        refine Finset.filter_eq_empty_iff.mpr fun {z} hz he => ?_
+        have hz' := Nat.div_le_div_right (c := k) (hlt' z (List.mem_toFinset.mp hz)).le
+        omega
+      simp [h, Ne.symm h, groupCount, he]
+    · intro n
+      change max a.2.2 t ≤ n ↔ _
+      rw [max_le_iff,hpeak]
+      constructor
+      · rintro ⟨ha,hb⟩ g
+        rw [hcount]
+        split <;> [exact hb; exact ha g]
+      intro h
+      have ht' : t ≤ n := by simpa only [hcount,↓reduceIte] using h (x/k)
+      refine ⟨fun g => ?_,ht'⟩
+      by_cases hg : x/k = g
+      · subst g; exact le_trans (Nat.le_succ _) ht'
+      simpa only [hcount,hg,↓reduceIte] using h g
+
+/-- A request for at least n symbols requires enough wire capacity and
+at least n distinct holes in one group. Repeated reports only affect the
+activation threshold. This describes the new request, before combining
+it with the outstanding quota for this destination. -/
+theorem feedbackParity_spec (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (reports n : ℕ) (missing : List ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    tightFreshAudioBudgetOk dep la c kn ∧
+      n ≤ feedbackParity tp reports (sortDedupNat missing) ↔
+      (n ≤ tp.fecK ∧ freshReserve (freshSpan cfg) tp.fecK n ≤ audioSlots cfg tp) ∧
+      (1 < n → max 1 kn.fecHighNacks ≤ reports) ∧
+      ∃ g, n ≤ (missing.toFinset.filter fun b => b / tp.fecK = g).card := by
+  intro cfg tp
+  obtain ⟨hs,he⟩ := sortDedupNat_spec missing
+  have hd : n ≤ groupDemand tp.fecK (sortDedupNat missing) ↔
+      ∃ g, n ≤ (missing.toFinset.filter fun b => b / tp.fecK = g).card := by
+    cases n with
+    | zero => exact iff_of_true (Nat.zero_le _) ⟨0,Nat.zero_le _⟩
+    | succ m =>
+      have h := not_congr ((demand_scan tp.fecK hs).2 m)
+      simpa only [groupDemand,groupCount,he,not_forall,not_le,Nat.succ_le_iff] using h
+  have hcap := tightFreshAudioBudgetOk_iff_slots dep la c kn n
+  dsimp only at hcap
+  rw [← hd,← hcap,feedbackParity,le_min_iff]
+  have ht : tp.knobs = kn := rfl
+  rw [ht,← and_assoc]
+  refine and_congr Iff.rfl ?_
+  split <;> omega
+
 end Capacity
 
 variable [DecidableEq H]

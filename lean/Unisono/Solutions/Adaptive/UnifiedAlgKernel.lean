@@ -131,7 +131,7 @@ structure TightKnobs (K : Type) where
   rttFloor : K
   /-- Systematic blocks per MDS-FEC coding group (`≥ 1`). -/
   fecK : Nat
-  /-- Round NACK threshold to escalate adaptive MDS-FEC from one symbol to the affordable group limit (`≥ 1`). -/
+  /-- Round NACK threshold to cover the largest reported loss in one group (`≥ 1`). -/
   fecHighNacks : Nat
   /-- Inverse low-loss NACK rate threshold (`nacks * fecLowNackInv ≤ roundBlocks` ⇒ 1 parity). -/
   fecLowNackInv : Nat
@@ -1395,10 +1395,28 @@ changes the quota mid-group. -/
 def pacedParitySlot (k effPar b : Nat) : Option Nat :=
   if 1 ≤ b / k ∧ b % k < effPar then some (b % k) else none
 
-/-- A first report requests one repair. At the round's NACK threshold, use
-every paced slot that the deployment can afford. -/
-def feedbackParity (p : DerivedParams K) (nacks : Nat) : Nat :=
-  if max 1 p.knobs.fecHighNacks ≤ nacks then p.fecParities else min p.fecParities 1
+/-- One pass over the sorted, deduplicated negative acknowledgement.
+Count missing symbols in each coding group separately. -/
+def groupDemandStep (k : Nat) (a : Nat × Nat × Nat) (b : Nat) : Nat × Nat × Nat :=
+  let g := b / k
+  let run := if g == a.1 then a.2.1 + 1 else 1
+  (g,run,max a.2.2 run)
+
+def groupDemand (k : Nat) (missing : List Nat) : Nat :=
+  (missing.foldl (groupDemandStep k) (0,0,0)).2.2
+
+/-- Repeated reports can activate the response, but only simultaneous
+gaps within a group justify additional repair symbols. -/
+def feedbackParity (p : DerivedParams K) (nacks : Nat) (missing : List Nat) : Nat :=
+  let demand := groupDemand p.fecK missing
+  min p.fecParities (if max 1 p.knobs.fecHighNacks ≤ nacks then demand else min 1 demand)
+
+/-- Decay after a quiet round. Frequent feedback preserves the measured
+quota, so repeating the same gap cannot inflate it at a round boundary. -/
+def nextRoundParity (p : DerivedParams K) (nacks current blocks : Nat) : Nat :=
+  if nacks == 0 then current - 1
+  else if nacks * max 1 p.knobs.fecLowNackInv ≤ blocks then min p.fecParities 1
+  else current
 
 /-- Helper: compute hysteresis-stabilized Empirical-Bayes + ERM levels as a flat list
 (memoized per speaker, provably identical to `(List.finRange R).map fun r => (r, chooseLevelsHyst ... r)`). -/
@@ -1656,7 +1674,7 @@ def receiveFeedback [DecidableEq H] (_cfg : AlgConfig H R K) (p : DerivedParams 
   let nextNacks := if qAll.isEmpty then st.dstNacks else assocSet st.dstNacks origin newNacks
   let nextFec := if qAll.isEmpty then st.fecPar
     else
-      let targetPar := feedbackParity p newNacks
+      let targetPar := feedbackParity p newNacks qAll
       assocSet st.fecPar origin (max (assocGet st.fecPar origin 0) targetPar)
   let st1 := { st with curRoundStats := nextStats, dstNacks := nextNacks, fecPar := nextFec }
   let info := syncInfoFor p st1 origin now
@@ -1754,10 +1772,7 @@ def stepTimer [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
         cfg.remotes.map fun d =>
           let nacks := assocGet st.dstNacks d 0
           let curPar := assocGet st.fecPar d 0
-          let par1 :=
-            if nacks == 0 then curPar - 1
-            else if nacks * (max 1 kn.fecLowNackInv) ≤ roundBlocks then min p.fecParities 1
-            else p.fecParities
+          let par1 := nextRoundParity p nacks curPar roundBlocks
           (d, par1)
       else st.fecPar
     let st1 :=

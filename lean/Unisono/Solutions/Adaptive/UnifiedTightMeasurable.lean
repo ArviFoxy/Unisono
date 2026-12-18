@@ -3146,13 +3146,13 @@ private theorem measurable_receiveFeedback (cfg : AlgConfig H R ℝ) (p : Derive
   let nextFecFn : Q → List (H × ℕ) := fun q =>
     if qEmpFn q then q.2.1.fecPar
     else assocSet q.2.1.fecPar q.1 (max (assocGet q.2.1.fecPar q.1 0)
-      (feedbackParity p (newNacksFn q)))
+      (feedbackParity p (newNacksFn q) (qAllFn q)))
   have hnextFec : Measurable nextFecFn := measurable_cond' hqEmp hg5.snd.snd.snd.snd.snd.fst
     (measurable_assocSet hg5.snd.snd.snd.snd.snd.fst horg
-      ((Measurable.of_discrete (f := fun u : ℕ × ℕ =>
-        max u.1 (feedbackParity p u.2))).comp
+      ((Measurable.of_discrete (f := fun u : ℕ × ℕ × List ℕ =>
+        max u.1 (feedbackParity p u.2.1 u.2.2))).comp
         ((measurable_assocGet hg5.snd.snd.snd.snd.snd.fst horg (measurable_const (a := 0))).prodMk
-          hnewNacks)))
+          (hnewNacks.prodMk hqAll))))
   let st1Fn : Q → AlgState H R ℝ := fun q =>
     { q.2.1 with curRoundStats := nextStatsFn q, dstNacks := nextNacksFn q, fecPar := nextFecFn q }
   have hst1 : Measurable st1Fn :=
@@ -3692,25 +3692,17 @@ private theorem measurable_stepTimer (cfg : AlgConfig H R ℝ) (p : DerivedParam
         cfg.remotes.map fun d =>
           let n := assocGet q.1.dstNacks d 0
           let cur := assocGet q.1.fecPar d 0
-          (d, if n == 0 then cur - 1
-            else if n * max 1 p.knobs.fecLowNackInv ≤ q.1.capCount - q.1.epochCap then
-              min p.fecParities 1
-            else p.fecParities)
+          (d, nextRoundParity p n cur (q.1.capCount - q.1.epochCap))
       else q.1.fecPar
     have hfecMap : Measurable fun q : AlgState H R ℝ × ℝ =>
         cfg.remotes.map fun d =>
           let n := assocGet q.1.dstNacks d 0
           let cur := assocGet q.1.fecPar d 0
-          (d, if n == 0 then cur - 1
-            else if n * max 1 p.knobs.fecLowNackInv ≤ q.1.capCount - q.1.epochCap then
-              min p.fecParities 1
-            else p.fecParities) := by
+          (d, nextRoundParity p n cur (q.1.capCount - q.1.epochCap)) := by
       refine measurable_list_map' ?_ measurable_const
       exact measurable_snd.prodMk
         ((Measurable.of_discrete (f := fun u : (ℕ × ℕ) × ℕ =>
-          if u.1.1 == 0 then u.1.2 - 1
-          else if u.1.1 * max 1 p.knobs.fecLowNackInv ≤ u.2 then min p.fecParities 1
-          else p.fecParities)).comp
+          nextRoundParity p u.1.1 u.1.2 u.2)).comp
           (((measurable_assocGet (hg5.snd.snd.snd.snd.snd.snd.comp measurable_fst) measurable_snd
               (measurable_const (a := 0))).prodMk
             (measurable_assocGet (hg5.snd.snd.snd.snd.snd.fst.comp measurable_fst) measurable_snd

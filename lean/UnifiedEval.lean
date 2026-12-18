@@ -1961,8 +1961,15 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let frameBound := deriveParams {cfg with frames := (freshReserve span group 1) * cfg.capBlock - 1}
     2 costs kn
   check (freshCapacity cfg p && p.fecParities == group && frameBound.fecParities == 0 &&
-    feedbackParity p (max 1 kn.fecHighNacks) == group && p.cacheCap ≥ group + (group - 1))
+    feedbackParity p (max 1 kn.fecHighNacks) (List.range group) == group && p.cacheCap ≥ group + (group - 1))
     "frame headroom, feedback escalation and retention until the final paced repair"
+  let reports := max 1 kn.fecHighNacks
+  let isolated := sortDedupNat [group,0,group,2*group,0]
+  check (groupDemand group isolated == 1 && feedbackParity p reports isolated == 1 &&
+    nextRoundParity p reports 1 group == 1 && nextRoundParity p 0 1 group == 0 &&
+    groupDemand group (sortDedupNat [group,group-1,group+1,group+1]) == 2 &&
+    groupDemand group [] == 0)
+    "repeated losses and separate groups do not compound the repair quota"
   let slots := freshSlots cfg p
   let fullLane := {p with freshMsgs := slots, freshFrames := slots * cfg.capBlock}
   check (ceilSlots (1.0 : Float) == 1 && ceilSlots (1.25 : Float) == 2 &&
