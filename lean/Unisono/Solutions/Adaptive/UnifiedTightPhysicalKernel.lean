@@ -124,4 +124,13 @@ def repair (k parity b : Nat) (arrived : Nat → Bool) : Option Repair :=
   else if k ≤ ((List.range (k + parity)).filter arrived).length then some .decode
   else none
 
+/-- Credit only the first symbol that completes delivery. Before the
+original is selected its history is fixed. Starting with the original,
+integrate each eligible packet at its own deadline, even on failed sends. -/
+def serviceCredit [WorldScalar K] (original q : Nat) (pivotal timely : Bool)
+    (mass : Unit → K) : K :=
+  if pivotal then
+    if q < original then (if timely then s1 else s0) else mass ()
+  else s0
+
 end Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel

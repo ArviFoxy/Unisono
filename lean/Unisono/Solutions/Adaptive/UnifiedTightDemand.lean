@@ -544,7 +544,7 @@ def speakerAdjustment (r : Fin R) (B I : Finset ℕ) : ℝ :=
     (receiptReady dep la c kn p r) (outputRequests dep la c hk p r)
     (scheduledService dep la c hk p r) (nonDeliveryCharge dep la c hk p r)
 
-private theorem scheduled_sum (r : Fin R) (B I : Finset ℕ) :
+theorem scheduled_sum (r : Fin R) (B I : Finset ℕ) :
     ((∑ k ∈ I, scheduledMaximum dep la c hk p r k : ℕ) : ℝ) =
       ((AlgConfig.ofDeployment dep).capBlock : ℝ) * ((∑ b ∈ B,
         (senderLate (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r) b).toNat : ℕ) : ℝ) +

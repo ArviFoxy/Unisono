@@ -283,6 +283,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightBlockLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightDemand
 public import Unisono.Solutions.Adaptive.UnifiedTightPhysical
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
+public import Unisono.Solutions.Adaptive.UnifiedTightService
 public import Unisono.Solutions.Adaptive.UnifiedTightCausal
 public import Unisono.Solutions.Adaptive.UnifiedSyncConcentration
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv

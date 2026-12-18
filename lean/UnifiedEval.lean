@@ -839,6 +839,7 @@ structure WireAttempt where
 abbrev WireGroups := Std.HashMap (Nat × Nat) (List WireAttempt)
 
 structure Recovery where
+  initial : Float := 0
   before : Bool := false
   recovered : Bool := false
   attempts : Nat := 0
@@ -855,12 +856,15 @@ def auditRecovery (k parity b original : Nat) (group : List WireAttempt)
   let mut seen : List Nat := []
   for s in group.reverse do
     let how := repair k parity b ((s.i :: seen).contains ·)
-    if s.q > original && how.isSome then
-      let mass := s.timelyMass timely
+    let ok := s.arrival.any timely
+    let mass := serviceCredit original s.q how.isSome ok fun _ => s.timelyMass timely
+    if s.q ≤ original then
+      a := {a with initial := a.initial + mass}
+    else if how.isSome then
       a := {a with attempts := a.attempts + 1}
       a := if how == some .copy then {a with copy := a.copy + mass}
            else {a with rank := a.rank + mass}
-    if s.arrival.any timely then
+    if ok then
       if how.isSome then return {a with before := s.q ≤ original, recovered := true}
       seen := s.i :: seen
   return a
@@ -887,6 +891,10 @@ structure PhysicalCounts (α : Type) where
   attempts : α
   copyMass : Float
   rankMass : Float
+  initialMiss : Float
+  laterCopy : Float
+  laterRank : Float
+  outside : α
   deriving Inhabited
 
 def PhysicalCounts.total {α : Type} [Add α] (a : PhysicalCounts α) :=
@@ -927,12 +935,18 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
       a := {a with
         risk := a.risk + cfg.capBlock.toFloat * x.risk,
         overlap := a.overlap + cfg.capBlock.toFloat * (union - x.risk)}
+      let group := wire.getD (dst,b / p.fecK) []
+      let gain := auditRecovery p.fecK p.fecParities b q group fun t =>
+        physicalDelay cfg p r cap.line.starts[b]! t ≤ level
+      unless gain.recovered == actual do
+        throw s!"First recovery disagrees with receiver at speaker {r.val}, block {b}"
+      unless gain.initial ≥ 0 && gain.initial ≤ 1 + 1e-12 && gain.copy ≥ 0 && gain.rank ≥ 0 do
+        throw "Invalid deadline probability"
+      a := {a with
+        initialMiss := a.initialMiss + (1 - gain.initial) * cfg.capBlock.toFloat,
+        laterCopy := a.laterCopy + gain.copy * cfg.capBlock.toFloat,
+        laterRank := a.laterRank + gain.rank * cfg.capBlock.toFloat}
       if let .lost _ := sent then
-        let group := wire.getD (dst,b / p.fecK) []
-        let gain := auditRecovery p.fecK p.fecParities b q group fun t =>
-          physicalDelay cfg p r cap.line.starts[b]! t ≤ level
-        unless gain.recovered == actual do
-          throw s!"First recovery disagrees with receiver at speaker {r.val}, block {b}"
         a := {a with
           priorRepair := a.priorRepair + gain.before.toNat * cfg.capBlock,
           attempts := a.attempts + gain.attempts * cfg.capBlock,
@@ -940,6 +954,8 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
           rankMass := a.rankMass + gain.rank * cfg.capBlock.toFloat,
           lostOnWire := a.lostOnWire + cfg.capBlock,
           repairedOnWire := a.repairedOnWire + (if actual then cfg.capBlock else 0)}
+    else if !actual then
+      a := {a with outside := a.outside + cfg.capBlock}
     match failure cfg p r cap.line.starts[b]! handed level (cap.kept cfg.capBuffer b) packet with
     | none =>
       unless actual do throw s!"Timely systematic packet absent at speaker {r.val}, block {b}"
@@ -1532,7 +1548,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.copy, rate physical.decode, rate physical.lostOnWire, rate physical.repairedOnWire,
       physical.risk / ((w.stop-w.warm)*R.toFloat), physical.overlap / ((w.stop-w.warm)*R.toFloat),
       rate physical.priorRepair, rate physical.attempts, physical.copyMass / ((w.stop-w.warm)*R.toFloat),
-      physical.rankMass / ((w.stop-w.warm)*R.toFloat)⟩⟩
+      physical.rankMass / ((w.stop-w.warm)*R.toFloat),
+      physical.initialMiss / ((w.stop-w.warm)*R.toFloat), physical.laterCopy / ((w.stop-w.warm)*R.toFloat),
+      physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside⟩⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -1835,7 +1853,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let rank := auditRecovery 2 1 0 2 [send 5 0 (some 0.1),send 4 2 (some 0.2),send 3 0 none,
     send 2 0 none,send 1 1 (some 0.1)] (· ≤ 0.2)
   check (rank.recovered && !rank.before && rank.attempts == 2 && rank.copy == 0.75 &&
-    rank.rank == 0.75) "failed copy counts once before parity, later copy earns nothing"
+    rank.rank == 0.75 && rank.initial == 0.75) "failed copy counts once before parity, later copy earns nothing"
+  let ok := auditRecovery 2 1 0 0 [send 0 0 (some 0.1)] (· ≤ 0.2)
+  let prior := auditRecovery 2 1 0 1 [send 1 0 none,send 0 0 (some 0.1)] (· ≤ 0.2)
+  check (ok.initial == 0.75 && prior.initial == 1 && prior.recovered)
+    "average ordinal zero when selected, preserve it when earlier than selection"
+  let delayedWire : WireAttempt := ⟨0,0,some 2,fun timely => retryMass 0.5 0.5
+    (fun u => timely (macRetryBackoffK 0.5 u))⟩
+  let late := auditRecovery 2 1 0 0 [send 1 0 (some 0.1),delayedWire] (· ≤ 1)
+  check (late.initial == 3/8 && late.copy == 0.75 && !late.before && late.recovered)
+    "a late arrival still earns deadline mass, and the later copy is not clipped"
   let wire : WireGroups := (∅ : WireGroups).insert (1,0) [send 1 0 (some 0.1)]
   let repaired ← IO.ofExcept (auditPhysical shortBuffer p 0 cap prices receipts lostPacket wire 0 default)
   let noWire := auditPhysical shortBuffer p 0 cap prices receipts lostPacket ∅ 0 default
@@ -2073,6 +2100,17 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  repair credit /s averaged {mean credit} " ++
       s!"realized minus averaged {mean (fun t => t.physical.repairedOnWire - credit t)} " ++
       s!"missed estimate {mean (fun t => averaged t + t.physical.repairedOnWire - credit t)} " ++
+      "(in expectation only)")
+    let net (t : Trial) := t.physical.initialMiss - t.physical.laterCopy - t.physical.laterRank +
+      t.physical.outside
+    let correction (t : Trial) := demandAdjustment t + t.supply.floorEarly - t.supply.floorSlack +
+      (lower t - t.causes.delivery) + t.causes.catchup + t.rescued + t.result.resumeLimit
+    IO.println (s!"  deadline mass /s initial misses {mean (·.physical.initialMiss)} " ++
+      s!"minus copy {mean (·.physical.laterCopy)} decode {mean (·.physical.laterRank)} " ++
+      s!"plus unissued or local late {mean (·.physical.outside)}")
+    IO.println (s!"  service estimate /s net late {mean net} " ++
+      s!"realized minus averaged {mean (fun t => t.demand.nominal - net t)} " ++
+      s!"playback adjustment {mean correction} missed estimate {mean (fun t => net t + correction t)} " ++
       "(in expectation only)")
     let term (get : WindowTerms Float → Float) := mean fun t => get t.audit.terms
     IO.println s!"  delivery grid only, uncovered blocks {mean (fun t => t.audit.uncovered.toFloat)}"

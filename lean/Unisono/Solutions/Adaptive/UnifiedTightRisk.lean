@@ -82,12 +82,12 @@ def redrawCoordinate (c : DynCoord H R) (p : UnifiedSpace H R) (a : c.Val) : Uni
 def averageCoordinate (c : DynCoord H R) (f : UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) :=
   ∫⁻ a, f (redrawCoordinate c p a) ∂dynCoordLaw c
 
-private theorem measurable_avg (c : DynCoord H R) {f : UnifiedSpace H R → ℝ≥0∞} (hf : Measurable f) :
+theorem measurable_avg (c : DynCoord H R) {f : UnifiedSpace H R → ℝ≥0∞} (hf : Measurable f) :
     Measurable (averageCoordinate c f) :=
   Measurable.lintegral_prod_right' (hf.comp ((measurable_fst.comp measurable_fst).prodMk
     ((redraw_dyn c).measurable.comp ((measurable_snd.comp measurable_fst).prodMk measurable_snd))))
 
-private theorem lintegral_avg (c : DynCoord H R) {f : UnifiedSpace H R → ℝ≥0∞} (hf : Measurable f) :
+theorem lintegral_avg (c : DynCoord H R) {f : UnifiedSpace H R → ℝ≥0∞} (hf : Measurable f) :
     ∫⁻ p, averageCoordinate c f p ∂unifiedMeasure = ∫⁻ p, f p ∂unifiedMeasure := by
   rw [unifiedMeasure, lintegral_prod _ (measurable_avg c hf).aemeasurable,
     lintegral_prod _ hf.aemeasurable]
@@ -404,12 +404,16 @@ private theorem measurable_noDelivery {Ω : Type} [MeasurableSpace Ω] {w : Ω �
   ext p
   simp [Option.isSome_iff_ne_none]
 
+theorem measurable_originalSelected :
+    MeasurableSet {p | originalSelected dep la c hk r b q T p} := by
+  have hw := unifiedWorld_measurableWorld dep
+  exact (MeasurableSet.const _).inter ((measurableSet_lt (hw.handed b) measurable_const).inter
+      (measurableSet_eq_fun (measurable_originalIndex dep la c hk r b) measurable_const))
+
 private theorem measurable_slotLoss :
     Measurable (slotLoss dep la c hk r b q T) := by
   have hw := unifiedWorld_measurableWorld dep
-  have hsel : MeasurableSet {p | originalSelected dep la c hk r b q T p} :=
-    (MeasurableSet.const _).inter ((measurableSet_lt (hw.handed b) measurable_const).inter
-      (measurableSet_eq_fun (measurable_originalIndex dep la c hk r b) measurable_const))
+  have hsel := measurable_originalSelected dep la c hk r b q T
   have hl : MeasurableSet {p | (lossAtSend dep p dep.sender (dep.host r)
         ((unifiedWorld dep p).source.handed b) q).isSome} := by
     have he (p : UnifiedSpace H R) (s : Time) :
@@ -562,7 +566,7 @@ theorem lintegral_originalLost :
   exact tsum_congr fun q => lintegral_slotLoss dep la c hk r b q T
 
 omit [DecidableEq H] [Fintype H] in
-private theorem sum_handed (f : ℕ → UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) :
+theorem sum_handed (f : ℕ → UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) :
     (∑ b ∈ handoversBefore dep p T, f b p) =
       ∑' b, if b ∈ handoversBefore dep p T then f b p else 0 := by
   rw [tsum_eq_sum (s := handoversBefore dep p T) fun _ hb => ite_eq_right hb]
@@ -750,7 +754,7 @@ theorem playback_balance :
   omega
 
 omit [Fintype H] in
-private theorem handovers_card_le :
+theorem handovers_card_le :
     (handoversBefore dep p T).card ≤ ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊ := by
   let src := (unifiedWorld dep p).source
   rw [← card_range ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊]
@@ -783,7 +787,7 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
   (hk : TightKnobsValid kn) (T : Time)
 
 omit [DecidableEq H] [Fintype H] in
-private def roomMean (f : Fin R → UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) :=
+def roomMean (f : Fin R → UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) :=
   (R : ℝ≥0∞)⁻¹ * ∑ r, f r p
 
 omit [DecidableEq H] [Fintype H] in
@@ -792,23 +796,24 @@ private theorem mean_add (f g : Fin R → UnifiedSpace H R → ℝ≥0∞) (p : 
   rw [roomMean,roomMean,roomMean,sum_add_distrib,mul_add]
 
 omit [DecidableEq H] [Fintype H] in
-private theorem lintegral_mean {f : Fin R → UnifiedSpace H R → ℝ≥0∞} (hf : ∀ r, Measurable (f r)) :
+theorem lintegral_mean {f : Fin R → UnifiedSpace H R → ℝ≥0∞} (hf : ∀ r, Measurable (f r)) :
     ∫⁻ p, roomMean f p ∂unifiedMeasure =
       (R : ℝ≥0∞)⁻¹ * ∑ r, ∫⁻ p, f r p ∂unifiedMeasure := by
   unfold roomMean
   rw [lintegral_const_mul _ (Finset.measurable_sum _ fun r _ => hf r),
     lintegral_finsetSum _ fun r _ => hf r]
 
-private theorem credit_finite :
-    (∫⁻ p, roomMean (fun r p => ↑(playbackCredit dep la c hk r T p)) p ∂unifiedMeasure) ≠ ⊤ := by
-  let N := 2 * (AlgConfig.ofDeployment dep).capBlock * ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊
-  suffices (∫⁻ p, roomMean (fun r p => ↑(playbackCredit dep la c hk r T p)) p ∂unifiedMeasure) ≤
+omit [DecidableEq H] [Fintype H] in
+theorem roomMean_finite {f : Fin R → UnifiedSpace H R → ℕ} {N : ℕ}
+    (h : ∀ r p, f r p ≤ N) :
+    (∫⁻ p, roomMean (fun r p => ↑(f r p)) p ∂unifiedMeasure) ≠ ⊤ := by
+  suffices (∫⁻ p, roomMean (fun r p => ↑(f r p)) p ∂unifiedMeasure) ≤
       ∫⁻ _ : UnifiedSpace H R, (N : ℝ≥0∞) ∂unifiedMeasure by
     exact (this.trans_lt (lintegral_const_lt_top (ENNReal.natCast_ne_top _))).ne
   refine lintegral_mono fun p => ?_
   calc
     _ ≤ (R : ℝ≥0∞)⁻¹ * ∑ _ : Fin R, (N : ℝ≥0∞) := mul_le_mul_right
-      (sum_le_sum fun r _ => Nat.cast_le.mpr (credit_le dep la c hk r T p)) _
+      (sum_le_sum fun r _ => Nat.cast_le.mpr (h r p)) _
     _ ≤ (N : ℝ≥0∞) := by
       rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,← mul_assoc]
       exact (mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le
@@ -835,7 +840,7 @@ theorem playback_le_averagedPacketCharge :
     refine congrArg (_ * ·) (sum_congr rfl fun r _ => ?_)
     dsimp only [f,g,l,d]
     rw [← Nat.cast_add, playback_balance, Nat.cast_add]
-  apply ENNReal.le_sub_of_add_le_right (credit_finite dep la c hk T)
+  apply ENNReal.le_sub_of_add_le_right (roomMean_finite (fun r p => credit_le dep la c hk r T p))
   refine (le_lintegral_add (μ := unifiedMeasure) (roomMean f) (roomMean g)).trans ?_
   simp_rw [hb]
   rw [lintegral_add_left hm, lintegral_mean hl]
@@ -1095,7 +1100,7 @@ def firstRepair (p : UnifiedSpace H R) (q : ℕ) : Prop :=
   recoveredThrough dep la c hk r b p q ∧
     ¬∃ j, j < q ∧ recoveredThrough dep la c hk r b p j
 
-private theorem measurable_firstRepair (q : ℕ) :
+theorem measurable_firstRepair (q : ℕ) :
     MeasurableSet {p | firstRepair dep la c hk r b p q} := by
   unfold firstRepair
   rw [Set.ofPred_and]
@@ -1108,7 +1113,7 @@ private theorem measurable_firstRepair (q : ℕ) :
 
 /-- Allocate the entire repair to one send. This ordering is causal even
 if a later packet overtakes an earlier one on the network. -/
-private theorem first_sum (p : UnifiedSpace H R) (a : ℝ≥0∞) :
+theorem first_sum (p : UnifiedSpace H R) (a : ℝ≥0∞) :
     (∑' q, if firstRepair dep la c hk r b p q then a else 0) =
     if (wireRepair dep la c kn p r b (physicalPrice dep la c hk p r b)).isSome then a else 0 := by
   rw [if_congr (exists_recoveredThrough dep la c hk r b p).symm rfl rfl]
@@ -1209,26 +1214,37 @@ private theorem sum_integrals {f g : ℕ → UnifiedSpace H R → ℝ≥0∞}
   rw [lintegral_tsum (fun j => (hf j).aemeasurable), lintegral_tsum (fun j => (hg j).aemeasurable)]
   exact tsum_congr he
 
+omit [DecidableEq H] [Fintype H] in
+/-- Lift a per-send identity through the block, selection and attempt sums. -/
+theorem frame_integrals {f g : ℕ → ℕ → ℕ → UnifiedSpace H R → ℝ≥0∞} (size : ℝ≥0∞)
+    (hf : ∀ b j q, Measurable (f b j q)) (hg : ∀ b j q, Measurable (g b j q))
+    (heq : ∀ b j q, ∫⁻ p, f b j q p ∂unifiedMeasure = ∫⁻ p, g b j q p ∂unifiedMeasure) :
+    ∫⁻ p, size * ∑' b, ∑' j, ∑' q, f b j q p ∂unifiedMeasure =
+      ∫⁻ p, size * ∑' b, ∑' j, ∑' q, g b j q p ∂unifiedMeasure := by
+  have he (b j : ℕ) : Measurable fun p => ∑' q, f b j q p :=
+    Measurable.tsum (hf b j)
+  have hm (b j : ℕ) : Measurable fun p => ∑' q, g b j q p :=
+    Measurable.tsum (hg b j)
+  have he' (b : ℕ) : Measurable fun p => ∑' j, ∑' q, f b j q p :=
+    Measurable.tsum (he b)
+  have hm' (b : ℕ) : Measurable fun p => ∑' j, ∑' q, g b j q p :=
+    Measurable.tsum (hm b)
+  rw [lintegral_const_mul _ (Measurable.tsum (L := .unconditional ℕ) he'),
+      lintegral_const_mul _ (Measurable.tsum (L := .unconditional ℕ) hm')]
+  congr 1
+  exact sum_integrals he' hm' fun b => sum_integrals (he b) (hm b) fun j =>
+    sum_integrals (hf b j)
+      (hg b j) (heq b j)
+
 /-- Full-prior first-success identity. The ordinal, symbol and
 deadline are all those of the actual adaptive run. -/
 theorem lintegral_repairedLossFrames :
     ∫⁻ p, (repairedLossFrames dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure =
       ∫⁻ p, averagedRepairFrames dep la c hk r T p ∂unifiedMeasure := by
   simp only [repairedLossFrames_eq, averagedRepairFrames]
-  have he (b j : ℕ) : Measurable fun p => ∑' q, recoveryEvent dep la c hk r b T j q p :=
-    Measurable.tsum fun _ => measurable_recoveryEvent ..
-  have hm (b j : ℕ) : Measurable fun p => ∑' q, recoveryMass dep la c hk r b T j q p :=
-    Measurable.tsum fun _ => measurable_recoveryMass ..
-  have he' (b : ℕ) : Measurable fun p => ∑' j, ∑' q, recoveryEvent dep la c hk r b T j q p :=
-    Measurable.tsum (he b)
-  have hm' (b : ℕ) : Measurable fun p => ∑' j, ∑' q, recoveryMass dep la c hk r b T j q p :=
-    Measurable.tsum (hm b)
-  rw [lintegral_const_mul _ (Measurable.tsum (L := .unconditional ℕ) he'),
-      lintegral_const_mul _ (Measurable.tsum (L := .unconditional ℕ) hm')]
-  congr 1
-  exact sum_integrals he' hm' fun b => sum_integrals (he b) (hm b) fun j =>
-    sum_integrals (measurable_recoveryEvent dep la c hk r b T j)
-      (measurable_recoveryMass dep la c hk r b T j) (lintegral_recoveryEvent dep la c hk r b T j)
+  exact frame_integrals _ (fun b => measurable_recoveryEvent dep la c hk r b T)
+    (fun b => measurable_recoveryMass dep la c hk r b T)
+    (fun b => lintegral_recoveryEvent dep la c hk r b T)
 
 /-- Debit and credit are expectations before subtraction. Never
 subtract a random repair mass from the original risk pointwise. -/
@@ -1490,17 +1506,41 @@ def packetTimely (p : UnifiedSpace H R) : Prop :=
   ∃ t, w.network.deliver dep.sender (dep.host r) (sendInstant dep la c r q kn p) q = some t ∧
     physicalDelay cfg tp r (w.source.capture (b * cfg.capBlock)) t ≤ physicalPrice dep la c hk p r b
 
+/-- The prefix strictly before q is empty at ordinal zero. -/
+def timelyBefore (p : UnifiedSpace H R) (i : ℕ) : Prop :=
+  0 < q ∧ timelyThrough dep la c hk r b p (q-1) i
+
+def recoveredBefore (p : UnifiedSpace H R) : Prop :=
+  let tp := tightParamsOfDeployment dep la c kn
+  (repair (DerivedParams.fecKPos tp) tp.fecParities b fun i =>
+    decide (timelyBefore dep la c hk r b q p i)).isSome
+
+private theorem recoveredBefore_iff (p : UnifiedSpace H R) :
+    (∃ j, j < q ∧ recoveredThrough dep la c hk r b p j) ↔
+      recoveredBefore dep la c hk r b q p := by
+  by_cases hq : 0 < q
+  · simp only [recoveredBefore,timelyBefore,hq,true_and]
+    constructor
+    · rintro ⟨j,hj,hr⟩
+      refine repair_mono _ _ _ _ _ ?_ hr
+      exact fun i hi => decide_eq_true (through_mono dep la c hk r b p
+        (Nat.le_sub_one_of_lt hj) (of_decide_eq_true hi))
+    exact fun h => ⟨q-1,by omega,h⟩
+  have hp := (DerivedParams.fecKPos (tightParamsOfDeployment dep la c kn)).pos
+  have hzero : q = 0 := by omega
+  simp [hzero,recoveredBefore,timelyBefore,repair,Nat.not_le.mpr hp]
+
 /-- This next symbol, if timely, would turn an unrecovered block into
 a recovered block. The test excludes duplicates and excess parity. -/
 def pivotal (p : UnifiedSpace H R) : Prop :=
   let tp := tightParamsOfDeployment dep la c kn
-  ¬recoveredThrough dep la c hk r b p (q-1) ∧
+  ¬recoveredBefore dep la c hk r b q p ∧
     (repair (DerivedParams.fecKPos tp) tp.fecParities b fun i =>
-      decide (timelyThrough dep la c hk r b p (q-1) i ∨ offered dep la c r b q kn p i)).isSome
+      decide (timelyBefore dep la c hk r b q p i ∨ offered dep la c r b q kn p i)).isSome
 
 private theorem through_succ (p : UnifiedSpace H R) (i : ℕ) :
     timelyThrough dep la c hk r b p q i ↔
-      timelyThrough dep la c hk r b p (q-1) i ∨
+      timelyBefore dep la c hk r b q p i ∨
         offered dep la c r b q kn p i ∧ packetTimely dep la c hk r b q p := by
   constructor
   · rintro ⟨n,l,hle,⟨m,s,hs,ha⟩,t,hd,ht⟩
@@ -1509,40 +1549,30 @@ private theorem through_succ (p : UnifiedSpace H R) (i : ℕ) :
       dsimp only [sendInstant]
       rw [← h,issuedAt_eq _ _ _ _ _ hs]
       exact hd
-    exact .inl ⟨n,l,Nat.le_sub_one_of_lt h,⟨m,s,hs,ha⟩,t,hd,ht⟩
-  · rintro (ht | ⟨⟨n,l,m,s,h,hs,ha⟩,t,hd,ht⟩)
+    exact .inl ⟨Nat.zero_lt_of_lt h,n,l,Nat.le_sub_one_of_lt h,⟨m,s,hs,ha⟩,t,hd,ht⟩
+  · rintro (⟨_,ht⟩ | ⟨⟨n,l,m,s,h,hs,ha⟩,t,hd,ht⟩)
     · exact through_mono dep la c hk r b p (Nat.sub_le _ _) ht
     refine ⟨n,l,h.le,⟨m,s,hs,ha⟩,t,?_,ht⟩
     dsimp only [sendInstant] at hd
     rw [← h,issuedAt_eq _ _ _ _ _ hs] at hd
     exact hd
 
-theorem firstRepair_iff (hq : 0 < q) (p : UnifiedSpace H R) :
+theorem firstRepair_iff (p : UnifiedSpace H R) :
     firstRepair dep la c hk r b p q ↔
       pivotal dep la c hk r b q p ∧ packetTimely dep la c hk r b q p := by
-  have he : (∃ j, j < q ∧ recoveredThrough dep la c hk r b p j) ↔
-      recoveredThrough dep la c hk r b p (q-1) := by
-    constructor
-    · rintro ⟨j,hj,hr⟩
-      unfold recoveredThrough at hr ⊢
-      dsimp only at hr ⊢
-      refine repair_mono _ _ _ _ _ ?_ hr
-      exact fun i hi => decide_eq_true (through_mono dep la c hk r b p
-        (Nat.le_sub_one_of_lt hj) (of_decide_eq_true hi))
-    exact fun h => ⟨q-1,by omega,h⟩
-  rw [firstRepair,he]
+  rw [firstRepair,recoveredBefore_iff]
   by_cases h : packetTimely dep la c hk r b q p
   · have hr := through_succ dep la c hk r b q p
     simp only [h,and_true] at hr
     have hf : (fun i => decide (timelyThrough dep la c hk r b p q i)) =
-        fun i => decide (timelyThrough dep la c hk r b p (q-1) i ∨ offered dep la c r b q kn p i) :=
+        fun i => decide (timelyBefore dep la c hk r b q p i ∨ offered dep la c r b q kn p i) :=
       funext fun i => decide_eq_decide.mpr (hr i)
     simp only [pivotal,recoveredThrough,hf,h,true_and,and_comm]
   have hr := through_succ dep la c hk r b q p
   simp only [h,and_false,or_false] at hr
-  have hf : timelyThrough dep la c hk r b p q = timelyThrough dep la c hk r b p (q-1) :=
+  have hf : timelyThrough dep la c hk r b p q = timelyBefore dep la c hk r b q p :=
     funext fun i => propext (hr i)
-  simp only [recoveredThrough,hf,h,and_false,and_not_self]
+  simp only [recoveredThrough,recoveredBefore,hf,h,and_false,and_not_self]
 
 private theorem pivotal_offer (p : UnifiedSpace H R) (h : pivotal dep la c hk r b q p) :
     ∃ i, offered dep la c r b q kn p i := by
@@ -1611,19 +1641,20 @@ private theorem transfer_earlier (hq : 0 < q)
   exact ⟨n,l,hn.ge.trans hle,⟨m,s,hs,ha⟩,t,hd,ht⟩
 
 include heq in
-private theorem transfer_pivotal (hq : 0 < q)
+private theorem transfer_pivotal
     (hp : physicalPrice dep la c hk (θ,ω) r b = physicalPrice dep la c hk (θ,ω') r b) :
     pivotal dep la c hk r b q (θ,ω) ↔ pivotal dep la c hk r b q (θ,ω') := by
   have hrev := fun d hd => (heq d hd).symm
-  have h1 : timelyThrough dep la c hk r b (θ,ω) (q-1) =
-      timelyThrough dep la c hk r b (θ,ω') (q-1) := funext fun i => propext
-    ⟨transfer_earlier dep la c hk r b q θ heq hq hp i,
-      transfer_earlier dep la c hk r b q θ hrev hq hp.symm i⟩
+  have h1 : timelyBefore dep la c hk r b q (θ,ω) =
+      timelyBefore dep la c hk r b q (θ,ω') := funext fun i => propext
+    (and_congr_right fun hq =>
+      ⟨transfer_earlier dep la c hk r b q θ heq hq hp i,
+        transfer_earlier dep la c hk r b q θ hrev hq hp.symm i⟩)
   have h2 : offered dep la c r b q kn (θ,ω) = offered dep la c r b q kn (θ,ω') :=
     funext fun i => propext
       ⟨fun h => (transfer_offer dep la c r b q θ heq kn i h).1,
        fun h => (transfer_offer dep la c r b q θ hrev kn i h).1⟩
-  simp only [pivotal,recoveredThrough,h1,h2]
+  simp only [pivotal,recoveredBefore,h1,h2]
 
 end Opportunity
 
@@ -1770,6 +1801,28 @@ private theorem refreshed_delivery (dep : Deployment H R) (p : UnifiedSpace H R)
 variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (r : Fin R) (b : ℕ) (T : Time) (j q : ℕ) (p : UnifiedSpace H R)
 
+/-- Refreshing the selected packet or any later one preserves both
+the choice of original and its committed deadline. -/
+theorem refreshed_selection (hj : j ≤ q) (u v : ℝ) :
+    let z := redrawPacket p dep.sender (dep.host r) q u v
+    (originalSelected dep la c hk r b j T p ↔ originalSelected dep la c hk r b j T z) ∧
+      (originalSelected dep la c hk r b j T p →
+        physicalPrice dep la c hk p r b = physicalPrice dep la c hk z r b) := by
+  intro z
+  let i := dep.sender
+  let d := dep.host r
+  have he := redraw_off p i d q u v hj
+  have hs : (unifiedWorld dep p).source = (unifiedWorld dep z).source :=
+    (unifiedWorld_eq_off_pktGe dep p.1 i d j he).2.1
+  have hi := index_unaffected dep la c hk r b p.1 j he
+  have hsel : originalSelected dep la c hk r b j T p ↔ originalSelected dep la c hk r b j T z := by
+    unfold originalSelected
+    rw [hs]
+    exact and_congr_right fun _ => and_congr_right fun _ =>
+      ⟨fun h => (hi h).1, fun h =>
+        (index_unaffected dep la c hk r b p.1 j (fun k hk' => (he k hk').symm) h).1⟩
+  exact ⟨hsel,fun h => (hi h.2.2).2⟩
+
 private theorem earlier_loss (hj : j < q) (u v : ℝ) :
     let z := redrawPacket p dep.sender (dep.host r) q u v
     slotLoss dep la c hk r b j T z = slotLoss dep la c hk r b j T p ∧
@@ -1781,13 +1834,7 @@ private theorem earlier_loss (hj : j < q) (u v : ℝ) :
   have he := redraw_off p i d q u v hj.le
   have hs : (unifiedWorld dep p).source = (unifiedWorld dep z).source :=
     (unifiedWorld_eq_off_pktGe dep p.1 i d j he).2.1
-  have hi := index_unaffected dep la c hk r b p.1 j he
-  have hsel : originalSelected dep la c hk r b j T p ↔ originalSelected dep la c hk r b j T z := by
-    unfold originalSelected
-    rw [hs]
-    exact and_congr_right fun _ => and_congr_right fun _ =>
-      ⟨fun h => (hi h).1, fun h =>
-        (index_unaffected dep la c hk r b p.1 j (fun k hk' => (he k hk').symm) h).1⟩
+  obtain ⟨hsel,hp⟩ := refreshed_selection dep la c hk r b T j q p hj.le u v
   have hl : lossAtSend dep p i d ((unifiedWorld dep p).source.handed b) j =
       lossAtSend dep z i d ((unifiedWorld dep z).source.handed b) j := by
     have hm := redraw_off p i d q u v le_rfl
@@ -1804,7 +1851,7 @@ private theorem earlier_loss (hj : j < q) (u v : ℝ) :
     rw [if_congr hsel rfl rfl,hl]
   intro h
   by_cases h' : originalSelected dep la c hk r b j T p
-  · exact (hi h'.2.2).2
+  · exact hp h'
   simp [slotLoss,h'] at h
 
 /-- Test one backoff against this particular block's command. The
@@ -1820,25 +1867,23 @@ private theorem slotLoss_cases :
   unfold slotLoss
   split_ifs <;> simp
 
-private theorem refreshed_recovery (hj : j < q) (u v : ℝ) :
+/-- On fixing the price, only the current channel outcome remains
+random in this first-recovery event under a two-coordinate refresh. -/
+theorem refreshed_first (u v : ℝ)
+    (hprice : physicalPrice dep la c hk p r b =
+      physicalPrice dep la c hk (redrawPacket p dep.sender (dep.host r) q u v) r b) :
     let s := sendInstant dep la c r q kn p
     let x := lossInputsAt dep p dep.sender (dep.host r) s
-    recoveryEvent dep la c hk r b T j q (redrawPacket p dep.sender (dep.host r) q u v) =
-      if slotLoss dep la c hk r b j T p = 1 ∧ pivotal dep la c hk r b q p then
-        if (x.sample u v).isSome then 0
-        else if retryOnTime dep la c hk r b q p s u then 1 else 0
-      else 0 := by
+    firstRepair dep la c hk r b (redrawPacket p dep.sender (dep.host r) q u v) q ↔
+      pivotal dep la c hk r b q p ∧ ¬(x.sample u v).isSome ∧
+        retryOnTime dep la c hk r b q p s u := by
   intro s x
   let z := redrawPacket p dep.sender (dep.host r) q u v
-  have hq := Nat.zero_lt_of_lt hj
   have he := redraw_off p dep.sender (dep.host r) q u v le_rfl
-  obtain ⟨hl,hp⟩ := earlier_loss dep la c hk r b T j q p hj u v
-  rw [recoveryEvent,hl,if_congr (firstRepair_iff dep la c hk r b q hq z) rfl rfl]
-  rcases slotLoss_cases dep la c hk r b T j p with h | h
-  · simp [h]
-  have hprice := hp h
+  rw [firstRepair_iff]
+  change pivotal dep la c hk r b q z ∧ packetTimely dep la c hk r b q z ↔ _
   have hpiv : pivotal dep la c hk r b q p ↔ pivotal dep la c hk r b q z :=
-    transfer_pivotal dep la c hk r b q p.1 he hq hprice
+    transfer_pivotal dep la c hk r b q p.1 he hprice
   by_cases hpv : pivotal dep la c hk r b q p
   · obtain ⟨i,hi⟩ := pivotal_offer dep la c hk r b q p hpv
     have hs : s = sendInstant dep la c r q kn z :=
@@ -1852,9 +1897,28 @@ private theorem refreshed_recovery (hj : j < q) (u v : ℝ) :
       rw [← hs,← hsrc,← hprice,refreshed_delivery]
       unfold x
       split <;> rename_i hcase <;> simp [hcase]
-    simp only [h,hpv,hpiv.mp hpv,true_and,ht]
-    cases (x.sample u v).isSome <;> simp
-  simp [h,hpv,mt hpiv.mpr hpv]
+    simp only [hpv,hpiv.mp hpv,ht]
+  simp [hpv,mt hpiv.mpr hpv]
+
+private theorem refreshed_recovery (hj : j < q) (u v : ℝ) :
+    let s := sendInstant dep la c r q kn p
+    let x := lossInputsAt dep p dep.sender (dep.host r) s
+    recoveryEvent dep la c hk r b T j q (redrawPacket p dep.sender (dep.host r) q u v) =
+      if slotLoss dep la c hk r b j T p = 1 ∧ pivotal dep la c hk r b q p then
+        if (x.sample u v).isSome then 0
+        else if retryOnTime dep la c hk r b q p s u then 1 else 0
+      else 0 := by
+  intro s x
+  obtain ⟨hl,hp⟩ := earlier_loss dep la c hk r b T j q p hj u v
+  rw [recoveryEvent,hl]
+  rcases slotLoss_cases dep la c hk r b T j p with h | h
+  · simp [h]
+  have he := refreshed_first dep la c hk r b q p u v (hp h)
+  dsimp only at he
+  rw [if_congr he rfl rfl, h]
+  change (if pivotal dep la c hk r b q p ∧ ¬(x.sample u v).isSome ∧
+    retryOnTime dep la c hk r b q p s u then 1 else 0) = _
+  by_cases hpv : pivotal dep la c hk r b q p <;> cases (x.sample u v).isSome <;> simp [hpv]
 
 /-- The per-packet probability used in the evaluator. Keep time and
 the whole network path fixed, then test each retry band against the
@@ -1866,7 +1930,7 @@ def timelyMass : ℝ :=
     retryMass (macRateAt dep p dep.sender (dep.host r) s) x.drop
       (retryOnTime dep la c hk r b q p s)
 
-private theorem timelyMass_eq :
+theorem timelyMass_eq :
     let s := sendInstant dep la c r q kn p
     let x := lossInputsAt dep p dep.sender (dep.host r) s
     (∫⁻ u, ∫⁻ v, if (x.sample u v).isSome then (0 : ℝ≥0∞)
