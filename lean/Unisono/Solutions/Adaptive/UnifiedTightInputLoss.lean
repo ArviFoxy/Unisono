@@ -44,7 +44,7 @@ def InputCheck.agrees (check : InputCheck) (y : Option ℝ) : Prop :=
   (check = .fresh none → y.isSome) ∧
     (y.isSome → check = .fresh none ∨ check = .fresh (some .catchup))
 
-private theorem availablePosition_spec (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+theorem availablePosition_spec (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
     (cache guard : ℝ → Bool) (hs : ∀ x, guard x → cache x) :
     let a := availablePosition u gain target last k cache
     let b := (playSampleStep u gain guard target last k).2
@@ -147,18 +147,22 @@ variable [DecidableEq H]
 
 /-- The state just before sample k includes proposals earlier in its own
 block, even for callbacks that arrived after some device deadlines. -/
+def previousProposal (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (r : Fin R) (orig : ℝ) (start k : ℕ) : Option (ℕ × ℝ) :=
+  let init := assocGet st.lastPlayed r none
+  match st.capRef with
+  | none => init
+  | some (ref, read, _) =>
+    runPlayStep tp.knobs.speedBound tp.lqrGain
+      (stepAskedGuard cfg tp h st r orig ref read)
+      (stepAskedTarget cfg tp h st r orig ref read) start init (k - start)
+
 def checkBlock (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)
     (delivered : ℝ → Bool) (k : ℕ) : InputCheck :=
   if syncIsFresh cfg tp.knobs h st now then
     let orig := stepAskedOrig1 cfg tp st now r (List.range' start len) report
-    let init := assocGet st.lastPlayed r none
-    let last := match st.capRef with
-      | none => init
-      | some (ref, read, _) =>
-        runPlayStep tp.knobs.speedBound tp.lqrGain
-          (stepAskedGuard cfg tp h st r orig ref read)
-          (stepAskedTarget cfg tp h st r orig ref read) start init (k - start)
+    let last := previousProposal cfg tp h st r orig start k
     .fresh (freshMuteAt cfg tp h st now r orig delivered last k)
   else .stale
 
@@ -200,7 +204,7 @@ theorem checkBlock_agrees (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h 
   have hj : j < len := by omega
   have he := stepAsked_eq_foldPlayStep cfg tp h st now r (List.range' start len) report
   dsimp only at he
-  unfold checkBlock
+  unfold checkBlock previousProposal
   cases hf : syncIsFresh cfg tp.knobs h st now
   · rw [hf] at he
     simp only [Bool.false_eq_true, ↓reduceIte]
@@ -343,7 +347,7 @@ def inputRate (dep : Deployment H R) (charge : UnifiedSpace H R → Fin R → �
     (unifiedWorld dep p).accruedOutputs (fun r k => charge p r k) T ∂unifiedMeasure
 
 omit [Fintype H] in
-private theorem inputRate_mono (dep : Deployment H R)
+theorem inputRate_mono (dep : Deployment H R)
     {a b : UnifiedSpace H R → Fin R → ℕ → ℕ}
     (h : ∀ p r k, a p r k ≤ b p r k) : inputRate dep a ≤ inputRate dep b := by
   unfold inputRate longRun

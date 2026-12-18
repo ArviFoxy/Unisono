@@ -1,0 +1,916 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
+module
+public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
+public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
+import Unisono.Spec.Topologies
+
+/-!
+# From physical receipts to delivery failures at playback
+
+Price each attempted window using the grid level on its side of the
+receiver's switch. A request can arrive before that deadline or leave
+extra time. The two corrections compare the same set of alternatives,
+including the regulator's second position on resumption.
+-/
+@[expose] public noncomputable section
+
+namespace Unisono.Solutions.Tight
+
+open scoped ENNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+
+variable {H : Type} {R : ℕ}
+
+private theorem frame_range (la : ℕ+) {x : ℝ} (hx : 0 ≤ x) (j : ℕ) :
+    |(j : ℝ) - x| < (la : ℕ) ↔
+      ⌊x⌋₊ - ((la : ℕ) - 1) ≤ j ∧
+      j ≤ ⌊x⌋₊ + (if (⌊x⌋₊ : ℝ) < x then (la : ℕ) else (la : ℕ) - 1) := by
+  have hla := la.pos
+  have hf := Nat.floor_le hx
+  have hc := Nat.lt_floor_add_one x
+  rw [abs_lt]
+  have hl : -(↑(la : ℕ) : ℝ) < (j : ℝ) - x ↔ ⌊x⌋₊ < j + (la : ℕ) := by
+    constructor
+    · intro h
+      exact_mod_cast (show (⌊x⌋₊ : ℝ) < (j : ℝ) + (la : ℕ) by linarith only [hf,h])
+    · intro h
+      have h' : (⌊x⌋₊ : ℝ) + 1 ≤ (j : ℝ) + (la : ℕ) := by exact_mod_cast Nat.succ_le_of_lt h
+      linarith only [hc,h']
+  rw [hl]
+  refine and_congr (by omega) ?_
+  split
+  next h =>
+    constructor
+    · intro h'
+      have hle : j < ⌊x⌋₊ + (la : ℕ) + 1 := by
+        exact_mod_cast (show (j : ℝ) < (⌊x⌋₊ : ℝ) + (la : ℕ) + 1 by linarith only [hc,h'])
+      omega
+    · intro h'
+      have hle : (j : ℝ) ≤ (⌊x⌋₊ : ℝ) + (la : ℕ) := by exact_mod_cast h'
+      linarith only [h,hle]
+  next h =>
+    rw [show j ≤ ⌊x⌋₊ + ((la : ℕ) - 1) ↔ j < ⌊x⌋₊ + (la : ℕ) by omega]
+    rw [← Nat.cast_lt (α := ℝ), Nat.cast_add, sub_lt_iff_lt_add, add_comm _ x, le_antisymm hf (not_lt.mp h)]
+
+private theorem div_range {bs lo hi b : ℕ} (hbs : 0 < bs) (h : lo ≤ hi) :
+    lo / bs ≤ b ∧ b ≤ hi / bs ↔ ∃ j, lo ≤ j ∧ j ≤ hi ∧ j / bs = b := by
+  constructor
+  · rintro ⟨hl,hh⟩
+    refine ⟨max lo (b*bs), le_max_left _ _, max_le h ((Nat.le_div_iff_mul_le hbs).mp hh),
+      le_antisymm (Nat.le_of_lt_succ ?_) ((Nat.le_div_iff_mul_le hbs).mpr (le_max_right _ _))⟩
+    apply (Nat.div_lt_iff_lt_mul hbs).mpr
+    exact max_lt ((Nat.div_lt_iff_lt_mul hbs).mp (Nat.lt_succ_of_le hl))
+      (Nat.mul_lt_mul_of_pos_right (Nat.lt_succ_self _) hbs)
+  · rintro ⟨j,hl,hh,rfl⟩
+    exact ⟨Nat.div_le_div_right hl, Nat.div_le_div_right hh⟩
+
+theorem blockRange_spec (la : ℕ+) {bs : ℕ} (hbs : 0 < bs) {x : ℝ} (hx : 0 ≤ x) (b : ℕ) :
+    let range := blockRange bs (la : ℕ) x
+    b ∈ List.range' range.1 (range.2 + 1 - range.1) ↔
+      ∃ j : ℕ, |(j : ℝ) - x| < (la : ℕ) ∧ j / bs = b := by
+  intro range
+  rw [List.mem_range'_1]
+  have he : range = ((⌊x⌋₊ - ((la : ℕ) - 1)) / bs,
+      (⌊x⌋₊ + (if (⌊x⌋₊ : ℝ) < x then (la : ℕ) else (la : ℕ) - 1)) / bs) := by
+    simp only [range, blockRange, show AlgScalar.floorNat x = ⌊x⌋₊ from rfl,
+      show (AlgScalar.lt (AlgScalar.ofNat ⌊x⌋₊) x = true) ↔ (⌊x⌋₊ : ℝ) < x from decide_eq_true_iff]
+  rw [show (range.1 ≤ b ∧ b < range.1 + (range.2 + 1 - range.1)) ↔
+    range.1 ≤ b ∧ b ≤ range.2 by omega, he, div_range hbs (by omega)]
+  simp only [frame_range la hx, and_assoc]
+
+/-- A remote host can gain frames only on arrival. The event queue
+ranks every request ahead of a same-time arrival, including FEC. -/
+private theorem remote_gain_lt_asked [DecidableEq H] {Msg : Type} (σ : CodedSolution H R Msg)
+    (w : World H R) (la : ℕ+) (r : Fin R) (h : H) (hr : h ≠ w.sender) (i k : ℕ)
+    (hg : k ∈ (σ.states w la (i+1)).held h)
+    (hn : k ∉ (σ.states w la i).held h) :
+    σ.eventTime w la i < (w.speaker r).asked ((σ.states w la i).askedNext r) := by
+  let st := σ.states w la i
+  obtain ⟨e,he⟩ := earliest_exists (st.toState.key w) st.toState.due_ne_nil
+  change k ∈ (st.step σ w la).held h at hg
+  change k ∉ st.held h at hn
+  unfold CodedState.step at hg
+  rw [he] at hg
+  cases e with
+  | handed b => simp [CodedState.handle_held, hr, hn] at hg
+  | asked r' b =>
+    by_cases hh : h = w.host r'
+    · subst h; simp [CodedState.handle_held, Observation.frames, hn] at hg
+    · simp [CodedState.handle_held, hh, hn] at hg
+  | timer j =>
+    cases he' : st.timers[j]? with
+    | none => simp [he', hn] at hg
+    | some u =>
+      by_cases hh : h = u.host
+      · subst h; simp [he', CodedState.handle_held, Observation.frames, hn] at hg
+      · simp [he', CodedState.handle_held, hh, hn] at hg
+  | arrival j =>
+    have ht : σ.eventTime w la i = (st.toState.key w (.arrival j)).1 := by
+      unfold CodedSolution.eventTime
+      rw [he]
+    rw [ht]
+    rcases (earliest_spec_lex _ _ _ he).2 (.asked r (st.askedNext r))
+        (st.toState.asked_mem_due r) with hlt | ⟨_,hrank⟩
+    · exact hlt
+    · simp only [State.key] at hrank
+      have := r.isLt
+      omega
+
+/-- Local capture may precede a request at the same time. -/
+def receiptTest (remote : Bool) (a t : ℝ) : Bool :=
+  if remote then AlgScalar.lt a t else AlgScalar.le a t
+
+def receiptLower (remote : Bool) (s : Service) : ℕ :=
+  (!(if remote then s.strict else s.inclusive)).toNat
+
+private theorem noRequest_lower (remote : Bool) : receiptLower remote ⟨true,true,true⟩ = 0 := by
+  cases remote <;> rfl
+
+section Receipts
+variable [DecidableEq H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+  {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
+
+include hk in
+private theorem held_iff_first_frame (n j b : ℕ)
+    (hj : j / (AlgConfig.ofDeployment dep).capBlock = b) :
+    let σ := unifiedTightSolution dep la c kn
+    let held := (σ.states (unifiedWorld dep p) la n).held (dep.host r)
+    j ∈ held ↔ b * (AlgConfig.ofDeployment dep).capBlock ∈ held := by
+  have hb : 0 < (AlgConfig.ofDeployment dep).capBlock := by
+    rw [capBlock_eq]; exact dep.devBlockSize_pos none
+  have he := hj.trans (Nat.mul_div_cancel b hb).symm
+  have h := (tightHeldInv_run dep la c hk p la (lt_of_le_of_lt
+    (Nat.zero_le r.val) r.isLt) n).transport_whole (dep.host r)
+  exact ⟨fun h' => h _ h' _ he, fun h' => h _ h' _ he.symm⟩
+
+/-- The state at step n excludes that event. Earlier receipt times
+suffice and later times are impossible, with no assumption about ties. -/
+theorem blockReceipt_bounds (kn : TightKnobs ℝ) (w : World H R) (b n : ℕ)
+    (ht : (unifiedTightSolution dep la c kn).eventTime w la n =
+      (w.speaker r).asked (((unifiedTightSolution dep la c kn).states w la n).askedNext r)) :
+    let σ := unifiedTightSolution dep la c kn
+    let first := blockReceipt dep la c kn w r b
+    let held := b * (AlgConfig.ofDeployment dep).capBlock ∈ (σ.states w la n).held (dep.host r)
+    (first.any (fun t => decide (t < σ.eventTime w la n)) → held) ∧
+    (held → first.any (fun t => receiptTest (decide (dep.host r ≠ w.sender)) t (σ.eventTime w la n))) := by
+  intro σ first held
+  let k := b * (AlgConfig.ofDeployment dep).capBlock
+  have hh : held → ∃ i, k ∈ (σ.states w la (i+1)).held (dep.host r) ∧ i < n := by
+    intro h
+    cases n with
+    | zero => cases h
+    | succ i => exact ⟨i,h,Nat.lt_succ_self i⟩
+  dsimp only [first, blockReceipt]
+  split
+  next he =>
+    constructor
+    · intro ht
+      have ht' : σ.eventTime w la (Nat.find he) < σ.eventTime w la n := of_decide_eq_true ht
+      have hi : Nat.find he < n := lt_of_not_ge fun h =>
+        (not_lt_of_ge (σ.eventTime_mono w la h)) ht'
+      exact Unisono.Solutions.Adaptive.codedSolution_held_mono σ w la (dep.host r)
+        (Nat.succ_le_of_lt hi) (Nat.find_spec he)
+    · intro h
+      obtain ⟨i,hi,hin⟩ := hh h
+      have hle := (Nat.find_min' he hi).trans hin.le
+      by_cases hr : dep.host r = w.sender
+      · have hn : ¬decide (dep.host r ≠ w.sender) = true := fun h => (of_decide_eq_true h) hr
+        rw [Option.any_some, receiptTest, ite_eq_right hn]
+        exact decide_eq_true (σ.eventTime_mono w la hle)
+      have hnew : k ∉ (σ.states w la (Nat.find he)).held (dep.host r) := by
+        intro hg
+        obtain ⟨j,hj,hlt⟩ : ∃ j, k ∈ (σ.states w la (j+1)).held (dep.host r) ∧ j < Nat.find he := by
+          generalize Nat.find he = m at hg ⊢
+          cases m with
+          | zero => cases hg
+          | succ j => exact ⟨j,hg,Nat.lt_succ_self j⟩
+        exact Nat.find_min he hlt hj
+      have hc := remote_gain_lt_asked σ w la r _ hr _ k (Nat.find_spec he) hnew
+      have hm := (w.speaker r).asked_mono
+        (Unisono.Solutions.Adaptive.askedNext_monotone σ w la r hle)
+      rw [Option.any_some, receiptTest, ite_eq_left (decide_eq_true hr)]
+      exact decide_eq_true ((hc.trans_le hm).trans_eq ht.symm)
+  next he =>
+    refine ⟨by simp, fun h => ?_⟩
+    obtain ⟨i,hi,_⟩ := hh h
+    exact (he ⟨i,hi⟩).elim
+
+include hk in
+/-- A single receipt timestamp represents every frame in a block, even
+after a parity recovery or an eviction from the controller's cache. -/
+theorem demandAt_receipt_bounds (n sw : ℕ)
+    (ht : (unifiedTightSolution dep la c kn).eventTime (unifiedWorld dep p) la n =
+      ((unifiedWorld dep p).speaker r).asked
+        (((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).askedNext r))
+    (old new x : ℝ) :
+    let w := unifiedWorld dep p
+    let σ := unifiedTightSolution dep la c kn
+    let t := σ.eventTime w la n
+    let got := blockReceipt dep la c kn w r
+    let win := demandAt (AlgConfig.ofDeployment dep).capBlock (la : ℕ) sw old new x
+    let delivered := (playable la ((σ.states w la n).held (dep.host r)) (some x)).isSome
+    (win.any (·.ready (fun b _ => (got b).any (fun a => AlgScalar.lt a t))) → delivered) ∧
+    (delivered → win.any (·.ready (fun b _ => (got b).any (fun a =>
+      receiptTest (decide (dep.host r ≠ dep.sender)) a t)))) := by
+  intro w σ t got win delivered
+  have hb : 0 < (AlgConfig.ofDeployment dep).capBlock := by
+    rw [capBlock_eq]; exact dep.devBlockSize_pos none
+  have hd : delivered = true ↔ 0 ≤ x ∧ ∀ j : ℕ, |(j : ℝ) - x| < (la : ℕ) →
+      j ∈ (σ.states w la n).held (dep.host r) := by
+    dsimp only [delivered, playable]
+    split
+    next h => exact iff_of_true rfl h
+    next h => exact iff_of_false (by decide) h
+  rw [hd]
+  dsimp only [win, demandAt]
+  split
+  next h =>
+    have h' : x < 0 := of_decide_eq_true h
+    simp [not_le.mpr h']
+  next h =>
+    have hx : 0 ≤ x := not_lt.mp fun ht => h (decide_eq_true ht)
+    simp only [Option.any_some, BlockDemand.ready, List.all_eq_true]
+    constructor
+    · intro hs
+      refine ⟨hx, fun j hj => ?_⟩
+      let b := j / (AlgConfig.ofDeployment dep).capBlock
+      exact (held_iff_first_frame dep la c hk p r n j b rfl).mpr
+        ((blockReceipt_bounds dep la c r kn w b n ht).1
+          (hs b ((blockRange_spec la hb hx b).mpr ⟨j,hj,rfl⟩)))
+    · intro hs b hb'
+      obtain ⟨j,hj,he⟩ := (blockRange_spec la hb hx b).mp hb'
+      exact (blockReceipt_bounds dep la c r kn w b n ht).2
+        ((held_iff_first_frame dep la c hk p r n j b he).mp (hs.2 j hj))
+
+end Receipts
+
+/-- Testing both recorded windows gives the same answer as the
+regulator's own search, even when the two positions coincide. -/
+theorem requests_served (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+    (window : ℝ → Option (BlockDemand ℝ)) (ok : ℕ → ℝ → Bool) :
+    (requests u gain target last k window).any (fun q => served q ok) =
+      (availablePosition u gain target last k (fun x => (window x).any (·.ready ok))).isSome := by
+  let g := fun x => (window x).any (·.ready ok)
+  cases last with
+  | none =>
+    simp only [requests, availablePosition, playSampleStep]
+    split_ifs <;> simp_all [served, show ∀ x : ℝ, AlgScalar.lt x x = false from
+      fun x => decide_eq_false (lt_irrefl x)]
+  | some prev =>
+    rcases prev with ⟨i,z⟩
+    by_cases hi : k == i+1
+    · simp only [requests, availablePosition, playSampleStep, hi, ↓reduceIte]
+      split_ifs <;> simp_all [served, show ∀ x : ℝ, AlgScalar.lt x x = false from
+        fun x => decide_eq_false (lt_irrefl x)]
+    let lo := z + (1+u)
+    let a := max lo (min (z + ((k-i : ℕ) : ℝ) * (1+u)) target)
+    let b := max lo (max 0 target)
+    have hrefl : AlgScalar.lt a a = false := decide_eq_false (lt_irrefl a)
+    simp only [requests, availablePosition, playSampleStep, hi, ↓reduceIte]
+    change served (window a, (if (AlgScalar.lt a a || AlgScalar.lt a a) then
+        (some (k,a), some a) else if (AlgScalar.lt a b || AlgScalar.lt b a) then
+        (some (k,b), some b) else (some (i,z), none)).2.bind window) ok =
+      (if g a then (some (k,a), some a) else if g b then
+        (some (k,b), some b) else (some (i,z), none)).2.isSome
+    rw [hrefl]
+    by_cases hab : a = b
+    · rw [← hab, hrefl]
+      split_ifs <;> simp_all [served, g]
+    have hne : (AlgScalar.lt a b || AlgScalar.lt b a) = true := by
+      rw [Bool.or_eq_true]
+      exact (lt_or_gt_of_ne hab).imp (fun h => decide_eq_true h) (fun h => decide_eq_true h)
+    rw [hne]
+    split_ifs <;> simp_all [served, g]
+
+private theorem candidate_delivery_iff (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+    (cache delivered guard : ℝ → Bool) (h : ∀ x, cache x → delivered x) :
+    candidateFailure u gain target last k cache delivered guard = some .delivery ↔
+      (availablePosition u gain target last k (fun _ => true)).isSome ∧
+      ¬(availablePosition u gain target last k delivered).isSome := by
+  have hm := (availablePosition_spec u gain target last k delivered cache h).1
+  change (availablePosition u gain target last k cache).isSome →
+    (availablePosition u gain target last k delivered).isSome at hm
+  have has : (availablePosition u gain target last k (fun _ => true)).isSome = true ↔
+      ¬(last.isNone && AlgScalar.lt target s0) = true := by
+    cases last with
+    | none => simp only [availablePosition, playSampleStep]; split_ifs <;> simp_all
+    | some a => rcases a with ⟨i,z⟩; simp only [availablePosition, playSampleStep]; split_ifs <;> simp
+  rw [has]
+  unfold candidateFailure
+  cases ha : availablePosition u gain target last k cache with
+  | none => split_ifs <;> simp_all
+  | some x =>
+    have hs := hm (by rw [ha]; rfl)
+    simp only [hs, not_true_eq_false, and_false, iff_false]
+    split_ifs <;> simp
+
+def noRequest : Service := ⟨true,true,true⟩
+
+private theorem service_upper_eq (s : Service) : s.upper = (!s.strict).toNat := by
+  rcases s with ⟨_ | _,_ | _,_⟩ <;> rfl
+
+private theorem request_service_bounds (remote : Bool) (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (r : Fin R) (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked u gain target : ℝ)
+    (last : Option (ℕ × ℝ)) (k : ℕ) (cache delivered guard : ℝ → Bool)
+    (window : ℝ → Option (BlockDemand ℝ)) (h : ∀ x, cache x → delivered x)
+    (hw : ∀ x,
+      ((window x).any (·.ready (fun b _ => (first b).any (fun a => AlgScalar.lt a asked))) → delivered x) ∧
+      (delivered x → (window x).any (·.ready (fun b _ => (first b).any (fun a => receiptTest remote a asked))))) :
+    let charge := if candidateFailure u gain target last k cache delivered guard =
+      some .delivery then 1 else 0
+    let cost := ((requests u gain target last k window).map
+      (service cfg tp r capture first asked)).getD noRequest
+    receiptLower remote cost ≤ charge ∧ charge ≤ cost.upper := by
+  let strict := fun b (_ : ℝ) => (first b).any (fun a => AlgScalar.lt a asked)
+  let incl := fun b (_ : ℝ) => (first b).any (fun a => receiptTest remote a asked)
+  let q := requests u gain target last k window
+  have hs : (q.any (fun d => served d strict)) →
+      (availablePosition u gain target last k delivered).isSome := by
+    unfold q
+    rw [requests_served]
+    exact (availablePosition_spec u gain target last k delivered _ fun x => (hw x).1).1
+  have hi : (availablePosition u gain target last k delivered).isSome →
+      (q.any (fun d => served d incl)) := by
+    unfold q
+    rw [requests_served]
+    exact (availablePosition_spec u gain target last k _ delivered fun x => (hw x).2).1
+  have he : q.isSome = (availablePosition u gain target last k (fun _ => true)).isSome := by
+    simp only [q, requests, Option.isSome_map]
+  dsimp only
+  rw [if_congr (candidate_delivery_iff _ _ _ _ _ _ _ _ h) rfl rfl, ← he]
+  change receiptLower remote ((q.map (service cfg tp r capture first asked)).getD noRequest) ≤ _ ∧
+    _ ≤ ((q.map (service cfg tp r capture first asked)).getD noRequest).upper
+  rw [service_upper_eq]
+  cases hq : q with
+  | none => simp [noRequest, noRequest_lower]
+  | some d =>
+    rw [hq, Option.any_some] at hs hi
+    change (served d strict → _) at hs
+    have hl : receiptLower remote (service cfg tp r capture first asked d) =
+        (!(served d incl)).toNat := by cases remote <;> rfl
+    simp only [Option.isSome_some, true_and, Option.map_some, Option.getD_some, hl]
+    change (!(served d incl)).toNat ≤ _ ∧ _ ≤ (!(served d strict)).toNat
+    split
+    next hn =>
+      have hf := Bool.eq_false_iff.mpr (mt hs hn)
+      rw [hf]
+      cases served d incl <;> decide
+    next hn =>
+      rw [hi (not_not.mp hn)]
+      exact ⟨le_rfl,Nat.zero_le _⟩
+
+def InputCheck.delivery : InputCheck → ℕ
+  | .fresh x => if x = some .delivery then 1 else 0
+  | _ => 0
+
+variable [DecidableEq H]
+
+def blockService (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)
+    (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked : ℝ) (k : ℕ) : Service :=
+  if syncIsFresh cfg tp.knobs h st now then
+    let orig := stepAskedOrig1 cfg tp st now r (List.range' start len) report
+    let last := previousProposal cfg tp h st r orig start k
+    ((requestAt cfg tp h st now r orig last k).map
+      (service cfg tp r capture first asked)).getD noRequest
+  else noRequest
+
+private theorem blockService_bounds (remote : Bool) (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)
+    (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked : ℝ) (k : ℕ) (delivered : ℝ → Bool)
+    (hc : ∀ x, candPlayableK tp.lookahead st.held x → delivered x)
+    (hw : ∀ old new x : ℝ,
+      let win := demandAt cfg.capBlock tp.lookahead st.switchFrame old new x
+      (win.any (·.ready (fun b _ => (first b).any (fun a => AlgScalar.lt a asked))) → delivered x) ∧
+      (delivered x → win.any (·.ready (fun b _ => (first b).any (fun a => receiptTest remote a asked))))) :
+    let s := blockService cfg tp h st now r start len report capture first asked k
+    let d := (checkBlock cfg tp h st now r start len report delivered k).delivery
+    receiptLower remote s ≤ d ∧ d ≤ s.upper := by
+  dsimp only [checkBlock, blockService]
+  cases hf : syncIsFresh cfg tp.knobs h st now
+  · exact ⟨le_of_eq (noRequest_lower remote),le_rfl⟩
+  simp only [↓reduceIte, InputCheck.delivery, freshMuteAt, requestAt]
+  cases hb : stepAskedFenceOk cfg tp h st now
+  · exact ⟨le_of_eq (noRequest_lower remote),le_rfl⟩
+  cases hs : st.capRef with
+  | none => exact ⟨le_of_eq (noRequest_lower remote),le_rfl⟩
+  | some info =>
+    rcases info with ⟨ref,read,lat⟩
+    simp only [↓reduceIte]
+    exact request_service_bounds remote cfg tp r capture first asked _ _ _ _ k _ delivered _ _ hc (hw _ _)
+
+section Run
+variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+
+/-- The callback deadline is in true time. Its clock reading is used
+only for computing the regulator inputs. -/
+def requestedServiceAt (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (k b n : ℕ)
+    (cutoff : ℝ) : Service :=
+  let w := unifiedWorld dep p
+  let d := w.speaker r
+  let h := dep.host r
+  let cfg := AlgConfig.ofDeployment dep
+  if d.asked b < d.out k then
+    blockService cfg (tightParamsOfDeployment dep la c kn) h
+      (tightHostStateAt dep la c kn w la h n) ((w.clock h).read (d.asked b)) r (d.first b)
+      (d.first (b+1) - d.first b) (d.reported b) (fun j => w.source.capture (j * cfg.capBlock))
+      (blockReceipt dep la c kn w r) cutoff k
+  else noRequest
+
+def requestedService (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (k b n : ℕ) : Service :=
+  requestedServiceAt dep la c kn p r k b n (((unifiedWorld dep p).speaker r).asked b)
+
+private theorem requestedService_bounds (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
+    (r : Fin R) (k b n : ℕ)
+    (hbn : ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).askedNext r = b)
+    (he : earliest
+      (((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).toState.key
+        (unifiedWorld dep p))
+      ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).toState.due
+        = some (.asked r b)) :
+    let s := requestedService dep la c kn p r k b n
+    let d := (checkRequested dep la c kn p r k b n).delivery
+    receiptLower (decide (dep.host r ≠ dep.sender)) s ≤ d ∧ d ≤ s.upper := by
+  let σ := unifiedTightSolution dep la c kn
+  let w := unifiedWorld dep p
+  let tp := tightParamsOfDeployment dep la c kn
+  have ht : σ.eventTime w la n = (w.speaker r).asked b := by
+    unfold CodedSolution.eventTime
+    rw [he]; rfl
+  dsimp only [requestedService, requestedServiceAt, checkRequested]
+  split
+  · apply blockService_bounds
+    · intro x hx
+      rw [playable_of_candPlayableK_run dep la c hk p
+        (lt_of_le_of_lt (Nat.zero_le r.val) r.isLt) _ n hx]
+      rfl
+    · intro old new x
+      have ha : tp.lookahead = (la : ℕ) := max_eq_right la.pos
+      have ht' : σ.eventTime w la n = (w.speaker r).asked ((σ.states w la n).askedNext r) := by
+        rw [hbn]; exact ht
+      have hw := demandAt_receipt_bounds dep la c hk p r n
+        (tightHostStateAt dep la c kn w la (dep.host r) n).switchFrame ht' old new x
+      dsimp only at hw
+      rw [ht] at hw
+      unfold tp at ha
+      rw [ha]
+      exact hw
+  · exact ⟨le_of_eq (noRequest_lower _),le_rfl⟩
+
+variable [Fintype H]
+
+def outputService (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Service :=
+  let b := ((unifiedWorld dep p).speaker r).blockOf k
+  let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
+  requestedService dep la c kn p r k b n
+
+/-- The grid term counts failures of the entire requested window at the
+receiver's commanded grid point. Extra time is credited only when some
+attempt has every block strictly before the callback. -/
+theorem outputService_delivery_bounds (hk : TightKnobsValid kn)
+    (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+    let s := outputService dep la c hk p r k
+    let d := (outputCheck dep la c hk p r k).delivery
+    receiptLower (decide (dep.host r ≠ dep.sender)) s ≤ d ∧ d ≤ s.gridMiss + s.early - s.slack := by
+  let b := ((unifiedWorld dep p).speaker r).blockOf k
+  have h := Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
+  exact requestedService_bounds dep la c hk p r k b _ h.1 h.2
+
+/-- On remote speakers the delivery category equals the signed grid
+charge exactly. Equal-time arrivals never rescue a remote request. -/
+theorem outputService_remote_eq (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
+    (k : ℕ) (hr : dep.host r ≠ dep.sender) :
+    let s := outputService dep la c hk p r k
+    (outputCheck dep la c hk p r k).delivery = s.gridMiss + s.early - s.slack := by
+  obtain ⟨hl,hu⟩ := outputService_delivery_bounds dep la c hk p r k
+  rw [decide_eq_true hr, receiptLower, ite_eq_left rfl, ← service_upper_eq] at hl
+  exact le_antisymm hu hl
+
+/-- Remove the transport category once. All other charges, including
+the separate timing ambiguity at a possible catch-up, keep their signs. -/
+def blockMinimum (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
+  let a := outputCheck dep la c hk p r k
+  a.minimum - a.delivery +
+    receiptLower (decide (dep.host r ≠ dep.sender)) (outputService dep la c hk p r k)
+
+def blockMaximum (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
+  let w := unifiedWorld dep p
+  let f := (unifiedTightSolution dep la c kn).plays w la r
+  let a := outputCheck dep la c hk p r k
+  let s := outputService dep la c hk p r k
+  a.maximum - a.delivery + (s.gridMiss + s.early - s.slack) + extraCapAt dep w r f k
+
+theorem missedAt_block_bounds (hk : TightKnobsValid kn)
+    (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+    let f := (unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la r
+    blockMinimum dep la c hk p r k ≤ missedAt f k ∧
+    missedAt f k ≤ blockMaximum dep la c hk p r k := by
+  have hi := missedAt_input_bounds dep la c hk p r k
+  have hs := outputService_delivery_bounds dep la c hk p r k
+  have hd (a : InputCheck) : a.delivery ≤ a.minimum := by
+    cases a with
+    | fresh q =>
+      cases q with
+      | none => decide
+      | some x => cases x <;> decide
+    | _ => decide
+  have := hd (outputCheck dep la c hk p r k)
+  dsimp only [blockMinimum, blockMaximum] at *
+  omega
+
+/-- Unconditional bounds on missed audio under the full prior. Keep the
+grid debit and credit together inside the integral and limsup. The rates
+still depend on the controller's causal history and physical receipts. -/
+theorem unifiedTightSolution_longRun_missed_block_bounds (hk : TightKnobsValid kn) :
+    let missed := tightOutputRate dep la c kn (fun _ _ f k => missedAt f k)
+    inputRate dep (blockMinimum dep la c hk) ≤ missed ∧
+    missed ≤ inputRate dep (blockMaximum dep la c hk) := by
+  let m := fun (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) =>
+    missedAt ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la r) k
+  exact ⟨inputRate_mono dep (b := m) fun p r k => (missedAt_block_bounds dep la c hk p r k).1,
+    inputRate_mono dep (a := m) fun p r k => (missedAt_block_bounds dep la c hk p r k).2⟩
+
+end Run
+
+/-- Even with clock drift, a request cannot precede the first output
+by more than the hardware lead in units of the slowest clock. Device
+jitter, FIFO backlogs and host pauses may only move it later. -/
+theorem requestFloor_le_asked (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
+    let d := (unifiedWorld dep p).speaker r
+    requestFloor (AlgConfig.ofDeployment dep) r (d.out (d.first b)) ≤ d.asked b := by
+  intro d
+  have h := unifiedWorld_out_sub_asked_le_of_le dep p r
+    (b' := b) (k := b * dep.devBlockSize (some (dep.device r))) le_rfl
+  rw [sub_self, zero_div, zero_add] at h
+  change d.out (d.first b) - Real.exp maxClockLogRateK * dep.speakerLead r ≤ d.asked b
+  rw [maxClockLogRateK_eq]
+  exact sub_le_comm.mp h
+
+omit [DecidableEq H] in
+private theorem served_mono (q : Requests ℝ) {a b : ℕ → ℝ → Bool}
+    (h : ∀ i l, a i l → b i l) (ha : served q a) : served q b := by
+  have hh (opt : Option (BlockDemand ℝ)) : opt.any (·.ready a) → opt.any (·.ready b) := by
+    cases opt with
+    | none => exact id
+    | some w =>
+      simp only [Option.any_some, BlockDemand.ready, List.all_eq_true]
+      exact fun hw i hi => h i _ (hw i hi)
+  simp only [served, Bool.or_eq_true] at ha ⊢
+  exact ha.imp (hh _) (hh _)
+
+omit [DecidableEq H] in
+private theorem service_upper_anti (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (r : Fin R)
+    (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (q : Requests ℝ) {a b : ℝ} (h : a ≤ b) :
+    (service cfg tp r capture first b q).upper ≤ (service cfg tp r capture first a q).upper := by
+  rw [service_upper_eq, service_upper_eq]
+  let ok := fun (t : ℝ) (i : ℕ) (_ : ℝ) => (first i).any (fun z => AlgScalar.lt z t)
+  change (!(served q (ok b))).toNat ≤ (!(served q (ok a))).toNat
+  cases ha : served q (ok a) with
+  | false => cases served q (ok b) <;> decide
+  | true =>
+    have hm : served q (ok b) := by
+      refine served_mono q (a := ok a) ?_ ha
+      intro i l
+      dsimp only [ok]
+      cases first i with
+      | none => exact id
+      | some z => exact fun hz => decide_eq_true (lt_of_lt_of_le (of_decide_eq_true hz) h)
+    rw [hm]
+
+section GridCorrections
+omit [DecidableEq H]
+
+private theorem changed_block (q : Requests ℝ) (a b : ℕ → ℝ → Bool)
+    (ha : served q a) (hb : ¬ served q b) :
+    ∃ w, (q.1 = some w ∨ q.2 = some w) ∧
+      ∃ j, w.blocks.1 ≤ j ∧ j ≤ w.blocks.2 ∧ a j w.level ∧ ¬b j w.level := by
+  have h : ∃ w, (q.1 = some w ∨ q.2 = some w) ∧ w.ready a ∧ ¬w.ready b := by
+    simp only [served, Bool.or_eq_true, Option.any_eq_true] at ha hb
+    rcases ha with ⟨w,hw,ha⟩ | ⟨w,hw,ha⟩
+    · exact ⟨w, .inl hw, ha, fun h => hb (.inl ⟨w,hw,h⟩)⟩
+    · exact ⟨w, .inr hw, ha, fun h => hb (.inr ⟨w,hw,h⟩)⟩
+  obtain ⟨w,hw,h1,h2⟩ := h
+  refine ⟨w,hw,?_⟩
+  simp only [BlockDemand.ready, List.all_eq_true, List.mem_range'_1] at h1 h2
+  by_contra hn
+  apply h2
+  intro j hj
+  by_contra hf
+  exact hn ⟨j,hj.1,by omega,h1 j hj,hf⟩
+
+/-- A scheduled early charge requires a received block whose service
+time falls between the two deadlines. Nominal lead cancels, leaving only its
+clock-drift correction. The actual time of first receipt must lie inside
+the resulting interval, so a permanently missing block cannot witness it. -/
+theorem scheduled_early_window (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (r : Fin R) (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (start : ℝ) (q : Requests ℝ)
+    (he : (service cfg tp r capture first (requestFloor cfg r start) q).early = 1) :
+    ∃ w, (q.1 = some w ∨ q.2 = some w) ∧ ∃ j t, w.blocks.1 ≤ j ∧ j ≤ w.blocks.2 ∧
+      first j = some t ∧ requestFloor cfg r start ≤ t ∧
+      t - requestFloor cfg r start + (start - capture j) + cfg.outBlockDur r +
+          (tp.lookahead : ℝ) / cfg.rate + tp.knobs.delayPad ≤
+        w.level + (Real.exp maxClockLogRate - 1) * cfg.speakerLead r := by
+  have hg (s : Service) (hs : s.early = 1) : s.grid ∧ ¬s.strict := by
+    simp [Service.early] at hs
+    exact ⟨hs.1, Bool.eq_false_iff.mp hs.2⟩
+  obtain ⟨ha,hb⟩ := hg _ he
+  obtain ⟨w,hw,j,hl,hu,h1,h2⟩ := changed_block q _ _ ha hb
+  cases ht : first j with
+  | none => rw [ht] at h1; contradiction
+  | some t =>
+    rw [ht, Option.any_some] at h1 h2
+    refine ⟨w,hw,j,t,hl,hu,ht,not_lt.mp (fun h => h2 (decide_eq_true h)),?_⟩
+    have hd : (t - capture j + cfg.speakerLead r + cfg.outBlockDur r) +
+        ((tp.lookahead : ℝ) / cfg.rate + tp.knobs.delayPad) ≤ w.level := of_decide_eq_true h1
+    have hf : requestFloor cfg r start = start - Real.exp maxClockLogRate * cfg.speakerLead r := by
+      change start - Real.exp maxClockLogRateK * cfg.speakerLead r = _
+      rw [maxClockLogRateK_eq]
+    rw [hf]
+    linarith only [hd]
+
+/-- The slack credit requires a block exceeding the priced delay but
+already available before the cutoff, in a window that can serve the request. -/
+theorem service_slack_window (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (r : Fin R) (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (cutoff : ℝ) (q : Requests ℝ)
+    (he : (service cfg tp r capture first cutoff q).slack = 1) :
+    ∃ w, (q.1 = some w ∨ q.2 = some w) ∧ ∃ j t, w.blocks.1 ≤ j ∧ j ≤ w.blocks.2 ∧
+      first j = some t ∧ w.level < physicalDelay cfg tp r (capture j) t ∧ t < cutoff := by
+  have hg (s : Service) (hs : s.slack = 1) : s.strict ∧ ¬s.grid := by
+    simp [Service.slack] at hs
+    exact ⟨hs.2, Bool.eq_false_iff.mp hs.1⟩
+  obtain ⟨ha,hb⟩ := hg _ he
+  obtain ⟨w,hw,j,hl,hu,h1,h2⟩ := changed_block q _ _ ha hb
+  cases ht : first j with
+  | none => rw [ht] at h1; contradiction
+  | some t =>
+    rw [ht, Option.any_some] at h1 h2
+    exact ⟨w,hw,j,t,hl,hu,ht,lt_of_not_ge (fun h => h2 (decide_eq_true h)),of_decide_eq_true h1⟩
+
+end GridCorrections
+
+section Schedule
+variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+
+/-- Score the very same attempts against the earliest possible callback.
+The service cutoff now depends only on the output schedule and hardware. -/
+def scheduledService (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Service :=
+  let d := (unifiedWorld dep p).speaker r
+  let b := d.blockOf k
+  let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
+  requestedServiceAt dep la c kn p r k b n
+    (requestFloor (AlgConfig.ofDeployment dep) r (d.out (d.first b)))
+
+theorem outputService_le_scheduled (hk : TightKnobsValid kn)
+    (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+    (outputService dep la c hk p r k).upper ≤ (scheduledService dep la c hk p r k).upper := by
+  let b := ((unifiedWorld dep p).speaker r).blockOf k
+  have h := requestFloor_le_asked dep p r b
+  dsimp only [outputService, requestedService, scheduledService, requestedServiceAt]
+  split
+  · dsimp only [blockService]
+    split
+    · generalize requestAt (AlgConfig.ofDeployment dep) _ _ _ _ _ _ _ _ = q
+      cases q with
+      | none => exact le_rfl
+      | some q => exact service_upper_anti _ _ _ _ _ q h
+    · exact le_rfl
+  · exact le_rfl
+
+def scheduledMaximum (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
+  let w := unifiedWorld dep p
+  let f := (unifiedTightSolution dep la c kn).plays w la r
+  let a := outputCheck dep la c hk p r k
+  let s := scheduledService dep la c hk p r k
+  a.maximum - a.delivery + (s.gridMiss + s.early - s.slack) + extraCapAt dep w r f k
+
+theorem unifiedTightSolution_longRun_missed_scheduled (hk : TightKnobsValid kn) :
+    tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
+      inputRate dep (scheduledMaximum dep la c hk) := by
+  refine (unifiedTightSolution_longRun_missed_block_bounds dep la c hk).2.trans
+    (inputRate_mono dep fun p r k => ?_)
+  exact Nat.add_le_add_right (Nat.add_le_add_left (outputService_le_scheduled dep la c hk p r k) _) _
+
+end Schedule
+
+section Histogram
+
+omit [DecidableEq H]
+
+/-- The square-root bucket computation and the direct deadline test
+agree even on the grid edges, including zero and the overflow bucket. -/
+theorem gridBucket_le_iff {m d : ℝ} {g j : ℕ} (hm : 0 < m) (hj : j ≤ max 1 g) :
+    gridBucket (max 1 g) m d ≤ j ↔ d ≤ gridPoint (max 1 g) m j := by
+  let n := max 1 g
+  have hn : 0 < (n : ℝ) := Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
+  have he : max 1 n = n := max_eq_right (le_max_left _ _)
+  let z := Real.sqrt (d / m) * n
+  let G := gridPoint n m
+  have test (i : ℕ) : d ≤ G i ↔ z ≤ (i : ℝ) := by
+    unfold G gridPoint z
+    rw [he, ← le_div_iff₀ hn, Real.sqrt_le_iff, and_iff_right
+      (div_nonneg (Nat.cast_nonneg _) hn.le), div_le_iff₀ hm, sq, mul_comm _ m]
+    rfl
+  have htop : G n = m := by
+    unfold G gridPoint
+    rw [he]
+    change m * (((n : ℝ) / n) * ((n : ℝ) / n)) = m
+    rw [div_self hn.ne', one_mul, mul_one]
+  have hjn : (j : ℝ) ≤ n := Nat.cast_le.mpr hj
+  unfold gridBucket
+  rw [he]
+  split
+  next h =>
+    have hd : d ≤ 0 := of_decide_eq_true h
+    have hg : 0 ≤ G j := by
+      unfold G gridPoint
+      rw [he]
+      exact mul_nonneg hm.le (mul_self_nonneg _)
+    exact iff_of_true (Nat.zero_le _) (hd.trans hg)
+  split
+  next h =>
+    have hd : m < d := of_decide_eq_true h
+    have hg : ¬d ≤ G j := fun hle =>
+      hd.not_ge (htop ▸ (test n).mpr (((test j).mp hle).trans hjn))
+    exact iff_of_false (not_le.mpr (Nat.lt_succ_of_le hj)) hg
+  next h =>
+    have hd : d ≤ m := not_lt.mp fun ht => h (decide_eq_true ht)
+    change min n (if AlgScalar.le d (G ⌊z⌋₊) then ⌊z⌋₊ else ⌊z⌋₊ + 1) ≤ j ↔ d ≤ G j
+    have hz : 0 ≤ z := mul_nonneg (Real.sqrt_nonneg _) hn.le
+    rw [test j, min_le_iff]
+    split
+    next h =>
+      have heq := le_antisymm ((test _).mp (of_decide_eq_true h)) (Nat.floor_le hz)
+      rw [heq, Nat.cast_le, Nat.floor_natCast]
+      exact or_iff_right_of_imp fun hnj => (Nat.floor_le_of_le
+        ((test n).mp (htop.symm ▸ hd))).trans hnj
+    next h =>
+      have hf : (⌊z⌋₊ : ℝ) < z := lt_of_not_ge fun hle => h (decide_eq_true ((test _).mpr hle))
+      constructor
+      · rintro (hnj|hle)
+        · exact ((test n).mp (htop.symm ▸ hd)).trans (Nat.cast_le.mpr hnj)
+        · have hj' : (⌊z⌋₊ : ℝ) + 1 ≤ j := by exact_mod_cast hle
+          exact (Nat.lt_floor_add_one _).le.trans hj'
+      · intro hle
+        exact .inr (Nat.succ_le_of_lt (Nat.cast_lt.mp (hf.trans_le hle)))
+
+private def byDeadline (s : AlgSpeakerStats ℝ) (j : ℕ) : ℕ :=
+  ∑ i ∈ Finset.range (j + 1), s.counts.getD i 0
+
+private theorem increment_counts (xs : List ℕ) (b j : ℕ) (hb : b < xs.length) :
+    (∑ i ∈ Finset.range (j+1), (xs.set b (xs.getD b 0 + 1)).getD i 0) =
+      (∑ i ∈ Finset.range (j+1), xs.getD i 0) + if b ≤ j then 1 else 0 := by
+  have he (i : ℕ) : (xs.set b (xs.getD b 0 + 1)).getD i 0 =
+      xs.getD i 0 + if b = i then 1 else 0 := by
+    by_cases hi : b = i
+    · subst i
+      rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hb, ite_eq_left rfl]; rfl
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne hi, ite_eq_right hi,
+        Nat.add_zero, List.getD_eq_getElem?_getD]
+  simp only [he, Finset.sum_add_distrib, Finset.sum_ite_eq, Finset.mem_range, Nat.lt_succ_iff]
+
+private theorem physicalBlock_increment (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (r : Fin R) (c : ℝ) (t : Option ℝ) (s : AlgSpeakerStats ℝ) {j : ℕ}
+    (hm : 0 < tp.knobs.maxLat) (hj : j ≤ max 1 tp.knobs.latGrid)
+    (hlen : s.counts.length = max 1 tp.knobs.latGrid + 1) :
+    let t' := physicalBlock cfg tp r c t s
+    let level := gridPoint (max 1 tp.knobs.latGrid) tp.knobs.maxLat j
+    t'.counts.length = s.counts.length ∧ t'.total = s.total + 1 ∧
+      byDeadline t' j = byDeadline s j +
+        (t.any (fun a => AlgScalar.le (physicalDelay cfg tp r c a) level)).toNat := by
+  cases t with
+  | none => exact ⟨rfl,rfl,rfl⟩
+  | some a =>
+    let g := max 1 tp.knobs.latGrid
+    let d := physicalDelay cfg tp r c a
+    let b := gridBucket g tp.knobs.maxLat d
+    have he : (AlgScalar.le d (gridPoint g tp.knobs.maxLat j)).toNat = if b ≤ j then 1 else 0 := by
+      have hb : b ≤ j ↔ d ≤ gridPoint g tp.knobs.maxLat j := gridBucket_le_iff hm hj
+      change (decide (d ≤ gridPoint g tp.knobs.maxLat j)).toNat = _
+      by_cases h : b ≤ j
+      · rw [ite_eq_left h, decide_eq_true (hb.mp h)]; rfl
+      · rw [ite_eq_right h, decide_eq_false (mt hb.mpr h)]; rfl
+    dsimp only [physicalBlock, Option.any_some]
+    rw [he]
+    unfold recordDelay
+    dsimp only
+    split
+    · refine ⟨List.length_set, rfl, ?_⟩
+      exact increment_counts s.counts b j (by rw [hlen]; exact Nat.lt_succ_of_le (by assumption))
+    next hb =>
+      have h : ¬ b ≤ j := fun hbj => hb (hbj.trans hj)
+      rw [ite_eq_right h]; exact ⟨rfl,rfl,rfl⟩
+
+private theorem fold_physical_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (r : Fin R) (cap : ℕ → ℝ) (first : ℕ → Option ℝ) (xs : List ℕ) {j : ℕ}
+    (hm : 0 < tp.knobs.maxLat) (hj : j ≤ max 1 tp.knobs.latGrid) :
+    let level := gridPoint (max 1 tp.knobs.latGrid) tp.knobs.maxLat j
+    let step := fun s i => physicalBlock cfg tp r (cap i) (first i) s
+    let s := xs.foldl step (AlgSpeakerStats.empty tp.knobs.latGrid)
+    xs.all (fun i => (first i).any fun a => AlgScalar.le (physicalDelay cfg tp r (cap i) a) level) ↔
+      windowBadBlocks s j = 0 := by
+  intro level step s
+  let ok := fun i => (first i).any (fun a => AlgScalar.le (physicalDelay cfg tp r (cap i) a) level)
+  have aux (l : List ℕ) :
+      let a := l.foldl step (AlgSpeakerStats.empty tp.knobs.latGrid)
+      a.counts.length = max 1 tp.knobs.latGrid + 1 ∧ byDeadline a j ≤ a.total ∧
+        (l.all ok ↔ byDeadline a j = a.total) := by
+    induction l using List.reverseRecOn with
+    | nil =>
+      have hz : byDeadline (AlgSpeakerStats.empty tp.knobs.latGrid) j = 0 := by
+        refine Finset.sum_eq_zero fun i hi => ?_
+        have h : i < max 1 tp.knobs.latGrid + 1 := lt_of_lt_of_le (Finset.mem_range.mp hi)
+          (Nat.succ_le_succ hj)
+        simp [AlgSpeakerStats.empty, List.getD_eq_getElem?_getD, h]
+      simp [AlgSpeakerStats.empty]
+      exact hz
+    | append_singleton l i ih =>
+      let a := l.foldl step (AlgSpeakerStats.empty tp.knobs.latGrid)
+      obtain ⟨hl,hle,ha⟩ := ih
+      obtain ⟨hlen,ht,hadd⟩ := physicalBlock_increment cfg tp r (cap i) (first i) a hm hj hl
+      change byDeadline (step a i) j = byDeadline a j + (ok i).toNat at hadd
+      simp only [List.foldl_append, List.foldl_cons, List.foldl_nil, List.all_append,
+        List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true]
+      change (step a i).counts.length = _ ∧ byDeadline (step a i) j ≤ (step a i).total ∧
+        (l.all ok ∧ ok i ↔ byDeadline (step a i) j = (step a i).total)
+      rw [ha, hadd]
+      refine ⟨hlen.trans hl, ?_, ?_⟩
+      · exact (Nat.add_le_add hle (Bool.toNat_le _)).trans_eq ht.symm
+      · change (byDeadline a j = a.total ∧ ok i ↔ _)
+        change (step a i).total = a.total + 1 at ht
+        change byDeadline a j ≤ a.total at hle
+        rw [ht]
+        cases ok i <;> simp; omega
+  obtain ⟨_,hle,ha⟩ := aux xs
+  change xs.all ok ↔ s.total - min s.total (byDeadline s j) = 0
+  rw [ha, min_eq_right hle, Nat.sub_eq_zero_iff_le]
+  exact ⟨fun h => h.ge, fun h => le_antisymm hle h⟩
+
+end Histogram
+
+/-- A single attempted window passes at a given grid price exactly when
+the physical histogram used for the sender comparison has zero misses
+on that interval. This keeps the number of requests per block explicit. -/
+theorem demand_ready_iff_no_bad_blocks (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (r : Fin R)
+    (q : BlockDemand ℝ) {j : ℕ} (hj : j ≤ max 1 kn.latGrid)
+    (he : q.level = gridPoint (max 1 kn.latGrid) kn.maxLat j) :
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    q.ready (fun b level => (blockReceipt dep la c kn w r b).any fun t =>
+      AlgScalar.le (physicalDelay cfg tp r (w.source.capture (b * cfg.capBlock)) t) level) ↔
+    windowBadBlocks (deliveredWindow dep la c kn w q.blocks.1 (q.blocks.2+1) r) j = 0 := by
+  intro cfg tp
+  unfold BlockDemand.ready
+  rw [he]
+  exact fold_physical_ready cfg tp r (fun b => w.source.capture (b * cfg.capBlock))
+    (blockReceipt dep la c kn w r) _ hk.maxLat_pos hj
+
+/-- The regulator can serve a candidate at its grid price exactly when
+one of its attempts has zero bad blocks in the physical delay table.
+The price can change across the switch, including within a retry. -/
+theorem requests_grid_histogram (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (r : Fin R)
+    (sw : ℕ) (old new target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ) (cutoff : ℝ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    let win := demandAt cfg.capBlock tp.lookahead sw (gridSnap tp old) (gridSnap tp new)
+    let atGrid := fun q => (service cfg tp r (fun b => w.source.capture (b * cfg.capBlock))
+      (blockReceipt dep la c kn w r) cutoff q).grid
+    let g := max 1 kn.latGrid
+    let clear := fun x : ℝ =>
+      let range := blockRange cfg.capBlock tp.lookahead x
+      let cmd := if AlgScalar.lt x (AlgScalar.ofNat sw) then old else new
+      let j := gridFloorIdx g kn.maxLat cmd
+      let table := deliveredWindow dep la c kn w range.1 (range.2+1) r
+      if AlgScalar.lt x s0 then false else decide (windowBadBlocks table j = 0)
+    (requests kn.speedBound tp.lqrGain target last k win).any atGrid =
+      (availablePosition kn.speedBound tp.lqrGain target last k clear).isSome := by
+  intro cfg tp win atGrid g clear
+  let ok := fun b level => (blockReceipt dep la c kn w r b).any fun t =>
+    AlgScalar.le (physicalDelay cfg tp r (w.source.capture (b * cfg.capBlock)) t) level
+  have hidx (cmd : ℝ) : gridFloorIdx g kn.maxLat cmd ≤ g := by
+    unfold gridFloorIdx
+    rw [show max 1 g = g from max_eq_right (le_max_left _ _)]
+    dsimp only
+    split <;> omega
+  have hw : (fun x => (win x).any (·.ready ok)) = clear := by
+    funext x
+    dsimp only [win, demandAt, clear]
+    split
+    · rfl
+    · rw [Option.any_some]
+      apply Bool.eq_iff_iff.mpr
+      rw [decide_eq_true_iff]
+      split
+      · exact demand_ready_iff_no_bad_blocks dep la c hk w r _ (hidx old) rfl
+      · exact demand_ready_iff_no_bad_blocks dep la c hk w r _ (hidx new) rfl
+  exact (requests_served kn.speedBound tp.lqrGain target last k win ok).trans (by rw [hw])
+
+end Unisono.Solutions.Tight

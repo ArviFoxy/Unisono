@@ -5,7 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 
-public import Unisono.Solutions.Adaptive.UnifiedAlgKernel
+public import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
 
 /-!
 # Scoring a sender decision against subsequent physical delivery
@@ -20,6 +20,7 @@ the sender decision.
 namespace Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Tight
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {K H : Type} {R : Nat} [WorldScalar K]
@@ -77,17 +78,93 @@ def intervalMovement (cfg : AlgConfig H R K) (p : DerivedParams K)
   let gap := fun t : List K => sSub (t.getD i s1) (t.getD j s1)
   sMul pen (sSub (gap after) (gap before))
 
-/-- A block's required delay on the common grid, with the same request and
-lookahead margins as the controller. Here arrival is the first time the
-transport makes the block available, even when feedback never arrives. -/
+/-- The physical service time priced on the sender's delay grid. -/
+def physicalDelay (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (capture arrival : K) : K :=
+  sAdd (sAdd (sAdd (sSub arrival capture) (cfg.speakerLead r)) (cfg.outBlockDur r))
+    (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
+
+/-- Arrival is the first time the transport makes the block available,
+even when feedback never arrives. -/
 def physicalBlock (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (capture : K) (arrival : Option K) (st : AlgSpeakerStats K) : AlgSpeakerStats K :=
   match arrival with
   | none => recordLost st
-  | some t =>
-    let d := sAdd (sAdd (sAdd (sSub t capture) (cfg.speakerLead r)) (cfg.outBlockDur r))
-      (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
-    recordDelay p.knobs st d
+  | some t => recordDelay p.knobs st (physicalDelay cfg p r capture t)
+
+/-- Inclusive source block indices for one position. The open lookahead
+interval excludes the right endpoint at an integral position. -/
+def blockRange (bs la : Nat) (x : K) : Nat × Nat :=
+  let base := AlgScalar.floorNat x
+  let right := if AlgScalar.lt (AlgScalar.ofNat base) x then la else la - 1
+  ((base - (la - 1)) / bs, (base + right) / bs)
+
+structure BlockDemand (K : Type) where
+  blocks : Nat × Nat
+  level : K
+  deriving BEq, Inhabited
+
+abbrev Requests (K : Type) := Option (BlockDemand K) × Option (BlockDemand K)
+
+/-- Enumerate the distinct attempts by running the regulator with an open
+guard and then excluding its first answer. No cache or receipt data enter. -/
+def requests (u gain target : K) (last : Option (Nat × K)) (k : Nat)
+    (window : K → Option (BlockDemand K)) : Option (Requests K) :=
+  let attempt := availablePosition u gain target last k
+  (attempt (fun _ => true)).map fun x =>
+    let second := attempt (fun y => AlgScalar.lt x y || AlgScalar.lt y x)
+    (window x, second.bind window)
+
+/-- Use the grid point priced for the command on the candidate's side
+of the switch. Commands may lie between two grid points. -/
+def demandAt (bs la sw : Nat) (old new x : K) : Option (BlockDemand K) :=
+  if AlgScalar.lt x s0 then none
+  else some ⟨blockRange bs la x, if AlgScalar.lt x (AlgScalar.ofNat sw) then old else new⟩
+
+def requestAt [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (h : H) (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) :
+    Option (Nat × K) → Nat → Option (Requests K) :=
+  let old := gridSnap p (assocGet st.prevLevels r s0)
+  let new := gridSnap p (assocGet st.levels r s0)
+  if stepAskedFenceOk cfg p h st now then
+    match st.capRef with
+    | none => fun _ _ => none
+    | some (ref, read, _) => fun last k =>
+      requests p.knobs.speedBound p.lqrGain (stepAskedTarget cfg p h st r orig ref read k)
+        last k (demandAt cfg.capBlock p.lookahead st.switchFrame old new)
+  else fun _ _ => none
+
+def BlockDemand.ready (q : BlockDemand K) (ok : Nat → K → Bool) : Bool :=
+  (List.range' q.blocks.1 (q.blocks.2 + 1 - q.blocks.1)).all (fun b => ok b q.level)
+
+def served (q : Requests K) (ok : Nat → K → Bool) : Bool :=
+  q.1.any (·.ready ok) || q.2.any (·.ready ok)
+
+structure Service where
+  grid : Bool
+  strict : Bool
+  inclusive : Bool
+  deriving Inhabited, BEq, Repr
+
+/-- Earliest possible callback from the first output of the device
+block, using only the hardware lead and the physical clock envelope. -/
+def requestFloor (cfg : AlgConfig H R K) (r : Fin R) (firstOutput : K) : K :=
+  sSub firstOutput (sMul (sExp maxClockLogRateK) (cfg.speakerLead r))
+
+/-- Compare identical requests at the priced grid deadline and at the
+true callback. Bracket ties without assuming zero probability. -/
+def service (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (capture : Nat → K) (first : Nat → Option K) (asked : K) (q : Requests K) : Service :=
+  ⟨served q fun b level => (first b).any fun t =>
+      AlgScalar.le (physicalDelay cfg p r (capture b) t) level,
+   served q fun b _ => (first b).any fun t => AlgScalar.lt t asked,
+   served q fun b _ => (first b).any fun t => AlgScalar.le t asked⟩
+
+def Service.gridMiss (s : Service) : Nat := (!s.grid).toNat
+def Service.early (s : Service) : Nat := (s.grid && !s.strict).toNat
+def Service.slack (s : Service) : Nat := (!s.grid && s.strict).toNat
+def Service.upper (s : Service) : Nat := s.gridMiss + s.early - s.slack
+def Service.lower (s : Service) : Nat := (!s.inclusive).toNat
 
 /-- The raw miss fraction at every grid point, with zero for an empty
 window. Losses and delays beyond the grid stay in the denominator. -/

@@ -632,8 +632,7 @@ def recovered (k : Nat) (symbols : List Nat) : List Nat :=
 /-- Strict open lookahead interval from Spec.playable, tested by whole blocks. -/
 def playableAt (held : Held) (host bs lookahead : Nat) (y : Float) : Bool := Id.run do
   if y < 0 || !y.isFinite then return false
-  let lo := (natFloor y + 1 - lookahead) / bs
-  let hi := (natFloor (Float.ceil y) + lookahead - 1) / bs
+  let (lo,hi) := blockRange bs lookahead y
   for b in [lo:hi+1] do
     if !held.contains (host,b) then return false
   return true
@@ -658,6 +657,23 @@ def FreshCounts.bump (s : FreshCounts Nat) : FreshMute → FreshCounts Nat
 def FreshCounts.total (s : FreshCounts Nat) :=
   s.fence + s.startup + s.delivery + s.cache + s.timing + s.catchup
 
+/-- Repeated demands in a callback share exactly the same receipt tests. -/
+structure RequestRun where
+  asked : Float
+  firstOutput : Float
+  q : Requests Float
+  deliveryMiss : Bool
+  count : Nat
+
+def pushRequest (runs : List RequestRun) (t start : Float) (q : Requests Float)
+    (miss : Bool) : List RequestRun :=
+  match runs with
+  | a :: rest =>
+    if a.asked == t && a.firstOutput == start && a.q == q && a.deliveryMiss == miss then
+      {a with count := a.count + 1} :: rest
+    else ⟨t,start,q,miss,1⟩ :: runs
+  | [] => [⟨t,start,q,miss,1⟩]
+
 /-- Disjoint accounting of muted samples in the scored interval. Priority is
 deadline, failed transport authorization, missing sync and remaining policy.
 This classifies observed decisions, without attributing counterfactual causes. -/
@@ -671,12 +687,15 @@ structure Playback where
   causes : FreshCounts Nat := default
   rescued : Nat := 0
   consistent : Bool := true
+  runs : List RequestRun := []
   deriving Inhabited
 
 def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (held : Held) (plays : List (Nat × Float)) (w : Window) (fresh : Bool)
     (rise : Float × Float) (init : Option (Nat × Float))
-    (reason : Option (Nat × Float) → Nat → Option FreshMute) (p : Playback) : Playback := Id.run do
+    (reason : Option (Nat × Float) → Nat → Option FreshMute) (p : Playback)
+    (probe : Option (Option (Nat × Float) → Nat → Option (Requests Float)) := none) :
+    Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
@@ -687,11 +706,15 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut causes := p.causes
   let mut rescued := p.rescued
   let mut consistent := p.consistent
+  let start := line.time trace.size
+  let mut runs := p.runs
   let mut last := init
   for _ in [:line.block] do
     let k := trace.size
     let out := line.time k
     let inside := w.inside out
+    let prev := last
+    let before := causes.delivery
     let mut y := -1.0
     if let (idx,pos) :: rest := rem then
       if k == idx then
@@ -706,13 +729,12 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
             rescued := rescued+1
         -- The regulator updates lastPlayed before the device deadline check.
         last := some (idx,pos)
+    let mut accepted := false
     if t >= out then
       if inside then late := late+1
     else if y >= 0 then
-      if playableAt held host bs lookahead y then
-        trace := trace.push y
-        continue
-      if inside then unavailable := unavailable+1
+      accepted := playableAt held host bs lookahead y
+      if inside && !accepted then unavailable := unavailable+1
     else if inside then
       if fresh then
         policy := policy+1
@@ -721,8 +743,14 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         | none => consistent := false
         if rise.1 ≤ out && out < rise.2 then duringRise := duringRise+1
       else stale := stale+1
-    trace := trace.push (-1)
-  return ⟨trace,late,unavailable,stale,policy,duringRise,causes,rescued,consistent⟩
+    if let some query := probe then
+      if inside && fresh && t < out then
+        let miss := causes.delivery != before
+        match query prev k with
+        | some q => runs := pushRequest runs t start q miss
+        | none => consistent := consistent && !miss
+    trace := trace.push (if accepted then y else -1)
+  return ⟨trace,late,unavailable,stale,policy,duringRise,causes,rescued,consistent,runs⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -741,6 +769,43 @@ def hostRank (cfg : AlgConfig (Fin H) R Float) (h : Fin H) :=
     ((List.finRange R).find? fun r => cfg.host r == h).elim (R+1) fun r => 1+r.val
 
 abbrev FirstReceipts := Std.HashMap (Nat × Nat) Float
+
+structure ServiceCounts (α : Type) where
+  grid : α
+  early : α
+  slack : α
+  lower : α
+  upper : α
+  floorEarly : α
+  floorSlack : α
+  scheduled : α
+  deriving Inhabited
+
+/-- Evaluate both deadlines after drain, so even a callback that preceded
+the grid deadline sees eventual FEC recovery in the grid test. -/
+def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r : Fin R)
+    (limit : Float) (cap : Timeline) (first : FirstReceipts) (runs : List RequestRun)
+    (acc : ServiceCounts Nat) : Except String (ServiceCounts Nat) := do
+  let mut a := acc
+  let receipt (b : Nat) := first[((cfg.host r).val,b)]?
+  for d in runs do
+    for q in [d.q.1,d.q.2] do
+      if let some q := q then
+        for b in [q.blocks.1:q.blocks.2+1] do
+          if b ≥ cap.starts.size || (receipt b).isNone &&
+              physicalDelay cfg p r cap.starts[b]! limit ≤ q.level then
+            throw s!"Drain cannot resolve the grid deadline for speaker {r.val}, block {b}"
+    let s := service cfg p r (fun b => cap.starts[b]!) receipt d.asked d.q
+    let cutoff := requestFloor cfg r d.firstOutput
+    let bound := service cfg p r (fun b => cap.starts[b]!) receipt cutoff d.q
+    unless cutoff ≤ d.asked && s.lower ≤ d.deliveryMiss.toNat && d.deliveryMiss.toNat ≤ s.upper &&
+        s.upper ≤ bound.upper && bound.grid == s.grid &&
+        (cfg.host r == cfg.sender || d.deliveryMiss.toNat == s.upper) do
+      throw s!"Receipt times disagree with delivery on speaker {r.val} at {d.asked}"
+    a := ⟨a.grid + d.count*s.gridMiss, a.early + d.count*s.early, a.slack + d.count*s.slack,
+      a.lower + d.count*s.lower, a.upper + d.count*s.upper, a.floorEarly + d.count*bound.early,
+      a.floorSlack + d.count*bound.slack, a.scheduled + d.count*bound.upper⟩
+  return a
 
 structure Decision where
   pastStart : Nat
@@ -917,6 +982,7 @@ structure Trial where
   rescued : Float
   decisions : Array String
   audit : WindowAudit
+  supply : ServiceCounts Float
 
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
@@ -1004,8 +1070,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         else (0,0)
       let reason := freshMuteAt cfg params h rx now r (assocGet st.outOrigin r 0)
         (playableAt held h.val cfg.capBlock params.lookahead)
-      traces := traces.modify r.val (recordBlock world.outs[r].line t h.val cfg.capBlock
-        params.lookahead held act.plays w fresh rise (assocGet rx.lastPlayed r none) reason)
+      let probe := if windows then
+          some (requestAt cfg params h rx now r (assocGet st.outOrigin r 0))
+        else none
+      traces := traces.modify r.val (fun tr => recordBlock world.outs[r].line t h.val cfg.capBlock
+        params.lookahead held act.plays w fresh rise (assocGet rx.lastPlayed r none) reason tr probe)
       -- Of the samples muted without fresh sync, count those where the
       -- sender currently has a recent estimate but syncInfoFor rejects it
       -- on its uncertainty budget. This is a snapshot, not a causal attribution.
@@ -1052,10 +1121,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut staticSq := 0.0
   let mut stale := 0
   let mut policy := 0
+  let mut supply : ServiceCounts Nat := default
   let mut duringRise := 0
   for r in List.finRange R do
     let d := world.outs[r]
     let p := traces[r.val]!
+    if windows then
+      supply ← auditRequests cfg params r limit world.cap.line first p.runs supply
     let mut ys := p.samples
     let mut missedDeadline := p.late
     -- A callback past the drain cannot authorize any earlier output.
@@ -1099,7 +1171,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,
     rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
-    decisions,audit⟩
+    decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
+      rate supply.lower, rate supply.upper, rate supply.floorEarly, rate supply.floorSlack,
+      rate supply.scheduled⟩⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -1287,6 +1361,32 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     (rawTable kn.latGrid empty).all (· == 0)) "future table counts losses and delayed recovery"
   let absent : FirstReceipts := ∅
   let receipts := absent.insert (1,0) 0.1
+  let demand := demandAt 4 1 4 (0 : Float) kn.maxLat
+  let pair := requests 0.25 1 8 (some (0,0)) 2 demand
+  let q : Requests Float := (some ⟨(0,0),0⟩,some ⟨(2,2),kn.maxLat⟩)
+  check (pair == some q && requests 0.25 1 8 (some (1,0)) 2 demand == some (q.1,none))
+    "a gap allows a second request at the new command"
+  let got (b : Nat) := if b == 2 then some (0.1 : Float) else none
+  let onTime := service cfg p 0 (fun _ => 0) got 0.2 q
+  let tie := service cfg p 0 (fun _ => 0) got 0.1 q
+  let slack := service cfg p 0 (fun _ => 0) (fun _ => some 0.1) 0.2 (q.1,none)
+  check (onTime == ⟨true,true,true⟩ && tie == ⟨true,false,true⟩ &&
+    tie.early == 1 && tie.lower == 0 && tie.upper == 1 &&
+    slack.gridMiss == 1 && slack.slack == 1 && slack.upper == 0)
+    "receipt ties, recovered fallback and credit for a later callback"
+  let observed (miss : Bool) := auditRequests cfg p 0 (kn.maxLat + 2) line absent
+    [⟨0.2,0.2,(q.1,none),miss,1⟩] default
+  check ((observed true).isOk) "charge a missing block"
+  let fault := observed false
+  check (fault matches .error _) "an absent block cannot serve the callback"
+  let shortDrain := auditRequests cfg p 0 0.2 line absent [⟨0.1,0.1,(none,q.2),true,1⟩] default
+  check (shortDrain matches .error _) "reject unresolved grid deadlines"
+  let sameTime := auditRequests cfg p 0 (kn.maxLat+2) line receipts
+    [⟨0.1,0.1,(q.1,none),false,1⟩] default
+  check (sameTime matches .error _) "the remote callback precedes an equal-time packet arrival"
+  let wrongTime := auditRequests cfg p 0 (kn.maxLat+2) line receipts
+    [⟨0.2,1 + (cfg.speakerLead 0) * Float.exp maxClockLogRateK,(q.1,none),false,1⟩] default
+  check (wrongTime matches .error _) "detect a callback earlier than the hardware limit"
   let tabs := physicalTable cfg p line receipts 0 2
   check (tabs[0]?.bind List.getLast? == some 0.5 && tabs[1]?.bind List.getLast? == some 1)
     "speaker-specific receipts and missing blocks"
@@ -1426,6 +1526,15 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.riskBlocked)} " ++
     s!"(radius {fmtF (1000*params.syncBudget)} ms)")
   if o.windows then
+    IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
+      s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
+    IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++
+      s!"missed cap before slack {mean (fun t => lower t - t.causes.delivery + t.supply.grid +
+        t.supply.early + t.causes.catchup + t.rescued + t.result.resumeLimit)}")
+    IO.println (s!"  schedule bound /s early {mean (·.supply.floorEarly)} slack {mean (·.supply.floorSlack)} " ++
+      s!"delivery {mean (·.supply.scheduled)} extra {mean (fun t => t.supply.scheduled-t.supply.upper)} " ++
+      s!"missed cap {mean (fun t => lower t - t.causes.delivery + t.supply.scheduled +
+        t.causes.catchup + t.rescued + t.result.resumeLimit)}")
     let term (get : WindowTerms Float → Float) := mean fun t => get t.audit.terms
     IO.println s!"  delivery grid only, uncovered blocks {mean (fun t => t.audit.uncovered.toFloat)}"
     IO.println s!"  applied {term (·.applied)} hindsight {term (·.alternative)} gap {term (fun x => x.applied-x.alternative)}"
@@ -1448,7 +1557,7 @@ def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--seconds S] [--drain S]"
     IO.println "             [--mesh-us N] [--bands N] [--net-tilt N] [--trace-levels] [--windows] [--diag] | --self-test"
-    IO.println "--windows scores subsequent block availability at the decision target, excluding playout."
+    IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
     IO.println "net-tilt shifts half the global network draws by N standard deviations."
     IO.println "The reported means and standard errors include the likelihood ratio."
     return

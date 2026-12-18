@@ -370,6 +370,12 @@ structure TightHeldInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     ∀ g i, m.contents.2 = .fec g i →
       ∃ grpId, g = fecGroup (DerivedParams.fecKPos (tightParamsOfDeployment dep lookahead c knobs))
         (AlgConfig.ofDeployment dep).capBlock grpId
+  /-- Transport recovery authorizes a whole capture block at once, even
+  when the bounded controller cache later evicts that block. -/
+  transport_whole : ∀ h : H, ∀ q ∈ ((unifiedTightSolution dep lookahead c knobs).states
+      (unifiedWorld dep p) la n).held h, ∀ x : ℕ,
+    q / (AlgConfig.ofDeployment dep).capBlock = x / (AlgConfig.ofDeployment dep).capBlock →
+    x ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).held h
   held_aligned : ∀ h : H,
     AlignedSepHeld (AlgConfig.ofDeployment dep).capBlock
       (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).held
@@ -459,6 +465,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
           simp [tightHostStateAt, CodedSolution.states, CodedState.start, State.start, runTightHost]; rfl
       exact
         { inFlight_fec_aligned := fun _ hm => by cases hm
+          transport_whole := fun _ _ hq => by cases hq
           held_aligned := fun h => by rw [hst0]; trivial
           held_ub := fun h _ hm => by rw [hst0] at hm; cases hm
           held_sound := fun h _ hq => by rw [hst0] at hq; cases hq
@@ -476,6 +483,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
           dsimp only [σ, w, st] at hsame hv
           exact
             { inFlight_fec_aligned := by rw [hsame]; exact ih.inFlight_fec_aligned
+              transport_whole := by rw [hsame]; exact ih.transport_whole
               held_aligned := fun h => by rw [hv h]; exact ih.held_aligned h
               held_ub := fun h => by rw [hv h, hsame]; exact ih.held_ub h
               held_sound := fun h => by rw [hv h, hsame]; exact ih.held_sound h
@@ -548,6 +556,17 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                     rw [hstep] at hm
                     exact inFlight_fec_aligned_handle dep lookahead c knobs p la n dep.sender
                       (w.source.handed b) obs st rfl ih.inFlight_fec_aligned m hm
+                  transport_whole := fun h' q hq x heq => by
+                    rw [hheld_next h'] at hq ⊢
+                    split_ifs at hq ⊢
+                    · subst h'
+                      apply Finset.mem_union.mpr
+                      rcases Finset.mem_union.mp hq with ho | hn
+                      · exact .inl (ih.transport_whole _ q ho x heq)
+                      · refine .inr (List.mem_toFinset.mpr ((hbr_blks q (List.mem_toFinset.mp hn)).2 x ?_ ?_))
+                        · rw [heq]; exact Nat.div_mul_le_self _ _
+                        · rw [heq]; exact (Nat.div_lt_iff_lt_mul hcb_pos).mp (Nat.lt_succ_self _)
+                    · exact ih.transport_whole h' q hq x heq
                   held_aligned := fun h' => by
                     rw [hv h']
                     by_cases hEq : h' = dep.sender
@@ -613,6 +632,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                     rw [hstep] at hm
                     exact inFlight_fec_aligned_handle dep lookahead c knobs p la n (dep.host r)
                       ((w.speaker r).asked b) obs st rfl ih.inFlight_fec_aligned m hm
+                  transport_whole := fun h' => by rw [hheld_eq h']; exact ih.transport_whole h'
                   held_aligned := fun h' => by rw [hstH_held h']; exact ih.held_aligned h'
                   held_ub := fun h' => by rw [hstH_held h', hhc]; exact ih.held_ub h'
                   held_sound := fun h' => by rw [hstH_held h', hheld_eq h']; exact ih.held_sound h'
@@ -629,6 +649,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                   dsimp only [σ, w, st] at hsame hv
                   exact
                     { inFlight_fec_aligned := by rw [hsame]; exact ih.inFlight_fec_aligned
+                      transport_whole := by rw [hsame]; exact ih.transport_whole
                       held_aligned := fun h => by rw [hv h]; exact ih.held_aligned h
                       held_ub := fun h => by rw [hv h, hsame]; exact ih.held_ub h
                       held_sound := fun h => by rw [hv h, hsame]; exact ih.held_sound h
@@ -659,6 +680,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                         rw [hstep] at hm
                         exact inFlight_fec_aligned_handle dep lookahead c knobs p la n tm.host
                           tm.time .timer st0 rfl ih.inFlight_fec_aligned m hm
+                      transport_whole := fun h' => by rw [hheld_eq h']; exact ih.transport_whole h'
                       held_aligned := fun h' => by rw [hstH_held h']; exact ih.held_aligned h'
                       held_ub := fun h' => by rw [hstH_held h', hhc]; exact ih.held_ub h'
                       held_sound := fun h' => by rw [hstH_held h', hheld_eq h']; exact ih.held_sound h'
@@ -675,6 +697,7 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                   dsimp only [σ, w, st] at hsame hv
                   exact
                     { inFlight_fec_aligned := by rw [hsame]; exact ih.inFlight_fec_aligned
+                      transport_whole := by rw [hsame]; exact ih.transport_whole
                       held_aligned := fun h => by rw [hv h]; exact ih.held_aligned h
                       held_ub := fun h => by rw [hv h, hsame]; exact ih.held_ub h
                       held_sound := fun h => by rw [hv h, hsame]; exact ih.held_sound h
@@ -770,6 +793,18 @@ theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
                         rw [hstep] at hm
                         exact inFlight_fec_aligned_handle dep lookahead c knobs p la n h t_ev obs
                           st0 rfl (fun m' hm' => ih.inFlight_fec_aligned m' (List.mem_of_mem_eraseIdx hm')) m hm
+                      transport_whole := fun h' q hq x heq => by
+                        rw [hheld_next h'] at hq ⊢
+                        split_ifs at hq ⊢
+                        · subst h'
+                          apply Finset.mem_union.mpr
+                          rcases Finset.mem_union.mp hq with ho | hn
+                          · exact .inl (ih.transport_whole _ q ho x heq)
+                          · have hblk := (hbr_blks q ((Finset.mem_sort (· ≤ ·)).mpr hn)).2
+                            refine .inr ((Finset.mem_sort (· ≤ ·)).mp (hblk x ?_ ?_))
+                            · rw [heq]; exact Nat.div_mul_le_self _ _
+                            · rw [heq]; exact (Nat.div_lt_iff_lt_mul hcb_pos).mp (Nat.lt_succ_self _)
+                        · exact ih.transport_whole h' q hq x heq
                       held_aligned := fun h' => by
                         rw [hstH_held h']
                         by_cases hEq : h' = h
