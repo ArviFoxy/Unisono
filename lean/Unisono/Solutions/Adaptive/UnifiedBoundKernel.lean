@@ -82,15 +82,16 @@ def arrivalPrice (latency tracking target delay : K) : K :=
   let d := sSub x target
   sAdd (sMul latency x) (sMul tracking (sMul d d))
 
-/-- A missed output can hide this many first crossings in the
-continuous-step counting inequality, with s = 1 - u. -/
+/-- With minimum step s = 1 - u, one mute can interrupt two steps
+and discard less than one frame of fractional progress. Replay losses
+also fit within this allowance. -/
 def crossingLoss (s : K) : K :=
-  sMul (sAdd s1 (sAdd s s)) (sAdd (sQ 2 1) (sDiv s1 s))
+  sAdd s1 (sAdd s s)
 
-/-- Allow for the two endpoints and any excess of source frames
-over the progress forced by the speed constraint. -/
+/-- K output samples span K - 1 steps. The final fractional frame
+and any excess of source frames over required progress are unpriced. -/
 def crossingDeficit (s frames samples : K) : K :=
-  sAdd (sSub frames (sMul s (sSub samples s1))) (sAdd s1 s)
+  sAdd (sSub frames (sMul s (sSub samples s1))) s1
 
 def CostVec.weightedSum (w : EvalWeights K) (c : CostVec K) : K :=
   sAdd (sAdd (sAdd (sAdd (sAdd

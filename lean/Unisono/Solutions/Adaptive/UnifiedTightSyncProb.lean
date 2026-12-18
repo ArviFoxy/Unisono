@@ -80,13 +80,14 @@ theorem baseRtt_symm (θ : HyperPaths H R) (i j : H) :
     have hz : pairOf i j h = pairOf j i hji := Subtype.ext Sym2.eq_swap
     rw [hz]; simp only [PathSample.xiPairNet, max_comm]
 
-/-- Deterministic lower bound on physical packet arrival time `reaches`:
-every packet sent from `i` to `j` at true time `s` takes at least
-`baseSplit i j * baseRtt i j + txNicBase i + rxNicBase j` true-time seconds to reach `j`'s NIC. -/
-theorem s_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+/-- Even with no extra jitter or retries, a packet must first clear the sender,
+link and MAC queues before incurring the base transit and NIC delays. -/
+theorem hol_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
     (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
-    s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
-        + PathSample.txNicBase θ ω i + PathSample.rxNicBase θ ω j
+    PathSample.released θ ω i j s +
+        backlog (PathSample.macHolPaused θ ω i j) (PathSample.released θ ω i j s)
+        + PathSample.txNicBase θ ω i + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+        + PathSample.rxNicBase θ ω j
       ≤ PathSample.reaches θ ω dep i j s q := by
   have hrxj := PathSample.rxJitter_nonneg θ ω j (PathSample.arrivesAtRx θ ω dep i j s q)
   set lv := s + backlog (PathSample.hostPaused θ ω i) s
@@ -96,9 +97,6 @@ theorem s_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
   set ct := lv + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
   set sb := backlog (PathSample.mediumStorm θ ω i) lv
   set chb := backlog (PathSample.channelStorm θ ω) ct
-  have h1 : 0 ≤ backlog (PathSample.hostPaused θ ω i) s := backlog_nonneg _ _
-  have h2 : 0 ≤ backlog (PathSample.linkPaused θ ω i j) lv := backlog_nonneg _ _
-  have hhol : 0 ≤ backlog (PathSample.macHolPaused θ ω i j) rel := backlog_nonneg _ _
   have hbc : 0 ≤ PathSample.beaconWait θ ω i j hol := PathSample.beaconWait_nonneg θ ω i j hol
   have h3 : 0 ≤ PathSample.stormCouplingAt θ i lv * sb :=
     mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
@@ -140,11 +138,29 @@ theorem s_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
   have hreach : PathSample.reaches θ ω dep i j s q
       = PathSample.arrivesAtRx θ ω dep i j s q + PathSample.rxNicBase θ ω j
         + PathSample.rxJitter θ ω j (PathSample.arrivesAtRx θ ω dep i j s q) := rfl
-  have htx_ge : s ≤ tx := by dsimp only [tx, hol, rel, lv]; linarith
-  have harr_ge : s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
-      + PathSample.txNicBase θ ω i ≤ PathSample.arrivesAtRx θ ω dep i j s q := by
-    rw [harr]; linarith
-  rw [hreach]; linarith
+  have htx_ge : hol ≤ tx := le_add_of_nonneg_right hbc
+  have harr_ge : hol + PathSample.txNicBase θ ω i
+      + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+      ≤ PathSample.arrivesAtRx θ ω dep i j s q := by
+    rw [harr]; linarith only [htx_ge, h3, h4, h5, h7, hmac, h8, h9]
+  change hol + PathSample.txNicBase θ ω i + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+    + PathSample.rxNicBase θ ω j ≤ _
+  rw [hreach]; linarith only [harr_ge, hrxj]
+
+/-- Deterministic lower bound on physical packet arrival time `reaches`:
+every packet sent from `i` to `j` at true time `s` takes at least
+`baseSplit i j * baseRtt i j + txNicBase i + rxNicBase j` true-time seconds to reach `j`'s NIC. -/
+theorem s_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+    (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
+    s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+        + PathSample.txNicBase θ ω i + PathSample.rxNicBase θ ω j
+      ≤ PathSample.reaches θ ω dep i j s q := by
+  refine le_trans ?_ (hol_add_baseFwd_le_reaches θ ω dep i j s q)
+  have hlv : s ≤ PathSample.leaves θ ω i s := le_add_of_nonneg_right (backlog_nonneg _ _)
+  have hrel : PathSample.leaves θ ω i s ≤ PathSample.released θ ω i j s :=
+    le_add_of_nonneg_right (backlog_nonneg _ _)
+  have hhol := backlog_nonneg (PathSample.macHolPaused θ ω i j) (PathSample.released θ ω i j s)
+  linarith only [hlv, hrel, hhol]
 
 /-- Any causal ping-pong round trip (`s₁ → a₂ ≤ s₃ → a₄`) where forward travel `a₂ - s₁` and
 backward travel `a₄ - s₃` obey `s_add_baseFwd_le_reaches` satisfies

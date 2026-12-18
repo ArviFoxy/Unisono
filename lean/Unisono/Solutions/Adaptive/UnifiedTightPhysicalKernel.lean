@@ -23,6 +23,18 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {K H Msg : Type} {R : Nat}
 
+/-- Lower bound on first possible observation for a block available at t.
+Follow each FIFO in physical order. The release of a surviving packet must
+also be clear of the outage workload. Beacon and retry delays are omitted. -/
+def readyAfter [WorldScalar K] (sender link outage hol receiver : K → K)
+    (propagation txNic rxNic t : K) : K :=
+  let leave := sAdd t (sender t)
+  let release := sAdd leave (link leave)
+  let clear := sAdd release (outage release)
+  let transmit := sAdd clear (hol clear)
+  let reach := sAdd (sAdd (sAdd transmit txNic) propagation) rxNic
+  sAdd reach (receiver reach)
+
 /-- Only sends to this destination advance its packet sequence. -/
 def systematicIndex [DecidableEq H] (dst : H) (symbol : Nat × Nat) (start : Nat) :
     List (H × Msg × Option (Nat × Nat)) → Option Nat
@@ -84,6 +96,23 @@ inductive Original (K : Type) where
   | lost (why : Loss)
   | delivered (reached observed : K)
   deriving Inhabited
+
+/-- A missed nominal deadline can already be impossible at handover.
+Only the remaining two classes could benefit from different packet
+scheduling at this same deadline. They need not be recoverable. -/
+structure DeadlineCounts where
+  impossible : Nat
+  openLoss : Nat
+  openDelay : Nat
+  deriving BEq, Repr
+
+def deadlineCounts [WorldScalar K] (earliestDelay level : K) (packet : Original K)
+    (met : Bool) : DeadlineCounts :=
+  if AlgScalar.lt level earliestDelay then ⟨1,0,0⟩
+  else if met then ⟨0,0,0⟩
+  else match packet with
+    | .lost _ => ⟨0,1,0⟩
+    | _ => ⟨0,0,1⟩
 
 inductive Failure where
   | capture | handover | gate | loss (why : Loss) | transit | receiver

@@ -373,8 +373,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     return ⟨x,outcome,fun timely => retryMass fail x.drop fun m =>
       let t := reaches m
       timely (t + dst.pause t)⟩
-  let earliest (t : Float) := t + max (base + src.txNic + dst.rxNic)
-    (max (outage t) (max (pause t) (max (src.pause t) (dst.pause t))))
+  let earliest := readyAfter src.pause pause outage hol dst.pause base src.txNic dst.rxNic
   ⟨sw,base,earliest,reach⟩
 
 /-- Device timeline with a linear interpolant per hardware block. -/
@@ -450,7 +449,10 @@ structure Window where
   drain : Float
   deriving Inhabited
 
-def Window.inside (w : Window) (t : Float) : Bool := w.warm ≤ t && t < w.stop
+/-- With no discarded warm-up, use the same prefix as World.accruedOutputs.
+Playback devices can start before source frame zero. -/
+def Window.inside (w : Window) (t : Float) : Bool :=
+  (w.warm == 0 || w.warm ≤ t) && t < w.stop
 
 /-- Playback is stored by output index. Negative values denote silence.
 First-cover times are stored by source index, with NaN denoting no cover. -/
@@ -685,6 +687,7 @@ def forcedOutputs (d : Device) (samples : Nat) : Nat := Id.run do
   return count
 
 structure ArrivalAudit where
+  silence : Float := 0
   forced : Float := 0
   capped : Float := 0
   allowance : Float := 0
@@ -753,7 +756,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let debit := total / scale
     let holes := cut * deficit / scale
     let mandatory := weights.missed * forced.toFloat / scale
-    result := ⟨result.forced + mandatory,result.capped + debit,result.allowance + holes,
+    result := ⟨result.silence + weights.missed * samples.toFloat / scale,
+      result.forced + mandatory,result.capped + debit,result.allowance + holes,
       result.floor + mandatory + max 0 (debit - holes)⟩
   unless result.floor.isFinite do throw "Invalid arrival floor"
   return {result with floor := min result.floor (weights.missed * cfg.rate * Float.exp maxClockLogRateK)}
@@ -1019,6 +1023,9 @@ structure PhysicalCounts (α : Type) where
   laterCopy : Float
   laterRank : Float
   outside : α
+  impossible : α
+  openLoss : α
+  openDelay : α
   deriving Inhabited
 
 def PhysicalCounts.total {α : Type} [Add α] (a : PhysicalCounts α) :=
@@ -1040,7 +1047,8 @@ def PhysicalCounts.bump (a : PhysicalCounts Nat) (why : Failure) (n : Nat) :=
 maintained transport history. Recovery can happen before a delayed original. -/
 def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r : Fin R)
     (cap : Device) (prices : SenderPrices R) (first : FirstReceipts) (packets : Originals) (wire : WireGroups)
-    (expected : Nat) (acc : PhysicalCounts Nat) : Except String (PhysicalCounts Nat) := do
+    (expected : Nat) (acc : PhysicalCounts Nat) (earliest : Float → Float := id) :
+    Except String (PhysicalCounts Nat) := do
   let mut a := acc
   let dst := (cfg.host r).val
   let protectedLane := freshCapacity cfg p && cfg.host r != cfg.sender
@@ -1053,6 +1061,15 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
       else (original.map Prod.fst).getD .unsent
     let level := gridSnap p (assocGet levels r 0)
     let actual := meetsGrid cfg p r (fun j => cap.line.starts[j]!) (fun j => first[(dst,j)]?) b level
+    -- A missed sender deadline need not be a missed playback sample.
+    -- Separate the portion no alternative packet could rescue at this price.
+    let part := deadlineCounts (physicalDelay cfg p r cap.line.starts[b]! (earliest handed))
+      level packet actual
+    if actual && part.impossible != 0 then
+      throw s!"Impossible deadline met at speaker {r.val}, block {b}"
+    a := {a with impossible := a.impossible + cfg.capBlock * part.impossible
+                 openLoss := a.openLoss + cfg.capBlock * part.openLoss
+                 openDelay := a.openDelay + cfg.capBlock * part.openDelay}
     -- Include every original sent, even when the handover itself was late.
     -- The send decision precedes both loss draws. A later repair can depend on the loss.
     if let some (sent,x,q) := original then
@@ -1101,6 +1118,8 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
         match why with
         | .loss _ => a := {a with recoveredLoss := a.recoveredLoss + cfg.capBlock}
         | _ => a := {a with recoveredOther := a.recoveredOther + cfg.capBlock}
+  unless a.impossible + a.openLoss + a.openDelay == expected do
+    throw "Earliest observation split disagrees with sender grid misses"
   unless a.total == expected + a.recoveredLoss + a.recoveredOther do
     throw "Physical charges disagree with sender grid misses"
   unless a.lostOnWire ≤ expected + a.repairedOnWire do
@@ -1619,7 +1638,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       supply ← auditRequests cfg params r limit world.cap.line first p.runs supply
       demand ← auditDemand cfg params r limit world.cap.line first prices p.runs
         (supply.grid - before) demand
-      physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical
+      let earliest := (world.links[cfg.sender][cfg.host r].map (·.earliest)).getD id
+      physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical earliest
     let mut ys := p.samples
     let mut missedDeadline := p.late
     -- A callback past the drain cannot authorize any earlier output.
@@ -1630,6 +1650,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let score := scoreSpeaker cfg.rate world.cap.line d.line ys w
     unless score.validResume do
       throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
+    if w.warm == 0 && score.prefixMissed != score.muted + score.skipped then
+      throw "Prefix score omitted missed outputs"
     if score.muted != missedDeadline + p.unavailable + p.stale + p.policy then
       throw "Mute totals disagree with the scored playback"
     -- stepAsked_proposed_playable rules out unauthorized proposals in
@@ -1681,7 +1703,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.priorRepair, rate physical.attempts, physical.copyMass / ((w.stop-w.warm)*R.toFloat),
       physical.rankMass / ((w.stop-w.warm)*R.toFloat),
       physical.initialMiss / ((w.stop-w.warm)*R.toFloat), physical.laterCopy / ((w.stop-w.warm)*R.toFloat),
-      physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside⟩,arrival⟩
+      physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
+      rate physical.impossible, rate physical.openLoss, rate physical.openDelay⟩,arrival⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -1706,6 +1729,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
   let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
   let w : Window := ⟨0,6,2⟩
+  let early : Timeline := ⟨4,floats [-2,2,6,10,14]⟩
+  let prefixScore := scoreSpeaker 1 line early (floats [-1,-1,0,1,2,3,4,5]) w
+  check (prefixScore.muted == 2 && prefixScore.prefixMissed == 2 &&
+    (scoreSpeaker 1 line early (floats [-1,-1,0,1,2,3,4,5]) {w with warm := 1}).muted == 0)
+    "include negative device starts only in a full prefix"
   -- One break, one mute, two skipped frames. A speed change 1 -> 1.5
   -- spans midpoints 0.5 and 3.5, even though silence intervened.
   let a := scoreSpeaker 1 line line (floats [0,1,-1,5,6.5,8,9.5,11]) w
@@ -2014,11 +2042,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let stalled := {arrivals with callbacks := #[⟨1,0,false⟩,⟨2.5,0,false⟩]}
   check (forcedOutputs arrivals 2 == 0 && forcedOutputs stalled 1 == 1 && forcedOutputs stalled 2 == 2)
     "late callbacks include equality and exclude samples beyond the horizon"
-  check (coverageOk 1 3 100 88 1 && !coverageOk 1 3 100 88 0)
-    "omitting the missed output no longer covers the missing crossings"
+  let gap := crossingDeficit (1 : Float) 100 100
+  check (coverageOk 1 gap 100 95 1 && !coverageOk 1 gap 100 95 0 && !coverageOk 1 gap 100 94 1)
+    "one miss covers at most three crossings beyond the endpoint allowance"
   check (arrivalPrice 2.0 1.0 3.0 1.0 == 5 && arrivalPrice 2.0 1.0 3.0 4.0 == 9 &&
-    arrivalPrice 2.0 0.0 3.0 4.0 == 8 && crossingLoss (1 : Float) == 9 &&
-    crossingDeficit (1 : Float) 100 100 == 3) "constrained arrival price and crossing allowance"
+    arrivalPrice 2.0 0.0 3.0 4.0 == 8 && crossingLoss (1 : Float) == 3 &&
+    crossingDeficit (1 : Float) 100 100 == 2) "constrained arrival price and crossing allowance"
+  let queueWait (t x : Float) := max 0 (t-x)
+  check (readyAfter (queueWait 3) (queueWait 4) (queueWait 7) (queueWait 8) (queueWait 10) (2:Float) 1 1 1 == 12 &&
+    readyAfter (queueWait 3) (queueWait 4) (queueWait 7) (queueWait 8) (queueWait 16) (2:Float) 1 1 1 == 16)
+    "serial propagation after overlapping FIFO workloads, then receiver availability"
   let x : LossInputs Float := ⟨false,false,0.25,0.5⟩
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
@@ -2051,6 +2084,13 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "a late arrival still earns deadline mass, and the later copy is not clipped"
   let wire : WireGroups := (∅ : WireGroups).insert (1,0) [send 1 0 (some 0.1)]
   let repaired ← IO.ofExcept (auditPhysical shortBuffer p 0 cap prices receipts lostPacket wire 0 default)
+  check (deadlineCounts 1.0 1 (.lost .outage) false == ⟨0,1,0⟩ &&
+    deadlineCounts 1.0 1 .unsent false == ⟨0,0,1⟩ &&
+    deadlineCounts 1.0 1 (.lost .mac) true == ⟨0,0,0⟩ &&
+    deadlineCounts 2.0 1 (.lost .mac) false == ⟨1,0,0⟩)
+    "inclusive deadlines and recovery at the first possible observation"
+  let tooLate := auditPhysical shortBuffer p 0 cap prices receipts lostPacket wire 0 default (fun _ => 10)
+  check (tooLate matches .error _) "reject a repair observed before physical readiness"
   let noWire := auditPhysical shortBuffer p 0 cap prices receipts lostPacket ∅ 0 default
   check (noWire matches .error _) "reject recovery without a packet witness"
   check (repair 3 2 0 ([0].contains ·) == some .copy &&
@@ -2237,10 +2277,33 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++
       s!"missed cap before slack {mean (fun t => lower t - t.causes.delivery + t.supply.grid +
         t.supply.early + t.causes.catchup + t.rescued + t.result.resumeLimit)}")
+    let schedule (t : Trial) := lower t - t.causes.delivery + t.supply.scheduled +
+      t.causes.catchup + t.rescued + t.result.resumeLimit
     IO.println (s!"  schedule bound /s early {mean (·.supply.floorEarly)} slack {mean (·.supply.floorSlack)} " ++
       s!"delivery {mean (·.supply.scheduled)} extra {mean (fun t => t.supply.scheduled-t.supply.upper)} " ++
-      s!"missed cap {mean (fun t => lower t - t.causes.delivery + t.supply.scheduled +
-        t.causes.catchup + t.rescued + t.result.resumeLimit)}")
+      s!"missed cap {mean schedule}")
+    -- The floor counts from the first output. Compare it only with costs
+    -- accrued on exactly that prefix, preserving each seed's likelihood.
+    if o.warm == 0 then
+      let charge (t : Trial) := ({t.result.costs with missed := schedule t}).weightedSum weights
+      let sum (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum
+      let ratio (x y : Float) := if y > 0 then fmtF (x/y) 5 else "undefined"
+      let u := sum charge
+      let silence := sum (·.arrival.silence)
+      for t in trials do
+        let value := t.result.costs.weightedSum weights
+        let tol := 1e-8 * (1 + value)
+        unless (charge t).isFinite && t.arrival.floor ≤ value + tol && value ≤ charge t + tol do
+          throw (IO.userError "Prefix cost outside arrival and schedule charges")
+      if u ≥ silence then
+        IO.println "  coarse finiteness bound for this prefix, schedule charge at least silence"
+      else if 2*u ≥ silence then
+        IO.println "  twice the estimated schedule charge reaches silence on this prefix"
+      if trials.any (fun t => t.result.pending != 0) then
+        IO.println "  prefix estimate omits roughness across a break unresolved at the drain"
+      IO.println (s!"  prefix estimates only, schedule charge {mean charge} silence {mean (·.arrival.silence)} " ++
+        s!"charge/floor {ratio u (sum (·.arrival.floor))} twice charge/silence {ratio (2*u) silence} " ++
+        s!"charge minus floor {mean (fun t => charge t - t.arrival.floor)}")
     IO.println (s!"  sender blocks /s nominal {mean (·.demand.nominal)} unused {mean (·.demand.unused)} " ++
       s!"excess {mean (·.demand.excess)} credit {mean (·.demand.credit)}")
     IO.println (s!"  endpoint corrections /s boundary {mean (·.demand.boundary)} " ++
@@ -2264,6 +2327,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"late outside {mean (·.audit.outsideFrames)} demand adjustment {mean demandAdjustment} " ++
       s!"including partial credit {mean (·.demand.unfilled)} missed cap {mean fromWindows} " ++
       s!"minus observed {mean margin}")
+    IO.println (s!"  missed sender deadlines /s physically impossible {mean (·.physical.impossible)} " ++
+      s!"remaining lost {mean (·.physical.openLoss)} other {mean (·.physical.openDelay)}")
     IO.println (s!"  physical source /s capture {mean (·.physical.capture)} " ++
       s!"handover {mean (·.physical.handover)} gate {mean (·.physical.gate)}")
     IO.println (s!"  packet loss /s outage {mean (·.physical.outage)} storm {mean (·.physical.storm)} " ++

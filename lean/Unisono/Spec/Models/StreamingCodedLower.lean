@@ -574,6 +574,14 @@ theorem _root_.Unisono.Spec.CodedTransport.CodedSolution.toUncoded_eventTime_eq
   simp only [Solution.eventTime, CodedSolution.eventTime, simState_key w hsim, simState_due hsim]
   rfl
 
+/-- At every event the uncoded simulation holds every authorized coded
+frame, including frames reconstructed from parity. -/
+theorem _root_.Unisono.Spec.CodedTransport.CodedSolution.held_subset_toUncoded
+    [DecidableEq H] {Msg : Type} (τ : CodedSolution H R Msg) (w : World H R)
+    (lookahead : ℕ+) (n : ℕ) (h : H) :
+    (τ.states w lookahead n).held h ⊆ ((τ.toUncoded lookahead).states w lookahead n).held h :=
+  (toUncoded_simState τ w lookahead n).held_sub h
+
 /-- `τ.toUncoded` produces the exact same playback decisions as `τ`. -/
 theorem _root_.Unisono.Spec.CodedTransport.CodedSolution.toUncoded_plays_eq
     [DecidableEq H] {Msg : Type} (τ : CodedSolution H R Msg) (w : World H R)

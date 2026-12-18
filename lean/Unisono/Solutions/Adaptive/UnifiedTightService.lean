@@ -5,6 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
+public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 
 /-!
 # Delivery by the sender's deadline
@@ -13,6 +14,10 @@ For every issued remote original, integrate the first timely copy or
 rank completion, whether the original was lost, late or on time. Only
 the two fresh packet uniforms are integrated at a send. Earlier sends,
 including any recovery before the original was selected, stay fixed.
+
+For the realized deadline misses, separate those already forced by the
+physical path from lost originals and other delays. Charge the signed
+request correction once across all three terms.
 -/
 @[expose] public noncomputable section
 
@@ -295,6 +300,166 @@ private theorem splitService (p : UnifiedSpace H R) :
     (b % (tightParamsOfDeployment dep la c kn).fecK))) <;> simp
 
 end Block
+
+section Deadlines
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (physicalDelay)
+variable (p : UnifiedSpace H R)
+
+/-- Minimum possible delivery-grid delay, including the hardware and
+lookahead allowances used to set the sender deadline. This is not a
+lower bound on the playback latency of a particular output sample. -/
+def minimumGridDelay (kn : TightKnobs ℝ) (b : ℕ) : ℝ :=
+  let w := unifiedWorld dep p
+  let cfg := AlgConfig.ofDeployment dep
+  physicalDelay cfg (tightParamsOfDeployment dep la c kn) r (w.source.capture (b * cfg.capBlock))
+    (Arrival.readyAt dep p r (w.source.handed b))
+
+omit [Fintype H] in
+theorem minimumGridDelay_le {b : ℕ} {level : ℝ}
+    (h : receiptReady dep la c kn p r b level) :
+    minimumGridDelay dep la c r p kn b ≤ level := by
+  let σ := unifiedTightSolution dep la c kn
+  let w := unifiedWorld dep p
+  let k := b * (AlgConfig.ofDeployment dep).capBlock
+  have hb : k ∈ w.source.block b := by
+    unfold k
+    rw [capBlock_eq, CaptureDevice.block, List.mem_range'_1]
+    let B := dep.devBlockSize none
+    change b * B ≤ b * B ∧ b * B < b * B + ((b+1)*B - b*B)
+    rw [Nat.add_mul,one_mul,Nat.add_sub_cancel_left]
+    exact ⟨le_rfl, Nat.lt_add_of_pos_right (dep.devBlockSize_pos none)⟩
+  dsimp only [receiptReady, meetsGrid, blockReceipt] at h
+  split at h
+  · next hex =>
+      rw [Option.any_some] at h
+      have ha := (Arrival.held_after_ready dep p la r σ
+        (unifiedTightSolution_carriesFrames dep la c kn) hb le_rfl (Nat.find_spec hex)).2
+      have he : physicalDelay (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+          r (w.source.capture k) (σ.eventTime w la (Nat.find hex)) ≤ level :=
+        of_decide_eq_true h
+      exact le_trans (add_le_add_left (add_le_add_left
+        (add_le_add_left (sub_le_sub_right ha _) _) _) _) he
+  · contradiction
+
+/-- Use the actual post-handover price even on blocks where it changes. -/
+def deadlineBlocks (b : ℕ) : DeadlineCounts :=
+  let level := physicalPrice dep la c hk p r b
+  deadlineCounts (minimumGridDelay dep la c r p kn b) level
+    (originalPath dep la c hk p r b) (receiptReady dep la c kn p r b level)
+
+private theorem deadlineCounts_total (x level : ℝ) (packet : Original ℝ) (met : Bool)
+    (h : met → x ≤ level) :
+    let d := deadlineCounts x level packet met
+    d.impossible + d.openLoss + d.openDelay = (!met).toNat := by
+  cases met with
+  | true =>
+    have hlt : AlgScalar.lt level x = false := decide_eq_false (not_lt.mpr (h rfl))
+    simp [deadlineCounts, hlt]
+  | false =>
+    cases packet <;> simp only [deadlineCounts] <;> split <;> rfl
+
+private theorem deadlineBlocks_eq (B : Finset ℕ) {b : ℕ} (hb : b ∈ B) :
+    let d := deadlineBlocks dep la c hk r p b
+    d.impossible + d.openLoss + d.openDelay =
+      (senderLate (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r) b).toNat := by
+  let level := physicalPrice dep la c hk p r b
+  have he : handoverPrice dep la c hk p r B b = some level := ite_eq_left hb
+  dsimp only [deadlineBlocks, senderLate]
+  rw [he, Option.any_some]
+  exact deadlineCounts_total _ _ _ _ (minimumGridDelay_le dep la c r p)
+
+/-- Signed request corrections convert nominal deadline misses back to
+the schedule charge. A forced grid miss need not cost a playback sample. -/
+def deadlineCharge : ℝ :=
+  let B := handoversBefore dep p T
+  let d := deadlineBlocks dep la c hk r p
+  ((AlgConfig.ofDeployment dep).capBlock : ℝ) * (↑((∑ b ∈ B, (d b).impossible) +
+    (∑ b ∈ B, (d b).openLoss) + (∑ b ∈ B, (d b).openDelay) : ℕ) : ℝ) +
+    speakerAdjustment dep la c hk p r B (range (Nat.find (unifiedWorld_output_exists dep p T r)))
+
+theorem deadlineCharge_eq :
+    deadlineCharge dep la c hk r T p =
+      ((∑ k ∈ range (Nat.find (unifiedWorld_output_exists dep p T r)),
+        scheduledMaximum dep la c hk p r k : ℕ) : ℝ) := by
+  rw [scheduled_sum dep la c hk p r (handoversBefore dep p T)]
+  dsimp only [deadlineCharge]
+  rw [← sum_add_distrib, ← sum_add_distrib, sum_congr rfl
+    (fun _ hb => deadlineBlocks_eq dep la c hk r p (handoversBefore dep p T) hb)]
+
+private theorem accrued_scheduled_eq_deadlines :
+    (unifiedWorld dep p).accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T =
+      (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (deadlineCharge dep la c hk r T p) := by
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
+  simp only [deadlineCharge_eq, ENNReal.ofReal_natCast]
+  simp only [Nat.cast_sum]
+
+/-- Full-prior bound with the deadline misses split by physical feasibility.
+The two remaining terms depend on the realized packet and repair history. -/
+theorem unifiedTightSolution_longRun_missed_deadlines :
+    tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
+      longRun fun t => ∫⁻ p : UnifiedSpace H R,
+        (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (deadlineCharge dep la c hk r t p) ∂unifiedMeasure := by
+  refine (unifiedTightSolution_longRun_missed_scheduled dep la c hk).trans_eq ?_
+  unfold inputRate
+  exact congrArg longRun (funext fun t => lintegral_congr
+    (accrued_scheduled_eq_deadlines dep la c hk t))
+
+/-- Joint prefix charge in the six original units. Keep the deadline
+split and signed correction on the same path as all five other costs.
+Those five terms still depend on the actual closed-loop playback. -/
+def schedulePrefix : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  let f := (unifiedTightSolution dep la c kn).plays w la
+  c.sync * w.accruedFrames (w.syncCost f) T
+    + c.latency * w.accruedFrames (w.latencyCost f) T
+    + c.tracking * w.accruedFrames (w.trackingCost f) T
+    + c.roughness * w.accruedOutputs (w.roughnessCost f) T
+    + c.missed * ((R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (deadlineCharge dep la c hk r T p))
+    + c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) T
+
+theorem accruedCost_le_schedulePrefix :
+    let w := unifiedWorld dep p
+    w.accruedCost ((unifiedTightSolution dep la c kn).plays w la) c T ≤
+      schedulePrefix dep la c hk T p := by
+  intro w
+  let f := (unifiedTightSolution dep la c kn).plays w la
+  have hm : w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T ≤
+      w.accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T := by
+    rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T),
+      World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
+    refine mul_le_mul_right (sum_le_sum fun r _ => sum_le_sum fun k _ => Nat.cast_le.mpr ?_) _
+    refine (missedAt_block_bounds dep la c hk p r k).2.trans ?_
+    exact Nat.add_le_add_right (Nat.add_le_add_left
+      (outputService_le_scheduled dep la c hk p r k) _) _
+  dsimp only [World.accruedCost, schedulePrefix]
+  rw [← accrued_scheduled_eq_deadlines dep la c hk T p]
+  exact add_le_add (add_le_add le_rfl (mul_le_mul_right hm _)) le_rfl
+
+/-- One expectation and one limsup, without summing worst-case rates
+from different horizons. -/
+def scheduleRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, schedulePrefix dep la c hk t p ∂unifiedMeasure
+
+theorem unifiedTightSolution_avgExpectedCost_le_schedule :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+      scheduleRate dep la c hk := by
+  unfold CodedSolution.avgExpectedCost scheduleRate longRun
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono (accruedCost_le_schedulePrefix dep la c hk t)) _)
+
+/-- Unconditional comparison to any admissible transport at the same
+speed and budget. The two bounds are still prior integrals. This does
+not certify a finite numerical ratio or exclude silence. -/
+theorem unifiedTightSolution_excess_le_schedule_sub_arrival {M : Type}
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    scheduleRate dep la c hk - Arrival.arrivalFloor dep la c kn.speedBound :=
+  tsub_le_tsub (unifiedTightSolution_avgExpectedCost_le_schedule dep la c hk)
+    (Arrival.arrivalFloor_le_leastExpectedCost dep la τ c
+      hk.speedBound_nonneg hk.speedBound_lt_one hτ)
+
+end Deadlines
 
 section Playback
 variable (p : UnifiedSpace H R)

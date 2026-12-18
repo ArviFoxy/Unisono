@@ -7,9 +7,10 @@ module
 public import Unisono.Spec.Models.UnifiedWorldLower
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
+public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
-import Unisono.Spec.Models.StreamingEndToEndObs
+import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
 
 /-!
 # A lower bound from capture, transmission and device requests
@@ -30,8 +31,8 @@ open MeasureTheory Filter Finset
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Solutions.Adaptive.UnifiedBoundKernel
-open Unisono.Spec.GenerativeWorld (backlog)
-open Unisono.Spec.StreamingWorld (stretch_le_newFrames_add_missed)
+open Unisono.Spec.GenerativeWorld (backlog handledAt handledAt_mono)
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel (readyAfter)
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_capture_lt_bound)
 
 variable {H M : Type} {R : ℕ} [DecidableEq H]
@@ -40,46 +41,59 @@ variable {H M : Type} {R : ℕ} [DecidableEq H]
 section Network
 open Unisono.Spec.UnifiedWorld.PathSample
 
-/-- A lower bound on the time a message can arrive, from the handover
-time, existing backlogs and propagation including both network interfaces.
-The backlogs can overlap, so take their maximum. -/
+/-- Earliest observation allowed by the FIFO queues and base transit.
+A lost packet need not wait for the outage to end, but any delivery
+must have a release at which the outage backlog has cleared. -/
 def readyAt (t : Time) : Time :=
   let i := dep.sender
   let j := dep.host r
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   if j = i then t else
-    t + max (baseSplit θ ω i j * baseRtt θ i j + txNicBase θ ω i + rxNicBase θ ω j)
-      (max (backlog (outage θ ω i j) t) (max (backlog (linkPaused θ ω i j) t)
-        (max (backlog (hostPaused θ ω i) t) (backlog (hostPaused θ ω j) t))))
+    readyAfter (backlog (hostPaused θ ω i)) (backlog (linkPaused θ ω i j))
+      (backlog (outage θ ω i j)) (backlog (macHolPaused θ ω i j)) (backlog (hostPaused θ ω j))
+      (baseSplit θ ω i j * baseRtt θ i j) (txNicBase θ ω i) (rxNicBase θ ω j) t
 
-private theorem ready_le {t s a : Time} {q : ℕ} (hr : dep.host r ≠ dep.sender) (ht : t ≤ s)
+/-- Applies to every packet ordinal, even if the sender can choose the
+transmission time after seeing the entire sample path. -/
+theorem ready_le {t s a : Time} {q : ℕ} (hr : dep.host r ≠ dep.sender) (ht : t ≤ s)
     (hd : (unifiedWorld dep p).network.deliver dep.sender (dep.host r) s q = some a) :
     readyAt dep p r t ≤ a := by
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let i := dep.sender
   let j := dep.host r
-  have he : a = observed θ ω dep i j s q := by
-    change delivery θ ω dep i j s q = some a at hd
-    unfold delivery at hd
-    split at hd
-    · contradiction
-    exact (Option.some.inj hd).symm
-  have ht' : t + (baseSplit θ ω i j * baseRtt θ i j + txNicBase θ ω i + rxNicBase θ ω j) ≤ a := by
-    rw [he,← add_assoc,← add_assoc]
-    exact le_trans (by gcongr)
-      ((s_add_baseFwd_le_reaches θ ω dep i j s q).trans (reaches_le_observed ..))
-  have h₁ := remoteBlocked_of_outage_backlog dep p r (t_cut := t)
-    (t_end := t + backlog (outage θ ω i j) t) (by rw [add_sub_cancel_left])
-  have h₂ := remoteBlocked_of_linkPaused_backlog dep p r (t_cut := t)
-    (t_end := t + backlog (linkPaused θ ω i j) t) (by rw [add_sub_cancel_left])
-  have h₃ := remoteBlocked_of_sender_hostPaused_backlog dep p r (t_cut := t)
-    (t_end := t + backlog (hostPaused θ ω i) t) (by rw [add_sub_cancel_left])
-  have h₄ := remoteBlocked_of_rx_hostPaused_backlog dep p r (t_cut := t)
-    (t_end := t + backlog (hostPaused θ ω j) t) (by rw [add_sub_cancel_left])
-  simp only [readyAt,hr,↓reduceIte,add_max,max_le_iff]
-  exact ⟨ht',h₁ s q a ht hd,h₂ s q a ht hd,h₃ s q a ht hd,h₄ s q a ht hd⟩
+  change delivery θ ω dep i j s q = some a at hd
+  unfold delivery at hd
+  split at hd
+  · contradiction
+  next hsurvive =>
+    have hlv : leaves θ ω i t ≤ leaves θ ω i s := by
+      unfold leaves hostPaused
+      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) ht
+    have hrel : released θ ω i j t ≤ released θ ω i j s := by
+      unfold released linkPaused
+      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hlv
+    have hout : backlog (outage θ ω i j) (released θ ω i j s) ≤ 0 :=
+      le_of_not_gt (fun hpos => hsurvive (Or.inl hpos))
+    let clear := handledAt (outage θ ω i j) (released θ ω i j t)
+    have hclear : clear ≤ released θ ω i j s := by
+      refine le_trans ?_ (add_le_of_nonpos_right hout)
+      unfold clear outage
+      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hrel
+    let tx := handledAt (macHolPaused θ ω i j) clear
+    have hhol : tx ≤ handledAt (macHolPaused θ ω i j) (released θ ω i j s) := by
+      unfold tx macHolPaused
+      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hclear
+    let rx := tx + txNicBase θ ω i + baseSplit θ ω i j * baseRtt θ i j + rxNicBase θ ω j
+    have hreach : rx ≤ reaches θ ω dep i j s q := by
+      refine le_trans ?_ (hol_add_baseFwd_le_reaches θ ω dep i j s q)
+      exact add_le_add_left (add_le_add_left (add_le_add_left hhol _) _) _
+    rw [← Option.some.inj hd]
+    simp only [readyAt, hr, ↓reduceIte]
+    change handledAt (hostPaused θ ω j) rx ≤ handledAt (hostPaused θ ω j) (reaches θ ω dep i j s q)
+    unfold hostPaused
+    exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hreach
 
 end Network
 
@@ -122,6 +136,51 @@ def handover (n : ℕ) : Time :=
   (unifiedWorld dep p).source.handed ((n + (la.val - 1)) / dep.devBlockSize none)
 
 variable (τ : CodedSolution H R M) (hstar : τ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender)
+
+include hstar in
+/-- First authorization, by any copy or by parity, cannot precede the
+FIFO observation bound. The statement also covers local playback. -/
+theorem held_after_ready {f b n : ℕ} {t : Time}
+    (hb : f ∈ (unifiedWorld dep p).source.block b)
+    (ht : t ≤ (unifiedWorld dep p).source.handed b)
+    (hh : f ∈ (τ.states (unifiedWorld dep p) la (n+1)).held (dep.host r)) :
+    let w := unifiedWorld dep p
+    w.source.handed b ≤ τ.eventTime w la n ∧ readyAt dep p r t ≤ τ.eventTime w la n := by
+  intro w
+  obtain ⟨b',hb',j,hj,hchain⟩ := coded_held_implies_causal_arrival τ w la hh
+  rw [block_eq_of_mem hb' hb] at hchain
+  have hs := hchain.le.trans (τ.eventTime_mono w la (Nat.le_of_lt_succ hj))
+  refine ⟨hs, ?_⟩
+  by_cases hr : dep.host r = dep.sender
+  · simpa only [readyAt, hr, ↓reduceIte] using ht.trans hs
+  let σ := τ.toUncoded la
+  let E : H → Time → Time := fun h T =>
+    if h = dep.host r ∧ t ≤ T then max T (readyAt dep p r t) else T
+  have hle : ∀ h T, T ≤ E h T := by
+    intro h T
+    unfold E
+    split
+    · exact le_max_left ..
+    · exact le_rfl
+  have hE : ∀ h s q a, w.network.deliver w.sender h s q = some a → ∀ T ≤ s, E h T ≤ a := by
+    intro h s q a hd T hT
+    have hTa := hT.trans (w.network.after _ _ _ _ _ hd).le
+    unfold E
+    split
+    · next hc =>
+        obtain ⟨rfl, hcut⟩ := hc
+        exact max_le hTa (ready_le dep p r hr (hcut.trans hT) hd)
+    · exact hTa
+  obtain ⟨i,hi,a,_,_,_,_,he,_,ha⟩ := σ.earliest_le_of_held w la hE hle
+    (τ.toUncoded_carriesFramesOn la hstar) hr hb (τ.held_subset_toUncoded w la (n+1) _ hh)
+  have hevent : σ.eventTime w la i = a := σ.handled_time w la he
+  rw [← hevent] at ha
+  rw [← τ.toUncoded_eventTime_eq]
+  refine le_trans ?_ (ha.trans (σ.eventTime_mono w la (Nat.le_of_lt_succ hi)))
+  unfold E
+  rw [ite_eq_left ⟨rfl,ht⟩]
+  exact le_max_right ..
+
 include hstar in
 private theorem needed_by {k n : ℕ} {y : ℝ} (T : Time)
     (hy : τ.plays (unifiedWorld dep p) la r k = some y) (hn : (n : ℝ) ≤ y) :
@@ -140,21 +199,14 @@ private theorem needed_by {k n : ℕ} {y : ℝ} (T : Time)
     rw [Nat.add_mul,one_mul]
     exact Nat.le_sub_one_of_lt (lt_of_le_of_lt ((Nat.le_floor hn).trans (Nat.le_add_right _ _))
       (Nat.lt_div_mul_add (dep.devBlockSize_pos none)))
-  by_cases hr : dep.host r = dep.sender
-  · obtain ⟨hy0,b,N,hb,ha,he,hh⟩ := τ.coded_plays_implies_held w la hy
-    obtain ⟨b',hb',j,hj,hchain⟩ := coded_held_implies_causal_arrival τ w la (hh m (near_end la hy0))
-    have hs : w.source.handed (m/B) ≤ (w.speaker r).asked b := by
-      rw [← block_eq_of_mem hb' hm,← he]
-      exact hchain.le.trans (τ.eventTime_mono w la hj.le)
-    exact ⟨(hc.trans hs).trans_lt ha,usable_le dep p r hb ha
-      (by simpa only [readyAt,hr,↓reduceIte] using ht.trans hs)⟩
-  obtain ⟨hy0,b,hb,ha,hh⟩ := τ.coded_plays_implies_causal_arrival w la hstar hr hy
-  obtain ⟨s,q,a,hs,hd,ha'⟩ := hh m (m/B) (near_end la hy0) hm
-  have hsa : s < a := by
-    obtain ⟨h₁,h₂⟩ := w.network.reach_mem _ _ _ _ _ hd
-    exact h₁.trans_le h₂
-  exact ⟨(hc.trans hs).trans_lt (hsa.trans (ha'.trans ha)),
-    usable_le dep p r hb ha ((ready_le dep p r hr (ht.trans hs) hd).trans ha'.le)⟩
+  obtain ⟨hy0,b,N,hb,ha,he,hh⟩ := τ.coded_plays_implies_held w la hy
+  have hf := hh m (near_end la hy0)
+  cases N with
+  | zero => simp [CodedSolution.states, CodedState.start, State.start] at hf
+  | succ j =>
+    obtain ⟨hs,hr⟩ := held_after_ready dep p la r τ hstar hm ht hf
+    have hj := (τ.eventTime_mono w la (Nat.le_succ j)).trans he.le
+    exact ⟨(hc.trans (hs.trans hj)).trans_lt ha, usable_le dep p r hb ha (hr.trans hj)⟩
 
 /-- Source frames in the prefix, independent of the competing policy. -/
 def captured (T : Time) : Finset ℕ :=
@@ -243,31 +295,16 @@ end Price
 
 section Counting
 
-private theorem count_crossings {K : ℕ} {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+private theorem count_crossings {K : ℕ} {u : ℝ} (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u) :
     let f := τ.plays (unifiedWorld dep p) la r
     (1-u) * ((K : ℝ)-1) ≤ ((newFrames f 0 (K-1)).card : ℝ) +
-      crossingLoss (1-u) * missedBefore f K + (1 + (1-u)) := by
+      crossingLoss (1-u) * missedBefore f K + 1 := by
   intro f
-  have hs0 : 0 < 1-u := sub_pos.mpr hu'
-  have hc : crossingLoss (1-u) = (1 + 2*(1-u)) * (2 + 1/(1-u)) := by
-    change (1 + ((1-u) + (1-u))) * (((2 : ℤ) : ℝ) / (↑(1 : ℕ)) + 1/(1-u)) = _
-    norm_num [two_mul]
-  rw [hc]
-  cases K with
-  | zero =>
-    simp only [Nat.cast_zero,zero_sub,mul_neg,mul_one]
-    exact le_trans (neg_nonpos.mpr hs0.le) (by positivity)
-  | succ k =>
-    have h := stretch_le_newFrames_add_missed (p := f) hu hu'
-      (fun _ _ h => τ.nonneg_of_plays _ _ h) (fun j x y hx hy hxy hxy' => by
-        have he := (abs_le.mp (hs r j x y hx hy hxy hxy')).1
-        linarith only [he]) (Nat.zero_le k)
-    rw [Nat.cast_zero,sub_zero] at h
-    rw [Nat.cast_succ,add_sub_cancel_right,Nat.succ_sub_one]
-    refine le_trans (mul_le_mul_of_nonneg_left h hs0.le) (le_of_eq ?_)
-    rw [mul_add,mul_add,← mul_assoc,← mul_assoc,← mul_assoc,
-      mul_div_cancel₀ _ hs0.ne',mul_div_cancel₀ _ hs0.ne',mul_div_cancel₀ _ hs0.ne',one_mul]
+  exact first_crossing_count f (sub_nonneg.mpr hu'.le)
+    (fun _ _ h => τ.nonneg_of_plays _ _ h) (fun j x y hx hy hxy hxy' => by
+      have he := (abs_le.mp (hs r j x y hx hy hxy hxy')).1
+      linarith only [he]) K
 
 /-- A callback on or after an output sample cannot fill that sample,
 including when only part of the block was lost. -/
@@ -296,14 +333,14 @@ between selection, delay and the target. -/
 private theorem capped_sum {A B : Finset ℕ} {price : ℕ → ℝ} {z s cost : ℝ} {K missed forced : ℕ}
     (hf : forced ≤ missed) (hc0 : 0 ≤ cost)
     (hsub : A ⊆ B) (hz : 0 ≤ z) (hc : z * crossingLoss s ≤ cost)
-    (hcount : s * ((K : ℝ)-1) ≤ (A.card : ℝ) + crossingLoss s * missed + (1 + s)) :
+    (hcount : s * ((K : ℝ)-1) ≤ (A.card : ℝ) + crossingLoss s * missed + 1) :
     cost * forced + max 0 ((∑ n ∈ B, min z (price n)) -
       z * (max 0 (crossingDeficit s B.card K) + crossingLoss s * forced)) ≤
       (∑ n ∈ A, max 0 (price n)) + cost * missed := by
   have hmiss : (↑(B \ A).card : ℝ) ≤ max 0 (crossingDeficit s B.card K) + crossingLoss s * missed := by
     refine le_trans ?_ (add_le_add_left (le_max_right _ _) _)
     rw [card_sdiff_of_subset hsub,Nat.cast_sub (card_le_card hsub)]
-    change (B.card : ℝ) - A.card ≤ (B.card - s * ((K : ℝ)-1) + (1+s)) + _
+    change (B.card : ℝ) - A.card ≤ (B.card - s * ((K : ℝ)-1) + 1) + _
     linarith only [hcount]
   have h := mul_le_mul_of_nonneg_left hmiss hz
   have hu : (∑ n ∈ B \ A, min z (price n)) ≤ (↑(B \ A).card : ℝ) * z := by
@@ -338,7 +375,7 @@ def speakerFloor (u : ℝ) : ℝ≥0∞ :=
     ENNReal.ofReal (c.missed * forced +
       max 0 ((∑ n ∈ B, min z.val (framePrice dep p la r c T n)) - z.val * deficit))
 
-private theorem speakerFloor_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+private theorem speakerFloor_le {u : ℝ} (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u)
     (hsub : crossings dep p la r τ T ⊆ captured dep p T) :
     speakerFloor dep p la r c T u ≤
@@ -347,7 +384,7 @@ private theorem speakerFloor_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   refine iSup_le fun z => ?_
   have h := capped_sum (price := framePrice dep p la r c T)
     (forcedOutputs_le dep p la r τ T) c.missed.coe_nonneg hsub z.property.1 z.property.2
-    (count_crossings dep p la r τ (K := speakerSampleCount dep p r T) hu hu' hs)
+    (count_crossings dep p la r τ (K := speakerSampleCount dep p r T) hu' hs)
   refine le_trans (ENNReal.ofReal_le_ofReal h) ?_
   rw [ENNReal.ofReal_add (sum_nonneg fun _ _ => le_max_left ..) (by positivity),
     ENNReal.ofReal_sum_of_nonneg (fun _ _ => le_max_left ..),
@@ -441,14 +478,14 @@ def prefixCharge (u : ℝ) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ∑ r, speakerFloor dep p la r c T u
 
 include hstar in
-theorem prefixCharge_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+theorem prefixCharge_le {u : ℝ} (_hu : 0 ≤ u) (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u) :
     prefixCharge dep p la c T u ≤
       (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T := by
   have hsub (r) : crossings dep p la r τ T ⊆ captured dep p T :=
     fun _ hn => (crossing_delay dep p la r τ hstar hn).1
   refine le_trans (mul_le_mul_right (sum_le_sum fun r _ =>
-    speakerFloor_le dep p la r τ c T hu hu' hs (hsub r)) _) ?_
+    speakerFloor_le dep p la r τ c T hu' hs (hsub r)) _) ?_
   rw [sum_add_distrib,mul_add]
   refine le_trans (add_le_add (covered_le dep p la τ hstar c T) (missed_le dep p la τ c T)) ?_
   unfold World.accruedCost
