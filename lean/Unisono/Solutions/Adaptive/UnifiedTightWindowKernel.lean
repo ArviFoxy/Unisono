@@ -188,6 +188,15 @@ def rawTable (grid : Nat) (st : AlgSpeakerStats K) : List K :=
     let onTime := ((List.range (j + 1)).map fun i => st.counts.getD i 0).sum
     sDiv (AlgScalar.ofNat (st.total - min st.total onTime)) (AlgScalar.ofNat (max 1 st.total))
 
+/-- A table with every block on time isolates the synchronization,
+latency and tracking terms without changing the optimizing grid anchor. -/
+def onTimeTable (grid : Nat) : List K := List.replicate (max 1 grid + 1) s0
+
+/-- Deduct the full price of the committed levels from a bound on their
+total score. The remainder is available to pay for late source blocks. -/
+def lateBudget (bound hindsight command : K) : K :=
+  sAdd bound (sSub hindsight command)
+
 structure WindowTerms (K : Type) where
   applied : K
   alternative : K

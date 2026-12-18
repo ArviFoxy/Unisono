@@ -121,7 +121,7 @@ theorem rawTable_getD (g : ℕ) (s : AlgSpeakerStats ℝ) {i : ℕ} (hi : i ≤ 
 
 /-- Changing the table leaves the minimization over the sync anchor unchanged.
 Only the probability at the actual level of each speaker enters the change. -/
-private theorem score_table_sub (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
+theorem score_table_sub (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → List ℝ) (lv : Fin R → ℝ) {i : Fin R → ℕ}
     (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
       i r ≤ max 1 p.knobs.latGrid) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :

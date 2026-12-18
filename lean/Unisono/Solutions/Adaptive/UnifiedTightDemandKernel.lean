@@ -69,4 +69,13 @@ plus only the demand beyond its capacity. -/
 def blockCharge (size uses : Nat) : Nat :=
   (if uses = 0 then 0 else size) + (uses - size)
 
+/-- Undo the source-window normalization to recover a number of late
+speaker-blocks. A zero price or empty denominator supplies no information
+about the count. In that case retain the physical count. -/
+def lateBlockLimit [WorldScalar K] (penalty : K) (denominator : Nat)
+    (allowance : K) (count : Nat) : K :=
+  if denominator == 0 then AlgScalar.ofNat count else
+    let unit := sDiv penalty (AlgScalar.ofNat denominator)
+    if AlgScalar.lt s0 unit then sDiv allowance unit else AlgScalar.ofNat count
+
 end Unisono.Solutions.Adaptive.UnifiedTightDemandKernel

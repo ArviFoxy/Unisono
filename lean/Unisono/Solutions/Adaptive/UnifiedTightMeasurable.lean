@@ -1991,6 +1991,61 @@ private theorem measurable_evalBayesErmScore (cfg : AlgConfig H R ℝ) (p : Deri
       (fun m => measurable_snd.min ((hevalAt (gridPoint gN p.knobs.maxLat m)).comp measurable_fst))
       (hevalAt (gridPoint gN p.knobs.maxLat 0))
 
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_jumpThreshold (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
+    (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
+    Measurable fun x => jumpThreshold cfg p (prev x) (lv x) := by
+  unfold jumpThreshold bufferCost
+  refine measurable_const.max (measurable_const.mul (Measurable.div_const ?_ _))
+  refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
+  exact measurable_snd.add (measurable_const.max
+    (((hlv r).sub (measurable_assocGet hpl (measurable_const (a := r))
+      measurable_const)).comp measurable_fst))
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
+private theorem measurable_refineLevels (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev : β → List (Fin R × ℝ)} {probTab : β → Fin R → List ℝ} {tgt : β → ℝ}
+    {best base : β → Fin R → ℝ} (hpl : Measurable prev)
+    (hprob : ∀ r, Measurable fun x => probTab x r) (ht : Measurable tgt)
+    (hb : ∀ r, Measurable fun x => best x r) (ha : ∀ r, Measurable fun x => base x r)
+    (ho : ∀ r, Measurable fun x => previousGrid p (prev x) r) (r : Fin R) :
+    Measurable fun x => (refineLevels cfg p (prev x) (best x) (base x)
+      (evalBayesErmScore cfg p (probTab x) (tgt x))).1 r := by
+  let score x := evalBayesErmScore cfg p (probTab x) (tgt x)
+  let cost x := capCost cfg p (prev x) (best x) (score x)
+  let offer x := cheapestCap (max 1 p.knobs.latGrid) (cost x)
+  have hc (j : ℕ) (q : Fin R) : Measurable fun x =>
+      cappedLevels p (prev x) (best x) j q :=
+    (hb q).min ((ho q).max measurable_const)
+  have hcost (j : ℕ) : Measurable fun x => cost x j :=
+    (measurable_evalBayesErmScore cfg p hprob ht (hc j)).add
+      (measurable_const.max (measurable_jumpThreshold cfg p hpl (hc j)))
+  have hchoice : Measurable offer := by
+    unfold offer cheapestCap
+    refine measurable_list_foldl_const (List.range (max 1 p.knobs.latGrid + 1)) (fun j => ?_)
+      ((measurable_const (a := (0 : ℕ))).prodMk (hcost 0))
+    have hv : Measurable fun q : β × (ℕ × ℝ) => cost q.1 j := (hcost j).comp measurable_fst
+    exact measurable_cond' (measurable_sLt hv (measurable_snd.comp measurable_snd))
+      ((measurable_const (a := j)).prodMk hv) measurable_snd
+  have heq : (fun x => (refineLevels cfg p (prev x) (best x) (base x) (score x)).1 r)
+      = fun x => if AlgScalar.lt (score x (best x)) (score x (base x)) then
+          if AlgScalar.lt (offer x).2 (score x (base x)) then
+            cappedLevels p (prev x) (best x) (offer x).1 r
+          else base x r
+        else base x r := by
+    funext x
+    unfold refineLevels offer cost
+    dsimp only
+    split_ifs <;> rfl
+  change Measurable (fun x => (refineLevels cfg p (prev x) (best x) (base x) (score x)).1 r)
+  rw [heq]
+  have hbase := measurable_evalBayesErmScore cfg p hprob ht ha
+  exact measurable_cond' (measurable_sLt (measurable_evalBayesErmScore cfg p hprob ht hb) hbase)
+    (measurable_cond' (measurable_sLt (measurable_snd.comp hchoice) hbase)
+      (measurable_comp_nat (f := fun x j => cappedLevels p (prev x) (best x) j r)
+        (fun j => hc j r) (measurable_fst.comp hchoice)) (ha r)) (ha r)
+
 private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
     {rounds : β → List (List (Fin R × AlgSpeakerStats ℝ))}
@@ -2065,17 +2120,10 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
       (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hpl)
     convert h1 using 1
     funext x; cases prevLevels x <;> rfl
-  have hjump : Measurable fun x =>
-      jumpThreshold cfg p (prevLevels x) (chooseBayesErm cfg p (edges x) (tgt x) (winS x)) := by
-    unfold jumpThreshold bufferCost
-    refine measurable_const.max (measurable_const.mul (Measurable.div_const ?_ _))
-    refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
-    exact measurable_snd.add (measurable_const.max
-      (((hLnew r).sub (measurable_assocGet hpl (measurable_const (a := r))
-        measurable_const)).comp measurable_fst))
-  have hfnRaw : ∀ r : Fin R, Measurable fun x =>
-      chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r := fun r => by
-    have heq : (fun x => chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r)
+  have hjump := measurable_jumpThreshold cfg p hpl hLnew
+  have hfnBase : ∀ r : Fin R, Measurable fun x =>
+      chooseLevelsHystBase cfg p (edges x) (tgt x) (winS x) (prevLevels x) r := fun r => by
+    have heq : (fun x => chooseLevelsHystBase cfg p (edges x) (tgt x) (winS x) (prevLevels x) r)
         = fun x =>
           if (prevLevels x).isEmpty then chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
           else if AlgScalar.le
@@ -2098,13 +2146,16 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
                 (tgt x) (LoldOf x)) then
             LstepOf x r
           else LoldOf x r := by
-      funext x; unfold chooseLevelsHystRaw; dsimp only [smoothGate, maxStep, LoldOf, LstepOf, gN]
+      funext x; unfold chooseLevelsHystBase; dsimp only [smoothGate, maxStep, LoldOf, LstepOf, gN]
       split_ifs <;> simp_all
     rw [heq]
     exact measurable_cond' hemp (hLnew r)
       (measurable_cond' (measurable_sLe hmaxD measurable_const) (hLnew r)
         (measurable_cond' (measurable_sLt hjump (hscOld.sub hscNew)) (hLnew r)
           (measurable_cond' (measurable_sLe hscStep hscOld) (hLstep r) (hLold r))))
+  have hfnRaw : ∀ r : Fin R, Measurable fun x =>
+      chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r :=
+    measurable_refineLevels cfg p hpl hprob ht hLnew hfnBase hLold
   have hdownFloor : Measurable fun x => drainFloor p (prevLevels x) := by
     unfold drainFloor
     refine measurable_const.max (measurable_const.min (Measurable.sub ?_ measurable_const))

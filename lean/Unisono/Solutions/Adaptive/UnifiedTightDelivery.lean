@@ -3168,6 +3168,17 @@ private theorem sum_sq_sub_mean_le {R : ℕ} (f : Fin R → ℝ) (m : ℝ) :
     linarith
 
 omit [DecidableEq H] in
+theorem bufferCost_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (next : Fin R → ℝ) :
+    bufferCost cfg p prev next = (p.weights.missed * cfg.rate / p.knobs.ermRoundDur) *
+      ∑ r, max 0 (next r - assocGet prev r 0) := by
+  unfold bufferCost
+  rw [foldl_sum_finRange]
+  change (p.weights.missed * cfg.rate) * ((∑ r, max 0 (next r - assocGet prev r 0)) /
+    p.knobs.ermRoundDur) = _
+  ring
+
+omit [DecidableEq H] in
 /-- The buffering price is the sum of the individual increases, in
 weighted frames per second. A decrease on another speaker earns no credit. -/
 theorem jumpThreshold_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -3176,13 +3187,12 @@ theorem jumpThreshold_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       max ((max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound)
         ((p.weights.missed * cfg.rate / p.knobs.ermRoundDur) *
           ∑ r, max 0 (next r - assocGet prev r 0)) := by
-  unfold jumpThreshold bufferCost
-  rw [foldl_sum_finRange]
-  change max (((max 1 R : ℕ) : ℝ) * (p.weights.missed * (cfg.rate * p.knobs.speedBound)))
-    ((p.weights.missed * cfg.rate) * ((∑ r, max 0 (next r - assocGet prev r 0)) /
-      p.knobs.ermRoundDur)) = _
+  unfold jumpThreshold
+  rw [bufferCost_eq]
+  change max (((max 1 R : ℕ) : ℝ) * (p.weights.missed * (cfg.rate * p.knobs.speedBound))) _ = _
   push_cast
-  congr 1 <;> ring
+  congr 1
+  ring
 
 /-- A forecast-only bound on the score lost to hysteresis. The first
 decision and improvements strictly above the jump price incur no charge. -/
@@ -3207,18 +3217,72 @@ theorem decisionHoldCharge_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   · exact le_rfl
   · exact le_max_left _ _
 
+/-- The selected index is admissible and attains the least price on the whole grid. -/
+theorem cheapestCap_spec (g : ℕ) (cost : ℕ → ℝ) :
+    let t := cheapestCap g cost
+    t.1 ≤ g ∧ t.2 = cost t.1 ∧ ∀ j ≤ g, t.2 ≤ cost j := by
+  have h := foldl_argmin_le cost (List.range (g+1)) (0, cost 0) rfl
+  refine ⟨?_, h.1, fun j hj => h.2.2 j (List.mem_range.mpr (Nat.lt_succ_of_le hj))⟩
+  clear h
+  induction g with
+  | zero =>
+    change (if AlgScalar.lt (cost 0) (cost 0) then (0, cost 0) else (0, cost 0)).1 ≤ (0 : ℕ)
+    split <;> exact le_rfl
+  | succ g ih =>
+    unfold cheapestCap
+    rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+    dsimp only
+    split
+    · exact le_rfl
+    · exact Nat.le_succ_of_le ih
+
+omit [DecidableEq H] in
+/-- The returned credit is nonnegative. When the base decision leaves a
+deficit, the credit covers the savings offered by every intermediate cap,
+after charging that cap's own switch threshold. -/
+theorem refineLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
+    let x := refineLevels cfg p prev best base score
+    0 ≤ x.2 ∧ score x.1 + x.2 ≤ score base ∧
+      (x = (base, 0) ∨ score x.1 + max 0 (jumpThreshold cfg p prev x.1) + x.2 = score base) ∧
+      (score best < score base → ∀ j ≤ max 1 p.knobs.latGrid,
+        score base - x.2 ≤ capCost cfg p prev best score j) := by
+  let cost := capCost cfg p prev best score
+  let offer := cheapestCap (max 1 p.knobs.latGrid) cost
+  have hspec := cheapestCap_spec (max 1 p.knobs.latGrid) cost
+  let lv := cappedLevels p prev best offer.1
+  have he : offer.2 = score lv + max 0 (jumpThreshold cfg p prev lv) := hspec.2.1
+  dsimp only [refineLevels]
+  split
+  · split
+    next h =>
+      have hlt : offer.2 < score base := of_decide_eq_true h
+      have hc : score lv + max 0 (jumpThreshold cfg p prev lv) + (score base - offer.2)
+          = score base := by rw [← he, add_sub_cancel]
+      refine ⟨sub_nonneg.mpr hlt.le, ?_, Or.inr hc, fun _ j hj => ?_⟩
+      · exact (add_le_add_left (le_add_of_nonneg_right (le_max_left _ _)) _).trans_eq hc
+      · change score base - (score base - offer.2) ≤ cost j
+        rw [sub_sub_cancel]
+        exact hspec.2.2 j hj
+    next h =>
+      have hl : score base ≤ offer.2 := le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))
+      refine ⟨le_rfl, (add_zero _).le, Or.inl rfl, fun _ j hj => ?_⟩
+      exact (sub_zero _).le.trans (hl.trans (hspec.2.2 j hj))
+  next h =>
+    exact ⟨le_rfl, (add_zero _).le, Or.inl rfl, fun hl => (h (decide_eq_true hl)).elim⟩
+
 /-- The fallback step never scores worse than the previous grid command.
 This also covers sub-bin commands and exact ties at the jump price. -/
-theorem chooseLevelsHystRaw_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystBase_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
     let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
-    evalBayesErmScore cfg p probTab tgtLat (chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels)
+    evalBayesErmScore cfg p probTab tgtLat (chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels)
       ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
         + decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
   intro probTab
   have h0 := decisionHoldCharge_nonneg cfg p edges tgtLat winStats prevLevels
-  unfold chooseLevelsHystRaw
+  unfold chooseLevelsHystBase
   set best := chooseBayesErm cfg p edges tgtLat winStats
   let score := evalBayesErmScore cfg p probTab tgtLat
   dsimp only
@@ -3242,6 +3306,20 @@ theorem chooseLevelsHystRaw_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParam
     · contradiction
     · exact le_max_right _ _
 
+theorem chooseLevelsHystRaw_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
+    (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
+    let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+    evalBayesErmScore cfg p probTab tgtLat (chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels)
+      ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
+        + decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
+  intro probTab
+  have hr := refineLevels_spec cfg p prevLevels (chooseBayesErm cfg p edges tgtLat winStats)
+    (chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels)
+    (evalBayesErmScore cfg p probTab tgtLat)
+  exact ((le_add_of_nonneg_right hr.1).trans hr.2.1).trans
+    (chooseLevelsHystBase_score_le cfg p edges tgtLat winStats prevLevels)
+
 private theorem foldl_min_spec (f : ℕ → ℝ) :
     ∀ (xs : List ℕ) (init : ℝ),
       (xs.foldl (fun best m => sMin best (f m)) init = init
@@ -3262,14 +3340,14 @@ private theorem foldl_min_spec (f : ℕ → ℝ) :
         · exact h2.trans (min_le_right _ _)
         · exact h3 m htl
 
-/-- Every output of `chooseLevelsHystRaw` lies strictly on the quadratic grid `G(0)..G(gN)`. -/
-theorem chooseLevelsHystRaw_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+/-- Every output of `chooseLevelsHystBase` lies strictly on the quadratic grid `G(0)..G(gN)`. -/
+theorem chooseLevelsHystBase_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hws : 0 ≤ p.weights.sync) :
     let gN := max 1 p.knobs.latGrid
     ∃ jRaw : Fin R → ℕ, ∀ r : Fin R,
-      chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels r
+      chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels r
         = gridPoint gN p.knobs.maxLat (jRaw r) ∧ jRaw r ≤ gN := by
   intro gN
   obtain ⟨_, jNew, hjNew, _⟩ :=
@@ -3280,7 +3358,7 @@ theorem chooseLevelsHystRaw_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParam
     have hgN : max 1 gN = gN := max_eq_right (le_max_left 1 p.knobs.latGrid)
     rw [hgN]
     split_ifs <;> omega
-  unfold chooseLevelsHystRaw
+  unfold chooseLevelsHystBase
   dsimp only
   split_ifs
   · exact ⟨jNew, hjNew⟩
@@ -3303,6 +3381,49 @@ theorem chooseLevelsHystRaw_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParam
   · exact ⟨fun r => gridFloorIdx gN p.knobs.maxLat
         (sMax s0 (sMin (assocGet prevLevels r s0) p.knobs.maxLat)),
       fun r => ⟨rfl, hfl_le _⟩⟩
+
+/-- Every output of `chooseLevelsHystRaw` lies strictly on the quadratic grid `G(0)..G(gN)`. -/
+theorem chooseLevelsHystRaw_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
+    (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
+    (hws : 0 ≤ p.weights.sync) :
+    let gN := max 1 p.knobs.latGrid
+    ∃ jRaw : Fin R → ℕ, ∀ r : Fin R,
+      chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels r
+        = gridPoint gN p.knobs.maxLat (jRaw r) ∧ jRaw r ≤ gN := by
+  intro gN
+  obtain ⟨_, jNew, hjNew, _⟩ :=
+    chooseBayesErm_total_le cfg p edges tgtLat winStats (j₀ := 0) (Nat.zero_le _) hws
+  have hfl_le : ∀ L : ℝ, gridFloorIdx gN p.knobs.maxLat L ≤ gN := fun L => by
+    unfold gridFloorIdx
+    dsimp only
+    have hgN : max 1 gN = gN := max_eq_right (le_max_left 1 p.knobs.latGrid)
+    rw [hgN]
+    split_ifs <;> omega
+  obtain ⟨jBase, hjBase⟩ := chooseLevelsHystBase_grid_mem cfg p edges tgtLat winStats prevLevels hws
+  let best := chooseBayesErm cfg p edges tgtLat winStats
+  have hcap (j : ℕ) (hj : j ≤ gN) : ∃ idx : Fin R → ℕ, ∀ r,
+      cappedLevels p prevLevels best j r = gridPoint gN p.knobs.maxLat (idx r) ∧ idx r ≤ gN := by
+    suffices h : ∀ r, ∃ i, cappedLevels p prevLevels best j r =
+        gridPoint gN p.knobs.maxLat i ∧ i ≤ gN from Classical.axiomOfChoice h
+    intro r
+    change ∃ i, min (best r) (max (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j)) =
+      gridPoint gN p.knobs.maxLat i ∧ i ≤ gN
+    rcases min_cases (best r) (max (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j))
+      with ⟨hm, _⟩ | ⟨hm, _⟩
+    · rw [hm]
+      exact ⟨_, hjNew r⟩
+    rw [hm]
+    rcases max_cases (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j)
+      with ⟨he, _⟩ | ⟨he, _⟩
+    · exact ⟨_, he, hfl_le _⟩
+    · exact ⟨j, he, hj⟩
+  unfold chooseLevelsHystRaw refineLevels
+  dsimp only
+  split_ifs
+  · exact hcap _ (cheapestCap_spec _ _).1
+  · exact ⟨jBase, hjBase⟩
+  · exact ⟨jBase, hjBase⟩
 
 private theorem drain_grid_mono (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.maxLat) :
     Monotone (gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat) := by

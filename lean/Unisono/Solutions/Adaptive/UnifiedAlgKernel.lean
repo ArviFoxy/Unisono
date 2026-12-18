@@ -926,8 +926,8 @@ grid levels. Above the threshold the controller always accepts the optimum. -/
 def holdCharge (threshold improvement : K) : K :=
   if AlgScalar.lt threshold improvement then s0 else sMax s0 improvement
 
-/-- Unfloored hysteresis step used internally by `chooseLevelsHyst`. -/
-def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+/-- Initial hysteresis proposal, before pricing intermediate deadlines. -/
+def chooseLevelsHystBase [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : Fin R → K :=
   let Lnew := chooseBayesErm cfg p edges tgtLat winStats
@@ -959,6 +959,49 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
           else Lnew r
         let scoreStep := evalBayesErmScore cfg p probTab tgtLat Lstep
         if AlgScalar.le scoreStep scoreOld then Lstep else Lold
+
+/-- Cap proposed increases at a common grid deadline. Speakers already
+above the cap can still decrease to the proposal. An increase never
+starts below the speaker's previous conservative grid point. -/
+def cappedLevels (p : DerivedParams K) (prev : List (Fin R × K))
+    (best : Fin R → K) (j : Nat) (r : Fin R) : K :=
+  let limit := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
+  sMin (best r) (sMax (previousGrid p prev r) limit)
+
+/-- Keep the first minimizer, with no additional grid or tolerance. -/
+def cheapestCap (g : Nat) (cost : Nat → K) : Nat × K :=
+  (List.range (g+1)).foldl (fun incumbent j =>
+    let v := cost j
+    if AlgScalar.lt v incumbent.2 then (j,v) else incumbent) (0, cost 0)
+
+/-- Compare intermediate deadlines using the same reported delivery
+histogram and the full coupled forecast. Each candidate must pay for
+its own buffering, even when it changes only some speakers. -/
+def capCost (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+    (best : Fin R → K) (score : (Fin R → K) → K) (j : Nat) : K :=
+  let lv := cappedLevels p prev best j
+  sAdd (score lv) (sMax s0 (jumpThreshold cfg p prev lv))
+
+/-- Only search when hysteresis has left a forecast deficit. Return the
+selected levels and the guaranteed improvement after the switch price.
+All candidates are evaluated against the same input window. -/
+def refineLevels (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+    (best base : Fin R → K) (score : (Fin R → K) → K) : (Fin R → K) × K :=
+  let incumbent := score base
+  if AlgScalar.lt (score best) incumbent then
+    let offer := cheapestCap (max 1 p.knobs.latGrid) (capCost cfg p prev best score)
+    if AlgScalar.lt offer.2 incumbent then
+      (cappedLevels p prev best offer.1, sSub incumbent offer.2)
+    else (base, s0)
+  else (base, s0)
+
+def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : Fin R → K :=
+  let best := chooseBayesErm cfg p edges tgtLat winStats
+  let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
+  let prob := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+  (refineLevels cfg p prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
 
 /-- Exact cost-vs-skip break-even predicate for discontinuous downward latency reductions:
 true iff holding `1 s` of excess latency for an ERM window costs at least skipping `1 s` of audio. -/
@@ -1055,13 +1098,9 @@ def evalBayesErmScoreList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPa
     (List.range (gN + 1)).foldl (fun best m =>
       sMin best (evalAt (gridPoint gN kn.maxLat m))) (evalAt (gridPoint gN kn.maxLat 0))
 
-/-- Memoized list-returning implementation of `chooseLevelsHystRaw`. -/
-def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
-    (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : List K :=
-  let probList : List (List K) :=
-    (List.finRange R).map fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
-  let LnewList := chooseBayesErmList cfg p probList tgtLat
+def chooseLevelsHystBaseList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (probList : List (List K)) (tgtLat : K)
+    (prevLevels : List (Fin R × K)) (LnewList : List K) : List K :=
   if prevLevels.isEmpty then LnewList
   else
     let kn := p.knobs
@@ -1090,6 +1129,23 @@ def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
           else lnew
         let scoreStep := evalBayesErmScoreList cfg p probList tgtLat LstepList
         if AlgScalar.le scoreStep scoreOld then LstepList else LoldList
+
+/-- Materialize each vector once per candidate. The score closure uses
+the previously computed table for every cap and every anchor. -/
+def refineLevelsList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (probList : List (List K)) (tgtLat : K) (prev : List (Fin R × K))
+    (best base : List K) : List K × K :=
+  let trial := refineLevels cfg p prev (fun r => best.getD r.val s0) (fun r => base.getD r.val s0)
+    (fun lv => evalBayesErmScoreList cfg p probList tgtLat ((List.finRange R).map lv))
+  ((List.finRange R).map trial.1, trial.2)
+
+def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
+    (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : List K :=
+  let rows := (List.finRange R).map fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+  let best := chooseBayesErmList cfg p rows tgtLat
+  let base := chooseLevelsHystBaseList cfg p rows tgtLat prevLevels best
+  (refineLevelsList cfg p rows tgtLat prevLevels best base).1
 
 /-- Memoized list-returning implementation of `chooseLevelsHyst`: computes `probList`, `LnewList`,
 `LoldList`, and `LstepList` once per call, provably identical to `chooseLevelsHyst`. -/
@@ -1161,6 +1217,17 @@ theorem evalBayesErmScoreList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : De
     simp only [finRange_map_getD]
   simp only [hEval]
 
+/-- The evaluator uses the very same minimizing cap and forecast credit
+as the function form, including exact ties. -/
+theorem refineLevelsList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (probTab : Fin R → List K) (tgt : K) (prev : List (Fin R × K)) (best base : Fin R → K) :
+    let rs := List.finRange R
+    let x := refineLevels cfg p prev best base (evalBayesErmScore cfg p probTab tgt)
+    refineLevelsList cfg p (rs.map probTab) tgt prev (rs.map best) (rs.map base) =
+      (rs.map x.1, x.2) := by
+  dsimp only [refineLevelsList]
+  simp only [finRange_map_getD, evalBayesErmScoreList_eq]
+
 theorem chooseLevelsHystRawList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) (r : Fin R) :
@@ -1179,15 +1246,23 @@ theorem chooseLevelsHystRawList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) 
       fun r' => finRange_map_getD _ [] r'
     simp only [htab]
     split <;> rfl
-  dsimp only
-  simp only [hNewList, finRange_map_getD, evalBayesErmScoreList_eq]
-  split
-  · exact finRange_map_getD _ s0 r
-  · split
-    · exact finRange_map_getD _ s0 r
+  have hbase :
+      chooseLevelsHystBaseList cfg p
+        ((List.finRange R).map fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r))
+        tgtLat prevLevels ((List.finRange R).map (chooseBayesErm cfg p edges tgtLat winStats))
+      = (List.finRange R).map (chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels) := by
+    unfold chooseLevelsHystBaseList chooseLevelsHystBase
+    dsimp only
+    simp only [finRange_map_getD, evalBayesErmScoreList_eq]
+    split
+    · rfl
     · split
-      · exact finRange_map_getD _ s0 r
-      · split <;> exact finRange_map_getD _ s0 r
+      · rfl
+      · split
+        · rfl
+        · split <;> rfl
+  dsimp only
+  simp only [hNewList, hbase, refineLevelsList_eq, finRange_map_getD]
 
 theorem chooseLevelsHystList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)

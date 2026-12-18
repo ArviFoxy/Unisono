@@ -2054,10 +2054,10 @@ private theorem gridPoint_min_gridBucket_ge {latGrid : ℕ} {maxLat d : ℝ} (hm
         rwa [mul_div_cancel₀ d hmax.ne'] at this
       · rw [Nat.min_eq_left hgr, Nat.min_self, hgp_top]; exact hd
 
-/-- Relative to the previous grid deadlines, a raw decision either stays
+/-- Relative to the previous grid deadlines, the base decision either stays
 within the smooth gate or accepts the optimizer with a strict forecast
 gain above the cost of buffering its increases. -/
-theorem chooseLevelsHystRaw_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystBase_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hprev : prevLevels ≠ [])
@@ -2069,7 +2069,7 @@ theorem chooseLevelsHystRaw_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : Derive
     let Lold : Fin R → ℝ := fun r =>
       gridPoint gN kn.maxLat
         (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
-    let Lch := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
+    let Lch := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
     let probTab : Fin R → List ℝ := fun r =>
       speakerCombMissProb cfg p edges tgtLat r (winStats r)
     let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
@@ -2098,7 +2098,7 @@ theorem chooseLevelsHystRaw_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : Derive
                 gridPoint gN kn.maxLat (min gN (gridBucket gN kn.maxLat (sSub (Lold r) maxStep)))
             else Lnew r
           if AlgScalar.le (evalBayesErmScore cfg p probTab tgtLat Lstep) scoreOld then Lstep else Lold := by
-    dsimp only [Lch]; unfold chooseLevelsHystRaw; rw [hne_emp]; rfl
+    dsimp only [Lch]; unfold chooseLevelsHystBase; rw [hne_emp]; rfl
   set maxDelta := (List.finRange R).foldl (fun acc r =>
     sMax acc (AlgScalar.abs (sSub (Lnew r) (Lold r)))) s0
   by_cases hsm : AlgScalar.le maxDelta smoothGate = true

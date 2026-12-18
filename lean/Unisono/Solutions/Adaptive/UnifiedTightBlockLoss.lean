@@ -851,6 +851,161 @@ theorem fold_physical_bad (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
 
 end Histogram
 
+section CommitmentLoss
+open MeasureTheory
+
+variable (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ) (w : World H R)
+
+/-- Count physical failures at the committed grid deadline, once per
+speaker and source block, using the first coded transport receipt. -/
+def lateAtCommand (t : AlgState H R ℝ) (lo hi : ℕ) (r : Fin R) : ℕ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  ((List.range' lo (hi-lo)).map fun b =>
+    (!(blockReceipt dep la c kn w r b).any fun a =>
+      AlgScalar.le (physicalDelay cfg p r (w.source.capture (b * cfg.capBlock)) a)
+        (storedGrid p t r)).toNat).sum
+
+private theorem deliveredWindow_total (lo hi : ℕ) (r : Fin R) :
+    (deliveredWindow dep la c kn w lo hi r).total = hi-lo := by
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let step := fun s b => physicalBlock cfg p r (w.source.capture (b * cfg.capBlock))
+    (blockReceipt dep la c kn w r b) s
+  have h (l : List ℕ) : (l.foldl step (AlgSpeakerStats.empty kn.latGrid)).total = l.length := by
+    induction l using List.reverseRecOn with
+    | nil => rfl
+    | append_singleton l b ih =>
+      rw [List.foldl_append, List.foldl_cons, List.foldl_nil, List.length_append, List.length_singleton]
+      have hs (s : AlgSpeakerStats ℝ) : (step s b).total = s.total + 1 := by
+        unfold step physicalBlock
+        split
+        · rfl
+        · unfold recordDelay
+          dsimp only
+          split <;> rfl
+      rw [hs, ih]
+  exact (h (List.range' lo (hi-lo))).trans (List.length_range' ..)
+
+/-- Price the levels with the identical anchor search but no missing
+packets. The signed fractional adjustment is accounted for separately. -/
+def onTimeScore (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (t : AlgState H R ℝ) : ℝ :=
+  evalBayesErmScore cfg p (fun _ => onTimeTable p.knobs.latGrid) t.lastTarget (storedGrid p t)
+
+private theorem applied_sub_onTime (hk : TightKnobsValid kn) (s t : AlgState H R ℝ)
+    (past : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ) (lo hi : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let future := deliveredWindow dep la c kn w lo hi
+    (storedTerms cfg p s t past future alt).applied - onTimeScore cfg p t =
+      ∑ r, gridPenalty cfg p * ((lateAtCommand dep la c kn w t lo hi r : ℝ) / ((hi-lo : ℕ) : ℝ)) := by
+  intro cfg p future
+  let g := max 1 kn.latGrid
+  let i := fun r => gridFloorIdx g kn.maxLat (assocGet t.levels r 0)
+  have hi' (r : Fin R) : i r ≤ g := by
+    unfold i gridFloorIdx
+    rw [show max 1 g = g from max_eq_right (le_max_left _ _)]
+    dsimp only
+    split <;> omega
+  have hgrid (r : Fin R) : storedGrid p t r = gridPoint (max 1 p.knobs.latGrid)
+      p.knobs.maxLat (i r) ∧ i r ≤ max 1 p.knobs.latGrid := ⟨rfl, hi' r⟩
+  dsimp only [storedTerms, compareWindow, onTimeScore]
+  rw [evalBayesErmScoreList_eq, score_table_sub cfg p t.lastTarget _ _ _ hgrid
+    hk.maxLat_pos c.sync.coe_nonneg]
+  refine Finset.sum_congr rfl fun r _ => ?_
+  have hz : (onTimeTable kn.latGrid : List ℝ).getD (i r) 1 = 0 := by
+    have hl : i r < max 1 kn.latGrid + 1 := Nat.lt_succ_of_le (hi' r)
+    simp [onTimeTable, List.getD_eq_getElem?_getD, hl]
+    rfl
+  change gridPenalty cfg p * (((rawTable kn.latGrid (future r)).getD (i r) 1) -
+    (onTimeTable kn.latGrid).getD (i r) 1) = _
+  rw [rawTable_getD _ _ (hi' r), hz, sub_zero, observedMiss, deliveredWindow_total]
+  have hb : windowBadBlocks (future r) (i r) = lateAtCommand dep la c kn w t lo hi r :=
+    fold_physical_bad cfg p r (fun b => w.source.capture (b * cfg.capBlock))
+      (blockReceipt dep la c kn w r) (List.range' lo (hi-lo)) hk.maxLat_pos (hi' r)
+  rw [hb]
+
+/-- Charge only blocks assigned to a decision by the event horizon.
+Uncovered blocks still need their own charge for a playback bound. -/
+def commitmentLateCount (lo hi N n : ℕ) : ℕ :=
+  let s := senderAt dep la c kn w
+  if committed (s n) (s (n+1)) then
+    let a := commitmentRange dep la c kn w lo hi N n
+    ∑ r, lateAtCommand dep la c kn w (s (n+1)) a.1 a.2 r
+  else 0
+
+private theorem late_scale (t : AlgState H R ℝ) (lo hi : ℕ) (r : Fin R) (pen den : ℝ) :
+    let m : ℝ := lateAtCommand dep la c kn w t lo hi r
+    let n : ℝ := ((hi-lo : ℕ) : ℝ)
+    pen / den * m = n / den * (pen * (m / n)) := by
+  intro m n
+  by_cases h : hi-lo = 0
+  · have hz : m = 0 := by simp [m, lateAtCommand, h]
+    rw [hz, zero_div, mul_zero, mul_zero, mul_zero]
+  have hn : n ≠ 0 := Nat.cast_ne_zero.mpr h
+  rw [show n / den * (pen * (m / n)) = pen / den * m * (n / n) by ring,
+    div_self hn, mul_one]
+
+theorem commitmentLateCount_eq (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let t := senderAt dep la c kn w (n+1)
+    let d := deliveryComparison dep la c kn w lo hi N n j
+    gridPenalty cfg p / (((hi-lo)*R : ℕ) : ℝ) * (commitmentLateCount dep la c kn w lo hi N n : ℝ)
+      = d.weight * (d.terms.applied - onTimeScore cfg p t) := by
+  intro cfg p t d
+  dsimp only [d, commitmentLateCount, deliveryComparison]
+  split
+  · rw [applied_sub_onTime dep la c kn w hk, Nat.cast_sum, Finset.mul_sum, Finset.mul_sum]
+    exact Finset.sum_congr rfl fun r _ => late_scale dep la c kn w t _ _ r _ _
+  · rw [Nat.cast_zero, mul_zero, zero_mul]
+
+/-- The alternative score plus the priced decision gap pays for all
+late blocks after removing the committed command's own price. -/
+def commitmentLateAllowance (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let t := senderAt dep la c kn w (n+1)
+  let d := deliveryComparison dep la c kn w lo hi N n j
+  lateBudget d.pricedBound (d.weight * d.terms.alternative)
+    (d.weight * (onTimeScore cfg p t + d.adjustment))
+
+theorem commitmentLateCount_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    gridPenalty cfg p / (((hi-lo)*R : ℕ) : ℝ) * (commitmentLateCount dep la c kn w lo hi N n : ℝ)
+      ≤ commitmentLateAllowance dep la c kn w lo hi N n j := by
+  intro cfg p
+  let d := deliveryComparison dep la c kn w lo hi N n j
+  let q := onTimeScore cfg p (senderAt dep la c kn w (n+1))
+  have h : d.gap ≤ d.pricedBound := (deliveryComparison_le dep la c kn w hk lo hi N n j).trans
+    (deliveryComparison_bound_le_priced dep la c kn w hk lo hi N n j)
+  rw [commitmentLateCount_eq dep la c kn w hk lo hi N n j]
+  change d.weight * (d.terms.applied - q) ≤
+    d.pricedBound + (d.weight * d.terms.alternative - d.weight * (q + d.adjustment))
+  unfold DeliveryComparison.gap at h
+  linarith only [h]
+
+end CommitmentLoss
+
+/-- Unconditional weighted count of physical late speaker-blocks in
+the scored commitment ranges. The comparator can use hindsight.
+The price is per source block, before correcting for playback demand. -/
+theorem unified_commitmentLateCount_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
+    (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+    (∫⁻ ω, ENNReal.ofReal (pen / (((hi ω - lo ω)*R : ℕ) : ℝ) *
+      ((∑ n ∈ Finset.range (N ω), commitmentLateCount dep la c kn (unifiedWorld dep ω)
+        (lo ω) (hi ω) (N ω) n : ℕ) : ℝ)) ∂unifiedMeasure) ≤
+    ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), commitmentLateAllowance dep la c kn
+      (unifiedWorld dep ω) (lo ω) (hi ω) (N ω) n (j ω n)) ∂unifiedMeasure := by
+  intro pen
+  refine MeasureTheory.lintegral_mono fun ω => ENNReal.ofReal_le_ofReal ?_
+  rw [Nat.cast_sum, Finset.mul_sum]
+  exact Finset.sum_le_sum fun n _ =>
+    commitmentLateCount_le dep la c kn (unifiedWorld dep ω) hk (lo ω) (hi ω) (N ω) n (j ω n)
+
 /-- A single attempted window passes at a given grid price exactly when
 the physical histogram used for the sender comparison has zero misses
 on that interval. This keeps the number of requests per block explicit. -/
