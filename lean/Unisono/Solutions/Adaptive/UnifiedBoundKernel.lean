@@ -82,6 +82,21 @@ def arrivalPrice (latency tracking target delay : K) : K :=
   let d := sSub x target
   sAdd (sMul latency x) (sMul tracking (sMul d d))
 
+/-- Lower price when two speakers cross the frame. The reference speaker
+cannot play earlier than referenceDelay. A speaker playing earlier than
+that pays at least the squared distance to this deadline. Completing
+the square combines that penalty with tracking. A later speaker can pay
+the independent price above the common deadline instead. -/
+def pairedArrivalPrice (latency tracking pairWeight target delay referenceDelay : K) : K :=
+  if AlgScalar.lt s0 referenceDelay && AlgScalar.lt s0 pairWeight then
+    let total := sAdd tracking pairWeight
+    let center := sDiv (sAdd (sMul tracking target) (sMul pairWeight referenceDelay)) total
+    let delta := sSub target referenceDelay
+    let residual := sMul (sDiv (sMul tracking pairWeight) total) (sMul delta delta)
+    sMin (arrivalPrice latency tracking target (sMax delay referenceDelay))
+      (sAdd (arrivalPrice latency total center delay) residual)
+  else arrivalPrice latency tracking target delay
+
 /-- With minimum step s = 1 - u, one mute can interrupt two steps
 and discard less than one frame of fractional progress. Replay losses
 also fit within this allowance. -/

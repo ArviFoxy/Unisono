@@ -691,6 +691,9 @@ structure ArrivalAudit where
   forced : Float := 0
   capped : Float := 0
   allowance : Float := 0
+  paired : Float := 0
+  jointAllowance : Float := 0
+  syncGain : Float := 0
   floor : Float := 0
   deriving Inhabited
 
@@ -699,10 +702,55 @@ speed constraint, the two endpoints and missed outputs before stop. -/
 def coverageOk (s gap : Float) (frames covered missed : Nat) : Bool :=
   decide ((frames - covered).toFloat ≤ gap + crossingLoss s * missed.toFloat + 1e-8)
 
-/-- Prefix from source frame zero, including warm-up. Use a block-spaced
-sample of prices to choose a cap within the admissible interval. The
-inequality holds for every cap, and every frame contributes at that cap.
-No sampled path or parameter is passed to the controller. -/
+/-- Between consecutive prices the capped sum minus the uncovered
+allowance has slope (number above the cap) - deficit. Select the
+descending order statistic at floor(deficit), including ties. Only
+the offline evaluator holds per-frame prices. -/
+private def arrivalCut (prices : FloatArray) (maxPrice deficit : Float) : Float := Id.run do
+  if deficit ≤ 0 then return maxPrice
+  if prices.size.toFloat ≤ deficit then return 0
+  let mut rank := natFloor deficit
+  let mut rest := prices
+  -- Every pass removes at least its pivot and all equal prices.
+  for _ in [:prices.size] do
+    let pivot := rest[rest.size/2]!
+    let mut above := FloatArray.empty
+    let mut below := FloatArray.empty
+    for i in [:rest.size] do
+      let v := rest[i]!
+      if v > pivot then above := above.push v
+      if v < pivot then below := below.push v
+    if rank < above.size then
+      rest := above
+    else if rank < rest.size - below.size then
+      return min pivot maxPrice
+    else
+      rank := rank - (rest.size - below.size)
+      rest := below
+  return 0
+
+/-- Check both one-sided slopes on every trace. At an endpoint only
+the direction into the feasible interval matters. -/
+private def arrivalCharge (prices : FloatArray) (maxPrice deficit : Float) :
+    Except String (Float × Float) := do
+  let cut := arrivalCut prices maxPrice deficit
+  let mut total := 0.0
+  let mut above := 0
+  let mut atLeast := 0
+  for i in [:prices.size] do
+    let v := prices[i]!
+    if v > cut then above := above+1
+    if v ≥ cut then atLeast := atLeast+1
+    total := total + min cut v
+  unless cut.isFinite && total.isFinite && 0 ≤ cut && cut ≤ maxPrice &&
+      (cut == maxPrice || above.toFloat ≤ deficit) &&
+      (cut == 0 || deficit ≤ atLeast.toFloat) do
+    throw "Arrival price cap failed the rank check"
+  return (total,cut * deficit)
+
+/-- Prefix from source frame zero, including warm-up. Optimize both
+the individual and common caps using every frame. No sampled path or
+parameter is passed to the controller. -/
 def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (world : Sample H R) (stop : Float) (scores : Array SpeakerScore) : Except String ArrivalAudit := do
   let s := 1 - p.knobs.speedBound
@@ -715,6 +763,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   unless s > 0 && s ≤ 1 && blocks ≤ cap.callbacks.size do
     throw "Invalid speed or insufficient capture history for arrival floor"
   let mut result : ArrivalAudit := {}
+  let mut requests : Array FloatArray := #[]
+  let mut combinedDeficit := 0.0
   for r in List.finRange R do
     let d := world.outs[r]
     -- Discard one-time forced silence on devices starting before capture.
@@ -733,18 +783,13 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       let t := cap.line.time n
       let delay := times[(n+p.lookahead-1)/cfg.capBlock]! - step - t
       arrivalPrice weights.latency weights.tracking (world.target t) delay * (cap.line.time (n+1) - t)
-    let mut points : Array Float := #[]
-    for b in [:blocks] do
-      let n := b * cfg.capBlock
-      if n < frames then points := points.push (price n)
-    let ordered := points.qsort (· > ·)
-    let cut := if deficit ≤ 0 then maxPrice else min maxPrice
-      (ordered[natFloor (deficit / cfg.capBlock.toFloat)]?.getD 0)
+    requests := requests.push times
+    combinedDeficit := combinedDeficit + deficit
     let score := scores[r.val]!
-    let mut total := 0.0
+    let mut prices := FloatArray.empty
     let mut covered := 0
     for n in [:frames] do
-      total := total + min cut (price n)
+      prices := prices.push (price n)
       if n < score.first.size && score.first[n]! < stop then
         covered := covered + 1
         unless times[(n+p.lookahead-1)/cfg.capBlock]! - step ≤ score.first[n]! + 1e-8 do
@@ -752,15 +797,45 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     unless forced ≤ score.prefixMissed do throw "Late callbacks omitted from missed samples"
     unless coverageOk s gap frames covered score.prefixMissed do
       throw s!"Too few first crossings at speaker {r.val}, covered {covered} of {frames}"
+    let (total,allowance) ← arrivalCharge prices maxPrice deficit
     let scale := stop * R.toFloat
     let debit := total / scale
-    let holes := cut * deficit / scale
+    let holes := allowance / scale
     let mandatory := weights.missed * forced.toFloat / scale
-    result := ⟨result.silence + weights.missed * samples.toFloat / scale,
-      result.forced + mandatory,result.capped + debit,result.allowance + holes,
-      result.floor + mandatory + max 0 (debit - holes)⟩
+    result := {result with
+      silence := result.silence + weights.missed * samples.toFloat / scale
+      forced := result.forced + mandatory
+      capped := result.capped + debit
+      allowance := result.allowance + holes
+      floor := result.floor + mandatory + max 0 (debit - holes)}
+  let ceiling := weights.missed * cfg.rate * Float.exp maxClockLogRateK
+  if 1 < R && 0 < weights.sync then
+    -- One reference per frame, selected by the latest feasible request.
+    -- The R-1 incident pairs use sync/R inside the speaker average.
+    let pairWeight := weights.sync / R.toFloat
+    let latest := (Array.range blocks).map fun b =>
+      requests.foldl (fun t row => max t row[b]!) requests[0]![b]!
+    let price (n : Nat) :=
+      let t := cap.line.time n
+      let target := world.target t
+      let b := (n+p.lookahead-1)/cfg.capBlock
+      let reference := latest[b]! - step - t
+      let sum := requests.foldl (fun acc row => acc +
+        pairedArrivalPrice weights.latency weights.tracking pairWeight target
+          (row[b]! - step - t) reference) 0.0
+      sum * (cap.line.time (n+1) - t)
+    let mut prices := FloatArray.empty
+    for n in [:frames] do prices := prices.push (price n)
+    let (total,allowance) ← arrivalCharge prices maxPrice combinedDeficit
+    let scale := stop * R.toFloat
+    let debit := total / scale
+    let holes := allowance / scale
+    let next := max result.floor (result.forced + max 0 (debit - holes))
+    result := {result with
+      paired := debit, jointAllowance := holes
+      syncGain := min next ceiling - min result.floor ceiling, floor := next}
   unless result.floor.isFinite do throw "Invalid arrival floor"
-  return {result with floor := min result.floor (weights.missed * cfg.rate * Float.exp maxClockLogRateK)}
+  return {result with floor := min result.floor ceiling}
 
 abbrev SymbolId := Nat × Nat
 abbrev Held := Std.HashSet (Nat × Nat)
@@ -2088,6 +2163,20 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (arrivalPrice 2.0 1.0 3.0 1.0 == 5 && arrivalPrice 2.0 1.0 3.0 4.0 == 9 &&
     arrivalPrice 2.0 0.0 3.0 4.0 == 8 && crossingLoss (1 : Float) == 3 &&
     crossingDeficit (1 : Float) 100 100 == 2) "constrained arrival price and crossing allowance"
+  -- For latency price 2 and one unit of squared sync, playing at 2
+  -- costs 5. Forcing exact alignment at 3 would overcharge by one.
+  check (pairedArrivalPrice 2.0 0.0 1.0 0.0 1.0 3.0 == 5 &&
+    pairedArrivalPrice 0.0 1.0 1.0 0.0 0.0 2.0 == 2 &&
+    pairedArrivalPrice 0.0 1.0 1.0 5.0 0.0 2.0 == 0 &&
+    pairedArrivalPrice 2.0 0.0 0.0 0.0 1.0 3.0 == 2 &&
+    pairedArrivalPrice 2.0 0.0 1.0 0.0 1.0 (-1.0) == 2)
+    "finite sync prices permit partial alignment and free common waiting"
+  let offers := floats [1,9,1,7,7,1]
+  let (total,allowance) ← IO.ofExcept (arrivalCharge offers 10 1.5)
+  check (total == 24 && allowance == 10.5 && arrivalCut offers 4 1.5 == 4 &&
+    arrivalCut offers 10 0 == 10 && arrivalCut offers 10 6 == 0 &&
+    arrivalCut offers 10 4 == 1)
+    "arrival cap counts within-block spikes, repeated prices and fractional omissions"
   let queueWait (t x : Float) := max 0 (t-x)
   check (readyAfter (queueWait 3) (queueWait 4) (queueWait 7) (queueWait 8) (queueWait 10) (2:Float) 1 1 1 == 12 &&
     readyAfter (queueWait 3) (queueWait 4) (queueWait 7) (queueWait 8) (queueWait 16) (2:Float) 1 1 1 == 16)
@@ -2315,7 +2404,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   if o.windows then
     IO.println (s!"  arrival floor (prefix including warm-up) callbacks {mean (·.arrival.forced)} " ++
       s!"capped price {mean (·.arrival.capped)} " ++
-      s!"uncovered allowance {mean (·.arrival.allowance)} estimate {mean (·.arrival.floor)}")
+      s!"uncovered allowance {mean (·.arrival.allowance)}")
+    IO.println (s!"  joint arrival price {mean (·.arrival.paired)} allowance {mean (·.arrival.jointAllowance)} " ++
+      s!"floor gain {mean (·.arrival.syncGain)} estimate {mean (·.arrival.floor)}")
     IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++
