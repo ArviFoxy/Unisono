@@ -305,6 +305,7 @@ structure PacketDraw where
 structure LinkPath where
   sw : Jumps Nat
   base : Float
+  earliest : Float → Float
   reach : Float → Float → Nat → PacketDraw
 
 /-- Pair draws and pair modulation use an unordered key. The two directed
@@ -372,7 +373,9 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     return ⟨x,outcome,fun timely => retryMass fail x.drop fun m =>
       let t := reaches m
       timely (t + dst.pause t)⟩
-  ⟨sw,base,reach⟩
+  let earliest (t : Float) := t + max (base + src.txNic + dst.rxNic)
+    (max (outage t) (max (pause t) (max (src.pause t) (dst.pause t))))
+  ⟨sw,base,earliest,reach⟩
 
 /-- Device timeline with a linear interpolant per hardware block. -/
 structure Timeline where
@@ -464,6 +467,7 @@ structure SpeakerScore where
   resumeLimit : Nat := 0
   carry : Nat := 0
   validResume : Bool := true
+  prefixMissed : Nat := 0
   deriving Inhabited
 
 def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerScore := Id.run do
@@ -472,6 +476,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   let mut rough := 0.0
   let mut muted := 0
   let mut skipped := 0
+  let mut prefixMissed := 0
   let mut clock := 0.0
   let mut drop := 0.0
   let mut capSum := 0
@@ -491,12 +496,14 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
     let y := ys[k]!
     let inside := w.inside t
     if y < 0 then
+      if t < w.stop then prefixMissed := prefixMissed + 1
       if inside then muted := muted+1
       else if t < w.warm then priorGap := priorGap+1
       gap := gap+1
       continue
+    let extra := if last ≥ 0 then extraMissed last y gap else 0
+    if t < w.stop then prefixMissed := prefixMissed + extra
     if inside && last ≥ 0 then
-      let extra := extraMissed last y gap
       skipped := skipped + extra
       if gap > 0 then
         let drift : Float := resumeDrift gap
@@ -539,7 +546,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
   return ⟨first,rough,muted,skipped,breaks,charged,coveredSeconds,clock,drop,capSum,carry,
-    valid && completed ≤ muted + carry⟩
+    valid && completed ≤ muted + carry,prefixMissed⟩
 
 structure Measured where
   costs : CostVec Float
@@ -632,6 +639,113 @@ def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (seed : Rng)
     for j in List.finRange H do
       if let some l := links[i][j] then switches := switches + changes l.sw w
   return ⟨hosts,links,cap,outs,(.path (fun t => targetLatencyK (p t 0))),switches,maxNet,weight⟩
+
+/-- Lower bound on playback of a block. The request and the first output
+are both monotone. Stop at the horizon even when a long pause is in flight. -/
+def firstPossible (d : Device) (ready stop : Float) : Float := Id.run do
+  if stop ≤ ready then return stop
+  let mut lo := 0
+  let mut hi := d.callbacks.size
+  while lo < hi do
+    let mid := (lo+hi)/2
+    if d.callbacks[mid]!.atT < ready then lo := mid+1 else hi := mid
+  if lo ≥ d.callbacks.size then return stop
+  return min stop (max ready d.line.starts[lo]!)
+
+def Timeline.before (d : Timeline) (stop : Float) : Nat := Id.run do
+  let mut lo := 0
+  let mut hi := (d.starts.size - 1)*d.block
+  while lo < hi do
+    let mid := (lo+hi)/2
+    if d.time mid < stop then lo := mid+1 else hi := mid
+  return lo
+
+/-- All prefix outputs whose callbacks were already too late. A
+callback exactly on an output deadline cannot authorize that output. -/
+def forcedOutputs (d : Device) (samples : Nat) : Nat := Id.run do
+  let mut count := 0
+  for b in [:d.callbacks.size] do
+    let first := b * d.line.block
+    if first ≥ samples then break
+    let t := d.callbacks[b]!.atT
+    for k in [first:min samples (first + d.line.block)] do
+      if t < d.line.time k then break
+      count := count + 1
+  return count
+
+structure ArrivalAudit where
+  forced : Float := 0
+  capped : Float := 0
+  allowance : Float := 0
+  floor : Float := 0
+  deriving Inhabited
+
+/-- The number of source frames left uncovered is controlled by the
+speed constraint, the two endpoints and missed outputs before stop. -/
+def coverageOk (s gap : Float) (frames covered missed : Nat) : Bool :=
+  decide ((frames - covered).toFloat ≤ gap + crossingLoss s * missed.toFloat + 1e-8)
+
+/-- Prefix from source frame zero, including warm-up. Use a block-spaced
+sample of prices to choose a cap within the admissible interval. The
+inequality holds for every cap, and every frame contributes at that cap.
+No sampled path or parameter is passed to the controller. -/
+def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (world : Sample H R) (stop : Float) (scores : Array SpeakerScore) : Except String ArrivalAudit := do
+  let s := 1 - p.knobs.speedBound
+  let weights := p.weights
+  let maxPrice := weights.missed / crossingLoss s
+  let step := Float.exp maxClockLogRateK / cfg.rate
+  let cap := world.cap
+  let frames := cap.line.before stop
+  let blocks := (frames + p.lookahead - 1 + cfg.capBlock - 1) / cfg.capBlock
+  unless s > 0 && s ≤ 1 && blocks ≤ cap.callbacks.size do
+    throw "Invalid speed or insufficient capture history for arrival floor"
+  let mut result : ArrivalAudit := {}
+  for r in List.finRange R do
+    let d := world.outs[r]
+    -- Discard one-time forced silence on devices starting before capture.
+    let samples := d.line.before stop
+    let forced := forcedOutputs d samples
+    let gap := max 0 (crossingDeficit s frames.toFloat samples.toFloat)
+    -- Pay for late callbacks once. They can also hide first crossings.
+    let deficit := gap + crossingLoss s * forced.toFloat
+    let path := world.links[cfg.sender][cfg.host r]
+    let mut times := FloatArray.empty
+    for b in [:blocks] do
+      let t := cap.callbacks[b]!.atT
+      let ready := if t ≥ stop then stop else (path.map (·.earliest t)).getD t
+      times := times.push (firstPossible d ready stop)
+    let price (n : Nat) :=
+      let t := cap.line.time n
+      let delay := times[(n+p.lookahead-1)/cfg.capBlock]! - step - t
+      arrivalPrice weights.latency weights.tracking (world.target t) delay * (cap.line.time (n+1) - t)
+    let mut points : Array Float := #[]
+    for b in [:blocks] do
+      let n := b * cfg.capBlock
+      if n < frames then points := points.push (price n)
+    let ordered := points.qsort (· > ·)
+    let cut := if deficit ≤ 0 then maxPrice else min maxPrice
+      (ordered[natFloor (deficit / cfg.capBlock.toFloat)]?.getD 0)
+    let score := scores[r.val]!
+    let mut total := 0.0
+    let mut covered := 0
+    for n in [:frames] do
+      total := total + min cut (price n)
+      if n < score.first.size && score.first[n]! < stop then
+        covered := covered + 1
+        unless times[(n+p.lookahead-1)/cfg.capBlock]! - step ≤ score.first[n]! + 1e-8 do
+          throw s!"Speaker {r.val} covered frame {n} before a feasible request"
+    unless forced ≤ score.prefixMissed do throw "Late callbacks omitted from missed samples"
+    unless coverageOk s gap frames covered score.prefixMissed do
+      throw s!"Too few first crossings at speaker {r.val}, covered {covered} of {frames}"
+    let scale := stop * R.toFloat
+    let debit := total / scale
+    let holes := cut * deficit / scale
+    let mandatory := weights.missed * forced.toFloat / scale
+    result := ⟨result.forced + mandatory,result.capped + debit,result.allowance + holes,
+      result.floor + mandatory + max 0 (debit - holes)⟩
+  unless result.floor.isFinite do throw "Invalid arrival floor"
+  return {result with floor := min result.floor (weights.missed * cfg.rate * Float.exp maxClockLogRateK)}
 
 abbrev SymbolId := Nat × Nat
 abbrev Held := Std.HashSet (Nat × Nat)
@@ -1309,6 +1423,7 @@ structure Trial where
   supply : ServiceCounts Float
   demand : DemandCounts Float
   physical : PhysicalCounts Float
+  arrival : ArrivalAudit
 
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
@@ -1533,6 +1648,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let audit ← if windows then auditWindows cfg params w world.cap.line first snapshots prices else pure {}
   if windows && rate demand.nominal > audit.pricedFrames + audit.outsideFrames + 1e-6 then
     throw "A late handover was omitted by the commitment bound"
+  let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,
     rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
@@ -1550,7 +1666,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.priorRepair, rate physical.attempts, physical.copyMass / ((w.stop-w.warm)*R.toFloat),
       physical.rankMass / ((w.stop-w.warm)*R.toFloat),
       physical.initialMiss / ((w.stop-w.warm)*R.toFloat), physical.laterCopy / ((w.stop-w.warm)*R.toFloat),
-      physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside⟩⟩
+      physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside⟩,arrival⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -1585,7 +1701,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (short.validResume && short.resumeLimit == 0 && short.resumeLatency > 0)
     "a fractional forward correction has no extra whole-frame charge"
   let cross := scoreSpeaker 1 line line (floats [0,-1,-1,3,4]) ⟨3,5,1⟩
-  check (cross.validResume && cross.muted == 0 && cross.carry == 2 && cross.resumeClock > 0)
+  check (cross.validResume && cross.prefixMissed == 2 && cross.muted == 0 && cross.carry == 2 && cross.resumeClock > 0)
     "the warm-up boundary preserves an open gap"
   let ends := scoreSpeaker 1 line line (floats [-1,-1,2,3,-1,-1,6]) w
   check (ends.validResume && ends.muted == 4 && ends.resumeClock == 0 && ends.resumeLimit == 0)
@@ -1837,6 +1953,18 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "fresh audio requires room in both budgets and rounds up only fractional slots"
   let shortBuffer := {cfg with capBuffer := 1}
   let cap : Device := ⟨line,#[⟨0.05,0,false⟩]⟩
+  let arrivals : Device := ⟨⟨1,floats [1,2,3]⟩,#[⟨0.5,0,false⟩,⟨1.5,0,false⟩]⟩
+  check (firstPossible arrivals 0.5 3 == 1 && firstPossible arrivals 0.6 3 == 2 &&
+    firstPossible arrivals 1.6 3 == 3 && arrivals.line.before 2 == 1)
+    "an arrival after the request must wait for another block"
+  let stalled := {arrivals with callbacks := #[⟨1,0,false⟩,⟨2.5,0,false⟩]}
+  check (forcedOutputs arrivals 2 == 0 && forcedOutputs stalled 1 == 1 && forcedOutputs stalled 2 == 2)
+    "late callbacks include equality and exclude samples beyond the horizon"
+  check (coverageOk 1 3 100 88 1 && !coverageOk 1 3 100 88 0)
+    "omitting the missed output no longer covers the missing crossings"
+  check (arrivalPrice 2.0 1.0 3.0 1.0 == 5 && arrivalPrice 2.0 1.0 3.0 4.0 == 9 &&
+    arrivalPrice 2.0 0.0 3.0 4.0 == 8 && crossingLoss (1 : Float) == 9 &&
+    crossingDeficit (1 : Float) 100 100 == 3) "constrained arrival price and crossing allowance"
   let x : LossInputs Float := ⟨false,false,0.25,0.5⟩
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
@@ -2037,6 +2165,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.riskBlocked)} " ++
     s!"(radius {fmtF (1000*params.syncBudget)} ms)")
   if o.windows then
+    IO.println (s!"  arrival floor (prefix including warm-up) callbacks {mean (·.arrival.forced)} " ++
+      s!"capped price {mean (·.arrival.capped)} " ++
+      s!"uncovered allowance {mean (·.arrival.allowance)} estimate {mean (·.arrival.floor)}")
     IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++

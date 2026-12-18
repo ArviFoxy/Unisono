@@ -73,6 +73,25 @@ section Calculations
 
 variable {K : Type} [WorldScalar K]
 
+/-- Minimum joint latency and tracking price at or above a delay floor.
+The target is positive. A negative delay gives no advantage over zero. -/
+def arrivalPrice (latency tracking target delay : K) : K :=
+  let lo := sMax s0 delay
+  let x := if AlgScalar.lt s0 tracking then
+    sMax lo (sSub target (sDiv latency (sAdd tracking tracking))) else lo
+  let d := sSub x target
+  sAdd (sMul latency x) (sMul tracking (sMul d d))
+
+/-- A missed output can hide this many first crossings in the
+continuous-step counting inequality, with s = 1 - u. -/
+def crossingLoss (s : K) : K :=
+  sMul (sAdd s1 (sAdd s s)) (sAdd (sQ 2 1) (sDiv s1 s))
+
+/-- Allow for the two endpoints and any excess of source frames
+over the progress forced by the speed constraint. -/
+def crossingDeficit (s frames samples : K) : K :=
+  sAdd (sSub frames (sMul s (sSub samples s1))) (sAdd s1 s)
+
 def CostVec.weightedSum (w : EvalWeights K) (c : CostVec K) : K :=
   sAdd (sAdd (sAdd (sAdd (sAdd
     (sMul w.sync c.sync)
