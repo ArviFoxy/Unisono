@@ -372,15 +372,20 @@ def InputCheck.delivery : InputCheck → ℕ
 
 variable [DecidableEq H]
 
-def blockService (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
+def blockRequests (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)
-    (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked : ℝ) (k : ℕ) : Service :=
+    (k : ℕ) : Option (Requests ℝ) :=
   if syncIsFresh cfg tp.knobs h st now then
     let orig := stepAskedOrig1 cfg tp st now r (List.range' start len) report
     let last := previousProposal cfg tp h st r orig start k
-    ((requestAt cfg tp h st now r orig last k).map
-      (service cfg tp r capture first asked)).getD noRequest
-  else noRequest
+    requestAt cfg tp h st now r orig last k
+  else none
+
+def blockService (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)
+    (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked : ℝ) (k : ℕ) : Service :=
+  ((blockRequests cfg tp h st now r start len report k).map
+    (service cfg tp r capture first asked)).getD noRequest
 
 private theorem blockService_bounds (remote : Bool) (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)
@@ -393,7 +398,7 @@ private theorem blockService_bounds (remote : Bool) (cfg : AlgConfig H R ℝ) (t
     let s := blockService cfg tp h st now r start len report capture first asked k
     let d := (checkBlock cfg tp h st now r start len report delivered k).delivery
     receiptLower remote s ≤ d ∧ d ≤ s.upper := by
-  dsimp only [checkBlock, blockService]
+  dsimp only [checkBlock, blockService, blockRequests]
   cases hf : syncIsFresh cfg tp.knobs h st now
   · exact ⟨le_of_eq (noRequest_lower remote),le_rfl⟩
   simp only [↓reduceIte, InputCheck.delivery, freshMuteAt, requestAt]
@@ -675,12 +680,10 @@ theorem outputService_le_scheduled (hk : TightKnobsValid kn)
   dsimp only [outputService, requestedService, scheduledService, requestedServiceAt]
   split
   · dsimp only [blockService]
-    split
-    · generalize requestAt (AlgConfig.ofDeployment dep) _ _ _ _ _ _ _ _ = q
-      cases q with
-      | none => exact le_rfl
-      | some q => exact service_upper_anti _ _ _ _ _ q h
-    · exact le_rfl
+    generalize blockRequests (AlgConfig.ofDeployment dep) _ _ _ _ _ _ _ _ _ = q
+    cases q with
+    | none => exact le_rfl
+    | some q => exact service_upper_anti _ _ _ _ _ q h
   · exact le_rfl
 
 def scheduledMaximum (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
@@ -807,20 +810,20 @@ private theorem physicalBlock_increment (cfg : AlgConfig H R ℝ) (tp : DerivedP
       have h : ¬ b ≤ j := fun hbj => hb (hbj.trans hj)
       rw [ite_eq_right h]; exact ⟨rfl,rfl,rfl⟩
 
-private theorem fold_physical_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+theorem fold_physical_bad (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (r : Fin R) (cap : ℕ → ℝ) (first : ℕ → Option ℝ) (xs : List ℕ) {j : ℕ}
     (hm : 0 < tp.knobs.maxLat) (hj : j ≤ max 1 tp.knobs.latGrid) :
     let level := gridPoint (max 1 tp.knobs.latGrid) tp.knobs.maxLat j
     let step := fun s i => physicalBlock cfg tp r (cap i) (first i) s
     let s := xs.foldl step (AlgSpeakerStats.empty tp.knobs.latGrid)
-    xs.all (fun i => (first i).any fun a => AlgScalar.le (physicalDelay cfg tp r (cap i) a) level) ↔
-      windowBadBlocks s j = 0 := by
+    windowBadBlocks s j = (xs.map fun i =>
+      (!(first i).any fun a => AlgScalar.le (physicalDelay cfg tp r (cap i) a) level).toNat).sum := by
   intro level step s
   let ok := fun i => (first i).any (fun a => AlgScalar.le (physicalDelay cfg tp r (cap i) a) level)
   have aux (l : List ℕ) :
       let a := l.foldl step (AlgSpeakerStats.empty tp.knobs.latGrid)
-      a.counts.length = max 1 tp.knobs.latGrid + 1 ∧ byDeadline a j ≤ a.total ∧
-        (l.all ok ↔ byDeadline a j = a.total) := by
+      a.counts.length = max 1 tp.knobs.latGrid + 1 ∧
+        byDeadline a j + (l.map fun i => (!(ok i)).toNat).sum = a.total := by
     induction l using List.reverseRecOn with
     | nil =>
       have hz : byDeadline (AlgSpeakerStats.empty tp.knobs.latGrid) j = 0 := by
@@ -832,25 +835,19 @@ private theorem fold_physical_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParam
       exact hz
     | append_singleton l i ih =>
       let a := l.foldl step (AlgSpeakerStats.empty tp.knobs.latGrid)
-      obtain ⟨hl,hle,ha⟩ := ih
+      obtain ⟨hl,ha⟩ := ih
       obtain ⟨hlen,ht,hadd⟩ := physicalBlock_increment cfg tp r (cap i) (first i) a hm hj hl
       change byDeadline (step a i) j = byDeadline a j + (ok i).toNat at hadd
-      simp only [List.foldl_append, List.foldl_cons, List.foldl_nil, List.all_append,
-        List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true]
-      change (step a i).counts.length = _ ∧ byDeadline (step a i) j ≤ (step a i).total ∧
-        (l.all ok ∧ ok i ↔ byDeadline (step a i) j = (step a i).total)
-      rw [ha, hadd]
-      refine ⟨hlen.trans hl, ?_, ?_⟩
-      · exact (Nat.add_le_add hle (Bool.toNat_le _)).trans_eq ht.symm
-      · change (byDeadline a j = a.total ∧ ok i ↔ _)
-        change (step a i).total = a.total + 1 at ht
-        change byDeadline a j ≤ a.total at hle
-        rw [ht]
-        cases ok i <;> simp; omega
-  obtain ⟨_,hle,ha⟩ := aux xs
-  change xs.all ok ↔ s.total - min s.total (byDeadline s j) = 0
-  rw [ha, min_eq_right hle, Nat.sub_eq_zero_iff_le]
-  exact ⟨fun h => h.ge, fun h => le_antisymm hle h⟩
+      change (step a i).total = a.total + 1 at ht
+      simp only [List.foldl_append, List.foldl_cons, List.foldl_nil, List.map_append,
+        List.map_singleton, List.sum_append, List.sum_singleton]
+      refine ⟨hlen.trans hl, ?_⟩
+      rw [hadd, ht, add_add_add_comm, ha]
+      cases ok i <;> rfl
+  have ha := (aux xs).2
+  change byDeadline s j + _ = s.total at ha
+  change s.total - min s.total (byDeadline s j) = (xs.map fun i => (!(ok i)).toNat).sum
+  omega
 
 end Histogram
 
@@ -869,8 +866,16 @@ theorem demand_ready_iff_no_bad_blocks (dep : Deployment H R) (la : ℕ+) (c : W
   intro cfg tp
   unfold BlockDemand.ready
   rw [he]
-  exact fold_physical_ready cfg tp r (fun b => w.source.capture (b * cfg.capBlock))
-    (blockReceipt dep la c kn w r) _ hk.maxLat_pos hj
+  erw [fold_physical_bad cfg tp r (fun b => w.source.capture (b * cfg.capBlock))
+    (blockReceipt dep la c kn w r) _ hk.maxLat_pos hj]
+  generalize List.range' _ _ = xs
+  induction xs with
+  | nil => simp
+  | cons i xs ih =>
+    simp only [List.all_cons, Bool.and_eq_true, List.map_cons, List.sum_cons,
+      Nat.add_eq_zero_iff, ih]
+    simp
+    exact fun _ => rfl
 
 /-- The regulator can serve a candidate at its grid price exactly when
 one of its attempts has zero bad blocks in the physical delay table.

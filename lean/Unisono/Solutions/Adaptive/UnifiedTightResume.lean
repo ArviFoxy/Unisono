@@ -245,7 +245,7 @@ private theorem sum_cap_le (dep : Deployment H R) (w : World H R) (r : Fin R)
   rw [sum_add_distrib, add_mul, one_mul, add_assoc]
   exact add_le_add le_rfl (hs.trans (add_le_add (mul_le_mul_right hg _) le_rfl))
 
-private theorem output_exists (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem unifiedWorld_output_exists (dep : Deployment H R) (p : UnifiedSpace H R)
     (T : Time) (r : Fin R) : ∃ k, T ≤ ((unifiedWorld dep p).speaker r).out k := by
   obtain ⟨k,hk⟩ := exists_nat_gt (dep.rate * Real.exp maxClockLogRate *
     (T - PathSample.devStartTime (extractDyn p.2) (dep.device r)))
@@ -268,8 +268,8 @@ theorem unifiedTightSolution_longRun_missed_le_resume (dep : Deployment H R)
   unfold tightOutputRate longRun
   refine limsup_le_limsup (Eventually.of_forall fun T =>
     ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
-  rw [World.accruedOutputs_eq_sum _ _ (output_exists dep p T),
-    World.accruedOutputs_eq_sum _ _ (output_exists dep p T)]
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T),
+    World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
   refine mul_le_mul_right (sum_le_sum fun r _ => sum_le_sum fun k _ => ?_) _
   have h := unifiedTightSolution_missedAt_le_resume dep la c hk p r k
   dsimp only at h ⊢
@@ -284,7 +284,7 @@ private theorem accrued_cap_le (dep : Deployment H R) (p : UnifiedSpace H R) (T 
         w.accruedOutputs (fun r k => if f r k = none then 1 else 0) T +
         w.accruedOutputs (fun r k => ENNReal.ofReal (resumeDropAt dep w r (f r) k)) T := by
   intro w
-  have ho := output_exists dep p T
+  have ho := unifiedWorld_output_exists dep p T
   rw [w.accruedOutputs_eq_sum _ ho, w.accruedOutputs_eq_sum _ ho, w.accruedOutputs_eq_sum _ ho,
     mul_left_comm, ← mul_add]
   apply mul_le_mul_right
