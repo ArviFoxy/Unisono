@@ -1112,7 +1112,12 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut lateDebit := 0.0
   let mut lateCap := 0.0
   let mut failures := 0
-  let mut outside := prices.size * R
+  let mut matchedLate := 0
+  let mut handoverLate := 0
+  for (b,levels) in prices do
+    for r in List.finRange R do
+      let ok := meetsGrid cfg p r (fun k => cap.starts[k]!) (fun k => first[((cfg.host r).val,k)]?)
+      if !ok b (gridSnap p (assocGet levels r 0)) then handoverLate := handoverLate + 1
   let onTime := List.replicate R (onTimeTable p.knobs.latGrid)
   let penalty := p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / cfg.capBlock.toFloat)
   let mut scoreSaved := 0.0
@@ -1126,6 +1131,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut acc := ({} : WindowAudit).terms
   for h : ix in [:ds.size] do
     let d := ds[ix]
+    if let some prior := ds[ix-1]? then
+      if prior.start > d.start then throw "Out of order sender commitments"
     let lo := max start d.start
     let hi := min stop ((ds[ix+1]?.map (·.start)).getD stop)
     if hi ≤ lo then continue
@@ -1175,11 +1182,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     for r in List.finRange R do
       let level := grid.getD r.val 0
       for b in [lo:hi] do
-        if let some atHandover := prices[b]? then
-          if gridSnap p (assocGet atHandover r 0) == level then outside := outside - 1
         let received := first[((cfg.host r).val,b)]?
         if !(received.any fun t => physicalDelay cfg p r cap.starts[b]! t ≤ level) then
           bad := bad + 1
+          if let some atHandover := prices[b]? then
+            if gridSnap p (assocGet atHandover r 0) == level then matchedLate := matchedLate + 1
     failures := failures + bad
     let debit := penalty * bad.toFloat / (hi-lo).toFloat
     let adjusted := bound + lift
@@ -1223,12 +1230,16 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       acc.hysteresis + f*(v.hysteresis+lift), acc.prior + f*v.prior, acc.reporting + f*v.reporting,
       acc.drift + f*v.drift, acc.rejected + f*v.rejected⟩
     uncovered := uncovered - (hi-lo)
+  if matchedLate > handoverLate then throw "Counted a late handover twice"
+  let outside := handoverLate - matchedLate
   let scale := cfg.capBlock.toFloat / ((w.stop-w.warm)*R.toFloat)
+  -- Zero losses can leave negative roundoff after subtracting the command.
   let limit := lateBlockLimit penalty ((stop-start)*R) lateCap failures
   unless limit.isFinite && failures.toFloat ≤ limit + 1e-8 * (1 + failures.toFloat) do
     throw "The window allowance does not cover its late speaker-blocks"
   return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,heldDelay,
-    lateDebit,lateCap,scale*limit,scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,bufferPrice,jumpGain,switchCap,holdCap,pricedBound⟩
+    lateDebit,max 0 lateCap,scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
+    bufferPrice,jumpGain,switchCap,holdCap,pricedBound⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -1864,6 +1875,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (intervalCharge cfg p kn.priorBlocks [1,0] [0,0] 1 0 < 0) "detect inconsistent forecast"
   let unassigned ← IO.ofExcept (auditWindows cfg p w line absent #[])
   check (unassigned.uncovered == 2) "unassigned scored blocks are visible"
+  let uncoveredLate ← IO.ofExcept (auditWindows cfg p w line absent #[] prices)
+  let uncoveredTimely ← IO.ofExcept (auditWindows cfg p w line receipts #[] prices)
+  check (close (uncoveredLate.outsideFrames - uncoveredTimely.outsideFrames)
+      (cfg.capBlock.toFloat / ((w.stop-w.warm)*2)))
+    "a timely handover outside the scored commitments consumes no delivery allowance"
   let noDrain := auditWindows cfg p {w with drain := 0} line absent #[]
   check (noDrain matches .error _) "truncated future audit is rejected"
   let old : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
@@ -2018,9 +2034,14 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let fromWindows (t : Trial) := t.audit.pricedFrames + t.audit.outsideFrames + demandAdjustment t +
       t.supply.floorEarly - t.supply.floorSlack + (lower t - t.causes.delivery) +
       t.causes.catchup + t.rescued + t.result.resumeLimit
+    let margin (t : Trial) := fromWindows t - t.result.costs.missed
+    for (t,i) in trials.reverse.zipIdx do
+      unless (fromWindows t).isFinite && margin t ≥ -1e-8 * (1+t.result.costs.missed) do
+        throw (IO.userError s!"{label} seed {o.seed+i}: missed-frame allowance short by {-margin t}")
     IO.println (s!"  commitment frames /s priced {mean (·.audit.pricedFrames)} " ++
-      s!"outside {mean (·.audit.outsideFrames)} demand adjustment {mean demandAdjustment} " ++
-      s!"including partial credit {mean (·.demand.unfilled)} missed cap {mean fromWindows}")
+      s!"late outside {mean (·.audit.outsideFrames)} demand adjustment {mean demandAdjustment} " ++
+      s!"including partial credit {mean (·.demand.unfilled)} missed cap {mean fromWindows} " ++
+      s!"minus observed {mean margin}")
     IO.println (s!"  physical source /s capture {mean (·.physical.capture)} " ++
       s!"handover {mean (·.physical.handover)} gate {mean (·.physical.gate)}")
     IO.println (s!"  packet loss /s outage {mean (·.physical.outage)} storm {mean (·.physical.storm)} " ++

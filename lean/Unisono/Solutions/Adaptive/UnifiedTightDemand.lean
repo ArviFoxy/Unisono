@@ -394,6 +394,190 @@ theorem fringe_requires_earlier_block {K : Type} (price : ℕ → Option K)
 
 end Corrections
 
+section CommitmentCoverage
+variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+  {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
+
+def assignedBlocks (kn : TightKnobs ℝ) (lo hi N n : ℕ) : List ℕ :=
+  let w := unifiedWorld dep p
+  let s := senderAt dep la c kn w
+  let a := commitmentRange dep la c kn w lo hi N n
+  if committed (s n) (s (n+1)) then List.range' a.1 (a.2-a.1) else []
+
+def commandGrid (kn : TightKnobs ℝ) (n : ℕ) (r : Fin R) : ℝ :=
+  storedGrid (tightParamsOfDeployment dep la c kn) (senderAt dep la c kn (unifiedWorld dep p) (n+1)) r
+
+/-- A handover can lie outside a source interval or have a different
+price. Pay separately only when the block was late and no commitment covers
+that same block at the same price. -/
+def outsideCommitments (B : Finset ℕ) (lo hi N : ℕ) (r : Fin R) : ℕ :=
+  ∑ b ∈ B, if ∃ n ∈ range N, b ∈ assignedBlocks dep la c p kn lo hi N n ∧
+    handoverPrice dep la c hk p r B b = some (commandGrid dep la c p kn n r) then 0
+    else (senderLate (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r) b).toNat
+
+private theorem count_assigned (B : Finset ℕ) (l : List ℕ) (h : l.Nodup) (f : ℕ → ℕ) :
+    (∑ b ∈ B, if b ∈ l then f b else 0) ≤ (l.map f).sum := by
+  rw [← sum_filter, ← List.sum_toFinset _ h]
+  exact sum_le_sum_of_subset (fun b hb => List.mem_toFinset.mpr (mem_filter.mp hb).2)
+
+private theorem handoverLate_covered (B : Finset ℕ) (lo hi N : ℕ) (r : Fin R) :
+    let price := handoverPrice dep la c hk p r B
+    let ok := receiptReady dep la c kn p r
+    (∑ b ∈ B, (senderLate price ok b).toNat) ≤
+      (∑ n ∈ range N, ((assignedBlocks dep la c p kn lo hi N n).map fun b =>
+        (!(ok b (commandGrid dep la c p kn n r))).toNat).sum) +
+      outsideCommitments dep la c hk p B lo hi N r := by
+  intro price ok
+  let blocks := assignedBlocks dep la c p kn lo hi N
+  let level := fun n => commandGrid dep la c p kn n r
+  let term := fun b n => if b ∈ blocks n then (!(ok b (level n))).toNat else 0
+  refine le_trans (b := (∑ b ∈ B, ∑ n ∈ range N, term b n) +
+    outsideCommitments dep la c hk p B lo hi N r) ?_ ?_
+  · unfold outsideCommitments
+    rw [← sum_add_distrib]
+    refine sum_le_sum fun b _ => ?_
+    split
+    next h =>
+      obtain ⟨n, hn, hb, he⟩ := h
+      rw [add_zero]
+      refine le_trans ?_ (single_le_sum (f := term b) (fun _ _ => Nat.zero_le _) hn)
+      change price b = some (level n) at he
+      unfold senderLate term
+      rw [he, Option.any_some, ite_eq_left hb]
+    · exact Nat.le_add_left _ _
+  · rw [sum_comm]
+    refine Nat.add_le_add_right (sum_le_sum fun n _ => count_assigned B (blocks n) ?_ _) _
+    unfold blocks assignedBlocks
+    dsimp only
+    split
+    · exact List.nodup_range'
+    · exact List.nodup_nil
+
+private theorem handoverLate_sum (B : Finset ℕ) (lo hi N : ℕ) :
+    (∑ r, ∑ b ∈ B, (senderLate (handoverPrice dep la c hk p r B)
+      (receiptReady dep la c kn p r) b).toNat) ≤
+      (∑ n ∈ range N, commitmentLateCount dep la c kn (unifiedWorld dep p) lo hi N n) +
+      ∑ r, outsideCommitments dep la c hk p B lo hi N r := by
+  refine (sum_le_sum (s := univ) fun r _ => handoverLate_covered dep la c hk p B lo hi N r).trans_eq ?_
+  rw [sum_add_distrib, sum_comm]
+  congr 1
+  refine sum_congr rfl fun n _ => ?_
+  dsimp only [assignedBlocks, commitmentLateCount]
+  split
+  · rfl
+  · simp
+
+end CommitmentCoverage
+
+section RequestAdjustment
+
+/-- The signed change when charging one block of capacity for each late
+block. A partially requested block returns every unfilled frame. -/
+def requestAdjustment (B I : Finset ℕ) (size : ℕ) (price : ℕ → Option ℝ)
+    (ready : ℕ → ℝ → Bool) (q : ℕ → Option (Requests ℝ)) (s : ℕ → Service)
+    (other : ℕ → ℕ) : ℝ :=
+  (∑ b ∈ B, if senderLate price ready b then (endpointUses I q b : ℝ) - size else 0) +
+    (∑ k ∈ I, ((correction price ready (q k) (s k).grid).isSome.toNat : ℝ)) +
+    (∑ k ∈ I, ((s k).early : ℝ)) + (∑ k ∈ I, (other k : ℝ)) -
+    ((∑ k ∈ I, (saved price ready (q k) (s k).grid : ℝ)) + ∑ k ∈ I, ((s k).slack : ℝ))
+
+private theorem requestAdjustment_eq (B I : Finset ℕ) (size : ℕ) (price : ℕ → Option ℝ)
+    (ready : ℕ → ℝ → Bool) (q : ℕ → Option (Requests ℝ)) (s : ℕ → Service)
+    (other : ℕ → ℕ) (support : ∀ b, b ∉ B → price b = none) :
+    ((∑ k ∈ I, ((s k).upper + other k) : ℕ) : ℝ) =
+      (size : ℝ) * ((∑ b ∈ B, (senderLate price ready b).toNat : ℕ) : ℝ) +
+      requestAdjustment B I size price ready q s other := by
+  have h := sum_congr (s₁ := I) rfl fun k _ => split_grid price ready (q k) (s k).grid
+  rw [sum_add_distrib, sum_add_distrib, sum_endpoint B I price ready q support] at h
+  have hs (x : Service) : x.upper + x.slack = (!x.grid).toNat + x.early := by
+    rcases x with ⟨_|_, _|_, _⟩ <;> rfl
+  have ha := sum_congr (s₁ := I) rfl fun k _ => hs (s k)
+  rw [sum_add_distrib, sum_add_distrib] at ha
+  have hx := congrArg (Nat.cast : ℕ → ℝ) h
+  have hy := congrArg (Nat.cast : ℕ → ℝ) ha
+  have he : (∑ b ∈ B, if senderLate price ready b then (endpointUses I q b : ℝ) - size else 0) =
+      ((∑ b ∈ B, if senderLate price ready b then endpointUses I q b else 0 : ℕ) : ℝ) -
+      size * ((∑ b ∈ B, (senderLate price ready b).toNat : ℕ) : ℝ) := by
+    rw [Nat.cast_sum, Nat.cast_sum, mul_sum, ← sum_sub_distrib]
+    refine sum_congr rfl fun b _ => ?_
+    cases senderLate price ready b <;> simp
+  unfold requestAdjustment
+  rw [he, sum_add_distrib]
+  simp only [Nat.cast_add, Nat.cast_sum] at hx hy ⊢
+  linarith only [hx, hy]
+
+end RequestAdjustment
+
+section PlaybackAllowance
+
+variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+  {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
+
+/-- Convert the weighted sender bound to speaker-blocks before applying
+the block size. The zero-price case retains the physical count. -/
+def commitmentBlockLimit (kn : TightKnobs ℝ) (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) : ℝ :=
+  let w := unifiedWorld dep p
+  let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+  lateBlockLimit pen ((hi-lo)*R)
+    (∑ n ∈ range N, commitmentLateAllowance dep la c kn w lo hi N n (j n))
+    (∑ n ∈ range N, commitmentLateCount dep la c kn w lo hi N n)
+
+omit [Fintype H] in
+include hk in
+private theorem commitmentBlockLimit_ge (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
+    let w := unifiedWorld dep p
+    ((∑ n ∈ range N, commitmentLateCount dep la c kn w lo hi N n : ℕ) : ℝ)
+      ≤ commitmentBlockLimit dep la c p kn lo hi N j := by
+  intro w
+  dsimp only [commitmentBlockLimit, lateBlockLimit]
+  split
+  · exact le_rfl
+  split
+  next h =>
+    refine (le_div_iff₀ (of_decide_eq_true h)).mpr ?_
+    rw [mul_comm, Nat.cast_sum, mul_sum]
+    exact sum_le_sum fun n _ => commitmentLateCount_le dep la c kn w hk lo hi N n (j n)
+  · exact le_rfl
+
+def speakerAdjustment (r : Fin R) (B I : Finset ℕ) : ℝ :=
+  requestAdjustment B I (AlgConfig.ofDeployment dep).capBlock (handoverPrice dep la c hk p r B)
+    (receiptReady dep la c kn p r) (outputRequests dep la c hk p r)
+    (scheduledService dep la c hk p r) (nonDeliveryCharge dep la c hk p r)
+
+private theorem scheduled_sum (r : Fin R) (B I : Finset ℕ) :
+    ((∑ k ∈ I, scheduledMaximum dep la c hk p r k : ℕ) : ℝ) =
+      ((AlgConfig.ofDeployment dep).capBlock : ℝ) * ((∑ b ∈ B,
+        (senderLate (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r) b).toNat : ℕ) : ℝ) +
+      speakerAdjustment dep la c hk p r B I := by
+  refine Eq.trans ?_ (requestAdjustment_eq B I _ _ _ _ _ _ (fun b hb => by simp [handoverPrice,hb]))
+  refine congrArg Nat.cast (sum_congr rfl fun k _ => ?_)
+  dsimp only [scheduledMaximum, nonDeliveryCharge, Service.upper]
+  rw [← add_assoc, add_comm _ (_ - _)]
+
+/-- Total frames across speakers. Charge one block per priced late
+speaker-block, add uncovered late handovers, and restore the actual
+number of requests with the signed adjustment. -/
+def commitmentFrameLimit (B : Finset ℕ) (I : Fin R → Finset ℕ)
+    (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) : ℝ :=
+  ((AlgConfig.ofDeployment dep).capBlock : ℝ) *
+    (commitmentBlockLimit dep la c p kn lo hi N j +
+      ((∑ r, outsideCommitments dep la c hk p B lo hi N r : ℕ) : ℝ)) +
+    ∑ r, speakerAdjustment dep la c hk p r B (I r)
+
+theorem scheduled_le_commitment (B : Finset ℕ) (I : Fin R → Finset ℕ)
+    (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
+    ((∑ r, ∑ k ∈ I r, scheduledMaximum dep la c hk p r k : ℕ) : ℝ) ≤
+      commitmentFrameLimit dep la c hk p B I lo hi N j := by
+  rw [Nat.cast_sum]
+  simp_rw [fun r => scheduled_sum dep la c hk p r B (I r)]
+  rw [sum_add_distrib, ← mul_sum, ← Nat.cast_sum]
+  refine add_le_add (mul_le_mul_of_nonneg_left ?_ (Nat.cast_nonneg _)) le_rfl
+  have h := Nat.cast_le (α := ℝ) |>.mpr (handoverLate_sum dep la c hk p B lo hi N)
+  rw [Nat.cast_add] at h
+  exact h.trans (add_le_add (commitmentBlockLimit_ge dep la c hk p lo hi N j) le_rfl)
+
+end PlaybackAllowance
+
 section Prior
 variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
@@ -416,6 +600,37 @@ theorem unifiedTightSolution_longRun_missed_demand :
   refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
   rw [← Nat.cast_sum, demandMaximum_eq]
   exact Nat.cast_le.mpr (Nat.le_add_right _ _)
+
+/-- Average the sender's priced delivery terms and the signed request
+corrections together, before taking the long-run limit. The comparator,
+source bounds and event horizon may depend on the full trajectory. -/
+def commitmentPlaybackRate (lo hi N : Time → UnifiedSpace H R → ℕ)
+    (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) : ℝ≥0∞ :=
+  longRun fun T => ∫⁻ p : UnifiedSpace H R, (R : ℝ≥0∞)⁻¹ *
+    ENNReal.ofReal (commitmentFrameLimit dep la c hk p (handoversBefore dep p T)
+      (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r)))
+      (lo T p) (hi T p) (N T p) (j T p)) ∂unifiedMeasure
+
+/-- Full-prior missed playback for the networked controller. No coverage,
+delivery or no-eviction hypothesis is required. The right side still
+contains trajectory-dependent changes in the delivery tables, actual
+request counts and the other causes of missed playback. -/
+theorem unifiedTightSolution_longRun_missed_commitments (lo hi N : Time → UnifiedSpace H R → ℕ)
+    (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
+      commitmentPlaybackRate dep la c hk lo hi N j := by
+  refine (unifiedTightSolution_longRun_missed_scheduled dep la c hk).trans ?_
+  unfold inputRate commitmentPlaybackRate longRun
+  refine limsup_le_limsup (Eventually.of_forall fun T =>
+    ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
+  refine mul_le_mul_right ?_ _
+  have h := scheduled_le_commitment dep la c hk p (handoversBefore dep p T)
+    (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r)))
+    (lo T p) (hi T p) (N T p) (j T p)
+  refine le_trans ?_ (ENNReal.ofReal_le_ofReal h)
+  rw [ENNReal.ofReal_natCast]
+  simp only [Nat.cast_sum, le_refl]
 
 end Prior
 
