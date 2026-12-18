@@ -97,6 +97,28 @@ def pairedArrivalPrice (latency tracking pairWeight target delay referenceDelay 
       (sAdd (arrivalPrice latency total center delay) residual)
   else arrivalPrice latency tracking target delay
 
+/-- A future frame cannot be played before its usable time. Running
+backward at the minimum speed costs at most one output period per
+step, with two more periods for the end and the crossing interpolation. -/
+def advanceDelay (step s usable distance capture : K) : K :=
+  sSub (sSub usable (sMul step (sAdd (sAdd s1 s1) (sDiv distance s)))) capture
+
+/-- Limit the price gradient so that a missed output can pay for
+all earlier frames to which its position is relevant. -/
+def advanceSlope (step s span budget : K) : K :=
+  sDiv (sMul budget s) (sMul (sMul (sAdd s1 s) step) span)
+
+/-- A supporting line for the latency and tracking costs of a single
+frame. Both weights include its duration. The slope left over after
+latency buys a tangent to the quadratic on the late side. -/
+def advancePrice (a b target delay slope : K) : K :=
+  let base := sMin a slope
+  let late := sSub delay target
+  let d := if AlgScalar.lt s0 b then
+      sMin (sMax s0 late) (sDiv (sSub slope base) (sAdd b b))
+    else s0
+  sAdd (sMul base delay) (sMul (sMul b d) (sSub (sAdd late late) d))
+
 /-- With minimum step s = 1 - u, one mute can interrupt two steps
 and discard less than one frame of fractional progress. Replay losses
 also fit within this allowance. -/

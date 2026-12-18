@@ -694,6 +694,7 @@ structure ArrivalAudit where
   paired : Float := 0
   jointAllowance : Float := 0
   syncGain : Float := 0
+  advanceGain : Float := 0
   floor : Float := 0
   deriving Inhabited
 
@@ -747,6 +748,29 @@ private def arrivalCharge (prices : FloatArray) (maxPrice deficit : Float) :
       (cut == 0 || deficit ≤ atLeast.toFloat) do
     throw "Arrival price cap failed the rank check"
   return (total,cut * deficit)
+
+/-- First frame of the strongest future constraint in each window.
+The shifted request time is constant within a capture block and the
+distance penalty increases, so only the first frame of each future
+block is needed. Maintain the sliding maximum in a monotone queue. -/
+private def advanceFrames (times : FloatArray) (bs la width : Nat) (step s : Float) :
+    Array Nat := Id.run do
+  let first (b : Nat) := b * bs - (la - 1)
+  let key (b : Nat) := advanceDelay step s times[b]! (first b).toFloat 0
+  let mut candidates : Array Nat := #[]
+  let mut start := 0
+  let mut next := 1
+  let mut refs := #[]
+  for b in [:times.size] do
+    while start < candidates.size && candidates[start]! ≤ b do start := start+1
+    next := max next (b+1)
+    while next < times.size && next ≤ b+width do
+      while start < candidates.size && key candidates.back! ≤ key next do
+        candidates := candidates.pop
+      candidates := candidates.push next
+      next := next+1
+    refs := refs.push (if start < candidates.size then first candidates[start]! else 0)
+  return refs
 
 /-- Prefix from source frame zero, including warm-up. Optimize both
 the individual and common caps using every frame. No sampled path or
@@ -802,12 +826,35 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let debit := total / scale
     let holes := allowance / scale
     let mandatory := weights.missed * forced.toFloat / scale
+    -- Evaluate a witness for the supremum over horizon and miss budget.
+    -- Use the existing latency horizon and divide the missed price in
+    -- proportion to the two worst-case losses of progress.
+    let width := max 1 (ceilSlots (p.knobs.maxLat / cfg.blockDur))
+    let span := width * cfg.capBlock
+    let refs := advanceFrames times cfg.capBlock p.lookahead width step s
+    let budget := weights.missed * (1+s) / (1+s+crossingLoss s)
+    let slope := advanceSlope step s span.toFloat budget
+    let mut adjusted := FloatArray.empty
+    for n in [:frames] do
+      let b := (n+p.lookahead-1)/cfg.capBlock
+      let m := max n refs[b]!
+      if m > n+span || m ≥ frames then throw "Future arrival outside its charging interval"
+      let t := cap.line.time n
+      let dt := cap.line.time (n+1) - t
+      let delay := advanceDelay step s times[(m+p.lookahead-1)/cfg.capBlock]! (m-n).toFloat t
+      let future := advancePrice (weights.latency*dt) (weights.tracking*dt) (world.target t) delay slope
+      adjusted := adjusted.push (max prices[n]! future)
+    let remaining := weights.missed - budget
+    let (lifted,cost) ← arrivalCharge adjusted (remaining / crossingLoss s) deficit
+    let advanced := (remaining * forced.toFloat + max 0 (lifted - cost)) / scale
+    let basePrice := mandatory + max 0 (debit - holes)
     result := {result with
       silence := result.silence + weights.missed * samples.toFloat / scale
       forced := result.forced + mandatory
       capped := result.capped + debit
       allowance := result.allowance + holes
-      floor := result.floor + mandatory + max 0 (debit - holes)}
+      floor := result.floor + basePrice
+      advanceGain := result.advanceGain + max 0 (advanced - basePrice)}
   let ceiling := weights.missed * cfg.rate * Float.exp maxClockLogRateK
   if 1 < R && 0 < weights.sync then
     -- One reference per frame, selected by the latest feasible request.
@@ -835,7 +882,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       paired := debit, jointAllowance := holes
       syncGain := min next ceiling - min result.floor ceiling, floor := next}
   unless result.floor.isFinite do throw "Invalid arrival floor"
-  return {result with floor := min result.floor ceiling}
+  let improved := min ceiling (result.floor + max 0 (result.advanceGain - result.syncGain))
+  return {result with floor := improved, advanceGain := improved - min result.floor ceiling}
 
 abbrev SymbolId := Nat × Nat
 abbrev Held := Std.HashSet (Nat × Nat)
@@ -2171,6 +2219,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     pairedArrivalPrice 2.0 0.0 0.0 0.0 1.0 3.0 == 2 &&
     pairedArrivalPrice 2.0 0.0 1.0 0.0 1.0 (-1.0) == 2)
     "finite sync prices permit partial alignment and free common waiting"
+  let refs := advanceFrames (floats [1,2,6,7,12]) 4 2 2 0.5 1
+  check (refs == #[7,7,15,15,0] && advanceDelay 0.5 1 6 4 1 == 2 &&
+      advanceSlope 0.5 1 4 8 == 2 && advancePrice (1 : Float) 2 1 3 5 == 9 &&
+      advancePrice (1 : Float) 2 1 3 0.5 == 1.5 && advancePrice (1 : Float) 0 1 3 5 == 3)
+    "future deadlines, bounded tracking gradient and latency-only prices"
   let offers := floats [1,9,1,7,7,1]
   let (total,allowance) ← IO.ofExcept (arrivalCharge offers 10 1.5)
   check (total == 24 && allowance == 10.5 && arrivalCut offers 4 1.5 == 4 &&
@@ -2406,7 +2459,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"capped price {mean (·.arrival.capped)} " ++
       s!"uncovered allowance {mean (·.arrival.allowance)}")
     IO.println (s!"  joint arrival price {mean (·.arrival.paired)} allowance {mean (·.arrival.jointAllowance)} " ++
-      s!"floor gain {mean (·.arrival.syncGain)} estimate {mean (·.arrival.floor)}")
+      s!"floor gain {mean (·.arrival.syncGain)}")
+    IO.println s!"  advance gain {mean (·.arrival.advanceGain)} estimate {mean (·.arrival.floor)}"
     IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++

@@ -189,4 +189,108 @@ theorem first_crossing_count (K : ℕ) :
     unfold progress at h
     linarith only [h,hr,balance_le f k]
 
+section Advance
+open Finset
+
+/-- Misses after reaching n, but before reaching n + W. The maximum
+position, in place of the current position, handles arbitrary replays. -/
+def nearbyMisses (K W n : ℕ) : ℕ :=
+  ∑ k ∈ range K, if n ≤ ⌊maxPlayed f k⌋₊ ∧ ⌊maxPlayed f k⌋₊ < n+W then missedAt f k else 0
+
+/-- A single missed output belongs to at most W such intervals,
+regardless of which frames the comparator eventually crosses. -/
+theorem sum_nearbyMisses (A : Finset ℕ) (K W : ℕ) :
+    ∑ n ∈ A, nearbyMisses f K W n ≤ W * missedBefore f K := by
+  unfold nearbyMisses missedBefore
+  rw [sum_comm, Finset.mul_sum]
+  refine sum_le_sum fun k _ => ?_
+  let top := ⌊maxPlayed f k⌋₊
+  let S := A.filter fun n => n ≤ top ∧ top < n+W
+  have h : S ⊆ Ico (top+1-W) (top+1) := by
+    intro n hn
+    have := (mem_filter.mp hn).2
+    rw [mem_Ico]
+    omega
+  have hc : S.card ≤ W := (card_le_card h).trans (by rw [Nat.card_Ico]; omega)
+  rw [← sum_filter, sum_const, smul_eq_mul]
+  exact Nat.mul_le_mul_right _ hc
+
+/-- Save a minimum step when entering a gap. This pays for the restart
+even if its first position is only fractionally ahead of the previous one. -/
+private def cursor (s : ℝ) (k : ℕ) : ℝ :=
+  (lastPlayed f (k+1)).getD 0 - if (f k).isSome then 0 else s
+
+include hs hpos hstep in
+private theorem cursor_step (hs1 : s ≤ 1) (k : ℕ) :
+    cursor f s k + s ≤ cursor f s (k+1) + (1+s) * missedAt f (k+1) := by
+  have hm : (0 : ℝ) ≤ missedAt f (k+1) := Nat.cast_nonneg _
+  unfold cursor
+  cases hy : f (k+1) with
+  | none =>
+    rw [lastPlayed_succ_none hy, missedAt_of_none hy]
+    simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte,Nat.cast_one,mul_one]
+    split <;> linarith only [hs,hs1]
+  | some y =>
+    rw [lastPlayed_succ_some hy, Option.getD_some]
+    have hr := replay_paid f hy (hpos _ _ hy)
+    cases hx : f k with
+    | none =>
+      simp only [Option.isSome_none, Option.isSome_some, Bool.false_eq_true, ↓reduceIte]
+      linarith only [hr,mul_nonneg hs hm]
+    | some x =>
+      rw [lastPlayed_succ_some hx, Option.getD_some] at hr ⊢
+      simp only [Option.isSome_some, ↓reduceIte]
+      by_cases hc : PlaysContinuously f k
+      · obtain ⟨a,b,ha,hb,h1,h2⟩ := hc
+        rw [hx,Option.some.injEq] at ha
+        rw [hy,Option.some.injEq] at hb
+        subst a b
+        linarith only [hstep k x y hx hy h1 h2,hm,mul_nonneg hs hm]
+      have h1 : (1 : ℝ) ≤ missedAt f (k+1) := by exact_mod_cast jump_paid f hx hy hc
+      linarith only [hr,mul_le_mul_of_nonneg_left h1 hs]
+
+private theorem cursor_le (hs' : 0 ≤ s) (k : ℕ) : cursor f s k ≤ maxPlayed f (k+1) := by
+  refine le_trans (sub_le_self _ (by split <;> linarith only [hs'])) ?_
+  cases hl : lastPlayed f (k+1) with
+  | none => exact maxPlayed_nonneg _ _
+  | some x =>
+    obtain ⟨hj,hx⟩ := lastPlayed_some hl
+    exact le_maxPlayed hx (by omega)
+
+include hs hpos hstep in
+/-- Between a crossing and an output still preceding the first possible
+use of m, at most m - n frames of progress are free. -/
+theorem advance_count (hs1 : s ≤ 1) {i j K n m W : ℕ} {y : ℝ}
+    (hi : f i = some y) (hn : (n : ℝ) ≤ y) (hm : m ≤ n+W)
+    (hij : i ≤ j) (hj : j < K) (ht : maxPlayed f (j+1) < m) :
+    s * ((j : ℝ) - i) ≤ (m : ℝ) - n + (1+s) * nearbyMisses f K W n := by
+  let loss := fun k => if n ≤ ⌊maxPlayed f k⌋₊ ∧ ⌊maxPlayed f k⌋₊ < n+W then missedAt f k else 0
+  have he : ∀ k, i ≤ k → k ≤ j → loss (k+1) = missedAt f (k+1) := by
+    intro k hi' hj'
+    have hlo := hn.trans (le_maxPlayed hi (show i < k+1 by omega))
+    have hhi := (maxPlayed_mono f (Nat.succ_le_succ hj')).trans_lt ht
+    have hu : ⌊maxPlayed f (k+1)⌋₊ < m :=
+      Nat.cast_lt.mp ((Nat.floor_le (maxPlayed_nonneg f _)).trans_lt hhi)
+    exact ite_eq_left ⟨Nat.le_floor hlo,hu.trans_le hm⟩
+  have hbound : ∀ k, i ≤ k → k ≤ j →
+      n + s * ((k : ℝ)-i) ≤ cursor f s k + (1+s) * (∑ q ∈ range (k+1), loss q : ℕ) := by
+    intro k hk
+    induction k, hk using Nat.le_induction with
+    | base =>
+      intro _
+      simp only [cursor,hi,Option.isSome_some,↓reduceIte,lastPlayed_succ_some hi,
+        Option.getD_some,sub_zero,sub_self,mul_zero,add_zero]
+      exact le_add_of_le_of_nonneg hn (by positivity)
+    | succ k hk ih =>
+      intro hkj
+      rw [sum_range_succ,he k hk (by omega),Nat.cast_succ,Nat.cast_add]
+      linarith only [ih (by omega),cursor_step f hs hpos hstep hs1 k]
+  have hsum : (∑ q ∈ range (j+1), loss q) ≤ nearbyMisses f K W n :=
+    sum_le_sum_of_subset (range_mono hj)
+  have he' := mul_le_mul_of_nonneg_left (Nat.cast_le (α := ℝ) |>.mpr hsum)
+    (show 0 ≤ 1+s by positivity)
+  linarith only [hbound j hij le_rfl,he',(cursor_le f hs j).trans ht.le]
+
+end Advance
+
 end Unisono.Solutions.Tight.Arrival
