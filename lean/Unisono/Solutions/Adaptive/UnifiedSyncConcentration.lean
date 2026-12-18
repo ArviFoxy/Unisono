@@ -1958,27 +1958,65 @@ def GoodEdgeEst (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnob
             + (9 / 4) * hostPairClockRate dep p peer * knobs.syncWin
             + (3 / 2) * slopeCap * knobs.syncWin
 
+theorem splitVarianceCap_real (a : ℝ) :
+    splitVarianceCap a = (1 - 1 / Real.sqrt (1 + a * a / 2)) / 4 := by
+  unfold splitVarianceCap
+  rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num,
+      show (sQ 4 1 : ℝ) = 4 by change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4; norm_num]
+  rfl
+
+private theorem splitVarianceCap_one_pos : 0 < splitVarianceCap (1 : ℝ) := by
+  rw [splitVarianceCap_real]
+  have h : 1 < Real.sqrt (1 + 1 * 1 / 2) := (Real.lt_sqrt zero_le_one).mpr (by norm_num)
+  exact div_pos (sub_pos.mpr ((div_lt_one (by linarith only [h])).mpr h)) (by norm_num)
+
+private theorem admissionRadius_real (R : ℕ) (rate maxLat : ℝ) (w : EvalWeights ℝ) :
+    admissionRadius R rate maxLat w =
+      if 0 < staticPrice R w ∧ 0 < w.missed then
+        min maxLat (Real.sqrt (w.missed * rate / (staticPrice R w * splitVarianceCap 1)) / 2)
+      else maxLat := by
+  unfold admissionRadius
+  have lt (a : ℝ) : AlgScalar.lt s0 a = true ↔ 0 < a :=
+    ⟨fun h => of_decide_eq_true h, fun h => decide_eq_true h⟩
+  simp only [Bool.and_eq_true, lt]
+  rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num]
+  rfl
+
 omit [DecidableEq H] in
-/-- The RMS proxy (one quarter of the admitted RTT) costs at most one
-missed stream. The deterministic half-RTT radius can be twice this large.
-The full-prior static-offset integral is bounded separately. -/
+theorem tightParams_syncBudget_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :
+    0 < (tightParamsOfDeployment dep lookahead c knobs).syncBudget := by
+  change 0 < admissionRadius R dep.rate knobs.maxLat (EvalWeights.ofWeights c)
+  rw [admissionRadius_real]
+  split
+  · next h =>
+      exact lt_min hk.maxLat_pos (div_pos (Real.sqrt_pos.mpr
+        (div_pos (mul_pos h.2 dep.rate_pos) (mul_pos h.1 splitVarianceCap_one_pos))) (by norm_num))
+  · exact hk.maxLat_pos
+
+omit [DecidableEq H] in
+/-- The static price of the admitted RTT proxy is at most the price of
+losing one stream. Actual propagation is bounded using the prior separately. -/
 theorem tightParams_syncBudget_rms_sq_mul_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
-    (hpos : 0 < (c.sync : ℝ) + (c.tracking : ℝ)) (hcm : 0 < c.missed) :
-    ((c.sync : ℝ) + (c.tracking : ℝ)) *
-      ((tightParamsOfDeployment dep lookahead c knobs).syncBudget / 2) ^ 2 ≤ (c.missed : ℝ) * dep.rate := by
-  let tp := tightParamsOfDeployment dep lookahead c knobs
-  have hg : 0 ≤ tp.syncErrGate := tightParams_syncErrGate_nonneg dep lookahead c hk
-  have hb : tp.syncBudget = min knobs.maxLat (4 * tp.syncErrGate) := by
-    change min knobs.maxLat (((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * tp.syncErrGate) = _
-    norm_num
-  have hs : tp.syncBudget ^ 2 ≤ (4 * tp.syncErrGate) ^ 2 := by
-    rw [hb]
-    exact pow_le_pow_left₀ (le_min hk.maxLat_pos.le (by positivity)) (min_le_right _ _) 2
-  have hs' := mul_le_mul_of_nonneg_left hs hpos.le
-  have h := tightParams_syncErrGate_sq_mul_le dep lookahead c hk hpos hcm
-  dsimp only [tp] at hs'
-  linarith only [h, hs']
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (hcm : 0 < c.missed) :
+    staticPrice R (EvalWeights.ofWeights c) * splitVarianceCap (1 : ℝ) *
+      (2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget) ^ 2 ≤
+      (c.missed : ℝ) * dep.rate := by
+  let w := EvalWeights.ofWeights c
+  have hm : 0 < w.missed := hcm
+  by_cases ha : 0 < staticPrice R w
+  · have hcost := mul_pos ha splitVarianceCap_one_pos
+    have hpos := tightParams_syncBudget_pos dep lookahead c hk
+    change 0 < admissionRadius R dep.rate knobs.maxLat w at hpos
+    change staticPrice R w * splitVarianceCap (1 : ℝ) *
+      (2 * admissionRadius R dep.rate knobs.maxLat w) ^ 2 ≤ w.missed * dep.rate
+    rw [admissionRadius_real, ite_eq_left ⟨ha, hm⟩] at hpos ⊢
+    rw [mul_comm, ← le_div_iff₀ hcost, ← Real.le_sqrt (by positivity)
+      (div_pos (mul_pos hm dep.rate_pos) hcost).le, mul_comm, ← le_div_iff₀ (by norm_num : (0:ℝ) < 2)]
+    exact min_le_right _ _
+  · exact (mul_nonpos_of_nonpos_of_nonneg
+      (mul_nonpos_of_nonpos_of_nonneg (le_of_not_gt ha) splitVarianceCap_one_pos.le)
+      (sq_nonneg _)).trans (mul_pos hm dep.rate_pos).le
 
 /-- The sender compares the observed half RTT plus extrapolation movement
 with its error budget. Dropping the latter gives a necessary RTT condition. -/

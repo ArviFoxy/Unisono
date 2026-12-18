@@ -66,23 +66,7 @@ theorem syncBaseRttGate_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :
     0 < syncBaseRttGate dep lookahead c knobs := by
   unfold syncBaseRttGate
-  have hg : 0 < (tightParamsOfDeployment dep lookahead c knobs).syncErrGate := by
-    unfold tightParamsOfDeployment deriveParams; dsimp only
-    split_ifs with h
-    · simp only [Bool.and_eq_true] at h
-      have hposW : (0 : ℝ) < (c.sync : ℝ) + (c.tracking : ℝ) := of_decide_eq_true h.1
-      have hcm : (0 : ℝ) < (c.missed : ℝ) := of_decide_eq_true h.2
-      have hsq : 0 < Real.sqrt ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ))) :=
-        Real.sqrt_pos.mpr (div_pos (mul_pos hcm dep.rate_pos) hposW)
-      exact lt_min hk.maxLat_pos (by
-        change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)
-          * Real.sqrt ((c.missed : ℝ) * dep.rate / ((c.sync : ℝ) + (c.tracking : ℝ)))
-        linarith)
-    · exact hk.maxLat_pos
-  have h1 : 0 < (tightParamsOfDeployment dep lookahead c knobs).syncBudget :=
-    lt_min hk.maxLat_pos (mul_pos (by
-      change (0 : ℝ) < ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)
-      norm_num) hg)
+  have h1 := tightParams_syncBudget_pos dep lookahead c hk
   have h2 : 0 ≤ Real.exp (2 * maxClockLogRate) - 1 :=
     sub_nonneg.mpr (Real.one_le_exp (by unfold maxClockLogRate; norm_num))
   have h3 : 0 ≤ knobs.maxReplyLag := hk.maxReplyLag_pos.le

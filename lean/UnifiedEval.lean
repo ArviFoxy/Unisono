@@ -557,9 +557,13 @@ structure Measured where
   resumeLimit : Float
   carry : Float
   pending : Nat
+  staticSync : Float
+  residualSync : Float
 
 def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
-    (w : Window) : Measured := Id.run do
+    (w : Window) (offsets : Array Float) : Measured := Id.run do
+  let mut propagation := 0.0
+  let mut residual := 0.0
   let mut sync := 0.0
   let mut lat := 0.0
   let mut trk := 0.0
@@ -570,7 +574,13 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     if !w.inside t then continue
     let times := speakers.map fun s =>
       if n < s.first.size && !s.first[n]!.isNaN then some s.first[n]! else none
-    let (s,l,e) := frameCosts times t (target t) (cap.time (n+1) - t)
+    let duration := cap.time (n+1) - t
+    let (s,l,e) := frameCosts times t (target t) duration
+    -- Use exactly the same jointly played frames for all three measurements.
+    let static := times.mapIdx fun i x => x.map fun _ => offsets[i]!
+    let rest := times.mapIdx fun i x => x.map fun v => v - offsets[i]!
+    propagation := propagation + (frameCosts static 0 0 duration).1
+    residual := residual + (frameCosts rest 0 0 duration).1
     sync := sync+s
     lat := lat+l
     trk := trk+e
@@ -581,7 +591,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let skip := avg (fun s => s.skipped.toFloat)
   let costs := ⟨sync/dt,lat/dt,trk/dt,avg (·.rough),mute+skip,avg (fun s => s.breaks.toFloat)⟩
   return ⟨costs,mute,skip,avg (·.resumeClock),avg (·.resumeLatency),
-    avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size⟩
+    avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size,
+    propagation/dt,residual/dt⟩
 
 variable {H R : Nat}
 
@@ -1593,6 +1604,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut forced := 0
   let mut residual := 0
   let mut staticSq := 0.0
+  let mut offsets := Array.replicate R (0.0 : Float)
   let mut stale := 0
   let mut policy := 0
   let mut supply : ServiceCounts Nat := default
@@ -1636,12 +1648,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         forced := forced + score.muted
       else
         residual := residual + p.stale
-        staticSq := staticSq + square ((f.base - b.base)/2) * score.coveredSeconds / (w.stop - w.warm)
+        offsets := offsets.set! r.val ((f.base - b.base)/2)
+        staticSq := staticSq + square offsets[r.val]! * score.coveredSeconds / (w.stop - w.warm)
     stale := stale + p.stale
     policy := policy + p.policy
     duringRise := duringRise + p.duringRise
     scores := scores.push score
-  let result := scoreTrace world.cap.line world.target scores w
+  let result := scoreTrace world.cap.line world.target scores w offsets
   let rate (n : Nat) := n.toFloat / ((w.stop-w.warm)*R.toFloat)
   let count (get : FreshCounts Nat → Nat) := rate (traces.foldl (fun n p => n + get p.causes) 0)
   let causes : FreshCounts Float :=
@@ -1722,7 +1735,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (c.breaks == 0 && c.muted == 2 && c.skipped == 0) "charge break at previous output"
   let d := scoreSpeaker 1 line line (floats [-1,0,1,2,3,4,5,6,7]) w
   let e := scoreSpeaker 1 line line (floats [-1,-1,0,1,2,3,4,5,6]) w
-  let v := (scoreTrace line (.path (fun t => if t < 3 then 1 else 2)) #[d,e] w).costs
+  let target := Field.path (fun t => if t < 3 then 1 else 2)
+  let pair := scoreTrace line target #[d,e] w #[0,1]
+  let v := pair.costs
+  check (close pair.staticSync v.sync && close pair.residualSync 0)
+    "signed static offsets remove a fixed delay from the residual"
+  let partialPair := scoreTrace line target #[d,e,{ e with first := floats [] }] w #[0,1,100]
+  check (close partialPair.staticSync (1/9) && close partialPair.residualSync 0)
+    "an unplayed speaker contributes only to the normalization"
   check (close v.sync 0.25 && close v.latency 1.5 && close v.tracking 0.5 &&
     close v.missed 0.25 && close v.discontinuities 0 && close v.roughness 0) "source-frame scoring"
   let (s,l,t) := frameCosts #[some 2,none,some 5] 1 2 0.5
@@ -1804,8 +1824,17 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     !accepts 4 p.syncSlopeCap 1 && !accepts 4 (-p.syncSlopeCap) 1 &&
     !accepts 0 0 (p.fenceAge+1)) "uncertainty budget, extrapolation and freshness"
   let scaled := deriveParams cfg 2 { costs with tracking := 3 * cfg.rate } kn
-  check (close scaled.syncBudget 1 && close scaled.syncErrGate 0.25)
-    "tracking adds to sync weight before the square root"
+  check (close (3.5 * splitVarianceCap (1 : Float) * square (2 * scaled.syncBudget)) 1 &&
+    close scaled.syncErrGate 0.25) "price tracking and one unordered sync pair"
+  check (close (staticSyncFactor 0 (fun r : Fin 2 => r.val + 1)) 0.5 &&
+    close (staticSyncFactor 0 (fun r : Fin 2 => r.val)) 0.25 &&
+    close (staticSyncFactor (0 : Nat) (fun _ : Fin 2 => 1)) 0 &&
+    close (staticSyncFactor (0 : Nat) (fun _ : Fin 0 => 1)) 0 &&
+    splitVarianceCap (0.9 : Float) < 81/1600) "static offset sharing and split variance"
+  check (close (admissionRadius 1 cfg.rate kn.maxLat costs) kn.maxLat &&
+    close (admissionRadius 2 cfg.rate kn.maxLat { costs with missed := 0 }) kn.maxLat &&
+    close (admissionRadius 2 cfg.rate kn.maxLat { costs with sync := 0 }) kn.maxLat)
+    "zero static price or zero miss price uses the finite latency cap"
   let bMax := baseRttCeiling scaled.syncBudget kn.maxReplyLag
   let k : Float := maxClockLogRateK
   let floor := Float.exp (-k) * bMax - (Float.exp (2*k)-1)*kn.maxReplyLag
@@ -2134,9 +2163,11 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let pi := Float.acos (-1)
   let forced := cfg.rate * Float.exp maxClockLogRateK * forcedMuteProbUpper pi b
   let staticSq := staticOffsetSqUpper pi b
+  let factor : Float := staticSyncFactor cfg.sender cfg.host
   IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*b)} ms, per remote upper terms " ++
     s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
-    s!"weighted miss {fmtF (weights.missed*forced) 5} static {fmtF ((weights.sync+weights.tracking)*staticSq) 5}")
+    s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
+    s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
   if o.windows then
     let n := freshSlots cfg params
     IO.println (s!"{label} fresh audio capacity per link, need/available messages {n}/{params.freshMsgs}, " ++
@@ -2185,6 +2216,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"timing flags rescued by fallback {mean (·.rescued)}")
   IO.println (s!"  forced mute /s {mean (·.forcedMute)} in-gate no sync /s {mean (·.inGateStale)} " ++
     s!"played static ms² {mean (fun t => 1e6*t.staticSq)}")
+  IO.println (s!"  sync ms² static {mean (fun t => 1e6*t.result.staticSync)} " ++
+    s!"residual {mean (fun t => 1e6*t.result.residualSync)} " ++
+    s!"cross {mean (fun t => 1e6*(t.result.costs.sync-t.result.staticSync-t.result.residualSync))}")
   -- Forced silence has no resumptions. Keep the deterministic prior term
   -- outside the likelihood-weighted mean of the remaining trace charges.
   let residual (t : Trial) := t.result.muted - t.forcedMute + t.result.resumeLimit

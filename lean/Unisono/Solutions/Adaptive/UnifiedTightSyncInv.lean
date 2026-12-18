@@ -26,7 +26,7 @@ objective weights `c : Weights`, and all `knobs : TightKnobs ℝ`; zero hardcode
    and the exact decoupled `syncedOut - r_s(out k) = (e_dev + e_slope + e_off) / (1 + s)`
    deterministic bound (`unifiedTightSolution_played_syncedOut_err_det`) for EVERY remote
    speaker, with `|e_off| ≤ tp.syncBudget + O(κ * syncWin)` where
-   `c.sync * (tp.syncBudget / 2)^2 ≤ c.missed * dep.rate` for positive missed weight.
+   the static admission price is bounded by `tightParams_syncBudget_rms_sq_mul_le`.
 4. **Section 4 (`SwitchedCoxAllBusyBounds`):** connects `backlog_pos_on_Icc_imp_work_ge` and
    `backlog_gt_grid_imp_work_ge` with `switchedCoxRaw_sub_chernoff_le` to prove non-saturating
    exponential half-window `allBusy` probability bounds (`switchedCox_allBusy_Icc_prob_le` and
@@ -1678,7 +1678,7 @@ def tightSyncAgeCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
 
 /-- Deterministic offset-error cap at `info.refTime` on any played remote sample (symbolic in
 `dep`, `lookahead`, all 6 weights `c`, and `knobs`), with
-`c.sync * (tp.syncBudget / 2)^2 ≤ c.missed * dep.rate` for positive missed weight. -/
+the static admission price is bounded by `tightParams_syncBudget_rms_sq_mul_le`. -/
 def tightRemoteOffErrCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
   let tp := tightParamsOfDeployment dep lookahead c knobs

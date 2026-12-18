@@ -174,6 +174,7 @@ structure DerivedParams (K : Type) where
   grace : Nat
   lqrGain : K
   syncErrGate : K
+  syncBudget : K
   fenceAge : K
   pongRttCap : K
   syncSlopeCap : K
@@ -344,6 +345,16 @@ must cover the reserve, and pacing permits at most one symbol per handover. -/
 def parityLimit (span k slots : Nat) : Nat :=
   min k ((slots - (span + 2)) / (span / k + 1))
 
+/-- Compare the static error price at the observed RTT with one stream
+of missed samples. The observed RTT includes twice the extrapolation
+allowance. This proxy does not bound the dynamic part of the offset. -/
+def admissionRadius (R : Nat) (rate maxLat : K) (w : EvalWeights K) : K :=
+  let a := staticPrice R w
+  if AlgScalar.lt s0 a && AlgScalar.lt s0 w.missed then
+    let cost := sMul a (splitVarianceCap s1)
+    sMin maxLat (sDiv (AlgScalar.sqrt (sDiv (sMul w.missed rate) cost)) (sQ 2 1))
+  else maxLat
+
 /-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 6 objective weights `w`,
 and explicit `knobs : TightKnobs K` (zero hardcoded non-physical magic constants). -/
 def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
@@ -408,15 +419,8 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
     fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain, syncErrGate
+    syncBudget := admissionRadius R cfg.rate knobs.maxLat w
     fenceAge, pongRttCap, syncSlopeCap }
-
-/-- Admission threshold in half-RTT units. The logistic split is 1/4-Lipschitz
-with sub-unit logit spread. Its static RMS offset at a fixed base RTT is at most
-one quarter of that RTT. Compare this proxy with the cost of losing one stream,
-using the observed minimum RTT plus twice the extrapolated movement as the RTT
-proxy. This neither conditions on measured RTT nor bounds dynamic delay error. -/
-def DerivedParams.syncBudget (p : DerivedParams K) : K :=
-  sMin p.knobs.maxLat (sMul (sQ 4 1) p.syncErrGate)
 
 /-- The six lane budgets sum identically to `(cfg.messages, cfg.frames)`. -/
 theorem deriveParams_lanes (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)

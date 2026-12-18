@@ -7,8 +7,7 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
-public import Unisono.Solutions.Adaptive.UnifiedTightMoments
-public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
+public import Unisono.Solutions.Adaptive.UnifiedTightStatic
 public import Unisono.Solutions.Adaptive.UnifiedTightResume
 
 /-!
@@ -30,7 +29,8 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (komatsuTail komatsuCdfHi lintegral_unified_fst)
+open Unisono.Solutions.Adaptive.Unified (komatsuTail komatsuCdfHi lintegral_unified_fst
+  longRun_add_le longRun_const_mul_le unifiedWorld_measurableWorld)
 
 variable {H : Type} {R : ℕ}
 
@@ -74,7 +74,7 @@ private theorem forcedMuteProbUpper_real (b : ℝ) :
   rfl
 
 private theorem staticOffsetSqUpper_real (b : ℝ) (hb : 0 < b) :
-    staticOffsetSqUpper Real.pi b = (81 / 1600) * fpBaseRttTruncSq b := by
+    staticOffsetSqUpper Real.pi b = splitVarianceCap (9 / 10) * fpBaseRttTruncSq b := by
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
   unfold staticOffsetSqUpper fpBaseRttTruncSq
   simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, normalCdfUpper_real, rttZ_real]
@@ -169,22 +169,18 @@ theorem longRun_playedStaticSq_le (dep : Deployment H R) (la : ℕ+) (c : Weight
       (unifiedWorld dep p).accruedFrames (playedStaticSq dep la c kn r p) T ∂unifiedMeasure) ≤
       ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn)) := by
   let B := syncBaseRttGate dep la c kn
-  let Z := {p : UnifiedSpace H R |
-    PathSample.baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ B}.indicator
-      (fun p => ENNReal.ofReal (((PathSample.baseSplit (extractHyper p.1) (extractDyn p.2)
-        dep.sender (dep.host r) - 1 / 2) *
-          PathSample.baseRtt (extractHyper p.1) dep.sender (dep.host r)) ^ 2))
+  let Z := fun p : UnifiedSpace H R => ENNReal.ofReal
+    (staticOffset dep.sender (dep.host r) B p ^ 2)
   have hZ : ∫⁻ p, Z p ∂unifiedMeasure ≤ ENNReal.ofReal (staticOffsetSqUpper Real.pi B) := by
     rw [staticOffsetSqUpper_real B (syncBaseRttGate_pos dep la c hk)]
-    exact (unified_staticAsym_sq_trunc_lintegral_le dep.sender (dep.host r) B).trans
-      (ENNReal.ofReal_le_ofReal (min_le_right _ _))
+    exact staticOffset_sq_integral_le _ _ _
   have hpt (p : UnifiedSpace H R) (n : ℕ) : playedStaticSq dep la c kn r p n ≤ Z p := by
     by_cases h : dep.host r = dep.sender
     · simp [playedStaticSq, h, PathSample.baseSplit]
     by_cases hg : tightInGate dep la c kn r p.1
     · have hle := ((tightInGate_iff_rtt dep la c kn r p.1).mp hg).resolve_left h
-      dsimp only [Z, playedStaticSq]
-      rw [Set.indicator_of_mem hle]
+      dsimp only [Z, playedStaticSq, staticOffset]
+      rw [ite_eq_left hle]
       split
       · exact zero_le
       · exact le_rfl
@@ -200,6 +196,139 @@ theorem longRun_playedStaticSq_le (dep : Deployment H R) (la : ℕ+) (c : Weight
   split
   · exact mul_le_mul_of_nonneg_right (hpt p n) zero_le
   · exact le_rfl
+
+
+/-- Evaluate a component of sync on precisely the pairs playing this frame. -/
+def playedPairSum (times : Fin R → Option Time) (f : Fin R → Time → ℝ) : ℝ≥0∞ :=
+  ((R : ℝ≥0∞)^2)⁻¹ * ∑ q ∈ speakerPairs R,
+    match times q.1, times q.2 with
+    | some t, some u => ENNReal.ofReal ((f q.1 t - f q.2 u)^2)
+    | _, _ => 0
+
+def playedStaticSync (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (p : UnifiedSpace H R) (n : ℕ) : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  let plays := (unifiedTightSolution dep la c kn).plays w la
+  playedPairSum (fun r => w.playTime plays r n)
+    (fun r _ => staticOffset dep.sender (dep.host r) (syncBaseRttGate dep la c kn) p)
+
+/-- The remainder after removing each host's signed static delay.
+It includes any error from estimating clocks, queues, device timing and control. -/
+def playedResidualSync (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (p : UnifiedSpace H R) (n : ℕ) : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  let plays := (unifiedTightSolution dep la c kn).plays w la
+  playedPairSum (fun r => w.playTime plays r n)
+    (fun r t => t - staticOffset dep.sender (dep.host r) (syncBaseRttGate dep la c kn) p)
+
+private theorem playedStaticSync_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (n : ℕ) :
+    playedStaticSync dep la c kn p n ≤ staticSyncEnvelope dep (syncBaseRttGate dep la c kn) p := by
+  unfold playedStaticSync playedPairSum staticSyncEnvelope
+  refine mul_le_mul_right (Finset.sum_le_sum fun q _ => ?_) _
+  split
+  · exact le_rfl
+  · exact zero_le
+
+private theorem longRun_staticSyncEnvelope_le (dep : Deployment H R) {B : ℝ} (hB : 0 < B) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedFrames (fun _ => staticSyncEnvelope dep B p) T ∂unifiedMeasure) ≤
+      ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+        ENNReal.ofReal (staticOffsetSqUpper Real.pi B) := by
+  rw [staticOffsetSqUpper_real B hB]
+  have h := staticSyncEnvelope_integral_le dep B
+  exact (longRun_accruedFrames_const_le dep (ne_top_of_le_ne_top
+    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) h)).trans h
+
+/-- Full-prior static contribution with the actual pair mask and objective
+normalization. The same host contributes no static mismatch to a pair. -/
+theorem longRun_playedStaticSync_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedFrames (playedStaticSync dep la c kn p) T ∂unifiedMeasure) ≤
+      ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+        ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn)) := by
+  refine le_trans ?_ (longRun_staticSyncEnvelope_le dep (syncBaseRttGate_pos dep la c hk))
+  refine limsup_le_limsup (Eventually.of_forall fun T =>
+    ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+  unfold World.accruedFrames
+  refine tsum_le_tsum fun n => ?_
+  split
+  · exact mul_le_mul_of_nonneg_right (playedStaticSync_le dep la c kn p n) zero_le
+  · exact le_rfl
+
+private theorem split_sync_sq (t u x y : ℝ) {ε : ℝ} (hε : 0 < ε) :
+    ENNReal.ofReal ((t - u)^2) ≤
+      ENNReal.ofReal (1 + ε) * ENNReal.ofReal ((x - y)^2) +
+      ENNReal.ofReal (1 + ε⁻¹) * ENNReal.ofReal ((t - x - (u - y))^2) := by
+  rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
+    ← ENNReal.ofReal_add (by positivity) (by positivity)]
+  apply ENNReal.ofReal_le_ofReal
+  apply (mul_le_mul_iff_right₀ hε).mp
+  field_simp
+  nlinarith only [sq_nonneg (ε * (x - y) - (t - x - (u - y)))]
+
+private theorem syncCost_le_split (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (n : ℕ) {ε : ℝ} (hε : 0 < ε) :
+    let w := unifiedWorld dep p
+    w.syncCost ((unifiedTightSolution dep la c kn).plays w la) n ≤
+      ENNReal.ofReal (1 + ε) * staticSyncEnvelope dep (syncBaseRttGate dep la c kn) p +
+      ENNReal.ofReal (1 + ε⁻¹) * playedResidualSync dep la c kn p n := by
+  refine le_trans ?_ (add_le_add (mul_le_mul_right (playedStaticSync_le dep la c kn p n) _) le_rfl)
+  dsimp only [World.syncCost, playedStaticSync, playedResidualSync, playedPairSum, speakerPairs]
+  rw [mul_left_comm (ENNReal.ofReal (1 + ε)), mul_left_comm (ENNReal.ofReal (1 + ε⁻¹)),
+    ← mul_add]
+  apply mul_le_mul_right
+  rw [Finset.mul_sum, Finset.mul_sum, ← Finset.sum_add_distrib]
+  refine Finset.sum_le_sum fun q _ => ?_
+  unfold World.pairCost
+  split
+  · rename_i t u ht hu
+    rw [ht, hu]
+    exact split_sync_sq _ _ _ _ hε
+  · exact zero_le
+
+private theorem static_accrual_measurable (dep : Deployment H R) (B T : ℝ) :
+    Measurable fun p : UnifiedSpace H R =>
+      (unifiedWorld dep p).accruedFrames (fun _ => staticSyncEnvelope dep B p) T := by
+  unfold World.accruedFrames
+  simp_rw [tsum_eq_iSup_sum]
+  refine Measurable.iSup fun s => Finset.measurable_sum s fun n _ => ?_
+  have hc := (unifiedWorld_measurableWorld dep).capture
+  exact Measurable.ite (measurableSet_lt (hc n) measurable_const)
+    ((measurable_staticSyncEnvelope dep B).mul ((hc (n+1)).sub (hc n)).ennreal_ofReal) measurable_const
+
+/-- Split the controller's actual sync objective for any positive Young
+parameter. The dynamic remainder is still a full-prior long-run expectation,
+not a parameter-only estimate. No independence of playback is used. -/
+theorem unifiedTightSolution_longRun_sync_le_static_add (dep : Deployment H R) (la : ℕ+)
+    (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) {ε : ℝ} (hε : 0 < ε) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R, (unifiedWorld dep p).accruedFrames
+      ((unifiedWorld dep p).syncCost ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la))
+      T ∂unifiedMeasure) ≤
+    ENNReal.ofReal (1 + ε) * (ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn))) +
+    ENNReal.ofReal (1 + ε⁻¹) * longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedFrames (playedResidualSync dep la c kn p) T ∂unifiedMeasure) := by
+  have ha : ENNReal.ofReal (1 + ε) ≠ ⊤ := ENNReal.ofReal_ne_top
+  have hb : ENNReal.ofReal (1 + ε⁻¹) ≠ ⊤ := ENNReal.ofReal_ne_top
+  have h := longRun_staticSyncEnvelope_le dep (syncBaseRttGate_pos dep la c hk)
+  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add
+    ((longRun_const_mul_le ha _).trans (mul_le_mul_right h _)) (longRun_const_mul_le hb _)))
+  unfold longRun
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  have hm := static_accrual_measurable dep (syncBaseRttGate dep la c kn) T
+  rw [← lintegral_const_mul _ hm, ← lintegral_const_mul' _ _ hb,
+    ← lintegral_add_left (hm.const_mul _)]
+  refine lintegral_mono fun p => ?_
+  unfold World.accruedFrames
+  rw [← ENNReal.tsum_mul_left, ← ENNReal.tsum_mul_left, ← tsum_add]
+  refine tsum_le_tsum fun n => ?_
+  split
+  · rw [← mul_assoc, ← mul_assoc, ← add_mul]
+    exact mul_le_mul_of_nonneg_right (syncCost_le_split dep la c kn p n hε) zero_le
+  · exact zero_le
 
 /-- Missed-sample cap remaining after charging the propagation tail.
 The indicator only partitions the integrand. The law stays unchanged. -/

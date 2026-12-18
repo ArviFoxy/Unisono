@@ -147,14 +147,39 @@ def forcedMuteProbUpper (pi b : K) : K :=
   if AlgScalar.le (sMul (sQ 1000 1) b) s1 then s1
   else sMin s1 (sMul (sQ 2 1) (normalTailUpper pi (rttZ b)))
 
-/-- Truncated second moment of the static offset in seconds squared. The
-factor (0.9/4)² uses the prior's global spread limit only in the analysis. -/
+/-- For a standard Gaussian split innovation, integrate the envelope
+(1 - exp (-(spread * x / 2)^2)) / 4 of the squared logistic displacement.
+The controller uses the unit spread envelope without any link parameters. -/
+def splitVarianceCap (spread : K) : K :=
+  let halfSq := sDiv (sMul spread spread) (sQ 2 1)
+  sDiv (sSub s1 (sDiv s1 (AlgScalar.sqrt (sAdd s1 halfSq)))) (sQ 4 1)
+
+/-- Each remote endpoint contributes one static offset. Endpoints on
+the same host have identical propagation offsets, including at the sender. -/
+def staticPairUnits {H : Type} [DecidableEq H] (sender a b : H) : Nat :=
+  if a = b then 0 else (decide (a ≠ sender)).toNat + (decide (b ≠ sender)).toNat
+
+/-- Coefficient of a per-remote second moment in the sync objective.
+Use exactly the unordered pairs and normalization of frameCosts. -/
+def staticSyncFactor {H : Type} [DecidableEq H] {R : Nat} (sender : H) (host : Fin R → H) : K :=
+  let speakers := List.finRange R
+  let n := (speakers.map fun a => (speakers.map fun b =>
+    if a < b then staticPairUnits sender (host a) (host b) else 0).sum).sum
+  sDiv (AlgScalar.ofNat n) (AlgScalar.ofNat (max 1 (R * R)))
+
+/-- One speaker can contribute its own squared offset to at most R-1
+unordered pairs. Tracking always pays the whole per-speaker moment. -/
+def staticPrice (R : Nat) (w : EvalWeights K) : K :=
+  sAdd w.tracking (sMul w.sync (sDiv (AlgScalar.ofNat (R - 1)) (AlgScalar.ofNat (max 1 R))))
+
+/-- The world prior bounds the logit scale by 9/10. This sharper scale
+is used for analysis only. -/
 def staticOffsetSqUpper (pi b : K) : K :=
   if AlgScalar.le b s0 then s0
   else
     let tilt := sMul (sQ 2 1) (AlgScalar.sqrt rttLogVariance)
     let moment := sMul (sQ 2 1000000) (sExp (sMul (sQ 2 1) rttLogVariance))
-    sMul (sQ 81 1600) (sMin (sMul b b)
+    sMul (splitVarianceCap (sQ 9 10)) (sMin (sMul b b)
       (sMul moment (normalCdfUpper pi (sSub (rttZ b) tilt))))
 
 /-- Single-regime Cramér-Lundberg M/H₂/1 backlog tail bound:

@@ -1932,8 +1932,8 @@ private theorem measurable_splitSpread [DecidableEq H] (i j : H) :
       |>.add (measurable_const.mul
         (measurable_rawH (.pairSplitSpreadG (GenerativeWorld.pairOf i j h))))
 
-private theorem measurable_baseSplit [DecidableEq H] (i j : H) :
-    Measurable fun p : UnifiedSpace H R => PathSample.baseSplit (hyp p) (dyn p) i j := by
+theorem measurable_baseSplit [DecidableEq H] (i j : H) :
+    Measurable fun p : UnifiedSpace H R => PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) i j := by
   unfold PathSample.baseSplit
   by_cases h : i = j
   · simp [h]
