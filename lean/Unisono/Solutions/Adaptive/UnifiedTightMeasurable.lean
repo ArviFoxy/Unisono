@@ -4052,6 +4052,22 @@ theorem measurable_tightBatch [DecidableEq H] [Countable H] [MeasurableSpace H]
     ((measurable_runHostStep cfg tp h).comp
       (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id)))
 
+/-- The actual command used to price arrivals, including a possible
+command change at the current event. -/
+theorem measurable_tightGrid [DecidableEq H] [Countable H] [MeasurableSpace H]
+    [DiscreteMeasurableSpace H] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H) (r : Fin R) :
+    Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
+      gridSnap tp (assocGet (runTightHost cfg tp h (v.map toAlgEvent)).levels r 0) := by
+  have hs : Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
+      runTightHost cfg tp h (v.map toAlgEvent) :=
+    measurable_fst.comp ((measurable_runHostStep cfg tp h).comp
+      (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id))
+  have hl := measurable_assocGet (measurable_algState_g5.comp hs).snd.snd.fst
+    (measurable_const (a := r)) (measurable_const (a := (0 : ℝ)))
+  let g := max 1 tp.knobs.latGrid
+  exact (Measurable.of_discrete (f := gridPoint g tp.knobs.maxLat)).comp
+    (measurable_gridFloorIdx g tp.knobs.maxLat hl)
+
 /-- **Borel measurability of `unifiedTightSolution`** (`CodedMeasurableSolution`). -/
 theorem unifiedTightSolution_codedMeasurable [DecidableEq H] [Countable H] [MeasurableSpace H]
     [DiscreteMeasurableSpace H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)

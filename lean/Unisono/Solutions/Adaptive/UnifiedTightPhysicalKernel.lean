@@ -57,6 +57,19 @@ fixed, including any correlation between the two thresholds. -/
 def LossInputs.risk [WorldScalar K] (x : LossInputs K) : K :=
   if x.outage || x.storm then s1 else sAdd x.mac (sMul (sSub s1 x.mac) x.drop)
 
+/-- Probability of a timely delivery given the other packet coordinates.
+The five surviving MAC intervals have different retry delays. Test the
+actual deadline separately on each, using its inclusive left endpoint. -/
+def retryMass [WorldScalar K] (fail drop : K) (timely : K → Bool) : K :=
+  let band (hi : K) :=
+    let lo := sMul hi fail
+    if timely lo then sSub hi lo else s0
+  let p2 := sMul fail fail
+  let p3 := sMul p2 fail
+  let p4 := sMul p3 fail
+  sMul (sSub s1 drop) (sAdd (sAdd (sAdd (sAdd (band s1) (band fail)) (band p2))
+    (band p3)) (band p4))
+
 /-- Natural ceiling without an extra slot at an integral boundary. -/
 def ceilSlots [WorldScalar K] (x : K) : Nat :=
   let n := AlgScalar.floorNat x

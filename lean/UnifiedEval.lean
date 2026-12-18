@@ -297,10 +297,15 @@ def channelPath (m : Mesh) (seed : Rng) : Channel :=
      channelStormMean1K xi (p t 2),channelStormMean2K xi (p t 3)⟩
   ⟨sw,storm,gp⟩
 
+structure PacketDraw where
+  inputs : LossInputs Float
+  outcome : Except Loss Float
+  timelyMass : (Float → Bool) → Float
+
 structure LinkPath where
   sw : Jumps Nat
   base : Float
-  reach : Float → Float → Nat → LossInputs Float × Except Loss Float
+  reach : Float → Float → Nat → PacketDraw
 
 /-- Pair draws and pair modulation use an unordered key. The two directed
 links have separate queues, switch clocks, jitter and packet coordinates. -/
@@ -332,7 +337,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
   let jump := redraw m (seed.split 12) fun t => routeJumpRateK (p t 17)
   let own := redraw m (seed.split 13) fun t => ownJitRateK wn (p t 19)
   let packets := seed.split 14
-  let reach (s channelBase : Float) (q : Nat) : LossInputs Float × Except Loss Float := Id.run do
+  let reach (s channelBase : Float) (q : Nat) : PacketDraw := Id.run do
     let lv := s + src.pause s
     let rel := lv + pause lv
     let ct := lv + channelBase
@@ -344,7 +349,8 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let (drop,r) := r.nextUniform
     let x : LossInputs Float := ⟨outage rel > 0, boost > 0 && loss lv > 0,
       fail*fail*fail*fail*fail, dropProbK wn (p rel 26) (p rel 27) (gp 6 rel)⟩
-    if let some why := x.sample u drop then return (x, .error why)
+    if x.outage then return ⟨x,.error .outage,fun _ => 0⟩
+    if x.storm then return ⟨x,.error .storm,fun _ => 0⟩
     let h := rel + hol rel
     let wait := beaconAmpK wn (beacon h 0) * period * (1 - WorldScalar.fract (h/period + phase))
     let dyn := dynBasePairAmpK wn (p rel 15) * unitModK (shared ct) +
@@ -355,10 +361,17 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let ownJ := ownJitScaleK wn (p rel 20) * Float.exp (jitVolK (p rel 21)*Float.tanh (gp 4 rel)) * own rel
     let pktJ := (r.nextExp (pktJitScaleK wn (p rel 22))).1 *
       Float.exp (jitVolK (p rel 23)*Float.tanh (gp 5 rel))
-    let arrival := h + wait + src.txNic + src.coupling lv * sb +
-      channelCouplingK wn (p rel 24) (ch.gp ct) * cb + src.tx lv + base + dyn +
-      macRetryBackoffK fail u * retry + scale * ownJ + pktJ
-    return (x, .ok (arrival + dst.rxNic + dst.rx arrival))
+    let start := h + wait + src.txNic + src.coupling lv * sb +
+      channelCouplingK wn (p rel 24) (ch.gp ct) * cb + src.tx lv + base + dyn
+    let reaches (m : Float) :=
+      let arrival := start + macRetryBackoffK fail m * retry + scale * ownJ + pktJ
+      arrival + dst.rxNic + dst.rx arrival
+    let outcome := match x.sample u drop with
+      | some why => .error why
+      | none => .ok (reaches u)
+    return ⟨x,outcome,fun timely => retryMass fail x.drop fun m =>
+      let t := reaches m
+      timely (t + dst.pause t)⟩
   ⟨sw,base,reach⟩
 
 /-- Device timeline with a linear interpolant per hardware block. -/
@@ -814,10 +827,43 @@ def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
 
 abbrev SenderPrices (R : Nat) := Std.HashMap Nat (List (Fin R × Float))
 
-abbrev Originals := Std.HashMap (Nat × Nat) (Original Float × LossInputs Float)
+abbrev Originals := Std.HashMap (Nat × Nat) (Original Float × LossInputs Float × Nat)
 
-/-- Packet arrival times fixed at send, independent of the decoder's state. -/
-abbrev WireGroups := Std.HashMap (Nat × Nat) (List (Nat × Float))
+/-- Keep authorized attempts in reverse send order, including losses. -/
+structure WireAttempt where
+  q : Nat
+  i : Nat
+  arrival : Option Float
+  timelyMass : (Float → Bool) → Float
+
+abbrev WireGroups := Std.HashMap (Nat × Nat) (List WireAttempt)
+
+structure Recovery where
+  before : Bool := false
+  recovered : Bool := false
+  attempts : Nat := 0
+  copy : Float := 0
+  rank : Float := 0
+  deriving Inhabited
+
+/-- Test one more symbol against the earlier timely set. Only a copy
+or a distinct symbol completing the group earns credit. Stop on the
+first success in send order, even when arrivals are out of order. -/
+def auditRecovery (k parity b original : Nat) (group : List WireAttempt)
+    (timely : Float → Bool) : Recovery := Id.run do
+  let mut a : Recovery := {}
+  let mut seen : List Nat := []
+  for s in group.reverse do
+    let how := repair k parity b ((s.i :: seen).contains ·)
+    if s.q > original && how.isSome then
+      let mass := s.timelyMass timely
+      a := {a with attempts := a.attempts + 1}
+      a := if how == some .copy then {a with copy := a.copy + mass}
+           else {a with rank := a.rank + mass}
+    if s.arrival.any timely then
+      if how.isSome then return {a with before := s.q ≤ original, recovered := true}
+      seen := s.i :: seen
+  return a
 
 structure PhysicalCounts (α : Type) where
   capture : α
@@ -837,6 +883,10 @@ structure PhysicalCounts (α : Type) where
   repairedOnWire : α
   risk : Float
   overlap : Float
+  priorRepair : α
+  attempts : α
+  copyMass : Float
+  rankMass : Float
   deriving Inhabited
 
 def PhysicalCounts.total {α : Type} [Add α] (a : PhysicalCounts α) :=
@@ -870,7 +920,7 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
     let actual := meetsGrid cfg p r (fun j => cap.line.starts[j]!) (fun j => first[(dst,j)]?) b level
     -- Include every original sent, even when the handover itself was late.
     -- The send decision precedes both loss draws. A later repair can depend on the loss.
-    if let some (sent,x) := original then
+    if let some (sent,x,q) := original then
       let union := (if x.outage || x.storm then 1.0 else 0.0) + x.mac + x.drop
       unless x.risk ≥ 0 && x.risk ≤ 1 && x.risk ≤ union do
         throw "Invalid original packet probability"
@@ -878,7 +928,16 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
         risk := a.risk + cfg.capBlock.toFloat * x.risk,
         overlap := a.overlap + cfg.capBlock.toFloat * (union - x.risk)}
       if let .lost _ := sent then
+        let group := wire.getD (dst,b / p.fecK) []
+        let gain := auditRecovery p.fecK p.fecParities b q group fun t =>
+          physicalDelay cfg p r cap.line.starts[b]! t ≤ level
+        unless gain.recovered == actual do
+          throw s!"First recovery disagrees with receiver at speaker {r.val}, block {b}"
         a := {a with
+          priorRepair := a.priorRepair + gain.before.toNat * cfg.capBlock,
+          attempts := a.attempts + gain.attempts * cfg.capBlock,
+          copyMass := a.copyMass + gain.copy * cfg.capBlock.toFloat,
+          rankMass := a.rankMass + gain.rank * cfg.capBlock.toFloat,
           lostOnWire := a.lostOnWire + cfg.capBlock,
           repairedOnWire := a.repairedOnWire + (if actual then cfg.capBlock else 0)}
     match failure cfg p r cap.line.starts[b]! handed level (cap.kept cfg.capBuffer b) packet with
@@ -887,8 +946,8 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
     | some why =>
       a := a.bump why cfg.capBlock
       let group := wire.getD (dst,b / p.fecK) []
-      let arrived (i : Nat) := group.any fun (j,t) =>
-        i == j && physicalDelay cfg p r cap.line.starts[b]! t ≤ level
+      let arrived (i : Nat) := group.any fun s =>
+        i == s.i && s.arrival.any fun t => physicalDelay cfg p r cap.line.starts[b]! t ≤ level
       let how := repair p.fecK p.fecParities b arrived
       unless how.isSome == actual do
         throw s!"Wire recovery disagrees with receiver at speaker {r.val}, block {b}"
@@ -1282,26 +1341,29 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       counts := counts.set! idx (q+1)
       let base := (world.links[h][cfg.sender].map (·.base)).getD (1/20000)
       if w.inside t then sent := sent+1
-      let (inputs,outcome) := path.reach t base q
-      let packet ← match outcome with
+      let draw := path.reach t base q
+      let authorized := authorize held h.val params.fecK sym
+      let packet ← match draw.outcome with
         | .ok reach => do
           let arrival := reach + world.hosts[dst].pause reach
           serial := serial + 1
-          let authorized := authorize held h.val params.fecK sym
-          if windows then
-            if let some (g,i) := authorized then
-              wire := wire.insert (dst.val,g) ((i,arrival) :: wire.getD (dst.val,g) [])
           let event := Due.msg h dst msg authorized reach
           queue := queue.insert (arrival,1+R+hostRank cfg h,serial) event
           pure (Original.delivered reach arrival)
         | .error why => do
           if w.inside t then lost := lost+1
           pure (.lost why)
+      if windows && h == cfg.sender then
+        if let some (g,i) := authorized then
+          let obs := match packet with
+            | .delivered _ t => some t
+            | _ => none
+          wire := wire.insert (dst.val,g) (⟨q,i,obs,draw.timelyMass⟩ :: wire.getD (dst.val,g) [])
       if wanted.contains (dst,q) then
         let .cap b := ev | throw "Systematic packet outside a capture handover"
-        unless authorize held h.val params.fecK sym == some (b / params.fecK,b % params.fecK) do
+        unless authorized == some (b / params.fecK,b % params.fecK) do
           throw "Wrong or unauthorized systematic symbol at predicted packet index"
-        packets := packets.insert (dst.val,b) (packet,inputs)
+        packets := packets.insert (dst.val,b) (packet,draw.inputs,q)
         wanted := wanted.erase (dst,q)
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
@@ -1379,7 +1441,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.storm, rate physical.mac, rate physical.drop, rate physical.transit,
       rate physical.receiver, rate physical.recoveredLoss, rate physical.recoveredOther,
       rate physical.copy, rate physical.decode, rate physical.lostOnWire, rate physical.repairedOnWire,
-      physical.risk / ((w.stop-w.warm)*R.toFloat), physical.overlap / ((w.stop-w.warm)*R.toFloat)⟩⟩
+      physical.risk / ((w.stop-w.warm)*R.toFloat), physical.overlap / ((w.stop-w.warm)*R.toFloat),
+      rate physical.priorRepair, rate physical.attempts, physical.copyMass / ((w.stop-w.warm)*R.toFloat),
+      physical.rankMass / ((w.stop-w.warm)*R.toFloat)⟩⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -1631,11 +1695,20 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
     x.sample 0.25 0.1 == some .drop) "strict thresholds and disjoint MAC and drop probabilities"
-  let timelyPacket : Originals := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1,x)
+  let timelyPacket : Originals := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1,x,0)
   let missing := auditPhysical shortBuffer p 0 cap prices absent timelyPacket ∅ cfg.capBlock default
   check (missing matches .error _) "a timely systematic packet must have a transport receipt"
-  let lostPacket : Originals := (∅ : Originals).insert (1,0) (.lost .outage,{x with outage := true})
-  let wire : WireGroups := (∅ : WireGroups).insert (1,0) [(0,0.1)]
+  let lostPacket : Originals := (∅ : Originals).insert (1,0) (.lost .outage,{x with outage := true},0)
+  check (retryMass 0.5 0.5 (fun _ => true) == (31/64 : Float) &&
+    retryMass 0.5 0.5 (fun u => macRetryBackoffK 0.5 u ≤ 1) == (3/8 : Float) &&
+    retryMass 0.5 0.5 (fun u => macRetryBackoffK 0.5 u == 8) == (1/64 : Float))
+    "retry masses exclude exhaustion and retest each backoff against the deadline"
+  let send (q i : Nat) (t : Option Float) : WireAttempt := ⟨q,i,t,fun _ => 0.75⟩
+  let rank := auditRecovery 2 1 0 2 [send 5 0 (some 0.1),send 4 2 (some 0.2),send 3 0 none,
+    send 2 0 none,send 1 1 (some 0.1)] (· ≤ 0.2)
+  check (rank.recovered && !rank.before && rank.attempts == 2 && rank.copy == 0.75 &&
+    rank.rank == 0.75) "failed copy counts once before parity, later copy earns nothing"
+  let wire : WireGroups := (∅ : WireGroups).insert (1,0) [send 1 0 (some 0.1)]
   let repaired ← IO.ofExcept (auditPhysical shortBuffer p 0 cap prices receipts lostPacket wire 0 default)
   let noWire := auditPhysical shortBuffer p 0 cap prices receipts lostPacket ∅ 0 default
   check (noWire matches .error _) "reject recovery without a packet witness"
@@ -1840,6 +1913,14 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  wire balance /s recovered {mean (·.physical.repairedOnWire)} " ++
       s!"other late {mean otherLate} playback adjustment {mean adjustment} " ++
       s!"missed estimate {mean averaged} (in expectation only)")
+    let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
+    IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
+      s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++
+      s!"decode {mean (·.physical.rankMass)}")
+    IO.println (s!"  repair credit /s averaged {mean credit} " ++
+      s!"realized minus averaged {mean (fun t => t.physical.repairedOnWire - credit t)} " ++
+      s!"missed estimate {mean (fun t => averaged t + t.physical.repairedOnWire - credit t)} " ++
+      "(in expectation only)")
     let term (get : WindowTerms Float → Float) := mean fun t => get t.audit.terms
     IO.println s!"  delivery grid only, uncovered blocks {mean (fun t => t.audit.uncovered.toFloat)}"
     IO.println s!"  applied {term (·.applied)} hindsight {term (·.alternative)} gap {term (fun x => x.applied-x.alternative)}"

@@ -600,10 +600,11 @@ private theorem measurable_codedBrought_gen {β : Type*} [MeasurableSpace β]
     (measurable_snd.comp measurable_inFlight_contents_gen).comp hm
   exact hby.comp (measurable_id.prodMk (hdst.prodMk hsd))
 
-private theorem measurable_codedStep_gen {dep : Deployment H R} {world : Ω → World H R}
-    (hw : MeasurableWorld dep world) {τ : CodedSolution H R Msg} (hτ : CodedMeasurableSolution τ)
-    (lookahead : ℕ+) {st : Ω → CodedState H R Msg} (hst : Measurable st) :
-    Measurable fun p => (st p).step τ (world p) lookahead := by
+omit [Countable H] in
+private theorem measurable_codedSchedule {dep : Deployment H R} {world : Ω → World H R}
+    (hw : MeasurableWorld dep world) {st : Ω → CodedState H R Msg} (hst : Measurable st) :
+    (Measurable fun p => earliest ((st p).toState.key (world p)) (st p).toState.due) ∧
+    Measurable fun q : Ω × Due R => (st q.1).toState.key (world q.1) q.2 := by
   let hIdx : H → ℕ := fun h =>
     if h = dep.sender then 0
     else ((List.finRange R).find? fun r => decide (dep.host r = h)).elim (R + 1) fun r => 1 + r
@@ -658,8 +659,13 @@ private theorem measurable_codedStep_gen {dep : Deployment H R} {world : Ω → 
         (measurable_option_map (h := fun (_ : Ω) (u : Timer H) => u.time)
           (measurable_timer_time_gen.comp measurable_snd) hget)
       exact ht.prodMk measurable_const
-  have hearl : Measurable fun p => earliest ((st p).toState.key (world p)) (st p).toState.due :=
-    measurable_earliest hkey hdue
+  exact ⟨measurable_earliest hkey hdue, hkey⟩
+
+private theorem measurable_codedStep_gen {dep : Deployment H R} {world : Ω → World H R}
+    (hw : MeasurableWorld dep world) {τ : CodedSolution H R Msg} (hτ : CodedMeasurableSolution τ)
+    (lookahead : ℕ+) {st : Ω → CodedState H R Msg} (hst : Measurable st) :
+    Measurable fun p => (st p).step τ (world p) lookahead := by
+  have hearl := (measurable_codedSchedule hw hst).1
   let dispatch : Ω → Option (Due R) → CodedState H R Msg := fun p e =>
     match e with
     | some (.handed b) =>
@@ -858,6 +864,20 @@ theorem measurable_codedStates_of_world {dep : Deployment H R} {world : Ω → W
   induction n with
   | zero => exact measurable_const
   | succ n ih => exact measurable_codedStep_gen hw hτ lookahead ih
+
+/-- Packet decisions use the true event time of the scheduled step. -/
+theorem measurable_codedEventTime_of_world {dep : Deployment H R} {world : Ω → World H R}
+    (hw : MeasurableWorld dep world) {τ : CodedSolution H R Msg} (hτ : CodedMeasurableSolution τ)
+    (lookahead : ℕ+) (n : ℕ) :
+    Measurable fun p => τ.eventTime (world p) lookahead n := by
+  let st := fun p => τ.states (world p) lookahead n
+  obtain ⟨he, hk⟩ := measurable_codedSchedule hw (measurable_codedStates_of_world hw hτ lookahead n)
+  convert measurable_option_elim (g := fun _ => (0 : Time))
+    (h := fun p d => ((st p).toState.key (world p) d).1) measurable_const hk.fst he using 1
+  funext p
+  unfold CodedSolution.eventTime st
+  cases earliest ((τ.states (world p) lookahead n).toState.key (world p))
+    (τ.states (world p) lookahead n).toState.due <;> rfl
 
 /-- **Everywhere playback measurability** for any `MeasurableWorld` and any
 `CodedMeasurableSolution`: produces measurable `(S, G)` matching `τ.plays (world p) lookahead`
