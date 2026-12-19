@@ -1186,41 +1186,10 @@ private theorem stepHost_nonTimer_no_pingPong (cfg : AlgConfig H R ℝ) (tp : De
               · rw [ite_eq_right hskip] at ha_m; unfold receiveAudio at ha_m; cases ha_m
           | feedback fbEp miss stats =>
               dsimp only at ha_m; rw [ite_eq_left hhs] at ha_m
-              unfold receiveFeedback at ha_m; dsimp only at ha_m
-              have hfold : ∀ (xs : List ℕ)
-                  (f : (List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ)) → ℕ →
-                    (List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ))),
-                  (∀ acc s y, y ∈ (f acc s).1 → y ∈ acc.1 ∨
-                    ∃ q1 q2 q3 q4 q5 q6, y.2.1 = AlgMsg.audio q1 q2 q3 q4 q5 q6) →
-                  ∀ init y, y ∈ (xs.foldl f init).1 → y ∈ init.1 ∨
-                    ∃ q1 q2 q3 q4 q5 q6, y.2.1 = AlgMsg.audio q1 q2 q3 q4 q5 q6 := by
-                intro xs f hf; induction xs with
-                | nil => intro init y hy; exact Or.inl hy
-                | cons s xs ih =>
-                    intro init y hy; rcases ih (f init s) y hy with h1 | h2
-                    · exact hf init s y h1
-                    · exact Or.inr h2
-              by_cases hp : ((assocGet st.log (.audioRetx, orig) []).all fun y =>
-                  AlgScalar.le tp.knobs.retxPace (sSub e.reading y.1)) = true
-              · rw [ite_eq_left hp] at ha_m
-                rcases hfold _ _ (fun acc s y hy => by
-                  by_cases hcool : (decide (acc.1.length < tp.arqBatchCap) &&
-                      !(acc.2.any fun e0 => e0.1 == s &&
-                        AlgScalar.lt (sSub e.reading e0.2) tp.knobs.retxCooldown)) = true
-                  · rw [ite_eq_left hcool] at hy
-                    cases hfd : st.cache.find? (fun e0 => e0.1 == s &&
-                        AlgScalar.le (sSub e.reading e0.2.2.1) tp.knobs.maxLat) with
-                    | none => rw [hfd] at hy; exact Or.inl hy
-                    | some e0 =>
-                        rw [hfd] at hy; dsimp only at hy
-                        rcases List.mem_append.mp hy with h1 | h2
-                        · exact Or.inl h1
-                        · rw [List.mem_singleton] at h2; subst h2
-                          exact Or.inr ⟨_, _, _, _, _, _, rfl⟩
-                  · rw [ite_eq_right hcool] at hy; exact Or.inl hy) ([], _) a ha_m with hnil | ⟨_, _, _, _, q5, _, hmsg⟩
-                · cases hnil
-                · rw [hmsg]; cases q5 <;> exact ⟨by simp [laneOfMsg], by simp [laneOfMsg]⟩
-              · rw [ite_eq_right hp] at ha_m; cases ha_m
+              obtain ⟨_,_,_,hmsg,_⟩ :=
+                (receiveFeedback_batch cfg tp orig _ e.reading fbEp miss stats).2 a ha_m
+              rw [hmsg]
+              exact ⟨by simp [laneOfMsg], by simp [laneOfMsg]⟩
         · rw [ite_eq_right hhs] at ha_m; cases ha_m
   · rw [List.mem_map] at hct; obtain ⟨b, hb_m, rfl⟩ := hct
     cases hobs : e.obs with

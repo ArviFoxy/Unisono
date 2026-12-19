@@ -6,6 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
+import Unisono.Solutions.Adaptive.SenderHolds
 
 /-!
 # Delivery by the sender's deadline
@@ -159,6 +160,84 @@ private theorem lintegral_servicePart (kind : ServiceKind) :
 end Send
 
 variable (T : Time)
+
+section Feedback
+
+open Unisono.Solutions.Adaptive (sendsAt numberAt codedSendOf fecGroup
+  handed_frames_held codedSolution_held_mono)
+
+omit [Fintype H] in
+include hk in
+/-- At a sender feedback event, every selected retry is an authorized
+systematic symbol at its actual packet ordinal. There is no assumption on
+cache retention, free wire capacity, delivery, or the receiver's state. -/
+theorem feedback_retry_offered (p : UnifiedSpace H R) (n l : ℕ)
+    (ev : Event H R (AlgMsg H R ℝ × CodedSend)) (now : ℝ) (ep : ℕ)
+    (missing : List ℕ) (stats : List (Fin R × AlgSpeakerStats ℝ)) (br : List ℕ) (stamp : ℝ)
+    (x : H × AlgMsg H R ℝ × ℕ × ℕ) :
+    let σ := unifiedTightSolution dep la c kn
+    let w := unifiedWorld dep p
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    let st := tightHostStateAt dep la c kn w la dep.sender n
+    let q := numberAt σ w la dep.sender (dep.host r) n l
+    (σ.states w la (n+1)).views dep.sender = (σ.states w la n).views dep.sender ++ [ev] →
+    toAlgEvent ev = ⟨now,.received (dep.host r) (.feedback ep missing stats) br stamp⟩ →
+    (receiveFeedback cfg tp (dep.host r) st now ep missing stats).2[l]? = some x →
+    ∃ b, x.2.2 = (b / tp.fecK,b % tp.fecK) ∧
+      offered dep la c r b q kn p (b % tp.fecK) := by
+  intro σ w cfg tp st q hv he hx
+  let k := DerivedParams.fecKPos tp
+  have hk' : (k : ℕ) = tp.fecK := max_eq_right (show 1 ≤ tp.fecK from le_max_left _ _)
+  obtain ⟨hd,e,hcache,_,hsym⟩ := (receiveFeedback_batch cfg tp (dep.host r) st now ep missing stats).2
+    x (List.mem_of_getElem? hx)
+  have hR : 0 < R := lt_of_le_of_lt (Nat.zero_le r.val) r.isLt
+  obtain ⟨hb,_,_,hkept⟩ := (tightEpochInv_run dep la c hk p la hR n).cache_capRead e hcache
+  let sym := (e.1 / tp.fecK,e.1 % tp.fecK)
+  refine ⟨e.1,hsym,n,l,x.2.1,codedSendOf k cfg.capBlock (some sym),rfl,?_,?_⟩
+  · unfold sendsAt
+    rw [hv, List.length_append, List.length_singleton, ite_eq_right (Nat.succ_ne_self _)]
+    unfold σ
+    rw [unifiedTightSolution_append, he]
+    change (List.map (fun s => (s.1,s.2.1,codedSendOf k cfg.capBlock s.2.2))
+      (stepHost cfg tp cfg.sender st
+        ⟨now,.received (dep.host r) (.feedback ep missing stats) br stamp⟩).2.sends)[l]? = _
+    rw [stepHost_feedback_sends, List.getElem?_map, List.getElem?_map, hx, Option.map_some,
+      Option.map_some, hd, hsym]
+  · have hh := handed_frames_held σ w la (bs := cfg.capBlock)
+      (fun j => by unfold cfg; rw [capBlock_eq]; rfl) n e.1 hb hkept
+    have hs : (fecGroup k cfg.capBlock (e.1 / k)).needs (e.1 % k) ⊆
+        (σ.states w la (n+1)).held dep.sender := by
+      simp only [FecGroup.needs, fecGroup, Nat.mod_lt e.1 k.pos, ↓reduceDIte]
+      rw [Nat.div_add_mod' e.1 k]
+      exact hh.trans (codedSolution_held_mono σ w la dep.sender (Nat.le_succ n))
+    unfold sym
+    rw [← hk']
+    exact ite_eq_left hs
+
+/-- Once an authorized retry offers the missing systematic symbol,
+the overlap test reduces to whether earlier traffic already supplied
+the block. Only the first opportunity that succeeds earns credit. -/
+theorem packetCredit_of_own_symbol (p : UnifiedSpace H R) (b j q : ℕ) (hj : j ≤ q)
+    (ho : offered dep la c r b q kn p (b % (tightParamsOfDeployment dep la c kn).fecK)) :
+    packetCredit dep la c hk r b j q p =
+      if recoveredBefore dep la c hk r b q p then 0
+      else ENNReal.ofReal (timelyMass dep la c hk r b q p) := by
+  let tp := tightParamsOfDeployment dep la c kn
+  have he : ((DerivedParams.fecKPos tp : ℕ+) : ℕ) = tp.fecK :=
+    max_eq_right (show 1 ≤ tp.fecK from le_max_left _ _)
+  have hp : pivotal dep la c hk r b q p ↔ ¬recoveredBefore dep la c hk r b q p := by
+    refine ⟨fun h => h.1, fun h => ⟨h,?_⟩⟩
+    unfold tp at he
+    simp only [repair, he, ho, or_true, decide_true, ↓reduceIte, Option.isSome_some]
+  by_cases hr : recoveredBefore dep la c hk r b q p
+  · simp only [packetCredit, serviceCredit, hp, hr, not_true, decide_false, Bool.false_eq_true,
+      ↓reduceIte]
+    exact ENNReal.ofReal_zero
+  · simp only [packetCredit, serviceCredit, hp, hr, not_false_eq_true, decide_true, ↓reduceIte,
+      Nat.not_lt.mpr hj]
+
+end Feedback
 
 section Block
 
@@ -404,18 +483,32 @@ theorem unifiedTightSolution_longRun_missed_deadlines :
   exact congrArg longRun (funext fun t => lintegral_congr
     (accrued_scheduled_eq_deadlines dep la c hk t))
 
-/-- Joint prefix charge in the six original units. Keep the deadline
-split and signed correction on the same path as all five other costs.
-Those five terms still depend on the actual closed-loop playback. -/
-def schedulePrefix : ℝ≥0∞ :=
+/-- The other five charges on the actual closed-loop playback. The
+controller still makes every decision with all six weights. -/
+def nonMissPrefix (kn : TightKnobs ℝ) : ℝ≥0∞ :=
   let w := unifiedWorld dep p
   let f := (unifiedTightSolution dep la c kn).plays w la
   c.sync * w.accruedFrames (w.syncCost f) T
     + c.latency * w.accruedFrames (w.latencyCost f) T
     + c.tracking * w.accruedFrames (w.trackingCost f) T
     + c.roughness * w.accruedOutputs (w.roughnessCost f) T
-    + c.missed * ((R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (deadlineCharge dep la c hk r T p))
     + c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) T
+
+open Unisono.Solutions.Adaptive.Unified (unifiedWorld_measurableWorld
+  measurable_accruedCost_of_world) in
+private theorem measurable_nonMissPrefix (kn : TightKnobs ℝ) :
+    Measurable (nonMissPrefix dep la c T · kn) := by
+  let _ : MeasurableSpace H := ⊤
+  have _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  simpa only [World.accruedCost, ENNReal.coe_zero, zero_mul, add_zero, nonMissPrefix] using
+    (measurable_accruedCost_of_world (unifiedWorld_measurableWorld dep)
+      (unifiedTightSolution_codedMeasurable dep la c kn) la {c with missed := 0} T)
+
+/-- Joint prefix charge in the six original units. Keep the deadline
+split and signed correction on the same path as all five other costs. -/
+def schedulePrefix : ℝ≥0∞ :=
+  nonMissPrefix dep la c T p kn +
+    c.missed * ((R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (deadlineCharge dep la c hk r T p))
 
 theorem accruedCost_le_schedulePrefix :
     let w := unifiedWorld dep p
@@ -431,9 +524,9 @@ theorem accruedCost_le_schedulePrefix :
     refine (missedAt_block_bounds dep la c hk p r k).2.trans ?_
     exact Nat.add_le_add_right (Nat.add_le_add_left
       (outputService_le_scheduled dep la c hk p r k) _) _
-  dsimp only [World.accruedCost, schedulePrefix]
-  rw [← accrued_scheduled_eq_deadlines dep la c hk T p]
-  exact add_le_add (add_le_add le_rfl (mul_le_mul_right hm _)) le_rfl
+  dsimp only [World.accruedCost, schedulePrefix, nonMissPrefix]
+  rw [← accrued_scheduled_eq_deadlines dep la c hk T p, add_right_comm]
+  exact add_le_add le_rfl (mul_le_mul_right hm _)
 
 /-- One expectation and one limsup, without summing worst-case rates
 from different horizons. -/
@@ -575,6 +668,40 @@ theorem unifiedTightSolution_longRun_missed_service :
   unfold inputRate longRun
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (playback_le_serviceCharge dep la c hk t) _)
+
+/-- Price originals, copies and rank completions at their own send
+times. Subtract their expectations before taking the common limsup
+with the other five objectives. The debit includes the signed playback
+adjustment, including local and unissued blocks. -/
+def weightedServicePrefix : ℝ≥0∞ :=
+  let credit := expectedServiceBy dep la c hk T
+  let debit := ∫⁻ p, roomMean (fun r p => ENNReal.ofReal (serviceDebit dep la c hk r T p)) p
+    ∂unifiedMeasure
+  (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
+    c.missed * (debit - credit .initial - credit .copy - credit .decode)
+
+theorem schedulePrefix_le_weightedService :
+    (∫⁻ p, schedulePrefix dep la c hk T p ∂unifiedMeasure) ≤
+      weightedServicePrefix dep la c hk T := by
+  unfold schedulePrefix weightedServicePrefix
+  dsimp only
+  rw [lintegral_add_left (measurable_nonMissPrefix dep la c T kn),
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top, ← serviceCharge_eq]
+  simp_rw [← accrued_scheduled_eq_deadlines dep la c hk T]
+  exact add_le_add le_rfl (mul_le_mul_right (playback_le_serviceCharge dep la c hk T) _)
+
+/-- Full-prior comparison with separate expected delivery credits.
+The expectations still depend on the adaptive send and playback histories. -/
+theorem unifiedTightSolution_excess_le_service_sub_arrival {M : Type}
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    longRun (weightedServicePrefix dep la c hk) - Arrival.arrivalFloor dep la c kn.speedBound := by
+  refine (unifiedTightSolution_excess_le_schedule_sub_arrival dep la c hk τ hτ).trans
+    (tsub_le_tsub ?_ le_rfl)
+  unfold scheduleRate longRun
+  exact limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (schedulePrefix_le_weightedService dep la c hk t) _)
 
 end Prior
 end Unisono.Solutions.Tight

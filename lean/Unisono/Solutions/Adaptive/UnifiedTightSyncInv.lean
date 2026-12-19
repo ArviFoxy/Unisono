@@ -746,60 +746,8 @@ private theorem receiveFeedback_snd_info (cfg : AlgConfig H R ℝ) (p : DerivedP
     ∃ st1 : AlgState H R ℝ, st1.edges = st.edges ∧ x.1 = origin
       ∧ ∃ e ∈ st.cache,
           x.2.1 = AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false (syncInfoFor p st1 origin now) := by
-  unfold receiveFeedback at hx; dsimp only at hx
-  let emptyS := AlgSpeakerStats.empty (K := ℝ) p.knobs.latGrid
-  let nextStats := if fbEpoch == st.epochId then
-      stats.foldl (fun acc x =>
-        if (assocGet acc x.1 emptyS).total ≤ x.2.total then assocSet acc x.1 x.2
-        else acc) st.curRoundStats
-    else st.curRoundStats
-  let qAll := sortDedupNat missing
-  let newNacks := assocGet st.dstNacks origin 0 + qAll.length
-  let nextNacks := if qAll.isEmpty then st.dstNacks else assocSet st.dstNacks origin newNacks
-  let nextFec := if qAll.isEmpty then st.fecPar
-    else
-      let targetPar := feedbackParity p newNacks qAll
-      assocSet st.fecPar origin (max (assocGet st.fecPar origin 0) targetPar)
-  let st1 : AlgState H R ℝ :=
-    { st with curRoundStats := nextStats, dstNacks := nextNacks, fecPar := nextFec }
-  refine ⟨st1, rfl, ?_⟩
-  have hfold_gen : ∀ (xs : List ℕ)
-      (f : (List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ)) → ℕ →
-        (List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ))),
-      (∀ acc s y, y ∈ (f acc s).1 → y ∈ acc.1 ∨
-        (y.1 = origin ∧ ∃ e ∈ st.cache,
-          y.2.1 = AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false (syncInfoFor p st1 origin now))) →
-      ∀ init y, y ∈ (xs.foldl f init).1 → y ∈ init.1 ∨
-        (y.1 = origin ∧ ∃ e ∈ st.cache,
-          y.2.1 = AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false (syncInfoFor p st1 origin now)) := by
-    intro xs f hf
-    induction xs with
-    | nil => intro init y hy; exact Or.inl hy
-    | cons s xs ih =>
-        intro init y hy
-        rcases ih (f init s) y hy with h1 | h2
-        · exact hf init s y h1
-        · exact Or.inr h2
-  by_cases hp : ((assocGet st.log (.audioRetx, origin) []).all fun y =>
-      AlgScalar.le p.knobs.retxPace (sSub now y.1)) = true
-  · rw [ite_eq_left hp] at hx
-    rcases hfold_gen qAll _ (fun acc s y hy => by
-      by_cases hcond : (decide (acc.1.length < p.arqBatchCap)
-          && !acc.2.any fun e => e.1 == s && AlgScalar.lt (sSub now e.2) p.knobs.retxCooldown) = true
-      · rw [ite_eq_left hcond] at hy
-        cases hfd : st.cache.find? fun e =>
-            e.1 == s && AlgScalar.le (sSub now e.2.2.1) p.knobs.maxLat with
-        | none => rw [hfd] at hy; exact Or.inl hy
-        | some e =>
-            rw [hfd] at hy
-            rcases List.mem_append.mp hy with h1 | h2
-            · exact Or.inl h1
-            · rw [List.mem_singleton] at h2; subst h2
-              exact Or.inr ⟨rfl, e, List.mem_of_find?_eq_some hfd, rfl⟩
-      · rw [ite_eq_right hcond] at hy; exact Or.inl hy) ([], assocGet st.lastRetx origin []) x hx with hnil | hok
-    · cases hnil
-    · exact hok
-  · rw [ite_eq_right hp] at hx; cases hx
+  obtain ⟨hd,e,he,hm,_⟩ := (receiveFeedback_batch cfg p origin st now fbEpoch missing stats).2 x hx
+  exact ⟨st,rfl,hd,e,he,hm⟩
 
 private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+) (n idx : ℕ)

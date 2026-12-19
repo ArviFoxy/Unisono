@@ -805,6 +805,7 @@ structure TightEpochInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
       entry.1 < ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext
       ∧ entry.2.1 = entry.1 * (AlgConfig.ofDeployment dep).capBlock
       ∧ entry.2.2.1 = capReadExact dep p knobs entry.1
+      ∧ (unifiedWorld dep p).source.kept entry.1 = true
   capRef_exact :
     ∀ h ref refRead tgt,
       (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).capRef = some (ref, refRead, tgt) →
@@ -1464,7 +1465,7 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
       cache_capRead := fun entry hent => by
         rw [hv dep.sender, ite_eq_left rfl] at hent
         dsimp only [obs, stepHost, toAlgObs, stepHanded] at hent
-        split_ifs at hent
+        split_ifs at hent with hlost
         · obtain ⟨h1', h2', h3'⟩ := ih.cache_capRead entry hent
           rw [hhc1]; rw [hbn] at h1'; exact ⟨Nat.lt_succ_of_lt h1', h2', h3'⟩
         · unfold pushBounded at hent
@@ -1474,7 +1475,11 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
           · obtain ⟨h1', h2', h3'⟩ := ih.cache_capRead entry hold
             rw [hhc1]; rw [hbn] at h1'; exact ⟨Nat.lt_succ_of_lt h1', h2', h3'⟩
           · rw [hhc1, hcap_eq, hcapRead_eq, hfirst_eq]
-            exact ⟨Nat.lt_succ_self b, rfl, rfl⟩
+            refine ⟨Nat.lt_succ_self b, rfl, rfl, ?_⟩
+            change w.source.kept b = true
+            by_contra h
+            apply hlost
+            simp only [frames, CaptureDevice.brings, h, ↓reduceIte, List.map_nil, List.isEmpty_nil]
       capRef_exact := fun h' ref refRead tgt hcr => by
         rw [hv h'] at hcr
         by_cases hEq : h' = dep.sender

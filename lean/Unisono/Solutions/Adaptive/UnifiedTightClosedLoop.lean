@@ -1846,56 +1846,10 @@ private theorem receiveFeedback_retx_mem (dep : Deployment H R) (lookahead : ℕ
             tightRttFloor dep p knobs origin
               ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget) := by
   set tp := tightParamsOfDeployment dep lookahead c knobs
-  unfold receiveFeedback at hx; dsimp only at hx
-  by_cases hpaced : ((assocGet st.log (.audioRetx, origin) []).all fun y =>
-      AlgScalar.le tp.knobs.retxPace (sSub now y.1)) = true
-  · rw [ite_eq_left hpaced] at hx
-    set st1 : AlgState H R ℝ :=
-      { st with
-        curRoundStats := if (fbEp == st.epochId) = true then
-            stats.foldl (fun acc x =>
-              if (assocGet acc x.1 (AlgSpeakerStats.empty tp.knobs.latGrid)).total ≤ x.2.total
-              then assocSet acc x.1 x.2 else acc) st.curRoundStats
-          else st.curRoundStats
-        fecPar := if (sortDedupNat miss).isEmpty = true then st.fecPar
-          else assocSet st.fecPar origin (max (assocGet st.fecPar origin 0)
-            (feedbackParity tp (assocGet st.dstNacks origin 0 + (sortDedupNat miss).length)
-              (sortDedupNat miss)))
-        dstNacks := if (sortDedupNat miss).isEmpty = true then st.dstNacks
-          else assocSet st.dstNacks origin
-            (assocGet st.dstNacks origin 0 + (sortDedupNat miss).length) }
-    have hinfo_ok : origin ≠ dep.sender → (syncInfoFor tp st1 origin now).ready = true →
-        tightRttFloor dep p knobs origin ≤ 2 * tp.syncBudget := fun hne hr =>
-      syncInfoFor_ready_rtt dep lookahead c knobs p hr fun ed hlk => hedges hne ed hlk
-    have hacc0 : ∀ y ∈ (([] : List (H × AlgMsg H R ℝ × ℕ × ℕ)),
-        assocGet st.lastRetx origin []).1, y.1 = origin ∧
-        ∃ seq first capR tgt fr inf, y.2.1 = .audio seq first capR tgt fr inf
-          ∧ (origin ≠ dep.sender → inf.ready = true →
-              tightRttFloor dep p knobs origin ≤ 2 * tp.syncBudget) := fun _ h => by cases h
-    revert hx hinfo_ok
-    generalize syncInfoFor tp st1 origin now = info
-    intro hx hinfo_ok
-    revert hx hacc0
-    generalize sortDedupNat miss = qs
-    generalize (([], assocGet st.lastRetx origin []) :
-      List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ)) = acc
-    induction qs generalizing acc with
-    | nil => intro hacc hx; exact hacc x hx
-    | cons q qt ihq =>
-        intro hacc hx
-        refine ihq _ (fun y hy => ?_) hx
-        dsimp only at hy
-        split_ifs at hy
-        · cases hfind : st.cache.find? _ with
-          | none => rw [hfind] at hy; exact hacc y hy
-          | some e =>
-              rw [hfind] at hy; dsimp only at hy
-              rw [List.mem_append, List.mem_singleton] at hy
-              rcases hy with hold | rfl
-              · exact hacc y hold
-              · exact ⟨rfl, _, _, _, _, _, _, rfl, hinfo_ok⟩
-        · exact hacc y hy
-  · rw [ite_eq_right hpaced] at hx; cases hx
+  obtain ⟨hd,e,_,hm,_⟩ :=
+    (receiveFeedback_batch (AlgConfig.ofDeployment dep) tp origin st now fbEp miss stats).2 x hx
+  refine ⟨hd,_,_,_,_,_,_,hm,fun hne hr => ?_⟩
+  exact syncInfoFor_ready_rtt dep lookahead c knobs p hr fun ed hlk => hedges hne ed hlk
 
 private theorem tightRttFloorInv_step_arrival (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n idx : ℕ)

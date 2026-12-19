@@ -2110,59 +2110,10 @@ where
       (ha : a ∈ (receiveFeedback cfg tp origin st now fbEp miss stats).2) :
       ∃ st1 : AlgState H R ℝ, st1.edges = st.edges ∧ ∃ seq first capR tgt,
         a.2.1 = AlgMsg.audio seq first capR tgt false (syncInfoFor tp st1 a.1 now) := by
-    unfold receiveFeedback at ha; dsimp only at ha
-    let emptyS := AlgSpeakerStats.empty (K := ℝ) tp.knobs.latGrid
-    let nextStats := if fbEp == st.epochId then
-        stats.foldl (fun acc x =>
-          if (assocGet acc x.1 emptyS).total ≤ x.2.total then assocSet acc x.1 x.2
-          else acc) st.curRoundStats
-      else st.curRoundStats
-    let qAll := sortDedupNat miss
-    let newNacks := assocGet st.dstNacks origin 0 + qAll.length
-    let nextNacks := if qAll.isEmpty then st.dstNacks else assocSet st.dstNacks origin newNacks
-    let nextFec := if qAll.isEmpty then st.fecPar
-      else
-        let targetPar := feedbackParity tp newNacks qAll
-        assocSet st.fecPar origin (max (assocGet st.fecPar origin 0) targetPar)
-    let st1 : AlgState H R ℝ :=
-      { st with curRoundStats := nextStats, dstNacks := nextNacks, fecPar := nextFec }
-    have hfold_gen : ∀ (xs : List ℕ)
-        (f : (List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ)) → ℕ →
-          (List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ))),
-        (∀ acc s y, y ∈ (f acc s).1 → y ∈ acc.1 ∨
-          (y.1 = origin ∧ ∃ seq first capR tgt,
-            y.2.1 = AlgMsg.audio seq first capR tgt false (syncInfoFor tp st1 origin now))) →
-        ∀ init y, y ∈ (xs.foldl f init).1 → y ∈ init.1 ∨
-          (y.1 = origin ∧ ∃ seq first capR tgt,
-            y.2.1 = AlgMsg.audio seq first capR tgt false (syncInfoFor tp st1 origin now)) := by
-      intro xs f hf
-      induction xs with
-      | nil => intro init y hy; exact Or.inl hy
-      | cons s xs ih =>
-          intro init y hy
-          rcases ih (f init s) y hy with h1 | h2
-          · exact hf init s y h1
-          · exact Or.inr h2
-    by_cases hp : ((assocGet st.log (AlgLane.audioRetx, origin) []).all fun x =>
-        AlgScalar.le tp.knobs.retxPace (sSub now x.1)) = true
-    · rw [ite_eq_left hp] at ha
-      rcases hfold_gen qAll _ (fun acc s y hy => by
-        by_cases hcond : (decide (acc.1.length < tp.arqBatchCap)
-            && !acc.2.any fun e => e.1 == s && AlgScalar.lt (sSub now e.2) tp.knobs.retxCooldown) = true
-        · rw [ite_eq_left hcond] at hy
-          cases hfd : st.cache.find? fun e =>
-              e.1 == s && AlgScalar.le (sSub now e.2.2.1) tp.knobs.maxLat with
-          | none => rw [hfd] at hy; exact Or.inl hy
-          | some e =>
-              rw [hfd] at hy
-              rcases List.mem_append.mp hy with h1 | h2
-              · exact Or.inl h1
-              · rw [List.mem_singleton] at h2; subst h2
-                exact Or.inr ⟨rfl, e.1, e.2.1, e.2.2.1, e.2.2.2, rfl⟩
-        · rw [ite_eq_right hcond] at hy; exact Or.inl hy) ([], assocGet st.lastRetx origin []) a ha with hnil | ⟨ho, seq, first, capR, tgt, hmsg⟩
-      · cases hnil
-      · refine ⟨st1, rfl, seq, first, capR, tgt, ?_⟩; rw [ho]; exact hmsg
-    · rw [ite_eq_right hp] at ha; cases ha
+    obtain ⟨hd,e,_,hm,_⟩ := (receiveFeedback_batch cfg tp origin st now fbEp miss stats).2 a ha
+    refine ⟨st,rfl,e.1,e.2.1,e.2.2.1,e.2.2.2,?_⟩
+    rw [hd]
+    exact hm
 
 /-- **Main closed half-window sync coverage invariant (`tightSyncWinInv_run`):**
 holds at every step `n` of `unifiedTightSolution` on `UnifiedWorld`. -/

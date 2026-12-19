@@ -1103,56 +1103,60 @@ theorem stepHost_timer_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (
     cases haudio
   · exact hc
 
+/-- A single feedback event can offer only cached symbols, addressed to
+the reporting host. The quota uses exactly that host's pre-event log.
+The statistics updated by this event do not change the sync payload. -/
+theorem receiveFeedback_batch (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (origin : H) (st : AlgState H R ℝ) (now : ℝ) (fbEpoch : ℕ) (missing : List ℕ)
+    (stats : List (Fin R × AlgSpeakerStats ℝ)) :
+    let out := (receiveFeedback cfg p origin st now fbEpoch missing stats).2
+    out.length ≤ repairQuota p (repairSlots cfg p now (assocGet st.log (.audioRetx, origin) [])) ∧
+    ∀ x ∈ out, x.1 = origin ∧ ∃ e ∈ st.cache,
+      x.2.1 = AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false (syncInfoFor p st origin now) ∧
+      x.2.2 = (e.1 / p.fecK, e.1 % p.fecK) := by
+  let limit := repairQuota p (repairSlots cfg p now (assocGet st.log (.audioRetx, origin) []))
+  let Batch := List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ)
+  let good := fun a : Batch => a.1.length ≤ limit ∧ ∀ x ∈ a.1, x.1 = origin ∧ ∃ e ∈ st.cache,
+    x.2.1 = AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false (syncInfoFor p st origin now) ∧
+    x.2.2 = (e.1 / p.fecK, e.1 % p.fecK)
+  have start : good ([], assocGet st.lastRetx origin []) := ⟨Nat.zero_le _, by simp⟩
+  have fold (qs : List ℕ) (f : Batch → ℕ → Batch) (step : ∀ a b, good a → good (f a b))
+      (a : Batch) (ha : good a) : good (qs.foldl f a) := by
+    induction qs generalizing a with
+    | nil => exact ha
+    | cons b rest ih => exact ih _ (step a b ha)
+  unfold receiveFeedback
+  dsimp only
+  split
+  · refine fold (sortDedupNat missing) _ ?_ _ start
+    intro a b ha
+    by_cases hc : (decide (a.1.length < limit) && !(a.2.any fun e =>
+        e.1 == b && AlgScalar.lt (sSub now e.2) p.knobs.retxCooldown)) = true
+    · rw [ite_eq_left hc]
+      cases hf : st.cache.find? fun e =>
+          e.1 == b && AlgScalar.le (sSub now e.2.2.1) p.knobs.maxLat with
+      | none => exact ha
+      | some e =>
+        refine ⟨?_, fun x hx => ?_⟩
+        · rw [List.length_append, List.length_singleton]
+          exact of_decide_eq_true (Bool.and_eq_true_iff.mp hc).1
+        · rcases List.mem_append.mp hx with h | h
+          · exact ha.2 x h
+          rw [List.mem_singleton] at h
+          subst x
+          exact ⟨rfl,e,List.mem_of_find?_eq_some hf,rfl,rfl⟩
+    · rw [ite_eq_right hc]
+      exact ha
+  · exact start
+
 theorem receiveFeedback_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (origin : H) (st : AlgState H R ℝ) (now : ℝ) (fbEpoch : ℕ) (missing : List ℕ)
     (stats : List (Fin R × AlgSpeakerStats ℝ)) {x : H × AlgMsg H R ℝ × ℕ × ℕ}
     (hx : x ∈ (receiveFeedback cfg p origin st now fbEpoch missing stats).2) :
     x.1 = origin ∧ ∃ e ∈ st.cache,
       ∃ info, x.2.1 = AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false info := by
-  have hfold_gen : ∀ (xs : List ℕ)
-      (f : (List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ)) → ℕ →
-        (List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ))),
-      (∀ acc s y, y ∈ (f acc s).1 → y ∈ acc.1 ∨
-        (y.1 = origin ∧ ∃ e ∈ st.cache,
-          ∃ inf, y.2.1 = AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false inf)) →
-      ∀ init y, y ∈ (xs.foldl f init).1 → y ∈ init.1 ∨
-        (y.1 = origin ∧ ∃ e ∈ st.cache,
-          ∃ inf, y.2.1 = AlgMsg.audio e.1 e.2.1 e.2.2.1 e.2.2.2 false inf) := by
-    intro xs f hf
-    induction xs with
-    | nil => intro init y hy; exact Or.inl hy
-    | cons s xs ih =>
-        intro init y hy
-        dsimp only [List.foldl_cons] at hy
-        rcases ih (f init s) y hy with h1 | h2
-        · exact hf init s y h1
-        · exact Or.inr h2
-  unfold receiveFeedback at hx
-  dsimp only at hx
-  by_cases hpaced : ((assocGet st.log (AlgLane.audioRetx, origin) []).all fun y =>
-      AlgScalar.le p.knobs.retxPace (sSub now y.1)) = true
-  · simp only [hpaced, ↓reduceIte] at hx
-    have hres := hfold_gen (sortDedupNat missing) _ (fun acc s y hy => by
-      by_cases hok : (decide (acc.1.length < p.arqBatchCap) && !(acc.2.any fun e => e.1 == s
-          && AlgScalar.lt (sSub now e.2) p.knobs.retxCooldown)) = true
-      · simp only [hok, ↓reduceIte] at hy
-        cases hfd : st.cache.find? fun e =>
-            e.1 == s && AlgScalar.le (sSub now e.2.2.1) p.knobs.maxLat with
-        | none => simp only [hfd] at hy; exact Or.inl hy
-        | some e =>
-            simp only [hfd, List.mem_append, List.mem_singleton] at hy
-            rcases hy with hy1 | rfl
-            · exact Or.inl hy1
-            · exact Or.inr ⟨rfl, e, List.mem_of_find?_eq_some hfd, _, rfl⟩
-      · simp only [hok] at hy
-        exact Or.inl hy) ([], assocGet st.lastRetx origin []) x hx
-    rcases hres with h0 | h1
-    · cases h0
-    · exact h1
-  · have hpf : ((assocGet st.log (AlgLane.audioRetx, origin) []).all fun y =>
-        AlgScalar.le p.knobs.retxPace (sSub now y.1)) = false := Bool.eq_false_iff.mpr hpaced
-    simp only [hpf, Bool.false_eq_true, ↓reduceIte] at hx
-    cases hx
+  obtain ⟨hd,e,he,hm,_⟩ := (receiveFeedback_batch cfg p origin st now fbEpoch missing stats).2 x hx
+  exact ⟨hd,e,he,_,hm⟩
 
 private theorem receiveAudio_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (seq first : ℕ) (capRead tgtLat : ℝ) (brought : List ℕ)

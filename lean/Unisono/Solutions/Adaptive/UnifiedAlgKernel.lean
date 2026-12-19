@@ -169,7 +169,8 @@ structure DerivedParams (K : Type) where
   devWin : Nat
   fecK : Nat
   fecParities : Nat
-  arqBatchCap : Nat
+  arqPaced : Nat
+  arqReserve : Nat
   cacheCap : Nat
   grace : Nat
   lqrGain : K
@@ -384,7 +385,11 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
   let cacheCap := max (fecK + (fecParities - 1)) (AlgScalar.floorNat (sMul knobs.maxLat blkRate) + 2)
   let grace := cacheCap - 1
   let maxRetxBursts := AlgScalar.floorNat (sDiv window knobs.retxPace) + 1
-  let arqBatchCap := max 1 (min retxMsgs (retxFrames / cfg.capBlock) / maxRetxBursts)
+  -- Reserve up to one pacing interval of new audio for each other
+  -- burst, limited by an equal split of the two wire budgets.
+  let share := min retxMsgs (retxFrames / cfg.capBlock) / maxRetxBursts
+  let arqPaced := min share (ceilSlots (sDiv knobs.retxPace cfg.blockDur))
+  let arqReserve := (maxRetxBursts - 1) * arqPaced
   -- Continuous-time LQR proportional gain `sqrt((w.sync + w.tracking) / max(1, w.roughness)) / r`
   let posW := sAdd w.sync w.tracking
   let rW := sMax s1 w.roughness
@@ -418,7 +423,7 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     pingMsgs, pongMsgs, syncMsgs, fbMsgs
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
-    fecK, fecParities, arqBatchCap, cacheCap, grace, lqrGain, syncErrGate
+    fecK, fecParities, arqPaced, arqReserve, cacheCap, grace, lqrGain, syncErrGate
     syncBudget := admissionRadius R cfg.rate knobs.maxLat w
     fenceAge, pongRttCap, syncSlopeCap }
 
@@ -1753,8 +1758,22 @@ def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
     else []
   (st1, nack)
 
+/-- Spend spare slots on the current backlog. Once the reserve is
+reached, serve at most a paced share at a time. The cache and both
+remaining wire budgets cap even a single burst. -/
+def repairQuota (p : DerivedParams K) (free : Nat) : Nat :=
+  min p.cacheCap (min free (max p.arqPaced (free - p.arqReserve)))
+
+/-- Count the slots the outbound gate still has for this destination.
+At the left endpoint the previous send has left the sliding window. -/
+def repairSlots (cfg : AlgConfig H R K) (p : DerivedParams K) (now : K)
+    (log : List (K × Nat)) : Nat :=
+  let recent := log.filter fun x => AlgScalar.lt (sSub now physRateBoundK) x.1
+  let used := recent.foldl (fun n x => n + x.2) 0
+  min (p.retxMsgs - recent.length) ((p.retxFrames - used) / cfg.capBlock)
+
 /-- Feedback & ARQ retransmission handler at the sender (`receiveFeedback`). -/
-def receiveFeedback [DecidableEq H] (_cfg : AlgConfig H R K) (p : DerivedParams K) (origin : H)
+def receiveFeedback [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (origin : H)
     (st : AlgState H R K) (now : K) (fbEpoch : Nat) (missing : List Nat)
     (stats : List (Fin R × AlgSpeakerStats K)) :
     AlgState H R K × List (H × AlgMsg H R K × Nat × Nat) :=
@@ -1781,8 +1800,9 @@ def receiveFeedback [DecidableEq H] (_cfg : AlgConfig H R K) (p : DerivedParams 
   let paced := retxLog.all fun x => AlgScalar.le kn.retxPace (sSub now x.1)
   let initRetx := assocGet st.lastRetx origin []
   let (retxList, retxHist) := if paced then
+      let limit := repairQuota p (repairSlots cfg p now retxLog)
       qAll.foldl (fun (acc : List (H × AlgMsg H R K × Nat × Nat) × List (Nat × K)) s =>
-        if acc.1.length < p.arqBatchCap && !onCooldown acc.2 s then
+        if acc.1.length < limit && !onCooldown acc.2 s then
           match st.cache.find? fun e =>
               e.1 == s && AlgScalar.le (sSub now e.2.2.1) kn.maxLat with
           | some e =>

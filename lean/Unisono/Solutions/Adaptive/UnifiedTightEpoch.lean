@@ -1305,56 +1305,9 @@ private theorem tightEpochInv_step_arrival (dep : Deployment H R) (lookahead : �
                     x.2.1 = .audio entry.1 entry.2.1 entry.2.2.1 entry.2.2.2 false
                       (syncInfoFor tp st0' m0.origin now0) := by
                 intro st0' now0 x hx
-                unfold receiveFeedback at hx; dsimp only at hx
-                by_cases hpc : ((assocGet st0'.log (.audioRetx, m0.origin) []).all
-                    fun y => AlgScalar.le tp.knobs.retxPace (sSub now0 y.1)) = true
-                · rw [ite_eq_left hpc] at hx
-                  set st1 : AlgState H R ℝ :=
-                    { st0' with
-                      curRoundStats := if (fbEp == st0'.epochId) = true then
-                          stats.foldl (fun acc y =>
-                            if (assocGet acc y.1 (AlgSpeakerStats.empty tp.knobs.latGrid)).total ≤ y.2.total then
-                              assocSet acc y.1 y.2 else acc) st0'.curRoundStats
-                        else st0'.curRoundStats
-                      dstNacks := if (sortDedupNat miss).isEmpty = true then st0'.dstNacks
-                        else assocSet st0'.dstNacks m0.origin
-                          (assocGet st0'.dstNacks m0.origin 0 + (sortDedupNat miss).length)
-                      fecPar := if (sortDedupNat miss).isEmpty = true then st0'.fecPar
-                        else assocSet st0'.fecPar m0.origin
-                          (max (assocGet st0'.fecPar m0.origin 0)
-                            (feedbackParity tp
-                              (assocGet st0'.dstNacks m0.origin 0 + (sortDedupNat miss).length) (sortDedupNat miss))) }
-                  have hinfo_eq : syncInfoFor tp st1 m0.origin now0 = syncInfoFor tp st0' m0.origin now0 := by
-                    unfold syncInfoFor; rfl
-                  have hacc0 : ∀ y ∈ (([] : List (H × AlgMsg H R ℝ × ℕ × ℕ)),
-                      assocGet st0'.lastRetx m0.origin []).1,
-                      y.1 = m0.origin ∧ ∃ entry ∈ st0'.cache,
-                        y.2.1 = .audio entry.1 entry.2.1 entry.2.2.1 entry.2.2.2 false
-                          (syncInfoFor tp st0' m0.origin now0) := fun _ h0 => by cases h0
-                  revert hx hinfo_eq
-                  generalize syncInfoFor tp st1 m0.origin now0 = info
-                  intro hx hinfo_eq
-                  revert hx hacc0
-                  generalize sortDedupNat miss = qs
-                  generalize (([], assocGet st0'.lastRetx m0.origin []) :
-                    List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ)) = acc
-                  induction qs generalizing acc with
-                  | nil => intro hacc hx; exact hacc x hx
-                  | cons q qt ihq =>
-                      intro hacc hx
-                      refine ihq _ (fun y hy => ?_) hx
-                      dsimp only at hy
-                      split_ifs at hy
-                      · cases hfd : st0'.cache.find? _ with
-                        | none => rw [hfd] at hy; exact hacc y hy
-                        | some entry =>
-                            rw [hfd] at hy; dsimp only at hy
-                            rw [List.mem_append, List.mem_singleton] at hy
-                            rcases hy with hold | rfl
-                            · exact hacc y hold
-                            · exact ⟨rfl, entry, List.mem_of_find?_eq_some hfd, by rw [hinfo_eq]⟩
-                      · exact hacc y hy
-                · rw [ite_eq_right hpc] at hx; dsimp only at hx; cases hx
+                obtain ⟨hd,e,he,hm,_⟩ :=
+                  (receiveFeedback_batch cfg tp m0.origin st0' now0 fbEp miss stats).2 x hx
+                exact ⟨hd,e,he,hm⟩
               have hstS_eq : tightHostStateAt dep lookahead c knobs w la h n = stS := by rw [hs']
               have hclk_eq : (w.clock h).read t_ev = (w.clock dep.sender).read t_ev := by rw [hs']
               rw [hstS_eq, hclk_eq] at hdm
@@ -1388,7 +1341,7 @@ private theorem tightEpochInv_step_arrival (dep : Deployment H R) (lookahead : �
                   have hinfo_vt := syncInfoFor_validLevelTriple dep lookahead c knobs hR
                     (ih.host_triple dep.sender) m0.origin
                     ((w.clock dep.sender).read t_ev)
-                  obtain ⟨he1, he2, he3⟩ := ih.cache_capRead entry hent
+                  obtain ⟨he1, he2, he3, _⟩ := ih.cache_capRead entry hent
                   have hmsg' : m.contents.1 = .audio entry.1 entry.2.1 entry.2.2.1 entry.2.2.2
                       false info := hm1.trans hmsg_eq
                   refine ⟨fun _ hi => (by rw [hmsg'] at hi; cases hi),

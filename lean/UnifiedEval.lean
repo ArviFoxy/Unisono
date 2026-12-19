@@ -1721,6 +1721,8 @@ structure Trial where
   weight : Float
   sent : Nat
   lost : Nat
+  retries : Nat
+  largestBatch : Nat
   late : Float
   unavailable : Float
   stale : Float
@@ -1763,6 +1765,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut serial := 0
   let mut sent := 0
   let mut lost := 0
+  let mut retries := 0
+  let mut largestBatch := 0
   let mut outliers := 0
   let mut counts := Array.replicate (H*H) 0
   let mut riskBlocked := 0
@@ -1814,6 +1818,15 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let clk := world.hosts[h].clk
     let now := clk.read t
     let (st,act) := stepHost cfg params h states[h] ⟨now,obs⟩
+    if windows && h == cfg.sender then
+      if let .received origin (.feedback epoch gaps stats) _ _ := obs then
+        let offered := (receiveFeedback cfg params origin states[h] now epoch gaps stats).2
+        let requests := offered.map fun a => (a.1, some a.2.2)
+        unless act.sends.map (fun x => (x.1, x.2.2)) == requests do
+          throw "Retransmission batch changed at the outbound gate"
+        if w.inside t then
+          retries := retries + requests.length
+          largestBatch := max largestBatch requests.length
     if let .out r _ := ev then
       let fresh := syncIsFresh cfg params.knobs h states[h] now
       let beforeStale := traces[r.val]!.stale
@@ -1881,6 +1894,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       if w.inside t then sent := sent+1
       let draw := path.reach t base q
       let authorized := authorize held h.val params.fecK sym
+      if let .audio b _ _ _ false _ := msg then
+        unless authorized == some (b / params.fecK,b % params.fecK) do
+          throw s!"Wrong or unauthorized retry for block {b} at packet {q}"
       let packet ← match draw.outcome with
         | .ok reach => do
           let arrival := reach + world.hosts[dst].pause reach
@@ -1975,6 +1991,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     throw "A late handover was omitted by the commitment bound"
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
+    retries, largestBatch,
     rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,
     rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
@@ -2125,6 +2142,24 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       check (candPlayableK la cache y == playableAt hole 0 4 la y) "controller lookahead vs transport"
   let costs : EvalWeights Float := ⟨cfg.rate,0,0,0,1,0⟩
   let p := deriveParams cfg 2 costs kn
+  let burst := {p with
+    retxMsgs := 10, retxFrames := 8*cfg.capBlock, arqPaced := 2,
+    arqReserve := 4, cacheCap := 6}
+  let slot := fun t => repairSlots cfg burst 0 [(t,cfg.capBlock)]
+  check (slot (-physRateBoundK) == 8 && slot (-physRateBoundK/2) == 7 &&
+    repairSlots cfg {burst with retxMsgs := 1} 0 [(0,cfg.capBlock)] == 0 &&
+    repairSlots cfg burst 0 [(0,burst.retxFrames)] == 0)
+    "the retry quota releases only expired log entries and respects both budgets"
+  check (([0,1,2,3,6,7,8,20].map (repairQuota burst)) == [0,1,2,2,2,3,4,6])
+    "a backlog uses spare capacity without taking the paced reserve"
+  let requested := List.range burst.cacheCap
+  let repairState : AlgState (Fin 3) 2 Float :=
+    { AlgState.init kn.latGrid with cache := requested.map fun b => (b,b*cfg.capBlock,0,0) }
+  let ask : AlgEvent (Fin 3) 2 Float := ⟨0,.received 1 (.feedback 0 requested []) [] 0⟩
+  let (sentOnce,firstRetry) := stepHost cfg burst cfg.sender repairState ask
+  check (firstRetry.sends.length == 4 && (stepHost cfg burst cfg.sender sentOnce ask).2.sends.isEmpty &&
+    (stepHost cfg {burst with retxFrames := cfg.capBlock-1} cfg.sender repairState ask).2.sends.isEmpty)
+    "a cached burst leaves the gate intact, a simultaneous repeat and a short budget do not"
   -- Only speaker 0 needs to buffer. Speaker 1's falling level cannot pay for that pause.
   let old : List (Fin 2 × Float) := [(0,0.125), (1,0.75)]
   let short := { p with weights := {costs with latency := 2*cfg.rate/kn.ermRoundDur} }
@@ -2655,7 +2690,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let n := freshSlots cfg params
     IO.println (s!"{label} fresh audio capacity per link, need/available messages {n}/{params.freshMsgs}, " ++
       s!"frames {n*cfg.capBlock}/{params.freshFrames}, sufficient {freshCapacity cfg params}, " ++
-      s!"parity limit {params.fecParities}/{params.fecK}, retransmit batch {params.arqBatchCap}")
+      s!"parity limit {params.fecParities}/{params.fecK}, retry slots {repairSlots cfg params 0 []}, " ++
+      s!"paced {params.arqPaced}, reserve {params.arqReserve}, " ++
+      s!"empty-window limit {repairQuota params (repairSlots cfg params 0 [])}")
   let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
   let mut trials := []
   for (i,task) in tasks.zipIdx.map Prod.swap do
@@ -2677,6 +2714,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let mean := summarize trials
   let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
   IO.println s!"{label} weighted total {c (CostVec.weightedSum weights)}"
+  if o.windows then
+    IO.println (s!"  retries across links /s {mean (fun t => t.retries.toFloat/o.seconds.toFloat)} " ++
+      s!"largest batch {trials.foldl (fun n t => max n t.largestBatch) 0}")
   IO.println s!"  sync ms² {c (fun v => v.sync*1e6)} latency ms {c (fun v => v.latency*1e3)}"
   IO.println s!"  tracking ms² {c (fun v => v.tracking*1e6)} roughness /s² {c (·.roughness)}"
   IO.println s!"  missed /s {c (·.missed)} breaks /s {c (·.discontinuities)}"
@@ -2821,6 +2861,24 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"realized minus averaged {mean (fun t => t.demand.nominal - net t)} " ++
       s!"playback adjustment {mean correction} missed estimate {mean (fun t => net t + correction t)} " ++
       "(in expectation only)")
+    -- Pair the other five costs with the same playback correction.
+    -- Clipping a negative sample would bias the expected repair credit.
+    let debit (t : Trial) := ({t.result.costs with
+      missed := t.physical.initialMiss + t.physical.outside + correction t}).weightedSum weights
+    let copy (t : Trial) := weights.missed * t.physical.laterCopy
+    let decode (t : Trial) := weights.missed * t.physical.laterRank
+    let service (t : Trial) := debit t - copy t - decode t
+    for t in trials do
+      let joint := ({t.result.costs with missed := schedule t}).weightedSum weights
+      let diff := weights.missed * (t.demand.nominal - net t)
+      unless (service t).isFinite do
+        throw (IO.userError "Nonfinite service estimate")
+      unless (joint - service t - diff).abs ≤ 1e-8 * (1 + joint + (debit t).abs) do
+        throw (IO.userError "Weighted service credits disagree with the schedule correction")
+    IO.println (s!"  weighted service /s after initial sends {mean debit} minus copy {mean copy} " ++
+      s!"minus decode {mean decode} total {mean service} (in expectation only)")
+    if o.warm == 0 then
+      IO.println s!"  service minus arrival floor, prefix estimate only {mean (fun t => service t - t.arrival.floor)}"
     let term (get : WindowTerms Float → Float) := mean fun t => get t.audit.terms
     IO.println s!"  delivery grid only, uncovered blocks {mean (fun t => t.audit.uncovered.toFloat)}"
     IO.println s!"  applied {term (·.applied)} hindsight {term (·.alternative)} gap {term (fun x => x.applied-x.alternative)}"

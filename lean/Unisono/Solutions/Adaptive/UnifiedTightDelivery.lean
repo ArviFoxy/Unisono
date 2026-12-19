@@ -382,6 +382,92 @@ theorem gateOutbound_admits_pair_audio (p : DerivedParams ℝ) (capBlock : ℕ) 
   simp only [Option.isSome_some, ↓reduceIte, hcond2]
   exact List.mem_cons_self ..
 
+omit [DecidableEq H] in
+private theorem repairSlots_step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (now : ℝ) (log : List (ℝ × ℕ)) {n : ℕ} (h : n+1 ≤ repairSlots cfg p now log) :
+    let recent := log.filter fun x => AlgScalar.lt (sSub now physRateBoundK) x.1
+    recent.length + 1 ≤ p.retxMsgs ∧
+    recent.foldl (fun s x => s+x.2) 0 + cfg.capBlock ≤ p.retxFrames ∧
+    n ≤ repairSlots cfg p now (recent ++ [(now,cfg.capBlock)]) := by
+  let active := fun x : ℝ × ℕ => AlgScalar.lt (sSub now physRateBoundK) x.1
+  let recent := log.filter active
+  let used := recent.foldl (fun s x => s+x.2) 0
+  have hb : 0 < cfg.capBlock := Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left ..)
+  change n+1 ≤ min (p.retxMsgs - recent.length) ((p.retxFrames - used) / cfg.capBlock) at h
+  obtain ⟨hm,hf⟩ := le_min_iff.mp h
+  rw [Nat.le_div_iff_mul_le hb, Nat.succ_mul] at hf
+  have hnow : active (now,cfg.capBlock) = true := by
+    change decide (now - (physRateBoundK : ℝ) < now) = true
+    rw [physRateBoundK_real]
+    exact decide_eq_true (sub_lt_self _ (by norm_num))
+  have he : recent.filter active = recent :=
+    List.filter_eq_self.mpr fun _ hx => (List.mem_filter.mp hx).2
+  change recent.length + 1 ≤ p.retxMsgs ∧ used + cfg.capBlock ≤ p.retxFrames ∧ _
+  refine ⟨by omega, by omega, ?_⟩
+  unfold repairSlots
+  change n ≤ min (p.retxMsgs - ((recent ++ [(now,cfg.capBlock)]).filter active).length)
+    ((p.retxFrames - ((recent ++ [(now,cfg.capBlock)]).filter active).foldl
+        (fun s x => s+x.2) 0) / cfg.capBlock)
+  simp only [List.filter_append, he, List.filter_cons, hnow, ↓reduceIte, List.filter_nil,
+    List.foldl_append, List.foldl_cons, List.foldl_nil, List.length_append, List.length_singleton]
+  change n ≤ min (p.retxMsgs - (recent.length + 1)) ((p.retxFrames - (used + cfg.capBlock)) / cfg.capBlock)
+  rw [le_min_iff, Nat.le_div_iff_mul_le hb]
+  omega
+
+private theorem gate_repair_fold (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (now : ℝ) (dst : H) (xs : List (H × AlgMsg H R ℝ × ℕ × ℕ))
+    (log : List ((AlgLane × H) × List (ℝ × ℕ)))
+    (acc : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
+    (hl : ∀ x ∈ xs, x.1 = dst ∧ laneOfMsg x.2.1 (some x.2.2) = .audioRetx)
+    (hc : xs.length ≤ repairSlots cfg p now (assocGet log (.audioRetx,dst) [])) :
+    let batch := xs.map fun x => (x.1,x.2.1,some x.2.2)
+    (batch.foldl (freshGateStep p cfg.capBlock now) (log,acc)).2.reverse = acc.reverse ++ batch := by
+  induction xs generalizing log acc with
+  | nil => simp
+  | cons x xs ih =>
+    obtain ⟨hd,hlane⟩ := hl x (List.mem_cons_self ..)
+    let recent := (assocGet log (.audioRetx,dst) []).filter fun y =>
+      AlgScalar.lt (sSub now physRateBoundK) y.1
+    obtain ⟨hm,hf,ht⟩ := repairSlots_step cfg p now _ (n := xs.length) hc
+    let a := (x.1,x.2.1,some x.2.2)
+    let next := assocSet log (.audioRetx,dst) (recent ++ [(now,cfg.capBlock)])
+    have hstep : freshGateStep p cfg.capBlock now (log,acc) a = (next,a :: acc) := by
+      dsimp only [freshGateStep,a]
+      rw [hlane, hd]
+      have hcond : (decide (recent.length+1 ≤ (laneBudget p .audioRetx).1) &&
+          decide (recent.foldl (fun s y => s+y.2) 0 + cfg.capBlock ≤ (laneBudget p .audioRetx).2)) = true :=
+        Bool.and_eq_true_iff.mpr ⟨decide_eq_true hm,decide_eq_true hf⟩
+      simp only [Option.isSome_some, ↓reduceIte]
+      exact ite_eq_left hcond
+    have hn : xs.length ≤ repairSlots cfg p now (assocGet next (.audioRetx,dst) []) := by
+      unfold next
+      rw [assocGet_assocSet_self]
+      exact ht
+    dsimp only
+    have hh := ih next (a :: acc) (fun y hy => hl y (List.mem_cons_of_mem _ hy)) hn
+    dsimp only at hh
+    rw [List.map_cons, List.foldl_cons, hstep, hh]
+    simp only [List.reverse_cons, List.append_assoc, List.singleton_append, a]
+
+/-- Every symbol selected for a retransmission passes the sliding-window
+gate, in order. Applies also to a partially occupied or empty retry lane.
+The network may still delay or lose these packets. -/
+theorem stepHost_feedback_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (origin : H) (st : AlgState H R ℝ) (now : ℝ) (epoch : ℕ) (gaps : List ℕ)
+    (stats : List (Fin R × AlgSpeakerStats ℝ)) (br : List ℕ) (stamp : ℝ) :
+    (stepHost cfg p cfg.sender st ⟨now,.received origin (.feedback epoch gaps stats) br stamp⟩).2.sends =
+      (receiveFeedback cfg p origin st now epoch gaps stats).2.map fun x => (x.1,x.2.1,some x.2.2) := by
+  let xs := (receiveFeedback cfg p origin st now epoch gaps stats).2
+  obtain ⟨hb,hm⟩ := receiveFeedback_batch cfg p origin st now epoch gaps stats
+  have hc : xs.length ≤ repairSlots cfg p now (assocGet st.log (.audioRetx,origin) []) :=
+    hb.trans ((min_le_right _ _).trans (min_le_left ..))
+  have hl : ∀ x ∈ xs, x.1 = origin ∧ laneOfMsg x.2.1 (some x.2.2) = .audioRetx := by
+    intro x hx
+    obtain ⟨hd,_,_,he,_⟩ := hm x hx
+    exact ⟨hd,by rw [he]; rfl⟩
+  simp only [stepHost, stepReceived, ↓reduceIte, List.map_nil, List.append_nil]
+  exact gate_repair_fold cfg p now origin xs st.log [] hl hc
+
 /-- Only the first affordable residues of a group can carry a repair,
 even if the receiver's feedback changes in the middle of a group. -/
 def ValidParitySlot (tp : DerivedParams ℝ) (b : ℕ) : Prop :=
@@ -691,48 +777,13 @@ private theorem stepHost_nonHanded_freshAudio (cfg : AlgConfig H R ℝ) (tp : De
               = st.capCount := rfl
           have hrf_log : (receiveFeedback cfg tp origin st0 now fbEpoch missing stats).1.log
               = st.log := rfl
-          have hrf_false : ∀ a ∈ (receiveFeedback cfg tp origin st0 now fbEpoch missing stats).2,
-              ∃ seq first capR tgt info, a.2.1 = AlgMsg.audio seq first capR tgt false info := by
-            intro a ha
-            unfold receiveFeedback at ha; dsimp only at ha
-            by_cases hp : ((assocGet st0.log (.audioRetx, origin) []).all fun x =>
-                AlgScalar.le tp.knobs.retxPace (sSub now x.1)) = true
-            · simp only [hp, ↓reduceIte] at ha
-              generalize (sortDedupNat missing) = qs at ha
-              have hinit : ∀ x ∈ (([] : List (H × AlgMsg H R ℝ × ℕ × ℕ)),
-                  assocGet st0.lastRetx origin []).1,
-                  ∃ seq first capR tgt info, x.2.1 = AlgMsg.audio seq first capR tgt false info :=
-                fun _ h => by cases h
-              revert ha hinit
-              generalize (([] : List (H × AlgMsg H R ℝ × ℕ × ℕ)),
-                assocGet st0.lastRetx origin []) = init
-              induction qs generalizing init with
-              | nil => intro ha hinit; exact hinit a ha
-              | cons q qs ih =>
-                  intro ha hinit
-                  simp only [List.foldl_cons] at ha
-                  refine ih _ ha fun y hy => ?_
-                  by_cases hcond : (decide (init.1.length < tp.arqBatchCap) &&
-                      !(init.2.any fun e => e.1 == q && AlgScalar.lt (sSub now e.2) tp.knobs.retxCooldown)) = true
-                  · simp only [hcond, ↓reduceIte] at hy
-                    cases hf : st0.cache.find? (fun e =>
-                        e.1 == q && AlgScalar.le (sSub now e.2.2.1) tp.knobs.maxLat) with
-                    | none => rw [hf] at hy; exact hinit y hy
-                    | some e =>
-                        rw [hf] at hy
-                        rcases List.mem_append.mp hy with h1 | h2
-                        · exact hinit y h1
-                        · rw [List.mem_singleton] at h2; subst h2; exact ⟨_, _, _, _, _, rfl⟩
-                  · simp only [Bool.eq_false_iff.mpr hcond, Bool.false_eq_true, ↓reduceIte] at hy
-                    exact hinit y hy
-            · simp only [Bool.eq_false_iff.mpr hp, Bool.false_eq_true, ↓reduceIte] at ha
-              cases ha
           refine ⟨hrf_cap, ?_⟩
           rw [hrf_log]
           refine gateOutbound_log_eq_of_none tp cfg.capBlock now _ _ .audioFresh dst fun x hx heq => ?_
           simp only [List.map_nil, List.append_nil, List.mem_map] at hx
           obtain ⟨a, ha_mem, rfl⟩ := hx
-          obtain ⟨seq, first, capR, tgt, info, hmsg⟩ := hrf_false a ha_mem
+          obtain ⟨_,_,_,hmsg,_⟩ :=
+            (receiveFeedback_batch cfg tp origin st0 now fbEpoch missing stats).2 a ha_mem
           have hln : laneOfMsg a.2.1 (some a.2.2) = .audioFresh := congrArg Prod.fst heq
           rw [hmsg] at hln; cases hln
 
