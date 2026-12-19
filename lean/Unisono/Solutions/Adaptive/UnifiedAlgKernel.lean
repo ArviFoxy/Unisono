@@ -779,11 +779,13 @@ def forecastContribution (prior total : Nat) (startup level model : K) : K :=
     let k := max 1 prior
     sMul (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (total + k))) model
 
-/-- With just one probe, use only the part of log RTT above both
-the nominal propagation time and a paced repair interval. A prompt
-reply leaves the tail at its prior until jitter can be measured. -/
+/-- Signed log distance to the interval from nominal propagation to
+one paced repair (or nominal propagation if pacing is faster). Waiting
+can inflate an exchange. A reply below the median is already evidence
+for a faster link, even before there are jitter samples. -/
 def coldImpairment (rtt median pace slope : K) : K :=
-  sMax s0 (sDiv (sLog (sDiv rtt (sMax median pace))) slope)
+  let anchor := sMax median (sMin rtt (sMax median pace))
+  sDiv (sLog (sDiv rtt anchor)) slope
 
 /-- Forecast contribution for each deadline. Construct the link
 estimate once per speaker, before accumulating the empirical counts. -/

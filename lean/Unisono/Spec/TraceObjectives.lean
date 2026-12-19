@@ -19,6 +19,12 @@ variable {K : Type} [WorldScalar K]
 
 @[inline] def square (v : K) := sMul v v
 
+/-- First source frame that a later step could still cover after
+observing position x. At an integer, a step can start exactly there.
+A negative sentinel for no playback leaves the entire prefix open. -/
+@[inline] def frameFrontier (x : K) : Nat :=
+  (-(AlgScalar.floorInt (sSub s0 x))).toNat
+
 @[inline] def continuous (x y : K) : Bool :=
   AlgScalar.lt x y && AlgScalar.lt y (sAdd x (sQ 2 1))
 

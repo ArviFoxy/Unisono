@@ -37,7 +37,7 @@ section Clock
 
 variable (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ) (r : Fin R)
 
-private theorem startupDeviceError_real :
+theorem startupDeviceError_real :
     startupDeviceError (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r =
       tightOutDevErrCap dep r kn := by
   have hd : (AlgConfig.ofDeployment dep).outBlockDur r =

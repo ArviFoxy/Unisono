@@ -1771,7 +1771,8 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
   have hwnRaw : Measurable wnRaw := by
     have hc : Measurable fun x =>
         coldImpairment (rttObs x) (baseRttK s0 s0 s0) p.knobs.retxPace rttSlope :=
-      measurable_const.max ((Real.measurable_log.comp (hrttObs.div_const _)).div_const _)
+      (Real.measurable_log.comp (hrttObs.div
+        (measurable_const.max (hrttObs.min measurable_const)))).div_const _
     refine Measurable.ite (measurableSet_lt measurable_const hjc) ?_ hc
     have hjitObs := (measurable_const (a := p.knobs.rttFloor)).max
       (hjs.div (measurable_natCast' hjc))

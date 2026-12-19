@@ -826,7 +826,7 @@ theorem deadlineCharge_eq :
   rw [← sum_add_distrib, ← sum_add_distrib, sum_congr rfl
     (fun _ hb => deadlineBlocks_eq dep la c hk r p (handoversBefore dep p T) hb)]
 
-private theorem accrued_scheduled_eq_deadlines :
+theorem accrued_scheduled_eq_deadlines :
     (unifiedWorld dep p).accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T =
       (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (deadlineCharge dep la c hk r T p) := by
   rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]

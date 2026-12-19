@@ -6,7 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import Unisono.Spec.Models.UnifiedWorldKernel
 import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
+import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
 
 import Unisono.Spec.TraceObjectives
 import Std.Data.HashMap
@@ -24,7 +24,7 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 open Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff)
+open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff frameDrain)
 
 structure Rng where
   s : UInt64
@@ -480,6 +480,7 @@ structure SpeakerScore where
   prefixMissed : Nat := 0
   -- A continuous step before stop set a new record and crossed this frame.
   ground : ByteArray := ByteArray.empty
+  frontier : Nat := 0
   deriving Inhabited
 
 def SpeakerScore.crossed (s : SpeakerScore) (n : Nat) : Bool :=
@@ -567,7 +568,22 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
   return ⟨first,rough,muted,skipped,breaks,charged,coveredSeconds,clock,drop,capSum,carry,
-    valid && completed ≤ muted + carry,prefixMissed,ground⟩
+    valid && completed ≤ muted + carry,prefixMissed,ground,frameFrontier last⟩
+
+def Timeline.before (d : Timeline) (stop : Float) : Nat := Id.run do
+  let mut lo := 0
+  let mut hi := (d.starts.size - 1)*d.block
+  while lo < hi do
+    let mid := (lo+hi)/2
+    if d.time mid < stop then lo := mid+1 else hi := mid
+  return lo
+
+/-- Upper count of scored frames on this speaker whose first play
+time could still change. Gaps behind the last position stay gaps. -/
+def SpeakerScore.pendingFrames (s : SpeakerScore) (cap : Timeline) (w : Window) : Nat :=
+  let start := if w.warm == 0 then 0 else cap.before w.warm
+  let covered := s.frontier < s.first.size && !s.first[s.frontier]!.isNaN
+  cap.before w.stop - max start (s.frontier + covered.toNat)
 
 structure Measured where
   costs : CostVec Float
@@ -578,6 +594,7 @@ structure Measured where
   resumeLimit : Float
   carry : Float
   pending : Nat
+  pendingFrames : Nat
   staticSync : Float
   residualSync : Float
 
@@ -613,7 +630,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let costs := ⟨sync/dt,lat/dt,trk/dt,avg (·.rough),mute+skip,avg (fun s => s.breaks.toFloat)⟩
   return ⟨costs,mute,skip,avg (·.resumeClock),avg (·.resumeLatency),
     avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size,
-    propagation/dt,residual/dt⟩
+    speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt⟩
 
 variable {H R : Nat}
 
@@ -650,7 +667,13 @@ def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (history : Float)
     early := min early (starts[r] - cfg.speakerLead r * Float.exp maxClockLogRateK)
   let stop := w.stop + w.drain
   let beginT := early - history
-  let m : Mesh := ⟨beginT,meshStep,natFloor ((stop - beginT)/meshStep) + 1⟩
+  -- devicePath constructs two more block boundaries after its last
+  -- full block. Cover both in the clock integrator, including the
+  -- extra capture history needed by Device.kept.
+  let tail := (List.finRange R).foldl (fun acc r => max acc (2 * cfg.outBlockDur r))
+    (cfg.capBufDur + 2 * cfg.blockDur)
+  let endT := stop + tail * Float.exp maxClockLogRateK
+  let m : Mesh := ⟨beginT,meshStep,natFloor ((endT - beginT)/meshStep) + 1⟩
   let hosts := Vector.ofFn fun h : Fin H =>
     hostPath m resolution global ((seed.split 2).split h.val)
   let ch := channelPath m (seed.split 3)
@@ -686,14 +709,6 @@ def firstPossible (d : Device) (ready stop : Float) : Float := Id.run do
     if d.callbacks[mid]!.atT < ready then lo := mid+1 else hi := mid
   if lo ≥ d.callbacks.size then return stop
   return min stop (max ready d.line.starts[lo]!)
-
-def Timeline.before (d : Timeline) (stop : Float) : Nat := Id.run do
-  let mut lo := 0
-  let mut hi := (d.starts.size - 1)*d.block
-  while lo < hi do
-    let mid := (lo+hi)/2
-    if d.time mid < stop then lo := mid+1 else hi := mid
-  return lo
 
 /-- Count the union, its initial portion, and adjacent pairs. A
 callback can be late for only a prefix of its block. Keep the last
@@ -1964,11 +1979,13 @@ structure Trial where
   demand : DemandCounts Float
   physical : PhysicalCounts Float
   arrival : ArrivalAudit
+  addedFrameCost : Float
 
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (world : Sample H R) (w : Window) (traceLevels windows : Bool) : Except String Trial := do
+    (world : Sample H R) (w : Window) (traceLevels windows : Bool) :
+    Except String (Trial × Array FloatArray) := do
   let mut first : FirstReceipts := ∅
   let mut prices : SenderPrices R := ∅
   let mut packets : Originals := ∅
@@ -2165,6 +2182,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         wanted := wanted.erase (dst,q)
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
+  let mut outputs := #[]
   let mut late := 0
   let mut unavailable := 0
   let ceiling := baseRttCeiling params.syncBudget params.knobs.maxReplyLag
@@ -2198,6 +2216,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       if w.inside (d.line.time ys.size) then missedDeadline := missedDeadline+1
       ys := ys.push (-1)
     let score := scoreSpeaker cfg.rate world.cap.line d.line ys w
+    outputs := outputs.push ys
     unless score.validResume do
       throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
     if w.warm == 0 && score.prefixMissed != score.muted + score.skipped then
@@ -2236,7 +2255,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   if windows && rate demand.nominal > audit.pricedFrames + audit.outsideFrames + 1e-6 then
     throw "A late handover was omitted by the commitment bound"
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
-  return ⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
+  return (⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, largestBatch,
     rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,
     rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
@@ -2257,7 +2276,14 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
-      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival⟩
+      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0⟩,outputs)
+
+/-- Check all observed outputs, including silence, on one device timeline. -/
+def samePlayback (xs ys : FloatArray) (n : Nat) : Bool := Id.run do
+  if xs.size < n || ys.size < n then return false
+  for k in [:n] do
+    if xs[k]! != ys[k]! then return false
+  return true
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -2281,12 +2307,23 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
   let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
+  let silent := floats [0,-1,2]
+  check (samePlayback silent (floats [0,-1,2,3]) 3 &&
+    !samePlayback silent (floats [0,1,2,3]) 3 && !samePlayback silent (floats [0,-1]) 3)
+    "reject a replay with a changed position or missing sample"
   let w : Window := ⟨0,6,2⟩
   let replay := fun (warm history : Float) =>
     sampleWorld cfg {w with warm} history ⟨42⟩ 0.005 16 0
   let prefixPath := replay 0 2
   let suffixPath := replay 2 2
   let otherPath := replay 2 0
+  let longer := sampleWorld cfg {w with drain := w.drain + 1} 2 ⟨42⟩ 0.005 16 0
+  let last := prefixPath.cap.line.starts.size - 1
+  check (prefixPath.cap.line.starts[last]! == longer.cap.line.starts[last]! &&
+    (List.finRange 2).all (fun r =>
+      let i := prefixPath.outs[r].line.starts.size - 1
+      prefixPath.outs[r].line.starts[i]! == longer.outs[r].line.starts[i]!))
+    "extending the drain must preserve even the final interpolation boundaries"
   check (prefixPath.cap.callbacks[0]!.atT == suffixPath.cap.callbacks[0]!.atT &&
       prefixPath.outs[1].line.time 240 == suffixPath.outs[1].line.time 240 &&
       prefixPath.hosts[0].clk.read 3 == suffixPath.hosts[0].clk.read 3 &&
@@ -2298,6 +2335,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "include pre-origin capture on full prefixes and include exact warm-up boundaries"
   let replay := scoreSpeaker 1 line line (floats [0,1,-1,3,1,2]) w
   let drain := scoreSpeaker 1 line line (floats [0,1,2,3,4,5,6]) w
+  let atEnd := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,5,6]) w
+  let after := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,5,6]) {w with drain := 3}
+  let past := scoreSpeaker 1 line line (floats [0,1,-1,3,4,5,-1,-1]) w
+  check (frameFrontier (-1 : Float) == 0 && frameFrontier (5.1 : Float) == 6 &&
+      atEnd.pendingFrames line w == 1 && after.first[5]! == 7 && after.pendingFrames line w == 0 &&
+      past.pendingFrames line w == 0 && ({} : SpeakerScore).pendingFrames early w == 8 &&
+      ({} : SpeakerScore).pendingFrames early {w with warm := 2} == 4)
+    "an unseen step starting at the last integer can add a cover, earlier holes cannot"
   check (!replay.crossed 0 && replay.crossed 1 && replay.first[2]! == 5 && !replay.crossed 2 &&
     drain.crossed 5 && drain.first[6]! == 6 && !drain.crossed 6)
     "the crossing count excludes old ground and a step ending exactly at stop"
@@ -2572,10 +2617,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let empty := AlgSpeakerStats.empty kn.latGrid
   let edge : AlgEdgeEst Float := ⟨0,0,0,0.02⟩
   let measured (rtt : Float) := speakerDeliveryForecast cfg p [(1,{edge with minRtt := rtt})] 0 0 empty
-  check (coldImpairment (0.5 : Float) 1 0.25 2 == 0 &&
+  check (close (coldImpairment (0.5 : Float) 1 0.25 2) (Float.log 0.5 / 2) &&
+      close (coldImpairment (0.5 : Float) 1 2 2) (Float.log 0.5 / 2) &&
+      coldImpairment (1 : Float) 1 2 2 == 0 &&
+      coldImpairment (1 : Float) 0.5 2 2 == 0 &&
       coldImpairment (1 : Float) 0.5 1 2 == 0 &&
+      close (coldImpairment (2 : Float) 1 0.25 2) (Float.log 2 / 2) &&
       close (coldImpairment (2 : Float) 0.5 1 2) (Float.log 2 / 2))
-    "one probe only contributes excess log RTT beyond a paced repair and the prior median"
+    "fast probes lower the impairment estimate while ambiguous replies stay neutral"
   let observedRtt := 0.18
   let direct := cfg.speakerLead 0 + (cfg.capBlock + cfg.outBlock 0 + p.lookahead).toFloat / cfg.rate +
     kn.delayPad + observedRtt/2
@@ -3049,9 +3098,28 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
 -- Keep world generation and scoring inside the task, even after optimization.
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (i : Nat) : IO Trial := do
-  let world := sampleWorld cfg w (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
+  let drain := frameDrain cfg params
+  let extended := {w with drain := max w.drain drain}
+  let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
     (o.meshUs.toFloat/1000000) o.bands o.netTilt.toFloat
-  IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows)
+  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows)
+  if trial.result.pendingFrames == 0 || drain ≤ w.drain then return trial
+  -- Replay just the unresolved draws on the same sampled world. Preserve
+  -- the original output window, requests, receipts and decision audit.
+  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended false false)
+  for r in List.finRange R do
+    unless samePlayback outputs[r.val]! replayed[r.val]! (world.outs[r].line.before (w.stop+w.drain)) do
+      throw (IO.userError s!"Frame replay changed playback at seed {o.seed+i}, speaker {r.val}")
+  let old := trial.result
+  let new := extra.result
+  unless old.costs.sync ≤ new.costs.sync && old.costs.latency ≤ new.costs.latency &&
+      old.costs.tracking ≤ new.costs.tracking do
+    throw (IO.userError s!"Frame cost decreased during replay at seed {o.seed+i}")
+  let costs := {old.costs with
+    sync := new.costs.sync, latency := new.costs.latency, tracking := new.costs.tracking}
+  let result := {old with costs, staticSync := new.staticSync, residualSync := new.residualSync}
+  let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
+  return {trial with result, addedFrameCost}
 
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) : IO Unit := do
@@ -3059,6 +3127,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   unless w.drain > Float.exp maxClockLogRateK / cfg.rate do
     throw (IO.userError "Drain must exceed the maximum output period")
   let params := deriveParams cfg la weights tkn
+  let age := frameDrain cfg params
+  unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
+  IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
   let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
   let pi := Float.acos (-1)
   let forced := cfg.rate * Float.exp maxClockLogRateK * forcedMuteProbUpper pi b
@@ -3103,7 +3174,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     for msg in t.decisions do IO.println s!"Levels {label} seed={o.seed+i} {msg}"
     IO.println (s!"{label} seed={o.seed+i} maxNet={fmtF t.maxNet} weight={fmtF t.weight 6} cost={fmtF cost} " ++
       s!"switches={t.switches} reportsWithOutliers={t.outliers} roundsThroughDrain={t.rounds} " ++
-      s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} " ++
+      s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} pendingFrames={t.result.pendingFrames} " ++
       s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
       s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.riskBlocked} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
   let sumW := (trials.map (·.weight)).sum
@@ -3123,6 +3194,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let observed := average (·.result.costs)
   let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
   IO.println s!"{label} weighted total {c (CostVec.weightedSum weights)}"
+  let openRuns := trials.filter (·.result.pendingFrames != 0)
+  let replayCount := if age > w.drain then openRuns.length else 0
+  IO.println (s!"  drain check {openRuns.length}/{o.runs} runs with frames beyond the last position, " ++
+    s!"replayed {replayCount}, weighted cost added {mean (·.addedFrameCost)}")
   if trials.any (fun t => t.result.pending != 0) then
     IO.println (s!"  observed total omits pending roughness. Charges include a weighted allowance " ++
       s!"in trillionths of a cost unit/s {mean (fun t => 1e12 * weights.roughness * pending t)}")
