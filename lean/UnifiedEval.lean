@@ -1994,7 +1994,9 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       throw "Opening charge outside the prior or speed limits"
     let posted := largeStepPrice cfg p d.renewal d.previous (fun r => d.raw.getD r.val 0)
     let due := unpricedFill cfg p d.previous actual posted
-    let residual := residualRise cfg p d.previous actual
+    let residual := residualLimit cfg p d.previous actual (fun r => d.raw.getD r.val 0)
+    unless residual ≤ residualRise cfg p d.previous actual + 1e-8 do
+      throw s!"Price limit increased the refill allowance at {d.start}"
     let capacity := residualBalance cfg p actual d.newSwitch - residualBalance cfg p d.previous d.oldSwitch
     unless residual ≤ capacity + 1e-8 && (allowDownwardJump cfg p || residual ≤ delayCredit + 1e-8) do
       throw s!"Inconsistent refill balance at {d.start}"
@@ -3051,6 +3053,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (transitionPrice cfg p old offer) (room*cfg.rate/kn.ermRoundDur))
     "after reserving one round of speed correction only the remaining range gets a discount"
   let levels : List (Fin 2 × Float) := [(0,0.625),(1,0.25)]
+  let levelAt := fun r => assocGet levels r 0
+  let fromEmpty := residualLimit cfg durable [] levels levelAt
+  let covered := residualLimit cfg small old levels levelAt
+  check (isLargeStep small old levelAt && covered == 0 &&
+      close fromEmpty (residualRise cfg durable [] levels) &&
+      close (riseAllowance cfg durable old offer) (room/2) &&
+      riseAllowance cfg durable old (fun r => assocGet old r 0) == 0 &&
+      residualLimit cfg small old levels levelAt < residualRise cfg small old levels &&
+      unpricedFill cfg small old levels 0 > small.weights.missed * cfg.rate * covered)
+    "only rising speakers need credit, and an omitted full payment violates the price limit"
   let cooldown := levelSwitchCooldown cfg durable.knobs
   check (addedDelay old levels == 0.5 && totalDelay levels == totalDelay old &&
       delayBalance cfg durable levels (cooldown-1) == delayBalance cfg durable old 0 &&

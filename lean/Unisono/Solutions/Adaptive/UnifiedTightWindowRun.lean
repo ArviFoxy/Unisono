@@ -1109,6 +1109,94 @@ private theorem price_covers_excess (cfg : AlgConfig H R ℝ) (p : DerivedParams
     (mul_le_mul_of_nonneg_left hpart (sub_nonneg.mpr hb)))
   ring
 
+omit [DecidableEq H] in
+/-- Each rising speaker receives the smooth allowance or just the
+unpaid part of the reserved range, depending on the joint decision. -/
+theorem riseAllowance_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    let room := if isLargeStep p prev x then (1 - initialShare cfg p) * discountRoom p
+      else smoothRoom p
+    riseAllowance cfg p prev x = ∑ r, if assocGet prev r 0 < x r then room else 0 := by
+  intro room
+  dsimp only [riseAllowance]
+  rw [foldl_sum_finRange]
+  refine Finset.sum_congr rfl fun r _ => ?_
+  change (if decide (assocGet prev r 0 < x r) then room else (0 : ℝ)) = _
+  simp only [decide_eq_true_iff]
+
+omit [DecidableEq H] in
+/-- A fully priced large jump needs no recurring allowance, including
+when an increase at one speaker coincides with a decrease at another. -/
+theorem riseAllowance_zero (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) (hj : isLargeStep p prev x = true)
+    (hf : initialShare cfg p = 1 ∨ smoothRoom p ≤ p.knobs.speedBound * p.knobs.ermRoundDur) :
+    riseAllowance cfg p prev x = 0 := by
+  have hz : (1 - initialShare cfg p) * discountRoom p = 0 := by
+    rcases hf with hf | hf
+    · rw [hf, sub_self, zero_mul]
+    exact mul_eq_zero_of_right _ (max_eq_left (sub_nonpos.mpr hf))
+  simp only [riseAllowance_eq, hj, ↓reduceIte, hz, ite_self, Finset.sum_const_zero]
+
+private theorem price_after_credit (x y a d : ℝ) (ha : a ≤ 1) (hd : 0 ≤ d) :
+    max 0 (x-y) - (if y < x then (1-a)*d else 0) ≤
+      a * max 0 (x-y) + (1-a) * max 0 (x-y-d) := by
+  split
+  next h =>
+    rw [max_eq_right (sub_nonneg.mpr h.le)]
+    linarith only [mul_le_mul_of_nonneg_left (le_max_right (0 : ℝ) (x-y-d)) (sub_nonneg.mpr ha)]
+  next h =>
+    have hx := sub_nonpos.mpr (le_of_not_gt h)
+    rw [max_eq_left hx, max_eq_left (sub_nonpos.mpr (hx.trans hd)), sub_zero, mul_zero,
+      mul_zero, add_zero]
+
+omit [DecidableEq H] in
+private theorem price_covers_rises (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
+    (hn : prev.isEmpty ≠ true) (hm : 0 < p.knobs.maxLat)
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
+    (hu : 0 ≤ smoothRoom p) (hs : 0 ≤ p.knobs.speedBound * p.knobs.ermRoundDur)
+    (hold : ∀ r, 0 ≤ assocGet prev r 0 ∧ assocGet prev r 0 ≤ p.knobs.maxLat) :
+    (p.weights.missed * cfg.rate / p.knobs.ermRoundDur) *
+      ((∑ r, max 0 (x r - assocGet prev r 0)) - riseAllowance cfg p prev x) ≤
+        largeStepPrice cfg p renewal prev x := by
+  rw [riseAllowance_eq, ← Finset.sum_sub_distrib]
+  by_cases h : isLargeStep p prev x = true
+  · rw [ite_eq_left h, largeStepPrice, ite_eq_left h, transitionPrice_eq]
+    exact mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun r _ =>
+      price_after_credit _ _ _ _ (initialShare_bounds cfg p).2 (le_max_left ..)) hp
+  rw [ite_eq_right h]
+  refine le_trans (mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun r _ =>
+    sub_le_sub_left ?_ _) hp) (price_covers_excess cfg p renewal prev x hn hm hp hu hs hold)
+  split
+  · exact min_le_left ..
+  next he =>
+    exact min_le_of_right_le (max_le le_rfl (sub_nonpos.mpr (le_of_not_gt he)))
+
+/-- Use the actual proposal that was priced, even on a descent where
+the stored level can differ from the raw level. -/
+def senderResidualLimit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) : ℝ :=
+  residualLimit cfg p s.levels t.levels
+    (chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels)
+
+theorem senderResidualLimit_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) :
+    senderResidualLimit cfg p s t ≤ residualRise cfg p s.levels t.levels := by
+  unfold senderResidualLimit residualLimit
+  split
+  · exact le_rfl
+  exact min_le_left ..
+
+/-- For the same proposed levels and forecast budget, the new fill
+allowance cannot exceed the earlier balance-only comparison. -/
+theorem senderFillAllowance_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (increase budget hold : ℝ)
+    (hm : 0 ≤ p.weights.missed * cfg.rate) :
+    fillAllowance cfg p increase (senderResidualLimit cfg p s t) budget hold ≤
+      fillAllowance cfg p increase (residualRise cfg p s.levels t.levels) budget hold :=
+  min_le_min le_rfl (add_le_add le_rfl
+    (mul_le_mul_of_nonneg_left (senderResidualLimit_le cfg p s t) hm))
+
 private theorem changed_committed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (hR : 0 < R) (hs : SenderStep cfg p s t)
     (hd : t.levels ≠ s.levels) :
@@ -1502,6 +1590,46 @@ theorem sender_unpriced_commit_le (hR : 0 < R) (n : ℕ)
   exact (later_unpaid_le dep la c hk w hR n hc hi).trans
     (mul_le_mul_of_nonneg_left (clipped_rises_le dep la c hk w hR n hc hi) hm)
 
+/-- The minimum still pays for each committed rise. The limiter
+preserves all positive changes, including on simultaneous moves. -/
+theorem sender_unpriced_commit_le_limit (hR : 0 < R) (n : ℕ)
+    (hc : committed (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) = true) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := senderAt dep la c kn w n
+    let t := senderAt dep la c kn w (n+1)
+    unpricedFill cfg p s.levels t.levels (postedFill cfg p s t) ≤
+      (c.missed : ℝ) * dep.rate * senderResidualLimit cfg p s t := by
+  intro cfg p s t
+  have hb := sender_unpriced_commit_le dep la c hk w hR n hc
+  let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+  let m := (c.missed : ℝ) * dep.rate
+  have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  unfold senderResidualLimit residualLimit
+  split
+  · exact hb
+  next hn =>
+    change _ ≤ m * min _ (riseAllowance cfg p s.levels raw)
+    rw [mul_min_of_nonneg _ _ hm]
+    refine le_min hb ?_
+    have hf (r) : max 0 (raw r - assocGet s.levels r 0) =
+        max 0 (assocGet t.levels r 0 - assocGet s.levels r 0) := by
+      have h := sender_fill_eq dep la c hk w n r
+      dsimp only at h
+      rw [ite_eq_left hc] at h
+      exact h.symm
+    have h := price_covers_rises cfg p (probeRenewal cfg p.knobs.ermRoundDur t.edges)
+      s.levels raw hn hk.maxLat_pos (div_nonneg hm hk.ermRoundDur_pos.le)
+      (smoothRoom_nonneg dep la c hk) (mul_nonneg hk.speedBound_nonneg hk.ermRoundDur_pos.le)
+      (stored_levels dep la c hk w hR n).2
+    simp_rw [hf] at h
+    have ht := mul_le_mul_of_nonneg_left h hk.ermRoundDur_pos.le
+    change kn.ermRoundDur * (m / kn.ermRoundDur * _) ≤ _ at ht
+    rw [← mul_assoc, mul_div_cancel₀ _ hk.ermRoundDur_pos.ne', mul_sub] at ht
+    unfold unpricedFill postedFill
+    rw [ite_eq_left hc, addedDelay_eq]
+    exact sub_le_comm.mp ht
+
 omit [DecidableEq H] in
 private theorem initialReserve_nonneg :
     0 ≤ initialReserve (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) :=
@@ -1593,7 +1721,7 @@ private theorem later_balance (n : ℕ) {u v : ℕ}
 no credit, even if many cooldowns elapse before the next actual switch. -/
 def committedResidual (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
-  if t.levels = s.levels then 0 else p.weights.missed * cfg.rate * residualRise cfg p s.levels t.levels
+  if t.levels = s.levels then 0 else p.weights.missed * cfg.rate * senderResidualLimit cfg p s t
 
 /-- The price shortfall is bounded by one allowance per change,
 which in turn is bounded by the change in the cumulative balance. -/
@@ -1636,7 +1764,8 @@ theorem sender_unpriced_chain (hR : 0 < R) (n : ℕ) :
       have h := hc
       simp only [committed, Bool.and_eq_true, Bool.not_eq_true'] at h
       exact Bool.eq_false_iff.mp h.1
-    refine ⟨sender_unpriced_commit_le dep la c hk w hR n hc, mul_le_mul_of_nonneg_left ?_ hm⟩
+    refine ⟨sender_unpriced_commit_le_limit dep la c hk w hR n hc, mul_le_mul_of_nonneg_left
+      ((senderResidualLimit_le cfg p s t).trans ?_) hm⟩
     by_cases hi : s.levels.isEmpty = true
     · exact first_balance dep la c hk w hR n t.switchFrame hi ht
     exact later_balance dep la c hk w n hi ht (hnext hi)
@@ -1695,6 +1824,8 @@ private theorem pay_revision (hR : 0 < R) (n : ℕ) :
       have hc := (changed_committed cfg p s t hR (sender_step dep la c kn w n) he).1
       simp only [committed, Bool.and_eq_true, Bool.not_eq_true'] at hc
       exact Bool.eq_false_iff.mp hc.1
+    refine le_trans (sub_le_sub (mul_le_mul_of_nonneg_left
+      (senderResidualLimit_le cfg p s t) hm) le_rfl) ?_
     by_cases hi : s.levels.isEmpty = true
     · have hh := first_balance dep la c hk w hR n 0 hi ht
       dsimp only at hh
@@ -1909,7 +2040,7 @@ def committedFill (kn : TightKnobs ℝ) (lo hi N n : ℕ) (j : Fin R → ℕ) : 
     let p := tightParamsOfDeployment dep la c kn
     let d := deliveryComparison dep la c kn w lo hi N n j
     let increase := delayBalance cfg p t.levels t.switchFrame - delayBalance cfg p s.levels s.switchFrame
-    let residual := residualRise cfg p s.levels t.levels
+    let residual := senderResidualLimit cfg p s t
     (c.missed * dep.rate * addedDelay s.levels t.levels,
       fillAllowance cfg p increase residual d.switchCap d.hold)
   else (0,0)
@@ -1935,8 +2066,8 @@ theorem committedFill_le (hR : 0 < R) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     refine le_min (mul_le_mul_of_nonneg_left
       (le_sub_iff_add_le.mpr (sender_addedDelay_le dep la c hk w hR n).2) hm) ?_
     have hu : m * addedDelay s.levels t.levels - kn.ermRoundDur * postedFill cfg p s t ≤
-        m * residualRise cfg p s.levels t.levels :=
-      sender_unpriced_commit_le dep la c hk w hR n hc.1
+        m * senderResidualLimit cfg p s t :=
+      sender_unpriced_commit_le_limit dep la c hk w hR n hc.1
     exact (sub_le_iff_le_add'.mp hu).trans
       (add_le_add (mul_le_mul_of_nonneg_left hp hk.ermRoundDur_pos.le) le_rfl)
   exact le_rfl

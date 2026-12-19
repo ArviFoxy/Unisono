@@ -81,6 +81,24 @@ def residualRise (cfg : AlgConfig H R K) (p : DerivedParams K)
   else sMul (refillShare p) (sAdd (sSub (totalDelay next) (totalDelay old))
     (sMul (AlgScalar.ofNat R) (drainStep p)))
 
+/-- For a later commitment, only a rising speaker can leave a shortfall.
+A smooth move may leave the whole gate unpaid. On a large move the sender
+already pays for all but the discounted fraction of the reserved range. -/
+def riseAllowance (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old : List (Fin R × K)) (raw : Fin R → K) : K :=
+  let room := if isLargeStep p old raw then
+      sMul (sSub s1 (initialShare cfg p)) (discountRoom p)
+    else smoothRoom p
+  (List.finRange R).foldl (fun a r => sAdd a
+    (if AlgScalar.lt (assocGet old r s0) (raw r) then room else s0)) s0
+
+/-- Intersect the per-speaker price limit with the telescoping balance.
+The first commitment retains the opening allowance. -/
+def residualLimit (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old next : List (Fin R × K)) (raw : Fin R → K) : K :=
+  let balance := residualRise cfg p old next
+  if old.isEmpty then balance else sMin balance (riseAllowance cfg p old raw)
+
 /-- Cumulative allowance. Each noninitial command uses at least one
 cooldown. The initial reserve enters exactly once. -/
 def residualBalance (cfg : AlgConfig H R K) (p : DerivedParams K)
