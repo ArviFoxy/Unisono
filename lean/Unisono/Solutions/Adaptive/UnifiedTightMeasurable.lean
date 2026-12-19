@@ -2185,12 +2185,10 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
   have hfnRaw : ∀ r : Fin R, Measurable fun x =>
       chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r :=
     measurable_refineLevels cfg p hpl hprob ht hLnew hfnBase hLold
-  have hdownFloor : Measurable fun x => drainFloor p (prevLevels x) := by
+  have hdownFloor (r : Fin R) : Measurable fun x => drainFloor p (prevLevels x) r := by
     unfold drainFloor
     refine measurable_const.max (measurable_const.min (Measurable.sub ?_ measurable_const))
-    refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
-    exact measurable_snd.max (((measurable_assocGet hpl (measurable_const (a := r))
-      measurable_const).min measurable_const).comp measurable_fst)
+    exact (measurable_assocGet hpl (measurable_const (a := r)) measurable_const).min measurable_const
   have hfn : ∀ r : Fin R, Measurable fun x =>
       chooseLevelsHyst cfg p (edges x) (tgt x) (winS x) (prevLevels x) r := fun r => by
     have heq : (fun x => chooseLevelsHyst cfg p (edges x) (tgt x) (winS x) (prevLevels x) r)
@@ -2199,12 +2197,12 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
             chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r
           else
             sMax (chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r)
-              (drainFloor p (prevLevels x)) := by
-      funext x; unfold chooseLevelsHyst; dsimp only
+              (drainFloor p (prevLevels x) r) := by
+      funext x; unfold chooseLevelsHyst
       split_ifs <;> rfl
     rw [heq]
     exact measurable_cond' (measurable_bool_or (measurable_prevEmpty hpl) measurable_const) (hfnRaw r)
-      ((hfnRaw r).max hdownFloor)
+      ((hfnRaw r).max (hdownFloor r))
   refine measurable_list_map' ?_ measurable_const
   exact measurable_snd.prodMk
     (measurable_from_prod_countable_left

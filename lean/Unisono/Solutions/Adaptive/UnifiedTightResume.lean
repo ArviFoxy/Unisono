@@ -326,4 +326,123 @@ theorem unifiedTightSolution_longRun_missed_le_mutes_drop [Countable H] (dep : D
   exact (unifiedTightSolution_longRun_missed_le_resume dep la c hk).trans
     (unifiedTightSolution_longRun_resume_le dep la c kn)
 
+/-- Scored continuous steps with no later continuous step completely
+visible by the drain. A final step with no successor is included. -/
+def unresolvedSteps (out : ℕ → Time) (f : ℕ → Option ℝ)
+    (T D : Time) (I : Finset ℕ) : Finset ℕ :=
+  I.filter fun k => out k < T ∧ PlaysContinuously f k ∧
+    ∀ j, k < j → PlaysContinuously f j → T + D ≤ out (j+1)
+
+private theorem drain_cap_real (rate u D : ℝ) :
+    TraceObjectives.roughnessDrainCap rate u D =
+      ((1 + u) * Real.exp (2 * maxClockLogRate) -
+        (1 - u) * Real.exp (-2 * maxClockLogRate)) ^ 2 /
+          (D - Real.exp maxClockLogRate / rate) := by
+  let e : ℝ := (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)) * maxClockLogRateK
+  let x := (1 + u) * Real.exp e - (1 - u) * Real.exp (-e)
+  change x * x / (D - Real.exp maxClockLogRateK / rate) = _
+  unfold x e
+  rw [maxClockLogRateK_eq, ← sq]
+  norm_num [neg_mul]
+
+private theorem output_period_le (dep : Deployment H R) (p : UnifiedSpace H R)
+    (r : Fin R) (k : ℕ) :
+    let out := ((unifiedWorld dep p).speaker r).out
+    out (k+1) - out k ≤ Real.exp maxClockLogRate / dep.rate := by
+  simpa only [Nat.cast_succ, add_sub_cancel_left, mul_one_div] using
+    (unifiedWorld_out_sub_bounds dep p r (Nat.le_succ k)).2
+
+/-- At most one roughness term per speaker can be unresolved at a cut
+more than one output period after the scoring window. -/
+theorem unresolvedSteps_card_le_one (dep : Deployment H R) (p : UnifiedSpace H R)
+    (r : Fin R) (f : ℕ → Option ℝ) (T D : Time) (I : Finset ℕ)
+    (hd : Real.exp maxClockLogRate / dep.rate < D) :
+    (unresolvedSteps ((unifiedWorld dep p).speaker r).out f T D I).card ≤ 1 := by
+  let out := ((unifiedWorld dep p).speaker r).out
+  have hle (i j : ℕ) (hi : i ∈ unresolvedSteps out f T D I)
+      (hj : j ∈ unresolvedSteps out f T D I) : j ≤ i := by
+    by_contra! hij
+    have ht := (mem_filter.mp hj).2
+    have hcut := (mem_filter.mp hi).2.2.2 j hij ht.2.1
+    have hper : out (j+1) - out j ≤ Real.exp maxClockLogRate / dep.rate :=
+      output_period_le dep p r j
+    linarith only [hd, ht.1, hcut, hper]
+  exact card_le_one.mpr fun i hi j hj => le_antisymm (hle j i hj hi) (hle i j hi hj)
+
+open Unisono.Solutions.Adaptive.Unified (unifiedWorld_speed_bounds codedSolution_plays_nonneg) in
+private theorem roughness_at_cut_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
+    (r : Fin R) (T D : Time) (I : Finset ℕ)
+    (hd : Real.exp maxClockLogRate / dep.rate < D) (k : ℕ) :
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la
+    k ∈ unresolvedSteps (w.speaker r).out (f r) T D I →
+      w.roughnessCost f r k ≤ ENNReal.ofReal
+        (TraceObjectives.roughnessDrainCap dep.rate kn.speedBound D) := by
+  intro w f h
+  obtain ⟨_, hstart, _, hcut⟩ := mem_filter.mp h
+  let out := (w.speaker r).out
+  have bounds {i : ℕ} {v : ℝ} (hv : w.speed f r i = some v) :=
+    unifiedWorld_speed_bounds dep p hk.speedBound_nonneg hk.speedBound_lt_one
+      (unifiedTightSolution_withinStep dep la c kn hk.speedBound_nonneg w la)
+      (fun r' k' _ hx => codedSolution_plays_nonneg (unifiedTightSolution dep la c kn) w la r' k' hx) hv
+  unfold World.roughnessCost
+  cases hv : w.speed f r k with
+  | none => exact zero_le
+  | some v =>
+    cases hn : nextContinuous (f r) k with
+    | none => exact zero_le
+    | some j =>
+      dsimp only
+      cases hv' : w.speed f r j with
+      | none => exact zero_le
+      | some v' =>
+        have hj : k < j ∧ PlaysContinuously (f r) j := by
+          unfold nextContinuous at hn
+          split_ifs at hn with hex
+          injection hn with he
+          rw [← he]
+          exact Nat.find_spec hex
+        have step (i : ℕ) : out (i+1) - out i ≤ Real.exp maxClockLogRate / dep.rate :=
+          output_period_le dep p r i
+        have dt : D - Real.exp maxClockLogRate / dep.rate ≤
+            (out j + out (j+1) - out k - out (k+1)) / 2 := by
+          linarith only [hstart, hcut j hj.1 hj.2, step k, step j]
+        have dv : |v' - v| ≤ (1 + kn.speedBound) * Real.exp (2 * maxClockLogRate) -
+            (1 - kn.speedBound) * Real.exp (-2 * maxClockLogRate) := by
+          rw [abs_sub_le_iff]
+          exact ⟨sub_le_sub (bounds hv').2 (bounds hv).1, sub_le_sub (bounds hv).2 (bounds hv').1⟩
+        rw [drain_cap_real]
+        refine ENNReal.ofReal_le_ofReal ((div_le_div_of_nonneg_left (sq_nonneg (v'-v))
+          (sub_pos.mpr hd) dt).trans (div_le_div_of_nonneg_right ?_ (sub_pos.mpr hd).le))
+        rw [← sq_abs (v' - v)]
+        exact pow_le_pow_left₀ (abs_nonneg _) dv 2
+
+/-- The complete roughness sum over any scored set is bounded by the
+resolved sum and one speed-range allowance if there is a pending step.
+The denominator grows with the drain even across an arbitrarily long outage. -/
+theorem unifiedTightSolution_roughness_le_drain (dep : Deployment H R)
+    (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+    (p : UnifiedSpace H R) (r : Fin R) (T D : Time) (I : Finset ℕ)
+    (hd : Real.exp maxClockLogRate / dep.rate < D) :
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la
+    let pending := unresolvedSteps (w.speaker r).out (f r) T D I
+    (∑ k ∈ I, w.roughnessCost f r k) ≤ (∑ k ∈ I \ pending, w.roughnessCost f r k) +
+      if pending.Nonempty then ENNReal.ofReal (TraceObjectives.roughnessDrainCap dep.rate
+        kn.speedBound D) else 0 := by
+  intro w f pending
+  have hsub : pending ⊆ I := filter_subset _ _
+  rw [← sum_sdiff hsub (f := w.roughnessCost f r)]
+  refine add_le_add le_rfl ?_
+  split
+  next h =>
+    obtain ⟨k, hk'⟩ := h
+    have huniq := card_le_one.mp (unresolvedSteps_card_le_one dep p r (f r) T D I hd)
+    have he : pending = {k} := eq_singleton_iff_unique_mem.mpr ⟨hk', fun j hj => huniq j hj k hk'⟩
+    rw [he, sum_singleton]
+    exact roughness_at_cut_le dep la c hk p r T D I hd k hk'
+  next h =>
+    rw [not_nonempty_iff_eq_empty.mp h, sum_empty]
+
 end Unisono.Solutions.Tight

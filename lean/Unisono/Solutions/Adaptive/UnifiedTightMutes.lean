@@ -27,9 +27,8 @@ and all knobs `knobs : TightKnobs ℝ`:
      wait-for-target mutes on resume!
    - `empProb_le_linear_split`: 3-line deterministic ratio inequality bounding empirical miss
      probability `B / N ≤ (1 / α) * (B / N_comp) + (1 / (1 - α)) * (U / N_comp)` for any `α ∈ (0, 1)`.
-   - `chooseLevelsHyst_sync_le_of_max`: `pEmp`-free, `pPred`-free `L_max` cancellation proving
-     `c.sync * ∑ (e.lv r - L_bar)^2 ≤ ∑ (c.lat * (L_max - e.lv r) + c.trk * ((L_max - tgt)^2 - (e.lv r - tgt)^2)) + holdCeiling`
-     identically for all `c.sync ≥ 0`.
+   - `chooseLevelsHyst_sync_le_of_max` bounds the new spread by the forecast comparison
+     and the spread of the remaining per-speaker buffers.
 3. **Section 3 (`AlgPlayedAndMutePathwise`):**
    - `unifiedTightSolution_exists_asked_step` & `unifiedTightSolution_exists_handed_step` (from
      `unifiedTightSolution_nonZeno`).
@@ -52,6 +51,7 @@ open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt playAt_mem
   askedNext_succ askedNext_succ_of_asked states_succ_cases step_eq_cases)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (syncAt levelMean levelSpread)
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds
   unifiedWorld_capture_sub_bounds)
 
@@ -1134,11 +1134,57 @@ theorem empProb_le_linear_split {α : ℝ} (hα0 : 0 < α) (hα1 : α < 1)
         exact hU_ge
       linarith
 
-/-- **`pEmp`-free and `pPred`-free `L_max` sync-variance bound (`chooseLevelsHyst_sync_le_of_max`):**
-comparing `Lraw := chooseLevelsHystRaw ...` against the common level `L_max := max_r (Lraw r)`
-cancels EVERY `pEmp` AND EVERY `pPred` term identically (by antitonicity of both `pEmp` and
-`pPred`), and the 1-Lipschitz contraction `x ↦ max x downFloor` transfers the exact same bound
-to `chooseLevelsHyst` with ZERO `downFloorSlack`! -/
+/-- The limiter is nonexpansive in each speaker's previous delay. -/
+private theorem drainFloor_pair_le (p : DerivedParams ℝ) (prev : List (Fin R × ℝ))
+    (i j : Fin R) :
+    |drainFloor p prev i - drainFloor p prev j| ≤ |assocGet prev i 0 - assocGet prev j 0| := by
+  let x := assocGet prev i 0
+  let y := assocGet prev j 0
+  let M := p.knobs.maxLat
+  let d := drainStep p
+  have clamp (a b : ℝ) : |min M a - min M b| ≤ |a - b| := by
+    simpa only [sub_self, abs_zero, max_eq_right (abs_nonneg (a - b))]
+      using abs_min_sub_min_le_max M a M b
+  change |max 0 (min M (min x M - d)) - max 0 (min M (min y M - d))| ≤ |x-y|
+  rw [max_comm (0 : ℝ), max_comm (0 : ℝ)]
+  refine (abs_max_sub_max_le_abs _ _ _).trans ((clamp _ _).trans ?_)
+  rw [sub_sub_sub_cancel_right, min_comm x, min_comm y]
+  exact clamp x y
+
+/-- A pair can inherit separation from its own history or from the raw
+proposal. The limiter cannot make the pair farther apart than both. -/
+theorem chooseLevelsHyst_pair_le [DecidableEq H] (cfg : AlgConfig H R ℝ)
+    (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) (i j : Fin R) :
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let x := chooseLevelsHyst cfg p edges tgt win prev
+    |x i - x j| ≤ max |raw i - raw j| |assocGet prev i 0 - assocGet prev j 0| := by
+  intro raw x
+  unfold x chooseLevelsHyst
+  split
+  · exact le_max_left _ _
+  · exact (abs_max_sub_max_le_max _ _ _ _).trans (max_le_max le_rfl (drainFloor_pair_le p prev i j))
+
+def drainSpread (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
+  if prev.isEmpty || allowDownwardJump cfg p then 0 else levelSpread p (drainFloor p prev)
+
+theorem chooseLevelsHyst_sync_le_raw [DecidableEq H] (cfg : AlgConfig H R ℝ)
+    (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) (a : ℝ)
+    (hs : 0 ≤ p.weights.sync) :
+    let x := chooseLevelsHyst cfg p edges tgt win prev
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    ∃ b : ℝ, ∑ r, p.weights.sync * (x r - b)^2 ≤
+      (∑ r, p.weights.sync * (raw r - a)^2) + drainSpread cfg p prev := by
+  intro x raw
+  simp only [← syncAt_eq]
+  unfold x chooseLevelsHyst drainSpread
+  split
+  · exact ⟨a, le_of_eq (add_zero _).symm⟩
+  · exact ⟨_, syncAt_max_le p raw (drainFloor p prev) a (levelMean (drainFloor p prev)) hs⟩
+
+/-- Comparing the raw proposal to its largest deadline removes the
+forecast terms. Keep the spread of any delays still being drained. -/
 theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
@@ -1155,7 +1201,7 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
         ≤ (R : ℝ) * (w.latency * kn.maxLat + w.tracking * (kn.maxLat ^ 2 + tgtLat ^ 2))
-          + holdCeiling cfg p prevLevels := by
+          + holdCeiling cfg p prevLevels + drainSpread cfg p prevLevels := by
   intro kn w Lch
   let gN := max 1 kn.latGrid
   set blkRate := cfg.rate / (cfg.capBlock : ℝ)
@@ -1227,18 +1273,9 @@ theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ
   have hraw_bd : ∑ r : Fin R, w.sync * (Lraw r - gridPoint gN kn.maxLat mRaw) ^ 2
       ≤ (R : ℝ) * (w.latency * kn.maxLat + w.tracking * (kn.maxLat ^ 2 + tgtLat ^ 2))
         + holdCeiling cfg p prevLevels := by linarith
-  dsimp only [Lch]; unfold chooseLevelsHyst; dsimp only
-  split_ifs
-  · exact ⟨_, hraw_bd⟩
-  · set downFloor := drainFloor p prevLevels
-    refine ⟨max (gridPoint gN kn.maxLat mRaw) downFloor, ?_⟩
-    refine (Finset.sum_le_sum fun r _ => ?_).trans hraw_bd
-    refine mul_le_mul_of_nonneg_left ?_ hws
-    have habs : |max (Lraw r) downFloor - max (gridPoint gN kn.maxLat mRaw) downFloor|
-        ≤ |Lraw r - gridPoint gN kn.maxLat mRaw| := abs_max_sub_max_le_abs _ _ _
-    change (max (Lraw r) downFloor - max (gridPoint gN kn.maxLat mRaw) downFloor) ^ 2 ≤ _
-    rw [← sq_abs (max (Lraw r) downFloor - _), ← sq_abs (Lraw r - _)]
-    exact pow_le_pow_left₀ (abs_nonneg _) habs 2
+  obtain ⟨a, ha⟩ := chooseLevelsHyst_sync_le_raw cfg p edges tgtLat winStats prevLevels
+    (gridPoint gN kn.maxLat mRaw) hws
+  exact ⟨a, ha.trans (add_le_add hraw_bd le_rfl)⟩
 
 end PlaySampleBallAndAlgebra
 
@@ -2385,32 +2422,11 @@ theorem chooseLevelsHyst_down_step_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
     (hstep_nn : 0 ≤ drainStep p) (r : Fin R) :
     min (assocGet prevLevels r 0) p.knobs.maxLat -
       chooseLevelsHyst cfg p edges tgtLat winStats prevLevels r ≤ drainStep p := by
-  let Lold := fun q : Fin R => sMin (assocGet prevLevels q s0) p.knobs.maxLat
-  let oldMax := (List.finRange R).foldl (fun acc q => sMax acc (Lold q)) s0
-  have hfold_ge : Lold r ≤ oldMax := by
-    have haux : ∀ (l : List (Fin R)) (init : ℝ), r ∈ l →
-        Lold r ≤ l.foldl (fun acc r' => sMax acc (Lold r')) init := by
-      intro l; induction l with
-      | nil => intro _ h; cases h
-      | cons hd tl ih =>
-          intro init h
-          simp only [List.foldl_cons]
-          rcases List.mem_cons.mp h with rfl | htl
-          · have hmono : ∀ (xs : List (Fin R)) (acc : ℝ),
-                acc ≤ xs.foldl (fun b r' => sMax b (Lold r')) acc := by
-              intro xs; induction xs with
-              | nil => intro acc; exact le_rfl
-              | cons y ys ihy =>
-                  intro acc; simp only [List.foldl_cons]
-                  exact (le_max_left acc (Lold y)).trans (ihy _)
-            exact (le_max_right init (Lold r)).trans (hmono tl _)
-          · exact ih _ htl
-    exact haux (List.finRange R) s0 (List.mem_finRange r)
   unfold chooseLevelsHyst
   simp only [List.isEmpty_eq_false_iff.mpr hne, hnot_adj, Bool.or_self,
     Bool.false_eq_true, ↓reduceIte]
   rw [sub_le_comm]
-  refine le_max_of_le_right (le_max_of_le_right (le_min ?_ (sub_le_sub_right hfold_ge _)))
+  refine le_max_of_le_right (le_max_of_le_right (le_min ?_ le_rfl))
   exact (sub_le_self _ hstep_nn).trans (min_le_right _ _)
 
 end AlgPlayedAndMutePathwise

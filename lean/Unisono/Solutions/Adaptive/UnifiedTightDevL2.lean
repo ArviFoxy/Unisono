@@ -18,7 +18,7 @@ Provides the self-contained, 100% symbolic parametric building blocks shared by 
      reference `m : Time` (`r_s m = r_s (capture n) + meanL`), eliminating `(exp κ - 1) * e.lv r`
      identically in `syncCost_le_avg_sq_sub`,
    - `chooseLevelsHyst_sync_quad_le`: exact quadratic-completion level-spread bound
-     `(b / √w.sync + √H_hyst)²` with a separate forecast-independent ceiling,
+     `(b / √w.sync + √H_hyst)² + drainSpread` with a separate forecast-independent ceiling,
    - Sharper Minkowski `L²` clock-rate bounds (`fpHostLogRateSqSharp`,
      `unified_hostPairClockRate_sq_sharp_le`, `unified_devClockRateEnv_sq_sharp_le`),
    - `card_covered_in_block_le`: exact deterministic combinatorial bound
@@ -287,9 +287,9 @@ theorem sum_max_sub_sq_le_card_mul_pred_var (hR : 0 < R) (L : Fin R → ℝ) (m 
       _ ≤ (R : ℝ) * ((R - 1 : ℕ) : ℝ) * ∑ r : Fin R, (L r - m) ^ 2 :=
             mul_le_mul_of_nonneg_left hvar_min (by positivity)
 
-/-- For positive sync weight, compare the selected levels with their
+/-- For positive sync weight, compare the raw proposals with their
 common maximum and keep the signed latency and tracking differences. This gives
-`∑ r, w.sync * (Lch r - mStar)² ≤ ((b / √w.sync) + √H_hyst)²`, where
+`∑ r, w.sync * (Lch r - a)² ≤ ((b / √w.sync) + √H_hyst)² + drainSpread`, where
 `b = (w.latency + 2 * w.tracking * maxLat) * √(R * (R - 1))` and
 `H_hyst` is the decision-specific hold charge. -/
 theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
@@ -309,7 +309,7 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
     let H_hyst := decisionHoldCharge cfg p edges tgtLat winStats prevLevels
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
-        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 := by
+        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 + drainSpread cfg p prevLevels := by
   intro kn w Lch b H_hyst
   let gN := max 1 kn.latGrid
   set blkRate := cfg.rate / (cfg.capBlock : ℝ)
@@ -435,21 +435,12 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
     exact quad_le_of_sq_le_linear_add hws (by dsimp only [b]; positivity)
       (decisionHoldCharge_nonneg cfg p edges tgtLat winStats prevLevels)
       (Real.sqrt_nonneg _) hquad_in
-  dsimp only [Lch]; unfold chooseLevelsHyst; dsimp only
-  split_ifs
-  · exact ⟨_, hraw_bd⟩
-  · set downFloor := drainFloor p prevLevels
-    refine ⟨max (gridPoint gN kn.maxLat mRaw) downFloor, ?_⟩
-    refine (Finset.sum_le_sum fun r _ => ?_).trans hraw_bd
-    refine mul_le_mul_of_nonneg_left ?_ hws.le
-    have habs : |max (Lraw r) downFloor - max (gridPoint gN kn.maxLat mRaw) downFloor|
-        ≤ |Lraw r - gridPoint gN kn.maxLat mRaw| := abs_max_sub_max_le_abs _ _ _
-    change (max (Lraw r) downFloor - max (gridPoint gN kn.maxLat mRaw) downFloor) ^ 2 ≤ _
-    rw [← sq_abs (max (Lraw r) downFloor - _), ← sq_abs (Lraw r - _)]
-    exact pow_le_pow_left₀ (abs_nonneg _) habs 2
+  obtain ⟨a, ha⟩ := chooseLevelsHyst_sync_le_raw cfg p edges tgtLat winStats prevLevels
+    (gridPoint gN kn.maxLat mRaw) hws.le
+  exact ⟨a, ha.trans (add_le_add hraw_bd le_rfl)⟩
 
 /-- Coarse version independent of the forecast and target. The command
-history still enters through the possible rise up to the delay horizon. -/
+history still enters through the possible rise and the spread of retained delays. -/
 theorem chooseLevelsHyst_sync_quad_le_ceiling (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
@@ -468,11 +459,11 @@ theorem chooseLevelsHyst_sync_quad_le_ceiling (cfg : AlgConfig H R ℝ)
     let H_hyst := holdCeiling cfg p prevLevels
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
-        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 := by
+        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 + drainSpread cfg p prevLevels := by
   intro kn w Lch b H_hyst
   obtain ⟨a, ha⟩ := chooseLevelsHyst_sync_quad_le cfg p edges tgtLat winStats prevLevels
     hR hmax htgt_nn hws hwl hwt hmp hpred_anti
-  refine ⟨a, ha.trans (pow_le_pow_left₀ ?_ (add_le_add le_rfl (Real.sqrt_le_sqrt ?_)) 2)⟩
+  refine ⟨a, ha.trans (add_le_add (pow_le_pow_left₀ ?_ (add_le_add le_rfl (Real.sqrt_le_sqrt ?_)) 2) le_rfl)⟩
   · positivity
   · exact decisionHoldCharge_le_ceiling cfg p edges tgtLat winStats prevLevels
       hmax.le hws.le hprice

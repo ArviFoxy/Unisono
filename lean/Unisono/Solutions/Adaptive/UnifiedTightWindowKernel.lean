@@ -127,6 +127,26 @@ def decisionPriorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : K :=
   if coldSyncBlocked cfg p edges r st then s0 else priorCharge cfg p st
 
+/-- Synchronization cost of a delay vector around one common anchor. -/
+def syncAt (p : DerivedParams K) (lv : Fin R → K) (a : K) : K :=
+  (List.finRange R).foldl (fun total r =>
+    let d := sSub (lv r) a
+    sAdd total (sMul p.weights.sync (sMul d d))) s0
+
+/-- The deadline score selects its best anchor on the same quadratic grid. -/
+def gridSpread (p : DerivedParams K) (lv : Fin R → K) : K :=
+  let g := max 1 p.knobs.latGrid
+  (cheapestCap g fun j => syncAt p lv (gridPoint g p.knobs.maxLat j)).2
+
+/-- The actual command need not lie on the grid. The unnormalized variance
+prices the change in spread when restoring the fractional delays. -/
+def levelMean (lv : Fin R → K) : K :=
+  if R = 0 then s0 else
+    sDiv ((List.finRange R).foldl (fun total r => sAdd total (lv r)) s0) (AlgScalar.ofNat R)
+
+def levelSpread (p : DerivedParams K) (lv : Fin R → K) : K :=
+  syncAt p lv (levelMean lv)
+
 /-- Extra latency and tracking price when the downward limit raises a level.
 Keep the sign of the tracking change, including moves toward the target. -/
 def floorPrice (p : DerivedParams K) (target raw chosen : K) : K :=

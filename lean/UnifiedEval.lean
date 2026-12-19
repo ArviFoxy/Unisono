@@ -1462,6 +1462,8 @@ structure WindowAudit where
   directBound : Float := 0
   rawGap : Float := 0
   floorCap : Float := 0
+  gridShift : Float := 0
+  fractionalShift : Float := 0
   retained : Float := 0
   heldDelay : Float := 0
   lateDebit : Float := 0
@@ -1501,6 +1503,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut directBound := 0.0
   let mut rawGap := 0.0
   let mut floorCap := 0.0
+  let mut gridShift := 0.0
+  let mut fractionalShift := 0.0
   let mut retained := 0.0
   let mut heldDelay := 0.0
   let mut lateDebit := 0.0
@@ -1539,6 +1543,12 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       if prior.start > d.start then throw "Out of order sender commitments"
     let actual := (List.finRange R).map fun r => (r,d.levels.getD r.val 0)
     let added := addedDelay d.previous actual
+    for r in List.finRange R do
+      let old := assocGet d.previous r 0
+      let proposed := d.raw.getD r.val 0
+      let next := assocGet actual r 0
+      unless max 0 (next - old) == max 0 (proposed - old) do
+        throw s!"Descent limiter changed the fill at {d.start}, speaker {r.val}"
     let net := totalDelay actual - totalDelay d.previous
     let delayCredit := delayBalance cfg p actual d.newSwitch - delayBalance cfg p d.previous d.oldSwitch
     unless net ≤ added + 1e-8 && added ≤ delayCredit + 1e-8 do
@@ -1590,10 +1600,14 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let past := physicalTable cfg p cap first d.pastStart d.start
     let future := physicalTable cfg p cap first lo hi
     let alt := chooseBayesErmList cfg p future d.target
-    -- Price the last fully covered bin, then restore the actual latency
-    -- and tracking cost. The common floor contracts the spread further.
+    -- Account separately for the change of the optimal grid anchor
+    -- and the spread of the actual fractional commands.
     let grid := d.levels.map (gridSnap p)
-    let lift := (grid.zipWith (floorPrice p d.target) d.levels).sum
+    let snapped := fun r : Fin R => grid.getD r.val 0
+    let levels := fun r : Fin R => d.levels.getD r.val 0
+    let bins := gridSpread p snapped - gridSpread p raw
+    let fractional := levelSpread p levels - levelSpread p snapped
+    let lift := (grid.zipWith (floorPrice p d.target) d.levels).sum + fractional
     let v := compareWindow cfg p d.target d.forecast d.reported past future grid best alt
     let index := fun L => gridFloorIdx p.knobs.latGrid p.knobs.maxLat L
     let charge := ((List.finRange R).map fun r =>
@@ -1602,14 +1616,15 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let movement := fun (a b : List (List Float)) => ((List.finRange R).map fun r =>
       intervalMovement cfg p (a.getD r.val []) (b.getD r.val [])
         (index (grid.getD r.val 0)) (index (alt.getD r.val 0))).sum
+    let prior := movement d.forecast d.reported
     let reporting := movement d.reported past
     let drift := movement past future
-    let bound := v.hysteresis + charge + reporting + drift - v.rejected
+    let bound := v.hysteresis + prior + reporting + drift - v.rejected
     let gap := v.applied - v.alternative
     let check := v.hysteresis + v.prior + v.reporting + v.drift - v.rejected
     let rawLoss := score d.raw - score best
     let raised := d.raw.zipWith (fun x y => y-x) d.levels
-    let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum
+    let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum + bins + fractional
     let extra := ((List.finRange R).map fun r => retainedDelivery cfg p
       (d.forecast.getD r.val []) (d.raw.getD r.val 0) (grid.getD r.val 0)).sum
     if d.previous.isEmpty then
@@ -1621,7 +1636,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
           throw s!"First command is more expensive than startup cap {j}"
     let stepGain := score old - score d.raw
     let stepPrice := capPrice cfg p d.previous raw
-    let priced := hold + (price - extra) + charge + reporting + drift - v.rejected
+    let priced := hold + (price - extra) + prior + reporting + drift - v.rejected
     let command := evalBayesErmScoreList cfg p onTime d.target grid + lift
     let lateLimit := lateBudget priced v.alternative command
     let mut bad := 0
@@ -1641,7 +1656,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       throw s!"Invalid late-block allowance at {lo}, count={bad} debit={debit} cap={lateLimit}"
     unless d.raw.length == R && d.levels.length == R && price.isFinite &&
         priced.isFinite && adjusted ≤ priced + tol && raised.all (· ≥ -tol) &&
-        -tol ≤ extra && v.hysteresis + lift + extra ≤ rawLoss + price + tol &&
+        -tol ≤ extra && (v.hysteresis + lift + extra - (rawLoss + price)).abs ≤ tol &&
         hold.isFinite && hold ≤ threshold + tol && rawLoss ≤ hold + tol &&
         threshold ≤ ceiling + tol && hold + buffer ≤ budget + tol && buffer ≤ full + tol &&
         gap + lift + buffer ≤ priced + (budget - hold) + tol &&
@@ -1649,8 +1664,9 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
         (d.raw == base || (credit > 0 && (saved - credit - stepPrice).abs ≤ tol)) &&
         (!large || (buffer ≤ stepPrice + tol && stepPrice < stepGain + tol)) do
       throw s!"Invalid switch price at block {lo}, raw={rawLoss}, hold={hold}, floor={price}, total={v.hysteresis}"
-    unless gap.isFinite && check.isFinite && bound.isFinite && gap ≤ bound + tol &&
-        (v.reporting - reporting).abs ≤ tol && (v.drift - drift).abs ≤ tol && v.prior ≤ charge + tol &&
+    unless gap.isFinite && check.isFinite && bound.isFinite && (gap-bound).abs ≤ tol &&
+        (v.prior - prior).abs ≤ tol && (v.reporting - reporting).abs ≤ tol && (v.drift - drift).abs ≤ tol &&
+        v.prior ≤ charge + tol &&
         charge ≤ d.priorCap + tol && charge ≥ -tol && gap ≥ -tol && v.rejected ≥ -tol &&
         v.hysteresis ≥ -tol && (gap-check).abs ≤ tol do
       throw s!"Inconsistent window scores at block {lo}, gap={gap}, decomposition={check}"
@@ -1668,6 +1684,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     pricedBound := pricedBound + f*priced
     rawGap := rawGap + f*rawLoss
     floorCap := floorCap + f*price
+    gridShift := gridShift + f*bins
+    fractionalShift := fractionalShift + f*fractional
     retained := retained + f*extra
     heldDelay := heldDelay + f*raised.sum
     priorCap := priorCap + f*d.priorCap
@@ -1691,7 +1709,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       prefixUnpaid ≤ netLimit + 1e-8 * (1 + netLimit) do
     throw s!"Commanded fill through source frame {lastFrame} exceeded the prefix allowance"
   let perSecond := cfg.rate / ((w.stop-w.warm)*R.toFloat)
-  return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,retained,heldDelay,
+  return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,gridShift,fractionalShift,retained,heldDelay,
     lateDebit,max 0 lateCap,scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
     bufferPrice,jumpGain,switchCap,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
@@ -1959,6 +1977,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let mut ys := p.samples
     let mut missedDeadline := p.late
     -- A callback past the drain cannot authorize any earlier output.
+    unless d.line.starts[d.line.starts.size-1]! ≥ limit do
+      throw "Output timeline ends before the drain"
     let capacity := (d.line.starts.size-1) * d.line.block
     while ys.size < capacity && d.line.time ys.size < limit do
       if w.inside (d.line.time ys.size) then missedDeadline := missedDeadline+1
@@ -2084,6 +2104,13 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let badClock := scoreSpeaker 1 line ⟨4,floats [0,8,16]⟩ (floats [0,-1,4]) w
   check (!badClock.validResume) "reject output timing outside the oscillator envelope"
   check (close a.rough (0.25/3)) "roughness across silence"
+  let pending := scoreSpeaker 1 line line (floats [0,1,-1,-1,-1,5,6.5]) ⟨0,2,3⟩
+  let resolved := scoreSpeaker 1 line line (floats [0,1,-1,-1,-1,5,6.5]) ⟨0,2,5⟩
+  let tailCap := roughnessDrainCap (1 : Float) 0.5 3
+  check (pending.pendingRough && !resolved.pendingRough && pending.rough == 0 &&
+    close resolved.rough (0.25/5) && resolved.rough ≤ tailCap &&
+    roughnessDrainCap (1 : Float) 0 3 < resolved.rough)
+    "an unresolved speed change needs a drain allowance at the actual speed bound"
   check (close a.coveredSeconds 3) "covered duration excludes muted and skipped source frames"
   check (a.first[3]!.isNaN && close a.first[6]! (3+1/1.5)) "no cover across gaps"
   let b := scoreSpeaker 1 line line (floats [0.5,1.5,0.5,1.5]) w
@@ -2208,7 +2235,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let prompt := [onTimeTable 2, onTimeTable 2]
   let wanted := chooseBayesErmList cfg gradual prompt 0
   let proposal := chooseLevelsHystBaseList cfg gradual prompt 0 high wanted
-  let descent := drainFloor gradual high
+  let descent := drainFloor gradual high 0
   check (wanted == [0,0] && proposal == wanted && 2 < base && !allowDownwardJump cfg gradual &&
     0.25 < descent && descent < 1 && close (1-descent) (drainStep gradual) &&
     gridPoint 2 (1 : Float) (gridBucket 2 1 descent) == 1)
@@ -2355,10 +2382,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     floorPrice pricing 1 0.5 0.5 == 0) "raising a level toward the target credits tracking"
   let top := gate.knobs.maxLat
   let step := drainStep gate
-  let once := drainFloor gate (R := 2) [(0,top),(1,top)]
-  let twice := drainFloor gate (R := 2) [(0,once),(1,once)]
+  let once := drainFloor gate (R := 2) [(0,top),(1,top)] 0
+  let twice := drainFloor gate (R := 2) [(0,once),(1,once)] 0
   check (0 < step && step < top && close (top-once) step && close (once-twice) step &&
-    gridSnap gate once < once && drainFloor gate (R := 2) [(0,0.0),(1,0.0)] == 0)
+    gridSnap gate once < once && drainFloor gate (R := 2) [(0,0.0),(1,0.0)] 0 == 0)
     "accumulate sub-bin descent from the actual previous commands"
   let drain := { gate with weights := { gate.weights with latency := cfg.rate / kn.ermRoundDur } }
   let blocked := [(1,{ edge with minRtt := over }),(2,{ edge with minRtt := over })]
@@ -2386,9 +2413,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (cheapestCap 3 (fun j => if j == 1 || j == 2 then (0 : Float) else 1) == (1,0))
     "equal prices keep the earliest cap"
   let descend (x : Float) := chooseLevelsHystList cfg drain blocked 0 (fun _ => empty) [(0,x),(1,0)]
-  check (descend top == [once,once] && descend once == [twice,twice] &&
+  check (descend top == [once,0] && descend once == [twice,0] &&
     descend (gridSnap gate once) != descend once)
-    "the sender carries the fractional command forward across two decisions"
+    "a draining speaker keeps its fractional progress without forcing its peer to fill"
+  let split := fun r : Fin 2 => if r == 0 then 0.0 else 1.0
+  let spreadTest := {small with weights := {costs with sync := 2}}
+  check (close (levelSpread spreadTest split) 1 && close (gridSpread spreadTest split) 1.25 &&
+      close (levelSpread spreadTest (fun _ : Fin 2 => 1)) 0)
+    "charge a split command at the continuous mean and at its nearest grid anchor"
   let first := risks empty
   let filled := risks (recordDelay kn empty 0.01)
   for row in [first, filled, risks (recordLost empty)] do
@@ -2621,6 +2653,9 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "three late speaker-blocks out of two source blocks, with the full command price deducted"
   check (close (intervalMovement cfg p [1,0.5] [0.75,0] 0 1) (cfg.rate/4) &&
     close (intervalMovement cfg p [1,0.5] [0.75,0.25] 0 1) 0) "common losses cancel"
+  check (close (intervalMovement cfg p [1,0] [1,0.25] 0 1) (-cfg.rate/4) &&
+    close (intervalMovement cfg p [1,0] [1,0.25] 1 0) (cfg.rate/4))
+    "signed prior contributions reverse with the two decisions"
   let short := intervalCharge cfg p kn.priorBlocks [1,0] [1,0.25] 0 1
   let long := intervalCharge cfg p kn.priorBlocks [1,0] [1,0.25] 1 0
   check (close short (cfg.rate/2) && close long (cfg.rate/4) &&
@@ -2702,6 +2737,8 @@ def summarize (ts : List Trial) (g : Trial → Float) : String :=
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
+  unless w.drain > Float.exp maxClockLogRateK / cfg.rate do
+    throw (IO.userError "Drain must exceed the maximum output period")
   let params := deriveParams cfg la weights tkn
   let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
   let pi := Float.acos (-1)
@@ -2753,8 +2790,16 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"{label} meanWeight={fmtF (sumW/o.runs.toFloat)} " ++
     s!"effectiveSeeds={fmtF (square sumW / sumW2)}")
   let mean := summarize trials
+  let tailCap := roughnessDrainCap cfg.rate tkn.speedBound w.drain
+  let pending (t : Trial) := tailCap * t.result.pending.toFloat /
+    ((max 1 R).toFloat * o.seconds.toFloat)
+  let chargedCosts (t : Trial) := {t.result.costs with
+    roughness := t.result.costs.roughness + pending t}
   let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
   IO.println s!"{label} weighted total {c (CostVec.weightedSum weights)}"
+  if trials.any (fun t => t.result.pending != 0) then
+    IO.println (s!"  observed total omits pending roughness. Charges include a weighted allowance " ++
+      s!"in trillionths of a cost unit/s {mean (fun t => 1e12 * weights.roughness * pending t)}")
   if o.windows then
     IO.println (s!"  retries across links /s {mean (fun t => t.retries.toFloat/o.seconds.toFloat)} " ++
       s!"largest batch {trials.foldl (fun n t => max n t.largestBatch) 0}")
@@ -2834,7 +2879,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       let ratio (x y : Float) := if y > 0 then fmtF (x/y) 5 else "undefined"
       let silence := sum (·.arrival.silence)
       let charge (miss : Trial → Float) (t : Trial) :=
-        ({t.result.costs with missed := miss t}).weightedSum weights
+        ({chargedCosts t with missed := miss t}).weightedSum weights
       for t in trials do
         let value := t.result.costs.weightedSum weights
         let tol := 1e-8 * (1 + value)
@@ -2842,8 +2887,6 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
             t.arrival.floor ≤ value + tol && value ≤ charge schedule t + tol &&
             schedule t ≤ fromWindows t + 1e-8 * (1 + schedule t) do
           throw (IO.userError "Inconsistent prefix floor, playback, schedule or commitment charge")
-      if trials.any (fun t => t.result.pending != 0) then
-        IO.println "  prefix estimate omits roughness across a break unresolved at the drain"
       for (kind,miss) in [("schedule",schedule),("commitment",fromWindows)] do
         let total := charge miss
         let u := sum total
@@ -2909,13 +2952,13 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       "(in expectation only)")
     -- Pair the other five costs with the same playback correction.
     -- Clipping a negative sample would bias the expected repair credit.
-    let debit (t : Trial) := ({t.result.costs with
+    let debit (t : Trial) := ({chargedCosts t with
       missed := t.physical.initialMiss + t.physical.outside + correction t}).weightedSum weights
     let copy (t : Trial) := weights.missed * t.physical.laterCopy
     let decode (t : Trial) := weights.missed * t.physical.laterRank
     let service (t : Trial) := debit t - copy t - decode t
     for t in trials do
-      let joint := ({t.result.costs with missed := schedule t}).weightedSum weights
+      let joint := ({chargedCosts t with missed := schedule t}).weightedSum weights
       let diff := weights.missed * (t.demand.nominal - net t)
       unless (service t).isFinite do
         throw (IO.userError "Nonfinite service estimate")
@@ -2936,6 +2979,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       t.audit.terms.applied - t.audit.terms.alternative - t.audit.terms.prior + t.audit.priorCap)}"
     IO.println (s!"  before downward limit {mean (·.audit.rawGap)} floor price {mean (·.audit.floorCap)} " ++
       s!"held ms {mean (fun t => 1000*t.audit.heldDelay)}")
+    IO.println (s!"  spread price on grid {mean (·.audit.gridShift)} " ++
+      s!"fractional change {mean (·.audit.fractionalShift)}")
     IO.println (s!"  retained delivery credit {mean (·.audit.retained)} " ++
       s!"net floor price {mean (fun t => t.audit.floorCap - t.audit.retained)}")
     IO.println (s!"  intermediate deadlines, savings before new buffer price {mean (·.audit.scoreSaved)} " ++
@@ -2957,7 +3002,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"{mean (fun t => t.audit.terms.applied - t.audit.terms.alternative + t.audit.bufferPrice)} " ++
       s!"bound {mean (fun t => t.audit.pricedBound + (t.audit.switchCap - t.audit.holdCap))}")
     IO.println s!"  constant forecast allowance removed {mean (·.audit.excludedPrior)}"
-    IO.println s!"  interval cap {mean (·.audit.intervalCap)} gap using interval {mean (·.audit.directBound)}"
+    IO.println (s!"  one-sided interval cap {mean (·.audit.intervalCap)} " ++
+      s!"credit from signed prior {mean (fun t => t.audit.intervalCap - t.audit.terms.prior)} " ++
+      s!"gap using signed intervals {mean (·.audit.directBound)}")
   let wc := (trials.map fun t => t.result.costs.scale t.weight).foldl CostVec.add CostVec.zero
   let a := wc.scale (1/o.runs.toFloat)
   IO.println (s!"  Weighted sync={fmtF (a.sync*weights.sync)} lat={fmtF (a.latency*weights.latency)} " ++

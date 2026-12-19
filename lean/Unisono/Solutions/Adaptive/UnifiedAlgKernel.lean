@@ -1114,13 +1114,11 @@ def drainStep (p : DerivedParams K) : K :=
   sMin (smoothRoom p)
     (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
 
-/-- Keep the commanded delay continuous between histogram deadlines. Reading
-the previous *actual* command preserves partial progress on the next decision.
-The common floor cannot increase pairwise speaker separation. -/
-def drainFloor (p : DerivedParams K) (prev : List (Fin R × K)) : K :=
-  let oldMax := (List.finRange R).foldl (fun acc r =>
-    sMax acc (sMin (assocGet prev r s0) p.knobs.maxLat)) s0
-  sMax s0 (sMin p.knobs.maxLat (sSub oldMax (drainStep p)))
+/-- Limit each speaker's descent from its own last continuous command.
+A large buffer at a peer must never force this speaker to fill. -/
+def drainFloor (p : DerivedParams K) (prev : List (Fin R × K)) (r : Fin R) : K :=
+  let old := sMin (assocGet prev r s0) p.knobs.maxLat
+  sMax s0 (sMin p.knobs.maxLat (sSub old (drainStep p)))
 
 /-- Lower deadline used to price a continuous command on the delivery grid. -/
 def gridSnap (p : DerivedParams K) (x : K) : K :=
@@ -1128,15 +1126,14 @@ def gridSnap (p : DerivedParams K) (x : K) : K :=
   gridPoint g p.knobs.maxLat (gridFloorIdx g p.knobs.maxLat x)
 
 /-- Limit descent after the empirical risk comparison, without rounding
-the common floor back up to the previous grid point. -/
+a fractional command back up to the previous grid point. -/
 def chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : Fin R → K :=
   let Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
   if prevLevels.isEmpty || allowDownwardJump cfg p then Lraw
   else
-    let downFloor := drainFloor p prevLevels
-    fun r => sMax (Lraw r) downFloor
+    fun r => sMax (Lraw r) (drainFloor p prevLevels r)
 
 /-- Memoized list-returning implementation of `chooseBayesErm`: computes `probList` and `LmStar`
 once (avoiding `Fin R → K` closure eta-expansion recomputation), provably identical to
@@ -1253,8 +1250,7 @@ def chooseLevelsHystList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPar
   let LrawList := chooseLevelsHystRawList cfg p edges tgtLat winStats prevLevels
   if prevLevels.isEmpty || allowDownwardJump cfg p then LrawList
   else
-    let downFloor := drainFloor p prevLevels
-    (List.finRange R).map fun r => sMax (LrawList.getD r.val s0) downFloor
+    (List.finRange R).map fun r => sMax (LrawList.getD r.val s0) (drainFloor p prevLevels r)
 
 theorem finRange_map_getD {R : Nat} {α : Type} (f : Fin R → α) (d : α) (r : Fin R) :
     ((List.finRange R).map f).getD r.val d = f r := by

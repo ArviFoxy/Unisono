@@ -348,6 +348,16 @@ def decisionCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   ∑ r, intervalCharge cfg p (win r).total (rawTable p.knobs.latGrid (win r))
     (speakerCombMissProb cfg p edges tgt r (win r)) (idx (x r)) (idx (y r))
 
+/-- Signed change in the relative price of two grid decisions when the
+forecast is replaced by the sender's reports. Use the same interval
+movement as for later reporting and delivery changes. -/
+def decisionPriorCost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+    (x y : Fin R → ℝ) : ℝ :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  ∑ r, intervalMovement cfg p (speakerCombMissProb cfg p edges tgt r (win r))
+    (rawTable p.knobs.latGrid (win r)) (idx (x r)) (idx (y r))
+
 /-- A pathwise comparison on subsequently delivered blocks. Keep the price
 the alternative would have paid at decision time, which offsets the change
 in its relative performance. No independence of the two windows is needed. -/
@@ -360,8 +370,9 @@ theorem decisionTerms_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     let v := decisionTerms cfg p edges tgt win past future prev alt
     let pen := gridPenalty cfg p
     v.applied - v.alternative = v.hysteresis + v.prior + v.reporting + v.drift - v.rejected ∧
-    0 ≤ v.hysteresis ∧ 0 ≤ v.rejected ∧ v.prior ≤
-      decisionCharge cfg p edges tgt win (chooseLevelsGrid cfg p edges tgt win prev) alt ∧
+    0 ≤ v.hysteresis ∧ 0 ≤ v.rejected ∧
+    v.prior = decisionPriorCost cfg p edges tgt win (chooseLevelsGrid cfg p edges tgt win prev) alt ∧
+    v.prior ≤ decisionCharge cfg p edges tgt win (chooseLevelsGrid cfg p edges tgt win prev) alt ∧
     ∃ i : Fin R → ℕ,
       (∀ r, chooseLevelsGrid cfg p edges tgt win prev r =
         gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧ i r ≤ max 1 p.knobs.latGrid) ∧
@@ -370,18 +381,22 @@ theorem decisionTerms_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let x := chooseLevelsGrid cfg p edges tgt win prev
   let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
   obtain ⟨i, hi⟩ := chooseLevelsGrid_grid_mem cfg p edges tgt win prev hs
+  have h := score_gap_change cfg p tgt (fun r => rawTable p.knobs.latGrid (win r)) q
+    x alt hi hj hmax hs
   dsimp only [decisionTerms, compareWindow]
   simp only [evalBayesErmScoreList_eq]
   refine ⟨?_, sub_nonneg.mpr (forecast_min_le cfg p edges tgt win x hi hmax hs),
-    sub_nonneg.mpr (forecast_min_le cfg p edges tgt win alt hj hmax hs), ?_, i, hi,
+    sub_nonneg.mpr (forecast_min_le cfg p edges tgt win alt hj hmax hs), ?_, ?_, i, hi,
     score_gap_raw cfg p tgt past win x alt hi hj hmax hs,
     score_gap_raw cfg p tgt future past x alt hi hj hmax hs⟩
   · have hsub (a b : ℝ) : Unisono.Spec.UnifiedWorldKernel.sSub a b = a - b := rfl
     simp only [hsub]
     ring
-  · have h := score_gap_change cfg p tgt (fun r => rawTable p.knobs.latGrid (win r)) q
-      x alt hi hj hmax hs
-    unfold decisionCharge
+  · refine h.trans (Finset.sum_congr rfl fun r _ => ?_)
+    rw [(hi r).1, (hj r).1, gridFloorIdx_gridPoint hmax (hi r).2,
+      gridFloorIdx_gridPoint hmax (hj r).2]
+    rfl
+  · unfold decisionCharge
     refine h.trans_le (Finset.sum_le_sum fun r _ => ?_)
     rw [(hi r).1, (hj r).1, gridFloorIdx_gridPoint hmax (hi r).2,
       gridFloorIdx_gridPoint hmax (hj r).2]

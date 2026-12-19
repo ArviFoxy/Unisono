@@ -64,6 +64,15 @@ def resumeCap (drift drop : K) : Nat :=
 @[inline] def roughness (v v' mid mid' : K) : K :=
   sDiv (square (sSub v' v)) (sSub mid' mid)
 
+/-- One unresolved roughness term per speaker can straddle the end of
+a finite trace. Its two midpoints are separated by at least the drain
+minus one maximum output period. Use only for a longer drain. -/
+def roughnessDrainCap (rate u drain : K) : K :=
+  let e := sMul (sQ 2 1) maxClockLogRateK
+  let hi := sMul (sAdd s1 u) (sExp e)
+  let lo := sMul (sSub s1 u) (sExp (sNeg e))
+  sDiv (square (sSub hi lo)) (sSub drain (sDiv (sExp maxClockLogRateK) rate))
+
 /-- Sum over *unordered* speaker pairs, including only speakers covering this frame.
 The normalization uses the entire deployment, even on partial playback. -/
 @[inline] def frameCosts (times : Array (Option K)) (cap target dt : K) : K × K × K := Id.run do
