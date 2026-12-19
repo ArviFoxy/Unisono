@@ -162,6 +162,22 @@ def triggeredResidualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let fee := sMul (sMul p.weights.missed cfg.rate) (residualStep cfg p)
   sMin (residualRate cfg p) (sMul fee (triggerRate p))
 
+/-- Expected revisions through nominal source time T. Count first
+replies once per host and allow one extra observation of the initial
+target. The last handover can advance the counter by one block. -/
+def prefixRevisionLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (hosts : Nat) (T : K) : K :=
+  sAdd (sMul (sAdd T cfg.blockDur) (triggerRate p)) (AlgScalar.ofNat (hosts + 1))
+
+/-- Per-speaker weighted nominal fill left unpaid up to source time T.
+The cooldown is pathwise. The trigger count holds in expectation. -/
+def prefixResidualLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (hosts : Nat) (T : K) : K :=
+  let price := sMul p.weights.missed cfg.rate
+  let initial := sMul price (residualCap cfg p 0)
+  let fee := sMul price (residualStep cfg p)
+  let frame := AlgScalar.floorNat (sMul T cfg.rate)
+  sMin (sMul price (residualCap cfg p frame))
+    (sAdd initial (sMul fee (prefixRevisionLimit cfg p hosts T)))
+
 /-- Count a commitment's buffer price once, regardless of how long
 the next command remains active. The units are weighted frames. -/
 def unpricedFill (cfg : AlgConfig H R K) (p : DerivedParams K)

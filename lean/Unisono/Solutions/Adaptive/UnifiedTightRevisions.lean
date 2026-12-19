@@ -736,6 +736,108 @@ theorem targetRevisionRate_eq :
   rw [Real.exp_add,Real.exp_log (by norm_num)]
   rfl
 
+omit [DecidableEq H] in
+private theorem prefixRevisionLimit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (T : Time) :
+    prefixRevisionLimit (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+      (Fintype.card H) T =
+      fpTargetSwRateMean * Revisions.horizon dep T + Revisions.fixedCount dep kn.ermRoundDur T := by
+  change (T + (AlgConfig.ofDeployment dep).blockDur) *
+    (1 / kn.ermRoundDur + (targetRevisionRate : ℝ)) + ((Fintype.card H + 1 : ℕ) : ℝ) = _
+  rw [targetRevisionRate_eq,Nat.cast_add,Nat.cast_one]
+  unfold Revisions.horizon Revisions.fixedCount
+  ring
+
+/-- Expected number of actual changes after the opening, up to the
+last source frame of the prefix. The event horizon may include an
+arbitrary drain and may depend on the entire sample path. -/
+theorem unified_revisionCount_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) {T : Time} (ht : 0 ≤ T)
+    (N : UnifiedSpace H R → ℕ) :
+    (∫⁻ ω, ENNReal.ofReal
+      (revisionCount dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊) ∂unifiedMeasure) ≤
+      ENNReal.ofReal (prefixRevisionLimit (AlgConfig.ofDeployment dep)
+        (tightParamsOfDeployment dep la c kn) (Fintype.card H) T) := by
+  rw [prefixRevisionLimit_eq]
+  exact Revisions.expected_count dep la c hk ht N
+
+/-- Full-prior cost of unpaid nominal buffer increases per speaker
+through source time T. Use both the pathwise frame budget and the
+expected number of revision triggers. The opening is charged once. -/
+theorem unified_cumulativeUnpriced_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
+    (N : UnifiedSpace H R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    (∫⁻ ω, ENNReal.ofReal
+      (cumulativeUnpriced dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixResidualLimit cfg p (Fintype.card H) T) := by
+  intro cfg p
+  let F := ⌊T * dep.rate⌋₊
+  let price := (c.missed : ℝ) * dep.rate
+  let fee := price * residualStep cfg p
+  let initial := price * residualCap cfg p 0
+  let limit := prefixRevisionLimit cfg p (Fintype.card H) T
+  have hm : 0 ≤ price := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have hf : 0 ≤ fee := mul_nonneg hm (residualStep_nonneg dep la c hk)
+  have hi : 0 ≤ initial := mul_nonneg hm (residualCap_zero_nonneg dep la c hk)
+  have hl : 0 ≤ limit := by
+    unfold limit cfg p
+    rw [prefixRevisionLimit_eq]
+    exact add_nonneg (mul_nonneg Revisions.mean_nonneg (Revisions.horizon_nonneg dep ht))
+      (Revisions.fixed_nonneg dep ht hk.ermRoundDur_pos)
+  change _ ≤ ENNReal.ofReal (min (price * residualCap cfg p F) (initial + fee * limit))
+  rw [ENNReal.ofReal_min]
+  refine le_min (unified_cumulativeUnpriced_le dep la c hk hR N F) ?_
+  rw [ENNReal.ofReal_add hi (mul_nonneg hf hl), ENNReal.ofReal_mul hf]
+  refine le_trans ?_ ((revision_prefix_le dep la c hk hR N F).trans
+    (add_le_add le_rfl (mul_le_mul_right (unified_revisionCount_prefix_le dep la c hk ht N) _)))
+  refine lintegral_mono fun ω => ENNReal.ofReal_le_ofReal ?_
+  exact div_le_div_of_nonneg_right
+    (cumulativeUnpriced_le_revisions dep la c hk (unifiedWorld dep ω) hR (N ω) F).1
+    (Nat.cast_nonneg _)
+
+omit [DecidableEq H] in
+/-- Exact improvement over the cooldown ceiling. The opening cancels.
+A strict saving requires both a positive price per revision and fewer
+expected triggers than the number of whole cooldowns in the prefix. -/
+theorem prefixResidualLimit_saving (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (T : Time) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    let fee := price * residualStep cfg p
+    let F := ⌊T * dep.rate⌋₊
+    let slots : ℝ := ((F / levelSwitchCooldown cfg kn : ℕ) : ℝ)
+    let triggers := prefixRevisionLimit cfg p (Fintype.card H) T
+    let old := price * residualCap cfg p F
+    let new := prefixResidualLimit cfg p (Fintype.card H) T
+    old - new = fee * max 0 (slots - triggers) ∧
+      (new < old ↔ 0 < fee ∧ triggers < slots) := by
+  intro cfg p price fee F slots triggers old new
+  let initial := price * residualCap cfg p 0
+  have hf : 0 ≤ fee := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (residualStep_nonneg dep la c hk)
+  have he : old = initial + fee * slots := by
+    unfold old
+    rw [residualCap_affine, mul_add, ← mul_assoc, add_comm]
+    rfl
+  have saving : old - new = fee * max 0 (slots - triggers) := by
+    change old - min old (initial + fee * triggers) = _
+    rw [he]
+    rcases le_total slots triggers with h | h
+    · rw [min_eq_left (add_le_add le_rfl (mul_le_mul_of_nonneg_left h hf)),
+        sub_self, max_eq_left (sub_nonpos.mpr h), mul_zero]
+    · rw [min_eq_right (add_le_add le_rfl (mul_le_mul_of_nonneg_left h hf)),
+        add_sub_add_left_eq_sub, max_eq_right (sub_nonneg.mpr h), mul_sub]
+  refine ⟨saving, ?_⟩
+  rw [← sub_pos, saving]
+  rcases hf.eq_or_lt with h | h
+  · rw [← h, zero_mul]
+    simp only [lt_self_iff_false, false_and]
+  · rw [mul_pos_iff_of_pos_left h, lt_max_iff, sub_pos, lt_self_iff_false,
+      false_or, and_iff_right h]
+
 /-- Full-prior revision frequency, in nominal source seconds. The
 event horizon may depend on all sampled paths. No delivery, learning,
 tracking or playback hypotheses enter the count. -/

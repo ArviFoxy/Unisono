@@ -1993,7 +1993,18 @@ theorem residualCap_affine (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (F 
     ring
 
 omit [DecidableEq H] in
-private theorem residualStep_nonneg :
+theorem residualCap_zero_nonneg :
+    0 ≤ residualCap (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) 0 := by
+  unfold residualCap
+  split
+  · exact mul_nonneg (smoothRoom_nonneg dep la c hk) (Nat.cast_nonneg _)
+  exact add_nonneg (mul_nonneg (refillShare_spec _ (smoothRoom_nonneg dep la c hk)
+    (drain_nonneg dep la c hk)).1 (add_nonneg hk.maxLat_pos.le
+      (mul_nonneg (descent_nonneg dep la c hk) (Nat.cast_nonneg _))))
+    (initialReserve_nonneg dep la c hk)
+
+omit [DecidableEq H] in
+theorem residualStep_nonneg :
     0 ≤ residualStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) := by
   unfold residualStep
   split
@@ -2242,7 +2253,9 @@ theorem revisionRate_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
   · exact (Nat.cast_le.mpr (revisionCount_le dep la c hk (unifiedWorld dep ω) hR (N T ω) f)).trans hn
   · rw [lintegral_const, measure_univ, mul_one]
 
-private theorem revision_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+/-- The per-speaker allowance charges the opening once and each
+subsequent revision once, for any path-dependent event horizon. -/
+theorem revision_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : UnifiedSpace H R → ℕ) (F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep

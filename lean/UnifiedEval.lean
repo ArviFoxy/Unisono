@@ -3139,6 +3139,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (triggeredResidualRate cfg fastRounds) (residualRate cfg fastRounds) &&
       residualRate cfg fastRounds < cfg.rate * residualStep cfg fastRounds * triggerRate fastRounds)
     "omitting target changes undercharges long rounds and dropping cooldown overcharges short rounds"
+  let span := kn.ermRoundDur * (cfg.hosts.length + 1).toFloat
+  let counted := prefixRevisionLimit cfg p cfg.hosts.length span
+  let opening := cfg.rate * residualCap cfg p 0
+  check (close (prefixResidualLimit cfg p cfg.hosts.length 0) opening &&
+      close counted ((span + cfg.blockDur) * triggerRate p + (cfg.hosts.length + 1).toFloat) &&
+      close (prefixResidualLimit cfg p cfg.hosts.length span) (opening + fee * counted) &&
+      opening + fee * counted < cfg.rate * residualCap cfg p (natFloor (span * cfg.rate)))
+    "prefix cost takes the tighter of the cooldown and the expected trigger count"
   let balanced := {saturated with syncErrGate := 2*swing/saturated.knobs.lqrGateFrac}
   check (swing > 0 && close (drainStep balanced) swing && close (smoothRoom balanced) swing &&
       close (refillShare balanced) 0.5 &&
@@ -3654,9 +3662,11 @@ structure Options where
   diag : Bool := false
   traceLevels : Bool := false
   windows : Bool := false
+  limitsOnly : Bool := false
 
 def parseOptions (o : Options) : List String → Except String Options
   | [] => .ok o
+  | "--limits-only" :: xs => parseOptions { o with windows := true, limitsOnly := true } xs
   | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
   | "--diag" :: xs => parseOptions { o with diag := true } xs
@@ -3817,12 +3827,21 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} through source frame {lastFrame}, per speaker per nominal second, " ++
       s!"weighted fill limit {fmtF (unit * fillCap cfg params lastFrame) 5}, " ++
       s!"unpriced limit {fmtF (unit * residualCap cfg params lastFrame) 5}")
+    let prefixCost := prefixResidualLimit cfg params H w.stop
+    unless prefixCost.isFinite && 0 ≤ prefixCost &&
+        prefixCost ≤ weights.missed * cfg.rate * residualCap cfg params lastFrame do
+      throw (IO.userError "Invalid prefix refill allowance")
+    IO.println (s!"{label} full-prior prefix over {fmtF w.stop} nominal seconds, " ++
+      s!"cooldown count {lastFrame / levelSwitchCooldown cfg tkn}, " ++
+      s!"expected trigger limit {fmtF (prefixRevisionLimit cfg params H w.stop) 6}, " ++
+      s!"unpaid fill limit/s per speaker {fmtF (prefixCost / w.stop) 5}")
     let n := freshSlots cfg params
     IO.println (s!"{label} fresh audio capacity per link, need/available messages {n}/{params.freshMsgs}, " ++
       s!"frames {n*cfg.capBlock}/{params.freshFrames}, sufficient {freshCapacity cfg params}, " ++
       s!"parity limit {params.fecParities}/{params.fecK}, retry slots {repairSlots cfg params 0 []}, " ++
       s!"paced {params.arqPaced}, reserve {params.arqReserve}, " ++
       s!"empty-window limit {repairQuota params (repairSlots cfg params 0 [])}")
+  if o.limitsOnly then return
   let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
   let mut trials := []
   for (i,task) in tasks.zipIdx.map Prod.swap do
@@ -4278,7 +4297,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--trace-levels] [--windows] [--diag] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--trace-levels] [--windows] [--limits-only] [--diag] | --self-test"
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
     IO.println "--history sets the simulated past before device startup (defaults to --warm)."
     IO.println "To rescore a path, keep history, warm + seconds, drain and sampling options fixed."
@@ -4311,12 +4330,15 @@ def main (args : List String) : IO Unit := do
   let o ← IO.ofExcept (parseOptions {} args)
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
-  IO.println "Finite-horizon Float simulation of stepHost. No certified U, F or oracle comparison."
-  IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s history={o.history.getD o.warm}s " ++
-    s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands} netTilt={o.netTilt} priorBlocks={tkn.priorBlocks}")
-  IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
-  if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
-    IO.println "Warning: warm-up shorter than the configured learning history."
+  if o.limitsOnly then
+    IO.println "Deterministic Float evaluation of the bounds. No sampled trajectories."
+  else
+    IO.println "Finite-horizon Float simulation of stepHost. No certified U, F or oracle comparison."
+    IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s history={o.history.getD o.warm}s " ++
+      s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands} netTilt={o.netTilt} priorBlocks={tkn.priorBlocks}")
+    IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
+    if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
+      IO.println "Warning: warm-up shorter than the configured learning history."
   for (label,weights) in profiles do
     if o.diag then
       let kn := tkn.toEvalKnobs (deriveParams cfg dep.lookahead weights tkn).tick
