@@ -1968,70 +1968,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                     rw [ite_eq_right hne_s, List.map_nil, List.nil_append, List.mem_map] at hcand
                     obtain ⟨⟨d', m'⟩, hdm, heq⟩ := hcand
                     injection heq with _ hrest; injection hrest with hm' _; subst hm'
-                    have hfb_only : ∀ x ∈ (receiveAudio cfg tp h
-                        (applySync tp.knobs ((w.clock h).read t_ev)
-                          { (tightHostStateAt dep lookahead c knobs w la h n) with
-                            held := addHeldFrames cfg.capBlock tp.cacheCap
-                              (tightHostStateAt dep lookahead c knobs w la h n).held
-                              (brought.sort (· ≤ ·)) } info)
-                        ((w.clock h).read t_ev) seq first capR tgt (brought.sort (· ≤ ·))).2,
-                        ∃ ep ms stL, x.2 = AlgMsg.feedback ep ms stL := by
-                      intro x hx; dsimp only [receiveAudio] at hx
-                      by_cases hn : (!((List.range'
-                          (((applySync tp.knobs ((w.clock h).read t_ev)
-                            { (tightHostStateAt dep lookahead c knobs w la h n) with
-                              held := addHeldFrames cfg.capBlock tp.cacheCap
-                                (tightHostStateAt dep lookahead c knobs w la h n).held
-                                (brought.sort (· ≤ ·)) } info).rxMax.map (· + 1)).getD 0)
-                          (max ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq)
-                            ((applySync tp.knobs ((w.clock h).read t_ev)
-                              { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                held := addHeldFrames cfg.capBlock tp.cacheCap
-                                  (tightHostStateAt dep lookahead c knobs w la h n).held
-                                  (brought.sort (· ≤ ·)) } info).rxMax.getD
-                              ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq))
-                            + 1 - (((applySync tp.knobs ((w.clock h).read t_ev)
-                              { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                held := addHeldFrames cfg.capBlock tp.cacheCap
-                                  (tightHostStateAt dep lookahead c knobs w la h n).held
-                                  (brought.sort (· ≤ ·)) } info).rxMax.map (· + 1)).getD 0))).filter
-                          fun s => !((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).contains s)).isEmpty
-                        && !((sortDedupNat (((applySync tp.knobs ((w.clock h).read t_ev)
-                          { (tightHostStateAt dep lookahead c knobs w la h n) with
-                            held := addHeldFrames cfg.capBlock tp.cacheCap
-                              (tightHostStateAt dep lookahead c knobs w la h n).held
-                              (brought.sort (· ≤ ·)) } info).missing.filter
-                          fun s => !((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).contains s))
-                          ++ ((List.range'
-                            (((applySync tp.knobs ((w.clock h).read t_ev)
-                              { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                held := addHeldFrames cfg.capBlock tp.cacheCap
-                                  (tightHostStateAt dep lookahead c knobs w la h n).held
-                                  (brought.sort (· ≤ ·)) } info).rxMax.map (· + 1)).getD 0)
-                            (max ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq)
-                              ((applySync tp.knobs ((w.clock h).read t_ev)
-                                { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                  held := addHeldFrames cfg.capBlock tp.cacheCap
-                                    (tightHostStateAt dep lookahead c knobs w la h n).held
-                                    (brought.sort (· ≤ ·)) } info).rxMax.getD
-                                ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq))
-                              + 1 - (((applySync tp.knobs ((w.clock h).read t_ev)
-                                { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                  held := addHeldFrames cfg.capBlock tp.cacheCap
-                                    (tightHostStateAt dep lookahead c knobs w la h n).held
-                                    (brought.sort (· ≤ ·)) } info).rxMax.map (· + 1)).getD 0))).filter
-                            fun s => !((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).contains s)))).filter
-                          fun s => decide (max ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq)
-                            ((applySync tp.knobs ((w.clock h).read t_ev)
-                              { (tightHostStateAt dep lookahead c knobs w la h n) with
-                                held := addHeldFrames cfg.capBlock tp.cacheCap
-                                  (tightHostStateAt dep lookahead c knobs w la h n).held
-                                  (brought.sort (· ≤ ·)) } info).rxMax.getD
-                              ((extractBroughtBlocks cfg.capBlock (brought.sort (· ≤ ·))).foldl max seq))
-                            < s + tp.grace)).isEmpty) = true
-                      · rw [ite_eq_left hn, List.mem_singleton] at hx; subst hx; exact ⟨_, _, _, rfl⟩
-                      · rw [ite_eq_right hn] at hx; cases hx
-                    obtain ⟨_, _, _, hm2⟩ := hfb_only (d', m') hdm
+                    obtain ⟨_, _, _, hm2⟩ := receiveAudio_snd_mem cfg tp h _ _ _ _ _ _ _ hdm
                     rw [hm2] at hmc
                     exact ⟨fun _ hi => (by rw [hmc] at hi; cases hi),
                       fun _ _ _ _ _ _ hi => (by rw [hmc] at hi; cases hi)⟩

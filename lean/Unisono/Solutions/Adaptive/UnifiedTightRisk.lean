@@ -257,6 +257,150 @@ private theorem sortDedupNat_spec (xs : List ℕ) :
     obtain ⟨hs,hf⟩ := insertNat_spec x ih.1
     exact ⟨hs,by rw [hf,ih.2]; ext; simp⟩
 
+/-- A single receive step enumerates at most one grace window of new IDs. -/
+theorem liveBlockRange_length (grace start top : ℕ) :
+    (liveBlockRange grace start top).length ≤ grace := by
+  rw [liveBlockRange, List.length_range']
+  omega
+
+private theorem mem_liveBlockRange (grace start top b : ℕ) :
+    b ∈ liveBlockRange grace start top ↔ start ≤ b ∧ b ≤ top ∧ top < b + grace := by
+  rw [liveBlockRange, List.mem_range'_1]
+  omega
+
+/-- Old requests survive until their deadline or delivery. A parity packet
+can close a hole in either the retained or the newly exposed interval. -/
+theorem receiveGaps_mem (grace start top b : ℕ) (previous brought : List ℕ) :
+    b ∈ (receiveGaps grace start top previous brought).2.2 ↔
+      (b ∈ previous ∨ start ≤ b ∧ b ≤ top) ∧ b ∉ brought ∧ top < b + grace := by
+  simp only [receiveGaps, List.mem_append, List.mem_filter, Bool.not_eq_true',
+    List.contains_eq_mem, decide_eq_false_iff_not, decide_eq_true_eq, mem_liveBlockRange]
+  tauto
+
+/-- The addition to each fresh loss counter counts exactly the undelivered
+IDs that aged out. A carried block inside a long outage is credited once. -/
+theorem receiveGaps_losses (grace start top capBlock : ℕ) (previous frames : List ℕ)
+    (hp : previous.Nodup) :
+    let bs := extractBroughtBlocks capBlock frames
+    (receiveGaps grace start top previous bs).2.1 =
+      ((previous.toFinset.filter fun b => b + grace ≤ top) \ bs.toFinset).card +
+      (Ico start (top + 1 - grace) \ bs.toFinset).card := by
+  intro bs
+  have hd : bs.Nodup := by
+    unfold bs extractBroughtBlocks
+    exact (sortDedupNat_spec _).1.imp (fun h => ne_of_lt h)
+  let cut := max start (top + 1 - grace)
+  let old := (previous.filter fun b => !(bs.contains b)).filter fun b => decide (b + grace ≤ top)
+  let arr := bs.filter fun b => decide (start ≤ b ∧ b < cut)
+  have ho : old.toFinset = (previous.toFinset.filter fun b => b + grace ≤ top) \ bs.toFinset := by
+    ext b
+    simp only [old, List.mem_toFinset, List.mem_filter, Bool.not_eq_true',
+      List.contains_eq_mem, decide_eq_false_iff_not, decide_eq_true_eq, Finset.mem_sdiff, Finset.mem_filter]
+    tauto
+  have ha : arr.toFinset = bs.toFinset ∩ Ico start (top + 1 - grace) := by
+    ext b
+    simp only [arr, cut, List.mem_toFinset, List.mem_filter, decide_eq_true_eq, mem_inter, mem_Ico]
+    exact and_congr_right fun _ => by omega
+  change old.length + (cut - start - arr.length) = _
+  rw [← ho, List.toFinset_card_of_nodup ((hp.filter _).filter _), card_sdiff, Nat.card_Ico,
+    ← ha, List.toFinset_card_of_nodup (hd.filter _),
+    show cut - start = top + 1 - grace - start by unfold cut; omega]
+
+private def GapWindow (grace nextId : ℕ) (ids : List ℕ) : Prop :=
+  ids.Pairwise (· < ·) ∧ ∀ b ∈ ids, nextId - grace ≤ b ∧ b < nextId
+
+private theorem receiveGaps_window {grace start top : ℕ} {previous : List ℕ}
+    (h : GapWindow grace start previous) (ht : start ≤ top + 1) (bs : List ℕ) :
+    GapWindow grace (top + 1) (receiveGaps grace start top previous bs).2.2 := by
+  constructor
+  · refine List.pairwise_append.mpr ⟨(h.1.filter _).filter _, ?_, ?_⟩
+    · exact (List.pairwise_lt_range' 1 (by decide)).filter _
+    · intro i hi j hj
+      have hi' := (h.2 i (List.mem_filter.mp (List.mem_filter.mp hi).1).1).2
+      have hj' := ((mem_liveBlockRange _ _ _ _).mp (List.mem_filter.mp hj).1).1
+      exact hi'.trans_le hj'
+  · intro b hb
+    obtain ⟨ho, _, hd⟩ := (receiveGaps_mem ..).mp hb
+    rcases ho with ho | ho
+    · have := (h.2 b ho).2
+      omega
+    · omega
+
+private theorem GapWindow.length_le {grace nextId : ℕ} {ids : List ℕ}
+    (h : GapWindow grace nextId ids) : ids.length ≤ grace := by
+  have hs : ids.toFinset ⊆ Ico (nextId - grace) nextId :=
+    fun b hb => mem_Ico.mpr (h.2 b (List.mem_toFinset.mp hb))
+  have hn : ids.Nodup := h.1.imp (fun hj => ne_of_lt hj)
+  have hc := card_le_card hs
+  rw [List.toFinset_card_of_nodup hn, Nat.card_Ico] at hc
+  omega
+
+section Receiver
+variable {K : Type} [WorldScalar K] [DecidableEq H]
+
+private def receiverWindow (p : DerivedParams K) (st : AlgState H R K) : Prop :=
+  GapWindow p.grace ((st.rxMax.map (· + 1)).getD 0) st.missing
+
+private theorem receiveAudio_window (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (hst : receiverWindow p st) (now : K) (seq first : ℕ)
+    (capRead tgtLat : K) (brought : List ℕ) :
+    receiverWindow p (receiveAudio cfg p h st now seq first capRead tgtLat brought).1 := by
+  let bs := extractBroughtBlocks cfg.capBlock brought
+  let mx := bs.foldl max seq
+  let top := max mx (st.rxMax.getD mx)
+  have ht : (st.rxMax.map (· + 1)).getD 0 ≤ top + 1 := by
+    unfold top
+    cases st.rxMax with
+    | none => exact Nat.zero_le _
+    | some n => exact Nat.succ_le_succ (le_max_right mx n)
+  exact receiveGaps_window hst ht bs
+
+private theorem stepHost_window (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (hst : receiverWindow p st) (e : AlgEvent H R K) :
+    receiverWindow p (stepHost cfg p h st e).1 := by
+  rcases e with ⟨now, obs⟩
+  cases obs with
+  | handed | asked => exact hst
+  | timer =>
+    dsimp only [stepHost, stepTimer]
+    split <;> exact hst
+  | received origin contents brought stamp =>
+    cases contents with
+    | ping | sync | feedback =>
+      dsimp only [stepHost, stepReceived]
+      split <;> exact hst
+    | pong t1 t2 t3 =>
+      dsimp only [stepHost, stepReceived]
+      by_cases hh : h = cfg.sender
+      · rw [ite_eq_left hh]
+        cases (updatePeerSync p.knobs p.syncSlopeCap now t1 t2 t3 stamp
+          (assocGet st.peerSync origin PeerSyncState.empty)).2 <;> exact hst
+      · rw [ite_eq_right hh]
+        split <;> exact hst
+    | audio seq first capRead tgtLat fresh info =>
+      dsimp only [stepHost, stepReceived]
+      split
+      · exact hst
+      · exact receiveAudio_window cfg p h
+          (applySync p.knobs now { st with held := addHeldFrames cfg.capBlock p.cacheCap st.held brought }
+            info) hst now seq first capRead tgtLat brought
+
+/-- All causal observation histories, including arbitrary outages and reordering.
+Both scalar implementations store at most one grace window of distinct requests. -/
+theorem runHostStep_missing (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (view : List (AlgEvent H R K)) :
+    let ids := (runHostStep cfg p h view).1.missing
+    ids.Pairwise (· < ·) ∧ ids.length ≤ p.grace := by
+  have hw : receiverWindow p (runHostStep cfg p h view).1 := by
+    induction view using List.reverseRecOn with
+    | nil => exact ⟨List.Pairwise.nil, fun _ hb => by cases hb⟩
+    | append_singleton xs x ih =>
+      rw [runHostStep, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      exact stepHost_window cfg p h _ ih x
+  exact ⟨hw.1, GapWindow.length_le hw⟩
+
+end Receiver
+
 private def groupCount (k : ℕ) (xs : List ℕ) (g : ℕ) :=
   (xs.toFinset.filter fun b => b / k = g).card
 

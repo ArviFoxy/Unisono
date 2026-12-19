@@ -663,7 +663,7 @@ private theorem stepHost_nonTimer_no_ping_pong (cfg : AlgConfig H R ℝ) (p : De
             · simp only [hs, ↓reduceIte]; split_ifs <;> rfl
         | sync _ => simp only [stepReceived, applySync]; split_ifs <;> rfl
         | audio _ _ _ _ _ _ =>
-            simp only [stepReceived, receiveAudio, applySync]; split_ifs <;> rfl
+            simp only [stepReceived]; split_ifs <;> rfl
         | feedback _ _ _ =>
             simp only [stepReceived, receiveFeedback]; split_ifs <;> rfl
       rw [← hlog_st]
@@ -733,11 +733,8 @@ private theorem stepHost_nonTimer_no_ping_pong (cfg : AlgConfig H R ℝ) (p : De
               have hfb : ∀ {stA : AlgState H R ℝ} {m : H × AlgMsg H R ℝ},
                   m ∈ (receiveAudio cfg p h stA now seq first capR tgt brought).2 →
                   ∃ ep ms stats, m.2 = AlgMsg.feedback ep ms stats := by
-                intro stA m hm
-                unfold receiveAudio at hm; dsimp only at hm
-                split_ifs at hm <;> first
-                  | (rw [List.mem_singleton] at hm; exact ⟨_, _, _, congrArg Prod.snd hm⟩)
-                  | cases hm
+                rintro stA ⟨dst, msg⟩ hm
+                exact receiveAudio_snd_mem cfg p h stA now seq first capR tgt brought hm
               obtain ⟨_, _, _, h2⟩ := hfb hc_mem
               rw [h2] at hln_eq; rcases hln with rfl | rfl <;> cases hln_eq
         | feedback _ _ _ =>

@@ -2489,6 +2489,29 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       check (candPlayableK la cache y == playableAt hole 0 4 la y) "controller lookahead vs transport"
   let costs : EvalWeights Float := ⟨cfg.rate,0,0,0,1,0⟩
   let p := deriveParams cfg 2 costs kn
+  -- Expire at equality, exclude recovered IDs on both sides of the cut,
+  -- and never reopen a gap on a duplicate or reordered packet.
+  check (receiveGaps 4 5 10 [2,3] [3,6,8,10] == (true,2,[7,9]) &&
+    receiveGaps 4 5 6 [1,2,3] [5,6] == (false,2,[3]) &&
+    receiveGaps 4 11 10 [7,9] [7] == (false,0,[9]) &&
+    receiveGaps 0 2 5 [] [3,5] == (true,2,[]))
+    "a gap crossing the repair boundary must charge only unrecovered blocks"
+  let jump := 1000000000
+  check (liveBlockRange 3 0 jump == [jump-2,jump-1,jump])
+    "a billion-block outage must scan only the grace window"
+  let remote : AlgState (Fin 3) 2 Float :=
+    { AlgState.init kn.latGrid with sync := some ⟨0,0,0,[],[],0,0,true⟩ }
+  let resume := fun st => receiveAudio cfg {p with grace := 3} (cfg.host 0) st 0
+    jump (jump*cfg.capBlock) 0 0 [jump*cfg.capBlock, (jump-2)*cfg.capBlock, jump*cfg.capBlock]
+  let (recovered, nacks) := resume remote
+  let (dup, more) := resume recovered
+  let hist := fun (st : AlgState (Fin 3) 2 Float) =>
+    assocGet st.curRoundStats 0 (AlgSpeakerStats.empty kn.latGrid)
+  check (recovered.missing == [jump-1] && nacks.length == 1 &&
+    (hist recovered).total == jump && (hist recovered).unrecovered == jump-2 &&
+    dup.missing == recovered.missing && more.isEmpty && (hist dup).total == jump &&
+    (hist (resume {remote with sync := none}).1).total == 0)
+    "on resumption count each expired block once, only with a fresh clock estimate"
   let burst := {p with
     retxMsgs := 10, retxFrames := 8*cfg.capBlock, arqPaced := 2,
     arqReserve := 4, cacheCap := 6}

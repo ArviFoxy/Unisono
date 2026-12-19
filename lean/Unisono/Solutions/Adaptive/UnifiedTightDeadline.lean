@@ -152,7 +152,7 @@ private theorem stepReceived_ticking_eq (cfg : AlgConfig H R ℝ) (p : DerivedPa
       · simp only [hh, ↓reduceIte]; split_ifs <;> rfl
   | sync info => simp only [stepReceived, applySync]; split_ifs <;> rfl
   | audio seq first capRead tgtLat fresh info =>
-      simp only [stepReceived, receiveAudio, applySync]; split_ifs <;> rfl
+      simp only [stepReceived]; split_ifs <;> rfl
   | feedback fbEpoch missing stats =>
       simp only [stepReceived, receiveFeedback]; split_ifs <;> rfl
 

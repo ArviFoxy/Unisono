@@ -1158,31 +1158,17 @@ theorem receiveFeedback_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
   obtain ⟨hd,e,he,hm,_⟩ := (receiveFeedback_batch cfg p origin st now fbEpoch missing stats).2 x hx
   exact ⟨hd,e,he,_,hm⟩
 
-private theorem receiveAudio_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+theorem receiveAudio_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (seq first : ℕ) (capRead tgtLat : ℝ) (brought : List ℕ)
     {dst : H} {msg : AlgMsg H R ℝ}
     (hx : (dst, msg) ∈ (receiveAudio cfg p h st now seq first capRead tgtLat brought).2) :
     ∃ ep ms stats, msg = AlgMsg.feedback ep ms stats := by
   unfold receiveAudio at hx
   dsimp only at hx
-  by_cases hcond : ((!(extractBroughtBlocks cfg.capBlock brought |> fun broughtBlocks =>
-        let start := (st.rxMax.map (· + 1)).getD 0
-        let maxBrought := broughtBlocks.foldl max seq
-        let top := max maxBrought (st.rxMax.getD maxBrought)
-        (List.range' start (top + 1 - start)).filter fun s => !(broughtBlocks.contains s)).isEmpty)
-      && !(let broughtBlocks := extractBroughtBlocks cfg.capBlock brought
-        let start := (st.rxMax.map (· + 1)).getD 0
-        let maxBrought := broughtBlocks.foldl max seq
-        let top := max maxBrought (st.rxMax.getD maxBrought)
-        let gap := (List.range' start (top + 1 - start)).filter fun s => !(broughtBlocks.contains s)
-        let open1 := sortDedupNat ((st.missing.filter fun s => !(broughtBlocks.contains s)) ++ gap)
-        open1.filter fun s => decide (top < s + p.grace)).isEmpty) = true
-  · simp only [hcond, ↓reduceIte, List.mem_singleton] at hx
-    injection hx with _ h2
-    exact ⟨_, _, _, h2⟩
-  · have hcf : _ = false := Bool.eq_false_iff.mpr hcond
-    simp only [hcf, Bool.false_eq_true, ↓reduceIte] at hx
-    cases hx
+  split at hx
+  · rw [List.mem_singleton] at hx
+    exact ⟨_, _, _, congrArg Prod.snd hx⟩
+  · cases hx
 
 theorem tightHostStateAt_zero (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (h : H) :

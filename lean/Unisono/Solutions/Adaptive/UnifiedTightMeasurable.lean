@@ -1393,15 +1393,17 @@ private theorem measurable_recordDelay (kn : TightKnobs ℝ)
   · exact measurable_algSpeakerStats_mk hcnt hunr1 htot1 measurable_const hd
       (measurable_fst.comp hjit) (measurable_snd.comp hjit)
 
-private theorem measurable_recordLost {s : β → AlgSpeakerStats ℝ} (hs : Measurable s) :
-    Measurable fun x => recordLost (s x) := by
-  unfold recordLost
+private theorem measurable_recordLosses {s : β → AlgSpeakerStats ℝ} {n : β → ℕ}
+    (hs : Measurable s) (hn : Measurable n) : Measurable fun x => recordLosses (s x) (n x) := by
+  unfold recordLosses
   have hemb := (comap_measurable algSpeakerStatsEmbed).comp hs
   exact measurable_algSpeakerStats_mk hemb.fst
-    ((Measurable.of_discrete (f := fun n : ℕ => n + 1)).comp hemb.snd.fst)
-    ((Measurable.of_discrete (f := fun n : ℕ => n + 1)).comp hemb.snd.snd.fst)
+    (hemb.snd.fst.add hn) (hemb.snd.snd.fst.add hn)
     hemb.snd.snd.snd.fst hemb.snd.snd.snd.snd.fst hemb.snd.snd.snd.snd.snd.fst
     hemb.snd.snd.snd.snd.snd.snd
+
+private theorem measurable_recordLost {s : β → AlgSpeakerStats ℝ} (hs : Measurable s) :
+    Measurable fun x => recordLost (s x) := measurable_recordLosses hs (measurable_const (a := 1))
 
 private theorem measurable_mergeStats (latGrid : ℕ)
     {a b : β → AlgSpeakerStats ℝ} (ha : Measurable a) (hb : Measurable b) :
@@ -2999,22 +3001,14 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
     (Measurable.of_discrete (f := fun u : List ℕ × ℕ × List ℕ =>
       u.1.filter fun s => u.2.1 ≤ s || u.2.2.contains s)).comp
       (hbb.prodMk (hstart.prodMk hmiss))
-  let gapFn : Q → List ℕ := fun q =>
-    (List.range' (startFn q) (topFn q + 1 - startFn q)).filter fun s => !(bbFn q).contains s
-  have hgap : Measurable gapFn :=
-    (Measurable.of_discrete (f := fun u : ℕ × ℕ × List ℕ =>
-      (List.range' u.1 (u.2.1 + 1 - u.1)).filter fun s => !u.2.2.contains s)).comp
-      (hstart.prodMk (htop.prodMk hbb))
-  let open1Fn : Q → List ℕ := fun q =>
-    sortDedupNat ((q.1.missing.filter fun s => !(bbFn q).contains s) ++ gapFn q)
-  have hopen1 : Measurable open1Fn :=
-    (Measurable.of_discrete (f := fun u : List ℕ × List ℕ × List ℕ =>
-      sortDedupNat ((u.1.filter fun s => !u.2.1.contains s) ++ u.2.2))).comp
-      (hmiss.prodMk (hbb.prodMk hgap))
-  let expFn : Q → List ℕ := fun q => (open1Fn q).filter fun s => decide (s + p.grace ≤ topFn q)
-  have hexp : Measurable expFn :=
-    (Measurable.of_discrete (f := fun u : List ℕ × ℕ =>
-      u.1.filter fun s => decide (s + p.grace ≤ u.2))).comp (hopen1.prodMk htop)
+  let gapsFn : Q → Bool × ℕ × List ℕ := fun q =>
+    receiveGaps p.grace (startFn q) (topFn q) q.1.missing (bbFn q)
+  have hgaps : Measurable gapsFn :=
+    (Measurable.of_discrete (f := fun u : ℕ × ℕ × List ℕ × List ℕ =>
+      receiveGaps p.grace u.1 u.2.1 u.2.2.1 u.2.2.2)).comp
+      (hstart.prodMk (htop.prodMk (hmiss.prodMk hbb)))
+  let expFn : Q → ℕ := fun q => (gapsFn q).2.1
+  have hexp : Measurable expFn := hgaps.snd.fst
   let frFn : Q → Bool := fun q => syncIsFresh cfg p.knobs h q.1 q.2.1
   let offFn : Q → ℝ := fun q => offsetFromSender cfg h q.1 q.2.1
   have hfr : Measurable frFn := measurable_syncIsFresh cfg p.knobs h hst hnow
@@ -3030,9 +3024,10 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
             (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
           assocSet acc2 r (recordDelay p.knobs (assocGet acc2 r (AlgSpeakerStats.empty p.knobs.latGrid)) rawD)) acc)
         q.1.curRoundStats
-      (expFn q).foldl (fun acc _ =>
-        (cfg.speakersOn h).foldl (fun acc2 r =>
-          assocSet acc2 r (recordLost (assocGet acc2 r (AlgSpeakerStats.empty p.knobs.latGrid)))) acc) sArr
+      if 0 < expFn q then
+        (cfg.speakersOn h).foldl (fun acc r =>
+          assocSet acc r (recordLosses (assocGet acc r (AlgSpeakerStats.empty p.knobs.latGrid)) (expFn q))) sArr
+      else sArr
     else q.1.curRoundStats
   have hstats1 : Measurable stats1Fn := by
     refine measurable_cond' hfr ?_ hg5.fst
@@ -3063,11 +3058,12 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
         ((Measurable.of_discrete (f := cfg.outBlockDur)).comp measurable_snd)).add_const
         (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
       exact measurable_assocSet hacc2 measurable_snd (measurable_recordDelay p.knobs hcur hrawD)
-    refine measurable_list_foldl ?_ hsArr hexp
-    refine measurable_list_foldl ?_ (measurable_snd.comp measurable_fst) measurable_const
+    refine Measurable.ite (measurableSet_lt measurable_const hexp) ?_ hsArr
+    refine measurable_list_foldl ?_ hsArr measurable_const
     exact measurable_assocSet (measurable_snd.comp measurable_fst) measurable_snd
-      (measurable_recordLost (measurable_assocGet (measurable_snd.comp measurable_fst)
-        measurable_snd (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))))
+      (measurable_recordLosses (measurable_assocGet (measurable_snd.comp measurable_fst)
+        measurable_snd (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid)))
+        (hexp.comp (measurable_fst.comp measurable_fst)))
   let fencedFn : Q → Bool := fun q =>
     q.1.pongFence.elim false fun pf =>
       AlgScalar.le (sSub q.2.1 pf.2.2) p.knobs.syncWin
@@ -3086,10 +3082,8 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
       ((Measurable.of_discrete (f := fun u : Option ℕ × ℕ => u.1.all (· ≤ u.2))).comp
         (hrxMax.prodMk hseq))
       hfenced
-  let miss1Fn : Q → List ℕ := fun q => (open1Fn q).filter fun s => decide (topFn q < s + p.grace)
-  have hmiss1 : Measurable miss1Fn :=
-    (Measurable.of_discrete (f := fun u : List ℕ × ℕ =>
-      u.1.filter fun s => decide (u.2 < s + p.grace))).comp (hopen1.prodMk htop)
+  let miss1Fn : Q → List ℕ := fun q => (gapsFn q).2.2
+  have hmiss1 : Measurable miss1Fn := hgaps.snd.snd
   have hst1 : Measurable fun q : Q =>
       { q.1 with
         rxMax := some (topFn q), missing := miss1Fn q, curRoundStats := stats1Fn q,
@@ -3101,14 +3095,14 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
       (hstats1.prodMk hg5.snd)
       hg6
   have hnack : Measurable fun q : Q =>
-      if !(gapFn q).isEmpty && !(miss1Fn q).isEmpty then
+      if (gapsFn q).1 && !(miss1Fn q).isEmpty then
         [(cfg.sender, AlgMsg.feedback (H := H) q.1.epochId (miss1Fn q)
           ((cfg.speakersOn h).map fun r =>
             (r, assocGet (stats1Fn q) r (AlgSpeakerStats.empty p.knobs.latGrid))))]
       else ([] : List (H × AlgMsg H R ℝ)) := by
     refine measurable_cond'
-      ((Measurable.of_discrete (f := fun u : List ℕ × List ℕ => !u.1.isEmpty && !u.2.isEmpty)).comp
-        (hgap.prodMk hmiss1))
+      ((Measurable.of_discrete (f := fun u : Bool × List ℕ => u.1 && !u.2.isEmpty)).comp
+        (hgaps.fst.prodMk hmiss1))
       ?_ (measurable_const (a := []))
     refine measurable_list_cons ((measurable_const (a := cfg.sender)).prodMk
       (measurable_algMsg_feedback (H := H) hg4.snd.snd.snd.snd.fst hmiss1

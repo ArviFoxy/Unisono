@@ -743,9 +743,11 @@ def recordDelay (kn : TightKnobs K) (s : AlgSpeakerStats K) (d : K) : AlgSpeaker
       unrecovered := s.unrecovered + 1, total := s.total + 1
       hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1 }
 
-/-- Record an unrecovered (lost/expired) block. -/
-def recordLost (s : AlgSpeakerStats K) : AlgSpeakerStats K :=
-  { s with unrecovered := s.unrecovered + 1, total := s.total + 1 }
+/-- Unrecovered blocks contribute to both counts without moving the delay history. -/
+def recordLosses (s : AlgSpeakerStats K) (n : Nat) : AlgSpeakerStats K :=
+  { s with unrecovered := s.unrecovered + n, total := s.total + n }
+
+def recordLost (s : AlgSpeakerStats K) : AlgSpeakerStats K := recordLosses s 1
 
 /-- Merge two `AlgSpeakerStats` across rounds in the sliding ERM window. -/
 def mergeStats (latGrid : Nat) (a b : AlgSpeakerStats K) : AlgSpeakerStats K :=
@@ -1709,7 +1711,26 @@ def extractBroughtBlocks (capBlock : Nat) (frames : List Nat) : List Nat :=
     | none => (b :: acc.1, some b)) ([], none)
   sortDedupNat rev
 
-/-- Audio arrival handler at a non-sender (`receiveAudio`), `O(missing.length)` per packet! -/
+/-- The only new block IDs to enumerate after an outage are still within grace. -/
+def liveBlockRange (grace start top : Nat) : List Nat :=
+  let cut := max start (top + 1 - grace)
+  List.range' cut (top + 1 - cut)
+
+/-- Return whether new holes opened, the loss count and the outstanding requests.
+The stored requests are sorted and below `start`. Newly received block IDs are
+deduplicated by `extractBroughtBlocks`, including any carried by parity. Account
+for the expired prefix by subtraction, even when the outage spans many rounds. -/
+def receiveGaps (grace start top : Nat) (previous brought : List Nat) : Bool × Nat × List Nat :=
+  let cut := max start (top + 1 - grace)
+  let delivered := (brought.filter fun b => decide (start ≤ b ∧ b < cut)).length
+  let skipped := cut - start - delivered
+  let pending := previous.filter fun b => !(brought.contains b)
+  let expired := (pending.filter fun b => decide (b + grace ≤ top)).length
+  let kept := pending.filter fun b => decide (top < b + grace)
+  let gap := (liveBlockRange grace start top).filter fun b => !(brought.contains b)
+  (decide (0 < skipped) || !gap.isEmpty, expired + skipped, kept ++ gap)
+
+/-- Audio arrival handler. The gap scan is bounded by grace even after a long outage. -/
 def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (now : K) (seq first : Nat) (capRead tgtLat : K) (brought : List Nat) :
     AlgState H R K × List (H × AlgMsg H R K) :=
@@ -1720,10 +1741,9 @@ def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
   let top := max maxBrought (st.rxMax.getD maxBrought)
   let newlyArrived := broughtBlocks.filter fun s =>
     start ≤ s || st.missing.contains s
-  let gap := (List.range' start (top + 1 - start)).filter fun s => !(broughtBlocks.contains s)
-  let open1 := sortDedupNat ((st.missing.filter fun s => !(broughtBlocks.contains s)) ++ gap)
+  let gaps := receiveGaps p.grace start top st.missing broughtBlocks
   let spks := cfg.speakersOn h
-  let expired := open1.filter fun s => decide (s + p.grace ≤ top)
+  let expired := gaps.2.1
   let fresh := syncIsFresh cfg kn h st now
   let emptyS := AlgSpeakerStats.empty kn.latGrid
   let stats1 := if fresh then
@@ -1736,9 +1756,10 @@ def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
             (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
           assocSet acc2 r (recordDelay kn (assocGet acc2 r emptyS) rawD)) acc)
         st.curRoundStats
-      expired.foldl (fun acc _ =>
-        spks.foldl (fun acc2 r =>
-          assocSet acc2 r (recordLost (assocGet acc2 r emptyS))) acc) sArr
+      if 0 < expired then
+        spks.foldl (fun acc r =>
+          assocSet acc r (recordLosses (assocGet acc r emptyS) expired)) sArr
+      else sArr
     else st.curRoundStats
   let fenced := match st.pongFence with
     | none => false
@@ -1746,14 +1767,14 @@ def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
         AlgScalar.le (sSub now t4) kn.syncWin
           && AlgScalar.le (sSub t3 capRead) (sAdd kn.maxLat kn.syncWin)
   let updRef := st.rxMax.all (· ≤ seq) && fenced
-  let missing1 := open1.filter fun s => decide (top < s + p.grace)
+  let missing1 := gaps.2.2
   let st1 :=
     { st with
       rxMax := some top
       missing := missing1
       curRoundStats := stats1
       capRef := if updRef then some (first, capRead, tgtLat) else st.capRef }
-  let nack := if !gap.isEmpty && !missing1.isEmpty then
+  let nack := if gaps.1 && !missing1.isEmpty then
       [(cfg.sender, AlgMsg.feedback st.epochId missing1
         (spks.map fun r => (r, assocGet stats1 r emptyS)))]
     else []

@@ -534,7 +534,7 @@ private theorem stepReceived_keeps_lastPlayed (cfg : AlgConfig H R ℝ) (p : Der
       · simp only [hh, ↓reduceIte]; split_ifs <;> exact ⟨rfl, rfl⟩
   | sync info => simp only [stepReceived, applySync]; split_ifs <;> exact ⟨rfl, rfl⟩
   | audio seq first capRead tgtLat fresh info =>
-      simp only [stepReceived, receiveAudio, applySync]
+      simp only [stepReceived]
       split_ifs <;> exact ⟨rfl, rfl⟩
   | feedback fbEpoch missing stats =>
       simp only [stepReceived, receiveFeedback]
