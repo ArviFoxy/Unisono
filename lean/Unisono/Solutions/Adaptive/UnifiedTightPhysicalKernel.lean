@@ -198,4 +198,16 @@ of the crossing packet, and nothing after the threshold. -/
 def cappedCredit [WorldScalar K] (e prior mass : K) : K :=
   sMin mass (sSub s1 (protection e prior))
 
+/-- Include the entire opportunity that takes the remaining product to
+or below the budget. Test the incoming product so this uses the same
+packets as cappedCredit and does not require the next opportunity. -/
+def throughCredit [WorldScalar K] (e prior mass : K) : K :=
+  if AlgScalar.lt e prior then mass else s0
+
+/-- Error allowance from stopped credits alone. Apply to expectations,
+or average the signed samples without clipping. At e = 1 no packet
+is examined and the original loss exposure is the fallback. -/
+def stoppedAllowance [WorldScalar K] (e kept gain exposure : K) : K :=
+  if AlgScalar.lt e s1 then sDiv (sSub (sMul e kept) gain) (sSub s1 e) else exposure
+
 end Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel

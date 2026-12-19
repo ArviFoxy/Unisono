@@ -24,6 +24,10 @@ continuous correction covers paths with insufficient opportunities.
 Capping each packet's credit at 1 minus the current weight improves
 this bound. The expected cost of all omitted credit, including after
 the crossing, is at most e times the expected number of repairs.
+
+Keeping the full mass of the crossing packet uses the same stopping
+rule. The remaining error is the previous omission less the expected
+crossing gain. This subtraction takes place before taking rates.
 -/
 @[expose] public noncomputable section
 
@@ -878,6 +882,223 @@ theorem capped_le_wireBound : cappedWire dep la c hk T e ≤ wireBound dep la c 
 
 end Capped
 
+section Crossing
+
+/-- Use the full mass of every opportunity reached before stopping.
+The threshold is tested before drawing the packet's MAC and drop variables. -/
+def stoppedCredit (e : ℝ) (q : ℕ) (p : UnifiedSpace H R) :=
+  ENNReal.ofReal (throughCredit e (product dep la c hk r b T j q p)
+    (recoveryMass dep la c hk r b T j q p).toReal)
+
+variable (e : ℝ)
+
+theorem stoppedCredit_eq (q : ℕ) (p : UnifiedSpace H R) :
+    stoppedCredit dep la c hk r b T j e q p =
+      if e < product dep la c hk r b T j q p then recoveryMass dep la c hk r b T j q p else 0 := by
+  change ENNReal.ofReal (if decide (e < product dep la c hk r b T j q p) then
+    (recoveryMass dep la c hk r b T j q p).toReal else 0) = _
+  simp only [decide_eq_true_eq]
+  split
+  · exact ENNReal.ofReal_toReal (ne_top_of_le_ne_top ENNReal.one_ne_top
+      (mass_le dep la c hk r b T j q p))
+  · exact ENNReal.ofReal_zero
+
+private theorem stoppedCredit_meas (q : ℕ) :
+    Measurable (stoppedCredit dep la c hk r b T j e q) := by
+  rw [funext (stoppedCredit_eq dep la c hk r b T j e q)]
+  exact Measurable.ite (measurableSet_lt measurable_const (product_meas ..))
+    (measurable_recoveryMass ..) measurable_const
+
+private theorem product_decreases (p : UnifiedSpace H R) :
+    Antitone fun q => product dep la c hk r b T j q p := by
+  refine antitone_nat_of_succ_le fun q => ?_
+  rw [product]
+  exact mul_le_of_le_one_right (product_nonneg ..) (sub_le_self _ ENNReal.toReal_nonneg)
+
+/-- No later mass is needed after the first crossing, including equality. -/
+theorem stoppedCredit_stops {q k : ℕ} (p : UnifiedSpace H R) (hq : q ≤ k)
+    (h : product dep la c hk r b T j q p ≤ e) :
+    stoppedCredit dep la c hk r b T j e k p = 0 := by
+  rw [stoppedCredit_eq,ite_eq_right
+    (not_lt.mpr ((product_decreases dep la c hk r b T j p hq).trans h))]
+
+variable {e} (he : e ∈ Set.Icc (0 : ℝ) 1)
+
+include he in
+theorem stoppedCredit_bounds (q : ℕ) (p : UnifiedSpace H R) :
+    credit dep la c hk r b T j e q p ≤ stoppedCredit dep la c hk r b T j e q p ∧
+    stoppedCredit dep la c hk r b T j e q p ≤ recoveryMass dep la c hk r b T j q p := by
+  rw [stoppedCredit_eq]
+  split
+  · rw [credit_eq dep la c hk r b T j he]
+    exact ⟨min_le_left ..,le_rfl⟩
+  next h =>
+    rw [credit_stops dep la c hk r b T j he p le_rfl (le_of_not_gt h)]
+    exact ⟨le_rfl,zero_le⟩
+
+include he in
+/-- The excess can occur only at a strict crossing. If s is the
+incoming product, the extra mass is the positive part of
+(e - s * (1 - m)) / s. In particular this handles a certain repair. -/
+theorem crossing_formula (q : ℕ) (p : UnifiedSpace H R) :
+    let s := product dep la c hk r b T j q p
+    stoppedCredit dep la c hk r b T j e q p - credit dep la c hk r b T j e q p =
+      if e < s then ENNReal.ofReal ((e - product dep la c hk r b T j (q+1) p) / s) else 0 := by
+  intro s
+  rw [stoppedCredit_eq]
+  by_cases h : e < s
+  · rw [ite_eq_left h,ite_eq_left h]
+    let m := recoveryMass dep la c hk r b T j q p
+    have hm : m ≠ ⊤ := ne_top_of_le_ne_top ENNReal.one_ne_top (mass_le ..)
+    have hs := he.1.trans_lt h
+    have hw : 0 ≤ 1 - e / s := sub_nonneg.mpr ((div_le_one hs).mpr h.le)
+    have hc : credit dep la c hk r b T j e q p = ENNReal.ofReal (min m.toReal (1 - e/s)) := by
+      change ENNReal.ofReal (min m.toReal (1 - protection e s)) = _
+      rw [weight_eq,ite_eq_left h]
+    have hx : (e - product dep la c hk r b T j (q+1) p) / s = m.toReal - (1 - e/s) := by
+      change (e - s * (1 - m.toReal)) / s = _
+      rw [sub_div,mul_div_cancel_left₀ _ hs.ne']
+      ring
+    rw [hc,hx]
+    rcases le_total m.toReal (1 - e/s) with hl | hl
+    · rw [min_eq_left hl,ENNReal.ofReal_toReal hm,tsub_self,
+        ENNReal.ofReal_of_nonpos (sub_nonpos.mpr hl)]
+    · rw [min_eq_right hl,ENNReal.ofReal_sub _ hw,ENNReal.ofReal_toReal hm]
+  · rw [ite_eq_right h,ite_eq_right h,zero_tsub]
+
+/-- Expected credit using the packet that first reaches the cutoff. -/
+def throughFrames (e : ℝ) := bill dep fun r b j =>
+  ∑' q, ∫⁻ p, stoppedCredit dep la c hk r b T j e q p ∂unifiedMeasure
+
+/-- Part of the clipped error that was already priced by the crossing packet. -/
+def crossingFrames (e : ℝ) := bill dep fun r b j =>
+  ∑' q, ∫⁻ p, stoppedCredit dep la c hk r b T j e q p - credit dep la c hk r b T j e q p
+    ∂unifiedMeasure
+
+/-- Only later opportunities contribute to this residual. -/
+def laterFrames (e : ℝ) := bill dep fun r b j =>
+  ∑' q, ∫⁻ p, recoveryMass dep la c hk r b T j q p - stoppedCredit dep la c hk r b T j e q p
+    ∂unifiedMeasure
+
+theorem throughFrames_eq (e : ℝ) :
+    throughFrames dep la c hk T e =
+      ∫⁻ p, roomMean (fun r z => (AlgConfig.ofDeployment dep).capBlock *
+        ∑' b, ∑' j, ∑' q, stoppedCredit dep la c hk r b T j e q z) p ∂unifiedMeasure := by
+  have hs (r b j) : (∑' q, ∫⁻ p, stoppedCredit dep la c hk r b T j e q p ∂unifiedMeasure) =
+      ∫⁻ p, ∑' q, stoppedCredit dep la c hk r b T j e q p ∂unifiedMeasure :=
+    (lintegral_tsum fun q => (stoppedCredit_meas dep la c hk r b T j e q).aemeasurable).symm
+  simp_rw [throughFrames,hs]
+  exact bill_eq_integral dep _ (fun r b j => .tsum (stoppedCredit_meas dep la c hk r b T j e))
+
+theorem laterFrames_mono : Monotone (laterFrames dep la c hk T) := by
+  intro a b hab
+  refine bill_mono dep fun r k j => tsum_le_tsum fun q => lintegral_mono fun p => ?_
+  refine tsub_le_tsub le_rfl ?_
+  rw [stoppedCredit_eq,stoppedCredit_eq]
+  split
+  next h => rw [ite_eq_left (hab.trans_lt h)]
+  · exact zero_le
+
+include he in
+theorem through_balance :
+    laterFrames dep la c hk T e + throughFrames dep la c hk T e = recoveredFrames dep la c hk T := by
+  rw [laterFrames,throughFrames,← bill_add,← recovered_bill]
+  refine congrArg (bill dep) ?_
+  funext r b j
+  rw [← tsum_add]
+  refine tsum_congr fun q => ?_
+  rw [← lintegral_add_right _ (stoppedCredit_meas dep la c hk r b T j e q)]
+  exact lintegral_congr fun p =>
+    tsub_add_cancel_of_le (stoppedCredit_bounds dep la c hk r b T j he q p).2
+
+include he in
+theorem crossing_balance :
+    laterFrames dep la c hk T e + crossingFrames dep la c hk T e = omittedFrames dep la c hk T e := by
+  rw [laterFrames,crossingFrames,← bill_add,omittedFrames]
+  refine congrArg (bill dep) ?_
+  funext r b j
+  rw [← tsum_add]
+  refine tsum_congr fun q => ?_
+  have hm : Measurable fun p => stoppedCredit dep la c hk r b T j e q p -
+      credit dep la c hk r b T j e q p :=
+    (stoppedCredit_meas dep la c hk r b T j e q).sub (credit_meas dep la c hk r b T j he q)
+  rw [← lintegral_add_right _ hm]
+  refine lintegral_congr fun p => ?_
+  obtain ⟨ha,hb⟩ := stoppedCredit_bounds dep la c hk r b T j he q p
+  exact tsub_add_tsub_cancel hb ha
+
+include he in
+theorem laterFrames_le :
+    laterFrames dep la c hk T e ≤ ENNReal.ofReal e * recoveredFrames dep la c hk T -
+      crossingFrames dep la c hk T e := by
+  have hf := ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T)
+    (recovered_le dep la c hk T)
+  have h := (crossing_balance dep la c hk T he).le.trans (omitted_le dep la c hk T he)
+  exact ENNReal.le_sub_of_add_le_right (ne_top_of_le_ne_top
+    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top hf) (le_add_self.trans h)) h
+
+include he in
+theorem through_wire_eq :
+    Erasure.exposure dep la c hk T - throughFrames dep la c hk T e =
+      unpaidFrames dep la c hk T + laterFrames dep la c hk T e := by
+  have hf := ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T)
+    ((le_add_self.trans_eq (through_balance dep la c hk T he)).trans (recovered_le dep la c hk T))
+  refine (ENNReal.eq_sub_of_add_eq hf ?_).symm
+  rw [add_assoc,through_balance dep la c hk T he,recoveredFrames,unpaid_balance]
+
+/-- For e < 1 this allowance uses only the mass retained through
+the cutoff and the gain at the crossing. Average before clipping.
+At unit budget the controller need not be followed past the loss. -/
+def stoppedBudget (e : ℝ) : ℝ :=
+  stoppedAllowance e (throughFrames dep la c hk T e).toReal (crossingFrames dep la c hk T e).toReal
+    (Erasure.exposure dep la c hk T).toReal
+
+private theorem recovered_finite :
+    recoveredFrames dep la c hk T ≠ ⊤ :=
+  ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T) (recovered_le dep la c hk T)
+
+/-- The difference between the stopped allowance and the later credit
+is exactly the original budget slack divided by 1 - e. No independence
+between successive opportunities is used. -/
+theorem stoppedBudget_eq {a : ℝ} (ha : a ∈ Set.Ico (0 : ℝ) 1) :
+    stoppedBudget dep la c hk T a = (laterFrames dep la c hk T a).toReal +
+      (a * (recoveredFrames dep la c hk T).toReal - (omittedFrames dep la c hk T a).toReal) /
+        (1 - a) := by
+  have h : a ∈ Set.Icc (0 : ℝ) 1 := ⟨ha.1,ha.2.le⟩
+  have hf := recovered_finite dep la c hk T
+  have ho := ne_top_of_le_ne_top hf (le_self_add.trans_eq (credit_balance dep la c hk T h))
+  have hr := through_balance dep la c hk T h
+  have hg := crossing_balance dep la c hk T h
+  obtain ⟨hl,ht⟩ := ENNReal.add_ne_top.mp (hr.trans_ne hf)
+  have hc := ne_top_of_le_ne_top ho (le_add_self.trans_eq hg)
+  change (if decide (a < 1) then
+    (a * (throughFrames dep la c hk T a).toReal - (crossingFrames dep la c hk T a).toReal) /
+      (1 - a) else (Erasure.exposure dep la c hk T).toReal) = _
+  rw [ite_eq_left (decide_eq_true ha.2),← hr,← hg,ENNReal.toReal_add hl ht,ENNReal.toReal_add hl hc]
+  apply (div_eq_iff (sub_pos.mpr ha.2).ne').mpr
+  rw [add_mul,div_mul_cancel₀ _ (sub_pos.mpr ha.2).ne']
+  ring
+
+include he in
+theorem laterFrames_le_stoppedBudget :
+    laterFrames dep la c hk T e ≤ ENNReal.ofReal (stoppedBudget dep la c hk T e) := by
+  rcases he.2.eq_or_lt with h | h
+  · subst e
+    have hu : stoppedBudget dep la c hk T 1 = (Erasure.exposure dep la c hk T).toReal :=
+      ite_eq_right (show ¬ decide ((1 : ℝ) < 1) = true by simp)
+    rw [hu,ENNReal.ofReal_toReal (Erasure.exposure_finite dep la c hk T)]
+    exact (le_self_add.trans_eq (through_balance dep la c hk T he)).trans (recovered_le dep la c hk T)
+  · have hf := recovered_finite dep la c hk T
+    have hl := ne_top_of_le_ne_top hf (le_self_add.trans_eq (through_balance dep la c hk T he))
+    have hb := ENNReal.toReal_mono (ENNReal.mul_ne_top ENNReal.ofReal_ne_top hf)
+      (omitted_le dep la c hk T he)
+    rw [ENNReal.toReal_mul,ENNReal.toReal_ofReal he.1] at hb
+    rw [stoppedBudget_eq dep la c hk T (show e ∈ Set.Ico (0 : ℝ) 1 from ⟨he.1,h⟩)]
+    exact (ENNReal.ofReal_toReal hl).ge.trans (ENNReal.ofReal_le_ofReal
+      (le_add_of_nonneg_right (div_nonneg (sub_nonneg.mpr hb) (sub_nonneg.mpr h.le))))
+
+end Crossing
+
 section Charge
 
 theorem unpaid_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
@@ -889,6 +1110,12 @@ theorem unpaid_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fe
 /-- The two signed corrections convert wire losses to playback. -/
 def charge (e : ℝ) :=
   cappedWire dep la c hk T e + Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
+    Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
+
+/-- Use the full crossing packet, then apply the same playback debit and refund. -/
+def throughCharge (e : ℝ) :=
+  Erasure.exposure dep la c hk T - throughFrames dep la c hk T e +
+    Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
     Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
 
 private theorem refund_le :
@@ -910,11 +1137,12 @@ private theorem refund_le :
   rw [← Nat.cast_add,← Nat.cast_add]
   exact Nat.cast_le.mpr (le_add_self.trans_eq (playback_balance dep la c hk r T p))
 
-/-- The signed playback correction does not clip away any excess.
-The difference equals the expected sum of nonnegative omitted masses. -/
-theorem charge_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
-    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
-    charge dep la c hk T e = Erasure.charge dep la c hk T n + omittedFrames dep la c hk T e := by
+private theorem with_refund (extra : ℝ≥0∞) (n : ℕ)
+    (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    unpaidFrames dep la c hk T + extra +
+      Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
+      Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p) =
+    Erasure.charge dep la c hk T n + extra := by
   let refund := fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p
   have hf : Erasure.expectedCount refund ≠ ⊤ := by
     refine roomMean_finite (N := ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊) fun r p => ?_
@@ -924,8 +1152,20 @@ theorem charge_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
         Bool.toNat_le (physicalLate dep la c hk p r b (physicalPrice dep la c hk p r b)))
   have hc : AddLECancellable (Erasure.expectedCount refund) :=
     fun _ _ => (ENNReal.add_le_add_iff_left hf).mp
-  rw [charge,Erasure.charge,capped_eq dep la c hk T he,← unpaid_eq dep la c hk T n hn,
+  rw [Erasure.charge,← unpaid_eq dep la c hk T n hn,
     add_right_comm,hc.tsub_add_eq_add_tsub (refund_le dep la c hk T)]
+
+/-- The signed playback correction does not clip away any excess.
+The difference equals the expected sum of nonnegative omitted masses. -/
+theorem charge_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    charge dep la c hk T e = Erasure.charge dep la c hk T n + omittedFrames dep la c hk T e := by
+  rw [charge,capped_eq dep la c hk T he,with_refund dep la c hk T _ n hn]
+
+theorem throughCharge_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    throughCharge dep la c hk T e = Erasure.charge dep la c hk T n + laterFrames dep la c hk T e := by
+  rw [throughCharge,through_wire_eq dep la c hk T he,with_refund dep la c hk T _ n hn]
 
 theorem charge_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :

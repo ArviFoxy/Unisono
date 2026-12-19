@@ -1376,10 +1376,12 @@ structure ProtectionCounts where
   protectedMiss : Float := 0
   credit : Float := 0
   omitted : Float := 0
+  crossing : Float := 0
+  later : Float := 0
   deriving Inhabited
 
 def ProtectionCounts.scale (a : ProtectionCounts) (z : Float) : ProtectionCounts :=
-  ⟨a.shortfall*z,a.noChance*z,a.protectedMiss*z,a.credit*z,a.omitted*z⟩
+  ⟨a.shortfall*z,a.noChance*z,a.protectedMiss*z,a.credit*z,a.omitted*z,a.crossing*z,a.later*z⟩
 
 def auditProtection (rows : Nat) (gain : Recovery) (counts : Array ProtectionCounts) :
     Except String (Array ProtectionCounts) := do
@@ -1388,9 +1390,14 @@ def auditProtection (rows : Nat) (gain : Recovery) (counts : Array ProtectionCou
   return init.mapIdx fun i x =>
     let e := protectionBudget i
     let w := protection e gain.remaining
-    let credit := gain.chances.foldl (fun total c => total + cappedCredit e c.1 c.2) 0
-    let offered := gain.chances.foldl (fun total c => total + c.2) 0
-    {credit := x.credit + credit, omitted := x.omitted + (offered - credit)
+    -- Audit the full trace so the discarded tail is measured directly.
+    -- Each packet uses the product *before* that packet, even at equality.
+    let a := gain.chances.foldl (fun acc c =>
+      let clipped := cappedCredit e c.1 c.2
+      let kept := throughCredit e c.1 c.2
+      {acc with credit := acc.credit + clipped, omitted := acc.omitted + (c.2 - clipped)
+                crossing := acc.crossing + (kept - clipped), later := acc.later + (c.2 - kept)}) x
+    {a with
      shortfall := x.shortfall + (1-w)
      noChance := x.noChance + (if gain.remaining == 1 then 1-e else 0)
      protectedMiss := x.protectedMiss + (!gain.recovered && gain.remaining ≤ e).toNat.toFloat}
@@ -2838,6 +2845,17 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (limited[0]!.credit == 0 && limited[1]!.credit == 0.5 && limited[2]!.credit == 0.75 &&
     limited[2]!.omitted == 0.75 && cappedCredit (0.125 : Float) 0.25 0.75 == 0.5)
     "truncate the crossing packet and omit all later opportunities"
+  check (limited[0]!.crossing == 0 && limited[0]!.later == 1.5 &&
+    limited[1]!.crossing == 0.25 && limited[1]!.later == 0.75 &&
+    limited[2]!.crossing == 0 && limited[2]!.later == 0.75 &&
+    throughCredit (0.125 : Float) 0.25 0.75 == 0.75 &&
+    throughCredit (0.25 : Float) 0.25 0.75 == 0 && throughCredit (0 : Float) 0 1 == 0 &&
+    throughCredit (0 : Float) 1 1 == 1)
+    "keep the crossing packet in full and stop at the threshold, including at zero"
+  check (stoppedAllowance (0.5 : Float) 0.75 0.25 1 == 0.25 &&
+    stoppedAllowance (0.5 : Float) 1.5 1 1 == -0.5 &&
+    stoppedAllowance (1 : Float) 0 0 1 == 1 && stoppedAllowance (0 : Float) 1 0 1 == 0)
+    "retain signed allowance samples and avoid division at unit budget"
   let rejected := auditProtection 2 {stopped with remaining := -1} #[]
   check (rejected matches .error _) "reject a negative protection product"
   let risks (i : Nat) : Float := if i == 0 then 0.5 else 0.25
@@ -3295,6 +3313,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       let wire (t : Trial) := budget t + (row t).shortfall
       let adjusted (t : Trial) := t.physical.risk - (row t).credit
       let miss (t : Trial) := adjusted t + otherLate t + adjustment t
+      let through (t : Trial) := miss t - (row t).crossing
+      let allowance (t : Trial) :=
+        let x := row t
+        stoppedAllowance e (x.credit + x.crossing) x.crossing t.physical.risk
       for t in trials do
         let tol := 1e-8 * (1+t.physical.lostOnWire)
         let earned := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
@@ -3302,6 +3324,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
             ((row t).credit + (row t).omitted - earned).abs ≤ tol &&
             (1-e)*t.physical.lostOnWire ≤ (row t).credit + (row t).shortfall + tol do
           throw (IO.userError "Capped credit disagrees with the opportunity budget")
+        unless (through t).isFinite && (allowance t).isFinite && (row t).crossing ≥ -tol && (row t).later ≥ -tol &&
+            ((row t).crossing + (row t).later - (row t).omitted).abs ≤ tol do
+          throw (IO.userError "Crossing credit and remaining tail disagree with clipped credit")
         unless (miss t).isFinite && (row t).noChance ≤ (row t).shortfall + tol &&
             (row t).shortfall ≤ (1-e)*t.physical.lostOnWire + tol &&
             (row t).protectedMiss ≤ t.physical.lostOnWire - t.physical.repairedOnWire + tol do
@@ -3322,6 +3347,16 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         s!"budget minus omitted {mean slack} " ++
         s!"weighted omission {mean (fun t => weights.missed * (row t).omitted)} (expectation only)")
       reportCharge s!"capped {fmtF e 8}" miss (i == params.fecParities)
+      IO.println (s!"  through {fmtF e 8} frames/s crossing gain {mean (fun t => (row t).crossing)} " ++
+        s!"later omitted {mean (fun t => (row t).later)} " ++
+        s!"weighted gain {mean (fun t => weights.missed * (row t).crossing)} " ++
+        s!"weighted tail {mean (fun t => weights.missed * (row t).later)} (expectation only)")
+      -- Only this diagnostic uses the omitted tail to check the bound.
+      -- The allowance itself needs neither a full replay nor the eventual outcome.
+      IO.println (s!"  stopped {fmtF e 8} frames/s allowance {mean allowance} " ++
+        s!"minus later omitted {mean (fun t => allowance t - (row t).later)} " ++
+        s!"weighted allowance {mean (fun t => weights.missed * allowance t)} (expectation only)")
+      reportCharge s!"through {fmtF e 8}" through (i == params.fecParities)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
       s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++

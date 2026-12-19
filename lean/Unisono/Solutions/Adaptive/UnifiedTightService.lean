@@ -1414,5 +1414,120 @@ theorem unifiedTightSolution_excess_le_protection_sub_arrival {M : Type}
   (unifiedTightSolution_excess_le_erasure_sub_arrival dep la c hk _ le_rfl τ hτ).trans
     (tsub_le_tsub (weightedProtection_rate_bounds dep la c hk he _ le_rfl).1 le_rfl)
 
+/-- Same adaptive actions and stopping budget. Include the entire success
+mass of the opportunity that first lowers the product to the budget. -/
+def weightedThroughPrefix (e : ℝ) : ℝ≥0∞ :=
+  (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
+    c.missed * Protection.throughCharge dep la c hk T e
+
+theorem weightedThrough_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    weightedThroughPrefix dep la c hk T e = weightedErasurePrefix dep la c hk T n +
+      c.missed * Protection.laterFrames dep la c hk T e := by
+  rw [weightedThroughPrefix,weightedErasurePrefix,Protection.throughCharge_eq dep la c hk T he n hn,
+    mul_add,add_assoc]
+
+/-- Exact saving in the upper charge, before any limit in time. -/
+theorem weightedThrough_gain {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) :
+    weightedProtectionPrefix dep la c hk T e = weightedThroughPrefix dep la c hk T e +
+      c.missed * Protection.crossingFrames dep la c hk T e := by
+  rw [weightedProtection_eq dep la c hk T he _ le_rfl,weightedThrough_eq dep la c hk T he _ le_rfl,
+    ← Protection.crossing_balance dep la c hk T he,mul_add,add_assoc]
+
+/-- Both allowances need only the original loss exposure and credits
+through the crossing. Take the minimum after averaging, on a common
+interval. Subtracting separate upper limits would be unsound. -/
+def throughAllowance (e : ℝ) : ℝ≥0∞ :=
+  min (ENNReal.ofReal (Protection.stoppedBudget dep la c hk T e))
+    (ENNReal.ofReal e * Erasure.exposure dep la c hk T - Protection.crossingFrames dep la c hk T e)
+
+theorem throughAllowance_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) :
+    Protection.laterFrames dep la c hk T e ≤ throughAllowance dep la c hk T e ∧
+    throughAllowance dep la c hk T e ≤ ENNReal.ofReal e * Erasure.exposure dep la c hk T := by
+  refine ⟨le_min (Protection.laterFrames_le_stoppedBudget dep la c hk T he) ?_,
+    (min_le_right ..).trans tsub_le_self⟩
+  exact (Protection.laterFrames_le dep la c hk T he).trans
+    (tsub_le_tsub (mul_le_mul_right (Protection.recovered_le dep la c hk T) _) le_rfl)
+
+theorem weightedThrough_rate_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    let base := longRun fun t => weightedErasurePrefix dep la c hk t n
+    let approx := longRun fun t => weightedThroughPrefix dep la c hk t e
+    let width := c.missed * longRun (fun t => throughAllowance dep la c hk t e)
+    base ≤ approx ∧ approx ≤ base + width ∧
+      width ≤ c.missed * (ENNReal.ofReal e * ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)) := by
+  intro base approx width
+  have h (t : Time) := weightedThrough_eq dep la c hk t he n hn
+  refine ⟨limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (le_self_add.trans_eq (h t).symm) _),?_,?_⟩
+  · let extra := fun t => (c.missed : ℝ≥0∞) * throughAllowance dep la c hk t e
+    have hu : approx ≤ longRun fun t => weightedErasurePrefix dep la c hk t n + extra t :=
+      limsup_le_limsup (Eventually.of_forall fun t =>
+        ENNReal.div_le_div_right ((h t).le.trans (add_le_add le_rfl
+          (mul_le_mul_right (throughAllowance_bounds dep la c hk t he).1 _))) _)
+    exact hu.trans ((Adaptive.Unified.longRun_add_le _ extra).trans
+      (add_le_add le_rfl (Adaptive.Unified.longRun_const_mul_le ENNReal.coe_ne_top _)))
+  · have hu : longRun (fun t => throughAllowance dep la c hk t e) ≤
+        longRun (fun t => ENNReal.ofReal e * Erasure.exposure dep la c hk t) :=
+      limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+        (throughAllowance_bounds dep la c hk t he).2 _)
+    exact mul_le_mul_right (hu.trans
+      ((Adaptive.Unified.longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+        (mul_le_mul_right (exposureRate_le dep la c hk) _))) _
+
+/-- Tightening the cutoff can only decrease the upper charge. This uses
+the same adaptive history at both budgets. -/
+theorem weightedThrough_rate_mono :
+    MonotoneOn (fun e => longRun fun t => weightedThroughPrefix dep la c hk t e)
+      (Set.Icc (0 : ℝ) 1) := by
+  intro a ha b hb hab
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [weightedThrough_eq dep la c hk t ha _ le_rfl,weightedThrough_eq dep la c hk t hb _ le_rfl]
+  exact add_le_add le_rfl (mul_le_mul_right (Protection.laterFrames_mono dep la c hk t hab) _)
+
+open scoped Topology in
+/-- The limit is the full erasure bound. The comparison with an oracle
+still contains the estimation, control and transport costs. -/
+theorem weightedThrough_rate_tendsto (n : ℕ)
+    (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    Tendsto (fun e => longRun fun t => weightedThroughPrefix dep la c hk t e)
+      (𝓝[Set.Icc (0 : ℝ) 1] 0) (𝓝 (longRun fun t => weightedErasurePrefix dep la c hk t n)) := by
+  let base := longRun fun t => weightedErasurePrefix dep la c hk t n
+  let a := ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
+  let f := 𝓝[Set.Icc (0 : ℝ) 1] 0
+  have ht : Tendsto ENNReal.ofReal f (𝓝 0) := by
+    simpa only [ENNReal.ofReal_zero] using
+      ((ENNReal.continuous_ofReal.tendsto 0).mono_left
+        (nhdsWithin_le_nhds (s := Set.Icc (0 : ℝ) 1)))
+  have hw : Tendsto (fun e => base + c.missed * (ENNReal.ofReal e * a)) f (𝓝 base) := by
+    have h := ENNReal.Tendsto.mul_const ht (b := a) (Or.inr ENNReal.ofReal_ne_top)
+    have h' := ENNReal.Tendsto.const_mul h (a := (c.missed : ℝ≥0∞)) (Or.inr ENNReal.coe_ne_top)
+    simpa only [zero_mul,mul_zero,add_zero] using (tendsto_const_nhds (x := base)).add h'
+  refine tendsto_of_tendsto_of_tendsto_of_le_of_le' tendsto_const_nhds hw ?_ ?_
+  · exact eventually_nhdsWithin_of_forall fun _ he =>
+      (weightedThrough_rate_bounds dep la c hk he n hn).1
+  · apply eventually_nhdsWithin_of_forall
+    intro e he
+    obtain ⟨_,hu,hw'⟩ := weightedThrough_rate_bounds dep la c hk he n hn
+    exact hu.trans (add_le_add le_rfl hw')
+
+
+/-- Full-prior comparison. The new rate cannot exceed the clipped one,
+even when the two charges reach their upper limits on different prefixes. -/
+theorem unifiedTightSolution_excess_le_through_sub_arrival {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let rate := longRun fun t => weightedThroughPrefix dep la c hk t e
+    let floor := Arrival.arrivalFloor dep la c kn.speedBound
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ rate - floor ∧
+    rate ≤ longRun fun t => weightedProtectionPrefix dep la c hk t e := by
+  intro rate floor
+  refine ⟨(unifiedTightSolution_excess_le_erasure_sub_arrival dep la c hk _ le_rfl τ hτ).trans
+    (tsub_le_tsub (weightedThrough_rate_bounds dep la c hk he _ le_rfl).1 le_rfl),?_⟩
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (le_self_add.trans_eq (weightedThrough_gain dep la c hk t he).symm) _)
+
 end Prior
 end Unisono.Solutions.Tight
