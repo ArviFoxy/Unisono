@@ -59,15 +59,37 @@ def delayBalance (cfg : AlgConfig H R K) (p : DerivedParams K)
   sAdd (totalDelay levels) (sMul (sMul (AlgScalar.ofNat R) (descentBudget cfg p))
     (AlgScalar.ofNat (sw / levelSwitchCooldown cfg p.knobs)))
 
-/-- For abrupt descent the first and all large rises already pay in
-full. Only unpriced movements inside the smooth range require a
-separate allowance. Otherwise the entire delay balance is available. -/
+/-- A switch cannot drain and refill the same speaker simultaneously.
+A downward step releases at most D and an upward step leaves at most
+U unpaid. The line through (-D, 0) and (U, U) bounds that unpaid part. -/
+def refillShare (p : DerivedParams K) : K :=
+  let u := smoothRoom p
+  if AlgScalar.lt s0 u then sDiv u (sAdd u (drainStep p)) else s0
+
+/-- Only the first command may fill an empty buffer without a preceding
+switch. Reserve the part uncovered by both the initial payment and
+the final stored delay. -/
+def initialReserve (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMul (sMax s0 (sSub (sSub s1 (startupShare cfg p)) (refillShare p))) p.knobs.maxLat
+
+/-- Allowance for one commitment in seconds across all speakers.
+An idle interval never earns extra refill credit. -/
+def residualRise (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old next : List (Fin R × K)) : K :=
+  if old.isEmpty then sMul (sSub s1 (startupShare cfg p)) (totalDelay next)
+  else if allowDownwardJump cfg p then sMul (AlgScalar.ofNat R) (smoothRoom p)
+  else sMul (refillShare p) (sAdd (sSub (totalDelay next) (totalDelay old))
+    (sMul (AlgScalar.ofNat R) (drainStep p)))
+
+/-- Cumulative allowance. Each noninitial command uses at least one
+cooldown. The initial reserve enters exactly once. -/
 def residualBalance (cfg : AlgConfig H R K) (p : DerivedParams K)
     (levels : List (Fin R × K)) (sw : Nat) : K :=
   if allowDownwardJump cfg p then
     sMul (sMul (AlgScalar.ofNat R) (smoothRoom p))
       (AlgScalar.ofNat (sw / levelSwitchCooldown cfg p.knobs))
-  else delayBalance cfg p levels sw
+  else sAdd (sMul (refillShare p) (delayBalance cfg p levels sw))
+    (if levels.isEmpty then s0 else sMul (AlgScalar.ofNat R) (initialReserve cfg p))
 
 /-- Per-speaker delay allowances through source frame F. The first
 commitment can use the whole horizon, even at frame zero. -/
@@ -80,7 +102,19 @@ and only smooth changes can leave a shortfall. -/
 def residualCap (cfg : AlgConfig H R K) (p : DerivedParams K) (F : Nat) : K :=
   if allowDownwardJump cfg p then
     sMul (smoothRoom p) (AlgScalar.ofNat (F / levelSwitchCooldown cfg p.knobs))
-  else fillCap cfg p F
+  else sAdd (sMul (refillShare p) (fillCap cfg p F)) (initialReserve cfg p)
+
+/-- Recurring per-speaker allowance in seconds per cooldown. -/
+def residualStep (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  if allowDownwardJump cfg p then smoothRoom p
+  else sMul (refillShare p) (descentBudget cfg p)
+
+/-- Weighted nominal fill per second, using the source frame rate.
+This measures command changes, not the receiver's actual mute rate. -/
+def residualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let perSecond := sDiv (sMul (sMul p.weights.missed cfg.rate) cfg.rate)
+    (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs))
+  sMul perSecond (residualStep cfg p)
 
 /-- Count a commitment's buffer price once, regardless of how long
 the next command remains active. The units are weighted frames. -/

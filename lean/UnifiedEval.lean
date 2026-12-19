@@ -1764,7 +1764,10 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       throw s!"Unfunded delay change at {d.start}, added={added}, allowance={delayCredit}"
     let posted := largeStepPrice cfg p d.previous (fun r => d.raw.getD r.val 0)
     let due := unpricedFill cfg p d.previous actual posted
-    let residual := residualBalance cfg p actual d.newSwitch - residualBalance cfg p d.previous d.oldSwitch
+    let residual := residualRise cfg p d.previous actual
+    let capacity := residualBalance cfg p actual d.newSwitch - residualBalance cfg p d.previous d.oldSwitch
+    unless residual ≤ capacity + 1e-8 && (allowDownwardJump cfg p || residual ≤ delayCredit + 1e-8) do
+      throw s!"Inconsistent refill balance at {d.start}"
     let available := p.weights.missed * cfg.rate * residual
     let epsilon := 1e-8 * (1 + p.weights.missed * cfg.rate * added)
     unless due.isFinite && -epsilon ≤ due && due ≤ available + epsilon do
@@ -2551,8 +2554,26 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       residualCap cfg small (cooldown-1) == 0 &&
       close (residualCap cfg small cooldown) (smoothRoom small) &&
       close (fillCap cfg small cooldown) (2*small.knobs.maxLat) &&
-      close (residualCap cfg durable cooldown) (durable.knobs.maxLat + drainStep durable))
+      close (residualCap cfg durable cooldown)
+        (refillShare durable * (durable.knobs.maxLat + drainStep durable) + initialReserve cfg durable))
     "an uncharged large switch exceeds the smooth allowance but a paid one leaves no residual"
+  let swing := drainStep saturated
+  let midpoint : List (Fin 2 × Float) := [(0,swing),(1,swing)]
+  let up : List (Fin 2 × Float) := [(0,2*swing),(1,2*swing)]
+  let zeroes : List (Fin 2 × Float) := [(0,0),(1,0)]
+  let balanced := {saturated with syncErrGate := 2*swing/saturated.knobs.lqrGateFrac}
+  check (swing > 0 && close (drainStep balanced) swing && close (smoothRoom balanced) swing &&
+      close (refillShare balanced) 0.5 &&
+      close (residualRate cfg balanced)
+        ((residualCap cfg balanced cooldown - residualCap cfg balanced 0) *
+          cfg.rate * cfg.rate / cooldown.toFloat) &&
+      close (residualRise cfg balanced midpoint up) (2*swing) &&
+      close (residualRise cfg balanced midpoint zeroes) 0 &&
+      close (residualRise cfg balanced midpoint midpoint) swing &&
+      close (residualRise cfg balanced [] midpoint) swing &&
+      close (refillShare {balanced with syncErrGate := 0}) 0 &&
+      residualRise cfg balanced up zeroes < 0)
+    "opposite changes share a single refill allowance, a double descent violates the limit"
   check (close (fillAllowance cfg small 1 0 paid 0) (small.weights.missed * cfg.rate * 0.5) &&
       close (fillAllowance cfg small 1 0 paid paid) 0 &&
       close (fillAllowance cfg small 0.25 0 paid 0) (small.weights.missed * cfg.rate * 0.25))
@@ -3159,6 +3180,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"for {fmtF (1000*tkn.maxLat)} ms each")
     IO.println (s!"{label} smooth range {fmtF (1000*smoothRoom params)} ms, " ++
       s!"eligible for later discount {fmtF (1000*discountRoom params)} ms per speaker")
+    let drop := descentBudget cfg params
+    let recurring := residualStep cfg params
+    IO.println (s!"{label} refill bound per speaker, descent {fmtF (1000*drop) 5} ms, " ++
+      s!"unpaid per cooldown {fmtF (1000*recurring) 5} ms, " ++
+      s!"recurring weighted cost/s {fmtF (residualRate cfg params) 5}, " ++
+      s!"initial reserve {fmtF (1000*initialReserve cfg params) 5} ms")
     let lastFrame := natFloor (w.stop * cfg.rate)
     let unit := weights.missed * cfg.rate / w.stop
     IO.println (s!"{label} through source frame {lastFrame}, per speaker per nominal second, " ++
