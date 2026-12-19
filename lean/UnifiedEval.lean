@@ -681,22 +681,32 @@ def Timeline.before (d : Timeline) (stop : Float) : Nat := Id.run do
     if d.time mid < stop then lo := mid+1 else hi := mid
   return lo
 
-/-- All prefix outputs whose callbacks were already too late. A
-callback exactly on an output deadline cannot authorize that output. -/
-def forcedOutputs (d : Device) (samples : Nat) : Nat := Id.run do
+/-- Count the union, its initial portion, and adjacent pairs. A
+callback can be late for only a prefix of its block. Keep the last
+forced position across block boundaries to identify consecutive misses. -/
+def forcedOutputs (d : Device) (samples : Nat) (firstUsable : Float) : Nat × Nat × Nat := Id.run do
   let mut count := 0
+  let mut early := 0
+  let mut adjacent := 0
+  let mut last := none
   for b in [:d.callbacks.size] do
     let first := b * d.line.block
     if first ≥ samples then break
     let t := d.callbacks[b]!.atT
     for k in [first:min samples (first + d.line.block)] do
-      if t < d.line.time k then break
+      let time := d.line.time k
+      if !outputForced time t firstUsable then break
       count := count + 1
-  return count
+      if time < firstUsable then early := early + 1
+      if last == some k then adjacent := adjacent + 1
+      last := some (k+1)
+  return (count,early,adjacent)
 
 structure ArrivalAudit where
   silence : Float := 0
   forced : Float := 0
+  beforeSource : Float := 0
+  adjacent : Float := 0
   capped : Float := 0
   allowance : Float := 0
   paired : Float := 0
@@ -863,18 +873,18 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let mut combinedDeficit := 0.0
   for r in List.finRange R do
     let d := world.outs[r]
-    -- Discard one-time forced silence on devices starting before capture.
     let samples := d.line.before stop
-    let forced := forcedOutputs d samples
-    let gap := max 0 (crossingDeficit s frames.toFloat samples.toFloat)
-    -- Pay for late callbacks once. They can also hide first crossings.
-    let deficit := gap + crossingLoss s * forced.toFloat
     let path := world.links[cfg.sender][cfg.host r]
     let mut times := FloatArray.empty
     for b in [:blocks] do
       let t := cap.callbacks[b]!.atT
       let ready := if t ≥ stop then stop else (path.map (·.earliest t)).getD t
       times := times.push (firstPossible d ready stop)
+    let firstUsable := times[(p.lookahead-1)/cfg.capBlock]?.getD stop
+    let (forced,early,adjacent) := forcedOutputs d samples firstUsable
+    let gap := crossingGap s frames.toFloat samples.toFloat adjacent.toFloat
+    let deficit := gap + crossingLoss s * forced.toFloat
+    let fixed := fun v => forcedPrice weights.missed v forced.toFloat early.toFloat
     let price (n : Nat) :=
       let t := cap.line.time n
       let delay := times[(n+p.lookahead-1)/cfg.capBlock]! - step - t
@@ -890,14 +900,15 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
         covered := covered + 1
         unless times[(n+p.lookahead-1)/cfg.capBlock]! - step ≤ score.first[n]! + 1e-8 do
           throw s!"Speaker {r.val} covered frame {n} before a feasible request"
-    unless forced ≤ score.prefixMissed do throw "Late callbacks omitted from missed samples"
+    unless early == min samples (d.line.before firstUsable) && forced ≤ score.prefixMissed do
+      throw "Missing a forced output before first playback or at a late callback"
     unless coverageOk s gap frames covered score.prefixMissed do
       throw s!"Too few first crossings at speaker {r.val}, covered {covered} of {frames}"
     let (total,allowance) ← arrivalCharge prices maxPrice deficit
     let scale := stop * R.toFloat
     let debit := total / scale
     let holes := allowance / scale
-    let mandatory := weights.missed * forced.toFloat / scale
+    let mandatory := fixed 0 / scale
     -- Evaluate a witness for the supremum over horizon and miss budget.
     -- Use the existing latency horizon and divide the missed price in
     -- proportion to the two worst-case losses of progress.
@@ -918,17 +929,19 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       adjusted := adjusted.push (max prices[n]! future)
     let remaining := weights.missed - budget
     let (lifted,cost) ← arrivalCharge adjusted (remaining / crossingLoss s) deficit
-    let advanced := (remaining * forced.toFloat + max 0 (lifted - cost)) / scale
+    let advanced := (fixed budget + max 0 (lifted - cost)) / scale
     let (intervals,peak) ← intervalPrices prices
       (fun n => times[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
       (fun n => world.target (cap.line.time n)) step s weights.latency weights.tracking budget
     let unused := weights.missed - peak
     let (gross,omitted) ← arrivalCharge intervals (unused / crossingLoss s) deficit
-    let interval := (unused * forced.toFloat + max 0 (gross - omitted)) / scale
+    let interval := (fixed peak + max 0 (gross - omitted)) / scale
     let basePrice := mandatory + max 0 (debit - holes)
     result := {result with
       silence := result.silence + weights.missed * samples.toFloat / scale
       forced := result.forced + mandatory
+      beforeSource := result.beforeSource + weights.missed * early.toFloat / scale
+      adjacent := result.adjacent + adjacent.toFloat / scale
       capped := result.capped + debit
       allowance := result.allowance + holes
       floor := result.floor + basePrice
@@ -2134,8 +2147,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let durable := {small with weights := {costs with latency := cfg.rate/kn.ermRoundDur}}
   check (close (initialShare cfg small) 1 && close (initialShare cfg durable) 0.5 &&
       close (initialPrice cfg durable [] full) (cfg.rate/kn.ermRoundDur) &&
-      initialPrice cfg p [] full == 0 && !allowDownwardJump cfg durable)
+      initialShare cfg p == 0 && !allowDownwardJump cfg durable)
     "amortize a persistent initial delay over its carrying break-even time"
+  let stopped := {p with knobs := {kn with speedBound := 0}}
+  let traversed := {p with knobs := {kn with maxLat := kn.speedBound * kn.ermRoundDur}}
+  check (close (initialPrice cfg p [] full) (2*cfg.rate*kn.speedBound/kn.maxLat) &&
+      initialPrice cfg stopped [] full == 0 && startupShare cfg traversed == 1 &&
+      initialShare cfg p < startupShare cfg p && initialPrice cfg p old full == 0)
+    "limit initial amortization by traversal time without repricing later rises"
   let room := discountRoom durable
   let saturated := {durable with knobs := {durable.knobs with
     speedBound := smoothRoom durable / durable.knobs.ermRoundDur}}
@@ -2228,6 +2247,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let empty := AlgSpeakerStats.empty kn.latGrid
   let edge : AlgEdgeEst Float := ⟨0,0,0,0.02⟩
   let measured (rtt : Float) := speakerDeliveryForecast cfg p [(1,{edge with minRtt := rtt})] 0 0 empty
+  check (coldImpairment (0.5 : Float) 1 0.25 2 == 0 &&
+      coldImpairment (1 : Float) 0.5 1 2 == 0 &&
+      close (coldImpairment (2 : Float) 0.5 1 2) (Float.log 2 / 2))
+    "one probe only contributes excess log RTT beyond a paced repair and the prior median"
   let observedRtt := 0.18
   let direct := cfg.speakerLead 0 + (cfg.capBlock + cfg.outBlock 0 + p.lookahead).toFloat / cfg.rate +
     kn.delayPad + observedRtt/2
@@ -2405,8 +2428,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     firstPossible arrivals 1.6 3 == 3 && arrivals.line.before 2 == 1)
     "an arrival after the request must wait for another block"
   let stalled := {arrivals with callbacks := #[⟨1,0,false⟩,⟨2.5,0,false⟩]}
-  check (forcedOutputs arrivals 2 == 0 && forcedOutputs stalled 1 == 1 && forcedOutputs stalled 2 == 2)
-    "late callbacks include equality and exclude samples beyond the horizon"
+  check (forcedOutputs arrivals 2 1 == (0,0,0) && forcedOutputs stalled 1 0 == (1,0,0) &&
+    forcedOutputs stalled 2 2 == (2,1,1) && forcedOutputs arrivals 2 2 == (1,1,0))
+    "callback equality forces a miss, first-use equality allows playback, overlap counts once"
+  let gaps : Device := ⟨⟨2,floats [0,2,4,6]⟩,#[⟨0,0,false⟩,⟨2,0,false⟩,⟨5,0,false⟩]⟩
+  check (forcedOutputs gaps 6 1 == (4,1,1) && forcedOutputs gaps 5 3 == (4,3,2) &&
+    forcedPrice (5 : Float) 2 4 3 == 18 && forcedPrice (5 : Float) 2 4 0 == 12)
+    "separate runs cannot share the restart credit, only pre-source mutes refund the advance price"
+  let adjusted := crossingGap (1 : Float) 100 105 4
+  check (adjusted == -11 && coverageOk 1 adjusted 100 96 5 && !coverageOk 1 adjusted 100 95 5)
+    "a five-sample initial run cannot hide a separate restart on every output"
   let gap := crossingDeficit (1 : Float) 100 100
   check (coverageOk 1 gap 100 95 1 && !coverageOk 1 gap 100 95 0 && !coverageOk 1 gap 100 94 1)
     "one miss covers at most three crossings beyond the endpoint allowance"
@@ -2611,7 +2642,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} sender schedule due by handover index {cutoff} " ++
       s!"({cutoff*cfg.capBlock} prior frames, {fmtF (1000*cutoff.toFloat*cfg.blockDur)} nominal ms)")
     let top := fun _ : Fin R => tkn.maxLat
-    IO.println (s!"{label} initial fill share {fmtF (initialShare cfg params) 7}, " ++
+    IO.println (s!"{label} initial fill share {fmtF (startupShare cfg params) 7}, " ++
       s!"maximum nominal cost/s across speakers {fmtF (capPrice cfg params [] top) 5} " ++
       s!"for {fmtF (1000*tkn.maxLat)} ms each")
     IO.println (s!"{label} smooth range {fmtF (1000*smoothRoom params)} ms, " ++
@@ -2681,7 +2712,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.riskBlocked)} " ++
     s!"(radius {fmtF (1000*params.syncBudget)} ms)")
   if o.windows then
-    IO.println (s!"  arrival floor (prefix including warm-up) callbacks {mean (·.arrival.forced)} " ++
+    IO.println (s!"  forced outputs (prefix including warm-up) price {mean (·.arrival.forced)} " ++
+      s!"before first usable frame {mean (·.arrival.beforeSource)} adjacent pairs/s {mean (·.arrival.adjacent)}")
+    IO.println (s!"  arrival floor " ++
       s!"capped price {mean (·.arrival.capped)} " ++
       s!"uncovered allowance {mean (·.arrival.allowance)}")
     IO.println (s!"  joint arrival price {mean (·.arrival.paired)} allowance {mean (·.arrival.jointAllowance)} " ++

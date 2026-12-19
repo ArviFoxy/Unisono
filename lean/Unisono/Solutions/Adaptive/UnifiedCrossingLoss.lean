@@ -146,12 +146,32 @@ private theorem progress_step (k : ℕ) :
       simp only [reserve, hx, hy, Option.isSome_some, ↓reduceIte]
       linarith only [h,hs,mul_le_mul_of_nonneg_left h₁ hs]
 
+/-- Number of forced misses immediately following another forced miss.
+An isolated miss or the first sample of a run gets no rebate. -/
+def adjacentMisses (gate : ℕ → Bool) : ℕ → ℕ
+  | 0 | 1 => 0
+  | k+2 => adjacentMisses gate (k+1) + if gate k && gate (k+1) then 1 else 0
+
+private theorem consecutive_step (s : ℝ) {k : ℕ} (h₀ : f k = none) (h₁ : f (k+1) = none) :
+    progress f k + s + reserve f s (k+1) + (1+s) =
+      progress f (k+1) + reserve f s k + (1+2*s) * missedAt f (k+1) := by
+  have hn : ¬ (0 ≤ k ∧ NewGround f k) := by
+    rintro ⟨_,_,_,_,h,_,_,_⟩
+    rw [h₁] at h
+    contradiction
+  unfold progress balance
+  rw [newFrames_succ_of_not hn, maxPlayed_succ_none h₁, lastPlayed_succ_none h₁, missedAt_of_none h₁]
+  simp only [reserve,h₀,h₁,Option.isSome_none,Bool.false_eq_true,↓reduceIte,Nat.cast_one]
+  ring
+
 include hs hpos hstep in
-private theorem progress_bound (k : ℕ) :
-    s * k + reserve f s k ≤ progress f k + (1+2*s) * missedBefore f (k+1) := by
+private theorem progress_bound (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none) (k : ℕ) :
+    s * k + reserve f s k + (1+s) * adjacentMisses gate (k+1) ≤
+      progress f k + (1+2*s) * missedBefore f (k+1) := by
   induction k with
   | zero =>
-    rw [missedBefore_succ, show missedBefore f 0 = 0 from Finset.sum_range_zero _, zero_add]
+    rw [adjacentMisses, Nat.cast_zero, mul_zero, mul_zero, add_zero, missedBefore_succ,
+      show missedBefore f 0 = 0 from Finset.sum_range_zero _, zero_add]
     cases h : f 0 with
     | none =>
       rw [missedAt_of_none h]
@@ -162,17 +182,25 @@ private theorem progress_bound (k : ℕ) :
       have hm : 0 ≤ (1+2*s) * (missedAt f 0 : ℝ) := by positivity
       simp only [progress, balance, reserve, h, lastPlayed_succ_some h,
         Option.getD_some, maxPlayed, max_eq_left hx, newFrames, Finset.card_empty,
-        Option.isSome_some, ↓reduceIte, Nat.cast_zero, mul_zero, zero_add]
+        Option.isSome_some, ↓reduceIte, Nat.cast_zero, zero_add]
       exact add_nonneg (sub_nonneg.mpr (Nat.floor_le hx)) hm
   | succ k ih =>
-    rw [Nat.cast_succ, missedBefore_succ f (k+1), Nat.cast_add, mul_add, mul_add]
-    linarith only [ih, progress_step f hs hpos hstep k]
+    rw [Nat.cast_succ, missedBefore_succ f (k+1), adjacentMisses, Nat.cast_add, Nat.cast_add]
+    split
+    next h =>
+      obtain ⟨h₀,h₁⟩ := Bool.and_eq_true _ _ |>.mp h
+      have e := consecutive_step f s (hg k h₀) (hg (k+1) h₁)
+      rw [Nat.cast_one]
+      linarith only [ih,e]
+    rw [Nat.cast_zero]
+    linarith only [ih,progress_step f hs hpos hstep k]
 
 include hs hpos hstep in
 /-- Uniform over all plays, including arbitrary initial positions, mutes,
 skips and restarts. Only the lower speed during continuous steps is used. -/
-theorem first_crossing_count (K : ℕ) :
-    s * ((K : ℝ)-1) ≤ ((newFrames f 0 (K-1)).card : ℝ) +
+theorem first_crossing_count_forced (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none)
+    (K : ℕ) :
+    s * ((K : ℝ)-1) + (1+s)*adjacentMisses gate K ≤ ((newFrames f 0 (K-1)).card : ℝ) +
       crossingLoss s * missedBefore f K + 1 := by
   have hc : crossingLoss s = 1+2*s := by
     change 1+(s+s) = _
@@ -180,14 +208,21 @@ theorem first_crossing_count (K : ℕ) :
   rw [hc]
   cases K with
   | zero =>
-    rw [Nat.cast_zero,zero_sub,mul_neg,mul_one]
+    rw [adjacentMisses,Nat.cast_zero,mul_zero,add_zero,zero_sub,mul_neg,mul_one]
     exact le_trans (neg_nonpos.mpr hs) (by positivity)
   | succ k =>
     rw [Nat.cast_succ,add_sub_cancel_right,Nat.succ_sub_one]
-    have h := progress_bound f hs hpos hstep k
+    have h := progress_bound f hs hpos hstep gate hg k
     have hr : 0 ≤ reserve f s k := by unfold reserve; split <;> linarith only [hs]
     unfold progress at h
     linarith only [h,hr,balance_le f k]
+
+include hs hpos hstep in
+theorem first_crossing_count (K : ℕ) :
+    s * ((K : ℝ)-1) ≤ ((newFrames f 0 (K-1)).card : ℝ) +
+      crossingLoss s * missedBefore f K + 1 :=
+  (le_add_of_nonneg_right (by positivity)).trans
+    (first_crossing_count_forced f hs hpos hstep (fun _ => false) (by simp) K)
 
 section Advance
 open Finset
@@ -266,17 +301,34 @@ def AdvancePlan.grouped {v : ℝ} (hv : 0 ≤ v) (span : ℕ → ℕ) (share : �
     obtain ⟨_,hnk,hkn⟩ := mem_filter.mp hn'
     exact mem_filter.mpr ⟨mem_range.mpr (hnk.trans_lt hki),hgroup n i k hnk hkn hik hki⟩
 
+/-- A missed output before the first usable frame cannot interrupt
+an earlier crossing. Reserve its entire price outside the advance sum. -/
+theorem weighted_nearbyMisses_early {v : ℝ} (plan : AdvancePlan v) (A : Finset ℕ)
+    (K : ℕ) (early : ℕ → Bool)
+    (he : ∀ k, early k → f k = none ∧ ∀ n ∈ A, ⌊maxPlayed f k⌋₊ < n) :
+    (∑ n ∈ A, plan.share n * nearbyMisses f K (plan.span n) n) +
+      v * (↑(∑ k ∈ range K, (early k).toNat) : ℝ) ≤ v * missedBefore f K := by
+  simp only [nearbyMisses, missedBefore, Nat.cast_sum, Finset.mul_sum]
+  rw [sum_comm, ← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  cases h : early k with
+  | true =>
+    obtain ⟨hf,ht⟩ := he k h
+    rw [missedAt_of_none hf, Bool.toNat_true]
+    refine le_of_eq (add_eq_right.mpr (sum_eq_zero fun n hn => ?_))
+    rw [ite_eq_right (fun ha => not_le.mpr (ht n hn) ha.1), Nat.cast_zero, mul_zero]
+  | false =>
+    rw [Bool.toNat_false, Nat.cast_zero, mul_zero, add_zero]
+    have h := mul_le_mul_of_nonneg_right (plan.overlap A ⌊maxPlayed f k⌋₊)
+      (Nat.cast_nonneg (α := ℝ) (missedAt f k))
+    rw [sum_mul, sum_filter] at h
+    simpa only [Nat.cast_ite, Nat.cast_zero, mul_ite, mul_zero] using h
+
 /-- Sum in output order, so a cluster of future deadlines can never
 charge a single interruption more than v, even through replays. -/
 theorem weighted_nearbyMisses {v : ℝ} (plan : AdvancePlan v) (A : Finset ℕ) (K : ℕ) :
     ∑ n ∈ A, plan.share n * nearbyMisses f K (plan.span n) n ≤ v * missedBefore f K := by
-  simp only [nearbyMisses, missedBefore, Nat.cast_sum, Finset.mul_sum]
-  rw [sum_comm]
-  refine sum_le_sum fun k _ => ?_
-  have h := mul_le_mul_of_nonneg_right (plan.overlap A ⌊maxPlayed f k⌋₊)
-    (Nat.cast_nonneg (α := ℝ) (missedAt f k))
-  rw [sum_mul, sum_filter] at h
-  simpa only [Nat.cast_ite, Nat.cast_zero, mul_ite, mul_zero] using h
+  simpa using weighted_nearbyMisses_early f plan A K (fun _ => false) (by simp)
 
 /-- Save a minimum step when entering a gap. This pays for the restart
 even if its first position is only fractionally ahead of the previous one. -/

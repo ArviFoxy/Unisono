@@ -123,14 +123,15 @@ theorem sender_commit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : 
   exact assocGet_computeLevelList _ _ _ _ _ _ _
 
 omit [DecidableEq H] in
-/-- The initial price per second of delay is the lesser of the
-one-round filling cost and half the reference carrying cost. This
-also covers zero missed weight without assuming positive prices. -/
+/-- Charge the greater of the carrying price and the price of
+spreading the fill over a full speed-limited traversal of the delay
+range. Never charge more than one round of filling. -/
 theorem initialPrice_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lv : Fin R → ℝ) :
     initialPrice (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) [] lv =
       min (c.missed * dep.rate / kn.ermRoundDur)
-        ((c.latency + c.tracking * kn.maxLat) / 2) * ∑ r, max 0 (lv r) := by
+        (max ((c.latency + c.tracking * kn.maxLat) / 2)
+          (c.missed * dep.rate * kn.speedBound / kn.maxLat)) * ∑ r, max 0 (lv r) := by
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let m := c.missed * dep.rate
@@ -144,10 +145,18 @@ theorem initialPrice_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
     rw [bufferCost_eq]
     change m / d * (∑ r, max 0 (lv r - 0)) = _
     simp only [sub_zero]
-  change initialShare cfg p * max 0 (bufferCost cfg p [] lv) = min (m/d) (a/2) * _
+  change startupShare cfg p * max 0 (bufferCost cfg p [] lv) =
+    min (m/d) (max (a/2) (m * kn.speedBound / kn.maxLat)) * _
   rw [hb, max_eq_right (mul_nonneg (div_nonneg hm hd.le)
     (Finset.sum_nonneg fun _ _ => le_max_left _ _)), ← mul_assoc]
   refine congrArg (· * ∑ r, max 0 (lv r)) ?_
+  change max (initialShare cfg p) (min 1 (kn.speedBound * d / kn.maxLat)) * (m/d) = _
+  have hspeed : kn.speedBound * d / kn.maxLat * (m/d) = m * kn.speedBound / kn.maxLat := by
+    have hL := hk.maxLat_pos
+    field_simp
+  rw [max_mul_of_nonneg _ _ (div_nonneg hm hd.le), min_mul_of_nonneg _ _ (div_nonneg hm hd.le),
+    one_mul, hspeed, min_max_distrib_left]
+  refine congrArg (fun x => max x (min (m/d) (m * kn.speedBound / kn.maxLat))) ?_
   have hr : replacePrice cfg p = 2 * m := by
     change (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)) * m = _
     norm_num
@@ -177,7 +186,7 @@ theorem sender_first_cap_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     let score := evalBayesErmScore cfg p
       (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
     let price := min (c.missed * dep.rate / kn.ermRoundDur)
-      ((c.latency + c.tracking * kn.maxLat) / 2)
+      (max ((c.latency + c.tracking * kn.maxLat) / 2) (c.missed * dep.rate * kn.speedBound / kn.maxLat))
     let cost := fun lv => score lv + price * ∑ r, max 0 (lv r)
     s.levels = [] → committed s t = true →
       ∀ j ≤ max 1 p.knobs.latGrid,
@@ -906,7 +915,7 @@ private theorem postedFill_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     · exact transitionPrice_nonneg _ _ _ _ hp
     unfold initialPrice
     split
-    · exact mul_nonneg (initialShare_bounds cfg p).1 (le_max_left ..)
+    · exact mul_nonneg (startupShare_bounds cfg p).1 (le_max_left ..)
     exact le_rfl
   exact le_rfl
 
@@ -933,9 +942,11 @@ private theorem full_or_smooth (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       have hb : 0 ≤ bufferCost cfg p prev x := by
         rw [bufferCost_eq]
         exact mul_nonneg hp (Finset.sum_nonneg fun _ _ => le_max_left ..)
-      change (if prev.isEmpty then initialShare cfg p * max 0 (bufferCost cfg p prev x)
+      have hs' : startupShare cfg p = 1 := le_antisymm (startupShare_bounds cfg p).2
+        (hs ▸ (show initialShare cfg p ≤ startupShare cfg p from le_max_left ..))
+      change (if prev.isEmpty then startupShare cfg p * max 0 (bufferCost cfg p prev x)
         else 0) = _
-      rw [ite_eq_left he, hs, one_mul, max_eq_right hb]
+      rw [ite_eq_left he, hs', one_mul, max_eq_right hb]
     exact Or.inr ⟨he,h.resolve_left he⟩
   left
   let beyond := bufferCost cfg p prev (fun r => x r - discountRoom p)

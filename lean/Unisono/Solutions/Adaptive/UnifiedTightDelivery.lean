@@ -3152,6 +3152,12 @@ theorem initialShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
   exact ⟨zero_le_one, le_rfl⟩
 
 omit [DecidableEq H] in
+theorem startupShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    0 ≤ startupShare cfg p ∧ startupShare cfg p ≤ 1 := by
+  obtain ⟨hl,hu⟩ := initialShare_bounds cfg p
+  exact ⟨le_max_of_le_left hl, max_le hu (min_le_left ..)⟩
+
+omit [DecidableEq H] in
 theorem bufferCost_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
@@ -3222,7 +3228,7 @@ private theorem initialPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams
     (prev : List (Fin R × ℝ)) (lv : Fin R → ℝ) : 0 ≤ initialPrice cfg p prev lv := by
   unfold initialPrice
   split
-  · exact mul_nonneg (initialShare_bounds cfg p).1 (le_max_left ..)
+  · exact mul_nonneg (startupShare_bounds cfg p).1 (le_max_left ..)
   exact le_rfl
 
 /-- The initial decision may trade forecast loss for less buffering.
@@ -3542,7 +3548,7 @@ theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedPara
   unfold decisionHoldCharge holdCharge holdCeiling capPrice initialPrice
   dsimp only
   split_ifs with _ h
-  · exact mul_le_mul_of_nonneg_left (max_le_max le_rfl hbuf) (initialShare_bounds cfg p).1
+  · exact mul_le_mul_of_nonneg_left (max_le_max le_rfl hbuf) (startupShare_bounds cfg p).1
   · exact le_max_left _ _
   · exact max_le_max le_rfl ((le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))).trans htop)
 
@@ -3915,45 +3921,8 @@ def speakerEmpProbAt (prior : ℕ) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
 def deliveryPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
-  let kn := p.knobs
-  let gN := max 1 kn.latGrid
-  let isLocal := decide (cfg.host r = cfg.sender)
-  let evalDep : EvalDep ℝ :=
-    { numHosts := max 1 cfg.hosts.length, numSpeakers := max 1 R
-      rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
-      capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
-  let evalKn := kn.toEvalKnobs p.tick
-  let rttMed0 := baseRttK (s0 : ℝ) s0 s0
-  let rttMed1 := baseRttK (s1 : ℝ) s0 s0
-  let rttSlope := sMax (sQ 1 10) (sLog (sDiv rttMed1 rttMed0))
-  let jitTotAt (z : ℝ) : ℝ :=
-    sAdd (sAdd (pktJitScaleK z s0) (ownJitScaleK z s0))
-      (sAdd (txJitScaleK z s0) (txJitScaleK z s0))
-  let jitMed0 := jitTotAt s0
-  let jitMed1 := jitTotAt s1
-  let jitSlope := sMax (sQ 1 10) (sLog (sDiv jitMed1 jitMed0))
-  let rttObs := match lookupEdge edges (cfg.host r) with
-    | some e => sMax kn.rttFloor e.minRtt
-    | none => rttMed0
-  let wnRtt := sDiv (sLog (sDiv rttObs rttMed0)) rttSlope
-  let wnRaw :=
-    if st.jitCnt > 0 then
-      let jitObs := sMax kn.rttFloor (sDiv st.jitSum (AlgScalar.ofNat st.jitCnt))
-      let wnJit := sDiv (sLog (sDiv jitObs jitMed0)) jitSlope
-      let wRtt := sMax s0 (sMin s1 kn.bayesRttWeight)
-      sMax wnRtt (sAdd (sMul wRtt wnRtt) (sMul (sSub s1 wRtt) wnJit))
-    else s0
-  let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
-    (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
-  let rcPred :=
-    { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat, baseRtt := rttObs }
-  let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
-  let L := gridPoint gN kn.maxLat j
-  let model := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
-  forecastContribution kn.priorBlocks st.total (startupDelay evalDep kn isLocal rttObs) L model
+  deliveryPrediction cfg p edges tgtLat r st j
 
-/-- The predicted component of the combined row. A blocked receiver
-has no observations and pays a constant unit miss penalty. -/
 def speakerPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
@@ -4024,8 +3993,7 @@ theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams
     unfold speakerDeliveryForecast
     refine (hmatch _ _ (congrArg (fun f => (List.range (gN + 1)).foldl f (0, [])) ?_)).trans hspec
     funext acc j
-    dsimp only [pPredAt, deliveryPredProbAt]
-    cases lookupEdge edges (cfg.host r) <;> rfl
+    rfl
   rw [hlist, List.getD_eq_getElem?_getD, List.getElem?_map,
     List.getElem?_range (Nat.lt_succ_of_le hj)]
   rfl
@@ -4174,7 +4142,7 @@ theorem speakerPredProbAt_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   unfold speakerPredProbAt
   split
   · exact zero_le_one
-  unfold deliveryPredProbAt; dsimp only
+  unfold deliveryPredProbAt deliveryPrediction; dsimp only
   unfold forecastContribution
   split
   · exact le_max_of_le_left (coldMiss_nonneg _ _)
@@ -4218,7 +4186,7 @@ theorem speakerPredProbAt_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     have hk : (0 : ℝ) < ((max 1 p.knobs.priorBlocks : ℕ) : ℝ) :=
       Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
     rw [coldSyncBlocked_empty cfg p edges r st hb, zero_add, div_self hk.ne']
-  unfold deliveryPredProbAt
+  unfold deliveryPredProbAt deliveryPrediction
   dsimp only
   refine forecastContribution_le _ _ _ _ _ ?_
   by_cases hloc : cfg.host r = cfg.sender
@@ -4454,7 +4422,7 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
   unfold speakerPredProbAt
   split
   · exact le_rfl
-  unfold deliveryPredProbAt
+  unfold deliveryPredProbAt deliveryPrediction
   dsimp only
   refine forecastContribution_mono _ _ _ hlevel ?_
   by_cases hloc : cfg.host r = cfg.sender

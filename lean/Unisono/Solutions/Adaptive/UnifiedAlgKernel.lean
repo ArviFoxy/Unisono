@@ -774,11 +774,17 @@ def forecastContribution (prior total : Nat) (startup level model : K) : K :=
     let k := max 1 prior
     sMul (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (total + k))) model
 
-/-- Both sources estimate the same miss event. Use a weighted average so
-the model cannot impose a permanent tail after many successful deliveries. -/
-def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+/-- With just one probe, use only the part of log RTT above both
+the nominal propagation time and a paced repair interval. A prompt
+reply leaves the tail at its prior until jitter can be measured. -/
+def coldImpairment (rtt median pace slope : K) : K :=
+  sMax s0 (sDiv (sLog (sDiv rtt (sMax median pace))) slope)
+
+/-- Forecast contribution for each deadline. Construct the link
+estimate once per speaker, before accumulating the empirical counts. -/
+def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
-    List K :=
+    Nat → K :=
   let kn := p.knobs
   let gN := max 1 kn.latGrid
   let isLocal := decide (cfg.host r = cfg.sender)
@@ -808,9 +814,7 @@ def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
       let wnJit := sDiv (sLog (sDiv jitObs jitMed0)) jitSlope
       let wRtt := sMax s0 (sMin s1 kn.bayesRttWeight)
       sMax wnRtt (sAdd (sMul wRtt wnRtt) (sMul (sSub s1 wRtt) wnJit))
-    -- A first RTT prices the startup delay but does not identify jitter or
-    -- outage severity. Center those at the prior until jitter is observable.
-    else s0
+    else coldImpairment rttObs rttMed0 kn.retxPace rttSlope
   let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
     (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
   -- The observed RTT sets transit and the recovery interval directly.
@@ -819,14 +823,24 @@ def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
     { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat, baseRtt := rttObs }
   let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
   let startup := startupDelay evalDep kn isLocal rttObs
+  fun j =>
+    let L := gridPoint gN kn.maxLat j
+    let pPred := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
+    forecastContribution kn.priorBlocks st.total startup L pPred
+
+/-- Both sources estimate the same miss event. Use a weighted average so
+the model cannot impose a permanent tail after many successful deliveries. -/
+def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
+    List K :=
+  let kn := p.knobs
+  let gN := max 1 kn.latGrid
+  let predict := deliveryPrediction cfg p edges tgtLat r st
   let (_, probsRev) := (List.range (gN + 1)).foldl (fun (acc : Nat × List K) j =>
     let cumLe := acc.1 + st.counts.getD j 0
     let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
       (AlgScalar.ofNat (st.total + max 1 kn.priorBlocks))
-    let L := gridPoint gN kn.maxLat j
-    let pPred := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
-    let forecast := forecastContribution kn.priorBlocks st.total startup L pPred
-    (cumLe, sAdd pEmp forecast :: acc.2)) (0, [])
+    (cumLe, sAdd pEmp (predict j) :: acc.2)) (0, [])
   probsRev.reverse
 
 /-- With no delivery observations, a remote whose measured RTT alone
@@ -1032,11 +1046,19 @@ def cheapestCap (g : Nat) (cost : Nat → K) : Nat × K :=
     let v := cost j
     if AlgScalar.lt v incumbent.2 then (j,v) else incumbent) (0, cost 0)
 
+/-- The first command fills an empty buffer. Limit amortization by
+the time needed to traverse the full delay range at the speed limit.
+Use the carrying price when it gives a shorter horizon. The speed
+limit alone gives no assurance that a receiver will catch up. -/
+def startupShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let reach := sMul p.knobs.speedBound p.knobs.ermRoundDur
+  sMax (initialShare cfg p) (sMin s1 (sDiv reach p.knobs.maxLat))
+
 /-- Nominal initial fill charge per second. This decision proxy
 does not assume a bound on actual startup mutes. -/
 def initialPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
-  if prev.isEmpty then sMul (initialShare cfg p) (sMax s0 (bufferCost cfg p prev lv)) else s0
+  if prev.isEmpty then sMul (startupShare cfg p) (sMax s0 (bufferCost cfg p prev lv)) else s0
 
 /-- The speed threshold deters changes during playback. There is no
 ongoing playback at the first decision. -/

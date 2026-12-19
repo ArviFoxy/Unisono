@@ -130,6 +130,22 @@ and any excess of source frames over required progress are unpriced. -/
 def crossingDeficit (s frames samples : K) : K :=
   sAdd (sSub frames (sMul s (sSub samples s1))) s1
 
+/-- A late callback and an output before any source can be used
+are one missed sample even when both conditions apply. -/
+def outputForced (out asked firstUsable : K) : Bool :=
+  AlgScalar.le out asked || AlgScalar.lt out firstUsable
+
+/-- The first forced miss in a run can interrupt both adjacent steps.
+Each consecutive forced miss interrupts just one additional step. Keep
+the signed offset between the capture and playback timelines. -/
+def crossingGap (s frames samples adjacent : K) : K :=
+  sSub (crossingDeficit s frames samples) (sMul (sAdd s1 s) adjacent)
+
+/-- Interruptions before the first usable sample cannot affect an
+earlier crossing. Credit their whole price even with lookahead. -/
+def forcedPrice (cost budget forced early : K) : K :=
+  sAdd (sMul (sSub cost budget) forced) (sMul budget early)
+
 def CostVec.weightedSum (w : EvalWeights K) (c : CostVec K) : K :=
   sAdd (sAdd (sAdd (sAdd (sAdd
     (sMul w.sync c.sync)

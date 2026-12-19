@@ -1767,9 +1767,12 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
       let wnJit := sDiv (sLog (sDiv jitObs jitMed0)) jitSlope
       sMax (wnRtt x) (sAdd (sMul (sMax s0 (sMin s1 p.knobs.bayesRttWeight)) (wnRtt x))
         (sMul (sSub s1 (sMax s0 (sMin s1 p.knobs.bayesRttWeight))) wnJit))
-    else s0
+    else coldImpairment (rttObs x) (baseRttK s0 s0 s0) p.knobs.retxPace rttSlope
   have hwnRaw : Measurable wnRaw := by
-    refine Measurable.ite (measurableSet_lt measurable_const hjc) ?_ measurable_const
+    have hc : Measurable fun x =>
+        coldImpairment (rttObs x) (baseRttK s0 s0 s0) p.knobs.retxPace rttSlope :=
+      measurable_const.max ((Real.measurable_log.comp (hrttObs.div_const _)).div_const _)
+    refine Measurable.ite (measurableSet_lt measurable_const hjc) ?_ hc
     have hjitObs := (measurable_const (a := p.knobs.rttFloor)).max
       (hjs.div (measurable_natCast' hjc))
     have hwnJit := (Real.measurable_log.comp (hjitObs.div_const jitMed0)).div_const jitSlope
@@ -1812,7 +1815,7 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
         (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
       rintro ⟨_, _⟩ _ rfl; rfl
     funext x
-    unfold speakerDeliveryForecast
+    unfold speakerDeliveryForecast deliveryPrediction
     refine hpr _ _ (congrArg (fun f => (List.range (gN + 1)).foldl f (0, [])) ?_)
     funext acc j
     unfold speakerCombStep start
