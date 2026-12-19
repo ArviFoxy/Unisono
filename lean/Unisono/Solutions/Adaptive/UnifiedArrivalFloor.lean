@@ -517,6 +517,56 @@ theorem advancePrice_le {a b t d x L e : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b)
   linarith only [hbase,mul_le_mul_of_nonneg_left hd hp,mul_le_mul_of_nonneg_right hgrad he,
     mul_nonneg hb (sq_nonneg (x-t-q))]
 
+/-- A speaker can save at most one quadratic discount relative to the
+reference. The reference itself pays no discount. -/
+private theorem advance_discount {a b g t d x y q e : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b)
+    (hg : 0 < g) (hq : 0 ≤ q) (he : 0 ≤ e) (hd : d ≤ y + e) :
+    advancePrice a b t d q ≤ g*(x-y)^2 + (a * max 0 x + b * (x-t)^2) + q*e + q*q/(4*g) := by
+  have hs : q * max 0 (y-x) ≤ g * (x-y)^2 + q*q/(4*g) := by
+    rcases le_total (y-x) 0 with h | h
+    · rw [max_eq_left h, mul_zero]
+      positivity
+    rw [max_eq_right h, ← sub_le_iff_le_add', le_div_iff₀ (by positivity)]
+    nlinarith only [sq_nonneg (q - 2*g*(y-x))]
+  have hl : d ≤ x + (e + max 0 (y-x)) := by
+    linarith only [hd,le_max_right (0 : ℝ) (y-x)]
+  have hp := advancePrice_le (t := t) ha hb hq (add_nonneg he (le_max_left ..)) hl
+  linarith only [hp,hs]
+
+/-- The *total* interruption allowance is L * e even with many speakers.
+Only the R - 1 distinct incident pairs can trade delay against sync. -/
+theorem jointAdvancePrice_le {a b g t d L e : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b)
+    (hg : 0 ≤ g) (hL : 0 ≤ L) (he : 0 ≤ e) (x : Fin R → ℝ) (j : Fin R) (hd : d ≤ x j + e) :
+    jointAdvancePrice (R : ℝ) a b g t d L ≤
+      (∑ i, (g*(x i-x j)^2 + (a * max 0 (x i) + b * (x i-t)^2))) + L*e := by
+  have hr : 0 < (R : ℝ) := Nat.cast_pos.mpr (Nat.zero_lt_of_lt j.isLt)
+  let q := L / R
+  have hq : 0 ≤ q := div_nonneg hL hr.le
+  let delta := q*q/(4*g)
+  change (if decide (0 < g) then (R : ℝ) * advancePrice a b t d q -
+    (R-1 : ℝ) * (q*q/((sQ 4 1 : ℝ)*g)) else 0) ≤ _
+  rw [show (sQ 4 1 : ℝ) = 4 by change ((4 : ℤ) : ℝ) / (↑(1 : ℕ) : ℝ) = 4; norm_num]
+  simp only [decide_eq_true_eq]
+  split
+  next hg' =>
+    have h (i : Fin R) : advancePrice a b t d q ≤
+        g*(x i-x j)^2 + (a * max 0 (x i) + b * (x i-t)^2) + q*e +
+          (delta - if i = j then delta else 0) := by
+      by_cases hij : i = j
+      · subst i
+        simpa only [sub_self, ite_true, zero_pow (by decide : 2 ≠ 0), mul_zero, zero_add, add_zero]
+          using advancePrice_le (t := t) ha hb hq he hd
+      rw [ite_eq_right hij, sub_zero]
+      exact advance_discount ha hb hg' hq he hd
+    have hs := sum_le_sum (s := univ) (fun i _ => h i)
+    rw [sum_const, sum_add_distrib, sum_add_distrib, sum_sub_distrib,
+      sum_const, sum_const, sum_ite_eq', ite_eq_left (mem_univ j)] at hs
+    simp only [card_univ, Fintype.card_fin, nsmul_eq_mul] at hs
+    rw [← mul_assoc (R : ℝ) q e, show (R : ℝ) * q = L from mul_div_cancel₀ L hr.ne'] at hs
+    rw [sub_le_iff_le_add,sub_mul,one_mul]
+    exact hs
+  exact add_nonneg (sum_nonneg fun i _ => by positivity) (mul_nonneg hL he)
+
 private theorem slope_charge {P s v : ℝ} (hP : 0 < P) (hs : 0 < s)
     (hv : 0 ≤ v) (M : ℝ) :
     0 ≤ advanceSlope P s 1 v ∧
@@ -1148,6 +1198,28 @@ private theorem pairCost_of_latency (w : World H R) (f : Fin R → ℕ → Optio
   rw [hpx,hpy]
   simp only [sub_sub_sub_cancel_right]
 
+omit [DecidableEq H] in
+private theorem incident_convert (w : World H R) (f : Fin R → ℕ → Option ℝ)
+    {n : ℕ} {i j : Fin R} {x y : ℝ} (hx : w.latency f i n = some x)
+    (hy : w.latency f j n = some y) :
+    ENNReal.ofReal (((c.sync : ℝ) * (R : ℝ)⁻¹ * (x-y)^2 +
+      (c.latency * max 0 x + c.tracking * (x-w.target n)^2)) *
+        (w.source.capture (n+1) - w.source.capture n)) ≤
+      ((c.sync : ℝ≥0∞) * (R : ℝ≥0∞)⁻¹ * w.pairCost f i j n +
+        (c.latency * w.latencyAt f i n + c.tracking * w.trackingAt f i n)) * duration w n := by
+  have hp : 0 < (R : ℝ) := Nat.cast_pos.mpr (Nat.zero_lt_of_lt i.isLt)
+  have hdur := sub_nonneg.mpr (w.source.capture_strictMono (Nat.lt_succ_self n)).le
+  rw [pairCost_of_latency w f hx hy]
+  simp only [World.latencyAt,World.trackingAt,hx]
+  rw [ENNReal.ofReal_mul' hdur, ENNReal.ofReal_add (by positivity) (by positivity),
+    ENNReal.ofReal_add (by positivity) (by positivity),
+    ENNReal.ofReal_mul (mul_nonneg c.sync.coe_nonneg (inv_nonneg.mpr hp.le)),
+    ENNReal.ofReal_mul c.sync.coe_nonneg, ENNReal.ofReal_inv_of_pos hp,
+    ENNReal.ofReal_mul c.latency.coe_nonneg, ENNReal.ofReal_mul c.tracking.coe_nonneg,
+    ENNReal.ofReal_natCast, ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_coe_nnreal,
+    ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le]
+  exact le_rfl
+
 include hstar in
 private theorem paired_crossing (i j : Fin R) {n : ℕ}
     (hn : n ∈ commonCrossings dep p la τ T) :
@@ -1169,15 +1241,22 @@ private theorem paired_crossing (i j : Fin R) {n : ℕ}
     (mul_nonneg c.sync.coe_nonneg (inv_nonneg.mpr hp.le)) ht hd he
   have hdur := sub_nonneg.mpr (w.source.capture_strictMono (Nat.lt_succ_self n)).le
   refine le_trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right hm hdur)) ?_
-  rw [pairCost_of_latency w f hx hy]
-  simp only [World.latencyAt,World.trackingAt,hx]
-  rw [ENNReal.ofReal_mul' hdur, ENNReal.ofReal_add (by positivity) (by positivity),
-    ENNReal.ofReal_add (by positivity) (by positivity),
-    ENNReal.ofReal_mul (mul_nonneg c.sync.coe_nonneg (inv_nonneg.mpr hp.le)),
-    ENNReal.ofReal_mul c.sync.coe_nonneg, ENNReal.ofReal_inv_of_pos hp,
-    ENNReal.ofReal_mul c.latency.coe_nonneg, ENNReal.ofReal_mul c.tracking.coe_nonneg,
-    ENNReal.ofReal_natCast, ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_coe_nnreal,
-    ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le]
+  exact incident_convert c w f hx hy
+
+omit [DecidableEq H] in
+private theorem incident_total (w : World H R) (f : Fin R → ℕ → Option ℝ) (j : Fin R) (n : ℕ) :
+    (R : ℝ≥0∞)⁻¹ * (∑ i, ((c.sync : ℝ≥0∞) * (R : ℝ≥0∞)⁻¹ * w.pairCost f i j n +
+        (c.latency * w.latencyAt f i n + c.tracking * w.trackingAt f i n)) * duration w n) ≤
+      c.sync * (w.syncCost f n * duration w n) +
+        c.latency * (w.latencyCost f n * duration w n) +
+        c.tracking * (w.trackingCost f n * duration w n) := by
+  rw [← sum_mul,sum_add_distrib,sum_add_distrib, ← Finset.mul_sum,
+    ← Finset.mul_sum, ← Finset.mul_sum]
+  refine le_trans (mul_le_mul_right (mul_le_mul_left (add_le_add
+    (mul_le_mul_right (incident_le w f n j) _) le_rfl) _) _) ?_
+  unfold World.syncCost World.latencyCost World.trackingCost
+  rw [ENNReal.inv_pow,pow_two]
+  simp only [mul_add, add_assoc, mul_assoc, mul_left_comm, mul_comm]
   exact le_rfl
 
 include hstar in
@@ -1192,14 +1271,66 @@ private theorem joint_frame_le (j : Fin R) {n : ℕ}
   intro w f
   refine le_trans (mul_le_mul_right ((ofReal_sum_le _ _).trans
     (sum_le_sum fun i _ => paired_crossing dep p la τ hstar c T i j hn)) _) ?_
-  rw [← sum_mul,sum_add_distrib,sum_add_distrib, ← Finset.mul_sum,
-    ← Finset.mul_sum, ← Finset.mul_sum]
-  refine le_trans (mul_le_mul_right (mul_le_mul_left (add_le_add
-    (mul_le_mul_right (incident_le w f n j) _) le_rfl) _) _) ?_
-  unfold World.syncCost World.latencyCost World.trackingCost
-  rw [ENNReal.inv_pow,pow_two]
-  simp only [mul_add, add_assoc, mul_assoc, mul_left_comm, mul_comm]
-  exact le_rfl
+  exact incident_total c w f j n
+
+/-- The future reference is chosen from the physical requests at the end
+of each interval. It need not be the reference for the current frame. -/
+def futurePrice (u : ℝ) {v : ℝ} (plan : AdvancePlan v) (j : Fin R) (n : ℕ) : ℝ :=
+  let w := unifiedWorld dep p
+  let P := Real.exp maxClockLogRate / dep.rate
+  let dt := w.source.capture (n+1) - w.source.capture n
+  let m := n + plan.span n
+  let t := usableAt dep p j (handover dep p la m) T
+  let d := advanceDelay P (1-u) t ((m : ℝ)-n) (w.source.capture n)
+  jointAdvancePrice (R : ℝ) (c.latency*dt) (c.tracking*dt) ((c.sync : ℝ) * (R : ℝ)⁻¹ * dt)
+    (w.target n) d (advanceSlope P (1-u) 1 (plan.share n))
+
+private def intervalDebit {v : ℝ} (plan : AdvancePlan v) (n : ℕ) (i : Fin R) : ℝ≥0∞ :=
+  let f := τ.plays (unifiedWorld dep p) la
+  ENNReal.ofReal (plan.share n * nearbyMisses (f i) (speakerSampleCount dep p i T) (plan.span n) n)
+
+include hstar in
+private theorem future_frame_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+    (hs : τ.WithinStep (unifiedWorld dep p) la u) {v : ℝ} (plan : AdvancePlan v)
+    (j : Fin R) {n : ℕ} (hn : n ∈ commonCrossings dep p la τ T) :
+    let w := unifiedWorld dep p
+    let f := τ.plays w la
+    (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (futurePrice dep p la c T u plan j n) ≤
+      c.sync * (w.syncCost f n * duration w n) +
+        c.latency * (w.latencyCost f n * duration w n) +
+        c.tracking * (w.trackingCost f n * duration w n) +
+        (R : ℝ≥0∞)⁻¹ * ∑ i, intervalDebit dep p la τ T plan n i := by
+  intro w f
+  let P := Real.exp maxClockLogRate / dep.rate
+  let M := (nearbyMisses (f j) (speakerSampleCount dep p j T) (plan.span n) n : ℝ)
+  have hP : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
+  have hp := sub_pos.mpr hu'
+  obtain ⟨l,hl,hd⟩ := advance_delay_le dep p la j τ hstar hu hu' hs ((mem_filter.mp hn).2 j)
+    (Nat.le_add_right n (plan.span n)) le_rfl
+  obtain ⟨hL,hcharge⟩ := slope_charge hP hp (plan.nonneg n) M
+  have he : 0 ≤ P * ((1+(1-u))*M/(1-u)) := by positivity
+  have ht := sub_nonneg.mpr (w.source.capture_strictMono (Nat.lt_succ_self n)).le
+  have hx (i : Fin R) : ∃ x, w.latency f i n = some x := by
+    obtain ⟨_,x,h,_⟩ := crossing_delay dep p la i τ hstar ((mem_filter.mp hn).2 i)
+    exact ⟨x,h⟩
+  choose x hx using hx
+  change w.latency f j n = some l at hl
+  rw [hx j, Option.some.injEq] at hl
+  rw [← hl] at hd
+  have h := jointAdvancePrice_le (t := w.target n) (mul_nonneg c.latency.coe_nonneg ht)
+    (mul_nonneg c.tracking.coe_nonneg ht)
+    (mul_nonneg (mul_nonneg c.sync.coe_nonneg (inv_nonneg.mpr (Nat.cast_nonneg R))) ht)
+    hL he x j hd
+  rw [hcharge] at h
+  refine le_trans (mul_le_mul_right ((ENNReal.ofReal_le_ofReal h).trans ENNReal.ofReal_add_le) _) ?_
+  rw [mul_add]
+  refine add_le_add (le_trans ?_ (incident_total c w f j n))
+    (mul_le_mul_right (single_le_sum (f := intervalDebit dep p la τ T plan n)
+      (fun _ _ => zero_le) (mem_univ j)) _)
+  refine mul_le_mul_right ((ofReal_sum_le _ _).trans (sum_le_sum fun i _ => ?_)) _
+  rw [mul_right_comm ((c.sync : ℝ) * (R : ℝ)⁻¹), mul_right_comm (c.latency : ℝ),
+    mul_right_comm (c.tracking : ℝ), ← add_mul, ← add_mul]
+  exact incident_convert c w f (hx i) (hx j)
 
 omit [DecidableEq H] in
 private theorem accrued_subset (w : World H R) (A : Finset ℕ) (v : ℕ → ℝ≥0∞)
@@ -1263,6 +1394,106 @@ theorem jointPrefix_le {u : ℝ} (hu' : u < 1)
   unfold World.accruedCost
   exact le_trans (add_le_add (le_add_right le_rfl) le_rfl) (le_add_right le_rfl)
 
+/-- Each common crossing pays the larger of the current request price
+and the future request price. Their references may differ. The interval
+plan is shared across all speakers, so changing references is safe. -/
+def jointFuturePrefix (u : ℝ) : ℝ≥0∞ :=
+  let forced := ∑ i : Fin R, forcedOutputs dep p la i T
+  let early := ∑ i : Fin R, earlyOutputs dep p la i T
+  let deficit := gapSum dep p la T u + crossingLoss (1-u) * forced
+  ⨆ (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val)
+      (ref : ℕ → Fin R) (next : ℕ → Fin R),
+    (R : ℝ≥0∞)⁻¹ * cappedFloor (captured dep p T)
+      (fun n => max (jointFramePrice dep p la c T (ref n) n)
+        (futurePrice dep p la c T u plan (next n) n))
+      (1-u) (c.missed-v.val) (forcedPrice (c.missed : ℝ) v.val forced early) deficit
+
+include hstar in
+private theorem joint_future_covered {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+    (hs : τ.WithinStep (unifiedWorld dep p) la u) {v : ℝ} (plan : AdvancePlan v)
+    (ref next : ℕ → Fin R) :
+    let w := unifiedWorld dep p
+    let f := τ.plays w la
+    let A := commonCrossings dep p la τ T
+    (R : ℝ≥0∞)⁻¹ * ∑ n ∈ A, ENNReal.ofReal (max (jointFramePrice dep p la c T (ref n) n)
+        (futurePrice dep p la c T u plan (next n) n)) ≤
+      c.sync * w.accruedFrames (w.syncCost f) T +
+        c.latency * w.accruedFrames (w.latencyCost f) T +
+        c.tracking * w.accruedFrames (w.trackingCost f) T +
+        (R : ℝ≥0∞)⁻¹ * ∑ i, ∑ n ∈ A, intervalDebit dep p la τ T plan n i := by
+  intro w f A
+  have hT : ∀ n ∈ A, w.source.capture n < T :=
+    fun _ hn => (mem_captured dep p).mp (mem_filter.mp hn).1
+  rw [Finset.mul_sum]
+  refine le_trans (sum_le_sum (g := fun n =>
+    c.sync * (w.syncCost f n * duration w n) +
+    c.latency * (w.latencyCost f n * duration w n) +
+    c.tracking * (w.trackingCost f n * duration w n) +
+    (R : ℝ≥0∞)⁻¹ * ∑ i, intervalDebit dep p la τ T plan n i) fun n hn => ?_) ?_
+  · rw [ENNReal.ofReal_max, mul_max_of_nonneg _ _ zero_le]
+    exact max_le ((joint_frame_le dep p la τ hstar c T (ref n) hn).trans (le_add_right le_rfl))
+      (future_frame_le dep p la τ hstar c T hu hu' hs plan (next n) hn)
+  rw [sum_add_distrib, ← Finset.mul_sum, sum_comm]
+  refine add_le_add ?_ le_rfl
+  rw [sum_add_distrib,sum_add_distrib, ← Finset.mul_sum, ← Finset.mul_sum, ← Finset.mul_sum]
+  exact add_le_add (add_le_add (mul_le_mul_right (accrued_subset T w A _ hT) _)
+    (mul_le_mul_right (accrued_subset T w A _ hT) _)) (mul_le_mul_right (accrued_subset T w A _ hT) _)
+
+include hstar in
+private theorem joint_miss_budget (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val) :
+    let w := unifiedWorld dep p
+    let f := τ.plays w la
+    let A := commonCrossings dep p la τ T
+    let missed := ∑ i : Fin R, missedBefore (f i) (speakerSampleCount dep p i T)
+    let early := ∑ i : Fin R, earlyOutputs dep p la i T
+    (R : ℝ≥0∞)⁻¹ * (∑ i, ∑ n ∈ A, intervalDebit dep p la τ T plan n i) +
+      (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal ((c.missed-v.val)*missed + v.val*early) ≤
+      c.missed * w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T := by
+  intro w f A missed early
+  rw [← mul_add]
+  refine le_trans (mul_le_mul_right ?_ _) (missed_le dep p la τ c T)
+  dsimp only [missed,early]
+  rw [Nat.cast_sum,Nat.cast_sum,Finset.mul_sum,Finset.mul_sum,← sum_add_distrib]
+  refine le_trans (add_le_add le_rfl (ofReal_sum_le _ _)) ?_
+  rw [← sum_add_distrib]
+  refine sum_le_sum fun i _ => miss_budget c A (f i) (speakerSampleCount dep p i T)
+    plan v.property.1 v.property.2 (beforeSource dep p la i T) ?_
+  intro k hk
+  obtain ⟨h0,h1⟩ := early_before_crossings dep p la i τ hstar T k hk
+  exact ⟨h0, fun n hn => h1 n ((mem_filter.mp hn).2 i)⟩
+
+include hstar in
+theorem jointFuturePrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+    (hs : τ.WithinStep (unifiedWorld dep p) la u) :
+    jointFuturePrefix dep p la c T u ≤
+      (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T := by
+  refine iSup_le fun v => iSup_le fun plan => iSup_le fun ref => iSup_le fun next => ?_
+  unfold cappedFloor
+  rw [ENNReal.mul_iSup]
+  refine iSup_le fun z => ?_
+  have hsub : commonCrossings dep p la τ T ⊆ captured dep p T := filter_subset _ _
+  have hv := sub_nonneg.mpr v.property.2
+  have h := capped_sum (price := fun n => max (jointFramePrice dep p la c T (ref n) n)
+      (futurePrice dep p la c T u plan (next n) n))
+    (sum_le_sum (s := univ) fun i _ => forcedOutputs_le dep p la i τ hstar T)
+    hv hsub z.property.1 z.property.2 (joint_uncovered dep p la τ hstar T hu' hs)
+  let credit := v.val * (↑(∑ i, earlyOutputs dep p la i T) : ℝ)
+  have hp : 0 ≤ credit := mul_nonneg v.property.1 (Nat.cast_nonneg _)
+  have h' := add_le_add_left h credit
+  rw [add_right_comm _ (max _ _) credit,add_assoc (∑ _ ∈ _, _)] at h'
+  refine le_trans (mul_le_mul_right (ENNReal.ofReal_le_ofReal h') _) ?_
+  rw [ENNReal.ofReal_add (sum_nonneg fun _ _ => le_max_left ..) (by positivity),
+    ENNReal.ofReal_sum_of_nonneg (fun _ _ => le_max_left ..), mul_add]
+  have clamp (x : ℝ) : ENNReal.ofReal (max 0 x) = ENNReal.ofReal x := by
+    rw [ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le]
+  simp only [clamp]
+  refine le_trans (add_le_add (joint_future_covered dep p la τ hstar c T hu hu' hs plan ref next)
+    le_rfl) ?_
+  rw [add_assoc]
+  refine le_trans (add_le_add le_rfl (joint_miss_budget dep p la τ hstar c T v plan)) ?_
+  unfold World.accruedCost
+  exact le_trans (add_le_add (le_add_right le_rfl) le_rfl) (le_add_right le_rfl)
+
 /-- Finite prefix. Each speaker can choose its own cap. The comparison
 accounts for missed samples once and drops the nonnegative sync,
 roughness and discontinuity terms. -/
@@ -1286,18 +1517,20 @@ theorem independentPrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   refine le_trans (add_le_add ?_ le_rfl) (le_add_right le_rfl)
   exact le_trans (add_le_add le_add_self le_rfl) (le_add_right le_rfl)
 
-/-- The two bounds price different sets of crossings. Select the larger
-on each physical path before integrating, without adding shared costs. -/
+/-- Choose among individual crossings, common crossings and common
+crossings with future requests before integration. Never add overlapping costs. -/
 def prefixCharge (u : ℝ) : ℝ≥0∞ :=
-  max (independentPrefix dep p la c T u) (jointPrefix dep p la c T u)
+  max (max (independentPrefix dep p la c T u) (jointPrefix dep p la c T u))
+    (jointFuturePrefix dep p la c T u)
 
 include hstar in
 theorem prefixCharge_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u) :
     prefixCharge dep p la c T u ≤
       (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T :=
-  max_le (independentPrefix_le dep p la τ hstar c T hu hu' hs)
-    (jointPrefix_le dep p la τ hstar c T hu' hs)
+  max_le (max_le (independentPrefix_le dep p la τ hstar c T hu hu' hs)
+    (jointPrefix_le dep p la τ hstar c T hu' hs))
+    (jointFuturePrefix_le dep p la τ hstar c T hu hu' hs)
 
 /-- A bounded observation for the two long-run expected cost conventions.
 The truncation is the maximum output rate times the price of a miss. -/

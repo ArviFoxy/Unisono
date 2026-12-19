@@ -741,6 +741,8 @@ structure ArrivalAudit where
   paired : Float := 0
   jointAllowance : Float := 0
   syncGain : Float := 0
+  jointAdvanceGain : Float := 0
+  jointPeak : Float := 0
   advanceGain : Float := 0
   intervalGain : Float := 0
   recoveryGain : Float := 0
@@ -852,7 +854,8 @@ intervals [n,m), so the same missed output can never pay two groups.
 Spend only the slope needed at the current delay, and only on prices
 that improve. The order of the returned prices is immaterial to the cap. -/
 private def intervalPrices (base : FloatArray) (usable capture target : Nat → Float)
-    (step s latency tracking budget : Float) : Except String (FloatArray × Float) := do
+    (step s latency tracking budget : Float) (joint : Option (Float × Float) := none) :
+    Except String (FloatArray × Float) := do
   let mut prices := FloatArray.empty
   let mut m := base.size
   let mut key := 0.0
@@ -874,8 +877,12 @@ private def intervalPrices (base : FloatArray) (usable capture target : Nat → 
       let b := tracking * dt
       let goal := target n
       let gradient := a + (b+b) * max 0 (d-goal)
-      let share := min (budget-spent) (gradient * ((1+s)*step) / s)
-      let offer := advancePrice a b goal d (advanceSlope step s 1 share)
+      let count := (joint.map Prod.fst).getD 1
+      let share := min (budget-spent) (count * gradient * ((1+s)*step) / s)
+      let slope := advanceSlope step s 1 share
+      let offer := match joint with
+        | none => advancePrice a b goal d slope
+        | some (_,pair) => jointAdvancePrice count a b (pair*dt) goal d slope
       unless share.isFinite && 0 ≤ share && offer.isFinite do
         throw "Invalid future deadline price"
       if price < offer then
@@ -958,6 +965,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let mut result : ArrivalAudit := {}
   let mut requests : Array FloatArray := #[]
   let mut combinedDeficit := 0.0
+  let mut allForced := 0
+  let mut allEarly := 0
   for r in List.finRange R do
     let d := world.outs[r]
     let samples := d.line.before stop
@@ -978,6 +987,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       arrivalPrice weights.latency weights.tracking (world.target t) delay * (cap.line.time (n+1) - t)
     requests := requests.push times
     combinedDeficit := combinedDeficit + deficit
+    allForced := allForced + forced
+    allEarly := allEarly + early
     let score := scores[r.val]!
     let mut prices := FloatArray.empty
     let mut covered := 0
@@ -1052,6 +1063,7 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       recoveryDebit := result.recoveryDebit + (extra + priorHoles - deduction) / scale
       peakShare := result.peakShare + peak / R.toFloat}
   let ceiling := weights.missed * cfg.rate * Float.exp maxClockLogRateK
+  let mut jointFuture := 0.0
   if 1 < R && 0 < weights.sync then
     -- One reference per frame, selected by the latest feasible request.
     -- The R-1 incident pairs use sync/R inside the speaker average.
@@ -1074,16 +1086,29 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let debit := total / scale
     let holes := allowance / scale
     let next := max result.floor (result.forced + max 0 (debit - holes))
+    -- At m take the speaker with the latest request. Each [n,m) charges
+    -- one interruption budget across the whole set of incident pairs.
+    let budget := weights.missed * (1+s) / (1+s+crossingLoss s)
+    let (future,peak) ← intervalPrices prices
+      (fun n => latest[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
+      (fun n => world.target (cap.line.time n)) step s weights.latency weights.tracking budget
+      (some (R.toFloat,pairWeight))
+    let (gross,omitted) ← arrivalCharge future ((weights.missed - peak) / crossingLoss s) combinedDeficit
+    let fixed := forcedPrice weights.missed peak allForced.toFloat allEarly.toFloat
+    jointFuture := (fixed + max 0 (gross - omitted)) / scale
+    unless jointFuture.isFinite do throw "Invalid joint future price"
     result := {result with
-      paired := debit, jointAllowance := holes
+      paired := debit, jointAllowance := holes, jointPeak := peak
       syncGain := min next ceiling - min result.floor ceiling, floor := next}
   unless result.floor.isFinite do throw "Invalid arrival floor"
   let improved := min ceiling (result.floor + max 0 (result.advanceGain - result.syncGain))
   let best := min ceiling (result.floor + max 0 (result.advanceGain + result.intervalGain - result.syncGain))
   let recovered := min ceiling (result.floor + max 0
     (result.advanceGain + result.intervalGain + result.recoveryGain - result.syncGain))
+  let combined := max recovered (min ceiling jointFuture)
   return {result with
-    floor := recovered, recoveryGain := recovered - best, advanceGain := improved - min result.floor ceiling
+    floor := combined, jointAdvanceGain := combined - recovered
+    recoveryGain := recovered - best, advanceGain := improved - min result.floor ceiling
     intervalGain := best - improved}
 
 abbrev SymbolId := Nat × Nat
@@ -2866,6 +2891,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     (fun n => (floats [0,1,6,6,7,13])[n]!) (·.toFloat) (fun _ => 0) 1 1 1 0 3)
   check (peak == 3 && (Array.range 6).map (byInterval[·]!) == #[0,6,3,0,2,1])
     "adjacent groups reuse the budget, nested intervals share it"
+  check (jointAdvancePrice (2 : Float) 1 0 1 0 3 2 == 5.75 &&
+      jointAdvancePrice (3 : Float) 1 0 1 0 3 3 == 8.5 &&
+      jointAdvancePrice (2 : Float) 1 0 0 0 3 2 == 0)
+    "each nonreference speaker may trade latency against sync exactly once"
+  let (common,load) ← IO.ofExcept (intervalPrices (floats [0,0])
+    (fun n => if n == 0 then 0 else 6) (·.toFloat) (fun _ => 0) 1 1 1 0 4 (some (2,1)))
+  check (load == 4 && common[1]! == 5.75)
+    "two speakers share one reference interruption charge"
   let (past,q) ← IO.ofExcept (recoveryPrices 5 (fun n => if n == 0 then 2 else 0)
     (fun n => if n == 0 then 0 else 10) (·.toFloat) (fun _ => 0) 1 1 1 1 0 2)
   check (q == 3 && (Array.range 5).map (past[·]!) == #[2,2,8,7,0])
@@ -3284,6 +3317,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"peak price per missed output {mean (·.arrival.peakShare)}")
     IO.println (s!"  recovery gain {mean (·.arrival.recoveryGain)} " ++
       s!"recovery shares and change in rank debit {mean (·.arrival.recoveryDebit)} " ++
+      s!"joint future gain {mean (·.arrival.jointAdvanceGain)} peak {mean (·.arrival.jointPeak)} " ++
       s!"estimate {mean (·.arrival.floor)}")
     IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")

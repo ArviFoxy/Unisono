@@ -119,6 +119,19 @@ def advancePrice (a b target delay slope : K) : K :=
     else s0
   sAdd (sMul base delay) (sMul (sMul b d) (sSub (sAdd late late) d))
 
+/-- Propagate a future request at one reference speaker to all current
+crossings. The total slope is divided across speakers. Each nonreference
+speaker can trade an earlier play time against its pair penalty, saving
+at most the maximum of slope * x - pair * x². The weights include the
+capture duration and pair is the sync weight divided by the speaker count. -/
+def jointAdvancePrice (count a b pair target delay totalSlope : K) : K :=
+  if AlgScalar.lt s0 pair then
+    let slope := sDiv totalSlope count
+    let discount := sDiv (sMul slope slope) (sMul (sQ 4 1) pair)
+    sSub (sMul count (advancePrice a b target delay slope))
+      (sMul (sSub count s1) discount)
+  else s0
+
 /-- A previous delay limits recovery even if the next packets are early.
 The fastest clock gives the shortest possible output period. Allow one
 such period for the first step and one full slow period for interpolation. -/
