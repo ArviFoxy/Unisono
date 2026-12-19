@@ -292,6 +292,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowScore
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
+public import Unisono.Solutions.Adaptive.UnifiedTightRevisions
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 public import Unisono.Solutions.Adaptive.UnifiedTightClosedLoop

@@ -128,6 +128,22 @@ def residualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs))
   sMul perSecond (residualStep cfg p)
 
+/-- Target changes per nominal source second. The lognormal expectation
+uses the unit Gaussian moment and the slowest physical capture clock. -/
+def targetRevisionRate : K :=
+  sMul (sExp maxClockLogRateK) (swRateTargetK (sQ 1 2))
+
+/-- A first reply from each peer contributes only to the finite prefix.
+All subsequent decisions need a completed round or a changed target. -/
+def triggerRate (p : DerivedParams K) : K :=
+  sAdd (sDiv s1 p.knobs.ermRoundDur) targetRevisionRate
+
+/-- Two simultaneous constraints on recurring unpaid nominal fill,
+in weighted frames per speaker per second. -/
+def triggeredResidualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let fee := sMul (sMul p.weights.missed cfg.rate) (residualStep cfg p)
+  sMin (residualRate cfg p) (sMul fee (triggerRate p))
+
 /-- Count a commitment's buffer price once, regardless of how long
 the next command remains active. The units are weighted frames. -/
 def unpricedFill (cfg : AlgConfig H R K) (p : DerivedParams K)

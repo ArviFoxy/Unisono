@@ -2790,6 +2790,15 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (revisionCap cfg small 1) (cfg.rate * smoothRoom small) &&
       close (revisionCap cfg durable 1) (cfg.rate * residualCap cfg durable cooldown))
     "count changes in either direction, including redistribution at constant total delay"
+  let fastRounds := {p with knobs := {kn with ermRoundDur := cfg.blockDur}}
+  let fee := cfg.rate * residualStep cfg p
+  let targetHz := Float.exp (maxClockLogRateK + 0.5) / 600
+  check (close (triggeredResidualRate cfg p) (fee * (1/kn.ermRoundDur + targetHz)) &&
+      fee / kn.ermRoundDur < triggeredResidualRate cfg p &&
+      triggeredResidualRate cfg p < residualRate cfg p &&
+      close (triggeredResidualRate cfg fastRounds) (residualRate cfg fastRounds) &&
+      residualRate cfg fastRounds < cfg.rate * residualStep cfg fastRounds * triggerRate fastRounds)
+    "omitting target changes undercharges long rounds and dropping cooldown overcharges short rounds"
   let balanced := {saturated with syncErrGate := 2*swing/saturated.knobs.lqrGateFrac}
   check (swing > 0 && close (drainStep balanced) swing && close (smoothRoom balanced) swing &&
       close (refillShare balanced) 0.5 &&
@@ -3461,6 +3470,13 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"unpaid per cooldown {fmtF (1000*recurring) 5} ms, " ++
       s!"recurring weighted cost/s {fmtF (residualRate cfg params) 5}, " ++
       s!"initial reserve {fmtF (1000*initialReserve cfg params) 5} ms")
+    let limit := triggeredResidualRate cfg params
+    unless limit.isFinite && 0 ≤ limit && limit ≤ residualRate cfg params do
+      throw (IO.userError "Invalid recurring refill allowance")
+    IO.println (s!"{label} revision limits /s rounds {fmtF (1/tkn.ermRoundDur) 8} " ++
+      s!"targets {fmtF targetRevisionRate 8} combined {fmtF (triggerRate params) 8} " ++
+      s!"cooldown {fmtF (cfg.rate / (levelSwitchCooldown cfg tkn).toFloat) 8} " ++
+      s!"recurring weighted cost/s {fmtF limit 5}")
     let lastFrame := natFloor (w.stop * cfg.rate)
     let unit := weights.missed * cfg.rate / w.stop
     IO.println (s!"{label} through source frame {lastFrame}, per speaker per nominal second, " ++
