@@ -676,17 +676,14 @@ end CoreDelaysHelpers
 
 section NonCoxLoss
 
-/-- **Full-prior independent drop probability bound** at any measurable random time `rel`
-independent of `pktDropU i j q` and `linkRegimeParam i j 26 _`:
-`unifiedMeasure {p | ω (.pktDropU i j q) < dropProbAt θ i j (rel p)} ≤ ofReal fpDropProbCap`. -/
-theorem unified_dropProb_lt_prob_le (i j : H) (q : ℕ) {rel : UnifiedSpace H R → Time}
+theorem unified_dropProb_envelope (i j : H) {rel : UnifiedSpace H R → Time}
     (hrel_m : Measurable rel)
-    (hrel_noU : ∀ θ ω₁ ω₂, (∀ d ≠ .pktDropU i j q, ω₁ d = ω₂ d) → rel (θ, ω₁) = rel (θ, ω₂))
     (hrel_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .linkRegimeParam i j 26 m, θ₁ c = θ₂ c) →
       rel (θ₁, ω) = rel (θ₂, ω)) :
-    unifiedMeasure {p : UnifiedSpace H R |
-        p.2 (.pktDropU i j q) < PathSample.dropProbAt (extractHyper p.1) i j (rel p)}
-      ≤ ENNReal.ofReal fpDropProbCap := by
+    ∃ f : UnifiedSpace H R → ℝ, Measurable f ∧
+      (∀ p, PathSample.dropProbAt (extractHyper p.1) i j (rel p) ≤ f p) ∧
+      (∀ p p', p.1 = p'.1 → rel p = rel p' → f p = f p') ∧
+      (∫⁻ p, ENNReal.ofReal (f p) ∂unifiedMeasure) ≤ ENNReal.ofReal fpDropProbCap := by
   let M : UnifiedSpace H R → ℤ := fun p => PathSample.linkRegime (extractHyper p.1) i j (rel p)
   have hM_m : Measurable M := fp_measurable_linkRegime i j hrel_m
   let pCap : UnifiedSpace H R → ℝ := fun p =>
@@ -708,18 +705,12 @@ theorem unified_dropProb_lt_prob_le (i j : H) (q : ℕ) {rel : UnifiedSpace H R 
     have hg := measurable_hyperRegimeEval (Z := fun m θ => θ (.linkRegimeParam i j 26 m))
       (fun m => measurable_pi_apply (HyperCoord.linkRegimeParam i j 26 m : HyperCoord H R)) hM_m
     exact (((hxi.const_mul (3 : ℝ)).const_add (-23 / 2 : ℝ)).add (hg.const_mul (4 / 5 : ℝ))).exp
-  have hindU : IndepFun pCap (fun p : UnifiedSpace H R => p.2 (.pktDropU i j q)) unifiedMeasure :=
-    indepFun_unified_dynCoord (.pktDropU i j q) ⟨0⟩ hpCap_m fun θ ω₁ ω₂ hne => by
-      dsimp only [pCap, M]; rw [hrel_noU θ ω₁ ω₂ hne]
-  calc unifiedMeasure {p | p.2 (.pktDropU i j q)
-          < PathSample.dropProbAt (extractHyper p.1) i j (rel p)}
-      ≤ unifiedMeasure {p | p.2 (.pktDropU i j q) < pCap p} :=
-        measure_mono fun p hp => lt_of_lt_of_le hp (hdp_le p)
-    _ ≤ ∫⁻ p, ENNReal.ofReal (pCap p) ∂unifiedMeasure :=
-        measure_lt_of_indepFun_unitUniform hpCap_m
-          ((measurable_pi_apply (DynCoord.pktDropU i j q : DynCoord H R)).comp measurable_snd)
-          (hasLaw_unified_dynCoord (.pktDropU i j q)) hindU
-    _ = ∫⁻ p, ENNReal.ofReal (1 * Real.exp (-23 / 2
+  refine ⟨pCap, hpCap_m, hdp_le, ?_, ?_⟩
+  · intro p p' hθ ht
+    dsimp only [pCap, M]
+    rw [hθ, ht]
+  calc (∫⁻ p, ENNReal.ofReal (pCap p) ∂unifiedMeasure)
+    = ∫⁻ p, ENNReal.ofReal (1 * Real.exp (-23 / 2
             + 3 * PathSample.xiPairNet (extractHyper p.1) i j))
           * ENNReal.ofReal (Real.exp ((4 / 5) * p.1 (.linkRegimeParam i j 26 (M p))))
           ∂unifiedMeasure := by
@@ -741,19 +732,40 @@ theorem unified_dropProb_lt_prob_le (i j : H) (q : ℕ) {rel : UnifiedSpace H R 
         rw [← ENNReal.ofReal_mul (by positivity)]
         congr 1; unfold fpDropProbCap; rw [one_mul, mul_assoc, ← Real.exp_add]
 
-/-- **Full-prior storm-free MAC retry-exhaustion probability bound** at any measurable random times
-`rel, ct` independent of `pktMacU i j q` and `linkRegimeParam i j 28 _`:
-`unifiedMeasure {p | ω (.pktMacU i j q) < macFailProb θ i j (rel p) (ct p) 0 0 ^ 5}` is at most
-`ENNReal.ofReal fpMacExhaustCap`. -/
-theorem unified_macExhaust_lt_prob_le (i j : H) (q : ℕ) {rel ct : UnifiedSpace H R → Time}
+/-- **Full-prior independent drop probability bound** at any measurable random time `rel`
+independent of `pktDropU i j q` and `linkRegimeParam i j 26 _`:
+`unifiedMeasure {p | ω (.pktDropU i j q) < dropProbAt θ i j (rel p)} ≤ ofReal fpDropProbCap`. -/
+theorem unified_dropProb_lt_prob_le (i j : H) (q : ℕ) {rel : UnifiedSpace H R → Time}
     (hrel_m : Measurable rel)
-    (hrel_noU : ∀ θ ω₁ ω₂, (∀ d ≠ .pktMacU i j q, ω₁ d = ω₂ d) → rel (θ, ω₁) = rel (θ, ω₂))
-    (hrel_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .linkRegimeParam i j 28 m, θ₁ c = θ₂ c) →
+    (hrel_noU : ∀ θ ω₁ ω₂, (∀ d ≠ .pktDropU i j q, ω₁ d = ω₂ d) → rel (θ, ω₁) = rel (θ, ω₂))
+    (hrel_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .linkRegimeParam i j 26 m, θ₁ c = θ₂ c) →
       rel (θ₁, ω) = rel (θ₂, ω)) :
     unifiedMeasure {p : UnifiedSpace H R |
-        p.2 (.pktMacU i j q)
-          < PathSample.macFailProb (extractHyper p.1) i j (rel p) (ct p) 0 0 ^ 5}
-      ≤ ENNReal.ofReal fpMacExhaustCap := by
+        p.2 (.pktDropU i j q) < PathSample.dropProbAt (extractHyper p.1) i j (rel p)}
+      ≤ ENNReal.ofReal fpDropProbCap := by
+  obtain ⟨pCap, hpCap_m, hdp_le, he, hb⟩ :=
+    unified_dropProb_envelope i j hrel_m hrel_noG
+  have hindU : IndepFun pCap (fun p : UnifiedSpace H R => p.2 (.pktDropU i j q)) unifiedMeasure :=
+    indepFun_unified_dynCoord (.pktDropU i j q) ⟨0⟩ hpCap_m fun θ ω₁ ω₂ hne => by
+      exact he _ _ rfl (hrel_noU θ ω₁ ω₂ hne)
+  calc unifiedMeasure {p | p.2 (.pktDropU i j q)
+          < PathSample.dropProbAt (extractHyper p.1) i j (rel p)}
+      ≤ unifiedMeasure {p | p.2 (.pktDropU i j q) < pCap p} :=
+        measure_mono fun p hp => lt_of_lt_of_le hp (hdp_le p)
+    _ ≤ ∫⁻ p, ENNReal.ofReal (pCap p) ∂unifiedMeasure :=
+        measure_lt_of_indepFun_unitUniform hpCap_m
+          ((measurable_pi_apply (DynCoord.pktDropU i j q : DynCoord H R)).comp measurable_snd)
+          (hasLaw_unified_dynCoord (.pktDropU i j q)) hindU
+    _ ≤ _ := hb
+
+theorem unified_macExhaust_envelope (i j : H) {rel ct : UnifiedSpace H R → Time}
+    (hrel_m : Measurable rel)
+    (hrel_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .linkRegimeParam i j 28 m, θ₁ c = θ₂ c) →
+      rel (θ₁, ω) = rel (θ₂, ω)) :
+    ∃ f : UnifiedSpace H R → ℝ, Measurable f ∧
+      (∀ p, PathSample.macFailProb (extractHyper p.1) i j (rel p) (ct p) 0 0 ^ 5 ≤ f p) ∧
+      (∀ p p', p.1 = p'.1 → rel p = rel p' → f p = f p') ∧
+      (∫⁻ p, ENNReal.ofReal (f p) ∂unifiedMeasure) ≤ ENNReal.ofReal fpMacExhaustCap := by
   let M : UnifiedSpace H R → ℤ := fun p => PathSample.linkRegime (extractHyper p.1) i j (rel p)
   have hM_m : Measurable M := fp_measurable_linkRegime i j hrel_m
   let pCap : UnifiedSpace H R → ℝ := fun p =>
@@ -790,18 +802,12 @@ theorem unified_macExhaust_lt_prob_le (i j : H) (q : ℕ) {rel ct : UnifiedSpace
       (fun m => measurable_pi_apply (HyperCoord.linkRegimeParam i j 28 m : HyperCoord H R)) hM_m
     exact ((((hxi.const_mul (2 : ℝ)).const_add (-16 / 5 + 5 / 6 : ℝ)).add
       (hg.const_mul (1 / 2 : ℝ))).exp).const_mul _
-  have hindU : IndepFun pCap (fun p : UnifiedSpace H R => p.2 (.pktMacU i j q)) unifiedMeasure :=
-    indepFun_unified_dynCoord (.pktMacU i j q) ⟨0⟩ hpCap_m fun θ ω₁ ω₂ hne => by
-      dsimp only [pCap, M]; rw [hrel_noU θ ω₁ ω₂ hne]
-  calc unifiedMeasure {p | p.2 (.pktMacU i j q)
-          < PathSample.macFailProb (extractHyper p.1) i j (rel p) (ct p) 0 0 ^ 5}
-      ≤ unifiedMeasure {p | p.2 (.pktMacU i j q) < pCap p} :=
-        measure_mono fun p hp => lt_of_lt_of_le hp (hmf_le p)
-    _ ≤ ∫⁻ p, ENNReal.ofReal (pCap p) ∂unifiedMeasure :=
-        measure_lt_of_indepFun_unitUniform hpCap_m
-          ((measurable_pi_apply (DynCoord.pktMacU i j q : DynCoord H R)).comp measurable_snd)
-          (hasLaw_unified_dynCoord (.pktMacU i j q)) hindU
-    _ = ∫⁻ p, ENNReal.ofReal ((3 / 5 : ℝ) ^ 5 * (256 / 3125) * Real.exp (-16 / 5 + 5 / 6
+  refine ⟨pCap, hpCap_m, hmf_le, ?_, ?_⟩
+  · intro p p' hθ ht
+    dsimp only [pCap, M]
+    rw [hθ, ht]
+  calc (∫⁻ p, ENNReal.ofReal (pCap p) ∂unifiedMeasure)
+    = ∫⁻ p, ENNReal.ofReal ((3 / 5 : ℝ) ^ 5 * (256 / 3125) * Real.exp (-16 / 5 + 5 / 6
             + 2 * PathSample.xiPairNet (extractHyper p.1) i j))
           * ENNReal.ofReal (Real.exp ((1 / 2) * p.1 (.linkRegimeParam i j 28 (M p))))
           ∂unifiedMeasure := by
@@ -825,6 +831,34 @@ theorem unified_macExhaust_lt_prob_le (i j : H) (q : ℕ) {rel ct : UnifiedSpace
     _ = ENNReal.ofReal fpMacExhaustCap := by
         rw [← ENNReal.ofReal_mul (by positivity)]
         congr 1; unfold fpMacExhaustCap; rw [mul_assoc, ← Real.exp_add]
+
+/-- **Full-prior storm-free MAC retry-exhaustion probability bound** at any measurable random times
+`rel, ct` independent of `pktMacU i j q` and `linkRegimeParam i j 28 _`:
+`unifiedMeasure {p | ω (.pktMacU i j q) < macFailProb θ i j (rel p) (ct p) 0 0 ^ 5}` is at most
+`ENNReal.ofReal fpMacExhaustCap`. -/
+theorem unified_macExhaust_lt_prob_le (i j : H) (q : ℕ) {rel ct : UnifiedSpace H R → Time}
+    (hrel_m : Measurable rel)
+    (hrel_noU : ∀ θ ω₁ ω₂, (∀ d ≠ .pktMacU i j q, ω₁ d = ω₂ d) → rel (θ, ω₁) = rel (θ, ω₂))
+    (hrel_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .linkRegimeParam i j 28 m, θ₁ c = θ₂ c) →
+      rel (θ₁, ω) = rel (θ₂, ω)) :
+    unifiedMeasure {p : UnifiedSpace H R |
+        p.2 (.pktMacU i j q)
+          < PathSample.macFailProb (extractHyper p.1) i j (rel p) (ct p) 0 0 ^ 5}
+      ≤ ENNReal.ofReal fpMacExhaustCap := by
+  obtain ⟨pCap, hpCap_m, hmf_le, he, hb⟩ :=
+    unified_macExhaust_envelope (ct := ct) i j hrel_m hrel_noG
+  have hindU : IndepFun pCap (fun p : UnifiedSpace H R => p.2 (.pktMacU i j q)) unifiedMeasure :=
+    indepFun_unified_dynCoord (.pktMacU i j q) ⟨0⟩ hpCap_m fun θ ω₁ ω₂ hne => by
+      exact he _ _ rfl (hrel_noU θ ω₁ ω₂ hne)
+  calc unifiedMeasure {p | p.2 (.pktMacU i j q)
+          < PathSample.macFailProb (extractHyper p.1) i j (rel p) (ct p) 0 0 ^ 5}
+      ≤ unifiedMeasure {p | p.2 (.pktMacU i j q) < pCap p} :=
+        measure_mono fun p hp => lt_of_lt_of_le hp (hmf_le p)
+    _ ≤ ∫⁻ p, ENNReal.ofReal (pCap p) ∂unifiedMeasure :=
+        measure_lt_of_indepFun_unitUniform hpCap_m
+          ((measurable_pi_apply (DynCoord.pktMacU i j q : DynCoord H R)).comp measurable_snd)
+          (hasLaw_unified_dynCoord (.pktMacU i j q)) hindU
+    _ ≤ _ := hb
 
 /-- **Combined full-prior non-Cox packet loss bound** (`fpDropProbCap + fpMacExhaustCap`). -/
 theorem unified_nonCoxLoss_prob_le (i j : H) (q : ℕ) {rel ct : UnifiedSpace H R → Time}

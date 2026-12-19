@@ -5,6 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightProtection
+public import Unisono.Solutions.Adaptive.UnifiedTightExposure
 public import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 import Unisono.Solutions.Adaptive.SenderHolds
@@ -1364,39 +1365,27 @@ theorem weightedProtection_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
 speed. This is a worst-case scale for the truncation error. -/
 theorem exposureRate_le :
     longRun (Erasure.exposure dep la c hk) ≤ ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) := by
-  let a := dep.rate * Real.exp maxClockLogRate
-  have ha : 0 ≤ a := (mul_pos dep.rate_pos (Real.exp_pos _)).le
-  let f := fun t : Time => (⌈a * t⌉₊ : ℝ≥0∞)
-  have hf : Monotone f := fun _ _ h => Nat.cast_le.mpr (Nat.ceil_mono (mul_le_mul_of_nonneg_left h ha))
-  have h : longRun (Erasure.exposure dep la c hk) ≤ longRun f :=
-    limsup_le_limsup (Eventually.of_forall fun t =>
-      ENNReal.div_le_div_right (Erasure.exposure_le_capture dep la c hk t) _)
-  refine h.trans (Adaptive.Unified.longRun_le_of_nat_bound hf
-    (C := ENNReal.ofReal a + 1) (by finiteness) fun n => ?_)
-  have hn : 0 ≤ (n : ℝ) := Nat.cast_nonneg n
-  have hnn := mul_nonneg ha (add_nonneg hn zero_le_one)
-  have hb := ENNReal.ofReal_le_ofReal (Nat.ceil_lt_add_one hnn).le
-  rw [ENNReal.ofReal_natCast,ENNReal.ofReal_add hnn zero_le_one,ENNReal.ofReal_mul ha,
-    ENNReal.ofReal_add hn zero_le_one,ENNReal.ofReal_one,ENNReal.ofReal_natCast,
-    mul_add (ENNReal.ofReal a),mul_one,add_assoc] at hb
-  exact hb
+  refine le_trans ?_ (Exposure.captureRate_le dep)
+  exact limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (Erasure.exposure_le_capture dep la c hk t) _)
 
 /-- The cost of early stopping is controlled by the rate of successful repairs.
-The final inequality removes even that dependence on past actions. -/
+The last inequality needs only the disruption part of the loss rate
+and the two full-prior background caps. -/
 theorem weightedProtection_rate_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     let base := longRun fun t => weightedErasurePrefix dep la c hk t n
     let approx := longRun fun t => weightedProtectionPrefix dep la c hk t e
     let width := c.missed * (ENNReal.ofReal e * longRun (Protection.recoveredFrames dep la c hk))
     base ≤ approx ∧ approx ≤ base + width ∧
-    width ≤ c.missed * (ENNReal.ofReal e * ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)) := by
+    width ≤ c.missed * (ENNReal.ofReal e * Exposure.rateCap dep la c hk) := by
   intro base approx width
   have hr : longRun (Protection.recoveredFrames dep la c hk) ≤ longRun (Erasure.exposure dep la c hk) :=
     limsup_le_limsup (Eventually.of_forall fun t =>
       ENNReal.div_le_div_right (Protection.recovered_le dep la c hk t) _)
   refine ⟨limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (weightedProtection_bounds dep la c hk t he n hn).1 _),?_,
-    mul_le_mul_right (mul_le_mul_right (hr.trans (exposureRate_le dep la c hk)) _) _⟩
+    mul_le_mul_right (mul_le_mul_right (hr.trans (Exposure.rate_le dep la c hk)) _) _⟩
   let extra := fun t => (c.missed : ℝ≥0∞) * (ENNReal.ofReal e * Protection.recoveredFrames dep la c hk t)
   have hu : approx ≤ longRun fun t => weightedErasurePrefix dep la c hk t n + extra t :=
     limsup_le_limsup (Eventually.of_forall fun t =>
@@ -1456,7 +1445,7 @@ theorem weightedThrough_rate_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     let approx := longRun fun t => weightedThroughPrefix dep la c hk t e
     let width := c.missed * longRun (fun t => throughAllowance dep la c hk t e)
     base ≤ approx ∧ approx ≤ base + width ∧
-      width ≤ c.missed * (ENNReal.ofReal e * ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)) := by
+      width ≤ c.missed * (ENNReal.ofReal e * Exposure.rateCap dep la c hk) := by
   intro base approx width
   have h (t : Time) := weightedThrough_eq dep la c hk t he n hn
   refine ⟨limsup_le_limsup (Eventually.of_forall fun t =>
@@ -1474,7 +1463,7 @@ theorem weightedThrough_rate_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
         (throughAllowance_bounds dep la c hk t he).2 _)
     exact mul_le_mul_right (hu.trans
       ((Adaptive.Unified.longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
-        (mul_le_mul_right (exposureRate_le dep la c hk) _))) _
+        (mul_le_mul_right (Exposure.rate_le dep la c hk) _))) _
 
 /-- Tightening the cutoff can only decrease the upper charge. This uses
 the same adaptive history at both budgets. -/
@@ -1495,14 +1484,15 @@ theorem weightedThrough_rate_tendsto (n : ℕ)
     Tendsto (fun e => longRun fun t => weightedThroughPrefix dep la c hk t e)
       (𝓝[Set.Icc (0 : ℝ) 1] 0) (𝓝 (longRun fun t => weightedErasurePrefix dep la c hk t n)) := by
   let base := longRun fun t => weightedErasurePrefix dep la c hk t n
-  let a := ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
+  let a := Exposure.rateCap dep la c hk
+  have ha : a ≠ ⊤ := ne_top_of_le_ne_top ENNReal.ofReal_ne_top (Exposure.rateCap_le dep la c hk)
   let f := 𝓝[Set.Icc (0 : ℝ) 1] 0
   have ht : Tendsto ENNReal.ofReal f (𝓝 0) := by
     simpa only [ENNReal.ofReal_zero] using
       ((ENNReal.continuous_ofReal.tendsto 0).mono_left
         (nhdsWithin_le_nhds (s := Set.Icc (0 : ℝ) 1)))
   have hw : Tendsto (fun e => base + c.missed * (ENNReal.ofReal e * a)) f (𝓝 base) := by
-    have h := ENNReal.Tendsto.mul_const ht (b := a) (Or.inr ENNReal.ofReal_ne_top)
+    have h := ENNReal.Tendsto.mul_const ht (b := a) (Or.inr ha)
     have h' := ENNReal.Tendsto.const_mul h (a := (c.missed : ℝ≥0∞)) (Or.inr ENNReal.coe_ne_top)
     simpa only [zero_mul,mul_zero,add_zero] using (tendsto_const_nhds (x := base)).add h'
   refine tendsto_of_tendsto_of_tendsto_of_le_of_le' tendsto_const_nhds hw ?_ ?_
@@ -1665,7 +1655,7 @@ theorem weightedParity_rate_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     let rate := longRun fun t => weightedParityPrefix dep la c hk t e
     let width := c.missed * longRun (fun t => parityAllowance dep la c hk t e)
     base ≤ rate ∧ rate ≤ base + width ∧
-      width ≤ c.missed * (ENNReal.ofReal e * ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)) := by
+      width ≤ c.missed * (ENNReal.ofReal e * Exposure.rateCap dep la c hk) := by
   intro base rate width
   have h (t : Time) := weightedParity_eq dep la c hk t he n hn
   refine ⟨limsup_le_limsup (Eventually.of_forall fun t =>
@@ -1712,7 +1702,8 @@ theorem weightedParity_rate_eq_of_tendsto (e : Time → ℝ)
       (le_self_add.trans_eq (weightedParity_eq dep la c hk t ht n hn).symm) _
 
 /-- Unconditional comparison on the same adaptive run, including
-parity credit beyond the stopping threshold. -/
+parity credit beyond the stopping threshold. The last inequality
+isolates the cost of truncation from all other sources of error. -/
 theorem unifiedTightSolution_excess_le_parity_sub_arrival {M : Type}
     {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
@@ -1720,10 +1711,14 @@ theorem unifiedTightSolution_excess_le_parity_sub_arrival {M : Type}
     let floor := Arrival.arrivalFloor dep la c kn.speedBound
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ rate - floor ∧
-    rate ≤ longRun fun t => weightedThroughPrefix dep la c hk t e := by
+    rate ≤ (longRun fun t => weightedThroughPrefix dep la c hk t e) ∧
+    rate ≤ (longRun fun t => weightedErasurePrefix dep la c hk t
+      (tightParamsOfDeployment dep la c kn).fecParities) +
+      c.missed * (ENNReal.ofReal e * Exposure.rateCap dep la c hk) := by
   intro rate floor
+  obtain ⟨hb,hr,hw⟩ := weightedParity_rate_bounds dep la c hk he _ le_rfl
   refine ⟨(unifiedTightSolution_excess_le_erasure_sub_arrival dep la c hk _ le_rfl τ hτ).trans
-    (tsub_le_tsub (weightedParity_rate_bounds dep la c hk he _ le_rfl).1 le_rfl), ?_⟩
+    (tsub_le_tsub hb le_rfl), ?_, hr.trans (add_le_add le_rfl hw)⟩
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
     (le_self_add.trans_eq (weightedParity_gain dep la c hk t he).symm) _)
 

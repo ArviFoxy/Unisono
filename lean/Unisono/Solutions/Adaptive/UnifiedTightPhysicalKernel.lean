@@ -118,6 +118,8 @@ structure LossInputs (K : Type) where
   storm : Bool
   mac : K
   drop : K
+  /-- Same regime and release time, with just the two storm boosts removed. -/
+  quietMac : K
   deriving Inhabited
 
 def LossInputs.sample [WorldScalar K] (x : LossInputs K) (u v : K) : Option Loss :=
@@ -127,6 +129,11 @@ def LossInputs.sample [WorldScalar K] (x : LossInputs K) (u v : K) : Option Loss
 fixed, including any correlation between the two thresholds. -/
 def LossInputs.risk [WorldScalar K] (x : LossInputs K) : K :=
   if x.outage || x.storm then s1 else sAdd x.mac (sMul (sSub s1 x.mac) x.drop)
+
+/-- Only the excess over the background union contributes to this term.
+This keeps the dependence between outages, storms and packet errors. -/
+def LossInputs.disruption [WorldScalar K] (x : LossInputs K) : K :=
+  sMax s0 (sSub x.risk (sAdd x.quietMac (sMul (sSub s1 x.quietMac) x.drop)))
 
 /-- Each entry prices loss of the target with at most that many
 original erasures in the group, counting the target itself. In the

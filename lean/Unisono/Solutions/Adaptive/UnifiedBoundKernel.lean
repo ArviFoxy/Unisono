@@ -297,6 +297,16 @@ def forcedMuteProbUpper (pi b : K) : K :=
   if AlgScalar.le (sMul (sQ 1000 1) b) s1 then s1
   else sMin s1 (sMul (sQ 2 1) (normalTailUpper pi (rttZ b)))
 
+/-- Full-prior marginal caps for an original at capture handover. The
+log moments are -23/2 + (3² + (4/5)²)/2 and -16/5 + 5/6 + (2² + (1/2)²)/2.
+The second envelope uses sigmoid(x)^5 ≤ (256/3125) exp(x). -/
+def backgroundLossCaps : K × K :=
+  let p := sQ 3 5
+  let p2 := sMul p p
+  let exhaustion := sMul (sMul p2 p2) p
+  (sMul (sQ 2 1) (sExp (sQ (-167) 25)),
+    sMul (sMul exhaustion (sQ 512 3125)) (sExp (sQ (-29) 120)))
+
 /-- For a standard Gaussian split innovation, integrate the envelope
 (1 - exp (-(spread * x / 2)^2)) / 4 of the squared logistic displacement.
 The controller uses the unit spread envelope without any link parameters. -/

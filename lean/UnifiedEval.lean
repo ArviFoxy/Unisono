@@ -369,10 +369,11 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let cb := ch.storm ct
     let boost := (if sb > 0 then 1.0 else 0.0) + (if cb > 0 then 1.0 else 0.0)
     let fail := macFailProbK wn (p rel 28) (gp 6 rel) (ch.gp ct) boost
+    let quiet := if boost == 0 then fail else macFailProbK wn (p rel 28) (gp 6 rel) (ch.gp ct) 0
     let (u,r) := (packets.split q).nextUniform
     let (drop,r) := r.nextUniform
     let x : LossInputs Float := ⟨outage rel > 0, boost > 0 && loss lv > 0,
-      fail*fail*fail*fail*fail, dropProbK wn (p rel 26) (p rel 27) (gp 6 rel)⟩
+      fail*fail*fail*fail*fail, dropProbK wn (p rel 26) (p rel 27) (gp 6 rel), quiet*quiet*quiet*quiet*quiet⟩
     if x.outage then return ⟨x,.error .outage,fun _ => 0⟩
     if x.storm then return ⟨x,.error .storm,fun _ => 0⟩
     let h := rel + hol rel
@@ -1563,6 +1564,7 @@ structure PhysicalCounts (α : Type) where
   lostOnWire : α
   repairedOnWire : α
   risk : Float
+  disruption : Float
   overlap : Float
   priorRepair : α
   attempts : α
@@ -1628,10 +1630,13 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
     -- The send decision precedes both loss draws. A later repair can depend on the loss.
     if let some (sent,x,q) := original then
       let union := (if x.outage || x.storm then 1.0 else 0.0) + x.mac + x.drop
-      unless x.risk ≥ 0 && x.risk ≤ 1 && x.risk ≤ union do
+      unless x.risk ≥ 0 && x.risk ≤ 1 && x.risk ≤ union &&
+          x.quietMac ≤ x.mac + 1e-12 && x.disruption ≤ x.risk &&
+          (x.risk - x.disruption - (x.quietMac + (1-x.quietMac)*x.drop)).abs ≤ 1e-12 do
         throw "Invalid original packet probability"
       a := {a with
         risk := a.risk + cfg.capBlock.toFloat * x.risk,
+        disruption := a.disruption + cfg.capBlock.toFloat * x.disruption,
         overlap := a.overlap + cfg.capBlock.toFloat * (union - x.risk)}
       let group := wire.getD (dst,b / p.fecK) []
       let gain := auditRecovery p.fecK p.fecParities b q group fun t =>
@@ -2432,7 +2437,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.storm, rate physical.mac, rate physical.drop, rate physical.transit,
       rate physical.receiver, rate physical.recoveredLoss, rate physical.recoveredOther,
       rate physical.copy, rate physical.decode, rate physical.lostOnWire, rate physical.repairedOnWire,
-      physical.risk / ((w.stop-w.warm)*R.toFloat), physical.overlap / ((w.stop-w.warm)*R.toFloat),
+      physical.risk / ((w.stop-w.warm)*R.toFloat), physical.disruption / ((w.stop-w.warm)*R.toFloat),
+      physical.overlap / ((w.stop-w.warm)*R.toFloat),
       rate physical.priorRepair, rate physical.attempts, physical.copyMass / ((w.stop-w.warm)*R.toFloat),
       physical.rankMass / ((w.stop-w.warm)*R.toFloat),
       physical.initialMiss / ((w.stop-w.warm)*R.toFloat), physical.laterCopy / ((w.stop-w.warm)*R.toFloat),
@@ -3211,7 +3217,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (arrivalCharge (floats [-1,3]) 1 1 matches .error _)
     "negative prices cannot participate in unsigned rank selection"
   testLossClearance
-  let x : LossInputs Float := ⟨false,false,0.25,0.5⟩
+  let x : LossInputs Float := ⟨false,false,0.25,0.5,0.125⟩
+  check (x.disruption == 0.0625 && {x with quietMac := x.mac}.disruption == 0.0 &&
+    {x with outage := true}.disruption == 0.4375 && {x with drop := 1}.disruption == 0.0)
+    "outage and MAC boosts cannot charge the same independent packet loss twice"
+  let (pDrop,pRetry) : Float × Float := backgroundLossCaps
+  check (close pDrop (2 * Float.exp (-11.5 + (3^2 + 0.8^2)/2)) &&
+    close pRetry (2 * 0.6^5 * (4^4/5^5) * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2)))
+    "lognormal packet caps include both endpoint tilts and the fifth retry power"
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
     x.sample 0.25 0.1 == some .drop) "strict thresholds and disjoint MAC and drop probabilities"
@@ -3737,6 +3750,15 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  wire risk /s realized {mean (·.physical.lostOnWire)} " ++
       s!"averaged {mean (·.physical.risk)} overlap removed {mean (·.physical.overlap)} " ++
       s!"realized minus averaged {mean (fun t => t.physical.lostOnWire - t.physical.risk)}")
+    let (pDrop,pRetry) : Float × Float := backgroundLossCaps
+    let sourceRate := cfg.rate * Float.exp maxClockLogRateK
+    let remotes := ((List.finRange R).filter fun r => cfg.host r != cfg.sender).length
+    let remoteRate := sourceRate * remotes.toFloat / R.toFloat
+    let background := remoteRate * (pDrop + pRetry)
+    IO.println (s!"  original exposure /s background {mean (fun t => t.physical.risk - t.physical.disruption)} " ++
+      s!"outages and storm excess {mean (·.physical.disruption)}")
+    IO.println (s!"  long-run background caps /s drop {fmtF (remoteRate*pDrop) 6} " ++
+      s!"MAC {fmtF (remoteRate*pRetry) 6} total {fmtF background 6}")
     IO.println (s!"  wire balance /s recovered {mean (·.physical.repairedOnWire)} " ++
       s!"other late {mean otherLate} playback adjustment {mean adjustment} " ++
       s!"missed estimate {mean averaged} (in expectation only)")
@@ -3770,6 +3792,11 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       let e := protectionBudget i
       let row (t : Trial) := t.physical.protectionCounts[i]?.getD {}
       let budget (t : Trial) := e * t.physical.risk
+      let coeff := weights.missed * e
+      let splitWidth := summarizeShifted trials (coeff * background) fun t => coeff * t.physical.disruption
+      IO.println (s!"  long-run cutoff {fmtF e 8} weighted width/s capture cap {fmtF (coeff * sourceRate) 5} " ++
+        s!"background cap plus estimated disruption {splitWidth} " ++
+        s!"exposure estimate {mean (fun t => coeff * t.physical.risk)} (prefix estimates only)")
       let repairBudget (t : Trial) := e * t.physical.repairedOnWire
       let slack (t : Trial) := repairBudget t - (row t).omitted
       let wire (t : Trial) := budget t + (row t).shortfall

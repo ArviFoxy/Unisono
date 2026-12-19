@@ -175,7 +175,7 @@ def lossInputsAt (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
   let cb := backlog (channelStorm θ ω) ct
   ⟨decide (0 < backlog (outage θ ω i j) rel),
     decide ((0 < sb ∨ 0 < cb) ∧ 0 < backlog (stormLoss θ ω i j) lv),
-    macFailProb θ i j rel ct sb cb ^ 5, dropProbAt θ i j rel⟩
+    macFailProb θ i j rel ct sb cb ^ 5, dropProbAt θ i j rel, macFailProb θ i j rel ct 0 0 ^ 5⟩
 
 def lossAtSend (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
     (s : Time) (q : ℕ) : Option Loss :=
