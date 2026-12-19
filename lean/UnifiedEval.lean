@@ -24,7 +24,7 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 open Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt)
+open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff)
 
 structure Rng where
   s : UInt64
@@ -1060,7 +1060,7 @@ structure Playback where
   deriving Inhabited
 
 def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
-    (held : Held) (plays : List (Nat × Float)) (w : Window) (fresh : Bool)
+    (held : Held) (plays : List (Nat × Float)) (w : Window) (fresh : Bool) (startupEnd : Float)
     (rise : Float × Float) (init : Option (Nat × Float))
     (reason : Option (Nat × Float) → Nat → Option FreshMute) (p : Playback)
     (probe : Option (Option (Nat × Float) → Nat → Option (Requests Float)) := none) :
@@ -1108,7 +1108,9 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
       if fresh then
         policy := policy+1
         match reason last k with
-        | some why => causes := causes.bump why
+        | some why =>
+          if why == .startup then consistent := consistent && out < startupEnd
+          causes := causes.bump why
         | none => consistent := false
         if rise.1 ≤ out && out < rise.2 then duringRise := duringRise+1
       else stale := stale+1
@@ -1875,7 +1877,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           some (requestAt cfg params h rx now r (assocGet st.outOrigin r 0))
         else none
       traces := traces.modify r.val (fun tr => recordBlock world.outs[r].line t h.val cfg.capBlock
-        params.lookahead held act.plays w fresh rise (assocGet rx.lastPlayed r none) reason tr probe)
+        params.lookahead held act.plays w fresh (startupCutoff cfg params r) rise
+        (assocGet rx.lastPlayed r none) reason tr probe)
       -- Of the samples muted without fresh sync, count those where the
       -- sender currently has a recent estimate but syncInfoFor rejects it
       -- on its uncertainty budget. This is a snapshot, not a causal attribution.
@@ -2133,7 +2136,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let (s,l,t) := frameCosts #[some 2,none,some 5] 1 2 0.5
   check (close s 0.5 && close l (5/6) && close t (5/6)) "partial coverage normalization"
   let held : Held := (∅ : Held).insert (0,0)
-  let ys := recordBlock line 1 0 4 1 held [(0,0),(1,1),(2,2),(3,3)] w true (1,3)
+  let ys := recordBlock line 1 0 4 1 held [(0,0),(1,1),(2,2),(3,3)] w true w.stop (1,3)
     none (fun _ _ => none) {}
   check (ys.late == 2 && ys.policy == 0) "deadline accounting"
   let ys := ys.samples
@@ -2154,7 +2157,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   -- A disjoint FEC group does not authorize the intervening block. The
   -- actual receiver must suppress even a proposed play in the missing block.
   let hole := held.insert (0,2)
-  let gated := recordBlock line (-1) 0 4 1 hole [(0,5)] w true (1,3)
+  let gated := recordBlock line (-1) 0 4 1 hole [(0,5)] w true w.stop (1,3)
     none (fun last _ => some (if last == some (0,5) then .delivery else .startup)) {}
   check (gated.unavailable == 1 && gated.samples[0]! < 0 && gated.policy == 3 && gated.duringRise == 2)
     "transport rejects a hole in the receiver's history"
@@ -2175,12 +2178,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "a failed timing check can be rescued by the second position"
   check (candidateFailure (0.25 : Float) 1 2.5 (some (0,0)) 2 allPositions allPositions no ==
     some .timing) "no second position when the target equals the speed ceiling"
-  let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true (0,0)
+  let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
     none (fun _ k => some (if k == 2 then .catchup else .timing)) {}
   check (rescued.consistent && rescued.rescued == 1 && rescued.causes.timing == 2)
     "a rescue is excluded from actual mutes and counted once in the upper bound"
-  let broken := recordBlock line (-1) 0 4 1 hole [] w true (0,0) none (fun _ _ => none) {}
+  let broken := recordBlock line (-1) 0 4 1 hole [] w true w.stop (0,0) none (fun _ _ => none) {}
   check (!broken.consistent) "reject unaccounted fresh mutes"
+  let startup := fun cutoff => recordBlock line (-1) 0 4 1 hole [] w true cutoff
+    (0,0) none (fun _ _ => some .startup) {}
+  check ((startup w.stop).consistent && !(startup 3).consistent)
+    "a negative first target exactly at the startup cutoff violates the bound"
   let cache := addHeldFrames 4 2 [] ([0,1,2,3] ++ [8,9,10,11])
   check (cache == [(0,4),(8,12)] && !frameHeld cache 5) "FEC preserves missing blocks"
   check (addHeldFrames 4 1 cache [4,5,6,7] == [(0,12)] &&
@@ -2727,6 +2734,40 @@ def summarize (ts : List Trial) (g : Trial → Float) : String :=
   let se := if ts.length < 2 then "n/a" else fmtF (Float.sqrt (ss/(n*(n-1)))) 5
   s!"{fmtF mean 5} (SE {se})"
 
+/-- Report additive contributions to *joint* ratios. Changing weights can
+change the entire controller trajectory, so the displayed half-space
+describes only rescoring these traces. No oracle is run here. -/
+private def reportPrefix (weights : EvalWeights Float) (observed charged : CostVec Float)
+    (floor silence : Float) : IO Unit := do
+  let ratio (x y : Float) := if y > 0 then fmtF (x/y) 9 else "undefined"
+  let u := charged.weightedSum weights
+  let sim := observed.weightedSum weights
+  let components (v : CostVec Float) :=
+    [v.sync, v.latency, v.tracking, v.roughness, v.missed, v.discontinuities]
+  let names := ["sync", "latency", "tracking", "roughness", "missed", "breaks"]
+  let prices := [weights.sync, weights.latency, weights.tracking, weights.roughness,
+    weights.missed, weights.discontinuities]
+  IO.println (s!"  joint prefix estimates, blind/floor {ratio sim floor} " ++
+    s!"charge/blind {ratio u sim}, blind/oracle unavailable")
+  IO.println "  weighted contributions to joint ratios, charge/floor, blind/floor, 2*charge/silence"
+  for name in names, w in prices, a in components charged, b in components observed do
+    IO.println s!"    {name} {ratio (w*a) floor} {ratio (w*b) floor} {ratio (2*w*a) silence}"
+  if weights.missed > 0 then
+    let room := silence / weights.missed / 2 - charged.missed
+    let rest := charged.weightedSum {weights with missed := 0}
+    unless (2*u < silence) == (rest < room * weights.missed) ||
+        (2*u - silence).abs ≤ 1e-8 * (1 + silence) do
+      throw (IO.userError "Inconsistent prefix weight region")
+    if room > 0 then
+      IO.println (s!"  fixed-trace region for twice the commitment charge below silence, " ++
+        s!"{fmtF charged.sync 12}*sync + {fmtF charged.latency 9}*latency + " ++
+        s!"{fmtF charged.tracking 12}*tracking + {fmtF charged.roughness 9}*roughness + " ++
+        s!"{fmtF charged.discontinuities 9}*breaks < {fmtF room 7}*missed")
+    else
+      IO.println "  no nonnegative weights pass the fixed-trace twice-charge test"
+  else
+    IO.println "  zero missed weight makes the strict silence test impossible"
+
 -- Keep world generation and scoring inside the task, even after optimization.
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (i : Nat) : IO Trial := do
@@ -2745,6 +2786,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let forced := cfg.rate * Float.exp maxClockLogRateK * forcedMuteProbUpper pi b
   let staticSq := staticOffsetSqUpper pi b
   let factor : Float := staticSyncFactor cfg.sender cfg.host
+  let cutoff := (List.finRange R).foldl (fun acc r => max acc (startupCutoff cfg params r)) 0
+  unless cutoff.isFinite do throw (IO.userError "Nonfinite startup cutoff")
+  IO.println s!"{label} startup cutoff {fmtF (1000*cutoff)} ms from capture zero"
   IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*b)} ms, per remote upper terms " ++
     s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
     s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
@@ -2795,6 +2839,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     ((max 1 R).toFloat * o.seconds.toFloat)
   let chargedCosts (t : Trial) := {t.result.costs with
     roughness := t.result.costs.roughness + pending t}
+  let average (v : Trial → CostVec Float) :=
+    ((trials.map fun t => (v t).scale t.weight).foldl CostVec.add CostVec.zero).scale
+      (1/o.runs.toFloat)
+  let observed := average (·.result.costs)
   let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
   IO.println s!"{label} weighted total {c (CostVec.weightedSum weights)}"
   if trials.any (fun t => t.result.pending != 0) then
@@ -2897,8 +2945,21 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         IO.println (s!"  prefix estimates only, {kind} charge {mean total} silence {mean (·.arrival.silence)} " ++
           s!"charge/floor {ratio u (sum (·.arrival.floor))} twice charge/silence {ratio (2*u) silence} " ++
           s!"charge minus floor {mean (fun t => total t - t.arrival.floor)}")
+      let billed := average fun t => {chargedCosts t with missed := fromWindows t}
+      reportPrefix weights observed billed (sum (·.arrival.floor) / o.runs.toFloat)
+        (silence / o.runs.toFloat)
+    IO.println (s!"  startup debit /s {mean (fun t => weights.missed * t.causes.startup)} " ++
+      s!"commitment charge excluding startup {mean (fun t => ({chargedCosts t with
+        missed := fromWindows t - t.causes.startup}).weightedSum weights)} " ++
+      "(long-run decomposition only)")
+    IO.println (s!"  observed excluding startup {mean (fun t => ({t.result.costs with
+        missed := t.result.costs.missed - t.causes.startup}).weightedSum weights)} " ++
+      s!"charge minus observed {mean (fun t => weights.missed * (fromWindows t - t.result.costs.missed)
+        + weights.roughness * pending t)}")
     let margin (t : Trial) := fromWindows t - t.result.costs.missed
     for (t,i) in trials.reverse.zipIdx do
+      unless t.causes.startup ≤ t.result.costs.missed do
+        throw (IO.userError s!"{label} seed {o.seed+i}: startup debit exceeds all missed samples")
       unless (fromWindows t).isFinite && margin t ≥ -1e-8 * (1+t.result.costs.missed) do
         throw (IO.userError s!"{label} seed {o.seed+i}: missed-frame allowance short by {-margin t}")
     IO.println (s!"  commitment frames /s priced {mean (·.audit.pricedFrames)} " ++
@@ -3005,8 +3066,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  one-sided interval cap {mean (·.audit.intervalCap)} " ++
       s!"credit from signed prior {mean (fun t => t.audit.intervalCap - t.audit.terms.prior)} " ++
       s!"gap using signed intervals {mean (·.audit.directBound)}")
-  let wc := (trials.map fun t => t.result.costs.scale t.weight).foldl CostVec.add CostVec.zero
-  let a := wc.scale (1/o.runs.toFloat)
+  let a := observed
   IO.println (s!"  Weighted sync={fmtF (a.sync*weights.sync)} lat={fmtF (a.latency*weights.latency)} " ++
     s!"track={fmtF (a.tracking*weights.tracking)} rough={fmtF (a.roughness*weights.roughness)} " ++
     s!"miss={fmtF (a.missed*weights.missed)} breaks={fmtF (a.discontinuities*weights.discontinuities)}")

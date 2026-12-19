@@ -699,27 +699,31 @@ section CapRefKeptInvariant
 variable [DecidableEq H]
 
 private structure TightCapKeptInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) : Prop where
+    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (T : Time) (n : ℕ) : Prop where
   cache_kept :
     ∀ e ∈ (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).cache,
       e.2.1 = e.1 * (AlgConfig.ofDeployment dep).capBlock
       ∧ (unifiedWorld dep p).source.kept e.1 = true
+      ∧ (unifiedWorld dep p).source.handed e.1 ≤ T
   inFlight_kept :
     ∀ m ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).inFlight,
       m.origin = dep.sender →
       ∀ seq first capR tgt fr info, m.contents.1 = .audio seq first capR tgt fr info →
         first = seq * (AlgConfig.ofDeployment dep).capBlock
         ∧ (unifiedWorld dep p).source.kept seq = true
+        ∧ (unifiedWorld dep p).source.handed seq ≤ T
   capRef_kept :
     ∀ h ref refRead tgt,
       (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).capRef
         = some (ref, refRead, tgt) →
       ∃ b_c : ℕ, ref = b_c * (AlgConfig.ofDeployment dep).capBlock
         ∧ (unifiedWorld dep p).source.kept b_c = true
+        ∧ (unifiedWorld dep p).source.handed b_c ≤ T
 
 private theorem tightCapKeptInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) :
-    ∀ n : ℕ, TightCapKeptInv dep lookahead c knobs p la n := by
+    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (T : Time) :
+    ∀ n : ℕ, (unifiedTightSolution dep lookahead c knobs).eventTime (unifiedWorld dep p) la n ≤ T →
+      TightCapKeptInv dep lookahead c knobs p la T n := by
   set σ := unifiedTightSolution dep lookahead c knobs
   set w := unifiedWorld dep p
   set cfg := AlgConfig.ofDeployment dep
@@ -727,6 +731,7 @@ private theorem tightCapKeptInv_run (dep : Deployment H R) (lookahead : ℕ+) (c
   intro n
   induction n with
   | zero =>
+      intro _
       refine ⟨fun e he => by
           simp [tightHostStateAt, runTightHost, runHostStep, CodedSolution.states,
             CodedState.start, State.start, AlgState.init] at he,
@@ -735,6 +740,9 @@ private theorem tightCapKeptInv_run (dep : Deployment H R) (lookahead : ℕ+) (c
           simp [tightHostStateAt, runTightHost, runHostStep, CodedSolution.states,
             CodedState.start, State.start, AlgState.init] at hcr⟩
   | succ n ih =>
+      intro hT
+      have hprev := (σ.eventTime_mono w la (Nat.le_succ n)).trans hT
+      specialize ih hprev
       set st := σ.states w la n
       have hring := (tightDevRings_exact_run dep lookahead c knobs p la n).1
       cases he : earliest (st.toState.key w) st.toState.due with
@@ -750,6 +758,11 @@ private theorem tightCapKeptInv_run (dep : Deployment H R) (lookahead : ℕ+) (c
       | some ev =>
           cases ev with
           | handed b =>
+              have hbt : w.source.handed b ≤ T := by
+                refine le_trans ?_ hprev
+                unfold CodedSolution.eventTime
+                rw [he]
+                exact le_rfl
               have hb_mem := (earliest_spec _ _ _ he).1
               have hb_st : b = st.handedNext := by
                 simp only [State.due, List.mem_append, List.mem_cons, or_false, List.mem_map,
@@ -777,12 +790,12 @@ private theorem tightCapKeptInv_run (dep : Deployment H R) (lookahead : ℕ+) (c
                 Nat.max_eq_right (dep.devBlockSize_pos none)
               have hne_kept : frames.isEmpty = false →
                   (frames.head?.map Prod.fst).getD (b * cfg.capBlock) = b * cfg.capBlock
-                  ∧ w.source.kept b = true := fun hne => by
+                  ∧ w.source.kept b = true ∧ w.source.handed b ≤ T := fun hne => by
                 have hkept : w.source.kept b = true := by
                   by_contra hk'
                   have hkf : w.source.kept b = false := Bool.eq_false_iff.mpr hk'
                   simp [frames, CaptureDevice.brings, hkf] at hne
-                refine ⟨?_, hkept⟩
+                refine ⟨?_, hkept, hbt⟩
                 have hbr : w.source.brings b = List.range' (b * dep.devBlockSize none) (dep.devBlockSize none) := by
                   unfold CaptureDevice.brings CaptureDevice.block
                   rw [hkept]
@@ -1217,6 +1230,24 @@ private theorem tightCapKeptInv_run (dep : Deployment H R) (lookahead : ℕ+) (c
                       exact ih.capRef_kept u0.host ref refRead tgt hcr
                     · rw [ite_eq_right hEq] at hcr; exact ih.capRef_kept h ref refRead tgt hcr
 
+/-- A reference can only come from a kept block already handed over, including on repair. -/
+theorem tightHostStateAt_capRef_kept_before (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+)
+    (n : ℕ) (h : H) (b_c : ℕ) (refRead tgtLat : ℝ)
+    (hcr : (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).capRef
+      = some (b_c * (AlgConfig.ofDeployment dep).capBlock, refRead, tgtLat)) :
+    (unifiedWorld dep p).source.kept b_c = true ∧
+      (unifiedWorld dep p).source.handed b_c ≤
+        (unifiedTightSolution dep lookahead c knobs).eventTime (unifiedWorld dep p) la n := by
+  obtain ⟨b_c', heq, hkept⟩ := (tightCapKeptInv_run dep lookahead c knobs p la _ n le_rfl).capRef_kept
+    h (b_c * (AlgConfig.ofDeployment dep).capBlock) refRead tgtLat hcr
+  have hcb_pos : 0 < (AlgConfig.ofDeployment dep).capBlock := by
+    have : (AlgConfig.ofDeployment dep).capBlock = dep.devBlockSize none :=
+      Nat.max_eq_right (dep.devBlockSize_pos none)
+    exact this ▸ dep.devBlockSize_pos none
+  have hbeq : b_c = b_c' := Nat.eq_of_mul_eq_mul_right hcb_pos heq
+  exact hbeq ▸ hkept
+
 /-- **Kept-block guarantee for every installed `capRef` (`tightHostStateAt_capRef_kept`):**
 whenever any host `h` holds `capRef = some (b_c * capBlock, refRead, tgtLat)` at step `n`,
 capture block `b_c` was kept (`w.source.kept b_c = true`). -/
@@ -1225,15 +1256,8 @@ theorem tightHostStateAt_capRef_kept (dep : Deployment H R) (lookahead : ℕ+) (
     (n : ℕ) (h : H) (b_c : ℕ) (refRead tgtLat : ℝ)
     (hcr : (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).capRef
       = some (b_c * (AlgConfig.ofDeployment dep).capBlock, refRead, tgtLat)) :
-    (unifiedWorld dep p).source.kept b_c = true := by
-  obtain ⟨b_c', heq, hkept⟩ := (tightCapKeptInv_run dep lookahead c knobs p la n).capRef_kept
-    h (b_c * (AlgConfig.ofDeployment dep).capBlock) refRead tgtLat hcr
-  have hcb_pos : 0 < (AlgConfig.ofDeployment dep).capBlock := by
-    have : (AlgConfig.ofDeployment dep).capBlock = dep.devBlockSize none :=
-      Nat.max_eq_right (dep.devBlockSize_pos none)
-    exact this ▸ dep.devBlockSize_pos none
-  have hbeq : b_c = b_c' := Nat.eq_of_mul_eq_mul_right hcb_pos heq
-  exact hbeq ▸ hkept
+    (unifiedWorld dep p).source.kept b_c = true :=
+  (tightHostStateAt_capRef_kept_before dep lookahead c knobs p la n h b_c refRead tgtLat hcr).1
 
 end CapRefKeptInvariant
 

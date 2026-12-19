@@ -20,6 +20,45 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H K : Type} {R : Nat} [WorldScalar K] [DecidableEq H]
 
+/-- Physical bound on the error of the receiver's local output estimate,
+including the entire range of its device ring and clamped reports. -/
+def startupDeviceError (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  let lead := cfg.speakerLead r
+  let history := sMul (AlgScalar.ofNat p.devWin) (cfg.outBlockDur r)
+  let span := sAdd history lead
+  let two := sQ 2 1
+  let slip := sMul (sSub (sExp (sMul two maxClockLogRateK)) s1) span
+  sMax (sAdd (sAdd slip (sMul two (sAdd lead history))) p.knobs.devClampTol)
+    (sAdd (sAdd (sMul (sMul physRateBoundK physRateBoundK) lead) history) p.knobs.devClampTol)
+
+/-- Time over which relative clock drift can accumulate between the
+sender's synchronization probe and a fenced receiver decision. -/
+def startupDriftSpan (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  let rate := sExp (sMul (sQ 2 1) maxClockLogRateK)
+  let age := sAdd (sMul rate (sAdd (sAdd (sAdd (cfg.speakerLead r) (cfg.outBlockDur r))
+    p.fenceAge) p.pongRttCap)) p.fenceAge
+  sAdd (sAdd (sMul (sQ 9 4) p.knobs.syncWin) p.fenceAge) age
+
+/-- Worst error in the sender-clock estimate when the synchronization
+and freshness checks admit a target. The RTT ceiling uses only known
+parameters. No actual link delay is needed. -/
+def startupClockError (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  let dev := startupDeviceError cfg p r
+  if cfg.host r = cfg.sender then dev
+  else
+    let b := Unisono.Solutions.Adaptive.UnifiedBoundKernel.baseRttCeiling p.syncBudget p.knobs.maxReplyLag
+    let off := sAdd (sAdd (sMul (sQ 1 2) b) p.syncBudget) (sMul (sQ 1 8) p.syncErrGate)
+    let skew := sSub (sExp (sMul (sQ 2 1) maxClockLogRateK)) s1
+    let drift := sMul skew (sMax s0 (startupDriftSpan cfg p r))
+    sDiv (sAdd dev (sAdd off drift)) (sSub s1 maxRelSkewK)
+
+/-- Last possible time, relative to capture zero, for a mute due to
+a negative first target. This is an analysis cutoff, never a timeout
+for the receiver. A speaker need not ever start. -/
+def startupCutoff (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  sMul (sExp maxClockLogRateK)
+    (sAdd (sAdd p.knobs.maxLat (startupClockError cfg p r)) cfg.capBufDur)
+
 /-- Synchronized `(syncBase, syncSlope)` affine map evaluated by `stepAsked` at host `h`. -/
 def stepAskedSyncPair (cfg : AlgConfig H R K) (h : H) (st : AlgState H R K) (orig1 : K) :
     K × K :=

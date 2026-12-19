@@ -2261,6 +2261,19 @@ private theorem tightCausalInv_run (dep : Deployment H R) (lookahead : ℕ+) (c 
 
 end TightCausalInvariant
 
+/-- An installed reference inherits both the sender timestamp and the capture buffer limit. -/
+theorem tightHostStateAt_capRef_bound [DecidableEq H] (dep : Deployment H R) (la : ℕ+)
+    (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
+    (n : ℕ) (h : H) (ref : ℕ) (read tgt : ℝ)
+    (hcr : (tightHostStateAt dep la c kn (unifiedWorld dep p) la h n).capRef
+      = some (ref, read, tgt)) :
+  ∃ bc : ℕ,
+    ref = bc * (AlgConfig.ofDeployment dep).capBlock
+    ∧ read ≤ ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed bc)
+    ∧ (unifiedWorld dep p).source.handed bc - (unifiedWorld dep p).source.capture ref
+        ≤ Real.exp maxClockLogRate * (AlgConfig.ofDeployment dep).capBufDur :=
+  (tightCausalInv_run dep la c hk p la n).capRef_good h ref read tgt hcr
+
 /-! ## Section 5: Deterministic Playout Latency, Sync & Tracking Bounds -/
 
 section PlayoutLatencyBounds

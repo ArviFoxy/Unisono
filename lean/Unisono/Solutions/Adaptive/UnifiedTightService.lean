@@ -5,6 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
+public import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 import Unisono.Solutions.Adaptive.SenderHolds
 
@@ -510,20 +511,25 @@ def schedulePrefix : ℝ≥0∞ :=
   nonMissPrefix dep la c T p kn +
     c.missed * ((R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (deadlineCharge dep la c hk r T p))
 
+private theorem missed_le_scheduled :
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la
+    w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T ≤
+      w.accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T := by
+  intro w f
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T),
+    World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
+  refine mul_le_mul_right (sum_le_sum fun r _ => sum_le_sum fun k _ => Nat.cast_le.mpr ?_) _
+  refine (missedAt_block_bounds dep la c hk p r k).2.trans ?_
+  exact Nat.add_le_add_right (Nat.add_le_add_left
+    (outputService_le_scheduled dep la c hk p r k) _) _
+
 theorem accruedCost_le_schedulePrefix :
     let w := unifiedWorld dep p
     w.accruedCost ((unifiedTightSolution dep la c kn).plays w la) c T ≤
       schedulePrefix dep la c hk T p := by
   intro w
-  let f := (unifiedTightSolution dep la c kn).plays w la
-  have hm : w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T ≤
-      w.accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T := by
-    rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T),
-      World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
-    refine mul_le_mul_right (sum_le_sum fun r _ => sum_le_sum fun k _ => Nat.cast_le.mpr ?_) _
-    refine (missedAt_block_bounds dep la c hk p r k).2.trans ?_
-    exact Nat.add_le_add_right (Nat.add_le_add_left
-      (outputService_le_scheduled dep la c hk p r k) _) _
+  have hm := missed_le_scheduled dep la c hk T p
   dsimp only [World.accruedCost, schedulePrefix, nonMissPrefix]
   rw [← accrued_scheduled_eq_deadlines dep la c hk T p, add_right_comm]
   exact add_le_add le_rfl (mul_le_mul_right hm _)
@@ -583,6 +589,124 @@ theorem unifiedTightSolution_excess_le_commitments_sub_arrival {M : Type}
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (lintegral_mono fun q =>
       schedulePrefix_le_commitmentPrefix dep la c hk t q (lo t q) (hi t q) (N t q) (j t q)) _)
+
+/-- Remove only the negative initial targets. Stale synchronization, missing
+references, and every other reason for silence remain charged. -/
+def recurringCommitmentPrefix (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) : ℝ≥0∞ :=
+  nonMissPrefix dep la c T p kn + c.missed *
+    (commitmentOutputs dep la c hk T p lo hi N j - startupOutputs dep la c hk T p)
+
+/-- The same removal on the actual playback path. This is a decomposition
+of the cost after running the controller, with its original weights. -/
+def recurringPlaybackPrefix : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  let f := (unifiedTightSolution dep la c kn).plays w la
+  nonMissPrefix dep la c T p kn + c.missed *
+    (w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T - startupOutputs dep la c hk T p)
+
+private theorem startup_le_missed :
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la
+    startupOutputs dep la c hk T p ≤ w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T := by
+  intro w f
+  unfold startupOutputs World.accruedOutputs
+  refine mul_le_mul_right (sum_le_sum fun r _ => tsum_le_tsum fun k => ?_) _
+  split
+  · refine Nat.cast_le.mpr ?_
+    have hm := (missedAt_input_bounds dep la c hk p r k).1
+    unfold startupAt
+    split
+    · rename_i hs
+      rw [hs] at hm
+      exact hm
+    · exact Nat.zero_le _
+  · exact le_rfl
+
+theorem accruedCost_eq_startup_add :
+    let w := unifiedWorld dep p
+    w.accruedCost ((unifiedTightSolution dep la c kn).plays w la) c T =
+      c.missed * startupOutputs dep la c hk T p + recurringPlaybackPrefix dep la c hk T p := by
+  intro w
+  dsimp only [World.accruedCost, recurringPlaybackPrefix, nonMissPrefix]
+  rw [add_right_comm, add_left_comm (↑c.missed * startupOutputs dep la c hk T p),
+    ← mul_add, add_tsub_cancel_of_le (startup_le_missed dep la c hk T p)]
+
+theorem recurringPlayback_le_commitment (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
+    recurringPlaybackPrefix dep la c hk T p ≤
+      recurringCommitmentPrefix dep la c hk T p lo hi N j := by
+  exact add_le_add le_rfl (mul_le_mul_right (tsub_le_tsub
+    ((missed_le_scheduled dep la c hk T p).trans
+      (scheduled_le_commitmentOutputs dep la c hk T p lo hi N j)) le_rfl) _)
+
+/-- Every startup debit was included, even for an arbitrary grid comparator. -/
+theorem commitmentPrefix_eq_startup_add (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
+    commitmentPrefix dep la c hk T p lo hi N j =
+      c.missed * startupOutputs dep la c hk T p +
+        recurringCommitmentPrefix dep la c hk T p lo hi N j := by
+  have h := (startup_le_missed dep la c hk T p).trans ((missed_le_scheduled dep la c hk T p).trans
+    (scheduled_le_commitmentOutputs dep la c hk T p lo hi N j))
+  unfold recurringCommitmentPrefix commitmentPrefix
+  rw [add_left_comm, ← mul_add, add_tsub_cancel_of_le h]
+
+private theorem drop_startup {A B : Time → UnifiedSpace H R → ℝ≥0∞}
+    (he : ∀ t q, A t q = c.missed * startupOutputs dep la c hk t q + B t q) :
+    (longRun fun t => ∫⁻ q, A t q ∂unifiedMeasure) =
+      longRun fun t => ∫⁻ q, B t q ∂unifiedMeasure := by
+  refine le_antisymm ?_ ?_
+  · have hfin := ENNReal.mul_ne_top (ENNReal.coe_ne_top (r := c.missed))
+      (startupAllowance_finite dep la c kn)
+    have h := longRun_le_mul_add (A := fun t => ∫⁻ q, A t q ∂unifiedMeasure)
+      (B := fun t => ∫⁻ q, B t q ∂unifiedMeasure) hfin 1 (fun t => by
+        rw [ENNReal.coe_one, one_mul, ← lintegral_const_mul' _ _ ENNReal.coe_ne_top,
+          ← lintegral_add_left (f := fun q => ↑c.missed * startupAllowance dep la c kn q)
+            (measurable_const.mul (measurable_startupAllowance dep la c kn))]
+        refine lintegral_mono fun q => ?_
+        rw [he]
+        exact add_le_add (mul_le_mul_right (startupOutputs_le dep la c hk t q) _) le_rfl)
+    rwa [ENNReal.coe_one, one_mul] at h
+  · unfold longRun
+    refine limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (lintegral_mono fun q => ?_) _)
+    change B t q ≤ A t q
+    rw [he]
+    exact le_add_self
+
+/-- Removing startup leaves the actual unconditional six-objective cost unchanged. -/
+theorem unifiedTightSolution_avgExpectedCost_eq_recurring :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c =
+      longRun fun t => ∫⁻ q, recurringPlaybackPrefix dep la c hk t q ∂unifiedMeasure :=
+  drop_startup dep la c hk (accruedCost_eq_startup_add dep la c hk)
+
+/-- The full-prior long-run charge is unchanged by dropping startup, including
+when the other terms are infinite. Only the dominating count needs measurability. -/
+theorem commitmentRate_eq_recurring
+    (lo hi N : Time → UnifiedSpace H R → ℕ)
+    (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    (longRun fun t => ∫⁻ q, commitmentPrefix dep la c hk t q
+      (lo t q) (hi t q) (N t q) (j t q) ∂unifiedMeasure) =
+    (longRun fun t => ∫⁻ q, recurringCommitmentPrefix dep la c hk t q
+      (lo t q) (hi t q) (N t q) (j t q) ∂unifiedMeasure) := by
+  exact drop_startup dep la c hk fun t q =>
+    commitmentPrefix_eq_startup_add dep la c hk t q (lo t q) (hi t q) (N t q) (j t q)
+
+/-- The unconditional six-cost comparison with the transient startup debit
+removed. Its remaining rate and the arrival floor still require evaluation. -/
+theorem unifiedTightSolution_excess_le_recurring_sub_arrival {M : Type}
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ)
+    (lo hi N : Time → UnifiedSpace H R → ℕ)
+    (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    (longRun fun t => ∫⁻ q, recurringCommitmentPrefix dep la c hk t q
+      (lo t q) (hi t q) (N t q) (j t q) ∂unifiedMeasure) -
+        Arrival.arrivalFloor dep la c kn.speedBound := by
+  rw [unifiedTightSolution_avgExpectedCost_eq_recurring dep la c hk]
+  refine tsub_le_tsub ?_ (Arrival.arrivalFloor_le_leastExpectedCost dep la τ c
+    hk.speedBound_nonneg hk.speedBound_lt_one hτ)
+  unfold longRun
+  exact limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (lintegral_mono fun q =>
+      recurringPlayback_le_commitment dep la c hk t q (lo t q) (hi t q) (N t q) (j t q)) _)
 
 end Deadlines
 
