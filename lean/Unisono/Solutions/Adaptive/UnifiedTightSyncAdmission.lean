@@ -134,10 +134,10 @@ theorem rttOrderCap_real (pairs : ℕ) : fpRttOrder ≤ rttOrderCap Real.pi pair
   rw [show (7 / 5 : ℝ) * (4 / 5 * 0 + 3 / 5 * 1) = 21 / 25 by norm_num]
   exact (centralCdfUpper_bounds _ _).1
 
-theorem truncatedRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
-    fpBaseRttTruncSq b ≤ truncatedRttSqUpper Real.pi b pairs := by
+theorem productRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    fpBaseRttProductSq b ≤ productRttSqUpper Real.pi b pairs := by
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
-  unfold truncatedRttSqUpper fpBaseRttTruncSq
+  unfold productRttSqUpper fpBaseRttProductSq
   simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
   unfold rttLogVariance baseRttLogVar
   rw [pow_two b, show (10 : ℝ) ^ 6 = 1000000 by norm_num]
@@ -163,6 +163,40 @@ private theorem cdf_lower (x : ℝ) (pairs : ℕ) :
   unfold standardNormalMass
   rw [← probReal_compl_eq_one_sub measurableSet_Iic, Set.compl_Iic]
   exact congrArg ENNReal.toReal (gaussianReal_Iic_eq_Ioi_neg x).symm
+
+theorem midpointRttLogVariance_real : (midpointRttLogVariance : ℝ) = rttMidVar := by
+  unfold midpointRttLogVariance xiNetK rttLogVariance
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, Nat.cast_ofNat, div_one]
+  change 23226 / 10000 - (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) *
+    (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / 2 = _
+  norm_num [rttMidVar]
+
+private theorem midpointMassLower_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    midpointMassLower Real.pi b pairs ∈ Set.Icc (0:ℝ) (rttMidMass (Real.log (1000*b))) := by
+  have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
+  unfold midpointMassLower rttMidMass
+  simp only [h, Bool.false_eq_true, ↓reduceIte, midpointRttLogVariance_real, fraction_real,
+    Int.cast_ofNat, Nat.cast_one, div_one]
+  exact ⟨le_max_left .., max_le (standardNormalMass_nonneg _) (cdf_lower _ _)⟩
+
+theorem midpointRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    fpBaseRttMidpointSq b ≤ midpointRttSqUpper Real.pi b pairs := by
+  have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
+  have hm := midpointMassLower_real b hb pairs
+  have ho : max 0 (1 - rttOrderCap Real.pi pairs) ≤ 1 - fpRttOrder :=
+    max_le (sub_nonneg.mpr fpRttOrder_lt_one.le) (sub_le_sub_left (rttOrderCap_real _) _)
+  unfold fpBaseRttMidpointSq midpointRttSqUpper rttEndpointMass
+  simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
+  unfold rttLogVariance baseRttLogVar
+  rw [show (10 : ℝ)^6 = 1000000 by norm_num]
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
+  exact mul_le_mul_of_nonneg_left (max_le_max le_rfl
+    (sub_le_sub (centralCdfUpper_bounds _ pairs).1
+      (mul_le_mul ho hm.2 hm.1 (sub_nonneg.mpr fpRttOrder_lt_one.le)))) (by positivity)
+
+theorem truncatedRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    fpBaseRttTruncSq b ≤ truncatedRttSqUpper Real.pi b pairs :=
+  min_le_min (productRttSqUpper_real b hb pairs) (midpointRttSqUpper_real b hb pairs)
 
 private theorem admittedRttMeanLower_eq {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
     let σ := Real.sqrt baseRttLogVar
@@ -262,6 +296,28 @@ theorem staticOffsetSqUpper_add_credit [DecidableEq H] (dep : Deployment H R)
   have hu := (remoteOffset_bounds (R := R) (Ne.symm hr) hb pairs).1
   rw [splitCredit_eq] at hu
   rw [staticOffsetSqUpper_eq, splitCredit_eq, max_eq_right (sub_nonneg.mpr hu), sub_add_cancel]
+
+theorem staticOffsetSqUpper_nonneg (b : ℝ) (pairs : ℕ) :
+    0 ≤ staticOffsetSqUpper Real.pi b pairs := by
+  rw [staticOffsetSqUpper_eq]
+  exact le_max_left ..
+
+/-- Exact reduction at the same precision and cutoff, retaining the same
+split credit. If the new comparison loses, the reduction is zero. -/
+theorem staticOffsetSqUpper_saving [DecidableEq H] (dep : Deployment H R)
+    (hnet : ∃ r, dep.host r ≠ dep.sender) {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
+    staticOffsetSqUpper Real.pi b pairs +
+        splitMomentCap (9/10) * max 0
+          (productRttSqUpper Real.pi b pairs - midpointRttSqUpper Real.pi b pairs) =
+      splitMomentCap (9/10) * productRttSqUpper Real.pi b pairs - splitCredit Real.pi b pairs := by
+  have ht := staticOffsetSqUpper_add_credit dep hnet hb pairs
+  change _ = splitMomentCap (9/10) *
+    min (productRttSqUpper Real.pi b pairs) (midpointRttSqUpper Real.pi b pairs) at ht
+  apply eq_sub_iff_add_eq.mpr
+  rw [add_right_comm, ht, ← mul_add]
+  rcases le_total (productRttSqUpper Real.pi b pairs) (midpointRttSqUpper Real.pi b pairs) with h | h
+  · rw [min_eq_left h, max_eq_left (sub_nonpos.mpr h), add_zero]
+  · rw [min_eq_right h, max_eq_right (sub_nonneg.mpr h), add_sub_cancel]
 
 /-- The computable per-link cap includes the dependence between propagation
 and spread. No assumptions on controller performance enter this estimate. -/

@@ -6,6 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorTail
+import Mathlib.Probability.Distributions.Gaussian.HasGaussianLaw.Independence
 
 /-!
 # Counting only the endpoint that sets the propagation RTT
@@ -260,6 +261,19 @@ private theorem host_pair_map {i j : H} (hij : i ≠ j) :
   rw [hj.map_eq, hk.map_eq] at hh
   exact hh
 
+private theorem shared_private_indep (i j : H) (z : {p : Sym2 H // ¬ p.IsDiag}) :
+    IndepFun (sharedRttLog (R := R) z)
+      (fun θ => (θ (.xiHostNet i), θ (.xiHostNet j))) hyperMeasure :=
+    indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z, .pairBaseRttG z})
+      (T := {.xiHostNet i, .xiHostNet j})
+      (by rw [Set.disjoint_iff]; rintro c ⟨hc, ht⟩;
+          simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at hc ht
+          rcases hc with rfl | rfl | rfl <;> simp at ht)
+      (f' := fun g => 28 / 25 * g ⟨.xiGlobalNet, by simp⟩ +
+        49 / 100 * g ⟨.xiPairRoute z, by simp⟩ + 7 / 20 * g ⟨.pairBaseRttG z, by simp⟩)
+      (g' := fun g => (g ⟨.xiHostNet i, by simp⟩, g ⟨.xiHostNet j, by simp⟩))
+      (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
+
 private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag})
     {f : ℝ × ℝ × ℝ → ℝ≥0∞} (hf : Measurable f) :
     ∫⁻ θ : HyperSpace H R, f (sharedRttLog z θ, θ (.xiHostNet j), θ (.xiHostNet i)) ∂hyperMeasure =
@@ -268,16 +282,7 @@ private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p
   let V : HyperSpace H R → ℝ × ℝ := fun θ => (θ (.xiHostNet j), θ (.xiHostNet i))
   have hw : Measurable W := by unfold W sharedRttLog; fun_prop
   have hv : Measurable V := by unfold V; fun_prop
-  have hi : IndepFun W V hyperMeasure :=
-    indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z, .pairBaseRttG z})
-      (T := {.xiHostNet j, .xiHostNet i})
-      (by rw [Set.disjoint_iff]; rintro c ⟨hc, ht⟩;
-          simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at hc ht
-          rcases hc with rfl | rfl | rfl <;> simp at ht)
-      (f' := fun g => 28 / 25 * g ⟨.xiGlobalNet, by simp⟩ +
-        49 / 100 * g ⟨.xiPairRoute z, by simp⟩ + 7 / 20 * g ⟨.pairBaseRttG z, by simp⟩)
-      (g' := fun g => (g ⟨.xiHostNet j, by simp⟩, g ⟨.xiHostNet i, by simp⟩))
-      (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
+  have hi : IndepFun W V hyperMeasure := shared_private_indep j i z
   have hmap : Measure.map V hyperMeasure = γ.prod γ := host_pair_map hij
   have hd := (indepFun_iff_map_prod_eq_prod_map_map hw.aemeasurable hv.aemeasurable).mp hi
   rw [hmap] at hd
@@ -369,5 +374,101 @@ theorem pairScore_exp {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag}
   rw [← mul_assoc, mul_left_comm _ (2 : ℝ), ← Real.exp_add]
   rw [show (28 / 25 : ℝ) ^ 2 / 2 + c ^ 2 / 2 + d ^ 2 / 2 + (21 / 25) ^ 2 / 2 =
     ((7 / 5) ^ 2 + c ^ 2 + d ^ 2) / 2 by ring]
+
+/-! ## The geometric mean and the signed log ratio -/
+
+/-- Variance of the average log score. The common component does not average away. -/
+def rttMidVar : ℝ := (28/25)^2 + (49/100)^2 + (7/20)^2 + (21/25)^2 / 2
+
+theorem rttMidVar_pos : 0 < rttMidVar := by unfold rttMidVar; norm_num
+
+def rttMid (w x y : ℝ) : ℝ := w + 21/50 * (x + y)
+
+def rttContrast (x y : ℝ) : ℝ := (Real.sqrt 2)⁻¹ * (x - y)
+
+private theorem sharedRttLog_law (z : {p : Sym2 H // ¬ p.IsDiag}) :
+    HasLaw (sharedRttLog (R := R) z)
+      (gaussianReal 0 ((28/25)^2 + (49/100)^2 + (7/20)^2)) hyperMeasure := by
+  have ha := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) .xiGlobalNet) (28/25)
+  have hb := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) (.xiPairRoute z)) (49/100)
+  have hc := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) (.pairBaseRttG z)) (7/20)
+  have hab := hasLaw_gaussian_add_indep ha hb
+    (((iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
+      (show HyperCoord.xiGlobalNet ≠ .xiPairRoute z by simp)).comp
+      (measurable_const_mul (28/25 : ℝ)) (measurable_const_mul (49/100 : ℝ)))
+  have hi : IndepFun (fun θ : HyperSpace H R =>
+      28/25 * θ .xiGlobalNet + 49/100 * θ (.xiPairRoute z))
+      (fun θ => 7/20 * θ (.pairBaseRttG z)) hyperMeasure :=
+    indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z}) (T := {.pairBaseRttG z})
+      (by simp)
+      (f' := fun g => 28/25 * g ⟨.xiGlobalNet, by simp⟩ + 49/100 * g ⟨.xiPairRoute z, by simp⟩)
+      (g' := fun g => 7/20 * g ⟨.pairBaseRttG z, by simp⟩)
+      (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
+  convert hasLaw_gaussian_add_indep hab hc hi using 2
+  · rfl
+  ext
+  norm_num
+
+/-- A common independent Gaussian shift preserves independence of the mean
+and the contrast. The two private variances cancel in their covariance. -/
+private theorem mid_indep_contrast {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    [IsProbabilityMeasure P] {W X Y : Ω → ℝ} (hw : HasGaussianLaw W P)
+    (hx : HasLaw X γ P) (hy : HasLaw Y γ P) (hxy : IndepFun X Y P)
+    (hi : IndepFun W (fun θ => (X θ, Y θ)) P) :
+    IndepFun (fun θ => rttMid (W θ) (X θ) (Y θ)) (fun θ => rttContrast (X θ) (Y θ)) P := by
+  let w := ContinuousLinearMap.fst ℝ ℝ (ℝ × ℝ)
+  let v := ContinuousLinearMap.snd ℝ ℝ (ℝ × ℝ)
+  let x := (ContinuousLinearMap.fst ℝ ℝ ℝ).comp v
+  let y := (ContinuousLinearMap.snd ℝ ℝ ℝ).comp v
+  have hg := hi.hasGaussianLaw hw (hxy.hasGaussianLaw hx.hasGaussianLaw hy.hasGaussianLaw)
+  have hj : HasGaussianLaw (fun θ => ((W + (21/50 : ℝ) • (X + Y)) θ, (X - Y) θ)) P :=
+    hg.map ((w + (21/50 : ℝ) • (x + y)).prod (x - y))
+  have mx := hx.hasGaussianLaw.memLp_two
+  have my := hy.hasGaussianLaw.memLp_two
+  have hd : IndepFun W (X - Y) P :=
+    hi.comp measurable_id (show Measurable (fun p : ℝ × ℝ => p.1 - p.2) by fun_prop)
+  suffices IndepFun (W + (21/50 : ℝ) • (X + Y)) (X - Y) P from
+    this.comp measurable_id (measurable_const_mul (Real.sqrt 2)⁻¹)
+  apply hj.indepFun_of_covariance_eq_zero
+  rw [covariance_add_left hw.memLp_two ((mx.add my).const_smul _) (mx.sub my),
+    hd.covariance_eq_zero hw.memLp_two (mx.sub my), covariance_smul_left,
+    covariance_add_left mx my (mx.sub my), covariance_sub_right mx mx my,
+    covariance_sub_right my mx my, covariance_self hx.aemeasurable, covariance_self hy.aemeasurable,
+    hxy.covariance_eq_zero mx my, hxy.symm.covariance_eq_zero my mx,
+    ← variance_id_map hx.aemeasurable, ← variance_id_map hy.aemeasurable, hx.map_eq, hy.map_eq]
+  ring
+
+/-- The two standard normals used to integrate the admitted smaller endpoint.
+No conditioning on the shared route or either host is required. -/
+theorem rtt_mid_contrast_laws {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag}) :
+    let M := fun θ : HyperSpace H R =>
+      rttMid (sharedRttLog z θ) (θ (.xiHostNet i)) (θ (.xiHostNet j))
+    let D := fun θ : HyperSpace H R => rttContrast (θ (.xiHostNet i)) (θ (.xiHostNet j))
+    HasLaw (fun θ => (Real.sqrt rttMidVar)⁻¹ * M θ) (gaussianReal 0 1) hyperMeasure ∧
+    HasLaw D (gaussianReal 0 1) hyperMeasure ∧ IndepFun M D hyperMeasure := by
+  intro M D
+  have hw := sharedRttLog_law (R := R) z
+  have hi := shared_private_indep (R := R) i j z
+  have hx := hasLaw_hyperCoord_fp (H := H) (R := R) (.xiHostNet i)
+  have hy := hasLaw_hyperCoord_fp (H := H) (R := R) (.xiHostNet j)
+  have hxy := (iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
+    (show HyperCoord.xiHostNet i ≠ .xiHostNet j by simp [hij])
+  refine ⟨?_, ?_, mid_indep_contrast hw.hasGaussianLaw hx hy hxy hi⟩
+  · have hs := hasLaw_gaussian_const_mul (hasLaw_gaussian_add_indep hx hy hxy) (21/50)
+    have hm := hasLaw_gaussian_add_indep hw hs (hi.comp measurable_id
+      (show Measurable (fun p : ℝ × ℝ => 21/50 * (p.1 + p.2)) by fun_prop))
+    convert hasLaw_gaussian_const_mul hm (Real.sqrt rttMidVar)⁻¹ using 2
+    · rfl
+    ext
+    simp only [inv_pow, Real.sq_sqrt rttMidVar_pos.le]
+    norm_num [rttMidVar]
+  · have hd := hasLaw_gaussian_add_indep hx (hasLaw_gaussian_const_mul hy (-1))
+      (hxy.comp measurable_id (measurable_const_mul (-1 : ℝ)))
+    simp only [neg_one_mul, ← sub_eq_add_neg] at hd
+    convert hasLaw_gaussian_const_mul hd (Real.sqrt 2)⁻¹ using 2
+    · rfl
+    ext
+    simp only [inv_pow, Real.sq_sqrt (by norm_num : (0 : ℝ) ≤ 2)]
+    norm_num
 
 end Unisono.Solutions.Tight

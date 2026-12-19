@@ -3183,6 +3183,20 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     centralCdfUpper pi 1 1 < centralCdfUpper pi 1 0)
     "the Gaussian bound must use the correct sign, term count and tail branch"
   let pairs := 1
+  -- At the median under the squared endpoint tilt, half of its mass
+  -- is admitted. The midpoint is less variable and admits strictly more.
+  let medianTilt := Float.exp (2*rttLogVariance) / 1000
+  let vp := (7/5 : Float)^2 * (3/5 : Float)^2
+  let mid := midpointMassLower pi medianTilt pairs
+  let product := productRttSqUpper pi medianTilt pairs
+  check (close midpointRttLogVariance (rttLogVariance - vp/2) &&
+      0.5 < mid && mid < 1 && midpointMassLower pi 0 pairs == 0 &&
+      close (midpointRttSqUpper pi medianTilt pairs)
+        (2e-6 * Float.exp (2*rttLogVariance) * (0.5 - (1-rttOrderCap pi pairs)*mid)) &&
+      midpointRttSqUpper pi medianTilt pairs < product &&
+      !close midpointRttLogVariance (rttLogVariance - vp) &&
+      truncatedRttSqUpper pi 0 pairs == 0)
+    "shared route variance survives the midpoint and the losing endpoint earns a strict credit"
   testSplitCredit check close pi bMax hostTilt pairs
   check (close (rttOrderCap pi pairs) (centralCdfUpper pi (hostTilt / Float.sqrt 2) pairs) &&
       0 < rttOrderCap pi pairs && rttOrderCap pi pairs < 1 &&
@@ -3711,11 +3725,16 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let staticSq := staticOffsetSqUpper pi b o.cdfPairs
   let factor : Float := staticSyncFactor cfg.sender cfg.host
   let staticCap := factor * staticSq
-  let previousCap := factor * splitMomentCap (0.9 : Float) * truncatedRttSqUpper pi b o.cdfPairs
+  let previousSq := productRttSqUpper pi b o.cdfPairs
+  let previousCap := factor * max 0 (splitMomentCap (0.9 : Float) * previousSq - splitCredit pi b o.cdfPairs)
   unless 0 ≤ staticCap && staticCap ≤ previousCap && previousCap.isFinite do
     throw (IO.userError "Invalid propagation moment bound")
   IO.println (s!"{label} static pair cap ms² {fmtF (1e6*staticCap) 7} " ++
     s!"previous {fmtF (1e6*previousCap) 7} weighted saving/s {fmtF (weights.sync*(previousCap-staticCap)) 7}")
+  IO.println (s!"  RTT second moment ms² product {fmtF (1e6*previousSq) 8} " ++
+    s!"midpoint {fmtF (1e6*midpointRttSqUpper pi b o.cdfPairs) 8} " ++
+    s!"used {fmtF (1e6*truncatedRttSqUpper pi b o.cdfPairs) 8} " ++
+    s!"midpoint mass lower {fmtF (midpointMassLower pi b o.cdfPairs) 9}")
   IO.println (s!"  admitted RTT first moment lower ms {fmtF (1000*admittedRttMeanLower pi b o.cdfPairs) 7} " ++
     s!"odds budget {fmtF (splitOddsBudget pi o.cdfPairs) 7} slope {fmtF (splitCreditSlope 0.9) 9} " ++
     s!"per remote credit ms² {fmtF (1e6*splitCredit pi b o.cdfPairs) 7}")

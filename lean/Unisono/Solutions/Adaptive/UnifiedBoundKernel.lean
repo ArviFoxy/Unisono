@@ -391,13 +391,45 @@ def rttOrderCap (pi : K) (pairs : Nat) : K :=
 
 /-- The pair uses the larger host impairment. Charge each endpoint
 only when it realizes that maximum, before applying the split envelope. -/
-def truncatedRttSqUpper (pi b : K) (pairs : Nat) : K :=
+def productRttSqUpper (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0
   else
     let tilt := sMul (sQ 2 1) (AlgScalar.sqrt rttLogVariance)
     let moment := sMul (sMul (sQ 2 1000000) (rttOrderCap pi pairs))
       (sExp (sMul (sQ 2 1) rttLogVariance))
     sMin (sMul b b) (sMul moment (centralCdfUpper pi (sSub (rttZ b) tilt) pairs))
+
+/-- Variance of the average of the two endpoint log scores. The shared
+terms survive averaging. The private variance is halved. -/
+def midpointRttLogVariance : K :=
+  let privateLoad := sMul (sQ 7 5) (xiNetK s0 s1)
+  sSub rttLogVariance (sDiv (sMul privateLoad privateLoad) (sQ 2 1))
+
+/-- Admitted mass of the midpoint under its squared exponential tilt.
+This lower bound is used only for the endpoint that loses the comparison. -/
+def midpointMassLower (pi b : K) (pairs : Nat) : K :=
+  if AlgScalar.le b s0 then s0
+  else
+    let sd := AlgScalar.sqrt midpointRttLogVariance
+    let z := sSub (sDiv (sLog (sMul (sQ 1000 1) b)) sd) (sMul (sQ 2 1) sd)
+    sMax s0 (sSub s1 (centralCdfUpper pi (sNeg z) pairs))
+
+/-- Subtract the smaller endpoint whenever the geometric mean clears
+the same cutoff. The signed half-difference is independent of this mean. -/
+def midpointRttSqUpper (pi b : K) (pairs : Nat) : K :=
+  if AlgScalar.le b s0 then s0
+  else
+    let two := sQ 2 1
+    let marginal := centralCdfUpper pi (sSub (rttZ b)
+      (sMul two (AlgScalar.sqrt rttLogVariance))) pairs
+    let credit := sMul (sMax s0 (sSub s1 (rttOrderCap pi pairs))) (midpointMassLower pi b pairs)
+    sMul (sMul (sQ 2 1000000) (sExp (sMul two rttLogVariance)))
+      (sMax s0 (sSub marginal credit))
+
+/-- Both comparisons hold under the entire prior. Retain the better
+one even when the available normal CDF bounds are coarse. -/
+def truncatedRttSqUpper (pi b : K) (pairs : Nat) : K :=
+  sMin (productRttSqUpper pi b pairs) (midpointRttSqUpper pi b pairs)
 
 /-- Coefficient of the reduction when the split spread is below its
 physical maximum. For q = exp(−(spread X/2)²), subtract E[q²] from
