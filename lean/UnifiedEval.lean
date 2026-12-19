@@ -1367,7 +1367,7 @@ def auditGroup (dst b k rows : Nat) (protectedLane lost recovered : Bool)
   return acc
 
 /-- Independent of the controller. Sweep one halving of the risk
-budget per allocated row. The theorem allows every budget in (0,1]. -/
+budget per allocated row. The theorem allows every budget in [0,1]. -/
 def protectionBudget (i : Nat) : Float := Float.pow 0.5 i.toFloat
 
 structure ProtectionCounts where
@@ -3290,6 +3290,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       let e := protectionBudget i
       let row (t : Trial) := t.physical.protectionCounts[i]?.getD {}
       let budget (t : Trial) := e * t.physical.risk
+      let repairBudget (t : Trial) := e * t.physical.repairedOnWire
+      let slack (t : Trial) := repairBudget t - (row t).omitted
       let wire (t : Trial) := budget t + (row t).shortfall
       let adjusted (t : Trial) := t.physical.risk - (row t).credit
       let miss (t : Trial) := adjusted t + otherLate t + adjustment t
@@ -3314,6 +3316,11 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         s!"omitted {mean (fun t => (row t).omitted)} budget {mean budget} " ++
         s!"wire bound {mean adjusted} excess over observed {mean (fun t =>
           adjusted t - (t.physical.lostOnWire - t.physical.repairedOnWire))} (expectation only)")
+      -- Both terms are evaluated on exactly the same draws. Neither
+      -- the difference nor its sample mean is guaranteed nonnegative.
+      IO.println (s!"  paired {fmtF e 8} frames/s repair budget {mean repairBudget} " ++
+        s!"budget minus omitted {mean slack} " ++
+        s!"weighted omission {mean (fun t => weights.missed * (row t).omitted)} (expectation only)")
       reportCharge s!"capped {fmtF e 8}" miss (i == params.fecParities)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++

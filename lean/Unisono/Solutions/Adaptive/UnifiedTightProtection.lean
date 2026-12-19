@@ -20,6 +20,10 @@ increase costs no more in expectation than the weight of the repairs
 at that step. Consequently the expected number of failures on paths
 that reach s ≤ e is at most e times the original loss exposure. A
 continuous correction covers paths with insufficient opportunities.
+
+Capping each packet's credit at 1 minus the current weight improves
+this bound. The expected cost of all omitted credit, including after
+the crossing, is at most e times the expected number of repairs.
 -/
 @[expose] public noncomputable section
 
@@ -332,7 +336,6 @@ private theorem outstanding_step (q : ℕ) (p : UnifiedSpace H R) :
   by_cases hr : recoveredThrough dep la c hk r b p q <;> simp [h,hr]
 
 variable {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
-
 
 /-- Only the credit available before reaching the budget is needed.
 This is the same scalar operation as in the native evaluator. -/
@@ -742,46 +745,94 @@ private theorem slot_balance :
   cases h : (wireRepair dep la c kn p r b (physicalPrice dep la c hk p r b)).isSome <;>
     simp [recoveryEvent,first_sum,unpaid,Erasure.repaired,h]
 
-include he in
-private theorem slot_bounds :
-    (∫⁻ p, unpaid dep la c hk r b T j p ∂unifiedMeasure) + slotCredit dep la c hk r b T j e ≤
-      (∫⁻ p, slotLoss dep la c hk r b j T p ∂unifiedMeasure) ∧
-    (∫⁻ p, slotLoss dep la c hk r b j T p ∂unifiedMeasure) ≤
-      ENNReal.ofReal e * (∫⁻ p, slotLoss dep la c hk r b j T p ∂unifiedMeasure) +
-      (∫⁻ p, unpaid dep la c hk r b T j p ∂unifiedMeasure) + slotCredit dep la c hk r b T j e := by
-  constructor
-  · rw [← slot_balance]
-    exact add_le_add le_rfl (tsum_le_tsum (credit_le dep la c hk r b T j he))
-  conv_lhs => rw [← slot_balance]
-  rw [add_comm (_ * _),add_assoc]
-  refine add_le_add le_rfl ?_
-  rw [ENNReal.tsum_eq_iSup_nat]
-  refine iSup_le fun n => le_add_self.trans ((accounted_prefix dep la c hk r b T j he n).trans ?_)
-  exact add_le_add le_rfl (sum_le_tsum _)
-
 omit [DecidableEq H] [Fintype H] in
 private theorem bill_add (f g : Fin R → ℕ → ℕ → ℝ≥0∞) :
     bill dep (fun r b j => f r b j + g r b j) = bill dep f + bill dep g := by
   simpa only [one_mul] using bill_split dep 1 f g
 
+/-- Expected mass of the actual successful repairs. -/
+def recoveredFrames := Erasure.expectedCount (fun r => repairedLossFrames dep la c hk r T)
+
+/-- Paired, nonnegative difference recorded by the evaluator. Unlike
+subtracting two Monte Carlo means, this uses the same mass at each step. -/
+def omittedFrames (e : ℝ) := bill dep fun r b j =>
+  ∑' q, ∫⁻ p, recoveryMass dep la c hk r b T j q p - credit dep la c hk r b T j e q p ∂unifiedMeasure
+
+private theorem recovered_bill :
+    bill dep (fun r b j => ∑' q, ∫⁻ p, recoveryMass dep la c hk r b T j q p ∂unifiedMeasure) =
+      recoveredFrames dep la c hk T := by
+  have hf := ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T)
+    (le_self_add.trans_eq (unpaid_balance dep la c hk T))
+  apply (ENNReal.add_right_inj hf).mp
+  rw [recoveredFrames,unpaid_balance,unpaidFrames,← bill_add,← exposure_bill]
+  simp_rw [slot_balance]
+
 include he in
-/-- Stopping at the budget and taking partial credit on the crossing
-packet costs at most e times expected original losses, uniformly over
-time, topology, policy parameters and the six objective weights. -/
+theorem credit_balance :
+    omittedFrames dep la c hk T e + creditFrames dep la c hk T e = recoveredFrames dep la c hk T := by
+  rw [omittedFrames,creditFrames,← bill_add,← recovered_bill]
+  refine congrArg (bill dep) ?_
+  funext r b j
+  rw [slotCredit,← tsum_add]
+  refine tsum_congr fun q => ?_
+  rw [← lintegral_add_right _ (credit_meas dep la c hk r b T j he q)]
+  refine lintegral_congr fun p => tsub_add_cancel_of_le ?_
+  rw [credit_eq dep la c hk r b T j he]
+  exact min_le_left ..
+
+include he in
+private theorem slot_budget :
+    ENNReal.ofReal e * (∫⁻ p, unpaid dep la c hk r b T j p ∂unifiedMeasure) +
+      (∑' q, ∫⁻ p, recoveryMass dep la c hk r b T j q p ∂unifiedMeasure) ≤
+    ENNReal.ofReal e * (∫⁻ p, slotLoss dep la c hk r b j T p ∂unifiedMeasure) +
+      slotCredit dep la c hk r b T j e := by
+  rw [ENNReal.tsum_eq_iSup_nat,ENNReal.add_iSup]
+  refine iSup_le fun n => ?_
+  refine le_trans ?_ ((accounted_prefix dep la c hk r b T j he n).trans
+    (add_le_add le_rfl (sum_le_tsum _)))
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine add_le_add (lintegral_mono fun p => ?_) le_rfl
+  have hw := weight_increases dep la c hk r b T j he p (Nat.zero_le n)
+  simp only [weight_zero dep la c hk r b T j he] at hw
+  exact (mul_le_mul_left hw _).trans (mul_le_mul_right (unpaid_le dep la c hk r b T j n p) _)
+
+theorem recovered_le : recoveredFrames dep la c hk T ≤ Erasure.exposure dep la c hk T :=
+  le_add_self.trans_eq (unpaid_balance dep la c hk T)
+
+include he in
+/-- Only actual repairs finance the truncation error. A path with no
+repair opportunities contributes nothing to the paired estimate. -/
+theorem omitted_le :
+    omittedFrames dep la c hk T e ≤ ENNReal.ofReal e * recoveredFrames dep la c hk T := by
+  have h : ENNReal.ofReal e * unpaidFrames dep la c hk T + recoveredFrames dep la c hk T ≤
+      ENNReal.ofReal e * Erasure.exposure dep la c hk T + creditFrames dep la c hk T e := by
+    rw [unpaidFrames,← recovered_bill,← exposure_bill,creditFrames,← bill_split,← bill_split]
+    exact bill_mono dep (fun r b j => slot_budget dep la c hk r b T j he)
+  have hf := Erasure.exposure_finite dep la c hk T
+  have hb : unpaidFrames dep la c hk T + recoveredFrames dep la c hk T = Erasure.exposure dep la c hk T :=
+    unpaid_balance dep la c hk T
+  have hu := ne_top_of_le_ne_top hf (le_self_add.trans_eq hb)
+  have hc := ne_top_of_le_ne_top hf
+    ((le_add_self.trans_eq (credit_balance dep la c hk T he)).trans (recovered_le dep la c hk T))
+  rw [← hb,mul_add,add_assoc] at h
+  have hs := (ENNReal.add_le_add_iff_left (ENNReal.mul_ne_top ENNReal.ofReal_ne_top hu)).mp h
+  exact (ENNReal.add_le_add_iff_right hc).mp ((credit_balance dep la c hk T he).le.trans hs)
+
+include he in
+theorem capped_eq :
+    cappedWire dep la c hk T e = unpaidFrames dep la c hk T + omittedFrames dep la c hk T e := by
+  have hf := ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T)
+    ((le_add_self.trans_eq (credit_balance dep la c hk T he)).trans (recovered_le dep la c hk T))
+  refine (ENNReal.eq_sub_of_add_eq hf ?_).symm
+  rw [add_assoc,credit_balance dep la c hk T he,recoveredFrames,unpaid_balance]
+
+include he in
 theorem capped_bounds :
     unpaidFrames dep la c hk T ≤ cappedWire dep la c hk T e ∧
     cappedWire dep la c hk T e ≤ unpaidFrames dep la c hk T +
-      ENNReal.ofReal e * Erasure.exposure dep la c hk T := by
-  have hl : unpaidFrames dep la c hk T + creditFrames dep la c hk T e ≤
-      Erasure.exposure dep la c hk T := by
-    rw [unpaidFrames,creditFrames,← bill_add,← exposure_bill]
-    exact bill_mono dep (fun r b j => (slot_bounds dep la c hk r b T j he).1)
-  refine ⟨ENNReal.le_sub_of_add_le_right
-    (ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T) (le_add_self.trans hl)) hl,?_⟩
-  apply tsub_le_iff_right.mpr
-  rw [add_comm (unpaidFrames ..),unpaidFrames,creditFrames,← exposure_bill,← bill_split,← bill_add]
-  exact bill_mono dep (fun r b j => (slot_bounds dep la c hk r b T j he).2)
-
+      ENNReal.ofReal e * recoveredFrames dep la c hk T := by
+  rw [capped_eq dep la c hk T he]
+  exact ⟨le_self_add,add_le_add le_rfl (omitted_le dep la c hk T he)⟩
 
 include he in
 private theorem growth (q : ℕ) (p : UnifiedSpace H R) :
@@ -840,18 +891,49 @@ def charge (e : ℝ) :=
   cappedWire dep la c hk T e + Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
     Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
 
+private theorem refund_le :
+    Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p) ≤
+    unpaidFrames dep la c hk T + Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) := by
+  have hf := ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T) (recovered_le dep la c hk T)
+  apply (ENNReal.add_le_add_iff_left hf).mp
+  rw [← add_assoc,add_comm (recoveredFrames ..) (unpaidFrames ..),recoveredFrames,
+    unpaid_balance,Erasure.exposure_eq]
+  unfold Erasure.expectedCount
+  have hm {f : Fin R → UnifiedSpace H R → ℕ} (h : ∀ r, Measurable fun p => (f r p : ℝ≥0∞)) :
+      Measurable (roomMean fun r p => (f r p : ℝ≥0∞)) :=
+    measurable_const.mul (Finset.measurable_sum _ fun r _ => h r)
+  rw [← lintegral_add_left (hm (fun r => measurable_repairedLossFrames dep la c hk r T)),
+    ← lintegral_add_left (hm (fun r => measurable_lostFrames dep la c hk r T))]
+  refine lintegral_mono fun p => ?_
+  simp only [roomMean,← mul_add,← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  rw [← Nat.cast_add,← Nat.cast_add]
+  exact Nat.cast_le.mpr (le_add_self.trans_eq (playback_balance dep la c hk r T p))
+
+/-- The signed playback correction does not clip away any excess.
+The difference equals the expected sum of nonnegative omitted masses. -/
+theorem charge_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    charge dep la c hk T e = Erasure.charge dep la c hk T n + omittedFrames dep la c hk T e := by
+  let refund := fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p
+  have hf : Erasure.expectedCount refund ≠ ⊤ := by
+    refine roomMean_finite (N := ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊) fun r p => ?_
+    refine le_trans (Nat.sub_le _ _) (le_trans (Nat.mul_le_mul_left _ ?_) (handoverFrames_le dep T p))
+    simpa only [sum_const,smul_eq_mul,mul_one] using
+      (sum_le_sum fun b (_ : b ∈ handoversBefore dep p T) =>
+        Bool.toNat_le (physicalLate dep la c hk p r b (physicalPrice dep la c hk p r b)))
+  have hc : AddLECancellable (Erasure.expectedCount refund) :=
+    fun _ _ => (ENNReal.add_le_add_iff_left hf).mp
+  rw [charge,Erasure.charge,capped_eq dep la c hk T he,← unpaid_eq dep la c hk T n hn,
+    add_right_comm,hc.tsub_add_eq_add_tsub (refund_le dep la c hk T)]
+
 theorem charge_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     Erasure.charge dep la c hk T n ≤ charge dep la c hk T e ∧
     charge dep la c hk T e ≤ Erasure.charge dep la c hk T n +
-      ENNReal.ofReal e * Erasure.exposure dep la c hk T := by
-  rw [Erasure.charge,charge,← unpaid_eq dep la c hk T n hn]
-  obtain ⟨hl,hu⟩ := capped_bounds dep la c hk T he
-  refine ⟨tsub_le_tsub (add_le_add hl le_rfl) le_rfl,tsub_le_iff_right.mpr ?_⟩
-  refine (add_le_add hu le_rfl).trans ?_
-  rw [add_right_comm,add_right_comm (_ - _)]
-  exact add_le_add le_tsub_add le_rfl
+      ENNReal.ofReal e * recoveredFrames dep la c hk T := by
+  rw [charge_eq dep la c hk T he n hn]
+  exact ⟨le_self_add,add_le_add le_rfl (omitted_le dep la c hk T he)⟩
 
 end Charge
-
 end Unisono.Solutions.Tight.Protection

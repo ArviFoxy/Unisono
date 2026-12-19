@@ -1335,17 +1335,25 @@ theorem unifiedTightSolution_excess_le_erasureCeiling_sub_arrival {M : Type}
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (weightedErasure_bounds dep la c hk t n hn).1 _)
 
-
 /-- Same prefix for all six costs. The budget affects analysis only. -/
 def weightedProtectionPrefix (e : ℝ) : ℝ≥0∞ :=
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
     c.missed * Protection.charge dep la c hk T e
 
+/-- Exact excess over the erasure charge. The repair forecast and
+the capped forecast need not agree on any one simulated run. -/
+theorem weightedProtection_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    weightedProtectionPrefix dep la c hk T e = weightedErasurePrefix dep la c hk T n +
+      c.missed * Protection.omittedFrames dep la c hk T e := by
+  rw [weightedProtectionPrefix,weightedErasurePrefix,Protection.charge_eq dep la c hk T he n hn,
+    mul_add,add_assoc]
+
 theorem weightedProtection_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     weightedErasurePrefix dep la c hk T n ≤ weightedProtectionPrefix dep la c hk T e ∧
     weightedProtectionPrefix dep la c hk T e ≤ weightedErasurePrefix dep la c hk T n +
-      c.missed * (ENNReal.ofReal e * Erasure.exposure dep la c hk T) := by
+      c.missed * (ENNReal.ofReal e * Protection.recoveredFrames dep la c hk T) := by
   obtain ⟨hl,hu⟩ := Protection.charge_bounds dep la c hk T he n hn
   unfold weightedErasurePrefix weightedProtectionPrefix
   rw [add_assoc,← mul_add]
@@ -1372,20 +1380,23 @@ theorem exposureRate_le :
     mul_add (ENNReal.ofReal a),mul_one,add_assoc] at hb
   exact hb
 
-/-- The cost of early stopping is controlled by actual expected exposure.
+/-- The cost of early stopping is controlled by the rate of successful repairs.
 The final inequality removes even that dependence on past actions. -/
 theorem weightedProtection_rate_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     let base := longRun fun t => weightedErasurePrefix dep la c hk t n
     let approx := longRun fun t => weightedProtectionPrefix dep la c hk t e
-    let width := c.missed * (ENNReal.ofReal e * longRun (Erasure.exposure dep la c hk))
+    let width := c.missed * (ENNReal.ofReal e * longRun (Protection.recoveredFrames dep la c hk))
     base ≤ approx ∧ approx ≤ base + width ∧
     width ≤ c.missed * (ENNReal.ofReal e * ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)) := by
   intro base approx width
+  have hr : longRun (Protection.recoveredFrames dep la c hk) ≤ longRun (Erasure.exposure dep la c hk) :=
+    limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (Protection.recovered_le dep la c hk t) _)
   refine ⟨limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (weightedProtection_bounds dep la c hk t he n hn).1 _),?_,
-    mul_le_mul_right (mul_le_mul_right (exposureRate_le dep la c hk) _) _⟩
-  let extra := fun t => (c.missed : ℝ≥0∞) * (ENNReal.ofReal e * Erasure.exposure dep la c hk t)
+    mul_le_mul_right (mul_le_mul_right (hr.trans (exposureRate_le dep la c hk)) _) _⟩
+  let extra := fun t => (c.missed : ℝ≥0∞) * (ENNReal.ofReal e * Protection.recoveredFrames dep la c hk t)
   have hu : approx ≤ longRun fun t => weightedErasurePrefix dep la c hk t n + extra t :=
     limsup_le_limsup (Eventually.of_forall fun t =>
       ENNReal.div_le_div_right (weightedProtection_bounds dep la c hk t he n hn).2 _)
