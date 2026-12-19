@@ -53,7 +53,7 @@ open Unisono.Solutions.Adaptive.Unified (unifiedJumpRoughCap unifiedJumpRoughCap
   unifiedWorld_accruedOutputs_roughness_split_le lintegral_devWanderLip_pair_sq_le)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (floorPrice)
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (floorPrice retainedDelivery)
 
 variable {H : Type} {R : ℕ}
 
@@ -3185,14 +3185,17 @@ omit [DecidableEq H] in
 the speed allowance. A decrease on another speaker earns no credit. -/
 theorem jumpThreshold_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (next : Fin R → ℝ) :
+    let speed := (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
     jumpThreshold cfg p prev next =
-      max ((max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound)
+      max (if allowDownwardJump cfg p then speed else min speed (bufferCost cfg p prev next))
         (transitionPrice cfg p prev next) := by
-  unfold jumpThreshold
-  change max (((max 1 R : ℕ) : ℝ) * (p.weights.missed * (cfg.rate * p.knobs.speedBound))) _ = _
-  push_cast
-  congr 1
-  ring
+  have he : (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound =
+      ((max 1 R : ℕ) : ℝ) * (p.weights.missed * (cfg.rate * p.knobs.speedBound)) := by
+    push_cast
+    ring
+  dsimp only
+  simp only [he]
+  rfl
 
 omit [DecidableEq H] in
 theorem initialShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
@@ -3273,6 +3276,28 @@ theorem transitionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact add_le_add (mul_le_mul_of_nonneg_left (bufferCost_mono cfg p prev hp h) h0)
     (mul_le_mul_of_nonneg_left (bufferCost_mono cfg p prev hp
       (fun r => sub_le_sub (h r) le_rfl)) (sub_nonneg.mpr h1))
+
+omit [DecidableEq H] in
+/-- The speed charge cannot exceed a round of actual proposed rises
+when the continuous descent limiter is active. The other branch may
+discard buffered audio, even with no rises. -/
+theorem jumpThreshold_le_fill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
+    let speed := (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
+    let fill := bufferCost cfg p prev x
+    jumpThreshold cfg p prev x ≤ if allowDownwardJump cfg p then max speed fill else fill := by
+  have hle : transitionPrice cfg p prev x ≤ bufferCost cfg p prev x := by
+    rw [transitionPrice_mix]
+    have h := bufferCost_mono cfg p prev hp (x := fun r => x r - discountRoom p)
+      (y := x) (fun _ => sub_le_self _ (le_max_left ..))
+    refine (add_le_add le_rfl (mul_le_mul_of_nonneg_left h
+      (sub_nonneg.mpr (initialShare_bounds cfg p).2))).trans_eq ?_
+    ring
+  rw [jumpThreshold_eq]
+  split
+  · exact max_le_max le_rfl hle
+  · exact max_le (min_le_right ..) hle
 
 omit [DecidableEq H] in
 private theorem initialPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -3389,6 +3414,37 @@ theorem first_cap_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   refine ⟨hx,fun j hj => ?_⟩
   have heq : charge x.1 = charge best - x.2 := eq_sub_of_add_eq hx
   exact heq.le.trans (hl (Or.inl rfl) j hj)
+
+/-- A strict forecast improvement with no buffer debit reaches the
+continuous descent limiter, even if no intermediate grid point lies
+within one step. The test is entirely on the sender's inputs. -/
+theorem chooseLevelsHyst_gradual (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+    (prev : List (Fin R × ℝ)) (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
+    let best := chooseBayesErm cfg p edges tgt win
+    let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+    prev.isEmpty = false → allowDownwardJump cfg p = false → bufferCost cfg p prev best = 0 →
+    score best < score (previousGrid p prev) →
+    chooseLevelsHyst cfg p edges tgt win prev = fun r => max (best r) (drainFloor p prev) := by
+  intro best score hn hd hf hg
+  have ht := jumpThreshold_le_fill cfg p prev best hp
+  dsimp only at ht
+  rw [hd, ite_eq_right Bool.false_ne_true, hf] at ht
+  have hlt : AlgScalar.lt (jumpThreshold cfg p prev best)
+      (sSub (score (previousGrid p prev)) (score best)) = true :=
+    decide_eq_true (lt_of_le_of_lt ht (sub_pos.mpr hg))
+  have hb : chooseLevelsHystBase cfg p edges tgt win prev = best := by
+    unfold best score at hlt
+    simp only [chooseLevelsHystBase, hn, Bool.false_eq_true, ↓reduceIte, hlt, ite_self]
+    rfl
+  have hr : chooseLevelsHystRaw cfg p edges tgt win prev = best := by
+    change (refineLevels cfg p prev best (chooseLevelsHystBase cfg p edges tgt win prev) score).1 = _
+    rw [hb]
+    have h : AlgScalar.lt (score best) (sAdd (score best) s0) = false :=
+      decide_eq_false (by change ¬ score best < score best + 0; rw [add_zero]; exact lt_irrefl _)
+    simp only [refineLevels, initialPrice, hn, Bool.false_eq_true, ↓reduceIte, h, Bool.or_self]
+  simp only [chooseLevelsHyst, hr, hn, hd, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+  rfl
 
 /-- The fallback step never scores worse than the previous grid command.
 This also covers sub-bin commands and exact ties at the jump price. -/
@@ -3594,8 +3650,12 @@ theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedPara
     exact (drain_grid_bounds p hm (hj r).2).2
   have hbuf := bufferCost_mono cfg p prev hp hlevels
   have htop : jumpThreshold cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
-      jumpThreshold cfg p prev (fun _ => p.knobs.maxLat) :=
-    max_le_max le_rfl (transitionPrice_mono cfg p prev hp hlevels)
+      jumpThreshold cfg p prev (fun _ => p.knobs.maxLat) := by
+    rw [jumpThreshold_eq, jumpThreshold_eq]
+    refine max_le_max ?_ (transitionPrice_mono cfg p prev hp hlevels)
+    split
+    · exact le_rfl
+    · exact min_le_min le_rfl hbuf
   unfold decisionHoldCharge holdCharge holdCeiling capPrice initialPrice
   dsimp only
   split_ifs with _ h
@@ -4481,9 +4541,17 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
     exact lateDeliveryProb_antitone_median _ _ _ tgtLat _ _ _ _ hlevel
 
-/-- A common downward limit contracts distances to the correspondingly
-raised anchor. It can only reduce forecast misses. Charge the exact change
-in latency and tracking, which vanishes for each unaffected speaker. -/
+omit [DecidableEq H] in
+private theorem retainedDelivery_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (row : List ℝ) (x y : ℝ) :
+    let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+    retainedDelivery cfg p row x y =
+      (p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / cfg.capBlock)) *
+        (row.getD (idx x) 1 - row.getD (idx y) 1) := rfl
+
+/-- Raising the anchor contracts synchronization distances. Charge
+the latency and tracking change less the forecast cost of misses
+avoided by the retained grid deadlines. -/
 theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
@@ -4493,7 +4561,8 @@ theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     let probTab := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
     let raw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
     let chosen := chooseLevelsGrid cfg p edges tgtLat winStats prevLevels
-    let price := ∑ r, floorPrice p tgtLat (raw r) (chosen r)
+    let price := ∑ r, (floorPrice p tgtLat (raw r) (chosen r) -
+      retainedDelivery cfg p (probTab r) (raw r) (chosen r))
     evalBayesErmScore cfg p probTab tgtLat chosen ≤ evalBayesErmScore cfg p probTab tgtLat raw + price ∧
       (0 ≤ tgtLat → price ≤ downFloorSlack cfg p) := by
   intro probTab
@@ -4510,7 +4579,8 @@ theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   unfold chooseLevelsGrid
   dsimp only
   split_ifs with hskip
-  · simp only [hprice, sub_self, Finset.sum_const_zero, add_zero, le_refl, true_and]
+  · simp only [hprice, retainedDelivery_eq, sub_self, mul_zero,
+      Finset.sum_const_zero, add_zero, le_refl, true_and]
     exact fun _ => hslack_nn
   · simp only [Bool.or_eq_true] at hskip
     have hnot_adj : allowDownwardJump cfg p = false :=
@@ -4558,6 +4628,12 @@ theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     obtain ⟨_, _, _, hle_ch⟩ :=
       evalBayesErmScore_grid_eq cfg p probTab tgtLat hjCh hmax hws
     have hmCand : max mRaw jFloor ≤ gN := max_le hmRaw hjFloor
+    have credit (r : Fin R) :
+        retainedDelivery cfg p (probTab r) (Lraw r) (Lch r) =
+          (p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / cfg.capBlock)) *
+            ((probTab r).getD (jRaw r) 1 - (probTab r).getD (max (jRaw r) jFloor) 1) := by
+      rw [retainedDelivery_eq, (hjCh r).1, show Lraw r = _ from (hjRaw r).1,
+        gridFloorIdx_gridPoint hmax (hjRaw r).2, gridFloorIdx_gridPoint hmax (hjCh r).2]
     constructor
     · refine (hle_ch (max mRaw jFloor) hmCand).trans ?_
       rw [heq_raw, ← Finset.sum_add_distrib]
@@ -4572,15 +4648,10 @@ theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
         rw [← sq_abs (Lch r - _), ← sq_abs (Lraw r - _)]
         exact pow_le_pow_left₀ (abs_nonneg _) habs 2
       have hsync_w := mul_le_mul_of_nonneg_left hsync hws
-      have hpcomb : (probTab r).getD (max (jRaw r) jFloor) 1 ≤ (probTab r).getD (jRaw r) 1 := by
-        rw [speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjCh r).2,
-          speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
-        exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (le_max_left _ _))
-          (speakerPredProbAt_antitone cfg p edges tgtLat r (winStats r) hmax (le_max_left _ _))
-      have hmp_le := mul_le_mul_of_nonneg_left hpcomb hmp
-      change _ ≤ _ + floorPrice p tgtLat (Lraw r) (Lch r)
-      rw [hprice]
-      linarith only [hsync_w, hmp_le]
+      change _ ≤ _ + (floorPrice p tgtLat (Lraw r) (Lch r) -
+        retainedDelivery cfg p (probTab r) (Lraw r) (Lch r))
+      rw [credit, hprice]
+      linarith only [hsync_w]
     · intro htgt
       have hslack_eq : downFloorSlack cfg p
           = ∑ _r : Fin R, (p.weights.latency * p.knobs.maxLat
@@ -4589,7 +4660,15 @@ theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
         simp only [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
       rw [hslack_eq]
       refine Finset.sum_le_sum fun r _ => ?_
-      change floorPrice p tgtLat (Lraw r) (Lch r) ≤ _
+      have hpcomb : (probTab r).getD (max (jRaw r) jFloor) 1 ≤ (probTab r).getD (jRaw r) 1 := by
+        rw [speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjCh r).2,
+          speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
+        exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (le_max_left _ _))
+          (speakerPredProbAt_antitone cfg p edges tgtLat r (winStats r) hmax (le_max_left _ _))
+      change floorPrice p tgtLat (Lraw r) (Lch r) -
+        retainedDelivery cfg p (probTab r) (Lraw r) (Lch r) ≤ _
+      rw [credit]
+      refine (sub_le_self _ (mul_nonneg hmp (sub_nonneg.mpr hpcomb))).trans ?_
       rw [hprice]
       have hLr_b := hgp_bounds (jRaw r) (hjRaw r).2
       have hLc_b := hgp_bounds (max (jRaw r) jFloor) (hjCh r).2

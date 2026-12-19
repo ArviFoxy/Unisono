@@ -627,7 +627,10 @@ def networkDraw (seed : Rng) (shift : Float) : Float × Float :=
   let x := seed.g 1 + (if tilted then shift else 0)
   (x, 2 / (1 + Float.exp (shift*x - shift*shift/2)))
 
-def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (seed : Rng)
+/-- History initializes the stochastic processes before the earliest device
+event. With history, end time and drain fixed, moving the scoring boundary
+must leave all physical paths unchanged. Only the switch count is windowed. -/
+def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (history : Float) (seed : Rng)
     (meshStep : Float) (resolution : Nat) (shift : Float) : Sample H R := Id.run do
   let (global,weight) := networkDraw seed shift
   let starts := Vector.ofFn fun r : Fin R => 0.25 * (seed.split 0).g (cfg.device r).val
@@ -635,7 +638,7 @@ def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (seed : Rng)
   for r in List.finRange R do
     early := min early (starts[r] - cfg.speakerLead r * Float.exp maxClockLogRateK)
   let stop := w.stop + w.drain
-  let beginT := early - w.warm
+  let beginT := early - history
   let m : Mesh := ⟨beginT,meshStep,natFloor ((stop - beginT)/meshStep) + 1⟩
   let hosts := Vector.ofFn fun h : Fin H =>
     hostPath m resolution global ((seed.split 2).split h.val)
@@ -1459,6 +1462,7 @@ structure WindowAudit where
   directBound : Float := 0
   rawGap : Float := 0
   floorCap : Float := 0
+  retained : Float := 0
   heldDelay : Float := 0
   lateDebit : Float := 0
   lateCap : Float := 0
@@ -1497,6 +1501,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut directBound := 0.0
   let mut rawGap := 0.0
   let mut floorCap := 0.0
+  let mut retained := 0.0
   let mut heldDelay := 0.0
   let mut lateDebit := 0.0
   let mut lateCap := 0.0
@@ -1554,6 +1559,10 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let threshold := capPrice cfg p d.previous (fun r => best.getD r.val 0)
     let old := (List.finRange R).map (previousGrid p d.previous)
     let gain := score old - score best
+    if !d.previous.isEmpty && !allowDownwardJump cfg p &&
+        bufferCost cfg p d.previous (fun r => best.getD r.val 0) == 0 && gain > 0 then
+      unless threshold == 0 && d.raw == best do
+        throw s!"Profitable gradual descent stalled before the rate limiter at {d.start}"
     let base := chooseLevelsHystBaseList cfg p d.forecast d.target d.previous best
     let (selected,credit) := refineLevelsList cfg p d.forecast d.target d.previous best base
     let initial := initialPrice cfg p d.previous (fun r => base.getD r.val 0)
@@ -1601,6 +1610,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let rawLoss := score d.raw - score best
     let raised := d.raw.zipWith (fun x y => y-x) d.levels
     let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum
+    let extra := ((List.finRange R).map fun r => retainedDelivery cfg p
+      (d.forecast.getD r.val []) (d.raw.getD r.val 0) (grid.getD r.val 0)).sum
     if d.previous.isEmpty then
       let opt := score d.raw + buffer
       for j in [:(max 1 p.knobs.latGrid)+1] do
@@ -1610,7 +1621,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
           throw s!"First command is more expensive than startup cap {j}"
     let stepGain := score old - score d.raw
     let stepPrice := capPrice cfg p d.previous raw
-    let priced := hold + price + charge + reporting + drift - v.rejected
+    let priced := hold + (price - extra) + charge + reporting + drift - v.rejected
     let command := evalBayesErmScoreList cfg p onTime d.target grid + lift
     let lateLimit := lateBudget priced v.alternative command
     let mut bad := 0
@@ -1630,7 +1641,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       throw s!"Invalid late-block allowance at {lo}, count={bad} debit={debit} cap={lateLimit}"
     unless d.raw.length == R && d.levels.length == R && price.isFinite &&
         priced.isFinite && adjusted ≤ priced + tol && raised.all (· ≥ -tol) &&
-        v.hysteresis + lift ≤ rawLoss + price + tol &&
+        -tol ≤ extra && v.hysteresis + lift + extra ≤ rawLoss + price + tol &&
         hold.isFinite && hold ≤ threshold + tol && rawLoss ≤ hold + tol &&
         threshold ≤ ceiling + tol && hold + buffer ≤ budget + tol && buffer ≤ full + tol &&
         gap + lift + buffer ≤ priced + (budget - hold) + tol &&
@@ -1657,6 +1668,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     pricedBound := pricedBound + f*priced
     rawGap := rawGap + f*rawLoss
     floorCap := floorCap + f*price
+    retained := retained + f*extra
     heldDelay := heldDelay + f*raised.sum
     priorCap := priorCap + f*d.priorCap
     excludedPrior := excludedPrior + f*d.excludedPrior
@@ -1679,7 +1691,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       prefixUnpaid ≤ netLimit + 1e-8 * (1 + netLimit) do
     throw s!"Commanded fill through source frame {lastFrame} exceeded the prefix allowance"
   let perSecond := cfg.rate / ((w.stop-w.warm)*R.toFloat)
-  return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,heldDelay,
+  return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,retained,heldDelay,
     lateDebit,max 0 lateCap,scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
     bufferPrice,jumpGain,switchCap,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
@@ -2034,6 +2046,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
   let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
   let w : Window := ⟨0,6,2⟩
+  let replay := fun (warm history : Float) =>
+    sampleWorld cfg {w with warm} history ⟨42⟩ 0.005 16 0
+  let prefixPath := replay 0 2
+  let suffixPath := replay 2 2
+  let otherPath := replay 2 0
+  check (prefixPath.cap.callbacks[0]!.atT == suffixPath.cap.callbacks[0]!.atT &&
+      prefixPath.outs[1].line.time 240 == suffixPath.outs[1].line.time 240 &&
+      prefixPath.hosts[0].clk.read 3 == suffixPath.hosts[0].clk.read 3 &&
+      prefixPath.hosts[0].clk.read 3 != otherPath.hosts[0].clk.read 3)
+    "changing only the scoring boundary must preserve the sampled trajectory"
   let early : Timeline := ⟨4,floats [-2,2,6,10,14]⟩
   check (w.firstScoredBlock early == 0 && ({w with warm := 2}).firstScoredBlock early == 1 &&
     ({w with warm := 3}).firstScoredBlock early == 2)
@@ -2167,7 +2189,8 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let base := 2 * cfg.rate * kn.speedBound
   check (close price (cfg.rate * 0.5 / kn.ermRoundDur) && base < price &&
     close (jumpThreshold cfg short old (fun _ => 0)) base &&
-    close (jumpThreshold cfg p old (fun _ => 0.14)) base)
+    jumpThreshold cfg p old (fun _ => 0) == 0 &&
+    close (jumpThreshold cfg p old (fun _ => 0.14)) (cfg.rate * (0.14-0.125) / kn.ermRoundDur))
     "charge only positive delay changes from the actual previous commands"
   check (holdCharge price price == price && holdCharge price (price+1) == 0 &&
     holdCharge price (-1) == 0 && holdCharge base price < price)
@@ -2180,6 +2203,21 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let risk := fun lv : Fin 2 → Float =>
     if lv 0 < 0.25 then 2*cfg.rate else if lv 0 < 1 then cfg.rate / kn.ermRoundDur else 0
   let durable := {small with weights := {costs with latency := cfg.rate/kn.ermRoundDur}}
+  let gradual := {small with weights := {costs with latency := 1}, syncErrGate := kn.speedBound}
+  let high : List (Fin 2 × Float) := [(0,1),(1,1)]
+  let prompt := [onTimeTable 2, onTimeTable 2]
+  let wanted := chooseBayesErmList cfg gradual prompt 0
+  let proposal := chooseLevelsHystBaseList cfg gradual prompt 0 high wanted
+  let descent := drainFloor gradual high
+  check (wanted == [0,0] && proposal == wanted && 2 < base && !allowDownwardJump cfg gradual &&
+    0.25 < descent && descent < 1 && close (1-descent) (drainStep gradual) &&
+    gridPoint 2 (1 : Float) (gridBucket 2 1 descent) == 1)
+    "a saving below the speed charge starts a fractional descent even when grid rounding would stall"
+  let retained := retainedDelivery cfg {gradual with weights := {costs with discontinuities := 1}}
+    [1,0.25,0]
+  check (retained 0.25 descent == 0 && retained 0.25 1 == (cfg.rate + cfg.rate/cfg.capBlock.toFloat)/4 &&
+    retained 1 0.25 < 0)
+    "only newly covered grid bins earn delivery credit, reversing the deadlines reverses the sign"
   check (close (initialShare cfg small) 1 && close (initialShare cfg durable) 0.5 &&
       close (initialPrice cfg durable [] full) (cfg.rate/kn.ermRoundDur) &&
       initialShare cfg p == 0 && !allowDownwardJump cfg durable)
@@ -2609,6 +2647,7 @@ structure Options where
   runs : Nat := 12
   seconds : Nat := 60
   warm : Nat := 30
+  history : Option Nat := none
   drain : Nat := 5
   seed : Nat := 42
   meshUs : Nat := 5000
@@ -2628,6 +2667,7 @@ def parseOptions (o : Options) : List String → Except String Options
     let next ← match k with
       | "--seed" => pure { o with seed := n }
       | "--warm" => pure { o with warm := n }
+      | "--history" => pure { o with history := some n }
       | "--seconds" => pure { o with seconds := n }
       | "--drain" => pure { o with drain := n }
       | "--runs" => pure { o with runs := n }
@@ -2655,7 +2695,8 @@ def summarize (ts : List Trial) (g : Trial → Float) : String :=
 -- Keep world generation and scoring inside the task, even after optimization.
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (i : Nat) : IO Trial := do
-  let world := sampleWorld cfg w ⟨(o.seed+i).toUInt64⟩ (o.meshUs.toFloat/1000000) o.bands o.netTilt.toFloat
+  let world := sampleWorld cfg w (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
+    (o.meshUs.toFloat/1000000) o.bands o.netTilt.toFloat
   IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows)
 
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
@@ -2771,28 +2812,6 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  schedule bound /s early {mean (·.supply.floorEarly)} slack {mean (·.supply.floorSlack)} " ++
       s!"delivery {mean (·.supply.scheduled)} extra {mean (fun t => t.supply.scheduled-t.supply.upper)} " ++
       s!"missed cap {mean schedule}")
-    -- The floor counts from the first output. Compare it only with costs
-    -- accrued on exactly that prefix, preserving each seed's likelihood.
-    if o.warm == 0 then
-      let charge (t : Trial) := ({t.result.costs with missed := schedule t}).weightedSum weights
-      let sum (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum
-      let ratio (x y : Float) := if y > 0 then fmtF (x/y) 5 else "undefined"
-      let u := sum charge
-      let silence := sum (·.arrival.silence)
-      for t in trials do
-        let value := t.result.costs.weightedSum weights
-        let tol := 1e-8 * (1 + value)
-        unless (charge t).isFinite && t.arrival.floor ≤ value + tol && value ≤ charge t + tol do
-          throw (IO.userError "Prefix cost outside arrival and schedule charges")
-      if u ≥ silence then
-        IO.println "  coarse finiteness bound for this prefix, schedule charge at least silence"
-      else if 2*u ≥ silence then
-        IO.println "  twice the estimated schedule charge reaches silence on this prefix"
-      if trials.any (fun t => t.result.pending != 0) then
-        IO.println "  prefix estimate omits roughness across a break unresolved at the drain"
-      IO.println (s!"  prefix estimates only, schedule charge {mean charge} silence {mean (·.arrival.silence)} " ++
-        s!"charge/floor {ratio u (sum (·.arrival.floor))} twice charge/silence {ratio (2*u) silence} " ++
-        s!"charge minus floor {mean (fun t => charge t - t.arrival.floor)}")
     IO.println (s!"  sender blocks /s nominal {mean (·.demand.nominal)} unused {mean (·.demand.unused)} " ++
       s!"excess {mean (·.demand.excess)} credit {mean (·.demand.credit)}")
     IO.println (s!"  endpoint corrections /s boundary {mean (·.demand.boundary)} " ++
@@ -2808,6 +2827,33 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let fromWindows (t : Trial) := t.audit.pricedFrames + t.audit.outsideFrames + demandAdjustment t +
       t.supply.floorEarly - t.supply.floorSlack + (lower t - t.causes.delivery) +
       t.causes.catchup + t.rescued + t.result.resumeLimit
+    -- The floor counts from the first output. Compare it only with costs
+    -- accrued on exactly that prefix, preserving each seed's likelihood.
+    if o.warm == 0 then
+      let sum (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum
+      let ratio (x y : Float) := if y > 0 then fmtF (x/y) 5 else "undefined"
+      let silence := sum (·.arrival.silence)
+      let charge (miss : Trial → Float) (t : Trial) :=
+        ({t.result.costs with missed := miss t}).weightedSum weights
+      for t in trials do
+        let value := t.result.costs.weightedSum weights
+        let tol := 1e-8 * (1 + value)
+        unless (charge schedule t).isFinite && (charge fromWindows t).isFinite &&
+            t.arrival.floor ≤ value + tol && value ≤ charge schedule t + tol &&
+            schedule t ≤ fromWindows t + 1e-8 * (1 + schedule t) do
+          throw (IO.userError "Inconsistent prefix floor, playback, schedule or commitment charge")
+      if trials.any (fun t => t.result.pending != 0) then
+        IO.println "  prefix estimate omits roughness across a break unresolved at the drain"
+      for (kind,miss) in [("schedule",schedule),("commitment",fromWindows)] do
+        let total := charge miss
+        let u := sum total
+        if u ≥ silence then
+          IO.println s!"  coarse finiteness bound for this prefix, {kind} charge at least silence"
+        else if 2*u ≥ silence then
+          IO.println s!"  twice the estimated {kind} charge reaches silence on this prefix"
+        IO.println (s!"  prefix estimates only, {kind} charge {mean total} silence {mean (·.arrival.silence)} " ++
+          s!"charge/floor {ratio u (sum (·.arrival.floor))} twice charge/silence {ratio (2*u) silence} " ++
+          s!"charge minus floor {mean (fun t => total t - t.arrival.floor)}")
     let margin (t : Trial) := fromWindows t - t.result.costs.missed
     for (t,i) in trials.reverse.zipIdx do
       unless (fromWindows t).isFinite && margin t ≥ -1e-8 * (1+t.result.costs.missed) do
@@ -2890,6 +2936,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       t.audit.terms.applied - t.audit.terms.alternative - t.audit.terms.prior + t.audit.priorCap)}"
     IO.println (s!"  before downward limit {mean (·.audit.rawGap)} floor price {mean (·.audit.floorCap)} " ++
       s!"held ms {mean (fun t => 1000*t.audit.heldDelay)}")
+    IO.println (s!"  retained delivery credit {mean (·.audit.retained)} " ++
+      s!"net floor price {mean (fun t => t.audit.floorCap - t.audit.retained)}")
     IO.println (s!"  intermediate deadlines, savings before new buffer price {mean (·.audit.scoreSaved)} " ++
       s!"after switch price {mean (·.audit.capCredit)}")
     IO.println (s!"  initial and large steps, amortized buffer price {mean (·.audit.bufferPrice)} " ++
@@ -2918,9 +2966,11 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
 
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
-    IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--seconds S] [--drain S]"
+    IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
     IO.println "             [--mesh-us N] [--bands N] [--net-tilt N] [--trace-levels] [--windows] [--diag] | --self-test"
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
+    IO.println "--history sets the simulated past before device startup (defaults to --warm)."
+    IO.println "To rescore a path, keep history, warm + seconds, drain and sampling options fixed."
     IO.println "net-tilt shifts half the global network draws by N standard deviations."
     IO.println "The reported means and standard errors include the likelihood ratio."
     return
@@ -2951,7 +3001,7 @@ def main (args : List String) : IO Unit := do
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
   IO.println "Finite-horizon Float simulation of stepHost. No certified U, F or oracle comparison."
-  IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s " ++
+  IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s history={o.history.getD o.warm}s " ++
     s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands} netTilt={o.netTilt} priorBlocks={tkn.priorBlocks}")
   IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
   if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then

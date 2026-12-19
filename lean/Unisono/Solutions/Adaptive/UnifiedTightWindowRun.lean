@@ -458,9 +458,8 @@ private theorem base_hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c
     obtain ⟨_, hi⟩ := previousGrid_mem p prev
     exact sub_nonneg.mpr (forecast_min_le cfg p edges tgt win _ hi hk.maxLat_pos c.sync.coe_nonneg)
   have ht : 0 ≤ jumpThreshold cfg p prev best := by
-    rw [jumpThreshold_eq]
-    exact le_max_of_le_left (mul_nonneg (mul_nonneg (mul_nonneg (le_max_of_le_left zero_le_one)
-      c.missed.coe_nonneg) dep.rate_pos.le) hk.speedBound_nonneg)
+    exact le_max_of_le_right (transitionPrice_nonneg cfg p prev best (div_nonneg
+      (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le))
   rw [largeStepPrice_eq]
   unfold decisionHoldCharge baseSwitchAllowance switchBudget
   dsimp only
@@ -603,12 +602,16 @@ theorem hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
   linarith only [hb, hr]
 
 /-- Price a commitment from the forgone forecast improvement and the additional
-delay imposed on each speaker. No future deliveries enter this term. -/
+delay imposed on each speaker. Deduct the forecast misses avoided by retaining
+that delay. No future deliveries enter this term. -/
 def senderHysteresisCap (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
-  let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
-  netHoldCharge cfg p t.edges t.lastTarget (decisionStats p s t) s.levels +
-    ∑ r, floorPrice p t.lastTarget (raw r) (assocGet t.levels r 0)
+  let win := decisionStats p s t
+  let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget win s.levels
+  let forecast := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)
+  netHoldCharge cfg p t.edges t.lastTarget win s.levels +
+    ∑ r, (floorPrice p t.lastTarget (raw r) (assocGet t.levels r 0) -
+      retainedDelivery cfg p (forecast r) (raw r) (storedGrid p t r))
 
 theorem storedTerms_hysteresis_le (hk : TightKnobsValid kn) (n : ℕ)
     (past future : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ) :
@@ -641,7 +644,7 @@ theorem storedTerms_hysteresis_le (hk : TightKnobsValid kn) (n : ℕ)
     change cost a b + cost b c = cost a c
     unfold cost
     ring
-  exact h _ _ _
+  rw [sub_add_eq_add_sub, h]
 
 structure DeliveryComparison where
   terms : WindowTerms ℝ

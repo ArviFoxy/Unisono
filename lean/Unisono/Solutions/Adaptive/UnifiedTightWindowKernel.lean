@@ -133,6 +133,15 @@ def floorPrice (p : DerivedParams K) (target raw chosen : K) : K :=
   sMul (sSub chosen raw) (sAdd p.weights.latency
     (sMul p.weights.tracking (sSub (sAdd chosen raw) (sAdd target target))))
 
+/-- Forecast mass delivered between the raw and retained grid deadlines,
+priced once. A fractional increase that reaches no new bin earns nothing. -/
+def retainedDelivery (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (row : List K) (raw retained : K) : K :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  let penalty := sAdd (sMul p.weights.missed cfg.rate)
+    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  sMul penalty (sSub (row.getD (idx raw) s1) (row.getD (idx retained) s1))
+
 /-- Charge only the interval between the two deadlines. For a shorter
 chosen delay, only dilution of the observed mass can hurt. For a longer
 delay, only the model mass can hurt. The model contribution is the combined

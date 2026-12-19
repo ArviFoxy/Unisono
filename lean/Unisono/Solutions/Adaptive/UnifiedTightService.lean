@@ -552,6 +552,38 @@ theorem unifiedTightSolution_excess_le_schedule_sub_arrival {M : Type}
     (Arrival.arrivalFloor_le_leastExpectedCost dep la τ c
       hk.speedBound_nonneg hk.speedBound_lt_one hτ)
 
+/-- Charge the sender's delivery forecast, including the credit for retained
+buffer, together with the other five costs on the same playback path. -/
+def commitmentPrefix (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) : ℝ≥0∞ :=
+  nonMissPrefix dep la c T p kn +
+    c.missed * commitmentOutputs dep la c hk T p lo hi N j
+
+theorem schedulePrefix_le_commitmentPrefix (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
+    schedulePrefix dep la c hk T p ≤ commitmentPrefix dep la c hk T p lo hi N j := by
+  unfold schedulePrefix commitmentPrefix
+  rw [← accrued_scheduled_eq_deadlines dep la c hk T p]
+  exact add_le_add le_rfl (mul_le_mul_right
+    (scheduled_le_commitmentOutputs dep la c hk T p lo hi N j) _)
+
+/-- Compare all six objectives in one prior integral. The cutoffs and grid
+comparator can depend on the path. Forecast drift, actual requests and
+non-miss costs still have to be integrated to obtain numerical bounds. -/
+theorem unifiedTightSolution_excess_le_commitments_sub_arrival {M : Type}
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ)
+    (lo hi N : Time → UnifiedSpace H R → ℕ)
+    (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    (longRun fun t => ∫⁻ q, commitmentPrefix dep la c hk t q
+      (lo t q) (hi t q) (N t q) (j t q) ∂unifiedMeasure) -
+        Arrival.arrivalFloor dep la c kn.speedBound := by
+  refine (unifiedTightSolution_excess_le_schedule_sub_arrival dep la c hk τ hτ).trans
+    (tsub_le_tsub ?_ le_rfl)
+  unfold scheduleRate longRun
+  exact limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (lintegral_mono fun q =>
+      schedulePrefix_le_commitmentPrefix dep la c hk t q (lo t q) (hi t q) (N t q) (j t q)) _)
+
 end Deadlines
 
 section Playback

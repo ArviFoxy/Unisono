@@ -2011,8 +2011,15 @@ private theorem measurable_jumpThreshold (cfg : AlgConfig H R ℝ) (p : DerivedP
     Measurable fun x => jumpThreshold cfg p (prev x) (lv x) := by
   have hx := measurable_bufferCost cfg p hpl
     (lv := fun x r => lv x r - discountRoom p) (fun r => (hlv r).sub measurable_const)
-  exact measurable_const.max (hx.add (measurable_const.mul
-    ((measurable_bufferCost cfg p hpl hlv).sub hx)))
+  have hb := measurable_bufferCost cfg p hpl hlv
+  unfold jumpThreshold
+  dsimp only
+  refine Measurable.max ?_ (hx.add (measurable_const.mul (hb.sub hx)))
+  by_cases h : allowDownwardJump cfg p = true
+  · simp only [h, ↓reduceIte]
+    exact measurable_const
+  · simp only [ite_eq_right h]
+    exact measurable_const.min hb
 
 private theorem measurable_prevEmpty {prev : β → List (Fin R × ℝ)} (hpl : Measurable prev) :
     Measurable fun x => (prev x).isEmpty := by

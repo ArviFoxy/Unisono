@@ -601,15 +601,33 @@ theorem unifiedTightSolution_longRun_missed_demand :
   rw [← Nat.cast_sum, demandMaximum_eq]
   exact Nat.cast_le.mpr (Nat.le_add_right _ _)
 
+/-- Keep delivery charges and signed request corrections together on each path. -/
+def commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ)
+    (j : ℕ → Fin R → ℕ) : ℝ≥0∞ :=
+  (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (commitmentFrameLimit dep la c hk p (handoversBefore dep p T)
+    (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r))) lo hi N j)
+
+theorem scheduled_le_commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ)
+    (j : ℕ → Fin R → ℕ) :
+    (unifiedWorld dep p).accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T ≤
+      commitmentOutputs dep la c hk T p lo hi N j := by
+  unfold commitmentOutputs
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
+  refine mul_le_mul_right ?_ _
+  have h := scheduled_le_commitment dep la c hk p (handoversBefore dep p T)
+    (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r)))
+    lo hi N j
+  refine le_trans ?_ (ENNReal.ofReal_le_ofReal h)
+  rw [ENNReal.ofReal_natCast]
+  simp only [Nat.cast_sum, le_refl]
+
 /-- Average the sender's priced delivery terms and the signed request
 corrections together, before taking the long-run limit. The comparator,
 source bounds and event horizon may depend on the full trajectory. -/
 def commitmentPlaybackRate (lo hi N : Time → UnifiedSpace H R → ℕ)
     (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) : ℝ≥0∞ :=
-  longRun fun T => ∫⁻ p : UnifiedSpace H R, (R : ℝ≥0∞)⁻¹ *
-    ENNReal.ofReal (commitmentFrameLimit dep la c hk p (handoversBefore dep p T)
-      (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r)))
-      (lo T p) (hi T p) (N T p) (j T p)) ∂unifiedMeasure
+  longRun fun T => ∫⁻ p, commitmentOutputs dep la c hk T p
+    (lo T p) (hi T p) (N T p) (j T p) ∂unifiedMeasure
 
 /-- Full-prior missed playback for the networked controller. No coverage,
 delivery or no-eviction hypothesis is required. The right side still
@@ -623,14 +641,7 @@ theorem unifiedTightSolution_longRun_missed_commitments (lo hi N : Time → Unif
   unfold inputRate commitmentPlaybackRate longRun
   refine limsup_le_limsup (Eventually.of_forall fun T =>
     ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
-  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
-  refine mul_le_mul_right ?_ _
-  have h := scheduled_le_commitment dep la c hk p (handoversBefore dep p T)
-    (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r)))
-    (lo T p) (hi T p) (N T p) (j T p)
-  refine le_trans ?_ (ENNReal.ofReal_le_ofReal h)
-  rw [ENNReal.ofReal_natCast]
-  simp only [Nat.cast_sum, le_refl]
+  exact scheduled_le_commitmentOutputs dep la c hk T p (lo T p) (hi T p) (N T p) (j T p)
 
 end Prior
 

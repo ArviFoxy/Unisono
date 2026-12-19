@@ -990,13 +990,21 @@ def transitionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
   let beyond := bufferCost cfg p prev (fun r => sSub (next r) (discountRoom p))
   sAdd beyond (sMul (initialShare cfg p) (sSub full beyond))
 
-/-- Retain the speed threshold for small moves. Neither component is a
-bound on receiver clock error or on the duration of actual timing mutes. -/
+/-- Permit an abrupt reduction when the reference cost of carrying excess delay for
+one round covers both discarding that audio and filling the buffer again. -/
+def allowDownwardJump (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
+  AlgScalar.le (replacePrice cfg p) (roundCarry p)
+
+/-- When descent is rate limited, cap the speed charge at a full
+round's price for the proposed increases. A pure descent then pays
+zero and can progress even when one grid interval exceeds a smooth
+step. Abrupt descent retains the speed charge. -/
 def jumpThreshold (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
   let speed := sMul (AlgScalar.ofNat (max 1 R))
     (sMul p.weights.missed (sMul cfg.rate p.knobs.speedBound))
-  sMax speed (transitionPrice cfg p prev next)
+  let guard := if allowDownwardJump cfg p then speed else sMin speed (bufferCost cfg p prev next)
+  sMax guard (transitionPrice cfg p prev next)
 
 /-- Charge at most the positive improvement forgone by holding the old
 grid levels. Above the threshold the controller always accepts the optimum. -/
@@ -1100,11 +1108,6 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
   let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
   let prob := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
   (refineLevels cfg p prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
-
-/-- Permit an abrupt reduction when the reference cost of carrying excess delay for
-one round covers both discarding that audio and filling the buffer again. -/
-def allowDownwardJump (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
-  AlgScalar.le (replacePrice cfg p) (roundCarry p)
 
 /-- Per-decision descent budget shared by the timing gate and speed regulator. -/
 def drainStep (p : DerivedParams K) : K :=
