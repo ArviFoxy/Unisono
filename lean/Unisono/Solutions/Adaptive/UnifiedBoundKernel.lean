@@ -307,6 +307,35 @@ def backgroundLossCaps : K × K :=
   (sMul (sQ 2 1) (sExp (sQ (-167) 25)),
     sMul (sMul exhaustion (sQ 512 3125)) (sExp (sQ (-29) 120)))
 
+/-- Work and jump rates of the five processes that can change the
+background loss probability, followed by the fourth callback moment.
+The order is sender pause, link pause, outage, medium and channel storm. -/
+def disruptionMoments : K × K × K :=
+  let q := sQ 1 4
+  let h := sQ 1 2
+  let load := sAdd (sAdd (sAdd (sAdd
+    (sMul q (sExp (sQ (-959) 200))) (sMul h (sExp (sQ (-197) 50))))
+    (sMul h (sExp (sQ (-98) 25)))) (sMul q (sExp (sQ (-171) 50))))
+    (sMul q (sExp (sQ (-33) 10)))
+  let jumps := sAdd (sAdd (sAdd (sAdd
+    (sMul (sQ 875 6) (sExp (sQ (-1087) 200))) (sMul (sQ 60 1) (sExp (sQ (-217) 50))))
+    (sMul (sQ 625 33) (sExp (sQ (-114) 25)))) (sMul (sQ 125 9) (sExp (sQ (-203) 50))))
+    (sMul (sQ 395 63) (sExp (sQ (-193) 50)))
+  let scale2 := sMul (sQ 1 10000) (sQ 1 10000)
+  (load, jumps, sMul (sMul (sQ 24 1) (sMul scale2 scale2)) (sExp (sQ 182 25)))
+
+/-- Per remote, in frames per second. Clip callback lateness to one
+minimum block spacing. Even and odd clipped callbacks separately keep
+that spacing. The last term prices the discarded FIFO tail. -/
+def disruptionRates (rate : K) (block : Nat) : K × K × K :=
+  let (load,jumps,moment) : K × K × K := disruptionMoments
+  let b := AlgScalar.ofNat block
+  let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv b rate)
+  let gap2 := sMul gap gap
+  let scale := sMul (sMul (sQ 2 1) b) (sExp (sMul (sQ 2 1) maxClockLogRateK))
+  (sMul scale (sDiv load gap), sMul scale (sMul (sQ 2 1) jumps),
+   sMul (sMul rate (sExp maxClockLogRateK)) (sDiv moment (sMul gap2 gap2)))
+
 /-- For a standard Gaussian split innovation, integrate the envelope
 (1 - exp (-(spread * x / 2)^2)) / 4 of the squared logistic displacement.
 The controller uses the unit spread envelope without any link parameters. -/

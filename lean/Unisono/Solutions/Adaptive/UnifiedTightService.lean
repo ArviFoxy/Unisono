@@ -5,7 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightProtection
-public import Unisono.Solutions.Adaptive.UnifiedTightExposure
+public import Unisono.Solutions.Adaptive.UnifiedTightDisruption
 public import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 import Unisono.Solutions.Adaptive.SenderHolds
@@ -1700,6 +1700,17 @@ theorem weightedParity_rate_eq_of_tendsto (e : Time → ℝ)
     filter_upwards [he] with t ht
     exact ENNReal.div_le_div_right
       (le_self_add.trans_eq (weightedParity_eq dep la c hk t ht n hn).symm) _
+
+/-- The repair cutoff costs at most this explicit amount per second
+even without evaluating the expected exposure of issued originals. -/
+theorem weightedParity_rate_le_analytic {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    (longRun fun t => weightedParityPrefix dep la c hk t e) ≤
+      (longRun fun t => weightedErasurePrefix dep la c hk t n) +
+        c.missed * (ENNReal.ofReal e * Exposure.analyticCap dep) := by
+  obtain ⟨_,hr,hw⟩ := weightedParity_rate_bounds dep la c hk he n hn
+  exact hr.trans (add_le_add le_rfl (hw.trans (mul_le_mul_right
+    (mul_le_mul_right (Exposure.rateCap_le_analytic dep la c hk) _) _)))
 
 /-- Unconditional comparison on the same adaptive run, including
 parity credit beyond the stopping threshold. The last inequality

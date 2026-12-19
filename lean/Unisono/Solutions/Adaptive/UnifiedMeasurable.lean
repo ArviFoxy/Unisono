@@ -3260,6 +3260,46 @@ theorem unifiedWorld_measurableWorld [DecidableEq H] (dep : Deployment H R) :
   deliver i j := measurable_delivery dep i j
   reach i j := measurable_reaches dep i j
 
+/-- Measurability needed to count busy blocks on a path-dependent clock. -/
+structure WorkMeasurable (X : UnifiedSpace H R → Time → ℝ) : Prop where
+  path : Measurable X
+  busy : ∀ {τ : UnifiedSpace H R → Time}, Measurable τ →
+    Measurable fun p => backlog (X p) (τ p)
+
+theorem workMeasurable_hostPaused (h : H) :
+    WorkMeasurable (fun p : UnifiedSpace H R =>
+      PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) :=
+  ⟨(measurable_hostPaused h).1, fun ht => measurable_backlog_hostPaused h measurable_id ht⟩
+
+theorem workMeasurable_linkPaused (i j : H) :
+    WorkMeasurable (fun p : UnifiedSpace H R =>
+      PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j) :=
+  ⟨(measurable_linkPaused i j).1, fun ht => measurable_backlog_linkPaused i j measurable_id ht⟩
+
+theorem workMeasurable_outage (i j : H) :
+    WorkMeasurable (fun p : UnifiedSpace H R =>
+      PathSample.outage (extractHyper p.1) (extractDyn p.2) i j) :=
+  ⟨(measurable_outage i j).1, fun ht => measurable_backlog_outage i j measurable_id ht⟩
+
+theorem workMeasurable_mediumStorm (h : H) :
+    WorkMeasurable (fun p : UnifiedSpace H R =>
+      PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h) :=
+  ⟨(measurable_mediumStorm h).1, fun ht => measurable_backlog_mediumStorm h measurable_id ht⟩
+
+theorem workMeasurable_channelStorm :
+    WorkMeasurable (fun p : UnifiedSpace H R =>
+      PathSample.channelStorm (extractHyper p.1) (extractDyn p.2)) :=
+  ⟨(measurable_channelStorm).1, fun ht => measurable_backlog_channelStorm measurable_id ht⟩
+
+theorem measurable_captureQueue (dep : Deployment H R) (b : ℕ) :
+    Measurable (fun p : UnifiedSpace H R =>
+      PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b) ∧
+    Measurable (fun p : UnifiedSpace H R =>
+      PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep none b
+        (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
+          ((b+1) * dep.devBlockSize none - 1))) :=
+  ⟨measurable_capturePrePause dep b, measurable_devCbJitter dep none b (measurable_captureAt dep _)⟩
+
 end UnifiedPrimitives
 
 end UnifiedWorldMeas

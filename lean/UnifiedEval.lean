@@ -2522,6 +2522,19 @@ private def testStaticCharge (check : Bool → String → IO Unit) (close : Floa
       (frameCosts #[some (-1 : Float),none] 0 0 1).1 == 0)
     "masking a missing play would erase the propagation credit for that pair"
 
+private def testExposure (rate : Float) (block : Nat) : IO Unit := do
+  let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
+  let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
+  let (pDrop,pRetry) : Float × Float := backgroundLossCaps
+  check (close pDrop (2 * Float.exp (-11.5 + (3^2 + 0.8^2)/2)) &&
+    close pRetry (2 * 0.6^5 * (4^4/5^5) * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2)))
+    "lognormal packet caps include both endpoint tilts and the fifth retry power"
+  let (work,jump,fifo) := disruptionRates rate block
+  let (work2,jump2,fifo2) := disruptionRates rate (2 * block)
+  check (work > 0 && jump > 0 && fifo > 0 && close work work2 &&
+    close (2 * jump) jump2 && close fifo (16 * fifo2))
+    "doubling the block preserves work, doubles the jump charge and divides the FIFO tail by 16"
+
 private def testLossClearance : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let fixed : DelayMark Float := ⟨fun _ => 0, fun _ => 0, fun _ => 1, fun _ => 0, fun _ => 0⟩
@@ -3221,10 +3234,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (x.disruption == 0.0625 && {x with quietMac := x.mac}.disruption == 0.0 &&
     {x with outage := true}.disruption == 0.4375 && {x with drop := 1}.disruption == 0.0)
     "outage and MAC boosts cannot charge the same independent packet loss twice"
-  let (pDrop,pRetry) : Float × Float := backgroundLossCaps
-  check (close pDrop (2 * Float.exp (-11.5 + (3^2 + 0.8^2)/2)) &&
-    close pRetry (2 * 0.6^5 * (4^4/5^5) * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2)))
-    "lognormal packet caps include both endpoint tilts and the fifth retry power"
+  testExposure cfg.rate cfg.capBlock
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
     x.sample 0.25 0.1 == some .drop) "strict thresholds and disjoint MAC and drop probabilities"
@@ -3755,6 +3765,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let remotes := ((List.finRange R).filter fun r => cfg.host r != cfg.sender).length
     let remoteRate := sourceRate * remotes.toFloat / R.toFloat
     let background := remoteRate * (pDrop + pRetry)
+    let (work,jump,fifo) := disruptionRates cfg.rate cfg.capBlock
+    let share := remotes.toFloat / R.toFloat
+    let analytic := min sourceRate (background + share * (work + jump + fifo))
+    IO.println (s!"  disruption caps /s queue work {fmtF (share * work) 6} " ++
+      s!"jumps {fmtF (share * jump) 6} callback FIFO {fmtF (share * fifo) 6} " ++
+      s!"including background and capture cap {fmtF analytic 6}")
     IO.println (s!"  original exposure /s background {mean (fun t => t.physical.risk - t.physical.disruption)} " ++
       s!"outages and storm excess {mean (·.physical.disruption)}")
     IO.println (s!"  long-run background caps /s drop {fmtF (remoteRate*pDrop) 6} " ++
@@ -3794,6 +3810,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       let budget (t : Trial) := e * t.physical.risk
       let coeff := weights.missed * e
       let splitWidth := summarizeShifted trials (coeff * background) fun t => coeff * t.physical.disruption
+      IO.println (s!"  analytic cutoff {fmtF e 8} weighted width/s {fmtF (coeff * analytic) 5}")
       IO.println (s!"  long-run cutoff {fmtF e 8} weighted width/s capture cap {fmtF (coeff * sourceRate) 5} " ++
         s!"background cap plus estimated disruption {splitWidth} " ++
         s!"exposure estimate {mean (fun t => coeff * t.physical.risk)} (prefix estimates only)")
