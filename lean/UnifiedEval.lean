@@ -1739,6 +1739,7 @@ structure Decision (R : Nat) where
   reported : List (List Float)
   levels : List Float
   raw : List Float
+  renewal : Float
   priorCap : Float
   excludedPrior : Float
   totals : List Nat
@@ -1753,7 +1754,7 @@ def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastSt
     (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))).sum
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget (decisionStats p old st) old.levels
   ⟨old.switchFrame, st.switchFrame, old.levels, pastStart, old.capCount, st.lastTarget, rows, stats.map (rawTable p.knobs.latGrid),
-    (List.finRange R).map (fun r => assocGet st.levels r 0), raw, cap,
+    (List.finRange R).map (fun r => assocGet st.levels r 0), raw, probeRenewal cfg p.knobs.ermRoundDur st.edges, cap,
     (stats.map (priorCharge cfg p)).sum - cap, stats.map (·.total)⟩
 
 /-- Source blocks are grouped by the sender's commitment boundaries. Delayed
@@ -1802,6 +1803,7 @@ structure WindowAudit where
   recurring : Float := 0
   prefixUnpaid : Float := 0
   prefixAllowance : Float := 0
+  firstShare : Float := 0
 
 /-- Average over all scored capture blocks and speakers. Blocks before the
 first sender decision contribute zero to this decision-only diagnostic and
@@ -1872,7 +1874,10 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let delayCredit := delayBalance cfg p actual d.newSwitch - delayBalance cfg p d.previous d.oldSwitch
     unless net ≤ added + 1e-8 && added ≤ delayCredit + 1e-8 do
       throw s!"Unfunded delay change at {d.start}, added={added}, allowance={delayCredit}"
-    let posted := largeStepPrice cfg p d.previous (fun r => d.raw.getD r.val 0)
+    unless 0 ≤ d.renewal && d.renewal ≤ renewalShare p.knobs.ermRoundDur &&
+        startupShare cfg p ≤ openingShare cfg p d.renewal && openingShare cfg p d.renewal ≤ 1 do
+      throw "Opening charge outside the prior or speed limits"
+    let posted := largeStepPrice cfg p d.renewal d.previous (fun r => d.raw.getD r.val 0)
     let due := unpricedFill cfg p d.previous actual posted
     let residual := residualRise cfg p d.previous actual
     let capacity := residualBalance cfg p actual d.newSwitch - residualBalance cfg p d.previous d.oldSwitch
@@ -1893,7 +1898,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     -- Even a zero-length tenure can commit a new set of levels.
     let best := chooseBayesErmList cfg p d.forecast d.target
     let score := evalBayesErmScoreList cfg p d.forecast d.target
-    let threshold := capPrice cfg p d.previous (fun r => best.getD r.val 0)
+    let threshold := capPrice cfg p d.renewal d.previous (fun r => best.getD r.val 0)
     let old := (List.finRange R).map (previousGrid p d.previous)
     let gain := score old - score best
     if !d.previous.isEmpty && !allowDownwardJump cfg p &&
@@ -1901,11 +1906,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       unless threshold == 0 && d.raw == best do
         throw s!"Profitable gradual descent stalled before the rate limiter at {d.start}"
     let base := chooseLevelsHystBaseList cfg p d.forecast d.target d.previous best
-    let (selected,credit) := refineLevelsList cfg p d.forecast d.target d.previous best base
-    let initial := initialPrice cfg p d.previous (fun r => base.getD r.val 0)
+    let (selected,credit) := refineLevelsList cfg p d.renewal d.forecast d.target d.previous best base
+    let initial := initialPrice cfg p d.renewal d.previous (fun r => base.getD r.val 0)
     let saved := score base + initial - score d.raw
     let hold := (if d.previous.isEmpty then initial else holdCharge threshold gain) - saved
-    let ceiling := capPrice cfg p d.previous (fun _ => p.knobs.maxLat)
+    let ceiling := capPrice cfg p (renewalShare p.knobs.ermRoundDur) d.previous (fun _ => p.knobs.maxLat)
     let raw := fun r : Fin R => d.raw.getD r.val 0
     let large := isLargeStep p d.previous raw
     let buffer := posted
@@ -1958,11 +1963,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       let opt := score d.raw + buffer
       for j in [:(max 1 p.knobs.latGrid)+1] do
         let alt := cappedLevels p d.previous (fun r => best.getD r.val 0) j
-        let v := score ((List.finRange R).map alt) + initialPrice cfg p [] alt
+        let v := score ((List.finRange R).map alt) + initialPrice cfg p d.renewal [] alt
         unless opt ≤ v + 1e-8 * (1+v) do
           throw s!"First command is more expensive than startup cap {j}"
     let stepGain := score old - score d.raw
-    let stepPrice := capPrice cfg p d.previous raw
+    let stepPrice := capPrice cfg p d.renewal d.previous raw
     let priced := hold + (price - extra) + prior + reporting + drift - v.rejected
     let command := evalBayesErmScoreList cfg p onTime d.target grid + lift
     let lateLimit := lateBudget priced v.alternative command
@@ -2047,7 +2052,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     bufferPrice,jumpGain,switchCap,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
     unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
-    revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale⟩
+    revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale,
+    (ds[0]?).elim 0 (fun d => openingShare cfg p d.renewal)⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -2062,7 +2068,8 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget win old.levels
   let chosen := (List.finRange R).map fun r => assocGet st.levels r 0
   let score := evalBayesErmScoreList cfg p probs st.lastTarget
-  let mut msg := s!"t={t} targetMs={1000*st.lastTarget} bestScore={score best} " ++
+  let share := openingShare cfg p (probeRenewal cfg p.knobs.ermRoundDur st.edges)
+  let mut msg := s!"t={t} initialShare={share} targetMs={1000*st.lastTarget} bestScore={score best} " ++
     s!"rawScore={score raw} lowerGridScore={score (chosen.map (gridSnap p))}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
@@ -2694,15 +2701,33 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     retained 1 0.25 < 0)
     "only newly covered grid bins earn delivery credit, reversing the deadlines reverses the sign"
   check (close (initialShare cfg small) 1 && close (initialShare cfg durable) 0.5 &&
-      close (initialPrice cfg durable [] full) (cfg.rate/kn.ermRoundDur) &&
+      close (initialPrice cfg durable (renewalShare kn.ermRoundDur) [] full) (cfg.rate/kn.ermRoundDur) &&
       initialShare cfg p == 0 && !allowDownwardJump cfg durable)
     "amortize a persistent initial delay over its carrying break-even time"
   let stopped := {p with knobs := {kn with speedBound := 0}}
   let traversed := {p with knobs := {kn with maxLat := kn.speedBound * kn.ermRoundDur}}
-  check (close (initialPrice cfg p [] full) (2*cfg.rate*kn.speedBound/kn.maxLat) &&
-      initialPrice cfg stopped [] full == 0 && startupShare cfg traversed == 1 &&
-      initialShare cfg p < startupShare cfg p && initialPrice cfg p old full == 0)
-    "limit initial amortization by traversal time without repricing later rises"
+  let lifetime := 1 / swRateHostK (0 : Float)
+  let halved := {stopped with knobs := {kn with speedBound := 0, ermRoundDur := lifetime * Float.log 2}}
+  let faster := {traversed with knobs := {kn with maxLat := 2 * kn.speedBound * kn.ermRoundDur}}
+  let median := baseRttK (0 : Float) 0 0
+  let slow : List (Fin 3 × AlgEdgeEst Float) := [(1,⟨0,0,0,2*median⟩), (2,⟨0,0,0,median/2⟩)]
+  let prompt : List (Fin 3 × AlgEdgeEst Float) := [(1,⟨0,0,0,median⟩), (2,⟨0,0,0,median/2⟩)]
+  let half := probeRenewal cfg halved.knobs.ermRoundDur prompt
+  check (probeRenewal cfg halved.knobs.ermRoundDur [] == 0 &&
+      probeRenewal cfg halved.knobs.ermRoundDur slow.tail == 0 &&
+      probeRenewal cfg halved.knobs.ermRoundDur (slow.tail ++ slow.tail) == 0 &&
+      close half 0.5)
+    "missing remote replies cannot justify a smaller buffer, even with duplicate fast replies"
+  check (close (probeRenewal cfg halved.knobs.ermRoundDur slow) 0.25 &&
+      close (probeRenewal cfg halved.knobs.ermRoundDur slow.reverse) 0.25 &&
+      openingShare cfg halved 0 == startupShare cfg halved)
+    "a slow path reduces the common renewal price in either order, a fast one never raises it"
+  check (close (openingShare cfg halved half) 0.5 &&
+      close (initialPrice cfg halved half [] full) (cfg.rate / halved.knobs.ermRoundDur) &&
+      close (openingShare cfg faster (renewalShare kn.ermRoundDur)) 0.5 && openingShare cfg traversed (renewalShare kn.ermRoundDur) == 1 &&
+      close (initialPrice cfg stopped (renewalShare kn.ermRoundDur) [] full) (2*cfg.rate*renewalShare kn.ermRoundDur/kn.ermRoundDur) &&
+      initialShare cfg p < startupShare cfg p && initialPrice cfg p half old full == 0)
+    "charge the empty buffer for forecast renewal and traversal without repricing later rises"
   let room := discountRoom durable
   let saturated := {durable with knobs := {durable.knobs with
     speedBound := smoothRoom durable / durable.knobs.ermRoundDur}}
@@ -2721,7 +2746,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (delayBalance cfg durable levels cooldown - delayBalance cfg durable old 0)
         (2*drainStep durable) && descentBudget cfg small == small.knobs.maxLat)
     "equal total delay can hide refills and a premature switch earns no cooldown credit"
-  let paid := largeStepPrice cfg small old (fun r => assocGet levels r 0)
+  let paid := largeStepPrice cfg small half old (fun r => assocGet levels r 0)
   check (paid > 0 && close (unpricedFill cfg small old levels paid) 0 &&
       unpricedFill cfg small old levels 0 >
         small.weights.missed * cfg.rate * residualBalance cfg small levels cooldown &&
@@ -2758,11 +2783,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (fillAllowance cfg small 1 0 paid paid) 0 &&
       close (fillAllowance cfg small 0.25 0 paid 0) (small.weights.missed * cfg.rate * 0.25))
     "switch budget pays for a single fill after deducting hold, capped by total delay credit"
-  let first := refineLevels cfg small [] full full risk
-  let free := refineLevels cfg {small with weights := {costs with missed := 0}} [] full full risk
+  let first := refineLevels cfg small half [] full full risk
+  let free := refineLevels cfg {small with weights := {costs with missed := 0}} half [] full full risk
   check (first.1 0 == 0.25 && first.1 1 == 0.25 &&
       close first.2 (cfg.rate * 0.5 / kn.ermRoundDur) && free.1 0 == 1 && free.2 == 0 &&
-      initialPrice cfg small old full == 0)
+      initialPrice cfg small half old full == 0)
     "price initial filling once, retain the incumbent on ties, and honor zero missed weight"
   let emptyStart : AlgState (Fin 3) 2 Float := AlgState.init kn.latGrid
   let fast := {emptyStart with edges := [(1,⟨0,0,0,0.01⟩)]}
@@ -3398,8 +3423,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} sender schedule due by handover index {cutoff} " ++
       s!"({cutoff*cfg.capBlock} prior frames, {fmtF (1000*cutoff.toFloat*cfg.blockDur)} nominal ms)")
     let top := fun _ : Fin R => tkn.maxLat
-    IO.println (s!"{label} initial fill share {fmtF (startupShare cfg params) 7}, " ++
-      s!"maximum nominal cost/s across speakers {fmtF (capPrice cfg params [] top) 5} " ++
+    IO.println (s!"{label} initial fill share lower limit {fmtF (startupShare cfg params) 7}, " ++
+      s!"maximum with renewal {fmtF (openingShare cfg params (renewalShare tkn.ermRoundDur)) 7}, " ++
+      s!"maximum nominal cost/s across speakers {fmtF (capPrice cfg params (renewalShare tkn.ermRoundDur) [] top) 5} " ++
       s!"for {fmtF (1000*tkn.maxLat)} ms each")
     IO.println (s!"{label} smooth range {fmtF (1000*smoothRoom params)} ms, " ++
       s!"eligible for later discount {fmtF (1000*discountRoom params)} ms per speaker")
@@ -3773,6 +3799,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"forecast gain {mean (·.audit.jumpGain)} coarse hold ceiling {mean (·.audit.holdCeiling)}")
     IO.println (s!"  commanded frames/s added {mean (·.audit.grossRise)} " ++
       s!"net {mean (·.audit.netRise)} balance limit {mean (·.audit.riseLimit)}")
+    IO.println s!"  first fill share (zero before a decision) {mean (·.audit.firstShare)}"
     IO.println (s!"  weighted fill/s charged once {mean (fun t => weights.missed*t.audit.grossRise - t.audit.unpaid)} " ++
       s!"unpriced {mean (·.audit.unpaid)} unpriced limit {mean (·.audit.unpaidLimit)}")
     IO.println (s!"  nominal prefix per speaker, unpaid/s {mean (·.audit.prefixUnpaid)} " ++

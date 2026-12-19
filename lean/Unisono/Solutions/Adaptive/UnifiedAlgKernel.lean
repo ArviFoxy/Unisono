@@ -1071,35 +1071,65 @@ def startupShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let reach := sMul p.knobs.speedBound p.knobs.ermRoundDur
   sMax (initialShare cfg p) (sMin s1 (sDiv reach p.knobs.maxLat))
 
+/-- One cold forecast is worth progressively less as its inputs change.
+At the public median switching rate, q is the survival probability of
+one host, link or channel over a decision round. Discounting the future
+rounds by q gives an initial charge of 1 / (1 + q + q² + ...).
+This is a decision price. It uses no sampled rates or switch times. -/
+def renewalShare (roundDur : K) : K :=
+  sSub s1 (sExp (sNeg (sMul (swRateHostK s0) roundDur)))
+
+/-- Only the hosts serving a speaker participate in the initial delay
+decision. The sender already has its own clock. -/
+def speakerEdgesKnown [DecidableEq H] (cfg : AlgConfig H R K) (edges : List (H × AlgEdgeEst K)) :
+    Bool :=
+  (List.finRange R).all fun r =>
+    decide (cfg.host r = cfg.sender) || (lookupEdge edges (cfg.host r)).isSome
+
+/-- Give the renewal charge full weight for a prompt reply. A path
+that takes longer to probe gets proportionally more insurance against
+late delivery. Use the slowest observed round trip for the common cap.
+A timeout with missing remote probes gives no evidence for reducing
+the buffer. Retain the carrying and traversal prices alone. -/
+def probeRenewal [DecidableEq H] (cfg : AlgConfig H R K) (roundDur : K)
+    (edges : List (H × AlgEdgeEst K)) : K :=
+  let median := baseRttK s0 s0 s0
+  let slowest := edges.foldl (fun t e => sMax t e.2.minRtt) median
+  bif speakerEdgesKnown cfg edges then sMul (renewalShare roundDur) (sDiv median slowest) else s0
+
+/-- The ordinary startup share remains a path-independent lower bound. -/
+def openingShare (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) : K :=
+  sMax (startupShare cfg p) (sMin s1 renewal)
+
 /-- Nominal initial fill charge per second. This decision proxy
 does not assume a bound on actual startup mutes. -/
-def initialPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+def initialPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
-  if prev.isEmpty then sMul (startupShare cfg p) (sMax s0 (bufferCost cfg p prev lv)) else s0
+  if prev.isEmpty then sMul (openingShare cfg p renewal) (sMax s0 (bufferCost cfg p prev lv)) else s0
 
 /-- The speed threshold deters changes during playback. There is no
 ongoing playback at the first decision. -/
-def capPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+def capPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
-  if prev.isEmpty then initialPrice cfg p prev lv else sMax s0 (jumpThreshold cfg p prev lv)
+  if prev.isEmpty then initialPrice cfg p renewal prev lv else sMax s0 (jumpThreshold cfg p prev lv)
 
 /-- Compare intermediate deadlines using the same reported delivery
 histogram and the full coupled forecast. Each candidate must pay for
 its own buffering, even when it changes only some speakers. -/
-def capCost (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+def capCost (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) (prev : List (Fin R × K))
     (best : Fin R → K) (score : (Fin R → K) → K) (j : Nat) : K :=
   let lv := cappedLevels p prev best j
-  sAdd (score lv) (capPrice cfg p prev lv)
+  sAdd (score lv) (capPrice cfg p renewal prev lv)
 
 /-- At startup search all caps including intermediate delays. During playback
 search only if hysteresis left a forecast deficit. Return the selected
 levels and the remaining improvement after charging for buffering.
 All candidates are evaluated against the same input window. -/
-def refineLevels (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+def refineLevels (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) (prev : List (Fin R × K))
     (best base : Fin R → K) (score : (Fin R → K) → K) : (Fin R → K) × K :=
-  let incumbent := sAdd (score base) (initialPrice cfg p prev base)
+  let incumbent := sAdd (score base) (initialPrice cfg p renewal prev base)
   if prev.isEmpty || AlgScalar.lt (score best) incumbent then
-    let offer := cheapestCap (max 1 p.knobs.latGrid) (capCost cfg p prev best score)
+    let offer := cheapestCap (max 1 p.knobs.latGrid) (capCost cfg p renewal prev best score)
     if AlgScalar.lt offer.2 incumbent then
       (cappedLevels p prev best offer.1, sSub incumbent offer.2)
     else (base, s0)
@@ -1111,7 +1141,7 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
   let best := chooseBayesErm cfg p edges tgtLat winStats
   let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
   let prob := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
-  (refineLevels cfg p prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
+  (refineLevels cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
 
 /-- Per-decision descent budget shared by the timing gate and speed regulator. -/
 def drainStep (p : DerivedParams K) : K :=
@@ -1231,10 +1261,10 @@ def chooseLevelsHystBaseList [DecidableEq H] (cfg : AlgConfig H R K) (p : Derive
 
 /-- Materialize each vector once per candidate. The score closure uses
 the previously computed table for every cap and every anchor. -/
-def refineLevelsList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+def refineLevelsList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (probList : List (List K)) (tgtLat : K) (prev : List (Fin R × K))
     (best base : List K) : List K × K :=
-  let trial := refineLevels cfg p prev (fun r => best.getD r.val s0) (fun r => base.getD r.val s0)
+  let trial := refineLevels cfg p renewal prev (fun r => best.getD r.val s0) (fun r => base.getD r.val s0)
     (fun lv => evalBayesErmScoreList cfg p probList tgtLat ((List.finRange R).map lv))
   ((List.finRange R).map trial.1, trial.2)
 
@@ -1244,7 +1274,7 @@ def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
   let rows := (List.finRange R).map fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
   let best := chooseBayesErmList cfg p rows tgtLat
   let base := chooseLevelsHystBaseList cfg p rows tgtLat prevLevels best
-  (refineLevelsList cfg p rows tgtLat prevLevels best base).1
+  (refineLevelsList cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) rows tgtLat prevLevels best base).1
 
 /-- Memoized list-returning implementation of `chooseLevelsHyst`: computes `probList`, `LnewList`,
 `LoldList`, and `LstepList` once per call, provably identical to `chooseLevelsHyst`. -/
@@ -1317,11 +1347,11 @@ theorem evalBayesErmScoreList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : De
 
 /-- The evaluator uses the very same minimizing cap and forecast credit
 as the function form, including exact ties. -/
-theorem refineLevelsList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+theorem refineLevelsList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (probTab : Fin R → List K) (tgt : K) (prev : List (Fin R × K)) (best base : Fin R → K) :
     let rs := List.finRange R
-    let x := refineLevels cfg p prev best base (evalBayesErmScore cfg p probTab tgt)
-    refineLevelsList cfg p (rs.map probTab) tgt prev (rs.map best) (rs.map base) =
+    let x := refineLevels cfg p renewal prev best base (evalBayesErmScore cfg p probTab tgt)
+    refineLevelsList cfg p renewal (rs.map probTab) tgt prev (rs.map best) (rs.map base) =
       (rs.map x.1, x.2) := by
   dsimp only [refineLevelsList]
   simp only [finRange_map_getD, evalBayesErmScoreList_eq]
@@ -1530,13 +1560,6 @@ theorem computeLevelList_eq_chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H 
   rw [chooseLevelsHystList_getD_eq]
   congr 1; funext r'
   exact finRange_map_getD _ _ r'
-
-/-- Only the hosts serving a speaker participate in the initial delay
-decision. The sender already has its own clock. -/
-def speakerEdgesKnown [DecidableEq H] (cfg : AlgConfig H R K) (edges : List (H × AlgEdgeEst K)) :
-    Bool :=
-  (List.finRange R).all fun r =>
-    decide (cfg.host r = cfg.sender) || (lookupEdge edges (cfg.host r)).isSome
 
 /-- Give slow links time to answer before committing the common delay.
 A missing response cannot defer the decision past the first handover at

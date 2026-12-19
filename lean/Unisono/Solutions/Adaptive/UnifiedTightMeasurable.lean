@@ -2033,22 +2033,23 @@ private theorem measurable_prevEmpty {prev : β → List (Fin R × ℝ)} (hpl : 
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
 private theorem measurable_refineLevels (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {renewal : β → ℝ} (hr : Measurable renewal)
     {prev : β → List (Fin R × ℝ)} {probTab : β → Fin R → List ℝ} {tgt : β → ℝ}
     {best base : β → Fin R → ℝ} (hpl : Measurable prev)
     (hprob : ∀ r, Measurable fun x => probTab x r) (ht : Measurable tgt)
     (hb : ∀ r, Measurable fun x => best x r) (ha : ∀ r, Measurable fun x => base x r)
     (ho : ∀ r, Measurable fun x => previousGrid p (prev x) r) (r : Fin R) :
-    Measurable fun x => (refineLevels cfg p (prev x) (best x) (base x)
+    Measurable fun x => (refineLevels cfg p (renewal x) (prev x) (best x) (base x)
       (evalBayesErmScore cfg p (probTab x) (tgt x))).1 r := by
   let score x := evalBayesErmScore cfg p (probTab x) (tgt x)
-  let cost x := capCost cfg p (prev x) (best x) (score x)
+  let cost x := capCost cfg p (renewal x) (prev x) (best x) (score x)
   let offer x := cheapestCap (max 1 p.knobs.latGrid) (cost x)
   have hemp := measurable_prevEmpty hpl
   have hinit (lv : β → Fin R → ℝ) (hl : ∀ q, Measurable fun x => lv x q) :
-      Measurable fun x => initialPrice cfg p (prev x) (lv x) :=
-    measurable_cond' hemp (measurable_const.mul
+      Measurable fun x => initialPrice cfg p (renewal x) (prev x) (lv x) :=
+    measurable_cond' hemp ((measurable_const.max (measurable_const.min hr)).mul
       (measurable_const.max (measurable_bufferCost cfg p hpl hl))) measurable_const
-  let incumbent x := sAdd (score x (base x)) (initialPrice cfg p (prev x) (base x))
+  let incumbent x := sAdd (score x (base x)) (initialPrice cfg p (renewal x) (prev x) (base x))
   have hc (j : ℕ) (q : Fin R) : Measurable fun x =>
       cappedLevels p (prev x) (best x) j q :=
     (hb q).min ((ho q).max measurable_const)
@@ -2063,7 +2064,7 @@ private theorem measurable_refineLevels (cfg : AlgConfig H R ℝ) (p : DerivedPa
     have hv : Measurable fun q : β × (ℕ × ℝ) => cost q.1 j := (hcost j).comp measurable_fst
     exact measurable_cond' (measurable_sLt hv (measurable_snd.comp measurable_snd))
       ((measurable_const (a := j)).prodMk hv) measurable_snd
-  have heq : (fun x => (refineLevels cfg p (prev x) (best x) (base x) (score x)).1 r)
+  have heq : (fun x => (refineLevels cfg p (renewal x) (prev x) (best x) (base x) (score x)).1 r)
       = fun x => if (prev x).isEmpty || AlgScalar.lt (score x (best x)) (incumbent x) then
           if AlgScalar.lt (offer x).2 (incumbent x) then
             cappedLevels p (prev x) (best x) (offer x).1 r
@@ -2073,7 +2074,7 @@ private theorem measurable_refineLevels (cfg : AlgConfig H R ℝ) (p : DerivedPa
     unfold refineLevels offer cost incumbent
     dsimp only
     split_ifs <;> rfl
-  change Measurable (fun x => (refineLevels cfg p (prev x) (best x) (base x) (score x)).1 r)
+  change Measurable (fun x => (refineLevels cfg p (renewal x) (prev x) (best x) (base x) (score x)).1 r)
   rw [heq]
   have hbase : Measurable incumbent :=
     (measurable_evalBayesErmScore cfg p hprob ht ha).add (hinit base ha)
@@ -2082,6 +2083,17 @@ private theorem measurable_refineLevels (cfg : AlgConfig H R ℝ) (p : DerivedPa
     (measurable_cond' (measurable_sLt (measurable_snd.comp hchoice) hbase)
       (measurable_comp_nat (f := fun x j => cappedLevels p (prev x) (best x) j r)
         (fun j => hc j r) (measurable_fst.comp hchoice)) (ha r)) (ha r)
+
+private theorem measurable_speakerEdgesKnown (cfg : AlgConfig H R ℝ)
+    {edges : β → List (H × AlgEdgeEst ℝ)} (he : Measurable edges) :
+    Measurable fun x => speakerEdgesKnown cfg (edges x) := by
+  unfold speakerEdgesKnown
+  refine measurable_list_all' ?_ measurable_const
+  exact measurable_bool_or
+    ((Measurable.of_discrete (f := fun r : Fin R => decide (cfg.host r = cfg.sender))).comp
+      measurable_snd)
+    (measurable_option_isSome (measurable_lookupEdge (he.comp measurable_fst)
+      ((Measurable.of_discrete (f := cfg.host)).comp measurable_snd)))
 
 private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
@@ -2095,6 +2107,15 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
   let winS : β → Fin R → AlgSpeakerStats ℝ := fun x r =>
     sumWindowStats p.knobs.latGrid
       ((rounds x).map fun rnd => assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))
+  have hrenew : Measurable fun x => probeRenewal cfg p.knobs.ermRoundDur (edges x) := by
+    let step (a : ℝ) (e : H × AlgEdgeEst ℝ) := max a e.2.minRtt
+    have hstep : Measurable fun y : ℝ × H × AlgEdgeEst ℝ => step y.1 y.2 :=
+      measurable_fst.max ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp
+        (measurable_snd.comp measurable_snd))
+    have hslow := (measurable_list_foldl_id (step := step) (baseRttK 0 0 0) hstep).comp hed
+    simp only [probeRenewal, Bool.cond_eq_ite]
+    exact measurable_cond' (measurable_speakerEdgesKnown cfg hed)
+      (measurable_const.mul (measurable_const.div hslow)) measurable_const
   have hprob : ∀ r : Fin R, Measurable fun x =>
       speakerCombMissProb cfg p (edges x) (tgt x) r (winS x r) := fun r =>
     measurable_speakerCombMissProb cfg p r hed ht
@@ -2187,7 +2208,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
           (measurable_cond' (measurable_sLe hscStep hscOld) (hLstep r) (hLold r))))
   have hfnRaw : ∀ r : Fin R, Measurable fun x =>
       chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r :=
-    measurable_refineLevels cfg p hpl hprob ht hLnew hfnBase hLold
+    measurable_refineLevels cfg p hrenew hpl hprob ht hLnew hfnBase hLold
   have hdownFloor (r : Fin R) : Measurable fun x => drainFloor p (prevLevels x) r := by
     unfold drainFloor
     refine measurable_const.max (measurable_const.min (Measurable.sub ?_ measurable_const))
@@ -2306,17 +2327,6 @@ private theorem measurable_playSampleStep (u gain : ℝ)
       exact measurable_cond' (hg.comp (hb.prodMk hfr))
         ((measurable_some.comp (hk'.prodMk hfr)).prodMk (measurable_some.comp hfr))
         ((measurable_some.comp measurable_snd).prodMk measurable_const)
-
-private theorem measurable_speakerEdgesKnown (cfg : AlgConfig H R ℝ)
-    {edges : β → List (H × AlgEdgeEst ℝ)} (he : Measurable edges) :
-    Measurable fun x => speakerEdgesKnown cfg (edges x) := by
-  unfold speakerEdgesKnown
-  refine measurable_list_all' ?_ measurable_const
-  exact measurable_bool_or
-    ((Measurable.of_discrete (f := fun r : Fin R => decide (cfg.host r = cfg.sender))).comp
-      measurable_snd)
-    (measurable_option_isSome (measurable_lookupEdge (he.comp measurable_fst)
-      ((Measurable.of_discrete (f := cfg.host)).comp measurable_snd)))
 
 omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
 private theorem measurable_levelEmpty {levels : β → List (Fin R × ℝ)}

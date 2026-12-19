@@ -3385,11 +3385,46 @@ theorem jumpThreshold_le_fill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   · exact max_le (min_le_right ..) hle
 
 omit [DecidableEq H] in
+theorem openingShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ) :
+    0 ≤ openingShare cfg p renewal ∧ openingShare cfg p renewal ≤ 1 :=
+  ⟨le_max_of_le_left (startupShare_bounds cfg p).1,
+    max_le (startupShare_bounds cfg p).2 (min_le_left ..)⟩
+
+/-- A handover deadline can force a decision before the last reply.
+Such a timeout supplies no evidence for a higher filling price. -/
+theorem openingShare_missing (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (he : speakerEdgesKnown cfg edges = false) :
+    openingShare cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) = startupShare cfg p := by
+  unfold openingShare probeRenewal
+  rw [he]
+  exact max_eq_left ((min_le_right _ (0 : ℝ)).trans (startupShare_bounds cfg p).1)
+
+/-- Even a stale estimate, an empty table or a nonpositive observation
+cannot raise the charge above the one computed at the prior median. -/
+theorem probeRenewal_le (cfg : AlgConfig H R ℝ) (d : ℝ) (edges : List (H × AlgEdgeEst ℝ)) :
+    probeRenewal cfg d edges ≤ max 0 (renewalShare d) := by
+  unfold probeRenewal
+  cases speakerEdgesKnown cfg edges
+  · exact le_max_left ..
+  let median := baseRttK (0 : ℝ) 0 0
+  let step := fun (t : ℝ) (e : H × AlgEdgeEst ℝ) => max t e.2.minRtt
+  have hm : 0 < median := Real.exp_pos _
+  have h (l : List (H × AlgEdgeEst ℝ)) (t : ℝ) : t ≤ l.foldl step t := by
+    induction l generalizing t with
+    | nil => exact le_rfl
+    | cons e l ih => exact (le_max_left ..).trans (ih (step t e))
+  have hslow := h edges median
+  have htime := hm.trans_le hslow
+  refine (mul_le_mul_of_nonneg_right (le_max_right (0 : ℝ) (renewalShare d))
+    (div_nonneg hm.le htime.le)).trans ?_
+  exact mul_le_of_le_one_right (le_max_left ..) ((div_le_one htime).mpr hslow)
+
+omit [DecidableEq H] in
 private theorem initialPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (prev : List (Fin R × ℝ)) (lv : Fin R → ℝ) : 0 ≤ initialPrice cfg p prev lv := by
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (lv : Fin R → ℝ) : 0 ≤ initialPrice cfg p renewal prev lv := by
   unfold initialPrice
   split
-  · exact mul_nonneg (startupShare_bounds cfg p).1 (le_max_left ..)
+  · exact mul_nonneg (openingShare_bounds cfg p renewal).1 (le_max_left ..)
   exact le_rfl
 
 /-- The initial decision may trade forecast loss for less buffering.
@@ -3398,7 +3433,7 @@ def decisionHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) : ℝ :=
   let best := chooseBayesErm cfg p edges tgtLat winStats
-  if prevLevels.isEmpty then initialPrice cfg p prevLevels best else
+  if prevLevels.isEmpty then initialPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels best else
     let score := evalBayesErmScore cfg p
       (fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)) tgtLat
     holdCharge (jumpThreshold cfg p prevLevels best)
@@ -3438,20 +3473,20 @@ omit [DecidableEq H] in
 /-- The credit is the improvement after accounting for the initial fill
 or the new switch price. The first search always covers every cap. -/
 theorem refineLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
-    let x := refineLevels cfg p prev best base score
-    let incumbent := score base + initialPrice cfg p prev base
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
+    let x := refineLevels cfg p renewal prev best base score
+    let incumbent := score base + initialPrice cfg p renewal prev base
     0 ≤ x.2 ∧ score x.1 + x.2 ≤ incumbent ∧
-      (x = (base, 0) ∨ score x.1 + capPrice cfg p prev x.1 + x.2 = incumbent) ∧
+      (x = (base, 0) ∨ score x.1 + capPrice cfg p renewal prev x.1 + x.2 = incumbent) ∧
       (prev.isEmpty ∨ score best < incumbent → ∀ j ≤ max 1 p.knobs.latGrid,
-        incumbent - x.2 ≤ capCost cfg p prev best score j) := by
-  let cost := capCost cfg p prev best score
+        incumbent - x.2 ≤ capCost cfg p renewal prev best score j) := by
+  let cost := capCost cfg p renewal prev best score
   let offer := cheapestCap (max 1 p.knobs.latGrid) cost
   have hspec := cheapestCap_spec (max 1 p.knobs.latGrid) cost
   let lv := cappedLevels p prev best offer.1
-  let inc := score base + initialPrice cfg p prev base
-  have he : offer.2 = score lv + capPrice cfg p prev lv := hspec.2.1
-  have hc : 0 ≤ capPrice cfg p prev lv := by
+  let inc := score base + initialPrice cfg p renewal prev base
+  have he : offer.2 = score lv + capPrice cfg p renewal prev lv := hspec.2.1
+  have hc : 0 ≤ capPrice cfg p renewal prev lv := by
     unfold capPrice
     split
     · exact initialPrice_nonneg ..
@@ -3462,7 +3497,7 @@ theorem refineLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   · split
     next h =>
       have hlt : offer.2 < inc := of_decide_eq_true h
-      have hx : score lv + capPrice cfg p prev lv + (inc - offer.2)
+      have hx : score lv + capPrice cfg p renewal prev lv + (inc - offer.2)
           = inc := by rw [← he, add_sub_cancel]
       refine ⟨sub_nonneg.mpr hlt.le, ?_, Or.inr hx, fun _ j hj => ?_⟩
       · exact (add_le_add_left (le_add_of_nonneg_right hc) _).trans_eq hx
@@ -3484,13 +3519,13 @@ omit [DecidableEq H] in
 buffer cost among all common caps and the uncapped command.
 This statement concerns the information available at commitment. -/
 theorem first_cap_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
-    let x := refineLevels cfg p [] best best score
-    let charge := fun lv => score lv + initialPrice cfg p [] lv
+    (renewal : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
+    let x := refineLevels cfg p renewal [] best best score
+    let charge := fun lv => score lv + initialPrice cfg p renewal [] lv
     charge x.1 + x.2 = charge best ∧
       ∀ j ≤ max 1 p.knobs.latGrid, charge x.1 ≤ charge (cappedLevels p [] best j) := by
   intro x charge
-  obtain ⟨_,_,he,hl⟩ := refineLevels_spec cfg p [] best best score
+  obtain ⟨_,_,he,hl⟩ := refineLevels_spec cfg p renewal [] best best score
   have hx : charge x.1 + x.2 = charge best := by
     rcases he with he | he
     · change x = (best,0) at he
@@ -3523,7 +3558,7 @@ theorem chooseLevelsHyst_gradual (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     simp only [chooseLevelsHystBase, hn, Bool.false_eq_true, ↓reduceIte, hlt, ite_self]
     rfl
   have hr : chooseLevelsHystRaw cfg p edges tgt win prev = best := by
-    change (refineLevels cfg p prev best (chooseLevelsHystBase cfg p edges tgt win prev) score).1 = _
+    change (refineLevels cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prev best (chooseLevelsHystBase cfg p edges tgt win prev) score).1 = _
     rw [hb]
     have h : AlgScalar.lt (score best) (sAdd (score best) s0) = false :=
       decide_eq_false (by change ¬ score best < score best + 0; rw [add_zero]; exact lt_irrefl _)
@@ -3538,7 +3573,7 @@ theorem chooseLevelsHystBase_score_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
     let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
     let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
-    evalBayesErmScore cfg p probTab tgtLat base + initialPrice cfg p prevLevels base
+    evalBayesErmScore cfg p probTab tgtLat base + initialPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels base
       ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
         + decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
   intro probTab
@@ -3578,7 +3613,7 @@ theorem chooseLevelsHystRaw_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParam
       ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
         + decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
   intro probTab
-  have hr := refineLevels_spec cfg p prevLevels (chooseBayesErm cfg p edges tgtLat winStats)
+  have hr := refineLevels_spec cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels (chooseBayesErm cfg p edges tgtLat winStats)
     (chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels)
     (evalBayesErmScore cfg p probTab tgtLat)
   exact ((le_add_of_nonneg_right hr.1).trans hr.2.1).trans
@@ -3719,7 +3754,7 @@ private theorem drain_grid_bounds (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.max
 /-- Coarse envelope for comparisons that must eliminate the forecast
 altogether. The window bound uses the smaller decision-specific charge. -/
 def holdCeiling (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
-  capPrice cfg p prev (fun _ => p.knobs.maxLat)
+  capPrice cfg p (max 0 (renewalShare p.knobs.ermRoundDur)) prev (fun _ => p.knobs.maxLat)
 
 theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
@@ -3744,7 +3779,9 @@ theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedPara
   unfold decisionHoldCharge holdCharge holdCeiling capPrice initialPrice
   dsimp only
   split_ifs with _ h
-  · exact mul_le_mul_of_nonneg_left (max_le_max le_rfl hbuf) (startupShare_bounds cfg p).1
+  · have hshare := openingShare_bounds cfg p (max 0 (renewalShare p.knobs.ermRoundDur))
+    exact mul_le_mul (max_le_max le_rfl (min_le_min le_rfl (probeRenewal_le cfg _ edges)))
+      (max_le_max le_rfl hbuf) (le_max_left ..) hshare.1
   · exact le_max_left _ _
   · exact max_le_max le_rfl ((le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))).trans htop)
 

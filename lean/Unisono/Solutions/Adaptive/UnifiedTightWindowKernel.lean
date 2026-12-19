@@ -32,9 +32,9 @@ def isLargeStep (p : DerivedParams K) (prev : List (Fin R × K)) (raw : Fin R �
   !prev.isEmpty && (List.finRange R).any fun r =>
     AlgScalar.lt gate (AlgScalar.abs (sSub (raw r) (previousGrid p prev r)))
 
-def largeStepPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+def largeStepPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (raw : Fin R → K) : K :=
-  if isLargeStep p prev raw then transitionPrice cfg p prev raw else initialPrice cfg p prev raw
+  if isLargeStep p prev raw then transitionPrice cfg p prev raw else initialPrice cfg p renewal prev raw
 
 /-- Cost of one full buffer fill, using the levels actually stored by
 the sender after the downward limiter. Unlike a forecast price this
