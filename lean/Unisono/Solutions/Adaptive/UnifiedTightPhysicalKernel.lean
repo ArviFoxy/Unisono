@@ -146,13 +146,16 @@ def repair (k parity b : Nat) (arrived : Nat → Bool) : Option Repair :=
   else none
 
 /-- Attribute the first timely service in send order. A later copy supplies
-the missing symbol itself. Any other pivotal symbol completes the rank. -/
+the block itself. Distinguish the parity symbols completing the rank
+from other systematic symbols that supply the final independent row. -/
 inductive ServiceKind where
-  | initial | copy | decode
+  | initial | copy | parity | decode
   deriving DecidableEq, Repr
 
-def serviceKind (original q : Nat) (own : Bool) : ServiceKind :=
-  if q ≤ original then .initial else if own then .copy else .decode
+def serviceKind (original q : Nat) (own parity : Bool) : ServiceKind :=
+  if q ≤ original then .initial
+  else if parity then .parity
+  else if own then .copy else .decode
 
 /-- Credit only the first symbol that completes delivery. Before the
 original is selected its history is fixed. Starting with the original,

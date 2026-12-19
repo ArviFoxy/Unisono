@@ -352,6 +352,7 @@ private theorem tightEpochInv_step_timer (dep : Deployment H R) (lookahead : ℕ
             by_cases hEq : h' = dep.sender
             · subst hEq; exact fun e he _ => hsw_all e he
             · rw [(hnon_sender_pres h' hEq).2.2.1]; exact hq_up q hqlt _ hswq
+          recent_cache := by rw [hhc, hcache_pres.1]; exact ih.recent_cache
           cache_capRead := by rw [hhc, hcache_pres.1]; exact ih.cache_capRead
           capRef_exact := fun h' => by
             rw [hhc]
@@ -597,6 +598,7 @@ private theorem tightEpochInv_step_arrival_audio (dep : Deployment H R) (lookahe
         · rw [Function.update_of_ne hEq] at hq
           obtain ⟨h1', h2'⟩ := ih.held_inv h' q hq
           exact ⟨h1', fun e he hle => (h2' e he hle).trans (hsw_mono_all h').2.1⟩
+      recent_cache := by rw [hhc, hsender_pres.2.2.2.2.1]; exact ih.recent_cache
       cache_capRead := by rw [hhc, hsender_pres.2.2.2.2.1]; exact ih.cache_capRead
       capRef_exact := fun h' ref refRead tgt' hcr => by
         rw [hhc]
@@ -935,6 +937,7 @@ private theorem tightEpochInv_step_arrival_pong (dep : Deployment H R) (lookahea
         by_cases hEq : h' = dep.sender
         · subst hEq; exact fun e he _ => hsw_all e he
         · rw [(hnon_sender_pres h' hEq).2.2.1]; exact hq_up q hqlt _ hswq
+      recent_cache := by rw [hhc, hcache_eq]; exact ih.recent_cache
       cache_capRead := by rw [hhc, hcache_eq]; exact ih.cache_capRead
       capRef_exact := fun h' => by
         rw [hhc]
@@ -1073,6 +1076,7 @@ private theorem tightEpochInv_step_arrival (dep : Deployment H R) (lookahead : �
                 rw [hsym] at hi; simp only [hhist, hhc, (hpres h').2.2.1]; exact ih.symbols_inv h' g i hi q hq
               held_inv := fun h' q hq => by
                 rw [hheld] at hq; simp only [hhist, hhc, (hpres h').2.2.1]; exact ih.held_inv h' q hq
+              recent_cache := by simp only [hhc, (hpres dep.sender).2.2.2.2.2.1]; exact ih.recent_cache
               cache_capRead := by simp only [hhc, (hpres dep.sender).2.2.2.2.2.1]; exact ih.cache_capRead
               capRef_exact := fun h' => by simp only [hhc, (hpres h').2.2.2.2.2.2.1]; exact ih.capRef_exact h'
               startup_blocks := by rw [hhist, hhc]; exact ih.startup_blocks }
@@ -1209,6 +1213,7 @@ private theorem tightEpochInv_step_arrival (dep : Deployment H R) (lookahead : �
                 rw [hheld] at hq; rw [hhist, hhc]
                 obtain ⟨h1', h2'⟩ := ih.held_inv h' q hq
                 exact ⟨h1', fun e he hle => (h2' e he hle).trans (hvt_sw h').2⟩
+              recent_cache := by simp only [hhc, hsender_pres.2.2.2.2.1]; exact ih.recent_cache
               cache_capRead := by simp only [hhc, hsender_pres.2.2.2.2.1]; exact ih.cache_capRead
               capRef_exact := fun h' => by simp only [hhc, hcr_pres h']; exact ih.capRef_exact h'
               startup_blocks := by rw [hhist, hhc]; exact ih.startup_blocks }
@@ -1378,6 +1383,7 @@ private theorem tightEpochInv_step_arrival (dep : Deployment H R) (lookahead : �
                 rw [hsym] at hi; simp only [hhist, hhc, (hpres h').2.2.1]; exact ih.symbols_inv h' g i hi q hq
               held_inv := fun h' q hq => by
                 rw [hheld] at hq; simp only [hhist, hhc, (hpres h').2.2.1]; exact ih.held_inv h' q hq
+              recent_cache := by simp only [hhc, (hpres dep.sender).2.2.2.2.2.1]; exact ih.recent_cache
               cache_capRead := by simp only [hhc, (hpres dep.sender).2.2.2.2.2.1]; exact ih.cache_capRead
               capRef_exact := fun h' => by simp only [hhc, (hpres h').2.2.2.2.2.2.1]; exact ih.capRef_exact h'
               startup_blocks := by rw [hhist, hhc]; exact ih.startup_blocks }
@@ -1407,6 +1413,7 @@ theorem tightEpochInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights
           inFlight_inv := fun _ hm => by cases hm
           symbols_inv := fun _ _ _ hi => by cases hi
           held_inv := fun _ _ hq => by cases hq
+          recent_cache := fun _ h => (Nat.not_lt_zero _ h).elim
           cache_capRead := fun _ he => by rw [hst0] at he; cases he
           capRef_exact := fun h _ _ _ hcr => by rw [hst0] at hcr; cases hcr
           startup_blocks := fun _ => Nat.zero_le _ }

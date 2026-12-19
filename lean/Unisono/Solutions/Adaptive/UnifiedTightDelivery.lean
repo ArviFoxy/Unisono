@@ -307,10 +307,22 @@ theorem gateOutbound_admits_split_audio (p : DerivedParams ℝ) (capBlock : ℕ)
   simp only [Option.isSome_some, ↓reduceIte, hcond]
   exact List.mem_cons_self ..
 
-/-- **Deterministic admission for a second `.audioFresh` candidate (`par`) immediately following
-`sys`:** if `recent.length + 2 ≤ freshMsgs` and `(recent.length + 2) * capBlock ≤ freshFrames`,
-BOTH `sys` and `par` are admitted by `gateOutbound`! -/
-theorem gateOutbound_admits_pair_audio (p : DerivedParams ℝ) (capBlock : ℕ) (now : ℝ)
+private theorem freshGateStep_append (p : DerivedParams ℝ) (capBlock : ℕ) (now : ℝ)
+    (xs : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
+    (acc : List ((AlgLane × H) × List (ℝ × ℕ)) × List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))) :
+    ∃ rest, (xs.foldl (freshGateStep p capBlock now) acc).2.reverse = acc.2.reverse ++ rest := by
+  induction xs generalizing acc with
+  | nil => exact ⟨[], (List.append_nil _).symm⟩
+  | cons x xs ih =>
+    rw [List.foldl_cons]
+    obtain ⟨rest,h⟩ := ih (freshGateStep p capBlock now acc x)
+    rw [h]
+    dsimp only [freshGateStep]
+    split_ifs <;> first | exact ⟨rest, rfl⟩ | exact ⟨x :: rest, by simp⟩
+
+/-- Preserve both packet positions, including when the two symbols and
+headers agree. Membership alone would allow a single transmission. -/
+private theorem gateOutbound_pair_prefix (p : DerivedParams ℝ) (capBlock : ℕ) (now : ℝ)
     (log : List ((AlgLane × H) × List (ℝ × ℕ)))
     (pre post : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
     {dst : H} {msg1 msg2 : AlgMsg H R ℝ} {sym1 sym2 : ℕ × ℕ}
@@ -322,12 +334,15 @@ theorem gateOutbound_admits_pair_audio (p : DerivedParams ℝ) (capBlock : ℕ) 
         AlgScalar.lt (sSub now physRateBoundK) y.1).length + 2 ≤ p.freshMsgs)
     (hfCap : (((assocGet log (.audioFresh, dst) []).filter fun y =>
         AlgScalar.lt (sSub now physRateBoundK) y.1).length + 2) * capBlock ≤ p.freshFrames) :
-    (dst, msg2, some sym2) ∈
-      (gateOutbound p capBlock now log
-        (pre ++ (dst, msg1, some sym1) :: (dst, msg2, some sym2) :: post)).2 := by
-  change (dst, msg2, some sym2) ∈ ((pre ++ (dst, msg1, some sym1) :: (dst, msg2, some sym2) :: post).foldl
-    (freshGateStep p capBlock now) (log, [])).2.reverse
-  rw [List.mem_reverse, List.foldl_append, List.foldl_cons, List.foldl_cons]
+    ∃ rest, (gateOutbound p capBlock now log
+        (pre ++ (dst, msg1, some sym1) :: (dst, msg2, some sym2) :: post)).2 =
+      (gateOutbound p capBlock now log pre).2 ++
+        (dst, msg1, some sym1) :: (dst, msg2, some sym2) :: rest := by
+  change ∃ rest, ((pre ++ (dst, msg1, some sym1) :: (dst, msg2, some sym2) :: post).foldl
+    (freshGateStep p capBlock now) (log, [])).2.reverse =
+      (pre.foldl (freshGateStep p capBlock now) (log, [])).2.reverse ++
+        (dst, msg1, some sym1) :: (dst, msg2, some sym2) :: rest
+  rw [List.foldl_append, List.foldl_cons, List.foldl_cons]
   set acc1 := pre.foldl (freshGateStep p capBlock now) (log, [])
   have hlog1 : assocGet acc1.1 (.audioFresh, dst) [] = assocGet log (.audioFresh, dst) [] :=
     freshGateStep_foldl_log_eq_of_none p capBlock now .audioFresh dst pre (log, []) hpre
@@ -356,7 +371,11 @@ theorem gateOutbound_admits_pair_audio (p : DerivedParams ℝ) (capBlock : ℕ) 
         (dst, msg1, some sym1) :: acc1.2) else acc1) = _
     simp only [hcond1, ↓reduceIte]
   rw [hacc2]
-  refine freshGateStep_foldl_mem_snd p capBlock now (dst, msg2, some sym2) post _ ?_
+  obtain ⟨rest,hr⟩ := freshGateStep_append p capBlock now post
+    (freshGateStep p capBlock now
+      (assocSet acc1.1 (.audioFresh, dst) (rec0 ++ [(now, capBlock)]),
+        (dst, msg1, some sym1) :: acc1.2) (dst, msg2, some sym2))
+  refine ⟨rest, hr.trans ?_⟩
   dsimp only [freshGateStep]
   rw [hln2, assocGet_assocSet_self (α := AlgLane × H)]
   set rec1 := (rec0 ++ [(now, capBlock)]).filter fun y => AlgScalar.lt (sSub now physRateBoundK) y.1
@@ -381,7 +400,30 @@ theorem gateOutbound_admits_pair_audio (p : DerivedParams ℝ) (capBlock : ℕ) 
     have hsucc : (rec1.length + 1) * capBlock = rec1.length * capBlock + capBlock := Nat.succ_mul _ _
     omega
   simp only [Option.isSome_some, ↓reduceIte, hcond2]
-  exact List.mem_cons_self ..
+  simp only [List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append]
+
+/-- **Deterministic admission for a second `.audioFresh` candidate (`par`) immediately following
+`sys`:** if `recent.length + 2 ≤ freshMsgs` and `(recent.length + 2) * capBlock ≤ freshFrames`,
+BOTH `sys` and `par` are admitted by `gateOutbound`! -/
+theorem gateOutbound_admits_pair_audio (p : DerivedParams ℝ) (capBlock : ℕ) (now : ℝ)
+    (log : List ((AlgLane × H) × List (ℝ × ℕ)))
+    (pre post : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
+    {dst : H} {msg1 msg2 : AlgMsg H R ℝ} {sym1 sym2 : ℕ × ℕ}
+    (hln1 : laneOfMsg msg1 (some sym1) = .audioFresh)
+    (hln2 : laneOfMsg msg2 (some sym2) = .audioFresh)
+    (hpre : ∀ x ∈ pre, (laneOfMsg x.2.1 x.2.2, x.1) ≠ (.audioFresh, dst))
+    (hblk : ∀ y ∈ assocGet log (.audioFresh, dst) [], y.2 = capBlock)
+    (hmCap : ((assocGet log (.audioFresh, dst) []).filter fun y =>
+        AlgScalar.lt (sSub now physRateBoundK) y.1).length + 2 ≤ p.freshMsgs)
+    (hfCap : (((assocGet log (.audioFresh, dst) []).filter fun y =>
+        AlgScalar.lt (sSub now physRateBoundK) y.1).length + 2) * capBlock ≤ p.freshFrames) :
+    (dst, msg2, some sym2) ∈
+      (gateOutbound p capBlock now log
+        (pre ++ (dst, msg1, some sym1) :: (dst, msg2, some sym2) :: post)).2 := by
+  obtain ⟨rest,he⟩ := gateOutbound_pair_prefix p capBlock now log pre post
+    hln1 hln2 hpre hblk hmCap hfCap
+  rw [he]
+  exact List.mem_append_right _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
 
 omit [DecidableEq H] in
 private theorem repairSlots_step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -1573,11 +1615,9 @@ theorem unifiedTightSolution_handed_audio_noDrop (dep : Deployment H R) (lookahe
   have ha2 : a.1 = dst := congrArg Prod.snd heq
   exact hdst_pre ((ha1.symm.trans ha2) ▸ hd)
 
-/-- **Deterministic zero-drop paced MDS-FEC parity (`unifiedTightSolution_handed_parity_noDrop`):**
-under `tightFreshAudioBudgetOk`, whenever `stepHanded` schedules parity symbol `j` for previous
-coding group `prevG = b / tp.fecK - 1` toward `dst ∈ cfg.remotes` at a kept handover `b`, that
-parity packet is ALSO admitted by `gateOutbound` with ZERO drop! -/
-theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookahead : ℕ+)
+/-- A scheduled parity follows the original in the gated batch, with no
+earlier packet for this destination. This fixes both channel ordinals. -/
+theorem unifiedTightSolution_handed_parity_pair (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n b j : ℕ}
     (hbud : tightFreshAudioBudgetOk dep lookahead c knobs)
     (hnext : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext = b)
@@ -1598,10 +1638,13 @@ theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookah
     let now := (w.clock dep.sender).read (w.source.handed b)
     let frames := (w.source.brings b).map fun m => (m, w.target m)
     let rep := w.source.reported b
-    ∃ capRead tgtLat info,
-      (dst, AlgMsg.audio b (b * cfg.capBlock) capRead tgtLat true info,
-        some (b / tp.fecK - 1, tp.fecK + j))
-        ∈ (stepHost cfg tp dep.sender st ⟨now, .handed frames rep⟩).2.sends := by
+    ∃ capRead tgtLat info, ∃ pre post : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)),
+      (∀ x ∈ pre, x.1 ≠ dst) ∧
+      (stepHost cfg tp dep.sender st ⟨now, .handed frames rep⟩).2.sends = pre ++
+        (dst, AlgMsg.audio b (b * cfg.capBlock) capRead tgtLat true info,
+          some (b / tp.fecK, b % tp.fecK)) ::
+        (dst, AlgMsg.audio b (b * cfg.capBlock) capRead tgtLat true info,
+          some (b / tp.fecK - 1, tp.fecK + j)) :: post := by
   intro w cfg tp st now frames rep
   obtain ⟨hcap_eq, hlog_all⟩ := freshAudioLogInv_run dep lookahead c knobs p la n
   have hst_cap : st.capCount = b := hcap_eq.trans hnext
@@ -1715,17 +1758,58 @@ theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookah
         ≤ (tightMaxKeptPerPhysSec dep - 1)
           + tp.fecParities * ((tightMaxKeptPerPhysSec dep - 1) / tp.fecK + 1) + 2 := by omega
     exact (Nat.mul_le_mul_right cfg.capBlock hle1).trans hbud2
-  refine gateOutbound_admits_pair_audio tp cfg.capBlock now st.log
-    ((preR.flatMap mkAud).map fun a => (a.1, a.2.1, some a.2.2))
+  let pre := (preR.flatMap mkAud).map fun a => (a.1, a.2.1, some a.2.2)
+  have hpre : ∀ x ∈ pre, x.1 ≠ dst := by
+    intro x hx
+    obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hx
+    obtain ⟨d, hd, had⟩ := List.mem_flatMap.mp ha
+    have ha1 := handedMkAud_fst cfg tp st now frames rep d had
+    exact fun he => hdst_pre ((ha1.symm.trans he) ▸ hd)
+  let msg := AlgMsg.audio (H := H) b (b * cfg.capBlock) capRead tgtLat true info
+  obtain ⟨rest,he⟩ := gateOutbound_pair_prefix tp cfg.capBlock now st.log pre
     ((postR.flatMap mkAud).map fun a => (a.1, a.2.1, some a.2.2))
-    ?_ ?_ (fun x hx heq => ?_) hblk hmCap hfCap
-  · rfl
-  · rfl
-  · rw [List.mem_map] at hx; obtain ⟨a, ha, rfl⟩ := hx
-    rw [List.mem_flatMap] at ha; obtain ⟨d, hd, had⟩ := ha
-    have ha1 : a.1 = d := handedMkAud_fst cfg tp st now frames rep d had
-    have ha2 : a.1 = dst := congrArg Prod.snd heq
-    exact hdst_pre ((ha1.symm.trans ha2) ▸ hd)
+    (dst := dst) (msg1 := msg) (msg2 := msg)
+    (sym1 := (b / tp.fecK,b % tp.fecK)) (sym2 := (b / tp.fecK - 1, tp.fecK + j)) rfl rfl
+    (fun x hx h => hpre x hx (congrArg Prod.snd h)) hblk hmCap hfCap
+  refine ⟨(gateOutbound tp cfg.capBlock now st.log pre).2, rest, ?_, he⟩
+  exact fun x hx => hpre x (gateOutbound_mem' hx)
+
+/-- **Deterministic zero-drop paced MDS-FEC parity (`unifiedTightSolution_handed_parity_noDrop`):**
+under `tightFreshAudioBudgetOk`, whenever `stepHanded` schedules parity symbol `j` for previous
+coding group `prevG = b / tp.fecK - 1` toward `dst ∈ cfg.remotes` at a kept handover `b`, that
+parity packet is ALSO admitted by `gateOutbound` with ZERO drop! -/
+theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n b j : ℕ}
+    (hbud : tightFreshAudioBudgetOk dep lookahead c knobs)
+    (hnext : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext = b)
+    (hkept : (unifiedWorld dep p).source.kept b = true)
+    {dst : H} (hdst : dst ∈ (AlgConfig.ofDeployment dep).remotes)
+    (hslot : pacedParitySlot (tightParamsOfDeployment dep lookahead c knobs).fecK
+      (min (tightParamsOfDeployment dep lookahead c knobs).fecParities
+        (assocGet (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).fecPar dst 0))
+      b = some j)
+    (hcache : ((List.range (tightParamsOfDeployment dep lookahead c knobs).fecK).all fun m =>
+      (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).cache.any fun e =>
+        e.1 == (b / (tightParamsOfDeployment dep lookahead c knobs).fecK - 1)
+          * (tightParamsOfDeployment dep lookahead c knobs).fecK + m) = true) :
+    let w := unifiedWorld dep p
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep lookahead c knobs
+    let st := tightHostStateAt dep lookahead c knobs w la dep.sender n
+    let now := (w.clock dep.sender).read (w.source.handed b)
+    let frames := (w.source.brings b).map fun m => (m, w.target m)
+    let rep := w.source.reported b
+    ∃ capRead tgtLat info,
+      (dst, AlgMsg.audio b (b * cfg.capBlock) capRead tgtLat true info,
+        some (b / tp.fecK - 1, tp.fecK + j))
+        ∈ (stepHost cfg tp dep.sender st ⟨now, .handed frames rep⟩).2.sends := by
+  intro w cfg tp st now frames rep
+  obtain ⟨a,t,i,pre,post,_,h⟩ := unifiedTightSolution_handed_parity_pair dep lookahead c knobs p la
+    hbud hnext hkept hdst hslot hcache
+  refine ⟨a,t,i,?_⟩
+  change (stepHost cfg tp dep.sender st ⟨now,.handed frames rep⟩).2.sends = _ at h
+  rw [h]
+  exact List.mem_append_right _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
 
 end FreshAudioZeroDrop
 

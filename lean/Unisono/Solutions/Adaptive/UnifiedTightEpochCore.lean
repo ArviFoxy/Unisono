@@ -800,6 +800,16 @@ structure TightEpochInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
         * (AlgConfig.ofDeployment dep).capBlock
       ∧ ∀ e ∈ tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la n, e.sw ≤ q →
           e.sw ≤ (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).switchFrame
+  /-- Any kept block among the last cacheCap handovers is still in
+  the sender cache. Lost handovers consume no cache capacity. -/
+  recent_cache :
+    ∀ a, a < ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext →
+      (unifiedWorld dep p).source.kept a = true →
+      ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext - a ≤
+        (tightParamsOfDeployment dep lookahead c knobs).cacheCap →
+      ∃ pre e post, (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).cache =
+        pre ++ e :: post ∧ e.1 = a ∧
+        post.length + a < ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext
   cache_capRead :
     ∀ entry ∈ (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la dep.sender n).cache,
       entry.1 < ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext
@@ -1070,6 +1080,7 @@ theorem tightEpochInv_of_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
       inFlight_inv := by simp only [hhist, hst]; exact ih.inFlight_inv
       symbols_inv := fun h g i => by simp only [hhist, hst, hhost]; exact ih.symbols_inv h g i
       held_inv := fun h => by simp only [hhist, hst, hhost]; exact ih.held_inv h
+      recent_cache := by simp only [hst, hhost]; exact ih.recent_cache
       cache_capRead := by simp only [hst, hhost]; exact ih.cache_capRead
       capRef_exact := fun h => by simp only [hst, hhost]; exact ih.capRef_exact h
       startup_blocks := by rw [hhist, hst]; exact ih.startup_blocks }
@@ -1085,6 +1096,27 @@ theorem mem_remotes_ne_sender (dep : Deployment H R) {dst : H}
 theorem codedSendOf_none_authorize (k : ℕ+) (bs : ℕ) (held : Finset ℕ) :
     (codedSendOf k bs none).authorize held = .raw ∅ := by
   simp [codedSendOf, CodedSend.authorize]
+
+private theorem keepSuffix {α : Type} (cap : ℕ) (pre tail : List α)
+    (h : tail.length ≤ cap) :
+    ∃ pre', (pre ++ tail).drop ((pre ++ tail).length - cap) = pre' ++ tail := by
+  have hd : (pre ++ tail).length - cap ≤ pre.length := by rw [List.length_append]; omega
+  exact ⟨_,List.drop_append_of_le_length hd⟩
+
+private theorem keepRecent {α : Type} {cap a b : ℕ} {xs : List (ℕ × α)}
+    (x : ℕ × α) (hx : x.1 = b) (ha : a < b+1) (hc : b+1-a ≤ cap)
+    (ih : a < b → ∃ pre e post, xs = pre ++ e :: post ∧ e.1 = a ∧ post.length + a < b) :
+    ∃ pre e post, pushBounded cap x xs = pre ++ e :: post ∧ e.1 = a ∧ post.length + a < b+1 := by
+  by_cases h : a = b
+  · obtain ⟨pre,hpre⟩ := keepSuffix cap xs [x] (by rw [List.length_singleton]; omega)
+    exact ⟨pre,x,[],hpre,hx.trans h.symm,by simp [h]⟩
+  obtain ⟨pre,e,post,rfl,he,hpost⟩ := ih (by omega)
+  obtain ⟨pre',hpre⟩ := keepSuffix cap pre (e :: (post ++ [x])) (by
+    rw [List.length_cons,List.length_append,List.length_singleton]; omega)
+  refine ⟨pre',e,post ++ [x],?_,he,by rw [List.length_append,List.length_singleton]; omega⟩
+  unfold pushBounded
+  simp only [List.append_assoc,List.cons_append]
+  exact hpre
 
 /-- Helper: `stepHanded` preserves `TightEpochInv`. -/
 theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
@@ -1462,6 +1494,31 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
           obtain ⟨hqlt, hswq⟩ := ih.held_inv h' q hq
           rw [hbn] at hqlt
           exact ⟨by rw [hhc1]; exact hqlt.trans hlt_succ, hq_up q hqlt _ hswq⟩
+      recent_cache := by
+        rw [hhc1,hv dep.sender,ite_eq_left rfl]
+        have hprev := ih.recent_cache
+        rw [hbn] at hprev
+        intro a ha hkeep hsize
+        have hold (hlt : a < b) := hprev a hlt hkeep ((Nat.sub_le_sub_right (Nat.le_succ b) a).trans hsize)
+        dsimp only [obs,stepHost,toAlgObs,stepHanded]
+        split
+        · rename_i hlost
+          have hab : a < b := by
+            by_contra! h
+            have he : a = b := by omega
+            subst a
+            have hpos := dep.devBlockSize_pos none
+            change w.source.kept b = true at hkeep
+            simp only [frames,CaptureDevice.brings_of_kept hkeep,CaptureDevice.block] at hlost
+            change ((List.range' (b * dep.devBlockSize none)
+              ((b+1)*dep.devBlockSize none - b*dep.devBlockSize none)).map _).isEmpty = true at hlost
+            rw [add_mul,one_mul,Nat.add_sub_cancel_left] at hlost
+            cases hs : dep.devBlockSize none with
+            | zero => omega
+            | succ k => rw [hs,List.range'_succ,List.map_cons] at hlost; contradiction
+          obtain ⟨pre,e,post,hp,he,hlen⟩ := hold hab
+          exact ⟨pre,e,post,hp,he,hlen.trans (Nat.lt_succ_self _)⟩
+        · exact keepRecent _ hcap_eq ha hsize hold
       cache_capRead := fun entry hent => by
         rw [hv dep.sender, ite_eq_left rfl] at hent
         dsimp only [obs, stepHost, toAlgObs, stepHanded] at hent
@@ -1625,6 +1682,8 @@ theorem tightEpochInv_step_asked (dep : Deployment H R) (lookahead : ℕ+) (c : 
       held_inv := fun h' q hq => by
         rw [hheld] at hq
         simp only [hhist, hhc, (hpres h').2.2.1]; exact ih.held_inv h' q hq
+      recent_cache := by
+        simp only [hhc, (hpres dep.sender).2.2.2.2.2.1]; exact ih.recent_cache
       cache_capRead := by
         simp only [hhc, (hpres dep.sender).2.2.2.2.2.1]; exact ih.cache_capRead
       capRef_exact := fun h' => by

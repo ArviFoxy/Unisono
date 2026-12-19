@@ -1609,9 +1609,10 @@ def issuedAt (q : ℕ) : Time :=
   if he : ∃ n, q < (σ.states w la (n+1)).sentCount i j then σ.eventTime w la (Nat.find he)
   else 0
 
-private theorem issuedAt_eq {n l : ℕ} {msg : M} {cs : CodedSend}
+private theorem issuedStep_eq {n l : ℕ} {msg : M} {cs : CodedSend}
     (hs : (sendsAt σ w la n i)[l]? = some (j,msg,cs)) :
-    issuedAt σ w la i j (numberAt σ w la i j n l) = σ.eventTime w la n := by
+    ∃ he : ∃ m, numberAt σ w la i j n l < (σ.states w la (m+1)).sentCount i j,
+      Nat.find he = n := by
   have hm : Monotone (fun m => (σ.states w la m).sentCount i j) :=
     monotone_nat_of_le_succ fun m => (Nat.le_add_right _ _).trans (sent_step σ w la i j m).ge
   have hx : numberAt σ w la i j n l < (σ.states w la (n+1)).sentCount i j := by
@@ -1623,7 +1624,13 @@ private theorem issuedAt_eq {n l : ℕ} {msg : M} {cs : CodedSend}
   have hn : Nat.find he = n := by
     refine le_antisymm (Nat.find_min' he hx) (le_of_not_gt fun h => ?_)
     exact (not_lt_of_ge ((hm h).trans (Nat.le_add_right _ _))) (Nat.find_spec he)
-  rw [issuedAt, dite_eq_left he, hn]
+  exact ⟨he,hn⟩
+
+private theorem issuedAt_eq {n l : ℕ} {msg : M} {cs : CodedSend}
+    (hs : (sendsAt σ w la n i)[l]? = some (j,msg,cs)) :
+    issuedAt σ w la i j (numberAt σ w la i j n l) = σ.eventTime w la n := by
+  obtain ⟨he,hn⟩ := issuedStep_eq σ w la i j hs
+  rw [issuedAt,dite_eq_left he,hn]
 
 private theorem same_decision (w' : World H R) (hc : w.clock = w'.clock)
     (hs : w.source = w'.source) (hd : w.speaker = w'.speaker) (ht : w.target = w'.target)
@@ -1683,6 +1690,43 @@ def offered (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (i : ℕ) : Prop :=
     (sendsAt σ w la n dep.sender)[l]? = some (dep.host r,msg,cs) ∧
     CodedSend.authorize ((σ.states w la (n+1)).held dep.sender) cs =
       .fec (fecGroup k (AlgConfig.ofDeployment dep).capBlock (b/k)) i
+
+omit [Fintype H] in
+/-- A directed packet ordinal identifies at most one authorized symbol,
+including when a batch interleaves multiple destinations. -/
+theorem offered_unique (kn : TightKnobs ℝ) (p : UnifiedSpace H R) {i i' : ℕ}
+    (hi : offered dep la c r b q kn p i) (hi' : offered dep la c r b q kn p i') : i = i' := by
+  let σ := unifiedTightSolution dep la c kn
+  let w := unifiedWorld dep p
+  let dst := dep.host r
+  obtain ⟨n,l,m,s,hq,hs,ha⟩ := hi
+  obtain ⟨n',l',m',s',hq',hs',ha'⟩ := hi'
+  have hn := issuedStep_eq σ w la dep.sender dst hs
+  have hn' := issuedStep_eq σ w la dep.sender dst hs'
+  rw [hq] at hn
+  rw [hq'] at hn'
+  obtain ⟨_,hn⟩ := hn
+  obtain ⟨_,hn'⟩ := hn'
+  have hn'' := hn.symm.trans hn'
+  clear hn hn'
+  subst n'
+  unfold numberAt at hq hq'
+  have hl := Nat.add_left_cancel (hq.trans hq'.symm)
+  have hm := Unisono.Solutions.Adaptive.countTo_mono (sendsAt σ w la n dep.sender) dst
+  have he : l = l' := by
+    rcases lt_trichotomy l l' with h | h | h
+    · have hx := hm (show l+1 ≤ l' from h)
+      dsimp only [σ,w,dst] at hx
+      rw [Unisono.Solutions.Adaptive.countTo_succ (j := dep.host r) hs rfl,hl] at hx
+      exact (Nat.not_succ_le_self _ hx).elim
+    · exact h
+    · have hx := hm (show l'+1 ≤ l from h)
+      dsimp only [σ,w,dst] at hx
+      rw [Unisono.Solutions.Adaptive.countTo_succ (j := dep.host r) hs' rfl,← hl] at hx
+      exact (Nat.not_succ_le_self _ hx).elim
+  subst l'
+  obtain rfl : s = s' := (Prod.mk.inj (Prod.mk.inj (Option.some.inj (hs.symm.trans hs'))).2).2
+  exact (CodedSend.fec.inj (ha.symm.trans ha')).2
 
 theorem measurable_offered (kn : TightKnobs ℝ) (i : ℕ) :
     MeasurableSet {p | offered dep la c r b q kn p i} := by

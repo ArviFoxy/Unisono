@@ -8,6 +8,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightRisk
 public import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 import Unisono.Solutions.Adaptive.SenderHolds
+import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 
 /-!
 # Delivery by the sender's deadline
@@ -117,12 +118,17 @@ private theorem lintegral_serviceEvent :
   rw [lintegral_avg _ (measurable_avg _ (measurable_serviceEvent ..)),
     lintegral_avg _ (measurable_serviceEvent ..)]
 
+/-- An authorized parity row for this group at this ordinal. -/
+def parityOffered (kn : TightKnobs ℝ) (p : UnifiedSpace H R) : Prop :=
+  ∃ i : ℕ, (tightParamsOfDeployment dep la c kn).fecK ≤ i ∧ offered dep la c r b q kn p i
+
 /-- Partition by send order and the offered symbol. This test is independent
 of whether the channel delivers that symbol. -/
 def servicePart (kn : TightKnobs ℝ) (kind : ServiceKind)
     (f : UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   let own := b % (tightParamsOfDeployment dep la c kn).fecK
-  if serviceKind j q (decide (offered dep la c r b q kn p own)) = kind then f p else 0
+  if serviceKind j q (decide (offered dep la c r b q kn p own))
+      (decide (parityOffered dep la c r b q kn p)) = kind then f p else 0
 
 private theorem measurable_servicePart (kn : TightKnobs ℝ) (kind : ServiceKind)
     {f : UnifiedSpace H R → ℝ≥0∞} (hf : Measurable f) :
@@ -132,8 +138,16 @@ private theorem measurable_servicePart (kn : TightKnobs ℝ) (kind : ServiceKind
     apply measurable_to_bool
     simpa only [Set.preimage, Set.mem_singleton_iff, decide_eq_true_eq] using
       measurable_offered dep la c r b q kn own
-  exact Measurable.ite (hm ((Set.to_countable {a | serviceKind j q a = kind}).measurableSet))
-    hf measurable_const
+  have hpar : Measurable fun p => decide (parityOffered dep la c r b q kn p) := by
+    apply measurable_to_bool
+    simp only [Set.preimage, Set.mem_singleton_iff, decide_eq_true_eq]
+    simp only [parityOffered,Set.ofPred_exists]
+    refine MeasurableSet.iUnion fun i => ?_
+    by_cases hi : (tightParamsOfDeployment dep la c kn).fecK ≤ i
+    · simpa only [hi,true_and] using measurable_offered dep la c r b q kn i
+    · simp [hi]
+  exact Measurable.ite ((hm.prodMk hpar) ((Set.to_countable
+    {a : Bool × Bool | serviceKind j q a.1 a.2 = kind}).measurableSet)) hf measurable_const
 
 /-- The expectation identity holds for each mechanism separately, even
 though later feedback and repair decisions can depend on this outcome. -/
@@ -155,7 +169,10 @@ private theorem lintegral_servicePart (kind : ServiceKind) :
   refine lintegral_congr fun p => ?_
   change (∫⁻ u, ∫⁻ v, part event (redrawPacket p dep.sender (dep.host r) q u v)
     ∂unitUniform ∂unitUniform) = _
-  simp only [part,servicePart,refreshed_offer]
+  have hp (u v : ℝ) : parityOffered dep la c r b q kn
+      (redrawPacket p dep.sender (dep.host r) q u v) ↔ parityOffered dep la c r b q kn p := by
+    simp only [parityOffered, refreshed_offer]
+  simp only [part,servicePart,hp,refreshed_offer]
   split <;> first | rfl | simp
 
 end Send
@@ -166,6 +183,247 @@ section Feedback
 
 open Unisono.Solutions.Adaptive (sendsAt numberAt codedSendOf fecGroup
   handed_frames_held codedSolution_held_mono)
+
+open Unisono.Solutions.Adaptive (countTo countTo_eq_countP)
+
+omit [Fintype H] in
+private theorem nextIndex {Msg : Type} (dst : H) (sym repairSym : ℕ × ℕ) (start : ℕ)
+    (msg : Msg) (pre post : List (H × Msg × Option (ℕ × ℕ)))
+    (code : Option (ℕ × ℕ) → CodedSend) (hp : ∀ x ∈ pre, x.1 ≠ dst) :
+    let pkt := (dst,msg,some sym)
+    let sends := pre ++ pkt :: (dst,msg,some repairSym) :: post
+    let batch := sends.map fun s => (s.1,s.2.1,code s.2.2)
+    systematicIndex dst sym start sends = some start ∧
+      batch[pre.length+1]? = some (dst,msg,code (some repairSym)) ∧
+      countTo batch (pre.length+1) dst = 1 := by
+  induction pre with
+  | nil => simp [systematicIndex, countTo_eq_countP]
+  | cons x xs ih =>
+    obtain ⟨d,m,s⟩ := x
+    have hd : d ≠ dst := hp _ (List.mem_cons_self ..)
+    have h := ih fun y hy => hp y (List.mem_cons_of_mem _ hy)
+    simpa [systematicIndex, hd, countTo_eq_countP, List.countP_cons] using h
+
+omit [DecidableEq H] [Fintype H] in
+/-- Reserving even one repair residue already implies the two lane
+budgets for the original and all reserved repairs. -/
+private theorem budget_of_residue {b : ℕ} (h :
+    b % (tightParamsOfDeployment dep la c kn).fecK <
+      (tightParamsOfDeployment dep la c kn).fecParities) :
+    tightFreshAudioBudgetOk dep la c kn := by
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c kn
+  let span := freshSpan cfg
+  let slots := audioSlots cfg tp
+  have hh : span + 2 ≤ slots := by
+    by_contra! he
+    change b % tp.fecK < parityLimit span tp.fecK slots at h
+    simp [parityLimit, Nat.sub_eq_zero_of_le he.le] at h
+  exact ((tightFreshAudioBudgetOk_iff_slots dep la c kn 0).mpr
+    ⟨Nat.zero_le _, by simpa only [freshReserve,zero_mul,add_zero] using hh⟩).1
+
+/-- At a paced slot the sender cache covers the entire preceding group
+exactly when capture kept all its blocks. Even the last possible row
+requires at most k + (parities - 1) prior handovers of history. -/
+theorem parityCache_iff_kept (p : UnifiedSpace H R) (b j : ℕ) :
+    let tp := tightParamsOfDeployment dep la c kn
+    let n := handoverStep dep la c hk p b
+    let st := senderAt dep la c kn (unifiedWorld dep p) n
+    pacedParitySlot tp.fecK (min tp.fecParities (assocGet st.fecPar (dep.host r) 0)) b = some j →
+    (((List.range tp.fecK).all fun m =>
+      st.cache.any fun e => e.1 == (b / tp.fecK - 1) * tp.fecK + m) = true ↔
+      ∀ m < tp.fecK, (unifiedWorld dep p).source.kept ((b / tp.fecK - 1) * tp.fecK + m) = true) := by
+  intro tp n st hslot
+  have hR : 0 < R := lt_of_le_of_lt (Nat.zero_le r.val) r.isLt
+  have inv := tightEpochInv_run dep la c hk p la hR n
+  rw [List.all_eq_true]
+  constructor
+  · intro hc m hm
+    obtain ⟨e,he,hb⟩ := List.any_eq_true.mp (hc m (List.mem_range.mpr hm))
+    rw [← beq_iff_eq.mp hb]
+    exact (inv.cache_capRead e he).2.2.2
+  intro hkeep m hm
+  have hm' := List.mem_range.mp hm
+  have hpace : 1 ≤ b / tp.fecK ∧ b % tp.fecK < tp.fecParities := by
+    unfold pacedParitySlot at hslot
+    split at hslot
+    · rename_i h
+      exact ⟨h.1,lt_of_lt_of_le h.2 (Nat.min_le_left ..)⟩
+    · contradiction
+  have he : (b / tp.fecK - 1) * tp.fecK + tp.fecK + b % tp.fecK = b := by
+    rw [← Nat.succ_mul,Nat.succ_eq_add_one,Nat.sub_add_cancel hpace.1,Nat.div_add_mod' b tp.fecK]
+  have hcap : tp.fecK + (tp.fecParities - 1) ≤ tp.cacheCap := le_max_left _ _
+  have hn : ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).handedNext = b :=
+    (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la b)).1
+  have hrecent := inv.recent_cache
+  rw [hn] at hrecent
+  have ha : (b / tp.fecK - 1) * tp.fecK + m < b := by omega
+  have hs : b - ((b / tp.fecK - 1) * tp.fecK + m) ≤ tp.cacheCap := by omega
+  obtain ⟨pre,e,post,hp,hb,_⟩ := hrecent _ ha (hkeep m hm') hs
+  refine List.any_eq_true.mpr ⟨e,?_,beq_iff_eq.mpr hb⟩
+  unfold st senderAt
+  rw [hp]
+  exact List.mem_append_right _ (List.mem_cons_self ..)
+
+include hk in
+/-- When capture kept the preceding group and the current handover,
+the pacing decision suffices to authorize a row for the whole group. Its
+packet number on this link immediately follows that of the new block. -/
+theorem freshParity_offered (p : UnifiedSpace H R) (b a j : ℕ)
+    (hr : dep.host r ≠ dep.sender) (hkept : (unifiedWorld dep p).source.kept b) :
+    let tp := tightParamsOfDeployment dep la c kn
+    let n := handoverStep dep la c hk p b
+    let st := senderAt dep la c kn (unifiedWorld dep p) n
+    a / tp.fecK = b / tp.fecK - 1 →
+    pacedParitySlot tp.fecK (min tp.fecParities (assocGet st.fecPar (dep.host r) 0)) b = some j →
+    (∀ m < tp.fecK, (unifiedWorld dep p).source.kept ((b / tp.fecK - 1) * tp.fecK + m) = true) →
+    let σ := unifiedTightSolution dep la c kn
+    let q := (σ.states (unifiedWorld dep p) la n).sentCount dep.sender (dep.host r)
+    originalIndex dep la c hk p r b = some q ∧ offered dep la c r a (q+1) kn p (tp.fecK+j) := by
+  intro tp n st ha hslot hgroup
+  have hcache := (parityCache_iff_kept dep la c hk r p b j hslot).mpr hgroup
+  let cfg := AlgConfig.ofDeployment dep
+  let σ := unifiedTightSolution dep la c kn
+  let w := unifiedWorld dep p
+  let k := DerivedParams.fecKPos tp
+  have hk' : (k : ℕ) = tp.fecK := max_eq_right (show 1 ≤ tp.fecK from le_max_left _ _)
+  let dst := dep.host r
+  let q := (σ.states w la n).sentCount dep.sender dst
+  let sym := (b / tp.fecK, b % tp.fecK)
+  let repairSym := (b / tp.fecK - 1, tp.fecK+j)
+  have hb : tightFreshAudioBudgetOk dep la c kn := by
+    apply budget_of_residue dep la c (b := b)
+    unfold pacedParitySlot at hslot
+    split at hslot
+    · rename_i h
+      exact lt_of_lt_of_le h.2 (Nat.min_le_left ..)
+    · contradiction
+  have hm : dst ∈ cfg.remotes :=
+    List.mem_filter.mpr ⟨host_mem_algConfig_hosts dep r,decide_eq_true hr⟩
+  have hn := Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la b)
+  obtain ⟨cap,t,i,pre,post,hpre,hbatch⟩ :=
+    unifiedTightSolution_handed_parity_pair dep la c kn p la hb hn.1 hkept hm hslot hcache
+  let msg := AlgMsg.audio (H := H) b (b * cfg.capBlock) cap t true i
+  have he : handoverBatch dep la c hk p b = pre ++
+      (dst,msg,some sym) :: (dst,msg,some repairSym) :: post := hbatch
+  obtain ⟨hi,hget,hnum⟩ := nextIndex dst sym repairSym q msg pre post
+    (codedSendOf k cfg.capBlock) hpre
+  obtain ⟨_,_,hout⟩ := handover_facts dep la c hk p b
+  rw [he] at hout
+  refine ⟨?_,n,pre.length+1,msg,codedSendOf k cfg.capBlock (some repairSym),?_,?_,?_⟩
+  · unfold originalIndex
+    rw [he]
+    exact hi
+  · unfold numberAt
+    rw [hout,hnum]
+  · rw [hout]
+    exact hget
+  · have hR : 0 < R := lt_of_le_of_lt (Nat.zero_le r.val) r.isLt
+    have hneeds : (fecGroup k cfg.capBlock (b / tp.fecK - 1)).needs (tp.fecK+j) ⊆
+        (σ.states w la (n+1)).held dep.sender := by
+      have hge : ¬tp.fecK+j < (k : ℕ) := by rw [hk']; omega
+      rw [FecGroup.needs]
+      split
+      · rename_i hx
+        exact (hge hx).elim
+      intro f hf
+      obtain ⟨m,_,hfm⟩ := Finset.mem_biUnion.mp hf
+      have hm' : m.val < tp.fecK := lt_of_lt_of_eq m.isLt hk'
+      obtain ⟨e,he',heq⟩ := List.any_eq_true.mp
+        (List.all_eq_true.mp hcache m.val (List.mem_range.mpr hm'))
+      obtain ⟨hlt,_,_,hkeep⟩ := (tightEpochInv_run dep la c hk p la hR n).cache_capRead e he'
+      have hh := handed_frames_held σ w la (bs := cfg.capBlock)
+        (fun d => by unfold cfg; rw [capBlock_eq]; rfl) n e.1 hlt hkeep
+      rw [beq_iff_eq.mp heq] at hh
+      change f ∈ Ico (((b / tp.fecK - 1) * (k : ℕ) + m.val) * cfg.capBlock)
+        (((b / tp.fecK - 1) * (k : ℕ) + m.val + 1) * cfg.capBlock) at hfm
+      rw [hk'] at hfm
+      exact (hh.trans (codedSolution_held_mono σ w la dep.sender (Nat.le_succ n))) hfm
+    have ha' : a / (k : ℕ) = b / tp.fecK - 1 := by rw [hk',ha]
+    unfold repairSym
+    rw [ha']
+    exact ite_eq_left hneeds
+
+/-- One missing degree of freedom. The systematic symbol for the
+target block is absent, the offered parity row is allocated and new,
+and earlier timely parity falls exactly one short of the missing data. -/
+def oneShort (k parity b i : ℕ) (seen : ℕ → Bool) : Prop :=
+  ¬seen (b % k) ∧ i < k + parity ∧ ¬seen i ∧
+    (∑ t ∈ range parity, (seen (k+t)).toNat) + 1 =
+      ∑ t ∈ range k, (!(seen t)).toNat
+
+private theorem parityRank {k parity b i : ℕ} (hk : 0 < k) (hi : k ≤ i)
+    (f g : ℕ → Bool) (hg : ∀ z, g z ↔ f z ∨ z = i) :
+    (¬(repair k parity b f).isSome ∧ (repair k parity b g).isSome) ↔
+      oneShort k parity b i f := by
+  have hd (z : ℕ) (hz : z < k) : g z = f z :=
+    Bool.eq_iff_iff.mpr ((hg z).trans (or_iff_left (ne_of_lt (hz.trans_le hi))))
+  have hd' : (∑ z ∈ range k, (!(g z)).toNat) = ∑ z ∈ range k, (!(f z)).toNat :=
+    sum_congr rfl fun z hz => by rw [hd z (mem_range.mp hz)]
+  have ht (z : ℕ) : (g (k+z)).toNat = (f (k+z)).toNat +
+      if z = i-k then (!(f i)).toNat else 0 := by
+    by_cases h : z = i-k
+    · rw [h,Nat.add_sub_of_le hi,ite_eq_left rfl, (hg i).mpr (.inr rfl)]
+      cases f i <;> rfl
+    have he : k+z ≠ i := by omega
+    rw [Bool.eq_iff_iff.mpr ((hg (k+z)).trans (or_iff_left he)),ite_eq_right h,add_zero]
+  have he : (∑ z ∈ range parity, (g (k+z)).toNat) =
+      (∑ z ∈ range parity, (f (k+z)).toNat) + if i < k+parity then (!(f i)).toNat else 0 := by
+    simp_rw [ht]
+    rw [sum_add_distrib,sum_ite_eq']
+    simp only [mem_range,show i-k < parity ↔ i < k+parity by omega]
+  have hno := repair_shortfall k parity b f
+  rw [Bool.eq_false_iff] at hno
+  have hyes := not_congr (repair_shortfall k parity b g)
+  rw [Bool.not_eq_false] at hyes
+  unfold Ne at hno
+  rw [hno,hyes,hd _ (Nat.mod_lt b hk),hd',he,oneShort]
+  by_cases ho : f (b % k) = true
+  · simp [ho]
+  by_cases h : i < k+parity <;> cases f i <;> simp [ho,h]
+  omega
+
+private theorem pivotal_parity (p : UnifiedSpace H R) (b q i : ℕ)
+    (hi : (tightParamsOfDeployment dep la c kn).fecK ≤ i)
+    (ho : offered dep la c r b q kn p i) :
+    let tp := tightParamsOfDeployment dep la c kn
+    pivotal dep la c hk r b q p ↔ oneShort tp.fecK tp.fecParities b i
+      (fun z => decide (timelyBefore dep la c hk r b q p z)) := by
+  intro tp
+  have he : ((DerivedParams.fecKPos tp : ℕ+) : ℕ) = tp.fecK :=
+    max_eq_right (show 1 ≤ tp.fecK from le_max_left _ _)
+  unfold pivotal recoveredBefore
+  dsimp only
+  unfold tp at he
+  rw [he]
+  refine parityRank (show 1 ≤ tp.fecK from le_max_left _ _) hi _ _ fun z => ?_
+  simp only [decide_eq_true_eq]
+  exact or_congr_right ⟨fun hz => offered_unique dep la c r b q kn p hz ho,
+    fun hz => hz.symm ▸ ho⟩
+
+/-- A parity offer earns its deadline mass only if it can complete the
+group and the original was already selected. Earlier service is charged
+to the initial term, avoiding a second credit for the same prefix. -/
+theorem parity_credit_of_offered (p : UnifiedSpace H R) (b j q i : ℕ)
+    (hi : (tightParamsOfDeployment dep la c kn).fecK ≤ i)
+    (ho : offered dep la c r b q kn p i) :
+    let tp := tightParamsOfDeployment dep la c kn
+    servicePart dep la c r b j q kn .parity (serviceMass dep la c hk r b T j q) p =
+      if originalSelected dep la c hk r b j T p ∧ j < q ∧ oneShort tp.fecK tp.fecParities b i
+          (fun z => decide (timelyBefore dep la c hk r b q p z)) then
+        ENNReal.ofReal (timelyMass dep la c hk r b q p) else 0 := by
+  intro tp
+  have he := pivotal_parity dep la c hk r p b q i hi ho
+  dsimp only at he
+  unfold tp
+  rw [← he]
+  have hp : parityOffered dep la c r b q kn p := ⟨i,hi,ho⟩
+  by_cases hj : j < q
+  · simp only [servicePart,serviceKind,hp,Nat.not_le.mpr hj,decide_true,↓reduceIte,
+      serviceMass,packetCredit,serviceCredit,decide_eq_true_eq,Nat.not_lt.mpr hj.le,
+      show (s0 : ℝ) = 0 from rfl,hj,true_and]
+    split_ifs <;> simp_all
+  · simp [servicePart,serviceKind, Nat.le_of_not_gt hj,hj]
 
 omit [Fintype H] in
 include hk in
@@ -348,6 +606,108 @@ def serviceFramesBy (kind : ServiceKind) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (AlgConfig.ofDeployment dep).capBlock * ∑' b, ∑' j, ∑' q,
     servicePart dep la c r b j q kn kind (serviceMass dep la c hk r b T j q) p
 
+/-- Candidate handover for row t of the group containing a. -/
+def parityHandover (k a t : ℕ) := (a / k + 1) * k + t
+
+/-- Enumerate only the finite set of allocated rows. All tests use
+the real capture mask and the sender's decision at that handover. -/
+def pacedRows (p : UnifiedSpace H R) (a : ℕ) : Finset ℕ :=
+  let w := unifiedWorld dep p
+  let tp := tightParamsOfDeployment dep la c kn
+  (range tp.fecParities).filter fun t =>
+    let b := parityHandover tp.fecK a t
+    let st := senderAt dep la c kn w (handoverStep dep la c hk p b)
+    w.source.kept b = true ∧
+    pacedParitySlot tp.fecK (min tp.fecParities (assocGet st.fecPar (dep.host r) 0)) b = some t ∧
+    ∀ m < tp.fecK, w.source.kept (a / tp.fecK * tp.fecK + m) = true
+
+def pacedOrdinal (p : UnifiedSpace H R) (a t : ℕ) : ℕ :=
+  let b := parityHandover (tightParamsOfDeployment dep la c kn).fecK a t
+  let n := handoverStep dep la c hk p b
+  let σ := unifiedTightSolution dep la c kn
+  (σ.states (unifiedWorld dep p) la n).sentCount dep.sender (dep.host r) + 1
+
+private theorem pacedRows_offer (p : UnifiedSpace H R) (a t : ℕ)
+    (hr : dep.host r ≠ dep.sender) (ht : t ∈ pacedRows dep la c hk r p a) :
+    offered dep la c r a (pacedOrdinal dep la c hk r p a t) kn p
+      ((tightParamsOfDeployment dep la c kn).fecK+t) := by
+  let tp := tightParamsOfDeployment dep la c kn
+  let b := parityHandover tp.fecK a t
+  obtain ⟨_,hkept,hs,hgroup⟩ := mem_filter.mp ht
+  have hslot := hs
+  unfold pacedParitySlot at hs
+  split at hs
+  · rename_i h
+    have ht' : b % tp.fecK = t := Option.some.inj hs
+    have hk' : 0 < tp.fecK := show 1 ≤ tp.fecK from le_max_left _ _
+    have hg : a / tp.fecK = b / tp.fecK - 1 := by
+      have hdiv := Nat.div_add_mod' b tp.fecK
+      rw [ht'] at hdiv
+      have he : b / tp.fecK = a / tp.fecK + 1 :=
+        Nat.eq_of_mul_eq_mul_right hk' (Nat.add_right_cancel hdiv)
+      rw [he,Nat.add_sub_cancel]
+    refine (freshParity_offered dep la c hk r p b a t hr hkept hg hslot ?_).2
+    rw [← hg]
+    exact hgroup
+  · contradiction
+
+/-- Credit a scheduled row exactly one step from full rank. The
+original's ordinal j and this row's ordinal q are on the same link. -/
+def pacedCredit (p : UnifiedSpace H R) (a j : ℕ) : ℝ≥0∞ :=
+  let tp := tightParamsOfDeployment dep la c kn
+  ∑ t ∈ pacedRows dep la c hk r p a,
+    let q := pacedOrdinal dep la c hk r p a t
+    if j < q ∧ oneShort tp.fecK tp.fecParities a (tp.fecK+t)
+        (fun z => decide (timelyBefore dep la c hk r a q p z)) then
+      ENNReal.ofReal (timelyMass dep la c hk r a q p) else 0
+
+private theorem pacedCredit_le (p : UnifiedSpace H R) (a j : ℕ)
+    (hs : originalSelected dep la c hk r a j T p) :
+    pacedCredit dep la c hk r p a j ≤ ∑' q,
+      servicePart dep la c r a j q kn .parity (serviceMass dep la c hk r a T j q) p := by
+  let ord := pacedOrdinal dep la c hk r p a
+  let rows := pacedRows dep la c hk r p a
+  have hinj : Set.InjOn ord rows := by
+    intro t ht u hu he
+    have h := pacedRows_offer dep la c hk r p a t hs.1 ht
+    have h' := pacedRows_offer dep la c hk r p a u hs.1 hu
+    unfold ord at he
+    rw [he] at h
+    exact Nat.add_left_cancel (offered_unique dep la c r a _ kn p h h')
+  refine le_trans ?_ (sum_le_tsum (rows.image ord))
+  rw [sum_image hinj]
+  unfold pacedCredit
+  refine le_of_eq (sum_congr rfl fun t ht => ?_)
+  have h := pacedRows_offer dep la c hk r p a t hs.1 ht
+  unfold ord
+  rw [parity_credit_of_offered dep la c hk r T p a j _ _ (Nat.le_add_right _ _) h]
+  simp only [hs,true_and]
+
+/-- Finite parity credit per draw. There is one sum over handovers
+before T and at most fecParities tests per block, with no search over
+packet numbers or cache states. -/
+def pacedFrames (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  if dep.host r = dep.sender then 0 else
+    (AlgConfig.ofDeployment dep).capBlock * ∑ a ∈ handoversBefore dep p T,
+      (originalIndex dep la c hk p r a).elim 0 (pacedCredit dep la c hk r p a)
+
+theorem pacedFrames_le (p : UnifiedSpace H R) :
+    pacedFrames dep la c hk r T p ≤ serviceFramesBy dep la c hk r T .parity p := by
+  unfold pacedFrames serviceFramesBy
+  by_cases hr : dep.host r = dep.sender
+  · rw [ite_eq_left hr]; exact zero_le
+  rw [ite_eq_right hr]
+  refine mul_le_mul_right (le_trans ?_ (sum_le_tsum (handoversBefore dep p T))) _
+  refine sum_le_sum fun a ha => ?_
+  cases he : originalIndex dep la c hk p r a with
+  | none => exact zero_le
+  | some j =>
+    have hs : originalSelected dep la c hk r a j T p :=
+      ⟨hr,(mem_handoversBefore dep p T a).mp ha,he⟩
+    refine (pacedCredit_le dep la c hk r T p a j hs).trans ?_
+    refine le_trans ?_ (sum_le_tsum {j})
+    rw [sum_singleton]
+
 /-- Count realized first successes using the very same partition. -/
 def firstFramesBy (kind : ServiceKind) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (AlgConfig.ofDeployment dep).capBlock * ∑' b, ∑' j, ∑' q,
@@ -370,14 +730,14 @@ private theorem measurable_serviceFramesBy (kind : ServiceKind) :
 private theorem splitService (p : UnifiedSpace H R) :
     let byKind := serviceFramesBy dep la c hk r T
     averagedServiceFrames dep la c hk r T p =
-      byKind .initial p + byKind .copy p + byKind .decode p := by
+      byKind .initial p + byKind .copy p + byKind .parity p + byKind .decode p := by
   intro byKind
   rw [averagedServiceFrames_eq]
   simp only [byKind,serviceFramesBy,← mul_add,← tsum_add]
   refine congrArg (_ * ·) (tsum_congr fun b => tsum_congr fun j => tsum_congr fun q => ?_)
   simp only [servicePart]
   cases serviceKind j q (decide (offered dep la c r b q kn p
-    (b % (tightParamsOfDeployment dep la c kn).fecK))) <;> simp
+    (b % (tightParamsOfDeployment dep la c kn).fecK))) (decide (parityOffered dep la c r b q kn p)) <;> simp
 
 end Block
 
@@ -777,25 +1137,69 @@ def serviceCharge : ℝ≥0∞ :=
 def expectedServiceBy (kind : ServiceKind) : ℝ≥0∞ :=
   ∫⁻ p, roomMean (fun r => serviceFramesBy dep la c hk r T kind) p ∂unifiedMeasure
 
+/-- The full-prior parity term only samples histories one row short.
+The deadline and the decision to send can both depend on earlier losses. -/
+def expectedParity : ℝ≥0∞ :=
+  let tp := tightParamsOfDeployment dep la c kn
+  ∫⁻ p, roomMean (fun r p => (AlgConfig.ofDeployment dep).capBlock *
+    ∑' b, ∑' j, ∑' q, if originalSelected dep la c hk r b j T p ∧ j < q ∧
+      ∃ i, tp.fecK ≤ i ∧ offered dep la c r b q kn p i ∧
+        oneShort tp.fecK tp.fecParities b i (fun z => decide (timelyBefore dep la c hk r b q p z))
+      then ENNReal.ofReal (timelyMass dep la c hk r b q p) else 0) p ∂unifiedMeasure
+
+theorem expectedServiceBy_parity :
+    expectedServiceBy dep la c hk T .parity = expectedParity dep la c hk T := by
+  unfold expectedServiceBy expectedParity
+  refine lintegral_congr fun p => ?_
+  rw [roomMean,roomMean]
+  refine congrArg (_ * ·) (sum_congr rfl fun r _ => ?_)
+  unfold serviceFramesBy
+  refine congrArg (_ * ·) (tsum_congr fun b => tsum_congr fun j => tsum_congr fun q => ?_)
+  by_cases h : parityOffered dep la c r b q kn p
+  · obtain ⟨i,hi,ho⟩ := h
+    rw [parity_credit_of_offered dep la c hk r T p b j q i hi ho]
+    congr 1
+    apply propext
+    refine and_congr_right fun _ => and_congr_right fun _ => ⟨fun hs => ⟨i,hi,ho,hs⟩,?_⟩
+    rintro ⟨z,_,hz,hs⟩
+    exact (offered_unique dep la c r b q kn p hz ho) ▸ hs
+  · symm
+    refine (ite_eq_right fun ⟨_,_,i,hi,ho,_⟩ => h ⟨i,hi,ho⟩).trans ?_
+    by_cases hj : q ≤ j
+    · simp [servicePart,serviceKind,hj]
+    by_cases ho : offered dep la c r b q kn p (b % (tightParamsOfDeployment dep la c kn).fecK)
+      <;> simp [servicePart,serviceKind,hj,h,ho]
+
+/-- Unconditional lower credit from the actual paced slots. The
+cache, gate and frame authorization checks have all been discharged. -/
+theorem pacedFrames_le_expectedParity :
+    (∫⁻ p, roomMean (fun r => pacedFrames dep la c hk r T) p ∂unifiedMeasure) ≤
+      expectedParity dep la c hk T := by
+  rw [← expectedServiceBy_parity,expectedServiceBy]
+  refine lintegral_mono fun p => ?_
+  exact mul_le_mul_right (sum_le_sum fun r _ => pacedFrames_le dep la c hk r T p) _
+
 /-- Each credit reduces the same unconditional charge. Take the expectations
 before subtracting. A failed transmission can still have positive mass. -/
 theorem serviceCharge_eq :
     let credit := expectedServiceBy dep la c hk T
     serviceCharge dep la c hk T =
       (∫⁻ p, roomMean (fun r p => ENNReal.ofReal (serviceDebit dep la c hk r T p)) p
-        ∂unifiedMeasure) - credit .initial - credit .copy - credit .decode := by
+        ∂unifiedMeasure) - credit .initial - credit .copy - credit .parity - credit .decode := by
   intro credit
   have hm (k : ServiceKind) := fun r => measurable_serviceFramesBy dep la c hk r T k
   unfold serviceCharge
-  rw [← tsub_add_eq_tsub_tsub,← tsub_add_eq_tsub_tsub]
+  rw [← tsub_add_eq_tsub_tsub,← tsub_add_eq_tsub_tsub,← tsub_add_eq_tsub_tsub]
   apply congrArg (_ - ·)
   simp only [credit,expectedServiceBy]
   rw [lintegral_mean (fun r => measurable_averagedServiceFrames dep la c hk r T),
-    lintegral_mean (hm .initial),lintegral_mean (hm .copy),lintegral_mean (hm .decode),
-    ← mul_add,← mul_add,← sum_add_distrib,← sum_add_distrib]
+    lintegral_mean (hm .initial),lintegral_mean (hm .copy),lintegral_mean (hm .parity),
+    lintegral_mean (hm .decode),← mul_add,← mul_add,← mul_add,
+    ← sum_add_distrib,← sum_add_distrib,← sum_add_distrib]
   refine congrArg (_ * ·) (sum_congr rfl fun r _ => ?_)
   simp_rw [splitService dep la c hk r T]
-  rw [lintegral_add_right _ (hm .decode r),lintegral_add_left (hm .initial r),add_assoc]
+  rw [lintegral_add_right _ (hm .decode r), lintegral_add_right _ (hm .parity r),
+    lintegral_add_left (hm .initial r), add_assoc, add_assoc]
 
 theorem playback_le_serviceCharge :
     (∫⁻ p, (unifiedWorld dep p).accruedOutputs
@@ -825,7 +1229,7 @@ theorem unifiedTightSolution_longRun_missed_service :
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (playback_le_serviceCharge dep la c hk t) _)
 
-/-- Price originals, copies and rank completions at their own send
+/-- Price originals, copies, parity and other systematic completions at their own send
 times. Subtract their expectations before taking the common limsup
 with the other five objectives. The debit includes the signed playback
 adjustment, including local and unissued blocks. -/
@@ -834,7 +1238,8 @@ def weightedServicePrefix : ℝ≥0∞ :=
   let debit := ∫⁻ p, roomMean (fun r p => ENNReal.ofReal (serviceDebit dep la c hk r T p)) p
     ∂unifiedMeasure
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
-    c.missed * (debit - credit .initial - credit .copy - credit .decode)
+    c.missed * (debit - credit .initial - credit .copy - expectedParity dep la c hk T -
+      credit .decode)
 
 theorem schedulePrefix_le_weightedService :
     (∫⁻ p, schedulePrefix dep la c hk T p ∂unifiedMeasure) ≤
@@ -842,7 +1247,7 @@ theorem schedulePrefix_le_weightedService :
   unfold schedulePrefix weightedServicePrefix
   dsimp only
   rw [lintegral_add_left (measurable_nonMissPrefix dep la c T kn),
-    lintegral_const_mul' _ _ ENNReal.coe_ne_top, ← serviceCharge_eq]
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top, ← expectedServiceBy_parity, ← serviceCharge_eq]
   simp_rw [← accrued_scheduled_eq_deadlines dep la c hk T]
   exact add_le_add le_rfl (mul_le_mul_right (playback_le_serviceCharge dep la c hk T) _)
 
