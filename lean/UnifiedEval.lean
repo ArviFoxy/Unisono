@@ -1763,6 +1763,10 @@ structure WindowAudit where
   unpaid : Float := 0
   unpaidLimit : Float := 0
   fillLimit : Float := 0
+  revisions : Float := 0
+  recurring : Float := 0
+  prefixUnpaid : Float := 0
+  prefixAllowance : Float := 0
 
 /-- Average over all scored capture blocks and speakers. Blocks before the
 first sender decision contribute zero to this decision-only diagnostic and
@@ -1814,6 +1818,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let lastFrame := natFloor (w.stop * cfg.rate)
   let mut prefixAdded := 0.0
   let mut prefixUnpaid := 0.0
+  let mut prefixAllowance := 0.0
+  let mut revisions := 0
   let mut acc := ({} : WindowAudit).terms
   for h : ix in [:ds.size] do
     let d := ds[ix]
@@ -1844,6 +1850,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     if d.newSwitch ≤ lastFrame then
       prefixAdded := prefixAdded + added
       prefixUnpaid := prefixUnpaid + due
+      if d.previous != actual then
+        prefixAllowance := prefixAllowance + available
+      else
+        unless due ≤ epsilon do throw s!"Unchanged levels incurred unpaid fill at {d.start}"
+      if revised d.previous actual then revisions := revisions + 1
     -- Even a zero-length tenure can commit a new set of levels.
     let best := chooseBayesErmList cfg p d.forecast d.target
     let score := evalBayesErmScoreList cfg p d.forecast d.target
@@ -1985,16 +1996,23 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   unless limit.isFinite && failures.toFloat ≤ limit + 1e-8 * (1 + failures.toFloat) do
     throw "The window allowance does not cover its late speaker-blocks"
   let grossLimit := R.toFloat * fillCap cfg p lastFrame
-  let netLimit := p.weights.missed * cfg.rate * R.toFloat * residualCap cfg p lastFrame
+  let price := p.weights.missed * cfg.rate
+  let recurring := price * residualStep cfg p * revisions.toFloat
+  let capByChanges := R.toFloat * revisionCap cfg p revisions
+  let netLimit := price * R.toFloat * residualCap cfg p lastFrame
+  let tolerance := 1e-8 * (1 + netLimit)
   unless prefixAdded ≤ grossLimit + 1e-8 * (1 + grossLimit) &&
-      prefixUnpaid ≤ netLimit + 1e-8 * (1 + netLimit) do
+      prefixUnpaid ≤ prefixAllowance + tolerance && prefixAllowance ≤ capByChanges + tolerance &&
+      revisions ≤ lastFrame / levelSwitchCooldown cfg p.knobs && capByChanges ≤ netLimit + tolerance do
     throw s!"Commanded fill through source frame {lastFrame} exceeded the prefix allowance"
   let perSecond := cfg.rate / ((w.stop-w.warm)*R.toFloat)
+  let prefixScale := w.stop * R.toFloat
   return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,gridShift,fractionalShift,retained,heldDelay,
     lateDebit,max 0 lateCap,scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
     bufferPrice,jumpGain,switchCap,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
-    unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate⟩
+    unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
+    revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -2678,6 +2696,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let midpoint : List (Fin 2 × Float) := [(0,swing),(1,swing)]
   let up : List (Fin 2 × Float) := [(0,2*swing),(1,2*swing)]
   let zeroes : List (Fin 2 × Float) := [(0,0),(1,0)]
+  check (!revised [] midpoint && !revised midpoint midpoint && revised midpoint up &&
+      revised up zeroes && revised old levels &&
+      close (revisionCap cfg small 1) (cfg.rate * smoothRoom small) &&
+      close (revisionCap cfg durable 1) (cfg.rate * residualCap cfg durable cooldown))
+    "count changes in either direction, including redistribution at constant total delay"
   let balanced := {saturated with syncErrGate := 2*swing/saturated.knobs.lqrGateFrac}
   check (swing > 0 && close (drainStep balanced) swing && close (smoothRoom balanced) swing &&
       close (refillShare balanced) 0.5 &&
@@ -3687,6 +3710,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"net {mean (·.audit.netRise)} balance limit {mean (·.audit.riseLimit)}")
     IO.println (s!"  weighted fill/s charged once {mean (fun t => weights.missed*t.audit.grossRise - t.audit.unpaid)} " ++
       s!"unpriced {mean (·.audit.unpaid)} unpriced limit {mean (·.audit.unpaidLimit)}")
+    IO.println (s!"  nominal prefix per speaker, unpaid/s {mean (·.audit.prefixUnpaid)} " ++
+      s!"change allowance/s {mean (·.audit.prefixAllowance)} " ++
+      s!"later level changes/s {mean (·.audit.revisions)} recurring price/s {mean (·.audit.recurring)}")
     IO.println (s!"  delivery gap plus commanded fill/s {mean (fun t =>
       t.audit.terms.applied - t.audit.terms.alternative + weights.missed*t.audit.grossRise)} " ++
       s!"fill allowance {mean (·.audit.fillLimit)} bound {mean (fun t => t.audit.pricedBound + t.audit.fillLimit)}")

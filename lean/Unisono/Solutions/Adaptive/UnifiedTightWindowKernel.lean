@@ -109,6 +109,18 @@ def residualStep (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   if allowDownwardJump cfg p then smoothRoom p
   else sMul (refillShare p) (descentBudget cfg p)
 
+/-- The initial command has its own allowance. Refreshing the same
+levels, even at a different switch frame, uses no refill credit. -/
+def revised [BEq K] (old next : List (Fin R × K)) : Bool :=
+  !old.isEmpty && old != next
+
+/-- Per speaker, charge the initial allowance once and one recurring
+allowance per revision, in weighted nominal frames. -/
+def revisionCap (cfg : AlgConfig H R K) (p : DerivedParams K) (revisions : Nat) : K :=
+  let price := sMul p.weights.missed cfg.rate
+  sAdd (sMul price (residualCap cfg p 0))
+    (sMul (sMul price (residualStep cfg p)) (AlgScalar.ofNat revisions))
+
 /-- Weighted nominal fill per second, using the source frame rate.
 This measures command changes, not the receiver's actual mute rate. -/
 def residualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=

@@ -1360,7 +1360,7 @@ private theorem initialReserve_nonneg :
     0 ≤ initialReserve (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) :=
   mul_nonneg (le_max_left ..) hk.maxLat_pos.le
 
-private theorem first_balance (hR : 0 < R) (n : ℕ)
+private theorem first_balance (hR : 0 < R) (n frame : ℕ)
     (hi : (senderAt dep la c kn w n).levels.isEmpty = true)
     (ht : (senderAt dep la c kn w (n+1)).levels.isEmpty ≠ true) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1368,7 +1368,7 @@ private theorem first_balance (hR : 0 < R) (n : ℕ)
     let s := senderAt dep la c kn w n
     let t := senderAt dep la c kn w (n+1)
     residualRise cfg p s.levels t.levels ≤
-      residualBalance cfg p t.levels t.switchFrame - residualBalance cfg p s.levels s.switchFrame := by
+      residualBalance cfg p t.levels frame - residualBalance cfg p s.levels s.switchFrame := by
   intro cfg p s t
   have hzero : s.switchFrame = 0 := (stored_levels dep la c hk w hR n).1 hi
   rw [residualRise, ite_eq_left hi, residualBalance, residualBalance, hzero]
@@ -1377,7 +1377,7 @@ private theorem first_balance (hR : 0 < R) (n : ℕ)
     have hs := startupShare_of_abrupt cfg p ha
     rw [hs]
     change (1 - (1 : ℝ)) * _ ≤ R * smoothRoom p *
-      ((t.switchFrame / levelSwitchCooldown cfg kn : ℕ) : ℝ) -
+      ((frame / levelSwitchCooldown cfg kn : ℕ) : ℝ) -
       R * smoothRoom p * ((0 / levelSwitchCooldown cfg kn : ℕ) : ℝ)
     rw [sub_self, zero_mul, Nat.zero_div, Nat.cast_zero, mul_zero, sub_zero]
     exact mul_nonneg (mul_nonneg (Nat.cast_nonneg _) (smoothRoom_nonneg dep la c hk))
@@ -1394,30 +1394,28 @@ private theorem first_balance (hR : 0 < R) (n : ℕ)
   have hnn : 0 ≤ totalDelay t.levels := by
     rw [totalDelay_eq]
     exact Finset.sum_nonneg fun r _ => ((stored_levels dep la c hk w hR (n+1)).2 r).1
-  have hd : totalDelay t.levels ≤ delayBalance cfg p t.levels t.switchFrame :=
+  have hd : totalDelay t.levels ≤ delayBalance cfg p t.levels frame :=
     le_add_of_nonneg_right (mul_nonneg (mul_nonneg (Nat.cast_nonneg _)
       (descent_nonneg dep la c hk)) (Nat.cast_nonneg _))
   have hx := mul_le_mul (show 1 - startupShare cfg p - a ≤ b from le_max_right ..)
     htot hnn (show 0 ≤ b from le_max_left ..)
   change (1 - startupShare cfg p) * totalDelay t.levels ≤
-    a * delayBalance cfg p t.levels t.switchFrame + R * (b * kn.maxLat) - (a * 0 + 0)
+    a * delayBalance cfg p t.levels frame + R * (b * kn.maxLat) - (a * 0 + 0)
   linarith only [hx, mul_le_mul_of_nonneg_left hd ha]
 
-private theorem later_balance (n : ℕ)
+private theorem later_balance (n : ℕ) {u v : ℕ}
     (hs : (senderAt dep la c kn w n).levels.isEmpty ≠ true)
     (ht : (senderAt dep la c kn w (n+1)).levels.isEmpty ≠ true)
-    (hsw : (senderAt dep la c kn w n).switchFrame +
-      levelSwitchCooldown (AlgConfig.ofDeployment dep) kn ≤
-        (senderAt dep la c kn w (n+1)).switchFrame) :
+    (hsw : u + levelSwitchCooldown (AlgConfig.ofDeployment dep) kn ≤ v) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
     let t := senderAt dep la c kn w (n+1)
     residualRise cfg p s.levels t.levels ≤
-      residualBalance cfg p t.levels t.switchFrame - residualBalance cfg p s.levels s.switchFrame := by
+      residualBalance cfg p t.levels v - residualBalance cfg p s.levels u := by
   intro cfg p s t
   let k := levelSwitchCooldown cfg kn
-  have hone : s.switchFrame / k + 1 ≤ t.switchFrame / k := by
+  have hone : u / k + 1 ≤ v / k := by
     rw [← Nat.add_div_right _ (show 0 < k from Nat.succ_pos _)]
     exact Nat.div_le_div_right hsw
   have hcast := Nat.cast_le (α := ℝ) |>.mpr hone
@@ -1430,8 +1428,8 @@ private theorem later_balance (n : ℕ)
     exact le_sub_iff_add_le.mpr hpay
   have ha := (refillShare_spec p (smoothRoom_nonneg dep la c hk) (drain_nonneg dep la c hk)).1
   change refillShare p * (totalDelay t.levels - totalDelay s.levels + R * drainStep p) ≤
-    refillShare p * delayBalance cfg p t.levels t.switchFrame + R * initialReserve cfg p -
-    (refillShare p * delayBalance cfg p s.levels s.switchFrame + R * initialReserve cfg p)
+    refillShare p * delayBalance cfg p t.levels v + R * initialReserve cfg p -
+    (refillShare p * delayBalance cfg p s.levels u + R * initialReserve cfg p)
   rw [add_sub_add_right_eq_sub, ← mul_sub]
   apply mul_le_mul_of_nonneg_left _ ha
   have hpay := mul_le_mul_of_nonneg_left hcast
@@ -1439,10 +1437,62 @@ private theorem later_balance (n : ℕ)
   have he : descentBudget cfg p = drainStep p := by
     unfold descentBudget
     exact ite_eq_right (by assumption)
-  change _ ≤ totalDelay t.levels + R * descentBudget cfg p * ((t.switchFrame / k : ℕ) : ℝ) -
-    (totalDelay s.levels + R * descentBudget cfg p * ((s.switchFrame / k : ℕ) : ℝ))
+  change _ ≤ totalDelay t.levels + R * descentBudget cfg p * ((v / k : ℕ) : ℝ) -
+    (totalDelay s.levels + R * descentBudget cfg p * ((u / k : ℕ) : ℝ))
   rw [he]
   linarith only [hpay]
+
+/-- The allowance used by the controller audit. An idle interval earns
+no credit, even if many cooldowns elapse before the next actual switch. -/
+def committedResidual (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) : ℝ :=
+  if t.levels = s.levels then 0 else p.weights.missed * cfg.rate * residualRise cfg p s.levels t.levels
+
+/-- The price shortfall is bounded by one allowance per change,
+which in turn is bounded by the change in the cumulative balance. -/
+theorem sender_unpriced_chain (hR : 0 < R) (n : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := senderAt dep la c kn w n
+    let t := senderAt dep la c kn w (n+1)
+    unpricedFill cfg p s.levels t.levels (postedFill cfg p s t) ≤ committedResidual cfg p s t ∧
+    committedResidual cfg p s t ≤ (c.missed : ℝ) * dep.rate *
+      (residualBalance cfg p t.levels t.switchFrame - residualBalance cfg p s.levels s.switchFrame) := by
+  intro cfg p s t
+  let m := (c.missed : ℝ) * dep.rate
+  have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  unfold committedResidual
+  split
+  next he =>
+    have hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur :=
+      div_nonneg hm hk.ermRoundDur_pos.le
+    have hz : addedDelay s.levels t.levels = 0 := by
+      rw [he, addedDelay_eq]
+      simp only [sub_self, max_self, Finset.sum_const_zero]
+    have h : unpricedFill cfg p s.levels t.levels (postedFill cfg p s t) ≤ 0 := by
+      change m * addedDelay s.levels t.levels - kn.ermRoundDur * postedFill cfg p s t ≤ 0
+      rw [hz, mul_zero]
+      exact sub_nonpos.mpr (mul_nonneg hk.ermRoundDur_pos.le (postedFill_nonneg cfg p s t hp))
+    refine ⟨h, mul_nonneg hm (sub_nonneg.mpr ?_)⟩
+    obtain ⟨hsw,hb⟩ := sender_addedDelay_le dep la c hk w hR n
+    unfold residualBalance
+    split
+    · exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (Nat.div_le_div_right hsw))
+        (mul_nonneg (Nat.cast_nonneg _) (smoothRoom_nonneg dep la c hk))
+    rw [hz,zero_add] at hb
+    refine add_le_add (mul_le_mul_of_nonneg_left hb
+      (refillShare_spec p (smoothRoom_nonneg dep la c hk) (drain_nonneg dep la c hk)).1) ?_
+    rw [he]
+  next he =>
+    obtain ⟨hc,hnext⟩ := changed_committed cfg p s t hR (sender_step dep la c kn w n) he
+    have ht : t.levels.isEmpty ≠ true := by
+      have h := hc
+      simp only [committed, Bool.and_eq_true, Bool.not_eq_true'] at h
+      exact Bool.eq_false_iff.mp h.1
+    refine ⟨sender_unpriced_commit_le dep la c hk w hR n hc, mul_le_mul_of_nonneg_left ?_ hm⟩
+    by_cases hi : s.levels.isEmpty = true
+    · exact first_balance dep la c hk w hR n t.switchFrame hi ht
+    exact later_balance dep la c hk w n hi ht (hnext hi)
 
 /-- The same allowance telescopes through all sender events, whether
 they change the command or leave the levels fixed. -/
@@ -1454,38 +1504,81 @@ theorem sender_unpriced_le (hR : 0 < R) (n : ℕ) :
     unpricedFill cfg p s.levels t.levels (postedFill cfg p s t) ≤
       (c.missed : ℝ) * dep.rate * (residualBalance cfg p t.levels t.switchFrame -
         residualBalance cfg p s.levels s.switchFrame) := by
-  intro cfg p s t
-  let m := (c.missed : ℝ) * dep.rate
+  have h := sender_unpriced_chain dep la c hk w hR n
+  exact h.1.trans h.2
+
+omit hk [DecidableEq H] in
+private theorem balance_one (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (lv : List (Fin R × ℝ)) :
+    residualBalance cfg p lv (levelSwitchCooldown cfg p.knobs) =
+      residualBalance cfg p lv 0 + R * residualStep cfg p := by
+  let k := levelSwitchCooldown cfg p.knobs
+  have hk0 : 0 < k := Nat.succ_pos _
+  unfold residualBalance residualStep
+  split
+  · change (R : ℝ) * smoothRoom p * ((k / k : ℕ) : ℝ) =
+      R * smoothRoom p * ((0 / k : ℕ) : ℝ) + R * smoothRoom p
+    rw [Nat.div_self hk0, Nat.zero_div, Nat.cast_zero, Nat.cast_one, mul_one, mul_zero, zero_add]
+  let b := if lv.isEmpty then 0 else (R : ℝ) * initialReserve cfg p
+  change refillShare p * (totalDelay lv + R * descentBudget cfg p * ((k / k : ℕ) : ℝ)) + b =
+    refillShare p * (totalDelay lv + R * descentBudget cfg p * ((0 / k : ℕ) : ℝ)) + b +
+      R * (refillShare p * descentBudget cfg p)
+  rw [Nat.div_self hk0, Nat.zero_div, Nat.cast_one, Nat.cast_zero]
+  ring
+
+/-- Remove the cooldown counter from the balance and pay for exactly
+one step each time a noninitial command changes. -/
+private theorem pay_revision (hR : 0 < R) (n : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let m := (c.missed : ℝ) * dep.rate
+    let s := senderAt dep la c kn w n
+    let t := senderAt dep la c kn w (n+1)
+    committedResidual cfg p s t - R * (m * residualStep cfg p) * (revised s.levels t.levels).toNat ≤
+      m * residualBalance cfg p t.levels 0 - m * residualBalance cfg p s.levels 0 := by
+  intro cfg p m s t
   have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
-  by_cases he : t.levels = s.levels
-  · have hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur :=
-      div_nonneg hm hk.ermRoundDur_pos.le
-    have hz : addedDelay s.levels t.levels = 0 := by
-      rw [he, addedDelay_eq]
-      simp only [sub_self, max_self, Finset.sum_const_zero]
-    have h : unpricedFill cfg p s.levels t.levels (postedFill cfg p s t) ≤ 0 := by
-      change m * addedDelay s.levels t.levels - kn.ermRoundDur * postedFill cfg p s t ≤ 0
-      rw [hz, mul_zero]
-      exact sub_nonpos.mpr (mul_nonneg hk.ermRoundDur_pos.le (postedFill_nonneg cfg p s t hp))
-    refine h.trans (mul_nonneg hm (sub_nonneg.mpr ?_))
-    obtain ⟨hsw,hb⟩ := sender_addedDelay_le dep la c hk w hR n
-    unfold residualBalance
-    split
-    · exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (Nat.div_le_div_right hsw))
-        (mul_nonneg (Nat.cast_nonneg _) (smoothRoom_nonneg dep la c hk))
-    rw [hz,zero_add] at hb
-    refine add_le_add (mul_le_mul_of_nonneg_left hb
-      (refillShare_spec p (smoothRoom_nonneg dep la c hk) (drain_nonneg dep la c hk)).1) ?_
-    rw [he]
-  obtain ⟨hc,hnext⟩ := changed_committed cfg p s t hR (sender_step dep la c kn w n) he
-  have ht : t.levels.isEmpty ≠ true := by
-    have h := hc
-    simp only [committed, Bool.and_eq_true, Bool.not_eq_true'] at h
-    exact Bool.eq_false_iff.mp h.1
-  refine (sender_unpriced_commit_le dep la c hk w hR n hc).trans (mul_le_mul_of_nonneg_left ?_ hm)
-  by_cases hi : s.levels.isEmpty = true
-  · exact first_balance dep la c hk w hR n hi ht
-  exact later_balance dep la c hk w n hi ht (hnext hi)
+  rw [← mul_sub]
+  unfold committedResidual
+  split
+  next he => simp only [he, revised, bne_self_eq_false, Bool.and_false, Bool.toNat_false,
+    Nat.cast_zero, mul_zero, sub_self, le_refl]
+  next he =>
+    have ht : t.levels.isEmpty ≠ true := by
+      have hc := (changed_committed cfg p s t hR (sender_step dep la c kn w n) he).1
+      simp only [committed, Bool.and_eq_true, Bool.not_eq_true'] at hc
+      exact Bool.eq_false_iff.mp hc.1
+    by_cases hi : s.levels.isEmpty = true
+    · have hh := first_balance dep la c hk w hR n 0 hi ht
+      dsimp only at hh
+      rw [(stored_levels dep la c hk w hR n).1 hi] at hh
+      simp only [revised, hi, Bool.not_true, Bool.false_and, Bool.toNat_false,
+        Nat.cast_zero, mul_zero, sub_zero]
+      exact mul_le_mul_of_nonneg_left hh hm
+    let k := levelSwitchCooldown cfg p.knobs
+    have hh := later_balance dep la c hk w n (u := 0) (v := k) hi ht (Nat.zero_add k).le
+    dsimp only [k] at hh
+    rw [balance_one] at hh
+    have hr : revised s.levels t.levels = true := by
+      simp only [revised, Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne]
+      exact ⟨Bool.eq_false_iff.mpr hi, Ne.symm he⟩
+    rw [hr, Bool.toNat_true, Nat.cast_one, mul_one]
+    change m * residualRise cfg p s.levels t.levels - _ ≤ _
+    linarith only [mul_le_mul_of_nonneg_left hh hm]
+
+/-- Number of changes after the first command, through the specified
+source frame. A change can move any subset of speakers. -/
+def revisionCount (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℕ :=
+  let s := senderAt dep la c kn w
+  ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ lastFrame then
+    (revised (s n).levels (s (n+1)).levels).toNat else 0
+
+def cumulativeResidual (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w
+  ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ lastFrame then
+    committedResidual cfg p (s n) (s (n+1)) else 0
 
 /-- Nominal weighted frames still owed after paying each price once. -/
 def cumulativeUnpriced (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
@@ -1522,18 +1615,71 @@ private theorem residual_cap (levels : List (Fin R × ℝ)) (sw F : ℕ) (hs : s
   · exact mul_nonneg (Nat.cast_nonneg _) (initialReserve_nonneg dep la c hk)
   exact le_rfl
 
-theorem cumulativeUnpriced_le (hR : 0 < R) (N F : ℕ) :
+/-- No more than one revision per elapsed cooldown. The event horizon
+may include arbitrarily many intervening clock or network events. -/
+theorem revisionCount_le (hR : 0 < R) (N F : ℕ) :
+    revisionCount dep la c w kn N F ≤ F / levelSwitchCooldown (AlgConfig.ofDeployment dep) kn := by
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w
+  let k := levelSwitchCooldown cfg kn
+  let rev := fun n => (revised (s n).levels (s (n+1)).levels).toNat
+  rw [← Nat.cast_le (α := ℝ)]
+  unfold revisionCount
+  simp only [Nat.cast_sum, Nat.cast_ite, Nat.cast_zero]
+  refine sum_through_frame (fun n => (s n).switchFrame) (fun n => rev n)
+    (fun n => ((s n).switchFrame / k : ℕ)) _ N F ?_ ?_ ?_
+  · have he : s 0 = AlgState.init kn.latGrid := sender_initial dep la c w kn
+    rw [he]
+    exact ⟨rfl, Nat.cast_nonneg _⟩
+  · exact fun _ hn => Nat.cast_le.mpr (Nat.div_le_div_right hn)
+  · intro n
+    have hm := (sender_addedDelay_le dep la c hk w hR n).1
+    refine ⟨hm, le_sub_iff_add_le.mpr ?_⟩
+    rw [← Nat.cast_add, Nat.cast_le, add_comm]
+    dsimp only [rev]
+    cases he : revised (s n).levels (s (n+1)).levels
+    · exact Nat.div_le_div_right hm
+    simp only [revised, Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne] at he
+    have hl := (changed_committed cfg p (s n) (s (n+1)) hR
+      (sender_step dep la c kn w n) (Ne.symm he.2)).2 (Bool.eq_false_iff.mp he.1)
+    rw [Bool.toNat_true, ← Nat.add_div_right _ (show 0 < k from Nat.succ_pos _)]
+    exact Nat.div_le_div_right hl
+
+/-- Actual unpaid fill, the sum over changes, and the deployment
+allowance at that count. No feedback or delivery hypothesis is needed. -/
+theorem cumulativeUnpriced_le_revisions (hR : 0 < R) (N F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
-    cumulativeUnpriced dep la c w kn N F ≤
-      (c.missed : ℝ) * dep.rate * (R * residualCap cfg p F) := by
-  intro cfg p
+    let due := cumulativeResidual dep la c w kn N F
+    cumulativeUnpriced dep la c w kn N F ≤ due ∧
+      due ≤ R * revisionCap cfg p (revisionCount dep la c w kn N F) := by
+  intro cfg p due
   let s := senderAt dep la c kn w
   let m := (c.missed : ℝ) * dep.rate
+  let fee := (R : ℝ) * (m * residualStep cfg p)
   have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  constructor
+  · refine Finset.sum_le_sum fun n _ => ?_
+    split
+    · exact (sender_unpriced_chain dep la c hk w hR n).1
+    exact le_rfl
+  change due ≤ R * (m * residualCap cfg p 0 + m * residualStep cfg p *
+    (revisionCount dep la c w kn N F : ℝ))
+  rw [mul_add, ← mul_assoc (R : ℝ) (m * residualStep cfg p), mul_left_comm (R : ℝ) m,
+    ← sub_le_iff_le_add]
+  dsimp only [due, cumulativeResidual, revisionCount]
+  rw [Nat.cast_sum, Finset.mul_sum, ← Finset.sum_sub_distrib]
+  have hite (q : Prop) [Decidable q] (a b : ℝ) :
+      (if q then a else 0) - (if q then b else 0) = if q then a-b else 0 := by
+    split
+    · rfl
+    exact sub_self _
+  simp only [Nat.cast_ite, Nat.cast_zero, mul_ite, mul_zero, hite]
   refine sum_through_frame (fun n => (s n).switchFrame)
-    (fun n => unpricedFill cfg p (s n).levels (s (n+1)).levels (postedFill cfg p (s n) (s (n+1))))
-    (fun n => m * residualBalance cfg p (s n).levels (s n).switchFrame) _ N F ?_ ?_ ?_
+    (fun n => committedResidual cfg p (s n) (s (n+1)) -
+      fee * (revised (s n).levels (s (n+1)).levels).toNat)
+    (fun n => m * residualBalance cfg p (s n).levels 0) _ N F ?_ ?_ ?_
   · have he : s 0 = AlgState.init kn.latGrid := sender_initial dep la c w kn
     rw [he]
     refine ⟨rfl, mul_nonneg hm ?_⟩
@@ -1544,12 +1690,66 @@ theorem cumulativeUnpriced_le (hR : 0 < R) (N F : ℕ) :
       simp only [Nat.zero_div, Nat.cast_zero, mul_zero, le_refl]
     change 0 ≤ refillShare p * delayBalance cfg p [] 0 + 0
     rw [balance_empty, mul_zero, add_zero]
-  · exact fun n hn => mul_le_mul_of_nonneg_left (residual_cap dep la c hk _ _ F hn
+  · exact fun n _ => mul_le_mul_of_nonneg_left (residual_cap dep la c hk _ 0 0 le_rfl
       (fun r => ((stored_levels dep la c hk w hR n).2 r).2)) hm
-  · intro n
-    refine ⟨(sender_addedDelay_le dep la c hk w hR n).1, ?_⟩
-    rw [← mul_sub]
-    exact sender_unpriced_le dep la c hk w hR n
+  · exact fun n => ⟨(sender_addedDelay_le dep la c hk w hR n).1, pay_revision dep la c hk w hR n⟩
+
+omit hk [DecidableEq H] in
+/-- The one-time allowance is the intercept. Every additional cooldown
+contributes the same slope, including when the smooth range vanishes. -/
+theorem residualCap_affine (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (F : ℕ) :
+    residualCap cfg p F = residualStep cfg p * ((F / levelSwitchCooldown cfg p.knobs : ℕ) : ℝ)
+        + residualCap cfg p 0 := by
+  let k := levelSwitchCooldown cfg p.knobs
+  unfold residualCap residualStep fillCap
+  split
+  · change smoothRoom p * ((F / k : ℕ) : ℝ) =
+      smoothRoom p * ((F / k : ℕ) : ℝ) + smoothRoom p * ((0 / k : ℕ) : ℝ)
+    rw [Nat.zero_div, Nat.cast_zero, mul_zero, add_zero]
+  · change refillShare p * (p.knobs.maxLat + descentBudget cfg p * ((F / k : ℕ) : ℝ)) +
+        initialReserve cfg p =
+      refillShare p * descentBudget cfg p * ((F / k : ℕ) : ℝ) +
+        (refillShare p * (p.knobs.maxLat + descentBudget cfg p * ((0 / k : ℕ) : ℝ)) +
+          initialReserve cfg p)
+    rw [Nat.zero_div, Nat.cast_zero]
+    ring
+
+omit [DecidableEq H] in
+private theorem residualStep_nonneg :
+    0 ≤ residualStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) := by
+  unfold residualStep
+  split
+  · exact smoothRoom_nonneg dep la c hk
+  exact mul_nonneg (refillShare_spec _ (smoothRoom_nonneg dep la c hk)
+    (drain_nonneg dep la c hk)).1 (descent_nonneg dep la c hk)
+
+/-- Pricing the realized changes never costs more than exhausting
+the cooldown allowance, on every draw and at every prefix. -/
+theorem revisionCap_le (hR : 0 < R) (N F : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    revisionCap cfg p (revisionCount dep la c w kn N F) ≤
+      (c.missed : ℝ) * dep.rate * residualCap cfg p F := by
+  intro cfg p
+  let m := (c.missed : ℝ) * dep.rate
+  have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have hc := Nat.cast_le (α := ℝ) |>.mpr (revisionCount_le dep la c hk w hR N F)
+  change m * residualCap cfg p 0 + m * residualStep cfg p * (revisionCount dep la c w kn N F : ℝ)
+    ≤ m * residualCap cfg p F
+  rw [residualCap_affine cfg p F, mul_add, add_comm, ← mul_assoc]
+  exact add_le_add (mul_le_mul_of_nonneg_left hc
+    (mul_nonneg hm (residualStep_nonneg dep la c hk))) le_rfl
+
+theorem cumulativeUnpriced_le (hR : 0 < R) (N F : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    cumulativeUnpriced dep la c w kn N F ≤
+      (c.missed : ℝ) * dep.rate * (R * residualCap cfg p F) := by
+  intro cfg p
+  obtain ⟨hu,hb⟩ := cumulativeUnpriced_le_revisions dep la c hk w hR N F
+  refine (hu.trans hb).trans ?_
+  rw [mul_left_comm _ (R : ℝ)]
+  exact mul_le_mul_of_nonneg_left (revisionCap_le dep la c hk w hR N F) (Nat.cast_nonneg _)
 
 /-- Source-block membership, independently of the tenure used by
 `DeliveryComparison.gap`. An earlier commitment can serve part of this
@@ -1622,9 +1822,35 @@ theorem unified_deliveryComparison_withFill_le (dep : Deployment H R) (la : ℕ+
     (committedFill_le dep la c hk w hR (lo ω) (hi ω) (N ω) n (j ω n)) hd)
 
 
-/-- Full-prior bound on nominal fill left after counting each posted
-price exactly once. Any interval of sender events can be scored, including
-a warm run where the initial balance is already positive. -/
+/-- Charge only actual changes of level over any interval, including
+a warm interval with a positive opening balance. This keeps the first
+fill at the selected levels and drops unused cooldowns. -/
+theorem unified_unpricedFill_chain (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
+    (start count : UnifiedSpace H R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := fun (ω : UnifiedSpace H R) (n : ℕ) =>
+      senderAt dep la c kn (unifiedWorld dep ω) (start ω + n)
+    let balance := fun ω n => (c.missed : ℝ) * dep.rate *
+      residualBalance cfg p (s ω n).levels (s ω n).switchFrame
+    let allowance := ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (count ω),
+      committedResidual cfg p (s ω n) (s ω (n+1))) ∂unifiedMeasure
+    (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (count ω), unpricedFill cfg p
+      (s ω n).levels (s ω (n+1)).levels (postedFill cfg p (s ω n) (s ω (n+1)))) ∂unifiedMeasure) ≤
+        allowance ∧ allowance ≤ ∫⁻ ω, ENNReal.ofReal (balance ω (count ω) - balance ω 0) ∂unifiedMeasure := by
+  intro cfg p s balance allowance
+  constructor
+  · refine lintegral_mono fun ω => ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun n _ => ?_)
+    exact (sender_unpriced_chain dep la c hk (unifiedWorld dep ω) hR (start ω + n)).1
+  refine lintegral_mono fun ω => ENNReal.ofReal_le_ofReal ?_
+  refine (Finset.sum_le_sum (g := fun n => balance ω (n+1) - balance ω n) fun n _ => ?_).trans_eq
+    (Finset.sum_range_sub _ _)
+  have h := (sender_unpriced_chain dep la c hk (unifiedWorld dep ω) hR (start ω + n)).2
+  rw [mul_sub] at h
+  exact h
+
+/-- The endpoint balance alone also bounds the unpriced part of the fill. -/
 theorem unified_unpricedFill_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (start count : UnifiedSpace H R → ℕ) :
@@ -1637,15 +1863,8 @@ theorem unified_unpricedFill_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (count ω), unpricedFill cfg p
       (s ω n).levels (s ω (n+1)).levels (postedFill cfg p (s ω n) (s ω (n+1)))) ∂unifiedMeasure) ≤
         ∫⁻ ω, ENNReal.ofReal (balance ω (count ω) - balance ω 0) ∂unifiedMeasure := by
-  intro cfg p s balance
-  refine lintegral_mono fun ω => ENNReal.ofReal_le_ofReal ?_
-  refine (Finset.sum_le_sum (g := fun n => balance ω (n+1) - balance ω n) fun n _ => ?_).trans_eq
-    (Finset.sum_range_sub _ _)
-  have h := sender_unpriced_le dep la c hk (unifiedWorld dep ω) hR (start ω + n)
-  dsimp only at h
-  rw [mul_sub] at h
-  exact h
-
+  have h := unified_unpricedFill_chain dep la c hk hR start count
+  exact h.1.trans h.2
 
 /-- Full-prior nominal fill allowance in weighted frames per speaker,
 including all floor-induced increases and arbitrarily many events.
@@ -1692,26 +1911,6 @@ theorem unified_cumulativeUnpriced_le (dep : Deployment H R) (la : ℕ+) (c : We
   · rw [lintegral_const, measure_univ, mul_one]
 
 omit [DecidableEq H] in
-/-- The one-time allowance is the intercept. Every additional cooldown
-contributes the same slope, including when the smooth range vanishes. -/
-theorem residualCap_affine (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (F : ℕ) :
-    residualCap cfg p F = residualStep cfg p * ((F / levelSwitchCooldown cfg p.knobs : ℕ) : ℝ)
-        + residualCap cfg p 0 := by
-  let k := levelSwitchCooldown cfg p.knobs
-  unfold residualCap residualStep fillCap
-  split
-  · change smoothRoom p * ((F / k : ℕ) : ℝ) =
-      smoothRoom p * ((F / k : ℕ) : ℝ) + smoothRoom p * ((0 / k : ℕ) : ℝ)
-    rw [Nat.zero_div, Nat.cast_zero, mul_zero, add_zero]
-  · change refillShare p * (p.knobs.maxLat + descentBudget cfg p * ((F / k : ℕ) : ℝ)) +
-        initialReserve cfg p =
-      refillShare p * descentBudget cfg p * ((F / k : ℕ) : ℝ) +
-        (refillShare p * (p.knobs.maxLat + descentBudget cfg p * ((0 / k : ℕ) : ℝ)) +
-          initialReserve cfg p)
-    rw [Nat.zero_div, Nat.cast_zero]
-    ring
-
-omit [DecidableEq H] in
 /-- For limited descent the recurring delay is U D / (U + D).
 Abrupt moves are paid in full, leaving only the smooth range U. -/
 theorem residualStep_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
@@ -1737,37 +1936,101 @@ theorem residualStep_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
     change 0 * d = _
     rw [hu,zero_mul,zero_div]
 
-omit [DecidableEq H] in
-private theorem residual_nominal_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
-    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) {T : ℝ} (ht : 0 ≤ T) :
-    let cfg := AlgConfig.ofDeployment dep
-    let p := tightParamsOfDeployment dep la c kn
-    let m := (c.missed : ℝ) * dep.rate
-    m * residualCap cfg p ⌊T * dep.rate⌋₊ ≤
-      residualRate cfg p * T + m * residualCap cfg p 0 := by
-  intro cfg p m
-  let k := levelSwitchCooldown cfg p.knobs
-  let f := ⌊T * dep.rate⌋₊
+/-- Expected changes per second on the full prior, with no restriction
+on the event horizon or how often the measured feedback changes. -/
+def revisionRate (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (N : Time → UnifiedSpace H R → ℕ) : ℝ≥0∞ :=
+  longRun fun T => ∫⁻ ω, ENNReal.ofReal
+    (revisionCount dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊) ∂unifiedMeasure
+
+theorem revisionRate_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
+    (N : Time → UnifiedSpace H R → ℕ) :
+    revisionRate dep la c kn N ≤
+      ENNReal.ofReal (dep.rate / levelSwitchCooldown (AlgConfig.ofDeployment dep) kn) := by
+  let k := levelSwitchCooldown (AlgConfig.ofDeployment dep) kn
   have hkpos : 0 < (k : ℝ) := Nat.cast_pos.mpr (Nat.succ_pos _)
-  have hn : ((f / k : ℕ) : ℝ) ≤ T * dep.rate / k := by
-    apply (le_div_iff₀ hkpos).mpr
+  apply Unisono.Spec.longRun_le (C := 0) ENNReal.zero_ne_top 0
+  intro T ht
+  rw [add_zero, ← ENNReal.ofReal_mul' ht]
+  let f := ⌊T * dep.rate⌋₊
+  have hn : ((f / k : ℕ) : ℝ) ≤ dep.rate / k * T := by
+    rw [div_mul_eq_mul_div, le_div_iff₀ hkpos, mul_comm dep.rate]
     have hv := Nat.cast_le (α := ℝ) |>.mpr (Nat.div_mul_le_self f k)
     rw [Nat.cast_mul] at hv
     exact hv.trans (Nat.floor_le (mul_nonneg ht dep.rate_pos.le))
-  have hs : 0 ≤ residualStep cfg p := by
-    rw [residualStep_eq dep la c hk]
-    have hu := smoothRoom_nonneg dep la c hk
-    have hd := drain_nonneg dep la c hk
-    split
-    · exact hu
-    · exact div_nonneg (mul_nonneg hu hd) (add_nonneg hu hd)
-  have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
-  rw [residualCap_affine, mul_add]
-  apply add_le_add_left
-  refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hn hs) hm).trans_eq ?_
-  change m * (residualStep cfg p * (T * dep.rate / k)) =
-    m * dep.rate / k * residualStep cfg p * T
-  ring
+  refine (lintegral_mono (g := fun _ => ENNReal.ofReal (dep.rate / k * T))
+    fun ω => ENNReal.ofReal_le_ofReal ?_).trans_eq ?_
+  · exact (Nat.cast_le.mpr (revisionCount_le dep la c hk (unifiedWorld dep ω) hR (N T ω) f)).trans hn
+  · rw [lintegral_const, measure_univ, mul_one]
+
+private theorem revision_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
+    (N : UnifiedSpace H R → ℕ) (F : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    let fee := price * residualStep cfg p
+    let count := fun ω => ENNReal.ofReal (revisionCount dep la c (unifiedWorld dep ω) kn (N ω) F)
+    (∫⁻ ω, ENNReal.ofReal (cumulativeResidual dep la c (unifiedWorld dep ω) kn (N ω) F / R)
+      ∂unifiedMeasure) ≤ ENNReal.ofReal (price * residualCap cfg p 0) +
+        ENNReal.ofReal fee * ∫⁻ ω, count ω ∂unifiedMeasure := by
+  intro cfg p price fee count
+  let initial := price * residualCap cfg p 0
+  have hr : (0 : ℝ) < R := Nat.cast_pos.mpr hR
+  have hf : 0 ≤ fee := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (residualStep_nonneg dep la c hk)
+  refine (lintegral_mono (g := fun ω => ENNReal.ofReal initial + ENNReal.ofReal fee * count ω)
+    fun ω => ?_).trans_eq ?_
+  · let w := unifiedWorld dep ω
+    have hb := (cumulativeUnpriced_le_revisions dep la c hk w hR (N ω) F).2
+    change _ ≤ ENNReal.ofReal initial +
+      ENNReal.ofReal fee * ENNReal.ofReal (revisionCount dep la c w kn (N ω) F)
+    rw [← ENNReal.ofReal_mul hf]
+    refine (ENNReal.ofReal_le_ofReal ?_).trans ENNReal.ofReal_add_le
+    rw [div_le_iff₀ hr, mul_comm _ (R : ℝ)]
+    exact hb
+  · rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
+      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+
+/-- Full-prior cost per speaker of nominal fill left unpaid. The initial
+allowance vanishes. Only changes after the first command contribute to
+the recurring price. The last inequality recovers the cooldown ceiling. -/
+theorem unified_cumulativeUnpriced_longRun_chain (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
+    (N : Time → UnifiedSpace H R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let fee := (c.missed : ℝ) * dep.rate * residualStep cfg p
+    let changes := ENNReal.ofReal fee * revisionRate dep la c kn N
+    let allowance := longRun fun T => ∫⁻ ω, ENNReal.ofReal
+      (cumulativeResidual dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure
+    longRun (fun T => ∫⁻ ω, ENNReal.ofReal
+      (cumulativeUnpriced dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure) ≤ allowance ∧
+      allowance ≤ changes ∧ changes ≤ ENNReal.ofReal (residualRate cfg p) := by
+  intro cfg p fee changes allowance
+  have hf : 0 ≤ fee := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (residualStep_nonneg dep la c hk)
+  refine ⟨?_, ?_, ?_⟩
+  · unfold allowance longRun
+    refine Filter.limsup_le_limsup (Filter.Eventually.of_forall fun T =>
+      ENNReal.div_le_div_right (lintegral_mono fun ω => ENNReal.ofReal_le_ofReal ?_) _)
+    exact div_le_div_of_nonneg_right
+      (cumulativeUnpriced_le_revisions dep la c hk (unifiedWorld dep ω) hR (N T ω) _).1
+      (Nat.cast_nonneg _)
+  · let initial := (c.missed : ℝ) * dep.rate * residualCap cfg p 0
+    unfold changes revisionRate allowance
+    exact longRun_le_mul_add (C := ENNReal.ofReal initial) ENNReal.ofReal_ne_top fee.toNNReal
+      (fun T => revision_prefix_le dep la c hk hR (N T) ⌊T * dep.rate⌋₊)
+  · refine (mul_le_mul_right (revisionRate_le dep la c hk hR N) (ENNReal.ofReal fee)).trans_eq ?_
+    rw [← ENNReal.ofReal_mul hf]
+    apply congrArg ENNReal.ofReal
+    let m := (c.missed : ℝ) * dep.rate
+    let k := levelSwitchCooldown cfg kn
+    change m * residualStep cfg p * (dep.rate / k) = m * dep.rate / k * residualStep cfg p
+    ring
 
 /-- Full-prior long-run cost of the unpaid part of nominal sender fill
 per speaker. Use the evaluator's score horizon in nominal source frames.
@@ -1781,13 +2044,7 @@ theorem unified_cumulativeUnpriced_longRun_le (dep : Deployment H R) (la : ℕ+)
     longRun (fun T => ∫⁻ ω, ENNReal.ofReal
       (cumulativeUnpriced dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊ / R)
       ∂unifiedMeasure) ≤ ENNReal.ofReal (residualRate cfg p) := by
-  intro cfg p
-  let initial := (c.missed : ℝ) * dep.rate * residualCap cfg p 0
-  apply Unisono.Spec.longRun_le (C := ENNReal.ofReal initial) ENNReal.ofReal_ne_top 0
-  intro T ht
-  refine (unified_cumulativeUnpriced_le dep la c hk hR (N T) ⌊T * dep.rate⌋₊).trans ?_
-  rw [← ENNReal.ofReal_mul' ht]
-  exact (ENNReal.ofReal_le_ofReal (residual_nominal_le dep la c hk ht)).trans
-    ENNReal.ofReal_add_le
+  obtain ⟨hu,hb,hc⟩ := unified_cumulativeUnpriced_longRun_chain dep la c hk hR N
+  exact (hu.trans hb).trans hc
 
 end Unisono.Solutions.Tight
