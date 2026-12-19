@@ -11,7 +11,11 @@ public import Mathlib.Data.Set.Card
 public import Mathlib.MeasureTheory.Measure.Typeclasses.Probability
 
 /-!
-# Stationary network disturbances (delays, pauses, outages, and drops)
+# [DEPRECATED] Stationary network disturbances (delays, pauses, outages, and drops)
+
+**DEPRECATED:** Superseded by the single unified hierarchical Bayesian world model
+`Unisono.Spec.Models.UnifiedWorld`. Kept compiling only for legacy reference; excluded from
+headline specification theorems, audits, and documentation.
 
 A probabilistic network-only model class (`StationaryNetworkDisturbances`) that
 decomposes the end-to-end network delay of every directed link `(i, j)` into

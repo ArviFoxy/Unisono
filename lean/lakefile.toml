@@ -21,3 +21,10 @@ leanOptions = { autoImplicit = false }
 [[lean_lib]]
 name = "Unisono"
 leanOptions = { warningAsError = true, autoImplicit = false }
+
+# Canonical native Lean simulator and symbolic bound evaluator (shares
+# UnifiedWorldKernel and UnifiedBoundKernel directly with formal proofs).
+[[lean_exe]]
+name = "unified-eval"
+root = "UnifiedEval"
+leanOptions = { autoImplicit = false }

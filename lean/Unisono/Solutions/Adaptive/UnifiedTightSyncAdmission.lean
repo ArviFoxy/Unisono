@@ -1,0 +1,635 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
+module
+
+public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
+public import Unisono.Solutions.Adaptive.UnifiedTightStatic
+public import Unisono.Solutions.Adaptive.UnifiedTightResume
+
+/-!
+# Propagation delay and the synchronization decision
+
+The physical RTT ceiling bounds two contributions in opposite directions.
+Above it every output is missed. Below it the static split contributes only
+its truncated second moment, even if playback depends on the split. Neither
+statement assumes that packets arrive or that an eligible receiver plays.
+-/
+
+@[expose] public noncomputable section
+
+namespace Unisono.Solutions.Tight
+
+open MeasureTheory Filter
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.Unified (komatsuTail komatsuCdfHi lintegral_unified_fst
+  gaussPolyInt gaussTailPoly gaussTailTight_nonneg gaussianReal_Iic_eq_Ioi_neg
+  gaussianReal_Ioi_le_gaussTailPoly
+  longRun_add_le longRun_const_mul_le unifiedWorld_measurableWorld)
+
+variable {H : Type} {R : ℕ}
+
+private theorem fraction_real (n : ℤ) (d : ℕ) :
+    (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
+
+private theorem gaussianRatio_real (c x : ℝ) :
+    gaussianRatio Real.pi c x =
+      Real.sqrt (2 / Real.pi) * Real.exp (-(x ^ 2 / 2)) / (x + Real.sqrt (x ^ 2 + c)) := by
+  unfold gaussianRatio
+  rw [pow_two, show (sQ 2 1 : ℝ) = 2 by norm_num [fraction_real]]
+  rfl
+
+private theorem le_real (x y : ℝ) : (AlgScalar.le x y = true) ↔ x ≤ y :=
+  ⟨fun h => of_decide_eq_true h, fun h => decide_eq_true h⟩
+
+private theorem normalTailUpper_real (x : ℝ) :
+    normalTailUpper Real.pi x = komatsuTail x := by
+  unfold normalTailUpper komatsuTail
+  simp only [le_real, gaussianRatio_real, fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
+  rfl
+
+private theorem normalCdfUpper_real (x : ℝ) :
+    normalCdfUpper Real.pi x = komatsuCdfHi x := by
+  unfold normalCdfUpper komatsuCdfHi
+  simp only [le_real, gaussianRatio_real, normalTailUpper_real, fraction_real, Int.cast_ofNat,
+    Nat.cast_one, div_one]
+  rfl
+
+private theorem rttZ_real (b : ℝ) :
+    rttZ b = Real.log (1000 * b) / Real.sqrt baseRttLogVar := by
+  unfold rttZ rttLogVariance baseRttLogVar
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
+  rfl
+
+private theorem forcedMuteProbUpper_real (b : ℝ) :
+    forcedMuteProbUpper Real.pi b = fpBaseRttKomatsu b := by
+  unfold forcedMuteProbUpper fpBaseRttKomatsu
+  simp only [le_real, normalTailUpper_real, rttZ_real, fraction_real, Int.cast_ofNat,
+    Nat.cast_one, div_one]
+  rfl
+
+/-- The recurrence integrates exactly the polynomial used by the
+alternating Taylor bounds. Its second component is the next numerator. -/
+theorem normalIntegralStep_real (x : ℝ) (n : ℕ) :
+    (normalIntegralStep x n).1 = gaussPolyInt n x ∧
+    (normalIntegralStep x n).2 =
+      (-1 : ℝ)^n * x^(2*n+1) / (2^n * (n.factorial : ℝ)) := by
+  induction n with
+  | zero =>
+    change (0 : ℝ) = gaussPolyInt 0 x ∧ x = _
+    simp [gaussPolyInt]
+  | succ n ih =>
+    rw [normalIntegralStep]
+    change (normalIntegralStep x n).1 + (normalIntegralStep x n).2 / ((2*n+1 : ℕ) : ℝ) = _ ∧
+      (normalIntegralStep x n).2 * -(x*x) / ((2*(n+1) : ℕ) : ℝ) = _
+    rw [ih.1, ih.2]
+    constructor
+    · rw [gaussPolyInt, gaussPolyInt, Finset.sum_range_succ, div_div]
+      push_cast
+      rfl
+    · rw [Nat.factorial_succ, show 2*(n+1)+1 = 2*n+1+2 by omega,
+        pow_add x, pow_succ (-1 : ℝ), pow_succ (2 : ℝ)]
+      push_cast
+      field_simp
+      ring
+
+private theorem standardNormalMass_le_poly (x : ℝ) (pairs : ℕ) :
+    standardNormalMass x ≤ gaussTailPoly pairs (-x) := by
+  have hn : 0 ≤ gaussTailPoly pairs (-x) :=
+    (gaussTailTight_nonneg pairs (-x)).trans (min_le_right ..)
+  rw [← ENNReal.ofReal_le_ofReal_iff hn, standardNormalMass, ofReal_measureReal,
+    gaussianReal_Iic_eq_Ioi_neg]
+  exact gaussianReal_Ioi_le_gaussTailPoly pairs (-x)
+
+/-- The numerical bound holds at every precision and never exceeds
+the original Gaussian ratio, including outside the central region. -/
+theorem centralCdfUpper_bounds (x : ℝ) (pairs : ℕ) :
+    standardNormalMass x ≤ centralCdfUpper Real.pi x pairs ∧
+      centralCdfUpper Real.pi x pairs ≤ normalCdfUpper Real.pi x := by
+  have h : standardNormalMass x ≤ normalCdfUpper Real.pi x := by
+    rw [normalCdfUpper_real]
+    exact standardNormalMass_le_komatsu x
+  unfold centralCdfUpper
+  dsimp only
+  split
+  · refine ⟨le_min h ?_, min_le_left ..⟩
+    have ht := standardNormalMass_le_poly x pairs
+    simp only [gaussTailPoly, neg_nonneg, neg_neg] at ht
+    simp only [le_real, normalIntegralStep_real, fraction_real, Int.cast_one, Int.cast_ofNat,
+      Nat.cast_one, Nat.cast_ofNat, div_one]
+    exact ht
+  · exact ⟨h, le_rfl⟩
+
+theorem rttOrderCap_real (pairs : ℕ) : fpRttOrder ≤ rttOrderCap Real.pi pairs := by
+  unfold rttOrderCap fpRttOrder xiNetK
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, Nat.cast_ofNat, div_one]
+  change _ ≤ centralCdfUpper Real.pi (2 * (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / Real.sqrt 2) pairs
+  rw [show (7 / 5 : ℝ) * (4 / 5 * 0 + 3 / 5 * 1) = 21 / 25 by norm_num]
+  exact (centralCdfUpper_bounds _ _).1
+
+theorem truncatedRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    fpBaseRttTruncSq b ≤ truncatedRttSqUpper Real.pi b pairs := by
+  have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
+  unfold truncatedRttSqUpper fpBaseRttTruncSq
+  simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
+  unfold rttLogVariance baseRttLogVar
+  rw [pow_two b, show (10 : ℝ) ^ 6 = 1000000 by norm_num]
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
+  refine min_le_min le_rfl ?_
+  have h₁ := rttOrderCap_real pairs
+  have h₂ := fpRttOrder_nonneg.trans h₁
+  refine mul_le_mul (mul_le_mul_of_nonneg_right
+      (mul_le_mul_of_nonneg_left h₁ (by norm_num)) (Real.exp_pos _).le)
+      (centralCdfUpper_bounds _ pairs).1 (standardNormalMass_nonneg _) ?_
+  exact mul_nonneg (mul_nonneg (by norm_num) h₂) (Real.exp_pos _).le
+
+private theorem staticOffsetSqUpper_eq (b : ℝ) (pairs : ℕ) :
+    staticOffsetSqUpper Real.pi b pairs =
+      splitMomentCap (9 / 10) * truncatedRttSqUpper Real.pi b pairs := by
+  unfold staticOffsetSqUpper
+  rw [show (sQ 9 10 : ℝ) = 9 / 10 by norm_num [fraction_real]]
+  rfl
+
+theorem staticOffsetSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    splitMomentCap (9 / 10) * fpBaseRttTruncSq b ≤ staticOffsetSqUpper Real.pi b pairs := by
+  rw [staticOffsetSqUpper_eq]
+  exact mul_le_mul_of_nonneg_left (truncatedRttSqUpper_real b hb pairs) (splitMomentCap_nonneg _)
+
+/-- At every positive propagation ceiling and CDF resolution the
+charge is bounded by the previous single Gaussian moment. -/
+theorem staticOffsetSqUpper_le_variance (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    staticOffsetSqUpper Real.pi b pairs ≤
+      splitVarianceCap (9 / 10) * truncatedRttSqUpper Real.pi b pairs := by
+  rw [staticOffsetSqUpper_eq]
+  exact mul_le_mul_of_nonneg_right (splitMomentCap_le _)
+    ((fpBaseRttTruncSq_nonneg b).trans (truncatedRttSqUpper_real b hb pairs))
+
+/-- The native evaluator uses the same budget, clock correction and reply lag
+as the closed-window invariant. -/
+theorem baseRttCeiling_real (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) :
+    baseRttCeiling (tightParamsOfDeployment dep la c kn).syncBudget kn.maxReplyLag =
+      syncBaseRttGate dep la c kn := by
+  unfold baseRttCeiling syncBaseRttGate
+  rw [maxClockLogRateK_eq]
+  norm_num [fraction_real]
+  rfl
+
+variable [DecidableEq H]
+
+theorem tightInGate_iff_rtt (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (r : Fin R) (θ : HyperSpace H R) :
+    tightInGate dep la c kn r θ ↔ dep.host r = dep.sender ∨
+      PathSample.baseRtt (extractHyper θ) dep.sender (dep.host r) ≤ syncBaseRttGate dep la c kn := by
+  unfold tightInGate tightRttFloorH syncBaseRttGate
+  rw [Real.exp_neg, sub_le_iff_le_add, inv_mul_le_iff₀ (Real.exp_pos _)]
+
+/-- Paths above the propagation ceiling contribute their actual missedAt
+charge at every output. The indicator is zero on all other paths. -/
+def forcedMiss (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℝ≥0∞ :=
+  if tightInGate dep la c kn r p.1 then 0 else
+    (missedAt ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la r) k : ℝ≥0∞)
+
+private theorem forcedMiss_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (r : Fin R) (k : ℕ) :
+    (fun p => forcedMiss dep la c kn p r k) =
+      fun p : UnifiedSpace H R => {θ | ¬ tightInGate dep la c kn r θ}.indicator
+        (fun _ => (1 : ℝ≥0∞)) p.1 := by
+  funext p
+  unfold forcedMiss
+  by_cases hg : tightInGate dep la c kn r p.1
+  · rw [ite_eq_left hg, Set.indicator_of_notMem (not_not.mpr hg)]
+  · rw [ite_eq_right hg, unifiedTightSolution_missedAt_eq_one_of_not_inGate dep la c kn p r hg,
+      Set.indicator_of_mem hg]
+    simp
+
+/-- Full-prior long-run contribution to the missed-sample objective. This
+excludes transient loss of sync on paths inside the physical ceiling. -/
+theorem longRun_forcedMiss_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedOutputs (forcedMiss dep la c kn p) T ∂unifiedMeasure) ≤
+      ENNReal.ofReal (forcedMuteProbUpper Real.pi (syncBaseRttGate dep la c kn)) *
+        ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) := by
+  have hm (r : Fin R) : Measurable ({θ | ¬ tightInGate dep la c kn r θ}.indicator
+      (fun _ => (1 : ℝ≥0∞))) :=
+    measurable_const.indicator (measurableSet_tightInGate dep la c kn r).compl
+  refine longRun_accruedOutputs_le_of_tail_uniform dep ?_ ENNReal.one_ne_top ?_ 0 ?_
+  · intro r k
+    rw [forcedMiss_eq]
+    exact (hm r).comp measurable_fst
+  · intro p r k
+    rw [congrFun (forcedMiss_eq dep la c kn r k) p]
+    exact Set.indicator_le_self _ _ _
+  · intro r k _
+    rw [forcedMiss_eq, lintegral_unified_fst (hm r), forcedMuteProbUpper_real]
+    refine le_trans (lintegral_indicator_one (μ := hyperMeasure)
+      (measurableSet_tightInGate dep la c kn r).compl).le ?_
+    refine (measure_mono ?_).trans (unified_baseRtt_gt_prob_komatsu_le dep.sender (dep.host r)
+      (syncBaseRttGate_pos dep la c hk))
+    intro θ h
+    exact lt_of_not_ge fun hle => h ((tightInGate_iff_rtt dep la c kn r θ).mpr (.inr hle))
+
+/-- Static propagation asymmetry charged only to frames that actually have
+a play time. This component excludes NIC and queue delays and clock drift. -/
+def playedStaticSq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (r : Fin R) (p : UnifiedSpace H R) (n : ℕ) : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  if w.playTime ((unifiedTightSolution dep la c kn).plays w la) r n = none then 0
+  else ENNReal.ofReal (((PathSample.baseSplit (extractHyper p.1) (extractDyn p.2)
+    dep.sender (dep.host r) - 1 / 2) *
+      PathSample.baseRtt (extractHyper p.1) dep.sender (dep.host r)) ^ 2)
+
+/-- The propagation ceiling is independent of the directional innovation.
+Use it as an envelope before integrating. Conditioning on successful plays
+instead would introduce selection bias. -/
+theorem longRun_playedStaticSq_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (r : Fin R) (pairs : ℕ) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedFrames (playedStaticSq dep la c kn r p) T ∂unifiedMeasure) ≤
+      ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs) := by
+  let B := syncBaseRttGate dep la c kn
+  let Z := fun p : UnifiedSpace H R => ENNReal.ofReal
+    (staticOffset dep.sender (dep.host r) B p ^ 2)
+  have hZ : ∫⁻ p, Z p ∂unifiedMeasure ≤ ENNReal.ofReal (staticOffsetSqUpper Real.pi B pairs) := by
+    refine le_trans ?_ (ENNReal.ofReal_le_ofReal
+      (staticOffsetSqUpper_real B (syncBaseRttGate_pos dep la c hk) pairs))
+    exact staticOffset_sq_integral_le _ _ _
+  have hpt (p : UnifiedSpace H R) (n : ℕ) : playedStaticSq dep la c kn r p n ≤ Z p := by
+    by_cases h : dep.host r = dep.sender
+    · simp [playedStaticSq, h, PathSample.baseSplit]
+    by_cases hg : tightInGate dep la c kn r p.1
+    · have hle := ((tightInGate_iff_rtt dep la c kn r p.1).mp hg).resolve_left h
+      dsimp only [Z, playedStaticSq, staticOffset]
+      rw [ite_eq_left hle]
+      split
+      · exact zero_le
+      · exact le_rfl
+    · dsimp only [playedStaticSq]
+      rw [ite_eq_left (unifiedTightSolution_playTime_none_of_not_inGate dep la c kn p r hg n)]
+      exact zero_le
+  refine le_trans ?_ ((longRun_accruedFrames_const_le dep
+    (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hZ)).trans hZ)
+  refine Filter.limsup_le_limsup (Eventually.of_forall fun T =>
+    ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+  unfold World.accruedFrames
+  refine tsum_le_tsum fun n => ?_
+  split
+  · exact mul_le_mul_of_nonneg_right (hpt p n) zero_le
+  · exact le_rfl
+
+
+/-- Evaluate a component of sync on precisely the pairs playing this frame. -/
+def playedPairSum (times : Fin R → Option Time) (f : Fin R → Time → ℝ) : ℝ≥0∞ :=
+  ((R : ℝ≥0∞)^2)⁻¹ * ∑ q ∈ speakerPairs R,
+    match times q.1, times q.2 with
+    | some t, some u => ENNReal.ofReal ((f q.1 t - f q.2 u)^2)
+    | _, _ => 0
+
+private theorem forIn_sum_projection {α : Type} (n : ℕ) (init : α)
+    (step : ℕ → α → Id (ForInStep α)) (proj : α → ℝ) (cost : ℕ → ℝ)
+    (h : ∀ i a, ∃ b, step i a = ForInStep.yield b ∧ proj b = proj a + cost i) :
+    proj (forIn [:n] init step) = proj init + ∑ i ∈ Finset.range n, cost i := by
+  have aux (l : List ℕ) (x : α) : proj (forIn l x step) = proj x + (l.map cost).sum := by
+    induction l generalizing x with
+    | nil =>
+      simp only [List.forIn_nil, List.map_nil, List.sum_nil, add_zero]
+      rfl
+    | cons i l ih =>
+      obtain ⟨y, he, hp⟩ := h i x
+      rw [List.forIn_cons, he, List.map_cons, List.sum_cons]
+      change proj (forIn l y step) = _
+      rw [ih, hp, add_assoc]
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  simpa only [Std.Legacy.Range.size, Nat.sub_zero, Nat.add_sub_cancel, Nat.div_one,
+    ← List.range_eq_range', ← List.sum_toFinset cost List.nodup_range, List.toFinset_range]
+    using aux (List.range n) init
+
+private def playDiff (x y : Option ℝ) : ℝ :=
+  match x, y with
+  | some a, some b => (a - b) ^ 2
+  | _, _ => 0
+
+private theorem frameCosts_sync_sum (times : Array (Option ℝ)) (cap target dt : ℝ) :
+    (TraceObjectives.frameCosts times cap target dt).1 =
+      dt * ((∑ i ∈ Finset.range times.size, ∑ j ∈ Finset.range i,
+        playDiff times[i]?.join times[j]?.join) / (↑(max 1 times.size) : ℝ)^2) := by
+  simp only [TraceObjectives.frameCosts, Id.run, Bind.bind, Pure.pure]
+  rw [pow_two (↑(max 1 times.size) : ℝ)]
+  refine congrArg (fun s : ℝ => dt * (s / (↑(max 1 times.size) * ↑(max 1 times.size)))) ?_
+  let cost (i : ℕ) := ∑ j ∈ Finset.range i, playDiff times[i]?.join times[j]?.join
+  refine (forIn_sum_projection times.size ((0, 0, 0) : ℝ × ℝ × ℝ) _
+    Prod.fst cost ?_).trans (zero_add _)
+  intro i a
+  unfold cost
+  cases times[i]?.join with
+  | none => exact ⟨a, rfl, by simp [playDiff]⟩
+  | some t =>
+    refine ⟨_, rfl, ?_⟩
+    refine forIn_sum_projection i a.1 _ id (fun j => playDiff (some t) times[j]?.join) ?_
+    intro j b
+    cases times[j]?.join with
+    | none => exact ⟨b, rfl, (add_zero _).symm⟩
+    | some u => exact ⟨_, rfl, congrArg (b + ·) (pow_two (t - u)).symm⟩
+
+private theorem frameCosts_sync_pairs (times : Fin R → Option ℝ) :
+    let v := Array.ofFn times
+    (∑ i ∈ Finset.range v.size, ∑ j ∈ Finset.range i, playDiff v[i]?.join v[j]?.join) =
+      ∑ q ∈ speakerPairs R, playDiff (times q.1) (times q.2) := by
+  intro v
+  have hv (i : Fin R) : v[i.val]?.join = times i := by
+    simp only [v, Array.getElem?_ofFn, i.isLt, ↓reduceDIte, Option.join_some]
+  have hs : v.size = R := Array.size_ofFn
+  rw [hs, Finset.sum_range, speakerPairs, Finset.sum_filter, Fintype.sum_prod_type_right]
+  refine Finset.sum_congr rfl fun i _ => ?_
+  have hr : Finset.range i.val = (Finset.range R).filter (fun j => j < i.val) := by
+    ext j
+    simp only [Finset.mem_range, Finset.mem_filter]
+    exact ⟨fun h => ⟨h.trans i.isLt, h⟩, And.right⟩
+  rw [hr, Finset.sum_filter, Finset.sum_range]
+  refine Finset.sum_congr rfl fun j _ => ?_
+  rw [hv i, hv j]
+  by_cases hj : j < i
+  · rw [ite_eq_left hj, ite_eq_left (show j.val < i.val from hj)]
+    cases times i <;> cases times j <;> simp only [playDiff]
+    ring
+  · rw [ite_eq_right hj, ite_eq_right (show ¬j.val < i.val from hj)]
+
+private theorem playDiff_nonneg (x y : Option ℝ) : 0 ≤ playDiff x y := by
+  cases x <;> cases y <;> simp [playDiff, sq_nonneg]
+
+/-- The synchronization component of the executable frame scorer,
+including unplayed speakers and either an empty or a nonempty topology. -/
+theorem frameCosts_sync (times : Fin R → Option ℝ) (cap target dt : ℝ)
+    (hd : 0 ≤ dt) :
+    ENNReal.ofReal (TraceObjectives.frameCosts (Array.ofFn times) cap target dt).1 =
+      ENNReal.ofReal dt * playedPairSum times (fun _ t => t) := by
+  rw [frameCosts_sync_sum, frameCosts_sync_pairs times, Array.size_ofFn, ENNReal.ofReal_mul hd,
+    ENNReal.ofReal_div_of_pos (by positivity), ENNReal.ofReal_pow (by positivity),
+    ENNReal.ofReal_natCast, ENNReal.ofReal_sum_of_nonneg (fun _ _ => playDiff_nonneg _ _)]
+  by_cases h : R = 0
+  · subst R
+    simp [playedPairSum, speakerPairs]
+  rw [max_eq_right (Nat.pos_of_ne_zero h), div_eq_mul_inv, mul_comm _ ((_ ^ 2)⁻¹)]
+  refine congrArg (_ * ·) (congrArg (_ * ·) (Finset.sum_congr rfl fun q _ => ?_))
+  cases times q.1 <;> cases times q.2 <;> simp [playDiff]
+
+omit [DecidableEq H] in
+theorem frameCosts_syncCost (w : World H R)
+    (plays : Fin R → ℕ → Option ℝ) (n : ℕ) (cap target dt : ℝ) (hd : 0 ≤ dt) :
+    ENNReal.ofReal (TraceObjectives.frameCosts
+      (Array.ofFn fun r => w.playTime plays r n) cap target dt).1 =
+        ENNReal.ofReal dt * w.syncCost plays n := by
+  rw [frameCosts_sync _ _ _ _ hd]
+  rfl
+
+/-- The evaluator sees the two directed propagation floors. Their
+sum recovers the round trip, independently of the orientation. -/
+def traceOffset (s i : H) (B : ℝ) (p : UnifiedSpace H R) : ℝ :=
+  let θ := extractHyper p.1
+  let ω := extractDyn p.2
+  let base (j k : H) := PathSample.baseRtt θ j k * PathSample.baseSplit θ ω j k
+  (gatedOffset B (base s i) (base i s)).getD 0
+
+theorem traceOffset_eq (s i : H) (B : ℝ) (p : UnifiedSpace H R) :
+    traceOffset s i B p = staticOffset s i B p := by
+  let θ := extractHyper p.1
+  let ω := extractDyn p.2
+  let t := PathSample.baseRtt θ s i
+  let x := PathSample.baseSplit θ ω s i
+  have hy : PathSample.baseSplit θ ω i s = 1 - x :=
+    eq_sub_of_add_eq' (PathSample.baseSplit_symm_add θ ω s i)
+  change (gatedOffset B (t * x)
+    (PathSample.baseRtt θ i s * PathSample.baseSplit θ ω i s)).getD 0 = _
+  rw [hy, baseRtt_symm_sc θ i s]
+  unfold gatedOffset
+  rw [show (sQ 2 1 : ℝ) = 2 by norm_num [fraction_real]]
+  have ht : sAdd (t * x) (t * (1 - x)) = t := by
+    change t * x + t * (1 - x) = t
+    ring
+  rw [ht]
+  unfold staticOffset
+  by_cases h : t ≤ B
+  · rw [ite_eq_left h, ite_eq_right (Bool.eq_false_iff.mp
+      (show AlgScalar.lt B t = false from decide_eq_false (not_lt.mpr h)))]
+    change (t * x - t * (1 - x)) / 2 = (x - 1 / 2) * t
+    ring
+  · rw [ite_eq_right h, ite_eq_left (show AlgScalar.lt B t = true from decide_eq_true (lt_of_not_ge h))]
+    rfl
+
+/-- The evaluator passes all offsets as present, including zero
+offsets. This is the term removed from each trial before weighting. -/
+theorem frameCosts_staticSyncEnvelope (dep : Deployment H R) (B : ℝ) (p : UnifiedSpace H R) :
+    ENNReal.ofReal (TraceObjectives.frameCosts (Array.ofFn fun r =>
+      some (traceOffset dep.sender (dep.host r) B p)) 0 0 1).1 =
+        staticSyncEnvelope dep B p := by
+  simp_rw [traceOffset_eq]
+  rw [frameCosts_sync _ _ _ _ zero_le_one, ENNReal.ofReal_one, one_mul]
+  rfl
+
+def playedStaticSync (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (p : UnifiedSpace H R) (n : ℕ) : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  let plays := (unifiedTightSolution dep la c kn).plays w la
+  playedPairSum (fun r => w.playTime plays r n)
+    (fun r _ => staticOffset dep.sender (dep.host r) (syncBaseRttGate dep la c kn) p)
+
+/-- The remainder after removing each host's signed static delay.
+It includes any error from estimating clocks, queues, device timing and control. -/
+def playedResidualSync (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (p : UnifiedSpace H R) (n : ℕ) : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  let plays := (unifiedTightSolution dep la c kn).plays w la
+  playedPairSum (fun r => w.playTime plays r n)
+    (fun r t => t - staticOffset dep.sender (dep.host r) (syncBaseRttGate dep la c kn) p)
+
+private theorem playedStaticSync_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (n : ℕ) :
+    playedStaticSync dep la c kn p n ≤ staticSyncEnvelope dep (syncBaseRttGate dep la c kn) p := by
+  unfold playedStaticSync playedPairSum staticSyncEnvelope
+  refine mul_le_mul_right (Finset.sum_le_sum fun q _ => ?_) _
+  split
+  · exact le_rfl
+  · exact zero_le
+
+theorem staticSyncEnvelope_le_kernel (dep : Deployment H R) {B : ℝ} (hB : 0 < B) (pairs : ℕ) :
+    (∫⁻ p, staticSyncEnvelope dep B p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+        ENNReal.ofReal (staticOffsetSqUpper Real.pi B pairs) :=
+  (staticSyncEnvelope_integral_le dep B).trans (mul_le_mul_right
+    (ENNReal.ofReal_le_ofReal (staticOffsetSqUpper_real B hB pairs)) _)
+
+private theorem longRun_staticSyncEnvelope_le (dep : Deployment H R) {B : ℝ} (hB : 0 < B) (pairs : ℕ) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedFrames (fun _ => staticSyncEnvelope dep B p) T ∂unifiedMeasure) ≤
+      ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+        ENNReal.ofReal (staticOffsetSqUpper Real.pi B pairs) := by
+  have h := staticSyncEnvelope_le_kernel dep hB pairs
+  exact (longRun_accruedFrames_const_le dep (ne_top_of_le_ne_top
+    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) h)).trans h
+
+/-- Full-prior static contribution with the actual pair mask and objective
+normalization. The same host contributes no static mismatch to a pair. -/
+theorem longRun_playedStaticSync_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (pairs : ℕ) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedFrames (playedStaticSync dep la c kn p) T ∂unifiedMeasure) ≤
+      ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+        ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs) := by
+  refine le_trans ?_ (longRun_staticSyncEnvelope_le dep (syncBaseRttGate_pos dep la c hk) pairs)
+  refine limsup_le_limsup (Eventually.of_forall fun T =>
+    ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+  unfold World.accruedFrames
+  refine tsum_le_tsum fun n => ?_
+  split
+  · exact mul_le_mul_of_nonneg_right (playedStaticSync_le dep la c kn p n) zero_le
+  · exact le_rfl
+
+private theorem split_sync_sq (t u x y : ℝ) {ε : ℝ} (hε : 0 < ε) :
+    ENNReal.ofReal ((t - u)^2) ≤
+      ENNReal.ofReal (1 + ε) * ENNReal.ofReal ((x - y)^2) +
+      ENNReal.ofReal (1 + ε⁻¹) * ENNReal.ofReal ((t - x - (u - y))^2) := by
+  rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
+    ← ENNReal.ofReal_add (by positivity) (by positivity)]
+  apply ENNReal.ofReal_le_ofReal
+  apply (mul_le_mul_iff_right₀ hε).mp
+  field_simp
+  nlinarith only [sq_nonneg (ε * (x - y) - (t - x - (u - y)))]
+
+private theorem syncCost_le_split (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (n : ℕ) {ε : ℝ} (hε : 0 < ε) :
+    let w := unifiedWorld dep p
+    w.syncCost ((unifiedTightSolution dep la c kn).plays w la) n ≤
+      ENNReal.ofReal (1 + ε) * staticSyncEnvelope dep (syncBaseRttGate dep la c kn) p +
+      ENNReal.ofReal (1 + ε⁻¹) * playedResidualSync dep la c kn p n := by
+  refine le_trans ?_ (add_le_add (mul_le_mul_right (playedStaticSync_le dep la c kn p n) _) le_rfl)
+  dsimp only [World.syncCost, playedStaticSync, playedResidualSync, playedPairSum, speakerPairs]
+  rw [mul_left_comm (ENNReal.ofReal (1 + ε)), mul_left_comm (ENNReal.ofReal (1 + ε⁻¹)),
+    ← mul_add]
+  apply mul_le_mul_right
+  rw [Finset.mul_sum, Finset.mul_sum, ← Finset.sum_add_distrib]
+  refine Finset.sum_le_sum fun q _ => ?_
+  unfold World.pairCost
+  split
+  · rename_i t u ht hu
+    rw [ht, hu]
+    exact split_sync_sq _ _ _ _ hε
+  · exact zero_le
+
+private theorem static_accrual_measurable (dep : Deployment H R) (B T : ℝ) :
+    Measurable fun p : UnifiedSpace H R =>
+      (unifiedWorld dep p).accruedFrames (fun _ => staticSyncEnvelope dep B p) T := by
+  unfold World.accruedFrames
+  simp_rw [tsum_eq_iSup_sum]
+  refine Measurable.iSup fun s => Finset.measurable_sum s fun n _ => ?_
+  have hc := (unifiedWorld_measurableWorld dep).capture
+  exact Measurable.ite (measurableSet_lt (hc n) measurable_const)
+    ((measurable_staticSyncEnvelope dep B).mul ((hc (n+1)).sub (hc n)).ennreal_ofReal) measurable_const
+
+/-- Split the controller's actual sync objective for any positive Young
+parameter. The dynamic remainder is still a full-prior long-run expectation,
+not a parameter-only estimate. No independence of playback is used. -/
+theorem unifiedTightSolution_longRun_sync_le_static_add (dep : Deployment H R) (la : ℕ+)
+    (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) {ε : ℝ} (hε : 0 < ε) (pairs : ℕ) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R, (unifiedWorld dep p).accruedFrames
+      ((unifiedWorld dep p).syncCost ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la))
+      T ∂unifiedMeasure) ≤
+    ENNReal.ofReal (1 + ε) * (ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs)) +
+    ENNReal.ofReal (1 + ε⁻¹) * longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedFrames (playedResidualSync dep la c kn p) T ∂unifiedMeasure) := by
+  have ha : ENNReal.ofReal (1 + ε) ≠ ⊤ := ENNReal.ofReal_ne_top
+  have hb : ENNReal.ofReal (1 + ε⁻¹) ≠ ⊤ := ENNReal.ofReal_ne_top
+  have h := longRun_staticSyncEnvelope_le dep (syncBaseRttGate_pos dep la c hk) pairs
+  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add
+    ((longRun_const_mul_le ha _).trans (mul_le_mul_right h _)) (longRun_const_mul_le hb _)))
+  unfold longRun
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  have hm := static_accrual_measurable dep (syncBaseRttGate dep la c kn) T
+  rw [← lintegral_const_mul _ hm, ← lintegral_const_mul' _ _ hb,
+    ← lintegral_add_left (hm.const_mul _)]
+  refine lintegral_mono fun p => ?_
+  unfold World.accruedFrames
+  rw [← ENNReal.tsum_mul_left, ← ENNReal.tsum_mul_left, ← tsum_add]
+  refine tsum_le_tsum fun n => ?_
+  split
+  · rw [← mul_assoc, ← mul_assoc, ← add_mul]
+    exact mul_le_mul_of_nonneg_right (syncCost_le_split dep la c kn p n hε) zero_le
+  · exact zero_le
+
+/-- Missed-sample cap remaining after charging the propagation tail.
+The indicator only partitions the integrand. The law stays unchanged. -/
+def inGateMissCap (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℝ≥0∞ :=
+  if tightInGate dep la c kn r p.1 then
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la r
+    (if f k = none then (1 : ℝ≥0∞) else 0) + extraCapAt dep w r f k
+  else 0
+
+private theorem forcedMiss_measurable (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (T : Time) :
+    Measurable fun p : UnifiedSpace H R =>
+      (unifiedWorld dep p).accruedOutputs (forcedMiss dep la c kn p) T := by
+  let P := fun (p : UnifiedSpace H R) (r : Fin R) (_ : ℕ) =>
+    ¬ tightInGate dep la c kn r p.1
+  have he : forcedMiss dep la c kn = fun p r k => if P p r k then 1 else 0 := by
+    funext p r k
+    rw [congrFun (forcedMiss_eq dep la c kn r k) p]
+    by_cases hg : tightInGate dep la c kn r p.1 <;> simp [P, hg]
+  rw [he]
+  exact Unisono.Solutions.Adaptive.Unified.measurable_accruedOutputs_indicator dep P
+    (fun r _ => measurable_fst (measurableSet_tightInGate dep la c kn r).compl) T
+
+private theorem accrued_missed_le_forced_add (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (T : Time) :
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la
+    w.accruedOutputs (fun r k => missedAt (f r) k) T ≤
+      w.accruedOutputs (forcedMiss dep la c kn p) T +
+      w.accruedOutputs (inGateMissCap dep la c kn p) T := by
+  intro w f
+  unfold World.accruedOutputs
+  rw [← mul_add, ← Finset.sum_add_distrib]
+  refine mul_le_mul_right (Finset.sum_le_sum fun r _ => ?_) _
+  rw [← tsum_add]
+  refine tsum_le_tsum fun k => ?_
+  by_cases ht : (w.speaker r).out k < T
+  · simp only [ht, ↓reduceIte, forcedMiss, inGateMissCap]
+    by_cases hg : tightInGate dep la c kn r p.1
+    · simp only [hg, ↓reduceIte, zero_add]
+      have h := unifiedTightSolution_missedAt_le_resume dep la c hk p r k
+      dsimp only at h
+      exact_mod_cast h
+    · simp only [hg, ↓reduceIte, add_zero]
+      exact le_rfl
+  · simp [ht]
+
+/-- The forced-mute term is a parameter-only charge. All remaining silence
+and whole-frame resume losses are integrated over the original full prior.
+No drift or resume cost is charged to a permanently silent speaker. -/
+theorem unifiedTightSolution_longRun_missed_le_forced_add (dep : Deployment H R)
+    (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
+      ENNReal.ofReal (forcedMuteProbUpper Real.pi (syncBaseRttGate dep la c kn)) *
+        ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) +
+      longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+        (unifiedWorld dep p).accruedOutputs (inGateMissCap dep la c kn p) T ∂unifiedMeasure) := by
+  refine le_trans ?_ ((Unisono.Solutions.Adaptive.Unified.longRun_add_le _ _).trans
+    (add_le_add (longRun_forcedMiss_le dep la c hk) le_rfl))
+  unfold tightOutputRate longRun
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_add_left (forcedMiss_measurable dep la c kn T)]
+  exact lintegral_mono fun p => accrued_missed_le_forced_add dep la c hk p T
+
+end Unisono.Solutions.Tight

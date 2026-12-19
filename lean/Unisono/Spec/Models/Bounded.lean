@@ -10,7 +10,11 @@ public import Mathlib.Topology.MetricSpace.Lipschitz
 public import Mathlib.Topology.Order.IntermediateValue
 
 /-!
-# A deterministic model of the world: bounded worlds
+# [DEPRECATED] A deterministic model of the world: bounded worlds
+
+**DEPRECATED:** Superseded by the single unified hierarchical Bayesian world model
+`Unisono.Spec.Models.UnifiedWorld`. Kept compiling only for legacy reference; excluded from
+headline specification theorems, audits, and documentation.
 
 A model of the world says which worlds can happen and, when the world is
 random, with which probabilities. `Unisono.Spec.World` only defines what one
@@ -171,12 +175,29 @@ def World.WithinBounds (w : World H R) (B : Bounds H) : Prop :=
     ∧ (∀ r, (w.speaker r).BlocksWithin B.blockLeast B.blockMost)
     ∧ (∀ i j, w.network.DelaysWithin i j (B.delayLeast i j) (B.delayMost i j))
     ∧ (∀ i j, w.network.LossesWithin i j B.lossRun)
+    ∧ (∀ b, w.source.kept b = true)
 
 /-- A random world, `world ω` with `ω` drawn from `P`, almost surely
 satisfies the bounds. -/
 def AlmostSurelyWithin {Ω : Type} [MeasurableSpace Ω] (P : MeasureTheory.Measure Ω)
     (world : Ω → World H R) (B : Bounds H) : Prop :=
   ∀ᵐ ω ∂P, (world ω).WithinBounds B
+
+/-- In a world that satisfies the bounds, the host of a speaker handles the
+request of every block before the block's first output sample leaves. -/
+theorem World.WithinBounds.asked_lt_out {w : World H R} {B : Bounds H} (hw : w.WithinBounds B)
+    (r : Fin R) (b : ℕ) :
+    (w.speaker r).asked b < (w.speaker r).out ((w.speaker r).first b) := by
+  have h := (hw.2.2.2.2.2.2.1 r b).1
+  have hpos := B.leadLeast_pos
+  linarith
+
+/-- In a world that satisfies the bounds, the host of a speaker handles the
+request of every block before any output sample of the block leaves. -/
+theorem World.WithinBounds.asked_lt_of_le {w : World H R} {B : Bounds H}
+    (hw : w.WithinBounds B) {r : Fin R} {b k : ℕ} (hk : (w.speaker r).first b ≤ k) :
+    (w.speaker r).asked b < (w.speaker r).out k :=
+  lt_of_lt_of_le (hw.asked_lt_out r b) ((w.speaker r).out_strictMono.monotone hk)
 
 /-- A clock whose rate error is at most `ε` advances over an interval by
 between `1 - ε` and `1 + ε` times the interval's length. -/

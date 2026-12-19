@@ -14,9 +14,12 @@ What a solution can do, and what happens when it runs.
 A host acts at **events**: the capture device hands over a block (at the
 sender), a playback device requests a block, a message arrives, or a timer
 that the host set fires. At each event the host decides from its **view**:
-the events it has observed so far, each with the reading of its own clock.
-True time is not in the view, and neither is anything that happens at
-another host unless a message reports it.
+the events it has observed so far, each with the reading of its own clock
+when its program handles the event. A message that arrives also comes with
+the kernel's stamp: the reading of the host's clock when the message reached
+the host, which is when the program handles the message or earlier. True
+time is not in the view, and neither is anything that happens at another
+host unless a message reports it.
 
 At an event a host sends messages to any hosts, sets timers at readings of
 its clock, and, when a speaker's device requests a block, chooses what each
@@ -25,11 +28,18 @@ does, given its view.
 
 **The run** of a solution in a world is what happens when the events are
 processed in chronological order (`Solution.states`). The world determines
-when each device event occurs and when each message arrives; the solution
-determines what each host does. Every solution has exactly one run in every
-world. Simultaneous events are processed in a fixed order: capture events
-first, then speaker requests in speaker index order, then message arrivals
-and timers in the order in which they were sent or set.
+when each device event is handled and when each message arrives; the
+solution determines what each host does. Every solution has exactly one run
+in every world. Simultaneous events are processed in a fixed order: capture
+events first, then speaker requests in speaker index order, then message
+arrivals, then timers in the order in which they were set. Handovers at the
+same true time are handled in the order of their blocks, and so are the
+requests of one speaker. Messages that arrive at the
+same true time are handled in the order of a fixed numbering of the hosts
+that sent them (`World.hostIndex`: the sender's host first, then the hosts
+of the speakers in speaker order), and messages from one host in the order
+in which that host sent them. The order therefore does not depend on which
+of two hosts sent first in true time, which no host can observe.
 
 Two constraints hold for every solution.
 
@@ -40,13 +50,14 @@ Two constraints hold for every solution.
   resampler computes the sound at `x` from the frames less than `a` frames
   away from `x`, where `a` is the resampler's lookahead: one frame for
   linear interpolation, about half the filter length for a longer filter.
-  The output sample plays the original sound only if its host holds all of
-  those frames when the device requests the block; otherwise it is a missed
-  sample (`playable`).
+  The output sample plays the original sound only if its host handles the
+  request of the block before the output sample leaves the device, and
+  holds all of those frames when it does; otherwise it is a missed sample
+  (`State.handle`, `playable`).
 
 The lookahead is a parameter of the run. Two more constraints are parameters
 that statements assume: the network's capacity (`Solution.WithinBudget`) and the
-speed bound (`Solution.WithinSpeed`, with the objectives).
+speed bound (`Solution.WithinStep`, with the objectives).
 
 A solution that schedules infinitely many events before some finite time (a
 Zeno solution) never advances past that time: the run never reaches the devices' later
@@ -69,9 +80,11 @@ inductive Observation (H : Type) (R : ℕ) (Msg : Type) where
   /-- Speaker `r`'s device requests a block: its output samples, and the
   timestamp that the device reports for the block. -/
   | asked (r : Fin R) (outputs : List ℕ) (reported : ℝ)
-  /-- A message arrives from host `i`: its payload, and the frames of the
-  source whose data it carries. -/
-  | received (i : H) (contents : Msg) (frames : Finset ℕ)
+  /-- A message arrives from host `i`: its payload, the frames of the source
+  whose data it carries, and the kernel's stamp, which is the reading of the
+  host's clock when the message reached the host. The reading of the event
+  is the reading when the host's program handles the message. -/
+  | received (i : H) (contents : Msg) (frames : Finset ℕ) (stamp : ℝ)
   /-- A timer that the host set fires. -/
   | timer
 
@@ -79,7 +92,7 @@ inductive Observation (H : Type) (R : ℕ) (Msg : Type) where
 device hands over, or those a message carries. -/
 def Observation.frames : Observation H R Msg → Finset ℕ
   | .handed frames _ => (frames.map Prod.fst).toFinset
-  | .received _ _ frames => frames
+  | .received _ _ frames _ => frames
   | _ => ∅
 
 /-- An event as a host sees it: the reading of its own clock, and what it
@@ -111,6 +124,74 @@ def Solution (H : Type) (R : ℕ) (Msg : Type) : Type :=
 def CaptureDevice.block (d : CaptureDevice) (b : ℕ) : List ℕ :=
   List.range' (d.first b) (d.first (b + 1) - d.first b)
 
+/-- The frames that the handover of block `b` of the capture device brings: the
+frames of the block when the device still has it, and none when the device has
+overwritten it. -/
+def CaptureDevice.brings (d : CaptureDevice) (b : ℕ) : List ℕ :=
+  if d.kept b then d.block b else []
+
+/-- The handover of a block that the device still has brings the block's frames. -/
+theorem CaptureDevice.brings_of_kept {d : CaptureDevice} {b : ℕ} (h : d.kept b = true) :
+    d.brings b = d.block b := by
+  unfold CaptureDevice.brings; rw [ite_eq_left h]
+
+/-- The handover of a block that the device has overwritten brings no frames. -/
+theorem CaptureDevice.brings_of_not_kept {d : CaptureDevice} {b : ℕ} (h : d.kept b = false) :
+    d.brings b = [] := by
+  unfold CaptureDevice.brings; simp [h]
+
+/-- A frame that a handover brings: the device still has the block, and the frame is one of
+the block's. -/
+theorem CaptureDevice.mem_brings {d : CaptureDevice} {b n : ℕ} :
+    n ∈ d.brings b ↔ d.kept b = true ∧ n ∈ d.block b := by
+  unfold CaptureDevice.brings
+  split_ifs with h
+  · simp [h]
+  · simp [h]
+
+/-- A block of the capture device begins with its first frame. -/
+theorem CaptureDevice.head?_block (d : CaptureDevice) (b : ℕ) :
+    (d.block b).head? = some (d.first b) := by
+  unfold CaptureDevice.block
+  have hlt := d.first_strictMono (Nat.lt_succ_self b)
+  obtain ⟨len, hlen⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.sub_ne_zero_of_lt hlt)
+  rw [hlen]
+  rfl
+
+/-- A handover that brings a frame is of a block that the device still has, and its first
+frame is the block's first frame. -/
+theorem CaptureDevice.of_head?_brings {d : CaptureDevice} {b x : ℕ}
+    (h : (d.brings b).head? = some x) : d.kept b = true ∧ x = d.first b := by
+  unfold CaptureDevice.brings at h
+  split_ifs at h with hk
+  · rw [d.head?_block b] at h
+    exact ⟨hk, (Option.some.inj h).symm⟩
+  · simp at h
+
+/-- A handover whose frames, each paired with a value, begin with a pair is of a block that
+the device still has, and the pair's frame is the block's first frame. -/
+theorem CaptureDevice.of_head?_brings_map {d : CaptureDevice} {b : ℕ} {α : Type} {g : ℕ → α}
+    {x : ℕ × α} (h : ((d.brings b).map fun k => (k, g k)).head? = some x) :
+    d.kept b = true ∧ x.1 = d.first b := by
+  rw [List.head?_map] at h
+  obtain ⟨y, hy, rfl⟩ := Option.map_eq_some_iff.mp h
+  exact CaptureDevice.of_head?_brings hy
+
+/-- The handover of a block that the device still has identifies the block by the frames it
+brings. -/
+theorem CaptureDevice.eq_of_brings_eq {d : CaptureDevice} {a b : ℕ} (hb : d.kept b = true)
+    (hab : d.brings a = d.brings b) : a = b := by
+  have h1 : (d.brings a).head? = some (d.first b) := by
+    rw [hab, CaptureDevice.brings_of_kept hb, d.head?_block b]
+  exact d.first_strictMono.injective (CaptureDevice.of_head?_brings h1).2.symm
+
+/-- A device that overwrites no block: every handover brings its block. -/
+def CaptureDevice.KeepsAll (d : CaptureDevice) : Prop := ∀ b, d.kept b = true
+
+/-- The handover of a block of a device that overwrites no block brings the block's frames. -/
+theorem CaptureDevice.KeepsAll.brings_eq {d : CaptureDevice} (h : d.KeepsAll) (b : ℕ) :
+    d.brings b = d.block b := CaptureDevice.brings_of_kept (h b)
+
 /-- The output samples of block `b` of a playback device. -/
 def PlaybackDevice.block (d : PlaybackDevice) (b : ℕ) : List ℕ :=
   List.range' (d.first b) (d.first (b + 1) - d.first b)
@@ -133,10 +214,12 @@ def playable (lookahead : ℕ+) (held : Finset ℕ) : Option ℝ → Option ℝ
         else none
   | none => none
 
-/-- A message in transit: when it arrives, from which host, to which host,
-its payload, and the frames of the source it carries. -/
+/-- A message in transit: when the program of its destination handles it,
+when it reaches its destination, from which host, to which host, its
+payload, and the frames of the source it carries. -/
 structure InFlight (H : Type) (Msg : Type) where
   arrival : Time
+  reached : Time
   origin : H
   destination : H
   contents : Msg
@@ -209,6 +292,14 @@ def earliest {α : Type} (key : α → Time × ℕ) : List α → Option α
           if (key a).1 < (key b).1 ∨ ((key a).1 = (key b).1 ∧ (key a).2 ≤ (key b).2)
           then some a else some b
 
+/-- The number of a host: zero for the sender's host, and for any other host
+one more than the least speaker that it drives. Different hosts have
+different numbers. The run uses the numbers to order messages that arrive at
+the same true time. -/
+def World.hostIndex [DecidableEq H] (w : World H R) (h : H) : ℕ :=
+  if h = w.sender then 0
+  else ((List.finRange R).find? fun r => decide (w.host r = h)).elim (R + 1) fun r => 1 + r
+
 namespace State
 
 variable [DecidableEq H] (σ : Solution H R Msg) (w : World H R) (lookahead : ℕ+)
@@ -221,12 +312,18 @@ def due : List (Due R) :=
     ++ (List.range st.inFlight.length).map Due.arrival
     ++ (List.range st.timers.length).map Due.timer
 
-/-- When a pending event occurs, and its rank among simultaneous events. -/
+/-- When a pending event occurs, and its rank among simultaneous events. The
+rank of an arrival is the number of the host that sent the message, so that
+simultaneous arrivals from different hosts are handled in the order of those
+numbers. Simultaneous arrivals from one host have the same rank and are
+handled in the order in which the host sent them, which is their order among
+the messages in transit. -/
 def key : Due R → Time × ℕ
   | .handed b => (w.source.handed b, 0)
   | .asked r b => ((w.speaker r).asked b, 1 + r)
-  | .arrival p => ((st.inFlight[p]?.map InFlight.arrival).getD 0, 1 + R + p)
-  | .timer p => ((st.timers[p]?.map Timer.time).getD 0, 1 + R + st.inFlight.length + p)
+  | .arrival p => ((st.inFlight[p]?.map InFlight.arrival).getD 0,
+      1 + R + (st.inFlight[p]?.map fun m => w.hostIndex m.origin).getD 0)
+  | .timer p => ((st.timers[p]?.map Timer.time).getD 0, 1 + R + (R + 2) + p)
 
 /-- Host `h` sends, at true time `t`, a message to host `j` with payload
 `contents` and the data of the frames `frames`. The network delivers it or
@@ -236,7 +333,8 @@ def send (h : H) (t : Time) (j : H) (contents : Msg) (frames : Finset ℕ) : Sta
     sentCount := Function.update st.sentCount h
       (Function.update (st.sentCount h) j (st.sentCount h j + 1))
     inFlight := match w.network.deliver h j t (st.sentCount h j) with
-      | some a => st.inFlight ++ [⟨a, h, j, contents, frames⟩]
+      | some a => st.inFlight
+          ++ [⟨a, w.network.reach h j t (st.sentCount h j), h, j, contents, frames⟩]
       | none => st.inFlight
     sent := st.sent ++ [⟨t, h, j, frames.card⟩] }
 
@@ -250,7 +348,9 @@ def sendAll (h : H) (t : Time) (held : Finset ℕ) (sends : List (H × Msg × Fi
 it adds the event to its view, holds the frames the event brings, sends the
 messages the solution chooses (each with only the frames that the host
 holds), sets its timers, and, when a speaker's device requests a block,
-decides what each output sample of the block plays. -/
+decides what each output sample of the block plays. An output sample that
+left the device at `t` or earlier plays nothing of the source: the host
+handled the request too late for it. -/
 def handle (h : H) (t : Time) (obs : Observation H R Msg) : State H R Msg :=
   let view := st.views h ++ [⟨(w.clock h).read t, obs⟩]
   let act := σ h view
@@ -263,7 +363,8 @@ def handle (h : H) (t : Time) (obs : Observation H R Msg) : State H R Msg :=
       if (w.clock h).read t < c then ((w.clock h).timeAt c).map fun u => ⟨u, h⟩ else none
     plays := match obs with
       | .asked r outputs _ => fun r' k =>
-          if r' = r ∧ k ∈ outputs then playable lookahead held (act.plays k)
+          if r' = r ∧ k ∈ outputs then
+            if t < (w.speaker r).out k then playable lookahead held (act.plays k) else none
           else afterSends.plays r' k
       | _ => afterSends.plays }
 
@@ -273,7 +374,7 @@ def step : State H R Msg :=
   match earliest (st.key w) st.due with
   | some (.handed b) =>
       { st.handle σ w lookahead w.sender (w.source.handed b)
-          (.handed ((w.source.block b).map fun n => (n, w.target n)) (w.source.reported b)) with
+          (.handed ((w.source.brings b).map fun n => (n, w.target n)) (w.source.reported b)) with
         handedNext := b + 1 }
   | some (.asked r b) =>
       { st.handle σ w lookahead (w.host r) ((w.speaker r).asked b)
@@ -282,7 +383,8 @@ def step : State H R Msg :=
   | some (.arrival p) =>
       match st.inFlight[p]? with
       | some m => ({ st with inFlight := st.inFlight.eraseIdx p }).handle σ w lookahead
-          m.destination m.arrival (.received m.origin m.contents m.frames)
+          m.destination m.arrival
+          (.received m.origin m.contents m.frames ((w.clock m.destination).read m.reached))
       | none => st
   | some (.timer p) =>
       match st.timers[p]? with
