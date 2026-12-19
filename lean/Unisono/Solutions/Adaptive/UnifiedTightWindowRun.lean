@@ -766,19 +766,29 @@ def DeliveryComparison.withBuffer (d : DeliveryComparison) : ℝ :=
 def DeliveryComparison.switchBound (d : DeliveryComparison) : ℝ :=
   d.pricedBound + d.weight * (d.switchCap - d.hold)
 
+/-- This allowance applies even if the commitment is replaced before
+it serves a single block and its delivery weight is zero. -/
+theorem deliveryComparison_price_le (hk : TightKnobsValid kn) (lo hi N n : ℕ)
+    (j : Fin R → ℕ) :
+    let d := deliveryComparison dep la c kn w lo hi N n j
+    d.buffer ≤ d.switchCap - d.hold := by
+  dsimp only [deliveryComparison]
+  split
+  · exact le_sub_iff_add_le'.mpr (hold_add_largeStep_le dep la c hk _ _ _ _)
+  · exact (sub_zero (0 : ℝ)).ge
+
 theorem deliveryComparison_withBuffer_le (hk : TightKnobsValid kn) (lo hi N n : ℕ)
     (j : Fin R → ℕ) :
     let d := deliveryComparison dep la c kn w lo hi N n j
     d.withBuffer ≤ d.switchBound := by
   have h := (deliveryComparison_le dep la c kn w hk lo hi N n j).trans
     (deliveryComparison_bound_le_priced dep la c kn w hk lo hi N n j)
-  refine add_le_add h ?_
+  refine add_le_add h (mul_le_mul_of_nonneg_left
+    (deliveryComparison_price_le dep la c kn w hk lo hi N n j) ?_)
   dsimp only [deliveryComparison]
   split
-  · refine mul_le_mul_of_nonneg_left (le_sub_iff_add_le'.mpr ?_)
-      (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
-    exact hold_add_largeStep_le dep la c hk _ _ _ _
-  · rw [zero_mul, zero_mul]
+  · exact div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
+  exact le_rfl
 
 end Run
 
@@ -1297,7 +1307,76 @@ theorem cumulativeUnpriced_le (hR : 0 < R) (N F : ℕ) :
     rw [← mul_sub]
     exact sender_unpriced_le dep la c hk w hR n
 
+/-- Source-block membership, independently of the tenure used by
+`DeliveryComparison.gap`. An earlier commitment can serve part of this
+window without causing the same buffer rise a second time. -/
+def committedFill (kn : TightKnobs ℝ) (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ × ℝ :=
+  let s := senderAt dep la c kn w n
+  let t := senderAt dep la c kn w (n+1)
+  if committed s t ∧ lo ≤ s.capCount ∧ s.capCount < hi then
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let d := deliveryComparison dep la c kn w lo hi N n j
+    let increase := delayBalance cfg p t.levels t.switchFrame - delayBalance cfg p s.levels s.switchFrame
+    let residual := residualBalance cfg p t.levels t.switchFrame -
+      residualBalance cfg p s.levels s.switchFrame
+    (c.missed * dep.rate * addedDelay s.levels t.levels,
+      fillAllowance cfg p increase residual d.switchCap d.hold)
+  else (0,0)
+
+/-- Bound gross commanded fill once per commitment, using the smaller
+of the total delay balance and the budget after paying for holding. -/
+theorem committedFill_le (hR : 0 < R) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+    let a := committedFill dep la c w kn lo hi N n j
+    a.1 ≤ a.2 := by
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w n
+  let t := senderAt dep la c kn w (n+1)
+  let d := deliveryComparison dep la c kn w lo hi N n j
+  let m := (c.missed : ℝ) * dep.rate
+  have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  dsimp only [committedFill]
+  split
+  · have hp : postedFill cfg p s t ≤ d.switchCap - d.hold :=
+      (deliveryComparison_buffer dep la c kn w lo hi N n j).symm.trans_le
+        (deliveryComparison_price_le dep la c kn w hk lo hi N n j)
+    refine le_min (mul_le_mul_of_nonneg_left
+      (le_sub_iff_add_le.mpr (sender_addedDelay_le dep la c hk w hR n).2) hm) ?_
+    have hu : m * addedDelay s.levels t.levels - kn.ermRoundDur * postedFill cfg p s t ≤
+        m * (residualBalance cfg p t.levels t.switchFrame - residualBalance cfg p s.levels s.switchFrame) :=
+      sender_unpriced_le dep la c hk w hR n
+    exact (sub_le_iff_le_add'.mp hu).trans
+      (add_le_add (mul_le_mul_of_nonneg_left hp hk.ermRoundDur_pos.le) le_rfl)
+  exact le_rfl
+
 end Buffer
+
+/-- Full-prior delivery comparison with actual nominal increases of
+the stored commands. The grid gap is averaged over the served block
+range. Gross fill is in weighted frames, divided by elapsed seconds
+and speaker count. This is a sender comparison, with no claim that
+nominal frames bound playback losses. -/
+theorem unified_deliveryComparison_withFill_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {seconds : ℝ} (ht : 0 < seconds)
+    (lo hi N : UnifiedSpace H R → ℕ) (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    let d := fun ω n =>
+      deliveryComparison dep la c kn (unifiedWorld dep ω) (lo ω) (hi ω) (N ω) n (j ω n)
+    let a := fun ω n =>
+      committedFill dep la c (unifiedWorld dep ω) kn (lo ω) (hi ω) (N ω) n (j ω n)
+    (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω),
+      ((d ω n).gap + (a ω n).1 / (seconds * R))) ∂unifiedMeasure) ≤
+        ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω),
+          ((d ω n).pricedBound + (a ω n).2 / (seconds * R))) ∂unifiedMeasure := by
+  intro d a
+  have hd := mul_nonneg ht.le (Nat.cast_nonneg (α := ℝ) R)
+  refine lintegral_mono fun ω => ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun n _ => ?_)
+  let w := unifiedWorld dep ω
+  have hg := (deliveryComparison_le dep la c kn w hk (lo ω) (hi ω) (N ω) n (j ω n)).trans
+    (deliveryComparison_bound_le_priced dep la c kn w hk (lo ω) (hi ω) (N ω) n (j ω n))
+  exact add_le_add hg (div_le_div_of_nonneg_right
+    (committedFill_le dep la c hk w hR (lo ω) (hi ω) (N ω) n (j ω n)) hd)
+
 
 /-- Full-prior bound on nominal fill left after counting each posted
 price exactly once. Any interval of sender events can be scored, including

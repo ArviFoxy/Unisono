@@ -89,6 +89,15 @@ def unpricedFill (cfg : AlgConfig H R K) (p : DerivedParams K)
   sSub (sMul (sMul p.weights.missed cfg.rate) (addedDelay old next))
     (sMul p.knobs.ermRoundDur price)
 
+/-- A nominal fill can use either the total delay allowance or
+one round of switch budget after the hold charge, plus the unpaid
+allowance. Neither amount is multiplied by the command's lifetime. -/
+def fillAllowance (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (increase residual budget hold : K) : K :=
+  let m := sMul p.weights.missed cfg.rate
+  sMin (sMul m increase)
+    (sAdd (sMul p.knobs.ermRoundDur (sSub budget hold)) (sMul m residual))
+
 /-- The first command pays for filling an empty buffer. Later rounds
 can spend at most the available improvement or the switch threshold. -/
 def switchBudget (first : Bool) (initial threshold gain : K) : K :=

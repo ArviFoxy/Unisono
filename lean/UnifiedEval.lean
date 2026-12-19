@@ -1395,6 +1395,7 @@ structure WindowAudit where
   fullBuffer : Float := 0
   unpaid : Float := 0
   unpaidLimit : Float := 0
+  fillLimit : Float := 0
 
 /-- Average over all scored capture blocks and speakers. Blocks before the
 first sender decision contribute zero to this decision-only diagnostic and
@@ -1439,6 +1440,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut fullBuffer := 0.0
   let mut unpaid := 0.0
   let mut unpaidLimit := 0.0
+  let mut fillLimit := 0.0
   let lastFrame := natFloor (w.stop * cfg.rate)
   let mut prefixAdded := 0.0
   let mut prefixUnpaid := 0.0
@@ -1450,31 +1452,51 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let actual := (List.finRange R).map fun r => (r,d.levels.getD r.val 0)
     let added := addedDelay d.previous actual
     let net := totalDelay actual - totalDelay d.previous
-    let credit := delayBalance cfg p actual d.newSwitch - delayBalance cfg p d.previous d.oldSwitch
-    unless net ≤ added + 1e-8 && added ≤ credit + 1e-8 do
-      throw s!"Unfunded delay change at {d.start}, added={added}, allowance={credit}"
+    let delayCredit := delayBalance cfg p actual d.newSwitch - delayBalance cfg p d.previous d.oldSwitch
+    unless net ≤ added + 1e-8 && added ≤ delayCredit + 1e-8 do
+      throw s!"Unfunded delay change at {d.start}, added={added}, allowance={delayCredit}"
     let posted := largeStepPrice cfg p d.previous (fun r => d.raw.getD r.val 0)
     let due := unpricedFill cfg p d.previous actual posted
-    let available := p.weights.missed * cfg.rate *
-      (residualBalance cfg p actual d.newSwitch - residualBalance cfg p d.previous d.oldSwitch)
+    let residual := residualBalance cfg p actual d.newSwitch - residualBalance cfg p d.previous d.oldSwitch
+    let available := p.weights.missed * cfg.rate * residual
     let epsilon := 1e-8 * (1 + p.weights.missed * cfg.rate * added)
     unless due.isFinite && -epsilon ≤ due && due ≤ available + epsilon do
       throw s!"Unpriced increase at {d.start}, due={due}, allowance={available}"
     if d.newSwitch ≤ lastFrame then
       prefixAdded := prefixAdded + added
       prefixUnpaid := prefixUnpaid + due
+    -- Even a zero-length tenure can commit a new set of levels.
+    let best := chooseBayesErmList cfg p d.forecast d.target
+    let score := evalBayesErmScoreList cfg p d.forecast d.target
+    let threshold := capPrice cfg p d.previous (fun r => best.getD r.val 0)
+    let old := (List.finRange R).map (previousGrid p d.previous)
+    let gain := score old - score best
+    let base := chooseLevelsHystBaseList cfg p d.forecast d.target d.previous best
+    let (selected,credit) := refineLevelsList cfg p d.forecast d.target d.previous best base
+    let initial := initialPrice cfg p d.previous (fun r => base.getD r.val 0)
+    let saved := score base + initial - score d.raw
+    let hold := (if d.previous.isEmpty then initial else holdCharge threshold gain) - saved
+    let ceiling := capPrice cfg p d.previous (fun _ => p.knobs.maxLat)
+    let raw := fun r : Fin R => d.raw.getD r.val 0
+    let large := isLargeStep p d.previous raw
+    let buffer := posted
+    let full := bufferCost cfg p d.previous (fun r => d.levels.getD r.val 0)
+    let budget := switchBudget d.previous.isEmpty initial threshold gain - credit
+    let allowance := fillAllowance cfg p delayCredit residual budget hold
+    unless allowance.isFinite && p.weights.missed * cfg.rate * added ≤ allowance + epsilon do
+      throw s!"Switch allowance exceeded at {d.start}, increase={added}, allowance={allowance}"
     if start ≤ d.start && d.start < stop then
+      fillLimit := fillLimit + allowance
       unpaid := unpaid + due
       unpaidLimit := unpaidLimit + available
       grossRise := grossRise + added
       netRise := netRise + net
-      riseLimit := riseLimit + credit
+      riseLimit := riseLimit + delayCredit
     let lo := max start d.start
     let hi := min stop ((ds[ix+1]?.map (·.start)).getD stop)
     if hi ≤ lo then continue
     let past := physicalTable cfg p cap first d.pastStart d.start
     let future := physicalTable cfg p cap first lo hi
-    let best := chooseBayesErmList cfg p d.forecast d.target
     let alt := chooseBayesErmList cfg p future d.target
     -- Price the last fully covered bin, then restore the actual latency
     -- and tracking cost. The common floor contracts the spread further.
@@ -1493,24 +1515,9 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let bound := v.hysteresis + charge + reporting + drift - v.rejected
     let gap := v.applied - v.alternative
     let check := v.hysteresis + v.prior + v.reporting + v.drift - v.rejected
-    let score := evalBayesErmScoreList cfg p d.forecast d.target
     let rawLoss := score d.raw - score best
     let raised := d.raw.zipWith (fun x y => y-x) d.levels
     let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum
-    let threshold := capPrice cfg p d.previous (fun r => best.getD r.val 0)
-    let old := (List.finRange R).map (previousGrid p d.previous)
-    let gain := score old - score best
-    let base := chooseLevelsHystBaseList cfg p d.forecast d.target d.previous best
-    let (selected,credit) := refineLevelsList cfg p d.forecast d.target d.previous best base
-    let initial := initialPrice cfg p d.previous (fun r => base.getD r.val 0)
-    let saved := score base + initial - score d.raw
-    let hold := (if d.previous.isEmpty then initial else holdCharge threshold gain) - saved
-    let ceiling := capPrice cfg p d.previous (fun _ => p.knobs.maxLat)
-    let raw := fun r : Fin R => d.raw.getD r.val 0
-    let large := isLargeStep p d.previous raw
-    let buffer := posted
-    let full := bufferCost cfg p d.previous (fun r => d.levels.getD r.val 0)
-    let budget := switchBudget d.previous.isEmpty initial threshold gain - credit
     if d.previous.isEmpty then
       let opt := score d.raw + buffer
       for j in [:(max 1 p.knobs.latGrid)+1] do
@@ -1593,7 +1600,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     lateDebit,max 0 lateCap,scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
     bufferPrice,jumpGain,switchCap,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
-    unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate⟩
+    unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -2087,6 +2094,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (fillCap cfg small cooldown) (2*small.knobs.maxLat) &&
       close (residualCap cfg durable cooldown) (durable.knobs.maxLat + drainStep durable))
     "an uncharged large switch exceeds the smooth allowance but a paid one leaves no residual"
+  check (close (fillAllowance cfg small 1 0 paid 0) (small.weights.missed * cfg.rate * 0.5) &&
+      close (fillAllowance cfg small 1 0 paid paid) 0 &&
+      close (fillAllowance cfg small 0.25 0 paid 0) (small.weights.missed * cfg.rate * 0.25))
+    "switch budget pays for a single fill after deducting hold, capped by total delay credit"
   let first := refineLevels cfg small [] full full risk
   let free := refineLevels cfg {small with weights := {costs with missed := 0}} [] full full risk
   check (first.1 0 == 0.25 && first.1 1 == 0.25 &&
@@ -2718,6 +2729,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"net {mean (·.audit.netRise)} balance limit {mean (·.audit.riseLimit)}")
     IO.println (s!"  weighted fill/s charged once {mean (fun t => weights.missed*t.audit.grossRise - t.audit.unpaid)} " ++
       s!"unpriced {mean (·.audit.unpaid)} unpriced limit {mean (·.audit.unpaidLimit)}")
+    IO.println (s!"  delivery gap plus commanded fill/s {mean (fun t =>
+      t.audit.terms.applied - t.audit.terms.alternative + weights.missed*t.audit.grossRise)} " ++
+      s!"fill allowance {mean (·.audit.fillLimit)} bound {mean (fun t => t.audit.pricedBound + t.audit.fillLimit)}")
     IO.println (s!"  one-round fill at stored levels {mean (·.audit.fullBuffer)} " ++
       s!"above decision price {mean (fun t => t.audit.fullBuffer - t.audit.bufferPrice)}")
     IO.println (s!"  hold cap {mean (·.audit.holdCap)} " ++
