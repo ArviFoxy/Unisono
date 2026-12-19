@@ -2903,7 +2903,7 @@ private theorem foldl_argmin_le {α : Type*} (score : α → ℝ) :
         · exact h2.trans (not_lt.mp hlt)
         · exact h3 x htl
 
-private theorem foldl_sum_finRange {f : Fin R → ℝ} :
+theorem foldl_sum_finRange {f : Fin R → ℝ} :
     (List.finRange R).foldl (fun acc r => sAdd acc (f r)) s0 = ∑ r : Fin R, f r := by
   have hgen : ∀ (xs : List (Fin R)) (init : ℝ),
       xs.foldl (fun acc r => acc + f r) init = init + (xs.map f).sum := by
@@ -3130,16 +3130,14 @@ theorem bufferCost_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   ring
 
 omit [DecidableEq H] in
-/-- The buffering price is the sum of the individual increases, in
-weighted frames per second. A decrease on another speaker earns no credit. -/
+/-- The trigger compares the per-second price of a transition with
+the speed allowance. A decrease on another speaker earns no credit. -/
 theorem jumpThreshold_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (next : Fin R → ℝ) :
     jumpThreshold cfg p prev next =
       max ((max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound)
-        ((p.weights.missed * cfg.rate / p.knobs.ermRoundDur) *
-          ∑ r, max 0 (next r - assocGet prev r 0)) := by
+        (transitionPrice cfg p prev next) := by
   unfold jumpThreshold
-  rw [bufferCost_eq]
   change max (((max 1 R : ℕ) : ℝ) * (p.weights.missed * (cfg.rate * p.knobs.speedBound))) _ = _
   push_cast
   congr 1
@@ -3152,6 +3150,72 @@ theorem initialShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
   split
   · exact ⟨le_min zero_le_one (le_max_left ..),min_le_left ..⟩
   exact ⟨zero_le_one, le_rfl⟩
+
+omit [DecidableEq H] in
+theorem bufferCost_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
+    bufferCost cfg p prev x ≤ bufferCost cfg p prev y := by
+  rw [bufferCost_eq, bufferCost_eq]
+  exact mul_le_mul_of_nonneg_left (sum_le_sum fun r _ =>
+    max_le_max le_rfl (sub_le_sub (h r) le_rfl)) hp
+
+omit [DecidableEq H] in
+private theorem transitionPrice_mix (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    transitionPrice cfg p prev x = initialShare cfg p * bufferCost cfg p prev x +
+      (1 - initialShare cfg p) * bufferCost cfg p prev (fun r => x r - discountRoom p) := by
+  let beyond := bufferCost cfg p prev (fun r => x r - discountRoom p)
+  change beyond + initialShare cfg p * (bufferCost cfg p prev x - beyond) =
+    _ + _ * beyond
+  ring
+
+omit [DecidableEq H] in
+/-- If speed correction can consume the smooth range in one round,
+every delay increase pays its full nominal cost. -/
+theorem transitionPrice_eq_full (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
+    (h : smoothRoom p ≤ p.knobs.speedBound * p.knobs.ermRoundDur) :
+    transitionPrice cfg p prev x = bufferCost cfg p prev x := by
+  have he : discountRoom p = 0 := max_eq_left (sub_nonpos.mpr h)
+  rw [transitionPrice_mix, he]
+  simp only [sub_zero]
+  ring
+
+omit [DecidableEq H] in
+/-- The one-round price applies to every second outside the reserved range. -/
+theorem transitionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    let a := initialShare cfg p
+    transitionPrice cfg p prev x = (p.weights.missed * cfg.rate / p.knobs.ermRoundDur) *
+      ∑ r, (a * max 0 (x r - assocGet prev r 0) +
+        (1-a) * max 0 (x r - assocGet prev r 0 - discountRoom p)) := by
+  intro a
+  rw [transitionPrice_mix]
+  rw [bufferCost_eq, bufferCost_eq, sum_add_distrib, ← mul_sum, ← mul_sum]
+  simp_rw [sub_right_comm (x _) (discountRoom p)]
+  ring
+
+omit [DecidableEq H] in
+theorem transitionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
+    0 ≤ transitionPrice cfg p prev x := by
+  obtain ⟨h0,h1⟩ := initialShare_bounds cfg p
+  rw [transitionPrice_eq]
+  exact mul_nonneg hp (sum_nonneg fun _ _ => add_nonneg
+    (mul_nonneg h0 (le_max_left ..)) (mul_nonneg (sub_nonneg.mpr h1) (le_max_left ..)))
+
+omit [DecidableEq H] in
+theorem transitionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
+    transitionPrice cfg p prev x ≤ transitionPrice cfg p prev y := by
+  obtain ⟨h0,h1⟩ := initialShare_bounds cfg p
+  rw [transitionPrice_mix, transitionPrice_mix]
+  exact add_le_add (mul_le_mul_of_nonneg_left (bufferCost_mono cfg p prev hp h) h0)
+    (mul_le_mul_of_nonneg_left (bufferCost_mono cfg p prev hp
+      (fun r => sub_le_sub (h r) le_rfl)) (sub_nonneg.mpr h1))
 
 omit [DecidableEq H] in
 private theorem initialPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -3369,7 +3433,7 @@ theorem chooseLevelsHystBase_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedPara
   · refine ⟨fun r =>
       let Lold := previousGrid p prevLevels r
       let d := sSub (chooseBayesErm cfg p edges tgtLat winStats r) Lold
-      let maxStep := sMin (sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate))
+      let maxStep := sMin (smoothRoom p)
         (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
       if AlgScalar.lt maxStep (AlgScalar.abs d) then
         if AlgScalar.le s0 d then gridFloorIdx gN p.knobs.maxLat (sAdd Lold maxStep)
@@ -3465,16 +3529,16 @@ theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedPara
     (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     decisionHoldCharge cfg p edges tgtLat winStats prev ≤ holdCeiling cfg p prev := by
-  have hbuf : bufferCost cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
-      bufferCost cfg p prev (fun _ => p.knobs.maxLat) := by
-    rw [bufferCost_eq, bufferCost_eq]
+  have hlevels : ∀ r, chooseBayesErm cfg p edges tgtLat winStats r ≤ p.knobs.maxLat := by
     obtain ⟨_, j, hj, _⟩ := chooseBayesErm_total_le cfg p edges tgtLat winStats
       (j₀ := 0) (Nat.zero_le _) hs
-    refine mul_le_mul_of_nonneg_left (Finset.sum_le_sum fun r _ => ?_) hp
+    intro r
     rw [(hj r).1]
-    exact max_le_max le_rfl (sub_le_sub (drain_grid_bounds p hm (hj r).2).2 le_rfl)
+    exact (drain_grid_bounds p hm (hj r).2).2
+  have hbuf := bufferCost_mono cfg p prev hp hlevels
   have htop : jumpThreshold cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
-      jumpThreshold cfg p prev (fun _ => p.knobs.maxLat) := max_le_max le_rfl hbuf
+      jumpThreshold cfg p prev (fun _ => p.knobs.maxLat) :=
+    max_le_max le_rfl (transitionPrice_mono cfg p prev hp hlevels)
   unfold decisionHoldCharge holdCharge holdCeiling capPrice initialPrice
   dsimp only
   split_ifs with _ h

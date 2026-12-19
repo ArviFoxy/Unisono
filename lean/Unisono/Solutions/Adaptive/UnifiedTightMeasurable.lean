@@ -2006,7 +2006,10 @@ private theorem measurable_jumpThreshold (cfg : AlgConfig H R ℝ) (p : DerivedP
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
     Measurable fun x => jumpThreshold cfg p (prev x) (lv x) := by
-  exact measurable_const.max (measurable_bufferCost cfg p hpl hlv)
+  have hx := measurable_bufferCost cfg p hpl
+    (lv := fun x r => lv x r - discountRoom p) (fun r => (hlv r).sub measurable_const)
+  exact measurable_const.max (hx.add (measurable_const.mul
+    ((measurable_bufferCost cfg p hpl hlv).sub hx)))
 
 private theorem measurable_prevEmpty {prev : β → List (Fin R × ℝ)} (hpl : Measurable prev) :
     Measurable fun x => (prev x).isEmpty := by
@@ -2112,7 +2115,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
     measurable_list_foldl_const (List.finRange R) (fun r =>
       measurable_snd.max (((hLnew r).comp measurable_fst).sub
         ((hLold r).comp measurable_fst)).abs) measurable_const
-  let smoothGate := sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
+  let smoothGate := smoothRoom p
   let maxStep := sMin smoothGate (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
   let LstepOf : β → Fin R → ℝ := fun x r =>
     let d := sSub (chooseBayesErm cfg p (edges x) (tgt x) (winS x) r) (LoldOf x r)

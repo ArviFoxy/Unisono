@@ -28,13 +28,66 @@ variable {K H : Type} {R : Nat} [WorldScalar K]
 /-- A large raw step moves at least one speaker outside the smooth gate.
 There is no transition on the first decision. -/
 def isLargeStep (p : DerivedParams K) (prev : List (Fin R × K)) (raw : Fin R → K) : Bool :=
-  let gate := sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
+  let gate := smoothRoom p
   !prev.isEmpty && (List.finRange R).any fun r =>
     AlgScalar.lt gate (AlgScalar.abs (sSub (raw r) (previousGrid p prev r)))
 
 def largeStepPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (raw : Fin R → K) : K :=
-  if isLargeStep p prev raw then bufferCost cfg p prev raw else initialPrice cfg p prev raw
+  if isLargeStep p prev raw then transitionPrice cfg p prev raw else initialPrice cfg p prev raw
+
+/-- Cost of one full buffer fill, using the levels actually stored by
+the sender after the downward limiter. Unlike a forecast price this
+is counted once per transition, without tenure or round scaling. -/
+def addedDelay (old next : List (Fin R × K)) : K :=
+  (List.finRange R).foldl (fun a r => sAdd a (sMax s0
+    (sSub (assocGet next r s0) (assocGet old r s0)))) s0
+
+def totalDelay (levels : List (Fin R × K)) : K :=
+  (List.finRange R).foldl (fun a r => sAdd a (assocGet levels r s0)) s0
+
+/-- The entire horizon is available for an abrupt downward switch.
+Otherwise the regulator and the timing gate both limit each decline. -/
+def descentBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  if allowDownwardJump cfg p then p.knobs.maxLat else drainStep p
+
+/-- Each noninitial switch consumes a cooldown interval of captured
+frames. A new fill must either remain stored or reverse an earlier
+decrease. The terminal stored balance keeps its sign on subintervals. -/
+def delayBalance (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (levels : List (Fin R × K)) (sw : Nat) : K :=
+  sAdd (totalDelay levels) (sMul (sMul (AlgScalar.ofNat R) (descentBudget cfg p))
+    (AlgScalar.ofNat (sw / levelSwitchCooldown cfg p.knobs)))
+
+/-- For abrupt descent the first and all large rises already pay in
+full. Only unpriced movements inside the smooth range require a
+separate allowance. Otherwise the entire delay balance is available. -/
+def residualBalance (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (levels : List (Fin R × K)) (sw : Nat) : K :=
+  if allowDownwardJump cfg p then
+    sMul (sMul (AlgScalar.ofNat R) (smoothRoom p))
+      (AlgScalar.ofNat (sw / levelSwitchCooldown cfg p.knobs))
+  else delayBalance cfg p levels sw
+
+/-- Per-speaker delay allowances through source frame F. The first
+commitment can use the whole horizon, even at frame zero. -/
+def fillCap (cfg : AlgConfig H R K) (p : DerivedParams K) (F : Nat) : K :=
+  sAdd p.knobs.maxLat (sMul (descentBudget cfg p)
+    (AlgScalar.ofNat (F / levelSwitchCooldown cfg p.knobs)))
+
+/-- When large increases pay in full, there is no initial debit
+and only smooth changes can leave a shortfall. -/
+def residualCap (cfg : AlgConfig H R K) (p : DerivedParams K) (F : Nat) : K :=
+  if allowDownwardJump cfg p then
+    sMul (smoothRoom p) (AlgScalar.ofNat (F / levelSwitchCooldown cfg p.knobs))
+  else fillCap cfg p F
+
+/-- Count a commitment's buffer price once, regardless of how long
+the next command remains active. The units are weighted frames. -/
+def unpricedFill (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old next : List (Fin R × K)) (price : K) : K :=
+  sSub (sMul (sMul p.weights.missed cfg.rate) (addedDelay old next))
+    (sMul p.knobs.ermRoundDur price)
 
 /-- The first command pays for filling an empty buffer. Later rounds
 can spend at most the available improvement or the switch threshold. -/

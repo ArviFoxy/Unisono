@@ -935,13 +935,49 @@ def bufferCost (cfg : AlgConfig H R K) (p : DerivedParams K)
     sAdd acc (sMax s0 (sSub (next r) (assocGet prev r s0)))) s0
   sMul (sMul p.weights.missed cfg.rate) (sDiv rise p.knobs.ermRoundDur)
 
+/-- Carrying one second of extra delay over a round, using the
+zero-target cost at the configured horizon as a reference slope. -/
+def roundCarry (p : DerivedParams K) : K :=
+  let w := p.weights
+  sMul (sAdd w.latency (sMul w.tracking p.knobs.maxLat)) p.knobs.ermRoundDur
+
+/-- Filling and later discarding one second of buffered audio each
+cost one second of missed frames. -/
+def replacePrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMul (sQ 2 1) (sMul p.weights.missed cfg.rate)
+
+/-- When a downward jump cannot pay for itself in one round, amortize
+the fill over the same break-even horizon. -/
+def initialShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let price := replacePrice cfg p
+  if AlgScalar.lt s0 price then sMin s1 (sMax s0 (sDiv (roundCarry p) price)) else s1
+
+/-- The range already used by the smooth branch of hysteresis.
+A delay increase past this range can interrupt playback. -/
+def smoothRoom (p : DerivedParams K) : K :=
+  sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
+
+/-- Reserve a full round of possible speed correction inside the
+smooth range. If that can exhaust the range there is no discount. -/
+def discountRoom (p : DerivedParams K) : K :=
+  sMax s0 (sSub (smoothRoom p) (sMul p.knobs.speedBound p.knobs.ermRoundDur))
+
+/-- Charge the full one-round filling cost on the part of each rise
+outside the remaining range. Amortize only the rest. This decision
+price makes no assumption about continuity at the receiver. -/
+def transitionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
+  let full := bufferCost cfg p prev next
+  let beyond := bufferCost cfg p prev (fun r => sSub (next r) (discountRoom p))
+  sAdd beyond (sMul (initialShare cfg p) (sSub full beyond))
+
 /-- Retain the speed threshold for small moves. Neither component is a
 bound on receiver clock error or on the duration of actual timing mutes. -/
 def jumpThreshold (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
   let speed := sMul (AlgScalar.ofNat (max 1 R))
     (sMul p.weights.missed (sMul cfg.rate p.knobs.speedBound))
-  sMax speed (bufferCost cfg p prev next)
+  sMax speed (transitionPrice cfg p prev next)
 
 /-- Charge at most the positive improvement forgone by holding the old
 grid levels. Above the threshold the controller always accepts the optimum. -/
@@ -960,7 +996,7 @@ def chooseLevelsHystBase [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPar
     let Lold := previousGrid p prevLevels
     let maxDelta := (List.finRange R).foldl (fun acc r =>
       sMax acc (AlgScalar.abs (sSub (Lnew r) (Lold r)))) s0
-    let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
+    let smoothGate := smoothRoom p
     if AlgScalar.le maxDelta smoothGate then Lnew
     else
       let probTab : Fin R → List K := fun r =>
@@ -995,24 +1031,6 @@ def cheapestCap (g : Nat) (cost : Nat → K) : Nat × K :=
   (List.range (g+1)).foldl (fun incumbent j =>
     let v := cost j
     if AlgScalar.lt v incumbent.2 then (j,v) else incumbent) (0, cost 0)
-
-/-- Carrying one second of extra delay over a round, using the
-zero-target cost at the configured horizon as a reference slope. -/
-def roundCarry (p : DerivedParams K) : K :=
-  let w := p.weights
-  sMul (sAdd w.latency (sMul w.tracking p.knobs.maxLat)) p.knobs.ermRoundDur
-
-/-- Filling and later discarding one second of buffered audio each
-cost one second of missed frames. -/
-def replacePrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  sMul (sQ 2 1) (sMul p.weights.missed cfg.rate)
-
-/-- When a downward jump cannot pay for itself in one round, amortize
-the initial fill over the same break-even horizon. The steady forecast
-and the charge for later increases are unchanged. -/
-def initialShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  let price := replacePrice cfg p
-  if AlgScalar.lt s0 price then sMin s1 (sMax s0 (sDiv (roundCarry p) price)) else s1
 
 /-- Nominal initial fill charge per second. This decision proxy
 does not assume a bound on actual startup mutes. -/
@@ -1063,7 +1081,7 @@ def allowDownwardJump (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
 
 /-- Per-decision descent budget shared by the timing gate and speed regulator. -/
 def drainStep (p : DerivedParams K) : K :=
-  sMin (sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate))
+  sMin (smoothRoom p)
     (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
 
 /-- Keep the commanded delay continuous between histogram deadlines. Reading
@@ -1158,7 +1176,7 @@ def chooseLevelsHystBaseList [DecidableEq H] (cfg : AlgConfig H R K) (p : Derive
     let LoldList := (List.finRange R).map (previousGrid p prevLevels)
     let maxDelta := (List.finRange R).foldl (fun acc r =>
       sMax acc (AlgScalar.abs (sSub (LnewList.getD r.val s0) (LoldList.getD r.val s0)))) s0
-    let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
+    let smoothGate := smoothRoom p
     if AlgScalar.le maxDelta smoothGate then LnewList
     else
       let scoreOld := evalBayesErmScoreList cfg p probList tgtLat LoldList
