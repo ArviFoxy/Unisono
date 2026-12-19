@@ -2283,6 +2283,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
               !(syncInfoFor params sender h atSender).ready then
             riskBlocked := riskBlocked + (traces[r.val]!.stale - beforeStale)
     if (windows || traceLevels) && h == cfg.sender then
+      if st.capCount == 0 && !st.levels.isEmpty then
+        throw "Sender committed a schedule before the first capture handover"
       -- Check the Float controller against the sender deadline at the
       -- actual handover. Keep this separate from receipt and playout.
       if let .cap b := ev then
@@ -2294,7 +2296,16 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       if st.epochId != states[h].epochId then
         epochs := pushBounded (max 1 params.knobs.ermWindow + 1) st.epochCap epochs
       if committed states[h] st then
-        if traceLevels then decisions := decisions.push (levelTrace cfg params t states[h] st)
+        -- Compare with the most recent capture only after stepHost has acted.
+        -- Lost blocks do not reveal their targets to the controller.
+        let latest := st.capCount - 1
+        let kept := world.cap.kept cfg.capBuffer latest
+        let target := world.target (world.cap.line.time (latest * cfg.capBlock))
+        if kept && st.lastTarget != target then
+          throw s!"Sender used a stale target after kept block {latest}"
+        if traceLevels then
+          decisions := decisions.push (levelTrace cfg params t states[h] st ++
+            s!" latestBlock={latest} kept={kept} targetErrorMs={1000 * (st.lastTarget - target)}")
         if windows then
           snapshots := snapshots.push (snapshot cfg params (epochs.head?.getD 0) states[h] st)
     states := states.set h st
@@ -2531,6 +2542,10 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
     "lognormal packet caps include both endpoint tilts and the fifth retry power"
   let (work,jump,fifo) := disruptionRates rate block
   let (work2,jump2,fifo2) := disruptionRates rate (2 * block)
+  let (load,events,_) : Float × Float × Float := disruptionMoments
+  let speed := Float.exp maxClockLogRateK
+  check (close work (rate * speed^3 * load) && close jump (4 * block.toFloat * speed^2 * events))
+    "capture workload is paid once and both jump counts allow a grid boundary"
   check (work > 0 && jump > 0 && fifo > 0 && close work work2 &&
     close (2 * jump) jump2 && close fifo (16 * fifo2))
     "doubling the block preserves work, doubles the jump charge and divides the FIFO tail by 16"
@@ -2912,10 +2927,17 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let emptyStart : AlgState (Fin 3) 2 Float := AlgState.init kn.latGrid
   let fast := {emptyStart with edges := [(1,⟨0,0,0,0.01⟩)]}
   let both := setEdgeEst fast.edges 2 ⟨0,0,0,0.18⟩
-  check (!probeDecision cfg [] fast.edges false && probeDecision cfg [] both false &&
-      !probeDecision cfg old both true && probeDecision cfg old both false &&
+  check (!probeDecision cfg 0 [] both false && !probeDecision cfg 1 [] fast.edges false &&
+      probeDecision cfg 1 [] both false &&
+      !probeDecision cfg 1 old both true && probeDecision cfg 1 old both false &&
       !(syncInfoFor p fast 1 0).ready && (syncInfoFor p {fast with levels := old} 1 0).ready)
-    "a fast reply cannot authorize playout before the initial levels"
+    "early replies wait for capture, then a new edge can complete or revise the schedule"
+  let tracking := {p with weights := {costs with tracking := cfg.rate}}
+  let pricedAt := fun t => computeLevelList cfg tracking both t [[]] []
+  let target := kn.maxLat / 2
+  let started := (stepHanded cfg tracking cfg.sender {fast with edges := both} 0 [(0,target)] 0).state
+  check (started.levels == pricedAt target && started.levels != pricedAt emptyStart.lastTarget)
+    "the first audio handover uses its observed target even when all probes arrived earlier"
   let deadline := min kn.maxReplyLag kn.maxLat
   let cutoff := natFloor (Float.ceil (deadline / cfg.blockDur))
   let handed (s : AlgState (Fin 3) 2 Float) (b : Nat) :=

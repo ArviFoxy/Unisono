@@ -695,7 +695,7 @@ private theorem tightEpochInv_step_arrival_pong (dep : Deployment H R) (lookahea
       = if h = dep.sender then
           match up.2 with
           | some e =>
-              if probeDecision cfg stS.levels (setEdgeEst stS.edges m0.origin e)
+              if probeDecision cfg stS.capCount stS.levels (setEdgeEst stS.edges m0.origin e)
                   (lookupEdge stS.edges m0.origin).isSome then
                 stepEpochHist cfg tp stS (setEdgeEst stS.edges m0.origin e) stS.lastTarget
                   (stS.curRoundStats :: stS.roundHist) hist
@@ -711,7 +711,7 @@ private theorem tightEpochInv_step_arrival_pong (dep : Deployment H R) (lookahea
       hist1 = (if h = dep.sender then
           match up.2 with
           | some e =>
-              if probeDecision cfg stS.levels (setEdgeEst stS.edges m0.origin e)
+              if probeDecision cfg stS.capCount stS.levels (setEdgeEst stS.edges m0.origin e)
                   (lookupEdge stS.edges m0.origin).isSome then
                 stepEpochHist cfg tp stS (setEdgeEst stS.edges m0.origin e) stS.lastTarget
                   (stS.curRoundStats :: stS.roundHist) hist
@@ -780,7 +780,7 @@ private theorem tightEpochInv_step_arrival_pong (dep : Deployment H R) (lookahea
               (assocGet stS.peerSync m0.origin PeerSyncState.empty) = (up.1, some e0) := by
             rw [hup_eq]; exact Prod.ext rfl hup2
           rw [hpair]; dsimp only
-          by_cases hwk : probeDecision cfg stS.levels (setEdgeEst stS.edges m0.origin e0)
+          by_cases hwk : probeDecision cfg stS.capCount stS.levels (setEdgeEst stS.edges m0.origin e0)
               (lookupEdge stS.edges m0.origin).isSome = false
           · simp only [hwk, Bool.false_eq_true, ↓reduceIte]
             exact ⟨ih.hist_empty_iff, ih.hist_head_zero, ih.hist_spaced, ih.hist_sw_le, ih.hist_good,

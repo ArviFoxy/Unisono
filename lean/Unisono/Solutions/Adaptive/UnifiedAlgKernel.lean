@@ -1581,10 +1581,14 @@ def handoverDecision [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams 
     known && AlgScalar.lt (gridPoint p.knobs.latGrid p.knobs.maxLat 1)
       (AlgScalar.abs (sSub target st.lastTarget))
 
-/-- A new edge can complete the initial set or revise an existing command. -/
+/-- Keep pre-capture replies as clock evidence. The first handover can price
+the initial schedule with the block's target before sending its audio.
+Committing on a reply any earlier would start the cooldown with the
+initial state's placeholder target. -/
 def probeDecision [DecidableEq H] (cfg : AlgConfig H R K)
-    (levels : List (Fin R × K)) (edges : List (H × AlgEdgeEst K)) (wasKnown : Bool) : Bool :=
-  !wasKnown && (!levels.isEmpty || speakerEdgesKnown cfg edges)
+    (capCount : Nat) (levels : List (Fin R × K)) (edges : List (H × AlgEdgeEst K))
+    (wasKnown : Bool) : Bool :=
+  !wasKnown && (decide (0 < capCount) && (!levels.isEmpty || speakerEdgesKnown cfg edges))
 
 /-- Coordinated frame-boundary level update at the sender: sets `prevLevels := st.levels`,
 `levels := newLevels`, and `switchFrame := st.capCount * cfg.capBlock` (respecting
@@ -1886,7 +1890,8 @@ def stepReceived [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
         | some e =>
             let wasKnown := (lookupEdge st1.edges origin).isSome
             let edges1 := setEdgeEst st1.edges origin e
-            let (prevLevels1, levels1, switchFrame1) := if probeDecision cfg st1.levels edges1 wasKnown then
+            let (prevLevels1, levels1, switchFrame1) :=
+              if probeDecision cfg st1.capCount st1.levels edges1 wasKnown then
                 updateSenderLevels cfg p st1 edges1 st1.lastTarget
                   (st1.curRoundStats :: st1.roundHist)
               else (st1.prevLevels, st1.levels, st1.switchFrame)

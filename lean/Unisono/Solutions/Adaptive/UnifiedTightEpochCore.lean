@@ -691,7 +691,7 @@ def tightEpochHist (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
                     | some e =>
                         let wasKnown := (lookupEdge stS.edges m0.origin).isSome
                         let edges1 := setEdgeEst stS.edges m0.origin e
-                        if probeDecision cfg stS.levels edges1 wasKnown then
+                        if probeDecision cfg stS.capCount stS.levels edges1 wasKnown then
                           stepEpochHist cfg tp stS edges1 stS.lastTarget
                             (stS.curRoundStats :: stS.roundHist) prev
                         else prev

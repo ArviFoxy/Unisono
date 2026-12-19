@@ -3414,7 +3414,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         | some e =>
             let wasKnown := (lookupEdge st1.edges z.1.2.2.1).isSome
             let edges1 := setEdgeEst st1.edges z.1.2.2.1 e
-            let updLv := if probeDecision cfg st1.levels edges1 wasKnown then
+            let updLv := if probeDecision cfg st1.capCount st1.levels edges1 wasKnown then
                 updateSenderLevels cfg p st1 edges1 st1.lastTarget
                   (st1.curRoundStats :: st1.roundHist)
               else (st1.prevLevels, st1.levels, st1.switchFrame)
@@ -3466,7 +3466,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
           | some e =>
               let wasKnown := (lookupEdge (st1Fn z).edges z.1.2.2.1).isSome
               let edges1 := setEdgeEst (st1Fn z).edges z.1.2.2.1 e
-              let updLv := if probeDecision cfg (st1Fn z).levels edges1 wasKnown then
+              let updLv := if probeDecision cfg (st1Fn z).capCount (st1Fn z).levels edges1 wasKnown then
                   updateSenderLevels cfg p (st1Fn z) edges1 (st1Fn z).lastTarget
                     ((st1Fn z).curRoundStats :: (st1Fn z).roundHist)
                 else ((st1Fn z).prevLevels, (st1Fn z).levels, (st1Fn z).switchFrame)
@@ -3480,7 +3480,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         = fun z => (updFn z).2.elim (AlgOutcome.mk (st1Fn z) [] [] []) fun e =>
             let wasKnown := (lookupEdge (st1Fn z).edges z.1.2.2.1).isSome
             let edges1 := setEdgeEst (st1Fn z).edges z.1.2.2.1 e
-            let updLv := if probeDecision cfg (st1Fn z).levels edges1 wasKnown then
+            let updLv := if probeDecision cfg (st1Fn z).capCount (st1Fn z).levels edges1 wasKnown then
                 updateSenderLevels cfg p (st1Fn z) edges1 (st1Fn z).lastTarget
                   ((st1Fn z).curRoundStats :: (st1Fn z).roundHist)
               else ((st1Fn z).prevLevels, (st1Fn z).levels, (st1Fn z).switchFrame)
@@ -3512,14 +3512,16 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
       have hed1 : Measurable ed1Fn :=
         measurable_setEdgeEst hg1'.snd.snd.snd.fst (horg.comp (hq.comp hz)) he
       let updLvFn : Z × AlgEdgeEst ℝ → List (Fin R × ℝ) × List (Fin R × ℝ) × ℕ := fun u =>
-        if probeDecision cfg (st1Fn u.1).levels (ed1Fn u) (wkFn u) then
+        if probeDecision cfg (st1Fn u.1).capCount (st1Fn u.1).levels (ed1Fn u) (wkFn u) then
           updateSenderLevels cfg p (st1Fn u.1) (ed1Fn u) (st1Fn u.1).lastTarget
             ((st1Fn u.1).curRoundStats :: (st1Fn u.1).roundHist)
         else ((st1Fn u.1).prevLevels, (st1Fn u.1).levels, (st1Fn u.1).switchFrame)
       have hupdLv : Measurable updLvFn := measurable_cond'
         (measurable_bool_and (measurable_bool_not hwk)
-          (measurable_bool_or (measurable_bool_not (measurable_levelEmpty hg5'.snd.snd.fst))
-            (measurable_speakerEdgesKnown cfg hed1)))
+          (measurable_bool_and
+            ((Measurable.of_discrete (f := fun n : ℕ => decide (0 < n))).comp hg2'.snd.fst)
+            (measurable_bool_or (measurable_bool_not (measurable_levelEmpty hg5'.snd.snd.fst))
+              (measurable_speakerEdgesKnown cfg hed1))))
         (measurable_updateSenderLevels cfg p (hst1.comp hz) hed1 hg2'.snd.snd.snd.snd
           (measurable_list_cons hg5'.fst hg5'.snd.fst))
         (hg6'.fst.prodMk (hg5'.snd.snd.fst.prodMk hg6'.snd))
@@ -3649,7 +3651,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         | some e =>
             let wasKnown := (lookupEdge st1.edges q.2.2.1).isSome
             let edges1 := setEdgeEst st1.edges q.2.2.1 e
-            let updLv := if probeDecision cfg st1.levels edges1 wasKnown then
+            let updLv := if probeDecision cfg st1.capCount st1.levels edges1 wasKnown then
                 updateSenderLevels cfg p st1 edges1 st1.lastTarget
                   (st1.curRoundStats :: st1.roundHist)
               else (st1.prevLevels, st1.levels, st1.switchFrame)

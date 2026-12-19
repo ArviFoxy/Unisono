@@ -195,37 +195,42 @@ private theorem update_frame (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   · exact fun _ => ⟨rfl,hi⟩
   simp only [revised, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, false_implies]
 
-private structure Step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → ℝ)
+private structure Step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s t : AlgState H R ℝ) : Prop where
   cap : s.capCount ≤ t.capCount ∧ t.capCount ≤ s.capCount + 1
   epoch : t.epochCap = s.epochCap ∨ t.epochCap = s.capCount
   known : (peers s.edges).card ≤ (peers t.edges).card
-  last : t.lastTarget = s.lastTarget ∨ t.lastTarget = target s.capCount
+  last : (t.capCount = s.capCount ∧ t.lastTarget = s.lastTarget ∧
+          (s.capCount = 0 → t.levels = s.levels)) ∨
+    (t.capCount = s.capCount + 1 ∧ t.lastTarget = (target s.capCount).getD s.lastTarget)
   cause : revised s.levels t.levels = true →
     t.switchFrame = s.capCount * cfg.capBlock ∧
     (t.lastTarget ≠ s.lastTarget ∨ (peers s.edges).card < (peers t.edges).card ∨
       (t.epochCap = s.capCount ∧
         p.knobs.ermRoundDur ≤ ((s.capCount - s.epochCap : ℕ) : ℝ) * cfg.blockDur))
 
-private theorem idle (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → ℝ)
+private theorem idle (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s t : AlgState H R ℝ) (hc : t.capCount = s.capCount) (he : t.epochCap = s.epochCap)
     (hk : t.edges = s.edges) (ht : t.lastTarget = s.lastTarget) (hl : t.levels = s.levels) :
     Step cfg p target s t := by
-  refine ⟨by rw [hc]; exact ⟨le_rfl, Nat.le_succ _⟩, Or.inl he, by rw [hk], Or.inl ht, ?_⟩
+  refine ⟨by rw [hc]; exact ⟨le_rfl, Nat.le_succ _⟩, Or.inl he, by rw [hk],
+    Or.inl ⟨hc,ht,fun _ => hl⟩, ?_⟩
   simp only [hl, revised, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, false_implies]
 
-private theorem timer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → ℝ)
+private theorem timer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s : AlgState H R ℝ) (now : ℝ) :
     Step cfg p target s (stepHost cfg p cfg.sender s ⟨now,.timer⟩).1 := by
   dsimp only [stepHost,stepTimer]
   simp only [↓reduceIte]
   split_ifs with h
-  · refine ⟨⟨le_rfl,Nat.le_succ _⟩, Or.inr rfl, le_rfl, Or.inl rfl, fun hr => ?_⟩
+  · have hpos : 0 < s.capCount - s.epochCap := of_decide_eq_true (Bool.and_eq_true_iff.mp h).1
+    refine ⟨⟨le_rfl,Nat.le_succ _⟩, Or.inr rfl, le_rfl,
+      Or.inl ⟨rfl,rfl,fun hzero => (by omega : False).elim⟩, fun hr => ?_⟩
     exact ⟨(update_frame cfg p s _ _ _ hr).1, Or.inr (Or.inr ⟨rfl,
       of_decide_eq_true (Bool.and_eq_true_iff.mp h).2⟩)⟩
   · exact idle cfg p target s _ rfl rfl rfl rfl rfl
 
-private theorem other (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → ℝ)
+private theorem other (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s : AlgState H R ℝ) (ev : AlgEvent H R ℝ)
     (hc : (stepHost cfg p cfg.sender s ev).1.capCount = s.capCount) :
     Step cfg p target s (stepHost cfg p cfg.sender s ev).1 := by
@@ -251,7 +256,10 @@ private theorem other (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target 
         rw [← peers_set _ _ e] at hle
         split
         next h =>
-          refine ⟨⟨le_rfl,Nat.le_succ _⟩,Or.inl rfl,hle,Or.inl rfl,fun hr => ?_⟩
+          have hpos : 0 < s.capCount := of_decide_eq_true
+            (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).2).1
+          refine ⟨⟨le_rfl,Nat.le_succ _⟩,Or.inl rfl,hle,
+            Or.inl ⟨rfl,rfl,fun hz => (hpos.ne' hz).elim⟩,fun hr => ?_⟩
           refine ⟨(update_frame cfg p _ _ _ _ hr).1, Or.inr (Or.inl ?_)⟩
           have hn : origin ∉ peers s.edges := by
             simp only [peers, Finset.mem_filter, Finset.mem_univ, true_and]
@@ -263,7 +271,7 @@ private theorem other (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target 
           change _ < (peers (setEdgeEst s.edges origin e)).card
           rw [peers_set, Finset.card_insert_of_notMem hn]
           exact Nat.lt_succ_self _
-        · exact ⟨⟨le_rfl,Nat.le_succ _⟩,Or.inl rfl,hle,Or.inl rfl,fun hr =>
+        · exact ⟨⟨le_rfl,Nat.le_succ _⟩,Or.inl rfl,hle,Or.inl ⟨rfl,rfl,fun _ => rfl⟩,fun hr =>
             False.elim (by change revised s.levels s.levels = true at hr; simp [revised] at hr)⟩
       · exact idle cfg p target s _ rfl rfl rfl rfl rfl
 
@@ -280,18 +288,14 @@ private theorem target_changed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   rw [he, sub_self, abs_zero] at hl
   exact (not_lt.mpr (mul_nonneg hm.le (mul_self_nonneg _))) hl
 
-private theorem handed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → ℝ)
+private theorem handed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ)
     (hm : 0 < p.knobs.maxLat)
-    (hf : ∀ x, frames.head? = some x → x.2 = target s.capCount) :
+    (hf : frames.head?.map Prod.snd = target s.capCount) :
     Step cfg p target s (stepHost cfg p cfg.sender s ⟨now,.handed frames rep⟩).1 := by
   let t := (frames.head?.map Prod.snd).getD s.lastTarget
-  have ht : t = s.lastTarget ∨ t = target s.capCount := by
-    unfold t
-    cases he : frames.head? with
-    | none => exact Or.inl rfl
-    | some x => exact Or.inr (hf x he)
-  refine ⟨⟨Nat.le_succ _,le_rfl⟩,Or.inl rfl,le_rfl,ht,?_⟩
+  have ht : t = (target s.capCount).getD s.lastTarget := by rw [← hf]
+  refine ⟨⟨Nat.le_succ _,le_rfl⟩,Or.inl rfl,le_rfl,Or.inr ⟨rfl,ht⟩,?_⟩
   dsimp only [stepHost,stepHanded]
   simp only [decide_true,Bool.true_and]
   split
@@ -307,11 +311,14 @@ variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
 private def blockTarget (b : ℕ) : ℝ :=
   (unifiedWorld dep ω).target (b * (AlgConfig.ofDeployment dep).capBlock)
 
+private def observedTarget (b : ℕ) : Option ℝ :=
+  if (unifiedWorld dep ω).source.kept b then some (blockTarget dep ω b) else none
+
 include hk in
 private theorem sender (n : ℕ) :
     let w := unifiedWorld dep ω
     Step (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
-      (blockTarget dep ω) (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) := by
+      (observedTarget dep ω) (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) := by
   intro w
   let σ := unifiedTightSolution dep la c kn
   let s := senderAt dep la c kn w n
@@ -340,13 +347,96 @@ private theorem sender (n : ℕ) :
   unfold senderAt tightHostStateAt
   rw [hv, List.map_append, List.map_singleton, runTightHost_concat]
   refine handed _ _ _ s _ frames (w.source.reported b) hk.maxLat_pos ?_
-  intro x hx
-  unfold frames at hx
-  rw [List.head?_map] at hx
-  obtain ⟨i,hi,rfl⟩ := Option.map_eq_some_iff.mp hx
-  unfold blockTarget
-  rw [(CaptureDevice.of_head?_brings hi).2, hc, capBlock_eq]
-  rfl
+  unfold frames observedTarget blockTarget
+  rw [hc, List.head?_map]
+  change _ = if w.source.kept b then some (w.target (b * (AlgConfig.ofDeployment dep).capBlock)) else none
+  cases hb : w.source.kept b with
+  | false => rw [CaptureDevice.brings_of_not_kept hb]; rfl
+  | true =>
+    rw [CaptureDevice.brings_of_kept hb, w.source.head?_block, capBlock_eq]
+    rfl
+
+include hk in
+/-- Before the first handover there is no schedule. After any kept
+handover the target is exact until the next handover, including across
+arbitrary timer events and probe replies. -/
+theorem sender_target_cases (n : ℕ) :
+    let w := unifiedWorld dep ω
+    let s := senderAt dep la c kn w n
+    (s.capCount = 0 ∧ s.levels = []) ∨
+      ∃ b, s.capCount = b+1 ∧ (w.source.kept b = false ∨
+        s.lastTarget = w.target (b * (AlgConfig.ofDeployment dep).capBlock)) := by
+  let w := unifiedWorld dep ω
+  let s := senderAt dep la c kn w
+  induction n with
+  | zero =>
+    have hi : s 0 = AlgState.init kn.latGrid := by
+      simp [s,senderAt,tightHostStateAt,CodedSolution.states,CodedState.start,State.start,
+        runTightHost]; rfl
+    exact Or.inl ⟨congrArg AlgState.capCount hi,congrArg AlgState.levels hi⟩
+  | succ n ih =>
+    rcases (sender dep la c hk ω n).last with ⟨hc,ht,hl⟩ | ⟨hc,ht⟩
+    · rcases ih with ⟨hz,he⟩ | ⟨b,hb,h⟩
+      · exact Or.inl ⟨hc.trans hz,(hl hz).trans he⟩
+      · exact Or.inr ⟨b,hc.trans hb,h.imp_right ht.trans⟩
+    · refine Or.inr ⟨(s n).capCount,hc,?_⟩
+      cases hb : w.source.kept (s n).capCount with
+      | false => exact Or.inl rfl
+      | true =>
+        have he : observedTarget dep ω (s n).capCount = some (blockTarget dep ω (s n).capCount) :=
+          ite_eq_left hb
+        exact Or.inr (ht.trans (congrArg (fun v => v.getD (s n).lastTarget) he))
+
+include hk in
+/-- Every commitment is associated with an actual handover. Unless the
+device overwrote its latest block, the levels are exactly those obtained
+by pricing the real source target on the sender's own reports. -/
+theorem sender_commit_source (n : ℕ) :
+    let w := unifiedWorld dep ω
+    let s := senderAt dep la c kn w n
+    let t := senderAt dep la c kn w (n+1)
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    committed s t = true →
+      ∃ b, t.capCount = b+1 ∧ (w.source.kept b = false ∨
+        (t.lastTarget = w.target (b * cfg.capBlock) ∧
+          (fun r => assocGet t.levels r 0) = chooseLevelsHyst cfg p t.edges
+            (w.target (b * cfg.capBlock)) (decisionStats p s t) s.levels)) := by
+  intro w s t cfg p h
+  rcases sender_target_cases dep la c hk ω (n+1) with ⟨_,he⟩ | ⟨b,hb,hl⟩
+  · change t.levels = [] at he
+    simp only [committed,he,List.isEmpty_nil,Bool.not_true,Bool.false_and,
+      Bool.false_eq_true] at h
+  refine ⟨b,hb,hl.imp_right fun ht => ⟨ht,?_⟩⟩
+  change t.lastTarget = w.target (b * cfg.capBlock) at ht
+  rw [← ht]
+  exact sender_commit_eq dep la c kn w n h
+
+/-- Count distinct most-recent block indices with a mispriced target.
+Multiple commitments between two handovers count at most once. -/
+def staleTargetBlocks (kn : TightKnobs ℝ) (N : ℕ) : Finset ℕ := by
+  classical
+  let w := unifiedWorld dep ω
+  let s := senderAt dep la c kn w
+  exact (Finset.range N).filter fun b => ∃ n, committed (s n) (s (n+1)) = true ∧
+    (s (n+1)).capCount - 1 = b ∧ (s (n+1)).lastTarget ≠ w.target (b * (AlgConfig.ofDeployment dep).capBlock)
+
+include hk in
+/-- The full-prior block count is covered by the existing capture-overrun
+term. This does not bound how long the command stays in effect. -/
+theorem unified_staleTargetBlocks_le (N : ℕ) :
+    (∫⁻ x, ((staleTargetBlocks dep la c x kn N).card : ℝ≥0∞) ∂unifiedMeasure) ≤
+      ∫⁻ x, (((Finset.range N).filter fun b =>
+        (unifiedWorld dep x).source.kept b = false).card : ℝ≥0∞) ∂unifiedMeasure := by
+  classical
+  refine lintegral_mono fun x => Nat.cast_le.mpr (Finset.card_le_card ?_)
+  intro b hb
+  obtain ⟨hr,n,hc,hb',hne⟩ := Finset.mem_filter.mp hb
+  refine Finset.mem_filter.mpr ⟨hr,?_⟩
+  obtain ⟨k,hk',hl⟩ := sender_commit_source dep la c hk x n hc
+  rw [hk',Nat.add_sub_cancel] at hb'
+  subst b
+  exact hl.resolve_right fun ht => hne ht.1
 
 private def blockTime (b : ℕ) : ℝ :=
   (unifiedWorld dep ω).source.capture (b * (AlgConfig.ofDeployment dep).capBlock)
@@ -463,7 +553,16 @@ private theorem potential_step (n : ℕ) :
       potential dep ω kn.ermRoundDur (s (n+1)) := by
   intro s
   have h := sender dep la c hk ω n
-  have ht := target_count_step dep ω (s n) (s (n+1)) h.cap.1 h.last
+  have hlast : (s (n+1)).lastTarget = (s n).lastTarget ∨
+      (s (n+1)).lastTarget = blockTarget dep ω (s n).capCount := by
+    rcases h.last with ⟨_,hl,_⟩ | ⟨_,hl⟩
+    · exact Or.inl hl
+    rw [hl]
+    unfold observedTarget
+    split
+    · exact Or.inr rfl
+    · exact Or.inl rfl
+  have ht := target_count_step dep ω (s n) (s (n+1)) h.cap.1 hlast
   let cfg := AlgConfig.ofDeployment dep
   have he := elapsed_step cfg (s n) (s (n+1)) (duration_nonneg dep) h.cap.1 h.epoch
   have hr := div_le_div_of_nonneg_right he.1 hk.ermRoundDur_pos.le
