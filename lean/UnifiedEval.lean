@@ -478,7 +478,12 @@ structure SpeakerScore where
   carry : Nat := 0
   validResume : Bool := true
   prefixMissed : Nat := 0
+  -- A continuous step before stop set a new record and crossed this frame.
+  ground : ByteArray := ByteArray.empty
   deriving Inhabited
+
+def SpeakerScore.crossed (s : SpeakerScore) (n : Nat) : Bool :=
+  n < s.ground.size && s.ground[n]! != 0
 
 def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerScore := Id.run do
   let mut first := FloatArray.empty
@@ -487,6 +492,8 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   let mut muted := 0
   let mut skipped := 0
   let mut prefixMissed := 0
+  let mut record := 0.0
+  let mut ground := ByteArray.empty
   let mut clock := 0.0
   let mut drop := 0.0
   let mut capSum := 0
@@ -530,6 +537,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
         valid := valid && continuous last y && extra == 0
     priorGap := 0
     last := y
+    record := max record y
     gap := 0
     if k+1 >= ys.size then break
     let z := ys[k+1]!
@@ -547,6 +555,9 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
     -- At most two integer frames lie in a continuous step, including endpoints.
     let n0 := natFloor (Float.ceil y)
     for n in [n0:natFloor z + 1] do
+      if u < w.stop && record < n.toFloat then
+        while ground.size < n do ground := ground.push 0
+        ground := ground.push 1
       while first.size ≤ n do first := first.push (0/0)
       if first[n]!.isNaN then
         first := first.set! n (interpolate y z t u n)
@@ -556,7 +567,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
   return ⟨first,rough,muted,skipped,breaks,charged,coveredSeconds,clock,drop,capSum,carry,
-    valid && completed ≤ muted + carry,prefixMissed⟩
+    valid && completed ≤ muted + carry,prefixMissed,ground⟩
 
 structure Measured where
   costs : CostVec Float
@@ -717,6 +728,8 @@ structure ArrivalAudit where
   syncGain : Float := 0
   advanceGain : Float := 0
   intervalGain : Float := 0
+  recoveryGain : Float := 0
+  recoveryDebit : Float := 0
   peakShare : Float := 0
   floor : Float := 0
   deriving Inhabited
@@ -857,6 +870,62 @@ private def intervalPrices (base : FloatArray) (usable capture target : Nat → 
     prices := prices.push price
   return (prices,load.peak)
 
+/-- Propagate past constraints at maximum continuous speed. In a group
+with common start m, a hole at k can reduce offers only for n > k.
+Put exactly those shares on k before selecting the rank cap. Removing
+the total added price later makes the cost of a hole local to its group. -/
+private def recoveryPrices (size : Nat) (base usable capture target : Nat → Float)
+    (short long speed latency tracking budget : Float) (score : SpeakerScore := {}) :
+    Except String (FloatArray × Float) := do
+  let mut prices := FloatArray.empty
+  let mut through := FloatArray.empty
+  let mut m := 0
+  let mut key := 0.0
+  let mut spent := 0.0
+  let mut total := 0.0
+  let mut direct := 0.0
+  let mut holes := 0
+  for n in [:size+1] do
+    let own := if n == size then 0 else usable n - short * (n.toFloat / speed)
+    if n == 0 || n == size || own ≥ key || spent ≥ budget then
+      for k in [m:n] do
+        let load := spent - through[k]!
+        unless 0 ≤ load && load ≤ budget do throw "Invalid omitted-crossing price"
+        let v := prices[k]!
+        prices := prices.set! k (v + load)
+        total := total + load
+      m := n
+      key := own
+      spent := 0
+      holes := 0
+    if n == size then break
+    let mut price := base n
+    if m < n then
+      let t := capture n
+      let d := recoveryDelay short long speed (usable m) (n-m).toFloat t
+      if score.crossed n then
+        unless d ≤ score.first[n]! - t + short * (holes.toFloat / speed) + 1e-8 do
+          throw s!"Frame {n} recovered too early from frame {m} with {holes} holes"
+      let dt := capture (n+1) - t
+      let a := latency * dt
+      let b := tracking * dt
+      let goal := target n
+      let gradient := a + (b+b) * max 0 (d-goal)
+      let share := min (budget-spent) (gradient * short / speed)
+      let offer := advancePrice a b goal d (recoverySlope short speed share)
+      unless share.isFinite && 0 ≤ share && offer.isFinite do
+        throw "Invalid recovery price"
+      if price < offer then
+        price := offer
+        spent := spent + share
+        direct := direct + share * (n-m).toFloat
+    prices := prices.push price
+    if !score.crossed n then holes := holes+1
+    through := through.push spent
+  unless total.isFinite && (total-direct).abs ≤ 1e-8 * (1+total) do
+    throw "Recovery shares do not balance across omitted crossings"
+  return (prices,total)
+
 /-- Prefix from source frame zero, including warm-up. Optimize both
 the individual and common caps using every frame. No sampled path or
 parameter is passed to the controller. -/
@@ -899,8 +968,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let mut covered := 0
     for n in [:frames] do
       prices := prices.push (price n)
+      if score.crossed n then covered := covered + 1
       if n < score.first.size && score.first[n]! < stop then
-        covered := covered + 1
         unless times[(n+p.lookahead-1)/cfg.capBlock]! - step ≤ score.first[n]! + 1e-8 do
           throw s!"Speaker {r.val} covered frame {n} before a feasible request"
     unless early == min samples (d.line.before firstUsable) && forced ≤ score.prefixMissed do
@@ -939,6 +1008,20 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let unused := weights.missed - peak
     let (gross,omitted) ← arrivalCharge intervals (unused / crossingLoss s) deficit
     let interval := (fixed peak + max 0 (gross - omitted)) / scale
+    -- Reuse the larger future-price witness. Its shares are reserved
+    -- separately from the cap for holes in the set of first crossings.
+    let uniform := advanced > interval
+    let v := if uniform then budget else peak
+    let room := (weights.missed - v) / crossingLoss s
+    let deduction := if uniform then cost else omitted
+    let reserve := if deficit > 0 then min room (deduction / deficit) else room
+    let (past,extra) ← recoveryPrices frames
+      (fun n => if uniform then adjusted[n]! else intervals[frames-1-n]!)
+      (fun n => times[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
+      (fun n => world.target (cap.line.time n)) (Float.exp (-maxClockLogRateK) / cfg.rate)
+      step (1 + p.knobs.speedBound) weights.latency weights.tracking reserve score
+    let (carried,priorHoles) ← arrivalCharge past room deficit
+    let recovered := (fixed v + max 0 (carried - priorHoles) - extra) / scale
     let basePrice := mandatory + max 0 (debit - holes)
     result := {result with
       silence := result.silence + weights.missed * samples.toFloat / scale
@@ -950,6 +1033,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       floor := result.floor + basePrice
       advanceGain := result.advanceGain + max 0 (advanced - basePrice)
       intervalGain := result.intervalGain + max 0 (interval - max basePrice advanced)
+      recoveryGain := result.recoveryGain + max 0 (recovered - max interval (max basePrice advanced))
+      recoveryDebit := result.recoveryDebit + (extra + priorHoles - deduction) / scale
       peakShare := result.peakShare + peak / R.toFloat}
   let ceiling := weights.missed * cfg.rate * Float.exp maxClockLogRateK
   if 1 < R && 0 < weights.sync then
@@ -980,8 +1065,10 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   unless result.floor.isFinite do throw "Invalid arrival floor"
   let improved := min ceiling (result.floor + max 0 (result.advanceGain - result.syncGain))
   let best := min ceiling (result.floor + max 0 (result.advanceGain + result.intervalGain - result.syncGain))
+  let recovered := min ceiling (result.floor + max 0
+    (result.advanceGain + result.intervalGain + result.recoveryGain - result.syncGain))
   return {result with
-    floor := best, advanceGain := improved - min result.floor ceiling
+    floor := recovered, recoveryGain := recovered - best, advanceGain := improved - min result.floor ceiling
     intervalGain := best - improved}
 
 abbrev SymbolId := Nat × Nat
@@ -2083,6 +2170,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (w.firstScoredBlock early == 0 && ({w with warm := 2}).firstScoredBlock early == 1 &&
     ({w with warm := 3}).firstScoredBlock early == 2)
     "include pre-origin capture on full prefixes and include exact warm-up boundaries"
+  let replay := scoreSpeaker 1 line line (floats [0,1,-1,3,1,2]) w
+  let drain := scoreSpeaker 1 line line (floats [0,1,2,3,4,5,6]) w
+  check (!replay.crossed 0 && replay.crossed 1 && replay.first[2]! == 5 && !replay.crossed 2 &&
+    drain.crossed 5 && drain.first[6]! == 6 && !drain.crossed 6)
+    "the crossing count excludes old ground and a step ending exactly at stop"
   let prefixScore := scoreSpeaker 1 line early (floats [-1,-1,0,1,2,3,4,5]) w
   check (prefixScore.muted == 2 && prefixScore.prefixMissed == 2 &&
     (scoreSpeaker 1 line early (floats [-1,-1,0,1,2,3,4,5]) {w with warm := 1}).muted == 0)
@@ -2573,6 +2665,19 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     (fun n => (floats [0,1,6,6,7,13])[n]!) (·.toFloat) (fun _ => 0) 1 1 1 0 3)
   check (peak == 3 && (Array.range 6).map (byInterval[·]!) == #[0,6,3,0,2,1])
     "adjacent groups reuse the budget, nested intervals share it"
+  let (past,q) ← IO.ofExcept (recoveryPrices 5 (fun n => if n == 0 then 2 else 0)
+    (fun n => if n == 0 then 0 else 10) (·.toFloat) (fun _ => 0) 1 1 1 1 0 2)
+  check (q == 3 && (Array.range 5).map (past[·]!) == #[2,2,8,7,0])
+    "recovery intervals [1,2) and [1,3) put two shares on frame 1 and one on frame 2"
+  let delayCheck (time : Float) := recoveryPrices 3 (fun _ => 0)
+    (fun n => if n == 0 then 0 else 10) (·.toFloat) (fun _ => 0) 1 1 1 1 0 2
+    {first := floats [0,0,time], ground := ByteArray.mk #[0,0,1]}
+  check ((delayCheck 8 matches .ok _) && (delayCheck 7 matches .error _))
+    "one omitted frame can pay for only one period of early recovery"
+  let (restart,z) ← IO.ofExcept (recoveryPrices 4 (fun _ => 0)
+    (fun n => if n < 2 then 5 else 10) (·.toFloat) (fun _ => 0) 1 1 1 1 0 2)
+  check (z == 2 && (Array.range 4).map (restart[·]!) == #[1,3,1,6])
+    "a later spike must reset shares without charging the prior group"
   let load : IntervalLoad := ⟨3,5,3,3⟩
   check ((load.add 2 5 1 3 matches .error _) && (load.add 2 4 1 3 matches .error _) &&
     (load.add 2 3 3 3 matches .ok _)) "reject overspending and overlapping deadline groups"
@@ -2894,7 +2999,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  joint arrival price {mean (·.arrival.paired)} allowance {mean (·.arrival.jointAllowance)} " ++
       s!"floor gain {mean (·.arrival.syncGain)}")
     IO.println (s!"  advance gain {mean (·.arrival.advanceGain)} interval gain {mean (·.arrival.intervalGain)} " ++
-      s!"peak price per missed output {mean (·.arrival.peakShare)} estimate {mean (·.arrival.floor)}")
+      s!"peak price per missed output {mean (·.arrival.peakShare)}")
+    IO.println (s!"  recovery gain {mean (·.arrival.recoveryGain)} " ++
+      s!"recovery shares and change in rank debit {mean (·.arrival.recoveryDebit)} " ++
+      s!"estimate {mean (·.arrival.floor)}")
     IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++

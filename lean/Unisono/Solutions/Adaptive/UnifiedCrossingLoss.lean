@@ -408,4 +408,142 @@ theorem advance_count (hs1 : s ≤ 1) {i j K n m W : ℕ} {y : ℝ}
 
 end Advance
 
+section Recovery
+open Finset
+
+variable {speed : ℝ} (hfast : 1 ≤ speed)
+  (hupper : ∀ k x y, f k = some x → f (k+1) = some y → x < y → y < x+2 → y-x ≤ speed)
+
+/-- Count first crossings plus the fraction of the current record position.
+During a continuous step the increase cannot exceed its length. A jump
+adds no crossings and can increase the fraction by less than one. -/
+private def coveredProgress (a k : ℕ) : ℝ :=
+  (newFrames f a k).card + (maxPlayed f (k+1) - ⌊maxPlayed f (k+1)⌋₊)
+
+include hfast hupper in
+private theorem coveredProgress_step {a k : ℕ} (ha : a ≤ k) :
+    coveredProgress f a (k+1) ≤ coveredProgress f a k + speed := by
+  unfold coveredProgress
+  by_cases h : NewGround f k
+  · rw [card_newFrames_succ_of ⟨ha,h⟩, Nat.cast_add,
+      Nat.cast_sub (Nat.floor_mono (maxPlayed_mono f (Nat.le_succ (k+1))))]
+    obtain ⟨x,y,hx,hy,hxy,hy2,hmax⟩ := h
+    rw [maxPlayed_succ_some hy, max_eq_left hmax.le]
+    linarith only [hupper k x y hx hy hxy hy2, le_maxPlayed hx (Nat.lt_succ_self k)]
+  · rw [newFrames_succ_of_not (fun he => h he.2)]
+    linarith only [hfast, Nat.floor_le (maxPlayed_nonneg f (k+1)),
+      Nat.lt_floor_add_one (maxPlayed f (k+1+1))]
+
+include hfast hupper in
+private theorem covered_count {a b : ℕ} (hab : a ≤ b) :
+    ((newFrames f a b).card : ℝ) ≤ 1 + speed * ((b : ℝ) - a) := by
+  have h : coveredProgress f a b ≤ 1 + speed * ((b : ℝ) - a) := by
+    induction b, hab using Nat.le_induction with
+    | base =>
+      have he : newFrames f a a = ∅ := eq_empty_iff_forall_notMem.mpr fun n hn => by
+        obtain ⟨k,hk,hk',_⟩ := exists_of_mem_newFrames a a n hn
+        exact (Nat.not_lt.mpr hk) hk'
+      rw [coveredProgress, he, card_empty, Nat.cast_zero, sub_self, mul_zero, add_zero]
+      linarith only [Nat.lt_floor_add_one (maxPlayed f (a+1))]
+    | succ b hab ih =>
+      rw [Nat.cast_succ]
+      linarith only [ih, coveredProgress_step f hfast hupper hab]
+  exact (le_add_of_nonneg_right (sub_nonneg.mpr (Nat.floor_le (maxPlayed_nonneg f (b+1))))).trans h
+
+/-- Frames that need not be crossed between the earlier constraint and
+the current frame. Count skips, the arbitrary initial offset and replays
+through the same set difference. -/
+def recoveryHoles (A : Finset ℕ) (m n : ℕ) : ℕ := (Ico m n \ A).card
+
+include hfast hupper in
+theorem recovery_count {m n j k K : ℕ} (hm : m ≤ n) (hj : j ≤ k+1)
+    (hn : n ∈ newFrames f 0 K) (hmax : (n : ℝ) ≤ maxPlayed f (k+1+1))
+    (hready : ∀ i y, f i = some y → (m : ℝ) ≤ y → j ≤ i) :
+    (n : ℝ) - m ≤ speed * ((k : ℝ)+1 - j + 1) + recoveryHoles (newFrames f 0 K) m n := by
+  let A := newFrames f 0 K
+  have hsub : Icc m n ⊆ newFrames f (j-1) (k+1) ∪ (Ico m n \ A) := by
+    intro d hd
+    obtain ⟨hmd,hdn⟩ := mem_Icc.mp hd
+    by_cases hc : d ∈ A
+    · obtain ⟨i,_,_,hg,hlo,hhi⟩ := exists_of_mem_newFrames 0 K d hc
+      have hik : i < k+1 := by
+        by_contra! h
+        exact (not_lt_of_ge ((Nat.cast_le.mpr hdn).trans (hmax.trans
+          (maxPlayed_mono f (Nat.succ_le_succ h))))) hlo
+      have hji : j ≤ i+1 := by
+        have hg' := hg
+        obtain ⟨_,y,_,hy,_⟩ := hg'
+        rw [NewGround.maxPlayed_eq hg hy] at hhi
+        exact hready _ _ hy ((Nat.cast_le.mpr hmd).trans hhi)
+      exact mem_union_left _ (mem_newFrames_of (show j-1 ≤ i by omega) hg hlo hhi _ hik)
+    · have hne : d ≠ n := fun he => hc (he.symm ▸ hn)
+      exact mem_union_right _ (mem_sdiff.mpr ⟨mem_Ico.mpr ⟨hmd,lt_of_le_of_ne hdn hne⟩,hc⟩)
+  have hc := (card_le_card hsub).trans (card_union_le _ _)
+  rw [Nat.card_Icc] at hc
+  have hreal : (n : ℝ)+1 - m ≤ ((newFrames f (j-1) (k+1)).card : ℝ) +
+      recoveryHoles A m n := by
+    have h := Nat.cast_le (α := ℝ) |>.mpr hc
+    rwa [Nat.cast_sub (by omega),Nat.cast_succ,Nat.cast_add] at h
+  have hb := covered_count f hfast hupper (show j-1 ≤ k+1 by omega)
+  rw [Nat.cast_succ] at hb
+  have hj' : (j : ℝ) ≤ (↑(j-1 : ℕ) : ℝ) + 1 := by exact_mod_cast (show j ≤ j-1+1 by omega)
+  change (n : ℝ) - m ≤ speed * ((k : ℝ)+1 - j + 1) + recoveryHoles A m n
+  linarith only [hreal,hb,mul_le_mul_of_nonneg_left hj' (zero_le_one.trans hfast)]
+
+/-- For each n, the earlier deadline to use and its price per
+omitted crossing. The choice is independent of the competitor. -/
+structure RecoveryPlan where
+  prior : ℕ → ℕ
+  le_frame : ∀ n, prior n ≤ n
+  share : ℕ → ℝ
+  nonneg : ∀ n, 0 ≤ share n
+
+def RecoveryPlan.charge (plan : RecoveryPlan) (A : Finset ℕ) (n : ℕ) : ℝ :=
+  plan.share n * recoveryHoles A (plan.prior n) n
+
+/-- The shares exposed by omitting k, before the set of frames played
+by a competitor is known. Intervals are half-open at the later frame. -/
+def RecoveryPlan.load (plan : RecoveryPlan) (B : Finset ℕ) (k : ℕ) : ℝ :=
+  ∑ n ∈ B, if k ∈ Ico (plan.prior n) n then plan.share n else 0
+
+theorem RecoveryPlan.load_nonneg (plan : RecoveryPlan) (B : Finset ℕ) (k : ℕ) :
+    0 ≤ plan.load B k :=
+  sum_nonneg fun n _ => ite_nonneg (plan.nonneg n) le_rfl
+
+/-- Exchange the order of charging. Any skipped frame can erase only
+the shares of later frames whose intervals actually contain it. -/
+theorem RecoveryPlan.sum_charge_le (plan : RecoveryPlan) {A B : Finset ℕ}
+    (hab : A ⊆ B) (hprev : ∀ n ∈ A, Ico (plan.prior n) n ⊆ B) :
+    (∑ n ∈ A, plan.charge A n) ≤ ∑ k ∈ B \ A, plan.load B k := by
+  unfold load
+  rw [sum_comm]
+  refine le_trans ?_ (sum_le_sum_of_subset_of_nonneg hab (fun n _ _ =>
+    sum_nonneg fun _ _ => ite_nonneg (plan.nonneg n) le_rfl))
+  refine sum_le_sum fun n hn => ?_
+  have he : ((B \ A).filter (fun k => k ∈ Ico (plan.prior n) n)) =
+      Ico (plan.prior n) n \ A := by
+    ext k
+    simp only [mem_filter,mem_sdiff]
+    exact ⟨fun h => ⟨h.2,h.1.2⟩,fun h => ⟨⟨hprev n hn h.1,h.2⟩,h.1⟩⟩
+  rw [← sum_filter,he,sum_const,nsmul_eq_mul,mul_comm]
+  exact le_rfl
+
+/-- Price a hole together with its effect on later deadlines, then
+subtract the total load. This pays the extra cost only at missing frames.
+A single cap on the combined price suffices for both uses of each hole. -/
+theorem RecoveryPlan.sum_price_le (plan : RecoveryPlan) {A B : Finset ℕ}
+    (hab : A ⊆ B) (hprev : ∀ n ∈ A, Ico (plan.prior n) n ⊆ B) (price : ℕ → ℝ) :
+    (∑ n ∈ A, max 0 (price n + plan.load B n)) - (∑ n ∈ B, plan.load B n) ≤
+      ∑ n ∈ A, max 0 (price n - plan.charge A n) := by
+  have h := plan.sum_charge_le hab hprev
+  have hp : (∑ n ∈ A, max 0 (price n + plan.load B n)) ≤
+      ∑ n ∈ A, (max 0 (price n - plan.charge A n) + plan.charge A n + plan.load B n) := by
+    refine sum_le_sum fun n _ => max_le (add_nonneg (add_nonneg (le_max_left ..)
+      (mul_nonneg (plan.nonneg n) (Nat.cast_nonneg _))) (plan.load_nonneg B n)) ?_
+    exact add_le_add (sub_le_iff_le_add.mp (le_max_right ..)) le_rfl
+  rw [sum_add_distrib,sum_add_distrib] at hp
+  linarith only [h,hp,sum_sdiff hab (f := plan.load B)]
+
+end Recovery
+
 end Unisono.Solutions.Tight.Arrival

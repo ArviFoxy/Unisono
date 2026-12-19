@@ -119,6 +119,16 @@ def advancePrice (a b target delay slope : K) : K :=
     else s0
   sAdd (sMul base delay) (sMul (sMul b d) (sSub (sAdd late late) d))
 
+/-- A previous delay limits recovery even if the next packets are early.
+The fastest clock gives the shortest possible output period. Allow one
+such period for the first step and one full slow period for interpolation. -/
+def recoveryDelay (short long speed usable distance capture : K) : K :=
+  sSub (sSub (sAdd usable (sMul short (sSub (sDiv distance speed) s1))) long) capture
+
+/-- Convert a price per omitted first crossing to a price per second. -/
+def recoverySlope (short speed share : K) : K :=
+  sDiv (sMul share speed) short
+
 /-- With minimum step s = 1 - u, one mute can interrupt two steps
 and discard less than one frame of fractional progress. Replay losses
 also fit within this allowance. -/
