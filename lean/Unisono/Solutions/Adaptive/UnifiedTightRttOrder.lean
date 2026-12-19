@@ -99,8 +99,8 @@ def standardNormalMass (x : ℝ) : ℝ := (gaussianReal 0 1).real (Set.Iic x)
 
 theorem standardNormalMass_nonneg (x : ℝ) : 0 ≤ standardNormalMass x := measureReal_nonneg
 
-private theorem normal_difference_le (a : ℝ) :
-    ∫⁻ y, γ {x : ℝ | y ≤ x + a} ∂γ ≤ ENNReal.ofReal (standardNormalMass (a / Real.sqrt 2)) := by
+private theorem normal_difference_eq (a : ℝ) :
+    ∫⁻ y, γ {x : ℝ | y ≤ x + a} ∂γ = ENNReal.ofReal (standardNormalMass (a / Real.sqrt 2)) := by
   have hf : HasLaw Prod.fst γ (γ.prod γ) :=
     ⟨measurable_fst.aemeasurable, measurePreserving_fst.map_eq⟩
   have hg : HasLaw Prod.snd γ (γ.prod γ) :=
@@ -119,7 +119,6 @@ private theorem normal_difference_le (a : ℝ) :
     norm_num
   rw [hv] at hstd
   rw [standardNormalMass, ofReal_measureReal]
-  apply le_of_eq
   rw [← hstd.map_eq, Measure.map_apply (by fun_prop) measurableSet_Iic,
     Measure.prod_apply (measurableSet_Iic.preimage (by fun_prop))]
   refine lintegral_congr fun y => congrArg γ ?_
@@ -207,9 +206,59 @@ private theorem private_pair (b w : ℝ) :
     fun _ _ h => measure_mono fun _ hx => le_trans h hx
   refine (lintegral_mono (μ := γ) (fixed_competitor b w)).trans ?_
   rw [lintegral_mul_const _ hp.measurable]
-  exact mul_le_mul_left (normal_difference_le _) _
+  exact mul_le_mul_left (normal_difference_eq _).le _
+
+/-- Under the exponential tilt the contributing endpoint wins with this exact
+probability. Ties have zero mass even though both indicators include equality. -/
+private theorem private_max_exp (a : ℝ) :
+    ∫⁻ y, ∫⁻ x, ENNReal.ofReal (Real.exp (a * max x y)) ∂γ ∂γ =
+      ENNReal.ofReal (2 * Real.exp (a ^ 2 / 2) * standardNormalMass (a / Real.sqrt 2)) := by
+  let f := fun y x : ℝ => ENNReal.ofReal (Real.exp (a * x)) * (Set.Ici y).indicator 1 x
+  have hf : Measurable (Function.uncurry f) := by
+    change Measurable fun p : ℝ × ℝ =>
+      ENNReal.ofReal (Real.exp (a * p.2)) * (if p.1 ≤ p.2 then 1 else 0)
+    exact Measurable.mul (by fun_prop)
+      (Measurable.ite (measurableSet_le measurable_fst measurable_snd)
+        measurable_const measurable_const)
+  have hone (y : ℝ) : ∫⁻ x, f y x ∂γ =
+      ENNReal.ofReal (Real.exp (a ^ 2 / 2)) * γ {x : ℝ | y ≤ x + a} := by
+    unfold f
+    rw [lintegral_normal_shift a (measurable_one.indicator measurableSet_Ici)]
+    congr 1
+    rw [← lintegral_indicator_one (show MeasurableSet {x : ℝ | y ≤ x + a} from
+      measurableSet_le measurable_const (measurable_id.add_const a))]
+    rfl
+  have hsum : ∫⁻ y, ∫⁻ x, ENNReal.ofReal (Real.exp (a * max x y)) ∂γ ∂γ =
+      (∫⁻ y, ∫⁻ x, f y x ∂γ ∂γ) + ∫⁻ y, ∫⁻ x, f x y ∂γ ∂γ := by
+    have : NullSingletonClass γ := nullSingletonClass_gaussianReal one_ne_zero
+    rw [← lintegral_add_left hf.lintegral_prod_right]
+    refine lintegral_congr fun y => ?_
+    rw [← lintegral_add_left (show Measurable (f y) from hf.comp measurable_prodMk_left)]
+    refine lintegral_congr_ae ?_
+    filter_upwards [γ.ae_ne y] with x h
+    rcases lt_or_gt_of_ne h with h | h
+    · simp [f, h.le, not_le.mpr h]
+    · simp [f, h.le, not_le.mpr h]
+  rw [hsum, ← lintegral_lintegral_swap (f := f) hf.aemeasurable]
+  simp_rw [hone]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, normal_difference_eq,
+    ← ENNReal.ofReal_mul (Real.exp_pos _).le]
+  have hn := mul_nonneg (Real.exp_pos (a ^ 2 / 2)).le
+    (standardNormalMass_nonneg (a / Real.sqrt 2))
+  rw [← ENNReal.ofReal_add hn hn, ← two_mul, mul_assoc]
 
 variable {H : Type} {R : ℕ}
+
+private theorem host_pair_map {i j : H} (hij : i ≠ j) :
+    Measure.map (fun θ : HyperSpace H R => (θ (.xiHostNet j), θ (.xiHostNet i)))
+      hyperMeasure = γ.prod γ := by
+  have hi' := (iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
+    (show HyperCoord.xiHostNet j ≠ .xiHostNet i by simp [Ne.symm hij])
+  have hj := hasLaw_hyperCoord_fp (H := H) (R := R) (.xiHostNet j)
+  have hk := hasLaw_hyperCoord_fp (H := H) (R := R) (.xiHostNet i)
+  have hh := (indepFun_iff_map_prod_eq_prod_map_map hj.aemeasurable hk.aemeasurable).mp hi'
+  rw [hj.map_eq, hk.map_eq] at hh
+  exact hh
 
 private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag})
     {f : ℝ × ℝ × ℝ → ℝ≥0∞} (hf : Measurable f) :
@@ -229,14 +278,7 @@ private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p
         49 / 100 * g ⟨.xiPairRoute z, by simp⟩ + 7 / 20 * g ⟨.pairBaseRttG z, by simp⟩)
       (g' := fun g => (g ⟨.xiHostNet j, by simp⟩, g ⟨.xiHostNet i, by simp⟩))
       (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
-  have hi' := (iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
-    (show HyperCoord.xiHostNet j ≠ .xiHostNet i by simp [Ne.symm hij])
-  have hj := hasLaw_hyperCoord_fp (H := H) (R := R) (.xiHostNet j)
-  have hk := hasLaw_hyperCoord_fp (H := H) (R := R) (.xiHostNet i)
-  have hmap : Measure.map V hyperMeasure = γ.prod γ := by
-    have hh := (indepFun_iff_map_prod_eq_prod_map_map hj.aemeasurable hk.aemeasurable).mp hi'
-    rw [hj.map_eq, hk.map_eq] at hh
-    exact hh
+  have hmap : Measure.map V hyperMeasure = γ.prod γ := host_pair_map hij
   have hd := (indepFun_iff_map_prod_eq_prod_map_map hw.aemeasurable hv.aemeasurable).mp hi
   rw [hmap] at hd
   refine (lintegral_map hf (hw.prodMk hv)).symm.trans ?_
@@ -261,5 +303,71 @@ theorem lintegral_orderedRttScore_le {i j : H} (hij : i ≠ j)
   dsimp only
   rw [lintegral_const, measure_univ, mul_one]
   exact private_pair b w
+
+private theorem host_max_exp {i j : H} (hij : i ≠ j) (a : ℝ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal
+        (Real.exp (a * max (θ (.xiHostNet i)) (θ (.xiHostNet j)))) ∂hyperMeasure =
+      ENNReal.ofReal (2 * Real.exp (a ^ 2 / 2) * standardNormalMass (a / Real.sqrt 2)) := by
+  let V := fun θ : HyperSpace H R => (θ (.xiHostNet j), θ (.xiHostNet i))
+  have hmap : Measure.map V hyperMeasure = γ.prod γ := host_pair_map hij
+  have hf : Measurable fun p : ℝ × ℝ => ENNReal.ofReal (Real.exp (a * max p.2 p.1)) := by fun_prop
+  refine (lintegral_map hf (show Measurable V by unfold V; fun_prop)).symm.trans ?_
+  rw [hmap, lintegral_prod _ hf.aemeasurable]
+  exact private_max_exp a
+
+/-- Both the log RTT and the log odds of the split spread have this form.
+No independence between these two scores is needed. -/
+theorem pairScore_exp {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag})
+    (u : HyperCoord H R) (hu : u ≠ .xiGlobalNet) (hz : u ≠ .xiPairRoute z)
+    (hh : ∀ h, u ≠ .xiHostNet h) (read : u.Val → ℝ) (hr : Measurable read)
+    (hl : HasLaw (fun θ : HyperSpace H R => read (θ u)) (gaussianReal 0 1) hyperMeasure)
+    (c d : ℝ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (Real.exp
+      (28 / 25 * θ .xiGlobalNet + c * θ (.xiPairRoute z) + d * read (θ u) +
+        21 / 25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j)))) ∂hyperMeasure =
+      ENNReal.ofReal (2 * Real.exp (((7 / 5) ^ 2 + c ^ 2 + d ^ 2) / 2) *
+        standardNormalMass (21 / 25 / Real.sqrt 2)) := by
+  let f := fun (a x : ℝ) => ENNReal.ofReal (Real.exp (a * x))
+  let A := fun θ : HyperSpace H R => f (28 / 25) (θ .xiGlobalNet)
+  let B := fun θ : HyperSpace H R => f c (θ (.xiPairRoute z))
+  let C := fun θ : HyperSpace H R => f d (read (θ u))
+  let D := fun θ : HyperSpace H R => f (21 / 25) (max (θ (.xiHostNet i)) (θ (.xiHostNet j)))
+  have ha : Measurable A := by unfold A f; fun_prop
+  have hb : Measurable B := by unfold B f; fun_prop
+  have hc : Measurable C := by unfold C f; fun_prop
+  have hd : Measurable D := by unfold D f; fun_prop
+  have hi : IndepFun (fun θ => A θ * B θ * C θ) D hyperMeasure :=
+    indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z, u})
+      (T := {.xiHostNet j, .xiHostNet i}) (by simp [Set.disjoint_left, hh])
+      (f' := fun g => f (28/25) (g ⟨.xiGlobalNet, by simp⟩) *
+        f c (g ⟨.xiPairRoute z, by simp⟩) * f d (read (g ⟨u, by simp⟩)))
+      (g' := fun g => f (21/25) (max (g ⟨.xiHostNet i, by simp⟩) (g ⟨.xiHostNet j, by simp⟩)))
+      (fun _ => rfl) (fun _ => rfl) (by unfold f; fun_prop) (by unfold f; fun_prop)
+  have hj : IndepFun (fun θ => A θ * B θ) C hyperMeasure :=
+    indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z}) (T := {u})
+      (by simp [hu, hz])
+      (f' := fun g => f (28/25) (g ⟨.xiGlobalNet, by simp⟩) * f c (g ⟨.xiPairRoute z, by simp⟩))
+      (g' := fun g => f d (read (g ⟨u, rfl⟩)))
+      (fun _ => rfl) (fun _ => rfl) (by unfold f; fun_prop) (by unfold f; fun_prop)
+  have hk : IndepFun A B hyperMeasure :=
+    ((iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
+      (show HyperCoord.xiGlobalNet ≠ .xiPairRoute z by simp)).comp
+        (show Measurable (f (28/25)) by unfold f; fun_prop)
+        (show Measurable (f c) by unfold f; fun_prop)
+  refine Eq.trans ?_ ((lintegral_mul_of_indepFun ((ha.mul hb).mul hc) hd hi).trans ?_)
+  · refine lintegral_congr fun θ => ?_
+    simp only [Pi.mul_apply, A, B, C, D, f, ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
+  simp only [Pi.mul_apply]
+  rw [lintegral_mul_of_indepFun (f := fun θ => A θ * B θ) (ha.mul hb) hc hj, lintegral_mul_of_indepFun ha hb hk]
+  unfold A B C D f
+  rw [lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp .xiGlobalNet),
+    lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiPairRoute z)),
+    lintegral_exp_of_hasLaw_gaussian hl, host_max_exp hij,
+    ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add,
+    ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add,
+    ← ENNReal.ofReal_mul (Real.exp_pos _).le]
+  rw [← mul_assoc, mul_left_comm _ (2 : ℝ), ← Real.exp_add]
+  rw [show (28 / 25 : ℝ) ^ 2 / 2 + c ^ 2 / 2 + d ^ 2 / 2 + (21 / 25) ^ 2 / 2 =
+    ((7 / 5) ^ 2 + c ^ 2 + d ^ 2) / 2 by ring]
 
 end Unisono.Solutions.Tight

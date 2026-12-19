@@ -143,7 +143,7 @@ theorem fpBaseRttKomatsu_nonneg (B : ℝ) : 0 ≤ fpBaseRttKomatsu B := by
 
 /-- Helper: exact standard-normal law for the single-host linear log-`baseRtt` exponent
 `σ⁻¹ * ((7/5) * xiNet h + (49/100) * xiPairRoute z + (7/20) * pairBaseRttG z)`. -/
-private theorem hasLaw_baseRtt_stdNormal [DecidableEq H] {i j : H} (hij : i ≠ j) (h : H) :
+theorem hasLaw_baseRtt_stdNormal [DecidableEq H] {i j : H} (hij : i ≠ j) (h : H) :
     let z := pairOf i j hij
     let σ := Real.sqrt baseRttLogVar
     HasLaw (fun θ : HyperSpace H R =>
@@ -348,7 +348,14 @@ private theorem rttScore_lintegral_le [DecidableEq H] {i j : H} (hij : i ≠ j) 
       2 * (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) by field_simp]
   · exact zero_le
 
-private theorem baseRtt_max_private [DecidableEq H] {i j : H} (hij : i ≠ j) (θ : HyperSpace H R) :
+theorem xiPairNet_max (i j : H) (θ : HyperSpace H R) :
+    PathSample.xiPairNet (extractHyper θ) i j =
+      4 / 5 * θ .xiGlobalNet + 3 / 5 * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) := by
+  have hm : Monotone (fun t : ℝ => 4 / 5 * θ .xiGlobalNet + 3 / 5 * t) :=
+    fun _ _ h => add_le_add_right (mul_le_mul_of_nonneg_left h (by norm_num)) _
+  exact (hm.map_max (a := θ (.xiHostNet i)) (b := θ (.xiHostNet j))).symm
+
+theorem baseRtt_max_private [DecidableEq H] {i j : H} (hij : i ≠ j) (θ : HyperSpace H R) :
     PathSample.baseRtt (extractHyper θ) i j =
       1 / 1000 * Real.exp (sharedRttLog (pairOf i j hij) θ +
         21 / 25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j))) := by
@@ -356,15 +363,10 @@ private theorem baseRtt_max_private [DecidableEq H] {i j : H} (hij : i ≠ j) (�
   unfold PathSample.baseRtt PathSample.logNorm
   rw [dite_eq_right hij, ← Real.exp_log (by norm_num : (0 : ℝ) < 1 / 1000), ← Real.exp_add,
     Real.log_exp]
-  have hm : PathSample.xiPairNet (extractHyper θ) i j =
-      4 / 5 * θ .xiGlobalNet + 3 / 5 * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) := by
-    have hm : Monotone (fun t : ℝ => 4 / 5 * θ .xiGlobalNet + 3 / 5 * t) :=
-      fun _ _ h => add_le_add_right (mul_le_mul_of_nonneg_left h (by norm_num)) _
-    exact (hm.map_max (a := θ (.xiHostNet i)) (b := θ (.xiHostNet j))).symm
   change Real.exp (Real.log (1 / 1000) + 7 / 5 *
     (PathSample.xiPairNet (extractHyper θ) i j + 7 / 20 * θ (.xiPairRoute z)) +
     7 / 20 * θ (.pairBaseRttG z)) = _
-  rw [hm]
+  rw [xiPairNet_max]
   unfold sharedRttLog
   dsimp only [z]
   congr 1; ring

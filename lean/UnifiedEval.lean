@@ -2590,6 +2590,22 @@ private def testLossClearance : IO Unit := do
       readyAfter flat 2 noWait storm noWait (queueWait 9) noWait id noWait 0 0 0 1 == 9)
     "recheck storm overlap on the shifted channel before clearing the link outage"
 
+private def testSplitCredit (check : Bool → String → IO Unit) (close : Float → Float → Bool)
+    (pi bMax hostTilt : Float) (pairs : Nat) : IO Unit := do
+  let firstZ := hostTilt / (2 * Float.sqrt 2)
+  let v := (7/5 : Float)^2 + (14/25 : Float)^2 + (3/10 : Float)^2
+  let budget := splitOddsBudget pi pairs
+  let lower := admittedRttMeanLower pi bMax pairs
+  let credit := splitCredit pi bMax pairs
+  check (close firstOrderZ firstZ && !close firstOrderZ (2 * firstZ) &&
+      close budget (1 + Float.exp (-6/5 + v/2) * centralCdfUpper pi firstZ pairs) &&
+      admittedRttMeanLower pi 0 pairs == 0 && admittedRttMeanLower pi 0.001 pairs == 0 &&
+      lower > 0 && credit > 0 && splitCreditSlope (0 : Float) == 0 &&
+      close (credit * budget) (splitCreditSlope 0.9 * lower^2) &&
+      close (staticOffsetSqUpper pi bMax pairs + credit)
+        (splitMomentCap 0.9 * truncatedRttSqUpper pi bMax pairs))
+    "the split credit uses the first moment tilt and vanishes without an admitted mean"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -2985,6 +3001,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     centralCdfUpper pi 1 1 < centralCdfUpper pi 1 0)
     "the Gaussian bound must use the correct sign, term count and tail branch"
   let pairs := 1
+  testSplitCredit check close pi bMax hostTilt pairs
   check (close (rttOrderCap pi pairs) (centralCdfUpper pi (hostTilt / Float.sqrt 2) pairs) &&
       0 < rttOrderCap pi pairs && rttOrderCap pi pairs < 1 &&
       !close (rttOrderCap pi pairs) (centralCdfUpper pi hostTilt pairs))
@@ -3536,11 +3553,14 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let staticSq := staticOffsetSqUpper pi b o.cdfPairs
   let factor : Float := staticSyncFactor cfg.sender cfg.host
   let staticCap := factor * staticSq
-  let previousCap := factor * splitVarianceCap (0.9 : Float) * truncatedRttSqUpper pi b o.cdfPairs
+  let previousCap := factor * splitMomentCap (0.9 : Float) * truncatedRttSqUpper pi b o.cdfPairs
   unless 0 ≤ staticCap && staticCap ≤ previousCap && previousCap.isFinite do
     throw (IO.userError "Invalid propagation moment bound")
   IO.println (s!"{label} static pair cap ms² {fmtF (1e6*staticCap) 7} " ++
     s!"previous {fmtF (1e6*previousCap) 7} weighted saving/s {fmtF (weights.sync*(previousCap-staticCap)) 7}")
+  IO.println (s!"  admitted RTT first moment lower ms {fmtF (1000*admittedRttMeanLower pi b o.cdfPairs) 7} " ++
+    s!"odds budget {fmtF (splitOddsBudget pi o.cdfPairs) 7} slope {fmtF (splitCreditSlope 0.9) 9} " ++
+    s!"per remote credit ms² {fmtF (1e6*splitCredit pi b o.cdfPairs) 7}")
   let cutoff := (List.finRange R).foldl (fun acc r => max acc (startupCutoff cfg params r)) 0
   unless cutoff.isFinite do throw (IO.userError "Nonfinite startup cutoff")
   IO.println s!"{label} startup cutoff {fmtF (1000*cutoff)} ms from capture zero"

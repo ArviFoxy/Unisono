@@ -399,9 +399,45 @@ def truncatedRttSqUpper (pi b : K) (pairs : Nat) : K :=
       (sExp (sMul (sQ 2 1) rttLogVariance))
     sMin (sMul b b) (sMul moment (centralCdfUpper pi (sSub (rttZ b) tilt) pairs))
 
+/-- Coefficient of the reduction when the split spread is below its
+physical maximum. For q = exp(−(spread X/2)²), subtract E[q²] from
+E[q² cosh²(spread X/2)] before applying the square completion. -/
+def splitCreditSlope (spread : K) : K :=
+  let (a,b) := splitKernelMoments spread
+  let u := sDiv a b
+  let q2 := sDiv s1 (AlgScalar.sqrt (sAdd s1 (sMul spread spread)))
+  sDiv (sMul (sMul u u) (sSub b q2)) (sQ 4 1)
+
+/-- In the first moment tilt the private host loading occurs once.
+Both the log RTT and the log odds of the split spread use this loading. -/
+def firstOrderZ : K :=
+  sDiv (sMul (sQ 7 5) (xiNetK s0 s1)) (AlgScalar.sqrt (sQ 2 1))
+
+/-- Lower bound on E[RTT 1{RTT ≤ b}], in seconds. Subtract the entire
+upper tail of each endpoint from the mean of the maximum. -/
+def admittedRttMeanLower (pi b : K) (pairs : Nat) : K :=
+  if AlgScalar.le b s0 then s0
+  else
+    let order := sSub s1 (centralCdfUpper pi (sNeg firstOrderZ) pairs)
+    let tail := centralCdfUpper pi (sSub (AlgScalar.sqrt rttLogVariance) (rttZ b)) pairs
+    let mean := sMul (sQ 2 1000) (sExp (sDiv rttLogVariance (sQ 2 1)))
+    sMul mean (sMax s0 (sSub order tail))
+
+/-- Upper bound on 1 + E[exp(Y)]/2 for the log odds Y in splitSpreadK.
+The exponent is −6/5 + ((7/5)² + (14/25)² + (3/10)²)/2. -/
+def splitOddsBudget (pi : K) (pairs : Nat) : K :=
+  sAdd s1 (sMul (sExp (sQ (-91) 5000)) (centralCdfUpper pi firstOrderZ pairs))
+
+/-- A joint lower bound on the discounted RTT second moment.
+The two factors can depend on the same host and route innovations. -/
+def splitCredit (pi b : K) (pairs : Nat) : K :=
+  let m := admittedRttMeanLower pi b pairs
+  sMul (splitCreditSlope (sQ 9 10)) (sDiv (sMul m m) (splitOddsBudget pi pairs))
+
 /-- Per-remote propagation error in seconds squared. -/
 def staticOffsetSqUpper (pi b : K) (pairs : Nat) : K :=
-  sMul (splitMomentCap (sQ 9 10)) (truncatedRttSqUpper pi b pairs)
+  let cap := sMul (splitMomentCap (sQ 9 10)) (truncatedRttSqUpper pi b pairs)
+  sMax s0 (sSub cap (splitCredit pi b pairs))
 
 /-- Single-regime Cramér-Lundberg M/H₂/1 backlog tail bound:
 for a 2-phase hyperexponential queue with load `ρ ∈ [0, 1)` and phase means `m₁, m₂ > 0`,
