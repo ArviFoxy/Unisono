@@ -1413,6 +1413,29 @@ def hostRank (cfg : AlgConfig (Fin H) R Float) (h : Fin H) :=
 
 abbrev FirstReceipts := Std.HashMap (Nat × Nat) Float
 
+/-- Counts are output samples, never packets. The rows distinguish
+physical obstructions at this particular callback from the remaining
+misses. The three columns partition the actual time to complete a window. -/
+structure WaitCounts (α : Type) where
+  blockedBlock : α
+  blockedLater : α
+  blockedBeyond : α
+  openBlock : α
+  openLater : α
+  openBeyond : α
+  deriving Inhabited
+
+def WaitCounts.total (w : WaitCounts Nat) : Nat :=
+  w.blockedBlock + w.blockedLater + w.blockedBeyond + w.openBlock + w.openLater + w.openBeyond
+
+def WaitCounts.add (w : WaitCounts Nat) (n : Nat) : Bool × WaitBand → WaitCounts Nat
+  | (true, .withinBlock) => {w with blockedBlock := w.blockedBlock+n}
+  | (true, .withinHorizon) => {w with blockedLater := w.blockedLater+n}
+  | (true, .beyond) => {w with blockedBeyond := w.blockedBeyond+n}
+  | (false, .withinBlock) => {w with openBlock := w.openBlock+n}
+  | (false, .withinHorizon) => {w with openLater := w.openLater+n}
+  | (false, .beyond) => {w with openBeyond := w.openBeyond+n}
+
 structure ServiceCounts (α : Type) where
   grid : α
   early : α
@@ -1422,13 +1445,14 @@ structure ServiceCounts (α : Type) where
   floorEarly : α
   floorSlack : α
   scheduled : α
+  waits : WaitCounts α
   deriving Inhabited
 
 /-- Evaluate both deadlines after drain, so even a callback that preceded
 the grid deadline sees eventual FEC recovery in the grid test. -/
 def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r : Fin R)
     (limit : Float) (cap : Timeline) (first : FirstReceipts) (runs : List RequestRun)
-    (acc : ServiceCounts Nat) : Except String (ServiceCounts Nat) := do
+    (acc : ServiceCounts Nat) (earliest : Nat → Float) : Except String (ServiceCounts Nat) := do
   let mut a := acc
   let receipt (b : Nat) := first[((cfg.host r).val,b)]?
   for d in runs do
@@ -1445,9 +1469,17 @@ def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
         s.upper ≤ bound.upper && bound.grid == s.grid &&
         (cfg.host r == cfg.sender || d.deliveryMiss.toNat == s.upper) do
       throw s!"Receipt times disagree with delivery on speaker {r.val} at {d.asked}"
+    let mut waits := a.waits
+    if s.upper != 0 then
+      let horizon := min limit (d.asked + p.knobs.maxLat)
+      let blockEnd := min horizon (d.asked + cfg.outBlockDur r)
+      let some band := requestMiss d.q receipt earliest d.asked blockEnd horizon
+        | throw "A charged callback had a complete candidate"
+      waits := waits.add d.count band
     a := ⟨a.grid + d.count*s.gridMiss, a.early + d.count*s.early, a.slack + d.count*s.slack,
       a.lower + d.count*s.lower, a.upper + d.count*s.upper, a.floorEarly + d.count*bound.early,
-      a.floorSlack + d.count*bound.slack, a.scheduled + d.count*bound.upper⟩
+      a.floorSlack + d.count*bound.slack, a.scheduled + d.count*bound.upper, waits⟩
+  unless a.waits.total == a.upper do throw "The wait bands must partition the callback charge"
   return a
 
 abbrev SenderPrices (R : Nat) := Std.HashMap Nat (List (Fin R × Float))
@@ -2438,10 +2470,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let p := traces[r.val]!
     if windows then
       let before := supply.grid
+      let earliest := world.earliest cfg.sender (cfg.host r)
       supply ← auditRequests cfg params r limit world.cap.line first p.runs supply
+        (fun b => earliest world.cap.callbacks[b]!.atT)
       demand ← auditDemand cfg params r limit world.cap.line first prices p.runs
         (supply.grid - before) demand
-      let earliest := world.earliest cfg.sender (cfg.host r)
       physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical earliest
     let mut ys := p.samples
     let mut missedDeadline := p.late
@@ -2501,7 +2534,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
       rate supply.lower, rate supply.upper, rate supply.floorEarly, rate supply.floorSlack,
-      rate supply.scheduled⟩,
+      rate supply.scheduled,
+      ⟨rate supply.waits.blockedBlock, rate supply.waits.blockedLater, rate supply.waits.blockedBeyond,
+        rate supply.waits.openBlock, rate supply.waits.openLater, rate supply.waits.openBeyond⟩⟩,
     ⟨rate demand.nominal, rate demand.unused, rate demand.excess, rate demand.credit,
       rate demand.boundary, rate demand.unpositioned, rate demand.reprice, rate demand.fringe,
       rate demand.overlap, rate demand.unfilled, rate demand.upper⟩,
@@ -2650,6 +2685,20 @@ private def testLossClearance : IO Unit := do
   check (readyAfter flat 2 noWait storm noWait noWait noWait id noWait 0 0 0 1 == 7 &&
       readyAfter flat 2 noWait storm noWait (queueWait 9) noWait id noWait 0 0 0 1 == 9)
     "recheck storm overlap on the shifted channel before clearing the link outage"
+
+/-- The fallback completes first. A single block from the primary
+window must not suffice. Ties at all three boundaries stay late. -/
+private def testRequestMiss (check : Bool → String → IO Unit) : IO Unit := do
+  let q : Requests Float := (some ⟨(0,1),0⟩, some ⟨(2,2),0⟩)
+  let atTime (t e : Float) := requestMiss q
+    (fun b => if b == 0 then some 0 else if b == 1 then none else some t)
+    (fun b => if b == 0 then 0 else e) 1 2 3
+  check ((atTime 0.5 0).isNone && atTime 1 1 == some (true,.withinBlock) &&
+    atTime 2 0 == some (false,.withinHorizon) && atTime 3 1 == some (true,.beyond))
+    "count a callback once, including a fallback and strict receipt ties"
+  let missing := requestMiss q (fun _ => none) (fun _ => 0) (1 : Float) 2 3
+  check (missing == some (false,.beyond))
+    "absence at the drain is not evidence that timely delivery was physically impossible"
 
 private def testRecoveryPrices (check : Bool → String → IO Unit) : IO Unit := do
   let (byInterval,peak) ← IO.ofExcept (intervalPrices (floats [0,0,0,0,0,0])
@@ -3245,17 +3294,17 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     slack.gridMiss == 1 && slack.slack == 1 && slack.upper == 0)
     "receipt ties, recovered fallback and credit for a later callback"
   let observed (miss : Bool) := auditRequests cfg p 0 (kn.maxLat + 2) line absent
-    [⟨0.2,0.2,(q.1,none),miss,1⟩] default
+    [⟨0.2,0.2,(q.1,none),miss,1⟩] default (fun b => line.starts[b]!)
   check ((observed true).isOk) "charge a missing block"
   let fault := observed false
   check (fault matches .error _) "an absent block cannot serve the callback"
-  let shortDrain := auditRequests cfg p 0 0.2 line absent [⟨0.1,0.1,(none,q.2),true,1⟩] default
+  let shortDrain := auditRequests cfg p 0 0.2 line absent [⟨0.1,0.1,(none,q.2),true,1⟩] default (fun b => line.starts[b]!)
   check (shortDrain matches .error _) "reject unresolved grid deadlines"
   let sameTime := auditRequests cfg p 0 (kn.maxLat+2) line receipts
-    [⟨0.1,0.1,(q.1,none),false,1⟩] default
+    [⟨0.1,0.1,(q.1,none),false,1⟩] default (fun b => line.starts[b]!)
   check (sameTime matches .error _) "the remote callback precedes an equal-time packet arrival"
   let wrongTime := auditRequests cfg p 0 (kn.maxLat+2) line receipts
-    [⟨0.2,1 + (cfg.speakerLead 0) * Float.exp maxClockLogRateK,(q.1,none),false,1⟩] default
+    [⟨0.2,1 + (cfg.speakerLead 0) * Float.exp maxClockLogRateK,(q.1,none),false,1⟩] default (fun b => line.starts[b]!)
   check (wrongTime matches .error _) "detect a callback earlier than the hardware limit"
   let prices : SenderPrices 2 := (∅ : SenderPrices 2).insert 0 [(0,kn.maxLat)]
   let repeated : List RequestRun := [⟨0.2,0.2,(q.1,none),true,cfg.capBlock+1⟩]
@@ -3351,6 +3400,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       advancePrice (1 : Float) 2 1 3 5 == 9 &&
       advancePrice (1 : Float) 2 1 3 0.5 == 1.5 && advancePrice (1 : Float) 0 1 3 5 == 3)
     "future deadlines, bounded tracking gradient and latency-only prices"
+  testRequestMiss check
   testRecoveryPrices check
   let offers := floats [1,9,1,7,7,1]
   let (total,allowance) ← IO.ofExcept (arrivalCharge offers 10 1.5)
@@ -3808,6 +3858,14 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++
       s!"missed cap before slack {mean (fun t => lower t - t.causes.delivery + t.supply.grid +
         t.supply.early + t.causes.catchup + t.rescued + t.result.resumeLimit)}")
+    IO.println (s!"  missed requests /s physically blocked at callback, within block {mean (·.supply.waits.blockedBlock)} " ++
+      s!"later {mean (·.supply.waits.blockedLater)} beyond horizon {mean (·.supply.waits.blockedBeyond)}")
+    IO.println (s!"  missed requests /s remaining, within block {mean (·.supply.waits.openBlock)} " ++
+      s!"later {mean (·.supply.waits.openLater)} beyond horizon {mean (·.supply.waits.openBeyond)}")
+    IO.println (s!"  missed requests /s within block {mean (fun t => t.supply.waits.blockedBlock + t.supply.waits.openBlock)} " ++
+      s!"later {mean (fun t => t.supply.waits.blockedLater + t.supply.waits.openLater)} " ++
+      s!"beyond horizon {mean (fun t => t.supply.waits.blockedBeyond + t.supply.waits.openBeyond)} " ++
+      s!"blocked {mean (fun t => t.supply.waits.blockedBlock + t.supply.waits.blockedLater + t.supply.waits.blockedBeyond)}")
     let schedule (t : Trial) := lower t - t.causes.delivery + t.supply.scheduled +
       t.causes.catchup + t.rescued + t.result.resumeLimit
     IO.println (s!"  schedule bound /s early {mean (·.supply.floorEarly)} slack {mean (·.supply.floorSlack)} " ++
@@ -3894,9 +3952,18 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  coded recovery /s copy {mean (·.physical.copy)} decode {mean (·.physical.decode)} " ++
       s!"remaining {mean (fun t => t.physical.total - t.physical.copy - t.physical.decode)}")
     let otherLate (t : Trial) := t.demand.nominal + t.physical.repairedOnWire - t.physical.lostOnWire
-    let adjustment (t : Trial) := lower t - t.causes.delivery + t.demand.upper +
-      t.supply.floorEarly - t.supply.floorSlack + t.causes.catchup + t.rescued + t.result.resumeLimit -
-      t.demand.nominal
+    -- Charge only the positions actually requested, at the actual callback.
+    -- The schedule and the rounded block price above remain diagnostics.
+    let adjustment (t : Trial) := lower t - t.causes.delivery + t.supply.upper +
+      t.causes.catchup + t.rescued + t.result.resumeLimit - t.demand.nominal
+    let refund (t : Trial) := t.demand.unfilled + (t.supply.scheduled - t.supply.upper)
+    for t in trials do
+      let old := schedule t + (t.demand.upper - t.supply.grid)
+      unless 0 ≤ refund t && (old - t.demand.nominal - adjustment t - refund t).abs ≤ 1e-8 do
+        throw (IO.userError "The callback and unused-position credits do not balance")
+    IO.println (s!"  playback refund /s unfilled {mean (·.demand.unfilled)} " ++
+      s!"callback {mean (fun t => t.supply.scheduled - t.supply.upper)} " ++
+      s!"weighted total {mean (fun t => weights.missed * refund t)}")
     let averaged (t : Trial) := t.physical.risk + otherLate t - t.physical.repairedOnWire + adjustment t
     IO.println (s!"  wire risk /s realized {mean (·.physical.lostOnWire)} " ++
       s!"averaged {mean (·.physical.risk)} overlap removed {mean (·.physical.overlap)} " ++
@@ -4045,6 +4112,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
           IO.println (s!"  adjusted prefix estimates only, charge/floor {ratio u (sum (·.arrival.floor)/n)} " ++
             s!"twice charge/silence {ratio (2*u) (silence/n)} " ++
             s!"charge minus floor {fitted (fun t => rest t - t.arrival.floor)}")
+          let previous := u + weights.missed * sum refund / n
+          IO.println (s!"  before playback refund, adjusted charge/s {fmtF previous 5} " ++
+            s!"charge/floor {ratio previous (sum (·.arrival.floor)/n)} twice charge/silence {ratio (2*previous) (silence/n)}")
           reportPrefix "parity and static" weights observed adjusted (sum (·.arrival.floor)/n) (silence/n)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++

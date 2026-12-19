@@ -309,6 +309,29 @@ def BlockDemand.ready (q : BlockDemand K) (ok : Nat → K → Bool) : Bool :=
 def served (q : Requests K) (ok : Nat → K → Bool) : Bool :=
   q.1.any (·.ready ok) || q.2.any (·.ready ok)
 
+/-- Delay of the first complete candidate relative to a callback.
+The two budgets are supplied by the caller. A tie at either cutoff
+does not count as an earlier receipt. -/
+inductive WaitBand where
+  | withinBlock
+  | withinHorizon
+  | beyond
+  deriving BEq, Inhabited, Repr
+
+/-- Classify a missed request once, even if both candidate windows
+are incomplete. The flag records whether every window is too early
+even at the physical lower bound. These are observations of fixed
+requests. They are never sent back to the controller. -/
+def requestMiss (q : Requests K) (first : Nat → Option K) (earliest : Nat → K)
+    (asked blockEnd horizon : K) : Option (Bool × WaitBand) :=
+  let available := fun t => served q fun b _ => (first b).any fun a => AlgScalar.lt a t
+  if available asked then none
+  else
+    let blocked := !(served q fun b _ => AlgScalar.lt (earliest b) asked)
+    let band := if available blockEnd then WaitBand.withinBlock
+      else if available horizon then WaitBand.withinHorizon else WaitBand.beyond
+    some (blocked, band)
+
 structure Service where
   grid : Bool
   strict : Bool

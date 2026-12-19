@@ -559,7 +559,7 @@ theorem requestFloor_le_asked (dep : Deployment H R) (p : UnifiedSpace H R) (r :
   exact sub_le_comm.mp h
 
 omit [DecidableEq H] in
-private theorem served_mono (q : Requests ℝ) {a b : ℕ → ℝ → Bool}
+theorem served_mono (q : Requests ℝ) {a b : ℕ → ℝ → Bool}
     (h : ∀ i l, a i l → b i l) (ha : served q a) : served q b := by
   have hh (opt : Option (BlockDemand ℝ)) : opt.any (·.ready a) → opt.any (·.ready b) := by
     cases opt with

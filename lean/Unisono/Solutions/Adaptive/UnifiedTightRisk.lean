@@ -1053,10 +1053,6 @@ theorem lateFrames_balance :
     simp only [physicalLate,he]
     cases (wireRepair dep la c kn p r b (physicalPrice dep la c hk p r b)).isSome <;> rfl
 
-def playbackMaximum : ℕ :=
-  physicalMaximum dep la c hk p r (handoversBefore dep p T)
-    (range (Nat.find (unifiedWorld_output_exists dep p T r)))
-
 /-- Replace residual late blocks by their playback charge, retaining both
 sides of the adjustment so that no credit disappears on taking means. -/
 def playbackDebit : ℕ :=

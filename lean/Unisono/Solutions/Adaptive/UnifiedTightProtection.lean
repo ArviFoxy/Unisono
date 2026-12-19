@@ -1112,11 +1112,28 @@ def charge (e : ℝ) :=
   cappedWire dep la c hk T e + Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
     Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
 
+/-- Convert the wire charge into a playback charge. Keep both sides of
+the adjustment separate until after averaging over the same prior. -/
+def throughChargeFor (e : ℝ) (count : Fin R → UnifiedSpace H R → ℕ) :=
+  Erasure.exposure dep la c hk T - throughFrames dep la c hk T e +
+    Erasure.expectedCount (fun r p => otherLateFrames dep la c hk r T p +
+      (count r p - lateFrames dep la c hk r T p)) -
+    Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - count r p)
+
 /-- Use the full crossing packet, then apply the same playback debit and refund. -/
 def throughCharge (e : ℝ) :=
-  Erasure.exposure dep la c hk T - throughFrames dep la c hk T e +
-    Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
-    Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
+  throughChargeFor dep la c hk T e (fun r => playbackMaximum dep la c hk r T)
+
+/-- Removing excess playback counts can only decrease the debit and
+increase the credit. No independence of these two terms is needed. -/
+theorem throughChargeFor_mono (e : ℝ) : Monotone (throughChargeFor dep la c hk T e) := by
+  intro f g h
+  refine tsub_le_tsub (add_le_add le_rfl (lintegral_mono fun p => ?_))
+    (lintegral_mono fun p => ?_)
+  · exact mul_le_mul_right (sum_le_sum fun r _ => Nat.cast_le.mpr
+      (Nat.add_le_add_left (Nat.sub_le_sub_right (h r p) _) _)) _
+  · exact mul_le_mul_right (sum_le_sum fun r _ => Nat.cast_le.mpr
+      (Nat.sub_le_sub_left (h r p) _)) _
 
 private theorem refund_le :
     Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p) ≤
@@ -1165,7 +1182,11 @@ theorem charge_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
 theorem throughCharge_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     throughCharge dep la c hk T e = Erasure.charge dep la c hk T n + laterFrames dep la c hk T e := by
-  rw [throughCharge,through_wire_eq dep la c hk T he,with_refund dep la c hk T _ n hn]
+  change Erasure.exposure dep la c hk T - throughFrames dep la c hk T e +
+    Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
+    Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
+      = _
+  rw [through_wire_eq dep la c hk T he,with_refund dep la c hk T _ n hn]
 
 theorem charge_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :

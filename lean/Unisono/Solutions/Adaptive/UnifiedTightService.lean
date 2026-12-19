@@ -1272,22 +1272,34 @@ def weightedErasurePrefix (n : ℕ) : ℝ≥0∞ :=
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
     c.missed * Erasure.charge dep la c hk T n
 
-theorem schedulePrefix_le_weightedErasure (n : ℕ)
+/-- Use the true callback in the packet bound. The hardware-floor
+schedule can count more misses than this charge covers. -/
+theorem accruedCost_le_weightedErasure (n : ℕ)
     (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
-    (∫⁻ p, schedulePrefix dep la c hk T p ∂unifiedMeasure) ≤
+    (∫⁻ p, (unifiedWorld dep p).accruedCost
+      ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la) c T ∂unifiedMeasure) ≤
       weightedErasurePrefix dep la c hk T n := by
-  unfold schedulePrefix weightedErasurePrefix
+  let missed (p : UnifiedSpace H R) :=
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la
+    w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T
+  have he (p : UnifiedSpace H R) : (unifiedWorld dep p).accruedCost
+      ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la) c T =
+      nonMissPrefix dep la c T p kn + c.missed * missed p := by
+    dsimp only [World.accruedCost, nonMissPrefix, missed]
+    rw [add_right_comm]
+  simp_rw [he]
+  unfold weightedErasurePrefix
   rw [lintegral_add_left (measurable_nonMissPrefix dep la c T kn),
-    lintegral_const_mul' _ _ ENNReal.coe_ne_top,Erasure.charge_eq dep la c hk T n hn]
-  simp_rw [← accrued_scheduled_eq_deadlines dep la c hk T]
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top, Erasure.charge_eq dep la c hk T n hn]
   refine add_le_add le_rfl (mul_le_mul_right (le_trans (lintegral_mono fun p => ?_)
     (playback_le_averagedPacketCharge dep la c hk T)) _)
+  dsimp only [missed]
   rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
   refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
   rw [← Nat.cast_sum]
-  refine Nat.cast_le.mpr (le_trans ?_ (demandMaximum_le_physical dep la c hk p r _ _))
-  rw [demandMaximum_eq]
-  exact Nat.le_add_right _ _
+  exact Nat.cast_le.mpr ((sum_le_sum fun k _ => (missedAt_block_bounds dep la c hk p r k).2).trans
+    (block_le_playback dep la c hk r T p))
 
 /-- Full-prior comparison for arbitrary topology and weights. The physical
 curve integrates out the original packet draws. Timely rank, request and
@@ -1299,11 +1311,11 @@ theorem unifiedTightSolution_excess_le_erasure_sub_arrival {M : Type}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     (longRun fun t => weightedErasurePrefix dep la c hk t n) -
       Arrival.arrivalFloor dep la c kn.speedBound := by
-  refine (unifiedTightSolution_excess_le_schedule_sub_arrival dep la c hk τ hτ).trans
-    (tsub_le_tsub ?_ le_rfl)
-  unfold scheduleRate longRun
+  refine tsub_le_tsub ?_ (Arrival.arrivalFloor_le_leastExpectedCost dep la τ c
+    hk.speedBound_nonneg hk.speedBound_lt_one hτ)
+  unfold CodedSolution.avgExpectedCost longRun
   exact limsup_le_limsup (Eventually.of_forall fun t =>
-    ENNReal.div_le_div_right (schedulePrefix_le_weightedErasure dep la c hk t n hn) _)
+    ENNReal.div_le_div_right (accruedCost_le_weightedErasure dep la c hk t n hn) _)
 
 
 /-- Stop counting successful repairs outside n. All physical costs and
@@ -1404,17 +1416,22 @@ theorem unifiedTightSolution_excess_le_protection_sub_arrival {M : Type}
   (unifiedTightSolution_excess_le_erasure_sub_arrival dep la c hk _ le_rfl τ hτ).trans
     (tsub_le_tsub (weightedProtection_rate_bounds dep la c hk he _ le_rfl).1 le_rfl)
 
+def weightedThroughFor (e : ℝ) (count : Fin R → UnifiedSpace H R → ℕ) : ℝ≥0∞ :=
+  (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
+    c.missed * Protection.throughChargeFor dep la c hk T e count
+
 /-- Same adaptive actions and stopping budget. Include the entire success
 mass of the opportunity that first lowers the product to the budget. -/
 def weightedThroughPrefix (e : ℝ) : ℝ≥0∞ :=
-  (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
-    c.missed * Protection.throughCharge dep la c hk T e
+  weightedThroughFor dep la c hk T e (fun r => playbackMaximum dep la c hk r T)
 
 theorem weightedThrough_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     weightedThroughPrefix dep la c hk T e = weightedErasurePrefix dep la c hk T n +
       c.missed * Protection.laterFrames dep la c hk T e := by
-  rw [weightedThroughPrefix,weightedErasurePrefix,Protection.throughCharge_eq dep la c hk T he n hn,
+  change (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
+    c.missed * Protection.throughCharge dep la c hk T e = _
+  rw [weightedErasurePrefix,Protection.throughCharge_eq dep la c hk T he n hn,
     mul_add,add_assoc]
 
 /-- Exact saving in the upper charge, before any limit in time. -/
@@ -1619,10 +1636,13 @@ theorem laterParityFrames_le (e : ℝ) :
   · exact le_rfl
   · exact zero_le
 
+def weightedParityFor (e : ℝ) (count : Fin R → UnifiedSpace H R → ℕ) : ℝ≥0∞ :=
+  weightedThroughFor dep la c hk T e count - c.missed * laterParityFrames dep la c hk T e
+
 /-- Evaluate the credit and debit on the same prefix, before taking
 the long-run rate. No change to any action or other objective. -/
 def weightedParityPrefix (e : ℝ) : ℝ≥0∞ :=
-  weightedThroughPrefix dep la c hk T e - c.missed * laterParityFrames dep la c hk T e
+  weightedParityFor dep la c hk T e (fun r => playbackMaximum dep la c hk r T)
 
 /-- Exact discrepancy from full repair accounting. The remaining
 term consists only of mass omitted on non-parity transmissions. -/
@@ -1634,7 +1654,7 @@ theorem weightedParity_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
   have hf := ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T)
     (h.trans ((le_self_add.trans_eq (Protection.through_balance dep la c hk T he)).trans
       (Protection.recovered_le dep la c hk T)))
-  unfold weightedParityPrefix
+  change weightedThroughPrefix dep la c hk T e - c.missed * laterParityFrames dep la c hk T e = _
   apply ENNReal.sub_eq_of_eq_add (ENNReal.mul_ne_top ENNReal.coe_ne_top hf)
   rw [weightedThrough_eq dep la c hk T he n hn, add_assoc, ← mul_add, tsub_add_cancel_of_le h]
 
@@ -1747,12 +1767,40 @@ def priorStaticCap (kn : TightKnobs ℝ) (pairs : ℕ) : ℝ≥0∞ :=
   ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
     ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs)
 
+/-- Vary only the frame counts charged to playback, keeping the
+controller, the complete packet history and all other prices fixed. -/
+def weightedParityStaticFor (e : ℝ) (pairs : ℕ) (count : Fin R → UnifiedSpace H R → ℕ) : ℝ≥0∞ :=
+  weightedParityFor dep la c hk T e count +
+    c.sync * priorStaticCap dep la c kn pairs * ENNReal.ofReal T -
+    c.sync * priorStaticMean dep la c kn * ENNReal.ofReal T
+
 /-- The deterministic term is paid once. The subtraction is *after*
 integration so there is no truncation of negative sample differences. -/
 def weightedParityStaticPrefix (e : ℝ) (pairs : ℕ) : ℝ≥0∞ :=
-  weightedParityPrefix dep la c hk T e +
-    c.sync * priorStaticCap dep la c kn pairs * ENNReal.ofReal T -
-    c.sync * priorStaticMean dep la c kn * ENNReal.ofReal T
+  weightedParityStaticFor dep la c hk T e pairs (fun r => playbackMaximum dep la c hk r T)
+
+/-- The credit survives both signed subtractions in the packet bound.
+This comparison holds at every horizon, including when a weight is zero. -/
+theorem weightedParityStatic_le_rounded (e : ℝ) (pairs : ℕ) :
+    weightedParityStaticPrefix dep la c hk T e pairs ≤
+      weightedParityStaticFor dep la c hk T e pairs (fun r => roundedPlayback dep la c hk r T) := by
+  have h : (fun r => playbackMaximum dep la c hk r T) ≤
+      (fun r => roundedPlayback dep la c hk r T) := fun _ _ => Nat.sub_le _ _
+  exact tsub_le_tsub (add_le_add (tsub_le_tsub (add_le_add le_rfl (mul_le_mul_right
+    (Protection.throughChargeFor_mono dep la c hk T e h) _)) le_rfl) le_rfl) le_rfl
+
+/-- Compare rates directly. Subtracting a separate limsup of the
+refund could overstate the gain if the maximizing horizons differ. -/
+theorem parityStatic_gap_le_rounded (e : ℝ) (pairs : ℕ) :
+    (longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs) -
+      Arrival.arrivalFloor dep la c kn.speedBound ≤
+    (longRun fun t => weightedParityStaticFor dep la c hk t e pairs
+      (fun r => roundedPlayback dep la c hk r t)) -
+        Arrival.arrivalFloor dep la c kn.speedBound := by
+  refine tsub_le_tsub ?_ le_rfl
+  unfold longRun
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (weightedParityStatic_le_rounded dep la c hk t e pairs) _)
 
 theorem weightedParityStatic_eq (e : ℝ) (pairs : ℕ) :
     weightedParityStaticPrefix dep la c hk T e pairs =
@@ -1764,7 +1812,9 @@ theorem weightedParityStatic_eq (e : ℝ) (pairs : ℕ) :
     exact staticSyncEnvelope_le_kernel dep (syncBaseRttGate_pos dep la c hk) pairs
   have hf := ne_top_of_le_ne_top
     (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) h
-  unfold weightedParityStaticPrefix
+  change weightedParityPrefix dep la c hk T e +
+    c.sync * priorStaticCap dep la c kn pairs * ENNReal.ofReal T -
+    c.sync * priorStaticMean dep la c kn * ENNReal.ofReal T = _
   apply ENNReal.sub_eq_of_eq_add
     (ENNReal.mul_ne_top (ENNReal.mul_ne_top ENNReal.coe_ne_top hf) ENNReal.ofReal_ne_top)
   rw [add_assoc, ← add_mul, ← mul_add, tsub_add_cancel_of_le h]

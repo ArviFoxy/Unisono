@@ -5,6 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightDemand
+public import Unisono.Solutions.Adaptive.UnifiedArrivalNetwork
 public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 public import Unisono.Solutions.Adaptive.CodedRunMessages
 import Unisono.Solutions.Adaptive.SenderHolds
@@ -572,26 +573,192 @@ theorem demandMaximum_le_physical (B I : Finset ℕ) :
 
 end Charges
 
+section Callbacks
+variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+  (hk : TightKnobsValid kn) (r : Fin R) (T : Time) (p : UnifiedSpace H R)
+
+/-- The physical bound charges all requested late blocks at capacity
+and checks service at the earliest possible callback. Both overcharges
+can be removed on the very same realization, before taking expectations. -/
+def roundedPlayback : ℕ :=
+  physicalMaximum dep la c hk p r (handoversBefore dep p T)
+    (range (Nat.find (unifiedWorld_output_exists dep p T r)))
+
+/-- Complete either requested window using actual receipts. The time
+limits affect the class of a miss but never whether it is charged. -/
+def callbackMiss (limit : Time) (k : ℕ) : Option (Bool × WaitBand) :=
+  let w := unifiedWorld dep p
+  let d := w.speaker r
+  let t := d.asked (d.blockOf k)
+  let horizon := min limit (t + kn.maxLat)
+  let stop := min horizon (t + (AlgConfig.ofDeployment dep).outBlockDur r)
+  (outputRequests dep la c hk p r k).bind fun q =>
+    requestMiss q (blockReceipt dep la c kn w r)
+      (fun b => Arrival.readyAt dep p r (w.source.handed b) t) t stop horizon
+
+omit [DecidableEq H] [Fintype H] in
+private theorem requestMiss_eq (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (i : Fin R)
+    (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (earliest : ℕ → ℝ)
+    (asked stop horizon : ℝ) (q : Requests ℝ) :
+    (requestMiss q first earliest asked stop horizon).isSome.toNat =
+      (service cfg tp i capture first asked q).upper := by
+  have eq (s : Service) : s.upper = (!s.strict).toNat := by
+    rcases s with ⟨_ | _,_ | _,_ | _⟩ <;> rfl
+  rw [eq]
+  dsimp only [requestMiss, service]
+  split <;> rename_i h
+  · rw [h]
+    rfl
+  · rw [Bool.eq_false_iff.mpr h]
+    rfl
+
+theorem callbackMiss_eq (limit : Time) (k : ℕ) :
+    (callbackMiss dep la c hk r p limit k).isSome.toNat =
+      (outputService dep la c hk p r k).upper := by
+  dsimp only [callbackMiss, outputRequests, outputService, requestedService, requestedServiceAt,
+    blockService]
+  split
+  · generalize blockRequests (AlgConfig.ofDeployment dep) _ _ _ _ _ _ _ _ _ = q
+    cases q with
+    | none => rfl
+    | some q => exact requestMiss_eq _ _ _ _ _ _ _ _ _ q
+  · rfl
+
+/-- On remotes the six disjoint classes partition actual delivery mutes.
+A local handover tied with the callback can be usable, so the general
+bound keeps strict receipts. -/
+theorem callbackMiss_remote_eq (limit : Time) (k : ℕ) (hr : dep.host r ≠ dep.sender) :
+    (callbackMiss dep la c hk r p limit k).isSome.toNat =
+      (outputCheck dep la c hk p r k).delivery := by
+  rw [callbackMiss_eq]
+  exact (outputService_remote_eq dep la c hk p r k hr).symm
+
+/-- An optimistic test for the fixed primary and fallback windows. Each
+block can use any packet time and ordinal after its own handover, even
+when those choices would be mutually incompatible. -/
+def possibleReceipts (q : Requests ℝ) (asked : Time) : Bool :=
+  let w := unifiedWorld dep p
+  served q fun b _ => decide (∃ (s : Time) (j : ℕ) (a : Time),
+    w.source.handed b ≤ s ∧ w.network.deliver dep.sender (dep.host r) s j = some a ∧ a < asked)
+
+omit [Fintype H] in
+private theorem blocked_no_receipts (hr : dep.host r ≠ dep.sender)
+    (q : Requests ℝ) (first : ℕ → Option ℝ) (earliest : ℕ → ℝ) (asked stop horizon : Time)
+    (band : WaitBand)
+    (he : ∀ b, min asked (earliest b) ≤
+      Arrival.readyAt dep p r ((unifiedWorld dep p).source.handed b) asked)
+    (hm : requestMiss q first earliest asked stop horizon = some (true, band)) :
+    ¬ possibleReceipts dep r p q asked := by
+  intro h
+  have hs : served q (fun b _ => AlgScalar.lt (earliest b) asked) := by
+    unfold possibleReceipts at h
+    refine served_mono q ?_ h
+    intro b _ hb
+    obtain ⟨s, j, a, ht, hd, ha⟩ := of_decide_eq_true hb
+    have hl := (he b).trans (Arrival.ready_le dep p r asked hr ht hd)
+    exact decide_eq_true ((min_lt_iff.mp (hl.trans_lt ha)).resolve_left (lt_irrefl _))
+  simp only [requestMiss, hs, Bool.not_true] at hm
+  split at hm <;> cases hm
+
+omit [Fintype H] in
+/-- Soundness of the finite pair of passes used by the evaluator, in
+real arithmetic. This assertion concerns the same requested blocks and
+deadline. A different playhead could ask for different blocks. -/
+theorem requestMiss_blocked_pass (hr : dep.host r ≠ dep.sender)
+    (q : Requests ℝ) (first : ℕ → Option ℝ) (asked stop horizon : Time) (n : ℕ)
+    (band : WaitBand)
+    (hm : requestMiss q first (fun b =>
+      let t := (unifiedWorld dep p).source.handed b
+      max (Arrival.readyPass dep p r t 0) (Arrival.readyPass dep p r t n))
+      asked stop horizon = some (true, band)) :
+    ¬ possibleReceipts dep r p q asked :=
+  blocked_no_receipts dep r p hr q first _ asked stop horizon band
+    (fun _ => Arrival.readyPass_le dep p r hr _ asked n) hm
+
+/-- Every blocked remote callback is a delivery mute that additional
+transmissions alone cannot remove at the same request and time. -/
+theorem callbackMiss_blocked_remote (hr : dep.host r ≠ dep.sender)
+    (limit : Time) (k : ℕ) (band : WaitBand)
+    (hm : callbackMiss dep la c hk r p limit k = some (true, band)) :
+    let d := (unifiedWorld dep p).speaker r
+    (outputCheck dep la c hk p r k).delivery = 1 ∧
+      ∃ q, outputRequests dep la c hk p r k = some q ∧
+        ¬ possibleReceipts dep r p q (d.asked (d.blockOf k)) := by
+  refine ⟨?_, ?_⟩
+  · rw [← callbackMiss_remote_eq dep la c hk r p limit k hr, hm]
+    rfl
+  · dsimp only [callbackMiss] at hm
+    cases hq : outputRequests dep la c hk p r k with
+    | none => rw [hq] at hm; contradiction
+    | some q =>
+      refine ⟨q, rfl, ?_⟩
+      rw [hq, Option.bind_some] at hm
+      exact blocked_no_receipts dep r p hr q _ _ _ _ _ band (fun _ => min_le_right ..) hm
+
+/-- A callback later than the hardware floor may already have received
+a complete candidate. A second, independent credit returns unrequested
+positions of a partially used late block. -/
+def playbackRefund : ℕ :=
+  let B := handoversBefore dep p T
+  let I := range (Nat.find (unifiedWorld_output_exists dep p T r))
+  roundingCost B I (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r)
+      (outputRequests dep la c hk p r) (AlgConfig.ofDeployment dep).capBlock +
+    ∑ k ∈ I, ((scheduledService dep la c hk p r k).upper -
+      (callbackMiss dep la c hk r p T k).isSome.toNat)
+
+def playbackMaximum : ℕ :=
+  roundedPlayback dep la c hk r T p - playbackRefund dep la c hk r T p
+
+private theorem block_add_callback (k : ℕ) :
+    blockMaximum dep la c hk p r k + ((scheduledService dep la c hk p r k).upper -
+      (callbackMiss dep la c hk r p T k).isSome.toNat) =
+      scheduledMaximum dep la c hk p r k := by
+  rw [callbackMiss_eq]
+  have hs := outputService_le_scheduled dep la c hk p r k
+  dsimp only [blockMaximum, scheduledMaximum, Service.upper] at hs ⊢
+  omega
+
+theorem playback_refund_le :
+    (∑ k ∈ range (Nat.find (unifiedWorld_output_exists dep p T r)),
+      blockMaximum dep la c hk p r k) + playbackRefund dep la c hk r T p ≤
+      roundedPlayback dep la c hk r T p := by
+  refine le_trans ?_ (demandMaximum_le_physical dep la c hk p r _ _)
+  rw [demandMaximum_eq, playbackRefund, ← add_assoc, add_right_comm, ← sum_add_distrib]
+  simp only [block_add_callback, le_refl]
+
+theorem block_le_playback :
+    (∑ k ∈ range (Nat.find (unifiedWorld_output_exists dep p T r)),
+      blockMaximum dep la c hk p r k) ≤ playbackMaximum dep la c hk r T p :=
+  Nat.le_sub_of_add_le (playback_refund_le dep la c hk r T p)
+
+theorem playbackMaximum_add_refund :
+    playbackMaximum dep la c hk r T p + playbackRefund dep la c hk r T p =
+      roundedPlayback dep la c hk r T p :=
+  Nat.sub_add_cancel (le_trans (Nat.le_add_left _ _) (playback_refund_le dep la c hk r T p))
+
+end Callbacks
+
 section Prior
 variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 
 def physicalRate : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p : UnifiedSpace H R,
-    (R : ℝ≥0∞)⁻¹ * ∑ r, (physicalMaximum dep la c hk p r (handoversBefore dep p T)
-      (range (Nat.find (unifiedWorld_output_exists dep p T r))) : ℝ≥0∞) ∂unifiedMeasure
+    (R : ℝ≥0∞)⁻¹ * ∑ r, (playbackMaximum dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure
 
 /-- Unconditional bound over all UnifiedWorld draws and all speakers,
 including arbitrary network failures and budget-limited deployments.
 The send schedule and request history are still those of the actual run. -/
 theorem unifiedTightSolution_longRun_missed_physical :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤ physicalRate dep la c hk := by
-  refine (unifiedTightSolution_longRun_missed_demand dep la c hk).trans ?_
-  unfold demandRate physicalRate longRun
+  refine (unifiedTightSolution_longRun_missed_block_bounds dep la c hk).2.trans ?_
+  unfold inputRate physicalRate longRun
   refine limsup_le_limsup (Eventually.of_forall fun T =>
     ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
-  exact mul_le_mul_right (sum_le_sum fun r _ => Nat.cast_le.mpr
-    (demandMaximum_le_physical dep la c hk p r _ _)) _
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  rw [← Nat.cast_sum]
+  exact Nat.cast_le.mpr (block_le_playback dep la c hk r T p)
 
 end Prior
 
