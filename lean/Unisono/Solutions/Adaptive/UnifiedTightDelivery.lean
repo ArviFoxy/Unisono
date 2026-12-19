@@ -3428,7 +3428,8 @@ private theorem initialPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams
   exact le_rfl
 
 /-- The initial decision may trade forecast loss for less buffering.
-Later rounds charge only the forecast improvement forgone in a hold. -/
+Later rounds pay either the forgone forecast improvement or the
+threshold for an accepted jump. The two charges cannot overlap. -/
 def decisionHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) : ℝ :=
@@ -3436,19 +3437,20 @@ def decisionHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   if prevLevels.isEmpty then initialPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels best else
     let score := evalBayesErmScore cfg p
       (fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)) tgtLat
-    holdCharge (jumpThreshold cfg p prevLevels best)
-      (score (previousGrid p prevLevels) - score best)
+    let threshold := jumpThreshold cfg p prevLevels best
+    let gain := score (previousGrid p prevLevels) - score best
+    holdCharge threshold gain + acceptedPrice threshold gain
 
 theorem decisionHoldCharge_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
     0 ≤ decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
-  unfold decisionHoldCharge holdCharge
+  unfold decisionHoldCharge holdCharge acceptedPrice
   dsimp only
   split_ifs
   · exact initialPrice_nonneg ..
-  · exact le_rfl
-  · exact le_max_left _ _
+  · exact add_nonneg le_rfl (le_max_left ..)
+  · exact add_nonneg (le_max_left ..) le_rfl
 
 /-- The selected index is admissible and attains the least price on the whole grid. -/
 theorem cheapestCap_spec (g : ℕ) (cost : ℕ → ℝ) :
@@ -3475,7 +3477,7 @@ or the new switch price. The first search always covers every cap. -/
 theorem refineLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
     let x := refineLevels cfg p renewal prev best base score
-    let incumbent := score base + initialPrice cfg p renewal prev base
+    let incumbent := score base + proposalPrice cfg p renewal prev best base score
     0 ≤ x.2 ∧ score x.1 + x.2 ≤ incumbent ∧
       (x = (base, 0) ∨ score x.1 + capPrice cfg p renewal prev x.1 + x.2 = incumbent) ∧
       (prev.isEmpty ∨ score best < incumbent → ∀ j ≤ max 1 p.knobs.latGrid,
@@ -3484,14 +3486,20 @@ theorem refineLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let offer := cheapestCap (max 1 p.knobs.latGrid) cost
   have hspec := cheapestCap_spec (max 1 p.knobs.latGrid) cost
   let lv := cappedLevels p prev best offer.1
-  let inc := score base + initialPrice cfg p renewal prev base
+  let inc := score base + proposalPrice cfg p renewal prev best base score
   have he : offer.2 = score lv + capPrice cfg p renewal prev lv := hspec.2.1
   have hc : 0 ≤ capPrice cfg p renewal prev lv := by
     unfold capPrice
     split
     · exact initialPrice_nonneg ..
     exact le_max_left _ _
-  have hb : score base + 0 ≤ inc := add_le_add le_rfl (initialPrice_nonneg ..)
+  have hb : score base + 0 ≤ inc := by
+    refine add_le_add le_rfl (show 0 ≤ proposalPrice cfg p renewal prev best base score from ?_)
+    unfold proposalPrice acceptedPrice
+    split_ifs
+    · exact initialPrice_nonneg ..
+    · exact le_max_left _ _
+    · exact le_rfl
   dsimp only [refineLevels]
   split
   · split
@@ -3562,7 +3570,12 @@ theorem chooseLevelsHyst_gradual (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     rw [hb]
     have h : AlgScalar.lt (score best) (sAdd (score best) s0) = false :=
       decide_eq_false (by change ¬ score best < score best + 0; rw [add_zero]; exact lt_irrefl _)
-    simp only [refineLevels, initialPrice, hn, Bool.false_eq_true, ↓reduceIte, h, Bool.or_self]
+    have hz : acceptedPrice (jumpThreshold cfg p prev best)
+        (sSub (score (previousGrid p prev)) (score best)) = s0 := by
+      unfold acceptedPrice
+      rw [ite_eq_left hlt]
+      exact max_eq_left ht
+    simp only [refineLevels, proposalPrice, hn, Bool.false_eq_true, ↓reduceIte, hz, h, Bool.or_self]
   simp only [chooseLevelsHyst, hr, hn, hd, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
   rfl
 
@@ -3573,37 +3586,40 @@ theorem chooseLevelsHystBase_score_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
     let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
     let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
-    evalBayesErmScore cfg p probTab tgtLat base + initialPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels base
+    evalBayesErmScore cfg p probTab tgtLat base +
+      proposalPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels
+        (chooseBayesErm cfg p edges tgtLat winStats) base (evalBayesErmScore cfg p probTab tgtLat)
       ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
         + decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
-  intro probTab
-  have h0 := decisionHoldCharge_nonneg cfg p edges tgtLat winStats prevLevels
-  unfold chooseLevelsHystBase
-  set best := chooseBayesErm cfg p edges tgtLat winStats
+  intro probTab base
+  let best := chooseBayesErm cfg p edges tgtLat winStats
   let score := evalBayesErmScore cfg p probTab tgtLat
-  dsimp only
+  let th := jumpThreshold cfg p prevLevels best
+  let gain := score (previousGrid p prevLevels) - score best
   by_cases h1 : prevLevels.isEmpty = true
-  · simp only [decisionHoldCharge, h1, ↓reduceIte]
+  · simp only [base, chooseLevelsHystBase, proposalPrice, decisionHoldCharge, h1, ↓reduceIte]
     exact le_rfl
-  simp only [initialPrice,ite_eq_right h1, show (s0 : ℝ) = 0 from rfl, add_zero]
-  split_ifs with h2 h3 h4
-  · exact le_add_of_nonneg_right h0
-  · exact le_add_of_nonneg_right h0
-  · have hs : score _ ≤ score (previousGrid p prevLevels) := of_decide_eq_true h4
-    refine hs.trans (sub_le_iff_le_add'.mp ?_)
-    unfold decisionHoldCharge holdCharge
-    dsimp only
-    rw [ite_eq_right h1]
+  simp only [proposalPrice, decisionHoldCharge, ite_eq_right h1]
+  change score base + acceptedPrice th gain ≤
+    score best + (holdCharge th gain + acceptedPrice th gain)
+  rw [← add_assoc]
+  refine add_le_add_left ?_ _
+  have hn : 0 ≤ holdCharge th gain := by
+    unfold holdCharge
     split
-    · contradiction
-    · exact le_max_right _ _
-  · refine sub_le_iff_le_add'.mp ?_
-    unfold decisionHoldCharge holdCharge
-    dsimp only
-    rw [ite_eq_right h1]
-    split
-    · contradiction
-    · exact le_max_right _ _
+    · exact le_rfl
+    · exact le_max_left _ _
+  have hold (h : ¬ AlgScalar.lt th gain = true) :
+      score (previousGrid p prevLevels) ≤ score best + holdCharge th gain := by
+    unfold holdCharge
+    rw [ite_eq_right h]
+    exact sub_le_iff_le_add'.mp (le_max_right _ _)
+  simp only [base, chooseLevelsHystBase, ite_eq_right h1]
+  split_ifs with _ hj hstep
+  · exact le_add_of_nonneg_right hn
+  · exact le_add_of_nonneg_right hn
+  · exact le_trans (of_decide_eq_true hstep) (hold hj)
+  · exact hold hj
 
 theorem chooseLevelsHystRaw_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
@@ -3681,6 +3697,40 @@ theorem chooseLevelsHystBase_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedPara
         (sMax s0 (sMin (assocGet prevLevels r s0) p.knobs.maxLat)),
       fun r => ⟨rfl, hfl_le _⟩⟩
 
+/-- A cap takes its value from the old grid, the optimum, or the cap itself. -/
+theorem cappedLevels_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
+    (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
+    (hws : 0 ≤ p.weights.sync) :
+    let gN := max 1 p.knobs.latGrid
+    let best := chooseBayesErm cfg p edges tgtLat winStats
+    ∀ j ≤ gN, ∃ idx : Fin R → ℕ, ∀ r,
+      cappedLevels p prevLevels best j r = gridPoint gN p.knobs.maxLat (idx r) ∧ idx r ≤ gN := by
+  intro gN best
+  obtain ⟨_, jNew, hjNew, _⟩ :=
+    chooseBayesErm_total_le cfg p edges tgtLat winStats (j₀ := 0) (Nat.zero_le _) hws
+  have hfl_le : ∀ L : ℝ, gridFloorIdx gN p.knobs.maxLat L ≤ gN := fun L => by
+    unfold gridFloorIdx
+    dsimp only
+    have hgN : max 1 gN = gN := max_eq_right (le_max_left 1 p.knobs.latGrid)
+    rw [hgN]
+    split_ifs <;> omega
+  intro j hj
+  suffices h : ∀ r, ∃ i, cappedLevels p prevLevels best j r =
+      gridPoint gN p.knobs.maxLat i ∧ i ≤ gN from Classical.axiomOfChoice h
+  intro r
+  change ∃ i, min (best r) (max (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j)) =
+    gridPoint gN p.knobs.maxLat i ∧ i ≤ gN
+  rcases min_cases (best r) (max (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j))
+    with ⟨hm, _⟩ | ⟨hm, _⟩
+  · rw [hm]
+    exact ⟨_, hjNew r⟩
+  rw [hm]
+  rcases max_cases (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j)
+    with ⟨he, _⟩ | ⟨he, _⟩
+  · exact ⟨_, he, hfl_le _⟩
+  · exact ⟨j, he, hj⟩
+
 /-- Every output of `chooseLevelsHystRaw` lies strictly on the quadratic grid `G(0)..G(gN)`. -/
 theorem chooseLevelsHystRaw_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
@@ -3691,32 +3741,8 @@ theorem chooseLevelsHystRaw_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParam
       chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels r
         = gridPoint gN p.knobs.maxLat (jRaw r) ∧ jRaw r ≤ gN := by
   intro gN
-  obtain ⟨_, jNew, hjNew, _⟩ :=
-    chooseBayesErm_total_le cfg p edges tgtLat winStats (j₀ := 0) (Nat.zero_le _) hws
-  have hfl_le : ∀ L : ℝ, gridFloorIdx gN p.knobs.maxLat L ≤ gN := fun L => by
-    unfold gridFloorIdx
-    dsimp only
-    have hgN : max 1 gN = gN := max_eq_right (le_max_left 1 p.knobs.latGrid)
-    rw [hgN]
-    split_ifs <;> omega
   obtain ⟨jBase, hjBase⟩ := chooseLevelsHystBase_grid_mem cfg p edges tgtLat winStats prevLevels hws
-  let best := chooseBayesErm cfg p edges tgtLat winStats
-  have hcap (j : ℕ) (hj : j ≤ gN) : ∃ idx : Fin R → ℕ, ∀ r,
-      cappedLevels p prevLevels best j r = gridPoint gN p.knobs.maxLat (idx r) ∧ idx r ≤ gN := by
-    suffices h : ∀ r, ∃ i, cappedLevels p prevLevels best j r =
-        gridPoint gN p.knobs.maxLat i ∧ i ≤ gN from Classical.axiomOfChoice h
-    intro r
-    change ∃ i, min (best r) (max (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j)) =
-      gridPoint gN p.knobs.maxLat i ∧ i ≤ gN
-    rcases min_cases (best r) (max (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j))
-      with ⟨hm, _⟩ | ⟨hm, _⟩
-    · rw [hm]
-      exact ⟨_, hjNew r⟩
-    rw [hm]
-    rcases max_cases (previousGrid p prevLevels r) (gridPoint gN p.knobs.maxLat j)
-      with ⟨he, _⟩ | ⟨he, _⟩
-    · exact ⟨_, he, hfl_le _⟩
-    · exact ⟨j, he, hj⟩
+  have hcap := cappedLevels_grid_mem cfg p edges tgtLat winStats prevLevels hws
   unfold chooseLevelsHystRaw refineLevels
   dsimp only
   split_ifs
@@ -3776,14 +3802,15 @@ theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedPara
     split
     · exact le_rfl
     · exact min_le_min le_rfl hbuf
-  unfold decisionHoldCharge holdCharge holdCeiling capPrice initialPrice
+  unfold decisionHoldCharge holdCharge acceptedPrice holdCeiling capPrice initialPrice
   dsimp only
   split_ifs with _ h
   · have hshare := openingShare_bounds cfg p (max 0 (renewalShare p.knobs.ermRoundDur))
     exact mul_le_mul (max_le_max le_rfl (min_le_min le_rfl (probeRenewal_le cfg _ edges)))
       (max_le_max le_rfl hbuf) (le_max_left ..) hshare.1
-  · exact le_max_left _ _
-  · exact max_le_max le_rfl ((le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))).trans htop)
+  · exact (zero_add _).le.trans (max_le_max le_rfl htop)
+  · exact (add_zero _).le.trans (max_le_max le_rfl
+      ((le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))).trans htop))
 
 /-- The square-root lookup returns the greatest grid deadline no later
 than the command. This includes both endpoints and exact bin boundaries. -/

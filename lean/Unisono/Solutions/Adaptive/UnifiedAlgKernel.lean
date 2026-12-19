@@ -1011,7 +1011,8 @@ def jumpThreshold (cfg : AlgConfig H R K) (p : DerivedParams K)
   sMax guard (transitionPrice cfg p prev next)
 
 /-- Charge at most the positive improvement forgone by holding the old
-grid levels. Above the threshold the controller always accepts the optimum. -/
+grid levels. Above the threshold the first stage proposes the forecast
+optimum. The cap search can still replace it after pricing the jump. -/
 def holdCharge (threshold improvement : K) : K :=
   if AlgScalar.lt threshold improvement then s0 else sMax s0 improvement
 
@@ -1128,13 +1129,25 @@ def capCost (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) (prev : 
   let lv := cappedLevels p prev best j
   sAdd (score lv) (capPrice cfg p renewal prev lv)
 
-/-- At startup search all caps including intermediate delays. During playback
-search only if hysteresis left a forecast deficit. Return the selected
-levels and the remaining improvement after charging for buffering.
-All candidates are evaluated against the same input window. -/
+/-- A jump that passed the original strict test still has to pay its
+threshold when compared with intermediate deadlines. A hold or a tie
+reserves the gain instead and pays no jump price. -/
+def acceptedPrice (threshold gain : K) : K :=
+  if AlgScalar.lt threshold gain then sMax s0 threshold else s0
+
+/-- Price the incumbent on the same forecast window as the alternatives.
+The startup and ongoing charges are mutually exclusive. -/
+def proposalPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
+    (prev : List (Fin R × K)) (best base : Fin R → K) (score : (Fin R → K) → K) : K :=
+  if prev.isEmpty then initialPrice cfg p renewal prev base else
+    acceptedPrice (jumpThreshold cfg p prev best) (sSub (score (previousGrid p prev)) (score best))
+
+/-- Search all caps when startup, a forecast deficit or a paid jump
+could leave room for an improvement. Return the winning command and
+its saving after charging for both proposals. -/
 def refineLevels (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) (prev : List (Fin R × K))
     (best base : Fin R → K) (score : (Fin R → K) → K) : (Fin R → K) × K :=
-  let incumbent := sAdd (score base) (initialPrice cfg p renewal prev base)
+  let incumbent := sAdd (score base) (proposalPrice cfg p renewal prev best base score)
   if prev.isEmpty || AlgScalar.lt (score best) incumbent then
     let offer := cheapestCap (max 1 p.knobs.latGrid) (capCost cfg p renewal prev best score)
     if AlgScalar.lt offer.2 incumbent then

@@ -2049,7 +2049,8 @@ private theorem measurable_refineLevels (cfg : AlgConfig H R ℝ) (p : DerivedPa
       Measurable fun x => initialPrice cfg p (renewal x) (prev x) (lv x) :=
     measurable_cond' hemp ((measurable_const.max (measurable_const.min hr)).mul
       (measurable_const.max (measurable_bufferCost cfg p hpl hl))) measurable_const
-  let incumbent x := sAdd (score x (base x)) (initialPrice cfg p (renewal x) (prev x) (base x))
+  let incumbent x := sAdd (score x (base x))
+    (proposalPrice cfg p (renewal x) (prev x) (best x) (base x) (score x))
   have hc (j : ℕ) (q : Fin R) : Measurable fun x =>
       cappedLevels p (prev x) (best x) j q :=
     (hb q).min ((ho q).max measurable_const)
@@ -2076,8 +2077,13 @@ private theorem measurable_refineLevels (cfg : AlgConfig H R ℝ) (p : DerivedPa
     split_ifs <;> rfl
   change Measurable (fun x => (refineLevels cfg p (renewal x) (prev x) (best x) (base x) (score x)).1 r)
   rw [heq]
+  have hth := measurable_jumpThreshold cfg p hpl hb
+  have hgain := (measurable_evalBayesErmScore cfg p hprob ht ho).sub
+    (measurable_evalBayesErmScore cfg p hprob ht hb)
   have hbase : Measurable incumbent :=
-    (measurable_evalBayesErmScore cfg p hprob ht ha).add (hinit base ha)
+    (measurable_evalBayesErmScore cfg p hprob ht ha).add
+      (measurable_cond' hemp (hinit base ha)
+        (measurable_cond' (measurable_sLt hth hgain) (measurable_const.max hth) measurable_const))
   exact measurable_cond' (measurable_bool_or hemp
     (measurable_sLt (measurable_evalBayesErmScore cfg p hprob ht hb) hbase))
     (measurable_cond' (measurable_sLt (measurable_snd.comp hchoice) hbase)

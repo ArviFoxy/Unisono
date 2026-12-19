@@ -1940,8 +1940,10 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let base := chooseLevelsHystBaseList cfg p d.forecast d.target d.previous best
     let (selected,credit) := refineLevelsList cfg p d.renewal d.forecast d.target d.previous best base
     let initial := initialPrice cfg p d.renewal d.previous (fun r => base.getD r.val 0)
-    let saved := score base + initial - score d.raw
-    let hold := (if d.previous.isEmpty then initial else holdCharge threshold gain) - saved
+    let incumbent := proposalPrice cfg p d.renewal d.previous (fun r => best.getD r.val 0)
+      (fun r => base.getD r.val 0) (fun lv => score ((List.finRange R).map lv))
+    let saved := score base + incumbent - score d.raw
+    let hold := switchBudget d.previous.isEmpty initial threshold gain - saved
     let ceiling := capPrice cfg p (renewalShare p.knobs.ermRoundDur) d.previous (fun _ => p.knobs.maxLat)
     let raw := fun r : Fin R => d.raw.getD r.val 0
     let large := isLargeStep p d.previous raw
@@ -1991,13 +1993,14 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let price := (d.raw.zipWith (floorPrice p d.target) d.levels).sum + bins + fractional
     let extra := ((List.finRange R).map fun r => retainedDelivery cfg p
       (d.forecast.getD r.val []) (d.raw.getD r.val 0) (grid.getD r.val 0)).sum
-    if d.previous.isEmpty then
-      let opt := score d.raw + buffer
-      for j in [:(max 1 p.knobs.latGrid)+1] do
-        let alt := cappedLevels p d.previous (fun r => best.getD r.val 0) j
-        let v := score ((List.finRange R).map alt) + initialPrice cfg p d.renewal [] alt
-        unless opt ≤ v + 1e-8 * (1+v) do
-          throw s!"First command is more expensive than startup cap {j}"
+    -- Check the priced comparison even when the ordinary forecast already
+    -- attained its minimum. A paid jump may admit a cheaper intermediate cap.
+    let opt := score base + incumbent - credit
+    for j in [:(max 1 p.knobs.latGrid)+1] do
+      let alt := cappedLevels p d.previous (fun r => best.getD r.val 0) j
+      let v := score ((List.finRange R).map alt) + capPrice cfg p d.renewal d.previous alt
+      unless opt ≤ v + 1e-8 * (1+v) do
+        throw s!"Priced command at {lo} is more expensive than cap {j}"
     let stepGain := score old - score d.raw
     let stepPrice := capPrice cfg p d.renewal d.previous raw
     let priced := hold + (price - extra) + prior + reporting + drift - v.rejected
@@ -2103,6 +2106,13 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let share := openingShare cfg p (probeRenewal cfg p.knobs.ermRoundDur st.edges)
   let mut msg := s!"t={t} initialShare={share} targetMs={1000*st.lastTarget} bestScore={score best} " ++
     s!"rawScore={score raw} lowerGridScore={score (chosen.map (gridSnap p))}"
+  if !old.levels.isEmpty then
+    let base := chooseLevelsHystBaseList cfg p probs st.lastTarget old.levels best
+    let renewal := probeRenewal cfg p.knobs.ermRoundDur st.edges
+    let gain := score ((List.finRange R).map (previousGrid p old.levels)) - score best
+    let fee := acceptedPrice (jumpThreshold cfg p old.levels (fun r => best.getD r.val 0)) gain
+    let (_,credit) := refineLevelsList cfg p renewal probs st.lastTarget old.levels best base
+    msg := msg ++ s!" jumpPrice={fee} netSaving={credit}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
     let row := probs.getD r.val []
@@ -2590,6 +2600,21 @@ private def testLossClearance : IO Unit := do
       readyAfter flat 2 noWait storm noWait (queueWait 9) noWait id noWait 0 0 0 1 == 9)
     "recheck storm overlap on the shifted channel before clearing the link outage"
 
+private def testPaidJump (check : Bool → String → IO Unit) (close : Float → Float → Bool)
+    (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float) : IO Unit := do
+  let old : List (Fin 2 × Float) := [(0,0),(1,0)]
+  let best := fun _ : Fin 2 => 1.0
+  let unit := cfg.rate / p.knobs.ermRoundDur
+  let score := fun lv : Fin 2 → Float =>
+    if lv 0 < 0.25 then 3*unit else if lv 0 < 1 then unit else 0
+  let pick := refineLevels cfg p 0 old best best score
+  let threshold := jumpThreshold cfg p old best
+  check (close threshold (2*unit) && threshold < score (previousGrid p old) - score best &&
+      pick.1 0 == 0.25 && pick.1 1 == 0.25 && close pick.2 (unit / 2) &&
+      acceptedPrice threshold threshold == 0 && acceptedPrice threshold (3*unit) == threshold &&
+      score best < score pick.1 && score pick.1 + capPrice cfg p 0 old pick.1 < score best + threshold)
+    "an accepted full rise can lose to a shorter refill even when it has the best unpriced forecast"
+
 private def testSplitCredit (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (pi bMax hostTilt : Float) (pairs : Nat) : IO Unit := do
   let firstZ := hostTilt / (2 * Float.sqrt 2)
@@ -2934,6 +2959,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (fillAllowance cfg small 1 0 paid paid) 0 &&
       close (fillAllowance cfg small 0.25 0 paid 0) (small.weights.missed * cfg.rate * 0.25))
     "switch budget pays for a single fill after deducting hold, capped by total delay credit"
+  testPaidJump check close cfg small
   let first := refineLevels cfg small half [] full full risk
   let free := refineLevels cfg {small with weights := {costs with missed := 0}} half [] full full risk
   check (first.1 0 == 0.25 && first.1 1 == 0.25 &&
@@ -3067,18 +3093,20 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let rise (tracking : Float) :=
     let params := { gate with weights := { gate.weights with tracking := tracking } }
     chooseLevelsHystRawList cfg params blocked goal (fun _ => empty) [(0,0),(1,0)]
+  -- At twice break-even a full jump beats holding, but the paid
+  -- quadratic still has its minimum at 3/4 of the target. Below
+  -- break-even (3/4), the same comparison picks goal/3 instead.
+  let nearest (near : Float) (xs : List Float) :=
+    let nextBin := gridBucket kn.latGrid top near
+    let high := gridPoint kn.latGrid top nextBin
+    let low := gridPoint kn.latGrid top (nextBin-1)
+    let err := min (high-near).abs (near-low).abs
+    xs.length == 2 && xs.head? == xs.getLast? &&
+      xs.all (fun x => step < x && x < goal && close (x-near).abs err)
   check (base < breakEven * goal * goal && (rise (breakEven / 2)).all (· ≤ step) &&
-    rise (2 * breakEven) == [goal,goal])
-    "only forecast gains that pay for a large buffering step can trigger it"
-  -- For flat feedback and 3/4 of the break-even weight, a full jump
-  -- loses money. Completing the square puts the paid minimum at goal/3.
-  let partialRise := rise (3 * breakEven / 4)
-  let near := goal / 3
-  let nextBin := gridBucket kn.latGrid top near
-  let high := gridPoint kn.latGrid top nextBin
-  let low := gridPoint kn.latGrid top (nextBin-1)
-  let nearest := if high-near < near-low then high else low
-  check (step < nearest && nearest < top && partialRise == [nearest,nearest])
+    nearest (3 * goal / 4) (rise (2 * breakEven)))
+    "even an affordable full rise competes against the best paid intermediate deadline"
+  check (nearest (goal / 3) (rise (3 * breakEven / 4)))
     "take the best affordable intermediate deadline when the full step costs too much"
   check (cheapestCap 3 (fun j => if j == 1 || j == 2 then (0 : Float) else 1) == (1,0))
     "equal prices keep the earliest cap"
@@ -4002,7 +4030,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"fractional change {mean (·.audit.fractionalShift)}")
     IO.println (s!"  retained delivery credit {mean (·.audit.retained)} " ++
       s!"net floor price {mean (fun t => t.audit.floorCap - t.audit.retained)}")
-    IO.println (s!"  intermediate deadlines, savings before new buffer price {mean (·.audit.scoreSaved)} " ++
+    IO.println (s!"  intermediate deadlines, savings including incumbent price {mean (·.audit.scoreSaved)} " ++
       s!"after switch price {mean (·.audit.capCredit)}")
     IO.println (s!"  initial and large steps, amortized buffer price {mean (·.audit.bufferPrice)} " ++
       s!"forecast gain {mean (·.audit.jumpGain)} coarse hold ceiling {mean (·.audit.holdCeiling)}")
