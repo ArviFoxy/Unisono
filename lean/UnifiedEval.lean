@@ -2610,6 +2610,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let floor := Float.exp (-k) * bMax - (Float.exp (2*k)-1)*kn.maxReplyLag
   check (close floor (2*scaled.syncBudget)) "RTT ceiling inverts the clock-corrected floor"
   let pi := Float.acos (-1)
+  let hostTilt := 2 * (7/5 : Float) * (3/5)
+  check (close (rttOrderCap pi) (normalCdfUpper pi (hostTilt / Float.sqrt 2)) &&
+      0 < rttOrderCap pi && rttOrderCap pi < 1 &&
+      !close (rttOrderCap pi) (normalCdfUpper pi hostTilt))
+    "the squared RTT tilt compares two private host coordinates with variance two"
   check (close (forcedMuteProbUpper pi 0) 1 && close (staticOffsetSqUpper pi 0) 0 &&
     forcedMuteProbUpper pi bMax < forcedMuteProbUpper pi (bMax/2) &&
     staticOffsetSqUpper pi bMax > staticOffsetSqUpper pi (bMax/2))
@@ -3138,6 +3143,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let cutoff := (List.finRange R).foldl (fun acc r => max acc (startupCutoff cfg params r)) 0
   unless cutoff.isFinite do throw (IO.userError "Nonfinite startup cutoff")
   IO.println s!"{label} startup cutoff {fmtF (1000*cutoff)} ms from capture zero"
+  IO.println s!"{label} upper probability of the larger endpoint under squared RTT tilt {fmtF (rttOrderCap pi) 9}"
   IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*b)} ms, per remote upper terms " ++
     s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
     s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++

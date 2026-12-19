@@ -6,7 +6,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
-public import Unisono.Solutions.Adaptive.UnifiedFullPriorTail
+public import Unisono.Solutions.Adaptive.UnifiedTightRttOrder
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
 
 /-!
@@ -22,9 +22,8 @@ and all knobs `knobs : TightKnobs ℝ`; zero hardcoded non-physical magic consta
      `baseRtt > B` (`2.42%` at `B = 31 ms`).
    - `fpBaseRttTruncSq B` & `unified_baseRtt_sq_trunc_lintegral_le`: truncated `L²` bound
      `E[1_{baseRtt ≤ B} * baseRtt²]`.
-   - `fpStaticAsymTruncSq B` & `unified_staticAsym_sq_trunc_lintegral_le`: exact truncated
-     log-normal second moment `E[1_{baseRtt ≤ B} * ((baseSplit - 1/2) * baseRtt)²]` (`(1.58 ms)²`
-     at `31 ms`).
+   - `fpStaticAsymTruncSq B` & `unified_staticAsym_sq_trunc_lintegral_le`: truncated
+     second-moment bound `E[1_{baseRtt ≤ B} * ((baseSplit - 1/2) * baseRtt)²]`.
    - `fpTruncXiNetExp α B` & `unified_baseRtt_trunc_xiNet_exp_le`: exact bivariate Gaussian Esscher
      tilt `E[1_{baseRtt i j ≤ B} * exp(α * xiNet h)] ≤ exp(α²/2) * komatsuCdfHi((log(1000B) - 7α/5)/σ)`.
    - `fpTargetLatSq` & `unified_targetLatencyAt_sq_lintegral_eq`: exact `E[targetLatencyAt²]`.
@@ -114,31 +113,6 @@ theorem komatsuCdfHi_nonneg (x : ℝ) : 0 ≤ komatsuCdfHi x := by
   split_ifs with hx
   · linarith [komatsu_aux4_le_one hx]
   · exact komatsuTail_nonneg (-x)
-
-theorem hasLaw_gaussian_const_mul {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
-    [IsProbabilityMeasure P] {X : Ω → ℝ} {v : ℝ≥0} (hX : HasLaw X (gaussianReal 0 v) P) (a : ℝ) :
-    HasLaw (fun ω => a * X ω) (gaussianReal 0 (NNReal.mk (a ^ 2) (sq_nonneg a) * v)) P := by
-  refine ⟨hX.aemeasurable.const_mul a, ?_⟩
-  have h1 := gaussianReal_map_const_mul (μ := (0 : ℝ)) (v := v) a
-  rw [mul_zero] at h1
-  have hc : (fun ω => a * X ω) = (fun x => a * x) ∘ X := rfl
-  rw [hc, ← AEMeasurable.map_map_of_aemeasurable (measurable_const_mul a).aemeasurable
-    hX.aemeasurable, hX.map_eq, h1]
-
-theorem hasLaw_gaussian_add_indep {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
-    [IsProbabilityMeasure P] {X Y : Ω → ℝ} {v₁ v₂ : ℝ≥0}
-    (hX : HasLaw X (gaussianReal 0 v₁) P) (hY : HasLaw Y (gaussianReal 0 v₂) P)
-    (hind : IndepFun X Y P) :
-    HasLaw (fun ω => X ω + Y ω) (gaussianReal 0 (v₁ + v₂)) P := by
-  refine ⟨hX.aemeasurable.add hY.aemeasurable, ?_⟩
-  have hprod := (indepFun_iff_map_prod_eq_prod_map_map hX.aemeasurable hY.aemeasurable).mp hind
-  rw [hX.map_eq, hY.map_eq] at hprod
-  have hsum : (fun ω => X ω + Y ω) = (fun p : ℝ × ℝ => p.1 + p.2) ∘ (fun ω => (X ω, Y ω)) := rfl
-  rw [hsum, ← AEMeasurable.map_map_of_aemeasurable measurable_add.aemeasurable
-    (hX.aemeasurable.prodMk hY.aemeasurable), hprod]
-  have hconv := gaussianReal_conv_gaussianReal (m₁ := (0 : ℝ)) (m₂ := 0) (v₁ := v₁) (v₂ := v₂)
-  rw [add_zero] at hconv
-  exact hconv
 
 private theorem measurable_hyperRegimeEval {Z : ℤ → HyperSpace H R → ℝ}
     (hZ : ∀ m, Measurable (Z m)) {M : UnifiedSpace H R → ℤ} (hM : Measurable M) :
@@ -317,19 +291,113 @@ theorem unified_baseRtt_gt_prob_komatsu_le [DecidableEq H] (i j : H) {B : ℝ} (
         _ = ENNReal.ofReal (2 * komatsuTail (a / σ)) := by
               rw [← ENNReal.ofReal_add (komatsuTail_nonneg _) (komatsuTail_nonneg _), two_mul]
 
-/-- Exact closed-form truncated full-prior `baseRtt²` second-moment bound on `{baseRtt ≤ B}`:
-`min (B²) ((2 / 10^6) * exp(2 * baseRttLogVar) * komatsuCdfHi (log(1000 * B) / σ - 2 * σ))`. -/
+/-- Per-endpoint truncated second moment before testing which endpoint wins. -/
+private theorem rttScore_lintegral_le [DecidableEq H] {i j : H} (hij : i ≠ j) (h : H) (b : ℝ) :
+    let σ := Real.sqrt baseRttLogVar
+    ∫⁻ θ : HyperSpace H R,
+        rttScore b (sharedRttLog (pairOf i j hij) θ) (θ (.xiHostNet h)) ∂hyperMeasure ≤
+      ENNReal.ofReal (Real.exp (2 * baseRttLogVar) * komatsuCdfHi (b / σ - 2 * σ)) := by
+  intro σ
+  let z := pairOf i j hij
+  have hσ : 0 < σ := Real.sqrt_pos.mpr baseRttLogVar_pos
+  have hb := lintegral_exp_indicator_Iic_gaussianReal_le
+    (hasLaw_baseRtt_stdNormal (H := H) (R := R) hij h) (2 * σ) (b / σ)
+  have hsq : (2 * σ) ^ 2 / 2 = 2 * baseRttLogVar := by
+    rw [mul_pow, Real.sq_sqrt baseRttLogVar_pos.le]; ring
+  rw [hsq] at hb
+  refine le_trans (lintegral_mono fun θ => ?_) hb
+  unfold rttScore
+  split_ifs with hx
+  · have he : σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet h)
+        + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)) =
+        (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) / σ := by
+      unfold sharedRttLog; ring
+    rw [he, Set.indicator_of_mem (Set.mem_Iic.mpr (div_le_div_of_nonneg_right hx hσ.le))]
+    rw [show 2 * σ * ((sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) / σ) =
+      2 * (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) by field_simp]
+  · exact zero_le
+
+private theorem baseRtt_max_private [DecidableEq H] {i j : H} (hij : i ≠ j) (θ : HyperSpace H R) :
+    PathSample.baseRtt (extractHyper θ) i j =
+      1 / 1000 * Real.exp (sharedRttLog (pairOf i j hij) θ +
+        21 / 25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j))) := by
+  let z := pairOf i j hij
+  unfold PathSample.baseRtt PathSample.logNorm
+  rw [dite_eq_right hij, ← Real.exp_log (by norm_num : (0 : ℝ) < 1 / 1000), ← Real.exp_add,
+    Real.log_exp]
+  have hm : PathSample.xiPairNet (extractHyper θ) i j =
+      4 / 5 * θ .xiGlobalNet + 3 / 5 * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) := by
+    have hm : Monotone (fun t : ℝ => 4 / 5 * θ .xiGlobalNet + 3 / 5 * t) :=
+      fun _ _ h => add_le_add_right (mul_le_mul_of_nonneg_left h (by norm_num)) _
+    exact (hm.map_max (a := θ (.xiHostNet i)) (b := θ (.xiHostNet j))).symm
+  change Real.exp (Real.log (1 / 1000) + 7 / 5 *
+    (PathSample.xiPairNet (extractHyper θ) i j + 7 / 20 * θ (.xiPairRoute z)) +
+    7 / 20 * θ (.pairBaseRttG z)) = _
+  rw [hm]
+  unfold sharedRttLog
+  dsimp only [z]
+  congr 1; ring
+
+private theorem baseRtt_charge [DecidableEq H] {i j : H} (hij : i ≠ j) (B : ℝ)
+    (θ : HyperSpace H R) :
+    let f := orderedRttScore (Real.log (1000 * B)) (sharedRttLog (pairOf i j hij) θ)
+    ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
+        (fun θ' => ENNReal.ofReal ((PathSample.baseRtt (extractHyper θ') i j) ^ 2)) θ ≤
+      ENNReal.ofReal (1 / 10 ^ 6) * (f (θ (.xiHostNet i)) (θ (.xiHostNet j)) +
+        f (θ (.xiHostNet j)) (θ (.xiHostNet i))) := by
+  intro f
+  by_cases h : PathSample.baseRtt (extractHyper θ) i j ≤ B
+  · rw [Set.indicator_of_mem h]
+    rw [baseRtt_max_private hij] at h ⊢
+    let w := sharedRttLog (pairOf i j hij) θ
+    let x : ℝ := θ (.xiHostNet i)
+    let y : ℝ := θ (.xiHostNet j)
+    have he : Real.exp (w + 21 / 25 * max x y) ≤ 1000 * B := by
+      change 1 / 1000 * Real.exp (w + 21 / 25 * max x y) ≤ B at h
+      linarith only [h]
+    have hb := Real.log_le_log (Real.exp_pos _) he
+    rw [Real.log_exp] at hb
+    rw [mul_pow, show (1 / 1000 : ℝ) ^ 2 = 1 / 10 ^ 6 by norm_num,
+      ENNReal.ofReal_mul (by norm_num), ← Real.exp_natCast_mul, Nat.cast_ofNat]
+    apply mul_le_mul_right
+    have hs : ENNReal.ofReal (Real.exp (2 * (w + 21 / 25 * max x y))) =
+        rttScore (Real.log (1000 * B)) w (max x y) := (ite_eq_left hb).symm
+    rw [hs]
+    rcases le_total y x with hxy | hyx
+    · rw [max_eq_left hxy]
+      apply le_add_right
+      unfold f orderedRttScore
+      rw [ite_eq_left hxy]
+    · rw [max_eq_right hyx]
+      apply le_add_left
+      unfold f orderedRttScore
+      rw [ite_eq_left hyx]
+  · rw [Set.indicator_of_notMem h]; exact zero_le
+
+/-- Probability bound for an endpoint being maximal after weighting by squared RTT. -/
+def fpRttOrder : ℝ := komatsuCdfHi (2 * (21 / 25) / Real.sqrt 2)
+
+theorem fpRttOrder_nonneg : 0 ≤ fpRttOrder := komatsuCdfHi_nonneg _
+
+theorem fpRttOrder_lt_one : fpRttOrder < 1 := by
+  unfold fpRttOrder komatsuCdfHi
+  rw [ite_eq_left (by positivity)]
+  exact sub_lt_self _ (by positivity)
+
+/-- Truncated propagation moment. The endpoint comparison reduces the lognormal
+term for every cutoff. The deterministic bound remains available for small cutoffs. -/
 def fpBaseRttTruncSq (B : ℝ) : ℝ :=
   if B ≤ 0 then 0
   else min (B ^ 2)
-    ((2 / 10 ^ 6) * Real.exp (2 * baseRttLogVar)
+    ((2 / 10 ^ 6) * fpRttOrder * Real.exp (2 * baseRttLogVar)
       * komatsuCdfHi (Real.log (1000 * B) / Real.sqrt baseRttLogVar - 2 * Real.sqrt baseRttLogVar))
 
 theorem fpBaseRttTruncSq_nonneg (B : ℝ) : 0 ≤ fpBaseRttTruncSq B := by
   unfold fpBaseRttTruncSq
   split_ifs
   · exact le_rfl
-  · exact le_min (sq_nonneg B) (mul_nonneg (by positivity) (komatsuCdfHi_nonneg _))
+  · have := fpRttOrder_nonneg
+    exact le_min (sq_nonneg B) (mul_nonneg (by positivity) (komatsuCdfHi_nonneg _))
 
 /-- **Truncated full-prior `baseRtt²` `L²` bound (`unified_baseRtt_sq_trunc_lintegral_le`):**
 for `i ≠ j`, `∫⁻ θ, 1_{baseRtt i j ≤ B} * (baseRtt i j)² ∂hyperMeasure ≤ ofReal (fpBaseRttTruncSq B)`. -/
@@ -364,141 +432,34 @@ theorem unified_baseRtt_sq_trunc_lintegral_le [DecidableEq H] {i j : H} (hij : i
                 exact pow_le_pow_left₀ hnn hp 2
               · rw [Set.indicator_of_notMem hp]; exact zero_le
         _ = ENNReal.ofReal (B ^ 2) := by rw [lintegral_const, measure_univ, mul_one]
-    · set z := pairOf i j hij
-      set σ := Real.sqrt baseRttLogVar
-      have hσ_pos : 0 < σ := Real.sqrt_pos.mpr baseRttLogVar_pos
-      set a := Real.log (1000 * B)
-      have hhyp_trunc : ∀ h : H,
-          ∫⁻ θ : HyperSpace H R,
-              (Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-                (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet h)
-                  + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)))
-            ∂hyperMeasure
-            ≤ ENNReal.ofReal (Real.exp (2 * baseRttLogVar) * komatsuCdfHi (a / σ - 2 * σ)) := fun h => by
-        have hb := lintegral_exp_indicator_Iic_gaussianReal_le
-          (hasLaw_baseRtt_stdNormal (H := H) (R := R) hij h) (2 * σ) (a / σ)
-        refine hb.trans_eq (congrArg ENNReal.ofReal ?_)
-        have hsq : (2 * σ) ^ 2 / 2 = 2 * baseRttLogVar := by
-          rw [mul_pow, Real.sq_sqrt baseRttLogVar_pos.le]; ring
-        rw [hsq]
-      have hbase_pt : ∀ θ : HyperSpace H R,
-          ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal ((PathSample.baseRtt (extractHyper θ') i j) ^ 2)) θ
-          ≤ ENNReal.ofReal (1 / 10 ^ 6)
-              * ((Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-                  (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet i)
-                    + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)))
-                + (Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-                  (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet j)
-                    + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)))) := fun θ => by
-        by_cases hleB : PathSample.baseRtt (extractHyper θ) i j ≤ B
-        · rw [Set.indicator_of_mem hleB]
-          unfold PathSample.baseRtt PathSample.logNorm at hleB ⊢
-          rw [dite_eq_right hij] at hleB ⊢; dsimp only [z] at hleB ⊢
-          have hEH_r : extractHyper θ (.xiPairRoute z) = θ (.xiPairRoute z) := rfl
-          have hEH_b : extractHyper θ (.pairBaseRttG z) = θ (.pairBaseRttG z) := rfl
-          rw [hEH_r, hEH_b] at hleB ⊢
-          have hlog_le : (7 / 5 : ℝ) * PathSample.xiPairNet (extractHyper θ) i j
-              + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z) ≤ a := by
-            have h1 := Real.log_le_log (Real.exp_pos _) hleB
-            rw [Real.log_exp] at h1
-            have ha_eq : a = Real.log B - Real.log (1 / 1000 : ℝ) := by
-              dsimp only [a]
-              rw [show (1000 : ℝ) * B = B / (1 / 1000 : ℝ) by ring, Real.log_div hB.ne' (by norm_num)]
-            linarith
-          have hsq_eq : ∀ h : H,
-              Real.exp (Real.log (1 / 1000) + (7 / 5) * (PathSample.xiNet (extractHyper θ) h
-                  + (7 / 20) * θ (.xiPairRoute z)) + (7 / 20) * θ (.pairBaseRttG z)) ^ 2
-              = (1 / 10 ^ 6 : ℝ) * Real.exp ((2 * σ) * (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet
-                  + (21 / 25 : ℝ) * θ (.xiHostNet h)
-                  + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)))) := fun h => by
-            rw [← Real.exp_natCast_mul]; push_cast
-            have h1 : (2 : ℝ) * (Real.log (1 / 1000) + 7 / 5 * (PathSample.xiNet (extractHyper θ) h
-                  + 7 / 20 * θ (.xiPairRoute z)) + 7 / 20 * θ (.pairBaseRttG z))
-                = Real.log (1 / 10 ^ 6) + (2 * σ) * (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet
-                  + (21 / 25 : ℝ) * θ (.xiHostNet h)
-                  + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z))) := by
-              have hlog6 : (2 : ℝ) * Real.log (1 / 1000 : ℝ) = Real.log (1 / 10 ^ 6 : ℝ) := by
-                rw [show (1 / 10 ^ 6 : ℝ) = (1 / 1000 : ℝ) ^ (2 : ℕ) by norm_num, Real.log_pow]; norm_num
-              unfold PathSample.xiNet
-              change (2 : ℝ) * (Real.log (1 / 1000) + 7 / 5 * (((4 / 5 : ℝ) * θ .xiGlobalNet
-                  + (3 / 5 : ℝ) * θ (.xiHostNet h)) + 7 / 20 * θ (.xiPairRoute z))
-                  + 7 / 20 * θ (.pairBaseRttG z)) = _
-              rw [← hlog6]; field_simp [hσ_pos.ne']; ring
-            rw [h1, Real.exp_add, Real.exp_log (by norm_num)]
-          have hW_le : ∀ h : H,
-              (7 / 5 : ℝ) * PathSample.xiNet (extractHyper θ) h
-                + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z) ≤ a →
-              σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet h)
-                + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)) ∈ Set.Iic (a / σ) :=
-            fun h hle => by
-              rw [Set.mem_Iic, le_div_iff₀ hσ_pos]
-              unfold PathSample.xiNet at hle
-              have heq : σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet h)
-                  + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)) * σ
-                  = (7 / 5 : ℝ) * ((4 / 5 : ℝ) * θ .xiGlobalNet + (3 / 5 : ℝ) * θ (.xiHostNet h))
-                    + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z) := by
-                field_simp [hσ_pos.ne']; ring
-              rw [heq]; exact hle
-          unfold PathSample.xiPairNet at hlog_le ⊢
-          rcases le_total (PathSample.xiNet (extractHyper θ) i)
-              (PathSample.xiNet (extractHyper θ) j) with hle | hle
-          · rw [max_eq_right hle] at hlog_le ⊢
-            rw [hsq_eq j, ENNReal.ofReal_mul (by norm_num)]
-            refine mul_le_mul_of_nonneg_left ?_ zero_le
-            rw [Set.indicator_of_mem (hW_le j hlog_le)]
-            exact le_add_self
-          · rw [max_eq_left hle] at hlog_le ⊢
-            rw [hsq_eq i, ENNReal.ofReal_mul (by norm_num)]
-            refine mul_le_mul_of_nonneg_left ?_ zero_le
-            rw [Set.indicator_of_mem (hW_le i hlog_le)]
-            exact le_self_add
-        · rw [Set.indicator_of_notMem hleB]; exact zero_le
-      have hmW : ∀ h : H, Measurable fun θ : HyperSpace H R =>
-          (Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-            (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet h)
-              + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z))) := fun h =>
-        ((ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-          (measurable_const.mul measurable_id))).indicator measurableSet_Iic).comp (by fun_prop)
-      have hmWsum : Measurable fun θ : HyperSpace H R =>
-          (Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-            (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet i)
-              + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)))
-          + (Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-            (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet j)
-              + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z))) :=
-        (hmW i).add (hmW j)
-      calc _ ≤ ∫⁻ θ, ENNReal.ofReal (1 / 10 ^ 6)
-              * ((Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-                  (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet i)
-                    + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)))
-                + (Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-                  (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet j)
-                    + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z))))
-              ∂hyperMeasure := lintegral_mono hbase_pt
-        _ = ENNReal.ofReal (1 / 10 ^ 6)
-              * ((∫⁻ θ, (Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-                    (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet i)
-                      + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)))
-                    ∂hyperMeasure)
-                + (∫⁻ θ, (Set.Iic (a / σ)).indicator (fun x => ENNReal.ofReal (Real.exp ((2 * σ) * x)))
-                    (σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + (21 / 25 : ℝ) * θ (.xiHostNet j)
-                      + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)))
-                    ∂hyperMeasure)) := by
-              rw [lintegral_const_mul _ hmWsum, lintegral_add_left (hmW i)]
-        _ ≤ ENNReal.ofReal (1 / 10 ^ 6)
-              * (ENNReal.ofReal (Real.exp (2 * baseRttLogVar) * komatsuCdfHi (a / σ - 2 * σ))
-                + ENNReal.ofReal (Real.exp (2 * baseRttLogVar) * komatsuCdfHi (a / σ - 2 * σ))) := by
-              gcongr; exact hhyp_trunc i; exact hhyp_trunc j
-        _ = ENNReal.ofReal ((2 / 10 ^ 6) * Real.exp (2 * baseRttLogVar)
-              * komatsuCdfHi (a / σ - 2 * σ)) := by
-              rw [← ENNReal.ofReal_add (mul_nonneg (Real.exp_pos _).le (komatsuCdfHi_nonneg _))
-                  (mul_nonneg (Real.exp_pos _).le (komatsuCdfHi_nonneg _)),
-                ← ENNReal.ofReal_mul (by norm_num)]
-              congr 1; ring
+    · let b := Real.log (1000 * B)
+      let σ := Real.sqrt baseRttLogVar
+      let z := pairOf i j hij
+      let F := fun (i' j' : H) (θ : HyperSpace H R) =>
+        orderedRttScore b (sharedRttLog z θ) (θ (.xiHostNet i')) (θ (.xiHostNet j'))
+      let M := Real.exp (2 * baseRttLogVar) * komatsuCdfHi (b / σ - 2 * σ)
+      have hm : Measurable (F i j) := by
+        apply measurable_orderedRttScore
+        · unfold sharedRttLog; fun_prop
+        · fun_prop
+        · fun_prop
+      have hu (i' j' : H) (hne : i' ≠ j') :
+          ∫⁻ θ, F i' j' θ ∂hyperMeasure ≤ ENNReal.ofReal (fpRttOrder * M) := by
+        rw [ENNReal.ofReal_mul fpRttOrder_nonneg]
+        exact (lintegral_orderedRttScore_le hne z b).trans
+          (mul_le_mul_right (rttScore_lintegral_le hij i' b) _)
+      refine (lintegral_mono (μ := hyperMeasure) (baseRtt_charge hij B)).trans ?_
+      change ∫⁻ θ, ENNReal.ofReal (1 / 10 ^ 6) * (F i j θ + F j i θ) ∂hyperMeasure ≤ _
+      rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left hm]
+      refine (mul_le_mul_right (add_le_add (hu i j hij) (hu j i hij.symm)) _).trans_eq ?_
+      have hn := mul_nonneg fpRttOrder_nonneg
+        (mul_nonneg (Real.exp_pos (2 * baseRttLogVar)).le (komatsuCdfHi_nonneg (b / σ - 2 * σ)))
+      rw [← ENNReal.ofReal_add hn hn, ← ENNReal.ofReal_mul (by norm_num)]
+      dsimp only [M, b, σ]
+      congr 1; ring
 
-/-- Exact closed-form truncated full-prior static-asymmetry second-moment bound on `{baseRtt ≤ B}`:
-`≤ (81 / 1600) * fpBaseRttTruncSq B` (`(1.58 ms)²` at `B = 31 ms`). -/
+/-- Truncated full-prior static-asymmetry second-moment bound on `{baseRtt ≤ B}`:
+`≤ (81 / 1600) * fpBaseRttTruncSq B`. -/
 def fpStaticAsymTruncSq (B : ℝ) : ℝ :=
   min fpStaticAsymSq ((81 / 1600) * fpBaseRttTruncSq B)
 
@@ -644,43 +605,15 @@ private theorem lintegral_exp_indicator_Iic_gaussianReal_eq (α z : ℝ) :
     ∫⁻ x : ℝ, (Set.Iic z).indicator (fun y => ENNReal.ofReal (Real.exp (α * y))) x
         ∂(gaussianReal 0 1)
       = ENNReal.ofReal (Real.exp (α ^ 2 / 2)) * gaussianReal 0 1 (Set.Iic (z - α)) := by
-  have hm : Measurable (Set.Iic z |>.indicator fun x : ℝ => ENNReal.ofReal (Real.exp (α * x))) :=
-    (ENNReal.measurable_ofReal.comp
-      (Real.measurable_exp.comp (measurable_const.mul measurable_id))).indicator measurableSet_Iic
-  rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
-    lintegral_withDensity_eq_lintegral_mul₀
-      (measurable_gaussianPDF 0 1).aemeasurable hm.aemeasurable]
-  have hmul : ∀ x : ℝ, gaussianPDF 0 1 x
-        * (Set.Iic z).indicator (fun y => ENNReal.ofReal (Real.exp (α * y))) x
-      = (Set.Iic z).indicator (fun y => gaussianPDF 0 1 y * ENNReal.ofReal (Real.exp (α * y))) x :=
-    fun x => by by_cases hx : x ∈ Set.Iic z <;> simp [hx]
-  simp_rw [Pi.mul_apply, hmul]
-  rw [lintegral_indicator measurableSet_Iic]
-  have hpt : ∀ x : ℝ, gaussianPDF 0 1 x * ENNReal.ofReal (Real.exp (α * x))
-      = ENNReal.ofReal (Real.exp (α ^ 2 / 2)) * gaussianPDF 0 1 (x - α) := fun x => by
-    unfold gaussianPDF gaussianPDFReal
-    rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
-    congr 1
-    simp only [NNReal.coe_one, mul_one, sub_zero]
-    rw [mul_assoc, ← Real.exp_add, mul_left_comm, ← Real.exp_add]
-    congr 2; ring
-  simp_rw [hpt]
-  have hm_shift : Measurable fun x : ℝ => gaussianPDF 0 1 (x - α) :=
-    (measurable_gaussianPDF 0 1).comp (measurable_id.sub_const α)
-  rw [lintegral_const_mul _ hm_shift,
-    withDensity_apply _ measurableSet_Iic, ← lintegral_indicator measurableSet_Iic,
-    ← lintegral_indicator measurableSet_Iic]
-  congr 1
-  have hsub := lintegral_sub_right_eq_self (μ := volume)
-    (fun y => (Set.Iic (z - α)).indicator (gaussianPDF 0 1) y) α
-  rw [← hsub]
-  refine lintegral_congr fun x => ?_
-  by_cases hx : x ≤ z
-  · have hx' : x - α ≤ z - α := by linarith
-    rw [Set.indicator_of_mem (Set.mem_Iic.mpr hx), Set.indicator_of_mem (Set.mem_Iic.mpr hx')]
-  · have hx' : ¬ (x - α ≤ z - α) := by linarith
-    rw [Set.indicator_of_notMem (show x ∉ Set.Iic z from hx),
-      Set.indicator_of_notMem (show x - α ∉ Set.Iic (z - α) from hx')]
+  refine Eq.trans ?_ ((lintegral_normal_shift α
+    (measurable_one.indicator (measurableSet_Iic (a := z)))).trans ?_)
+  · refine lintegral_congr fun x => ?_
+    by_cases hx : x ∈ Set.Iic z <;> simp [hx]
+  · congr 1
+    rw [← lintegral_indicator_one measurableSet_Iic]
+    refine lintegral_congr fun x => ?_
+    have he : x + α ∈ Set.Iic z ↔ x ∈ Set.Iic (z - α) := le_sub_iff_add_le.symm
+    simp only [Set.indicator, he, Pi.one_apply]
 
 /-- **Exact bivariate Gaussian Esscher tilt (`unified_baseRtt_trunc_xiNet_exp_le`):**
 for `i ≠ j`, `h ∈ {i, j}`, any `α : ℝ` and `B : ℝ`:

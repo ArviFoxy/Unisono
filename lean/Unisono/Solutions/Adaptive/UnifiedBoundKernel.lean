@@ -236,13 +236,23 @@ unordered pairs. Tracking always pays the whole per-speaker moment. -/
 def staticPrice (R : Nat) (w : EvalWeights K) : K :=
   sAdd w.tracking (sMul w.sync (sDiv (AlgScalar.ofNat (R - 1)) (AlgScalar.ofNat (max 1 R))))
 
-/-- The world prior bounds the logit scale by 9/10. This sharper scale
-is used for analysis only. -/
+/-- Under the exponential tilt for squared RTT, the private host
+innovation shifts by twice its log RTT coefficient. The difference
+of the two private innovations has variance two. Truncating the
+selected host's RTT can only reduce its chance of being the larger. -/
+def rttOrderCap (pi : K) : K :=
+  let two := sQ 2 1
+  let privateLoad := sMul (sQ 7 5) (xiNetK s0 s1)
+  normalCdfUpper pi (sDiv (sMul two privateLoad) (AlgScalar.sqrt two))
+
+/-- The pair uses the larger host impairment. Charge each endpoint
+only when it realizes that maximum, before applying the split envelope. -/
 def staticOffsetSqUpper (pi b : K) : K :=
   if AlgScalar.le b s0 then s0
   else
     let tilt := sMul (sQ 2 1) (AlgScalar.sqrt rttLogVariance)
-    let moment := sMul (sQ 2 1000000) (sExp (sMul (sQ 2 1) rttLogVariance))
+    let moment := sMul (sMul (sQ 2 1000000) (rttOrderCap pi))
+      (sExp (sMul (sQ 2 1) rttLogVariance))
     sMul (splitVarianceCap (sQ 9 10)) (sMin (sMul b b)
       (sMul moment (normalCdfUpper pi (sSub (rttZ b) tilt))))
 

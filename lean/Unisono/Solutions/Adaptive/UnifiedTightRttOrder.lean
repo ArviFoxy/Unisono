@@ -1,0 +1,258 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
+module
+
+public import Unisono.Solutions.Adaptive.UnifiedFullPriorTail
+
+/-!
+# Counting only the endpoint that sets the propagation RTT
+
+The log RTT scores share a global innovation and the two pair innovations. For fixed
+shared noise the two private innovations remain independent. Weighting by squared
+RTT shifts one private normal by twice its loading. The RTT cutoff is decreasing
+in this innovation, while winning the comparison is increasing, so their joint
+probability after the shift is at most the product of their probabilities.
+-/
+
+@[expose] public noncomputable section
+
+namespace Unisono.Solutions.Tight
+
+open MeasureTheory ProbabilityTheory
+open scoped ENNReal NNReal
+open Unisono.Spec.UnifiedWorld
+open Unisono.Solutions.Adaptive.Unified
+
+theorem hasLaw_gaussian_const_mul {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    [IsProbabilityMeasure P] {X : Ω → ℝ} {v : ℝ≥0} (hX : HasLaw X (gaussianReal 0 v) P) (a : ℝ) :
+    HasLaw (fun ω => a * X ω) (gaussianReal 0 (NNReal.mk (a ^ 2) (sq_nonneg a) * v)) P := by
+  refine ⟨hX.aemeasurable.const_mul a, ?_⟩
+  have h1 := gaussianReal_map_const_mul (μ := (0 : ℝ)) (v := v) a
+  rw [mul_zero] at h1
+  have hc : (fun ω => a * X ω) = (fun x => a * x) ∘ X := rfl
+  rw [hc, ← AEMeasurable.map_map_of_aemeasurable (measurable_const_mul a).aemeasurable
+    hX.aemeasurable, hX.map_eq, h1]
+
+theorem hasLaw_gaussian_add_indep {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    [IsProbabilityMeasure P] {X Y : Ω → ℝ} {v₁ v₂ : ℝ≥0}
+    (hX : HasLaw X (gaussianReal 0 v₁) P) (hY : HasLaw Y (gaussianReal 0 v₂) P)
+    (hind : IndepFun X Y P) :
+    HasLaw (fun ω => X ω + Y ω) (gaussianReal 0 (v₁ + v₂)) P := by
+  refine ⟨hX.aemeasurable.add hY.aemeasurable, ?_⟩
+  have hprod := (indepFun_iff_map_prod_eq_prod_map_map hX.aemeasurable hY.aemeasurable).mp hind
+  rw [hX.map_eq, hY.map_eq] at hprod
+  have hsum : (fun ω => X ω + Y ω) = (fun p : ℝ × ℝ => p.1 + p.2) ∘ (fun ω => (X ω, Y ω)) := rfl
+  rw [hsum, ← AEMeasurable.map_map_of_aemeasurable measurable_add.aemeasurable
+    (hX.aemeasurable.prodMk hY.aemeasurable), hprod]
+  have hconv := gaussianReal_conv_gaussianReal (m₁ := (0 : ℝ)) (m₂ := 0) (v₁ := v₁) (v₂ := v₂)
+  rw [add_zero] at hconv
+  exact hconv
+
+private abbrev γ := gaussianReal 0 1
+
+/-- Shift a standard normal under exponential weighting, including both the
+RTT cutoff and any comparison event in the test function. -/
+theorem lintegral_normal_shift (α : ℝ) {f : ℝ → ℝ≥0∞} (hf : Measurable f) :
+    ∫⁻ x, ENNReal.ofReal (Real.exp (α * x)) * f x ∂(gaussianReal 0 1) =
+      ENNReal.ofReal (Real.exp (α ^ 2 / 2)) * ∫⁻ x, f (x + α) ∂(gaussianReal 0 1) := by
+  have hpt : ∀ x : ℝ, gaussianPDF 0 1 x * ENNReal.ofReal (Real.exp (α * x))
+      = ENNReal.ofReal (Real.exp (α ^ 2 / 2)) * gaussianPDF 0 1 (x - α) := fun x => by
+    unfold gaussianPDF gaussianPDFReal
+    rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
+    congr 1
+    simp only [NNReal.coe_one, mul_one, sub_zero]
+    rw [mul_assoc, ← Real.exp_add, mul_left_comm, ← Real.exp_add]
+    congr 2; ring
+  rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
+    lintegral_withDensity_eq_lintegral_mul _ (measurable_gaussianPDF 0 1) (by fun_prop),
+    lintegral_withDensity_eq_lintegral_mul _ (measurable_gaussianPDF 0 1) (by fun_prop),
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  rw [← lintegral_sub_right_eq_self (μ := volume)
+    (fun y => ENNReal.ofReal (Real.exp (α ^ 2 / 2)) *
+      (gaussianPDF 0 1 * fun t => f (t + α)) y) α]
+  refine lintegral_congr fun x => ?_
+  simp only [Pi.mul_apply, sub_add_cancel, ← mul_assoc, hpt]
+
+private theorem opposite_events (μ : Measure ℝ) [IsProbabilityMeasure μ]
+    {s t : Set ℝ} (ht : MeasurableSet t) (hs' : IsUpperSet s) (ht' : IsLowerSet t) :
+    μ (s ∩ t) ≤ μ s * μ t := by
+  rcases (s ∩ t).eq_empty_or_nonempty with h | ⟨x, hxs, hxt⟩
+  · rw [h, measure_empty]; exact zero_le
+  have hu : s ∪ t = Set.univ := Set.eq_univ_of_forall fun y =>
+    (le_total x y).elim (fun h => Or.inl (hs' h hxs)) (fun h => Or.inr (ht' h hxt))
+  have he := measureReal_union_add_inter (μ := μ) (s := s) ht
+  rw [hu, probReal_univ] at he
+  have hp : μ.real (s ∩ t) ≤ μ.real s * μ.real t := by
+    nlinarith only [he, mul_nonneg (sub_nonneg.mpr (measureReal_le_one (μ := μ) (s := s)))
+      (sub_nonneg.mpr (measureReal_le_one (μ := μ) (s := t)))]
+  have h := ENNReal.ofReal_le_ofReal hp
+  rw [ENNReal.ofReal_mul measureReal_nonneg, ofReal_measureReal, ofReal_measureReal,
+    ofReal_measureReal] at h
+  exact h
+
+private theorem normal_difference_le (a : ℝ) :
+    ∫⁻ y, γ {x : ℝ | y ≤ x + a} ∂γ ≤ ENNReal.ofReal (komatsuCdfHi (a / Real.sqrt 2)) := by
+  have hf : HasLaw Prod.fst γ (γ.prod γ) :=
+    ⟨measurable_fst.aemeasurable, measurePreserving_fst.map_eq⟩
+  have hg : HasLaw Prod.snd γ (γ.prod γ) :=
+    ⟨measurable_snd.aemeasurable, measurePreserving_snd.map_eq⟩
+  have hi : IndepFun Prod.fst Prod.snd (γ.prod γ) := by
+    rw [indepFun_iff_map_prod_eq_prod_map_map hf.aemeasurable hg.aemeasurable,
+      hf.map_eq, hg.map_eq]
+    exact Measure.map_id
+  have hdiff := hasLaw_gaussian_add_indep hf (hasLaw_gaussian_const_mul hg (-1))
+    (hi.comp measurable_id (measurable_const_mul (-1 : ℝ)))
+  have hstd := hasLaw_gaussian_const_mul hdiff (Real.sqrt 2)⁻¹
+  have hv : NNReal.mk ((Real.sqrt 2)⁻¹ ^ 2) (sq_nonneg _) *
+      (1 + NNReal.mk ((-1 : ℝ) ^ 2) (sq_nonneg _) * 1) = 1 := by
+    ext; simp only [
+      inv_pow, Real.sq_sqrt (by norm_num : (0 : ℝ) ≤ 2)]
+    norm_num
+  rw [hv] at hstd
+  refine le_trans (le_of_eq ?_) (gaussianReal_Iic_le_komatsuCdfHi _)
+  rw [← hstd.map_eq, Measure.map_apply (by fun_prop) measurableSet_Iic,
+    Measure.prod_apply (measurableSet_Iic.preimage (by fun_prop))]
+  refine lintegral_congr fun y => congrArg γ ?_
+  ext x
+  simp only [Set.mem_preimage, Set.mem_ofPred_eq, Set.mem_Iic, neg_one_mul, ← sub_eq_add_neg]
+  rw [← div_eq_inv_mul, div_le_div_iff_of_pos_right (by positivity)]
+  constructor <;> intro h <;> linarith
+
+/-- Log RTT without the private host noise. -/
+def sharedRttLog {H : Type} {R : ℕ} (z : {p : Sym2 H // ¬ p.IsDiag})
+    (θ : HyperSpace H R) : ℝ :=
+  28 / 25 * θ .xiGlobalNet + 49 / 100 * θ (.xiPairRoute z) + 7 / 20 * θ (.pairBaseRttG z)
+
+/-- Squared propagation multiplier for one endpoint, up to log cutoff `b`. -/
+def rttScore (b w x : ℝ) : ℝ≥0∞ :=
+  if w + 21 / 25 * x ≤ b then ENNReal.ofReal (Real.exp (2 * (w + 21 / 25 * x))) else 0
+
+/-- Charge only a largest endpoint, allowing a tie to count twice. -/
+def orderedRttScore (b w x y : ℝ) : ℝ≥0∞ :=
+  if y ≤ x then rttScore b w x else 0
+
+theorem measurable_rttScore {Ω : Type*} [MeasurableSpace Ω] {w x : Ω → ℝ} (b : ℝ)
+    (hw : Measurable w) (hx : Measurable x) : Measurable fun ω => rttScore b (w ω) (x ω) :=
+  Measurable.ite (measurableSet_le (by fun_prop) measurable_const) (by fun_prop) measurable_const
+
+theorem measurable_orderedRttScore {Ω : Type*} [MeasurableSpace Ω] {w x y : Ω → ℝ} (b : ℝ)
+    (hw : Measurable w) (hx : Measurable x) (hy : Measurable y) :
+    Measurable fun ω => orderedRttScore b (w ω) (x ω) (y ω) :=
+  Measurable.ite (measurableSet_le hy hx) (measurable_rttScore b hw hx) measurable_const
+
+private theorem weighted_cutoff (w : ℝ) {s : Set ℝ} (hs : MeasurableSet s) :
+    ∫⁻ x, s.indicator (fun t => ENNReal.ofReal (Real.exp (2 * (w + 21 / 25 * t)))) x ∂γ =
+      (ENNReal.ofReal (Real.exp (2 * w)) * ENNReal.ofReal (Real.exp ((2 * (21 / 25)) ^ 2 / 2))) *
+        γ {x : ℝ | x + 2 * (21 / 25) ∈ s} := by
+  let a : ℝ := 2 * (21 / 25)
+  have he : ∀ x : ℝ, s.indicator (fun t => ENNReal.ofReal (Real.exp (2 * (w + 21 / 25 * t)))) x =
+      ENNReal.ofReal (Real.exp (2 * w)) *
+        (ENNReal.ofReal (Real.exp (a * x)) * s.indicator (1 : ℝ → ℝ≥0∞) x) := by
+    intro x
+    by_cases hx : x ∈ s
+    · rw [Set.indicator_of_mem hx, Set.indicator_of_mem hx, Pi.one_apply, mul_one,
+        ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
+      dsimp only [a]; ring_nf
+    · rw [Set.indicator_of_notMem hx, Set.indicator_of_notMem hx, mul_zero, mul_zero]
+  simp_rw [he]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_normal_shift a (measurable_one.indicator hs), ← mul_assoc]
+  congr 1
+  change _ = γ ((fun x : ℝ => id x + a) ⁻¹' s)
+  rw [← lintegral_indicator_one (hs.preimage (measurable_id.add_const a))]
+  refine lintegral_congr fun x => ?_
+  by_cases hx : x + a ∈ s <;> simp [hx]
+
+private theorem fixed_competitor (b w y : ℝ) :
+    ∫⁻ x, orderedRttScore b w x y ∂γ ≤
+      γ {x : ℝ | y ≤ x + 2 * (21 / 25)} * ∫⁻ x, rttScore b w x ∂γ := by
+  let a : ℝ := 2 * (21 / 25)
+  let s := {x : ℝ | y ≤ x}
+  let t := {x : ℝ | w + 21 / 25 * x ≤ b}
+  have ht : MeasurableSet t := measurableSet_le (by fun_prop) measurable_const
+  have hs : MeasurableSet s := measurableSet_Ici
+  have ho : ∀ x, orderedRttScore b w x y = (s ∩ t).indicator
+      (fun z => ENNReal.ofReal (Real.exp (2 * (w + 21 / 25 * z)))) x := by
+    intro x
+    simp only [orderedRttScore, rttScore, Set.indicator, s, t, Set.mem_inter_iff,
+      Set.mem_ofPred_eq, ite_and]
+  have hu : ∀ x, rttScore b w x = t.indicator
+      (fun z => ENNReal.ofReal (Real.exp (2 * (w + 21 / 25 * z)))) x := fun x => by
+    simp only [rttScore, t, Set.indicator, Set.mem_ofPred_eq]
+  simp_rw [ho, hu]
+  rw [weighted_cutoff w (hs.inter ht), weighted_cutoff w ht, mul_left_comm (γ _)]
+  apply mul_le_mul_right
+  refine opposite_events γ (s := {x : ℝ | y ≤ x + a}) (t := {x : ℝ | x + a ∈ t})
+    (ht.preimage (measurable_id.add_const a)) ?_ ?_
+  · exact fun _ _ h hx => le_trans hx (add_le_add_left h a)
+  · intro u v h hv
+    simp only [t, Set.mem_ofPred_eq] at hv ⊢
+    linarith
+
+private theorem private_pair (b w : ℝ) :
+    ∫⁻ y, ∫⁻ x, orderedRttScore b w x y ∂γ ∂γ ≤
+      ENNReal.ofReal (komatsuCdfHi (2 * (21 / 25) / Real.sqrt 2)) *
+        ∫⁻ x, rttScore b w x ∂γ := by
+  have hp : Antitone (fun y : ℝ => γ {x : ℝ | y ≤ x + 2 * (21 / 25)}) :=
+    fun _ _ h => measure_mono fun _ hx => le_trans h hx
+  refine (lintegral_mono (μ := γ) (fixed_competitor b w)).trans ?_
+  rw [lintegral_mul_const _ hp.measurable]
+  exact mul_le_mul_left (normal_difference_le _) _
+
+variable {H : Type} {R : ℕ}
+
+private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag})
+    {f : ℝ × ℝ × ℝ → ℝ≥0∞} (hf : Measurable f) :
+    ∫⁻ θ : HyperSpace H R, f (sharedRttLog z θ, θ (.xiHostNet j), θ (.xiHostNet i)) ∂hyperMeasure =
+      ∫⁻ w, ∫⁻ y, ∫⁻ x, f (w, y, x) ∂γ ∂γ ∂(hyperMeasure (H := H) (R := R)).map (sharedRttLog z) := by
+  let W : HyperSpace H R → ℝ := sharedRttLog z
+  let V : HyperSpace H R → ℝ × ℝ := fun θ => (θ (.xiHostNet j), θ (.xiHostNet i))
+  have hw : Measurable W := by unfold W sharedRttLog; fun_prop
+  have hv : Measurable V := by unfold V; fun_prop
+  have hi : IndepFun W V hyperMeasure :=
+    indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z, .pairBaseRttG z})
+      (T := {.xiHostNet j, .xiHostNet i})
+      (by rw [Set.disjoint_iff]; rintro c ⟨hc, ht⟩;
+          simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at hc ht
+          rcases hc with rfl | rfl | rfl <;> simp at ht)
+      (f' := fun g => 28 / 25 * g ⟨.xiGlobalNet, by simp⟩ +
+        49 / 100 * g ⟨.xiPairRoute z, by simp⟩ + 7 / 20 * g ⟨.pairBaseRttG z, by simp⟩)
+      (g' := fun g => (g ⟨.xiHostNet j, by simp⟩, g ⟨.xiHostNet i, by simp⟩))
+      (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
+  have hi' := (iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
+    (show HyperCoord.xiHostNet j ≠ .xiHostNet i by simp [Ne.symm hij])
+  have hj := hasLaw_hyperCoord_fp (H := H) (R := R) (.xiHostNet j)
+  have hk := hasLaw_hyperCoord_fp (H := H) (R := R) (.xiHostNet i)
+  have hmap : Measure.map V hyperMeasure = γ.prod γ := by
+    have hh := (indepFun_iff_map_prod_eq_prod_map_map hj.aemeasurable hk.aemeasurable).mp hi'
+    rw [hj.map_eq, hk.map_eq] at hh
+    exact hh
+  have hd := (indepFun_iff_map_prod_eq_prod_map_map hw.aemeasurable hv.aemeasurable).mp hi
+  rw [hmap] at hd
+  refine (lintegral_map hf (hw.prodMk hv)).symm.trans ?_
+  rw [hd, lintegral_prod _ hf.aemeasurable]
+  exact lintegral_congr fun w => lintegral_prod _ (hf.comp measurable_prodMk_left).aemeasurable
+
+/-- All three shared coordinates are integrated with their original joint law.
+The comparison discount applies for every log RTT cutoff. -/
+theorem lintegral_orderedRttScore_le {i j : H} (hij : i ≠ j)
+    (z : {p : Sym2 H // ¬ p.IsDiag}) (b : ℝ) :
+    ∫⁻ θ : HyperSpace H R, orderedRttScore b (sharedRttLog z θ)
+        (θ (.xiHostNet i)) (θ (.xiHostNet j)) ∂hyperMeasure ≤
+      ENNReal.ofReal (komatsuCdfHi (2 * (21 / 25) / Real.sqrt 2)) *
+        ∫⁻ θ : HyperSpace H R, rttScore b (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure := by
+  have hf : Measurable fun p : ℝ × ℝ × ℝ => orderedRttScore b p.1 p.2.2 p.2.1 := by
+    apply measurable_orderedRttScore <;> fun_prop
+  have hg : Measurable fun p : ℝ × ℝ × ℝ => rttScore b p.1 p.2.2 := by
+    apply measurable_rttScore <;> fun_prop
+  refine (rtt_decompose (R := R) hij z hf).le.trans ?_
+  rw [rtt_decompose (R := R) hij z hg, ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_mono fun w => ?_
+  dsimp only
+  rw [lintegral_const, measure_univ, mul_one]
+  exact private_pair b w
+
+end Unisono.Solutions.Tight

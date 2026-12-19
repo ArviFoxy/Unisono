@@ -73,11 +73,20 @@ private theorem forcedMuteProbUpper_real (b : ℝ) :
     Nat.cast_one, div_one]
   rfl
 
+theorem rttOrderCap_real : rttOrderCap Real.pi = fpRttOrder := by
+  unfold rttOrderCap fpRttOrder
+  rw [normalCdfUpper_real]
+  unfold xiNetK
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, Nat.cast_ofNat, div_one]
+  change komatsuCdfHi (2 * (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / Real.sqrt 2) = _
+  congr 1; ring
+
 private theorem staticOffsetSqUpper_real (b : ℝ) (hb : 0 < b) :
     staticOffsetSqUpper Real.pi b = splitVarianceCap (9 / 10) * fpBaseRttTruncSq b := by
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
   unfold staticOffsetSqUpper fpBaseRttTruncSq
-  simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, normalCdfUpper_real, rttZ_real]
+  simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, normalCdfUpper_real, rttZ_real,
+    rttOrderCap_real]
   unfold rttLogVariance baseRttLogVar
   rw [pow_two b, show (10 : ℝ) ^ 6 = 1000000 by norm_num]
   simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
