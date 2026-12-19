@@ -197,6 +197,27 @@ position, in place of the current position, handles arbitrary replays. -/
 def nearbyMisses (K W n : ℕ) : ℕ :=
   ∑ k ∈ range K, if n ≤ ⌊maxPlayed f k⌋₊ ∧ ⌊maxPlayed f k⌋₊ < n+W then missedAt f k else 0
 
+/-- A missed output at position k can only affect earlier crossings
+whose constraint intervals contain k. The shares are prices per miss,
+independent of which crossings the competitor actually makes. -/
+structure AdvancePlan (v : ℝ) where
+  span : ℕ → ℕ
+  share : ℕ → ℝ
+  nonneg : ∀ n, 0 ≤ share n
+  overlap : ∀ (A : Finset ℕ) (k : ℕ),
+    (∑ n ∈ A with n ≤ k ∧ k < n + span n, share n) ≤ v
+
+private theorem overlap_card (A : Finset ℕ) (k W : ℕ) (span : ℕ → ℕ)
+    (hs : ∀ n, span n ≤ W) :
+    (A.filter fun n => n ≤ k ∧ k < n + span n).card ≤ W := by
+  have h : (A.filter fun n => n ≤ k ∧ k < n + span n) ⊆ Ico (k+1-W) (k+1) := by
+    intro n hn
+    have := (mem_filter.mp hn).2
+    have := hs n
+    rw [mem_Ico]
+    omega
+  exact (card_le_card h).trans (by rw [Nat.card_Ico]; omega)
+
 /-- A single missed output belongs to at most W such intervals,
 regardless of which frames the comparator eventually crosses. -/
 theorem sum_nearbyMisses (A : Finset ℕ) (K W : ℕ) :
@@ -204,16 +225,58 @@ theorem sum_nearbyMisses (A : Finset ℕ) (K W : ℕ) :
   unfold nearbyMisses missedBefore
   rw [sum_comm, Finset.mul_sum]
   refine sum_le_sum fun k _ => ?_
-  let top := ⌊maxPlayed f k⌋₊
-  let S := A.filter fun n => n ≤ top ∧ top < n+W
-  have h : S ⊆ Ico (top+1-W) (top+1) := by
-    intro n hn
-    have := (mem_filter.mp hn).2
-    rw [mem_Ico]
-    omega
-  have hc : S.card ≤ W := (card_le_card h).trans (by rw [Nat.card_Ico]; omega)
   rw [← sum_filter, sum_const, smul_eq_mul]
-  exact Nat.mul_le_mul_right _ hc
+  exact Nat.mul_le_mul_right _ (overlap_card A _ W (fun _ => W) (fun _ => le_rfl))
+
+/-- The fixed horizon witness remains feasible, including references
+strictly closer than the end of the window. -/
+def AdvancePlan.uniform {v : ℝ} (hv : 0 ≤ v) (W : ℕ+) (ref : ℕ → Fin (W.val+1)) :
+    AdvancePlan v where
+  span n := (ref n).val
+  share _ := v / W.val
+  nonneg _ := div_nonneg hv (Nat.cast_nonneg _)
+  overlap A k := by
+    have hW : 0 < (W.val : ℝ) := Nat.cast_pos.mpr W.pos
+    have hc := Nat.cast_le (α := ℝ) |>.mpr
+      (overlap_card A k W.val (fun n => (ref n).val) fun n => Nat.le_of_lt_succ (ref n).isLt)
+    rw [sum_const, nsmul_eq_mul]
+    exact (mul_le_mul_of_nonneg_right hc (div_nonneg hv hW.le)).trans_eq
+      (mul_div_cancel₀ _ hW.ne')
+
+/-- For disjoint groups of nested intervals it suffices to verify
+one total per endpoint. The bound is on the whole group, so it
+continues to hold for every subset of observed crossings. -/
+def AdvancePlan.grouped {v : ℝ} (hv : 0 ≤ v) (span : ℕ → ℕ) (share : ℕ → ℝ)
+    (hn : ∀ n, 0 ≤ share n)
+    (hgroup : ∀ n m k : ℕ, n ≤ k → k < n + span n → m ≤ k → k < m + span m →
+      n + span n = m + span m)
+    (hcost : ∀ m : ℕ, (∑ n ∈ range m with n + span n = m, share n) ≤ v) :
+    AdvancePlan v where
+  span := span
+  share := share
+  nonneg := hn
+  overlap A k := by
+    let S := A.filter fun n => n ≤ k ∧ k < n + span n
+    change ∑ n ∈ S, share n ≤ v
+    rcases S.eq_empty_or_nonempty with he | ⟨i,hi⟩
+    · simpa only [he,sum_empty] using hv
+    obtain ⟨_,hik,hki⟩ := mem_filter.mp hi
+    refine le_trans (sum_le_sum_of_subset_of_nonneg ?_ (fun n _ _ => hn n)) (hcost (i + span i))
+    intro n hn'
+    obtain ⟨_,hnk,hkn⟩ := mem_filter.mp hn'
+    exact mem_filter.mpr ⟨mem_range.mpr (hnk.trans_lt hki),hgroup n i k hnk hkn hik hki⟩
+
+/-- Sum in output order, so a cluster of future deadlines can never
+charge a single interruption more than v, even through replays. -/
+theorem weighted_nearbyMisses {v : ℝ} (plan : AdvancePlan v) (A : Finset ℕ) (K : ℕ) :
+    ∑ n ∈ A, plan.share n * nearbyMisses f K (plan.span n) n ≤ v * missedBefore f K := by
+  simp only [nearbyMisses, missedBefore, Nat.cast_sum, Finset.mul_sum]
+  rw [sum_comm]
+  refine sum_le_sum fun k _ => ?_
+  have h := mul_le_mul_of_nonneg_right (plan.overlap A ⌊maxPlayed f k⌋₊)
+    (Nat.cast_nonneg (α := ℝ) (missedAt f k))
+  rw [sum_mul, sum_filter] at h
+  simpa only [Nat.cast_ite, Nat.cast_zero, mul_ite, mul_zero] using h
 
 /-- Save a minimum step when entering a gap. This pays for the restart
 even if its first position is only fractionally ahead of the previous one. -/

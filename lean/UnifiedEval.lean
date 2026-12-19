@@ -703,6 +703,8 @@ structure ArrivalAudit where
   jointAllowance : Float := 0
   syncGain : Float := 0
   advanceGain : Float := 0
+  intervalGain : Float := 0
+  peakShare : Float := 0
   floor : Float := 0
   deriving Inhabited
 
@@ -785,6 +787,63 @@ private def advanceFrames (times : FloatArray) (bs la width : Nat) (step s : Flo
     refs := refs.push (if start < candidates.size then first candidates[start]! else 0)
   return refs
 
+/-- Validate the actual offers in reverse order independently of
+the budget resets used to choose them. Within a group, every charged
+interval covers the frame immediately before its right endpoint. -/
+private structure IntervalLoad where
+  left : Nat
+  right : Nat
+  total : Float
+  peak : Float
+
+private def IntervalLoad.add (a : IntervalLoad) (n m : Nat) (share budget : Float) :
+    Except String IntervalLoad := do
+  unless n < m && n < a.left && (m == a.right || m ≤ a.left) do
+    throw "Future deadline intervals from different groups overlap"
+  let total := (if m == a.right then a.total else 0) + share
+  unless 0 ≤ share && total.isFinite && total ≤ budget do
+    throw "Future deadline prices exceed the interruption budget"
+  return ⟨n,m,total,max a.peak total⟩
+
+/-- Offline witness for the interval constraint in the arrival floor.
+Scan backwards. A new right endpoint m starts a disjoint group of
+intervals [n,m), so the same missed output can never pay two groups.
+Spend only the slope needed at the current delay, and only on prices
+that improve. The order of the returned prices is immaterial to the cap. -/
+private def intervalPrices (base : FloatArray) (usable capture target : Nat → Float)
+    (step s latency tracking budget : Float) : Except String (FloatArray × Float) := do
+  let mut prices := FloatArray.empty
+  let mut m := base.size
+  let mut key := 0.0
+  let mut spent := 0.0
+  let mut load : IntervalLoad := ⟨base.size,base.size,0,0⟩
+  for i in [:base.size] do
+    let n := base.size - 1 - i
+    let own := advanceDelay step s (usable n) n.toFloat 0
+    if m == base.size || own ≥ key || spent ≥ budget then
+      m := n
+      key := own
+      spent := 0
+    let mut price := base[n]!
+    if n < m then
+      let t := capture n
+      let dt := capture (n+1) - t
+      let d := advanceDelay step s (usable m) (m-n).toFloat t
+      let a := latency * dt
+      let b := tracking * dt
+      let goal := target n
+      let gradient := a + (b+b) * max 0 (d-goal)
+      let share := min (budget-spent) (gradient * ((1+s)*step) / s)
+      let offer := advancePrice a b goal d (advanceSlope step s 1 share)
+      unless share.isFinite && 0 ≤ share && offer.isFinite do
+        throw "Invalid future deadline price"
+      if price < offer then
+        price := offer
+        spent := spent + share
+        load ← load.add n m share budget
+    prices := prices.push price
+  return (prices,load.peak)
+
 /-- Prefix from source frame zero, including warm-up. Optimize both
 the individual and common caps using every frame. No sampled path or
 parameter is passed to the controller. -/
@@ -860,6 +919,12 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let remaining := weights.missed - budget
     let (lifted,cost) ← arrivalCharge adjusted (remaining / crossingLoss s) deficit
     let advanced := (remaining * forced.toFloat + max 0 (lifted - cost)) / scale
+    let (intervals,peak) ← intervalPrices prices
+      (fun n => times[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
+      (fun n => world.target (cap.line.time n)) step s weights.latency weights.tracking budget
+    let unused := weights.missed - peak
+    let (gross,omitted) ← arrivalCharge intervals (unused / crossingLoss s) deficit
+    let interval := (unused * forced.toFloat + max 0 (gross - omitted)) / scale
     let basePrice := mandatory + max 0 (debit - holes)
     result := {result with
       silence := result.silence + weights.missed * samples.toFloat / scale
@@ -867,7 +932,9 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       capped := result.capped + debit
       allowance := result.allowance + holes
       floor := result.floor + basePrice
-      advanceGain := result.advanceGain + max 0 (advanced - basePrice)}
+      advanceGain := result.advanceGain + max 0 (advanced - basePrice)
+      intervalGain := result.intervalGain + max 0 (interval - max basePrice advanced)
+      peakShare := result.peakShare + peak / R.toFloat}
   let ceiling := weights.missed * cfg.rate * Float.exp maxClockLogRateK
   if 1 < R && 0 < weights.sync then
     -- One reference per frame, selected by the latest feasible request.
@@ -896,7 +963,10 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       syncGain := min next ceiling - min result.floor ceiling, floor := next}
   unless result.floor.isFinite do throw "Invalid arrival floor"
   let improved := min ceiling (result.floor + max 0 (result.advanceGain - result.syncGain))
-  return {result with floor := improved, advanceGain := improved - min result.floor ceiling}
+  let best := min ceiling (result.floor + max 0 (result.advanceGain + result.intervalGain - result.syncGain))
+  return {result with
+    floor := best, advanceGain := improved - min result.floor ceiling
+    intervalGain := best - improved}
 
 abbrev SymbolId := Nat × Nat
 abbrev Held := Std.HashSet (Nat × Nat)
@@ -2356,6 +2426,13 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       advanceSlope 0.5 1 4 8 == 2 && advancePrice (1 : Float) 2 1 3 5 == 9 &&
       advancePrice (1 : Float) 2 1 3 0.5 == 1.5 && advancePrice (1 : Float) 0 1 3 5 == 3)
     "future deadlines, bounded tracking gradient and latency-only prices"
+  let (byInterval,peak) ← IO.ofExcept (intervalPrices (floats [0,0,0,0,0,0])
+    (fun n => (floats [0,1,6,6,7,13])[n]!) (·.toFloat) (fun _ => 0) 1 1 1 0 3)
+  check (peak == 3 && (Array.range 6).map (byInterval[·]!) == #[0,6,3,0,2,1])
+    "adjacent groups reuse the budget, nested intervals share it"
+  let load : IntervalLoad := ⟨3,5,3,3⟩
+  check ((load.add 2 5 1 3 matches .error _) && (load.add 2 4 1 3 matches .error _) &&
+    (load.add 2 3 3 3 matches .ok _)) "reject overspending and overlapping deadline groups"
   let offers := floats [1,9,1,7,7,1]
   let (total,allowance) ← IO.ofExcept (arrivalCharge offers 10 1.5)
   check (total == 24 && allowance == 10.5 && arrivalCut offers 4 1.5 == 4 &&
@@ -2609,7 +2686,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"uncovered allowance {mean (·.arrival.allowance)}")
     IO.println (s!"  joint arrival price {mean (·.arrival.paired)} allowance {mean (·.arrival.jointAllowance)} " ++
       s!"floor gain {mean (·.arrival.syncGain)}")
-    IO.println s!"  advance gain {mean (·.arrival.advanceGain)} estimate {mean (·.arrival.floor)}"
+    IO.println (s!"  advance gain {mean (·.arrival.advanceGain)} interval gain {mean (·.arrival.intervalGain)} " ++
+      s!"peak price per missed output {mean (·.arrival.peakShare)} estimate {mean (·.arrival.floor)}")
     IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++

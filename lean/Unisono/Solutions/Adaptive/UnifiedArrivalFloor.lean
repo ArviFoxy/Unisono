@@ -10,7 +10,7 @@ public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
-import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
+public import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
 import Unisono.Spec.ShiftedPlayback
 
 /-!
@@ -21,7 +21,8 @@ lookahead. Even a clairvoyant choice of playback time cannot precede
 its handover, the earliest feasible network delivery and a usable
 device callback. Charge the cheapest joint latency and tracking price
 after that time. Minimum playback speed propagates future constraints
-back to earlier frames, allowing for output interruptions. Also price
+back to earlier frames. Each crossing can use its own future deadline
+and price, subject to a common budget on overlapping intervals. Also price
 waiting versus synchronization to a common reference on frames that
 every speaker crosses. Subtract a capped
 allowance for frames a competing controller may omit or replay under
@@ -465,11 +466,11 @@ theorem advancePrice_le {a b t d x L e : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b)
   linarith only [hbase,mul_le_mul_of_nonneg_left hd hp,mul_le_mul_of_nonneg_right hgrad he,
     mul_nonneg hb (sq_nonneg (x-t-q))]
 
-private theorem slope_charge {P s W v : ℝ} (hP : 0 < P) (hs : 0 < s) (hW : 0 < W)
+private theorem slope_charge {P s v : ℝ} (hP : 0 < P) (hs : 0 < s)
     (hv : 0 ≤ v) (M : ℝ) :
-    0 ≤ advanceSlope P s W v ∧
-    advanceSlope P s W v * (P * ((1+s)*M/s)) = v/W*M := by
-  change 0 ≤ v*s/((1+s)*P*W) ∧ v*s/((1+s)*P*W) * (P * ((1+s)*M/s)) = _
+    0 ≤ advanceSlope P s 1 v ∧
+    advanceSlope P s 1 v * (P * ((1+s)*M/s)) = v*M := by
+  change 0 ≤ v*s/((1+s)*P*1) ∧ v*s/((1+s)*P*1) * (P * ((1+s)*M/s)) = _
   constructor
   · positivity
   field_simp
@@ -617,17 +618,26 @@ def speakerFloor (u : ℝ) : ℝ≥0∞ :=
   let deficit := max 0 (crossingDeficit (1-u) B.card K) + crossingLoss (1-u) * forced
   cappedFloor B (framePrice dep p la r c T) (1-u) c.missed (c.missed * forced) deficit
 
-/-- Use any future frame in the next W positions to constrain the
-current crossing. The observer can choose a different frame on each path. -/
-def advanceFramePrice (u : ℝ) (W : ℕ+) (v : ℝ) (ref : ℕ → Fin (W.val+1)) (n : ℕ) : ℝ :=
+def priceAtDeadline (u : ℝ) (n span : ℕ) (slope : ℝ) : ℝ :=
   let w := unifiedWorld dep p
   let P := Real.exp maxClockLogRate / dep.rate
   let dt := w.source.capture (n+1) - w.source.capture n
-  let m := n + (ref n).val
+  let m := n + span
   let t := usableAt dep p r (handover dep p la m) T
   let d := advanceDelay P (1-u) t ((m : ℝ)-n) (w.source.capture n)
   max (framePrice dep p la r c T n)
-    (advancePrice (c.latency*dt) (c.tracking*dt) (w.target n) d (advanceSlope P (1-u) W.val v))
+    (advancePrice (c.latency*dt) (c.tracking*dt) (w.target n) d slope)
+
+/-- A uniform price per interruption over a window of W frames. -/
+def advanceFramePrice (u : ℝ) (W : ℕ+) (v : ℝ) (ref : ℕ → Fin (W.val+1)) (n : ℕ) : ℝ :=
+  priceAtDeadline dep p la r c T u n (ref n).val
+    (advanceSlope (Real.exp maxClockLogRate / dep.rate) (1-u) W.val v)
+
+/-- The interval [n,n+span) is charged only its own share of
+an interruption. The base price can always be used for free. -/
+def intervalFramePrice (u : ℝ) {v : ℝ} (plan : AdvancePlan v) (n : ℕ) : ℝ :=
+  priceAtDeadline dep p la r c T u n (plan.span n)
+    (advanceSlope (Real.exp maxClockLogRate / dep.rate) (1-u) 1 (plan.share n))
 
 /-- Allocate v out of each missed output to earlier crossings and use
 the remainder for omitted crossings and mandatory callback failures.
@@ -637,9 +647,30 @@ def advanceFloor (u : ℝ) : ℝ≥0∞ :=
   let K := speakerSampleCount dep p r T
   let forced := (forcedOutputs dep p r T : ℝ)
   let deficit := max 0 (crossingDeficit (1-u) B.card K) + crossingLoss (1-u) * forced
-  ⨆ (W : ℕ+) (v : Set.Icc (0 : ℝ) c.missed) (ref : ℕ → Fin (W.val+1)),
-    cappedFloor B (advanceFramePrice dep p la r c T u W v.val ref)
+  ⨆ (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val),
+    cappedFloor B (intervalFramePrice dep p la r c T u plan)
       (1-u) (c.missed-v.val) ((c.missed-v.val)*forced) deficit
+
+/-- The previous fixed-window price is feasible path by path, at
+every horizon, weight vector, budget and choice of references. -/
+theorem uniform_le_advanceFloor (u : ℝ) (W : ℕ+) (v : Set.Icc (0 : ℝ) c.missed)
+    (ref : ℕ → Fin (W.val+1)) :
+    let B := captured dep p T
+    let K := speakerSampleCount dep p r T
+    let forced := (forcedOutputs dep p r T : ℝ)
+    let deficit := max 0 (crossingDeficit (1-u) B.card K) + crossingLoss (1-u) * forced
+    cappedFloor B (advanceFramePrice dep p la r c T u W v.val ref)
+      (1-u) (c.missed-v.val) ((c.missed-v.val)*forced) deficit ≤ advanceFloor dep p la r c T u := by
+  have eq (P s : ℝ) : advanceSlope P s 1 (v.val/W.val) = advanceSlope P s W.val v.val := by
+    change v.val/W.val*s/((1+s)*P*1) = v.val*s/((1+s)*P*W.val)
+    simp only [div_eq_mul_inv,mul_inv_rev]; ring
+  have he : advanceFramePrice dep p la r c T u W v.val ref =
+      intervalFramePrice dep p la r c T u (AdvancePlan.uniform v.property.1 W ref) := by
+    funext n
+    simp only [advanceFramePrice,intervalFramePrice,AdvancePlan.uniform,eq]
+  intro B K forced deficit
+  rw [he]
+  exact le_iSup_of_le v (le_iSup_of_le (AdvancePlan.uniform v.property.1 W ref) le_rfl)
 
 private theorem speakerFloor_le {u : ℝ} (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u)
@@ -685,25 +716,24 @@ private theorem crossing_price {n : ℕ} (hn : n ∈ crossings dep p la r τ T) 
 
 include hstar in
 private theorem advance_crossing_price {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
-    (hs : τ.WithinStep (unifiedWorld dep p) la u) (W : ℕ+) {v : ℝ} (hv : 0 ≤ v)
-    (ref : ℕ → Fin (W.val+1)) {n : ℕ} (hn : n ∈ crossings dep p la r τ T) :
+    (hs : τ.WithinStep (unifiedWorld dep p) la u) {v : ℝ} (plan : AdvancePlan v)
+    {n : ℕ} (hn : n ∈ crossings dep p la r τ T) :
     let w := unifiedWorld dep p
     let f := τ.plays w la
-    let M := nearbyMisses (f r) (speakerSampleCount dep p r T) W.val n
-    ENNReal.ofReal (advanceFramePrice dep p la r c T u W v ref n) ≤
+    let M := nearbyMisses (f r) (speakerSampleCount dep p r T) (plan.span n) n
+    ENNReal.ofReal (intervalFramePrice dep p la r c T u plan n) ≤
       ((c.latency : ℝ≥0∞) * w.latencyAt f r n + (c.tracking : ℝ≥0∞) * w.trackingAt f r n) *
-        duration w n + ENNReal.ofReal (v / W.val * M) := by
+        duration w n + ENNReal.ofReal (plan.share n * M) := by
   intro w f M
-  unfold advanceFramePrice
+  unfold intervalFramePrice priceAtDeadline
   rw [ENNReal.ofReal_max]
   refine max_le ((crossing_price dep p la r τ hstar c T hn).trans (le_add_right le_rfl)) ?_
   let P := Real.exp maxClockLogRate / dep.rate
   have hP : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
-  have hW : 0 < (W.val : ℝ) := Nat.cast_pos.mpr W.pos
   have hp := sub_pos.mpr hu'
-  obtain ⟨l,hl,hd⟩ := advance_delay_le dep p la r τ hstar hu hu' hs hn (Nat.le_add_right n (ref n).val)
-    (Nat.add_le_add_left (Nat.le_of_lt_succ (ref n).isLt) n)
-  obtain ⟨hL,hcharge⟩ := slope_charge hP hp hW hv M
+  obtain ⟨l,hl,hd⟩ := advance_delay_le dep p la r τ hstar hu hu' hs hn
+    (Nat.le_add_right n (plan.span n)) le_rfl
+  obtain ⟨hL,hcharge⟩ := slope_charge hP hp (plan.nonneg n) M
   have he : 0 ≤ P * ((1+(1-u))*M/(1-u)) := by positivity
   have ht := sub_nonneg.mpr (w.source.capture_strictMono (Nat.lt_succ_self n)).le
   have h := advancePrice_le (t := w.target n) (mul_nonneg c.latency.coe_nonneg ht)
@@ -712,7 +742,8 @@ private theorem advance_crossing_price {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   refine le_trans (ENNReal.ofReal_le_ofReal h) ?_
   change w.latency f r n = some l at hl
   simp only [World.latencyAt,World.trackingAt,hl]
-  rw [ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_mul' ht,
+  rw [ENNReal.ofReal_add (by positivity) (mul_nonneg (plan.nonneg n) (Nat.cast_nonneg _)),
+    ENNReal.ofReal_mul' ht,
     ENNReal.ofReal_add (by positivity) (by positivity),
     ENNReal.ofReal_mul c.latency.coe_nonneg, ENNReal.ofReal_mul c.tracking.coe_nonneg,
     ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_max, ENNReal.ofReal_zero,
@@ -720,21 +751,19 @@ private theorem advance_crossing_price {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   exact le_rfl
 
 omit [DecidableEq H] in
-private theorem miss_budget (A : Finset ℕ) (f : ℕ → Option ℝ) (K : ℕ) (W : ℕ+)
-    {v : ℝ} (hv : 0 ≤ v) (hvc : v ≤ c.missed) :
-    (∑ n ∈ A, ENNReal.ofReal (v / W.val * nearbyMisses f K W.val n)) +
+private theorem miss_budget (A : Finset ℕ) (f : ℕ → Option ℝ) (K : ℕ)
+    {v : ℝ} (plan : AdvancePlan v) (hvc : v ≤ c.missed) :
+    (∑ n ∈ A, ENNReal.ofReal (plan.share n * nearbyMisses f K (plan.span n) n)) +
       ENNReal.ofReal ((c.missed-v) * missedBefore f K) ≤
       (c.missed : ℝ≥0∞) * missedBefore f K := by
-  have hW : 0 < (W.val : ℝ) := Nat.cast_pos.mpr W.pos
-  have h := Nat.cast_le (α := ℝ) |>.mpr (sum_nearbyMisses f A K W.val)
-  rw [Nat.cast_mul,Nat.cast_sum] at h
-  have hm := mul_le_mul_of_nonneg_left h (div_nonneg hv hW.le)
-  rw [← mul_assoc,div_mul_cancel₀ _ hW.ne'] at hm
+  have hm := weighted_nearbyMisses f plan A K
   have he : 0 ≤ c.missed-v := sub_nonneg.mpr hvc
-  rw [← ENNReal.ofReal_sum_of_nonneg (fun _ _ => by positivity),
-    ← ENNReal.ofReal_add (sum_nonneg fun _ _ => by positivity) (by positivity),
+  have hp (n : ℕ) (_ : n ∈ A) : 0 ≤ plan.share n * nearbyMisses f K (plan.span n) n :=
+    mul_nonneg (plan.nonneg n) (Nat.cast_nonneg _)
+  rw [← ENNReal.ofReal_sum_of_nonneg hp,
+    ← ENNReal.ofReal_add (sum_nonneg hp) (by positivity),
     ← ENNReal.ofReal_coe_nnreal, ← ENNReal.ofReal_natCast,
-    ← ENNReal.ofReal_mul c.missed.coe_nonneg, ← Finset.mul_sum]
+    ← ENNReal.ofReal_mul c.missed.coe_nonneg]
   exact ENNReal.ofReal_le_ofReal (by linarith only [hm])
 
 include hstar in
@@ -748,9 +777,9 @@ private theorem advanceFloor_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
         (c.tracking : ℝ≥0∞) * w.trackingAt f r n) * duration w n) +
       (c.missed : ℝ≥0∞) * missedBefore (f r) (speakerSampleCount dep p r T) := by
   intro w f
-  refine iSup_le fun W => iSup_le fun v => iSup_le fun ref => iSup_le fun z => ?_
+  refine iSup_le fun v => iSup_le fun plan => iSup_le fun z => ?_
   have hv : 0 ≤ (c.missed : ℝ) - v.val := sub_nonneg.mpr v.property.2
-  have h := capped_sum (price := advanceFramePrice dep p la r c T u W v.val ref)
+  have h := capped_sum (price := intervalFramePrice dep p la r c T u plan)
     (forcedOutputs_le dep p la r τ T) hv hsub z.property.1 z.property.2
     (uncovered_count hsub (count_crossings dep p la r τ (K := speakerSampleCount dep p r T) hu' hs))
   refine le_trans (ENNReal.ofReal_le_ofReal h) ?_
@@ -758,9 +787,9 @@ private theorem advanceFloor_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     ENNReal.ofReal_sum_of_nonneg (fun _ _ => le_max_left ..)]
   simp only [ENNReal.ofReal_max, ENNReal.ofReal_zero, zero_le, max_eq_right]
   refine le_trans (add_le_add (sum_le_sum fun _ hn =>
-    advance_crossing_price dep p la r τ hstar c T hu hu' hs W v.property.1 ref hn) le_rfl) ?_
+    advance_crossing_price dep p la r τ hstar c T hu hu' hs plan hn) le_rfl) ?_
   rw [sum_add_distrib,add_assoc]
-  exact add_le_add le_rfl (miss_budget c _ _ _ W v.property.1 v.property.2)
+  exact add_le_add le_rfl (miss_budget c _ _ _ plan v.property.2)
 
 omit [DecidableEq H] in
 private theorem frame_sum (w : World H R) (T : Time) (v : Fin R → ℕ → ℝ≥0∞)
