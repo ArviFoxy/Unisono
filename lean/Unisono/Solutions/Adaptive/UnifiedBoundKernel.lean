@@ -164,6 +164,19 @@ the signed offset between the capture and playback timelines. -/
 def crossingGap (s frames samples adjacent : K) : K :=
   sSub (crossingDeficit s frames samples) (sMul (sAdd s1 s) adjacent)
 
+/-- Before any play can reach frame n > 0, K outputs must fit in
+strictly less than n frames of progress. A missed output buys at most
+1+s frames of slack. Consecutive forced mutes share their restart.
+Round up strictly, including when the quotient is an integer. -/
+def shortageCount (s : K) (n samples adjacent : Nat) : Nat :=
+  let demand := sMul s (sSub (AlgScalar.ofNat samples) s1)
+  let excess := sSub (sAdd demand (AlgScalar.ofNat adjacent)) (AlgScalar.ofNat n)
+  if AlgScalar.lt excess s0 then 0
+  else AlgScalar.floorNat (sDiv excess (sAdd s1 s)) + 1
+
+/-- First source position whose lookahead ends in block b or later. -/
+def lookaheadStart (bs la b : Nat) : Nat := b * bs - (la - 1)
+
 /-- Interruptions before the first usable sample cannot affect an
 earlier crossing. Credit their whole price even with lookahead. -/
 def forcedPrice (cost budget forced early : K) : K :=

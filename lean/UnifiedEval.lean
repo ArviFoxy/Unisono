@@ -710,30 +710,59 @@ def firstPossible (d : Device) (ready stop : Float) : Float := Id.run do
   if lo ≥ d.callbacks.size then return stop
   return min stop (max ready d.line.starts[lo]!)
 
-/-- Count the union, its initial portion, and adjacent pairs. A
-callback can be late for only a prefix of its block. Keep the last
-forced position across block boundaries to identify consecutive misses. -/
-def forcedOutputs (d : Device) (samples : Nat) (firstUsable : Float) : Nat × Nat × Nat := Id.run do
-  let mut count := 0
-  let mut early := 0
-  let mut adjacent := 0
-  let mut last := none
-  for b in [:d.callbacks.size] do
-    let first := b * d.line.block
-    if first ≥ samples then break
+private structure ForcedCounts where
+  count : Nat := 0
+  early : Nat := 0
+  adjacent : Nat := 0
+  nextIndex : Option Nat := none
+  deriving Inhabited
+
+/-- Extend the forced-output count over [start, stop). An output
+callback can be late for only the start of its block. Retain the
+last forced index across both block boundaries and supply cutoffs. -/
+private def extendForced (d : Device) (firstUsable : Float) (start stop : Nat)
+    (prev : ForcedCounts) : ForcedCounts := Id.run do
+  let mut a := prev
+  let bs := d.line.block
+  for b in [start / bs:min d.callbacks.size ((stop + bs - 1) / bs)] do
+    let first := b * bs
     let t := d.callbacks[b]!.atT
-    for k in [first:min samples (first + d.line.block)] do
+    for k in [max start first:min stop (first + bs)] do
       let time := d.line.time k
       if !outputForced time t firstUsable then break
-      count := count + 1
-      if time < firstUsable then early := early + 1
-      if last == some k then adjacent := adjacent + 1
-      last := some (k+1)
-  return (count,early,adjacent)
+      a := ⟨a.count + 1, a.early + (decide (time < firstUsable)).toNat,
+        a.adjacent + (a.nextIndex == some k).toNat, some (k+1)⟩
+  return a
+
+def forcedOutputs (d : Device) (samples : Nat) (firstUsable : Float) : Nat × Nat × Nat :=
+  let a := extendForced d firstUsable 0 samples {}
+  (a.count,a.early,a.adjacent)
+
+/-- A single pass over block deadlines and output callbacks. Subtract
+forced outputs *before* each deadline, then take the largest deficit.
+Deficits at successive times can refer to the same missed samples. -/
+private def arrivalMisses (d : Device) (samples frames bs la : Nat) (s firstUsable : Float)
+    (times : FloatArray) : ForcedCounts × Nat := Id.run do
+  let mut through := 0
+  let mut a : ForcedCounts := {}
+  let mut extra := 0
+  for b in [:times.size] do
+    let n := lookaheadStart bs la b
+    if n == 0 || frames ≤ n then continue
+    let k := min samples (d.line.before times[b]!)
+    if k < through then
+      -- Preserve strict prefix semantics even on a rounded time reversal.
+      through := 0
+      a := {}
+    a := extendForced d firstUsable through k a
+    through := k
+    extra := max extra (shortageCount s n k a.adjacent - a.count)
+  return (extendForced d firstUsable through samples a,extra)
 
 structure ArrivalAudit where
   silence : Float := 0
   forced : Float := 0
+  shortage : Float := 0
   beforeSource : Float := 0
   adjacent : Float := 0
   capped : Float := 0
@@ -813,7 +842,7 @@ distance penalty increases, so only the first frame of each future
 block is needed. Maintain the sliding maximum in a monotone queue. -/
 private def advanceFrames (times : FloatArray) (bs la width : Nat) (step s : Float) :
     Array Nat := Id.run do
-  let first (b : Nat) := b * bs - (la - 1)
+  let first := lookaheadStart bs la
   let key (b : Nat) := advanceDelay step s times[b]! (first b).toFloat 0
   let mut candidates : Array Nat := #[]
   let mut start := 0
@@ -977,7 +1006,10 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       let ready := if t ≥ stop then stop else (path.map (·.earliest t)).getD t
       times := times.push (firstPossible d ready stop)
     let firstUsable := times[(p.lookahead-1)/cfg.capBlock]?.getD stop
-    let (forced,early,adjacent) := forcedOutputs d samples firstUsable
+    let (closed,extraMisses) := arrivalMisses d samples frames cfg.capBlock p.lookahead s firstUsable times
+    let forced := closed.count + extraMisses
+    let early := closed.early
+    let adjacent := closed.adjacent
     let gap := crossingGap s frames.toFloat samples.toFloat adjacent.toFloat
     let deficit := gap + crossingLoss s * forced.toFloat
     let fixed := fun v => forcedPrice weights.missed v forced.toFloat early.toFloat
@@ -999,7 +1031,7 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
         unless times[(n+p.lookahead-1)/cfg.capBlock]! - step ≤ score.first[n]! + 1e-8 do
           throw s!"Speaker {r.val} covered frame {n} before a feasible request"
     unless early == min samples (d.line.before firstUsable) && forced ≤ score.prefixMissed do
-      throw "Missing a forced output before first playback or at a late callback"
+      throw "Oracle miss count exceeds observed misses or the first usable index is inconsistent"
     unless coverageOk s gap frames covered score.prefixMissed do
       throw s!"Too few first crossings at speaker {r.val}, covered {covered} of {frames}"
     let (total,allowance) ← arrivalCharge prices maxPrice deficit
@@ -1052,6 +1084,7 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     result := {result with
       silence := result.silence + weights.missed * samples.toFloat / scale
       forced := result.forced + mandatory
+      shortage := result.shortage + weights.missed * extraMisses.toFloat / scale
       beforeSource := result.beforeSource + weights.missed * early.toFloat / scale
       adjacent := result.adjacent + adjacent.toFloat / scale
       capped := result.capped + debit
@@ -2342,6 +2375,31 @@ def fmtF (x : Float) (dec : Nat := 3) : String :=
 
 private def floats (xs : List Float) := xs.foldl FloatArray.push FloatArray.empty
 
+private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit := do
+  let arrivals : Device := ⟨⟨1,floats [1,2,3]⟩,#[⟨0.5,0,false⟩,⟨1.5,0,false⟩]⟩
+  check (firstPossible arrivals 0.5 3 == 1 && firstPossible arrivals 0.6 3 == 2 &&
+    firstPossible arrivals 1.6 3 == 3 && arrivals.line.before 2 == 1)
+    "an arrival after the request must wait for another block"
+  let stalled := {arrivals with callbacks := #[⟨1,0,false⟩,⟨2.5,0,false⟩]}
+  check (forcedOutputs arrivals 2 1 == (0,0,0) && forcedOutputs stalled 1 0 == (1,0,0) &&
+    forcedOutputs stalled 2 2 == (2,1,1) && forcedOutputs arrivals 2 2 == (1,1,0))
+    "callback equality forces a miss, first-use equality allows playback, overlap counts once"
+  let gaps : Device := ⟨⟨2,floats [0,2,4,6]⟩,#[⟨0,0,false⟩,⟨2,0,false⟩,⟨5,0,false⟩]⟩
+  check (forcedOutputs gaps 6 1 == (4,1,1) && forcedOutputs gaps 5 3 == (4,3,2) &&
+    forcedPrice (5 : Float) 2 4 3 == 18 && forcedPrice (5 : Float) 2 4 0 == 12)
+    "separate runs cannot share the restart credit, only pre-source mutes refund the advance price"
+  let openLine := {gaps with callbacks := #[⟨-1,0,false⟩,⟨1,0,false⟩,⟨3,0,false⟩]}
+  let suffix := {gaps with callbacks := #[⟨-1,0,false⟩,⟨1,0,false⟩,⟨5,0,false⟩]}
+  let (_,low) := arrivalMisses openLine 6 6 2 2 1 0 (floats [0,1,3])
+  let (_,high) := arrivalMisses openLine 6 6 2 2 1 0 (floats [0,6,6])
+  let (forced,extra) := arrivalMisses suffix 6 6 2 2 1 0 (floats [0,4,6])
+  check (low == 0 && high == 3 && forced.count == 2 && forced.adjacent == 1 && extra == 2)
+    "one frame cannot feed six outputs, and later callback failures cannot pay an earlier deficit"
+  let (closed,already) := arrivalMisses gaps 6 6 2 2 1 1 (floats [1,4,5,6])
+  check (closed.count == 4 && closed.adjacent == 1 && already == 0 &&
+    shortageCount (1 : Float) 3 4 0 == 1 && shortageCount (0.5 : Float) 3 4 0 == 0)
+    "the first usable instant is excluded, binding speed is strict and forced misses are counted once"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -2897,18 +2955,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "fresh audio requires room in both budgets and rounds up only fractional slots"
   let shortBuffer := {cfg with capBuffer := 1}
   let cap : Device := ⟨line,#[⟨0.05,0,false⟩]⟩
-  let arrivals : Device := ⟨⟨1,floats [1,2,3]⟩,#[⟨0.5,0,false⟩,⟨1.5,0,false⟩]⟩
-  check (firstPossible arrivals 0.5 3 == 1 && firstPossible arrivals 0.6 3 == 2 &&
-    firstPossible arrivals 1.6 3 == 3 && arrivals.line.before 2 == 1)
-    "an arrival after the request must wait for another block"
-  let stalled := {arrivals with callbacks := #[⟨1,0,false⟩,⟨2.5,0,false⟩]}
-  check (forcedOutputs arrivals 2 1 == (0,0,0) && forcedOutputs stalled 1 0 == (1,0,0) &&
-    forcedOutputs stalled 2 2 == (2,1,1) && forcedOutputs arrivals 2 2 == (1,1,0))
-    "callback equality forces a miss, first-use equality allows playback, overlap counts once"
-  let gaps : Device := ⟨⟨2,floats [0,2,4,6]⟩,#[⟨0,0,false⟩,⟨2,0,false⟩,⟨5,0,false⟩]⟩
-  check (forcedOutputs gaps 6 1 == (4,1,1) && forcedOutputs gaps 5 3 == (4,3,2) &&
-    forcedPrice (5 : Float) 2 4 3 == 18 && forcedPrice (5 : Float) 2 4 0 == 12)
-    "separate runs cannot share the restart credit, only pre-source mutes refund the advance price"
+  checkArrivalMisses check
   let adjusted := crossingGap (1 : Float) 100 105 4
   check (adjusted == -11 && coverageOk 1 adjusted 100 96 5 && !coverageOk 1 adjusted 100 95 5)
     "a five-sample initial run cannot hide a separate restart on every output"
@@ -3366,7 +3413,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.riskBlocked)} " ++
     s!"(radius {fmtF (1000*params.syncBudget)} ms)")
   if o.windows then
-    IO.println (s!"  forced outputs (prefix including warm-up) price {mean (·.arrival.forced)} " ++
+    IO.println (s!"  unavoidable misses (prefix including warm-up) price {mean (·.arrival.forced)} " ++
+      s!"including additional source shortage {mean (·.arrival.shortage)} " ++
       s!"before first usable frame {mean (·.arrival.beforeSource)} adjacent pairs/s {mean (·.arrival.adjacent)}")
     IO.println (s!"  arrival floor " ++
       s!"capped price {mean (·.arrival.capped)} " ++

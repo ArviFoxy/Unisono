@@ -373,6 +373,72 @@ private theorem cursor_le (hs' : 0 ≤ s) (k : ℕ) : cursor f s k ≤ maxPlayed
     exact le_maxPlayed hx (by omega)
 
 include hs hpos hstep in
+private theorem cursor_prefix (hs1 : s ≤ 1) (gate : ℕ → Bool)
+    (hg : ∀ k, gate k → f k = none) (k : ℕ) :
+    s * k + adjacentMisses gate (k+1) ≤ cursor f s k + (1+s) * missedBefore f (k+1) := by
+  induction k with
+  | zero =>
+    rw [adjacentMisses, Nat.cast_zero, mul_zero, zero_add, missedBefore_succ,
+      show missedBefore f 0 = 0 from Finset.sum_range_zero _, zero_add]
+    cases h : f 0 with
+    | none =>
+      rw [missedAt_of_none h]
+      simp [cursor,h,lastPlayed]
+    | some x =>
+      simp only [cursor, lastPlayed_succ_some h, Option.getD_some, h,
+        Option.isSome_some, ↓reduceIte, sub_zero]
+      exact add_nonneg (hpos _ _ h) (by positivity)
+  | succ k ih =>
+    rw [Nat.cast_succ, missedBefore_succ f (k+1), adjacentMisses, Nat.cast_add, Nat.cast_add]
+    split
+    next h =>
+      obtain ⟨ha,hb⟩ := Bool.and_eq_true _ _ |>.mp h
+      have he : cursor f s (k+1) = cursor f s k := by
+        simp only [cursor, hg k ha, hg (k+1) hb, lastPlayed_succ_none (hg (k+1) hb)]
+      rw [he, missedAt_of_none (hg (k+1) hb), Nat.cast_one]
+      linarith only [ih]
+    rw [Nat.cast_zero]
+    linarith only [ih,cursor_step f hs hpos hstep hs1 k]
+
+include hs hpos hstep in
+/-- If the first k outputs cannot reach frame n, even the slowest
+continuous player must pay for any excess demand. Strictly less than
+n frames are available, so equality at an integer costs another miss. -/
+theorem shortageCount_le (hs1 : s ≤ 1) (gate : ℕ → Bool)
+    (hg : ∀ k, gate k → f k = none) {k n : ℕ} (h : maxPlayed f k < n) :
+    shortageCount s n k (adjacentMisses gate k) ≤ missedBefore f k := by
+  let a := s * ((k : ℝ)-1) + adjacentMisses gate k - n
+  have hx : a < (1+s) * missedBefore f k := by
+    unfold a
+    cases k with
+    | zero =>
+      rw [adjacentMisses, Nat.cast_zero, show missedBefore f 0 = 0 from Finset.sum_range_zero _,
+        Nat.cast_zero, mul_zero]
+      change (0 : ℝ) < n at h
+      linarith only [h,hs]
+    | succ k =>
+      rw [Nat.cast_succ, add_sub_cancel_right]
+      linarith only [h,cursor_prefix f hs hpos hstep hs1 gate hg k,cursor_le f hs k]
+  change (if decide (a < 0) then 0 else ⌊a / (1+s)⌋₊ + 1) ≤ _
+  simp only [decide_eq_true_eq]
+  split
+  · exact Nat.zero_le _
+  next hn =>
+    have hd : a / (1+s) < (missedBefore f k : ℝ) :=
+      (div_lt_iff₀ (by positivity)).mpr (by linarith only [hx])
+    exact Nat.cast_lt.mp ((Nat.floor_le (div_nonneg (not_lt.mp hn) (by positivity))).trans_lt hd)
+
+/-- A forced output pays at least one miss. Excess misses in an
+earlier prefix are still present after subtracting all later forced outputs. -/
+theorem missed_surplus_mono (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none) :
+    Monotone fun k => missedBefore f k - ∑ i ∈ range k, (gate i).toNat := by
+  refine monotone_nat_of_le_succ fun k => ?_
+  rw [missedBefore_succ, sum_range_succ]
+  cases h : gate k with
+  | false => rw [Bool.toNat_false]; omega
+  | true => rw [missedAt_of_none (hg k h), Bool.toNat_true]; omega
+
+include hs hpos hstep in
 /-- Between a crossing and an output still preceding the first possible
 use of m, at most m - n frames of progress are free. -/
 theorem advance_count (hs1 : s ≤ 1) {i j K n m W : ℕ} {y : ℝ}

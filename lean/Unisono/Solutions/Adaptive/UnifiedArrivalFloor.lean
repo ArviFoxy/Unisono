@@ -30,7 +30,9 @@ every speaker crosses. Subtract a capped
 allowance for frames a competing controller may omit or replay under
 its speed constraint. Charge outputs before first use and late callbacks
 once. A run of forced misses can only restart once, and a miss before
-the first possible play cannot interrupt an earlier crossing.
+the first possible play cannot interrupt an earlier crossing. At each
+later block deadline, compare demand at minimum speed to the available
+source. Only the largest shortage beyond forced outputs is additional.
 -/
 
 @[expose] public noncomputable section
@@ -634,6 +636,56 @@ theorem forcedOutputs_le (T : Time) :
   rw [missedAt_of_none (forced_none dep p la r τ hstar T k h)]
   exact le_rfl
 
+/-- Extra misses forced by the demand for a later lookahead block.
+Count only outputs strictly before its first possible use. Subtract
+the forced outputs in this same prefix, including overlapping causes. -/
+def shortageAt (T : Time) (u : ℝ) (b : ℕ) : ℕ :=
+  let n := lookaheadStart (dep.devBlockSize none) la.val b
+  if n = 0 ∨ (captured dep p T).card ≤ n then 0 else
+    let gate := forcedAt dep p la r T
+    let t := usableAt dep p r (handover dep p la n) T
+    let k := min (speakerSampleCount dep p r T) (speakerSampleCount dep p r t)
+    shortageCount (1-u) n k (adjacentMisses gate k) - ∑ i ∈ range k, (gate i).toNat
+
+/-- Different deadlines can witness the same shortage. Keep the largest
+additional count, then include the forced outputs of the entire prefix. -/
+def supplyMisses (T : Time) (u : ℝ) : ℕ :=
+  let bs := dep.devBlockSize none
+  let blocks := ((captured dep p T).card + la.val - 1 + bs - 1) / bs
+  forcedOutputs dep p la r T + (range blocks).sup (shortageAt dep p la r T u)
+
+include hstar in
+theorem supplyMisses_le (T : Time) {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+    (hs : τ.WithinStep (unifiedWorld dep p) la u) :
+    supplyMisses dep p la r T u ≤
+      missedBefore (τ.plays (unifiedWorld dep p) la r) (speakerSampleCount dep p r T) := by
+  let f := τ.plays (unifiedWorld dep p) la r
+  let K := speakerSampleCount dep p r T
+  let gate := forcedAt dep p la r T
+  have hg : ∀ i, gate i → f i = none := forced_none dep p la r τ hstar T
+  have base := forcedOutputs_le dep p la r τ hstar T
+  unfold supplyMisses
+  refine le_trans (Nat.add_le_add_left ?_ _) (Nat.add_sub_of_le base).le
+  refine Finset.sup_le fun b _ => ?_
+  let n := lookaheadStart (dep.devBlockSize none) la.val b
+  let t := usableAt dep p r (handover dep p la n) T
+  let k := min K (speakerSampleCount dep p r t)
+  unfold shortageAt
+  dsimp only
+  split
+  · exact Nat.zero_le _
+  next hn =>
+    have ht : maxPlayed f k < n := by
+      refine before_position f (Nat.pos_of_ne_zero (not_or.mp hn).1) k ?_
+      intro i hi y hy
+      exact lt_of_not_ge fun h => Nat.find_min (exists_out_ge dep p r t)
+        (hi.trans_le (min_le_right ..)) (needed_by dep p la r τ hstar T hy h).2
+    have h := shortageCount_le f (sub_nonneg.mpr hu'.le)
+      (fun _ _ hy => τ.nonneg_of_plays _ _ hy) (fun j x y hx hy hxy hxy' => by
+        have he := (abs_le.mp (hs r j x y hx hy hxy hxy')).1
+        linarith only [he]) (sub_le_self _ hu) gate hg ht
+    exact (Nat.sub_le_sub_right h _).trans (missed_surplus_mono f gate hg (min_le_left K _))
+
 include hstar in
 private theorem early_before_crossings (T : Time) (k : ℕ) (hk : beforeSource dep p la r T k) :
     let f := τ.plays (unifiedWorld dep p) la r
@@ -720,11 +772,24 @@ def framePrice (n : ℕ) : ℝ :=
     (w.source.capture (n+1) - w.source.capture n)
 
 /-- Choose the cap after observing prices, without knowing which
-crossings the competing policy will omit. The forced callback term
+crossings the competing policy will omit. The minimum miss payment
 is fixed and the deficit includes the crossings it can hide. -/
 def cappedFloor (B : Finset ℕ) (price : ℕ → ℝ) (s cost fixed deficit : ℝ) : ℝ≥0∞ :=
   ⨆ z : {z : ℝ // 0 ≤ z ∧ z * crossingLoss s ≤ cost},
     ENNReal.ofReal (fixed + max 0 ((∑ n ∈ B, min z.val (price n)) - z.val * deficit))
+
+/-- Increasing the guaranteed number of misses also increases the
+allowance for omitted crossings. At any admissible price cap the
+allowance grows no faster than the payment, even with a fixed debit. -/
+theorem cappedFloor_mono_misses (B : Finset ℕ) (price : ℕ → ℝ) (s gap credit : ℝ)
+    {cost a b : ℝ} (hc : 0 ≤ cost) (hab : a ≤ b) :
+    cappedFloor B price s cost (cost*a + credit) (gap + crossingLoss s * a) ≤
+      cappedFloor B price s cost (cost*b + credit) (gap + crossingLoss s * b) := by
+  unfold cappedFloor
+  refine iSup_mono fun z => ENNReal.ofReal_le_ofReal ?_
+  rw [add_max, add_max, add_zero, add_zero]
+  refine max_le_max (add_le_add (mul_le_mul_of_nonneg_left hab hc) le_rfl) ?_
+  linarith only [mul_nonneg (sub_nonneg.mpr z.property.2) (sub_nonneg.mpr hab)]
 
 /-- A finite certificate for the supremum used by both arrival charges.
 At a tie, count prices strictly above the cap for its right derivative
@@ -780,7 +845,7 @@ subtraction pays for initial offsets, fractional progress and speed. -/
 def speakerFloor (u : ℝ) : ℝ≥0∞ :=
   let B := captured dep p T
   let K := speakerSampleCount dep p r T
-  let forced := (forcedOutputs dep p la r T : ℝ)
+  let forced := (supplyMisses dep p la r T u : ℝ)
   let deficit := crossingGap (1-u) B.card K (adjacentMisses (forcedAt dep p la r T) K) +
         crossingLoss (1-u) * forced
   cappedFloor B (framePrice dep p la r c T) (1-u) c.missed (c.missed * forced) deficit
@@ -820,12 +885,12 @@ def recoveryPrice (u : ℝ) (plan : RecoveryPlan) (n : ℕ) : ℝ :=
     (recoverySlope short (1+u) (plan.share n))
 
 /-- Allocate v out of each missed output to earlier crossings and use
-the remainder for omitted crossings and mandatory callback failures.
+the remainder for omitted crossings and unavoidable misses.
 The two uses of the missed price must fit together on each path. -/
 def advanceFloor (u : ℝ) : ℝ≥0∞ :=
   let B := captured dep p T
   let K := speakerSampleCount dep p r T
-  let forced := (forcedOutputs dep p la r T : ℝ)
+  let forced := (supplyMisses dep p la r T u : ℝ)
   let deficit := crossingGap (1-u) B.card K (adjacentMisses (forcedAt dep p la r T) K) +
         crossingLoss (1-u) * forced
   ⨆ (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val),
@@ -838,7 +903,7 @@ by a hole here. Subtract all shares once outside the capped sum. -/
 def recoveryFloor (u : ℝ) : ℝ≥0∞ :=
   let B := captured dep p T
   let K := speakerSampleCount dep p r T
-  let forced := (forcedOutputs dep p la r T : ℝ)
+  let forced := (supplyMisses dep p la r T u : ℝ)
   let deficit := crossingGap (1-u) B.card K (adjacentMisses (forcedAt dep p la r T) K) +
         crossingLoss (1-u) * forced
   ⨆ (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val) (past : RecoveryPlan),
@@ -881,10 +946,15 @@ theorem uniform_le_advanceFloor (u : ℝ) (W : ℕ+) (v : Set.Icc (0 : ℝ) c.mi
     simp only [advanceFramePrice,intervalFramePrice,AdvancePlan.uniform,eq]
   intro B K forced deficit
   rw [he]
-  exact le_iSup_of_le v (le_iSup_of_le (AdvancePlan.uniform v.property.1 W ref) le_rfl)
+  refine le_iSup_of_le v (le_iSup_of_le (AdvancePlan.uniform v.property.1 W ref) ?_)
+  exact cappedFloor_mono_misses B _
+    (1-u) (crossingGap (1-u) B.card K (adjacentMisses (forcedAt dep p la r T) K))
+    (v.val * earlyOutputs dep p la r T) (sub_nonneg.mpr v.property.2)
+    (Nat.cast_le.mpr (show forcedOutputs dep p la r T ≤ supplyMisses dep p la r T u from
+      Nat.le_add_right _ _))
 
 include hstar in
-private theorem speakerFloor_le {u : ℝ} (hu' : u < 1)
+private theorem speakerFloor_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u)
     (hsub : crossings dep p la r τ T ⊆ captured dep p T) :
     speakerFloor dep p la r c T u ≤
@@ -892,7 +962,7 @@ private theorem speakerFloor_le {u : ℝ} (hu' : u < 1)
       (c.missed : ℝ≥0∞) * missedBefore (τ.plays (unifiedWorld dep p) la r) (speakerSampleCount dep p r T) := by
   refine iSup_le fun z => ?_
   have h := capped_sum (price := framePrice dep p la r c T)
-    (forcedOutputs_le dep p la r τ hstar T) c.missed.coe_nonneg hsub z.property.1 z.property.2
+    (supplyMisses_le dep p la r τ hstar T hu hu' hs) c.missed.coe_nonneg hsub z.property.1 z.property.2
     (uncovered_count hsub (count_crossings dep p la r τ hstar T hu' hs))
   refine le_trans (ENNReal.ofReal_le_ofReal h) ?_
   rw [ENNReal.ofReal_add (sum_nonneg fun _ _ => le_max_left ..) (by positivity),
@@ -1035,7 +1105,7 @@ private theorem recoveryFloor_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
       (mem_Ico.mp hm).2).trans ((mem_captured dep p).mp (hsub hn)))
   have h := capped_recovery (price := fun n => max (intervalFramePrice dep p la r c T u plan n)
     (recoveryPrice dep p la r c T u past n))
-    (forcedOutputs_le dep p la r τ hstar T) hv hsub z.property.1 z.property.2
+    (supplyMisses_le dep p la r τ hstar T hu hu' hs) hv hsub z.property.1 z.property.2
     (uncovered_count hsub (count_crossings dep p la r τ hstar T hu' hs)) past hprev
   let credit := v.val * earlyOutputs dep p la r T
   have hp : 0 ≤ credit := mul_nonneg v.property.1 (Nat.cast_nonneg _)
@@ -1363,14 +1433,14 @@ plus the incident sync pairs of one reference. Otherwise one cap pays
 for the entire frame. The choice can use the physical path but cannot
 use the playback of the comparator. -/
 def jointPrefix (u : ℝ) : ℝ≥0∞ :=
-  let forced := ∑ i : Fin R, forcedOutputs dep p la i T
+  let forced := ∑ i : Fin R, supplyMisses dep p la i T u
   let deficit := gapSum dep p la T u + crossingLoss (1-u) * forced
   ⨆ ref : ℕ → Fin R, (R : ℝ≥0∞)⁻¹ *
     cappedFloor (captured dep p T) (fun n => jointFramePrice dep p la c T (ref n) n)
       (1-u) c.missed ((c.missed : ℝ) * forced) deficit
 
 include hstar in
-theorem jointPrefix_le {u : ℝ} (hu' : u < 1)
+theorem jointPrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u) :
     jointPrefix dep p la c T u ≤
       (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T := by
@@ -1380,7 +1450,7 @@ theorem jointPrefix_le {u : ℝ} (hu' : u < 1)
   refine iSup_le fun z => ?_
   have hsub : commonCrossings dep p la τ T ⊆ captured dep p T := filter_subset _ _
   have h := capped_sum (price := fun n => jointFramePrice dep p la c T (ref n) n)
-    (sum_le_sum (s := univ) fun i _ => forcedOutputs_le dep p la i τ hstar T)
+    (sum_le_sum (s := univ) fun i _ => supplyMisses_le dep p la i τ hstar T hu hu' hs)
     c.missed.coe_nonneg hsub z.property.1 z.property.2
     (joint_uncovered dep p la τ hstar T hu' hs)
   refine le_trans (mul_le_mul_right (ENNReal.ofReal_le_ofReal h) _) ?_
@@ -1398,7 +1468,7 @@ theorem jointPrefix_le {u : ℝ} (hu' : u < 1)
 and the future request price. Their references may differ. The interval
 plan is shared across all speakers, so changing references is safe. -/
 def jointFuturePrefix (u : ℝ) : ℝ≥0∞ :=
-  let forced := ∑ i : Fin R, forcedOutputs dep p la i T
+  let forced := ∑ i : Fin R, supplyMisses dep p la i T u
   let early := ∑ i : Fin R, earlyOutputs dep p la i T
   let deficit := gapSum dep p la T u + crossingLoss (1-u) * forced
   ⨆ (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val)
@@ -1475,7 +1545,7 @@ theorem jointFuturePrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   have hv := sub_nonneg.mpr v.property.2
   have h := capped_sum (price := fun n => max (jointFramePrice dep p la c T (ref n) n)
       (futurePrice dep p la c T u plan (next n) n))
-    (sum_le_sum (s := univ) fun i _ => forcedOutputs_le dep p la i τ hstar T)
+    (sum_le_sum (s := univ) fun i _ => supplyMisses_le dep p la i τ hstar T hu hu' hs)
     hv hsub z.property.1 z.property.2 (joint_uncovered dep p la τ hstar T hu' hs)
   let credit := v.val * (↑(∑ i, earlyOutputs dep p la i T) : ℝ)
   have hp : 0 ≤ credit := mul_nonneg v.property.1 (Nat.cast_nonneg _)
@@ -1508,7 +1578,7 @@ theorem independentPrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   have hsub (r) : crossings dep p la r τ T ⊆ captured dep p T :=
     fun _ hn => (crossing_delay dep p la r τ hstar hn).1
   refine le_trans (mul_le_mul_right (sum_le_sum fun r _ =>
-    max_le ((speakerFloor_le dep p la r τ hstar c T hu' hs (hsub r)).trans
+    max_le ((speakerFloor_le dep p la r τ hstar c T hu hu' hs (hsub r)).trans
       (add_le_add (sum_le_sum fun _ hn => crossing_price dep p la r τ hstar c T hn) le_rfl))
       (recoveryFloor_le dep p la r τ hstar c T hu hu' hs (hsub r))) _) ?_
   rw [sum_add_distrib,mul_add]
@@ -1529,7 +1599,7 @@ theorem prefixCharge_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     prefixCharge dep p la c T u ≤
       (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T :=
   max_le (max_le (independentPrefix_le dep p la τ hstar c T hu hu' hs)
-    (jointPrefix_le dep p la τ hstar c T hu' hs))
+    (jointPrefix_le dep p la τ hstar c T hu hu' hs))
     (jointFuturePrefix_le dep p la τ hstar c T hu hu' hs)
 
 /-- A bounded observation for the two long-run expected cost conventions.
