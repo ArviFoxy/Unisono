@@ -174,6 +174,19 @@ def shortageCount (s : K) (n samples adjacent : Nat) : Nat :=
   if AlgScalar.lt excess s0 then 0
   else AlgScalar.floorNat (sDiv excess (sAdd s1 s)) + 1
 
+/-- Minimum progress still unpaid before the first possible use of
+frame n. There are K-1 steps. Each forced silence already pays for
+one step. Count only those in this same prefix. -/
+def restartDeficit (s : K) (n samples forced : Nat) : K :=
+  sMax s0 (sSub (sMul s (sSub (sSub (AlgScalar.ofNat samples) s1)
+    (AlgScalar.ofNat forced))) (AlgScalar.ofNat n))
+
+/-- One missed sample can pay for one unit of lost progress. A break
+can pay for the minimum step s > 0, even if the restart replays audio.
+Price the deficit at the cheaper of these two rates. -/
+def restartPrice (missed breaks s deficit : K) : K :=
+  sMul (sMin missed (sDiv breaks s)) deficit
+
 /-- First source position whose lookahead ends in block b or later. -/
 def lookaheadStart (bs la b : Nat) : Nat := b * bs - (la - 1)
 

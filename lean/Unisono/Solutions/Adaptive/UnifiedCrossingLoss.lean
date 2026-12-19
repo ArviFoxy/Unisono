@@ -438,6 +438,119 @@ theorem missed_surplus_mono (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = 
   | false => rw [Bool.toNat_false]; omega
   | true => rw [missedAt_of_none (hg k h), Bool.toNat_true]; omega
 
+/-- A break is billed at the last played sample, even if silence lasts
+through the end of the prefix. -/
+def breaksBefore (k : ℕ) : ℕ := ∑ i ∈ range k, discontinuityAt f i
+
+private theorem pays_break {k : ℕ} {x : ℝ} (hx : f k = some x) (hc : ¬ PlaysContinuously f k) :
+    discontinuityAt f k = 1 :=
+  ite_eq_left ⟨by rw [hx]; rfl, hc⟩
+
+include hs hpos hstep in
+/-- Reserve s at the start of silence. The break pays for this reserve
+once, and the first played sample spends it. Replays pay for any
+backward motion separately. A forced silence costs only s here. -/
+private theorem restart_step (hs1 : s ≤ 1) (gate : ℕ → Bool)
+    (hg : ∀ k, gate k → f k = none) (k : ℕ) :
+    cursor f s k + s + (1-s) * (gate (k+1)).toNat ≤
+      cursor f s (k+1) + missedAt f (k+1) + s * discontinuityAt f k := by
+  have hd := mul_nonneg hs (Nat.cast_nonneg (α := ℝ) (discontinuityAt f k))
+  unfold cursor
+  cases hy : f (k+1) with
+  | none =>
+    have hb : (1-s) * ((gate (k+1)).toNat : ℝ) ≤ 1-s := by
+      cases gate (k+1) <;> simp [hs1]
+    rw [lastPlayed_succ_none hy, missedAt_of_none hy]
+    cases hx : f k with
+    | none =>
+      simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte, Nat.cast_one]
+      linarith only [hb,hd]
+    | some x =>
+      have hc : ¬ PlaysContinuously f k := by
+        rintro ⟨_,_,_,h,_⟩
+        rw [hy] at h
+        contradiction
+      rw [pays_break f hx hc]
+      simp only [Option.isSome_none, Option.isSome_some, Bool.false_eq_true, ↓reduceIte, Nat.cast_one]
+      linarith only [hb]
+  | some y =>
+    have ng : gate (k+1) = false :=
+      Bool.eq_false_iff.mpr fun h => by rw [hg _ h] at hy; contradiction
+    rw [lastPlayed_succ_some hy, Option.getD_some, ng, Bool.toNat_false, Nat.cast_zero, mul_zero]
+    have hr := replay_paid f hy (hpos _ _ hy)
+    cases hx : f k with
+    | none =>
+      simp only [Option.isSome_none, Option.isSome_some, Bool.false_eq_true, ↓reduceIte]
+      linarith only [hr,hd]
+    | some x =>
+      rw [lastPlayed_succ_some hx, Option.getD_some] at hr ⊢
+      simp only [Option.isSome_some, ↓reduceIte]
+      by_cases hc : PlaysContinuously f k
+      · obtain ⟨a,b,ha,hb,h₁,h₂⟩ := hc
+        rw [hx,Option.some.injEq] at ha
+        rw [hy,Option.some.injEq] at hb
+        subst a b
+        linarith only [hstep k x y hx hy h₁ h₂,hd,Nat.cast_nonneg (α := ℝ) (missedAt f (k+1))]
+      rw [pays_break f hx hc, Nat.cast_one]
+      linarith only [hr]
+
+include hs hpos hstep in
+private theorem restart_prefix (hs1 : s ≤ 1) (gate : ℕ → Bool)
+    (hg : ∀ k, gate k → f k = none) (k : ℕ) :
+    s * k + (1-s) * (∑ i ∈ range (k+1), (gate i).toNat : ℕ) ≤
+      cursor f s k + missedBefore f (k+1) + s * breaksBefore f k := by
+  induction k with
+  | zero =>
+    rw [Nat.cast_zero, mul_zero, zero_add, sum_range_one, missedBefore_succ,
+      show missedBefore f 0 = 0 from sum_range_zero _, zero_add,
+      show breaksBefore f 0 = 0 from sum_range_zero _, Nat.cast_zero, mul_zero, add_zero]
+    cases h : f 0 with
+    | none =>
+      rw [missedAt_of_none h, Nat.cast_one]
+      have hb : (1-s) * ((gate 0).toNat : ℝ) ≤ 1-s := by
+        cases gate 0 <;> simp [hs1]
+      simp only [cursor,h,lastPlayed,Option.isSome_none,Bool.false_eq_true,↓reduceIte,
+        Option.getD_none, zero_sub]
+      linarith only [hb]
+    | some x =>
+      have ng : gate 0 = false := Bool.eq_false_iff.mpr fun h' => by rw [hg _ h'] at h; contradiction
+      simp only [cursor,lastPlayed_succ_some h,Option.getD_some,h,Option.isSome_some,↓reduceIte,
+        sub_zero,ng,Bool.toNat_false,Nat.cast_zero,mul_zero]
+      exact add_nonneg (hpos _ _ h) (Nat.cast_nonneg _)
+  | succ k ih =>
+    have he : breaksBefore f (k+1) = breaksBefore f k + discontinuityAt f k := sum_range_succ _ _
+    rw [Nat.cast_succ,sum_range_succ,missedBefore_succ f (k+1),he,Nat.cast_add,Nat.cast_add,Nat.cast_add]
+    linarith only [ih,restart_step f hs hpos hstep hs1 gate hg k]
+
+include hs hpos hstep in
+/-- A shortfall of available source can be paid for with missed
+samples or by interrupting playback. Neither can be reused across
+deadlines, so bound each deficit by the same total budget. -/
+theorem restartDeficit_le (hs1 : s ≤ 1) (gate : ℕ → Bool)
+    (hg : ∀ k, gate k → f k = none) {k K n : ℕ} (hk : k ≤ K) (h : maxPlayed f k < n) :
+    restartDeficit s n k (∑ i ∈ range k, (gate i).toNat) ≤
+      ((missedBefore f K - ∑ i ∈ range K, (gate i).toNat : ℕ) : ℝ) + s * breaksBefore f K := by
+  change max 0 (s * ((k : ℝ) - 1 - (∑ i ∈ range k, (gate i).toNat : ℕ)) - n) ≤ _
+  have hz := add_nonneg
+    (Nat.cast_nonneg (α := ℝ) (missedBefore f K - ∑ i ∈ range K, (gate i).toNat))
+    (mul_nonneg hs (Nat.cast_nonneg (α := ℝ) (breaksBefore f K)))
+  refine max_le hz ?_
+  cases k with
+  | zero =>
+    rw [Nat.cast_zero, sum_range_zero, Nat.cast_zero]
+    linarith only [hz,hs,Nat.cast_nonneg (α := ℝ) n]
+  | succ k =>
+    have hb : breaksBefore f k ≤ breaksBefore f K :=
+      sum_le_sum_of_subset (range_mono (Nat.le_of_succ_le hk))
+    have hpaid : missedBefore f (k+1) ≤
+        (missedBefore f K - ∑ i ∈ range K, (gate i).toNat) + ∑ i ∈ range (k+1), (gate i).toNat :=
+      Nat.sub_le_iff_le_add.mp (missed_surplus_mono f gate hg hk)
+    have hcast := Nat.cast_le (α := ℝ) |>.mpr hpaid
+    rw [Nat.cast_add] at hcast
+    rw [Nat.cast_succ]
+    linarith only [restart_prefix f hs hpos hstep hs1 gate hg k,
+      (cursor_le f hs k).trans_lt h, hcast, mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hb) hs]
+
 include hs hpos hstep in
 /-- Between a crossing and an output still preceding the first possible
 use of m, at most m - n frames of progress are free. -/

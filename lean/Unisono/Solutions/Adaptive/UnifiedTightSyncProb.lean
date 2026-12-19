@@ -80,15 +80,17 @@ theorem baseRtt_symm (θ : HyperPaths H R) (i j : H) :
     have hz : pairOf i j h = pairOf j i hji := Subtype.ext Sym2.eq_swap
     rw [hz]; simp only [PathSample.xiPairNet, max_comm]
 
-/-- Even with no extra jitter or retries, a packet must first clear the sender,
-link and MAC queues before incurring the base transit and NIC delays. -/
-theorem hol_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+/-- Keep the power-save delay at the actual MAC departure. A change
+of regime can affect this wait between successive transmissions. -/
+theorem beacon_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
     (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
-    PathSample.released θ ω i j s +
+    let h := PathSample.released θ ω i j s +
         backlog (PathSample.macHolPaused θ ω i j) (PathSample.released θ ω i j s)
+    h + PathSample.beaconWait θ ω i j h
         + PathSample.txNicBase θ ω i + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
         + PathSample.rxNicBase θ ω j
       ≤ PathSample.reaches θ ω dep i j s q := by
+  dsimp only
   have hrxj := PathSample.rxJitter_nonneg θ ω j (PathSample.arrivesAtRx θ ω dep i j s q)
   set lv := s + backlog (PathSample.hostPaused θ ω i) s
   set rel := lv + backlog (PathSample.linkPaused θ ω i j) lv
@@ -97,7 +99,6 @@ theorem hol_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
   set ct := lv + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
   set sb := backlog (PathSample.mediumStorm θ ω i) lv
   set chb := backlog (PathSample.channelStorm θ ω) ct
-  have hbc : 0 ≤ PathSample.beaconWait θ ω i j hol := PathSample.beaconWait_nonneg θ ω i j hol
   have h3 : 0 ≤ PathSample.stormCouplingAt θ i lv * sb :=
     mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
   have h4 : 0 ≤ PathSample.channelCouplingAt θ i j rel ct * chb :=
@@ -138,14 +139,27 @@ theorem hol_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
   have hreach : PathSample.reaches θ ω dep i j s q
       = PathSample.arrivesAtRx θ ω dep i j s q + PathSample.rxNicBase θ ω j
         + PathSample.rxJitter θ ω j (PathSample.arrivesAtRx θ ω dep i j s q) := rfl
-  have htx_ge : hol ≤ tx := le_add_of_nonneg_right hbc
-  have harr_ge : hol + PathSample.txNicBase θ ω i
+  have harr_ge : tx + PathSample.txNicBase θ ω i
       + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
       ≤ PathSample.arrivesAtRx θ ω dep i j s q := by
-    rw [harr]; linarith only [htx_ge, h3, h4, h5, h7, hmac, h8, h9]
-  change hol + PathSample.txNicBase θ ω i + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+    rw [harr]
+    linarith only [h3, h4, h5, h7, hmac, h8, h9]
+  change tx + PathSample.txNicBase θ ω i + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
     + PathSample.rxNicBase θ ω j ≤ _
   rw [hreach]; linarith only [harr_ge, hrxj]
+
+/-- Even with no extra jitter or retries, a packet must first clear the sender,
+link and MAC queues before incurring the base transit and NIC delays. -/
+theorem hol_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+    (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
+    PathSample.released θ ω i j s +
+        backlog (PathSample.macHolPaused θ ω i j) (PathSample.released θ ω i j s)
+        + PathSample.txNicBase θ ω i + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+        + PathSample.rxNicBase θ ω j
+      ≤ PathSample.reaches θ ω dep i j s q := by
+  refine le_trans ?_ (beacon_add_baseFwd_le_reaches θ ω dep i j s q)
+  exact add_le_add_left (add_le_add_left (add_le_add_left
+    (le_add_of_nonneg_right (PathSample.beaconWait_nonneg ..)) _) _) _
 
 /-- Deterministic lower bound on physical packet arrival time `reaches`:
 every packet sent from `i` to `j` at true time `s` takes at least

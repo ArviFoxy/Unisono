@@ -33,6 +33,8 @@ once. A run of forced misses can only restart once, and a miss before
 the first possible play cannot interrupt an earlier crossing. At each
 later block deadline, compare demand at minimum speed to the available
 source. Only the largest shortage beyond forced outputs is additional.
+Alternatively price both missed samples and breaks against the same
+shortage. Take the better of these overlapping bounds for each speaker.
 -/
 
 @[expose] public noncomputable section
@@ -42,8 +44,8 @@ open MeasureTheory Filter Finset
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Solutions.Adaptive.UnifiedBoundKernel
-open Unisono.Spec.GenerativeWorld (backlog handledAt handledAt_mono)
-open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel (readyAfter)
+open Unisono.Spec.GenerativeWorld (Tame backlog handledAt handledAt_mono)
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel (readyAfter stormRelease beaconRelease)
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_capture_lt_bound)
 
 variable {H M : Type} {R : ℕ} [DecidableEq H]
@@ -52,17 +54,89 @@ variable {H M : Type} {R : ℕ} [DecidableEq H]
 section Network
 open Unisono.Spec.UnifiedWorld.PathSample
 
-/-- Earliest observation allowed by the FIFO queues and base transit.
-A lost packet need not wait for the outage to end, but any delivery
-must have a release at which the outage backlog has cleared. -/
+private theorem cleared {X : Time → ℝ} (ht : Tame X) (hm : Monotone X)
+    {x y : Time} (h : x ≤ y) (hc : ¬ 0 < backlog X y) : backlog X x ≤ y - x :=
+  le_sub_iff_add_le'.mpr ((handledAt_mono ht hm h).trans (add_le_of_nonpos_right (le_of_not_gt hc)))
+
+/-- A successful send must avoid the intersection of the loss interval
+with the union of the two storms. No independence of queues is used. -/
+private theorem stormRelease_le (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H)
+    {t s : Time} {q : ℕ} (h : leaves θ ω i t ≤ leaves θ ω i s)
+    (hs : ¬ lost θ ω dep i j s q) :
+    stormRelease (backlog (stormLoss θ ω i j)) (backlog (mediumStorm θ ω i))
+      (backlog (channelStorm θ ω)) (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender)
+      (leaves θ ω i t) ≤ leaves θ ω i s := by
+  let off := baseSplit θ ω i dep.sender * baseRtt θ i dep.sender
+  let x := leaves θ ω i t
+  let y := leaves θ ω i s
+  change x + min (backlog (stormLoss θ ω i j) x)
+    (max (backlog (mediumStorm θ ω i) x) (backlog (channelStorm θ ω) (x + off))) ≤ y
+  apply le_sub_iff_add_le'.mp
+  by_cases hl : 0 < backlog (stormLoss θ ω i j) y
+  · have hc : ¬ (0 < backlog (mediumStorm θ ω i) y ∨ 0 < backlog (channelStorm θ ω) (y + off)) :=
+      fun hb => hs (Or.inr (Or.inr (Or.inr ⟨hb,hl⟩)))
+    refine min_le_of_right_le (max_le ?_ ?_)
+    · exact cleared (switchedCox_tame ..) (switchedCox_monotone ..) h (fun hm => hc (.inl hm))
+    · rw [← add_sub_add_right_eq_sub y x off]
+      exact cleared (switchedCox_tame ..) (switchedCox_monotone ..)
+        (add_le_add_left h off) (fun hm => hc (.inr hm))
+  · exact min_le_of_left_le (cleared (switchedCox_tame ..) (switchedCox_monotone ..) h hl)
+
+/-- Phase wrap increases the release time. Between wraps the slope
+is one minus the power-save amplitude. -/
+private theorem beacon_mono {a T x y : ℝ} (phase : ℝ) (hT : 0 < T)
+    (ha : 0 ≤ a) (ha' : a ≤ 1) (h : x ≤ y) :
+    x + a*T*(1 - Int.fract (x/T + phase)) ≤ y + a*T*(1 - Int.fract (y/T + phase)) := by
+  have hf : (⌊x/T + phase⌋ : ℝ) ≤ (⌊y/T + phase⌋ : ℝ) :=
+    Int.cast_le.mpr (Int.floor_le_floor (add_le_add_left (div_le_div_of_nonneg_right h hT.le) phase))
+  have hd : Int.fract (y/T + phase) - Int.fract (x/T + phase) ≤ (y-x)/T := by
+    rw [sub_div, Int.fract, Int.fract]
+    linarith only [hf]
+  have ht := mul_le_mul_of_nonneg_left hd (mul_nonneg ha hT.le)
+  rw [mul_assoc a T ((y-x)/T), mul_div_cancel₀ _ hT.ne'] at ht
+  linarith only [ht, mul_le_mul_of_nonneg_right ha' (sub_nonneg.mpr h)]
+
+omit [DecidableEq H] in
+/-- A later packet can beat the predicted beacon time only if its
+link has changed regime by then. The switch index never decreases. -/
+theorem beaconRelease_le (i j : H) {x y : Time} (h : x ≤ y) :
+    let θ := extractHyper p.1
+    let ω := extractDyn p.2
+    beaconRelease (linkRegime θ i j) (beaconWait θ ω i j) x ≤ y + beaconWait θ ω i j y := by
+  intro θ ω
+  have hy := le_add_of_nonneg_right (a := y) (beaconWait_nonneg θ ω i j y)
+  unfold beaconRelease
+  dsimp only
+  split
+  next he =>
+    by_cases hz : x + beaconWait θ ω i j x ≤ y
+    · exact hz.trans hy
+    have hm : Monotone (linkRegime θ i j) :=
+      regimeIdx_mono ((extractRegular p.1 p.2).swLink_mono i j) (logNorm_pos _ _ _).le
+    have heq : linkRegime θ i j y = linkRegime θ i j x :=
+      le_antisymm ((hm (le_of_not_ge hz)).trans_eq he.symm) (hm h)
+    change x + beaconWait θ ω i j x ≤ _
+    unfold beaconWait
+    rw [heq]
+    refine beacon_mono _ (logNorm_pos _ _ _) ?_ ?_ h
+    · exact mul_nonneg (by norm_num) (sigmoid_pos _).le
+    · exact (mul_le_of_le_one_right (by norm_num : (0 : ℝ) ≤ 9/10)
+        (sigmoid_lt_one _).le).trans (by norm_num)
+  next => exact h.trans hy
+
+/-- Earliest observation allowed by the FIFO queues, deterministic
+loss intervals, power saving and base transit. -/
 def readyAt (t : Time) : Time :=
   let i := dep.sender
   let j := dep.host r
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   if j = i then t else
-    readyAfter (backlog (hostPaused θ ω i)) (backlog (linkPaused θ ω i j))
-      (backlog (outage θ ω i j)) (backlog (macHolPaused θ ω i j)) (backlog (hostPaused θ ω j))
+    readyAfter (backlog (hostPaused θ ω i))
+      (stormRelease (backlog (stormLoss θ ω i j)) (backlog (mediumStorm θ ω i))
+        (backlog (channelStorm θ ω)) (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender))
+      (backlog (linkPaused θ ω i j)) (backlog (outage θ ω i j)) (backlog (macHolPaused θ ω i j))
+      (beaconRelease (linkRegime θ i j) (beaconWait θ ω i j)) (backlog (hostPaused θ ω j))
       (baseSplit θ ω i j * baseRtt θ i j) (txNicBase θ ω i) (rxNicBase θ ω j) t
 
 /-- Applies to every packet ordinal, even if the sender can choose the
@@ -82,12 +156,18 @@ theorem ready_le {t s a : Time} {q : ℕ} (hr : dep.host r ≠ dep.sender) (ht :
     have hlv : leaves θ ω i t ≤ leaves θ ω i s := by
       unfold leaves hostPaused
       exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) ht
-    have hrel : released θ ω i j t ≤ released θ ω i j s := by
+    have hstorm := stormRelease_le dep θ ω i j hlv hsurvive
+    let lv := stormRelease (backlog (stormLoss θ ω i j)) (backlog (mediumStorm θ ω i))
+      (backlog (channelStorm θ ω)) (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender)
+      (leaves θ ω i t)
+    let rel := handledAt (linkPaused θ ω i j) lv
+    have hrel : rel ≤ released θ ω i j s := by
+      unfold rel
       unfold released linkPaused
-      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hlv
+      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hstorm
     have hout : backlog (outage θ ω i j) (released θ ω i j s) ≤ 0 :=
       le_of_not_gt (fun hpos => hsurvive (Or.inl hpos))
-    let clear := handledAt (outage θ ω i j) (released θ ω i j t)
+    let clear := handledAt (outage θ ω i j) rel
     have hclear : clear ≤ released θ ω i j s := by
       refine le_trans ?_ (add_le_of_nonpos_right hout)
       unfold clear outage
@@ -96,10 +176,12 @@ theorem ready_le {t s a : Time} {q : ℕ} (hr : dep.host r ≠ dep.sender) (ht :
     have hhol : tx ≤ handledAt (macHolPaused θ ω i j) (released θ ω i j s) := by
       unfold tx macHolPaused
       exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hclear
-    let rx := tx + txNicBase θ ω i + baseSplit θ ω i j * baseRtt θ i j + rxNicBase θ ω j
+    let wake := beaconRelease (linkRegime θ i j) (beaconWait θ ω i j) tx
+    have hwake := beaconRelease_le p i j hhol
+    let rx := wake + txNicBase θ ω i + baseSplit θ ω i j * baseRtt θ i j + rxNicBase θ ω j
     have hreach : rx ≤ reaches θ ω dep i j s q := by
-      refine le_trans ?_ (hol_add_baseFwd_le_reaches θ ω dep i j s q)
-      exact add_le_add_left (add_le_add_left (add_le_add_left hhol _) _) _
+      refine le_trans ?_ (beacon_add_baseFwd_le_reaches θ ω dep i j s q)
+      exact add_le_add_left (add_le_add_left (add_le_add_left hwake _) _) _
     rw [← Option.some.inj hd]
     simp only [readyAt, hr, ↓reduceIte]
     change handledAt (hostPaused θ ω j) rx ≤ handledAt (hostPaused θ ω j) (reaches θ ω dep i j s q)
@@ -655,6 +737,17 @@ def supplyMisses (T : Time) (u : ℝ) : ℕ :=
   forcedOutputs dep p la r T + (range blocks).sup (shortageAt dep p la r T u)
 
 include hstar in
+private theorem before_usable (T : Time) {n : ℕ} (hn : n ≠ 0) :
+    let t := usableAt dep p r (handover dep p la n) T
+    let k := min (speakerSampleCount dep p r T) (speakerSampleCount dep p r t)
+    maxPlayed (τ.plays (unifiedWorld dep p) la r) k < n := by
+  intro t k
+  refine before_position _ (Nat.pos_of_ne_zero hn) k ?_
+  intro i hi y hy
+  exact lt_of_not_ge fun h => Nat.find_min (exists_out_ge dep p r t)
+    (hi.trans_le (min_le_right ..)) (needed_by dep p la r τ hstar T hy h).2
+
+include hstar in
 theorem supplyMisses_le (T : Time) {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u) :
     supplyMisses dep p la r T u ≤
@@ -675,11 +768,7 @@ theorem supplyMisses_le (T : Time) {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   split
   · exact Nat.zero_le _
   next hn =>
-    have ht : maxPlayed f k < n := by
-      refine before_position f (Nat.pos_of_ne_zero (not_or.mp hn).1) k ?_
-      intro i hi y hy
-      exact lt_of_not_ge fun h => Nat.find_min (exists_out_ge dep p r t)
-        (hi.trans_le (min_le_right ..)) (needed_by dep p la r τ hstar T hy h).2
+    have ht : maxPlayed f k < n := before_usable dep p la r τ hstar T (not_or.mp hn).1
     have h := shortageCount_le f (sub_nonneg.mpr hu'.le)
       (fun _ _ hy => τ.nonneg_of_plays _ _ hy) (fun j x y hx hy hxy hxy' => by
         have he := (abs_le.mp (hs r j x y hx hy hxy hxy')).1
@@ -765,6 +854,68 @@ private theorem capped_recovery {A B : Finset ℕ} {price : ℕ → ℝ}
 end Counting
 
 variable (c : Weights) (T : Time)
+
+/-- The cheaper payment per unit of lost progress works for every
+mixture of replays, silences and breaks, including zero cost weights. -/
+theorem restartPrice_le {s d : ℝ} {m b : ℕ} (hs : 0 < s) (hd : d ≤ m + s * b) :
+    ENNReal.ofReal (restartPrice (c.missed : ℝ) c.discontinuities s d) ≤
+      (c.missed : ℝ≥0∞) * m + (c.discontinuities : ℝ≥0∞) * b := by
+  let z := min (c.missed : ℝ) (c.discontinuities / s)
+  have hz : 0 ≤ z := le_min c.missed.coe_nonneg (div_nonneg c.discontinuities.coe_nonneg hs.le)
+  have hb : z * s ≤ c.discontinuities := (le_div_iff₀ hs).mp (min_le_right ..)
+  have hp : z * d ≤ (c.missed : ℝ) * m + (c.discontinuities : ℝ) * b := by
+    refine (mul_le_mul_of_nonneg_left hd hz).trans ?_
+    rw [mul_add, ← mul_assoc]
+    exact add_le_add (mul_le_mul_of_nonneg_right (min_le_left ..) (Nat.cast_nonneg _))
+      (mul_le_mul_of_nonneg_right hb (Nat.cast_nonneg _))
+  refine (ENNReal.ofReal_le_ofReal hp).trans ?_
+  rw [ENNReal.ofReal_add (by positivity) (by positivity),
+    ENNReal.ofReal_mul c.missed.coe_nonneg, ENNReal.ofReal_mul c.discontinuities.coe_nonneg,
+    ENNReal.ofReal_natCast, ENNReal.ofReal_natCast,
+    ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_coe_nnreal]
+
+/-- Forced misses over the entire horizon plus the largest unpaid
+deficit at any one source deadline. A single break could explain
+deficits at several deadlines. -/
+def restartFloor (u : ℝ) : ℝ≥0∞ :=
+  let bs := dep.devBlockSize none
+  let frames := (captured dep p T).card
+  let blocks := (frames + la.val - 1 + bs - 1) / bs
+  (c.missed : ℝ≥0∞) * forcedOutputs dep p la r T + (range blocks).sup fun b =>
+    let n := lookaheadStart bs la.val b
+    if n = 0 ∨ frames ≤ n then 0 else
+      let t := usableAt dep p r (handover dep p la n) T
+      let k := min (speakerSampleCount dep p r T) (speakerSampleCount dep p r t)
+      let forced := ∑ i ∈ range k, (forcedAt dep p la r T i).toNat
+      ENNReal.ofReal (restartPrice (c.missed : ℝ) c.discontinuities (1-u)
+        (restartDeficit (1-u) n k forced))
+
+include hstar in
+theorem restartFloor_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+    (hs : τ.WithinStep (unifiedWorld dep p) la u) :
+    let f := τ.plays (unifiedWorld dep p) la r
+    let K := speakerSampleCount dep p r T
+    restartFloor dep p la r c T u ≤
+      (c.missed : ℝ≥0∞) * missedBefore f K + (c.discontinuities : ℝ≥0∞) * breaksBefore f K := by
+  intro f K
+  let a := forcedOutputs dep p la r T
+  have ha : a ≤ missedBefore f K := forcedOutputs_le dep p la r τ hstar T
+  have he : (missedBefore f K : ℝ≥0∞) = (a : ℝ≥0∞) + ((missedBefore f K - a : ℕ) : ℝ≥0∞) := by
+    rw [← Nat.cast_add,Nat.add_sub_of_le ha]
+  rw [he, mul_add, add_assoc]
+  refine add_le_add le_rfl (Finset.sup_le fun b _ => ?_)
+  dsimp only
+  split
+  · exact zero_le
+  next hn =>
+    have ht := before_usable dep p la r τ hstar T (not_or.mp hn).1
+    refine restartPrice_le c (sub_pos.mpr hu') ?_
+    refine restartDeficit_le f (sub_nonneg.mpr hu'.le) (fun _ _ hy => τ.nonneg_of_plays _ _ hy)
+      ?_ (sub_le_self _ hu) (forcedAt dep p la r T) (forced_none dep p la r τ hstar T)
+      (min_le_left K _) ht
+    intro j x y hx hy hxy hxy'
+    have h := (abs_le.mp (hs r j x y hx hy hxy hxy')).1
+    linarith only [h]
 
 def framePrice (n : ℕ) : ℝ :=
   let w := unifiedWorld dep p
@@ -1168,21 +1319,26 @@ private theorem covered_le :
   exact add_le_add (mul_le_mul_right (frame_sum w T (w.latencyAt f) S hs) _)
     (mul_le_mul_right (frame_sum w T (w.trackingAt f) S hs) _)
 
-private theorem missed_le :
+private theorem output_count_le (price : ℝ≥0∞) (count : Fin R → ℕ → ℕ) :
     let w := unifiedWorld dep p
-    let f := τ.plays w la
-    (R : ℝ≥0∞)⁻¹ * ∑ r, (c.missed : ℝ≥0∞) * (missedBefore (f r) (speakerSampleCount dep p r T) : ℝ≥0∞)
-      ≤ c.missed * w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T := by
-  intro w f
+    (R : ℝ≥0∞)⁻¹ * ∑ r, price * ((∑ k ∈ range (speakerSampleCount dep p r T), count r k : ℕ) : ℝ≥0∞)
+      ≤ price * w.accruedOutputs (fun r k => (count r k : ℝ≥0∞)) T := by
+  intro w
   rw [← Finset.mul_sum,mul_left_comm,World.accruedOutputs]
   refine mul_le_mul_right (mul_le_mul_right (sum_le_sum fun r _ => ?_) _) _
-  unfold missedBefore
   rw [Nat.cast_sum]
   refine le_trans ?_ (sum_le_tsum (range (speakerSampleCount dep p r T)))
   refine sum_le_sum fun k hk => ?_
   have h : (w.speaker r).out k < T :=
     lt_of_not_ge (Nat.find_min (exists_out_ge dep p r T) (mem_range.mp hk))
   rw [ite_eq_left h]
+
+private theorem missed_le :
+    let w := unifiedWorld dep p
+    let f := τ.plays w la
+    (R : ℝ≥0∞)⁻¹ * ∑ r, (c.missed : ℝ≥0∞) * (missedBefore (f r) (speakerSampleCount dep p r T) : ℝ≥0∞)
+      ≤ c.missed * w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T :=
+  output_count_le dep p T c.missed (fun r => missedAt (τ.plays (unifiedWorld dep p) la r))
 
 /-- The reference is a physical lower bound on one speaker's play
 time, chosen separately per frame. There is one incident pair per
@@ -1564,11 +1720,11 @@ theorem jointFuturePrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   unfold World.accruedCost
   exact le_trans (add_le_add (le_add_right le_rfl) le_rfl) (le_add_right le_rfl)
 
-/-- Finite prefix. Each speaker can choose its own cap. The comparison
-accounts for missed samples once and drops the nonnegative sync,
-roughness and discontinuity terms. -/
+/-- Each speaker can use its own crossing prices or price the supply
+shortage using misses and breaks. Both include the forced misses. -/
 def independentPrefix (u : ℝ) : ℝ≥0∞ :=
-  (R : ℝ≥0∞)⁻¹ * ∑ r, max (speakerFloor dep p la r c T u) (recoveryFloor dep p la r c T u)
+  (R : ℝ≥0∞)⁻¹ * ∑ r, max (max (speakerFloor dep p la r c T u) (recoveryFloor dep p la r c T u))
+    (restartFloor dep p la r c T u)
 
 include hstar in
 theorem independentPrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
@@ -1577,14 +1733,20 @@ theorem independentPrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
       (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T := by
   have hsub (r) : crossings dep p la r τ T ⊆ captured dep p T :=
     fun _ hn => (crossing_delay dep p la r τ hstar hn).1
-  refine le_trans (mul_le_mul_right (sum_le_sum fun r _ =>
-    max_le ((speakerFloor_le dep p la r τ hstar c T hu hu' hs (hsub r)).trans
+  have hprev (r) := max_le ((speakerFloor_le dep p la r τ hstar c T hu hu' hs (hsub r)).trans
       (add_le_add (sum_le_sum fun _ hn => crossing_price dep p la r τ hstar c T hn) le_rfl))
-      (recoveryFloor_le dep p la r τ hstar c T hu hu' hs (hsub r))) _) ?_
-  rw [sum_add_distrib,mul_add]
-  refine le_trans (add_le_add (covered_le dep p la τ hstar c T) (missed_le dep p la τ c T)) ?_
+      (recoveryFloor_le dep p la r τ hstar c T hu hu' hs (hsub r))
+  let f := τ.plays (unifiedWorld dep p) la
+  let charge := fun r => (c.discontinuities : ℝ≥0∞) *
+    (breaksBefore (f r) (speakerSampleCount dep p r T) : ℝ≥0∞)
+  refine le_trans (mul_le_mul_right (sum_le_sum fun r _ =>
+    max_le ((hprev r).trans (show _ ≤ _ + charge r from le_self_add))
+      ((restartFloor_le dep p la r τ hstar c T hu hu' hs).trans (add_le_add le_add_self le_rfl))) _) ?_
+  rw [sum_add_distrib,sum_add_distrib,mul_add,mul_add]
+  refine le_trans (add_le_add (add_le_add (covered_le dep p la τ hstar c T) (missed_le dep p la τ c T))
+    (output_count_le dep p T c.discontinuities (fun r => discontinuityAt (f r)))) ?_
   unfold World.accruedCost
-  refine le_trans (add_le_add ?_ le_rfl) (le_add_right le_rfl)
+  refine add_le_add (add_le_add ?_ le_rfl) le_rfl
   exact le_trans (add_le_add le_add_self le_rfl) (le_add_right le_rfl)
 
 /-- Choose among individual crossings, common crossings and common

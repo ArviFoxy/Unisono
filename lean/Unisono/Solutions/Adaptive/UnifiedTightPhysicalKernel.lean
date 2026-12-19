@@ -23,15 +23,25 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {K H Msg : Type} {R : Nat}
 
-/-- Lower bound on first possible observation for a block available at t.
-Follow each FIFO in physical order. The release of a surviving packet must
-also be clear of the outage workload. Beacon and retry delays are omitted. -/
-def readyAfter [WorldScalar K] (sender link outage hol receiver : K → K)
+/-- A surviving transmission must outlast either the link's storm-loss
+interval or both storms. The shared channel samples its own shifted clock. -/
+def stormRelease [WorldScalar K] (loss medium channel : K → K) (offset leave : K) : K :=
+  sAdd leave (sMin (loss leave) (sMax (medium leave) (channel (sAdd leave offset))))
+
+/-- Within a regime the beacon release time is nondecreasing, including
+at phase wraps. A redraw before release could allow an earlier wake. -/
+def beaconRelease [WorldScalar K] (regime : K → Int) (wait : K → K) (t : K) : K :=
+  let z := sAdd t (wait t)
+  if regime t = regime z then z else t
+
+/-- First possible observation for a block available at t, bounded below
+by the serial queues, clearance of losses, beacon and base transit. -/
+def readyAfter [WorldScalar K] (sender survive link outage hol wake receiver : K → K)
     (propagation txNic rxNic t : K) : K :=
-  let leave := sAdd t (sender t)
+  let leave := survive (sAdd t (sender t))
   let release := sAdd leave (link leave)
   let clear := sAdd release (outage release)
-  let transmit := sAdd clear (hol clear)
+  let transmit := wake (sAdd clear (hol clear))
   let reach := sAdd (sAdd (sAdd transmit txNic) propagation) rxNic
   sAdd reach (receiver reach)
 

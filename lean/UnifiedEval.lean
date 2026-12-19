@@ -305,7 +305,7 @@ structure PacketDraw where
 structure LinkPath where
   sw : Jumps Nat
   base : Float
-  earliest : Float → Float
+  earliest : Float → Float → Float
   reach : Float → Float → Nat → PacketDraw
 
 /-- Pair draws and pair modulation use an unordered key. The two directed
@@ -335,6 +335,8 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
   let period := beaconPeriodK (seed.g 9)
   let phase := (seed.split 10).nextUniform.1
   let beacon := sampledParams sw (seed.split 11) 1
+  let beaconWait (h : Float) :=
+    beaconAmpK wn (beacon h 0) * period * (1 - WorldScalar.fract (h/period + phase))
   let jump := redraw m (seed.split 12) fun t => routeJumpRateK (p t 17)
   let own := redraw m (seed.split 13) fun t => ownJitRateK wn (p t 19)
   let packets := seed.split 14
@@ -353,7 +355,6 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     if x.outage then return ⟨x,.error .outage,fun _ => 0⟩
     if x.storm then return ⟨x,.error .storm,fun _ => 0⟩
     let h := rel + hol rel
-    let wait := beaconAmpK wn (beacon h 0) * period * (1 - WorldScalar.fract (h/period + phase))
     let dyn := dynBasePairAmpK wn (p rel 15) * unitModK (shared ct) +
       dynBaseDirAmpK wn xi (p rel 16) * unitModK (gp 3 rel) + dynBaseJmpScaleK wn (p rel 18) * jump rel
     let scale := 1 + (if sb > 0 then src.boost lv else 0) +
@@ -362,7 +363,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let ownJ := ownJitScaleK wn (p rel 20) * Float.exp (jitVolK (p rel 21)*Float.tanh (gp 4 rel)) * own rel
     let pktJ := (r.nextExp (pktJitScaleK wn (p rel 22))).1 *
       Float.exp (jitVolK (p rel 23)*Float.tanh (gp 5 rel))
-    let start := h + wait + src.txNic + src.coupling lv * sb +
+    let start := h + beaconWait h + src.txNic + src.coupling lv * sb +
       channelCouplingK wn (p rel 24) (ch.gp ct) * cb + src.tx lv + base + dyn
     let reaches (m : Float) :=
       let arrival := start + macRetryBackoffK fail m * retry + scale * ownJ + pktJ
@@ -373,7 +374,9 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     return ⟨x,outcome,fun timely => retryMass fail x.drop fun m =>
       let t := reaches m
       timely (t + dst.pause t)⟩
-  let earliest := readyAfter src.pause pause outage hol dst.pause base src.txNic dst.rxNic
+  let earliest (channelBase : Float) := readyAfter src.pause
+    (stormRelease loss src.storm ch.storm channelBase) pause outage hol
+    (beaconRelease (fun t => Int.ofNat (sw.get t)) beaconWait) dst.pause base src.txNic dst.rxNic
   ⟨sw,base,earliest,reach⟩
 
 /-- Device timeline with a linear interpolant per hardware block. -/
@@ -478,6 +481,7 @@ structure SpeakerScore where
   carry : Nat := 0
   validResume : Bool := true
   prefixMissed : Nat := 0
+  prefixBreaks : Nat := 0
   -- A continuous step before stop set a new record and crossed this frame.
   ground : ByteArray := ByteArray.empty
   frontier : Nat := 0
@@ -493,6 +497,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   let mut muted := 0
   let mut skipped := 0
   let mut prefixMissed := 0
+  let mut prefixBreaks := 0
   let mut record := 0.0
   let mut ground := ByteArray.empty
   let mut clock := 0.0
@@ -544,6 +549,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
     let z := ys[k+1]!
     if !continuous y z then
       if inside then breaks := breaks+1
+      if t < w.stop then prefixBreaks := prefixBreaks+1
       continue
     let u := out.time (k+1)
     if u >= w.stop+w.drain then break
@@ -568,7 +574,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
   return ⟨first,rough,muted,skipped,breaks,charged,coveredSeconds,clock,drop,capSum,carry,
-    valid && completed ≤ muted + carry,prefixMissed,ground,frameFrontier last⟩
+    valid && completed ≤ muted + carry,prefixMissed,prefixBreaks,ground,frameFrontier last⟩
 
 def Timeline.before (d : Timeline) (stop : Float) : Nat := Id.run do
   let mut lo := 0
@@ -643,6 +649,14 @@ structure Sample (H R : Nat) where
   switches : Nat
   maxNet : Float
   weight : Float
+
+/-- The channel clock uses propagation to the sender. At the sender
+itself, UnifiedWorld has baseSplit 1/2 and baseRtt 1/10000. -/
+def Sample.channelBase (world : Sample H R) (h sender : Fin H) : Float :=
+  (world.links[h][sender].map (·.base)).getD (1/20000)
+
+def Sample.earliest (world : Sample H R) (sender dst : Fin H) : Float → Float :=
+  (world.links[sender][dst].map (·.earliest (world.channelBase sender sender))).getD id
 
 def changes (sw : Jumps Nat) (w : Window) := sw.get w.stop - sw.get w.warm
 
@@ -742,27 +756,31 @@ def forcedOutputs (d : Device) (samples : Nat) (firstUsable : Float) : Nat × Na
 forced outputs *before* each deadline, then take the largest deficit.
 Deficits at successive times can refer to the same missed samples. -/
 private def arrivalMisses (d : Device) (samples frames bs la : Nat) (s firstUsable : Float)
-    (times : FloatArray) : ForcedCounts × Nat := Id.run do
+    (times : FloatArray) : ForcedCounts × Nat × Float := Id.run do
   let mut through := 0
   let mut a : ForcedCounts := {}
   let mut extra := 0
+  let mut deficit := 0.0
   for b in [:times.size] do
     let n := lookaheadStart bs la b
     if n == 0 || frames ≤ n then continue
     let k := min samples (d.line.before times[b]!)
     if k < through then
-      -- Preserve strict prefix semantics even on a rounded time reversal.
+      -- A beacon wait can lose its guarantee near a regime change.
+      -- Recount the strict prefix if this or rounding reverses two bounds.
       through := 0
       a := {}
     a := extendForced d firstUsable through k a
     through := k
     extra := max extra (shortageCount s n k a.adjacent - a.count)
-  return (extendForced d firstUsable through samples a,extra)
+    deficit := max deficit (restartDeficit s n k a.count)
+  return (extendForced d firstUsable through samples a,extra,deficit)
 
 structure ArrivalAudit where
   silence : Float := 0
   forced : Float := 0
   shortage : Float := 0
+  restartGain : Float := 0
   beforeSource : Float := 0
   adjacent : Float := 0
   capped : Float := 0
@@ -994,19 +1012,21 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let mut result : ArrivalAudit := {}
   let mut requests : Array FloatArray := #[]
   let mut combinedDeficit := 0.0
+  let mut withBreaks := 0.0
   let mut allForced := 0
   let mut allEarly := 0
   for r in List.finRange R do
     let d := world.outs[r]
     let samples := d.line.before stop
-    let path := world.links[cfg.sender][cfg.host r]
+    let earliest := world.earliest cfg.sender (cfg.host r)
     let mut times := FloatArray.empty
     for b in [:blocks] do
       let t := cap.callbacks[b]!.atT
-      let ready := if t ≥ stop then stop else (path.map (·.earliest t)).getD t
+      let ready := if t ≥ stop then stop else earliest t
       times := times.push (firstPossible d ready stop)
     let firstUsable := times[(p.lookahead-1)/cfg.capBlock]?.getD stop
-    let (closed,extraMisses) := arrivalMisses d samples frames cfg.capBlock p.lookahead s firstUsable times
+    let (closed,extraMisses,unpaid) :=
+      arrivalMisses d samples frames cfg.capBlock p.lookahead s firstUsable times
     let forced := closed.count + extraMisses
     let early := closed.early
     let adjacent := closed.adjacent
@@ -1032,6 +1052,11 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
           throw s!"Speaker {r.val} covered frame {n} before a feasible request"
     unless early == min samples (d.line.before firstUsable) && forced ≤ score.prefixMissed do
       throw "Oracle miss count exceeds observed misses or the first usable index is inconsistent"
+    let restart := weights.missed * closed.count.toFloat +
+      restartPrice weights.missed weights.discontinuities s unpaid
+    let paid := weights.missed * score.prefixMissed.toFloat + weights.discontinuities * score.prefixBreaks.toFloat
+    unless restart ≤ paid + 1e-8 * (1 + paid) do
+      throw "Source shortage costs more than the observed misses and breaks"
     unless coverageOk s gap frames covered score.prefixMissed do
       throw s!"Too few first crossings at speaker {r.val}, covered {covered} of {frames}"
     let (total,allowance) ← arrivalCharge prices maxPrice deficit
@@ -1081,6 +1106,7 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let (carried,priorHoles) ← arrivalCharge past room deficit
     let recovered := (fixed v + max 0 (carried - priorHoles) - extra) / scale
     let basePrice := mandatory + max 0 (debit - holes)
+    withBreaks := withBreaks + max (restart / scale) (max recovered (max interval (max basePrice advanced)))
     result := {result with
       silence := result.silence + weights.missed * samples.toFloat / scale
       forced := result.forced + mandatory
@@ -1139,8 +1165,9 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let recovered := min ceiling (result.floor + max 0
     (result.advanceGain + result.intervalGain + result.recoveryGain - result.syncGain))
   let combined := max recovered (min ceiling jointFuture)
+  let finalFloor := max combined (min ceiling withBreaks)
   return {result with
-    floor := combined, jointAdvanceGain := combined - recovered
+    floor := finalFloor, restartGain := finalFloor - combined, jointAdvanceGain := combined - recovered
     recoveryGain := recovered - best, advanceGain := improved - min result.floor ceiling
     intervalGain := best - improved}
 
@@ -2241,7 +2268,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let idx := h.val*H + dst.val
       let q := counts[idx]!
       counts := counts.set! idx (q+1)
-      let base := (world.links[h][cfg.sender].map (·.base)).getD (1/20000)
+      let base := world.channelBase h cfg.sender
       if w.inside t then sent := sent+1
       let draw := path.reach t base q
       let authorized := authorize held h.val params.fecK sym
@@ -2294,7 +2321,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       supply ← auditRequests cfg params r limit world.cap.line first p.runs supply
       demand ← auditDemand cfg params r limit world.cap.line first prices p.runs
         (supply.grid - before) demand
-      let earliest := (world.links[cfg.sender][cfg.host r].map (·.earliest)).getD id
+      let earliest := world.earliest cfg.sender (cfg.host r)
       physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical earliest
     let mut ys := p.samples
     let mut missedDeadline := p.late
@@ -2408,12 +2435,17 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
     "separate runs cannot share the restart credit, only pre-source mutes refund the advance price"
   let openLine := {gaps with callbacks := #[⟨-1,0,false⟩,⟨1,0,false⟩,⟨3,0,false⟩]}
   let suffix := {gaps with callbacks := #[⟨-1,0,false⟩,⟨1,0,false⟩,⟨5,0,false⟩]}
-  let (_,low) := arrivalMisses openLine 6 6 2 2 1 0 (floats [0,1,3])
-  let (_,high) := arrivalMisses openLine 6 6 2 2 1 0 (floats [0,6,6])
-  let (forced,extra) := arrivalMisses suffix 6 6 2 2 1 0 (floats [0,4,6])
+  let (_,low,_) := arrivalMisses openLine 6 6 2 2 1 0 (floats [0,1,3])
+  let (_,high,unpaid) := arrivalMisses openLine 6 6 2 2 1 0 (floats [0,6,6])
+  let (forced,extra,_) := arrivalMisses suffix 6 6 2 2 1 0 (floats [0,4,6])
   check (low == 0 && high == 3 && forced.count == 2 && forced.adjacent == 1 && extra == 2)
     "one frame cannot feed six outputs, and later callback failures cannot pay an earlier deficit"
-  let (closed,already) := arrivalMisses gaps 6 6 2 2 1 1 (floats [1,4,5,6])
+  check (unpaid == 4 && restartDeficit (1 : Float) 1 6 4 == 0 &&
+    restartDeficit (0.5 : Float) 1 6 1 == 1 &&
+    restartPrice 1 0 1 unpaid == 0 && restartPrice 1 2 1 unpaid == 4 &&
+    restartPrice 4 1 0.5 unpaid == 8)
+    "a break pays one minimum step, forced misses are already priced, and free breaks give no gain"
+  let (closed,already,_) := arrivalMisses gaps 6 6 2 2 1 1 (floats [1,4,5,6])
   check (closed.count == 4 && closed.adjacent == 1 && already == 0 &&
     shortageCount (1 : Float) 3 4 0 == 1 && shortageCount (0.5 : Float) 3 4 0 == 0)
     "the first usable instant is excluded, binding speed is strict and forced misses are counted once"
@@ -2468,7 +2500,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   -- One break, one mute, two skipped frames. A speed change 1 -> 1.5
   -- spans midpoints 0.5 and 3.5, even though silence intervened.
   let a := scoreSpeaker 1 line line (floats [0,1,-1,5,6.5,8,9.5,11]) w
-  check (a.breaks == 1 && a.muted == 1 && a.skipped == 2) "gap and skip accounting"
+  check (a.breaks == 1 && a.prefixBreaks == 1 && a.muted == 1 && a.skipped == 2) "gap and skip accounting"
   check (a.validResume && a.resumeLimit == 2 && a.resumeClock > 0 && a.resumeLatency ≥ 2)
     "the two extra frames are charged once at resumption"
   let short := scoreSpeaker 1 line line (floats [0,-1,2.5,3.5]) w
@@ -3042,9 +3074,22 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (arrivalCharge (floats [-1,3]) 1 1 matches .error _)
     "negative prices cannot participate in unsigned rank selection"
   let queueWait (t x : Float) := max 0 (t-x)
-  check (readyAfter (queueWait 3) (queueWait 4) (queueWait 7) (queueWait 8) (queueWait 10) (2:Float) 1 1 1 == 12 &&
-    readyAfter (queueWait 3) (queueWait 4) (queueWait 7) (queueWait 8) (queueWait 16) (2:Float) 1 1 1 == 16)
+  let survive z := stormRelease (queueWait z) (queueWait 5) (queueWait 8) 2
+  check (survive 9 3 == 6 && survive 4 3 == 4 && survive 1 3 == 3 && survive 12 9 == 9)
+    "survival waits for loss clearance or the later of local and shifted channel clearance"
+  let wake x := beaconRelease (fun t => if t < (x : Float) then 0 else 1) (fun _ => 2)
+  check (wake 11 8 == 10 && wake 9 8 == 8 && wake 10 8 == 8)
+    "beacon release keeps only a delay protected against regime redraws"
+  let serial last := readyAfter (queueWait 3) (survive 9) (queueWait 4) (queueWait 7)
+    (queueWait 8) (wake 11) (queueWait last) 2 1 1 1
+  check (serial 10 == 14 && serial 16 == 16)
     "serial propagation after overlapping FIFO workloads, then receiver availability"
+  let noWait := fun _ : Float => 0.0
+  check (readyAfter (queueWait 3) (survive 9) (queueWait 5) noWait noWait
+      (wake 9) noWait 0 0 0 1 == 8 &&
+    readyAfter (queueWait 3) (survive 4) (queueWait 5) noWait noWait
+      (wake 7) noWait 0 0 0 1 == 5)
+    "clear storms before link service and recheck the regime at MAC release"
   let x : LossInputs Float := ⟨false,false,0.25,0.5⟩
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
@@ -3449,6 +3494,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  recovery gain {mean (·.arrival.recoveryGain)} " ++
       s!"recovery shares and change in rank debit {mean (·.arrival.recoveryDebit)} " ++
       s!"joint future gain {mean (·.arrival.jointAdvanceGain)} peak {mean (·.arrival.jointPeak)} " ++
+      s!"miss and break gain {mean (·.arrival.restartGain)} " ++
       s!"estimate {mean (·.arrival.floor)}")
     IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
