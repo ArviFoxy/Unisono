@@ -216,7 +216,7 @@ end Link
 
 section Handover
 
-private theorem index_spec {Msg : Type} (dst : H) (sym : ℕ × ℕ) (start : ℕ)
+theorem systematicIndex_spec {Msg : Type} (dst : H) (sym : ℕ × ℕ) (start : ℕ)
     (sends : List (H × Msg × Option (ℕ × ℕ))) (code : Option (ℕ × ℕ) → CodedSend)
     {q : ℕ} (hq : systematicIndex dst sym start sends = some q) :
     let batch := sends.map fun s => (s.1,s.2.1,code s.2.2)
@@ -362,7 +362,7 @@ private theorem original_timely (b q : ℕ) {t level : ℝ}
     unfold sym
     rw [hk']
     exact hi
-  obtain ⟨l,msg,hget,hnum⟩ := index_spec _ _ _ _ (codedSendOf k bs) hi'
+  obtain ⟨l,msg,hget,hnum⟩ := systematicIndex_spec _ _ _ _ (codedSendOf k bs) hi'
   obtain ⟨he,_,hs⟩ := handover_facts dep la c hk p b
   apply copy_ready dep la c p r hk
   refine ⟨n,l,msg,codedSendOf k bs (some sym),t,?_,?_,?_,ht⟩

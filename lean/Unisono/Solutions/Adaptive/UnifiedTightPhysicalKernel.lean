@@ -69,6 +69,22 @@ fixed, including any correlation between the two thresholds. -/
 def LossInputs.risk [WorldScalar K] (x : LossInputs K) : K :=
   if x.outage || x.storm then s1 else sAdd x.mac (sMul (sSub s1 x.mac) x.drop)
 
+/-- Each entry prices loss of the target with at most that many
+original erasures in the group, counting the target itself. In the
+no-loss branch, surviving the target packet disqualifies the event.
+Keep the shared link environment fixed throughout the recursion. -/
+def erasureCurve [WorldScalar K] (target limit : Nat) (risk : Nat → K) :
+    List Nat → List K
+  | [] => List.replicate (limit + 1) s1
+  | b :: bs =>
+    let prev := erasureCurve target limit risk bs
+    let p := risk b
+    let survive := if b = target then s0 else sSub s1 p
+    List.zipWith (fun same less => sAdd (sMul survive same) (sMul p less)) prev (s0 :: prev)
+
+/-- Group members in reverse handover order. -/
+def erasureGroup (k b : Nat) := (List.range' (b / k * k) k).reverse
+
 /-- Probability of a timely delivery given the other packet coordinates.
 The five surviving MAC intervals have different retry delays. Test the
 actual deadline separately on each, using its inclusive left endpoint. -/

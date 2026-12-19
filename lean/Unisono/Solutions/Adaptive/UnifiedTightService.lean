@@ -4,7 +4,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Solutions.Adaptive.UnifiedTightRisk
+public import Unisono.Solutions.Adaptive.UnifiedTightErasure
 public import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 import Unisono.Solutions.Adaptive.SenderHolds
@@ -1263,6 +1263,77 @@ theorem unifiedTightSolution_excess_le_service_sub_arrival {M : Type}
   unfold scheduleRate longRun
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (schedulePrefix_le_weightedService dep la c hk t) _)
+
+/-- Keep all six objectives on the same prefix. The erasure threshold
+partitions the loss calculation. It never changes the policy. -/
+def weightedErasurePrefix (n : ℕ) : ℝ≥0∞ :=
+  (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
+    c.missed * Erasure.charge dep la c hk T n
+
+theorem schedulePrefix_le_weightedErasure (n : ℕ)
+    (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    (∫⁻ p, schedulePrefix dep la c hk T p ∂unifiedMeasure) ≤
+      weightedErasurePrefix dep la c hk T n := by
+  unfold schedulePrefix weightedErasurePrefix
+  rw [lintegral_add_left (measurable_nonMissPrefix dep la c T kn),
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top,Erasure.charge_eq dep la c hk T n hn]
+  simp_rw [← accrued_scheduled_eq_deadlines dep la c hk T]
+  refine add_le_add le_rfl (mul_le_mul_right (le_trans (lintegral_mono fun p => ?_)
+    (playback_le_averagedPacketCharge dep la c hk T)) _)
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  rw [← Nat.cast_sum]
+  refine Nat.cast_le.mpr (le_trans ?_ (demandMaximum_le_physical dep la c hk p r _ _))
+  rw [demandMaximum_eq]
+  exact Nat.le_add_right _ _
+
+/-- Full-prior comparison for arbitrary topology and weights. The physical
+curve integrates out the original packet draws. Timely rank, request and
+non-miss terms still depend on the joint history of the adaptive run. -/
+theorem unifiedTightSolution_excess_le_erasure_sub_arrival {M : Type}
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    (longRun fun t => weightedErasurePrefix dep la c hk t n) -
+      Arrival.arrivalFloor dep la c kn.speedBound := by
+  refine (unifiedTightSolution_excess_le_schedule_sub_arrival dep la c hk τ hτ).trans
+    (tsub_le_tsub ?_ le_rfl)
+  unfold scheduleRate longRun
+  exact limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (schedulePrefix_le_weightedErasure dep la c hk t n hn) _)
+
+
+/-- Stop counting successful repairs outside n. All physical costs and
+credits that remain include both ends of the scored interval. -/
+def weightedErasureCeiling (n : ℕ) : ℝ≥0∞ :=
+  (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
+    c.missed * Erasure.ceilingCharge dep la c hk T n
+
+/-- The cost of dropping those repairs is bounded by the missed-frame
+price times a physical tail, without an assumption on the controller. -/
+theorem weightedErasure_bounds (n : ℕ)
+    (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    weightedErasurePrefix dep la c hk T n ≤ weightedErasureCeiling dep la c hk T n ∧
+    weightedErasureCeiling dep la c hk T n ≤ weightedErasurePrefix dep la c hk T n +
+      c.missed * Erasure.physicalTail dep la c T kn n := by
+  obtain ⟨hl,hu⟩ := Erasure.charge_bounds dep la c hk T n hn
+  unfold weightedErasurePrefix weightedErasureCeiling
+  rw [add_assoc,← mul_add]
+  exact ⟨add_le_add le_rfl (mul_le_mul_right hl _),add_le_add le_rfl (mul_le_mul_right hu _)⟩
+
+theorem unifiedTightSolution_excess_le_erasureCeiling_sub_arrival {M : Type}
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    (longRun fun t => weightedErasureCeiling dep la c hk t n) -
+      Arrival.arrivalFloor dep la c kn.speedBound := by
+  refine (unifiedTightSolution_excess_le_erasure_sub_arrival dep la c hk n hn τ hτ).trans
+    (tsub_le_tsub ?_ le_rfl)
+  unfold longRun
+  exact limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (weightedErasure_bounds dep la c hk t n hn).1 _)
 
 end Prior
 end Unisono.Solutions.Tight

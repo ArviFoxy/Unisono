@@ -1310,6 +1310,53 @@ def auditRecovery (k parity b original : Nat) (group : List WireAttempt)
       seen := s.i :: seen
   return a
 
+structure GroupCounts where
+  potential : Float := 0
+  observed : Float := 0
+  parityShort : Float := 0
+  dataLate : Float := 0
+  outsideRepair : Float := 0
+  deriving Inhabited
+
+def GroupCounts.scale (a : GroupCounts) (z : Float) : GroupCounts :=
+  ⟨a.potential*z,a.observed*z,a.parityShort*z,a.dataLate*z,a.outsideRepair*z⟩
+
+/-- Only complete groups of retained, scored originals receive an
+analytical credit. Outside repairs include partial groups at the endpoints.
+All comparisons use this block's deadline, even for other data symbols. -/
+def auditGroup (dst b k rows : Nat) (protectedLane lost recovered : Bool)
+    (packets : Originals) (group : List WireAttempt) (timely : Float → Bool)
+    (totals : Array GroupCounts) : Except String (Array GroupCounts) := do
+  let members := erasureGroup k b
+  let complete := protectedLane && members.all (fun m => packets.contains (dst,m))
+  let risk m := (packets[(dst,m)]?.map (fun x => x.2.1.risk)).getD 0
+  let count := if complete && lost then members.countP (fun m =>
+    match packets[(dst,m)]? with
+    | some (.lost _,_,_) => true
+    | _ => false) else 0
+  let received := if complete && lost && !recovered then
+      (List.range rows).countP fun j =>
+        group.any fun s => s.i == k+j && s.arrival.any timely
+    else 0
+  let curve := if complete then erasureCurve b rows risk members else List.replicate (rows+1) 0
+  let mut acc := if totals.isEmpty then Array.replicate (rows+1) ({} : GroupCounts) else totals
+  let mut n := 0
+  let mut last := 0.0
+  for mass in curve do
+    unless last ≤ mass + 1e-12 && mass ≤ risk b + 1e-12 do
+      throw "Invalid cumulative group loss mass"
+    last := mass
+    let eligible := complete && lost && count ≤ n
+    acc := acc.modify n fun a => {
+      potential := a.potential + mass
+      observed := a.observed + eligible.toNat.toFloat
+      parityShort := a.parityShort + (eligible && !recovered && received < count).toNat.toFloat
+      dataLate := a.dataLate + (eligible && !recovered && count ≤ received).toNat.toFloat
+      outsideRepair := a.outsideRepair + (lost && !eligible && recovered).toNat.toFloat }
+    n := n + 1
+  unless n == rows + 1 do throw "Missing erasure thresholds"
+  return acc
+
 structure PhysicalCounts (α : Type) where
   capture : α
   handover : α
@@ -1340,6 +1387,7 @@ structure PhysicalCounts (α : Type) where
   impossible : α
   openLoss : α
   openDelay : α
+  groups : Array GroupCounts
   deriving Inhabited
 
 def PhysicalCounts.total {α : Type} [Add α] (a : PhysicalCounts α) :=
@@ -1405,6 +1453,12 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
         laterCopy := a.laterCopy + gain.copy * cfg.capBlock.toFloat,
         laterParity := a.laterParity + gain.parity * cfg.capBlock.toFloat,
         laterRank := a.laterRank + gain.rank * cfg.capBlock.toFloat}
+      let lost := match sent with
+        | .lost _ => true
+        | _ => false
+      let groups ← auditGroup dst b p.fecK p.fecParities protectedLane lost actual packets group
+        (fun t => physicalDelay cfg p r cap.line.starts[b]! t ≤ level) a.groups
+      a := {a with groups}
       if let .lost _ := sent then
         a := {a with
           priorRepair := a.priorRepair + gain.before.toNat * cfg.capBlock,
@@ -2154,7 +2208,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.rankMass / ((w.stop-w.warm)*R.toFloat),
       physical.initialMiss / ((w.stop-w.warm)*R.toFloat), physical.laterCopy / ((w.stop-w.warm)*R.toFloat),
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
-      rate physical.impossible, rate physical.openLoss, rate physical.openDelay⟩,arrival⟩
+      rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
+      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
@@ -2733,6 +2788,28 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     retryMass 0.5 0.5 (fun u => macRetryBackoffK 0.5 u == 8) == (1/64 : Float))
     "retry masses exclude exhaustion and retest each backoff against the deadline"
   let send (q i : Nat) (t : Option Float) : WireAttempt := ⟨q,i,t,fun _ => 0.75⟩
+  let risks (i : Nat) : Float := if i == 0 then 0.5 else 0.25
+  check (erasureCurve 0 2 risks [1,0] == [0,0.375,0.5] &&
+      erasureCurve 1 2 risks [1,0] == [0,0.125,0.25] &&
+      erasureCurve 0 2 (fun _ => (1.0 : Float)) [1,0] == [0,0,1])
+    "joint target erasure mass distinguishes one loss from a whole-group outage"
+  check (erasureGroup 3 4 == [5,4,3] && erasureCurve 2 0 risks [2] == [0])
+    "a zero parity budget cannot price an erased target"
+  let bothLost := lostPacket.insert (1,1) (.lost .storm,{x with storm := true},1)
+  let repeated := [send 2 2 (some 0.1), send 3 2 (some 0.2)]
+  let shortRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false bothLost repeated (· ≤ 0.2) #[])
+  check (shortRows[1]!.observed == 0 && shortRows[2]!.observed == 1 && shortRows[2]!.parityShort == 1 &&
+    shortRows[2]!.dataLate == 0) "duplicate parity cannot cover two erased originals"
+  let delayedOriginals := lostPacket.insert (1,1) (.delivered 0.25 0.3,x,1)
+  let lateRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false delayedOriginals
+    (send 1 1 (some 0.3) :: repeated) (· ≤ 0.2) #[])
+  check (lateRows[1]!.potential == 0.375 && lateRows[1]!.parityShort == 0 &&
+    lateRows[1]!.dataLate == 1) "an unerased symbol after the target deadline still costs rank"
+  for (lane,packets') in [(true,lostPacket),(false,bothLost)] do
+    let partialRows ← IO.ofExcept (auditGroup 1 0 2 2 lane true true packets'
+      [send 2 0 (some 0.1)] (· ≤ 0.2) #[])
+    check (partialRows.all fun v => v.potential == 0 && v.observed == 0 && v.outsideRepair == 1)
+      "retain actual copy credit outside complete groups and guaranteed fresh lanes"
   let rank := auditRecovery 2 1 0 2 [send 5 0 (some 0.1),send 4 2 (some 0.2),send 3 0 none,
     send 2 0 none,send 1 1 (some 0.1)] (· ≤ 0.2)
   check (rank.recovered && !rank.before && rank.attempts == 2 && rank.copy == 0.75 &&
@@ -2868,7 +2945,7 @@ def summarize (ts : List Trial) (g : Trial → Float) : String :=
 /-- Report additive contributions to *joint* ratios. Changing weights can
 change the entire controller trajectory, so the displayed half-space
 describes only rescoring these traces. No oracle is run here. -/
-private def reportPrefix (weights : EvalWeights Float) (observed charged : CostVec Float)
+private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed charged : CostVec Float)
     (floor silence : Float) : IO Unit := do
   let ratio (x y : Float) := if y > 0 then fmtF (x/y) 9 else "undefined"
   let u := charged.weightedSum weights
@@ -2890,7 +2967,7 @@ private def reportPrefix (weights : EvalWeights Float) (observed charged : CostV
         (2*u - silence).abs ≤ 1e-8 * (1 + silence) do
       throw (IO.userError "Inconsistent prefix weight region")
     if room > 0 then
-      IO.println (s!"  fixed-trace region for twice the commitment charge below silence, " ++
+      IO.println (s!"  fixed-trace region for twice the {kind} charge below silence, " ++
         s!"{fmtF charged.sync 12}*sync + {fmtF charged.latency 9}*latency + " ++
         s!"{fmtF charged.tracking 12}*tracking + {fmtF charged.roughness 9}*roughness + " ++
         s!"{fmtF charged.discontinuities 9}*breaks < {fmtF room 7}*missed")
@@ -3057,12 +3134,27 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       t.causes.catchup + t.rescued + t.result.resumeLimit
     -- The floor counts from the first output. Compare it only with costs
     -- accrued on exactly that prefix, preserving each seed's likelihood.
+    let sum (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum
+    let ratio (x y : Float) := if y > 0 then fmtF (x/y) 5 else "undefined"
+    let silence := sum (·.arrival.silence)
+    let charge (miss : Trial → Float) (t : Trial) :=
+      ({chargedCosts t with missed := miss t}).weightedSum weights
+    let reportCharge (kind : String) (miss : Trial → Float) (detail : Bool) : IO Unit := do
+      if o.warm != 0 then return
+      let total := charge miss
+      let u := sum total
+      if u ≥ silence then
+        IO.println s!"  coarse finiteness bound for this prefix, {kind} charge at least silence"
+      else if 2*u ≥ silence then
+        IO.println s!"  twice the estimated {kind} charge reaches silence on this prefix"
+      IO.println (s!"  prefix estimates only, {kind} charge {mean total} silence {mean (·.arrival.silence)} " ++
+        s!"charge/floor {ratio u (sum (·.arrival.floor))} twice charge/silence {ratio (2*u) silence} " ++
+        s!"charge minus floor {mean (fun t => total t - t.arrival.floor)}")
+      if detail then
+        let billed := average fun t => {chargedCosts t with missed := miss t}
+        reportPrefix kind weights observed billed (sum (·.arrival.floor) / o.runs.toFloat)
+          (silence / o.runs.toFloat)
     if o.warm == 0 then
-      let sum (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum
-      let ratio (x y : Float) := if y > 0 then fmtF (x/y) 5 else "undefined"
-      let silence := sum (·.arrival.silence)
-      let charge (miss : Trial → Float) (t : Trial) :=
-        ({chargedCosts t with missed := miss t}).weightedSum weights
       for t in trials do
         let value := t.result.costs.weightedSum weights
         let tol := 1e-8 * (1 + value)
@@ -3071,18 +3163,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
             schedule t ≤ fromWindows t + 1e-8 * (1 + schedule t) do
           throw (IO.userError "Inconsistent prefix floor, playback, schedule or commitment charge")
       for (kind,miss) in [("schedule",schedule),("commitment",fromWindows)] do
-        let total := charge miss
-        let u := sum total
-        if u ≥ silence then
-          IO.println s!"  coarse finiteness bound for this prefix, {kind} charge at least silence"
-        else if 2*u ≥ silence then
-          IO.println s!"  twice the estimated {kind} charge reaches silence on this prefix"
-        IO.println (s!"  prefix estimates only, {kind} charge {mean total} silence {mean (·.arrival.silence)} " ++
-          s!"charge/floor {ratio u (sum (·.arrival.floor))} twice charge/silence {ratio (2*u) silence} " ++
-          s!"charge minus floor {mean (fun t => total t - t.arrival.floor)}")
-      let billed := average fun t => {chargedCosts t with missed := fromWindows t}
-      reportPrefix weights observed billed (sum (·.arrival.floor) / o.runs.toFloat)
-        (silence / o.runs.toFloat)
+        reportCharge kind miss (kind == "commitment")
     IO.println (s!"  startup debit /s {mean (fun t => weights.missed * t.causes.startup)} " ++
       s!"commitment charge excluding startup {mean (fun t => ({chargedCosts t with
         missed := fromWindows t - t.causes.startup}).weightedSum weights)} " ++
@@ -3127,6 +3208,32 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  wire balance /s recovered {mean (·.physical.repairedOnWire)} " ++
       s!"other late {mean otherLate} playback adjustment {mean adjustment} " ++
       s!"missed estimate {mean averaged} (in expectation only)")
+    for n in [0:params.fecParities+1] do
+      let row (t : Trial) := t.physical.groups[n]?.getD {}
+      let covered (t : Trial) := (row t).observed - (row t).parityShort - (row t).dataLate +
+        (row t).outsideRepair
+      for t in trials do
+        unless (covered t - t.physical.repairedOnWire).abs ≤ 1e-8 * (1+t.physical.lostOnWire) do
+          throw (IO.userError "Group repair accounting disagrees with actual deadlines")
+      let tailRisk (t : Trial) := t.physical.risk - (row t).potential
+      let ceiling (t : Trial) := tailRisk t + (row t).parityShort + (row t).dataLate
+      let residual (t : Trial) := ceiling t - (row t).outsideRepair
+      let groupMiss (t : Trial) := residual t + otherLate t + adjustment t
+      for t in trials do
+        let tol := 1e-8 * (1 + t.physical.lostOnWire + t.physical.risk + (averaged t).abs)
+        unless tailRisk t ≥ -tol && (groupMiss t).isFinite &&
+            (groupMiss t - averaged t - ((row t).observed - (row t).potential)).abs ≤ tol do
+          throw (IO.userError "Group residual disagrees with the physical playback charge")
+      let netRepair (t : Trial) := t.physical.risk - residual t
+      IO.println (s!"  group losses ≤ {n}, frames/s potential {mean (fun t => (row t).potential)} " ++
+        s!"observed minus potential {mean (fun t => (row t).observed - (row t).potential)} " ++
+        s!"short parity {mean (fun t => (row t).parityShort)} late data {mean (fun t => (row t).dataLate)} " ++
+        s!"other repairs {mean (fun t => (row t).outsideRepair)} net repair {mean netRepair} " ++
+        s!"tail {mean tailRisk} wire ceiling {mean ceiling} " ++
+        s!"residual wire losses {mean residual} (expectation only)")
+      -- Corrections are signed until the expectation is taken. The threshold
+      -- changes neither the controller nor the expected cost.
+      reportCharge s!"group ≤ {n}" groupMiss (n == params.fecParities)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
       s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++

@@ -352,7 +352,7 @@ end Capacity
 variable [DecidableEq H]
 section Index
 
-private theorem index_ge {Msg : Type} (dst : H) (sym : ℕ × ℕ) {q start : ℕ}
+theorem systematicIndex_ge {Msg : Type} (dst : H) (sym : ℕ × ℕ) {q start : ℕ}
     {batch : List (H × Msg × Option (ℕ × ℕ))} (h : systematicIndex dst sym start batch = some q) :
     start ≤ q := by
   induction batch generalizing start with
@@ -479,7 +479,7 @@ private theorem index_unaffected (θ : HyperSpace H R) (q : ℕ) {ω ω' : DynSp
   let w' := unifiedWorld dep (θ,ω')
   let n := handoverStep dep la c hk (θ,ω) b
   have hq : (σ.states w la n).sentCount dep.sender (dep.host r) ≤ q :=
-    index_ge _ _ hi
+    systematicIndex_ge _ _ hi
   have hs : σ.states w la n = σ.states w' la n :=
     states_eq_of_pktCoords_eq_lt σ dep la θ dep.sender (dep.host r) q heq n hq
   obtain ⟨hclk,hsrc,hsp,htgt,_⟩ := unifiedWorld_eq_off_pktGe dep θ dep.sender (dep.host r) q heq
@@ -519,7 +519,7 @@ end Index
 section Environment
 open PathSample
 
-private theorem inputs_unaffected (dep : Deployment H R) (i j : H) (q : ℕ)
+theorem inputs_unaffected (dep : Deployment H R) (i j : H) (q : ℕ)
     (θ : HyperSpace H R) {ω ω' : DynSpace H R}
     (heq : ∀ d : DynCoord H R, ¬ isLinkPktCoordGe i j q d → ω d = ω' d)
     (t : Time) : lossInputsAt dep (θ,ω) i j t = lossInputsAt dep (θ,ω') i j t := by
@@ -547,7 +547,7 @@ private theorem inputs_unaffected (dep : Deployment H R) (i j : H) (q : ℕ)
     he (.pairSplitG _) id, hh,hl,hm,hc,ho,hs]
   rfl
 
-private theorem inputs_valid (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time) :
+theorem inputs_valid (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time) :
     let x := lossInputsAt dep p i j s
     x.mac ∈ Set.Icc (0 : ℝ) 1 ∧ x.drop ∈ Set.Icc (0 : ℝ) 1 := by
   have hm (a : ℝ) : (3/5 * sigmoid a)^5 ∈ Set.Icc (0 : ℝ) 1 := by
@@ -587,7 +587,7 @@ theorem measurable_originalSelected :
   exact (MeasurableSet.const _).inter ((measurableSet_lt (hw.handed b) measurable_const).inter
       (measurableSet_eq_fun (measurable_originalIndex dep la c hk r b) measurable_const))
 
-private theorem measurable_slotLoss :
+theorem measurable_slotLoss :
     Measurable (slotLoss dep la c hk r b q T) := by
   have hw := unifiedWorld_measurableWorld dep
   have hsel := measurable_originalSelected dep la c hk r b q T
@@ -644,13 +644,13 @@ private theorem refresh_slot (p : UnifiedSpace H R) (u v : ℝ) :
   unfold i j at hmu hdv
   simp only [hmu, hdv]
 
-private def slotRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def slotRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if originalSelected dep la c hk r b q T p then
     ENNReal.ofReal (lossInputsAt dep p dep.sender (dep.host r)
       ((unifiedWorld dep p).source.handed b)).risk
   else 0
 
-private theorem slotRisk_eq :
+theorem slotRisk_eq :
     slotRisk dep la c hk r b q T = averageCoordinate (.pktMacU dep.sender (dep.host r) q)
       (averageCoordinate (.pktDropU dep.sender (dep.host r) q) (slotLoss dep la c hk r b q T)) := by
   funext p
@@ -669,7 +669,7 @@ private theorem slotRisk_eq :
   · exact (sample_avg x (inputs_valid dep p i j s).1 (inputs_valid dep p i j s).2).symm
   · simp
 
-private theorem measurable_slotRisk :
+theorem measurable_slotRisk :
     Measurable (slotRisk dep la c hk r b q T) := by
   rw [slotRisk_eq]
   exact measurable_avg _ (measurable_avg _ (measurable_slotLoss ..))
@@ -702,7 +702,7 @@ def originalRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
         ((unifiedWorld dep p).source.handed b)).risk
     else 0
 
-private theorem sum_slotLoss (p : UnifiedSpace H R) :
+theorem sum_slotLoss (p : UnifiedSpace H R) :
     (∑' q, slotLoss dep la c hk r b q T p) =
       if b ∈ handoversBefore dep p T then ((originalLost dep la c hk r b p).toNat : ℝ≥0∞)
       else 0 := by
@@ -718,7 +718,7 @@ private theorem sum_slotLoss (p : UnifiedSpace H R) :
       simp [hr]
     split_ifs <;> first | rfl | contradiction
 
-private theorem sum_slotRisk (p : UnifiedSpace H R) :
+theorem sum_slotRisk (p : UnifiedSpace H R) :
     (∑' q, slotRisk dep la c hk r b q T p) =
       if b ∈ handoversBefore dep p T then originalRisk dep la c hk r b p else 0 := by
   simp only [mem_handoversBefore]
@@ -1172,7 +1172,7 @@ private theorem measurable_attempt {Ω M : Type} [MeasurableSpace Ω] [Measurabl
   exact (measurableSet_le hn (measurable_const (a := q))).inter
     (hcode.inter (hp ht))
 
-private theorem measurable_timelyThrough (q i : ℕ) :
+theorem measurable_timelyThrough (q i : ℕ) :
     MeasurableSet {p | timelyThrough dep la c hk r b p q i} := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -1193,7 +1193,7 @@ def recoveredThrough (p : UnifiedSpace H R) (q : ℕ) : Prop :=
   (repair (DerivedParams.fecKPos tp) tp.fecParities b
     (fun i => decide (timelyThrough dep la c hk r b p q i))).isSome
 
-private theorem measurable_recoveredThrough (q : ℕ) :
+theorem measurable_recoveredThrough (q : ℕ) :
     MeasurableSet {p | recoveredThrough dep la c hk r b p q} := by
   let tp := tightParamsOfDeployment dep la c kn
   let k := (DerivedParams.fecKPos tp : ℕ)
@@ -1218,7 +1218,7 @@ private theorem measurable_recoveredThrough (q : ℕ) :
   rw [← repair_shortfall, Bool.not_eq_false]
   rfl
 
-private theorem through_iff (p : UnifiedSpace H R) (i : ℕ) :
+theorem through_iff (p : UnifiedSpace H R) (i : ℕ) :
     (∃ q, timelyThrough dep la c hk r b p q i) ↔
     timelySymbol dep la c kn p r b (physicalPrice dep la c hk p r b) i := by
   constructor
@@ -1577,7 +1577,7 @@ open Unisono.Solutions.Adaptive (coded_step handle_views_eq sendsAt numberAt cou
 
 variable {M : Type} (σ : CodedSolution H R M) (w : World H R) (la : ℕ+) (i j : H)
 
-private theorem sent_step (n : ℕ) :
+theorem sent_step (n : ℕ) :
     (σ.states w la (n+1)).sentCount i j = (σ.states w la n).sentCount i j +
       (sendsAt σ w la n i).countP (fun x => decide (x.1 = j)) := by
   obtain ⟨h,obs,st,hv,hc,_,_,_,hv',hc',_⟩ := coded_step σ w la n
@@ -1914,7 +1914,7 @@ def redrawPacket (u v : ℝ) : UnifiedSpace H R :=
   redrawCoordinate (.pktDropU i j q) (redrawCoordinate (.pktMacU i j q) p u) v
 
 omit [DecidableEq H] in
-private theorem redraw_off (u v : ℝ) {m : ℕ} (hm : m ≤ q) (d : DynCoord H R)
+theorem redraw_off (u v : ℝ) {m : ℕ} (hm : m ≤ q) (d : DynCoord H R)
     (hd : ¬isLinkPktCoordGe i j m d) :
     p.2 d = (redrawPacket p i j q u v).2 d := by
   have ha : d ≠ .pktMacU i j q := by rintro rfl; exact hd ⟨rfl,rfl,hm⟩
@@ -2076,7 +2076,7 @@ theorem refreshed_selection (hj : j ≤ q) (u v : ℝ) :
         (index_unaffected dep la c hk r b p.1 j (fun k hk' => (he k hk').symm) h).1⟩
   exact ⟨hsel,fun h => (hi h.2.2).2⟩
 
-private theorem earlier_loss (hj : j < q) (u v : ℝ) :
+theorem earlier_loss (hj : j < q) (u v : ℝ) :
     let z := redrawPacket p dep.sender (dep.host r) q u v
     slotLoss dep la c hk r b j T z = slotLoss dep la c hk r b j T p ∧
       (slotLoss dep la c hk r b j T p = 1 →
