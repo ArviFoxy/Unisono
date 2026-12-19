@@ -103,10 +103,26 @@ step, with two more periods for the end and the crossing interpolation. -/
 def advanceDelay (step s usable distance capture : K) : K :=
   sSub (sSub usable (sMul step (sAdd (sAdd s1 s1) (sDiv distance s)))) capture
 
-/-- Limit the price gradient so that a missed output can pay for
-all earlier frames to which its position is relevant. -/
-def advanceSlope (step s span budget : K) : K :=
-  sDiv (sMul budget s) (sMul (sMul (sAdd s1 s) step) span)
+/-- Fraction of the minimum step s that the break weight can pay for
+in units of the missed-sample price. Never divide by a zero price. -/
+def breakFraction (s missed breaks : K) : K :=
+  if AlgScalar.lt s0 missed then sMin s1 (sDiv (sDiv breaks missed) s) else s0
+
+/-- One missed sample plus a break can interrupt 1+s frames of progress.
+If the break pays for e frames, this costs 1+e units. -/
+def interruptionLoss (s e : K) : K :=
+  sDiv (sAdd s1 s) (sAdd s1 e)
+
+/-- In addition to the forced outputs, the player owes at least
+extra misses. Only price the part of the deficit beyond those misses. -/
+def pricedShortage (fraction : K) (forced extra : Nat) (deficit : K) : K :=
+  sAdd (AlgScalar.ofNat (forced + extra))
+    (sMul fraction (sMax s0 (sSub deficit (AlgScalar.ofNat extra))))
+
+/-- Limit the price gradient so an interruption can pay for all earlier
+frames to which its position is relevant. -/
+def advanceSlope (step s span budget loss : K) : K :=
+  sDiv (sMul budget s) (sMul (sMul loss step) span)
 
 /-- A supporting line for the latency and tracking costs of a single
 frame. Both weights include its duration. The slope left over after
