@@ -1325,7 +1325,9 @@ structure Recovery where
   attempts : Nat := 0
   remaining : Float := 1
   -- Audit only. Record the score immediately before the opportunity.
-  chances : List (Float × Float) := []
+  chances : List (ServiceKind × Float × Float) := []
+  -- Incoming product on the first actual parity completion, if any.
+  parityReceipt : Option Float := none
   copy : Float := 0
   parity : Float := 0
   rank : Float := 0
@@ -1346,10 +1348,13 @@ def auditRecovery (k parity b original : Nat) (group : List WireAttempt)
       -- For a lost original, up to and including that ordinal only
       -- actual prior repair counts. Later attempts use the retry law.
       let chance := if s.q ≤ original then ok.toNat.toFloat else mass
+      if ok && original < s.q && k ≤ s.i then
+        a := {a with parityReceipt := some a.remaining}
+      let kind := serviceKind original s.q (s.i == b % k) (decide (k ≤ s.i))
       if 0 < chance then
         a := {a with remaining := remainingProduct a.remaining chance
-                     chances := (a.remaining,chance) :: a.chances}
-      match serviceKind original s.q (s.i == b % k) (decide (k ≤ s.i)) with
+                     chances := (kind,a.remaining,chance) :: a.chances}
+      match kind with
       | .initial => a := {a with initial := a.initial + mass}
       | .copy => a := {a with attempts := a.attempts + 1, copy := a.copy + mass}
       | .parity => a := {a with attempts := a.attempts + 1, parity := a.parity + mass}
@@ -1418,10 +1423,13 @@ structure ProtectionCounts where
   omitted : Float := 0
   crossing : Float := 0
   later : Float := 0
+  laterParity : Float := 0
+  observedParity : Float := 0
   deriving Inhabited
 
 def ProtectionCounts.scale (a : ProtectionCounts) (z : Float) : ProtectionCounts :=
-  ⟨a.shortfall*z,a.noChance*z,a.protectedMiss*z,a.credit*z,a.omitted*z,a.crossing*z,a.later*z⟩
+  ⟨a.shortfall*z,a.noChance*z,a.protectedMiss*z,a.credit*z,a.omitted*z,a.crossing*z,a.later*z,
+    a.laterParity*z,a.observedParity*z⟩
 
 def auditProtection (rows : Nat) (gain : Recovery) (counts : Array ProtectionCounts) :
     Except String (Array ProtectionCounts) := do
@@ -1432,12 +1440,15 @@ def auditProtection (rows : Nat) (gain : Recovery) (counts : Array ProtectionCou
     let w := protection e gain.remaining
     -- Audit the full trace so the discarded tail is measured directly.
     -- Each packet uses the product *before* that packet, even at equality.
-    let a := gain.chances.foldl (fun acc c =>
-      let clipped := cappedCredit e c.1 c.2
-      let kept := throughCredit e c.1 c.2
-      {acc with credit := acc.credit + clipped, omitted := acc.omitted + (c.2 - clipped)
-                crossing := acc.crossing + (kept - clipped), later := acc.later + (c.2 - kept)}) x
+    let a := gain.chances.foldl (fun acc (kind,prior,mass) =>
+      let clipped := cappedCredit e prior mass
+      let kept := throughCredit e prior mass
+      let later := mass - kept
+      {acc with credit := acc.credit + clipped, omitted := acc.omitted + (mass - clipped)
+                crossing := acc.crossing + (kept - clipped), later := acc.later + later
+                laterParity := acc.laterParity + serviceShare .parity kind later}) x
     {a with
+     observedParity := x.observedParity + (gain.parityReceipt.any (· ≤ e)).toNat.toFloat
      shortfall := x.shortfall + (1-w)
      noChance := x.noChance + (if gain.remaining == 1 then 1-e else 0)
      protectedMiss := x.protectedMiss + (!gain.recovered && gain.remaining ≤ e).toNat.toFloat}
@@ -2993,6 +3004,18 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     throughCredit (0.25 : Float) 0.25 0.75 == 0 && throughCredit (0 : Float) 0 1 == 0 &&
     throughCredit (0 : Float) 1 1 == 1)
     "keep the crossing packet in full and stop at the threshold, including at zero"
+  -- After a lost original and an on-time sibling, either of the next
+  -- two rows could complete the rank. Only the second lies past 1/4.
+  let after (i : Nat) := auditRecovery 2 2 0 0
+    [send 3 i (some 0.2),send 2 2 none,send 1 1 (some 0.1),send 0 0 none] (· ≤ 0.2)
+  let rows ← IO.ofExcept (auditProtection 3 (after 3) #[])
+  let copy ← IO.ofExcept (auditProtection 3 (after 0) #[])
+  check (rows[0]!.laterParity == 1.5 && rows[2]!.laterParity == 0.75 &&
+    rows[3]!.laterParity == 0 && copy[2]!.later == 0.75 && copy[2]!.laterParity == 0)
+    "count each omitted parity row once and exclude copies and the crossing row"
+  check (rows[0]!.observedParity == 1 && rows[2]!.observedParity == 1 &&
+    rows[3]!.observedParity == 0 && copy[2]!.observedParity == 0)
+    "the first parity receipt tests the incoming product even at equality"
   check (stoppedAllowance (0.5 : Float) 0.75 0.25 1 == 0.25 &&
     stoppedAllowance (0.5 : Float) 1.5 1 1 == -0.5 &&
     stoppedAllowance (1 : Float) 0 0 1 == 1 && stoppedAllowance (0 : Float) 1 0 1 == 0)
@@ -3493,6 +3516,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       let adjusted (t : Trial) := t.physical.risk - (row t).credit
       let miss (t : Trial) := adjusted t + otherLate t + adjustment t
       let through (t : Trial) := miss t - (row t).crossing
+      let withParity (t : Trial) := through t - (row t).laterParity
+      let residual (t : Trial) := (row t).later - (row t).laterParity
       let allowance (t : Trial) :=
         let x := row t
         stoppedAllowance e (x.credit + x.crossing) x.crossing t.physical.risk
@@ -3506,6 +3531,11 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         unless (through t).isFinite && (allowance t).isFinite && (row t).crossing ≥ -tol && (row t).later ≥ -tol &&
             ((row t).crossing + (row t).later - (row t).omitted).abs ≤ tol do
           throw (IO.userError "Crossing credit and remaining tail disagree with clipped credit")
+        unless 0 ≤ (row t).observedParity && (row t).observedParity ≤ t.physical.repairedOnWire + tol do
+          throw (IO.userError "A parity completion must be an actual repair of a lost original")
+        unless (withParity t).isFinite && (row t).laterParity ≥ -tol && residual t ≥ -tol &&
+            (withParity t - (t.physical.risk - earned + otherLate t + adjustment t + residual t)).abs ≤ tol do
+          throw (IO.userError "Post-cutoff parity overlaps the stopped credit or exceeds the tail")
         unless (miss t).isFinite && (row t).noChance ≤ (row t).shortfall + tol &&
             (row t).shortfall ≤ (1-e)*t.physical.lostOnWire + tol &&
             (row t).protectedMiss ≤ t.physical.lostOnWire - t.physical.repairedOnWire + tol do
@@ -3536,6 +3566,16 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         s!"minus later omitted {mean (fun t => allowance t - (row t).later)} " ++
         s!"weighted allowance {mean (fun t => weights.missed * allowance t)} (expectation only)")
       reportCharge s!"through {fmtF e 8}" through (i == params.fecParities)
+      IO.println (s!"  post-cutoff parity {fmtF e 8} frames/s gain {mean (fun t => (row t).laterParity)} " ++
+        s!"remaining {mean residual} weighted gain {mean (fun t => weights.missed * (row t).laterParity)} " ++
+        s!"weighted residual {mean (fun t => weights.missed * residual t)} (expectation only)")
+      -- Each allowance applies after averaging. Keep the two signed
+      -- estimates separate so the minimum is never taken per trial.
+      IO.println (s!"  parity receipts {fmtF e 8} frames/s observed {mean (fun t => (row t).observedParity)} " ++
+        s!"observed minus gain {mean (fun t => (row t).observedParity - (row t).laterParity)} " ++
+        s!"allowances from stopped mass {mean (fun t => allowance t - (row t).laterParity)} " ++
+        s!"from exposure {mean (fun t => budget t - (row t).crossing - (row t).laterParity)} (expectation only)")
+      reportCharge s!"with parity {fmtF e 8}" withParity (i == params.fecParities)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
       s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++

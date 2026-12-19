@@ -173,6 +173,11 @@ def serviceKind (original q : Nat) (own parity : Bool) : ServiceKind :=
   else if parity then .parity
   else if own then .copy else .decode
 
+/-- Partition an earned credit by the actual transmission that supplied it.
+A data symbol can complete the rank without being a parity row. -/
+def serviceShare {α : Type} [OfNat α 0] (kind actual : ServiceKind) (mass : α) : α :=
+  if actual = kind then mass else 0
+
 /-- Credit only the first symbol that completes delivery. Before the
 original is selected its history is fixed. Starting with the original,
 integrate each eligible packet at its own deadline, even on failed sends. -/

@@ -208,13 +208,13 @@ private theorem product_nonneg (n : ℕ) (p : UnifiedSpace H R) :
     rw [product]
     exact mul_nonneg ih (sub_nonneg.mpr hm)
 
-private theorem product_meas (n : ℕ) : Measurable (product dep la c hk r b T j n) := by
+theorem product_meas (n : ℕ) : Measurable (product dep la c hk r b T j n) := by
   induction n with
   | zero => exact measurable_const
   | succ n ih => exact ih.mul (measurable_const.sub
       (measurable_recoveryMass dep la c hk r b T j n).ennreal_toReal)
 
-private theorem product_fixed {q n : ℕ} (hj : j < q) (hn : n ≤ q+1)
+theorem product_fixed {q n : ℕ} (hj : j < q) (hn : n ≤ q+1)
     (p : UnifiedSpace H R) (u v : ℝ) :
     product dep la c hk r b T j n (redrawPacket p dep.sender (dep.host r) q u v) =
       product dep la c hk r b T j n p := by

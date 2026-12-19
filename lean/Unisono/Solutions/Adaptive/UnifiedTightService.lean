@@ -127,8 +127,8 @@ of whether the channel delivers that symbol. -/
 def servicePart (kn : TightKnobs ℝ) (kind : ServiceKind)
     (f : UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   let own := b % (tightParamsOfDeployment dep la c kn).fecK
-  if serviceKind j q (decide (offered dep la c r b q kn p own))
-      (decide (parityOffered dep la c r b q kn p)) = kind then f p else 0
+  serviceShare kind (serviceKind j q (decide (offered dep la c r b q kn p own))
+      (decide (parityOffered dep la c r b q kn p))) (f p)
 
 private theorem measurable_servicePart (kn : TightKnobs ℝ) (kind : ServiceKind)
     {f : UnifiedSpace H R → ℝ≥0∞} (hf : Measurable f) :
@@ -172,7 +172,7 @@ private theorem lintegral_servicePart (kind : ServiceKind) :
   have hp (u v : ℝ) : parityOffered dep la c r b q kn
       (redrawPacket p dep.sender (dep.host r) q u v) ↔ parityOffered dep la c r b q kn p := by
     simp only [parityOffered, refreshed_offer]
-  simp only [part,servicePart,hp,refreshed_offer]
+  simp only [part,servicePart,serviceShare,hp,refreshed_offer]
   split <;> first | rfl | simp
 
 end Send
@@ -419,11 +419,11 @@ theorem parity_credit_of_offered (p : UnifiedSpace H R) (b j q i : ℕ)
   rw [← he]
   have hp : parityOffered dep la c r b q kn p := ⟨i,hi,ho⟩
   by_cases hj : j < q
-  · simp only [servicePart,serviceKind,hp,Nat.not_le.mpr hj,decide_true,↓reduceIte,
+  · simp only [servicePart,serviceShare,serviceKind,hp,Nat.not_le.mpr hj,decide_true,↓reduceIte,
       serviceMass,packetCredit,serviceCredit,decide_eq_true_eq,Nat.not_lt.mpr hj.le,
       show (s0 : ℝ) = 0 from rfl,hj,true_and]
     split_ifs <;> simp_all
-  · simp [servicePart,serviceKind, Nat.le_of_not_gt hj,hj]
+  · simp [servicePart,serviceShare,serviceKind, Nat.le_of_not_gt hj,hj]
 
 omit [Fintype H] in
 include hk in
@@ -735,7 +735,7 @@ private theorem splitService (p : UnifiedSpace H R) :
   rw [averagedServiceFrames_eq]
   simp only [byKind,serviceFramesBy,← mul_add,← tsum_add]
   refine congrArg (_ * ·) (tsum_congr fun b => tsum_congr fun j => tsum_congr fun q => ?_)
-  simp only [servicePart]
+  simp only [servicePart,serviceShare]
   cases serviceKind j q (decide (offered dep la c r b q kn p
     (b % (tightParamsOfDeployment dep la c kn).fecK))) (decide (parityOffered dep la c r b q kn p)) <;> simp
 
@@ -1166,9 +1166,9 @@ theorem expectedServiceBy_parity :
   · symm
     refine (ite_eq_right fun ⟨_,_,i,hi,ho,_⟩ => h ⟨i,hi,ho⟩).trans ?_
     by_cases hj : q ≤ j
-    · simp [servicePart,serviceKind,hj]
+    · simp [servicePart,serviceShare,serviceKind,hj]
     by_cases ho : offered dep la c r b q kn p (b % (tightParamsOfDeployment dep la c kn).fecK)
-      <;> simp [servicePart,serviceKind,hj,h,ho]
+      <;> simp [servicePart,serviceShare,serviceKind,hj,h,ho]
 
 /-- Unconditional lower credit from the actual paced slots. The
 cache, gate and frame authorization checks have all been discharged. -/
@@ -1528,6 +1528,203 @@ theorem unifiedTightSolution_excess_le_through_sub_arrival {M : Type}
     (tsub_le_tsub (weightedThrough_rate_bounds dep la c hk he _ le_rfl).1 le_rfl),?_⟩
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
     (le_self_add.trans_eq (weightedThrough_gain dep la c hk t he).symm) _)
+
+/-- Credit only parity rows that completed the rank after the product
+reached the cutoff. Each mass already includes original loss and the
+test against all earlier timely symbols. The crossing row is excluded.
+This requires the later parity offers and their actual histories. -/
+def laterParityFrames (e : ℝ) : ℝ≥0∞ :=
+  Protection.bill dep fun r b j => ∑' q,
+    ∫⁻ p, servicePart dep la c r b j q kn .parity (fun z =>
+      recoveryMass dep la c hk r b T j q z -
+        Protection.stoppedCredit dep la c hk r b T j e q z) p ∂unifiedMeasure
+
+/-- Mask by the product *before* this packet, then select only a
+parity transmission after the original. -/
+def laterParityPart (b j q : ℕ) (e : ℝ) (f : UnifiedSpace H R → ℝ≥0∞) :=
+  servicePart dep la c r b j q kn .parity (fun z =>
+    if Protection.product dep la c hk r b T j q z ≤ e then f z else 0)
+
+private theorem laterParityPart_mass (b j q : ℕ) (e : ℝ) (p : UnifiedSpace H R) :
+    servicePart dep la c r b j q kn .parity (fun z =>
+      recoveryMass dep la c hk r b T j q z -
+        Protection.stoppedCredit dep la c hk r b T j e q z) p =
+    laterParityPart dep la c hk r T b j q e (recoveryMass dep la c hk r b T j q) p := by
+  simp only [laterParityPart, servicePart, Protection.stoppedCredit_eq]
+  by_cases h : Protection.product dep la c hk r b T j q p ≤ e
+  · rw [ite_eq_left h, ite_eq_right (not_lt.mpr h), tsub_zero]
+  · rw [ite_eq_right h, ite_eq_left (lt_of_not_ge h), tsub_self]
+
+/-- An authorized parity row contributes exactly its timely retry mass
+on a lost original with rank one short and the cutoff already reached. -/
+theorem laterParityPart_of_offered (p : UnifiedSpace H R) (b j q i : ℕ) (e : ℝ)
+    (hi : (tightParamsOfDeployment dep la c kn).fecK ≤ i)
+    (ho : offered dep la c r b q kn p i) :
+    let tp := tightParamsOfDeployment dep la c kn
+    laterParityPart dep la c hk r T b j q e (recoveryMass dep la c hk r b T j q) p =
+      if j < q ∧ Protection.product dep la c hk r b T j q p ≤ e ∧
+        slotLoss dep la c hk r b j T p = 1 ∧ oneShort tp.fecK tp.fecParities b i
+          (fun z => decide (timelyBefore dep la c hk r b q p z)) then
+        ENNReal.ofReal (timelyMass dep la c hk r b q p) else 0 := by
+  intro tp
+  have hp : parityOffered dep la c r b q kn p := ⟨i,hi,ho⟩
+  have h := pivotal_parity dep la c hk r p b q i hi ho
+  dsimp only at h
+  by_cases hj : j < q
+  · simp only [laterParityPart, servicePart, serviceShare, serviceKind, Nat.not_le.mpr hj,
+      hp, decide_true, ↓reduceIte, recoveryMass_eq, hj, true_and, h, tp]
+    split <;> simp_all only [true_and, false_and, ↓reduceIte]
+  · simp [laterParityPart, servicePart, serviceShare, serviceKind, Nat.le_of_not_gt hj, hj]
+
+/-- The classification and the incoming product stay fixed while
+integrating the two uniforms of q. No later feedback is frozen. -/
+private theorem lintegral_laterParityPart (b j q : ℕ) (e : ℝ) :
+    let part := laterParityPart dep la c hk r T b j q e
+    (∫⁻ p, part (recoveryEvent dep la c hk r b T j q) p ∂unifiedMeasure) =
+    ∫⁻ p, part (recoveryMass dep la c hk r b T j q) p ∂unifiedMeasure := by
+  intro part
+  by_cases hj : j < q
+  · let event := recoveryEvent dep la c hk r b T j q
+    have hm : Measurable (part event) :=
+      measurable_servicePart dep la c r b j q kn .parity (Measurable.ite
+        (measurableSet_le (Protection.product_meas dep la c hk r b T j q) measurable_const)
+        (measurable_recoveryEvent ..) measurable_const)
+    rw [← lintegral_avg (.pktDropU dep.sender (dep.host r) q) hm,
+      ← lintegral_avg (.pktMacU dep.sender (dep.host r) q) (measurable_avg _ hm)]
+    refine lintegral_congr fun p => ?_
+    let z := redrawPacket p dep.sender (dep.host r) q
+    simp only [recoveryMass, hj, ↓reduceIte]
+    change (∫⁻ u, ∫⁻ v, part event (z u v) ∂unitUniform ∂unitUniform) =
+      part (fun x => ∫⁻ u, ∫⁻ v, event (redrawPacket x dep.sender (dep.host r) q u v)
+        ∂unitUniform ∂unitUniform) p
+    have hp (u v : ℝ) : parityOffered dep la c r b q kn (z u v) ↔ parityOffered dep la c r b q kn p := by
+      simp only [z, parityOffered, refreshed_offer]
+    simp only [part, laterParityPart, servicePart, serviceShare, hp, z, refreshed_offer,
+      Protection.product_fixed dep la c hk r b T j hj (Nat.le_succ q)]
+    split_ifs <;> first | rfl | simp
+  · simp only [recoveryMass, hj, ↓reduceIte]
+
+/-- The full-prior gain can also be evaluated by counting actual first
+repairs after the cutoff. That count uses the triggering row and its
+receipt, without computing any later retry probabilities. -/
+theorem laterParityFrames_eq_first (e : ℝ) :
+    laterParityFrames dep la c hk T e = Protection.bill dep fun r b j => ∑' q,
+      ∫⁻ p, laterParityPart dep la c hk r T b j q e
+        (recoveryEvent dep la c hk r b T j q) p ∂unifiedMeasure := by
+  unfold laterParityFrames
+  refine congrArg (Protection.bill dep) ?_
+  funext r b j
+  refine tsum_congr fun q => ?_
+  rw [lintegral_laterParityPart dep la c hk r T b j q e]
+  exact lintegral_congr (laterParityPart_mass dep la c hk r T b j q e)
+
+theorem laterParityFrames_le (e : ℝ) :
+    laterParityFrames dep la c hk T e ≤ Protection.laterFrames dep la c hk T e := by
+  unfold laterParityFrames Protection.laterFrames Protection.bill
+  refine mul_le_mul_right (sum_le_sum fun r _ => mul_le_mul_right (tsum_le_tsum fun b =>
+    tsum_le_tsum fun j => tsum_le_tsum fun q => lintegral_mono fun p => ?_) _) _
+  simp only [servicePart, serviceShare]
+  split
+  · exact le_rfl
+  · exact zero_le
+
+/-- Evaluate the credit and debit on the same prefix, before taking
+the long-run rate. No change to any action or other objective. -/
+def weightedParityPrefix (e : ℝ) : ℝ≥0∞ :=
+  weightedThroughPrefix dep la c hk T e - c.missed * laterParityFrames dep la c hk T e
+
+/-- Exact discrepancy from full repair accounting. The remaining
+term consists only of mass omitted on non-parity transmissions. -/
+theorem weightedParity_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    weightedParityPrefix dep la c hk T e = weightedErasurePrefix dep la c hk T n +
+      c.missed * (Protection.laterFrames dep la c hk T e - laterParityFrames dep la c hk T e) := by
+  have h := laterParityFrames_le dep la c hk T e
+  have hf := ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T)
+    (h.trans ((le_self_add.trans_eq (Protection.through_balance dep la c hk T he)).trans
+      (Protection.recovered_le dep la c hk T)))
+  unfold weightedParityPrefix
+  apply ENNReal.sub_eq_of_eq_add (ENNReal.mul_ne_top ENNReal.coe_ne_top hf)
+  rw [weightedThrough_eq dep la c hk T he n hn, add_assoc, ← mul_add, tsub_add_cancel_of_le h]
+
+theorem weightedParity_gain {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) :
+    weightedThroughPrefix dep la c hk T e = weightedParityPrefix dep la c hk T e +
+      c.missed * laterParityFrames dep la c hk T e := by
+  rw [weightedParity_eq dep la c hk T he _ le_rfl, weightedThrough_eq dep la c hk T he _ le_rfl,
+    add_assoc, ← mul_add, tsub_add_cancel_of_le (laterParityFrames_le dep la c hk T e)]
+
+/-- The remaining allowance deducts exactly the same credit. Only
+expectations at the same horizon are subtracted. -/
+def parityAllowance (e : ℝ) : ℝ≥0∞ :=
+  throughAllowance dep la c hk T e - laterParityFrames dep la c hk T e
+
+theorem weightedParity_rate_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    let base := longRun fun t => weightedErasurePrefix dep la c hk t n
+    let rate := longRun fun t => weightedParityPrefix dep la c hk t e
+    let width := c.missed * longRun (fun t => parityAllowance dep la c hk t e)
+    base ≤ rate ∧ rate ≤ base + width ∧
+      width ≤ c.missed * (ENNReal.ofReal e * ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)) := by
+  intro base rate width
+  have h (t : Time) := weightedParity_eq dep la c hk t he n hn
+  refine ⟨limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (le_self_add.trans_eq (h t).symm) _), ?_, ?_⟩
+  · let extra := fun t => (c.missed : ℝ≥0∞) * parityAllowance dep la c hk t e
+    have hu : rate ≤ longRun fun t => weightedErasurePrefix dep la c hk t n + extra t :=
+      limsup_le_limsup (Eventually.of_forall fun t =>
+        ENNReal.div_le_div_right ((h t).le.trans (add_le_add le_rfl
+          (mul_le_mul_right (tsub_le_tsub (throughAllowance_bounds dep la c hk t he).1 le_rfl) _))) _)
+    exact hu.trans ((Adaptive.Unified.longRun_add_le _ extra).trans
+      (add_le_add le_rfl (Adaptive.Unified.longRun_const_mul_le ENNReal.coe_ne_top _)))
+  · refine le_trans ?_ (weightedThrough_rate_bounds dep la c hk he n hn).2.2
+    exact mul_le_mul_right (limsup_le_limsup (Eventually.of_forall fun _ =>
+      ENNReal.div_le_div_right tsub_le_self _)) _
+
+open scoped Topology in
+/-- A single sequence of finite-horizon calculations suffices. Any
+deterministic cutoff tending to zero removes the entire truncation
+term in the long-run charge, with no uniform-in-time assumption on
+the controller or its recovery probabilities. -/
+theorem weightedParity_rate_eq_of_tendsto (e : Time → ℝ)
+    (he : ∀ᶠ t in atTop, e t ∈ Set.Icc (0 : ℝ) 1) (hz : Tendsto e atTop (𝓝 0))
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    (longRun fun t => weightedParityPrefix dep la c hk t (e t)) =
+      longRun fun t => weightedErasurePrefix dep la c hk t n := by
+  refine le_antisymm ?_ ?_
+  · have hs : Set.Icc (0 : ℝ) 1 ∈ 𝓝[>] (0 : ℝ) :=
+      inter_mem (mem_of_superset self_mem_nhdsWithin Set.Ioi_subset_Ici_self)
+        (nhdsWithin_le_nhds (Iic_mem_nhds zero_lt_one))
+    have h := (weightedThrough_rate_tendsto dep la c hk n hn).mono_left (nhdsWithin_le_of_mem hs)
+    refine ge_of_tendsto h ?_
+    filter_upwards [self_mem_nhdsWithin, hs] with a ha ha'
+    have hpos : 0 < a := ha
+    refine limsup_le_limsup ?_
+    filter_upwards [he, hz.eventually (gt_mem_nhds hpos)] with t ht hta
+    refine ENNReal.div_le_div_right (le_trans
+      (le_self_add.trans_eq (weightedParity_gain dep la c hk t ht).symm) ?_) _
+    rw [weightedThrough_eq dep la c hk t ht n hn, weightedThrough_eq dep la c hk t ha' n hn]
+    exact add_le_add le_rfl (mul_le_mul_right
+      (Protection.laterFrames_mono dep la c hk t (le_of_lt hta)) _)
+  · refine limsup_le_limsup ?_
+    filter_upwards [he] with t ht
+    exact ENNReal.div_le_div_right
+      (le_self_add.trans_eq (weightedParity_eq dep la c hk t ht n hn).symm) _
+
+/-- Unconditional comparison on the same adaptive run, including
+parity credit beyond the stopping threshold. -/
+theorem unifiedTightSolution_excess_le_parity_sub_arrival {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let rate := longRun fun t => weightedParityPrefix dep la c hk t e
+    let floor := Arrival.arrivalFloor dep la c kn.speedBound
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ rate - floor ∧
+    rate ≤ longRun fun t => weightedThroughPrefix dep la c hk t e := by
+  intro rate floor
+  refine ⟨(unifiedTightSolution_excess_le_erasure_sub_arrival dep la c hk _ le_rfl τ hτ).trans
+    (tsub_le_tsub (weightedParity_rate_bounds dep la c hk he _ le_rfl).1 le_rfl), ?_⟩
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (le_self_add.trans_eq (weightedParity_gain dep la c hk t he).symm) _)
 
 end Prior
 end Unisono.Solutions.Tight
