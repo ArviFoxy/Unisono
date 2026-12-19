@@ -4,7 +4,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Solutions.Adaptive.UnifiedTightErasure
+public import Unisono.Solutions.Adaptive.UnifiedTightProtection
 public import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 import Unisono.Solutions.Adaptive.SenderHolds
@@ -1334,6 +1334,74 @@ theorem unifiedTightSolution_excess_le_erasureCeiling_sub_arrival {M : Type}
   unfold longRun
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (weightedErasure_bounds dep la c hk t n hn).1 _)
+
+
+/-- Same prefix for all six costs. The budget affects analysis only. -/
+def weightedProtectionPrefix (e : ℝ) : ℝ≥0∞ :=
+  (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
+    c.missed * Protection.charge dep la c hk T e
+
+theorem weightedProtection_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    weightedErasurePrefix dep la c hk T n ≤ weightedProtectionPrefix dep la c hk T e ∧
+    weightedProtectionPrefix dep la c hk T e ≤ weightedErasurePrefix dep la c hk T n +
+      c.missed * (ENNReal.ofReal e * Erasure.exposure dep la c hk T) := by
+  obtain ⟨hl,hu⟩ := Protection.charge_bounds dep la c hk T he n hn
+  unfold weightedErasurePrefix weightedProtectionPrefix
+  rw [add_assoc,← mul_add]
+  exact ⟨add_le_add le_rfl (mul_le_mul_right hl _),add_le_add le_rfl (mul_le_mul_right hu _)⟩
+
+/-- An envelope on the rate of original losses, using only capture
+speed. This is a worst-case scale for the truncation error. -/
+theorem exposureRate_le :
+    longRun (Erasure.exposure dep la c hk) ≤ ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) := by
+  let a := dep.rate * Real.exp maxClockLogRate
+  have ha : 0 ≤ a := (mul_pos dep.rate_pos (Real.exp_pos _)).le
+  let f := fun t : Time => (⌈a * t⌉₊ : ℝ≥0∞)
+  have hf : Monotone f := fun _ _ h => Nat.cast_le.mpr (Nat.ceil_mono (mul_le_mul_of_nonneg_left h ha))
+  have h : longRun (Erasure.exposure dep la c hk) ≤ longRun f :=
+    limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (Erasure.exposure_le_capture dep la c hk t) _)
+  refine h.trans (Adaptive.Unified.longRun_le_of_nat_bound hf
+    (C := ENNReal.ofReal a + 1) (by finiteness) fun n => ?_)
+  have hn : 0 ≤ (n : ℝ) := Nat.cast_nonneg n
+  have hnn := mul_nonneg ha (add_nonneg hn zero_le_one)
+  have hb := ENNReal.ofReal_le_ofReal (Nat.ceil_lt_add_one hnn).le
+  rw [ENNReal.ofReal_natCast,ENNReal.ofReal_add hnn zero_le_one,ENNReal.ofReal_mul ha,
+    ENNReal.ofReal_add hn zero_le_one,ENNReal.ofReal_one,ENNReal.ofReal_natCast,
+    mul_add (ENNReal.ofReal a),mul_one,add_assoc] at hb
+  exact hb
+
+/-- The cost of early stopping is controlled by actual expected exposure.
+The final inequality removes even that dependence on past actions. -/
+theorem weightedProtection_rate_bounds {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    let base := longRun fun t => weightedErasurePrefix dep la c hk t n
+    let approx := longRun fun t => weightedProtectionPrefix dep la c hk t e
+    let width := c.missed * (ENNReal.ofReal e * longRun (Erasure.exposure dep la c hk))
+    base ≤ approx ∧ approx ≤ base + width ∧
+    width ≤ c.missed * (ENNReal.ofReal e * ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)) := by
+  intro base approx width
+  refine ⟨limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (weightedProtection_bounds dep la c hk t he n hn).1 _),?_,
+    mul_le_mul_right (mul_le_mul_right (exposureRate_le dep la c hk) _) _⟩
+  let extra := fun t => (c.missed : ℝ≥0∞) * (ENNReal.ofReal e * Erasure.exposure dep la c hk t)
+  have hu : approx ≤ longRun fun t => weightedErasurePrefix dep la c hk t n + extra t :=
+    limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (weightedProtection_bounds dep la c hk t he n hn).2 _)
+  refine hu.trans ((Adaptive.Unified.longRun_add_le _ extra).trans (add_le_add le_rfl ?_))
+  exact (Adaptive.Unified.longRun_const_mul_le ENNReal.coe_ne_top _).trans
+    (mul_le_mul_right (Adaptive.Unified.longRun_const_mul_le ENNReal.ofReal_ne_top _) _)
+
+theorem unifiedTightSolution_excess_le_protection_sub_arrival {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    (longRun fun t => weightedProtectionPrefix dep la c hk t e) -
+      Arrival.arrivalFloor dep la c kn.speedBound :=
+  (unifiedTightSolution_excess_le_erasure_sub_arrival dep la c hk _ le_rfl τ hτ).trans
+    (tsub_le_tsub (weightedProtection_rate_bounds dep la c hk he _ le_rfl).1 le_rfl)
 
 end Prior
 end Unisono.Solutions.Tight

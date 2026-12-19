@@ -182,4 +182,20 @@ def serviceCredit [WorldScalar K] (original q : Nat) (pivotal timely : Bool)
     if q < original then (if timely then s1 else s0) else mass ()
   else s0
 
+/-- Remaining product after one chance to complete the block. A packet
+that cannot complete it has zero mass and leaves the score unchanged.
+With adaptive stopping this product is not a failure probability. -/
+def remainingProduct [WorldScalar K] (prior mass : K) : K :=
+  sMul prior (sSub s1 mass)
+
+/-- Fraction of a unit of protection that can be funded from budget e.
+Branch before division, including for a certain delivery. -/
+def protection [WorldScalar K] (e prod : K) : K :=
+  if AlgScalar.lt e prod then sDiv e prod else s1
+
+/-- Count all the mass before the threshold, only the affordable part
+of the crossing packet, and nothing after the threshold. -/
+def cappedCredit [WorldScalar K] (e prior mass : K) : K :=
+  sMin mass (sSub s1 (protection e prior))
+
 end Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel

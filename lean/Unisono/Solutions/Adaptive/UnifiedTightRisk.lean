@@ -931,18 +931,29 @@ theorem playback_balance :
   omega
 
 omit [Fintype H] in
-theorem handovers_card_le :
-    (handoversBefore dep p T).card ≤ ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊ := by
-  let src := (unifiedWorld dep p).source
-  rw [← card_range ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊]
+/-- A completed handover consumes a whole source block. Counting the
+last captured frame avoids an extra block-size factor in rate bounds. -/
+theorem handoverFrames_le :
+    (AlgConfig.ofDeployment dep).capBlock * (handoversBefore dep p T).card ≤
+      ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊ := by
+  let B := dep.devBlockSize none
+  let N := ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊
+  have hB : 0 < B := dep.devBlockSize_pos none
+  have he : (AlgConfig.ofDeployment dep).capBlock = B := Nat.max_eq_right hB
+  rw [he,mul_comm,← Nat.le_div_iff_mul_le hB,← card_range (N / B)]
   apply card_le_card
   intro b hb
-  have hcap : src.capture b ≤ src.handed b := by
-    refine le_trans (src.capture_strictMono.monotone ?_) (src.handed_after b)
-    exact Nat.le_sub_one_of_lt (src.first_strictMono.id_le (b+1))
+  have hcap := (unifiedWorld dep p).source.handed_after b
   have hlt := Adaptive.Unified.unifiedWorld_capture_lt_bound dep p
     (hcap.trans_lt ((mem_handoversBefore dep p T b).mp hb))
-  exact mem_range.mpr (Nat.cast_lt.mp (hlt.trans_le (Nat.le_ceil _)))
+  have hn : (b+1)*B - 1 < N := Nat.lt_ceil.mpr hlt
+  rw [mem_range]
+  exact (Nat.le_div_iff_mul_le hB).mpr (by change (b+1)*B ≤ N; omega)
+
+omit [Fintype H] in
+theorem handovers_card_le :
+    (handoversBefore dep p T).card ≤ ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊ :=
+  le_trans (Nat.le_mul_of_pos_left _ (le_max_left 1 _)) (handoverFrames_le dep T p)
 
 private theorem credit_le :
     playbackCredit dep la c hk r T p ≤
@@ -981,12 +992,11 @@ theorem lintegral_mean {f : Fin R → UnifiedSpace H R → ℝ≥0∞} (hf : ∀
     lintegral_finsetSum _ fun r _ => hf r]
 
 omit [DecidableEq H] [Fintype H] in
-theorem roomMean_finite {f : Fin R → UnifiedSpace H R → ℕ} {N : ℕ}
+theorem roomMean_le {f : Fin R → UnifiedSpace H R → ℕ} {N : ℕ}
     (h : ∀ r p, f r p ≤ N) :
-    (∫⁻ p, roomMean (fun r p => ↑(f r p)) p ∂unifiedMeasure) ≠ ⊤ := by
+    (∫⁻ p, roomMean (fun r p => ↑(f r p)) p ∂unifiedMeasure) ≤ (N : ℝ≥0∞) := by
   suffices (∫⁻ p, roomMean (fun r p => ↑(f r p)) p ∂unifiedMeasure) ≤
-      ∫⁻ _ : UnifiedSpace H R, (N : ℝ≥0∞) ∂unifiedMeasure by
-    exact (this.trans_lt (lintegral_const_lt_top (ENNReal.natCast_ne_top _))).ne
+      ∫⁻ _ : UnifiedSpace H R, (N : ℝ≥0∞) ∂unifiedMeasure by simpa using this
   refine lintegral_mono fun p => ?_
   calc
     _ ≤ (R : ℝ≥0∞)⁻¹ * ∑ _ : Fin R, (N : ℝ≥0∞) := mul_le_mul_right
@@ -994,6 +1004,12 @@ theorem roomMean_finite {f : Fin R → UnifiedSpace H R → ℕ} {N : ℕ}
     _ ≤ (N : ℝ≥0∞) := by
       rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,← mul_assoc]
       exact (mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le
+
+omit [DecidableEq H] [Fintype H] in
+theorem roomMean_finite {f : Fin R → UnifiedSpace H R → ℕ} {N : ℕ}
+    (h : ∀ r p, f r p ≤ N) :
+    (∫⁻ p, roomMean (fun r p => ↑(f r p)) p ∂unifiedMeasure) ≠ ⊤ :=
+  ne_top_of_le_ne_top (ENNReal.natCast_ne_top _) (roomMean_le h)
 
 /-- Unconditional expected charge through time T. The first term has
 already integrated out both packet uniforms at each selected ordinal.
@@ -1326,7 +1342,7 @@ variable (T : Time)
 def recoveryEvent (j q : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if firstRepair dep la c hk r b p q then slotLoss dep la c hk r b j T p else 0
 
-private theorem measurable_recoveryEvent (j q : ℕ) :
+theorem measurable_recoveryEvent (j q : ℕ) :
     Measurable (recoveryEvent dep la c hk r b T j q) :=
   Measurable.ite (measurable_firstRepair dep la c hk r b q)
     (measurable_slotLoss ..) measurable_const
@@ -1340,7 +1356,7 @@ def recoveryMass (j q : ℕ) : UnifiedSpace H R → ℝ≥0∞ :=
     (averageCoordinate (.pktDropU dep.sender (dep.host r) q) f)
   else f
 
-private theorem measurable_recoveryMass (j q : ℕ) :
+theorem measurable_recoveryMass (j q : ℕ) :
     Measurable (recoveryMass dep la c hk r b T j q) := by
   unfold recoveryMass
   dsimp only
@@ -1348,7 +1364,7 @@ private theorem measurable_recoveryMass (j q : ℕ) :
   · exact measurable_avg _ (measurable_avg _ (measurable_recoveryEvent ..))
   exact measurable_recoveryEvent ..
 
-private theorem lintegral_recoveryEvent (j q : ℕ) :
+theorem lintegral_recoveryEvent (j q : ℕ) :
     ∫⁻ p, recoveryEvent dep la c hk r b T j q p ∂unifiedMeasure =
       ∫⁻ p, recoveryMass dep la c hk r b T j q p ∂unifiedMeasure := by
   by_cases h : j < q
@@ -1759,7 +1775,7 @@ def recoveredBefore (p : UnifiedSpace H R) : Prop :=
   (repair (DerivedParams.fecKPos tp) tp.fecParities b fun i =>
     decide (timelyBefore dep la c hk r b q p i)).isSome
 
-private theorem recoveredBefore_iff (p : UnifiedSpace H R) :
+theorem recoveredBefore_iff (p : UnifiedSpace H R) :
     (∃ j, j < q ∧ recoveredThrough dep la c hk r b p j) ↔
       recoveredBefore dep la c hk r b q p := by
   by_cases hq : 0 < q
@@ -1870,7 +1886,7 @@ private theorem transfer_offer (kn : TightKnobs ℝ) (i : ℕ)
   exact ht
 
 include heq in
-private theorem transfer_earlier (hq : 0 < q)
+theorem transfer_earlier (hq : 0 < q)
     (hprice : physicalPrice dep la c hk (θ,ω) r b = physicalPrice dep la c hk (θ,ω') r b)
     (i : ℕ) (h : timelyThrough dep la c hk r b (θ,ω) (q-1) i) :
     timelyThrough dep la c hk r b (θ,ω') (q-1) i := by
@@ -2115,7 +2131,7 @@ def retryOnTime (s u : ℝ) : Bool :=
   decide (physicalDelay cfg tp r ((unifiedWorld dep p).source.capture (b * cfg.capBlock))
     (retryObservation dep p dep.sender (dep.host r) q s u 1) ≤ physicalPrice dep la c hk p r b)
 
-private theorem slotLoss_cases :
+theorem slotLoss_cases :
     slotLoss dep la c hk r b j T p = 0 ∨ slotLoss dep la c hk r b j T p = 1 := by
   unfold slotLoss
   split_ifs <;> simp

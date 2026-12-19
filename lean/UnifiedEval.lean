@@ -1283,6 +1283,9 @@ structure Recovery where
   before : Bool := false
   recovered : Bool := false
   attempts : Nat := 0
+  remaining : Float := 1
+  -- Audit only. Record the score immediately before the opportunity.
+  chances : List (Float × Float) := []
   copy : Float := 0
   parity : Float := 0
   rank : Float := 0
@@ -1300,6 +1303,12 @@ def auditRecovery (k parity b original : Nat) (group : List WireAttempt)
     let ok := s.arrival.any timely
     let mass := serviceCredit original s.q how.isSome ok fun _ => s.timelyMass timely
     if how.isSome then
+      -- For a lost original, up to and including that ordinal only
+      -- actual prior repair counts. Later attempts use the retry law.
+      let chance := if s.q ≤ original then ok.toNat.toFloat else mass
+      if 0 < chance then
+        a := {a with remaining := remainingProduct a.remaining chance
+                     chances := (a.remaining,chance) :: a.chances}
       match serviceKind original s.q (s.i == b % k) (decide (k ≤ s.i)) with
       | .initial => a := {a with initial := a.initial + mass}
       | .copy => a := {a with attempts := a.attempts + 1, copy := a.copy + mass}
@@ -1357,6 +1366,35 @@ def auditGroup (dst b k rows : Nat) (protectedLane lost recovered : Bool)
   unless n == rows + 1 do throw "Missing erasure thresholds"
   return acc
 
+/-- Independent of the controller. Sweep one halving of the risk
+budget per allocated row. The theorem allows every budget in (0,1]. -/
+def protectionBudget (i : Nat) : Float := Float.pow 0.5 i.toFloat
+
+structure ProtectionCounts where
+  shortfall : Float := 0
+  noChance : Float := 0
+  protectedMiss : Float := 0
+  credit : Float := 0
+  omitted : Float := 0
+  deriving Inhabited
+
+def ProtectionCounts.scale (a : ProtectionCounts) (z : Float) : ProtectionCounts :=
+  ⟨a.shortfall*z,a.noChance*z,a.protectedMiss*z,a.credit*z,a.omitted*z⟩
+
+def auditProtection (rows : Nat) (gain : Recovery) (counts : Array ProtectionCounts) :
+    Except String (Array ProtectionCounts) := do
+  unless 0 ≤ gain.remaining && gain.remaining ≤ 1 do throw "Invalid remaining product"
+  let init := if counts.isEmpty then Array.replicate (rows+1) ({} : ProtectionCounts) else counts
+  return init.mapIdx fun i x =>
+    let e := protectionBudget i
+    let w := protection e gain.remaining
+    let credit := gain.chances.foldl (fun total c => total + cappedCredit e c.1 c.2) 0
+    let offered := gain.chances.foldl (fun total c => total + c.2) 0
+    {credit := x.credit + credit, omitted := x.omitted + (offered - credit)
+     shortfall := x.shortfall + (1-w)
+     noChance := x.noChance + (if gain.remaining == 1 then 1-e else 0)
+     protectedMiss := x.protectedMiss + (!gain.recovered && gain.remaining ≤ e).toNat.toFloat}
+
 structure PhysicalCounts (α : Type) where
   capture : α
   handover : α
@@ -1387,6 +1425,7 @@ structure PhysicalCounts (α : Type) where
   impossible : α
   openLoss : α
   openDelay : α
+  protectionCounts : Array ProtectionCounts
   groups : Array GroupCounts
   deriving Inhabited
 
@@ -1460,8 +1499,9 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
         (fun t => physicalDelay cfg p r cap.line.starts[b]! t ≤ level) a.groups
       a := {a with groups}
       if let .lost _ := sent then
+        let protectionCounts ← auditProtection p.fecParities gain a.protectionCounts
         a := {a with
-          priorRepair := a.priorRepair + gain.before.toNat * cfg.capBlock,
+          protectionCounts, priorRepair := a.priorRepair + gain.before.toNat * cfg.capBlock,
           attempts := a.attempts + gain.attempts * cfg.capBlock,
           copyMass := a.copyMass + gain.copy * cfg.capBlock.toFloat,
           rankMass := a.rankMass + (gain.parity + gain.rank) * cfg.capBlock.toFloat,
@@ -2209,6 +2249,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.initialMiss / ((w.stop-w.warm)*R.toFloat), physical.laterCopy / ((w.stop-w.warm)*R.toFloat),
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
+      physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
       physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival⟩
 
 def fmtF (x : Float) (dec : Nat := 3) : String :=
@@ -2788,6 +2829,17 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     retryMass 0.5 0.5 (fun u => macRetryBackoffK 0.5 u == 8) == (1/64 : Float))
     "retry masses exclude exhaustion and retest each backoff against the deadline"
   let send (q i : Nat) (t : Option Float) : WireAttempt := ⟨q,i,t,fun _ => 0.75⟩
+  let tries := [send 2 0 (some 0.2),send 1 0 none,send 0 0 none]
+  let stopped := auditRecovery 2 0 0 0 (send 3 0 none :: tries) (· ≤ 0.2)
+  check (stopped.recovered && stopped.remaining == 0.0625 && stopped.attempts == 2 &&
+    protection 0.03125 stopped.remaining == 0.5 && protection 0.03125 (0 : Float) == 1)
+    "both pivotal chances count, and a send after success cannot lower the product"
+  let limited ← IO.ofExcept (auditProtection 2 stopped #[])
+  check (limited[0]!.credit == 0 && limited[1]!.credit == 0.5 && limited[2]!.credit == 0.75 &&
+    limited[2]!.omitted == 0.75 && cappedCredit (0.125 : Float) 0.25 0.75 == 0.5)
+    "truncate the crossing packet and omit all later opportunities"
+  let rejected := auditProtection 2 {stopped with remaining := -1} #[]
+  check (rejected matches .error _) "reject a negative protection product"
   let risks (i : Nat) : Float := if i == 0 then 0.5 else 0.25
   check (erasureCurve 0 2 risks [1,0] == [0,0.375,0.5] &&
       erasureCurve 1 2 risks [1,0] == [0,0.125,0.25] &&
@@ -3234,6 +3286,35 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       -- Corrections are signed until the expectation is taken. The threshold
       -- changes neither the controller nor the expected cost.
       reportCharge s!"group ≤ {n}" groupMiss (n == params.fecParities)
+    for i in [0:params.fecParities+1] do
+      let e := protectionBudget i
+      let row (t : Trial) := t.physical.protectionCounts[i]?.getD {}
+      let budget (t : Trial) := e * t.physical.risk
+      let wire (t : Trial) := budget t + (row t).shortfall
+      let adjusted (t : Trial) := t.physical.risk - (row t).credit
+      let miss (t : Trial) := adjusted t + otherLate t + adjustment t
+      for t in trials do
+        let tol := 1e-8 * (1+t.physical.lostOnWire)
+        let earned := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
+        unless (row t).credit ≥ -tol && (row t).omitted ≥ -tol &&
+            ((row t).credit + (row t).omitted - earned).abs ≤ tol &&
+            (1-e)*t.physical.lostOnWire ≤ (row t).credit + (row t).shortfall + tol do
+          throw (IO.userError "Capped credit disagrees with the opportunity budget")
+        unless (miss t).isFinite && (row t).noChance ≤ (row t).shortfall + tol &&
+            (row t).shortfall ≤ (1-e)*t.physical.lostOnWire + tol &&
+            (row t).protectedMiss ≤ t.physical.lostOnWire - t.physical.repairedOnWire + tol do
+          throw (IO.userError "Invalid protection accounting")
+      IO.println (s!"  protection {fmtF e 8} frames/s budget {mean budget} " ++
+        s!"protected misses {mean (fun t => (row t).protectedMiss)} " ++
+        s!"no chance {mean (fun t => (row t).noChance)} " ++
+        s!"partial {mean (fun t => (row t).shortfall - (row t).noChance)} " ++
+        s!"wire bound {mean wire} excess over observed {mean (fun t =>
+          wire t - (t.physical.lostOnWire - t.physical.repairedOnWire))} (expectation only)")
+      IO.println (s!"  capped {fmtF e 8} frames/s credit {mean (fun t => (row t).credit)} " ++
+        s!"omitted {mean (fun t => (row t).omitted)} budget {mean budget} " ++
+        s!"wire bound {mean adjusted} excess over observed {mean (fun t =>
+          adjusted t - (t.physical.lostOnWire - t.physical.repairedOnWire))} (expectation only)")
+      reportCharge s!"capped {fmtF e 8}" miss (i == params.fecParities)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
       s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++

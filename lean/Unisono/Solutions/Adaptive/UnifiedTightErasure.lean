@@ -790,14 +790,18 @@ private theorem repair_le :
   · exact le_rfl
   · exact Bool.toNat_le _
 
-private theorem exposure_finite : exposure dep la c hk T ≠ ⊤ := by
+/-- Uniform source envelope in frames, including arbitrary block sizes. -/
+theorem exposure_le_capture :
+    exposure dep la c hk T ≤ (⌈dep.rate * Real.exp maxClockLogRate * T⌉₊ : ℕ) := by
   rw [exposure_eq]
-  refine roomMean_finite (N := (AlgConfig.ofDeployment dep).capBlock *
-    ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊) fun r p => ?_
-  refine Nat.mul_le_mul_left _ (le_trans ?_ (handovers_card_le dep T p))
+  refine roomMean_le fun r p => ?_
+  refine le_trans (Nat.mul_le_mul_left _ ?_) (handoverFrames_le dep T p)
   simpa only [sum_const,smul_eq_mul,mul_one] using
     (sum_le_sum fun a (_ : a ∈ handoversBefore dep p T) =>
       Bool.toNat_le (originalLost dep la c hk r a p))
+
+theorem exposure_finite : exposure dep la c hk T ≠ ⊤ :=
+  ne_top_of_le_ne_top (ENNReal.natCast_ne_top _) (exposure_le_capture dep la c hk T)
 
 theorem potential_le (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     potential dep la c T kn n ≤ exposure dep la c hk T := by
