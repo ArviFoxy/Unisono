@@ -30,6 +30,8 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.Unified (komatsuTail komatsuCdfHi lintegral_unified_fst
+  gaussPolyInt gaussTailPoly gaussTailTight_nonneg gaussianReal_Iic_eq_Ioi_neg
+  gaussianReal_Ioi_le_gaussTailPoly
   longRun_add_le longRun_const_mul_le unifiedWorld_measurableWorld)
 
 variable {H : Type} {R : ℕ}
@@ -73,24 +75,80 @@ private theorem forcedMuteProbUpper_real (b : ℝ) :
     Nat.cast_one, div_one]
   rfl
 
-theorem rttOrderCap_real : rttOrderCap Real.pi = fpRttOrder := by
-  unfold rttOrderCap fpRttOrder
-  rw [normalCdfUpper_real]
-  unfold xiNetK
-  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, Nat.cast_ofNat, div_one]
-  change komatsuCdfHi (2 * (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / Real.sqrt 2) = _
-  congr 1; ring
+/-- The recurrence integrates exactly the polynomial used by the
+alternating Taylor bounds. Its second component is the next numerator. -/
+theorem normalIntegralStep_real (x : ℝ) (n : ℕ) :
+    (normalIntegralStep x n).1 = gaussPolyInt n x ∧
+    (normalIntegralStep x n).2 =
+      (-1 : ℝ)^n * x^(2*n+1) / (2^n * (n.factorial : ℝ)) := by
+  induction n with
+  | zero =>
+    change (0 : ℝ) = gaussPolyInt 0 x ∧ x = _
+    simp [gaussPolyInt]
+  | succ n ih =>
+    rw [normalIntegralStep]
+    change (normalIntegralStep x n).1 + (normalIntegralStep x n).2 / ((2*n+1 : ℕ) : ℝ) = _ ∧
+      (normalIntegralStep x n).2 * -(x*x) / ((2*(n+1) : ℕ) : ℝ) = _
+    rw [ih.1, ih.2]
+    constructor
+    · rw [gaussPolyInt, gaussPolyInt, Finset.sum_range_succ, div_div]
+      push_cast
+      rfl
+    · rw [Nat.factorial_succ, show 2*(n+1)+1 = 2*n+1+2 by omega,
+        pow_add x, pow_succ (-1 : ℝ), pow_succ (2 : ℝ)]
+      push_cast
+      field_simp
+      ring
 
-private theorem staticOffsetSqUpper_real (b : ℝ) (hb : 0 < b) :
-    staticOffsetSqUpper Real.pi b = splitVarianceCap (9 / 10) * fpBaseRttTruncSq b := by
+private theorem standardNormalMass_le_poly (x : ℝ) (pairs : ℕ) :
+    standardNormalMass x ≤ gaussTailPoly pairs (-x) := by
+  have hn : 0 ≤ gaussTailPoly pairs (-x) :=
+    (gaussTailTight_nonneg pairs (-x)).trans (min_le_right ..)
+  rw [← ENNReal.ofReal_le_ofReal_iff hn, standardNormalMass, ofReal_measureReal,
+    gaussianReal_Iic_eq_Ioi_neg]
+  exact gaussianReal_Ioi_le_gaussTailPoly pairs (-x)
+
+/-- The numerical bound holds at every precision and never exceeds
+the original Gaussian ratio, including outside the central region. -/
+theorem centralCdfUpper_bounds (x : ℝ) (pairs : ℕ) :
+    standardNormalMass x ≤ centralCdfUpper Real.pi x pairs ∧
+      centralCdfUpper Real.pi x pairs ≤ normalCdfUpper Real.pi x := by
+  have h : standardNormalMass x ≤ normalCdfUpper Real.pi x := by
+    rw [normalCdfUpper_real]
+    exact standardNormalMass_le_komatsu x
+  unfold centralCdfUpper
+  dsimp only
+  split
+  · refine ⟨le_min h ?_, min_le_left ..⟩
+    have ht := standardNormalMass_le_poly x pairs
+    simp only [gaussTailPoly, neg_nonneg, neg_neg] at ht
+    simp only [le_real, normalIntegralStep_real, fraction_real, Int.cast_one, Int.cast_ofNat,
+      Nat.cast_one, Nat.cast_ofNat, div_one]
+    exact ht
+  · exact ⟨h, le_rfl⟩
+
+theorem rttOrderCap_real (pairs : ℕ) : fpRttOrder ≤ rttOrderCap Real.pi pairs := by
+  unfold rttOrderCap fpRttOrder xiNetK
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, Nat.cast_ofNat, div_one]
+  change _ ≤ centralCdfUpper Real.pi (2 * (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / Real.sqrt 2) pairs
+  rw [show (7 / 5 : ℝ) * (4 / 5 * 0 + 3 / 5 * 1) = 21 / 25 by norm_num]
+  exact (centralCdfUpper_bounds _ _).1
+
+theorem staticOffsetSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    splitVarianceCap (9 / 10) * fpBaseRttTruncSq b ≤ staticOffsetSqUpper Real.pi b pairs := by
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
   unfold staticOffsetSqUpper fpBaseRttTruncSq
-  simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, normalCdfUpper_real, rttZ_real,
-    rttOrderCap_real]
+  simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
   unfold rttLogVariance baseRttLogVar
   rw [pow_two b, show (10 : ℝ) ^ 6 = 1000000 by norm_num]
   simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
-  rfl
+  refine mul_le_mul_of_nonneg_left (min_le_min le_rfl ?_) (splitVarianceCap_nonneg _)
+  have h₁ := rttOrderCap_real pairs
+  have h₂ := fpRttOrder_nonneg.trans h₁
+  refine mul_le_mul (mul_le_mul_of_nonneg_right
+      (mul_le_mul_of_nonneg_left h₁ (by norm_num)) (Real.exp_pos _).le)
+      (centralCdfUpper_bounds _ pairs).1 (standardNormalMass_nonneg _) ?_
+  exact mul_nonneg (mul_nonneg (by norm_num) h₂) (Real.exp_pos _).le
 
 /-- The native evaluator uses the same budget, clock correction and reply lag
 as the closed-window invariant. -/
@@ -173,15 +231,16 @@ def playedStaticSq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightK
 Use it as an envelope before integrating. Conditioning on successful plays
 instead would introduce selection bias. -/
 theorem longRun_playedStaticSq_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
-    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (r : Fin R) :
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (r : Fin R) (pairs : ℕ) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedFrames (playedStaticSq dep la c kn r p) T ∂unifiedMeasure) ≤
-      ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn)) := by
+      ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs) := by
   let B := syncBaseRttGate dep la c kn
   let Z := fun p : UnifiedSpace H R => ENNReal.ofReal
     (staticOffset dep.sender (dep.host r) B p ^ 2)
-  have hZ : ∫⁻ p, Z p ∂unifiedMeasure ≤ ENNReal.ofReal (staticOffsetSqUpper Real.pi B) := by
-    rw [staticOffsetSqUpper_real B (syncBaseRttGate_pos dep la c hk)]
+  have hZ : ∫⁻ p, Z p ∂unifiedMeasure ≤ ENNReal.ofReal (staticOffsetSqUpper Real.pi B pairs) := by
+    refine le_trans ?_ (ENNReal.ofReal_le_ofReal
+      (staticOffsetSqUpper_real B (syncBaseRttGate_pos dep la c hk) pairs))
     exact staticOffset_sq_integral_le _ _ _
   have hpt (p : UnifiedSpace H R) (n : ℕ) : playedStaticSq dep la c kn r p n ≤ Z p := by
     by_cases h : dep.host r = dep.sender
@@ -239,12 +298,13 @@ private theorem playedStaticSync_le (dep : Deployment H R) (la : ℕ+) (c : Weig
   · exact le_rfl
   · exact zero_le
 
-private theorem longRun_staticSyncEnvelope_le (dep : Deployment H R) {B : ℝ} (hB : 0 < B) :
+private theorem longRun_staticSyncEnvelope_le (dep : Deployment H R) {B : ℝ} (hB : 0 < B) (pairs : ℕ) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedFrames (fun _ => staticSyncEnvelope dep B p) T ∂unifiedMeasure) ≤
       ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
-        ENNReal.ofReal (staticOffsetSqUpper Real.pi B) := by
-  rw [staticOffsetSqUpper_real B hB]
+        ENNReal.ofReal (staticOffsetSqUpper Real.pi B pairs) := by
+  refine le_trans ?_ (mul_le_mul_right
+    (ENNReal.ofReal_le_ofReal (staticOffsetSqUpper_real B hB pairs)) _)
   have h := staticSyncEnvelope_integral_le dep B
   exact (longRun_accruedFrames_const_le dep (ne_top_of_le_ne_top
     (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) h)).trans h
@@ -252,12 +312,12 @@ private theorem longRun_staticSyncEnvelope_le (dep : Deployment H R) {B : ℝ} (
 /-- Full-prior static contribution with the actual pair mask and objective
 normalization. The same host contributes no static mismatch to a pair. -/
 theorem longRun_playedStaticSync_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
-    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (pairs : ℕ) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedFrames (playedStaticSync dep la c kn p) T ∂unifiedMeasure) ≤
       ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
-        ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn)) := by
-  refine le_trans ?_ (longRun_staticSyncEnvelope_le dep (syncBaseRttGate_pos dep la c hk))
+        ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs) := by
+  refine le_trans ?_ (longRun_staticSyncEnvelope_le dep (syncBaseRttGate_pos dep la c hk) pairs)
   refine limsup_le_limsup (Eventually.of_forall fun T =>
     ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
   unfold World.accruedFrames
@@ -311,17 +371,17 @@ private theorem static_accrual_measurable (dep : Deployment H R) (B T : ℝ) :
 parameter. The dynamic remainder is still a full-prior long-run expectation,
 not a parameter-only estimate. No independence of playback is used. -/
 theorem unifiedTightSolution_longRun_sync_le_static_add (dep : Deployment H R) (la : ℕ+)
-    (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) {ε : ℝ} (hε : 0 < ε) :
+    (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) {ε : ℝ} (hε : 0 < ε) (pairs : ℕ) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R, (unifiedWorld dep p).accruedFrames
       ((unifiedWorld dep p).syncCost ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la))
       T ∂unifiedMeasure) ≤
     ENNReal.ofReal (1 + ε) * (ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
-      ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn))) +
+      ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs)) +
     ENNReal.ofReal (1 + ε⁻¹) * longRun (fun T => ∫⁻ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedFrames (playedResidualSync dep la c kn p) T ∂unifiedMeasure) := by
   have ha : ENNReal.ofReal (1 + ε) ≠ ⊤ := ENNReal.ofReal_ne_top
   have hb : ENNReal.ofReal (1 + ε⁻¹) ≠ ⊤ := ENNReal.ofReal_ne_top
-  have h := longRun_staticSyncEnvelope_le dep (syncBaseRttGate_pos dep la c hk)
+  have h := longRun_staticSyncEnvelope_le dep (syncBaseRttGate_pos dep la c hk) pairs
   refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add
     ((longRun_const_mul_le ha _).trans (mul_le_mul_right h _)) (longRun_const_mul_le hb _)))
   unfold longRun

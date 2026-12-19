@@ -213,6 +213,31 @@ def normalCdfUpper (pi x : K) : K :=
   if AlgScalar.le s0 x then sSub s1 (gaussianRatio pi (sQ 4 1) x)
   else normalTailUpper pi (sNeg x)
 
+/-- Partial integral of exp(-t²/2) from zero and the next numerator
+(-1)^k x^(2k+1)/(2^k k!). Advancing both avoids powers and factorials. -/
+def normalIntegralStep (x : K) : Nat → K × K
+  | 0 => (s0, x)
+  | k + 1 =>
+    let prev := normalIntegralStep x k
+    (sAdd prev.1 (sDiv prev.2 (AlgScalar.ofNat (2*k+1))),
+      sDiv (sMul prev.2 (sNeg (sMul x x))) (AlgScalar.ofNat (2*(k+1))))
+
+/-- In the central region the absolute terms decrease from the start.
+Use the odd truncation for positive x and the even truncation for negative x.
+The order controls only the bound evaluator, never an observation or action. -/
+def centralCdfUpper (pi x : K) (pairs : Nat) : K :=
+  let outer := normalCdfUpper pi x
+  let two := sQ 2 1
+  if AlgScalar.le (sMul x x) two then
+    let norm := AlgScalar.sqrt (sMul two pi)
+    let half := sQ 1 2
+    let inner := if AlgScalar.le x s0 then
+        sMax s0 (sSub half (sDiv (normalIntegralStep (sNeg x) (2*pairs)).1 norm))
+      else
+        sMin s1 (sAdd half (sDiv (normalIntegralStep x (2*pairs+1)).1 norm))
+    sMin outer inner
+  else outer
+
 /-- Single-host log RTT variance from the world kernel's Gaussian coefficients. -/
 def rttLogVariance : K := sQ 23226 10000
 
@@ -253,21 +278,21 @@ def staticPrice (R : Nat) (w : EvalWeights K) : K :=
 innovation shifts by twice its log RTT coefficient. The difference
 of the two private innovations has variance two. Truncating the
 selected host's RTT can only reduce its chance of being the larger. -/
-def rttOrderCap (pi : K) : K :=
+def rttOrderCap (pi : K) (pairs : Nat) : K :=
   let two := sQ 2 1
   let privateLoad := sMul (sQ 7 5) (xiNetK s0 s1)
-  normalCdfUpper pi (sDiv (sMul two privateLoad) (AlgScalar.sqrt two))
+  centralCdfUpper pi (sDiv (sMul two privateLoad) (AlgScalar.sqrt two)) pairs
 
 /-- The pair uses the larger host impairment. Charge each endpoint
 only when it realizes that maximum, before applying the split envelope. -/
-def staticOffsetSqUpper (pi b : K) : K :=
+def staticOffsetSqUpper (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0
   else
     let tilt := sMul (sQ 2 1) (AlgScalar.sqrt rttLogVariance)
-    let moment := sMul (sMul (sQ 2 1000000) (rttOrderCap pi))
+    let moment := sMul (sMul (sQ 2 1000000) (rttOrderCap pi pairs))
       (sExp (sMul (sQ 2 1) rttLogVariance))
     sMul (splitVarianceCap (sQ 9 10)) (sMin (sMul b b)
-      (sMul moment (normalCdfUpper pi (sSub (rttZ b) tilt))))
+      (sMul moment (centralCdfUpper pi (sSub (rttZ b) tilt) pairs)))
 
 /-- Single-regime Cramér-Lundberg M/H₂/1 backlog tail bound:
 for a 2-phase hyperexponential queue with load `ρ ∈ [0, 1)` and phase means `m₁, m₂ > 0`,

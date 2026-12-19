@@ -68,7 +68,6 @@ open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
   fp_measurable_hostRegime fp_measurable_targetRegime
   komatsuTail komatsuCdfHi
   gaussianReal_Ioi_le_komatsuTail gaussianReal_Iic_le_komatsuCdfHi
-  lintegral_exp_indicator_Iic_gaussianReal_le
   longRun_add_le longRun_const_mul_le
   fpHostPausedLoad fpHostPausedRate fpMediumStormLoad fpMediumStormRate
   fpLinkPausedLoad fpLinkPausedRate fpOutageLoad fpOutageRate
@@ -291,16 +290,48 @@ theorem unified_baseRtt_gt_prob_komatsu_le [DecidableEq H] (i j : H) {B : ℝ} (
         _ = ENNReal.ofReal (2 * komatsuTail (a / σ)) := by
               rw [← ENNReal.ofReal_add (komatsuTail_nonneg _) (komatsuTail_nonneg _), two_mul]
 
+/-- Exact Esscher-tilt identity for `gaussianReal 0 1` on `Set.Iic z`:
+`∫⁻ x, 1_{x ≤ z} * exp(α * x) ∂N(0,1) = exp(α² / 2) * N(0,1)(Iic (z - α))`. -/
+private theorem lintegral_exp_indicator_Iic_gaussianReal_eq (α z : ℝ) :
+    ∫⁻ x : ℝ, (Set.Iic z).indicator (fun y => ENNReal.ofReal (Real.exp (α * y))) x
+        ∂(gaussianReal 0 1)
+      = ENNReal.ofReal (Real.exp (α ^ 2 / 2)) * gaussianReal 0 1 (Set.Iic (z - α)) := by
+  refine Eq.trans ?_ ((lintegral_normal_shift α
+    (measurable_one.indicator (measurableSet_Iic (a := z)))).trans ?_)
+  · refine lintegral_congr fun x => ?_
+    by_cases hx : x ∈ Set.Iic z <;> simp [hx]
+  · congr 1
+    rw [← lintegral_indicator_one measurableSet_Iic]
+    refine lintegral_congr fun x => ?_
+    have he : x + α ∈ Set.Iic z ↔ x ∈ Set.Iic (z - α) := le_sub_iff_add_le.symm
+    simp only [Set.indicator, he, Pi.one_apply]
+
+theorem standardNormalMass_le_komatsu (x : ℝ) : standardNormalMass x ≤ komatsuCdfHi x := by
+  rw [← ENNReal.ofReal_le_ofReal_iff (komatsuCdfHi_nonneg x), standardNormalMass,
+    ofReal_measureReal]
+  exact gaussianReal_Iic_le_komatsuCdfHi x
+
+private theorem normal_cutoff_moment {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    {Z : Ω → ℝ} (hz : HasLaw Z (gaussianReal 0 1) P) (a z : ℝ) :
+    ∫⁻ ω, (Set.Iic z).indicator (fun x => ENNReal.ofReal (Real.exp (a*x))) (Z ω) ∂P ≤
+      ENNReal.ofReal (Real.exp (a^2/2) * standardNormalMass (z-a)) := by
+  have hm : Measurable ((Set.Iic z).indicator fun x : ℝ => ENNReal.ofReal (Real.exp (a*x))) :=
+    (ENNReal.measurable_ofReal.comp
+      (Real.measurable_exp.comp (measurable_const.mul measurable_id))).indicator measurableSet_Iic
+  rw [← lintegral_map' hm.aemeasurable hz.aemeasurable, hz.map_eq,
+    lintegral_exp_indicator_Iic_gaussianReal_eq, ENNReal.ofReal_mul (Real.exp_pos _).le,
+    standardNormalMass, ofReal_measureReal]
+
 /-- Per-endpoint truncated second moment before testing which endpoint wins. -/
 private theorem rttScore_lintegral_le [DecidableEq H] {i j : H} (hij : i ≠ j) (h : H) (b : ℝ) :
     let σ := Real.sqrt baseRttLogVar
     ∫⁻ θ : HyperSpace H R,
         rttScore b (sharedRttLog (pairOf i j hij) θ) (θ (.xiHostNet h)) ∂hyperMeasure ≤
-      ENNReal.ofReal (Real.exp (2 * baseRttLogVar) * komatsuCdfHi (b / σ - 2 * σ)) := by
+      ENNReal.ofReal (Real.exp (2 * baseRttLogVar) * standardNormalMass (b / σ - 2 * σ)) := by
   intro σ
   let z := pairOf i j hij
   have hσ : 0 < σ := Real.sqrt_pos.mpr baseRttLogVar_pos
-  have hb := lintegral_exp_indicator_Iic_gaussianReal_le
+  have hb := normal_cutoff_moment
     (hasLaw_baseRtt_stdNormal (H := H) (R := R) hij h) (2 * σ) (b / σ)
   have hsq : (2 * σ) ^ 2 / 2 = 2 * baseRttLogVar := by
     rw [mul_pow, Real.sq_sqrt baseRttLogVar_pos.le]; ring
@@ -375,12 +406,13 @@ private theorem baseRtt_charge [DecidableEq H] {i j : H} (hij : i ≠ j) (B : �
   · rw [Set.indicator_of_notMem h]; exact zero_le
 
 /-- Probability bound for an endpoint being maximal after weighting by squared RTT. -/
-def fpRttOrder : ℝ := komatsuCdfHi (2 * (21 / 25) / Real.sqrt 2)
+def fpRttOrder : ℝ := standardNormalMass (2 * (21 / 25) / Real.sqrt 2)
 
-theorem fpRttOrder_nonneg : 0 ≤ fpRttOrder := komatsuCdfHi_nonneg _
+theorem fpRttOrder_nonneg : 0 ≤ fpRttOrder := standardNormalMass_nonneg _
 
 theorem fpRttOrder_lt_one : fpRttOrder < 1 := by
-  unfold fpRttOrder komatsuCdfHi
+  refine lt_of_le_of_lt (standardNormalMass_le_komatsu _) ?_
+  unfold komatsuCdfHi
   rw [ite_eq_left (by positivity)]
   exact sub_lt_self _ (by positivity)
 
@@ -390,14 +422,14 @@ def fpBaseRttTruncSq (B : ℝ) : ℝ :=
   if B ≤ 0 then 0
   else min (B ^ 2)
     ((2 / 10 ^ 6) * fpRttOrder * Real.exp (2 * baseRttLogVar)
-      * komatsuCdfHi (Real.log (1000 * B) / Real.sqrt baseRttLogVar - 2 * Real.sqrt baseRttLogVar))
+      * standardNormalMass (Real.log (1000 * B) / Real.sqrt baseRttLogVar - 2 * Real.sqrt baseRttLogVar))
 
 theorem fpBaseRttTruncSq_nonneg (B : ℝ) : 0 ≤ fpBaseRttTruncSq B := by
   unfold fpBaseRttTruncSq
   split_ifs
   · exact le_rfl
   · have := fpRttOrder_nonneg
-    exact le_min (sq_nonneg B) (mul_nonneg (by positivity) (komatsuCdfHi_nonneg _))
+    exact le_min (sq_nonneg B) (mul_nonneg (by positivity) (standardNormalMass_nonneg _))
 
 /-- **Truncated full-prior `baseRtt²` `L²` bound (`unified_baseRtt_sq_trunc_lintegral_le`):**
 for `i ≠ j`, `∫⁻ θ, 1_{baseRtt i j ≤ B} * (baseRtt i j)² ∂hyperMeasure ≤ ofReal (fpBaseRttTruncSq B)`. -/
@@ -437,7 +469,7 @@ theorem unified_baseRtt_sq_trunc_lintegral_le [DecidableEq H] {i j : H} (hij : i
       let z := pairOf i j hij
       let F := fun (i' j' : H) (θ : HyperSpace H R) =>
         orderedRttScore b (sharedRttLog z θ) (θ (.xiHostNet i')) (θ (.xiHostNet j'))
-      let M := Real.exp (2 * baseRttLogVar) * komatsuCdfHi (b / σ - 2 * σ)
+      let M := Real.exp (2 * baseRttLogVar) * standardNormalMass (b / σ - 2 * σ)
       have hm : Measurable (F i j) := by
         apply measurable_orderedRttScore
         · unfold sharedRttLog; fun_prop
@@ -453,7 +485,7 @@ theorem unified_baseRtt_sq_trunc_lintegral_le [DecidableEq H] {i j : H} (hij : i
       rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left hm]
       refine (mul_le_mul_right (add_le_add (hu i j hij) (hu j i hij.symm)) _).trans_eq ?_
       have hn := mul_nonneg fpRttOrder_nonneg
-        (mul_nonneg (Real.exp_pos (2 * baseRttLogVar)).le (komatsuCdfHi_nonneg (b / σ - 2 * σ)))
+        (mul_nonneg (Real.exp_pos (2 * baseRttLogVar)).le (standardNormalMass_nonneg (b / σ - 2 * σ)))
       rw [← ENNReal.ofReal_add hn hn, ← ENNReal.ofReal_mul (by norm_num)]
       dsimp only [M, b, σ]
       congr 1; ring
@@ -598,22 +630,6 @@ theorem fpTruncXiNetExp_nonneg (α B : ℝ) : 0 ≤ fpTruncXiNetExp α B := by
   split_ifs
   · exact le_rfl
   · exact mul_nonneg (Real.exp_pos _).le (komatsuCdfHi_nonneg _)
-
-/-- Exact Esscher-tilt identity for `gaussianReal 0 1` on `Set.Iic z`:
-`∫⁻ x, 1_{x ≤ z} * exp(α * x) ∂N(0,1) = exp(α² / 2) * N(0,1)(Iic (z - α))`. -/
-private theorem lintegral_exp_indicator_Iic_gaussianReal_eq (α z : ℝ) :
-    ∫⁻ x : ℝ, (Set.Iic z).indicator (fun y => ENNReal.ofReal (Real.exp (α * y))) x
-        ∂(gaussianReal 0 1)
-      = ENNReal.ofReal (Real.exp (α ^ 2 / 2)) * gaussianReal 0 1 (Set.Iic (z - α)) := by
-  refine Eq.trans ?_ ((lintegral_normal_shift α
-    (measurable_one.indicator (measurableSet_Iic (a := z)))).trans ?_)
-  · refine lintegral_congr fun x => ?_
-    by_cases hx : x ∈ Set.Iic z <;> simp [hx]
-  · congr 1
-    rw [← lintegral_indicator_one measurableSet_Iic]
-    refine lintegral_congr fun x => ?_
-    have he : x + α ∈ Set.Iic z ↔ x ∈ Set.Iic (z - α) := le_sub_iff_add_le.symm
-    simp only [Set.indicator, he, Pi.one_apply]
 
 /-- **Exact bivariate Gaussian Esscher tilt (`unified_baseRtt_trunc_xiNet_exp_le`):**
 for `i ≠ j`, `h ∈ {i, j}`, any `α : ℝ` and `B : ℝ`:

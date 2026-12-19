@@ -320,6 +320,11 @@ private theorem gaussianReal_Iic_eq_Iio (x : ℝ) :
     exact (measure_union_le (μ := gaussianReal 0 1) _ _).trans (by rw [hsing, add_zero])
   exact le_antisymm hle2 hle1
 
+/-- Reflection, including the cutoff, for evaluating a CDF by a tail bound. -/
+theorem gaussianReal_Iic_eq_Ioi_neg (x : ℝ) :
+    gaussianReal 0 1 (Set.Iic x) = gaussianReal 0 1 (Set.Ioi (-x)) :=
+  (gaussianReal_Iic_eq_Iio x).trans (gaussianReal_Iio_eq_Ioi_neg x)
+
 /-- **Komatsu upper bound on `P(Z > x)` (`gaussianReal_Ioi_le_komatsuTail`):** holds for ALL `x : ℝ`
 with zero `erf` dependency. -/
 theorem gaussianReal_Ioi_le_komatsuTail (x : ℝ) :

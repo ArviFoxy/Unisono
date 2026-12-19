@@ -93,8 +93,14 @@ private theorem opposite_events (μ : Measure ℝ) [IsProbabilityMeasure μ]
     ofReal_measureReal] at h
   exact h
 
+/-- Keep the exact CDF throughout the probability calculation. The numerical
+precision enters only when converting the result to a computable bound. -/
+def standardNormalMass (x : ℝ) : ℝ := (gaussianReal 0 1).real (Set.Iic x)
+
+theorem standardNormalMass_nonneg (x : ℝ) : 0 ≤ standardNormalMass x := measureReal_nonneg
+
 private theorem normal_difference_le (a : ℝ) :
-    ∫⁻ y, γ {x : ℝ | y ≤ x + a} ∂γ ≤ ENNReal.ofReal (komatsuCdfHi (a / Real.sqrt 2)) := by
+    ∫⁻ y, γ {x : ℝ | y ≤ x + a} ∂γ ≤ ENNReal.ofReal (standardNormalMass (a / Real.sqrt 2)) := by
   have hf : HasLaw Prod.fst γ (γ.prod γ) :=
     ⟨measurable_fst.aemeasurable, measurePreserving_fst.map_eq⟩
   have hg : HasLaw Prod.snd γ (γ.prod γ) :=
@@ -112,7 +118,8 @@ private theorem normal_difference_le (a : ℝ) :
       inv_pow, Real.sq_sqrt (by norm_num : (0 : ℝ) ≤ 2)]
     norm_num
   rw [hv] at hstd
-  refine le_trans (le_of_eq ?_) (gaussianReal_Iic_le_komatsuCdfHi _)
+  rw [standardNormalMass, ofReal_measureReal]
+  apply le_of_eq
   rw [← hstd.map_eq, Measure.map_apply (by fun_prop) measurableSet_Iic,
     Measure.prod_apply (measurableSet_Iic.preimage (by fun_prop))]
   refine lintegral_congr fun y => congrArg γ ?_
@@ -194,7 +201,7 @@ private theorem fixed_competitor (b w y : ℝ) :
 
 private theorem private_pair (b w : ℝ) :
     ∫⁻ y, ∫⁻ x, orderedRttScore b w x y ∂γ ∂γ ≤
-      ENNReal.ofReal (komatsuCdfHi (2 * (21 / 25) / Real.sqrt 2)) *
+      ENNReal.ofReal (standardNormalMass (2 * (21 / 25) / Real.sqrt 2)) *
         ∫⁻ x, rttScore b w x ∂γ := by
   have hp : Antitone (fun y : ℝ => γ {x : ℝ | y ≤ x + 2 * (21 / 25)}) :=
     fun _ _ h => measure_mono fun _ hx => le_trans h hx
@@ -242,7 +249,7 @@ theorem lintegral_orderedRttScore_le {i j : H} (hij : i ≠ j)
     (z : {p : Sym2 H // ¬ p.IsDiag}) (b : ℝ) :
     ∫⁻ θ : HyperSpace H R, orderedRttScore b (sharedRttLog z θ)
         (θ (.xiHostNet i)) (θ (.xiHostNet j)) ∂hyperMeasure ≤
-      ENNReal.ofReal (komatsuCdfHi (2 * (21 / 25) / Real.sqrt 2)) *
+      ENNReal.ofReal (standardNormalMass (2 * (21 / 25) / Real.sqrt 2)) *
         ∫⁻ θ : HyperSpace H R, rttScore b (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure := by
   have hf : Measurable fun p : ℝ × ℝ × ℝ => orderedRttScore b p.1 p.2.2 p.2.1 := by
     apply measurable_orderedRttScore <;> fun_prop

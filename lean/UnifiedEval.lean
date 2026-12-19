@@ -2680,13 +2680,23 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (close floor (2*scaled.syncBudget)) "RTT ceiling inverts the clock-corrected floor"
   let pi := Float.acos (-1)
   let hostTilt := 2 * (7/5 : Float) * (3/5)
-  check (close (rttOrderCap pi) (normalCdfUpper pi (hostTilt / Float.sqrt 2)) &&
-      0 < rttOrderCap pi && rttOrderCap pi < 1 &&
-      !close (rttOrderCap pi) (normalCdfUpper pi hostTilt))
+  -- The first two nonzero terms integrate 1 - t²/2. At zero, both
+  -- truncations give exactly half. In the tails retain the ratio bound.
+  check (close (normalIntegralStep (1 : Float) 2).1 (1 - 1/6) &&
+    close (normalIntegralStep (1 : Float) 3).1 (1 - 1/6 + 1/40) &&
+    close (centralCdfUpper pi 0 0) 0.5 &&
+    close (centralCdfUpper pi (-1) 1) (0.5 - (1-1/6)/Float.sqrt (2*pi)) &&
+    close (centralCdfUpper pi 2 1) (normalCdfUpper pi 2) &&
+    centralCdfUpper pi 1 1 < centralCdfUpper pi 1 0)
+    "the Gaussian bound must use the correct sign, term count and tail branch"
+  let pairs := 1
+  check (close (rttOrderCap pi pairs) (centralCdfUpper pi (hostTilt / Float.sqrt 2) pairs) &&
+      0 < rttOrderCap pi pairs && rttOrderCap pi pairs < 1 &&
+      !close (rttOrderCap pi pairs) (centralCdfUpper pi hostTilt pairs))
     "the squared RTT tilt compares two private host coordinates with variance two"
-  check (close (forcedMuteProbUpper pi 0) 1 && close (staticOffsetSqUpper pi 0) 0 &&
+  check (close (forcedMuteProbUpper pi 0) 1 && close (staticOffsetSqUpper pi 0 pairs) 0 &&
     forcedMuteProbUpper pi bMax < forcedMuteProbUpper pi (bMax/2) &&
-    staticOffsetSqUpper pi bMax > staticOffsetSqUpper pi (bMax/2))
+    staticOffsetSqUpper pi bMax pairs > staticOffsetSqUpper pi (bMax/2) pairs)
     "RTT tail and truncated offset move in opposite directions"
   let empty := AlgSpeakerStats.empty kn.latGrid
   let edge : AlgEdgeEst Float := ⟨0,0,0,0.02⟩
@@ -3103,6 +3113,9 @@ structure Options where
   seed : Nat := 42
   meshUs : Nat := 5000
   bands : Nat := 128
+  -- The first omitted integral term is ≤ 1 / (25 * 12!) at the
+  -- central cutoff after normalization, below the nine printed decimals.
+  cdfPairs : Nat := 6
   netTilt : Nat := 0
   diag : Bool := false
   traceLevels : Bool := false
@@ -3125,6 +3138,7 @@ def parseOptions (o : Options) : List String → Except String Options
       | "--mesh-us" => pure { o with meshUs := n }
       | "--net-tilt" => pure { o with netTilt := n }
       | "--bands" => pure { o with bands := n }
+      | "--cdf-pairs" => pure { o with cdfPairs := n }
       | _ => throw s!"Unknown argument {k}"
     parseOptions next xs
   | [k] => .error s!"Missing value for {k}"
@@ -3215,12 +3229,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
   let pi := Float.acos (-1)
   let forced := cfg.rate * Float.exp maxClockLogRateK * forcedMuteProbUpper pi b
-  let staticSq := staticOffsetSqUpper pi b
+  let staticSq := staticOffsetSqUpper pi b o.cdfPairs
   let factor : Float := staticSyncFactor cfg.sender cfg.host
   let cutoff := (List.finRange R).foldl (fun acc r => max acc (startupCutoff cfg params r)) 0
   unless cutoff.isFinite do throw (IO.userError "Nonfinite startup cutoff")
   IO.println s!"{label} startup cutoff {fmtF (1000*cutoff)} ms from capture zero"
-  IO.println s!"{label} upper probability of the larger endpoint under squared RTT tilt {fmtF (rttOrderCap pi) 9}"
+  IO.println s!"{label} upper probability of the larger endpoint under squared RTT tilt {fmtF (rttOrderCap pi o.cdfPairs) 9} (CDF pairs {o.cdfPairs})"
   IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*b)} ms, per remote upper terms " ++
     s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
     s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
@@ -3607,7 +3621,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--net-tilt N] [--trace-levels] [--windows] [--diag] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--trace-levels] [--windows] [--diag] | --self-test"
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
     IO.println "--history sets the simulated past before device startup (defaults to --warm)."
     IO.println "To rescore a path, keep history, warm + seconds, drain and sampling options fixed."
