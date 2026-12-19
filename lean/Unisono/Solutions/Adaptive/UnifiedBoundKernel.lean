@@ -460,11 +460,45 @@ The exponent is −6/5 + ((7/5)² + (14/25)² + (3/10)²)/2. -/
 def splitOddsBudget (pi : K) (pairs : Nat) : K :=
   sAdd s1 (sMul (sExp (sQ (-91) 5000)) (centralCdfUpper pi firstOrderZ pairs))
 
+/-- Both host scores must be small. Given the common network and route
+innovations the private host scores are independent with identical laws.
+The square of the marginal probability is therefore a lower bound. -/
+def bothRttLower (pi b : K) (pairs : Nat) : K :=
+  if AlgScalar.le b s0 then s0 else
+    let p := sMax s0 (sSub s1 (centralCdfUpper pi (sNeg (rttZ b)) pairs))
+    sMul p p
+
+/-- A lower sum for E[(1 - RTT / k)₊²]. Each successive increment
+of the squared fraction requires a smaller RTT. The existing precision
+parameter controls the mesh as well as the normal integral. -/
+def shortRttSum (pi k : K) (pairs : Nat) : Nat → K
+  | 0 => s0
+  | n+1 =>
+    let frac := fun i => sDiv (AlgScalar.ofNat i) (AlgScalar.ofNat (pairs+1))
+    let a := frac n
+    let b := frac (n+1)
+    let mass := bothRttLower pi (sMul k (sSub s1 b)) pairs
+    sAdd (shortRttSum pi k pairs n) (sMul (sSub (sMul b b) (sMul a a)) mass)
+
+/-- The lower sum uses the original completion scale. Subtracting it
+from the budget only increases that scale, so the same sum remains valid. -/
+def shortRttRefund (pi b : K) (pairs : Nat) : K :=
+  let k := sDiv (admittedRttMeanLower pi b pairs) (splitOddsBudget pi pairs)
+  shortRttSum pi k pairs pairs
+
+def adjustedSplitBudget (pi b : K) (pairs : Nat) : K :=
+  sSub (splitOddsBudget pi pairs) (shortRttRefund pi b pairs)
+
+/-- Reference credit before recovering the short-path contribution. -/
+def meanSplitCredit (pi b : K) (pairs : Nat) : K :=
+  let m := admittedRttMeanLower pi b pairs
+  sMul (splitCreditSlope (sQ 9 10)) (sDiv (sMul m m) (splitOddsBudget pi pairs))
+
 /-- A joint lower bound on the discounted RTT second moment.
 The two factors can depend on the same host and route innovations. -/
 def splitCredit (pi b : K) (pairs : Nat) : K :=
   let m := admittedRttMeanLower pi b pairs
-  sMul (splitCreditSlope (sQ 9 10)) (sDiv (sMul m m) (splitOddsBudget pi pairs))
+  sMul (splitCreditSlope (sQ 9 10)) (sDiv (sMul m m) (adjustedSplitBudget pi b pairs))
 
 /-- Per-remote propagation error in seconds squared. -/
 def staticOffsetSqUpper (pi b : K) (pairs : Nat) : K :=

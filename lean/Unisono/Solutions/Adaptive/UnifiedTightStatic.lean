@@ -331,8 +331,8 @@ private theorem lintegral_splitGain (a : ℝ) :
 
 /-- Lower bound on the missing spread, without decorrelating RTT from
 the log odds. The scalar k will be chosen after integration. -/
-private theorem spread_discount (t y k : ℝ) :
-    2 * k * t ≤ t ^ 2 * (1 - sigmoid y ^ 2) + k ^ 2 * (1 + Real.exp y / 2) := by
+private theorem spread_discount (t y k : ℝ) (ht : 0 ≤ t) :
+    2 * k * t + (max 0 (k-t))^2 ≤ t ^ 2 * (1 - sigmoid y ^ 2) + k ^ 2 * (1 + Real.exp y / 2) := by
   let d := 1 + Real.exp y / 2
   have hd : 0 < d := by unfold d; positivity
   have h : d⁻¹ ≤ 1 - sigmoid y ^ 2 := by
@@ -341,6 +341,16 @@ private theorem spread_discount (t y k : ℝ) :
     have hx := Real.exp_pos y
     field_simp
     linarith only [hx]
+  rcases le_total t k with htk | htk
+  · have hx : 1 - Real.exp y / 2 ≤ d⁻¹ := by
+      rw [inv_eq_one_div, le_div_iff₀ hd]
+      unfold d
+      nlinarith only [sq_nonneg (Real.exp y)]
+    have hs : sigmoid y ^ 2 ≤ Real.exp y / 2 := by linarith only [hx, h]
+    have hm := mul_le_mul (pow_le_pow_left₀ ht htk 2) hs (sq_nonneg _) (sq_nonneg k)
+    rw [max_eq_right (sub_nonneg.mpr htk)]
+    linarith only [hm]
+  rw [max_eq_left (sub_nonpos.mpr htk), zero_pow (by decide : 2 ≠ 0), add_zero]
   refine le_trans ?_ (add_le_add_left (mul_le_mul_of_nonneg_left h (sq_nonneg t)) (k ^ 2 * d))
   rw [← div_eq_mul_inv, ← sub_le_iff_le_add, le_div_iff₀ hd]
   linarith only [sq_nonneg (t - k * d)]
@@ -557,7 +567,7 @@ private theorem baseSplit_sq_gain {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R
 private theorem offset_gain {s i : H} (hi : s ≠ i) (b k : ℝ) (p : UnifiedSpace H R) :
     let x : ℝ := p.2 (.pairSplitG (pairOf s i hi))
     let t := admittedRtt s i b p.1
-    staticOffset s i b p ^ 2 + 2 * k * t * splitGain (9/10) x ≤
+    staticOffset s i b p ^ 2 + (2 * k * t + (max 0 (k-t))^2) * splitGain (9/10) x ≤
       t ^ 2 * splitEnvelope (9/10) x +
       k ^ 2 * (1 + Real.exp (splitLogOdds hi p.1) / 2) * splitGain (9/10) x := by
   intro x t
@@ -567,7 +577,7 @@ private theorem offset_gain {s i : H} (hi : s ≠ i) (b k : ℝ) (p : UnifiedSpa
     simp only [staticOffset, t, admittedRtt, mul_ite, mul_zero]
   rw [he, mul_pow]
   have h := mul_le_mul_of_nonneg_left (baseSplit_sq_gain hi p) (sq_nonneg t)
-  have hg := mul_le_mul_of_nonneg_right (spread_discount t y k) (splitGain_nonneg (9/10) x)
+  have hg := mul_le_mul_of_nonneg_right (spread_discount t y k (admittedRtt_nonneg s i b _)) (splitGain_nonneg (9/10) x)
   dsimp only [x, y] at hg
   dsimp only [x]
   linarith only [h, hg]
@@ -589,7 +599,8 @@ private theorem offset_gain_integral {s i : H} (hi : s ≠ i) (b : ℝ) {k : ℝ
     let C := ENNReal.ofReal (splitMomentCap (9/10))
     let D := ENNReal.ofReal (splitCreditSlope (9/10))
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure) +
-        ENNReal.ofReal (2*k) * (∫⁻ θ, ENNReal.ofReal (t θ) ∂hyperMeasure) * D ≤
+        (ENNReal.ofReal (2*k) * (∫⁻ θ, ENNReal.ofReal (t θ) ∂hyperMeasure) +
+          ∫⁻ θ, ENNReal.ofReal ((max 0 (k - t θ))^2) ∂hyperMeasure) * D ≤
       (∫⁻ θ, ENNReal.ofReal (t θ ^ 2) ∂hyperMeasure) * C + ENNReal.ofReal (k ^ 2) *
         (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (1 + Real.exp (splitLogOdds hi θ) / 2)
           ∂hyperMeasure) * D := by
@@ -611,39 +622,47 @@ private theorem offset_gain_integral {s i : H} (hi : s ≠ i) (b : ℝ) {k : ℝ
   have hG : Measurable g := (hg.comp (measurable_pi_apply _)).ennreal_ofReal
   have hE : Measurable e := (he.comp (measurable_pi_apply _)).ennreal_ofReal
   have hpt (p : UnifiedSpace H R) : f p +
-      (ENNReal.ofReal (2*k) * ENNReal.ofReal (t p.1)) * g p.2 ≤
+      (ENNReal.ofReal (2*k) * ENNReal.ofReal (t p.1) +
+        ENNReal.ofReal ((max 0 (k - t p.1))^2)) * g p.2 ≤
       ENNReal.ofReal (t p.1 ^ 2) * e p.2 + (ENNReal.ofReal (k ^ 2) * v p.1) * g p.2 := by
     have h := ENNReal.ofReal_le_ofReal (offset_gain hi b k p)
     have h₁ := mul_nonneg (by positivity : 0 ≤ 2*k) (admittedRtt_nonneg s i b p.1)
     have h₂ := mul_nonneg (sq_nonneg k) (by positivity : 0 ≤ 1 + Real.exp (splitLogOdds hi p.1) / 2)
-    rw [ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg h₁ (splitGain_nonneg _ _)),
+    have h₃ := add_nonneg h₁ (sq_nonneg (max 0 (k - t p.1)))
+    rw [ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg h₃ (splitGain_nonneg _ _)),
       ENNReal.ofReal_add (mul_nonneg (sq_nonneg _) (splitEnvelope_nonneg _ _))
         (mul_nonneg h₂ (splitGain_nonneg _ _)),
-      ENNReal.ofReal_mul h₁, ENNReal.ofReal_mul (by positivity : 0 ≤ 2*k),
+      ENNReal.ofReal_mul h₃, ENNReal.ofReal_add h₁ (sq_nonneg _),
+      ENNReal.ofReal_mul (by positivity : 0 ≤ 2*k),
       ENNReal.ofReal_mul (sq_nonneg _), ENNReal.ofReal_mul h₂, ENNReal.ofReal_mul (sq_nonneg _)] at h
     exact h
   have h := lintegral_mono (μ := unifiedMeasure) hpt
   have hT := (ht.pow_const 2).ennreal_ofReal
+  have hL : Measurable fun θ => ENNReal.ofReal (2*k) * ENNReal.ofReal (t θ) +
+      ENNReal.ofReal ((max 0 (k - t θ))^2) := by fun_prop
   rw [lintegral_add_left hf, lintegral_add_left
     (show Measurable fun p : UnifiedSpace H R => ENNReal.ofReal (t p.1 ^ 2) * e p.2 from
       (hT.comp measurable_fst).mul (hE.comp measurable_snd)), unifiedMeasure,
-    lintegral_prod_mul (ht.ennreal_ofReal.const_mul _).aemeasurable hG.aemeasurable,
+    lintegral_prod_mul hL.aemeasurable hG.aemeasurable,
     lintegral_prod_mul hT.aemeasurable hE.aemeasurable,
     lintegral_prod_mul (hv.const_mul _).aemeasurable hG.aemeasurable,
+    lintegral_add_left (ht.ennreal_ofReal.const_mul _),
     lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
     show (∫⁻ ω, g ω ∂dynMeasure) = D from (dyn_split_integral hi hg).trans (lintegral_splitGain _),
     show (∫⁻ ω, e ω ∂dynMeasure) = C from
       (dyn_split_integral hi he).trans (lintegral_splitEnvelope _)] at h
   exact h
 
-/-- Complete the square only after taking expectations. The quantities
-m, d and U bound moments of the world and are evaluated in the admission bound. -/
-theorem staticOffset_sq_integral_le {s i : H} (hi : s ≠ i) (b : ℝ) {m d U : ℝ}
-    (hm : 0 ≤ m) (hd : 0 < d)
+/-- Complete the square with the short-path correction. The amount a
+is deducted from the odds budget before selecting the scale m / d. -/
+theorem staticOffset_sq_integral_le_refund {s i : H} (hi : s ≠ i) (b : ℝ) {m d U a : ℝ}
+    (hm : 0 ≤ m) (hd : 0 < d) (ha : 0 ≤ a)
+    (hr : ENNReal.ofReal ((m / d)^2 * a) ≤ ∫⁻ θ : HyperSpace H R,
+      ENNReal.ofReal ((max 0 (m / d - admittedRtt s i b θ))^2) ∂hyperMeasure)
     (hm' : ENNReal.ofReal m ≤
       ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt s i b θ) ∂hyperMeasure)
     (hd' : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (1 + Real.exp (splitLogOdds hi θ) / 2)
-      ∂hyperMeasure) ≤ ENNReal.ofReal d)
+      ∂hyperMeasure) ≤ ENNReal.ofReal (d+a))
     (hu : fpBaseRttTruncSq b ≤ U) :
     splitCreditSlope (9/10) * (m * m / d) ≤ splitMomentCap (9/10) * U ∧
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure) ≤
@@ -666,9 +685,15 @@ theorem staticOffset_sq_integral_le {s i : H} (hi : s ≠ i) (b : ℝ) {m d U : 
       ENNReal.ofReal (2*k) * ENNReal.ofReal m * ENNReal.ofReal D ≤
       ENNReal.ofReal U * ENNReal.ofReal C +
         ENNReal.ofReal (k ^ 2) * ENNReal.ofReal d * ENNReal.ofReal D := by
-    refine (add_le_add le_rfl (mul_le_mul_left (mul_le_mul_right hm' _) _)).trans ?_
-    refine (offset_gain_integral hi b hk).trans ?_
-    exact add_le_add (mul_le_mul_left ht _) (mul_le_mul_left (mul_le_mul_right hd' _) _)
+    have hq := (offset_gain_integral hi b hk).trans
+      (add_le_add (mul_le_mul_left ht _) (mul_le_mul_left (mul_le_mul_right hd' _) _))
+    have hp := (add_le_add le_rfl
+      (mul_le_mul_left (add_le_add (mul_le_mul_right hm' _) hr) _)).trans hq
+    rw [ENNReal.ofReal_mul (sq_nonneg (m/d)), add_mul, ← add_assoc,
+      ENNReal.ofReal_add hd.le ha, mul_add, add_mul, ← add_assoc] at hp
+    exact ENNReal.le_of_add_le_add_right
+      (ENNReal.mul_ne_top (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top)
+        ENNReal.ofReal_ne_top) hp
   rw [← ENNReal.ofReal_mul (by positivity : 0 ≤ 2*k), ← ENNReal.ofReal_mul (by positivity),
       ← ENNReal.ofReal_mul hU, ← ENNReal.ofReal_mul (sq_nonneg k),
       ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_add (by positivity) (by positivity)] at h
@@ -683,6 +708,22 @@ theorem staticOffset_sq_integral_le {s i : H} (hi : s ≠ i) (b : ℝ) {m d U : 
     linarith only [he, hh]
   refine ⟨hn, ENNReal.le_of_add_le_add_right ENNReal.ofReal_ne_top (h.trans ?_)⟩
   rw [← ENNReal.ofReal_add (le_max_left _ _) (by positivity), max_eq_right (sub_nonneg.mpr hn), he]
+
+/-- The mean-only estimate follows by setting the correction to zero. -/
+theorem staticOffset_sq_integral_le {s i : H} (hi : s ≠ i) (b : ℝ) {m d U : ℝ}
+    (hm : 0 ≤ m) (hd : 0 < d)
+    (hm' : ENNReal.ofReal m ≤
+      ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt s i b θ) ∂hyperMeasure)
+    (hd' : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (1 + Real.exp (splitLogOdds hi θ) / 2)
+      ∂hyperMeasure) ≤ ENNReal.ofReal d)
+    (hu : fpBaseRttTruncSq b ≤ U) :
+    splitCreditSlope (9/10) * (m * m / d) ≤ splitMomentCap (9/10) * U ∧
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure) ≤
+      ENNReal.ofReal (max 0 (splitMomentCap (9/10) * U - splitCreditSlope (9/10) * (m * m / d))) := by
+  apply staticOffset_sq_integral_le_refund hi b hm hd le_rfl _ hm' _ hu
+  · rw [mul_zero, ENNReal.ofReal_zero]
+    exact zero_le
+  · rwa [add_zero]
 
 private theorem offset_redraw_neg {s i : H} (hi : s ≠ i) (B : ℝ)
     (p : UnifiedSpace H R) (x : ℝ) :

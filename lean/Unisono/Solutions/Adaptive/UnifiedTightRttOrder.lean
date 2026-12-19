@@ -290,6 +290,53 @@ private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p
   rw [hd, lintegral_prod _ hf.aemeasurable]
   exact lintegral_congr fun w => lintegral_prod _ (hf.comp measurable_prodMk_left).aemeasurable
 
+/-- For a given shared score the two endpoints have identical independent
+private innovations. A common cutoff therefore has joint mass at least
+the square of the marginal mass even after averaging over the route. -/
+theorem rtt_both_lower {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag})
+    (f : ℝ → ℝ → ℝ≥0∞) (hf : Measurable fun p : ℝ × ℝ => f p.1 p.2)
+    (hf1 : ∀ w x, f w x ≤ 1) {a : ℝ} (ha : 0 ≤ a)
+    (hm : ENNReal.ofReal a ≤ ∫⁻ θ : HyperSpace H R,
+      f (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure) :
+    ENNReal.ofReal (a * a) ≤ ∫⁻ θ : HyperSpace H R,
+      f (sharedRttLog z θ) (θ (.xiHostNet i)) *
+        f (sharedRttLog z θ) (θ (.xiHostNet j)) ∂hyperMeasure := by
+  let μ := (hyperMeasure (H := H) (R := R)).map (sharedRttLog z)
+  have hw : Measurable (sharedRttLog (R := R) z) := by unfold sharedRttLog; fun_prop
+  have : IsProbabilityMeasure μ := (Measure.isProbabilityMeasure_map_iff hw.aemeasurable).mpr inferInstance
+  let q := fun w => ∫⁻ x, f w x ∂γ
+  have hq (w : ℝ) : q w ≤ 1 := by
+    refine (lintegral_mono (μ := γ) (hf1 w)).trans_eq ?_
+    rw [lintegral_const, measure_univ, mul_one]
+  have hx : Measurable fun p : ℝ × ℝ × ℝ => f p.1 p.2.2 :=
+    hf.comp (measurable_fst.prodMk measurable_snd.snd)
+  have hy : Measurable fun p : ℝ × ℝ × ℝ => f p.1 p.2.1 :=
+    hf.comp (measurable_fst.prodMk measurable_snd.fst)
+  rw [rtt_decompose (R := R) hij z hx] at hm
+  simp only [lintegral_const, measure_univ, mul_one] at hm
+  rw [rtt_decompose (R := R) hij z (show Measurable (fun p : ℝ × ℝ × ℝ =>
+    f p.1 p.2.2 * f p.1 p.2.1) from hx.mul hy)]
+  have hprod (w : ℝ) : (∫⁻ y, ∫⁻ x, f w x * f w y ∂γ ∂γ) = q w * q w := by
+    have hfw : Measurable (f w) := hf.comp measurable_prodMk_left
+    simp_rw [lintegral_mul_const _ hfw]
+    rw [lintegral_const_mul _ hfw]
+  simp_rw [hprod]
+  have hpt (w : ℝ) : ENNReal.ofReal (2*a) * q w ≤
+      ENNReal.ofReal (a*a) + q w * q w := by
+    have ht := ENNReal.ofReal_toReal (ne_top_of_le_ne_top ENNReal.one_ne_top (hq w))
+    have h := ENNReal.ofReal_le_ofReal (show 2*a*(q w).toReal ≤ a*a + (q w).toReal*(q w).toReal by
+      nlinarith only [sq_nonneg (a - (q w).toReal)])
+    rw [ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_add (by positivity) (by positivity),
+      ENNReal.ofReal_mul ENNReal.toReal_nonneg, ht] at h
+    exact h
+  have h := lintegral_mono (μ := μ) hpt
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left measurable_const,
+    lintegral_const, measure_univ, mul_one] at h
+  refine ENNReal.le_of_add_le_add_left ENNReal.ofReal_ne_top (le_trans ?_
+    ((mul_le_mul_right hm (ENNReal.ofReal (2*a))).trans h))
+  rw [← ENNReal.ofReal_add (by positivity) (by positivity),
+    ← ENNReal.ofReal_mul (by positivity), two_mul, add_mul]
+
 /-- All three shared coordinates are integrated with their original joint law.
 The comparison discount applies for every log RTT cutoff. -/
 theorem lintegral_orderedRttScore_le {i j : H} (hij : i ≠ j)

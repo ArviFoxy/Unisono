@@ -239,11 +239,243 @@ theorem splitOddsBudget_real {i j : H} (hij : i ≠ j) (pairs : ℕ) :
   exact ENNReal.ofReal_le_ofReal (add_le_add_right
     (mul_le_mul_of_nonneg_left (centralCdfUpper_bounds _ _).1 (Real.exp_pos _).le) _)
 
+private def endpointLower (x : ℝ) (pairs : ℕ) : ℝ :=
+  max 0 (1 - centralCdfUpper Real.pi (-(rttZ x)) pairs)
+
+private theorem endpointLower_bounds (x : ℝ) (pairs : ℕ) :
+    endpointLower x pairs ∈ Set.Icc (0 : ℝ) (standardNormalMass (rttZ x)) :=
+  ⟨le_max_left .., max_le (standardNormalMass_nonneg _) (cdf_lower _ _)⟩
+
+private theorem bothRttLower_eq (x : ℝ) (pairs : ℕ) :
+    bothRttLower Real.pi x pairs =
+      if x ≤ 0 then 0 else endpointLower x pairs * endpointLower x pairs := by
+  unfold bothRttLower
+  simp only [le_real]
+  rfl
+
+private theorem bothRttLower_bounds (x : ℝ) (pairs : ℕ) :
+    bothRttLower Real.pi x pairs ∈ Set.Icc (0 : ℝ) 1 := by
+  rw [bothRttLower_eq]
+  split
+  · exact ⟨le_rfl, zero_le_one⟩
+  have h := endpointLower_bounds x pairs
+  have hu : endpointLower x pairs ≤ 1 := h.2.trans measureReal_le_one
+  exact ⟨mul_nonneg h.1 h.1, (mul_le_of_le_one_right h.1 hu).trans hu⟩
+
+private def shortEndpoint (l w u : ℝ) : ℝ≥0∞ :=
+  if w + 21/25 * u ≤ l then 1 else 0
+
+private theorem shortEndpoint_mass [DecidableEq H] {i j : H} (hij : i ≠ j)
+    (x : ℝ) (pairs : ℕ) :
+    let z := Unisono.Spec.GenerativeWorld.pairOf i j hij
+    ENNReal.ofReal (endpointLower x pairs) ≤ ∫⁻ θ : HyperSpace H R,
+      shortEndpoint (Real.log (1000*x)) (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure := by
+  intro z
+  refine (ENNReal.ofReal_le_ofReal (endpointLower_bounds x pairs).2).trans_eq ?_
+  let σ := Real.sqrt baseRttLogVar
+  have hs : 0 < σ := Real.sqrt_pos.mpr baseRttLogVar_pos
+  have hz := hasLaw_baseRtt_stdNormal (R := R) hij i
+  have hm : Measurable ((Set.Iic (rttZ x)).indicator (1 : ℝ → ℝ≥0∞)) :=
+    measurable_one.indicator measurableSet_Iic
+  rw [standardNormalMass, ofReal_measureReal, ← lintegral_indicator_one measurableSet_Iic,
+    ← hz.map_eq, lintegral_map' hm.aemeasurable hz.aemeasurable]
+  refine lintegral_congr fun θ => ?_
+  have he : σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + 21 / 25 * θ (.xiHostNet i)
+      + 49 / 100 * θ (.xiPairRoute z) + 7 / 20 * θ (.pairBaseRttG z)) =
+      (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet i)) / σ := by
+    unfold sharedRttLog; ring
+  rw [he, rttZ_real]
+  unfold σ at hs ⊢
+  simp only [Set.indicator, Set.mem_Iic, Pi.one_apply, div_le_div_iff_of_pos_right hs,
+    shortEndpoint]
+
+/-- Joint short-route mass under the original hyperprior. The two host
+scores share their global, route and base-delay innovations. -/
+theorem bothRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
+    (x : ℝ) (pairs : ℕ) :
+    ENNReal.ofReal (bothRttLower Real.pi x pairs) ≤
+      ∫⁻ θ : HyperSpace H R, (if PathSample.baseRtt (extractHyper θ) i j ≤ x
+        then (1 : ℝ≥0∞) else 0) ∂hyperMeasure := by
+  rw [bothRttLower_eq]
+  split
+  · rw [ENNReal.ofReal_zero]; exact zero_le
+  next hx =>
+    let z := Unisono.Spec.GenerativeWorld.pairOf i j hij
+    let l := Real.log (1000*x)
+    have hf : Measurable fun p : ℝ × ℝ => shortEndpoint l p.1 p.2 := by
+      unfold shortEndpoint
+      exact Measurable.ite (measurableSet_le (by fun_prop) measurable_const)
+        measurable_const measurable_const
+    refine (rtt_both_lower hij z (shortEndpoint l) hf (fun w u => by
+      unfold shortEndpoint; split <;> simp) (endpointLower_bounds x pairs).1
+      (shortEndpoint_mass (R := R) hij x pairs)).trans ?_
+    refine lintegral_mono fun θ => ?_
+    unfold shortEndpoint
+    split
+    · split
+      · rename_i h₁ h₂
+        have ht : sharedRttLog z θ + 21/25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) ≤ l := by
+          rcases le_total (θ (.xiHostNet i)) (θ (.xiHostNet j)) with h | h
+          · rw [max_eq_right h]; exact h₂
+          · rw [max_eq_left h]; exact h₁
+        have hp : 0 < x := lt_of_not_ge hx
+        rw [Real.le_log_iff_exp_le (by positivity : 0 < 1000*x)] at ht
+        have hb : PathSample.baseRtt (extractHyper θ) i j ≤ x := by
+          rw [baseRtt_max_private hij]
+          unfold z at ht
+          linarith only [ht]
+        rw [ite_eq_left hb, one_mul]
+      · rw [mul_zero]; exact zero_le
+    · rw [zero_mul]; exact zero_le
+
+
+private def frac (pairs n : ℕ) : ℝ := (n : ℝ) / ((pairs+1 : ℕ) : ℝ)
+
+private theorem frac_step (pairs n : ℕ) :
+    0 ≤ frac pairs n ∧ frac pairs n ≤ frac pairs (n+1) := by
+  unfold frac
+  exact ⟨by positivity, div_le_div_of_nonneg_right (Nat.cast_le.mpr (Nat.le_succ _))
+    (Nat.cast_nonneg _)⟩
+
+private theorem frac_lt_one {pairs n : ℕ} (hn : n ≤ pairs) : frac pairs n < 1 :=
+  (div_lt_one (by positivity : 0 < ((pairs+1 : ℕ) : ℝ))).mpr
+    (Nat.cast_lt.mpr (Nat.lt_succ_of_le hn))
+
+private theorem shortRttSum_succ (k : ℝ) (pairs n : ℕ) :
+    shortRttSum Real.pi k pairs (n+1) =
+      shortRttSum Real.pi k pairs n +
+        (frac pairs (n+1)^2 - frac pairs n^2) *
+          bothRttLower Real.pi (k * (1 - frac pairs (n+1))) pairs := by
+  rw [shortRttSum, pow_two, pow_two]
+  rfl
+
+private theorem shortRttSum_bounds (k : ℝ) (pairs n : ℕ) :
+    shortRttSum Real.pi k pairs n ∈ Set.Icc (0 : ℝ) (frac pairs n ^ 2) := by
+  induction n with
+  | zero => exact ⟨le_rfl, sq_nonneg _⟩
+  | succ n ih =>
+    rw [shortRttSum_succ]
+    have hs := frac_step pairs n
+    have hd := sub_nonneg.mpr (pow_le_pow_left₀ hs.1 hs.2 2)
+    have h := bothRttLower_bounds (k * (1 - frac pairs (n+1))) pairs
+    refine ⟨add_nonneg ih.1 (mul_nonneg hd h.1), ?_⟩
+    exact (add_le_add ih.2 (mul_le_of_le_one_right hd h.2)).trans_eq
+      (by ring)
+
+theorem shortRttRefund_bounds (b : ℝ) (pairs : ℕ) :
+    shortRttRefund Real.pi b pairs ∈ Set.Ico (0 : ℝ) 1 := by
+  have h := shortRttSum_bounds (admittedRttMeanLower Real.pi b pairs / splitOddsBudget Real.pi pairs)
+    pairs pairs
+  have hf := frac_lt_one (le_refl pairs)
+  exact ⟨h.1, h.2.trans_lt (by
+    rw [pow_two]
+    exact (mul_le_of_le_one_right (frac_step pairs pairs).1 hf.le).trans_lt hf)⟩
+
+private def cappedRefund (k u t : ℝ) : ℝ :=
+  min (k^2 * u^2) ((max 0 (k-t))^2)
+
+private theorem refund_step {k₀ k u v t w : ℝ} (hk₀ : 0 ≤ k₀) (hk : k₀ ≤ k)
+    (hu : 0 ≤ u) (hv : u ≤ v) (hv1 : v ≤ 1) (ht : t ≤ w) :
+    ENNReal.ofReal (cappedRefund k u t) +
+        ENNReal.ofReal (k^2 * (v^2 - u^2)) * (if w ≤ k₀ * (1 - v) then 1 else 0) ≤
+      ENNReal.ofReal (cappedRefund k v t) := by
+  have hd := pow_le_pow_left₀ hu hv 2
+  unfold cappedRefund
+  split
+  next hw =>
+    have hs : k*v ≤ max 0 (k-t) := by
+      refine le_max_of_le_right ?_
+      have h := mul_le_mul_of_nonneg_right hk (sub_nonneg.mpr hv1)
+      linarith only [ht,hw,h]
+    have hl := pow_le_pow_left₀ (mul_nonneg (hk₀.trans hk) (hu.trans hv)) hs 2
+    rw [mul_pow] at hl
+    rw [mul_one, min_eq_left hl,
+      min_eq_left ((mul_le_mul_of_nonneg_left hd (sq_nonneg k)).trans hl),
+      ← ENNReal.ofReal_add (by positivity) (mul_nonneg (sq_nonneg k) (sub_nonneg.mpr hd)),
+      ← mul_add, add_comm (u^2), sub_add_cancel]
+  next =>
+    rw [mul_zero, add_zero]
+    exact ENNReal.ofReal_le_ofReal (min_le_min
+      (mul_le_mul_of_nonneg_left hd (sq_nonneg k)) le_rfl)
+
+
+private theorem shortRttSum_integral [DecidableEq H] {s i : H} (hi : s ≠ i) (b : ℝ)
+    {k₀ k : ℝ} (hk₀ : 0 ≤ k₀) (hk : k₀ ≤ k) (pairs n : ℕ) (hn : n ≤ pairs) :
+    ENNReal.ofReal (k^2 * shortRttSum Real.pi k₀ pairs n) ≤
+      ∫⁻ θ : HyperSpace H R, ENNReal.ofReal
+        (cappedRefund k (frac pairs n) (admittedRtt s i b θ)) ∂hyperMeasure := by
+  induction n with
+  | zero =>
+    change ENNReal.ofReal (k^2 * 0) ≤ _
+    rw [mul_zero, ENNReal.ofReal_zero]
+    exact zero_le
+  | succ n ih =>
+    let u := frac pairs n
+    let v := frac pairs (n+1)
+    let x := k₀ * (1-v)
+    obtain ⟨hu, hv⟩ := frac_step pairs n
+    have hD : 0 ≤ v^2-u^2 := sub_nonneg.mpr (pow_le_pow_left₀ hu hv 2)
+    have ha := (shortRttSum_bounds k₀ pairs n).1
+    have hp := (bothRttLower_bounds x pairs).1
+    have hd := mul_nonneg (sq_nonneg k) hD
+    rw [shortRttSum_succ, mul_add, ← mul_assoc (k^2) (v^2-u^2),
+      ENNReal.ofReal_add (mul_nonneg (sq_nonneg k) ha) (mul_nonneg hd hp),
+      ENNReal.ofReal_mul hd]
+    refine (add_le_add (ih (by omega))
+      (mul_le_mul_right (bothRttLower_real (R := R) hi x pairs) _)).trans ?_
+    have hm : Measurable fun θ : HyperSpace H R =>
+        ENNReal.ofReal (cappedRefund k u (admittedRtt s i b θ)) := by
+      have ht := measurable_admittedRtt (R := R) s i b
+      unfold cappedRefund
+      fun_prop
+    rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ← lintegral_add_left hm]
+    refine lintegral_mono fun θ => refund_step hk₀ hk hu hv (frac_lt_one hn).le ?_
+    unfold admittedRtt
+    dsimp only
+    split
+    · exact le_rfl
+    · exact (PathSample.baseRtt_pos _ _ _).le
+
+private theorem adjustedSplitBudget_eq (b : ℝ) (pairs : ℕ) :
+    adjustedSplitBudget Real.pi b pairs =
+      splitOddsBudget Real.pi pairs - shortRttRefund Real.pi b pairs := rfl
+
+theorem adjustedSplitBudget_pos (b : ℝ) (pairs : ℕ) :
+    0 < adjustedSplitBudget Real.pi b pairs := by
+  rw [adjustedSplitBudget_eq, sub_pos]
+  refine (shortRttRefund_bounds b pairs).2.trans_le ?_
+  rw [splitOddsBudget_eq]
+  exact le_add_of_nonneg_right (mul_nonneg (Real.exp_pos _).le
+    ((standardNormalMass_nonneg _).trans (centralCdfUpper_bounds _ _).1))
+
+private theorem admittedRttMeanLower_nonneg {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
+    0 ≤ admittedRttMeanLower Real.pi b pairs := by
+  rw [admittedRttMeanLower_eq hb]
+  exact mul_nonneg (by positivity) (le_max_left _ _)
+
+/-- Each mesh cell contributes only where the full route is short enough.
+The admitted RTT can be smaller, including zero on a rejected route. -/
+theorem shortRttRefund_real [DecidableEq H] {s i : H} (hi : s ≠ i)
+    {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
+    let k := admittedRttMeanLower Real.pi b pairs / adjustedSplitBudget Real.pi b pairs
+    ENNReal.ofReal (k^2 * shortRttRefund Real.pi b pairs) ≤
+      ∫⁻ θ : HyperSpace H R,
+        ENNReal.ofReal ((max 0 (k - admittedRtt s i b θ))^2) ∂hyperMeasure := by
+  intro k
+  have hm := admittedRttMeanLower_nonneg hb pairs
+  have hk₀ := div_nonneg hm (splitOddsBudget_pos pairs).le
+  have hk := div_le_div_of_nonneg_left hm (adjustedSplitBudget_pos b pairs)
+    (show adjustedSplitBudget Real.pi b pairs ≤ splitOddsBudget Real.pi pairs by
+      rw [adjustedSplitBudget_eq]
+      exact sub_le_self _ (shortRttRefund_bounds b pairs).1)
+  refine (shortRttSum_integral (R := R) hi b hk₀ hk pairs pairs le_rfl).trans ?_
+  exact lintegral_mono fun _ => ENNReal.ofReal_le_ofReal (min_le_right _ _)
+
 private theorem staticOffsetSqUpper_eq (b : ℝ) (pairs : ℕ) :
     let m := admittedRttMeanLower Real.pi b pairs
     staticOffsetSqUpper Real.pi b pairs = max 0
       (splitMomentCap (9 / 10) * truncatedRttSqUpper Real.pi b pairs -
-        splitCreditSlope (9 / 10) * (m * m / splitOddsBudget Real.pi pairs)) := by
+        splitCreditSlope (9 / 10) * (m * m / adjustedSplitBudget Real.pi b pairs)) := by
   unfold staticOffsetSqUpper splitCredit
   rw [show (sQ 9 10 : ℝ) = 9 / 10 by norm_num [fraction_real]]
   rfl
@@ -251,7 +483,7 @@ private theorem staticOffsetSqUpper_eq (b : ℝ) (pairs : ℕ) :
 private theorem splitCredit_eq (b : ℝ) (pairs : ℕ) :
     let m := admittedRttMeanLower Real.pi b pairs
     splitCredit Real.pi b pairs =
-      splitCreditSlope (9 / 10) * (m * m / splitOddsBudget Real.pi pairs) := by
+      splitCreditSlope (9 / 10) * (m * m / adjustedSplitBudget Real.pi b pairs) := by
   unfold splitCredit
   rw [show (sQ 9 10 : ℝ) = 9 / 10 by norm_num [fraction_real]]
   rfl
@@ -264,7 +496,7 @@ theorem splitCredit_pos_iff {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
         1 - centralCdfUpper Real.pi (-(21 / 25 / Real.sqrt 2)) pairs := by
   rw [splitCredit_eq, admittedRttMeanLower_eq hb, rttZ_real]
   have hp := splitCreditSlope_pos (by norm_num : (0 : ℝ) < 9/10)
-  have hd := splitOddsBudget_pos pairs
+  have hd := adjustedSplitBudget_pos b pairs
   by_cases h : centralCdfUpper Real.pi
       (Real.sqrt baseRttLogVar - Real.log (1000 * b) / Real.sqrt baseRttLogVar) pairs <
       1 - centralCdfUpper Real.pi (-(21 / 25 / Real.sqrt 2)) pairs
@@ -280,11 +512,12 @@ private theorem remoteOffset_bounds [DecidableEq H] {s i : H} (hi : s ≠ i)
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure) ≤
       ENNReal.ofReal (staticOffsetSqUpper Real.pi b pairs) := by
   rw [splitCredit_eq, staticOffsetSqUpper_eq]
-  refine staticOffset_sq_integral_le hi b ?_ (splitOddsBudget_pos pairs)
-    (admittedRttMeanLower_real hi hb pairs) (splitOddsBudget_real hi pairs)
+  refine staticOffset_sq_integral_le_refund hi b (admittedRttMeanLower_nonneg hb pairs)
+    (adjustedSplitBudget_pos b pairs) (shortRttRefund_bounds b pairs).1
+    (shortRttRefund_real hi hb pairs) (admittedRttMeanLower_real hi hb pairs) ?_
     (truncatedRttSqUpper_real b hb pairs)
-  rw [admittedRttMeanLower_eq hb]
-  exact mul_nonneg (by positivity) (le_max_left _ _)
+  rw [adjustedSplitBudget_eq, sub_add_cancel]
+  exact splitOddsBudget_real hi pairs
 
 /-- The reduction is exact on every networked deployment. In particular
 the clamp to zero never masks a negative charge over the reals. -/
@@ -296,6 +529,25 @@ theorem staticOffsetSqUpper_add_credit [DecidableEq H] (dep : Deployment H R)
   have hu := (remoteOffset_bounds (R := R) (Ne.symm hr) hb pairs).1
   rw [splitCredit_eq] at hu
   rw [staticOffsetSqUpper_eq, splitCredit_eq, max_eq_right (sub_nonneg.mpr hu), sub_add_cancel]
+
+/-- Extra seconds squared recovered per remote host, relative to using
+the first moment alone with the same RTT second-moment bound. -/
+theorem splitCredit_gain_nonneg (b : ℝ) (pairs : ℕ) :
+    0 ≤ splitCredit Real.pi b pairs - meanSplitCredit Real.pi b pairs := by
+  rw [sub_nonneg, splitCredit_eq]
+  unfold meanSplitCredit
+  rw [show (sQ 9 10 : ℝ) = 9 / 10 by norm_num [fraction_real]]
+  exact mul_le_mul_of_nonneg_left
+    (div_le_div_of_nonneg_left (mul_self_nonneg _) (adjustedSplitBudget_pos b pairs)
+      (sub_le_self _ (shortRttRefund_bounds b pairs).1)) (splitCreditSlope_nonneg _)
+
+theorem staticOffsetSqUpper_mean_saving [DecidableEq H] (dep : Deployment H R)
+    (hnet : ∃ r, dep.host r ≠ dep.sender) {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
+    staticOffsetSqUpper Real.pi b pairs +
+        (splitCredit Real.pi b pairs - meanSplitCredit Real.pi b pairs) =
+      splitMomentCap (9/10) * truncatedRttSqUpper Real.pi b pairs -
+        meanSplitCredit Real.pi b pairs := by
+  rw [← staticOffsetSqUpper_add_credit dep hnet hb pairs, add_sub_assoc]
 
 theorem staticOffsetSqUpper_nonneg (b : ℝ) (pairs : ℕ) :
     0 ≤ staticOffsetSqUpper Real.pi b pairs := by
@@ -337,7 +589,7 @@ theorem staticOffsetSqUpper_le_moment (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
   have hu := (fpBaseRttTruncSq_nonneg b).trans (truncatedRttSqUpper_real b hb pairs)
   exact max_le (mul_nonneg (splitMomentCap_nonneg _) hu)
     (sub_le_self _ (mul_nonneg (splitCreditSlope_nonneg _)
-      (div_nonneg (mul_self_nonneg _) (splitOddsBudget_pos _).le)))
+      (div_nonneg (mul_self_nonneg _) (adjustedSplitBudget_pos _ _).le)))
 
 /-- At every positive propagation ceiling and CDF resolution the
 charge is bounded by the previous single Gaussian moment. -/

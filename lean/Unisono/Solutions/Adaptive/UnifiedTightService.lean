@@ -1865,7 +1865,8 @@ theorem unifiedTightSolution_excess_le_parity_sub_arrival {M : Type}
     (le_self_add.trans_eq (weightedParity_gain dep la c hk t he).symm) _)
 
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (staticSyncFactor staticOffsetSqUpper
-  splitMomentCap productRttSqUpper midpointRttSqUpper splitCredit)
+  splitMomentCap productRttSqUpper midpointRttSqUpper truncatedRttSqUpper splitCredit
+  meanSplitCredit)
 
 /-- All-pair propagation cost before playback selection. The signed
 remainder in the evaluator subtracts this random quantity even when
@@ -1945,6 +1946,35 @@ theorem weightedParityStatic_rate_eq (e : ℝ) (pairs : ℕ) :
   rw [weightedParityStatic_eq, ENNReal.add_div,
     ENNReal.mul_div_cancel_right (ENNReal.ofReal_pos.mpr ht).ne' ENNReal.ofReal_ne_top]
 
+private theorem static_rate_reduction (e : ℝ) (pairs : ℕ) (saved previous : ℝ)
+    (hs : 0 ≤ saved)
+    (he : staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs + saved = previous) :
+    let factor := ENNReal.ofReal (staticSyncFactor dep.sender dep.host)
+    let charge := longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs
+    let oldCharge := (longRun fun t => weightedParityPrefix dep la c hk t e) +
+      c.sync * (factor * ENNReal.ofReal previous - priorStaticMean dep la c kn)
+    let price := c.sync * (factor * ENNReal.ofReal saved)
+    let floor := Arrival.arrivalFloor dep la c kn.speedBound
+    charge + price = oldCharge ∧ charge - floor = oldCharge - floor - price := by
+  intro factor charge oldCharge price floor
+  suffices h : charge + price = oldCharge by
+    have ht : price ≠ ⊤ := ENNReal.mul_ne_top ENNReal.coe_ne_top
+      (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top)
+    exact ⟨h, by rw [← h, tsub_right_comm, ENNReal.add_sub_cancel_right ht]⟩
+  have hp : priorStaticMean dep la c kn ≤ priorStaticCap dep la c kn pairs := by
+    simp only [priorStaticMean, frameCosts_staticSyncEnvelope]
+    exact staticSyncEnvelope_le_kernel dep (syncBaseRttGate_pos dep la c hk) pairs
+  have hf := ne_top_of_le_ne_top
+    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) hp
+  unfold charge price oldCharge
+  rw [weightedParityStatic_rate_eq, add_assoc, ← mul_add]
+  congr 2
+  symm
+  apply ENNReal.sub_eq_of_eq_add hf
+  rw [add_right_comm, tsub_add_cancel_of_le hp, ← he,
+    ENNReal.ofReal_add (staticOffsetSqUpper_nonneg _ _) hs, mul_add]
+  rfl
+
 /-- Recover the previous long-run charge by adding exactly the price
 of the extra admitted propagation moment. The controller, cutoff, arrival
 floor and numerical precision stay fixed. No finiteness of the full
@@ -1964,27 +1994,29 @@ theorem weightedParityStatic_rate_saving (hnet : ∃ r, dep.host r ≠ dep.sende
     let price := c.sync * (factor * ENNReal.ofReal saved)
     let floor := Arrival.arrivalFloor dep la c kn.speedBound
     charge + price = oldCharge ∧ charge - floor = oldCharge - floor - price := by
-  intro b factor saved previous charge oldCharge price floor
-  suffices h : charge + price = oldCharge by
-    have ht : price ≠ ⊤ := ENNReal.mul_ne_top ENNReal.coe_ne_top
-      (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top)
-    exact ⟨h, by rw [← h, tsub_right_comm, ENNReal.add_sub_cancel_right ht]⟩
-  have hp : priorStaticMean dep la c kn ≤ priorStaticCap dep la c kn pairs := by
-    simp only [priorStaticMean, frameCosts_staticSyncEnvelope]
-    exact staticSyncEnvelope_le_kernel dep (syncBaseRttGate_pos dep la c hk) pairs
-  have hf := ne_top_of_le_ne_top
-    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) hp
-  have hs : 0 ≤ saved := mul_nonneg (splitMomentCap_nonneg _) (le_max_left ..)
-  have he : staticOffsetSqUpper Real.pi b pairs + saved = previous :=
-    staticOffsetSqUpper_saving dep hnet (syncBaseRttGate_pos dep la c hk) pairs
-  unfold charge price oldCharge
-  rw [weightedParityStatic_rate_eq, add_assoc, ← mul_add]
-  congr 2
-  symm
-  apply ENNReal.sub_eq_of_eq_add hf
-  rw [add_right_comm, tsub_add_cancel_of_le hp, ← he,
-    ENNReal.ofReal_add (staticOffsetSqUpper_nonneg _ _) hs, mul_add]
-  rfl
+  exact static_rate_reduction dep la c hk e pairs _ _
+    (mul_nonneg (splitMomentCap_nonneg _) (le_max_left ..))
+    (staticOffsetSqUpper_saving dep hnet (syncBaseRttGate_pos dep la c hk) pairs)
+
+/-- Long-run reduction from short routes at the same cutoff and precision.
+Both charges use the same truncated second moment. The equality after
+subtracting the arrival floor also applies to a zero or infinite gap. -/
+theorem weightedParityStatic_rate_shortRtt (hnet : ∃ r, dep.host r ≠ dep.sender)
+    (e : ℝ) (pairs : ℕ) :
+    let b := syncBaseRttGate dep la c kn
+    let factor := ENNReal.ofReal (staticSyncFactor dep.sender dep.host)
+    let saved := splitCredit Real.pi b pairs - meanSplitCredit Real.pi b pairs
+    let previous := splitMomentCap (9/10) * truncatedRttSqUpper Real.pi b pairs -
+      meanSplitCredit Real.pi b pairs
+    let charge := longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs
+    let oldCharge := (longRun fun t => weightedParityPrefix dep la c hk t e) +
+      c.sync * (factor * ENNReal.ofReal previous - priorStaticMean dep la c kn)
+    let price := c.sync * (factor * ENNReal.ofReal saved)
+    let floor := Arrival.arrivalFloor dep la c kn.speedBound
+    charge + price = oldCharge ∧ charge - floor = oldCharge - floor - price := by
+  exact static_rate_reduction dep la c hk e pairs _ _
+    (splitCredit_gain_nonneg _ _)
+    (staticOffsetSqUpper_mean_saving dep hnet (syncBaseRttGate_pos dep la c hk) pairs)
 
 /-- Full-prior comparison for the adjusted charge. Its Monte Carlo
 estimate at one horizon does not bound the long-run expectation. -/

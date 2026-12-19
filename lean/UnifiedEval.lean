@@ -2787,11 +2787,23 @@ private def testSplitCredit (check : Bool → String → IO Unit) (close : Float
   let budget := splitOddsBudget pi pairs
   let lower := admittedRttMeanLower pi bMax pairs
   let credit := splitCredit pi bMax pairs
+  let adjusted := adjustedSplitBudget pi bMax pairs
+  let a := shortRttRefund pi bMax pairs
+  -- At the single-endpoint median the marginal probability is 1/2.
+  -- With one subdivision the first squared increment is 1/4.
+  check (close (bothRttLower pi 0.001 pairs) 0.25 &&
+      close (shortRttSum pi 0.002 1 1) (1/16) &&
+      !close (shortRttSum pi 0.002 1 1) (1/8) &&
+      shortRttRefund pi bMax 0 == 0 && shortRttRefund pi 0 pairs == 0 &&
+      0 < a && a < 1 && close adjusted (budget-a) &&
+      0 < adjusted && credit > meanSplitCredit pi bMax pairs &&
+      !close (credit / meanSplitCredit pi bMax pairs) 1)
+    "both endpoint scores are required and the zero-resolution credit is unchanged"
   check (close firstOrderZ firstZ && !close firstOrderZ (2 * firstZ) &&
       close budget (1 + Float.exp (-6/5 + v/2) * centralCdfUpper pi firstZ pairs) &&
       admittedRttMeanLower pi 0 pairs == 0 && admittedRttMeanLower pi 0.001 pairs == 0 &&
       lower > 0 && credit > 0 && splitCreditSlope (0 : Float) == 0 &&
-      close (credit * budget) (splitCreditSlope 0.9 * lower^2) &&
+      close (credit * adjusted) (splitCreditSlope 0.9 * lower^2) &&
       close (staticOffsetSqUpper pi bMax pairs + credit)
         (splitMomentCap 0.9 * truncatedRttSqUpper pi bMax pairs))
     "the split credit uses the first moment tilt and vanishes without an admitted mean"
@@ -3777,18 +3789,27 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let factor : Float := staticSyncFactor cfg.sender cfg.host
   let staticCap := factor * staticSq
   let previousSq := productRttSqUpper pi b o.cdfPairs
-  let previousCap := factor * max 0 (splitMomentCap (0.9 : Float) * previousSq - splitCredit pi b o.cdfPairs)
+  let usedSq := truncatedRttSqUpper pi b o.cdfPairs
+  let oldCredit := meanSplitCredit pi b o.cdfPairs
+  let previousCap := factor * max 0 (splitMomentCap (0.9 : Float) * usedSq - oldCredit)
+  let refund := shortRttRefund pi b o.cdfPairs
+  let adjusted := adjustedSplitBudget pi b o.cdfPairs
+  unless 0 ≤ refund && refund < 1 && adjusted > 0 && adjusted.isFinite do
+    throw (IO.userError "Invalid short-path split budget")
   unless 0 ≤ staticCap && staticCap ≤ previousCap && previousCap.isFinite do
     throw (IO.userError "Invalid propagation moment bound")
   IO.println (s!"{label} static pair cap ms² {fmtF (1e6*staticCap) 7} " ++
     s!"previous {fmtF (1e6*previousCap) 7} weighted saving/s {fmtF (weights.sync*(previousCap-staticCap)) 7}")
   IO.println (s!"  RTT second moment ms² product {fmtF (1e6*previousSq) 8} " ++
     s!"midpoint {fmtF (1e6*midpointRttSqUpper pi b o.cdfPairs) 8} " ++
-    s!"used {fmtF (1e6*truncatedRttSqUpper pi b o.cdfPairs) 8} " ++
+    s!"used {fmtF (1e6*usedSq) 8} " ++
     s!"midpoint mass lower {fmtF (midpointMassLower pi b o.cdfPairs) 9}")
   IO.println (s!"  admitted RTT first moment lower ms {fmtF (1000*admittedRttMeanLower pi b o.cdfPairs) 7} " ++
     s!"odds budget {fmtF (splitOddsBudget pi o.cdfPairs) 7} slope {fmtF (splitCreditSlope 0.9) 9} " ++
     s!"per remote credit ms² {fmtF (1e6*splitCredit pi b o.cdfPairs) 7}")
+  IO.println (s!"  short paths, budget reduction {fmtF refund 9} remaining {fmtF adjusted 9} " ++
+    s!"previous credit ms² {fmtF (1e6*oldCredit) 7} " ++
+    s!"extra credit ms² {fmtF (1e6*(splitCredit pi b o.cdfPairs-oldCredit)) 7}")
   let cutoff := (List.finRange R).foldl (fun acc r => max acc (startupCutoff cfg params r)) 0
   unless cutoff.isFinite do throw (IO.userError "Nonfinite startup cutoff")
   IO.println s!"{label} startup cutoff {fmtF (1000*cutoff)} ms from capture zero"
