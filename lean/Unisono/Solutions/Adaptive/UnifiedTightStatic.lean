@@ -9,6 +9,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightMoments
 public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
 import Unisono.Solutions.Adaptive.UnifiedTightRisk
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
+import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
 import Mathlib.Analysis.SpecialFunctions.Trigonometric.Series
 
 /-!
@@ -33,10 +34,33 @@ open Unisono.Solutions.Adaptive.Unified (hasLaw_dynCoord_fp measurable_baseSplit
 
 variable {H : Type} {R : ℕ}
 
-private def splitEnvelope (a x : ℝ) : ℝ := (1 - Real.exp (-((a * x / 2) ^ 2))) / 4
+private def splitKernel (a x : ℝ) : ℝ := Real.exp (-((a * x / 2) ^ 2))
 
-private theorem splitEnvelope_nonneg (a x : ℝ) : 0 ≤ splitEnvelope a x :=
-  div_nonneg (sub_nonneg.mpr (Real.exp_le_one_iff.mpr (neg_nonpos.mpr (sq_nonneg _)))) (by norm_num)
+private def splitSecond (a x : ℝ) : ℝ :=
+  Real.cosh (a * x / 2) ^ 2 * splitKernel a x ^ 2
+
+private def splitEnvelope (a x : ℝ) : ℝ :=
+  let u := (splitKernelMoments a).1 / (splitKernelMoments a).2
+  (1 - 2 * u * splitKernel a x + u ^ 2 * splitSecond a x) / 4
+
+private theorem splitKernelMoments_real (a : ℝ) :
+    splitKernelMoments a = (1 / Real.sqrt (1 + a * a / 2),
+      (1 + Real.exp (a * a / (2 * (1 + a * a)))) / (2 * Real.sqrt (1 + a * a))) := by
+  unfold splitKernelMoments
+  rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num]
+  rfl
+
+private theorem splitMomentCap_real (a : ℝ) :
+    splitMomentCap a = (1 - (splitKernelMoments a).1 * (splitKernelMoments a).1 /
+      (splitKernelMoments a).2) / 4 := by
+  unfold splitMomentCap
+  rw [show (sQ 4 1 : ℝ) = 4 by change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4; norm_num]
+  rfl
+
+private theorem splitSecond_pos (a : ℝ) : 0 < (splitKernelMoments a).2 := by
+  have hd : 0 < 1 + a * a := by nlinarith [sq_nonneg a]
+  rw [splitKernelMoments_real]
+  exact div_pos (add_pos zero_lt_one (Real.exp_pos _)) (mul_pos (by norm_num) (Real.sqrt_pos.mpr hd))
 
 private theorem sigmoid_sq_eq (x : ℝ) :
     (sigmoid x - 1 / 2) ^ 2 = (1 - (Real.cosh (x / 2) ^ 2)⁻¹) / 4 := by
@@ -49,13 +73,46 @@ private theorem sigmoid_sq_eq (x : ℝ) :
   field_simp
   ring
 
-private theorem sigmoid_sq_le (x : ℝ) :
-    (sigmoid x - 1 / 2) ^ 2 ≤ (1 - Real.exp (-((x / 2) ^ 2))) / 4 := by
-  have h := pow_le_pow_left₀ (Real.cosh_pos (x / 2)).le (Real.cosh_le_exp_half_sq _) 2
-  rw [pow_two (Real.exp _), ← Real.exp_add, add_halves] at h
-  rw [sigmoid_sq_eq, Real.exp_neg]
+private theorem sigmoid_sq_mono {x y : ℝ} (h : (x / 2) ^ 2 ≤ (y / 2) ^ 2) :
+    (sigmoid x - 1 / 2) ^ 2 ≤ (sigmoid y - 1 / 2) ^ 2 := by
+  rw [sigmoid_sq_eq, sigmoid_sq_eq]
   exact div_le_div_of_nonneg_right (sub_le_sub_left
-    (inv_anti₀ (pow_pos (Real.cosh_pos _) _) h) _) (by norm_num)
+    (inv_anti₀ (pow_pos (Real.cosh_pos _) _) (pow_le_pow_left₀ (Real.cosh_pos _).le
+      (Real.cosh_le_cosh.mpr (sq_le_sq.mp h)) 2)) _) (by norm_num)
+
+/-- Approximate 1/C from below by 2uq - C(uq)². This identity is
+pointwise, even though the coefficient u optimizes the integral. -/
+private theorem sigmoid_sq_le (a x : ℝ) :
+    (sigmoid (a * x) - 1 / 2) ^ 2 ≤ splitEnvelope a x := by
+  let C := Real.cosh (a * x / 2) ^ 2
+  let q := splitKernel a x
+  let u := (splitKernelMoments a).1 / (splitKernelMoments a).2
+  have hc : 0 < C := pow_pos (Real.cosh_pos _) _
+  have h : 2 * u * q - u ^ 2 * (C * q ^ 2) ≤ C⁻¹ := by
+    rw [inv_eq_one_div, le_div_iff₀ hc]
+    nlinarith only [sq_nonneg (1 - u * C * q)]
+  rw [sigmoid_sq_eq]
+  refine div_le_div_of_nonneg_right ?_ (by norm_num)
+  change 1 - C⁻¹ ≤ 1 - 2 * u * q + u ^ 2 * (C * q ^ 2)
+  linarith only [h]
+
+private theorem splitEnvelope_nonneg (a x : ℝ) : 0 ≤ splitEnvelope a x :=
+  (sq_nonneg _).trans (sigmoid_sq_le a x)
+
+private theorem splitSecond_le (a x : ℝ) : splitSecond a x ≤ splitKernel a x := by
+  have h := pow_le_pow_left₀ (Real.cosh_pos (a * x / 2)).le (Real.cosh_le_exp_half_sq _) 2
+  rw [pow_two (Real.exp _), ← Real.exp_add, add_halves] at h
+  unfold splitSecond splitKernel
+  rw [Real.exp_neg]
+  refine (mul_le_mul_of_nonneg_right h (sq_nonneg _)).trans_eq ?_
+  field_simp
+
+private theorem integrable_splitKernel (a : ℝ) :
+    Integrable (splitKernel a) (gaussianReal 0 1) := by
+  unfold splitKernel
+  refine (integrable_const (1 : ℝ)).mono' (by fun_prop) (ae_of_all _ fun x => ?_)
+  rw [Real.norm_of_nonneg (Real.exp_pos _).le]
+  exact Real.exp_le_one_iff.mpr (neg_nonpos.mpr (sq_nonneg _))
 
 private theorem gaussian_kernel (a : ℝ) :
     ∫ x : ℝ, Real.exp (-((a * x / 2) ^ 2)) ∂gaussianReal 0 1 =
@@ -77,19 +134,120 @@ private theorem gaussian_kernel (a : ℝ) :
   change _ = 1 / Real.sqrt b
   field_simp
 
+private def shiftedKernel (a t x : ℝ) : ℝ := splitKernel a x ^ 2 * Real.exp (t * x)
+
+private theorem integral_shiftedKernel (a t : ℝ) :
+    ∫ x, shiftedKernel a t x ∂gaussianReal 0 1 =
+      Real.exp (t ^ 2 / (2 * (1 + a * a))) / Real.sqrt (1 + a * a) := by
+  let d := 1 + a * a
+  have hd : 0 < d := by unfold d; nlinarith [sq_nonneg a]
+  have he (x : ℝ) : gaussianPDFReal 0 1 x • shiftedKernel a t x =
+      ((Real.sqrt (2 * Real.pi))⁻¹ * Real.exp (t ^ 2 / (2 * d))) *
+        Real.exp (-(d / 2) * (x - t / d) ^ 2) := by
+    simp only [gaussianPDFReal, NNReal.coe_one, mul_one, sub_zero, smul_eq_mul,
+      shiftedKernel, splitKernel, pow_two (Real.exp _), mul_assoc, ← Real.exp_add]
+    congr 2
+    field_simp
+    unfold d
+    ring
+  rw [integral_gaussianReal_eq_integral_smul (by norm_num : (1 : ℝ≥0) ≠ 0)]
+  simp_rw [he]
+  rw [integral_const_mul, integral_sub_right_eq_self (fun x : ℝ => Real.exp (-(d / 2) * x ^ 2)) (t / d),
+    integral_gaussian, show Real.pi / (d / 2) = 2 * Real.pi / d by field_simp,
+    Real.sqrt_div (by positivity)]
+  change _ = Real.exp (t ^ 2 / (2 * d)) / Real.sqrt d
+  field_simp
+
+private theorem integrable_shiftedKernel (a t : ℝ) :
+    Integrable (shiftedKernel a t) (gaussianReal 0 1) := by
+  have hd : 0 < 1 + a * a := by nlinarith [sq_nonneg a]
+  by_contra h
+  have he := integral_shiftedKernel a t
+  rw [integral_undef h] at he
+  exact (ne_of_lt (div_pos (Real.exp_pos _) (Real.sqrt_pos.mpr hd))) he
+
+private theorem splitSecond_eq (a x : ℝ) :
+    splitSecond a x =
+      (2 * shiftedKernel a 0 x + shiftedKernel a a x + shiftedKernel a (-a) x) / 4 := by
+  have h := Real.cosh_two_mul (a * x / 2)
+  rw [show 2 * (a * x / 2) = a * x by ring, Real.cosh_eq] at h
+  have hcosh : Real.cosh (a * x / 2) ^ 2 =
+      (Real.exp (a * x) + Real.exp (-(a * x)) + 2) / 4 := by
+    linarith only [h, Real.cosh_sq (a * x / 2)]
+  simp only [splitSecond, hcosh, shiftedKernel, zero_mul, Real.exp_zero, neg_mul]
+  ring
+
+private theorem integrable_splitSecond (a : ℝ) :
+    Integrable (splitSecond a) (gaussianReal 0 1) := by
+  rw [funext (splitSecond_eq a)]
+  exact ((((integrable_shiftedKernel a 0).const_mul 2).add
+    (integrable_shiftedKernel a a)).add (integrable_shiftedKernel a (-a))).div_const 4
+
+private theorem integral_splitSecond (a : ℝ) :
+    ∫ x, splitSecond a x ∂gaussianReal 0 1 = (splitKernelMoments a).2 := by
+  have h := (integrable_shiftedKernel a 0).const_mul (2 : ℝ)
+  have h' : Integrable (fun x => 2 * shiftedKernel a 0 x + shiftedKernel a a x)
+      (gaussianReal 0 1) := h.add (integrable_shiftedKernel a a)
+  simp_rw [splitSecond_eq]
+  rw [integral_div, integral_add h'
+    (integrable_shiftedKernel a (-a)), integral_add h (integrable_shiftedKernel a a),
+    integral_const_mul, integral_shiftedKernel, integral_shiftedKernel, integral_shiftedKernel,
+    splitKernelMoments_real, neg_sq, zero_pow (by decide : (2 : ℕ) ≠ 0), zero_div,
+    Real.exp_zero, pow_two a]
+  dsimp only
+  ring
+
+private theorem integral_splitKernel (a : ℝ) :
+    ∫ x, splitKernel a x ∂gaussianReal 0 1 = (splitKernelMoments a).1 := by
+  rw [splitKernelMoments_real]
+  exact gaussian_kernel a
+
+private theorem integrable_splitEnvelope (a : ℝ) :
+    Integrable (splitEnvelope a) (gaussianReal 0 1) := by
+  let u := (splitKernelMoments a).1 / (splitKernelMoments a).2
+  exact (((integrable_const (1 : ℝ)).sub ((integrable_splitKernel a).const_mul
+    (2 * u))).add ((integrable_splitSecond a).const_mul (u ^ 2))).div_const 4
+
+private theorem integral_splitEnvelope (a : ℝ) :
+    ∫ x, splitEnvelope a x ∂gaussianReal 0 1 = splitMomentCap a := by
+  let u := (splitKernelMoments a).1 / (splitKernelMoments a).2
+  have h := (integrable_splitKernel a).const_mul (2 * u)
+  have h' : Integrable (fun x => 1 - 2 * u * splitKernel a x) (gaussianReal 0 1) :=
+    (integrable_const (1 : ℝ)).sub h
+  have hb := splitSecond_pos a
+  unfold splitEnvelope
+  rw [integral_div, integral_add h'
+    ((integrable_splitSecond a).const_mul (u ^ 2)), integral_sub (integrable_const _) h,
+    integral_const_mul, integral_const_mul, integral_splitKernel, integral_splitSecond,
+    integral_const, probReal_univ, one_smul, splitMomentCap_real]
+  unfold u
+  field_simp
+  ring
+
 private theorem lintegral_splitEnvelope (a : ℝ) :
     ∫⁻ x, ENNReal.ofReal (splitEnvelope a x) ∂gaussianReal 0 1 =
-      ENNReal.ofReal (splitVarianceCap a) := by
-  have hi : Integrable (fun x : ℝ => Real.exp (-((a * x / 2) ^ 2))) (gaussianReal 0 1) := by
-    refine (integrable_const (1 : ℝ)).mono' (by fun_prop) (ae_of_all _ fun x => ?_)
-    rw [Real.norm_of_nonneg (Real.exp_pos _).le]
-    exact Real.exp_le_one_iff.mpr (neg_nonpos.mpr (sq_nonneg _))
-  have hm : Integrable (splitEnvelope a) (gaussianReal 0 1) :=
-    ((integrable_const (1 : ℝ)).sub hi).div_const 4
-  rw [← ofReal_integral_eq_lintegral_ofReal hm (ae_of_all _ (splitEnvelope_nonneg a))]
-  unfold splitEnvelope
-  rw [integral_div, integral_sub (integrable_const _) hi, gaussian_kernel, integral_const,
-    probReal_univ, one_smul, splitVarianceCap_real]
+      ENNReal.ofReal (splitMomentCap a) := by
+  rw [← ofReal_integral_eq_lintegral_ofReal (integrable_splitEnvelope a)
+    (ae_of_all _ (splitEnvelope_nonneg a)), integral_splitEnvelope]
+
+theorem splitMomentCap_nonneg (a : ℝ) : 0 ≤ splitMomentCap a := by
+  rw [← integral_splitEnvelope]
+  exact integral_nonneg (splitEnvelope_nonneg a)
+
+/-- The additional moment cannot increase the static estimate, for
+any spread, including zero. -/
+theorem splitMomentCap_le (a : ℝ) : splitMomentCap a ≤ splitVarianceCap a := by
+  have h := integral_mono (integrable_splitSecond a) (integrable_splitKernel a)
+    (splitSecond_le a)
+  rw [integral_splitKernel, integral_splitSecond] at h
+  have hb := splitSecond_pos a
+  have ha := hb.trans_le h
+  have hu : (splitKernelMoments a).1 ≤ (splitKernelMoments a).1 * (splitKernelMoments a).1 /
+      (splitKernelMoments a).2 :=
+    (le_div_iff₀ hb).mpr (mul_le_mul_of_nonneg_left h ha.le)
+  rw [splitVarianceCap_real, splitMomentCap_real]
+  rw [splitKernelMoments_real] at hu ⊢
+  exact div_le_div_of_nonneg_right (sub_le_sub_left hu _) (by norm_num)
 
 theorem splitVarianceCap_nonneg (a : ℝ) : 0 ≤ splitVarianceCap a := by
   rw [splitVarianceCap_real]
@@ -132,35 +290,33 @@ private theorem baseSplit_sq_le {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R) 
     rw [div_pow, div_pow, mul_pow, mul_pow (9 / 10 : ℝ)]
     exact div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_right
       (pow_le_pow_left₀ (PathSample.splitSpread_pos _ _ _).le ha _) (sq_nonneg _)) (by norm_num)
-  refine le_trans (b := (1 - Real.exp (-((a * x / 2) ^ 2))) / 4) ?_
-    (div_le_div_of_nonneg_right (sub_le_sub_left
-      (Real.exp_le_exp.mpr (neg_le_neg hsq)) _) (by norm_num))
+  refine le_trans ?_ (sigmoid_sq_le (9 / 10) x)
   unfold PathSample.baseSplit
   rw [dite_eq_right hi]
   dsimp only
   split
-  · exact sigmoid_sq_le (a * x)
-  · have h := sigmoid_sq_le (-(a * x))
-    rw [neg_div, neg_sq] at h
-    exact h
+  · exact sigmoid_sq_mono hsq
+  · apply sigmoid_sq_mono
+    rw [neg_div, neg_sq]
+    exact hsq
 
 omit [DecidableEq H] in
 private theorem dyn_split_integral {s i : H} (hi : s ≠ i) (a : ℝ) :
     ∫⁻ ω : DynSpace H R, ENNReal.ofReal (splitEnvelope a (ω (.pairSplitG (pairOf s i hi))))
-        ∂dynMeasure = ENNReal.ofReal (splitVarianceCap a) := by
+        ∂dynMeasure = ENNReal.ofReal (splitMomentCap a) := by
   let z := pairOf s i hi
   have hlaw : Measure.map (fun ω : DynSpace H R => ω (.pairSplitG z)) dynMeasure = gaussianReal 0 1 :=
     (hasLaw_dynCoord_fp (H := H) (R := R) (.pairSplitG z)).map_eq
   rw [← lintegral_splitEnvelope, ← hlaw]
   exact (lintegral_map (f := fun x : ℝ => ENNReal.ofReal (splitEnvelope a x))
-    (by unfold splitEnvelope; fun_prop)
+    (by unfold splitEnvelope splitSecond splitKernel; fun_prop)
     (measurable_pi_apply (DynCoord.pairSplitG z : DynCoord H R))).symm
 
 /-- Full-prior truncated second moment. The bound also covers the zero
 offset at the sender, independently of the RTT ceiling. -/
 theorem staticOffset_sq_integral_le (s i : H) (B : ℝ) :
     ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i B p ^ 2) ∂unifiedMeasure ≤
-      ENNReal.ofReal (splitVarianceCap (9 / 10) * fpBaseRttTruncSq B) := by
+      ENNReal.ofReal (splitMomentCap (9 / 10) * fpBaseRttTruncSq B) := by
   by_cases hi : s = i
   · subst i
     simp [staticOffset_self]
@@ -172,7 +328,7 @@ theorem staticOffset_sq_integral_le (s i : H) (B : ℝ) :
   have hf : Measurable f := (ht.pow_const 2).ennreal_ofReal.indicator
     (measurableSet_le ht measurable_const)
   have hg : Measurable g := by
-    unfold g splitEnvelope
+    unfold g splitEnvelope splitSecond splitKernel
     fun_prop
   have hpt (p : UnifiedSpace H R) : ENNReal.ofReal (staticOffset s i B p ^ 2) ≤ f p.1 * g p.2 := by
     by_cases h : t p.1 ≤ B
@@ -183,7 +339,7 @@ theorem staticOffset_sq_integral_le (s i : H) (B : ℝ) :
   refine (lintegral_mono hpt (μ := unifiedMeasure)).trans ?_
   rw [unifiedMeasure, lintegral_prod_mul hf.aemeasurable hg.aemeasurable,
     show ∫⁻ ω, g ω ∂dynMeasure = _ from dyn_split_integral hi _, mul_comm,
-    ENNReal.ofReal_mul (splitVarianceCap_nonneg _)]
+    ENNReal.ofReal_mul (splitMomentCap_nonneg _)]
   exact mul_le_mul_right (unified_baseRtt_sq_trunc_lintegral_le hi B) _
 
 
@@ -283,7 +439,7 @@ theorem staticOffset_pair_integral_eq {s i j : H} (hi : s ≠ i) (hj : s ≠ j) 
 theorem staticOffset_pair_integral_le (s i j : H) (B : ℝ) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((staticOffset s i B p - staticOffset s j B p)^2)
       ∂unifiedMeasure) ≤
-    (staticPairUnits s i j : ℝ≥0∞) * ENNReal.ofReal (splitVarianceCap (9/10) * fpBaseRttTruncSq B) := by
+    (staticPairUnits s i j : ℝ≥0∞) * ENNReal.ofReal (splitMomentCap (9/10) * fpBaseRttTruncSq B) := by
   by_cases hij : i = j
   · subst j
     simp
@@ -332,7 +488,7 @@ theorem measurable_staticSyncEnvelope (dep : Deployment H R) (B : ℝ) :
 theorem staticSyncEnvelope_integral_le (dep : Deployment H R) (B : ℝ) :
     ∫⁻ p, staticSyncEnvelope dep B p ∂unifiedMeasure ≤
       ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
-        ENNReal.ofReal (splitVarianceCap (9/10) * fpBaseRttTruncSq B) := by
+        ENNReal.ofReal (splitMomentCap (9/10) * fpBaseRttTruncSq B) := by
   let d := fun i => staticOffset (R := R) dep.sender (dep.host i) B
   let f := fun (q : Fin R × Fin R) (p : UnifiedSpace H R) =>
     ENNReal.ofReal ((d q.1 p - d q.2 p)^2)

@@ -2100,6 +2100,7 @@ structure Trial where
   forcedMute : Float
   inGateStale : Float
   staticSq : Float
+  staticEnvelope : Float
   riskBlocked : Float
   policy : Float
   duringRise : Float
@@ -2365,19 +2366,22 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     -- fractions of the propagation floor. No latent values enter stepHost.
     if let some f := world.links[cfg.sender][cfg.host r] then
       let some b := world.links[cfg.host r][cfg.sender] | throw "Missing reverse link"
-      if ceiling < f.base + b.base then
+      if let some offset := gatedOffset ceiling f.base b.base then
+        residual := residual + p.stale
+        offsets := offsets.set! r.val offset
+        staticSq := staticSq + square offset * score.coveredSeconds / (w.stop - w.warm)
+      else
         for y in ys do
           if y ≥ 0 then throw "Playback above the physical RTT ceiling"
         forced := forced + score.muted
-      else
-        residual := residual + p.stale
-        offsets := offsets.set! r.val ((f.base - b.base)/2)
-        staticSq := staticSq + square offsets[r.val]! * score.coveredSeconds / (w.stop - w.warm)
     stale := stale + p.stale
     policy := policy + p.policy
     duringRise := duringRise + p.duringRise
     scores := scores.push score
   let result := scoreTrace world.cap.line world.target scores w offsets
+  -- All unordered pairs, including unplayed ones. The prior moment
+  -- integrates this exact quantity before selection by playback.
+  let envelope := (frameCosts (offsets.map some) 0 0 1).1
   let rate (n : Nat) := n.toFloat / ((w.stop-w.warm)*R.toFloat)
   let count (get : FreshCounts Nat → Nat) := rate (traces.foldl (fun n p => n + get p.causes) 0)
   let causes : FreshCounts Float :=
@@ -2389,7 +2393,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   return (⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, largestBatch,
-    rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,
+    rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
     rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
       rate supply.lower, rate supply.upper, rate supply.floorEarly, rate supply.floorSlack,
@@ -2464,6 +2468,26 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
   check (closed.count == 4 && closed.adjacent == 1 && already == 0 &&
     shortageCount (1 : Float) 3 4 0 == 1 && shortageCount (0.5 : Float) 3 4 0 == 0)
     "the first usable instant is excluded, binding speed is strict and forced misses are counted once"
+
+private def testStaticCharge (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
+    IO Unit := do
+  check (close (staticSyncFactor 0 (fun r : Fin 2 => r.val + 1)) 0.5 &&
+    close (staticSyncFactor 0 (fun r : Fin 2 => r.val)) 0.25 &&
+    close (staticSyncFactor (0 : Nat) (fun _ : Fin 2 => 1)) 0 &&
+    close (staticSyncFactor (0 : Nat) (fun _ : Fin 0 => 1)) 0 &&
+    splitVarianceCap (0.9 : Float) < 81/1600) "static offset sharing and split variance"
+  let (a,b) := splitKernelMoments (1 : Float)
+  check (gatedOffset (4 : Float) 3 1 == some 1 && gatedOffset (4 : Float) 1 3 == some (-1) &&
+      gatedOffset (3 : Float) 3 1 == none && gatedOffset (5 : Float) 2 2 == some 0)
+    "propagation uses the half difference and excludes only round trips above the ceiling"
+  check (close a (Float.sqrt (2/3)) && close b ((1+Float.exp 0.25)/(2*Float.sqrt 2)) &&
+      close (splitMomentCap (0 : Float)) 0 && close (splitMomentCap (1 : Float)) ((1-2/(3*b))/4) &&
+      !close b ((1+Float.exp 0.5)/(2*Float.sqrt 2)) && 0 < splitMomentCap (0.9 : Float) &&
+      splitMomentCap (0.9 : Float) < splitVarianceCap (0.9 : Float))
+    "the shifted Gaussian uses the variance after weighting by the squared kernel"
+  check (close (frameCosts #[some (-1 : Float),some 1] 0 0 1).1 1 &&
+      (frameCosts #[some (-1 : Float),none] 0 0 1).1 == 0)
+    "masking a missing play would erase the propagation credit for that pair"
 
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
@@ -2822,11 +2846,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let scaled := deriveParams cfg 2 { costs with tracking := 3 * cfg.rate } kn
   check (close (3.5 * splitVarianceCap (1 : Float) * square (2 * scaled.syncBudget)) 1 &&
     close scaled.syncErrGate 0.25) "price tracking and one unordered sync pair"
-  check (close (staticSyncFactor 0 (fun r : Fin 2 => r.val + 1)) 0.5 &&
-    close (staticSyncFactor 0 (fun r : Fin 2 => r.val)) 0.25 &&
-    close (staticSyncFactor (0 : Nat) (fun _ : Fin 2 => 1)) 0 &&
-    close (staticSyncFactor (0 : Nat) (fun _ : Fin 0 => 1)) 0 &&
-    splitVarianceCap (0.9 : Float) < 81/1600) "static offset sharing and split variance"
+  testStaticCharge check close
   check (close (admissionRadius 1 cfg.rate kn.maxLat costs) kn.maxLat &&
     close (admissionRadius 2 cfg.rate kn.maxLat { costs with missed := 0 }) kn.maxLat &&
     close (admissionRadius 2 cfg.rate kn.maxLat { costs with sync := 0 }) kn.maxLat)
@@ -3327,13 +3347,13 @@ def profiles : List (String × EvalWeights Float) :=
 
 /-- Unnormalized importance estimator. Estimate variance across independent
 worlds, never across the highly correlated samples within a run. -/
-def summarize (ts : List Trial) (g : Trial → Float) : String :=
+def summarizeShifted (ts : List Trial) (base : Float) (g : Trial → Float) : String :=
   let f (t : Trial) := t.weight * g t
   let n := ts.length.toFloat
   let mean := (ts.map f).sum / n
   let ss := (ts.map fun t => square (f t - mean)).sum
   let se := if ts.length < 2 then "n/a" else fmtF (Float.sqrt (ss/(n*(n-1)))) 5
-  s!"{fmtF mean 5} (SE {se})"
+  s!"{fmtF (base + mean) 5} (SE {se})"
 
 /-- Report additive contributions to *joint* ratios. Changing weights can
 change the entire controller trajectory, so the displayed half-space
@@ -3359,7 +3379,7 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
     unless (2*u < silence) == (rest < room * weights.missed) ||
         (2*u - silence).abs ≤ 1e-8 * (1 + silence) do
       throw (IO.userError "Inconsistent prefix weight region")
-    if room > 0 then
+    if room > 0 || charged.sync < 0 || rest < 0 then
       IO.println (s!"  fixed-trace region for twice the {kind} charge below silence, " ++
         s!"{fmtF charged.sync 12}*sync + {fmtF charged.latency 9}*latency + " ++
         s!"{fmtF charged.tracking 12}*tracking + {fmtF charged.roughness 9}*roughness + " ++
@@ -3409,6 +3429,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let forced := cfg.rate * Float.exp maxClockLogRateK * forcedMuteProbUpper pi b
   let staticSq := staticOffsetSqUpper pi b o.cdfPairs
   let factor : Float := staticSyncFactor cfg.sender cfg.host
+  let staticCap := factor * staticSq
+  let previousCap := factor * splitVarianceCap (0.9 : Float) * truncatedRttSqUpper pi b o.cdfPairs
+  unless 0 ≤ staticCap && staticCap ≤ previousCap && previousCap.isFinite do
+    throw (IO.userError "Invalid propagation moment bound")
+  IO.println (s!"{label} static pair cap ms² {fmtF (1e6*staticCap) 7} " ++
+    s!"previous {fmtF (1e6*previousCap) 7} weighted saving/s {fmtF (weights.sync*(previousCap-staticCap)) 7}")
   let cutoff := (List.finRange R).foldl (fun acc r => max acc (startupCutoff cfg params r)) 0
   unless cutoff.isFinite do throw (IO.userError "Nonfinite startup cutoff")
   IO.println s!"{label} startup cutoff {fmtF (1000*cutoff)} ms from capture zero"
@@ -3464,7 +3490,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   if sumW2 == 0 then throw (IO.userError "All likelihood ratios underflowed")
   IO.println (s!"{label} meanWeight={fmtF (sumW/o.runs.toFloat)} " ++
     s!"effectiveSeeds={fmtF (square sumW / sumW2)}")
-  let mean := summarize trials
+  let mean := summarizeShifted trials 0
   let tailCap := roughnessDrainCap cfg.rate tkn.speedBound w.drain
   let pending (t : Trial) := tailCap * t.result.pending.toFloat /
     ((max 1 R).toFloat * o.seconds.toFloat)
@@ -3512,6 +3538,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"  sync ms² static {mean (fun t => 1e6*t.result.staticSync)} " ++
     s!"residual {mean (fun t => 1e6*t.result.residualSync)} " ++
     s!"cross {mean (fun t => 1e6*(t.result.costs.sync-t.result.staticSync-t.result.residualSync))}")
+  let syncDiff (t : Trial) := t.result.costs.sync - t.staticEnvelope
+  IO.println (s!"  all pairs ms² {mean (fun t => 1e6*t.staticEnvelope)} " ++
+    s!"signed sync remainder {mean (fun t => 1e6*syncDiff t)} " ++
+    s!"with prior cap {summarizeShifted trials (1e6*staticCap) (fun t => 1e6*syncDiff t)} (estimate only)")
   -- Forced silence has no resumptions. Keep the deterministic prior term
   -- outside the likelihood-weighted mean of the remaining trace charges.
   let residual (t : Trial) := t.result.muted - t.forcedMute + t.result.resumeLimit
@@ -3738,6 +3768,31 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         s!"allowances from stopped mass {mean (fun t => allowance t - (row t).laterParity)} " ++
         s!"from exposure {mean (fun t => budget t - (row t).crossing - (row t).laterParity)} (expectation only)")
       reportCharge s!"with parity {fmtF e 8}" withParity (i == params.fecParities)
+      if i == params.fecParities then
+        -- The analytic term is paid once outside the importance weights.
+        -- The remainder is signed even on histories with no playback.
+        let base := weights.sync * staticCap
+        let rest (t : Trial) := charge withParity t - weights.sync * t.staticEnvelope
+        let fitted := summarizeShifted trials base
+        IO.println (s!"  parity and static estimates/s raw {mean (charge withParity)} " ++
+          s!"remainder {mean rest} adjusted {fitted rest}")
+        if o.warm == 0 then
+          let n := o.runs.toFloat
+          let v := average fun t => {chargedCosts t with sync := syncDiff t, missed := withParity t}
+          let adjusted := {v with sync := v.sync + staticCap}
+          let u := adjusted.weightedSum weights
+          unless u.isFinite && (u - (base + sum rest/n)).abs ≤ 1e-8 * (1+u.abs) do
+            throw (IO.userError "Incorrect static charge or likelihood weighting")
+          if u ≥ silence/n then
+            IO.println "  coarse finiteness bound for this prefix, adjusted charge reaches silence"
+          else if 2*u ≥ silence/n then
+            IO.println "  twice the estimated adjusted charge reaches silence on this prefix"
+          if adjusted.sync < 0 then
+            IO.println "  negative estimated sync after subtraction, sampling error exceeds the estimate"
+          IO.println (s!"  adjusted prefix estimates only, charge/floor {ratio u (sum (·.arrival.floor)/n)} " ++
+            s!"twice charge/silence {ratio (2*u) (silence/n)} " ++
+            s!"charge minus floor {fitted (fun t => rest t - t.arrival.floor)}")
+          reportPrefix "parity and static" weights observed adjusted (sum (·.arrival.floor)/n) (silence/n)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
       s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++

@@ -1726,5 +1726,68 @@ theorem unifiedTightSolution_excess_le_parity_sub_arrival {M : Type}
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
     (le_self_add.trans_eq (weightedParity_gain dep la c hk t he).symm) _)
 
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (staticSyncFactor staticOffsetSqUpper)
+
+/-- All-pair propagation cost before playback selection. The signed
+remainder in the evaluator subtracts this random quantity even when
+the pair did not play. Only its expectation appears here. -/
+def priorStaticMean (kn : TightKnobs ℝ) : ℝ≥0∞ :=
+  ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (TraceObjectives.frameCosts (Array.ofFn fun r =>
+    some (traceOffset dep.sender (dep.host r) (syncBaseRttGate dep la c kn) p)) 0 0 1).1
+    ∂unifiedMeasure
+
+def priorStaticCap (kn : TightKnobs ℝ) (pairs : ℕ) : ℝ≥0∞ :=
+  ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+    ENNReal.ofReal (staticOffsetSqUpper Real.pi (syncBaseRttGate dep la c kn) pairs)
+
+/-- The deterministic term is paid once. The subtraction is *after*
+integration so there is no truncation of negative sample differences. -/
+def weightedParityStaticPrefix (e : ℝ) (pairs : ℕ) : ℝ≥0∞ :=
+  weightedParityPrefix dep la c hk T e +
+    c.sync * priorStaticCap dep la c kn pairs * ENNReal.ofReal T -
+    c.sync * priorStaticMean dep la c kn * ENNReal.ofReal T
+
+theorem weightedParityStatic_eq (e : ℝ) (pairs : ℕ) :
+    weightedParityStaticPrefix dep la c hk T e pairs =
+      weightedParityPrefix dep la c hk T e +
+        c.sync * (priorStaticCap dep la c kn pairs - priorStaticMean dep la c kn) *
+          ENNReal.ofReal T := by
+  have h : priorStaticMean dep la c kn ≤ priorStaticCap dep la c kn pairs := by
+    simp only [priorStaticMean, frameCosts_staticSyncEnvelope]
+    exact staticSyncEnvelope_le_kernel dep (syncBaseRttGate_pos dep la c hk) pairs
+  have hf := ne_top_of_le_ne_top
+    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) h
+  unfold weightedParityStaticPrefix
+  apply ENNReal.sub_eq_of_eq_add
+    (ENNReal.mul_ne_top (ENNReal.mul_ne_top ENNReal.coe_ne_top hf) ENNReal.ofReal_ne_top)
+  rw [add_assoc, ← add_mul, ← mul_add, tsub_add_cancel_of_le h]
+
+/-- Exact price of using a deterministic propagation bound. There
+is no independence assumption between the two prefix terms. -/
+theorem weightedParityStatic_rate_eq (e : ℝ) (pairs : ℕ) :
+    (longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs) =
+      (longRun fun t => weightedParityPrefix dep la c hk t e) +
+        c.sync * (priorStaticCap dep la c kn pairs - priorStaticMean dep la c kn) := by
+  unfold longRun
+  rw [← limsup_add_const atTop _ _ (isBoundedUnder_of ⟨⊤, fun _ => le_top⟩)
+    (isCoboundedUnder_le_of_le atTop (x := 0) (fun _ => zero_le))]
+  refine limsup_congr ?_
+  filter_upwards [eventually_gt_atTop (0 : ℝ)] with t ht
+  rw [weightedParityStatic_eq, ENNReal.add_div,
+    ENNReal.mul_div_cancel_right (ENNReal.ofReal_pos.mpr ht).ne' ENNReal.ofReal_ne_top]
+
+/-- Full-prior comparison for the adjusted charge. Its Monte Carlo
+estimate at one horizon does not bound the long-run expectation. -/
+theorem unifiedTightSolution_excess_le_parityStatic_sub_arrival {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) (pairs : ℕ)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+        (longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs) -
+          Arrival.arrivalFloor dep la c kn.speedBound := by
+  rw [weightedParityStatic_rate_eq]
+  exact (unifiedTightSolution_excess_le_parity_sub_arrival dep la c hk he τ hτ).1.trans
+    (tsub_le_tsub le_self_add le_rfl)
+
 end Prior
 end Unisono.Solutions.Tight

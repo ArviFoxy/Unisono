@@ -241,6 +241,12 @@ def baseRttCeiling (budget replyLag : K) : K :=
   sMul (sExp maxClockLogRateK) (sAdd (sMul (sQ 2 1) budget)
     (sMul (sSub (sExp (sMul (sQ 2 1) maxClockLogRateK)) s1) replyLag))
 
+/-- Evaluation only. An excluded link forces silence and contributes
+zero to the all-pairs propagation offset. Equality is inside the gate. -/
+def gatedOffset (ceiling forward reverse : K) : Option K :=
+  if AlgScalar.lt ceiling (sAdd forward reverse) then none
+  else some (sDiv (sSub forward reverse) (sQ 2 1))
+
 /-- Positive-argument Komatsu expression with denominator parameter c. -/
 def gaussianRatio (pi c x : K) : K :=
   let sq := sMul x x
@@ -298,6 +304,24 @@ def splitVarianceCap (spread : K) : K :=
   let halfSq := sDiv (sMul spread spread) (sQ 2 1)
   sDiv (sSub s1 (sDiv s1 (AlgScalar.sqrt (sAdd s1 halfSq)))) (sQ 4 1)
 
+/-- For a standard normal X and y = spread * X / 2, the first
+moment of q = exp(-y²) and the moment of q² cosh² y. The second
+uses cosh² y = (1 + cosh (2y)) / 2 and a Gaussian shift. -/
+def splitKernelMoments (spread : K) : K × K :=
+  let v := sMul spread spread
+  let two := sQ 2 1
+  let d := sAdd s1 v
+  let a := sDiv s1 (AlgScalar.sqrt (sAdd s1 (sDiv v two)))
+  let b := sDiv (sAdd s1 (sExp (sDiv v (sMul two d)))) (sMul two (AlgScalar.sqrt d))
+  (a, b)
+
+/-- A lower bound on E[sech² y] is A²/B, by completing the square
+with (A/B) q. This tightens the static error charge without changing
+the sender's admission rule or revealing the realized split. -/
+def splitMomentCap (spread : K) : K :=
+  let (a, b) := splitKernelMoments spread
+  sDiv (sSub s1 (sDiv (sMul a a) b)) (sQ 4 1)
+
 /-- Each remote endpoint contributes one static offset. Endpoints on
 the same host have identical propagation offsets, including at the sender. -/
 def staticPairUnits {H : Type} [DecidableEq H] (sender a b : H) : Nat :=
@@ -327,14 +351,17 @@ def rttOrderCap (pi : K) (pairs : Nat) : K :=
 
 /-- The pair uses the larger host impairment. Charge each endpoint
 only when it realizes that maximum, before applying the split envelope. -/
-def staticOffsetSqUpper (pi b : K) (pairs : Nat) : K :=
+def truncatedRttSqUpper (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0
   else
     let tilt := sMul (sQ 2 1) (AlgScalar.sqrt rttLogVariance)
     let moment := sMul (sMul (sQ 2 1000000) (rttOrderCap pi pairs))
       (sExp (sMul (sQ 2 1) rttLogVariance))
-    sMul (splitVarianceCap (sQ 9 10)) (sMin (sMul b b)
-      (sMul moment (centralCdfUpper pi (sSub (rttZ b) tilt) pairs)))
+    sMin (sMul b b) (sMul moment (centralCdfUpper pi (sSub (rttZ b) tilt) pairs))
+
+/-- Per-remote propagation error in seconds squared. -/
+def staticOffsetSqUpper (pi b : K) (pairs : Nat) : K :=
+  sMul (splitMomentCap (sQ 9 10)) (truncatedRttSqUpper pi b pairs)
 
 /-- Single-regime Cramér-Lundberg M/H₂/1 backlog tail bound:
 for a 2-phase hyperexponential queue with load `ρ ∈ [0, 1)` and phase means `m₁, m₂ > 0`,

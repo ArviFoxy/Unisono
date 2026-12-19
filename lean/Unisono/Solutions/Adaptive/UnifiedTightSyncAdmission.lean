@@ -134,21 +134,42 @@ theorem rttOrderCap_real (pairs : ℕ) : fpRttOrder ≤ rttOrderCap Real.pi pair
   rw [show (7 / 5 : ℝ) * (4 / 5 * 0 + 3 / 5 * 1) = 21 / 25 by norm_num]
   exact (centralCdfUpper_bounds _ _).1
 
-theorem staticOffsetSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
-    splitVarianceCap (9 / 10) * fpBaseRttTruncSq b ≤ staticOffsetSqUpper Real.pi b pairs := by
+theorem truncatedRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    fpBaseRttTruncSq b ≤ truncatedRttSqUpper Real.pi b pairs := by
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
-  unfold staticOffsetSqUpper fpBaseRttTruncSq
+  unfold truncatedRttSqUpper fpBaseRttTruncSq
   simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
   unfold rttLogVariance baseRttLogVar
   rw [pow_two b, show (10 : ℝ) ^ 6 = 1000000 by norm_num]
   simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
-  refine mul_le_mul_of_nonneg_left (min_le_min le_rfl ?_) (splitVarianceCap_nonneg _)
+  refine min_le_min le_rfl ?_
   have h₁ := rttOrderCap_real pairs
   have h₂ := fpRttOrder_nonneg.trans h₁
   refine mul_le_mul (mul_le_mul_of_nonneg_right
       (mul_le_mul_of_nonneg_left h₁ (by norm_num)) (Real.exp_pos _).le)
       (centralCdfUpper_bounds _ pairs).1 (standardNormalMass_nonneg _) ?_
   exact mul_nonneg (mul_nonneg (by norm_num) h₂) (Real.exp_pos _).le
+
+private theorem staticOffsetSqUpper_eq (b : ℝ) (pairs : ℕ) :
+    staticOffsetSqUpper Real.pi b pairs =
+      splitMomentCap (9 / 10) * truncatedRttSqUpper Real.pi b pairs := by
+  unfold staticOffsetSqUpper
+  rw [show (sQ 9 10 : ℝ) = 9 / 10 by norm_num [fraction_real]]
+  rfl
+
+theorem staticOffsetSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    splitMomentCap (9 / 10) * fpBaseRttTruncSq b ≤ staticOffsetSqUpper Real.pi b pairs := by
+  rw [staticOffsetSqUpper_eq]
+  exact mul_le_mul_of_nonneg_left (truncatedRttSqUpper_real b hb pairs) (splitMomentCap_nonneg _)
+
+/-- At every positive propagation ceiling and CDF resolution the
+charge is bounded by the previous single Gaussian moment. -/
+theorem staticOffsetSqUpper_le_variance (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
+    staticOffsetSqUpper Real.pi b pairs ≤
+      splitVarianceCap (9 / 10) * truncatedRttSqUpper Real.pi b pairs := by
+  rw [staticOffsetSqUpper_eq]
+  exact mul_le_mul_of_nonneg_right (splitMomentCap_le _)
+    ((fpBaseRttTruncSq_nonneg b).trans (truncatedRttSqUpper_real b hb pairs))
 
 /-- The native evaluator uses the same budget, clock correction and reply lag
 as the closed-window invariant. -/
@@ -273,6 +294,147 @@ def playedPairSum (times : Fin R → Option Time) (f : Fin R → Time → ℝ) :
     | some t, some u => ENNReal.ofReal ((f q.1 t - f q.2 u)^2)
     | _, _ => 0
 
+private theorem forIn_sum_projection {α : Type} (n : ℕ) (init : α)
+    (step : ℕ → α → Id (ForInStep α)) (proj : α → ℝ) (cost : ℕ → ℝ)
+    (h : ∀ i a, ∃ b, step i a = ForInStep.yield b ∧ proj b = proj a + cost i) :
+    proj (forIn [:n] init step) = proj init + ∑ i ∈ Finset.range n, cost i := by
+  have aux (l : List ℕ) (x : α) : proj (forIn l x step) = proj x + (l.map cost).sum := by
+    induction l generalizing x with
+    | nil =>
+      simp only [List.forIn_nil, List.map_nil, List.sum_nil, add_zero]
+      rfl
+    | cons i l ih =>
+      obtain ⟨y, he, hp⟩ := h i x
+      rw [List.forIn_cons, he, List.map_cons, List.sum_cons]
+      change proj (forIn l y step) = _
+      rw [ih, hp, add_assoc]
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  simpa only [Std.Legacy.Range.size, Nat.sub_zero, Nat.add_sub_cancel, Nat.div_one,
+    ← List.range_eq_range', ← List.sum_toFinset cost List.nodup_range, List.toFinset_range]
+    using aux (List.range n) init
+
+private def playDiff (x y : Option ℝ) : ℝ :=
+  match x, y with
+  | some a, some b => (a - b) ^ 2
+  | _, _ => 0
+
+private theorem frameCosts_sync_sum (times : Array (Option ℝ)) (cap target dt : ℝ) :
+    (TraceObjectives.frameCosts times cap target dt).1 =
+      dt * ((∑ i ∈ Finset.range times.size, ∑ j ∈ Finset.range i,
+        playDiff times[i]?.join times[j]?.join) / (↑(max 1 times.size) : ℝ)^2) := by
+  simp only [TraceObjectives.frameCosts, Id.run, Bind.bind, Pure.pure]
+  rw [pow_two (↑(max 1 times.size) : ℝ)]
+  refine congrArg (fun s : ℝ => dt * (s / (↑(max 1 times.size) * ↑(max 1 times.size)))) ?_
+  let cost (i : ℕ) := ∑ j ∈ Finset.range i, playDiff times[i]?.join times[j]?.join
+  refine (forIn_sum_projection times.size ((0, 0, 0) : ℝ × ℝ × ℝ) _
+    Prod.fst cost ?_).trans (zero_add _)
+  intro i a
+  unfold cost
+  cases times[i]?.join with
+  | none => exact ⟨a, rfl, by simp [playDiff]⟩
+  | some t =>
+    refine ⟨_, rfl, ?_⟩
+    refine forIn_sum_projection i a.1 _ id (fun j => playDiff (some t) times[j]?.join) ?_
+    intro j b
+    cases times[j]?.join with
+    | none => exact ⟨b, rfl, (add_zero _).symm⟩
+    | some u => exact ⟨_, rfl, congrArg (b + ·) (pow_two (t - u)).symm⟩
+
+private theorem frameCosts_sync_pairs (times : Fin R → Option ℝ) :
+    let v := Array.ofFn times
+    (∑ i ∈ Finset.range v.size, ∑ j ∈ Finset.range i, playDiff v[i]?.join v[j]?.join) =
+      ∑ q ∈ speakerPairs R, playDiff (times q.1) (times q.2) := by
+  intro v
+  have hv (i : Fin R) : v[i.val]?.join = times i := by
+    simp only [v, Array.getElem?_ofFn, i.isLt, ↓reduceDIte, Option.join_some]
+  have hs : v.size = R := Array.size_ofFn
+  rw [hs, Finset.sum_range, speakerPairs, Finset.sum_filter, Fintype.sum_prod_type_right]
+  refine Finset.sum_congr rfl fun i _ => ?_
+  have hr : Finset.range i.val = (Finset.range R).filter (fun j => j < i.val) := by
+    ext j
+    simp only [Finset.mem_range, Finset.mem_filter]
+    exact ⟨fun h => ⟨h.trans i.isLt, h⟩, And.right⟩
+  rw [hr, Finset.sum_filter, Finset.sum_range]
+  refine Finset.sum_congr rfl fun j _ => ?_
+  rw [hv i, hv j]
+  by_cases hj : j < i
+  · rw [ite_eq_left hj, ite_eq_left (show j.val < i.val from hj)]
+    cases times i <;> cases times j <;> simp only [playDiff]
+    ring
+  · rw [ite_eq_right hj, ite_eq_right (show ¬j.val < i.val from hj)]
+
+private theorem playDiff_nonneg (x y : Option ℝ) : 0 ≤ playDiff x y := by
+  cases x <;> cases y <;> simp [playDiff, sq_nonneg]
+
+/-- The synchronization component of the executable frame scorer,
+including unplayed speakers and either an empty or a nonempty topology. -/
+theorem frameCosts_sync (times : Fin R → Option ℝ) (cap target dt : ℝ)
+    (hd : 0 ≤ dt) :
+    ENNReal.ofReal (TraceObjectives.frameCosts (Array.ofFn times) cap target dt).1 =
+      ENNReal.ofReal dt * playedPairSum times (fun _ t => t) := by
+  rw [frameCosts_sync_sum, frameCosts_sync_pairs times, Array.size_ofFn, ENNReal.ofReal_mul hd,
+    ENNReal.ofReal_div_of_pos (by positivity), ENNReal.ofReal_pow (by positivity),
+    ENNReal.ofReal_natCast, ENNReal.ofReal_sum_of_nonneg (fun _ _ => playDiff_nonneg _ _)]
+  by_cases h : R = 0
+  · subst R
+    simp [playedPairSum, speakerPairs]
+  rw [max_eq_right (Nat.pos_of_ne_zero h), div_eq_mul_inv, mul_comm _ ((_ ^ 2)⁻¹)]
+  refine congrArg (_ * ·) (congrArg (_ * ·) (Finset.sum_congr rfl fun q _ => ?_))
+  cases times q.1 <;> cases times q.2 <;> simp [playDiff]
+
+omit [DecidableEq H] in
+theorem frameCosts_syncCost (w : World H R)
+    (plays : Fin R → ℕ → Option ℝ) (n : ℕ) (cap target dt : ℝ) (hd : 0 ≤ dt) :
+    ENNReal.ofReal (TraceObjectives.frameCosts
+      (Array.ofFn fun r => w.playTime plays r n) cap target dt).1 =
+        ENNReal.ofReal dt * w.syncCost plays n := by
+  rw [frameCosts_sync _ _ _ _ hd]
+  rfl
+
+/-- The evaluator sees the two directed propagation floors. Their
+sum recovers the round trip, independently of the orientation. -/
+def traceOffset (s i : H) (B : ℝ) (p : UnifiedSpace H R) : ℝ :=
+  let θ := extractHyper p.1
+  let ω := extractDyn p.2
+  let base (j k : H) := PathSample.baseRtt θ j k * PathSample.baseSplit θ ω j k
+  (gatedOffset B (base s i) (base i s)).getD 0
+
+theorem traceOffset_eq (s i : H) (B : ℝ) (p : UnifiedSpace H R) :
+    traceOffset s i B p = staticOffset s i B p := by
+  let θ := extractHyper p.1
+  let ω := extractDyn p.2
+  let t := PathSample.baseRtt θ s i
+  let x := PathSample.baseSplit θ ω s i
+  have hy : PathSample.baseSplit θ ω i s = 1 - x :=
+    eq_sub_of_add_eq' (PathSample.baseSplit_symm_add θ ω s i)
+  change (gatedOffset B (t * x)
+    (PathSample.baseRtt θ i s * PathSample.baseSplit θ ω i s)).getD 0 = _
+  rw [hy, baseRtt_symm_sc θ i s]
+  unfold gatedOffset
+  rw [show (sQ 2 1 : ℝ) = 2 by norm_num [fraction_real]]
+  have ht : sAdd (t * x) (t * (1 - x)) = t := by
+    change t * x + t * (1 - x) = t
+    ring
+  rw [ht]
+  unfold staticOffset
+  by_cases h : t ≤ B
+  · rw [ite_eq_left h, ite_eq_right (Bool.eq_false_iff.mp
+      (show AlgScalar.lt B t = false from decide_eq_false (not_lt.mpr h)))]
+    change (t * x - t * (1 - x)) / 2 = (x - 1 / 2) * t
+    ring
+  · rw [ite_eq_right h, ite_eq_left (show AlgScalar.lt B t = true from decide_eq_true (lt_of_not_ge h))]
+    rfl
+
+/-- The evaluator passes all offsets as present, including zero
+offsets. This is the term removed from each trial before weighting. -/
+theorem frameCosts_staticSyncEnvelope (dep : Deployment H R) (B : ℝ) (p : UnifiedSpace H R) :
+    ENNReal.ofReal (TraceObjectives.frameCosts (Array.ofFn fun r =>
+      some (traceOffset dep.sender (dep.host r) B p)) 0 0 1).1 =
+        staticSyncEnvelope dep B p := by
+  simp_rw [traceOffset_eq]
+  rw [frameCosts_sync _ _ _ _ zero_le_one, ENNReal.ofReal_one, one_mul]
+  rfl
+
 def playedStaticSync (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (p : UnifiedSpace H R) (n : ℕ) : ℝ≥0∞ :=
   let w := unifiedWorld dep p
@@ -298,14 +460,19 @@ private theorem playedStaticSync_le (dep : Deployment H R) (la : ℕ+) (c : Weig
   · exact le_rfl
   · exact zero_le
 
+theorem staticSyncEnvelope_le_kernel (dep : Deployment H R) {B : ℝ} (hB : 0 < B) (pairs : ℕ) :
+    (∫⁻ p, staticSyncEnvelope dep B p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+        ENNReal.ofReal (staticOffsetSqUpper Real.pi B pairs) :=
+  (staticSyncEnvelope_integral_le dep B).trans (mul_le_mul_right
+    (ENNReal.ofReal_le_ofReal (staticOffsetSqUpper_real B hB pairs)) _)
+
 private theorem longRun_staticSyncEnvelope_le (dep : Deployment H R) {B : ℝ} (hB : 0 < B) (pairs : ℕ) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedFrames (fun _ => staticSyncEnvelope dep B p) T ∂unifiedMeasure) ≤
       ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
         ENNReal.ofReal (staticOffsetSqUpper Real.pi B pairs) := by
-  refine le_trans ?_ (mul_le_mul_right
-    (ENNReal.ofReal_le_ofReal (staticOffsetSqUpper_real B hB pairs)) _)
-  have h := staticSyncEnvelope_integral_le dep B
+  have h := staticSyncEnvelope_le_kernel dep hB pairs
   exact (longRun_accruedFrames_const_le dep (ne_top_of_le_ne_top
     (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) h)).trans h
 
