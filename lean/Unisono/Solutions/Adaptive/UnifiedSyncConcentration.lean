@@ -600,26 +600,15 @@ private theorem stepHanded_audio_mem (cfg : AlgConfig H R ℝ) (p : DerivedParam
     (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ)
     {a : H × AlgMsg H R ℝ × ℕ × ℕ}
     (ha : a ∈ (stepHanded cfg p h st now frames rep).audio) :
-    ∃ seq first capR tgt info, a.2.1 = AlgMsg.audio seq first capR tgt true info := by
+    ∃ seq first capR tgt fr info, a.2.1 = AlgMsg.audio seq first capR tgt fr info := by
   unfold stepHanded at ha; dsimp only at ha
   rw [List.mem_flatMap] at ha
   obtain ⟨dst, _, ha⟩ := ha
   by_cases hl : frames.isEmpty = true
   · simp only [hl, ↓reduceIte] at ha; cases ha
   · simp only [Bool.eq_false_iff.mpr hl, Bool.false_eq_true, ↓reduceIte] at ha
-    rcases List.mem_cons.mp ha with rfl | hpar
-    · exact ⟨_, _, _, _, _, rfl⟩
-    · cases hslot : pacedParitySlot p.fecK (min p.fecParities (assocGet st.fecPar dst 0))
-          st.capCount with
-      | none => simp [hslot] at hpar
-      | some j =>
-          simp only [hslot] at hpar
-          by_cases hok : ((List.range p.fecK).all fun m =>
-              st.cache.any fun e => e.1 == (st.capCount / p.fecK - 1) * p.fecK + m) = true
-          · simp only [hok, ↓reduceIte, List.mem_singleton] at hpar
-            subst hpar; exact ⟨_, _, _, _, _, rfl⟩
-          · simp only [Bool.eq_false_iff.mpr hok, Bool.false_eq_true, ↓reduceIte] at hpar
-            cases hpar
+    obtain ⟨_, _, _, rfl⟩ := capturePacket ha
+    exact ⟨_, _, _, _, _, _, rfl⟩
 
 private theorem stepHost_nonTimer_no_ping_pong (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (e : AlgEvent H R ℝ)
@@ -638,11 +627,11 @@ private theorem stepHost_nonTimer_no_ping_pong (cfg : AlgConfig H R ℝ) (p : De
         obtain ⟨a, ha_mem, rfl⟩ := ha
         by_cases hs : h = cfg.sender
         · simp only [hs, ↓reduceIte] at ha_mem
-          obtain ⟨seq, first, capR, tgt, info, hmsg⟩ :=
+          obtain ⟨seq, first, capR, tgt, fr, info, hmsg⟩ :=
             stepHanded_audio_mem cfg p cfg.sender st now frames rep ha_mem
-          have hln' : laneOfMsg a.2.1 (some a.2.2) = .audioFresh := by rw [hmsg]; rfl
           have h1 : laneOfMsg a.2.1 (some a.2.2) = ln := congrArg Prod.fst heq
-          rcases hln with rfl | rfl <;> rw [hln'] at h1 <;> cases h1
+          rw [hmsg] at h1
+          rcases hln with rfl | rfl <;> cases fr <;> cases h1
         · simp [hs] at ha_mem
       · simp [stepHanded] at hc
   | asked r outs rep =>

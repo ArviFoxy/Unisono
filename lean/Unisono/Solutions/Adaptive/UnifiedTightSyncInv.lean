@@ -390,21 +390,12 @@ private theorem stepHost_sends_from_handed (dep : Deployment H R) (lookahead : �
     have hsync : ∀ st' : AlgState H R ℝ, st'.edges = stS.edges →
         GoodSyncInfo dep lookahead c knobs p d' (syncInfoFor tp st' d' now) := fun st' hed =>
       syncInfoFor_good dep lookahead c hk p st' d' rfl (fun ed hlk => hedge ed (hed ▸ hlk))
-    rcases List.mem_cons.mp hd' with rfl | hpar
-    · refine ⟨fun _ h => (by cases h), fun _ _ _ h => (by cases h), fun _ h => (by cases h), ?_⟩
-      intro _ _ _ _ _ info heq; injection heq with _ _ _ _ _ hinfo; subst hinfo; exact hsync _ rfl
-    · cases hp : pacedParitySlot tp.fecK _ stS.capCount with
-      | none => rw [hp] at hpar; cases hpar
-      | some j =>
-          rw [hp] at hpar; dsimp only at hpar
-          by_cases hok : ((List.range tp.fecK).all fun m =>
-              stS.cache.any fun e => e.1 == (stS.capCount / tp.fecK - 1) * tp.fecK + m) = true
-          · rw [ite_eq_left hok, List.mem_singleton] at hpar; subst hpar
-            refine ⟨fun _ h => (by cases h), fun _ _ _ h => (by cases h),
-              fun _ h => (by cases h), ?_⟩
-            intro _ _ _ _ _ info heq; injection heq with _ _ _ _ _ hinfo; subst hinfo
-            exact hsync _ rfl
-          · rw [ite_eq_right hok] at hpar; cases hpar
+    obtain ⟨_, _, _, rfl⟩ := capturePacket hd'
+    refine ⟨fun _ h => (by cases h), fun _ _ _ h => (by cases h), fun _ h => (by cases h), ?_⟩
+    intro _ _ _ _ _ info heq
+    injection heq with _ _ _ _ _ hinfo
+    subst hinfo
+    exact hsync _ rfl
 
 private theorem stepHost_handed_state_fields (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ) :

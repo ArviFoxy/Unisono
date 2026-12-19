@@ -2220,6 +2220,7 @@ structure Trial where
   sent : Nat
   lost : Nat
   retries : Nat
+  copies : Nat
   largestBatch : Nat
   late : Float
   unavailable : Float
@@ -2267,6 +2268,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut sent := 0
   let mut lost := 0
   let mut retries := 0
+  let mut copies := 0
   let mut largestBatch := 0
   let mut outliers := 0
   let mut counts := Array.replicate (H*H) 0
@@ -2330,7 +2332,24 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           let due := (pacedParitySlot k rows b).filter fun _ =>
             world.cap.kept cfg.capBuffer b && (List.range k).all fun m =>
               world.cap.kept cfg.capBuffer (prevGroup * k + m)
-          let batch := (act.sends.filter fun x => x.1 == dst).map fun x => x.2.2
+          let sentHere := act.sends.filter fun x => x.1 == dst
+          let fresh := sentHere.filter fun x => laneOfMsg x.2.1 x.2.2 == .audioFresh
+          let batch := fresh.map (·.2.2)
+          let slots := repairSlots cfg params now (assocGet states[h].log (.audioRetx,dst) [])
+          let dueCopy := world.cap.kept cfg.capBuffer b &&
+            decide (params.arqReserve + params.cacheCap < slots)
+          let sentOrder := sentHere.map fun x => (laneOfMsg x.2.1 x.2.2,x.2.2)
+          let sym := some (b/k,b%k)
+          let expected := (batch.map fun s => (AlgLane.audioFresh,s)) ++
+            if dueCopy then [(.audioRetx,sym)] else []
+          unless sentOrder == expected do
+            throw s!"Unexpected copy or changed lane order at block {b} for host {dst.val}"
+          if dueCopy then
+            let free := repairSlots cfg params now (assocGet st.log (.audioRetx,dst) [])
+            unless authorize held h.val k sym == sym && params.arqReserve + params.cacheCap ≤ free &&
+                repairQuota params free == params.cacheCap do
+              throw s!"Unauthorized copy or depleted repair quota at block {b} for host {dst.val}"
+            if w.inside t then copies := copies + 1
           match due with
           | some j =>
             let row := some (prevGroup,k+j)
@@ -2531,7 +2550,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     throw "A late handover was omitted by the commitment bound"
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   return (⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
-    retries, largestBatch,
+    retries, copies, largestBatch,
     rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
     rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
@@ -2976,6 +2995,28 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (firstRetry.sends.length == 4 && (stepHost cfg burst cfg.sender sentOnce ask).2.sends.isEmpty &&
     (stepHost cfg {burst with retxFrames := cfg.capBlock-1} cfg.sender repairState ask).2.sends.isEmpty)
     "a cached burst leaves the gate intact, a simultaneous repeat and a short budget do not"
+  let capEvent : AlgEvent (Fin 3) 2 Float := ⟨0,.handed [(0,0)] 0⟩
+  let required := burst.arqReserve + burst.cacheCap
+  let fit := {burst with retxMsgs := required+1, retxFrames := (required+1)*cfg.capBlock}
+  let before := {repairState with capCount := burst.cacheCap}
+  let (after,offer) := stepHost cfg fit cfg.sender before
+    ⟨0,.handed [(burst.cacheCap*cfg.capBlock,0)] 0⟩
+  let lanes := fun (a : AlgAction (Fin 3) 2 Float) =>
+    (a.sends.filter fun x => x.1 == 1).map fun x => laneOfMsg x.2.1 x.2.2
+  let shortMsgs := {fit with retxMsgs := required}
+  let shortFrames := {fit with retxFrames := fit.retxFrames-1}
+  let oneSlot := {fit with retxMsgs := 1, arqReserve := 0, arqPaced := 0}
+  let allCached : AlgEvent (Fin 3) 2 Float :=
+    ⟨0,.received 1 (.feedback 0 (after.cache.map Prod.fst) []) [] 0⟩
+  let (repaired,batch) := stepHost cfg fit cfg.sender after allCached
+  check (lanes offer == [.audioFresh,.audioRetx] &&
+    lanes (stepHost cfg shortMsgs cfg.sender before capEvent).2 == [.audioFresh] &&
+    lanes (stepHost cfg shortFrames cfg.sender before capEvent).2 == [.audioFresh] &&
+    lanes (stepHost cfg oneSlot cfg.sender before capEvent).2 == [.audioFresh] &&
+    lanes batch == List.replicate fit.cacheCap .audioRetx &&
+    repairSlots cfg fit 0 (assocGet repaired.log (.audioRetx,1) []) == fit.arqReserve &&
+    lanes (stepHost cfg fit cfg.sender before ⟨0,.handed [] 0⟩).2 == [])
+    "a spare copy leaves a full immediate cache burst and the paced reserve intact"
   -- Only speaker 0 needs to buffer. Speaker 1's falling level cannot pay for that pause.
   let old : List (Fin 2 × Float) := [(0,0.125), (1,0.75)]
   let short := { p with weights := {costs with latency := 2*cfg.rate/kn.ermRoundDur} }
@@ -3821,6 +3862,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"in trillionths of a cost unit/s {mean (fun t => 1e12 * weights.roughness * pending t)}")
   if o.windows then
     IO.println s!"  packets across links /s {mean (fun t => t.sent.toFloat/o.seconds.toFloat)}"
+    IO.println s!"  spare copies across links /s {mean (fun t => t.copies.toFloat/o.seconds.toFloat)}"
     IO.println (s!"  retries across links /s {mean (fun t => t.retries.toFloat/o.seconds.toFloat)} " ++
       s!"largest batch {trials.foldl (fun n t => max n t.largestBatch) 0}")
   IO.println s!"  sync ms² {c (fun v => v.sync*1e6)} latency ms {c (fun v => v.latency*1e3)}"

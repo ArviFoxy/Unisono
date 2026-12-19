@@ -447,6 +447,32 @@ private theorem unifiedWorld_brings_nonempty (dep : Deployment H R) (p : Unified
 
 end PhysicalClockDeviceBounds
 
+/-- Original, parity and spare copy all carry the same causal clock
+and schedule information. Only the lane and coded symbol can differ. -/
+theorem capturePacket {dst : H} {b k first : ℕ} {cap target : ℝ}
+    {info : AlgSyncInfo R ℝ} {slot : Option ℕ} {ready spare : Bool}
+    {a : H × AlgMsg H R ℝ × ℕ × ℕ}
+    (ha : a ∈ (dst, AlgMsg.audio b first cap target true info, b/k, b%k) ::
+      ((match slot with
+        | some j => if ready then [(dst, AlgMsg.audio b first cap target true info,
+            b/k-1, k+j)] else []
+        | none => []) ++
+        if spare then [(dst, AlgMsg.audio b first cap target false info, b/k, b%k)] else [])) :
+    ∃ fresh g i, a = (dst, AlgMsg.audio b first cap target fresh info, g, i) := by
+  rcases List.mem_cons.mp ha with rfl | h
+  · exact ⟨_,_,_,rfl⟩
+  rcases List.mem_append.mp h with h | h
+  · cases slot with
+    | none => cases h
+    | some j =>
+      dsimp only at h
+      split at h
+      · exact ⟨_,_,_, List.mem_singleton.mp h⟩
+      · cases h
+  · split at h
+    · exact ⟨_,_,_, List.mem_singleton.mp h⟩
+    · cases h
+
 /-! ## Section 3: Deterministic Kernel List, Median, Held-Interval & Transport Helpers -/
 
 section KernelListHelpers
@@ -1306,31 +1332,16 @@ private theorem tightCausalInv_handed (dep : Deployment H R) (lookahead : ℕ+) 
         by_cases hlost : frames.isEmpty = true
         · simp [hlost] at hmem_d
         · have hne : frames.isEmpty = false := Bool.eq_false_iff.mpr hlost
-          simp only [hne, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hmem_d
+          simp only [hne, Bool.false_eq_true, ↓reduceIte] at hmem_d
           have hdst_ne : dst' ≠ dep.sender := by
             simp only [cfg, AlgConfig.remotes, AlgConfig.ofDeployment, List.mem_filter,
               decide_eq_true_eq] at hdst'
             exact hdst'.2
-          have hdst_eq : dst = dst' ∧ ∃ info, msg = AlgMsg.audio stS0.capCount first capRead
-              ((frames.head?.map Prod.snd).getD stS0.lastTarget) true info := by
-            rcases hmem_d with hsys | hpar
-            · injection hsys with h1 h2; injection h2 with h3 _
-              exact ⟨h1, _, h3⟩
-            · cases hps : pacedParitySlot tp.fecK
-                  (min tp.fecParities (assocGet stS0.fecPar dst' 0)) stS0.capCount with
-              | none => simp only [hps] at hpar; cases hpar
-              | some j =>
-                  simp only [hps] at hpar
-                  cases hok : ((List.range tp.fecK).all fun m =>
-                      stS0.cache.any fun e => e.1 == (stS0.capCount / tp.fecK - 1) * tp.fecK + m) with
-                  | false =>
-                      simp only [hok, Bool.false_eq_true, ↓reduceIte] at hpar
-                      cases hpar
-                  | true =>
-                      simp only [hok, ↓reduceIte, List.mem_singleton] at hpar
-                      injection hpar with h1 h2; injection h2 with h3 _
-                      exact ⟨h1, _, h3⟩
-          obtain ⟨rfl, info, rfl⟩ := hdst_eq
+          obtain ⟨_, _, _, hp⟩ := capturePacket hmem_d
+          injection hp with h1 h2
+          injection h2 with h3 _
+          subst h1
+          subst h3
           refine ⟨fun hEq => absurd (hd.symm.trans hEq) hdst_ne, ?_⟩
           rw [hc]; intro _
           exact hgood_cur hne

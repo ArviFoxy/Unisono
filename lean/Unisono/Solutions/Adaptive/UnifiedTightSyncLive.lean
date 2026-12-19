@@ -1155,17 +1155,8 @@ private theorem stepHost_nonTimer_no_pingPong (cfg : AlgConfig H R ℝ) (tp : De
           by_cases hl : frames.isEmpty = true
           · rw [ite_eq_left hl] at ha_m; cases ha_m
           · rw [ite_eq_right hl] at ha_m
-            rcases List.mem_cons.mp ha_m with rfl | hpar
-            · exact ⟨by simp [laneOfMsg], by simp [laneOfMsg]⟩
-            · cases hp : pacedParitySlot tp.fecK (min tp.fecParities (assocGet st.fecPar dst 0)) st.capCount with
-              | none => rw [hp] at hpar; cases hpar
-              | some j =>
-                  rw [hp] at hpar; dsimp only at hpar
-                  by_cases hok : ((List.range tp.fecK).all fun m =>
-                      st.cache.any fun e => e.1 == (st.capCount / tp.fecK - 1) * tp.fecK + m) = true
-                  · rw [ite_eq_left hok, List.mem_singleton] at hpar; subst hpar
-                    exact ⟨by simp [laneOfMsg], by simp [laneOfMsg]⟩
-                  · rw [ite_eq_right hok] at hpar; cases hpar
+            obtain ⟨fr, _, _, rfl⟩ := capturePacket ha_m
+            cases fr <;> exact ⟨by simp [laneOfMsg], by simp [laneOfMsg]⟩
         · rw [ite_eq_right hhs] at ha_m; cases ha_m
     | received orig cont br stp =>
         dsimp only [audio, o] at ha_m; rw [hobs] at ha_m

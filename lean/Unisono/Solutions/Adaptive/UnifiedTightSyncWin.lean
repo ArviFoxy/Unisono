@@ -1421,18 +1421,9 @@ where
     by_cases hloss : frames.isEmpty = true
     · simp only [hloss, ↓reduceIte] at ha; cases ha
     · simp only [hloss] at ha
-      rcases List.mem_cons.mp ha with rfl | hpar
-      · refine ⟨_, ?_, _, _, _, _, _, rfl⟩; rfl
-      · cases hslot : pacedParitySlot tp.fecK (min tp.fecParities (assocGet st.fecPar dst 0))
-            st.capCount with
-        | none => simp [hslot] at hpar
-        | some j =>
-            simp only [hslot] at hpar
-            by_cases hok : ((List.range tp.fecK).all fun m =>
-                st.cache.any fun e => e.1 == (st.capCount / tp.fecK - 1) * tp.fecK + m) = true
-            · simp only [hok, ↓reduceIte, List.mem_singleton] at hpar
-              subst hpar; refine ⟨_, ?_, _, _, _, _, _, rfl⟩; rfl
-            · simp only [hok] at hpar; cases hpar
+      obtain ⟨_, _, _, rfl⟩ := capturePacket ha
+      refine ⟨_, ?_, _, _, _, _, _, rfl⟩
+      rfl
 
 /-- Helper: `stepAsked` preserves `TightSyncWinInv` (emits no messages and touches none of
 `peerSync`, `edges`, `sync`). -/

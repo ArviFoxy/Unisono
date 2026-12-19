@@ -858,24 +858,12 @@ private theorem tightCapKeptInv_run (dep : Deployment H R) (lookahead : ℕ+) (c
                     by_cases hlost : frames.isEmpty = true
                     · simp only [hlost, ↓reduceIte, List.not_mem_nil] at hmem'
                     · have hne : frames.isEmpty = false := Bool.eq_false_iff.mpr hlost
-                      simp only [hlost, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hmem'
+                      simp only [hlost, Bool.false_eq_true, ↓reduceIte] at hmem'
                       obtain ⟨hfirst, hkept⟩ := hne_kept hne
-                      rcases hmem' with hsys | hpar
-                      · injection hsys with _ h2; injection h2 with h3 _
-                        rw [hmsg_eq] at h3; injection h3 with hseq hfi _ _ _ _
-                        rw [hseq, hfi, hb_eq]; exact ⟨hfirst, hkept⟩
-                      · cases hp : pacedParitySlot tp.fecK
-                            (min tp.fecParities (assocGet stS0.fecPar dst' 0)) stS0.capCount with
-                        | none => simp only [hp, List.not_mem_nil] at hpar
-                        | some j =>
-                            simp only [hp] at hpar
-                            by_cases hok : ((List.range tp.fecK).all fun m =>
-                                stS0.cache.any fun e => e.1 == (stS0.capCount / tp.fecK - 1) * tp.fecK + m) = true
-                            · simp only [hok, ↓reduceIte, List.mem_singleton] at hpar
-                              injection hpar with _ h2; injection h2 with h3 _
-                              rw [hmsg_eq] at h3; injection h3 with hseq hfi _ _ _ _
-                              rw [hseq, hfi, hb_eq]; exact ⟨hfirst, hkept⟩
-                            · simp only [hok, Bool.false_eq_true, ↓reduceIte, List.not_mem_nil] at hpar
+                      obtain ⟨_, _, _, hsys⟩ := capturePacket hmem'
+                      injection hsys with _ h2; injection h2 with h3 _
+                      rw [hmsg_eq] at h3; injection h3 with hseq hfi _ _ _ _
+                      rw [hseq, hfi, hb_eq]; exact ⟨hfirst, hkept⟩
                   · simp [stepHanded] at hctrl
               · intro h ref refRead tgt hcr
                 rw [hstate h] at hcr

@@ -1309,7 +1309,7 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
       dst ≠ dep.sender ∧
       let stS1 := tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1)
       let info := syncInfoFor tp stS1 dst ((w.clock dep.sender).read t_ev)
-      msg = .audio b (b * cfg.capBlock) (capReadExact dep p knobs b) tgtLat true info := by
+      ∃ fresh, msg = .audio b (b * cfg.capBlock) (capReadExact dep p knobs b) tgtLat fresh info := by
     intro dst msg sym? hsm
     have hcand := gateOutbound_mem' hsm
     dsimp only [stepHost, toAlgObs] at hcand
@@ -1326,7 +1326,7 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
     have hd0_ne : d0 ≠ dep.sender := mem_remotes_ne_sender dep hd0_rem
     by_cases hlost : frames.isEmpty = true
     · simp [hlost] at hdm0
-    · simp only [hlost, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hdm0
+    · simp only [hlost, Bool.false_eq_true, ↓reduceIte] at hdm0
       have hsync_eq :
           syncInfoFor tp
             { stS with
@@ -1343,26 +1343,14 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
           = syncInfoFor tp (tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1)) d0
               ((w.clock dep.sender).read t_ev) := by
         rw [hv dep.sender, ite_eq_left rfl]; rfl
-      rcases hdm0 with hsys | hpar
-      · injection hsys with hd0 hrest0; injection hrest0 with hm0 _
-        subst hd0; subst hm0
-        refine ⟨hd0_ne, ?_⟩
-        dsimp only
-        rw [hsync_eq, hcap_eq, hcapRead_eq, hfirst_eq]
-      · cases hslot : pacedParitySlot tp.fecK
-            (min tp.fecParities (assocGet stS.fecPar d0 0)) stS.capCount with
-        | none => rw [hslot] at hpar; cases hpar
-        | some j =>
-            rw [hslot] at hpar; dsimp only at hpar
-            by_cases hok : ((List.range tp.fecK).all fun m =>
-                stS.cache.any fun e => e.1 == (stS.capCount / tp.fecK - 1) * tp.fecK + m) = true
-            · rw [ite_eq_left hok, List.mem_singleton] at hpar
-              injection hpar with hd0 hrest0; injection hrest0 with hm0 _
-              subst hd0; subst hm0
-              refine ⟨hd0_ne, ?_⟩
-              dsimp only
-              rw [hsync_eq, hcap_eq, hcapRead_eq, hfirst_eq]
-            · rw [ite_eq_right hok] at hpar; cases hpar
+      obtain ⟨fresh, _, _, hp⟩ := capturePacket hdm0
+      injection hp with hd0 hrest0
+      injection hrest0 with hm0 _
+      subst hd0
+      subst hm0
+      refine ⟨hd0_ne, fresh, ?_⟩
+      dsimp only
+      rw [hsync_eq, hcap_eq, hcapRead_eq, hfirst_eq]
   have hobs_lt : ∀ q ∈ obs.frames, q < (b + 1) * cfg.capBlock := by
     intro q hq
     dsimp only [obs, Observation.frames] at hq
@@ -1435,14 +1423,14 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
           obtain ⟨hqlt, hswq⟩ := hqall q hq
           rw [hbn] at hqlt
           exact ⟨by rw [hhc1]; exact hqlt.trans hlt_succ, hq_up q hqlt info.switchFrame hswq⟩
-        · obtain ⟨hdst_ne, hmsg_eq⟩ := hsends_audio dst msg sym? hsm
+        · obtain ⟨hdst_ne, fresh, hmsg_eq⟩ := hsends_audio dst msg sym? hsm
           set info := syncInfoFor tp
             (tightHostStateAt dep lookahead c knobs w la dep.sender (n + 1))
             dst ((w.clock dep.sender).read t_ev)
           have hinfo_vt := syncInfoFor_validLevelTriple dep lookahead c knobs hR hstS_vt dst
             ((w.clock dep.sender).read t_ev)
           have hmsg' : m.contents.1 = .audio b (b * cfg.capBlock) (capReadExact dep p knobs b)
-              tgtLat true info := hm1.trans hmsg_eq
+              tgtLat fresh info := hm1.trans hmsg_eq
           refine ⟨fun _ hi => (by rw [hmsg'] at hi; cases hi),
             fun seq first capR tgt fr info' ha => ?_,
             fun _ _ _ hfb => (by rw [hmsg'] at hfb; cases hfb),
@@ -1464,7 +1452,7 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
               have h1' : m.contents.2.needs = g.needs i := by rw [hgi]; rfl
               rw [← h1', hm2]; exact CodedSend.needs_authorize _ _
             refine ⟨ho, hd ▸ hdst_ne, b, b * cfg.capBlock, capReadExact dep p knobs b, tgtLat,
-              true, info, hmsg', fun q hq => ?_⟩
+              fresh, info, hmsg', fun q hq => ?_⟩
             have hq_lt : q < (b + 1) * cfg.capBlock := by
               rcases Finset.mem_union.mp (hsub hq) with h1' | h2'
               · have := (ih.held_inv dep.sender q h1').1; rw [hbn] at this; exact this.trans hlt_succ

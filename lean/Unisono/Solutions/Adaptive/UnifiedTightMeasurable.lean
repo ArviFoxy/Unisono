@@ -2341,6 +2341,25 @@ private theorem measurable_levelEmpty {levels : β → List (Fin R × ℝ)}
     (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hl)
   convert hm using 1; funext x; cases levels x <;> rfl
 
+private theorem measurable_repairSlots {Host : Type} (cfg : AlgConfig Host R ℝ) (p : DerivedParams ℝ)
+    {now : β → ℝ} {log : β → List (ℝ × ℕ)} (hn : Measurable now) (hl : Measurable log) :
+    Measurable fun q => repairSlots cfg p (now q) (log q) := by
+  let recent : β → List (ℝ × ℕ) := fun q =>
+    (log q).filter fun x => AlgScalar.lt (sSub (now q) physRateBoundK) x.1
+  have hrec : Measurable recent :=
+    measurable_list_filter'
+      (measurable_sLt ((hn.comp measurable_fst).sub_const physRateBoundK)
+        (measurable_fst.comp measurable_snd)) hl
+  let used : β → ℕ := fun q => (recent q).foldl (fun n x => n + x.2) 0
+  have hused : Measurable used := by
+    refine measurable_list_foldl ?_ (measurable_const (a := 0)) hrec
+    exact (Measurable.of_discrete (f := fun u : ℕ × ℕ => u.1 + u.2)).comp
+      ((measurable_snd.comp measurable_fst).prodMk (measurable_snd.comp measurable_snd))
+  let limit := fun u : ℕ × ℕ =>
+    min (p.retxMsgs - u.1) ((p.retxFrames - u.2) / cfg.capBlock)
+  change Measurable (limit ∘ fun q => ((recent q).length,used q))
+  exact (Measurable.of_discrete (f := limit)).comp ((measurable_list_length hrec).prodMk hused)
+
 private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × ℝ × List (ℕ × ℝ) × ℝ =>
       stepHanded cfg p h q.1 q.2.1 q.2.2.1 q.2.2.2 := by
@@ -2457,7 +2476,11 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
             q.1.cache.any fun e => e.1 == prevG * p.fecK + m
           if ok then [(dst, AlgMsg.audio q.1.capCount (firstFn q) (capRFn q) (tgtFn q) true info,
             prevG, p.fecK + j)] else []
-        sys :: par
+        let copy := if spareCopy cfg p q.1 dst q.2.1 then
+            [(dst, AlgMsg.audio q.1.capCount (firstFn q) (capRFn q) (tgtFn q) false info,
+              q.1.capCount / p.fecK, q.1.capCount % p.fecK)]
+          else []
+        sys :: (par ++ copy)
   have haudio : Measurable audioFn := by
     refine measurable_list_flatMap' ?_ measurable_const
     refine measurable_cond' (hlost.comp measurable_fst) (measurable_const (a := [])) ?_
@@ -2504,7 +2527,16 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
         (((Measurable.of_discrete (f := fun n : ℕ => n / p.fecK - 1)).comp
           (hb.comp (measurable_fst.comp measurable_fst))).prodMk
           ((Measurable.of_discrete (f := fun j : ℕ => p.fecK + j)).comp measurable_snd)))
-    exact measurable_list_cons hsys hpar
+    have hlog := measurable_assocGet (hg1.fst.comp measurable_fst)
+      ((measurable_const (a := AlgLane.audioRetx)).prodMk
+        (measurable_snd (α := Q) (β := H))) (measurable_const (a := []))
+    have hspare := (Measurable.of_discrete (f := fun n : ℕ => decide (p.arqReserve + p.cacheCap < n))).comp
+      (measurable_repairSlots cfg p (hnow.comp measurable_fst) hlog)
+    refine measurable_list_cons hsys (measurable_list_append hpar
+      (measurable_cond' hspare (measurable_list_cons ?_ measurable_const) measurable_const))
+    exact measurable_snd.prodMk ((measurable_algMsg_audio (H := H) (hb.comp measurable_fst)
+      (hfirst.comp measurable_fst) (hcapR.comp measurable_fst) (htgt.comp measurable_fst)
+      (measurable_const (a := false)) hinfo).prodMk hsys.snd.snd)
   let stats1Fn : Q → List (Fin R × AlgSpeakerStats ℝ) := fun q =>
     (cfg.speakersOn h).foldl (fun acc r =>
       let rawD := sAdd (sAdd (sAdd (sSub q.2.1 (capRFn q)) (cfg.speakerLead r)) (cfg.outBlockDur r))
@@ -3132,25 +3164,6 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
   rcases Option.eq_none_or_eq_some st.pongFence with hpf | ⟨⟨t1, t3, t4⟩, hpf⟩ <;>
     simp only [hpf, Option.elim] <;> rfl
 
-private theorem measurable_repairQuota {Host : Type} (cfg : AlgConfig Host R ℝ) (p : DerivedParams ℝ)
-    {now : β → ℝ} {log : β → List (ℝ × ℕ)} (hn : Measurable now) (hl : Measurable log) :
-    Measurable fun q => repairQuota p (repairSlots cfg p (now q) (log q)) := by
-  let recent : β → List (ℝ × ℕ) := fun q =>
-    (log q).filter fun x => AlgScalar.lt (sSub (now q) physRateBoundK) x.1
-  have hrec : Measurable recent :=
-    measurable_list_filter'
-      (measurable_sLt ((hn.comp measurable_fst).sub_const physRateBoundK)
-        (measurable_fst.comp measurable_snd)) hl
-  let used : β → ℕ := fun q => (recent q).foldl (fun n x => n + x.2) 0
-  have hused : Measurable used := by
-    refine measurable_list_foldl ?_ (measurable_const (a := 0)) hrec
-    exact (Measurable.of_discrete (f := fun u : ℕ × ℕ => u.1 + u.2)).comp
-      ((measurable_snd.comp measurable_fst).prodMk (measurable_snd.comp measurable_snd))
-  let limit := fun u : ℕ × ℕ =>
-    repairQuota p (min (p.retxMsgs - u.1) ((p.retxFrames - u.2) / cfg.capBlock))
-  change Measurable (limit ∘ fun q => ((recent q).length,used q))
-  exact (Measurable.of_discrete (f := limit)).comp ((measurable_list_length hrec).prodMk hused)
-
 private theorem measurable_receiveFeedback (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     Measurable fun q : H × AlgState H R ℝ × ℝ × ℕ × List ℕ × List (Fin R × AlgSpeakerStats ℝ) =>
       receiveFeedback cfg p q.1 q.2.1 q.2.2.1 q.2.2.2.1 q.2.2.2.2.1 q.2.2.2.2.2 := by
@@ -3232,17 +3245,18 @@ private theorem measurable_receiveFeedback (cfg : AlgConfig H R ℝ) (p : Derive
   have hretxLog : Measurable retxLogFn := measurable_assocGet hg1.fst
     ((measurable_const (a := AlgLane.audioRetx)).prodMk horg) (measurable_const (a := []))
   let limit : Q → ℕ := fun q => repairQuota p (repairSlots cfg p q.2.2.1 (retxLogFn q))
-  have hlimit : Measurable limit := measurable_repairQuota cfg p hnow hretxLog
-  let pacedFn : Q → Bool := fun q =>
-    (retxLogFn q).all fun x => AlgScalar.le p.knobs.retxPace (sSub q.2.2.1 x.1)
-  have hpaced : Measurable pacedFn :=
-    measurable_list_all'
-      (measurable_sLe (measurable_const (a := p.knobs.retxPace))
-        ((hnow.comp measurable_fst).sub (measurable_fst.comp measurable_snd)))
-      hretxLog
+  have hlimit : Measurable limit :=
+    (Measurable.of_discrete (f := repairQuota p)).comp (measurable_repairSlots cfg p hnow hretxLog)
   let initRFn : Q → List (ℕ × ℝ) := fun q => assocGet q.2.1.lastRetx q.1 []
   have hinitR : Measurable initRFn :=
     measurable_assocGet hg3.snd.snd.snd.snd.fst horg (measurable_const (a := []))
+  let pacedFn : Q → Bool := fun q =>
+    (initRFn q).all fun x => AlgScalar.le p.knobs.retxPace (sSub q.2.2.1 x.2)
+  have hpaced : Measurable pacedFn :=
+    measurable_list_all'
+      (measurable_sLe (measurable_const (a := p.knobs.retxPace))
+        ((hnow.comp measurable_fst).sub (measurable_snd.comp measurable_snd)))
+      hinitR
   let pairFn : Q → List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ) := fun q =>
     if pacedFn q then
       (qAllFn q).foldl (fun (acc : List (H × AlgMsg H R ℝ × ℕ × ℕ) × List (ℕ × ℝ)) s =>

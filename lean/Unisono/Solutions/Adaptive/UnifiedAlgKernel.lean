@@ -1621,6 +1621,21 @@ def updateSenderLevels [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
   else
     (st.prevLevels, st.levels, st.switchFrame)
 
+/-- Count the slots the outbound gate still has for this destination.
+At the left endpoint the previous send has left the sliding window. -/
+def repairSlots (cfg : AlgConfig H R K) (p : DerivedParams K) (now : K)
+    (log : List (K × Nat)) : Nat :=
+  let recent := log.filter fun x => AlgScalar.lt (sSub now physRateBoundK) x.1
+  let used := recent.foldl (fun n x => n + x.2) 0
+  min (p.retxMsgs - recent.length) ((p.retxFrames - used) / cfg.capBlock)
+
+/-- Use retry capacity for a second systematic packet only if a full
+cache burst and the reserve for later paced bursts would still fit.
+The packets share the physical path and have distinct ordinals. -/
+def spareCopy [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (st : AlgState H R K) (dst : H) (now : K) : Bool :=
+  decide (p.arqReserve + p.cacheCap < repairSlots cfg p now (assocGet st.log (.audioRetx, dst) []))
+
 /-- Capture handover handler (`stepHanded`). -/
 def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (now : K) (frames : List (Nat × K)) (reported : K) :
@@ -1659,7 +1674,10 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
             if ok then [(dst, AlgMsg.audio b first capRead tgtLat true info, prevG, k + j)]
             else []
         | none => []
-      sys :: par
+      let copy := if spareCopy cfg p st dst now then
+          [(dst, AlgMsg.audio b first capRead tgtLat false info, b / k, b % k)]
+        else []
+      sys :: (par ++ copy)
   let emptyS := AlgSpeakerStats.empty kn.latGrid
   let stats1 := (cfg.speakersOn h).foldl (fun acc r =>
     let rawD := sAdd (sAdd (sAdd (sSub now capRead) (cfg.speakerLead r)) (cfg.outBlockDur r))
@@ -1833,14 +1851,6 @@ remaining wire budgets cap even a single burst. -/
 def repairQuota (p : DerivedParams K) (free : Nat) : Nat :=
   min p.cacheCap (min free (max p.arqPaced (free - p.arqReserve)))
 
-/-- Count the slots the outbound gate still has for this destination.
-At the left endpoint the previous send has left the sliding window. -/
-def repairSlots (cfg : AlgConfig H R K) (p : DerivedParams K) (now : K)
-    (log : List (K × Nat)) : Nat :=
-  let recent := log.filter fun x => AlgScalar.lt (sSub now physRateBoundK) x.1
-  let used := recent.foldl (fun n x => n + x.2) 0
-  min (p.retxMsgs - recent.length) ((p.retxFrames - used) / cfg.capBlock)
-
 /-- Feedback & ARQ retransmission handler at the sender (`receiveFeedback`). -/
 def receiveFeedback [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (origin : H)
     (st : AlgState H R K) (now : K) (fbEpoch : Nat) (missing : List Nat)
@@ -1866,8 +1876,9 @@ def receiveFeedback [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
   let onCooldown (hist : List (Nat × K)) (s : Nat) : Bool :=
     hist.any fun e => e.1 == s && AlgScalar.lt (sSub now e.2) kn.retxCooldown
   let retxLog := assocGet st.log (.audioRetx, origin) []
-  let paced := retxLog.all fun x => AlgScalar.le kn.retxPace (sSub now x.1)
+  -- Only requested bursts start the feedback pacing interval.
   let initRetx := assocGet st.lastRetx origin []
+  let paced := initRetx.all fun x => AlgScalar.le kn.retxPace (sSub now x.2)
   let (retxList, retxHist) := if paced then
       let limit := repairQuota p (repairSlots cfg p now retxLog)
       qAll.foldl (fun (acc : List (H × AlgMsg H R K × Nat × Nat) × List (Nat × K)) s =>

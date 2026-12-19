@@ -1496,27 +1496,15 @@ private theorem tightRttFloorInv_step_handed (dep : Deployment H R) (lookahead :
     obtain ⟨d0, _, hm0⟩ := hm'
     by_cases hlost : (List.map (fun k => (k, w.target k)) (w.source.brings b)).isEmpty = true
     · rw [ite_eq_left hlost] at hm0; cases hm0
-    · rw [ite_eq_right hlost] at hm0; simp only [List.mem_cons] at hm0
-      rcases hm0 with hsys | hpar
-      · injection hsys with hd0 hrest; injection hrest with hm0' _
-        subst hd0; subst hm0'
-        exact ⟨_, _, _, _, _, _, rfl, fun hne hr =>
-          syncInfoFor_ready_rtt dep lookahead c knobs p hr fun e hlk =>
-            ih.edges_rtt d' e hne hlk⟩
-      · cases hps : pacedParitySlot tp.fecK _ _ with
-        | none => rw [hps] at hpar; cases hpar
-        | some j =>
-            rw [hps] at hpar; dsimp only at hpar
-            by_cases hok : ((List.range tp.fecK).all fun m =>
-                (tightHostStateAt dep lookahead c knobs w la cfg.sender n).cache.any fun e =>
-                  e.1 == ((tightHostStateAt dep lookahead c knobs w la cfg.sender n).capCount / tp.fecK - 1) * tp.fecK + m) = true
-            · rw [ite_eq_left hok, List.mem_singleton] at hpar
-              injection hpar with hd0 hrest; injection hrest with hm0' _
-              subst hd0; subst hm0'
-              exact ⟨_, _, _, _, _, _, rfl, fun hne hr =>
-                syncInfoFor_ready_rtt dep lookahead c knobs p hr fun e hlk =>
-                  ih.edges_rtt d' e hne hlk⟩
-            · rw [ite_eq_right hok] at hpar; cases hpar
+    · rw [ite_eq_right hlost] at hm0
+      obtain ⟨_, _, _, hp⟩ := capturePacket hm0
+      injection hp with hd0 hrest
+      injection hrest with hm0' _
+      subst hd0
+      subst hm0'
+      exact ⟨_, _, _, _, _, _, rfl, fun hne hr =>
+        syncInfoFor_ready_rtt dep lookahead c knobs p hr fun e hlk =>
+          ih.edges_rtt d' e hne hlk⟩
   have hinf_step : ∀ m ∈ (σ.states w la (n + 1)).inFlight, m ∈ st.inFlight ∨
       ∃ dst msg sym?,
         (dst, msg, sym?) ∈ (stepHost cfg tp dep.sender
