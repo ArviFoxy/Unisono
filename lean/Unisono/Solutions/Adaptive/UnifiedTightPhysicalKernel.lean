@@ -34,15 +34,64 @@ def beaconRelease [WorldScalar K] (regime : K → Int) (wait : K → K) (t : K) 
   let z := sAdd t (wait t)
   if regime t = regime z then z else t
 
-/-- First possible observation for a block available at t, bounded below
-by the serial queues, clearance of losses, beacon and base transit. -/
-def readyAfter [WorldScalar K] (sender survive link outage hol wake receiver : K → K)
+/-- A packet sent during a loss interval is discarded. A later send
+must survive the work that arrived while waiting for the first interval
+to clear. Every finite number of rechecks gives a lower bound. Stop
+when the next check would inspect the same instant. -/
+def clearLoss [WorldScalar K] (step : K → K) : Nat → K → K
+  | 0, t => step t
+  | n+1, t =>
+    let next := step t
+    if AlgScalar.lt t next then clearLoss step n next else next
+
+/-- Persistent jitter is driven by a regime and a redrawn mark.
+The modulation is bounded below by exp(-volatility). A route jump
+has zero volatility. Packet-specific jitter has no such guarantee. -/
+structure DelayMark (K : Type) where
+  regime : K → Int
+  index : K → Int
+  scale : Int → K
+  volatility : Int → K
+  value : Int → K
+
+def DelayMark.minimum [WorldScalar K] (d : DelayMark K) (t : K) : K :=
+  sMul (sMul (d.scale (d.regime t)) (sExp (sNeg (d.volatility (d.regime t)))))
+    (sMax s0 (d.value (d.index t)))
+
+/-- The actual observation of the mark comes after left and before
+the actual base time. If the base time already exceeds the candidate
+nothing is owed. Otherwise both indices must be constant through it. -/
+def DelayMark.extend [WorldScalar K] (d : DelayMark K) (left base : K) : K :=
+  let candidate := sAdd base (d.minimum left)
+  if d.regime left = d.regime candidate ∧ d.index left = d.index candidate then candidate else base
+
+structure PathDelays (K : Type) where
+  tx : DelayMark K
+  route : DelayMark K
+  link : DelayMark K
+  rx : DelayMark K
+
+/-- The two link terms are sampled at release, even when the MAC
+subsequently queues the packet. The receiver samples at arrival. -/
+def PathDelays.reach [WorldScalar K] (d : PathDelays K)
+    (leave release transmit propagation txNic rxNic : K) : K :=
+  let tx := d.tx.extend leave transmit
+  let route := d.route.extend release tx
+  let link := d.link.extend release route
+  let arrival := sAdd (sAdd link txNic) propagation
+  sAdd (d.rx.extend arrival arrival) rxNic
+
+/-- First possible observation for a block available at t. Recheck
+only loss gates. Work arriving behind a queued packet cannot delay it
+at an ordinary FIFO server. Zero rechecks gives the one-pass bound. -/
+def readyAfter [WorldScalar K] (delays : PathDelays K) (rechecks : Nat)
+    (sender survive link outage hol wake receiver : K → K)
     (propagation txNic rxNic t : K) : K :=
-  let leave := survive (sAdd t (sender t))
+  let leave := clearLoss survive rechecks (sAdd t (sender t))
   let release := sAdd leave (link leave)
-  let clear := sAdd release (outage release)
+  let clear := clearLoss (fun x => sAdd x (outage x)) rechecks release
   let transmit := wake (sAdd clear (hol clear))
-  let reach := sAdd (sAdd (sAdd transmit txNic) propagation) rxNic
+  let reach := delays.reach leave clear transmit propagation txNic rxNic
   sAdd reach (receiver reach)
 
 /-- Only sends to this destination advance its packet sequence. -/

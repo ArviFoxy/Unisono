@@ -752,7 +752,7 @@ def minimumGridDelay (kn : TightKnobs ℝ) (b : ℕ) : ℝ :=
   let w := unifiedWorld dep p
   let cfg := AlgConfig.ofDeployment dep
   physicalDelay cfg (tightParamsOfDeployment dep la c kn) r (w.source.capture (b * cfg.capBlock))
-    (Arrival.readyAt dep p r (w.source.handed b))
+    (Arrival.readyAt dep p r (w.source.handed b) (w.source.handed b + kn.maxLat))
 
 omit [Fintype H] in
 theorem minimumGridDelay_le {b : ℕ} {level : ℝ}
@@ -773,7 +773,8 @@ theorem minimumGridDelay_le {b : ℕ} {level : ℝ}
   · next hex =>
       rw [Option.any_some] at h
       have ha := (Arrival.held_after_ready dep p la r σ
-        (unifiedTightSolution_carriesFrames dep la c kn) hb le_rfl (Nat.find_spec hex)).2
+        (unifiedTightSolution_carriesFrames dep la c kn) (w.source.handed b + kn.maxLat)
+        hb le_rfl (Nat.find_spec hex)).2
       have he : physicalDelay (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
           r (w.source.capture k) (σ.eventTime w la (Nat.find hex)) ≤ level :=
         of_decide_eq_true h

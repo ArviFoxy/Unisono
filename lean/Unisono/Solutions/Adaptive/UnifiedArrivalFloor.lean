@@ -7,7 +7,7 @@ module
 public import Unisono.Spec.Models.UnifiedWorldLower
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
-public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
+public import Unisono.Solutions.Adaptive.UnifiedArrivalNetwork
 import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
 public import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
@@ -44,156 +44,15 @@ open MeasureTheory Filter Finset
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Solutions.Adaptive.UnifiedBoundKernel
-open Unisono.Spec.GenerativeWorld (Tame backlog handledAt handledAt_mono)
-open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel (readyAfter stormRelease beaconRelease)
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_capture_lt_bound)
 
 variable {H M : Type} {R : ℕ} [DecidableEq H]
   (dep : Deployment H R) (p : UnifiedSpace H R) (la : ℕ+) (r : Fin R)
 
-section Network
-open Unisono.Spec.UnifiedWorld.PathSample
-
-private theorem cleared {X : Time → ℝ} (ht : Tame X) (hm : Monotone X)
-    {x y : Time} (h : x ≤ y) (hc : ¬ 0 < backlog X y) : backlog X x ≤ y - x :=
-  le_sub_iff_add_le'.mpr ((handledAt_mono ht hm h).trans (add_le_of_nonpos_right (le_of_not_gt hc)))
-
-/-- A successful send must avoid the intersection of the loss interval
-with the union of the two storms. No independence of queues is used. -/
-private theorem stormRelease_le (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H)
-    {t s : Time} {q : ℕ} (h : leaves θ ω i t ≤ leaves θ ω i s)
-    (hs : ¬ lost θ ω dep i j s q) :
-    stormRelease (backlog (stormLoss θ ω i j)) (backlog (mediumStorm θ ω i))
-      (backlog (channelStorm θ ω)) (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender)
-      (leaves θ ω i t) ≤ leaves θ ω i s := by
-  let off := baseSplit θ ω i dep.sender * baseRtt θ i dep.sender
-  let x := leaves θ ω i t
-  let y := leaves θ ω i s
-  change x + min (backlog (stormLoss θ ω i j) x)
-    (max (backlog (mediumStorm θ ω i) x) (backlog (channelStorm θ ω) (x + off))) ≤ y
-  apply le_sub_iff_add_le'.mp
-  by_cases hl : 0 < backlog (stormLoss θ ω i j) y
-  · have hc : ¬ (0 < backlog (mediumStorm θ ω i) y ∨ 0 < backlog (channelStorm θ ω) (y + off)) :=
-      fun hb => hs (Or.inr (Or.inr (Or.inr ⟨hb,hl⟩)))
-    refine min_le_of_right_le (max_le ?_ ?_)
-    · exact cleared (switchedCox_tame ..) (switchedCox_monotone ..) h (fun hm => hc (.inl hm))
-    · rw [← add_sub_add_right_eq_sub y x off]
-      exact cleared (switchedCox_tame ..) (switchedCox_monotone ..)
-        (add_le_add_left h off) (fun hm => hc (.inr hm))
-  · exact min_le_of_left_le (cleared (switchedCox_tame ..) (switchedCox_monotone ..) h hl)
-
-/-- Phase wrap increases the release time. Between wraps the slope
-is one minus the power-save amplitude. -/
-private theorem beacon_mono {a T x y : ℝ} (phase : ℝ) (hT : 0 < T)
-    (ha : 0 ≤ a) (ha' : a ≤ 1) (h : x ≤ y) :
-    x + a*T*(1 - Int.fract (x/T + phase)) ≤ y + a*T*(1 - Int.fract (y/T + phase)) := by
-  have hf : (⌊x/T + phase⌋ : ℝ) ≤ (⌊y/T + phase⌋ : ℝ) :=
-    Int.cast_le.mpr (Int.floor_le_floor (add_le_add_left (div_le_div_of_nonneg_right h hT.le) phase))
-  have hd : Int.fract (y/T + phase) - Int.fract (x/T + phase) ≤ (y-x)/T := by
-    rw [sub_div, Int.fract, Int.fract]
-    linarith only [hf]
-  have ht := mul_le_mul_of_nonneg_left hd (mul_nonneg ha hT.le)
-  rw [mul_assoc a T ((y-x)/T), mul_div_cancel₀ _ hT.ne'] at ht
-  linarith only [ht, mul_le_mul_of_nonneg_right ha' (sub_nonneg.mpr h)]
-
-omit [DecidableEq H] in
-/-- A later packet can beat the predicted beacon time only if its
-link has changed regime by then. The switch index never decreases. -/
-theorem beaconRelease_le (i j : H) {x y : Time} (h : x ≤ y) :
-    let θ := extractHyper p.1
-    let ω := extractDyn p.2
-    beaconRelease (linkRegime θ i j) (beaconWait θ ω i j) x ≤ y + beaconWait θ ω i j y := by
-  intro θ ω
-  have hy := le_add_of_nonneg_right (a := y) (beaconWait_nonneg θ ω i j y)
-  unfold beaconRelease
-  dsimp only
-  split
-  next he =>
-    by_cases hz : x + beaconWait θ ω i j x ≤ y
-    · exact hz.trans hy
-    have hm : Monotone (linkRegime θ i j) :=
-      regimeIdx_mono ((extractRegular p.1 p.2).swLink_mono i j) (logNorm_pos _ _ _).le
-    have heq : linkRegime θ i j y = linkRegime θ i j x :=
-      le_antisymm ((hm (le_of_not_ge hz)).trans_eq he.symm) (hm h)
-    change x + beaconWait θ ω i j x ≤ _
-    unfold beaconWait
-    rw [heq]
-    refine beacon_mono _ (logNorm_pos _ _ _) ?_ ?_ h
-    · exact mul_nonneg (by norm_num) (sigmoid_pos _).le
-    · exact (mul_le_of_le_one_right (by norm_num : (0 : ℝ) ≤ 9/10)
-        (sigmoid_lt_one _).le).trans (by norm_num)
-  next => exact h.trans hy
-
-/-- Earliest observation allowed by the FIFO queues, deterministic
-loss intervals, power saving and base transit. -/
-def readyAt (t : Time) : Time :=
-  let i := dep.sender
-  let j := dep.host r
-  let θ := extractHyper p.1
-  let ω := extractDyn p.2
-  if j = i then t else
-    readyAfter (backlog (hostPaused θ ω i))
-      (stormRelease (backlog (stormLoss θ ω i j)) (backlog (mediumStorm θ ω i))
-        (backlog (channelStorm θ ω)) (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender))
-      (backlog (linkPaused θ ω i j)) (backlog (outage θ ω i j)) (backlog (macHolPaused θ ω i j))
-      (beaconRelease (linkRegime θ i j) (beaconWait θ ω i j)) (backlog (hostPaused θ ω j))
-      (baseSplit θ ω i j * baseRtt θ i j) (txNicBase θ ω i) (rxNicBase θ ω j) t
-
-/-- Applies to every packet ordinal, even if the sender can choose the
-transmission time after seeing the entire sample path. -/
-theorem ready_le {t s a : Time} {q : ℕ} (hr : dep.host r ≠ dep.sender) (ht : t ≤ s)
-    (hd : (unifiedWorld dep p).network.deliver dep.sender (dep.host r) s q = some a) :
-    readyAt dep p r t ≤ a := by
-  let θ := extractHyper p.1
-  let ω := extractDyn p.2
-  let i := dep.sender
-  let j := dep.host r
-  change delivery θ ω dep i j s q = some a at hd
-  unfold delivery at hd
-  split at hd
-  · contradiction
-  next hsurvive =>
-    have hlv : leaves θ ω i t ≤ leaves θ ω i s := by
-      unfold leaves hostPaused
-      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) ht
-    have hstorm := stormRelease_le dep θ ω i j hlv hsurvive
-    let lv := stormRelease (backlog (stormLoss θ ω i j)) (backlog (mediumStorm θ ω i))
-      (backlog (channelStorm θ ω)) (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender)
-      (leaves θ ω i t)
-    let rel := handledAt (linkPaused θ ω i j) lv
-    have hrel : rel ≤ released θ ω i j s := by
-      unfold rel
-      unfold released linkPaused
-      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hstorm
-    have hout : backlog (outage θ ω i j) (released θ ω i j s) ≤ 0 :=
-      le_of_not_gt (fun hpos => hsurvive (Or.inl hpos))
-    let clear := handledAt (outage θ ω i j) rel
-    have hclear : clear ≤ released θ ω i j s := by
-      refine le_trans ?_ (add_le_of_nonpos_right hout)
-      unfold clear outage
-      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hrel
-    let tx := handledAt (macHolPaused θ ω i j) clear
-    have hhol : tx ≤ handledAt (macHolPaused θ ω i j) (released θ ω i j s) := by
-      unfold tx macHolPaused
-      exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hclear
-    let wake := beaconRelease (linkRegime θ i j) (beaconWait θ ω i j) tx
-    have hwake := beaconRelease_le p i j hhol
-    let rx := wake + txNicBase θ ω i + baseSplit θ ω i j * baseRtt θ i j + rxNicBase θ ω j
-    have hreach : rx ≤ reaches θ ω dep i j s q := by
-      refine le_trans ?_ (beacon_add_baseFwd_le_reaches θ ω dep i j s q)
-      exact add_le_add_left (add_le_add_left (add_le_add_left hwake _) _) _
-    rw [← Option.some.inj hd]
-    simp only [readyAt, hr, ↓reduceIte]
-    change handledAt (hostPaused θ ω j) rx ≤ handledAt (hostPaused θ ω j) (reaches θ ω dep i j s q)
-    unfold hostPaused
-    exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hreach
-
-end Network
-
 /-- Stop at the accounting horizon if no callback can yet use the frame. -/
 def usableAt (t T : Time) : Time :=
   let d := (unifiedWorld dep p).speaker r
-  let ready := readyAt dep p r t
+  let ready := readyAt dep p r t T
   if h : ∃ b, ready ≤ d.asked b then
     min T (max ready (d.out (d.first (Nat.find h))))
   else T
@@ -201,10 +60,10 @@ def usableAt (t T : Time) : Time :=
 private theorem usable_le {k b : ℕ} {t T : Time}
     (hb : k ∈ ((unifiedWorld dep p).speaker r).block b)
     (ha : ((unifiedWorld dep p).speaker r).asked b < ((unifiedWorld dep p).speaker r).out k)
-    (he : readyAt dep p r t ≤ ((unifiedWorld dep p).speaker r).asked b) :
+    (he : readyAt dep p r t T ≤ ((unifiedWorld dep p).speaker r).asked b) :
     usableAt dep p r t T ≤ ((unifiedWorld dep p).speaker r).out k := by
   let d := (unifiedWorld dep p).speaker r
-  have hex : ∃ j, readyAt dep p r t ≤ d.asked j := ⟨b,he⟩
+  have hex : ∃ j, readyAt dep p r t T ≤ d.asked j := ⟨b,he⟩
   have hbk : d.first b ≤ k := (List.mem_range'_1.mp hb).1
   simp only [usableAt]
   rw [dite_eq_left hex]
@@ -233,12 +92,12 @@ variable (τ : CodedSolution H R M) (hstar : τ.CarriesFramesOn fun i j => i = d
 include hstar in
 /-- First authorization, by any copy or by parity, cannot precede the
 FIFO observation bound. The statement also covers local playback. -/
-theorem held_after_ready {f b n : ℕ} {t : Time}
+theorem held_after_ready {f b n : ℕ} {t : Time} (cutoff : Time)
     (hb : f ∈ (unifiedWorld dep p).source.block b)
     (ht : t ≤ (unifiedWorld dep p).source.handed b)
     (hh : f ∈ (τ.states (unifiedWorld dep p) la (n+1)).held (dep.host r)) :
     let w := unifiedWorld dep p
-    w.source.handed b ≤ τ.eventTime w la n ∧ readyAt dep p r t ≤ τ.eventTime w la n := by
+    w.source.handed b ≤ τ.eventTime w la n ∧ readyAt dep p r t cutoff ≤ τ.eventTime w la n := by
   intro w
   obtain ⟨b',hb',j,hj,hchain⟩ := coded_held_implies_causal_arrival τ w la hh
   rw [block_eq_of_mem hb' hb] at hchain
@@ -248,7 +107,7 @@ theorem held_after_ready {f b n : ℕ} {t : Time}
   · simpa only [readyAt, hr, ↓reduceIte] using ht.trans hs
   let σ := τ.toUncoded la
   let E : H → Time → Time := fun h T =>
-    if h = dep.host r ∧ t ≤ T then max T (readyAt dep p r t) else T
+    if h = dep.host r ∧ t ≤ T then max T (readyAt dep p r t cutoff) else T
   have hle : ∀ h T, T ≤ E h T := by
     intro h T
     unfold E
@@ -262,7 +121,7 @@ theorem held_after_ready {f b n : ℕ} {t : Time}
     split
     · next hc =>
         obtain ⟨rfl, hcut⟩ := hc
-        exact max_le hTa (ready_le dep p r hr (hcut.trans hT) hd)
+        exact max_le hTa (ready_le dep p r cutoff hr (hcut.trans hT) hd)
     · exact hTa
   obtain ⟨i,hi,a,_,_,_,_,he,_,ha⟩ := σ.earliest_le_of_held w la hE hle
     (τ.toUncoded_carriesFramesOn la hstar) hr hb (τ.held_subset_toUncoded w la (n+1) _ hh)
@@ -297,7 +156,7 @@ private theorem needed_by {k n : ℕ} {y : ℝ} (T : Time)
   cases N with
   | zero => simp [CodedSolution.states, CodedState.start, State.start] at hf
   | succ j =>
-    obtain ⟨hs,hr⟩ := held_after_ready dep p la r τ hstar hm ht hf
+    obtain ⟨hs,hr⟩ := held_after_ready dep p la r τ hstar T hm ht hf
     have hj := (τ.eventTime_mono w la (Nat.le_succ j)).trans he.le
     exact ⟨(hc.trans (hs.trans hj)).trans_lt ha, usable_le dep p r hb ha (hr.trans hj)⟩
 

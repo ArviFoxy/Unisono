@@ -1071,13 +1071,20 @@ def startupShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let reach := sMul p.knobs.speedBound p.knobs.ermRoundDur
   sMax (initialShare cfg p) (sMin s1 (sDiv reach p.knobs.maxLat))
 
-/-- One cold forecast is worth progressively less as its inputs change.
-At the public median switching rate, q is the survival probability of
-one host, link or channel over a decision round. Discounting the future
-rounds by q gives an initial charge of 1 / (1 + q + q² + ...).
-This is a decision price. It uses no sampled rates or switch times. -/
+/-- Public mean intensity on one forward audio path. The two endpoint
+hosts, directed link and shared channel redraw independently. Each has
+the same lognormal rate prior. Count shared components once per path
+regardless of how many speakers receive the stream. -/
+def pathRenewalRate : K :=
+  let mean := swRateHostK (sQ 1 2)
+  let hosts := sAdd mean mean
+  let transport := sAdd mean mean
+  sAdd hosts transport
+
+/-- Discount future rounds by path survival at the mean rate. This
+prices the first buffer without using any sampled rates or switch times. -/
 def renewalShare (roundDur : K) : K :=
-  sSub s1 (sExp (sNeg (sMul (swRateHostK s0) roundDur)))
+  sSub s1 (sExp (sNeg (sMul pathRenewalRate roundDur)))
 
 /-- Only the hosts serving a speaker participate in the initial delay
 decision. The sender already has its own clock. -/

@@ -29,6 +29,143 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
 
+section Opening
+
+omit [DecidableEq H] [Fintype H] in
+private theorem first_cap_compare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
+    let pick := fun r => (refineLevels cfg p r [] best best score).1
+    let charge := fun lv => score lv + initialPrice cfg p a [] lv
+    charge (pick a) ≤ charge (pick b) := by
+  intro pick charge
+  obtain ⟨he,hl⟩ := first_cap_le cfg p a best score
+  have hbest : charge (pick a) ≤ charge best :=
+    (le_add_of_nonneg_right (refineLevels_spec cfg p a [] best best score).1).trans_eq he
+  let cost := capCost cfg p b [] best score
+  have hcases : pick b = cappedLevels p [] best (cheapestCap (max 1 p.knobs.latGrid) cost).1 ∨
+      pick b = best := by
+    dsimp only [pick, refineLevels]
+    split_ifs <;> first | exact Or.inl rfl | exact Or.inr rfl
+  rcases hcases with h | h
+  · rw [h]
+    exact hl _ (cheapestCap_spec _ _).1
+  · rwa [h]
+
+omit [DecidableEq H] [Fintype H] in
+/-- Raising the effective opening share cannot increase nominal fill.
+The forecast cost given up per unit saved lies between the two prices.
+Both choices see exactly the same initial observations and candidate
+levels. This controls a sender decision, not realized packet delivery. -/
+theorem first_fill_tradeoff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
+    (hab : openingShare cfg p a < openingShare cfg p b) :
+    let x := (refineLevels cfg p a [] best best score).1
+    let y := (refineLevels cfg p b [] best best score).1
+    let saved := max 0 (bufferCost cfg p [] x) - max 0 (bufferCost cfg p [] y)
+    0 ≤ saved ∧ openingShare cfg p a * saved ≤ score y - score x ∧
+      score y - score x ≤ openingShare cfg p b * saved := by
+  intro x y saved
+  let fill := fun lv => max 0 (bufferCost cfg p [] lv)
+  have h : score x + openingShare cfg p a * fill x ≤ score y + openingShare cfg p a * fill y :=
+    first_cap_compare cfg p a b best score
+  have k : score y + openingShare cfg p b * fill y ≤ score x + openingShare cfg p b * fill x :=
+    first_cap_compare cfg p b a best score
+  have lo : openingShare cfg p a * saved ≤ score y - score x := by
+    change openingShare cfg p a * (fill x - fill y) ≤ _
+    rw [mul_sub]
+    linarith only [h]
+  have hi : score y - score x ≤ openingShare cfg p b * saved := by
+    change _ ≤ openingShare cfg p b * (fill x - fill y)
+    rw [mul_sub]
+    linarith only [k]
+  exact ⟨le_of_not_gt fun hu => (mul_lt_mul_of_neg_right hab hu).not_ge (lo.trans hi),lo,hi⟩
+
+omit [Fintype H] in
+/-- Apply the price comparison to the levels actually stored by the
+sender, against any smaller opening share on the same reports. -/
+theorem sender_first_fill_tradeoff (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (w : World H R) (n : ℕ) (a : ℝ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := tightHostStateAt dep la c kn w la dep.sender n
+    let t := tightHostStateAt dep la c kn w la dep.sender (n+1)
+    let win := decisionStats p s t
+    let best := chooseBayesErm cfg p t.edges t.lastTarget win
+    let score := evalBayesErmScore cfg p
+      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+    let b := probeRenewal cfg kn.ermRoundDur t.edges
+    let x := (refineLevels cfg p a [] best best score).1
+    let y := fun r => assocGet t.levels r 0
+    let saved := max 0 (bufferCost cfg p [] x) - max 0 (bufferCost cfg p [] y)
+    s.levels = [] → committed s t = true → openingShare cfg p a < openingShare cfg p b →
+      0 ≤ saved ∧ openingShare cfg p a * saved ≤ score y - score x ∧
+      score y - score x ≤ openingShare cfg p b * saved := by
+  intro cfg p s t win best score b x y saved hfirst hc hab
+  have hy : y = chooseLevelsHyst cfg p t.edges t.lastTarget win s.levels :=
+    sender_commit_eq dep la c kn w n hc
+  dsimp only [saved]
+  rw [hy,hfirst]
+  exact first_fill_tradeoff cfg p a b best score hab
+
+open ProbabilityTheory
+open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp)
+
+omit [DecidableEq H] [Fintype H] in
+private theorem switch_component (z : HyperSpace H R → ℝ)
+    (hm : Measurable z) (hz : HasLaw z (gaussianReal 0 1) hyperMeasure) :
+    let rate := fun ω : UnifiedSpace H R => PathSample.logNorm (Real.log (1 / 300)) 1 (z ω.1)
+    Measurable rate ∧ (∀ ω, 0 ≤ rate ω) ∧
+    ∫⁻ ω, ENNReal.ofReal (rate ω) ∂unifiedMeasure =
+      ENNReal.ofReal (swRateHostK (sQ 1 2) : ℝ) := by
+  intro rate
+  have hr : Measurable rate :=
+    (measurable_const.add (measurable_const.mul (hm.comp measurable_fst))).exp
+  refine ⟨hr, fun _ => (Real.exp_pos _).le, ?_⟩
+  rw [unifiedMeasure, lintegral_prod _ hr.ennreal_ofReal.aemeasurable]
+  simp only [rate,lintegral_const,measure_univ,mul_one,PathSample.logNorm]
+  simp_rw [Real.exp_add (Real.log _), ENNReal.ofReal_mul (Real.exp_pos _).le]
+  rw [lintegral_const_mul _ (by fun_prop),lintegral_exp_of_hasLaw_gaussian hz,
+    ← ENNReal.ofReal_mul (Real.exp_pos _).le,← Real.exp_add]
+  change _ = ENNReal.ofReal (Real.exp (Real.log (((1 : ℤ) : ℝ) / ((300 : ℕ) : ℝ)) +
+    1 * (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ))))
+  norm_num
+
+omit [DecidableEq H] [Fintype H] in
+private theorem add_switch_means {f g : UnifiedSpace H R → ℝ} {a b : ℝ}
+    (hf : Measurable f ∧ (∀ ω, 0 ≤ f ω) ∧
+      ∫⁻ ω, ENNReal.ofReal (f ω) ∂unifiedMeasure = ENNReal.ofReal a)
+    (hg : Measurable g ∧ (∀ ω, 0 ≤ g ω) ∧
+      ∫⁻ ω, ENNReal.ofReal (g ω) ∂unifiedMeasure = ENNReal.ofReal b)
+    (ha : 0 ≤ a) (hb : 0 ≤ b) :
+    Measurable (fun ω => f ω + g ω) ∧ (∀ ω, 0 ≤ f ω + g ω) ∧
+      ∫⁻ ω, ENNReal.ofReal (f ω + g ω) ∂unifiedMeasure = ENNReal.ofReal (a+b) := by
+  refine ⟨hf.1.add hg.1,fun ω => add_nonneg (hf.2.1 ω) (hg.2.1 ω),?_⟩
+  simp_rw [ENNReal.ofReal_add (hf.2.1 _) (hg.2.1 _)]
+  rw [lintegral_add_left hf.1.ennreal_ofReal, hf.2.2, hg.2.2, ENNReal.ofReal_add ha hb]
+
+omit [DecidableEq H] [Fintype H] in
+/-- The scalar in the opening price is the mean of the sum of the
+four forward-path switch intensities. The mean is taken before any
+probe or packet observations, and does not condition on steady links. -/
+theorem pathRenewalRate_eq (i j : H) :
+    ∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal (
+      (PathSample.hostSwRate (extractHyper ω.1) i + PathSample.hostSwRate (extractHyper ω.1) j) +
+      (PathSample.linkSwRate (extractHyper ω.1) i j + PathSample.chSwRate (extractHyper ω.1)))
+      ∂unifiedMeasure = ENNReal.ofReal (pathRenewalRate : ℝ) := by
+  have a := switch_component (fun θ : HyperSpace H R => (θ (.swHostRateG i) : ℝ))
+    (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swHostRateG i))
+  have b := switch_component (fun θ : HyperSpace H R => (θ (.swHostRateG j) : ℝ))
+    (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swHostRateG j))
+  have l := switch_component (fun θ : HyperSpace H R => (θ (.swLinkRateG i j) : ℝ))
+    (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swLinkRateG i j))
+  have d := switch_component (fun θ : HyperSpace H R => (θ (.swChannelRateG) : ℝ))
+    (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swChannelRateG))
+  have h : 0 ≤ (swRateHostK (sQ 1 2) : ℝ) := (Real.exp_pos _).le
+  exact (add_switch_means (add_switch_means a b h h) (add_switch_means l d h h)
+    (add_nonneg h h) (add_nonneg h h)).2.2
+
+end Opening
+
 namespace Revisions
 
 private def peers (edges : List (H × AlgEdgeEst ℝ)) : Finset H :=

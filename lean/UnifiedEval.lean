@@ -104,14 +104,20 @@ structure Jumps (α : Type) where
 def Jumps.push {α : Type} (s : Jumps α) (t : Float) (a : α) : Jumps α :=
   ⟨s.init, s.times.push t, s.vals.push a⟩
 
-def Jumps.get {α : Type} (s : Jumps α) (t : Float) : α := Id.run do
+def Jumps.count {α : Type} (s : Jumps α) (t : Float) : Nat := Id.run do
   let mut lo := 0
   let mut hi := s.vals.size
   for _ in [:s.vals.size] do
     if lo == hi then break
     let mid := (lo+hi)/2
     if s.times[mid]! ≤ t then lo := mid+1 else hi := mid
-  return if lo == 0 then s.init else s.vals[lo-1]?.getD s.init
+  return lo
+
+def Jumps.mark {α : Type} (s : Jumps α) (n : Nat) : α :=
+  if n == 0 then s.init else s.vals[n-1]?.getD s.init
+
+def Jumps.get {α : Type} (s : Jumps α) (t : Float) : α :=
+  s.mark (s.count t)
 
 /-- Arrival times in a piecewise constant intensity. Keep residual integrated
 hazard across cell boundaries, including a change of regime. -/
@@ -141,9 +147,9 @@ def poisson {α : Type} [Inhabited α] (m : Mesh) (seed : Rng) (init : α)
 def regimes (m : Mesh) (seed : Rng) (rate : Float) : Jumps Nat :=
   poisson m seed 0 (fun _ => rate) fun _ n r => (n+1, r)
 
-def redraw (m : Mesh) (seed : Rng) (rate : Float → Float) : Field :=
+def redraw (m : Mesh) (seed : Rng) (rate : Float → Float) : Jumps Float :=
   let (z,r) := seed.nextExp 1
-  .path (poisson m r z rate fun _ _ rng => rng.nextExp 1).get
+  poisson m r z rate fun _ _ rng => rng.nextExp 1
 
 structure QueueParams where
   rho : Float
@@ -244,6 +250,14 @@ def modulation (m : Mesh) (seed : Rng) (count : Nat) : Modulation :=
     ou m (r.split 1) (modTime120K (r.g 0))
   ⟨gs⟩
 
+private def persistent (p : Params) (z : Jumps Float)
+    (scale vol : Array Float → Float) : DelayMark Float where
+  regime t := Int.ofNat (p.sw.get t)
+  index t := Int.ofNat (z.count t)
+  scale k := scale p.rows[k.toNat]!
+  volatility k := vol p.rows[k.toNat]!
+  value k := z.mark k.toNat
+
 structure HostPath where
   net : Float
   os : Float
@@ -254,8 +268,8 @@ structure HostPath where
   storm : Field
   coupling : Field
   boost : Field
-  tx : Field
-  rx : Field
+  tx : Field × DelayMark Float
+  rx : Field × DelayMark Float
   txNic : Float
   rxNic : Float
 
@@ -272,10 +286,14 @@ def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostP
     ⟨load t false,hostPauseWeightK (p t 6),hostPauseMean1K os (p t 4),hostPauseMean2K os (p t 5)⟩
   let storm := queue m (seed.split 10) fun t =>
     ⟨load t true,hostStormWeightK net (p t 9),hostStormMean1K net (p t 7),hostStormMean2K net (p t 8)⟩
-  let jitter (idx modIdx : Nat) : Field :=
+  let jitter (idx modIdx : Nat) : Field × DelayMark Float :=
     let z := redraw m (seed.split (11+modIdx)) fun t => txJitRateK net (p t idx)
-    .path fun t => txJitScaleK net (p t (idx+1)) * z t *
-      Float.exp (jitVolK (p t (idx+2)) * Float.tanh (gp modIdx t))
+    let scale (row : Array Float) := txJitScaleK net row[idx+1]!
+    let vol (row : Array Float) := jitVolK row[idx+2]!
+    let actual := Field.path fun t =>
+      let row := p.rows[sw.get t]!
+      scale row * z.get t * Float.exp (vol row * Float.tanh (gp modIdx t))
+    (actual, persistent p z scale vol)
   let nic := hostNicScaleK net (seed.g 15)
   ⟨net,os,raw,clk,sw,pause,storm,
    (.path (fun t => stormCouplingK net (p t 16) (gp 1 t))),
@@ -339,6 +357,9 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     beaconAmpK wn (beacon h 0) * period * (1 - WorldScalar.fract (h/period + phase))
   let jump := redraw m (seed.split 12) fun t => routeJumpRateK (p t 17)
   let own := redraw m (seed.split 13) fun t => ownJitRateK wn (p t 19)
+  let delays : PathDelays Float := ⟨src.tx.2,
+    persistent p jump (fun row => dynBaseJmpScaleK wn row[18]!) (fun _ => 0),
+    persistent p own (fun row => ownJitScaleK wn row[20]!) (fun row => jitVolK row[21]!), dst.rx.2⟩
   let packets := seed.split 14
   let reach (s channelBase : Float) (q : Nat) : PacketDraw := Id.run do
     let lv := s + src.pause s
@@ -356,27 +377,31 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     if x.storm then return ⟨x,.error .storm,fun _ => 0⟩
     let h := rel + hol rel
     let dyn := dynBasePairAmpK wn (p rel 15) * unitModK (shared ct) +
-      dynBaseDirAmpK wn xi (p rel 16) * unitModK (gp 3 rel) + dynBaseJmpScaleK wn (p rel 18) * jump rel
+      dynBaseDirAmpK wn xi (p rel 16) * unitModK (gp 3 rel) + dynBaseJmpScaleK wn (p rel 18) * jump.get rel
     let scale := 1 + (if sb > 0 then src.boost lv else 0) +
       (if cb > 0 then channelJitterFactorK wn (p rel 25) (ch.gp ct) else 0)
     let (retry,r) := r.nextExp (macRetrySlotK wn (p rel 29))
-    let ownJ := ownJitScaleK wn (p rel 20) * Float.exp (jitVolK (p rel 21)*Float.tanh (gp 4 rel)) * own rel
+    let ownJ := ownJitScaleK wn (p rel 20) * Float.exp (jitVolK (p rel 21)*Float.tanh (gp 4 rel)) * own.get rel
     let pktJ := (r.nextExp (pktJitScaleK wn (p rel 22))).1 *
       Float.exp (jitVolK (p rel 23)*Float.tanh (gp 5 rel))
     let start := h + beaconWait h + src.txNic + src.coupling lv * sb +
-      channelCouplingK wn (p rel 24) (ch.gp ct) * cb + src.tx lv + base + dyn
+      channelCouplingK wn (p rel 24) (ch.gp ct) * cb + src.tx.1 lv + base + dyn
     let reaches (m : Float) :=
       let arrival := start + macRetryBackoffK fail m * retry + scale * ownJ + pktJ
-      arrival + dst.rxNic + dst.rx arrival
+      arrival + dst.rxNic + dst.rx.1 arrival
     let outcome := match x.sample u drop with
       | some why => .error why
       | none => .ok (reaches u)
     return ⟨x,outcome,fun timely => retryMass fail x.drop fun m =>
       let t := reaches m
       timely (t + dst.pause t)⟩
-  let earliest (channelBase : Float) := readyAfter src.pause
-    (stormRelease loss src.storm ch.storm channelBase) pause outage hol
-    (beaconRelease (fun t => Int.ofNat (sw.get t)) beaconWait) dst.pause base src.txNic dst.rxNic
+  -- Use the existing mesh length as a finite witness for the supremum.
+  -- Keep the first pass too. A later check can cross a beacon redraw.
+  let earliest (channelBase t : Float) :=
+    let bound (n : Nat) := readyAfter delays n src.pause
+      (stormRelease loss src.storm ch.storm channelBase) pause outage hol
+      (beaconRelease (fun x => Int.ofNat (sw.get x)) beaconWait) dst.pause base src.txNic dst.rxNic t
+    max (bound 0) (bound m.steps)
   ⟨sw,base,earliest,reach⟩
 
 /-- Device timeline with a linear interpolant per hardware block. -/
@@ -1590,7 +1615,9 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
     let actual := meetsGrid cfg p r (fun j => cap.line.starts[j]!) (fun j => first[(dst,j)]?) b level
     -- A missed sender deadline need not be a missed playback sample.
     -- Separate the portion no alternative packet could rescue at this price.
-    let part := deadlineCounts (physicalDelay cfg p r cap.line.starts[b]! (earliest handed))
+    -- Beyond this point every grid level has expired, even with zero hardware lead.
+    let ready := min (handed + p.knobs.maxLat) (earliest handed)
+    let part := deadlineCounts (physicalDelay cfg p r cap.line.starts[b]! ready)
       level packet actual
     if actual && part.impossible != 0 then
       throw s!"Impossible deadline met at speaker {r.val}, block {b}"
@@ -2489,6 +2516,46 @@ private def testStaticCharge (check : Bool → String → IO Unit) (close : Floa
       (frameCosts #[some (-1 : Float),none] 0 0 1).1 == 0)
     "masking a missing play would erase the propagation credit for that pair"
 
+private def testLossClearance : IO Unit := do
+  let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
+  let fixed : DelayMark Float := ⟨fun _ => 0, fun _ => 0, fun _ => 1, fun _ => 0, fun _ => 0⟩
+  let flat : PathDelays Float := ⟨fixed, fixed, fixed, fixed⟩
+  let held := {fixed with value := fun _ => 2}
+  let redrawAt (x : Float) (t : Float) := if t < x then (0 : Int) else 1
+  check (held.extend 1 4 == 6 && {held with index := redrawAt 5}.extend 1 4 == 4 &&
+    {held with regime := redrawAt 6}.extend 1 4 == 4 &&
+    {held with index := redrawAt 7}.extend 1 4 == 6)
+    "discard an expired delay even if a new mark has the same value"
+  let staged : PathDelays Float := ⟨held, held, held, {held with index := redrawAt 12}⟩
+  check (staged.reach 1 2 3 1 1 1 == 12 && staged.reach 1 2 3 2 1 1 == 15)
+    "read receive jitter at arrival before the receive NIC delay"
+  let queueWait (t x : Float) := max 0 (t-x)
+  let survive z := stormRelease (queueWait z) (queueWait 5) (queueWait 8) 2
+  check (survive 9 3 == 6 && survive 4 3 == 4 && survive 1 3 == 3 && survive 12 9 == 9)
+    "survival waits for loss clearance or the later of local and shifted channel clearance"
+  let wake x := beaconRelease (fun t => if t < (x : Float) then 0 else 1) (fun _ => 2)
+  check (wake 11 8 == 10 && wake 9 8 == 8 && wake 10 8 == 8)
+    "beacon release keeps only a delay protected against regime redraws"
+  let serial last := readyAfter flat 0 (queueWait 3) (survive 9) (queueWait 4) (queueWait 7)
+    (queueWait 8) (wake 11) (queueWait last) 2 1 1 1
+  check (serial 10 == 14 && serial 16 == 16)
+    "serial propagation after overlapping FIFO workloads, then receiver availability"
+  let noWait := fun _ : Float => 0.0
+  check (readyAfter flat 0 (queueWait 3) (survive 9) (queueWait 5) noWait noWait
+      (wake 9) noWait 0 0 0 1 == 8 &&
+    readyAfter flat 0 (queueWait 3) (survive 4) (queueWait 5) noWait noWait
+      (wake 7) noWait 0 0 0 1 == 5)
+    "clear storms before link service and recheck the regime at MAC release"
+  let busy (t : Float) := queueWait (if t < 3 then 4 else if t < 6 then 7 else 8) t
+  let extend (n : Nat) := readyAfter flat n noWait id noWait busy noWait id noWait 0 0 0 1
+  check (extend 0 == 4 && extend 1 == 7 && extend 2 == 8 && extend 3 == 8 &&
+      readyAfter flat 3 noWait id busy noWait noWait id noWait 0 0 0 1 == 4)
+    "new work prolongs a loss interval, while later FIFO arrivals stay behind the packet"
+  let storm := stormRelease busy (queueWait 5) (queueWait 9) 2
+  check (readyAfter flat 2 noWait storm noWait noWait noWait id noWait 0 0 0 1 == 7 &&
+      readyAfter flat 2 noWait storm noWait (queueWait 9) noWait id noWait 0 0 0 1 == 9)
+    "recheck storm overlap on the shifted channel before clearing the link outage"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -2730,7 +2797,8 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "amortize a persistent initial delay over its carrying break-even time"
   let stopped := {p with knobs := {kn with speedBound := 0}}
   let traversed := {p with knobs := {kn with maxLat := kn.speedBound * kn.ermRoundDur}}
-  let lifetime := 1 / swRateHostK (0 : Float)
+  -- Two endpoint hosts, one forward link and one shared channel.
+  let lifetime := 1 / (4 * swRateHostK (0 : Float) * Float.exp 0.5)
   let halved := {stopped with knobs := {kn with speedBound := 0, ermRoundDur := lifetime * Float.log 2}}
   let faster := {traversed with knobs := {kn with maxLat := 2 * kn.speedBound * kn.ermRoundDur}}
   let median := baseRttK (0 : Float) 0 0
@@ -3142,23 +3210,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     check (arrivalCut varied 3 rank == expected) "rank across exponents, adjacent doubles and signed zeros"
   check (arrivalCharge (floats [-1,3]) 1 1 matches .error _)
     "negative prices cannot participate in unsigned rank selection"
-  let queueWait (t x : Float) := max 0 (t-x)
-  let survive z := stormRelease (queueWait z) (queueWait 5) (queueWait 8) 2
-  check (survive 9 3 == 6 && survive 4 3 == 4 && survive 1 3 == 3 && survive 12 9 == 9)
-    "survival waits for loss clearance or the later of local and shifted channel clearance"
-  let wake x := beaconRelease (fun t => if t < (x : Float) then 0 else 1) (fun _ => 2)
-  check (wake 11 8 == 10 && wake 9 8 == 8 && wake 10 8 == 8)
-    "beacon release keeps only a delay protected against regime redraws"
-  let serial last := readyAfter (queueWait 3) (survive 9) (queueWait 4) (queueWait 7)
-    (queueWait 8) (wake 11) (queueWait last) 2 1 1 1
-  check (serial 10 == 14 && serial 16 == 16)
-    "serial propagation after overlapping FIFO workloads, then receiver availability"
-  let noWait := fun _ : Float => 0.0
-  check (readyAfter (queueWait 3) (survive 9) (queueWait 5) noWait noWait
-      (wake 9) noWait 0 0 0 1 == 8 &&
-    readyAfter (queueWait 3) (survive 4) (queueWait 5) noWait noWait
-      (wake 7) noWait 0 0 0 1 == 5)
-    "clear storms before link service and recheck the regime at MAC release"
+  testLossClearance
   let x : LossInputs Float := ⟨false,false,0.25,0.5⟩
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
