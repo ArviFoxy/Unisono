@@ -2234,12 +2234,13 @@ structure WaitingAudit where
   prior : Float := 0
   reporting : Float := 0
   drift : Float := 0
+  joint : Float := 0
 
 private def WaitingAudit.add (a b : WaitingAudit) (f : Float) : WaitingAudit :=
   ⟨⟨a.cost.refit + f*b.cost.refit, a.cost.envelope + f*b.cost.envelope,
     a.cost.priced + f*b.cost.priced⟩, a.bound + f*b.bound,
     a.error + f*b.error, a.margin + f*b.margin, a.slack + f*b.slack,
-    a.prior + f*b.prior, a.reporting + f*b.reporting, a.drift + f*b.drift⟩
+    a.prior + f*b.prior, a.reporting + f*b.reporting, a.drift + f*b.drift, a.joint + f*b.joint⟩
 
 private def auditWaiting (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (d : Decision R) (past future : List (List Float)) (best : Fin R → Float)
@@ -2252,17 +2253,26 @@ private def auditWaiting (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Fl
   let cost := waitingCost cfg p d.previous (row d.forecast) (row future) d.target best
   let margin := score d.forecast z - score d.forecast x + cost.refit
   let slack := score future x - score future z - ceiling
+  let joint := score future x - score future (chooseLater cfg p (row future) d.target x)
   let error := movement d.forecast future
   let prior := movement d.forecast d.reported
   let reporting := movement d.reported past
   let drift := movement past future
   unless cost.bound.isFinite && -tol ≤ cost.refit && -tol ≤ cost.envelope &&
       -tol ≤ margin && -tol ≤ slack && error ≤ cost.envelope + tol &&
-      ceiling ≤ cost.bound + tol && (prior + reporting + drift - error).abs ≤ tol &&
+      joint.isFinite && ceiling + slack ≤ joint + tol && joint ≤ cost.bound + tol &&
+      (prior + reporting + drift - error).abs ≤ tol &&
       (cost.refit + error - margin - slack - ceiling).abs ≤ tol &&
       (!(d.previous.isEmpty || allowDownwardJump cfg p) || cost.refit.abs ≤ tol) do
     throw s!"Waiting cost at {d.start} disagrees with ceiling {ceiling}, refit={cost.refit}, error={error}, margin={margin}, slack={slack}"
-  return ⟨cost,cost.bound,error,margin,slack,prior,reporting,drift⟩
+  return ⟨cost,cost.bound,error,margin,slack,prior,reporting,drift,joint⟩
+
+/-- Only the projected forecast vector identifies a cell. Neither the
+subsequent deliveries nor the duration are known when selecting it. -/
+structure WaitingCase where
+  start : List Float
+  outcome : WaitingSample Float
+  joint : Float
 
 structure WindowAudit where
   terms : WindowTerms Float := ⟨0,0,0,0,0,0,0⟩
@@ -2317,6 +2327,8 @@ structure WindowAudit where
   prefixAllowance : Float := 0
   prefixRefund : Float := 0
   firstShare : Float := 0
+  jointFrames : Float := 0
+  examples : List WaitingCase := []
 
 /-- Average over all scored capture blocks and speakers. Blocks before the
 first sender decision contribute zero to this decision-only diagnostic and
@@ -2345,6 +2357,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut winningFee := 0.0
   let mut limiterShift := 0.0
   let mut waiting : WaitingAudit := {}
+  let mut examples := []
   let mut menu := ({} : WindowAudit).menu
   let mut openingRegret := 0.0
   let mut openingRestriction := 0.0
@@ -2608,6 +2621,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     lateCap := lateCap + f*lateLimit
     pricedLateCap := pricedLateCap + f*pricedLimit
     waiting := waiting.add wcost f
+    let x := (List.finRange R).map (projectOffer cfg p d.previous proposed)
+    examples := ⟨x,⟨f,d.target,future⟩,wcost.joint⟩ :: examples
     menu := ⟨menu.regret + f*loss.regret, menu.priceShift + f*loss.priceShift,
       menu.commonCap + f*loss.commonCap, menu.lowerEndpoint + f*loss.lowerEndpoint,
       menu.forecastCeiling + f*loss.forecastCeiling, menu.descent + f*loss.descent,
@@ -2650,8 +2665,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     throw "The window allowance does not cover its late speaker-blocks"
   let extended := lateBlockLimit penalty ((stop-start)*R)
     (lateCap + (waiting.bound - menu.forecastCeiling)) failures
-  unless extended.isFinite && limit ≤ extended + 1e-8 * (1 + limit.abs) do
-    throw "The one-sided forecast bound is below the measured late count"
+  let joint := lateBlockLimit penalty ((stop-start)*R)
+    (lateCap + (waiting.joint - menu.forecastCeiling)) failures
+  unless extended.isFinite && joint.isFinite && limit ≤ joint + 1e-8 * (1 + limit.abs) &&
+      joint ≤ extended + 1e-8 * (1 + joint.abs) do
+    throw "The joint waiting comparison must lie between the late count and the separate bounds"
   let grossLimit := R.toFloat * fillCap cfg p lastFrame
   let byRevisions := R.toFloat * (p.knobs.maxLat + fillStep cfg p * revisions.toFloat)
   unless prefixAdded ≤ byRevisions + 1e-8 * (1 + byRevisions) &&
@@ -2676,7 +2694,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
     fillSaving*perSecond/cfg.rate,roundSaving*perSecond/cfg.rate,
     revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale,prefixRefund/prefixScale,
-    (ds[0]?).elim 0 (fun d => openingShare cfg p d.renewal)⟩
+    (ds[0]?).elim 0 (fun d => openingShare cfg p d.renewal),scale*(max 0 joint),examples⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -3680,6 +3698,14 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
   -- One speaker needs the full second. The other can start now.
   -- A common cap pays for both. Independent caps pay for only one.
   let uncoupled := {locked with weights := {locked.weights with sync := 0}}
+  let track := {uncoupled with weights := {uncoupled.weights with tracking := 1, latency := 0}}
+  let table := (List.finRange 2).map rows
+  let fit (w : Float) := fitLater cfg track [⟨1,0,table⟩,⟨w,1,table⟩] zero
+  -- A target of 1/2 favors the 1/4 grid point, but 3/4 favors 1.
+  check (cost (chooseLater cfg locked rows 0 clipped) == 2 &&
+      (fit 1) 0 == 0.25 && (fit 3) 0 == 1 && (fit 0) 0 == 0 &&
+      fitLater cfg track [] clipped 0 == 1 && fitLater cfg track [⟨0,1,table⟩] zero 0 == 0)
+    "respect shared sync, block exposure, and absent evidence on the upward grid"
   let uneven := fun r : Fin 2 => if r == 0 then [1.0,1.0,0.0] else [0.0,0.0,0.0]
   let high := fun _ : Fin 2 => (1 : Float)
   let full : List (Fin 2 × Float) := [(0,1),(1,1)]
@@ -4869,6 +4895,46 @@ def summarizeShifted (ts : List Trial) (base : Float) (g : Trial → Float) : St
   let se := if ts.length < 2 then "n/a" else fmtF (Float.sqrt (ss/(n*(n-1)))) 5
   s!"{fmtF (base + mean) 5} (SE {se})"
 
+/-- Split by whole paths. Fit a shared upward command per starting vector
+using only the training half. The held paths play no role in the lookup.
+The paired standard errors within a fold condition on its training data. -/
+private def reportWaitingFit (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (ts : List Trial) : IO Unit := do
+  if ts.length < 2 then return
+  let a := ts.take (ts.length / 2)
+  let b := ts.drop a.length
+  for (train,test) in [(a,b),(b,a)] do
+    let data := train.flatMap fun t => t.audit.examples.map fun e =>
+      (e.start, {e.outcome with weight := t.weight * e.outcome.weight})
+    let mut policy : List (List Float × List Float) := []
+    for (x,_) in data do
+      if policy.any (fun z => z.1 == x) then continue
+      let rows := data.filterMap fun (s,d) => if s == x then some d else none
+      let y := (List.finRange R).map (fitLater cfg p rows fun r => x.getD r.val 0)
+      unless (x.zip y).all (fun (i,j) => i ≤ j) do
+        throw (IO.userError "Fitted command decreased a deadline")
+      policy := (x,y) :: policy
+    let known := fun e : WaitingCase => policy.lookup e.start
+    let gain := fun e : WaitingCase =>
+      let cost := evalBayesErmScoreList cfg p e.outcome.rows e.outcome.target
+      cost e.start - cost ((known e).getD e.start)
+    let total := fun (f : WaitingCase → Float) (t : Trial) =>
+      (t.audit.examples.map fun e => e.outcome.weight * f e).sum
+    let learned := (train.map fun t => t.weight * total gain t).sum / train.length.toFloat
+    let top := (train.map fun t => t.weight * t.audit.waiting.joint).sum / train.length.toFloat
+    unless learned.isFinite && -1e-7 ≤ learned && learned ≤ top + 1e-7 do
+      throw (IO.userError "Shared command lost on its own training sample or exceeded hindsight")
+    for t in test do
+      for e in t.audit.examples do
+        unless gain e ≤ e.joint + 1e-7 * (1+e.joint.abs) do
+          throw (IO.userError "Held command beat the upward minimum")
+    let avg := fun f => summarizeShifted test 0 (total f)
+    IO.println (s!"  joint transfer, cells {policy.length} train gain {fmtF learned 5} " ++
+      s!"held gain {avg gain} regret {avg (fun e => e.joint - gain e)} " ++
+      s!"unseen gain {avg (fun e => if (known e).isSome then 0 else e.joint)} " ++
+      s!"matched {avg (fun e => if (known e).isSome then R.toFloat else 0)} " ++
+      s!"coverage {avg (fun _ => R.toFloat)}")
+
 /-- Use the same paired draws as the parity and service charges. Only the timing
 balance and the playback gap carry independent propagation uncertainty.
 Individual signs can differ from the sign of a population difference. -/
@@ -5352,6 +5418,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       t.result.resumeLimit
     let fromWindows (t : Trial) := windowCharge t.audit.pricedFrames t
     let fromWaiting (t : Trial) := windowCharge t.audit.waitingFrames t
+    let fromJoint (t : Trial) := windowCharge t.audit.jointFrames t
     -- The floor counts from the first output. Compare it only with costs
     -- accrued on exactly that prefix, preserving each seed's likelihood.
     let sum (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum
@@ -5392,13 +5459,15 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         let value := t.result.costs.weightedSum weights
         let tol := 1e-8 * (1 + value)
         unless (charge schedule t).isFinite && (charge fromWindows t).isFinite &&
-            (charge fromWaiting t).isFinite && charge fromWindows t ≤ charge fromWaiting t + tol &&
+            (charge fromWaiting t).isFinite && (charge fromJoint t).isFinite &&
+            charge fromWindows t ≤ charge fromJoint t + tol && charge fromJoint t ≤ charge fromWaiting t + tol &&
             t.arrival.floor ≤ value + tol && value ≤ charge schedule t + tol &&
             schedule t ≤ fromWindows t + 1e-8 * (1 + schedule t) do
           throw (IO.userError "Inconsistent prefix floor, playback, schedule or commitment charge")
       reportCharge "schedule" schedule false
       reportCharge "commitment" fromWindows true
       reportCharge "waiting" fromWaiting true
+      reportCharge "joint waiting" fromJoint true
     IO.println (s!"  startup debit /s {mean (fun t => weights.missed * t.causes.startup)} " ++
       s!"commitment charge excluding startup {mean (fun t => ({chargedCosts t with
         missed := fromWindows t - t.causes.startup}).weightedSum weights)} " ++
@@ -5760,6 +5829,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"forecast margin {mean (·.audit.waiting.margin)} slack {mean (·.audit.waiting.slack)}")
     IO.println (s!"  waiting, prior {mean (·.audit.waiting.prior)} " ++
       s!"reporting {mean (·.audit.waiting.reporting)} drift {mean (·.audit.waiting.drift)}")
+    IO.println (s!"  joint waiting, gain {mean (·.audit.waiting.joint)} " ++
+      s!"excess {mean (fun t => t.audit.waiting.joint - t.audit.menu.forecastCeiling)} " ++
+      s!"saving {mean (fun t => t.audit.waiting.bound - t.audit.waiting.joint)}")
+    reportWaitingFit cfg params trials.reverse
     IO.println (s!"  fixed offers at opening, regret {mean (·.audit.openingRegret)} " ++
       s!"restriction {mean (·.audit.openingRestriction)}")
     IO.println s!"  hysteresis {term (·.hysteresis)} prior {term (·.prior)} reporting {term (·.reporting)}"

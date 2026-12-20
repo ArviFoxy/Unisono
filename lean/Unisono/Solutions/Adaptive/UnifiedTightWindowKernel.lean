@@ -552,6 +552,39 @@ def waitingCost [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
   let x := projectOffer cfg p prev best
   ⟨forecastRefit cfg p prev q tgt best, waitingEnvelope cfg p q receipts x, pricedWaiting cfg p receipts tgt x⟩
 
+/-- Reoptimize the common synchronization anchor and all speaker levels,
+allowing only increases from x. With future rows this is a hindsight
+benchmark. With predicted rows it uses only the sender's inputs. -/
+def chooseLater (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (rows : Fin R → List K) (tgt : K) (x : Fin R → K) : Fin R → K :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  let floor := (List.finRange R).map fun r => idx (x r)
+  chooseIndexedLevels cfg p rows tgt fun r j => max j (floor.getD r.val 0)
+
+/-- A target and receipt window weighted by the blocks it actually
+covers. The weight can also include the path's likelihood. -/
+structure WaitingSample (K : Type) where
+  weight : K
+  target : K
+  rows : List (List K)
+
+def waitingTotal (data : List (WaitingSample K)) (f : WaitingSample K → K) : K :=
+  data.foldr (fun d a => sAdd (sMul d.weight (f d)) a) s0
+
+/-- Fit one joint command for all observations with the same starting
+vector. Average the target as well as the table. Empty evidence leaves
+the command unchanged. Only training observations belong in data. -/
+def fitLater (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (data : List (WaitingSample K)) (x : Fin R → K) : Fin R → K :=
+  let mass := waitingTotal data (fun _ => s1)
+  if AlgScalar.lt s0 mass then
+    let mean := fun f => sDiv (waitingTotal data f) mass
+    let rows := (List.finRange R).map fun r =>
+      (List.range (max 1 p.knobs.latGrid + 1)).map fun j =>
+        mean fun d => (d.rows.getD r.val []).getD j s1
+    chooseLater cfg p (fun r => rows.getD r.val []) (mean WaitingSample.target) x
+  else x
+
 /-- The physical service time priced on the sender's delay grid. -/
 def physicalDelay (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (capture arrival : K) : K :=

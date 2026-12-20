@@ -1346,6 +1346,38 @@ theorem unifiedTightSolution_excess_le_commitments_sub_arrival {M : Type}
     ENNReal.div_le_div_right (lintegral_mono fun q =>
       schedulePrefix_le_commitmentPrefix dep la c hk t q (lo t q) (hi t q) (N t q)) _)
 
+/-- Preserve both comparisons through every physical correction and
+the long-run prior integral. The cutoffs can depend on the full path. -/
+theorem jointWaiting_rates (lo hi N : Time → UnifiedSpace H R → ℕ) :
+    let rate (f : CommitmentCharge → ℝ) := longRun fun t => ∫⁻ q, commitmentPrefix dep la c hk t q
+      (lo t q) (hi t q) (N t q) f ∂unifiedMeasure
+    rate CommitmentCharge.actual ≤ rate CommitmentCharge.joint ∧
+      rate CommitmentCharge.joint ≤ rate CommitmentCharge.waiting := by
+  intro rate
+  have mono (f g : CommitmentCharge → ℝ)
+      (h : ∀ t q, commitmentOutputs dep la c hk t q (lo t q) (hi t q) (N t q) f ≤
+        commitmentOutputs dep la c hk t q (lo t q) (hi t q) (N t q) g) : rate f ≤ rate g := by
+    unfold rate longRun
+    exact limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (lintegral_mono fun q =>
+        add_le_add le_rfl (mul_le_mul_right (h t q) _)) _)
+  have h (t q) := commitmentOutputs_joint dep la c hk t q (lo t q) (hi t q) (N t q)
+  exact ⟨mono _ _ (fun t q => (h t q).1),mono _ _ (fun t q => (h t q).2)⟩
+
+/-- Replace the ceiling loss by the largest upward improvement on the
+joint grid. Retain the new command's synchronization cost, the other
+sender losses, startup and all request corrections under the full prior. -/
+theorem unifiedTightSolution_excess_le_jointWaiting_sub_arrival {M : Type}
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ)
+    (lo hi N : Time → UnifiedSpace H R → ℕ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    (longRun fun t => ∫⁻ q, commitmentPrefix dep la c hk t q
+      (lo t q) (hi t q) (N t q) CommitmentCharge.joint ∂unifiedMeasure) -
+        Arrival.arrivalFloor dep la c kn.speedBound := by
+  exact (unifiedTightSolution_excess_le_commitments_sub_arrival dep la c hk τ hτ lo hi N).trans
+    (tsub_le_tsub (jointWaiting_rates dep la c hk lo hi N).1 le_rfl)
+
 /-- Bound the forecast ceiling by the error on longer deadlines,
 capped by the cost of waiting for them. Keep all six objectives,
 startup and the physical request corrections in the full prior.
@@ -1358,13 +1390,8 @@ theorem unifiedTightSolution_excess_le_waiting_sub_arrival {M : Type}
     (longRun fun t => ∫⁻ q, commitmentPrefix dep la c hk t q
       (lo t q) (hi t q) (N t q) CommitmentCharge.waiting ∂unifiedMeasure) -
         Arrival.arrivalFloor dep la c kn.speedBound := by
-  refine (unifiedTightSolution_excess_le_commitments_sub_arrival dep la c hk τ hτ lo hi N).trans
-    (tsub_le_tsub ?_ le_rfl)
-  unfold longRun
-  refine limsup_le_limsup (Eventually.of_forall fun t =>
-    ENNReal.div_le_div_right (lintegral_mono fun q => ?_) _)
-  exact add_le_add le_rfl (mul_le_mul_right
-    (commitmentOutputs_le_waiting dep la c hk t q (lo t q) (hi t q) (N t q)) _)
+  exact (unifiedTightSolution_excess_le_jointWaiting_sub_arrival dep la c hk τ hτ lo hi N).trans
+    (tsub_le_tsub (jointWaiting_rates dep la c hk lo hi N).2 le_rfl)
 
 /-- Remove only the negative initial targets. Stale synchronization, missing
 references, and every other reason for silence remain charged. -/

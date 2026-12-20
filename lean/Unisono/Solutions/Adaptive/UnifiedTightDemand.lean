@@ -545,18 +545,32 @@ theorem commitmentBlockLimit_eq (lo hi N : ℕ) :
 
 omit [Fintype H] in
 include hk in
+theorem commitmentBlockLimit_joint (lo hi N : ℕ) :
+    let limit (f : CommitmentCharge → ℝ) := commitmentBlockLimit dep la c p kn lo hi N f
+    limit CommitmentCharge.actual ≤ limit CommitmentCharge.joint ∧
+    limit CommitmentCharge.joint ≤ limit CommitmentCharge.waiting := by
+  intro limit
+  let a := commitmentMenu dep la c kn (unifiedWorld dep p) lo hi N
+  have mono (f g : CommitmentCharge → ℝ) (h : ∀ n, f (a n) ≤ g (a n)) :
+      limit f ≤ limit g := by
+    dsimp only [limit, commitmentBlockLimit, lateBlockLimit]
+    split
+    · exact le_rfl
+    split
+    next hp =>
+      exact div_le_div_of_nonneg_right (sum_le_sum fun n _ => h n)
+        (le_of_lt (of_decide_eq_true hp))
+    · exact le_rfl
+  have h := commitmentMenu_joint dep la c kn (unifiedWorld dep p) hk lo hi N
+  exact ⟨mono _ _ (fun n => (h n).1), mono _ _ (fun n => (h n).2)⟩
+
+omit [Fintype H] in
+include hk in
 theorem commitmentBlockLimit_le_waiting (lo hi N : ℕ) :
     commitmentBlockLimit dep la c p kn lo hi N ≤
       commitmentBlockLimit dep la c p kn lo hi N CommitmentCharge.waiting := by
-  dsimp only [commitmentBlockLimit, lateBlockLimit]
-  split
-  · exact le_rfl
-  split
-  next h =>
-    exact div_le_div_of_nonneg_right
-      (sum_le_sum fun n _ => commitmentMenu_le_waiting dep la c kn _ hk lo hi N n)
-      (le_of_lt (of_decide_eq_true h))
-  · exact le_rfl
+  obtain ⟨h₁,h₂⟩ := commitmentBlockLimit_joint dep la c hk p lo hi N
+  exact h₁.trans h₂
 
 def speakerAdjustment (r : Fin R) (B I : Finset ℕ) : ℝ :=
   requestAdjustment B I (AlgConfig.ofDeployment dep).capBlock (handoverPrice dep la c hk p r B)
@@ -626,14 +640,24 @@ def commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ)
   (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (commitmentFrameLimit dep la c hk p (handoversBefore dep p T)
     (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r))) lo hi N charge)
 
+theorem commitmentOutputs_joint (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
+    let out (f : CommitmentCharge → ℝ) := commitmentOutputs dep la c hk T p lo hi N f
+    out CommitmentCharge.actual ≤ out CommitmentCharge.joint ∧
+    out CommitmentCharge.joint ≤ out CommitmentCharge.waiting := by
+  intro out
+  let limit (f : CommitmentCharge → ℝ) := commitmentBlockLimit dep la c p kn lo hi N f
+  have mono (f g : CommitmentCharge → ℝ) (h : limit f ≤ limit g) : out f ≤ out g := by
+    unfold out commitmentOutputs commitmentFrameLimit
+    refine mul_le_mul_right (ENNReal.ofReal_le_ofReal ?_) _
+    exact add_le_add (mul_le_mul_of_nonneg_left (add_le_add h le_rfl) (Nat.cast_nonneg _)) le_rfl
+  obtain ⟨h₁,h₂⟩ := commitmentBlockLimit_joint dep la c hk p lo hi N
+  exact ⟨mono _ _ h₁,mono _ _ h₂⟩
+
 theorem commitmentOutputs_le_waiting (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
     commitmentOutputs dep la c hk T p lo hi N ≤
       commitmentOutputs dep la c hk T p lo hi N CommitmentCharge.waiting := by
-  unfold commitmentOutputs commitmentFrameLimit
-  refine mul_le_mul_right (ENNReal.ofReal_le_ofReal ?_) _
-  exact add_le_add (mul_le_mul_of_nonneg_left
-    (add_le_add (commitmentBlockLimit_le_waiting dep la c hk p lo hi N) le_rfl)
-    (Nat.cast_nonneg _)) le_rfl
+  obtain ⟨h₁,h₂⟩ := commitmentOutputs_joint dep la c hk T p lo hi N
+  exact h₁.trans h₂
 
 theorem scheduled_le_commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
     (unifiedWorld dep p).accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T ≤

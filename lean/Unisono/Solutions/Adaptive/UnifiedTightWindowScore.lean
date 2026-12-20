@@ -689,6 +689,269 @@ theorem waitingGain_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact add_le_add ((forecastRefit_greatest cfg p prev q tgt hm hs).2 ⟨z,hz,rfl⟩)
     ((waitingEnvelope_greatest cfg p q receipts x hx hm).2 ⟨z,hz,rfl⟩)
 
+/-- Search the entire upper part of the grid, keeping the shared
+anchor. No assumption on the delivery table or its accuracy is needed. -/
+theorem chooseLater_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (q : Fin R → List ℝ) (tgt : ℝ) {x : Fin R → ℝ} (hx : x ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let y := chooseLater cfg p q tgt x
+    let D := evalBayesErmScore cfg p q tgt
+    y ∈ laterCommands p x ∧ ∀ z ∈ laterCommands p x, D y ≤ D z := by
+  obtain ⟨i,hi⟩ := hx
+  let g := max 1 p.knobs.latGrid
+  let pt := gridPoint g p.knobs.maxLat
+  let floors := (List.finRange R).map fun r => gridFloorIdx g p.knobs.maxLat (x r)
+  let idx := fun (r : Fin R) j => max j (floors.getD r.val 0)
+  let raw := fun (k : Fin R → ℕ) r => pt (max (k r) (i r))
+  have e (r : Fin R) (j : ℕ) : idx r j = max j (i r) := by
+    unfold idx floors
+    rw [finRange_map_getD, (hi r).1, gridFloorIdx_gridPoint hm (hi r).2]
+  obtain ⟨⟨_,⟨k,hk,rfl⟩,ey⟩,h⟩ := projected_minimum cfg p [] q tgt raw idx hm hs
+    (fun k hk r => by rw [e]; exact ⟨rfl,max_le (hk r) (hi r).2⟩)
+  intro y D
+  have hmono := drain_grid_mono p hm.le
+  have eq : y = raw k := ey.symm
+  refine ⟨eq.symm ▸ ?_,?_⟩
+  · exact ⟨⟨fun r => max (k r) (i r),fun r => ⟨rfl,max_le (hk r) (hi r).2⟩⟩,
+      fun r => (hi r).1.trans_le (hmono (le_max_right ..))⟩
+  · rintro z ⟨⟨j,hj⟩,hle⟩
+    have ez : raw j = z := funext fun r => hmono.map_max.trans
+      ((congrArg₂ max (hj r).1.symm (hi r).1.symm).trans (max_eq_left (hle r)))
+    exact h z ⟨j,fun r => (hj r).2,ez⟩
+
+/-! ## What can one command recover before seeing the deliveries? -/
+
+private theorem waitingTotal_cons (d : WaitingSample ℝ) (ds : List (WaitingSample ℝ))
+    (f : WaitingSample ℝ → ℝ) :
+    waitingTotal (d :: ds) f = d.weight * f d + waitingTotal ds f := rfl
+
+private theorem waitingTotal_sub (ds : List (WaitingSample ℝ))
+    (f g : WaitingSample ℝ → ℝ) :
+    waitingTotal ds (fun d => f d - g d) = waitingTotal ds f - waitingTotal ds g := by
+  induction ds with
+  | nil => exact (sub_zero (0 : ℝ)).symm
+  | cons d ds ih => rw [waitingTotal_cons, waitingTotal_cons, waitingTotal_cons, ih, mul_sub]; ring
+
+private theorem waitingTotal_sum (ds : List (WaitingSample ℝ))
+    (c : ℝ) (f : Fin R → WaitingSample ℝ → ℝ) :
+    waitingTotal ds (fun d => c + ∑ r, f r d) =
+      waitingTotal ds (fun _ => 1) * c + ∑ r, waitingTotal ds (f r) := by
+  induction ds with
+  | nil =>
+    have h (f : WaitingSample ℝ → ℝ) : waitingTotal [] f = 0 := rfl
+    simp only [h,zero_mul,Finset.sum_const_zero,add_zero]
+  | cons d ds ih =>
+    simp only [waitingTotal_cons, ih, Finset.sum_add_distrib, mul_add, Finset.mul_sum, mul_one]
+    ring
+
+/-- The squared target cancels in a comparison, so the target and the
+two receipt probabilities enter only through their weighted means. -/
+private theorem waitingTotal_prices (ds : List (WaitingSample ℝ))
+    (l t b x y : ℝ) (u v : WaitingSample ℝ → ℝ)
+    (hm : 0 < waitingTotal ds (fun _ => 1)) :
+    let price := fun z q m => l*z + t*(z-m)^2 + b*q
+    let a := waitingTotal ds (fun _ => 1)
+    let m := waitingTotal ds WaitingSample.target / a
+    waitingTotal ds (fun d => price x (u d) d.target - price y (v d) d.target) =
+      a * (price x (waitingTotal ds u / a) m - price y (waitingTotal ds v / a) m) := by
+  intro price a m
+  have h (zs : List (WaitingSample ℝ)) :
+      waitingTotal zs (fun d => price x (u d) d.target - price y (v d) d.target) =
+        waitingTotal zs (fun _ => 1) * (l*(x-y) + t*(x^2-y^2)) -
+          2*t*(x-y)*waitingTotal zs WaitingSample.target + b*(waitingTotal zs u - waitingTotal zs v) := by
+    induction zs with
+    | nil =>
+      have e (f : WaitingSample ℝ → ℝ) : waitingTotal [] f = 0 := rfl
+      simp only [e,zero_mul,mul_zero,sub_zero,add_zero]
+    | cons d zs ih =>
+      simp only [waitingTotal_cons, ih]
+      unfold price
+      ring
+  rw [h]
+  dsimp only [price,m,a]
+  field_simp
+  ring
+
+private def waitingRows (g : ℕ) (ds : List (WaitingSample ℝ)) (r : Fin R) : List ℝ :=
+  (List.range (g+1)).map fun j =>
+    waitingTotal ds (fun d => (d.rows.getD r.val []).getD j 1) / waitingTotal ds (fun _ => 1)
+
+private theorem waitingRows_at (g : ℕ) (ds : List (WaitingSample ℝ)) (r : Fin R)
+    {j : ℕ} (hj : j ≤ g) :
+    (waitingRows g ds r).getD j 1 =
+      waitingTotal ds (fun d => (d.rows.getD r.val []).getD j 1) / waitingTotal ds (fun _ => 1) := by
+  unfold waitingRows
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using Nat.lt_succ_of_le hj),
+    Option.getD_some, List.getElem_map, List.getElem_range]
+
+def waitingScore (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (d : WaitingSample ℝ) :=
+  evalBayesErmScore cfg p (fun r => d.rows.getD r.val []) d.target
+
+private theorem waitingTotal_compare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (ds : List (WaitingSample ℝ)) (ha : 0 < waitingTotal ds (fun _ => 1))
+    {x y : Fin R → ℝ} (hx : x ∈ gridCommands p R) (hy : y ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let a := waitingTotal ds (fun _ => 1)
+    let D := evalBayesErmScore cfg p (waitingRows (max 1 p.knobs.latGrid) ds)
+      (waitingTotal ds WaitingSample.target / a)
+    waitingTotal ds (fun d => waitingScore cfg p d x - waitingScore cfg p d y) =
+      a * (D x - D y) := by
+  intro a D
+  obtain ⟨i,hi⟩ := hx
+  obtain ⟨j,hj⟩ := hy
+  let w := p.weights
+  let b := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+  let f := fun r (d : WaitingSample ℝ) =>
+    (w.latency*x r + w.tracking*(x r-d.target)^2 + b*(d.rows.getD r.val []).getD (i r) 1) -
+    (w.latency*y r + w.tracking*(y r-d.target)^2 + b*(d.rows.getD r.val []).getD (j r) 1)
+  have split (d : WaitingSample ℝ) : waitingScore cfg p d x - waitingScore cfg p d y =
+      gridSpread p x - gridSpread p y + ∑ r, f r d := by
+    unfold waitingScore
+    rw [evalBayesErmScore_split cfg p _ _ hi hm hs, evalBayesErmScore_split cfg p _ _ hj hm hs,
+      add_sub_add_comm, ← Finset.sum_sub_distrib]
+  simp only [split]
+  rw [waitingTotal_sum, show D x = _ from evalBayesErmScore_split cfg p _ _ hi hm hs,
+    show D y = _ from evalBayesErmScore_split cfg p _ _ hj hm hs,
+    add_sub_add_comm, ← Finset.sum_sub_distrib, mul_add, Finset.mul_sum]
+  refine congrArg (_ + ·) (Finset.sum_congr rfl fun r _ => ?_)
+  rw [waitingRows_at _ ds _ (hi r).2, waitingRows_at _ ds _ (hj r).2]
+  exact waitingTotal_prices ds w.latency w.tracking b (x r) (y r)
+    (fun d => (d.rows.getD r.val []).getD (i r) 1)
+    (fun d => (d.rows.getD r.val []).getD (j r) 1) ha
+
+private theorem waitingTotal_mass (ds : List (WaitingSample ℝ))
+    (hw : ∀ d ∈ ds, 0 ≤ d.weight) :
+    0 < waitingTotal ds (fun _ => 1) ∨ ∀ f, waitingTotal ds f = 0 := by
+  induction ds with
+  | nil => exact Or.inr fun _ => rfl
+  | cons d ds ih =>
+    have hd : 0 ≤ d.weight := hw d List.mem_cons_self
+    rcases ih (fun z hz => hw z (List.mem_cons_of_mem _ hz)) with h|h
+    · exact Or.inl (by rw [waitingTotal_cons, mul_one]; exact add_pos_of_nonneg_of_pos hd h)
+    rcases hd.eq_or_lt with e|p
+    · exact Or.inr fun f => by rw [waitingTotal_cons, ← e, zero_mul, h, add_zero]
+    · exact Or.inl (by rw [waitingTotal_cons, mul_one, h, add_zero]; exact p)
+
+/-- With the starting vector fixed, the weighted mean table and target
+give a single command of least weighted score. Weights can depend on
+the outcome, in particular on how long the command remained active. -/
+theorem fitLater_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (ds : List (WaitingSample ℝ)) (hw : ∀ d ∈ ds, 0 ≤ d.weight)
+    {x : Fin R → ℝ} (hx : x ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let y := fitLater cfg p ds x
+    let cost := fun z => waitingTotal ds (fun d => waitingScore cfg p d z)
+    y ∈ laterCommands p x ∧ ∀ z ∈ laterCommands p x, cost y ≤ cost z := by
+  intro y cost
+  let a := waitingTotal ds (fun _ => 1)
+  rcases waitingTotal_mass ds hw with ha|ha
+  · let q := waitingRows (max 1 p.knobs.latGrid) ds (R := R)
+    let t := waitingTotal ds WaitingSample.target / a
+    have e : y = chooseLater cfg p q t x := by
+      have h : decide (0 < a) = true := decide_eq_true ha
+      have rows : (fun r : Fin R => ((List.finRange R).map q).getD r.val []) = q :=
+        funext (finRange_map_getD q [])
+      change (if decide (0 < a) then
+        chooseLater cfg p (fun r => ((List.finRange R).map q).getD r.val []) t x else x) = _
+      rw [ite_eq_left h,rows]
+    obtain ⟨hy,h⟩ := chooseLater_minimum cfg p q t hx hm hs
+    rw [e]
+    refine ⟨hy,fun z hz => sub_nonpos.mp ?_⟩
+    unfold cost
+    rw [← waitingTotal_sub, waitingTotal_compare cfg p ds ha hy.1 hz.1 hm hs]
+    exact mul_nonpos_of_nonneg_of_nonpos ha.le (sub_nonpos.mpr (h z hz))
+  · have hy : y = x := by
+      dsimp only [y,fitLater]
+      split
+      next h => exact False.elim ((of_decide_eq_true h : 0 < a).ne (ha _).symm)
+      · rfl
+    rw [hy]
+    exact ⟨⟨hx,le_rfl⟩,fun _ _ => (ha _).trans_le (ha _).symm.le⟩
+
+/-- Separate improvement by a single shared decision from improvement
+that requires choosing again on each outcome. The residual is the least
+possible over the same upward commands, including doing nothing. -/
+theorem fitLater_balance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (ds : List (WaitingSample ℝ)) (hw : ∀ d ∈ ds, 0 ≤ d.weight)
+    {x : Fin R → ℝ} (hx : x ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let y := fitLater cfg p ds x
+    let D := waitingScore cfg p
+    let best := fun d : WaitingSample ℝ => chooseLater cfg p (fun r => d.rows.getD r.val []) d.target x
+    let gain := fun z => waitingTotal ds (fun d => D d x - D d z)
+    let loss := fun z => waitingTotal ds (fun d => D d z - D d (best d))
+    IsGreatest (gain '' laterCommands p x) (gain y) ∧
+      IsLeast (loss '' laterCommands p x) (loss y) ∧
+      0 ≤ gain y ∧ 0 ≤ loss y ∧
+      waitingTotal ds (fun d => D d x - D d (best d)) = gain y + loss y := by
+  intro y D best gain loss
+  obtain ⟨hy,h⟩ := fitLater_minimum cfg p ds hw hx hm hs
+  refine ⟨⟨⟨_,hy,rfl⟩,?_⟩,⟨⟨_,hy,rfl⟩,?_⟩,?_,?_,?_⟩
+  · rintro _ ⟨z,hz,rfl⟩
+    unfold gain
+    rw [waitingTotal_sub,waitingTotal_sub]
+    exact sub_le_sub le_rfl (h z hz)
+  · rintro _ ⟨z,hz,rfl⟩
+    unfold loss
+    rw [waitingTotal_sub,waitingTotal_sub]
+    exact sub_le_sub (h z hz) le_rfl
+  · unfold gain
+    rw [waitingTotal_sub]
+    exact sub_nonneg.mpr (h x ⟨hx,le_rfl⟩)
+  · have aux (zs : List (WaitingSample ℝ)) (hn : ∀ d ∈ zs, 0 ≤ d.weight) :
+        0 ≤ waitingTotal zs (fun d => D d y - D d (best d)) := by
+      induction zs with
+      | nil => exact le_rfl
+      | cons d zs ih =>
+        rw [waitingTotal_cons]
+        exact add_nonneg (mul_nonneg (hn d List.mem_cons_self) (sub_nonneg.mpr
+          ((chooseLater_minimum cfg p (fun r => d.rows.getD r.val []) d.target hx hm hs).2 y hy)))
+          (ih fun z hz => hn z (List.mem_cons_of_mem _ hz))
+    exact aux ds hw
+  · unfold gain loss
+    rw [waitingTotal_sub,waitingTotal_sub,waitingTotal_sub]
+    exact (sub_add_sub_cancel _ _ _).symm
+
+/-- The gain used in the playback comparison for one weighted
+observation at starting vector x. The weight is applied by waitingTotal. -/
+def observedWaitingGain (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (x : Fin R → ℝ) (d : WaitingSample ℝ) : ℝ :=
+  let q := fun r : Fin R => d.rows.getD r.val []
+  waitingScore cfg p d x - waitingScore cfg p d (chooseLater cfg p q d.target x)
+
+/-- For each starting vector, charge the signed improvement transferred
+from training, the penalty relative to refitting on the scored sample,
+and the remaining loss from sharing one command. The last two terms are
+nonnegative even for a previously unseen start with empty training data.
+None of these identities requires independent or identically distributed
+observations. The fitted test command is used only to measure the split. -/
+theorem fitLater_transfer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (train test : List (WaitingSample ℝ))
+    (htrain : ∀ d ∈ train, 0 ≤ d.weight) (htest : ∀ d ∈ test, 0 ≤ d.weight)
+    {x : Fin R → ℝ} (hx : x ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let a := fitLater cfg p train x
+    let b := fitLater cfg p test x
+    let D := waitingScore cfg p
+    let best := fun d : WaitingSample ℝ => chooseLater cfg p (fun r => d.rows.getD r.val []) d.target x
+    let held := waitingTotal test (fun d => D d x - D d a)
+    let transfer := waitingTotal test (fun d => D d a - D d b)
+    let residual := fun z => waitingTotal test (fun d => D d z - D d (best d))
+    0 ≤ transfer ∧ 0 ≤ residual b ∧
+      waitingTotal test (observedWaitingGain cfg p x) = held + transfer + residual b ∧
+      IsLeast (residual '' laterCommands p x) (residual b) := by
+  intro a b D best held transfer residual
+  have hfit : a ∈ laterCommands p x := (fitLater_minimum cfg p train htrain hx hm hs).1
+  obtain ⟨_,hmin,_,hres,hsum⟩ := fitLater_balance cfg p test htest hx hm hs
+  refine ⟨?_,hres,?_,hmin⟩
+  · unfold transfer
+    rw [waitingTotal_sub]
+    exact sub_nonneg.mpr ((fitLater_minimum cfg p test htest hx hm hs).2 a hfit)
+  · refine hsum.trans (congrArg (· + residual b) ?_)
+    change waitingTotal test (fun d => D d x - D d b) = held + transfer
+    unfold held transfer
+    rw [waitingTotal_sub,waitingTotal_sub,waitingTotal_sub,sub_add_sub_cancel]
+
 private theorem score_gap_raw (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → AlgSpeakerStats ℝ) (x y : Fin R → ℝ) {i j : Fin R → ℕ}
     (hi : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
