@@ -23,6 +23,17 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {K H Msg : Type} {R : Nat}
 
+/-- Negative part of a device's initial time, averaged over its normal draw. -/
+def meanEarlyStart [WorldScalar K] (pi : K) : K :=
+  sMul (sQ 1 4) (sDiv s1 (AlgScalar.sqrt (sMul (sQ 2 1) pi)))
+
+/-- Expected outputs strictly before source frame zero, per speaker.
+Only the clock envelope and the last partial sample separate the bounds. -/
+def preCaptureBounds [WorldScalar K] (pi rate : K) : K × K :=
+  let lead := meanEarlyStart pi
+  (sMul (sMul rate (sExp (sNeg maxClockLogRateK))) lead,
+    sAdd (sMul (sMul rate (sExp maxClockLogRateK)) lead) s1)
+
 /-- Maximum physical time to a local timer with reading increment `delay`. -/
 def probeWaitSeconds [WorldScalar K] (delay : K) : K :=
   sMul (sExp maxClockLogRateK) delay

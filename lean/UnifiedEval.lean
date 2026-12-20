@@ -809,6 +809,8 @@ structure ArrivalAudit where
   interruption : Float := 0
   restartGain : Float := 0
   beforeSource : Float := 0
+  beforeZero : Float := 0
+  floorFromZero : Float := 0
   adjacent : Float := 0
   capped : Float := 0
   allowance : Float := 0
@@ -1091,6 +1093,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let forced := closed.count + extraMisses
     let priced := pricedShortage fraction closed.count extraMisses unpaid
     let early := closed.early
+    let prior := d.line.before 0
+    unless prior ≤ early do throw "A pre-capture output escaped the unavoidable miss count"
     let adjacent := closed.adjacent
     let gap := crossingGap s frames.toFloat samples.toFloat adjacent.toFloat
     let deficit := gap + crossingLoss s * priced
@@ -1177,6 +1181,7 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       forced := result.forced + weights.missed * forced.toFloat / scale
       interruption := result.interruption + weights.missed * (priced - forced.toFloat) / scale
       shortage := result.shortage + weights.missed * extraMisses.toFloat / scale
+      beforeZero := result.beforeZero + prior.toFloat / scale
       beforeSource := result.beforeSource + weights.missed * early.toFloat / scale
       adjacent := result.adjacent + adjacent.toFloat / scale
       capped := result.capped + debit
@@ -1250,7 +1255,15 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let combined := max recovered (min ceiling jointFuture)
   let previous := max combined (min ceiling withBreaks)
   let finalFloor := max previous (min ceiling jointRecovered)
+  -- Compare the same witnesses on [0,T). The maximum output rate
+  -- caps the remaining floor, after subtracting the common misses.
+  let raw := max (max result.floor withBreaks) (max jointFuture jointRecovered)
+  let refund := weights.missed * result.beforeZero
+  unless (min ceiling raw - finalFloor).abs ≤ 1e-8 * (1 + finalFloor) &&
+      refund ≤ raw + 1e-8 * (1 + raw) do
+    throw "Pre-capture misses or the unclipped arrival witnesses disagree with the floor"
   return {result with
+    floorFromZero := min ceiling (max 0 (raw - refund))
     jointRecoveryGain := finalFloor - previous
     floor := finalFloor, restartGain := previous - combined, jointAdvanceGain := combined - recovered
     recoveryGain := recovered - best, advanceGain := improved - min result.floor ceiling
@@ -2219,6 +2232,43 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       s!"coldBlocked={blocked} priorCharge={charge}]"
   return msg
 
+/-- Disjoint snapshots at requests without fresh synchronization. These
+describe the sender's state, without assuming a message could arrive in time. -/
+inductive SyncWait where
+  | noEdge | expired | capture | schedule | budget | ready
+  deriving BEq
+
+def syncWait (p : DerivedParams Float) (sender : AlgState (Fin H) R Float)
+    (h : Fin H) (now : Float) : SyncWait :=
+  match lookupEdge sender.edges h with
+  | none => .noEdge
+  | some edge =>
+    if p.fenceAge < now - edge.refTime then .expired
+    else if sender.levels.isEmpty then
+      if sender.capCount == 0 then .capture else .schedule
+    else if (syncInfoFor p sender h now).ready then .ready else .budget
+
+structure SyncWaitCounts (α : Type) where
+  noEdge : α
+  expired : α
+  capture : α
+  schedule : α
+  budget : α
+  ready : α
+  deriving Inhabited
+
+def SyncWaitCounts.add (a : SyncWaitCounts Nat) (reason : SyncWait) (n : Nat) : SyncWaitCounts Nat :=
+  match reason with
+  | .noEdge => {a with noEdge := a.noEdge+n}
+  | .expired => {a with expired := a.expired+n}
+  | .capture => {a with capture := a.capture+n}
+  | .schedule => {a with schedule := a.schedule+n}
+  | .budget => {a with budget := a.budget+n}
+  | .ready => {a with ready := a.ready+n}
+
+def SyncWaitCounts.rates (a : SyncWaitCounts Nat) (rate : Nat → Float) : SyncWaitCounts Float :=
+  ⟨rate a.noEdge, rate a.expired, rate a.capture, rate a.schedule, rate a.budget, rate a.ready⟩
+
 structure Trial where
   result : Measured
   switches : Nat
@@ -2240,7 +2290,7 @@ structure Trial where
   inGateStale : Float
   staticSq : Float
   staticEnvelope : Float
-  riskBlocked : Float
+  wait : SyncWaitCounts Float
   policy : Float
   duringRise : Float
   causes : FreshCounts Float
@@ -2291,7 +2341,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let handover := world.cap.callbacks[0]!.atT
   let probeBy := handover + probeWaitSeconds (initialTick cfg params)
   let mut probed := false
-  let mut riskBlocked := 0
+  let mut wait : SyncWaitCounts Nat := default
   let mut prev := -(1.0/0)
   while let some (key,ev) := queue.minEntry? do
     let t := key.1
@@ -2414,16 +2464,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       traces := traces.modify r.val (fun tr => recordBlock world.outs[r].line t h.val cfg.capBlock
         params.lookahead held act.plays w fresh (startupCutoff cfg params r) rise
         (assocGet rx.lastPlayed r none) reason tr probe awaiting)
-      -- Of the samples muted without fresh sync, count those where the
-      -- sender currently has a recent estimate but syncInfoFor rejects it
-      -- on its uncertainty budget. This is a snapshot, not a causal attribution.
       if !fresh then
-        let sender := states[cfg.sender]
+        let n := traces[r.val]!.stale - beforeStale
         let atSender := world.hosts[cfg.sender].clk.read t
-        if let some edge := lookupEdge sender.edges h then
-          if atSender - edge.refTime ≤ params.fenceAge &&
-              !(syncInfoFor params sender h atSender).ready then
-            riskBlocked := riskBlocked + (traces[r.val]!.stale - beforeStale)
+        wait := wait.add (syncWait params states[cfg.sender] h atSender) n
     if (windows || traceLevels) && h == cfg.sender then
       if st.capCount == 0 && !st.levels.isEmpty then
         throw "Sender committed a schedule before the first capture handover"
@@ -2586,12 +2630,14 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let audit ← if windows then auditWindows cfg params w world.cap.line first snapshots prices else pure {}
   if windows && rate demand.nominal > audit.pricedFrames + audit.outsideFrames + 1e-6 then
     throw "A late handover was omitted by the commitment bound"
+  unless wait.noEdge + wait.expired + wait.capture + wait.schedule + wait.budget + wait.ready == stale do
+    throw "Incomplete accounting of requests without fresh synchronization"
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   return (⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
     rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
-    rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
+    wait.rates rate,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
       rate supply.lower, rate supply.upper, rate supply.floorEarly, rate supply.floorSlack,
       rate supply.scheduled,
@@ -2858,6 +2904,9 @@ private def testSplitCredit (check : Bool → String → IO Unit) (close : Float
 private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (line : Timeline) (hole : Held) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
+  let early : Timeline := ⟨4,floats [-5,-1,3]⟩
+  check (early.before 0 == 5 && early.time 5 == 0 && line.before 0 == 0)
+    "exclude the output exactly at capture zero from the common mutes"
   let capEvent : AlgEvent (Fin 3) 2 Float := ⟨0,.handed [(0,0)] 0⟩
   let (armed,first) := stepHost cfg p cfg.sender (AlgState.init p.knobs.latGrid) capEvent
   let sample := 1 / cfg.rate
@@ -3266,6 +3315,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       !probeDecision cfg 1 old both true && probeDecision cfg 1 old both false &&
       !(syncInfoFor p fast 1 0).ready && (syncInfoFor p {fast with levels := old} 1 0).ready)
     "early replies wait for capture, then a new edge can complete or revise the schedule"
+  check (syncWait p emptyStart 1 0 == .noEdge && syncWait p fast 1 (p.fenceAge+1) == .expired &&
+    syncWait p fast 1 0 == .capture && syncWait p {fast with capCount := 1} 1 0 == .schedule &&
+    syncWait p {fast with levels := old} 1 0 == .ready &&
+    syncWait {p with syncBudget := 0} {fast with levels := old} 1 0 == .budget)
+    "a recent response without a schedule must not count as rejected for uncertainty"
   let tracking := {p with weights := {costs with tracking := cfg.rate}}
   let pricedAt := fun t => computeLevelList cfg tracking both t [[]] []
   let target := kn.maxLat / 2
@@ -3859,6 +3913,11 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
   let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
   let pi := Float.acos (-1)
+  if 0 < R then
+    let (lo,hi) := preCaptureBounds pi cfg.rate
+    let price := weights.missed / o.seconds.toFloat
+    IO.println (s!"{label} expected pre-capture frames per speaker [{fmtF lo 6}, {fmtF hi 6}] " ++
+      s!"common cost/s over prefix [{fmtF (price*lo) 6}, {fmtF (price*hi) 6}]")
   let forced := cfg.rate * Float.exp maxClockLogRateK * forcedMuteProbUpper pi b
   let staticSq := staticOffsetSqUpper pi b o.cdfPairs
   let factor : Float := staticSyncFactor cfg.sender cfg.host
@@ -3976,7 +4035,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"switches={t.switches} reportsWithOutliers={t.outliers} roundsThroughDrain={t.rounds} " ++
       s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} pendingFrames={t.result.pendingFrames} " ++
       s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
-      s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.riskBlocked} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
+      s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.wait.budget} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
   let sumW := (trials.map (·.weight)).sum
   let sumW2 := (trials.map fun t => square t.weight).sum
   if sumW2 == 0 then throw (IO.userError "All likelihood ratios underflowed")
@@ -4045,7 +4104,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"  in-gate missed cap /s {mean residual} " ++
     s!"plus analytic forced term /s {fmtF estimate 5} (estimate only)")
   IO.println s!"  of other policy /s, during an upward delay transition {mean (·.duringRise)}"
-  IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.riskBlocked)} " ++
+  IO.println (s!"  of no sync /s, sender without estimate {mean (·.wait.noEdge)} expired {mean (·.wait.expired)} " ++
+    s!"recent but awaiting capture {mean (·.wait.capture)} awaiting schedule {mean (·.wait.schedule)} " ++
+    s!"ready at sender {mean (·.wait.ready)}")
+  IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.wait.budget)} " ++
     s!"(radius {fmtF (1000*params.syncBudget)} ms)")
   if o.windows then
     IO.println (s!"  unavoidable misses (prefix including warm-up) price {mean (·.arrival.forced)} " ++
@@ -4318,6 +4380,23 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
           let previous := u + weights.missed * sum refund / n
           IO.println (s!"  before playback refund, adjusted charge/s {fmtF previous 5} " ++
             s!"charge/floor {ratio previous (sum (·.arrival.floor)/n)} twice charge/silence {ratio (2*previous) (silence/n)}")
+          let before := sum (·.arrival.beforeZero) / n
+          let credit := weights.missed * before
+          let remain (t : Trial) := rest t - weights.missed * t.arrival.beforeZero
+          let price := sum (·.arrival.floorFromZero)/n
+          let after (v : CostVec Float) := {v with missed := v.missed - before}
+          let current := (after adjusted).weightedSum weights
+          unless before ≤ observed.missed + 1e-8 && (current + credit - u).abs ≤ 1e-8 * (1+u.abs) do
+            throw (IO.userError "The common pre-capture credit must be removed exactly once")
+          IO.println (s!"  before capture zero, common mutes/s {mean (·.arrival.beforeZero)} " ++
+            s!"cost/s {mean (fun t => weights.missed * t.arrival.beforeZero)}")
+          IO.println (s!"  from zero only, blind {mean (fun t => t.result.costs.weightedSum weights -
+              weights.missed * t.arrival.beforeZero)} charge {fitted remain} " ++
+            s!"floor {mean (·.arrival.floorFromZero)} gap {fitted (fun t => remain t - t.arrival.floorFromZero)} " ++
+            s!"charge/floor {ratio current price} twice charge/silence {ratio (2*current) (silence/n-credit)}")
+          if current ≥ silence/n-credit then
+            IO.println "  coarse finiteness bound from zero, charge reaches silence"
+          reportPrefix "from capture zero" weights (after observed) (after adjusted) price (silence/n-credit)
           reportPrefix "parity and static" weights observed adjusted (sum (·.arrival.floor)/n) (silence/n)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++

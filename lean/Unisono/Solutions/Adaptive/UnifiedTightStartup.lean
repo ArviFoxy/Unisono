@@ -360,6 +360,188 @@ theorem unifiedTightSolution_startupRate_eq_zero :
 
 end StartupRate
 
+section PreCapture
+
+open ProbabilityTheory Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
+open scoped Real
+
+private theorem normalPositiveMean :
+    (∫⁻ x : ℝ, ENNReal.ofReal x ∂gaussianReal 0 1) = ENNReal.ofReal (√(2 * π))⁻¹ := by
+  let f := fun x : ℝ => x * Real.exp (-(1/2) * x ^ 2)
+  have hint : Integrable f := integrable_mul_exp_neg_mul_sq (by norm_num)
+  have hf : (∫ x in Set.Ioi 0, f x) = 1 := by
+    apply Complex.ofReal_injective
+    rw [← integral_complex_ofReal]
+    simp only [f, Complex.ofReal_mul, Complex.ofReal_exp, Complex.ofReal_neg, Complex.ofReal_pow]
+    rw [integral_mul_cexp_neg_mul_sq (by norm_num)]
+    norm_num
+  have hpos : ∀ᵐ x ∂volume.restrict (Set.Ioi (0 : ℝ)), 0 ≤ f x :=
+    (ae_restrict_mem measurableSet_Ioi).mono fun x hx =>
+      mul_nonneg (le_of_lt hx) (Real.exp_pos _).le
+  rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
+    lintegral_withDensity_eq_lintegral_mul _ (measurable_gaussianPDF 0 1) (by fun_prop)]
+  calc
+    _ = ∫⁻ x in Set.Ioi 0, ENNReal.ofReal (√(2 * π))⁻¹ * ENNReal.ofReal (f x) := by
+      rw [← lintegral_indicator measurableSet_Ioi]
+      refine lintegral_congr fun x => ?_
+      rw [Pi.mul_apply]
+      by_cases hx : 0 < x
+      · rw [Set.indicator_of_mem hx]
+        simp only [gaussianPDF, gaussianPDFReal, NNReal.coe_one, mul_one, sub_zero, f]
+        rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
+        congr 1
+        rw [show -(x ^ 2) / 2 = -(1/2) * x ^ 2 by ring]
+        ring
+      · rw [Set.indicator_of_notMem hx, ENNReal.ofReal_of_nonpos (le_of_not_gt hx), mul_zero]
+    _ = _ := by
+      rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+        ← ofReal_integral_eq_lintegral_ofReal hint.integrableOn hpos, hf,
+        ENNReal.ofReal_one, mul_one]
+
+omit [DecidableEq H] [Fintype H] in
+private theorem earlyStartMean (d : Fin R) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (-PathSample.devStartTime (extractDyn p.2) d)
+      ∂unifiedMeasure) = ENNReal.ofReal (meanEarlyStart π) := by
+  have hg : MeasurePreserving (fun p : UnifiedSpace H R => p.2 (.devStartG d))
+      unifiedMeasure (gaussianReal 0 1) := by
+    have hs : MeasurePreserving (fun ω : DynSpace H R => ω (.devStartG d))
+        dynMeasure (gaussianReal 0 1) := measurePreserving_eval_infinitePi dynCoordLaw (.devStartG d)
+    exact hs.comp measurePreserving_snd
+  have hn : MeasurePreserving (fun x : ℝ => -x) (gaussianReal 0 1) (gaussianReal 0 1) :=
+    ⟨by fun_prop, by rw [gaussianReal_map_neg, neg_zero]⟩
+  have h := (hn.comp hg).lintegral_comp (f := fun z : ℝ => ENNReal.ofReal z) (by fun_prop)
+  have he : meanEarlyStart π = 1/4 * (√(2*π))⁻¹ := by
+    change (sQ 1 4 : ℝ) * (1 / √((sQ 2 1 : ℝ) * π)) = _
+    norm_num [startupFrac]
+  rw [he, ENNReal.ofReal_mul (by norm_num), ← normalPositiveMean, ← h,
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_congr fun p => ?_
+  change ENNReal.ofReal (-(1/4 * p.2 (.devStartG d))) = _
+  rw [← ENNReal.ofReal_mul (by norm_num), ← mul_neg]
+  rfl
+
+variable (dep : Deployment H R)
+
+private def beforeCount (r : Fin R) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  ∑' k, if ((unifiedWorld dep p).speaker r).out k < 0 then 1 else 0
+
+omit [Fintype H] in
+private theorem beforeCount_bounds (r : Fin R) (p : UnifiedSpace H R) :
+    let x := ENNReal.ofReal (-PathSample.devStartTime (extractDyn p.2) (dep.device r))
+    ENNReal.ofReal (dep.rate * Real.exp (-maxClockLogRate)) * x ≤ beforeCount dep r p ∧
+    beforeCount dep r p ≤ ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * x + 1 := by
+  intro x
+  have hr := dep.rate_pos
+  constructor
+  · let N := speakerSampleCount dep p r 0
+    let t := PathSample.devStartTime (extractDyn p.2) (dep.device r)
+    have hge : 0 ≤ PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r N :=
+      Nat.find_spec (exists_out_ge dep p r 0)
+    have h := (outAt_sub_bounds (extractHyper p.1) (extractDyn p.2)
+      (extractRegular p.1 p.2) dep r N).2
+    have h1 : -t ≤ Real.exp maxClockLogRate * ((N : ℝ) / dep.rate) :=
+      by unfold t; linarith only [hge, h]
+    unfold beforeCount x
+    rw [← speakerSampleCount_eq_tsum, ← ENNReal.ofReal_natCast,
+      ← ENNReal.ofReal_mul (by positivity)]
+    refine ENNReal.ofReal_le_ofReal ((mul_le_mul_of_nonneg_left h1 (by positivity)).trans ?_)
+    rw [Real.exp_neg]
+    change _ ≤ (N : ℝ)
+    exact le_of_eq (by field_simp)
+  · refine (Unisono.Solutions.Adaptive.Unified.unifiedWorld_outCount_le dep p r le_rfl).trans ?_
+    rw [zero_add, ENNReal.ofReal_add (mul_nonneg (by positivity) (le_max_left _ _)) zero_le_one,
+      ENNReal.ofReal_one, ENNReal.ofReal_mul (by positivity)]
+    unfold x
+    rcases le_total 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)) with h | h
+    · rw [max_eq_right h]
+    · rw [max_eq_left h, ENNReal.ofReal_zero, ENNReal.ofReal_of_nonpos h]
+
+omit [Fintype H] in
+private theorem expected_beforeCount (r : Fin R) :
+    let b := preCaptureBounds π dep.rate
+    (∫⁻ p, beforeCount dep r p ∂unifiedMeasure) ∈
+      Set.Icc (ENNReal.ofReal b.1) (ENNReal.ofReal b.2) := by
+  have hr := dep.rate_pos
+  have hx : 0 ≤ meanEarlyStart π := by
+    change 0 ≤ (sQ 1 4 : ℝ) * (1 / √((sQ 2 1 : ℝ) * π))
+    norm_num [startupFrac]
+  unfold preCaptureBounds
+  rw [maxClockLogRateK_eq]
+  change ENNReal.ofReal (dep.rate * Real.exp (-maxClockLogRate) * meanEarlyStart π) ≤ _ ∧
+    _ ≤ ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate * meanEarlyStart π + 1)
+  constructor
+  · refine le_trans ?_ (lintegral_mono fun p => (beforeCount_bounds dep r p).1)
+    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, earlyStartMean,
+      ENNReal.ofReal_mul (by positivity)]
+  · refine le_trans (lintegral_mono fun p => (beforeCount_bounds dep r p).2) ?_
+    rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, mul_one,
+      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, earlyStartMean,
+      ENNReal.ofReal_add (by positivity) zero_le_one, ENNReal.ofReal_one,
+      ENNReal.ofReal_mul (mul_nonneg hr.le (Real.exp_pos _).le)]
+
+variable (c : Weights)
+
+/-- The common debit counts outputs strictly before the first source capture.
+It never discards requests for a later output. -/
+def preCaptureCost (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  c.missed * (unifiedWorld dep p).accruedOutputs (fun _ _ => 1) 0
+
+def preCaptureMean : ℝ≥0∞ :=
+  ∫⁻ p, preCaptureCost dep c p ∂unifiedMeasure
+
+omit [Fintype H] in
+theorem measurable_preCaptureCost : Measurable (preCaptureCost dep c) :=
+  measurable_const.mul (measurable_const.mul
+    (Finset.measurable_sum _ fun r _ => measurable_beforeOutput dep r 0))
+
+omit [Fintype H] in
+/-- Expected one-time cost, for every nonempty topology. The same device
+may drive several speakers. Linearity needs no independence between them. -/
+theorem preCaptureMean_bounds (hR : 0 < R) :
+    let b := preCaptureBounds π dep.rate
+    preCaptureMean dep c ∈ Set.Icc (c.missed * ENNReal.ofReal b.1)
+      (c.missed * ENNReal.ofReal b.2) := by
+  intro b
+  have hr : (R : ℝ≥0∞) ≠ 0 := by positivity
+  have hc (v : ℝ≥0∞) : (R : ℝ≥0∞)⁻¹ * ∑ _ : Fin R, v = v := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, ← mul_assoc,
+      ENNReal.inv_mul_cancel hr (ENNReal.natCast_ne_top _), one_mul]
+  unfold preCaptureMean preCaptureCost World.accruedOutputs
+  rw [lintegral_const_mul' _ _ ENNReal.coe_ne_top,
+    lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hr),
+    lintegral_finsetSum _ (fun r _ => measurable_beforeOutput dep r 0)]
+  constructor
+  · rw [← hc (ENNReal.ofReal b.1)]
+    exact mul_le_mul_right (mul_le_mul_right
+      (Finset.sum_le_sum fun r _ => (expected_beforeCount dep r).1) _) _
+  · rw [← hc (ENNReal.ofReal b.2)]
+    exact mul_le_mul_right (mul_le_mul_right
+      (Finset.sum_le_sum fun r _ => (expected_beforeCount dep r).2) _) _
+
+omit [Fintype H] in
+theorem preCaptureMean_ne_top : preCaptureMean dep c ≠ ⊤ := by
+  by_cases hR : 0 < R
+  · exact ne_top_of_le_ne_top (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top)
+      (preCaptureMean_bounds dep c hR).2
+  have : R = 0 := by omega
+  subst R
+  simp [preCaptureMean, preCaptureCost, World.accruedOutputs]
+
+omit [Fintype H] in
+/-- Removing the same one-time cost from each prior mean preserves its rate.
+The expectation is finite even for deployments with no speakers. -/
+theorem longRun_sub_preCaptureMean (a : Time → ℝ≥0∞) :
+    (longRun fun t => a t - preCaptureMean dep c) = longRun a := by
+  refine le_antisymm (limsup_le_limsup (Eventually.of_forall fun _ =>
+    ENNReal.div_le_div_right tsub_le_self _)) ?_
+  have h := longRun_le_mul_add (A := a) (B := fun t => a t - preCaptureMean dep c)
+    (preCaptureMean_ne_top dep c) 1 (fun t => by
+      rw [ENNReal.coe_one, one_mul]
+      exact le_add_tsub)
+  rwa [ENNReal.coe_one, one_mul] at h
+
+end PreCapture
+
 section ProbeCost
 
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel

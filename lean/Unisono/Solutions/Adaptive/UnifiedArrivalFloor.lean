@@ -160,6 +160,21 @@ private theorem needed_by {k n : ℕ} {y : ℝ} (T : Time)
     have hj := (τ.eventTime_mono w la (Nat.le_succ j)).trans he.le
     exact ⟨(hc.trans (hs.trans hj)).trans_lt ha, usable_le dep p r hb ha (hr.trans hj)⟩
 
+include hstar in
+/-- Even the earliest playable position needs source frame zero.
+Strictly earlier outputs contribute the same miss to every competitor. -/
+theorem plays_none_before_capture {k : ℕ} (hk : ((unifiedWorld dep p).speaker r).out k < 0) :
+    τ.plays (unifiedWorld dep p) la r k = none := by
+  cases hy : τ.plays (unifiedWorld dep p) la r k with
+  | none => rfl
+  | some y =>
+    have h : (↑(0 : ℕ) : ℝ) ≤ y := by
+      rw [Nat.cast_zero]
+      exact τ.nonneg_of_plays _ _ hy
+    have hc := (needed_by dep p la r τ hstar 0 hy h).1
+    rw [Unisono.Solutions.Adaptive.Unified.unifiedWorld_capture_zero] at hc
+    exact False.elim (not_lt_of_ge hk.le hc)
+
 /-- Source frames in the prefix, independent of the competing policy. -/
 def captured (T : Time) : Finset ℕ :=
   (range ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊).filter

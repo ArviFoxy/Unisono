@@ -2031,5 +2031,153 @@ theorem unifiedTightSolution_excess_le_parityStatic_sub_arrival {M : Type}
   exact (unifiedTightSolution_excess_le_parity_sub_arrival dep la c hk he τ hτ).1.trans
     (tsub_le_tsub le_self_add le_rfl)
 
+omit [Fintype H] in
+/-- At the capture origin the entire six-objective bill is known, even
+for a competing policy that can anticipate every future disturbance. -/
+theorem accruedCost_zero_eq_preCaptureCost {M : Type} (p : UnifiedSpace H R)
+    (τ : CodedSolution H R M)
+    (hstar : τ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender) :
+    let w := unifiedWorld dep p
+    w.accruedCost (τ.plays w la) c 0 = preCaptureCost dep c p := by
+  intro w
+  let f := τ.plays w la
+  have h0 : w.source.capture 0 = 0 :=
+    Unisono.Solutions.Adaptive.Unified.unifiedWorld_capture_zero dep p
+  have hc (g : ℕ → ℝ≥0∞) : w.accruedFrames g 0 = 0 := by
+    unfold World.accruedFrames
+    refine (tsum_congr (g := fun _ => 0) fun k => ite_eq_right (not_lt_of_ge ?_)).trans tsum_zero
+    exact h0.ge.trans (w.source.capture_strictMono.monotone (Nat.zero_le _))
+  have he (g g' : Fin R → ℕ → ℝ≥0∞)
+      (h : ∀ r k, f r k = none → g r k = g' r k) :
+      w.accruedOutputs g 0 = w.accruedOutputs g' 0 := by
+    unfold World.accruedOutputs
+    congr 1
+    refine sum_congr rfl fun r _ => tsum_congr fun k => ?_
+    split
+    · rename_i hk
+      exact h r k (Arrival.plays_none_before_capture dep p la r τ hstar hk)
+    · rfl
+  have hz : w.accruedOutputs (fun _ _ => 0) 0 = 0 := by simp [World.accruedOutputs]
+  have hr := he (w.roughnessCost f) (fun _ _ => 0) (fun r k h => by
+    simp [World.roughnessCost, World.speed, h])
+  have hd := he (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) (fun _ _ => 0)
+    (fun r k h => by simp [discontinuityAt, h])
+  have hm := he (fun r k => (missedAt (f r) k : ℝ≥0∞)) (fun _ _ => 1)
+    (fun r k h => by rw [missedAt_of_none h, Nat.cast_one])
+  change w.accruedCost f c 0 = _
+  rw [World.accruedCost, hc, hc, hc, hr, hd, hm, hz]
+  simp only [mul_zero, zero_add, add_zero]
+  rfl
+
+/-- Expected cost on [0,T), with the debit removed on each path before
+integration. This convention also works for infinite expected cost. -/
+def expectedFromZero {M : Type} (τ : CodedSolution H R M) : ℝ≥0∞ :=
+  ∫⁻ p, (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T -
+    preCaptureCost dep c p ∂unifiedMeasure
+
+omit [Fintype H] in
+theorem expected_prefix_eq {M : Type} (hT : 0 ≤ T) (τ : CodedSolution H R M)
+    (hstar : τ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender) :
+    (∫⁻ p, (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T
+      ∂unifiedMeasure) = preCaptureMean dep c + expectedFromZero dep la c T τ := by
+  unfold expectedFromZero preCaptureMean
+  rw [← lintegral_add_left (measurable_preCaptureCost dep c)]
+  refine lintegral_congr fun p => (add_tsub_cancel_of_le ?_).symm
+  rw [← accruedCost_zero_eq_preCaptureCost dep la c p τ hstar]
+  exact (unifiedWorld dep p).accruedCost_monotone _ _ hT
+
+omit [Fintype H] in
+/-- Exact cancellation at every horizon against every competing transport.
+No speed, delivery, tracking or finite-cost premise on the adaptive policy. -/
+theorem unifiedTightSolution_prefix_excess_eq_fromZero {M : Type} (kn : TightKnobs ℝ)
+    (hT : 0 ≤ T) (τ : CodedSolution H R M)
+    (hstar : τ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender) :
+    let σ := unifiedTightSolution dep la c kn
+    (∫⁻ p, (unifiedWorld dep p).accruedCost (σ.plays (unifiedWorld dep p) la) c T ∂unifiedMeasure) -
+      (∫⁻ p, (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T ∂unifiedMeasure) =
+    expectedFromZero dep la c T σ - expectedFromZero dep la c T τ := by
+  intro σ
+  rw [expected_prefix_eq dep la c T hT σ (unifiedTightSolution_carriesFrames dep la c kn),
+    expected_prefix_eq dep la c T hT τ hstar]
+  have h (x y z : ℝ≥0∞) :
+      preCaptureMean dep c + x - (preCaptureMean dep c + y) ≤ z ↔ x - y ≤ z := by
+    rw [tsub_le_iff_left, tsub_le_iff_left, add_assoc,
+      ENNReal.add_le_add_iff_left (preCaptureMean_ne_top dep c)]
+  exact le_antisymm ((h _ _ _).mpr le_rfl) ((h _ _ _).mp le_rfl)
+
+/-- Clip only after removing the common cost. Subtracting it from
+a clipped rate could discard part of a valid lower bound. -/
+def arrivalRateFromZero (u : ℝ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  min (ENNReal.ofReal (c.missed * dep.rate * Real.exp maxClockLogRate))
+    ((Arrival.prefixCharge dep p la c T u - preCaptureCost dep c p) / ENNReal.ofReal T)
+
+omit [Fintype H] in
+theorem arrivalRateFromZero_le {M : Type} (p : UnifiedSpace H R) (τ : CodedSolution H R M)
+    (hstar : τ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender)
+    {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1) (hs : τ.WithinStep (unifiedWorld dep p) la u) :
+    let w := unifiedWorld dep p
+    let f := τ.plays w la
+    arrivalRateFromZero dep la c T u p ≤
+      (w.accruedCost f c T - w.accruedCost f c 0) / ENNReal.ofReal T := by
+  dsimp only
+  rw [accruedCost_zero_eq_preCaptureCost dep la c p τ hstar]
+  exact min_le_of_right_le (ENNReal.div_le_div_right (tsub_le_tsub
+    (Arrival.prefixCharge_le dep p la τ hstar c T hu hu' hs) le_rfl) _)
+
+private theorem rate_refund (cap charge debit t : ℝ≥0∞) :
+    min cap (charge / t) ≤ debit / t + min cap ((charge - debit) / t) := by
+  rcases le_total cap ((charge - debit) / t) with h | h
+  · rw [min_eq_left h]
+    exact (min_le_left ..).trans le_add_self
+  rw [min_eq_right h, ← ENNReal.add_div]
+  exact (min_le_right ..).trans (ENNReal.div_le_div_right le_add_tsub _)
+
+omit [Fintype H] in
+private theorem expected_rate_refund (u : ℝ) :
+    (∫⁻ p, Arrival.prefixRate dep p la c T u ∂unifiedMeasure) ≤
+      preCaptureMean dep c / ENNReal.ofReal T +
+        ∫⁻ p, arrivalRateFromZero dep la c T u p ∂unifiedMeasure := by
+  unfold preCaptureMean
+  simp only [div_eq_mul_inv]
+  rw [← lintegral_mul_const _ (measurable_preCaptureCost dep c),
+    ← lintegral_add_left ((measurable_preCaptureCost dep c).mul_const _)]
+  exact lintegral_mono fun p => rate_refund _ _ _ _
+
+def arrivalFloorFromZero (u : ℝ) : ℝ≥0∞ :=
+  max (unifiedNonGaugeFloor dep c u)
+    (limsup (fun n : ℕ => ∫⁻ p, arrivalRateFromZero dep la c ((n : ℝ)+1) u p
+      ∂unifiedMeasure) atTop)
+
+open scoped Topology in
+omit [Fintype H] in
+theorem arrivalFloorFromZero_eq (u : ℝ) :
+    arrivalFloorFromZero dep la c u = Arrival.arrivalFloor dep la c u := by
+  unfold arrivalFloorFromZero Arrival.arrivalFloor
+  congr 1
+  refine le_antisymm (limsup_le_limsup (Eventually.of_forall fun _ =>
+    lintegral_mono fun _ => min_le_min le_rfl (ENNReal.div_le_div_right tsub_le_self _))) ?_
+  have ht : Tendsto (fun n : ℕ => (n : ℝ)+1) atTop atTop :=
+    tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
+  have h0 : Tendsto (fun n : ℕ => preCaptureMean dep c / ENNReal.ofReal ((n : ℝ)+1))
+      atTop (𝓝 0) := by
+    simpa using ENNReal.Tendsto.const_div (ENNReal.tendsto_ofReal_atTop.comp ht)
+      (Or.inr (preCaptureMean_ne_top dep c))
+  refine (limsup_le_limsup (Eventually.of_forall fun n : ℕ =>
+    expected_rate_refund dep la c ((n : ℝ)+1) u)).trans ?_
+  refine (limsup_add_le_of_nat _ _).trans ?_
+  rw [h0.limsup_eq, zero_add]
+
+/-- The finite-prefix comparison starting at source time zero certifies
+the same unconditional excess. Neither term pays for negative-time outputs. -/
+theorem unifiedTightSolution_excess_le_fromZero_sub_arrival {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) (pairs : ℕ)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+        (longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs - preCaptureMean dep c) -
+          arrivalFloorFromZero dep la c kn.speedBound := by
+  rw [longRun_sub_preCaptureMean, arrivalFloorFromZero_eq]
+  exact unifiedTightSolution_excess_le_parityStatic_sub_arrival dep la c hk he pairs τ hτ
+
 end Prior
 end Unisono.Solutions.Tight
