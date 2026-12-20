@@ -4587,60 +4587,117 @@ private theorem retryDelayMass_antitone {p slot a b : ℝ} (hp : 0 ≤ p) (hu : 
   obtain ⟨h₁, h₂, h₃, h₄⟩ := retryBand_nonneg hp hu
   gcongr
 
-private theorem attemptRisk_nonneg {base rate slot : ℝ} (hb : 0 ≤ base)
+/-- An immediate copy cannot remove shared jitter. Its forecast lies
+between the independent two-packet price and the one-packet price.
+For fixed shared risk the largest possible discount occurs halfway
+between that shared risk and one. -/
+theorem handoverRisk_bounds (copy : Bool) {p j : ℝ} (hj : 0 ≤ j)
+    (hjp : j ≤ p) (hp : p ≤ 1) :
+    let r := handoverRisk copy p j
+    j ≤ r ∧ p * p ≤ r ∧ r ≤ p ∧ p - r ≤ (1 - j)^2 / 4 := by
+  have h0 := hj.trans hjp
+  cases copy
+  · change j ≤ p ∧ p * p ≤ p ∧ p ≤ p ∧ p - p ≤ _
+    exact ⟨hjp, mul_le_of_le_one_right h0 hp, le_rfl, by rw [sub_self]; positivity⟩
+  · change j ≤ j + (p-j)*p ∧ p*p ≤ j + (p-j)*p ∧ j + (p-j)*p ≤ p ∧
+      p - (j + (p-j)*p) ≤ _
+    exact ⟨le_add_of_nonneg_right (mul_nonneg (sub_nonneg.mpr hjp) h0),
+      by linarith only [mul_nonneg hj (sub_nonneg.mpr hp)],
+      by linarith only [mul_nonneg (sub_nonneg.mpr hjp) (sub_nonneg.mpr hp)],
+      by linarith only [sq_nonneg (2*p-1-j)]⟩
+
+private theorem handoverRisk_mono (copy : Bool) {a b x y : ℝ}
+    (hx : 0 ≤ x) (hxa : x ≤ a) (hab : a ≤ b) (hb : b ≤ 1) (hxy : x ≤ y) :
+    handoverRisk copy a x ≤ handoverRisk copy b y := by
+  cases copy
+  · exact hab
+  · change x + (a-x)*a ≤ y + (b-y)*b
+    have h0 := (hx.trans hxa).trans hab
+    linarith only [mul_le_mul_of_nonneg_left hab (sub_nonneg.mpr hxa),
+      mul_le_mul_of_nonneg_right hab h0, mul_le_mul_of_nonneg_right hxy (sub_nonneg.mpr hb)]
+
+private theorem attemptRisk_bounds (copy : Bool) {base rate slot : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (scale h : ℝ) :
-    0 ≤ attemptRisk base rate slot scale h :=
-  le_min zero_le_one (add_nonneg hb
-    (add_nonneg (Real.exp_pos _).le (retryDelayMass_nonneg hr hu hs)))
+    let p := attemptRisk false base rate slot scale h
+    let q := attemptRisk copy base rate slot scale h
+    0 ≤ q ∧ q ≤ p ∧ p ≤ 1 ∧ p - q ≤ (1 - min 1 (Real.exp (-(h / scale))))^2 / 4 := by
+  have hj := le_min zero_le_one (Real.exp_pos (-(h / scale))).le
+  have hm := retryDelayMass_nonneg (slack := h) hr hu hs
+  have hu' := handoverRisk_bounds copy hj (min_le_min_left (1 : ℝ)
+    ((le_add_of_nonneg_right hm).trans (le_add_of_nonneg_left hb))) (min_le_left ..)
+  exact ⟨hj.trans hu'.1, hu'.2.2.1, min_le_left .., hu'.2.2.2⟩
 
-private theorem attemptRisk_antitone {rate slot scale x y : ℝ} (base : ℝ)
+private theorem attemptRisk_antitone (copy : Bool) {base rate slot scale x y : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale) (h : x ≤ y) :
-    attemptRisk base rate slot scale y ≤ attemptRisk base rate slot scale x := by
+    attemptRisk copy base rate slot scale y ≤ attemptRisk copy base rate slot scale x := by
   have he := Real.exp_le_exp.mpr (neg_le_neg (div_le_div_of_nonneg_right h hj))
-  exact min_le_min_left (1 : ℝ) (add_le_add le_rfl
-    (add_le_add he (retryDelayMass_antitone hr hu hs h)))
+  have hm := retryDelayMass_nonneg (slack := y) hr hu hs
+  exact handoverRisk_mono copy (le_min zero_le_one (Real.exp_pos _).le)
+    (min_le_min_left (1 : ℝ) ((le_add_of_nonneg_right hm).trans (le_add_of_nonneg_left hb)))
+    (min_le_min_left (1 : ℝ) (add_le_add le_rfl
+      (add_le_add he (retryDelayMass_antitone hr hu hs h))))
+    (min_le_left ..) (min_le_min_left (1 : ℝ) he)
 
-private theorem repairRisk_eq (base rate slot scale lag h : ℝ) :
-    repairRisk base rate slot scale lag h =
-      if max 0 lag < h then attemptRisk base rate slot scale h *
-        attemptRisk base rate slot scale (h - max 0 lag)
-      else attemptRisk base rate slot scale h := by
-  change (if decide (max 0 lag < h) then attemptRisk base rate slot scale h *
-    attemptRisk base rate slot scale (h - max 0 lag)
-    else attemptRisk base rate slot scale h) = _
+private theorem repairRisk_eq (copy : Bool) (base rate slot scale lag h : ℝ) :
+    repairRisk copy base rate slot scale lag h =
+      if max 0 lag < h then attemptRisk copy base rate slot scale h *
+        attemptRisk false base rate slot scale (h - max 0 lag)
+      else attemptRisk copy base rate slot scale h := by
+  change (if decide (max 0 lag < h) then attemptRisk copy base rate slot scale h *
+    attemptRisk false base rate slot scale (h - max 0 lag)
+    else attemptRisk copy base rate slot scale h) = _
   simp only [decide_eq_true_eq]
 
-/-- A later repair cannot earn more forecast credit than two attempts
-with the whole deadline. Once the lag exhausts the jitter allowance it
-earns no credit at all. This is a property of the forecast. -/
-theorem repairRisk_bounds {base rate slot scale : ℝ} (hb : 0 ≤ base)
+/-- Immediate copy credit is attenuated by the *same* delayed repair
+factor on both sides. This bounds the forecast change for every lag
+without assuming that any particular copy is delivered. -/
+theorem repairRisk_copy_credit {base rate slot : ℝ} (hb : 0 ≤ base)
+    (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (scale lag h : ℝ) :
+    let discount := repairRisk false base rate slot scale lag h -
+      repairRisk true base rate slot scale lag h
+    let j := min 1 (Real.exp (-(h / scale)))
+    0 ≤ discount ∧ discount ≤ (1 - j)^2 / 4 := by
+  have ha := attemptRisk_bounds true hb hr hu hs scale h
+  have h0 := sub_nonneg.mpr ha.2.1
+  dsimp only
+  rw [repairRisk_eq, repairRisk_eq]
+  split
+  · rw [← sub_mul]
+    have hb' := attemptRisk_bounds false hb hr hu hs scale (h - max 0 lag)
+    exact ⟨mul_nonneg h0 hb'.1, (mul_le_of_le_one_right h0 hb'.2.2.1).trans ha.2.2.2⟩
+  · exact ⟨h0, ha.2.2.2⟩
+
+/-- A later repair receives at most the credit of a second full
+handover. It earns no credit once the lag exhausts the jitter time. -/
+theorem repairRisk_bounds (copy : Bool) {base rate slot scale : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale) (lag h : ℝ) :
-    let p := attemptRisk base rate slot scale h
-    let r := repairRisk base rate slot scale lag h
+    let p := attemptRisk copy base rate slot scale h
+    let r := repairRisk copy base rate slot scale lag h
     p * p ≤ r ∧ r ≤ p ∧ (h ≤ max 0 lag → r = p) := by
   intro p r
-  have hp : 0 ≤ p := attemptRisk_nonneg hb hr hu hs scale h
+  have hp := attemptRisk_bounds copy hb hr hu hs scale h
   unfold r
   rw [repairRisk_eq]
   split
   next ht =>
-    exact ⟨mul_le_mul_of_nonneg_left
-      (attemptRisk_antitone base hr hu hs hj (sub_le_self _ (le_max_left ..))) hp,
-      mul_le_of_le_one_right hp (min_le_left ..), fun h' => (ht.not_ge h').elim⟩
-  next => exact ⟨mul_le_of_le_one_right hp (min_le_left ..), le_rfl, fun _ => rfl⟩
+    exact ⟨mul_le_mul_of_nonneg_left (hp.2.1.trans
+      (attemptRisk_antitone false hb hr hu hs hj (sub_le_self _ (le_max_left ..)))) hp.1,
+      mul_le_of_le_one_right hp.1 (min_le_left ..), fun h' => (ht.not_ge h').elim⟩
+  next => exact ⟨mul_le_of_le_one_right hp.1 (hp.2.1.trans hp.2.2.1), le_rfl, fun _ => rfl⟩
 
-private theorem repairRisk_antitone {base rate slot scale a b : ℝ} (hb : 0 ≤ base)
+private theorem repairRisk_antitone (copy : Bool) {base rate slot scale a b : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale)
     (lag : ℝ) (hab : a ≤ b) :
-    repairRisk base rate slot scale lag b ≤ repairRisk base rate slot scale lag a := by
-  have hp := attemptRisk_antitone base hr hu hs hj hab
+    repairRisk copy base rate slot scale lag b ≤ repairRisk copy base rate slot scale lag a := by
+  have hp := attemptRisk_antitone copy hb hr hu hs hj hab
   by_cases ht : a ≤ max 0 lag
-  · rw [(repairRisk_bounds hb hr hu hs hj lag a).2.2 ht]
-    exact (repairRisk_bounds hb hr hu hs hj lag b).2.1.trans hp
+  · rw [(repairRisk_bounds copy hb hr hu hs hj lag a).2.2 ht]
+    exact (repairRisk_bounds copy hb hr hu hs hj lag b).2.1.trans hp
   have ha := not_le.mp ht
-  have hx := attemptRisk_antitone base hr hu hs hj (sub_le_sub hab (le_refl (max 0 lag)))
+  have hx := attemptRisk_antitone false hb hr hu hs hj (sub_le_sub hab (le_refl (max 0 lag)))
   rw [repairRisk_eq, repairRisk_eq, ite_eq_left (ha.trans_le hab), ite_eq_left ha]
-  exact mul_le_mul hp hx (attemptRisk_nonneg hb hr hu hs _ _) (attemptRisk_nonneg hb hr hu hs _ _)
+  exact mul_le_mul hp hx (attemptRisk_bounds false hb hr hu hs _ _).1
+    (attemptRisk_bounds copy hb hr hu hs _ _).1
 
 private theorem macFailProbK_le_one (a b e f g : ℝ) : macFailProbK a b e f g ≤ 1 := by
   unfold macFailProbK
@@ -4648,6 +4705,69 @@ private theorem macFailProbK_le_one (a b e f g : ℝ) : macFailProbK a b e f g �
   change (((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ)) * _ ≤ 1
   norm_num
   linarith
+
+private theorem forecastClipped_credit (floor s t u : ℝ) {a b w : ℝ}
+    (h : 0 ≤ a - b ∧ a - b ≤ w) :
+    let cost := fun x => max floor (min 1 (s + (t + (u + x))))
+    0 ≤ cost a - cost b ∧ cost a - cost b ≤ w := by
+  have h0 := h.1.trans h.2
+  refine ⟨sub_nonneg.mpr (max_le_max le_rfl (min_le_min le_rfl
+    (add_le_add le_rfl (add_le_add le_rfl (add_le_add le_rfl (sub_nonneg.mp h.1)))))),
+    sub_le_iff_le_add.mpr ?_⟩
+  dsimp only
+  rw [add_max, add_min]
+  exact max_le_max (le_add_of_nonneg_left h0) (min_le_min
+    (le_add_of_nonneg_left h0) (by linarith only [h.2]))
+
+/-- Effect of the copy provision on the remote deadline forecast at
+any one grid level, including shared queues and the startup floor.
+Once any reports are available the contribution is unchanged. This
+is a bound on the sender's price, without any delivery assumption. -/
+theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
+    (prior total : ℕ) (z tgtLat rttObs startup L eSync : ℝ) :
+    let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
+    let price := fun kn => forecastContribution prior total startup L
+      (lateDeliveryProb dep kn rc L eSync)
+    let delta := price {k with immediateCopy := false} - price (forecastWithReports k total)
+    let scale := sMax (sQ 1 1000000)
+      (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
+    let h := forecastJitterShare k * (L - deliveryBaseDelay dep rc - eSync)
+    let j := min 1 (Real.exp (-(h / scale)))
+    0 ≤ delta ∧ delta ≤ if total = 0 ∧ k.immediateCopy = true then (1 - j)^2 / 4 else 0 := by
+  intro rc price delta scale h j
+  by_cases ha : total = 0 ∧ k.immediateCopy = true
+  · rw [ite_eq_left ha]
+    obtain ⟨rfl, hk⟩ := ha
+    have hm : 0 ≤ rc.macFailQuiet := by
+      dsimp only [rc, medianRegimeCell]; unfold macFailProbK
+      exact mul_nonneg (by change (0 : ℝ) ≤ ((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ); norm_num)
+        (sigmoidK_bounds_real _).1.le
+    have hd : 0 ≤ rc.dropProb := (sigmoidK_bounds_real _).1.le
+    have hm2 := mul_nonneg hm hm
+    have hu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
+    have hs : 0 < rc.macRetrySlot := Real.exp_pos _
+    have hp := repairRisk_copy_credit (add_nonneg hd (mul_nonneg (mul_nonneg hm2 hm2) hm))
+      hm hu hs scale (k.retxRttMult * rc.baseRtt + (dep.capBlock : ℝ) / dep.rate) h
+    unfold delta price forecastWithReports forecastContribution lateDeliveryProb lateDeliveryAt
+    simp only [beq_iff_eq, ↓reduceIte]
+    by_cases ht : AlgScalar.le (sSub (sSub L (deliveryBaseDelay dep rc)) eSync) s0 = true
+    · rw [ite_eq_left ht, ite_eq_left ht, sub_self]
+      exact ⟨le_rfl, div_nonneg (sq_nonneg _) (by norm_num)⟩
+    · rw [ite_eq_right ht, ite_eq_right ht]
+      unfold packetMissForecast
+      dsimp only
+      rw [hk]
+      exact forecastClipped_credit _ _ _ _ hp
+  · have he : forecastWithReports k total = {k with immediateCopy := false} := by
+      unfold forecastWithReports
+      split
+      next ht =>
+        have hf := Bool.eq_false_iff.mpr (fun hc => ha ⟨beq_iff_eq.mp ht, hc⟩)
+        rw [← hf]
+      next => rfl
+    unfold delta
+    rw [ite_eq_right ha, he, sub_self]
+    exact ⟨le_rfl, le_rfl⟩
 
 private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (z tgtLat rttObs L eSync queue jitter : ℝ) :
@@ -4719,7 +4839,7 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
     set capD := sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate
     set retxMinH := sAdd (sMul evalKn.retxRttMult rc.baseRtt) capD
     have hpLoss := (mul_self_nonneg _).trans
-      (repairRisk_bounds (add_nonneg hdp hm5) hmf hmu hslot hj.le retxMinH hJ).1
+      (repairRisk_bounds evalKn.immediateCopy (add_nonneg hdp hm5) hmf hmu hslot hj.le retxMinH hJ).1
     exact le_min zero_le_one (add_nonneg (add_nonneg (add_nonneg h1 h2) (add_nonneg h3 h4))
       (add_nonneg (add_nonneg h5 h6) (add_nonneg (add_nonneg h7 h8) hpLoss)))
 
@@ -4955,8 +5075,8 @@ private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn :
       (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)
     have hm2 := mul_nonneg hmf_nn hmf_nn
     have hm5_nn := mul_nonneg (mul_nonneg hm2 hm2) hmf_nn
-    have hpLoss := repairRisk_antitone (add_nonneg hdp_nn hm5_nn) hmf_nn hmu hslot_pos
-      hjSc_pos.le retxMinH hhJ
+    have hpLoss := repairRisk_antitone evalKn.immediateCopy (add_nonneg hdp_nn hm5_nn)
+      hmf_nn hmu hslot_pos hjSc_pos.le retxMinH hhJ
     refine min_le_min_left 1 ?_
     exact add_le_add (add_le_add (add_le_add hpHS hpHR) (add_le_add hpLP hpOut))
       (add_le_add (add_le_add hpMed hpCh) (add_le_add (add_le_add hpHol hpSG) hpLoss))

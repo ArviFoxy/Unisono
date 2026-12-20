@@ -1469,17 +1469,22 @@ private theorem measurable_retryDelayMass {p slot h : β → ℝ} (hp : Measurab
   exact (hp.mul ((measurable_const (a := (1 : ℝ))).sub hp)).mul
     (hx8.add (hp.mul (hx4.add (hp.mul (hx2.add (hp.mul hx))))))
 
-private theorem measurable_repairRisk {base rate slot scale lag h : β → ℝ}
+private theorem measurable_repairRisk (copy : Bool) {base rate slot scale lag h : β → ℝ}
     (hb : Measurable base) (hr : Measurable rate) (hs : Measurable slot) (hj : Measurable scale)
     (hl : Measurable lag) (hh : Measurable h) :
-    Measurable fun x => repairRisk (base x) (rate x) (slot x) (scale x) (lag x) (h x) := by
-  have attempt {t : β → ℝ} (ht : Measurable t) :
-      Measurable fun x => attemptRisk (base x) (rate x) (slot x) (scale x) (t x) :=
-    (measurable_const (a := (1 : ℝ))).min (hb.add
-      ((Real.measurable_exp.comp (ht.div hj).neg).add (measurable_retryDelayMass hr hs ht)))
+    Measurable fun x => repairRisk copy (base x) (rate x) (slot x) (scale x) (lag x) (h x) := by
+  have attempt (c : Bool) {t : β → ℝ} (ht : Measurable t) :
+      Measurable fun x => attemptRisk c (base x) (rate x) (slot x) (scale x) (t x) := by
+    have jitter := Real.measurable_exp.comp (ht.div hj).neg
+    have shared := (measurable_const (a := (1 : ℝ))).min jitter
+    have single := (measurable_const (a := (1 : ℝ))).min (hb.add
+      (jitter.add (measurable_retryDelayMass hr hs ht)))
+    cases c
+    · exact single
+    · exact shared.add ((single.sub shared).mul single)
   have he := (measurable_const (a := (0 : ℝ))).max hl
   exact measurable_cond' (measurable_sLt he hh)
-    ((attempt hh).mul (attempt (hh.sub he))) (attempt hh)
+    ((attempt copy hh).mul (attempt false (hh.sub he))) (attempt copy hh)
 
 private theorem measurable_queueForecast {rho w m1 m2 h : β → ℝ} (hr : Measurable rho)
     (hw : Measurable w) (hm1 : Measurable m1) (hm2 : Measurable m2) (hh : Measurable h) :
@@ -1704,7 +1709,8 @@ private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnob
   have hpM5 := ((hMacF.mul hMacF).mul (hMacF.mul hMacF)).mul hMacF
   have hLag := (hbrtt.const_mul evalKn.retxRttMult).add_const
     (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)
-  have hpLoss := measurable_repairRisk (hDrop.add hpM5) hMacF hMacR hjS hLag hhJ
+  have hpLoss := measurable_repairRisk evalKn.immediateCopy (hDrop.add hpM5)
+    hMacF hMacR hjS hLag hhJ
   have hpSG := ((measurable_const (a := (s1 : ℝ))).min ((hHLoad true).add hChLoad)).mul
     (measurable_queueForecast hSL (measurable_const (a := stormLossWeightK s0))
       (measurable_const (a := stormLossMean1K s0))
@@ -1837,7 +1843,7 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
     { numHosts := max 1 cfg.hosts.length, numSpeakers := max 1 R, rate := cfg.rate
       capBlock := cfg.capBlock, outBlock := cfg.outBlock r, capBuffer := cfg.capBuffer
       speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
-  let evalKn := p.knobs.toEvalKnobs p.tick
+  let evalKn := p.toEvalKnobs cfg
   let gN := max 1 p.knobs.latGrid
   let start := fun x => startupDelay evalDep p.knobs isLocal (rttObs x)
   have hstart : Measurable start := by
@@ -1845,25 +1851,24 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
     split
     · exact measurable_const
     · exact measurable_const.add (hrttObs.const_mul _)
-  have hfold : Measurable fun x =>
+  let rows (kn : EvalKnobs ℝ) (x : β) :=
       (List.range (gN + 1)).foldl
-        (fun acc j => speakerCombStep isLocal evalDep evalKn gN p.knobs.priorBlocks p.knobs.maxLat
-          (wnHat x) (rttObs x) (start x) (st x) acc j) (0, []) :=
+        (fun acc j => speakerCombStep isLocal evalDep kn gN p.knobs.priorBlocks p.knobs.maxLat
+          (wnHat x) (rttObs x) (start x) (st x) acc j) (0, [])
+  have hfold (kn : EvalKnobs ℝ) : Measurable (rows kn) :=
     measurable_list_foldl_const (List.range (gN + 1))
-      (fun j => (measurable_speakerCombStep isLocal evalDep evalKn gN p.knobs.priorBlocks p.knobs.maxLat j).comp
+      (fun j => (measurable_speakerCombStep isLocal evalDep kn gN p.knobs.priorBlocks p.knobs.maxLat j).comp
         (((hwnHat.comp measurable_fst).prodMk
           ((hrttObs.comp measurable_fst).prodMk
             ((hst.comp measurable_fst).prodMk (hstart.comp measurable_fst)))).prodMk measurable_snd))
       (measurable_const (a := (0, ([] : List ℝ))))
   have heq : (fun x => speakerDeliveryForecast cfg p (edges x) (tgt x) r (st x))
-      = fun x => ((List.range (gN + 1)).foldl
-          (fun acc j => speakerCombStep isLocal evalDep evalKn gN p.knobs.priorBlocks p.knobs.maxLat
-            (wnHat x) (rttObs x) (start x) (st x) acc j) (0, [])).2.reverse := by
+      = fun x => (rows (forecastWithReports evalKn (st x).total) x).2.reverse := by
     have hpr : ∀ a b : ℕ × List ℝ, a = b →
         (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
       rintro ⟨_, _⟩ _ rfl; rfl
     funext x
-    unfold speakerDeliveryForecast deliveryPrediction
+    unfold speakerDeliveryForecast deliveryPrediction rows
     refine hpr _ _ (congrArg (fun f => (List.range (gN + 1)).foldl f (0, [])) ?_)
     funext acc j
     unfold speakerCombStep start
@@ -1874,7 +1879,16 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
       dsimp only [wnHat, wnRaw, wnRtt, rttObs, rttSlope, jitSlope, jitMed0, jitTotAt]
       cases lookupEdge (edges x) (cfg.host r) <;> rfl
   rw [heq]
-  exact measurable_list_reverse' (measurable_snd.comp hfold)
+  have hm : Measurable fun x => rows (forecastWithReports evalKn (st x).total) x := by
+    have ht : Measurable fun x => (st x).total :=
+      ((comap_measurable algSpeakerStatsEmbed).comp hst).snd.snd.fst
+    have hc : Measurable fun x => (st x).total == 0 :=
+      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp ht
+    convert measurable_cond' hc (hfold evalKn) (hfold {evalKn with immediateCopy := false}) using 1
+    funext x
+    unfold forecastWithReports
+    split <;> rfl
+  exact measurable_list_reverse' (measurable_snd.comp hm)
 
 private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {st : β → AlgSpeakerStats ℝ}

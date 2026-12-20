@@ -320,19 +320,6 @@ section Core
 
 variable {H : Type} {R : Nat} {K : Type} [WorldScalar K]
 
-/-- Convert `TightKnobs K` to the shared `EvalKnobs K` used by `UnifiedBoundKernel`. -/
-def TightKnobs.toEvalKnobs (tick : K) (kn : TightKnobs K) : EvalKnobs K where
-  maxLat := kn.maxLat
-  syncWin := kn.syncWin
-  syncTick := tick
-  syncUpdatePeriod := kn.syncUpdatePeriod
-  devWin := 2 * kn.devWinHalf + 1
-  ermWindowDur := sMul (AlgScalar.ofNat (max 1 kn.ermWindow)) kn.ermRoundDur
-  latGrid := max 1 kn.latGrid
-  retxRttMult := kn.retxRttMult
-  jitterShare := kn.jitterShare
-  speedBound := kn.speedBound
-
 /-- Natural ceiling without an extra slot at an integral boundary. -/
 def ceilSlots (x : K) : Nat :=
   let n := AlgScalar.floorNat x
@@ -344,6 +331,28 @@ def freshSpan (cfg : AlgConfig H R K) : Nat :=
   let drift := sExp (sMul (sQ 2 1) maxClockLogRateK)
   cfg.capBuffer + ceilSlots (sMul (sMul drift physRateBoundK)
     (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+
+/-- Enough retry capacity for a full handover span plus the current
+copy, after protecting the entire cache and paced repairs. Actual sends
+also depend on the outstanding traffic to this destination. -/
+def spareWindowFits (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
+  decide (p.arqReserve + p.cacheCap + freshSpan cfg <
+    min p.retxMsgs (p.retxFrames / cfg.capBlock))
+
+/-- The sender and evaluator infer copy provision from the same public
+budgets as the service comparison. No observation of future sends is used. -/
+def DerivedParams.toEvalKnobs (p : DerivedParams K) (cfg : AlgConfig H R K) : EvalKnobs K where
+  maxLat := p.knobs.maxLat
+  syncWin := p.knobs.syncWin
+  syncTick := p.tick
+  syncUpdatePeriod := p.knobs.syncUpdatePeriod
+  devWin := 2 * p.knobs.devWinHalf + 1
+  ermWindowDur := sMul (AlgScalar.ofNat (max 1 p.knobs.ermWindow)) p.knobs.ermRoundDur
+  latGrid := max 1 p.knobs.latGrid
+  retxRttMult := p.knobs.retxRttMult
+  jitterShare := p.knobs.jitterShare
+  immediateCopy := spareWindowFits cfg p
+  speedBound := p.knobs.speedBound
 
 /-- At most one previous transmission per block per enabled residue per group.
 The current handover needs room for the original and at most one repair. -/
@@ -815,6 +824,13 @@ def coldImpairment (rtt median pace slope : K) : K :=
   let anchor := sMax median (sMin rtt (sMax median pace))
   sDiv (sLog (sDiv rtt anchor)) slope
 
+/-- With an empty delivery window, use the provisioned copy in the
+hardware forecast. Once observations are available they already reflect
+which copies actually arrived. Keep a single original and delayed repair
+as the conservative prior for the unobserved part of the mixture. -/
+def forecastWithReports (k : EvalKnobs K) (total : Nat) : EvalKnobs K :=
+  if total == 0 then k else { k with immediateCopy := false }
+
 /-- Forecast contribution for each deadline. Construct the link
 estimate once per speaker, before accumulating the empirical counts. -/
 def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
@@ -827,7 +843,7 @@ def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
     { numHosts := max 1 cfg.hosts.length, numSpeakers := max 1 R
       rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
       capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
-  let evalKn := kn.toEvalKnobs p.tick
+  let evalKn := forecastWithReports (p.toEvalKnobs cfg) st.total
   -- Blind macro impairment estimate `wnHat` from observed `minRtt` and `meanJitter`,
   -- calibrated strictly from published `UnifiedWorldKernel` prior formulas (zero magic constants!)
   let rttMed0 := baseRttK s0 s0 s0

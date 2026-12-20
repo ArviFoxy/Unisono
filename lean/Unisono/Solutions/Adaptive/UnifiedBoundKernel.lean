@@ -59,6 +59,8 @@ structure EvalKnobs (K : Type) where
   latGrid : Nat
   retxRttMult : K
   jitterShare : K
+  /-- Derived from the two wire budgets and the handover span. -/
+  immediateCopy : Bool
   speedBound : K
 
 /-- Per-objective cost breakdown across all 6 canonical `Objectives.lean` components. -/
@@ -899,20 +901,28 @@ def retryDelayMass (p slot slack : K) : K :=
   let x8 := sMul x4 x4
   sMul (sMul p (sSub s1 p)) (sAdd x8 (sMul p (sAdd x4 (sMul p (sAdd x2 (sMul p x))))))
 
-/-- Risk for one transmission with the stated time for packet jitter
-and MAC retries. The queue part of the deadline is priced separately. -/
-def attemptRisk (base rate slot scale slack : K) : K :=
+/-- Keep shared delay at its full price. A second packet at handover
+discounts only the remaining risk by the single-packet miss forecast.
+It cannot remove a shared delay, even when there is time for two sends. -/
+def handoverRisk (copy : Bool) (single shared : K) : K :=
+  if copy then sAdd shared (sMul (sSub single shared) single) else single
+
+/-- Aggregate jitter includes persistent transmitter, link and receiver
+delays. For simultaneous sends we leave this whole tail, including the
+packet jitter proxy, in the shared allowance. Queues are priced separately. -/
+def attemptRisk (copy : Bool) (base rate slot scale slack : K) : K :=
   let jitter := sExp (sNeg (sDiv slack scale))
-  sMin s1 (sAdd base (sAdd jitter (retryDelayMass rate slot slack)))
+  let single := sMin s1 (sAdd base (sAdd jitter (retryDelayMass rate slot slack)))
+  handoverRisk copy single (sMin s1 jitter)
 
 /-- A retransmission starts later than the original. It can spend only
 the remaining time, even if the first attempt missed the deadline. This
 is a forecast for the sender. The service proof prices the actual copies. -/
-def repairRisk (base rate slot scale lag slack : K) : K :=
-  let first := attemptRisk base rate slot scale slack
+def repairRisk (copy : Bool) (base rate slot scale lag slack : K) : K :=
+  let first := attemptRisk copy base rate slot scale slack
   let elapsed := sMax s0 lag
   if AlgScalar.lt elapsed slack then
-    sMul first (attemptRisk base rate slot scale (sSub slack elapsed))
+    sMul first (attemptRisk false base rate slot scale (sSub slack elapsed))
   else first
 
 /-- Shared by the delivery and crossing forecasts. The jitter deadline
@@ -924,7 +934,7 @@ def packetMissForecast (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K) 
   let pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
   let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
   let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
-  repairRisk (sAdd rc.dropProb pMac5) rc.macFailQuiet rc.macRetrySlot
+  repairRisk kn.immediateCopy (sAdd rc.dropProb pMac5) rc.macFailQuiet rc.macRetrySlot
     jScale retxMinH hJ
 
 /-- Fraction of slack left for packet jitter and feedback after queues.

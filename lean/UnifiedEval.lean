@@ -3172,12 +3172,12 @@ private def testDeliverySlack (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPara
     txJitScaleS := 0, rxJitScaleR := 0, ownJitScale := 0, pktJitScale := 1}
   let base := deliveryBaseDelay dep cell
   let score (share h : Float) :=
-    lateDeliveryProb dep {p.knobs.toEvalKnobs p.tick with jitterShare := share, retxRttMult := 4}
+    lateDeliveryProb dep {p.toEvalKnobs cfg with jitterShare := share, retxRttMult := 4}
       cell (base + h) 0
   -- A full attempt misses with probability 1/4. The delayed one
   -- has only half as much time, so its miss probability is 1/2.
   let lag := Float.log 2
-  let retry (t : Float) := repairRisk 0 0 1 1 t (2 * lag)
+  let retry (t : Float) := repairRisk false 0 0 1 1 t (2 * lag)
   check (close (retry lag) (1/8) && !close (retry lag) (1/16) &&
       close (retry 0) (1/16) && close (retry (2*lag)) (1/4) && close (retry (3*lag)) (1/4))
     "a repair cannot reuse the time already spent on feedback"
@@ -3190,12 +3190,31 @@ private def testDeliverySlack (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPara
   -- Equal shares leave 2 log 2 for jitter and a queue risk of 1/8.
   -- Feedback consumes part of the jitter share, never the queue reserve.
   let withFeedback (d : Float) :=
-    let kn := {p.knobs.toEvalKnobs p.tick with
+    let kn := {p.toEvalKnobs cfg with
       jitterShare := 1/2, retxRttMult := d - dep.capBlock.toFloat / dep.rate}
     lateDeliveryProb dep kn cell (base + h) 0
   check (close (withFeedback lag) (1/8 + 1/8) &&
       close (withFeedback (3*lag)) (1/8 + 1/4))
     "charge feedback against the jitter allowance after reserving queue time"
+  -- A single transmission has risk 1/2, of which 1/4 is shared jitter.
+  -- A simultaneous copy costs 1/4 + (1/4)(1/2), even without feedback.
+  let slots := p.arqReserve + p.cacheCap + freshSpan cfg + 1
+  let priced (messages frames : Nat) (d : Float) (reports : Nat) :=
+    let budget := {p with retxMsgs := messages, retxFrames := frames}
+    let kn := {budget.toEvalKnobs cfg with
+      jitterShare := 1/2, retxRttMult := d - dep.capBlock.toFloat / dep.rate}
+    lateDeliveryProb dep (forecastWithReports kn reports)
+      {cell with dropProb := 1/4, linkPauseRho := 0} (base + h) 0
+  let frames := slots * cfg.capBlock
+  check (close (priced slots frames (3*lag) 0) (3/8) &&
+      close (priced (slots-1) frames (3*lag) 0) (1/2) &&
+      close (priced slots (frames-1) (3*lag) 0) (1/2) &&
+      close (priced slots frames lag 0) (3/8 * (3/4)) &&
+      close (priced (slots-1) frames lag 0) (1/2 * (3/4)))
+    "both budgets must cover the copy, and only a later retry spends feedback time"
+  check (close (priced slots frames (3*lag) 1) (1/2) &&
+      close (priced slots frames lag slots) (1/2 * (3/4)))
+    "a nonempty window takes immediate recovery evidence from delivery reports"
 
 private def testOpening (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
@@ -5557,7 +5576,7 @@ def main (args : List String) : IO Unit := do
   IO.println s!"Fraction of deadline slack for jitter and retries {fmtF tkn.jitterShare 9}"
   for (label,weights) in batch do
     if o.diag then
-      let kn := tkn.toEvalKnobs (deriveParams cfg dep.lookahead weights tkn).tick
+      let kn := (deriveParams cfg dep.lookahead weights tkn).toEvalKnobs cfg
       IO.println "Diagnostic only. Static analytical grid and regret heuristic, unproved."
       for x in ([-1.5,-1.0,-0.5,0.0,0.5,1.0,1.5,2.0,2.5,3.0] : List Float) do
         let rc := medianRegimeCell x x x x x 0
