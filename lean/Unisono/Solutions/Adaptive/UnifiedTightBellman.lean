@@ -78,7 +78,7 @@ theorem avg_eq {τ : CodedSolution H R M} (hτ : UnifiedCompared dep la c u M τ
   have hm : Monotone (fun T => ∫⁻ p, (unifiedWorld dep p).accruedCost
       (τ.plays (unifiedWorld dep p) la) c T ∂unifiedMeasure) :=
     fun _ _ h => lintegral_mono fun _ => World.accruedCost_monotone _ _ _ h
-  rw [StreamingWorld.longRun_eq_nat hm]
+  rw [Streaming.longRun_eq_nat hm]
   apply limsup_congr
   filter_upwards [eventually_gt_atTop (0 : ℕ)] with k hk
   have ht : (ENNReal.ofReal (k : ℝ))⁻¹ ≠ ⊤ :=
@@ -302,7 +302,7 @@ theorem excess_le_losses (B : ℕ → ℕ) {τ : CodedSolution H R M}
 
 /-! ## Estimation in units of the control objective -/
 
-open Unisono.Spec.StreamingWorld.RunMeasurable
+open Unisono.Spec.Streaming.RunMeasurable
 
 variable (b : ℕ)
 
@@ -600,7 +600,6 @@ theorem excess_le_forecasts (B : ℕ → ℕ)
   exact add_le_add (add_le_add (add_le_add le_rfl (sum_le_sum fun j _ =>
     add_le_add (senderLoss_le_charge dep la c L k hk j (f k j)) le_rfl)) le_rfl) le_rfl
 
-
 /-! ## Recovering all charges as the common history grows -/
 
 section Settlement
@@ -726,7 +725,6 @@ private theorem frames_stable (m : ℕ) :
 
 end Settlement
 
-
 omit [Fintype H] in
 /-- Matching every fixed output eventually preserves every positive
 charge in a fixed horizon. A previously absent crossing or smooth step
@@ -815,7 +813,6 @@ theorem price_eq_iSup_value :
     (liminf_le_of_le (by isBoundedDefault) fun z hz => ?_))
   obtain ⟨i,hi⟩ := hz.exists
   exact hi.trans (hp i).le
-
 
 /-- The whole sequence of handover decisions for one accrual horizon.
 Each term is a difference of *rates* with the same denominator. The

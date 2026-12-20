@@ -4,11 +4,10 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
+public import Unisono.Solutions.Adaptive.CodedPlaybackPosition
 public import Unisono.Solutions.Adaptive.UnifiedTightClosedLoop
+public import Unisono.Spec.CaptureIntervals
 public import Unisono.Spec.TraceObjectives
-public import Unisono.Spec.PlayedSteps
-public import Unisono.Spec.MissingSamples
 
 /-!
 A mute costs one sample. Extra whole frames can be lost only on resumption.

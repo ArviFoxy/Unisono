@@ -4,10 +4,9 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+public import Unisono.Solutions.Adaptive.ExponentialTail
 public import Unisono.Solutions.Adaptive.UnifiedTightExposure
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
-public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevProb
-import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
 
 /-!
 # Disruption at release
@@ -25,9 +24,10 @@ namespace Unisono.Solutions.Tight.Exposure
 open MeasureTheory Finset Filter Topology ProbabilityTheory
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorld.PathSample
-open Unisono.Spec.UnifiedWorldKernel (sQ maxClockLogRateK maxClockLogRateK_eq)
-open Unisono.Spec.GenerativeWorld (Tame backlog)
-open Unisono.Spec.StreamingWorld (fifoMax le_fifoMax)
+open Unisono.Spec.UnifiedWorldKernel
+  (sQ maxClockLogRateK_eq)
+open Unisono.Spec.Processes (Tame backlog)
+open Unisono.Spec.Streaming (fifoMax le_fifoMax)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (disruptionMoments disruptionRates
@@ -914,7 +914,7 @@ private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
   have clear (X : UnifiedSpace H R → Time → ℝ) (s : ℝ)
       (ht : Tame (X p)) (hm : Monotone (X p)) (hle : busy dep X s b p ≤ allowance dep r b p) :
       backlog (X p) (pre dep p b + s) = 0 := by
-    have hn := (GenerativeWorld.isBacklog_backlog ht hm (pre dep p b + s)).nonneg
+    have hn := (Processes.isBacklog_backlog ht hm (pre dep p b + s)).nonneg
     refine le_antisymm (le_of_not_gt fun h => ?_) hn
     exact hu ((show 1 ≤ busy dep X s b p by simp [busy,he,h]).trans hle)
   have c0 (X : UnifiedSpace H R → Time → ℝ) (ht : Tame (X p)) (hm : Monotone (X p))

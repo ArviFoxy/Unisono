@@ -4,10 +4,12 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+public import Mathlib.Probability.Independence.Process.Basic
 public import Unisono.Spec.Models.UnifiedWorld
-public import Unisono.Spec.Models.StreamingGauge
-public import Unisono.Spec.Models.StreamingShift
-public import Unisono.Spec.Models.StreamingNull
+public import Unisono.Spec.Processes.BacklogShift
+public import Unisono.Spec.Processes.EpisodeCounts
+public import Unisono.Spec.Processes.GaussianShift
+public import Unisono.Spec.Processes.MeasurableDelay
 public import Mathlib.Analysis.SpecialFunctions.Log.Deriv
 public import Mathlib.MeasureTheory.Function.JacobianOneDim
 
@@ -45,17 +47,8 @@ namespace Unisono.Spec.UnifiedWorld
 open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pausedPath pausedPath_zero pausedPath_monotone
-  pausedPath_rightContinuous Tame backlog isBacklog_backlog handledAt le_handledAt handledAt_mono
-  Orientation refOrientation pairOf refOrientation_pairOf
-  valueAfter valueAfter_eq measurable_valueAfter
-  map_shift_of_isGaussianProcess map_shift_of_hasIncrementLaws
-  measurable_path_shift measurable_path_shift_sub)
-open Unisono.Spec.StreamingWorld (smoothBand smoothBand_shift abs_smoothBand_le
-  continuous_smoothBand abs_tanh_lt_one continuous_tanh
-  fifoMax le_fifoMax fifoMax_mono fifoMax_add_const backlog_nonneg backlog_shift_sub
-  clockAdvance_sub_bounds clockAdvance_tendsto_atTop_of_bdd clockAdvance_tendsto_atBot_of_bdd
-  exists_time_paid_rates)
+open Unisono.Spec.Processes (Cells cellsLaw pausedPath pausedPath_zero pausedPath_monotone pausedPath_rightContinuous backlog handledAt le_handledAt Orientation refOrientation pairOf refOrientation_pairOf valueAfter valueAfter_eq measurable_valueAfter map_shift_of_isGaussianProcess map_shift_of_hasIncrementLaws)
+open Unisono.Spec.Streaming (smoothBand smoothBand_shift continuous_tanh fifoMax le_fifoMax fifoMax_add_const backlog_nonneg backlog_shift_sub clockAdvance_sub_bounds clockAdvance_tendsto_atTop_of_bdd clockAdvance_tendsto_atBot_of_bdd)
 
 variable {H : Type} {R : ℕ}
 
@@ -2389,7 +2382,7 @@ def dynPathLaw (c : DynCoord H R) : Measure c.PathVal :=
   (dynCoordLaw c).map (extractDynCoord c)
 
 private theorem measurable_pausedPath_pi : Measurable (pausedPath : Cells → Time → ℝ) :=
-  measurable_pi_iff.mpr fun t => GenerativeWorld.measurable_pausedPath t
+  measurable_pi_iff.mpr fun t => Processes.measurable_pausedPath t
 
 private theorem measurable_extractHyperCoord (c : HyperCoord H R) :
     Measurable (extractHyperCoord (H := H) (R := R) c) := by
@@ -2692,10 +2685,10 @@ private theorem pausedPathLaw_mp_shift_sub {ν : Measure ℝ} [IsProbabilityMeas
       valueAfter_eq (pausedPath_rightContinuous ω ℓ)]
   rw [hfun]
   have hinc : HasIncrementLaws
-      (fun s t => GenerativeWorld.pauseLaw (Real.toNNReal ((1 : ℝ≥0) * (t - s))) ν)
+      (fun s t => Processes.pauseLaw (Real.toNNReal ((1 : ℝ≥0) * (t - s))) ν)
       (fun t (ω : Cells) => pausedPath ω t) (cellsLaw 1 ν) :=
-    ⟨pausedPath_zero, GenerativeWorld.hasIndepIncrements_pausedPath 1 ν hν,
-      fun s t hst => GenerativeWorld.hasLaw_pausedPath_sub 1 ν hν hst⟩
+    ⟨pausedPath_zero, Processes.hasIndepIncrements_pausedPath 1 ν hν,
+      fun s t hst => Processes.hasLaw_pausedPath_sub 1 ν hν hst⟩
   refine map_shift_of_hasIncrementLaws hinc pausedPath_rightContinuous ℓ fun s t => ?_
   congr 3; ring
 
@@ -4970,14 +4963,14 @@ theorem gaugeIntCounts_of_M {θ : HyperPaths H R} {ω : DynPaths H R}
 private theorem ae_int_valueAfter_pausedPath_dirac_one (t : Time) :
     ∀ᵐ f ∂((cellsLaw 1 (Measure.dirac (1 : ℝ))).map pausedPath),
       ∃ k : ℤ, valueAfter f t = (k : ℝ) := by
-  have hep : StreamingWorld.IsEpisodePath 1 (Measure.dirac 1)
+  have hep : Streaming.IsEpisodePath 1 (Measure.dirac 1)
       (fun u (ω : Cells) => pausedPath ω u) (cellsLaw 1 (Measure.dirac 1)) :=
     { zero := pausedPath_zero
       monotone := pausedPath_monotone
       rightContinuous := pausedPath_rightContinuous
-      increments := GenerativeWorld.hasIndepIncrements_pausedPath 1 _ dirac_one_Iic_zero
+      increments := Processes.hasIndepIncrements_pausedPath 1 _ dirac_one_Iic_zero
       law := fun s t hst => by
-        have h := GenerativeWorld.hasLaw_pausedPath_sub 1 _ dirac_one_Iic_zero hst
+        have h := Processes.hasLaw_pausedPath_sub 1 _ dirac_one_Iic_zero hst
         simpa using h }
   have hae := hep.ae_int_at_dirac_one t
   have hS : MeasurableSet {f : Time → ℝ | ∃ k : ℤ, valueAfter f t = (k : ℝ)} := by

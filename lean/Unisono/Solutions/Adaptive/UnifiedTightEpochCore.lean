@@ -46,13 +46,9 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt playAt_mem
-  exists_asked_step_of_plays asked_step_eq asked_step_lt askedNext_monotone
-  askedNext_succ_of_asked states_succ_cases step_eq_cases)
+open Unisono.Solutions.Adaptive (fecGroup codedSendOf)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds
-  unifiedWorld_capture_sub_bounds)
 
 variable {H : Type} {R : ℕ}
 
@@ -1677,7 +1673,6 @@ theorem tightEpochInv_step_asked (dep : Deployment H R) (lookahead : ℕ+) (c : 
       capRef_exact := fun h' => by
         simp only [hhc, (hpres h').2.2.2.2.2.2.1]; exact ih.capRef_exact h'
       startup_blocks := by rw [hhist, hhc]; exact ih.startup_blocks }
-
 
 end TightEpochInvariant
 

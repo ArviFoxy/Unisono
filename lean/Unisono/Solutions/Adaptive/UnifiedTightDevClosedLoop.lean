@@ -46,17 +46,11 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
-open Unisono.Solutions.Adaptive (exists_asked_step_of_plays asked_step_eq askedNext_succ
-  states_succ_cases)
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
-  unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds
-  fpDevBiasLoad fpDevBiasRate fpDevBiasLoad_nonneg fpDevBiasRate_nonneg
-  unified_devBiasEp_inc_and_jump_le
-  fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord)
+open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le unifiedWorld_capture_sub_bounds fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord)
 
 variable {H : Type} {R : ℕ}
 

@@ -6,43 +6,11 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 module
 public import Unisono.Spec.MissingSamples
 
-/-!
-# Frames that a playback never plays
-
-A playback can leave frames of the source unplayed: it jumps over them, or
-it resumes beyond them after output samples that play nothing. The
-objectives that are charged per frame (synchronization, latency, tracking)
-charge nothing for a frame at a speaker that does not play it. This file
-shows that the missed samples pay for such frames, when the position
-advances by at least `s > 0` frames in every step of continuous playback.
-
-For the playback of one speaker:
-
-* a step that is not continuous counts at least one missed sample, at its
-  own output sample or at the next one (`one_le_missedAt_add`), so the steps
-  that are not continuous number at most twice the missed samples
-  (`le_continuousBefore_add`);
-* the position of the last output sample that plays the source is at least
-  `s` times the number of continuous steps, minus the missed samples counted
-  so far (`le_lastPlayed`);
-* the frames at or below that position that no step so far has passed number
-  at most a constant plus three times the missed samples counted so far
-  (`card_unpassed_le`). The constant, `firstFrames`, counts the frames up to
-  the first position played.
-
-Together (`neverPlayed_le_of_missed`): among the first `N` frames, those that the
-playback never plays number at most `firstFrames` plus three times the
-missed samples counted at the first `K + 1` output samples, whenever
-`N ≤ s * K - 3 * missed`.
--/
-
 @[expose] public noncomputable section
 
 namespace Unisono.Spec
 
 variable {plays : ℕ → Option ℝ}
-
-/-! ## The quantities -/
 
 /-- The playback plays frame `n`: some step of continuous playback passes
 it. -/
@@ -90,8 +58,6 @@ zero if it never plays the source. -/
 def firstFrames (plays : ℕ → Option ℝ) : ℕ := by
   classical
   exact if h : ∃ k, (plays k).isSome then ⌊(plays (Nat.find h)).getD 0⌋₊ + 1 else 0
-
-/-! ## The last position played -/
 
 theorem lastPlayed_succ_some {K : ℕ} {x : ℝ} (h : plays K = some x) :
     lastPlayed plays (K + 1) = some x := by
@@ -166,8 +132,6 @@ theorem findGreatest_isSome {K : ℕ} (h : trailing plays K < K) :
   rw [hnone] at hsome
   exact absurd hsome (by simp)
 
-/-! ## The missed samples of one output sample -/
-
 theorem missedAt_of_none {K : ℕ} (h : plays K = none) : missedAt plays K = 1 := by
   simp [missedAt, h]
 
@@ -212,8 +176,6 @@ theorem one_le_missedAt_add {k : ℕ} (h : ¬ PlaysContinuously plays k) :
       · have hge : x + 2 ≤ y := not_lt.mp fun h2 => hnot ⟨hlt, h2⟩
         have h1 : (1 : ℤ) ≤ ⌊y - x - 1⌋ := Int.le_floor.mpr (by push_cast; linarith)
         omega
-
-/-! ## Counting missed samples and continuous steps -/
 
 theorem missedBefore_succ (plays : ℕ → Option ℝ) (K : ℕ) :
     missedBefore plays (K + 1) = missedBefore plays K + missedAt plays K := by
@@ -267,8 +229,6 @@ theorem le_continuousBefore_add (plays : ℕ → Option ℝ) :
       · rw [continuousBefore_succ_of_not hc]
         have h1 := one_le_missedAt_add hc
         omega
-
-/-! ## How far the playback has come -/
 
 /-- **The last played position is at least the advance of the continuous
 steps, minus the missed samples.** Let every position be at least zero, and
@@ -354,8 +314,6 @@ theorem le_lastPlayed {s : ℝ} (hs0 : 0 ≤ s) (hs1 : s ≤ 1)
               exact_mod_cast Int.self_le_toNat _
             have h3 := Int.lt_floor_add_one (1 - (y' - x))
             linarith
-
-/-! ## The frames that no step has passed -/
 
 theorem mem_unpassed {K n : ℕ} {x : ℝ} :
     n ∈ unpassed plays K x ↔ n ≤ ⌊x⌋₊ ∧ ¬ PassedBefore plays K n := by
@@ -486,18 +444,10 @@ theorem card_unpassed_le (hpos : ∀ k x, plays k = some x → 0 ≤ x) :
                   omega
             omega
 
-/-! ## The frames that are never played -/
-
 theorem neverPlayed_le (plays : ℕ → Option ℝ) (N : ℕ) : neverPlayed plays N ≤ N := by
   classical
   unfold neverPlayed
   exact (Finset.card_filter_le _ _).trans_eq (Finset.card_range N)
-
-theorem neverPlayed_mono (plays : ℕ → Option ℝ) {N N' : ℕ} (h : N ≤ N') :
-    neverPlayed plays N ≤ neverPlayed plays N' := by
-  classical
-  unfold neverPlayed
-  exact Finset.card_le_card (Finset.filter_subset_filter _ (Finset.range_mono h))
 
 /-- **The frames that are never played are paid for by missed samples.** Let
 every position be at least zero, and let the position advance by at least
@@ -549,219 +499,5 @@ theorem neverPlayed_le_of_missed {s : ℝ} (hs0 : 0 ≤ s) (hs1 : s ≤ 1)
     have hinv := card_unpassed_le hpos (K + 1) L hl
     unfold neverPlayed
     omega
-
-/-! ## Payments that come after the frames
-
-A frame that a speaker never plays is paid for when the playback passes it,
-which can be long after the frame was captured. The lemma below is about
-numbers only. It shows that, at some arbitrarily late times, the missed
-samples counted so far pay for the frames captured so far that are never
-played, up to a part that is small against the time. -/
-
-/-- **At some arbitrarily late times the missed samples have paid for the
-frames that are never played.** For each of `R` speakers let `Ψ r N` be a
-number of frames among the first `N`, and `Q r K` a number counted at the
-first `K` output samples, such that `Ψ r N ≤ c₀ r + 3 * Q r (K + 1)` whenever
-`N ≤ s * K - 3 * Q r (K + 1)`. Let frames and output samples come at `ρ` per
-second, up to a constant `a`: by time `T` there are `F T` frames and
-`K₁ r T` and `K₂ r T` output samples. Let a frame cost `σ r / ρ` and a
-counted sample pay `π`, with `6 * σ r ≤ π * s * ρ`. Then for every `ε > 0`
-there are arbitrarily late times `T` at which the cost of the frames exceeds
-the payments by at most `ε * T`. -/
-theorem exists_time_paid {R : ℕ} {ρ s a π : ℝ} (hρ : 0 < ρ) (hs0 : 0 < s) (hs1 : s ≤ 1)
-    (ha : 0 ≤ a) (hπ0 : 0 ≤ π) (Ψ Q : Fin R → ℕ → ℕ) (c₀ : Fin R → ℕ)
-    (hΨle : ∀ r N, Ψ r N ≤ N) (hQmono : ∀ r, Monotone (Q r))
-    (hpay : ∀ r (K N : ℕ), (N : ℝ) ≤ s * K - 3 * (Q r (K + 1) : ℝ) →
-      Ψ r N ≤ c₀ r + 3 * Q r (K + 1))
-    (σ : Fin R → ℝ) (hσ : ∀ r, 0 ≤ σ r) (hπ : ∀ r, 6 * σ r ≤ π * s * ρ)
-    (F : ℝ → ℕ) (K₁ K₂ : Fin R → ℝ → ℕ)
-    (hF : ∀ T, 0 ≤ T → (F T : ℝ) ≤ ρ * T + a)
-    (hK₁ : ∀ r T, 0 ≤ T → ρ * T - a ≤ K₁ r T) (hK₂ : ∀ r T, 0 ≤ T → ρ * T - a ≤ K₂ r T)
-    {ε : ℝ} (hε : 0 < ε) (T₀ : ℝ) :
-    ∃ T, T₀ ≤ T ∧
-      2 / ρ * ∑ r, σ r * Ψ r (F T) - π * ∑ r, ((Q r (K₁ r T) : ℝ) + Q r (K₂ r T))
-        ≤ ε * T := by
-  by_contra hcon
-  push Not at hcon
-  have hs₀pos : 0 < s / 2 := by positivity
-  have hρs : 0 < ρ * (s / 2) := mul_pos hρ hs₀pos
-  -- What a frame costs, for each speaker, per frame of the shorter horizon.
-  let κ : Fin R → ℝ := fun r => 2 * σ r / (ρ * (s / 2))
-  have hκ0 : ∀ r, 0 ≤ κ r := fun r => div_nonneg (mul_nonneg zero_le_two (hσ r)) hρs.le
-  have hκ : ∀ r, κ r ≤ 2 * π / 3 := fun r => by
-    rw [div_le_iff₀ hρs]
-    have := hπ r
-    nlinarith
-  have hκρ : ∀ r, κ r * (ρ * (s / 2)) = 2 * σ r := fun r => div_mul_cancel₀ _ hρs.ne'
-  let c₁ : ℝ := s * a + s + a
-  have hc₁ : 0 ≤ c₁ := by positivity
-  let C : Fin R → ℝ := fun r => 2 * π / 3 * (c₀ r + c₁) + κ r * a
-  -- Each speaker's payments by `T` cover its frames up to the shorter horizon.
-  have hspeaker : ∀ r T, (a + 1) / ρ ≤ T →
-      κ r * Ψ r (F (s / 2 * T)) - C r ≤ π * ((Q r (K₁ r T) : ℝ) + Q r (K₂ r T)) := by
-    intro r T hT
-    have hρT : a + 1 ≤ ρ * T := by
-      rw [div_le_iff₀ hρ] at hT
-      linarith
-    have hT0 : 0 ≤ T := by
-      by_contra hneg
-      have : ρ * T < 0 := mul_neg_of_pos_of_neg hρ (not_le.mp hneg)
-      linarith
-    have h1 := hK₁ r T hT0
-    have h2 := hK₂ r T hT0
-    have hmin1 : (1 : ℝ) ≤ ((min (K₁ r T) (K₂ r T) : ℕ) : ℝ) := by
-      rw [Nat.cast_min]
-      exact le_min (by linarith) (by linarith)
-    obtain ⟨K, hK⟩ : ∃ K : ℕ, K + 1 = min (K₁ r T) (K₂ r T) := by
-      have : 1 ≤ min (K₁ r T) (K₂ r T) := by exact_mod_cast hmin1
-      exact ⟨min (K₁ r T) (K₂ r T) - 1, by omega⟩
-    have hq1 : (Q r (K + 1) : ℝ) ≤ Q r (K₁ r T) := by
-      exact_mod_cast hQmono r (hK ▸ min_le_left _ _)
-    have hq2 : (Q r (K + 1) : ℝ) ≤ Q r (K₂ r T) := by
-      exact_mod_cast hQmono r (hK ▸ min_le_right _ _)
-    have hKlow : ρ * T - a - 1 ≤ K := by
-      have hcast : ((K + 1 : ℕ) : ℝ) = ((min (K₁ r T) (K₂ r T) : ℕ) : ℝ) := by rw [hK]
-      rw [Nat.cast_min] at hcast
-      push_cast at hcast
-      have : ρ * T - a ≤ min (K₁ r T : ℝ) (K₂ r T) := le_min h1 h2
-      linarith
-    have hNup : (F (s / 2 * T) : ℝ) ≤ ρ * (s / 2 * T) + a := hF _ (by positivity)
-    have hΨN : (Ψ r (F (s / 2 * T)) : ℝ) ≤ F (s / 2 * T) := by exact_mod_cast hΨle r _
-    have hΨ0 : (0 : ℝ) ≤ Ψ r (F (s / 2 * T)) := Nat.cast_nonneg _
-    have hq0 : (0 : ℝ) ≤ Q r (K + 1) := Nat.cast_nonneg _
-    have hc₀ : (0 : ℝ) ≤ c₀ r := Nat.cast_nonneg _
-    have hpaid : 2 * π * Q r (K + 1) ≤ π * ((Q r (K₁ r T) : ℝ) + Q r (K₂ r T)) := by
-      have := mul_le_mul_of_nonneg_left (add_le_add hq1 hq2) hπ0
-      linarith
-    have hκa : 0 ≤ κ r * a := mul_nonneg (hκ0 r) ha
-    by_cases hcase : (F (s / 2 * T) : ℝ) ≤ s * K - 3 * (Q r (K + 1) : ℝ)
-    · -- The playback has passed the shorter horizon: the count pays.
-      have h3 : (Ψ r (F (s / 2 * T)) : ℝ) ≤ c₀ r + 3 * Q r (K + 1) := by
-        exact_mod_cast hpay r K _ hcase
-      have hA2 : 2 * π / 3 * ((Ψ r (F (s / 2 * T)) : ℝ) - c₀ r) ≤ 2 * π * Q r (K + 1) := by
-        have := mul_le_mul_of_nonneg_left (show (Ψ r (F (s / 2 * T)) : ℝ) - c₀ r
-          ≤ 3 * Q r (K + 1) by linarith) (show (0 : ℝ) ≤ 2 * π / 3 by positivity)
-        linarith
-      have hA3 := mul_le_mul_of_nonneg_right (hκ r) hΨ0
-      have hA4 : 0 ≤ 2 * π / 3 * c₁ := by positivity
-      show κ r * Ψ r (F (s / 2 * T)) - (2 * π / 3 * (c₀ r + c₁) + κ r * a) ≤ _
-      linarith
-    · -- It has not: then many samples were counted.
-      have hlt : s * K - 3 * (Q r (K + 1) : ℝ) < F (s / 2 * T) := not_le.mp hcase
-      have hsK : s * (ρ * T - a - 1) ≤ s * K := mul_le_mul_of_nonneg_left hKlow hs0.le
-      have h3q : ρ * (s / 2) * T - c₁ ≤ 3 * Q r (K + 1) := by
-        show ρ * (s / 2) * T - (s * a + s + a) ≤ _
-        nlinarith
-      have hB2 : 2 * π / 3 * (ρ * (s / 2) * T - c₁) ≤ 2 * π * Q r (K + 1) := by
-        have := mul_le_mul_of_nonneg_left h3q (show (0 : ℝ) ≤ 2 * π / 3 by positivity)
-        linarith
-      have hB3 : κ r * Ψ r (F (s / 2 * T)) ≤ κ r * (ρ * (s / 2 * T) + a) :=
-        mul_le_mul_of_nonneg_left (hΨN.trans hNup) (hκ0 r)
-      have hB4 : κ r * (ρ * (s / 2 * T)) = 2 * σ r * T := by
-        have := hκρ r
-        calc κ r * (ρ * (s / 2 * T)) = κ r * (ρ * (s / 2)) * T := by ring
-          _ = 2 * σ r * T := by rw [this]
-      have hB5 : 2 * σ r * T ≤ 2 * π / 3 * (ρ * (s / 2) * T) := by
-        have h6 := hπ r
-        have : 0 ≤ (π * s * ρ - 6 * σ r) * T := mul_nonneg (by linarith) hT0
-        nlinarith
-      have hB6 : 0 ≤ 2 * π / 3 * c₀ r := by positivity
-      show κ r * Ψ r (F (s / 2 * T)) - (2 * π / 3 * (c₀ r + c₁) + κ r * a) ≤ _
-      nlinarith
-  -- The cost of the frames by `T`, and the payments by `T`.
-  let Φ : ℝ → ℝ := fun T => 2 / ρ * ∑ r, σ r * Ψ r (F T)
-  have hΦ0 : ∀ T, 0 ≤ Φ T := fun T =>
-    mul_nonneg (by positivity) (Finset.sum_nonneg fun r _ => mul_nonneg (hσ r) (Nat.cast_nonneg _))
-  have hscale : ∀ T, (∑ r, κ r * Ψ r (F (s / 2 * T))) = Φ (s / 2 * T) / (s / 2) := by
-    intro T
-    show _ = (2 / ρ * ∑ r, σ r * Ψ r (F (s / 2 * T))) / (s / 2)
-    rw [Finset.mul_sum, Finset.sum_div]
-    refine Finset.sum_congr rfl fun r _ => ?_
-    show 2 * σ r / (ρ * (s / 2)) * _ = _
-    field_simp
-  have hsum : ∀ T, (a + 1) / ρ ≤ T →
-      Φ (s / 2 * T) / (s / 2) - ∑ r, C r
-        ≤ π * ∑ r, ((Q r (K₁ r T) : ℝ) + Q r (K₂ r T)) := by
-    intro T hT
-    rw [← hscale, ← Finset.sum_sub_distrib, Finset.mul_sum]
-    exact Finset.sum_le_sum fun r _ => hspeaker r T hT
-  -- The cost of the frames is at most a multiple of the time.
-  let S : ℝ := ∑ r, σ r
-  have hS0 : 0 ≤ S := Finset.sum_nonneg fun r _ => hσ r
-  have hΦup : ∀ T, 0 ≤ T → a / ρ ≤ T → Φ T ≤ 4 * S * T := by
-    intro T hT0 hT
-    have haT : a ≤ ρ * T := by
-      rw [div_le_iff₀ hρ] at hT
-      linarith
-    have hFT := hF T hT0
-    have hle : ∑ r, σ r * (Ψ r (F T) : ℝ) ≤ S * (ρ * T + a) := by
-      show _ ≤ (∑ r, σ r) * (ρ * T + a)
-      rw [Finset.sum_mul]
-      refine Finset.sum_le_sum fun r _ => mul_le_mul_of_nonneg_left ?_ (hσ r)
-      have : (Ψ r (F T) : ℝ) ≤ F T := by exact_mod_cast hΨle r _
-      linarith
-    have h2 : 2 / ρ * (S * (ρ * T + a)) ≤ 4 * S * T := by
-      have h3 : 2 / ρ * (S * (ρ * T + a)) = 2 * S * T + 2 * S * (a / ρ) := by
-        field_simp
-      have h4 : a / ρ ≤ T := hT
-      have h5 := mul_le_mul_of_nonneg_left h4 (show (0 : ℝ) ≤ 2 * S by positivity)
-      linarith
-    exact (mul_le_mul_of_nonneg_left hle (by positivity)).trans h2
-  -- A sequence of times, each longer than the one before by the factor `2 / s`.
-  let Tstar : ℝ := max (max T₀ ((a + 1) / ρ)) (max (2 * (∑ r, C r) / ε) 1)
-  have hTstar1 : 1 ≤ Tstar := (le_max_right _ _).trans (le_max_right _ _)
-  have hTstar0 : T₀ ≤ Tstar := (le_max_left _ _).trans (le_max_left _ _)
-  have hTstarρ : (a + 1) / ρ ≤ Tstar := (le_max_right _ _).trans (le_max_left _ _)
-  have hTstarC : 2 * (∑ r, C r) / ε ≤ Tstar := (le_max_left _ _).trans (le_max_right _ _)
-  have hlam : 1 ≤ (s / 2)⁻¹ := by
-    rw [one_le_inv₀ hs₀pos]
-    linarith
-  let Tseq : ℕ → ℝ := fun j => Tstar * (s / 2)⁻¹ ^ j
-  have hTseq_ge : ∀ j, Tstar ≤ Tseq j := fun j =>
-    le_mul_of_one_le_right (by linarith) (one_le_pow₀ hlam)
-  have hTseq_succ : ∀ j, s / 2 * Tseq (j + 1) = Tseq j := by
-    intro j
-    show s / 2 * (Tstar * (s / 2)⁻¹ ^ (j + 1)) = Tstar * (s / 2)⁻¹ ^ j
-    rw [pow_succ]
-    field_simp
-  have hgrow : ∀ j : ℕ, (j : ℝ) * (ε / 2) * Tseq j ≤ Φ (Tseq j) := by
-    intro j
-    induction j with
-    | zero => simpa using hΦ0 (Tseq 0)
-    | succ j ih =>
-      have hTj := hTseq_ge (j + 1)
-      have h1 := hcon (Tseq (j + 1)) (hTstar0.trans hTj)
-      have h2 := hsum (Tseq (j + 1)) (hTstarρ.trans hTj)
-      rw [hTseq_succ j] at h2
-      have h3 : Φ (Tseq j) / (s / 2) = (s / 2)⁻¹ * Φ (Tseq j) := by
-        rw [div_eq_mul_inv, mul_comm]
-      have h4 : (s / 2)⁻¹ * Tseq j = Tseq (j + 1) := by
-        rw [← hTseq_succ j]
-        field_simp
-      have h5 : (s / 2)⁻¹ * ((j : ℝ) * (ε / 2) * Tseq j) ≤ (s / 2)⁻¹ * Φ (Tseq j) :=
-        mul_le_mul_of_nonneg_left ih (by positivity)
-      have h6 : (s / 2)⁻¹ * ((j : ℝ) * (ε / 2) * Tseq j) = (j : ℝ) * (ε / 2) * Tseq (j + 1) := by
-        rw [← h4]
-        ring
-      have h7 : ∑ r, C r ≤ ε / 2 * Tseq (j + 1) := by
-        have h8 : 2 * (∑ r, C r) / ε ≤ Tseq (j + 1) := hTstarC.trans hTj
-        rw [div_le_iff₀ hε] at h8
-        linarith
-      push_cast
-      nlinarith
-  -- The cost of the frames cannot grow faster than the time.
-  obtain ⟨j, hj⟩ := exists_nat_gt (8 * S / ε)
-  have hTj := hTseq_ge j
-  have hTjpos : 0 < Tseq j := by linarith
-  have hup := hΦup (Tseq j) hTjpos.le (by
-    have : a / ρ ≤ (a + 1) / ρ := div_le_div_of_nonneg_right (by linarith) hρ.le
-    linarith)
-  have hlow := hgrow j
-  have h9 : (j : ℝ) * (ε / 2) ≤ 4 * S := by
-    by_contra hlt
-    have := mul_lt_mul_of_pos_right (not_le.mp hlt) hTjpos
-    linarith
-  rw [div_lt_iff₀ hε] at hj
-  linarith
 
 end Unisono.Spec

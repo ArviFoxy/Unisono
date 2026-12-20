@@ -44,13 +44,9 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (step_eq_cases states_succ_cases codedSendOf)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
-  longRun_le_of_nat_bound unifiedWorld_outCount_le lintegral_neg_devStartTime_le
-  unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds
-  codedSolution_plays_capture_lt_out)
+open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le longRun_le_of_nat_bound lintegral_neg_devStartTime_le unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds codedSolution_plays_capture_lt_out)
 
 variable {H : Type} {R : ℕ}
 
@@ -684,7 +680,7 @@ theorem unifiedTightSolution_accruedOutputs_muted_measurable [DecidableEq H] [Co
     congr 1; refine Finset.sum_congr rfl fun r _ => tsum_congr fun k => ?_
     dsimp only
     rw [hSG p r k]
-    unfold Unisono.Spec.StreamingWorld.playsSG
+    unfold Unisono.Spec.Streaming.playsSG
     by_cases hlt : ((unifiedWorld dep p).speaker r).out k < T
     · simp only [hlt, ↓reduceIte]
       by_cases hS : p ∈ S r k <;> simp [hS]

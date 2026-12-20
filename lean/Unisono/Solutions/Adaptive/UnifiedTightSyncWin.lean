@@ -12,11 +12,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 /-!
 # Closed Half-Window Sync Coverage Invariant (`UnifiedTightSyncWin`)
 
-Bridges the deterministic sync-gate invariant (`UnifiedTightSyncInv`) with ping-pong liveness
-(`UnifiedTightSyncLive`) and the probabilistic network/jitter full-prior bounds
-(`UnifiedTightSyncL2`) for `unifiedTightSolution` on `UnifiedWorld` (100% symbolic parametric
-in all deployment parameters, all 6 objective weights `c : Weights`, and all `knobs : TightKnobs ℝ`;
-zero hardcoded magic constants):
+The coverage invariant connects the sync gate to probe liveness and full-prior network bounds.
 
 - `syncBaseRttGate`: tight single-pong `baseRtt` ceiling implied by `minRtt ≤ 2 * tp.syncBudget`.
 - `goodHalfWin_off_err_le_sumFB`: separates `hw.minF` and `hw.minB` inside `GoodHalfWin` so
@@ -39,11 +35,10 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (step_eq_cases states_succ_cases codedSendOf playAt_mem)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
 
 variable {H : Type} {R : ℕ}
 

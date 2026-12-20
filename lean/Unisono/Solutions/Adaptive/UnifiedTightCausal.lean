@@ -4,17 +4,14 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
+public import Unisono.Solutions.Adaptive.CodedPlaybackTime
 public import Unisono.Solutions.Adaptive.UnifiedTightDeadline
-public import Unisono.Solutions.Adaptive.UnifiedBaselineBounds
 
 /-!
 # Deterministic Symbolic Hard Latency Cap for `unifiedTightSolution`
 
-Establishes the deterministic, pathwise, 100% symbolic parametric hard latency upper and lower
-bounds for `unifiedTightSolution` on `UnifiedWorld`, eliminating the legacy proof stack's
-`L_hard ≈ 8 * maxLat + 7 * ageSlack ≈ 66 s` blowup and ensuring finite, explicit bad-event
-ceilings for latency, sync, and tracking across arbitrary finite multi-host deployments:
+These pathwise latency bounds supply finite ceilings for latency, sync, and
+tracking charges on exceptional events across finite multi-host deployments.
 
 1. **Section 1 (`SymbolicCaps`):** defines the 100% parametric `tightLocalDevSlip`,
    `tightSpeakerHardLatencyCap`, and `tightHardLatencyCap` (using `Finset.fold max` over speakers
@@ -40,7 +37,7 @@ open Finset
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (step_eq_cases states_succ_cases codedSendOf)
+open Unisono.Solutions.Adaptive (codedSendOf)
 open Unisono.Solutions.Adaptive.Unified (codedSolution_plays_capture_lt_out)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
@@ -174,7 +171,7 @@ theorem unifiedWorld_clock_sub_bounds (dep : Deployment H R) (p : UnifiedSpace H
       ≤ ((unifiedWorld dep p).clock h).read t₂ - ((unifiedWorld dep p).clock h).read t₁
     ∧ ((unifiedWorld dep p).clock h).read t₂ - ((unifiedWorld dep p).clock h).read t₁
       ≤ Real.exp maxClockLogRate * (t₂ - t₁) := by
-  have hca := StreamingWorld.clockAdvance_sub_bounds
+  have hca := Streaming.clockAdvance_sub_bounds
     (PathSample.continuous_hostLogRateAt (extractHyper p.1) (extractDyn p.2)
       (extractRegular p.1 p.2) h)
     (PathSample.abs_hostLogRateAt_le (extractHyper p.1) (extractDyn p.2) h) h12
@@ -233,8 +230,8 @@ private theorem unifiedWorld_devTimeOf_sub_bounds (dep : Deployment H R) (p : Un
   have hbd : ∀ t, |lr t| ≤ maxClockLogRate := PathSample.abs_devLogRateAt_le θ ω dep x
   have hsurj : Function.Surjective (clockAdvance lr) :=
     clockAdvance_surjective hcont
-      (StreamingWorld.clockAdvance_tendsto_atTop_of_bdd hcont hbd)
-      (StreamingWorld.clockAdvance_tendsto_atBot_of_bdd hcont hbd)
+      (Streaming.clockAdvance_tendsto_atTop_of_bdd hcont hbd)
+      (Streaming.clockAdvance_tendsto_atBot_of_bdd hcont hbd)
   have hmono := clockAdvanceTime_strictMono hcont hsurj
   set t₁ := PathSample.devTimeOf θ ω dep x t₀ a₁
   set t₂ := PathSample.devTimeOf θ ω dep x t₀ a₂
@@ -243,7 +240,7 @@ private theorem unifiedWorld_devTimeOf_sub_bounds (dep : Deployment H R) (p : Un
     clockAdvance_clockAdvanceTime hsurj _
   have hadv₂ : clockAdvance lr t₂ = clockAdvance lr t₀ + a₂ :=
     clockAdvance_clockAdvanceTime hsurj _
-  have hsub := StreamingWorld.clockAdvance_sub_bounds hcont hbd ht12
+  have hsub := Streaming.clockAdvance_sub_bounds hcont hbd ht12
   rw [hadv₂, hadv₁] at hsub
   have hdiff : clockAdvance lr t₀ + a₂ - (clockAdvance lr t₀ + a₁)
       = a₂ - a₁ := by ring
@@ -304,12 +301,12 @@ theorem unifiedWorld_out_sub_asked_le_of_le (dep : Deployment H R) (p : UnifiedS
   set ω := extractDyn p.2
   have hreq_le_pre : PathSample.requestAt θ ω dep r b' ≤ PathSample.speakerPrePause θ ω dep r b' := by
     unfold PathSample.speakerPrePause
-    refine le_trans ?_ (StreamingWorld.le_fifoMax _ b')
+    refine le_trans ?_ (Streaming.le_fifoMax _ b')
     exact le_add_of_nonneg_right
       (PathSample.devCbJitter_nonneg θ ω dep (some (dep.device r)) b' _)
   have hpre_le_ask : PathSample.speakerPrePause θ ω dep r b'
       ≤ ((unifiedWorld dep p).speaker r).asked b' :=
-    GenerativeWorld.le_handledAt (switchedCox_tame ..) (switchedCox_monotone ..) _
+    Processes.le_handledAt (switchedCox_tame ..) (switchedCox_monotone ..) _
   have ha : (((b' * dep.devBlockSize (some (dep.device r)) : ℕ) : ℝ) / dep.rate - dep.speakerLead r)
       ≤ (k : ℝ) / dep.rate := by
     have h1 : (((b' * dep.devBlockSize (some (dep.device r)) : ℕ) : ℝ) / dep.rate)

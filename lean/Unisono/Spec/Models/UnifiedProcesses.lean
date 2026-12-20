@@ -4,8 +4,10 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.Models.StreamingBuild
-public import Unisono.Spec.Models.StationaryGaussian
+public import Unisono.Spec.Processes.StationaryGaussian
+public import Unisono.Spec.Processes.ClockBounds
+public import Unisono.Spec.Processes.Oscillator
+public import Unisono.Spec.Processes.PauseMoments
 
 /-!
 # Stochastic process primitives for the unified hierarchical Bayesian world model
@@ -20,7 +22,7 @@ blocks shared across `Unisono.Spec.Models.UnifiedWorld` and its lower/upper opti
 * **Smooth unconstrained links (`sigmoid`, `unitMod`, `softmaxLoad`):** Map unconstrained Normal
   hyperprior and Gaussian-process values smoothly into `(0, 1)` and the open load simplex
   `∑ ρ_k < 1` without artificial hard truncation boxes.
-* **Time-rescaled $C^1$ Gaussian wander (`scaledBand`):** Wraps `StreamingWorld.smoothBand` around
+* **Time-rescaled $C^1$ Gaussian wander (`scaledBand`):** Wraps `Streaming.smoothBand` around
   a standard unit-timescale Ornstein–Uhlenbeck Gaussian process `Z (u / τ)`, preserving
   deterministic excursion and Lipschitz bounds per hyperparameter draw.
 * **Per-entity regime-switched GP-modulated Cox episode process (`switchedCoxRaw`, `switchedCox`):**
@@ -35,10 +37,8 @@ namespace Unisono.Spec.UnifiedWorld
 
 open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
-open Unisono.Spec.StreamingWorld (smoothBand abs_smoothBand_le abs_smoothBand_sub_le
-  continuous_smoothBand abs_tanh_lt_one abs_tanh_le_one continuous_tanh)
-open Unisono.Spec.GenerativeWorld (Cells pausedPath pausedPath_zero pausedPath_monotone
-  pausedPath_sub Tame backlog isBacklog_backlog handledAt le_handledAt handledAt_mono)
+open Unisono.Spec.Streaming (smoothBand abs_smoothBand_le abs_smoothBand_sub_le continuous_smoothBand abs_tanh_lt_one continuous_tanh)
+open Unisono.Spec.Processes (Tame backlog isBacklog_backlog)
 
 /-! ## Known deployment topology and local hardware contract -/
 

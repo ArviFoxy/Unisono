@@ -10,9 +10,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightEpoch
 /-!
 # Deterministic Held Non-Eviction, LQR Resume-Ball Preservation & Pathwise Mute/Discontinuity Bounds (`UnifiedTightMutes`)
 
-Bridges `UnifiedTightEpoch` to unconditional full-prior moment and mute/discontinuity probability
-bounds (`UnifiedTightLevelProb`), 100% parametric in `dep`, `lookahead`, all 6 weights `c : Weights`,
-and all knobs `knobs : TightKnobs ℝ`:
+Held-frame and resumption invariants connect epoch decisions to pathwise mute and break charges.
 
 1. **Section 1 (`HeldNonEviction`):**
    - Block-aligned separation invariant `AlignedSepHeld cb held` for `coalesceInterval` / `addHeldFrames`.
@@ -46,14 +44,11 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt playAt_mem
-  exists_asked_step_of_plays asked_step_eq asked_step_lt askedNext_monotone
-  askedNext_succ askedNext_succ_of_asked states_succ_cases step_eq_cases)
+open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt asked_step_eq askedNext_monotone askedNext_succ askedNext_succ_of_asked)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (syncAt levelMean levelSpread)
-open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds
-  unifiedWorld_capture_sub_bounds)
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+  (levelMean levelSpread)
 
 variable {H : Type} {R : ℕ}
 

@@ -37,13 +37,11 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal BigOperators
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
-  unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds
-  fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord)
+open Unisono.Solutions.Adaptive.Unified (longRun_add_le unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord)
 
 variable {H : Type} {R : ℕ}
 
@@ -115,7 +113,7 @@ theorem out_clockSlip_abs_le_env [DecidableEq H] (dep : Deployment H R) (p : Uni
         clockAdvance_surjective hcont
           (clockAdvance_tendsto_atTop_of_bdd hcont hbd_max)
           (clockAdvance_tendsto_atBot_of_bdd hcont hbd_max)
-      have hsub := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds hcont hbd_g
+      have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds hcont hbd_g
         ((w.speaker r).out_strictMono.monotone hab)
       have hadv_eq : clockAdvance g ((w.speaker r).out b)
           - clockAdvance g ((w.speaker r).out a) = Δ := by
@@ -138,7 +136,7 @@ theorem out_clockSlip_abs_le_env [DecidableEq H] (dep : Deployment H R) (p : Uni
           ≤ rh ((w.speaker r).out b) - rh ((w.speaker r).out a)
         ∧ rh ((w.speaker r).out b) - rh ((w.speaker r).out a)
           ≤ Real.exp ηh * ((w.speaker r).out b - (w.speaker r).out a) := by
-      have hsub := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds
+      have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds
         (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) hst)
         (abs_hostLogRateAt_le_env p hst) ((w.speaker r).out_strictMono.monotone hab)
       have heq : rh ((w.speaker r).out b) - rh ((w.speaker r).out a)
@@ -208,7 +206,7 @@ theorem out_clockSlip_abs_le_det [DecidableEq H] (dep : Deployment H R) (p : Uni
     set Δ : ℝ := ((b : ℝ) - (a : ℝ)) / dep.rate
     have hΔ_nn : 0 ≤ Δ := div_nonneg (sub_nonneg.mpr (Nat.cast_le.mpr hab)) dep.rate_pos.le
     obtain ⟨hout_lo, hout_hi⟩ := unifiedWorld_out_sub_bounds dep p r hab
-    have hclk := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds
+    have hclk := Unisono.Spec.Streaming.clockAdvance_sub_bounds
       (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) (dep.host r))
       (PathSample.abs_hostLogRateAt_le _ _ (dep.host r))
       ((w.speaker r).out_strictMono.monotone hab)
@@ -411,7 +409,7 @@ private theorem outAt_sub_requestAt_bounds (dep : Deployment H R) (p : UnifiedSp
       ≤ PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (m * L) :=
     (clockAdvanceTime_strictMono hcont hsurj).monotone (by linarith)
   refine ⟨hle, ?_⟩
-  have hsub := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds hcont hbd hle
+  have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds hcont hbd hle
   have hadv : clockAdvance g (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (m * L))
         - clockAdvance g (PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r j)
       = ((m - j : ℕ) : ℝ) * cfg.outBlockDur r + dep.speakerLead r := by
@@ -2554,4 +2552,3 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
 end PlaybackClosedLoopL2
 
 end Unisono.Solutions.Tight
-

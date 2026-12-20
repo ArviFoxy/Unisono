@@ -4,37 +4,9 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
-public import Unisono.Solutions.Adaptive.UnifiedFullPriorCoxTail
-public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
-public import Unisono.Solutions.Adaptive.RunArqDrainRunCore
-
-/-!
-# Tight Renewal-Reward Cramér–Lundberg Cox Bounds & Prior Integration (`UnifiedRenewalCox`)
-
-Directly eliminates the macro-cell saturation (`m_all = 0.46`) of the legacy proof stack by
-proving the Pollaczek–Khinchine `mh2Tail` renewal-reward backlog bound (with leading load factor
-`ρ` and zero `ρ ≤ 1/64` or `h ≥ (8/7) M` cutoff), the `mh2CrossingRate` upward-crossing rate
-bound, and closed-form Gaussian/Log-Normal integration for regime-switched 2-phase
-hyperexponential Cox processes (`switchedCox`) on `UnifiedWorld`:
-
-1. **Section 1 (`TwoPhaseEpisodeSuperposition`):** scales `unitExp` to `expMeasure (1 / m)`,
-   constructs the exact homogeneous 2-phase `EpisodeProcess` from two independent `cellsLaw 1
-   unitExp` processes via `pauseLaw_twoPhase_eq_conv`, and proves the clean rational-tilt validity
-   bound `twoPhase_longer_le_mh2Tail`:
-   `e.longer (fun x => exp (-x)) h ≤ (c / (c - 1)) * ρ * exp (-(1 - c * ρ) * h / max m₁ m₂)`
-   for every `c > 1` with `c * ρ < 1` and every `h ≥ 0`.
-2. **Section 2 (`SingleRegimeDomination`):** pathwise domination of any single-regime
-   `switchedCoxRaw` window `[t₀, t₁]` by a shifted homogeneous 2-phase `EpisodeProcess`, yielding
-   the sharp Pollaczek–Khinchine tail `switchedCoxRaw_singleRegime_windowBacklog_gt_le` and the
-   upward-crossing rate bound `episodeProcess_upcrossing_le`.
-3. **Section 3 (`FullSwitchedRenewal`):** lifts single-regime domination across arbitrary regime
-   switches via the exact Lindley window dichotomy `backlog_gt_imp_window_or_inc_or_past`,
-   combining `switchedCoxRaw_singleRegime_windowBacklog_gt_le`, `switchedCoxRaw_sub_chernoff_le`,
-   and `switchedCox_backlog_gt_hybrid_le` with zero saturation for all `h ≥ 0` and all `ρ < 1/2`.
-4. **Section 4 (`GaussianIntegration`):** closed-form Gaussian/Log-Normal expectation bounds
-   (`lintegral_min_one_mul_exp_gaussianReal_le`) avoiding 3D Abel tables.
--/
+public import Unisono.Solutions.Adaptive.PauseConvolution
+public import Unisono.Solutions.Adaptive.UnifiedFullPriorTail
+public import Unisono.Spec.Processes.QueueTails
 
 @[expose] public noncomputable section
 
@@ -43,22 +15,12 @@ namespace Unisono.Solutions.Tight
 open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.UnifiedWorld
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pauseLaw sumLaw pausedPath pausedPath_zero
-  pausedPath_monotone pausedPath_rightContinuous measurable_pausedPath Tame backlog
-  isBacklog_backlog hasLaw_pausedPath_sub hasIndepIncrements_pausedPath charFun_pauseLaw
-  pauseLaw_univ)
-open Unisono.Spec.StreamingWorld (backlog_nonneg)
-open Unisono.Solutions.Optimal.V2
-  (EpisodeProcess TwoPhaseEpisodes SubExpLaw backlogM backlogM_eq backlogM_add_le backlogM_nonneg
-   ae_tame_of_subExp expMeasure_Ioi expMeasure_subExp indepFun_backlogM_increment
-   measure_backlogM_gt_le_of_subExp pauseLaw_lintegral_exp_le)
+open Unisono.Spec.Processes (Cells cellsLaw pauseLaw pausedPath pausedPath_zero pausedPath_monotone pausedPath_rightContinuous measurable_pausedPath Tame backlog isBacklog_backlog hasLaw_pausedPath_sub hasIndepIncrements_pausedPath charFun_pauseLaw pauseLaw_univ)
+open Unisono.Spec.QueueTails
+  (EpisodeProcess TwoPhaseEpisodes backlogM backlogM_eq ae_tame_of_subExp expMeasure_Ioi)
 open Unisono.Solutions.Adaptive.Unified
-  (windowBacklog windowBacklog_nonneg backlog_le_of_increment_le_at
-   switchedCox_backlog_gt_hybrid_le switchedCoxRaw_sub_eq_sum_tail
-   switchedCoxRaw_sub_chernoff_le sum_mean_mul_regimeCumIntensity_le_Icc)
+  (windowBacklog switchedCoxRaw_sub_eq_sum_tail switchedCoxRaw_sub_chernoff_le)
 open Unisono.Solutions.Adaptive (pauseLaw_twoPhase_eq_conv)
-
-/-! ## Section 1: Scaling `unitExp` & Two-Phase `EpisodeProcess` Superposition -/
 
 section TwoPhaseEpisodeSuperposition
 
@@ -553,8 +515,6 @@ theorem twoPhase_valid_and_longer_le {m₁ m₂ r₁ r₂ cTilt : ℝ}
 
 end TwoPhaseEpisodeSuperposition
 
-/-! ## Section 2: Pathwise Single-Regime Domination & Upward Crossing Rate -/
-
 section SingleRegimeDomination
 
 /-- Pathwise finite-window domination: if `Y` is tame & monotone and dominates increments of `X`
@@ -731,156 +691,7 @@ theorem switchedCoxRaw_singleRegime_windowBacklog_gt_le {Ω : Type*} [Measurable
     exact (hmeas.trans (hvalid.measure_gt_le (fun _ _ => le_rfl) hY_ep t₁ hh)).trans
       (ENNReal.ofReal_le_ofReal (hlonger h hh))
 
-/-- Lower bound `pauseLaw c F {0} ≥ exp (-c)` for any probability measure `F`. -/
-private theorem pauseLaw_singleton_zero_ge (c : ℝ≥0) (F : Measure ℝ) [IsProbabilityMeasure F] :
-    ENNReal.ofReal (Real.exp (-(c : ℝ))) ≤ pauseLaw c F {0} := by
-  unfold pauseLaw
-  rw [Measure.sum_apply _ (measurableSet_singleton 0)]
-  refine le_trans ?_ (CompleteLattice.summable.le_tsum (0 : ℕ) (fun _ _ => zero_le))
-  simp [sumLaw, poissonMeasure_singleton]
-
-/-- **Upward-crossing probability bound for any Cramér-stable `EpisodeProcess`
-(`episodeProcess_upcrossing_le`):**
-over a step of duration `Δ ≥ 0`, the probability that `backlogM` crosses upward from `≤ h` at `t`
-to `> h` at `t + Δ` is at most
-`rate * Δ * M * exp (rate * Δ * (M - 1)) * exp (-θ * h)` (dividing by `Δ` gives an explicit
-discontinuity/crossing rate matching `UnifiedBoundKernel.mh2CrossingRate`!). -/
-theorem episodeProcess_upcrossing_le {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
-    {rate θ M : ℝ} {μ : Measure ℝ} [IsProbabilityMeasure μ] {X : Ω → Time → ℝ}
-    (hX : EpisodeProcess rate μ X P) (hμ : SubExpLaw μ θ M) (hstab : rate * (M - 1) ≤ θ)
-    (t : Time) {Δ h : ℝ} (hΔ : 0 ≤ Δ) (hh : 0 ≤ h) :
-    P {ω | backlogM (X ω) t ≤ h ∧ h < backlogM (X ω) (t + Δ)}
-      ≤ ENNReal.ofReal (rate * Δ * M * Real.exp (rate * Δ * (M - 1)) * Real.exp (-θ * h)) := by
-  have : IsProbabilityMeasure P := hX.prob
-  let V : Ω → ℝ := fun ω => backlogM (X ω) t
-  let U : Ω → ℝ := fun ω => X ω (t + Δ) - X ω t
-  have hU_nn : ∀ ω, 0 ≤ U ω := fun ω => sub_nonneg.mpr (hX.monotone ω (by linarith))
-  have hsub : {ω | backlogM (X ω) t ≤ h ∧ h < backlogM (X ω) (t + Δ)}
-      ⊆ {ω | 0 < U ω ∧ h < V ω + U ω} := fun ω ⟨hle, hgt⟩ => by
-    have hstep := backlogM_add_le (hX.monotone ω) (hX.rightContinuous ω) t hΔ
-    have hmax_le : max 0 (V ω - Δ) ≤ max 0 h :=
-      max_le (le_max_left _ _) ((sub_le_self _ hΔ).trans (hle.trans (le_max_right _ _)))
-    have hmax_h : max 0 h = h := max_eq_right hh
-    constructor
-    · by_contra h0
-      have hU0 : U ω = 0 := le_antisymm (not_lt.mp h0) (hU_nn ω)
-      dsimp only [U] at hU0
-      linarith [hstep, hmax_le, hmax_h]
-    · have hmax_v : max 0 (V ω - Δ) ≤ V ω := by
-        have hV0 : 0 ≤ V ω := backlogM_nonneg (hX.rightContinuous ω) t
-        exact max_le hV0 (sub_le_self _ hΔ)
-      linarith [hstep, hmax_v]
-  have hV_aem : AEMeasurable V P := hX.aemeasurable_backlogM t
-  have hU_law := hX.law t (t + Δ) (by linarith)
-  have hU_aem : AEMeasurable U P := hU_law.aemeasurable
-  have hind : IndepFun V U P := indepFun_backlogM_increment hX t hΔ
-  let S : Set (ℝ × ℝ) := {p | 0 < p.2 ∧ h < p.1 + p.2}
-  have hS_m : MeasurableSet S :=
-    (measurableSet_lt measurable_const measurable_snd).inter
-      (measurableSet_lt measurable_const (measurable_fst.add measurable_snd))
-  have : IsProbabilityMeasure (P.map V) :=
-    (Measure.isProbabilityMeasure_map_iff hV_aem).mpr inferInstance
-  have : IsProbabilityMeasure (P.map U) :=
-    (Measure.isProbabilityMeasure_map_iff hU_aem).mpr inferInstance
-  have hslice : ∀ u : ℝ,
-      (P.map V) ((fun v => (v, u)) ⁻¹' S)
-        ≤ Set.indicator (Set.Ioi (0 : ℝ))
-            (fun u => ENNReal.ofReal (Real.exp (-θ * h))
-              * ENNReal.ofReal (Real.exp (θ * u))) u := by
-    intro u
-    by_cases hu : 0 < u
-    · rw [Set.indicator_of_mem hu]
-      have hpre : (fun v => (v, u)) ⁻¹' S = Set.Ioi (h - u) := by
-        ext v; simp only [Set.mem_preimage, Set.mem_ofPred_eq, Set.mem_Ioi, S, hu, true_and]
-        exact ⟨fun h1 => by linarith, fun h1 => by linarith⟩
-      rw [hpre, ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add,
-        show -θ * h + θ * u = -θ * (h - u) by ring]
-      by_cases hhu : 0 ≤ h - u
-      · rw [Measure.map_apply_of_aemeasurable hV_aem measurableSet_Ioi]
-        exact measure_backlogM_gt_le_of_subExp hX hμ hstab t hhu
-      · exact ((measure_mono (Set.subset_univ _)).trans_eq
-            (by rw [measure_univ, ← ENNReal.ofReal_one])).trans
-          (ENNReal.ofReal_le_ofReal (Real.one_le_exp (by nlinarith [hμ.θ_pos, lt_of_not_ge hhu])))
-    · rw [Set.indicator_of_notMem hu]
-      have hemp : (fun v => (v, u)) ⁻¹' S = ∅ := by
-        ext v; simp [S, hu]
-      rw [hemp, measure_empty]
-  have hU_map : P.map U = pauseLaw (Real.toNNReal (rate * Δ)) μ := by
-    rw [hU_law.map_eq, add_sub_cancel_left]
-  have hU_int : ∫⁻ u, Set.indicator (Set.Ioi (0 : ℝ))
-        (fun u => ENNReal.ofReal (Real.exp (θ * u))) u ∂(P.map U)
-      ≤ ENNReal.ofReal (rate * Δ * M * Real.exp (rate * Δ * (M - 1))) := by
-    rw [hU_map]
-    set c : ℝ≥0 := Real.toNNReal (rate * Δ)
-    have hc_coe : (c : ℝ) = rate * Δ := Real.coe_toNNReal _ (mul_nonneg hX.rate_nonneg hΔ)
-    have hmgf := pauseLaw_lintegral_exp_le c hμ
-    have hsplit : ∫⁻ u, Set.indicator (Set.Ioi (0 : ℝ))
-          (fun u => ENNReal.ofReal (Real.exp (θ * u))) u ∂(pauseLaw c μ)
-        + pauseLaw c μ {0}
-        ≤ ∫⁻ u, ENNReal.ofReal (Real.exp (θ * u)) ∂(pauseLaw c μ) := by
-      have hdisj : Disjoint (Set.Ioi (0 : ℝ)) {0} :=
-        Set.disjoint_singleton_right.mpr (by simp)
-      have hpt : ∀ u : ℝ, Set.indicator (Set.Ioi (0 : ℝ))
-            (fun u => ENNReal.ofReal (Real.exp (θ * u))) u
-          + Set.indicator ({0} : Set ℝ) (fun _ => (1 : ℝ≥0∞)) u
-          ≤ ENNReal.ofReal (Real.exp (θ * u)) := fun u => by
-        by_cases hu : 0 < u
-        · have hne : u ∉ ({0} : Set ℝ) := by simp [hu.ne']
-          rw [Set.indicator_of_mem (show u ∈ Set.Ioi (0 : ℝ) from hu),
-            Set.indicator_of_notMem hne, add_zero]
-        · by_cases h0 : u = 0
-          · subst h0; simp
-          · have hne : u ∉ ({0} : Set ℝ) := by simp [h0]
-            rw [Set.indicator_of_notMem (show u ∉ Set.Ioi (0 : ℝ) from hu),
-              Set.indicator_of_notMem hne, add_zero]
-            exact zero_le
-      have h1 := lintegral_mono (μ := pauseLaw c μ) hpt
-      rw [lintegral_add_left
-        ((by fun_prop : Measurable fun u : ℝ => ENNReal.ofReal (Real.exp (θ * u))).indicator
-          measurableSet_Ioi),
-        lintegral_indicator (measurableSet_singleton 0), setLIntegral_const, one_mul] at h1
-      exact h1
-    have h0_ge := pauseLaw_singleton_zero_ge c μ
-    have hle_diff : ∫⁻ u, Set.indicator (Set.Ioi (0 : ℝ))
-          (fun u => ENNReal.ofReal (Real.exp (θ * u))) u ∂(pauseLaw c μ)
-        + ENNReal.ofReal (Real.exp (-(c : ℝ)))
-        ≤ ENNReal.ofReal (Real.exp ((c : ℝ) * (M - 1))) :=
-      (add_le_add le_rfl h0_ge).trans (hsplit.trans hmgf)
-    have hsub_le : ∫⁻ u, Set.indicator (Set.Ioi (0 : ℝ))
-          (fun u => ENNReal.ofReal (Real.exp (θ * u))) u ∂(pauseLaw c μ)
-        ≤ ENNReal.ofReal (Real.exp ((c : ℝ) * (M - 1)) - Real.exp (-(c : ℝ))) := by
-      rw [ENNReal.ofReal_sub _ (Real.exp_pos _).le]
-      exact ENNReal.le_sub_of_add_le_right ENNReal.ofReal_ne_top hle_diff
-    refine hsub_le.trans (ENNReal.ofReal_le_ofReal ?_)
-    rw [hc_coe]
-    have h1 : 1 - Real.exp (-(rate * Δ * M)) ≤ rate * Δ * M := by
-      linarith [Real.add_one_le_exp (-(rate * Δ * M))]
-    have h2 : Real.exp (rate * Δ * (M - 1)) - Real.exp (-(rate * Δ))
-        = Real.exp (rate * Δ * (M - 1)) * (1 - Real.exp (-(rate * Δ * M))) := by
-      symm; rw [mul_sub, mul_one, ← Real.exp_add]; congr 2; ring
-    rw [h2]
-    nlinarith [Real.exp_pos (rate * Δ * (M - 1))]
-  refine (measure_mono hsub).trans ?_
-  change P ((fun ω => (V ω, U ω)) ⁻¹' S) ≤ _
-  rw [← Measure.map_apply_of_aemeasurable (hV_aem.prodMk hU_aem) hS_m,
-    hind.map_prod_eq_prod_map_map hV_aem hU_aem, Measure.prod_apply_symm hS_m]
-  have h1 := lintegral_mono (μ := P.map U) hslice
-  have h2 : (∫⁻ u, Set.indicator (Set.Ioi (0 : ℝ))
-        (fun u => ENNReal.ofReal (Real.exp (-θ * h)) * ENNReal.ofReal (Real.exp (θ * u))) u
-        ∂(P.map U))
-      = ENNReal.ofReal (Real.exp (-θ * h))
-        * ∫⁻ u, Set.indicator (Set.Ioi (0 : ℝ))
-            (fun u => ENNReal.ofReal (Real.exp (θ * u))) u ∂(P.map U) := by
-    rw [← lintegral_const_mul _ ((by fun_prop : Measurable fun u : ℝ =>
-      ENNReal.ofReal (Real.exp (θ * u))).indicator measurableSet_Ioi)]
-    congr 1; funext u; by_cases hu : 0 < u <;> simp [hu]
-  rw [h2] at h1
-  refine h1.trans ((mul_le_mul' le_rfl hU_int).trans_eq ?_)
-  rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, mul_comm]
-
 end SingleRegimeDomination
-
-/-! ## Section 3: Full Regime-Switched Renewal Backlog Dichotomy -/
 
 section FullSwitchedRenewal
 
@@ -1015,43 +826,5 @@ theorem switchedCox_backlog_gt_renewal_le {Ω : Type*} [MeasurableSpace Ω] {μ�
     (add_le_add (add_le_add h1 h2) le_rfl)
 
 end FullSwitchedRenewal
-
-/-! ## Section 4: Closed-Form Gaussian & Log-Normal Prior Integration -/
-
-section GaussianIntegration
-
-/-- Closed-form Gaussian MGF bound for capped log-normal probabilities:
-`∫⁻ x, min 1 (ofReal (c * exp (σ * x))) ∂(gaussianReal 0 1) ≤ min 1 (ofReal (c * exp (σ² / 2)))`.
--/
-theorem lintegral_min_one_mul_exp_gaussianReal_le {c σ : ℝ} (hc : 0 ≤ c) :
-    ∫⁻ x : ℝ, min (1 : ℝ≥0∞) (ENNReal.ofReal (c * Real.exp (σ * x))) ∂(gaussianReal 0 1)
-      ≤ min (1 : ℝ≥0∞) (ENNReal.ofReal (c * Real.exp (σ ^ 2 / 2))) := by
-  refine le_min ?_ ?_
-  · exact (lintegral_mono fun _ => min_le_left _ _).trans_eq
-      (by rw [lintegral_const, one_mul, measure_univ])
-  · refine (lintegral_mono fun _ => min_le_right _ _).trans_eq ?_
-    have hint : Integrable (fun x : ℝ => c * Real.exp (σ * x)) (gaussianReal 0 1) :=
-      (integrable_exp_mul_gaussianReal σ).const_mul c
-    rw [← ofReal_integral_eq_lintegral_ofReal hint
-      (Eventually.of_forall fun _ => mul_nonneg hc (Real.exp_pos _).le),
-      integral_const_mul, integral_exp_mul_gaussianReal]
-
-/-- Exact Gaussian MGF expectation of a squared log-normal random variable:
-`∫⁻ x, ofReal ((c * exp (σ * x)) ^ 2) ∂(gaussianReal 0 1) = ofReal (c ^ 2 * exp (2 * σ ^ 2))`. -/
-theorem lintegral_sq_mul_exp_gaussianReal {c σ : ℝ} :
-    ∫⁻ x : ℝ, ENNReal.ofReal ((c * Real.exp (σ * x)) ^ 2) ∂(gaussianReal 0 1)
-      = ENNReal.ofReal (c ^ 2 * Real.exp (2 * σ ^ 2)) := by
-  have hrew : (fun x : ℝ => ENNReal.ofReal ((c * Real.exp (σ * x)) ^ 2))
-      = fun x : ℝ => ENNReal.ofReal (c ^ 2 * Real.exp ((2 * σ) * x)) := funext fun x => by
-    congr 1; rw [mul_pow, ← Real.exp_natCast_mul]; congr 2; push_cast; ring
-  rw [hrew]
-  have hint : Integrable (fun x : ℝ => c ^ 2 * Real.exp ((2 * σ) * x)) (gaussianReal 0 1) :=
-    (integrable_exp_mul_gaussianReal (2 * σ)).const_mul (c ^ 2)
-  rw [← ofReal_integral_eq_lintegral_ofReal hint
-    (Eventually.of_forall fun _ => mul_nonneg (sq_nonneg c) (Real.exp_pos _).le),
-    integral_const_mul, integral_exp_mul_gaussianReal]
-  rw [show (2 * σ) ^ 2 / 2 = 2 * σ ^ 2 by ring]
-
-end GaussianIntegration
 
 end Unisono.Solutions.Tight

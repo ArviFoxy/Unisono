@@ -4,34 +4,17 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Solutions.Adaptive.ChosenMessages
-public import Unisono.Solutions.Adaptive.AlgorithmCodedDelivery
-public import Unisono.Solutions.Adaptive.AlgorithmInvariants
-
-/-!
-# Messages on the run of a coded solution
-
-* `coded_step`: one step of the run of a coded solution in full.
-* `sendsAt`: what a host sends at a step; `inFlight_of_sendsAt`, `inFlight_handled`,
-  `message_arrives`: a message that the network delivers is in transit and is handled when it
-  arrives.
-* `HandlesAt`: a host handles an observation at a step.
-* `SentIn`, `FirstSent`: a message of a kind that the run sends in a window of true time, and the
-  first one; `SendRule.mem_isAt_iff`: the message that a run chooses by a rule, read from the draw,
-  is the first one of its kind.
-* `block_held_of_arrivals`: enough symbols that arrive give back the block.
--/
+public import Unisono.Solutions.Adaptive.CodedEvents
+public import Unisono.Solutions.Adaptive.CodedRecovery
+public import Unisono.Solutions.Adaptive.SendCount
 
 @[expose] public noncomputable section
 
 namespace Unisono.Solutions.Adaptive
 
-open MeasureTheory ProbabilityTheory
+open MeasureTheory
 open scoped ENNReal
-open Unisono.Spec Unisono.Spec.StreamingWorld Unisono.Spec.CodedTransport
-open Unisono.Solutions.Optimal.V2
-
-/-! ## Messages on the run of a coded solution -/
+open Unisono.Spec Unisono.Spec.CodedTransport
 
 section CodedRun
 
@@ -311,144 +294,18 @@ theorem symbols_mono (σ : CodedSolution H R Msg) (w : World H R) (la : ℕ+) (h
       · exact Finset.Subset.refl _
     · exact Finset.Subset.refl _
 
-/-- A message in transit after a host sends was in transit before, or is one of its sends. -/
-theorem mem_coded_sendAll_inFlight (w : World H R) (h : H) (t : Time) (held : Finset ℕ) :
-    ∀ (sends : List (H × Msg × CodedSend)) (st : CodedState H R Msg)
-      {msg : InFlight H (Msg × CodedSend)}, msg ∈ (st.sendAll w h t held sends).inFlight →
-      msg ∈ st.inFlight ∨ ∃ s ∈ sends, msg.contents = (s.2.1, s.2.2.authorize held)
-  | [], _, _, hm => Or.inl hm
-  | x :: l, st, msg, hm => by
-    rcases mem_coded_sendAll_inFlight w h t held l
-      (st.send w h t x.1 x.2.1 (x.2.2.authorize held)) hm with h1 | ⟨s, hs, hc⟩
-    · simp only [CodedState.send] at h1
-      split at h1
-      · rcases List.mem_append.1 h1 with h1 | h1
-        · exact Or.inl h1
-        · rw [List.mem_singleton.1 h1]
-          exact Or.inr ⟨x, List.mem_cons_self, rfl⟩
-      · exact Or.inl h1
-    · exact Or.inr ⟨s, List.mem_cons_of_mem _ hs, hc⟩
-
-/-- **A host holds the frames that the events of its view bring** (`views_frames_subset_held`). -/
-theorem views_frames_subset_held (σ : CodedSolution H R Msg) (w : World H R) (la : ℕ+) (n : ℕ)
-    (h : H) : ∀ e ∈ (σ.states w la n).views h, e.observation.frames ⊆ (σ.states w la n).held h := by
-  induction n with
-  | zero => exact fun e he => absurd he List.not_mem_nil
-  | succ n ih =>
-    obtain ⟨h', obs, st', hv, -, hh, -, -, hv', -, hh', -⟩ := coded_step σ w la n
-    intro e he
-    rw [hv', handle_views_eq, hv] at he
-    rw [hh', CodedState.handle_held, hh]
-    by_cases hhh : h = h'
-    · subst hhh
-      rw [Function.update_self] at he
-      rw [ite_eq_left rfl]
-      rcases List.mem_append.1 he with he | he
-      · exact (ih e he).trans Finset.subset_union_left
-      · rw [List.mem_singleton.1 he]
-        exact Finset.subset_union_right
-    · rw [Function.update_of_ne hhh] at he
-      rw [ite_eq_right hhh]
-      exact ih e he
-
 end CodedRun
 
-/-! ## The events that the hosts handle -/
-
-section Handles
-
 variable {H : Type} {R : ℕ} [DecidableEq H]
-
-/-- **Host `h` handles the observation `obs` at step `n` of the run** (`HandlesAt`). -/
-def HandlesAt {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R) (la : ℕ+) (n : ℕ) (h : H)
-    (obs : Observation H R (Msg × CodedSend)) : Prop :=
-  (σ.states w la (n + 1)).views h
-    = (σ.states w la n).views h ++ [⟨(w.clock h).read (σ.eventTime w la n), obs⟩]
-
-/-- The events of a view are handled at earlier steps: a host with a view that is not empty has
-handled an event. -/
-theorem exists_handlesAt {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R) (la : ℕ+) (n : ℕ)
-    (h : H) (hv : (σ.states w la n).views h ≠ []) : ∃ n' < n, ∃ obs, HandlesAt σ w la n' h obs := by
-  induction n with
-  | zero => exact absurd rfl hv
-  | succ n ih =>
-    obtain ⟨h', obs, hviews, -⟩ := states_succ_cases σ w la n
-    by_cases hh : h = h'
-    · subst hh
-      exact ⟨n, Nat.lt_succ_self n, obs, by rw [HandlesAt, hviews, Function.update_self]⟩
-    · rw [hviews, Function.update_of_ne hh] at hv
-      obtain ⟨n', hn', h1⟩ := ih hv
-      exact ⟨n', hn'.trans (Nat.lt_succ_self n), h1⟩
-
-/-- A host that has handled an event has a view that is not empty. -/
-theorem views_ne_nil_of_handlesAt {Msg : Type} {σ : CodedSolution H R Msg} {w : World H R} {la : ℕ+}
-    {n' n : ℕ} {h : H} {obs : Observation H R (Msg × CodedSend)} (hat : HandlesAt σ w la n' h obs)
-    (hn : n' < n) : (σ.states w la n).views h ≠ [] := by
-  induction hn with
-  | refl => rw [hat]; simp
-  | @step n _ ih =>
-    obtain ⟨h', obs', hviews, -⟩ := states_succ_cases σ w la n
-    rw [hviews]
-    by_cases hh : h = h'
-    · subst hh
-      simp
-    · rwa [Function.update_of_ne hh]
-
-end Handles
-
-/-! ## The first message of a kind that a run sends in a window -/
 
 section FirstSent
 
 variable {H : Type} {R : ℕ} {Msg : Type} [DecidableEq H]
 
-/-- **A message of a kind that the run sends in a window** (`SentIn`): entry `l` of what host `h`
-sends at step `n` of the run goes to host `dest` with a content in `C`, at a true time from `t₀` to
-before `t₁`. -/
-def SentIn (σ : CodedSolution H R Msg) (w : World H R) (la : ℕ+) (h dest : H)
-    (C : Set (Msg × CodedSend)) (t₀ t₁ : Time) (n l : ℕ) : Prop :=
-  (∃ s, (sendsAt σ w la n h)[l]? = some s ∧ s.1 = dest ∧ s.2 ∈ C)
-    ∧ t₀ ≤ σ.eventTime w la n ∧ σ.eventTime w la n < t₁
-
-/-- **The first message of a kind that the run sends in a window** (`FirstSent`): it is one, and no
-other is sent before it. -/
-def FirstSent (σ : CodedSolution H R Msg) (w : World H R) (la : ℕ+) (h dest : H)
-    (C : Set (Msg × CodedSend)) (t₀ t₁ : Time) (n l : ℕ) : Prop :=
-  SentIn σ w la h dest C t₀ t₁ n l
-    ∧ ∀ n' l', SentIn σ w la h dest C t₀ t₁ n' l' → n < n' ∨ n = n' ∧ l ≤ l'
-
 /-- The number, among the messages from host `h` to host `dest`, of the message at entry `l` of what
 `h` sends at step `n`. -/
 def numberAt (σ : CodedSolution H R Msg) (w : World H R) (la : ℕ+) (h dest : H) (n l : ℕ) : ℕ :=
   (σ.states w la n).sentCount h dest + countTo (sendsAt σ w la n h) l dest
-
-/-- When the run sends a message of a kind in a window, there is a first one. -/
-theorem SentIn.exists_first {σ : CodedSolution H R Msg} {w : World H R} {la : ℕ+} {h dest : H}
-    {C : Set (Msg × CodedSend)} {t₀ t₁ : Time} {n l : ℕ}
-    (hs : SentIn σ w la h dest C t₀ t₁ n l) :
-    ∃ n' l', FirstSent σ w la h dest C t₀ t₁ n' l' := by
-  classical
-  have hN : ∃ n, ∃ l, SentIn σ w la h dest C t₀ t₁ n l := ⟨n, l, hs⟩
-  have hL : ∃ l, SentIn σ w la h dest C t₀ t₁ (Nat.find hN) l := Nat.find_spec hN
-  refine ⟨Nat.find hN, Nat.find hL, Nat.find_spec hL, fun n' l' h' => ?_⟩
-  rcases Nat.lt_or_eq_of_le (Nat.find_min' hN ⟨l', h'⟩) with h1 | h1
-  · exact Or.inl h1
-  · exact Or.inr ⟨h1, Nat.find_min' hL (h1 ▸ h')⟩
-
-/-- A host that sends something at a step handles the event of the step. -/
-theorem handlesAt_of_sendsAt {σ : CodedSolution H R Msg} {w : World H R} {la : ℕ+} {n : ℕ} {h : H}
-    (hs : sendsAt σ w la n h ≠ []) : ∃ obs, HandlesAt σ w la n h obs := by
-  obtain ⟨h', obs, st', hv, -, -, -, -, hv', -⟩ := coded_step σ w la n
-  have hviews : (σ.states w la (n + 1)).views = Function.update (σ.states w la n).views h'
-      ((σ.states w la n).views h' ++ [⟨(w.clock h').read (σ.eventTime w la n), obs⟩]) := by
-    rw [hv', handle_views_eq, hv]
-  by_cases hh : h = h'
-  · subst hh
-    refine ⟨obs, ?_⟩
-    unfold HandlesAt
-    rw [hviews, Function.update_self]
-  · refine absurd ?_ hs
-    simp only [sendsAt, hviews, Function.update_of_ne hh, ↓reduceIte]
 
 /-- **A message that the run sends and the network delivers arrives** (`message_arrives`), in a run
 that passes every true time. -/
@@ -515,66 +372,6 @@ theorem block_held_of_arrivals (σ : CodedSolution H R Msg) (w : World H R) (la 
     (N := n i + 1) le_rfl
   rwa [hdest i hi] at h
 
-variable {m : Told H R} {f : Member m} {σ : CodedSolution H R Msg} {w : World H R} {la : ℕ+}
-  {d : Draw H R}
-
-/-- What a host sends at a step, read from the draw, is what it sends in the run. -/
-theorem emitted_eq_sendsAt (hst : ∀ n, σ.states w la n = codedStatesM σ m f la n d) (n : ℕ)
-    (h : H) : emitted σ m f la n h d = sendsAt σ w la n h := by
-  simp only [emitted, sendsAt, hst]
-
-/-- The number of a message on its link, read from the draw, is its number in the run. -/
-theorem sentBefore_eq_numberAt (hst : ∀ n, σ.states w la n = codedStatesM σ m f la n d)
-    (n l : ℕ) (h dest : H) :
-    sentBefore σ m f la (toLex (n, l)) d (h, dest) = numberAt σ w la h dest n l := by
-  simp only [sentBefore, numberAt, ofLex_toLex, emitted_eq_sendsAt hst, hst]
-
-/-- Whether a message satisfies the conditions of a rule, read from the draw, for the readings of
-the clock of its host at the ends of a window. -/
-theorem SendRule.mem_hit_iff (hst : ∀ n, σ.states w la n = codedStatesM σ m f la n d)
-    {x : SendRule H R Msg} {t₀ t₁ : Time} (h₀ : x.start d = (w.clock x.host).read t₀)
-    (h₁ : x.stop d = (w.clock x.host).read t₁) (n l : ℕ) :
-    d ∈ x.hit σ m f la (toLex (n, l)) ↔ SentIn σ w la x.host x.dest x.content t₀ t₁ n l := by
-  simp only [SendRule.hit, Set.mem_ofPred_eq, ofLex_toLex, emitted_eq_sendsAt hst, SentIn]
-  have hsome : (∃ s, (s.1 = x.dest ∧ s.2 ∈ x.content) ∧ (sendsAt σ w la n x.host)[l]? = some s)
-      ↔ ∃ s, (sendsAt σ w la n x.host)[l]? = some s ∧ s.1 = x.dest ∧ s.2 ∈ x.content :=
-    exists_congr fun s => and_comm
-  rw [hsome]
-  refine and_congr_right fun ⟨s, hs, _⟩ => ?_
-  obtain ⟨obs, hat⟩ := handlesAt_of_sendsAt (σ := σ) (w := w) (la := la) (n := n) (h := x.host)
-    fun hnil => by simp [hnil] at hs
-  have hlast : lastReading σ m f la n x.host d = (w.clock x.host).read (σ.eventTime w la n) := by
-    unfold lastReading
-    rw [← hst, hat]
-    simp
-  rw [hlast, h₀, h₁, (w.clock x.host).strictMono.le_iff_le, (w.clock x.host).strictMono.lt_iff_lt]
-
-/-- The message that a run chooses by a rule, read from the draw, is the first message of its kind
-that the run sends in the window. -/
-theorem SendRule.mem_isAt_iff [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H]
-    [MeasurableSpace Msg] (hσ : CodedMeasurableSolution σ)
-    (hst : ∀ n, σ.states w la n = codedStatesM σ m f la n d)
-    {x : SendRule H R Msg} (hx : x.Decided) {t₀ t₁ : Time}
-    (h₀ : x.start d = (w.clock x.host).read t₀) (h₁ : x.stop d = (w.clock x.host).read t₁)
-    (n l : ℕ) :
-    d ∈ (x.message hσ m f la hx).isAt (toLex (n, l))
-      ↔ FirstSent σ w la x.host x.dest x.content t₀ t₁ n l := by
-  have hhit := x.mem_hit_iff hst h₀ h₁
-  simp only [SendRule.message, Set.mem_inter_iff, Set.mem_iInter, Set.mem_compl_iff, FirstSent,
-    hhit]
-  refine and_congr_right fun _ => ⟨fun h n' l' hs => ?_, fun h t' hs => ?_⟩
-  · by_contra hnot
-    have hlt : toLex (n', l') < toLex (n, l) := not_le.1 fun hle =>
-      hnot (by simpa only [Prod.Lex.le_iff, ofLex_toLex] using hle)
-    exact h ⟨toLex (n', l'), hlt⟩ ((hhit n' l').2 hs)
-  · obtain ⟨t', ht'⟩ := t'
-    have h1 := h (ofLex t').1 (ofLex t').2 ((hhit _ _).1 hs)
-    refine absurd ht' (not_lt.2 ?_)
-    rw [Prod.Lex.le_iff]
-    simpa only [ofLex_toLex] using h1
-
 end FirstSent
 
 end Unisono.Solutions.Adaptive
-
-end

@@ -342,17 +342,13 @@ def spareWindowFits (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
 /-- The sender and evaluator infer copy provision from the same public
 budgets as the service comparison. No observation of future sends is used. -/
 def DerivedParams.toEvalKnobs (p : DerivedParams K) (cfg : AlgConfig H R K) : EvalKnobs K where
-  maxLat := p.knobs.maxLat
   syncWin := p.knobs.syncWin
   syncTick := p.tick
   syncUpdatePeriod := p.knobs.syncUpdatePeriod
   devWin := 2 * p.knobs.devWinHalf + 1
-  ermWindowDur := sMul (AlgScalar.ofNat (max 1 p.knobs.ermWindow)) p.knobs.ermRoundDur
-  latGrid := max 1 p.knobs.latGrid
   retxRttMult := p.knobs.retxRttMult
   jitterShare := p.knobs.jitterShare
   immediateCopy := spareWindowFits cfg p
-  speedBound := p.knobs.speedBound
 
 /-- At most one previous transmission per block per enabled residue per group.
 The current handover needs room for the original and at most one repair. -/
@@ -834,14 +830,13 @@ def forecastWithReports (k : EvalKnobs K) (total : Nat) : EvalKnobs K :=
 /-- Forecast contribution for each deadline. Construct the link
 estimate once per speaker, before accumulating the empirical counts. -/
 def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) :
     Nat → K :=
   let kn := p.knobs
   let gN := max 1 kn.latGrid
   let isLocal := decide (cfg.host r = cfg.sender)
   let evalDep : EvalDep K :=
-    { numHosts := max 1 cfg.hosts.length, numSpeakers := max 1 R
-      rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
+    { rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
       capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
   let evalKn := forecastWithReports (p.toEvalKnobs cfg) st.total
   -- Blind macro impairment estimate `wnHat` from observed `minRtt` and `meanJitter`,
@@ -871,7 +866,7 @@ def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
   -- The observed RTT sets transit and the recovery interval directly.
   -- It need not identify the hidden disturbance or outage regime.
   let rcPred :=
-    { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with targetLat := tgtLat, baseRtt := rttObs }
+    { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rttObs }
   let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
   let startup := startupDelay evalDep kn isLocal rttObs
   fun j =>
@@ -882,11 +877,11 @@ def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
 /-- Both sources estimate the same miss event. Use a weighted average so
 the model cannot impose a permanent tail after many successful deliveries. -/
 def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) :
     List K :=
   let kn := p.knobs
   let gN := max 1 kn.latGrid
-  let predict := deliveryPrediction cfg p edges tgtLat r st
+  let predict := deliveryPrediction cfg p edges r st
   let (_, probsRev) := (List.range (gN + 1)).foldl (fun (acc : Nat × List K) j =>
     let cumLe := acc.1 + st.counts.getD j 0
     let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
@@ -908,10 +903,10 @@ def coldSyncBlocked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
 The penalty cancels in comparisons, while the common anchor and level
 constraints still apply. Reevaluate eligibility at every sender decision. -/
 def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
+    (edges : List (H × AlgEdgeEst K)) (_tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
     List K :=
   if coldSyncBlocked cfg p edges r st then List.replicate (max 1 p.knobs.latGrid + 1) s1
-  else speakerDeliveryForecast cfg p edges tgtLat r st
+  else speakerDeliveryForecast cfg p edges r st
 
 /-- Search the image of each speaker's grid under a supplied index map.
 The delivery table and the timing costs must use the same mapped index.

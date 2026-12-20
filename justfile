@@ -14,7 +14,7 @@ sizes:
 
 # The documents written in LaTeX. Each is kept in the repository as a PDF
 # next to its source.
-documents := "docs/specification docs/fixed-playout-delay docs/star-and-peer-analysis"
+documents := "docs/specification docs/star-and-peer-analysis"
 
 # Build each document as a PDF and copy it next to its source. Each PDF
 # records the SHA-256 of its source. The build fails on any LaTeX warning,
@@ -51,7 +51,12 @@ lint:
     cargo clippy --manifest-path tools/realtime-audio/Cargo.toml --lib --release --target-dir target/tools -- -D warnings
 
 test: interleavings
-    cargo test --workspace
+    cargo test --workspace --exclude unisono-sim
+    just rust-integration
+
+# Production engines, wire bytes, and audio on deterministic test fixtures.
+rust-integration:
+    cargo test --package unisono-sim
     cargo run --quiet --package unisono-sim --example star -- --smoke > /dev/null
 
 # Check the ring between threads under every interleaving of its two threads.

@@ -4,10 +4,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
-public import Unisono.Spec.Models.StreamingCodedMeasurable
-public import Unisono.Solutions.Adaptive.UnifiedTightAlgorithm
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
+public import Unisono.Solutions.Adaptive.UnifiedTightAlgorithm
 
 /-!
 # Borel Measurability and Complete `UnifiedCompared` Membership of `unifiedTightSolution`
@@ -30,9 +28,9 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld (CodedMeasurableSolution)
-open Unisono.Spec.StreamingWorld.RunMeasurable
-open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt)
+open Unisono.Spec.Streaming (CodedMeasurableSolution)
+open Unisono.Spec.Streaming.RunMeasurable
+open Unisono.Solutions.Adaptive (codedSendOf playAt)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_measurableWorld
@@ -1514,7 +1512,7 @@ private theorem measurable_softmaxLoad2K {a0 a1 : β → ℝ} (ha0 : Measurable 
 
 private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L queue jitter : ℝ) :
     Measurable fun q : ℝ × ℝ =>
-      let rc := { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
+      let rc := { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
       lateDeliveryAt evalDep evalKn rc L (syncRmsUpper evalKn rc) queue jitter := by
   let wn : ℝ × ℝ → ℝ := fun q => sMax q.1 q.1
   have hw : Measurable fun q : ℝ × ℝ => q.1 := measurable_fst
@@ -1652,8 +1650,8 @@ private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnob
     exact measurable_sigmoidK
       (((measurable_const.add (measurable_const.mul hwn)).add measurable_const).add measurable_const)
   have heSync : Measurable fun q : ℝ × ℝ =>
-      syncRmsUpper evalKn { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 } := by
-    unfold syncRmsUpper gaugeAsymRms medianRegimeCell
+      syncRmsUpper evalKn { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 } := by
+    unfold syncRmsUpper gaugeAsymRms medianLinkForecast
     dsimp only
     have hbusy := (measurable_const (a := (sQ 9 10 : ℝ))).min
       (((((hHLoad false).add (hHLoad false)).add (hLLoad false)).add
@@ -1677,12 +1675,12 @@ private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnob
       (sAdd (sDiv (devQuantStepK s0) (AlgScalar.sqrt (AlgScalar.ofNat (max 1 evalKn.devWin))))
         (devRepStdK s0)))
   have hdBase : Measurable fun q : ℝ × ℝ =>
-      deliveryBaseDelay evalDep { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 } := by
-    unfold deliveryBaseDelay medianRegimeCell
+      deliveryBaseDelay evalDep { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 } := by
+    unfold deliveryBaseDelay medianLinkForecast
     dsimp only
     exact (measurable_const.add ((hbrtt.const_mul (sigmoidK s0)).add (htx.add hrx))).add
       (((hDP.add hDD).add hDJ).add (hBcnA.mul_const (beaconPeriodK s0)))
-  unfold lateDeliveryAt packetMissForecast medianRegimeCell
+  unfold lateDeliveryAt packetMissForecast medianLinkForecast
   dsimp only
   have hh := ((measurable_const (a := L)).sub hdBase).sub heSync
   refine measurable_cond' (measurable_sLe hh (measurable_const (a := (s0 : ℝ))))
@@ -1720,7 +1718,7 @@ private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnob
 
 private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L : ℝ) :
     Measurable fun q : ℝ × ℝ =>
-      let rc := { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
+      let rc := { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
       lateDeliveryProb evalDep evalKn rc L (syncRmsUpper evalKn rc) := by
   exact measurable_predLateAt evalDep evalKn L _ _
 
@@ -1732,10 +1730,10 @@ private def speakerCombStep (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : E
     (AlgScalar.ofNat (st.total + max 1 prior))
   let pPred := if isLocal then s0
     else lateDeliveryProb evalDep evalKn
-      { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt }
+      { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt }
       (gridPoint gN maxLat j)
       (syncRmsUpper evalKn
-        { medianRegimeCell wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt })
+        { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt })
   (cumLe, sAdd pEmp (forecastContribution prior st.total startup
     (gridPoint gN maxLat j) pPred) :: acc.2)
 
@@ -1767,10 +1765,10 @@ private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep �
   have hpPred : Measurable fun q : Q =>
       if isLocal = true then (s0 : ℝ)
       else lateDeliveryProb evalDep evalKn
-        { medianRegimeCell q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with baseRtt := q.1.2.1 }
+        { medianLinkForecast q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with baseRtt := q.1.2.1 }
         (gridPoint gN maxLat j)
         (syncRmsUpper evalKn
-          { medianRegimeCell q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with baseRtt := q.1.2.1 }) := by
+          { medianLinkForecast q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with baseRtt := q.1.2.1 }) := by
     cases isLocal
     · simp only [Bool.false_eq_true, ↓reduceIte]
       exact measurable_comp_eq
@@ -1785,10 +1783,10 @@ private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep �
   · exact (measurable_const.div hden).mul hpPred
 
 private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
-    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (_ht : Measurable tgt)
+    (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)}
+    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges)
     (hst : Measurable st) :
-    Measurable fun x => speakerDeliveryForecast cfg p (edges x) (tgt x) r (st x) := by
+    Measurable fun x => speakerDeliveryForecast cfg p (edges x) r (st x) := by
   let rttObs : β → ℝ := fun x => match lookupEdge (edges x) (cfg.host r) with
     | some e => sMax p.knobs.rttFloor e.minRtt | none => baseRttK (s0 : ℝ) s0 s0
   have hrttObs : Measurable rttObs := by
@@ -1840,7 +1838,7 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
         ((hwnRaw.const_mul p.knobs.bayesShrink).add_const p.knobs.bayesMargin))
   let isLocal := decide (cfg.host r = cfg.sender)
   let evalDep : EvalDep ℝ :=
-    { numHosts := max 1 cfg.hosts.length, numSpeakers := max 1 R, rate := cfg.rate
+    { rate := cfg.rate
       capBlock := cfg.capBlock, outBlock := cfg.outBlock r, capBuffer := cfg.capBuffer
       speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
   let evalKn := p.toEvalKnobs cfg
@@ -1862,7 +1860,7 @@ private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p 
           ((hrttObs.comp measurable_fst).prodMk
             ((hst.comp measurable_fst).prodMk (hstart.comp measurable_fst)))).prodMk measurable_snd))
       (measurable_const (a := (0, ([] : List ℝ))))
-  have heq : (fun x => speakerDeliveryForecast cfg p (edges x) (tgt x) r (st x))
+  have heq : (fun x => speakerDeliveryForecast cfg p (edges x) r (st x))
       = fun x => (rows (forecastWithReports evalKn (st x).total) x).2.reverse := by
     have hpr : ∀ a b : ℕ × List ℝ, a = b →
         (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
@@ -1905,11 +1903,11 @@ private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : Derive
 
 private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
-    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
+    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (_ht : Measurable tgt)
     (hst : Measurable st) :
     Measurable fun x => speakerCombMissProb cfg p (edges x) (tgt x) r (st x) :=
   measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
-    (measurable_speakerDeliveryForecast cfg p r hed ht hst)
+    (measurable_speakerDeliveryForecast cfg p r hed hst)
 
 private def spkCostAux (gN : ℕ) (maxLat missPen : ℝ) (w : EvalWeights ℝ)
     (tgt : ℝ) (probTab : Fin R → List ℝ) (r' : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
@@ -4383,5 +4381,3 @@ theorem unifiedTightSolution_unifiedCompared [DecidableEq H] [Fintype H]
 end UnifiedTightCompared
 
 end Unisono.Solutions.Tight
-
-

@@ -3314,9 +3314,9 @@ allowance to both disturbances gives a different known value. -/
 private def testDeliverySlack (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
   let dep : EvalDep Float :=
-    ⟨cfg.hosts.length, 2, cfg.rate, cfg.capBlock, cfg.outBlock 0, cfg.capBuffer,
+    ⟨cfg.rate, cfg.capBlock, cfg.outBlock 0, cfg.capBuffer,
       cfg.speakerLead 0, p.lookahead⟩
-  let cell := {medianRegimeCell (0 : Float) 0 0 0 0 0 with
+  let cell := {medianLinkForecast (0 : Float) 0 0 0 0 0 with
     baseRtt := 1, hostPauseRhoS := 0, hostPauseRhoR := 0, outageRho := 0
     medStormRhoS := 0, chStormRho := 0, macHolRho := 0, linkPauseRho := 0.5
     linkPauseM1 := 0.5, linkPauseM2 := 0.5, dropProb := 0, macFailQuiet := 0
@@ -4408,7 +4408,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "RTT tail and truncated offset move in opposite directions"
   let empty := AlgSpeakerStats.empty kn.latGrid
   let edge : AlgEdgeEst Float := ⟨0,0,0,0.02⟩
-  let measured (rtt : Float) := speakerDeliveryForecast cfg p [(1,{edge with minRtt := rtt})] 0 0 empty
+  let measured (rtt : Float) := speakerDeliveryForecast cfg p [(1,{edge with minRtt := rtt})] 0 empty
   check (close (coldImpairment (0.5 : Float) 1 0.25 2) (Float.log 0.5 / 2) &&
       close (coldImpairment (0.5 : Float) 1 2 2) (Float.log 0.5 / 2) &&
       coldImpairment (1 : Float) 1 2 2 == 0 &&
@@ -4833,7 +4833,6 @@ structure Options where
   netTilt : Nat := 0
   -- Preserve the historical split for the default numerical probes.
   jitterShare : Float := 1/4
-  diag : Bool := false
   traceLevels : Bool := false
   windows : Bool := false
   limitsOnly : Bool := false
@@ -4844,7 +4843,6 @@ def parseOptions (o : Options) : List String → Except String Options
   | "--limits-only" :: xs => parseOptions { o with windows := true, limitsOnly := true } xs
   | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
-  | "--diag" :: xs => parseOptions { o with diag := true } xs
   | "--jitter-share" :: num :: den :: xs =>
     match num.toNat?, den.toNat? with
     | some a, some b =>
@@ -5906,7 +5904,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] [--diag] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
@@ -5919,7 +5917,7 @@ def main (args : List String) : IO Unit := do
     return
   -- Standard 3-host, 2-remote-speaker networked deployment (48 kHz, 5 ms blocks, 500 ms buffer)
   let dep : EvalDep Float :=
-    { numHosts := 3, numSpeakers := 2, rate := 48000.0
+    { rate := 48000.0
       capBlock := 240, outBlock := 240, capBuffer := 100
       speakerLead := 0.015, lookahead := 2 }
   -- Sane, Rust-portable knobs passed identically to `UnifiedAlgKernel` & `UnifiedBoundKernel`
@@ -5973,11 +5971,4 @@ def main (args : List String) : IO Unit := do
       IO.println "Warning: warm-up shorter than the configured learning history."
   IO.println s!"Fraction of deadline slack for jitter and retries {fmtF tkn.jitterShare 9}"
   for (label,weights) in batch do
-    if o.diag then
-      let kn := (deriveParams cfg dep.lookahead weights tkn).toEvalKnobs cfg
-      IO.println "Diagnostic only. Static analytical grid and regret heuristic, unproved."
-      for x in ([-1.5,-1.0,-0.5,0.0,0.5,1.0,1.5,2.0,2.5,3.0] : List Float) do
-        let rc := medianRegimeCell x x x x x 0
-        let (l,v) := optimalLevelGrid dep weights kn rc true
-        IO.println s!"{label} wn={x} level={fmtF l} heuristic={fmtF (v.weightedSum weights)}"
     runWeightProfile cfg dep.lookahead tkn o label weights

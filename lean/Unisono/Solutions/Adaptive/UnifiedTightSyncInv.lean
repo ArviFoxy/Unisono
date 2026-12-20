@@ -41,12 +41,12 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (step_eq_cases states_succ_cases codedSendOf playAt_mem)
+open Unisono.Solutions.Adaptive (playAt_mem)
 open Unisono.Solutions.Adaptive.Unified (switchedCoxRaw_sub_chernoff_le)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
 
 variable {H : Type} {R : ℕ}
 

@@ -4,6 +4,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+public import Unisono.Solutions.Adaptive.MeasurableOutputCost
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
@@ -267,7 +268,7 @@ private def shortEndpoint (l w u : ℝ) : ℝ≥0∞ :=
 
 private theorem shortEndpoint_mass [DecidableEq H] {i j : H} (hij : i ≠ j)
     (x : ℝ) (pairs : ℕ) :
-    let z := Unisono.Spec.GenerativeWorld.pairOf i j hij
+    let z := Unisono.Spec.Processes.pairOf i j hij
     ENNReal.ofReal (endpointLower x pairs) ≤ ∫⁻ θ : HyperSpace H R,
       shortEndpoint (Real.log (1000*x)) (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure := by
   intro z
@@ -300,7 +301,7 @@ theorem bothRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
   split
   · rw [ENNReal.ofReal_zero]; exact zero_le
   next hx =>
-    let z := Unisono.Spec.GenerativeWorld.pairOf i j hij
+    let z := Unisono.Spec.Processes.pairOf i j hij
     let l := Real.log (1000*x)
     have hf : Measurable fun p : ℝ × ℝ => shortEndpoint l p.1 p.2 := by
       unfold shortEndpoint
@@ -327,7 +328,6 @@ theorem bothRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
         rw [ite_eq_left hb, one_mul]
       · rw [mul_zero]; exact zero_le
     · rw [zero_mul]; exact zero_le
-
 
 private def frac (pairs n : ℕ) : ℝ := (n : ℝ) / ((pairs+1 : ℕ) : ℝ)
 
@@ -397,7 +397,6 @@ private theorem refund_step {k₀ k u v t w : ℝ} (hk₀ : 0 ≤ k₀) (hk : k�
     rw [mul_zero, add_zero]
     exact ENNReal.ofReal_le_ofReal (min_le_min
       (mul_le_mul_of_nonneg_left hd (sq_nonneg k)) le_rfl)
-
 
 private theorem shortRttSum_integral [DecidableEq H] {s i : H} (hi : s ≠ i) (b : ℝ)
     {k₀ k : ℝ} (hk₀ : 0 ≤ k₀) (hk : k₀ ≤ k) (pairs n : ℕ) (hn : n ≤ pairs) :
@@ -712,7 +711,6 @@ theorem longRun_playedStaticSq_le (dep : Deployment H R) (la : ℕ+) (c : Weight
   split
   · exact mul_le_mul_of_nonneg_right (hpt p n) zero_le
   · exact le_rfl
-
 
 /-- Evaluate a component of sync on precisely the pairs playing this frame. -/
 def playedPairSum (times : Fin R → Option Time) (f : Fin R → Time → ℝ) : ℝ≥0∞ :=

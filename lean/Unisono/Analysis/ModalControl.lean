@@ -113,9 +113,8 @@ These theorems assume:
    speed bounds, and data availability are omitted here.
 3. Uniform cycle length `Δt` aligned across speakers, with linear speed ramps
    within cycles so `(Δn)²` matches per-sample roughness up to `1 / (ρ² Δt³)`.
-4. Martingale expected increments, which are assumed rather than derived from
-   `Unisono.Spec.SecondOrderMoments` and do not hold under flicker frequency
-   noise, varying block sizes, or changes of target latency.
+4. Martingale expected increments are a hypothesis of this component
+   calculation. Flicker noise or changes of target latency can violate it.
 -/
 
 @[expose] public noncomputable section

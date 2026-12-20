@@ -41,19 +41,9 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
-open Unisono.Solutions.Adaptive.Unified (
-  fpDevBiasLoad fpDevBiasRate fpDevBiasLoad_nonneg fpDevBiasRate_nonneg
-  lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint lintegral_unified_fst lintegral_unified_regimeExp_eq
-  hasLaw_unified_hyperCoord hasLaw_unified_dynCoord
-  indepFun_unified_hyperCoord indepFun_unified_dynCoord
-  fp_measurable_hostRegime switchedCox_backlog_gt_dyadic_le tsum_dyadic_chebyshev_le
-  switchedCoxRaw_sub_eq_sum_tail isHostPauseHyperCoord isHostPauseDynCoord
-  gaussianReal_Ioi_le_komatsuTail komatsuTail
-  sigmoid_le_exp softmaxLoad_le_exp hostBlockLoad_lt_quarter
-  measurable_switchedCoxRaw_all)
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
+open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_hyperCoord hasLaw_unified_dynCoord indepFun_unified_hyperCoord indepFun_unified_dynCoord fp_measurable_hostRegime switchedCox_backlog_gt_dyadic_le tsum_dyadic_chebyshev_le switchedCoxRaw_sub_eq_sum_tail gaussianReal_Ioi_le_komatsuTail komatsuTail)
 
 variable {H : Type} {R : ℕ}
 

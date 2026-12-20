@@ -4,14 +4,14 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+import Mathlib.Algebra.Order.Chebyshev
 
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
 
 /-!
 # Exact Sender-Clock Reference, Sharp Level-Sync Spread & Closed-Loop Device `L²` Bounds (`UnifiedTightDevL2`)
 
-Provides the self-contained, 100% symbolic parametric building blocks shared by `UnifiedTightSyncL2`
-(`syncCost`) and `UnifiedTightLevelProb` (`latencyCost`, `trackingCost`, `missed`):
+The sender reference and device estimates control individual sync, latency, tracking, and missed-sample terms.
 
 1. **Section 1 (`ExactSenderRefAndLevelSync`):**
    - `exists_senderClock_eq` and `synced_endpoint_sub_senderRef_le`: exact common sender-clock
@@ -45,21 +45,11 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
-  unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds
-  fpHostPausedLoad fpHostPausedRate fpHostPausedCvar fpDevBiasLoad fpDevBiasRate
-  fpHostPausedLoad_nonneg fpHostPausedRate_nonneg fpHostPausedCvar_nonneg
-  fpDevBiasLoad_nonneg fpDevBiasRate_nonneg
-  unified_hostPaused_inc_and_jump_le unified_devBiasEp_inc_and_jump_le
-  unified_hostPaused_backlog_gt_randomTime_le
-  lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint lintegral_unified_fst lintegral_unified_regimeExp_eq
-  hasLaw_unified_dynCoord indepFun_unified_dynCoord fp_measurable_hostRegime
-  unitUniform_Iio_le_fp)
+open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_dynCoord indepFun_unified_dynCoord fp_measurable_hostRegime unitUniform_Iio_le_fp)
 
 variable {H : Type} {R : ℕ}
 
@@ -803,7 +793,7 @@ theorem capture_clockSlip_abs_le_env (dep : Deployment H R) (p : UnifiedSpace H 
         clockAdvance_surjective hcont
           (clockAdvance_tendsto_atTop_of_bdd hcont hbd_max)
           (clockAdvance_tendsto_atBot_of_bdd hcont hbd_max)
-      have hsub := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds hcont hbd_g
+      have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds hcont hbd_g
         (w.source.capture_strictMono.monotone hab)
       have hadv_eq : clockAdvance g (w.source.capture b) - clockAdvance g (w.source.capture a) = Δ := by
         change clockAdvance g (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep none
@@ -825,7 +815,7 @@ theorem capture_clockSlip_abs_le_env (dep : Deployment H R) (p : UnifiedSpace H 
           ≤ rs (w.source.capture b) - rs (w.source.capture a)
         ∧ rs (w.source.capture b) - rs (w.source.capture a)
           ≤ Real.exp ηh * (w.source.capture b - w.source.capture a) := by
-      have hsub := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds
+      have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds
         (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) dep.sender)
         (abs_hostLogRateAt_le_env p dep.sender) (w.source.capture_strictMono.monotone hab)
       have heq : rs (w.source.capture b) - rs (w.source.capture a)
@@ -1242,7 +1232,7 @@ theorem out_t0_mem_safeOutReport_Icc (dep : Deployment H R) (p : UnifiedSpace H 
         ≤ PathSample.devTimeOf _ _ dep (some (dep.device r)) _ _
       unfold PathSample.devTimeOf
       exact hmono.monotone (by linarith)
-    have hsub := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds hcont hbd_g hreq_le_t0
+    have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds hcont hbd_g hreq_le_t0
     have hadv_eq : clockAdvance g t0 - clockAdvance g
           (PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r b')
         = dep.speakerLead r := by

@@ -4,11 +4,9 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.Models.UnifiedWorldKernelBridge
-public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevProb
 public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
-import Mathlib.Analysis.SpecialFunctions.Sigmoid
-import Mathlib.MeasureTheory.Integral.IntegralEqImproper
+public import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
+public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 
 /-!
 # Background MAC exhaustion at the actual packet release
@@ -208,9 +206,9 @@ private theorem quiet_le_endpoint (i j h : H) (rel : UnifiedSpace H R → Time)
   simp only [lt_irrefl, ↓reduceIte, add_zero, mul_pow, he]
   refine mul_le_mul_of_nonneg_left (pow_le_pow_left₀ (sigmoid_pos _).le ?_ 5) (by norm_num)
   apply Real.sigmoid_le
-  have ht₁ := (abs_le.mp (StreamingWorld.abs_tanh_lt_one
+  have ht₁ := (abs_le.mp (Streaming.abs_tanh_lt_one
     (PathSample.linkGP (extractHyper p.1) i j 6 (rel p))).le).2
-  have ht₂ := (abs_le.mp (StreamingWorld.abs_tanh_lt_one
+  have ht₂ := (abs_le.mp (Streaming.abs_tanh_lt_one
     (PathSample.chGP (extractHyper p.1) ct)).le).2
   unfold score mean
   have heq : (extractHyper p.1) (.linkRegimeParam i j 28

@@ -2,14 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! One-way network link impairment and shared contention models.
+//! Scripted network impairments for Rust integration tests.
 //!
-//! Implements the per-link delay decomposition of
-//! `Unisono.Spec.Models.Delays` (drifting minimum baseline, exponential-tail
-//! queueing jitter, hold-and-release pauses, packet-dropping burst outages,
-//! independent drops, and reordering) together with the time-indexed shared
-//! host TX/RX and wireless access-point contention of
-//! `Unisono.Spec.Models.SecondOrder`.
+//! Exercise baseline drift, jitter, hold-and-release pauses, burst outages,
+//! independent drops and reordering, with optional shared host or wireless
+//! contention.
 
 use crate::random::Generator;
 use crate::{TrueTime, seconds_to_nanos};
@@ -404,9 +401,7 @@ impl Link {
     }
 }
 
-/// Configuration for time-indexed shared host TX/RX and wireless access-point
-/// contention delays, matching the `tx(i, u) + rx(j, u)` jitter decomposition
-/// of `Unisono.Spec.Models.SecondOrder`.
+/// Shared host TX/RX and wireless access-point contention delays.
 #[derive(Clone, Debug)]
 pub struct SharedContentionModel {
     /// Mean shared outgoing (TX) stack contention delay per host, in seconds.

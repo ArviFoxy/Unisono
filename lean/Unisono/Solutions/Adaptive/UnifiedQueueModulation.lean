@@ -4,19 +4,9 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
-import Mathlib.Analysis.SpecialFunctions.Sigmoid
-import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
-
-/-!
-# Averaging queue amplitudes in the repair allowance
-
-The time-dependent multiplier in a log load is bounded above by
-sigmoid(Z/2) at every time. Integrate that bound over the independent
-amplitude coordinate of each regime before averaging over switching.
-No independence of the sampling time and queue state is needed.
--/
+public import Mathlib.Analysis.SpecialFunctions.Sigmoid
+public import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
 
 @[expose] public noncomputable section
 
@@ -41,7 +31,7 @@ theorem factor_measurable : Measurable factor :=
 
 theorem modulation_le (x y : ℝ) : sigmoid x * Real.tanh y ≤ sigmoid x :=
   mul_le_of_le_one_right (sigmoid_pos _).le
-    ((le_abs_self _).trans (Unisono.Spec.StreamingWorld.abs_tanh_le_one _))
+    ((le_abs_self _).trans (Unisono.Spec.Streaming.abs_tanh_le_one _))
 
 private theorem centered (x : ℝ) : |sigmoid (1/2 * x) - 1/2| ≤ |1/8 * x| := by
   have hd (t : ℝ) (_ : t ∈ Set.univ) : ‖Real.sigmoid t * (1 - Real.sigmoid t)‖ ≤ 1/4 := by

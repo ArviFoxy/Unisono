@@ -45,7 +45,6 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (step_eq_cases states_succ_cases codedSendOf)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
@@ -84,7 +83,7 @@ theorem measurable_baseRtt_hyper (i j : H) :
         = fun _ => 1 / 10000 := funext fun _ => by
       unfold PathSample.baseRtt; rw [dite_eq_left rfl]
     rw [hconst]; exact measurable_const
-  · set z := GenerativeWorld.pairOf i j hij
+  · set z := Processes.pairOf i j hij
     have heq : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j)
         = fun θ => Real.exp (Real.log (1 / 1000 : ℝ)
             + (7 / 5) * (max (PathSample.xiNet (extractHyper θ) i)
@@ -617,7 +616,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
         by_cases hlt : ((unifiedWorld dep p).speaker r).out k < T
         · simp only [hlt, ↓reduceIte]
           rw [hSG p r k, hSG p r (k + 1)]
-          unfold Unisono.Spec.StreamingWorld.playsSG
+          unfold Unisono.Spec.Streaming.playsSG
           by_cases h1 : p ∈ S r k <;> by_cases h2 : p ∈ S r (k + 1) <;> simp [h1, h2]
         · simp only [hlt, ↓reduceIte]
       rw [heq]

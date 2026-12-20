@@ -4,12 +4,10 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
-public import Unisono.Solutions.Adaptive.UnifiedTightCausal
+import Mathlib.Analysis.SpecialFunctions.Gamma.BohrMollerup
+public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 public import Unisono.Solutions.Adaptive.UnifiedRenewalCox
-public import Unisono.Solutions.Adaptive.UnifiedFullPriorTail
-public import Unisono.Solutions.Adaptive.UnifiedTransportBound
-public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
+public import Unisono.Solutions.Adaptive.UnifiedTightCausal
 
 /-!
 # Sync Concentration, Deterministic `syncErrGate`, Zero-Drop Control & Median Device Filter
@@ -48,7 +46,7 @@ open Unisono.Solutions.Adaptive (isTimerEvent)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.Unified
-open Unisono.Spec.GenerativeWorld (Tame backlog isBacklog_backlog pairOf)
+open Unisono.Spec.Processes (Tame backlog isBacklog_backlog pairOf)
 
 variable {H : Type} {R : ℕ}
 
@@ -1437,7 +1435,7 @@ theorem unifiedWorld_clockOffset_sub_abs_le_pair (dep : Deployment H R) (p : Uni
     have hηh_le : ηh ≤ maxClockLogRate := min_le_left _ _
     have hηs_le : ηs ≤ maxClockLogRate := min_le_left _ _
     have hbh : Real.exp (-ηh) * (b - a) ≤ rh b - rh a ∧ rh b - rh a ≤ Real.exp ηh * (b - a) := by
-      have hsub := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds
+      have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds
         (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) h)
         (abs_hostLogRateAt_le_env p h) hab
       have heq : rh b - rh a
@@ -1450,7 +1448,7 @@ theorem unifiedWorld_clockOffset_sub_abs_le_pair (dep : Deployment H R) (p : Uni
         ring
       rw [heq]; exact hsub
     have hbs : Real.exp (-ηs) * (b - a) ≤ rs b - rs a ∧ rs b - rs a ≤ Real.exp ηs * (b - a) := by
-      have hsub := Unisono.Spec.StreamingWorld.clockAdvance_sub_bounds
+      have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds
         (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) dep.sender)
         (abs_hostLogRateAt_le_env p dep.sender) hab
       have heq : rs b - rs a
@@ -1759,7 +1757,7 @@ theorem baseRtt_symm_sc (θ : HyperPaths H R) (i j : H) :
   · subst h; simp
   · have hji : j ≠ i := Ne.symm h
     rw [dite_eq_right h, dite_eq_right hji]; dsimp only
-    have hz : GenerativeWorld.pairOf i j h = GenerativeWorld.pairOf j i hji :=
+    have hz : Processes.pairOf i j h = Processes.pairOf j i hji :=
       Subtype.ext Sym2.eq_swap
     rw [hz]; simp only [PathSample.xiPairNet, max_comm]
 
@@ -1779,28 +1777,28 @@ theorem s_add_propagation_add_retry_le_reaches (θ : HyperPaths H R) (ω : DynPa
     let ct := PathSample.channelTime θ ω dep i s
     s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
       + PathSample.macRetryDelay θ ω i j (PathSample.released θ ω i j s) ct
-        (GenerativeWorld.backlog (PathSample.mediumStorm θ ω i) lv)
-        (GenerativeWorld.backlog (PathSample.channelStorm θ ω) ct) q
+        (Processes.backlog (PathSample.mediumStorm θ ω i) lv)
+        (Processes.backlog (PathSample.channelStorm θ ω) ct) q
       ≤ PathSample.reaches θ ω dep i j s q := by
   have hrxj := PathSample.rxJitter_nonneg θ ω j (PathSample.arrivesAtRx θ ω dep i j s q)
-  set lv := s + GenerativeWorld.backlog (PathSample.hostPaused θ ω i) s
-  set rel := lv + GenerativeWorld.backlog (PathSample.linkPaused θ ω i j) lv
-  set hol := rel + GenerativeWorld.backlog (PathSample.macHolPaused θ ω i j) rel
+  set lv := s + Processes.backlog (PathSample.hostPaused θ ω i) s
+  set rel := lv + Processes.backlog (PathSample.linkPaused θ ω i j) lv
+  set hol := rel + Processes.backlog (PathSample.macHolPaused θ ω i j) rel
   set tx := hol + PathSample.beaconWait θ ω i j hol
   set ct := lv + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
-  set sb := GenerativeWorld.backlog (PathSample.mediumStorm θ ω i) lv
-  set chb := GenerativeWorld.backlog (PathSample.channelStorm θ ω) ct
-  have h1 : 0 ≤ GenerativeWorld.backlog (PathSample.hostPaused θ ω i) s :=
-    StreamingWorld.backlog_nonneg _ _
-  have h2 : 0 ≤ GenerativeWorld.backlog (PathSample.linkPaused θ ω i j) lv :=
-    StreamingWorld.backlog_nonneg _ _
-  have hhol : 0 ≤ GenerativeWorld.backlog (PathSample.macHolPaused θ ω i j) rel :=
-    StreamingWorld.backlog_nonneg _ _
+  set sb := Processes.backlog (PathSample.mediumStorm θ ω i) lv
+  set chb := Processes.backlog (PathSample.channelStorm θ ω) ct
+  have h1 : 0 ≤ Processes.backlog (PathSample.hostPaused θ ω i) s :=
+    Streaming.backlog_nonneg _ _
+  have h2 : 0 ≤ Processes.backlog (PathSample.linkPaused θ ω i j) lv :=
+    Streaming.backlog_nonneg _ _
+  have hhol : 0 ≤ Processes.backlog (PathSample.macHolPaused θ ω i j) rel :=
+    Streaming.backlog_nonneg _ _
   have hbc : 0 ≤ PathSample.beaconWait θ ω i j hol := PathSample.beaconWait_nonneg θ ω i j hol
   have h3 : 0 ≤ PathSample.stormCouplingAt θ i lv * sb :=
-    mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (StreamingWorld.backlog_nonneg _ _)
+    mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (Streaming.backlog_nonneg _ _)
   have h4 : 0 ≤ PathSample.channelCouplingAt θ i j rel ct * chb :=
-    mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (StreamingWorld.backlog_nonneg _ _)
+    mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (Streaming.backlog_nonneg _ _)
   have h5 : 0 ≤ PathSample.txJitter θ ω i lv := PathSample.txJitter_nonneg θ ω i lv
   have h7 : 0 ≤ PathSample.dynBaseDelay θ ω i j rel ct :=
     PathSample.dynBaseDelay_nonneg θ ω i j rel ct
@@ -2633,7 +2631,7 @@ theorem unified_gaugeAsym_abs_le [DecidableEq H] (θ : HyperPaths H R) (ω : Dyn
     have hsig : ∀ η : ℝ, |sigmoid η - 1 / 2| ≤ |η| / 4 := abs_sigmoid_sub_half_le
     have hneg : ∀ η : ℝ, |sigmoid (-η) - 1 / 2| ≤ |η| / 4 := fun η => by
       simpa [abs_neg] using abs_sigmoid_sub_half_le (-η)
-    have h1 : |(if (GenerativeWorld.refOrientation H (pairOf s h hne)).1 = (s, h)
+    have h1 : |(if (Processes.refOrientation H (pairOf s h hne)).1 = (s, h)
           then sigmoid (PathSample.splitSpread θ s h * ω (DynCoord.pairSplitG (pairOf s h hne)))
           else sigmoid (-(PathSample.splitSpread θ s h * ω (DynCoord.pairSplitG (pairOf s h hne)))))
           - 1 / 2|

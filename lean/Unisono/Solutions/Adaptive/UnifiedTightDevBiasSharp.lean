@@ -33,19 +33,9 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
-open Unisono.Solutions.Adaptive.Unified (
-  fpDevBiasLoad fpDevBiasRate fpDevBiasLoad_nonneg fpDevBiasRate_nonneg
-  lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint lintegral_unified_fst lintegral_unified_regimeExp_eq
-  hasLaw_unified_hyperCoord hasLaw_unified_dynCoord
-  indepFun_unified_hyperCoord indepFun_unified_dynCoord
-  fp_measurable_hostRegime switchedCox_backlog_gt_dyadic_le tsum_dyadic_chebyshev_le
-  switchedCoxRaw_sub_eq_sum_tail isHostPauseHyperCoord isHostPauseDynCoord
-  gaussianReal_Ioi_le_komatsuTail komatsuTail
-  sigmoid_le_exp softmaxLoad_le_exp hostBlockLoad_lt_quarter
-  measurable_switchedCoxRaw_all)
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
+open Unisono.Solutions.Adaptive.Unified (fpDevBiasLoad fpDevBiasRate fpDevBiasLoad_nonneg fpDevBiasRate_nonneg lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp indepFun_hyper_of_disjoint lintegral_unified_regimeExp_eq fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord sigmoid_le_exp softmaxLoad_le_exp hostBlockLoad_lt_quarter measurable_switchedCoxRaw_all)
 
 variable {H : Type} {R : ℕ}
 
@@ -141,7 +131,6 @@ private theorem switchedCoxRaw_rightContinuous_sh {sw : Time → ℝ}
         ((hp₂r m _).comp hrc₂.continuousWithinAt fun u hu => hmrc₂ hu)
   exact hsum_rc.congr_of_eventuallyEq hev_sum
     (switchedCoxRaw_eq_sum hsw0 hswm hlam rate₁ rate₂ mean₁ mean₂ hp₁0 hp₂0 Finset.Subset.rfl)
-
 
 private theorem hyper_exp2_lintegral {c1 c2 : HyperCoord H R}
     (ev1 : c1.Val → ℝ) (ev2 : c2.Val → ℝ)
@@ -252,7 +241,6 @@ private theorem hyper_exp3_lintegral {c1 c2 c3 : HyperCoord H R}
     ← ENNReal.ofReal_mul (mul_nonneg hk0 (Real.exp_pos _).le)]
   congr 1; rw [mul_assoc, ← Real.exp_add, ← Real.exp_add, ← Real.exp_add]; congr 2; ring
 
-
 private theorem hostGP_exp_tanh_lintegral_le (h : H) (m : ℤ) (u_t : Time) :
     ∫⁻ θ : HyperSpace H R,
         ENNReal.ofReal (Real.exp (sigmoid ((1 / 2 : ℝ) * θ (.hostRegimeParam h 1 m))
@@ -353,7 +341,6 @@ private theorem hostGP_exp_tanh_lintegral_le (h : H) (m : ℤ) (u_t : Time) :
   rw [← ENNReal.ofReal_mul (by linarith), ← ENNReal.ofReal_add (Real.cosh_pos _).le (by linarith)]
   congr 1; ring
 
-
 private theorem continuous_hostBlockLoad_sh (θ : HyperSpace H R) (h : H) (m : ℤ) :
     Continuous (fun t => PathSample.hostBlockLoad (extractHyper θ) h m t 0) := by
   have hcont_tanh : Continuous Real.tanh := by
@@ -431,7 +418,6 @@ private theorem devBiasEp_eq_switchedCox_sh (dep : Deployment H R) (x : Option (
   have hc1 : (fun m => (extractDyn p.2) (.devBiasCells x 1 m))
       = fun m => pausedPath (p.2 (.devBiasCells x 1 m)) := rfl
   dsimp only; rw [hsw, hc0, hc1]
-
 
 private theorem hostPaused_eq_switchedCox_sh (h : H) (p : UnifiedSpace H R) :
     PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h

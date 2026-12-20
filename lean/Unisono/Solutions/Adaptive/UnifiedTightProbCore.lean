@@ -4,13 +4,11 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
-public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
-public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
-public import Unisono.Solutions.Adaptive.UnifiedRenewalCox
+public import Unisono.Solutions.Adaptive.LongRunBounds
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorCoxTail
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
-public import Unisono.Solutions.Adaptive.UnifiedCondLaw
+public import Unisono.Solutions.Adaptive.UnifiedOutputCount
+public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
 
 /-!
 # Core Probabilistic Infrastructure, LQR Lyapunov, Roughness & Renewal-Cox Bridge (`UnifiedTightProbCore`)
@@ -55,16 +53,10 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pausedPath pausedPath_zero
-  pausedPath_monotone Tame backlog)
+open Unisono.Spec.Processes (Cells cellsLaw pausedPath backlog)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
-  longRun_le_of_nat_bound unifiedWorld_outCount_le lintegral_neg_devStartTime_le
-  unifiedWorld_capture_sub_bounds unifiedWorld_capture_lt_bound unifiedWorld_out_lt_bound
-  unifiedJumpRoughCap unifiedJumpRoughCap_nonneg maxDevWanderLipSq maxDevWanderLipSq_nonneg
-  lintegral_maxDevWanderLipSq_le switchedCox_backlog_gt_dyadic_noLoad_le
-  tsum_dyadic_chebyshev_le)
+open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le longRun_le_of_nat_bound unifiedWorld_outCount_le lintegral_neg_devStartTime_le unifiedWorld_capture_sub_bounds unifiedWorld_capture_lt_bound unifiedWorld_out_lt_bound unifiedJumpRoughCap unifiedJumpRoughCap_nonneg maxDevWanderLipSq maxDevWanderLipSq_nonneg lintegral_maxDevWanderLipSq_le switchedCox_backlog_gt_dyadic_noLoad_le)
 
 variable {H : Type} {R : ℕ}
 
@@ -1131,4 +1123,3 @@ theorem switchedCox_backlog_gt_renewal_noLoad_le {Ω : Type*} [MeasurableSpace �
 end SwitchedCoxRenewalChebyshev
 
 end Unisono.Solutions.Tight
-

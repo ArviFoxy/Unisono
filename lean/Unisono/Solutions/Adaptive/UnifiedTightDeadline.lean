@@ -13,8 +13,7 @@ public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 /-!
 # Tight Non-Zeno Progress, Guard Extraction, Lockstep Resume & Synced Playout Bounds
 
-Establishes the deterministic closed-loop properties of `unifiedTightSolution` that eliminate the
-legacy proof stack's `L_hard = 8 * maxLat ≈ 60 s` blowup and `C_gap ≈ 4×10⁶` resume penalty:
+The following properties relate host decisions to the playback timeline.
 
 1. **Section 1 (`KnobsAndTick`):** parametric validity predicate `TightKnobsValid` (zero hardcoded
    constants) and strict positivity of `p.tick`.
@@ -40,9 +39,7 @@ open Finset
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (isTimerEvent sent_time remaining remaining_step
-  length_le_sum_fibers step_eq_cases states_succ_cases countP_eraseIdx
-  exists_asked_step_of_plays playAt_mem)
+open Unisono.Solutions.Adaptive (isTimerEvent sent_time remaining remaining_step length_le_sum_fibers step_eq_cases countP_eraseIdx exists_asked_step_of_plays playAt_mem)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
@@ -447,8 +444,8 @@ theorem unifiedWorld_capture_unbounded_tight (dep : Deployment H R) (p : Unified
   have hcont := PathSample.continuous_devLogRateAt _ _ hreg dep none
   have hbdd := PathSample.abs_devLogRateAt_le (extractHyper p.1) (extractDyn p.2) dep none
   have hsurj := clockAdvance_surjective hcont
-    (StreamingWorld.clockAdvance_tendsto_atTop_of_bdd hcont hbdd)
-    (StreamingWorld.clockAdvance_tendsto_atBot_of_bdd hcont hbdd)
+    (Streaming.clockAdvance_tendsto_atTop_of_bdd hcont hbdd)
+    (Streaming.clockAdvance_tendsto_atBot_of_bdd hcont hbdd)
   have hmono := clockAdvanceTime_strictMono hcont hsurj
   set A := clockAdvance (PathSample.devLogRateAt (extractHyper p.1) (extractDyn p.2) dep none) T
     - clockAdvance (PathSample.devLogRateAt (extractHyper p.1) (extractDyn p.2) dep none) 0
@@ -486,8 +483,8 @@ theorem unifiedWorld_asked_unbounded_tight (dep : Deployment H R) (p : UnifiedSp
   have hbdd := PathSample.abs_devLogRateAt_le (extractHyper p.1) (extractDyn p.2) dep
     (some (dep.device r))
   have hsurj := clockAdvance_surjective hcont
-    (StreamingWorld.clockAdvance_tendsto_atTop_of_bdd hcont hbdd)
-    (StreamingWorld.clockAdvance_tendsto_atBot_of_bdd hcont hbdd)
+    (Streaming.clockAdvance_tendsto_atTop_of_bdd hcont hbdd)
+    (Streaming.clockAdvance_tendsto_atBot_of_bdd hcont hbdd)
   have hmono := clockAdvanceTime_strictMono hcont hsurj
   set t₀ := PathSample.devStartTime (extractDyn p.2) (dep.device r)
   set A := clockAdvance (PathSample.devLogRateAt (extractHyper p.1) (extractDyn p.2) dep
@@ -517,10 +514,10 @@ theorem unifiedWorld_asked_unbounded_tight (dep : Deployment H R) (p : UnifiedSp
   have hpre : PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r b
       ≤ PathSample.speakerPrePause (extractHyper p.1) (extractDyn p.2) dep r b := by
     unfold PathSample.speakerPrePause
-    refine le_trans ?_ (StreamingWorld.le_fifoMax _ b)
+    refine le_trans ?_ (Streaming.le_fifoMax _ b)
     exact le_add_of_nonneg_right (PathSample.devCbJitter_nonneg ..)
   exact lt_of_lt_of_le hreq (hpre.trans
-    (GenerativeWorld.le_handledAt (switchedCox_tame ..) (switchedCox_monotone ..) _))
+    (Processes.le_handledAt (switchedCox_tame ..) (switchedCox_monotone ..) _))
 
 /-- **Deterministic non-Zeno progress (`unifiedTightSolution_nonZeno`):** for any finite host set
 `H`, positive `knobs.syncUpdatePeriod`, and **every** outcome `p : UnifiedSpace H R` of

@@ -4,8 +4,9 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+public import Unisono.Solutions.Adaptive.CodedActions
+public import Unisono.Solutions.Adaptive.CodedEvents
 public import Unisono.Solutions.Adaptive.UnifiedAlgKernel
-public import Unisono.Solutions.Adaptive.AlgorithmInvariants
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 
 /-!
@@ -34,10 +35,7 @@ namespace Unisono.Solutions.Tight
 
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt playAt_mem
-  exists_asked_step_of_plays block_succ asked_step_eq asked_step_lt askedNext_monotone
-  askedNext_succ_of_asked asked_step_views states_succ_cases views_reading_sorted
-  forall₂_sum_le)
+open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt playAt_mem exists_asked_step_of_plays block_succ asked_step_eq askedNext_monotone askedNext_succ_of_asked asked_step_views states_succ_cases views_reading_sorted forall₂_sum_le)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
@@ -157,7 +155,7 @@ theorem unifiedWorld_clock_sub_lt_phys [DecidableEq H] (dep : Deployment H R)
     (p : UnifiedSpace H R) (h : H) {t₁ t₂ : Time} (h12 : t₁ < t₂) :
     ((unifiedWorld dep p).clock h).read t₂ - ((unifiedWorld dep p).clock h).read t₁
       < (physRateBoundK : ℝ) * (t₂ - t₁) := by
-  have hca := (StreamingWorld.clockAdvance_sub_bounds
+  have hca := (Streaming.clockAdvance_sub_bounds
     (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) h)
     (PathSample.abs_hostLogRateAt_le _ _ h) h12.le).2
   have hsub : ((unifiedWorld dep p).clock h).read t₂ - ((unifiedWorld dep p).clock h).read t₁

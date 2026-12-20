@@ -4,9 +4,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 
 /-!
 # Earliest possible network observation
@@ -21,7 +20,7 @@ work arriving later remains behind the packet.
 
 namespace Unisono.Solutions.Tight.Arrival
 open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorld.PathSample
-open Unisono.Spec.GenerativeWorld (Tame backlog handledAt handledAt_mono)
+open Unisono.Spec.Processes (Tame backlog handledAt handledAt_mono)
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 
 variable {H : Type} {R : ℕ} [DecidableEq H]
@@ -113,7 +112,7 @@ private theorem outageClear_le {X : Time → ℝ} (ht : Tame X) (hm : Monotone X
   exact clearLoss_le (fun _ ha => le_sub_iff_add_le'.mp (cleared ht hm ha hc)) n h
 
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld (backlog_nonneg)
+open Unisono.Spec.Streaming (backlog_nonneg)
 
 /-- When the actual sampling time is earlier than the candidate, equality
 of the two monotone counters at its endpoints fixes the intervening mark. -/

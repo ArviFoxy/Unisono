@@ -1823,7 +1823,6 @@ theorem unifiedTightSolution_excess_le_erasure_sub_arrival {M : Type}
     (Arrival.arrivalFloor_le_leastExpectedCost dep la τ c
     hk.speedBound_nonneg hk.speedBound_lt_one hτ)
 
-
 /-- Stop counting successful repairs outside n. All physical costs and
 credits that remain include both ends of the scored interval. -/
 def weightedErasureCeiling (n : ℕ) : ℝ≥0∞ :=
@@ -2025,7 +2024,6 @@ theorem weightedThrough_rate_tendsto (n : ℕ)
     intro e he
     obtain ⟨_,hu,hw'⟩ := weightedThrough_rate_bounds dep la c hk he n hn
     exact hu.trans (add_le_add le_rfl hw')
-
 
 /-- Full-prior comparison. The new rate cannot exceed the clipped one,
 even when the two charges reach their upper limits on different prefixes. -/

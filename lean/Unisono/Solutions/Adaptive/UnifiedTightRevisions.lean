@@ -4,9 +4,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
+public import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
-public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevProb
 
 /-!
 # Counting the sender's revisions

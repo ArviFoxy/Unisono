@@ -4,6 +4,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+public import Unisono.Spec.Processes.EpisodeCounts
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevL2
 
@@ -40,21 +41,11 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
-open Unisono.Solutions.Adaptive (exists_asked_step_of_plays asked_step_eq askedNext_succ
-  states_succ_cases)
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
-  unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds
-  fpDevBiasLoad fpDevBiasRate fpDevBiasLoad_nonneg fpDevBiasRate_nonneg
-  unified_devBiasEp_inc_and_jump_le
-  lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint lintegral_unified_fst lintegral_unified_regimeExp_eq
-  hasLaw_unified_hyperCoord hasLaw_unified_dynCoord
-  indepFun_unified_hyperCoord indepFun_unified_dynCoord
-  fp_measurable_hostRegime measurable_switchedCoxRaw_all)
+open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le unifiedWorld_capture_sub_bounds fpDevBiasLoad fpDevBiasRate fpDevBiasLoad_nonneg fpDevBiasRate_nonneg unified_devBiasEp_inc_and_jump_le lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_hyperCoord hasLaw_unified_dynCoord indepFun_unified_hyperCoord indepFun_unified_dynCoord fp_measurable_hostRegime measurable_switchedCoxRaw_all)
 
 variable {H : Type} {R : ℕ}
 
@@ -435,7 +426,7 @@ private theorem pauseLaw_dirac_one_lintegral_id' (c : ℝ≥0) :
     rw [lintegral_smul_measure, sumLaw_dirac_one' n, lintegral_dirac' _ ENNReal.measurable_ofReal,
       ENNReal.ofReal_natCast, smul_eq_mul, mul_comm]
   simp_rw [hterm]
-  rw [← lintegral_countable', Unisono.Spec.GenerativeWorld.lintegral_natCast_poisson c]
+  rw [← lintegral_countable', Unisono.Spec.Processes.lintegral_natCast_poisson c]
 
 private theorem lintegral_pausedPath_dirac_sub' {s t : ℝ} (hst : s ≤ t) :
     ∫⁻ c, ENNReal.ofReal (pausedPath c t - pausedPath c s) ∂cellsLaw 1 (Measure.dirac 1)
@@ -972,7 +963,6 @@ theorem unified_devPBias_window_max_sq_le (dep : Deployment H R) (x : Option (Fi
               = (1 / 200 : ℝ) ^ 2 * (Real.exp (8 / 25) * Real.exp (18 / 25))
                 * (1 + fpHostSwRateMean * W) by ring, ← Real.exp_add]
           congr 3; norm_num
-
 
 private theorem continuousWithinAt_finset_sum' {ι : Type*} [DecidableEq ι] (s : Finset ι)
     {f : ι → ℝ → ℝ} {A : Set ℝ} {t : ℝ}
@@ -1946,7 +1936,6 @@ theorem unified_devReportClean_orthog_sq_le (dep : Deployment H R) (x : Option (
           rw [ENNReal.ofReal_add (add_nonneg hq hg) (mul_nonneg (sq_nonneg B) hp),
             ENNReal.ofReal_add hq hg]
           ac_rfl
-
 
 private theorem captureAt_zero_eq (dep : Deployment H R) (p : UnifiedSpace H R) :
     PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep 0 = 0 := by

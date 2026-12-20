@@ -160,7 +160,7 @@ end Symbols
 
 section Link
 
-open Unisono.Spec.GenerativeWorld (backlog)
+open Unisono.Spec.Processes (backlog)
 open PathSample
 
 /-- All four competing loss tests on the same packet draw. The channel

@@ -5,8 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Spec.Models.UnifiedWorld
-public import Unisono.Spec.Models.MeasurableDelay
-public import Unisono.Spec.Models.GenerativePauses
+public import Unisono.Spec.Processes.MeasurableDelay
 public import Mathlib.MeasureTheory.Function.JacobianOneDim
 
 /-!
@@ -38,7 +37,7 @@ namespace Unisono.Spec.UnifiedWorld
 open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec
-open Unisono.Spec.GenerativeWorld
+open Unisono.Spec.Processes
   (Cells cellsLaw pauseLaw sumLaw pausedPath pausedPath_zero pausedPath_monotone
    pausedPath_rightContinuous measurable_pausedPath hasLaw_pausedPath_sub
    Tame backlog isBacklog_backlog valueAfter valueAfter_eq measurable_valueAfter
@@ -1983,10 +1982,10 @@ private theorem continuous_hostBlockLoad (h : H) (θ : HyperSpace H R) (m : ℤ)
   refine continuous_const.mul (continuous_softmaxLoad_fin2 ?_ ?_ k)
   · simp only [↓reduceIte]
     exact continuous_const.add
-      (continuous_const.mul (StreamingWorld.continuous_tanh.comp (continuous_hostGP h 0 θ)))
+      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_hostGP h 0 θ)))
   · simp only [show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte]
     exact continuous_const.add
-      (continuous_const.mul (StreamingWorld.continuous_tanh.comp (continuous_hostGP h 1 θ)))
+      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_hostGP h 1 θ)))
 
 private theorem measurable_hostBlockLoad (h : H) (m : ℤ) (k : Fin 2) :
     Measurable fun p : HyperSpace H R × Time =>
@@ -2005,7 +2004,7 @@ private theorem measurable_hostBlockLoad (h : H) (m : ℤ) (k : Fin 2) :
       measurable_sigmoid.comp (by fun_prop)
     have hm3 : Measurable fun p : HyperSpace H R × Time =>
         Real.tanh (PathSample.hostGP (extractHyper p.1) h 0 p.2) :=
-      StreamingWorld.continuous_tanh.measurable.comp (measurable_hostGP_uncurry h 0)
+      Streaming.continuous_tanh.measurable.comp (measurable_hostGP_uncurry h 0)
     exact hm1.add (hm2.mul hm3)
   · simp only [show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte]
     have hm1 : Measurable fun p : HyperSpace H R × Time =>
@@ -2020,7 +2019,7 @@ private theorem measurable_hostBlockLoad (h : H) (m : ℤ) (k : Fin 2) :
       measurable_sigmoid.comp (by fun_prop)
     have hm3 : Measurable fun p : HyperSpace H R × Time =>
         Real.tanh (PathSample.hostGP (extractHyper p.1) h 1 p.2) :=
-      StreamingWorld.continuous_tanh.measurable.comp (measurable_hostGP_uncurry h 1)
+      Streaming.continuous_tanh.measurable.comp (measurable_hostGP_uncurry h 1)
     exact hm1.add (hm2.mul hm3)
 
 private theorem hostBlockLoad_pos (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
@@ -2043,10 +2042,10 @@ private theorem continuous_linkBlockLoad (i j : H) (θ : HyperSpace H R) (m : �
   refine continuous_const.mul (continuous_softmaxLoad_fin2 ?_ ?_ k)
   · simp only [↓reduceIte]
     exact continuous_const.add
-      (continuous_const.mul (StreamingWorld.continuous_tanh.comp (continuous_linkGP i j 0 θ)))
+      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_linkGP i j 0 θ)))
   · simp only [show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte]
     exact continuous_const.add
-      (continuous_const.mul (StreamingWorld.continuous_tanh.comp (continuous_linkGP i j 1 θ)))
+      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_linkGP i j 1 θ)))
 
 private theorem measurable_linkBlockLoad (i j : H) (m : ℤ) (k : Fin 2) :
     Measurable fun p : HyperSpace H R × Time =>
@@ -2067,7 +2066,7 @@ private theorem measurable_linkBlockLoad (i j : H) (m : ℤ) (k : Fin 2) :
       measurable_sigmoid.comp (by fun_prop)
     have hm3 : Measurable fun p : HyperSpace H R × Time =>
         Real.tanh (PathSample.linkGP (extractHyper p.1) i j 0 p.2) :=
-      StreamingWorld.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 0)
+      Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 0)
     exact hm1.add (hm2.mul hm3)
   · simp only [show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte]
     have hm1 : Measurable fun p : HyperSpace H R × Time =>
@@ -2083,7 +2082,7 @@ private theorem measurable_linkBlockLoad (i j : H) (m : ℤ) (k : Fin 2) :
       measurable_sigmoid.comp (by fun_prop)
     have hm3 : Measurable fun p : HyperSpace H R × Time =>
         Real.tanh (PathSample.linkGP (extractHyper p.1) i j 1 p.2) :=
-      StreamingWorld.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 1)
+      Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 1)
     exact hm1.add (hm2.mul hm3)
 
 private theorem linkBlockLoad_pos (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) :
@@ -2613,7 +2612,7 @@ theorem stormLossRaw_ae_tame_and_eq (i j : H) :
         + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 11 m))
           * Real.tanh (PathSample.linkGP (extractHyper θ) i j 2 t)))
     (fun θ m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
-      (continuous_const.mul (StreamingWorld.continuous_tanh.comp (continuous_linkGP i j 2 θ))))))
+      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_linkGP i j 2 θ))))))
     (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
     (fun θ m t => by
       have := sigmoid_lt_one ((-11 / 2 + 2 * PathSample.xiPairNet (extractHyper θ) i j
@@ -2635,7 +2634,7 @@ theorem stormLossRaw_ae_tame_and_eq (i j : H) :
         measurable_sigmoid.comp (by fun_prop)
       have hm3 : Measurable fun p : HyperSpace H R × Time =>
           Real.tanh (PathSample.linkGP (extractHyper p.1) i j 2 p.2) :=
-        StreamingWorld.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 2)
+        Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 2)
       exact measurable_const.mul (measurable_sigmoid.comp (hm1.add (hm2.mul hm3))))
     (mean₁ := fun θ m =>
       PathSample.logNorm (Real.log (25 / 1000)) (2 / 5) (θ (.linkRegimeParam i j 12 m)))
@@ -2733,7 +2732,7 @@ theorem channelStormRaw_ae_tame_and_eq :
         + sigmoid ((1 / 2) * θ (.chRegimeParam 1 m))
           * Real.tanh (PathSample.chGP (extractHyper θ) t)))
     (fun θ m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
-      (continuous_const.mul (StreamingWorld.continuous_tanh.comp (continuous_chGP θ))))))
+      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_chGP θ))))))
     (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
     (fun θ m t => by
       have := sigmoid_lt_one ((-6 + (9 / 5) * PathSample.xiCh (extractHyper θ)
@@ -2753,7 +2752,7 @@ theorem channelStormRaw_ae_tame_and_eq :
         measurable_sigmoid.comp (by fun_prop)
       have hm3 : Measurable fun p : HyperSpace H R × Time =>
           Real.tanh (PathSample.chGP (extractHyper p.1) p.2) :=
-        StreamingWorld.continuous_tanh.measurable.comp measurable_chGP_uncurry
+        Streaming.continuous_tanh.measurable.comp measurable_chGP_uncurry
       exact measurable_const.mul (measurable_sigmoid.comp (hm1.add (hm2.mul hm3))))
     (mean₁ := fun θ m =>
       PathSample.logNorm (Real.log (45 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
@@ -3185,7 +3184,7 @@ theorem measurable_pktJitter (i j : H) (t : Time) (q : ℕ) :
     have hm2 : Measurable fun θ : HyperSpace H R =>
         sigmoid (-1 / 2 + (1 / 2) * θ (.linkRegimeParam i j 23 m)) :=
       measurable_sigmoid.comp ((h23.const_mul (1 / 2)).const_add _)
-    exact hm1.mul ((hm2.mul (StreamingWorld.continuous_tanh.measurable.comp hgp)).exp)
+    exact hm1.mul ((hm2.mul (Streaming.continuous_tanh.measurable.comp hgp)).exp)
   have hθ_m : Measurable fun p : UnifiedSpace H R =>
       F (PathSample.linkRegime (extractHyper p.1) i j t, p.1) :=
     (hF.comp (hreg.prodMk measurable_id)).comp measurable_fst
@@ -3226,7 +3225,7 @@ theorem lintegral_pktJitter_lt_top (i j : H) (t : Time) (q : ℕ) :
     have hvol0 : 0 < sigmoid (-1 / 2 + (1 / 2) * p.1 (.linkRegimeParam i j 23 m)) :=
       sigmoid_pos _
     have htanh : Real.tanh (PathSample.linkGP (extractHyper p.1) i j 5 t) ≤ 1 :=
-      (abs_le.mp (StreamingWorld.abs_tanh_le_one _)).2
+      (abs_le.mp (Streaming.abs_tanh_le_one _)).2
     have hexp : Real.exp (sigmoid (-1 / 2 + (1 / 2) * p.1 (.linkRegimeParam i j 23 m))
         * Real.tanh (PathSample.linkGP (extractHyper p.1) i j 5 t)) ≤ Real.exp 1 :=
       Real.exp_le_exp.mpr (by nlinarith [mul_nonneg hvol0.le (sub_nonneg.mpr htanh)])
@@ -3377,7 +3376,7 @@ theorem measurable_devCbJitter (dep : Deployment H R) (x : Option (Fin R)) (b : 
     have hm2 : Measurable fun θ : HyperSpace H R =>
         sigmoid (-1 / 2 + (1 / 2) * θ (.devRegimeParam x 1 m)) :=
       measurable_sigmoid.comp ((h1.const_mul (1 / 2)).const_add _)
-    exact hm1.mul ((hm2.mul (StreamingWorld.continuous_tanh.measurable.comp hgp)).exp)
+    exact hm1.mul ((hm2.mul (Streaming.continuous_tanh.measurable.comp hgp)).exp)
   have hθ_m : Measurable fun p : UnifiedSpace H R =>
       F (PathSample.hostRegime (extractHyper p.1) h t, p.1) :=
     (hF.comp (hreg.prodMk measurable_id)).comp measurable_fst
@@ -3413,7 +3412,7 @@ theorem lintegral_devCbJitter_lt_top (dep : Deployment H R) (x : Option (Fin R))
     have hvol := sigmoid_lt_one (-1 / 2 + (1 / 2) * p.1 (.devRegimeParam x 1 m))
     have hvol0 := sigmoid_pos (-1 / 2 + (1 / 2) * p.1 (.devRegimeParam x 1 m))
     have htanh : Real.tanh (PathSample.devGP (extractHyper p.1) x 0 t) ≤ 1 :=
-      (abs_le.mp (StreamingWorld.abs_tanh_le_one _)).2
+      (abs_le.mp (Streaming.abs_tanh_le_one _)).2
     have hexp : Real.exp (sigmoid (-1 / 2 + (1 / 2) * p.1 (.devRegimeParam x 1 m))
         * Real.tanh (PathSample.devGP (extractHyper p.1) x 0 t)) ≤ Real.exp 1 :=
       Real.exp_le_exp.mpr (by nlinarith [mul_nonneg hvol0.le (sub_nonneg.mpr htanh)])
@@ -3995,7 +3994,7 @@ theorem stormLoss_backlog_zero_pos (i j : H) :
         + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 11 m))
           * Real.tanh (PathSample.linkGP (extractHyper θ) i j 2 t)))
     (fun θ m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
-      (continuous_const.mul (StreamingWorld.continuous_tanh.comp (continuous_linkGP i j 2 θ))))))
+      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_linkGP i j 2 θ))))))
     (fun _ _ _ => mul_pos (by norm_num) (sigmoid_pos _))
     (fun θ m t => by
       have := sigmoid_lt_one ((-11 / 2 + 2 * PathSample.xiPairNet (extractHyper θ) i j
@@ -4017,7 +4016,7 @@ theorem stormLoss_backlog_zero_pos (i j : H) :
         measurable_sigmoid.comp (by fun_prop)
       have hm3 : Measurable fun p : HyperSpace H R × Time =>
           Real.tanh (PathSample.linkGP (extractHyper p.1) i j 2 p.2) :=
-        StreamingWorld.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 2)
+        Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 2)
       exact measurable_const.mul (measurable_sigmoid.comp (hm1.add (hm2.mul hm3))))
     (mean₁ := fun θ m =>
       PathSample.logNorm (Real.log (25 / 1000)) (2 / 5) (θ (.linkRegimeParam i j 12 m)))
@@ -4059,7 +4058,7 @@ theorem channelStorm_backlog_zero_pos :
         + sigmoid ((1 / 2) * θ (.chRegimeParam 1 m))
           * Real.tanh (PathSample.chGP (extractHyper θ) t)))
     (fun θ m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
-      (continuous_const.mul (StreamingWorld.continuous_tanh.comp (continuous_chGP θ))))))
+      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_chGP θ))))))
     (fun _ _ _ => mul_pos (by norm_num) (sigmoid_pos _))
     (fun θ m t => by
       have := sigmoid_lt_one ((-6 + (9 / 5) * PathSample.xiCh (extractHyper θ)
@@ -4079,7 +4078,7 @@ theorem channelStorm_backlog_zero_pos :
         measurable_sigmoid.comp (by fun_prop)
       have hm3 : Measurable fun p : HyperSpace H R × Time =>
           Real.tanh (PathSample.chGP (extractHyper p.1) p.2) :=
-        StreamingWorld.continuous_tanh.measurable.comp measurable_chGP_uncurry
+        Streaming.continuous_tanh.measurable.comp measurable_chGP_uncurry
       exact measurable_const.mul (measurable_sigmoid.comp (hm1.add (hm2.mul hm3))))
     (mean₁ := fun θ m =>
       PathSample.logNorm (Real.log (45 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))

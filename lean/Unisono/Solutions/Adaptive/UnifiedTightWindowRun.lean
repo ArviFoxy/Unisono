@@ -2643,7 +2643,6 @@ theorem unified_deliveryComparison_withFill_le (dep : Deployment H R) (la : ℕ+
   exact add_le_add hg (div_le_div_of_nonneg_right
     (committedFill_le dep la c hk w hR (lo ω) (hi ω) (N ω) n (j ω n)) hd)
 
-
 /-- Charge only actual changes of level over any interval, including
 a warm interval with a positive opening balance. This keeps the first
 fill at the selected levels and drops unused cooldowns. -/

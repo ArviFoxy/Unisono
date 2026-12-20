@@ -173,4 +173,8 @@ def World.captured (w : World H R) (x : ℝ) : Time :=
   w.source.capture ⌊x⌋₊
     + (x - ⌊x⌋₊) * (w.source.capture (⌊x⌋₊ + 1) - w.source.capture ⌊x⌋₊)
 
+/-- The sound at a frame's position was captured when the frame was. -/
+theorem World.captured_natCast (w : World H R) (n : ℕ) : w.captured n = w.source.capture n := by
+  simp [World.captured]
+
 end Unisono.Spec

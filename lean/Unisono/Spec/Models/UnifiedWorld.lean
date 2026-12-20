@@ -4,19 +4,17 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.Models.UnifiedProcesses
 public import Unisono.Spec.AverageCost
-public import Unisono.Spec.Models.StreamingCodedLower
+public import Unisono.Spec.CodedCausality
+public import Unisono.Spec.Models.UnifiedProcesses
+public import Unisono.Spec.Processes.HostPairs
 public import Mathlib.Probability.Distributions.Exponential
 
 /-!
 # The unified hierarchical Bayesian world model (`UnifiedWorld`)
 
-This module defines the **one and only** stochastic model of the world for multi-room audio
-streaming over arbitrary finite deployments (`Deployment H R`). All previous spec models
-(`Ideal`, `Bounded`, `Delays`, `SecondOrder`, standalone `GenerativeWorld`, `ProposedWorld`,
-standalone multi-member `StreamingWorld`, standalone spliced `RegimeSwitch`, and the six scenario
-deployments in `Regimes.lean`) are **DEPRECATED**.
+The streaming model has one prior over all physical conditions for each known finite
+deployment (`Deployment H R`). The controller observes local events.
 
 ## Architecture
 
@@ -66,12 +64,8 @@ namespace Unisono.Spec.UnifiedWorld
 open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pausedPath pausedPath_zero pausedPath_monotone
-  pausedPath_rightContinuous Tame backlog isBacklog_backlog handledAt le_handledAt handledAt_mono
-  Orientation refOrientation pairOf refOrientation_pairOf)
-open Unisono.Spec.StreamingWorld (fifoMax le_fifoMax fifoMax_mono fifoMax_add_const
-  backlog_nonneg clockAdvance_sub_bounds clockAdvance_tendsto_atTop_of_bdd
-  clockAdvance_tendsto_atBot_of_bdd)
+open Unisono.Spec.Processes (Cells cellsLaw pausedPath pausedPath_zero pausedPath_monotone backlog handledAt le_handledAt handledAt_mono Orientation refOrientation pairOf refOrientation_pairOf)
+open Unisono.Spec.Streaming (fifoMax le_fifoMax fifoMax_mono backlog_nonneg clockAdvance_sub_bounds clockAdvance_tendsto_atTop_of_bdd clockAdvance_tendsto_atBot_of_bdd)
 
 variable {H : Type} {R : ℕ}
 
@@ -1528,20 +1522,6 @@ def UnifiedOptimalWithin [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ
     ∀ (Msg' : Type) (τ : CodedSolution H R Msg'), UnifiedCompared dep lookahead c u Msg' τ →
       σ.avgExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c
         ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c + ε
-
-/-- **Per-hyperparameter conditional optimality under `UnifiedWorld`:** for almost every
-hyperparameter/switching/GP draw `θ` (or on any measurable deployment-regime slice `S`), `σ`
-achieves conditional expected cost within `ε θ` of every compared coded solution `τ` under the
-conditional dynamic measure `dynMeasure` (preventing solutions from sacrificing low-mass regimes
-such as quiet wired LANs). -/
-def UnifiedConditionalOptimalWithin [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
-    (c : Weights) (u : ℝ) (S : Set (HyperSpace H R)) (ε : HyperSpace H R → ℝ≥0∞)
-    {Msg : Type} (σ : CodedSolution H R Msg) : Prop :=
-  UnifiedCompared dep lookahead c u Msg σ ∧
-    ∀ (Msg' : Type) (τ : CodedSolution H R Msg'), UnifiedCompared dep lookahead c u Msg' τ →
-      ∀ᵐ θ ∂hyperMeasure, θ ∈ S →
-        σ.avgExpectedCost dynMeasure (fun ω => Sample.buildWorld θ ω dep) lookahead c
-          ≤ τ.leastExpectedCost dynMeasure (fun ω => Sample.buildWorld θ ω dep) lookahead c + ε θ
 
 /-- **Exact Fubini disintegration of expected cost on `UnifiedWorld`:** integrates the conditional
 expected cost over `dynMeasure` against the hierarchical hyperprior/switching/GP measure

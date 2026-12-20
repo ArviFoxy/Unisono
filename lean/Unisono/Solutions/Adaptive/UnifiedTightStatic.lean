@@ -28,7 +28,7 @@ namespace Unisono.Solutions.Tight
 open MeasureTheory ProbabilityTheory Filter
 open scoped ENNReal NNReal Classical
 open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.GenerativeWorld (pairOf)
+open Unisono.Spec.Processes (pairOf)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.Unified (hasLaw_dynCoord_fp measurable_baseSplit
   hasLaw_hyperCoord_fp gaussianReal_Iic_eq_Ioi_neg)
@@ -281,7 +281,6 @@ theorem splitVarianceCap_nonneg (a : ℝ) : 0 ≤ splitVarianceCap a := by
   have h : 1 ≤ Real.sqrt (1 + a * a / 2) :=
     (Real.le_sqrt zero_le_one (by nlinarith [sq_nonneg a])).mpr (by nlinarith [sq_nonneg a])
   exact div_nonneg (sub_nonneg.mpr (div_le_one_of_le₀ h (by linarith only [h]))) (by norm_num)
-
 
 private theorem splitGain_eq (a x : ℝ) :
     splitGain a x = ((splitKernelMoments a).1 / (splitKernelMoments a).2) ^ 2 *
@@ -539,7 +538,6 @@ theorem splitOdds_first_moment {i j : H} (hij : i ≠ j) :
   congr 2
   rw [← mul_assoc, ← mul_assoc, div_mul_cancel₀ _ (by norm_num : (2 : ℝ) ≠ 0), ← Real.exp_add]
   norm_num
-
 
 private theorem baseSplit_sq_gain {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R) :
     let x := p.2 (.pairSplitG (pairOf s i hi))
@@ -816,7 +814,6 @@ theorem staticOffset_pair_integral_eq {s i j : H} (hi : s ≠ i) (hj : s ≠ j) 
     ← ENNReal.ofReal_mul (by norm_num)]
   congr 1
   ring
-
 
 theorem staticOffset_pair_integral_le (s i j : H) (B : ℝ) {cap : ℝ}
     (hcap : ∀ h, (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s h B p ^ 2)

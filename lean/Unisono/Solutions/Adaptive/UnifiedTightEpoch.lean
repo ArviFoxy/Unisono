@@ -24,13 +24,10 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (fecGroup codedSendOf playAt playAt_mem
-  exists_asked_step_of_plays asked_step_eq asked_step_lt askedNext_monotone
-  askedNext_succ askedNext_succ_of_asked states_succ_cases step_eq_cases)
+open Unisono.Solutions.Adaptive (fecGroup codedSendOf asked_step_eq askedNext_succ)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds
-  unifiedWorld_capture_sub_bounds)
+open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds)
 
 variable {H : Type} {R : ℕ}
 

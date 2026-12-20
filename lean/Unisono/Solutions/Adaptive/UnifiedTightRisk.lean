@@ -26,7 +26,7 @@ open MeasureTheory ProbabilityTheory Finset Filter
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.StreamingWorld.RunMeasurable
+open Unisono.Spec.Streaming.RunMeasurable
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_measurableWorld measurable_codedStates_of_world)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
@@ -73,8 +73,6 @@ private theorem redraw_dyn (c : DynCoord H R) :
         rw [Function.update_of_ne (show k ≠ c by rintro rfl; contradiction)]
     rw [he, Measure.prod_prod, measure_univ, mul_one, dynMeasure,
       Measure.infinitePi_pi _ (fun i _ => ht i)]
-
-
 
 def redrawCoordinate (c : DynCoord H R) (p : UnifiedSpace H R) (a : c.Val) : UnifiedSpace H R :=
   (p.1, Function.update p.2 c a)
@@ -702,7 +700,6 @@ private theorem measurable_originalIndex :
   funext p
   exact (index_erase _ _ _ _).symm
 
-
 /-- The batch, its starting count and the time of this handover are
 fixed before any unused packet coordinate on this link is inspected. -/
 private theorem index_unaffected (θ : HyperSpace H R) (q : ℕ) {ω ω' : DynSpace H R}
@@ -755,7 +752,7 @@ end Index
 section Environment
 open PathSample
 
-open Unisono.Spec.GenerativeWorld (backlog)
+open Unisono.Spec.Processes (backlog)
 
 def macRateAt (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time) : ℝ :=
   let θ := extractHyper p.1
@@ -1411,7 +1408,7 @@ omit [Fintype H] in
 private theorem measurable_send_code {Ω M : Type} [MeasurableSpace Ω] [MeasurableSpace H]
     [Countable H] [DiscreteMeasurableSpace H] [MeasurableSpace M]
     {w : Ω → World H R} {σ : CodedSolution H R M} (hw : Adaptive.Unified.MeasurableWorld dep w)
-    (hσ : StreamingWorld.CodedMeasurableSolution σ) (n l : ℕ) (code : CodedSend)
+    (hσ : Streaming.CodedMeasurableSolution σ) (n l : ℕ) (code : CodedSend)
     : (Measurable fun p => numberAt σ (w p) la dep.sender (dep.host r) n l) ∧
       MeasurableSet {p | ∃ msg cs, (sendsAt σ (w p) la n dep.sender)[l]? = some (dep.host r,msg,cs) ∧
         CodedSend.authorize ((σ.states (w p) la (n+1)).held dep.sender) cs = code} := by
@@ -1437,7 +1434,7 @@ omit [Fintype H] in
 private theorem measurable_attempt {Ω M : Type} [MeasurableSpace Ω] [MeasurableSpace H]
     [Countable H] [DiscreteMeasurableSpace H] [MeasurableSpace M]
     {w : Ω → World H R} {σ : CodedSolution H R M} (hw : Adaptive.Unified.MeasurableWorld dep w)
-    (hσ : StreamingWorld.CodedMeasurableSolution σ) (n l q : ℕ) (code : CodedSend)
+    (hσ : Streaming.CodedMeasurableSolution σ) (n l q : ℕ) (code : CodedSend)
     (P : Ω → Time → Prop)
     (hp : ∀ {t : Ω → Option Time}, Measurable t → MeasurableSet {p | ∃ a, t p = some a ∧ P p a}) :
     MeasurableSet {p | numberAt σ (w p) la dep.sender (dep.host r) n l ≤ q ∧
@@ -2292,7 +2289,7 @@ end Opportunity
 
 section PhysicalRetry
 open PathSample
-open Unisono.Spec.GenerativeWorld (backlog)
+open Unisono.Spec.Processes (backlog)
 
 variable (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (q : ℕ) (s : Time)
 

@@ -71,8 +71,11 @@ private theorem sum_endpoint (support : ∀ b, b ∉ B → price b = none) :
       · cases h : senderLate price ready j <;> simp [h]
       · intro b _ hb
         simp [Ne.symm hb]
-    · simp [senderLate, support j hj]
-      exact fun _ hb _ he => hj (he.symm ▸ hb)
+    · rw [Finset.sum_eq_zero]
+      · simp [senderLate, support j hj]
+      · intro b hb
+        have hne : j ≠ b := fun he => hj (he.symm ▸ hb)
+        simp [hne]
 
 /-- Rounding an active block up to capacity costs exactly its unfilled
 portion. Zero demand has zero rounding cost. -/

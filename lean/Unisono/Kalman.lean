@@ -528,7 +528,7 @@ theorem to_line_spec (k : kalman.KalmanFilter) :
     step as ⟨val⟩
     exact ⟨fun hc => (by cases hc), _, rfl, rfl, hrun_pos, rfl, rfl⟩
 
-/-! ## Zero-innovation fixed point (used for exact zero-cost playback under `IdealConstantWorld`) -/
+/-! ## Zero-innovation fixed point -/
 
 private theorem i128_wrapping_shr_zero (s : Std.U32) :
     core.num.I128.wrapping_shr 0#i128 s = 0#i128 := by

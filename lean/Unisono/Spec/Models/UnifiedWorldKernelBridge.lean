@@ -4,8 +4,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.Models.UnifiedWorldKernel
 public import Unisono.Spec.Models.UnifiedWorld
+public import Unisono.Spec.Models.UnifiedWorldKernel
 
 /-!
 # Machine-Checked Bridge Between `UnifiedWorldKernel` and `UnifiedWorld`
@@ -20,7 +20,7 @@ model formulas and constants as all formal Lean theorems.
 
 namespace Unisono.Spec.UnifiedWorldKernel
 
-open Unisono.Spec Unisono.Spec.GenerativeWorld Unisono.Spec.UnifiedWorld
+open Unisono.Spec Unisono.Spec.Processes Unisono.Spec.UnifiedWorld
   Unisono.Spec.UnifiedWorld.PathSample
 
 open Classical in

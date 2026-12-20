@@ -43,19 +43,9 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pauseLaw sumLaw pausedPath pausedPath_zero
-  pausedPath_monotone pausedPath_rightContinuous measurable_pausedPath Tame backlog
-  isBacklog_backlog hasLaw_pausedPath_sub hasIndepIncrements_pausedPath charFun_pauseLaw
-  pauseLaw_univ pauseLaw_zero)
-open Unisono.Spec.StreamingWorld (backlog_nonneg abs_tanh_le_one)
-open Unisono.Solutions.Adaptive.Unified (
-  komatsuTail gaussianReal_Ioi_le_komatsuTail lintegral_le_abel_sum
-  pauseLaw_unitExp_lintegral_exp_mul switchedCoxRaw_sub_eq_sum_tail
-  switchedCoxRaw_slot_jumps_chernoff_le switchedCox_backlog_gt_dyadic_noLoad_le
-  tsum_dyadic_chebyshev_tail_le backlog_pos_imp_past_or_inc_or_window
-  lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint indepFun_dyn_of_disjoint_fp lintegral_unified_fst
-  hyperMeasure_regime_weighted_sum_le switchedCoxRaw_hasIndepIncrements)
+open Unisono.Spec.Processes (Cells cellsLaw pauseLaw sumLaw pausedPath pausedPath_zero pausedPath_monotone measurable_pausedPath Tame backlog isBacklog_backlog hasLaw_pausedPath_sub charFun_pauseLaw pauseLaw_univ pauseLaw_zero)
+open Unisono.Spec.Streaming (backlog_nonneg)
+open Unisono.Solutions.Adaptive.Unified (pauseLaw_unitExp_lintegral_exp_mul switchedCoxRaw_sub_eq_sum_tail switchedCoxRaw_slot_jumps_chernoff_le switchedCoxRaw_hasIndepIncrements)
 
 variable {H : Type} {R : ℕ}
 
@@ -2332,5 +2322,3 @@ theorem switchedCox_dirtySlots_tail_le {Ω : Type*} [MeasurableSpace Ω] {μΩ :
 end CoxDirtySlotsAndIndepConv
 
 end Unisono.Solutions.Tight
-
-

@@ -4,6 +4,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+import Mathlib.Algebra.Order.Chebyshev
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevSharp
 
@@ -42,23 +43,8 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pauseLaw pausedPath pausedPath_zero
-  pausedPath_monotone pausedPath_rightContinuous measurable_pausedPath Tame backlog
-  hasLaw_pausedPath_sub pairOf)
-open Unisono.Spec.StreamingWorld (backlog_nonneg abs_tanh_le_one continuous_tanh)
-open Unisono.Solutions.Adaptive.Unified (
-  lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint lintegral_unified_fst lintegral_unified_regimeExp_eq
-  hasLaw_unified_hyperCoord hasLaw_unified_dynCoord
-  indepFun_unified_hyperCoord indepFun_unified_dynCoord
-  sigmoid_le_exp gaussianReal_Ioi_le_komatsuTail komatsuTail
-  fpHostPausedLoad fpHostPausedRate fpHostPausedCvar
-  fpMediumStormLoad fpMediumStormRate fpLinkPausedLoad fpLinkPausedRate
-  fpOutageLoad fpOutageRate fpChannelStormLoad fpChannelStormRate
-  fpMacHolLoad fpMacHolRate
-  backlog_pos_imp_past_or_inc_or_window measure_iInter_inc_or_windowBacklog_eq_prod
-  switchedCoxRaw_singleRegime_windowBacklog_pos_le switchedCox_backlog_gt_hybrid_le
-  tsum_dyadic_chebyshev_tail_le switchedCoxRaw_sub_chernoff_le)
+open Unisono.Spec.Processes (Cells cellsLaw pauseLaw pausedPath pausedPath_zero pausedPath_monotone measurable_pausedPath hasLaw_pausedPath_sub pairOf)
+open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp indepFun_hyper_of_disjoint lintegral_unified_fst sigmoid_le_exp gaussianReal_Ioi_le_komatsuTail komatsuTail)
 
 variable {H : Type} {R : ℕ}
 
@@ -1126,7 +1112,7 @@ theorem lintegral_one_add_regimeSub_sq_eq {lam a b : ℝ} (hlam : 0 ≤ lam) (ha
     rcases le_total 0 u with hu | hu
     · have hl' := hasLaw_pausedPath_sub 1 (Measure.dirac (1 : ℝ)) (by simp) hu
       rw [NNReal.coe_one, one_mul] at hl'
-      have hcomp := Unisono.Spec.StreamingWorld.pauseLaw_dirac_one_compl_intRange
+      have hcomp := Unisono.Spec.Streaming.pauseLaw_dirac_one_compl_intRange
         (Real.toNNReal (u - 0))
       have hmeas : MeasurableSet (Set.range (Int.cast : ℤ → ℝ))ᶜ :=
         (Set.countable_range _).measurableSet.compl
@@ -1140,7 +1126,7 @@ theorem lintegral_one_add_regimeSub_sq_eq {lam a b : ℝ} (hlam : 0 ≤ lam) (ha
       exact ae_iff.mpr h0
     · have hl' := hasLaw_pausedPath_sub 1 (Measure.dirac (1 : ℝ)) (by simp) hu
       rw [NNReal.coe_one, one_mul] at hl'
-      have hcomp := Unisono.Spec.StreamingWorld.pauseLaw_dirac_one_compl_intRange
+      have hcomp := Unisono.Spec.Streaming.pauseLaw_dirac_one_compl_intRange
         (Real.toNNReal (0 - u))
       have hmeas : MeasurableSet (Set.range (Int.cast : ℤ → ℝ))ᶜ :=
         (Set.countable_range _).measurableSet.compl
@@ -1170,17 +1156,17 @@ theorem lintegral_one_add_regimeSub_sq_eq {lam a b : ℝ} (hlam : 0 ≤ lam) (ha
   have hr_coe : (r : ℝ) = lam * (b - a) := by
     rw [Real.coe_toNNReal _ (by nlinarith)]; ring
   -- Evaluate `∫⁻ x, ofReal ((1 + x)^2) ∂pauseLaw r (Measure.dirac 1)`
-  have hsum_dir : ∀ n : ℕ, Unisono.Spec.GenerativeWorld.sumLaw (Measure.dirac (1 : ℝ)) n
+  have hsum_dir : ∀ n : ℕ, Unisono.Spec.Processes.sumLaw (Measure.dirac (1 : ℝ)) n
       = Measure.dirac (n : ℝ) := fun n => by
     induction n with
-    | zero => simp [Unisono.Spec.GenerativeWorld.sumLaw]
-    | succ n ih => simp only [Unisono.Spec.GenerativeWorld.sumLaw, ih, Measure.dirac_conv_dirac,
+    | zero => simp [Unisono.Spec.Processes.sumLaw]
+    | succ n ih => simp only [Unisono.Spec.Processes.sumLaw, ih, Measure.dirac_conv_dirac,
         Nat.cast_succ]
   unfold pauseLaw
   rw [lintegral_sum_measure]
   have hterm : ∀ n : ℕ,
       ∫⁻ x : ℝ, ENNReal.ofReal ((1 + x) ^ 2)
-        ∂(poissonMeasure r {n} • Unisono.Spec.GenerativeWorld.sumLaw (Measure.dirac 1) n)
+        ∂(poissonMeasure r {n} • Unisono.Spec.Processes.sumLaw (Measure.dirac 1) n)
       = ENNReal.ofReal ((1 + (n : ℝ)) ^ 2) * poissonMeasure r {n} := fun n => by
     rw [lintegral_smul_measure, hsum_dir n, lintegral_dirac' _ (by fun_prop), smul_eq_mul, mul_comm]
   simp_rw [hterm]
@@ -1201,7 +1187,7 @@ theorem lintegral_one_add_regimeSub_sq_eq {lam a b : ℝ} (hlam : 0 ≤ lam) (ha
     simp only [one_mul, lintegral_const, measure_univ] at h1'
     exact h1'.symm
   have h1 : ∑' n : ℕ, (n : ℝ≥0∞) * poissonMeasure r {n} = ENNReal.ofReal (r : ℝ) := by
-    rw [← lintegral_countable', Unisono.Spec.GenerativeWorld.lintegral_natCast_poisson r]
+    rw [← lintegral_countable', Unisono.Spec.Processes.lintegral_natCast_poisson r]
   have h2 : ∑' n : ℕ, (n : ℝ≥0∞) ^ 2 * poissonMeasure r {n}
       = ENNReal.ofReal ((r : ℝ) + (r : ℝ) ^ 2) := by
     -- `n^2 = n * (n - 1) + n` gives `E[N^2] = r + r^2`

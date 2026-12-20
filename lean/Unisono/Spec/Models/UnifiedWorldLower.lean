@@ -4,7 +4,11 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+public import Mathlib.Probability.StrongLaw
+public import Unisono.Spec.CrossingCount
+public import Unisono.Spec.MeasurableTime
 public import Unisono.Spec.Models.UnifiedWorld
+public import Unisono.Spec.Processes.MeasurableDelay
 
 /-!
 # Core non-gauge Bayes lower bounds and anti-vacuity on `UnifiedWorld`
@@ -46,11 +50,8 @@ namespace Unisono.Spec.UnifiedWorld
 open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pauseLaw sumLaw pausedPath pausedPath_zero
-  pausedPath_monotone pausedPath_rightContinuous measurable_pausedPath hasLaw_pausedPath_sub
-  Tame backlog isBacklog_backlog handledAt le_handledAt handledAt_mono valueAfter valueAfter_eq
-  measurable_valueAfter lintegral_natCast_poisson hasSum_natCast_poisson pairOf)
-open Unisono.Spec.StreamingWorld (fifoMax le_fifoMax backlog_nonneg clockAdvance_sub_bounds
+open Unisono.Spec.Processes (Cells cellsLaw pauseLaw sumLaw pausedPath pausedPath_zero pausedPath_rightContinuous measurable_pausedPath hasLaw_pausedPath_sub Tame backlog isBacklog_backlog handledAt le_handledAt handledAt_mono valueAfter valueAfter_eq measurable_valueAfter hasSum_natCast_poisson)
+open Unisono.Spec.Streaming (fifoMax le_fifoMax backlog_nonneg clockAdvance_sub_bounds
   clockAdvance_tendsto_atTop_of_bdd clockAdvance_tendsto_atBot_of_bdd riemannSum integralM
   integralM_eq invMonoM invMonoM_eq measurable_invMonoM longRun_eq_nat GoodStep
   card_not_goodStep_le)
@@ -117,10 +118,10 @@ private theorem measurable_scaledBand_uncurry {α : Type*} [MeasurableSpace α]
           (fun u => Real.tanh (stationaryPath 1 1 (Z p.1) (u / τ p.1)))
           (p.2 - τ p.1) p.2 := by
     funext ⟨a, t⟩
-    unfold scaledBand StreamingWorld.smoothBand
+    unfold scaledBand Streaming.smoothBand
     congr 1
     have hcont : Continuous fun u => Real.tanh (stationaryPath 1 1 (Z a) (u / τ a)) :=
-      StreamingWorld.continuous_tanh.comp
+      Streaming.continuous_tanh.comp
         ((continuous_stationaryPath 1 1 (Z a)).comp (continuous_id.div_const _))
     exact (integralM_eq hcont (t - τ a) t).symm
   rw [heq]
@@ -133,7 +134,7 @@ private theorem measurable_scaledBand_uncurry {α : Type*} [MeasurableSpace α]
         (Z q.1.1, q.2 / τ q.1.1))
         ((hZ.comp (measurable_fst.comp measurable_fst)).prodMk
           (measurable_snd.div (hτ.comp (measurable_fst.comp measurable_fst))))
-    exact StreamingWorld.continuous_tanh.measurable.comp hst
+    exact Streaming.continuous_tanh.measurable.comp hst
   exact measurable_integralM_var hg (measurable_snd.sub (hτ.comp measurable_fst)) measurable_snd
 
 private theorem measurable_rawHostLogRateAt_uncurry (h : H) :
@@ -1773,7 +1774,7 @@ theorem cbJitter_ge_of_mem_rxSuffEvent (dep : Deployment H R) {p : UnifiedSpace 
   have hvol_lt : sigmoid (-1 / 2 + 1 / 2 * extractHyper p.1 (.devRegimeParam x 1 m)) < 1 :=
     sigmoid_lt_one _
   have htanh : -1 ≤ Real.tanh (PathSample.devGP (extractHyper p.1) x 0 t) :=
-    (abs_le.mp (StreamingWorld.abs_tanh_le_one _)).1
+    (abs_le.mp (Streaming.abs_tanh_le_one _)).1
   have hexp_ge : Real.exp (-1)
       ≤ Real.exp (sigmoid (-1 / 2 + 1 / 2 * extractHyper p.1 (.devRegimeParam x 1 m))
           * Real.tanh (PathSample.devGP (extractHyper p.1) x 0 t)) :=
@@ -3473,9 +3474,9 @@ private theorem continuous_linkBlockLoad_of_reg {θ : HyperPaths H R} {ω : DynP
               * Real.tanh (PathSample.linkGP θ i j 1 t) := fun l => by
     split_ifs
     · exact continuous_const.add (continuous_const.mul
-        (StreamingWorld.continuous_tanh.comp (continuous_linkGP_of_reg hreg i j 0)))
+        (Streaming.continuous_tanh.comp (continuous_linkGP_of_reg hreg i j 0)))
     · exact continuous_const.add (continuous_const.mul
-        (StreamingWorld.continuous_tanh.comp (continuous_linkGP_of_reg hreg i j 1)))
+        (Streaming.continuous_tanh.comp (continuous_linkGP_of_reg hreg i j 1)))
   refine continuous_const.mul ((Real.continuous_exp.comp (ha k)).div ?_ ?_)
   · simp_rw [Fin.sum_univ_two]
     exact continuous_const.add
@@ -3641,7 +3642,7 @@ private theorem measurable_outageRate₁_uncurry (i j : H) (m : ℤ) :
               * Real.tanh (PathSample.linkGP (extractHyper q.1.1) i j 0 q.2) :=
       ((measurable_const.add (measurable_const.mul hwn)).add (measurable_const.mul (hp 0))).add
         ((measurable_sigmoid.comp (measurable_const.mul (hp 1))).mul
-          (StreamingWorld.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 0)))
+          (Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 0)))
     have ha1 : Measurable fun q : UnifiedSpace H R × Time =>
         (-7 + 2 * PathSample.xiPairNet (extractHyper q.1.1) i j
             + (2 / 5) * q.1.1 (.linkRegimeParam i j 2 m))
@@ -3649,7 +3650,7 @@ private theorem measurable_outageRate₁_uncurry (i j : H) (m : ℤ) :
               * Real.tanh (PathSample.linkGP (extractHyper q.1.1) i j 1 q.2) :=
       ((measurable_const.add (measurable_const.mul hwn)).add (measurable_const.mul (hp 2))).add
         ((measurable_sigmoid.comp (measurable_const.mul (hp 3))).mul
-          (StreamingWorld.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 1)))
+          (Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 1)))
     have hsm : (fun q : UnifiedSpace H R × Time =>
           PathSample.linkBlockLoad (extractHyper q.1.1) i j m q.2 1)
         = fun q => (1 / 4) * (Real.exp (
@@ -4219,43 +4220,43 @@ private theorem integral_sq_sum_indep_infinitePi {ι : Type*} [DecidableEq ι] {
 private theorem ae_switch_linear_bound :
     ∀ᵐ sw ∂cellsLaw 1 (Measure.dirac (1 : ℝ)),
       ∃ C : ℕ, ∀ n : ℕ, pausedPath sw 0 - pausedPath sw (-(n : ℝ)) ≤ 2 * (n : ℝ) + C := by
-  let Y : ℕ → Cells → ℝ := fun k sw => GenerativeWorld.cellTotal (sw (-(k : ℤ)))
+  let Y : ℕ → Cells → ℝ := fun k sw => Processes.cellTotal (sw (-(k : ℤ)))
   have hmeasY : ∀ k, Measurable (Y k) := fun k =>
-    GenerativeWorld.measurable_cellTotal.comp (measurable_pi_apply _)
+    Processes.measurable_cellTotal.comp (measurable_pi_apply _)
   have heval : ∀ k : ℕ, (cellsLaw 1 (Measure.dirac (1 : ℝ))).map (fun sw : Cells => sw (-(k : ℤ)))
-      = GenerativeWorld.cellLaw 1 (Measure.dirac (1 : ℝ)) := fun k =>
-    Measure.infinitePi_map_eval (fun _ : ℤ => GenerativeWorld.cellLaw 1 (Measure.dirac (1 : ℝ)))
+      = Processes.cellLaw 1 (Measure.dirac (1 : ℝ)) := fun k =>
+    Measure.infinitePi_map_eval (fun _ : ℤ => Processes.cellLaw 1 (Measure.dirac (1 : ℝ)))
       (-(k : ℤ))
   have hmap : ∀ k, (cellsLaw 1 (Measure.dirac (1 : ℝ))).map (Y k)
-      = (GenerativeWorld.cellLaw 1 (Measure.dirac (1 : ℝ))).map
-          GenerativeWorld.cellTotal := fun k => by
+      = (Processes.cellLaw 1 (Measure.dirac (1 : ℝ))).map
+          Processes.cellTotal := fun k => by
     change (cellsLaw 1 (Measure.dirac (1 : ℝ))).map
-        (GenerativeWorld.cellTotal ∘ fun sw : Cells => sw (-(k : ℤ))) = _
-    rw [← Measure.map_map GenerativeWorld.measurable_cellTotal (measurable_pi_apply _), heval k]
+        (Processes.cellTotal ∘ fun sw : Cells => sw (-(k : ℤ))) = _
+    rw [← Measure.map_map Processes.measurable_cellTotal (measurable_pi_apply _), heval k]
   have hF0 : Measure.dirac (1 : ℝ) (Set.Iic 0) = 0 := by simp
   have hmean : Integrable (fun x : ℝ => x) (Measure.dirac (1 : ℝ)) :=
     ⟨measurable_id.aestronglyMeasurable, by simp [HasFiniteIntegral]⟩
   have hint : Integrable (Y 0) (cellsLaw 1 (Measure.dirac (1 : ℝ))) := by
-    have h := GenerativeWorld.integrable_cellTotal 1 (Measure.dirac (1 : ℝ)) hF0 hmean
+    have h := Processes.integrable_cellTotal 1 (Measure.dirac (1 : ℝ)) hF0 hmean
     rw [← heval 0] at h
-    exact (integrable_map_measure GenerativeWorld.measurable_cellTotal.aestronglyMeasurable
+    exact (integrable_map_measure Processes.measurable_cellTotal.aestronglyMeasurable
       (measurable_pi_apply _).aemeasurable).mp h
   have hmeanY : ∫ sw, Y 0 sw ∂cellsLaw 1 (Measure.dirac (1 : ℝ)) = 1 := by
-    have h1 := GenerativeWorld.integral_cellTotal 1 (Measure.dirac (1 : ℝ)) hF0 hmean
+    have h1 := Processes.integral_cellTotal 1 (Measure.dirac (1 : ℝ)) hF0 hmean
     simp only [NNReal.coe_one, one_mul, integral_dirac] at h1
     calc ∫ sw, Y 0 sw ∂cellsLaw 1 (Measure.dirac (1 : ℝ))
-        = ∫ cell, GenerativeWorld.cellTotal cell
+        = ∫ cell, Processes.cellTotal cell
             ∂(cellsLaw 1 (Measure.dirac (1 : ℝ))).map fun sw : Cells => sw (-((0 : ℕ) : ℤ)) :=
           (integral_map (φ := fun sw : Cells => sw (-((0 : ℕ) : ℤ)))
             (measurable_pi_apply _).aemeasurable
-            GenerativeWorld.measurable_cellTotal.aestronglyMeasurable).symm
-      _ = ∫ cell, GenerativeWorld.cellTotal cell
-            ∂GenerativeWorld.cellLaw 1 (Measure.dirac (1 : ℝ)) := by rw [heval 0]
+            Processes.measurable_cellTotal.aestronglyMeasurable).symm
+      _ = ∫ cell, Processes.cellTotal cell
+            ∂Processes.cellLaw 1 (Measure.dirac (1 : ℝ)) := by rw [heval 0]
       _ = 1 := h1
   have hind : iIndepFun Y (cellsLaw 1 (Measure.dirac (1 : ℝ))) :=
-    (iIndepFun_infinitePi (P := fun _ : ℤ => GenerativeWorld.cellLaw 1 (Measure.dirac (1 : ℝ)))
-      (X := fun _ => GenerativeWorld.cellTotal)
-      (fun _ => GenerativeWorld.measurable_cellTotal)).precomp
+    (iIndepFun_infinitePi (P := fun _ : ℤ => Processes.cellLaw 1 (Measure.dirac (1 : ℝ)))
+      (X := fun _ => Processes.cellTotal)
+      (fun _ => Processes.measurable_cellTotal)).precomp
         (g := fun k : ℕ => -(k : ℤ)) fun a b h => by simpa using h
   have hpair : Pairwise (Function.onFun
       (fun X₁ X₂ => IndepFun X₁ X₂ (cellsLaw 1 (Measure.dirac (1 : ℝ)))) Y) :=
@@ -4267,8 +4268,8 @@ private theorem ae_switch_linear_bound :
   rw [hmeanY] at hsw
   obtain ⟨N, hN⟩ := Filter.eventually_atTop.mp ((tendsto_order.mp hsw).2 2 one_lt_two)
   refine ⟨⌈∑ k ∈ Finset.range (N + 1), Y k sw⌉₊ + 2, fun n => ?_⟩
-  have hsub := GenerativeWorld.pausedPath_sub (show -(n : ℝ) ≤ 0 by simp) sw
-  have hle := GenerativeWorld.pausedBetween_neg_le n sw
+  have hsub := Processes.pausedPath_sub (show -(n : ℝ) ≤ 0 by simp) sw
+  have hle := Processes.pausedBetween_neg_le n sw
   have hceil := Nat.le_ceil (∑ k ∈ Finset.range (N + 1), Y k sw)
   push_cast
   rcases le_or_gt N (n + 1) with hNn | hNn
@@ -4280,7 +4281,7 @@ private theorem ae_switch_linear_bound :
     linarith
   · have h1 : ∑ k ∈ Finset.range (n + 1), Y k sw ≤ ∑ k ∈ Finset.range (N + 1), Y k sw :=
       Finset.sum_le_sum_of_subset_of_nonneg (Finset.range_mono (by omega))
-        fun k _ _ => GenerativeWorld.cellTotal_nonneg _
+        fun k _ _ => Processes.cellTotal_nonneg _
     have hn0 : (0 : ℝ) ≤ (n : ℝ) := Nat.cast_nonneg n
     linarith
 
@@ -5074,13 +5075,13 @@ private theorem outageLoadLo_le_linkBlockLoad (θ : HyperPaths H R) (i j : H) (m
     + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m)) * Real.tanh (PathSample.linkGP θ i j 1 u)
   have hst0 : sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m))
       * Real.tanh (PathSample.linkGP θ i j 0 u) ≤ 1 := by
-    have h1 := (abs_lt.mp (StreamingWorld.abs_tanh_lt_one (PathSample.linkGP θ i j 0 u))).2
+    have h1 := (abs_lt.mp (Streaming.abs_tanh_lt_one (PathSample.linkGP θ i j 0 u))).2
     have h2 := sigmoid_pos ((1 / 2) * θ (.linkRegimeParam i j 1 m))
     have h3 := sigmoid_lt_one ((1 / 2) * θ (.linkRegimeParam i j 1 m))
     nlinarith
   have hst1 : -1 ≤ sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m))
       * Real.tanh (PathSample.linkGP θ i j 1 u) := by
-    have h1 := (abs_lt.mp (StreamingWorld.abs_tanh_lt_one (PathSample.linkGP θ i j 1 u))).1
+    have h1 := (abs_lt.mp (Streaming.abs_tanh_lt_one (PathSample.linkGP θ i j 1 u))).1
     have h2 := sigmoid_pos ((1 / 2) * θ (.linkRegimeParam i j 3 m))
     have h3 := sigmoid_lt_one ((1 / 2) * θ (.linkRegimeParam i j 3 m))
     nlinarith

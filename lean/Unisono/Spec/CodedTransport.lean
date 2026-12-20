@@ -4,14 +4,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.World
-public import Unisono.Spec.Solution
-public import Unisono.Spec.Run
-public import Unisono.Spec.Objectives
 public import Unisono.Spec.FrameArrival
 public import Mathlib.Data.List.InsertIdx
-public import Mathlib.MeasureTheory.Constructions.Pi
-public import Mathlib.Probability.Distributions.Bernoulli
 
 /-!
 # Coded transport: solutions that send erasure-coded symbols
@@ -22,7 +16,7 @@ frames, a maximum distance separable (MDS) erasure code, such as a Reed–Solomo
 code, computes symbols the size of one block, and any `k` distinct symbols give
 back all `k` blocks. This file widens the solutions to such codes.
 
-* **The model.** A message carries raw frames or one symbol of a group of blocks
+* **Transport.** A message carries raw frames or one symbol of a group of blocks
   (`CodedSend`). The code is systematic: symbol `i < k` is block `i`, and every
   other symbol is computed from all `k` blocks (`FecGroup.needs`). A host sends a
   symbol only if it holds the frames that the symbol is computed from, as it
@@ -43,14 +37,6 @@ back all `k` blocks. This file widens the solutions to such codes.
   messages that the network delivers has led to it from the handover of the
   frame's block (`coded_held_implies_causal_arrival`), so no code brings a frame
   earlier than such a chain can (`coded_earliest_arrival_ge`).
-* **What coding gains when nothing is sent twice**
-  (`mdsFec_advantage_over_uncoded`). Packets that carry `k` blocks of `s` frames
-  are each lost independently with probability `q`, and a frame budget
-  `B < 2ks` forbids two copies of every block. Sent as they are, the blocks lose
-  at least `(2k - B/s) q` blocks on average; a `(k + p, k)` MDS code with
-  `(k + p) s ≤ B` loses blocks only when more than `p` of its packets are lost,
-  with probability at most `(k + p choose p + 1) q ^ (p + 1)`. This compares one
-  round of sending; it is not a statement about `World.cost`.
 -/
 
 @[expose] public noncomputable section
@@ -1033,208 +1019,5 @@ theorem coded_earliest_arrival_ge_of_links {h : H} (hh : h ≠ w.sender) {b n : 
   coded_earliest_arrival_ge σ w lookahead hnb (fun _ hc => Chain.ge_of_links hh hlinks hc) hN
 
 end Causality
-
-/-! ## What coding gains when nothing is sent twice -/
-
-section OneShot
-
-/-- Independent losses of `N` packets that are each sent once: `ω i = true` when
-packet `i` is lost, which happens with probability `q`, independently of the other
-packets. -/
-def lossLaw (N : ℕ) (q : unitInterval) : Measure (Fin N → Bool) :=
-  Measure.pi fun _ => ProbabilityTheory.bernoulliMeasure true false q
-
-/-- Every packet of a set `A` is lost with probability `q ^ #A`. -/
-theorem lossLaw_allLost (N : ℕ) (q : unitInterval) (A : Finset (Fin N)) :
-    lossLaw N q {ω | ∀ i ∈ A, ω i = true} = ENNReal.ofReal q ^ A.card := by
-  classical
-  have hset : {ω : Fin N → Bool | ∀ i ∈ A, ω i = true}
-      = Set.univ.pi fun i => if i ∈ A then {true} else Set.univ := by
-    ext ω
-    simp only [Set.mem_ofPred_eq, Set.mem_pi, Set.mem_univ, forall_const]
-    refine ⟨fun h i => ?_, fun h i hi => by simpa [hi] using h i⟩
-    split_ifs with hi
-    · exact h i hi
-    · trivial
-  have hone : ∀ i, ProbabilityTheory.bernoulliMeasure true false q
-      (if i ∈ A then {true} else Set.univ) = if i ∈ A then ENNReal.ofReal q else 1 := by
-    intro i
-    split_ifs
-    · rw [ProbabilityTheory.bernoulliMeasure_apply_of_mem_of_notMem q
-        (measurableSet_singleton _) rfl (by simp), ← unitInterval.coe_toNNReal q,
-        ENNReal.ofReal_coe_nnreal]
-    · exact measure_univ
-  rw [hset, lossLaw, Measure.pi_pi]
-  simp_rw [hone]
-  rw [Fintype.prod_ite_mem, Finset.prod_const]
-
-/-- The number of the `N` packets that are lost. -/
-def lostCount {N : ℕ} (ω : Fin N → Bool) : ℕ := (Finset.univ.filter fun i => ω i = true).card
-
-/-- At least `m` of `N` packets are lost with probability at most
-`(N choose m) q ^ m`. -/
-theorem lossLaw_lostCount_ge (N m : ℕ) (q : unitInterval) :
-    lossLaw N q {ω | m ≤ lostCount ω} ≤ N.choose m * ENNReal.ofReal q ^ m := by
-  classical
-  calc lossLaw N q {ω | m ≤ lostCount ω}
-      ≤ lossLaw N q (⋃ A ∈ Finset.univ.powersetCard m, {ω | ∀ i ∈ A, ω i = true}) := by
-        refine measure_mono fun ω hω => ?_
-        obtain ⟨A, hA, hcard⟩ := Finset.exists_subset_card_eq (s := Finset.univ.filter
-          fun i => ω i = true) hω
-        simp only [Set.mem_iUnion]
-        exact ⟨A, Finset.mem_powersetCard.mpr ⟨Finset.subset_univ _, hcard⟩,
-          fun i hi => (Finset.mem_filter.mp (hA hi)).2⟩
-    _ ≤ ∑ A ∈ Finset.univ.powersetCard m, lossLaw N q {ω | ∀ i ∈ A, ω i = true} :=
-        measure_biUnion_finset_le _ _
-    _ = N.choose m * ENNReal.ofReal q ^ m := by
-        rw [Finset.sum_congr rfl fun A hA => by
-          rw [lossLaw_allLost, (Finset.mem_powersetCard.mp hA).2]]
-        rw [Finset.sum_const, Finset.card_powersetCard, Finset.card_univ, Fintype.card_fin,
-          nsmul_eq_mul]
-
-/-- Block `b` is lost when the blocks are sent as they are, packet `i` carrying the
-blocks `carries i`, and every packet that carries `b` is lost. -/
-def uncodedLost {k N : ℕ} (carries : Fin N → Finset (Fin k)) (b : Fin k) :
-    Set (Fin N → Bool) :=
-  {ω | ∀ i ∈ Finset.univ.filter fun i => b ∈ carries i, ω i = true}
-
-/-- The chord of `c ↦ q ^ c` through `c = 1` and `c = 2` lies below it at every
-natural number `c`. -/
-theorem chord_le_pow {q : ℝ} (h0 : 0 ≤ q) (h1 : q ≤ 1) (c : ℕ) :
-    2 * q - q ^ 2 - (q - q ^ 2) * c ≤ q ^ c := by
-  have key (c : ℕ) : q - (q - q ^ 2) * c ≤ q ^ (c + 1) := by
-    induction c with
-    | zero => simp
-    | succ c ih =>
-      have hqc : q ^ (c + 1) ≤ q := pow_le_of_le_one h0 h1 (Nat.succ_ne_zero c)
-      have h2 := mul_le_mul_of_nonneg_right hqc (sub_nonneg.mpr h1)
-      have hpow : q ^ (c + 1 + 1) = q ^ (c + 1) * q := pow_succ q (c + 1)
-      push_cast
-      nlinarith
-  rcases c with _ | c
-  · simp only [Nat.cast_zero, mul_zero, sub_zero, pow_zero]
-    nlinarith [sq_nonneg (1 - q)]
-  · push_cast
-    linarith [key c]
-
-/-- **Sending blocks as they are loses blocks.** Whatever packets carry the `k`
-blocks, if they carry at most `C` blocks in all and each is lost with probability
-`q`, the expected number of lost blocks is at least `(2k - C) q + (C - k) q ^ 2`. -/
-theorem uncodedLost_ge {k N : ℕ} (q : unitInterval) (carries : Fin N → Finset (Fin k)) {C : ℝ}
-    (hC : (∑ i, (carries i).card : ℝ) ≤ C) :
-    ENNReal.ofReal ((2 * k - C) * q + (C - k) * q ^ 2)
-      ≤ ∑ b, lossLaw N q (uncodedLost carries b) := by
-  classical
-  have hq0 : 0 ≤ (q : ℝ) := q.2.1
-  have hq1 : (q : ℝ) ≤ 1 := q.2.2
-  set c : Fin k → ℕ := fun b => (Finset.univ.filter fun i => b ∈ carries i).card with hc
-  have hsum : (∑ b, c b : ℝ) = ∑ i, ((carries i).card : ℝ) := by
-    norm_cast
-    simp only [hc, Finset.card_filter]
-    rw [Finset.sum_comm]
-    simp
-  have hterm : ∀ b, lossLaw N q (uncodedLost carries b) = ENNReal.ofReal ((q : ℝ) ^ c b) := by
-    intro b
-    rw [ENNReal.ofReal_pow hq0]
-    exact lossLaw_allLost N q _
-  simp_rw [hterm]
-  rw [← ENNReal.ofReal_sum_of_nonneg fun b _ => pow_nonneg hq0 _]
-  refine ENNReal.ofReal_le_ofReal ?_
-  have hchord := Finset.sum_le_sum fun b (_ : b ∈ Finset.univ) => chord_le_pow hq0 hq1 (c b)
-  rw [Finset.sum_sub_distrib, ← Finset.mul_sum, hsum] at hchord
-  simp only [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul] at hchord
-  have hqq : 0 ≤ (q : ℝ) - q ^ 2 := by nlinarith
-  nlinarith [mul_le_mul_of_nonneg_left hC hqq]
-
-/-- The symbols that arrive when the `N` packets of a group, packet `i` carrying
-symbol `i`, are each sent once and `ω` says which are lost. -/
-def arrived {N : ℕ} (ω : Fin N → Bool) : Finset ℕ :=
-  (Finset.univ.filter fun i => ω i = false).map Fin.valEmbedding
-
-/-- **An MDS code needs only enough packets.** When the `k + p` symbols `0, …,
-k + p - 1` of a group are sent once and at most `p` of them are lost, the arriving
-symbols give back every frame of the group. -/
-theorem mds_recovers (g : FecGroup) {p : ℕ} (ω : Fin (g.k + p) → Bool) (hlost : lostCount ω ≤ p) :
-    g.recovered (arrived ω) = g.frames := by
-  classical
-  refine FecGroup.recovered_of_le ?_
-  have hsplit := Finset.card_filter_add_card_filter_not (s := Finset.univ)
-    (fun i : Fin (g.k + p) => ω i = true)
-  simp only [Bool.not_eq_true, Finset.card_univ, Fintype.card_fin] at hsplit
-  simp only [arrived, Finset.card_map]
-  unfold lostCount at hlost
-  omega
-
-/-- **What an MDS code gains when nothing is sent twice.** Take a group `g` of `k`
-blocks of `s` frames each, packets that are each lost independently with
-probability `q > 0` and are sent once, and a frame budget `B` for the group of less
-than two copies of every block (`B < 2ks`).
-
-* Every scheme that sends the blocks as they are within `B`, in any packets that
-  carry any blocks, loses at least `(2k - B/s) q` blocks on average, a positive
-  number.
-* The `(k + p, k)` MDS code that sends symbols `0, …, k + p - 1` once fits the
-  budget when `(k + p) s ≤ B`. It gives back every frame of the group whenever at
-  most `p` of its packets are lost, so it fails with probability at most
-  `(k + p choose p + 1) q ^ (p + 1)` and loses at most `k` times that many blocks
-  on average. -/
-theorem mdsFec_advantage_over_uncoded (g : FecGroup) {s p B N : ℕ}
-    (hs : ∀ b, (g.blockFrames b).card = s) (hs0 : 0 < s) (hB : B < 2 * g.k * s)
-    (hcode : (g.k + p) * s ≤ B) (q : unitInterval) (hq : 0 < (q : ℝ))
-    (carries : Fin N → Finset (Fin g.k))
-    (hcost : ∑ i, ∑ b ∈ carries i, (g.blockFrames b).card ≤ B) :
-    0 < (2 * g.k - B / s : ℝ) * q
-      ∧ ENNReal.ofReal ((2 * g.k - B / s : ℝ) * q) ≤ ∑ b, lossLaw N q (uncodedLost carries b)
-      ∧ (g.k + p) * g.maxBlockSize ≤ B
-      ∧ (∀ ω : Fin (g.k + p) → Bool, lostCount ω ≤ p → g.recovered (arrived ω) = g.frames)
-      ∧ lossLaw (g.k + p) q {ω | g.recovered (arrived ω) ≠ g.frames}
-          ≤ ENNReal.ofReal ((g.k + p).choose (p + 1) * q ^ (p + 1))
-      ∧ ∑ b, lossLaw (g.k + p) q {ω | ¬ g.blockFrames b ⊆ g.recovered (arrived ω)}
-          ≤ ENNReal.ofReal (g.k * (g.k + p).choose (p + 1) * q ^ (p + 1)) := by
-  have hsR : (0 : ℝ) < s := by exact_mod_cast hs0
-  have hBs : (B : ℝ) / s < 2 * g.k := by
-    rw [div_lt_iff₀ hsR]
-    exact_mod_cast hB
-  have hkBs : ((g.k : ℕ) : ℝ) ≤ B / s := by
-    rw [le_div_iff₀ hsR]
-    have : (g.k : ℕ) * s ≤ B := le_trans (Nat.mul_le_mul_right s (Nat.le_add_right _ p)) hcode
-    exact_mod_cast this
-  -- The failure of the code needs more than `p` lost packets.
-  have hfail : lossLaw (g.k + p) q {ω | g.recovered (arrived ω) ≠ g.frames}
-      ≤ ENNReal.ofReal ((g.k + p).choose (p + 1) * q ^ (p + 1)) := by
-    calc lossLaw (g.k + p) q {ω | g.recovered (arrived ω) ≠ g.frames}
-        ≤ lossLaw (g.k + p) q {ω | p + 1 ≤ lostCount ω} := by
-          refine measure_mono fun ω hω => ?_
-          by_contra hle
-          exact hω (mds_recovers g ω (by simp only [Set.mem_ofPred_eq] at hle; omega))
-      _ ≤ (g.k + p).choose (p + 1) * ENNReal.ofReal q ^ (p + 1) := lossLaw_lostCount_ge _ _ q
-      _ = ENNReal.ofReal ((g.k + p).choose (p + 1) * q ^ (p + 1)) := by
-          rw [ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_pow q.2.1, ENNReal.ofReal_natCast]
-  refine ⟨mul_pos (by linarith) hq, ?_, ?_, fun ω => mds_recovers g ω, hfail, ?_⟩
-  · -- The blocks sent as they are fill at most `B / s` blocks' worth.
-    have hC : (∑ i, (carries i).card : ℝ) ≤ B / s := by
-      rw [le_div_iff₀ hsR]
-      have : ∑ i, (carries i).card * s ≤ B := by simpa [hs, Finset.sum_const] using hcost
-      rw [← Finset.sum_mul] at this
-      exact_mod_cast this
-    refine le_trans (ENNReal.ofReal_le_ofReal ?_) (uncodedLost_ge q carries hC)
-    nlinarith [sq_nonneg (q : ℝ)]
-  · have hmax : g.maxBlockSize = s := by
-      have hne : (Finset.univ : Finset (Fin g.k)).Nonempty := ⟨⟨0, g.k.pos⟩, Finset.mem_univ _⟩
-      simp only [FecGroup.maxBlockSize, hs, Finset.sup_const hne]
-    rw [hmax]
-    exact hcode
-  · calc ∑ b, lossLaw (g.k + p) q {ω | ¬ g.blockFrames b ⊆ g.recovered (arrived ω)}
-        ≤ ∑ _b : Fin g.k, lossLaw (g.k + p) q {ω | g.recovered (arrived ω) ≠ g.frames} := by
-          refine Finset.sum_le_sum fun b _ => measure_mono fun ω hω heq => hω ?_
-          rw [heq]
-          exact Finset.subset_biUnion_of_mem g.blockFrames (Finset.mem_univ b)
-      _ ≤ ∑ _b : Fin g.k, ENNReal.ofReal ((g.k + p).choose (p + 1) * q ^ (p + 1)) :=
-          Finset.sum_le_sum fun _ _ => hfail
-      _ = ENNReal.ofReal (g.k * (g.k + p).choose (p + 1) * q ^ (p + 1)) := by
-          rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
-            ← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (Nat.cast_nonneg _), mul_assoc]
-
-end OneShot
 
 end Unisono.Spec.CodedTransport

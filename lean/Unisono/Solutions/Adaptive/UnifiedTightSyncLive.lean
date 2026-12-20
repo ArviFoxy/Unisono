@@ -11,10 +11,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightMutes
 /-!
 # Ping-Pong Liveness, Zero-Drop Gate Admission & Overwrite Cancellation (`UnifiedTightSyncLive`)
 
-Provides the deterministic ping-pong liveness and overwrite-cancellation bridge from
-`UnifiedTightSyncWin` (paired with `UnifiedTightSyncStop`) to the full-prior network/jitter `L²`
-bounds in `UnifiedTightSyncL2` (100% parametric in `dep`, `lookahead`, `c : Weights`, and
-`knobs : TightKnobs ℝ`; zero hardcoded magic constants):
+These deterministic lemmas connect ping-pong liveness to sync coverage and renewal estimates.
 
 1. **Section 1 (`TimerAndDeliveryLiveness`):**
    - `unifiedWorld_clock_timeAt_some`: every `UnifiedWorld` clock reading has a `timeAt` preimage.
@@ -42,11 +39,11 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive (step_eq_cases states_succ_cases codedSendOf playAt_mem isTimerEvent)
+open Unisono.Solutions.Adaptive (codedSendOf isTimerEvent)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
 
 variable {H : Type} {R : ℕ}
 
@@ -2702,6 +2699,5 @@ theorem ping_pong_roundTrip_validPongAt [Fintype H] (dep : Deployment H R) (look
     (w.clock dep.sender).strictMono.monotone hreach_b.2, hwin_real, hrtt_nonneg, by linarith⟩
 
 end PingPongGateAndOverwrite
-
 
 end Unisono.Solutions.Tight

@@ -30,8 +30,8 @@ namespace Unisono.Solutions.Tight
 open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
-open Unisono.Spec.StreamingWorld
-open Unisono.Spec.GenerativeWorld
+open Unisono.Spec.Streaming
+open Unisono.Spec.Processes
 
 variable {H : Type} {R : ℕ}
 
@@ -1120,4 +1120,3 @@ theorem measurePreserving_splitTwoLinkPktsEquiv (i j : H) (hij : i ≠ j) :
 end CausalPacketStoppingTime
 
 end Unisono.Solutions.Tight
-

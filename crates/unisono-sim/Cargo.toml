@@ -1,6 +1,6 @@
 [package]
 name = "unisono-sim"
-description = "Deterministic discrete-event simulator of clocks, network links, and hosts for unisono."
+description = "Deterministic integration harness for the unisono Rust runtime, wire protocol, and audio path."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -4,10 +4,9 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
 public import Unisono.Solutions.Adaptive.UnifiedTightResume
-public import Unisono.Spec.FollowerSteps
+public import Unisono.Spec.PlaybackBlocks
 
 /-!
 Bound missed samples using the inputs to each playback decision.

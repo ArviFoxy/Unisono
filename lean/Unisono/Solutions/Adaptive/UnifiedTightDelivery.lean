@@ -4,6 +4,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+public import Unisono.Spec.Models.UnifiedWorldLower
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
@@ -48,9 +49,9 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive (playAt_mem exists_asked_step_of_plays askedNext_monotone
   askedNext_succ_of_asked)
-open Unisono.Solutions.Adaptive.Unified (unifiedJumpRoughCap unifiedJumpRoughCap_nonneg
-  paceChangeSq maxDevWanderLipSq maxDevWanderLipSq_nonneg
-  unifiedWorld_accruedOutputs_roughness_split_le lintegral_devWanderLip_pair_sq_le)
+open Unisono.Solutions.Adaptive.Unified
+  (unifiedJumpRoughCap paceChangeSq maxDevWanderLipSq maxDevWanderLipSq_nonneg
+   unifiedWorld_accruedOutputs_roughness_split_le)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
@@ -4339,14 +4340,14 @@ def speakerEmpProbAt (prior : ℕ) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
 
 /-- Weighted model contribution, including the cold start before delivery feedback. -/
 def deliveryPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
+    (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
-  deliveryPrediction cfg p edges tgtLat r st j
+  deliveryPrediction cfg p edges r st j
 
 def speakerPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
+    (edges : List (H × AlgEdgeEst ℝ)) (_tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
-  if coldSyncBlocked cfg p edges r st then 1 else deliveryPredProbAt cfg p edges tgtLat r st j
+  if coldSyncBlocked cfg p edges r st then 1 else deliveryPredProbAt cfg p edges r st j
 
 theorem coldSyncBlocked_empty (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ)
@@ -4376,7 +4377,7 @@ theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams
     rfl
   rw [ite_eq_right hb, ite_eq_right hb]
   set gN := max 1 p.knobs.latGrid
-  let pPredAt : ℕ → ℝ := deliveryPredProbAt cfg p edges tgtLat r st
+  let pPredAt : ℕ → ℝ := deliveryPredProbAt cfg p edges r st
   have hfold : ∀ m : ℕ,
       let res := (List.range m).foldl (fun (acc : ℕ × List ℝ) k =>
         let cumLe := acc.1 + st.counts.getD k 0
@@ -4404,7 +4405,7 @@ theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams
           rw [Finset.sum_range_succ]
           rfl
         rw [hemp_eq]; rfl
-  have hlist : speakerDeliveryForecast cfg p edges tgtLat r st
+  have hlist : speakerDeliveryForecast cfg p edges r st
       = (List.range (gN + 1)).map fun k => speakerEmpProbAt p.knobs.priorBlocks st k + pPredAt k := by
     have hspec := (hfold (gN + 1)).2
     have hmatch : ∀ a b : ℕ × List ℝ, a = b →
@@ -4701,8 +4702,8 @@ any one grid level, including shared queues and the startup floor.
 Once any reports are available the contribution is unchanged. This
 is a bound on the sender's price, without any delivery assumption. -/
 theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
-    (prior total : ℕ) (z tgtLat rttObs startup L eSync : ℝ) :
-    let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
+    (prior total : ℕ) (z rttObs startup L eSync : ℝ) :
+    let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
     let price := fun kn => forecastContribution prior total startup L
       (lateDeliveryProb dep kn rc L eSync)
     let delta := price {k with immediateCopy := false} - price (forecastWithReports k total)
@@ -4716,7 +4717,7 @@ theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
   · rw [ite_eq_left ha]
     obtain ⟨rfl, hk⟩ := ha
     have hm : 0 ≤ rc.macFailQuiet := by
-      dsimp only [rc, medianRegimeCell]; unfold macFailProbK
+      dsimp only [rc, medianLinkForecast]; unfold macFailProbK
       exact mul_nonneg (by change (0 : ℝ) ≤ ((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ); norm_num)
         (sigmoidK_bounds_real _).1.le
     have hd : 0 ≤ rc.dropProb := (sigmoidK_bounds_real _).1.le
@@ -4747,8 +4748,8 @@ theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
     exact ⟨le_rfl, le_rfl⟩
 
 private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (z tgtLat rttObs L eSync queue jitter : ℝ) :
-    let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
+    (z rttObs L eSync queue jitter : ℝ) :
+    let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
     0 ≤ lateDeliveryAt evalDep evalKn rc L eSync queue jitter := by
   intro rc
   unfold lateDeliveryAt packetMissForecast
@@ -4763,23 +4764,23 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
       unfold linkBlockLoadK; obtain ⟨h0, _⟩ := softmaxLoad2K_bounds_real _ _ x
       change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _; norm_num; linarith
     have hst : 0 ≤ rc.stormLossRho := by
-      dsimp only [rc, medianRegimeCell]; unfold stormLossLoadK
+      dsimp only [rc, medianLinkForecast]; unfold stormLossLoadK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
       change 0 ≤ (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) * _; norm_num; linarith
     have hch : 0 ≤ rc.chStormRho := by
-      dsimp only [rc, medianRegimeCell]; unfold channelStormLoadK
+      dsimp only [rc, medianLinkForecast]; unfold channelStormLoadK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
       change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _; norm_num; linarith
     have hhol : 0 ≤ rc.macHolRho := by
-      dsimp only [rc, medianRegimeCell]; unfold macHolLoadK
+      dsimp only [rc, medianLinkForecast]; unfold macHolLoadK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
       change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _; norm_num; linarith
     have hmf : 0 ≤ rc.macFailQuiet := by
-      dsimp only [rc, medianRegimeCell]; unfold macFailProbK
+      dsimp only [rc, medianLinkForecast]; unfold macFailProbK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
       change 0 ≤ (((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ)) * _; norm_num; linarith
     have hdp : 0 ≤ rc.dropProb := by
-      dsimp only [rc, medianRegimeCell]; unfold dropProbK
+      dsimp only [rc, medianLinkForecast]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
     set dBase := deliveryBaseDelay evalDep rc
     set hQ := sMul queue (sSub (sSub L dBase) eSync)
@@ -4858,9 +4859,9 @@ theorem speakerPredProbAt_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    exact lateDeliveryAt_nonneg_median _ _ _ tgtLat _ _ _ _ _
+    exact lateDeliveryAt_nonneg_median _ _ _ _ _ _ _ _
 
-private theorem modelTail_le_one (dep : EvalDep ℝ) (kn : EvalKnobs ℝ) (rc : RegimeCell ℝ)
+private theorem modelTail_le_one (dep : EvalDep ℝ) (kn : EvalKnobs ℝ) (rc : LinkForecast ℝ)
     (L e : ℝ) : lateDeliveryProb dep kn rc L e ≤ 1 := by
   unfold lateDeliveryProb lateDeliveryAt
   dsimp only
@@ -4946,8 +4947,8 @@ theorem speakerCombMissProb_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (speakerPredProbAt_le cfg p edges tgtLat r st j)
 
 private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (z tgtLat rttObs L₁ L₂ eSync queue jitter : ℝ) (hq : 0 ≤ queue) (hj : 0 ≤ jitter) (hL : L₁ ≤ L₂) :
-    let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
+    (z rttObs L₁ L₂ eSync queue jitter : ℝ) (hq : 0 ≤ queue) (hj : 0 ≤ jitter) (hL : L₁ ≤ L₂) :
+    let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
     lateDeliveryAt evalDep evalKn rc L₂ eSync queue jitter ≤ lateDeliveryAt evalDep evalKn rc L₁ eSync queue jitter := by
   intro rc
   unfold lateDeliveryAt packetMissForecast
@@ -4981,27 +4982,27 @@ private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn :
       change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hst : 0 ≤ rc.stormLossRho ∧ rc.stormLossRho ≤ 1 := by
-      dsimp only [rc, medianRegimeCell]; unfold stormLossLoadK
+      dsimp only [rc, medianLinkForecast]; unfold stormLossLoadK
       obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
       change 0 ≤ (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hch : 0 ≤ rc.chStormRho ∧ rc.chStormRho ≤ 1 := by
-      dsimp only [rc, medianRegimeCell]; unfold channelStormLoadK
+      dsimp only [rc, medianLinkForecast]; unfold channelStormLoadK
       obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
       change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hhol : 0 ≤ rc.macHolRho ∧ rc.macHolRho ≤ 1 := by
-      dsimp only [rc, medianRegimeCell]; unfold macHolLoadK
+      dsimp only [rc, medianLinkForecast]; unfold macHolLoadK
       obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
       change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hmf_nn : 0 ≤ rc.macFailQuiet := by
-      dsimp only [rc, medianRegimeCell]; unfold macFailProbK
+      dsimp only [rc, medianLinkForecast]; unfold macFailProbK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
       change 0 ≤ (((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ)) * _
       norm_num; linarith
     have hdp_nn : 0 ≤ rc.dropProb := by
-      dsimp only [rc, medianRegimeCell]; unfold dropProbK
+      dsimp only [rc, medianLinkForecast]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
     have hln_pos : ∀ μ σ g : ℝ, 0 < (logNormK μ σ g : ℝ) := fun μ σ g => Real.exp_pos _
     have hpHS : queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul queue h2)
@@ -5093,7 +5094,7 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    exact lateDeliveryAt_antitone_median _ _ _ tgtLat _ _ _ _ _ _
+    exact lateDeliveryAt_antitone_median _ _ _ _ _ _ _ _ _
       (sub_nonneg.mpr (max_le zero_le_one (min_le_left ..))) (le_max_left ..) hlevel
 
 omit [DecidableEq H] in

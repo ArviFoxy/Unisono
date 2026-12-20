@@ -10,8 +10,7 @@ public import Unisono.Spec.Models.UnifiedWorld
 /-!
 # Exact Pathwise Cost Accounting for Missed Samples, Discontinuities, Sync & Tracking
 
-Eliminates the coarse deterministic losses from the legacy proof architecture by proving exact
-pathwise identities directly from `Unisono.Spec.Objectives`:
+We count missed samples directly from the definitions in Unisono.Spec.Objectives.
 
 1. **Exact zero-missed continuous step (`missedAt_eq_zero_of_playsContinuously`):** whenever
    `PlaysContinuously plays k`, `missedAt plays (k + 1) = 0` identically (killing the fake

@@ -2,13 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Deterministic discrete-event simulator of clocks, network links, and hosts.
+//! Integration harness for the shipped Rust runtime.
 //!
-//! Runs the production [`unisono_runtime`] network and playback engines
-//! (`SenderNetEngine`, `ReceiverNetEngine`, `ReceiverPlayback`,
-//! `ReportSchedule`) over real serialized UDP wire bytes and simulated
-//! IEEE 1139 clocks and impaired links, scoring playback against the six
-//! canonical objectives of `Unisono.Spec.Objectives`.
+//! [`crate::scene::Scene`] drives production capture, network, and playback
+//! engines through SPSC rings and serialized wire bytes. Scripted clocks and
+//! links let tests reproduce failures and score the resulting audio.
+//!
+//! Test fixtures specify individual cases. For the research prior, adaptive
+//! controller, and cost comparisons, use `lean/UnifiedEval.lean`.
 
 #![forbid(unsafe_code)]
 
@@ -19,7 +20,6 @@ pub mod objectives;
 pub mod oracle;
 pub mod packets;
 pub mod probe;
-pub mod protection;
 pub mod random;
 pub mod scene;
 

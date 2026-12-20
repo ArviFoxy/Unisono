@@ -12,10 +12,8 @@ public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
 /-!
 # Sharpened Komatsu Tails, Full-Prior `L²` Moments & Sample-Path Lindley Busy Fractions (`UnifiedTightMoments`)
 
-Supplies the exact unconditional full-prior probabilistic bounds on `UnifiedWorld` needed to close
-the 6-objective optimality certificate in `UnifiedTightSyncL2`, `UnifiedTightLevelProb`, and
-`UnifiedTightOptimal` (100% symbolic parametric in `dep`, `lookahead`, all 6 weights `c : Weights`,
-and all knobs `knobs : TightKnobs ℝ`; zero hardcoded non-physical magic constants, zero knob tuning):
+These full-prior estimates control individual probability and moment terms
+for communication, clock, and device effects. All parameters remain symbolic.
 
 1. **Section 1 (`KomatsuRttAndTruncAsym`):**
    - `fpBaseRttKomatsu B` & `unified_baseRtt_gt_prob_komatsu_le`: sharp Komatsu Gaussian tail for
@@ -57,25 +55,12 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pausedPath Tame backlog pairOf)
-open Unisono.Spec.StreamingWorld (backlog_nonneg abs_tanh_le_one)
+open Unisono.Spec.Processes
+  (Tame backlog pairOf)
+open Unisono.Spec.Streaming (backlog_nonneg)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint indepFun_dyn_of_disjoint_fp lintegral_mul_of_indepFun
-  lintegral_exp_of_hasLaw_gaussian lintegral_unified_fst lintegral_unified_regimeExp_eq
-  hasLaw_unified_dynCoord indepFun_unified_dynCoord
-  fp_measurable_hostRegime fp_measurable_targetRegime
-  komatsuTail komatsuCdfHi
-  gaussianReal_Ioi_le_komatsuTail gaussianReal_Iic_le_komatsuCdfHi gaussianReal_Iic_eq_Ioi_neg
-  longRun_add_le longRun_const_mul_le
-  fpHostPausedLoad fpHostPausedRate fpMediumStormLoad fpMediumStormRate
-  fpLinkPausedLoad fpLinkPausedRate fpOutageLoad fpOutageRate
-  fpChannelStormLoad fpChannelStormRate fpMacHolLoad fpMacHolRate
-  fpDevBiasLoad fpDropProbCap fpMacExhaustCap fpNonCoxDelayMean fpTargetLatMean
-  unified_hostPaused_inc_and_jump_le unified_mediumStorm_inc_and_jump_le
-  unified_linkPaused_inc_and_jump_le unified_outage_inc_and_jump_le
-  unified_channelStorm_inc_and_jump_le unified_macHolPaused_inc_and_jump_le)
+open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp hasLaw_dynCoord_fp indepFun_hyper_of_disjoint lintegral_mul_of_indepFun lintegral_exp_of_hasLaw_gaussian lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_dynCoord indepFun_unified_dynCoord fp_measurable_hostRegime fp_measurable_targetRegime komatsuTail komatsuCdfHi gaussianReal_Ioi_le_komatsuTail gaussianReal_Iic_le_komatsuCdfHi gaussianReal_Iic_eq_Ioi_neg longRun_add_le fpHostPausedLoad fpHostPausedRate fpMediumStormLoad fpMediumStormRate fpLinkPausedLoad fpLinkPausedRate fpOutageLoad fpOutageRate fpChannelStormLoad fpChannelStormRate fpMacHolLoad fpMacHolRate)
 
 variable {H : Type} {R : ℕ}
 

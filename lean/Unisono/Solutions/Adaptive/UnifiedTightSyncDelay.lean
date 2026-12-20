@@ -4,6 +4,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+import Mathlib.Algebra.Order.Chebyshev
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncCox
 
@@ -42,13 +43,10 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pausedPath pausedPath_monotone
+open Unisono.Spec.Processes (Cells cellsLaw pausedPath pausedPath_monotone
   measurable_pausedPath pairOf)
-open Unisono.Spec.StreamingWorld (abs_tanh_le_one)
-open Unisono.Solutions.Adaptive.Unified (
-  lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint lintegral_unified_fst
-  indepFun_unified_hyperCoord indepFun_unified_dynCoord)
+open Unisono.Spec.Streaming (abs_tanh_le_one)
+open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp indepFun_hyper_of_disjoint lintegral_unified_fst indepFun_unified_dynCoord)
 
 variable {H : Type} {R : ℕ}
 

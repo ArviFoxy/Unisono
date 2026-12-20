@@ -4,28 +4,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.Run
 public import Unisono.Spec.Topologies
-
-/-!
-# The frames that a host holds, and requests that coincide with arrivals
-
-Two facts about the run of every solution.
-
-* A host holds exactly the frames that the events in its view brought: the
-  frames of the blocks that the capture device handed over to it and of the
-  messages that arrived (`Solution.mem_held_iff`).
-* A device request is handled before a message that arrives at the same true
-  time. So a message that some step handles arrived strictly before every
-  request that is pending at that step or at a later step
-  (`Solution.received_lt_asked`).
-
-Together they say what a host holds when a device requests a block: the
-frames that arrived strictly before the request.
-
-Also: the handover of a block is handled at one step of the run only
-(`Solution.handed_step_unique`).
--/
+public import Unisono.Spec.Checks
 
 @[expose] public noncomputable section
 
@@ -143,129 +123,57 @@ theorem Solution.received_lt_asked (σ : Solution H R Msg) (w : World H R) (look
     simp at heq
   · simp at hi
 
-/-- The next block to be handed over never decreases. -/
-theorem Solution.handedNext_mono (σ : Solution H R Msg) (w : World H R) (lookahead : ℕ+) :
-    Monotone fun n => (σ.states w lookahead n).handedNext := by
-  refine monotone_nat_of_le_succ fun n => ?_
-  show (σ.states w lookahead n).handedNext
-    ≤ ((σ.states w lookahead n).step σ w lookahead).handedNext
-  rcases State.step_handedNext w σ lookahead (σ.states w lookahead n) with h | ⟨h, -⟩
-  · exact le_of_eq h.symm
-  · rw [h]
-    exact Nat.le_succ _
-
-/-- A step whose event is a handover had the handover of some block as its
-earliest pending event. -/
-theorem Solution.exists_earliest_of_handled_handed (σ : Solution H R Msg) (w : World H R)
-    (lookahead : ℕ+) {i : ℕ} {h : H} {t : Time} {frames : List (ℕ × ℝ)} {stamp : ℝ}
-    (hi : σ.handled w lookahead i = some (h, t, .handed frames stamp)) :
-    ∃ b, earliest ((σ.states w lookahead i).key w) (σ.states w lookahead i).due
-      = some (.handed b) := by
-  unfold Solution.handled at hi
-  split at hi
-  · rename_i b' hb'
-    exact ⟨b', hb'⟩
-  · simp at hi
-  · obtain ⟨msg, -, heq⟩ := Option.map_eq_some_iff.mp hi
-    simp at heq
-  · obtain ⟨u, -, heq⟩ := Option.map_eq_some_iff.mp hi
-    simp at heq
-  · simp at hi
-
-/-- A step whose event is a handover of the frames of block `b`, a block
-that the device still has, had the handover of `b` as its earliest pending
-event. The frames identify the block; the true time does not, because a host
-that was busy handles several handovers at the same true time. -/
-theorem Solution.earliest_of_handled_handed (σ : Solution H R Msg) (w : World H R)
-    (lookahead : ℕ+) {i b : ℕ} {h : H} {t : Time} {stamp : ℝ} (hk : w.source.kept b = true)
-    (hi : σ.handled w lookahead i
-      = some (h, t, .handed ((w.source.brings b).map fun k => (k, w.target k)) stamp)) :
-    earliest ((σ.states w lookahead i).key w) (σ.states w lookahead i).due
-      = some (.handed b) := by
-  unfold Solution.handled at hi
-  split at hi
-  · rename_i b' hb'
-    simp only [Option.some.injEq, Prod.mk.injEq, Observation.handed.injEq] at hi
-    have hblock : w.source.brings b' = w.source.brings b := by
-      simpa [List.map_map, Function.comp_def] using congrArg (List.map Prod.fst) hi.2.2.1
-    have hbb : b' = b := CaptureDevice.eq_of_brings_eq hk hblock
-    rw [hb', hbb]
-  · simp at hi
-  · obtain ⟨msg, -, heq⟩ := Option.map_eq_some_iff.mp hi
-    simp at heq
-  · obtain ⟨u, -, heq⟩ := Option.map_eq_some_iff.mp hi
-    simp at heq
-  · simp at hi
-
-/-- **The handover of a block is handled once.** Two steps of the run whose
-earliest pending event is the handover of the same block are the same
-step. -/
-theorem Solution.handed_step_unique (σ : Solution H R Msg) (w : World H R) (lookahead : ℕ+)
-    {i i' b : ℕ}
-    (hi : earliest ((σ.states w lookahead i).key w) (σ.states w lookahead i).due
-      = some (.handed b))
-    (hi' : earliest ((σ.states w lookahead i').key w) (σ.states w lookahead i').due
-      = some (.handed b)) : i = i' := by
-  have hnext : ∀ j, earliest ((σ.states w lookahead j).key w) (σ.states w lookahead j).due
-      = some (.handed b) →
-      (σ.states w lookahead j).handedNext = b
-        ∧ (σ.states w lookahead (j + 1)).handedNext = b + 1 := by
-    intro j hj
-    have hmem := (earliest_spec _ _ _ hj).1
-    have hb : (σ.states w lookahead j).handedNext = b := by
-      rcases (σ.states w lookahead j).mem_due hmem with h | ⟨r, h⟩ | ⟨q, _, h⟩ | ⟨q, _, h⟩
-      · simp only [Due.handed.injEq] at h
-        exact h.symm
-      · simp at h
-      · simp at h
-      · simp at h
-    refine ⟨hb, ?_⟩
-    show ((σ.states w lookahead j).step σ w lookahead).handedNext = b + 1
-    unfold State.step
-    rw [hj]
-  obtain ⟨h1, h2⟩ := hnext i hi
-  obtain ⟨h1', h2'⟩ := hnext i' hi'
-  have hmono := σ.handedNext_mono w lookahead
-  rcases lt_trichotomy i i' with hlt | heq | hgt
-  · have hm : (σ.states w lookahead (i + 1)).handedNext
-        ≤ (σ.states w lookahead i').handedNext := hmono (Nat.succ_le_of_lt hlt)
+/-- Extracting the block request step from `σ.plays w lookahead r k = some x`. -/
+theorem exists_asked_of_plays_some (σ : Solution H R Msg) (w : World H R) (lookahead : ℕ+)
+    {r : Fin R} {k : ℕ} {x : ℝ} (hplay : σ.plays w lookahead r k = some x) :
+    ∃ (b n : ℕ),
+      k ∈ (w.speaker r).block b ∧
+      (σ.states w lookahead n).askedNext r = b ∧
+      earliest ((σ.states w lookahead n).key w) (σ.states w lookahead n).due = some (.asked r b) ∧
+      (σ (w.host r) ((σ.states w lookahead n).views (w.host r)
+        ++ [⟨(w.clock (w.host r)).read ((w.speaker r).asked b),
+          .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays k = some x := by
+  have hplay0 := hplay
+  unfold Solution.plays at hplay
+  split_ifs at hplay with hex
+  set m := Nat.find hex
+  have hm_gt : k < (w.speaker r).first ((σ.states w lookahead m).askedNext r) := Nat.find_spec hex
+  have hex_b : ∃ b, k < (w.speaker r).first (b + 1) := by
+    refine ⟨k, ?_⟩
+    have := (w.speaker r).first_strictMono.id_le (k + 1)
+    simp only [id_eq] at this
     omega
-  · exact heq
-  · have hm : (σ.states w lookahead (i' + 1)).handedNext
-        ≤ (σ.states w lookahead i).handedNext := hmono (Nat.succ_le_of_lt hgt)
+  let b := Nat.find hex_b
+  have hb_hi : k < (w.speaker r).first (b + 1) := Nat.find_spec hex_b
+  have hb_lo : (w.speaker r).first b ≤ k := by
+    cases hb0 : b with
+    | zero => rw [(w.speaker r).first_zero]; exact Nat.zero_le k
+    | succ b' =>
+      have := Nat.find_min hex_b (show b' < b by omega)
+      omega
+  have hk_mem : k ∈ (w.speaker r).block b := by
+    unfold PlaybackDevice.block
+    rw [List.mem_range'_1]
+    have := (w.speaker r).first_strictMono (Nat.lt_succ_self b)
     omega
-
-/-- The step whose earliest event is the handover of block `b` handles that
-handover: the event is at the sender, at the true time of the handover, with
-the frames of the block and the timestamp that the capture device reports. -/
-theorem Solution.handled_of_handed (σ : Solution H R Msg) (w : World H R) (lookahead : ℕ+)
-    {n b : ℕ}
-    (hearly : earliest ((σ.states w lookahead n).key w) (σ.states w lookahead n).due
-      = some (.handed b)) :
-    σ.handled w lookahead n = some (w.sender, w.source.handed b,
-      .handed ((w.source.brings b).map fun k => (k, w.target k)) (w.source.reported b)) := by
-  unfold Solution.handled
-  rw [hearly]
-
-/-- At the step that handles the handover of block `b`, block `b` is the
-capture device's next block, and after the step block `b + 1` is. -/
-theorem Solution.handedNext_of_earliest (σ : Solution H R Msg) (w : World H R)
-    (lookahead : ℕ+) {j b : ℕ}
-    (hj : earliest ((σ.states w lookahead j).key w) (σ.states w lookahead j).due
-      = some (.handed b)) :
-    (σ.states w lookahead j).handedNext = b
-      ∧ (σ.states w lookahead (j + 1)).handedNext = b + 1 := by
-  have hmem := (earliest_spec _ _ _ hj).1
-  have hb : (σ.states w lookahead j).handedNext = b := by
-    rcases (σ.states w lookahead j).mem_due hmem with h | ⟨r, h⟩ | ⟨q, _, h⟩ | ⟨q, _, h⟩
-    · simp only [Due.handed.injEq] at h
-      exact h.symm
-    · simp at h
-    · simp at h
-    · simp at h
-  refine ⟨hb, ?_⟩
-  show ((σ.states w lookahead j).step σ w lookahead).handedNext = b + 1
-  unfold State.step
-  rw [hj]
+  have hb_lt : b < (σ.states w lookahead m).askedNext r := by
+    by_contra hle
+    push Not at hle
+    have := (w.speaker r).first_strictMono.monotone hle
+    omega
+  obtain ⟨n, -, hnb, hnearly⟩ := σ.exists_asked_step w lookahead hb_lt
+  have hp := σ.plays_of_asked_step_of_lt w lookahead hnb hnearly hk_mem
+    (σ.asked_lt_out_of_plays w lookahead hk_mem hplay0)
+  rw [hplay0] at hp
+  unfold playable at hp
+  cases hopt : (σ (w.host r) ((σ.states w lookahead n).views (w.host r)
+      ++ [⟨(w.clock (w.host r)).read ((w.speaker r).asked b),
+        .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays k with
+  | none => simp [hopt] at hp
+  | some y =>
+    simp only [hopt] at hp
+    split_ifs at hp
+    injection hp with hxy
+    exact ⟨b, n, hk_mem, hnb, hnearly, by rw [hopt, hxy]⟩
 
 end Unisono.Spec

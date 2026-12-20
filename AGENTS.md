@@ -16,12 +16,9 @@ This repository pursues a **dual objective** where realism and tractability are 
 Follow these non-negotiable architectural invariants:
 
 - **One and only one model of the world (`UnifiedWorld`):** Do **not** introduce multiple
-  competing spec models, model variants, or hardcoded deployment scenarios. All legacy models
-  (`Ideal`, `Bounded`, `Delays`, `SecondOrder`, standalone `GenerativeWorld`, `ProposedWorld`,
-  standalone multi-member `StreamingWorld`, standalone spliced `RegimeSwitch`, and the six
-  scenario deployments in `Regimes.lean`) are **DEPRECATED**: keep them compiling where
-  primitives are reused, mark them clearly deprecated, and exclude them from headline spec
-  theorems, audits, and documentation.
+  competing spec models, model variants, or hardcoded deployment scenarios.
+  Keep reusable process mathematics in `Spec.Processes`. `World` describes a trajectory,
+  and `UnifiedWorld` supplies its law. Rust integration fixtures belong in `unisono-sim`.
 - **Hierarchical Bayesian structure with stochastic processes:** All physical components
   (clocks, links, disturbances, device noise, target latency) are continuous-time stochastic
   processes — **not** static constants. Their scales/energies and timescales are drawn from
@@ -62,9 +59,8 @@ Follow these non-negotiable architectural invariants:
        parameters for any deployment and any user cost weights with a proved symbolic guarantee,
        never mystery magic numbers.
 - **Modify existing code, do not rewrite from scratch:** Build `UnifiedWorld` and its proofs
-  directly by extending and composing the existing generative (`StreamingWorld`,
-  `GenerativeWorld`, `StationaryGaussian`), regime-switching (`RegimeSwitch`), and adaptive
-  proof modules.
+  by composing `UnifiedProcesses`, `Spec.Processes`, `StationaryGaussian`, shared scalar
+  kernels, and the existing adaptive proof modules.
 - **One Rust-portable adaptive algorithm:** Provide **one** unified, strictly computable,
   bounded-memory, real-time-implementable adaptive algorithm polymorphic over arbitrary finite
   topologies (no static wired-vs-Wi-Fi variants), proving a tight certified optimality gap

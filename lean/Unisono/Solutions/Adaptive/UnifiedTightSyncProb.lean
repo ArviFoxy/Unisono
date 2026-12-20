@@ -48,18 +48,11 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Spec.GenerativeWorld (Cells cellsLaw pausedPath pausedPath_zero
-  pausedPath_monotone Tame backlog pairOf)
-open Unisono.Spec.StreamingWorld (backlog_nonneg abs_tanh_le_one)
+open Unisono.Spec.Processes (backlog pairOf)
+open Unisono.Spec.Streaming (backlog_nonneg)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp hasLaw_dynCoord_fp
-  indepFun_hyper_of_disjoint indepFun_dyn_of_disjoint_fp lintegral_mul_of_indepFun
-  lintegral_exp_of_hasLaw_gaussian lintegral_exp_xiNet lintegral_exp_xiPairNet_le
-  fpHostPausedLoad fpHostPausedRate fpHostPausedCvar fpMediumStormLoad fpMediumStormRate
-  fpLinkPausedLoad fpLinkPausedRate fpOutageLoad fpOutageRate fpChannelStormLoad
-  fpChannelStormRate fpMacHolLoad fpMacHolRate fpDevCbJitterMean
-  unified_devCbJitter_lintegral_le)
+open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp hasLaw_dynCoord_fp indepFun_hyper_of_disjoint lintegral_mul_of_indepFun lintegral_exp_of_hasLaw_gaussian lintegral_exp_xiNet lintegral_exp_xiPairNet_le)
 
 variable {H : Type} {R : ℕ}
 

@@ -23,7 +23,8 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-open Unisono.Solutions.Adaptive (sendsAt countTo countTo_le countTo_succ codedSendOf)
+open Unisono.Solutions.Adaptive
+  (countTo_le countTo_succ codedSendOf)
 
 variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
@@ -142,7 +143,6 @@ private theorem price_fixed (hb : tightFreshAudioBudgetOk dep la c kn) (b : ℕ)
   refine if_congr ?_ rfl rfl
   exact iff_of_eq (congrArg (fun s => s.handed b < T) hs.symm)
 
-
 section Weighted
 variable {w : UnifiedSpace H R → ℝ≥0∞} (hw : Measurable w)
   (hbound : ∀ p, w p ≤ 1) (b : ℕ)
@@ -206,7 +206,6 @@ private theorem weighted_survival :
     weighted_hit dep la c hk r T hw hbound b hbefore]
 
 end Weighted
-
 
 section Mass
 
@@ -365,7 +364,6 @@ theorem group_mem {k : ℕ} (hk : 0 < k) (a : ℕ) : a ∈ erasureGroup k a := b
   rw [Nat.mul_comm] at he
   omega
 
-
 section Groups
 
 /-- The physical mask used in the native audit. A partial group, a local
@@ -442,7 +440,6 @@ def prediction (kn : TightKnobs ℝ) (a limit n : ℕ) (p : UnifiedSpace H R) : 
   if complete dep la c r T kn xs p then
     ENNReal.ofReal (((erasureCurve a limit (riskAt dep r p) xs)[n]?).getD 0)
   else 0
-
 
 private theorem observed_eq (a n : ℕ) (p : UnifiedSpace H R) :
     (if eligible dep la c hk r T a n p then (1 : ℝ≥0∞) else 0) =
@@ -692,7 +689,6 @@ theorem frames_le (event : ℕ → UnifiedSpace H R → Prop) (p : UnifiedSpace 
   simpa only [sum_const,smul_eq_mul,mul_one] using
     (sum_le_sum fun a (_ : a ∈ handoversBefore dep p T) => h a)
 
-
 /-- Full-prior frame counts per speaker through T. -/
 def expectedCount (f : Fin R → UnifiedSpace H R → ℕ) :=
   ∫⁻ p, roomMean (fun r p => (f r p : ℝ≥0∞)) p ∂unifiedMeasure
@@ -744,7 +740,6 @@ private theorem expected_balance (n : ℕ) (hn : n ≤ (tightParamsOfDeployment 
   simp_rw [frame_balance]
 
 end Correction
-
 
 section Tail
 
@@ -846,7 +841,6 @@ theorem wireCeiling_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c k
   exact ceiling_algebra (exposure_finite dep la c hk T) (potential_le dep la c hk T n hn)
     (repair_le dep la c hk T) (expected_balance dep la c hk T n hn)
 
-
 /-- A bound on the entire discarded recovery credit, even if every
 unpriced original is recovered. No timely-service hypothesis is used. -/
 theorem outside_le_tail (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
@@ -930,7 +924,6 @@ theorem residual_add_repaired (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep
     residual dep la c hk T n + expectedCount (fun r => repairedLossFrames dep la c hk r T) =
       exposure dep la c hk T := by
   rw [residual,← expected_repaired_eq dep la c hk T n hn,tsub_add_cancel_of_le (repair_le dep la c hk T)]
-
 
 /-- Remove the outside-repair term entirely. The only adaptive wire
 penalties are now on groups inside the threshold. The signed conversion

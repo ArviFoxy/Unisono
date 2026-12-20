@@ -4,14 +4,8 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.Models.UnifiedWorldLower
-public import Unisono.Spec.Models.UnifiedWorldKernelBridge
-public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 public import Unisono.Solutions.Adaptive.UnifiedArrivalNetwork
-import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
-import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
 public import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
-import Unisono.Spec.ShiftedPlayback
 
 /-!
 # A lower bound from capture, transmission and device requests

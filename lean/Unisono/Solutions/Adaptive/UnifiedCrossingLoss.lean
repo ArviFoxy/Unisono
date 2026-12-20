@@ -4,18 +4,9 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.NewGround
 public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
-
-/-!
-# First crossings paid for by missed outputs
-
-Keep the fractional part of progress across successive steps, including
-a negative balance when replaying old positions. At a mute, reserve one
-fractional frame plus the minimum step for the eventual restart. That
-reserve is independent of the length of the gap.
--/
+public import Unisono.Spec.NewGround
 
 @[expose] public noncomputable section
 

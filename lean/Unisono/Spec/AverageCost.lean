@@ -4,9 +4,9 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Spec.Restarts
+public import Unisono.Spec.AccruedCost
 public import Unisono.Spec.CodedTransport
-public import Unisono.Spec.Models.GenerativeLimit
+public import Unisono.Spec.CostLimits
 
 /-!
 # The average expected cost

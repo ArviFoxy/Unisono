@@ -137,7 +137,7 @@ private theorem release_off {k : Fin 30} (hk : k = 26 ∨ k = 28)
     simp (disch := rcases hk with rfl | rfl <;> norm_num) only [linkSwRate, linkBlockLoad,
       linkPauseWeight, xiPairNet, xiNet, linkGP, h]
   change released (extractHyper θ) (extractDyn ω) _ _
-    (GenerativeWorld.handledAt (hostPaused (extractHyper θ) (extractDyn ω) dep.sender)
+    (Processes.handledAt (hostPaused (extractHyper θ) (extractDyn ω) dep.sender)
       (capturePrePause (extractHyper θ) (extractDyn ω) dep b)) = _
   simp only [released, leaves, hh, hp, hl]
   rfl

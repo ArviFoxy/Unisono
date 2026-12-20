@@ -47,8 +47,7 @@ fn as_float(count: usize) -> f64 {
 /// IEEE Std 1139-2008 power-law frequency noise of an oscillator.
 ///
 /// The one-sided fractional-frequency power spectral density is
-/// `h0_white + h1_flicker / f + h2_walk / f^2`, matching
-/// `Unisono.Spec.Models.SecondOrder.ClockNoise`.
+/// `h0_white + h1_flicker / f + h2_walk / f^2`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrequencyNoise {
     /// White frequency noise PSD coefficient `h_0` (seconds, i.e. `1/Hz`).
