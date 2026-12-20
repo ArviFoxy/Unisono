@@ -463,6 +463,232 @@ private theorem score_gap_change (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   rw [← mul_sub, sub_sub_sub_comm]
   rfl
 
+/-! ## How much can a longer deadline improve the result? -/
+
+/-- All grid changes that only increase the applied deadlines. -/
+def laterCommands (p : DerivedParams ℝ) (x : Fin R → ℝ) : Set (Fin R → ℝ) :=
+  {z | z ∈ gridCommands p R ∧ x ≤ z}
+
+omit [DecidableEq H] in
+private theorem waitingPeak_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (before after : List ℝ) (i : ℕ) (hi : i ≤ max 1 p.knobs.latGrid) :
+    let e := intervalMovement cfg p before after i
+    let peak := waitingPeak cfg p before after i
+    ∃ j, i ≤ j ∧ j ≤ max 1 p.knobs.latGrid ∧ e j = peak ∧
+      ∀ k ≤ max 1 p.knobs.latGrid, e (max i k) ≤ peak := by
+  intro e peak
+  let price := fun j => -(e (max i j))
+  obtain ⟨ha,he,h⟩ := cheapestCap_spec (max 1 p.knobs.latGrid) price
+  refine ⟨_,le_max_left _ _,max_le hi ha,?_,fun k hk => ?_⟩
+  · change _ = -(cheapestCap (max 1 p.knobs.latGrid) price).2
+    rw [he]
+    exact (neg_neg _).symm
+  · exact (neg_neg _).symm.trans_le (neg_le_neg (h k hk))
+
+omit [DecidableEq H] in
+/-- This is the least uniform upper bound on missed-delivery
+underprediction for upward moves. Each speaker can independently
+attain its worst interval, even when the score has a shared anchor. -/
+theorem waitingEnvelope_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (before after : Fin R → List ℝ) (x : Fin R → ℝ)
+    (hx : x ∈ gridCommands p R) (hm : 0 < p.knobs.maxLat) :
+    IsGreatest (waitingError cfg p before after x '' laterCommands p x)
+      (waitingEnvelope cfg p before after x) := by
+  obtain ⟨i,hi⟩ := hx
+  let g := max 1 p.knobs.latGrid
+  let pt := gridPoint g p.knobs.maxLat
+  have hidx (r) : gridFloorIdx g p.knobs.maxLat (x r) = i r := by
+    rw [(hi r).1, gridFloorIdx_gridPoint hm (hi r).2]
+  choose j hlo hhi he hbound using fun r =>
+    waitingPeak_spec cfg p (before r) (after r) (i r) (hi r).2
+  have hmono := drain_grid_mono p hm.le
+  constructor
+  · refine ⟨fun r => pt (j r), ⟨⟨j,fun r => ⟨rfl,hhi r⟩⟩,fun r =>
+      (hi r).1.trans_le (hmono (hlo r))⟩,?_⟩
+    unfold waitingError waitingEnvelope
+    rw [foldl_sum_finRange, foldl_sum_finRange]
+    refine Finset.sum_congr rfl fun r _ => ?_
+    rw [hidx, gridFloorIdx_gridPoint hm (hhi r)]
+    exact he r
+  rintro _ ⟨z,⟨⟨k,hk⟩,hle⟩,rfl⟩
+  unfold waitingError waitingEnvelope
+  rw [foldl_sum_finRange, foldl_sum_finRange]
+  refine Finset.sum_le_sum fun r _ => ?_
+  have ez : z r = pt (max (i r) (k r)) := by
+    exact (max_eq_right (hle r)).symm.trans
+      ((congrArg₂ max (hi r).1 (hk r).1).trans hmono.map_max.symm)
+  rw [hidx, ez, gridFloorIdx_gridPoint hm (max_le (hi r).2 (hk r).2)]
+  exact hbound r (k r) (hk r).2
+
+/-- Subtract the scores at both endpoints. Timing, tracking and the
+two optimized anchors cancel exactly across delivery tables. -/
+theorem waitingError_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (before after : Fin R → List ℝ) (tgt : ℝ) (x z : Fin R → ℝ)
+    (hx : x ∈ gridCommands p R) (hz : z ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let D := evalBayesErmScore cfg p after tgt
+    let F := evalBayesErmScore cfg p before tgt
+    D x - D z - (F x - F z) = waitingError cfg p before after x z := by
+  intro D F
+  obtain ⟨i,hi⟩ := hx
+  obtain ⟨j,hj⟩ := hz
+  refine (score_gap_change cfg p tgt after before x z hi hj hm hs).trans ?_
+  unfold waitingError
+  rw [foldl_sum_finRange]
+  refine Finset.sum_congr rfl fun r _ => ?_
+  rw [(hi r).1, (hj r).1, gridFloorIdx_gridPoint hm (hi r).2, gridFloorIdx_gridPoint hm (hj r).2]
+  rfl
+
+theorem chooseTableLevels_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (q : Fin R → List ℝ) (tgt : ℝ) (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    chooseTableLevels cfg p q tgt ∈ gridCommands p R := by
+  obtain ⟨j,hj,_⟩ := chooseIndexedLevels_spec cfg p q tgt (fun _ k => k)
+    (fun _ _ h => h) hm hs
+  exact ⟨j,hj⟩
+
+omit [DecidableEq H] in
+private theorem projectOffer_fix (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) {x z : Fin R → ℝ}
+    (h : projectOffer cfg p prev x ≤ z) : projectOffer cfg p prev z = z := by
+  unfold projectOffer at h ⊢
+  split at h <;> rename_i ht
+  · rw [ite_eq_left ht]
+  rw [ite_eq_right ht]
+  exact funext fun r => max_eq_left ((le_max_right ..).trans (h r))
+
+/-- A reachable forecast optimum can always be obtained by raising
+deadlines alone. Sorting the full-grid and reachable optima preserves
+feasibility on the high side. The low side cannot beat the free optimum. -/
+theorem forecastRefit_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let b := chooseTableLevels cfg p q tgt
+    let x := projectOffer cfg p prev b
+    let F := evalBayesErmScore cfg p q tgt
+    IsGreatest ((fun z => F x - F z) '' laterCommands p x)
+      (forecastRefit cfg p prev q tgt b) := by
+  intro b x F
+  let v := chooseReachable cfg p prev q tgt
+  obtain ⟨⟨y,⟨_,hy⟩,ey⟩,hmin⟩ := chooseReachable_minimum cfg p prev q tgt hm hs
+  have hv : v ∈ gridCommands p R := by
+    rw [show v = projectOffer cfg p prev y from ey.symm]
+    exact projectOffer_grid_mem cfg p prev y hy
+  have hb : b ∈ gridCommands p R := chooseTableLevels_grid cfg p q tgt hm hs
+  have order (z) (hz : z ∈ laterCommands p x) : F v ≤ F z := by
+    exact (hmin z hz.1).trans_eq (congrArg F (projectOffer_fix cfg p prev hz.2))
+  have value : forecastRefit cfg p prev q tgt b = F x - F v := by
+    simp only [forecastRefit, evalBayesErmScoreList_eq]
+    split
+    next h =>
+      have h₁ : F x ≤ F b := of_decide_eq_true h
+      have h₂ : F b ≤ F v := table_min_le_reachable cfg p prev q tgt hm hs
+      exact (sub_eq_zero.mpr (le_antisymm (h₁.trans h₂) (hmin b hb))).symm
+    · rfl
+  rw [value]
+  refine ⟨?_,?_⟩
+  · obtain ⟨⟨_,hl⟩,hh⟩ := gridCommands_pair p b v hm hb hv
+    have hz : b ⊔ v ∈ laterCommands p x := by
+      refine ⟨hh,?_⟩
+      change projectOffer cfg p prev b ≤ b ⊔ chooseReachable cfg p prev q tgt
+      rw [← ey]
+      unfold projectOffer
+      split
+      · exact le_sup_left
+      · exact fun r => max_le (le_max_left ..) ((le_max_right ..).trans (le_max_right ..))
+    have hlo : F b ≤ F (b ⊓ v) := table_min_le cfg p q tgt _ hl hm hs
+    have hp : F (b ⊓ v) + F (b ⊔ v) ≤ F b + F v :=
+      projectedScore_submodular cfg p [] q tgt b v hb hv hm hs
+    have he : F (b ⊔ v) = F v := le_antisymm (by linarith only [hlo,hp]) (order _ hz)
+    exact ⟨_,hz,congrArg (F x - ·) he⟩
+  · rintro _ ⟨z,hz,rfl⟩
+    exact sub_le_sub le_rfl (order _ hz)
+
+private theorem waiting_price_balance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (rows : Fin R → List ℝ) (tgt : ℝ) (x z : Fin R → ℝ)
+    (hx : x ∈ gridCommands p R) (hz : z ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let D := evalBayesErmScore cfg p rows tgt
+    D x - D z + gridSpread p z = gridSpread p x +
+      ∑ r, -(floorPrice p tgt (x r) (z r) - retainedDelivery cfg p (rows r) (x r) (z r)) := by
+  obtain ⟨i,hi⟩ := hx
+  obtain ⟨j,hj⟩ := hz
+  dsimp only
+  rw [evalBayesErmScore_split cfg p rows tgt hi hm hs,
+    evalBayesErmScore_split cfg p rows tgt hj hm hs, add_sub_add_comm, add_right_comm,
+    sub_add_cancel, ← Finset.sum_sub_distrib]
+  refine congrArg (_ + ·) (Finset.sum_congr rfl fun r _ => ?_)
+  have e : retainedDelivery cfg p (rows r) (x r) (z r) =
+      gridPenalty cfg p * ((rows r).getD (i r) 1 - (rows r).getD (j r) 1) := by
+    dsimp only [retainedDelivery]
+    rw [(hi r).1, (hj r).1, gridFloorIdx_gridPoint hm (hi r).2, gridFloorIdx_gridPoint hm (hj r).2]
+    rfl
+  rw [e]
+  have hp : floorPrice p tgt (x r) (z r) = (z r - x r) * (p.weights.latency +
+      p.weights.tracking * (z r + x r - (tgt + tgt))) := rfl
+  rw [hp, gridPenalty]
+  ring
+
+/-- The priced bound is attained when only the final synchronization
+cost is waived. It keeps the actual initial anchor cost, and subtracts
+latency and tracking prices before optimizing each extra delay. -/
+theorem pricedWaiting_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (rows : Fin R → List ℝ) (tgt : ℝ) (x : Fin R → ℝ)
+    (hx : x ∈ gridCommands p R) (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let D := evalBayesErmScore cfg p rows tgt
+    IsGreatest ((fun z => D x - D z + gridSpread p z) '' laterCommands p x)
+      (pricedWaiting cfg p rows tgt x) := by
+  intro D
+  let g := max 1 p.knobs.latGrid
+  let pt := gridPoint g p.knobs.maxLat
+  let price := fun r y => floorPrice p tgt (x r) y - retainedDelivery cfg p (rows r) (x r) y
+  let f := fun r k => price r (max (x r) (pt k))
+  let j := fun r => (cheapestCap g (f r)).1
+  have h (r) := cheapestCap_spec g (f r)
+  have cost : pricedWaiting cfg p rows tgt x =
+      gridSpread p x + ∑ r, -(cheapestCap g (f r)).2 := by
+    dsimp only [pricedWaiting]
+    rw [foldl_sum_finRange]
+    rfl
+  rw [cost]
+  constructor
+  · let z := fun r => max (x r) (pt (j r))
+    have hz : z ∈ gridCommands p R := by
+      obtain ⟨i,hi⟩ := hx
+      refine ⟨fun r => max (i r) (j r),fun r => ?_⟩
+      exact ⟨(congrArg (fun a => max a (pt (j r))) (hi r).1).trans
+        (drain_grid_mono p hm.le).map_max.symm,max_le (hi r).2 (h r).1⟩
+    refine ⟨z,⟨hz,fun _ => le_max_left ..⟩,?_⟩
+    exact (waiting_price_balance cfg p rows tgt x z hx hz hm hs).trans
+      (congrArg (_ + ·) (Finset.sum_congr rfl fun r _ => congrArg Neg.neg (h r).2.1.symm))
+  rintro _ ⟨z,⟨hz,hle⟩,rfl⟩
+  refine (waiting_price_balance cfg p rows tgt x z hx hz hm hs).trans_le ?_
+  refine add_le_add le_rfl (Finset.sum_le_sum fun r _ => neg_le_neg ?_)
+  obtain ⟨k,hk⟩ := hz
+  have e : max (x r) (pt (k r)) = z r := (congrArg (max (x r)) (hk r).1.symm).trans (max_eq_right (hle r))
+  exact ((h r).2.2 _ (hk r).2).trans_eq (congrArg (price r) e)
+
+/-- The first charge adds the two attainable maxima on the same set.
+The second keeps the timing price of each move. Pay the smaller bound
+at each decision, before summing over commitments. -/
+theorem waitingGain_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (q receipts : Fin R → List ℝ) (tgt : ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let b := chooseTableLevels cfg p q tgt
+    let x := projectOffer cfg p prev b
+    let D := evalBayesErmScore cfg p receipts tgt
+    ∀ z ∈ laterCommands p x, D x - D z ≤ (waitingCost cfg p prev q receipts tgt b).bound := by
+  intro b x D z hz
+  obtain ⟨j,hj⟩ := chooseTableLevels_grid cfg p q tgt hm hs
+  have hx : x ∈ gridCommands p R := projectOffer_grid_mem cfg p prev b (jRaw := j) hj
+  let F := evalBayesErmScore cfg p q tgt
+  have h : D x - D z = (F x - F z) + waitingError cfg p q receipts x z :=
+    sub_eq_iff_eq_add'.mp (waitingError_eq cfg p q receipts tgt x z hx hz.1 hm hs)
+  have hp := pricedWaiting_greatest cfg p receipts tgt x hx hm hs
+  refine le_min ?_ ((le_add_of_nonneg_right (gridSpread_nonneg p z hs)).trans (hp.2 ⟨z,hz,rfl⟩))
+  rw [h]
+  exact add_le_add ((forecastRefit_greatest cfg p prev q tgt hm hs).2 ⟨z,hz,rfl⟩)
+    ((waitingEnvelope_greatest cfg p q receipts x hx hm).2 ⟨z,hz,rfl⟩)
+
 private theorem score_gap_raw (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → AlgSpeakerStats ℝ) (x y : Fin R → ℝ) {i j : Fin R → ℕ}
     (hi : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧

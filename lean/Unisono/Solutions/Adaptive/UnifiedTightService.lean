@@ -1316,9 +1316,10 @@ theorem unifiedTightSolution_excess_le_schedule_sub_arrival {M : Type}
 
 /-- Charge the sender's ranking, fee and restriction terms together with
 request corrections and the other five costs on the same playback path. -/
-def commitmentPrefix (lo hi N : ℕ) : ℝ≥0∞ :=
+def commitmentPrefix (lo hi N : ℕ) (charge : CommitmentCharge → ℝ := CommitmentCharge.actual) :
+    ℝ≥0∞ :=
   nonMissPrefix dep la c T p kn +
-    c.missed * commitmentOutputs dep la c hk T p lo hi N
+    c.missed * commitmentOutputs dep la c hk T p lo hi N charge
 
 theorem schedulePrefix_le_commitmentPrefix (lo hi N : ℕ) :
     schedulePrefix dep la c hk T p ≤ commitmentPrefix dep la c hk T p lo hi N := by
@@ -1344,6 +1345,26 @@ theorem unifiedTightSolution_excess_le_commitments_sub_arrival {M : Type}
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (lintegral_mono fun q =>
       schedulePrefix_le_commitmentPrefix dep la c hk t q (lo t q) (hi t q) (N t q)) _)
+
+/-- Bound the forecast ceiling by the error on longer deadlines,
+capped by the cost of waiting for them. Keep all six objectives,
+startup and the physical request corrections in the full prior.
+This does not assume calibrated forecasts or a successful playback rate. -/
+theorem unifiedTightSolution_excess_le_waiting_sub_arrival {M : Type}
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ)
+    (lo hi N : Time → UnifiedSpace H R → ℕ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    (longRun fun t => ∫⁻ q, commitmentPrefix dep la c hk t q
+      (lo t q) (hi t q) (N t q) CommitmentCharge.waiting ∂unifiedMeasure) -
+        Arrival.arrivalFloor dep la c kn.speedBound := by
+  refine (unifiedTightSolution_excess_le_commitments_sub_arrival dep la c hk τ hτ lo hi N).trans
+    (tsub_le_tsub ?_ le_rfl)
+  unfold longRun
+  refine limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (lintegral_mono fun q => ?_) _)
+  exact add_le_add le_rfl (mul_le_mul_right
+    (commitmentOutputs_le_waiting dep la c hk t q (lo t q) (hi t q) (N t q)) _)
 
 /-- Remove only the negative initial targets. Stale synchronization, missing
 references, and every other reason for silence remain charged. -/

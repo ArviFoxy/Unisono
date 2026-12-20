@@ -5168,11 +5168,15 @@ theorem gridSpread_submodular (p : DerivedParams ℝ) (x y : Fin R → ℝ)
   rw [(drain_grid_mono p hm).map_min, (drain_grid_mono p hm).map_max, ex, ey]
   exact syncAt_submodular p x y _ _ hs
 
+theorem gridSpread_nonneg (p : DerivedParams ℝ) (x : Fin R → ℝ)
+    (hs : 0 ≤ p.weights.sync) : 0 ≤ gridSpread p x := by
+  obtain ⟨_, _, e, _⟩ := gridSpread_spec p x
+  exact (syncAt_nonneg p _ _ hs).trans_eq e.symm
+
 theorem gridSpread_max_le (p : DerivedParams ℝ) (x y : Fin R → ℝ)
     (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
-    gridSpread p (fun r => max (x r) (y r)) ≤ gridSpread p x + gridSpread p y := by
-  obtain ⟨_, _, e, _⟩ := gridSpread_spec p (x ⊓ y)
-  exact (le_add_of_nonneg_left ((syncAt_nonneg p _ _ hs).trans_eq e.symm)).trans
+    gridSpread p (fun r => max (x r) (y r)) ≤ gridSpread p x + gridSpread p y :=
+  (le_add_of_nonneg_left (gridSpread_nonneg p _ hs)).trans
     (gridSpread_submodular p x y hm hs)
 
 /-- The minimizing anchor depends only on the command vector. Keep its

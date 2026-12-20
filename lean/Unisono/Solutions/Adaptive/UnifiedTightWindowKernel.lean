@@ -491,6 +491,67 @@ def intervalMovement (cfg : AlgConfig H R K) (p : DerivedParams K)
   let gap := fun t : List K => sSub (t.getD i s1) (t.getD j s1)
   sMul pen (sSub (gap after) (gap before))
 
+/-- Error in the predicted benefit of waiting, priced only on the
+blocks between two deadlines. The synchronization anchor cancels. -/
+def waitingError (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (before after : Fin R → List K) (x z : Fin R → K) : K :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  (List.finRange R).foldl (fun a r => sAdd a
+    (intervalMovement cfg p (before r) (after r) (idx (x r)) (idx (z r)))) s0
+
+/-- Worst underprediction starting at the projected forecast deadline.
+Earlier deadlines are excluded. Staying put gives zero. -/
+def waitingPeak (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (before after : List K) (i : Nat) : K :=
+  sNeg (cheapestCap (max 1 p.knobs.latGrid) fun j =>
+    sNeg (intervalMovement cfg p before after i (max i j))).2
+
+def waitingEnvelope (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (before after : Fin R → List K) (x : Fin R → K) : K :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  (List.finRange R).foldl (fun a r => sAdd a
+    (waitingPeak cfg p (before r) (after r) (idx (x r)))) s0
+
+/-- Forecast cost that could be saved by optimizing with the limiter
+already in place. This quantity uses only the sender's information.
+Skip a second search if projection preserves the forecast minimum. -/
+def forecastRefit [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (q : Fin R → List K) (tgt : K) (best : Fin R → K) : K :=
+  let rs := List.finRange R
+  let score := fun x => evalBayesErmScoreList cfg p (rs.map q) tgt (rs.map x)
+  let applied := score (projectOffer cfg p prev best)
+  if AlgScalar.le applied (score best) then s0
+  else sSub applied (score (chooseReachable cfg p prev q tgt))
+
+/-- Price the extra time of each rescue. Ignore only the sync cost
+at the *new* command. A long delay that rescues many blocks can still
+be worse than staying at the projected forecast. -/
+def pricedPeak (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (row : List K) (tgt x : K) : K :=
+  let g := max 1 p.knobs.latGrid
+  sNeg (cheapestCap g fun j =>
+    let y := sMax x (gridPoint g p.knobs.maxLat j)
+    sSub (floorPrice p tgt x y) (retainedDelivery cfg p row x y)).2
+
+def pricedWaiting (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (rows : Fin R → List K) (tgt : K) (x : Fin R → K) : K :=
+  sAdd (gridSpread p x) ((List.finRange R).foldl (fun a r => sAdd a
+    (pricedPeak cfg p (rows r) tgt (x r))) s0)
+
+structure WaitingCost (K : Type) where
+  refit : K
+  envelope : K
+  priced : K
+
+def WaitingCost.bound (a : WaitingCost K) : K := sMin (sAdd a.refit a.envelope) a.priced
+
+/-- A charge for the forecast ceiling independent of the hindsight
+minimizer. Only the receipt error requires future data. -/
+def waitingCost [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (q receipts : Fin R → List K) (tgt : K) (best : Fin R → K) : WaitingCost K :=
+  let x := projectOffer cfg p prev best
+  ⟨forecastRefit cfg p prev q tgt best, waitingEnvelope cfg p q receipts x, pricedWaiting cfg p receipts tgt x⟩
+
 /-- The physical service time priced on the sender's delay grid. -/
 def physicalDelay (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (capture arrival : K) : K :=

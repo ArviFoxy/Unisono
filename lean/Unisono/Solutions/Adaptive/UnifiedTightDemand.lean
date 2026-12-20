@@ -515,11 +515,12 @@ variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Wei
 
 /-- Convert the weighted sender bound to speaker-blocks before applying
 the block size. The zero-price case retains the physical count. -/
-def commitmentBlockLimit (kn : TightKnobs ℝ) (lo hi N : ℕ) : ℝ :=
+def commitmentBlockLimit (kn : TightKnobs ℝ) (lo hi N : ℕ)
+    (charge : CommitmentCharge → ℝ := CommitmentCharge.actual) : ℝ :=
   let w := unifiedWorld dep p
   let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
   lateBlockLimit pen ((hi-lo)*R)
-    (∑ n ∈ range N, (commitmentMenu dep la c kn w lo hi N n).1)
+    (∑ n ∈ range N, charge (commitmentMenu dep la c kn w lo hi N n))
     (∑ n ∈ range N, commitmentLateCount dep la c kn w lo hi N n)
 
 omit [Fintype H] in
@@ -542,6 +543,21 @@ theorem commitmentBlockLimit_eq (lo hi N : ℕ) :
     exact sum_congr rfl fun n _ => (commitmentMenu_spec dep la c kn w hk lo hi N n).1
   · rfl
 
+omit [Fintype H] in
+include hk in
+theorem commitmentBlockLimit_le_waiting (lo hi N : ℕ) :
+    commitmentBlockLimit dep la c p kn lo hi N ≤
+      commitmentBlockLimit dep la c p kn lo hi N CommitmentCharge.waiting := by
+  dsimp only [commitmentBlockLimit, lateBlockLimit]
+  split
+  · exact le_rfl
+  split
+  next h =>
+    exact div_le_div_of_nonneg_right
+      (sum_le_sum fun n _ => commitmentMenu_le_waiting dep la c kn _ hk lo hi N n)
+      (le_of_lt (of_decide_eq_true h))
+  · exact le_rfl
+
 def speakerAdjustment (r : Fin R) (B I : Finset ℕ) : ℝ :=
   requestAdjustment B I (AlgConfig.ofDeployment dep).capBlock (handoverPrice dep la c hk p r B)
     (receiptReady dep la c kn p r) (outputRequests dep la c hk p r)
@@ -561,9 +577,9 @@ theorem scheduled_sum (r : Fin R) (B I : Finset ℕ) :
 speaker-block, add uncovered late handovers, and restore the actual
 number of requests with the signed adjustment. -/
 def commitmentFrameLimit (B : Finset ℕ) (I : Fin R → Finset ℕ)
-    (lo hi N : ℕ) : ℝ :=
+    (lo hi N : ℕ) (charge : CommitmentCharge → ℝ := CommitmentCharge.actual) : ℝ :=
   ((AlgConfig.ofDeployment dep).capBlock : ℝ) *
-    (commitmentBlockLimit dep la c p kn lo hi N +
+    (commitmentBlockLimit dep la c p kn lo hi N charge +
       ((∑ r, outsideCommitments dep la c hk p B lo hi N r : ℕ) : ℝ)) +
     ∑ r, speakerAdjustment dep la c hk p r B (I r)
 
@@ -605,9 +621,19 @@ theorem unifiedTightSolution_longRun_missed_demand :
   exact Nat.cast_le.mpr (Nat.le_add_right _ _)
 
 /-- Keep delivery charges and signed request corrections together on each path. -/
-def commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) : ℝ≥0∞ :=
+def commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ)
+    (charge : CommitmentCharge → ℝ := CommitmentCharge.actual) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (commitmentFrameLimit dep la c hk p (handoversBefore dep p T)
-    (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r))) lo hi N)
+    (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r))) lo hi N charge)
+
+theorem commitmentOutputs_le_waiting (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
+    commitmentOutputs dep la c hk T p lo hi N ≤
+      commitmentOutputs dep la c hk T p lo hi N CommitmentCharge.waiting := by
+  unfold commitmentOutputs commitmentFrameLimit
+  refine mul_le_mul_right (ENNReal.ofReal_le_ofReal ?_) _
+  exact add_le_add (mul_le_mul_of_nonneg_left
+    (add_le_add (commitmentBlockLimit_le_waiting dep la c hk p lo hi N) le_rfl)
+    (Nat.cast_nonneg _)) le_rfl
 
 theorem scheduled_le_commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
     (unifiedWorld dep p).accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T ≤

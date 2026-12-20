@@ -1073,6 +1073,7 @@ structure OfferReview (R : ℕ) where
   best : Fin R → ℝ
   base : Fin R → ℝ
   caps : CapMinima ℝ
+  waiting : WaitingCost ℝ
   reachable : ℝ
   benchmark : ℝ
   loss : MenuLoss ℝ
@@ -1080,8 +1081,8 @@ structure OfferReview (R : ℕ) where
 def senderReview (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ) : OfferReview R :=
   let win := decisionStats p s t
-  let score := evalBayesErmScore cfg p
-    (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+  let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)
+  let score := evalBayesErmScore cfg p q t.lastTarget
   let renewal := probeRenewal cfg p t.edges
   let best := chooseBayesErm cfg p t.edges t.lastTarget win
   let base := chooseLevelsHystBase cfg p t.edges t.lastTarget win s.levels
@@ -1094,7 +1095,8 @@ def senderReview (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let reachable := future (chooseReachable cfg p s.levels receipts t.lastTarget)
   let ref := future (chooseTableLevels cfg p receipts t.lastTarget)
   ⟨pricedOffers p s.levels best base inc price, x.1, fee, score,
-    fun y => future (projectOffer cfg p s.levels y), best, base, caps, reachable, ref,
+    fun y => future (projectOffer cfg p s.levels y), best, base, caps,
+    waitingCost cfg p s.levels q receipts t.lastTarget best, reachable, ref,
     menuLoss cfg p renewal s.levels best base x.1 score future fee caps reachable ref⟩
 
 omit [DecidableEq H] in
@@ -1174,6 +1176,8 @@ theorem senderReview_ceiling_raise (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
     ∃ y ∈ gridCommands p R, m.best ≤ y ∧ m.forecast m.best ≤ m.forecast y ∧
+      projectOffer cfg p s.levels y = projectOffer cfg p s.levels m.best ⊔
+        chooseReachable cfg p s.levels receipts t.lastTarget ∧
       m.loss.forecastCeiling ≤ m.delivered m.best - m.delivered y := by
   intro m
   obtain ⟨⟨x,hx,ex⟩,_⟩ := chooseReachable_minimum cfg p s.levels receipts t.lastTarget hm hs
@@ -1181,9 +1185,10 @@ theorem senderReview_ceiling_raise (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     congrArg (evalBayesErmScore cfg p receipts t.lastTarget) ex
   have hb : m.best ∈ gridCommands p R := senderReview_best_grid cfg p s t receipts hs
   obtain ⟨hl,hh⟩ := gridCommands_pair p m.best x hm hb hx
-  refine ⟨m.best ⊔ x,hh,le_sup_left,?_,?_⟩
+  refine ⟨m.best ⊔ x,hh,le_sup_left,?_,?_,?_⟩
   · obtain ⟨_,hj⟩ := hh
     exact forecast_min_le cfg p t.edges t.lastTarget (decisionStats p s t) _ hj hm hs
+  · rw [(projectOffer_pair cfg p s.levels m.best x).2, ex]
   have hle : projectOffer cfg p s.levels (m.best ⊓ x) ≤ projectOffer cfg p s.levels m.best :=
     (projectOffer_pair cfg p s.levels m.best x).1.trans_le inf_le_left
   have hlow : m.caps.ceiling ≤ m.delivered (m.best ⊓ x) :=
@@ -1194,6 +1199,76 @@ theorem senderReview_ceiling_raise (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     projectedScore_submodular cfg p s.levels receipts t.lastTarget m.best x hb hx hm hs
   change m.caps.ceiling - m.reachable ≤ _
   linarith only [hpair,hlow,e]
+
+/-- The upward comparison vector is the same one used in the native
+audit. Starting at the projected forecast, keep only increases made
+by the reachable hindsight winner. -/
+theorem senderReview_waiting_step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    let x := projectOffer cfg p s.levels m.best
+    let z := x ⊔ chooseReachable cfg p s.levels receipts t.lastTarget
+    let D := evalBayesErmScore cfg p receipts t.lastTarget
+    z ∈ laterCommands p x ∧ m.loss.forecastCeiling ≤ D x - D z := by
+  intro m x z D
+  obtain ⟨y,⟨_,hy⟩,_,_,ey,hg⟩ := senderReview_ceiling_raise cfg p s t receipts hm hs
+  have hz : z ∈ gridCommands p R := by
+    rw [show z = projectOffer cfg p s.levels y from ey.symm]
+    exact projectOffer_grid_mem cfg p s.levels y hy
+  have e : m.delivered y = D z := congrArg D ey
+  exact ⟨⟨hz,le_sup_left⟩,hg.trans_eq (congrArg (D x - ·) e)⟩
+
+/-- Account exactly for the part of the loss ascribed to the
+forecast ceiling. Split the signed error over the *same* interval
+into forecast versus reports, reports versus physical history, and
+change between physical history and future. The forecast margin
+and the extra gain from the upward comparison are both credits. -/
+theorem senderReview_waiting_balance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (reported past receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r)
+    let x := projectOffer cfg p s.levels m.best
+    let z := x ⊔ chooseReachable cfg p s.levels receipts t.lastTarget
+    let D := evalBayesErmScore cfg p receipts t.lastTarget
+    let margin := m.forecast z - m.forecast x + m.waiting.refit
+    let slack := D x - D z - m.loss.forecastCeiling
+    0 ≤ m.waiting.refit ∧ 0 ≤ margin ∧ 0 ≤ slack ∧
+      m.loss.forecastCeiling + margin + slack = m.waiting.refit +
+        waitingError cfg p q reported x z + waitingError cfg p reported past x z +
+        waitingError cfg p past receipts x z := by
+  intro m q x z D margin slack
+  obtain ⟨hz,hg⟩ := senderReview_waiting_step cfg p s t receipts hm hs
+  obtain ⟨_,hb⟩ := senderReview_best_grid cfg p s t receipts hs
+  have hx : x ∈ gridCommands p R := projectOffer_grid_mem cfg p s.levels m.best hb
+  have h := (forecastRefit_greatest cfg p s.levels q t.lastTarget hm hs).2
+  have h₀ : m.forecast x - m.forecast x ≤ m.waiting.refit := h ⟨x,⟨hx,le_rfl⟩,rfl⟩
+  have h₁ : m.forecast x - m.forecast z ≤ m.waiting.refit := h ⟨z,hz,rfl⟩
+  refine ⟨(sub_self _).symm.trans_le h₀,?_,sub_nonneg.mpr hg,?_⟩
+  · unfold margin
+    linarith only [h₁]
+  · have e (a b) := waitingError_eq cfg p a b t.lastTarget x z hx hz.1 hm hs
+    rw [← e, ← e, ← e]
+    change _ + (evalBayesErmScore cfg p q t.lastTarget z -
+      evalBayesErmScore cfg p q t.lastTarget x + m.waiting.refit) +
+      (D x - D z - m.loss.forecastCeiling) = _
+    unfold D
+    ring
+
+/-- The ceiling term in the actual sender's regret is bounded using
+only upward intervals from the projected forecast. The observed
+hindsight optimum is needed to prove this comparison, but does not
+appear in either branch of the bound. -/
+theorem senderReview_ceiling_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    m.loss.forecastCeiling ≤ m.waiting.bound := by
+  intro m
+  obtain ⟨hz,hg⟩ := senderReview_waiting_step cfg p s t receipts hm hs
+  let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r)
+  exact hg.trans (waitingGain_le cfg p s.levels q receipts t.lastTarget hm hs _ hz)
 
 /-- Compare the actual choices with the full reachable grid, then the
 unrestricted grid. Only the evaluator sees the physical receipt table. -/
@@ -1286,6 +1361,22 @@ theorem senderReview_descent_eq_zero (cfg : AlgConfig H R ℝ) (p : DerivedParam
 missing offers, ranking errors and the signed effect of pricing. -/
 def OfferReview.score (m : OfferReview R) (ranking : ℝ) : ℝ :=
   m.loss.score m.benchmark ranking
+
+/-- Replace just the missing cost above the forecast ceiling.
+Keep the signed fee correction and the actual ranking regret. -/
+def OfferReview.waitingScore (m : OfferReview R) : ℝ :=
+  {m.loss with forecastCeiling := m.waiting.bound}.score m.benchmark m.loss.regret
+
+theorem senderReview_score_le_waiting (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    m.score m.loss.regret ≤ m.waitingScore := by
+  intro m
+  have h : m.loss.forecastCeiling ≤ m.waiting.bound :=
+    senderReview_ceiling_le cfg p s t receipts hm hs
+  exact add_le_add (add_le_add le_rfl
+    (add_le_add (add_le_add le_rfl (add_le_add le_rfl h)) le_rfl)) le_rfl
 
 omit [DecidableEq H] in
 private theorem menuLoss_total (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -1522,10 +1613,15 @@ theorem commitmentLateCount_eq_allowance (hk : TightKnobsValid kn) (lo hi N n : 
   unfold DeliveryComparison.gap
   ring
 
-/-- Price the same physical blocks twice, first crediting each rival's
-forecast deficit and then dropping that credit. The delivered table
-supplies the unrestricted benchmark, with no comparator to tune. -/
-def commitmentMenu (lo hi N n : ℕ) : ℝ × ℝ :=
+/-- All three charges apply to the same covered blocks. The first
+recovers the physical count. The others relax the ranking margin or
+the forecast ceiling respectively, keeping all other terms unchanged. -/
+structure CommitmentCharge where
+  actual : ℝ
+  beforeMargin : ℝ
+  waiting : ℝ
+
+def commitmentMenu (lo hi N n : ℕ) : CommitmentCharge :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w n
@@ -1535,9 +1631,9 @@ def commitmentMenu (lo hi N n : ℕ) : ℝ × ℝ :=
     let future := deliveredWindow dep la c kn w span.1 span.2
     let m := senderReview cfg p s t (fun r => rawTable p.knobs.latGrid (future r))
     let weight := ((span.2 - span.1 : ℕ) : ℝ) / (((hi-lo)*R : ℕ) : ℝ)
-    let charge := fun rank => weight * (m.score rank - onTimeScore cfg p t)
-    (charge m.loss.regret, charge m.loss.beforeMargin)
-  else (0,0)
+    let charge := fun score => weight * (score - onTimeScore cfg p t)
+    ⟨charge (m.score m.loss.regret), charge (m.score m.loss.beforeMargin), charge m.waitingScore⟩
+  else ⟨0,0,0⟩
 
 /-- The margin-aware charge recovers the physical late count in price
 units, even on an empty tenure or a skipped event. -/
@@ -1546,7 +1642,7 @@ theorem commitmentMenu_spec (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
     let p := tightParamsOfDeployment dep la c kn
     let a := commitmentMenu dep la c kn w lo hi N n
     gridPenalty cfg p / (((hi-lo)*R : ℕ) : ℝ) *
-      (commitmentLateCount dep la c kn w lo hi N n : ℝ) = a.1 ∧ a.1 ≤ a.2 := by
+      (commitmentLateCount dep la c kn w lo hi N n : ℝ) = a.actual ∧ a.actual ≤ a.beforeMargin := by
   intro cfg p
   dsimp only [commitmentMenu, commitmentLateCount]
   split
@@ -1561,6 +1657,16 @@ theorem commitmentMenu_spec (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
     rw [← he, applied_sub_onTime dep la c kn w hk, Nat.cast_sum, Finset.mul_sum, Finset.mul_sum]
     exact Finset.sum_congr rfl fun r _ => late_scale dep la c kn w t _ _ r _ _
   · simp only [Nat.cast_zero, mul_zero, le_refl, and_self]
+
+theorem commitmentMenu_le_waiting (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
+    let a := commitmentMenu dep la c kn w lo hi N n
+    a.actual ≤ a.waiting := by
+  dsimp only [commitmentMenu]
+  split
+  · exact mul_le_mul_of_nonneg_left
+      (sub_le_sub (senderReview_score_le_waiting _ _ _ _ _ hk.maxLat_pos c.sync.coe_nonneg) le_rfl)
+      (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
+  · exact le_rfl
 
 theorem commitmentLateCount_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1595,13 +1701,13 @@ The event and source cutoffs can depend on the whole trajectory. -/
 theorem unified_commitmentMenu_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ) :
     let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
-    let budget := fun f : ℝ × ℝ → ℝ => ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω),
+    let budget := fun f : CommitmentCharge → ℝ => ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω),
       f (commitmentMenu dep la c kn (unifiedWorld dep ω)
         (lo ω) (hi ω) (N ω) n)) ∂unifiedMeasure
     (∫⁻ ω, ENNReal.ofReal (pen / (((hi ω - lo ω)*R : ℕ) : ℝ) *
       ((∑ n ∈ Finset.range (N ω), commitmentLateCount dep la c kn (unifiedWorld dep ω)
-        (lo ω) (hi ω) (N ω) n : ℕ) : ℝ)) ∂unifiedMeasure) = budget Prod.fst ∧
-        budget Prod.fst ≤ budget Prod.snd := by
+        (lo ω) (hi ω) (N ω) n : ℕ) : ℝ)) ∂unifiedMeasure) = budget CommitmentCharge.actual ∧
+        budget CommitmentCharge.actual ≤ budget CommitmentCharge.beforeMargin := by
   intro pen budget
   have h (ω n) := commitmentMenu_spec dep la c kn (unifiedWorld dep ω) hk
     (lo ω) (hi ω) (N ω) n
