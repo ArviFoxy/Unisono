@@ -39,6 +39,41 @@ theorem limsup_le_longRun (G : Time → ℝ≥0∞) {T : ℕ → ℝ} (hT : Tend
   unfold longRun
   exact limsup_le_limsup_of_le (u := fun t : Time => G t / ENNReal.ofReal t) hT
 
+/-- A fixed delay in accounting does not increase the long-run rate
+needed to cover an accrued cost. No bound on the rate is required. -/
+theorem longRun_le_of_shift {a b : Time → ℝ≥0∞} {d : Time} (hd : 0 ≤ d)
+    (hab : ∀ t, a t ≤ b (t+d)) : longRun a ≤ longRun b := by
+  let e := fun t : Time => ENNReal.ofReal ((t+d)/t)
+  let v := fun t : Time => b (t+d) / ENNReal.ofReal (t+d)
+  have he : Tendsto e atTop (𝓝 1) := by
+    have h : Tendsto (fun t : ℝ => 1 + d / t) atTop (𝓝 1) := by
+      simpa using (tendsto_const_nhds (x := (1 : ℝ))).add
+        ((tendsto_const_nhds (x := d)).div_atTop tendsto_id)
+    have h' : Tendsto (fun t : ℝ => (t+d)/t) atTop (𝓝 1) := by
+      refine h.congr' ?_
+      filter_upwards [eventually_gt_atTop (0 : ℝ)] with t ht
+      rw [add_div,div_self ht.ne']
+    have hh := (ENNReal.continuous_ofReal.tendsto 1).comp h'
+    rw [ENNReal.ofReal_one] at hh
+    exact hh
+  have ht : Tendsto (fun t : ℝ => t+d) atTop atTop :=
+    tendsto_atTop_add_const_right atTop d tendsto_id
+  have hv : limsup v atTop ≤ longRun b :=
+    ht.limsup_comp_le_limsup (u := fun t => b t / ENNReal.ofReal t)
+  have hmul : limsup (e * v) atTop ≤ limsup v atTop := by
+    have h := ENNReal.limsup_mul_le' (u := e) (v := v) (f := atTop)
+      (Or.inl (by rw [he.limsup_eq]; exact one_ne_zero))
+      (Or.inl (by rw [he.limsup_eq]; exact ENNReal.one_ne_top))
+    simpa only [he.limsup_eq,one_mul] using h
+  refine le_trans (limsup_le_limsup ?_) (hmul.trans hv)
+  filter_upwards [eventually_gt_atTop (0 : Time)] with t ht'
+  have hp := (ENNReal.ofReal_pos.mpr (add_pos_of_pos_of_nonneg ht' hd)).ne'
+  refine (ENNReal.div_le_div_right (hab t) (ENNReal.ofReal t)).trans_eq ?_
+  change _ = ENNReal.ofReal ((t+d)/t) * (b (t+d) / ENNReal.ofReal (t+d))
+  rw [ENNReal.ofReal_div_of_pos ht', show ∀ a b c : ℝ≥0∞, a / b * c = a * c / b from
+      fun a b c => by rw [div_eq_mul_inv, div_eq_mul_inv, mul_right_comm],
+    ENNReal.mul_div_cancel hp ENNReal.ofReal_ne_top]
+
 /-- The long-run average of a weighted accrued cost is the weight times the
 long-run average of the accrued cost. -/
 theorem limsup_weighted (k : ℝ≥0) (A : Time → ℝ≥0∞) :

@@ -1,0 +1,296 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
+public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
+public import Unisono.Solutions.Adaptive.UnifiedTightRisk
+
+/-!
+# Admissible continuations at a sender handover
+
+Take the infimum over complete local policies *outside* the expectation.
+Fixing the next prescription restricts the continuation set. Its increase
+in value is the decision loss. This keeps signaling, repairs, changes to
+future observations and charges settled after the horizon in the objective.
+
+A common finite cap lets the same comparison work for both long-run cost
+conventions. Only the comparison is clipped. The playback excess is paid
+in full. The values here are variational quantities, not numerical estimates.
+-/
+@[expose] public noncomputable section
+
+namespace Unisono.Solutions.Tight.Bellman
+open MeasureTheory Filter Finset
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive (handle_views_eq)
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+
+variable {H : Type} {R : ℕ} {M : Type} [DecidableEq H]
+  (dep : Deployment H R) (la : ℕ+) (c : Weights) (u : ℝ) (L : ℝ≥0) (n : ℕ)
+
+/-- Raising the truncation above the physical miss cap is allowed even
+when the missed-sample price is zero. -/
+def cap : ℝ≥0∞ :=
+  max (ENNReal.ofReal (playbackRateCap c.missed dep.rate)) L
+
+omit [DecidableEq H] in
+theorem cap_ne_top : cap dep c L ≠ ⊤ :=
+  (max_lt ENNReal.ofReal_lt_top ENNReal.coe_lt_top).ne
+
+def rate (τ : CodedSolution H R M) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  w.accruedCost (τ.plays w la) c n / ENNReal.ofReal (n : ℝ)
+
+def clipped (τ : CodedSolution H R M) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  min (cap dep c L) (rate dep la c n τ p)
+
+def price (τ : CodedSolution H R M) : ℝ≥0∞ :=
+  ∫⁻ p, clipped dep la c L n τ p ∂unifiedMeasure
+
+def excess (τ : CodedSolution H R M) : ℝ≥0∞ :=
+  ∫⁻ p, rate dep la c n τ p - cap dep c L ∂unifiedMeasure
+
+theorem measurable_clipped {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c u M τ) :
+    Measurable (clipped dep la c L n τ) :=
+  measurable_const.min ((hτ.measurableAccrued n).div_const _)
+
+theorem price_le_cap (τ : CodedSolution H R M) :
+    price dep la c L n τ ≤ cap dep c L := by
+  refine (lintegral_mono fun _ => min_le_left ..).trans ?_
+  rw [lintegral_const,measure_univ,mul_one]
+
+/-- The terminal price and overflow recover the original average
+expected cost, including the full unbounded tail. -/
+theorem avg_eq {τ : CodedSolution H R M} (hτ : UnifiedCompared dep la c u M τ) :
+    τ.avgExpectedCost unifiedMeasure (unifiedWorld dep) la c =
+      limsup (fun k => price dep la c L k τ + excess dep la c L k τ) atTop := by
+  unfold CodedSolution.avgExpectedCost
+  have hm : Monotone (fun T => ∫⁻ p, (unifiedWorld dep p).accruedCost
+      (τ.plays (unifiedWorld dep p) la) c T ∂unifiedMeasure) :=
+    fun _ _ h => lintegral_mono fun _ => World.accruedCost_monotone _ _ _ h
+  rw [Streaming.longRun_eq_nat hm]
+  apply limsup_congr
+  filter_upwards [eventually_gt_atTop (0 : ℕ)] with k hk
+  have ht : (ENNReal.ofReal (k : ℝ))⁻¹ ≠ ⊤ :=
+    ENNReal.inv_ne_top.mpr (ENNReal.ofReal_pos.mpr (by exact_mod_cast hk)).ne'
+  unfold price excess
+  rw [← lintegral_add_left (measurable_clipped dep la c u L k hτ),
+    div_eq_mul_inv, ← lintegral_mul_const' _ _ ht]
+  refine lintegral_congr fun p => ?_
+  change rate dep la c k τ p = min _ _ + _
+  rcases le_total (cap dep c L) (rate dep la c k τ p) with h|h
+  · rw [min_eq_left h,add_tsub_cancel_of_le h]
+  · rw [min_eq_right h,tsub_eq_zero_of_le h,add_zero]
+
+/-- Leave the message type unrestricted, as in `UnifiedCompared`. -/
+def root : ℝ≥0∞ :=
+  ⨅ (A : Type) (τ : CodedSolution H R A) (_ : UnifiedCompared dep la c u A τ),
+    price dep la c L n τ
+
+theorem root_le {τ : CodedSolution H R M} (hτ : UnifiedCompared dep la c u M τ) :
+    root dep la c u L n ≤ price dep la c L n τ :=
+  iInf_le_of_le M (iInf_le_of_le τ (iInf_le_of_le hτ le_rfl))
+
+theorem arrival_le_root (hu : 0 ≤ u) (hu' : u < 1) :
+    (∫⁻ p, Arrival.prefixRate dep p la c n u ∂unifiedMeasure) ≤ root dep la c u L n := by
+  refine le_iInf fun A => le_iInf fun τ => le_iInf fun hτ => lintegral_mono_ae ?_
+  have hcap : ENNReal.ofReal (c.missed * dep.rate * Real.exp maxClockLogRate) ≤
+      cap dep c L := by
+    unfold cap
+    rw [← maxClockLogRateK_eq]
+    exact le_max_left ..
+  filter_upwards [hτ.withinStep] with p hp
+  exact min_le_min hcap (ENNReal.div_le_div_right
+    (Arrival.prefixCharge_le dep p la τ hτ.carriesFrames c n hu hu' hp) _)
+
+def floor : ℝ≥0∞ :=
+  max (unifiedNonGaugeFloor dep c u) (limsup (root dep la c u L) atTop)
+
+theorem arrivalFloor_le_floor (hu : 0 ≤ u) (hu' : u < 1) :
+    Arrival.arrivalFloor dep la c u ≤ floor dep la c u L := by
+  refine max_le_max le_rfl ?_
+  have h : Tendsto (fun k : ℕ => k + 1) atTop atTop := tendsto_add_atTop_nat 1
+  refine le_trans ?_ (h.limsup_comp_le_limsup (u := root dep la c u L))
+  refine limsup_le_limsup ?_
+  filter_upwards with k
+  have hk := arrival_le_root dep la c u L (k+1) hu hu'
+  rw [Nat.cast_add,Nat.cast_one] at hk
+  exact hk
+
+theorem floor_le_leastExpectedCost {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c u M τ) :
+    floor dep la c u L ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
+  refine max_le hτ.nonGaugeFloor_le_leastExpectedCost ?_
+  refine (limsup_le_limsup (Eventually.of_forall fun k => root_le dep la c u L k hτ)).trans ?_
+  exact τ.limsup_lintegral_le_leastExpectedCost_of_part tendsto_natCast_atTop_atTop
+    (cap_ne_top dep c L) (fun _ _ => min_le_left ..) (fun _ _ => le_rfl)
+    (Eventually.of_forall fun _ _ => min_le_right ..)
+
+/-! ## One local prescription at a time -/
+
+variable [Fintype H] {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+
+/-- Use the controller's message type only after the initial restriction.
+The initial loss includes the price of that restriction. -/
+abbrev Policy (kn : TightKnobs ℝ) :=
+  {τ : CodedSolution H R (AlgMsg H R ℝ) // UnifiedCompared dep la c kn.speedBound _ τ}
+
+def live : Policy dep la c kn :=
+  ⟨unifiedTightSolution dep la c kn, unifiedTightSolution_unifiedCompared dep la c hk.speedBound_nonneg⟩
+
+/-- A prescription is a function of a local history, fixed in advance.
+Two prescriptions agree if they act alike on every input at this handover. -/
+def agrees (b : ℕ) (τ π : Policy dep la c kn) : Prop :=
+  ∀ p, τ.val dep.sender (handoverView dep la c hk b p) =
+    π.val dep.sender (handoverView dep la c hk b p)
+
+/-- All candidates share the actual run up to, but excluding, the next
+handover. Requiring earlier prescriptions too records any action fields
+ignored by the transition. This is a constraint on whole policies, never
+an additional input to a node. -/
+def before (b : ℕ) (τ : Policy dep la c kn) : Prop :=
+  (∀ p j, j ≤ handoverStep dep la c hk p b →
+    τ.val.states (unifiedWorld dep p) la j =
+      (unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la j) ∧
+  ∀ k < b, agrees dep la c hk k τ (live dep la c hk)
+
+theorem live_before (b : ℕ) : before dep la c hk b (live dep la c hk) :=
+  ⟨fun _ _ _ => rfl,fun _ _ _ => rfl⟩
+
+/-- The filter's input is actually common to all these continuations.
+The event is appended before any outgoing action can affect the view. -/
+theorem common_view (b : ℕ) {τ : Policy dep la c kn} (h : before dep la c hk b τ)
+    (p : UnifiedSpace H R) :
+    (τ.val.states (unifiedWorld dep p) la (handoverStep dep la c hk p b + 1)).views dep.sender =
+      handoverView dep la c hk b p := by
+  let σ := unifiedTightSolution dep la c kn
+  let w := unifiedWorld dep p
+  let j := handoverStep dep la c hk p b
+  have he : earliest ((σ.states w la j).toState.key w) (σ.states w la j).toState.due =
+      some (.handed b) :=
+    (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la b)).2
+  change (τ.val.states w la (j+1)).views dep.sender = (σ.states w la (j+1)).views dep.sender
+  rw [CodedSolution.states, h.1 p j le_rfl, CodedSolution.states]
+  change ((σ.states w la j).step τ.val w la).views _ = _
+  simp only [CodedState.step, he, handle_views_eq]
+
+def afterAction (b : ℕ) (π τ : Policy dep la c kn) : Prop :=
+  before dep la c hk b τ ∧ agrees dep la c hk b τ π
+
+private theorem handover_strict (p : UnifiedSpace H R) :
+    StrictMono (handoverStep dep la c hk p) := by
+  let σ := unifiedTightSolution dep la c kn
+  let w := unifiedWorld dep p
+  have mono : Monotone fun m => (σ.states w la m).handedNext := by
+    refine monotone_nat_of_le_succ fun m => ?_
+    rcases handedNext_succ σ w la m with he | ⟨_,he⟩
+    · exact he.ge
+    · exact (Nat.le_succ _).trans he.ge
+  have eq (k) : (σ.states w la (handoverStep dep la c hk p k)).handedNext = k :=
+    (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la k)).1
+  exact fun _ _ hij => lt_of_not_ge fun h =>
+    hij.not_ge ((eq _).ge.trans ((mono h).trans (eq _).le))
+
+private theorem next_after (b : ℕ) {τ : Policy dep la c kn}
+    (h : before dep la c hk (b+1) τ) :
+    afterAction dep la c hk b (live dep la c hk) τ := by
+  exact ⟨⟨fun p j hj => h.1 p j
+    (hj.trans ((handover_strict dep la c hk p).monotone (Nat.le_succ b))),
+    fun k hk' => h.2 k (Nat.lt_succ_of_lt hk')⟩,h.2 _ (Nat.lt_succ_self b)⟩
+
+def value (b : ℕ) : ℝ≥0∞ :=
+  ⨅ τ, ⨅ _ : before dep la c hk b τ, price dep la c L n τ.val
+
+def actionValue (b : ℕ) (π : Policy dep la c kn) : ℝ≥0∞ :=
+  ⨅ τ, ⨅ _ : afterAction dep la c hk b π τ, price dep la c L n τ.val
+
+/-- Bellman minimization over feasible prescriptions with a new
+continuation search for each. No measurable optimizer or pasting of
+distributed policies on a hidden event is required. -/
+theorem value_eq_iInf (b : ℕ) :
+    value dep la c L n hk b =
+      ⨅ π, ⨅ _ : before dep la c hk b π, actionValue dep la c L n hk b π := by
+  apply le_antisymm
+  · exact le_iInf fun _ => le_iInf fun _ => le_iInf fun τ => le_iInf fun h =>
+      iInf_le_of_le τ (iInf_le_of_le h.1 le_rfl)
+  · exact le_iInf fun τ => le_iInf fun h => iInf_le_of_le τ (iInf_le_of_le h
+      (iInf_le_of_le τ (iInf_le_of_le (show afterAction dep la c hk b τ τ from
+        ⟨h,fun _ => rfl⟩) le_rfl)))
+
+def chosenValue (b : ℕ) : ℝ≥0∞ :=
+  actionValue dep la c L n hk b (live dep la c hk)
+
+theorem value_order (b : ℕ) :
+    root dep la c kn.speedBound L n ≤ value dep la c L n hk b ∧
+    value dep la c L n hk b ≤ chosenValue dep la c L n hk b ∧
+    chosenValue dep la c L n hk b ≤ value dep la c L n hk (b+1) ∧
+    value dep la c L n hk b ≤ price dep la c L n (unifiedTightSolution dep la c kn) := by
+  refine ⟨le_iInf fun τ => le_iInf fun _ => root_le dep la c _ L n τ.property,?_,?_,?_⟩
+  · rw [value_eq_iInf]
+    exact iInf_le_of_le (live dep la c hk) (iInf_le_of_le (live_before dep la c hk b) le_rfl)
+  · exact le_iInf fun τ => le_iInf fun h =>
+      iInf_le_of_le τ (iInf_le_of_le (next_after dep la c hk b h) le_rfl)
+  · exact iInf_le_of_le (live dep la c hk) (iInf_le_of_le (live_before dep la c hk b) le_rfl)
+
+/-- Loss from fixing the sender's rule with all subsequent choices
+reoptimized. The next term fixes the rest of the block's history. -/
+def senderLoss (b : ℕ) : ℝ≥0∞ :=
+  chosenValue dep la c L n hk b - value dep la c L n hk b
+
+def betweenLoss (b : ℕ) : ℝ≥0∞ :=
+  value dep la c L n hk (b+1) - chosenValue dep la c L n hk b
+
+def initialLoss : ℝ≥0∞ :=
+  value dep la c L n hk 0 - root dep la c kn.speedBound L n
+
+def remainingLoss (B : ℕ) : ℝ≥0∞ :=
+  price dep la c L n (unifiedTightSolution dep la c kn) - value dep la c L n hk B
+
+/-- Any replacement for the sender terms must still pay for the
+unexamined earlier and later decisions. No terminal convergence is assumed. -/
+def losses (B : ℕ) (sender : ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+  initialLoss dep la c L n hk +
+    (∑ b ∈ range B, (sender b + betweenLoss dep la c L n hk b)) +
+    remainingLoss dep la c L n hk B + excess dep la c L n (unifiedTightSolution dep la c kn)
+
+theorem telescope (B : ℕ) :
+    root dep la c kn.speedBound L n + initialLoss dep la c L n hk +
+      (∑ b ∈ range B, (senderLoss dep la c L n hk b + betweenLoss dep la c L n hk b)) =
+        value dep la c L n hk B := by
+  induction B with
+  | zero =>
+    rw [range_zero,sum_empty,add_zero,initialLoss,
+      add_tsub_cancel_of_le (value_order dep la c L n hk 0).1]
+  | succ b ih =>
+    obtain ⟨_,h,h',_⟩ := value_order dep la c L n hk b
+    rw [sum_range_succ,← add_assoc,ih,senderLoss,betweenLoss,← add_assoc,
+      add_tsub_cancel_of_le h,add_tsub_cancel_of_le h']
+
+/-- Exact finite-horizon accounting. The horizon determines which
+frames and outputs accrue, never a truncation of the controller's run. -/
+theorem price_balance (B : ℕ) :
+    let σ := unifiedTightSolution dep la c kn
+    price dep la c L n σ + excess dep la c L n σ =
+      root dep la c kn.speedBound L n +
+        losses dep la c L n hk B (senderLoss dep la c L n hk) := by
+  dsimp only [losses]
+  rw [← add_assoc,← add_assoc,← add_assoc,telescope,remainingLoss,
+    add_tsub_cancel_of_le (value_order dep la c L n hk B).2.2.2]
+
+/-- A bound against every admissible networked competitor and both
+cost conventions. The cutoff may grow with the time horizon. -/
+theorem excess_le_losses (B : ℕ → ℕ) {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    limsup (fun k => losses dep la c L k hk (B k) (senderLoss dep la c L k hk)) atTop := by
+  rw [tsub_le_iff_left,avg_eq dep la c kn.speedBound L
+    (unifiedTightSolution_unifiedCompared dep la c hk.speedBound_nonneg)]
+  have h := (le_max_right _ _).trans (floor_le_leastExpectedCost dep la c kn.speedBound L hτ)
+  refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans (add_le_add h le_rfl))
+  exact (limsup_congr (Eventually.of_forall fun k => price_balance dep la c L k hk (B k))).le
+
+end Unisono.Solutions.Tight.Bellman

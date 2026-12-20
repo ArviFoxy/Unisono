@@ -328,7 +328,7 @@ def unresolvedSteps (out : ℕ → Time) (f : ℕ → Option ℝ)
   I.filter fun k => out k < T ∧ PlaysContinuously f k ∧
     ∀ j, k < j → PlaysContinuously f j → T + D ≤ out (j+1)
 
-private theorem drain_cap_real (rate u D : ℝ) :
+theorem drain_cap_real (rate u D : ℝ) :
     TraceObjectives.roughnessDrainCap rate u D =
       ((1 + u) * Real.exp (2 * maxClockLogRate) -
         (1 - u) * Real.exp (-2 * maxClockLogRate)) ^ 2 /
@@ -340,7 +340,7 @@ private theorem drain_cap_real (rate u D : ℝ) :
   rw [maxClockLogRateK_eq, ← sq]
   norm_num [neg_mul]
 
-private theorem output_period_le (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem output_period_le (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) (k : ℕ) :
     let out := ((unifiedWorld dep p).speaker r).out
     out (k+1) - out k ≤ Real.exp maxClockLogRate / dep.rate := by

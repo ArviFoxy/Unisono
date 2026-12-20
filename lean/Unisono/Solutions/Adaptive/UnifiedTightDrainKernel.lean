@@ -30,4 +30,10 @@ def frameDrain (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   (List.finRange R).foldr (fun r acc => sMax (speakerFrameDrain cfg p r) acc)
     (sDiv (sExp maxClockLogRateK) cfg.rate)
 
+/-- Number of sender decisions sufficient to include every handover
+strictly before a given time, even at the fastest capture rate. -/
+def handoversThrough (cfg : AlgConfig H R K) (stop : K) : Nat :=
+  ceilSlots (sDiv (sMul (sMul cfg.rate (sExp maxClockLogRateK)) stop)
+    (AlgScalar.ofNat cfg.capBlock))
+
 end Unisono.Solutions.Tight

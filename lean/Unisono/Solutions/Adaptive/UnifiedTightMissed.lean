@@ -15,14 +15,11 @@ We count missed samples directly from the definitions in Unisono.Spec.Objectives
    monotone playback advancing by at least `1` across every break,
    `∑_{k < K} missedAt plays k ≤ mutedCount + ∑_{resumes} extraSkip`,
    with coefficient `1` (not `4`) on muted samples and `0` on continuous steps.
-3. **Mute-on-sync-fail zero-cost lemmas (`playTime_eq_none_of_not_covers`, `latencyAt_eq_zero`,
-   `trackingAt_eq_zero`, `pairCost_eq_zero`):** muting a speaker zeroes its sync, latency, and
-   tracking costs identically (preventing `c.sync * L_hard²` blowup during sync failures).
-4. **Sharp `syncCost` variance & non-negative `trackingCost` bounds (`syncCost_le_avg_sq_dev`,
+3. **Sharp `syncCost` variance & non-negative `trackingCost` bounds (`syncCost_le_avg_sq_dev`,
    `sq_sub_le_sq_add_sq_of_nonneg`):** proves `syncCost n ≤ (1 / R) * ∑ r, (t_r - t₀)²`
    (variance-around-reference bound, 4× tighter than `(2 L)²`) and `(a - b)² ≤ a² + b²` for
    `0 ≤ a, b` (2× tighter than `2 a² + 2 b²`).
-5. **Exact block-level discontinuity count (`sum_discontinuityAt_le_badBlocks`):** if playback is
+4. **Exact block-level discontinuity count (`sum_discontinuityAt_le_badBlocks`):** if playback is
    continuous across every good sample step, discontinuities are bounded solely by bad-step
    entries rather than total muted samples.
 -/
@@ -305,43 +302,9 @@ theorem sum_discontinuityAt_le_badEntries (plays : ℕ → Option ℝ) (bad : �
 
 end ExactMissed
 
-/-! ## Section 2: Mute-on-sync-fail zero-cost lemmas & sharp sync/tracking inequalities -/
+/-! ## Section 2: Sync and tracking inequalities -/
 
 section SharpSyncTracking
-
-/-- If no continuous step of `plays r` covers frame `n` (e.g., speaker `r` muted while frame `n`
-was in its playout window), then `w.playTime plays r n = none`. -/
-theorem playTime_eq_none_of_not_covers (w : World H R) (plays : Fin R → ℕ → Option ℝ)
-    (r : Fin R) (n : ℕ) (hnc : ∀ k, ¬ Covers (plays r) k n) :
-    w.playTime plays r n = none := by
-  unfold World.playTime Spec.playTime
-  have : ¬ ∃ k, Covers (plays r) k n := fun ⟨k, hk⟩ => hnc k hk
-  simp [this]
-
-/-- Mute-on-sync-fail zeroes `latencyAt`, `trackingAt`, and `pairCost` identically. -/
-theorem latencyAt_eq_zero_of_playTime_none (w : World H R) (plays : Fin R → ℕ → Option ℝ)
-    (r : Fin R) (n : ℕ) (hn : w.playTime plays r n = none) :
-    w.latencyAt plays r n = 0 := by
-  unfold World.latencyAt World.latency
-  simp [hn]
-
-theorem trackingAt_eq_zero_of_playTime_none (w : World H R) (plays : Fin R → ℕ → Option ℝ)
-    (r : Fin R) (n : ℕ) (hn : w.playTime plays r n = none) :
-    w.trackingAt plays r n = 0 := by
-  unfold World.trackingAt World.latency
-  simp [hn]
-
-theorem pairCost_eq_zero_of_playTime_none_left (w : World H R) (plays : Fin R → ℕ → Option ℝ)
-    (r r' : Fin R) (n : ℕ) (hn : w.playTime plays r n = none) :
-    w.pairCost plays r r' n = 0 := by
-  unfold World.pairCost
-  simp [hn]
-
-theorem pairCost_eq_zero_of_playTime_none_right (w : World H R) (plays : Fin R → ℕ → Option ℝ)
-    (r r' : Fin R) (n : ℕ) (hn : w.playTime plays r' n = none) :
-    w.pairCost plays r r' n = 0 := by
-  unfold World.pairCost
-  cases w.playTime plays r n <;> simp [hn]
 
 /-- **Sharp variance-around-reference `syncCost` bound (`syncCost_le_avg_sq_dev`):**
 for ANY reference time `t₀ : ℝ`, if every speaker `r` that plays frame `n` plays it at time `t_r`

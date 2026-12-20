@@ -3,8 +3,8 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightService
 public import Unisono.Spec.TraceObjectives
 public import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
+public import Unisono.Spec.PlaybackPrefix
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
-import Unisono.Solutions.Adaptive.UnifiedTightMissed
 
 /-!
 # Scoring source frames through a finite playback horizon
@@ -28,72 +28,6 @@ open Unisono.Spec.TraceObjectives (frameFrontier)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : ℕ}
-
-section Observation
-variable (w : World H R) (f : Fin R → ℕ → Option ℝ) (U : Time) (r : Fin R) (n : ℕ)
-
-/-- Restrict observations after running the controller. This operation
-does not alter any decision or resend. -/
-def observedPlays (r : Fin R) (k : ℕ) : Option ℝ :=
-  if (w.speaker r).out k < U then f r k else none
-
-private theorem observed_covers (k : ℕ) :
-    Covers (observedPlays w f U r) k n ↔
-      Covers (f r) k n ∧ (w.speaker r).out (k+1) < U := by
-  by_cases h : (w.speaker r).out (k+1) < U
-  · have h' := lt_trans ((w.speaker r).out_strictMono (Nat.lt_succ_self k)) h
-    simp only [Covers, observedPlays, h, h', ite_true, and_true]
-  · simp [Covers, observedPlays, h]
-
-private theorem observed_first (h : ∃ k, Covers (observedPlays w f U r) k n) :
-    w.playTime (observedPlays w f U) r n = w.playTime f r n := by
-  have a := (observed_covers w f U r n _).mp (Nat.find_spec h)
-  have b : ∃ k, Covers (f r) k n := ⟨_, a.1⟩
-  have le := Nat.find_min' b a.1
-  have hu := lt_of_le_of_lt ((w.speaker r).out_strictMono.monotone (Nat.succ_le_succ le)) a.2
-  have eq : Nat.find h = Nat.find b :=
-    le_antisymm (Nat.find_min' h ((observed_covers w f U r n _).mpr ⟨Nat.find_spec b,hu⟩)) le
-  have hv := lt_trans ((w.speaker r).out_strictMono (Nat.lt_succ_self _)) hu
-  unfold World.playTime Spec.playTime
-  rw [dite_eq_left h, dite_eq_left b, eq]
-  simp only [observedPlays, ite_eq_left hu, ite_eq_left hv]
-
-private theorem observed_partial :
-    w.playTime (observedPlays w f U) r n = none ∨
-      w.playTime (observedPlays w f U) r n = w.playTime f r n := by
-  by_cases h : ∃ k, Covers (observedPlays w f U r) k n
-  · exact Or.inr (observed_first w f U r n h)
-  exact Or.inl (playTime_eq_none_of_not_covers w _ r n fun k hk => h ⟨k,hk⟩)
-
-private theorem observed_or_absent (h : ¬ ∃ k, Covers (f r) k n) :
-    w.playTime (observedPlays w f U) r n = w.playTime f r n := by
-  rcases observed_partial w f U r n with h' | h'
-  · exact h'.trans (playTime_eq_none_of_not_covers w _ r n fun k hk => h ⟨k,hk⟩).symm
-  exact h'
-
-private theorem frameCosts_le_of_partial (g : Fin R → ℕ → Option ℝ)
-    (h : ∀ i, w.playTime g i n = none ∨ w.playTime g i n = w.playTime f i n) :
-    w.syncCost g n ≤ w.syncCost f n ∧ w.latencyCost g n ≤ w.latencyCost f n ∧
-      w.trackingCost g n ≤ w.trackingCost f n := by
-  refine ⟨mul_le_mul_right (sum_le_sum fun ij _ => ?_) _,
-    mul_le_mul_right (sum_le_sum fun i _ => ?_) _, mul_le_mul_right (sum_le_sum fun i _ => ?_) _⟩
-  · rcases h ij.1 with ha | ha
-    · rw [pairCost_eq_zero_of_playTime_none_left w g _ _ _ ha]
-      exact zero_le
-    rcases h ij.2 with hb | hb
-    · rw [pairCost_eq_zero_of_playTime_none_right w g _ _ _ hb]
-      exact zero_le
-    exact le_of_eq (by rw [World.pairCost, ha, hb, World.pairCost])
-  · rcases h i with hi | hi
-    · rw [latencyAt_eq_zero_of_playTime_none w g _ _ hi]
-      exact zero_le
-    exact le_of_eq (by simp only [World.latencyAt, World.latency, hi])
-  · rcases h i with hi | hi
-    · rw [trackingAt_eq_zero_of_playTime_none w g _ _ hi]
-      exact zero_le
-    exact le_of_eq (by simp only [World.trackingAt, World.latency, hi])
-
-end Observation
 
 variable [DecidableEq H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
@@ -204,17 +138,6 @@ def observedSchedulePrefix (T D : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
     + c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) T
     + c.missed * w.accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T
 
-omit [DecidableEq H] [Fintype H] in
-private theorem frame_sum_le (w : World H R) {S T : Time} (h : S ≤ T) {a b : ℕ → ℝ≥0∞}
-    (hab : ∀ n, w.source.capture n < S → a n ≤ b n) :
-    w.accruedFrames a S ≤ w.accruedFrames b T := by
-  refine tsum_le_tsum fun n => ?_
-  by_cases hv : w.source.capture n < S
-  · rw [ite_eq_left hv,ite_eq_left (hv.trans_le h)]
-    exact mul_le_mul_left (hab n hv) _
-  rw [ite_eq_right hv]
-  exact zero_le
-
 /-- At fixed T the observations can only undercount the full charge. -/
 theorem observedSchedulePrefix_le (T D : Time) (p : UnifiedSpace H R) :
     observedSchedulePrefix dep la c hk T D p ≤ schedulePrefix dep la c hk T p := by
@@ -303,39 +226,6 @@ theorem observedSchedulePrefix_replay (T D : Time) (p : UnifiedSpace H R) :
   exact observedSchedulePrefix_eq dep la c hk
     ((tightHardLatencyCap_le_frameDrain dep la c kn).trans (le_max_right _ _)) T p
 
-private theorem rate_le_of_shift {a b : Time → ℝ≥0∞} {d : Time} (hd : 0 ≤ d)
-    (hab : ∀ t, a t ≤ b (t+d)) : longRun a ≤ longRun b := by
-  let e := fun t : Time => ENNReal.ofReal ((t+d)/t)
-  let v := fun t : Time => b (t+d) / ENNReal.ofReal (t+d)
-  have he : Tendsto e atTop (𝓝 1) := by
-    have h : Tendsto (fun t : ℝ => 1 + d / t) atTop (𝓝 1) := by
-      simpa using (tendsto_const_nhds (x := (1 : ℝ))).add
-        ((tendsto_const_nhds (x := d)).div_atTop tendsto_id)
-    have h' : Tendsto (fun t : ℝ => (t+d)/t) atTop (𝓝 1) := by
-      refine h.congr' ?_
-      filter_upwards [eventually_gt_atTop (0 : ℝ)] with t ht
-      rw [add_div,div_self ht.ne']
-    have hh := (ENNReal.continuous_ofReal.tendsto 1).comp h'
-    rw [ENNReal.ofReal_one] at hh
-    exact hh
-  have ht : Tendsto (fun t : ℝ => t+d) atTop atTop :=
-    tendsto_atTop_add_const_right atTop d tendsto_id
-  have hv : limsup v atTop ≤ longRun b :=
-    ht.limsup_comp_le_limsup (u := fun t => b t / ENNReal.ofReal t)
-  have hmul : limsup (e * v) atTop ≤ limsup v atTop := by
-    have h := ENNReal.limsup_mul_le' (u := e) (v := v) (f := atTop)
-      (Or.inl (by rw [he.limsup_eq]; exact one_ne_zero))
-      (Or.inl (by rw [he.limsup_eq]; exact ENNReal.one_ne_top))
-    simpa only [he.limsup_eq,one_mul] using h
-  refine le_trans (limsup_le_limsup ?_) (hmul.trans hv)
-  filter_upwards [eventually_gt_atTop (0 : Time)] with t ht'
-  have hp := (ENNReal.ofReal_pos.mpr (add_pos_of_pos_of_nonneg ht' hd)).ne'
-  refine (ENNReal.div_le_div_right (hab t) (ENNReal.ofReal t)).trans_eq ?_
-  change _ = ENNReal.ofReal ((t+d)/t) * (b (t+d) / ENNReal.ofReal (t+d))
-  rw [ENNReal.ofReal_div_of_pos ht', show ∀ a b c : ℝ≥0∞, a / b * c = a * c / b from
-      fun a b c => by rw [div_eq_mul_inv, div_eq_mul_inv, mul_right_comm],
-    ENNReal.mul_div_cancel hp ENNReal.ofReal_ne_top]
-
 /-- The same long-run six-weight charge over the full prior for every
 fixed drain. No assumption about resumed playback or eventual delivery.
 The finite comparison shifts time by at most the uncovered part of
@@ -348,7 +238,7 @@ theorem observedScheduleRate_eq (D : Time) :
   let d := max 0 (tightHardLatencyCap dep kn - D)
   have hd : 0 ≤ d := le_max_left _ _
   have hcap : tightHardLatencyCap dep kn - D ≤ d := le_max_right _ _
-  refine rate_le_of_shift hd fun t => lintegral_mono
+  refine longRun_le_of_shift hd fun t => lintegral_mono
     (schedulePrefix_le_observed dep la c hk (le_add_of_nonneg_right hd) ?_)
   linarith only [hcap]
 

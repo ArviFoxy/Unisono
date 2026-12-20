@@ -66,7 +66,9 @@ the weights on the six objective terms. Weights are symbolic in the proofs.
 | LipSync | 10,000,000 | 10 | 50,000 | 1 | 1 | 1 |
 
 Use `--profile Live` to select a single row, `--windows` to inspect sender
-decisions, and `--trace-levels` to see level changes. The evaluator uses
+decisions, and `--trace-levels` to see level changes. With `--warm 0`, the
+evaluator also reports the sender decision count and the bound on the cost
+that later decisions could still save on the scored prefix. The evaluator uses
 finite histories, time grids, and `Float` arithmetic. A short run checks
 behavior. Its observed costs and ratios are estimates, and do not certify
 a bound over the whole prior.
@@ -80,10 +82,12 @@ a bound over the whole prior.
 | [Components](lean/Unisono/Components.lean) | Individual results on clocks, estimators, buffering, and regulation under their stated assumptions |
 | [Audit](lean/Unisono/Audit.lean) | Checks axiom dependencies across the three groups and verifies the key declarations are present |
 
-The [Bellman comparison](lean/Unisono/Solutions/Adaptive/UnifiedTightBellman.lean)
-connects the controller's excess cost to policy restrictions, decisions,
-forecast errors, and clipping. A conditional expectation gives the minimum
-mean-square error for the specified information. Bounding the actual
+The [Bellman comparison](lean/Unisono/Bellman/Settlement.lean) bounds
+long-run excess cost using a finite sum of decision losses at each horizon,
+an initial policy restriction, and the cost above a comparison cap. The
+[forecast bound](lean/Unisono/Bellman/Forecast.lean) prices sender decisions
+using the difference between two continuations. Its mean-square benchmark
+is the conditional expectation given the sender's history. Bounding the actual
 controller's errors tightly enough to certify a useful networked gap remains
 open. The [proof guide](docs/theorems.md) explains the assumptions and
 links to the [specification](docs/specification.pdf).
@@ -101,6 +105,7 @@ regressions. Use `unified-eval` for research measurements under the prior.
 | [crates/unisono-dsp](crates/unisono-dsp) | Resampling, sample formats, fades, and concealment |
 | [crates/unisono-sim](crates/unisono-sim) | Rust integration tests and reproducible impairment fixtures |
 | [lean/Unisono/Spec](lean/Unisono/Spec) | Event semantics, coded transport, objectives, stochastic processes, and `UnifiedWorld` |
+| [lean/Unisono/Bellman](lean/Unisono/Bellman) | Policy comparison, Bayesian prediction, and finite decision cutoffs |
 | [lean/Unisono/Solutions/Adaptive](lean/Unisono/Solutions/Adaptive) | Shared computational kernels, controller, and proofs |
 | [docs](docs) | Specification, proof guide, protocol, and design notes |
 | [tools](tools) | Lean wrappers, translation, machine-code checks, and test tooling |

@@ -143,7 +143,7 @@ end Refresh
 
 section Capacity
 
-private theorem ceilSlots_eq (x : ℝ) : ceilSlots x = ⌈x⌉₊ := by
+theorem ceilSlots_eq (x : ℝ) : ceilSlots x = ⌈x⌉₊ := by
   change (if decide ((⌊x⌋₊ : ℝ) < x) then ⌊x⌋₊ + 1 else ⌊x⌋₊) = _
   simp only [decide_eq_true_eq]
   split

@@ -20,7 +20,8 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 open Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff frameDrain)
+open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff frameDrain
+  handoversThrough)
 
 structure Rng where
   s : UInt64
@@ -3960,6 +3961,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
   testPrefixGap check close
+  -- At one nominal block the fastest clock has already entered block two.
+  let block := cfg.capBlock.toFloat / cfg.rate
+  check (handoversThrough cfg 0 == 0 && handoversThrough cfg (block / 2) == 1 &&
+    handoversThrough cfg block == 2 && handoversThrough cfg (2 * block) == 3)
+    "the handover cutoff must round up and include clock drift"
   let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
   let silent := floats [0,-1,2]
   check (samePlayback silent (floats [0,-1,2,3]) 3 &&
@@ -5087,6 +5093,18 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
+  if o.warm == 0 then
+    let drain := max age w.drain
+    let endTime := w.stop + drain
+    let count := handoversThrough cfg endTime
+    let allowance := weights.roughness * roughnessDrainCap cfg.rate tkn.speedBound drain / w.stop
+    let frames := cfg.rate * Float.exp maxClockLogRateK * endTime
+    unless allowance.isFinite && 0 ≤ allowance &&
+        (count-1).toFloat * cfg.capBlock.toFloat < frames &&
+        frames ≤ count.toFloat * cfg.capBlock.toFloat do
+      throw (IO.userError "Invalid Bellman handover cutoff or terminal charge")
+    IO.println (s!"{label} Bellman prefix {handoversThrough cfg w.stop} handovers through score, " ++
+      s!"{count} through {fmtF drain 6} s drain, terminal loss at most {fmtF allowance 14} /s")
   let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
   let pi := Float.acos (-1)
   if 0 < R then

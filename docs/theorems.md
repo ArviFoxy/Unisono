@@ -50,14 +50,47 @@ its own deterministic fixtures.
 | [UnifiedWorldLower](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean) · `UnifiedCompared.nonGaugeFloor_le_leastExpectedCost` | A full-prior lower bound for admissible competitors under the theorem's physical hypotheses. |
 | [UnifiedWorldGauge](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean) · `unified_longRun_gaugeAsym_lower` | A separate asymmetry comparison under its stated assumptions. Combining lower bounds requires controlling overlap. |
 | [UnifiedTightService](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean) · `unifiedTightSolution_excess_le_splitService` | A comparison that separates service charges and the comparator floor. |
-| [UnifiedTightBellman](../lean/Unisono/Solutions/Adaptive/UnifiedTightBellman.lean) · `allLosses_balance` | An exact identity for initial restriction, sender decisions, intervening decisions, and the cost above the comparison cap. |
-| `Bellman.bayes_mse` and `Bellman.memory_mse` | For a pair of policies, the conditional expectation of their capped cost difference minimizes squared error given sender information. With a readout based on retained state, the excess MSE splits into discarded information and readout error. |
-| `Bellman.excess_le_all_forecasts` | Replaces each sender term by a charge for a measurable forecast and bounds the long-run excess under `unifiedMeasure`. |
+| [Policy](../lean/Unisono/Bellman/Policy.lean) · `price_balance` | Splits the cost exactly into the best capped price, the initial policy restriction, sender and intervening decisions, remaining loss and cost above the cap. |
+| [Forecast](../lean/Unisono/Bellman/Forecast.lean) · `bayes_mse` and `memory_mse` | The conditional mean of a pair of policies' capped cost difference minimizes squared error given sender information. For a readout of retained state, the excess MSE splits into discarded information and readout error. |
+| [Settlement](../lean/Unisono/Bellman/Settlement.lean) · `remainingLoss_le_drain` and `allLosses_balance` | Bounds the remaining loss at a deterministic cutoff. Summing all decisions for a fixed horizon recovers the exact cost. |
+| `Bellman.avg_eq_prefix` and `Bellman.excess_le_prefix_forecasts` | The long-run comparison under `unifiedMeasure` needs only a finite sum of sender forecast charges and intervening decisions at each horizon. |
 
 The infimum ranges over complete admissible policies before expectation.
 This preserves the effect of a sender action on later observations and
 decisions. The comparison leaves policy values and forecast errors explicit.
-It does not solve the partially observed control problem numerically.
+Computing these quantities for the live controller remains open.
+
+### Which decisions can still affect a score?
+
+For capture rate $r$, capture block size $b$ and clock log-rate limit
+$\kappa$, the [shared cutoff](../lean/Unisono/Solutions/Adaptive/UnifiedTightDrainKernel.lean)
+is $B(t)=\lceil r e^\kappa t/b\rceil$. The first $B(t)$ handovers cover
+every sender handover strictly before $t$, even when several blocks arrive
+together.
+
+For a score from time zero through $n>0$ seconds, take a drain $D$ at
+least as long as the controller's hard latency cap and strictly longer
+than one maximum output period $e^\kappa/r$. Once the history through
+$B(n+D)$ decisions is fixed, the only possible saving is a change to
+the next continuous playback step across a gap. For speed bound $u$,
+the remaining loss per second is at most
+
+$$
+\frac{c_{\mathrm{roughness}}}{n}
+\frac{\big((1+u)e^{2\kappa}-(1-u)e^{-2\kappa}\big)^2}
+     {D-e^\kappa/r}.
+$$
+
+The [playback lemmas](../lean/Unisono/Spec/PlaybackPrefix.lean) account
+for the first crossing of a frame and for steps on either side of a gap.
+At most one roughness charge per speaker can remain unresolved. The
+objective averages those charges over speakers.
+
+For the **long-run** comparison, score through $n-D$ and divide by $n$.
+The fixed delay leaves the limiting upper rate unchanged and the displayed
+allowance tends to zero. This is why $B(n)$ decisions suffice in
+`excess_le_prefix_forecasts`. A single finite score still needs its
+boundary allowance. Use `unified-eval --warm 0` to inspect both cutoffs.
 
 ## 2. Supplementary analytical results
 
