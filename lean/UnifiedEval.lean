@@ -2750,8 +2750,16 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
     "the tilted density includes regime variance and both endpoints"
   let (work,jump,fifo) := disruptionRates rate block
   let (work2,jump2,fifo2) := disruptionRates rate (2 * block)
-  let (load,events,_) : Float × Float × Float := disruptionMoments
+  let (load,events,moment) : Float × Float × Float := disruptionMoments
   let speed := Float.exp maxClockLogRateK
+  let spacing := block.toFloat / (rate * speed)
+  let old := rate * speed * moment / spacing^4
+  let coefficient := 1/24 + 2*(1/Float.sqrt (6*120) + 1/Float.sqrt (2*720) + 1/Float.sqrt 5040)
+  let x : Float := 4
+  let crossings := 1 / (Float.exp x - 1)
+  check (close fifo (old / (24 * coefficient)) && fifo < old &&
+      crossings ≤ 1 / (coefficient * x^4) && 1 / (coefficient * x^4 * 2) < crossings)
+    "the paired Taylor allowance covers the geometric tail, halving it misses real spill"
   let changes := block.toFloat * speed^2 * events
   check (close work (rate * speed^3 * load) && close jump (2 * changes) &&
       !close jump changes && !close jump (4 * changes))
@@ -3969,8 +3977,15 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let background := remoteRate * (pDrop + pRetry)
   let (work,jump,fifo) := disruptionRates cfg.rate cfg.capBlock
   let share := remotes.toFloat / R.toFloat
+  let (_,_,moment) : Float × Float × Float := disruptionMoments
+  let spacing := Float.exp (-maxClockLogRateK) * (cfg.capBlock.toFloat / cfg.rate)
+  let former := callbackMomentRate cfg.rate spacing moment
   let analytic := min sourceRate (background + share * (work + jump + fifo))
+  let coarse := min sourceRate (background + share * (work + jump + former))
   if o.windows then
+    IO.println (s!"  callback FIFO /s fourth moment {fmtF (share * former) 6} " ++
+      s!"counting delayed blocks {fmtF (share * fifo) 6} fraction {fmtF callbackMomentRatio 9} " ++
+      s!"minimum spacing ms {fmtF (1000 * spacing) 6}")
     IO.println (s!"  disruption caps /s queue work {fmtF (share * work) 6} " ++
       s!"jumps {fmtF (share * jump) 6} callback FIFO {fmtF (share * fifo) 6} " ++
       s!"including background and capture cap {fmtF analytic 6}")
@@ -3978,7 +3993,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"MAC {fmtF (remoteRate*pRetry) 6} total {fmtF background 6}")
     for i in [0:params.fecParities+1] do
       let e := protectionBudget i
-      IO.println (s!"  analytic cutoff {fmtF e 8} weighted width/s {fmtF (weights.missed * e * analytic) 5}")
+      IO.println (s!"  analytic cutoff {fmtF e 8} weighted width/s {fmtF (weights.missed * e * analytic) 5} " ++
+        s!"reduction/s {fmtF (weights.missed * e * (coarse - analytic)) 5}")
     let wait := min tkn.maxReplyLag tkn.maxLat
     let cutoff := natFloor (Float.ceil (wait / cfg.blockDur))
     IO.println (s!"{label} sender schedule due by handover index {cutoff} " ++

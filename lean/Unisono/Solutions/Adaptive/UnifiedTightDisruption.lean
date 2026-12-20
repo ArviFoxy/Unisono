@@ -14,15 +14,15 @@ import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
 
 A packet released in a storm or outage must encounter one of five busy
 queues, possibly the sender or link pause which changed its release time.
-Count them at clipped capture callbacks. The fourth moment pays for all
-callbacks displaced by the FIFO, including spill from earlier blocks.
+Count them at clipped capture callbacks. Sum the exponential tail over
+all later blocks a callback can delay before using the fourth moment.
 A busy clipped callback requires backlog at capture or new work before
 the next capture. The capture clock pays the workload charge once.
 -/
 @[expose] public noncomputable section
 
 namespace Unisono.Solutions.Tight.Exposure
-open MeasureTheory Finset Filter Topology
+open MeasureTheory Finset Filter Topology ProbabilityTheory
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorld.PathSample
 open Unisono.Spec.UnifiedWorldKernel (sQ maxClockLogRateK maxClockLogRateK_eq)
@@ -30,7 +30,8 @@ open Unisono.Spec.GenerativeWorld (Tame backlog)
 open Unisono.Spec.StreamingWorld (fifoMax le_fifoMax)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (disruptionMoments disruptionRates)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (disruptionMoments disruptionRates
+  callbackMomentRatio callbackMomentRate)
 open Unisono.Solutions.Adaptive.Unified
 
 namespace Queue
@@ -55,55 +56,169 @@ theorem disruptionMoments_real :
     24/1 * (1/10000 * (1/10000) * (1/10000 * (1/10000))) * Real.exp (182/25)) = _
   norm_num
 
-/-- One delayed callback can hold back a run of blocks. Its residual
-lateness loses at least one spacing before the next block. -/
-private theorem fifo_fourth (t j : ℕ → ℝ) {d : ℝ} (hd : 0 < d)
-    (step : ∀ b, t b + d ≤ t (b+1)) (hj : ∀ b, 0 ≤ j b) (n : ℕ) :
+private def normalizer : ℝ :=
+  1 + 2 * (Real.sqrt (4/5) + Real.sqrt (2/5) + Real.sqrt (4/35))
+
+private theorem normalizer_pos : 0 < normalizer := by unfold normalizer; positivity
+
+private theorem ratio_eq : (callbackMomentRatio : ℝ) = 1 / normalizer := by
+  have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
+  change 1 / (1 + (sQ 2 1 : ℝ) * (Real.sqrt (sQ 4 5) + Real.sqrt (sQ 2 5) +
+    Real.sqrt (sQ 4 35))) = _
+  norm_num [h, normalizer]
+
+theorem callbackMomentRatio_mem : (callbackMomentRatio : ℝ) ∈ Set.Ioo (0 : ℝ) 1 := by
+  rw [ratio_eq]
+  refine ⟨div_pos one_pos normalizer_pos, (div_lt_one normalizer_pos).mpr ?_⟩
+  unfold normalizer
+  exact lt_add_of_pos_right _ (by positivity)
+
+private theorem symmetric_terms (x l r q : ℝ) (hl : 0 ≤ l) (hr : 0 ≤ r) (hq : 0 ≤ q)
+    (hp : l * r = q * x ^ 8) : 2 * Real.sqrt q * x ^ 4 ≤ l + r := by
+  apply (sq_le_sq₀ (by positivity) (by positivity)).mp
+  rw [mul_pow, mul_pow, Real.sq_sqrt hq, ← pow_mul, show (4:ℕ)*2 = 8 by rfl,
+    mul_assoc, ← hp]
+  nlinarith only [sq_nonneg (l - r)]
+
+private theorem exp_gap {x : ℝ} (hx : 0 ≤ x) :
+    normalizer * x ^ 4 ≤ 24 * (Real.exp x - 1) := by
+  have ht := Real.sum_le_exp_of_nonneg hx 8
+  norm_num [sum_range_succ, Nat.factorial] at ht
+  have h1 := symmetric_terms x (4*x^3) (x^5/5) (4/5)
+    (by positivity) (by positivity) (by norm_num) (by ring)
+  have h2 := symmetric_terms x (12*x^2) (x^6/30) (2/5)
+    (by positivity) (by positivity) (by norm_num) (by ring)
+  have h3 := symmetric_terms x (24*x) (x^7/210) (4/35)
+    (by positivity) (by positivity) (by norm_num) (by ring)
+  unfold normalizer
+  linarith only [ht,h1,h2,h3]
+
+/-- Number of block spacings strictly exceeded by one jitter value. -/
+private def overruns (d y : ℝ) : ℝ≥0∞ :=
+  ∑' k : ℕ, if ((k : ℝ)+1)*d < y then 1 else 0
+
+private theorem measurable_overruns (d : ℝ) : Measurable (overruns d) :=
+  Measurable.tsum fun _ => Measurable.ite (measurableSet_lt measurable_const measurable_id)
+    measurable_const measurable_const
+
+private theorem overruns_mono (d : ℝ) : Monotone (overruns d) := by
+  intro x y h
+  refine tsum_le_tsum fun k => ?_
+  split
+  · rename_i h1
+    exact le_of_eq (ite_eq_left (h1.trans_le h)).symm
+  · exact zero_le
+
+private theorem overruns_step (d y : ℝ) :
+    (if d < y then 1 else 0) + overruns d (y-d) = overruns d y := by
+  unfold overruns
+  conv_rhs => rw [tsum_eq_zero_add' CompleteLattice.summable]
+  simp only [Nat.cast_zero, zero_add, one_mul]
+  congr 1
+  refine tsum_congr fun k => ?_
+  simp only [lt_sub_iff_add_lt, Nat.cast_add, Nat.cast_one, add_mul ((k:ℝ)+1), one_mul]
+
+private theorem unit_tail {a d : ℝ} (ha : 0 < a) (hd : 0 < d) (k : ℕ) :
+    (∫⁻ z : ℝ, if ((k : ℝ)+1)*d < a * max 0 z then (1 : ℝ≥0∞) else 0 ∂unitExp) =
+      ENNReal.ofReal (Real.exp (-(d/a))) ^ (k+1) := by
+  let t := ((k : ℝ)+1) * d / a
+  have ht : 0 ≤ t := by unfold t; positivity
+  have hi : (fun z : ℝ => if ((k : ℝ)+1)*d < a * max 0 z then (1 : ℝ≥0∞) else 0) =
+      (Set.Ioi t).indicator (fun _ => 1) := by
+    funext z
+    simp only [Set.indicator, Set.mem_Ioi, ← div_lt_iff₀' ha]
+    change (if t < max 0 z then (1 : ℝ≥0∞) else 0) = _
+    simp only [lt_max_iff, not_lt_of_ge ht, false_or]
+  rw [hi, lintegral_indicator measurableSet_Ioi, setLIntegral_const, one_mul, unitExp_Ioi_eq ht,
+    ← ENNReal.ofReal_pow (Real.exp_pos _).le, ← Real.exp_natCast_mul]
+  congr 2
+  unfold t
+  push_cast
+  ring
+
+private theorem mean_overruns {a d : ℝ} (ha : 0 < a) (hd : 0 < d) :
+    (∫⁻ z : ℝ, overruns d (a * max 0 z) ∂unitExp) =
+      ENNReal.ofReal ((Real.exp (d/a) - 1)⁻¹) := by
+  have ht := div_pos hd ha
+  have hm (k : ℕ) : Measurable fun z : ℝ =>
+      if ((k : ℝ)+1)*d < a * max 0 z then (1 : ℝ≥0∞) else 0 :=
+    Measurable.ite (measurableSet_lt measurable_const (by fun_prop)) measurable_const measurable_const
+  unfold overruns
+  rw [lintegral_tsum (fun k => (hm k).aemeasurable)]
+  simp_rw [unit_tail ha hd]
+  have h1 : 0 < 1 - Real.exp (-(d/a)) :=
+    sub_pos.mpr (Real.exp_lt_one_iff.mpr (neg_neg_of_pos ht))
+  rw [ENNReal.tsum_geometric_add_one, ← ENNReal.ofReal_one,
+    ← ENNReal.ofReal_sub 1 (Real.exp_pos _).le, ← ENNReal.ofReal_inv_of_pos h1,
+    ← ENNReal.ofReal_mul (Real.exp_pos _).le]
+  congr 1
+  have h2 : 0 < Real.exp (d/a) - 1 := sub_pos.mpr (Real.one_lt_exp_iff.mpr ht)
+  field_simp
+  rw [Real.exp_neg]
+  field_simp
+
+private theorem overrun_moment (a : ℝ) {d : ℝ} (hd : 0 < d) :
+    (∫⁻ z : ℝ, overruns d (a * max 0 z) ∂unitExp) ≤
+      (∫⁻ z : ℝ, ENNReal.ofReal ((a * max 0 z) ^ 4) ∂unitExp) *
+        ENNReal.ofReal (callbackMomentRatio / d^4) := by
+  by_cases ha : 0 < a
+  · have h1 := normalizer_pos
+    have h2 := div_pos hd ha
+    have h3 : 0 < Real.exp (d/a) - 1 := sub_pos.mpr (Real.one_lt_exp_iff.mpr h2)
+    have hv := callbackMomentRatio_mem.1.le
+    rw [mean_overruns ha hd]
+    simp_rw [mul_pow a, ENNReal.ofReal_mul (pow_nonneg ha.le 4)]
+    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, unitExp_lintegral_pow,
+      ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
+    apply ENNReal.ofReal_le_ofReal
+    rw [ratio_eq]
+    norm_num [Nat.factorial]
+    have h := exp_gap h2.le
+    rw [div_pow] at h
+    field_simp at h ⊢
+    linarith only [h]
+  · have hz (z : ℝ) : overruns d (a * max 0 z) = 0 := by
+      have h := mul_nonpos_of_nonpos_of_nonneg (le_of_not_gt ha) (le_max_left (0 : ℝ) z)
+      unfold overruns
+      exact (tsum_congr (g := fun _ => 0) fun k =>
+        ite_eq_right (not_lt_of_ge (h.trans (by positivity)))).trans tsum_zero
+    simp only [hz, lintegral_zero, zero_le]
+
+/-- A late callback can delay a run of blocks. Charge one spacing for
+the current spill and carry only the remaining whole overruns forward. -/
+private theorem fifo_overruns (t j : ℕ → ℝ) (d : ℝ) (step : ∀ b, t b + d ≤ t (b+1)) (n : ℕ) :
     let f := fifoMax fun b => t b + j b
-    (∑ b ∈ range n, if t b + d < f b then d^4 else 0) ≤ ∑ b ∈ range n, j b ^ 4 := by
+    (∑ b ∈ range n, if t b + d < f b then (1 : ℝ≥0∞) else 0) ≤
+      ∑ b ∈ range n, overruns d (j b) := by
   intro f
-  let rem (b : ℕ) := max 0 (f b - t b - d)
-  have pay (b : ℕ) : (if t b + d < f b then d^4 else 0) + rem b ^ 4 ≤ (f b - t b)^4 := by
-    dsimp [rem]
-    split
-    · rename_i hb
-      have hn : 0 ≤ f b - t b - d := by linarith only [hb]
-      rw [max_eq_right hn]
-      exact (pow_add_pow_le hd.le hn (by decide : 4 ≠ 0)).trans_eq
-        (congrArg (· ^ 4) (by ring : d + (f b - t b - d) = f b - t b))
-    · rename_i hb
-      rw [max_eq_left (by linarith only [le_of_not_gt hb] : f b - t b - d ≤ 0)]
-      simp only [zero_pow (by decide : 4 ≠ 0), zero_add]
-      positivity
-  suffices h : ∀ k, (∑ b ∈ range (k+1), if t b + d < f b then d^4 else 0) +
-      rem k ^ 4 ≤ ∑ b ∈ range (k+1), j b ^ 4 by
+  let rem (b : ℕ) := overruns d (f b - t b - d)
+  have pay (b : ℕ) : (if t b + d < f b then 1 else 0) + rem b = overruns d (f b - t b) := by
+    simpa only [lt_sub_iff_add_lt'] using overruns_step d (f b - t b)
+  suffices h : ∀ k, (∑ b ∈ range (k+1), if t b + d < f b then (1 : ℝ≥0∞) else 0) +
+      rem k ≤ ∑ b ∈ range (k+1), overruns d (j b) by
     cases n with
     | zero => simp
-    | succ k => exact (le_add_of_nonneg_right (by positivity)).trans (h k)
+    | succ k => exact le_self_add.trans (h k)
   intro k
   induction k with
   | zero =>
     have h0 : f 0 = t 0 + j 0 := by simp [f, fifoMax]
-    simpa [h0] using pay 0
+    simpa only [zero_add, sum_range_one, h0, add_sub_cancel_left] using (pay 0).le
   | succ k ih =>
     have hx : f (k+1) ≤ max (f k) (t (k+1) + j (k+1)) := by
       refine sup'_le _ _ fun i hi => ?_
       rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ (mem_range.mp hi)) with h|rfl
       · exact (le_sup' (fun b => t b + j b) (mem_range.mpr h)).trans (le_max_left _ _)
       · exact le_max_right _ _
-    have hn : 0 ≤ f (k+1) - t (k+1) :=
-      sub_nonneg.mpr ((le_add_of_nonneg_right (hj (k+1))).trans (le_fifoMax (fun a => t a + j a) (k+1)))
-    have hstep : (f (k+1) - t (k+1))^4 ≤ rem k ^ 4 + j (k+1)^4 := by
+    have hstep : overruns d (f (k+1) - t (k+1)) ≤ rem k + overruns d (j (k+1)) := by
       rcases le_max_iff.mp hx with h|h
-      · have h1 : f (k+1) - t (k+1) ≤ rem k :=
-          le_trans (by linarith only [h,step k]) (le_max_right _ _)
-        exact (pow_le_pow_left₀ hn h1 _).trans (le_add_of_nonneg_right (by positivity))
-      · have h1 : f (k+1) - t (k+1) ≤ j (k+1) := by linarith only [h]
-        exact (pow_le_pow_left₀ hn h1 _).trans (le_add_of_nonneg_left (by positivity))
-    conv_lhs => rw [sum_range_succ, add_assoc]
+      · exact le_trans (overruns_mono d (show f (k+1) - t (k+1) ≤ f k - t k - d by
+          linarith only [h,step k])) le_self_add
+      · exact le_trans (overruns_mono d (show f (k+1) - t (k+1) ≤ j (k+1) by
+          linarith only [h])) le_add_self
+    conv_lhs => rw [sum_range_succ, add_assoc, pay]
     conv_rhs => rw [sum_range_succ]
-    exact (add_le_add le_rfl ((pay _).trans hstep)).trans
-      (by rw [← add_assoc]; exact add_le_add ih le_rfl)
+    exact (add_le_add le_rfl hstep).trans (by rw [← add_assoc]; exact add_le_add ih le_rfl)
 
 variable {H : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R)
 
@@ -189,47 +304,89 @@ private theorem fourth (b : ℕ) :
       (p₁ := (θ,ω)) (p₂ := (θ,ω')) (fun _ _ => rfl)
       (fun c hc => he c (by cases c <;> simp [isClockDevDynCoord] at hc ⊢))
 
-private theorem spill_sum (p : UnifiedSpace H R) (n : ℕ) :
-    (∑ b ∈ range n, spill dep b p) * ENNReal.ofReal (gap dep ^ 4) ≤
-      ∑ b ∈ range n, ENNReal.ofReal (jitter dep p b ^ 4) := by
-  have h := fifo_fourth (stamp dep p) (jitter dep p) (gap_pos dep) (stamp_step dep p)
-    (fun b => devCbJitter_nonneg ..) n
-  change (∑ b ∈ range n, if stamp dep p b + gap dep < pre dep p b then gap dep ^ 4 else 0) ≤ _ at h
-  have h' := ENNReal.ofReal_le_ofReal h
-  rw [ENNReal.ofReal_sum_of_nonneg (fun i _ => by split <;> positivity),
-    ENNReal.ofReal_sum_of_nonneg (fun i _ => by positivity)] at h'
-  rw [sum_mul]
-  refine le_trans (sum_le_sum fun i _ => ?_) h'
-  unfold spill
-  split <;> simp
+/-- Set just the current unit-exponential draw to one. Capture time is
+determined by the clocks, so this recovers the random multiplier of that draw. -/
+private def jitterScale (b : ℕ) (p : UnifiedSpace H R) : ℝ :=
+  jitter dep (p.1, Function.update p.2 (.devCbExp none b) (1 : ℝ)) b
+
+private theorem jitter_factor (b : ℕ) (p : UnifiedSpace H R) :
+    jitter dep p b = jitterScale dep b p * max 0 (p.2 (.devCbExp none b)) := by
+  let q : UnifiedSpace H R := (p.1, Function.update p.2 (.devCbExp none b) (1 : ℝ))
+  have ht : stamp dep q b = stamp dep p b := by
+    refine captureAt_clockDev_only dep ((b+1)*B dep-1)
+      (p₁ := q) (p₂ := p) (fun _ _ => rfl) ?_
+    intro c hc
+    exact Function.update_of_ne (by cases c <;> simp [isClockDevDynCoord] at hc ⊢) _ _
+  change jitter dep p b = jitter dep q b * _
+  unfold jitter
+  rw [ht]
+  simp only [devCbJitter, q, extractDyn, extractDynCoord, Function.update_self, id_eq,
+    max_eq_right zero_le_one, mul_one]
+
+private theorem jitter_integral (b : ℕ) {f : ℝ → ℝ≥0∞} (hf : Measurable f) :
+    (∫⁻ p, f (jitter dep p b) ∂unifiedMeasure) =
+      ∫⁻ a, ∫⁻ z, f (a * max 0 z) ∂unitExp ∂unifiedMeasure.map (jitterScale dep b) := by
+  let z := fun p : UnifiedSpace H R => (p.2 (.devCbExp none b) : ℝ)
+  have hz : Measurable z := (measurable_pi_apply _).comp measurable_snd
+  have ha : Measurable (jitterScale dep b) :=
+    (measurable_captureQueue dep b).2.comp
+      (measurable_fst.prodMk (measurable_update_left.comp measurable_snd))
+  have hi : IndepFun (jitterScale dep b) z unifiedMeasure := by
+    refine indepFun_unified_dynCoord (.devCbExp none b) ⟨0⟩ ha ?_
+    intro θ ω ω' he
+    have hup : Function.update ω (.devCbExp none b) (1 : ℝ) =
+        Function.update ω' (.devCbExp none b) (1 : ℝ) := by
+      funext i
+      by_cases hi : i = .devCbExp none b
+      · subst i; simp only [Function.update_self]
+      · rw [Function.update_of_ne hi, Function.update_of_ne hi, he i hi]
+    unfold jitterScale
+    rw [hup]
+  have hmap := (indepFun_iff_map_prod_eq_prod_map_map ha.aemeasurable hz.aemeasurable).mp hi
+  have hz' : unifiedMeasure.map z = unitExp :=
+    (hasLaw_unified_dynCoord (H := H) (R := R) (.devCbExp none b)).map_eq
+  rw [hz'] at hmap
+  have hg : Measurable fun u : ℝ × ℝ => f (u.1 * max 0 u.2) := hf.comp (by fun_prop)
+  rw [← lintegral_prod _ hg.aemeasurable, ← hmap, lintegral_map hg (ha.prodMk hz)]
+  exact lintegral_congr fun p => congrArg f (jitter_factor dep b p)
+
+private theorem expected_overruns (b : ℕ) :
+    (∫⁻ p, overruns (gap dep) (jitter dep p b) ∂unifiedMeasure) ≤
+      ENNReal.ofReal (fpDevCbJitterPow4Mean / gap dep ^ 4 * callbackMomentRatio) := by
+  have hm : Measurable fun z : ℝ => ENNReal.ofReal (z^4) := by fun_prop
+  have hg := gap_pos dep
+  have hv := fpDevCbJitterPow4Mean_nonneg
+  rw [jitter_integral dep b (measurable_overruns _)]
+  refine (lintegral_mono (fun a => overrun_moment a hg)).trans ?_
+  rw [lintegral_mul_const' _ _ ENNReal.ofReal_ne_top, ← jitter_integral dep b hm]
+  refine (mul_le_mul_left (fourth dep b) _).trans ?_
+  rw [← ENNReal.ofReal_mul hv, ← mul_div_assoc, div_mul_eq_mul_div]
 
 private theorem spill_rated : Rated dep (spill dep)
-    (dep.rate * speed * (fpDevCbJitterPow4Mean / gap dep ^ 4)) := by
+    (dep.rate * speed * (fpDevCbJitterPow4Mean / gap dep ^ 4) * callbackMomentRatio) := by
   have hm (b : ℕ) : Measurable (spill dep b) :=
     Measurable.ite (measurableSet_lt ((stamp_meas dep b).add_const _) (measurable_captureQueue dep b).1)
       measurable_const measurable_const
-  have hj (b : ℕ) : Measurable fun p => ENNReal.ofReal (jitter dep p b ^ 4) :=
-    ((measurable_captureQueue dep b).2.pow_const 4).ennreal_ofReal
+  have hj (b : ℕ) : Measurable fun p => overruns (gap dep) (jitter dep p b) :=
+    (measurable_overruns _).comp (measurable_captureQueue dep b).2
   have hg := gap_pos dep
   have hv := fpDevCbJitterPow4Mean_nonneg
   have hr := dep.rate_pos
-  have hinv := ENNReal.ofReal_pos.mpr (pow_pos hg 4)
-  let v := ENNReal.ofReal (fpDevCbJitterPow4Mean / gap dep ^ 4)
+  have hrat := callbackMomentRatio_mem.1
+  let v := ENNReal.ofReal (fpDevCbJitterPow4Mean / gap dep ^ 4 * callbackMomentRatio)
   have h (T : Time) : bill dep (spill dep) T ≤ v * frames dep T := by
     let N := blocks dep T
     have hb : (∫⁻ p, ∑ b ∈ range N, spill dep b p ∂unifiedMeasure) ≤ (N : ℝ≥0∞) * v := by
-      dsimp only [v]
-      rw [ENNReal.ofReal_div_of_pos (by positivity), ← mul_div_assoc,
-        ENNReal.le_div_iff_mul_le (Or.inl hinv.ne') (Or.inl ENNReal.ofReal_ne_top),
-        ← lintegral_mul_const' _ _ ENNReal.ofReal_ne_top]
-      refine (lintegral_mono (fun p => spill_sum dep p N)).trans ?_
+      refine (lintegral_mono fun p => fifo_overruns (stamp dep p) (jitter dep p)
+        (gap dep) (stamp_step dep p) N).trans ?_
       rw [lintegral_finsetSum _ (fun i _ => hj i)]
-      exact (sum_le_sum (fun b _ => fourth dep b)).trans_eq (by rw [sum_const,card_range,nsmul_eq_mul])
+      exact (sum_le_sum (fun b _ => expected_overruns dep b)).trans_eq (by
+        rw [sum_const,card_range,nsmul_eq_mul])
     refine (mul_le_mul_right hb (B dep : ℝ≥0∞)).trans ?_
     rw [← mul_assoc, ← Nat.cast_mul, mul_comm]
     exact mul_le_mul_right (Nat.cast_le.mpr (Nat.mul_div_le _ _)) _
   refine ⟨hm, by unfold speed; positivity, ?_⟩
-  rw [mul_comm, ENNReal.ofReal_mul (by positivity)]
+  rw [mul_assoc (dep.rate * speed), mul_comm, ENNReal.ofReal_mul (by positivity)]
   refine le_trans ?_ ((longRun_const_mul_le (show v ≠ ⊤ from ENNReal.ofReal_ne_top) _).trans
     (mul_le_mul_right (captureRate_le dep) _))
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right (h t) _)
@@ -616,15 +773,15 @@ def perRemote :=
 omit [DecidableEq H] in
 theorem perRemote_eq :
     perRemote dep = queueRate dep load jumps +
-      dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep)^4) := by
-  unfold perRemote disruptionRates
+      dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep)^4) * callbackMomentRatio := by
+  unfold perRemote disruptionRates callbackMomentRate
   rw [disruptionMoments_real, maxClockLogRateK_eq]
   have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
   have two : (sQ 2 1 : ℝ) = 2 := (h 2 1).trans (by norm_num)
   simp only [two]
   let scale := (B dep:ℝ) * Real.exp (2 * maxClockLogRate)
   change scale * (load / gap dep) + scale * (2*jumps) +
-    dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep * gap dep * (gap dep * gap dep))) = _
+    dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep * gap dep * (gap dep * gap dep))) * callbackMomentRatio = _
   rw [← mul_add, show gap dep * gap dep * (gap dep * gap dep) = (gap dep)^4 by ring]
   rfl
 
@@ -747,6 +904,37 @@ private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
   rw [hz, ENNReal.ofReal_zero]
   exact zero_le
 
+/-- Unadjusted fourth-moment allowance for all delayed capture callbacks. -/
+def callbackRate := callbackMomentRate dep.rate (gap dep) fpDevCbJitterPow4Mean
+
+def callbackSaving := callbackRate dep * (1 - (callbackMomentRatio : ℝ))
+
+omit [DecidableEq H] in
+private theorem callbackRate_eq : callbackRate dep =
+    dep.rate * speed * (fpDevCbJitterPow4Mean / gap dep ^ 4) := by
+  unfold callbackRate callbackMomentRate
+  rw [maxClockLogRateK_eq]
+  change dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep * gap dep * (gap dep * gap dep))) = _
+  rw [show gap dep * gap dep * (gap dep * gap dep) = (gap dep)^4 by ring]
+
+omit [DecidableEq H] in
+theorem callbackSaving_pos : 0 < callbackSaving dep := by
+  unfold callbackSaving
+  rw [callbackRate_eq]
+  have hg := gap_pos dep
+  have h := sub_pos.mpr callbackMomentRatio_mem.2
+  have hr := dep.rate_pos
+  unfold speed fpDevCbJitterPow4Mean
+  positivity
+
+private theorem recover_moment (i : Fin R) :
+    ENNReal.ofReal (perRemote dep) + ENNReal.ofReal (callbackSaving dep) =
+      ENNReal.ofReal (queueRate dep load jumps + callbackRate dep) := by
+  rw [← ENNReal.ofReal_add (allowance_rated dep i).nn (callbackSaving_pos dep).le,
+    perRemote_eq, callbackSaving, callbackRate_eq]
+  congr 1
+  ring
+
 variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 
 private theorem speaker_rate :
@@ -778,15 +966,73 @@ end Queue
 
 variable {H : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R)
 
+/-- A common rate per remote speaker, averaged across the entire deployment. -/
+def remoteShare (x : ℝ) :=
+  (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, if dep.host r = dep.sender then 0 else ENNReal.ofReal x
+
 /-- Per-speaker upper allowance from explicit moments. Local speakers
 have no network exposure. -/
 def disruptionCap : ℝ≥0∞ :=
-  (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, if dep.host r = dep.sender then 0 else ENNReal.ofReal (Queue.perRemote dep)
+  remoteShare dep (Queue.perRemote dep)
 
-/-- A second, fully numerical option for pricing the cutoff error. -/
+/-- Analytic ceiling on the cutoff coefficient, including FIFO spill. -/
 def analyticCap : ℝ≥0∞ :=
   let C := ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
   min C (backgroundShare dep * C + disruptionCap dep)
+
+/-- Previous width coefficient, with the same work, jump and capture limits. -/
+def fourthMomentCap : ℝ≥0∞ :=
+  let C := ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
+  min C (backgroundShare dep * C +
+    remoteShare dep (Queue.queueRate dep Queue.load Queue.jumps + Queue.callbackRate dep))
+
+/-- Only remote speakers count, and no more can be saved than the distance
+from the new coefficient to the physical ceiling. -/
+def callbackReduction : ℝ≥0∞ :=
+  min (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) - analyticCap dep)
+    (remoteShare dep (Queue.callbackSaving dep))
+
+private theorem cap_add (C x y : ℝ≥0∞) :
+    min C x + min (C - min C x) y = min C (x+y) := by
+  rw [← min_add_add_left, add_tsub_cancel_of_le (min_le_left ..)]
+  rcases le_total x C with h|h
+  · rw [min_eq_right h]
+  rw [min_eq_left h, min_eq_left le_self_add, min_eq_left (h.trans le_self_add)]
+
+theorem analyticCap_add_callbackReduction :
+    analyticCap dep + callbackReduction dep = fourthMomentCap dep := by
+  unfold callbackReduction analyticCap fourthMomentCap
+  dsimp only
+  rw [cap_add, add_assoc]
+  have he : disruptionCap dep + remoteShare dep (Queue.callbackSaving dep) =
+      remoteShare dep (Queue.queueRate dep Queue.load Queue.jumps + Queue.callbackRate dep) := by
+    unfold disruptionCap remoteShare
+    rw [← mul_add, ← sum_add_distrib]
+    congr 1
+    refine sum_congr rfl fun r _ => ?_
+    split
+    · exact zero_add _
+    · exact Queue.recover_moment dep r
+  rw [he]
+
+/-- Characterize exactly when the analytic coefficient decreases. A positive
+cutoff and positive miss weight then give a strictly smaller width. -/
+theorem callbackReduction_pos_iff :
+    0 < callbackReduction dep ↔ (∃ r, dep.host r ≠ dep.sender) ∧
+      analyticCap dep < ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) := by
+  rw [callbackReduction, lt_min_iff, tsub_pos_iff_lt, and_comm]
+  refine and_congr_left fun _ => ⟨fun h => ?_, ?_⟩
+  · by_contra! hnone
+    simp [remoteShare, hnone] at h
+  · rintro ⟨i, hi⟩
+    unfold remoteShare
+    refine ENNReal.mul_pos (ENNReal.inv_ne_zero.mpr (ENNReal.natCast_ne_top _)) ?_
+    apply ne_of_gt
+    refine lt_of_lt_of_le ?_ (single_le_sum (f := fun r =>
+      if dep.host r = dep.sender then (0 : ℝ≥0∞) else ENNReal.ofReal (Queue.callbackSaving dep))
+      (fun _ _ => zero_le) (mem_univ i))
+    rw [ite_eq_right hi]
+    exact ENNReal.ofReal_pos.mpr (Queue.callbackSaving_pos dep)
 
 variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 

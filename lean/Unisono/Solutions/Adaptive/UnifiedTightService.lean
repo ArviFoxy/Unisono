@@ -2179,5 +2179,40 @@ theorem unifiedTightSolution_excess_le_fromZero_sub_arrival {M : Type}
   rw [longRun_sub_preCaptureMean, arrivalFloorFromZero_eq]
   exact unifiedTightSolution_excess_le_parityStatic_sub_arrival dep la c hk he pairs τ hτ
 
+/-- The cost of truncating the recovery sum is at most the miss weight
+times the cutoff times the analytic exposure. The last two identities
+isolate the change from counting delayed blocks. They compare the analytic
+allowances at a fixed cutoff, not two different controller trajectories. -/
+theorem unifiedTightSolution_excess_le_callback_adjusted {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) (pairs : ℕ)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let floor := arrivalFloorFromZero dep la c kn.speedBound
+    let charged := longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs -
+      preCaptureMean dep c
+    let full := longRun fun t => weightedErasurePrefix dep la c hk t
+      (tightParamsOfDeployment dep la c kn).fecParities
+    let propagation := c.sync * (priorStaticCap dep la c kn pairs - priorStaticMean dep la c kn)
+    let upper := full + propagation + c.missed * (ENNReal.ofReal e * Exposure.analyticCap dep)
+    let previous := full + propagation +
+      c.missed * (ENNReal.ofReal e * Exposure.fourthMomentCap dep)
+    let saved := c.missed * (ENNReal.ofReal e * Exposure.callbackReduction dep)
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ charged - floor ∧
+      charged ≤ upper ∧ upper + saved = previous ∧ upper - floor = previous - floor - saved := by
+  intro floor charged full propagation upper previous saved
+  have h : upper + saved = previous := by
+    unfold upper saved previous
+    rw [add_assoc, ← mul_add, ← mul_add, Exposure.analyticCap_add_callbackReduction]
+  refine ⟨unifiedTightSolution_excess_le_fromZero_sub_arrival dep la c hk he pairs τ hτ, ?_, h, ?_⟩
+  · unfold charged upper
+    rw [longRun_sub_preCaptureMean, weightedParityStatic_rate_eq, add_right_comm full]
+    exact add_le_add (weightedParity_rate_le_analytic dep la c hk he _ le_rfl) le_rfl
+  · have hs : saved ≠ ⊤ := by
+      have hf : Exposure.callbackReduction dep ≠ ⊤ :=
+        ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+          ((min_le_left ..).trans tsub_le_self)
+      exact ENNReal.mul_ne_top ENNReal.coe_ne_top (ENNReal.mul_ne_top ENNReal.ofReal_ne_top hf)
+    rw [← h, tsub_right_comm, ENNReal.add_sub_cancel_right hs]
+
 end Prior
 end Unisono.Solutions.Tight

@@ -334,6 +334,20 @@ def disruptionMoments : K × K × K :=
   let scale2 := sMul (sQ 1 10000) (sQ 1 10000)
   (load, jumps, sMul (sMul (sQ 24 1) (sMul scale2 scale2)) (sExp (sQ 182 25)))
 
+/-- A single jitter draw can spill across several capture intervals.
+The conditional mean count at normalized spacing x is 1/(exp x - 1).
+Pair the Taylor terms of degrees 4-j and 4+j for j = 1,2,3. Each
+pair covers twice the geometric mean, relative to x^4 / 4!. -/
+def callbackMomentRatio : K :=
+  let paired := sAdd (sAdd (AlgScalar.sqrt (sQ 4 5)) (AlgScalar.sqrt (sQ 2 5)))
+    (AlgScalar.sqrt (sQ 4 35))
+  sDiv s1 (sAdd s1 (sMul (sQ 2 1) paired))
+
+/-- The unadjusted fourth-moment FIFO allowance per remote speaker. -/
+def callbackMomentRate (rate gap moment : K) : K :=
+  let gap2 := sMul gap gap
+  sMul (sMul rate (sExp maxClockLogRateK)) (sDiv moment (sMul gap2 gap2))
+
 /-- Per remote, in frames per second. Count work on the capture clock
 once. A busy clipped callback either inherits a busy capture or sees an
 increase before the next capture. Right continuity lets each of these
@@ -342,10 +356,9 @@ def disruptionRates (rate : K) (block : Nat) : K × K × K :=
   let (load,jumps,moment) : K × K × K := disruptionMoments
   let b := AlgScalar.ofNat block
   let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv b rate)
-  let gap2 := sMul gap gap
   let scale := sMul b (sExp (sMul (sQ 2 1) maxClockLogRateK))
   (sMul scale (sDiv load gap), sMul scale (sMul (sQ 2 1) jumps),
-   sMul (sMul rate (sExp maxClockLogRateK)) (sDiv moment (sMul gap2 gap2)))
+   sMul (callbackMomentRate rate gap moment) callbackMomentRatio)
 
 /-- For a standard Gaussian split innovation, integrate the envelope
 (1 - exp (-(spread * x / 2)^2)) / 4 of the squared logistic displacement.
