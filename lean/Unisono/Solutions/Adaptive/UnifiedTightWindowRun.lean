@@ -592,17 +592,17 @@ private theorem refineLevels_price_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
       exact le_max_left _ _
   exact (add_le_add (add_le_add le_rfl hp) le_rfl).trans_eq he
 
-omit [DecidableEq H] in
-/-- The menu contains the incumbent and all admissible common caps.
-Two offers with identical levels can incur different fees. -/
-theorem minimumOffer_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
-    let inc := score base + proposalPrice cfg p renewal prev best base score
-    let cost := capCost cfg p renewal prev best score
-    IsLeast (insert inc (cost '' Set.Iic (max 1 p.knobs.latGrid)))
-      (minimumOffer cfg p renewal prev best base score) := by
-  intro inc cost
-  let g := max 1 p.knobs.latGrid
+/-- The same command can be offered twice at different fees. Keeping
+the pair together allows the original price to survive rescoring. -/
+def pricedOffers (p : DerivedParams ℝ) (prev : List (Fin R × ℝ))
+    (best base : Fin R → ℝ) (inc : ℝ) (fee : (Fin R → ℝ) → ℝ) :
+    Set ((Fin R → ℝ) × ℝ) :=
+  insert (base, inc) ((fun j =>
+    let x := cappedLevels p prev best j
+    (x, fee x)) '' Set.Iic (max 1 p.knobs.latGrid))
+
+theorem minimumWithCaps_isLeast (g : ℕ) (cost : ℕ → ℝ) (inc : ℝ) :
+    IsLeast (insert inc (cost '' Set.Iic g)) (min inc (cheapestCap g cost).2) := by
   let a := cheapestCap g cost
   obtain ⟨hi, he, hle⟩ := cheapestCap_spec g cost
   change IsLeast _ (min inc a.2)
@@ -617,6 +617,18 @@ theorem minimumOffer_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     exact (min_le_right ..).trans (hle j hj)
 
 omit [DecidableEq H] in
+/-- The menu contains the incumbent and all admissible common caps.
+Two offers with identical levels can incur different fees. -/
+theorem minimumOffer_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
+    let inc := score base + proposalPrice cfg p renewal prev best base score
+    let cost := capCost cfg p renewal prev best score
+    IsLeast (insert inc (cost '' Set.Iic (max 1 p.knobs.latGrid)))
+      (minimumOffer cfg p renewal prev best base score) := by
+  intro inc cost
+  exact minimumWithCaps_isLeast _ cost inc
+
+omit [DecidableEq H] in
 private theorem refineLevels_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (hskip : prev.isEmpty ≠ true → ∀ j ≤ max 1 p.knobs.latGrid,
@@ -625,7 +637,9 @@ private theorem refineLevels_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParam
     let fee := proposalPrice cfg p renewal prev best base score
     let low := minimumOffer cfg p renewal prev best base score
     score x.1 + selectedFee x.2 fee (capPrice cfg p renewal prev x.1) = low ∧
-      score base + fee - x.2 = low := by
+      score base + fee - x.2 = low ∧
+      (x.1, selectedFee x.2 fee (capPrice cfg p renewal prev x.1)) ∈
+        pricedOffers p prev best base fee (capPrice cfg p renewal prev) := by
   let fee := proposalPrice cfg p renewal prev best base score
   let inc := score base + fee
   let cost := capCost cfg p renewal prev best score
@@ -635,20 +649,25 @@ private theorem refineLevels_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParam
       capPrice cfg p renewal prev (cappedLevels p prev best a.1) = a.2 := ha.2.1.symm
   have keep (h : inc ≤ a.2) :
       score base + selectedFee 0 fee (capPrice cfg p renewal prev base) = min inc a.2 ∧
-        inc - 0 = min inc a.2 := by
+        inc - 0 = min inc a.2 ∧
+        (base, selectedFee 0 fee (capPrice cfg p renewal prev base)) ∈
+          pricedOffers p prev best base fee (capPrice cfg p renewal prev) := by
     rw [min_eq_left h, sub_zero, selectedFee, ite_eq_right
       (show AlgScalar.lt s0 (0 : ℝ) ≠ true from fun hc => lt_irrefl (0 : ℝ) (of_decide_eq_true hc))]
-    exact ⟨rfl, rfl⟩
+    exact ⟨rfl, rfl, Set.mem_insert _ _⟩
   dsimp only [refineLevels]
   split
   · split
     next h =>
       have hlt : a.2 < inc := of_decide_eq_true h
       change score _ + selectedFee (inc - a.2) fee _ = min inc a.2 ∧
-        inc - (inc - a.2) = min inc a.2
+        inc - (inc - a.2) = min inc a.2 ∧
+        (cappedLevels p prev best a.1, selectedFee (inc - a.2) fee
+          (capPrice cfg p renewal prev (cappedLevels p prev best a.1))) ∈
+          pricedOffers p prev best base fee (capPrice cfg p renewal prev)
       rw [min_eq_right hlt.le, sub_sub_cancel, selectedFee, ite_eq_left
         (show AlgScalar.lt s0 (inc - a.2) = true from decide_eq_true (sub_pos.mpr hlt))]
-      exact ⟨hcost, rfl⟩
+      exact ⟨hcost, rfl, Set.mem_insert_of_mem _ ⟨a.1,ha.1,rfl⟩⟩
     next h => exact keep (le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h)))
   next h =>
     have hs : ¬(prev.isEmpty ∨ score best < inc) :=
@@ -671,7 +690,9 @@ theorem chooseLevelsHystRaw_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams
     let fee := proposalPrice cfg p renewal prev best base score
     let low := minimumOffer cfg p renewal prev best base score
     score raw + selectedFee credit fee (capPrice cfg p renewal prev raw) = low ∧
-      score base + fee - credit = low := by
+      score base + fee - credit = low ∧
+      (raw, selectedFee credit fee (capPrice cfg p renewal prev raw)) ∈
+        pricedOffers p prev best base fee (capPrice cfg p renewal prev) := by
   intro raw renewal best base score credit fee low
   refine refineLevels_minimum cfg p renewal prev best base score ?_
   intro h j hj
@@ -702,7 +723,7 @@ theorem chooseLevelsHystRaw_price_le_cap (dep : Deployment H R) (la : ℕ+) (c :
   let base := chooseLevelsHystBase cfg p edges tgt win prev
   have hp := refineLevels_price_le cfg p renewal prev best base score
     (base_price_spec dep la c hk edges tgt win prev).2
-  have he := (chooseLevelsHystRaw_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).2
+  have he := (chooseLevelsHystRaw_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).2.1
   exact (le_sub_iff_add_le.mpr hp).trans (he.trans_le
     ((minimumOffer_isLeast cfg p renewal prev best base score).2
       (Set.mem_insert_of_mem _ ⟨j,hj,rfl⟩)))

@@ -2241,6 +2241,9 @@ structure WindowAudit where
   pricedLateCap : Float := 0
   winningFee : Float := 0
   limiterShift : Float := 0
+  menu : MenuLoss Float := ⟨0,0,0,0⟩
+  openingRegret : Float := 0
+  openingRestriction : Float := 0
   pricedFrames : Float := 0
   outsideFrames : Float := 0
   scoreSaved : Float := 0
@@ -2297,6 +2300,9 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut pricedLateCap := 0.0
   let mut winningFee := 0.0
   let mut limiterShift := 0.0
+  let mut menu := ({} : WindowAudit).menu
+  let mut openingRegret := 0.0
+  let mut openingRestriction := 0.0
   let mut failures := 0
   let mut matchedLate := 0
   let mut handoverLate := 0
@@ -2488,6 +2494,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let opt := minimumOffer cfg p d.renewal d.previous proposed statusQuo forecast
     let fee := selectedFee credit incumbent stepPrice
     let excess := offerExcess opt fee (score best) (score grid) (score d.raw)
+    let later := fun lv => evalBayesErmScoreList cfg p future d.target ((List.finRange R).map lv)
+    let loss := menuLoss cfg p d.renewal d.previous proposed statusQuo raw forecast later fee v.alternative
     let net := excess + prior + reporting + drift - v.rejected + lift
     let lateLimit := lateBudget net v.alternative command
     let pricedLimit := lateBudget priced v.alternative command
@@ -2505,6 +2513,12 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let adjusted := bound + lift
     let tol := 1e-8 * (1 + v.applied + v.alternative)
     let compareTol := 1e-8 * (1 + opt.abs + (score base).abs + incumbent.abs)
+    let err := compareTol + tol
+    unless loss.regret.isFinite && loss.restriction.isFinite && loss.beforeMargin.isFinite &&
+        -err ≤ loss.regret && -err ≤ loss.restriction && loss.regret ≤ loss.beforeMargin + err &&
+        -err ≤ loss.regret + loss.priceShift &&
+        (loss.regret + loss.priceShift + loss.restriction - gap).abs ≤ err do
+      throw s!"Inconsistent menu regret at {lo}, gap={gap}, regret={loss.regret}, restriction={loss.restriction}"
     unless opt.isFinite && fee.isFinite && (score d.raw + fee - opt).abs ≤ compareTol &&
         (score base + incumbent - credit - opt).abs ≤ compareTol && buffer + paid ≤ fee + compareTol &&
         (excess - v.hysteresis).abs ≤ compareTol do
@@ -2536,6 +2550,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     lateDebit := lateDebit + f*debit
     lateCap := lateCap + f*lateLimit
     pricedLateCap := pricedLateCap + f*pricedLimit
+    menu := ⟨menu.regret + f*loss.regret, menu.priceShift + f*loss.priceShift,
+      menu.restriction + f*loss.restriction, menu.beforeMargin + f*loss.beforeMargin⟩
+    if d.previous.isEmpty then
+      openingRegret := openingRegret + f*loss.regret
+      openingRestriction := openingRestriction + f*loss.restriction
     winningFee := winningFee + f*fee
     limiterShift := limiterShift + f*(score grid - score d.raw)
     scoreSaved := scoreSaved + f*saved
@@ -2585,7 +2604,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let perSecond := cfg.rate / ((w.stop-w.warm)*R.toFloat)
   let prefixScale := w.stop * R.toFloat
   return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,gridShift,fractionalShift,retained,heldDelay,
-    lateDebit,max 0 lateCap,pricedLateCap,winningFee,limiterShift,scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
+    lateDebit,max 0 lateCap,pricedLateCap,winningFee,limiterShift,menu,openingRegret,openingRestriction,
+    scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
     bufferPrice,jumpGain,switchCap,paidTotal,paidTail,proposalReserve,renewalCredit,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
     unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
@@ -3557,6 +3577,14 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       close (fillCredit cfg slow 1 0.5 0 0 creditRate) (unitPrice/2) &&
       close (fillCredit cfg slow 2 0.5 0 0 creditRate) unitPrice)
     "a binding delay balance can absorb all, some or none of a one-round saving"
+  -- A common additive forecast error cannot reverse a local choice.
+  let zero := fun _ : Fin 2 => (0 : Float)
+  let only := menuLoss cfg slow 0 [] zero zero zero (fun _ => 7) (fun _ => 11) 0 3
+  let testMenu := menuMinimum slow [] zero (fun _ => 1)
+  check (only.regret == 0 && only.restriction == 8 && only.beforeMargin == 0 &&
+      testMenu 0 (fun _ => 2) (fun x => x 0) == 1 &&
+      testMenu 3 (fun _ => 2) (fun x => x 0) == 2)
+    "separate unreachable offers from forecast error and retain the incumbent fee"
   check (selectedFee (0 : Float) 2 3 == 2 && selectedFee (1 : Float) 2 3 == 3 &&
       offerExcess (7 : Float) 3 2 3 4 == 1 && offerExcess (7 : Float) 3 2 5 4 == 3)
     "transfer the winning fee once, preserving either sign of the stored score change"
@@ -5588,6 +5616,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"stored minus raw {mean (·.audit.limiterShift)} " ++
       s!"previous late allowance {mean (·.audit.pricedLateCap)} " ++
       s!"slack removed {mean (fun t => t.audit.pricedLateCap - t.audit.lateCap)}")
+    IO.println (s!"  fixed offers, regret {mean (·.audit.menu.regret)} " ++
+      s!"signed fee correction {mean (·.audit.menu.priceShift)} " ++
+      s!"restriction {mean (·.audit.menu.restriction)} " ++
+      s!"before margin {mean (·.audit.menu.beforeMargin)}")
+    IO.println (s!"  fixed offers at opening, regret {mean (·.audit.openingRegret)} " ++
+      s!"restriction {mean (·.audit.openingRestriction)}")
     IO.println s!"  hysteresis {term (·.hysteresis)} prior {term (·.prior)} reporting {term (·.reporting)}"
     IO.println s!"  drift {term (·.drift)} minus rejected advantage {term (·.rejected)}"
     IO.println s!"  prior cap {mean (·.audit.priorCap)} gap using cap {mean (fun t =>

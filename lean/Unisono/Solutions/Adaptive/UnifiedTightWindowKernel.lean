@@ -251,13 +251,30 @@ def retentionCredit (cfg : AlgConfig H R K) (p : DerivedParams K)
     let saving := sMul (sSub s1 (retentionShare p)) (retentionReserve cfg p prev best)
     sMin saving (sMax s0 (sSub gain (jumpThreshold cfg p prev best)))
 
+/-- Keep the incumbent and each common cap fixed when changing the
+scoring window. In particular the incumbent fee belongs to the decision
+and cannot be inferred from the future receipts. -/
+def menuMinimum (p : DerivedParams K) (prev : List (Fin R × K))
+    (best base : Fin R → K) (baseFee : K) (fee score : (Fin R → K) → K) : K :=
+  let cost := fun j =>
+    let x := cappedLevels p prev best j
+    sAdd (score x) (fee x)
+  sMin (sAdd (score base) baseFee) (cheapestCap (max 1 p.knobs.latGrid) cost).2
+
+/-- Score every counterfactual through the same conservative projection
+as the actual sender. -/
+def projectOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+    (x : Fin R → K) : Fin R → K :=
+  if prev.isEmpty || allowDownwardJump cfg p then x
+  else fun r => sMax (x r) (gridSnap p (drainFloor p prev r))
+
 /-- The local comparison includes the incumbent with its own fee, and
 every common cap with its own fee. The latter family can include the same
 level vector at a different price. Both offers then remain eligible. -/
 def minimumOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (best base : Fin R → K) (score : (Fin R → K) → K) : K :=
-  sMin (sAdd (score base) (proposalPrice cfg p renewal prev best base score))
-    (cheapestCap (max 1 p.knobs.latGrid) (capCost cfg p renewal prev best score)).2
+  menuMinimum p prev best base (proposalPrice cfg p renewal prev best base score)
+    (capPrice cfg p renewal prev) score
 
 /-- Strict improvements replace the incumbent. A tie keeps its fee. -/
 def selectedFee (credit incumbent capped : K) : K :=
@@ -268,6 +285,32 @@ playback. Remove the winning fee once and keep the signed score change
 from applying the descent limiter and snapping the stored command. -/
 def offerExcess (offer fee best stored raw : K) : K :=
   sAdd (sSub (sSub offer fee) best) (sSub stored raw)
+
+/-- Compare choices on the same tenure. The ranking regret measures how
+much better a different offer would have been at the original fees.
+The signed price correction removes fees before counting late blocks.
+The restriction term compares the best feasible command with the
+unrestricted benchmark. The last field is the error before crediting
+the winning forecast's margin over each competing offer. -/
+structure MenuLoss (K : Type) where
+  regret : K
+  priceShift : K
+  restriction : K
+  beforeMargin : K
+
+def menuLoss (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
+    (prev : List (Fin R × K)) (best base raw : Fin R → K)
+    (forecast future : (Fin R → K) → K) (winnerFee benchmark : K) : MenuLoss K :=
+  let incumbent := proposalPrice cfg p renewal prev best base forecast
+  let delivered := fun x => future (projectOffer cfg p prev x)
+  let shift := fun x => sSub (delivered x) (forecast x)
+  let unpriced := menuMinimum p prev best base s0 (fun _ => s0)
+  let available := unpriced delivered
+  let priced := menuMinimum p prev best base incumbent (capPrice cfg p renewal prev) delivered
+  ⟨sSub (sAdd (delivered raw) winnerFee) priced,
+   sSub (sSub priced available) winnerFee,
+   sSub available benchmark,
+   sSub (shift raw) (unpriced shift)⟩
 
 /-- The exact feedback history passed to the selector. A timer rollover
 has already trimmed the completed rounds. Other updates use the open round. -/

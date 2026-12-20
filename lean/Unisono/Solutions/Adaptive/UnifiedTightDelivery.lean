@@ -54,7 +54,7 @@ open Unisono.Solutions.Adaptive.Unified (unifiedJumpRoughCap unifiedJumpRoughCap
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-  (floorPrice retainedDelivery syncAt levelMean levelSpread gridSpread)
+  (floorPrice retainedDelivery syncAt levelMean levelSpread gridSpread projectOffer)
 
 variable {H : Type} {R : ℕ}
 
@@ -3248,11 +3248,11 @@ theorem chooseBayesErm_total_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
     refine ⟨0, fun r => (bestForAnchor r 0).1, fun r => ?_, ?_⟩
     · refine ⟨?_, (hbest_prop r 0).2.1⟩
       have hle : AlgScalar.le p.weights.sync s0 = true := decide_eq_true hws0
-      unfold L_hat chooseBayesErm; dsimp only; rw [hle]; rfl
+      unfold L_hat chooseBayesErm chooseTableLevels; dsimp only; rw [hle]; rfl
     · refine Finset.sum_le_sum fun r _ => ?_
       have hL : L_hat r = gridPoint gN kn.maxLat (bestForAnchor r 0).1 := by
         have hle : AlgScalar.le p.weights.sync s0 = true := decide_eq_true hws0
-        unfold L_hat chooseBayesErm; dsimp only; rw [hle]; rfl
+        unfold L_hat chooseBayesErm chooseTableLevels; dsimp only; rw [hle]; rfl
       rw [hL, ← hspk_eq r 0 (bestForAnchor r 0).1, ← (hbest_prop r 0).1]
       refine ((hbest_prop r 0).2.2 j₀ hj₀).trans_eq ?_
       rw [hspk_eq r 0 j₀, hws_eq, zero_mul, zero_add]
@@ -3267,7 +3267,7 @@ theorem chooseBayesErm_total_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
     refine ⟨LmStar, fun r => (bestForAnchor r LmStar).1, fun r => ?_, ?_⟩
     · refine ⟨?_, (hbest_prop r LmStar).2.1⟩
       have hle : AlgScalar.le p.weights.sync s0 = false := decide_eq_false hws0
-      unfold L_hat chooseBayesErm; dsimp only; rw [hle]; rfl
+      unfold L_hat chooseBayesErm chooseTableLevels; dsimp only; rw [hle]; rfl
     · have hsum_eq : ∑ r : Fin R, (w.sync * (L_hat r - LmStar) ^ 2 + w.latency * L_hat r
             + w.tracking * (L_hat r - tgtLat) ^ 2 + missPen * (probTab r).getD (bestForAnchor r LmStar).1 1)
           = bestM.2 := by
@@ -3277,7 +3277,7 @@ theorem chooseBayesErm_total_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
         refine Finset.sum_congr rfl fun r _ => ?_
         have hL : L_hat r = gridPoint gN kn.maxLat (bestForAnchor r LmStar).1 := by
           have hle : AlgScalar.le p.weights.sync s0 = false := decide_eq_false hws0
-          unfold L_hat chooseBayesErm; dsimp only; rw [hle]; rfl
+          unfold L_hat chooseBayesErm chooseTableLevels; dsimp only; rw [hle]; rfl
         rw [hL, ← hspk_eq r LmStar (bestForAnchor r LmStar).1, (hbest_prop r LmStar).1]
       rw [hsum_eq]
       have hle_j0 : bestM.2 ≤ anchorScore j₀ := hm3 j₀ (List.mem_range.mpr (Nat.lt_succ_of_le hj₀))
@@ -4108,9 +4108,7 @@ of the actual command, never the command carried into the next round. -/
 def chooseLevelsGrid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : Fin R → ℝ :=
-  let raw := chooseLevelsHystRaw cfg p edges tgt win prev
-  if prev.isEmpty || allowDownwardJump cfg p then raw
-  else fun r => max (raw r) (gridSnap p (drainFloor p prev r))
+  projectOffer cfg p prev (chooseLevelsHystRaw cfg p edges tgt win prev)
 
 theorem chooseLevelsGrid_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
@@ -4124,7 +4122,7 @@ theorem chooseLevelsGrid_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     unfold gridSnap x
     dsimp only
     rw [gridFloorIdx_gridPoint hm (hj r).2]
-  unfold chooseLevelsGrid chooseLevelsHyst
+  unfold chooseLevelsGrid projectOffer chooseLevelsHyst
   split
   · rw [(hj r).1]; exact he
   · dsimp only
@@ -4147,8 +4145,27 @@ private theorem gridFloorIdx_bound (p : DerivedParams ℝ) (x : ℝ) :
   · exact Nat.min_le_left _ _
   · exact (Nat.sub_le _ _).trans (Nat.min_le_left _ _)
 
-/-- Every output of `chooseLevelsGrid` lies strictly on the quadratic grid `G(0)..G(gN)` and is
-componentwise `≥ chooseLevelsHystRaw`. -/
+omit [DecidableEq H] in
+theorem projectOffer_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prevLevels : List (Fin R × ℝ)) (raw : Fin R → ℝ) {jRaw : Fin R → ℕ}
+    (hjRaw : ∀ r, raw r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (jRaw r) ∧
+      jRaw r ≤ max 1 p.knobs.latGrid) :
+    let gN := max 1 p.knobs.latGrid
+    ∃ j : Fin R → ℕ, ∀ r, projectOffer cfg p prevLevels raw r =
+      gridPoint gN p.knobs.maxLat (j r) ∧ j r ≤ gN := by
+  intro gN
+  unfold projectOffer
+  split_ifs
+  · exact ⟨jRaw, hjRaw⟩
+  · let jf (r : Fin R) := gridFloorIdx gN p.knobs.maxLat (drainFloor p prevLevels r)
+    refine ⟨fun r => if raw r ≤ gridPoint gN p.knobs.maxLat (jf r)
+      then jf r else jRaw r, fun r => ?_⟩
+    dsimp only
+    split
+    next h => exact ⟨max_eq_right h, gridFloorIdx_bound p _⟩
+    next h => exact ⟨(max_eq_left (le_of_not_ge h)).trans (hjRaw r).1, (hjRaw r).2⟩
+
+/-- The actual conservative projection is on the latency grid. -/
 theorem chooseLevelsGrid_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
@@ -4157,19 +4174,8 @@ theorem chooseLevelsGrid_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     ∃ jCh : Fin R → ℕ, ∀ r : Fin R,
       chooseLevelsGrid cfg p edges tgtLat winStats prevLevels r
         = gridPoint gN p.knobs.maxLat (jCh r) ∧ jCh r ≤ gN := by
-  intro gN
-  obtain ⟨jRaw, hjRaw⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws
-  unfold chooseLevelsGrid
-  split_ifs
-  · exact ⟨jRaw, hjRaw⟩
-  · let jf (r : Fin R) := gridFloorIdx gN p.knobs.maxLat (drainFloor p prevLevels r)
-    let raw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
-    refine ⟨fun r => if raw r ≤ gridPoint gN p.knobs.maxLat (jf r)
-      then jf r else jRaw r, fun r => ?_⟩
-    dsimp only
-    split
-    next h => exact ⟨max_eq_right h, gridFloorIdx_bound p _⟩
-    next h => exact ⟨(max_eq_left (le_of_not_ge h)).trans (hjRaw r).1, (hjRaw r).2⟩
+  obtain ⟨_, hi⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws
+  exact projectOffer_grid_mem cfg p prevLevels _ hi
 
 /-- Exact characterization of `evalBayesErmScore` on any grid vector `lv r = G(jLv r)`:
 it equals the minimum over grid anchors `m ≤ gN` of the coupled 6-weight sum (with `m = 0` when
@@ -4259,12 +4265,10 @@ theorem evalBayesErmScore_grid_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     · exact ⟨m, Nat.lt_succ_iff.mp (List.mem_range.mp hm), heqm, fun m' hm' =>
         hle_all m' (List.mem_range.mpr (Nat.lt_succ_of_le hm'))⟩
 
-/-- **Universal grid optimality of `chooseBayesErm` (`chooseBayesErm_le_any_grid`):**
-for ANY grid anchor `m₀ ≤ gN` and ANY per-speaker grid vector `jCand : Fin R → ℕ` (`jCand r ≤ gN`),
-`evalBayesErmScore (chooseBayesErm ...) ≤ ∑ r, spkCost r (G m₀) (jCand r)` (zero rounding loss!). -/
-theorem chooseBayesErm_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
-    (winStats : Fin R → AlgSpeakerStats ℝ)
+/-- The coupled grid search works for any delivery table, including the
+future receipt table used for a hindsight comparison. -/
+theorem chooseTableLevels_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (probTab : Fin R → List ℝ) (tgtLat : ℝ)
     {m₀ : ℕ} (hm₀ : m₀ ≤ max 1 p.knobs.latGrid)
     {jCand : Fin R → ℕ} (hjCand : ∀ r, jCand r ≤ max 1 p.knobs.latGrid)
     (hmax : 0 < p.knobs.maxLat) (hws : 0 ≤ p.weights.sync) :
@@ -4273,14 +4277,13 @@ theorem chooseBayesErm_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     let gN := max 1 kn.latGrid
     let blkRate := cfg.rate / (cfg.capBlock : ℝ)
     let missPen := w.missed * cfg.rate + w.discontinuities * blkRate
-    let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
-    evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
+    evalBayesErmScore cfg p probTab tgtLat (chooseTableLevels cfg p probTab tgtLat)
       ≤ ∑ r : Fin R, (w.sync * (gridPoint gN kn.maxLat (jCand r) - gridPoint gN kn.maxLat m₀) ^ 2
           + w.latency * gridPoint gN kn.maxLat (jCand r)
           + w.tracking * (gridPoint gN kn.maxLat (jCand r) - tgtLat) ^ 2
           + missPen * (probTab r).getD (jCand r) 1) := by
-  intro kn w gN blkRate missPen probTab
-  set Lnew := chooseBayesErm cfg p edges tgtLat winStats
+  intro kn w gN blkRate missPen
+  set Lnew := chooseTableLevels cfg p probTab tgtLat
   let spkCost (r : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
     let L := gridPoint gN kn.maxLat j
     let dSync := L - Lm
@@ -4323,7 +4326,7 @@ theorem chooseBayesErm_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     have hgrid : ∀ r, Lnew r = gridPoint gN kn.maxLat (bestForAnchor r 0).1
         ∧ (bestForAnchor r 0).1 ≤ gN := fun r => by
       refine ⟨?_, (hbest_prop r 0).2.1⟩
-      unfold Lnew chooseBayesErm; dsimp only; rw [hle]; rfl
+      unfold Lnew chooseTableLevels; dsimp only; rw [hle]; rfl
     obtain ⟨mStar, _, heq, _⟩ := evalBayesErmScore_grid_eq cfg p probTab tgtLat hgrid hmax hws
     rw [heq]
     refine Finset.sum_le_sum fun r _ => ?_
@@ -4360,7 +4363,7 @@ theorem chooseBayesErm_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     have hgrid : ∀ r, Lnew r = gridPoint gN kn.maxLat (bestForAnchor r LmStar).1
         ∧ (bestForAnchor r LmStar).1 ≤ gN := fun r => by
       refine ⟨?_, (hbest_prop r LmStar).2.1⟩
-      unfold Lnew chooseBayesErm; dsimp only; rw [hle]; rfl
+      unfold Lnew chooseTableLevels; dsimp only; rw [hle]; rfl
     obtain ⟨_, _, _, hmin_all⟩ := evalBayesErmScore_grid_eq cfg p probTab tgtLat hgrid hmax hws
     refine (hmin_all bestM.1 hbestM_le).trans ?_
     have hsum_eq : ∑ r : Fin R, (w.sync * (Lnew r - LmStar) ^ 2 + w.latency * Lnew r
@@ -4375,6 +4378,29 @@ theorem chooseBayesErm_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     refine Finset.sum_le_sum fun r _ => ?_
     rw [← hspk_eq r (gridPoint gN kn.maxLat m₀) (jCand r)]
     exact (hbest_prop r (gridPoint gN kn.maxLat m₀)).2.2 (jCand r) (hjCand r)
+
+/-- **Universal grid optimality of `chooseBayesErm` (`chooseBayesErm_le_any_grid`):**
+for ANY grid anchor `m₀ ≤ gN` and ANY per-speaker grid vector `jCand : Fin R → ℕ` (`jCand r ≤ gN`),
+`evalBayesErmScore (chooseBayesErm ...) ≤ ∑ r, spkCost r (G m₀) (jCand r)` (zero rounding loss!). -/
+theorem chooseBayesErm_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
+    (winStats : Fin R → AlgSpeakerStats ℝ)
+    {m₀ : ℕ} (hm₀ : m₀ ≤ max 1 p.knobs.latGrid)
+    {jCand : Fin R → ℕ} (hjCand : ∀ r, jCand r ≤ max 1 p.knobs.latGrid)
+    (hmax : 0 < p.knobs.maxLat) (hws : 0 ≤ p.weights.sync) :
+    let kn := p.knobs
+    let w := p.weights
+    let gN := max 1 kn.latGrid
+    let blkRate := cfg.rate / (cfg.capBlock : ℝ)
+    let missPen := w.missed * cfg.rate + w.discontinuities * blkRate
+    let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+    evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
+      ≤ ∑ r : Fin R, (w.sync * (gridPoint gN kn.maxLat (jCand r) - gridPoint gN kn.maxLat m₀) ^ 2
+          + w.latency * gridPoint gN kn.maxLat (jCand r)
+          + w.tracking * (gridPoint gN kn.maxLat (jCand r) - tgtLat) ^ 2
+          + missPen * (probTab r).getD (jCand r) 1) :=
+  chooseTableLevels_le_any_grid cfg p
+    (fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)) tgtLat hm₀ hjCand hmax hws
 
 /-- Observed contribution to the miss probability, diluted by the model's
 effective block count. Missing blocks remain in the numerator at every level. -/
@@ -5258,7 +5284,7 @@ theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     · exact le_rfl
     · exact mul_nonneg (Nat.cast_nonneg R)
         (add_nonneg (mul_nonneg hwl hmax.le) (mul_nonneg hwt (sq_nonneg _)))
-  unfold chooseLevelsGrid gridDrainSpread
+  unfold chooseLevelsGrid projectOffer gridDrainSpread
   dsimp only
   split_ifs with hskip
   · simp only [hprice, retainedDelivery_eq, sub_self, mul_zero,
@@ -5456,7 +5482,7 @@ theorem chooseLevelsGrid_pPred_le_of_lt (cfg : AlgConfig H R ℝ) (p : DerivedPa
     positivity
   have hch_ge : ∃ jCh : Fin R → ℕ,
       (∀ r, Lch r = gridPoint gN kn.maxLat (jCh r) ∧ jCh r ≤ gN ∧ jRaw r ≤ jCh r) := by
-    dsimp only [Lch]; unfold chooseLevelsGrid
+    dsimp only [Lch]; unfold chooseLevelsGrid projectOffer
     split_ifs
     · exact ⟨jRaw, fun r => ⟨(hjRaw r).1, (hjRaw r).2, le_rfl⟩⟩
     · let jf (r : Fin R) := gridFloorIdx gN kn.maxLat (drainFloor p prevLevels r)

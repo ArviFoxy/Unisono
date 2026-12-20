@@ -892,12 +892,17 @@ packets. The signed fractional adjustment is accounted for separately. -/
 def onTimeScore (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (t : AlgState H R ℝ) : ℝ :=
   evalBayesErmScore cfg p (fun _ => onTimeTable p.knobs.latGrid) t.lastTarget (storedGrid p t)
 
-private theorem applied_sub_onTime (hk : TightKnobsValid kn) (s t : AlgState H R ℝ)
-    (past : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ) (lo hi : ℕ) :
+/-- Physical score at the stored grid command, independent of the
+historical table and of the rival used in a comparison. -/
+def deliveredScore (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (t : AlgState H R ℝ) (future : Fin R → AlgSpeakerStats ℝ) : ℝ :=
+  evalBayesErmScore cfg p (fun r => rawTable p.knobs.latGrid (future r)) t.lastTarget (storedGrid p t)
+
+private theorem applied_sub_onTime (hk : TightKnobsValid kn) (t : AlgState H R ℝ) (lo hi : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let future := deliveredWindow dep la c kn w lo hi
-    (storedTerms cfg p s t past future alt).applied - onTimeScore cfg p t =
+    deliveredScore cfg p t future - onTimeScore cfg p t =
       ∑ r, gridPenalty cfg p * ((lateAtCommand dep la c kn w t lo hi r : ℝ) / ((hi-lo : ℕ) : ℝ)) := by
   intro cfg p future
   let g := max 1 kn.latGrid
@@ -909,8 +914,8 @@ private theorem applied_sub_onTime (hk : TightKnobsValid kn) (s t : AlgState H R
     split <;> omega
   have hgrid (r : Fin R) : storedGrid p t r = gridPoint (max 1 p.knobs.latGrid)
       p.knobs.maxLat (i r) ∧ i r ≤ max 1 p.knobs.latGrid := ⟨rfl, hi' r⟩
-  dsimp only [storedTerms, compareWindow, onTimeScore]
-  rw [evalBayesErmScoreList_eq, score_table_sub cfg p t.lastTarget _ _ _ hgrid
+  dsimp only [deliveredScore, onTimeScore]
+  rw [score_table_sub cfg p t.lastTarget _ _ _ hgrid
     hk.maxLat_pos c.sync.coe_nonneg]
   refine Finset.sum_congr rfl fun r _ => ?_
   have hz : (onTimeTable kn.latGrid : List ℝ).getD (i r) 1 = 0 := by
@@ -956,9 +961,195 @@ theorem commitmentLateCount_eq (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : 
   intro cfg p t d
   dsimp only [d, commitmentLateCount, deliveryComparison]
   split
-  · rw [applied_sub_onTime dep la c kn w hk, Nat.cast_sum, Finset.mul_sum, Finset.mul_sum]
+  · dsimp only [storedTerms, compareWindow]
+    rw [evalBayesErmScoreList_eq, ← deliveredScore, applied_sub_onTime dep la c kn w hk,
+      Nat.cast_sum, Finset.mul_sum, Finset.mul_sum]
     exact Finset.sum_congr rfl fun r _ => late_scale dep la c kn w t _ _ r _ _
   · rw [Nat.cast_zero, mul_zero, zero_mul]
+
+omit [DecidableEq H] in
+/-- Re-score an offer without changing its membership or the fee
+attached by the sender. With a zero price this also proves the result
+for the unpriced benchmark on the very same set. -/
+private theorem menuMinimum_image (p : DerivedParams ℝ) (prev : List (Fin R × ℝ))
+    (best base : Fin R → ℝ) (inc : ℝ) (fee score : (Fin R → ℝ) → ℝ) (price : ℝ → ℝ) :
+    IsLeast ((fun a => score a.1 + price a.2) '' pricedOffers p prev best base inc fee)
+      (menuMinimum p prev best base (price inc) (fun x => price (fee x)) score) := by
+  rw [pricedOffers, Set.image_insert_eq, Set.image_image]
+  exact minimumWithCaps_isLeast (max 1 p.knobs.latGrid)
+    (fun j => let x := cappedLevels p prev best j; score x + price (fee x)) _
+
+/-- Take the maximum of the adverse relative errors after crediting
+each rival's forecast deficit. This removes common changes in score
+and charges nothing when every rival stays behind the chosen offer. -/
+def MenuLoss.Margins (loss : MenuLoss ℝ) (offers : Set ((Fin R → ℝ) × ℝ))
+    (raw : Fin R → ℝ) (winnerFee : ℝ) (forecast delivered : (Fin R → ℝ) → ℝ) : Prop :=
+  let shift := fun x => delivered x - forecast x
+  let margin := fun a : (Fin R → ℝ) × ℝ => forecast a.1 + a.2 - (forecast raw + winnerFee)
+  (∀ a ∈ offers, 0 ≤ margin a) ∧
+    IsGreatest ((fun a => shift raw - shift a.1 - margin a) '' offers) loss.regret ∧
+    0 ≤ loss.regret ∧ loss.regret ≤ loss.beforeMargin ∧
+    0 ≤ loss.regret + loss.priceShift ∧ 0 ≤ loss.restriction
+
+omit [DecidableEq H] in
+private theorem menuLoss_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base raw : Fin R → ℝ)
+    (forecast future : (Fin R → ℝ) → ℝ) (winnerFee benchmark : ℝ) :
+    let inc := proposalPrice cfg p renewal prev best base forecast
+    let fee := capPrice cfg p renewal prev
+    let offers := pricedOffers p prev best base inc fee
+    let delivered := fun x => future (projectOffer cfg p prev x)
+    let loss := menuLoss cfg p renewal prev best base raw forecast future winnerFee benchmark
+    (raw,winnerFee) ∈ offers →
+    forecast raw + winnerFee = minimumOffer cfg p renewal prev best base forecast →
+    (∀ a ∈ offers, benchmark ≤ delivered a.1) →
+    MenuLoss.Margins loss offers raw winnerFee forecast delivered := by
+  intro inc fee offers delivered loss hw he href
+  let shift := fun x => delivered x - forecast x
+  let margin := fun a : (Fin R → ℝ) × ℝ => forecast a.1 + a.2 - (forecast raw + winnerFee)
+  let priced := menuMinimum p prev best base inc fee delivered
+  let free := menuMinimum p prev best base 0 (fun _ => 0)
+  have hm (a) (ha : a ∈ offers) : 0 ≤ margin a := by
+    refine sub_nonneg.mpr (he.trans_le ?_)
+    exact (menuMinimum_image p prev best base inc fee forecast id).2 ⟨a,ha,rfl⟩
+  have hp := menuMinimum_image p prev best base inc fee delivered id
+  have hf (f) : IsLeast ((fun a => f a.1) '' offers) (free f) := by
+    simpa only [add_zero] using menuMinimum_image p prev best base inc fee f (fun _ => 0)
+  obtain ⟨a,ha,ea⟩ := hp.1
+  change delivered a.1 + a.2 = priced at ea
+  have bound (b) (hb : b ∈ offers) : priced ≤ delivered b.1 + b.2 :=
+    hp.2 ⟨b,hb,rfl⟩
+  change (∀ a ∈ offers, 0 ≤ margin a) ∧
+    IsGreatest ((fun b => shift raw - shift b.1 - margin b) '' offers)
+      (delivered raw + winnerFee - priced) ∧
+    0 ≤ delivered raw + winnerFee - priced ∧
+    delivered raw + winnerFee - priced ≤ shift raw - free shift ∧
+    0 ≤ delivered raw + winnerFee - priced + (priced - free delivered - winnerFee) ∧
+    0 ≤ free delivered - benchmark
+  refine ⟨hm, ⟨⟨a,ha,?_⟩, ?_⟩, sub_nonneg.mpr (bound _ hw), ?_, ?_, ?_⟩
+  · dsimp only [margin, shift]
+    linarith only [ea]
+  · rintro _ ⟨b,hb,rfl⟩
+    dsimp only [margin, shift]
+    linarith only [bound _ hb]
+  · have h := hm _ ha
+    have ht : free shift ≤ shift a.1 := (hf shift).2 ⟨a,ha,rfl⟩
+    unfold margin at h
+    unfold shift at ht ⊢
+    linarith only [ea,h,ht]
+  · have h : free delivered ≤ delivered raw := (hf delivered).2 ⟨_,hw,rfl⟩
+    linarith only [h]
+  · obtain ⟨b,hb,eb⟩ := (hf delivered).1
+    exact sub_nonneg.mpr ((href _ hb).trans_eq eb)
+
+/-- The offer set, forecast and fees are computed before delivery.
+Only the scoring table and the benchmark look at the later receipts. -/
+structure OfferReview (R : ℕ) where
+  offers : Set ((Fin R → ℝ) × ℝ)
+  raw : Fin R → ℝ
+  fee : ℝ
+  forecast : (Fin R → ℝ) → ℝ
+  delivered : (Fin R → ℝ) → ℝ
+  benchmark : ℝ
+  loss : MenuLoss ℝ
+
+def senderReview (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ) : OfferReview R :=
+  let win := decisionStats p s t
+  let score := evalBayesErmScore cfg p
+    (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+  let renewal := probeRenewal cfg p t.edges
+  let best := chooseBayesErm cfg p t.edges t.lastTarget win
+  let base := chooseLevelsHystBase cfg p t.edges t.lastTarget win s.levels
+  let x := refineLevels cfg p renewal s.levels best base score
+  let inc := proposalPrice cfg p renewal s.levels best base score
+  let price := capPrice cfg p renewal s.levels
+  let fee := selectedFee x.2 inc (price x.1)
+  let future := evalBayesErmScore cfg p receipts t.lastTarget
+  let ref := future (chooseTableLevels cfg p receipts t.lastTarget)
+  ⟨pricedOffers p s.levels best base inc price, x.1, fee, score,
+    fun y => future (projectOffer cfg p s.levels y), ref,
+    menuLoss cfg p renewal s.levels best base x.1 score future fee ref⟩
+
+/-- The unrestricted benchmark is a lower bound even if each feasible
+offer is projected through the actual descent limiter. The sender needs
+no access to the benchmark or the realized errors. -/
+theorem senderReview_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    MenuLoss.Margins m.loss m.offers m.raw m.fee m.forecast m.delivered := by
+  let win := decisionStats p s t
+  have hw := chooseLevelsHystRaw_minimum cfg p t.edges t.lastTarget win s.levels hmax hs
+  dsimp only [senderReview]
+  apply menuLoss_margins
+  · exact hw.2.2
+  · exact hw.1
+  intro a ha
+  have hg : ∃ j : Fin R → ℕ, ∀ r, a.1 r =
+      gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (j r) ∧ j r ≤ max 1 p.knobs.latGrid := by
+    rcases ha with rfl | ⟨k,hk,rfl⟩
+    · exact chooseLevelsHystBase_grid_mem cfg p t.edges t.lastTarget win s.levels hs
+    · exact cappedLevels_grid_mem cfg p t.edges t.lastTarget win s.levels hs k hk
+  obtain ⟨_,hj⟩ := hg
+  obtain ⟨_,hy⟩ := projectOffer_grid_mem cfg p s.levels a.1 hj
+  exact table_min_le cfg p receipts t.lastTarget _ hy hmax hs
+
+/-- A rival can overtake the chosen command only by overcoming its
+original score deficit. Ties use the fee of the actual winning offer. -/
+theorem senderReview_regret_eq_zero_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    let shift := fun x => m.delivered x - m.forecast x
+    m.loss.regret = 0 ↔ ∀ a ∈ m.offers, shift m.raw - shift a.1 ≤
+      m.forecast a.1 + a.2 - (m.forecast m.raw + m.fee) := by
+  intro m shift
+  obtain ⟨_,hmax',hn,_⟩ := senderReview_margins cfg p s t receipts hmax hs
+  constructor
+  · intro hz a ha
+    exact sub_nonpos.mp ((hmax'.2 ⟨a,ha,rfl⟩).trans_eq hz)
+  · intro h
+    obtain ⟨a,ha,he⟩ := hmax'.1
+    exact le_antisymm (he.symm.trans_le (sub_nonpos.mpr (h a ha))) hn
+
+/-- Restore the unrestricted benchmark, then account separately for
+missing offers, ranking errors and the signed effect of pricing. -/
+def OfferReview.score (m : OfferReview R) (ranking : ℝ) : ℝ :=
+  m.benchmark + m.loss.restriction + (ranking + m.loss.priceShift)
+
+omit [DecidableEq H] in
+private theorem menuLoss_total (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base raw : Fin R → ℝ)
+    (forecast future : (Fin R → ℝ) → ℝ) (winnerFee benchmark : ℝ) :
+    let loss := menuLoss cfg p renewal prev best base raw forecast future winnerFee benchmark
+    benchmark + loss.restriction + (loss.regret + loss.priceShift) =
+      future (projectOffer cfg p prev raw) := by
+  have balance (paid free actual : ℝ) :
+      benchmark + (free - benchmark) +
+        ((actual + winnerFee - paid) + (paid - free - winnerFee)) = actual := by ring
+  exact balance _ _ _
+
+/-- On a sender transition, the ranking regret with margins gives the
+exact stored grid score. Dropping the margins gives an upper bound. -/
+theorem senderReview_transfer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (future : Fin R → AlgSpeakerStats ℝ)
+    (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (hgrid : storedGrid p t =
+      chooseLevelsGrid cfg p t.edges t.lastTarget (decisionStats p s t) s.levels) :
+    let m := senderReview cfg p s t (fun r => rawTable p.knobs.latGrid (future r))
+    deliveredScore cfg p t future = m.score m.loss.regret ∧
+      m.score m.loss.regret ≤ m.score m.loss.beforeMargin := by
+  intro m
+  obtain ⟨_,_,_,h,_⟩ := senderReview_margins cfg p s t
+    (fun r => rawTable p.knobs.latGrid (future r)) hmax hs
+  refine ⟨?_, add_le_add le_rfl (add_le_add h le_rfl)⟩
+  rw [deliveredScore, hgrid]
+  exact (menuLoss_total cfg p (probeRenewal cfg p t.edges) s.levels
+    (chooseBayesErm cfg p t.edges t.lastTarget (decisionStats p s t))
+    (chooseLevelsHystBase cfg p t.edges t.lastTarget (decisionStats p s t) s.levels)
+    m.raw m.forecast (evalBayesErmScore cfg p
+      (fun r => rawTable p.knobs.latGrid (future r)) t.lastTarget) m.fee m.benchmark).symm
 
 /-- Local minimum transferred to the forecast at the stored command.
 The raw minimizer can be changed by the descent limiter. Keep that
@@ -1086,6 +1277,46 @@ theorem commitmentLateCount_eq_allowance (hk : TightKnobsValid kn) (lo hi N n : 
   unfold DeliveryComparison.gap
   ring
 
+/-- Price the same physical blocks twice, first crediting each rival's
+forecast deficit and then dropping that credit. The delivered table
+supplies the unrestricted benchmark, with no comparator to tune. -/
+def commitmentMenu (lo hi N n : ℕ) : ℝ × ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w n
+  let t := senderAt dep la c kn w (n+1)
+  if committed s t then
+    let span := commitmentRange dep la c kn w lo hi N n
+    let future := deliveredWindow dep la c kn w span.1 span.2
+    let m := senderReview cfg p s t (fun r => rawTable p.knobs.latGrid (future r))
+    let weight := ((span.2 - span.1 : ℕ) : ℝ) / (((hi-lo)*R : ℕ) : ℝ)
+    let charge := fun rank => weight * (m.score rank - onTimeScore cfg p t)
+    (charge m.loss.regret, charge m.loss.beforeMargin)
+  else (0,0)
+
+/-- The margin-aware charge recovers the physical late count in price
+units, even on an empty tenure or a skipped event. -/
+theorem commitmentMenu_spec (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let a := commitmentMenu dep la c kn w lo hi N n
+    gridPenalty cfg p / (((hi-lo)*R : ℕ) : ℝ) *
+      (commitmentLateCount dep la c kn w lo hi N n : ℝ) = a.1 ∧ a.1 ≤ a.2 := by
+  intro cfg p
+  dsimp only [commitmentMenu, commitmentLateCount]
+  split
+  next hc =>
+    let t := senderAt dep la c kn w (n+1)
+    let span := commitmentRange dep la c kn w lo hi N n
+    obtain ⟨he,hl⟩ := senderReview_transfer cfg p (senderAt dep la c kn w n) t
+      (deliveredWindow dep la c kn w span.1 span.2) hk.maxLat_pos c.sync.coe_nonneg
+      (sender_grid_eq dep la c kn w hk n hc)
+    refine ⟨?_, mul_le_mul_of_nonneg_left (sub_le_sub hl le_rfl)
+      (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))⟩
+    rw [← he, applied_sub_onTime dep la c kn w hk, Nat.cast_sum, Finset.mul_sum, Finset.mul_sum]
+    exact Finset.sum_congr rfl fun r _ => late_scale dep la c kn w t _ _ r _ _
+  · simp only [Nat.cast_zero, mul_zero, le_refl, and_self]
+
 theorem commitmentLateCount_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1112,6 +1343,30 @@ theorem unified_commitmentLateCount_le (dep : Deployment H R) (la : ℕ+) (c : W
   rw [Nat.cast_sum, Finset.mul_sum]
   exact Finset.sum_le_sum fun n _ =>
     commitmentLateCount_le dep la c kn (unifiedWorld dep ω) hk (lo ω) (hi ω) (N ω) n (j ω n)
+
+/-- Under the full prior the measured late charge is exactly the
+margin-aware charge, and is bounded above by ignoring all margins.
+The event and source cutoffs can depend on the whole trajectory. -/
+theorem unified_commitmentMenu_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ) :
+    let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+    let budget := fun f : ℝ × ℝ → ℝ => ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω),
+      f (commitmentMenu dep la c kn (unifiedWorld dep ω)
+        (lo ω) (hi ω) (N ω) n)) ∂unifiedMeasure
+    (∫⁻ ω, ENNReal.ofReal (pen / (((hi ω - lo ω)*R : ℕ) : ℝ) *
+      ((∑ n ∈ Finset.range (N ω), commitmentLateCount dep la c kn (unifiedWorld dep ω)
+        (lo ω) (hi ω) (N ω) n : ℕ) : ℝ)) ∂unifiedMeasure) = budget Prod.fst ∧
+        budget Prod.fst ≤ budget Prod.snd := by
+  intro pen budget
+  have h (ω n) := commitmentMenu_spec dep la c kn (unifiedWorld dep ω) hk
+    (lo ω) (hi ω) (N ω) n
+  constructor
+  · refine congrArg (fun f => ∫⁻ ω, f ω ∂unifiedMeasure) (funext fun ω => ?_)
+    refine congrArg ENNReal.ofReal ?_
+    rw [Nat.cast_sum, Finset.mul_sum]
+    exact Finset.sum_congr rfl fun n _ => (h ω n).1
+  · exact MeasureTheory.lintegral_mono fun ω => ENNReal.ofReal_le_ofReal
+      (Finset.sum_le_sum fun n _ => (h ω n).2)
 
 /-- A single attempted window passes at a given grid price exactly when
 the physical histogram used for the sender comparison has zero misses

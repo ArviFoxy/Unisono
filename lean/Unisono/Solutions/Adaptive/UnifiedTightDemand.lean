@@ -515,11 +515,11 @@ variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Wei
 
 /-- Convert the weighted sender bound to speaker-blocks before applying
 the block size. The zero-price case retains the physical count. -/
-def commitmentBlockLimit (kn : TightKnobs ℝ) (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) : ℝ :=
+def commitmentBlockLimit (kn : TightKnobs ℝ) (lo hi N : ℕ) : ℝ :=
   let w := unifiedWorld dep p
   let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
   lateBlockLimit pen ((hi-lo)*R)
-    (∑ n ∈ range N, commitmentLateAllowance dep la c kn w lo hi N n (j n))
+    (∑ n ∈ range N, (commitmentMenu dep la c kn w lo hi N n).1)
     (∑ n ∈ range N, commitmentLateCount dep la c kn w lo hi N n)
 
 omit [Fintype H] in
@@ -527,10 +527,10 @@ include hk in
 /-- The local decision comparison, including its signed corrections,
 recovers the physical count before handover and request adjustments.
 Empty windows and zero weights do not require dividing by a price. -/
-theorem commitmentBlockLimit_eq (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
+theorem commitmentBlockLimit_eq (lo hi N : ℕ) :
     let w := unifiedWorld dep p
     ((∑ n ∈ range N, commitmentLateCount dep la c kn w lo hi N n : ℕ) : ℝ)
-      = commitmentBlockLimit dep la c p kn lo hi N j := by
+      = commitmentBlockLimit dep la c p kn lo hi N := by
   intro w
   dsimp only [commitmentBlockLimit, lateBlockLimit]
   split
@@ -539,7 +539,7 @@ theorem commitmentBlockLimit_eq (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
   next h =>
     refine (eq_div_iff (ne_of_gt (of_decide_eq_true h))).mpr ?_
     rw [mul_comm, Nat.cast_sum, mul_sum]
-    exact sum_congr rfl fun n _ => commitmentLateCount_eq_allowance dep la c kn w hk lo hi N n (j n)
+    exact sum_congr rfl fun n _ => (commitmentMenu_spec dep la c kn w hk lo hi N n).1
   · rfl
 
 def speakerAdjustment (r : Fin R) (B I : Finset ℕ) : ℝ :=
@@ -561,22 +561,22 @@ theorem scheduled_sum (r : Fin R) (B I : Finset ℕ) :
 speaker-block, add uncovered late handovers, and restore the actual
 number of requests with the signed adjustment. -/
 def commitmentFrameLimit (B : Finset ℕ) (I : Fin R → Finset ℕ)
-    (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) : ℝ :=
+    (lo hi N : ℕ) : ℝ :=
   ((AlgConfig.ofDeployment dep).capBlock : ℝ) *
-    (commitmentBlockLimit dep la c p kn lo hi N j +
+    (commitmentBlockLimit dep la c p kn lo hi N +
       ((∑ r, outsideCommitments dep la c hk p B lo hi N r : ℕ) : ℝ)) +
     ∑ r, speakerAdjustment dep la c hk p r B (I r)
 
 theorem scheduled_le_commitment (B : Finset ℕ) (I : Fin R → Finset ℕ)
-    (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
+    (lo hi N : ℕ) :
     ((∑ r, ∑ k ∈ I r, scheduledMaximum dep la c hk p r k : ℕ) : ℝ) ≤
-      commitmentFrameLimit dep la c hk p B I lo hi N j := by
+      commitmentFrameLimit dep la c hk p B I lo hi N := by
   rw [Nat.cast_sum]
   simp_rw [fun r => scheduled_sum dep la c hk p r B (I r)]
   rw [sum_add_distrib, ← mul_sum, ← Nat.cast_sum]
   refine add_le_add (mul_le_mul_of_nonneg_left ?_ (Nat.cast_nonneg _)) le_rfl
   have h := Nat.cast_le (α := ℝ) |>.mpr (handoverLate_sum dep la c hk p B lo hi N)
-  rw [Nat.cast_add, commitmentBlockLimit_eq dep la c hk p lo hi N j] at h
+  rw [Nat.cast_add, commitmentBlockLimit_eq dep la c hk p lo hi N] at h
   exact h
 
 end PlaybackAllowance
@@ -605,46 +605,42 @@ theorem unifiedTightSolution_longRun_missed_demand :
   exact Nat.cast_le.mpr (Nat.le_add_right _ _)
 
 /-- Keep delivery charges and signed request corrections together on each path. -/
-def commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ)
-    (j : ℕ → Fin R → ℕ) : ℝ≥0∞ :=
+def commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (commitmentFrameLimit dep la c hk p (handoversBefore dep p T)
-    (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r))) lo hi N j)
+    (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r))) lo hi N)
 
-theorem scheduled_le_commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ)
-    (j : ℕ → Fin R → ℕ) :
+theorem scheduled_le_commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
     (unifiedWorld dep p).accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T ≤
-      commitmentOutputs dep la c hk T p lo hi N j := by
+      commitmentOutputs dep la c hk T p lo hi N := by
   unfold commitmentOutputs
   rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
   refine mul_le_mul_right ?_ _
   have h := scheduled_le_commitment dep la c hk p (handoversBefore dep p T)
     (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r)))
-    lo hi N j
+    lo hi N
   refine le_trans ?_ (ENNReal.ofReal_le_ofReal h)
   rw [ENNReal.ofReal_natCast]
   simp only [Nat.cast_sum, le_refl]
 
 /-- Average the sender's priced delivery terms and the signed request
-corrections together, before taking the long-run limit. The comparator,
-source bounds and event horizon may depend on the full trajectory. -/
-def commitmentPlaybackRate (lo hi N : Time → UnifiedSpace H R → ℕ)
-    (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) : ℝ≥0∞ :=
+corrections together, before taking the long-run limit. Source bounds
+and the event horizon may depend on the full trajectory. -/
+def commitmentPlaybackRate (lo hi N : Time → UnifiedSpace H R → ℕ) : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p, commitmentOutputs dep la c hk T p
-    (lo T p) (hi T p) (N T p) (j T p) ∂unifiedMeasure
+    (lo T p) (hi T p) (N T p) ∂unifiedMeasure
 
 /-- Full-prior missed playback for the networked controller. No coverage,
 delivery or no-eviction hypothesis is required. The right side still
-contains trajectory-dependent changes in the delivery tables, actual
+contains trajectory-dependent ranking and restriction losses, actual
 request counts and the other causes of missed playback. -/
-theorem unifiedTightSolution_longRun_missed_commitments (lo hi N : Time → UnifiedSpace H R → ℕ)
-    (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) :
+theorem unifiedTightSolution_longRun_missed_commitments (lo hi N : Time → UnifiedSpace H R → ℕ) :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
-      commitmentPlaybackRate dep la c hk lo hi N j := by
+      commitmentPlaybackRate dep la c hk lo hi N := by
   refine (unifiedTightSolution_longRun_missed_scheduled dep la c hk).trans ?_
   unfold inputRate commitmentPlaybackRate longRun
   refine limsup_le_limsup (Eventually.of_forall fun T =>
     ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
-  exact scheduled_le_commitmentOutputs dep la c hk T p (lo T p) (hi T p) (N T p) (j T p)
+  exact scheduled_le_commitmentOutputs dep la c hk T p (lo T p) (hi T p) (N T p)
 
 end Prior
 

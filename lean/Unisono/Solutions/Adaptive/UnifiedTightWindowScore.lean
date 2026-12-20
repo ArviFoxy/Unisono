@@ -274,6 +274,20 @@ theorem score_table_sub (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt :
     rw [← Finset.sum_sub_distrib]
     exact le_of_eq (Finset.sum_congr rfl fun _ _ => by rw [add_sub_add_left_eq_sub, mul_sub])
 
+/-- Forecast and hindsight use one minimizer, with no distributional
+conditions on the table or on the chronology of the observations. -/
+theorem table_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (q : Fin R → List ℝ) (tgt : ℝ)
+    (lv : Fin R → ℝ) {i : Fin R → ℕ}
+    (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
+      i r ≤ max 1 p.knobs.latGrid) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    evalBayesErmScore cfg p q tgt (chooseTableLevels cfg p q tgt) ≤
+      evalBayesErmScore cfg p q tgt lv := by
+  obtain ⟨a, ha, ea, _⟩ := evalBayesErmScore_grid_eq cfg p q tgt hi hmax hs
+  rw [ea]
+  refine (chooseTableLevels_le_any_grid cfg p q tgt ha (fun r => (hi r).2) hmax hs).trans_eq ?_
+  exact Finset.sum_congr rfl fun r _ => by rw [(hi r).1]
+
 /-- The forecast minimizer is no worse than an arbitrary alternative, including
 the minimizer of a subsequently revealed delivery table. -/
 theorem forecast_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -283,12 +297,8 @@ theorem forecast_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       i r ≤ max 1 p.knobs.latGrid) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
     evalBayesErmScore cfg p q tgt (chooseBayesErm cfg p edges tgt win) ≤
-      evalBayesErmScore cfg p q tgt lv := by
-  intro q
-  obtain ⟨a, ha, ea, _⟩ := evalBayesErmScore_grid_eq cfg p q tgt hi hmax hs
-  rw [ea]
-  refine (chooseBayesErm_le_any_grid cfg p edges tgt win ha (fun r => (hi r).2) hmax hs).trans_eq ?_
-  exact Finset.sum_congr rfl fun r _ => by rw [(hi r).1]
+      evalBayesErmScore cfg p q tgt lv :=
+  table_min_le cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt lv hi hmax hs
 
 /-- A change in the fraction of blocks between two grid deadlines.
 This can have either sign, even when the second window has more losses. -/
