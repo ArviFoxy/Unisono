@@ -1,51 +1,9 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
 module
-public import Unisono.Analysis.Estimation
-public import Unisono.Analysis.Level
-public import Unisono.Analysis.ModalControl
-public import Unisono.Analysis.Spectral
-public import Unisono.Answers
-public import Unisono.Arrivals
-public import Unisono.Audit
-public import Unisono.Blue
-public import Unisono.Device
-public import Unisono.Due
-public import Unisono.Estimate
-public import Unisono.Fixed
-public import Unisono.Gains
-public import Unisono.Kalman
-public import Unisono.Lists
-public import Unisono.MinRtt
-public import Unisono.Model.Exchange
-public import Unisono.Model.Gains
-public import Unisono.Model.Level
-public import Unisono.Model.LineFit
-public import Unisono.Model.Regulation
-public import Unisono.Model.RegulationRandom
-public import Unisono.Model.Stream
-public import Unisono.Model.SupportLine
-public import Unisono.Needs
-public import Unisono.Packet
-public import Unisono.Player
-public import Unisono.Presence
-public import Unisono.Receiver
-public import Unisono.Relation
-public import Unisono.Rounds
-public import Unisono.Sender
-public import Unisono.Solutions.Core
-public import Unisono.Solutions.FixedDelay
-public import Unisono.Solutions.FixedDelay.Latency
-public import Unisono.Solutions.FixedDelay.Memory
-public import Unisono.Spec.AtLatency
-public import Unisono.Spec.Checks
-public import Unisono.Spec.Limits
-public import Unisono.Spec.Models.Bounded
-public import Unisono.Spec.Models.Delays
-public import Unisono.Spec.Models.Ideal
-public import Unisono.Spec.Models.SecondOrder
-public import Unisono.Spec.Models.StochasticWorld
-public import Unisono.Spec.Objectives
-public import Unisono.Spec.Run
-public import Unisono.Spec.Solution
-public import Unisono.Spec.Topologies
-public import Unisono.Spec.World
-public import Unisono.Sync
+public import Unisono.Research
+
+/-! The public research specification. The library build also checks Unisono.Audit. -/

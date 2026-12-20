@@ -1,95 +1,63 @@
-# The theorems
+# Lean proof guide
 
-All 455 theorems indexed below live in `lean/Unisono` and are checked in
-`lean/Unisono/Audit.lean`, which pins the axioms each proof depends on via
-`#guard_msgs` and `#print axioms`. Every theorem depends solely on Lean's three
-standard classical axioms (`propext`, `Classical.choice`, `Quot.sound`). The
-build fails if any proof contains `sorry` or introduces an unexpected axiom.
+The [problem specification](specification.pdf) defines the streaming task.
+[Research](../lean/Unisono/Research.lean) is the public Lean entry point.
+The library also builds [Production](../lean/Unisono/Production.lean) and
+[Components](../lean/Unisono/Components.lean). The [audit](../lean/Unisono/Audit.lean)
+checks imported project declarations against the standard Lean axioms
+`propext`, `Classical.choice`, and `Quot.sound`. A successful audit says
+nothing about the numerical size of a bound.
 
-The proofs fall into three groups:
+## 1. End-to-end research
 
-1. **Formal specification, models, topologies, and fundamental limits**
-   (`Unisono.Spec.*`, plus the abstract reference solution
-   `Unisono.Solutions.FixedDelay`): definitions of the problem, the five
-   approved world models, communication topologies, and impossibility and
-   separation theorems in the official framework (`docs/specification.tex`).
-2. **Supplementary analytical results** (`Unisono.Model.*`,
-   `Unisono.Analysis.*`): component-level and centralized/oracle analyses in
-   simplified settings (real numbers, fixed filtrations, per-cycle quadratic
-   approximations, continuous-time pause formulas). Per `PRINCIPLES.md`, these
-   serve as analytical references and lower-bound benchmarks, never as
-   replacements for end-to-end proofs in `Unisono.Spec`.
-3. **Production core code** (`Unisono.*` and `Unisono.Solutions.Core`): proofs
-   directly about the Aeneas-generated Lean translation of
-   `crates/unisono-core`. The generated translation files
-   (`lean/UnisonoCore/{Types,Funs}.lean`) are regenerated on demand by
-   `tools/extract.sh` (`just translate` / `just prove`), are not checked into
-   git, and are cross-checked against Rust execution on concrete inputs by
-   `just translation-check` (`crates/translation-check` and
-   `lean/TranslationCheck.lean`).
+### World and cost
 
-"Returns for every input" below means totality: the function terminates without
-integer overflow, out-of-bounds indexing, or panic for every state and every
-argument, whether or not reachable in a run.
+The [world definition](../lean/Unisono/Spec/Models/UnifiedWorld.lean)
+maps a deployment and a draw from `unifiedMeasure` to event timelines.
+`World` is the type of a realized trajectory. The mathematical
+[processes](../lean/Unisono/Spec/Processes) supply clock, episode, backlog,
+and probability lemmas for the construction. They define no extra deployments.
 
-## 1. Formal specification, models, topologies, and fundamental limits
+The [coded transport](../lean/Unisono/Spec/CodedTransport.lean) supplies the
+action and information constraints. [Objectives](../lean/Unisono/Spec/Objectives.lean)
+and [average cost](../lean/Unisono/Spec/AverageCost.lean) specify the
+charges and their long-run comparison. `UnifiedCompared` fixes admissibility
+for a deployment, lookahead, weights, and speed bound. `UnifiedOptimalWithin`
+compares the solution's average expected cost against the smaller of each
+competitor's expected long-run cost and average expected cost, plus a margin.
 
-### 1.1 Specification checks, run mechanics, and fixed-latency bounds (`Spec.Checks`, `Spec.Run`, `Spec.AtLatency`)
+### Controller and evaluation
 
-| Theorem | What it says |
+[UnifiedTightAlgorithm](../lean/Unisono/Solutions/Adaptive/UnifiedTightAlgorithm.lean)
+defines `unifiedTightSolution` from the
+[shared host step](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean).
+The controller has access to local observations and the public deployment
+contract. Its delivery forecast estimates link conditions from measurements.
+That forecast is a decision input. The actual disturbances come from
+`UnifiedWorld`.
+
+The [native evaluator](../lean/UnifiedEval.lean) instantiates computational
+kernels with `Float`. Proofs use real arithmetic. The evaluator uses one
+finite deployment, sampled paths, and a finite time horizon. See the
+[reproducible commands](../README.md#evaluate-the-research-controller).
+The Rust integration harness exercises a different implementation and has
+its own deterministic fixtures.
+
+### How the comparisons fit together
+
+| File and declaration | What it establishes |
 |---|---|
-| `Spec.speed_eq` | On any continuous step, playback speed equals one minus the rate of change of latency. |
-| `Spec.missedAt_none`, `missedAt_after`, `missedAt_continues`, `missedAt_skip`, `missedAt_repeat`, `missedAt_after_gap`, `missedAt_resume` | Missed-sample counting agrees with the specification in every case: non-source output counts 1, continuous playback counts 0, skipping or repeating `J` frames counts `J`, and resuming or continuing after `g` non-source outputs adds no extra count beyond `g`. |
-| `Spec.discontinuities_gap`, `discontinuityAt_jump` | A playback gap counts one discontinuity regardless of length, and a position jump counts one. |
-| `Spec.roughnessCost_across` | Across a break, roughness equals the minimum cost of a linear speed change over the break duration, so breaks cannot hide speed changes. |
-| `Spec.sum_pairs_eq`, `syncCost_one_off`, `latencyCost_unplayed` | When all `R` speakers play a frame, pairwise synchronization cost equals the variance of play times; one speaker off by `Δ` adds `(R - 1) Δ² / R²`; muting speaker `r` (with latency `ℓ_r`) lowers latency cost by `ℓ_r / R`. |
-| `Spec.Solution.eventTime_le_succ`, `Solution.decided`, `Solution.eventTime_mono` | The run processes events in chronological order, and any non-Zeno run decides what every output sample of every speaker plays. |
-| `Spec.Solution.held_mono`, `frames_arrive`, `State.sendAll_delivered`, `State.handle_delivered`, `Solution.sent_inFlight`, `copy_inFlight`, `mem_inFlight_succ` | Held frame sets are monotonic; delivered sends enter transit and arrive at their destination before any strictly later step. |
-| `Spec.Solution.views_succ`, `views_append`, `handled_before`, `handled_of_mem_views`, `handled_time`, `handled_of_views_eq`, `exists_handed_step`, `askedNext_mono`, `askedNext_succ`, `exists_asked_step`, `plays_of_asked_step`, `handled_of_asked`, `handled_asked`, `no_request_between`, `Solution.progress` | Structural run invariants connecting host views, handled events, playback-block requests, playback decisions, and sufficient conditions for non-Zeno progress. |
-| `Spec.longRun_le`, `missed_eq_zero`, `discontinuities_eq_zero`, `meanLatency_le`, `sync_le`, `tracking_le` | Linear accrual bounds long-run averages; any playback within `E` of fixed latency `L` from some sample onward has zero long-run missed samples and discontinuities, mean latency at most `L + E + δ`, synchronization cost at most `(E + δ)²`, and tracking cost at most `(D + E + δ)²`, where `δ` bounds output sample spacing and `D` bounds `|L* - L|` for target latency `L*`. |
+| [UnifiedWorldLower](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean) · `UnifiedCompared.nonGaugeFloor_le_leastExpectedCost` | A full-prior lower bound for admissible competitors under the theorem's physical hypotheses. |
+| [UnifiedWorldGauge](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean) · `unified_longRun_gaugeAsym_lower` | A separate asymmetry comparison under its stated assumptions. Combining lower bounds requires controlling overlap. |
+| [UnifiedTightService](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean) · `unifiedTightSolution_excess_le_splitService` | A comparison that separates service charges and the comparator floor. |
+| [UnifiedTightBellman](../lean/Unisono/Solutions/Adaptive/UnifiedTightBellman.lean) · `allLosses_balance` | An exact identity for initial restriction, sender decisions, intervening decisions, and the cost above the comparison cap. |
+| `Bellman.bayes_mse` and `Bellman.memory_mse` | For a pair of policies, the conditional expectation of their capped cost difference minimizes squared error given sender information. With a readout based on retained state, the excess MSE splits into discarded information and readout error. |
+| `Bellman.excess_le_all_forecasts` | Replaces each sender term by a charge for a measurable forecast and bounds the long-run excess under `unifiedMeasure`. |
 
-### 1.2 Approved world models (`Spec.Models.{Ideal,Bounded,Delays,SecondOrder,StochasticWorld}`)
-
-| Theorem | Model | What it says |
-|---|---|---|
-| `Spec.IdealConstantWorld.withinBounds`, `IdealConstantWorld.example_holds` | `IdealConstantWorld` | Every ideal constant world satisfies `World.WithinBounds` for its tight bounds; both symmetric and asymmetric subclasses are non-empty. |
-| `Spec.Bounds.example_within`, `offset_error`, `offset_drift`, `offset_drift_abs`, `Clock.read_sub_near` | `Bounds` (`World.WithinBounds`) | `World.WithinBounds` is non-empty; a round-trip offset estimate errs by at most half the worst delay asymmetry plus clock rate-error bound `ε_C` times mean maximum delay; two clocks drift apart by at most `2 ε_C` per second. |
-| `Spec.CaptureDevice.capture_sub_mem`, `PlaybackDevice.out_sub_mem`, `World.captured_sub_mem`, `World.exists_captured_eq`, `World.sub_le_of_captured`, `World.captured_lipschitz`, `CaptureDevice.handed_unbounded`, `PlaybackDevice.asked_unbounded` | `Bounds` (`World.WithinBounds`) | For nominal sample rate `ρ` and device rate-error bound `ε_D`, device frame and sample spacing stays within `(1 ± ε_D) / ρ`; `World.captured` is bi-Lipschitz and surjective; capture handoffs and playback requests advance past every true time. |
-| `Spec.Link.deliver_after`, `StationaryNetworkDisturbances.example_holds` | `StationaryNetworkDisturbances` | Positive baseline and nonnegative per-packet jitter ensure every delivered message arrives strictly after send time; the model class is non-empty. |
-| `Spec.ClockNoise.density_nonneg`, `secondDifferenceCovariance_integrableOn`, `secondDifferenceCovariance_diag_le`, `SecondOrderMoments.example_holds` | `SecondOrderMoments` | The band-limited IEEE Std 1139-2008 power-law one-sided frequency-noise spectral density `S(f)` is nonnegative and yields convergent phase second-difference covariances bounded by `4 τ² ∫ S(f) df` at every lag `τ`; a three-host witness with nonzero uncorrelated per-packet link jitter proves satisfiability. |
-| `Spec.StochasticWorld.Holds.network_random`, `StochasticWorld.example_holds` | `StochasticWorld` | Every composite stochastic world satisfies `StationaryNetworkDisturbances.Random`; the composite model class is non-empty. |
-
-### 1.3 Communication topologies, modal split, and shift invariance (`Spec.Topologies`)
-
-| Theorem | What it says |
-|---|---|
-| `Spec.modal_sq_split`, `World.syncCost_eq_var`, `World.trackingCost_eq_sync_add_mean`, `World.weighted_frame_modal_split` | Exact orthogonal decomposition of quadratic frame objectives: synchronization cost `S` equals latency variance (differential mode), tracking cost `Θ` equals `S` plus squared common-mode tracking error, and a weighted sum `w_S S + w_Θ Θ` (with weights `w_S`, `w_Θ`) weights differential mode by `w_S + w_Θ` and common mode by `w_Θ`. |
-| `Spec.World.roughness_linear_ramp`, `World.roughness_boundary_step`, `cyclePositionWeight_eq` | Over `M` uniform samples at nominal rate `ρ` (duration `Δt = M / ρ`), ramping speed linearly by `Δv` costs `ρ Δv² / M` roughness (whereas a boundary step costs `M` times more), converting specification position and roughness weights `(c_pos, c_rough)` to per-cycle position weight `(c_pos / c_rough) Δt⁴`. |
-| `Spec.World.shiftHosts_rtt_eq`, `Solution.plays_shiftHosts`, `Solution.sync_shiftHosts_lower_bound`, `Solution.tracking_shiftHosts_lower_bound` | Shifting host timelines by a shift vector `Δ` (`Δ sender = 0`) preserves all round-trip times and, for any non-Zeno solution without cross-origin arrival collisions, leaves every host's view and playback decisions unchanged, forcing long-run lower bounds on `World.sync` and `World.tracking` across opposite shifts `±Δ`. |
-
-### 1.4 Fundamental topology limits and Star-vs-Peer separation (`Spec.Limits`)
-
-| Theorem | What it says |
-|---|---|
-| `Spec.withinSpeed_of_step_bound` | Converts a per-sample frame-advance bound `|y - x - 1| ≤ u` (`0 ≤ u < 1`) into `Solution.WithinSpeed` with bound `(2 ε_D + (1 + ε_D) u) / (1 - ε_D)` in any world satisfying `World.WithinBounds` with device rate-error bound `ε_D`. |
-| `Spec.fixedDelay_isStar`, `FixedDelay.noCrossOriginCollision_sepBaseWorld` | The abstract `FixedDelay.solution` is a star solution (`IsStar`) and has no cross-origin arrival collisions on `sepBaseWorld`. |
-| `Spec.star_states_eq_of_star_links_eq` | Any star solution (`Solution.IsStar`) has identical run states and playback decisions when receiver-to-receiver links are modified. |
-| `Spec.star_sync_lower_bound_with_symmetric_peers` | On the world pair `(w⁺, w⁻) = (shiftStarKeepPeers w Δ, shiftStarKeepPeers w (-Δ))`, where star links carry opposite asymmetries `±Δ` and direct peer links remain unmodified (including arbitrarily fast, symmetric peer links), every qualifying non-Zeno star solution suffers `max (w⁺.sync) (w⁻.sync) ≥ Var_r (Δ (host r))`, the variance across speakers `r` of their host shifts. |
-| `Spec.peer_probe_recovers_exact_offset` | On a symmetric constant-delay peer link in a shifted ideal world with host clock offsets `c₁`, `c₂` and shifts `Δ h₁`, `Δ h₂`, a four-timestamp peer exchange recovers the exact relative shifted clock offset `(c₂ - Δ h₂) - (c₁ - Δ h₁)`. |
-| `Spec.ForwardStar.isStar`, `ForwardStar.noCrossOriginCollision`, `ForwardStar.progress`, `ForwardStar.sync_eq` | Tightness witness on `(sepWorldPlus A, sepWorldMinus A)` for any asymmetry parameter `A ∈ (0, 1/4)` (both in `IdealConstantWorld.Asymmetric`): `ForwardStar.solution` is a qualifying star solution attaining `sync = A²` in both worlds. |
-| `Spec.PeerSync.usesGraph`, `PeerSync.progress`, `PeerSync.sync_eq_zero`, `peer_beats_star_asymmetry_bound` | Two-sided separation directly on `Unisono.Spec`: for any asymmetry parameter `A ∈ (0, 1/4)`, every qualifying star solution suffers `max sync ≥ A²`, whereas `PeerSync.solution` uses only star links plus the symmetric peer link `1 ↔ 2`, is non-Zeno, plays every frame `n ≥ 2`, and achieves `sync = 0` in both `sepWorldPlus A` and `sepWorldMinus A`. |
-
-### 1.5 Abstract fixed-delay reference solution (`Solutions.FixedDelay`)
-
-An abstract, real-valued reference `Unisono.Spec.Solution` (not the Rust
-production core) proved end to end under `World.WithinBounds`:
-
-| Theorem | What it says |
-|---|---|
-| `Solutions.FixedDelay.solution_append`, `block_received`, `block_latest`, `offset_received`, `offset_latest`, `asked_request`, `last_after_request`, `last_none`, `answered_query`, `answered_latest`, `positions_fold`, `lookup_chosen`, `positions_block`, `lastChosen_block`, `chosen_succ`, `chosen_isSome` | Host memory and block-position recursion invariants of the abstract fixed-delay baseline. |
-| `Solutions.FixedDelay.block_arrives`, `origin_inFlight`, `replicate_copies`, `query_inFlight`, `answer_inFlight`, `query_answered`, `answer_reaches`, `offset_sample`, `block_handled`, `block_memory`, `offset_recent`, `exists_block_of_frame`, `frame_held`, `playable_of_captured` | Message delivery, query-answer timing, and frame playability under `World.WithinBounds` when message repetition exceeds the consecutive-loss bound `lossRun`. |
-| `Solutions.FixedDelay.progress`, `asked_gap`, `handed_gap`, `request_step`, `last_at_next_request`, `advance_tracks`, `advance_converges`, `target_time_error`, `captured_nominal`, `captured_target`, `target_band`, `exists_last_below`, `exists_block_of_sample`, `trajectory_step`, `plays_eq_chosen`, `targetError_mono`, `late_targets` | Non-Zeno progress, bounded inter-event gaps, clock-estimate freshness, and slew convergence into the target latency band. |
-| `Solutions.FixedDelay.speaker_at_latency`, `plays_at_latency`, `guarantees`, `plays_at_latency_example` | From some output sample onward, every speaker plays continuously within `latencyError` of `L`, yielding zero long-run missed samples and discontinuities and explicit bounds on mean latency, synchronization, and tracking; `plays_at_latency_example` exhibits a two-host world meeting all hypotheses. |
+The infimum ranges over complete admissible policies before expectation.
+This preserves the effect of a sender action on later observations and
+decisions. The comparison leaves policy values and forecast errors explicit.
+It does not solve the partially observed control problem numerically.
 
 ## 2. Supplementary analytical results
 
@@ -109,13 +77,14 @@ directly on `Unisono.Spec.Solution` and `Unisono.Spec.Objectives`.
 | `Model.RegulationRandom.mean_cost_sum`, `mean_cost_law_le`, `mean_value_law_le`, `mean_cost_rate`, `mean_square_split`, `unforeseen_revision`, `distance_step`, `unforeseen_pace` | `Model.RegulationRandom` | Stochastic separation and long-run cost minimization of the linear regulation law in the single-mode quadratic model under arbitrary martingale (unforeseen) schedule revisions. |
 | `Model.Gains.gains_close`, `gains_of_integers`, `law_close`, `planned`, `cost_of_distance` | `Model.Gains` | Exact closeness bounds between integer floor-rounded gains/planned cycle reads and the real-valued regulation law, plus quadratic cost of deviation from the law. |
 | `Model.Level.measure_largest`, `measure_largest_le`, `integral_predictive`, `volume_missed`, `missed_le`, `missed_ge`, `volume_lasts`, `move_pays_iff` | `Model.Level` | After `N` observed stretches, exchangeable next-stretch exceedance probability is at most `1 / (N + 1)`; predictive cost integral, pause-duration missed-time bounds, and break-even criterion for changing playout level. |
+| `Model.Descent.clampTo_mem`, `abs_clampTo_sub_le`, `mem_of_rule`, `abs_succ_sub_le`, `sum_sub_le`, `abs_needSlope_le`, `needCost_sub_le`, `sum_needCost_sub_le` | `Model.Descent` | **Choosing a value step by step without a model of what comes** (`sum_sub_le`). No world model: the statements hold for every sequence of costs. A value `x t` is chosen for each `t`; afterwards a cost `f t` of the choice is known. The rule starts at `x₀` and sets value `t + d + 1` to value `t + d` minus the step `η > 0` times a slope `g t` of the cost of choice `t`, moved into the interval from `lo` to `hi` (`clampTo`); the slope of a choice is used `d` choices later. If each slope bounds its cost from above against a fixed value `z` of the interval, `f t (x t) - f t z ≤ g t * (x t - z)`, as a slope of a convex cost does, and every slope is at most `G` in absolute value, then over the first `T` choices the rule costs at most what `z` costs, plus `(x₀ - z) ^ 2 / (2 * η)`, plus `η * G ^ 2 * (1 / 2 + d)` for each choice; and two values in a row differ by at most `η * G` (`abs_succ_sub_le`). The case meant for the level of a playback: a stretch with the need `y` costs `a * l + c * max (y - l) 0` at the level `l` (`needCost`), which lies above its slope line (`needCost_sub_le`), so the rule applied to the needs is within `η * (max a c) ^ 2 * (1 / 2 + d)` per stretch of every fixed level in the long run, whatever the needs are (`sum_needCost_sub_le`). Nothing here is about a solution of the specification yet: the controller does not use this rule. |
 
 ### 2.2 Multi-speaker modal control (`Analysis.ModalControl`)
 
 *Boundary:* discrete-time per-cycle linear-quadratic approximation with uniform
 aligned cycles `Δt`, unconstrained real-valued per-cycle reads (omitting
 continuity, speed bounds, and data availability), assumed martingale expected
-increments (not derived from `SecondOrderMoments`), and a centralized shared
+increments, and a centralized shared
 filtration `ℱ`. Centralized minimization theorems serve as lower-bound
 benchmarks on the auxiliary per-cycle cost `multiCycleCost` (not on
 `Unisono.Spec.Objectives`) that decentralized nodes cannot beat within that
@@ -124,17 +93,16 @@ per-cycle model.
 | Theorem | What it says |
 |---|---|
 | `Analysis.weight_gainForWeight`, `gainForWeight_unique` | Exact inversion of `Regulation.weight` on `(0, 1)`: `gainForWeight c = gainFor (c^{1/4})` is the unique gain with position weight `c`. |
-| `Analysis.single_cost_split`, `single_law_optimal`, `single_law_unique_ae` | Under a fixed filtration `ℱ` and martingale expected increments, applying `Regulation.law g` to the conditional-mean state uniquely (almost everywhere, a.e.) minimizes finite-horizon expected per-cycle quadratic cost plus terminal value. |
-| `Analysis.multiCycleCost_modal_split`, `multi_lipsync_optimal`, `multi_lipsync_unique_ae`, `multi_lipsync_cost_rate`, `multi_lipsync_law_cost_le` | Centralized full-information lip-sync benchmark on `multiCycleCost`: orthogonal modal decomposition into common mode (tracking weight `cΘ`) and differential mode (weight `cS + cΘ`, where `cS` is the synchronization weight), with two-gain `modalRead` as the a.e. unique finite-horizon and long-run minimizer. |
-| `Analysis.multi_lowlatency_optimal`, `multi_lowlatency_unique_ae` | Centralized `multiCycleCost` benchmark when tracking weight `cΘ = 0` and mean-latency/missed-sample costs are omitted: `consensusRead` holds mean pace constant and applies `law gDiff` (with differential-mode gain `gDiff`) to differential mode (requires an additional small common-mode loop in practice to prevent drift). |
-| `Analysis.decentralized_star_cost_eq`, `symmetric_star_cost_split`, `decentralized_star_uncorrelated_optimal`, `consensus_one_hot_var` | `multiCycleCost` decomposition for symmetric pure-star policies across `R` speakers into shared common vs. private uncorrelated components (weighting private errors by `((R - 1) / R) cS + cΘ`), minimization of `multiCycleCost` when cross-receiver errors are uncorrelated, and zero-mean projection norm `((R - 1) / R) Δ²` of a single-speaker step `Δ`. |
+| `Analysis.single_cost_split`, `single_law_minimizes`, `single_law_unique_ae` | Under a fixed filtration `ℱ` and martingale expected increments, applying `Regulation.law g` to the conditional-mean state uniquely (almost everywhere, a.e.) minimizes finite-horizon expected per-cycle quadratic cost plus terminal value. |
+| `Analysis.multiCycleCost_modal_split`, `multi_lipsync_minimizes`, `multi_lipsync_unique_ae`, `multi_lipsync_cost_rate`, `multi_lipsync_law_cost_le` | Centralized full-information lip-sync benchmark on `multiCycleCost`: orthogonal modal decomposition into common mode (tracking weight `cΘ`) and differential mode (weight `cS + cΘ`, where `cS` is the synchronization weight), with two-gain `modalRead` as the a.e. unique finite-horizon and long-run minimizer. |
+| `Analysis.multi_lowlatency_minimizes`, `multi_lowlatency_unique_ae` | Centralized `multiCycleCost` benchmark when tracking weight `cΘ = 0` and mean-latency/missed-sample costs are omitted: `consensusRead` holds mean pace constant and applies `law gDiff` (with differential-mode gain `gDiff`) to differential mode (requires an additional small common-mode loop in practice to prevent drift). |
+| `Analysis.decentralized_star_cost_eq`, `symmetric_star_cost_split`, `decentralized_star_uncorrelated_minimizes`, `consensus_one_hot_var` | `multiCycleCost` decomposition for symmetric pure-star policies across `R` speakers into shared common vs. private uncorrelated components (weighting private errors by `((R - 1) / R) cS + cΘ`), minimization of `multiCycleCost` when cross-receiver errors are uncorrelated, and zero-mean projection norm `((R - 1) / R) Δ²` of a single-speaker step `Δ`. |
 
 ### 2.3 Spectral factorization and steady-state Riccati algebra (`Analysis.Spectral`)
 
 *Boundary:* standalone frequency-domain and scalar random-walk algebraic
 identities. `clockProcessCov_nonneg` proves positive semidefiniteness of the
-2×2 state-space covariance formula rather than constructing a process under
-`SecondOrderMoments`.
+2×2 state-space covariance formula. The hypotheses are local to this calculation.
 
 | Theorem | What it says |
 |---|---|
@@ -145,14 +113,14 @@ identities. `clockProcessCov_nonneg` proves positive semidefiniteness of the
 ### 2.4 Star and peer graph clock estimation (`Analysis.Estimation`)
 
 *Boundary:* static linear algebraic and square-integrable (`L²`) random-variable
-identities on fixed measurement graphs. `thomson_blue_optimal` assumes
+identities on fixed measurement graphs. `thomson_blue_least_variance` assumes
 zero-mean, mutually uncorrelated edge errors (shared wireless media can
 correlate links, and static asymmetries induce bias `graph_estimator_bias`).
 
 | Theorem | What it says |
 |---|---|
 | `Analysis.star_pair_error_same`, `star_pair_error_heterogeneous`, `disciplined_schedule_error`, `residual_variance_sub`, `residual_variance_L2` | Sender-clock wander cancels across receivers sharing one linear filter, leaks under heterogeneous filters, is reduced by an index-aligned common schedule correction, and inverse-variance residuals have strictly smaller second moment `σ_r² - V_bc` (raw error variance `σ_r²` minus broadcast variance `V_bc`) under pairwise-uncorrelated `L²` errors. |
-| `Analysis.linear_unbiased_iff_unitFlow`, `graph_estimator_bias`, `thomson_blue_optimal` | On any directed measurement graph, linear unbiasedness for phase difference `φ(t) - φ(s)` between nodes `s` and `t` holds if and only if weights `f_e` form a unit `s → t` flow; static edge biases `α_e` yield exact bias `∑ f_e α_e`; the electrical (Laplacian) flow is the unique best linear unbiased estimator (BLUE), minimizing `∑ var_e f_e²` (for edge error variances `var_e`) and attaining the effective resistance. |
+| `Analysis.linear_unbiased_iff_unitFlow`, `graph_estimator_bias`, `thomson_blue_least_variance` | On any directed measurement graph, linear unbiasedness for phase difference `φ(t) - φ(s)` between nodes `s` and `t` holds if and only if weights `f_e` form a unit `s → t` flow; static edge biases `α_e` yield exact bias `∑ f_e α_e`; the electrical (Laplacian) flow is the unique best linear unbiased estimator (BLUE), minimizing `∑ var_e f_e²` (for edge error variances `var_e`) and attaining the effective resistance. |
 | `Analysis.star_effective_resistance`, `complete_graph_effective_resistance`, `complete_graph_equal_budget`, `wifi_sender_wired_peers_resistance`, `triangle_blue_bias` | Closed-form effective resistance on star graphs (`v₁ + v₂` for star edge variances `v₁, v₂`), complete `N`-node peer graphs `K_N` (`2 v / N` at common edge variance `v`, or `v` at equal total probe budget), and two-speaker wireless-sender/wired-peer triangles (`2 v_W v_P / (2 v_W + v_P)` for wireless variance `v_W` and peer variance `v_P`), plus exact triangle BLUE bias under link asymmetries. |
 
 ### 2.5 Continuous-time Campbell pause margin (`Analysis.Level`)
@@ -285,75 +253,22 @@ Theorems in both `Unisono.Relation` and `Unisono.Estimate` live in the
 | `Rounds.endsWithin_of_measure` | Any translated loop whose measure strictly decreases at each step terminates within that bound. |
 | `Rounds.mark_rounds`, `run_rounds`, `gap_rounds`, `advance_rounds`, `clear_rounds`, `find_rounds`, `sums_rounds`, `shift_rounds` | Explicit upper bounds on loop iterations for the audio-thread presence, arrival, and device-regression loops. |
 
-### 3.15 Production-core `Solution` composition (`Unisono.Solutions.Core`)
+### 3.15 Production core event harness
 
-Composes the Aeneas-translated production core (`Sender`, `Sync`, `Receiver`,
-`ModalPlayer`, and version 2 `packet` headers) into a `Unisono.Spec.Solution`
-with strictly local observations. Because `unisono-runtime` is not translated to
-Lean, `Core.solution` is a Lean composition of the core functions (without
-`Device` line fitting, independent timer events, or separate `T3` send reads)
-rather than a proof about the runtime threads.
+[Solutions.Core](../lean/Unisono/Solutions/Core.lean) composes translated
+functions into an event-driven `Solution`. `solution_append` and `memoryOf_append`
+describe processing an additional event. `usesGraph_of_peers` and
+`isStar_of_no_peers` restrict communication. `sync_zero_peers_inv` and
+`star_no_peer_messages` describe the zero-peer case. `modal_cycle_full_spec`,
+`receiver_cycle_plan_spec`, and `planPlays_succ_sub` concern playback plans.
+The Rust runtime itself is exercised by integration tests.
 
-| Theorem | Model / Scope | What it says |
-|---|---|---|
-| `Solutions.Core.usesGraph_of_peers`, `isStar_of_no_peers` | Any `World` | Every message sent by `Core.solution` respects the declared sender + peer allowlist graph; when every host's peer list is empty, `Core.solution` satisfies `Solution.IsStar`. |
-| `Solutions.Core.progress`, `request_step` | `World.WithinBounds` | In every world satisfying `World.WithinBounds`, the run of `Core.solution` is non-Zeno (advances past every true time) and reaches every speaker block request `(r, b)`. |
-| `Solutions.Core.sync_zero_peers_inv`, `star_no_peer_messages`, `star_sync_snapshot_eq_sender_kalman`, `star_modal_player_eq_single_mode` | Any `World` | When `peers h = []`, `Sync.peer_count` stays `0`, zero `peerProbe`/`peerEcho`/`peerRelay` messages are sent, every `Sync.step` exports a Star snapshot (`peer_active = false`, `active_peers = 0`, `diff_var_ns2 = 0`), and `ModalPlayer.cycle` matches single-mode `Player.cycle` at `star_gain`. |
-| `Solutions.Core.modal_cycle_full_spec`, `receiver_cycle_plan_spec`, `rcv_modal_inv`, `withinBlock_speed_bound`, `boundary_step_safe` | `World.WithinBounds` | `Core.solution` preserves `use_sync = true` and regulation settings across all events; every consecutive pair inside a playback block unconditionally obeys the `World.speed` bound under `World.WithinBounds`; across adjacent non-empty blocks (without intervening `stop()` or 64-bit unsigned integer `u64::MAX` overflow, and with `jump ≥ 3`), every continuous boundary step obeys `|y - x - 1| ≤ paceBound limit`. |
-| `Solutions.Core.ideal_ntp_exchange_exact`, `ideal_kalman_and_sender_time_exact`, `ideal_modal_cycle_unity`, `ideal_zero_cost_objectives` | `IdealConstantWorld` | Within the 64-bit nanosecond range, `ntp_exchange` recovers exact offset and RTT, `KalmanFilter` preserves the exact zero-innovation fixed point and `SyncSnapshot.sender_time` maps local time to exact sender time, `ModalPlayer.cycle` plans exact `Step.UNITY`, and any playback trajectory already on the ideal unity-step schedule at `m.targetLatency` achieves `sync = 0`, `tracking = 0`, `roughness = 0`, `missed = 0`, `discontinuities = 0`, and `meanLatency ≤ targetLatency` (note: `ideal_zero_cost_objectives` takes that trajectory as a hypothesis and does not mention `Core.solution`). |
+## 4. Open work
 
-## 4. What is not proved (Open)
-
-1. **No objective bounds for `Core.solution` in any model:**
-   `Unisono.Solutions.Core` proves causality, communication-graph membership,
-   exact Star degeneration, non-Zeno progress and request liveness under
-   `World.WithinBounds`, within-block speed bounds unconditionally under
-   `World.WithinBounds` (plus the conditional adjacent-block bound
-   `boundary_step_safe`), and component-level exactness on ideal constant
-   inputs. No theorem currently connects a run of `Core.solution` to any of the
-   six `Unisono.Spec.Objectives` in any model (`IdealConstantWorld`,
-   `World.WithinBounds`, `StationaryNetworkDisturbances`,
-   `SecondOrderMoments`, or `StochasticWorld`).
-2. **Unused stochastic world hypotheses:** no theorem in the repository
-   currently takes `SecondOrderMoments` or `StochasticWorld` as a hypothesis;
-   constructing a random strictly increasing `Clock` with nonzero `ClockNoise`
-   also remains open.
-3. **`WithinSpeed` and `ideal_zero_cost_objectives` boundaries:**
-   - Unconditional `Solution.WithinSpeed` for `Core.solution` across all block
-     boundaries (including silence restarts and arbitrary `jump` settings) is
-     not yet proved; `boundary_step_safe` proves the non-restart, non-overflow,
-     `jump ≥ 3` boundary condition separately from `withinBlock_speed_bound`.
-   - `ideal_zero_cost_objectives` takes the steady-state unity-step trajectory
-     as its hypothesis; wiring the full event-driven run of `Core.solution`
-     from startup lock into that steady-state trajectory on
-     `IdealConstantWorld.Symmetric` remains open.
-4. **Integer-to-real estimator equivalence (`MinRtt`, `Kalman`, `Blue`):**
-   - `MinRtt.lean` proves totality, exact single-exchange NTP arithmetic, ring
-     size, variance floors, and deduplication, but not that `SlidingMinRtt`
-     emits the exact minimum RTT across its window.
-   - `Kalman.lean` proves totality, zero-innovation fixed-point preservation,
-     and PSD preservation via explicit clamping in `enforce_psd`, but not
-     equivalence or error bounds against the real-valued Kalman recursion.
-   - `Blue.lean` proves totality, variance/count invariants, zero right-hand-side
-     fixed point, and exact single-edge Star recovery
-     (`solve_blue_single_edge_star`), but not finite-precision error bounds
-     comparing integer `LDL^T` against real-valued
-     `Analysis.Estimation.thomson_blue_optimal` on multi-peer graphs.
-5. **Other core gaps:** `PeerRelay` byte-level round-trip (totality and kind
-   separation are proved; round-trip is covered by Rust unit tests and
-   `translation-check`), lower-hull fit existence in `Relation`, cycle-step
-   rounding error, and explicit loop-round counts in `Rounds.lean` for
-   network-thread loops (`MinRtt`, `Kalman`, `Blue`, `Sync`, which are proved
-   total in their own modules).
-6. **Code outside `crates/unisono-core` (tested, not proved):** the
-   floating-point adaptive latency chooser (`crates/unisono-runtime/src/level.rs`,
-   whose unlinked real-valued companion is `Model.Level`), retransmission
-   tracking and operating-system socket, clock, and ring-buffer runtime
-   (`crates/unisono-runtime`), digital signal processing (resampling, sample
-   conversion, fades, and gap concealment in `crates/unisono-dsp`), audio
-   backends (`unisono-pipewire`, `unisono-alsa`), metrics, the C library, and
-   the command-line program are checked by unit tests, multi-seed true-time
-   simulation (`crates/unisono-sim`), Loom concurrency interleavings,
-   machine-code inspection (`crates/reachable`, `crates/cycle-cost`), and
-   container tests against PipeWire and Advanced Linux Sound Architecture
-   (ALSA).
+- Bound the actual bounded-memory estimator's forecast error and the
+  controller's remaining decision losses over the full prior.
+- Obtain a positive comparator floor and a tight symbolic gap on the same
+  networked deployment and objective. Demonstrate that the certified gap
+  rules out silence. A simulation ratio alone cannot do this.
+- Port the research controller to Rust and connect its implementation
+  to the verified definitions, including numerical approximation errors.

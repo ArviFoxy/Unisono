@@ -4,25 +4,12 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import UnisonoCore
-public import Unisono.Scalar
-public import Unisono.Fixed
-public import Unisono.Sender
-public import Unisono.Player
 public import Unisono.Due
-public import Unisono.MinRtt
-public import Unisono.Kalman
-public import Unisono.Blue
+public import Unisono.Sender
+public import Unisono.Spec.Topologies
 public import Unisono.Sync
 public import Unisono.Receiver
-public import Unisono.Spec.Solution
-public import Unisono.Spec.Run
-public import Unisono.Spec.Objectives
-public import Unisono.Spec.Topologies
-public import Unisono.Spec.Limits
-public import Unisono.Spec.Models.Bounded
-public import Unisono.Spec.Models.Ideal
-public import Unisono.Spec.AtLatency
+public import UnisonoCore
 
 /-!
 # `Unisono.Spec.Solution` harness wrapping the translated `unisono-core`
@@ -46,44 +33,8 @@ shipped runtime threads. In particular, `stepHost` differs from
 
 All properties proved on `Core.solution` below refer to this Lean composition.
 
-## Theorems proved in this module
-
-1. **Causality:** `Core.solution` has type `Unisono.Spec.Solution H R CoreMsg`,
-   depending strictly on each host's local event view and local clock readings.
-2. **Topology membership (`usesGraph_of_peers`, `isStar_of_no_peers`):**
-   Every message sent respects the configured star + peer allowlist graph. When
-   every host's peer list is empty, `Core.solution` satisfies
-   `Solution.IsStar p.sender` and never emits `peerProbe`, `peerEcho`, or
-   `peerRelay` (`star_no_peer_messages`).
-3. **Exact Star degeneration (`star_sync_snapshot_eq_sender_kalman`,
-   `star_modal_player_eq_single_mode`):** With an empty peer list, `Sync`
-   always publishes `peer_active = false`, `active_peers = 0`,
-   `diff_var_ns2 = 0`, and `common_line = sender_filter.to_line`; and
-   `ModalPlayer.cycle` produces the exact same `Plan` and playback state as
-   single-mode `Player.cycle` at `star_gain`.
-4. **Non-Zeno progress & request liveness (`progress`, `request_step`):**
-   In every world satisfying `World.WithinBounds B`, the run advances past
-   every true time `T` and handles every playback request `(r, b)`.
-5. **Within-block speed and conditional boundary-step bounds
-   (`withinBlock_speed_bound`, `boundary_step_safe`):**
-   Every block planned by `Core.solution` has pace offset within
-   `±reachOf limit / 2^64 ≤ 3/1000`, yielding the exact `World.speed` bound
-   between consecutive samples inside every block unconditionally in every
-   world satisfying `World.WithinBounds B`, and a per-sample advance bound
-   across adjacent non-empty block boundaries whenever `regulation.jump ≥ 3`,
-   `Position.advance` does not saturate `U64.MAX`, and no silence restart
-   occurred. Full `Solution.WithinSpeed` across all boundaries is open.
-6. **Component-level ideal-world exactness and trajectory check
-   (`ideal_ntp_exchange_exact`, `ideal_kalman_and_sender_time_exact`,
-   `ideal_modal_cycle_unity`, `ideal_zero_cost_objectives`):**
-   Within the 64-bit nanosecond/frame range, `ntp_exchange` recovers exact host
-   clock offset `Δc`, `KalmanFilter` preserves the zero-innovation fixed point
-   `(Δc, 0)` and `SyncSnapshot.sender_time` maps local time to exact sender
-   time `t + Δc`, and `ModalPlayer.cycle` plans `timing.Step.UNITY`.
-   `ideal_zero_cost_objectives` proves that any playback trajectory already
-   on the ideal unity-step schedule has zero objective costs; connecting a full
-   run of `Core.solution` to any of the six `Unisono.Spec.Objectives` remains
-   open in every model.
+This module verifies the translated runtime components. The adaptive controller
+and its full-prior comparison are checked separately.
 -/
 
 @[expose] public noncomputable section
@@ -630,7 +581,7 @@ def stepHost {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) (N M K : Std.Us
               (dst, CoreMsg.audio hdr, frameSet)
             ({ m with snd := snd2 }, ⟨sends, [], fun _ => none⟩)
       else (m, ⟨[], [], fun _ => none⟩)
-  | .received _ (.audio hdr) _ =>
+  | .received _ (.audio hdr) _ _ =>
       if h = p.sender then (m, ⟨[], [], fun _ => none⟩)
       else
         let rcv' := fun r =>
@@ -639,7 +590,7 @@ def stepHost {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) (N M K : Std.Us
                marked := { stored := 0#u32, duplicate := 0#u32, late := 0#u32, early := 0#u32 } },
              m.rcv r)).2
         ({ m with rcv := rcv' }, ⟨[], [], fun _ => none⟩)
-  | .received i (.report rep) _ =>
+  | .received i (.report rep) _ _ =>
       if h = p.sender ∧ rep.stream = p.stream then
         let ec : packet.Echo :=
           { stream := rep.stream
@@ -649,14 +600,14 @@ def stepHost {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) (N M K : Std.Us
             departure := nowNs }
         (m, ⟨[(i, CoreMsg.echo ec, ∅)], [], fun _ => none⟩)
       else (m, ⟨[], [], fun _ => none⟩)
-  | .received _ (.echo ec) _ =>
+  | .received _ (.echo ec) _ _ =>
       if h = p.sender then (m, ⟨[], [], fun _ => none⟩)
       else
         let syn1 := (evalResult (sync.Sync.on_sender_echo m.syn ec nowNs) (false, m.syn)).2
         let (snap, syn2) := evalResult (sync.Sync.step syn1 nowNs) (sync.SyncSnapshot.EMPTY, syn1)
         let rcv' := fun r => evalResult (receiver.Receiver.apply_sync (m.rcv r) snap) (m.rcv r)
         ({ m with syn := syn2, rcv := rcv' }, ⟨[], [], fun _ => none⟩)
-  | .received i (.peerProbe probe) _ =>
+  | .received i (.peerProbe probe) _ _ =>
       if h = p.sender then (m, ⟨[], [], fun _ => none⟩)
       else
         match evalResult (sync.Sync.on_peer_probe m.syn probe nowNs nowNs) none with
@@ -665,14 +616,14 @@ def stepHost {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) (N M K : Std.Us
               (m, ⟨[(i, CoreMsg.peerEcho pe, ∅)], [], fun _ => none⟩)
             else (m, ⟨[], [], fun _ => none⟩)
         | none => (m, ⟨[], [], fun _ => none⟩)
-  | .received _ (.peerEcho pe) _ =>
+  | .received _ (.peerEcho pe) _ _ =>
       if h = p.sender then (m, ⟨[], [], fun _ => none⟩)
       else
         let syn1 := (evalResult (sync.Sync.on_peer_echo m.syn pe nowNs) (false, m.syn)).2
         let (snap, syn2) := evalResult (sync.Sync.step syn1 nowNs) (sync.SyncSnapshot.EMPTY, syn1)
         let rcv' := fun r => evalResult (receiver.Receiver.apply_sync (m.rcv r) snap) (m.rcv r)
         ({ m with syn := syn2, rcv := rcv' }, ⟨[], [], fun _ => none⟩)
-  | .received _ (.peerRelay rel) _ =>
+  | .received _ (.peerRelay rel) _ _ =>
       if h = p.sender then (m, ⟨[], [], fun _ => none⟩)
       else
         let syn1 := (evalResult (sync.Sync.on_peer_relay m.syn rel nowNs) (0#usize, m.syn)).2
@@ -798,7 +749,7 @@ theorem usesGraph_of_peers {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) (
         | nil => simp at hmem
         | cons _ _ => exact Or.inl hs
       · simp at hmem
-    | received origin contents fs =>
+    | received origin contents fs _ =>
       simp only [hobs] at hmem
       cases contents with
       | audio hdr => split_ifs at hmem <;> simp at hmem
@@ -843,158 +794,6 @@ theorem isStar_of_no_peers {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) (
   · exact Or.inl h1
   · exact Or.inr h2
   · simp [hno h] at h3
-
-/-! ## 4. Non-Zeno progress & request liveness under `World.WithinBounds` -/
-
-/-- Message weight for non-Zeno progress: reports and peer probes have weight 2
-(each triggers at most one weight-1 echo); all other messages have weight 1
-(triggering no replies). -/
-def msgWeight : CoreMsg → ℕ
-  | .audio _ => 1
-  | .report _ => 2
-  | .echo _ => 1
-  | .peerProbe _ => 2
-  | .peerEcho _ => 1
-  | .peerRelay _ => 1
-
-private theorem sum_map_weight_const {H : Type} (l : List H) (m : CoreMsg) (F : Finset ℕ) :
-    ((l.map fun dst => (dst, m, F)).map fun s => msgWeight s.2.1).sum =
-      msgWeight m * l.length := by
-  induction l with
-  | nil => simp
-  | cons a t ih =>
-    simp only [List.map_cons, List.sum_cons, ih, List.length_cons]
-    ring
-
-private theorem weight_askedReport {H : Type} (p : Params H) (h : H) (syn : sync.Sync)
-    (lastRep : Option Std.I64) (seq : Std.U64) (nowNs : Std.I64) :
-    ((askedReport p h syn lastRep seq nowNs).1.map fun s => msgWeight s.2.1).sum ≤ 2 := by
-  unfold askedReport; dsimp only
-  split_ifs <;> simp [msgWeight]
-
-private theorem weight_askedProbe {H : Type} (p : Params H) (h : H) (syn : sync.Sync)
-    (nowNs : Std.I64) :
-    ((askedProbe p h syn nowNs).1.map fun s => msgWeight s.2.1).sum ≤ 2 := by
-  unfold askedProbe; dsimp only
-  cases (evalResult (sync.Sync.next_peer_probe syn nowNs) (none, syn)).1 with
-  | none => simp
-  | some pair => cases hph : peerHostOf p h pair.1 <;> simp [hph, msgWeight]
-
-private theorem weight_askedRelay {H : Type} (p : Params H) (h : H) (syn : sync.Sync)
-    (nowNs : Std.I64) :
-    ((askedRelay p h syn nowNs).1.map fun s => msgWeight s.2.1).sum ≤ (p.peers h).length := by
-  unfold askedRelay; dsimp only
-  split_ifs
-  · cases (evalResult (sync.Sync.build_relay syn nowNs) (none, syn)).1 with
-    | none => simp
-    | some rel =>
-      rw [sum_map_weight_const ((p.peers h).map Prod.fst) (CoreMsg.peerRelay rel) ∅]
-      simp [msgWeight]
-  · simp
-
-private theorem core_no_timers {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) (N M K : Std.Usize)
-    (h : H) (view : List (Event H R CoreMsg)) :
-    (solution p N M K h view).timers = [] := by
-  unfold solution
-  cases view.getLast? with
-  | none => rfl
-  | some e =>
-    unfold act stepHost
-    dsimp only
-    cases e.observation with
-    | handed fs rep =>
-      dsimp only; split_ifs
-      · cases fs <;> rfl
-      · rfl
-    | received i c fs =>
-      cases c with
-      | audio _ => dsimp only; split_ifs <;> rfl
-      | report _ => dsimp only; split_ifs <;> rfl
-      | echo _ => dsimp only; split_ifs <;> rfl
-      | peerProbe _ =>
-        dsimp only
-        by_cases hs : h = p.sender
-        · simp [hs]
-        · simp only [hs, ↓reduceIte]
-          cases evalResult _ none with
-          | none => rfl
-          | some _ => dsimp only; split_ifs <;> rfl
-      | peerEcho _ => dsimp only; split_ifs <;> rfl
-      | peerRelay _ => dsimp only; split_ifs <;> rfl
-    | asked r outs rep =>
-      dsimp only; split_ifs <;> rfl
-    | timer => rfl
-
-/-- **Non-Zeno progress of `Core.solution` under `World.WithinBounds`:**
-the run advances past every true time `T`. -/
-theorem progress {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
-    (p : Params H) (N M K : Std.Usize)
-    (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (lookahead : ℕ+) (T : Time) :
-    ∃ n, T < (solution p N M K : Solution H R CoreMsg).eventTime w lookahead n := by
-  obtain ⟨-, hsrc, hspk, -, -, -, hlead, -, -, -, -⟩ := hw
-  let maxPeers : ℕ := Finset.univ.sup fun h : H => (p.peers h).length
-  refine Solution.progress w (solution p N M K) lookahead msgWeight
-    ((p.speakers.filter (· ≠ p.sender)).length + 1) (4 + maxPeers + 1)
-    (core_no_timers p N M K) ?_ ?_ ?_
-    (CaptureDevice.handed_unbounded w.rate_pos hsrc B.deviceRate_lt_one)
-    (fun r => PlaybackDevice.asked_unbounded w.rate_pos (hspk r) B.deviceRate_lt_one (hlead r)) T
-  · intro h view frames rep reading
-    rw [solution_append]
-    unfold act stepHost
-    dsimp only
-    split_ifs
-    · cases frames with
-      | nil => simp
-      | cons a tl =>
-        dsimp only
-        rw [sum_map_weight_const (p.speakers.filter (· ≠ p.sender)) _ _]
-        simp [msgWeight]
-    · simp
-  · intro h view r outs rep reading
-    rw [solution_append]
-    unfold act stepHost
-    dsimp only
-    split_ifs
-    · simp
-    · simp only [List.map_append, List.sum_append]
-      have hle : (p.peers h).length ≤ maxPeers :=
-        Finset.le_sup (f := fun h : H => (p.peers h).length) (Finset.mem_univ h)
-      refine Nat.le_trans (Nat.add_le_add_right (Nat.add_le_add
-        (Nat.add_le_add (weight_askedReport p h _ _ _ _) (weight_askedProbe p h _ _))
-        (weight_askedRelay p h _ _)) 1) ?_
-      omega
-  · intro h view i c F reading
-    rw [solution_append]
-    unfold act stepHost
-    dsimp only
-    cases c with
-    | audio hdr => dsimp only; split_ifs <;> simp [msgWeight]
-    | report rep => dsimp only; split_ifs <;> simp [msgWeight]
-    | echo ec => dsimp only; split_ifs <;> simp [msgWeight]
-    | peerProbe pr =>
-      dsimp only
-      by_cases hs : h = p.sender
-      · simp [hs, msgWeight]
-      · simp only [hs, ↓reduceIte]
-        cases evalResult _ none with
-        | none => simp [msgWeight]
-        | some pe => dsimp only; split_ifs <;> simp [msgWeight]
-    | peerEcho pe => dsimp only; split_ifs <;> simp [msgWeight]
-    | peerRelay rel => dsimp only; split_ifs <;> simp [msgWeight]
-
-/-- **Request liveness of `Core.solution` under `World.WithinBounds`:**
-every playback request `(r, b)` of every speaker is handled at some step. -/
-theorem request_step {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
-    (p : Params H) (N M K : Std.Usize)
-    (w : World H R) (B : Bounds H) (hw : w.WithinBounds B) (lookahead : ℕ+)
-    (r : Fin R) (b : ℕ) :
-    ∃ n, ((solution p N M K : Solution H R CoreMsg).states w lookahead n).askedNext r = b ∧
-      earliest (((solution p N M K : Solution H R CoreMsg).states w lookahead n).key w)
-        ((solution p N M K : Solution H R CoreMsg).states w lookahead n).due = some (.asked r b) := by
-  obtain ⟨m, hm⟩ := progress p N M K w B hw lookahead ((w.speaker r).asked b)
-  obtain ⟨n, -, h1, h2⟩ := Solution.exists_asked_step w (solution p N M K) lookahead
-    (Solution.lt_askedNext (solution p N M K) w lookahead hm)
-  exact ⟨n, h1, h2⟩
 
 /-! ## 5. Exact Star degeneration directly on `Core.solution` -/
 
@@ -1122,7 +921,7 @@ theorem sync_zero_peers_inv {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) 
       dsimp only; split_ifs
       · cases fs <;> exact ih
       · exact ih
-    | received i c fs =>
+    | received i c fs _ =>
       cases c with
       | audio hdr => dsimp only; split_ifs <;> exact ih
       | report rep => dsimp only; split_ifs <;> exact ih
@@ -1208,7 +1007,7 @@ theorem star_no_peer_messages {H : Type} {R : ℕ} [DecidableEq H] (p : Params H
           obtain ⟨_, _, _, rfl, _⟩ := hmem
           exact ⟨(fun _ hc => nomatch hc), (fun _ hc => nomatch hc), (fun _ hc => nomatch hc)⟩
       · simp at hmem
-    | received i c fs =>
+    | received i c fs _ =>
       simp only [hobs] at hmem
       cases c with
       | audio _ => split_ifs at hmem <;> simp at hmem
@@ -1288,7 +1087,7 @@ theorem star_modal_player_eq_single_mode (m : player.ModalPlayer) (pl : player.P
   simp only [bind_ok, WP.spec_ok] at hspec
   exact hspec
 
-/-! ## 6. Within-block speed and conditional boundary-step bounds under `World.WithinBounds` -/
+/-! ## 6. Component speed and boundary-step bounds -/
 
 private theorem receiver_turn_preserves_modal {N M K : Std.Usize} (r : receiver.Receiver N M K) :
     receiver.Receiver.turn r ⦃ r' =>
@@ -1713,7 +1512,7 @@ theorem rcv_modal_inv {H : Type} {R : ℕ} [DecidableEq H] (p : Params H) (N M K
       dsimp only; split_ifs
       · cases fs <;> exact ih
       · exact ih
-    | received i c fs =>
+    | received i c fs _ =>
       cases c with
       | audio hdr =>
         dsimp only; split_ifs
@@ -1807,81 +1606,6 @@ theorem paceBound_le_three_thousandths (limit : Std.U32) : paceBound limit ≤ 3
 theorem paceBound_lt_one (limit : Std.U32) : paceBound limit < 1 :=
   lt_of_le_of_lt (paceBound_le_three_thousandths limit) (by norm_num)
 
-/-- Local speed-bound lemma: if a continuous step `(k, k + 1)` with
-`plays r k = some x`, `plays r (k + 1) = some y`, `x < y < x + 2` satisfies
-`|y - x - 1| ≤ u` (with `0 ≤ u < 1`), then in any world satisfying
-`World.WithinBounds B` its `World.speed` is within
-`(2 ε + (1 + ε) u) / (1 - ε)` of `1`. -/
-theorem speed_bound_of_step {H : Type} {R : ℕ} (w : World H R) (B : Bounds H)
-    (hw : w.WithinBounds B) {plays : Fin R → ℕ → Option ℝ} {r : Fin R} {k : ℕ}
-    {x y u v : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
-    (hx : plays r k = some x) (hy : plays r (k + 1) = some y)
-    (hstep : |y - x - 1| ≤ u)
-    (hv : w.speed plays r k = some v) :
-    |v - 1| ≤ (2 * B.deviceRate + (1 + B.deviceRate) * u) / (1 - B.deviceRate) := by
-  obtain ⟨-, hsrc, hspk, -, -, -, -, -, -, -, -⟩ := hw
-  set ε := B.deviceRate
-  have hε0 : 0 ≤ ε := B.deviceRate_nonneg
-  have hε1 : ε < 1 := B.deviceRate_lt_one
-  have h1m : 0 < 1 - ε := by linarith
-  have h1p : 0 < 1 + ε := by linarith
-  have hrate : 0 < w.rate := w.rate_pos
-  unfold World.speed at hv
-  rw [hx, hy] at hv
-  dsimp only at hv
-  split_ifs at hv with hcont
-  injection hv with hv
-  subst hv
-  have hstep_xy := abs_le.mp hstep
-  have hcap := w.captured_sub_mem hsrc hcont.1.le
-  have hout_abs := abs_le.mp ((hspk r) k)
-  have hout : (1 - ε) / w.rate ≤ (w.speaker r).out (k + 1) - (w.speaker r).out k
-      ∧ (w.speaker r).out (k + 1) - (w.speaker r).out k ≤ (1 + ε) / w.rate := by
-    constructor
-    · rw [sub_div]; linarith [hout_abs.1]
-    · rw [add_div]; linarith [hout_abs.2]
-  set Δc := w.captured y - w.captured x
-  set Δo := (w.speaker r).out (k + 1) - (w.speaker r).out k
-  have hΔo_pos : 0 < Δo := by
-    have : 0 < (1 - ε) / w.rate := div_pos h1m hrate
-    linarith [hout.1]
-  have hcap_lo : (1 - ε) / w.rate * (1 - u) ≤ Δc := by
-    have h1 : 0 ≤ (1 - ε) / w.rate := div_nonneg h1m.le hrate.le
-    nlinarith [hcap.1]
-  have hcap_hi : Δc ≤ (1 + ε) / w.rate * (1 + u) := by
-    have h1 : 0 ≤ (1 + ε) / w.rate := div_nonneg h1p.le hrate.le
-    nlinarith [hcap.2]
-  have hhi : Δc / Δo - 1 ≤ (2 * ε + (1 + ε) * u) / (1 - ε) := by
-    have hfrac : Δc / Δo ≤ ((1 + ε) / w.rate * (1 + u)) / ((1 - ε) / w.rate) := by
-      rw [div_le_div_iff₀ hΔo_pos (div_pos h1m hrate)]
-      have h0 : 0 ≤ (1 - ε) / w.rate := div_nonneg h1m.le hrate.le
-      have h1 : 0 ≤ (1 + ε) / w.rate * (1 + u) := by positivity
-      nlinarith [hout.1, hcap_hi, h0, h1]
-    have hsimp : ((1 + ε) / w.rate * (1 + u)) / ((1 - ε) / w.rate)
-        = (1 + ε) * (1 + u) / (1 - ε) := by
-      have hr : w.rate ≠ 0 := hrate.ne'; field_simp
-    rw [hsimp] at hfrac
-    have hdiff : (1 + ε) * (1 + u) / (1 - ε) - 1 = (2 * ε + (1 + ε) * u) / (1 - ε) := by
-      have hne : 1 - ε ≠ 0 := h1m.ne'; field_simp; ring
-    linarith
-  have hlo : -((2 * ε + (1 + ε) * u) / (1 - ε)) ≤ Δc / Δo - 1 := by
-    have hfrac : ((1 - ε) / w.rate * (1 - u)) / ((1 + ε) / w.rate) ≤ Δc / Δo := by
-      rw [div_le_div_iff₀ (div_pos h1p hrate) hΔo_pos]
-      have h1 : 0 ≤ (1 - ε) / w.rate * (1 - u) := by
-        have : 0 ≤ 1 - u := by linarith
-        positivity
-      nlinarith [hout.2, hcap_lo]
-    have hsimp : ((1 - ε) / w.rate * (1 - u)) / ((1 + ε) / w.rate)
-        = (1 - ε) * (1 - u) / (1 + ε) := by
-      have hr : w.rate ≠ 0 := hrate.ne'; field_simp
-    rw [hsimp] at hfrac
-    have hdiff : 1 - (1 - ε) * (1 - u) / (1 + ε) = (2 * ε + (1 - ε) * u) / (1 + ε) := by
-      have hne : 1 + ε ≠ 0 := h1p.ne'; field_simp; ring
-    have hcmp : (2 * ε + (1 - ε) * u) / (1 + ε) ≤ (2 * ε + (1 + ε) * u) / (1 - ε) := by
-      rw [div_le_div_iff₀ h1p h1m]; nlinarith
-    linarith
-  exact abs_le.mpr ⟨hlo, hhi⟩
-
 /-- Within any single block planned by `planPlays`, consecutive played samples
 `(k, k + 1)` advance by `stepToReal plan.step`. -/
 theorem planPlays_succ_sub (outputs : List ℕ) (plan : player.Plan) {k : ℕ} {x y : ℝ}
@@ -1902,100 +1626,6 @@ theorem planPlays_succ_sub (outputs : List ℕ) (plan : player.Plan) {k : ℕ} {
     rw [hk]
     push_cast
     ring
-
-/-- **Within-block speed bound of `Core.solution` (unconditional, all `k : ℕ`):**
-in every world satisfying `World.WithinBounds B`, for every speaker `r` and
-every consecutive pair `(k, k + 1)` belonging to the same playback block `b`,
-`Core.solution`'s speed lies within
-`(2 ε_D + (1 + ε_D) * paceBound limit) / (1 - ε_D)` of `1`. -/
-theorem withinBlock_speed_bound {H : Type} {R : ℕ} [DecidableEq H]
-    (p : Params H) (N M K : Std.Usize) (w : World H R) (B : Bounds H)
-    (hw : w.WithinBounds B) (lookahead : ℕ+) {r : Fin R} {b k : ℕ} {v : ℝ}
-    (hk1 : k ∈ (w.speaker r).block b) (hk2 : k + 1 ∈ (w.speaker r).block b)
-    (hv : w.speed ((solution p N M K : Solution H R CoreMsg).plays w lookahead) r k = some v) :
-    |v - 1| ≤
-      (2 * B.deviceRate + (1 + B.deviceRate) * paceBound p.regulation.limit) /
-        (1 - B.deviceRate) := by
-  set σ : Solution H R CoreMsg := solution p N M K
-  cases hpk : σ.plays w lookahead r k with
-  | none => simp [World.speed, hpk] at hv
-  | some x =>
-    cases hpk1 : σ.plays w lookahead r (k + 1) with
-    | none => simp [World.speed, hpk, hpk1] at hv
-    | some y =>
-      obtain ⟨b₁, n₁, hmem₁, hnext₁, hear₁, hact₁⟩ :=
-        exists_asked_of_plays_some σ w lookahead hpk
-      obtain ⟨b₂, n₂, hmem₂, hnext₂, hear₂, hact₂⟩ :=
-        exists_asked_of_plays_some σ w lookahead hpk1
-      have huniq : ∀ b' k', k' ∈ (w.speaker r).block b → k' ∈ (w.speaker r).block b' → b' = b := by
-        intro b' k' h1 h2
-        unfold PlaybackDevice.block at h1 h2
-        simp only [List.mem_range'] at h1 h2
-        have hlt1 : k' < (w.speaker r).first (b + 1) := by
-          have := (w.speaker r).first_strictMono (Nat.lt_succ_self b); omega
-        have hlt2 : k' < (w.speaker r).first (b' + 1) := by
-          have := (w.speaker r).first_strictMono (Nat.lt_succ_self b'); omega
-        by_contra hne
-        rcases lt_or_gt_of_ne hne with hlt | hgt
-        · have := (w.speaker r).first_strictMono.monotone (show b' + 1 ≤ b by omega)
-          omega
-        · have := (w.speaker r).first_strictMono.monotone (show b + 1 ≤ b' by omega)
-          omega
-      have hb1 : b₁ = b := huniq b₁ k hk1 hmem₁
-      have hb2 : b₂ = b := huniq b₂ (k + 1) hk2 hmem₂
-      rw [hb1] at hmem₁ hnext₁ hear₁ hact₁
-      rw [hb2] at hmem₂ hnext₂ hear₂ hact₂
-      have hn : n₁ = n₂ := by
-        by_contra hne
-        rcases lt_or_gt_of_ne hne with hlt | hgt
-        · have hsucc := σ.askedNext_succ w lookahead (hnext₁ ▸ hear₁)
-          have hmono := σ.askedNext_mono w lookahead r (show n₁ + 1 ≤ n₂ by omega)
-          dsimp only at hmono
-          rw [hnext₁] at hsucc; rw [hsucc, hnext₂] at hmono; omega
-        · have hsucc := σ.askedNext_succ w lookahead (hnext₂ ▸ hear₂)
-          have hmono := σ.askedNext_mono w lookahead r (show n₂ + 1 ≤ n₁ by omega)
-          dsimp only at hmono
-          rw [hnext₂] at hsucc; rw [hsucc, hnext₁] at hmono; omega
-      subst hn
-      dsimp only [σ] at hact₁ hact₂
-      rw [solution_append] at hact₁ hact₂
-      set m := memoryOf p N M K (w.host r) ((σ.states w lookahead n₁).views (w.host r))
-      set outs := (w.speaker r).block b
-      set rep := (w.speaker r).reported b
-      set rd := (w.clock (w.host r)).read ((w.speaker r).asked b)
-      set snap := (evalResult (sync.Sync.step m.syn (toNs rd)) (sync.SyncSnapshot.EMPTY, m.syn)).1
-      set r1 := evalResult (receiver.Receiver.apply_sync (m.rcv r) snap) (m.rcv r)
-      set plan := (evalResult (receiver.Receiver.cycle r1 (toNs rep)
-        (blockDurationNs outs.length p.rate) (natToU32 outs.length)) (emptyPlan, r1)).1
-      have hplay_eq : (act p N M K (w.host r) m ⟨rd, .asked r outs rep⟩).plays = planPlays outs plan := by
-        unfold act stepHost
-        dsimp only
-        split_ifs <;> rfl
-      rw [hplay_eq] at hact₁ hact₂
-      have hsub : y - x = stepToReal plan.step := planPlays_succ_sub outs plan hact₁ hact₂
-      have hinv := rcv_modal_inv p N M K (w.host r) ((σ.states w lookahead n₁).views (w.host r)) r
-      have hr1_use : r1.use_sync = true ∧ r1.modal_player.regulation = p.regulation := by
-        dsimp only [r1]
-        unfold receiver.Receiver.apply_sync
-        cases snap.valid <;> simp only [↓reduceIte, Bool.false_eq_true, evalResult_eq_of_ok]
-        · exact ⟨trivial, hinv.2⟩
-        · exact ⟨trivial, hinv.2⟩
-      have hcyc := evalResult_of_spec (d := (emptyPlan, r1))
-        (receiver_cycle_plan_spec r1 (toNs rep) (blockDurationNs outs.length p.rate)
-          (natToU32 outs.length) hr1_use.1)
-      have hstep_b : |y - x - 1| ≤ paceBound p.regulation.limit := by
-        rw [hsub]
-        unfold stepToReal paceBound
-        rw [add_sub_cancel_left, abs_div, abs_of_pos (show (0 : ℝ) < (2 : ℝ) ^ 64 by positivity)]
-        refine div_le_div_of_nonneg_right ?_ (by positivity)
-        rw [hr1_use.2] at hcyc
-        have hlo : -(Unisono.Player.reachOf p.regulation.limit : ℝ) ≤ (plan.step.offset.val : ℝ) := by
-          exact_mod_cast hcyc.1
-        have hhi : (plan.step.offset.val : ℝ) ≤ (Unisono.Player.reachOf p.regulation.limit : ℝ) := by
-          exact_mod_cast hcyc.2.1
-        exact abs_le.mpr ⟨hlo, hhi⟩
-      exact speed_bound_of_step w B hw (paceBound_nonneg _) (paceBound_lt_one _) hpk hpk1 hstep_b hv
-
 /-- **Block-boundary speed safety of `Core.solution`:**
 across two adjacent non-empty plans `plan_b` (for block `b`, `n_b = outputs_b.length ≤ 2^32 - 1`,
 `Position.advance` did not overflow `U64.MAX`) and `plan_next` (planned from
@@ -2057,82 +1687,6 @@ theorem boundary_step_safe
     rcases lt_or_ge (y - (x + stepToReal plan_b.step)) 0 with hneg | hnn
     · rw [abs_of_neg hneg] at hdist; linarith [hcont.1, hst.2]
     · rw [abs_of_nonneg hnn] at hdist; linarith [hcont.2, hst.1]
-
-/-! ## 7. Exact recovery and zero-cost playback on `IdealConstantWorld.Symmetric` -/
-
-/-- **Exact 4-timestamp NTP recovery on `IdealConstantWorld.Symmetric`:**
-within the 64-bit nanosecond horizon (`|t1_ns|, |d_ns|, |Δc_ns| ≤ 2^59`),
-`min_rtt.ntp_exchange` recovers the exact clock offset `Δc_ns` and exact RTT
-`2 * d_ns`. -/
-theorem ideal_ntp_exchange_exact {H : Type} {R : ℕ}
-    {m : IdealConstantWorld H R} {w : World H R}
-    (hw : m.Holds w) (hsym : m.Symmetric)
-    (h : H) (t_send : Time)
-    (t1_ns d_ns Δc_ns : ℤ)
-    (hd_pos : 0 < d_ns)
-    (ht1_b : |t1_ns| ≤ 2 ^ 59) (hd_b : |d_ns| ≤ 2 ^ 59) (hΔ_b : |Δc_ns| ≤ 2 ^ 59)
-    (ht1_eq : (w.clock h).read t_send = (t1_ns : ℝ) / (10 ^ 9 : ℝ))
-    (hd_eq : m.delay h w.sender = (d_ns : ℝ) / (10 ^ 9 : ℝ))
-    (hΔ_eq : (w.clock w.sender).read t_send - (w.clock h).read t_send = (Δc_ns : ℝ) / (10 ^ 9 : ℝ))
-    (seq : Std.U64) :
-    let t1 := toNs ((w.clock h).read t_send)
-    let t2 := toNs ((w.clock w.sender).read (t_send + m.delay h w.sender))
-    let t4 := toNs ((w.clock h).read (t_send + m.delay h w.sender + m.delay w.sender h))
-    let ex : min_rtt.Exchange := { id := seq, t1 := t1, t2 := t2, t3 := t2, t4 := t4 }
-    ∃ s, min_rtt.ntp_exchange ex = ok (some s)
-      ∧ s.offset_ns.val = Δc_ns
-      ∧ s.rtt_ns.val = 2 * d_ns := by
-  obtain ⟨c₀_h, hc_h⟩ := hw.clocks h
-  obtain ⟨c₀_s, hc_s⟩ := hw.clocks w.sender
-  have hΔ_c : c₀_s - c₀_h = (Δc_ns : ℝ) / (10 ^ 9 : ℝ) := by
-    have := hΔ_eq
-    rw [hc_s t_send, hc_h t_send] at this
-    linarith
-  have ht1_b' := abs_le.mp ht1_b
-  have hd_b' := abs_le.mp hd_b
-  have hΔ_b' := abs_le.mp hΔ_b
-  have ht1_val : (toNs ((w.clock h).read t_send)).val = t1_ns := by
-    rw [ht1_eq]; exact toNs_of_int (by omega) (by omega)
-  have ht2_real : (w.clock w.sender).read (t_send + m.delay h w.sender) =
-      ((t1_ns + d_ns + Δc_ns : ℤ) : ℝ) / (10 ^ 9 : ℝ) := by
-    rw [hc_s]
-    have h1 : t_send + c₀_h = (t1_ns : ℝ) / (10 ^ 9 : ℝ) := by rw [← hc_h t_send, ht1_eq]
-    push_cast
-    linarith [h1, hd_eq, hΔ_c]
-  have ht2_val : (toNs ((w.clock w.sender).read (t_send + m.delay h w.sender))).val =
-      t1_ns + d_ns + Δc_ns := by
-    rw [ht2_real]; exact toNs_of_int (by omega) (by omega)
-  have ht4_real : (w.clock h).read (t_send + m.delay h w.sender + m.delay w.sender h) =
-      ((t1_ns + 2 * d_ns : ℤ) : ℝ) / (10 ^ 9 : ℝ) := by
-    rw [hc_h, hsym w.sender h]
-    have h1 : t_send + c₀_h = (t1_ns : ℝ) / (10 ^ 9 : ℝ) := by rw [← hc_h t_send, ht1_eq]
-    push_cast
-    linarith [h1, hd_eq]
-  have ht4_val : (toNs ((w.clock h).read (t_send + m.delay h w.sender + m.delay w.sender h))).val =
-      t1_ns + 2 * d_ns := by
-    rw [ht4_real]; exact toNs_of_int (by omega) (by omega)
-  let t1 := toNs ((w.clock h).read t_send)
-  let t2 := toNs ((w.clock w.sender).read (t_send + m.delay h w.sender))
-  let t4 := toNs ((w.clock h).read (t_send + m.delay h w.sender + m.delay w.sender h))
-  let ex : min_rtt.Exchange := { id := seq, t1 := t1, t2 := t2, t3 := t2, t4 := t4 }
-  obtain ⟨o, ho_eq, hspec⟩ := exists_ok_of_spec (Unisono.MinRtt.ntp_exchange_spec ex)
-  obtain ⟨-, hpos⟩ := hspec
-  have hproc : 0 ≤ ex.t3.val - ex.t2.val := by simp [ex]
-  have hrtt : 0 ≤ (ex.t4.val - ex.t1.val) - (ex.t3.val - ex.t2.val) := by
-    change 0 ≤ (t4.val - t1.val) - (t2.val - t2.val)
-    rw [ht4_val, ht1_val]; omega
-  obtain ⟨s, hs_eq, _, hsrtt, _, hsoff, _⟩ := hpos hproc hrtt
-  refine ⟨s, by rw [ho_eq, hs_eq], ?_, ?_⟩
-  · change s.offset_ns.val = Unisono.Fixed.clamp64 (((t2.val - t1.val) + (t2.val - t4.val)) / 2) at hsoff
-    rw [hsoff, ht1_val, ht2_val, ht4_val]
-    have hsum : (t1_ns + d_ns + Δc_ns - t1_ns) + (t1_ns + d_ns + Δc_ns - (t1_ns + 2 * d_ns)) =
-        2 * Δc_ns := by ring
-    rw [hsum, Int.mul_ediv_cancel_left Δc_ns (by decide)]
-    unfold Unisono.Fixed.clamp64; omega
-  · change s.rtt_ns.val = Unisono.Fixed.clamp64 ((t4.val - t1.val) - (t2.val - t2.val)) at hsrtt
-    rw [hsrtt, ht1_val, ht4_val]
-    unfold Unisono.Fixed.clamp64; omega
-
 /-- **Exact Kalman + `SyncSnapshot.sender_time` mapping on constant-offset clocks:**
 given a zero-residual, zero-frequency anchored `KalmanFilter` at `base_offset_ns = Δc`,
 any non-decreasing update at `Δc` preserves the exact fixed point `(Δc, 0)`,
@@ -2442,345 +1996,5 @@ theorem ideal_modal_cycle_unity (m : player.ModalPlayer) (now later : timing.Pos
     simp only [timing.Step.impl.offset, timing.Step.UNITY, lift, bind_ok]
     step as ⟨o⟩
     cases o <;> simp [hrun]
-
-set_option maxHeartbeats 800000 in
-/-- **Exact zero-cost objectives on `IdealConstantWorld`:**
-when every speaker `r` plays from output sample `K` onward on the exact
-unity-step trajectory `plays r k = some (t_r0 * m.rate + k)` matching
-`w.captured (plays r k) = (w.speaker r).out k - m.targetLatency` (the exact
-trajectory produced by `ideal_ntp_exchange_exact` +
-`ideal_kalman_and_sender_time_exact` + `ideal_modal_cycle_unity`), then all six
-`Unisono.Spec.Objectives` attain their ideal values:
-`sync = 0`, `tracking = 0`, `roughness = 0`, `missed = 0`,
-`discontinuities = 0`, and `meanLatency ≤ ENNReal.ofReal m.targetLatency`. -/
-theorem ideal_zero_cost_objectives {H : Type} {R : ℕ}
-    {m : IdealConstantWorld H R} {w : World H R} (hw : m.Holds w)
-    (plays : Fin R → ℕ → Option ℝ) (K : ℕ)
-    (htraj : ∀ r k, K ≤ k →
-      ∃ x, plays r k = some x
-        ∧ plays r (k + 1) = some (x + 1)
-        ∧ w.captured x = (w.speaker r).out k - m.targetLatency) :
-    w.sync plays = 0
-    ∧ w.tracking plays = 0
-    ∧ w.roughness plays = 0
-    ∧ w.missed plays = 0
-    ∧ w.discontinuities plays = 0
-    ∧ w.meanLatency plays ≤ ENNReal.ofReal m.targetLatency := by
-  have hpal : w.PlaysAtLatency plays m.targetLatency 0 K := by
-    intro r k hk
-    obtain ⟨x, hx, hx1, hcap⟩ := htraj r k hk
-    exact ⟨⟨x, x + 1, hx, hx1, by linarith, by linarith⟩, x, hx, by simp [hcap]⟩
-  have hmissed : w.missed plays = 0 := missed_eq_zero w plays hpal
-  have hdisc : w.discontinuities plays = 0 := discontinuities_eq_zero w plays hpal
-  have hspeed1 : ∀ r k, K ≤ k → w.speed plays r k = some 1 := by
-    intro r k hk
-    obtain ⟨x, hx, hx1, hcap⟩ := htraj r k hk
-    obtain ⟨x', hx', _, hcap1⟩ := htraj r (k + 1) (Nat.le_succ_of_le hk)
-    rw [hx1, Option.some.injEq] at hx'
-    subst hx'
-    unfold World.speed
-    rw [hx, hx1]
-    simp only [lt_add_iff_pos_right, zero_lt_one, add_lt_add_iff_left, Nat.one_lt_ofNat,
-      and_self, ↓reduceIte, Option.some.injEq]
-    rw [hcap, hcap1]
-    have hpos : 0 < (w.speaker r).out (k + 1) - (w.speaker r).out k :=
-      sub_pos.mpr ((w.speaker r).out_strictMono (Nat.lt_succ_self k))
-    have hnum : ((w.speaker r).out (k + 1) - m.targetLatency) -
-        ((w.speaker r).out k - m.targetLatency) =
-        (w.speaker r).out (k + 1) - (w.speaker r).out k := by ring
-    rw [hnum, div_self hpos.ne']
-  have hrough : w.roughness plays = 0 := by
-    classical
-    have hz : ∀ r k, K < k → w.roughnessCost plays r k = 0 := by
-      intro r k hk
-      unfold World.roughnessCost
-      rw [hspeed1 r k hk.le]
-      cases hnc : nextContinuous (plays r) k with
-      | none => rfl
-      | some j =>
-        have hkj : k < j := by
-          unfold nextContinuous at hnc
-          split_ifs at hnc with hex
-          injection hnc with hj; rw [← hj]; exact (Nat.find_spec hex).1
-        dsimp only
-        rw [hspeed1 r j (by omega)]
-        simp
-    refine le_antisymm ?_ zero_le
-    refine longRun_le ?_ 0 fun T _ => by simpa using w.accruedOutputs_le _ K hz T
-    rcases Nat.eq_zero_or_pos R with hR | hR
-    · subst hR; simp
-    · apply ENNReal.mul_ne_top (by simpa using hR.ne')
-      exact ENNReal.sum_ne_top.mpr fun r _ => ENNReal.sum_ne_top.mpr fun k _ => by
-        unfold World.roughnessCost
-        cases w.speed plays r k <;> simp
-        cases nextContinuous (plays r) k <;> simp
-        cases w.speed plays r _ <;> simp
-  -- Exact playTime for every frame not covered before K: playTime = capture n + targetLatency.
-  obtain ⟨N, hN⟩ := exists_frame_beyond plays K
-  have hplay_exact : ∀ r n, N ≤ n → ∀ t, w.playTime plays r n = some t →
-      t = w.source.capture n + m.targetLatency := by
-    classical
-    intro r n hn t ht
-    unfold World.playTime Spec.playTime at ht
-    split_ifs at ht with hex
-    set k := Nat.find hex
-    have hcov : Covers (plays r) k n := Nat.find_spec hex
-    have hkK : K ≤ k := by
-      by_contra hlt; exact hN r k n (not_le.mp hlt) hn hcov
-    obtain ⟨x, y, hx, hy, hxy, hyx, hxn, hny⟩ := hcov
-    change (match plays r k, plays r (k + 1) with
-      | some x, some y => some ((w.speaker r).out k + ((n : ℝ) - x) / (y - x) *
-          ((w.speaker r).out (k + 1) - (w.speaker r).out k))
-      | _, _ => none) = some t at ht
-    rw [hx, hy] at ht
-    injection ht with ht
-    obtain ⟨x0, hx0, hx01, hcap0⟩ := htraj r k hkK
-    rw [hx, Option.some.injEq] at hx0; subst hx0
-    rw [hy, Option.some.injEq] at hx01; subst hx01
-    obtain ⟨tc0, htc⟩ := hw.capture
-    obtain ⟨to0, hto⟩ := hw.speaker_out r
-    have hrate : 0 < m.rate := m.rate_pos
-    have hcap_all : w.captured x = tc0 + x / m.rate := by
-      unfold World.captured
-      rw [htc ⌊x⌋₊, htc (⌊x⌋₊ + 1)]
-      push_cast
-      have hne : m.rate ≠ 0 := hrate.ne'
-      field_simp; ring
-    rw [← ht, hto k, hto (k + 1), htc n]
-    rw [hcap_all, hto k] at hcap0
-    push_cast
-    have hne : m.rate ≠ 0 := hrate.ne'
-    have h1 : (x + 1 - x) = 1 := by ring
-    rw [h1, div_one]
-    have h2 : (to0 + ((k : ℝ) + 1) / m.rate) - (to0 + (k : ℝ) / m.rate) = 1 / m.rate := by
-      field_simp; ring
-    rw [h2]
-    linarith [hcap0, show ((n : ℝ) - x) * (1 / m.rate) = (n : ℝ) / m.rate - x / m.rate by ring]
-  -- Wait: clean proof of `hcap_all` works without `hx_nn`!
-  have hsync : w.sync plays = 0 := by
-    have hz : ∀ n, N ≤ n → w.syncCost plays n = 0 := by
-      intro n hn
-      unfold World.syncCost
-      suffices hsum : ∑ p ∈ Finset.univ.filter (fun p : Fin R × Fin R => p.1 < p.2),
-          w.pairCost plays p.1 p.2 n = 0 by rw [hsum, mul_zero]
-      refine Finset.sum_eq_zero fun p _ => ?_
-      unfold World.pairCost
-      cases h1 : w.playTime plays p.1 n with
-      | none => rfl
-      | some t1 =>
-        cases h2 : w.playTime plays p.2 n with
-        | none => rfl
-        | some t2 =>
-          rw [hplay_exact p.1 n hn t1 h1, hplay_exact p.2 n hn t2 h2]
-          simp
-    refine le_antisymm ?_ zero_le
-    refine longRun_le (C := ∑ n ∈ Finset.range N,
-        w.syncCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n))
-      ?_ 0 fun T _ => ?_
-    · exact ENNReal.sum_ne_top.mpr fun n _ => ENNReal.mul_ne_top
-        (by
-          unfold World.syncCost
-          rcases Nat.eq_zero_or_pos R with hR | hR
-          · subst hR; simp
-          · apply ENNReal.mul_ne_top (by simpa [pow_two] using hR.ne')
-            exact ENNReal.sum_ne_top.mpr fun p _ => by
-              unfold World.pairCost
-              cases w.playTime plays p.1 n <;> simp
-              cases w.playTime plays p.2 n <;> simp)
-        ENNReal.ofReal_ne_top
-    · simp only [zero_mul, zero_add]
-      unfold World.accruedFrames
-      rw [tsum_eq_sum (s := Finset.range N)]
-      · exact Finset.sum_le_sum fun n _ => by split_ifs <;> simp
-      · intro n hn
-        simp only [Finset.mem_range, not_lt] at hn
-        simp [hz n hn]
-  have htrack : w.tracking plays = 0 := by
-    have hz : ∀ n, N ≤ n → w.trackingCost plays n = 0 := by
-      intro n hn
-      unfold World.trackingCost
-      suffices hsum : ∑ r : Fin R, w.trackingAt plays r n = 0 by rw [hsum, mul_zero]
-      refine Finset.sum_eq_zero fun r _ => ?_
-      unfold World.trackingAt World.latency
-      cases h1 : w.playTime plays r n with
-      | none => rfl
-      | some t1 =>
-        rw [hplay_exact r n hn t1 h1, hw.target_eq n]
-        simp
-    refine le_antisymm ?_ zero_le
-    refine longRun_le (C := ∑ n ∈ Finset.range N,
-        w.trackingCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n))
-      ?_ 0 fun T _ => ?_
-    · exact ENNReal.sum_ne_top.mpr fun n _ => ENNReal.mul_ne_top
-        (average_ne_top fun r => by
-          unfold World.trackingAt World.latency
-          cases w.playTime plays r n <;> simp)
-        ENNReal.ofReal_ne_top
-    · simp only [zero_mul, zero_add]
-      unfold World.accruedFrames
-      rw [tsum_eq_sum (s := Finset.range N)]
-      · exact Finset.sum_le_sum fun n _ => by split_ifs <;> simp
-      · intro n hn
-        simp only [Finset.mem_range, not_lt] at hn
-        simp [hz n hn]
-  have hlat : w.meanLatency plays ≤ ENNReal.ofReal m.targetLatency := by
-    have hbound : ∀ n, N ≤ n → w.latencyCost plays n ≤ ENNReal.ofReal m.targetLatency := by
-      intro n hn
-      unfold World.latencyCost
-      refine average_le fun r => ?_
-      unfold World.latencyAt World.latency
-      cases h1 : w.playTime plays r n with
-      | none => simp
-      | some t1 =>
-        rw [hplay_exact r n hn t1 h1]
-        simp
-    refine longRun_le (C := (∑ n ∈ Finset.range N,
-        w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n))
-        + ENNReal.ofReal m.targetLatency * ENNReal.ofReal (max (-w.source.capture N) 0 + 1 / m.rate))
-      ?_ 0 fun T hT => ?_
-    · apply ENNReal.add_ne_top.mpr
-      constructor
-      · exact ENNReal.sum_ne_top.mpr fun n _ => ENNReal.mul_ne_top
-          (average_ne_top fun r => by
-            unfold World.latencyAt World.latency
-            cases w.playTime plays r n <;> simp)
-          ENNReal.ofReal_ne_top
-      · exact ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top
-    · obtain ⟨tc0, htc⟩ := hw.capture
-      have hstep : ∀ n, w.source.capture (n + 1) - w.source.capture n = 1 / m.rate := by
-        intro n; rw [htc n, htc (n + 1)]; push_cast; have := m.rate_pos.ne'; field_simp; ring
-      have hsplit : w.accruedFrames (w.latencyCost plays) T =
-          (∑ n ∈ Finset.range N, if w.source.capture n < T then
-            w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0)
-          + ∑' n, if N ≤ n ∧ w.source.capture n < T then
-            w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0 := by
-        unfold World.accruedFrames
-        let g : ℕ → ℝ≥0∞ := fun n => if w.source.capture n < T then
-          w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0
-        have hsum := ((CompleteLattice.summable (f := fun n => g (n + N))).hasSum.sum_range_add).tsum_eq
-        change ∑' n, g n = (∑ n ∈ Finset.range N, g n) + _
-        rw [hsum]
-        congr 1
-        rw [← tsum_eq_tsum_of_ne_zero_bij (i := fun k => (k : ℕ) + N)]
-        · intro a b h; exact Subtype.ext (Nat.add_right_cancel h)
-        · intro n hn
-          have hge : N ≤ n := by
-            by_contra hlt; simp only [Function.mem_support, ne_eq] at hn
-            have : ¬ (N ≤ n ∧ w.source.capture n < T) := fun h => hlt h.1
-            exact hn (by simp [this])
-          exact ⟨⟨n - N, by
-            simp only [Function.mem_support, ne_eq] at hn ⊢
-            have hsub : n - N + N = n := Nat.sub_add_cancel hge
-            simpa [g, hsub, hge] using hn⟩, Nat.sub_add_cancel hge⟩
-        · intro k
-          have hk : N ≤ (k : ℕ) + N := Nat.le_add_left N k
-          simp [g, hk]
-      rw [hsplit]
-      have hhead : (∑ n ∈ Finset.range N, if w.source.capture n < T then
-          w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0)
-          ≤ ∑ n ∈ Finset.range N,
-            w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) :=
-        Finset.sum_le_sum fun n _ => by split_ifs <;> simp
-      have htail : (∑' n, if N ≤ n ∧ w.source.capture n < T then
-          w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0)
-          ≤ ENNReal.ofReal m.targetLatency * ENNReal.ofReal T
-            + ENNReal.ofReal m.targetLatency * ENNReal.ofReal (max (-w.source.capture N) 0 + 1 / m.rate) := by
-        -- Count how many `n ≥ N` satisfy `w.source.capture n < T`.
-        have hfin_cnt : ∃ M : ℕ, ∀ n, N + M ≤ n → ¬ (w.source.capture n < T) := by
-          obtain ⟨M, hM⟩ := exists_nat_gt ((T - w.source.capture N) * m.rate)
-          refine ⟨M, fun n hn hlt => ?_⟩
-          have hdiff : w.source.capture n - w.source.capture N = ((n - N : ℕ) : ℝ) / m.rate := by
-            rw [htc n, htc N]; have hge : N ≤ n := by omega
-            rw [Nat.cast_sub hge]; ring
-          have hnm : (M : ℝ) ≤ ((n - N : ℕ) : ℝ) := by exact_mod_cast (show M ≤ n - N by omega)
-          have hrate := m.rate_pos
-          have hlt_div : T - w.source.capture N < (M : ℝ) / m.rate := (lt_div_iff₀ hrate).mpr hM
-          have hge_div : (M : ℝ) / m.rate ≤ ((n - N : ℕ) : ℝ) / m.rate :=
-            div_le_div_of_nonneg_right hnm hrate.le
-          linarith
-        obtain ⟨M, hM⟩ := hfin_cnt
-        have hle_sum : (∑' n, if N ≤ n ∧ w.source.capture n < T then
-            w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0)
-            ≤ ENNReal.ofReal m.targetLatency *
-              ∑' n, if N ≤ n ∧ w.source.capture n < T then
-                ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0 := by
-          rw [← ENNReal.tsum_mul_left]
-          refine tsum_le_tsum fun n => ?_
-          split_ifs with hc
-          · exact mul_le_mul_of_nonneg_right (hbound n hc.1) zero_le
-          · simp
-        refine hle_sum.trans ?_
-        rw [← mul_add, ← ENNReal.ofReal_add hT (by
-          have : 0 ≤ max (-w.source.capture N) 0 := le_max_right _ _
-          have : 0 < 1 / m.rate := div_pos one_pos m.rate_pos
-          linarith)]
-        refine mul_le_mul_of_nonneg_left ?_ zero_le
-        by_cases h0 : w.source.capture N < T
-        · -- Let `J` be the first `k` with `T ≤ w.source.capture (N + k)`.
-          classical
-          have hex_k : ∃ k, T ≤ w.source.capture (N + k) := ⟨M, not_lt.mp (hM (N + M) le_rfl)⟩
-          set J := Nat.find hex_k
-          have hJ_pos : 0 < J := by
-            by_contra h0'; have hJ0 : J = 0 := by omega
-            have hspecJ : T ≤ w.source.capture (N + J) := Nat.find_spec hex_k
-            rw [hJ0, add_zero] at hspecJ; linarith
-          have hJ_prev : w.source.capture (N + (J - 1)) < T := by
-            have := Nat.find_min hex_k (show J - 1 < J by omega); linarith
-          have hsum_eq : (∑' n, if N ≤ n ∧ w.source.capture n < T then
-              ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) =
-              ∑ k ∈ Finset.range J, ENNReal.ofReal (1 / m.rate) := by
-            rw [tsum_eq_sum (s := Finset.Ico N (N + J))]
-            · rw [Finset.sum_Ico_eq_sum_range]
-              refine Finset.sum_congr (by rw [Nat.add_sub_cancel_left]) fun k hk => ?_
-              rw [Finset.mem_range] at hk
-              have hlt : w.source.capture (N + k) < T := by
-                have := Nat.find_min hex_k hk; linarith
-              simp [hlt, hstep]
-            · intro n hn
-              simp only [Finset.mem_Ico, not_and, not_lt] at hn
-              by_cases hge : N ≤ n
-              · have hnj : N + J ≤ n := hn hge
-                have hnotlt : ¬ w.source.capture n < T := by
-                  have h1 := Nat.find_spec hex_k
-                  have h2 := w.source.capture_strictMono.monotone hnj
-                  linarith
-                simp [hnotlt]
-              · simp [hge]
-          rw [hsum_eq, Finset.sum_const, Finset.card_range, nsmul_eq_mul,
-            ← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (Nat.cast_nonneg J)]
-          refine ENNReal.ofReal_le_ofReal ?_
-          have hJ_span : (J : ℝ) * (1 / m.rate) =
-              (w.source.capture (N + (J - 1)) - w.source.capture N) + 1 / m.rate := by
-            rw [htc (N + (J - 1)), htc N]
-            have h1 : ((N + (J - 1) : ℕ) : ℝ) - (N : ℝ) = ((J - 1 : ℕ) : ℝ) := by push_cast; ring
-            have h2 : ((J - 1 : ℕ) : ℝ) + 1 = (J : ℝ) := by exact_mod_cast Nat.sub_add_cancel hJ_pos
-            have hne := m.rate_pos.ne'
-            field_simp; linarith [h1, h2]
-          have hmax : -w.source.capture N ≤ max (-w.source.capture N) 0 := le_max_left _ _
-          linarith [hJ_span, hJ_prev, hmax]
-        · have hzero : (∑' n, if N ≤ n ∧ w.source.capture n < T then
-              ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0) = 0 := by
-            refine tsum_eq_zero_iff.mpr fun n => ?_
-            split_ifs with hc
-            · exfalso
-              have h1 := w.source.capture_strictMono.monotone hc.1
-              linarith
-            · rfl
-          rw [hzero]; exact zero_le
-      calc (∑ n ∈ Finset.range N, if w.source.capture n < T then
-              w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0)
-            + (∑' n, if N ≤ n ∧ w.source.capture n < T then
-              w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n) else 0)
-          ≤ (∑ n ∈ Finset.range N,
-              w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n))
-            + (ENNReal.ofReal m.targetLatency * ENNReal.ofReal T
-               + ENNReal.ofReal m.targetLatency * ENNReal.ofReal (max (-w.source.capture N) 0 + 1 / m.rate)) :=
-            add_le_add hhead htail
-        _ = ENNReal.ofReal m.targetLatency * ENNReal.ofReal T
-            + ((∑ n ∈ Finset.range N,
-                w.latencyCost plays n * ENNReal.ofReal (w.source.capture (n + 1) - w.source.capture n))
-               + ENNReal.ofReal m.targetLatency * ENNReal.ofReal (max (-w.source.capture N) 0 + 1 / m.rate)) := by
-            ring
-  exact ⟨hsync, htrack, hrough, hmissed, hdisc, hlat⟩
 
 end Unisono.Solutions.Core

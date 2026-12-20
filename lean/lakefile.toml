@@ -20,4 +20,13 @@ leanOptions = { autoImplicit = false }
 # with a gap cannot pass.
 [[lean_lib]]
 name = "Unisono"
+# Also audit production and component proofs without re-exporting them from the research API.
+globs = ["Unisono", "Unisono.Audit"]
 leanOptions = { warningAsError = true, autoImplicit = false }
+
+# Canonical native Lean simulator and symbolic bound evaluator (shares
+# UnifiedWorldKernel and UnifiedBoundKernel directly with formal proofs).
+[[lean_exe]]
+name = "unified-eval"
+root = "UnifiedEval"
+leanOptions = { autoImplicit = false }

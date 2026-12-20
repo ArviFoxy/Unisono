@@ -63,36 +63,19 @@ communication topologies for the problem defined in \path{docs/specification.pdf
   and playback-state messages with one another.
 \end{enumerate}
 
-\paragraph{Scope and what is formally proved.}
-To keep the boundary between formal proofs and modeling approximations clear:
+\paragraph{Scope.}
+This report covers the Rust implementation and supplementary component
+calculations. Its fixtures test the two communication topologies in the
+production engines. The streaming prior and end-to-end comparison belong
+to \lean{UnifiedWorld} in \path{docs/specification.pdf}.
 \begin{itemize}
-\item \textbf{On the specification (\lean{Unisono.Spec}) and production core
-  (\lean{Unisono.Solutions.Core}).} We prove the per-frame modal decomposition
-  of \lean{World.syncCost} and \lean{World.trackingCost}, the per-cycle
-  roughness scaling for linear speed ramps and boundary steps, a host-timeline
-  shift lower bound on \lean{World.sync} and \lean{World.tracking}, and a
-  separation theorem on two three-host worlds with ideal clocks and constant
-  delays, whose sender links have one-way asymmetries $+A$ and $-A$
-  (\lean{peer\_beats\_star\_asymmetry\_bound} in \path{Spec/Limits.lean}). In
-  one of them, every star solution meeting the hypotheses of
-  Theorem~\ref{thm:star-peer-sep} (including \lean{FixedDelay.solution} and the
-  tight forwarding-only witness \lean{ForwardStar.solution}) has
-  synchronization cost at least $A^2$, while a peer witness written for these
-  worlds (\lean{PeerSync.solution}) has cost $0$ in both. We also compose the
-  Aeneas-translated Rust production core (\path{crates/unisono-core}) into a
-  \lean{Unisono.Spec.Solution} in \path{Solutions/Core.lean} (a Lean
-  composition of the core functions, separate from \path{unisono-runtime}) and
-  prove communication-graph membership, exact Star degeneration when no peers
-  are configured, non-Zeno progress and block-request liveness under
-  \lean{World.WithinBounds}, within-block playback-speed bounds under
-  \lean{World.WithinBounds} (plus a conditional adjacent-block step bound when
-  \lean{jump} $\ge 3$, no silence restart, and no \texttt{u64::MAX} overflow),
-  and component-level exactness on noiseless constant inputs. Unconditional
-  \lean{Solution.WithinSpeed} and all six \lean{Unisono.Spec.Objectives} for
-  runs of \lean{Core.solution} remain open in every model.
+\item \textbf{Production core.} The event harness connects the translated
+  functions to the Lean communication graph. With no peers configured,
+  the synchronization engine uses the sender filter and emits no peer
+  messages.
 \item \textbf{Per-cycle linear-quadratic control
   (\lean{Analysis.ModalControl}, \lean{Analysis.Spectral}).} These
-  supplementary side-model theorems minimize an auxiliary per-cycle quadratic
+  component theorems minimize an auxiliary per-cycle quadratic
   cost (\lean{multiCycleCost}) rather than the full nonlinear \lean{World}
   objectives. Multi-speaker minimization theorems assume one shared observation
   filtration and therefore act as \emph{centralized benchmarks} (lower bounds
@@ -110,12 +93,9 @@ To keep the boundary between formal proofs and modeling approximations clear:
   \lean{Unisono.Spec.Objectives}).
 \end{itemize}
 
-Formal proofs reside in \path{Spec/Topologies.lean}, \path{Spec/Limits.lean},
-\path{Solutions/Core.lean}, and the \path{Analysis/} directory under
-\path{lean/Unisono/}, checked in \path{lean/Unisono/Audit.lean} (455 theorems)
-using only the standard Lean axioms. The second-order noise model is in
-\path{lean/Unisono/Spec/Models/SecondOrder.lean} (no theorem currently takes it
-as a hypothesis). All numerical tables are reproduced by running
+Lean checks the axioms used by these component results and the proofs
+about the translated core in \path{lean/Unisono/Audit.lean}. To run
+the Rust benchmark, use
 \texttt{cargo run --release -p unisono-sim --example star} from
 \path{crates/unisono-sim/examples/star.rs} (driving the shipped
 \path{unisono-runtime} pipelines via \path{crates/unisono-sim/src/scene.rs}
@@ -140,11 +120,9 @@ Clock estimation &
   sender over wired peer links. \\
 \addlinespace[4pt]
 Link asymmetry &
-  Two-sided separation: on shifted worlds with star asymmetry $\pm A$, every
-  qualifying star solution incurs $\max(\mathrm{sync}) \ge A^2$ (tightly
-  attained by \lean{ForwardStar.solution}). &
-  Symmetric direct peer links enable a peer-only estimator with zero
-  inter-speaker bias (an idealized-world witness achieves $\mathrm{sync} = 0$).
+  Unknown one-way delay asymmetry can bias a clock estimate based on
+  a round-trip midpoint. &
+  Direct peer links provide additional measurements.
   The minimum-variance graph BLUE retains a nonzero bias determined by the
   sender-to-peer variance ratio (and optional per-link weight scaling via
   \texttt{--link-weight}, which helps under sender asymmetry but worsens spread
@@ -382,7 +360,7 @@ quadratic value-to-go of \path{Unisono.Model.Regulation}.
 \begin{theorem}[Single-mode separation and uniqueness]
 \label{thm:single-sep}
 In \path{Analysis/ModalControl.lean} (\lean{single\_cost\_split},
-\lean{single\_law\_optimal}, \lean{single\_law\_unique\_ae}), assume:
+\lean{single\_law\_minimizes}, \lean{single\_law\_unique\_ae}), assume:
 \begin{itemize}
 \item $(\mathcal{F}_k)$ is a filtration on a probability space $(\Omega, \Prob)$,
 \item $S_k \in L^2(\Prob)$ satisfies
@@ -420,7 +398,7 @@ decentralized star or peer policy using less information.
 
 \begin{theorem}[Centralized two-gain lip-sync benchmark and long-run bounds]
 \label{thm:lipsync-opt}
-In \path{ModalControl.lean} (\lean{multi\_lipsync\_optimal},
+In \path{ModalControl.lean} (\lean{multi\_lipsync\_minimizes},
 \lean{multi\_lipsync\_unique\_ae}, \lean{multi\_lipsync\_cost\_rate},
 \lean{multi\_lipsync\_law\_cost\_le}), assume:
 \begin{itemize}
@@ -458,7 +436,7 @@ Then:
 
 \begin{theorem}[Centralized benchmark with unpriced latency ($\tilde c_\Theta = 0$)]
 \label{thm:lowlat-opt}
-In \path{ModalControl.lean} (\lean{multi\_lowlatency\_optimal},
+In \path{ModalControl.lean} (\lean{multi\_lowlatency\_minimizes},
 \lean{multi\_lowlatency\_unique\_ae}), under the same shared-filtration
 hypotheses with $\tilde c_\Theta = 0$ and $\tilde c_S = \mathrm{weight}(g_{\mathrm{diff}})$,
 $g_{\mathrm{diff}} \in (0, 1)$, the fixed-mean-pace controller
@@ -513,7 +491,7 @@ $r$ chooses $u_{r,k}$ using only its local filtration $(\mathcal{F}_{r,k})$.
 \begin{theorem}[Decentralized star minimizer under uncorrelated errors]
 \label{thm:star-weight}
 In \path{ModalControl.lean} (\lean{decentralized\_star\_cost\_eq} and
-\lean{decentralized\_star\_uncorrelated\_optimal}), assume:
+\lean{decentralized\_star\_uncorrelated\_minimizes}), assume:
 \begin{itemize}
 \item $R > 0$, and $g_{\mathrm{indep}} \in (0, 1)$ satisfies
   $\mathrm{weight}(g_{\mathrm{indep}}) = \frac{R-1}{R}\tilde c_S + \tilde c_\Theta$,
@@ -615,11 +593,10 @@ Section~\ref{sec:control}:
       \frac{1}{2} q_2 \Delta t^2 & q_2 \Delta t
     \end{pmatrix}
   \]
-  is positive semidefinite. (This proves matrix semidefiniteness; it does not
-  construct a realization of \lean{SecondOrderMoments}.)
+  is positive semidefinite. This is a statement about the matrix.
 \end{itemize}
 
-\section{Clock-offset estimation and star-versus-peer separation}
+\section{Clock-offset estimation on star and peer graphs}
 \label{sec:estimation}
 
 Under separation (Section~\ref{sec:control}), synchronization accuracy depends
@@ -670,109 +647,6 @@ filter $F_r$. In \path{lean/Unisono/Analysis/Estimation.lean}:
   queueing delay or link asymmetry.
 \end{itemize}
 
-\subsection{Two-sided star-versus-peer asymmetry separation on \lean{Unisono.Spec}}
-
-A round trip measures the sum of the two one-way delays, not their difference.
-The transformation \lean{World.shiftHosts} in \path{Topologies.lean} shifts
-host $h$'s timeline by $\Delta(h)$, with $\Delta(\mathrm{src}) = 0$. The delay
-from $i$ to $j$ changes by $\Delta(j) - \Delta(i)$, and round-trip times do not
-change (\lean{World.shiftHosts\_rtt\_eq}).
-
-\lean{Solution.plays\_shiftHosts} shows that shifting host timelines changes no
-playback decision. It assumes that shifted delays stay positive, that event
-times are unbounded in both worlds, and that no two messages from different
-origins reach one host at the same true time
-(\lean{Solution.NoCrossOriginCollision}, needed because the run model breaks
-simultaneous arrival ties by global send order). It assumes nothing about the
-order of events at different hosts. This yields general lower bounds for
-\emph{every} topology—both star and peer—when all links are shifted
-(\lean{sync\_shiftHosts\_lower\_bound} and
-\lean{tracking\_shiftHosts\_lower\_bound}). Any synchronization advantage of
-peer communication therefore rests on direct receiver--receiver links remaining
-symmetric while sender links carry unknown asymmetry.
-
-To formalize this contrast directly on \lean{Unisono.Spec}, the limits module
-\path{Spec/Limits.lean} defines \lean{shiftStarKeepPeers} $w\,\Delta$, which
-applies $\Delta$ to clocks, speakers, and star links
-($i = \mathrm{src} \lor j = \mathrm{src}$) while keeping all direct peer links
-($i \ne \mathrm{src} \land j \ne \mathrm{src}$) unshifted.
-
-\begin{theorem}[Two-sided star-versus-peer asymmetry separation on \lean{Unisono.Spec}]
-\label{thm:star-peer-sep}
-In \path{lean/Unisono/Spec/Limits.lean}:
-\begin{enumerate}
-\item \textbf{Invariance of star runs to peer links}
-  (\lean{star\_states\_eq\_of\_star\_links\_eq}): modifying non-star links
-  leaves the run states and playback choices of every star solution
-  (\lean{Solution.IsStar}) unchanged.
-\item \textbf{Star synchronization lower bound}
-  (\lean{star\_sync\_lower\_bound\_with\_symmetric\_peers}): let
-  $w^+ = \mathrm{shiftStarKeepPeers}\;w\,\Delta$ and
-  $w^- = \mathrm{shiftStarKeepPeers}\;w\,(-\Delta)$ with $\Delta(\mathrm{src}) = 0$.
-  Assume:
-  \begin{itemize}
-  \item on every star link ($i = \mathrm{src} \lor j = \mathrm{src}$), every
-    delivered message in $w$ has delay strictly greater than
-    $|\Delta(j) - \Delta(i)|$ (no delay bound is imposed on peer links),
-  \item $\pi$ is a star solution (\lean{IsStar}) with unbounded event times
-    (non-Zeno progress) in $w$, $w^+$, and $w^-$, and satisfies
-    \lean{NoCrossOriginCollision} in $w$,
-  \item capture times in $w$ are unbounded, and there exists $N_0 \in \mathbb{N}$
-    such that every speaker plays every frame $n \ge N_0$ in $w$ (note: this
-    hypothesis excludes worlds that permanently drop audio frames).
-  \end{itemize}
-  Then
-  \[
-    \max\bigl(w^+.\mathrm{sync}(\pi),\; w^-.\mathrm{sync}(\pi)\bigr)
-    \ge \operatorname{Var}_r\bigl(\Delta(\mathrm{host}(r))\bigr) .
-  \]
-  An analogous lower bound $\ge A^2$ holds on \lean{World.tracking} for every
-  topology under uniform shifts $\pm A$ (\lean{tracking\_shiftHosts\_lower\_bound}).
-\item \textbf{Symmetric peer clock-reading identity}
-  (\lean{peer\_probe\_recovers\_exact\_offset}): for two rate-1 clocks with
-  constant offsets $b_1, b_2$ and constant symmetric link delay between
-  non-sender hosts $h_1, h_2$, the NTP offset formula \cite{mills2010}
-  $t_2 - \frac{t_1 + t_4}{2}$ equals the shifted offset difference
-  $(b_2 - \Delta(h_2)) - (b_1 - \Delta(h_1))$.
-\item \textbf{Two-sided separation and tight witness:}
-  for any $A \in (0, 1/4)$, let $w^+ = \mathrm{sepWorldPlus}\;A$ and
-  $w^- = \mathrm{sepWorldMinus}\;A$ be the pair of 3-host worlds with ideal
-  rate-1 clocks, constant star-link delay $1/2$, constant symmetric peer-link
-  delay $1/10$ (allowing $1/10 < 2A$, e.g.\ $A = 1/5$), speaker~1's request
-  grid staggered by $1/3\,\text{s}$ from speaker~0's so star clock queries
-  never collide at the sender, and shifts $\Delta = (0, A, -A)$
-  (\lean{peer\_beats\_star\_asymmetry\_bound}). Then:
-  \begin{itemize}
-  \item every qualifying star solution $\pi$ (meeting part~2) incurs
-    $\max\bigl(w^+.\mathrm{sync}(\pi), w^-.\mathrm{sync}(\pi)\bigr) \ge A^2$.
-    Because of the $1/3\,\text{s}$ stagger, \lean{FixedDelay.solution} and
-    \lean{ForwardStar.solution} avoid cross-origin collisions on
-    \lean{sepBaseWorld} (proved via \lean{noCrossOriginCollision\_sepBaseWorld}
-    and \lean{ForwardStar.\allowbreak noCrossOriginCollision});
-  \item the bound is tight: the forwarding-only star witness
-    \lean{ForwardStar.solution} satisfies \lean{IsStar},
-    \lean{NoCrossOriginCollision}, and progress, plays every frame $n \ge 2$,
-    and attains $w^+.\mathrm{sync} = A^2$ and $w^-.\mathrm{sync} = A^2$
-    (\lean{ForwardStar.sync\_eq});
-  \item the idealized-world peer witness \lean{PeerSync.solution} uses only
-    star links and the symmetric peer link $1 \leftrightarrow 2$
-    (\lean{PeerSync.usesGraph}), makes unbounded progress
-    (\lean{PeerSync.progress}), plays every frame $n \ge 2$ on both speakers,
-    and achieves $w^+.\mathrm{sync} = 0$ and $w^-.\mathrm{sync} = 0$
-    (\lean{PeerSync.sync\_eq\_zero}).
-  \end{itemize}
-\end{enumerate}
-\end{theorem}
-
-\lean{PeerSync.solution} is a witness tailored to the idealized worlds
-$(w^+, w^-)$, not a general protocol: it plays source position $k - 2$ (plus
-its staggered offset and one peer-probe adjustment) without reading device
-timestamps, relies on exact rate-1 clocks, one frame per block, constant
-symmetric peer delay, and zero packet loss, drifts without bound if clock rates
-differ, stalls speaker~1 if its single probe is lost, and incurs higher
-tracking cost in $w^+$ ($(2 + A)^2$) than \lean{ForwardStar.solution}
-($4 + A^2$).
-
 \subsection{Graph-Laplacian BLUE, equal probe budgets, and asymmetry bias}
 
 Let $G = (V, E)$ be a directed graph on $N_{\mathrm{host}}$ hosts where each
@@ -794,7 +668,7 @@ In \path{Estimation.lean}, for any two vertices $i, j \in V$:
   $a \in E$, $\hat\theta_f = \sum_{a \in E} f_a y_a$ recovers
   $\phi(j) - \phi(i)$ for all clock vectors $\phi$ if and only if $f$ is a unit
   $i \to j$ flow: $\operatorname{div}_G(f) = \mathbf{1}_j - \mathbf{1}_i$.
-\item (\lean{thomson\_blue\_optimal}, \cite{doyle1984,barooah2007,giridhar2006})
+\item (\lean{thomson\_blue\_least\_variance}, \cite{doyle1984,barooah2007,giridhar2006})
   Let $\psi : V \to \R$ solve $L_G \psi = \mathbf{1}_j - \mathbf{1}_i$ where
   $B$ is the edge-vertex incidence matrix,
   $W = \operatorname{diag}(\sigma_a^{-2})$, and $L_G = B^\top W B$, and set
@@ -980,42 +854,12 @@ Lean's standard axioms only:
   \lean{ModalPlayer.\allowbreak cycle} matches single-mode
   \lean{Player.\allowbreak cycle} at \lean{star\_gain}
   (\lean{star\_modal\_player\_eq\_single\_mode}).
-\item \emph{Non-Zeno progress and liveness under
-  \lean{World.\allowbreak WithinBounds}} (\lean{progress} and
-  \lean{request\_step}): in every world satisfying
-  \lean{World.\allowbreak WithinBounds}, the run advances past every true time
-  and reaches every speaker playback-block request.
-\item \emph{Within-block speed and conditional boundary-step bounds}
-  (\lean{modal\_cycle\_full\_spec}, \lean{receiver\_cycle\_plan\_spec},
-  \lean{rcv\_modal\_inv}, \lean{withinBlock\_speed\_bound},
-  \lean{boundary\_step\_safe}): \lean{Core.\allowbreak solution} preserves
-  \lean{use\_sync = true} and regulation settings across all events; every
-  consecutive sample pair inside a playback block unconditionally satisfies the
-  \lean{World.\allowbreak speed} bound under
-  \lean{World.\allowbreak WithinBounds}; and across adjacent non-empty blocks
-  without intervening restarts or 64-bit unsigned frame overflow (and with
-  \lean{jump} $\ge 3$), every continuous boundary step satisfies
-  $|y - x - 1| \le \mathrm{paceBound}$. Full unconditional
-  \lean{Solution.\allowbreak WithinSpeed} across all boundaries remains open.
-\item \emph{Component-level ideal-world exactness}: within the 64-bit
-  nanosecond range on constant noiseless inputs, \lean{ntp\_exchange} recovers
-  exact offset and RTT (\lean{ideal\_ntp\_exchange\_exact}), the Kalman
-  zero-innovation state is an exact fixed point
-  (\lean{ideal\_kalman\_and\_sender\_time\_exact}),
-  \lean{ModalPlayer.\allowbreak cycle} plans unity step
-  (\lean{ideal\_modal\_cycle\_unity}), and any trajectory already on the ideal
-  unity-step schedule at the target latency attains zero synchronization,
-  tracking, roughness, missed-sample, and discontinuity costs
-  (\lean{ideal\_zero\_cost\_objectives}, which takes that trajectory as a
-  hypothesis and does not mention \lean{Core.\allowbreak solution}).
+\item \emph{Playback plans.} The component proofs relate a receiver
+  cycle to its plan and describe the step between consecutive played
+  samples within a plan. Boundary steps require separate hypotheses.
 \end{itemize}
-No theorem in \path{Solutions/Core.lean} currently connects a run of
-\lean{Core.\allowbreak solution} to any of the six
-\lean{Unisono.\allowbreak Spec.\allowbreak Objectives} under any approved
-model—whether \lean{IdealConstantWorld}, \lean{World.\allowbreak WithinBounds},
-\lean{StationaryNetworkDisturbances}, \lean{SecondOrderMoments}, or
-\lean{StochasticWorld}. Empirical performance of the shipped runtime is
-measured by the black-box PCM simulator in Section~\ref{sec:sim}.
+The event harness covers the translated core. The threaded Rust
+runtime is exercised by integration tests.
 
 \paragraph{Controller design summary.}
 \begin{enumerate}
@@ -1636,7 +1480,7 @@ implementation:
 \item \emph{Two-sided asymmetry behavior of \texttt{--link-weight} (Sweep~D).}
   No node can observe which link is asymmetric, so Table~\ref{tab:asym} reports
   both sides. When asymmetry lies on the sender links ($200$, $1000$,
-  $2000\,\mu\text{s}$), Star sits on the Theorem~\ref{thm:star-peer-sep} floor
+  $2000\,\mu\text{s}$), Star has measured synchronization RMS
   ($100.12$, $500.01$, $999.95\,\mu\text{s}$), unweighted Peer
   ($w_{\mathrm{src}} = 1.00$) sits on the $1/3$ triangle BLUE floor ($33.73$,
   $167.10$, $333.90\,\mu\text{s}$ vs.\ $33.3$, $166.7$, $333.3\,\mu\text{s}$),
@@ -1656,19 +1500,9 @@ implementation:
 \section{Open gaps and future work}
 
 \begin{itemize}
-\item \emph{Objective bounds for \lean{Solutions.\allowbreak Core}.}
-  The module \path{Solutions/Core.lean} proves graph membership, exact Star
-  degeneration, non-Zeno progress and block-request liveness under
-  \lean{World.\allowbreak WithinBounds}, within-block speed bounds
-  unconditionally under \lean{World.\allowbreak WithinBounds} (plus the
-  conditional adjacent-block bound \lean{boundary\_step\_safe}), and
-  component-level ideal-world exactness. Connecting a run of
-  \lean{Core.\allowbreak solution} to any of the six
-  \lean{Unisono.\allowbreak Spec.\allowbreak Objectives} in any model
-  (including \lean{IdealConstantWorld}, \lean{World.\allowbreak WithinBounds},
-  and stochastic models), closing unconditional
-  \lean{Solution.\allowbreak WithinSpeed} across silence restarts, and linking
-  \path{unisono-runtime} to \lean{Core.\allowbreak solution} remain open.
+\item \emph{End-to-end guarantees.} Connecting the shipped production
+  components to all six streaming costs under \lean{UnifiedWorld}
+  remains open.
 \item \emph{Integer-to-real estimator equivalence (\texttt{MinRtt},
   \texttt{Kalman}, \texttt{Blue}).} \path{lean/Unisono/MinRtt.lean},
   \path{Kalman.lean}, and \path{Blue.lean} prove totality, exact single-exchange
@@ -1677,16 +1511,8 @@ implementation:
   window, closeness of the fixed-point Kalman recursion to real-valued
   filtering, or finite-precision error bounds comparing integer
   $\mathrm{LDL}^\top$ against real-valued
-  \lean{Analysis.\allowbreak Estimation.\allowbreak thomson\_blue\_optimal} on
+  \lean{Analysis.\allowbreak Estimation.\allowbreak thomson\_blue\_least\_variance} on
   multi-peer graphs.
-\item \emph{Nonzero clock noise in \lean{SecondOrderMoments}.} The witness
-  \lean{SecondOrderMoments.\allowbreak example\_holds} currently gives zero
-  noise to clocks, devices, and timestamps (with nonzero uncorrelated link
-  jitter). Band-limiting ensures second-moment compatibility with bounded clock
-  rates (\lean{secondDifferenceCovariance\_diag\_le}), but constructing a
-  random strictly increasing \lean{Clock} with nonzero \lean{ClockNoise} and
-  proving theorems from \lean{SecondOrderMoments} or \lean{StochasticWorld}
-  remain open.
 \item \emph{Online noise identification and correlated-medium weighting.}
   Estimating oscillator noise $(h_0, h_{-2})$ and pause parameters
   $(\lambda, \bar d)$ online within short startup windows, characterizing
@@ -1743,9 +1569,8 @@ D.~Mills, J.~Martin, J.~Burbank, and W.~Kasch,
 RFC~5905, IETF, 2010.
 
 \bibitem{unisono-spec}
-Unisono specification, design model, and fixed-delay analysis:
-\path{docs/specification.pdf}, \path{docs/model.md}, and
-\path{docs/fixed-playout-delay.pdf}.
+Unisono specification and component design notes,
+\path{docs/specification.pdf} and \path{docs/model.md}.
 
 \end{thebibliography}
 

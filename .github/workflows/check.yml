@@ -237,6 +237,7 @@ jobs:
             .tools/aeneas
             ~/.opam
             lean/.lake
+            ~/.cache/lake-unisono
           key: proofs-${{ runner.os }}-${{ hashFiles('tools/proof-tools.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}
           restore-keys: |
             proofs-${{ runner.os }}-${{ hashFiles('tools/proof-tools.sh') }}-
@@ -247,7 +248,7 @@ jobs:
             sudo apt-get -o Acquire::Retries=5 update
             sudo apt-get -o Acquire::Retries=5 install --yes opam libgmp-dev pkg-config
           fi
-      - run: just prove translation-check
+      - run: just prove translation-check unified-eval-check
 
   # The documents written in LaTeX: each PDF in the repository is built from
   # its current source, and each source builds without a LaTeX warning.

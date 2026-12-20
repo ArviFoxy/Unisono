@@ -13,7 +13,8 @@
 # Running it again does nothing once the checkout and the build are current.
 set -euo pipefail
 
-AENEAS_REV=2e3d4488280bb8a95411db81019a7854a784861f
+AENEAS_REPO=https://github.com/ArviFoxy/aeneas
+AENEAS_REV=6cd3ff3ad14c929409998a938012d20991a1263b
 OCAML_VERSION=5.3.0
 
 mode="${1:-build}"
@@ -54,7 +55,10 @@ retry_clone() {
 
 mkdir -p "$root/.tools"
 if [ ! -d "$dir/.git" ]; then
-    retry_clone "$dir" --quiet https://github.com/AeneasVerif/aeneas
+    retry_clone "$dir" --quiet "$AENEAS_REPO"
+fi
+if [ "$(git -C "$dir" remote get-url origin 2>/dev/null || true)" != "$AENEAS_REPO" ]; then
+    git -C "$dir" remote set-url origin "$AENEAS_REPO"
 fi
 if [ "$(git -C "$dir" rev-parse HEAD)" != "$AENEAS_REV" ]; then
     retry git -C "$dir" fetch --quiet origin

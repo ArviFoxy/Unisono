@@ -4,11 +4,11 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
+public import Unisono.Analysis.ClockSpectrum
+public import Unisono.Model.Regulation
 public import Mathlib.Analysis.SpecialFunctions.Pow.Real
 public import Mathlib.Analysis.SpecialFunctions.Sqrt
 public import Mathlib.Basic.Complex.Basic
-public import Unisono.Model.Regulation
-public import Unisono.Spec.Models.SecondOrder
 
 /-!
 # Spectral factorization and steady-state filter identities
@@ -18,7 +18,6 @@ public import Unisono.Spec.Models.SecondOrder
 > setting as a supplement to `Unisono.Spec`. Per `PRINCIPLES.md`, results
 > here do **not** replace end-to-end proofs on `Unisono.Spec.Solution` and
 > `Unisono.Spec.Objectives` under a named model class in `Unisono.Spec.Models`.
-
 
 In the time domain, `Unisono.Analysis.ModalControl` analyzes applying
 `Unisono.Model.Regulation.law` to the conditional-mean state in each decoupled
@@ -45,9 +44,8 @@ frequency-domain and steady-state algebraic identities:
 * **Positive semidefiniteness of the two-state oscillator covariance matrix
   formula (`clockProcessCov_nonneg`).** For `ClockNoise` parameters `c` with
   `q₀ = c.whiteVarianceRate` and `q₂ = c.walkVarianceRate`, the 2×2 matrix
-  formula `Q(dt)` for `dt ≥ 0` is positive semidefinite. (This proves matrix
-  semidefiniteness rather than constructing a stochastic process or proving
-  `Q(dt)` is the increment covariance of a `SecondOrderMoments`.)
+  formula Q(dt) for dt ≥ 0 is positive semidefinite. This is a matrix
+  identity. Connecting it to the clock process requires a separate proof.
 -/
 
 @[expose] public noncomputable section

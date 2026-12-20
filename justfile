@@ -6,7 +6,7 @@ default:
     @just --list
 
 # Everything that continuous integration runs.
-check: sizes format-check lint test targets realtime cost prove translation-check pdfs-check pdfs
+check: sizes format-check lint test targets realtime cost prove translation-check unified-eval-check pdfs-check pdfs
 
 # No tracked file in the repository is larger than a megabyte.
 sizes:
@@ -14,7 +14,7 @@ sizes:
 
 # The documents written in LaTeX. Each is kept in the repository as a PDF
 # next to its source.
-documents := "docs/specification docs/fixed-playout-delay docs/star-and-peer-analysis"
+documents := "docs/specification docs/star-and-peer-analysis"
 
 # Build each document as a PDF and copy it next to its source. Each PDF
 # records the SHA-256 of its source. The build fails on any LaTeX warning,
@@ -51,7 +51,12 @@ lint:
     cargo clippy --manifest-path tools/realtime-audio/Cargo.toml --lib --release --target-dir target/tools -- -D warnings
 
 test: interleavings
-    cargo test --workspace
+    cargo test --workspace --exclude unisono-sim
+    just rust-integration
+
+# Production engines, wire bytes, and audio on deterministic test fixtures.
+rust-integration:
+    cargo test --package unisono-sim
     cargo run --quiet --package unisono-sim --example star -- --smoke > /dev/null
 
 # Check the ring between threads under every interleaving of its two threads.
@@ -78,13 +83,20 @@ translate: proof-tools
 
 # Check the proofs against a fresh or up-to-date translation of the core.
 prove: translate
-    cd lean && lake exe cache get && lake build
+    tools/lean-build.sh --lake exe cache get
+    tools/lean-build.sh
+
+# Exercise the native Lean trace scorer and the complete event scheduler.
+unified-eval-check:
+    tools/lean-build.sh unified-eval
+    LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --self-test
+    LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --runs 1 --warm 1 --seconds 1 --drain 1
 
 # Evaluate the Lean translation on the inputs the Rust was run on, and compare.
 translation-check: translate
     mkdir -p target
     cargo run --quiet --package translation-check > target/translation-check.txt
-    cd lean && lake env lean --run TranslationCheck.lean ../target/translation-check.txt
+    tools/lean-check.sh --run lean/TranslationCheck.lean ../target/translation-check.txt
 
 # Inspect the machine code of the functions that run on real-time threads:
 # no kernel entry, no allocator, no panic.

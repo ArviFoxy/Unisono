@@ -5,55 +5,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Spec.Objectives
-public import Unisono.Spec.Models.Bounded
-public import Unisono.Spec.Models.Delays
-public import Unisono.Spec.Models.Ideal
-public import Unisono.Spec.Models.SecondOrder
-public import Unisono.Spec.Models.StochasticWorld
-public import Mathlib.MeasureTheory.Measure.Dirac.Basic
-public import Mathlib.MeasureTheory.Integral.Lebesgue.Countable
-public import Mathlib.Algebra.BigOperators.Ring.Finset
-public import Mathlib.Tactic.FieldSimp
-public import Mathlib.Tactic.Linarith
-public import Mathlib.Tactic.Ring
 
-/-!
-# Checks of the definitions
-
-Statements that say, about small cases, what the definitions of the
-objectives say in words. They are not results about the problem; they exist
-so that a definition that does not mean what its description says fails to
-build.
-
-* The speed equals one minus the rate of change of the latency
-  (`speed_eq`).
-* Missed samples: an output sample that plays anything but the source
-  counts one (`missedAt_none`); continuous playback counts nothing
-  (`missedAt_continues`); a jump forward over `J` frames counts `J`
-  (`missedAt_skip`); playing `J` frames again counts `J`
-  (`missedAt_repeat`); after `g` output samples that played something
-  else, which count `g`, a position that continues as if they had played
-  counts nothing more (`missedAt_after_gap`), and a position that resumes
-  where it stopped counts nothing more either (`missedAt_resume`).
-* Discontinuities: a gap counts one, however long it is
-  (`discontinuities_gap`), and so does a jump (`discontinuityAt_jump`).
-* Roughness across a break: a change of speed `Δv` between two continuous
-  steps whose midpoints are `Δt` apart costs `Δv² / Δt`, whatever lies
-  between them (`roughnessCost_across`).
-* The synchronization cost of a frame, when every speaker plays it, is the
-  variance of the times at which they play it (`sum_pairs_eq`); one speaker
-  off by `Δ` from all others adds `(R - 1) Δ² / R²` (`syncCost_one_off`).
-* Not playing a frame at one speaker lowers the frame's latency cost by that
-  speaker's latency divided by the number of speakers
-  (`latencyCost_unplayed`).
-* The run processes events in chronological order
-  (`Solution.eventTime_le_succ`), and a run that advances past every true
-  time decides what every output sample plays (`Solution.decided`).
-* No model of the world is empty (`Bounds.example_within`,
-  `IdealConstantWorld.example_holds`,
-  `StationaryNetworkDisturbances.example_holds`,
-  `SecondOrderMoments.example_holds`, `StochasticWorld.example_holds`).
--/
+/-! Basic event ordering and single-trajectory cost identities. -/
 
 @[expose] public noncomputable section
 
@@ -262,7 +215,6 @@ theorem sum_pairs_eq (t : Fin R → ℝ) :
     rw [hmean]
     linarith [hall, hexpand]
 
-
 /-! ## The run -/
 
 section Run
@@ -320,6 +272,84 @@ theorem earliest_exists {α : Type} (key : α → Time × ℕ) {l : List α} (hl
   | nil => exact absurd rfl hl
   | cons c l => exact Option.ne_none_iff_exists'.mp (earliest_ne_none key c l)
 
+/-- **Among the earliest elements of least rank, `earliest` selects the first
+of the list.** Every element before the selected one has a strictly larger
+key: a later time, or the same time and a higher rank. -/
+theorem earliest_spec_first {α : Type} (key : α → Time × ℕ) :
+    ∀ (l : List α) (a : α), earliest key l = some a →
+      ∃ l₁ l₂, l = l₁ ++ a :: l₂ ∧ ∀ b ∈ l₁,
+        (key a).1 < (key b).1 ∨ ((key a).1 = (key b).1 ∧ (key a).2 < (key b).2)
+  | [], a, h => by simp [earliest] at h
+  | c :: l, a, h => by
+      simp only [earliest] at h
+      cases hl : earliest key l with
+      | none =>
+          simp only [hl, Option.some.injEq] at h
+          subst h
+          exact ⟨[], l, rfl, by simp⟩
+      | some b =>
+          simp only [hl] at h
+          split_ifs at h with hc
+          · simp only [Option.some.injEq] at h
+            subst h
+            exact ⟨[], l, rfl, by simp⟩
+          · simp only [Option.some.injEq] at h
+            subst h
+            obtain ⟨l₁, l₂, hsplit, hbefore⟩ := earliest_spec_first key l b hl
+            refine ⟨c :: l₁, l₂, by rw [hsplit]; rfl, fun x hx => ?_⟩
+            rcases List.mem_cons.mp hx with rfl | hx
+            · rw [not_or, not_lt, not_and, not_le] at hc
+              rcases hc.1.lt_or_eq with hlt | heq
+              · exact Or.inl hlt
+              · exact Or.inr ⟨heq, hc.2 heq.symm⟩
+            · exact hbefore x hx
+
+/-- The number of a host is at most one more than the number of speakers. -/
+theorem World.hostIndex_le [DecidableEq H] (w : World H R) (h : H) : w.hostIndex h ≤ R + 1 := by
+  unfold World.hostIndex
+  split_ifs
+  · exact Nat.zero_le _
+  · cases hf : (List.finRange R).find? fun r => decide (w.host r = h) with
+    | none => simp
+    | some r =>
+      simp only [Option.elim]
+      have := r.isLt
+      omega
+
+/-- **Different hosts have different numbers.** -/
+theorem World.hostIndex_injective [DecidableEq H] (w : World H R) :
+    Function.Injective w.hostIndex := by
+  intro a b hab
+  have hfind : ∀ h, h ≠ w.sender →
+      ∃ r, (List.finRange R).find? (fun r => decide (w.host r = h)) = some r ∧ w.host r = h := by
+    intro h hs
+    rcases w.hosts h with rfl | ⟨r₀, hr₀⟩
+    · exact absurd rfl hs
+    · cases hf : (List.finRange R).find? (fun r => decide (w.host r = h)) with
+      | none =>
+        have hnone := List.find?_eq_none.mp hf r₀ (List.mem_finRange r₀)
+        simp [hr₀] at hnone
+      | some r =>
+        have hsome := List.find?_some hf
+        exact ⟨r, rfl, by simpa using hsome⟩
+  unfold World.hostIndex at hab
+  by_cases ha : a = w.sender <;> by_cases hb : b = w.sender
+  · rw [ha, hb]
+  · obtain ⟨r, hr, -⟩ := hfind b hb
+    rw [ite_eq_left ha, ite_eq_right hb, hr] at hab
+    simp only [Option.elim] at hab
+    omega
+  · obtain ⟨r, hr, -⟩ := hfind a ha
+    rw [ite_eq_right ha, ite_eq_left hb, hr] at hab
+    simp only [Option.elim] at hab
+    omega
+  · obtain ⟨ra, hra, ha'⟩ := hfind a ha
+    obtain ⟨rb, hrb, hb'⟩ := hfind b hb
+    rw [ite_eq_right ha, ite_eq_right hb, hra, hrb] at hab
+    simp only [Option.elim] at hab
+    have hr : ra = rb := Fin.ext (by omega)
+    rw [← ha', ← hb', hr]
+
 theorem Clock.read_timeAt {clock : Clock} {c : ℝ} {u : Time} (h : clock.timeAt c = some u) :
     clock.read u = c := by
   unfold Clock.timeAt at h
@@ -357,12 +387,76 @@ theorem mem_due {e : Due R} (he : e ∈ st.due) :
   · exact Or.inr (Or.inr (Or.inl ⟨p, hp, rfl⟩))
   · exact Or.inr (Or.inr (Or.inr ⟨p, hp, rfl⟩))
 
+/-- The index of a pending arrival among the messages in transit. -/
+def arrivalIndex : Due R → Option ℕ
+  | .arrival p => some p
+  | _ => none
+
+/-- The pending arrivals are listed in the order of the messages in
+transit. -/
+theorem due_filterMap_arrivalIndex :
+    st.due.filterMap arrivalIndex = List.range st.inFlight.length := by
+  have h1 : ((List.finRange R).map fun r => Due.asked r (st.askedNext r)).filterMap
+      arrivalIndex = [] := by
+    rw [List.filterMap_eq_nil_iff]
+    intro d hd
+    obtain ⟨r, -, rfl⟩ := List.mem_map.mp hd
+    rfl
+  have h2 : ((List.range st.inFlight.length).map Due.arrival).filterMap (arrivalIndex (R := R))
+      = List.range st.inFlight.length := by
+    rw [List.filterMap_map]
+    exact List.filterMap_some
+  have h3 : ((List.range st.timers.length).map Due.timer).filterMap (arrivalIndex (R := R))
+      = [] := by
+    rw [List.filterMap_eq_nil_iff]
+    intro d hd
+    obtain ⟨x, -, rfl⟩ := List.mem_map.mp hd
+    rfl
+  unfold due
+  rw [List.filterMap_append, List.filterMap_append, List.filterMap_cons, h2, h3]
+  simp only [arrivalIndex, h1, List.append_nil, List.nil_append]
+
+/-- In the list of pending events, an arrival of a lower index comes before
+an arrival of a higher index. -/
+theorem arrival_mem_of_lt {l₁ l₂ : List (Due R)} {p q : ℕ}
+    (hsplit : st.due = l₁ ++ Due.arrival p :: l₂) (hqp : q < p) : Due.arrival q ∈ l₁ := by
+  have hrange := st.due_filterMap_arrivalIndex
+  rw [hsplit, List.filterMap_append, List.filterMap_cons] at hrange
+  simp only [arrivalIndex] at hrange
+  have hpw : List.Pairwise (· < ·)
+      (l₁.filterMap arrivalIndex ++ p :: l₂.filterMap arrivalIndex) := by
+    rw [hrange]
+    exact List.pairwise_lt_range
+  have hp_mem : p ∈ List.range st.inFlight.length := by
+    rw [← hrange]
+    simp
+  have hq_mem : q ∈ l₁.filterMap arrivalIndex ++ p :: l₂.filterMap arrivalIndex := by
+    rw [hrange, List.mem_range]
+    exact lt_trans hqp (List.mem_range.mp hp_mem)
+  rw [List.pairwise_append] at hpw
+  obtain ⟨-, hpw₂, -⟩ := hpw
+  rcases List.mem_append.mp hq_mem with h | h
+  · obtain ⟨d, hd, hdq⟩ := List.mem_filterMap.mp h
+    cases d with
+    | arrival x =>
+      simp only [arrivalIndex, Option.some.injEq] at hdq
+      subst hdq
+      exact hd
+    | handed b => simp [arrivalIndex] at hdq
+    | asked r b => simp [arrivalIndex] at hdq
+    | timer x => simp [arrivalIndex] at hdq
+  · rcases List.mem_cons.mp h with rfl | h
+    · exact absurd hqp (lt_irrefl _)
+    · have hlt := (List.pairwise_cons.mp hpw₂).1 q h
+      omega
+
 /-- Every pending event of a state occurs at true time `t` or later. -/
 def DueFrom (t : Time) : Prop :=
   t ≤ w.source.handed st.handedNext ∧ (∀ r, t ≤ (w.speaker r).asked (st.askedNext r))
     ∧ (∀ m ∈ st.inFlight, t ≤ m.arrival) ∧ (∀ u ∈ st.timers, t ≤ u.time)
 
-theorem DueFrom.le_key {st : State H R Msg} {t : Time} (h : st.DueFrom w t) {e : Due R}
+theorem DueFrom.le_key [DecidableEq H] {st : State H R Msg} {t : Time} (h : st.DueFrom w t)
+    {e : Due R}
     (he : e ∈ st.due) : t ≤ (st.key w e).1 := by
   rcases st.mem_due he with rfl | ⟨r, rfl⟩ | ⟨p, hp, rfl⟩ | ⟨p, hp, rfl⟩
   · exact h.1
@@ -372,7 +466,7 @@ theorem DueFrom.le_key {st : State H R Msg} {t : Time} (h : st.DueFrom w t) {e :
   · simp only [key, List.getElem?_eq_getElem hp, Option.map_some, Option.getD_some]
     exact h.2.2.2 _ (List.getElem_mem hp)
 
-theorem dueFrom_of_le_key {t : Time} (h : ∀ e ∈ st.due, t ≤ (st.key w e).1) :
+theorem dueFrom_of_le_key [DecidableEq H] {t : Time} (h : ∀ e ∈ st.due, t ≤ (st.key w e).1) :
     st.DueFrom w t := by
   refine ⟨h _ st.handed_mem_due, fun r => h _ (st.asked_mem_due r), ?_, ?_⟩
   · intro m hm
@@ -459,9 +553,9 @@ theorem step_dueFrom (σ : Solution H R Msg) (lookahead : ℕ+) {e : Due R}
   rw [he]
   rcases st.mem_due hmem with rfl | ⟨r, rfl⟩ | ⟨p, hp, rfl⟩ | ⟨p, hp, rfl⟩
   · have hm := st.handle_dueFrom w σ lookahead (h := w.sender)
-      (obs := .handed ((w.source.block st.handedNext).map fun n => (n, w.target n))
+      (obs := .handed ((w.source.brings st.handedNext).map fun n => (n, w.target n))
         (w.source.reported st.handedNext)) hst
-    exact ⟨(w.source.handed_strictMono (Nat.lt_succ_self _)).le, hm.2.1, hm.2.2.1, hm.2.2.2⟩
+    exact ⟨w.source.handed_mono (Nat.le_succ _), hm.2.1, hm.2.2.1, hm.2.2.2⟩
   · have hm := st.handle_dueFrom w σ lookahead (h := w.host r)
       (obs := .asked r ((w.speaker r).block (st.askedNext r))
         ((w.speaker r).reported (st.askedNext r))) hst
@@ -469,7 +563,7 @@ theorem step_dueFrom (σ : Solution H R Msg) (lookahead : ℕ+) {e : Due R}
     by_cases hr : r' = r
     · subst hr
       simp only [Function.update_self]
-      exact ((w.speaker r').asked_strictMono (Nat.lt_succ_self _)).le
+      exact (w.speaker r').asked_mono (Nat.le_succ _)
     · simp only [Function.update_of_ne hr]
       exact hst.2.1 r'
   · simp only [List.getElem?_eq_getElem hp]
@@ -528,7 +622,7 @@ theorem Solution.lt_askedNext (σ : Solution H R Msg) (w : World H R) (lookahead
     {n : ℕ} {r : Fin R} {b : ℕ} (h : (w.speaker r).asked b < σ.eventTime w lookahead n) :
     b < (σ.states w lookahead n).askedNext r := by
   by_contra hle
-  have h1 := (w.speaker r).asked_strictMono.monotone (not_lt.mp hle)
+  have h1 := (w.speaker r).asked_mono (not_lt.mp hle)
   have h2 := σ.eventTime_le_asked w lookahead n r
   linarith
 
@@ -544,7 +638,6 @@ theorem Solution.decided (σ : Solution H R Msg) (w : World H R) (lookahead : �
     ((w.speaker r).first_strictMono.id_le _)⟩
 
 end Run
-
 
 section Further
 
@@ -702,619 +795,6 @@ theorem syncCost_one_off (w : World H R) (plays : Fin R → ℕ → Option ℝ) 
   unfold World.syncCost
   rw [Finset.sum_congr rfl hpair, Finset.sum_ite, Finset.sum_const_zero, add_zero,
     Finset.sum_const, nsmul_eq_mul, hcard]
-
-/-! ## No model is empty -/
-
-/-- **The bounded model is not empty.** A world with one speaker on the
-sender's host, exact clocks and devices, blocks of one frame, and a network
-that delivers every message after one second satisfies the bounds. -/
-theorem Bounds.example_within : ∃ (w : World Unit 1) (B : Bounds Unit), w.WithinBounds B := by
-  refine ⟨
-    { rate := 1
-      rate_pos := one_pos
-      sender := ()
-      host := fun _ => ()
-      hosts := fun _ => Or.inl rfl
-      clock := fun _ => ⟨id, strictMono_id, continuous_id⟩
-      source :=
-        { capture := fun n => n
-          capture_strictMono := Nat.strictMono_cast
-          first := id
-          first_zero := rfl
-          first_strictMono := strictMono_id
-          handed := fun b => b
-          handed_strictMono := Nat.strictMono_cast
-          handed_after := fun b => by simp
-          reported := fun b => b }
-      speaker := fun _ =>
-        { out := fun k => k + 1
-          out_strictMono := fun a b h => by simpa using h
-          first := id
-          first_zero := rfl
-          first_strictMono := strictMono_id
-          asked := fun b => b + 1 / 2
-          asked_strictMono := fun a b h => by simpa using h
-          asked_before := fun b => by norm_num
-          reported := fun b => b + 1 }
-      network := ⟨fun _ _ s _ => some (s + 1), fun _ _ s _ a h => by
-        simp only [Option.some.injEq] at h; linarith⟩
-      target := fun _ => 0 },
-    { clockRate := 0
-      clockRate_nonneg := le_rfl
-      clockRate_lt_one := one_pos
-      deviceRate := 0
-      deviceRate_nonneg := le_rfl
-      deviceRate_lt_one := one_pos
-      report := 0
-      report_nonneg := le_rfl
-      handoff := 0
-      handoff_nonneg := le_rfl
-      leadLeast := 1 / 2
-      leadMost := 1 / 2
-      leadLeast_pos := by norm_num
-      leadLeast_le := le_rfl
-      blockLeast := 1
-      blockMost := 1
-      blockLeast_pos := one_pos
-      blockLeast_le := le_rfl
-      delayLeast := fun _ _ => 1
-      delayMost := fun _ _ => 1
-      delayLeast_pos := fun _ _ => one_pos
-      delayLeast_le := fun _ _ => le_rfl
-      lossRun := 0 }, ?_⟩
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro h s t _
-    simp
-  · intro n
-    simp
-  · intro r k
-    simp
-  · intro b
-    simp
-  · intro r b
-    simp
-  · intro b
-    simp
-  · intro r b
-    norm_num
-  · intro b
-    simp
-  · intro r b
-    simp
-  · intro i j s q a h
-    simp only [Option.some.injEq] at h
-    constructor <;> linarith
-  · intro i j q send
-    exact ⟨0, le_rfl, rfl⟩
-
-/-- **The ideal constant world model is not empty** (including both symmetric
-and asymmetric instances, and every instance satisfies `WithinBounds`). -/
-theorem IdealConstantWorld.example_holds :
-    (∃ (m : IdealConstantWorld (Fin 2) 1) (w : World (Fin 2) 1), m.Holds w ∧ m.Symmetric)
-    ∧ (∃ (m : IdealConstantWorld (Fin 2) 1) (w : World (Fin 2) 1), m.Holds w ∧ m.Asymmetric) := by
-  let mkWorld (d : Fin 2 → Fin 2 → ℝ) (hd : ∀ i j, 0 < d i j) : World (Fin 2) 1 :=
-      { rate := 1
-        rate_pos := one_pos
-        sender := 0
-        host := fun _ => 1
-        hosts := fun h => by
-          fin_cases h
-          · exact Or.inl rfl
-          · exact Or.inr ⟨0, rfl⟩
-        clock := fun h => ⟨fun t => t + (h : ℕ), fun _ _ hlt => by linarith,
-          continuous_id.add continuous_const⟩
-        source :=
-          { capture := fun n => n
-            capture_strictMono := Nat.strictMono_cast
-            first := id
-            first_zero := rfl
-            first_strictMono := strictMono_id
-            handed := fun b => b
-            handed_strictMono := Nat.strictMono_cast
-            handed_after := fun b => by simp
-            reported := fun b => b }
-        speaker := fun _ =>
-          { out := fun k => k + 1
-            out_strictMono := fun a b h => by simpa using h
-            first := id
-            first_zero := rfl
-            first_strictMono := strictMono_id
-            asked := fun b => b + 1 / 2
-            asked_strictMono := fun a b h => by simpa using h
-            asked_before := fun b => by norm_num
-            reported := fun b => (b + 1 : ℝ) + 1 }
-        network := ⟨fun i j s _ => some (s + d i j), fun i j s _ a h => by
-          simp only [Option.some.injEq] at h; linarith [hd i j]⟩
-        target := fun _ => 1 }
-  have mkHolds : ∀ (d : Fin 2 → Fin 2 → ℝ) (hd : ∀ i j, 0 < d i j),
-      IdealConstantWorld.Holds
-        { rate := 1, rate_pos := one_pos, sender := 0, host := fun _ => 1,
-          delay := d, delay_pos := hd, blockSize := 1, blockSize_pos := one_pos,
-          lead := 1 / 2, lead_pos := by norm_num, targetLatency := 1, targetLatency_nonneg := zero_le_one }
-        (mkWorld d hd) := by
-    intro d hd
-    refine
-      { rate_eq := rfl
-        sender_eq := rfl
-        host_eq := rfl
-        clocks := fun h => ⟨(h : ℕ), fun _ => rfl⟩
-        capture := ⟨0, fun n => by simp [mkWorld]⟩
-        capture_first := fun b => by simp [mkWorld]
-        capture_handed := fun b => by simp [mkWorld]
-        capture_reported := fun b => by simp [mkWorld]
-        speaker_out := fun _ => ⟨1, fun k => by simp [mkWorld]; ring⟩
-        speaker_first := fun _ b => by simp [mkWorld]
-        speaker_asked := fun _ b => by simp [mkWorld]; ring
-        speaker_reported := fun _ b => by simp [mkWorld]
-        network := fun _ _ _ _ => rfl
-        target_eq := fun _ => rfl }
-  constructor
-  · refine ⟨_, mkWorld (fun _ _ => 1) (fun _ _ => one_pos),
-      mkHolds (fun _ _ => 1) (fun _ _ => one_pos), fun _ _ => rfl⟩
-  · let dAsym : Fin 2 → Fin 2 → ℝ := fun i j => if i = 0 ∧ j = 1 then 2 else 1
-    have hdAsym : ∀ i j, 0 < dAsym i j := fun i j => by
-      simp only [dAsym]; split_ifs <;> norm_num
-    refine ⟨_, mkWorld dAsym hdAsym, mkHolds dAsym hdAsym, 0, 1, ?_⟩
-    simp [dAsym]
-
-/-- **The stationary network disturbances model class is not empty**: a network
-of one host whose link to itself has a constant baseline of one second, no
-jitter, no pauses and no losses belongs to the model class with zero rates. -/
-theorem StationaryNetworkDisturbances.example_holds :
-    ∃ (m : StationaryNetworkDisturbances Unit) (P : Measure Unit)
-      (d : Unit → Unit → Unit → Link), IsProbabilityMeasure P ∧ m.Holds P d := by
-  let link : Link := ⟨fun _ => 1, fun _ _ => 0, ∅, ∅⟩
-  let d : Unit → Unit → Unit → Link := fun _ _ _ => link
-  have hstate : ∀ u q, link.state u q = (0, false, false) := by
-    intro u q
-    simp [Link.state, Link.Holds, Link.Loses, link]
-  have hshift : ∀ τ ω, shiftTime τ (linkStates d ω) = linkStates d ω := by
-    intro τ ω
-    funext i j u q
-    simp [shiftTime, linkStates, d, hstate]
-  have hdrop : ∀ m ω, shiftCount m (droppedMessages d ω) = droppedMessages d ω := by
-    intro m ω
-    funext i j q
-    simp [shiftCount, droppedMessages, d, link]
-  have hmix : ∀ {β : Type} [MeasurableSpace β] (X : Unit → β) (A B : Set β),
-      (Measure.dirac ()) {ω | X ω ∈ A ∧ X ω ∈ B}
-        = (Measure.dirac ()) {ω | X ω ∈ A} * (Measure.dirac ()) {ω | X ω ∈ B} := by
-    intro β _ X A B
-    simp only [Measure.dirac_apply, Set.indicator, Set.mem_ofPred_eq, Pi.one_apply]
-    by_cases hA : X () ∈ A <;> by_cases hB : X () ∈ B <;> simp [hA, hB]
-  refine ⟨
-    { slope := fun _ _ => 0
-      slope_nonneg := fun _ _ => le_rfl
-      tailFactor := fun _ _ => 1
-      tailFactor_pos := fun _ _ => one_pos
-      tailScale := fun _ _ => 1
-      tailScale_pos := fun _ _ => one_pos
-      pauseRate := fun _ _ _ => 0
-      pauseRate_nonneg := fun _ _ _ => le_rfl
-      pauseLength := fun _ _ _ => Measure.dirac 1
-      pauseLength_probability := fun _ _ _ => inferInstance
-      pauseLength_pos := fun _ _ _ => by simp [Measure.dirac_apply']
-      pauseLength_mean := fun _ _ _ => by
-        rw [lintegral_dirac]
-        exact ENNReal.ofReal_lt_top
-      lossProbability := fun _ _ => 0
-      lossProbability_nonneg := fun _ _ => le_rfl
-      lossProbability_lt_one := fun _ _ => zero_lt_one },
-    Measure.dirac (), d, inferInstance, ?_⟩
-  refine
-    { baseline_pos := fun _ _ _ _ => one_pos
-      baseline_slow := fun _ _ _ _ _ => by simp [d, link]
-      jitter_nonneg := fun _ _ _ _ _ => le_rfl
-      jitter_near_zero := fun _ _ _ _ δ hδ => by simp [d, link, hδ]
-      jitter_tail := fun _ _ _ _ x hx => by simp [d, link, not_lt.mpr hx]
-      pause_length_pos := fun _ _ _ p hp => by simp [d, link] at hp
-      paused_lt_one := fun _ _ _ => by simp [d, link, Link.Holds]
-      outage_lt_one := fun _ _ _ => by simp [d, link, Link.Loses]
-      pauses := fun _ _ _ _ _ _ _ _ => by simp [d, link]
-      lost := fun _ _ _ => by simp [d, link]
-      state_measurable := fun _ _ _ _ => measurable_const' fun _ _ => rfl
-      lost_measurable := fun _ _ _ => by simp [d, link]
-      states_stationary := fun τ => by simp only [hshift]
-      states_mixing := fun A B _ _ => by
-        simp only [hshift]
-        rw [hmix]
-        exact tendsto_const_nhds
-      dropped_stationary := fun m => by simp only [hdrop]
-      dropped_mixing := fun A B _ _ => by
-        simp only [hdrop]
-        rw [hmix]
-        exact tendsto_const_nhds }
-
-/-- **The second-order moments model class is not empty**: a 3-host star
-(sender `0`, speakers on hosts `1` and `2`) over a uniform probability space on
-`Bool × Bool`, with nonzero uncorrelated per-packet link jitter of variance `1`
-on links `(0, 1)` and `(0, 2)` and zero clock, device, and timestamp noise,
-satisfies `SecondOrderMoments.Holds`. Band-limiting `ClockNoise` to
-`[lowFreq, highFreq]` resolves the rate-bound incompatibility
-(`secondDifferenceCovariance_diag_le`), while constructing a witness with
-nonzero `ClockNoise` whose clock paths remain strictly increasing remains open. -/
-theorem SecondOrderMoments.example_holds : ∃ (m : SecondOrderMoments (Fin 3) 2)
-    (P : Measure (Bool × Bool)) (world : Bool × Bool → World (Fin 3) 2)
-    (d : Bool × Bool → Fin 3 → Fin 3 → Link),
-    m.Holds P world d ∧
-      m.ownJitter 0 1 = ⟨1, fun _ _ => 1⟩ ∧ m.ownJitter 0 2 = ⟨1, fun _ _ => 1⟩ := by
-  let P : Measure (Bool × Bool) :=
-    (4 : ℝ≥0∞)⁻¹ • (Measure.dirac (false, false) + Measure.dirac (false, true)
-      + Measure.dirac (true, false) + Measure.dirac (true, true))
-  have hP : IsProbabilityMeasure P := by
-    refine ⟨?_⟩
-    simp only [P, smul_apply, add_apply, Measure.dirac_apply' _ MeasurableSet.univ,
-      Set.indicator_univ, Pi.one_apply, smul_eq_mul]
-    have h4 : (1 : ℝ≥0∞) + 1 + 1 + 1 = 4 := by norm_num
-    rw [h4, ENNReal.inv_mul_cancel (by norm_num) (by norm_num)]
-  have hmemLp : ∀ f : Bool × Bool → ℝ, MemLp f 2 P := by
-    intro f
-    have : IsProbabilityMeasure P := hP
-    refine MemLp.of_bound (Measurable.aestronglyMeasurable (measurable_of_countable f))
-      (max (max |f (false, false)| |f (false, true)|)
-        (max |f (true, false)| |f (true, true)|)) (ae_of_all _ fun ω => ?_)
-    rw [Real.norm_eq_abs]
-    rcases ω with ⟨b₁, b₂⟩
-    cases b₁ <;> cases b₂
-    · exact le_trans (le_max_left _ _) (le_max_left _ _)
-    · exact le_trans (le_max_right _ _) (le_max_left _ _)
-    · exact le_trans (le_max_left _ _) (le_max_right _ _)
-    · exact le_trans (le_max_right _ _) (le_max_right _ _)
-  have hint : ∀ f : Bool × Bool → ℝ,
-      ∫ ω, f ω ∂P = (f (false, false) + f (false, true) + f (true, false) + f (true, true)) / 4 := by
-    intro f
-    have hfin : ∀ a : Bool × Bool, Integrable f (Measure.dirac a) :=
-      fun a => integrable_dirac eNorm_lt_top
-    have hadd1 : Integrable f (Measure.dirac (false, false) + Measure.dirac (false, true)) :=
-      (hfin _).add_measure (hfin _)
-    have hadd2 : Integrable f
-        (Measure.dirac (false, false) + Measure.dirac (false, true) + Measure.dirac (true, false)) :=
-      hadd1.add_measure (hfin _)
-    simp only [P, integral_smul_measure, integral_add_measure hadd2 (hfin _),
-      integral_add_measure hadd1 (hfin _), integral_add_measure (hfin _) (hfin _),
-      integral_dirac, ENNReal.toReal_inv, ENNReal.toReal_ofNat, smul_eq_mul]
-    ring
-  let s1 : Bool × Bool → ℝ := fun ω => if ω.1 then 1 else -1
-  let s2 : Bool × Bool → ℝ := fun ω => if ω.2 then 1 else -1
-  let own : Bool × Bool → Fin 3 → Fin 3 → Time → ℕ → ℝ := fun ω i j _ _ =>
-    if i = 0 ∧ j = 1 then 1 + s1 ω else if i = 0 ∧ j = 2 then 1 + s2 ω else 0
-  have hown_nonneg : ∀ ω i j u q, 0 ≤ own ω i j u q := by
-    intro ω i j u q
-    simp only [own, s1, s2]
-    split_ifs <;> norm_num
-  let d : Bool × Bool → Fin 3 → Fin 3 → Link := fun ω i j =>
-    ⟨fun _ => 1, own ω i j, ∅, ∅⟩
-  let world : Bool × Bool → World (Fin 3) 2 := fun ω =>
-    { rate := 1
-      rate_pos := one_pos
-      sender := 0
-      host := fun r => if r = 0 then 1 else 2
-      hosts := fun h => by
-        fin_cases h
-        · exact Or.inl rfl
-        · exact Or.inr ⟨0, by decide⟩
-        · exact Or.inr ⟨1, by decide⟩
-      clock := fun _ => ⟨id, strictMono_id, continuous_id⟩
-      source :=
-        { capture := fun n => n
-          capture_strictMono := Nat.strictMono_cast
-          first := id
-          first_zero := rfl
-          first_strictMono := strictMono_id
-          handed := fun b => b
-          handed_strictMono := Nat.strictMono_cast
-          handed_after := fun b => by simp
-          reported := fun b => b }
-      speaker := fun _ =>
-        { out := fun k => k + 1
-          out_strictMono := fun a b h => by simpa using h
-          first := id
-          first_zero := rfl
-          first_strictMono := strictMono_id
-          asked := fun b => b + 1 / 2
-          asked_strictMono := fun a b h => by simpa using h
-          asked_before := fun b => by norm_num
-          reported := fun b => b + 1 }
-      network := ⟨fun i j s q => (d ω i j).deliver s q,
-        fun i j _ _ _ h => Link.deliver_after (d ω i j) (fun _ => one_pos) (hown_nonneg ω i j) h⟩
-      target := fun _ => 0 }
-  let ownJ : Fin 3 → Fin 3 → PacketJitterNoise := fun i j =>
-    if i = 0 ∧ j = 1 then ⟨1, fun _ _ => 1⟩
-    else if i = 0 ∧ j = 2 then ⟨1, fun _ _ => 1⟩
-    else ⟨0, fun _ _ => 0⟩
-  let m : SecondOrderMoments (Fin 3) 2 :=
-    { rate := 1
-      rate_pos := one_pos
-      sender := 0
-      host := fun r => if r = 0 then 1 else 2
-      clock := fun _ => ClockNoise.zero
-      txJitter := fun _ => ⟨0, fun _ => 0⟩
-      rxJitter := fun _ => ⟨0, fun _ => 0⟩
-      ownJitter := ownJ
-      capture := ClockNoise.zero
-      playback := fun _ => ClockNoise.zero
-      captureTimestampVariance := 0
-      captureTimestampVariance_nonneg := le_rfl
-      playbackTimestampVariance := fun _ => 0
-      playbackTimestampVariance_nonneg := fun _ => le_rfl }
-  have hclk_zero : ∀ ω i t τ, secondDifference (fun t => ((world ω).clock i).read t - t) t τ = 0 := by
-    intro ω i t τ
-    simp [world, secondDifference]
-  have hdev_cap : ∀ ω k j, gridDifference (devicePhase (world ω).source.capture m.rate) k j = 0 := by
-    intro ω k j
-    simp [m, world, devicePhase, gridDifference]
-  have hdev_spk : ∀ ω r k j,
-      gridDifference (devicePhase ((world ω).speaker r).out m.rate) k j = 0 := by
-    intro ω r k j
-    simp only [m, world, devicePhase, gridDifference]
-    push_cast
-    simp only [div_one]
-    ring
-  refine ⟨m, P, world, d, ?_, by simp [m, ownJ], by simp [m, ownJ]⟩
-  refine
-    { prob := hP
-      network := fun _ _ _ _ _ => rfl
-      rate_eq := fun _ => rfl
-      sender_eq := fun _ => rfl
-      host_eq := fun _ _ => rfl
-      clocks := fun i => ⟨fun _ _ => hmemLp _, fun t τ => by simp [hclk_zero],
-        fun t₁ τ₁ t₂ τ₂ => by simp [m, hclk_zero, secondDifferenceCovariance_zero]⟩
-      clocks_uncorrelated := fun i j _ t₁ τ₁ t₂ τ₂ => by simp [hclk_zero]
-      jitter := ⟨fun _ _ _ => 0, fun _ _ _ => 0, own,
-        fun ω i j u q => by simp [d],
-        fun _ => ⟨fun _ => hmemLp _, fun _ => by simp [m], fun _ _ => by simp [m]⟩,
-        fun _ => ⟨fun _ => hmemLp _, fun _ => by simp [m], fun _ _ => by simp [m]⟩,
-        fun i j => ⟨fun _ _ => hmemLp _, fun s q => by
-            rw [hint]
-            by_cases h1 : i = 0 ∧ j = 1
-            · simp [m, ownJ, own, s1, h1]; norm_num
-            · by_cases h2 : i = 0 ∧ j = 2
-              · simp [m, ownJ, own, s2, h2]; norm_num
-              · simp [m, ownJ, own, h1, h2],
-          fun s q u q' => by
-            rw [hint]
-            by_cases h1 : i = 0 ∧ j = 1
-            · simp [m, ownJ, own, s1, h1]; norm_num
-            · by_cases h2 : i = 0 ∧ j = 2
-              · simp [m, ownJ, own, s2, h2]; norm_num
-              · simp [m, ownJ, own, h1, h2]⟩,
-        fun _ _ _ _ _ _ => by simp,
-        fun _ _ _ _ _ _ => by simp,
-        fun i j i' j' hne s q u q' => by
-          have hzero_left : ∀ a b : Fin 3, ¬(a = 0 ∧ b = 1) → ¬(a = 0 ∧ b = 2) →
-              ∀ ω t k, own ω a b t k = 0 := fun a b h1 h2 ω t k => by simp [own, h1, h2]
-          by_cases h1 : i = 0 ∧ j = 1
-          · by_cases h2' : i' = 0 ∧ j' = 2
-            · simp only [hint, own, s1, s2, h1, h2', and_true, true_and, ite_true]
-              norm_num
-            · have h1' : ¬(i' = 0 ∧ j' = 1) := by
-                intro h; exact hne (Prod.ext (h1.1.trans h.1.symm) (h1.2.trans h.2.symm))
-              simp [hzero_left i' j' h1' h2']
-          · by_cases h2 : i = 0 ∧ j = 2
-            · by_cases h1' : i' = 0 ∧ j' = 1
-              · simp only [hint, own, s1, s2, h2, h1', and_true, true_and, ite_true]
-                norm_num
-              · have h2' : ¬(i' = 0 ∧ j' = 2) := by
-                  intro h; exact hne (Prod.ext (h2.1.trans h.1.symm) (h2.2.trans h.2.symm))
-                simp [hzero_left i' j' h1' h2']
-            · simp [hzero_left i j h1 h2],
-        fun _ _ _ _ _ => by simp [hclk_zero],
-        fun _ _ _ _ _ => by simp [hclk_zero],
-        fun _ _ _ _ _ _ _ => by simp [hclk_zero],
-        fun _ _ _ _ => by simp [hdev_cap],
-        fun _ _ _ _ => by simp [hdev_cap],
-        fun _ _ _ _ _ _ => by simp [hdev_cap],
-        fun _ _ _ _ _ => by simp [hdev_spk],
-        fun _ _ _ _ _ => by simp [hdev_spk],
-        fun _ _ _ _ _ _ _ => by simp [hdev_spk],
-        fun _ _ _ => by simp [world, captureError],
-        fun _ _ _ => by simp [world, captureError],
-        fun _ _ _ _ _ => by simp [world, captureError],
-        fun _ _ _ _ => by simp [world, playbackError],
-        fun _ _ _ _ => by simp [world, playbackError],
-        fun _ _ _ _ _ _ => by simp [world, playbackError]⟩
-      capture := ⟨fun _ _ => hmemLp _, fun k j => by simp [hdev_cap],
-        fun k₁ j₁ k₂ j₂ => by simp [m, hdev_cap, secondDifferenceCovariance_zero]⟩
-      playback := fun r => ⟨fun _ _ => hmemLp _, fun k j => by simp [hdev_spk],
-        fun k₁ j₁ k₂ j₂ => by simp [m, hdev_spk, secondDifferenceCovariance_zero]⟩
-      capture_clock_uncorrelated := fun i _ t τ k j => by simp [hclk_zero]
-      playback_clock_uncorrelated := fun i r _ t τ k j => by simp [hclk_zero]
-      capture_playback_uncorrelated := fun r _ k₁ j₁ k₂ j₂ => by simp [hdev_cap]
-      playback_uncorrelated := fun r r' _ k₁ j₁ k₂ j₂ => by simp [hdev_spk]
-      capture_timestamps := ⟨fun _ => hmemLp _, fun b => by simp [world, captureError],
-        fun b b' => by simp [m, world, captureError]⟩
-      playback_timestamps := fun r => ⟨fun _ => hmemLp _, fun b => by simp [world, playbackError],
-        fun b b' => by simp [m, world, playbackError]⟩
-      capture_playback_timestamps_uncorrelated := fun r b₁ b₂ => by simp [world, captureError]
-      playback_timestamps_uncorrelated := fun r r' _ b₁ b₂ => by simp [world, playbackError]
-      clock_capture_timestamps_uncorrelated := fun i t τ b => by simp [hclk_zero]
-      clock_playback_timestamps_uncorrelated := fun i r t τ b => by simp [hclk_zero]
-      capture_device_capture_timestamps_uncorrelated := fun k j b => by simp [hdev_cap]
-      capture_device_playback_timestamps_uncorrelated := fun r k j b => by simp [hdev_cap]
-      playback_device_capture_timestamps_uncorrelated := fun r k j b => by simp [hdev_spk]
-      playback_device_playback_timestamps_uncorrelated := fun r r' k j b => by simp [hdev_spk] }
-
-/-- **The composite stochastic world model class is not empty**: a degenerate
-Dirac world satisfies both `StationaryNetworkDisturbances` and
-`SecondOrderMoments` together with the deterministic handoff, request-lead, and
-block-size bounds. -/
-theorem StochasticWorld.example_holds :
-    ∃ (m : StochasticWorld Unit 1) (P : Measure Unit) (world : Unit → World Unit 1),
-      m.Holds P world := by
-  let link : Link := ⟨fun _ => 1, fun _ _ => 0, ∅, ∅⟩
-  let d₀ : Unit → Unit → Unit → Link := fun _ _ _ => link
-  have hstate : ∀ u q, link.state u q = (0, false, false) := fun u q => by
-    simp [Link.state, Link.Holds, Link.Loses, link]
-  have hshift : ∀ τ ω, shiftTime τ (linkStates d₀ ω) = linkStates d₀ ω := fun τ ω => by
-    funext i j u q; simp [shiftTime, linkStates, d₀, hstate]
-  have hdrop : ∀ m ω, shiftCount m (droppedMessages d₀ ω) = droppedMessages d₀ ω := fun m ω => by
-    funext i j q; simp [shiftCount, droppedMessages, d₀, link]
-  have hmix : ∀ {β : Type} [MeasurableSpace β] (X : Unit → β) (A B : Set β),
-      (Measure.dirac ()) {ω | X ω ∈ A ∧ X ω ∈ B}
-        = (Measure.dirac ()) {ω | X ω ∈ A} * (Measure.dirac ()) {ω | X ω ∈ B} := by
-    intro β _ X A B
-    simp only [Measure.dirac_apply, Set.indicator, Set.mem_ofPred_eq, Pi.one_apply]
-    by_cases hA : X () ∈ A <;> by_cases hB : X () ∈ B <;> simp [hA, hB]
-  let w₀ : World Unit 1 :=
-    { rate := 1
-      rate_pos := one_pos
-      sender := ()
-      host := fun _ => ()
-      hosts := fun _ => Or.inl rfl
-      clock := fun _ => ⟨id, strictMono_id, continuous_id⟩
-      source :=
-        { capture := fun n => n
-          capture_strictMono := Nat.strictMono_cast
-          first := id
-          first_zero := rfl
-          first_strictMono := strictMono_id
-          handed := fun b => b
-          handed_strictMono := Nat.strictMono_cast
-          handed_after := fun b => by simp
-          reported := fun b => b }
-      speaker := fun _ =>
-        { out := fun k => k + 1
-          out_strictMono := fun a b h => by simpa using h
-          first := id
-          first_zero := rfl
-          first_strictMono := strictMono_id
-          asked := fun b => b + 1 / 2
-          asked_strictMono := fun a b h => by simpa using h
-          asked_before := fun b => by norm_num
-          reported := fun b => b + 1 }
-      network := ⟨fun i j s q => (d₀ () i j).deliver s q,
-        fun i j _ _ _ h => Link.deliver_after (d₀ () i j) (fun _ => one_pos) (fun _ _ => le_rfl) h⟩
-      target := fun _ => 0 }
-  let P₀ : Measure Unit := Measure.dirac ()
-  have hmem : ∀ f : Unit → ℝ, MemLp f 2 P₀ := fun f =>
-    MemLp.of_bound (Measurable.aestronglyMeasurable (measurable_of_countable f)) |f ()|
-      (ae_of_all _ fun _ => by rw [Real.norm_eq_abs])
-  let mNet₀ : StationaryNetworkDisturbances Unit :=
-    { slope := fun _ _ => 0
-      slope_nonneg := fun _ _ => le_rfl
-      tailFactor := fun _ _ => 1
-      tailFactor_pos := fun _ _ => one_pos
-      tailScale := fun _ _ => 1
-      tailScale_pos := fun _ _ => one_pos
-      pauseRate := fun _ _ _ => 0
-      pauseRate_nonneg := fun _ _ _ => le_rfl
-      pauseLength := fun _ _ _ => Measure.dirac 1
-      pauseLength_probability := fun _ _ _ => inferInstance
-      pauseLength_pos := fun _ _ _ => by simp [Measure.dirac_apply']
-      pauseLength_mean := fun _ _ _ => by rw [lintegral_dirac]; exact ENNReal.ofReal_lt_top
-      lossProbability := fun _ _ => 0
-      lossProbability_nonneg := fun _ _ => le_rfl
-      lossProbability_lt_one := fun _ _ => zero_lt_one }
-  let mMom₀ : SecondOrderMoments Unit 1 :=
-    { rate := 1
-      rate_pos := one_pos
-      sender := ()
-      host := fun _ => ()
-      clock := fun _ => ClockNoise.zero
-      txJitter := fun _ => ⟨0, fun _ => 0⟩
-      rxJitter := fun _ => ⟨0, fun _ => 0⟩
-      ownJitter := fun _ _ => ⟨0, fun _ _ => 0⟩
-      capture := ClockNoise.zero
-      playback := fun _ => ClockNoise.zero
-      captureTimestampVariance := 0
-      captureTimestampVariance_nonneg := le_rfl
-      playbackTimestampVariance := fun _ => 0
-      playbackTimestampVariance_nonneg := fun _ => le_rfl }
-  let m : StochasticWorld Unit 1 :=
-    { network := mNet₀
-      moments := mMom₀
-      handoff := 0
-      handoff_nonneg := le_rfl
-      leadLeast := 1 / 2
-      leadMost := 1 / 2
-      leadLeast_pos := by norm_num
-      leadLeast_le := le_rfl
-      blockLeast := 1
-      blockMost := 1
-      blockLeast_pos := one_pos
-      blockLeast_le := le_rfl }
-  have hclk_zero : ∀ t τ, secondDifference (fun t => (w₀.clock ()).read t - t) t τ = 0 := by
-    intro t τ; simp [w₀, secondDifference]
-  have hdev_cap : ∀ k j, gridDifference (devicePhase w₀.source.capture m.moments.rate) k j = 0 := by
-    intro k j; simp [m, mMom₀, w₀, devicePhase, gridDifference]
-  have hdev_spk : ∀ r k j, gridDifference (devicePhase (w₀.speaker r).out m.moments.rate) k j = 0 := by
-    intro r k j; simp only [m, mMom₀, w₀, devicePhase, gridDifference]; push_cast; simp only [div_one]; ring
-  refine ⟨m, P₀, fun _ => w₀, ?_⟩
-  refine
-    { links := ⟨d₀, ?_, ?_⟩
-      handoff := fun _ b => by simp [m, w₀]
-      lead := fun _ r b => by simp [m, w₀]; norm_num
-      capture_blocks := fun _ b => by simp [m, w₀]
-      playback_blocks := fun _ r b => by simp [m, w₀] }
-  · exact
-      { baseline_pos := fun _ _ _ _ => one_pos
-        baseline_slow := fun _ _ _ _ _ => by simp [d₀, link, m, mNet₀]
-        jitter_nonneg := fun _ _ _ _ _ => le_rfl
-        jitter_near_zero := fun _ _ _ _ δ hδ => by simp [P₀, d₀, link, hδ]
-        jitter_tail := fun _ _ _ _ x hx => by simp [P₀, d₀, link, not_lt.mpr hx]
-        pause_length_pos := fun _ _ _ p hp => by simp [d₀, link] at hp
-        paused_lt_one := fun _ _ _ => by simp [P₀, d₀, link, Link.Holds]
-        outage_lt_one := fun _ _ _ => by simp [P₀, d₀, link, Link.Loses]
-        pauses := fun _ _ _ _ _ _ _ _ => by simp [P₀, d₀, link, m, mNet₀]
-        lost := fun _ _ _ => by simp [P₀, d₀, link, m, mNet₀]
-        state_measurable := fun _ _ _ _ => measurable_const' fun _ _ => rfl
-        lost_measurable := fun _ _ _ => by simp [d₀, link]
-        states_stationary := fun τ => by simp only [hshift]
-        states_mixing := fun A B _ _ => by simp only [hshift]; rw [hmix]; exact tendsto_const_nhds
-        dropped_stationary := fun k => by simp only [hdrop]
-        dropped_mixing := fun A B _ _ => by simp only [hdrop]; rw [hmix]; exact tendsto_const_nhds }
-  · exact
-      { prob := inferInstance
-        network := fun _ _ _ _ _ => rfl
-        rate_eq := fun _ => rfl
-        sender_eq := fun _ => rfl
-        host_eq := fun _ _ => rfl
-        clocks := fun _ => ⟨fun _ _ => hmem _, fun t τ => by simp [hclk_zero],
-          fun t₁ τ₁ t₂ τ₂ => by simp [m, mMom₀, hclk_zero, secondDifferenceCovariance_zero]⟩
-        clocks_uncorrelated := fun i j hne => absurd (Subsingleton.elim i j) hne
-        jitter := ⟨fun _ _ _ => 0, fun _ _ _ => 0, fun _ _ _ _ _ => 0,
-          fun _ _ _ _ _ => by simp [d₀, link],
-          fun _ => ⟨fun _ => hmem _, fun _ => by simp [m, mMom₀], fun _ _ => by simp [m, mMom₀]⟩,
-          fun _ => ⟨fun _ => hmem _, fun _ => by simp [m, mMom₀], fun _ _ => by simp [m, mMom₀]⟩,
-          fun _ _ => ⟨fun _ _ => hmem _, fun _ _ => by simp [m, mMom₀], fun _ _ _ _ => by simp [m, mMom₀]⟩,
-          fun _ _ _ _ _ _ => by simp,
-          fun _ _ _ _ _ _ => by simp,
-          fun _ _ _ _ _ _ _ _ _ => by simp,
-          fun _ _ _ _ _ => by simp [hclk_zero],
-          fun _ _ _ _ _ => by simp [hclk_zero],
-          fun _ _ _ _ _ _ _ => by simp [hclk_zero],
-          fun _ _ _ _ => by simp,
-          fun _ _ _ _ => by simp,
-          fun _ _ _ _ _ _ => by simp,
-          fun _ _ _ _ _ => by simp,
-          fun _ _ _ _ _ => by simp,
-          fun _ _ _ _ _ _ _ => by simp,
-          fun _ _ _ => by simp [w₀, captureError],
-          fun _ _ _ => by simp [w₀, captureError],
-          fun _ _ _ _ _ => by simp [w₀, captureError],
-          fun _ _ _ _ => by simp [w₀, playbackError],
-          fun _ _ _ _ => by simp [w₀, playbackError],
-          fun _ _ _ _ _ _ => by simp [w₀, playbackError]⟩
-        capture := ⟨fun _ _ => hmem _, fun k j => by simp [hdev_cap],
-          fun k₁ j₁ k₂ j₂ => by simp [m, mMom₀, hdev_cap, secondDifferenceCovariance_zero]⟩
-        playback := fun r => ⟨fun _ _ => hmem _, fun k j => by simp [hdev_spk],
-          fun k₁ j₁ k₂ j₂ => by simp [m, mMom₀, hdev_spk, secondDifferenceCovariance_zero]⟩
-        capture_clock_uncorrelated := fun i hne => absurd (Subsingleton.elim i _) hne
-        playback_clock_uncorrelated := fun i r hne => absurd (Subsingleton.elim i _) hne
-        capture_playback_uncorrelated := fun r hne => absurd (Subsingleton.elim _ _) hne
-        playback_uncorrelated := fun r r' hne => absurd (Subsingleton.elim _ _) hne
-        capture_timestamps := ⟨fun _ => hmem _, fun b => by simp [w₀, captureError],
-          fun b b' => by simp [m, mMom₀, w₀, captureError]⟩
-        playback_timestamps := fun r => ⟨fun _ => hmem _, fun b => by simp [w₀, playbackError],
-          fun b b' => by simp [m, mMom₀, w₀, playbackError]⟩
-        capture_playback_timestamps_uncorrelated := fun r b₁ b₂ => by simp [w₀, captureError]
-        playback_timestamps_uncorrelated := fun r r' hne => absurd (Subsingleton.elim r r') hne
-        clock_capture_timestamps_uncorrelated := fun i t τ b => by simp [hclk_zero]
-        clock_playback_timestamps_uncorrelated := fun i r t τ b => by simp [hclk_zero]
-        capture_device_capture_timestamps_uncorrelated := fun k j b => by simp [hdev_cap]
-        capture_device_playback_timestamps_uncorrelated := fun r k j b => by simp [hdev_cap]
-        playback_device_capture_timestamps_uncorrelated := fun r k j b => by simp [hdev_spk]
-        playback_device_playback_timestamps_uncorrelated := fun r r' k j b => by simp [hdev_spk] }
 
 end Further
 

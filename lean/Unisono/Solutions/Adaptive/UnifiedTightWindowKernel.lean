@@ -1,0 +1,743 @@
+/-
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-/
+module
+
+public import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
+
+/-!
+# Scoring a sender decision against subsequent physical delivery
+
+Use the same delay grid and score at every stage. Only the source of the
+miss probabilities changes. None of the physical observations below enter
+the sender decision.
+-/
+
+@[expose] public section
+
+namespace Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Tight
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+
+variable {K H : Type} {R : Nat} [WorldScalar K]
+
+/-- A large raw step moves at least one speaker outside the smooth gate.
+There is no transition on the first decision. -/
+def isLargeStep (p : DerivedParams K) (prev : List (Fin R × K)) (raw : Fin R → K) : Bool :=
+  let gate := smoothRoom p
+  !prev.isEmpty && (List.finRange R).any fun r =>
+    AlgScalar.lt gate (AlgScalar.abs (sSub (raw r) (previousGrid p prev r)))
+
+def largeStepPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
+    (prev : List (Fin R × K)) (raw : Fin R → K) : K :=
+  if isLargeStep p prev raw then transitionPrice cfg p prev raw else initialPrice cfg p renewal prev raw
+
+/-- Only a jump beyond the smooth gate guarantees payment for retained
+delay. That part of the price is unavailable for the current fill. -/
+def paidRetention (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (raw : Fin R → K) : K :=
+  if isLargeStep p prev raw then retentionPrice cfg p prev raw else s0
+
+/-- Cost of one full buffer fill, using the levels actually stored by
+the sender after the downward limiter. Unlike a forecast price this
+is counted once per transition, without tenure or round scaling. -/
+def addedDelay (old next : List (Fin R × K)) : K :=
+  (List.finRange R).foldl (fun a r => sAdd a (sMax s0
+    (sSub (assocGet next r s0) (assocGet old r s0)))) s0
+
+def totalDelay (levels : List (Fin R × K)) : K :=
+  (List.finRange R).foldl (fun a r => sAdd a (assocGet levels r s0)) s0
+
+/-- The entire horizon is available for an abrupt downward switch.
+Otherwise the regulator and the timing gate both limit each decline. -/
+def descentBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  if allowDownwardJump cfg p then p.knobs.maxLat else drainStep p
+
+/-- Each noninitial switch consumes a cooldown interval of captured
+frames. A new fill must either remain stored or reverse an earlier
+decrease. The terminal stored balance keeps its sign on subintervals. -/
+def delayBalance (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (levels : List (Fin R × K)) (sw : Nat) : K :=
+  sAdd (totalDelay levels) (sMul (sMul (AlgScalar.ofNat R) (descentBudget cfg p))
+    (AlgScalar.ofNat (sw / levelSwitchCooldown cfg p.knobs)))
+
+/-- A switch cannot drain and refill the same speaker simultaneously.
+A downward step releases at most D and an upward step leaves at most
+U unpaid. The line through (-D, 0) and (U, U) bounds that unpaid part. -/
+def refillShare (p : DerivedParams K) : K :=
+  let u := smoothRoom p
+  if AlgScalar.lt s0 u then sDiv u (sAdd u (drainStep p)) else s0
+
+/-- Only the first command may fill an empty buffer without a preceding
+switch. Reserve the part uncovered by both the initial payment and
+the final stored delay. -/
+def initialReserve (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMul (sMax s0 (sSub (sSub s1 (startupShare cfg p)) (refillShare p))) p.knobs.maxLat
+
+/-- Allowance for one commitment in seconds across all speakers.
+An idle interval never earns extra refill credit. -/
+def residualRise (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old next : List (Fin R × K)) : K :=
+  if old.isEmpty then sMul (sSub s1 (startupShare cfg p)) (totalDelay next)
+  else if allowDownwardJump cfg p then sMul (AlgScalar.ofNat R) (smoothRoom p)
+  else sMul (refillShare p) (sAdd (sSub (totalDelay next) (totalDelay old))
+    (sMul (AlgScalar.ofNat R) (drainStep p)))
+
+/-- For a later commitment, only a rising speaker can leave a shortfall.
+A smooth move may leave the whole gate unpaid. On a large move the sender
+already pays for all but the discounted fraction of the reserved range. -/
+def riseAllowance (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old : List (Fin R × K)) (raw : Fin R → K) : K :=
+  let room := if isLargeStep p old raw then
+      sMul (sSub s1 (initialShare cfg p)) (discountRoom p)
+    else smoothRoom p
+  (List.finRange R).foldl (fun a r => sAdd a
+    (if AlgScalar.lt (assocGet old r s0) (raw r) then room else s0)) s0
+
+/-- Intersect the per-speaker price limit with the telescoping balance.
+On opening, credit the full price paid from the observed probe table. -/
+def residualLimit (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old next : List (Fin R × K)) (raw : Fin R → K) (renewal : K) : K :=
+  let balance := residualRise cfg p old next
+  if old.isEmpty then
+    sMin balance (sMul (sSub s1 (openingShare cfg p renewal)) (totalDelay next))
+  else sMin balance (riseAllowance cfg p old raw)
+
+/-- Cumulative allowance. Each noninitial command uses at least one
+cooldown. The initial reserve enters exactly once. -/
+def residualBalance (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (levels : List (Fin R × K)) (sw : Nat) : K :=
+  if allowDownwardJump cfg p then
+    sMul (sMul (AlgScalar.ofNat R) (smoothRoom p))
+      (AlgScalar.ofNat (sw / levelSwitchCooldown cfg p.knobs))
+  else sAdd (sMul (refillShare p) (delayBalance cfg p levels sw))
+    (if levels.isEmpty then s0 else sMul (AlgScalar.ofNat R) (initialReserve cfg p))
+
+/-- Per-speaker delay allowances through source frame F. The first
+commitment can use the whole horizon, even at frame zero. -/
+def fillCap (cfg : AlgConfig H R K) (p : DerivedParams K) (F : Nat) : K :=
+  sAdd p.knobs.maxLat (sMul (descentBudget cfg p)
+    (AlgScalar.ofNat (F / levelSwitchCooldown cfg p.knobs)))
+
+/-- When large increases pay in full, there is no initial debit
+and only smooth changes can leave a shortfall. -/
+def residualCap (cfg : AlgConfig H R K) (p : DerivedParams K) (F : Nat) : K :=
+  if allowDownwardJump cfg p then
+    sMul (smoothRoom p) (AlgScalar.ofNat (F / levelSwitchCooldown cfg p.knobs))
+  else sAdd (sMul (refillShare p) (fillCap cfg p F)) (initialReserve cfg p)
+
+/-- Recurring per-speaker allowance in seconds per cooldown. -/
+def residualStep (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  if allowDownwardJump cfg p then smoothRoom p
+  else sMul (refillShare p) (descentBudget cfg p)
+
+/-- The initial command has its own allowance. Refreshing the same
+levels, even at a different switch frame, uses no refill credit. -/
+def revised [BEq K] (old next : List (Fin R × K)) : Bool :=
+  !old.isEmpty && old != next
+
+/-- Per speaker, charge the initial allowance once and one recurring
+allowance per revision, in weighted nominal frames. -/
+def revisionCap (cfg : AlgConfig H R K) (p : DerivedParams K) (revisions : Nat) : K :=
+  let price := sMul p.weights.missed cfg.rate
+  sAdd (sMul price (residualCap cfg p 0))
+    (sMul (sMul price (residualStep cfg p)) (AlgScalar.ofNat revisions))
+
+/-- Weighted nominal fill per second, using the source frame rate.
+This measures command changes, not the receiver's actual mute rate. -/
+def residualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let perSecond := sDiv (sMul (sMul p.weights.missed cfg.rate) cfg.rate)
+    (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs))
+  sMul perSecond (residualStep cfg p)
+
+/-- Target changes per nominal source second. The lognormal expectation
+uses the unit Gaussian moment and the slowest physical capture clock. -/
+def targetRevisionRate : K :=
+  sMul (sExp maxClockLogRateK) (swRateTargetK (sQ 1 2))
+
+/-- The single startup review contributes only to the finite prefix.
+All subsequent revisions need a completed round or a changed target. -/
+def triggerRate (p : DerivedParams K) : K :=
+  sAdd (sDiv s1 p.knobs.ermRoundDur) targetRevisionRate
+
+/-- Two simultaneous constraints on recurring unpaid nominal fill,
+in weighted frames per speaker per second. -/
+def triggeredResidualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let fee := sMul (sMul p.weights.missed cfg.rate) (residualStep cfg p)
+  sMin (residualRate cfg p) (sMul fee (triggerRate p))
+
+/-- Expected revisions through nominal source time T. Count one review
+and the initial target observation once each, independent of host count.
+The last handover can advance the counter by one block. -/
+def prefixRevisionLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=
+  sAdd (sMul (sAdd T cfg.blockDur) (triggerRate p)) (sAdd s1 s1)
+
+/-- An increase uses up at most the horizon. A decrease releases at
+most the descent budget. The affine upper bound on the positive part
+over that interval charges this many seconds per revision, plus a
+telescoping fraction of the net change in stored delay. -/
+def fillStep (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let d := descentBudget cfg p
+  let l := p.knobs.maxLat
+  sMul (sDiv l (sAdd l d)) d
+
+/-- Total nominal buffer increases per speaker in weighted frames.
+Count the opening once, then use both revision count bounds. -/
+def prefixFillLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=
+  let price := sMul p.weights.missed cfg.rate
+  let frame := AlgScalar.floorNat (sMul T cfg.rate)
+  let count := sMin (AlgScalar.ofNat (frame / levelSwitchCooldown cfg p.knobs))
+    (prefixRevisionLimit cfg p T)
+  sAdd (sMul price p.knobs.maxLat) (sMul (sMul price (fillStep cfg p)) count)
+
+/-- Recurring total fill, including rises already paid by the sender.
+Nominal command costs alone do not bound audible losses. -/
+def triggeredFillRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let fee := sMul (sMul p.weights.missed cfg.rate) (fillStep cfg p)
+  let rate := sMin (sDiv cfg.rate (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
+    (triggerRate p)
+  sMul fee rate
+
+/-- Per-speaker weighted nominal fill left unpaid up to source time T.
+The cooldown is pathwise. The trigger count holds in expectation. -/
+def prefixResidualLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=
+  let price := sMul p.weights.missed cfg.rate
+  let initial := sMul price (residualCap cfg p 0)
+  let fee := sMul price (residualStep cfg p)
+  let frame := AlgScalar.floorNat (sMul T cfg.rate)
+  sMin (sMul price (residualCap cfg p frame))
+    (sAdd initial (sMul fee (prefixRevisionLimit cfg p T)))
+
+/-- Count a commitment's buffer price once, regardless of how long
+the next command remains active. The units are weighted frames. -/
+def unpricedFill (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old next : List (Fin R × K)) (price : K) : K :=
+  sSub (sMul (sMul p.weights.missed cfg.rate) (addedDelay old next))
+    (sMul p.knobs.ermRoundDur price)
+
+/-- A nominal fill can use either the total delay allowance or
+one round of switch budget after the hold charge, plus the unpaid
+allowance. Neither amount is multiplied by the command's lifetime. -/
+def fillAllowance (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (increase residual budget hold : K) : K :=
+  let m := sMul p.weights.missed cfg.rate
+  sMin (sMul m increase)
+    (sAdd (sMul p.knobs.ermRoundDur (sSub budget hold)) (sMul m residual))
+
+/-- A reserve reduction saves at most one round per commitment.
+The delay balance can already be the binding constraint. Only the
+unused part of that balance can be credited to a cheaper switch. -/
+def fillCredit (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (increase residual budget hold credit : K) : K :=
+  let limit := sMul (sMul p.weights.missed cfg.rate) increase
+  let used := fillAllowance cfg p increase residual budget hold
+  sMin (sMul p.knobs.ermRoundDur credit) (sSub limit used)
+
+/-- The first command pays for filling an empty buffer. Later rounds
+can spend at most the available improvement or the switch threshold. -/
+def switchBudget (first : Bool) (initial threshold gain : K) : K :=
+  if first then initial else sMin gain threshold
+
+/-- Reduction of the switch allowance at the very same proposal and
+history. The gain caps the old and new budgets, so only the part of
+the reserve below that gain is credited. -/
+def retentionCredit (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (best : Fin R → K) (gain : K) : K :=
+  if prev.isEmpty then s0 else
+    let saving := sMul (sSub s1 (retentionShare p)) (retentionReserve cfg p prev best)
+    sMin saving (sMax s0 (sSub gain (jumpThreshold cfg p prev best)))
+
+/-- Keep the incumbent and each common cap fixed when changing the
+scoring window. In particular the incumbent fee belongs to the decision
+and cannot be inferred from the future receipts. -/
+def menuMinimum (p : DerivedParams K) (prev : List (Fin R × K))
+    (best base : Fin R → K) (baseFee : K) (fee score : (Fin R → K) → K) : K :=
+  let cost := fun j =>
+    let x := cappedLevels p prev best j
+    sAdd (score x) (fee x)
+  sMin (sAdd (score base) baseFee) (cheapestCap (max 1 p.knobs.latGrid) cost).2
+
+/-- Score every counterfactual through the same conservative projection
+as the actual sender. -/
+def projectOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+    (x : Fin R → K) : Fin R → K :=
+  if prev.isEmpty || allowDownwardJump cfg p then x
+  else fun r => sMax (x r) (gridSnap p (drainFloor p prev r))
+
+/-- The local comparison includes the incumbent with its own fee, and
+every common cap with its own fee. The latter family can include the same
+level vector at a different price. Both offers then remain eligible. -/
+def minimumOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
+    (prev : List (Fin R × K)) (best base : Fin R → K) (score : (Fin R → K) → K) : K :=
+  menuMinimum p prev best base (proposalPrice cfg p renewal prev best base score)
+    (capPrice cfg p renewal prev) score
+
+/-- Strict improvements replace the incumbent. A tie keeps its fee. -/
+def selectedFee (credit incumbent capped : K) : K :=
+  if AlgScalar.lt s0 credit then capped else incumbent
+
+/-- Transfer a priced comparison into the unpriced forecast used by
+playback. Remove the winning fee once and keep the signed score change
+from applying the descent limiter and snapping the stored command. -/
+def offerExcess (offer fee best stored raw : K) : K :=
+  sAdd (sSub (sSub offer fee) best) (sSub stored raw)
+
+/-- Cache the conservative descent floor once per speaker. An opening
+or an allowed jump leaves the entire grid available. -/
+def reachableIndex (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) : Fin R → Nat → Nat :=
+  if prev.isEmpty || allowDownwardJump cfg p then fun _ j => j else
+    let floor := (List.finRange R).map fun r =>
+      gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (drainFloor p prev r)
+    fun r j => max j (floor.getD r.val 0)
+
+/-- Minimize on the image of the complete grid under the current
+limiter. Reoptimize the common anchor as well as every speaker. -/
+def chooseReachable (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (rows : Fin R → List K) (tgt : K) : Fin R → K :=
+  chooseIndexedLevels cfg p rows tgt (reachableIndex cfg p prev)
+
+/-- Let each speaker pick its own cap. The cap rule uses `lower`
+to bound proposals from below. Projection always uses the actual
+previous command, even when evaluating a relaxed lower endpoint. -/
+def chooseIndependentCaps (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev lower : List (Fin R × K)) (best : Fin R → K)
+    (rows : Fin R → List K) (tgt : K) : Fin R → K :=
+  let g := max 1 p.knobs.latGrid
+  let project := reachableIndex cfg p prev
+  chooseIndexedLevels cfg p rows tgt fun r j =>
+    project r (gridFloorIdx g p.knobs.maxLat (cappedLevels p lower best j r))
+
+/-- Minimum with separate caps and minimum after also dropping the old
+lower endpoints. The incumbent is available as a whole vector in both. -/
+structure CapMinima (K : Type) where
+  independent : K
+  ceiling : K
+
+def capMinima [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (best base : Fin R → K)
+    (rows : Fin R → List K) (tgt : K) : CapMinima K :=
+  -- Materialize each winner once before iterating over sync anchors.
+  let rs := List.finRange R
+  let table := rs.map rows
+  let score := fun x => evalBayesErmScoreList cfg p table tgt (rs.map x)
+  let keep := score (projectOffer cfg p prev base)
+  let minimum := fun lower =>
+    sMin keep (score (chooseIndependentCaps cfg p prev lower best rows tgt))
+  let independent := minimum prev
+  ⟨independent, if prev.isEmpty then independent else minimum []⟩
+
+/-- Each relaxation keeps the same receipts, incumbent and projection.
+The signed price correction removes fees before pricing late blocks. -/
+structure MenuLoss (K : Type) where
+  regret : K
+  priceShift : K
+  commonCap : K
+  lowerEndpoint : K
+  forecastCeiling : K
+  descent : K
+  beforeMargin : K
+
+def MenuLoss.search (loss : MenuLoss K) : K :=
+  sAdd loss.commonCap (sAdd loss.lowerEndpoint loss.forecastCeiling)
+
+def MenuLoss.restriction (loss : MenuLoss K) : K :=
+  sAdd loss.search loss.descent
+
+/-- Restore the physical score from the unrestricted benchmark and
+the chosen ranking charge. Fees cancel before counting late blocks. -/
+def MenuLoss.score (loss : MenuLoss K) (benchmark ranking : K) : K :=
+  sAdd (sAdd benchmark loss.restriction) (sAdd ranking loss.priceShift)
+
+def menuLoss (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
+    (prev : List (Fin R × K)) (best base raw : Fin R → K)
+    (forecast future : (Fin R → K) → K) (winnerFee : K) (caps : CapMinima K)
+    (reachable benchmark : K) : MenuLoss K :=
+  let incumbent := proposalPrice cfg p renewal prev best base forecast
+  let delivered := fun x => future (projectOffer cfg p prev x)
+  let shift := fun x => sSub (delivered x) (forecast x)
+  let unpriced := menuMinimum p prev best base s0 (fun _ => s0)
+  let available := unpriced delivered
+  let priced := menuMinimum p prev best base incumbent (capPrice cfg p renewal prev) delivered
+  ⟨sSub (sAdd (delivered raw) winnerFee) priced,
+   sSub (sSub priced available) winnerFee,
+   sSub available caps.independent,
+   sSub caps.independent caps.ceiling,
+   sSub caps.ceiling reachable,
+   sSub reachable benchmark,
+   sSub (shift raw) (unpriced shift)⟩
+
+/-- The exact feedback history passed to the selector. A timer rollover
+has already trimmed the completed rounds. Other updates use the open round. -/
+def decisionHistory (old st : AlgState H R K) :=
+  if old.epochId != st.epochId then st.roundHist else old.curRoundStats :: old.roundHist
+
+def decisionStats (p : DerivedParams K) (old st : AlgState H R K) (r : Fin R) :=
+  sumWindowStats p.knobs.latGrid ((decisionHistory old st).map fun row =>
+    assocGet row r (AlgSpeakerStats.empty p.knobs.latGrid))
+
+def committed (old st : AlgState H R K) : Bool :=
+  !st.levels.isEmpty && (old.levels.isEmpty || st.switchFrame != old.switchFrame)
+
+/-- Marginal cost of increasing the first command beyond a common
+deadline. Clipping both the levels and the sync anchor can only reduce
+their distances. The tracking derivative is signed. -/
+def openingSlope (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target level : K) : K :=
+  let price := sMul (openingShare cfg p renewal)
+    (sDiv (sMul p.weights.missed cfg.rate) p.knobs.ermRoundDur)
+  sAdd (sAdd price p.weights.latency)
+    (sMul p.weights.tracking (sSub (sAdd level level) (sAdd target target)))
+
+/-- Total seconds of initial fill across all speakers. Beyond a grid
+deadline the only possible reward for increasing delay is the remaining
+decline in predicted miss cost. A constant risk buys no extra delay. -/
+def openingLimitAt (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target : K)
+    (rows : Fin R → List K) (j : Nat) : K :=
+  let g := max 1 p.knobs.latGrid
+  let L := gridPoint g p.knobs.maxLat j
+  let slope := openingSlope cfg p renewal target L
+  if AlgScalar.lt s0 slope then
+    let pen := sAdd (sMul p.weights.missed cfg.rate)
+      (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+    let mass := (List.finRange R).foldl (fun a r =>
+      sAdd a (sSub ((rows r).getD j s1) ((rows r).getD g s1))) s0
+    sAdd (sMul (AlgScalar.ofNat R) L) (sDiv (sMul pen mass) slope)
+  else sMul (AlgScalar.ofNat R) p.knobs.maxLat
+
+/-- Use all grid points, including the horizon itself. -/
+def openingLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target : K)
+    (rows : Fin R → List K) : K :=
+  (cheapestCap (max 1 p.knobs.latGrid) (openingLimitAt cfg p renewal target rows)).2
+
+/-- Seconds released from the one-time reserve across all speakers.
+The recurring part of the balance pays for the rest of the initial fill.
+Abrupt descent has no initial reserve. -/
+def openingRefund (cfg : AlgConfig H R K) (p : DerivedParams K) (limit : K) : K :=
+  if allowDownwardJump cfg p then s0 else
+    let weight := sMax s0 (sSub (sSub s1 (startupShare cfg p)) (refillShare p))
+    sMul weight (sSub (sMul (AlgScalar.ofNat R) p.knobs.maxLat) limit)
+
+/-- Upper bound on the prior contribution in objective units for one speaker. -/
+def priorCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgSpeakerStats K) : K :=
+  let pen := sAdd (sMul p.weights.missed cfg.rate)
+    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  let k := max 1 p.knobs.priorBlocks
+  sMul pen (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (st.total + k)))
+
+/-- A constant forecast cannot move the ranking of two deadlines. -/
+def decisionPriorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : K :=
+  if coldSyncBlocked cfg p edges r st then s0 else priorCharge cfg p st
+
+/-- Synchronization cost of a delay vector around one common anchor. -/
+def syncAt (p : DerivedParams K) (lv : Fin R → K) (a : K) : K :=
+  (List.finRange R).foldl (fun total r =>
+    let d := sSub (lv r) a
+    sAdd total (sMul p.weights.sync (sMul d d))) s0
+
+/-- The deadline score selects its best anchor on the same quadratic grid. -/
+def gridSpread (p : DerivedParams K) (lv : Fin R → K) : K :=
+  let g := max 1 p.knobs.latGrid
+  (cheapestCap g fun j => syncAt p lv (gridPoint g p.knobs.maxLat j)).2
+
+/-- The actual command need not lie on the grid. The unnormalized variance
+prices the change in spread when restoring the fractional delays. -/
+def levelMean (lv : Fin R → K) : K :=
+  if R = 0 then s0 else
+    sDiv ((List.finRange R).foldl (fun total r => sAdd total (lv r)) s0) (AlgScalar.ofNat R)
+
+def levelSpread (p : DerivedParams K) (lv : Fin R → K) : K :=
+  syncAt p lv (levelMean lv)
+
+/-- Extra latency and tracking price when the downward limit raises a level.
+Keep the sign of the tracking change, including moves toward the target. -/
+def floorPrice (p : DerivedParams K) (target raw chosen : K) : K :=
+  sMul (sSub chosen raw) (sAdd p.weights.latency
+    (sMul p.weights.tracking (sSub (sAdd chosen raw) (sAdd target target))))
+
+/-- Forecast mass delivered between the raw and retained grid deadlines,
+priced once. A fractional increase that reaches no new bin earns nothing. -/
+def retainedDelivery (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (row : List K) (raw retained : K) : K :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  let penalty := sAdd (sMul p.weights.missed cfg.rate)
+    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  sMul penalty (sSub (row.getD (idx raw) s1) (row.getD (idx retained) s1))
+
+/-- Charge only the interval between the two deadlines. For a shorter
+chosen delay, only dilution of the observed mass can hurt. For a longer
+delay, only the model mass can hurt. The model contribution is the combined
+gap minus the weighted observed gap, so it needs no second predictor. -/
+def intervalCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (n : Nat)
+    (reported forecast : List K) (i j : Nat) : K :=
+  let pen := sAdd (sMul p.weights.missed cfg.rate)
+    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  let k := max 1 p.knobs.priorBlocks
+  let w := sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (n + k))
+  let raw := sSub (reported.getD i s1) (reported.getD j s1)
+  let combined := sSub (forecast.getD i s1) (forecast.getD j s1)
+  sMul pen (if i ≤ j then sMul w raw else sSub (sMul (sSub s1 w) raw) combined)
+
+/-- Direct contribution of the change in interval mass. This calculation
+reads four survival probabilities and never evaluates either level score. -/
+def intervalMovement (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (before after : List K) (i j : Nat) : K :=
+  let pen := sAdd (sMul p.weights.missed cfg.rate)
+    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  let gap := fun t : List K => sSub (t.getD i s1) (t.getD j s1)
+  sMul pen (sSub (gap after) (gap before))
+
+/-- Error in the predicted benefit of waiting, priced only on the
+blocks between two deadlines. The synchronization anchor cancels. -/
+def waitingError (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (before after : Fin R → List K) (x z : Fin R → K) : K :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  (List.finRange R).foldl (fun a r => sAdd a
+    (intervalMovement cfg p (before r) (after r) (idx (x r)) (idx (z r)))) s0
+
+/-- Worst underprediction starting at the projected forecast deadline.
+Earlier deadlines are excluded. Staying put gives zero. -/
+def waitingPeak (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (before after : List K) (i : Nat) : K :=
+  sNeg (cheapestCap (max 1 p.knobs.latGrid) fun j =>
+    sNeg (intervalMovement cfg p before after i (max i j))).2
+
+def waitingEnvelope (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (before after : Fin R → List K) (x : Fin R → K) : K :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  (List.finRange R).foldl (fun a r => sAdd a
+    (waitingPeak cfg p (before r) (after r) (idx (x r)))) s0
+
+/-- Forecast cost that could be saved by optimizing with the limiter
+already in place. This quantity uses only the sender's information.
+Skip a second search if projection preserves the forecast minimum. -/
+def forecastRefit [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (q : Fin R → List K) (tgt : K) (best : Fin R → K) : K :=
+  let rs := List.finRange R
+  let score := fun x => evalBayesErmScoreList cfg p (rs.map q) tgt (rs.map x)
+  let applied := score (projectOffer cfg p prev best)
+  if AlgScalar.le applied (score best) then s0
+  else sSub applied (score (chooseReachable cfg p prev q tgt))
+
+/-- Price the extra time of each rescue. Ignore only the sync cost
+at the *new* command. A long delay that rescues many blocks can still
+be worse than staying at the projected forecast. -/
+def pricedPeak (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (row : List K) (tgt x : K) : K :=
+  let g := max 1 p.knobs.latGrid
+  sNeg (cheapestCap g fun j =>
+    let y := sMax x (gridPoint g p.knobs.maxLat j)
+    sSub (floorPrice p tgt x y) (retainedDelivery cfg p row x y)).2
+
+def pricedWaiting (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (rows : Fin R → List K) (tgt : K) (x : Fin R → K) : K :=
+  sAdd (gridSpread p x) ((List.finRange R).foldl (fun a r => sAdd a
+    (pricedPeak cfg p (rows r) tgt (x r))) s0)
+
+structure WaitingCost (K : Type) where
+  refit : K
+  envelope : K
+  priced : K
+
+def WaitingCost.bound (a : WaitingCost K) : K := sMin (sAdd a.refit a.envelope) a.priced
+
+/-- A charge for the forecast ceiling independent of the hindsight
+minimizer. Only the receipt error requires future data. -/
+def waitingCost [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (q receipts : Fin R → List K) (tgt : K) (best : Fin R → K) : WaitingCost K :=
+  let x := projectOffer cfg p prev best
+  ⟨forecastRefit cfg p prev q tgt best, waitingEnvelope cfg p q receipts x, pricedWaiting cfg p receipts tgt x⟩
+
+/-- Reoptimize the common synchronization anchor and all speaker levels,
+allowing only increases from x. With future rows this is a hindsight
+benchmark. With predicted rows it uses only the sender's inputs. -/
+def chooseLater (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (rows : Fin R → List K) (tgt : K) (x : Fin R → K) : Fin R → K :=
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  let floor := (List.finRange R).map fun r => idx (x r)
+  chooseIndexedLevels cfg p rows tgt fun r j => max j (floor.getD r.val 0)
+
+/-- A target and receipt window weighted by the blocks it actually
+covers. The weight can also include the path's likelihood. -/
+structure WaitingSample (K : Type) where
+  weight : K
+  target : K
+  rows : List (List K)
+
+def waitingTotal (data : List (WaitingSample K)) (f : WaitingSample K → K) : K :=
+  data.foldr (fun d a => sAdd (sMul d.weight (f d)) a) s0
+
+/-- Fit one joint command for all observations with the same starting
+vector. Average the target as well as the table. Empty evidence leaves
+the command unchanged. Only training observations belong in data. -/
+def fitLater (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (data : List (WaitingSample K)) (x : Fin R → K) : Fin R → K :=
+  let mass := waitingTotal data (fun _ => s1)
+  if AlgScalar.lt s0 mass then
+    let mean := fun f => sDiv (waitingTotal data f) mass
+    let rows := (List.finRange R).map fun r =>
+      (List.range (max 1 p.knobs.latGrid + 1)).map fun j =>
+        mean fun d => (d.rows.getD r.val []).getD j s1
+    chooseLater cfg p (fun r => rows.getD r.val []) (mean WaitingSample.target) x
+  else x
+
+/-- The physical service time priced on the sender's delay grid. -/
+def physicalDelay (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (capture arrival : K) : K :=
+  sAdd (sAdd (sAdd (sSub arrival capture) (cfg.speakerLead r)) (cfg.outBlockDur r))
+    (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
+
+/-- Arrival is the first time the transport makes the block available,
+even when feedback never arrives. -/
+def physicalBlock (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (capture : K) (arrival : Option K) (st : AlgSpeakerStats K) : AlgSpeakerStats K :=
+  match arrival with
+  | none => recordLost st
+  | some t => recordDelay p.knobs st (physicalDelay cfg p r capture t)
+
+/-- Inclusive source block indices for one position. The open lookahead
+interval excludes the right endpoint at an integral position. -/
+def blockRange (bs la : Nat) (x : K) : Nat × Nat :=
+  let base := AlgScalar.floorNat x
+  let right := if AlgScalar.lt (AlgScalar.ofNat base) x then la else la - 1
+  ((base - (la - 1)) / bs, (base + right) / bs)
+
+structure BlockDemand (K : Type) where
+  blocks : Nat × Nat
+  level : K
+  deriving BEq, Inhabited
+
+abbrev Requests (K : Type) := Option (BlockDemand K) × Option (BlockDemand K)
+
+/-- Enumerate the distinct attempts by running the regulator with an open
+guard and then excluding its first answer. No cache or receipt data enter. -/
+def requests (u : K) (ctrl : Playout K) (target : K) (last : Option (Nat × K)) (k : Nat)
+    (window : K → Option (BlockDemand K)) : Option (Requests K) :=
+  let attempt := availablePosition u ctrl target last k
+  (attempt (fun _ => true)).map fun x =>
+    let second := attempt (fun y => AlgScalar.lt x y || AlgScalar.lt y x)
+    (window x, second.bind window)
+
+/-- Use the grid point priced for the command on the candidate's side
+of the switch. Commands may lie between two grid points. -/
+def demandAt (bs la sw : Nat) (old new x : K) : Option (BlockDemand K) :=
+  if AlgScalar.lt x s0 then none
+  else some ⟨blockRange bs la x, if AlgScalar.lt x (AlgScalar.ofNat sw) then old else new⟩
+
+def requestAt [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (h : H) (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) :
+    Option (Nat × K) → Nat → Option (Requests K) :=
+  let old := gridSnap p (assocGet st.prevLevels r s0)
+  let new := gridSnap p (assocGet st.levels r s0)
+  if stepAskedFenceOk cfg p h st now then
+    match st.capRef with
+    | none => fun _ _ => none
+    | some (ref, read, _) => fun last k =>
+      requests p.knobs.speedBound p.playout (stepAskedTarget cfg p h st r orig ref read k)
+        last k (demandAt cfg.capBlock p.lookahead st.switchFrame old new)
+  else fun _ _ => none
+
+def BlockDemand.ready (q : BlockDemand K) (ok : Nat → K → Bool) : Bool :=
+  (List.range' q.blocks.1 (q.blocks.2 + 1 - q.blocks.1)).all (fun b => ok b q.level)
+
+def served (q : Requests K) (ok : Nat → K → Bool) : Bool :=
+  q.1.any (·.ready ok) || q.2.any (·.ready ok)
+
+/-- Delay of the first complete candidate relative to a callback.
+The two budgets are supplied by the caller. A tie at either cutoff
+does not count as an earlier receipt. -/
+inductive WaitBand where
+  | withinBlock
+  | withinHorizon
+  | beyond
+  deriving BEq, Inhabited, Repr
+
+/-- Classify a missed request once, even if both candidate windows
+are incomplete. The flag records whether every window is too early
+even at the physical lower bound. These are observations of fixed
+requests. They are never sent back to the controller. -/
+def requestMiss (q : Requests K) (first : Nat → Option K) (earliest : Nat → K)
+    (asked blockEnd horizon : K) : Option (Bool × WaitBand) :=
+  let available := fun t => served q fun b _ => (first b).any fun a => AlgScalar.lt a t
+  if available asked then none
+  else
+    let blocked := !(served q fun b _ => AlgScalar.lt (earliest b) asked)
+    let band := if available blockEnd then WaitBand.withinBlock
+      else if available horizon then WaitBand.withinHorizon else WaitBand.beyond
+    some (blocked, band)
+
+structure Service where
+  grid : Bool
+  strict : Bool
+  inclusive : Bool
+  deriving Inhabited, BEq, Repr
+
+/-- Earliest possible callback from the first output of the device
+block, using only the hardware lead and the physical clock envelope. -/
+def requestFloor (cfg : AlgConfig H R K) (r : Fin R) (firstOutput : K) : K :=
+  sSub firstOutput (sMul (sExp maxClockLogRateK) (cfg.speakerLead r))
+
+/-- Compare identical requests at the priced grid deadline and at the
+true callback. Bracket ties without assuming zero probability. -/
+def service (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (capture : Nat → K) (first : Nat → Option K) (asked : K) (q : Requests K) : Service :=
+  ⟨served q fun b level => (first b).any fun t =>
+      AlgScalar.le (physicalDelay cfg p r (capture b) t) level,
+   served q fun b _ => (first b).any fun t => AlgScalar.lt t asked,
+   served q fun b _ => (first b).any fun t => AlgScalar.le t asked⟩
+
+def Service.gridMiss (s : Service) : Nat := (!s.grid).toNat
+def Service.early (s : Service) : Nat := (s.grid && !s.strict).toNat
+def Service.slack (s : Service) : Nat := (!s.grid && s.strict).toNat
+def Service.upper (s : Service) : Nat := s.gridMiss + s.early - s.slack
+def Service.lower (s : Service) : Nat := (!s.inclusive).toNat
+
+/-- The raw miss fraction at every grid point, with zero for an empty
+window. Losses and delays beyond the grid stay in the denominator. -/
+def rawTable (grid : Nat) (st : AlgSpeakerStats K) : List K :=
+  (List.range (max 1 grid + 1)).map fun j =>
+    let onTime := ((List.range (j + 1)).map fun i => st.counts.getD i 0).sum
+    sDiv (AlgScalar.ofNat (st.total - min st.total onTime)) (AlgScalar.ofNat (max 1 st.total))
+
+/-- A table with every block on time isolates the synchronization,
+latency and tracking terms without changing the optimizing grid anchor. -/
+def onTimeTable (grid : Nat) : List K := List.replicate (max 1 grid + 1) s0
+
+/-- Deduct the full price of the committed levels from a bound on their
+total score. The remainder is available to pay for late source blocks. -/
+def lateBudget (bound hindsight command : K) : K :=
+  sAdd bound (sSub hindsight command)
+
+structure WindowTerms (K : Type) where
+  applied : K
+  alternative : K
+  hysteresis : K
+  prior : K
+  reporting : K
+  drift : K
+  rejected : K
+  deriving Inhabited
+
+/-- All terms are in score units summed over speakers. The signed changes
+refer to the same pair of delay vectors. A common loss at both levels cancels.
+The target at the decision is held fixed for this comparison. -/
+def compareWindow [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (tgt : K) (forecast reported past future : List (List K))
+    (applied best alternative : List K) : WindowTerms K :=
+  let score := fun tab => evalBayesErmScoreList cfg p tab tgt
+  let gap := fun tab => sSub (score tab applied) (score tab alternative)
+  let held := score forecast applied
+  let opt := score forecast best
+  let other := score forecast alternative
+  let later := score future applied
+  let ref := score future alternative
+  let empirical := gap reported
+  let physical := gap past
+  ⟨later, ref, sSub held opt, sSub empirical (sSub held other),
+    sSub physical empirical, sSub (sSub later ref) physical, sSub other opt⟩
+
+end Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
