@@ -141,6 +141,9 @@ structure TightKnobs (K : Type) where
   retxPace : K
   /-- RTT multiplier for ARQ delay margin in posterior-predictive tail (`> 0`). -/
   retxRttMult : K
+  /-- Fraction of the deadline slack assigned to jitter and packet retries.
+  The rest covers queues. Clipped to the unit interval in the forecast. -/
+  jitterShare : K
   /-- Safety delay margin (s) added to recorded ERM delivery delays (`≥ 0`). -/
   delayPad : K
   /-- Anti-windup per-block LQR target clamp half-width (s, `> 0`). -/
@@ -327,6 +330,7 @@ def TightKnobs.toEvalKnobs (tick : K) (kn : TightKnobs K) : EvalKnobs K where
   ermWindowDur := sMul (AlgScalar.ofNat (max 1 kn.ermWindow)) kn.ermRoundDur
   latGrid := max 1 kn.latGrid
   retxRttMult := kn.retxRttMult
+  jitterShare := kn.jitterShare
   speedBound := kn.speedBound
 
 /-- Natural ceiling without an extra slot at an integral boundary. -/

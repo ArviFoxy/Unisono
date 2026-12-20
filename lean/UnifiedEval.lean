@@ -3157,6 +3157,46 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "charge the empty buffer for forecast renewal and traversal without repricing later rises"
   return half
 
+/-- One queue contributes exp(-x)/2 and jitter contributes exp(x-h).
+At h = 4 log 2, x = 3h/8 minimizes the total. Assigning the same
+allowance to both disturbances gives a different known value. -/
+private def testDeliverySlack (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
+    (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
+  let dep : EvalDep Float :=
+    ⟨cfg.hosts.length, 2, cfg.rate, cfg.capBlock, cfg.outBlock 0, cfg.capBuffer,
+      cfg.speakerLead 0, p.lookahead⟩
+  let cell := {medianRegimeCell (0 : Float) 0 0 0 0 0 with
+    baseRtt := 1, hostPauseRhoS := 0, hostPauseRhoR := 0, outageRho := 0
+    medStormRhoS := 0, chStormRho := 0, macHolRho := 0, linkPauseRho := 0.5
+    linkPauseM1 := 0.5, linkPauseM2 := 0.5, dropProb := 0, macFailQuiet := 0
+    txJitScaleS := 0, rxJitScaleR := 0, ownJitScale := 0, pktJitScale := 1}
+  let base := deliveryBaseDelay dep cell
+  let score (share h : Float) :=
+    lateDeliveryProb dep {p.knobs.toEvalKnobs p.tick with jitterShare := share, retxRttMult := 4}
+      cell (base + h) 0
+  -- A full attempt misses with probability 1/4. The delayed one
+  -- has only half as much time, so its miss probability is 1/2.
+  let lag := Float.log 2
+  let retry (t : Float) := repairRisk 0 0 1 1 t (2 * lag)
+  check (close (retry lag) (1/8) && !close (retry lag) (1/16) &&
+      close (retry 0) (1/16) && close (retry (2*lag)) (1/4) && close (retry (3*lag)) (1/4))
+    "a repair cannot reuse the time already spent on feedback"
+  let h := 4 * Float.log 2
+  check (close (score (5/8) h) (1 / (2 * Float.sqrt 2)) &&
+      close (score (1/2) h) (3/8) && score (5/8) h < score (1/2) h &&
+      close (score 1 h) (9/16) && score 0 h == 1 && score (5/8) 0 == 1 &&
+      score (-1) h == score 0 h && score 2 h == score 1 h)
+    "the configured share splits the same slack and saturates at its endpoints"
+  -- Equal shares leave 2 log 2 for jitter and a queue risk of 1/8.
+  -- Feedback consumes part of the jitter share, never the queue reserve.
+  let withFeedback (d : Float) :=
+    let kn := {p.knobs.toEvalKnobs p.tick with
+      jitterShare := 1/2, retxRttMult := d - dep.capBlock.toFloat / dep.rate}
+    lateDeliveryProb dep kn cell (base + h) 0
+  check (close (withFeedback lag) (1/8 + 1/8) &&
+      close (withFeedback (3*lag)) (1/8 + 1/4))
+    "charge feedback against the jitter allowance after reserving queue time"
+
 private def testOpening (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
   let kn := p.knobs
@@ -4085,6 +4125,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (coldImpairment (2 : Float) 1 0.25 2) (Float.log 2 / 2) &&
       close (coldImpairment (2 : Float) 0.5 1 2) (Float.log 2 / 2))
     "fast probes lower the impairment estimate while ambiguous replies stay neutral"
+  testDeliverySlack cfg p check close
   testOpening cfg p check close
   let observedRtt := 0.18
   let direct := cfg.speakerLead 0 + (cfg.capBlock + cfg.outBlock 0 + p.lookahead).toFloat / cfg.rate +
@@ -4495,6 +4536,8 @@ structure Options where
   staticRuns : Nat := 0
   staticTilt : Option Nat := none
   netTilt : Nat := 0
+  -- Preserve the historical split for the default numerical probes.
+  jitterShare : Float := 1/4
   diag : Bool := false
   traceLevels : Bool := false
   windows : Bool := false
@@ -4507,6 +4550,13 @@ def parseOptions (o : Options) : List String → Except String Options
   | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
   | "--diag" :: xs => parseOptions { o with diag := true } xs
+  | "--jitter-share" :: num :: den :: xs =>
+    match num.toNat?, den.toNat? with
+    | some a, some b =>
+      if b == 0 || a > b || !b.toFloat.isFinite then
+        .error "Expected 0 <= numerator <= denominator and a finite positive denominator"
+      else parseOptions {o with jitterShare := a.toFloat / b.toFloat} xs
+    | _, _ => .error "Use --jitter-share NUM DEN with natural numbers"
   | "--profile" :: name :: xs =>
     if o.profile.isSome then .error "Use --profile only once"
     else parseOptions { o with profile := some name } xs
@@ -5439,8 +5489,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--trace-levels] [--windows] [--limits-only] [--diag] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] [--diag] | --self-test"
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
+    IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
     IO.println "--static-runs N estimates prior propagation at seed + runs (at seed with --limits-only)."
     IO.println "--static-tilt N overrides --net-tilt for those draws only."
@@ -5457,6 +5508,7 @@ def main (args : List String) : IO Unit := do
   -- Sane, Rust-portable knobs passed identically to `UnifiedAlgKernel` & `UnifiedBoundKernel`
   -- The benchmark gives the forecast one FEC group of prior weight.
   let groupSize := 8
+  let o ← IO.ofExcept (parseOptions {} (if args == ["--self-test"] then [] else args))
   let tkn : TightKnobs Float :=
     { maxLat := 2.0, syncWin := 15.0, syncUpdatePeriod := 1.0, maxReplyLag := 0.5
       ctrlMsgsCap := 22, devWinHalf := 40, devClampTol := 0.025
@@ -5464,7 +5516,7 @@ def main (args : List String) : IO Unit := do
       priorBlocks := groupSize, bayesMargin := 0.35, bayesShrink := 0.9, bayesRttWeight := 0.55
       bayesMinZ := -2.5, bayesMaxZ := 3.5, jitCap := 0.2, rttFloor := 5e-5
       fecK := groupSize, fecHighNacks := 4, fecLowNackInv := 100
-      retxCooldown := 0.1, retxPace := 0.02, retxRttMult := 2.5
+      retxCooldown := 0.1, retxPace := 0.02, retxRttMult := 2.5, jitterShare := o.jitterShare
       delayPad := 0.002, lqrClampDur := 0.05, lqrGateFrac := 1.0 / 3.0, speedBound := 1.0 / 1200.0 }
   let cfg : AlgConfig (Fin 3) 2 Float :=
     { rate := dep.rate, sender := 0, host := fun r => if r.val == 0 then 1 else 2
@@ -5482,8 +5534,12 @@ def main (args : List String) : IO Unit := do
         throw (IO.userError "Single-profile selection changed the sweep")
     if (selectedProfiles {profile := some ""}).toOption.isSome then
       throw (IO.userError "Unknown profiles must fail")
+    let share ← IO.ofExcept (parseOptions {} ["--jitter-share", "3", "8"])
+    unless share.jitterShare == 3/8 &&
+        (parseOptions {} ["--jitter-share", "1", "0"]).toOption.isNone &&
+        (parseOptions {} ["--jitter-share", "2", "1"]).toOption.isNone do
+      throw (IO.userError "Jitter share must be a fraction between zero and one")
     return ← selfTest cfg tkn
-  let o ← IO.ofExcept (parseOptions {} args)
   let batch ← IO.ofExcept (selectedProfiles o)
   if o.staticTilt.isSome && o.staticRuns == 0 then
     throw (IO.userError "Use --static-tilt with positive --static-runs")
@@ -5498,6 +5554,7 @@ def main (args : List String) : IO Unit := do
     IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
     if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
       IO.println "Warning: warm-up shorter than the configured learning history."
+  IO.println s!"Fraction of deadline slack for jitter and retries {fmtF tkn.jitterShare 9}"
   for (label,weights) in batch do
     if o.diag then
       let kn := tkn.toEvalKnobs (deriveParams cfg dep.lookahead weights tkn).tick

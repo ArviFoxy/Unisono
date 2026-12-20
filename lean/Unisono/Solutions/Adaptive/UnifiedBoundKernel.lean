@@ -58,6 +58,7 @@ structure EvalKnobs (K : Type) where
   ermWindowDur : K
   latGrid : Nat
   retxRttMult : K
+  jitterShare : K
   speedBound : K
 
 /-- Per-objective cost breakdown across all 6 canonical `Objectives.lean` components. -/
@@ -898,15 +899,49 @@ def retryDelayMass (p slot slack : K) : K :=
   let x8 := sMul x4 x4
   sMul (sMul p (sSub s1 p)) (sAdd x8 (sMul p (sAdd x4 (sMul p (sAdd x2 (sMul p x))))))
 
-/-- Blind late-delivery forecast `P(D_net > L)` at buffer level `L` with ARQ1. -/
-def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
-    (L eSync : K) : K :=
+/-- Risk for one transmission with the stated time for packet jitter
+and MAC retries. The queue part of the deadline is priced separately. -/
+def attemptRisk (base rate slot scale slack : K) : K :=
+  let jitter := sExp (sNeg (sDiv slack scale))
+  sMin s1 (sAdd base (sAdd jitter (retryDelayMass rate slot slack)))
+
+/-- A retransmission starts later than the original. It can spend only
+the remaining time, even if the first attempt missed the deadline. This
+is a forecast for the sender. The service proof prices the actual copies. -/
+def repairRisk (base rate slot scale lag slack : K) : K :=
+  let first := attemptRisk base rate slot scale slack
+  let elapsed := sMax s0 lag
+  if AlgScalar.lt elapsed slack then
+    sMul first (attemptRisk base rate slot scale (sSub slack elapsed))
+  else first
+
+/-- Shared by the delivery and crossing forecasts. The jitter deadline
+is relative to the first attempt, including the wait for feedback. -/
+def packetMissForecast (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K) (hJ : K) : K :=
+  let jScale := sMax (sQ 1 1000000)
+    (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
+  let pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
+  let pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
+  let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
+  let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
+  repairRisk (sAdd rc.dropProb pMac5) rc.macFailQuiet rc.macRetrySlot
+    jScale retxMinH hJ
+
+/-- Fraction of slack left for packet jitter and feedback after queues.
+Keep the allocation meaningful for every choice of the input. -/
+def forecastJitterShare (kn : EvalKnobs K) : K :=
+  sMax s0 (sMin s1 kn.jitterShare)
+
+/-- Blind delivery forecast for a fixed allocation of the slack between
+shared queues and jitter including the price of delayed MAC successes. -/
+def lateDeliveryAt (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
+    (L eSync queue jitter : K) : K :=
   let dBase := deliveryBaseDelay dep rc
   let h := sSub (sSub L dBase) eSync
   if AlgScalar.le h s0 then s1
   else
-    let hQ := sMul (sQ 3 4) h
-    let hJ := sMul (sQ 1 4) h
+    let hQ := sMul queue h
+    let hJ := sMul jitter h
     let pHostS := queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ
     let pHostR := queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ
     let pLinkP := queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ
@@ -916,20 +951,18 @@ def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
     let pCh := queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
       (sDiv hQ (sMax (sQ 1 100) rc.chCoup))
     let pHol := mh2Tail rc.macHolRho rc.macHolM rc.macHolM hQ
-    let jScale := sMax (sQ 1 1000000)
-      (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
-    let pJit := sExp (sNeg (sDiv hJ jScale))
-    let pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
-    let pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
-    let pMacDel := retryDelayMass rc.macFailQuiet rc.macRetrySlot hJ
-    let pInd := sMin s1 (sAdd (sAdd rc.dropProb pMac5) (sAdd pJit pMacDel))
-    let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
-    let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
-    let pLoss := if AlgScalar.le retxMinH h then sMul pInd pInd else pInd
+    let pLoss := packetMissForecast dep kn rc hJ
     let pStormGate := sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
       (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 hQ)
     sMin s1 (sAdd (sAdd (sAdd pHostS pHostR) (sAdd pLinkP pOut))
       (sAdd (sAdd pMed pCh) (sAdd (sAdd pHol pStormGate) pLoss)))
+
+/-- Both attempts reserve the same amount of time for shared queues.
+Only the remaining jitter allowance can cover feedback and a retry. -/
+def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
+    (L eSync : K) : K :=
+  let j := forecastJitterShare kn
+  lateDeliveryAt dep kn rc L eSync (sSub s1 j) j
 
 /-- Renewal-reward crossing rate of level `L` (discontinuities/s). -/
 def lateCrossingRate (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
@@ -938,7 +971,8 @@ def lateCrossingRate (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
   let h := sSub (sSub L dBase) eSync
   if AlgScalar.le h s0 then sDiv dep.rate (AlgScalar.ofNat (max 1 dep.outBlock))
   else
-    let hQ := sMul (sQ 3 4) h
+    let j := forecastJitterShare kn
+    let hQ := sMul (sSub s1 j) h
     let r1 := mh2CrossingRate rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ
     let r2 := mh2CrossingRate rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ
     let r3 := mh2CrossingRate rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ
@@ -948,16 +982,8 @@ def lateCrossingRate (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
     let rX := mh2CrossingRate rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R
       (sDiv dep.speakerLead (sQ 2 1))
     -- Independent loss crossing rate (not total queue duration!)
-    let hJ := sMul (sQ 1 4) h
-    let jScale := sMax (sQ 1 1000000)
-      (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
-    let pJit := sExp (sNeg (sDiv hJ jScale))
-    let pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
-    let pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
-    let pInd := sMin s1 (sAdd (sAdd rc.dropProb pMac5) pJit)
-    let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
-    let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
-    let pLoss := if AlgScalar.le retxMinH h then sMul pInd pInd else pInd
+    let hJ := sMul j h
+    let pLoss := packetMissForecast dep kn rc hJ
     let blkRate := sDiv dep.rate (AlgScalar.ofNat (max 1 dep.outBlock))
     sAdd (sAdd (sAdd r1 r2) (sAdd r3 r4)) (sAdd (sAdd r5 rX) (sMul pLoss blkRate))
 

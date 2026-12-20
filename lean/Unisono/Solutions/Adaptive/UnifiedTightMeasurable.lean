@@ -1469,6 +1469,18 @@ private theorem measurable_retryDelayMass {p slot h : β → ℝ} (hp : Measurab
   exact (hp.mul ((measurable_const (a := (1 : ℝ))).sub hp)).mul
     (hx8.add (hp.mul (hx4.add (hp.mul (hx2.add (hp.mul hx))))))
 
+private theorem measurable_repairRisk {base rate slot scale lag h : β → ℝ}
+    (hb : Measurable base) (hr : Measurable rate) (hs : Measurable slot) (hj : Measurable scale)
+    (hl : Measurable lag) (hh : Measurable h) :
+    Measurable fun x => repairRisk (base x) (rate x) (slot x) (scale x) (lag x) (h x) := by
+  have attempt {t : β → ℝ} (ht : Measurable t) :
+      Measurable fun x => attemptRisk (base x) (rate x) (slot x) (scale x) (t x) :=
+    (measurable_const (a := (1 : ℝ))).min (hb.add
+      ((Real.measurable_exp.comp (ht.div hj).neg).add (measurable_retryDelayMass hr hs ht)))
+  have he := (measurable_const (a := (0 : ℝ))).max hl
+  exact measurable_cond' (measurable_sLt he hh)
+    ((attempt hh).mul (attempt (hh.sub he))) (attempt hh)
+
 private theorem measurable_queueForecast {rho w m1 m2 h : β → ℝ} (hr : Measurable rho)
     (hw : Measurable w) (hm1 : Measurable m1) (hm2 : Measurable m2) (hh : Measurable h) :
     Measurable fun x => queueForecast (rho x) (w x) (m1 x) (m2 x) (h x) := by
@@ -1495,10 +1507,10 @@ private theorem measurable_softmaxLoad2K {a0 a1 : β → ℝ} (ha0 : Measurable 
   · exact he0.div ((measurable_const (a := (s1 : ℝ))).add (he0.add he1))
   · exact he1.div ((measurable_const (a := (s1 : ℝ))).add (he0.add he1))
 
-private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L : ℝ) :
+private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L queue jitter : ℝ) :
     Measurable fun q : ℝ × ℝ =>
       let rc := { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
-      lateDeliveryProb evalDep evalKn rc L (syncRmsUpper evalKn rc) := by
+      lateDeliveryAt evalDep evalKn rc L (syncRmsUpper evalKn rc) queue jitter := by
   let wn : ℝ × ℝ → ℝ := fun q => sMax q.1 q.1
   have hw : Measurable fun q : ℝ × ℝ => q.1 := measurable_fst
   have hwn : Measurable wn := hw.max hw
@@ -1665,13 +1677,13 @@ private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKn
     dsimp only
     exact (measurable_const.add ((hbrtt.const_mul (sigmoidK s0)).add (htx.add hrx))).add
       (((hDP.add hDD).add hDJ).add (hBcnA.mul_const (beaconPeriodK s0)))
-  unfold lateDeliveryProb medianRegimeCell
+  unfold lateDeliveryAt packetMissForecast medianRegimeCell
   dsimp only
   have hh := ((measurable_const (a := L)).sub hdBase).sub heSync
   refine measurable_cond' (measurable_sLe hh (measurable_const (a := (s0 : ℝ))))
     (measurable_const (a := (s1 : ℝ))) ?_
-  have hhQ := hh.const_mul (sQ 3 4 : ℝ)
-  have hhJ := hh.const_mul (sQ 1 4 : ℝ)
+  have hhQ := hh.const_mul queue
+  have hhJ := hh.const_mul jitter
   have hphase {z : ℝ × ℝ → ℝ} (hz : Measurable z) :
       Measurable fun q => outageWeightK (z q) s0 :=
     measurable_sigmoidK ((measurable_const.sub (measurable_const.mul hz)).add measurable_const)
@@ -1689,20 +1701,22 @@ private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKn
     (measurable_const (a := macHolMeanK s0)) hhQ
   have hjS := (measurable_const (a := (sQ 1 1000000 : ℝ))).max
     ((hTxJ.add hTxJ).add (hOwnJ.add hPktJ))
-  have hpJ := Real.measurable_exp.comp (hhJ.div hjS).neg
   have hpM5 := ((hMacF.mul hMacF).mul (hMacF.mul hMacF)).mul hMacF
-  have hpMD := measurable_retryDelayMass hMacF hMacR hhJ
-  have hpInd := (measurable_const (a := (s1 : ℝ))).min ((hDrop.add hpM5).add (hpJ.add hpMD))
-  have hpLoss := measurable_cond'
-    (measurable_sLe ((hbrtt.const_mul evalKn.retxRttMult).add_const
-      (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)) hh)
-    (hpInd.mul hpInd) hpInd
+  have hLag := (hbrtt.const_mul evalKn.retxRttMult).add_const
+    (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)
+  have hpLoss := measurable_repairRisk (hDrop.add hpM5) hMacF hMacR hjS hLag hhJ
   have hpSG := ((measurable_const (a := (s1 : ℝ))).min ((hHLoad true).add hChLoad)).mul
     (measurable_queueForecast hSL (measurable_const (a := stormLossWeightK s0))
       (measurable_const (a := stormLossMean1K s0))
       (measurable_const (a := stormLossMean2K s0)) hhQ)
   exact (measurable_const (a := (s1 : ℝ))).min (((hp1.add hp1).add (hp2.add hp3)).add
     ((hp4.add hp5).add ((hp6.add hpSG).add hpLoss)))
+
+private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L : ℝ) :
+    Measurable fun q : ℝ × ℝ =>
+      let rc := { medianRegimeCell q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
+      lateDeliveryProb evalDep evalKn rc L (syncRmsUpper evalKn rc) := by
+  exact measurable_predLateAt evalDep evalKn L _ _
 
 private def speakerCombStep (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (gN prior : ℕ) (maxLat : ℝ) (wnHat rtt startup : ℝ) (st : AlgSpeakerStats ℝ) (acc : ℕ × List ℝ)

@@ -4587,6 +4587,61 @@ private theorem retryDelayMass_antitone {p slot a b : ℝ} (hp : 0 ≤ p) (hu : 
   obtain ⟨h₁, h₂, h₃, h₄⟩ := retryBand_nonneg hp hu
   gcongr
 
+private theorem attemptRisk_nonneg {base rate slot : ℝ} (hb : 0 ≤ base)
+    (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (scale h : ℝ) :
+    0 ≤ attemptRisk base rate slot scale h :=
+  le_min zero_le_one (add_nonneg hb
+    (add_nonneg (Real.exp_pos _).le (retryDelayMass_nonneg hr hu hs)))
+
+private theorem attemptRisk_antitone {rate slot scale x y : ℝ} (base : ℝ)
+    (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale) (h : x ≤ y) :
+    attemptRisk base rate slot scale y ≤ attemptRisk base rate slot scale x := by
+  have he := Real.exp_le_exp.mpr (neg_le_neg (div_le_div_of_nonneg_right h hj))
+  exact min_le_min_left (1 : ℝ) (add_le_add le_rfl
+    (add_le_add he (retryDelayMass_antitone hr hu hs h)))
+
+private theorem repairRisk_eq (base rate slot scale lag h : ℝ) :
+    repairRisk base rate slot scale lag h =
+      if max 0 lag < h then attemptRisk base rate slot scale h *
+        attemptRisk base rate slot scale (h - max 0 lag)
+      else attemptRisk base rate slot scale h := by
+  change (if decide (max 0 lag < h) then attemptRisk base rate slot scale h *
+    attemptRisk base rate slot scale (h - max 0 lag)
+    else attemptRisk base rate slot scale h) = _
+  simp only [decide_eq_true_eq]
+
+/-- A later repair cannot earn more forecast credit than two attempts
+with the whole deadline. Once the lag exhausts the jitter allowance it
+earns no credit at all. This is a property of the forecast. -/
+theorem repairRisk_bounds {base rate slot scale : ℝ} (hb : 0 ≤ base)
+    (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale) (lag h : ℝ) :
+    let p := attemptRisk base rate slot scale h
+    let r := repairRisk base rate slot scale lag h
+    p * p ≤ r ∧ r ≤ p ∧ (h ≤ max 0 lag → r = p) := by
+  intro p r
+  have hp : 0 ≤ p := attemptRisk_nonneg hb hr hu hs scale h
+  unfold r
+  rw [repairRisk_eq]
+  split
+  next ht =>
+    exact ⟨mul_le_mul_of_nonneg_left
+      (attemptRisk_antitone base hr hu hs hj (sub_le_self _ (le_max_left ..))) hp,
+      mul_le_of_le_one_right hp (min_le_left ..), fun h' => (ht.not_ge h').elim⟩
+  next => exact ⟨mul_le_of_le_one_right hp (min_le_left ..), le_rfl, fun _ => rfl⟩
+
+private theorem repairRisk_antitone {base rate slot scale a b : ℝ} (hb : 0 ≤ base)
+    (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale)
+    (lag : ℝ) (hab : a ≤ b) :
+    repairRisk base rate slot scale lag b ≤ repairRisk base rate slot scale lag a := by
+  have hp := attemptRisk_antitone base hr hu hs hj hab
+  by_cases ht : a ≤ max 0 lag
+  · rw [(repairRisk_bounds hb hr hu hs hj lag a).2.2 ht]
+    exact (repairRisk_bounds hb hr hu hs hj lag b).2.1.trans hp
+  have ha := not_le.mp ht
+  have hx := attemptRisk_antitone base hr hu hs hj (sub_le_sub hab (le_refl (max 0 lag)))
+  rw [repairRisk_eq, repairRisk_eq, ite_eq_left (ha.trans_le hab), ite_eq_left ha]
+  exact mul_le_mul hp hx (attemptRisk_nonneg hb hr hu hs _ _) (attemptRisk_nonneg hb hr hu hs _ _)
+
 private theorem macFailProbK_le_one (a b e f g : ℝ) : macFailProbK a b e f g ≤ 1 := by
   unfold macFailProbK
   obtain ⟨_, hu⟩ := sigmoidK_bounds_real _
@@ -4594,12 +4649,12 @@ private theorem macFailProbK_le_one (a b e f g : ℝ) : macFailProbK a b e f g �
   norm_num
   linarith
 
-private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (z tgtLat rttObs L eSync : ℝ) :
+private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
+    (z tgtLat rttObs L eSync queue jitter : ℝ) :
     let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
-    0 ≤ lateDeliveryProb evalDep evalKn rc L eSync := by
+    0 ≤ lateDeliveryAt evalDep evalKn rc L eSync queue jitter := by
   intro rc
-  unfold lateDeliveryProb
+  unfold lateDeliveryAt packetMissForecast
   dsimp only
   by_cases hle0 : AlgScalar.le (sSub (sSub L (deliveryBaseDelay evalDep rc)) eSync) s0 = true
   · rw [ite_eq_left hle0]; exact zero_le_one
@@ -4630,8 +4685,8 @@ private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn :
       dsimp only [rc, medianRegimeCell]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
     set dBase := deliveryBaseDelay evalDep rc
-    set hQ := sMul (sQ 3 4) (sSub (sSub L dBase) eSync)
-    set hJ := sMul (sQ 1 4) (sSub (sSub L dBase) eSync)
+    set hQ := sMul queue (sSub (sSub L dBase) eSync)
+    set hJ := sMul jitter (sSub (sSub L dBase) eSync)
     have h1 : 0 ≤ queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ :=
       queueForecast_nonneg (hbl false s0 z)
     have h2 : 0 ≤ queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ :=
@@ -4657,22 +4712,24 @@ private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn :
     have hm5 : 0 ≤ pMac5 := mul_nonneg (mul_nonneg hm2 hm2) hmf
     set jScale := sMax (sQ 1 1000000)
       (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
-    set pJit := sExp (sNeg (sDiv hJ jScale))
     have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
     have hslot : 0 < rc.macRetrySlot := Real.exp_pos _
-    set pMacDel := retryDelayMass rc.macFailQuiet rc.macRetrySlot hJ
-    set pInd := sMin s1 (sAdd (sAdd rc.dropProb pMac5) (sAdd pJit pMacDel))
-    have hpInd : 0 ≤ pInd :=
-      le_min zero_le_one (add_nonneg (add_nonneg hdp hm5)
-        (add_nonneg (Real.exp_pos _).le (retryDelayMass_nonneg hmf hmu hslot)))
+    have hj : 0 < jScale :=
+      lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((1000000 : ℕ) : ℝ); norm_num)
     set capD := sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate
     set retxMinH := sAdd (sMul evalKn.retxRttMult rc.baseRtt) capD
-    have hpLoss : 0 ≤ if AlgScalar.le retxMinH (sSub (sSub L dBase) eSync) then sMul pInd pInd else pInd := by
-      split_ifs
-      · exact mul_nonneg hpInd hpInd
-      · exact hpInd
+    have hpLoss := (mul_self_nonneg _).trans
+      (repairRisk_bounds (add_nonneg hdp hm5) hmf hmu hslot hj.le retxMinH hJ).1
     exact le_min zero_le_one (add_nonneg (add_nonneg (add_nonneg h1 h2) (add_nonneg h3 h4))
       (add_nonneg (add_nonneg h5 h6) (add_nonneg (add_nonneg h7 h8) hpLoss)))
+
+/-- A fixed fraction of the deadline goes to jitter and retries.
+Both budgets are nonnegative and exhaust the available slack. -/
+theorem forecastJitterShare_budget (kn : EvalKnobs ℝ) {h : ℝ} (hh : 0 ≤ h) :
+    let j := forecastJitterShare kn
+    0 ≤ j*h ∧ 0 ≤ (1-j)*h ∧ j*h + (1-j)*h = h := by
+  have hj : forecastJitterShare kn ≤ (1 : ℝ) := max_le zero_le_one (min_le_left ..)
+  exact ⟨mul_nonneg (le_max_left ..) hh, mul_nonneg (sub_nonneg.mpr hj) hh, by ring⟩
 
 private theorem coldMiss_nonneg (L d : ℝ) :
     0 ≤ (if AlgScalar.lt L d then (s1 : ℝ) else s0) := by
@@ -4704,11 +4761,11 @@ theorem speakerPredProbAt_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    exact lateDeliveryProb_nonneg_median _ _ _ tgtLat _ _ _
+    exact lateDeliveryAt_nonneg_median _ _ _ tgtLat _ _ _ _ _
 
 private theorem modelTail_le_one (dep : EvalDep ℝ) (kn : EvalKnobs ℝ) (rc : RegimeCell ℝ)
     (L e : ℝ) : lateDeliveryProb dep kn rc L e ≤ 1 := by
-  unfold lateDeliveryProb
+  unfold lateDeliveryProb lateDeliveryAt
   dsimp only
   split
   · exact le_rfl
@@ -4791,12 +4848,12 @@ theorem speakerCombMissProb_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (speakerPredProbAt_nonneg cfg p edges tgtLat r st j)
     (speakerPredProbAt_le cfg p edges tgtLat r st j)
 
-private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (z tgtLat rttObs L₁ L₂ eSync : ℝ) (hL : L₁ ≤ L₂) :
+private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
+    (z tgtLat rttObs L₁ L₂ eSync queue jitter : ℝ) (hq : 0 ≤ queue) (hj : 0 ≤ jitter) (hL : L₁ ≤ L₂) :
     let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
-    lateDeliveryProb evalDep evalKn rc L₂ eSync ≤ lateDeliveryProb evalDep evalKn rc L₁ eSync := by
+    lateDeliveryAt evalDep evalKn rc L₂ eSync queue jitter ≤ lateDeliveryAt evalDep evalKn rc L₁ eSync queue jitter := by
   intro rc
-  unfold lateDeliveryProb
+  unfold lateDeliveryAt packetMissForecast
   set dBase := deliveryBaseDelay evalDep rc
   set h1 : ℝ := L₁ - dBase - eSync
   set h2 : ℝ := L₂ - dBase - eSync
@@ -4812,14 +4869,8 @@ private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn
       have h1pos : 0 < h1 := not_le.mp (of_decide_eq_false (Bool.eq_false_iff.mpr hc1))
       exact decide_eq_false (not_le.mpr (lt_of_lt_of_le h1pos hh12))
     rw [ite_eq_right hc1, ite_eq_right (by rw [hc2]; decide)]
-    have hq34 : ((3 : ℤ) : ℝ) / ((4 : ℕ) : ℝ) = 3 / 4 := by norm_num
-    have hq14 : ((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ) = 1 / 4 := by norm_num
-    have hhQ : sMul (sQ 3 4) h1 ≤ sMul (sQ 3 4) h2 := by
-      change (((3 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * h1 ≤ (((3 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * h2
-      rw [hq34]; linarith
-    have hhJ : sMul (sQ 1 4) h1 ≤ sMul (sQ 1 4) h2 := by
-      change (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * h1 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * h2
-      rw [hq14]; linarith
+    have hhQ : sMul queue h1 ≤ sMul queue h2 := mul_le_mul_of_nonneg_left hh12 hq
+    have hhJ : sMul jitter h1 ≤ sMul jitter h2 := mul_le_mul_of_nonneg_left hh12 hj
     have hbl : ∀ (x : Bool) (a b : ℝ), 0 ≤ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x
         ∧ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x ≤ 1 := fun x a b => by
       unfold hostBlockLoadK
@@ -4856,41 +4907,41 @@ private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn
       dsimp only [rc, medianRegimeCell]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
     have hln_pos : ∀ μ σ g : ℝ, 0 < (logNormK μ σ g : ℝ) := fun μ σ g => Real.exp_pos _
-    have hpHS : queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul (sQ 3 4) h2)
-        ≤ queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul (sQ 3 4) h1) :=
+    have hpHS : queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul queue h2)
+        ≤ queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul queue h1) :=
       queueForecast_antitone (hbl false s0 z).1 (hbl false s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
-    have hpHR : queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R (sMul (sQ 3 4) h2)
-        ≤ queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R (sMul (sQ 3 4) h1) :=
+    have hpHR : queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R (sMul queue h2)
+        ≤ queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R (sMul queue h1) :=
       queueForecast_antitone (hbl false s0 z).1 (hbl false s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
-    have hpLP : queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 (sMul (sQ 3 4) h2)
-        ≤ queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 (sMul (sQ 3 4) h1) :=
+    have hpLP : queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 (sMul queue h2)
+        ≤ queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 (sMul queue h1) :=
       queueForecast_antitone (hll false _).1 (hll false _).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
-    have hpOut : queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 (sMul (sQ 3 4) h2)
-        ≤ queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 (sMul (sQ 3 4) h1) :=
+    have hpOut : queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 (sMul queue h2)
+        ≤ queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 (sMul queue h1) :=
       queueForecast_antitone (hll true _).1 (hll true _).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
     have hsc_pos : (0 : ℝ) < sMax (sQ 1 100) rc.stormCoupS :=
       lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((100 : ℕ) : ℝ); norm_num)
     have hcc_pos : (0 : ℝ) < sMax (sQ 1 100) rc.chCoup :=
       lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((100 : ℕ) : ℝ); norm_num)
     have hpMed : queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
-          (sDiv (sMul (sQ 3 4) h2) (sMax (sQ 1 100) rc.stormCoupS))
+          (sDiv (sMul queue h2) (sMax (sQ 1 100) rc.stormCoupS))
         ≤ queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
-          (sDiv (sMul (sQ 3 4) h1) (sMax (sQ 1 100) rc.stormCoupS)) :=
+          (sDiv (sMul queue h1) (sMax (sQ 1 100) rc.stormCoupS)) :=
       queueForecast_antitone (hbl true s0 z).1 (hbl true s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _)
         (div_le_div_of_nonneg_right hhQ hsc_pos.le)
     have hpCh : queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
-          (sDiv (sMul (sQ 3 4) h2) (sMax (sQ 1 100) rc.chCoup))
+          (sDiv (sMul queue h2) (sMax (sQ 1 100) rc.chCoup))
         ≤ queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
-          (sDiv (sMul (sQ 3 4) h1) (sMax (sQ 1 100) rc.chCoup)) :=
+          (sDiv (sMul queue h1) (sMax (sQ 1 100) rc.chCoup)) :=
       queueForecast_antitone hch.1 hch.2 (hln_pos _ _ _) (hln_pos _ _ _)
         (div_le_div_of_nonneg_right hhQ hcc_pos.le)
-    have hpHol : mh2Tail rc.macHolRho rc.macHolM rc.macHolM (sMul (sQ 3 4) h2)
-        ≤ mh2Tail rc.macHolRho rc.macHolM rc.macHolM (sMul (sQ 3 4) h1) :=
+    have hpHol : mh2Tail rc.macHolRho rc.macHolM rc.macHolM (sMul queue h2)
+        ≤ mh2Tail rc.macHolRho rc.macHolM rc.macHolM (sMul queue h1) :=
       mh2Tail_antitone hhol.1 hhol.2 (hln_pos _ _ _) hhQ
     have hpSG : sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
-          (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 (sMul (sQ 3 4) h2))
+          (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 (sMul queue h2))
         ≤ sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
-          (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 (sMul (sQ 3 4) h1)) :=
+          (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 (sMul queue h1)) :=
       mul_le_mul_of_nonneg_left
         (queueForecast_antitone hst.1 hst.2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ)
         (le_min zero_le_one (add_nonneg (hbl true s0 z).1 hch.1))
@@ -4900,41 +4951,12 @@ private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn
       lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((1000000 : ℕ) : ℝ); norm_num)
     have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
     have hslot_pos : 0 < rc.macRetrySlot := hln_pos _ _ _
-    have hpJit : Real.exp (-(sMul (sQ 1 4) h2 / jScale))
-        ≤ Real.exp (-(sMul (sQ 1 4) h1 / jScale)) :=
-      Real.exp_le_exp.mpr (neg_le_neg (div_le_div_of_nonneg_right hhJ hjSc_pos.le))
-    have hpMD := retryDelayMass_antitone hmf_nn hmu hslot_pos hhJ
-    set pMac5 : ℝ := (rc.macFailQuiet * rc.macFailQuiet) * (rc.macFailQuiet * rc.macFailQuiet)
-      * rc.macFailQuiet
-    have hm5_nn : 0 ≤ pMac5 := by dsimp only [pMac5]; positivity
-    set pInd1 : ℝ := min 1 ((rc.dropProb + pMac5)
-      + (Real.exp (-(sMul (sQ 1 4) h1 / jScale))
-        + retryDelayMass rc.macFailQuiet rc.macRetrySlot (sMul (sQ 1 4) h1)))
-    set pInd2 : ℝ := min 1 ((rc.dropProb + pMac5)
-      + (Real.exp (-(sMul (sQ 1 4) h2 / jScale))
-        + retryDelayMass rc.macFailQuiet rc.macRetrySlot (sMul (sQ 1 4) h2)))
-    have hpInd1_nn : 0 ≤ pInd1 :=
-      le_min zero_le_one (add_nonneg (add_nonneg hdp_nn hm5_nn)
-        (add_nonneg (Real.exp_pos _).le (retryDelayMass_nonneg hmf_nn hmu hslot_pos)))
-    have hpInd2_nn : 0 ≤ pInd2 :=
-      le_min zero_le_one (add_nonneg (add_nonneg hdp_nn hm5_nn)
-        (add_nonneg (Real.exp_pos _).le (retryDelayMass_nonneg hmf_nn hmu hslot_pos)))
-    have hpInd2_le1 : pInd2 ≤ 1 := min_le_left _ _
-    have hpInd_le : pInd2 ≤ pInd1 :=
-      min_le_min_left 1 (add_le_add le_rfl (add_le_add hpJit hpMD))
     set retxMinH : ℝ := sAdd (sMul evalKn.retxRttMult rc.baseRtt)
       (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)
-    have hpLoss : (if AlgScalar.le retxMinH h2 then pInd2 * pInd2 else pInd2)
-        ≤ (if AlgScalar.le retxMinH h1 then pInd1 * pInd1 else pInd1) := by
-      split_ifs with h2r h1r h1r
-      · exact mul_le_mul hpInd_le hpInd_le hpInd2_nn hpInd1_nn
-      · calc pInd2 * pInd2 ≤ pInd2 * 1 := mul_le_mul_of_nonneg_left hpInd2_le1 hpInd2_nn
-          _ = pInd2 := mul_one _
-          _ ≤ pInd1 := hpInd_le
-      · exfalso
-        have h1' : retxMinH ≤ h1 := of_decide_eq_true h1r
-        exact h2r (decide_eq_true (h1'.trans hh12))
-      · exact hpInd_le
+    have hm2 := mul_nonneg hmf_nn hmf_nn
+    have hm5_nn := mul_nonneg (mul_nonneg hm2 hm2) hmf_nn
+    have hpLoss := repairRisk_antitone (add_nonneg hdp_nn hm5_nn) hmf_nn hmu hslot_pos
+      hjSc_pos.le retxMinH hhJ
     refine min_le_min_left 1 ?_
     exact add_le_add (add_le_add (add_le_add hpHS hpHR) (add_le_add hpLP hpOut))
       (add_le_add (add_le_add hpMed hpCh) (add_le_add (add_le_add hpHol hpSG) hpLoss))
@@ -4974,7 +4996,8 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    exact lateDeliveryProb_antitone_median _ _ _ tgtLat _ _ _ _ hlevel
+    exact lateDeliveryAt_antitone_median _ _ _ tgtLat _ _ _ _ _ _
+      (sub_nonneg.mpr (max_le zero_le_one (min_le_left ..))) (le_max_left ..) hlevel
 
 omit [DecidableEq H] in
 private theorem retainedDelivery_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
