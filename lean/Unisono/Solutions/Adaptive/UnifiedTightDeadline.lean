@@ -91,6 +91,18 @@ theorem tightParams_tick_pos [DecidableEq H] (dep : Deployment H R) (lookahead :
     exact div_pos hrb (Nat.cast_pos.mpr (Nat.sub_pos_of_lt h))
   · exact hupd
 
+/-- Starting a host advances only its first timer. -/
+theorem initialTick_bounds [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod) :
+    let p := tightParamsOfDeployment dep lookahead c knobs
+    let first := initialTick (AlgConfig.ofDeployment dep) p
+    0 < first ∧ first ≤ p.tick ∧ first ≤ 1 / dep.rate := by
+  intro p first
+  change 0 < min p.tick (1 / dep.rate) ∧ min p.tick (1 / dep.rate) ≤ p.tick ∧
+    min p.tick (1 / dep.rate) ≤ 1 / dep.rate
+  exact ⟨lt_min (tightParams_tick_pos dep lookahead c hupd) (one_div_pos.mpr dep.rate_pos),
+    min_le_left .., min_le_right ..⟩
+
 /-- When `2 < p.pingMsgs`, `p.tick = physRateBoundK / (p.pingMsgs - 2)`. -/
 theorem tightParams_tick_eq_of_gt_two [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ)
@@ -160,7 +172,8 @@ private theorem stepHost_timers_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (st : AlgState H R ℝ) (e : AlgEvent H R ℝ) :
     (stepHost cfg p h st e).2.timers
       = if (match e.obs with | .timer => true | _ => false) || !st.ticking
-        then [e.reading + p.tick]
+        then [e.reading + (if (match e.obs with | .timer => true | _ => false)
+          then p.tick else initialTick cfg p)]
         else [] := by
   rcases e with ⟨now, obs⟩
   unfold stepHost nextTickReading
@@ -171,6 +184,25 @@ private theorem stepHost_timers_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams 
   | received origin contents brought stamp =>
       rw [stepReceived_ticking_eq]; rfl
   | timer => simp only [stepTimer]; split_ifs <;> rfl
+
+/-- Both timer spacing and liveness use this same characterization of the
+actual coded action, including the first non-timer observation. -/
+theorem tightTimers_append (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (h : H) (view : List (Event H R (AlgMsg H R ℝ × CodedSend)))
+    (ev : Event H R (AlgMsg H R ℝ × CodedSend)) :
+    let p := tightParamsOfDeployment dep lookahead c knobs
+    (unifiedTightSolution dep lookahead c knobs h (view ++ [ev])).timers =
+      if isTimerEvent ev || view.isEmpty then
+        [ev.reading + (if isTimerEvent ev then p.tick else initialTick (AlgConfig.ofDeployment dep) p)]
+      else [] := by
+  intro p
+  rw [unifiedTightSolution_append]
+  simp only [AlgAction.toCodedAction]
+  rw [stepHost_timers_eq, runTightHost_ticking_iff]
+  have hobs_eq : (match (toAlgEvent ev).obs with | .timer => true | _ => false)
+      = isTimerEvent ev := by rcases ev with ⟨rd, obs⟩; cases obs <;> rfl
+  rw [hobs_eq, List.isEmpty_map, Bool.not_not]
+  rfl
 
 /-- Timer-spacing invariant for `unifiedTightSolution` on host `h`:
 1. Every pending timer `tm` on `h` has reading `≥ r₀ + (views h).countP isTimerEvent * tick`,
@@ -210,19 +242,12 @@ private theorem tTimerInv_handle (dep : Deployment H R) (lookahead : ℕ+) (c : 
   intro σ p ev act newTimers
   have htick : 0 < p.tick := tightParams_tick_pos dep lookahead c hupd
   rcases hinv with ⟨hpend, hpair, hcnt, hemp_cnt⟩
+  let first := initialTick (AlgConfig.ofDeployment dep) p
+  have hfirst : 0 < first := (initialTick_bounds dep lookahead c hupd).1
   have hact_timers : act.timers
       = if isTimerEvent ev || (st₁.views h').isEmpty
-        then [(w.clock h').read t + p.tick]
-        else [] := by
-    dsimp only [act, σ]
-    rw [unifiedTightSolution_append]
-    simp only [AlgAction.toCodedAction]
-    rw [stepHost_timers_eq, runTightHost_ticking_iff]
-    have hobs_eq : (match (toAlgEvent ev).obs with | .timer => true | _ => false)
-        = isTimerEvent ev := by
-      cases obs <;> rfl
-    rw [hobs_eq, List.isEmpty_map, Bool.not_not]
-    rfl
+        then [(w.clock h').read t + (if isTimerEvent ev then p.tick else first)]
+        else [] := tightTimers_append dep lookahead c knobs h' (st₁.views h') ev
   by_cases hh : h' = h
   · subst hh
     unfold TightTimerInv
@@ -236,11 +261,11 @@ private theorem tTimerInv_handle (dep : Deployment H R) (lookahead : ℕ+) (c : 
           have hcnt1 : st₁.timers.countP (fun x => decide (x.host = h')) = 0 :=
             Nat.eq_zero_of_le_zero (hsub.countP_le.trans hcnt0.le)
           have hnew_cases : newTimers = [] ∨
-              ∃ u, (w.clock h').read u = (w.clock h').read t + p.tick ∧ newTimers = [⟨u, h'⟩] := by
+              ∃ u, (w.clock h').read u = (w.clock h').read t + first ∧ newTimers = [⟨u, h'⟩] := by
             dsimp only [newTimers]
             rw [hact_timers, hviews, hTev, hemp]
-            have hlt : (w.clock h').read t < (w.clock h').read t + p.tick := by linarith
-            cases hta : (w.clock h').timeAt ((w.clock h').read t + p.tick) with
+            have hlt : (w.clock h').read t < (w.clock h').read t + first := by linarith
+            cases hta : (w.clock h').timeAt ((w.clock h').read t + first) with
             | none => left; simp [hlt, hta]
             | some u => right; exact ⟨u, Clock.read_timeAt hta, by simp [hlt, hta]⟩
           refine ⟨?_, ?_, ?_, fun h => absurd h hne_nil⟩
@@ -255,7 +280,7 @@ private theorem tTimerInv_handle (dep : Deployment H R) (lookahead : ℕ+) (c : 
                 rw [hru, hv0, List.nil_append, List.countP_singleton, hTev]
                 simp only [Bool.false_eq_true, ↓reduceIte, Nat.cast_zero, zero_mul, add_zero]
                 refine ⟨by linarith, fun e he hte => ?_⟩
-                simp only [List.mem_singleton] at he; subst he; rw [hTev] at hte
+                simp only [List.mem_singleton] at he; subst he; rw [hTev] at hte; cases hte
           · rw [hv0, List.nil_append, List.filter_singleton, hTev]; simp
           · rcases hnew_cases with hnil | ⟨u, -, hcons⟩
             · rw [hnil, List.append_nil, hcnt1]; omega

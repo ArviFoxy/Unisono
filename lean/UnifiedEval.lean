@@ -1323,6 +1323,9 @@ structure Playback where
   late : Nat := 0
   unavailable : Nat := 0
   stale : Nat := 0
+  beforeSync : Nat := 0
+  preProbe : Nat := 0
+  seenFresh : Bool := false
   policy : Nat := 0
   duringRise : Nat := 0
   causes : FreshCounts Nat := default
@@ -1335,13 +1338,14 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (held : Held) (plays : List (Nat × Float)) (w : Window) (fresh : Bool) (startupEnd : Float)
     (rise : Float × Float) (init : Option (Nat × Float))
     (reason : Option (Nat × Float) → Nat → Option FreshMute) (p : Playback)
-    (probe : Option (Option (Nat × Float) → Nat → Option (Requests Float)) := none) :
-    Playback := Id.run do
+    (probe : Option (Option (Nat × Float) → Nat → Option (Requests Float)) := none)
+    (awaitingProbe : Option Float := none) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
   let mut unavailable := p.unavailable
   let mut stale := p.stale
+  let mut preProbe := p.preProbe
   let mut policy := p.policy
   let mut duringRise := p.duringRise
   let mut causes := p.causes
@@ -1385,7 +1389,9 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
           causes := causes.bump why
         | none => consistent := false
         if rise.1 ≤ out && out < rise.2 then duringRise := duringRise+1
-      else stale := stale+1
+      else
+        stale := stale+1
+        if awaitingProbe.any (fun handover => handover ≤ out) then preProbe := preProbe+1
     if let some query := probe then
       if inside && fresh && t < out then
         let miss := causes.delivery != before
@@ -1393,7 +1399,10 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         | some q => runs := pushRequest runs t start q miss
         | none => consistent := consistent && !miss
     trace := trace.push (if accepted then y else -1)
-  return ⟨trace,late,unavailable,stale,policy,duringRise,causes,rescued,consistent,runs⟩
+  -- Observe every request, including pre-roll. Only scored mutes add to stale.
+  let beforeSync := if p.seenFresh then p.beforeSync else stale
+  return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
+    policy,duringRise,causes,rescued,consistent,runs⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -2225,6 +2234,8 @@ structure Trial where
   late : Float
   unavailable : Float
   stale : Float
+  beforeSync : Float
+  preProbe : Float
   forcedMute : Float
   inGateStale : Float
   staticSq : Float
@@ -2241,6 +2252,11 @@ structure Trial where
   physical : PhysicalCounts Float
   arrival : ArrivalAudit
   addedFrameCost : Float
+
+private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Float)
+    (act : AlgAction (Fin H) R Float) : Bool :=
+  sent ≤ deadline && cfg.remotes.all (fun dst => act.sends.any (fun x =>
+    x.1 == dst && match x.2.1 with | .ping _ => true | _ => false))
 
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
@@ -2272,6 +2288,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut largestBatch := 0
   let mut outliers := 0
   let mut counts := Array.replicate (H*H) 0
+  let handover := world.cap.callbacks[0]!.atT
+  let probeBy := handover + probeWaitSeconds (initialTick cfg params)
+  let mut probed := false
   let mut riskBlocked := 0
   let mut prev := -(1.0/0)
   while let some (key,ev) := queue.minEntry? do
@@ -2322,6 +2341,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let now := clk.read t
     let (st,act) := stepHost cfg params h states[h] ⟨now,obs⟩
     if windows && h == cfg.sender then
+      if !probed && 2 < params.pingMsgs then
+        if let .timer _ := ev then
+          unless timelyProbes cfg probeBy t act do
+            throw "First sender timer failed to offer timely probes"
+          probed := true
       -- Audit the finite sum in pacedFrames against the gated traffic.
       -- Use physical capture retention, independently of the sender cache.
       if let .cap b := ev then
@@ -2383,9 +2407,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let probe := if windows then
           some (requestAt cfg params h rx now r (assocGet st.outOrigin r 0))
         else none
+      -- The queue processes every same-time request before a timer, so
+      -- probed means strictly earlier here, as in probedBefore.
+      let awaiting := if windows && h != cfg.sender && 2 < params.pingMsgs && !probed then
+          some handover else none
       traces := traces.modify r.val (fun tr => recordBlock world.outs[r].line t h.val cfg.capBlock
         params.lookahead held act.plays w fresh (startupCutoff cfg params r) rise
-        (assocGet rx.lastPlayed r none) reason tr probe)
+        (assocGet rx.lastPlayed r none) reason tr probe awaiting)
       -- Of the samples muted without fresh sync, count those where the
       -- sender currently has a recent estimate but syncInfoFor rejects it
       -- on its uncertainty budget. This is a snapshot, not a causal attribution.
@@ -2480,6 +2508,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut residual := 0
   let mut staticSq := 0.0
   let mut offsets := Array.replicate R (0.0 : Float)
+  if windows && 2 < params.pingMsgs && probeBy < limit && !probed then
+    throw "No sender timer by the first probe deadline"
   let mut stale := 0
   let mut policy := 0
   let mut supply : ServiceCounts Nat := default
@@ -2490,6 +2520,14 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let d := world.outs[r]
     let p := traces[r.val]!
     if windows then
+      if cfg.host r != cfg.sender && 2 < params.pingMsgs then
+        let mut committed := 0
+        for b in [:d.callbacks.size] do
+          if d.callbacks[b]!.atT > probeBy then break
+          for i in [:d.line.block] do
+            if handover ≤ d.line.time (b*d.line.block + i) then committed := committed+1
+        unless p.preProbe ≤ committed && committed.toFloat ≤ probeCommittedFrames cfg r (initialTick cfg params) do
+          throw "Too many outputs committed by the first probe deadline"
       let before := supply.grid
       let earliest := world.earliest cfg.sender (cfg.host r)
       supply ← auditRequests cfg params r limit world.cap.line first p.runs supply
@@ -2551,7 +2589,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   return (⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, largestBatch,
-    rate late,rate unavailable,rate stale,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
+    rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
+    rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
     rate riskBlocked,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
       rate supply.lower, rate supply.upper, rate supply.floorEarly, rate supply.floorSlack,
@@ -2816,6 +2855,33 @@ private def testSplitCredit (check : Bool → String → IO Unit) (close : Float
         (splitMomentCap 0.9 * truncatedRttSqUpper pi bMax pairs))
     "the split credit uses the first moment tilt and vanishes without an admitted mean"
 
+private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
+    (line : Timeline) (hole : Held) : IO Unit := do
+  let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
+  let capEvent : AlgEvent (Fin 3) 2 Float := ⟨0,.handed [(0,0)] 0⟩
+  let (armed,first) := stepHost cfg p cfg.sender (AlgState.init p.knobs.latGrid) capEvent
+  let sample := 1 / cfg.rate
+  let wake := (stepHost cfg p cfg.sender armed ⟨sample,.timer⟩).2
+  check (sample < p.tick && first.timers == [sample] &&
+    (stepHost cfg p cfg.sender armed capEvent).2.timers.isEmpty &&
+    wake.timers == [sample + p.tick] && !wake.sends.isEmpty &&
+    initialTick cfg {p with tick := sample/2} == sample/2)
+    "one initial wake within a sample, no duplicate, then normal probe spacing"
+  let deadline := probeWaitSeconds sample
+  check (timelyProbes cfg deadline sample wake &&
+    !timelyProbes cfg deadline p.tick wake &&
+    !timelyProbes cfg deadline sample {wake with sends := wake.sends.filter (fun x => x.1 != 1)})
+    "a late first probe or a missing peer must fail the probe audit"
+  let early := recordBlock line (-1) 0 4 1 hole [] ⟨0,12,2⟩ false
+    12 (0,0) none (fun _ _ => none) {} none (some 2)
+  check (early.stale == 4 && early.preProbe == 2)
+    "only the two no-sync mutes at or after handover belong to the pre-probe cost"
+  let silence := fun fresh prev => recordBlock line (-1) 0 4 1 hole [] ⟨0,12,2⟩ fresh
+    12 (0,0) none (fun _ _ => some .startup) prev
+  let lapse := silence false (silence true (silence false {}))
+  check (lapse.beforeSync == 4 && lapse.stale == 8 && lapse.policy == 4)
+    "a later loss of sync must not extend the initial wait"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -3016,6 +3082,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     (stepHost cfg {burst with retxFrames := cfg.capBlock-1} cfg.sender repairState ask).2.sends.isEmpty)
     "a cached burst leaves the gate intact, a simultaneous repeat and a short budget do not"
   let capEvent : AlgEvent (Fin 3) 2 Float := ⟨0,.handed [(0,0)] 0⟩
+  testFirstProbe cfg p line hole
   let required := burst.arqReserve + burst.cacheCap
   let fit := {burst with retxMsgs := required+1, retxFrames := (required+1)*cfg.capBlock}
   let before := {repairState with capCount := burst.cacheCap}
@@ -3818,6 +3885,16 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"  short paths, budget reduction {fmtF refund 9} remaining {fmtF adjusted 9} " ++
     s!"previous credit ms² {fmtF (1e6*oldCredit) 7} " ++
     s!"extra credit ms² {fmtF (1e6*(splitCredit pi b o.cdfPairs-oldCredit)) 7}")
+  if 2 < params.pingMsgs then
+    let delay := initialTick cfg params
+    for r in List.finRange R do
+      if cfg.host r != cfg.sender then
+        let cap := probeCommittedFrames cfg r delay
+        let full := probeCommittedFrames cfg r params.tick
+        unless 0 < cap && cap ≤ full && full.isFinite do throw (IO.userError "Invalid first probe bound")
+        IO.println (s!"{label} first probe r{r.val} by {fmtF (1e6 * probeWaitSeconds delay)} us " ++
+          s!"after first handover, committed frames ≤ {fmtF cap}, full tick {fmtF full}, " ++
+          s!"missed cost ≤ {fmtF (weights.missed * cap)} once")
   let cutoff := (List.finRange R).foldl (fun acc r => max acc (startupCutoff cfg params r)) 0
   unless cutoff.isFinite do throw (IO.userError "Nonfinite startup cutoff")
   IO.println s!"{label} startup cutoff {fmtF (1000*cutoff)} ms from capture zero"
@@ -3940,6 +4017,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       t.result.resumeLatency)} warm carry /s {mean (·.result.carry)}")
   IO.println s!"  late /s {mean (·.late)} unauthorized /s {mean (·.unavailable)}"
   IO.println s!"  no sync /s {mean (·.stale)} other policy /s {mean (·.policy)}"
+  IO.println s!"  no sync /s before first fresh request {mean (·.beforeSync)} after {mean (fun t => t.stale - t.beforeSync)}"
+  if o.windows && 2 < params.pingMsgs then
+    IO.println s!"  remote no-sync /s requested before first probe, due since handover {mean (·.preProbe)}"
   IO.println (s!"  fresh mutes /s by cause, fence or no reference {mean (·.causes.fence)} " ++
     s!"startup {mean (·.causes.startup)} undelivered {mean (·.causes.delivery)} " ++
     s!"cache {mean (·.causes.cache)} timing {mean (·.causes.timing)} " ++

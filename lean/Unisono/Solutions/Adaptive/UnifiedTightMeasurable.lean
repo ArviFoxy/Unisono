@@ -3946,17 +3946,17 @@ private theorem measurable_gateOutbound (p : DerivedParams ℝ) (capBlock : ℕ)
       hacc
   exact (measurable_fst.comp hfold).prodMk (measurable_list_reverse' (measurable_snd.comp hfold))
 
-private def stepHostCombine (tick : ℝ) (reading : ℝ) (isTimer : Bool) (o : AlgOutcome H R ℝ)
+private def stepHostCombine (tick first : ℝ) (reading : ℝ) (isTimer : Bool) (o : AlgOutcome H R ℝ)
     (g : List ((AlgLane × H) × List (ℝ × ℕ)) × List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))) :
     AlgState H R ℝ × AlgAction H R ℝ :=
   ({ o.state with log := g.1, ticking := true },
-    ⟨g.2, if isTimer || !o.state.ticking then [nextTickReading tick reading] else [], o.plays⟩)
+    ⟨g.2, if isTimer || !o.state.ticking then [nextTickReading (if isTimer then tick else first) reading] else [], o.plays⟩)
 
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
-private theorem measurable_stepHostCombine (tick : ℝ) :
+private theorem measurable_stepHostCombine (tick first : ℝ) :
     Measurable fun q : ℝ × Bool × AlgOutcome H R ℝ ×
         (List ((AlgLane × H) × List (ℝ × ℕ)) × List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))) =>
-      stepHostCombine tick q.1 q.2.1 q.2.2.1 q.2.2.2 := by
+      stepHostCombine tick first q.1 q.2.1 q.2.2.1 q.2.2.2 := by
   let Q := ℝ × Bool × AlgOutcome H R ℝ ×
     (List ((AlgLane × H) × List (ℝ × ℕ)) × List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
   have hread : Measurable fun q : Q => q.1 := measurable_fst
@@ -3983,7 +3983,8 @@ private theorem measurable_stepHostCombine (tick : ℝ) :
       hg2 hg3 hg4 hg5 hg6
   have hactOut := measurable_algAction_mk (measurable_snd.comp hg)
     (measurable_cond' hneed
-      (measurable_list_cons (hread.add_const tick) (measurable_const (a := [])))
+      (measurable_list_cons (hread.add (measurable_cond' hisT
+        (measurable_const (a := tick)) (measurable_const (a := first)))) (measurable_const (a := [])))
       (measurable_const (a := [])))
     hopl
   exact hstOut.prodMk hactOut
@@ -3994,7 +3995,7 @@ private def stepHostPost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : 
   let cands : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)) :=
     audio.map (fun a => (a.1, a.2.1, some a.2.2))
       ++ o.ctrl.map fun c => (c.1, c.2, none)
-  stepHostCombine p.tick reading isTimer o (gateOutbound p cfg.capBlock reading o.state.log cands)
+  stepHostCombine p.tick (initialTick cfg p) reading isTimer o (gateOutbound p cfg.capBlock reading o.state.log cands)
 
 private theorem measurable_stepHostPost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : ℝ × Bool × AlgOutcome H R ℝ => stepHostPost cfg p h q.1 q.2.1 q.2.2 := by
@@ -4037,7 +4038,7 @@ private theorem measurable_stepHostPost (cfg : AlgConfig H R ℝ) (p : DerivedPa
           ++ q.2.2.ctrl.map fun c => (c.1, c.2, none)) :=
     measurable_comp_eq (measurable_gateOutbound p cfg.capBlock)
       (hread.prodMk (hlog.prodMk hcands)) fun _ => rfl
-  exact measurable_comp_eq (measurable_stepHostCombine p.tick)
+  exact measurable_comp_eq (measurable_stepHostCombine p.tick (initialTick cfg p))
     (hread.prodMk (hisT.prodMk (ho.prodMk hgate))) fun q => by
       unfold stepHostPost; rfl
 

@@ -2030,8 +2030,12 @@ def gateOutbound [DecidableEq H] (p : DerivedParams K) (capBlock : Nat) (now : K
     else acc) (log, [])
   (logEnd, sentRev.reverse)
 
-/-- Next timer reading strictly `tick` seconds ahead (`now + tick`, immune to `floor` rounding
-stalls in both `ℝ` and IEEE-754 `Float`). -/
+/-- Arm the first probe within one nominal sample of host activation. Only
+timers rearm the loop, always with the full budget-derived spacing. -/
+def initialTick (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMin p.tick (sDiv s1 cfg.rate)
+
+/-- Absolute local reading for a relative timer delay. -/
 def nextTickReading (tick now : K) : K :=
   sAdd now tick
 
@@ -2051,9 +2055,11 @@ def stepHost [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : 
   let cands := audio.map (fun a => (a.1, a.2.1, some a.2.2))
     ++ o.ctrl.map fun c => (c.1, c.2, none)
   let (log1, gated) := gateOutbound p cfg.capBlock e.reading o.state.log cands
-  let needTick := (match e.obs with | .timer => true | _ => false) || !o.state.ticking
+  let isTimer := match e.obs with | .timer => true | _ => false
+  let needTick := isTimer || !o.state.ticking
+  let delay := if isTimer then p.tick else initialTick cfg p
   ({ o.state with log := log1, ticking := true },
-    ⟨gated, if needTick then [nextTickReading p.tick e.reading] else [], o.plays⟩)
+    ⟨gated, if needTick then [nextTickReading delay e.reading] else [], o.plays⟩)
 
 /-- Run a host over its causal observation history `view : List (AlgEvent H R K)`. -/
 def runHostStep [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)

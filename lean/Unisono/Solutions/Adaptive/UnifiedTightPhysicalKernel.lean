@@ -23,6 +23,18 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {K H Msg : Type} {R : Nat}
 
+/-- Maximum physical time to a local timer with reading increment `delay`. -/
+def probeWaitSeconds [WorldScalar K] (delay : K) : K :=
+  sMul (sExp maxClockLogRateK) delay
+
+/-- Outputs at or after first capture handover that can already have been
+requested by the probe deadline. A request can commit an entire block.
+The extra frame includes the first output in the interval. -/
+def probeCommittedFrames [WorldScalar K] (cfg : AlgConfig H R K) (r : Fin R) (delay : K) : K :=
+  let fastest := sExp maxClockLogRateK
+  let ahead := sMul fastest (sAdd (cfg.speakerLead r) (cfg.outBlockDur r))
+  sAdd s1 (sMul cfg.rate (sMul fastest (sAdd (probeWaitSeconds delay) ahead)))
+
 /-- A surviving transmission must outlast either the link's storm-loss
 interval or both storms. The shared channel samples its own shifted clock. -/
 def stormRelease [WorldScalar K] (loss medium channel : K → K) (offset leave : K) : K :=

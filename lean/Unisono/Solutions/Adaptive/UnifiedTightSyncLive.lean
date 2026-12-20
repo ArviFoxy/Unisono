@@ -320,9 +320,17 @@ theorem exists_step_timer_of_mem_timers [Fintype H] (dep : Deployment H R) (look
   obtain ⟨idx, he, hget⟩ := step_timer_of_timers_drop σ w la (n + (d - 1)) hprev hd_spec
   exact ⟨n + (d - 1), Nat.le_add_right _ _, hstay, idx, he, hget⟩
 
+/-- A timer actually processed by the coded event loop by a physical deadline. -/
+def TimerFiredBy (σ : CodedSolution H R (AlgMsg H R ℝ)) (w : World H R) (la : ℕ+)
+    (h : H) (t : Time) : Prop :=
+  ∃ k idx tm,
+    earliest ((σ.states w la k).toState.key w) (σ.states w la k).toState.due = some (.timer idx)
+    ∧ (σ.states w la k).timers[idx]? = some tm ∧ tm.host = h ∧ tm.time ≤ t
+
 /-- Active-timer liveness invariant (`TightTimerAliveInv`): once host `h` has observed at least
 one event (`views h ≠ []`), it always holds a pending timer `tm` whose clock reading is within
-`+ tp.tick` of the previous step's event time. -/
+`+ tp.tick` of the previous step's event time. The shorter first delay applies until
+a timer on this host has actually fired. -/
 def TightTimerAliveInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) : Prop :=
   let σ := unifiedTightSolution dep lookahead c knobs
@@ -331,7 +339,9 @@ def TightTimerAliveInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
   ∀ h : H, (σ.states w la n).views h ≠ [] →
     0 < n ∧ ∃ tm ∈ (σ.states w la n).timers, tm.host = h ∧
       ∃ t_sched : Time,
-        (w.clock h).read tm.time = (w.clock h).read t_sched + tp.tick
+        ((w.clock h).read tm.time ≤ (w.clock h).read t_sched + tp.tick ∧
+          ((w.clock h).read tm.time = (w.clock h).read t_sched +
+            initialTick (AlgConfig.ofDeployment dep) tp ∨ TimerFiredBy σ w la h t_sched))
         ∧ t_sched ≤ σ.eventTime w la (n - 1)
 
 /-- Helper: `stepHanded`/`stepAsked`/`stepReceived`/`stepTimer` all leave `.state.ticking` and
@@ -383,6 +393,8 @@ private theorem tTimerAliveInv_handle (dep : Deployment H R) (lookahead : ℕ+) 
     (htimers_self : isTimerEvent ⟨((unifiedWorld dep p).clock h_ev).read t_ev, obs⟩ = false →
       ∀ tm ∈ ((unifiedTightSolution dep lookahead c knobs).states
         (unifiedWorld dep p) la n).timers, tm.host = h_ev → tm ∈ st0.timers)
+    (hfire : isTimerEvent ⟨((unifiedWorld dep p).clock h_ev).read t_ev, obs⟩ = true →
+      TimerFiredBy (unifiedTightSolution dep lookahead c knobs) (unifiedWorld dep p) la h_ev t_ev)
     (ih : TightTimerAliveInv dep lookahead c knobs p la n) :
     let σ := unifiedTightSolution dep lookahead c knobs
     let w := unifiedWorld dep p
@@ -391,7 +403,9 @@ private theorem tTimerAliveInv_handle (dep : Deployment H R) (lookahead : ℕ+) 
     ∀ h : H, st1.views h ≠ [] →
       ∃ tm ∈ st1.timers, tm.host = h ∧
         ∃ t_sched : Time,
-          (w.clock h).read tm.time = (w.clock h).read t_sched + tp.tick
+          ((w.clock h).read tm.time ≤ (w.clock h).read t_sched + tp.tick ∧
+          ((w.clock h).read tm.time = (w.clock h).read t_sched +
+            initialTick (AlgConfig.ofDeployment dep) tp ∨ TimerFiredBy σ w la h t_sched))
           ∧ t_sched ≤ σ.eventTime w la n := by
   intro σ w tp st1 h hne
   have htick : 0 < tp.tick := tightParams_tick_pos dep lookahead c hupd
@@ -400,51 +414,29 @@ private theorem tTimerAliveInv_handle (dep : Deployment H R) (lookahead : ℕ+) 
   by_cases hhe : h = h_ev
   · subst hhe
     set ev : Event H R (AlgMsg H R ℝ × CodedSend) := ⟨(w.clock h).read t_ev, obs⟩
+    let first := initialTick (AlgConfig.ofDeployment dep) tp
+    let delay := if isTimerEvent ev then tp.tick else first
+    obtain ⟨hpos, hle, _⟩ := initialTick_bounds dep lookahead c hupd
+    have hd : 0 < delay ∧ delay ≤ tp.tick := by
+      unfold delay
+      split
+      · exact ⟨htick, le_rfl⟩
+      · exact ⟨hpos, hle⟩
     have hact_timers : (σ h (st0.views h ++ [ev])).timers
         = if isTimerEvent ev || (st0.views h).isEmpty
-          then [(w.clock h).read t_ev + tp.tick]
-          else [] := by
-      change (unifiedTightSolution dep lookahead c knobs h (st0.views h ++ [ev])).timers = _
-      rw [unifiedTightSolution_append]
-      simp only [AlgAction.toCodedAction]
-      have hst_gen : ∀ (st_a : AlgState H R ℝ) (e_a : AlgEvent H R ℝ),
-          (stepHost (AlgConfig.ofDeployment dep) tp h st_a e_a).2.timers
-            = if (match e_a.obs with | .timer => true | _ => false) || !st_a.ticking
-              then [e_a.reading + tp.tick] else [] := by
-        intro st_a e_a
-        have htk := (stepOutcome_ticking_and_log (AlgConfig.ofDeployment dep) tp h st_a e_a).1
-        unfold stepHost; dsimp only [nextTickReading, sAdd]
-        cases e_a with
-        | mk rd ob =>
-            cases ob <;> (dsimp only at htk ⊢; rw [htk]; rfl)
-      have hst := hst_gen
-        (runTightHost (AlgConfig.ofDeployment dep) tp h ((st0.views h).map toAlgEvent))
-        (toAlgEvent ev)
-      change (stepHost (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep lookahead c knobs) h
-            (runTightHost (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep lookahead c knobs) h
-              ((st0.views h).map toAlgEvent)) (toAlgEvent ev)).2.timers
-          = if (match (toAlgEvent ev).obs with | .timer => true | _ => false)
-              || !(runTightHost (AlgConfig.ofDeployment dep) tp h ((st0.views h).map toAlgEvent)).ticking
-            then [(w.clock h).read t_ev + tp.tick] else [] at hst
-      rw [hst]
-      have htk : (runTightHost (AlgConfig.ofDeployment dep) tp h ((st0.views h).map toAlgEvent)).ticking
-          = !(st0.views h).isEmpty := by
-        induction st0.views h using List.reverseRecOn with
-        | nil => rfl
-        | append_singleton xs x _ =>
-            rw [List.map_append, List.map_singleton, runTightHost_concat]
-            unfold stepHost; simp
-      have hobs_eq : (match (toAlgEvent ev).obs with | .timer => true | _ => false)
-          = isTimerEvent ev := by cases obs <;> rfl
-      rw [hobs_eq, htk, Bool.not_not]
+          then [(w.clock h).read t_ev + delay]
+          else [] := tightTimers_append dep lookahead c knobs h (st0.views h) ev
     by_cases hneed : (isTimerEvent ev || (st0.views h).isEmpty) = true
-    · obtain ⟨u, hta, hru⟩ := unifiedWorld_clock_timeAt_some dep p h ((w.clock h).read t_ev + tp.tick)
-      refine ⟨⟨u, h⟩, ?_, rfl, t_ev, hru, hev.ge⟩
-      unfold st1 CodedState.handle; dsimp only
-      rw [sendAll_timers_eq]; apply List.mem_append_right
-      rw [hact_timers, ite_eq_left hneed, List.filterMap_cons, List.filterMap_nil]
-      have hlt : (w.clock h).read t_ev < (w.clock h).read t_ev + tp.tick := by linarith
-      rw [ite_eq_left hlt, hta]; simp
+    · obtain ⟨u, hta, hru⟩ := unifiedWorld_clock_timeAt_some dep p h ((w.clock h).read t_ev + delay)
+      refine ⟨⟨u, h⟩, ?_, rfl, t_ev, ⟨hru.le.trans (add_le_add le_rfl hd.2), ?_⟩, hev.ge⟩
+      · unfold st1 CodedState.handle; dsimp only
+        rw [sendAll_timers_eq]; apply List.mem_append_right
+        rw [hact_timers, ite_eq_left hneed, List.filterMap_cons, List.filterMap_nil]
+        have hlt : (w.clock h).read t_ev < (w.clock h).read t_ev + delay := lt_add_of_pos_right _ hd.1
+        rw [ite_eq_left hlt, hta]; simp
+      · by_cases ht : isTimerEvent ev = true
+        · exact Or.inr (hfire ht)
+        · exact Or.inl (by simpa only [delay, ite_eq_right ht] using hru)
     · have hnf : (isTimerEvent ev || (st0.views h).isEmpty) = false := Bool.eq_false_iff.mpr hneed
       rw [Bool.or_eq_false_iff] at hnf
       have hne_prev : (σ.states w la n).views h ≠ [] := by
@@ -508,7 +500,7 @@ theorem tTimerAliveInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
               intro h hne; rw [hnext] at hne ⊢
               exact ⟨Nat.succ_pos n, tTimerAliveInv_handle dep lookahead c hupd p la n dep.sender
                 (w.source.handed b) _ st (by unfold CodedSolution.eventTime; rw [he]; rfl)
-                rfl (fun _ _ _ hm _ => hm) (fun _ _ hm _ => hm) ih h hne⟩
+                rfl (fun _ _ _ hm _ => hm) (fun _ _ hm _ => hm) (by intro ht; cases ht) ih h hne⟩
           | asked r b =>
               have hnext : σ.states w la (n + 1) =
                   { st.handle σ w la (dep.host r) ((w.speaker r).asked b)
@@ -518,7 +510,7 @@ theorem tTimerAliveInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
               intro h hne; rw [hnext] at hne ⊢
               exact ⟨Nat.succ_pos n, tTimerAliveInv_handle dep lookahead c hupd p la n (dep.host r)
                 ((w.speaker r).asked b) _ st (by unfold CodedSolution.eventTime; rw [he]; rfl)
-                rfl (fun _ _ _ hm _ => hm) (fun _ _ hm _ => hm) ih h hne⟩
+                rfl (fun _ _ _ hm _ => hm) (fun _ _ hm _ => hm) (by intro ht; cases ht) ih h hne⟩
           | arrival idx =>
               cases hget : st.inFlight[idx]? with
               | none =>
@@ -534,7 +526,7 @@ theorem tTimerAliveInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
                   intro h hne; rw [hnext] at hne ⊢
                   refine ⟨Nat.succ_pos n, tTimerAliveInv_handle dep lookahead c hupd p la n
                     m0.destination m0.arrival _ { st with inFlight := st.inFlight.eraseIdx idx }
-                    ?_ rfl (fun _ _ _ hm _ => hm) (fun _ _ hm _ => hm) ih h hne⟩
+                    ?_ rfl (fun _ _ _ hm _ => hm) (fun _ _ hm _ => hm) (by intro ht; cases ht) ih h hne⟩
                   unfold CodedSolution.eventTime; rw [he]
                   change ((unifiedTightSolution dep lookahead c knobs).states
                     (unifiedWorld dep p) la n).inFlight[idx]? = some m0 at hget
@@ -552,7 +544,8 @@ theorem tTimerAliveInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
                   intro h hne; rw [hnext] at hne ⊢
                   refine ⟨Nat.succ_pos n, tTimerAliveInv_handle dep lookahead c hupd p la n
                     tm0.host tm0.time .timer { st with timers := st.timers.eraseIdx idx }
-                    ?_ rfl (fun h' hne' tm hm htmh => ?_) (fun hfalse => by cases hfalse) ih h hne⟩
+                    ?_ rfl (fun h' hne' tm hm htmh => ?_) (fun hfalse => by cases hfalse)
+                    (fun _ => ⟨n, idx, tm0, he, hget, rfl, le_rfl⟩) ih h hne⟩
                   · unfold CodedSolution.eventTime; rw [he]
                     change ((unifiedTightSolution dep lookahead c knobs).states
                       (unifiedWorld dep p) la n).timers[idx]? = some tm0 at hget
@@ -574,6 +567,63 @@ theorem tTimerAliveInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
                       have hmem_e := List.getElem_mem hlen
                       rw [List.getElem_eraseIdx_of_ge hlen (by omega)] at hmem_e
                       simpa only [Nat.sub_add_cancel (by omega : 1 ≤ j)] using hmem_e
+
+private theorem timer_time_le (dep : Deployment H R) (p : UnifiedSpace H R) (h : H)
+    {a b d : ℝ} (hab : a ≤ b)
+    (hr : ((unifiedWorld dep p).clock h).read b ≤ ((unifiedWorld dep p).clock h).read a + d) :
+    b ≤ a + Real.exp maxClockLogRate * d := by
+  have hs : Real.exp (-maxClockLogRate) * (b - a) ≤ d := by
+    linarith only [(unifiedWorld_clock_sub_bounds dep p h hab).1, hr]
+  have hm := mul_le_mul_of_nonneg_left hs (Real.exp_pos maxClockLogRate).le
+  rw [← mul_assoc, ← Real.exp_add, add_neg_cancel, Real.exp_zero, one_mul] at hm
+  linarith only [hm]
+
+private theorem first_capture_active [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
+    (p : UnifiedSpace H R) (la : ℕ+) :
+    let σ := unifiedTightSolution dep lookahead c knobs
+    let w := unifiedWorld dep p
+    ∃ n, σ.eventTime w la n = w.source.handed 0 ∧ (σ.states w la (n + 1)).views dep.sender ≠ [] := by
+  intro σ w
+  obtain ⟨n, _, he⟩ := unifiedTightSolution_exists_handed_step dep lookahead c hk p la 0
+  refine ⟨n, ?_, ?_⟩
+  · unfold CodedSolution.eventTime; rw [he]; rfl
+  · change ((σ.states w la n).step σ w la).views dep.sender ≠ []
+    unfold CodedState.step
+    rw [he]
+    dsimp only
+    rw [Unisono.Solutions.Adaptive.handle_views_eq, show w.sender = dep.sender from rfl,
+      Function.update_self]
+    exact List.append_ne_nil_of_right_ne_nil _ (by simp)
+
+/-- On every prior path the sender processes a timer no later than one
+clock-adjusted nominal sample after first capture. It can fire earlier if
+the sender was already active. No statement about delivery is needed. -/
+theorem sender_timer_by_first_sample [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
+    (p : UnifiedSpace H R) (la : ℕ+) :
+    let σ := unifiedTightSolution dep lookahead c knobs
+    let w := unifiedWorld dep p
+    let tp := tightParamsOfDeployment dep lookahead c knobs
+    TimerFiredBy σ w la dep.sender
+      (w.source.handed 0 + Real.exp maxClockLogRate * min tp.tick (1 / dep.rate)) := by
+  intro σ w tp
+  let d := initialTick (AlgConfig.ofDeployment dep) tp
+  have hd : 0 < d := (initialTick_bounds dep lookahead c hk.syncUpdatePeriod_pos).1
+  obtain ⟨n, hn, hne⟩ := first_capture_active dep lookahead c hk p la
+  obtain ⟨_, tm, hm, hh, t, ⟨_, hfirst⟩, ht⟩ :=
+    tTimerAliveInv_run dep lookahead c hk.syncUpdatePeriod_pos p la (n + 1) dep.sender hne
+  change t ≤ σ.eventTime w la n at ht
+  have hstart : t ≤ w.source.handed 0 := ht.trans hn.le
+  rcases hfirst with hr | ⟨k, i, u, he, hg, hu, hu'⟩
+  · obtain ⟨k, _, _, i, he, hg⟩ :=
+      exists_step_timer_of_mem_timers dep lookahead c hk.syncUpdatePeriod_pos p la (n + 1) hm
+    have hafter : t ≤ tm.time :=
+      (w.clock dep.sender).strictMono.le_iff_le.mp ((le_add_of_nonneg_right hd.le).trans hr.ge)
+    exact ⟨k, i, tm, he, hg, hh, (timer_time_le dep p dep.sender hafter hr.le).trans
+      (add_le_add hstart le_rfl)⟩
+  · exact ⟨k, i, u, he, hg, hu, (hu'.trans hstart).trans
+      (le_add_of_nonneg_right (mul_nonneg (Real.exp_pos _).le hd.le))⟩
 
 /-- **Sender timer liveness in `(t₀, t₀ + exp κ * tp.tick]` (`exists_sender_timer_in_Ioc`):**
 for any true time `t₀ > w.source.handed 0`, `dep.sender` fires a timer at some step `k` with
@@ -608,30 +658,11 @@ theorem exists_sender_timer_in_Ioc [Fintype H] (dep : Deployment H R) (lookahead
     not_lt.mp (Nat.find_min hex (by omega))
   -- `handed 0` already fired before step `M`, so `views dep.sender ≠ []` at step `M`!
   have hviews_ne : (σ.states w la M).views dep.sender ≠ [] := by
-    obtain ⟨n_h, hhn, he_h⟩ :=
-      unifiedTightSolution_exists_handed_step dep lookahead c hk p la 0
+    obtain ⟨n_h, hev_nh, hnext_nh⟩ := first_capture_active dep lookahead c hk p la
     have hn_lt : n_h < M := by
       by_contra hge; push Not at hge
       have hmono := CodedSolution.eventTime_mono σ w la hge
-      have hev_nh : σ.eventTime w la n_h = w.source.handed 0 := by
-        unfold CodedSolution.eventTime; rw [he_h]; rfl
-      linarith
-    have hnext_nh : (σ.states w la (n_h + 1)).views dep.sender ≠ [] := by
-      have hstep : σ.states w la (n_h + 1) =
-          { (σ.states w la n_h).handle σ w la dep.sender (w.source.handed 0)
-              (.handed ((w.source.brings 0).map fun k => (k, w.target k)) (w.source.reported 0))
-            with handedNext := 1 } := by
-        change (σ.states w la n_h).step σ w la = _; unfold CodedState.step; rw [he_h]; rfl
-      rw [hstep]
-      have hv_eq : ((σ.states w la n_h).handle σ w la dep.sender (w.source.handed 0)
-          (.handed ((w.source.brings 0).map fun k => (k, w.target k)) (w.source.reported 0))).views
-          dep.sender = (σ.states w la n_h).views dep.sender
-            ++ [⟨(w.clock dep.sender).read (w.source.handed 0),
-                .handed ((w.source.brings 0).map fun k => (k, w.target k)) (w.source.reported 0)⟩] := by
-        unfold CodedState.handle; dsimp only
-        rw [tTimerAliveInv_handle.sendAll_views_eq]
-        unfold CodedState.observe; simp
-      rw [hv_eq]; exact List.append_ne_nil_of_right_ne_nil _ (by simp)
+      linarith only [hmono, hev_nh, ht0, hM_gt]
     -- Views are append-only across steps, so `views dep.sender ≠ []` at `M ≥ n_h + 1`!
     have hlen_mono : ∀ m, ((σ.states w la m).views dep.sender).length
         ≤ ((σ.states w la (m + 1)).views dep.sender).length := fun m => by
@@ -672,7 +703,7 @@ theorem exists_sender_timer_in_Ioc [Fintype H] (dep : Deployment H R) (lookahead
     have h0 := hmono_all (n_h + 1) M hn_lt
     rw [hemp, List.length_nil] at h0
     exact hnext_nh (List.eq_nil_of_length_eq_zero (Nat.eq_zero_of_le_zero h0))
-  obtain ⟨-, tm, htm_mem, htm_h, t_sc, htr, hts⟩ :=
+  obtain ⟨-, tm, htm_mem, htm_h, t_sc, ⟨htr, _⟩, hts⟩ :=
     tTimerAliveInv_run dep lookahead c hupd p la M dep.sender hviews_ne
   obtain ⟨k, -, -, idx, he, hget⟩ :=
     exists_step_timer_of_mem_timers dep lookahead c hupd p la M htm_mem
@@ -681,14 +712,7 @@ theorem exists_sender_timer_in_Ioc [Fintype H] (dep : Deployment H R) (lookahead
     have h1 := (w.clock dep.sender).strictMono.monotone (hts.trans hprev_le)
     linarith
   have htime_le : tm.time ≤ t₀ + Real.exp maxClockLogRate * tp.tick := by
-    have hbl := (unifiedWorld_clock_sub_bounds dep p dep.sender htm_gt.le).1
-    have h2 : Real.exp (-maxClockLogRate) * (tm.time - t₀) ≤ tp.tick := by
-      linarith only [hbl, hread_le]
-    have hmul : Real.exp maxClockLogRate * Real.exp (-maxClockLogRate) = 1 := by
-      rw [← Real.exp_add]; simp
-    have h1 := mul_le_mul_of_nonneg_left h2 (Real.exp_pos maxClockLogRate).le
-    rw [← mul_assoc, hmul, one_mul] at h1
-    linarith
+    exact timer_time_le dep p dep.sender htm_gt.le hread_le
   exact ⟨k, idx, tm, he, hget, htm_h, htm_gt, hread_le, htime_le⟩
 
 /-- **Next host timer after step `n` (`exists_next_host_timer_after_step`):** if host `h` has a
@@ -713,7 +737,7 @@ theorem exists_next_host_timer_after_step [Fintype H] (dep : Deployment H R) (lo
           earliest ((σ.states w la j).toState.key w) (σ.states w la j).toState.due = some (.timer idx') →
           (σ.states w la j).timers[idx']? = some tm' → tm'.host ≠ h := by
   intro σ w tp
-  obtain ⟨-, tm, htm_mem, htm_h, t_sc, htr, hts⟩ :=
+  obtain ⟨-, tm, htm_mem, htm_h, t_sc, ⟨htr, _⟩, hts⟩ :=
     tTimerAliveInv_run dep lookahead c hupd p la (n + 1) h hne
   obtain ⟨k, hnk, hstay, idx, he, hget⟩ :=
     exists_step_timer_of_mem_timers dep lookahead c hupd p la (n + 1) htm_mem
@@ -724,14 +748,7 @@ theorem exists_next_host_timer_after_step [Fintype H] (dep : Deployment H R) (lo
     have h1 := (w.clock h).strictMono.monotone (by simpa using hts)
     linarith
   have htime_le : tm.time ≤ σ.eventTime w la n + Real.exp maxClockLogRate * tp.tick := by
-    have hbl := (unifiedWorld_clock_sub_bounds dep p h hge_ev).1
-    have h2 : Real.exp (-maxClockLogRate) * (tm.time - σ.eventTime w la n) ≤ tp.tick := by
-      linarith only [hbl, hread_le]
-    have hmul : Real.exp maxClockLogRate * Real.exp (-maxClockLogRate) = 1 := by
-      rw [← Real.exp_add]; simp
-    have h1 := mul_le_mul_of_nonneg_left h2 (Real.exp_pos maxClockLogRate).le
-    rw [← mul_assoc, hmul, one_mul] at h1
-    linarith
+    exact timer_time_le dep p h hge_ev hread_le
   refine ⟨k, idx, tm, hnk, he, hget, htm_h, hge_ev, hread_le, htime_le, ?_⟩
   intro j hnj hjk idx' tm' he' hget' hh'
   have htm_j : tm ∈ (σ.states w la j).timers := hstay j hnj hjk.le
@@ -1664,6 +1681,55 @@ theorem gateOutbound_admits_ping_and_pong (dep : Deployment H R) (lookahead : �
       (fun x hx => by obtain ⟨_, e0, hm, ht, hr⟩ := h0 x hx; exact hr ▸ hgap_all e0 hm ht)
       hpw
 
+private theorem coded_ping_at_sender_timer (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod)
+    (hping : 2 < (tightParamsOfDeployment dep lookahead c knobs).pingMsgs)
+    (p : UnifiedSpace H R) (la : ℕ+) (k idx : ℕ) (tm : Timer H)
+    (hget : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la k).timers[idx]?
+      = some tm) (hh : tm.host = dep.sender)
+    (peer : H) (hmem : peer ∈ (AlgConfig.ofDeployment dep).hosts) (hne : peer ≠ dep.sender) :
+    let σ := unifiedTightSolution dep lookahead c knobs
+    let w := unifiedWorld dep p
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep lookahead c knobs
+    let rd := (w.clock dep.sender).read tm.time
+    (peer, AlgMsg.ping rd, codedSendOf (DerivedParams.fecKPos tp) cfg.capBlock none) ∈
+      (σ dep.sender ((σ.states w la k).views dep.sender ++ [⟨rd, .timer⟩])).sends := by
+  intro σ w cfg tp rd
+  have hadmit := (gateOutbound_admits_ping_and_pong dep lookahead c hupd hping p la k idx tm hget).1
+    hh peer hmem hne
+  dsimp only [σ]; rw [unifiedTightSolution_append]; simp only [AlgAction.toCodedAction, List.mem_map]
+  refine ⟨(peer, AlgMsg.ping rd, none), ?_, rfl⟩
+  change (peer, AlgMsg.ping rd, none) ∈
+    (stepHost cfg tp tm.host (tightHostStateAt dep lookahead c knobs w la tm.host k)
+      ⟨(w.clock tm.host).read tm.time, .timer⟩).2.sends at hadmit
+  simpa only [hh, tightHostStateAt, toAlgEvent, toAlgObs, rd] using hadmit
+
+/-- One actual sender event offers a gated probe to every remote speaker host
+by this deadline, on every path. The control budget is a deployment input.
+A probe in the outgoing action does not imply delivery or a usable clock fit. -/
+theorem sender_probe_by_first_sample [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+    (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
+    (hping : 2 < (tightParamsOfDeployment dep lookahead c knobs).pingMsgs)
+    (p : UnifiedSpace H R) (la : ℕ+) :
+    let σ := unifiedTightSolution dep lookahead c knobs
+    let w := unifiedWorld dep p
+    let tp := tightParamsOfDeployment dep lookahead c knobs
+    ∃ k idx tm,
+      earliest ((σ.states w la k).toState.key w) (σ.states w la k).toState.due = some (.timer idx)
+      ∧ (σ.states w la k).timers[idx]? = some tm ∧ tm.host = dep.sender
+      ∧ tm.time ≤ w.source.handed 0 + Real.exp maxClockLogRate * min tp.tick (1 / dep.rate)
+      ∧ ∀ r, dep.host r ≠ dep.sender →
+        let rd := (w.clock dep.sender).read tm.time
+        (dep.host r, AlgMsg.ping rd, codedSendOf (DerivedParams.fecKPos tp)
+            (AlgConfig.ofDeployment dep).capBlock none) ∈
+          (σ dep.sender ((σ.states w la k).views dep.sender ++ [⟨rd, .timer⟩])).sends := by
+  intro σ w tp
+  obtain ⟨k, i, tm, he, hg, hh, ht⟩ := sender_timer_by_first_sample dep lookahead c hk p la
+  exact ⟨k, i, tm, he, hg, hh, ht, fun r hr =>
+    coded_ping_at_sender_timer dep lookahead c hk.syncUpdatePeriod_pos hping p la k i tm hg hh
+      (dep.host r) (host_mem_algConfig_hosts dep r) hr⟩
+
 /-- Helper invariant (`PingIsTimerInv`): every `.ping t1` in `inFlight` (and every `(t1, t2)` in
 `st.pend`) from `dep.sender` to `peer` has `t1` equal to the clock reading of a timer event in
 `views dep.sender`. -/
@@ -2398,20 +2464,14 @@ theorem ping_pong_roundTrip_validPongAt [Fintype H] (dep : Deployment H R) (look
   intro σ w rs rh tp sends_f
   set cfg := AlgConfig.ofDeployment dep
   have hupd := hk.syncUpdatePeriod_pos
-  have hping_admit := (gateOutbound_admits_ping_and_pong dep lookahead c hupd hping p la k_f idx_f
-    tm_f hget_f).1 hhost_f peer hpeer_mem hpeer
   set st_f := σ.states w la k_f
   set st0_f : CodedState H R (AlgMsg H R ℝ) := { st_f with timers := st_f.timers.eraseIdx idx_f }
   have hnext_f : σ.states w la (k_f + 1) = st0_f.handle σ w la dep.sender tm_f.time .timer := by
     change st_f.step σ w la = _; unfold CodedState.step; rw [he_f]; dsimp only; rw [hget_f]; dsimp only; rw [hhost_f]
   have hmem_sends_f : (peer, AlgMsg.ping (rs tm_f.time),
       codedSendOf (DerivedParams.fecKPos tp) cfg.capBlock none) ∈ sends_f := by
-    dsimp only [sends_f, σ]; rw [unifiedTightSolution_append]; simp only [AlgAction.toCodedAction, List.mem_map]
-    refine ⟨(peer, AlgMsg.ping (rs tm_f.time), none), ?_, rfl⟩
-    change (peer, AlgMsg.ping (rs tm_f.time), none) ∈
-      (stepHost cfg tp tm_f.host (tightHostStateAt dep lookahead c knobs w la tm_f.host k_f)
-        ⟨(w.clock tm_f.host).read tm_f.time, .timer⟩).2.sends at hping_admit
-    simpa only [hhost_f, tightHostStateAt, toAlgEvent, toAlgObs, rs] using hping_admit
+    exact coded_ping_at_sender_timer dep lookahead c hupd hping p la k_f idx_f tm_f hget_f
+      hhost_f peer hpeer_mem hpeer
   obtain ⟨d_f, msg_f, cs_f, hfo_f, hmem_f, his_ping_f, hlt_f, hinf_f⟩ :=
     firstSendOffset_sendAll_spec w dep.sender tm_f.time
       (st0_f.held dep.sender ∪ Observation.frames .timer) sends_f

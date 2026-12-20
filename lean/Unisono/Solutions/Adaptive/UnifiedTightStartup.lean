@@ -7,6 +7,8 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
+public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
+import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
 /-!
@@ -14,6 +16,10 @@ A negative initial target can only occur near capture zero. Even a reference
 recovered by repair carries its original timestamp. Its frame index pays for
 the time up to capture, and the sender clock pays for the time since handover.
 No first successful play or bound on the time to that play is needed.
+
+For no-sync mutes, isolate the outputs requested before the sender's
+first probe. Their one-time cost depends on the probe delay, the request
+lead and the device block size, even when packets never arrive.
 -/
 
 @[expose] public noncomputable section
@@ -353,4 +359,169 @@ theorem unifiedTightSolution_startupRate_eq_zero :
   exact le_antisymm h (zero_le)
 
 end StartupRate
+
+section ProbeCost
+
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
+
+/-- At most one output per index in an interval of real width `span`.
+The location of the first index can be random and the set can have gaps. -/
+private theorem count_span (f : ℕ → ℝ≥0∞) (span : ℝ) (h1 : ∀ k, f k ≤ 1)
+    (h : ∀ i k, f i ≠ 0 → f k ≠ 0 → i ≤ k → (k : ℝ) - i ≤ span) :
+    ∑' k, f k ≤ ENNReal.ofReal (1 + span) := by
+  by_cases hex : ∃ i, f i ≠ 0
+  · let i := Nat.find hex
+    have hi : f i ≠ 0 := Nat.find_spec hex
+    have hs : 0 ≤ span := by simpa using h i i hi hi le_rfl
+    let s := Finset.Icc i (i + ⌊span⌋₊)
+    have hsupp : ∀ k ∉ s, f k = 0 := by
+      intro k hk
+      by_contra hn
+      have hik : i ≤ k := Nat.find_min' hex hn
+      have hd : k - i ≤ ⌊span⌋₊ := Nat.le_floor (by rw [Nat.cast_sub hik]; exact h i k hi hn hik)
+      exact hk (Finset.mem_Icc.mpr ⟨hik, by omega⟩)
+    rw [tsum_eq_sum hsupp]
+    calc
+      _ ≤ ∑ _k ∈ s, (1 : ℝ≥0∞) := Finset.sum_le_sum fun k _ => h1 k
+      _ = ENNReal.ofReal (1 + (⌊span⌋₊ : ℝ)) := by
+        have hc : s.card = 1 + ⌊span⌋₊ := by unfold s; rw [Nat.card_Icc]; omega
+        rw [Finset.sum_const, nsmul_eq_mul, mul_one, hc, Nat.cast_add,
+          ENNReal.ofReal_add zero_le_one (by positivity), ENNReal.ofReal_one,
+          ENNReal.ofReal_natCast, Nat.cast_one]
+      _ ≤ _ := ENNReal.ofReal_le_ofReal (add_le_add le_rfl (Nat.floor_le hs))
+  · push Not at hex
+    simp only [hex, tsum_zero, zero_le]
+
+variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+  (hk : TightKnobsValid kn)
+
+/-- A sender timer whose actual coded action included a probe to the
+speaker host strictly before its request. This does not assume receipt. -/
+def probedBefore (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (t : Time) : Prop :=
+  let σ := unifiedTightSolution dep la c kn
+  let w := unifiedWorld dep p
+  ∃ n i tm,
+    earliest ((σ.states w la n).toState.key w) (σ.states w la n).toState.due = some (.timer i)
+    ∧ (σ.states w la n).timers[i]? = some tm ∧ tm.host = dep.sender ∧ tm.time < t
+    ∧ ∃ wire, let rd := (w.clock dep.sender).read tm.time
+              (dep.host r, AlgMsg.ping rd, wire) ∈
+                (σ dep.sender ((σ.states w la n).views dep.sender ++ [⟨rd, .timer⟩])).sends
+
+/-- The portion of no-sync mutes at or after first handover with no probe
+yet sent before the output request. Other mutes remain fully chargeable. -/
+def preProbeAt (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
+  let w := unifiedWorld dep p
+  let d := w.speaker r
+  if dep.host r ≠ dep.sender ∧ w.source.handed 0 ≤ d.out k ∧
+      outputCheck dep la c hk p r k = .stale ∧
+      ¬probedBefore dep la c kn p r (d.asked (d.blockOf k)) then 1 else 0
+
+def preProbeOutputs (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (unifiedWorld dep p).accruedOutputs (fun r k => preProbeAt dep la c hk p r k) T
+
+theorem preProbeOutputs_le_missed (T : Time) (p : UnifiedSpace H R) :
+    let w := unifiedWorld dep p
+    let f := (unifiedTightSolution dep la c kn).plays w la
+    preProbeOutputs dep la c hk T p ≤ w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T := by
+  intro w f
+  unfold preProbeOutputs World.accruedOutputs
+  refine mul_le_mul_right (Finset.sum_le_sum fun r _ => tsum_le_tsum fun k => ?_) _
+  split
+  · refine Nat.cast_le.mpr ?_
+    have hm := (missedAt_input_bounds dep la c hk p r k).1
+    unfold preProbeAt
+    dsimp only
+    split
+    · rename_i hs
+      rw [hs.2.2.1] at hm
+      exact hm
+    · exact Nat.zero_le _
+  · exact le_rfl
+
+variable (hping : 2 < (tightParamsOfDeployment dep la c kn).pingMsgs)
+include hping
+
+private theorem preProbe_interval (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (h : preProbeAt dep la c hk p r k ≠ 0) :
+    let w := unifiedWorld dep p
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    w.source.handed 0 ≤ (w.speaker r).out k ∧
+      (w.speaker r).out k ≤ w.source.handed 0 + probeWaitSeconds (initialTick cfg tp) +
+        Real.exp maxClockLogRate * (dep.speakerLead r + cfg.outBlockDur r) := by
+  intro w cfg tp
+  unfold preProbeAt at h
+  dsimp only at h
+  split at h
+  · rename_i hs
+    obtain ⟨hr, ht, _, hnone⟩ := hs
+    obtain ⟨n, i, tm, he, hg, hh, htime, hoff⟩ := sender_probe_by_first_sample dep la c hk hping p la
+    have ha : (w.speaker r).asked ((w.speaker r).blockOf k) ≤ tm.time :=
+      le_of_not_gt fun hlt => hnone ⟨n, i, tm, he, hg, hh, hlt, _, hoff r hr⟩
+    have hd : tm.time ≤ w.source.handed 0 + probeWaitSeconds (initialTick cfg tp) := by
+      unfold probeWaitSeconds
+      rw [maxClockLogRateK_eq]
+      exact htime
+    have hahead := unifiedWorld_out_sub_asked_le dep p r ((w.speaker r).mem_blockOf k)
+    exact ⟨ht, by linarith only [ha, hd, hahead]⟩
+  · exact absurd rfl h
+
+private theorem preProbe_speaker (T : Time) (p : UnifiedSpace H R) (r : Fin R) :
+    let w := unifiedWorld dep p
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    (∑' k, if (w.speaker r).out k < T then (preProbeAt dep la c hk p r k : ℝ≥0∞) else 0) ≤
+      if dep.host r = dep.sender then 0 else
+        ENNReal.ofReal (probeCommittedFrames cfg r (initialTick cfg tp)) := by
+  intro w cfg tp
+  by_cases hr : dep.host r = dep.sender
+  · simp [preProbeAt, hr]
+  rw [ite_eq_right hr]
+  unfold probeCommittedFrames
+  rw [maxClockLogRateK_eq]
+  let d := probeWaitSeconds (initialTick cfg tp) +
+    Real.exp maxClockLogRate * (dep.speakerLead r + cfg.outBlockDur r)
+  apply count_span _ (dep.rate * (Real.exp maxClockLogRate * d))
+  · intro k
+    by_cases hh : (w.speaker r).out k < T
+    · rw [ite_eq_left hh]
+      unfold preProbeAt
+      dsimp only
+      split <;> simp
+    · rw [ite_eq_right hh]; exact zero_le
+  · intro i k hi hk' hik
+    have hne (j : ℕ)
+        (hj : (if (w.speaker r).out j < T then (preProbeAt dep la c hk p r j : ℝ≥0∞) else 0) ≠ 0) :
+        preProbeAt dep la c hk p r j ≠ 0 := by
+      intro he
+      simp [he] at hj
+    have hl := (preProbe_interval dep la c hk hping p r i (hne i hi)).1
+    have hu := (preProbe_interval dep la c hk hping p r k (hne k hk')).2
+    have hd : Real.exp (-maxClockLogRate) * (((k : ℝ) - i) / dep.rate) ≤ d := by
+      apply (unifiedWorld_out_sub_bounds dep p r hik).1.trans
+      unfold d
+      linarith only [hl, hu]
+    rw [Real.exp_neg, inv_mul_le_iff₀ (Real.exp_pos _), div_le_iff₀ dep.rate_pos] at hd
+    exact hd.trans_eq (mul_comm ..)
+
+/-- Full-prior cost for the pre-probe part of missed audio, uniform in the
+prefix horizon. This is a one-time charge. It excludes the subsequent wait
+for delivery, a valid reply and a usable estimate. -/
+theorem expected_preProbe_missed_le (T : Time) :
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    (∫⁻ p, c.missed * preProbeOutputs dep la c hk T p ∂unifiedMeasure) ≤
+      c.missed * ((R : ℝ≥0∞)⁻¹ * ∑ r, if dep.host r = dep.sender then 0 else
+        ENNReal.ofReal (probeCommittedFrames cfg r (initialTick cfg tp))) := by
+  intro cfg tp
+  calc
+    _ ≤ ∫⁻ _p : UnifiedSpace H R, c.missed * ((R : ℝ≥0∞)⁻¹ *
+        ∑ r, if dep.host r = dep.sender then 0 else
+          ENNReal.ofReal (probeCommittedFrames cfg r (initialTick cfg tp))) ∂unifiedMeasure :=
+      lintegral_mono fun p => mul_le_mul_right (mul_le_mul_right
+        (Finset.sum_le_sum fun r _ => preProbe_speaker dep la c hk hping T p r) _) _
+    _ = _ := by simp
+
+end ProbeCost
+
 end Unisono.Solutions.Tight
