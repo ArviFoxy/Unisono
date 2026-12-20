@@ -2198,6 +2198,47 @@ theorem scanFloorFromZero_eq {u : ℝ} (book : UnifiedSpace H R → ℕ → Arri
   congr 1
   exact floor_refund_eq dep c _ fun n p => (book p n).amount dep la p ((n : ℝ)+1) grid
 
+/-- Expected deadline price on the scored interval. Refund the common
+pre-capture cost on each path before clipping the price per second. -/
+def settledRateFromZero {u : ℝ} (book : UnifiedSpace H R → Arrival.DeadlineScan c u R) :
+    ℝ≥0∞ :=
+  ∫⁻ p, min (ENNReal.ofReal (c.missed * dep.rate * Real.exp maxClockLogRate))
+    (((book p).settledAmount dep la p T - preCaptureCost dep c p) /
+      ENNReal.ofReal T) ∂unifiedMeasure
+
+include hk in
+omit [Fintype H] in
+theorem settledRateFromZero_le {M : Type}
+    (book : UnifiedSpace H R → Arrival.DeadlineScan c kn.speedBound R)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    settledRateFromZero dep la c T book ≤
+      expectedFromZero dep la c T τ / ENNReal.ofReal T := by
+  have hm : Measurable fun p => (unifiedWorld dep p).accruedCost
+      (τ.plays (unifiedWorld dep p) la) c T - preCaptureCost dep c p :=
+    (hτ.measurableAccrued T).sub (measurable_preCaptureCost dep c)
+  unfold expectedFromZero settledRateFromZero
+  rw [div_eq_mul_inv, ← lintegral_mul_const _ hm]
+  refine lintegral_mono_ae (hτ.withinStep.mono fun p hs => ?_)
+  rw [← div_eq_mul_inv]
+  have h := (book p).settledAmount_le dep la p T hk.speedBound_lt_one
+  exact min_le_of_right_le (ENNReal.div_le_div_right (tsub_le_tsub
+    (h.trans (Arrival.prefixCharge_le dep p la τ hτ.carriesFrames c T
+      hk.speedBound_nonneg hk.speedBound_lt_one hs)) le_rfl) _)
+
+/-- Reprice the selected intervals before taking the maximum over the
+available witnesses. Remove the common pre-capture cost only once. -/
+def settledFloorFromZero {u : ℝ} (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c u R) :
+    ℝ≥0∞ :=
+  max (unifiedNonGaugeFloor dep c u)
+    (limsup (fun n : ℕ => settledRateFromZero dep la c ((n : ℝ)+1) (fun p => book p n)) atTop)
+
+omit [Fintype H] in
+theorem settledFloorFromZero_eq {u : ℝ} (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c u R) :
+    settledFloorFromZero dep la c book = Arrival.settledFloor dep la book := by
+  unfold settledFloorFromZero Arrival.settledFloor
+  congr 1
+  exact floor_refund_eq dep c _ fun n p => (book p n).settledAmount dep la p ((n : ℝ)+1)
+
 /-- The finite-prefix comparison starting at source time zero certifies
 the same unconditional excess. Neither term pays for negative-time outputs. -/
 theorem unifiedTightSolution_excess_le_fromZero_sub_arrival {M : Type}
@@ -2405,6 +2446,86 @@ theorem unifiedTightSolution_excess_le_deadlineScan {M : Type}
   refine ⟨hcost.trans (tsub_le_tsub_left hfloor _), ?_, fun hR hm =>
     lt_of_lt_of_le (unifiedNonGaugeFloor_pos dep kn.speedBound hR hm) (le_max_left ..)⟩
   refine (Arrival.scanFloor_gap dep la book hu _ kn.latGrid).2.trans (add_le_add ?_ le_rfl)
+  exact (tsub_le_tsub_right hup _).trans
+    (add_tsub_le_tsub_add.trans (add_le_add add_tsub_le_tsub_add le_rfl))
+
+/-- At each positive scoring duration, keep the remaining non-parity
+tail with the actual erasure charge. The propagation correction is paid
+once after integration. No asymptotic exposure estimate is needed here. -/
+theorem unifiedTightSolution_prefix_excess_le_repricedDeadlines {M : Type}
+    (hT : 0 < T) {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (book : UnifiedSpace H R → Arrival.DeadlineScan c kn.speedBound R)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let t := ENNReal.ofReal T
+    let σ := unifiedTightSolution dep la c kn
+    let playback := expectedFromZero dep la c T σ / t
+    let other := expectedFromZero dep la c T τ / t
+    let full := weightedErasurePrefix dep la c hk T (tightParamsOfDeployment dep la c kn).fecParities
+    let omitted := Protection.laterFrames dep la c hk T e - laterParityFrames dep la c hk T e
+    let delta := c.sync * (splitSyncPrior dep (syncBaseRttGate dep la c kn) -
+      priorStaticMean dep la c kn)
+    let charge := (weightedParityPrefix dep la c hk T e - preCaptureMean dep c) / t + delta
+    let floor := settledRateFromZero dep la c T book
+    playback + delta ≤ charge ∧ floor ≤ other ∧ playback - other ≤ charge - floor ∧
+      charge = (full - preCaptureMean dep c) / t + c.missed * omitted / t + delta := by
+  intro t σ playback other full omitted delta charge floor
+  have hf := accruedCost_le_weightedErasure dep la c hk T _ le_rfl
+  rw [expected_prefix_eq dep la c T hT.le σ (unifiedTightSolution_carriesFrames dep la c kn)] at hf
+  have hl : playback ≤ (full - preCaptureMean dep c) / t := by
+    have h := tsub_le_tsub_right hf (preCaptureMean dep c)
+    rw [ENNReal.add_sub_cancel_left (preCaptureMean_ne_top dep c)] at h
+    exact ENNReal.div_le_div_right h _
+  have hp : charge = (full - preCaptureMean dep c) / t + c.missed * omitted / t + delta := by
+    have h : AddLECancellable (preCaptureMean dep c) :=
+      fun _ _ => (ENNReal.add_le_add_iff_left (preCaptureMean_ne_top dep c)).mp
+    have hpre : preCaptureMean dep c ≤ full := le_self_add.trans hf
+    unfold charge
+    rw [weightedParity_eq dep la c hk T he _ le_rfl, ← h.tsub_add_eq_add_tsub hpre,
+      ENNReal.add_div]
+  have hu : playback + delta ≤ charge := by
+    rw [hp]
+    exact add_le_add (hl.trans le_self_add) le_rfl
+  have hd := settledRateFromZero_le dep la c hk T book τ hτ
+  exact ⟨hu, hd, tsub_le_tsub (le_self_add.trans hu) hd, hp⟩
+
+/-- The finite threshold search removes the interruption grid loss.
+For any choice of offers the recomputed cap can only improve the floor.
+Keep the parity credit before bounding its price by the analytic width.
+The remaining full-repair gap still includes the choice of offers and
+the difference between physical deadlines and achievable control. -/
+theorem unifiedTightSolution_excess_le_repricedDeadlines {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) (pairs : ℕ)
+    (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c kn.speedBound R)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let b := syncBaseRttGate dep la c kn
+    let full := longRun fun t => weightedErasurePrefix dep la c hk t
+      (tightParamsOfDeployment dep la c kn).fecParities
+    let repair := c.missed * (ENNReal.ofReal e * Exposure.analyticCap dep)
+    let width := ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      ENNReal.ofReal (staticChargeError Real.pi b pairs)
+    let delta := c.sync * (splitSyncPrior dep b - priorStaticMean dep la c kn)
+    let charge := (longRun fun t => weightedParityPrefix dep la c hk t e - preCaptureMean dep c) +
+      delta
+    let upper := full + repair + delta
+    let floor := settledFloorFromZero dep la c book
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ charge - floor ∧
+    charge ≤ upper ∧
+    upper - floor ≤ full - floor + repair + c.sync * width ∧
+    (∀ grid, scanFloorFromZero dep la c book grid ≤ floor) ∧
+    floor ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ∧
+    (0 < R → 0 < c.missed → 0 < floor) := by
+  simp only [settledFloorFromZero_eq, scanFloorFromZero_eq, longRun_sub_preCaptureMean]
+  have hu := hk.speedBound_lt_one
+  have hcost := (avgExpectedCost_le_erasure dep la c hk _ le_rfl).trans
+    (weightedParity_rate_bounds dep la c hk he _ le_rfl).1
+  have hfloor := Arrival.settledFloor_le_leastExpectedCost dep la book hk.speedBound_nonneg hu hτ
+  have hup := (unifiedTightSolution_excess_le_split dep la c hk he pairs τ hτ).2.2
+  refine ⟨tsub_le_tsub (hcost.trans le_self_add) hfloor,
+    add_le_add (weightedParity_rate_le_analytic dep la c hk he _ le_rfl) le_rfl,
+    ?_, Arrival.scanFloor_le_settledFloor dep la book hu,
+    hfloor,
+    fun hR hm => lt_of_lt_of_le (unifiedNonGaugeFloor_pos dep kn.speedBound hR hm) (le_max_left ..)⟩
   exact (tsub_le_tsub_right hup _).trans
     (add_tsub_le_tsub_add.trans (add_le_add add_tsub_le_tsub_add le_rfl))
 
