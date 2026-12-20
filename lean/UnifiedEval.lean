@@ -3156,6 +3156,13 @@ private def testStaticCharge (check : Bool → String → IO Unit) (close : Floa
     close (staticSyncFactor (0 : Nat) (fun _ : Fin 0 => 1)) 0 &&
     splitVarianceCap (0.9 : Float) < 81/1600) "static offset sharing and split variance"
   let (a,b) := splitKernelMoments (1 : Float)
+  -- At spread one the second power of q leaves Gaussian precision two.
+  -- Expand cosh⁴(x/2) independently to catch a missing or doubled shift.
+  let q2c2 := (3 + 4 * Float.exp 0.25 + Float.exp 1) / (8 * Float.sqrt 2)
+  check (close (splitCoshMoment 1 1 0 0) a && close (splitCoshMoment 1 2 1 0) b &&
+      close (splitCoshMoment 1 2 2 0) q2c2 && !close (splitCoshMoment 1 2 2 1) q2c2 &&
+      !close (splitCoshMoment 1 2 1 0) q2c2)
+    "the Gaussian shifts must count both directions and each power of cosh squared"
   check (gatedOffset (4 : Float) 3 1 == some 1 && gatedOffset (4 : Float) 1 3 == some (-1) &&
       gatedOffset (3 : Float) 3 1 == none && gatedOffset (5 : Float) 2 2 == some 0)
     "propagation uses the half difference and excludes only round trips above the ceiling"
@@ -3520,7 +3527,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (propagationCharge cfg artificial == 1 &&
       propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
       propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
-      0 < splitChargeError (0.9 : Float) && close (splitCharge 2 0.9) (4 * splitMomentCap 0.9))
+      0 < splitChargeError (0.9 : Float) &&
+      splitRefinedCap (0 : Float) == 0 && 0 < splitRefinedCap (0.9 : Float) &&
+      splitRefinedCap (0.9 : Float) < splitMomentCap 0.9 &&
+      close (splitCharge 2 0.9) (4 * splitRefinedCap 0.9))
     "average split innovations only between distinct hosts and square the admitted RTT"
   let suffixPath := replay 2 2
   let otherPath := replay 2 0

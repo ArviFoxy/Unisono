@@ -916,7 +916,7 @@ private theorem coshWeight_anti : AntitoneOn coshWeight (Set.Ici 0) := by
   norm_num
   linarith only [h]
 
-private def splitDefect (a x : ℝ) := (1 - coshWeight (a*x/2))^2 / 4
+private def splitDefect (a x : ℝ) := (1 - coshWeight (a*x/2))^4 / 4
 
 private theorem defect_mono {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) (x : ℝ) :
     splitDefect a x ≤ splitDefect b x := by
@@ -930,135 +930,7 @@ private theorem defect_mono {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) (x : ℝ)
   rw [he, he] at h
   rw [he, show coshWeight 0 = 1 by simp [coshWeight]] at h1
   exact div_le_div_of_nonneg_right
-    (pow_le_pow_left₀ (sub_nonneg.mpr h1) (sub_le_sub_left h _) 2) (by norm_num)
-
-private def tiltCosh (a t x : ℝ) := (shiftedKernel a t x + shiftedKernel a (-t) x) / 2
-
-private theorem integrable_tiltCosh (a t : ℝ) :
-    Integrable (tiltCosh a t) (gaussianReal 0 1) :=
-  ((integrable_shiftedKernel a t).add (integrable_shiftedKernel a (-t))).div_const _
-
-private theorem integral_tiltCosh (a t : ℝ) :
-    ∫ x, tiltCosh a t x ∂gaussianReal 0 1 =
-      Real.exp (t ^ 2 / (2 * (1 + a * a))) / Real.sqrt (1 + a * a) := by
-  unfold tiltCosh
-  rw [integral_div, integral_add (integrable_shiftedKernel a t) (integrable_shiftedKernel a (-t)),
-    integral_shiftedKernel, integral_shiftedKernel, neg_sq]
-  ring
-
-private theorem tiltCosh_eq (a t x : ℝ) :
-    tiltCosh a t x = splitKernel a x ^ 2 * Real.cosh (t*x) := by
-  simp only [tiltCosh, shiftedKernel, neg_mul, Real.cosh_eq]
-  ring
-
-private theorem coshWeight_eq (a x : ℝ) :
-    coshWeight (a*x/2) =
-      (splitKernel a x + tiltCosh (a / Real.sqrt 2) a x) / 2 := by
-  have he : splitKernel (a / Real.sqrt 2) x ^ 2 = splitKernel a x := by
-    unfold splitKernel
-    rw [pow_two (Real.exp _), ← Real.exp_add]
-    congr 1
-    rw [div_pow, mul_pow, div_pow, Real.sq_sqrt (by norm_num)]
-    ring
-  rw [tiltCosh_eq, he, ← show 2 * (a*x/2) = a*x by ring, Real.cosh_two_mul]
-  unfold coshWeight splitKernel
-  rw [Real.sinh_sq, show 2 * (a*x/2) / 2 = a*x/2 by ring]
-  ring
-
-private theorem coshWeight_sq_eq (a x : ℝ) :
-    coshWeight (a*x/2)^2 =
-      (3 * shiftedKernel a 0 x + 4 * tiltCosh a a x + tiltCosh a (2*a) x) / 8 := by
-  have h (y : ℝ) : Real.cosh (2*y) = 2 * Real.cosh y ^ 2 - 1 := by
-    rw [Real.cosh_two_mul, Real.sinh_sq]; ring
-  rw [tiltCosh_eq, tiltCosh_eq, mul_assoc, h, show a*x = 2 * (a*x/2) by ring, h]
-  rw [show 2 * (a*x/2) / 2 = a*x/2 by ring]
-  simp only [coshWeight, shiftedKernel, splitKernel, zero_mul, Real.exp_zero, mul_one]
-  ring
-
-private theorem integrable_weight (a : ℝ) :
-    Integrable (fun x => coshWeight (a*x/2)) (gaussianReal 0 1) := by
-  simp_rw [coshWeight_eq]
-  exact ((integrable_splitKernel a).add (integrable_tiltCosh _ _)).div_const _
-
-private theorem integrable_weight_sq (a : ℝ) :
-    Integrable (fun x => coshWeight (a*x/2)^2) (gaussianReal 0 1) := by
-  simp_rw [coshWeight_sq_eq]
-  exact ((((integrable_shiftedKernel _ _).const_mul _).add
-    ((integrable_tiltCosh _ _).const_mul _)).add (integrable_tiltCosh _ _)).div_const _
-
-private theorem integral_weight (a : ℝ) :
-    ∫ x, coshWeight (a*x/2) ∂gaussianReal 0 1 =
-      (1 + Real.exp (a*a / (2 + a*a))) / (2 * Real.sqrt (1 + a*a/2)) := by
-  simp_rw [coshWeight_eq]
-  rw [integral_div, integral_add (integrable_splitKernel a) (integrable_tiltCosh _ _),
-    integral_splitKernel, splitKernelMoments_real, integral_tiltCosh, div_mul_div_comm,
-    Real.mul_self_sqrt (by norm_num : (0:ℝ) ≤ 2),
-    show a^2 / (2 * (1 + a*a/2)) = a*a / (2 + a*a) by ring]
-  dsimp only
-  ring
-
-private theorem integral_weight_sq (a : ℝ) :
-    let h := a*a / (2 * (1 + a*a))
-    ∫ x, coshWeight (a*x/2)^2 ∂gaussianReal 0 1 =
-      (3 + 4 * Real.exp h + Real.exp (4*h)) / (8 * Real.sqrt (1 + a*a)) := by
-  intro h
-  have hv := (integrable_shiftedKernel a 0).const_mul (3 : ℝ)
-  have hw := (integrable_tiltCosh a a).const_mul (4 : ℝ)
-  have hsum : Integrable (fun x => 3 * shiftedKernel a 0 x + 4 * tiltCosh a a x)
-      (gaussianReal 0 1) := hv.add hw
-  simp_rw [coshWeight_sq_eq]
-  rw [integral_div, integral_add hsum (integrable_tiltCosh _ _), integral_add hv hw,
-    integral_const_mul, integral_const_mul, integral_shiftedKernel, integral_tiltCosh,
-    integral_tiltCosh, zero_pow (by decide : (2:ℕ) ≠ 0), zero_div, Real.exp_zero,
-    show (2*a)^2 / (2*(1+a*a)) = 4*h by unfold h; ring, pow_two a]
-  unfold h
-  ring
-
-private theorem splitDefect_eq (a x : ℝ) :
-    splitDefect a x = (1 - 2 * coshWeight (a*x/2) + coshWeight (a*x/2)^2) / 4 := by
-  unfold splitDefect; ring
-
-private theorem integrable_defect (a : ℝ) :
-    Integrable (splitDefect a) (gaussianReal 0 1) := by
-  rw [funext (splitDefect_eq a)]
-  exact (((integrable_const (1:ℝ)).sub ((integrable_weight a).const_mul 2)).add
-    (integrable_weight_sq a)).div_const 4
-
-private theorem integral_defect (a : ℝ) :
-    ∫ x, splitDefect a x ∂gaussianReal 0 1 = splitChargeError a := by
-  have h := (integrable_weight a).const_mul (2:ℝ)
-  have hd : Integrable (fun x => 1 - 2 * coshWeight (a*x/2)) (gaussianReal 0 1) :=
-    (integrable_const (1:ℝ)).sub h
-  simp_rw [splitDefect_eq]
-  rw [integral_div, integral_add hd (integrable_weight_sq a), integral_sub (integrable_const _) h,
-    integral_const_mul, integral_const, probReal_univ, one_smul, integral_weight, integral_weight_sq]
-  have hq (n : ℤ) : (sQ n 1 : ℝ) = n := by change (n:ℝ) / ((1:ℕ):ℝ) = _; simp
-  unfold splitChargeError
-  simp only [hq, Int.cast_ofNat]
-  rfl
-
-theorem splitChargeError_nonneg (a : ℝ) : 0 ≤ splitChargeError a := by
-  rw [← integral_defect]
-  exact integral_nonneg fun x => div_nonneg (sq_nonneg _) (by norm_num)
-
-/-- The integrated allowance is no larger than the square completion
-with unit coefficient, whose error is bounded by a Gaussian moment. -/
-private def unitEnvelope (a x : ℝ) := (1 - 2 * splitKernel a x + splitSecond a x) / 4
-
-private theorem unitEnvelope_le {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) (x : ℝ) :
-    unitEnvelope a x ≤ (sigmoid (a*x) - 1/2)^2 + splitDefect b x := by
-  refine le_trans ?_ (add_le_add le_rfl (defect_mono ha hab x))
-  let C := Real.cosh (a*x/2)^2
-  have hc : 1 ≤ C := one_le_pow₀ (Real.one_le_cosh _)
-  have hp := zero_lt_one.trans_le hc
-  have he : unitEnvelope a x = (sigmoid (a*x) - 1/2)^2 + splitDefect a x / C := by
-    rw [sigmoid_sq_eq, unitEnvelope, splitSecond, splitDefect, coshWeight]
-    change (1 - 2 * splitKernel a x + C * splitKernel a x ^ 2) / 4 =
-      (1 - C⁻¹) / 4 + (1 - splitKernel a x * C)^2 / 4 / C
-    field_simp
-    ring
-  rw [he]
-  exact add_le_add le_rfl (div_le_self (div_nonneg (sq_nonneg _) (by norm_num)) hc)
+    (pow_le_pow_left₀ (sub_nonneg.mpr h1) (sub_le_sub_left h _) 4) (by norm_num)
 
 private def directionSq (a x : ℝ) := (sigmoid (a*x) - 1/2)^2
 
@@ -1076,42 +948,199 @@ private theorem integrable_directionSq (a : ℝ) :
   rw [Real.norm_of_nonneg (show 0 ≤ directionSq a x from sq_nonneg _)]
   exact directionSq_le a x
 
-private theorem integrable_unitEnvelope (a : ℝ) :
-    Integrable (unitEnvelope a) (gaussianReal 0 1) :=
-  (((integrable_const (1:ℝ)).sub ((integrable_splitKernel a).const_mul 2)).add
-    (integrable_splitSecond a)).div_const 4
+private theorem rational_one (n : ℤ) : (sQ n 1 : ℝ) = n := by
+  change (n:ℝ) / ((1:ℕ):ℝ) = _
+  simp
 
-private theorem splitMomentCap_le_unit (a : ℝ) :
-    splitMomentCap a ≤ ∫ x, unitEnvelope a x ∂gaussianReal 0 1 := by
-  have h := (integrable_splitKernel a).const_mul (2:ℝ)
-  have hd : Integrable (fun x => 1 - 2 * splitKernel a x) (gaussianReal 0 1) :=
-    (integrable_const (1:ℝ)).sub h
-  unfold unitEnvelope
-  rw [integral_div, integral_add hd (integrable_splitSecond a), integral_sub (integrable_const _) h,
-    integral_const_mul, integral_const, probReal_univ, one_smul, integral_splitKernel,
-    integral_splitSecond, splitMomentCap_real]
-  have hp := splitSecond_pos a
-  apply div_le_div_of_nonneg_right _ (by norm_num)
+private theorem moment_zero (a n t : ℝ) :
+    splitCoshMoment a n 0 t =
+      Real.exp (t*t / (2 * (1 + n*(a*a)/2))) / Real.sqrt (1 + n*(a*a)/2) := by
+  rw [splitCoshMoment, rational_one, Int.cast_ofNat]
+  rfl
+
+private theorem moment_succ (a n t : ℝ) (m : ℕ) :
+    splitCoshMoment a n (m+1) t =
+      (splitCoshMoment a n m (t+a) + splitCoshMoment a n m (t-a) +
+        2 * splitCoshMoment a n m t) / 4 := by
+  simp only [splitCoshMoment, rational_one, Int.cast_ofNat]
+  rfl
+
+private theorem measurable_moment (n : ℝ) (m : ℕ) {t : ℝ → ℝ} (ht : Measurable t) :
+    Measurable (fun a => splitCoshMoment a n m (t a)) := by
+  induction m generalizing t with
+  | zero => simp_rw [moment_zero]; fun_prop
+  | succ m ih =>
+    simp_rw [moment_succ]
+    exact (((ih (ht.add measurable_id)).add (ih (ht.sub measurable_id))).add
+      (measurable_const.mul (ih ht))).div_const _
+
+private def momentTerm (a : ℝ) (n m : ℕ) (t x : ℝ) :=
+  splitKernel a x ^ n * Real.exp (t*x) * (Real.cosh (a*x/2)^2)^m
+
+private theorem moment_base (a : ℝ) (n : ℕ) (t : ℝ) :
+    momentTerm a n 0 t = shiftedKernel (a * Real.sqrt (n/2)) t := by
+  funext x
+  simp only [momentTerm, pow_zero, mul_one, shiftedKernel, splitKernel]
+  rw [← Real.exp_natCast_mul, ← Real.exp_natCast_mul,
+    show (a * Real.sqrt (n/2) * x / 2)^2 = (↑n / 2) * (a * x / 2)^2 by
+      rw [div_pow, mul_pow, mul_pow, Real.sq_sqrt (by positivity)]
+      ring]
+  congr 2
+  norm_num
+  ring
+
+private theorem moment_step (a : ℝ) (n m : ℕ) (t x : ℝ) :
+    momentTerm a n (m+1) t x =
+      (momentTerm a n m (t+a) x + momentTerm a n m (t-a) x + 2 * momentTerm a n m t x) / 4 := by
+  have hc : Real.cosh (a*x/2)^2 = (Real.exp (a*x) + Real.exp (-(a*x)) + 2) / 4 := by
+    have h := Real.cosh_two_mul (a*x/2)
+    rw [show 2 * (a*x/2) = a*x by ring, Real.cosh_eq] at h
+    linarith only [h, Real.cosh_sq (a*x/2)]
+  unfold momentTerm
+  rw [pow_succ _ m, show (t+a)*x = t*x+a*x by ring, show (t-a)*x = t*x + -(a*x) by ring,
+    Real.exp_add, Real.exp_add, hc]
+  ring
+
+private theorem moment_integral (a : ℝ) (n m : ℕ) (t : ℝ) :
+    Integrable (momentTerm a n m t) (gaussianReal 0 1) ∧
+    ∫ x, momentTerm a n m t x ∂gaussianReal 0 1 = splitCoshMoment a n m t := by
+  induction m generalizing t with
+  | zero =>
+    rw [moment_base]
+    refine ⟨integrable_shiftedKernel .., ?_⟩
+    rw [integral_shiftedKernel, moment_zero, pow_two t,
+      show a * Real.sqrt (n/2) * (a * Real.sqrt (n/2)) = n * (a*a) / 2 by
+        rw [← pow_two, mul_pow, Real.sq_sqrt (by positivity)]
+        ring]
+  | succ m ih =>
+    obtain ⟨hp, ep⟩ := ih (t+a)
+    obtain ⟨hm, em⟩ := ih (t-a)
+    obtain ⟨h, e⟩ := ih t
+    rw [funext (moment_step a n m t)]
+    refine ⟨(((hp.add hm).add (h.const_mul 2)).div_const _), ?_⟩
+    have hs : Integrable (fun x => momentTerm a n m (t+a) x + momentTerm a n m (t-a) x)
+        (gaussianReal 0 1) := hp.add hm
+    rw [integral_div, integral_add hs (h.const_mul _), integral_add hp hm,
+      integral_const_mul, ep, em, e, moment_succ]
+
+private theorem splitFourth_real (a b c d : ℝ) :
+    splitFourth a b c d = (1 + d + 6*b - 4*(a+c)) / 4 := by
+  simp only [splitFourth, rational_one, Int.cast_ofNat]
+  rfl
+
+private theorem fourth_integral {f g h k : ℝ → ℝ}
+    (hf : Integrable f (gaussianReal 0 1)) (hg : Integrable g (gaussianReal 0 1))
+    (hh : Integrable h (gaussianReal 0 1)) (hk : Integrable k (gaussianReal 0 1)) :
+    Integrable (fun x => splitFourth (f x) (g x) (h x) (k x)) (gaussianReal 0 1) ∧
+    (∫ x, splitFourth (f x) (g x) (h x) (k x) ∂gaussianReal 0 1) =
+      splitFourth (∫ x, f x ∂gaussianReal 0 1) (∫ x, g x ∂gaussianReal 0 1)
+        (∫ x, h x ∂gaussianReal 0 1) (∫ x, k x ∂gaussianReal 0 1) := by
+  have hd : Integrable (fun x => 1 + k x) (gaussianReal 0 1) := (integrable_const _).add hk
+  have he : Integrable (fun x => 1 + k x + 6 * g x) (gaussianReal 0 1) :=
+    hd.add (hg.const_mul 6)
+  have ho : Integrable (fun x => 4 * (f x + h x)) (gaussianReal 0 1) :=
+    (hf.add hh).const_mul 4
+  simp_rw [splitFourth_real]
+  refine ⟨(he.sub ho).div_const _, ?_⟩
+  rw [integral_div, integral_sub he ho, integral_add hd (hg.const_mul _),
+    integral_add (integrable_const _) hk, integral_const_mul, integral_const_mul,
+    integral_add hf hh, integral_const, probReal_univ, one_smul]
+
+private theorem defect_integral (a : ℝ) :
+    Integrable (splitDefect a) (gaussianReal 0 1) ∧
+    (∫ x, splitDefect a x ∂gaussianReal 0 1) = splitChargeError a := by
+  have he : splitDefect a = fun x => splitFourth (momentTerm a 1 1 0 x)
+      (momentTerm a 2 2 0 x) (momentTerm a 3 3 0 x) (momentTerm a 4 4 0 x) := by
+    funext x
+    simp only [splitDefect, coshWeight, splitFourth_real, momentTerm, splitKernel,
+      zero_mul, Real.exp_zero]
+    ring
+  obtain ⟨i₁,e₁⟩ := moment_integral a 1 1 0
+  obtain ⟨i₂,e₂⟩ := moment_integral a 2 2 0
+  obtain ⟨i₃,e₃⟩ := moment_integral a 3 3 0
+  obtain ⟨i₄,e₄⟩ := moment_integral a 4 4 0
+  have h := fourth_integral i₁ i₂ i₃ i₄
+  rw [← he] at h
+  refine ⟨h.1, ?_⟩
+  have hn : 0 ≤ ∫ x, splitDefect a x ∂gaussianReal 0 1 :=
+    integral_nonneg fun x => by unfold splitDefect; positivity
+  simp only [splitChargeError, rational_one, Int.cast_ofNat]
+  rw [← max_eq_right hn, h.2, e₁, e₂, e₃, e₄]
+  simp only [Nat.cast_ofNat, Nat.cast_one]
+  rfl
+
+theorem splitChargeError_nonneg (a : ℝ) : 0 ≤ splitChargeError a := le_max_left ..
+
+/-- The previous error used the second power of the same residual. -/
+theorem splitChargeError_le_square (a : ℝ) :
+    splitChargeError a ≤
+      ∫ x, (1 - Real.exp (-((a*x/2)^2)) * Real.cosh (a*x/2)^2)^2 / 4 ∂gaussianReal 0 1 := by
+  change splitChargeError a ≤ ∫ x, (1 - coshWeight (a*x/2))^2 / 4 ∂gaussianReal 0 1
+  have hb (x : ℝ) : coshWeight (a*x/2) ∈ Set.Icc (0:ℝ) 1 := by
+    refine ⟨mul_nonneg (Real.exp_pos _).le (sq_nonneg _), ?_⟩
+    have h := coshWeight_anti (show (0:ℝ) ∈ Set.Ici 0 from le_rfl)
+      (abs_nonneg _) (abs_nonneg (a*x/2))
+    simpa only [coshWeight, sq_abs, Real.cosh_abs, ne_eq, zero_pow (by decide : 2 ≠ 0),
+      neg_zero, Real.exp_zero, Real.cosh_zero, one_pow, one_mul] using h
+  have hi : Integrable (fun x => (1 - coshWeight (a*x/2))^2 / 4) (gaussianReal 0 1) := by
+    refine (integrable_const (1:ℝ)).mono' (by unfold coshWeight; fun_prop) (ae_of_all _ fun x => ?_)
+    rw [Real.norm_of_nonneg (by positivity)]
+    nlinarith only [(hb x).1, (hb x).2, mul_nonneg (hb x).1 (sub_nonneg.mpr (hb x).2)]
+  rw [← (defect_integral a).2]
+  refine integral_mono (defect_integral a).1 hi fun x => div_le_div_of_nonneg_right ?_ (by norm_num)
+  exact pow_le_pow_of_le_one (sub_nonneg.mpr (hb x).2) (sub_le_self _ (hb x).1) (by decide)
+
+private def fourthEnvelope (a x : ℝ) : ℝ :=
+  splitFourth (splitKernel a x) (splitSecond a x) (momentTerm a 3 2 0 x) (momentTerm a 4 3 0 x)
+
+private theorem fourth_identity (a x : ℝ) :
+    fourthEnvelope a x = directionSq a x + splitDefect a x / Real.cosh (a*x/2)^2 := by
+  simp only [directionSq, sigmoid_sq_eq, fourthEnvelope, splitFourth_real, splitSecond,
+    momentTerm, splitDefect, coshWeight, splitKernel, zero_mul, Real.exp_zero]
+  have hp := Real.cosh_pos (a*x/2)
   field_simp
-  linarith only [sq_nonneg ((splitKernelMoments a).1 - (splitKernelMoments a).2)]
+  ring
 
-/-- Two-sided scalar comparison. Only the split innovation is integrated
-here. The spread can be coupled to the RTT and the rest of the network. -/
-private theorem splitMomentCap_interval {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) :
+private theorem fourth_interval {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) (x : ℝ) :
+    directionSq a x ≤ fourthEnvelope a x ∧
+      fourthEnvelope a x ≤ directionSq a x + splitDefect b x := by
+  rw [fourth_identity]
+  have hd : 0 ≤ splitDefect a x := by unfold splitDefect; positivity
+  have hc : 1 ≤ Real.cosh (a*x/2)^2 := one_le_pow₀ (Real.one_le_cosh _)
+  exact ⟨le_add_of_nonneg_right (div_nonneg hd (sq_nonneg _)),
+    add_le_add le_rfl ((div_le_self hd hc).trans (defect_mono ha hab x))⟩
+
+private theorem fourth_evaluation (a : ℝ) :
+    Integrable (fourthEnvelope a) (gaussianReal 0 1) ∧
+    splitRefinedCap a = max 0 (min (splitMomentCap a)
+      (∫ x, fourthEnvelope a x ∂gaussianReal 0 1)) := by
+  obtain ⟨i₃,e₃⟩ := moment_integral a 3 2 0
+  obtain ⟨i₄,e₄⟩ := moment_integral a 4 3 0
+  have h := fourth_integral (integrable_splitKernel a) (integrable_splitSecond a) i₃ i₄
+  refine ⟨h.1, ?_⟩
+  simp only [fourthEnvelope, h.2, integral_splitKernel, integral_splitSecond, e₃, e₄,
+    splitRefinedCap, rational_one, Int.cast_ofNat, Nat.cast_ofNat]
+  rfl
+
+private theorem splitRefinedCap_interval {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) :
     let avg := ∫⁻ x, ENNReal.ofReal (directionSq a x) ∂gaussianReal 0 1
-    avg ≤ ENNReal.ofReal (splitMomentCap a) ∧
-    ENNReal.ofReal (splitMomentCap a) ≤ avg + ENNReal.ofReal (splitChargeError b) := by
-  intro avg
-  refine ⟨(lintegral_mono fun x => ENNReal.ofReal_le_ofReal (directionSq_le a x)).trans_eq
-    (lintegral_splitEnvelope a), ?_⟩
-  have h := integral_mono (integrable_unitEnvelope a)
-    ((integrable_directionSq a).add (integrable_defect b)) (unitEnvelope_le ha hab)
-  erw [integral_add (integrable_directionSq a) (integrable_defect b), integral_defect] at h
+    avg ≤ ENNReal.ofReal (splitRefinedCap a) ∧
+    ENNReal.ofReal (splitRefinedCap a) ≤ avg + ENNReal.ofReal (splitChargeError b) := by
   have hp : 0 ≤ directionSq a := fun x => sq_nonneg _
-  unfold avg
-  rw [← ofReal_integral_eq_lintegral_ofReal (integrable_directionSq a) (ae_of_all _ hp),
+  obtain ⟨hi, he⟩ := fourth_evaluation a
+  obtain ⟨hd, ed⟩ := defect_integral b
+  have h := integral_mono hi ((integrable_directionSq a).add hd)
+    (fun x => (fourth_interval ha hab x).2)
+  erw [integral_add (integrable_directionSq a) hd, ed] at h
+  dsimp only
+  rw [he, ← ofReal_integral_eq_lintegral_ofReal (integrable_directionSq a) (ae_of_all _ hp),
     ← ENNReal.ofReal_add (integral_nonneg hp) (splitChargeError_nonneg b)]
-  exact ENNReal.ofReal_le_ofReal ((splitMomentCap_le_unit a).trans h)
+  refine ⟨ENNReal.ofReal_le_ofReal (le_max_of_le_right (le_min ?_
+    (integral_mono (integrable_directionSq a) hi fun x => (fourth_interval ha hab x).1))),
+    ENNReal.ofReal_le_ofReal (max_le (add_nonneg (integral_nonneg hp) (splitChargeError_nonneg b))
+      (min_le_of_right_le h))⟩
+  exact (integral_mono (integrable_directionSq a) (integrable_splitEnvelope a)
+    (directionSq_le a)).trans_eq (integral_splitEnvelope a)
 
 /-! ### Full-prior propagation accounting -/
 
@@ -1125,7 +1154,7 @@ private theorem linkSplitCharge_nonneg (s i : H) (b : ℝ) (θ : HyperSpace H R)
   unfold linkSplitCharge
   split
   · exact le_rfl
-  · exact mul_nonneg (mul_self_nonneg _) (splitMomentCap_nonneg _)
+  · exact mul_nonneg (mul_self_nonneg _) (le_max_left ..)
 
 private theorem splitSpread_odds {s i : H} (hi : s ≠ i) (θ : HyperSpace H R) :
     PathSample.splitSpread (extractHyper θ) s i = 9/10 * sigmoid (splitLogOdds hi θ) := by
@@ -1138,9 +1167,14 @@ private theorem measurable_linkSplitCharge (s i : H) (b : ℝ) :
   change Measurable fun θ : HyperSpace H R => linkSplitCharge s i b θ
   by_cases hi : s = i
   · simp only [linkSplitCharge, hi, ↓reduceIte]; exact measurable_const
-  have hm : Measurable (splitMomentCap (K := ℝ)) := by
-    change Measurable fun x : ℝ => splitMomentCap x
-    simp_rw [splitMomentCap_real, splitKernelMoments_real]
+  have hm : Measurable (splitRefinedCap (K := ℝ)) := by
+    change Measurable fun x : ℝ => splitRefinedCap x
+    have h₃ := measurable_moment 3 2 (t := fun _ => 0) measurable_const
+    have h₄ := measurable_moment 4 3 (t := fun _ => 0) measurable_const
+    simp only [splitRefinedCap, splitFourth_real, splitMomentCap_real, splitKernelMoments_real,
+      rational_one, Int.cast_ofNat]
+    change Measurable fun x : ℝ => max 0 (min _ ((1 + splitCoshMoment x 4 3 0 +
+      6 * _ - 4 * (_ + splitCoshMoment x 3 2 0))/4))
     fun_prop
   have ht := measurable_admittedRtt (R := R) s i b
   simp only [linkSplitCharge, hi, ↓reduceIte, splitSpread_odds hi]
@@ -1179,9 +1213,9 @@ private theorem linkSplitCharge_point {s i : H} (hi : s ≠ i) (b : ℝ) (θ : H
   have hab : a ≤ 9/10 := by
     rw [show a = _ from splitSpread_odds hi θ]
     exact mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le
-  have h := splitMomentCap_interval (PathSample.splitSpread_pos _ _ _).le hab
+  have h := splitRefinedCap_interval (PathSample.splitSpread_pos _ _ _).le hab
   have hc (t : ℝ) : ENNReal.ofReal (splitCharge t a) =
-      ENNReal.ofReal (t^2) * ENNReal.ofReal (splitMomentCap a) := by
+      ENNReal.ofReal (t^2) * ENNReal.ofReal (splitRefinedCap a) := by
     rw [← ENNReal.ofReal_mul (sq_nonneg _), pow_two]
     rfl
   rw [hc, ← mul_add]
@@ -1253,6 +1287,35 @@ pairs. None of the packet, clock or device trajectories enter this integral. -/
 def splitSyncPrior (dep : Deployment H R) (b : ℝ) : ℝ≥0∞ :=
   ((R : ℝ≥0∞)^2)⁻¹ * ∑ q ∈ speakerPairs R, ∫⁻ θ : HyperSpace H R,
     splitPairPriorCharge dep.sender (dep.host q.1) (dep.host q.2) b θ ∂hyperMeasure
+
+/-- The fourth-power correction never raises the contribution of any
+admitted route. The clamp at zero is redundant over the reals. -/
+theorem splitRefinedCap_le (a : ℝ) : splitRefinedCap a ≤ splitMomentCap a :=
+  max_le (splitMomentCap_nonneg a) (min_le_left ..)
+
+/-- Apply the comparison before averaging. The earlier completion uses
+the same admission decisions and the same correlated route and host draws. -/
+theorem splitSyncPrior_le_square (dep : Deployment H R) (b : ℝ) :
+    let old := fun (i : H) (θ : HyperSpace H R) =>
+      if dep.sender = i then 0 else
+        admittedRtt dep.sender i b θ ^ 2 *
+          splitMomentCap (PathSample.splitSpread (extractHyper θ) dep.sender i)
+    splitSyncPrior dep b ≤ ((R : ℝ≥0∞)^2)⁻¹ * ∑ q ∈ speakerPairs R, ∫⁻ θ : HyperSpace H R,
+      ENNReal.ofReal (pairSplitCharge (dep.host q.1) (dep.host q.2)
+        (old (dep.host q.1) θ) (old (dep.host q.2) θ)) ∂hyperMeasure := by
+  intro old
+  have hl (i : H) (θ : HyperSpace H R) : linkSplitCharge dep.sender i b θ ≤ old i θ := by
+    unfold linkSplitCharge old
+    split
+    · exact le_rfl
+    · rw [pow_two]
+      exact mul_le_mul_of_nonneg_left (splitRefinedCap_le _) (mul_self_nonneg _)
+  refine mul_le_mul_right (Finset.sum_le_sum fun q _ => lintegral_mono fun θ =>
+    ENNReal.ofReal_le_ofReal ?_) _
+  unfold pairSplitCharge
+  split
+  · exact le_rfl
+  · exact add_le_add (hl _ _) (hl _ _)
 
 /-- The full-prior error is proportional to the admitted RTT second
 moment, even when the RTT and the spread are correlated. -/

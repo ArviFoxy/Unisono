@@ -562,30 +562,51 @@ def staticOffsetSqUpper (pi b : K) (pairs : Nat) : K :=
   let cap := sMul (splitMomentCap (sQ 9 10)) (truncatedRttSqUpper pi b pairs)
   sMax s0 (sSub cap (splitCredit pi b pairs))
 
+/-- For X standard normal and z = spread X/2, integrate
+exp(-n z² + t X) cosh(z)^(2m). Each factor of cosh² shifts the
+exponential by -spread, zero or spread. -/
+def splitCoshMoment (spread n : K) : Nat → K → K
+  | 0, t =>
+    let d := sAdd s1 (sDiv (sMul n (sMul spread spread)) (sQ 2 1))
+    sDiv (sExp (sDiv (sMul t t) (sMul (sQ 2 1) d))) (AlgScalar.sqrt d)
+  | m+1, t =>
+    let prev := splitCoshMoment spread n m
+    let sides := sAdd (prev (sAdd t spread)) (prev (sSub t spread))
+    sDiv (sAdd sides (sMul (sQ 2 1) (prev t))) (sQ 4 1)
+
+/-- The alternating coefficients come from expanding (1 - Q)^4. -/
+def splitFourth (a b c d : K) : K :=
+  let ends := sAdd s1 d
+  let even := sAdd ends (sMul (sQ 6 1) b)
+  sDiv (sSub even (sMul (sQ 4 1) (sAdd a c))) (sQ 4 1)
+
+/-- With q = exp(-z²), C = cosh² z and Q = q C, completing the square
+with q (2 - Q) leaves (1 - Q)^4 / (4 C). Either completion is valid.
+Clip roundoff below zero near a deterministic split. -/
+def splitRefinedCap (spread : K) : K :=
+  let (a,b) := splitKernelMoments spread
+  let c := splitCoshMoment spread (sQ 3 1) 2 s0
+  let d := splitCoshMoment spread (sQ 4 1) 3 s0
+  sMax s0 (sMin (splitMomentCap spread) (splitFourth a b c d))
+
 /-- Conditional second moment allowance for a *single* remote link.
 The variable t is the RTT after the admission gate, zero if excluded. -/
 def splitCharge (t spread : K) : K :=
-  sMul (sMul t t) (splitMomentCap spread)
+  sMul (sMul t t) (splitRefinedCap spread)
 
 /-- Distinct hosts have zero cross moment by reflection. The caller supplies
 zero for a sender-local endpoint. -/
 def pairSplitCharge {H : Type} [DecidableEq H] (i j : H) (a b : K) : K :=
   if i = j then s0 else sAdd a b
 
-/-- At z = spread X/2 for X standard normal, put Q = exp(-z²) cosh² z.
-The error of the square completion is at most E[(1 - Q)²]/4.
-The two expectations here expand cosh² and cosh⁴ into exponentials. -/
+/-- Dropping the denominator C ≥ 1 bounds the remaining directional
+integration error by E[(1 - Q)^4] / 4. -/
 def splitChargeError (spread : K) : K :=
-  let v := sMul spread spread
-  let two := sQ 2 1
-  let d := sAdd s1 v
-  let m := sDiv (sAdd s1 (sExp (sDiv v (sAdd two v))))
-    (sMul two (AlgScalar.sqrt (sAdd s1 (sDiv v two))))
-  let h := sDiv v (sMul two d)
-  let four := sQ 4 1
-  let m2 := sDiv (sAdd (sAdd (sQ 3 1) (sMul four (sExp h))) (sExp (sMul four h)))
-    (sMul (sQ 8 1) (AlgScalar.sqrt d))
-  sDiv (sAdd (sSub s1 (sMul two m)) m2) four
+  let a := splitCoshMoment spread s1 1 s0
+  let b := splitCoshMoment spread (sQ 2 1) 2 s0
+  let c := splitCoshMoment spread (sQ 3 1) 3 s0
+  let d := splitCoshMoment spread (sQ 4 1) 4 s0
+  sMax s0 (splitFourth a b c d)
 
 /-- Maximum approximation error per remote in seconds squared.
 The topology factor and the synchronization price multiply this term. -/
