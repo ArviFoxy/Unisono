@@ -1031,10 +1031,28 @@ above its former level, even if every decision drains at full speed. -/
 def retainedRise (p : DerivedParams K) (rise : K) (i : Nat) : K :=
   sMax s0 (sSub rise (sMul (AlgScalar.ofNat i) (sMax s0 (drainStep p))))
 
-/-- Price the delay that cannot be unwound during the next history window.
-The current forecast already pays for the first round. For later decisions
-use the old command as the tracking reference in case the burst ends.
-This is a price on commands, independent of actual delivery or playback. -/
+/-- Beyond the reported window, integrate the price of the remaining
+rise from the first omitted decision until it drains. The integral
+underestimates the discrete sum. Limit the additional charge to the
+price of one round of missed frames, even when descent is impossible. -/
+def carryTail (limit linear quadratic step z : K) : K :=
+  let area := sMul (sMul z z)
+    (sAdd (sMul (sQ 1 2) linear) (sMul (sQ 1 3) (sMul quadratic z)))
+  if AlgScalar.lt s0 step then sMin limit (sDiv area step)
+  else if AlgScalar.lt s0 area then limit else s0
+
+/-- After the last explicitly priced decision, reserve for the part
+of the rise outside the same discount range as the refill charge.
+A smooth increase inside that range pays only the explicit window. -/
+def beyondWindow (cfg : AlgConfig H R K) (p : DerivedParams K) (rise : K) : K :=
+  carryTail (sMax s0 (sMul p.weights.missed cfg.rate))
+    (sMax s0 p.weights.latency) (sMax s0 p.weights.tracking) (sMax s0 (drainStep p))
+    (retainedRise p (sSub rise (discountRoom p)) (max 1 p.knobs.ermWindow + 1))
+
+/-- Price the next history window exactly and the remaining descent with
+a capped integral. The current forecast pays for the first round. Use
+the old command as the tracking reference in case the burst ends. This
+is a price on commands, independent of actual delivery or playback. -/
 def retentionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
   if allowDownwardJump cfg p || !AlgScalar.lt s0 (bufferCost cfg p prev next) then s0
@@ -1045,7 +1063,7 @@ def retentionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
         let x := retainedRise p rise (i+1)
         sAdd acc (sMul x (sAdd (sMax s0 p.weights.latency)
           (sMul (sMax s0 p.weights.tracking) x)))) s0
-      sAdd total cost) s0
+      sAdd total (sAdd cost (beyondWindow cfg p rise))) s0
 
 /-- When descent is rate limited, cap the speed charge at a full
 round's price for the proposed increases. A pure descent then pays

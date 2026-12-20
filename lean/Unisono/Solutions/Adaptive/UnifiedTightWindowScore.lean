@@ -26,7 +26,140 @@ namespace Unisono.Solutions.Tight
 open Finset Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
-variable {H : Type} {R : ℕ} [DecidableEq H]
+variable {H : Type} {R : ℕ}
+
+/-! ## How closely the integral prices the remaining revisions -/
+
+section Descent
+
+/-- Price a single revision at the residual delay above its reference. -/
+def revisionCost (l q z : ℝ) : ℝ := z * (l + q * z)
+
+theorem revisionCost_mono {l q x y : ℝ} (hl : 0 ≤ l) (hq : 0 ≤ q)
+    (hx : 0 ≤ x) (h : x ≤ y) : revisionCost l q x ≤ revisionCost l q y :=
+  mul_le_mul h (add_le_add le_rfl (mul_le_mul_of_nonneg_left h hq))
+    (add_nonneg hl (mul_nonneg hq hx)) (hx.trans h)
+
+private theorem descentArea_step {l q d x : ℝ}
+    (hl : 0 ≤ l) (hq : 0 ≤ q) (hd : 0 ≤ d) (hx : 0 ≤ x) :
+    let y := max 0 (x - d)
+    revisionCost l q y * d + descentArea l q y ≤ descentArea l q x ∧
+      descentArea l q x ≤ revisionCost l q x * d + descentArea l q y := by
+  intro y
+  by_cases he : d ≤ x
+  · rw [show y = x - d from max_eq_right (sub_nonneg.mpr he)]
+    have a := mul_nonneg (mul_self_nonneg d) hl
+    have b := mul_nonneg (mul_nonneg (mul_self_nonneg d) hq) (sub_nonneg.mpr he)
+    have c := mul_nonneg (mul_nonneg (mul_self_nonneg d) hq) hd
+    unfold revisionCost descentArea
+    constructor <;> linarith only [a,b,c]
+  rw [show y = 0 from max_eq_left (sub_nonpos.mpr (le_of_not_ge he))]
+  have h := mul_le_mul_of_nonneg_left (le_of_not_ge he)
+    (show 0 ≤ revisionCost l q x from mul_nonneg hx (add_nonneg hl (mul_nonneg hq hx)))
+  have ha := descentArea_nonneg hl hq hx
+  unfold revisionCost descentArea at *
+  constructor
+  · linarith only [ha]
+  · linarith only [h, mul_nonneg (mul_self_nonneg x) hl,
+      mul_nonneg (mul_self_nonneg x) (mul_nonneg hq hx)]
+
+/-- The two endpoint prices sandwich the change in the capped reserve.
+Even a stalled descent is covered without dividing by zero. -/
+theorem carryTail_step {b l q d x : ℝ}
+    (hl : 0 ≤ l) (hq : 0 ≤ q) (hd : 0 ≤ d) (hx : 0 ≤ x) :
+    let y := max 0 (x - d)
+    carryTail b l q d x ≤ revisionCost l q x + carryTail b l q d y ∧
+      min b (revisionCost l q y + carryTail b l q d y) ≤ carryTail b l q d x := by
+  intro y
+  have hc : 0 ≤ revisionCost l q x := mul_nonneg hx (add_nonneg hl (mul_nonneg hq hx))
+  rw [carryTail_eq, carryTail_eq]
+  by_cases hp : 0 < d
+  · rw [ite_eq_left hp, ite_eq_left hp]
+    obtain ⟨h₁,h₂⟩ := descentArea_step hl hq hd hx
+    constructor
+    · rw [← min_add_add_left]
+      refine le_min ((min_le_left ..).trans (le_add_of_nonneg_left hc))
+        (min_le_of_right_le ((div_le_iff₀ hp).mpr ?_))
+      rw [add_mul, div_mul_cancel₀ _ hp.ne']
+      exact h₂
+    · refine le_min (min_le_left ..) (min_le_of_right_le ?_)
+      refine (add_le_add le_rfl (min_le_right ..)).trans ((le_div_iff₀ hp).mpr ?_)
+      rw [add_mul, div_mul_cancel₀ _ hp.ne']
+      exact h₁
+  have h0 : d = 0 := le_antisymm (le_of_not_gt hp) hd
+  rw [show y = x by rw [show y = max 0 (x-d) from rfl, h0, sub_zero, max_eq_right hx],
+    ite_eq_right hp]
+  refine ⟨le_add_of_nonneg_left hc, ?_⟩
+  split
+  · exact min_le_left ..
+  next ha =>
+    refine min_le_of_right_le (add_le_of_nonpos_left ?_)
+    by_cases hz : x = 0
+    · rw [hz, revisionCost, zero_mul]
+    have hxx := mul_pos (hx.lt_of_ne (Ne.symm hz)) (hx.lt_of_ne (Ne.symm hz))
+    apply le_of_mul_le_mul_left _ (hx.lt_of_ne (Ne.symm hz))
+    unfold revisionCost
+    unfold descentArea at ha
+    linarith only [le_of_not_gt ha, mul_nonneg hxx.le hl]
+
+private theorem reserve_sum {b : ℝ} (f a : ℕ → ℝ)
+    (hn : ∀ i, 0 ≤ f i) (h : ∀ i, a i ≤ f i + a (i+1) ∧
+      min b (f (i+1) + a (i+1)) ≤ a i) (n : ℕ) :
+    a 0 ≤ (∑ i ∈ range n, f i) + a n ∧
+      min b ((∑ i ∈ range n, f i) + f n + a n) ≤ f 0 + a 0 := by
+  induction n with
+  | zero =>
+    rw [sum_range_zero, zero_add, zero_add]
+    exact ⟨le_rfl, min_le_right ..⟩
+  | succ n ih =>
+    rw [sum_range_succ, add_assoc (∑ i ∈ range n, f i) (f n) (a _),
+      add_assoc _ (f (n+1)) (a (n+1))]
+    refine ⟨ih.1.trans (add_le_add le_rfl (h n).1), le_trans ?_ ih.2⟩
+    refine le_min (min_le_left ..) ?_
+    have hp := add_nonneg (sum_nonneg (fun i _ => hn i) (s := range n)) (hn n)
+    refine le_trans ?_ (add_le_add le_rfl (h n).2)
+    rw [← min_add_add_left]
+    exact le_min ((min_le_left ..).trans (le_add_of_nonneg_left hp)) (min_le_right ..)
+
+/-- Residual delay above the smooth discount, starting at the first omitted
+revision. The gap between the capped discrete charge and the integral is at most
+one such revision. An unfinished descent keeps its residual reserve. -/
+theorem beyondWindow_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (rise : ℝ) (n : ℕ) :
+    let k := max 1 p.knobs.ermWindow + 1
+    let z := fun i => retainedRise p (rise - discountRoom p) (k + i)
+    let l := max 0 p.weights.latency
+    let q := max 0 p.weights.tracking
+    let b := max 0 (p.weights.missed * cfg.rate)
+    let a := carryTail b l q (max 0 (drainStep p)) (z n)
+    let s := ∑ i ∈ range n, revisionCost l q (z i)
+    beyondWindow cfg p rise ≤ s + a ∧
+      min b (s + a) ≤ beyondWindow cfg p rise + revisionCost l q (z 0) := by
+  intro k z l q b a s
+  let d := max 0 (drainStep p)
+  have hd : 0 ≤ d := le_max_left ..
+  have hz (i : ℕ) : 0 ≤ z i := le_max_left ..
+  have hs (i : ℕ) : z (i+1) = max 0 (z i - d) := by
+    change max 0 (rise - discountRoom p - ((k + i + 1 : ℕ) : ℝ) * d) =
+      max 0 (max 0 (rise - discountRoom p - ((k + i : ℕ) : ℝ) * d) - d)
+    rw [Nat.cast_add (k+i), Nat.cast_one, add_mul, one_mul, ← sub_sub,
+      ← max_sub_sub_right, ← max_assoc, max_eq_left (sub_nonpos.mpr hd)]
+  have hl : 0 ≤ l := le_max_left ..
+  have hq : 0 ≤ q := le_max_left ..
+  have h := reserve_sum (b := b) (fun i => revisionCost l q (z i))
+    (fun i => carryTail b l q d (z i))
+    (fun i => mul_nonneg (hz i) (add_nonneg hl (mul_nonneg hq (hz i)))) (fun i => by
+      rw [hs i]
+      exact carryTail_step hl hq hd (hz i)) n
+  refine ⟨h.1, ?_⟩
+  rw [add_comm (beyondWindow ..)]
+  exact le_trans (min_le_min le_rfl (add_le_add
+    (le_add_of_nonneg_right (mul_nonneg (hz n) (add_nonneg hl (mul_nonneg hq (hz n)))))
+    le_rfl)) h.2
+
+end Descent
+
+variable [DecidableEq H]
 
 /-- At this sender state, changing the level or the time of the next
 announcement cannot admit a blocked receiver. A new RTT can change the state. -/

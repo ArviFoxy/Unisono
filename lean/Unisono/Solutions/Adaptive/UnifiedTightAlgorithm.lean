@@ -171,6 +171,72 @@ theorem unifiedWorld_clock_sub_lt_phys [DecidableEq H] (dep : Deployment H R)
 
 end Helpers
 
+/-! ## Pricing a rate-limited descent after the feedback window -/
+
+section Descent
+
+/-- Accumulated price in units of delay, before dividing by the step per revision. -/
+def descentArea (l q z : ℝ) : ℝ := z * z * (1 / 2 * l + 1 / 3 * (q * z))
+
+theorem carryTail_eq (b l q d z : ℝ) :
+    carryTail b l q d z =
+      if 0 < d then min b (descentArea l q z / d)
+      else if 0 < descentArea l q z then b else 0 := by
+  have h2 : (sQ 1 2 : ℝ) = 1 / 2 := by
+    change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) = _
+    norm_num
+  have h3 : (sQ 1 3 : ℝ) = 1 / 3 := by
+    change ((1 : ℤ) : ℝ) / ((3 : ℕ) : ℝ) = _
+    norm_num
+  unfold carryTail
+  rw [h2, h3]
+  change (if decide (0 < d) then min b (descentArea l q z / d)
+    else if decide (0 < descentArea l q z) then b else 0) = _
+  simp only [decide_eq_true_eq]
+
+theorem descentArea_nonneg {l q z : ℝ} (hl : 0 ≤ l) (hq : 0 ≤ q) (hz : 0 ≤ z) :
+    0 ≤ descentArea l q z :=
+  mul_nonneg (mul_self_nonneg z) (add_nonneg (mul_nonneg (by norm_num) hl)
+    (mul_nonneg (by norm_num) (mul_nonneg hq hz)))
+
+private theorem carryTail_mono {b l q d x y : ℝ}
+    (hb : 0 ≤ b) (hl : 0 ≤ l) (hq : 0 ≤ q) (hx : 0 ≤ x) (h : x ≤ y) :
+    carryTail b l q d x ≤ carryTail b l q d y := by
+  have ha : descentArea l q x ≤ descentArea l q y :=
+    mul_le_mul (mul_self_le_mul_self hx h)
+      (add_le_add le_rfl (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left h hq)
+        (by norm_num)))
+      (add_nonneg (mul_nonneg (by norm_num) hl)
+        (mul_nonneg (by norm_num) (mul_nonneg hq hx))) (mul_self_nonneg _)
+  rw [carryTail_eq, carryTail_eq]
+  split
+  next hd => exact min_le_min le_rfl (div_le_div_of_nonneg_right ha hd.le)
+  split
+  next hp => exact (ite_eq_left (hp.trans_le ha)).symm.le
+  split
+  · exact hb
+  · exact le_rfl
+
+theorem beyondWindow_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    Monotone (beyondWindow cfg p) := by
+  intro x y h
+  exact carryTail_mono (le_max_left ..) (le_max_left ..) (le_max_left ..)
+    (le_max_left ..) (max_le_max le_rfl (sub_le_sub (sub_le_sub h le_rfl) le_rfl))
+
+theorem beyondWindow_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (rise : ℝ) :
+    0 ≤ beyondWindow cfg p rise := by
+  unfold beyondWindow
+  rw [carryTail_eq]
+  split
+  next hd =>
+    exact le_min (le_max_left ..) (div_nonneg
+      (descentArea_nonneg (le_max_left ..) (le_max_left ..) (le_max_left ..)) hd.le)
+  split
+  · exact le_max_left ..
+  · exact le_rfl
+
+end Descent
+
 /-! ## Section 3: Direct sender-incident audio transport (`CarriesFramesOn`) -/
 
 section CarriesFrames

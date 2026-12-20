@@ -3491,15 +3491,16 @@ private theorem sum_retention_range (f : ℕ → ℝ) (n : ℕ) :
     rfl
 
 omit [DecidableEq H] in
-/-- Price the next window of possible revisions, starting one revision
-after the current decision. No cost here is an observed playback cost. -/
+/-- Price the next window of revisions exactly, followed by the capped
+descent price. No cost here is an observed playback cost. -/
 theorem retentionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
     retentionPrice cfg p prev x =
       if allowDownwardJump cfg p ∨ bufferCost cfg p prev x ≤ 0 then 0
-      else ∑ r, ∑ i ∈ Finset.range (max 1 p.knobs.ermWindow),
+      else ∑ r, ((∑ i ∈ Finset.range (max 1 p.knobs.ermWindow),
         let z := retainedRise p (x r - assocGet prev r 0) (i+1)
-        z * (max 0 p.weights.latency + max 0 p.weights.tracking * z) := by
+        z * (max 0 p.weights.latency + max 0 p.weights.tracking * z)) +
+          beyondWindow cfg p (x r - assocGet prev r 0)) := by
   have he : AlgScalar.lt s0 (bufferCost cfg p prev x) = false ↔
       bufferCost cfg p prev x ≤ 0 := decide_eq_false_iff_not.trans not_lt
   unfold retentionPrice
@@ -3508,7 +3509,8 @@ theorem retentionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   · rfl
   rw [foldl_sum_finRange]
   refine Finset.sum_congr rfl fun r _ => ?_
-  exact sum_retention_range _ _
+  exact congrArg (fun a => a + beyondWindow cfg p (x r - assocGet prev r 0))
+    (sum_retention_range _ _)
 
 omit [DecidableEq H] in
 theorem retentionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -3516,9 +3518,9 @@ theorem retentionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   rw [retentionPrice_eq]
   split
   · exact le_rfl
-  exact Finset.sum_nonneg fun _ _ => Finset.sum_nonneg fun _ _ =>
-    mul_nonneg (le_max_left ..) (add_nonneg (le_max_left ..)
-      (mul_nonneg (le_max_left ..) (le_max_left ..)))
+  refine Finset.sum_nonneg fun r _ => add_nonneg ?_ (beyondWindow_nonneg cfg p _)
+  exact Finset.sum_nonneg fun _ _ => mul_nonneg (le_max_left ..)
+    (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..)))
 
 omit [DecidableEq H] in
 theorem retentionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -3532,7 +3534,8 @@ theorem retentionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     have hy : ¬ (allowDownwardJump cfg p ∨ bufferCost cfg p prev y ≤ 0) :=
       fun h' => hc (h'.imp_right ((bufferCost_mono cfg p prev hp h).trans ·))
     rw [retentionPrice_eq, ite_eq_right hy]
-    refine Finset.sum_le_sum fun r _ => Finset.sum_le_sum fun i _ => ?_
+    refine Finset.sum_le_sum fun r _ => add_le_add (Finset.sum_le_sum fun i _ => ?_)
+      (beyondWindow_mono cfg p (sub_le_sub (h r) le_rfl))
     have hz : retainedRise p (x r - assocGet prev r 0) (i+1) ≤
         retainedRise p (y r - assocGet prev r 0) (i+1) :=
       max_le_max le_rfl (sub_le_sub (sub_le_sub (h r) le_rfl) le_rfl)

@@ -2060,7 +2060,8 @@ private theorem measurable_retentionPrice (cfg : AlgConfig H R ℝ) (p : Derived
       measurable_const.max (hr.sub measurable_const)
     exact measurable_snd.add ((hx.mul (measurable_const.add (measurable_const.mul hx))).comp
       measurable_fst)
-  exact measurable_snd.add (hc.comp measurable_fst)
+  have ht := (beyondWindow_mono cfg p).measurable.comp hr
+  exact measurable_snd.add ((hc.add ht).comp measurable_fst)
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_jumpThreshold (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)

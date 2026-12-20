@@ -1440,6 +1440,86 @@ theorem sender_retainedRise_le (n m : ℕ) (r : Fin R) :
   rw [max_eq_right (show 0 ≤ drainStep p from drain_nonneg dep la c hk)]
   exact max_le_max le_rfl (by linarith only [h])
 
+omit hk [DecidableEq H] in
+/-- Match each term after the feedback window to just one actual
+revision, irrespective of the number of intervening sender events. -/
+private theorem sum_after_revisions (rev : ℕ → Bool) (k m : ℕ) (f g : ℕ → ℝ)
+    (h : ∀ i, rev i = true → k ≤ ∑ j ∈ Finset.range i, (rev j).toNat →
+      f ((∑ j ∈ Finset.range i, (rev j).toNat) - k) ≤ g i) :
+    let count := fun i => ∑ j ∈ Finset.range i, (rev j).toNat
+    ∑ j ∈ Finset.range (count m - k), f j ≤
+      ∑ i ∈ Finset.range m, if rev i = true ∧ k ≤ count i then g i else 0 := by
+  intro count
+  induction m with
+  | zero =>
+    simp only [count, Finset.range_zero, Finset.sum_empty, Nat.zero_sub, le_refl]
+  | succ m ih =>
+    have hs : count (m+1) = count m + (rev m).toNat := Finset.sum_range_succ _ _
+    rw [Finset.sum_range_succ _ m]
+    split
+    next hr =>
+      have hc : count (m+1) - k = count m - k + 1 := by
+        rw [hs, hr.1, Bool.toNat_true]
+        omega
+      rw [hc, Finset.sum_range_succ]
+      exact add_le_add ih (h m hr.1 hr.2)
+    next hr =>
+      have hc : count (m+1) - k = count m - k := by
+        rw [hs]
+        cases he : rev m with
+        | false => rw [Bool.toNat_false, add_zero]
+        | true =>
+          have hlt : count m < k := Nat.lt_of_not_ge fun hle => hr ⟨he,hle⟩
+          rw [Bool.toNat_true]
+          omega
+      rw [hc, add_zero]
+      exact ih
+
+/-- On any sender path with rate-limited descent, the extra charge for
+one rise is covered by the command increments still present at later
+revisions plus a terminal reserve. Both measure excess above the old
+command plus its smooth refill discount. This makes no assumption about delivery. -/
+theorem sender_beyondWindow_le (n m : ℕ) (r : Fin R) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := senderAt dep la c kn w
+    let level := fun j => assocGet (s j).levels r 0
+    let rev := fun i => revised (s (n+1+i)).levels (s (n+1+i+1)).levels
+    let count := fun i => ∑ j ∈ Finset.range i, (rev j).toNat
+    let k := max 1 p.knobs.ermWindow
+    let l := max 0 p.weights.latency
+    let q := max 0 p.weights.tracking
+    let rise := level (n+1) - level n
+    let rem := retainedRise p (rise - discountRoom p) (k + 1 + (count m - k))
+    allowDownwardJump cfg p = false →
+      beyondWindow cfg p rise ≤
+        (∑ i ∈ Finset.range m, if rev i = true ∧ k ≤ count i then
+          revisionCost l q (max 0 (level (n+1+i+1) - level n - discountRoom p)) else 0) +
+        carryTail (max 0 (p.weights.missed * cfg.rate)) l q (max 0 (drainStep p)) rem := by
+  intro cfg p s level rev count k l q rise rem hd
+  refine (beyondWindow_bounds cfg p rise (count m - k)).1.trans (add_le_add ?_ le_rfl)
+  refine sum_after_revisions rev k m
+    (fun j => revisionCost l q (retainedRise p (rise - discountRoom p) (k + 1 + j)))
+    (fun i => revisionCost l q (max 0 (level (n+1+i+1) - level n - discountRoom p))) ?_
+  intro i hr hi
+  change k ≤ count i at hi
+  have hs : count (i+1) = count i + (rev i).toNat := Finset.sum_range_succ _ _
+  have he : k + 1 + (count i - k) = count (i+1) := by
+    rw [hs, hr, Bool.toNat_true]
+    omega
+  refine revisionCost_mono (le_max_left ..) (le_max_left ..) (le_max_left ..) ?_
+  change retainedRise p (rise - discountRoom p) (k + 1 + (count i - k)) ≤ _
+  rw [he]
+  have ht : retainedRise p rise (count (i+1)) ≤ max 0 (level (n+1+i+1) - level n) :=
+    sender_retainedRise_le dep la c hk w n (i+1) r hd
+  have hroom : 0 ≤ discountRoom p := le_max_left ..
+  change max 0 (rise - discountRoom p - (count (i+1) : ℝ) * max 0 (drainStep p)) ≤ _
+  rw [sub_right_comm]
+  refine max_le (le_max_left ..) ((sub_le_sub
+    ((le_max_right ..).trans ht) (le_refl (discountRoom p))).trans ?_)
+  rw [← max_sub_sub_right]
+  exact max_le ((sub_nonpos.mpr hroom).trans (le_max_left ..)) (le_max_right ..)
+
 /-- An actual level increase either remains stored or replaces delay
 released by a previous switch. Charge each possible release once. -/
 theorem sender_addedDelay_le (hR : 0 < R) (n : ℕ) :
