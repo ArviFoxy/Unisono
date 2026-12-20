@@ -336,15 +336,15 @@ def disruptionMoments : K × K × K :=
 
 /-- Per remote, in frames per second. Count work on the capture clock
 once. A busy clipped callback either inherits a busy capture or sees an
-increase before the next capture. Each jump count costs at most twice
-the deterministic grid count. The last term pays for FIFO spill. -/
+increase before the next capture. Right continuity lets each of these
+two counts charge the jump rate once. The last term pays for FIFO spill. -/
 def disruptionRates (rate : K) (block : Nat) : K × K × K :=
   let (load,jumps,moment) : K × K × K := disruptionMoments
   let b := AlgScalar.ofNat block
   let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv b rate)
   let gap2 := sMul gap gap
   let scale := sMul b (sExp (sMul (sQ 2 1) maxClockLogRateK))
-  (sMul scale (sDiv load gap), sMul scale (sMul (sQ 4 1) jumps),
+  (sMul scale (sDiv load gap), sMul scale (sMul (sQ 2 1) jumps),
    sMul (sMul rate (sExp maxClockLogRateK)) (sDiv moment (sMul gap2 gap2)))
 
 /-- For a standard Gaussian split innovation, integrate the envelope

@@ -2279,7 +2279,7 @@ private theorem longRun_mono_eventually {f g : Time → ℝ≥0∞} (h : ∀ᶠ 
   limsup_le_limsup (h.mono fun T hT => ENNReal.div_le_div_right hT _)
     (by isBoundedDefault) (by isBoundedDefault)
 
-private theorem longRun_ofReal_linear_add_const_le (a b : ℝ) :
+theorem longRun_ofReal_linear_add_const_le (a b : ℝ) :
     longRun (fun T => ENNReal.ofReal (a * T + b)) ≤ ENNReal.ofReal a := by
   unfold longRun
   have htend : Tendsto (fun T : Time => ENNReal.ofReal (a * T + b) / ENNReal.ofReal T)

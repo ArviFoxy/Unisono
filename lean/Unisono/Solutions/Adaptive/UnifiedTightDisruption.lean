@@ -22,7 +22,7 @@ the next capture. The capture clock pays the workload charge once.
 @[expose] public noncomputable section
 
 namespace Unisono.Solutions.Tight.Exposure
-open MeasureTheory Finset Filter
+open MeasureTheory Finset Filter Topology
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorld.PathSample
 open Unisono.Spec.UnifiedWorldKernel (sQ maxClockLogRateK maxClockLogRateK_eq)
@@ -284,115 +284,235 @@ private def atCapture (X : UnifiedSpace H R → Time → ℝ) (s : ℝ) (T : Tim
   ∫⁻ p, (((range (blocks dep T)).filter fun b =>
     0 < backlog (X p) (sample dep s p b)).card : ℝ≥0∞) ∂unifiedMeasure
 
-private theorem capture_bound (X : UnifiedSpace H R → Time → ℝ)
-    (ht : ∀ p, Tame (X p)) (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X)
-    {s l j : ℝ} (hs : 0 ≤ s) (hl : 0 ≤ l) (hj : 0 ≤ j)
-    (hinc : ∀ u v : Time, u ≤ v →
-      (∫⁻ p, ENNReal.ofReal (X p v - X p u) ∂unifiedMeasure ≤ ENNReal.ofReal (l * (v-u))) ∧
-      unifiedMeasure {p | X p u < X p v} ≤ ENNReal.ofReal (j * (v-u))) :
-    longRun (atCapture dep X s) ≤ ENNReal.ofReal (Real.exp (2*maxClockLogRate) * (l / gap dep + 2*j)) := by
-  have hr := dep.rate_pos
-  have hc : 0 ≤ initial dep s := by unfold initial speed; positivity
-  have hlo (p : UnifiedSpace H R) : 0 ≤ sample dep s p 0 :=
-    add_nonneg (stamp_bounds dep p _).1 hs
-  have hhi (p : UnifiedSpace H R) : sample dep s p 0 ≤ 0 + initial dep s := by
-    simpa only [mul_zero] using sample_hi dep s p (T := 0) le_rfl 0 (Nat.zero_le _)
-  exact longRun_cox_busy_of_inc_jump (P := unifiedMeasure) ht hm
-    (fun t => (measurable_pi_apply t).comp hx.path)
-    (t := sample dep s) (t0 := 0) hc (gap_pos dep) (hx.busy measurable_const)
-    hlo hhi (sample_step dep s) (M := blocks dep)
-    (c_M := dep.rate * speed) (C_M := 1) (α_hi := Real.exp (2*maxClockLogRate))
-    (by unfold speed; positivity) zero_le_one (Real.exp_pos _).le hc
-    (blocks_bound dep) (fun T hT p => by rw [zero_add]; exact sample_hi dep s p hT _ le_rfl)
-    hl hj hinc
-
 private def jumpsAt (X : UnifiedSpace H R → Time → ℝ) (s : ℝ) (T : Time) :=
   ∫⁻ p, (((range (blocks dep T)).filter fun b =>
     X p (sample dep s p b) < X p (sample dep s p (b+1))).card : ℝ≥0∞) ∂unifiedMeasure
 
-/-- Project increments on the random clock to deterministic grid cells.
-The expected count uses only the fixed-time jump bound. -/
+/-- Disjoint index intervals with strict net growth each contain a
+distinct grid increment. Equal rounded endpoints are harmless. -/
+private theorem count_grid (Y : ℕ → ℝ) (g : ℕ → ℕ) (hg : Monotone g) {M N : ℕ}
+    (hN : g M ≤ N) (S : Finset ℕ) (hs : S ⊆ range M)
+    (h : ∀ b ∈ S, Y (g b) < Y (g (b+1))) :
+    S.card ≤ ((range N).filter fun k => Y k < Y (k+1)).card := by
+  have step (b : ℕ) (hb : b ∈ S) :
+      ∃ k, g b ≤ k ∧ k < g (b+1) ∧ Y k < Y (k+1) := by
+    by_contra! hn
+    have aux (k : ℕ) (lo : g b ≤ k) (hi : k ≤ g (b+1)) : Y k ≤ Y (g b) := by
+      induction k, lo using Nat.le_induction with
+      | base => exact le_rfl
+      | succ k hk ih => exact (hn k hk hi).trans (ih (Nat.le_of_succ_le hi))
+    exact (h b hb).not_ge (aux _ (hg (Nat.le_succ b)) le_rfl)
+  choose! f hf using step
+  have ordered {b c : ℕ} (hb : b ∈ S) (hc : c ∈ S) (lt : b < c) : f b < f c :=
+    (hf b hb).2.1.trans_le ((hg (show b+1 ≤ c from lt)).trans (hf c hc).1)
+  refine card_le_card_of_injOn f (fun b hb => ?_) fun b hb c hc he => ?_
+  · have hlim : b+1 ≤ M := mem_range.mp (hs hb)
+    exact mem_filter.mpr ⟨mem_range.mpr ((hf b hb).2.1.trans_le
+      ((hg hlim).trans hN)), (hf b hb).2.2⟩
+  · exact le_antisymm (le_of_not_gt fun h => (ordered hc hb h).ne he.symm)
+      (le_of_not_gt fun h => (ordered hb hc h).ne he)
+
+private def mesh (u : ℝ) (n : ℕ) := u / ((n+1 : ℕ) : ℝ)
+private def slot (u : ℝ) (n : ℕ) (x : ℝ) := ⌈x / mesh u n⌉₊
+private def tick (u : ℝ) (n k : ℕ) := (k : ℝ) * mesh u n
+
+private theorem mesh_pos {u : ℝ} (hu : 0 < u) (n : ℕ) : 0 < mesh u n := by
+  unfold mesh
+  positivity
+
+private theorem tick_ge {u : ℝ} (hu : 0 < u) (x : ℝ) (n : ℕ) :
+    x ≤ tick u n (slot u n x) :=
+  (div_le_iff₀ (mesh_pos hu n)).mp (Nat.le_ceil _)
+
+private theorem tick_limit {u x : ℝ} (hu : 0 < u) (hx : 0 ≤ x) :
+    Tendsto (fun n => tick u n (slot u n x)) atTop (𝓝[Set.Ici x] x) := by
+  have hm : Tendsto (mesh u) atTop (𝓝 0) :=
+    (tendsto_const_div_atTop_nhds_zero_nat u).comp (tendsto_add_atTop_nat 1)
+  have hi : Tendsto (fun n => x + mesh u n) atTop (𝓝 x) := by
+    simpa only [add_zero] using hm.const_add x
+  refine tendsto_nhdsWithin_iff.mpr ⟨tendsto_of_tendsto_of_tendsto_of_le_of_le
+    tendsto_const_nhds hi (tick_ge hu x) ?_, Eventually.of_forall (tick_ge hu x)⟩
+  intro n
+  have hp := mesh_pos hu n
+  have h := mul_lt_mul_of_pos_right (Nat.ceil_lt_add_one (div_nonneg hx hp.le)) hp
+  rw [add_mul, div_mul_cancel₀ _ hp.ne', one_mul] at h
+  exact h.le
+
+/-- A finite family of strict increases survives all sufficiently fine
+right roundings. The required precision can depend on the whole path. -/
+private theorem jumps_eventually (X : ℝ → ℝ) (hm : Monotone X)
+    (hr : ∀ x, ContinuousWithinAt X (Set.Ici x) x)
+    (t : ℕ → ℝ) (ht : Monotone t) (h0 : 0 ≤ t 0) {u : ℝ} (hu : 0 < u)
+    {M : ℕ} (hM : t M ≤ u) :
+    ∀ᶠ n in atTop, ((range M).filter fun b => X (t b) < X (t (b+1))).card ≤
+      ((range (n+1)).filter fun k => X (tick u n k) < X (tick u n (k+1))).card := by
+  let S := (range M).filter fun b => X (t b) < X (t (b+1))
+  have hev : ∀ᶠ n in atTop, ∀ b ∈ S,
+      X (tick u n (slot u n (t b))) < X (tick u n (slot u n (t (b+1)))) := by
+    refine (eventually_all_finset S).mpr fun b hb => ?_
+    have h := (hr (t b)).tendsto.comp (tick_limit hu (h0.trans (ht (Nat.zero_le b))))
+    filter_upwards [h.eventually (Iio_mem_nhds (mem_filter.mp hb).2)] with n hn
+    exact lt_of_lt_of_le hn (hm (tick_ge hu _ n))
+  filter_upwards [hev] with n hn
+  have hg : Monotone (fun b => slot u n (t b)) := fun _ _ h =>
+    Nat.ceil_mono (div_le_div_of_nonneg_right (ht h) (mesh_pos hu n).le)
+  refine count_grid (fun k => X (tick u n k)) _ hg ?_ S (filter_subset _ _) hn
+  apply Nat.ceil_le.mpr
+  rw [div_le_iff₀ (mesh_pos hu n), mesh, mul_div_cancel₀ _ (by positivity : ((n+1:ℕ) : ℝ) ≠ 0)]
+  exact hM
+
+/-- Integrate on deterministic grids first. Fatou permits each path
+to need a different resolution, with no independence of clock and work. -/
 private theorem jump_grid (X : UnifiedSpace H R → Time → ℝ)
     (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X)
     {s j : ℝ} (hs : 0 ≤ s)
     (hinc : ∀ u v : Time, u ≤ v →
       unifiedMeasure {p | X p u < X p v} ≤ ENNReal.ofReal (j * (v-u)))
-    (T : Time) (K : ℕ) (hk : ∀ p, sample dep s p (blocks dep T) ≤ (K:ℝ) * gap dep) :
-    jumpsAt dep X s T ≤ ENNReal.ofReal (2*j*(((K+1:ℕ):ℝ) * gap dep)) := by
-  let tick := fun k : ℕ => 0 + (k:ℝ) * gap dep
-  let event := fun k : ℕ => {p | X p (tick k) < X p (tick (k+1))}
-  let fee := fun k : ℕ => (event k).indicator (fun _ => (1 : ℝ≥0∞))
+    (T : Time) {u : ℝ} (hu : 0 < u)
+    (hk : ∀ p, sample dep s p (blocks dep T) ≤ u) :
+    jumpsAt dep X s T ≤ ENNReal.ofReal (j * u) := by
+  let event := fun n k : ℕ => {p | X p (tick u n k) < X p (tick u n (k+1))}
+  let fee := fun n k : ℕ => (event n k).indicator (fun _ => (1 : ℝ≥0∞))
+  let count := fun n p => ∑ k ∈ range (n+1), fee n k p
   have hmeas (t : Time) : Measurable fun p => X p t := (measurable_pi_apply t).comp hx.path
-  have hset (k : ℕ) : MeasurableSet (event k) := measurableSet_lt (hmeas _) (hmeas _)
-  have hg := gap_pos dep
-  have hterm (k : ℕ) : (∫⁻ p, fee k p ∂unifiedMeasure) ≤ ENNReal.ofReal (j * gap dep) := by
-    unfold fee
-    rw [lintegral_indicator_const (hset k), one_mul]
-    have he : tick (k+1) - tick k = gap dep := by unfold tick; push_cast; ring
-    exact (hinc _ _ (sub_nonneg.mp (he.symm ▸ hg.le : 0 ≤ tick (k+1) - tick k))).trans_eq
-      (by rw [he])
-  have hc (p : UnifiedSpace H R) :
-      (((range (blocks dep T)).filter fun b =>
-        X p (sample dep s p b) < X p (sample dep s p (b+1))).card : ℝ≥0∞) ≤
-        2 * ∑ k ∈ range (K+1), fee k p := by
-    have he : ∑ k ∈ range (K+1), fee k p =
-        (((range (K+1)).filter fun k => X p (tick k) < X p (tick (k+1))).card : ℝ≥0∞) := by
-      simp only [fee,Set.indicator,event,Set.mem_ofPred_eq,← sum_filter,sum_const,nsmul_eq_mul,mul_one]
-    rw [he]
-    have h := card_jump_random_times_le_two_mul_grid (hm p) hg
-      (add_nonneg (stamp_bounds dep p 0).1 hs) (sample_step dep s p)
-      (show sample dep s p (blocks dep T) ≤ 0 + (K:ℝ)*gap dep by rw [zero_add]; exact hk p)
-    exact_mod_cast h
-  refine (lintegral_mono hc).trans ?_
-  rw [lintegral_const_mul' _ _ (by finiteness), lintegral_finsetSum _
-    (fun k _ => measurable_const.indicator (hset k))]
-  refine (mul_le_mul_right (sum_le_sum fun k _ => hterm k) _).trans_eq ?_
-  rw [sum_const,card_range,nsmul_eq_mul,← ENNReal.ofReal_natCast,
-    ← ENNReal.ofReal_mul (Nat.cast_nonneg _),← ENNReal.ofReal_ofNat,
-    ← ENNReal.ofReal_mul (by norm_num : (0:ℝ) ≤ 2)]
-  congr 1
-  ring
+  have hset (n k : ℕ) : MeasurableSet (event n k) := measurableSet_lt (hmeas _) (hmeas _)
+  have hfee (n k : ℕ) : Measurable (fee n k) := measurable_const.indicator (hset n k)
+  have hc (n : ℕ) : Measurable (count n) := Finset.measurable_sum _ fun k _ => hfee n k
+  have hint (n : ℕ) : (∫⁻ p, count n p ∂unifiedMeasure) ≤ ENNReal.ofReal (j*u) := by
+    have hterm (k : ℕ) : (∫⁻ p, fee n k p ∂unifiedMeasure) ≤ ENNReal.ofReal (j * mesh u n) := by
+      unfold fee
+      rw [lintegral_indicator_const (hset n k), one_mul]
+      have he : tick u n (k+1) - tick u n k = mesh u n := by unfold tick; push_cast; ring
+      have hle := sub_nonneg.mp ((mesh_pos hu n).le.trans he.ge)
+      exact (hinc _ _ hle).trans_eq (by rw [he])
+    unfold count
+    rw [lintegral_finsetSum _ (fun k _ => hfee n k)]
+    refine (sum_le_sum fun k _ => hterm k).trans_eq ?_
+    rw [sum_const, card_range, nsmul_eq_mul, ← ENNReal.ofReal_natCast,
+      ← ENNReal.ofReal_mul (Nat.cast_nonneg _), mul_left_comm, mesh,
+      mul_div_cancel₀ _ (by positivity : ((n+1:ℕ) : ℝ) ≠ 0)]
+  refine le_trans ?_ ((lintegral_liminf_le (u := atTop) hc).trans
+    (liminf_le_of_le (by isBoundedDefault) fun _ h => let ⟨n,hn⟩ := h.exists; hn.trans (hint n)))
+  refine lintegral_mono fun p => le_liminf_of_le (by isBoundedDefault) ?_
+  have hm' : Monotone (sample dep s p) := monotone_nat_of_le_succ fun b =>
+    (le_add_of_nonneg_right (gap_pos dep).le).trans (sample_step dep s p b)
+  filter_upwards [jumps_eventually _ (hm p) (hx.right p) _ hm'
+    (add_nonneg (stamp_bounds dep p 0).1 hs) hu (hk p)] with n hn
+  have he : count n p = (((range (n+1)).filter fun k =>
+      X p (tick u n k) < X p (tick u n (k+1))).card : ℝ≥0∞) := by
+    simp only [count,fee,Set.indicator,event,Set.mem_ofPred_eq,← sum_filter,sum_const,nsmul_eq_mul,mul_one]
+  rw [he]
+  exact Nat.cast_le.mpr hn
 
 private theorem jump_bound (X : UnifiedSpace H R → Time → ℝ)
     (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X)
-    {s j : ℝ} (hs : 0 ≤ s) (hj : 0 ≤ j)
+    {s j : ℝ} (hs : 0 ≤ s)
     (hinc : ∀ u v : Time, u ≤ v →
       unifiedMeasure {p | X p u < X p v} ≤ ENNReal.ofReal (j * (v-u))) :
-    longRun (jumpsAt dep X s) ≤ ENNReal.ofReal (Real.exp (2*maxClockLogRate) * (2*j)) := by
+    longRun (jumpsAt dep X s) ≤ ENNReal.ofReal (Real.exp (2*maxClockLogRate) * j) := by
   have hr := dep.rate_pos
-  have hg := gap_pos dep
   let a := Real.exp (2*maxClockLogRate)
   have ha : 0 < a := Real.exp_pos _
   have hi : 0 ≤ initial dep s := by unfold initial speed; positivity
-  have hmono : Monotone (jumpsAt dep X s) := by
-    intro u v h
-    have hb : blocks dep u ≤ blocks dep v := Nat.div_le_div_right
-      (Nat.ceil_mono (mul_le_mul_of_nonneg_left h (by unfold speed; positivity)))
-    exact lintegral_mono fun _ => Nat.cast_le.mpr
-      (card_le_card (filter_subset_filter _ (range_mono hb)))
-  refine longRun_le_of_nat_bound hmono
-    (C := ENNReal.ofReal (2*j*(a + initial dep s + 2*gap dep))) ENNReal.ofReal_ne_top fun n => ?_
-  let T := (n:ℝ)+1
-  have ht : 0 ≤ T := by unfold T; positivity
-  let m := a*T + initial dep s
-  let K := ⌈m / gap dep⌉₊
-  have hk (p : UnifiedSpace H R) : sample dep s p (blocks dep T) ≤ (K:ℝ)*gap dep :=
-    (sample_hi dep s p ht _ le_rfl).trans ((div_le_iff₀ hg).mp (Nat.le_ceil _))
-  have hu : ((K+1:ℕ):ℝ) * gap dep ≤ m + 2*gap dep := by
-    have h := mul_lt_mul_of_pos_right (Nat.ceil_lt_add_one (show 0 ≤ m / gap dep by
-      unfold m; positivity)) hg
-    rw [add_mul,one_mul,div_mul_cancel₀ _ hg.ne'] at h
-    rw [Nat.cast_add,Nat.cast_one,add_mul,one_mul]
-    unfold K
-    linarith only [h]
-  refine (jump_grid dep X hm hx hs hinc T K hk).trans
-    ((ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left hu (by positivity : 0 ≤ 2*j))).trans_eq ?_)
-  change _ = ENNReal.ofReal (a * (2*j)) * (n:ℝ≥0∞) + _
-  rw [← ENNReal.ofReal_natCast,← ENNReal.ofReal_mul (by positivity),
-    ← ENNReal.ofReal_add (by positivity) (by positivity)]
-  congr 1
-  unfold m T
-  ring
+  refine le_trans ?_ (longRun_ofReal_linear_add_const_le (a*j) (j * initial dep s))
+  refine limsup_le_limsup ?_
+  filter_upwards [eventually_gt_atTop (0 : ℝ)] with T hT
+  refine ENNReal.div_le_div_right (le_trans (jump_grid dep X hm hx hs hinc T
+    (show 0 < a*T + initial dep s by positivity) (fun p => sample_hi dep s p hT.le _ le_rfl)) ?_) _
+  exact le_of_eq (congrArg ENNReal.ofReal (by ring))
+
+private def opening (X : UnifiedSpace H R → Time → ℝ) (s : ℝ) (p : UnifiedSpace H R) :=
+  ENNReal.ofReal (backlog (X p) (sample dep s p 0) / gap dep)
+
+private def transient (X : UnifiedSpace H R → Time → ℝ) (s : ℝ) (T : Time) :=
+  ∫⁻ p, min (ENNReal.ofReal ((dep.rate * speed + 1)*T)) (opening dep X s p) ∂unifiedMeasure
+
+private theorem opening_meas (X : UnifiedSpace H R → Time → ℝ) (hx : WorkMeasurable X) (s : ℝ) :
+    Measurable (opening dep X s) :=
+  ((hx.busy ((stamp_meas dep 0).add_const s)).div_const _).ennreal_ofReal
+
+/-- Use the actual jump count in the discrete backlog inequality. Only
+the work term is enlarged to the full deterministic time interval. -/
+private theorem capture_prefix (X : UnifiedSpace H R → Time → ℝ)
+    (ht : ∀ p, Tame (X p)) (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X)
+    {s l : ℝ} (hs : 0 ≤ s) (hl : 0 ≤ l)
+    (hinc : ∀ u : Time, 0 ≤ u →
+      (∫⁻ p, ENNReal.ofReal (X p u - X p 0) ∂unifiedMeasure) ≤ ENNReal.ofReal (l * u))
+    (T : Time) (hT : 1 ≤ T) :
+    atCapture dep X s T ≤ transient dep X s T +
+      ENNReal.ofReal (l * (Real.exp (2*maxClockLogRate) * T + initial dep s) / gap dep + 1) +
+      jumpsAt dep X s T := by
+  let u := Real.exp (2*maxClockLogRate) * T + initial dep s
+  let c := dep.rate * speed + 1
+  have hr := dep.rate_pos
+  have hg := gap_pos dep
+  have ht0 : 0 ≤ T := zero_le_one.trans hT
+  have hu : 0 ≤ u := by unfold u initial speed; positivity
+  let f := fun p => min (ENNReal.ofReal (c*T)) (opening dep X s p)
+  let w := fun p => ENNReal.ofReal ((gap dep)⁻¹) * ENNReal.ofReal (X p u - X p 0)
+  let j := fun p => (((range (blocks dep T)).filter fun b =>
+    X p (sample dep s p b) < X p (sample dep s p (b+1))).card : ℝ≥0∞)
+  have mf : Measurable f := measurable_const.min (opening_meas dep X hx s)
+  have mx (v : Time) : Measurable fun p => X p v := (measurable_pi_apply v).comp hx.path
+  have mw : Measurable w := measurable_const.mul ((mx u).sub (mx 0)).ennreal_ofReal
+  have hc : (blocks dep T : ℝ) ≤ c*T := by
+    unfold c
+    rw [add_mul, one_mul]
+    exact (blocks_bound dep T ht0).trans (add_le_add le_rfl hT)
+  have hp : atCapture dep X s T ≤ ∫⁻ p, f p + w p + 1 + j p ∂unifiedMeasure := by
+    refine lintegral_mono fun p => ?_
+    have hlo : 0 ≤ sample dep s p 0 := add_nonneg (stamp_bounds dep p 0).1 hs
+    have hhi : sample dep s p (blocks dep T) ≤ u := sample_hi dep s p ht0 _ le_rfl
+    have h := (discrete_backlog_pos_card_le (ht p) (hm p) hg (sample_step dep s p)
+      (blocks dep T)).trans (add_le_add (add_le_add (add_le_add (min_le_min hc le_rfl)
+        (div_le_div_of_nonneg_right (sub_le_sub (hm p hhi) (hm p hlo)) hg.le)) le_rfl) le_rfl)
+    rw [← ENNReal.ofReal_natCast]
+    refine (ENNReal.ofReal_le_ofReal h).trans (ENNReal.ofReal_add_le.trans (add_le_add
+      (ENNReal.ofReal_add_le.trans (add_le_add (ENNReal.ofReal_add_le.trans_eq ?_) ?_)) ?_))
+    · rw [ENNReal.ofReal_min, div_eq_inv_mul (X p u - _),
+        ENNReal.ofReal_mul (inv_nonneg.mpr hg.le)]
+      rfl
+    · exact ENNReal.ofReal_one.le
+    · exact (ENNReal.ofReal_natCast _).le
+  have mfw : Measurable (fun p => f p + w p) := mf.add mw
+  have mf1 : Measurable (fun p => f p + w p + 1) := mfw.add measurable_const
+  rw [lintegral_add_left mf1, lintegral_add_left mfw,
+    lintegral_add_left mf, lintegral_const, measure_univ, mul_one] at hp
+  have hw : (∫⁻ p, w p ∂unifiedMeasure) ≤ ENNReal.ofReal (l*u / gap dep) := by
+    unfold w
+    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, div_eq_inv_mul,
+      ENNReal.ofReal_mul (inv_nonneg.mpr hg.le)]
+    exact mul_le_mul_right (hinc u hu) _
+  rw [ENNReal.ofReal_add (show 0 ≤ l * u / gap dep by positivity) zero_le_one,
+    ENNReal.ofReal_one, ← add_assoc]
+  exact hp.trans (add_le_add (add_le_add (add_le_add le_rfl hw) le_rfl) le_rfl)
+
+private theorem capture_bound (X : UnifiedSpace H R → Time → ℝ)
+    (ht : ∀ p, Tame (X p)) (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X)
+    {s l j : ℝ} (hs : 0 ≤ s) (hl : 0 ≤ l) (hj0 : 0 ≤ j)
+    (hinc : ∀ u : Time, 0 ≤ u →
+      (∫⁻ p, ENNReal.ofReal (X p u - X p 0) ∂unifiedMeasure) ≤ ENNReal.ofReal (l * u))
+    (hj : longRun (jumpsAt dep X s) ≤ ENNReal.ofReal (Real.exp (2*maxClockLogRate) * j)) :
+    longRun (atCapture dep X s) ≤ ENNReal.ofReal (Real.exp (2*maxClockLogRate) * (l / gap dep + j)) := by
+  let a := Real.exp (2*maxClockLogRate)
+  let work := fun T => ENNReal.ofReal (l * (a * T + initial dep s) / gap dep + 1)
+  have hc : longRun (transient dep X s) = 0 := by
+    have hr := dep.rate_pos
+    exact longRun_min_linear_finite_eq_zero (P := unifiedMeasure)
+      (opening_meas dep X hx s) (fun _ => ENNReal.ofReal_ne_top) (by unfold speed; positivity)
+  have hw : longRun work ≤ ENNReal.ofReal (a * (l / gap dep)) := by
+    have he : work = fun T => ENNReal.ofReal (a * (l / gap dep) * T + (l * initial dep s / gap dep + 1)) := by
+      funext T; unfold work; congr 1; ring
+    rw [he]
+    exact longRun_ofReal_linear_add_const_le _ _
+  refine le_trans ?_ ((longRun_add_le (fun t => transient dep X s t + work t)
+    (jumpsAt dep X s)).trans ((add_le_add
+      ((longRun_add_le _ _).trans (add_le_add hc.le hw)) hj).trans_eq ?_))
+  · refine limsup_le_limsup ?_
+    filter_upwards [eventually_ge_atTop (1 : ℝ)] with T hT
+    exact ENNReal.div_le_div_right (capture_prefix dep X ht hm hx hs hl hinc T hT) _
+  · have := gap_pos dep
+    rw [zero_add, mul_add, ENNReal.ofReal_add (by positivity) (by positivity)]
 
 /-- A busy callback no later than the next capture needs either backlog
 at this capture or a new increment before the next one. No independence
@@ -436,9 +556,9 @@ private theorem busy_le (X : UnifiedSpace H R → Time → ℝ)
   simp only [f,g,t,atCapture,jumpsAt,← sum_filter,sum_const,nsmul_eq_mul,mul_one]
 
 /-- The capture clock pays once for work. Both the initial busy count
-and the additional increments allow two slots per deterministic grid cell. -/
+and the additional increments use a single charge per change. -/
 def queueRate (l j : ℝ) := (B dep:ℝ) * Real.exp (2*maxClockLogRate) *
-    (l / gap dep + 4*j)
+    (l / gap dep + 2*j)
 
 private theorem busy_rated (X : UnifiedSpace H R → Time → ℝ)
     (ht : ∀ p, Tame (X p)) (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X)
@@ -455,8 +575,9 @@ private theorem busy_rated (X : UnifiedSpace H R → Time → ℝ)
     exact Measurable.ite (measurableSet_lt measurable_const (hx.busy (hc.add_const s)))
       measurable_const measurable_const
   have h := busy_le dep X ht hm hx s
-  have hc := capture_bound dep X ht hm hx hs hl hj hinc
-  have hjump := jump_bound dep X hm hx hs hj fun u v huv => (hinc u v huv).2
+  have hjump := jump_bound dep X hm hx hs fun u v huv => (hinc u v huv).2
+  have hc := capture_bound dep X ht hm hx hs hl hj
+    (fun u hu => by simpa only [sub_zero] using (hinc 0 u hu).1) hjump
   refine ⟨hb,by unfold queueRate; positivity,?_⟩
   refine le_trans (limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right (h t) _)) ?_
   refine (longRun_const_mul_le (ENNReal.natCast_ne_top _) _).trans
@@ -500,10 +621,9 @@ theorem perRemote_eq :
   rw [disruptionMoments_real, maxClockLogRateK_eq]
   have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
   have two : (sQ 2 1 : ℝ) = 2 := (h 2 1).trans (by norm_num)
-  have four : (sQ 4 1 : ℝ) = 4 := (h 4 1).trans (by norm_num)
-  simp only [two,four]
+  simp only [two]
   let scale := (B dep:ℝ) * Real.exp (2 * maxClockLogRate)
-  change scale * (load / gap dep) + scale * (4*jumps) +
+  change scale * (load / gap dep) + scale * (2*jumps) +
     dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep * gap dep * (gap dep * gap dep))) = _
   rw [← mul_add, show gap dep * gap dep * (gap dep * gap dep) = (gap dep)^4 by ring]
   rfl

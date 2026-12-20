@@ -2667,8 +2667,10 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   let (work2,jump2,fifo2) := disruptionRates rate (2 * block)
   let (load,events,_) : Float × Float × Float := disruptionMoments
   let speed := Float.exp maxClockLogRateK
-  check (close work (rate * speed^3 * load) && close jump (4 * block.toFloat * speed^2 * events))
-    "capture workload is paid once and both jump counts allow a grid boundary"
+  let changes := block.toFloat * speed^2 * events
+  check (close work (rate * speed^3 * load) && close jump (2 * changes) &&
+      !close jump changes && !close jump (4 * changes))
+    "charge work once and changes once each for capture backlog and the clipped callback"
   check (work > 0 && jump > 0 && fifo > 0 && close work work2 &&
     close (2 * jump) jump2 && close fifo (16 * fifo2))
     "doubling the block preserves work, doubles the jump charge and divides the FIFO tail by 16"
