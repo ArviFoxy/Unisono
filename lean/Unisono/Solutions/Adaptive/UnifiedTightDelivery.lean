@@ -3573,26 +3573,29 @@ theorem openingShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (r
 Such a timeout supplies no evidence for a higher filling price. -/
 theorem openingShare_missing (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (he : speakerEdgesKnown cfg edges = false) :
-    openingShare cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) = startupShare cfg p := by
-  unfold openingShare probeRenewal
+    openingShare cfg p (probeRenewal cfg p edges) = startupShare cfg p := by
+  unfold openingShare probeRenewal probeRenewalAt
   rw [he]
   exact max_eq_left ((min_le_right _ (0 : ℝ)).trans (startupShare_bounds cfg p).1)
 
 /-- Even a stale estimate, an empty table or a nonpositive observation
-cannot raise the charge above the one computed at the prior median. -/
-theorem probeRenewal_le (cfg : AlgConfig H R ℝ) (d : ℝ) (edges : List (H × AlgEdgeEst ℝ)) :
-    probeRenewal cfg d edges ≤ max 0 (renewalShare d) := by
-  unfold probeRenewal
+cannot raise the charge above the undiscounted renewal price. -/
+theorem probeRenewal_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) :
+    probeRenewal cfg p edges ≤ max 0 (renewalShare p.knobs.ermRoundDur) := by
+  let d := p.knobs.ermRoundDur
+  unfold probeRenewal probeRenewalAt
   cases speakerEdgesKnown cfg edges
   · exact le_max_left ..
-  let median := baseRttK (0 : ℝ) 0 0
+  let reference := probeReference cfg p
   let step := fun (t : ℝ) (e : H × AlgEdgeEst ℝ) => max t e.2.minRtt
-  have hm : 0 < median := Real.exp_pos _
+  have hm : 0 < reference := lt_of_lt_of_le
+    (show 0 < baseRttK (0 : ℝ) 0 0 from Real.exp_pos _) (le_max_left ..)
   have h (l : List (H × AlgEdgeEst ℝ)) (t : ℝ) : t ≤ l.foldl step t := by
     induction l generalizing t with
     | nil => exact le_rfl
     | cons e l ih => exact (le_max_left ..).trans (ih (step t e))
-  have hslow := h edges median
+  have hslow := h edges reference
   have htime := hm.trans_le hslow
   refine (mul_le_mul_of_nonneg_right (le_max_right (0 : ℝ) (renewalShare d))
     (div_nonneg hm.le htime.le)).trans ?_
@@ -3613,7 +3616,7 @@ def decisionHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) : ℝ :=
   let best := chooseBayesErm cfg p edges tgtLat winStats
-  if prevLevels.isEmpty then initialPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels best else
+  if prevLevels.isEmpty then initialPrice cfg p (probeRenewal cfg p edges) prevLevels best else
     let score := evalBayesErmScore cfg p
       (fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)) tgtLat
     let threshold := jumpThreshold cfg p prevLevels best
@@ -3747,7 +3750,7 @@ theorem chooseLevelsHyst_gradual (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     simp only [chooseLevelsHystBase, hn, Bool.false_eq_true, ↓reduceIte, hlt, ite_self]
     rfl
   have hr : chooseLevelsHystRaw cfg p edges tgt win prev = best := by
-    change (refineLevels cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prev best (chooseLevelsHystBase cfg p edges tgt win prev) score).1 = _
+    change (refineLevels cfg p (probeRenewal cfg p edges) prev best (chooseLevelsHystBase cfg p edges tgt win prev) score).1 = _
     rw [hb]
     have h : AlgScalar.lt (score best) (sAdd (score best) s0) = false :=
       decide_eq_false (by change ¬ score best < score best + 0; rw [add_zero]; exact lt_irrefl _)
@@ -3768,7 +3771,7 @@ theorem chooseLevelsHystBase_score_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
     let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
     let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
     evalBayesErmScore cfg p probTab tgtLat base +
-      proposalPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels
+      proposalPrice cfg p (probeRenewal cfg p edges) prevLevels
         (chooseBayesErm cfg p edges tgtLat winStats) base (evalBayesErmScore cfg p probTab tgtLat)
       ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
         + decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
@@ -3810,7 +3813,7 @@ theorem chooseLevelsHystRaw_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParam
       ≤ evalBayesErmScore cfg p probTab tgtLat (chooseBayesErm cfg p edges tgtLat winStats)
         + decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
   intro probTab
-  have hr := refineLevels_spec cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels (chooseBayesErm cfg p edges tgtLat winStats)
+  have hr := refineLevels_spec cfg p (probeRenewal cfg p edges) prevLevels (chooseBayesErm cfg p edges tgtLat winStats)
     (chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels)
     (evalBayesErmScore cfg p probTab tgtLat)
   exact ((le_add_of_nonneg_right hr.1).trans hr.2.1).trans
@@ -3988,7 +3991,7 @@ theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedPara
   dsimp only
   split_ifs with _ h
   · have hshare := openingShare_bounds cfg p (max 0 (renewalShare p.knobs.ermRoundDur))
-    exact mul_le_mul (max_le_max le_rfl (min_le_min le_rfl (probeRenewal_le cfg _ edges)))
+    exact mul_le_mul (max_le_max le_rfl (min_le_min le_rfl (probeRenewal_le cfg p edges)))
       (max_le_max le_rfl hbuf) (le_max_left ..) hshare.1
   · exact (zero_add _).le.trans (max_le_max le_rfl htop)
   · exact (add_zero _).le.trans (max_le_max le_rfl

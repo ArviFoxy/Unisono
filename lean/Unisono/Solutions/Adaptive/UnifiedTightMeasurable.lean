@@ -2169,13 +2169,13 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
   let winS : β → Fin R → AlgSpeakerStats ℝ := fun x r =>
     sumWindowStats p.knobs.latGrid
       ((rounds x).map fun rnd => assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))
-  have hrenew : Measurable fun x => probeRenewal cfg p.knobs.ermRoundDur (edges x) := by
+  have hrenew : Measurable fun x => probeRenewal cfg p (edges x) := by
     let step (a : ℝ) (e : H × AlgEdgeEst ℝ) := max a e.2.minRtt
     have hstep : Measurable fun y : ℝ × H × AlgEdgeEst ℝ => step y.1 y.2 :=
       measurable_fst.max ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp
         (measurable_snd.comp measurable_snd))
-    have hslow := (measurable_list_foldl_id (step := step) (baseRttK 0 0 0) hstep).comp hed
-    simp only [probeRenewal, Bool.cond_eq_ite]
+    have hslow := (measurable_list_foldl_id (step := step) (probeReference cfg p) hstep).comp hed
+    simp only [probeRenewal, probeRenewalAt, Bool.cond_eq_ite]
     exact measurable_cond' (measurable_speakerEdgesKnown cfg hed)
       (measurable_const.mul (measurable_const.div hslow)) measurable_const
   have hprob : ∀ r : Fin R, Measurable fun x =>

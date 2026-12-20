@@ -2190,7 +2190,7 @@ def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastSt
     (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))).sum
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget (decisionStats p old st) old.levels
   ⟨old.switchFrame, st.switchFrame, old.levels, pastStart, old.capCount, st.lastTarget, rows, stats.map (rawTable p.knobs.latGrid),
-    (List.finRange R).map (fun r => assocGet st.levels r 0), raw, probeRenewal cfg p.knobs.ermRoundDur st.edges, cap,
+    (List.finRange R).map (fun r => assocGet st.levels r 0), raw, probeRenewal cfg p st.edges, cap,
     (stats.map (priorCharge cfg p)).sum - cap, stats.map (·.total)⟩
 
 /-- Source blocks are grouped by the sender's commitment boundaries. Delayed
@@ -2323,7 +2323,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       throw "Opening charge outside the prior or speed limits"
     let posted := largeStepPrice cfg p d.renewal d.previous (fun r => d.raw.getD r.val 0)
     let due := unpricedFill cfg p d.previous actual posted
-    let residual := residualLimit cfg p d.previous actual (fun r => d.raw.getD r.val 0)
+    let residual := residualLimit cfg p d.previous actual (fun r => d.raw.getD r.val 0) d.renewal
     unless residual ≤ residualRise cfg p d.previous actual + 1e-8 do
       throw s!"Price limit increased the refill allowance at {d.start}"
     let capacity := residualBalance cfg p actual d.newSwitch - residualBalance cfg p d.previous d.oldSwitch
@@ -2333,6 +2333,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let epsilon := 1e-8 * (1 + p.weights.missed * cfg.rate * added)
     unless due.isFinite && -epsilon ≤ due && due ≤ available + epsilon do
       throw s!"Unpriced increase at {d.start}, due={due}, allowance={available}"
+    if d.previous.isEmpty && (available - due).abs > epsilon then
+      throw s!"Uncredited opening payment at {d.start}, due={due}, allowance={available}"
     if d.newSwitch ≤ lastFrame then
       prefixAdded := prefixAdded + added
       prefixUnpaid := prefixUnpaid + due
@@ -2531,16 +2533,16 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget win old.levels
   let chosen := (List.finRange R).map fun r => assocGet st.levels r 0
   let score := evalBayesErmScoreList cfg p probs st.lastTarget
-  let share := openingShare cfg p (probeRenewal cfg p.knobs.ermRoundDur st.edges)
+  let share := openingShare cfg p (probeRenewal cfg p st.edges)
   let mut msg := s!"t={t} initialShare={share} targetMs={1000*st.lastTarget} bestScore={score best} " ++
     s!"rawScore={score raw} lowerGridScore={score (chosen.map (gridSnap p))}"
   if old.levels.isEmpty then
-    let lim := openingLimit cfg p (probeRenewal cfg p.knobs.ermRoundDur st.edges)
+    let lim := openingLimit cfg p (probeRenewal cfg p st.edges)
       st.lastTarget (fun r => probs.getD r.val [])
     msg := msg ++ s!" openingLimitMs={1000*lim/(max 1 R).toFloat}"
   else
     let base := chooseLevelsHystBaseList cfg p probs st.lastTarget old.levels best
-    let renewal := probeRenewal cfg p.knobs.ermRoundDur st.edges
+    let renewal := probeRenewal cfg p st.edges
     let gain := score ((List.finRange R).map (previousGrid p old.levels)) - score best
     let fee := acceptedPrice (jumpThreshold cfg p old.levels (fun r => best.getD r.val 0)) gain
     let (_,credit) := refineLevelsList cfg p renewal probs st.lastTarget old.levels best base
@@ -3044,6 +3046,52 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
   check (closed.count == 4 && closed.adjacent == 1 && already == 0 &&
     shortageCount (1 : Float) 3 4 0 == 1 && shortageCount (0.5 : Float) 3 4 0 == 0)
     "the first usable instant is excluded, binding speed is strict and forced misses are counted once"
+
+private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
+    (check : Bool → String → IO Unit) (close : Float → Float → Bool)
+    (old : List (Fin 2 × Float)) (full : Fin 2 → Float) : IO Float := do
+  let kn := p.knobs
+  let stopped := {p with knobs := {kn with speedBound := 0}}
+  let traversed := {p with knobs := {kn with maxLat := kn.speedBound * kn.ermRoundDur}}
+  -- Two endpoint hosts, one forward link and one shared channel.
+  let lifetime := 1 / (4 * swRateHostK (0 : Float) * Float.exp 0.5)
+  let halved := {stopped with knobs := {kn with speedBound := 0, ermRoundDur := lifetime * Float.log 2}}
+  let faster := {traversed with knobs := {kn with maxLat := 2 * kn.speedBound * kn.ermRoundDur}}
+  let median := baseRttK (0 : Float) 0 0
+  let interval := max median cfg.blockDur
+  let slow : List (Fin 3 × AlgEdgeEst Float) := [(1,⟨0,0,0,2*interval⟩), (2,⟨0,0,0,median/2⟩)]
+  let prompt : List (Fin 3 × AlgEdgeEst Float) := [(1,⟨0,0,0,median⟩), (2,⟨0,0,0,median/2⟩)]
+  let half := probeRenewal cfg halved prompt
+  let atBlock : List (Fin 3 × AlgEdgeEst Float) := [(1,⟨0,0,0,interval⟩), (2,⟨0,0,0,median⟩)]
+  let fastCapture := {cfg with rate := 2 * cfg.capBlock.toFloat / median}
+  let exhausted := {halved with syncErrGate := 0}
+  let partialRoom := (median + cfg.blockDur) / 2
+  let limited := {halved with syncErrGate := 2 * partialRoom / kn.lqrGateFrac}
+  check (close (probeReference cfg exhausted) median &&
+      close (probeReference cfg limited) partialRoom &&
+      close (probeRenewal cfg limited atBlock) (half * partialRoom / cfg.blockDur) &&
+      probeRenewal cfg exhausted atBlock < probeRenewal cfg limited atBlock)
+    "only the part of a capture interval within the remaining smooth range can raise the price"
+  check (median < cfg.blockDur && close (probeReference fastCapture halved) median &&
+      close (probeRenewal cfg halved atBlock) half &&
+      probeRenewal fastCapture halved atBlock < half)
+    "the full renewal price holds through one capture interval and falls beyond it"
+  check (probeRenewal cfg halved [] == 0 &&
+      probeRenewal cfg halved slow.tail == 0 &&
+      probeRenewal cfg halved (slow.tail ++ slow.tail) == 0 &&
+      close half 0.5)
+    "missing remote replies cannot justify a smaller buffer, even with duplicate fast replies"
+  check (close (probeRenewal cfg halved slow) 0.25 &&
+      close (probeRenewal cfg halved slow.reverse) 0.25 &&
+      openingShare cfg halved 0 == startupShare cfg halved)
+    "a slow path reduces the common renewal price in either order, a fast one never raises it"
+  check (close (openingShare cfg halved half) 0.5 &&
+      close (initialPrice cfg halved half [] full) (cfg.rate / halved.knobs.ermRoundDur) &&
+      close (openingShare cfg faster (renewalShare kn.ermRoundDur)) 0.5 && openingShare cfg traversed (renewalShare kn.ermRoundDur) == 1 &&
+      close (initialPrice cfg stopped (renewalShare kn.ermRoundDur) [] full) (2*cfg.rate*renewalShare kn.ermRoundDur/kn.ermRoundDur) &&
+      initialShare cfg p < startupShare cfg p && initialPrice cfg p half old full == 0)
+    "charge the empty buffer for forecast renewal and traversal without repricing later rises"
+  return half
 
 private def testOpening (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
@@ -3692,31 +3740,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (initialPrice cfg durable (renewalShare kn.ermRoundDur) [] full) (cfg.rate/kn.ermRoundDur) &&
       initialShare cfg p == 0 && !allowDownwardJump cfg durable)
     "amortize a persistent initial delay over its carrying break-even time"
-  let stopped := {p with knobs := {kn with speedBound := 0}}
-  let traversed := {p with knobs := {kn with maxLat := kn.speedBound * kn.ermRoundDur}}
-  -- Two endpoint hosts, one forward link and one shared channel.
-  let lifetime := 1 / (4 * swRateHostK (0 : Float) * Float.exp 0.5)
-  let halved := {stopped with knobs := {kn with speedBound := 0, ermRoundDur := lifetime * Float.log 2}}
-  let faster := {traversed with knobs := {kn with maxLat := 2 * kn.speedBound * kn.ermRoundDur}}
-  let median := baseRttK (0 : Float) 0 0
-  let slow : List (Fin 3 × AlgEdgeEst Float) := [(1,⟨0,0,0,2*median⟩), (2,⟨0,0,0,median/2⟩)]
-  let prompt : List (Fin 3 × AlgEdgeEst Float) := [(1,⟨0,0,0,median⟩), (2,⟨0,0,0,median/2⟩)]
-  let half := probeRenewal cfg halved.knobs.ermRoundDur prompt
-  check (probeRenewal cfg halved.knobs.ermRoundDur [] == 0 &&
-      probeRenewal cfg halved.knobs.ermRoundDur slow.tail == 0 &&
-      probeRenewal cfg halved.knobs.ermRoundDur (slow.tail ++ slow.tail) == 0 &&
-      close half 0.5)
-    "missing remote replies cannot justify a smaller buffer, even with duplicate fast replies"
-  check (close (probeRenewal cfg halved.knobs.ermRoundDur slow) 0.25 &&
-      close (probeRenewal cfg halved.knobs.ermRoundDur slow.reverse) 0.25 &&
-      openingShare cfg halved 0 == startupShare cfg halved)
-    "a slow path reduces the common renewal price in either order, a fast one never raises it"
-  check (close (openingShare cfg halved half) 0.5 &&
-      close (initialPrice cfg halved half [] full) (cfg.rate / halved.knobs.ermRoundDur) &&
-      close (openingShare cfg faster (renewalShare kn.ermRoundDur)) 0.5 && openingShare cfg traversed (renewalShare kn.ermRoundDur) == 1 &&
-      close (initialPrice cfg stopped (renewalShare kn.ermRoundDur) [] full) (2*cfg.rate*renewalShare kn.ermRoundDur/kn.ermRoundDur) &&
-      initialShare cfg p < startupShare cfg p && initialPrice cfg p half old full == 0)
-    "charge the empty buffer for forecast renewal and traversal without repricing later rises"
+  let half ← testProbePrice cfg p check close old full
   let room := discountRoom durable
   let saturated := {durable with knobs := {durable.knobs with
     speedBound := smoothRoom durable / durable.knobs.ermRoundDur}}
@@ -3730,13 +3754,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "after reserving one round of speed correction only the remaining range gets a discount"
   let levels : List (Fin 2 × Float) := [(0,0.625),(1,0.25)]
   let levelAt := fun r => assocGet levels r 0
-  let fromEmpty := residualLimit cfg durable [] levels levelAt
-  let covered := residualLimit cfg small old levels levelAt
+  let fromEmpty := residualLimit cfg durable [] levels levelAt 0
+  let covered := residualLimit cfg small old levels levelAt half
   check (isLargeStep small old levelAt && covered == 0 &&
       close fromEmpty (residualRise cfg durable [] levels) &&
+      residualLimit cfg durable [] levels levelAt 1 == 0 && fromEmpty > 0 &&
       close (riseAllowance cfg durable old offer) (room/2) &&
       riseAllowance cfg durable old (fun r => assocGet old r 0) == 0 &&
-      residualLimit cfg small old levels levelAt < residualRise cfg small old levels &&
+      covered < residualRise cfg small old levels &&
       unpricedFill cfg small old levels 0 > small.weights.missed * cfg.rate * covered)
     "only rising speakers need credit, and an omitted full payment violates the price limit"
   let cooldown := levelSwitchCooldown cfg durable.knobs

@@ -52,19 +52,33 @@ private theorem first_cap_compare (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   · rwa [h]
 
 omit [DecidableEq H] [Fintype H] in
+private theorem same_opening (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
+    (he : openingShare cfg p a = openingShare cfg p b) :
+    refineLevels cfg p a [] best best score = refineLevels cfg p b [] best best score := by
+  have hcost : capCost cfg p a [] best score = capCost cfg p b [] best score := by
+    funext j
+    simp only [capCost, capPrice, initialPrice, he]
+  simp only [refineLevels, proposalPrice, initialPrice, he, hcost, List.isEmpty_nil,
+    Bool.true_or, ite_true]
+
+omit [DecidableEq H] [Fintype H] in
 /-- Raising the effective opening share cannot increase nominal fill.
 The forecast cost given up per unit saved lies between the two prices.
 Both choices see exactly the same initial observations and candidate
 levels. This controls a sender decision, not realized packet delivery. -/
 theorem first_fill_tradeoff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
-    (hab : openingShare cfg p a < openingShare cfg p b) :
+    (hab : openingShare cfg p a ≤ openingShare cfg p b) :
     let x := (refineLevels cfg p a [] best best score).1
     let y := (refineLevels cfg p b [] best best score).1
     let saved := max 0 (bufferCost cfg p [] x) - max 0 (bufferCost cfg p [] y)
     0 ≤ saved ∧ openingShare cfg p a * saved ≤ score y - score x ∧
       score y - score x ≤ openingShare cfg p b * saved := by
   intro x y saved
+  rcases hab.eq_or_lt with he | hab
+  · have heq : x = y := congrArg Prod.fst (same_opening cfg p a b best score he)
+    simp only [saved, heq, sub_self, mul_zero, le_refl, and_self]
   let fill := fun lv => max 0 (bufferCost cfg p [] lv)
   have h : score x + openingShare cfg p a * fill x ≤ score y + openingShare cfg p a * fill y :=
     first_cap_compare cfg p a b best score
@@ -93,11 +107,11 @@ theorem sender_first_fill_tradeoff (dep : Deployment H R) (la : ℕ+) (c : Weigh
     let best := chooseBayesErm cfg p t.edges t.lastTarget win
     let score := evalBayesErmScore cfg p
       (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
-    let b := probeRenewal cfg kn.ermRoundDur t.edges
+    let b := probeRenewal cfg p t.edges
     let x := (refineLevels cfg p a [] best best score).1
     let y := fun r => assocGet t.levels r 0
     let saved := max 0 (bufferCost cfg p [] x) - max 0 (bufferCost cfg p [] y)
-    s.levels = [] → committed s t = true → openingShare cfg p a < openingShare cfg p b →
+    s.levels = [] → committed s t = true → openingShare cfg p a ≤ openingShare cfg p b →
       0 ≤ saved ∧ openingShare cfg p a * saved ≤ score y - score x ∧
       score y - score x ≤ openingShare cfg p b * saved := by
   intro cfg p s t win best score b x y saved hfirst hc hab
@@ -106,6 +120,177 @@ theorem sender_first_fill_tradeoff (dep : Deployment H R) (la : ℕ+) (c : Weigh
   dsimp only [saved]
   rw [hy,hfirst]
   exact first_fill_tradeoff cfg p a b best score hab
+
+omit [Fintype H] in
+/-- A longer reference interval never discounts the initial price
+more heavily. This also covers missing, duplicate and stale replies. -/
+theorem probeRenewalAt_mono (cfg : AlgConfig H R ℝ) (edges : List (H × AlgEdgeEst ℝ))
+    {d a b : ℝ} (hd : 0 ≤ d) (ha : 0 < a) (hab : a ≤ b) :
+    probeRenewalAt cfg d a edges ≤ probeRenewalAt cfg d b edges := by
+  unfold probeRenewalAt
+  cases speakerEdgesKnown cfg edges
+  · exact le_rfl
+  let step := fun (t : ℝ) (e : H × AlgEdgeEst ℝ) => max t e.2.minRtt
+  have hfold (l : List (H × AlgEdgeEst ℝ)) (t : ℝ) :
+      t ≤ l.foldl step t ∧ l.foldl step (max b t) = max b (l.foldl step t) := by
+    induction l generalizing t with
+    | nil => exact ⟨le_rfl, rfl⟩
+    | cons e l ih =>
+      obtain ⟨hl,he⟩ := ih (step t e)
+      refine ⟨(le_max_left ..).trans hl, ?_⟩
+      rw [List.foldl_cons, List.foldl_cons, ← he]
+      exact congrArg (l.foldl step) (max_assoc b t e.2.minRtt)
+  obtain ⟨hslow,he⟩ := hfold edges a
+  rw [max_eq_left hab] at he
+  have hr : 0 ≤ renewalShare d := by
+    have hp : 0 ≤ (swRateHostK (sQ 1 2) : ℝ) := (Real.exp_pos _).le
+    change 0 ≤ 1 - Real.exp (-((pathRenewalRate : ℝ) * d))
+    exact sub_nonneg.mpr (Real.exp_le_one_iff.mpr (neg_nonpos.mpr
+      (mul_nonneg (add_nonneg (add_nonneg hp hp) (add_nonneg hp hp)) hd)))
+  change renewalShare d * (a / edges.foldl step a) ≤ renewalShare d * (b / edges.foldl step b)
+  rw [he]
+  refine mul_le_mul_of_nonneg_left ?_ hr
+  have ht := ha.trans_le hslow
+  rw [div_le_div_iff₀ ht (ht.trans_le (le_max_right ..))]
+  rcases le_total b (edges.foldl step a) with h | h
+  · rw [max_eq_right h]
+    exact mul_le_mul_of_nonneg_right hab ht.le
+  · rw [max_eq_left h, mul_comm a]
+    exact mul_le_mul_of_nonneg_left hslow (ha.le.trans hab)
+
+omit [Fintype H] in
+/-- The nominal probe price gives exactly the same command and credit
+when a capture block or the remaining smooth range is short enough,
+or the carrying and traversal terms already dominate renewal. -/
+theorem opening_eq_nominal (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
+    (hd : 0 ≤ p.knobs.ermRoundDur)
+    (h : min cfg.blockDur (discountRoom p) ≤ baseRttK 0 0 0 ∨
+      renewalShare p.knobs.ermRoundDur ≤ startupShare cfg p) :
+    refineLevels cfg p (probeRenewal cfg p edges) [] best best score =
+      refineLevels cfg p (probeRenewalAt cfg p.knobs.ermRoundDur (baseRttK 0 0 0) edges)
+        [] best best score := by
+  rcases h with h | h
+  · have he : probeReference cfg p = baseRttK 0 0 0 := max_eq_left h
+    rw [probeRenewal, he]
+  have hm : 0 < baseRttK (0 : ℝ) 0 0 := Real.exp_pos _
+  have hprice : probeRenewal cfg p edges ≤ startupShare cfg p :=
+    (probeRenewal_le cfg p edges).trans (max_le (startupShare_bounds cfg p).1 h)
+  have hnom := (probeRenewalAt_mono cfg edges hd hm
+    (show baseRttK 0 0 0 ≤ probeReference cfg p from le_max_left ..)).trans hprice
+  apply same_opening
+  unfold openingShare
+  exact (max_eq_left ((min_le_right ..).trans hprice)).trans
+    (max_eq_left ((min_le_right ..).trans hnom)).symm
+
+omit [Fintype H] in
+/-- The executable bound on total opening delay decreases weakly
+with the price. When a slope first turns positive its grid point
+can be ignored, since the horizon remains available. -/
+theorem senderOpeningLimit_le_of_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (s t : AlgState H R ℝ)
+    {reference : ℝ} (href : 0 < reference)
+    (hle : reference ≤ probeReference (AlgConfig.ofDeployment dep)
+      (tightParamsOfDeployment dep la c kn)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r)
+    let a := probeRenewalAt cfg kn.ermRoundDur reference t.edges
+    senderOpeningLimit cfg p s t ≤ openingLimit cfg p a t.lastTarget q := by
+  intro cfg p q a
+  let b := probeRenewal cfg p t.edges
+  have hab : a ≤ b := probeRenewalAt_mono cfg t.edges hk.ermRoundDur_pos.le href hle
+  have hm : 0 ≤ p.weights.missed * cfg.rate := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have hp : 0 ≤ gridPenalty cfg p := add_nonneg hm
+    (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+  let g := max 1 p.knobs.latGrid
+  let cost := openingLimitAt cfg p a t.lastTarget q
+  obtain ⟨hj,he,_⟩ := cheapestCap_spec g cost
+  let j := (cheapestCap g cost).1
+  let L := gridPoint g p.knobs.maxLat j
+  let slope := fun x => openingSlope cfg p x t.lastTarget L
+  have hs : slope a ≤ slope b := add_le_add (add_le_add (mul_le_mul_of_nonneg_right
+    (max_le_max le_rfl (min_le_min le_rfl hab)) (div_nonneg hm hk.ermRoundDur_pos.le)) le_rfl) le_rfl
+  change openingLimit cfg p b t.lastTarget q ≤ (cheapestCap g cost).2
+  rw [he]
+  change _ ≤ openingLimitAt cfg p a t.lastTarget q j
+  unfold openingLimitAt
+  dsimp only
+  split
+  next ha =>
+    have hpos : 0 < slope a := of_decide_eq_true ha
+    refine ((cheapestCap_spec g (openingLimitAt cfg p b t.lastTarget q)).2.2 j hj).trans ?_
+    unfold openingLimitAt
+    dsimp only
+    have hb : AlgScalar.lt s0 (slope b) = true := decide_eq_true (hpos.trans_le hs)
+    rw [ite_eq_left hb, foldl_sum_finRange]
+    change (R : ℝ) * L + gridPenalty cfg p *
+      (∑ r, ((q r).getD j 1 - (q r).getD g 1)) / slope b ≤ _
+    refine add_le_add le_rfl (div_le_div_of_nonneg_left
+      (mul_nonneg hp (Finset.sum_nonneg fun r _ => sub_nonneg.mpr ?_)) hpos hs)
+    dsimp only [q]
+    rw [speakerCombMissProb_getD_eq _ _ _ _ _ _ (le_refl g),
+      speakerCombMissProb_getD_eq _ _ _ _ _ _ hj]
+    exact add_le_add (speakerEmpProbAt_antitone _ _ hj)
+      (speakerPredProbAt_antitone cfg p t.edges t.lastTarget r _ hk.maxLat_pos hj)
+  exact FirstFill.openingLimit_le cfg p b t.lastTarget q
+
+/-- Compare two prices on the same first reports. Charge the entire
+nominal fill, including the part left unpaid by the decision price.
+Both entries vanish at every event except the first commitment. -/
+def openingForecastCosts (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (w : World H R) (n : ℕ) : ℝ × ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w n
+  let t := senderAt dep la c kn w (n+1)
+  if s.levels.isEmpty && committed s t then
+    let win := decisionStats p s t
+    let best := chooseBayesErm cfg p t.edges t.lastTarget win
+    let score := evalBayesErmScore cfg p
+      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+    let a := probeRenewalAt cfg kn.ermRoundDur (baseRttK 0 0 0) t.edges
+    let x := (refineLevels cfg p a [] best best score).1
+    let y := fun r => assocGet t.levels r 0
+    let cost := fun lv => score lv + max 0 (bufferCost cfg p [] lv)
+    (cost y, cost x)
+  else (0, 0)
+
+omit [Fintype H] in
+theorem openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (n : ℕ) :
+    (openingForecastCosts dep la c kn w n).1 ≤ (openingForecastCosts dep la c kn w n).2 := by
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let t := senderAt dep la c kn w (n+1)
+  let a := probeRenewalAt cfg kn.ermRoundDur (baseRttK 0 0 0) t.edges
+  let b := probeRenewal cfg p t.edges
+  have hab : a ≤ b := probeRenewalAt_mono cfg t.edges hk.ermRoundDur_pos.le
+    (show 0 < baseRttK (0 : ℝ) 0 0 from Real.exp_pos _) (le_max_left ..)
+  dsimp only [openingForecastCosts]
+  split
+  next h =>
+    obtain ⟨hi,hc⟩ := Bool.and_eq_true_iff.mp h
+    obtain ⟨hs,_,hu⟩ := sender_first_fill_tradeoff dep la c kn w n a
+      (List.isEmpty_iff.mp hi) hc (max_le_max le_rfl (min_le_min le_rfl hab))
+    have hle := hu.trans (mul_le_of_le_one_left hs (openingShare_bounds cfg p b).2)
+    have add_cost {x y u v : ℝ} (h : y - x ≤ u - v) : y + v ≤ x + u := by
+      linarith only [h]
+    exact add_cost hle
+  exact le_rfl
+
+omit [Fintype H] in
+/-- The increased opening price cannot worsen forecast cost plus
+full nominal fill over any prefix of the unified prior. This uses
+the sender's actual observations. Realized misses can still rise. -/
+theorem unified_openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (N : UnifiedSpace H R → ℕ) :
+    let cost := fun ω => openingForecastCosts dep la c kn (unifiedWorld dep ω)
+    (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (cost ω n).1) ∂unifiedMeasure) ≤
+      ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (cost ω n).2) ∂unifiedMeasure := by
+  intro cost
+  exact lintegral_mono fun ω => ENNReal.ofReal_le_ofReal
+    (Finset.sum_le_sum fun n _ => openingForecastCosts_le dep la c hk (unifiedWorld dep ω) n)
 
 open ProbabilityTheory
 open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp)

@@ -1120,16 +1120,23 @@ def speakerEdgesKnown [DecidableEq H] (cfg : AlgConfig H R K) (edges : List (H �
   (List.finRange R).all fun r =>
     decide (cfg.host r = cfg.sender) || (lookupEdge edges (cfg.host r)).isSome
 
-/-- Give the renewal charge full weight for a prompt reply. A path
-that takes longer to probe gets proportionally more insurance against
-late delivery. Use the slowest observed round trip for the common cap.
-A timeout with missing remote probes gives no evidence for reducing
-the buffer. Retain the carrying and traversal prices alone. -/
-def probeRenewal [DecidableEq H] (cfg : AlgConfig H R K) (roundDur : K)
+/-- Treat probe variation within a capture interval as tolerable
+only to the extent that the sender can discount a later rise. When
+the smooth range is exhausted, retain the nominal network scale. -/
+def probeReference (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMax (baseRttK s0 s0 s0) (sMin cfg.blockDur (discountRoom p))
+
+/-- A missing remote reply gives no evidence for reducing the
+buffer. Otherwise discount the renewal charge only for round trips
+longer than the reference interval. -/
+def probeRenewalAt [DecidableEq H] (cfg : AlgConfig H R K) (roundDur reference : K)
     (edges : List (H × AlgEdgeEst K)) : K :=
-  let median := baseRttK s0 s0 s0
-  let slowest := edges.foldl (fun t e => sMax t e.2.minRtt) median
-  bif speakerEdgesKnown cfg edges then sMul (renewalShare roundDur) (sDiv median slowest) else s0
+  let slowest := edges.foldl (fun t e => sMax t e.2.minRtt) reference
+  bif speakerEdgesKnown cfg edges then sMul (renewalShare roundDur) (sDiv reference slowest) else s0
+
+def probeRenewal [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) : K :=
+  probeRenewalAt cfg p.knobs.ermRoundDur (probeReference cfg p) edges
 
 /-- The ordinary startup share remains a path-independent lower bound. -/
 def openingShare (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) : K :=
@@ -1187,7 +1194,7 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
   let best := chooseBayesErm cfg p edges tgtLat winStats
   let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
   let prob := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
-  (refineLevels cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
+  (refineLevels cfg p (probeRenewal cfg p edges) prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
 
 /-- Limit each speaker's descent from its own last continuous command.
 A large buffer at a peer must never force this speaker to fill. -/
@@ -1315,7 +1322,7 @@ def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
   let rows := (List.finRange R).map fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
   let best := chooseBayesErmList cfg p rows tgtLat
   let base := chooseLevelsHystBaseList cfg p rows tgtLat prevLevels best
-  (refineLevelsList cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) rows tgtLat prevLevels best base).1
+  (refineLevelsList cfg p (probeRenewal cfg p edges) rows tgtLat prevLevels best base).1
 
 /-- Memoized list-returning implementation of `chooseLevelsHyst`: computes `probList`, `LnewList`,
 `LoldList`, and `LstepList` once per call, provably identical to `chooseLevelsHyst`. -/

@@ -99,11 +99,13 @@ def riseAllowance (cfg : AlgConfig H R K) (p : DerivedParams K)
     (if AlgScalar.lt (assocGet old r s0) (raw r) then room else s0)) s0
 
 /-- Intersect the per-speaker price limit with the telescoping balance.
-The first commitment retains the opening allowance. -/
+On opening, credit the full price paid from the observed probe table. -/
 def residualLimit (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (old next : List (Fin R × K)) (raw : Fin R → K) : K :=
+    (old next : List (Fin R × K)) (raw : Fin R → K) (renewal : K) : K :=
   let balance := residualRise cfg p old next
-  if old.isEmpty then balance else sMin balance (riseAllowance cfg p old raw)
+  if old.isEmpty then
+    sMin balance (sMul (sSub s1 (openingShare cfg p renewal)) (totalDelay next))
+  else sMin balance (riseAllowance cfg p old raw)
 
 /-- Cumulative allowance. Each noninitial command uses at least one
 cooldown. The initial reserve enters exactly once. -/

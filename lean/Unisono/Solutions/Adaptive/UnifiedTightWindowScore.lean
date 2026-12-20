@@ -602,7 +602,7 @@ theorem chosen_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (ht : 0 ≤ p.weights.tracking)
     (hc : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (hp : 0 ≤ gridPenalty cfg p) :
     let q := fun r => speakerCombMissProb cfg p edges t r (win r)
-    let a := probeRenewal cfg p.knobs.ermRoundDur edges
+    let a := probeRenewal cfg p edges
     (∑ r, chooseLevelsHyst cfg p edges t win [] r) ≤ openingLimit cfg p a t q := by
   intro q a
   let g := max 1 p.knobs.latGrid

@@ -193,7 +193,7 @@ theorem sender_first_cap_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     let price := min (c.missed * dep.rate / kn.ermRoundDur)
       (max ((c.latency + c.tracking * kn.maxLat) / 2)
         (max (c.missed * dep.rate * kn.speedBound / kn.maxLat)
-          (probeRenewal cfg kn.ermRoundDur t.edges * (c.missed * dep.rate / kn.ermRoundDur))))
+          (probeRenewal cfg p t.edges * (c.missed * dep.rate / kn.ermRoundDur))))
     let cost := fun lv => score lv + price * ∑ r, max 0 (lv r)
     s.levels = [] → committed s t = true →
       ∀ j ≤ max 1 p.knobs.latGrid,
@@ -202,7 +202,7 @@ theorem sender_first_cap_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
   have hs : (fun r => assocGet t.levels r 0) =
       chooseLevelsHyst cfg p t.edges t.lastTarget win s.levels := sender_commit_eq dep la c kn w n hc
   rw [hs, hfirst]
-  have h := (first_cap_le cfg p (probeRenewal cfg kn.ermRoundDur t.edges) best score).2 j hj
+  have h := (first_cap_le cfg p (probeRenewal cfg p t.edges) best score).2 j hj
   dsimp only [cfg, p] at h
   rw [initialPrice_eq dep la c hk, initialPrice_eq dep la c hk] at h
   exact h
@@ -213,7 +213,7 @@ open scoped ENNReal
 endpoint states. No physical delivery information is used. -/
 def senderOpeningLimit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
-  openingLimit cfg p (probeRenewal cfg p.knobs.ermRoundDur t.edges) t.lastTarget
+  openingLimit cfg p (probeRenewal cfg p t.edges) t.lastTarget
     (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r))
 
 /-- Total initial delay chosen by the running sender. This bounds the nominal
@@ -415,7 +415,7 @@ def baseSwitchAllowance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
   let best := chooseBayesErm cfg p edges tgt win
-  let renewal := probeRenewal cfg p.knobs.ermRoundDur edges
+  let renewal := probeRenewal cfg p edges
   switchBudget prev.isEmpty (initialPrice cfg p renewal prev best) (jumpThreshold cfg p prev best)
     (score (previousGrid p prev) - score best)
 
@@ -458,7 +458,7 @@ private theorem base_price_spec (dep : Deployment H R) (la : ℕ+) (c : Weights)
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let raw := chooseLevelsHystBase cfg p edges tgt win prev
-    let renewal := probeRenewal cfg p.knobs.ermRoundDur edges
+    let renewal := probeRenewal cfg p edges
     let best := chooseBayesErm cfg p edges tgt win
     let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
     decisionHoldCharge cfg p edges tgt win prev = baseSwitchAllowance cfg p edges tgt win prev ∧
@@ -523,7 +523,7 @@ def refinementCredit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
-  (refineLevels cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prev (chooseBayesErm cfg p edges tgt win)
+  (refineLevels cfg p (probeRenewal cfg p edges) prev (chooseBayesErm cfg p edges tgt win)
     (chooseLevelsHystBase cfg p edges tgt win prev) score).2
 
 /-- Deduct the improvement before charging the new buffer. At startup
@@ -532,7 +532,7 @@ def netHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
-  let renewal := probeRenewal cfg p.knobs.ermRoundDur edges
+  let renewal := probeRenewal cfg p edges
   let base := chooseLevelsHystBase cfg p edges tgt win prev
   decisionHoldCharge cfg p edges tgt win prev -
     (score base + proposalPrice cfg p renewal prev (chooseBayesErm cfg p edges tgt win) base score - score (chooseLevelsHystRaw cfg p edges tgt win prev))
@@ -552,7 +552,7 @@ theorem chooseLevelsHystRaw_score_le_net (cfg : AlgConfig H R ℝ) (p : DerivedP
     score (chooseLevelsHystRaw cfg p edges tgt win prev) ≤
       score (chooseBayesErm cfg p edges tgt win) + netHoldCharge cfg p edges tgt win prev := by
   intro score
-  let renewal := probeRenewal cfg p.knobs.ermRoundDur edges
+  let renewal := probeRenewal cfg p edges
   let base := chooseLevelsHystBase cfg p edges tgt win prev
   have h : score base + proposalPrice cfg p renewal prev (chooseBayesErm cfg p edges tgt win) base score ≤
       score (chooseBayesErm cfg p edges tgt win) + decisionHoldCharge cfg p edges tgt win prev :=
@@ -599,7 +599,7 @@ theorem chooseLevelsHystRaw_price_le_cap (dep : Deployment H R) (la : ℕ+) (c :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
-    let renewal := probeRenewal cfg p.knobs.ermRoundDur edges
+    let renewal := probeRenewal cfg p edges
     let best := chooseBayesErm cfg p edges tgt win
     let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
     ∀ j ≤ max 1 p.knobs.latGrid, score raw +
@@ -631,7 +631,7 @@ theorem hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
-    let renewal := probeRenewal cfg p.knobs.ermRoundDur edges
+    let renewal := probeRenewal cfg p edges
     netHoldCharge cfg p edges tgt win prev + largeStepPrice cfg p renewal prev raw ≤
       switchAllowance cfg p edges tgt win prev := by
   intro cfg p raw renewal
@@ -669,7 +669,7 @@ def senderCapExcess (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (k : ℕ) : ℝ :=
   let win := decisionStats p s t
   let best := chooseBayesErm cfg p t.edges t.lastTarget win
-  let renewal := probeRenewal cfg p.knobs.ermRoundDur t.edges
+  let renewal := probeRenewal cfg p t.edges
   let score := evalBayesErmScore cfg p
     (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
   let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget win s.levels
@@ -765,7 +765,7 @@ def deliveryComparison (lo hi N n : ℕ) (j : Fin R → ℕ) : DeliveryCompariso
       commandAdjustment p (s (n+1)), senderHysteresisCap cfg p (s n) (s (n+1)),
       netHoldCharge cfg p (s (n+1)).edges (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1)))
         (s n).levels,
-      largeStepPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur (s (n+1)).edges) (s n).levels
+      largeStepPrice cfg p (probeRenewal cfg p (s (n+1)).edges) (s n).levels
         (chooseLevelsHystRaw cfg p (s (n+1)).edges
         (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1))) (s n).levels),
       switchAllowance cfg p (s (n+1)).edges (s (n+1)).lastTarget (decisionStats p (s n) (s (n+1)))
@@ -1039,7 +1039,7 @@ private theorem old_le_drain (p : DerivedParams ℝ) (xs : List (Fin R × ℝ))
 commitment even when no scored block uses the new levels. -/
 def postedFill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
-  if committed s t then largeStepPrice cfg p (probeRenewal cfg p.knobs.ermRoundDur t.edges) s.levels
+  if committed s t then largeStepPrice cfg p (probeRenewal cfg p t.edges) s.levels
     (chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels)
   else 0
 
@@ -1228,14 +1228,13 @@ def senderResidualLimit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   residualLimit cfg p s.levels t.levels
     (chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels)
+    (probeRenewal cfg p t.edges)
 
 theorem senderResidualLimit_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) :
     senderResidualLimit cfg p s t ≤ residualRise cfg p s.levels t.levels := by
   unfold senderResidualLimit residualLimit
-  split
-  · exact le_rfl
-  exact min_le_left ..
+  split <;> exact min_le_left ..
 
 /-- For the same proposed levels and forecast budget, the new fill
 allowance cannot exceed the earlier balance-only comparison. -/
@@ -1604,7 +1603,7 @@ private theorem later_unpaid_le (hR : 0 < R) (n : ℕ)
     exact h.symm
   have hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur :=
     div_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le
-  have h := price_covers_excess cfg p (probeRenewal cfg p.knobs.ermRoundDur t.edges) s.levels raw hn hk.maxLat_pos hp
+  have h := price_covers_excess cfg p (probeRenewal cfg p t.edges) s.levels raw hn hk.maxLat_pos hp
     (smoothRoom_nonneg dep la c hk) (mul_nonneg hk.speedBound_nonneg hk.ermRoundDur_pos.le)
     (stored_levels dep la c hk w hR n).2
   change m / kn.ermRoundDur * (∑ r, (max 0 (raw r - assocGet s.levels r 0) -
@@ -1652,6 +1651,52 @@ private theorem clipped_rises_le (hR : 0 < R) (n : ℕ)
       exact le_max_right _ _
     linarith only [hd,hh]
 
+/-- On the first commitment every speaker fills from zero. The
+posted price covers exactly the share computed from the probe table. -/
+theorem sender_unpriced_opening_eq (hR : 0 < R) (n : ℕ)
+    (hc : committed (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) = true)
+    (hi : (senderAt dep la c kn w n).levels.isEmpty = true) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := senderAt dep la c kn w n
+    let t := senderAt dep la c kn w (n+1)
+    let renewal := probeRenewal cfg p t.edges
+    unpricedFill cfg p s.levels t.levels (postedFill cfg p s t) =
+      (c.missed : ℝ) * dep.rate * ((1 - openingShare cfg p renewal) * totalDelay t.levels) := by
+  intro cfg p s t renewal
+  let m := (c.missed : ℝ) * dep.rate
+  have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  change s.levels.isEmpty = true at hi
+  let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+  have he : (fun r => assocGet t.levels r 0) = raw := by
+    refine (sender_commit_eq dep la c kn w n hc).trans ?_
+    change chooseLevelsHyst cfg p t.edges t.lastTarget (decisionStats p s t) s.levels = raw
+    unfold chooseLevelsHyst
+    rw [hi]; rfl
+  have hinc (r) : max 0 (raw r - assocGet s.levels r 0) = assocGet t.levels r 0 := by
+    rw [← show assocGet t.levels r 0 = raw r from congrFun he r, List.isEmpty_iff.mp hi]
+    change max 0 (assocGet t.levels r 0 - 0) = _
+    rw [sub_zero, max_eq_right ((stored_levels dep la c hk w hR (n+1)).2 r).1]
+  have hadd : addedDelay s.levels t.levels = totalDelay t.levels := by
+    rw [addedDelay_eq, totalDelay_eq]
+    exact Finset.sum_congr rfl fun r _ => by
+      rw [List.isEmpty_iff.mp hi]
+      change max 0 (assocGet t.levels r 0 - 0) = _
+      rw [sub_zero, max_eq_right ((stored_levels dep la c hk w hR (n+1)).2 r).1]
+  have hpost : postedFill cfg p s t =
+      openingShare cfg p renewal * (m / kn.ermRoundDur * totalDelay t.levels) := by
+    rw [postedFill, ite_eq_left hc, largeStepPrice_eq, ite_eq_left (Or.inl hi),
+      initialPrice, ite_eq_left hi, bufferCost_eq, totalDelay_eq]
+    change openingShare cfg p renewal * max 0 (m / kn.ermRoundDur *
+      ∑ r, max 0 (raw r - assocGet s.levels r 0)) = _
+    simp_rw [hinc]
+    rw [max_eq_right (mul_nonneg (div_nonneg hm hk.ermRoundDur_pos.le)
+      (Finset.sum_nonneg fun r _ => ((stored_levels dep la c hk w hR (n+1)).2 r).1))]
+  rw [unpricedFill, hadd, hpost]
+  change m * totalDelay t.levels - kn.ermRoundDur * _ = m * ((1 - openingShare cfg p renewal) * _)
+  rw [mul_left_comm kn.ermRoundDur, ← mul_assoc kn.ermRoundDur, mul_div_cancel₀ _ hk.ermRoundDur_pos.ne']
+  ring
+
 /-- Charge a single opportunity per actual switch, including switches
 whose subsequent interval contains no scored handovers. -/
 theorem sender_unpriced_commit_le (hR : 0 < R) (n : ℕ)
@@ -1666,42 +1711,16 @@ theorem sender_unpriced_commit_le (hR : 0 < R) (n : ℕ)
   let m := (c.missed : ℝ) * dep.rate
   have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   by_cases hi : s.levels.isEmpty = true
-  · let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
-    have he : (fun r => assocGet t.levels r 0) = raw := by
-      refine (sender_commit_eq dep la c kn w n hc).trans ?_
-      change chooseLevelsHyst cfg p t.edges t.lastTarget (decisionStats p s t) s.levels = raw
-      unfold chooseLevelsHyst
-      rw [hi]; rfl
-    have hinc (r) : max 0 (raw r - assocGet s.levels r 0) = assocGet t.levels r 0 := by
-      rw [← show assocGet t.levels r 0 = raw r from congrFun he r, List.isEmpty_iff.mp hi]
-      change max 0 (assocGet t.levels r 0 - 0) = _
-      rw [sub_zero, max_eq_right ((stored_levels dep la c hk w hR (n+1)).2 r).1]
-    have hadd : addedDelay s.levels t.levels = totalDelay t.levels := by
-      rw [addedDelay_eq, totalDelay_eq]
-      exact Finset.sum_congr rfl fun r _ => by
-        rw [List.isEmpty_iff.mp hi]
-        change max 0 (assocGet t.levels r 0 - 0) = _
-        rw [sub_zero, max_eq_right ((stored_levels dep la c hk w hR (n+1)).2 r).1]
-    let renewal := probeRenewal cfg p.knobs.ermRoundDur t.edges
-    have hpost : postedFill cfg p s t =
-        openingShare cfg p renewal * (m / kn.ermRoundDur * totalDelay t.levels) := by
-      rw [postedFill, ite_eq_left hc, largeStepPrice_eq, ite_eq_left (Or.inl hi),
-        initialPrice, ite_eq_left hi, bufferCost_eq, totalDelay_eq]
-      change openingShare cfg p renewal * max 0 (m / kn.ermRoundDur *
-        ∑ r, max 0 (raw r - assocGet s.levels r 0)) = _
-      simp_rw [hinc]
-      rw [max_eq_right (mul_nonneg (div_nonneg hm hk.ermRoundDur_pos.le)
-        (Finset.sum_nonneg fun r _ => ((stored_levels dep la c hk w hR (n+1)).2 r).1))]
-    rw [unpricedFill, hadd, hpost, residualRise, ite_eq_left hi]
-    change m * totalDelay t.levels - kn.ermRoundDur * _ ≤ m * ((1 - startupShare cfg p) * _)
-    rw [mul_left_comm kn.ermRoundDur, ← mul_assoc kn.ermRoundDur, mul_div_cancel₀ _ hk.ermRoundDur_pos.ne']
+  · have he := sender_unpriced_opening_eq dep la c hk w hR n hc hi
+    dsimp only at he
+    rw [he, residualRise, ite_eq_left hi]
     have hnn : 0 ≤ totalDelay t.levels := by
       rw [totalDelay_eq]
       exact Finset.sum_nonneg fun r _ => ((stored_levels dep la c hk w hR (n+1)).2 r).1
-    refine le_trans (le_of_eq ?_) (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right
-      (sub_le_sub_left (show startupShare cfg p ≤ openingShare cfg p renewal from le_max_left ..)
-        1) hnn) hm)
-    ring
+    exact mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right
+      (sub_le_sub_left (show startupShare cfg p ≤
+        openingShare cfg p (probeRenewal cfg p t.edges) from le_max_left ..)
+        1) hnn) hm
   exact (later_unpaid_le dep la c hk w hR n hc hi).trans
     (mul_le_mul_of_nonneg_left (clipped_rises_le dep la c hk w hR n hc hi) hm)
 
@@ -1722,7 +1741,11 @@ theorem sender_unpriced_commit_le_limit (hR : 0 < R) (n : ℕ)
   have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   unfold senderResidualLimit residualLimit
   split
-  · exact hb
+  next hi =>
+    change _ ≤ m * min (residualRise cfg p s.levels t.levels)
+      ((1 - openingShare cfg p (probeRenewal cfg p t.edges)) * totalDelay t.levels)
+    rw [mul_min_of_nonneg _ _ hm]
+    exact le_min hb (sender_unpriced_opening_eq dep la c hk w hR n hc hi).le
   next hn =>
     change _ ≤ m * min _ (riseAllowance cfg p s.levels raw)
     rw [mul_min_of_nonneg _ _ hm]
@@ -1733,7 +1756,7 @@ theorem sender_unpriced_commit_le_limit (hR : 0 < R) (n : ℕ)
       dsimp only at h
       rw [ite_eq_left hc] at h
       exact h.symm
-    have h := price_covers_rises cfg p (probeRenewal cfg p.knobs.ermRoundDur t.edges)
+    have h := price_covers_rises cfg p (probeRenewal cfg p t.edges)
       s.levels raw hn hk.maxLat_pos (div_nonneg hm hk.ermRoundDur_pos.le)
       (smoothRoom_nonneg dep la c hk) (mul_nonneg hk.speedBound_nonneg hk.ermRoundDur_pos.le)
       (stored_levels dep la c hk w hR n).2
@@ -1872,8 +1895,10 @@ private theorem committedResidual_nonneg (hR : 0 < R) (n : ℕ) :
     split
     next hi =>
       rw [residualRise, ite_eq_left hi, totalDelay_eq]
-      exact mul_nonneg (sub_nonneg.mpr (startupShare_bounds cfg p).2)
-        (Finset.sum_nonneg fun r _ => ((stored_levels dep la c hk w hR (n+1)).2 r).1)
+      have hnn := Finset.sum_nonneg (s := Finset.univ)
+        fun r _ => ((stored_levels dep la c hk w hR (n+1)).2 r).1
+      exact le_min (mul_nonneg (sub_nonneg.mpr (startupShare_bounds cfg p).2) hnn)
+        (mul_nonneg (sub_nonneg.mpr (openingShare_bounds cfg p _).2) hnn)
     next hi =>
       refine le_min (le_trans ?_ (clipped_rises_le dep la c hk w hR n hc hi)) ?_
       · exact Finset.sum_nonneg fun _ _ => le_min (smoothRoom_nonneg dep la c hk) (le_max_left ..)
