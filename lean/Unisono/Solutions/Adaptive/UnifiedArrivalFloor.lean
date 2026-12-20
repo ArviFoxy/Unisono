@@ -1615,7 +1615,7 @@ private theorem future_frame_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
       c.sync * (w.syncCost f n * duration w n) +
         c.latency * (w.latencyCost f n * duration w n) +
         c.tracking * (w.trackingCost f n * duration w n) +
-        (R : ℝ≥0∞)⁻¹ * ∑ i, intervalDebit dep p la τ c T u plan n i := by
+        (R : ℝ≥0∞)⁻¹ * intervalDebit dep p la τ c T u plan n j := by
   intro w f
   let P := Real.exp maxClockLogRate / dep.rate
   let M := (nearbyUnits (f j) (breakCredit c (1-u)) (speakerSampleCount dep p j T) (plan.span n) n : ℝ)
@@ -1634,8 +1634,7 @@ private theorem future_frame_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (congrArg ENNReal.ofReal (sub_add_cancel a b).symm).le.trans ENNReal.ofReal_add_le
   refine le_trans (mul_le_mul_right (hsplit _ (plan.share n * M)) _) ?_
   rw [mul_add]
-  exact add_le_add h (mul_le_mul_right (single_le_sum
-    (f := intervalDebit dep p la τ c T u plan n) (fun _ _ => zero_le) (mem_univ j)) _)
+  exact add_le_add h le_rfl
 
 include hstar in
 private theorem recovery_frame_le {u : ℝ} (hu : 0 ≤ u)
@@ -1772,22 +1771,47 @@ theorem ranked_le_jointFuturePrefix {u : ℝ} (hu : u < 1) {z v b : ℝ}
   refine le_trans ?_ (le_max_right ..)
   simp only [cut, futurePrice, AdvancePlan.atBudget, ite_eq_left hn, le_refl]
 
+/-- Each reference speaker has its own interval plan. A missing common
+crossing may be caused by any speaker, so the price cap must still
+leave room for the largest interruption budget. -/
+structure ReferencePlan (peak : ℝ) (R : ℕ) where
+  spend : Fin R → Set.Icc (0 : ℝ) peak
+  plan : ∀ i, AdvancePlan (spend i).val
+
+/-- A speaker that reserves less than the peak can keep the difference
+on its own guaranteed shortage. Pre-source outputs cannot interrupt
+a previous crossing, so they keep the entire missed price. -/
+def referenceCredit (u : ℝ) {v : ℝ} (orders : ReferencePlan v R) : ℝ :=
+  ∑ i : Fin R, ((v - (orders.spend i).val) * pricedSupply dep p la i c T u +
+    (orders.spend i).val * earlyOutputs dep p la i T)
+
+/-- These are exactly the individual fixed payments used by the evaluator. -/
+theorem referenceCredit_eq (u : ℝ) {v : ℝ} (orders : ReferencePlan v R) :
+    ((c.missed : ℝ) - v) * (∑ i, pricedSupply dep p la i c T u) +
+      referenceCredit dep p la c T u orders =
+    ∑ i, forcedPrice (c.missed : ℝ) (orders.spend i).val (pricedSupply dep p la i c T u)
+      (earlyOutputs dep p la i T) := by
+  rw [referenceCredit, Finset.mul_sum, ← sum_add_distrib]
+  refine sum_congr rfl fun i _ => ?_
+  rw [← add_assoc, ← add_mul, sub_add_sub_cancel]
+  rfl
+
 /-- A common crossing may also use an earlier request. Each skipped
 position can release several later crossings. Charge their total share
 at that position before applying the cap, then subtract all shares. -/
 def jointRecoveryPrefix (u : ℝ) : ℝ≥0∞ :=
   let B := captured dep p T
   let forced := ∑ i : Fin R, pricedSupply dep p la i c T u
-  let early := ∑ i : Fin R, earlyOutputs dep p la i T
   let deficit := gapSum dep p la T u + crossingLoss (1-u) * forced
-  ⨆ (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val)
+  ⨆ (v : Set.Icc (0 : ℝ) c.missed) (orders : ReferencePlan v.val R)
       (ref : ℕ → Fin R) (next : ℕ → Fin R) (past : RecoveryPlan) (prev : ℕ → Fin R),
     (R : ℝ≥0∞)⁻¹ * cappedFloor B
       (fun n => max (max (jointFramePrice dep p la c T (ref n) n)
-        (futurePrice dep p la c T u plan (next n) n))
+        (futurePrice dep p la c T u (orders.plan (next n)) (next n) n))
         (jointRecoveryPrice dep p la c T u past (prev n) n) + past.load B n)
       (1-u) (c.missed-v.val)
-      (forcedPrice (c.missed : ℝ) v.val forced early - ∑ n ∈ B, past.load B n) deficit
+      (((c.missed : ℝ)-v.val) * forced + referenceCredit dep p la c T u orders -
+        ∑ n ∈ B, past.load B n) deficit
 
 /-- Zero shares recover every previous choice of forward intervals and cap. -/
 theorem jointFuturePrefix_le_jointRecoveryPrefix (u : ℝ) :
@@ -1796,9 +1820,14 @@ theorem jointFuturePrefix_le_jointRecoveryPrefix (u : ℝ) :
   have hzero (B : Finset ℕ) (k : ℕ) : past.load B k = 0 := by
     simp [RecoveryPlan.load, past]
   unfold jointFuturePrefix jointRecoveryPrefix
-  refine iSup_mono fun v => iSup_mono fun plan => iSup_mono fun ref => iSup_mono fun next =>
-    le_iSup_of_le past (le_iSup_of_le ref ?_)
-  simp only [hzero, sum_const_zero, sub_zero, add_zero]
+  refine iSup_mono fun v => iSup_le fun plan => ?_
+  let orders : ReferencePlan v.val R := ⟨fun _ => ⟨v.val,v.property.1,le_rfl⟩, fun _ => plan⟩
+  refine le_iSup_of_le orders (iSup_mono fun ref => iSup_mono fun next =>
+    le_iSup_of_le past (le_iSup_of_le ref ?_))
+  have credit : referenceCredit dep p la c T u orders =
+      v.val * ((∑ i, earlyOutputs dep p la i T : ℕ) : ℝ) := by
+    simp only [orders, referenceCredit, sub_self, zero_mul, zero_add, Nat.cast_sum, Finset.mul_sum]
+  simp only [credit, hzero, sum_const_zero, sub_zero, add_zero]
   refine mul_le_mul_right ?_ _
   unfold cappedFloor
   exact iSup_mono fun _ => ENNReal.ofReal_le_ofReal (add_le_add le_rfl (max_le_max le_rfl
@@ -1806,19 +1835,19 @@ theorem jointFuturePrefix_le_jointRecoveryPrefix (u : ℝ) :
 
 include hstar in
 private theorem joint_recovery_covered {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
-    (hs : τ.WithinStep (unifiedWorld dep p) la u) {v : ℝ} (plan : AdvancePlan v)
+    (hs : τ.WithinStep (unifiedWorld dep p) la u) {v : ℝ} (orders : ReferencePlan v R)
     (ref next : ℕ → Fin R) (past : RecoveryPlan) (prev : ℕ → Fin R) :
     let w := unifiedWorld dep p
     let f := τ.plays w la
     let A := commonCrossings dep p la τ T
     (R : ℝ≥0∞)⁻¹ * ∑ n ∈ A, ENNReal.ofReal
       (max (max (jointFramePrice dep p la c T (ref n) n)
-        (futurePrice dep p la c T u plan (next n) n))
+        (futurePrice dep p la c T u (orders.plan (next n)) (next n) n))
         (jointRecoveryPrice dep p la c T u past (prev n) n) - past.charge A n) ≤
       c.sync * w.accruedFrames (w.syncCost f) T +
         c.latency * w.accruedFrames (w.latencyCost f) T +
         c.tracking * w.accruedFrames (w.trackingCost f) T +
-        (R : ℝ≥0∞)⁻¹ * ∑ i, ∑ n ∈ A, intervalDebit dep p la τ c T u plan n i := by
+        (R : ℝ≥0∞)⁻¹ * ∑ i, ∑ n ∈ A, intervalDebit dep p la τ c T u (orders.plan i) n i := by
   intro w f A
   have hT : ∀ n ∈ A, w.source.capture n < T :=
     fun _ hn => (mem_captured dep p).mp (mem_filter.mp hn).1
@@ -1827,15 +1856,18 @@ private theorem joint_recovery_covered {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     c.sync * (w.syncCost f n * duration w n) +
     c.latency * (w.latencyCost f n * duration w n) +
     c.tracking * (w.trackingCost f n * duration w n) +
-    (R : ℝ≥0∞)⁻¹ * ∑ i, intervalDebit dep p la τ c T u plan n i) fun n hn => ?_) ?_
+    (R : ℝ≥0∞)⁻¹ * ∑ i, intervalDebit dep p la τ c T u (orders.plan i) n i) fun n hn => ?_) ?_
   · rw [← max_sub_sub_right, ENNReal.ofReal_max, mul_max_of_nonneg _ _ zero_le]
     refine max_le ?_ ((recovery_frame_le dep p la τ hstar c T hu hs past (prev n) hn).trans
       (le_add_right le_rfl))
     have hc : 0 ≤ past.charge A n := mul_nonneg (past.nonneg n) (Nat.cast_nonneg _)
     refine (mul_le_mul_right (ENNReal.ofReal_le_ofReal (sub_le_self _ hc)) _).trans ?_
     rw [ENNReal.ofReal_max, mul_max_of_nonneg _ _ zero_le]
-    exact max_le ((joint_frame_le dep p la τ hstar c T (ref n) hn).trans (le_add_right le_rfl))
-      (future_frame_le dep p la τ hstar c T hu hu' hs plan (next n) hn)
+    refine max_le ((joint_frame_le dep p la τ hstar c T (ref n) hn).trans (le_add_right le_rfl))
+      ((future_frame_le dep p la τ hstar c T hu hu' hs (orders.plan (next n)) (next n) hn).trans ?_)
+    exact add_le_add le_rfl (mul_le_mul_right (single_le_sum
+      (f := fun i => intervalDebit dep p la τ c T u (orders.plan i) n i)
+      (fun _ _ => zero_le) (mem_univ (next n))) _)
   rw [sum_add_distrib, ← Finset.mul_sum, sum_comm]
   refine add_le_add ?_ le_rfl
   rw [sum_add_distrib,sum_add_distrib, ← Finset.mul_sum, ← Finset.mul_sum, ← Finset.mul_sum]
@@ -1843,25 +1875,34 @@ private theorem joint_recovery_covered {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (mul_le_mul_right (accrued_subset T w A _ hT) _)) (mul_le_mul_right (accrued_subset T w A _ hT) _)
 
 include hstar in
-private theorem joint_miss_budget {u : ℝ} (hu' : u < 1) (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val) :
+private theorem joint_miss_budget {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+    (hs : τ.WithinStep (unifiedWorld dep p) la u)
+    (v : Set.Icc (0 : ℝ) c.missed) (orders : ReferencePlan v.val R) :
     let w := unifiedWorld dep p
     let f := τ.plays w la
     let A := commonCrossings dep p la τ T
     let missed := ∑ i : Fin R, interruptionUnits (f i) (breakCredit c (1-u)) (speakerSampleCount dep p i T)
-    let early := ∑ i : Fin R, earlyOutputs dep p la i T
-    (R : ℝ≥0∞)⁻¹ * (∑ i, ∑ n ∈ A, intervalDebit dep p la τ c T u plan n i) +
-      (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal ((c.missed-v.val)*missed + v.val*early) ≤
+    (R : ℝ≥0∞)⁻¹ * (∑ i, ∑ n ∈ A, intervalDebit dep p la τ c T u (orders.plan i) n i) +
+      (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal ((c.missed-v.val)*missed + referenceCredit dep p la c T u orders) ≤
       c.missed * w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T +
       c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) T := by
-  intro w f A missed early
+  intro w f A missed
   rw [← mul_add]
   refine le_trans (mul_le_mul_right ?_ _) (output_cost_le dep p la τ c T)
-  dsimp only [missed,early]
-  rw [Nat.cast_sum,Finset.mul_sum,Finset.mul_sum,← sum_add_distrib]
+  dsimp only [missed,referenceCredit]
+  rw [Finset.mul_sum,← sum_add_distrib]
   refine le_trans (add_le_add le_rfl (ofReal_sum_le _ _)) ?_
   rw [← sum_add_distrib]
-  refine sum_le_sum fun i _ => miss_budget c A (f i) (speakerSampleCount dep p i T)
-    (sub_pos.mpr hu') plan v.property.1 v.property.2 (beforeSource dep p la i T) ?_
+  refine sum_le_sum fun i _ => ?_
+  have hb := (orders.spend i).property
+  refine le_trans (add_le_add le_rfl (ENNReal.ofReal_le_ofReal ?_))
+    (miss_budget c A (f i) (speakerSampleCount dep p i T) (sub_pos.mpr hu')
+      (orders.plan i) hb.1 (hb.2.trans v.property.2) (beforeSource dep p la i T) ?_)
+  · rw [← add_assoc]
+    refine add_le_add ?_ le_rfl
+    have hm := pricedSupply_le dep p la i τ hstar c T hu hu' hs
+    refine (add_le_add le_rfl (mul_le_mul_of_nonneg_left hm (sub_nonneg.mpr hb.2))).trans ?_
+    rw [← add_mul,sub_add_sub_cancel]
   intro k hk
   obtain ⟨h0,h1⟩ := early_before_crossings dep p la i τ hstar T k hk
   exact ⟨h0, fun n hn => h1 n ((mem_filter.mp hn).2 i)⟩
@@ -1871,7 +1912,7 @@ theorem jointRecoveryPrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u) :
     jointRecoveryPrefix dep p la c T u ≤
       (unifiedWorld dep p).accruedCost (τ.plays (unifiedWorld dep p) la) c T := by
-  refine iSup_le fun v => iSup_le fun plan => iSup_le fun ref => iSup_le fun next =>
+  refine iSup_le fun v => iSup_le fun orders => iSup_le fun ref => iSup_le fun next =>
     iSup_le fun past => iSup_le fun prev => ?_
   unfold cappedFloor
   rw [ENNReal.mul_iSup]
@@ -1883,12 +1924,11 @@ theorem jointRecoveryPrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     exact (mem_captured dep p).mpr (((unifiedWorld dep p).source.capture_strictMono
       (mem_Ico.mp hm).2).trans ((mem_captured dep p).mp (hsub hn)))
   have h := capped_recovery (price := fun n => max (max (jointFramePrice dep p la c T (ref n) n)
-      (futurePrice dep p la c T u plan (next n) n))
+      (futurePrice dep p la c T u (orders.plan (next n)) (next n) n))
       (jointRecoveryPrice dep p la c T u past (prev n) n))
     (sum_le_sum (s := univ) fun i _ => pricedSupply_le dep p la i τ hstar c T hu hu' hs)
     hv hsub z.property.1 z.property.2 (joint_uncovered dep p la τ hstar c T hu' hs) past hprev
-  let credit := v.val * (↑(∑ i, earlyOutputs dep p la i T) : ℝ)
-  have hp : 0 ≤ credit := mul_nonneg v.property.1 (Nat.cast_nonneg _)
+  let credit := referenceCredit dep p la c T u orders
   have h' := add_le_add_left h credit
   rw [add_right_comm _ (max _ _) credit, sub_add_eq_add_sub, add_assoc (∑ _ ∈ _, _)] at h'
   refine le_trans (mul_le_mul_right ((ENNReal.ofReal_le_ofReal h').trans ENNReal.ofReal_add_le) _) ?_
@@ -1896,10 +1936,10 @@ theorem jointRecoveryPrefix_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   have clamp (x : ℝ) : ENNReal.ofReal (max 0 x) = ENNReal.ofReal x := by
     rw [ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le]
   simp only [clamp]
-  refine le_trans (add_le_add (joint_recovery_covered dep p la τ hstar c T hu hu' hs plan ref next past prev)
+  refine le_trans (add_le_add (joint_recovery_covered dep p la τ hstar c T hu hu' hs orders ref next past prev)
     le_rfl) ?_
   rw [add_assoc]
-  refine le_trans (add_le_add le_rfl (joint_miss_budget dep p la τ hstar c T hu' v plan)) ?_
+  refine le_trans (add_le_add le_rfl (joint_miss_budget dep p la τ hstar c T hu hu' hs v orders)) ?_
   unfold World.accruedCost
   rw [← add_assoc]
   exact add_le_add (add_le_add (le_add_right le_rfl) le_rfl) le_rfl

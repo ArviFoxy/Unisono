@@ -13,9 +13,12 @@ Fix the physical deadlines, shares and price caps produced by the
 offline scan on each path. The grid keeps at least G/(G+1) of the
 floor obtainable by varying the budget continuously for these offers.
 Searching the cumulative loads removes this grid loss. After selecting
-a budget the cap can be ranked again on the purchased offers. Both
-calculations use the whole unified measure. Errors in choosing the
-offers and in numerical integration remain separate.
+a budget the cap can be ranked again on the purchased offers. At a
+common crossing each speaker may also buy its own intervals. Only
+one price is earned per frame. The largest purchase sets the common
+cap while each speaker pays its own price for interruption coverage.
+All comparisons use the whole unified measure. Errors in choosing
+the offers and in numerical integration remain separate.
 -/
 
 @[expose] public noncomputable section
@@ -293,9 +296,16 @@ private theorem settled_le (hu : u < 1) {scale D : ℝ≥0∞}
 
 end DeadlineOffers
 
+/-- Independently purchased future intervals at each speaker. The peak
+is only an upper bound on each payment. No optimal purchase, order of
+visiting speakers, or independence of the physical paths is assumed. -/
+structure ReferenceScan (c : Weights) (R : ℕ) where
+  peak : Set.Icc (0 : ℝ) c.missed
+  spend : Fin R → Set.Icc (0 : ℝ) peak.val
+  limit : ℝ
+  offers : Fin R → AdvancePlan limit
 
-/-- Each speaker has its own scan. On the common crossings there is a
-single scan whose reference speakers may change at every frame. -/
+/-- Retain both the shared scan and separate scans at the common crossings. -/
 structure DeadlineScan (c : Weights) (u : ℝ) (R : ℕ) where
   speaker : Fin R → DeadlineOffers c u
   common : DeadlineOffers c u
@@ -303,9 +313,88 @@ structure DeadlineScan (c : Weights) (u : ℝ) (R : ℕ) where
   next : ℕ → Fin R
   speakerBase : Fin R → ℝ≥0∞ := fun _ => 0
   commonBase : ℝ≥0∞ := 0
+  references : Option (ReferenceScan c R) := none
 
 variable {H M : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R) (la : ℕ+)
   {c : Weights} {u : ℝ} (p : UnifiedSpace H R) (T : Time)
+
+namespace ReferenceScan
+variable (d : ReferenceScan c R) (ref : ℕ → Fin R)
+
+def orders : ReferencePlan d.peak.val R :=
+  ⟨d.spend, fun i => (d.offers i).atBudget (d.spend i).property.1⟩
+
+def quote (speed : ℝ) (n : ℕ) (i : Fin R) : ℝ :=
+  let base := jointFramePrice dep p la c T (ref n) n
+  if (d.offers i).load n ≤ (d.spend i).val then
+    max base (futurePrice dep p la c T speed (d.offers i) i n)
+  else base
+
+/-- The native scan keeps a running maximum in source-frame order.
+A tie or an unaffordable offer cannot count the same frame twice. -/
+def price (speed : ℝ) (n : ℕ) : ℝ :=
+  univ.sup' ⟨ref n,mem_univ _⟩ (d.quote dep la p T ref speed n)
+
+def fixed (speed : ℝ) : ℝ :=
+  ∑ i, forcedPrice (c.missed : ℝ) (d.spend i).val (pricedSupply dep p la i c T speed)
+    (earlyOutputs dep p la i T)
+
+/-- Exact improvement in the fixed payment over spending the peak
+everywhere. A speaker with only pre-source misses gets no increase. -/
+theorem fixed_gain (hu : u < 1) :
+    let forced := ∑ i : Fin R, pricedSupply dep p la i c T u
+    let early := ∑ i : Fin R, earlyOutputs dep p la i T
+    let gain := ∑ i, (d.peak.val - (d.spend i).val) *
+      (pricedSupply dep p la i c T u - earlyOutputs dep p la i T)
+    d.fixed dep la p T u = forcedPrice (c.missed : ℝ) d.peak.val forced early + gain ∧ 0 ≤ gain := by
+  intro forced early gain
+  constructor
+  · change _ = ((c.missed-d.peak.val)*forced + d.peak.val*early) + gain
+    unfold fixed forced early gain
+    rw [Nat.cast_sum,Finset.mul_sum,Finset.mul_sum,← sum_add_distrib,← sum_add_distrib]
+    refine sum_congr rfl fun i _ => ?_
+    change ((c.missed : ℝ) - (d.spend i).val) * _ + (d.spend i).val * _ = _
+    ring
+  · exact sum_nonneg fun i _ => mul_nonneg (sub_nonneg.mpr (d.spend i).property.2)
+      (sub_nonneg.mpr (early_le_pricedSupply dep p la i c T hu))
+
+/-- Only the final cap uses the peak. The deficit is paid once across
+all references, even when their future intervals overlap. -/
+def amount (speed : ℝ) : ℝ≥0∞ :=
+  let B := captured dep p T
+  let forced := ∑ i : Fin R, pricedSupply dep p la i c T speed
+  let deficit := gapSum dep p la T speed + crossingLoss (1-speed) * forced
+  let prices := d.price dep la p T ref speed
+  let z := rankCut B prices (((c.missed : ℝ)-d.peak.val) / crossingLoss (1-speed)) deficit
+  (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (d.fixed dep la p T speed +
+    max 0 ((∑ n ∈ B, min z (prices n)) - z * deficit))
+
+theorem amount_le (hu : u < 1) :
+    d.amount dep la p T ref u ≤ jointRecoveryPrefix dep p la c T u := by
+  let past : RecoveryPlan := ⟨id, fun _ => le_rfl, fun _ => 0, fun _ => le_rfl⟩
+  have hzero (B : Finset ℕ) (k : ℕ) : past.load B k = 0 := by
+    simp [RecoveryPlan.load, past]
+  choose next _ hnext using fun n => exists_mem_eq_sup'
+    (show (univ : Finset (Fin R)).Nonempty from ⟨ref n,mem_univ _⟩) (d.quote dep la p T ref u n)
+  unfold jointRecoveryPrefix
+  refine le_iSup_of_le d.peak (le_iSup_of_le d.orders (le_iSup_of_le ref (le_iSup_of_le next
+    (le_iSup_of_le past (le_iSup_of_le ref ?_)))))
+  simp only [hzero, sum_const_zero, sub_zero, add_zero, referenceCredit_eq]
+  unfold amount
+  dsimp only
+  rw [← cappedFloor_eq_rankCut _ _ _ _ (sub_nonneg.mpr hu.le) (sub_nonneg.mpr d.peak.property.2)]
+  refine mul_le_mul_right ?_ _
+  unfold cappedFloor
+  refine iSup_mono fun z => ENNReal.ofReal_le_ofReal (add_le_add le_rfl
+    (max_le_max le_rfl (sub_le_sub (sum_le_sum fun n _ => min_le_min_left _ ?_) le_rfl)))
+  refine le_trans ?_ (le_max_left ..)
+  rw [price,hnext n,quote]
+  split
+  · rename_i hn
+    simp only [futurePrice, orders, AdvancePlan.atBudget, ite_eq_left hn, le_refl]
+  · exact le_max_left ..
+
+end ReferenceScan
 
 namespace DeadlineScan
 variable (d : DeadlineScan c u R)
@@ -351,6 +440,9 @@ def retained (r : Fin R) : ℝ≥0∞ :=
 def retainedCommon : ℝ≥0∞ :=
   min d.commonBase (max (jointPrefix dep p la c T u) (jointRecoveryPrefix dep p la c T u))
 
+def distinctAmount : ℝ≥0∞ :=
+  d.references.elim 0 fun scan => scan.amount dep la p T d.ref u
+
 def amount (grid : Option ℕ) : ℝ≥0∞ :=
   max ((R : ℝ≥0∞)⁻¹ * ∑ i, max (d.retained dep la p T i) (d.separate dep la p T i grid))
     (max (d.retainedCommon dep la p T) ((R : ℝ≥0∞)⁻¹ * d.together dep la p T grid))
@@ -360,13 +452,13 @@ after purchasing intervals. Previously valid witnesses remain available. -/
 def settledAmount : ℝ≥0∞ :=
   max ((R : ℝ≥0∞)⁻¹ * ∑ i, max (d.retained dep la p T i)
       (d.fromSpeaker dep la p T i DeadlineOffers.settled))
-    (max (d.retainedCommon dep la p T)
+    (max (max (d.retainedCommon dep la p T) (d.distinctAmount dep la p T))
       ((R : ℝ≥0∞)⁻¹ * d.fromCommon dep la p T DeadlineOffers.settled))
 
 theorem amount_le_settledAmount (hu : u < 1) (grid : Option ℕ) :
     d.amount dep la p T grid ≤ d.settledAmount dep la p T := by
   refine max_le_max (mul_le_mul_right (sum_le_sum fun i _ => max_le_max le_rfl ?_) _)
-    (max_le_max le_rfl (mul_le_mul_right ?_ _))
+    (max_le_max (le_max_left ..) (mul_le_mul_right ?_ _))
   · exact (d.speaker i).best_le_settled _ _ _ _ _ _
       (early_le_pricedSupply dep p la i c T hu) grid
   · refine d.common.best_le_settled _ _ _ _ _ _ ?_ grid
@@ -387,7 +479,12 @@ theorem settledAmount_le (hu : u < 1) :
     intro z v hz hv he
     rw [one_mul]
     exact ranked_le_advanceFloor dep p la i c T hu (d.speaker i).plan hz hv he
-  · exact (min_le_right ..).trans (max_le_max (le_max_right ..) le_rfl)
+  · refine max_le ((min_le_right ..).trans (max_le_max (le_max_right ..) le_rfl))
+      (le_trans ?_ (le_max_right ..))
+    unfold distinctAmount
+    cases d.references with
+    | none => exact zero_le
+    | some scan => exact scan.amount_le dep la p T d.ref hu
   · exact d.common.settled_le _ _ _ _ _ _ hu fun _ _ hz hv he =>
       ranked_le_jointFuturePrefix dep p la c T hu d.common.plan d.ref d.next hz hv he
 
@@ -458,6 +555,17 @@ theorem scanFloor_le_settledFloor (hu : u < 1) (grid : Option ℕ) :
     lintegral_mono fun p => ?_))
   exact min_le_min le_rfl (ENNReal.div_le_div_right
     ((book p n).amount_le_settledAmount dep la p _ hu grid) _)
+
+/-- For any upper charge, retaining the individually purchased reference
+offers cannot enlarge the full-prior gap, even against the reranked
+shared scan. The two witness sets need not win on the same paths. -/
+theorem referenceScan_gap_le_shared (upper : ℝ≥0∞) :
+    upper - settledFloor dep la book ≤
+      upper - settledFloor dep la (fun p n => {book p n with references := none}) := by
+  refine tsub_le_tsub le_rfl (max_le_max le_rfl (limsup_le_limsup
+    (Eventually.of_forall fun n => lintegral_mono fun p => min_le_min le_rfl
+      (ENNReal.div_le_div_right ?_ _))))
+  exact max_le_max le_rfl (max_le_max (max_le_max le_rfl zero_le) le_rfl)
 
 theorem settledFloor_le_arrivalFloor (hu : u < 1) :
     settledFloor dep la book ≤ arrivalFloor dep la c u := by

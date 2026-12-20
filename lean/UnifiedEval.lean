@@ -884,6 +884,8 @@ structure ArrivalAudit where
   budgetWidth : Float := 0
   thresholdGain : Float := 0
   capGain : Float := 0
+  distinctGain : Float := 0
+  localBudgetGain : Float := 0
   advanceGain : Float := 0
   intervalGain : Float := 0
   recoveryGain : Float := 0
@@ -1072,6 +1074,7 @@ private structure DeadlineValue where
   width : Float := 0
   threshold : Float := 0
   repriced : Float := 0
+  chosen : Float := 0
   deriving Inhabited
 
 /-- A cell can earn at most its right endpoint's receipts at its left
@@ -1132,7 +1135,7 @@ private def priceThresholds (base offers bins loads : FloatArray)
       (best - exactValue).abs ≤ tol && best ≤ grid + width + tol &&
       revised.isFinite && exactValue ≤ revised + tol do
     throw "Replayed deadline receipts disagree with the threshold search or the new price cap"
-  return ⟨grid,width,max grid exactValue,max (max grid exactValue) revised⟩
+  return ⟨grid,width,max grid exactValue,max (max grid exactValue) revised,chosen⟩
 
 /-- Each lower budget retains a prefix of every disjoint group.
 Bin zero also holds the capped prices before any improvement. -/
@@ -1146,6 +1149,42 @@ private def rankedAdvance (base : FloatArray) (usable capture target : Nat → F
   let (offers,_,bins,loads) ← intervalPrices base usable capture target step s latency tracking limit loss
     deadline joint (some (z,parts))
   priceThresholds base offers bins loads s cost forced early deficit z limit parts
+
+/-- A future request constrains playback at one reference speaker.
+Only interruptions at that speaker can release its earlier crossings.
+Visit each reference once, buying improvements over the best common
+price so far. Cap the final maximum once for a missing common frame. -/
+private def distinctDeadlines (grid : Nat) (base forced early : FloatArray) (capture target : Nat → Float)
+    (usable : Nat → Nat → Float) (deadline : Nat → Nat → Nat → Float → Float)
+    (s step loss cost latency tracking pair deficit z : Float) : Except String (Float × Float) := do
+  let limit := advanceBudget s cost z
+  if limit ≤ 0 || z ≤ 0 then return (0,0)
+  let parts := max 1 grid
+  let count := forced.size
+  let mut prices := base
+  let mut fixed := 0.0
+  let mut total := 0.0
+  let mut before := 0.0
+  let mut peak := 0.0
+  for i in [:count] do
+    let (offers,_,bins,loads) ← intervalPrices prices (usable i) capture target step s latency tracking
+      limit loss (deadline i) (some (count.toFloat,pair)) (some (z,parts))
+    -- Other speakers' paid constraints stay in the base. The common
+    -- deficit is constant during this purchase and is paid below.
+    let chosen := (← priceThresholds prices offers bins loads s cost forced[i]! early[i]! 0 z limit parts).chosen
+    peak := max peak chosen
+    fixed := fixed + forcedPrice cost chosen forced[i]! early[i]!
+    total := total + forced[i]!
+    before := before + early[i]!
+    for n in [:prices.size] do
+      let k := prices.size - 1 - n
+      if loads[k]! ≤ chosen then prices := prices.set! n offers[k]!
+  let (gross,debit) ← arrivalCharge prices ((cost-peak) / crossingLoss s) deficit
+  let earned := max 0 (gross-debit)
+  let uniform := forcedPrice cost peak total before
+  unless uniform ≤ fixed + 1e-8 * (1+fixed) && fixed.isFinite do
+    throw "Separate interruption purchases exceed the shared budget"
+  return (uniform+earned,fixed+earned)
 
 /-- The speaker with the latest usable time at the anchor supplies the
 past constraint. Its played trace is used only to check that constraint. -/
@@ -1260,6 +1299,10 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let mut jointRanked := 0.0
   let mut jointThresholds := 0.0
   let mut jointRepriced := 0.0
+  let mut distinct := 0.0
+  let mut localBudgets := 0.0
+  let mut forcedBySpeaker := FloatArray.empty
+  let mut earlyBySpeaker := FloatArray.empty
   let mut jointWidth := 0.0
   let mut allPriced := 0.0
   let mut allEarly := 0
@@ -1299,6 +1342,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     combinedDeficit := combinedDeficit + deficit
     allPriced := allPriced + priced
     allEarly := allEarly + early
+    forcedBySpeaker := forcedBySpeaker.push priced
+    earlyBySpeaker := earlyBySpeaker.push early.toFloat
     let score := scores[r.val]!
     let mut prices := FloatArray.empty
     let mut covered := 0
@@ -1406,10 +1451,11 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let latest := (Array.range blocks).map fun b => requests[reference[b]!]![b]!
     -- The reference at the future frame supplies both the slot index
     -- and the clock. Indices on different devices are not comparable.
-    let deadline (m n : Nat) (t : Float) :=
-      let b := (m+p.lookahead-1)/cfg.capBlock
-      let i := reference[b]!
-      clockAdvanceDelay step s latest[b]! (m-n).toFloat t world.outs[i]!.line.time slots[i]![b]!
+    let block (n : Nat) := (n+p.lookahead-1)/cfg.capBlock
+    let usable (i n : Nat) := requests[i]![block n]!
+    let atSpeaker (i m n : Nat) (t : Float) :=
+      clockAdvanceDelay step s (usable i m) (m-n).toFloat t world.outs[i]!.line.time slots[i]![block m]!
+    let deadline (m : Nat) := atSpeaker reference[block m]! m
     let price (n : Nat) :=
       let t := cap.line.time n
       let target := world.target t
@@ -1447,6 +1493,11 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     jointRanked := purchase.grid / scale
     jointThresholds := purchase.threshold / scale
     jointRepriced := purchase.repriced / scale
+    let (shared,separate) ← distinctDeadlines p.knobs.latGrid prices forcedBySpeaker earlyBySpeaker
+      cap.line.time (fun n => world.target (cap.line.time n)) usable atSpeaker s step loss weights.missed
+      weights.latency weights.tracking pairWeight combinedDeficit reserve
+    distinct := shared / scale
+    localBudgets := separate / scale
     jointWidth := purchase.width / scale
     let peers : RecoveryPeers := ⟨R.toFloat, pairWeight,
       fun m => scores[reference[(m+p.lookahead-1)/cfg.capBlock]!]!⟩
@@ -1476,7 +1527,9 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let old := max (max result.floor withBreaks) (max jointFuture jointRecovered)
   let gridFloor := max old (max ranked jointRanked)
   let thresholds := max gridFloor (max atThresholds jointThresholds)
-  let raw := max thresholds (max repriced jointRepriced)
+  let settled := max thresholds (max repriced jointRepriced)
+  let bySpeaker := max settled distinct
+  let raw := max bySpeaker localBudgets
   let refund := weights.missed * result.beforeZero
   unless (min ceiling old - priorFloor).abs ≤ 1e-8 * (1 + priorFloor) &&
       refund ≤ old + 1e-8 * (1 + old) && raw.isFinite do
@@ -1486,7 +1539,9 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     jointRecoveryGain := priorFloor - previous
     budgetGain := min ceiling gridFloor - min ceiling old, budgetWidth := max result.budgetWidth jointWidth
     thresholdGain := min ceiling thresholds - min ceiling gridFloor
-    capGain := min ceiling raw - min ceiling thresholds
+    capGain := min ceiling settled - min ceiling thresholds
+    distinctGain := min ceiling bySpeaker - min ceiling settled
+    localBudgetGain := min ceiling raw - min ceiling bySpeaker
     floor := min ceiling raw, restartGain := previous - combined, jointAdvanceGain := combined - recovered
     recoveryGain := recovered - best, advanceGain := improved - min result.floor ceiling
     intervalGain := best - improved}
@@ -3193,6 +3248,17 @@ private def testRecoveryPrices (check : Bool → String → IO Unit) : IO Unit :
     (fun m n t => clockAdvanceDelay 1 1 6 (m-n).toFloat t (·.toFloat) 6) (some (2,1)))
   check (load == 4 && common[1]! == 5.75)
     "two speakers share one reference interruption charge"
+  -- Each paid constraint earns 2*3 - 1/4 at a cost of two.
+  -- A half-frame deficit costs 5.75/2 once. If both constraints
+  -- select the same frame the second purchase must be declined.
+  let refs (same : Bool) := distinctDeadlines 1 (floats [0,0,0]) (floats [1,1]) (floats [0,0])
+    (·.toFloat) (fun _ => 0) (fun _ n => if n == 2 then 10 else 0)
+    (fun i _ n _ => if n == (if same then 1 else 1-i) then 3 else 0)
+    1 1 1 20 1 0 1 0.5 6
+  let separate ← IO.ofExcept (refs false)
+  let duplicate ← IO.ofExcept (refs true)
+  check (separate == (44.625,44.625) && duplicate == (38.875,40.875))
+    "allow overlapping intervals on distinct speakers, count one common frame only once"
   let (past,q) ← IO.ofExcept (recoveryPrices 5 (fun n => if n == 0 then 2 else 0)
     (fun n => if n == 0 then 0 else 10) (·.toFloat) (fun _ => 0) 1 1 1 1 0 2)
   check (q == 3 && (Array.range 5).map (past[·]!) == #[2,2,8,7,0])
@@ -4647,7 +4713,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"joint future gain {mean (·.arrival.jointAdvanceGain)} peak {mean (·.arrival.jointPeak)} " ++
       s!"miss and break gain {mean (·.arrival.restartGain)} " ++
       s!"estimate {mean (·.arrival.floor)}")
-    let gridFloor := fun t : Trial => t.arrival.floor - t.arrival.capGain - t.arrival.thresholdGain
+    let gridFloor := fun t : Trial => t.arrival.floor - t.arrival.localBudgetGain -
+      t.arrival.distinctGain - t.arrival.capGain - t.arrival.thresholdGain
     IO.println (s!"  joint recovery gain {mean (·.arrival.jointRecoveryGain)} " ++
       s!"shares and change in rank debit {mean (·.arrival.jointRecoveryDebit)} " ++
       s!"previous floor {mean (fun t => gridFloor t - t.arrival.budgetGain - t.arrival.jointRecoveryGain)}")
@@ -4656,6 +4723,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"prior floor {mean (fun t => gridFloor t - t.arrival.budgetGain)}")
     IO.println (s!"  deadline threshold gain/s {mean (·.arrival.thresholdGain)} " ++
       s!"reranked cap gain/s {mean (·.arrival.capGain)} grid floor {mean gridFloor}")
+    IO.println (s!"  distinct deadline gain/s {mean (·.arrival.distinctGain)} " ++
+      s!"separate interruption budget gain/s {mean (·.arrival.localBudgetGain)}")
     IO.println (s!"  demanded windows /s grid misses {mean (·.supply.grid)} " ++
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++
