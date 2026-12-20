@@ -5,7 +5,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightErasure
-public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
+public import Unisono.Solutions.Adaptive.UnifiedTightMac
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
 /-!
@@ -25,7 +25,7 @@ open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorld.PathSample
 open Unisono.Spec.UnifiedWorldKernel (sQ)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backgroundLossCaps)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backgroundLossCaps densityLossCaps)
 open Unisono.Solutions.Adaptive.Unified
 
 theorem backgroundLossCaps_real :
@@ -38,10 +38,8 @@ theorem backgroundLossCaps_real :
       Real.exp (-29 / 120)) = _
   norm_num
 
-/-- The decimal rounds the two physical prior terms up together.
-It is independent of every controller parameter and all six prices. -/
-theorem backgroundLossCaps_lt :
-    (backgroundLossCaps : ℝ × ℝ).1 + (backgroundLossCaps : ℝ × ℝ).2 < 0.01252 := by
+private theorem prior_exp_bounds :
+    Real.exp (-167 / 25) ≤ 1 / 796 ∧ Real.exp (-29 / 120) ≤ 1 / (12733 / 10000) := by
   have hd : (796 : ℝ) ≤ Real.exp (167 / 25) := by
     rw [show (167 : ℝ) / 25 = (8 : ℕ) * (167 / 200 : ℝ) by norm_num, Real.exp_natCast_mul]
     refine le_trans ?_ (pow_le_pow_left₀ (by positivity)
@@ -50,26 +48,48 @@ theorem backgroundLossCaps_lt :
   have hm : (12733 : ℝ) / 10000 ≤ Real.exp (29 / 120) := by
     refine le_trans ?_ (Real.sum_le_exp_of_nonneg (by norm_num) 5)
     norm_num [sum_range_succ, Nat.factorial]
+  rw [neg_div, neg_div, Real.exp_neg, Real.exp_neg, one_div, one_div]
+  exact ⟨inv_anti₀ (by norm_num) hd, inv_anti₀ (by norm_num) hm⟩
+
+theorem backgroundLossCaps_lt :
+    (backgroundLossCaps : ℝ × ℝ).1 + (backgroundLossCaps : ℝ × ℝ).2 < 0.01252 := by
   rw [backgroundLossCaps_real]
   unfold fpDropProbCap fpMacExhaustCap
+  obtain ⟨hd, hm⟩ := prior_exp_bounds
+  norm_num at hd hm ⊢
+  refine lt_of_le_of_lt (add_le_add (mul_le_mul_of_nonneg_left hd (by norm_num))
+    (mul_le_mul_of_nonneg_left hm (by norm_num))) ?_
   norm_num
-  rw [Real.exp_neg, Real.exp_neg]
-  have h₁ := one_div_le_one_div_of_le (by norm_num) hd
-  have h₂ := one_div_le_one_div_of_le (by norm_num) hm
-  rw [one_div, one_div] at h₁ h₂
-  refine lt_of_le_of_lt (add_le_add (mul_le_mul_of_nonneg_left h₁ (by norm_num))
-    (mul_le_mul_of_nonneg_left h₂ (by norm_num))) ?_
-  norm_num
+
+theorem densityLossCaps_drop : (densityLossCaps Real.pi).1 = fpDropProbCap :=
+  congrArg Prod.fst backgroundLossCaps_real
+
+private theorem normalizer_le : (5.165 : ℝ) ≤ Real.sqrt (2 * Real.pi * (17/4)) :=
+  Real.le_sqrt_of_sq_le (by linarith only [Real.pi_gt_d2])
+
+/-- The tilted density removes at least two fifths of the earlier
+exhaustion allowance, uniformly over release times covered by the proof. -/
+theorem mac_reduction :
+    (densityLossCaps Real.pi).2 ≤ 3/5 * fpMacExhaustCap := by
+  rw [densityLossCaps_mac]
+  have h := div_le_div_of_nonneg_left (Real.exp_pos (-29/120)).le (by norm_num) normalizer_le
+  unfold fpMacExhaustCap
+  norm_num at h ⊢
+  linarith only [h, Real.exp_pos (-(29/120))]
 
 def background : ℝ≥0∞ :=
-  ENNReal.ofReal (backgroundLossCaps : ℝ × ℝ).1 + ENNReal.ofReal (backgroundLossCaps : ℝ × ℝ).2
+  ENNReal.ofReal (densityLossCaps Real.pi).1 + ENNReal.ofReal (densityLossCaps Real.pi).2
 
-theorem background_lt : background < ENNReal.ofReal 0.01252 := by
-  have h := backgroundLossCaps_lt
-  rw [backgroundLossCaps_real] at h
-  unfold background
-  rw [backgroundLossCaps_real, ← ENNReal.ofReal_add fpDropProbCap_nonneg fpMacExhaustCap_nonneg]
-  exact (ENNReal.ofReal_lt_ofReal_iff (by norm_num)).mpr h
+/-- Rounded physical probability bound. The rate uses the exact expression. -/
+theorem background_lt : background < ENNReal.ofReal 0.00843 := by
+  obtain ⟨hd, hm⟩ := prior_exp_bounds
+  have h := div_le_div₀ (by norm_num) hm (by norm_num) normalizer_le
+  rw [background, densityLossCaps_drop, densityLossCaps_mac,
+    ← ENNReal.ofReal_add fpDropProbCap_nonneg (by positivity),
+    ENNReal.ofReal_lt_ofReal_iff (by norm_num)]
+  unfold fpDropProbCap
+  norm_num at h hd ⊢
+  linarith only [hd, h]
 
 section Block
 
@@ -140,11 +160,11 @@ private theorem block_envelope :
   have hm : Measurable (release dep r b) :=
     (measurable_released i j).comp (measurable_id.prodMk ((unifiedWorld_measurableWorld dep).handed b))
   obtain ⟨d,md,hd,_,bd⟩ := unified_dropProb_envelope i j hm (release_off dep r b (Or.inl rfl))
-  obtain ⟨a,ma,ha,_,ba⟩ :=
-    unified_macExhaust_envelope (ct := ct) i j hm (release_off dep r b (Or.inr rfl))
+  obtain ⟨a,ma,ha,ba⟩ :=
+    mac_envelope (ct := ct) i j hm (release_off dep r b (Or.inr rfl))
   refine ⟨fun p => ENNReal.ofReal (d p) + ENNReal.ofReal (a p),
     md.ennreal_ofReal.add ma.ennreal_ofReal, ?_, ?_⟩
-  · rw [lintegral_add_left md.ennreal_ofReal, background, backgroundLossCaps_real]
+  · rw [lintegral_add_left md.ennreal_ofReal, background, densityLossCaps_drop]
     exact add_le_add bd ba
   intro p
   let x := packet dep r b p

@@ -2657,6 +2657,12 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   check (close pDrop (2 * Float.exp (-11.5 + (3^2 + 0.8^2)/2)) &&
     close pRetry (2 * 0.6^5 * (4^4/5^5) * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2)))
     "lognormal packet caps include both endpoint tilts and the fifth retry power"
+  let pi := Float.acos (-1)
+  let (drop,mac) := densityLossCaps pi
+  let tilt := 0.6^5 * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2)
+  check (close pDrop drop && close mac (tilt / Float.sqrt (34*pi)) && mac < pRetry &&
+      !close mac (tilt / Float.sqrt (32*pi)) && !close mac (tilt / (2 * Float.sqrt (34*pi))))
+    "the tilted density includes regime variance and both endpoints"
   let (work,jump,fifo) := disruptionRates rate block
   let (work2,jump2,fifo2) := disruptionRates rate (2 * block)
   let (load,events,_) : Float × Float × Float := disruptionMoments
@@ -3818,7 +3824,23 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
     s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
     s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
+  let (pDrop,pRetry) : Float × Float := densityLossCaps pi
+  let sourceRate := cfg.rate * Float.exp maxClockLogRateK
+  let remotes := ((List.finRange R).filter fun r => cfg.host r != cfg.sender).length
+  let remoteRate := sourceRate * remotes.toFloat / R.toFloat
+  let background := remoteRate * (pDrop + pRetry)
+  let (work,jump,fifo) := disruptionRates cfg.rate cfg.capBlock
+  let share := remotes.toFloat / R.toFloat
+  let analytic := min sourceRate (background + share * (work + jump + fifo))
   if o.windows then
+    IO.println (s!"  disruption caps /s queue work {fmtF (share * work) 6} " ++
+      s!"jumps {fmtF (share * jump) 6} callback FIFO {fmtF (share * fifo) 6} " ++
+      s!"including background and capture cap {fmtF analytic 6}")
+    IO.println (s!"  long-run background caps /s drop {fmtF (remoteRate*pDrop) 6} " ++
+      s!"MAC {fmtF (remoteRate*pRetry) 6} total {fmtF background 6}")
+    for i in [0:params.fecParities+1] do
+      let e := protectionBudget i
+      IO.println (s!"  analytic cutoff {fmtF e 8} weighted width/s {fmtF (weights.missed * e * analytic) 5}")
     let wait := min tkn.maxReplyLag tkn.maxLat
     let cutoff := natFloor (Float.ceil (wait / cfg.blockDur))
     IO.println (s!"{label} sender schedule due by handover index {cutoff} " ++
@@ -4081,21 +4103,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  wire risk /s realized {mean (·.physical.lostOnWire)} " ++
       s!"averaged {mean (·.physical.risk)} overlap removed {mean (·.physical.overlap)} " ++
       s!"realized minus averaged {mean (fun t => t.physical.lostOnWire - t.physical.risk)}")
-    let (pDrop,pRetry) : Float × Float := backgroundLossCaps
-    let sourceRate := cfg.rate * Float.exp maxClockLogRateK
-    let remotes := ((List.finRange R).filter fun r => cfg.host r != cfg.sender).length
-    let remoteRate := sourceRate * remotes.toFloat / R.toFloat
-    let background := remoteRate * (pDrop + pRetry)
-    let (work,jump,fifo) := disruptionRates cfg.rate cfg.capBlock
-    let share := remotes.toFloat / R.toFloat
-    let analytic := min sourceRate (background + share * (work + jump + fifo))
-    IO.println (s!"  disruption caps /s queue work {fmtF (share * work) 6} " ++
-      s!"jumps {fmtF (share * jump) 6} callback FIFO {fmtF (share * fifo) 6} " ++
-      s!"including background and capture cap {fmtF analytic 6}")
     IO.println (s!"  original exposure /s background {mean (fun t => t.physical.risk - t.physical.disruption)} " ++
       s!"outages and storm excess {mean (·.physical.disruption)}")
-    IO.println (s!"  long-run background caps /s drop {fmtF (remoteRate*pDrop) 6} " ++
-      s!"MAC {fmtF (remoteRate*pRetry) 6} total {fmtF background 6}")
     IO.println (s!"  wire balance /s recovered {mean (·.physical.repairedOnWire)} " ++
       s!"other late {mean otherLate} playback adjustment {mean adjustment} " ++
       s!"missed estimate {mean averaged} (in expectation only)")
@@ -4131,7 +4140,6 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       let budget (t : Trial) := e * t.physical.risk
       let coeff := weights.missed * e
       let splitWidth := summarizeShifted trials (coeff * background) fun t => coeff * t.physical.disruption
-      IO.println (s!"  analytic cutoff {fmtF e 8} weighted width/s {fmtF (coeff * analytic) 5}")
       IO.println (s!"  long-run cutoff {fmtF e 8} weighted width/s capture cap {fmtF (coeff * sourceRate) 5} " ++
         s!"background cap plus estimated disruption {splitWidth} " ++
         s!"exposure estimate {mean (fun t => coeff * t.physical.risk)} (prefix estimates only)")

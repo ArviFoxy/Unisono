@@ -307,6 +307,16 @@ def backgroundLossCaps : K × K :=
   (sMul (sQ 2 1) (sExp (sQ (-167) 25)),
     sMul (sMul exhaustion (sQ 512 3125)) (sExp (sQ (-29) 120)))
 
+/-- For variance v = 2² + (1/2)², the tilted Gaussian density is at most
+exp(-29/120) / √(2πv). The integral of exp(-x) sigmoid(x)^5 is 1/4.
+Sum over the two endpoints, keeping the original drop bound. -/
+def densityLossCaps (pi : K) : K × K :=
+  let p := sQ 3 5
+  let p2 := sMul p p
+  let exhaustion := sMul (sMul p2 p2) p
+  let peak := sDiv (sExp (sQ (-29) 120)) (AlgScalar.sqrt (sMul (sMul (sQ 2 1) pi) (sQ 17 4)))
+  (backgroundLossCaps.1, sMul exhaustion (sDiv peak (sQ 2 1)))
+
 /-- Work and jump rates of the five processes that can change the
 background loss probability, followed by the fourth callback moment.
 The order is sender pause, link pause, outage, medium and channel storm. -/
