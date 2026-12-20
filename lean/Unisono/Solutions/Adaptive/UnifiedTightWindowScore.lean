@@ -14,7 +14,9 @@ public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 The empirical miss difference between two grid points is the mass in one
 interval. The forecast can move that difference by at most one prior weight.
 The comparison below keeps that term separate from the observed cost of
-hysteresis. It says nothing about unreported blocks or future delay changes.
+hysteresis. The opening bound limits the first command by the mass still
+available above each deadline. Neither calculation assumes that the
+forecast describes future deliveries.
 -/
 
 @[expose] public noncomputable section
@@ -401,5 +403,245 @@ theorem decisionTerms_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     rw [(hi r).1, (hj r).1, gridFloorIdx_gridPoint hmax (hi r).2,
       gridFloorIdx_gridPoint hmax (hj r).2]
     exact (intervalCharge_bounds cfg p edges tgt r (win r) hmax hp (hi r).2 (hj r).2).1
+
+namespace FirstFill
+
+section
+omit [DecidableEq H]
+
+/-- Score at one speaker, including the nominal cost of the first fill. -/
+private def term (p : DerivedParams ℝ) (pen price t x a q : ℝ) : ℝ :=
+  p.weights.sync * (x-a)^2 + p.weights.latency * x + p.weights.tracking * (x-t)^2 +
+    pen * q + price * x
+
+/-- Clipping the anchor too makes the sync term harmless for every speaker.
+Above the cap the linear approximation leaves a nonnegative tracking square. -/
+private theorem clip_term (p : DerivedParams ℝ) (pen price t x a L q q' low : ℝ)
+    (hs : 0 ≤ p.weights.sync) (ht : 0 ≤ p.weights.tracking) (hp : 0 ≤ pen)
+    (hl : 0 ≤ price + p.weights.latency + p.weights.tracking * (L+L-(t+t)))
+    (hq : low ≤ q) (hq' : low ≤ q') (keep : Bool)
+    (hk : if keep then x ≤ L else L ≤ x) :
+    (price + p.weights.latency + p.weights.tracking * (L+L-(t+t))) * (x-L) ≤
+      term p pen price t x a q -
+        term p pen price t (min x L) (min a L) (if keep then q else q') +
+          pen * (q' - low) := by
+  have hd : |min x L - min a L| ≤ |x-a| := by
+    simpa only [sub_self, abs_zero, max_eq_left (abs_nonneg (x-a))] using
+      abs_min_sub_min_le_max x L a L
+  have hsync := mul_le_mul_of_nonneg_left (sq_le_sq.mpr hd) hs
+  unfold term
+  cases keep
+  · change L ≤ x at hk
+    simp only [min_eq_right hk, Bool.false_eq_true, ↓reduceIte] at hsync ⊢
+    linarith only [hsync, mul_nonneg ht (sq_nonneg (x-L)), mul_le_mul_of_nonneg_left hq hp]
+  · change x ≤ L at hk
+    simp only [min_eq_left hk, ↓reduceIte] at hsync ⊢
+    linarith only [hsync, mul_nonpos_of_nonneg_of_nonpos hl (sub_nonpos.mpr hk),
+      mul_nonneg hp (sub_nonneg.mpr hq')]
+
+private theorem empty_cap (p : DerivedParams ℝ) (best : Fin R → ℝ)
+    (hm : 0 < p.knobs.maxLat) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
+    cappedLevels p [] best j = fun r =>
+      min (best r) (gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j) := by
+  let g := max 1 p.knobs.latGrid
+  let G := gridPoint g p.knobs.maxLat
+  have hz : G 0 = 0 := by
+    change p.knobs.maxLat * (((0 : ℕ) : ℝ) / (max 1 g : ℕ) *
+      (((0 : ℕ) : ℝ) / (max 1 g : ℕ))) = 0
+    simp only [Nat.cast_zero, zero_div, mul_zero]
+  funext r
+  change min (best r) (max (G (gridFloorIdx g p.knobs.maxLat
+    (max 0 (min 0 p.knobs.maxLat)))) (G j)) = _
+  have hf : gridFloorIdx g p.knobs.maxLat 0 = 0 := by
+    rw [← hz]
+    exact gridFloorIdx_gridPoint hm (Nat.zero_le _)
+  rw [min_eq_left hm.le, max_self, hf, hz, max_eq_right (drain_grid_bounds p hm.le hj).1]
+
+private theorem clip_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
+    (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
+    (hm : 0 < p.knobs.maxLat) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
+    let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
+    let x := (refineLevels cfg p renewal [] best best score).1
+    let charge := fun z => score z + initialPrice cfg p renewal [] z
+    charge x ≤ charge (fun r => min (x r) L) := by
+  intro L x charge
+  have h := (first_cap_le cfg p renewal best score).2 j hj
+  rw [empty_cap p best hm hj] at h
+  let cost := capCost cfg p renewal [] best score
+  let k := (cheapestCap (max 1 p.knobs.latGrid) cost).1
+  have hx : x = cappedLevels p [] best k ∨ x = best := by
+    dsimp only [x, refineLevels]
+    split_ifs <;> first | exact Or.inl rfl | exact Or.inr rfl
+  suffices he : (fun r => min (x r) L) = x ∨
+      (fun r => min (x r) L) = fun r => min (best r) L by
+    rcases he with he | he
+    · rw [he]
+    · rw [he]
+      exact h
+  rcases hx with hx | hx
+  · rw [hx, empty_cap p best hm (cheapestCap_spec _ cost).1]
+    rcases le_total k j with hkj | hjk
+    · exact Or.inl (funext fun r => min_eq_left ((min_le_right _ _).trans
+        (drain_grid_mono p hm.le hkj)))
+    · exact Or.inr (funext fun r => by rw [min_assoc, min_eq_right (drain_grid_mono p hm.le hjk)])
+  · exact Or.inr (by rw [hx])
+
+end
+
+section
+
+private def fillPrice (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a : ℝ) : ℝ :=
+  openingShare cfg p a * (p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
+
+private theorem priced_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
+    (q : Fin R → List ℝ) (x : Fin R → ℝ) (i : Fin R → ℕ)
+    (hx : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
+      i r ≤ max 1 p.knobs.latGrid)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (hc : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
+    let g := max 1 p.knobs.latGrid
+    let price := fillPrice cfg p a
+    let cost := evalBayesErmScore cfg p q t x + initialPrice cfg p a [] x
+    let sum := fun m => ∑ r, term p (gridPenalty cfg p) price t (x r)
+      (gridPoint g p.knobs.maxLat m) ((q r).getD (i r) 1)
+    ∃ m ≤ g, cost = sum m ∧ ∀ k ≤ g, cost ≤ sum k := by
+  intro g price cost sum
+  have hpos (r) : 0 ≤ x r := (hx r).1.symm ▸ (drain_grid_bounds p hm.le (hx r).2).1
+  have fee : initialPrice cfg p a [] x = ∑ r, price * x r := by
+    simp only [initialPrice, List.isEmpty_nil, ↓reduceIte, bufferCost_eq]
+    change openingShare cfg p a * max 0 (p.weights.missed * cfg.rate / p.knobs.ermRoundDur *
+      ∑ r, max 0 (x r - 0)) = _
+    simp_rw [sub_zero, max_eq_right (hpos _)]
+    rw [max_eq_right (mul_nonneg hc (Finset.sum_nonneg fun r _ => hpos r)),
+      ← mul_assoc, Finset.mul_sum]
+    rfl
+  obtain ⟨m,hmg,he,hk⟩ := evalBayesErmScore_grid_eq cfg p q t hx hm hs
+  refine ⟨m,hmg,?_,fun k hkg => ?_⟩
+  · dsimp only [cost, sum, term]
+    rw [he, fee, Finset.sum_add_distrib (s := Finset.univ) (g := fun r => price * x r)]
+    rfl
+  · dsimp only [cost, sum, term]
+    rw [fee, Finset.sum_add_distrib (s := Finset.univ) (g := fun r => price * x r)]
+    exact add_le_add (hk k hkg) le_rfl
+
+private theorem clipped_mass (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
+    (q : Fin R → List ℝ) (x : Fin R → ℝ) (i : Fin R → ℕ)
+    (hx : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
+      i r ≤ max 1 p.knobs.latGrid)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (ht : 0 ≤ p.weights.tracking)
+    (hc : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (hp : 0 ≤ gridPenalty cfg p)
+    (hq : ∀ r k, k ≤ max 1 p.knobs.latGrid →
+      (q r).getD (max 1 p.knobs.latGrid) 1 ≤ (q r).getD k 1)
+    (j : ℕ) (hj : j ≤ max 1 p.knobs.latGrid) :
+    let g := max 1 p.knobs.latGrid
+    let L := gridPoint g p.knobs.maxLat j
+    let slope := openingSlope cfg p a t L
+    let cost := fun z => evalBayesErmScore cfg p q t z + initialPrice cfg p a [] z
+    0 ≤ slope → cost x ≤ cost (fun r => min (x r) L) →
+      slope * ((∑ r, x r) - R * L) ≤ gridPenalty cfg p *
+        ∑ r, ((q r).getD j 1 - (q r).getD g 1) := by
+  intro g L slope cost hsl hcap
+  let G := gridPoint g p.knobs.maxLat
+  let y := fun r => min (x r) L
+  let u := fun r => min (i r) j
+  have hG := drain_grid_mono p hm.le
+  have hy (r) : y r = G (u r) ∧ u r ≤ g := by
+    refine ⟨?_, (min_le_right _ _).trans hj⟩
+    dsimp only [y, u]
+    rw [(hx r).1, show G (min (i r) j) = _ from hG.map_min]
+  obtain ⟨m,hmg,he,_⟩ := priced_grid cfg p a t q x i hx hm hs hc
+  obtain ⟨_,_,_,hb⟩ := priced_grid cfg p a t q y u hy hm hs hc
+  have hc' := he.symm.le.trans (hcap.trans (hb (min m j) ((min_le_left _ _).trans hmg)))
+  have hsum := sub_nonpos.mpr hc'
+  have ht' : (R : ℝ) * L = ∑ _ : Fin R, L := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
+  rw [ht', ← Finset.sum_sub_distrib, Finset.mul_sum, Finset.mul_sum]
+  refine le_trans ?_ (add_le_of_nonpos_left hsum)
+  rw [← Finset.sum_sub_distrib, ← Finset.sum_add_distrib]
+  refine Finset.sum_le_sum fun r _ => ?_
+  have hk : if decide (i r ≤ j) then x r ≤ L else L ≤ x r := by
+    rw [(hx r).1]
+    simp only [decide_eq_true_eq]
+    split
+    · exact hG (by assumption)
+    · exact hG (le_of_not_ge (by assumption))
+  have hu : (q r).getD (u r) 1 =
+      if decide (i r ≤ j) then (q r).getD (i r) 1 else (q r).getD j 1 := by
+    simp only [u, min_def, decide_eq_true_eq]
+    split <;> rfl
+  rw [hu, hG.map_min]
+  exact clip_term p _ (fillPrice cfg p a) t (x r) (G m) L _ _ _ hs ht hp hsl
+    (hq r _ (hx r).2) (hq r j hj) _ hk
+
+omit [DecidableEq H] in
+theorem openingLimit_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
+    (q : Fin R → List ℝ) :
+    openingLimit cfg p a t q ≤ R * p.knobs.maxLat := by
+  let g := max 1 p.knobs.latGrid
+  refine ((cheapestCap_spec g (openingLimitAt cfg p a t q)).2.2 g le_rfl).trans ?_
+  have hg : 0 < (g : ℝ) := Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
+  have htop : gridPoint g p.knobs.maxLat g = p.knobs.maxLat := by
+    unfold gridPoint
+    rw [show max 1 g = g from max_eq_right (le_max_left _ _)]
+    change p.knobs.maxLat * ((g / (g : ℝ)) * (g / (g : ℝ))) = _
+    rw [div_self hg.ne', one_mul, mul_one]
+  unfold openingLimitAt
+  dsimp only
+  split
+  · rw [foldl_sum_finRange]
+    change (R : ℝ) * gridPoint g p.knobs.maxLat g + gridPenalty cfg p *
+      (∑ r, ((q r).getD g 1 - (q r).getD g 1)) / _ ≤ _
+    rw [htop]
+    simp only [sub_self, Finset.sum_const_zero, mul_zero, zero_div, add_zero, le_refl]
+  · exact le_rfl
+
+/-- The chosen initial fill is bounded using only the forecast, target and
+marginal price at each candidate deadline. No receiver assumptions enter. -/
+theorem chosen_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (t : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (ht : 0 ≤ p.weights.tracking)
+    (hc : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (hp : 0 ≤ gridPenalty cfg p) :
+    let q := fun r => speakerCombMissProb cfg p edges t r (win r)
+    let a := probeRenewal cfg p.knobs.ermRoundDur edges
+    (∑ r, chooseLevelsHyst cfg p edges t win [] r) ≤ openingLimit cfg p a t q := by
+  intro q a
+  let g := max 1 p.knobs.latGrid
+  let x := chooseLevelsHystRaw cfg p edges t win []
+  let score := evalBayesErmScore cfg p q t
+  obtain ⟨idx,hx⟩ := chooseLevelsHystRaw_grid_mem cfg p edges t win [] hs
+  let cost := openingLimitAt cfg p a t q
+  obtain ⟨hj,he,_⟩ := cheapestCap_spec g cost
+  let j := (cheapestCap g cost).1
+  let L := gridPoint g p.knobs.maxLat j
+  let slope := openingSlope cfg p a t L
+  change (∑ r, x r) ≤ (cheapestCap g cost).2
+  rw [he]
+  change (∑ r, x r) ≤ openingLimitAt cfg p a t q j
+  unfold openingLimitAt
+  dsimp only
+  split
+  · next h =>
+    have hsl : 0 < slope := of_decide_eq_true h
+    have hq (r k) (hk : k ≤ g) : (q r).getD g 1 ≤ (q r).getD k 1 := by
+      dsimp only [q]
+      rw [speakerCombMissProb_getD_eq cfg p edges t r (win r) (le_refl g),
+        speakerCombMissProb_getD_eq cfg p edges t r (win r) hk]
+      exact add_le_add (speakerEmpProbAt_antitone _ _ hk)
+        (speakerPredProbAt_antitone cfg p edges t r (win r) hm hk)
+    have hclip := clip_le cfg p a (chooseBayesErm cfg p edges t win) score hm hj
+    have hb := clipped_mass cfg p a t q x idx hx hm hs ht hc hp hq j hj hsl.le hclip
+    rw [foldl_sum_finRange]
+    change (∑ r, x r) ≤ R * L + gridPenalty cfg p *
+      (∑ r, ((q r).getD j 1 - (q r).getD g 1)) / slope
+    rw [add_comm, ← sub_le_iff_le_add, le_div_iff₀ hsl, mul_comm]
+    exact hb
+  · change (∑ r, x r) ≤ (R : ℝ) * p.knobs.maxLat
+    refine (Finset.sum_le_sum (g := fun _ => p.knobs.maxLat) fun r _ =>
+      (hx r).1.le.trans (drain_grid_bounds p hm.le (hx r).2).2).trans_eq ?_
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
+
+end
+
+end FirstFill
 
 end Unisono.Solutions.Tight

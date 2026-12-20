@@ -3869,7 +3869,7 @@ theorem chooseLevelsHystRaw_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParam
   · exact ⟨jBase, hjBase⟩
   · exact ⟨jBase, hjBase⟩
 
-private theorem drain_grid_mono (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.maxLat) :
+theorem drain_grid_mono (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.maxLat) :
     Monotone (gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat) := by
   intro i j hij
   unfold gridPoint
@@ -3879,7 +3879,7 @@ private theorem drain_grid_mono (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.maxLa
   exact mul_le_mul_of_nonneg_left (mul_le_mul hd hd (div_nonneg (Nat.cast_nonneg _) hn)
     (div_nonneg (Nat.cast_nonneg _) hn)) h
 
-private theorem drain_grid_bounds (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.maxLat)
+theorem drain_grid_bounds (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.maxLat)
     {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     let g := max 1 p.knobs.latGrid
     0 ≤ gridPoint g p.knobs.maxLat j ∧ gridPoint g p.knobs.maxLat j ≤ p.knobs.maxLat := by
@@ -4415,6 +4415,54 @@ private theorem mh2Tail_nonneg {rho m1 m2 h : ℝ} (hr0 : 0 ≤ rho) : 0 ≤ mh2
   change 0 ≤ min 1 (rho * Real.exp _)
   exact le_min zero_le_one (mul_nonneg hr0 (Real.exp_pos _).le)
 
+theorem shortWorkShare_bounds (rho w m1 m2 : ℝ) :
+    0 ≤ shortWorkShare rho w m1 m2 ∧ shortWorkShare rho w m1 m2 ≤ 1 := by
+  unfold shortWorkShare
+  dsimp only
+  split
+  · exact ⟨le_max_left .., max_le zero_le_one (min_le_left ..)⟩
+  · exact ⟨le_rfl, zero_le_one⟩
+
+private theorem queueForecast_nonneg {rho w m1 m2 h : ℝ} (hr : 0 ≤ rho) :
+    0 ≤ queueForecast rho w m1 m2 h := by
+  obtain ⟨ha, hb⟩ := shortWorkShare_bounds rho w m1 m2
+  exact add_nonneg (mul_nonneg ha (mh2Tail_nonneg hr))
+    (mul_nonneg (sub_nonneg.mpr hb) (mh2Tail_nonneg hr))
+
+private theorem queueForecast_antitone {rho w m1 m2 h1 h2 : ℝ} (hr0 : 0 ≤ rho)
+    (hr1 : rho ≤ 1) (hm1 : 0 < m1) (hm2 : 0 < m2) (hh : h1 ≤ h2) :
+    queueForecast rho w m1 m2 h2 ≤ queueForecast rho w m1 m2 h1 := by
+  obtain ⟨ha, hb⟩ := shortWorkShare_bounds rho w m1 m2
+  exact add_le_add
+    (mul_le_mul_of_nonneg_left (mh2Tail_antitone hr0 hr1 (lt_min hm1 hm2) hh) ha)
+    (mul_le_mul_of_nonneg_left (mh2Tail_antitone hr0 hr1 hm1 hh) (sub_nonneg.mpr hb))
+
+/-- How much of the slow-phase forecast is removed at each deadline.
+This comparison concerns the sender's risk estimate alone. -/
+theorem queueForecast_discount {rho : ℝ} (w : ℝ) {m1 m2 : ℝ} (h : ℝ)
+    (hr0 : 0 ≤ rho) (hr1 : rho ≤ 1) (hm1 : 0 < m1) (hm2 : 0 < m2) :
+    let m := min m1 m2
+    let slow := mh2Tail rho m1 m2 h
+    let fast := mh2Tail rho m m h
+    slow - queueForecast rho w m1 m2 h = shortWorkShare rho w m1 m2 * (slow - fast) ∧
+      queueForecast rho w m1 m2 h ≤ slow := by
+  intro m slow fast
+  have hf : fast ≤ slow := by
+    change min 1 (rho * Real.exp (-((1 - rho) / max m m * max 0 h))) ≤
+      min 1 (rho * Real.exp (-((1 - rho) / max m1 m2 * max 0 h)))
+    rw [max_self]
+    exact min_le_min_left _ (mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr
+      (neg_le_neg (mul_le_mul_of_nonneg_right
+        (div_le_div_of_nonneg_left (sub_nonneg.mpr hr1) (lt_min hm1 hm2)
+          min_le_max) (le_max_left ..)))) hr0)
+  let a := shortWorkShare rho w m1 m2
+  have he : slow - queueForecast rho w m1 m2 h = a * (slow - fast) := by
+    change slow - (a * fast + (1 - a) * slow) = _
+    ring
+  refine ⟨he, sub_nonneg.mp ?_⟩
+  rw [he]
+  exact mul_nonneg (shortWorkShare_bounds rho w m1 m2).1 (sub_nonneg.mpr hf)
+
 private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (z tgtLat rttObs L eSync : ℝ) :
     let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
@@ -4453,25 +4501,25 @@ private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn :
     set dBase := deliveryBaseDelay evalDep rc
     set hQ := sMul (sQ 3 4) (sSub (sSub L dBase) eSync)
     set hJ := sMul (sQ 1 4) (sSub (sSub L dBase) eSync)
-    have h1 : 0 ≤ mh2Tail rc.hostPauseRhoS rc.hostPauseM1S rc.hostPauseM2S hQ :=
-      mh2Tail_nonneg (hbl false s0 z)
-    have h2 : 0 ≤ mh2Tail rc.hostPauseRhoR rc.hostPauseM1R rc.hostPauseM2R hQ :=
-      mh2Tail_nonneg (hbl false s0 z)
-    have h3 : 0 ≤ mh2Tail rc.linkPauseRho rc.linkPauseM1 rc.linkPauseM2 hQ :=
-      mh2Tail_nonneg (hll false _)
-    have h4 : 0 ≤ mh2Tail rc.outageRho rc.outageM1 rc.outageM2 hQ :=
-      mh2Tail_nonneg (hll true _)
-    have h5 : 0 ≤ mh2Tail rc.medStormRhoS rc.medStormM1S rc.medStormM2S
+    have h1 : 0 ≤ queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ :=
+      queueForecast_nonneg (hbl false s0 z)
+    have h2 : 0 ≤ queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ :=
+      queueForecast_nonneg (hbl false s0 z)
+    have h3 : 0 ≤ queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ :=
+      queueForecast_nonneg (hll false _)
+    have h4 : 0 ≤ queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 hQ :=
+      queueForecast_nonneg (hll true _)
+    have h5 : 0 ≤ queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
         (sDiv hQ (sMax (sQ 1 100) rc.stormCoupS)) :=
-      mh2Tail_nonneg (hbl true s0 z)
-    have h6 : 0 ≤ mh2Tail rc.chStormRho rc.chStormM1 rc.chStormM2
+      queueForecast_nonneg (hbl true s0 z)
+    have h6 : 0 ≤ queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
         (sDiv hQ (sMax (sQ 1 100) rc.chCoup)) :=
-      mh2Tail_nonneg hch
+      queueForecast_nonneg hch
     have h7 : 0 ≤ mh2Tail rc.macHolRho rc.macHolM rc.macHolM hQ :=
       mh2Tail_nonneg hhol
     have h8 : 0 ≤ sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
-        (mh2Tail rc.stormLossRho rc.stormLossM1 rc.stormLossM2 hQ) :=
-      mul_nonneg (le_min zero_le_one (add_nonneg (hbl true s0 z) hch)) (mh2Tail_nonneg hst)
+        (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 hQ) :=
+      mul_nonneg (le_min zero_le_one (add_nonneg (hbl true s0 z) hch)) (queueForecast_nonneg hst)
     set pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
     set pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
     have hm2 : 0 ≤ pMac2 := mul_nonneg hmf hmf
@@ -4676,43 +4724,43 @@ private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn
       dsimp only [rc, medianRegimeCell]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
     have hln_pos : ∀ μ σ g : ℝ, 0 < (logNormK μ σ g : ℝ) := fun μ σ g => Real.exp_pos _
-    have hpHS : mh2Tail rc.hostPauseRhoS rc.hostPauseM1S rc.hostPauseM2S (sMul (sQ 3 4) h2)
-        ≤ mh2Tail rc.hostPauseRhoS rc.hostPauseM1S rc.hostPauseM2S (sMul (sQ 3 4) h1) :=
-      mh2Tail_antitone (hbl false s0 z).1 (hbl false s0 z).2 (hln_pos _ _ _) hhQ
-    have hpHR : mh2Tail rc.hostPauseRhoR rc.hostPauseM1R rc.hostPauseM2R (sMul (sQ 3 4) h2)
-        ≤ mh2Tail rc.hostPauseRhoR rc.hostPauseM1R rc.hostPauseM2R (sMul (sQ 3 4) h1) :=
-      mh2Tail_antitone (hbl false s0 z).1 (hbl false s0 z).2 (hln_pos _ _ _) hhQ
-    have hpLP : mh2Tail rc.linkPauseRho rc.linkPauseM1 rc.linkPauseM2 (sMul (sQ 3 4) h2)
-        ≤ mh2Tail rc.linkPauseRho rc.linkPauseM1 rc.linkPauseM2 (sMul (sQ 3 4) h1) :=
-      mh2Tail_antitone (hll false _).1 (hll false _).2 (hln_pos _ _ _) hhQ
-    have hpOut : mh2Tail rc.outageRho rc.outageM1 rc.outageM2 (sMul (sQ 3 4) h2)
-        ≤ mh2Tail rc.outageRho rc.outageM1 rc.outageM2 (sMul (sQ 3 4) h1) :=
-      mh2Tail_antitone (hll true _).1 (hll true _).2 (hln_pos _ _ _) hhQ
+    have hpHS : queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul (sQ 3 4) h2)
+        ≤ queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul (sQ 3 4) h1) :=
+      queueForecast_antitone (hbl false s0 z).1 (hbl false s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
+    have hpHR : queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R (sMul (sQ 3 4) h2)
+        ≤ queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R (sMul (sQ 3 4) h1) :=
+      queueForecast_antitone (hbl false s0 z).1 (hbl false s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
+    have hpLP : queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 (sMul (sQ 3 4) h2)
+        ≤ queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 (sMul (sQ 3 4) h1) :=
+      queueForecast_antitone (hll false _).1 (hll false _).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
+    have hpOut : queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 (sMul (sQ 3 4) h2)
+        ≤ queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 (sMul (sQ 3 4) h1) :=
+      queueForecast_antitone (hll true _).1 (hll true _).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
     have hsc_pos : (0 : ℝ) < sMax (sQ 1 100) rc.stormCoupS :=
       lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((100 : ℕ) : ℝ); norm_num)
     have hcc_pos : (0 : ℝ) < sMax (sQ 1 100) rc.chCoup :=
       lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((100 : ℕ) : ℝ); norm_num)
-    have hpMed : mh2Tail rc.medStormRhoS rc.medStormM1S rc.medStormM2S
+    have hpMed : queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
           (sDiv (sMul (sQ 3 4) h2) (sMax (sQ 1 100) rc.stormCoupS))
-        ≤ mh2Tail rc.medStormRhoS rc.medStormM1S rc.medStormM2S
+        ≤ queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
           (sDiv (sMul (sQ 3 4) h1) (sMax (sQ 1 100) rc.stormCoupS)) :=
-      mh2Tail_antitone (hbl true s0 z).1 (hbl true s0 z).2 (hln_pos _ _ _)
+      queueForecast_antitone (hbl true s0 z).1 (hbl true s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _)
         (div_le_div_of_nonneg_right hhQ hsc_pos.le)
-    have hpCh : mh2Tail rc.chStormRho rc.chStormM1 rc.chStormM2
+    have hpCh : queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
           (sDiv (sMul (sQ 3 4) h2) (sMax (sQ 1 100) rc.chCoup))
-        ≤ mh2Tail rc.chStormRho rc.chStormM1 rc.chStormM2
+        ≤ queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
           (sDiv (sMul (sQ 3 4) h1) (sMax (sQ 1 100) rc.chCoup)) :=
-      mh2Tail_antitone hch.1 hch.2 (hln_pos _ _ _)
+      queueForecast_antitone hch.1 hch.2 (hln_pos _ _ _) (hln_pos _ _ _)
         (div_le_div_of_nonneg_right hhQ hcc_pos.le)
     have hpHol : mh2Tail rc.macHolRho rc.macHolM rc.macHolM (sMul (sQ 3 4) h2)
         ≤ mh2Tail rc.macHolRho rc.macHolM rc.macHolM (sMul (sQ 3 4) h1) :=
       mh2Tail_antitone hhol.1 hhol.2 (hln_pos _ _ _) hhQ
     have hpSG : sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
-          (mh2Tail rc.stormLossRho rc.stormLossM1 rc.stormLossM2 (sMul (sQ 3 4) h2))
+          (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 (sMul (sQ 3 4) h2))
         ≤ sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
-          (mh2Tail rc.stormLossRho rc.stormLossM1 rc.stormLossM2 (sMul (sQ 3 4) h1)) :=
+          (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 (sMul (sQ 3 4) h1)) :=
       mul_le_mul_of_nonneg_left
-        (mh2Tail_antitone hst.1 hst.2 (hln_pos _ _ _) hhQ)
+        (queueForecast_antitone hst.1 hst.2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ)
         (le_min zero_le_one (add_nonneg (hbl true s0 z).1 hch.1))
     set jScale : ℝ := sMax (sQ 1 1000000)
       (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))

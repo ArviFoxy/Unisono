@@ -1945,6 +1945,7 @@ structure WindowAudit where
   recurring : Float := 0
   prefixUnpaid : Float := 0
   prefixAllowance : Float := 0
+  prefixRefund : Float := 0
   firstShare : Float := 0
 
 /-- Average over all scored capture blocks and speakers. Blocks before the
@@ -1998,6 +1999,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut prefixAdded := 0.0
   let mut prefixUnpaid := 0.0
   let mut prefixAllowance := 0.0
+  let mut prefixRefund := 0.0
   let mut revisions := 0
   let mut acc := ({} : WindowAudit).terms
   for h : ix in [:ds.size] do
@@ -2042,6 +2044,16 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     -- Even a zero-length tenure can commit a new set of levels.
     let best := chooseBayesErmList cfg p d.forecast d.target
     let score := evalBayesErmScoreList cfg p d.forecast d.target
+    if d.previous.isEmpty then
+      let lim := openingLimit cfg p d.renewal d.target (fun r => d.forecast.getD r.val [])
+      let horizon := R.toFloat * p.knobs.maxLat
+      unless lim.isFinite && d.levels.sum ≤ lim + 1e-8 && lim ≤ horizon + 1e-8 do
+        throw s!"Initial fill outside forecast limit at {d.start}, fill={d.levels.sum} limit={lim}"
+      let refund := openingRefund cfg p lim
+      unless 0 ≤ refund && residual + refund ≤ capacity + 1e-8 do
+        throw s!"Unfunded opening refund at {d.start}"
+      if d.newSwitch ≤ lastFrame && !actual.isEmpty then
+        prefixRefund := prefixRefund + p.weights.missed * cfg.rate * refund
     let threshold := capPrice cfg p d.renewal d.previous (fun r => best.getD r.val 0)
     let old := (List.finRange R).map (previousGrid p d.previous)
     let gain := score old - score best
@@ -2189,7 +2201,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let netLimit := price * R.toFloat * residualCap cfg p lastFrame
   let tolerance := 1e-8 * (1 + netLimit)
   unless prefixAdded ≤ grossLimit + 1e-8 * (1 + grossLimit) &&
-      prefixUnpaid ≤ prefixAllowance + tolerance && prefixAllowance ≤ capByChanges + tolerance &&
+      prefixUnpaid ≤ prefixAllowance + tolerance && prefixAllowance + prefixRefund ≤ capByChanges + tolerance &&
       revisions ≤ lastFrame / levelSwitchCooldown cfg p.knobs && capByChanges ≤ netLimit + tolerance do
     throw s!"Commanded fill through source frame {lastFrame} exceeded the prefix allowance"
   let perSecond := cfg.rate / ((w.stop-w.warm)*R.toFloat)
@@ -2199,7 +2211,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     bufferPrice,jumpGain,switchCap,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
     unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
-    revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale,
+    revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale,prefixRefund/prefixScale,
     (ds[0]?).elim 0 (fun d => openingShare cfg p d.renewal)⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
@@ -2218,7 +2230,11 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let share := openingShare cfg p (probeRenewal cfg p.knobs.ermRoundDur st.edges)
   let mut msg := s!"t={t} initialShare={share} targetMs={1000*st.lastTarget} bestScore={score best} " ++
     s!"rawScore={score raw} lowerGridScore={score (chosen.map (gridSnap p))}"
-  if !old.levels.isEmpty then
+  if old.levels.isEmpty then
+    let lim := openingLimit cfg p (probeRenewal cfg p.knobs.ermRoundDur st.edges)
+      st.lastTarget (fun r => probs.getD r.val [])
+    msg := msg ++ s!" openingLimitMs={1000*lim/(max 1 R).toFloat}"
+  else
     let base := chooseLevelsHystBaseList cfg p probs st.lastTarget old.levels best
     let renewal := probeRenewal cfg p.knobs.ermRoundDur st.edges
     let gain := score ((List.finRange R).map (previousGrid p old.levels)) - score best
@@ -2719,6 +2735,29 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
   check (closed.count == 4 && closed.adjacent == 1 && already == 0 &&
     shortageCount (1 : Float) 3 4 0 == 1 && shortageCount (0.5 : Float) 3 4 0 == 0)
     "the first usable instant is excluded, binding speed is strict and forced misses are counted once"
+
+private def testOpening (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
+    (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
+  let kn := p.knobs
+  -- Equal work from the two phases. The overlap discount is 3/5.
+  -- At this deadline the slow and fast survivals are 1/2 and 1/4.
+  let deadline := 8 * Float.log 2 / 3
+  let risk := queueForecast (0.25 : Float) (2/3) 1 2 deadline
+  check (close risk (17/160) && close risk (queueForecast 0.25 (1/3) 2 1 deadline) &&
+    close (queueForecast (0.25 : Float) (2/3) 2 2 deadline) (1/8) &&
+    queueForecast (0 : Float) (2/3) 1 1 deadline == 0 &&
+    !close risk (queueForecast 0.25 0 1 2 deadline))
+    "the queue forecast respects phase order and charges more if all episodes are slow"
+  let flatRisk := fun _ : Fin 2 => List.replicate (max 1 kn.latGrid + 1) (1.0 : Float)
+  let priced := {p with weights := {p.weights with latency := 1}}
+  let flatLimit := openingLimit cfg priced 1 0 flatRisk
+  let fullRange := 2 * kn.maxLat
+  check (close (openingRefund cfg p fullRange) 0 &&
+    close (openingRefund cfg p 0) (2 * initialReserve cfg p) &&
+    openingRefund cfg p (-kn.maxLat) > 2 * initialReserve cfg p)
+    "a negative fill limit would return more than the entire opening reserve"
+  check (close flatLimit 0 && !(kn.maxLat ≤ flatLimit))
+    "constant risk cannot justify a positive first buffer with positive latency cost"
 
 private def testStaticCharge (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
     IO Unit := do
@@ -3437,6 +3476,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (coldImpairment (2 : Float) 1 0.25 2) (Float.log 2 / 2) &&
       close (coldImpairment (2 : Float) 0.5 1 2) (Float.log 2 / 2))
     "fast probes lower the impairment estimate while ambiguous replies stay neutral"
+  testOpening cfg p check close
   let observedRtt := 0.18
   let direct := cfg.speakerLead 0 + (cfg.capBlock + cfg.outBlock 0 + p.lookahead).toFloat / cfg.rate +
     kn.delayPad + observedRtt/2
@@ -4502,6 +4542,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"unpriced {mean (·.audit.unpaid)} unpriced limit {mean (·.audit.unpaidLimit)}")
     IO.println (s!"  nominal prefix per speaker, unpaid/s {mean (·.audit.prefixUnpaid)} " ++
       s!"change allowance/s {mean (·.audit.prefixAllowance)} " ++
+      s!"opening refund/s {mean (·.audit.prefixRefund)} " ++
       s!"later level changes/s {mean (·.audit.revisions)} recurring price/s {mean (·.audit.recurring)}")
     IO.println (s!"  delivery gap plus commanded fill/s {mean (fun t =>
       t.audit.terms.applied - t.audit.terms.alternative + weights.missed*t.audit.grossRise)} " ++

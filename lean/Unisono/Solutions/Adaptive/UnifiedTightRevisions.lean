@@ -761,17 +761,21 @@ theorem unified_revisionCount_prefix_le (dep : Deployment H R) (la : ℕ+) (c : 
   rw [prefixRevisionLimit_eq]
   exact Revisions.expected_count dep la c hk ht N
 
-/-- Full-prior cost of unpaid nominal buffer increases per speaker
-through source time T. Use both the pathwise frame budget and the
-expected number of revision triggers. The opening is charged once. -/
-theorem unified_cumulativeUnpriced_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+/-- The same full-prior budget now covers both unpaid nominal fill
+and a separate nonnegative credit for the unused opening reserve.
+All sensor histories and arbitrary event horizons are included.
+The credit is computed from the forecast and prices before playback. -/
+theorem unified_cumulativeUnpriced_add_refund_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
     (N : UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     (∫⁻ ω, ENNReal.ofReal
       (cumulativeUnpriced dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
-      ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixResidualLimit cfg p (Fintype.card H) T) := by
+      ∂unifiedMeasure) +
+      (∫⁻ ω, ENNReal.ofReal
+        (cumulativeRefund dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
+        ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixResidualLimit cfg p (Fintype.card H) T) := by
   intro cfg p
   let F := ⌊T * dep.rate⌋₊
   let price := (c.missed : ℝ) * dep.rate
@@ -786,16 +790,44 @@ theorem unified_cumulativeUnpriced_prefix_le (dep : Deployment H R) (la : ℕ+) 
     rw [prefixRevisionLimit_eq]
     exact add_nonneg (mul_nonneg Revisions.mean_nonneg (Revisions.horizon_nonneg dep ht))
       (Revisions.fixed_nonneg dep ht hk.ermRoundDur_pos)
+  let due := fun ω => cumulativeResidual dep la c (unifiedWorld dep ω) kn (N ω) F
+  let credit := fun ω => cumulativeRefund dep la c (unifiedWorld dep ω) kn (N ω) F
+  have hr : (0 : ℝ) < R := Nat.cast_pos.mpr hR
+  refine le_trans (b := ∫⁻ ω, ENNReal.ofReal ((due ω + credit ω) / R) ∂unifiedMeasure) ?_ ?_
+  · refine (le_lintegral_add _ _).trans (lintegral_mono fun ω => ?_)
+    let w := unifiedWorld dep ω
+    rw [add_div, ENNReal.ofReal_add
+      (div_nonneg (cumulativeResidual_nonneg dep la c hk w hR (N ω) F) hr.le)
+      (div_nonneg (cumulativeRefund_nonneg dep la c w kn (N ω) F) hr.le)]
+    exact add_le_add (ENNReal.ofReal_le_ofReal (div_le_div_of_nonneg_right
+      (cumulativeUnpriced_le_revisions dep la c hk w hR (N ω) F).1 hr.le)) le_rfl
   change _ ≤ ENNReal.ofReal (min (price * residualCap cfg p F) (initial + fee * limit))
   rw [ENNReal.ofReal_min]
-  refine le_min (unified_cumulativeUnpriced_le dep la c hk hR N F) ?_
-  rw [ENNReal.ofReal_add hi (mul_nonneg hf hl), ENNReal.ofReal_mul hf]
-  refine le_trans ?_ ((revision_prefix_le dep la c hk hR N F).trans
-    (add_le_add le_rfl (mul_le_mul_right (unified_revisionCount_prefix_le dep la c hk ht N) _)))
-  refine lintegral_mono fun ω => ENNReal.ofReal_le_ofReal ?_
-  exact div_le_div_of_nonneg_right
-    (cumulativeUnpriced_le_revisions dep la c hk (unifiedWorld dep ω) hR (N ω) F).1
-    (Nat.cast_nonneg _)
+  refine le_min ?_ ?_
+  · refine (lintegral_mono (g := fun _ => ENNReal.ofReal (price * residualCap cfg p F))
+      fun ω => ENNReal.ofReal_le_ofReal ?_).trans_eq ?_
+    · let w := unifiedWorld dep ω
+      rw [div_le_iff₀ hr, mul_comm _ (R : ℝ)]
+      exact (cumulativeResidual_add_refund_le dep la c hk w hR (N ω) F).trans
+        (mul_le_mul_of_nonneg_left (revisionCap_le dep la c hk w hR (N ω) F) hr.le)
+    · rw [lintegral_const, measure_univ, mul_one]
+  · rw [ENNReal.ofReal_add hi (mul_nonneg hf hl), ENNReal.ofReal_mul hf]
+    exact (revision_prefix_refund_le dep la c hk hR N F).trans
+      (add_le_add le_rfl (mul_le_mul_right (unified_revisionCount_prefix_le dep la c hk ht N) _))
+
+/-- Full-prior cost of unpaid nominal buffer increases per speaker
+through source time T. Use both the pathwise frame budget and the
+expected number of revision triggers. The opening is charged once. -/
+theorem unified_cumulativeUnpriced_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
+    (N : UnifiedSpace H R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    (∫⁻ ω, ENNReal.ofReal
+      (cumulativeUnpriced dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixResidualLimit cfg p (Fintype.card H) T) := by
+  intro cfg p
+  exact (le_add_right le_rfl).trans (unified_cumulativeUnpriced_add_refund_le dep la c hk hR ht N)
 
 omit [DecidableEq H] in
 /-- Exact improvement over the cooldown ceiling. The opening cancels.

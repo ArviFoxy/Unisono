@@ -1459,6 +1459,22 @@ private theorem measurable_mh2Tail {rho m1 m2 h : β → ℝ}
   exact (measurable_const (a := (1 : ℝ))).min
     (hr.mul (Real.measurable_exp.comp (hrate.mul hhPos).neg))
 
+private theorem measurable_queueForecast {rho w m1 m2 h : β → ℝ} (hr : Measurable rho)
+    (hw : Measurable w) (hm1 : Measurable m1) (hm2 : Measurable m2) (hh : Measurable h) :
+    Measurable fun x => queueForecast (rho x) (w x) (m1 x) (m2 x) (h x) := by
+  have h0 : Measurable fun _ : β => (0 : ℝ) := measurable_const
+  have h1 : Measurable fun _ : β => (1 : ℝ) := measurable_const
+  have hi := hm1.max hm2
+  have lo := hm1.min hm2
+  have ha : Measurable fun x => shortWorkShare (rho x) (w x) (m1 x) (m2 x) := by
+    have w1 := hw.mul hm1
+    have w2 := (h1.sub hw).mul hm2
+    have num := (h1.sub hr).mul ((w1.mul (hi.sub hm1)).add (w2.mul (hi.sub hm2)))
+    have den := (w1.add w2).mul ((hi.sub lo).add (hr.mul lo))
+    exact measurable_cond' (measurable_sLt h0 den) (h0.max (h1.min (num.div den))) h0
+  exact (ha.mul (measurable_mh2Tail hr lo lo hh)).add
+    ((h1.sub ha).mul (measurable_mh2Tail hr hm1 hm2 hh))
+
 private theorem measurable_softmaxLoad2K {a0 a1 : β → ℝ} (ha0 : Measurable a0)
     (ha1 : Measurable a1) (isSecond : Bool) :
     Measurable fun x => softmaxLoad2K (a0 x) (a1 x) isSecond := by
@@ -1646,13 +1662,18 @@ private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKn
     (measurable_const (a := (s1 : ℝ))) ?_
   have hhQ := hh.const_mul (sQ 3 4 : ℝ)
   have hhJ := hh.const_mul (sQ 1 4 : ℝ)
-  have hp1 := measurable_mh2Tail (hHLoad false) (measurable_const (a := hostPauseMean1K s0 s0))
+  have hphase {z : ℝ × ℝ → ℝ} (hz : Measurable z) :
+      Measurable fun q => outageWeightK (z q) s0 :=
+    measurable_sigmoidK ((measurable_const.sub (measurable_const.mul hz)).add measurable_const)
+  have hp1 := measurable_queueForecast (hHLoad false)
+    (measurable_const (a := hostPauseWeightK s0)) (measurable_const (a := hostPauseMean1K s0 s0))
     (measurable_const (a := hostPauseMean2K s0 s0)) hhQ
-  have hp2 := measurable_mh2Tail (hLLoad false) hLPM1 hLPM2 hhQ
-  have hp3 := measurable_mh2Tail (hLLoad true) hOM1 hOM2 hhQ
-  have hp4 := measurable_mh2Tail (hHLoad true) hStM1 hStM2
+  have hp2 := measurable_queueForecast (hLLoad false)
+    (measurable_const (a := linkPauseWeightK s0)) hLPM1 hLPM2 hhQ
+  have hp3 := measurable_queueForecast (hLLoad true) (hphase hwn) hOM1 hOM2 hhQ
+  have hp4 := measurable_queueForecast (hHLoad true) (hphase hw) hStM1 hStM2
     (hhQ.div ((measurable_const (a := (sQ 1 100 : ℝ))).max hStC))
-  have hp5 := measurable_mh2Tail hChLoad hCM1 hCM2
+  have hp5 := measurable_queueForecast hChLoad (hphase hw) hCM1 hCM2
     (hhQ.div ((measurable_const (a := (sQ 1 100 : ℝ))).max hChC))
   have hp6 := measurable_mh2Tail hHol (measurable_const (a := macHolMeanK s0))
     (measurable_const (a := macHolMeanK s0)) hhQ
@@ -1668,7 +1689,8 @@ private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKn
       (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)) hh)
     (hpInd.mul hpInd) hpInd
   have hpSG := ((measurable_const (a := (s1 : ℝ))).min ((hHLoad true).add hChLoad)).mul
-    (measurable_mh2Tail hSL (measurable_const (a := stormLossMean1K s0))
+    (measurable_queueForecast hSL (measurable_const (a := stormLossWeightK s0))
+      (measurable_const (a := stormLossMean1K s0))
       (measurable_const (a := stormLossMean2K s0)) hhQ)
   exact (measurable_const (a := (s1 : ℝ))).min (((hp1.add hp1).add (hp2.add hp3)).add
     ((hp4.add hp5).add ((hp6.add hpSG).add hpLoss)))

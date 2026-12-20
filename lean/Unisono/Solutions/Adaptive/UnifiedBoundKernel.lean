@@ -537,6 +537,30 @@ def mh2Tail (rho m1 m2 h : K) : K :=
   let rate := sDiv (sSub s1 rho) mMax
   sMin s1 (sMul rho (sExp (sNeg (sMul rate hPos))))
 
+/-- Share of a blind queue forecast assigned to the shorter phase.
+Weight episodes by their expected work, since a packet samples time,
+not episode starts. Discount that share for possible overlapping work
+by (1 - ρ)(M - m)/(M - m + ρ m), where M and m are the longer and
+shorter means. The numerator selects the shorter phase in either order.
+At equal means the choice has no effect. -/
+def shortWorkShare (rho w m1 m2 : K) : K :=
+  let big := sMax m1 m2
+  let small := sMin m1 m2
+  let work1 := sMul w m1
+  let work2 := sMul (sSub s1 w) m2
+  let saving := sAdd (sMul work1 (sSub big m1)) (sMul work2 (sSub big m2))
+  let denom := sMul (sAdd work1 work2) (sAdd (sSub big small) (sMul rho small))
+  if AlgScalar.lt s0 denom then
+    sMax s0 (sMin s1 (sDiv (sMul (sSub s1 rho) saving) denom))
+  else s0
+
+/-- A forecast for the level selector. Both components retain the
+load-dependent slowdown. This is not a tail bound on switching paths. -/
+def queueForecast (rho w m1 m2 h : K) : K :=
+  let a := shortWorkShare rho w m1 m2
+  let m := sMin m1 m2
+  sAdd (sMul a (mh2Tail rho m m h)) (sMul (sSub s1 a) (mh2Tail rho m1 m2 h))
+
 /-- Exact 2-phase hyperexponential single-episode lower bound on `P(Q > h)`:
 even ignoring queueing superposition, the mixture `w * Exp(m₁) + (1 - w) * Exp(m₂)` gives
 `P(Q > h) ≥ ρ * (w * exp (-h / m₁) + (1 - w) * exp (-h / m₂)) / (1 + ...)` — more precisely,
@@ -768,7 +792,7 @@ def deliveryBaseDelay (dep : EvalDep K) (rc : RegimeCell K) : K :=
   let bcn := sMul rc.beaconAmp rc.beaconPer
   sAdd (sAdd (sAdd (sAdd capD outD) (sAdd dep.speakerLead laD)) prop) (sAdd dyn bcn)
 
-/-- Renewal-reward late-delivery probability `P(D_net > L)` at buffer level `L` with ARQ1. -/
+/-- Blind late-delivery forecast `P(D_net > L)` at buffer level `L` with ARQ1. -/
 def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
     (L eSync : K) : K :=
   let dBase := deliveryBaseDelay dep rc
@@ -777,13 +801,13 @@ def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
   else
     let hQ := sMul (sQ 3 4) h
     let hJ := sMul (sQ 1 4) h
-    let pHostS := mh2Tail rc.hostPauseRhoS rc.hostPauseM1S rc.hostPauseM2S hQ
-    let pHostR := mh2Tail rc.hostPauseRhoR rc.hostPauseM1R rc.hostPauseM2R hQ
-    let pLinkP := mh2Tail rc.linkPauseRho rc.linkPauseM1 rc.linkPauseM2 hQ
-    let pOut := mh2Tail rc.outageRho rc.outageM1 rc.outageM2 hQ
-    let pMed := mh2Tail rc.medStormRhoS rc.medStormM1S rc.medStormM2S
+    let pHostS := queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ
+    let pHostR := queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ
+    let pLinkP := queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ
+    let pOut := queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 hQ
+    let pMed := queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
       (sDiv hQ (sMax (sQ 1 100) rc.stormCoupS))
-    let pCh := mh2Tail rc.chStormRho rc.chStormM1 rc.chStormM2
+    let pCh := queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
       (sDiv hQ (sMax (sQ 1 100) rc.chCoup))
     let pHol := mh2Tail rc.macHolRho rc.macHolM rc.macHolM hQ
     let jScale := sMax (sQ 1 1000000)
@@ -798,7 +822,7 @@ def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
     let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
     let pLoss := if AlgScalar.le retxMinH h then sMul pInd pInd else pInd
     let pStormGate := sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
-      (mh2Tail rc.stormLossRho rc.stormLossM1 rc.stormLossM2 hQ)
+      (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 hQ)
     sMin s1 (sAdd (sAdd (sAdd pHostS pHostR) (sAdd pLinkP pOut))
       (sAdd (sAdd pMed pCh) (sAdd (sAdd pHol pStormGate) pLoss)))
 
@@ -832,13 +856,9 @@ def lateCrossingRate (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
     let blkRate := sDiv dep.rate (AlgScalar.ofNat (max 1 dep.outBlock))
     sAdd (sAdd (sAdd r1 r2) (sAdd r3 r4)) (sAdd (sAdd r5 rX) (sMul pLoss blkRate))
 
-/-- Exact per-objective renewal-reward upper bound at level `L` in regime cell `rc`:
-- Uses the exact `Objectives.lean:98` `missedAt` identity (`missedAt = 0` on continuous steps;
-  only muted samples + clock-skew-times-gap + resume alignment skip count!).
-- Includes sync-failure tail charged at hard deadline `L_hard = kn.maxLat + eSync`.
-- Includes explicit ERM grid discretization error `O(maxLat / latGrid)` and finite-sample
-  excess-risk regret over `ermWindowDur`, plus Poisson regime-switching adaptation lag
-  `swRateTot * ermWindowDur` (with no silent omissions!). -/
+/-- Legacy static diagnostic at level L. Its queue term now uses the
+same two-duration forecast as the sender. Neither that prediction nor the
+resulting diagnostic is a proved upper bound on physical playback. -/
 def cellUpperAtLevel (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K) (L : K) :
     CostVec K :=
   let eSync := syncRmsUpper kn rc
@@ -873,19 +893,8 @@ def cellUpperAtLevel (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K) (L
   { sync := sync, latency := lat, tracking := trk
     roughness := rough, missed := sMin rOut missedCore, discontinuities := disc }
 
-/-- Explicit online Empirical-Bayes + ERM + regime-switching overhead per cell (zero leaked `θ`!):
-Because the blind algorithm estimates `wn` within `δ_wn ≈ 0.35` directly from observed `minRtt`
-and `jitter` (in `< 1 s`, without waiting for rare outages!) AND combines the posterior-predictive
-tail with the empirical delay histogram `P̂_emp` on `latGrid`, AND tracks live `World.target n`
-directly via `capRef`:
-1. **Quadratic grid discretization slack**: `δ_grid = 2 * sqrt(L * maxLat) / latGrid`.
-2. **Posterior-predictive `wn`-estimation & finite-sample ERM excess risk**:
-   evaluating `cellUpperAtLevel` at the `±δ_wn`-perturbed level (bounded cleanly by a `1.35×`
-   multiplicative safety margin on the tail + `δ_grid` holding slack, plus `O(1/nEff)` tail
-   only scaled by `pLate` — NEVER an unlocalized `log(G)/nEff * rate` blowup!).
-3. **Regime-switching adaptation lag**: live `targetLat` switches track in 1 RTT (`≈ 0.05 s`),
-   and network regime switches re-estimate `wn` from `minRtt`+`jitter` in `syncWin` (`≤ 2 s`),
-   charging `λ_sw * adaptLag * (pLate + 0.02) * rOut` (NOT `swFrac * maxLat²`!). -/
+/-- Heuristic grid, sampling and adaptation costs for the static diagnostic.
+These estimates play no role in the full-prior proof. -/
 def onlineErmRegret (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K) (L : K) :
     CostVec K :=
   let gN := AlgScalar.ofNat (max 1 kn.latGrid)
@@ -913,9 +922,8 @@ def onlineErmRegret (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K) (L 
   { sync := s0, latency := latReg, tracking := trkReg
     roughness := s0, missed := missReg, discontinuities := discReg }
 
-/-- Newsvendor optimal static playout level `L* ∈ [0, kn.maxLat]` minimizing the weighted
-renewal-reward objective over the parametric quadratic grid `latGrid`, PLUS explicit online
-ERM + regime-switching overhead (`includeRegret = true` for certified blind upper bound). -/
+/-- Minimize the diagnostic score over the delay grid. The optional
+heuristic overhead does not certify the resulting score. -/
 def optimalLevelGrid (dep : EvalDep K) (w : EvalWeights K) (kn : EvalKnobs K)
     (rc : RegimeCell K) (includeRegret : Bool := true) : K × CostVec K :=
   let gN := max 1 kn.latGrid

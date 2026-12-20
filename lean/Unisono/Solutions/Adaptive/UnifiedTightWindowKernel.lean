@@ -211,6 +211,44 @@ def decisionStats (p : DerivedParams K) (old st : AlgState H R K) (r : Fin R) :=
 def committed (old st : AlgState H R K) : Bool :=
   !st.levels.isEmpty && (old.levels.isEmpty || st.switchFrame != old.switchFrame)
 
+/-- Marginal cost of increasing the first command beyond a common
+deadline. Clipping both the levels and the sync anchor can only reduce
+their distances. The tracking derivative is signed. -/
+def openingSlope (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target level : K) : K :=
+  let price := sMul (openingShare cfg p renewal)
+    (sDiv (sMul p.weights.missed cfg.rate) p.knobs.ermRoundDur)
+  sAdd (sAdd price p.weights.latency)
+    (sMul p.weights.tracking (sSub (sAdd level level) (sAdd target target)))
+
+/-- Total seconds of initial fill across all speakers. Beyond a grid
+deadline the only possible reward for increasing delay is the remaining
+decline in predicted miss cost. A constant risk buys no extra delay. -/
+def openingLimitAt (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target : K)
+    (rows : Fin R → List K) (j : Nat) : K :=
+  let g := max 1 p.knobs.latGrid
+  let L := gridPoint g p.knobs.maxLat j
+  let slope := openingSlope cfg p renewal target L
+  if AlgScalar.lt s0 slope then
+    let pen := sAdd (sMul p.weights.missed cfg.rate)
+      (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+    let mass := (List.finRange R).foldl (fun a r =>
+      sAdd a (sSub ((rows r).getD j s1) ((rows r).getD g s1))) s0
+    sAdd (sMul (AlgScalar.ofNat R) L) (sDiv (sMul pen mass) slope)
+  else sMul (AlgScalar.ofNat R) p.knobs.maxLat
+
+/-- Use all grid points, including the horizon itself. -/
+def openingLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target : K)
+    (rows : Fin R → List K) : K :=
+  (cheapestCap (max 1 p.knobs.latGrid) (openingLimitAt cfg p renewal target rows)).2
+
+/-- Seconds released from the one-time reserve across all speakers.
+The recurring part of the balance pays for the rest of the initial fill.
+Abrupt descent has no initial reserve. -/
+def openingRefund (cfg : AlgConfig H R K) (p : DerivedParams K) (limit : K) : K :=
+  if allowDownwardJump cfg p then s0 else
+    let weight := sMax s0 (sSub (sSub s1 (startupShare cfg p)) (refillShare p))
+    sMul weight (sSub (sMul (AlgScalar.ofNat R) p.knobs.maxLat) limit)
+
 /-- Upper bound on the prior contribution in objective units for one speaker. -/
 def priorCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgSpeakerStats K) : K :=
   let pen := sAdd (sMul p.weights.missed cfg.rate)
