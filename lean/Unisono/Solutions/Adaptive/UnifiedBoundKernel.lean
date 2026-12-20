@@ -174,6 +174,12 @@ also fit within this allowance. -/
 def crossingLoss (s : K) : K :=
   sAdd s1 (sAdd s s)
 
+/-- A first mute after playback incurs both one miss and one break.
+Their combined price can cover both adjacent steps and the fractional
+frame. An interior mute still has to pay for one step. -/
+def crossingUnitLoss (s credit : K) : K :=
+  sMax s (sDiv (crossingLoss s) (sAdd s1 credit))
+
 /-- K output samples span K - 1 steps. The final fractional frame
 and any excess of source frames over required progress are unpriced. -/
 def crossingDeficit (s frames samples : K) : K :=
@@ -189,6 +195,11 @@ Each consecutive forced miss interrupts just one additional step. Keep
 the signed offset between the capture and playback timelines. -/
 def crossingGap (s frames samples adjacent : K) : K :=
   sSub (crossingDeficit s frames samples) (sMul (sAdd s1 s) adjacent)
+
+/-- Subtract only the part of the new allowance above one step
+for consecutive forced mutes. Otherwise a restart is credited twice. -/
+def crossingUnitGap (s unitLoss frames samples adjacent : K) : K :=
+  sSub (crossingDeficit s frames samples) (sMul (sSub unitLoss s) adjacent)
 
 /-- Before any play can reach frame n > 0, K outputs must fit in
 strictly less than n frames of progress. A missed output buys at most
@@ -223,8 +234,8 @@ def forcedPrice (cost budget forced early : K) : K :=
 
 /-- At a fixed price cap z, reserve the cost of a possible omitted
 crossing before spending the remainder on future deadlines. -/
-def advanceBudget (s cost z : K) : K :=
-  sSub cost (sMul z (crossingLoss s))
+def advanceBudgetAfterHoles (unitLoss cost z : K) : K :=
+  sSub cost (sMul z unitLoss)
 
 /-- Grid for the offline interruption budget, including both endpoints. -/
 def advanceBudgetAt (available : K) (parts i : Nat) : K :=

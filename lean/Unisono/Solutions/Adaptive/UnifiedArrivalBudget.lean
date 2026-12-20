@@ -33,8 +33,8 @@ open scoped ENNReal Classical
 structure DeadlineOffers (c : Weights) (u : ℝ) where
   cap : ℝ
   nonneg : 0 ≤ cap
-  feasible : 0 ≤ advanceBudget (1-u) c.missed cap
-  plan : AdvancePlan (advanceBudget (1-u) c.missed cap)
+  feasible : 0 ≤ advanceBudgetAfterHoles (holeLoss c u) c.missed cap
+  plan : AdvancePlan (advanceBudgetAfterHoles (holeLoss c u) c.missed cap)
   /-- Budget used for the final rank calculation. An inadmissible
   choice gives no credit. No optimality hypothesis is required. -/
   purchase : ℝ := 0
@@ -94,13 +94,12 @@ theorem rankCut_spec (B : Finset ℕ) (price : ℕ → ℝ) {limit : ℝ} (hl : 
     · exact (mem_insert.mp hm).imp_right fun h => (mem_filter.mp h).2.le
 
 theorem cappedFloor_eq_rankCut (B : Finset ℕ) (price : ℕ → ℝ) (fixed deficit : ℝ)
-    {s cost : ℝ} (hs : 0 ≤ s) (hc : 0 ≤ cost) :
-    let z := rankCut B price (cost / crossingLoss s) deficit
-    cappedFloor B price s cost fixed deficit =
+    {unitLoss cost : ℝ} (hp : 0 < unitLoss) (hc : 0 ≤ cost) :
+    let z := rankCut B price (cost / unitLoss) deficit
+    cappedFloor B price unitLoss cost fixed deficit =
       ENNReal.ofReal (fixed + max 0 ((∑ n ∈ B, min z (price n)) - z * deficit)) := by
-  have hp : 0 < crossingLoss s := add_pos_of_pos_of_nonneg zero_lt_one (add_nonneg hs hs)
   obtain ⟨hz,hu,hr,hl⟩ := rankCut_spec B price (div_nonneg hc hp.le) deficit
-  exact cappedFloor_eq_of_rank B price fixed hs hz ((le_div_iff₀ hp).mp hu) hr hl
+  exact cappedFloor_eq_of_rank B price fixed hp hz ((le_div_iff₀ hp).mp hu) hr hl
 
 namespace DeadlineOffers
 
@@ -109,7 +108,7 @@ variable {c : Weights} {u : ℝ} (o : DeadlineOffers c u)
 
 /-- Budget points include zero. No grid means all affordable budgets. -/
 def allowed (grid : Option ℕ) (v : ℝ) : Prop :=
-  let b := advanceBudget (1-u) c.missed o.cap
+  let b := advanceBudgetAfterHoles (holeLoss c u) c.missed o.cap
   0 ≤ v ∧ v ≤ b ∧ ∀ g, grid = some g → ∃ i ≤ max 1 g, v = advanceBudgetAt b g i
 
 def value (v : ℝ) : ℝ :=
@@ -129,7 +128,7 @@ private theorem zero_le_best (grid : Option ℕ) :
     ENNReal.ofReal (c.missed * forced) ≤ o.best B base offer forced early deficit grid := by
   have h0 : o.allowed grid 0 := by
     refine ⟨le_rfl,o.feasible,fun g _ => ⟨0, Nat.zero_le _, ?_⟩⟩
-    change 0 = advanceBudget (1-u) c.missed o.cap * (↑(0:ℕ) / (↑(max 1 g) : ℝ))
+    change 0 = advanceBudgetAfterHoles (holeLoss c u) c.missed o.cap * (↑(0:ℕ) / (↑(max 1 g) : ℝ))
     rw [Nat.cast_zero,zero_div,mul_zero]
   refine le_iSup_of_le ⟨0,h0⟩ (ENNReal.ofReal_le_ofReal ?_)
   change (c.missed : ℝ) * forced ≤ ((c.missed : ℝ)-0)*forced + 0*early +
@@ -140,15 +139,12 @@ private theorem zero_le_best (grid : Option ℕ) :
 private theorem best_grid (hu : u < 1) (he : 0 ≤ early) (hf : early ≤ forced) (g : ℕ) :
     o.best B base offer forced early deficit none ≤
       gridFactor g * o.best B base offer forced early deficit (some g) := by
-  let b := advanceBudget (1-u) c.missed o.cap
+  let b := advanceBudgetAfterHoles (holeLoss c u) c.missed o.cap
   let D := o.best B base offer forced early deficit (some g)
   let ratio := 1 / (↑(max 1 g) : ℝ)
   have hr : 0 ≤ ratio := by unfold ratio; positivity
   have hcost : b ≤ c.missed := by
-    have h := o.nonneg
-    have hs := sub_nonneg.mpr hu.le
-    change (c.missed : ℝ) - o.cap * (1+((1-u)+(1-u))) ≤ _
-    exact sub_le_self _ (by positivity)
+    exact sub_le_self _ (mul_nonneg o.nonneg (holeLoss_pos c hu).le)
   have width : (forced-early) * advanceBudgetAt b g 1 ≤ ratio * (c.missed * forced) := by
     change (forced-early) * (b * (↑(1:ℕ) / (↑(max 1 g) : ℝ))) ≤ _
     rw [Nat.cast_one]
@@ -232,7 +228,7 @@ def purchasedPrice (n : ℕ) : ℝ :=
 
 def repriced : ℝ≥0∞ :=
   if o.allowed none o.purchase then
-    let limit := ((c.missed : ℝ)-o.purchase) / crossingLoss (1-u)
+    let limit := ((c.missed : ℝ)-o.purchase) / holeLoss c u
     let z := rankCut B (o.purchasedPrice base offer) limit deficit
     ENNReal.ofReal (cappedAdvanceValue c.missed forced early deficit z o.purchase
       (o.plan.receipts B base offer z o.purchase))
@@ -242,19 +238,18 @@ def repriced : ℝ≥0∞ :=
 Only the budget of the chosen intervals stays fixed in this step. -/
 theorem repriced_eq_capped (hu : u < 1) (hv : o.allowed none o.purchase) :
     o.repriced B base offer forced early deficit =
-      cappedFloor B (o.purchasedPrice base offer) (1-u) (c.missed-o.purchase)
+      cappedFloor B (o.purchasedPrice base offer) (holeLoss c u) (c.missed-o.purchase)
         (forcedPrice c.missed o.purchase forced early) deficit := by
-  have hs := sub_nonneg.mpr hu.le
-  have hn : 0 ≤ crossingLoss (1-u) := add_nonneg zero_le_one (add_nonneg hs hs)
+  have hn := (holeLoss_pos c hu).le
   have hc : o.purchase ≤ c.missed := hv.2.1.trans
     (sub_le_self _ (mul_nonneg o.nonneg hn))
-  rw [repriced, ite_eq_left hv, cappedFloor_eq_rankCut B _ _ _ hs (sub_nonneg.mpr hc)]
+  rw [repriced, ite_eq_left hv, cappedFloor_eq_rankCut B _ _ _ (holeLoss_pos c hu) (sub_nonneg.mpr hc)]
   rfl
 
 /-- Every reranked cap is feasible with the same purchased intervals.
 The load test is unchanged even if the cap moves below its original value. -/
 private theorem repriced_le (hu : u < 1) {scale D : ℝ≥0∞}
-    (h : ∀ z, 0 ≤ z → 0 ≤ o.purchase → o.purchase ≤ advanceBudget (1-u) c.missed z →
+    (h : ∀ z, 0 ≤ z → 0 ≤ o.purchase → o.purchase ≤ advanceBudgetAfterHoles (holeLoss c u) c.missed z →
       scale * ENNReal.ofReal (cappedAdvanceValue c.missed forced early deficit z o.purchase
         (o.plan.receipts B base offer z o.purchase)) ≤ D) :
     scale * o.repriced B base offer forced early deficit ≤ D := by
@@ -281,7 +276,7 @@ theorem best_le_settled (hf : early ≤ forced) (grid : Option ℕ) :
     ((o.best_eq_thresholdBest B base offer forced early deficit hf).le.trans (le_max_left ..))
 
 private theorem settled_le (hu : u < 1) {scale D : ℝ≥0∞}
-    (h : ∀ z v, 0 ≤ z → 0 ≤ v → v ≤ advanceBudget (1-u) c.missed z →
+    (h : ∀ z v, 0 ≤ z → 0 ≤ v → v ≤ advanceBudgetAfterHoles (holeLoss c u) c.missed z →
       scale * ENNReal.ofReal (cappedAdvanceValue c.missed forced early deficit z v
         (o.plan.receipts B base offer z v)) ≤ D) :
     scale * o.settled B base offer forced early deficit ≤ D := by
@@ -363,9 +358,9 @@ all references, even when their future intervals overlap. -/
 def amount (speed : ℝ) : ℝ≥0∞ :=
   let B := captured dep p T
   let forced := ∑ i : Fin R, pricedSupply dep p la i c T speed
-  let deficit := gapSum dep p la T speed + crossingLoss (1-speed) * forced
+  let deficit := gapSum dep p la c T speed + holeLoss c speed * forced
   let prices := d.price dep la p T ref speed
-  let z := rankCut B prices (((c.missed : ℝ)-d.peak.val) / crossingLoss (1-speed)) deficit
+  let z := rankCut B prices (((c.missed : ℝ)-d.peak.val) / holeLoss c speed) deficit
   (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (d.fixed dep la p T speed +
     max 0 ((∑ n ∈ B, min z (prices n)) - z * deficit))
 
@@ -382,7 +377,7 @@ theorem amount_le (hu : u < 1) :
   simp only [hzero, sum_const_zero, sub_zero, add_zero, referenceCredit_eq]
   unfold amount
   dsimp only
-  rw [← cappedFloor_eq_rankCut _ _ _ _ (sub_nonneg.mpr hu.le) (sub_nonneg.mpr d.peak.property.2)]
+  rw [← cappedFloor_eq_rankCut _ _ _ _ (holeLoss_pos c hu) (sub_nonneg.mpr d.peak.property.2)]
   refine mul_le_mul_right ?_ _
   unfold cappedFloor
   refine iSup_mono fun z => ENNReal.ofReal_le_ofReal (add_le_add le_rfl
@@ -407,15 +402,15 @@ def fromSpeaker (r : Fin R) (quote : Quote c u) : ℝ≥0∞ :=
   let B := captured dep p T
   let K := speakerSampleCount dep p r T
   let forced := pricedSupply dep p la r c T u
-  let deficit := crossingGap (1-u) B.card K (adjacentMisses (forcedAt dep p la r T) K) +
-    crossingLoss (1-u) * forced
+  let deficit := crossingUnitGap (1-u) (holeLoss c u) B.card K (adjacentMisses (forcedAt dep p la r T) K) +
+    holeLoss c u * forced
   quote o B (framePrice dep p la r c T) (intervalFramePrice dep p la r c T u o.plan)
     forced (earlyOutputs dep p la r T) deficit
 
 def fromCommon (quote : Quote c u) : ℝ≥0∞ :=
   let forced := ∑ i : Fin R, pricedSupply dep p la i c T u
   let early := ∑ i : Fin R, earlyOutputs dep p la i T
-  let deficit := gapSum dep p la T u + crossingLoss (1-u) * forced
+  let deficit := gapSum dep p la c T u + holeLoss c u * forced
   quote d.common (captured dep p T) (fun n => jointFramePrice dep p la c T (d.ref n) n)
     (fun n => futurePrice dep p la c T u d.common.plan (d.next n) n) forced early deficit
 

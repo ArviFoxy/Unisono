@@ -871,6 +871,8 @@ structure ArrivalAudit where
   beforeZero : Float := 0
   floorFromZero : Float := 0
   adjacent : Float := 0
+  holeAllowance : Float := 0
+  holeSaving : Float := 0
   capped : Float := 0
   allowance : Float := 0
   paired : Float := 0
@@ -1082,7 +1084,7 @@ endpoint's cost. Sort only increments in cells that can beat the grid.
 The cap is fixed through this search. Then rerank the selected, uncapped
 prices with the remaining interruption money. -/
 private def priceThresholds (base offers bins loads : FloatArray)
-    (s cost forced early deficit z limit : Float) (parts : Nat) : Except String DeadlineValue := do
+    (unitLoss cost forced early deficit z limit : Float) (parts : Nat) : Except String DeadlineValue := do
   let value := fun v total => cappedAdvanceValue cost forced early deficit z v total
   let mut best := 0.0
   let mut chosen := 0.0
@@ -1127,7 +1129,7 @@ private def priceThresholds (base offers bins loads : FloatArray)
     prices := prices.push p
     earned := earned + min z p
   let exactValue := value chosen earned
-  let remaining := (cost - chosen) / crossingLoss s
+  let remaining := (cost - chosen) / unitLoss
   let (income,debit) ← arrivalCharge prices remaining deficit
   let revised := forcedPrice cost chosen forced early + max 0 (income - debit)
   let tol := 1e-8 * (1+best)
@@ -1141,14 +1143,14 @@ private def priceThresholds (base offers bins loads : FloatArray)
 Bin zero also holds the capped prices before any improvement. -/
 private def rankedAdvance (base : FloatArray) (usable capture target : Nat → Float)
     (step s latency tracking loss : Float) (deadline : Nat → Nat → Float → Float)
-    (cost forced early deficit z : Float) (grid : Nat)
+    (unitLoss cost forced early deficit z : Float) (grid : Nat)
     (joint : Option (Float × Float) := none) : Except String DeadlineValue := do
-  let limit := advanceBudget s cost z
+  let limit := advanceBudgetAfterHoles unitLoss cost z
   if limit ≤ 0 || z ≤ 0 then return {}
   let parts := max 1 grid
   let (offers,_,bins,loads) ← intervalPrices base usable capture target step s latency tracking limit loss
     deadline joint (some (z,parts))
-  priceThresholds base offers bins loads s cost forced early deficit z limit parts
+  priceThresholds base offers bins loads unitLoss cost forced early deficit z limit parts
 
 /-- A future request constrains playback at one reference speaker.
 Only interruptions at that speaker can release its earlier crossings.
@@ -1156,8 +1158,8 @@ Visit each reference once, buying improvements over the best common
 price so far. Cap the final maximum once for a missing common frame. -/
 private def distinctDeadlines (grid : Nat) (base forced early : FloatArray) (capture target : Nat → Float)
     (usable : Nat → Nat → Float) (deadline : Nat → Nat → Nat → Float → Float)
-    (s step loss cost latency tracking pair deficit z : Float) : Except String (Float × Float) := do
-  let limit := advanceBudget s cost z
+    (s step loss unitLoss cost latency tracking pair deficit z : Float) : Except String (Float × Float) := do
+  let limit := advanceBudgetAfterHoles unitLoss cost z
   if limit ≤ 0 || z ≤ 0 then return (0,0)
   let parts := max 1 grid
   let count := forced.size
@@ -1171,7 +1173,7 @@ private def distinctDeadlines (grid : Nat) (base forced early : FloatArray) (cap
       limit loss (deadline i) (some (count.toFloat,pair)) (some (z,parts))
     -- Other speakers' paid constraints stay in the base. The common
     -- deficit is constant during this purchase and is paid below.
-    let chosen := (← priceThresholds prices offers bins loads s cost forced[i]! early[i]! 0 z limit parts).chosen
+    let chosen := (← priceThresholds prices offers bins loads unitLoss cost forced[i]! early[i]! 0 z limit parts).chosen
     peak := max peak chosen
     fixed := fixed + forcedPrice cost chosen forced[i]! early[i]!
     total := total + forced[i]!
@@ -1179,7 +1181,7 @@ private def distinctDeadlines (grid : Nat) (base forced early : FloatArray) (cap
     for n in [:prices.size] do
       let k := prices.size - 1 - n
       if loads[k]! ≤ chosen then prices := prices.set! n offers[k]!
-  let (gross,debit) ← arrivalCharge prices ((cost-peak) / crossingLoss s) deficit
+  let (gross,debit) ← arrivalCharge prices ((cost-peak) / unitLoss) deficit
   let earned := max 0 (gross-debit)
   let uniform := forcedPrice cost peak total before
   unless uniform ≤ fixed + 1e-8 * (1+fixed) && fixed.isFinite do
@@ -1278,16 +1280,18 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (world : Sample H R) (stop : Float) (scores : Array SpeakerScore) : Except String ArrivalAudit := do
   let s := 1 - p.knobs.speedBound
   let weights := p.weights
-  let maxPrice := weights.missed / crossingLoss s
+  let fraction := breakFraction s weights.missed weights.discontinuities
+  let credit := s * fraction
+  let unitLoss := crossingUnitLoss s credit
+  let maxPrice := weights.missed / unitLoss
   let step := Float.exp maxClockLogRateK / cfg.rate
   let cap := world.cap
   let frames := cap.line.before stop
   let blocks := (frames + p.lookahead - 1 + cfg.capBlock - 1) / cfg.capBlock
   unless s > 0 && s ≤ 1 && blocks ≤ cap.callbacks.size do
     throw "Invalid speed or insufficient capture history for arrival floor"
-  let fraction := breakFraction s weights.missed weights.discontinuities
-  let loss := interruptionLoss s (s*fraction)
-  let budget := weights.missed * loss / (loss + crossingLoss s)
+  let loss := interruptionLoss s credit
+  let budget := weights.missed * loss / (loss + unitLoss)
   let mut result : ArrivalAudit := {}
   let mut requests : Array FloatArray := #[]
   let mut slots : Array (Array Nat) := #[]
@@ -1332,7 +1336,9 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     unless prior ≤ early do throw "A pre-capture output escaped the unavoidable miss count"
     let adjacent := closed.adjacent
     let gap := crossingGap s frames.toFloat samples.toFloat adjacent.toFloat
-    let deficit := gap + crossingLoss s * priced
+    let unitGap := crossingUnitGap s unitLoss frames.toFloat samples.toFloat adjacent.toFloat
+    let deficit := unitGap + unitLoss * priced
+    let saving := gap + crossingLoss s * priced - deficit
     let fixed := fun v => forcedPrice weights.missed v priced early.toFloat
     let price (n : Nat) :=
       let t := cap.line.time n
@@ -1364,7 +1370,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     unless forced.toFloat ≤ priced && priced ≤ available + 1e-8 * (1 + available) &&
         weights.missed * available ≤ paid + 1e-8 * (1 + paid) do
       throw "Inconsistent price for missed samples and playback interruptions"
-    unless coverageOk s gap frames covered score.prefixMissed do
+    unless coverageOk s gap frames covered score.prefixMissed && saving ≥ -1e-8 &&
+        (frames - covered).toFloat ≤ unitGap + unitLoss * available + 1e-8 do
       throw s!"Too few first crossings at speaker {r.val}, covered {covered} of {frames}"
     let (total,allowance) ← arrivalCharge prices maxPrice deficit
     let scale := stop * R.toFloat
@@ -1389,25 +1396,25 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       let future := advancePrice (weights.latency*dt) (weights.tracking*dt) (world.target t) delay slope
       adjusted := adjusted.push (max prices[n]! future)
     let remaining := weights.missed - budget
-    let (lifted,cost) ← arrivalCharge adjusted (remaining / crossingLoss s) deficit
+    let (lifted,cost) ← arrivalCharge adjusted (remaining / unitLoss) deficit
     let advanced := (fixed budget + max 0 (lifted - cost)) / scale
     let (intervals,peak,_) ← intervalPrices prices
       (fun n => times[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
       (fun n => world.target (cap.line.time n)) step s weights.latency weights.tracking budget loss deadline
     let unused := weights.missed - peak
-    let (gross,omitted) ← arrivalCharge intervals (unused / crossingLoss s) deficit
+    let (gross,omitted) ← arrivalCharge intervals (unused / unitLoss) deficit
     let interval := (fixed peak + max 0 (gross - omitted)) / scale
     -- Reuse the larger future-price witness. Its shares are reserved
     -- separately from the cap for holes in the set of first crossings.
     let uniform := advanced > interval
     let v := if uniform then budget else peak
-    let room := (weights.missed - v) / crossingLoss s
+    let room := (weights.missed - v) / unitLoss
     let deduction := if uniform then cost else omitted
     let reserve := if deficit > 0 then min room (deduction / deficit) else room
     let purchase ← rankedAdvance prices
       (fun n => times[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
       (fun n => world.target (cap.line.time n)) step s weights.latency weights.tracking loss deadline
-      weights.missed priced early.toFloat deficit reserve p.knobs.latGrid
+      unitLoss weights.missed priced early.toFloat deficit reserve p.knobs.latGrid
     let (past,extra) ← recoveryPrices frames
       (fun n => if uniform then adjusted[n]! else intervals[frames-1-n]!)
       (fun n => times[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
@@ -1430,6 +1437,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       beforeZero := result.beforeZero + prior.toFloat / scale
       beforeSource := result.beforeSource + weights.missed * early.toFloat / scale
       adjacent := result.adjacent + adjacent.toFloat / scale
+      holeAllowance := result.holeAllowance + deficit / scale
+      holeSaving := result.holeSaving + saving / scale
       capped := result.capped + debit
       allowance := result.allowance + holes
       floor := result.floor + basePrice
@@ -1478,23 +1487,23 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       (fun n => latest[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
       (fun n => world.target (cap.line.time n)) step s weights.latency weights.tracking budget loss deadline
       (some (R.toFloat,pairWeight))
-    let (gross,omitted) ← arrivalCharge future ((weights.missed - peak) / crossingLoss s) combinedDeficit
+    let (gross,omitted) ← arrivalCharge future ((weights.missed - peak) / unitLoss) combinedDeficit
     let fixed := forcedPrice weights.missed peak allPriced allEarly.toFloat
     jointFuture := (fixed + max 0 (gross - omitted)) / scale
     -- Later frames can use the latest earlier request instead. Each
     -- missing common crossing pays at most the load charged to its index.
-    let room := (weights.missed - peak) / crossingLoss s
+    let room := (weights.missed - peak) / unitLoss
     let reserve := if combinedDeficit > 0 then min room (omitted / combinedDeficit) else room
     let purchase ← rankedAdvance prices
       (fun n => latest[(n+p.lookahead-1)/cfg.capBlock]!) cap.line.time
       (fun n => world.target (cap.line.time n)) step s weights.latency weights.tracking loss deadline
-      weights.missed allPriced allEarly.toFloat combinedDeficit reserve p.knobs.latGrid
+      unitLoss weights.missed allPriced allEarly.toFloat combinedDeficit reserve p.knobs.latGrid
       (some (R.toFloat,pairWeight))
     jointRanked := purchase.grid / scale
     jointThresholds := purchase.threshold / scale
     jointRepriced := purchase.repriced / scale
     let (shared,separate) ← distinctDeadlines p.knobs.latGrid prices forcedBySpeaker earlyBySpeaker
-      cap.line.time (fun n => world.target (cap.line.time n)) usable atSpeaker s step loss weights.missed
+      cap.line.time (fun n => world.target (cap.line.time n)) usable atSpeaker s step loss unitLoss weights.missed
       weights.latency weights.tracking pairWeight combinedDeficit reserve
     distinct := shared / scale
     localBudgets := separate / scale
@@ -3331,7 +3340,7 @@ private def testRecoveryPrices (check : Bool → String → IO Unit) : IO Unit :
   let back (m n : Nat) (t : Float) :=
     clockAdvanceDelay 1 1 (release m) (m-n).toFloat t (·.toFloat) (natFloor (release m))
   let purchase ← IO.ofExcept (rankedAdvance (floats [0,0,0]) release (·.toFloat)
-    (fun _ => 0) 1 1 1 0 1 back 4 1 0 0 1 4)
+    (fun _ => 0) 1 1 1 0 1 back 3 4 1 0 0 1 4)
   check (purchase.grid == 5.5 && purchase.width == 0.25 && budgetBin 1 4 0.25 == 1 &&
       budgetBin 1 4 0.26 == 2 && budgetBin 1 4 1 == 4 &&
       (IntervalLoad.add ⟨1,2,0.25,0.25⟩ 0 2 0.25 0.25 matches .error _))
@@ -3340,13 +3349,13 @@ private def testRecoveryPrices (check : Bool → String → IO Unit) : IO Unit :
   -- is four. At the threshold the original cap of one pays 4.75 and
   -- the remaining money permits a cap of 3.75/3, giving five.
   let scan ← IO.ofExcept (priceThresholds (floats [0]) (floats [2]) (floats [0,1])
-    (floats [0.25]) 1 4 1 0 0 1 1 1)
+    (floats [0.25]) 3 4 1 0 0 1 1 1)
   let bad := priceThresholds (floats [0]) (floats [2]) (floats [0,2])
-    (floats [0.25]) 1 4 1 0 0 1 1 1
+    (floats [0.25]) 3 4 1 0 0 1 1 1
   check (scan.grid == 4 && scan.threshold == 4.75 && scan.repriced == 5 && (bad matches .error _))
     "use the true load between grid points, rerank, and reject a duplicated receipt"
   let tied ← IO.ofExcept (priceThresholds (floats [0,0]) (floats [2,2]) (floats [0,2])
-    (floats [0.25,0.25]) 1 4 1 0 0.5 1 1 1)
+    (floats [0.25,0.25]) 3 4 1 0 0.5 1 1 1)
   check (tied.grid == 4.5 && tied.threshold == 5.25 && tied.repriced == 5.625)
     "one budget unlocks both tied offers before pricing a fractional deficit"
   check (jointAdvancePrice (2 : Float) 1 0 1 0 3 2 == 5.75 &&
@@ -3364,7 +3373,7 @@ private def testRecoveryPrices (check : Bool → String → IO Unit) : IO Unit :
   let refs (same : Bool) := distinctDeadlines 1 (floats [0,0,0]) (floats [1,1]) (floats [0,0])
     (·.toFloat) (fun _ => 0) (fun _ n => if n == 2 then 10 else 0)
     (fun i _ n _ => if n == (if same then 1 else 1-i) then 3 else 0)
-    1 1 1 20 1 0 1 0.5 6
+    1 1 1 3 20 1 0 1 0.5 6
   let separate ← IO.ofExcept (refs false)
   let duplicate ← IO.ofExcept (refs true)
   check (separate == (44.625,44.625) && duplicate == (38.875,40.875))
@@ -4260,6 +4269,15 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let adjusted := crossingGap (1 : Float) 100 105 4
   check (adjusted == -11 && coverageOk 1 adjusted 100 96 5 && !coverageOk 1 adjusted 100 95 5)
     "a five-sample initial run cannot hide a separate restart on every output"
+  -- A single missed sample with its break can release three crossings.
+  -- Four following mutes release only one each. Reusing the old
+  -- adjacent-pair credit would incorrectly charge just one in total.
+  let paidLoss := crossingUnitLoss (1 : Float) 1
+  let paidGap := crossingUnitGap (1 : Float) paidLoss 100 105 4
+  check (paidLoss == 1.5 && crossingUnitLoss (1 : Float) 0 == 3 &&
+      paidGap + paidLoss * 6 == 4 && adjusted + paidLoss * 6 < 4 &&
+      crossingUnitGap (1 : Float) 3 100 105 4 == adjusted)
+    "price the break once and retain only the interior-mute discount"
   let gap := crossingDeficit (1 : Float) 100 100
   check (coverageOk 1 gap 100 95 1 && !coverageOk 1 gap 100 95 0 && !coverageOk 1 gap 100 94 1)
     "one miss covers at most three crossings beyond the endpoint allowance"
@@ -4934,6 +4952,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let credit := step * breakFraction step weights.missed weights.discontinuities
     IO.println (s!"  additional shortage price {mean (·.arrival.interruption)} " ++
       s!"miss units per break {fmtF credit 6} progress loss per unit {fmtF (interruptionLoss step credit) 6}")
+    IO.println (s!"  omitted crossings per interruption unit {fmtF (crossingUnitLoss step credit) 7} " ++
+      s!"allowance at compulsory supply /s {mean (·.arrival.holeAllowance)} " ++
+      s!"reduction /s {mean (·.arrival.holeSaving)}")
     IO.println (s!"  arrival floor " ++
       s!"capped price {mean (·.arrival.capped)} " ++
       s!"uncovered allowance {mean (·.arrival.allowance)}")
