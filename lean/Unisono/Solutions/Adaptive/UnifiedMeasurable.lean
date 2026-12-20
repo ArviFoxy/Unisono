@@ -3008,6 +3008,23 @@ private theorem measurable_channelTime [DecidableEq H] (dep : Deployment H R) (i
     (((measurable_baseSplit i dep.sender).mul
       (measurable_baseRtt i dep.sender)).comp measurable_fst)
 
+/-- MAC time at the actual release, including both storm backlogs. -/
+def macDelayAtSend [DecidableEq H] (dep : Deployment H R) (i j : H) (q : ℕ)
+    (p : UnifiedSpace H R) (s : Time) : Time :=
+  let θ := extractHyper p.1
+  let ω := extractDyn p.2
+  let ct := PathSample.channelTime θ ω dep i s
+  PathSample.macRetryDelay θ ω i j (PathSample.released θ ω i j s) ct
+    (GenerativeWorld.backlog (PathSample.mediumStorm θ ω i) (PathSample.leaves θ ω i s))
+    (GenerativeWorld.backlog (PathSample.channelStorm θ ω) ct) q
+
+theorem measurable_macDelayAtSend [DecidableEq H] (dep : Deployment H R) (i j : H) (q : ℕ) :
+    Measurable fun x : UnifiedSpace H R × Time => macDelayAtSend dep i j q x.1 x.2 := by
+  have hct := measurable_channelTime dep i
+  exact measurable_macRetryDelay i j q measurable_fst (measurable_released i j) hct
+    (measurable_backlog_mediumStorm i measurable_fst (measurable_leaves i))
+    (measurable_backlog_channelStorm measurable_fst hct)
+
 private theorem measurableSet_lost_fixed [DecidableEq H] (dep : Deployment H R)
     (i j : H) (n : ℕ) :
     MeasurableSet {x : UnifiedSpace H R × Time |

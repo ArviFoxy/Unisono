@@ -1773,9 +1773,14 @@ theorem baseRtt_pos_sc (θ : HyperPaths H R) (i j : H) : 0 < PathSample.baseRtt 
   · rw [dite_eq_left h]; norm_num
   · rw [dite_eq_right h]; exact PathSample.logNorm_pos _ _ _
 
-theorem s_add_baseSplit_mul_baseRtt_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+theorem s_add_propagation_add_retry_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
     (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
+    let lv := PathSample.leaves θ ω i s
+    let ct := PathSample.channelTime θ ω dep i s
     s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+      + PathSample.macRetryDelay θ ω i j (PathSample.released θ ω i j s) ct
+        (GenerativeWorld.backlog (PathSample.mediumStorm θ ω i) lv)
+        (GenerativeWorld.backlog (PathSample.channelStorm θ ω) ct) q
       ≤ PathSample.reaches θ ω dep i j s q := by
   have hrxj := PathSample.rxJitter_nonneg θ ω j (PathSample.arrivesAtRx θ ω dep i j s q)
   set lv := s + GenerativeWorld.backlog (PathSample.hostPaused θ ω i) s
@@ -1799,8 +1804,8 @@ theorem s_add_baseSplit_mul_baseRtt_le_reaches (θ : HyperPaths H R) (ω : DynPa
   have h5 : 0 ≤ PathSample.txJitter θ ω i lv := PathSample.txJitter_nonneg θ ω i lv
   have h7 : 0 ≤ PathSample.dynBaseDelay θ ω i j rel ct :=
     PathSample.dynBaseDelay_nonneg θ ω i j rel ct
-  have hmac : 0 ≤ PathSample.macRetryDelay θ ω i j rel ct sb chb q :=
-    PathSample.macRetryDelay_nonneg θ ω i j rel ct sb chb q
+  change s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+    + PathSample.macRetryDelay θ ω i j rel ct sb chb q ≤ PathSample.reaches θ ω dep i j s q
   have hsc1 : 0 ≤ if 0 < sb then PathSample.stormJitterFactorAt θ i lv else 0 := by
     split_ifs
     · exact mul_nonneg (PathSample.logNorm_pos _ _ _).le (Real.exp_pos _).le
@@ -1835,6 +1840,13 @@ theorem s_add_baseSplit_mul_baseRtt_le_reaches (θ : HyperPaths H R) (ω : DynPa
       = PathSample.arrivesAtRx θ ω dep i j s q + PathSample.rxNicBase θ ω j
           + PathSample.rxJitter θ ω j (PathSample.arrivesAtRx θ ω dep i j s q) := rfl
   linarith
+
+theorem s_add_baseSplit_mul_baseRtt_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+    (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
+    s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+      ≤ PathSample.reaches θ ω dep i j s q :=
+  (le_add_of_nonneg_right (PathSample.macRetryDelay_nonneg ..)).trans
+    (s_add_propagation_add_retry_le_reaches θ ω dep i j s q)
 
 /-- Causal validity of a single `HalfSyncWin` accumulated on `dep.sender` for remote host `peer`. -/
 def GoodHalfWin (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKnobs ℝ)

@@ -856,6 +856,16 @@ def deliveryBaseDelay (dep : EvalDep K) (rc : RegimeCell K) : K :=
   let bcn := sMul rc.beaconAmp rc.beaconPer
   sAdd (sAdd (sAdd (sAdd capD outD) (sAdd dep.speakerLead laD)) prop) (sAdd dyn bcn)
 
+/-- For a given MAC failure probability, price only delayed successes.
+After k failures the packet succeeds with mass p^k (1-p). Backoff
+multipliers 1, 2, 4 and 8 share one exponential. Exhaustion is separate. -/
+def retryDelayMass (p slot slack : K) : K :=
+  let x := sExp (sNeg (sDiv slack (sMul (sQ 8 1) slot)))
+  let x2 := sMul x x
+  let x4 := sMul x2 x2
+  let x8 := sMul x4 x4
+  sMul (sMul p (sSub s1 p)) (sAdd x8 (sMul p (sAdd x4 (sMul p (sAdd x2 (sMul p x))))))
+
 /-- Blind late-delivery forecast `P(D_net > L)` at buffer level `L` with ARQ1. -/
 def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
     (L eSync : K) : K :=
@@ -879,8 +889,7 @@ def lateDeliveryProb (dep : EvalDep K) (kn : EvalKnobs K) (rc : RegimeCell K)
     let pJit := sExp (sNeg (sDiv hJ jScale))
     let pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
     let pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
-    let pMacDel := sMul rc.macFailQuiet
-      (sExp (sNeg (sDiv hJ (sMul (sQ 8 1) (sMax (sQ 1 1000000) rc.macRetrySlot)))))
+    let pMacDel := retryDelayMass rc.macFailQuiet rc.macRetrySlot hJ
     let pInd := sMin s1 (sAdd (sAdd rc.dropProb pMac5) (sAdd pJit pMacDel))
     let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
     let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD

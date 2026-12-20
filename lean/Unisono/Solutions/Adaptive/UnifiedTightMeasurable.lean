@@ -1459,6 +1459,16 @@ private theorem measurable_mh2Tail {rho m1 m2 h : β → ℝ}
   exact (measurable_const (a := (1 : ℝ))).min
     (hr.mul (Real.measurable_exp.comp (hrate.mul hhPos).neg))
 
+private theorem measurable_retryDelayMass {p slot h : β → ℝ} (hp : Measurable p)
+    (hs : Measurable slot) (hh : Measurable h) :
+    Measurable fun q => retryDelayMass (p q) (slot q) (h q) := by
+  have hx := Real.measurable_exp.comp (hh.div (hs.const_mul (sQ 8 1))).neg
+  have hx2 := hx.mul hx
+  have hx4 := hx2.mul hx2
+  have hx8 := hx4.mul hx4
+  exact (hp.mul ((measurable_const (a := (1 : ℝ))).sub hp)).mul
+    (hx8.add (hp.mul (hx4.add (hp.mul (hx2.add (hp.mul hx))))))
+
 private theorem measurable_queueForecast {rho w m1 m2 h : β → ℝ} (hr : Measurable rho)
     (hw : Measurable w) (hm1 : Measurable m1) (hm2 : Measurable m2) (hh : Measurable h) :
     Measurable fun x => queueForecast (rho x) (w x) (m1 x) (m2 x) (h x) := by
@@ -1681,8 +1691,7 @@ private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKn
     ((hTxJ.add hTxJ).add (hOwnJ.add hPktJ))
   have hpJ := Real.measurable_exp.comp (hhJ.div hjS).neg
   have hpM5 := ((hMacF.mul hMacF).mul (hMacF.mul hMacF)).mul hMacF
-  have hpMD := hMacF.mul (Real.measurable_exp.comp
-    (hhJ.div (((measurable_const (a := (sQ 1 1000000 : ℝ))).max hMacR).const_mul (sQ 8 1))).neg)
+  have hpMD := measurable_retryDelayMass hMacF hMacR hhJ
   have hpInd := (measurable_const (a := (s1 : ℝ))).min ((hDrop.add hpM5).add (hpJ.add hpMD))
   have hpLoss := measurable_cond'
     (measurable_sLe ((hbrtt.const_mul evalKn.retxRttMult).add_const

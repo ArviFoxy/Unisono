@@ -319,7 +319,19 @@ def channelPath (m : Mesh) (seed : Rng) : Channel :=
      channelStormMean1K xi (p t 2),channelStormMean2K xi (p t 3)⟩
   ⟨sw,storm,gp⟩
 
+/-- Evaluator-only coordinates. Keep the realized delay separate from
+the probability averaged over the uniform and exponential packet draws. -/
+structure RetryDraw where
+  fail : Float
+  slot : Float
+  spent : Float
+  deriving Inhabited
+
+def RetryDraw.risk (d : RetryDraw) (x : LossInputs Float) (slack : Float) : Float :=
+  if x.outage || x.storm then 0 else (1 - x.drop) * retryDelayMass d.fail d.slot slack
+
 structure PacketDraw where
+  retry : RetryDraw
   inputs : LossInputs Float
   outcome : Except Loss Float
   timelyMass : (Float → Bool) → Float
@@ -390,14 +402,15 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let (drop,r) := r.nextUniform
     let x : LossInputs Float := ⟨outage rel > 0, boost > 0 && loss lv > 0,
       fail*fail*fail*fail*fail, dropProbK wn (p rel 26) (p rel 27) (gp 6 rel), quiet*quiet*quiet*quiet*quiet⟩
-    if x.outage then return ⟨x,.error .outage,fun _ => 0⟩
-    if x.storm then return ⟨x,.error .storm,fun _ => 0⟩
+    if x.outage then return ⟨default,x,.error .outage,fun _ => 0⟩
+    if x.storm then return ⟨default,x,.error .storm,fun _ => 0⟩
     let h := rel + hol rel
     let dyn := dynBasePairAmpK wn (p rel 15) * unitModK (shared ct) +
       dynBaseDirAmpK wn xi (p rel 16) * unitModK (gp 3 rel) + dynBaseJmpScaleK wn (p rel 18) * jump.get rel
     let scale := 1 + (if sb > 0 then src.boost lv else 0) +
       (if cb > 0 then channelJitterFactorK wn (p rel 25) (ch.gp ct) else 0)
-    let (retry,r) := r.nextExp (macRetrySlotK wn (p rel 29))
+    let slot := macRetrySlotK wn (p rel 29)
+    let (retry,r) := r.nextExp slot
     let ownJ := ownJitScaleK wn (p rel 20) * Float.exp (jitVolK (p rel 21)*Float.tanh (gp 4 rel)) * own.get rel
     let pktJ := (r.nextExp (pktJitScaleK wn (p rel 22))).1 *
       Float.exp (jitVolK (p rel 23)*Float.tanh (gp 5 rel))
@@ -409,7 +422,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let outcome := match x.sample u drop with
       | some why => .error why
       | none => .ok (reaches u)
-    return ⟨x,outcome,fun timely => retryMass fail x.drop fun m =>
+    return ⟨⟨fail,slot,macRetryBackoffK fail u * retry⟩,x,outcome,fun timely => retryMass fail x.drop fun m =>
       let t := reaches m
       timely (t + dst.pause t)⟩
   -- Use the existing mesh length as a finite witness for the supremum.
@@ -1715,7 +1728,7 @@ def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
 
 abbrev SenderPrices (R : Nat) := Std.HashMap Nat (List (Fin R × Float))
 
-abbrev Originals := Std.HashMap (Nat × Nat) (Original Float × LossInputs Float × Nat)
+abbrev Originals := Std.HashMap (Nat × Nat) (Original Float × LossInputs Float × Nat × RetryDraw)
 
 /-- Keep authorized attempts in reverse send order, including losses. -/
 structure WireAttempt where
@@ -1877,6 +1890,10 @@ structure PhysicalCounts (α : Type) where
   decode : α
   lostOnWire : α
   repairedOnWire : α
+  overrun : α
+  overrunSaved : α
+  residualLate : α
+  overrunRisk : Float
   risk : Float
   disruption : Float
   overlap : Float
@@ -1942,7 +1959,7 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
                  openDelay := a.openDelay + cfg.capBlock * part.openDelay}
     -- Include every original sent, even when the handover itself was late.
     -- The send decision precedes both loss draws. A later repair can depend on the loss.
-    if let some (sent,x,q) := original then
+    if let some (sent,x,q,retry) := original then
       let union := (if x.outage || x.storm then 1.0 else 0.0) + x.mac + x.drop
       unless x.risk ≥ 0 && x.risk ≤ 1 && x.risk ≤ union &&
           x.quietMac ≤ x.mac + 1e-12 && x.disruption ≤ x.risk &&
@@ -1967,6 +1984,21 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
       let lost := match sent with
         | .lost _ => true
         | _ => false
+      -- Same disjoint split as lintegral_selectedLate_retry_balance.
+      -- A later repair can depend on this send. Keep that event realized.
+      let slack := max 0 (level - physicalDelay cfg p r cap.line.starts[b]! handed)
+      let over := !lost && slack < retry.spent
+      let mass := retry.risk x slack
+      unless 0 ≤ mass && x.risk + mass ≤ 1 + 1e-12 do
+        throw "Loss and surviving retry probabilities exceed one"
+      if let .delivered _ observed := sent then
+        if over && physicalDelay cfg p r cap.line.starts[b]! observed ≤ level then
+          throw "A retry overran its deadline but the original arrived on time"
+      a := {a with
+        overrun := a.overrun + over.toNat * cfg.capBlock,
+        overrunSaved := a.overrunSaved + (over && actual).toNat * cfg.capBlock,
+        residualLate := a.residualLate + (!lost && !over && !actual).toNat * cfg.capBlock,
+        overrunRisk := a.overrunRisk + mass * cfg.capBlock.toFloat}
       let groups ← auditGroup dst b p.fecK p.fecParities protectedLane lost actual packets group
         (fun t => physicalDelay cfg p r cap.line.starts[b]! t ≤ level) a.groups
       a := {a with groups}
@@ -2003,6 +2035,9 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
     throw "Earliest observation split disagrees with sender grid misses"
   unless a.total == expected + a.recoveredLoss + a.recoveredOther do
     throw "Physical charges disagree with sender grid misses"
+  unless expected + a.repairedOnWire + a.overrunSaved ==
+      a.lostOnWire + a.overrun + a.residualLate + a.outside do
+    throw "Loss, retry overruns, repairs and remaining deadlines do not balance"
   unless a.lostOnWire ≤ expected + a.repairedOnWire do
     throw "An unrepaired packet loss was omitted from the sender grid"
   return a
@@ -2778,7 +2813,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         let .cap b := ev | throw "Systematic packet outside a capture handover"
         unless authorized == some (b / params.fecK,b % params.fecK) do
           throw "Wrong or unauthorized systematic symbol at predicted packet index"
-        packets := packets.insert (dst.val,b) (packet,draw.inputs,q)
+        packets := packets.insert (dst.val,b) (packet,draw.inputs,q,draw.retry)
         wanted := wanted.erase (dst,q)
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
@@ -2888,6 +2923,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.storm, rate physical.mac, rate physical.drop, rate physical.transit,
       rate physical.receiver, rate physical.recoveredLoss, rate physical.recoveredOther,
       rate physical.copy, rate physical.decode, rate physical.lostOnWire, rate physical.repairedOnWire,
+      rate physical.overrun, rate physical.overrunSaved, rate physical.residualLate,
+      physical.overrunRisk / ((w.stop-w.warm)*R.toFloat),
       physical.risk / ((w.stop-w.warm)*R.toFloat), physical.disruption / ((w.stop-w.warm)*R.toFloat),
       physical.overlap / ((w.stop-w.warm)*R.toFloat),
       rate physical.priorRepair, rate physical.attempts, physical.copyMass / ((w.stop-w.warm)*R.toFloat),
@@ -3281,6 +3318,34 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let lapse := silence false (silence true (silence false {}))
   check (lapse.beforeSync == 4 && lapse.stale == 8 && lapse.policy == 4)
     "a later loss of sync must not extend the initial wait"
+
+private def testRetryBands (check : Bool → String → IO Unit) (close : Float → Float → Bool)
+    (shortBuffer : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float) (cap : Device)
+    (prices : SenderPrices 2) (receipts : FirstReceipts) :
+    IO Unit := do
+  check (retryMass 0.5 0.5 (fun _ => true) == (31/64 : Float) &&
+    retryMass 0.5 0.5 (fun u => macRetryBackoffK 0.5 u ≤ 1) == (3/8 : Float) &&
+    retryMass 0.5 0.5 (fun u => macRetryBackoffK 0.5 u == 8) == (1/64 : Float))
+    "retry masses exclude exhaustion and retest each backoff against the deadline"
+  -- At eight log 2 slots the four conditional tails are 1/256,
+  -- 1/16, 1/4 and 1/2. At zero slack only p - p^5 can be late.
+  let slack := 8 * Float.log 2
+  let valid (x : Float) := close x (41/1024)
+  check (valid (retryDelayMass 0.5 1 slack) &&
+    retryDelayMass (0.5 : Float) 1 0 == 15/32 &&
+    retryDelayMass (1 : Float) 1 0 == 0 && retryDelayMass (0 : Float) 1 0 == 0 &&
+    !valid (0.5 * Float.exp (-slack / 8)))
+    "late retries use the four surviving bands and reject the longest-slot approximation"
+  let d : RetryDraw := ⟨0.5,1,0⟩
+  let x : LossInputs Float := ⟨false,false,1/32,0.5,1/32⟩
+  check (close (d.risk x slack) (41/2048) && d.risk {x with storm := true} slack == 0 &&
+      d.risk {x with outage := true} slack == 0 && d.risk {x with drop := 1} slack == 0)
+    "retry risk excludes independent drops, outages and storm losses"
+  let fault := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1,x,0,⟨0.5,1,10⟩)
+  let faultWire : WireGroups := (∅ : WireGroups).insert (1,0) [⟨0,0,some 0.1,fun _ => 1⟩]
+  let badRetry := auditPhysical shortBuffer p 0 cap prices receipts fault faultWire 0 default
+  check (badRetry matches .error "A retry overran its deadline but the original arrived on time")
+    "reject an impossible timely original even when the receipt and wire agree"
 
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
@@ -4008,14 +4073,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
     x.sample 0.25 0.1 == some .drop) "strict thresholds and disjoint MAC and drop probabilities"
-  let timelyPacket : Originals := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1,x,0)
+  let timelyPacket : Originals := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1,x,0,⟨0.5,1,0⟩)
   let missing := auditPhysical shortBuffer p 0 cap prices absent timelyPacket ∅ cfg.capBlock default
   check (missing matches .error _) "a timely systematic packet must have a transport receipt"
-  let lostPacket : Originals := (∅ : Originals).insert (1,0) (.lost .outage,{x with outage := true},0)
-  check (retryMass 0.5 0.5 (fun _ => true) == (31/64 : Float) &&
-    retryMass 0.5 0.5 (fun u => macRetryBackoffK 0.5 u ≤ 1) == (3/8 : Float) &&
-    retryMass 0.5 0.5 (fun u => macRetryBackoffK 0.5 u == 8) == (1/64 : Float))
-    "retry masses exclude exhaustion and retest each backoff against the deadline"
+  let lostPacket : Originals := (∅ : Originals).insert (1,0) (.lost .outage,{x with outage := true},0,default)
+  testRetryBands check close shortBuffer p cap prices receipts
   let send (q i : Nat) (t : Option Float) : WireAttempt := ⟨q,i,t,fun _ => 0.75⟩
   let tries := [send 2 0 (some 0.2),send 1 0 none,send 0 0 none]
   let stopped := auditRecovery 2 0 0 0 (send 3 0 none :: tries) (· ≤ 0.2)
@@ -4058,12 +4120,12 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "joint target erasure mass distinguishes one loss from a whole-group outage"
   check (erasureGroup 3 4 == [5,4,3] && erasureCurve 2 0 risks [2] == [0])
     "a zero parity budget cannot price an erased target"
-  let bothLost := lostPacket.insert (1,1) (.lost .storm,{x with storm := true},1)
+  let bothLost := lostPacket.insert (1,1) (.lost .storm,{x with storm := true},1,default)
   let repeated := [send 2 2 (some 0.1), send 3 2 (some 0.2)]
   let shortRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false bothLost repeated (· ≤ 0.2) #[])
   check (shortRows[1]!.observed == 0 && shortRows[2]!.observed == 1 && shortRows[2]!.parityShort == 1 &&
     shortRows[2]!.dataLate == 0) "duplicate parity cannot cover two erased originals"
-  let delayedOriginals := lostPacket.insert (1,1) (.delivered 0.25 0.3,x,1)
+  let delayedOriginals := lostPacket.insert (1,1) (.delivered 0.25 0.3,x,1,⟨0.5,1,0⟩)
   let lateRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false delayedOriginals
     (send 1 1 (some 0.3) :: repeated) (· ≤ 0.2) #[])
   check (lateRows[1]!.potential == 0.375 && lateRows[1]!.parityShort == 0 &&
@@ -4709,6 +4771,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  wire risk /s realized {mean (·.physical.lostOnWire)} " ++
       s!"averaged {mean (·.physical.risk)} overlap removed {mean (·.physical.overlap)} " ++
       s!"realized minus averaged {mean (fun t => t.physical.lostOnWire - t.physical.risk)}")
+    IO.println (s!"  retry overruns /s realized {mean (·.physical.overrun)} " ++
+      s!"averaged {mean (·.physical.overrunRisk)} saved {mean (·.physical.overrunSaved)} " ++
+      s!"other selected late {mean (·.physical.residualLate)} " ++
+      s!"realized minus averaged {mean (fun t => t.physical.overrun - t.physical.overrunRisk)}")
     IO.println (s!"  original exposure /s background {mean (fun t => t.physical.risk - t.physical.disruption)} " ++
       s!"outages and storm excess {mean (·.physical.disruption)}")
     IO.println (s!"  wire balance /s recovered {mean (·.physical.repairedOnWire)} " ++

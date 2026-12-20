@@ -4526,6 +4526,68 @@ theorem queueForecast_discount {rho : ℝ} (w : ℝ) {m1 m2 : ℝ} (h : ℝ)
   rw [he]
   exact mul_nonneg (shortWorkShare_bounds rho w m1 m2).1 (sub_nonneg.mpr hf)
 
+/-- The sender's single exponential gives all four successful retry tails.
+Only the interval [p^5,p^4) succeeds at the longest backoff. -/
+theorem retryDelayMass_eq (p slack : ℝ) {slot : ℝ} (hs : 0 < slot) :
+    retryDelayMass p slot slack =
+      (p ^ 4 - p ^ 5) * Real.exp (-slack / (8 * slot))
+        + (p ^ 3 - p ^ 4) * Real.exp (-slack / (4 * slot))
+        + (p ^ 2 - p ^ 3) * Real.exp (-slack / (2 * slot))
+        + (p - p ^ 2) * Real.exp (-slack / slot) := by
+  let x := Real.exp (-(slack / (8 * slot)))
+  have he : x = Real.exp (-slack / (8 * slot)) := by rw [neg_div]
+  have h2 : x ^ 2 = Real.exp (-slack / (4 * slot)) := by
+    unfold x
+    rw [← Real.exp_natCast_mul]
+    congr 1
+    push_cast
+    field_simp
+    ring
+  have h4 : x ^ 4 = Real.exp (-slack / (2 * slot)) := by
+    unfold x
+    rw [← Real.exp_natCast_mul]
+    congr 1
+    push_cast
+    field_simp
+    ring
+  have h8 : x ^ 8 = Real.exp (-slack / slot) := by
+    unfold x
+    rw [← Real.exp_natCast_mul]
+    congr 1
+    push_cast
+    field_simp
+  rw [← he, ← h2, ← h4, ← h8]
+  unfold retryDelayMass
+  rw [show (sQ 8 1 : ℝ) = 8 by change ((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 8; norm_num]
+  change p * (1 - p) * (((x*x)*(x*x))*((x*x)*(x*x)) +
+    p * ((x*x)*(x*x) + p * (x*x + p*x))) = _
+  ring
+
+private theorem retryBand_nonneg {p : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) :
+    0 ≤ p - p ^ 2 ∧ 0 ≤ p ^ 2 - p ^ 3 ∧ 0 ≤ p ^ 3 - p ^ 4 ∧ 0 ≤ p ^ 4 - p ^ 5 := by
+  refine ⟨sub_nonneg.mpr ?_, sub_nonneg.mpr ?_, sub_nonneg.mpr ?_, sub_nonneg.mpr ?_⟩
+  · simpa using pow_le_pow_of_le_one hp hu (show 1 ≤ 2 by decide)
+  all_goals exact pow_le_pow_of_le_one hp hu (by decide)
+
+private theorem retryDelayMass_nonneg {p slot slack : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1)
+    (hs : 0 < slot) : 0 ≤ retryDelayMass p slot slack := by
+  rw [retryDelayMass_eq p slack hs]
+  obtain ⟨h₁, h₂, h₃, h₄⟩ := retryBand_nonneg hp hu
+  positivity
+
+private theorem retryDelayMass_antitone {p slot a b : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1)
+    (hs : 0 < slot) (hab : a ≤ b) : retryDelayMass p slot b ≤ retryDelayMass p slot a := by
+  rw [retryDelayMass_eq p b hs, retryDelayMass_eq p a hs]
+  obtain ⟨h₁, h₂, h₃, h₄⟩ := retryBand_nonneg hp hu
+  gcongr
+
+private theorem macFailProbK_le_one (a b e f g : ℝ) : macFailProbK a b e f g ≤ 1 := by
+  unfold macFailProbK
+  obtain ⟨_, hu⟩ := sigmoidK_bounds_real _
+  change (((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ)) * _ ≤ 1
+  norm_num
+  linarith
+
 private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (z tgtLat rttObs L eSync : ℝ) :
     let rc := { medianRegimeCell z z s0 s0 z s0 with targetLat := tgtLat, baseRtt := rttObs }
@@ -4590,12 +4652,13 @@ private theorem lateDeliveryProb_nonneg_median (evalDep : EvalDep ℝ) (evalKn :
     set jScale := sMax (sQ 1 1000000)
       (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
     set pJit := sExp (sNeg (sDiv hJ jScale))
-    set pMacDel := sMul rc.macFailQuiet
-      (sExp (sNeg (sDiv hJ (sMul (sQ 8 1) (sMax (sQ 1 1000000) rc.macRetrySlot)))))
+    have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
+    have hslot : 0 < rc.macRetrySlot := Real.exp_pos _
+    set pMacDel := retryDelayMass rc.macFailQuiet rc.macRetrySlot hJ
     set pInd := sMin s1 (sAdd (sAdd rc.dropProb pMac5) (sAdd pJit pMacDel))
     have hpInd : 0 ≤ pInd :=
       le_min zero_le_one (add_nonneg (add_nonneg hdp hm5)
-        (add_nonneg (Real.exp_pos _).le (mul_nonneg hmf (Real.exp_pos _).le)))
+        (add_nonneg (Real.exp_pos _).le (retryDelayMass_nonneg hmf hmu hslot)))
     set capD := sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate
     set retxMinH := sAdd (sMul evalKn.retxRttMult rc.baseRtt) capD
     have hpLoss : 0 ≤ if AlgScalar.le retxMinH (sSub (sSub L dBase) eSync) then sMul pInd pInd else pInd := by
@@ -4829,35 +4892,27 @@ private theorem lateDeliveryProb_antitone_median (evalDep : EvalDep ℝ) (evalKn
       (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
     have hjSc_pos : 0 < jScale :=
       lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((1000000 : ℕ) : ℝ); norm_num)
-    have hslot_pos : 0 < sMul (sQ 8 1) (sMax (sQ 1 1000000) rc.macRetrySlot) :=
-      mul_pos (by change (0 : ℝ) < ((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ); norm_num)
-        (lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((1000000 : ℕ) : ℝ); norm_num))
+    have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
+    have hslot_pos : 0 < rc.macRetrySlot := hln_pos _ _ _
     have hpJit : Real.exp (-(sMul (sQ 1 4) h2 / jScale))
         ≤ Real.exp (-(sMul (sQ 1 4) h1 / jScale)) :=
       Real.exp_le_exp.mpr (neg_le_neg (div_le_div_of_nonneg_right hhJ hjSc_pos.le))
-    have hpMD : rc.macFailQuiet * Real.exp (-(sMul (sQ 1 4) h2 / sMul (sQ 8 1)
-            (sMax (sQ 1 1000000) rc.macRetrySlot)))
-        ≤ rc.macFailQuiet * Real.exp (-(sMul (sQ 1 4) h1 / sMul (sQ 8 1)
-            (sMax (sQ 1 1000000) rc.macRetrySlot))) :=
-      mul_le_mul_of_nonneg_left
-        (Real.exp_le_exp.mpr (neg_le_neg (div_le_div_of_nonneg_right hhJ hslot_pos.le))) hmf_nn
+    have hpMD := retryDelayMass_antitone hmf_nn hmu hslot_pos hhJ
     set pMac5 : ℝ := (rc.macFailQuiet * rc.macFailQuiet) * (rc.macFailQuiet * rc.macFailQuiet)
       * rc.macFailQuiet
     have hm5_nn : 0 ≤ pMac5 := by dsimp only [pMac5]; positivity
     set pInd1 : ℝ := min 1 ((rc.dropProb + pMac5)
       + (Real.exp (-(sMul (sQ 1 4) h1 / jScale))
-        + rc.macFailQuiet * Real.exp (-(sMul (sQ 1 4) h1 / sMul (sQ 8 1)
-            (sMax (sQ 1 1000000) rc.macRetrySlot)))))
+        + retryDelayMass rc.macFailQuiet rc.macRetrySlot (sMul (sQ 1 4) h1)))
     set pInd2 : ℝ := min 1 ((rc.dropProb + pMac5)
       + (Real.exp (-(sMul (sQ 1 4) h2 / jScale))
-        + rc.macFailQuiet * Real.exp (-(sMul (sQ 1 4) h2 / sMul (sQ 8 1)
-            (sMax (sQ 1 1000000) rc.macRetrySlot)))))
+        + retryDelayMass rc.macFailQuiet rc.macRetrySlot (sMul (sQ 1 4) h2)))
     have hpInd1_nn : 0 ≤ pInd1 :=
       le_min zero_le_one (add_nonneg (add_nonneg hdp_nn hm5_nn)
-        (add_nonneg (Real.exp_pos _).le (mul_nonneg hmf_nn (Real.exp_pos _).le)))
+        (add_nonneg (Real.exp_pos _).le (retryDelayMass_nonneg hmf_nn hmu hslot_pos)))
     have hpInd2_nn : 0 ≤ pInd2 :=
       le_min zero_le_one (add_nonneg (add_nonneg hdp_nn hm5_nn)
-        (add_nonneg (Real.exp_pos _).le (mul_nonneg hmf_nn (Real.exp_pos _).le)))
+        (add_nonneg (Real.exp_pos _).le (retryDelayMass_nonneg hmf_nn hmu hslot_pos)))
     have hpInd2_le1 : pInd2 ≤ 1 := min_le_left _ _
     have hpInd_le : pInd2 ≤ pInd1 :=
       min_le_min_left 1 (add_le_add le_rfl (add_le_add hpJit hpMD))
