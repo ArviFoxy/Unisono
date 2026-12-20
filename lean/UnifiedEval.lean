@@ -2614,6 +2614,24 @@ def SyncWaitCounts.add (a : SyncWaitCounts Nat) (reason : SyncWait) (n : Nat) : 
 def SyncWaitCounts.rates (a : SyncWaitCounts Nat) (rate : Nat → Float) : SyncWaitCounts Float :=
   ⟨rate a.noEdge, rate a.expired, rate a.capture, rate a.schedule, rate a.budget, rate a.ready⟩
 
+/-- Allocate the joint floor to compulsory misses and restarts first.
+The balance includes all later deadline and synchronization gains.
+This is a signed accounting identity, not a separate lower bound for
+each objective. Add the independent static mean to timing once, after
+averaging the likelihood-weighted draws. -/
+private structure PrefixGap where
+  compulsory : Float
+  missedAndBreaks : Float
+  timing : Float
+
+private def prefixGap (w : EvalWeights Float) (v : CostVec Float)
+    (a : ArrivalAudit) (staticEnvelope : Float) : PrefixGap :=
+  let compulsory := min a.floorFromZero
+    (max 0 (a.forced + a.interruption - w.missed * a.beforeZero))
+  let missed := w.missed * (v.missed - a.beforeZero) + w.discontinuities * v.discontinuities
+  let timing := {v with sync := v.sync - staticEnvelope, missed := 0, discontinuities := 0}
+  ⟨compulsory, missed - compulsory, timing.weightedSum w - (a.floorFromZero - compulsory)⟩
+
 structure Trial where
   result : Measured
   switches : Nat
@@ -3528,9 +3546,22 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
         (ready.curRoundStats :: ready.roundHist) old)
     "the actual handover uses the open histogram without rolling it over"
 
+private def testPrefixGap (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
+    IO Unit := do
+  let prices : EvalWeights Float := ⟨2,3,5,7,11,13⟩
+  let costs : CostVec Float := ⟨3,4,5,6,8,9⟩
+  let arrival : ArrivalAudit :=
+    { forced := 38, interruption := 4, beforeZero := 2, floorFromZero := 134 }
+  let gap := prefixGap prices costs arrival 1
+  let capped := prefixGap prices costs {arrival with floorFromZero := 9} 1
+  check (close gap.compulsory 20 && close gap.missedAndBreaks 163 && close gap.timing (-31) &&
+      close capped.compulsory 9 && close capped.missedAndBreaks 174 && close capped.timing 83)
+    "remove the pre-capture debit once, respect the joint floor cap and retain signed timing"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
+  testPrefixGap check close
   let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
   let silent := floats [0,-1,2]
   check (samePlayback silent (floats [0,-1,2,3]) 3 &&
@@ -4461,6 +4492,33 @@ def summarizeShifted (ts : List Trial) (base : Float) (g : Trial → Float) : St
   let se := if ts.length < 2 then "n/a" else fmtF (Float.sqrt (ss/(n*(n-1)))) 5
   s!"{fmtF (base + mean) 5} (SE {se})"
 
+/-- Use the same paired draws as the parity and service charges. Only the timing
+balance and the playback gap carry independent propagation uncertainty.
+Individual signs can differ from the sign of a population difference. -/
+private def reportPrefixGap (trials : List Trial) (w : EvalWeights Float)
+    (playback : Trial → Float) (staticMean expectedGap : Float)
+    (se : (Trial → Float) → String) : IO Unit := do
+  let part (t : Trial) := prefixGap w t.result.costs t.arrival t.staticEnvelope
+  let played (t : Trial) := playback t - t.arrival.floorFromZero
+  let missed (t : Trial) := (part t).missedAndBreaks
+  let timing (t : Trial) := (part t).timing
+  for t in trials do
+    let scale := 1 + (playback t).abs + t.arrival.floorFromZero + (missed t).abs + (timing t).abs
+    unless (played t).isFinite && (missed t + timing t - played t).abs ≤ 1e-8 * scale do
+      throw (IO.userError "The two playback balances must sum to playback less the joint floor")
+  let avg (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum / trials.length.toFloat
+  let mean := summarizeShifted trials 0
+  let shift := w.sync * staticMean
+  let gap := shift + avg timing + avg missed
+  unless gap.isFinite && (gap - expectedGap).abs ≤ 1e-8 * (1 + shift.abs + (avg timing).abs +
+      (avg missed).abs + expectedGap.abs) do
+    throw (IO.userError "The propagation correction must enter the playback gap once")
+  IO.println (s!"  joint floor allocation/s compulsory misses and restarts {mean (fun t => (part t).compulsory)} " ++
+    s!"remaining {mean (fun t => t.arrival.floorFromZero - (part t).compulsory)}")
+  IO.println (s!"  playback minus floor/s {fmtF gap 5} (SE {se played}) " ++
+    s!"misses and breaks above allocation {mean missed} " ++
+    s!"signed timing balance {fmtF (shift + avg timing) 5} (SE {se timing})")
+
 /-- Report additive contributions to *joint* ratios. Changing weights can
 change the entire controller trajectory, so the displayed half-space
 describes only rescoring these traces. No oracle is run here. -/
@@ -5209,6 +5267,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
               s!"minus parity charge {mean (fun t => delivered t - remain t)}")
             if bill ≥ silence/n-credit then
               IO.println "  coarse finiteness bound from zero, split service estimate reaches silence"
+            reportPrefixGap trials weights playback splitMean.avg (cost-price) se
             reportPrefix "split service" weights (after observed) billed price (silence/n-credit)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
