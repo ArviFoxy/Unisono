@@ -127,4 +127,5 @@ See [Contributing](CONTRIBUTING.md) and the [design principles](PRINCIPLES.md).
 
 ## Licence
 
-[Mozilla Public License 2.0](LICENSE).
+Unisono is licensed under the [GNU Affero General Public License, version 3 only](LICENSE)
+(`AGPL-3.0-only`). This includes the Rust code, Lean sources, documentation, and tools.

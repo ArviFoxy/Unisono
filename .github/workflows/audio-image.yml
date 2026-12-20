@@ -52,6 +52,6 @@ jobs:
             ${{ steps.meta.outputs.image }}:latest
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.licenses=MPL-2.0
+            org.opencontainers.image.licenses=AGPL-3.0-only
           cache-from: type=gha,scope=audio-container
           cache-to: type=gha,scope=audio-container,mode=max
