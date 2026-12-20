@@ -104,17 +104,58 @@ def PathDelays.reach [WorldScalar K] (d : PathDelays K)
   let arrival := sAdd (sAdd link txNic) propagation
   sAdd (d.rx.extend arrival arrival) rxNic
 
+/-- A coupling stays above its zero-modulation value times exp(−1/5)
+within a regime. A send after the predicted end of the backlog already
+pays for the wait. A redraw before that end voids this witness. -/
+def stormShare [WorldScalar K] (regime : K → Int) (nominal : K → K)
+    (sample finish transmit : K) : K :=
+  if AlgScalar.lt transmit finish && decide (regime sample = regime finish) then
+    sMin s1 (sMul (nominal sample) (sExp (sQ (-1) 5)))
+  else s0
+
+/-- An extra second spent waiting can drain both queues. Allocate at
+most one second of credit per second of waiting, giving the longer
+residual first choice. The maximum tries both orders, including ties. -/
+def stormAllowance [WorldScalar K] (a b x y : K) : K :=
+  let offer := fun u v r s =>
+    sAdd (sMul u r) (sMul (sMin v (sSub s1 u)) s)
+  sMax (offer a b x y) (offer b a y x)
+
+/-- Earliest transmission including the unavoidable part of two storm
+delays. Both workloads are sampled at departure, in different clock
+coordinates. Only the channel's coupling depends on the link release. -/
+def stormTransmit [WorldScalar K] (medium channel : K → K) (offset : K)
+    (hostReg linkReg : K → Int) (hostCoeff linkCoeff : K → K)
+    (leave release transmit : K) : K :=
+  let m := sAdd leave (medium leave)
+  let c := sAdd leave (channel (sAdd leave offset))
+  let a := stormShare hostReg hostCoeff leave m transmit
+  let b := stormShare linkReg linkCoeff release c transmit
+  let x := sMax s0 (sSub m transmit)
+  let y := sMax s0 (sSub c transmit)
+  sAdd transmit (stormAllowance a b x y)
+
+/-- A later transmission bound may straddle a redraw and lose an
+earlier persistent jitter witness. Keep both arrival bounds. -/
+def PathDelays.stormReach [WorldScalar K] (d : PathDelays K)
+    (leave release transmit later propagation txNic rxNic : K) : K :=
+  let first := d.reach leave release transmit propagation txNic rxNic
+  if AlgScalar.lt transmit later then
+    sMax first (d.reach leave release later propagation txNic rxNic)
+  else first
+
 /-- First possible observation for a block available at t. Recheck
 only loss gates. Work arriving behind a queued packet cannot delay it
 at an ordinary FIFO server. Zero rechecks gives the one-pass bound. -/
 def readyAfter [WorldScalar K] (delays : PathDelays K) (rechecks : Nat)
     (sender survive link outage hol wake receiver : K → K)
-    (propagation txNic rxNic t : K) : K :=
+    (storm : K → K → K → K) (propagation txNic rxNic t : K) : K :=
   let leave := clearLoss survive rechecks (sAdd t (sender t))
   let release := sAdd leave (link leave)
   let clear := clearLoss (fun x => sAdd x (outage x)) rechecks release
   let transmit := wake (sAdd clear (hol clear))
-  let reach := delays.reach leave clear transmit propagation txNic rxNic
+  let later := storm leave clear transmit
+  let reach := delays.stormReach leave clear transmit later propagation txNic rxNic
   sAdd reach (receiver reach)
 
 /-- Only sends to this destination advance its packet sequence. -/

@@ -267,6 +267,7 @@ structure HostPath where
   pause : Field
   storm : Field
   coupling : Field
+  quietCoupling : Field
   boost : Field
   tx : Field × DelayMark Float
   rx : Field × DelayMark Float
@@ -297,6 +298,7 @@ def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostP
   let nic := hostNicScaleK net (seed.g 15)
   ⟨net,os,raw,clk,sw,pause,storm,
    (.path (fun t => stormCouplingK net (p t 16) (gp 1 t))),
+   (.path (fun t => stormCouplingK net (p t 16) 0)),
    (.path (fun t => stormJitterFactorK net (p t 17) (gp 1 t))),
    jitter 10 2,jitter 13 3,txNicBaseK nic (seed.g 16),rxNicBaseK nic (seed.g 16)⟩
 
@@ -399,9 +401,12 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
   -- Use the existing mesh length as a finite witness for the supremum.
   -- Keep the first pass too. A later check can cross a beacon redraw.
   let earliest (channelBase t : Float) :=
+    let storm := stormTransmit src.storm ch.storm channelBase
+      (fun t => Int.ofNat (src.sw.get t)) (fun t => Int.ofNat (sw.get t))
+      src.quietCoupling (fun t => channelCouplingK wn (p t 24) 0)
     let bound (n : Nat) := readyAfter delays n src.pause
       (stormRelease loss src.storm ch.storm channelBase) pause outage hol
-      (beaconRelease (fun x => Int.ofNat (sw.get x)) beaconWait) dst.pause base src.txNic dst.rxNic t
+      (beaconRelease (fun x => Int.ofNat (sw.get x)) beaconWait) dst.pause storm base src.txNic dst.rxNic t
     max (bound 0) (bound m.steps)
   ⟨sw,base,earliest,reach⟩
 
@@ -2788,24 +2793,41 @@ private def testLossClearance : IO Unit := do
   let wake x := beaconRelease (fun t => if t < (x : Float) then 0 else 1) (fun _ => 2)
   check (wake 11 8 == 10 && wake 9 8 == 8 && wake 10 8 == 8)
     "beacon release keeps only a delay protected against regime redraws"
+  let calm := fun _ _ t : Float => t
+  let stable := fun _ : Float => (0 : Int)
+  let nominal := fun _ : Float => Float.exp (1/5) * 0.75
+  let paid := stormTransmit (queueWait 12) (queueWait 11) 3 stable stable nominal nominal
+  -- Work remains until 12 and 8 in departure coordinates. Starting
+  -- at 5, the earliest combined cost is attained by waiting until 8.
+  let actual := fun t : Float => t + 0.75 * (queueWait 12 t + queueWait 11 (t+3))
+  check ((paid 1 3 5 - actual 8).abs < 1e-12 && actual 8 < actual 5 && actual 8 < actual 12 &&
+    (paid 1 3 13 == 13) && (stormAllowance (0.75:Float) 0.75 3 7 == 6))
+    "overlapping storms cannot bill the same second of waiting twice"
+  let redraw := stormTransmit (queueWait 12) (queueWait 11) 3 (redrawAt 9) (redrawAt 2)
+    nominal nominal
+  check ((redraw 1 3 5 - 7.25).abs < 1e-12 && redraw 1 1 5 == 5)
+    "the host samples at departure and the channel coefficient at link release"
+  let crossed := {flat with tx := {held with index := redrawAt 8}}
+  check (crossed.stormReach 1 2 5 6 0 0 0 == 7 && crossed.reach 1 2 6 0 0 0 == 6)
+    "a redraw at the later bound must preserve earlier jitter evidence"
   let serial last := readyAfter flat 0 (queueWait 3) (survive 9) (queueWait 4) (queueWait 7)
-    (queueWait 8) (wake 11) (queueWait last) 2 1 1 1
+    (queueWait 8) (wake 11) (queueWait last) calm 2 1 1 1
   check (serial 10 == 14 && serial 16 == 16)
     "serial propagation after overlapping FIFO workloads, then receiver availability"
   let noWait := fun _ : Float => 0.0
   check (readyAfter flat 0 (queueWait 3) (survive 9) (queueWait 5) noWait noWait
-      (wake 9) noWait 0 0 0 1 == 8 &&
+      (wake 9) noWait calm 0 0 0 1 == 8 &&
     readyAfter flat 0 (queueWait 3) (survive 4) (queueWait 5) noWait noWait
-      (wake 7) noWait 0 0 0 1 == 5)
+      (wake 7) noWait calm 0 0 0 1 == 5)
     "clear storms before link service and recheck the regime at MAC release"
   let busy (t : Float) := queueWait (if t < 3 then 4 else if t < 6 then 7 else 8) t
-  let extend (n : Nat) := readyAfter flat n noWait id noWait busy noWait id noWait 0 0 0 1
+  let extend (n : Nat) := readyAfter flat n noWait id noWait busy noWait id noWait calm 0 0 0 1
   check (extend 0 == 4 && extend 1 == 7 && extend 2 == 8 && extend 3 == 8 &&
-      readyAfter flat 3 noWait id busy noWait noWait id noWait 0 0 0 1 == 4)
+      readyAfter flat 3 noWait id busy noWait noWait id noWait calm 0 0 0 1 == 4)
     "new work prolongs a loss interval, while later FIFO arrivals stay behind the packet"
   let storm := stormRelease busy (queueWait 5) (queueWait 9) 2
-  check (readyAfter flat 2 noWait storm noWait noWait noWait id noWait 0 0 0 1 == 7 &&
-      readyAfter flat 2 noWait storm noWait (queueWait 9) noWait id noWait 0 0 0 1 == 9)
+  check (readyAfter flat 2 noWait storm noWait noWait noWait id noWait calm 0 0 0 1 == 7 &&
+      readyAfter flat 2 noWait storm noWait (queueWait 9) noWait id noWait calm 0 0 0 1 == 9)
     "recheck storm overlap on the shifted channel before clearing the link outage"
 
 /-- The fallback completes first. A single block from the primary

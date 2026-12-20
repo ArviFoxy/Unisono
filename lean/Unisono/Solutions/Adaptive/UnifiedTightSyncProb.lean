@@ -80,14 +80,33 @@ theorem baseRtt_symm (θ : HyperPaths H R) (i j : H) :
     have hz : pairOf i j h = pairOf j i hji := Subtype.ext Sym2.eq_swap
     rw [hz]; simp only [PathSample.xiPairNet, max_comm]
 
-/-- Retain persistent delay draws before receive-side jitter. The
-storm multipliers can amplify link jitter, never attenuate it. -/
-theorem beacon_add_jitter_le_arrival (θ : HyperPaths H R) (ω : DynPaths H R)
+/-- The transmission time including both storm delays. The channel
+workload is sampled at shifted departure, its coupling at link release. -/
+def stormTime (θ : HyperPaths H R) (ω : DynPaths H R) (dep : Deployment H R)
+    (i j : H) (s : Time) : Time :=
+  let lv := PathSample.leaves θ ω i s
+  let rel := PathSample.released θ ω i j s
+  let ct := PathSample.channelTime θ ω dep i s
+  let h := rel + backlog (PathSample.macHolPaused θ ω i j) rel
+  h + PathSample.beaconWait θ ω i j h +
+    PathSample.stormCouplingAt θ i lv * backlog (PathSample.mediumStorm θ ω i) lv +
+    PathSample.channelCouplingAt θ i j rel ct * backlog (PathSample.channelStorm θ ω) ct
+
+theorem beacon_le_stormTime (θ : HyperPaths H R) (ω : DynPaths H R) (dep : Deployment H R)
+    (i j : H) (s : Time) :
+    let rel := PathSample.released θ ω i j s
+    let h := rel + backlog (PathSample.macHolPaused θ ω i j) rel
+    h + PathSample.beaconWait θ ω i j h ≤ stormTime θ ω dep i j s := by
+  refine le_trans (le_add_of_nonneg_right ?_) (le_add_of_nonneg_right ?_) <;>
+    exact mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
+
+/-- Charge both storm delays and persistent jitter, even on packets
+which survive the loss gates. The jitter multipliers are at least one. -/
+theorem stormTime_add_jitter_le_arrival (θ : HyperPaths H R) (ω : DynPaths H R)
     (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
     let lv := PathSample.leaves θ ω i s
     let rel := PathSample.released θ ω i j s
-    let h := rel + backlog (PathSample.macHolPaused θ ω i j) rel
-    h + PathSample.beaconWait θ ω i j h + PathSample.txJitter θ ω i lv
+    stormTime θ ω dep i j s + PathSample.txJitter θ ω i lv
       + PathSample.dynBaseDelay θ ω i j rel (PathSample.channelTime θ ω dep i s)
       + PathSample.ownJitter θ ω i j rel
       + PathSample.txNicBase θ ω i + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
@@ -100,10 +119,6 @@ theorem beacon_add_jitter_le_arrival (θ : HyperPaths H R) (ω : DynPaths H R)
   set ct := lv + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
   set sb := backlog (PathSample.mediumStorm θ ω i) lv
   set chb := backlog (PathSample.channelStorm θ ω) ct
-  have h3 : 0 ≤ PathSample.stormCouplingAt θ i lv * sb :=
-    mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
-  have h4 : 0 ≤ PathSample.channelCouplingAt θ i j rel ct * chb :=
-    mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
   have hmac : 0 ≤ PathSample.macRetryDelay θ ω i j rel ct sb chb q :=
     PathSample.macRetryDelay_nonneg θ ω i j rel ct sb chb q
   have hsc1 : 0 ≤ if 0 < sb then PathSample.stormJitterFactorAt θ i lv else 0 := by
@@ -134,11 +149,29 @@ theorem beacon_add_jitter_le_arrival (θ : HyperPaths H R) (ω : DynPaths H R)
           + PathSample.pktJitter θ ω i j rel q := by
     unfold PathSample.arrivesAtRx
     simp only [hlv, hrel, hct, hol, tx, sb, chb]
-  change tx + PathSample.txJitter θ ω i lv + PathSample.dynBaseDelay θ ω i j rel ct
+  change tx + PathSample.stormCouplingAt θ i lv * sb +
+      PathSample.channelCouplingAt θ i j rel ct * chb + PathSample.txJitter θ ω i lv + PathSample.dynBaseDelay θ ω i j rel ct
       + PathSample.ownJitter θ ω i j rel + PathSample.txNicBase θ ω i
       + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j ≤ _
   rw [harr]
-  linarith only [h3, h4, hmac, h8, h9]
+  linarith only [hmac, h8, h9]
+
+/-- Retain persistent delay draws before receive-side jitter. The
+storm multipliers can amplify link jitter, never attenuate it. -/
+theorem beacon_add_jitter_le_arrival (θ : HyperPaths H R) (ω : DynPaths H R)
+    (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
+    let lv := PathSample.leaves θ ω i s
+    let rel := PathSample.released θ ω i j s
+    let h := rel + backlog (PathSample.macHolPaused θ ω i j) rel
+    h + PathSample.beaconWait θ ω i j h + PathSample.txJitter θ ω i lv
+      + PathSample.dynBaseDelay θ ω i j rel (PathSample.channelTime θ ω dep i s)
+      + PathSample.ownJitter θ ω i j rel
+      + PathSample.txNicBase θ ω i + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
+      ≤ PathSample.arrivesAtRx θ ω dep i j s q := by
+  have h := stormTime_add_jitter_le_arrival θ ω dep i j s q
+  have hb := beacon_le_stormTime θ ω dep i j s
+  dsimp only at h hb ⊢
+  exact le_trans (by gcongr) h
 
 /-- Keep the power-save delay at the actual MAC departure. A change
 of regime can affect this wait between successive transmissions. -/

@@ -237,13 +237,187 @@ private theorem link_min (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (t 
   simp only [DelayMark.minimum,linkMark,link_scale,vol_eq,ownJitter]
   exact minimum_le _ _ _ _ (logNorm_pos _ _ _).le (sigmoid_pos _).le
 
-private theorem reach_le (i j : H) {l x w s : Time} (q : ℕ)
+/-- A second of waiting may reduce both residual backlogs by one
+second. Splitting that second between the queues avoids counting
+overlapping waiting time twice. -/
+private theorem offer_le {a b x y w : ℝ} (ha : a ∈ Set.Icc (0 : ℝ) 1)
+    (hb : b ∈ Set.Icc (0 : ℝ) 1) (hw : 0 ≤ w) :
+    a*x + min b (1-a)*y ≤ w + a * max 0 (x-w) + b * max 0 (y-w) := by
+  let v := min b (1-a)
+  have hv : 0 ≤ v := le_min hb.1 (sub_nonneg.mpr ha.2)
+  have hs : v ≤ 1-a := min_le_right ..
+  have h₁ := mul_le_mul_of_nonneg_left (le_max_right 0 (x-w)) ha.1
+  have h₂ := (mul_le_mul_of_nonneg_left (le_max_right 0 (y-w)) hv).trans
+    (mul_le_mul_of_nonneg_right (show v ≤ b from min_le_left ..) (le_max_left ..))
+  change a*x + v*y ≤ _
+  linarith only [h₁, h₂, mul_le_mul_of_nonneg_right hs hw]
+
+/-- Exact overlap discount for residuals x and y. At rates whose sum
+exceeds one, the common duration is only worth one unit per second. -/
+theorem stormAllowance_eq {a b x y : ℝ} :
+    stormAllowance a b x y = a*x + b*y - max 0 (a+b-1) * min x y := by
+  change max (a*x + min b (1-a)*y) (b*y + min a (1-b)*x) = _
+  rcases le_total (a+b) 1 with h|h
+  · rw [max_eq_left (by linarith only [h] : a+b-1 ≤ 0),
+      min_eq_left (by linarith only [h] : b ≤ 1-a),
+      min_eq_left (by linarith only [h] : a ≤ 1-b), add_comm (b*y), max_self, zero_mul, sub_zero]
+  have hp : 0 ≤ a+b-1 := by linarith only [h]
+  rw [max_eq_right hp, min_eq_right (by linarith only [h] : 1-a ≤ b),
+    min_eq_right (by linarith only [h] : 1-b ≤ a)]
+  rcases le_total x y with hxy|hxy
+  · rw [min_eq_left hxy, max_eq_right (by
+      linarith only [mul_le_mul_of_nonneg_left hxy hp] : a*x + (1-a)*y ≤ b*y + (1-b)*x)]
+    ring
+  · rw [min_eq_right hxy, max_eq_left (by
+      linarith only [mul_le_mul_of_nonneg_left hxy hp] : b*y + (1-b)*x ≤ a*x + (1-a)*y)]
+    ring
+
+/-- Given only the two residual workloads and their guaranteed
+couplings, the sender may wait and let both queues drain. The exact
+minimum waits zero or until the shorter workload clears. This concerns
+only the storm contribution before adding jitter and propagation. -/
+theorem stormAllowance_isLeast {a b x y : ℝ} (ha : a ∈ Set.Icc (0 : ℝ) 1)
+    (hb : b ∈ Set.Icc (0 : ℝ) 1) (hx : 0 ≤ x) (hy : 0 ≤ y) :
+    IsLeast ((fun w => w + a * max 0 (x-w) + b * max 0 (y-w)) '' Set.Ici (0 : ℝ))
+      (stormAllowance a b x y) := by
+  constructor
+  · rw [stormAllowance_eq]
+    rcases le_total (a+b) 1 with h|h
+    · refine ⟨0, le_rfl, ?_⟩
+      dsimp only
+      rw [sub_zero, sub_zero, max_eq_right hx, max_eq_right hy,
+        max_eq_left (sub_nonpos.mpr h), zero_mul, sub_zero, zero_add]
+    · refine ⟨min x y, le_min hx hy, ?_⟩
+      dsimp only
+      rw [max_eq_right (sub_nonneg.mpr (min_le_left x y)),
+        max_eq_right (sub_nonneg.mpr (min_le_right x y)), max_eq_right (sub_nonneg.mpr h)]
+      ring
+  · rintro _ ⟨w,hw,rfl⟩
+    dsimp only
+    exact max_le (offer_le ha hb hw) (by rw [add_right_comm]; exact offer_le hb ha hw)
+
+/-- A lower bound on the storm at the earlier departure remains
+usable until the corresponding work could have drained. The regime
+only has to persist if the actual transmission precedes that time. -/
+private theorem share_covers (regime : ℝ → ℤ) (coeff : ℝ → ℝ)
+    {t actual finish w z rate work : ℝ}
+    (hm : Monotone regime) (ht : t ≤ actual) (ha : actual ≤ z)
+    (hf : finish ≤ z + work) (hc : 0 ≤ coeff t) (hn : 0 ≤ rate) (hx : 0 ≤ work)
+    (hg : regime t = regime actual → coeff t * Real.exp (-1/5) ≤ rate) :
+    let a := stormShare regime coeff t finish w
+    a ∈ Set.Icc (0 : ℝ) 1 ∧
+      a * max 0 (max 0 (finish-w) - (z-w)) ≤ rate*work := by
+  intro a
+  have eq : a = if w < finish ∧ regime t = regime finish then
+      min 1 (coeff t * Real.exp (-1/5)) else 0 := by
+    have he : (sExp (sQ (-1) 5) : ℝ) = Real.exp (-1/5) := by
+      rw [frac_eq]
+      change Real.exp _ = _
+      norm_num
+    unfold a stormShare
+    rw [he]
+    change (if (decide (w < finish) && decide (regime t = regime finish)) = true then
+      min 1 (coeff t * Real.exp (-1/5)) else 0) = _
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+  rw [eq]
+  have hp := mul_nonneg hn hx
+  split
+  next hr =>
+    refine ⟨⟨le_min zero_le_one (mul_nonneg hc (Real.exp_pos _).le), min_le_left ..⟩, ?_⟩
+    rw [max_eq_right (sub_nonneg.mpr hr.1.le), sub_sub_sub_cancel_right]
+    by_cases hz : finish ≤ z
+    · rw [max_eq_left (sub_nonpos.mpr hz), mul_zero]
+      exact hp
+    have happ : regime t = regime actual :=
+      le_antisymm (hm ht) ((hm (ha.trans (le_of_not_ge hz))).trans_eq hr.2.symm)
+    exact mul_le_mul ((min_le_right ..).trans (hg happ))
+      (max_le hx (sub_le_iff_le_add'.mpr hf)) (le_max_left ..) hn
+  · rw [zero_mul]
+    exact ⟨⟨le_rfl, zero_le_one⟩, hp⟩
+
+/-- Residual storm work certified from the two sampling times on
+the actual path, including the channel clock offset. -/
+def stormWitness (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) :=
+  stormTransmit (backlog (mediumStorm θ ω i)) (backlog (channelStorm θ ω))
+    (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender)
+    (hostRegime θ i) (linkRegime θ i j)
+    (fun t => stormCouplingK (xiNet θ i) (θ (.hostRegimeParam i 16 (hostRegime θ i t))) 0)
+    (fun t => channelCouplingK (xiPairNet θ i j) (θ (.linkRegimeParam i j 24 (linkRegime θ i j t))) 0)
+
+private theorem unmodulated (x p : ℝ) :
+    stormCouplingK x p 0 = sigmoid (-5/2 + 5/2*x + 2/5*p) := by
+  unfold stormCouplingK
+  rw [sigmoidK_eq]
+  simp only [frac_eq, Int.cast_neg, Int.cast_ofNat, Nat.cast_ofNat, Int.cast_one]
+  change sigmoid (-5/2 + 5/2*x + 2/5*p) * Real.exp (1/5 * Real.tanh 0) = _
+  rw [Real.tanh_zero, mul_zero, Real.exp_zero, mul_one]
+
+private theorem modulation_le (x y : ℝ) :
+    sigmoid x * Real.exp (-1/5) ≤ sigmoid x * Real.exp (1/5 * Real.tanh y) := by
+  apply mul_le_mul_of_nonneg_left _ (sigmoid_pos x).le
+  exact Real.exp_le_exp.mpr (by linarith only [Real.neg_one_lt_tanh y])
+
+private theorem stormWitness_le (i j : H) {l x w s : Time}
     (hl : l ≤ leaves (extractHyper p.1) (extractDyn p.2) i s)
     (hx : x ≤ released (extractHyper p.1) (extractDyn p.2) i j s)
     (hw : let θ := extractHyper p.1
           let ω := extractDyn p.2
           let h := handledAt (macHolPaused θ ω i j) (released θ ω i j s)
           w ≤ h + beaconWait θ ω i j h) :
+    stormWitness dep (extractHyper p.1) (extractDyn p.2) i j l x w ≤
+      stormTime (extractHyper p.1) (extractDyn p.2) dep i j s := by
+  let θ := extractHyper p.1
+  let ω := extractDyn p.2
+  let reg := extractRegular p.1 p.2
+  let lv := leaves θ ω i s
+  let rel := released θ ω i j s
+  let off := baseSplit θ ω i dep.sender * baseRtt θ i dep.sender
+  let ct := lv + off
+  let h := handledAt (macHolPaused θ ω i j) rel
+  let z := h + beaconWait θ ω i j h
+  let m := mediumStorm θ ω i
+  let c := channelStorm θ ω
+  have ht : rel ≤ z :=
+    (le_add_of_nonneg_right (backlog_nonneg (macHolPaused θ ω i j) rel)).trans
+      (le_add_of_nonneg_right (beaconWait_nonneg ..))
+  have hv := le_trans (show lv ≤ rel from le_add_of_nonneg_right
+    (backlog_nonneg (linkPaused θ ω i j) lv)) ht
+  have hm : l + backlog m l ≤ z + backlog m lv :=
+    le_trans (handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hl)
+      (add_le_add_left hv _)
+  have hc : l + backlog c (l+off) ≤ z + backlog c ct := by
+    have hh : l + off + backlog c (l+off) ≤ ct + backlog c ct :=
+      handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) (add_le_add_left hl off)
+    change l + off + backlog c (l+off) ≤ lv + off + backlog c ct at hh
+    linarith only [hh, hv]
+  have host := share_covers (hostRegime θ i)
+    (fun t => stormCouplingK (xiNet θ i) (θ (.hostRegimeParam i 16 (hostRegime θ i t))) 0)
+    (w := w) (rate := stormCouplingAt θ i lv)
+    (regimeIdx_mono (reg.swHost_mono i) (logNorm_pos _ _ _).le) hl hv hm
+    (by rw [unmodulated]; exact (sigmoid_pos _).le)
+    (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
+    (by intro he; rw [unmodulated, he]; exact modulation_le _ _)
+  have channel_eq (ξ v : ℝ) : channelCouplingK ξ v 0 =
+      sigmoid (-5/2 + 5/2*ξ + 2/5*v) := unmodulated _ _
+  have link := share_covers (linkRegime θ i j)
+    (fun t => channelCouplingK (xiPairNet θ i j) (θ (.linkRegimeParam i j 24 (linkRegime θ i j t))) 0)
+    (w := w) (rate := channelCouplingAt θ i j rel ct)
+    (regimeIdx_mono (reg.swLink_mono i j) (logNorm_pos _ _ _).le) hx ht hc
+    (by rw [channel_eq]; exact (sigmoid_pos _).le)
+    (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
+    (by intro he; rw [channel_eq, he]; exact modulation_le _ _)
+  have hpay := (stormAllowance_isLeast host.1 link.1
+    (le_max_left 0 (l + backlog m l - w))
+    (le_max_left 0 (l + backlog c (l+off) - w))).2
+    ⟨z-w, sub_nonneg.mpr hw, rfl⟩
+  have hcost := hpay.trans (add_le_add (add_le_add le_rfl host.2) link.2)
+  rw [← add_sub_right_comm, ← add_sub_right_comm] at hcost
+  exact le_sub_iff_add_le'.mp hcost
+
+private theorem reach_le (i j : H) {l x w s : Time} (q : ℕ)
+    (hl : l ≤ leaves (extractHyper p.1) (extractDyn p.2) i s)
+    (hx : x ≤ released (extractHyper p.1) (extractDyn p.2) i j s)
+    (hw : w ≤ stormTime (extractHyper p.1) (extractDyn p.2) dep i j s) :
     let θ := extractHyper p.1
     let ω := extractDyn p.2
     (pathDelays θ ω i j).reach l x w (baseSplit θ ω i j * baseRtt θ i j)
@@ -254,10 +428,10 @@ private theorem reach_le (i j : H) {l x w s : Time} (q : ℕ)
   let rel := released θ ω i j s
   let ct := channelTime θ ω dep i s
   let h := handledAt (macHolPaused θ ω i j) rel
-  let sent := h + beaconWait θ ω i j h
+  let sent := stormTime θ ω dep i j s
   have hs : rel ≤ sent :=
     (le_add_of_nonneg_right (backlog_nonneg (macHolPaused θ ω i j) rel)).trans
-      (le_add_of_nonneg_right (beaconWait_nonneg ..))
+      ((le_add_of_nonneg_right (beaconWait_nonneg ..)).trans (beacon_le_stormTime θ ω dep i j s))
   have hv : lv ≤ rel := le_add_of_nonneg_right (backlog_nonneg (linkPaused θ ω i j) lv)
   have ht := extend_le (txMark θ ω i)
     (regimeIdx_mono (reg.swHost_mono i) (logNorm_pos _ _ _).le)
@@ -277,7 +451,7 @@ private theorem reach_le (i j : H) {l x w s : Time} (q : ℕ)
     hx (htx.trans (le_add_of_nonneg_right (dynBaseDelay_nonneg θ ω i j rel ct))) hr
     (ownJitter_nonneg θ ω i j rel) (link_min θ ω i j rel)
   have ha := (add_le_add_left (add_le_add_left hj _) _).trans
-    (beacon_add_jitter_le_arrival θ ω dep i j s q)
+    (stormTime_add_jitter_le_arrival θ ω dep i j s q)
   let arr := arrivesAtRx θ ω dep i j s q
   have hfinal := extend_le (rxMark θ ω j)
     (regimeIdx_mono (reg.swHost_mono j) (logNorm_pos _ _ _).le)
@@ -298,7 +472,7 @@ def readyPass (t : Time) (n : ℕ) : Time :=
       (backlog (channelStorm θ ω)) (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender))
     (backlog (linkPaused θ ω i j)) (backlog (outage θ ω i j)) (backlog (macHolPaused θ ω i j))
     (beaconRelease (linkRegime θ i j) (beaconWait θ ω i j)) (backlog (hostPaused θ ω j))
-    (baseSplit θ ω i j * baseRtt θ i j) (txNicBase θ ω i) (rxNicBase θ ω j) t
+    (stormWitness dep θ ω i j) (baseSplit θ ω i j * baseRtt θ i j) (txNicBase θ ω i) (rxNicBase θ ω j) t
 
 /-- A finite cutoff keeps the supremum defined even on paths where
 no future packet survives. Use the observation horizon for playback
@@ -353,8 +527,16 @@ theorem ready_le {t s a : Time} {q : ℕ} (cutoff : Time) (hr : dep.host r ≠ d
     have hhol : tx ≤ handledAt (macHolPaused θ ω i j) (released θ ω i j s) := by
       unfold tx macHolPaused
       exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hclear
-    have hreach := reach_le dep p i j q hstorm hclear (beaconRelease_le p i j hhol)
+    have hw := beaconRelease_le p i j hhol
+    have hreach := reach_le dep p i j q hstorm hclear
+      (le_trans hw (beacon_le_stormTime θ ω dep i j s))
+    have hpaid := reach_le dep p i j q hstorm hclear
+      (stormWitness_le dep p i j hstorm hclear hw)
     rw [← Option.some.inj hd]
-    exact handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hreach
+    refine handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) ?_
+    dsimp only [readyPass, readyAfter, PathDelays.stormReach]
+    split
+    · exact max_le hreach hpaid
+    · exact hreach
 
 end Unisono.Solutions.Tight.Arrival
