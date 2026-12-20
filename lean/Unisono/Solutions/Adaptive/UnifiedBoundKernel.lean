@@ -103,6 +103,16 @@ step, with two more periods for the end and the crossing interpolation. -/
 def advanceDelay (step s usable distance capture : K) : K :=
   sSub (sSub usable (sMul step (sAdd (sAdd s1 s1) (sDiv distance s)))) capture
 
+/-- Back up from the first output slot j that can use the future frame.
+Read the actual speaker clock at the resulting whole slot. Only the
+fractional step and any interruptions need the maximum sample period.
+This is an offline price, with no clock access for the controller. -/
+def clockAdvanceDelay (step s usable distance capture : K) (out : Nat → K) (j : Nat) : K :=
+  let span := sAdd (sAdd s1 s1) (sDiv distance s)
+  let whole := AlgScalar.floorNat span
+  let back := sSub (out (j - whole)) (sMul step (sSub span (AlgScalar.ofNat whole)))
+  sMax (advanceDelay step s usable distance capture) (sSub back capture)
+
 /-- Fraction of the minimum step s that the break weight can pay for
 in units of the missed-sample price. Never divide by a zero price. -/
 def breakFraction (s missed breaks : K) : K :=
@@ -210,6 +220,20 @@ def lookaheadStart (bs la b : Nat) : Nat := b * bs - (la - 1)
 earlier crossing. Credit their whole price even with lookahead. -/
 def forcedPrice (cost budget forced early : K) : K :=
   sAdd (sMul (sSub cost budget) forced) (sMul budget early)
+
+/-- At a fixed price cap z, reserve the cost of a possible omitted
+crossing before spending the remainder on future deadlines. -/
+def advanceBudget (s cost z : K) : K :=
+  sSub cost (sMul z (crossingLoss s))
+
+/-- Grid for the offline interruption budget, including both endpoints. -/
+def advanceBudgetAt (available : K) (parts i : Nat) : K :=
+  sMul available (sDiv (AlgScalar.ofNat i) (AlgScalar.ofNat (max 1 parts)))
+
+/-- The credited total already caps every frame at z. The deficit
+is paid once, independently of the number of deadline intervals. -/
+def cappedAdvanceValue (cost forced early deficit z budget total : K) : K :=
+  sAdd (forcedPrice cost budget forced early) (sMax s0 (sSub total (sMul z deficit)))
 
 def CostVec.weightedSum (w : EvalWeights K) (c : CostVec K) : K :=
   sAdd (sAdd (sAdd (sAdd (sAdd

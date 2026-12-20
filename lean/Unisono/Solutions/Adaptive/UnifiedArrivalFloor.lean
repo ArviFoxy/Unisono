@@ -21,7 +21,7 @@ lookahead. Even a clairvoyant choice of playback time cannot precede
 its handover, the earliest feasible network delivery and a usable
 device callback. Charge the cheapest joint latency and tracking price
 after that time. Minimum playback speed propagates future constraints
-back to earlier frames. Each crossing can use its own future deadline
+back to earlier frames on the speaker’s actual output timeline. Each crossing can use its own future deadline
 and price, subject to a common budget on overlapping intervals. Maximum
 playback speed propagates past constraints forward. The price of each
 omitted crossing includes its effect on later frames. Also price
@@ -277,6 +277,31 @@ private theorem advance_index (c : Weights) {u : ℝ} (hu : 0 ≤ u) (hu' : u < 
   unfold M
   linarith only [h]
 
+/-- A bound on the number of steps back to the crossing also gives
+a bound on the output clock. Both use the same interruption price P * e.
+Truncating the earlier index at zero is safe even for late device starts. -/
+theorem clockAdvanceDelay_le {out : ℕ → ℝ} {j k : ℕ} {P s t x a e : ℝ}
+    (hP : 0 ≤ P) (hd : 0 ≤ x/s) (he : 0 ≤ e)
+    (hmono : Monotone out)
+    (hstep : ∀ i l : ℕ, i ≤ l → out l - out i ≤ P * ((l : ℝ)-i))
+    (ht : t ≤ out j) (hi : (j : ℝ)-k ≤ 1+1+x/s+e) :
+    clockAdvanceDelay P s t x a out j ≤ out k - a + P*e := by
+  let d := 1+1+x/s
+  have h (i : ℕ) {y : ℝ} (hy : 0 ≤ y) (hb : k < i → (i : ℝ)-k ≤ y) :
+      out i - out k ≤ P*y := by
+    rcases le_or_gt i k with hle | hgt
+    · exact (sub_nonpos.mpr (hmono hle)).trans (mul_nonneg hP hy)
+    exact (hstep _ _ hgt.le).trans (mul_le_mul_of_nonneg_left (hb hgt) hP)
+  have hfrac := sub_nonneg.mpr (Nat.floor_le (show 0 ≤ d by unfold d; positivity))
+  have hwhole := h j (show 0 ≤ d+e by unfold d; positivity) (fun _ => hi)
+  have hslot := h (j - ⌊d⌋₊) (add_nonneg hfrac he) (by
+    intro hk
+    rw [Nat.cast_sub (show ⌊d⌋₊ ≤ j by omega)]
+    change (j : ℝ)-k ≤ d+e at hi
+    linarith only [hi])
+  change max (t - P*d - a) (out (j - ⌊d⌋₊) - P*(d-⌊d⌋₊) - a) ≤ _
+  exact max_le (by linarith only [ht,hwhole]) (by linarith only [hslot])
+
 include hstar in
 private theorem advance_delay_le (c : Weights) {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u) {T : Time} {n m W : ℕ}
@@ -287,7 +312,8 @@ private theorem advance_delay_le (c : Weights) {u : ℝ} (hu : 0 ≤ u) (hu' : u
     let M := nearbyUnits (f r) (breakCredit c (1-u)) (speakerSampleCount dep p r T) W n
     let t := usableAt dep p r (handover dep p la m) T
     ∃ l, w.latency f r n = some l ∧
-      advanceDelay P (1-u) t ((m : ℝ)-n) (w.source.capture n) ≤
+      clockAdvanceDelay P (1-u) t ((m : ℝ)-n) (w.source.capture n)
+        (w.speaker r).out (speakerSampleCount dep p r t) ≤
         l + P * (interruptionLoss (1-u) (breakCredit c (1-u))*M/(1-u)) := by
   intro w f P M t
   obtain ⟨k,_,_,hg,hlo,hhi⟩ := exists_of_mem_newFrames _ _ _ hn
@@ -299,24 +325,18 @@ private theorem advance_delay_le (c : Weights) {u : ℝ} (hu : 0 ≤ u) (hu' : u
   have ht : t ≤ (w.speaker r).out j := Nat.find_spec (exists_out_ge dep p r t)
   have hp := sub_pos.mpr hu'
   have hP : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
-  let d := 1+1+((m : ℝ)-n)/(1-u)
   have hL := interruptionLoss_pos hp.le (credit_bounds c hp).1
   have hM : 0 ≤ M := nearbyUnits_nonneg _ (credit_bounds c hp).1 _ _ _
   let e := interruptionLoss (1-u) (breakCredit c (1-u))*M/(1-u)
-  have htime : t - (w.speaker r).out k ≤ P * (d+e) := by
-    rcases le_total j k with hj | hj
-    · have hd : 0 ≤ ((m : ℝ)-n)/(1-u) :=
-        div_nonneg (sub_nonneg.mpr (Nat.cast_le.mpr hnm)) hp.le
-      exact (sub_nonpos.mpr (ht.trans ((w.speaker r).out_strictMono.monotone hj))).trans
-        (by unfold d e; positivity)
-    have hi : (j : ℝ) - k ≤ d+e := advance_index dep p la r τ hstar c hu hu' hs hy hhi hnm hm
-    refine (sub_le_sub ht (le_refl ((w.speaker r).out k))).trans ?_
-    refine le_trans ?_ (mul_le_mul_of_nonneg_left hi hP.le)
-    have h := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_out_sub_bounds dep p r hj).2
+  have hd := div_nonneg (sub_nonneg.mpr (Nat.cast_le (α := ℝ) |>.mpr hnm)) hp.le
+  have hstep (i l : ℕ) (hil : i ≤ l) :
+      (w.speaker r).out l - (w.speaker r).out i ≤ P * ((l : ℝ)-i) := by
+    have h := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_out_sub_bounds dep p r hil).2
     rwa [← mul_div_assoc, ← div_mul_eq_mul_div] at h
-  refine ⟨l,hl,?_⟩
-  change t - P*d - w.source.capture n ≤ l + P*e
-  linarith only [hle,htime]
+  exact ⟨l,hl,(clockAdvanceDelay_le hP.le hd (show 0 ≤ e by unfold e; positivity)
+    (w.speaker r).out_strictMono.monotone hstep ht
+    (advance_index dep p la r τ hstar c hu hu' hs hy hhi hnm hm)).trans
+      (add_le_add hle le_rfl)⟩
 
 include hstar in
 /-- Frames crossed after an earlier delivery need enough time even at
@@ -811,6 +831,16 @@ private theorem pricedSupply_ge {u : ℝ} (hu : u < 1) :
   rw [Nat.add_sub_of_le h]
   exact le_add_of_nonneg_right (mul_nonneg (fraction_bounds c (sub_pos.mpr hu)).1 (le_max_left ..))
 
+theorem early_le_pricedSupply {u : ℝ} (hu : u < 1) :
+    (earlyOutputs dep p la r T : ℝ) ≤ pricedSupply dep p la r c T u := by
+  have h : earlyOutputs dep p la r T ≤ forcedOutputs dep p la r T := by
+    refine sum_le_sum fun k _ => ?_
+    unfold forcedAt outputForced
+    change (beforeSource dep p la r T k).toNat ≤ (_ || beforeSource dep p la r T k).toNat
+    cases beforeSource dep p la r T k <;> simp
+  exact (Nat.cast_le.mpr (h.trans (show forcedOutputs dep p la r T ≤
+    supplyMisses dep p la r T u from Nat.le_add_right ..))).trans (pricedSupply_ge dep p la r c T hu)
+
 include hstar in
 theorem pricedSupply_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (hs : τ.WithinStep (unifiedWorld dep p) la u) :
@@ -960,7 +990,8 @@ def priceAtDeadline (u : ℝ) (n span : ℕ) (slope : ℝ) : ℝ :=
   let dt := w.source.capture (n+1) - w.source.capture n
   let m := n + span
   let t := usableAt dep p r (handover dep p la m) T
-  let d := advanceDelay P (1-u) t ((m : ℝ)-n) (w.source.capture n)
+  let d := clockAdvanceDelay P (1-u) t ((m : ℝ)-n) (w.source.capture n)
+    (w.speaker r).out (speakerSampleCount dep p r t)
   max (framePrice dep p la r c T n)
     (advancePrice (c.latency*dt) (c.tracking*dt) (w.target n) d slope)
 
@@ -1002,6 +1033,55 @@ def advanceFloor (u : ℝ) : ℝ≥0∞ :=
   ⨆ (v : Set.Icc (0 : ℝ) c.missed) (plan : AdvancePlan v.val),
     cappedFloor B (intervalFramePrice dep p la r c T u plan)
       (1-u) (c.missed-v.val) (forcedPrice c.missed v.val forced (earlyOutputs dep p la r T)) deficit
+
+/-- A budget grid point is a lower bound only after reserving the
+price of every omitted crossing. The interval load test then lets us
+keep the full price of each selected frame. -/
+private theorem ranked_le_capped {s cost forced early deficit z v b : ℝ}
+    (B : Finset ℕ) (plan : AdvancePlan b) (base offer selected : ℕ → ℝ)
+    (hz : 0 ≤ z) (hv : v ≤ advanceBudget s cost z)
+    (hbase : ∀ n, base n ≤ selected n)
+    (hsel : ∀ n, plan.load n ≤ v → offer n ≤ selected n) :
+    ENNReal.ofReal (cappedAdvanceValue cost forced early deficit z v
+      (plan.receipts B base offer z v)) ≤
+    cappedFloor B selected s (cost-v) (forcedPrice cost v forced early) deficit := by
+  have hcap : z * crossingLoss s ≤ cost-v := by
+    change v ≤ cost-z * crossingLoss s at hv
+    exact le_sub_comm.mp hv
+  refine le_iSup_of_le (⟨z,hz,hcap⟩ : {x : ℝ // 0 ≤ x ∧ x * crossingLoss s ≤ cost-v}) ?_
+  refine ENNReal.ofReal_le_ofReal (add_le_add le_rfl (max_le_max le_rfl
+    (sub_le_sub (sum_le_sum fun n _ => min_le_min_left _ ?_) le_rfl)))
+  split
+  · exact max_le (hbase n) (hsel n (by assumption))
+  · exact hbase n
+
+private theorem budget_le_cost {s z v cost : ℝ} (hs : 0 ≤ s) (hz : 0 ≤ z)
+    (hv : v ≤ advanceBudget s cost z) : v ≤ cost := by
+  change v ≤ cost - z * (1+(s+s)) at hv
+  exact hv.trans (sub_le_self _ (by positivity))
+
+/-- Every prefix of the reverse scan is feasible at its own charge.
+The aggregate frame revenue here is exactly the capped base plus
+the positive increments credited at or below that budget. -/
+theorem ranked_le_advanceFloor {u : ℝ} (hu : u < 1) {z v b : ℝ}
+    (plan : AdvancePlan b) (hz : 0 ≤ z) (hv : 0 ≤ v)
+    (hv' : v ≤ advanceBudget (1-u) c.missed z) :
+    let B := captured dep p T
+    let K := speakerSampleCount dep p r T
+    let forced := pricedSupply dep p la r c T u
+    let deficit := crossingGap (1-u) B.card K (adjacentMisses (forcedAt dep p la r T) K) +
+        crossingLoss (1-u) * forced
+    ENNReal.ofReal (cappedAdvanceValue c.missed forced (earlyOutputs dep p la r T) deficit z v
+      (plan.receipts B (framePrice dep p la r c T)
+        (intervalFramePrice dep p la r c T u plan) z v)) ≤ advanceFloor dep p la r c T u := by
+  intro B K forced deficit
+  unfold advanceFloor
+  let cut : Set.Icc (0 : ℝ) c.missed :=
+    ⟨v, hv, budget_le_cost (sub_nonneg.mpr hu.le) hz hv'⟩
+  refine le_iSup_of_le cut (le_iSup_of_le (plan.atBudget hv) ?_)
+  refine ranked_le_capped _ _ _ _ _ hz hv' (fun _ => le_max_left ..) ?_
+  intro n hn
+  simp only [cut, intervalFramePrice, AdvancePlan.atBudget, ite_eq_left hn, le_refl]
 
 /-- Each frame can use either a previous or a future constraint. Before
 applying the cap, add the shares for later frames that would be affected
@@ -1470,7 +1550,8 @@ def futurePrice (u : ℝ) {v : ℝ} (plan : AdvancePlan v) (j : Fin R) (n : ℕ)
   let dt := w.source.capture (n+1) - w.source.capture n
   let m := n + plan.span n
   let t := usableAt dep p j (handover dep p la m) T
-  let d := advanceDelay P (1-u) t ((m : ℝ)-n) (w.source.capture n)
+  let d := clockAdvanceDelay P (1-u) t ((m : ℝ)-n) (w.source.capture n)
+    (w.speaker j).out (speakerSampleCount dep p j t)
   jointAdvancePrice (R : ℝ) (c.latency*dt) (c.tracking*dt) ((c.sync : ℝ) * (R : ℝ)⁻¹ * dt)
     (w.target n) d (advanceSlope P (1-u) 1 (plan.share n)
       (interruptionLoss (1-u) (breakCredit c (1-u))))
@@ -1666,6 +1747,30 @@ def jointFuturePrefix (u : ℝ) : ℝ≥0∞ :=
       (fun n => max (jointFramePrice dep p la c T (ref n) n)
         (futurePrice dep p la c T u plan (next n) n))
       (1-u) (c.missed-v.val) (forcedPrice (c.missed : ℝ) v.val forced early) deficit
+
+/-- Use the same load test when the future deadline comes from a
+different speaker at each frame. Charge the selected intervals once
+against the joint cap, before averaging over the speakers. -/
+theorem ranked_le_jointFuturePrefix {u : ℝ} (hu : u < 1) {z v b : ℝ}
+    (plan : AdvancePlan b) (ref next : ℕ → Fin R) (hz : 0 ≤ z) (hv : 0 ≤ v)
+    (hv' : v ≤ advanceBudget (1-u) c.missed z) :
+    let forced := ∑ i : Fin R, pricedSupply dep p la i c T u
+    let early := ∑ i : Fin R, earlyOutputs dep p la i T
+    let deficit := gapSum dep p la T u + crossingLoss (1-u) * forced
+    (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (cappedAdvanceValue c.missed forced early deficit z v
+      (plan.receipts (captured dep p T) (fun n => jointFramePrice dep p la c T (ref n) n)
+        (fun n => futurePrice dep p la c T u plan (next n) n) z v)) ≤
+      jointFuturePrefix dep p la c T u := by
+  intro forced early deficit
+  unfold jointFuturePrefix
+  let cut : Set.Icc (0 : ℝ) c.missed :=
+    ⟨v, hv, budget_le_cost (sub_nonneg.mpr hu.le) hz hv'⟩
+  refine le_iSup_of_le cut (le_iSup_of_le (plan.atBudget hv)
+    (le_iSup_of_le ref (le_iSup_of_le next (mul_le_mul_right ?_ _))))
+  refine ranked_le_capped _ _ _ _ _ hz hv' (fun _ => le_max_left ..) ?_
+  intro n hn
+  refine le_trans ?_ (le_max_right ..)
+  simp only [cut, futurePrice, AdvancePlan.atBudget, ite_eq_left hn, le_refl]
 
 /-- A common crossing may also use an earlier request. Each skipped
 position can release several later crossings. Charge their total share

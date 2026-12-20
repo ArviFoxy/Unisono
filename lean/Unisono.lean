@@ -287,6 +287,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightService
 public import Unisono.Solutions.Adaptive.UnifiedTightDrain
 public import Unisono.Solutions.Adaptive.UnifiedArrivalNetwork
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
+public import Unisono.Solutions.Adaptive.UnifiedArrivalBudget
 public import Unisono.Solutions.Adaptive.UnifiedTightCausal
 public import Unisono.Solutions.Adaptive.UnifiedSyncConcentration
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv

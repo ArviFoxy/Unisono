@@ -301,6 +301,101 @@ def AdvancePlan.grouped {v : ℝ} (hv : 0 ≤ v) (span : ℕ → ℕ) (share : �
     obtain ⟨_,hnk,hkn⟩ := mem_filter.mp hn'
     exact mem_filter.mpr ⟨mem_range.mpr (hnk.trans_lt hki),hgroup n i k hnk hkn hik hki⟩
 
+/-- In a backwards scan, the cumulative load for a proposed interval
+includes its own share and all shares already taken inside it. -/
+def AdvancePlan.load {b : ℝ} (plan : AdvancePlan b) (n : ℕ) : ℝ :=
+  ∑ i ∈ Ico n (n + plan.span n), plan.share i
+
+/-- Reuse a single list of offers at every smaller budget. At any
+position k, all accepted intervals covering k start inside the
+earliest such interval. Its load pays for all of them. -/
+def AdvancePlan.atBudget {b v : ℝ} (plan : AdvancePlan b) (hv : 0 ≤ v) : AdvancePlan v where
+  span := plan.span
+  share n := if plan.load n ≤ v then plan.share n else 0
+  nonneg n := ite_nonneg (plan.nonneg n) le_rfl
+  overlap A k := by
+    let S := A.filter fun n => n ≤ k ∧ k < n + plan.span n
+    let L := S.filter fun n => plan.load n ≤ v
+    rw [← sum_filter]
+    change ∑ n ∈ L, plan.share n ≤ v
+    rcases L.eq_empty_or_nonempty with h | h
+    · rwa [h, sum_empty]
+    have hi := mem_filter.mp (min'_mem L h)
+    refine le_trans (sum_le_sum_of_subset_of_nonneg ?_ (fun i _ _ => plan.nonneg i)) hi.2
+    intro n hn
+    exact mem_Ico.mpr ⟨min'_le L n hn,
+      lt_of_le_of_lt (mem_filter.mp (mem_filter.mp hn).1).2.1 (mem_filter.mp hi.1).2.2⟩
+
+/-- Credit only offers affordable at this budget. The base price is
+always retained, including for intervals omitted by the scan. -/
+def AdvancePlan.receipts {b : ℝ} (plan : AdvancePlan b) (B : Finset ℕ)
+    (base offer : ℕ → ℝ) (z v : ℝ) : ℝ :=
+  ∑ n ∈ B, min z (if plan.load n ≤ v then max (base n) (offer n) else base n)
+
+theorem AdvancePlan.receipts_mono {b : ℝ} (plan : AdvancePlan b) (B : Finset ℕ)
+    (base offer : ℕ → ℝ) (z : ℝ) : Monotone (plan.receipts B base offer z) := by
+  intro u v huv
+  refine sum_le_sum fun n _ => min_le_min_left _ ?_
+  by_cases h : plan.load n ≤ u
+  · rw [ite_eq_left h, ite_eq_left (h.trans huv)]
+  rw [ite_eq_right h]
+  split
+  · exact le_max_left ..
+  · exact le_rfl
+
+/-- One-sided rounding retains every affordable offer. Use the
+first grid point above v, including at a zero available budget. -/
+theorem advanceBudget_round {b v : ℝ} (hv : 0 ≤ v) (hb : v ≤ b) (parts : ℕ) :
+    ∃ i ≤ max 1 parts, v ≤ advanceBudgetAt b parts i ∧ advanceBudgetAt b parts i ≤ b ∧
+      advanceBudgetAt b parts i ≤ v + advanceBudgetAt b parts 1 := by
+  let g := max 1 parts
+  have hg : 0 < g := lt_of_lt_of_le Nat.zero_lt_one (le_max_left ..)
+  have hp : 0 < (g : ℝ) := Nat.cast_pos.mpr hg
+  rcases eq_or_lt_of_le (hv.trans hb) with h | h
+  · subst b
+    have hv0 := le_antisymm hb hv
+    refine ⟨0, Nat.zero_le _, ?_⟩
+    have hzero (j : ℕ) : advanceBudgetAt (0:ℝ) parts j = 0 :=
+      zero_mul ((j:ℝ)/g)
+    simp only [hv0, hzero, add_zero, le_refl, and_self]
+  let x := v * g / b
+  let i := ⌈x⌉₊
+  have h0 : 0 ≤ x := by unfold x; positivity
+  have hi : i ≤ g := Nat.ceil_le.mpr ((div_le_iff₀ h).mpr
+    ((mul_le_mul_of_nonneg_right hb hp.le).trans_eq (mul_comm ..)))
+  refine ⟨i, hi, ?_⟩
+  change v ≤ b * (i / (g:ℝ)) ∧ b * (i / (g:ℝ)) ≤ b ∧ b * (i / (g:ℝ)) ≤ v + b * (↑(1:ℕ) / (g:ℝ))
+  rw [Nat.cast_one, ← mul_div_assoc, ← mul_div_assoc, add_div_eq_mul_add_div _ _ hp.ne']
+  have hlo := (div_le_iff₀ h).mp (show v * g / b ≤ (i : ℝ) from Nat.le_ceil x)
+  have hhi : (i : ℝ) < v * g / b + 1 := Nat.ceil_lt_add_one h0
+  have hhi' := (lt_div_iff₀ h).mp (sub_lt_iff_lt_add.mpr hhi)
+  exact ⟨(le_div_iff₀ hp).mpr (hlo.trans_eq (mul_comm ..)),
+    (div_le_iff₀ hp).mpr (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hi) h.le),
+    (div_le_div_iff_of_pos_right hp).mpr (by linarith only [hhi'])⟩
+
+/-- The grid error applies to the complete family of retained offers
+at fixed z, uniformly in the topology, the actual deadlines and prices.
+Only the forced interruptions after the first usable frame cost anything
+on rounding up. -/
+theorem AdvancePlan.grid_loss {b : ℝ} (plan : AdvancePlan b) (B : Finset ℕ)
+    (base offer : ℕ → ℝ) (cost forced early deficit z : ℝ) (he : early ≤ forced)
+    (parts : ℕ) {v : ℝ} (hv : 0 ≤ v) (hb : v ≤ b) :
+    let value := fun u => cappedAdvanceValue cost forced early deficit z u
+      (plan.receipts B base offer z u)
+    ∃ i ≤ max 1 parts, v ≤ advanceBudgetAt b parts i ∧ advanceBudgetAt b parts i ≤ b ∧
+      value v ≤ value (advanceBudgetAt b parts i) + (forced-early) * advanceBudgetAt b parts 1 := by
+  intro value
+  obtain ⟨i,hi,hlo,hhi,hd⟩ := advanceBudget_round hv hb parts
+  refine ⟨i,hi,hlo,hhi,?_⟩
+  let u := advanceBudgetAt b parts i
+  have h := max_le_max (le_refl (0 : ℝ)) (sub_le_sub (plan.receipts_mono B base offer z hlo) (le_refl (z*deficit)))
+  change (cost-v)*forced + v*early + max 0 (plan.receipts B base offer z v - z*deficit) ≤
+    (cost-u)*forced + u*early + max 0 (plan.receipts B base offer z u - z*deficit) +
+      (forced-early) * advanceBudgetAt b parts 1
+  have hw := mul_le_mul_of_nonneg_left (sub_le_iff_le_add'.mpr hd) (sub_nonneg.mpr he)
+  unfold u
+  linarith only [hw,h]
+
 /-- A missed output before the first usable frame cannot interrupt
 an earlier crossing. Reserve its entire price outside the advance sum. -/
 theorem weighted_nearbyMisses_early {v : ℝ} (plan : AdvancePlan v) (A : Finset ℕ)

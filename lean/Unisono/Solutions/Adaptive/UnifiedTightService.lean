@@ -7,7 +7,7 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightProtection
 public import Unisono.Solutions.Adaptive.UnifiedTightDisruption
 public import Unisono.Solutions.Adaptive.UnifiedTightStartup
-public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
+public import Unisono.Solutions.Adaptive.UnifiedArrivalBudget
 import Unisono.Solutions.Adaptive.SenderHolds
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 
@@ -2139,27 +2139,23 @@ private theorem rate_refund (cap charge debit t : ℝ≥0∞) :
   exact (min_le_right ..).trans (ENNReal.div_le_div_right le_add_tsub _)
 
 omit [Fintype H] in
-private theorem expected_rate_refund (u : ℝ) :
-    (∫⁻ p, Arrival.prefixRate dep p la c T u ∂unifiedMeasure) ≤
+private theorem expected_rate_refund (cap : ℝ≥0∞) (charge : UnifiedSpace H R → ℝ≥0∞) :
+    (∫⁻ p, min cap (charge p / ENNReal.ofReal T) ∂unifiedMeasure) ≤
       preCaptureMean dep c / ENNReal.ofReal T +
-        ∫⁻ p, arrivalRateFromZero dep la c T u p ∂unifiedMeasure := by
+        ∫⁻ p, min cap ((charge p - preCaptureCost dep c p) / ENNReal.ofReal T) ∂unifiedMeasure := by
   unfold preCaptureMean
   simp only [div_eq_mul_inv]
   rw [← lintegral_mul_const _ (measurable_preCaptureCost dep c),
     ← lintegral_add_left ((measurable_preCaptureCost dep c).mul_const _)]
   exact lintegral_mono fun p => rate_refund _ _ _ _
 
-def arrivalFloorFromZero (u : ℝ) : ℝ≥0∞ :=
-  max (unifiedNonGaugeFloor dep c u)
-    (limsup (fun n : ℕ => ∫⁻ p, arrivalRateFromZero dep la c ((n : ℝ)+1) u p
-      ∂unifiedMeasure) atTop)
-
 open scoped Topology in
 omit [Fintype H] in
-theorem arrivalFloorFromZero_eq (u : ℝ) :
-    arrivalFloorFromZero dep la c u = Arrival.arrivalFloor dep la c u := by
-  unfold arrivalFloorFromZero Arrival.arrivalFloor
-  congr 1
+private theorem floor_refund_eq (cap : ℝ≥0∞) (charge : ℕ → UnifiedSpace H R → ℝ≥0∞) :
+    limsup (fun n => ∫⁻ p, min cap ((charge n p - preCaptureCost dep c p) /
+      ENNReal.ofReal ((n : ℝ)+1)) ∂unifiedMeasure) atTop =
+    limsup (fun n => ∫⁻ p, min cap (charge n p / ENNReal.ofReal ((n : ℝ)+1))
+      ∂unifiedMeasure) atTop := by
   refine le_antisymm (limsup_le_limsup (Eventually.of_forall fun _ =>
     lintegral_mono fun _ => min_le_min le_rfl (ENNReal.div_le_div_right tsub_le_self _))) ?_
   have ht : Tendsto (fun n : ℕ => (n : ℝ)+1) atTop atTop :=
@@ -2169,9 +2165,38 @@ theorem arrivalFloorFromZero_eq (u : ℝ) :
     simpa using ENNReal.Tendsto.const_div (ENNReal.tendsto_ofReal_atTop.comp ht)
       (Or.inr (preCaptureMean_ne_top dep c))
   refine (limsup_le_limsup (Eventually.of_forall fun n : ℕ =>
-    expected_rate_refund dep la c ((n : ℝ)+1) u)).trans ?_
+    expected_rate_refund dep c ((n : ℝ)+1) cap (charge n))).trans ?_
   refine (limsup_add_le_of_nat _ _).trans ?_
   rw [h0.limsup_eq, zero_add]
+
+def arrivalFloorFromZero (u : ℝ) : ℝ≥0∞ :=
+  max (unifiedNonGaugeFloor dep c u)
+    (limsup (fun n : ℕ => ∫⁻ p, arrivalRateFromZero dep la c ((n : ℝ)+1) u p
+      ∂unifiedMeasure) atTop)
+
+omit [Fintype H] in
+theorem arrivalFloorFromZero_eq (u : ℝ) :
+    arrivalFloorFromZero dep la c u = Arrival.arrivalFloor dep la c u := by
+  unfold arrivalFloorFromZero Arrival.arrivalFloor
+  congr 1
+  exact floor_refund_eq dep c _ fun n p => Arrival.prefixCharge dep p la c ((n : ℝ)+1) u
+
+/-- The evaluator removes pre-capture misses from every path after
+combining all witnesses, before applying the maximum rate. -/
+def scanFloorFromZero {u : ℝ} (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c u R)
+    (grid : Option ℕ) : ℝ≥0∞ :=
+  max (unifiedNonGaugeFloor dep c u)
+    (limsup (fun n : ℕ => ∫⁻ p, min (ENNReal.ofReal (c.missed * dep.rate * Real.exp maxClockLogRate))
+      (((book p n).amount dep la p ((n : ℝ)+1) grid - preCaptureCost dep c p) /
+        ENNReal.ofReal ((n : ℝ)+1)) ∂unifiedMeasure) atTop)
+
+omit [Fintype H] in
+theorem scanFloorFromZero_eq {u : ℝ} (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c u R)
+    (grid : Option ℕ) :
+    scanFloorFromZero dep la c book grid = Arrival.scanFloor dep la book grid := by
+  unfold scanFloorFromZero Arrival.scanFloor
+  congr 1
+  exact floor_refund_eq dep c _ fun n p => (book p n).amount dep la p ((n : ℝ)+1) grid
 
 /-- The finite-prefix comparison starting at source time zero certifies
 the same unconditional excess. Neither term pays for negative-time outputs. -/
@@ -2347,6 +2372,41 @@ theorem unifiedTightSolution_excess_le_split {M : Type}
         le_self_add) le_rfl)
   · unfold upper
     rw [add_assoc, ← mul_add, tsub_add_cancel_of_le hl]
+
+/-- The six-weight comparison for the finite interruption search. At a
+fixed controller, cap and set of offers, the gap over the continuous
+search with exact propagation and all repairs grows by at most three
+terms. They price the repair cutoff, directional split and budget mesh.
+The remaining continuous gap still includes the choice of offers. -/
+theorem unifiedTightSolution_excess_le_deadlineScan {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) (pairs : ℕ)
+    (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c kn.speedBound R)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let b := syncBaseRttGate dep la c kn
+    let full := longRun fun t => weightedErasurePrefix dep la c hk t
+      (tightParamsOfDeployment dep la c kn).fecParities
+    let repair := c.missed * (ENNReal.ofReal e * Exposure.analyticCap dep)
+    let width := ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      ENNReal.ofReal (staticChargeError Real.pi b pairs)
+    let upper := full + repair + c.sync * (splitSyncPrior dep b - priorStaticMean dep la c kn)
+    let cont := scanFloorFromZero dep la c book none
+    let disc := scanFloorFromZero dep la c book (some kn.latGrid)
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ upper - disc ∧
+    upper - disc ≤ full - cont + repair + c.sync * width +
+      ENNReal.ofReal (1 / (↑(max 1 kn.latGrid) : ℝ)) * disc ∧
+    (0 < R → 0 < c.missed → 0 < disc) := by
+  simp only [scanFloorFromZero_eq]
+  have hu := hk.speedBound_lt_one
+  obtain ⟨hcost, _, hup⟩ := unifiedTightSolution_excess_le_split dep la c hk he pairs τ hτ
+  rw [arrivalFloorFromZero_eq] at hcost
+  have hfloor := (Arrival.scanFloor_grid dep la book hu kn.latGrid).1.trans
+    (Arrival.scanFloor_le_arrivalFloor dep la book hu)
+  refine ⟨hcost.trans (tsub_le_tsub_left hfloor _), ?_, fun hR hm =>
+    lt_of_lt_of_le (unifiedNonGaugeFloor_pos dep kn.speedBound hR hm) (le_max_left ..)⟩
+  refine (Arrival.scanFloor_gap dep la book hu _ kn.latGrid).2.trans (add_le_add ?_ le_rfl)
+  exact (tsub_le_tsub_right hup _).trans
+    (add_tsub_le_tsub_add.trans (add_le_add add_tsub_le_tsub_add le_rfl))
 
 end Prior
 end Unisono.Solutions.Tight
