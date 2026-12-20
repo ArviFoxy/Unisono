@@ -2060,6 +2060,7 @@ structure WindowAudit where
   bufferPrice : Float := 0
   jumpGain : Float := 0
   switchCap : Float := 0
+  paidRetention : Float := 0
   holdCap : Float := 0
   pricedBound : Float := 0
   grossRise : Float := 0
@@ -2114,6 +2115,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut bufferPrice := 0.0
   let mut jumpGain := 0.0
   let mut switchCap := 0.0
+  let mut paidTotal := 0.0
   let mut holdCap := 0.0
   let mut pricedBound := 0.0
   let mut grossRise := 0.0
@@ -2140,6 +2142,10 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       let old := assocGet d.previous r 0
       let proposed := d.raw.getD r.val 0
       let next := assocGet actual r 0
+      if !allowDownwardJump cfg p then
+        let spent := (revised d.previous actual).toNat.toFloat * drainStep p
+        unless old ≤ next + spent + 1e-8 do
+          throw s!"Command drained too quickly at {d.start}, speaker {r.val}"
       unless max 0 (next - old) == max 0 (proposed - old) do
         throw s!"Descent limiter changed the fill at {d.start}, speaker {r.val}"
     let net := totalDelay actual - totalDelay d.previous
@@ -2201,7 +2207,10 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let large := isLargeStep p d.previous raw
     let buffer := posted
     let full := bufferCost cfg p d.previous (fun r => d.levels.getD r.val 0)
-    let budget := switchBudget d.previous.isEmpty initial threshold gain - credit
+    let paid := paidRetention cfg p d.previous raw
+    let budget := switchBudget d.previous.isEmpty initial threshold gain - credit - paid
+    unless paid.isFinite && 0 ≤ paid && hold + buffer ≤ budget + epsilon do
+      throw s!"Unfunded retained delay at {d.start}, price={paid}, budget={budget}"
     let allowance := fillAllowance cfg p delayCredit residual budget hold
     unless allowance.isFinite && p.weights.missed * cfg.rate * added ≤ allowance + epsilon do
       throw s!"Switch allowance exceeded at {d.start}, increase={added}, allowance={allowance}"
@@ -2251,7 +2260,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     for j in [:(max 1 p.knobs.latGrid)+1] do
       let alt := cappedLevels p d.previous (fun r => best.getD r.val 0) j
       let v := score ((List.finRange R).map alt) + capPrice cfg p d.renewal d.previous alt
-      unless opt ≤ v + 1e-8 * (1+v) do
+      unless opt ≤ v + 1e-8 * (1+v) && score d.raw + buffer + paid ≤ v + 1e-8 * (1+v) do
         throw s!"Priced command at {lo} is more expensive than cap {j}"
     let stepGain := score old - score d.raw
     let stepPrice := capPrice cfg p d.renewal d.previous raw
@@ -2299,6 +2308,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     scoreSaved := scoreSaved + f*saved
     capCredit := capCredit + f*credit
     switchCap := switchCap + f*budget
+    paidTotal := paidTotal + f*paid
     holdCap := holdCap + f*hold
     pricedBound := pricedBound + f*priced
     rawGap := rawGap + f*rawLoss
@@ -2336,7 +2346,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let prefixScale := w.stop * R.toFloat
   return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,gridShift,fractionalShift,retained,heldDelay,
     lateDebit,max 0 lateCap,scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
-    bufferPrice,jumpGain,switchCap,holdCap,pricedBound,
+    bufferPrice,jumpGain,switchCap,paidTotal,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
     unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
     revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale,prefixRefund/prefixScale,
@@ -2368,7 +2378,10 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let gain := score ((List.finRange R).map (previousGrid p old.levels)) - score best
     let fee := acceptedPrice (jumpThreshold cfg p old.levels (fun r => best.getD r.val 0)) gain
     let (_,credit) := refineLevelsList cfg p renewal probs st.lastTarget old.levels best base
-    msg := msg ++ s!" jumpPrice={fee} netSaving={credit}"
+    let carry := retentionPrice cfg p old.levels (fun r => best.getD r.val 0)
+    let chosenCarry := retentionPrice cfg p old.levels (fun r => chosen.getD r.val 0)
+    let paid := paidRetention cfg p old.levels (fun r => raw.getD r.val 0)
+    msg := msg ++ s!" jumpPrice={fee} netSaving={credit} proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
     let row := probs.getD r.val []
@@ -3087,6 +3100,28 @@ private def testRecoveryPrices (check : Bool → String → IO Unit) : IO Unit :
 
 private def testPaidJump (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float) : IO Unit := do
+  let slow := {p with
+    syncErrGate := 1
+    knobs := {p.knobs with
+      latGrid := 4, ermWindow := 2, ermRoundDur := 1, speedBound := 0.25, lqrGateFrac := 0.5}
+    weights := {p.weights with latency := 2, tracking := 4, missed := 1}}
+  let prior : List (Fin 2 × Float) := [(0,0.25),(1,0.75)]
+  let rise := fun r : Fin 2 => if r == 0 then 0.75 else 0.25
+  let price := retentionPrice cfg slow prior rise
+  -- The residuals are 3/8 and 1/4. Charging the current round again
+  -- would add 2. A simultaneous decrease cannot cancel this rise.
+  let smooth := fun r : Fin 2 => if r == 0 then 0.5 else 0.75
+  check (drainStep slow == 0.125 && price == 2.0625 &&
+      paidRetention cfg slow prior rise == price && paidRetention cfg slow [] rise == 0 &&
+      retentionPrice cfg slow prior smooth > 0 && paidRetention cfg slow prior smooth == 0 &&
+      retentionPrice cfg slow prior (fun _ => 0.375) == 0 &&
+      retentionPrice cfg slow prior (fun _ => 0) == 0 &&
+      retentionPrice cfg {slow with knobs := {slow.knobs with speedBound := 0}} prior rise == 4 &&
+      retentionPrice cfg p prior rise == 0 &&
+      jumpThreshold cfg slow prior rise == cfg.rate / 2 + price &&
+      acceptedPrice (jumpThreshold cfg slow prior rise) (cfg.rate / 2 + 1) == 0 &&
+      acceptedPrice (cfg.rate / 2) (cfg.rate / 2 + 1) > 0)
+    "price only future retained delay and reject a rise that can pay only for filling"
   let old : List (Fin 2 × Float) := [(0,0),(1,0)]
   let best := fun _ : Fin 2 => 1.0
   let unit := cfg.rate / p.knobs.ermRoundDur
@@ -4861,6 +4896,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"above decision price {mean (fun t => t.audit.fullBuffer - t.audit.bufferPrice)}")
     IO.println (s!"  hold cap {mean (·.audit.holdCap)} " ++
       s!"gap using hold and floor prices {mean (·.audit.pricedBound)}")
+    IO.println s!"  retained delay deducted from switch cap {mean (·.audit.paidRetention)}"
     IO.println (s!"  joint switch cap {mean (·.audit.switchCap)} gap plus priced buffering " ++
       s!"{mean (fun t => t.audit.terms.applied - t.audit.terms.alternative + t.audit.bufferPrice)} " ++
       s!"bound {mean (fun t => t.audit.pricedBound + (t.audit.switchCap - t.audit.holdCap))}")

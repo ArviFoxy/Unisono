@@ -36,6 +36,12 @@ def largeStepPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (raw : Fin R → K) : K :=
   if isLargeStep p prev raw then transitionPrice cfg p prev raw else initialPrice cfg p renewal prev raw
 
+/-- Only a jump beyond the smooth gate guarantees payment for retained
+delay. That part of the price is unavailable for the current fill. -/
+def paidRetention (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (raw : Fin R → K) : K :=
+  if isLargeStep p prev raw then retentionPrice cfg p prev raw else s0
+
 /-- Cost of one full buffer fill, using the levels actually stored by
 the sender after the downward limiter. Unlike a forecast price this
 is counted once per transition, without tenure or round scaling. -/

@@ -999,6 +999,32 @@ one round covers both discarding that audio and filling the buffer again. -/
 def allowDownwardJump (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
   AlgScalar.le (replacePrice cfg p) (roundCarry p)
 
+/-- Per-decision descent budget shared by the timing gate and speed regulator. -/
+def drainStep (p : DerivedParams K) : K :=
+  sMin (smoothRoom p)
+    (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
+
+/-- After i more decisions the command can still be at least this far
+above its former level, even if every decision drains at full speed. -/
+def retainedRise (p : DerivedParams K) (rise : K) (i : Nat) : K :=
+  sMax s0 (sSub rise (sMul (AlgScalar.ofNat i) (sMax s0 (drainStep p))))
+
+/-- Price the delay that cannot be unwound during the next history window.
+The current forecast already pays for the first round. For later decisions
+use the old command as the tracking reference in case the burst ends.
+This is a price on commands, independent of actual delivery or playback. -/
+def retentionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
+  if allowDownwardJump cfg p || !AlgScalar.lt s0 (bufferCost cfg p prev next) then s0
+  else
+    (List.finRange R).foldl (fun total r =>
+      let rise := sSub (next r) (assocGet prev r s0)
+      let cost := (List.range (max 1 p.knobs.ermWindow)).foldl (fun acc i =>
+        let x := retainedRise p rise (i+1)
+        sAdd acc (sMul x (sAdd (sMax s0 p.weights.latency)
+          (sMul (sMax s0 p.weights.tracking) x)))) s0
+      sAdd total cost) s0
+
 /-- When descent is rate limited, cap the speed charge at a full
 round's price for the proposed increases. A pure descent then pays
 zero and can progress even when one grid interval exceeds a smooth
@@ -1008,7 +1034,7 @@ def jumpThreshold (cfg : AlgConfig H R K) (p : DerivedParams K)
   let speed := sMul (AlgScalar.ofNat (max 1 R))
     (sMul p.weights.missed (sMul cfg.rate p.knobs.speedBound))
   let guard := if allowDownwardJump cfg p then speed else sMin speed (bufferCost cfg p prev next)
-  sMax guard (transitionPrice cfg p prev next)
+  sAdd (sMax guard (transitionPrice cfg p prev next)) (retentionPrice cfg p prev next)
 
 /-- Charge at most the positive improvement forgone by holding the old
 grid levels. Above the threshold the first stage proposes the forecast
@@ -1162,11 +1188,6 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
   let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
   let prob := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
   (refineLevels cfg p (probeRenewal cfg p.knobs.ermRoundDur edges) prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
-
-/-- Per-decision descent budget shared by the timing gate and speed regulator. -/
-def drainStep (p : DerivedParams K) : K :=
-  sMin (smoothRoom p)
-    (sMul (sMul (sQ 1 2) p.knobs.speedBound) p.knobs.ermRoundDur)
 
 /-- Limit each speaker's descent from its own last continuous command.
 A large buffer at a peer must never force this speaker to fill. -/

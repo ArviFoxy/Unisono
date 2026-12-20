@@ -2030,6 +2030,30 @@ private theorem measurable_bufferCost (cfg : AlgConfig H R ℝ) (p : DerivedPara
       measurable_const)).comp measurable_fst))
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_retentionPrice (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
+    (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
+    Measurable fun x => retentionPrice cfg p (prev x) (lv x) := by
+  unfold retentionPrice
+  have hb := measurable_bufferCost cfg p hpl hlv
+  refine measurable_cond' (measurable_bool_or measurable_const
+    (measurable_bool_not (measurable_sLt measurable_const hb))) measurable_const ?_
+  refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
+  have hr := (hlv r).sub (measurable_assocGet hpl (measurable_const (a := r))
+    (measurable_const (a := (0 : ℝ))))
+  have hc : Measurable fun x : β =>
+      (List.range (max 1 p.knobs.ermWindow)).foldl (fun acc i =>
+        let z := retainedRise p (lv x r - assocGet (prev x) r 0) (i+1)
+        acc + z * (max 0 p.weights.latency + max 0 p.weights.tracking * z)) 0 := by
+    refine measurable_list_foldl_const (List.range (max 1 p.knobs.ermWindow))
+      (fun i => ?_) measurable_const
+    have hx : Measurable fun x : β => retainedRise p (lv x r - assocGet (prev x) r 0) (i+1) :=
+      measurable_const.max (hr.sub measurable_const)
+    exact measurable_snd.add ((hx.mul (measurable_const.add (measurable_const.mul hx))).comp
+      measurable_fst)
+  exact measurable_snd.add (hc.comp measurable_fst)
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_jumpThreshold (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
@@ -2039,6 +2063,7 @@ private theorem measurable_jumpThreshold (cfg : AlgConfig H R ℝ) (p : DerivedP
   have hb := measurable_bufferCost cfg p hpl hlv
   unfold jumpThreshold
   dsimp only
+  refine Measurable.add ?_ (measurable_retentionPrice cfg p hpl hlv)
   refine Measurable.max ?_ (hx.add (measurable_const.mul (hb.sub hx)))
   by_cases h : allowDownwardJump cfg p = true
   · simp only [h, ↓reduceIte]

@@ -3392,7 +3392,7 @@ theorem jumpThreshold_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     let speed := (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
     jumpThreshold cfg p prev next =
       max (if allowDownwardJump cfg p then speed else min speed (bufferCost cfg p prev next))
-        (transitionPrice cfg p prev next) := by
+        (transitionPrice cfg p prev next) + retentionPrice cfg p prev next := by
   have he : (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound =
       ((max 1 R : ℕ) : ℝ) * (p.weights.missed * (cfg.rate * p.knobs.speedBound)) := by
     push_cast
@@ -3481,16 +3481,75 @@ theorem transitionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (mul_le_mul_of_nonneg_left (bufferCost_mono cfg p prev hp
       (fun r => sub_le_sub (h r) le_rfl)) (sub_nonneg.mpr h1))
 
+private theorem sum_retention_range (f : ℕ → ℝ) (n : ℕ) :
+    (List.range n).foldl (fun a i => sAdd a (f i)) s0 = ∑ i ∈ Finset.range n, f i := by
+  induction n with
+  | zero => rw [List.range_zero, List.foldl_nil, Finset.range_zero, Finset.sum_empty]; rfl
+  | succ n ih =>
+    rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil, ih,
+      Finset.sum_range_succ]
+    rfl
+
 omit [DecidableEq H] in
-/-- The speed charge cannot exceed a round of actual proposed rises
-when the continuous descent limiter is active. The other branch may
-discard buffered audio, even with no rises. -/
+/-- Price the next window of possible revisions, starting one revision
+after the current decision. No cost here is an observed playback cost. -/
+theorem retentionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    retentionPrice cfg p prev x =
+      if allowDownwardJump cfg p ∨ bufferCost cfg p prev x ≤ 0 then 0
+      else ∑ r, ∑ i ∈ Finset.range (max 1 p.knobs.ermWindow),
+        let z := retainedRise p (x r - assocGet prev r 0) (i+1)
+        z * (max 0 p.weights.latency + max 0 p.weights.tracking * z) := by
+  have he : AlgScalar.lt s0 (bufferCost cfg p prev x) = false ↔
+      bufferCost cfg p prev x ≤ 0 := decide_eq_false_iff_not.trans not_lt
+  unfold retentionPrice
+  simp only [Bool.or_eq_true, Bool.not_eq_true', he]
+  split
+  · rfl
+  rw [foldl_sum_finRange]
+  refine Finset.sum_congr rfl fun r _ => ?_
+  exact sum_retention_range _ _
+
+omit [DecidableEq H] in
+theorem retentionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) : 0 ≤ retentionPrice cfg p prev x := by
+  rw [retentionPrice_eq]
+  split
+  · exact le_rfl
+  exact Finset.sum_nonneg fun _ _ => Finset.sum_nonneg fun _ _ =>
+    mul_nonneg (le_max_left ..) (add_nonneg (le_max_left ..)
+      (mul_nonneg (le_max_left ..) (le_max_left ..)))
+
+omit [DecidableEq H] in
+theorem retentionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
+    retentionPrice cfg p prev x ≤ retentionPrice cfg p prev y := by
+  rw [retentionPrice_eq cfg p prev x]
+  split
+  · exact retentionPrice_nonneg ..
+  next hc =>
+    have hy : ¬ (allowDownwardJump cfg p ∨ bufferCost cfg p prev y ≤ 0) :=
+      fun h' => hc (h'.imp_right ((bufferCost_mono cfg p prev hp h).trans ·))
+    rw [retentionPrice_eq, ite_eq_right hy]
+    refine Finset.sum_le_sum fun r _ => Finset.sum_le_sum fun i _ => ?_
+    have hz : retainedRise p (x r - assocGet prev r 0) (i+1) ≤
+        retainedRise p (y r - assocGet prev r 0) (i+1) :=
+      max_le_max le_rfl (sub_le_sub (sub_le_sub (h r) le_rfl) le_rfl)
+    exact mul_le_mul hz (add_le_add le_rfl (mul_le_mul_of_nonneg_left hz (le_max_left ..)))
+      (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..))) (le_max_left ..)
+
+omit [DecidableEq H] in
+/-- Under continuous descent the trigger costs at most one round of
+fill plus the residual delay price. Abrupt descent can discard audio
+even with no rises. -/
 theorem jumpThreshold_le_fill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     let speed := (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
     let fill := bufferCost cfg p prev x
-    jumpThreshold cfg p prev x ≤ if allowDownwardJump cfg p then max speed fill else fill := by
+    jumpThreshold cfg p prev x ≤
+      (if allowDownwardJump cfg p then max speed fill else fill) + retentionPrice cfg p prev x := by
   have hle : transitionPrice cfg p prev x ≤ bufferCost cfg p prev x := by
     rw [transitionPrice_mix]
     have h := bufferCost_mono cfg p prev hp (x := fun r => x r - discountRoom p)
@@ -3499,6 +3558,7 @@ theorem jumpThreshold_le_fill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       (sub_nonneg.mpr (initialShare_bounds cfg p).2))).trans_eq ?_
     ring
   rw [jumpThreshold_eq]
+  refine add_le_add ?_ le_rfl
   split
   · exact max_le_max le_rfl hle
   · exact max_le (min_le_right ..) hle
@@ -3676,7 +3736,9 @@ theorem chooseLevelsHyst_gradual (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   intro best score hn hd hf hg
   have ht := jumpThreshold_le_fill cfg p prev best hp
   dsimp only at ht
-  rw [hd, ite_eq_right Bool.false_ne_true, hf] at ht
+  have hz : retentionPrice cfg p prev best = 0 := by
+    rw [retentionPrice_eq, ite_eq_left (Or.inr hf.le)]
+  rw [hd, ite_eq_right Bool.false_ne_true, hf, hz, add_zero] at ht
   have hlt : AlgScalar.lt (jumpThreshold cfg p prev best)
       (sSub (score (previousGrid p prev)) (score best)) = true :=
     decide_eq_true (lt_of_le_of_lt ht (sub_pos.mpr hg))
@@ -3917,6 +3979,7 @@ theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedPara
   have htop : jumpThreshold cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
       jumpThreshold cfg p prev (fun _ => p.knobs.maxLat) := by
     rw [jumpThreshold_eq, jumpThreshold_eq]
+    refine add_le_add ?_ (retentionPrice_mono cfg p prev hp hlevels)
     refine max_le_max ?_ (transitionPrice_mono cfg p prev hp hlevels)
     split
     · exact le_rfl
