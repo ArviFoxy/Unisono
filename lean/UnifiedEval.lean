@@ -3545,28 +3545,40 @@ private def testResumeFallback (check : Bool → String → IO Unit)
     (line : Timeline) (w : Window) (hole : Held) : IO Unit := do
   let allPositions : Float → Bool := fun _ => true
   let no : Float → Bool := fun _ => false
+  let ctrl : Playout Float := ⟨1,1⟩
+  let guarded : Float → Bool := fun x => 5 ≤ x && x < 6
+  let recovered := playSampleStep 0.25 ctrl guarded 6 (some (0,0)) 5
+  check (recovered.2 == some 5 &&
+    candidateFailure 0.25 ctrl 6 (some (0,0)) 5 guarded guarded guarded == none &&
+    (playSampleStep 0.25 { ctrl with lagFrames := 0 } guarded 6 (some (0,0)) 5).2 == none &&
+    (playSampleStep 0.25 { ctrl with lagFrames := 2 } guarded 6 (some (0,0)) 5).2 == none)
+    "a retry must land inside both the cached audio and the timing gate"
+  check (restartLag (8 : Float) 1 2 10 == 2 && restartLag (8 : Float) 2 0 6 == 3 &&
+    restartLag (8 : Float) 0 0 6 == 8 && restartLag (8 : Float) 0 0 0 == 0 &&
+    restartLag (1 : Float) 1 2 10 == 1)
+    "price marginal delay, with a binding timing gate and zero-price cases"
   let earlierOnly : Float → Bool := fun x => x == 1.25
-  let resumed := playSampleStep (0.25 : Float) 1 earlierOnly 2 (some (0,0)) 2
+  let resumed := playSampleStep (0.25 : Float) ctrl earlierOnly 2 (some (0,0)) 2
   check (resumed == (some (2,1.25),some 1.25) &&
-      candidateFailure (0.25 : Float) 1 2 (some (0,0)) 2 allPositions allPositions earlierOnly == none &&
-      (playSampleStep (0.25 : Float) 1 (fun x => x == 1.25) 1 (some (0,0)) 1).2 == none &&
-      (playSampleStep (0.25 : Float) 1 no 2 (some (0,0)) 2).2 == none &&
-      (playSampleStep (0.25 : Float) 1 allPositions 2 (some (0,0)) 2).2 == some 2)
+      candidateFailure (0.25 : Float) ctrl 2 (some (0,0)) 2 allPositions allPositions earlierOnly == none &&
+      (playSampleStep (0.25 : Float) ctrl (fun x => x == 1.25) 1 (some (0,0)) 1).2 == none &&
+      (playSampleStep (0.25 : Float) ctrl no 2 (some (0,0)) 2).2 == none &&
+      (playSampleStep (0.25 : Float) ctrl allPositions 2 (some (0,0)) 2).2 == some 2)
     "resume from a buffered sample only after a gap and a failed guarded target"
-  let why := candidateFailure (0.25 : Float) 1 8 (some (0,0)) 2
+  let why := candidateFailure (0.25 : Float) ctrl 8 (some (0,0)) 2
   let recoveredOnly : Float → Bool := fun x => x == 8
   check (why no no no == some .delivery && why no recoveredOnly no == some .cache &&
     why recoveredOnly recoveredOnly no == some .timing &&
     why recoveredOnly recoveredOnly recoveredOnly == none) "check both resume candidates before charging delivery"
-  check (candidateFailure (0.25 : Float) 1 8 (some (1,0)) 2 no recoveredOnly no == some .delivery)
+  check (candidateFailure (0.25 : Float) ctrl 8 (some (1,0)) 2 no recoveredOnly no == some .delivery)
     "continuous playback cannot jump to a buffered but unreachable target"
-  check (candidateFailure (0.25 : Float) 1 (-1) none 2 no no no == some .startup)
+  check (candidateFailure (0.25 : Float) ctrl (-1) none 2 no no no == some .startup)
     "a target before capture is not a missing network packet"
-  let rescue := playSampleStep (0.25 : Float) 1 recoveredOnly 8 (some (0,0)) 2
+  let rescue := playSampleStep (0.25 : Float) ctrl recoveredOnly 8 (some (0,0)) 2
   check (why allPositions allPositions recoveredOnly == none && rescue.2 == some 8 &&
       why allPositions allPositions no == some .catchup)
     "a failed timing check can be rescued by the second position"
-  check (candidateFailure (0.25 : Float) 1 2.5 (some (0,0)) 2 allPositions allPositions no ==
+  check (candidateFailure (0.25 : Float) ctrl 2.5 (some (0,0)) 2 allPositions allPositions no ==
     some .timing) "reject both positions when the timing guard fails at the speed ceiling"
   let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
     none (fun _ k => if k == 2 then none else some .timing) {}
@@ -4134,9 +4146,9 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let absent : FirstReceipts := ∅
   let receipts := absent.insert (1,0) 0.1
   let demand := demandAt 4 1 4 (0 : Float) kn.maxLat
-  let pair := requests 0.25 1 8 (some (0,0)) 2 demand
+  let pair := requests 0.25 ⟨1,1⟩ 8 (some (0,0)) 2 demand
   let q : Requests Float := (some ⟨(0,0),0⟩,some ⟨(2,2),kn.maxLat⟩)
-  check (pair == some q && requests 0.25 1 8 (some (1,0)) 2 demand == some (q.1,none))
+  check (pair == some q && requests 0.25 ⟨1,1⟩ 8 (some (1,0)) 2 demand == some (q.1,none))
     "a gap allows a second request at the new command"
   let got (b : Nat) := if b == 2 then some (0.1 : Float) else none
   let onTime := service cfg p 0 (fun _ => 0) got 0.2 q
@@ -4642,6 +4654,18 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   unless w.drain > Float.exp maxClockLogRateK / cfg.rate do
     throw (IO.userError "Drain must exceed the maximum output period")
   let params := deriveParams cfg la weights tkn
+  let frames := params.playout.lagFrames
+  let gate := tkn.lqrGateFrac * params.syncErrGate
+  let budget := tkn.speedBound * (weights.missed * cfg.rate)
+  let d := frames.toFloat / cfg.rate
+  let next := (frames+1).toFloat / cfg.rate
+  let price (x : Float) := x * (weights.latency + staticPrice R weights * x)
+  unless d.isFinite && d ≤ gate && price d ≤ budget &&
+      (budget == 0 || next > gate || budget < price next) do
+    throw (IO.userError "Restart lag violates the gate, price or frame rounding rule")
+  IO.println (s!"{label} restart lag {frames} frames {fmtF (1e3*d) 6} ms " ++
+    s!"gate {fmtF (1e3*gate) 6} ms marginal price {fmtF (price d) 9} " ++
+    s!"budget {fmtF budget 9} next frame {fmtF (price next) 9}")
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"

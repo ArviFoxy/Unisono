@@ -253,10 +253,10 @@ end Receipts
 
 /-- Testing both recorded windows gives the same answer as the
 regulator's own search, even when the two positions coincide. -/
-theorem requests_served (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
     (window : ℝ → Option (BlockDemand ℝ)) (ok : ℕ → ℝ → Bool) :
-    (requests u gain target last k window).any (fun q => served q ok) =
-      (availablePosition u gain target last k (fun x => (window x).any (·.ready ok))).isSome := by
+    (requests u ctrl target last k window).any (fun q => served q ok) =
+      (availablePosition u ctrl target last k (fun x => (window x).any (·.ready ok))).isSome := by
   let g := fun x => (window x).any (·.ready ok)
   cases last with
   | none =>
@@ -271,7 +271,7 @@ theorem requests_served (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : 
         fun x => decide_eq_false (lt_irrefl x)]
     let lo := z + (1+u)
     let a := max lo (min (z + ((k-i : ℕ) : ℝ) * (1+u)) target)
-    let b := resumeFallback lo (z + ((k-i : ℕ) : ℝ) * (1+u)) target
+    let b := resumeFallback ctrl.lagFrames lo (z + ((k-i : ℕ) : ℝ) * (1+u)) target
     have hrefl : AlgScalar.lt a a = false := decide_eq_false (lt_irrefl a)
     simp only [requests, availablePosition, playSampleStep, hi, ↓reduceIte]
     change served (window a, (if (AlgScalar.lt a a || AlgScalar.lt a a) then
@@ -289,22 +289,22 @@ theorem requests_served (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : 
     rw [hne]
     split_ifs <;> simp_all [served, g]
 
-private theorem candidate_delivery_iff (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+private theorem candidate_delivery_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
     (cache delivered guard : ℝ → Bool) (h : ∀ x, cache x → delivered x) :
-    candidateFailure u gain target last k cache delivered guard = some .delivery ↔
-      (availablePosition u gain target last k (fun _ => true)).isSome ∧
-      ¬(availablePosition u gain target last k delivered).isSome := by
-  have hm := (availablePosition_spec u gain target last k delivered cache h).1
-  change (availablePosition u gain target last k cache).isSome →
-    (availablePosition u gain target last k delivered).isSome at hm
-  have has : (availablePosition u gain target last k (fun _ => true)).isSome = true ↔
+    candidateFailure u ctrl target last k cache delivered guard = some .delivery ↔
+      (availablePosition u ctrl target last k (fun _ => true)).isSome ∧
+      ¬(availablePosition u ctrl target last k delivered).isSome := by
+  have hm := (availablePosition_spec u ctrl target last k delivered cache h).1
+  change (availablePosition u ctrl target last k cache).isSome →
+    (availablePosition u ctrl target last k delivered).isSome at hm
+  have has : (availablePosition u ctrl target last k (fun _ => true)).isSome = true ↔
       ¬(last.isNone && AlgScalar.lt target s0) = true := by
     cases last with
     | none => simp only [availablePosition, playSampleStep]; split_ifs <;> simp_all
     | some a => rcases a with ⟨i,z⟩; simp only [availablePosition, playSampleStep]; split_ifs <;> simp
   rw [has]
   unfold candidateFailure
-  cases ha : availablePosition u gain target last k cache with
+  cases ha : availablePosition u ctrl target last k cache with
   | none => split_ifs <;> simp_all
   | some x =>
     have hs := hm (by rw [ha]; rfl)
@@ -317,31 +317,31 @@ private theorem service_upper_eq (s : Service) : s.upper = (!s.strict).toNat := 
   rcases s with ⟨_ | _,_ | _,_⟩ <;> rfl
 
 private theorem request_service_bounds (remote : Bool) (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
-    (r : Fin R) (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked u gain target : ℝ)
+    (r : Fin R) (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked u : ℝ) (ctrl : Playout ℝ) (target : ℝ)
     (last : Option (ℕ × ℝ)) (k : ℕ) (cache delivered guard : ℝ → Bool)
     (window : ℝ → Option (BlockDemand ℝ)) (h : ∀ x, cache x → delivered x)
     (hw : ∀ x,
       ((window x).any (·.ready (fun b _ => (first b).any (fun a => AlgScalar.lt a asked))) → delivered x) ∧
       (delivered x → (window x).any (·.ready (fun b _ => (first b).any (fun a => receiptTest remote a asked))))) :
-    let charge := if candidateFailure u gain target last k cache delivered guard =
+    let charge := if candidateFailure u ctrl target last k cache delivered guard =
       some .delivery then 1 else 0
-    let cost := ((requests u gain target last k window).map
+    let cost := ((requests u ctrl target last k window).map
       (service cfg tp r capture first asked)).getD noRequest
     receiptLower remote cost ≤ charge ∧ charge ≤ cost.upper := by
   let strict := fun b (_ : ℝ) => (first b).any (fun a => AlgScalar.lt a asked)
   let incl := fun b (_ : ℝ) => (first b).any (fun a => receiptTest remote a asked)
-  let q := requests u gain target last k window
+  let q := requests u ctrl target last k window
   have hs : (q.any (fun d => served d strict)) →
-      (availablePosition u gain target last k delivered).isSome := by
+      (availablePosition u ctrl target last k delivered).isSome := by
     unfold q
     rw [requests_served]
-    exact (availablePosition_spec u gain target last k delivered _ fun x => (hw x).1).1
-  have hi : (availablePosition u gain target last k delivered).isSome →
+    exact (availablePosition_spec u ctrl target last k delivered _ fun x => (hw x).1).1
+  have hi : (availablePosition u ctrl target last k delivered).isSome →
       (q.any (fun d => served d incl)) := by
     unfold q
     rw [requests_served]
-    exact (availablePosition_spec u gain target last k _ delivered fun x => (hw x).2).1
-  have he : q.isSome = (availablePosition u gain target last k (fun _ => true)).isSome := by
+    exact (availablePosition_spec u ctrl target last k _ delivered fun x => (hw x).2).1
+  have he : q.isSome = (availablePosition u ctrl target last k (fun _ => true)).isSome := by
     simp only [q, requests, Option.isSome_map]
   dsimp only
   rw [if_congr (candidate_delivery_iff _ _ _ _ _ _ _ _ h) rfl rfl, ← he]
@@ -1050,8 +1050,8 @@ theorem requests_grid_histogram (dep : Deployment H R) (la : ℕ+) (c : Weights)
       let j := gridFloorIdx g kn.maxLat cmd
       let table := deliveredWindow dep la c kn w range.1 (range.2+1) r
       if AlgScalar.lt x s0 then false else decide (windowBadBlocks table j = 0)
-    (requests kn.speedBound tp.lqrGain target last k win).any atGrid =
-      (availablePosition kn.speedBound tp.lqrGain target last k clear).isSome := by
+    (requests kn.speedBound tp.playout target last k win).any atGrid =
+      (availablePosition kn.speedBound tp.playout target last k clear).isSome := by
   intro cfg tp win atGrid g clear
   let ok := fun b level => (blockReceipt dep la c kn w r b).any fun t =>
     AlgScalar.le (physicalDelay cfg tp r (w.source.capture (b * cfg.capBlock)) t) level
@@ -1071,6 +1071,6 @@ theorem requests_grid_histogram (dep : Deployment H R) (la : ℕ+) (c : Weights)
       split
       · exact demand_ready_iff_no_bad_blocks dep la c hk w r _ (hidx old) rfl
       · exact demand_ready_iff_no_bad_blocks dep la c hk w r _ (hidx new) rfl
-  exact (requests_served kn.speedBound tp.lqrGain target last k win ok).trans (by rw [hw])
+  exact (requests_served kn.speedBound tp.playout target last k win ok).trans (by rw [hw])
 
 end Unisono.Solutions.Tight

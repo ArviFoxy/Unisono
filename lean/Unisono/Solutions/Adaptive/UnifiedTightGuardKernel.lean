@@ -132,9 +132,9 @@ def stepAskedTarget (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
 /-- The first candidate with a complete audio window, if one exists.
 This uses the regulator's own search, including the second attempt after
 a gap. It does not advance the actual regulator state. -/
-def availablePosition (u gain target : K) (last : Option (Nat × K)) (k : Nat)
+def availablePosition (u : K) (ctrl : Playout K) (target : K) (last : Option (Nat × K)) (k : Nat)
     (hasWindow : K → Bool) : Option K :=
-  (playSampleStep u gain hasWindow target last k).2
+  (playSampleStep u ctrl hasWindow target last k).2
 
 /-- A fresh-sync mute is charged once. The timing category requires a
 complete audio window in the bounded receiver cache. -/
@@ -155,15 +155,15 @@ def canCatchUp (last : Option (Nat × K)) (k : Nat) (x target : K) : Bool :=
 /-- A cached position can fail timing while another position succeeds.
 Check the same guarded candidates before recording a miss. The catch-up
 category now means both attempts failed with a later target. -/
-def candidateFailure (u gain target : K) (last : Option (Nat × K)) (k : Nat)
+def candidateFailure (u : K) (ctrl : Playout K) (target : K) (last : Option (Nat × K)) (k : Nat)
     (inCache delivered guard : K → Bool) : Option FreshMute :=
-  match availablePosition u gain target last k inCache with
+  match availablePosition u ctrl target last k inCache with
   | some x =>
-    if guard x || (availablePosition u gain target last k guard).isSome then none
+    if guard x || (availablePosition u ctrl target last k guard).isSome then none
     else some (if canCatchUp last k x target then .catchup else .timing)
   | none =>
     if last.isNone && AlgScalar.lt target s0 then some .startup
-    else if (availablePosition u gain target last k delivered).isSome then some .cache
+    else if (availablePosition u ctrl target last k delivered).isSome then some .cache
     else some .delivery
 
 /-- Check the inputs before a fresh-sync decision, using the host state
@@ -175,7 +175,7 @@ def freshMuteAt (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     match st.capRef with
     | none => some .fence
     | some (ref, refRead, _) =>
-      candidateFailure p.knobs.speedBound p.lqrGain
+      candidateFailure p.knobs.speedBound p.playout
         (stepAskedTarget cfg p h st r orig1 ref refRead k) last k
         (candPlayableK p.lookahead st.held) delivered
         (stepAskedGuard cfg p h st r orig1 ref refRead k)

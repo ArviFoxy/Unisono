@@ -357,9 +357,9 @@ abbrev Requests (K : Type) := Option (BlockDemand K) × Option (BlockDemand K)
 
 /-- Enumerate the distinct attempts by running the regulator with an open
 guard and then excluding its first answer. No cache or receipt data enter. -/
-def requests (u gain target : K) (last : Option (Nat × K)) (k : Nat)
+def requests (u : K) (ctrl : Playout K) (target : K) (last : Option (Nat × K)) (k : Nat)
     (window : K → Option (BlockDemand K)) : Option (Requests K) :=
-  let attempt := availablePosition u gain target last k
+  let attempt := availablePosition u ctrl target last k
   (attempt (fun _ => true)).map fun x =>
     let second := attempt (fun y => AlgScalar.lt x y || AlgScalar.lt y x)
     (window x, second.bind window)
@@ -379,7 +379,7 @@ def requestAt [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     match st.capRef with
     | none => fun _ _ => none
     | some (ref, read, _) => fun last k =>
-      requests p.knobs.speedBound p.lqrGain (stepAskedTarget cfg p h st r orig ref read k)
+      requests p.knobs.speedBound p.playout (stepAskedTarget cfg p h st r orig ref read k)
         last k (demandAt cfg.capBlock p.lookahead st.switchFrame old new)
   else fun _ _ => none
 

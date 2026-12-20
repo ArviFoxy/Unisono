@@ -987,7 +987,7 @@ and `|target - f k| ≤ R_ball ≤ R_B`, then `lockCand` satisfies **`|lockCand 
 (hence `|lockCand - target| ≤ R_B + R_ball` and `guard lockCand = true`), so ANY mute gap caused by
 missing blocks, Cox outages, packet drops, or xruns resumes on the VERY FIRST good sample with ZERO
 wait-for-target mutes and stays strictly inside the tracking ball forever! -/
-theorem playSampleStep_resume_ball {u gain R_ball R_B target xLast : ℝ} {f : ℕ → ℝ}
+theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B target xLast : ℝ} {f : ℕ → ℝ}
     {guard : ℝ → Bool} {kLast k : ℕ}
     (hu0 : 0 ≤ u) (hu_half : u ≤ 1 / 2)
     (hgap : kLast + 2 ≤ k)
@@ -997,7 +997,7 @@ theorem playSampleStep_resume_ball {u gain R_ball R_B target xLast : ℝ} {f : �
     (hf_step : ∀ j, kLast ≤ j → j < k → |f (j + 1) - f j - 1| ≤ u / 2)
     (hguard : ∀ x, |x - f k| ≤ R_B → guard x = true) :
     ∃ x : ℝ,
-      playSampleStep u gain guard target (some (kLast, xLast)) k = (some (k, x), some x)
+      playSampleStep u ctrl guard target (some (kLast, xLast)) k = (some (k, x), some x)
       ∧ |x - f k| ≤ R_B := by
   have hne : (k == kLast + 1) = false := beq_false_of_ne (by omega)
   -- Telescope `f k - f kLast ∈ [gap * (1 - u / 2), gap * (1 + u / 2)]`
@@ -1044,11 +1044,11 @@ if `last` is either `none` or `some (kLast, xLast)` with `kLast < k` and `|xLast
 and sample `k` is good (`|target - f k| ≤ R_ball`, `|f (j+1) - f j - 1| ≤ δ_max ≤ u/2`,
 `R_ball + δ_max / gain ≤ R_B`, and `guard` accepts the whole ball `[f k - R_B, f k + R_B]`), then
 `playSampleStep` ALWAYS plays `some x` with `|x - f k| ≤ R_B`! -/
-theorem playSampleStep_inBall_of_good {u gain R_ball δ_max R_B target : ℝ} {f : ℕ → ℝ}
+theorem playSampleStep_inBall_of_good {u : ℝ} {ctrl : Playout ℝ} {R_ball δ_max R_B target : ℝ} {f : ℕ → ℝ}
     {guard : ℝ → Bool} {last : Option (ℕ × ℝ)} {k : ℕ}
-    (hu0 : 0 < u) (hu_half : u ≤ 1 / 2) (hg0 : 0 < gain) (hg1 : gain ≤ 1)
+    (hu0 : 0 < u) (hu_half : u ≤ 1 / 2) (hg0 : 0 < ctrl.gain) (hg1 : ctrl.gain ≤ 1)
     (hδ0 : 0 ≤ δ_max) (hδu : δ_max ≤ u / 2)
-    (hR : R_ball + δ_max / gain ≤ R_B)
+    (hR : R_ball + δ_max / ctrl.gain ≤ R_B)
     (hlast : match last with
       | none => 0 ≤ target
       | some (kLast, xLast) => kLast < k ∧ |xLast - f kLast| ≤ R_B
@@ -1056,10 +1056,10 @@ theorem playSampleStep_inBall_of_good {u gain R_ball δ_max R_B target : ℝ} {f
     (htgt : |target - f k| ≤ R_ball)
     (hguard : ∀ x, |x - f k| ≤ R_B → guard x = true) :
     ∃ x : ℝ,
-      playSampleStep u gain guard target last k = (some (k, x), some x)
+      playSampleStep u ctrl guard target last k = (some (k, x), some x)
       ∧ |x - f k| ≤ R_B := by
   have hRB_ge : R_ball ≤ R_B := by
-    have : 0 ≤ δ_max / gain := div_nonneg hδ0 hg0.le
+    have : 0 ≤ δ_max / ctrl.gain := div_nonneg hδ0 hg0.le
     linarith
   cases last with
   | none =>
@@ -1077,13 +1077,13 @@ theorem playSampleStep_inBall_of_good {u gain R_ball δ_max R_B target : ℝ} {f
         have hδk := hfstep kLast le_rfl (Nat.lt_succ_self kLast)
         set δ := f (kLast + 1) - f kLast - 1
         have hf1 : f (kLast + 1) = f kLast + 1 + δ := by dsimp only [δ]; ring
-        set cand := xLast + 1 + max (-u) (min u (gain * (target - (xLast + 1))))
+        set cand := xLast + 1 + max (-u) (min u (ctrl.gain * (target - (xLast + 1))))
         have hball0 := playSampleStep_track_ball hu0 hg0 hg1 (hδk.trans hδu)
           (x₀ := xLast) (f₀ := f kLast) (t₁ := target) (δ := δ)
         rw [← hf1] at hball0
         have hcand_B : |cand - f (kLast + 1)| ≤ R_B := by
-          have h1 : |target - f (kLast + 1)| + |δ| / gain ≤ R_B := by
-            have h2 : |δ| / gain ≤ δ_max / gain := div_le_div_of_nonneg_right hδk hg0.le
+          have h1 : |target - f (kLast + 1)| + |δ| / ctrl.gain ≤ R_B := by
+            have h2 : |δ| / ctrl.gain ≤ δ_max / ctrl.gain := div_le_div_of_nonneg_right hδk hg0.le
             linarith
           exact hball0.trans (max_le hxB h1)
         have hgd : guard cand = true := hguard cand hcand_B
@@ -1331,7 +1331,7 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     let out := stepAsked cfg p h st now r outs rep
     match syncIsFresh cfg p.knobs h st now, stepAskedFenceOk cfg p h st now, st.capRef with
     | true, true, some (ref, refRead, _) =>
-        let res := foldPlayStep p.knobs.speedBound p.lqrGain
+        let res := foldPlayStep p.knobs.speedBound p.playout
           (stepAskedGuard cfg p h st r orig1 ref refRead)
           (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs
         assocGet out.state.lastPlayed r none = res.1 ∧ out.plays = res.2.reverse
@@ -1340,16 +1340,16 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   intro orig1 initLast out
   have hgen : ∀ (ref : ℕ) (refRead : ℝ) (l : Option (ℕ × ℝ)) (acc2 : List (ℕ × ℝ)) (ls : List ℕ),
       ls.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) j =>
-        match (playSampleStep p.knobs.speedBound p.lqrGain
+        match (playSampleStep p.knobs.speedBound p.playout
             (stepAskedGuard cfg p h st r orig1 ref refRead j)
             (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).2 with
-        | some x => ((playSampleStep p.knobs.speedBound p.lqrGain
+        | some x => ((playSampleStep p.knobs.speedBound p.playout
             (stepAskedGuard cfg p h st r orig1 ref refRead j)
             (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).1, (j, x) :: acc.2)
-        | none => ((playSampleStep p.knobs.speedBound p.lqrGain
+        | none => ((playSampleStep p.knobs.speedBound p.playout
             (stepAskedGuard cfg p h st r orig1 ref refRead j)
             (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).1, acc.2)) (l, acc2)
-      = foldPlayStep p.knobs.speedBound p.lqrGain
+      = foldPlayStep p.knobs.speedBound p.playout
           (stepAskedGuard cfg p h st r orig1 ref refRead)
           (stepAskedTarget cfg p h st r orig1 ref refRead) (l, acc2) ls := by
     intro ref refRead l acc2 ls
@@ -1357,7 +1357,7 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     | nil => rfl
     | cons j js ihj =>
         dsimp only [List.foldl_cons, foldPlayStep]
-        cases hps : (playSampleStep p.knobs.speedBound p.lqrGain
+        cases hps : (playSampleStep p.knobs.speedBound p.playout
             (stepAskedGuard cfg p h st r orig1 ref refRead j)
             (stepAskedTarget cfg p h st r orig1 ref refRead j) l j).2 with
         | none => exact ihj _ _
@@ -1368,7 +1368,7 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
           else match st.capRef with
             | none => (initLast, [])
             | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.lqrGain
+                foldPlayStep p.knobs.speedBound p.playout
                   (stepAskedGuard cfg p h st r orig1 ref refRead)
                   (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs).1
       ∧ out.plays
@@ -1377,7 +1377,7 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
           else match st.capRef with
             | none => (initLast, [])
             | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.lqrGain
+                foldPlayStep p.knobs.speedBound p.playout
                   (stepAskedGuard cfg p h st r orig1 ref refRead)
                   (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs).2.reverse := by
     have hres_eq : (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
@@ -1386,13 +1386,13 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
           | none => (initLast, [])
           | some (ref, refRead, _) =>
               outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) j =>
-                match (playSampleStep p.knobs.speedBound p.lqrGain
+                match (playSampleStep p.knobs.speedBound p.playout
                     (stepAskedGuard cfg p h st r orig1 ref refRead j)
                     (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).2 with
-                | some x => ((playSampleStep p.knobs.speedBound p.lqrGain
+                | some x => ((playSampleStep p.knobs.speedBound p.playout
                     (stepAskedGuard cfg p h st r orig1 ref refRead j)
                     (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).1, (j, x) :: acc.2)
-                | none => ((playSampleStep p.knobs.speedBound p.lqrGain
+                | none => ((playSampleStep p.knobs.speedBound p.playout
                     (stepAskedGuard cfg p h st r orig1 ref refRead j)
                     (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).1, acc.2)) (initLast, []))
         = (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
@@ -1400,7 +1400,7 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
           else match st.capRef with
             | none => (initLast, [])
             | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.lqrGain
+                foldPlayStep p.knobs.speedBound p.playout
                   (stepAskedGuard cfg p h st r orig1 ref refRead)
                   (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs) := by
       split_ifs
@@ -1414,7 +1414,7 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
           else match st.capRef with
             | none => (initLast, [])
             | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.lqrGain
+                foldPlayStep p.knobs.speedBound p.playout
                   (stepAskedGuard cfg p h st r orig1 ref refRead)
                   (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs).1,
         (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
@@ -1422,7 +1422,7 @@ theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams �
           else match st.capRef with
             | none => (initLast, [])
             | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.lqrGain
+                foldPlayStep p.knobs.speedBound p.playout
                   (stepAskedGuard cfg p h st r orig1 ref refRead)
                   (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs).2.reverse) := by
       rw [← hres_eq]
@@ -1617,18 +1617,18 @@ theorem unifiedTightSolution_exists_handed_step [Fintype H] (dep : Deployment H 
     exact ⟨n, hbn, by rwa [hbn] at he⟩
 
 /-- Sample-by-sample state recursion for `foldPlayStep` on contiguous indices `start + j`. -/
-def runPlayStep (u gain : ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ) (start : ℕ)
+def runPlayStep (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ) (start : ℕ)
     (init : Option (ℕ × ℝ)) : ℕ → Option (ℕ × ℝ)
   | 0 => init
   | j + 1 =>
-      (playSampleStep u gain (g (start + j)) (t (start + j))
-        (runPlayStep u gain g t start init j) (start + j)).1
+      (playSampleStep u ctrl (g (start + j)) (t (start + j))
+        (runPlayStep u ctrl g t start init j) (start + j)).1
 
-private theorem runPlayStep_succ_shift (u gain : ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
+private theorem runPlayStep_succ_shift (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
     (start : ℕ) (init : Option (ℕ × ℝ)) (j : ℕ) :
-    runPlayStep u gain g t start init (j + 1)
-      = runPlayStep u gain g t (start + 1)
-          (playSampleStep u gain (g start) (t start) init start).1 j := by
+    runPlayStep u ctrl g t start init (j + 1)
+      = runPlayStep u ctrl g t (start + 1)
+          (playSampleStep u ctrl (g start) (t start) init start).1 j := by
   induction j with
   | zero => simp [runPlayStep]
   | succ j ih =>
@@ -1649,26 +1649,26 @@ private theorem playAt_none_of_gt (ls : List (ℕ × ℝ)) (k : ℕ) (hgt : ∀ 
 
 /-- Exact correspondence between block `foldPlayStep` on `List.range' start len` and
 sample-by-sample `runPlayStep` + `playAt`. -/
-theorem foldPlayStep_range' (u gain : ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
+theorem foldPlayStep_range' (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
     (start len : ℕ) (init : Option (ℕ × ℝ)) (acc2 : List (ℕ × ℝ)) :
-    let res := foldPlayStep u gain g t (init, acc2) (List.range' start len)
-    res.1 = runPlayStep u gain g t start init len
+    let res := foldPlayStep u ctrl g t (init, acc2) (List.range' start len)
+    res.1 = runPlayStep u ctrl g t start init len
       ∧ ∃ emitted : List (ℕ × ℝ),
           res.2.reverse = acc2.reverse ++ emitted
           ∧ (∀ e ∈ emitted, start ≤ e.1 ∧ e.1 < start + len)
           ∧ ∀ j < len,
               playAt emitted (start + j)
-                = (playSampleStep u gain (g (start + j)) (t (start + j))
-                    (runPlayStep u gain g t start init j) (start + j)).2 := by
+                = (playSampleStep u ctrl (g (start + j)) (t (start + j))
+                    (runPlayStep u ctrl g t start init j) (start + j)).2 := by
   induction len generalizing start init acc2 with
   | zero =>
       refine ⟨rfl, [], by simp [foldPlayStep], ?_, ?_⟩
       · intro _ h; cases h
       · intro _ hj; omega
   | succ len ih =>
-      set p0 := playSampleStep u gain (g start) (t start) init start
-      have hfold_cons : foldPlayStep u gain g t (init, acc2) (List.range' start (len + 1))
-          = foldPlayStep u gain g t
+      set p0 := playSampleStep u ctrl (g start) (t start) init start
+      have hfold_cons : foldPlayStep u ctrl g t (init, acc2) (List.range' start (len + 1))
+          = foldPlayStep u ctrl g t
               (match p0.2 with | some x => (p0.1, (start, x) :: acc2) | none => (p0.1, acc2))
               (List.range' (start + 1) len) := by
         rw [List.range'_succ]; rfl
@@ -1676,7 +1676,7 @@ theorem foldPlayStep_range' (u gain : ℝ) (g : ℕ → ℝ → Bool) (t : ℕ �
       | none =>
           obtain ⟨h1, emitted, hrev, hmem, hpa⟩ := ih (start + 1) p0.1 acc2
           rw [hfold_cons, hp0]
-          refine ⟨h1.trans (runPlayStep_succ_shift u gain g t start init len).symm,
+          refine ⟨h1.trans (runPlayStep_succ_shift u ctrl g t start init len).symm,
             emitted, hrev, fun e he => by have := hmem e he; omega, fun j hj => ?_⟩
           cases j with
           | zero =>
@@ -1689,7 +1689,7 @@ theorem foldPlayStep_range' (u gain : ℝ) (g : ℕ → ℝ → Bool) (t : ℕ �
       | some x =>
           obtain ⟨h1, emitted, hrev, hmem, hpa⟩ := ih (start + 1) p0.1 ((start, x) :: acc2)
           rw [hfold_cons, hp0]
-          refine ⟨h1.trans (runPlayStep_succ_shift u gain g t start init len).symm,
+          refine ⟨h1.trans (runPlayStep_succ_shift u ctrl g t start init len).symm,
             (start, x) :: emitted, ?_, ?_, fun j hj => ?_⟩
           · rw [hrev]; simp [List.reverse_cons]
           · intro e he

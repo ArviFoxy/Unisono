@@ -41,10 +41,10 @@ inductive InputCheck where
 def InputCheck.agrees (check : InputCheck) (y : Option ℝ) : Prop :=
   check = .fresh none ↔ y.isSome
 
-theorem availablePosition_spec (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+theorem availablePosition_spec (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
     (cache guard : ℝ → Bool) (hs : ∀ x, guard x → cache x) :
-    let a := availablePosition u gain target last k cache
-    let b := (playSampleStep u gain guard target last k).2
+    let a := availablePosition u ctrl target last k cache
+    let b := (playSampleStep u ctrl guard target last k).2
     (b.isSome → a.isSome) ∧ (∀ x, a = some x → guard x → b.isSome) := by
   cases last with
   | none =>
@@ -55,27 +55,176 @@ theorem availablePosition_spec (u gain target : ℝ) (last : Option (ℕ × ℝ)
     simp only [availablePosition, playSampleStep]
     split_ifs <;> simp_all
 
-/-- At a gap the original clipped and full target remain available.
-The only new way to pass the guard is to resume from the earliest
-monotone position when the clipped target was already the full one.
-This compares attempts at one state, not the costs of two trajectories. -/
-theorem playSampleStep_resume_iff (u gain target : ℝ) (guard : ℝ → Bool)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (staticPrice)
+
+/-- Squaring the rationalized root gives the marginal price test.
+The sign check on the right is essential for the reverse implication. -/
+private theorem lagPrice_iff {x l q b : ℝ} (hx : 0 ≤ x) (hl : 0 ≤ l)
+    (hq : 0 ≤ q) (hb : 0 < b) :
+    let s := Real.sqrt (l * l + (q + q) * (b + b))
+    x * (l + s) ≤ b + b ↔ x * (l + q * x) ≤ b := by
+  intro s
+  have hs : 0 ≤ x * s := mul_nonneg hx (Real.sqrt_nonneg _)
+  have he : (b + b - x * l)^2 - (x * s)^2 = 4 * b * (b - x * (l + q * x)) := by
+    rw [mul_pow x s, show s^2 = l*l + (q+q)*(b+b) from Real.sq_sqrt (by positivity)]
+    ring
+  have hp : 0 < 4 * b := by positivity
+  rw [mul_add, ← le_sub_iff_add_le']
+  constructor
+  · intro h
+    have hpos := sub_nonneg.mpr (pow_le_pow_left₀ hs h 2)
+    rw [he] at hpos
+    exact sub_nonneg.mp (nonneg_of_mul_nonneg_right hpos hp)
+  · intro h
+    have hpos := mul_nonneg hp.le (sub_nonneg.mpr h)
+    rw [← he] at hpos
+    have hxl : x * l ≤ b :=
+      (mul_le_mul_of_nonneg_left (le_add_of_nonneg_right (mul_nonneg hq hx)) hx).trans h
+    exact (sq_le_sq₀ hs (sub_nonneg.mpr (hxl.trans (le_add_of_nonneg_right hb.le)))).mp
+      (sub_nonneg.mp hpos)
+
+/-- Zero budget disables a paid lag. Otherwise use the entire gate when
+both delay prices vanish. No division by a zero price is necessary. -/
+theorem restartLag_iff {x g l q b : ℝ} (hx : 0 ≤ x) (hg : 0 ≤ g) (hl : 0 ≤ l)
+    (hq : 0 ≤ q) (hb : 0 ≤ b) :
+    x ≤ restartLag g l q b ↔ x ≤ g ∧ x * (l + q * x) ≤ b ∧ (b = 0 → x = 0) := by
+  rcases hb.eq_or_lt with he | hp
+  · subst b
+    have hz : restartLag g l q 0 = 0 := by
+      have h : AlgScalar.lt (0 : ℝ) 0 ≠ true := fun e => (lt_irrefl _) (of_decide_eq_true e)
+      unfold restartLag
+      exact ite_eq_right h
+    rw [hz]
+    refine ⟨fun h => ?_, fun h => (h.2.2 rfl).le⟩
+    rw [le_antisymm h hx]
+    exact ⟨hg, by rw [zero_mul], fun _ => rfl⟩
+  let s := Real.sqrt (l*l + (q+q)*(b+b))
+  have hs : 0 ≤ s := Real.sqrt_nonneg _
+  have hform : restartLag g l q b =
+      if AlgScalar.lt 0 (l+s) then min g ((b+b)/(l+s)) else g := by
+    unfold restartLag
+    rw [ite_eq_left (show AlgScalar.lt (s0 : ℝ) b = true from decide_eq_true hp)]
+    rfl
+  have hh : x * (l+s) ≤ b+b ↔ x * (l + q*x) ≤ b := lagPrice_iff hx hl hq hp
+  rw [hform, ← hh]
+  simp only [ne_of_gt hp, false_implies, and_true]
+  rcases (add_nonneg hl hs).eq_or_lt with he | hd
+  · have hn : AlgScalar.lt 0 (l+s) ≠ true :=
+      fun h => (not_lt.mpr he.ge) (of_decide_eq_true h)
+    rw [ite_eq_right hn, ← he, mul_zero, and_iff_left (add_nonneg hb hb)]
+  rw [ite_eq_left (show AlgScalar.lt 0 (l+s) = true from decide_eq_true hd), le_min_iff,
+    le_div_iff₀ hd]
+
+private theorem lagQuadratic_nonneg (R : ℕ) (c : Weights) :
+    0 ≤ staticPrice R (EvalWeights.ofWeights c) := by
+  change 0 ≤ (c.tracking : ℝ) + (c.sync : ℝ) * (((R-1 : ℕ) : ℝ) / (max 1 R : ℕ))
+  positivity
+
+/-- Characterize every integer lag inside the receiver's retry limit.
+This is a price test on the proposed lag. The guard still decides
+whether the cached audio can be played at that position. -/
+theorem tightParams_lagFrames_iff (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (n : ℕ) :
+    let p := tightParamsOfDeployment dep la c kn
+    let g := kn.lqrGateFrac * p.syncErrGate
+    let b := kn.speedBound * (c.missed * dep.rate)
+    let q := staticPrice R (EvalWeights.ofWeights c)
+    let x := n / dep.rate
+    n ≤ p.playout.lagFrames ↔ x ≤ g ∧ x * (c.latency + q*x) ≤ b ∧ (b = 0 → x = 0) := by
+  intro p g b q x
+  have hg : 0 ≤ g := mul_nonneg hk.lqrGateFrac_pos.le (tightParams_syncErrGate_nonneg dep la c hk)
+  have hl : 0 ≤ (c.latency : ℝ) := c.latency.coe_nonneg
+  have hq : 0 ≤ q := lagQuadratic_nonneg R c
+  have hb : 0 ≤ b := mul_nonneg hk.speedBound_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+  let d := restartLag g (c.latency : ℝ) q b
+  have hd : 0 ≤ d := (restartLag_iff le_rfl hg hl hq hb).mpr
+    ⟨hg, by rw [zero_mul]; exact hb, fun _ => rfl⟩
+  have hx : 0 ≤ x := div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
+  change n ≤ ⌊dep.rate * d⌋₊ ↔ _
+  rw [Nat.le_floor_iff (mul_nonneg dep.rate_pos.le hd), mul_comm dep.rate,
+    ← div_le_iff₀ dep.rate_pos]
+  exact restartLag_iff hx hg hl hq hb
+
+/-- Bound the extra lag relative to the first, speed-clipped proposal.
+If neither attempt plays, there is no position change to charge here.
+The missed frame is counted separately by the input check. -/
+theorem playSampleStep_retry_lag (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (guard : ℝ → Bool)
     (i k : ℕ) (z : ℝ) (h : k ≠ i + 1) :
     let lo := z + (1 + u)
     let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
-    (playSampleStep u gain guard target (some (i,z)) k).2.isSome ↔
+    let a := max lo (min hi target)
+    let y := (playSampleStep u ctrl guard target (some (i,z)) k).2.getD a
+    max 0 (a - y) ≤ (ctrl.lagFrames : ℝ) := by
+  intro lo hi a y
+  have hn : (0 : ℝ) ≤ ctrl.lagFrames := Nat.cast_nonneg _
+  let b := resumeFallback ctrl.lagFrames lo hi target
+  have hab : a - b ≤ (ctrl.lagFrames : ℝ) := by
+    have hb : lo ≤ b := le_max_left _ _
+    have ht : target - ctrl.lagFrames ≤ b := by
+      change target - ctrl.lagFrames ≤ max lo (max 0
+        (if AlgScalar.lt hi target then target else target - ctrl.lagFrames))
+      refine le_max_of_le_right (le_max_of_le_right ?_)
+      split
+      · exact sub_le_self target hn
+      · exact le_rfl
+    exact sub_le_iff_le_add'.mpr (max_le (hb.trans (le_add_of_nonneg_right hn))
+      ((min_le_right hi target).trans (sub_le_iff_le_add.mp ht)))
+  refine max_le hn ?_
+  unfold y
+  simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
+  change a - (if guard a then (some (k,a), some a) else
+    if guard b then (some (k,b), some b) else (some (i,z), none)).2.getD a ≤ _
+  split_ifs
+  · exact (sub_self a).le.trans hn
+  · exact hab
+  · exact (sub_self a).le.trans hn
+
+/-- At any gap the additional nominal delay incurred by a retry is
+inside both the timing gate and the marginal price budget. This bounds
+the immediate command, without predicting how long the delay will last. -/
+theorem tightParams_retry_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+    (target : ℝ) (guard : ℝ → Bool) (i k : ℕ) (z : ℝ) (h : k ≠ i + 1) :
+    let p := tightParamsOfDeployment dep la c kn
+    let a := max (z + (1 + kn.speedBound))
+      (min (z + ((k - i : ℕ) : ℝ) * (1 + kn.speedBound)) target)
+    let y := (playSampleStep kn.speedBound p.playout guard target (some (i,z)) k).2.getD a
+    let d := max 0 (a - y) / dep.rate
+    let q := staticPrice R (EvalWeights.ofWeights c)
+    d ≤ kn.lqrGateFrac * p.syncErrGate ∧
+      d * (c.latency + q*d) ≤ kn.speedBound * (c.missed * dep.rate) := by
+  intro p a y d q
+  let x := (p.playout.lagFrames : ℝ) / dep.rate
+  have hx := (tightParams_lagFrames_iff dep la c hk p.playout.lagFrames).mp le_rfl
+  have hd : 0 ≤ d := div_nonneg (le_max_left _ _) dep.rate_pos.le
+  have hdx : d ≤ x := div_le_div_of_nonneg_right
+    (playSampleStep_retry_lag kn.speedBound p.playout target guard i k z h) dep.rate_pos.le
+  have hq : 0 ≤ q := lagQuadratic_nonneg R c
+  exact ⟨hdx.trans hx.1, (mul_le_mul hdx
+    (add_le_add le_rfl (mul_le_mul_of_nonneg_left hdx hq))
+    (add_nonneg c.latency.coe_nonneg (mul_nonneg hq hd)) (hd.trans hdx)).trans hx.2.1⟩
+
+/-- At a gap, the clipped and full target are still possible. When
+the target is within the ceiling, a retry can also use the priced lag,
+subject to monotonicity, nonnegativity and the same guard. -/
+theorem playSampleStep_resume_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (guard : ℝ → Bool)
+    (i k : ℕ) (z : ℝ) (h : k ≠ i + 1) :
+    let lo := z + (1 + u)
+    let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
+    (playSampleStep u ctrl guard target (some (i,z)) k).2.isSome ↔
       guard (max lo (min hi target)) ∨ guard (max lo (max 0 target)) ∨
-        target ≤ hi ∧ guard (max lo 0) := by
+        target ≤ hi ∧ guard (max lo (max 0 (target - ctrl.lagFrames))) := by
   intro lo hi
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
   let a := max lo (min hi target)
-  let b := resumeFallback lo hi target
+  let b := resumeFallback ctrl.lagFrames lo hi target
   have eq : (if guard a then (some (k,a), some a) else
         if guard b then (some (k,b), some b) else (some (i,z), none)).2.isSome ↔
       guard a ∨ guard b := by
     split_ifs <;> simp_all
   refine eq.trans ?_
-  change guard a ∨ guard (max lo (if AlgScalar.lt hi target then max 0 target else 0)) ↔ _
+  change guard a ∨ guard (max lo (max 0
+    (if AlgScalar.lt hi target then target else target - ctrl.lagFrames))) ↔ _
   rcases lt_or_ge hi target with ht | ht
   · rw [ite_eq_left (show AlgScalar.lt hi target = true from decide_eq_true ht)]
     simp only [not_le.mpr ht, false_and, or_false, a]
@@ -83,23 +232,25 @@ theorem playSampleStep_resume_iff (u gain target : ℝ) (guard : ℝ → Bool)
     fun hx => (not_lt.mpr ht) (of_decide_eq_true hx))]
   simp only [a, min_eq_right ht, ht, true_and]
   rcases le_total target 0 with hn | hn
-  · rw [max_eq_left hn, or_self]
+  · have he : target - ctrl.lagFrames ≤ 0 :=
+      (sub_le_self target (Nat.cast_nonneg _)).trans hn
+    rw [max_eq_left he, max_eq_left hn, or_self]
   · rw [max_eq_right hn, ← or_assoc, or_self]
 
-private theorem candidateFailure_agrees (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+private theorem candidateFailure_agrees (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
     (cache delivered guard : ℝ → Bool) (hs : ∀ x, guard x → cache x) :
-    InputCheck.agrees (.fresh (candidateFailure u gain target last k cache delivered guard))
-      (playSampleStep u gain guard target last k).2 := by
-  obtain ⟨h₁,h₂⟩ := availablePosition_spec u gain target last k cache guard hs
+    InputCheck.agrees (.fresh (candidateFailure u ctrl target last k cache delivered guard))
+      (playSampleStep u ctrl guard target last k).2 := by
+  obtain ⟨h₁,h₂⟩ := availablePosition_spec u ctrl target last k cache guard hs
   unfold candidateFailure InputCheck.agrees
-  cases hx : availablePosition u gain target last k cache with
+  cases hx : availablePosition u ctrl target last k cache with
   | none =>
-    have hn : ¬ (playSampleStep u gain guard target last k).2.isSome :=
+    have hn : ¬ (playSampleStep u ctrl guard target last k).2.isSome :=
       fun h => by have := h₁ h; simp [hx] at this
     split_ifs <;> simp [hn]
   | some x =>
-    have he : (availablePosition u gain target last k guard).isSome =
-        (playSampleStep u gain guard target last k).2.isSome := rfl
+    have he : (availablePosition u ctrl target last k guard).isSome =
+        (playSampleStep u ctrl guard target last k).2.isSome := rfl
     simp only [he, InputCheck.fresh.injEq]
     split
     · rename_i hp
@@ -117,7 +268,7 @@ def previousProposal (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
   match st.capRef with
   | none => init
   | some (ref, read, _) =>
-    runPlayStep tp.knobs.speedBound tp.lqrGain
+    runPlayStep tp.knobs.speedBound tp.playout
       (stepAskedGuard cfg tp h st r orig ref read)
       (stepAskedTarget cfg tp h st r orig ref read) start init (k - start)
 
@@ -136,19 +287,19 @@ private theorem checkBlock_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams �
     let g := stepAskedGuard cfg tp h st r orig ref read
     let t := stepAskedTarget cfg tp h st r orig ref read
     let u := tp.knobs.speedBound
-    let gain := tp.lqrGain
+    let ctrl := tp.playout
     let init := assocGet st.lastPlayed r none
-    let last := runPlayStep u gain g t start init j
+    let last := runPlayStep u ctrl g t start init j
     let k := start + j
-    let why := candidateFailure u gain (t k) last k (candPlayableK tp.lookahead st.held)
+    let why := candidateFailure u ctrl (t k) last k (candPlayableK tp.lookahead st.held)
       delivered (g k)
-    let res := foldPlayStep u gain g t (init, []) (List.range' start len)
+    let res := foldPlayStep u ctrl g t (init, []) (List.range' start len)
     InputCheck.agrees (.fresh why) (playAt res.2.reverse k) := by
-  intro g t u gain init last k why res
-  obtain ⟨_,emitted,he,_,hplay⟩ := foldPlayStep_range' u gain g t start len init []
+  intro g t u ctrl init last k why res
+  obtain ⟨_,emitted,he,_,hplay⟩ := foldPlayStep_range' u ctrl g t start len init []
   change res.2.reverse = _ at he
   rw [he, List.reverse_nil, List.nil_append, hplay j hj]
-  refine candidateFailure_agrees u gain (t k) last k _ delivered (g k) ?_
+  refine candidateFailure_agrees u ctrl (t k) last k _ delivered (g k) ?_
   intro x hx
   unfold g stepAskedGuard at hx
   rw [Bool.and_eq_true] at hx

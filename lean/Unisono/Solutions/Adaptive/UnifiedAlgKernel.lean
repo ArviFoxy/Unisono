@@ -151,6 +151,11 @@ structure TightKnobs (K : Type) where
   /-- Resampler speed bound `u ∈ [0, 1)`. -/
   speedBound : K
 
+/-- Per-sample regulator settings. The lag is in whole capture frames. -/
+structure Playout (K : Type) where
+  gain : K
+  lagFrames : Nat
+
 /-- Derived lane budgets, timer period, and LQR regulator gains computed solely from `AlgConfig`,
 `lookahead`, all 6 objective weights `w`, and `knobs : TightKnobs K`. -/
 structure DerivedParams (K : Type) where
@@ -173,7 +178,7 @@ structure DerivedParams (K : Type) where
   arqReserve : Nat
   cacheCap : Nat
   grace : Nat
-  lqrGain : K
+  playout : Playout K
   syncErrGate : K
   syncBudget : K
   fenceAge : K
@@ -356,6 +361,20 @@ def admissionRadius (R : Nat) (rate maxLat : K) (w : EvalWeights K) : K :=
     sMin maxLat (sDiv (AlgScalar.sqrt (sDiv (sMul w.missed rate) cost)) (sQ 2 1))
   else maxLat
 
+/-- Budget an earlier restart against the cost of carrying delay while
+catching up at speed u. For lag d, the marginal price in that calculation
+is (linear + quadratic * d) * d / u. Use the smaller of the gate and
+the nonnegative break-even root, rationalized for small quadratic prices.
+This prices a decision without assuming the receiver can catch up. -/
+def restartLag (gate linear quadratic budget : K) : K :=
+  if AlgScalar.lt s0 budget then
+    let twice := sAdd budget budget
+    let root := AlgScalar.sqrt (sAdd (sMul linear linear)
+      (sMul (sAdd quadratic quadratic) twice))
+    let den := sAdd linear root
+    if AlgScalar.lt s0 den then sMin gate (sDiv twice den) else gate
+  else s0
+
 /-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 6 objective weights `w`,
 and explicit `knobs : TightKnobs K` (zero hardcoded non-physical magic constants). -/
 def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
@@ -402,6 +421,9 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
       sMin knobs.maxLat
         (sMul (sQ 1 2) (AlgScalar.sqrt (sDiv (sMul w.missed cfg.rate) posW)))
     else knobs.maxLat
+  let lag := restartLag (sMul knobs.lqrGateFrac syncErrGate) w.latency
+    (staticPrice R w) (sMul knobs.speedBound (sMul w.missed cfg.rate))
+  let playout : Playout K := ⟨lqrGain, AlgScalar.floorNat (sMul cfg.rate lag)⟩
   -- Tight derived fence age and pong RTT cap (100% derived from `TightKnobs`, zero magic constants!):
   let fenceAge : K := sMin knobs.syncWin
     (sAdd (sMul (sQ 2 1) knobs.syncUpdatePeriod) (sMul (sQ 2 1) knobs.maxLat))
@@ -423,7 +445,7 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     pingMsgs, pongMsgs, syncMsgs, fbMsgs
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
-    fecK, fecParities, arqPaced, arqReserve, cacheCap, grace, lqrGain, syncErrGate
+    fecK, fecParities, arqPaced, arqReserve, cacheCap, grace, playout, syncErrGate
     syncBudget := admissionRadius R cfg.rate knobs.maxLat w
     fenceAge, pongRttCap, syncSlopeCap }
 
@@ -1455,21 +1477,22 @@ theorem chooseLevelsHystList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p 
 /-! ### Component 4: Speed-bounded LQR playout regulator with synced-clock hard deadline -/
 
 /-- After a gap, the target itself is useful as a second attempt only
-if it exceeds the speed-limited position. Otherwise retry the earliest
-monotone position. Both attempts must pass the same playout guard. -/
-def resumeFallback (lo hi target : K) : K :=
-  sMax lo (if AlgScalar.lt hi target then sMax s0 target else s0)
+if it exceeds the speed-limited position. Otherwise back off by at most
+the priced lag. Both attempts must pass the same playout guard. -/
+def resumeFallback (lag : Nat) (lo hi target : K) : K :=
+  let earlier := sSub target (AlgScalar.ofNat lag)
+  sMax lo (sMax s0 (if AlgScalar.lt hi target then target else earlier))
 
 /-- A continuous step follows the speed-bounded regulator. After a gap
 try the target clipped to the interval from the minimum monotone restart
 to the speed ceiling across the gap, then try the alternate position. -/
-def playSampleStep (u gain : K) (guard : K → Bool) (target : K)
+def playSampleStep (u : K) (ctrl : Playout K) (guard : K → Bool) (target : K)
     (last : Option (Nat × K)) (k : Nat) : Option (Nat × K) × Option K :=
   match last with
   | some (kLast, xLast) =>
       if k == kLast + 1 then
         let pred := sAdd xLast s1
-        let corr := sMul gain (sSub target pred)
+        let corr := sMul ctrl.gain (sSub target pred)
         let clamped := sMax (sNeg u) (sMin u corr)
         let cand := sAdd pred clamped
         if guard cand then (some (k, cand), some cand)
@@ -1481,7 +1504,7 @@ def playSampleStep (u gain : K) (guard : K → Bool) (target : K)
         let lockCand := sMax minMono (sMin lockHi target)
         if guard lockCand then (some (k, lockCand), some lockCand)
         else
-          let fresh := resumeFallback minMono lockHi target
+          let fresh := resumeFallback ctrl.lagFrames minMono lockHi target
           if guard fresh then (some (k, fresh), some fresh)
           else (last, none)
   | none =>
@@ -1802,7 +1825,7 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
             let target := if AlgScalar.lt tgtOld swF then tgtOld
               else sAdd refF (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
             let (nextLast, played?) :=
-              playSampleStep kn.speedBound p.lqrGain guard target acc.1 k
+              playSampleStep kn.speedBound p.playout guard target acc.1 k
             match played? with
             | some x => (nextLast, (k, x) :: acc.2)
             | none => (nextLast, acc.2)) (initLast, [])

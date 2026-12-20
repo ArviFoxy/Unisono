@@ -2334,19 +2334,19 @@ private theorem measurable_candPlayableK (la : ℕ)
   exact (Measurable.of_discrete (f := fun q : List (ℕ × ℕ) × ℕ × Bool =>
     candWindow la q.2.1 q.2.2 q.1)).comp (hh.prodMk (hbase.prodMk hfrac))
 
-private theorem measurable_playSampleStep (u gain : ℝ)
+private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
     {guard : β → ℝ → Bool} {tgt : β → ℝ} {last : β → Option (ℕ × ℝ)} {k : β → ℕ}
     (hg : Measurable fun p : β × ℝ => guard p.1 p.2) (ht : Measurable tgt)
     (hl : Measurable last) (hk : Measurable k) :
-    Measurable fun b => playSampleStep u gain (guard b) (tgt b) (last b) (k b) := by
-  have heq : (fun b => playSampleStep u gain (guard b) (tgt b) (last b) (k b))
+    Measurable fun b => playSampleStep u ctrl (guard b) (tgt b) (last b) (k b) := by
+  have heq : (fun b => playSampleStep u ctrl (guard b) (tgt b) (last b) (k b))
       = fun b => (last b).elim
           (if AlgScalar.lt (tgt b) s0 then (none, none)
             else if guard b (tgt b) then (some (k b, tgt b), some (tgt b)) else (none, none))
           (fun q =>
             if (k b == q.1 + 1) = true then
               let pred := sAdd q.2 s1
-              let cand := sAdd pred (sMax (sNeg u) (sMin u (sMul gain (sSub (tgt b) pred))))
+              let cand := sAdd pred (sMax (sNeg u) (sMin u (sMul ctrl.gain (sSub (tgt b) pred))))
               if guard b cand then (some (k b, cand), some cand) else (some q, none)
             else
               let gapF := AlgScalar.ofNat (k b - q.1)
@@ -2355,7 +2355,7 @@ private theorem measurable_playSampleStep (u gain : ℝ)
               let lockCand := sMax minMono (sMin lockHi (tgt b))
               if guard b lockCand then (some (k b, lockCand), some lockCand)
               else
-                let fresh := resumeFallback minMono lockHi (tgt b)
+                let fresh := resumeFallback ctrl.lagFrames minMono lockHi (tgt b)
                 if guard b fresh then (some (k b, fresh), some fresh) else (some q, none)) := by
     funext b; cases last b <;> rfl
   rw [heq]
@@ -2374,7 +2374,7 @@ private theorem measurable_playSampleStep (u gain : ℝ)
     · have hpred := hxl.add_const (1 : ℝ)
       have hcand := hpred.add
         ((measurable_const (a := -u)).max
-          ((measurable_const (a := u)).min ((ht'.sub hpred).const_mul gain)))
+          ((measurable_const (a := u)).min ((ht'.sub hpred).const_mul ctrl.gain)))
       exact measurable_cond' (hg.comp (hb.prodMk hcand))
         ((measurable_some.comp (hk'.prodMk hcand)).prodMk (measurable_some.comp hcand))
         ((measurable_some.comp measurable_snd).prodMk measurable_const)
@@ -2383,8 +2383,9 @@ private theorem measurable_playSampleStep (u gain : ℝ)
       have hminM := hxl.add_const (1 + u)
       have hhi := hxl.add (hgap.mul_const (1 + u))
       have hlc := hminM.max (hhi.min ht')
-      have hfr := hminM.max (measurable_cond' (measurable_sLt hhi ht')
-        ((measurable_const (a := (0 : ℝ))).max ht') (measurable_const (a := (0 : ℝ))))
+      have halt := measurable_cond' (measurable_sLt hhi ht') ht'
+        (ht'.sub_const (ctrl.lagFrames : ℝ))
+      have hfr := hminM.max ((measurable_const (a := (0 : ℝ))).max halt)
       refine measurable_cond' (hg.comp (hb.prodMk hlc))
         ((measurable_some.comp (hk'.prodMk hlc)).prodMk (measurable_some.comp hlc)) ?_
       exact measurable_cond' (hg.comp (hb.prodMk hfr))
@@ -2697,7 +2698,7 @@ private def stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
   let target := if AlgScalar.lt tgtOld swF then tgtOld
     else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
-  let res := playSampleStep p.knobs.speedBound p.lqrGain
+  let res := playSampleStep p.knobs.speedBound p.playout
     (stepAskedPlayGuard cfg p held ref refRead lvlOld lvlNew swF syncedOut) target acc.1 k
   res.2.elim (res.1, acc.2) fun x => (res.1, (k, x) :: acc.2)
 
@@ -2784,7 +2785,7 @@ private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : Deri
               cfg.capBufDur) cfg.rate))))
         (measurable_sLe hswFw
           (measurable_snd.add_const (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))))
-  have hres := measurable_playSampleStep p.knobs.speedBound p.lqrGain
+  have hres := measurable_playSampleStep p.knobs.speedBound p.playout
     (guard := fun u : U => stepAskedPlayGuard cfg p u.1.1.1 u.1.1.2.1 u.1.1.2.2.1 u.1.1.2.2.2.1
       u.1.1.2.2.2.2.1 u.1.1.2.2.2.2.2.1 (soFn u))
     hguard htgt (measurable_fst.comp hacc) hk
@@ -3048,7 +3049,7 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
         funext acc k
         unfold stepAskedPlayStep stepAskedPlayGuard
         dsimp only
-        generalize playSampleStep p.knobs.speedBound p.lqrGain _ _ acc.1 k = pr
+        generalize playSampleStep p.knobs.speedBound p.playout _ _ acc.1 k = pr
         rcases pr with ⟨nl, p?⟩
         cases p? <;> rfl
   · simp only [hs, ↓reduceIte]
@@ -3070,7 +3071,7 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
                 funext acc k
                 unfold stepAskedPlayStep stepAskedPlayGuard
                 dsimp only
-                generalize playSampleStep p.knobs.speedBound p.lqrGain _ _ acc.1 k = pr
+                generalize playSampleStep p.knobs.speedBound p.playout _ _ acc.1 k = pr
                 rcases pr with ⟨nl, p?⟩
                 cases p? <;> rfl
 

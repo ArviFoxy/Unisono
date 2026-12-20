@@ -175,9 +175,9 @@ private theorem startupClock (dep : Deployment H R) (la : ℕ+) (c : Weights)
   · exact (mul_le_mul_of_nonneg_left (le_max_right _ _) (hostPairClockRate_nonneg dep p h)).trans
       (mul_le_mul_of_nonneg_right (hostPairClockRate_le_tightSkewSlope dep p h) (le_max_left _ _))
 
-private theorem negativeInitialTarget {u gain target : ℝ} {last : Option (ℕ × ℝ)} {k : ℕ}
+private theorem negativeInitialTarget {u : ℝ} {ctrl : Playout ℝ} {target : ℝ} {last : Option (ℕ × ℝ)} {k : ℕ}
     {cache delivered guard : ℝ → Bool}
-    (h : candidateFailure u gain target last k cache delivered guard = some .startup) :
+    (h : candidateFailure u ctrl target last k cache delivered guard = some .startup) :
     target < 0 := by
   unfold candidateFailure at h
   split at h

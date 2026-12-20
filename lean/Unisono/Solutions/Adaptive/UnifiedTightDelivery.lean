@@ -2225,11 +2225,11 @@ variable [DecidableEq H]
 
 /-- Deterministic interior continuous-triple pace-change cap (symbolic in `dep, lookahead, c, knobs`):
 inside a single playback block `b`, `|t₂ - t₁ - 1| = |1/(1+s) - 1| ≤ 1/999`, so
-`|(z - y) - (y - x)| ≤ min (2 * u) (tp.lqrGain * (1 / 999 + u))`. -/
+`|(z - y) - (y - x)| ≤ min (2 * u) (tp.playout.gain * (1 / 999 + u))`. -/
 def tightInteriorPaceCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
   min (2 * knobs.speedBound)
-    ((tightParamsOfDeployment dep lookahead c knobs).lqrGain * (1 / 999 + knobs.speedBound))
+    ((tightParamsOfDeployment dep lookahead c knobs).playout.gain * (1 / 999 + knobs.speedBound))
 
 /-- Deterministic upper bound on `paceChangeSq` for ANY continuous triple `(k, k+1, k+2)` of
 `unifiedTightSolution`: `≤ (2 * u)²` unconditionally (and `≤ tightInteriorPaceCap²` inside any
@@ -2270,17 +2270,17 @@ theorem unifiedTightSolution_paceChangeSq_le_step (dep : Deployment H R) (lookah
 /-- **Interior continuous-triple pace-change bound (`unifiedTightSolution_interior_paceChangeSq_le`):**
 whenever `k, k + 1, k + 2` all lie inside the SAME output block `b` (all emitted during the same
 `stepAsked` call), `paceChangeSq plays r k ≤ (tightInteriorPaceCap dep lookahead c knobs)²`! -/
-private theorem foldPlayStep_cont_triple_pace {u gain : ℝ} (hu : 0 ≤ u) (hgain : 0 ≤ gain)
+private theorem foldPlayStep_cont_triple_pace {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (hgain : 0 ≤ ctrl.gain)
     (g : ℕ → ℝ → Bool) (t : ℕ → ℝ) (k : ℕ) {x y z : ℝ} :
     ∀ (outs : List ℕ) (init : Option (ℕ × ℝ) × List (ℕ × ℝ)),
       outs.Pairwise (· < ·) →
       (∀ q ∈ init.2, q.1 < outs.headD (k + 3)) →
       (∀ a, init.1 = some a → a.1 < outs.headD (k + 3)) →
       k ∈ outs → k + 1 ∈ outs → k + 2 ∈ outs →
-      (k, x) ∈ (foldPlayStep u gain g t init outs).2 →
-      (k + 1, y) ∈ (foldPlayStep u gain g t init outs).2 →
-      (k + 2, z) ∈ (foldPlayStep u gain g t init outs).2 →
-      |(z - y) - (y - x)| ≤ min (2 * u) (gain * (|t (k + 2) - t (k + 1) - 1| + u)) := by
+      (k, x) ∈ (foldPlayStep u ctrl g t init outs).2 →
+      (k + 1, y) ∈ (foldPlayStep u ctrl g t init outs).2 →
+      (k + 2, z) ∈ (foldPlayStep u ctrl g t init outs).2 →
+      |(z - y) - (y - x)| ≤ min (2 * u) (ctrl.gain * (|t (k + 2) - t (k + 1) - 1| + u)) := by
   intro outs
   induction outs with
   | nil => intro _ _ _ _ hk; cases hk
@@ -2289,11 +2289,11 @@ private theorem foldPlayStep_cont_triple_pace {u gain : ℝ} (hu : 0 ≤ u) (hga
       have hpw_cons := List.pairwise_cons.mp hpw
       have hrest_pw : rest.Pairwise (· < ·) := hpw_cons.2
       simp only [foldPlayStep, List.foldl_cons] at hx hy hz
-      set res := playSampleStep u gain (g a) (t a) init.1 a
+      set res := playSampleStep u ctrl (g a) (t a) init.1 a
       have hhead_lt : ∀ q ∈ init.2, q.1 < a := fun q hq => by simpa using hinit_l q hq
       have hres_fst_le : ∀ b, res.1 = some b → b.1 ≤ a := by
         intro b hb
-        have hp := (playSampleStep_props (gain := gain) hu (g a) (t a) init.1 a).1
+        have hp := (playSampleStep_props (ctrl := ctrl) hu (g a) (t a) init.1 a).1
         cases hr2 : res.2 with
         | none =>
             rw [hr2] at hp; rw [hp] at hb
@@ -2338,14 +2338,14 @@ private theorem foldPlayStep_cont_triple_pace {u gain : ℝ} (hu : 0 ≤ u) (hga
                 subst hc_eq
                 -- Uniquely extract `res.2 = some x`, `res1.2 = some y`, `res2.2 = some z`!
                 have hnot_in_rest : ∀ {j : ℕ} {v : ℝ} (ls : List ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
-                    (∀ m ∈ ls, j < m) → (j, v) ∈ (foldPlayStep u gain g t acc ls).2 → (j, v) ∈ acc.2 := by
+                    (∀ m ∈ ls, j < m) → (j, v) ∈ (foldPlayStep u ctrl g t acc ls).2 → (j, v) ∈ acc.2 := by
                   intro j v ls
                   induction ls with
                   | nil => intro acc _ h; exact h
                   | cons m ms ihm =>
                       intro acc hlt hm
                       simp only [foldPlayStep, List.foldl_cons] at hm
-                      set r0 := playSampleStep u gain (g m) (t m) acc.1 m
+                      set r0 := playSampleStep u ctrl (g m) (t m) acc.1 m
                       have hrec := ihm (match r0.2 with | some w => (r0.1, (m, w) :: acc.2) | none => (r0.1, acc.2))
                         (fun m' hm' => hlt m' (List.mem_cons_of_mem m hm')) hm
                       cases hr0 : r0.2 with
@@ -2358,9 +2358,9 @@ private theorem foldPlayStep_cont_triple_pace {u gain : ℝ} (hu : 0 ≤ u) (hga
                             omega
                           · exact htl
                 set acc1 := match res.2 with | some v => (res.1, (k, v) :: init.2) | none => (res.1, init.2)
-                set res1 := playSampleStep u gain (g (k + 1)) (t (k + 1)) acc1.1 (k + 1)
+                set res1 := playSampleStep u ctrl (g (k + 1)) (t (k + 1)) acc1.1 (k + 1)
                 set acc2 := match res1.2 with | some v => (res1.1, (k + 1, v) :: acc1.2) | none => (res1.1, acc1.2)
-                set res2 := playSampleStep u gain (g (k + 2)) (t (k + 2)) acc2.1 (k + 2)
+                set res2 := playSampleStep u ctrl (g (k + 2)) (t (k + 2)) acc2.1 (k + 2)
                 set acc3 := match res2.2 with | some v => (res2.1, (k + 2, v) :: acc2.2) | none => (res2.1, acc2.2)
                 have hkx : (k, x) ∈ acc1.2 := by
                   refine hnot_in_rest ((k + 1) :: (k + 2) :: rest2) acc1 ?_ hx
@@ -2381,7 +2381,7 @@ private theorem foldPlayStep_cont_triple_pace {u gain : ℝ} (hu : 0 ≤ u) (hga
                       · injection heq with _ hv; rw [hv]
                       · have := hhead_lt (k, x) htl; omega
                 have hacc1_fst : acc1.1 = some (k, x) := by
-                  have hp := (playSampleStep_props (gain := gain) hu (g k) (t k) init.1 k).1
+                  have hp := (playSampleStep_props (ctrl := ctrl) hu (g k) (t k) init.1 k).1
                   rw [hres_x] at hp; dsimp only [acc1]; rw [hres_x]; exact hp
                 have hky : (k + 1, y) ∈ acc2.2 := by
                   refine hnot_in_rest ((k + 2) :: rest2) acc2 ?_ hy
@@ -2406,7 +2406,7 @@ private theorem foldPlayStep_cont_triple_pace {u gain : ℝ} (hu : 0 ≤ u) (hga
                         · have : k + 1 = k := congrArg Prod.fst heq2; omega
                         · have := hhead_lt (k + 1, y) htl2; omega
                 have hacc2_fst : acc2.1 = some (k + 1, y) := by
-                  have hp := (playSampleStep_props (gain := gain) hu (g (k + 1)) (t (k + 1)) acc1.1 (k + 1)).1
+                  have hp := (playSampleStep_props (ctrl := ctrl) hu (g (k + 1)) (t (k + 1)) acc1.1 (k + 1)).1
                   rw [hres1_y] at hp; dsimp only [acc2]; rw [hres1_y]; exact hp
                 have hkz : (k + 2, z) ∈ acc3.2 := by
                   refine hnot_in_rest rest2 acc3 (fun m hm => hpw2.1 m hm) hz
@@ -2432,9 +2432,9 @@ private theorem foldPlayStep_cont_triple_pace {u gain : ℝ} (hu : 0 ≤ u) (hga
                           rcases List.mem_cons.mp htl1 with heq0 | htl0
                           · have : k + 2 = k := congrArg Prod.fst heq0; omega
                           · have := hhead_lt (k + 2, z) htl0; omega
-                have hres1' : (playSampleStep u gain (g (k + 1)) (t (k + 1))
+                have hres1' : (playSampleStep u ctrl (g (k + 1)) (t (k + 1))
                     (some (k, x)) (k + 1)).2 = some y := hacc1_fst ▸ hres1_y
-                have hres2' : (playSampleStep u gain (g (k + 2)) (t (k + 2))
+                have hres2' : (playSampleStep u ctrl (g (k + 2)) (t (k + 2))
                     (some (k + 1, y)) (k + 2)).2 = some z := hacc2_fst ▸ hres2_z
                 exact playSampleStep_cont_pace_change hu hgain (g (k + 1)) (g (k + 2))
                   (t (k + 1)) (t (k + 2)) k hres1' hres2'
@@ -2505,7 +2505,7 @@ private theorem stepAsked_plays_mem_foldPlayStep (cfg : AlgConfig H R ℝ) (p : 
       if AlgScalar.lt tgtOld swF then tgtOld
       else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
     ∀ q ∈ (stepAsked cfg p h st now r outs rep).plays,
-      q ∈ (foldPlayStep p.knobs.speedBound p.lqrGain
+      q ∈ (foldPlayStep p.knobs.speedBound p.playout
         (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf
         (assocGet st.lastPlayed r none, []) outs).2 := by
   intro orig1 sp lvlOld lvlNew swF tgtOf q hq
@@ -2515,11 +2515,11 @@ private theorem stepAsked_plays_mem_foldPlayStep (cfg : AlgConfig H R ℝ) (p : 
   have hfold_eq : ∀ (g : ℕ → ℝ → Bool) (t : ℕ → ℝ) (init : Option (ℕ × ℝ) × List (ℕ × ℝ))
       (ks : List ℕ),
       ks.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) k =>
-          let (nl, pl) := playSampleStep p.knobs.speedBound p.lqrGain (g k) (t k) acc.1 k
+          let (nl, pl) := playSampleStep p.knobs.speedBound p.playout (g k) (t k) acc.1 k
           match pl with
           | some v => (nl, (k, v) :: acc.2)
           | none => (nl, acc.2)) init
-        = foldPlayStep p.knobs.speedBound p.lqrGain g t init ks := by
+        = foldPlayStep p.knobs.speedBound p.playout g t init ks := by
     intro g t init ks
     unfold foldPlayStep
     rfl
@@ -2764,7 +2764,7 @@ theorem unifiedTightSolution_block_interior_atMostOne_gt (dep : Deployment H R) 
                       simpa [st, hhost] using ha)
                   rw [hnx0] at ha_lt
                   exact ha_lt
-                have hgain_nn : 0 ≤ tp.lqrGain := by
+                have hgain_nn : 0 ≤ tp.playout.gain := by
                   unfold tp tightParamsOfDeployment deriveParams
                   dsimp only
                   change 0 ≤ min (1 / ((max 1 cfg.capBlock : ℕ) : ℝ))

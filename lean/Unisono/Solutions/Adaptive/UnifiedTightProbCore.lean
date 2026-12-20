@@ -156,10 +156,11 @@ theorem playSampleStep_track_ball {u g x₀ f₀ t₁ δ : ℝ}
     exact ⟨(neg_le_neg (le_max_left _ _)).trans hlo, hhi.trans (le_max_right _ _)⟩
 
 /-- Lifts `playSampleStep_track_ball` directly to a played continuous step of `playSampleStep`. -/
-theorem playSampleStep_track_ball_of_eq {u g : ℝ} {guard : ℝ → Bool} {t₁ x₀ x₁ f₀ δ : ℝ}
-    {k : ℕ} (hu : 0 < u) (hg0 : 0 < g) (hg1 : g ≤ 1) (hδ : |δ| ≤ u / 2)
-    (hstep : (playSampleStep u g guard t₁ (some (k, x₀)) (k + 1)).2 = some x₁) :
-    |x₁ - (f₀ + 1 + δ)| ≤ max |x₀ - f₀| (|t₁ - (f₀ + 1 + δ)| + |δ| / g) := by
+theorem playSampleStep_track_ball_of_eq {u : ℝ} {ctrl : Playout ℝ}
+    {guard : ℝ → Bool} {t₁ x₀ x₁ f₀ δ : ℝ} {k : ℕ}
+    (hu : 0 < u) (hg0 : 0 < ctrl.gain) (hg1 : ctrl.gain ≤ 1) (hδ : |δ| ≤ u / 2)
+    (hstep : (playSampleStep u ctrl guard t₁ (some (k, x₀)) (k + 1)).2 = some x₁) :
+    |x₁ - (f₀ + 1 + δ)| ≤ max |x₀ - f₀| (|t₁ - (f₀ + 1 + δ)| + |δ| / ctrl.gain) := by
   unfold playSampleStep at hstep
   simp only [beq_self_eq_true, ↓reduceIte] at hstep
   split_ifs at hstep with hgd

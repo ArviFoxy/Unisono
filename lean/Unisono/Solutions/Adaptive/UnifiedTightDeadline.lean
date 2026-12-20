@@ -115,10 +115,10 @@ theorem tightParams_tick_eq_of_gt_two [DecidableEq H] (dep : Deployment H R) (lo
   rw [ite_eq_left hgt]
   rfl
 
-/-- Derived LQR proportional gain `p.lqrGain` is always nonnegative. -/
+/-- Derived LQR proportional gain `p.playout.gain` is always nonnegative. -/
 theorem tightParams_lqrGain_nonneg [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) :
-    0 ≤ (tightParamsOfDeployment dep lookahead c knobs).lqrGain := by
+    0 ≤ (tightParamsOfDeployment dep lookahead c knobs).playout.gain := by
   unfold tightParamsOfDeployment deriveParams
   dsimp only
   refine le_min ?_ ?_
@@ -592,9 +592,9 @@ end TimerSpacingAndNonZeno
 section GuardLockstepAndPace
 
 /-- Whenever `playSampleStep` emits `some x`, `guard x = true` MUST hold. -/
-theorem playSampleStep_guard_true {u gain : ℝ} (guard : ℝ → Bool) (target : ℝ)
+theorem playSampleStep_guard_true {u : ℝ} {ctrl : Playout ℝ} (guard : ℝ → Bool) (target : ℝ)
     (last : Option (ℕ × ℝ)) (k : ℕ) {x : ℝ}
-    (hx : (playSampleStep u gain guard target last k).2 = some x) :
+    (hx : (playSampleStep u ctrl guard target last k).2 = some x) :
     guard x = true := by
   cases last with
   | none =>
@@ -611,9 +611,9 @@ when resuming after a gap (`k ≠ kLast + 1`) from `last = some (kLast, xLast)` 
   `y ≤ xLast + (k - kLast) * (1 + u)` (whenever `1 ≤ k - kLast`), so the extra skip beyond the
   already-counted muted samples is at most `(k - kLast) * u` (ZERO `L_hard * rate` jump!).
 - Otherwise it falls back to `fresh` (still satisfying `guard fresh = true`). -/
-theorem playSampleStep_lockstep_or_fresh {u gain : ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool)
+theorem playSampleStep_lockstep_or_fresh {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool)
     (target : ℝ) {kLast k : ℕ} {xLast y : ℝ} (hkne : k ≠ kLast + 1) (hkgt : kLast < k)
-    (hy : (playSampleStep u gain guard target (some (kLast, xLast)) k).2 = some y) :
+    (hy : (playSampleStep u ctrl guard target (some (kLast, xLast)) k).2 = some y) :
     guard y = true
       ∧ (y ≤ xLast + ((k - kLast : ℕ) : ℝ) * (1 + u)
           ∨ (guard (max (xLast + (1 + u))
@@ -676,29 +676,29 @@ for any two consecutive continuous LQR steps `(x → y → z)` at `(k, k + 1, k 
 and `0 ≤ gain`, the squared-roughness pace increment `|(z - y) - (y - x)|` is at most
 `min (2 * u) (gain * (|t₂ - t₁ - 1| + u))`, plugging directly into
 `UnifiedRoughnessBound.unifiedWorld_accruedOutputs_roughness_split_le`! -/
-theorem playSampleStep_cont_pace_change {u gain : ℝ} (hu : 0 ≤ u) (hgain : 0 ≤ gain)
+theorem playSampleStep_cont_pace_change {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (hgain : 0 ≤ ctrl.gain)
     (g₁ g₂ : ℝ → Bool) (t₁ t₂ : ℝ) (k : ℕ) {x y z : ℝ}
-    (hy : (playSampleStep u gain g₁ t₁ (some (k, x)) (k + 1)).2 = some y)
-    (hz : (playSampleStep u gain g₂ t₂ (some (k + 1, y)) (k + 2)).2 = some z) :
-    |(z - y) - (y - x)| ≤ min (2 * u) (gain * (|t₂ - t₁ - 1| + u)) := by
+    (hy : (playSampleStep u ctrl g₁ t₁ (some (k, x)) (k + 1)).2 = some y)
+    (hz : (playSampleStep u ctrl g₂ t₂ (some (k + 1, y)) (k + 2)).2 = some z) :
+    |(z - y) - (y - x)| ≤ min (2 * u) (ctrl.gain * (|t₂ - t₁ - 1| + u)) := by
   dsimp only [playSampleStep] at hy hz
   simp only [beq_self_eq_true, ↓reduceIte] at hy hz
   split_ifs at hy with hg1
   split_ifs at hz with hg2
   cases hy; cases hz
-  set c₁ := max (-u) (min u (gain * (t₁ - (x + 1))))
-  set c₂ := max (-u) (min u (gain * (t₂ - (x + 1 + c₁ + 1))))
+  set c₁ := max (-u) (min u (ctrl.gain * (t₁ - (x + 1))))
+  set c₂ := max (-u) (min u (ctrl.gain * (t₂ - (x + 1 + c₁ + 1))))
   have hc1_abs : |c₁| ≤ u :=
     abs_le.mpr ⟨le_max_left _ _, max_le (by linarith) (min_le_left _ _)⟩
   have hdiff_eq :
       (x + 1 + c₁ + 1 + c₂ - (x + 1 + c₁)) - (x + 1 + c₁ - x) = c₂ - c₁ := by ring
   change |(x + 1 + c₁ + 1 + c₂ - (x + 1 + c₁)) - (x + 1 + c₁ - x)| ≤ _
   rw [hdiff_eq]
-  have hlip := abs_clamp_sub_clamp_le (a := gain * (t₂ - (x + 1 + c₁ + 1)))
-    (b := gain * (t₁ - (x + 1))) hu
+  have hlip := abs_clamp_sub_clamp_le (a := ctrl.gain * (t₂ - (x + 1 + c₁ + 1)))
+    (b := ctrl.gain * (t₁ - (x + 1))) hu
   refine hlip.trans (min_le_min le_rfl ?_)
-  have hlin : gain * (t₂ - (x + 1 + c₁ + 1)) - gain * (t₁ - (x + 1))
-      = gain * ((t₂ - t₁ - 1) - c₁) := by ring
+  have hlin : ctrl.gain * (t₂ - (x + 1 + c₁ + 1)) - ctrl.gain * (t₁ - (x + 1))
+      = ctrl.gain * ((t₂ - t₁ - 1) - c₁) := by ring
   rw [hlin, abs_mul, abs_of_nonneg hgain]
   exact mul_le_mul_of_nonneg_left ((abs_sub _ _).trans (add_le_add le_rfl hc1_abs)) hgain
 
@@ -835,14 +835,14 @@ section GuardExtraction
 variable [DecidableEq H]
 
 /-- Every `(k, x)` emitted by `foldPlayStep` satisfies `guardOf k x = true`. -/
-theorem foldPlayStep_mem_guard {u gain : ℝ} (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ) :
+theorem foldPlayStep_mem_guard {u : ℝ} {ctrl : Playout ℝ} (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ) :
     ∀ (outs : List ℕ) (init : Option (ℕ × ℝ) × List (ℕ × ℝ)),
       (∀ q ∈ init.2, guardOf q.1 q.2 = true) →
-      ∀ q ∈ (foldPlayStep u gain guardOf targetOf init outs).2, guardOf q.1 q.2 = true
+      ∀ q ∈ (foldPlayStep u ctrl guardOf targetOf init outs).2, guardOf q.1 q.2 = true
   | [], _, hinit, q, hq => hinit q hq
   | k :: ks, init, hinit, q, hq => by
       simp only [foldPlayStep, List.foldl_cons] at hq
-      set res := playSampleStep u gain (guardOf k) (targetOf k) init.1 k
+      set res := playSampleStep u ctrl (guardOf k) (targetOf k) init.1 k
       cases h2 : res.2 with
       | none =>
           simp only [h2] at hq
@@ -855,14 +855,14 @@ theorem foldPlayStep_mem_guard {u gain : ℝ} (guardOf : ℕ → ℝ → Bool) (
           · exact playSampleStep_guard_true (guardOf k) (targetOf k) init.1 k h2
           · exact hinit p htl
 
-private theorem stepAsked_foldl_eq_foldPlayStep (u gain : ℝ) (g₁ g₂ : ℕ → ℝ → Bool)
+private theorem stepAsked_foldl_eq_foldPlayStep (u : ℝ) (ctrl : Playout ℝ) (g₁ g₂ : ℕ → ℝ → Bool)
     (t₁ t₂ : ℕ → ℝ) (hg : ∀ j z, g₁ j z = g₂ j z) (ht : ∀ j, t₁ j = t₂ j)
     (init : Option (ℕ × ℝ) × List (ℕ × ℝ)) (outs : List ℕ) :
     outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) j =>
-      match (playSampleStep u gain (g₁ j) (t₁ j) acc.1 j).2 with
-      | some z => ((playSampleStep u gain (g₁ j) (t₁ j) acc.1 j).1, (j, z) :: acc.2)
-      | none => ((playSampleStep u gain (g₁ j) (t₁ j) acc.1 j).1, acc.2)) init
-    = foldPlayStep u gain g₂ t₂ init outs := by
+      match (playSampleStep u ctrl (g₁ j) (t₁ j) acc.1 j).2 with
+      | some z => ((playSampleStep u ctrl (g₁ j) (t₁ j) acc.1 j).1, (j, z) :: acc.2)
+      | none => ((playSampleStep u ctrl (g₁ j) (t₁ j) acc.1 j).1, acc.2)) init
+    = foldPlayStep u ctrl g₂ t₂ init outs := by
   have hge : g₁ = g₂ := funext fun j => funext fun z => hg j z
   have hte : t₁ = t₂ := funext ht
   subst hge; subst hte
@@ -915,11 +915,11 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                   let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
                   if AlgScalar.lt tgtOld swF then tgtOld
                   else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
-                have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
+                have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.playout
                   (stepAskedGuard cfg p h st r orig1 ref refRead)
                   (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf tgtOf
                   (fun _ _ => rfl) (fun _ => rfl) (assocGet st.lastPlayed r none, []) outs
-                have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.lqrGain
+                have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.playout
                     (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf
                     (assocGet st.lastPlayed r none, []) outs).2 := by
                   rw [← hfold]
@@ -950,11 +950,11 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                       let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
                       if AlgScalar.lt tgtOld swF then tgtOld
                       else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
-                    have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
+                    have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.playout
                       (stepAskedGuard cfg p h st r orig1 ref refRead)
                       (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf tgtOf
                       (fun _ _ => rfl) (fun _ => rfl) (assocGet st.lastPlayed r none, []) outs
-                    have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.lqrGain
+                    have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.playout
                         (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf
                         (assocGet st.lastPlayed r none, []) outs).2 := by
                       rw [← hfold]
@@ -996,11 +996,11 @@ theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams �
                         let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
                         if AlgScalar.lt tgtOld swF then tgtOld
                         else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
-                      have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.lqrGain
+                      have hfold := stepAsked_foldl_eq_foldPlayStep p.knobs.speedBound p.playout
                         (stepAskedGuard cfg p h st r orig1 ref refRead)
                         (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf tgtOf
                         (fun _ _ => rfl) (fun _ => rfl) (assocGet st.lastPlayed r none, []) outs
-                      have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.lqrGain
+                      have hmem' : (k, x) ∈ (foldPlayStep p.knobs.speedBound p.playout
                           (stepAskedGuard cfg p h st r orig1 ref refRead) tgtOf
                           (assocGet st.lastPlayed r none, []) outs).2 := by
                         rw [← hfold]
