@@ -1609,6 +1609,18 @@ theorem computeLevelList_eq_chooseLevelsHyst [DecidableEq H] (cfg : AlgConfig H 
   congr 1; funext r'
   exact finRange_map_getD _ _ r'
 
+/-- Revisit the initial delay only when its price allows for a
+discounted refill. Reserve one round of possible speed correction.
+Use the open feedback history at the first handover outside cooldown
+and leave space for the next regular decision. -/
+def firstReview (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (st : AlgState H R K) : Bool :=
+  let cool := levelSwitchCooldown cfg p.knobs
+  let b := st.capCount
+  AlgScalar.lt s0 (discountRoom p) && st.epochCap == 0 && !st.curRoundStats.isEmpty &&
+    decide ((b - 1) * cfg.capBlock < cool ∧ cool ≤ b * cfg.capBlock) &&
+    AlgScalar.le (sMul (AlgScalar.ofNat (b + b)) cfg.blockDur) p.knobs.ermRoundDur
+
 /-- Give slow links time to answer before committing the common delay.
 A missing response cannot defer the decision past the first handover at
 the smaller of the reply allowance and the maximum playout delay. -/
@@ -1619,17 +1631,19 @@ def handoverDecision [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams 
     known || AlgScalar.le (sMin p.knobs.maxReplyLag p.knobs.maxLat)
       (sMul (AlgScalar.ofNat st.capCount) cfg.blockDur)
   else
-    known && AlgScalar.lt (gridPoint p.knobs.latGrid p.knobs.maxLat 1)
-      (AlgScalar.abs (sSub target st.lastTarget))
+    known && (firstReview cfg p st || AlgScalar.lt (gridPoint p.knobs.latGrid p.knobs.maxLat 1)
+      (AlgScalar.abs (sSub target st.lastTarget)))
 
 /-- Keep pre-capture replies as clock evidence. The first handover can price
 the initial schedule with the block's target before sending its audio.
 Committing on a reply any earlier would start the cooldown with the
-initial state's placeholder target. -/
+initial state's placeholder target. Once the schedule exists, a single
+review of the delivery reports replaces per-peer revisions. Clock
+estimates and immediate synchronization replies still update. -/
 def probeDecision [DecidableEq H] (cfg : AlgConfig H R K)
     (capCount : Nat) (levels : List (Fin R × K)) (edges : List (H × AlgEdgeEst K))
     (wasKnown : Bool) : Bool :=
-  !wasKnown && (decide (0 < capCount) && (!levels.isEmpty || speakerEdgesKnown cfg edges))
+  !wasKnown && (decide (0 < capCount) && (levels.isEmpty && speakerEdgesKnown cfg edges))
 
 /-- Coordinated frame-boundary level update at the sender: sets `prevLevels := st.levels`,
 `levels := newLevels`, and `switchFrame := st.capCount * cfg.capBlock` (respecting
@@ -1681,8 +1695,8 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
   let lost := frames.isEmpty
   let cache1 := if lost then st.cache
     else pushBounded p.cacheCap (b, first, capRead, tgtLat) st.cache
-  let tgtChanged := handoverDecision cfg p st tgtLat
-  let (prevLevels1, levels1, switchFrame1) := if h = cfg.sender && tgtChanged then
+  let considerLevels := handoverDecision cfg p st tgtLat
+  let (prevLevels1, levels1, switchFrame1) := if h = cfg.sender && considerLevels then
       updateSenderLevels cfg p st st.edges tgtLat (st.curRoundStats :: st.roundHist)
     else (st.prevLevels, st.levels, st.switchFrame)
   let stTmp := { st with prevLevels := prevLevels1, levels := levels1

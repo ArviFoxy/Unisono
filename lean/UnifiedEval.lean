@@ -3500,6 +3500,34 @@ private def testRetryBands (check : Bool → String → IO Unit) (close : Float 
   check (badRetry matches .error "A retry overran its deadline but the original arrived on time")
     "reject an impossible timely original even when the receipt and wire agree"
 
+private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
+    (old : List (Fin 2 × Float)) (fast : AlgState (Fin 3) 2 Float)
+    (both : List (Fin 3 × AlgEdgeEst Float)) (check : Bool → String → IO Unit) : IO Unit := do
+  let kn := p.knobs
+  check (!probeDecision cfg 0 [] both false && !probeDecision cfg 1 [] fast.edges false &&
+      probeDecision cfg 1 [] both false &&
+      !probeDecision cfg 1 old both true && !probeDecision cfg 1 old both false &&
+      !(syncInfoFor p fast 1 0).ready && (syncInfoFor p {fast with levels := old} 1 0).ready)
+    "a reply can complete an opening but cannot revise an existing schedule"
+  let b := (levelSwitchCooldown cfg kn + cfg.capBlock - 1) / cfg.capBlock
+  let feedback := recordDelay kn (AlgSpeakerStats.empty kn.latGrid) cfg.blockDur
+  let ready := { fast with
+    edges := both, levels := old, capCount := b, curRoundStats := [(0, feedback)] }
+  let review (s : AlgState (Fin 3) 2 Float) := handoverDecision cfg p s s.lastTarget
+  let short := {p with knobs := {kn with ermRoundDur := b.toFloat * cfg.blockDur}}
+  check (review ready && !review {ready with capCount := b-1} &&
+      !review {ready with capCount := b+1} && !review {ready with curRoundStats := []} &&
+      !review {ready with edges := fast.edges} && !review {ready with epochCap := b} &&
+      !firstReview cfg short ready && !firstReview cfg {p with syncErrGate := 0} ready &&
+      handoverDecision cfg short ready kn.maxLat)
+    "review the opening once on reports, preserve the regular round and target triggers"
+  let reviewed := (stepHanded cfg p cfg.sender ready (b.toFloat * cfg.blockDur) [] 0).state
+  check (reviewed.switchFrame == b * cfg.capBlock && reviewed.epochCap == ready.epochCap &&
+      reviewed.epochId == ready.epochId &&
+      reviewed.levels == computeLevelList cfg p both ready.lastTarget
+        (ready.curRoundStats :: ready.roundHist) old)
+    "the actual handover uses the open histogram without rolling it over"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -3847,11 +3875,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       residualRate cfg fastRounds < cfg.rate * residualStep cfg fastRounds * triggerRate fastRounds)
     "omitting target changes undercharges long rounds and dropping cooldown overcharges short rounds"
   let span := kn.ermRoundDur * (cfg.hosts.length + 1).toFloat
-  let counted := prefixRevisionLimit cfg p cfg.hosts.length span
+  let counted := prefixRevisionLimit cfg p span
   let opening := cfg.rate * residualCap cfg p 0
-  check (close (prefixResidualLimit cfg p cfg.hosts.length 0) opening &&
-      close counted ((span + cfg.blockDur) * triggerRate p + (cfg.hosts.length + 1).toFloat) &&
-      close (prefixResidualLimit cfg p cfg.hosts.length span) (opening + fee * counted) &&
+  check (close (prefixResidualLimit cfg p 0) opening &&
+      close counted ((span + cfg.blockDur) * triggerRate p + 1 + 1) &&
+      close (prefixResidualLimit cfg p span) (opening + fee * counted) &&
       opening + fee * counted < cfg.rate * residualCap cfg p (natFloor (span * cfg.rate)))
     "prefix cost takes the tighter of the cooldown and the expected trigger count"
   let balanced := {saturated with syncErrGate := 2*swing/saturated.knobs.lqrGateFrac}
@@ -3881,11 +3909,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let emptyStart : AlgState (Fin 3) 2 Float := AlgState.init kn.latGrid
   let fast := {emptyStart with edges := [(1,⟨0,0,0,0.01⟩)]}
   let both := setEdgeEst fast.edges 2 ⟨0,0,0,0.18⟩
-  check (!probeDecision cfg 0 [] both false && !probeDecision cfg 1 [] fast.edges false &&
-      probeDecision cfg 1 [] both false &&
-      !probeDecision cfg 1 old both true && probeDecision cfg 1 old both false &&
-      !(syncInfoFor p fast 1 0).ready && (syncInfoFor p {fast with levels := old} 1 0).ready)
-    "early replies wait for capture, then a new edge can complete or revise the schedule"
+  testFirstReview cfg p old fast both check
   check (syncWait p emptyStart 1 0 == .noEdge && syncWait p fast 1 (p.fenceAge+1) == .expired &&
     syncWait p fast 1 0 == .capture && syncWait p {fast with capCount := 1} 1 0 == .schedule &&
     syncWait p {fast with levels := old} 1 0 == .ready &&
@@ -4672,13 +4696,13 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} through source frame {lastFrame}, per speaker per nominal second, " ++
       s!"weighted fill limit {fmtF (unit * fillCap cfg params lastFrame) 5}, " ++
       s!"unpriced limit {fmtF (unit * residualCap cfg params lastFrame) 5}")
-    let prefixCost := prefixResidualLimit cfg params H w.stop
+    let prefixCost := prefixResidualLimit cfg params w.stop
     unless prefixCost.isFinite && 0 ≤ prefixCost &&
         prefixCost ≤ weights.missed * cfg.rate * residualCap cfg params lastFrame do
       throw (IO.userError "Invalid prefix refill allowance")
     IO.println (s!"{label} full-prior prefix over {fmtF w.stop} nominal seconds, " ++
       s!"cooldown count {lastFrame / levelSwitchCooldown cfg tkn}, " ++
-      s!"expected trigger limit {fmtF (prefixRevisionLimit cfg params H w.stop) 6}, " ++
+      s!"expected trigger limit {fmtF (prefixRevisionLimit cfg params w.stop) 6}, " ++
       s!"unpaid fill limit/s per speaker {fmtF (prefixCost / w.stop) 5}")
     let n := freshSlots cfg params
     IO.println (s!"{label} fresh audio capacity per link, need/available messages {n}/{params.freshMsgs}, " ++

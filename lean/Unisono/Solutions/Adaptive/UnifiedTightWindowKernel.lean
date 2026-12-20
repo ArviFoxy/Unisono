@@ -159,8 +159,8 @@ uses the unit Gaussian moment and the slowest physical capture clock. -/
 def targetRevisionRate : K :=
   sMul (sExp maxClockLogRateK) (swRateTargetK (sQ 1 2))
 
-/-- A first reply from each peer contributes only to the finite prefix.
-All subsequent decisions need a completed round or a changed target. -/
+/-- The single startup review contributes only to the finite prefix.
+All subsequent revisions need a completed round or a changed target. -/
 def triggerRate (p : DerivedParams K) : K :=
   sAdd (sDiv s1 p.knobs.ermRoundDur) targetRevisionRate
 
@@ -170,21 +170,21 @@ def triggeredResidualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let fee := sMul (sMul p.weights.missed cfg.rate) (residualStep cfg p)
   sMin (residualRate cfg p) (sMul fee (triggerRate p))
 
-/-- Expected revisions through nominal source time T. Count first
-replies once per host and allow one extra observation of the initial
-target. The last handover can advance the counter by one block. -/
-def prefixRevisionLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (hosts : Nat) (T : K) : K :=
-  sAdd (sMul (sAdd T cfg.blockDur) (triggerRate p)) (AlgScalar.ofNat (hosts + 1))
+/-- Expected revisions through nominal source time T. Count one review
+and the initial target observation once each, independent of host count.
+The last handover can advance the counter by one block. -/
+def prefixRevisionLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=
+  sAdd (sMul (sAdd T cfg.blockDur) (triggerRate p)) (sAdd s1 s1)
 
 /-- Per-speaker weighted nominal fill left unpaid up to source time T.
 The cooldown is pathwise. The trigger count holds in expectation. -/
-def prefixResidualLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (hosts : Nat) (T : K) : K :=
+def prefixResidualLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=
   let price := sMul p.weights.missed cfg.rate
   let initial := sMul price (residualCap cfg p 0)
   let fee := sMul price (residualStep cfg p)
   let frame := AlgScalar.floorNat (sMul T cfg.rate)
   sMin (sMul price (residualCap cfg p frame))
-    (sAdd initial (sMul fee (prefixRevisionLimit cfg p hosts T)))
+    (sAdd initial (sMul fee (prefixRevisionLimit cfg p T)))
 
 /-- Count a commitment's buffer price once, regardless of how long
 the next command remains active. The units are weighted frames. -/

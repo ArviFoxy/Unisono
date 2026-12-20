@@ -11,7 +11,7 @@ public import Unisono.Solutions.Adaptive.UnifiedRemoteClosedLoopDevProb
 /-!
 # Counting the sender's revisions
 
-Only a completed round, a newly discovered peer or a changed target
+Only a completed round, the startup review or a changed target
 can revise a nonempty command. Count each against a monotone quantity
 in the actual sender state, including when a capture block was lost.
 -/
@@ -27,11 +27,11 @@ open Unisono.Solutions.Adaptive.Unified (fpTargetSwRateMean unified_targetSw_cou
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
-variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
+variable {H : Type} {R : ℕ} [DecidableEq H]
 
 section Opening
 
-omit [DecidableEq H] [Fintype H] in
+omit [DecidableEq H] in
 private theorem first_cap_compare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
     let pick := fun r => (refineLevels cfg p r [] best best score).1
@@ -51,7 +51,7 @@ private theorem first_cap_compare (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     exact hl _ (cheapestCap_spec _ _).1
   · rwa [h]
 
-omit [DecidableEq H] [Fintype H] in
+omit [DecidableEq H] in
 private theorem same_opening (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (he : openingShare cfg p a = openingShare cfg p b) :
@@ -62,7 +62,7 @@ private theorem same_opening (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   simp only [refineLevels, proposalPrice, initialPrice, he, hcost, List.isEmpty_nil,
     Bool.true_or, ite_true]
 
-omit [DecidableEq H] [Fintype H] in
+omit [DecidableEq H] in
 /-- Raising the effective opening share cannot increase nominal fill.
 The forecast cost given up per unit saved lies between the two prices.
 Both choices see exactly the same initial observations and candidate
@@ -94,7 +94,6 @@ theorem first_fill_tradeoff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     linarith only [k]
   exact ⟨le_of_not_gt fun hu => (mul_lt_mul_of_neg_right hab hu).not_ge (lo.trans hi),lo,hi⟩
 
-omit [Fintype H] in
 /-- Apply the price comparison to the levels actually stored by the
 sender, against any smaller opening share on the same reports. -/
 theorem sender_first_fill_tradeoff (dep : Deployment H R) (la : ℕ+) (c : Weights)
@@ -121,7 +120,6 @@ theorem sender_first_fill_tradeoff (dep : Deployment H R) (la : ℕ+) (c : Weigh
   rw [hy,hfirst]
   exact first_fill_tradeoff cfg p a b best score hab
 
-omit [Fintype H] in
 /-- A longer reference interval never discounts the initial price
 more heavily. This also covers missing, duplicate and stale replies. -/
 theorem probeRenewalAt_mono (cfg : AlgConfig H R ℝ) (edges : List (H × AlgEdgeEst ℝ))
@@ -158,7 +156,6 @@ theorem probeRenewalAt_mono (cfg : AlgConfig H R ℝ) (edges : List (H × AlgEdg
   · rw [max_eq_left h, mul_comm a]
     exact mul_le_mul_of_nonneg_left hslow (ha.le.trans hab)
 
-omit [Fintype H] in
 /-- The nominal probe price gives exactly the same command and credit
 when a capture block or the remaining smooth range is short enough,
 or the carrying and traversal terms already dominate renewal. -/
@@ -183,7 +180,6 @@ theorem opening_eq_nominal (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact (max_eq_left ((min_le_right ..).trans hprice)).trans
     (max_eq_left ((min_le_right ..).trans hnom)).symm
 
-omit [Fintype H] in
 /-- The executable bound on total opening delay decreases weakly
 with the price. When a slope first turns positive its grid point
 can be ignored, since the horizon remains available. -/
@@ -256,7 +252,6 @@ def openingForecastCosts (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (cost y, cost x)
   else (0, 0)
 
-omit [Fintype H] in
 theorem openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (n : ℕ) :
     (openingForecastCosts dep la c kn w n).1 ≤ (openingForecastCosts dep la c kn w n).2 := by
@@ -279,7 +274,6 @@ theorem openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     exact add_cost hle
   exact le_rfl
 
-omit [Fintype H] in
 /-- The increased opening price cannot worsen forecast cost plus
 full nominal fill over any prefix of the unified prior. This uses
 the sender's actual observations. Realized misses can still rise. -/
@@ -295,7 +289,7 @@ theorem unified_openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : 
 open ProbabilityTheory
 open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp)
 
-omit [DecidableEq H] [Fintype H] in
+omit [DecidableEq H] in
 private theorem switch_component (z : HyperSpace H R → ℝ)
     (hm : Measurable z) (hz : HasLaw z (gaussianReal 0 1) hyperMeasure) :
     let rate := fun ω : UnifiedSpace H R => PathSample.logNorm (Real.log (1 / 300)) 1 (z ω.1)
@@ -315,7 +309,7 @@ private theorem switch_component (z : HyperSpace H R → ℝ)
     1 * (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ))))
   norm_num
 
-omit [DecidableEq H] [Fintype H] in
+omit [DecidableEq H] in
 private theorem add_switch_means {f g : UnifiedSpace H R → ℝ} {a b : ℝ}
     (hf : Measurable f ∧ (∀ ω, 0 ≤ f ω) ∧
       ∫⁻ ω, ENNReal.ofReal (f ω) ∂unifiedMeasure = ENNReal.ofReal a)
@@ -328,7 +322,7 @@ private theorem add_switch_means {f g : UnifiedSpace H R → ℝ} {a b : ℝ}
   simp_rw [ENNReal.ofReal_add (hf.2.1 _) (hg.2.1 _)]
   rw [lintegral_add_left hf.1.ennreal_ofReal, hf.2.2, hg.2.2, ENNReal.ofReal_add ha hb]
 
-omit [DecidableEq H] [Fintype H] in
+omit [DecidableEq H] in
 /-- The scalar in the opening price is the mean of the sum of the
 four forward-path switch intensities. The mean is taken before any
 probe or packet observations, and does not condition on steady links. -/
@@ -353,20 +347,28 @@ end Opening
 
 namespace Revisions
 
-private def peers (edges : List (H × AlgEdgeEst ℝ)) : Finset H :=
-  Finset.univ.filter fun h => (lookupEdge edges h).isSome
+/-- The unique startup opportunity is indexed by the first capture
+outside cooldown. A handover advances capCount even for a lost block. -/
+private def reviewed (cfg : AlgConfig H R ℝ) (kn : TightKnobs ℝ) (b : ℕ) : ℕ :=
+  if levelSwitchCooldown cfg kn ≤ (b - 1) * cfg.capBlock then 1 else 0
 
-private theorem peers_set (edges : List (H × AlgEdgeEst ℝ)) (h : H) (e : AlgEdgeEst ℝ) :
-    peers (setEdgeEst edges h e) = insert h (peers edges) := by
-  ext x
-  by_cases hx : h = x
-  · subst x
-    simp only [peers, Finset.mem_filter, Finset.mem_univ, lookupEdge_setEdgeEst_self,
-      Option.isSome_some, and_self, Finset.mem_insert, true_or]
-  · simp only [peers, Finset.mem_filter, Finset.mem_univ, true_and, Finset.mem_insert,
-      lookupEdge_setEdgeEst_ne edges hx, Ne.symm hx, false_or]
+omit [DecidableEq H] in
+private theorem reviewed_mono (cfg : AlgConfig H R ℝ) (kn : TightKnobs ℝ) :
+    Monotone (reviewed cfg kn) := by
+  intro b d h
+  unfold reviewed
+  have hle := Nat.mul_le_mul_right cfg.capBlock (Nat.sub_le_sub_right h 1)
+  split_ifs <;> omega
 
-omit [Fintype H] in
+omit [DecidableEq H] in
+private theorem reviewed_step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s : AlgState H R ℝ) (h : firstReview cfg p s = true) :
+    reviewed cfg p.knobs s.capCount < reviewed cfg p.knobs (s.capCount + 1) := by
+  have hb := of_decide_eq_true (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).1).2
+  unfold reviewed
+  rw [ite_eq_right (not_le.mpr hb.1), Nat.add_sub_cancel, ite_eq_left hb.2]
+  exact Nat.zero_lt_one
+
 /-- The guard on the operation that actually writes the switch frame. -/
 private theorem update_frame (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s : AlgState H R ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
@@ -384,21 +386,22 @@ private structure Step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target
     (s t : AlgState H R ℝ) : Prop where
   cap : s.capCount ≤ t.capCount ∧ t.capCount ≤ s.capCount + 1
   epoch : t.epochCap = s.epochCap ∨ t.epochCap = s.capCount
-  known : (peers s.edges).card ≤ (peers t.edges).card
   last : (t.capCount = s.capCount ∧ t.lastTarget = s.lastTarget ∧
           (s.capCount = 0 → t.levels = s.levels)) ∨
     (t.capCount = s.capCount + 1 ∧ t.lastTarget = (target s.capCount).getD s.lastTarget)
   cause : revised s.levels t.levels = true →
     t.switchFrame = s.capCount * cfg.capBlock ∧
-    (t.lastTarget ≠ s.lastTarget ∨ (peers s.edges).card < (peers t.edges).card ∨
+    (t.lastTarget ≠ s.lastTarget ∨
+      reviewed cfg p.knobs s.capCount < reviewed cfg p.knobs t.capCount ∨
       (t.epochCap = s.capCount ∧
         p.knobs.ermRoundDur ≤ ((s.capCount - s.epochCap : ℕ) : ℝ) * cfg.blockDur))
 
+omit [DecidableEq H] in
 private theorem idle (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s t : AlgState H R ℝ) (hc : t.capCount = s.capCount) (he : t.epochCap = s.epochCap)
-    (hk : t.edges = s.edges) (ht : t.lastTarget = s.lastTarget) (hl : t.levels = s.levels) :
+    (ht : t.lastTarget = s.lastTarget) (hl : t.levels = s.levels) :
     Step cfg p target s t := by
-  refine ⟨by rw [hc]; exact ⟨le_rfl, Nat.le_succ _⟩, Or.inl he, by rw [hk],
+  refine ⟨by rw [hc]; exact ⟨le_rfl, Nat.le_succ _⟩, Or.inl he,
     Or.inl ⟨hc,ht,fun _ => hl⟩, ?_⟩
   simp only [hl, revised, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, false_implies]
 
@@ -409,11 +412,11 @@ private theorem timer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target 
   simp only [↓reduceIte]
   split_ifs with h
   · have hpos : 0 < s.capCount - s.epochCap := of_decide_eq_true (Bool.and_eq_true_iff.mp h).1
-    refine ⟨⟨le_rfl,Nat.le_succ _⟩, Or.inr rfl, le_rfl,
+    refine ⟨⟨le_rfl,Nat.le_succ _⟩, Or.inr rfl,
       Or.inl ⟨rfl,rfl,fun hzero => (by omega : False).elim⟩, fun hr => ?_⟩
     exact ⟨(update_frame cfg p s _ _ _ hr).1, Or.inr (Or.inr ⟨rfl,
       of_decide_eq_true (Bool.and_eq_true_iff.mp h).2⟩)⟩
-  · exact idle cfg p target s _ rfl rfl rfl rfl rfl
+  · exact idle cfg p target s _ rfl rfl rfl rfl
 
 private theorem other (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s : AlgState H R ℝ) (ev : AlgEvent H R ℝ)
@@ -422,53 +425,44 @@ private theorem other (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target 
   obtain ⟨now,obs⟩ := ev
   cases obs with
   | handed frames rep => exact (Nat.succ_ne_self _ hc).elim
-  | asked => exact idle cfg p target s _ rfl rfl rfl rfl rfl
+  | asked => exact idle cfg p target s _ rfl rfl rfl rfl
   | timer => exact timer cfg p target s now
   | received origin msg brought stamp =>
     cases msg with
     | ping =>
       dsimp only [stepHost,stepReceived]
-      split_ifs <;> exact idle cfg p target s _ rfl rfl rfl rfl rfl
+      split_ifs <;> exact idle cfg p target s _ rfl rfl rfl rfl
     | audio | sync | feedback =>
       simp only [stepHost,stepReceived, ↓reduceIte, decide_true, Bool.true_or]
-      exact idle cfg p target s _ rfl rfl rfl rfl rfl
+      exact idle cfg p target s _ rfl rfl rfl rfl
     | pong =>
       dsimp only [stepHost,stepReceived]
       simp only [↓reduceIte]
       split
       next e he =>
-        have hle := Finset.card_le_card (Finset.subset_insert origin (peers s.edges))
-        rw [← peers_set _ _ e] at hle
         split
         next h =>
-          have hpos : 0 < s.capCount := of_decide_eq_true
-            (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).2).1
-          refine ⟨⟨le_rfl,Nat.le_succ _⟩,Or.inl rfl,hle,
-            Or.inl ⟨rfl,rfl,fun hz => (hpos.ne' hz).elim⟩,fun hr => ?_⟩
-          refine ⟨(update_frame cfg p _ _ _ _ hr).1, Or.inr (Or.inl ?_)⟩
-          have hn : origin ∉ peers s.edges := by
-            simp only [peers, Finset.mem_filter, Finset.mem_univ, true_and]
-            have hnew : (!(lookupEdge s.edges origin).isSome) = true :=
-              (Bool.and_eq_true_iff.mp h).1
-            intro hold
-            rw [hold] at hnew
-            contradiction
-          change _ < (peers (setEdgeEst s.edges origin e)).card
-          rw [peers_set, Finset.card_insert_of_notMem hn]
-          exact Nat.lt_succ_self _
-        · exact ⟨⟨le_rfl,Nat.le_succ _⟩,Or.inl rfl,hle,Or.inl ⟨rfl,rfl,fun _ => rfl⟩,fun hr =>
-            False.elim (by change revised s.levels s.levels = true at hr; simp [revised] at hr)⟩
-      · exact idle cfg p target s _ rfl rfl rfl rfl rfl
+          have hp := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).2)
+          have hpos : 0 < s.capCount := of_decide_eq_true hp.1
+          have hempty : s.levels.isEmpty = true := (Bool.and_eq_true_iff.mp hp.2).1
+          refine ⟨⟨le_rfl,Nat.le_succ _⟩, Or.inl rfl,
+            Or.inl ⟨rfl,rfl,fun hz => (hpos.ne' hz).elim⟩, fun hr => ?_⟩
+          simp only [revised,hempty,Bool.not_true,Bool.false_and,Bool.false_eq_true] at hr
+        · exact idle cfg p target s _ rfl rfl rfl rfl
+      · exact idle cfg p target s _ rfl rfl rfl rfl
 
-omit [Fintype H] in
-private theorem target_changed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem target_or_review (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s : AlgState H R ℝ) (t : ℝ) (hm : 0 < p.knobs.maxLat)
     (hne : s.levels.isEmpty ≠ true) (h : handoverDecision cfg p s t = true) :
-    t ≠ s.lastTarget := by
+    t ≠ s.lastTarget ∨ reviewed cfg p.knobs s.capCount <
+      reviewed cfg p.knobs (s.capCount + 1) := by
   unfold handoverDecision at h
   rw [ite_eq_right hne] at h
+  rcases Bool.or_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).2 with hr | ht
+  · exact Or.inr (reviewed_step cfg p s hr)
+  left
   have hl : gridPoint p.knobs.latGrid p.knobs.maxLat 1 < |t - s.lastTarget| :=
-    of_decide_eq_true (Bool.and_eq_true_iff.mp h).2
+    of_decide_eq_true ht
   intro he
   rw [he, sub_self, abs_zero] at hl
   exact (not_lt.mpr (mul_nonneg hm.le (mul_self_nonneg _))) hl
@@ -480,14 +474,14 @@ private theorem handed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target
     Step cfg p target s (stepHost cfg p cfg.sender s ⟨now,.handed frames rep⟩).1 := by
   let t := (frames.head?.map Prod.snd).getD s.lastTarget
   have ht : t = (target s.capCount).getD s.lastTarget := by rw [← hf]
-  refine ⟨⟨Nat.le_succ _,le_rfl⟩,Or.inl rfl,le_rfl,Or.inr ⟨rfl,ht⟩,?_⟩
+  refine ⟨⟨Nat.le_succ _,le_rfl⟩,Or.inl rfl,Or.inr ⟨rfl,ht⟩,?_⟩
   dsimp only [stepHost,stepHanded]
   simp only [decide_true,Bool.true_and]
   split
   next h =>
     intro hr
     have hu := update_frame cfg p s s.edges t _ hr
-    exact ⟨hu.1, Or.inl (target_changed cfg p s t hm hu.2 h)⟩
+    exact ⟨hu.1, (target_or_review cfg p s t hm hu.2 h).imp_right Or.inl⟩
   · simp only [revised, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, false_implies]
 
 variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
@@ -520,7 +514,7 @@ private theorem sender (n : ℕ) :
       rw [Function.update_self, List.map_append, List.map_singleton, runTightHost_concat] at hcap ⊢
       exact other _ _ _ s _ hcap
     rw [Function.update_of_ne hh]
-    exact idle _ _ _ s s rfl rfl rfl rfl rfl
+    exact idle _ _ _ s s rfl rfl rfl rfl
   let b := (σ.states w la n).handedNext
   let frames := (w.source.brings b).map fun i => (i,w.target i)
   let obs : Observation H R (AlgMsg H R ℝ × CodedSend) := .handed frames (w.source.reported b)
@@ -630,16 +624,15 @@ private def switches (t : ℝ) : ℕ :=
   (PathSample.targetRegime (extractHyper ω.1) t -
     PathSample.targetRegime (extractHyper ω.1) 0).toNat
 
-omit [Fintype H] [DecidableEq H] in
+omit [DecidableEq H] in
 private theorem regime_mono :
     Monotone (PathSample.targetRegime (extractHyper ω.1)) :=
   regimeIdx_mono (extractRegular ω.1 ω.2).swTarget_mono (PathSample.logNorm_pos _ _ _).le
 
-omit [Fintype H] [DecidableEq H] in
+omit [DecidableEq H] in
 private theorem switches_mono : Monotone (switches ω) :=
   fun _ _ h => Int.toNat_le_toNat (sub_le_sub (regime_mono ω h) le_rfl)
 
-omit [Fintype H] in
 private theorem time_zero : blockTime dep ω 0 = 0 := by
   unfold blockTime
   rw [zero_mul]
@@ -647,7 +640,6 @@ private theorem time_zero : blockTime dep ω 0 = 0 := by
   unfold PathSample.captureAt
   rw [Nat.cast_zero,zero_div,devTimeOf_zero _ _ (extractRegular ω.1 ω.2)]
 
-omit [Fintype H] in
 private theorem time_mono : Monotone (blockTime dep ω) := by
   intro a b h
   have hv := unifiedWorld_capture_sub_bounds dep ω
@@ -656,7 +648,6 @@ private theorem time_mono : Monotone (blockTime dep ω) := by
     (div_nonneg (sub_nonneg.mpr (Nat.cast_le.mpr (Nat.mul_le_mul_right _ h)))
       dep.rate_pos.le)).trans hv.1)
 
-omit [Fintype H] in
 private theorem equal_target {a b : ℕ}
     (h : switches ω (blockTime dep ω a) = switches ω (blockTime dep ω b)) :
     blockTarget dep ω a = blockTarget dep ω b := by
@@ -681,7 +672,6 @@ private def targetCount (s : AlgState H R ℝ) : ℕ :=
   switches ω (blockTime dep ω s.capCount) +
     if s.lastTarget = blockTarget dep ω s.capCount then 1 else 0
 
-omit [Fintype H] in
 private theorem target_count_step (s t : AlgState H R ℝ)
     (hc : s.capCount ≤ t.capCount)
     (hl : t.lastTarget = s.lastTarget ∨ t.lastTarget = blockTarget dep ω s.capCount) :
@@ -709,7 +699,7 @@ private theorem target_count_step (s t : AlgState H R ℝ)
 private def elapsed (cfg : AlgConfig H R ℝ) (s : AlgState H R ℝ) : ℝ :=
   ((min s.epochCap s.capCount : ℕ) : ℝ) * cfg.blockDur
 
-omit [Fintype H] [DecidableEq H] in
+omit [DecidableEq H] in
 private theorem elapsed_step (cfg : AlgConfig H R ℝ) (s t : AlgState H R ℝ)
     (hb : 0 ≤ cfg.blockDur) (hc : s.capCount ≤ t.capCount)
     (he : t.epochCap = s.epochCap ∨ t.epochCap = s.capCount) :
@@ -723,19 +713,20 @@ private theorem elapsed_step (cfg : AlgConfig H R ℝ) (s t : AlgState H R ℝ)
   congr 2
   omega
 
-private def potential (d : ℝ) (s : AlgState H R ℝ) : ℝ :=
-  elapsed (AlgConfig.ofDeployment dep) s / d + (peers s.edges).card + targetCount dep ω s
+private def potential (settings : TightKnobs ℝ) (s : AlgState H R ℝ) : ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  elapsed cfg s / settings.ermRoundDur + reviewed cfg settings s.capCount + targetCount dep ω s
 
-omit [Fintype H] [DecidableEq H] in
+omit [DecidableEq H] in
 private theorem duration_nonneg : 0 ≤ (AlgConfig.ofDeployment dep).blockDur :=
   div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
 
 include hk in
 private theorem potential_step (n : ℕ) :
     let s := senderAt dep la c kn (unifiedWorld dep ω)
-    potential dep ω kn.ermRoundDur (s n) +
+    potential dep ω kn (s n) +
         ((revised (s n).levels (s (n+1)).levels).toNat : ℝ) ≤
-      potential dep ω kn.ermRoundDur (s (n+1)) := by
+      potential dep ω kn (s (n+1)) := by
   intro s
   have h := sender dep la c hk ω n
   have hlast : (s (n+1)).lastTarget = (s n).lastTarget ∨
@@ -751,7 +742,7 @@ private theorem potential_step (n : ℕ) :
   let cfg := AlgConfig.ofDeployment dep
   have he := elapsed_step cfg (s n) (s (n+1)) (duration_nonneg dep) h.cap.1 h.epoch
   have hr := div_le_div_of_nonneg_right he.1 hk.ermRoundDur_pos.le
-  have hx : ((peers (s n).edges).card : ℝ) ≤ (peers (s (n+1)).edges).card := Nat.cast_le.mpr h.known
+  have hx := Nat.cast_le (α := ℝ) |>.mpr (reviewed_mono cfg kn h.cap.1)
   have hy := Nat.cast_le (α := ℝ) |>.mpr ht.1
   unfold potential
   cases hv : revised (s n).levels (s (n+1)).levels with
@@ -765,7 +756,8 @@ private theorem potential_step (n : ℕ) :
       rw [Nat.cast_succ] at hy'
       rw [add_assoc]
       exact add_le_add (add_le_add hr hx) hy'
-    · have hx' : ((peers (s n).edges).card : ℝ) + 1 ≤ (peers (s (n+1)).edges).card := by
+    · have hx' : (reviewed cfg kn (s n).capCount : ℝ) + 1 ≤
+          reviewed cfg kn (s (n+1)).capCount := by
         rw [← Nat.cast_succ]
         exact Nat.cast_le.mpr hp
       rw [add_right_comm,add_assoc _ _ (1 : ℝ)]
@@ -781,7 +773,6 @@ limit in true time is needed, so no independence from capture is assumed. -/
 private def horizon (T : ℝ) : ℝ :=
   Real.exp maxClockLogRate * (T + (AlgConfig.ofDeployment dep).blockDur)
 
-omit [Fintype H] in
 private theorem block_bounds {T : ℝ} (ht : 0 ≤ T) {b : ℕ}
     (hb : b * (AlgConfig.ofDeployment dep).capBlock ≤
       ⌊T * dep.rate⌋₊ + (AlgConfig.ofDeployment dep).capBlock) :
@@ -806,19 +797,21 @@ private theorem block_bounds {T : ℝ} (ht : 0 ≤ T) {b : ℕ}
   exact hv.trans (mul_le_mul_of_nonneg_left h (Real.exp_pos _).le)
 
 private def fixedCount (d T : ℝ) : ℝ :=
-  (T + (AlgConfig.ofDeployment dep).blockDur) / d + Fintype.card H + 1
+  (T + (AlgConfig.ofDeployment dep).blockDur) / d + 1 + 1
 
 include hk in
 private theorem potential_limit {T : ℝ} (ht : 0 ≤ T) (s : AlgState H R ℝ)
     (hb : s.capCount * (AlgConfig.ofDeployment dep).capBlock ≤
       ⌊T * dep.rate⌋₊ + (AlgConfig.ofDeployment dep).capBlock) :
-    potential dep ω kn.ermRoundDur s ≤
+    potential dep ω kn s ≤
       switches ω (horizon dep T) + fixedCount dep kn.ermRoundDur T := by
   obtain ⟨hen,hend⟩ := block_bounds dep ω ht hb
   have h1 := div_le_div_of_nonneg_right
     ((mul_le_mul_of_nonneg_right (Nat.cast_le (α := ℝ) |>.mpr
       (min_le_right s.epochCap s.capCount)) (duration_nonneg dep)).trans hen) hk.ermRoundDur_pos.le
-  have h2 := Nat.cast_le (α := ℝ) |>.mpr (Finset.card_le_univ (peers s.edges))
+  have h2 : (reviewed (AlgConfig.ofDeployment dep) kn s.capCount : ℝ) ≤ 1 := by
+    unfold reviewed
+    split <;> norm_num
   have h3 : (targetCount dep ω s : ℝ) ≤ (switches ω (horizon dep T) : ℝ) + 1 := by
     rw [← Nat.cast_succ]
     apply Nat.cast_le.mpr
@@ -842,7 +835,7 @@ private theorem count_bound {T : ℝ} (ht : 0 ≤ T) (N : ℕ) :
   let f := ⌊T * dep.rate⌋₊
   let count := fun n => revisionCount dep la c w kn n f
   let bound := (switches ω (horizon dep T) : ℝ) + fixedCount dep d T
-  suffices ∀ n, (count n : ℝ) ≤ potential dep ω d (s n) ∧ (count n : ℝ) ≤ bound from
+  suffices ∀ n, (count n : ℝ) ≤ potential dep ω kn (s n) ∧ (count n : ℝ) ≤ bound from
     (this N).2
   intro n
   induction n with
@@ -857,7 +850,7 @@ private theorem count_bound {T : ℝ} (ht : 0 ≤ T) (N : ℕ) :
     let changed := revised (s n).levels (s (n+1)).levels
     have hs : count (n+1) = count n +
         if (s (n+1)).switchFrame ≤ f then changed.toNat else 0 := Finset.sum_range_succ _ _
-    have hp : (count n : ℝ) + changed.toNat ≤ potential dep ω d (s (n+1)) :=
+    have hp : (count n : ℝ) + changed.toNat ≤ potential dep ω kn (s (n+1)) :=
       (add_le_add ih.1 le_rfl).trans (potential_step dep la c hk ω n)
     rw [hs,Nat.cast_add]
     split
@@ -874,7 +867,7 @@ private theorem count_bound {T : ℝ} (ht : 0 ≤ T) (N : ℕ) :
     · rw [Nat.cast_zero,add_zero]
       exact ⟨(le_add_of_nonneg_right (Nat.cast_nonneg _)).trans hp,ih.2⟩
 
-omit [Fintype H] [DecidableEq H] in
+omit [DecidableEq H] in
 private theorem horizon_nonneg {T : ℝ} (ht : 0 ≤ T) : 0 ≤ horizon dep T :=
   mul_nonneg (Real.exp_pos _).le (add_nonneg ht (duration_nonneg dep))
 
@@ -924,12 +917,11 @@ theorem targetRevisionRate_eq :
 omit [DecidableEq H] in
 private theorem prefixRevisionLimit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (kn : TightKnobs ℝ) (T : Time) :
-    prefixRevisionLimit (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
-      (Fintype.card H) T =
+    prefixRevisionLimit (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) T =
       fpTargetSwRateMean * Revisions.horizon dep T + Revisions.fixedCount dep kn.ermRoundDur T := by
   change (T + (AlgConfig.ofDeployment dep).blockDur) *
-    (1 / kn.ermRoundDur + (targetRevisionRate : ℝ)) + ((Fintype.card H + 1 : ℕ) : ℝ) = _
-  rw [targetRevisionRate_eq,Nat.cast_add,Nat.cast_one]
+    (1 / kn.ermRoundDur + (targetRevisionRate : ℝ)) + (1 + 1) = _
+  rw [targetRevisionRate_eq]
   unfold Revisions.horizon Revisions.fixedCount
   ring
 
@@ -942,7 +934,7 @@ theorem unified_revisionCount_prefix_le (dep : Deployment H R) (la : ℕ+) (c : 
     (∫⁻ ω, ENNReal.ofReal
       (revisionCount dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊) ∂unifiedMeasure) ≤
       ENNReal.ofReal (prefixRevisionLimit (AlgConfig.ofDeployment dep)
-        (tightParamsOfDeployment dep la c kn) (Fintype.card H) T) := by
+        (tightParamsOfDeployment dep la c kn) T) := by
   rw [prefixRevisionLimit_eq]
   exact Revisions.expected_count dep la c hk ht N
 
@@ -960,13 +952,13 @@ theorem unified_cumulativeUnpriced_add_refund_le (dep : Deployment H R) (la : �
       ∂unifiedMeasure) +
       (∫⁻ ω, ENNReal.ofReal
         (cumulativeRefund dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
-        ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixResidualLimit cfg p (Fintype.card H) T) := by
+        ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixResidualLimit cfg p T) := by
   intro cfg p
   let F := ⌊T * dep.rate⌋₊
   let price := (c.missed : ℝ) * dep.rate
   let fee := price * residualStep cfg p
   let initial := price * residualCap cfg p 0
-  let limit := prefixRevisionLimit cfg p (Fintype.card H) T
+  let limit := prefixRevisionLimit cfg p T
   have hm : 0 ≤ price := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   have hf : 0 ≤ fee := mul_nonneg hm (residualStep_nonneg dep la c hk)
   have hi : 0 ≤ initial := mul_nonneg hm (residualCap_zero_nonneg dep la c hk)
@@ -1010,7 +1002,7 @@ theorem unified_cumulativeUnpriced_prefix_le (dep : Deployment H R) (la : ℕ+) 
     let p := tightParamsOfDeployment dep la c kn
     (∫⁻ ω, ENNReal.ofReal
       (cumulativeUnpriced dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
-      ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixResidualLimit cfg p (Fintype.card H) T) := by
+      ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixResidualLimit cfg p T) := by
   intro cfg p
   exact (le_add_right le_rfl).trans (unified_cumulativeUnpriced_add_refund_le dep la c hk hR ht N)
 
@@ -1026,9 +1018,9 @@ theorem prefixResidualLimit_saving (dep : Deployment H R) (la : ℕ+) (c : Weigh
     let fee := price * residualStep cfg p
     let F := ⌊T * dep.rate⌋₊
     let slots : ℝ := ((F / levelSwitchCooldown cfg kn : ℕ) : ℝ)
-    let triggers := prefixRevisionLimit cfg p (Fintype.card H) T
+    let triggers := prefixRevisionLimit cfg p T
     let old := price * residualCap cfg p F
-    let new := prefixResidualLimit cfg p (Fintype.card H) T
+    let new := prefixResidualLimit cfg p T
     old - new = fee * max 0 (slots - triggers) ∧
       (new < old ↔ 0 < fee ∧ triggers < slots) := by
   intro cfg p price fee F slots triggers old new
@@ -1054,6 +1046,55 @@ theorem prefixResidualLimit_saving (dep : Deployment H R) (la : ℕ+) (c : Weigh
     simp only [lt_self_iff_false, false_and]
   · rw [mul_pos_iff_of_pos_left h, lt_max_iff, sub_pos, lt_self_iff_false,
       false_or, and_iff_right h]
+
+omit [DecidableEq H] in
+/-- The earlier prefix allowance charged every first reply. With the
+same cost per revision, the saving is exactly the price of the removed
+host slots up to the remaining slack under the cooldown ceiling. -/
+theorem prefixResidualLimit_consolidation [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (T : Time) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    let fee := price * residualStep cfg p
+    let F := ⌊T * dep.rate⌋₊
+    let slots : ℝ := ((F / levelSwitchCooldown cfg kn : ℕ) : ℝ)
+    let triggers := prefixRevisionLimit cfg p T
+    let earlier := (T + cfg.blockDur) * triggerRate p + (Fintype.card H + 1 : ℝ)
+    let allowance := min (price * residualCap cfg p F)
+      (price * residualCap cfg p 0 + fee * earlier)
+    allowance - prefixResidualLimit cfg p T =
+      fee * min ((Fintype.card H : ℝ) - 1) (max 0 (slots - triggers)) := by
+  intro cfg p price fee F slots triggers earlier allowance
+  have hfee : 0 ≤ fee := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (residualStep_nonneg dep la c hk)
+  have hhost : 1 ≤ (Fintype.card H : ℝ) := by
+    have : Nonempty H := ⟨dep.sender⟩
+    exact_mod_cast (show 1 ≤ Fintype.card H from Fintype.card_pos)
+  have hc : earlier = triggers + ((Fintype.card H : ℝ) - 1) := by
+    change _ = (T + cfg.blockDur) * triggerRate p + (1 + 1) + _
+    unfold earlier
+    ring
+  have hv : price * residualCap cfg p F = price * residualCap cfg p 0 + fee * slots := by
+    rw [residualCap_affine, mul_add, ← mul_assoc, add_comm]
+    rfl
+  have hs := (prefixResidualLimit_saving dep la c hk T).1
+  change price * residualCap cfg p F - prefixResidualLimit cfg p T =
+    fee * max 0 (slots - triggers) at hs
+  unfold allowance
+  rw [← min_sub_sub_right, hs, mul_min_of_nonneg _ _ hfee, min_comm (fee * ((Fintype.card H : ℝ) - 1))]
+  rcases le_total slots triggers with h | h
+  · rw [max_eq_left (sub_nonpos.mpr h), mul_zero] at hs ⊢
+    rw [min_eq_left (mul_nonneg hfee (sub_nonneg.mpr hhost))]
+    exact min_eq_left (by
+      have hm := mul_le_mul_of_nonneg_left (h.trans (le_add_of_nonneg_right
+        (sub_nonneg.mpr hhost))) hfee
+      rw [hc]
+      linarith only [hs,hv,hm])
+  · rw [max_eq_right (sub_nonneg.mpr h)] at hs ⊢
+    rw [hc, mul_add fee]
+    congr 1
+    linarith only [hs, hv, mul_sub fee slots triggers]
 
 /-- Full-prior revision frequency, in nominal source seconds. The
 event horizon may depend on all sampled paths. No delivery, learning,

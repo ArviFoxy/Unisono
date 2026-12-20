@@ -2480,6 +2480,20 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
     (measurable_pushBounded (cap := p.cacheCap)
       (hb.prodMk (hfirst.prodMk (hcapR.prodMk htgt))) hg3.snd.snd.snd.fst)
   have hallKnown := measurable_speakerEdgesKnown cfg hg1.snd.snd.snd.fst
+  have hreview : Measurable fun q : Q => firstReview cfg p q.1 := by
+    have hstats : Measurable fun q : Q => q.1.curRoundStats.isEmpty := by
+      have hl : Measurable fun q : Q => q.1.curRoundStats.length == 0 :=
+        (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hg5.fst)
+      convert hl using 1; funext q; cases q.1.curRoundStats <;> rfl
+    let cool := levelSwitchCooldown cfg p.knobs
+    exact measurable_bool_and (measurable_bool_and
+      (measurable_bool_and (measurable_bool_and measurable_const
+        ((Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp hg4.snd.snd.snd.snd.snd))
+        (measurable_bool_not hstats))
+      ((Measurable.of_discrete (f := fun b : ℕ =>
+        decide ((b - 1) * cfg.capBlock < cool ∧ cool ≤ b * cfg.capBlock))).comp hb))
+      ((Measurable.of_discrete (f := fun b : ℕ =>
+        AlgScalar.le (sMul (AlgScalar.ofNat (b + b)) cfg.blockDur) p.knobs.ermRoundDur)).comp hb)
   let tgtChgFn : Q → Bool := fun q => handoverDecision cfg p q.1 (tgtFn q)
   have htgtChg : Measurable tgtChgFn :=
     measurable_cond' (measurable_levelEmpty hg5.snd.snd.fst)
@@ -2488,8 +2502,9 @@ private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedPara
           AlgScalar.le (sMin p.knobs.maxReplyLag p.knobs.maxLat)
             (sMul (AlgScalar.ofNat b) cfg.blockDur))).comp hb))
       (measurable_bool_and hallKnown
-        (measurable_sLt (measurable_const (a := gridPoint p.knobs.latGrid p.knobs.maxLat 1))
-          (htgt.sub hg2.snd.snd.snd.snd).abs))
+        (measurable_bool_or hreview
+          (measurable_sLt (measurable_const (a := gridPoint p.knobs.latGrid p.knobs.maxLat 1))
+            (htgt.sub hg2.snd.snd.snd.snd).abs)))
   let updLvFn : Q → List (Fin R × ℝ) × List (Fin R × ℝ) × ℕ := fun q =>
     if (decide (h = cfg.sender) && tgtChgFn q) = true then
       updateSenderLevels cfg p q.1 q.1.edges (tgtFn q) (q.1.curRoundStats :: q.1.roundHist)
@@ -3596,7 +3611,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
         (measurable_bool_and (measurable_bool_not hwk)
           (measurable_bool_and
             ((Measurable.of_discrete (f := fun n : ℕ => decide (0 < n))).comp hg2'.snd.fst)
-            (measurable_bool_or (measurable_bool_not (measurable_levelEmpty hg5'.snd.snd.fst))
+            (measurable_bool_and (measurable_levelEmpty hg5'.snd.snd.fst)
               (measurable_speakerEdgesKnown cfg hed1))))
         (measurable_updateSenderLevels cfg p (hst1.comp hz) hed1 hg2'.snd.snd.snd.snd
           (measurable_list_cons hg5'.fst hg5'.snd.fst))
