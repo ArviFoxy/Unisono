@@ -2241,7 +2241,7 @@ structure WindowAudit where
   pricedLateCap : Float := 0
   winningFee : Float := 0
   limiterShift : Float := 0
-  menu : MenuLoss Float := ⟨0,0,0,0⟩
+  menu : MenuLoss Float := ⟨0,0,0,0,0⟩
   openingRegret : Float := 0
   openingRestriction : Float := 0
   pricedFrames : Float := 0
@@ -2488,16 +2488,19 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let stepGain := score old - score d.raw
     let stepPrice := capPrice cfg p d.renewal d.previous raw
     let priced := hold + (price - extra) + prior + reporting + drift - v.rejected
-    let command := evalBayesErmScoreList cfg p onTime d.target grid + lift
+    let timely := evalBayesErmScoreList cfg p onTime d.target grid
+    let command := timely + lift
     -- Check the actual list implementation against the full menu, even
     -- when the sender avoided the search by proving the incumbent unbeatable.
     let opt := minimumOffer cfg p d.renewal d.previous proposed statusQuo forecast
     let fee := selectedFee credit incumbent stepPrice
     let excess := offerExcess opt fee (score best) (score grid) (score d.raw)
     let later := fun lv => evalBayesErmScoreList cfg p future d.target ((List.finRange R).map lv)
-    let loss := menuLoss cfg p d.renewal d.previous proposed statusQuo raw forecast later fee v.alternative
+    let reachable := chooseReachable cfg p d.previous (fun r => future.getD r.val []) d.target
+    let loss := menuLoss cfg p d.renewal d.previous proposed statusQuo raw forecast later fee
+      (later reachable) v.alternative
     let net := excess + prior + reporting + drift - v.rejected + lift
-    let lateLimit := lateBudget net v.alternative command
+    let lateLimit := loss.score v.alternative loss.regret - timely
     let pricedLimit := lateBudget priced v.alternative command
     let mut bad := 0
     for r in List.finRange R do
@@ -2514,11 +2517,14 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let tol := 1e-8 * (1 + v.applied + v.alternative)
     let compareTol := 1e-8 * (1 + opt.abs + (score base).abs + incumbent.abs)
     let err := compareTol + tol
-    unless loss.regret.isFinite && loss.restriction.isFinite && loss.beforeMargin.isFinite &&
-        -err ≤ loss.regret && -err ≤ loss.restriction && loss.regret ≤ loss.beforeMargin + err &&
+    unless loss.regret.isFinite && loss.search.isFinite && loss.descent.isFinite &&
+        loss.beforeMargin.isFinite && -err ≤ loss.search && -err ≤ loss.descent &&
+        (!(d.previous.isEmpty || allowDownwardJump cfg p) || loss.descent.abs ≤ err) &&
+        (lateLimit - lateBudget net v.alternative command).abs ≤ err &&
+        -err ≤ loss.regret && loss.regret ≤ loss.beforeMargin + err &&
         -err ≤ loss.regret + loss.priceShift &&
         (loss.regret + loss.priceShift + loss.restriction - gap).abs ≤ err do
-      throw s!"Inconsistent menu regret at {lo}, gap={gap}, regret={loss.regret}, restriction={loss.restriction}"
+      throw s!"Inconsistent offer losses at {lo}, gap={gap}, regret={loss.regret}, search={loss.search}, descent={loss.descent}"
     unless opt.isFinite && fee.isFinite && (score d.raw + fee - opt).abs ≤ compareTol &&
         (score base + incumbent - credit - opt).abs ≤ compareTol && buffer + paid ≤ fee + compareTol &&
         (excess - v.hysteresis).abs ≤ compareTol do
@@ -2551,7 +2557,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     lateCap := lateCap + f*lateLimit
     pricedLateCap := pricedLateCap + f*pricedLimit
     menu := ⟨menu.regret + f*loss.regret, menu.priceShift + f*loss.priceShift,
-      menu.restriction + f*loss.restriction, menu.beforeMargin + f*loss.beforeMargin⟩
+      menu.search + f*loss.search, menu.descent + f*loss.descent,
+      menu.beforeMargin + f*loss.beforeMargin⟩
     if d.previous.isEmpty then
       openingRegret := openingRegret + f*loss.regret
       openingRestriction := openingRestriction + f*loss.restriction
@@ -3579,9 +3586,28 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
     "a binding delay balance can absorb all, some or none of a one-round saving"
   -- A common additive forecast error cannot reverse a local choice.
   let zero := fun _ : Fin 2 => (0 : Float)
-  let only := menuLoss cfg slow 0 [] zero zero zero (fun _ => 7) (fun _ => 11) 0 3
+  -- With a frozen first speaker at 1, clipping the free solution (0,0)
+  -- gives (1,0), costing 6 at anchor 1/4. Moving the second speaker
+  -- to 1 costs just 2. Without sync pressure it should stay at zero.
+  let locked := {slow with
+    knobs := {slow.knobs with latGrid := 2, maxLat := 1, speedBound := 0}
+    weights := {slow.weights with sync := 8, latency := 1, tracking := 0}}
+  let rows := fun _ : Fin 2 => [0.0,0.0,0.0]
+  let previous : List (Fin 2 × Float) := [(0,1),(1,0)]
+  let free := chooseTableLevels cfg locked rows 0
+  let clipped := projectOffer cfg locked previous free
+  let reachable := chooseReachable cfg locked previous rows 0
+  let separate := chooseReachable cfg {locked with weights := {locked.weights with sync := 0}}
+    previous rows 0
+  let cost := evalBayesErmScore cfg locked rows 0
+  check (cost free == 0 && cost (chooseReachable cfg locked [] rows 0) == 0 &&
+      cost clipped == 6 && cost reachable == 2 && reachable 0 == 1 && reachable 1 == 1 &&
+      separate 0 == 1 && separate 1 == 0)
+    "reoptimize the common anchor after a peer hits its descent limit"
+  let only := menuLoss cfg slow 0 [] zero zero zero (fun _ => 7) (fun _ => 11) 0 3 3
   let testMenu := menuMinimum slow [] zero (fun _ => 1)
-  check (only.regret == 0 && only.restriction == 8 && only.beforeMargin == 0 &&
+  check (only.regret == 0 && only.search == 8 && only.descent == 0 && only.beforeMargin == 0 &&
+      only.score 3 only.regret == 11 &&
       testMenu 0 (fun _ => 2) (fun x => x 0) == 1 &&
       testMenu 3 (fun _ => 2) (fun x => x 0) == 2)
     "separate unreachable offers from forecast error and retain the incumbent fee"
@@ -5620,6 +5646,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"signed fee correction {mean (·.audit.menu.priceShift)} " ++
       s!"restriction {mean (·.audit.menu.restriction)} " ++
       s!"before margin {mean (·.audit.menu.beforeMargin)}")
+    IO.println (s!"  reachable grid, search {mean (·.audit.menu.search)} " ++
+      s!"descent {mean (·.audit.menu.descent)} " ++
+      s!"search after opening {mean (fun t => t.audit.menu.search - t.audit.openingRestriction)}")
     IO.println (s!"  fixed offers at opening, regret {mean (·.audit.openingRegret)} " ++
       s!"restriction {mean (·.audit.openingRestriction)}")
     IO.println s!"  hysteresis {term (·.hysteresis)} prior {term (·.prior)} reporting {term (·.reporting)}"

@@ -2224,7 +2224,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
       p.weights ht hprob r
     convert hcore using 1
     funext x
-    unfold chooseBayesErm chooseTableLevels bestForAux bestAnchorAux anchorScoreAux spkCostAux
+    unfold chooseBayesErm chooseTableLevels chooseIndexedLevels bestForAux bestAnchorAux anchorScoreAux spkCostAux
     by_cases hsy : AlgScalar.le p.weights.sync s0 = true
     · simp only [hsy, ↓reduceIte]
     · simp only [hsy]; rfl

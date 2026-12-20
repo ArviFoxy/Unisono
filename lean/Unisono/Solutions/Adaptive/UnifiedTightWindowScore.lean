@@ -288,6 +288,54 @@ theorem table_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   refine (chooseTableLevels_le_any_grid cfg p q tgt ha (fun r => (hi r).2) hmax hs).trans_eq ?_
   exact Finset.sum_congr rfl fun r _ => by rw [(hi r).1]
 
+/-- Every admissible raw vector on the sender's quadratic grid. -/
+def gridCommands (p : DerivedParams ℝ) (R : ℕ) : Set (Fin R → ℝ) :=
+  {x | ∃ j : Fin R → ℕ, ∀ r,
+    x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (j r) ∧ j r ≤ max 1 p.knobs.latGrid}
+
+/-- The constrained search attains the least score in the image of
+the full grid under the actual limiter. This holds for an arbitrary
+table, including forecasts and subsequent physical receipts. -/
+theorem chooseReachable_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let x := chooseReachable cfg p prev q tgt
+    let score := evalBayesErmScore cfg p q tgt
+    x ∈ projectOffer cfg p prev '' gridCommands p R ∧
+      ∀ y ∈ gridCommands p R, score x ≤ score (projectOffer cfg p prev y) := by
+  intro x score
+  let g := max 1 p.knobs.latGrid
+  let pt := gridPoint g p.knobs.maxLat
+  let idx := reachableIndex cfg p prev
+  have hi (r k) (hk : k ≤ g) : idx r k ≤ g :=
+    (reachableIndex_grid cfg p prev hm (fun _ => pt k) (j := fun _ => k)
+      (fun _ => ⟨rfl,hk⟩) r).2
+  obtain ⟨j,hj,h⟩ := chooseIndexedLevels_spec cfg p q tgt idx hi hm hs
+  constructor
+  · let y := fun r => pt (j r)
+    have hy (r) : y r = pt (j r) ∧ j r ≤ g := ⟨rfl, (hj r).2⟩
+    exact ⟨y, ⟨j,hy⟩, funext fun r =>
+      (reachableIndex_grid cfg p prev hm y hy r).1.trans (hj r).1.symm⟩
+  rintro y ⟨k,hk⟩
+  have hy := reachableIndex_grid cfg p prev hm y hk
+  obtain ⟨a,ha,e,_⟩ := evalBayesErmScore_grid_eq cfg p q tgt
+    (jLv := fun r => idx r (k r)) hy hm hs
+  refine (h a ha k (fun r => (hk r).2)).trans_eq (Eq.trans ?_ e.symm)
+  exact Finset.sum_congr rfl fun r _ => by rw [(hy r).1]
+
+/-- Hindsight cannot gain from the limiter. Every feasible choice
+remains on the same grid, even when a floor is fractional. -/
+theorem table_min_le_reachable (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let score := evalBayesErmScore cfg p q tgt
+    score (chooseTableLevels cfg p q tgt) ≤ score (chooseReachable cfg p prev q tgt) := by
+  intro score
+  obtain ⟨y, ⟨_,hy⟩, he⟩ := (chooseReachable_minimum cfg p prev q tgt hm hs).1
+  obtain ⟨_,hg⟩ := projectOffer_grid_mem cfg p prev y hy
+  rw [← he]
+  exact table_min_le cfg p q tgt _ hg hm hs
+
 /-- The forecast minimizer is no worse than an arbitrary alternative, including
 the minimizer of a subsequently revealed delivery table. -/
 theorem forecast_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)

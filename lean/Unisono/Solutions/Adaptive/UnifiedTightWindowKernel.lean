@@ -286,21 +286,43 @@ from applying the descent limiter and snapping the stored command. -/
 def offerExcess (offer fee best stored raw : K) : K :=
   sAdd (sSub (sSub offer fee) best) (sSub stored raw)
 
-/-- Compare choices on the same tenure. The ranking regret measures how
-much better a different offer would have been at the original fees.
-The signed price correction removes fees before counting late blocks.
-The restriction term compares the best feasible command with the
-unrestricted benchmark. The last field is the error before crediting
-the winning forecast's margin over each competing offer. -/
+/-- Cache the conservative descent floor once per speaker. An opening
+or an allowed jump leaves the entire grid available. -/
+def reachableIndex (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) : Fin R → Nat → Nat :=
+  if prev.isEmpty || allowDownwardJump cfg p then fun _ j => j else
+    let floor := (List.finRange R).map fun r =>
+      gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (drainFloor p prev r)
+    fun r j => max j (floor.getD r.val 0)
+
+/-- Minimize on the image of the complete grid under the current
+limiter. Reoptimize the common anchor as well as every speaker. -/
+def chooseReachable (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (rows : Fin R → List K) (tgt : K) : Fin R → K :=
+  chooseIndexedLevels cfg p rows tgt (reachableIndex cfg p prev)
+
+/-- Keep offers and prices fixed while changing the scoring window.
+The search loss compares the best available choice with the best
+reachable command. Descent loss compares the latter with the unrestricted
+grid. Neither term is a counterfactual change in closed-loop playback. -/
 structure MenuLoss (K : Type) where
   regret : K
   priceShift : K
-  restriction : K
+  search : K
+  descent : K
   beforeMargin : K
+
+def MenuLoss.restriction (loss : MenuLoss K) : K :=
+  sAdd loss.search loss.descent
+
+/-- Restore the physical score from the unrestricted benchmark and
+the chosen ranking charge. Fees cancel before counting late blocks. -/
+def MenuLoss.score (loss : MenuLoss K) (benchmark ranking : K) : K :=
+  sAdd (sAdd benchmark loss.restriction) (sAdd ranking loss.priceShift)
 
 def menuLoss (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (best base raw : Fin R → K)
-    (forecast future : (Fin R → K) → K) (winnerFee benchmark : K) : MenuLoss K :=
+    (forecast future : (Fin R → K) → K) (winnerFee reachable benchmark : K) : MenuLoss K :=
   let incumbent := proposalPrice cfg p renewal prev best base forecast
   let delivered := fun x => future (projectOffer cfg p prev x)
   let shift := fun x => sSub (delivered x) (forecast x)
@@ -309,7 +331,8 @@ def menuLoss (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
   let priced := menuMinimum p prev best base incumbent (capPrice cfg p renewal prev) delivered
   ⟨sSub (sAdd (delivered raw) winnerFee) priced,
    sSub (sSub priced available) winnerFee,
-   sSub available benchmark,
+   sSub available reachable,
+   sSub reachable benchmark,
    sSub (shift raw) (unpriced shift)⟩
 
 /-- The exact feedback history passed to the selector. A timer rollover

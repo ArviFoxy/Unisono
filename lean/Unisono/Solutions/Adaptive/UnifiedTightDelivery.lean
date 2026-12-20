@@ -54,7 +54,7 @@ open Unisono.Solutions.Adaptive.Unified (unifiedJumpRoughCap unifiedJumpRoughCap
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-  (floorPrice retainedDelivery syncAt levelMean levelSpread gridSpread projectOffer)
+  (floorPrice retainedDelivery syncAt levelMean levelSpread gridSpread projectOffer reachableIndex)
 
 variable {H : Type} {R : ℕ}
 
@@ -3172,20 +3172,92 @@ theorem foldl_sum_finRange {f : Fin R → ℝ} :
   change (List.finRange R).foldl (fun acc r => acc + f r) 0 = _
   rw [hgen, zero_add, Fin.sum_univ_def]
 
-/-- **Deterministic coupled 6-weight Empirical-Bayes + ERM optimality inequality
-(`chooseBayesErm_total_le`):**
-for ANY deployment `cfg`, derived params `p`, blind edge table `edges`, target latency `tgtLat`,
-window statistics `winStats`, and ANY common comparison grid index `j₀ ≤ max 1 p.knobs.latGrid`
-(`L₀ := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j₀`), there exists a common anchor
-`LmStar` (matching `chooseBayesErm`'s exact minimizer) such that the selected levels
-`L_hat := chooseBayesErm cfg p edges tgtLat winStats` satisfy:
-```
-∑ r, (w.sync * (L_hat r - LmStar)² + w.latency * L_hat r
-    + w.tracking * (L_hat r - tgtLat)² + missPen * pComb(r, L_hat r))
-  ≤ ∑ r, (w.latency * L₀ + w.tracking * (L₀ - tgtLat)² + missPen * pComb(r, j₀))
-```
-(100% deterministic, zero probability needed — controls inter-speaker level spread `w.sync * var`
-AND latency/tracking/miss risk simultaneously across ALL 6 weights!). -/
+/-- The selected index is admissible and attains the least price on the whole grid. -/
+theorem cheapestCap_spec (g : ℕ) (cost : ℕ → ℝ) :
+    let t := cheapestCap g cost
+    t.1 ≤ g ∧ t.2 = cost t.1 ∧ ∀ j ≤ g, t.2 ≤ cost j := by
+  have h := foldl_argmin_le cost (List.range (g+1)) (0, cost 0) rfl
+  refine ⟨?_, h.1, fun j hj => h.2.2 j (List.mem_range.mpr (Nat.lt_succ_of_le hj))⟩
+  clear h
+  induction g with
+  | zero =>
+    change (if AlgScalar.lt (cost 0) (cost 0) then (0, cost 0) else (0, cost 0)).1 ≤ (0 : ℕ)
+    split <;> exact le_rfl
+  | succ g ih =>
+    unfold cheapestCap
+    rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+    dsimp only
+    split
+    · exact le_rfl
+    · exact Nat.le_succ_of_le ih
+
+omit [DecidableEq H] in
+/-- The chosen levels come from the supplied index map. Their joint
+cost beats every combination of input indices and grid anchor. The map
+need not be injective or monotone. -/
+theorem chooseIndexedLevels_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (q : Fin R → List ℝ) (tgt : ℝ) (idx : Fin R → ℕ → ℕ) (hs : 0 ≤ p.weights.sync) :
+    let g := max 1 p.knobs.latGrid
+    let pt := gridPoint g p.knobs.maxLat
+    let w := p.weights
+    let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / cfg.capBlock)
+    let x := chooseIndexedLevels cfg p q tgt idx
+    ∃ m ≤ g, ∃ j : Fin R → ℕ, (∀ r, x r = pt (idx r (j r)) ∧ j r ≤ g) ∧
+      ∀ a ≤ g, ∀ k : Fin R → ℕ, (∀ r, k r ≤ g) →
+        ∑ r, (w.sync * (x r - pt m) ^ 2 + w.latency * x r +
+          w.tracking * (x r - tgt) ^ 2 + pen * (q r).getD (idx r (j r)) 1) ≤
+        ∑ r, (w.sync * (pt (idx r (k r)) - pt a) ^ 2 + w.latency * pt (idx r (k r)) +
+          w.tracking * (pt (idx r (k r)) - tgt) ^ 2 + pen * (q r).getD (idx r (k r)) 1) := by
+  intro g pt w pen x
+  let cost := fun (r : Fin R) (y : ℝ) (i : ℕ) =>
+    let l := pt (idx r i)
+    (w.sync * ((l-y) * (l-y)) + (w.latency * l + w.tracking * ((l-tgt) * (l-tgt)))) +
+      pen * (q r).getD (idx r i) 1
+  let best := fun r y => cheapestCap g (cost r y)
+  have eq (r y i) : cost r y i =
+      w.sync * (pt (idx r i) - y) ^ 2 + w.latency * pt (idx r i) +
+        w.tracking * (pt (idx r i) - tgt) ^ 2 + pen * (q r).getD (idx r i) 1 := by
+    simp only [cost, pow_two, add_assoc]
+  by_cases hz : w.sync ≤ 0
+  · have he : AlgScalar.le p.weights.sync s0 = true := decide_eq_true hz
+    have hx (r) : x r = pt (idx r (best r 0).1) := by
+      unfold x chooseIndexedLevels
+      dsimp only
+      rw [he]
+      rfl
+    refine ⟨0, Nat.zero_le _, fun r => (best r 0).1,
+      fun r => ⟨hx r, (cheapestCap_spec g (cost r 0)).1⟩, ?_⟩
+    intro a ha k hk
+    refine Finset.sum_le_sum fun r _ => ?_
+    obtain ⟨_,e,h⟩ := cheapestCap_spec g (cost r 0)
+    have h' := e.symm.trans_le (h _ (hk r))
+    rw [eq,eq] at h'
+    rw [hx]
+    simpa only [le_antisymm hz hs, zero_mul] using h'
+  let anchor := fun m => (List.finRange R).foldl (fun z r => sAdd z (best r (pt m)).2) s0
+  let b := cheapestCap g anchor
+  obtain ⟨hm,em,hmin⟩ := cheapestCap_spec g anchor
+  have hx (r) : x r = pt (idx r (best r (pt b.1)).1) := by
+    have he : AlgScalar.le p.weights.sync s0 = false := decide_eq_false hz
+    unfold x chooseIndexedLevels
+    dsimp only
+    rw [he]
+    rfl
+  refine ⟨b.1, hm, fun r => (best r (pt b.1)).1,
+    fun r => ⟨hx r, (cheapestCap_spec g (cost r (pt b.1))).1⟩, ?_⟩
+  intro a ha k hk
+  have h : anchor b.1 ≤ anchor a := em.symm.trans_le (hmin a ha)
+  dsimp only [anchor] at h
+  rw [foldl_sum_finRange, foldl_sum_finRange] at h
+  refine le_trans (le_trans ?_ h) ?_
+  · refine Finset.sum_le_sum fun r _ => ?_
+    rw [hx, ← eq]
+    exact (cheapestCap_spec g (cost r (pt b.1))).2.1.ge
+  · refine Finset.sum_le_sum fun r _ => ?_
+    rw [← eq]
+    exact (cheapestCap_spec g (cost r (pt a))).2.2 _ (hk r)
+
+/-- Compare the forecast to a single common deadline. -/
 theorem chooseBayesErm_total_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ)
@@ -3206,88 +3278,12 @@ theorem chooseBayesErm_total_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
           ≤ ∑ r : Fin R, (w.latency * L₀ + w.tracking * (L₀ - tgtLat) ^ 2
               + missPen * (probTab r).getD j₀ 1) := by
   intro kn w gN blkRate missPen probTab L_hat L₀
-  let spkCost (r : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
-    let L := gridPoint gN kn.maxLat j
-    let dSync := L - Lm
-    let dTrk := L - tgtLat
-    let pMiss := (probTab r).getD j 1
-    (w.sync * (dSync * dSync) + (w.latency * L + w.tracking * (dTrk * dTrk))) + missPen * pMiss
-  let bestForAnchor (r : Fin R) (Lm : ℝ) : ℕ × ℝ :=
-    (List.range (gN + 1)).foldl (fun best j =>
-      let v := spkCost r Lm j
-      if AlgScalar.lt v best.2 then (j, v) else best) (0, spkCost r Lm 0)
-  have hbest_prop : ∀ r Lm, (bestForAnchor r Lm).2 = spkCost r Lm (bestForAnchor r Lm).1
-      ∧ (bestForAnchor r Lm).1 ≤ gN
-      ∧ ∀ j ≤ gN, (bestForAnchor r Lm).2 ≤ spkCost r Lm j := by
-    intro r Lm
-    obtain ⟨h1, _, h3⟩ := foldl_argmin_le (spkCost r Lm) (List.range (gN + 1)) (0, spkCost r Lm 0) rfl
-    have hle_gN : ∀ (xs : List ℕ) (init : ℕ × ℝ),
-        init.1 ≤ gN → (∀ x ∈ xs, x ≤ gN) →
-        (xs.foldl (fun best j =>
-          let v := spkCost r Lm j
-          if AlgScalar.lt v best.2 then (j, v) else best) init).1 ≤ gN := by
-      intro xs
-      induction xs with
-      | nil => intro init hi _; exact hi
-      | cons x xs ih =>
-          intro init hi hxs
-          dsimp only [List.foldl_cons]
-          split_ifs
-          · exact ih _ (hxs x (List.mem_cons_self ..)) fun y hy => hxs y (List.mem_cons_of_mem x hy)
-          · exact ih _ hi fun y hy => hxs y (List.mem_cons_of_mem x hy)
-    refine ⟨h1, hle_gN _ _ (Nat.zero_le _) (fun x hx => Nat.lt_succ_iff.mp (List.mem_range.mp hx)),
-      fun j hj => h3 j (List.mem_range.mpr (Nat.lt_succ_of_le hj))⟩
-  have hspk_eq : ∀ r Lm j,
-      spkCost r Lm j = w.sync * (gridPoint gN kn.maxLat j - Lm) ^ 2
-        + w.latency * gridPoint gN kn.maxLat j
-        + w.tracking * (gridPoint gN kn.maxLat j - tgtLat) ^ 2
-        + missPen * (probTab r).getD j 1 := fun r Lm j => by
-    dsimp only [spkCost]; ring
-  by_cases hws0 : w.sync ≤ 0
-  · have hws_eq : w.sync = 0 := le_antisymm hws0 hws
-    refine ⟨0, fun r => (bestForAnchor r 0).1, fun r => ?_, ?_⟩
-    · refine ⟨?_, (hbest_prop r 0).2.1⟩
-      have hle : AlgScalar.le p.weights.sync s0 = true := decide_eq_true hws0
-      unfold L_hat chooseBayesErm chooseTableLevels; dsimp only; rw [hle]; rfl
-    · refine Finset.sum_le_sum fun r _ => ?_
-      have hL : L_hat r = gridPoint gN kn.maxLat (bestForAnchor r 0).1 := by
-        have hle : AlgScalar.le p.weights.sync s0 = true := decide_eq_true hws0
-        unfold L_hat chooseBayesErm chooseTableLevels; dsimp only; rw [hle]; rfl
-      rw [hL, ← hspk_eq r 0 (bestForAnchor r 0).1, ← (hbest_prop r 0).1]
-      refine ((hbest_prop r 0).2.2 j₀ hj₀).trans_eq ?_
-      rw [hspk_eq r 0 j₀, hws_eq, zero_mul, zero_add]
-  · let anchorScore (m : ℕ) : ℝ :=
-      let Lm := gridPoint gN kn.maxLat m
-      (List.finRange R).foldl (fun acc r => sAdd acc (bestForAnchor r Lm).2) s0
-    let bestM := (List.range (gN + 1)).foldl (fun best m =>
-      let v := anchorScore m
-      if AlgScalar.lt v best.2 then (m, v) else best) (0, anchorScore 0)
-    let LmStar := gridPoint gN kn.maxLat bestM.1
-    obtain ⟨hm1, _, hm3⟩ := foldl_argmin_le anchorScore (List.range (gN + 1)) (0, anchorScore 0) rfl
-    refine ⟨LmStar, fun r => (bestForAnchor r LmStar).1, fun r => ?_, ?_⟩
-    · refine ⟨?_, (hbest_prop r LmStar).2.1⟩
-      have hle : AlgScalar.le p.weights.sync s0 = false := decide_eq_false hws0
-      unfold L_hat chooseBayesErm chooseTableLevels; dsimp only; rw [hle]; rfl
-    · have hsum_eq : ∑ r : Fin R, (w.sync * (L_hat r - LmStar) ^ 2 + w.latency * L_hat r
-            + w.tracking * (L_hat r - tgtLat) ^ 2 + missPen * (probTab r).getD (bestForAnchor r LmStar).1 1)
-          = bestM.2 := by
-        rw [hm1]
-        dsimp only [anchorScore]
-        rw [foldl_sum_finRange]
-        refine Finset.sum_congr rfl fun r _ => ?_
-        have hL : L_hat r = gridPoint gN kn.maxLat (bestForAnchor r LmStar).1 := by
-          have hle : AlgScalar.le p.weights.sync s0 = false := decide_eq_false hws0
-          unfold L_hat chooseBayesErm chooseTableLevels; dsimp only; rw [hle]; rfl
-        rw [hL, ← hspk_eq r LmStar (bestForAnchor r LmStar).1, (hbest_prop r LmStar).1]
-      rw [hsum_eq]
-      have hle_j0 : bestM.2 ≤ anchorScore j₀ := hm3 j₀ (List.mem_range.mpr (Nat.lt_succ_of_le hj₀))
-      refine hle_j0.trans ?_
-      dsimp only [anchorScore]
-      rw [foldl_sum_finRange]
-      refine Finset.sum_le_sum fun r _ => ?_
-      refine ((hbest_prop r L₀).2.2 j₀ hj₀).trans_eq ?_
-      rw [hspk_eq r L₀ j₀]
-      simp [L₀]
+  obtain ⟨m,_,j,hj,h⟩ :=
+    chooseIndexedLevels_minimum cfg p probTab tgtLat (fun _ i => i) hws
+  refine ⟨gridPoint gN kn.maxLat m, j, hj, ?_⟩
+  have e := h j₀ hj₀ (fun _ => j₀) (fun _ => hj₀)
+  simp only [sub_self, zero_pow (by decide : (2 : ℕ) ≠ 0), mul_zero, zero_add] at e
+  exact e
 
 /-- `gridFloorIdx` is a left inverse to `gridPoint` on `j ≤ max 1 latGrid` for any `0 < maxLat`. -/
 theorem gridFloorIdx_gridPoint {latGrid j : ℕ} {maxLat : ℝ}
@@ -3658,25 +3654,6 @@ theorem decisionHoldCharge_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   · exact initialPrice_nonneg ..
   · exact add_nonneg le_rfl (le_max_left ..)
   · exact add_nonneg (le_max_left ..) le_rfl
-
-/-- The selected index is admissible and attains the least price on the whole grid. -/
-theorem cheapestCap_spec (g : ℕ) (cost : ℕ → ℝ) :
-    let t := cheapestCap g cost
-    t.1 ≤ g ∧ t.2 = cost t.1 ∧ ∀ j ≤ g, t.2 ≤ cost j := by
-  have h := foldl_argmin_le cost (List.range (g+1)) (0, cost 0) rfl
-  refine ⟨?_, h.1, fun j hj => h.2.2 j (List.mem_range.mpr (Nat.lt_succ_of_le hj))⟩
-  clear h
-  induction g with
-  | zero =>
-    change (if AlgScalar.lt (cost 0) (cost 0) then (0, cost 0) else (0, cost 0)).1 ≤ (0 : ℕ)
-    split <;> exact le_rfl
-  | succ g ih =>
-    unfold cheapestCap
-    rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
-    dsimp only
-    split
-    · exact le_rfl
-    · exact Nat.le_succ_of_le ih
 
 omit [DecidableEq H] in
 /-- The credit is the improvement after accounting for the initial fill
@@ -4265,6 +4242,50 @@ theorem evalBayesErmScore_grid_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     · exact ⟨m, Nat.lt_succ_iff.mp (List.mem_range.mp hm), heqm, fun m' hm' =>
         hle_all m' (List.mem_range.mpr (Nat.lt_succ_of_le hm'))⟩
 
+/-- The optimizer is attained on the mapped grid. Evaluate its score
+at the best sync anchor and compare it with any other mapped vector
+at any grid anchor. -/
+theorem chooseIndexedLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (q : Fin R → List ℝ) (tgt : ℝ) (idx : Fin R → ℕ → ℕ)
+    (hi : ∀ r j, j ≤ max 1 p.knobs.latGrid → idx r j ≤ max 1 p.knobs.latGrid)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let g := max 1 p.knobs.latGrid
+    let pt := gridPoint g p.knobs.maxLat
+    let w := p.weights
+    let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / cfg.capBlock)
+    let x := chooseIndexedLevels cfg p q tgt idx
+    ∃ j : Fin R → ℕ, (∀ r, x r = pt (idx r (j r)) ∧ j r ≤ g) ∧
+      ∀ a ≤ g, ∀ k : Fin R → ℕ, (∀ r, k r ≤ g) →
+        evalBayesErmScore cfg p q tgt x ≤
+        ∑ r, (w.sync * (pt (idx r (k r)) - pt a) ^ 2 + w.latency * pt (idx r (k r)) +
+          w.tracking * (pt (idx r (k r)) - tgt) ^ 2 + pen * (q r).getD (idx r (k r)) 1) := by
+  intro g pt w pen x
+  obtain ⟨m,hmg,j,hj,h⟩ := chooseIndexedLevels_minimum cfg p q tgt idx hs
+  have hg (r) : x r = pt (idx r (j r)) ∧ idx r (j r) ≤ g :=
+    ⟨(hj r).1, hi _ _ (hj r).2⟩
+  obtain ⟨_,_,_,e⟩ := evalBayesErmScore_grid_eq cfg p q tgt (jLv := fun r => idx r (j r)) hg hm hs
+  exact ⟨j, hj, fun a ha k hk => (e m hmg).trans (h a ha k hk)⟩
+
+omit [DecidableEq H] in
+/-- Indexing before the search gives exactly the same conservative
+grid command as applying the live sender's limiter to the raw levels. -/
+theorem reachableIndex_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxLat)
+    (x : Fin R → ℝ) {j : Fin R → ℕ}
+    (hx : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (j r) ∧
+      j r ≤ max 1 p.knobs.latGrid) :
+    let g := max 1 p.knobs.latGrid
+    let idx := reachableIndex cfg p prev
+    ∀ r, projectOffer cfg p prev x r = gridPoint g p.knobs.maxLat (idx r (j r)) ∧
+      idx r (j r) ≤ g := by
+  intro g idx r
+  dsimp only [idx, reachableIndex, projectOffer]
+  split
+  · exact hx r
+  · dsimp only
+    rw [finRange_map_getD, (hx r).1]
+    exact ⟨(drain_grid_mono p hm.le).map_max.symm, max_le (hx r).2 (gridFloorIdx_bound p _)⟩
+
 /-- The coupled grid search works for any delivery table, including the
 future receipt table used for a hindsight comparison. -/
 theorem chooseTableLevels_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -4283,101 +4304,9 @@ theorem chooseTableLevels_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedPara
           + w.tracking * (gridPoint gN kn.maxLat (jCand r) - tgtLat) ^ 2
           + missPen * (probTab r).getD (jCand r) 1) := by
   intro kn w gN blkRate missPen
-  set Lnew := chooseTableLevels cfg p probTab tgtLat
-  let spkCost (r : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
-    let L := gridPoint gN kn.maxLat j
-    let dSync := L - Lm
-    let dTrk := L - tgtLat
-    let pMiss := (probTab r).getD j 1
-    (w.sync * (dSync * dSync) + (w.latency * L + w.tracking * (dTrk * dTrk))) + missPen * pMiss
-  let bestForAnchor (r : Fin R) (Lm : ℝ) : ℕ × ℝ :=
-    (List.range (gN + 1)).foldl (fun best j =>
-      let v := spkCost r Lm j
-      if AlgScalar.lt v best.2 then (j, v) else best) (0, spkCost r Lm 0)
-  have hbest_prop : ∀ r Lm, (bestForAnchor r Lm).2 = spkCost r Lm (bestForAnchor r Lm).1
-      ∧ (bestForAnchor r Lm).1 ≤ gN
-      ∧ ∀ j ≤ gN, (bestForAnchor r Lm).2 ≤ spkCost r Lm j := by
-    intro r Lm
-    obtain ⟨h1, _, h3⟩ := foldl_argmin_le (spkCost r Lm) (List.range (gN + 1)) (0, spkCost r Lm 0) rfl
-    have hle_gN : ∀ (xs : List ℕ) (init : ℕ × ℝ),
-        init.1 ≤ gN → (∀ x ∈ xs, x ≤ gN) →
-        (xs.foldl (fun best j =>
-          let v := spkCost r Lm j
-          if AlgScalar.lt v best.2 then (j, v) else best) init).1 ≤ gN := by
-      intro xs
-      induction xs with
-      | nil => intro init hi _; exact hi
-      | cons x xs ih =>
-          intro init hi hxs
-          dsimp only [List.foldl_cons]
-          split_ifs
-          · exact ih _ (hxs x (List.mem_cons_self ..)) fun y hy => hxs y (List.mem_cons_of_mem x hy)
-          · exact ih _ hi fun y hy => hxs y (List.mem_cons_of_mem x hy)
-    refine ⟨h1, hle_gN _ _ (Nat.zero_le _) (fun x hx => Nat.lt_succ_iff.mp (List.mem_range.mp hx)),
-      fun j hj => h3 j (List.mem_range.mpr (Nat.lt_succ_of_le hj))⟩
-  have hspk_eq : ∀ r Lm j,
-      spkCost r Lm j = w.sync * (gridPoint gN kn.maxLat j - Lm) ^ 2
-        + w.latency * gridPoint gN kn.maxLat j
-        + w.tracking * (gridPoint gN kn.maxLat j - tgtLat) ^ 2
-        + missPen * (probTab r).getD j 1 := fun r Lm j => by dsimp only [spkCost]; ring
-  by_cases hws0 : w.sync ≤ 0
-  · have hws_eq : w.sync = 0 := le_antisymm hws0 hws
-    have hle : AlgScalar.le p.weights.sync s0 = true := decide_eq_true hws0
-    have hgrid : ∀ r, Lnew r = gridPoint gN kn.maxLat (bestForAnchor r 0).1
-        ∧ (bestForAnchor r 0).1 ≤ gN := fun r => by
-      refine ⟨?_, (hbest_prop r 0).2.1⟩
-      unfold Lnew chooseTableLevels; dsimp only; rw [hle]; rfl
-    obtain ⟨mStar, _, heq, _⟩ := evalBayesErmScore_grid_eq cfg p probTab tgtLat hgrid hmax hws
-    rw [heq]
-    refine Finset.sum_le_sum fun r _ => ?_
-    rw [(hgrid r).1]
-    have h1 := (hbest_prop r 0).2.2 (jCand r) (hjCand r)
-    rw [(hbest_prop r 0).1, hspk_eq, hspk_eq] at h1
-    rw [hws_eq] at h1 ⊢
-    linarith
-  · have hle : AlgScalar.le p.weights.sync s0 = false := decide_eq_false hws0
-    let anchorScore (m : ℕ) : ℝ :=
-      let Lm := gridPoint gN kn.maxLat m
-      (List.finRange R).foldl (fun acc r => sAdd acc (bestForAnchor r Lm).2) s0
-    let bestM := (List.range (gN + 1)).foldl (fun best m =>
-      let v := anchorScore m
-      if AlgScalar.lt v best.2 then (m, v) else best) (0, anchorScore 0)
-    have hbestM_le : bestM.1 ≤ gN := by
-      have hle_gN : ∀ (xs : List ℕ) (init : ℕ × ℝ),
-          init.1 ≤ gN → (∀ x ∈ xs, x ≤ gN) →
-          (xs.foldl (fun best m =>
-            let v := anchorScore m
-            if AlgScalar.lt v best.2 then (m, v) else best) init).1 ≤ gN := by
-        intro xs
-        induction xs with
-        | nil => intro init hi _; exact hi
-        | cons x xs ih =>
-            intro init hi hxs
-            dsimp only [List.foldl_cons]
-            split_ifs
-            · exact ih _ (hxs x (List.mem_cons_self ..)) fun y hy => hxs y (List.mem_cons_of_mem x hy)
-            · exact ih _ hi fun y hy => hxs y (List.mem_cons_of_mem x hy)
-      exact hle_gN _ _ (Nat.zero_le _) fun x hx => Nat.lt_succ_iff.mp (List.mem_range.mp hx)
-    obtain ⟨hm1, _, hm3⟩ := foldl_argmin_le anchorScore (List.range (gN + 1)) (0, anchorScore 0) rfl
-    let LmStar := gridPoint gN kn.maxLat bestM.1
-    have hgrid : ∀ r, Lnew r = gridPoint gN kn.maxLat (bestForAnchor r LmStar).1
-        ∧ (bestForAnchor r LmStar).1 ≤ gN := fun r => by
-      refine ⟨?_, (hbest_prop r LmStar).2.1⟩
-      unfold Lnew chooseTableLevels; dsimp only; rw [hle]; rfl
-    obtain ⟨_, _, _, hmin_all⟩ := evalBayesErmScore_grid_eq cfg p probTab tgtLat hgrid hmax hws
-    refine (hmin_all bestM.1 hbestM_le).trans ?_
-    have hsum_eq : ∑ r : Fin R, (w.sync * (Lnew r - LmStar) ^ 2 + w.latency * Lnew r
-          + w.tracking * (Lnew r - tgtLat) ^ 2 + missPen * (probTab r).getD (bestForAnchor r LmStar).1 1)
-        = bestM.2 := by
-      rw [hm1]; dsimp only [anchorScore]; rw [foldl_sum_finRange]
-      refine Finset.sum_congr rfl fun r _ => ?_
-      rw [(hgrid r).1, ← hspk_eq r LmStar (bestForAnchor r LmStar).1, (hbest_prop r LmStar).1]
-    rw [hsum_eq]
-    refine (hm3 m₀ (List.mem_range.mpr (Nat.lt_succ_of_le hm₀))).trans ?_
-    dsimp only [anchorScore]; rw [foldl_sum_finRange]
-    refine Finset.sum_le_sum fun r _ => ?_
-    rw [← hspk_eq r (gridPoint gN kn.maxLat m₀) (jCand r)]
-    exact (hbest_prop r (gridPoint gN kn.maxLat m₀)).2.2 (jCand r) (hjCand r)
+  obtain ⟨_,_,h⟩ := chooseIndexedLevels_spec cfg p probTab tgtLat
+    (fun _ i => i) (fun _ _ hi => hi) hmax hws
+  exact h _ hm₀ _ hjCand
 
 /-- **Universal grid optimality of `chooseBayesErm` (`chooseBayesErm_le_any_grid`):**
 for ANY grid anchor `m₀ ≤ gN` and ANY per-speaker grid vector `jCand : Fin R → ℕ` (`jCand r ≤ gN`),

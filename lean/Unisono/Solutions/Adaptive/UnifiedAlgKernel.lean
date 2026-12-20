@@ -913,16 +913,18 @@ def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
   if coldSyncBlocked cfg p edges r st then List.replicate (max 1 p.knobs.latGrid + 1) s1
   else speakerDeliveryForecast cfg p edges tgtLat r st
 
-/-- One grid search for both the sender's forecast and the physical
-delivery table used to evaluate its hindsight benchmark. -/
-def chooseTableLevels (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (probTab : Fin R → List K) (tgtLat : K) : Fin R → K :=
+/-- Search the image of each speaker's grid under a supplied index map.
+The delivery table and the timing costs must use the same mapped index.
+The shared sync anchor always ranges over the entire grid. -/
+def chooseIndexedLevels (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (probTab : Fin R → List K) (tgtLat : K) (index : Fin R → Nat → Nat) : Fin R → K :=
   let kn := p.knobs
   let w := p.weights
   let gN := max 1 kn.latGrid
   let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
   let missPen := sAdd (sMul w.missed cfg.rate) (sMul w.discontinuities blkRate)
   let spkCost (r : Fin R) (Lm : K) (j : Nat) : K :=
+    let j := index r j
     let L := gridPoint gN kn.maxLat j
     let dSync := sSub L Lm
     let dTrk := sSub L tgtLat
@@ -935,7 +937,7 @@ def chooseTableLevels (cfg : AlgConfig H R K) (p : DerivedParams K)
       let v := spkCost r Lm j
       if AlgScalar.lt v best.2 then (j, v) else best) (0, spkCost r Lm 0)
   if AlgScalar.le w.sync s0 then
-    fun r => gridPoint gN kn.maxLat (bestForAnchor r s0).1
+    fun r => gridPoint gN kn.maxLat (index r (bestForAnchor r s0).1)
   else
     let anchorScore (m : Nat) : K :=
       let Lm := gridPoint gN kn.maxLat m
@@ -944,13 +946,17 @@ def chooseTableLevels (cfg : AlgConfig H R K) (p : DerivedParams K)
       let v := anchorScore m
       if AlgScalar.lt v best.2 then (m, v) else best) (0, anchorScore 0)
     let LmStar := gridPoint gN kn.maxLat bestM.1
-    fun r => gridPoint gN kn.maxLat (bestForAnchor r LmStar).1
+    fun r => gridPoint gN kn.maxLat (index r (bestForAnchor r LmStar).1)
 
-/-- **Coupled 6-weight Empirical-Bayes + ERM newsvendor level selector (`chooseBayesErm`):**
-minimizes the exact coupled objective
-`∑_r [ w.sync * (L_r - L_m)² + w.latency * L_r + w.tracking * (L_r - tgtLat)²
-       + (w.missed * rate + w.discontinuities * blkRate) * pComb(r, L_r) ]`
-over the quadratic grid `G(0)..G(latGrid)`, 100% parametric in all 6 objective weights `w`! -/
+/-- The identity map exposes every grid point to the sender and the
+unrestricted hindsight benchmark. -/
+def chooseTableLevels (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (probTab : Fin R → List K) (tgtLat : K) : Fin R → K :=
+  chooseIndexedLevels cfg p probTab tgtLat (fun _ j => j)
+
+/-- Search the forecast table with a common sync anchor. The local
+score charges sync, latency, tracking, missed frames and discontinuities.
+Playback accounts for roughness separately. -/
 def chooseBayesErm [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) : Fin R → K :=
