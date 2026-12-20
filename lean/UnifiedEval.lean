@@ -2035,6 +2035,8 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
       let group := wire.getD (dst,b / p.fecK) []
       let gain := auditRecovery p.fecK p.fecParities b q group fun t =>
         physicalDelay cfg p r cap.line.starts[b]! t ≤ level
+      if (x.outage || x.storm) && gain.handover != 0 then
+        throw s!"Shared loss earned immediate credit at speaker {r.val}, block {b}"
       unless gain.recovered == actual do
         throw s!"First recovery disagrees with receiver at speaker {r.val}, block {b}"
       unless gain.initial ≥ 0 && gain.initial ≤ 1 + 1e-12 && gain.copy ≥ 0 && gain.parity ≥ 0 && gain.rank ≥ 0 do
@@ -2623,6 +2625,7 @@ structure Trial where
   lost : Nat
   retries : Nat
   copies : Nat
+  skippedCopies : Nat
   largestBatch : Nat
   late : Float
   unavailable : Float
@@ -2678,6 +2681,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut lost := 0
   let mut retries := 0
   let mut copies := 0
+  let mut skippedCopies := 0
+  let spareWindow := spareWindowFits cfg params
   let mut largestBatch := 0
   let mut outliers := 0
   let mut counts := Array.replicate (H*H) 0
@@ -2761,6 +2766,17 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             if dueCopy then [(.audioRetx,sym)] else []
           unless sentOrder == expected do
             throw s!"Unexpected copy or changed lane order at block {b} for host {dst.val}"
+          if spareWindow && world.cap.kept cfg.capBuffer b then
+            unless batch.head? == some sym do
+              throw s!"Missing fresh symbol under the spare budget at block {b} for host {dst.val}"
+            if !dueCopy then
+              let log := assocGet states[h].log (.audioRetx,dst) []
+              let active := log.filter fun x => now - physRateBoundK < x.1
+              let used := active.foldl (fun n x => n + x.2) 0
+              let span := freshSpan cfg
+              unless span < active.length || span * cfg.capBlock < used do
+                throw s!"Spare denied below both traffic limits at block {b} for host {dst.val}"
+              if w.inside t then skippedCopies := skippedCopies + 1
           if dueCopy then
             let free := repairSlots cfg params now (assocGet st.log (.audioRetx,dst) [])
             unless authorize held h.val k sym == sym && params.arqReserve + params.cacheCap ≤ free &&
@@ -2979,7 +2995,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     throw "Incomplete accounting of requests without fresh synchronization"
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   return (⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
-    retries, copies, largestBatch,
+    retries, copies, skippedCopies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
     rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
     wait.rates rate,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
@@ -3696,6 +3712,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let capEvent : AlgEvent (Fin 3) 2 Float := ⟨0,.handed [(0,0)] 0⟩
   testFirstProbe cfg p line hole
   let required := burst.arqReserve + burst.cacheCap
+  let window := required + freshSpan cfg + 1
+  let covered := {burst with retxMsgs := window, retxFrames := window * cfg.capBlock}
+  check (spareWindowFits cfg covered && !spareWindowFits cfg {covered with retxMsgs := window - 1} &&
+    !spareWindowFits cfg {covered with retxFrames := window * cfg.capBlock - 1})
+    "a full window of copies requires both budgets after the handover window and reserve"
   let fit := {burst with retxMsgs := required+1, retxFrames := (required+1)*cfg.capBlock}
   let before := {repairState with capCount := burst.cacheCap}
   let (after,offer) := stepHost cfg fit cfg.sender before
@@ -4654,6 +4675,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"frames {n*cfg.capBlock}/{params.freshFrames}, sufficient {freshCapacity cfg params}, " ++
       s!"parity limit {params.fecParities}/{params.fecK}, retry slots {repairSlots cfg params 0 []}, " ++
       s!"paced {params.arqPaced}, reserve {params.arqReserve}, " ++
+      s!"spare window fits {spareWindowFits cfg params}, handover span {freshSpan cfg}, " ++
       s!"empty-window limit {repairQuota params (repairSlots cfg params 0 [])}")
   if o.limitsOnly then return
   let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
@@ -4696,6 +4718,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   if o.windows then
     IO.println s!"  packets across links /s {mean (fun t => t.sent.toFloat/o.seconds.toFloat)}"
     IO.println s!"  spare copies across links /s {mean (fun t => t.copies.toFloat/o.seconds.toFloat)}"
+    if spareWindowFits cfg params then
+      IO.println s!"  spare denials above handover span across links /s {mean (fun t =>
+        t.skippedCopies.toFloat/o.seconds.toFloat)}"
     IO.println (s!"  retries across links /s {mean (fun t => t.retries.toFloat/o.seconds.toFloat)} " ++
       s!"largest batch {trials.foldl (fun n t => max n t.largestBatch) 0}")
   IO.println s!"  sync ms² {c (fun v => v.sync*1e6)} latency ms {c (fun v => v.latency*1e3)}"

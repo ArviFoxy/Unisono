@@ -170,6 +170,56 @@ theorem freshCapacity_iff (dep : Deployment H R) (la : ℕ+) (c : Weights)
     capBlock_eq]
   rfl
 
+/-- Under the full-window capacity test a denied copy implies that
+recent traffic exceeds the span in messages or payload. -/
+theorem spareWindowFits_or_overflow [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (st : AlgState H R ℝ) (dst : H) (now : ℝ) (h : spareWindowFits cfg p) :
+    let recent := (assocGet st.log (.audioRetx,dst) []).filter fun x =>
+      AlgScalar.lt (sSub now physRateBoundK) x.1
+    spareCopy cfg p st dst now ∨ freshSpan cfg < recent.length ∨
+      freshSpan cfg * cfg.capBlock < recent.foldl (fun n x => n + x.2) 0 := by
+  intro recent
+  let used := recent.foldl (fun n x => n + x.2) 0
+  refine or_iff_not_imp_right.mpr ?_
+  intro small
+  obtain ⟨hm,hf⟩ := not_or.mp small
+  have hb : 0 < cfg.capBlock := Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left ..)
+  obtain ⟨hm',hf'⟩ := lt_min_iff.mp (of_decide_eq_true h)
+  change p.arqReserve + p.cacheCap + freshSpan cfg + 1 ≤ p.retxFrames / cfg.capBlock at hf'
+  rw [Nat.le_div_iff_mul_le hb, Nat.succ_mul, Nat.add_mul] at hf'
+  apply decide_eq_true
+  change p.arqReserve + p.cacheCap <
+    min (p.retxMsgs - recent.length) ((p.retxFrames - used) / cfg.capBlock)
+  refine lt_min (by omega) ?_
+  change p.arqReserve + p.cacheCap + 1 ≤ (p.retxFrames - used) / cfg.capBlock
+  rw [Nat.le_div_iff_mul_le hb, Nat.succ_mul]
+  change ¬ freshSpan cfg * cfg.capBlock < used at hf
+  omega
+
+/-- Meeting the spare budget implies that the fresh lane is fully
+funded. The retry budgets are the remainders after that reservation. -/
+theorem spareWindowFits_fresh (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (h : spareWindowFits (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)) :
+    tightFreshAudioBudgetOk dep la c kn := by
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c kn
+  let m := cfg.messages - tp.pingMsgs - tp.pongMsgs - tp.syncMsgs - tp.fbMsgs
+  let need := freshReserve (freshSpan cfg) tp.fecK tp.fecParities
+  have hm : tp.freshMsgs = min m need := rfl
+  have hf : tp.freshFrames = min cfg.frames (tp.freshMsgs * cfg.capBlock) := rfl
+  have hc : 0 < cfg.capBlock := Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left ..)
+  have hp : 0 < min tp.retxMsgs (tp.retxFrames / cfg.capBlock) :=
+    lt_of_le_of_lt (Nat.zero_le _) (of_decide_eq_true h)
+  obtain ⟨h₁,h₂⟩ := lt_min_iff.mp hp
+  change 0 < m - tp.freshMsgs at h₁
+  have hfull : tp.freshMsgs = need := by omega
+  change 1 ≤ (cfg.frames - tp.freshFrames) / cfg.capBlock at h₂
+  rw [Nat.le_div_iff_mul_le hc, one_mul] at h₂
+  rw [← freshCapacity_iff, freshCapacity, decide_eq_true_eq]
+  change need ≤ tp.freshMsgs ∧ need * cfg.capBlock ≤ tp.freshFrames
+  rw [hfull] at hf ⊢
+  exact ⟨le_rfl, by omega⟩
+
 /-- Audio slots remaining after control traffic, measured in whole blocks. -/
 def audioSlots (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) : ℕ :=
   min (cfg.messages - tp.pingMsgs - tp.pongMsgs - tp.syncMsgs - tp.fbMsgs)

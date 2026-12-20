@@ -237,6 +237,13 @@ def freshCapacity [WorldScalar K] (cfg : AlgConfig H R K) (p : DerivedParams K) 
   let n := freshSlots cfg p
   decide (n ≤ p.freshMsgs ∧ n * cfg.capBlock ≤ p.freshFrames)
 
+/-- Enough retry capacity for a full handover span plus the current
+copy, after protecting the entire cache and paced repairs. Actual sends
+also depend on the outstanding traffic to this destination. -/
+def spareWindowFits [WorldScalar K] (cfg : AlgConfig H R K) (p : DerivedParams K) : Bool :=
+  decide (p.arqReserve + p.cacheCap + freshSpan cfg <
+    min p.retxMsgs (p.retxFrames / cfg.capBlock))
+
 inductive Original (K : Type) where
   | unsent
   | lost (why : Loss)
