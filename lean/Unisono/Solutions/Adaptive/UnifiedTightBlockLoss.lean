@@ -271,7 +271,7 @@ theorem requests_served (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : 
         fun x => decide_eq_false (lt_irrefl x)]
     let lo := z + (1+u)
     let a := max lo (min (z + ((k-i : ℕ) : ℝ) * (1+u)) target)
-    let b := max lo (max 0 target)
+    let b := resumeFallback lo (z + ((k-i : ℕ) : ℝ) * (1+u)) target
     have hrefl : AlgScalar.lt a a = false := decide_eq_false (lt_irrefl a)
     simp only [requests, availablePosition, playSampleStep, hi, ↓reduceIte]
     change served (window a, (if (AlgScalar.lt a a || AlgScalar.lt a a) then
@@ -498,8 +498,8 @@ theorem outputService_remote_eq (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
   rw [decide_eq_true hr, receiptLower, ite_eq_left rfl, ← service_upper_eq] at hl
   exact le_antisymm hu hl
 
-/-- Remove the transport category once. All other charges, including
-the separate timing ambiguity at a possible catch-up, keep their signs. -/
+/-- Replace the transport category once. Timing failures after checking
+both restart positions stay in the mute count on both sides. -/
 def blockMinimum (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
   let a := outputCheck dep la c hk p r k
   a.minimum - a.delivery +

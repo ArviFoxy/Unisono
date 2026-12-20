@@ -2355,7 +2355,7 @@ private theorem measurable_playSampleStep (u gain : ℝ)
               let lockCand := sMax minMono (sMin lockHi (tgt b))
               if guard b lockCand then (some (k b, lockCand), some lockCand)
               else
-                let fresh := sMax minMono (sMax s0 (tgt b))
+                let fresh := resumeFallback minMono lockHi (tgt b)
                 if guard b fresh then (some (k b, fresh), some fresh) else (some q, none)) := by
     funext b; cases last b <;> rfl
   rw [heq]
@@ -2383,7 +2383,8 @@ private theorem measurable_playSampleStep (u gain : ℝ)
       have hminM := hxl.add_const (1 + u)
       have hhi := hxl.add (hgap.mul_const (1 + u))
       have hlc := hminM.max (hhi.min ht')
-      have hfr := hminM.max ((measurable_const (a := (0 : ℝ))).max ht')
+      have hfr := hminM.max (measurable_cond' (measurable_sLt hhi ht')
+        ((measurable_const (a := (0 : ℝ))).max ht') (measurable_const (a := (0 : ℝ))))
       refine measurable_cond' (hg.comp (hb.prodMk hlc))
         ((measurable_some.comp (hk'.prodMk hlc)).prodMk (measurable_some.comp hlc)) ?_
       exact measurable_cond' (hg.comp (hb.prodMk hfr))

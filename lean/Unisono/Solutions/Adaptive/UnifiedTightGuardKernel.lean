@@ -147,18 +147,20 @@ inductive FreshMute where
   | catchup
   deriving DecidableEq, Repr
 
-/-- A second position can help only on resumption, when the first
-buffered position falls short of the target. -/
+/-- The second position can advance beyond the first only on a
+resumption whose first buffered position falls short of the target. -/
 def canCatchUp (last : Option (Nat × K)) (k : Nat) (x target : K) : Bool :=
   last.any fun prev => k != prev.1 + 1 && AlgScalar.lt x target
 
-/-- Test the first candidate with a complete audio window. A failed timing
-check may overcount one sample when a second, later candidate succeeds. -/
+/-- A cached position can fail timing while another position succeeds.
+Check the same guarded candidates before recording a miss. The catch-up
+category now means both attempts failed with a later target. -/
 def candidateFailure (u gain target : K) (last : Option (Nat × K)) (k : Nat)
     (inCache delivered guard : K → Bool) : Option FreshMute :=
   match availablePosition u gain target last k inCache with
-  | some x => if guard x then none else
-      some (if canCatchUp last k x target then .catchup else .timing)
+  | some x =>
+    if guard x || (availablePosition u gain target last k guard).isSome then none
+    else some (if canCatchUp last k x target then .catchup else .timing)
   | none =>
     if last.isNone && AlgScalar.lt target s0 then some .startup
     else if (availablePosition u gain target last k delivered).isSome then some .cache

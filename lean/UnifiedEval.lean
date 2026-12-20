@@ -1619,7 +1619,6 @@ structure Playback where
   policy : Nat := 0
   duringRise : Nat := 0
   causes : FreshCounts Nat := default
-  rescued : Nat := 0
   consistent : Bool := true
   runs : List RequestRun := []
   deriving Inhabited
@@ -1639,7 +1638,6 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut policy := p.policy
   let mut duringRise := p.duringRise
   let mut causes := p.causes
-  let mut rescued := p.rescued
   let mut consistent := p.consistent
   let start := line.time trace.size
   let mut runs := p.runs
@@ -1659,9 +1657,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         -- Only a gap can offer a second candidate after the first
         -- cached one failed its timing check.
         if inside && t < out && fresh && last.any (fun prev => k != prev.1+1) then
-          if let some why := reason last k then
-            consistent := consistent && why == .catchup
-            rescued := rescued+1
+          consistent := consistent && (reason last k).isNone
         -- The regulator updates lastPlayed before the device deadline check.
         last := some (idx,pos)
     let mut accepted := false
@@ -1692,7 +1688,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   -- Observe every request, including pre-roll. Only scored mutes add to stale.
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
-    policy,duringRise,causes,rescued,consistent,runs⟩
+    policy,duringRise,causes,consistent,runs⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -2658,7 +2654,6 @@ structure Trial where
   policy : Float
   duringRise : Float
   causes : FreshCounts Float
-  rescued : Float
   decisions : Array String
   audit : WindowAudit
   supply : ServiceCounts Float
@@ -3016,7 +3011,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     retries, copies, skippedCopies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
     rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
-    wait.rates rate,rate policy,rate duringRise,causes,rate (traces.map (·.rescued)).toList.sum,
+    wait.rates rate,rate policy,rate duringRise,causes,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
       rate supply.lower, rate supply.upper, rate supply.floorEarly, rate supply.floorSlack,
       rate supply.scheduled,
@@ -3546,6 +3541,40 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
         (ready.curRoundStats :: ready.roundHist) old)
     "the actual handover uses the open histogram without rolling it over"
 
+private def testResumeFallback (check : Bool → String → IO Unit)
+    (line : Timeline) (w : Window) (hole : Held) : IO Unit := do
+  let allPositions : Float → Bool := fun _ => true
+  let no : Float → Bool := fun _ => false
+  let earlierOnly : Float → Bool := fun x => x == 1.25
+  let resumed := playSampleStep (0.25 : Float) 1 earlierOnly 2 (some (0,0)) 2
+  check (resumed == (some (2,1.25),some 1.25) &&
+      candidateFailure (0.25 : Float) 1 2 (some (0,0)) 2 allPositions allPositions earlierOnly == none &&
+      (playSampleStep (0.25 : Float) 1 (fun x => x == 1.25) 1 (some (0,0)) 1).2 == none &&
+      (playSampleStep (0.25 : Float) 1 no 2 (some (0,0)) 2).2 == none &&
+      (playSampleStep (0.25 : Float) 1 allPositions 2 (some (0,0)) 2).2 == some 2)
+    "resume from a buffered sample only after a gap and a failed guarded target"
+  let why := candidateFailure (0.25 : Float) 1 8 (some (0,0)) 2
+  let recoveredOnly : Float → Bool := fun x => x == 8
+  check (why no no no == some .delivery && why no recoveredOnly no == some .cache &&
+    why recoveredOnly recoveredOnly no == some .timing &&
+    why recoveredOnly recoveredOnly recoveredOnly == none) "check both resume candidates before charging delivery"
+  check (candidateFailure (0.25 : Float) 1 8 (some (1,0)) 2 no recoveredOnly no == some .delivery)
+    "continuous playback cannot jump to a buffered but unreachable target"
+  check (candidateFailure (0.25 : Float) 1 (-1) none 2 no no no == some .startup)
+    "a target before capture is not a missing network packet"
+  let rescue := playSampleStep (0.25 : Float) 1 recoveredOnly 8 (some (0,0)) 2
+  check (why allPositions allPositions recoveredOnly == none && rescue.2 == some 8 &&
+      why allPositions allPositions no == some .catchup)
+    "a failed timing check can be rescued by the second position"
+  check (candidateFailure (0.25 : Float) 1 2.5 (some (0,0)) 2 allPositions allPositions no ==
+    some .timing) "reject both positions when the timing guard fails at the speed ceiling"
+  let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
+    none (fun _ k => if k == 2 then none else some .timing) {}
+  let chargedTwice := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
+    none (fun _ k => some (if k == 2 then .catchup else .timing)) {}
+  check (rescued.consistent && rescued.causes.timing == 2 && !chargedTwice.consistent)
+    "an accepted fallback cannot also be charged as a mute"
+
 private def testPrefixGap (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
     IO Unit := do
   let prices : EvalWeights Float := ⟨2,3,5,7,11,13⟩
@@ -3701,26 +3730,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (gated.unavailable == 1 && gated.samples[0]! < 0 && gated.policy == 3 && gated.duringRise == 2)
     "transport rejects a hole in the receiver's history"
   check (gated.causes.delivery == 3) "classification uses proposals even when authorization fails"
-  let why := candidateFailure (0.25 : Float) 1 8 (some (0,0)) 2
-  let no : Float → Bool := fun _ => false
-  let recoveredOnly : Float → Bool := fun x => x == 8
-  check (why no no no == some .delivery && why no recoveredOnly no == some .cache &&
-    why recoveredOnly recoveredOnly no == some .timing &&
-    why recoveredOnly recoveredOnly recoveredOnly == none) "check both resume candidates before charging delivery"
-  check (candidateFailure (0.25 : Float) 1 8 (some (1,0)) 2 no recoveredOnly no == some .delivery)
-    "continuous playback cannot jump to a buffered but unreachable target"
-  check (candidateFailure (0.25 : Float) 1 (-1) none 2 no no no == some .startup)
-    "a target before capture is not a missing network packet"
-  let allPositions : Float → Bool := fun _ => true
-  let rescue := playSampleStep (0.25 : Float) 1 recoveredOnly 8 (some (0,0)) 2
-  check (why allPositions allPositions recoveredOnly == some .catchup && rescue.2 == some 8)
-    "a failed timing check can be rescued by the second position"
-  check (candidateFailure (0.25 : Float) 1 2.5 (some (0,0)) 2 allPositions allPositions no ==
-    some .timing) "no second position when the target equals the speed ceiling"
-  let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
-    none (fun _ k => some (if k == 2 then .catchup else .timing)) {}
-  check (rescued.consistent && rescued.rescued == 1 && rescued.causes.timing == 2)
-    "a rescue is excluded from actual mutes and counted once in the upper bound"
+  testResumeFallback check line w hole
   let broken := recordBlock line (-1) 0 4 1 hole [] w true w.stop (0,0) none (fun _ _ => none) {}
   check (!broken.consistent) "reject unaccounted fresh mutes"
   let startup := fun cutoff => recordBlock line (-1) 0 4 1 hole [] w true cutoff
@@ -4834,10 +4844,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"cache {mean (·.causes.cache)} timing {mean (·.causes.timing)} " ++
     s!"timing with later target {mean (·.causes.catchup)}")
   let lower (t : Trial) := t.late + t.stale + t.causes.fence + t.causes.startup +
-    t.causes.delivery + t.causes.cache + t.causes.timing
+    t.causes.delivery + t.causes.cache + t.causes.timing + t.causes.catchup
   IO.println (s!"  missed from input checks /s lower {mean lower} " ++
-    s!"upper {mean (fun t => lower t + t.causes.catchup + t.rescued + t.result.resumeLimit)} " ++
-    s!"timing flags rescued by fallback {mean (·.rescued)}")
+    s!"upper {mean (fun t => lower t + t.result.resumeLimit)}")
   IO.println (s!"  forced mute /s {mean (·.forcedMute)} in-gate no sync /s {mean (·.inGateStale)} " ++
     s!"played static ms² {mean (fun t => 1e6*t.staticSq)}")
   IO.println (s!"  sync ms² static {mean (fun t => 1e6*t.result.staticSync)} " ++
@@ -4895,7 +4904,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"plus early requests {mean (·.supply.early)} minus slack {mean (·.supply.slack)}")
     IO.println (s!"  receipt bound /s lower {mean (·.supply.lower)} upper {mean (·.supply.upper)} " ++
       s!"missed cap before slack {mean (fun t => lower t - t.causes.delivery + t.supply.grid +
-        t.supply.early + t.causes.catchup + t.rescued + t.result.resumeLimit)}")
+        t.supply.early + t.result.resumeLimit)}")
     IO.println (s!"  missed requests /s physically blocked at callback, within block {mean (·.supply.waits.blockedBlock)} " ++
       s!"later {mean (·.supply.waits.blockedLater)} beyond horizon {mean (·.supply.waits.blockedBeyond)}")
     IO.println (s!"  missed requests /s remaining, within block {mean (·.supply.waits.openBlock)} " ++
@@ -4905,7 +4914,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"beyond horizon {mean (fun t => t.supply.waits.blockedBeyond + t.supply.waits.openBeyond)} " ++
       s!"blocked {mean (fun t => t.supply.waits.blockedBlock + t.supply.waits.blockedLater + t.supply.waits.blockedBeyond)}")
     let schedule (t : Trial) := lower t - t.causes.delivery + t.supply.scheduled +
-      t.causes.catchup + t.rescued + t.result.resumeLimit
+      t.result.resumeLimit
     IO.println (s!"  schedule bound /s early {mean (·.supply.floorEarly)} slack {mean (·.supply.floorSlack)} " ++
       s!"delivery {mean (·.supply.scheduled)} extra {mean (fun t => t.supply.scheduled-t.supply.upper)} " ++
       s!"missed cap {mean schedule}")
@@ -4918,12 +4927,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"extra {mean (fun t => t.demand.upper - t.supply.grid)} " ++
       s!"delivery {mean (fun t => t.demand.upper + t.supply.floorEarly - t.supply.floorSlack)} " ++
       s!"missed cap {mean (fun t => lower t - t.causes.delivery + t.demand.upper +
-        t.supply.floorEarly - t.supply.floorSlack + t.causes.catchup + t.rescued + t.result.resumeLimit)}")
+        t.supply.floorEarly - t.supply.floorSlack + t.result.resumeLimit)}")
     let demandAdjustment (t : Trial) := t.demand.excess - t.demand.unused - t.demand.unfilled +
       t.demand.boundary + t.demand.unpositioned + t.demand.reprice + t.demand.fringe - t.demand.credit
     let fromWindows (t : Trial) := t.audit.pricedFrames + t.audit.outsideFrames + demandAdjustment t +
       t.supply.floorEarly - t.supply.floorSlack + (lower t - t.causes.delivery) +
-      t.causes.catchup + t.rescued + t.result.resumeLimit
+      t.result.resumeLimit
     -- The floor counts from the first output. Compare it only with costs
     -- accrued on exactly that prefix, preserving each seed's likelihood.
     let sum (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum
@@ -4931,7 +4940,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let net (t : Trial) := t.physical.initialMiss - t.physical.laterCopy - t.physical.laterParity -
       t.physical.laterRank + t.physical.outside
     let correction (t : Trial) := demandAdjustment t + t.supply.floorEarly - t.supply.floorSlack +
-      (lower t - t.causes.delivery) + t.causes.catchup + t.rescued + t.result.resumeLimit
+      (lower t - t.causes.delivery) + t.result.resumeLimit
     -- Pair the other five costs with the same playback correction.
     -- Clipping a negative sample would bias the expected repair credit.
     let debit (t : Trial) := ({chargedCosts t with
@@ -4998,7 +5007,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  original bound /s nominal {mean (·.physical.total)} " ++
       s!"extra {mean (fun t => t.physical.total - t.demand.nominal)} " ++
       s!"missed cap {mean (fun t => lower t - t.causes.delivery + t.demand.upper +
-        t.supply.floorEarly - t.supply.floorSlack + t.causes.catchup + t.rescued + t.result.resumeLimit +
+        t.supply.floorEarly - t.supply.floorSlack + t.result.resumeLimit +
         t.physical.total - t.demand.nominal)}")
     IO.println (s!"  coded recovery /s copy {mean (·.physical.copy)} decode {mean (·.physical.decode)} " ++
       s!"remaining {mean (fun t => t.physical.total - t.physical.copy - t.physical.decode)}")
@@ -5006,7 +5015,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     -- Charge only the positions actually requested, at the actual callback.
     -- The schedule and the rounded block price above remain diagnostics.
     let adjustment (t : Trial) := lower t - t.causes.delivery + t.supply.upper +
-      t.causes.catchup + t.rescued + t.result.resumeLimit - t.demand.nominal
+      t.result.resumeLimit - t.demand.nominal
     let refund (t : Trial) := t.demand.unfilled + (t.supply.scheduled - t.supply.upper)
     for t in trials do
       let old := schedule t + (t.demand.upper - t.supply.grid)

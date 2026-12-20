@@ -11,9 +11,8 @@ public import Unisono.Spec.FollowerSteps
 
 /-!
 Bound missed samples using the inputs to each playback decision.
-The first position with a complete window can fail its timing check
-while a fallback succeeds. That is possible only across a gap with the
-target ahead of the position reachable at the maximum continuous speed.
+Both guarded attempts are checked at a gap. The mute indicator is
+exact. The upper estimate also covers skipped frames upon resumption.
 The lower bound is specific to this controller and is not an oracle floor.
 -/
 
@@ -30,19 +29,17 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : ℕ}
 
-/-- Check the deadline first, then synchronization, then the first
-buffered position. A fresh check returning none guarantees a play. -/
+/-- Check the deadline, synchronization and guarded positions in order.
+A fresh check returns no problem exactly when the receiver plays. -/
 inductive InputCheck where
   | late
   | stale
   | fresh (problem : Option FreshMute)
   deriving DecidableEq
 
-/-- The check determines whether the speaker plays, except when the
-regulator can try a distinct position further ahead. -/
+/-- A play is present exactly when the input checks report no problem. -/
 def InputCheck.agrees (check : InputCheck) (y : Option ℝ) : Prop :=
-  (check = .fresh none → y.isSome) ∧
-    (y.isSome → check = .fresh none ∨ check = .fresh (some .catchup))
+  check = .fresh none ↔ y.isSome
 
 theorem availablePosition_spec (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
     (cache guard : ℝ → Bool) (hs : ∀ x, guard x → cache x) :
@@ -58,71 +55,39 @@ theorem availablePosition_spec (u gain target : ℝ) (last : Option (ℕ × ℝ)
     simp only [availablePosition, playSampleStep]
     split_ifs <;> simp_all
 
-private theorem resume_target_ahead {lo hi target : ℝ} {guard : ℝ → Bool}
-    (h0 : 0 ≤ max lo (min hi target))
-    (hf : guard (max lo (min hi target)) ≠ true)
-    (hs : guard (max lo (max 0 target)) = true) :
-    max lo (min hi target) < target ∧ hi < target := by
-  have hle : max lo (min hi target) ≤ max lo (max 0 target) :=
-    max_le_max le_rfl ((min_le_right _ _).trans (le_max_right _ _))
-  have ht : max lo (min hi target) < target := by
-    by_contra! h
-    have he := le_antisymm hle (max_le (le_max_left _ _) (max_le h0 h))
-    exact hf (he.symm ▸ hs)
-  refine ⟨ht, ?_⟩
-  by_contra! hh
-  rw [min_eq_right hh] at ht
-  exact (not_lt.mpr (le_max_right _ _)) ht
-
-/-- The only possible false positive of the first-window test is a
-resumption whose target exceeds the speed-limited position. -/
-theorem fallback_requires_faster_target (u gain target : ℝ) (last : Option (ℕ × ℝ))
-    (k : ℕ) (cache guard : ℝ → Bool) (hs : ∀ x, guard x → cache x)
-    {x : ℝ} (hx : availablePosition u gain target last k cache = some x)
-    (hx0 : 0 ≤ x) (hg : guard x ≠ true)
-    (hy : (playSampleStep u gain guard target last k).2.isSome) :
-    canCatchUp last k x target ∧
-      ∃ i z, last = some (i,z) ∧ k ≠ i+1 ∧ z + ((k-i : ℕ) : ℝ) * (1+u) < target := by
-  cases last with
-  | none =>
-    simp only [availablePosition, playSampleStep] at hx hy
-    split_ifs at hx hy <;> simp_all
-  | some prev =>
-    rcases prev with ⟨i,z⟩
-    by_cases ha : k = i+1
-    · simp only [availablePosition, playSampleStep, ha, beq_self_eq_true, ↓reduceIte] at hx hy
-      split_ifs at hx hy <;> simp_all
-    let lo := z + (1+u)
-    let hi := z + ((k-i : ℕ) : ℝ) * (1+u)
-    let a := max lo (min hi target)
-    let b := max lo (max 0 target)
-    have hbeq := beq_false_of_ne ha
-    simp only [availablePosition, playSampleStep, hbeq, Bool.false_eq_true, ↓reduceIte] at hx hy
-    change (if cache a then (some (k,a), some a) else
-      if cache b then (some (k,b), some b) else (some (i,z), none)).2 = some x at hx
-    change (if guard a then (some (k,a), some a) else
-      if guard b then (some (k,b), some b) else (some (i,z), none)).2.isSome at hy
-    have hc : cache a = true := by
-      by_contra h
-      have hn : ¬ guard a = true := fun h' => h (hs a h')
-      simp only [h, hn, ↓reduceIte] at hx hy
-      split_ifs at hx hy <;> simp_all
-    rw [ite_eq_left hc] at hx
-    have he : a = x := Option.some.inj hx
-    subst x
-    have hb : guard b = true := by
-      rw [ite_eq_right hg] at hy
-      split at hy
-      · assumption
-      · contradiction
-    obtain ⟨hlt,ht⟩ := resume_target_ahead (lo := lo) (hi := hi) (target := target)
-      (guard := guard) hx0 hg hb
-    have hlt' : AlgScalar.lt a target = true := decide_eq_true hlt
-    exact ⟨by simp [canCatchUp, ha, hlt'], i, z, rfl, ha, ht⟩
+/-- At a gap the original clipped and full target remain available.
+The only new way to pass the guard is to resume from the earliest
+monotone position when the clipped target was already the full one.
+This compares attempts at one state, not the costs of two trajectories. -/
+theorem playSampleStep_resume_iff (u gain target : ℝ) (guard : ℝ → Bool)
+    (i k : ℕ) (z : ℝ) (h : k ≠ i + 1) :
+    let lo := z + (1 + u)
+    let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
+    (playSampleStep u gain guard target (some (i,z)) k).2.isSome ↔
+      guard (max lo (min hi target)) ∨ guard (max lo (max 0 target)) ∨
+        target ≤ hi ∧ guard (max lo 0) := by
+  intro lo hi
+  simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
+  let a := max lo (min hi target)
+  let b := resumeFallback lo hi target
+  have eq : (if guard a then (some (k,a), some a) else
+        if guard b then (some (k,b), some b) else (some (i,z), none)).2.isSome ↔
+      guard a ∨ guard b := by
+    split_ifs <;> simp_all
+  refine eq.trans ?_
+  change guard a ∨ guard (max lo (if AlgScalar.lt hi target then max 0 target else 0)) ↔ _
+  rcases lt_or_ge hi target with ht | ht
+  · rw [ite_eq_left (show AlgScalar.lt hi target = true from decide_eq_true ht)]
+    simp only [not_le.mpr ht, false_and, or_false, a]
+  rw [ite_eq_right (show AlgScalar.lt hi target ≠ true from
+    fun hx => (not_lt.mpr ht) (of_decide_eq_true hx))]
+  simp only [a, min_eq_right ht, ht, true_and]
+  rcases le_total target 0 with hn | hn
+  · rw [max_eq_left hn, or_self]
+  · rw [max_eq_right hn, ← or_assoc, or_self]
 
 private theorem candidateFailure_agrees (u gain target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
-    (cache delivered guard : ℝ → Bool) (hs : ∀ x, guard x → cache x)
-    (hnn : ∀ x, cache x → 0 ≤ x) :
+    (cache delivered guard : ℝ → Bool) (hs : ∀ x, guard x → cache x) :
     InputCheck.agrees (.fresh (candidateFailure u gain target last k cache delivered guard))
       (playSampleStep u gain guard target last k).2 := by
   obtain ⟨h₁,h₂⟩ := availablePosition_spec u gain target last k cache guard hs
@@ -133,15 +98,14 @@ private theorem candidateFailure_agrees (u gain target : ℝ) (last : Option (�
       fun h => by have := h₁ h; simp [hx] at this
     split_ifs <;> simp [hn]
   | some x =>
-    dsimp only
+    have he : (availablePosition u gain target last k guard).isSome =
+        (playSampleStep u gain guard target last k).2.isSome := rfl
+    simp only [he, InputCheck.fresh.injEq]
     split
-    · rename_i hg
-      exact ⟨fun _ => h₂ x hx hg, fun _ => .inl rfl⟩
-    · rename_i hg
-      refine ⟨by simp, fun hy => .inr ?_⟩
-      have hx0 := hnn x (playSampleStep_guard_true cache target last k hx)
-      rw [ite_eq_left (fallback_requires_faster_target u gain target last k cache guard
-        hs hx hx0 hg hy).1]
+    · rename_i hp
+      exact iff_of_true rfl ((Bool.or_eq_true_iff.mp hp).elim (h₂ x hx) id)
+    · rename_i hn
+      exact iff_of_false (by simp) (fun h => hn (Bool.or_eq_true_iff.mpr (Or.inr h)))
 
 variable [DecidableEq H]
 
@@ -184,15 +148,11 @@ private theorem checkBlock_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams �
   obtain ⟨_,emitted,he,_,hplay⟩ := foldPlayStep_range' u gain g t start len init []
   change res.2.reverse = _ at he
   rw [he, List.reverse_nil, List.nil_append, hplay j hj]
-  refine candidateFailure_agrees u gain (t k) last k _ delivered (g k) ?_ ?_
-  · intro x hx
-    unfold g stepAskedGuard at hx
-    rw [Bool.and_eq_true] at hx
-    exact hx.1
-  · intro x hx
-    by_contra! hn
-    have hlt : AlgScalar.lt x s0 = true := decide_eq_true hn
-    simp [candPlayableK, hlt] at hx
+  refine candidateFailure_agrees u gain (t k) last k _ delivered (g k) ?_
+  intro x hx
+  unfold g stepAskedGuard at hx
+  rw [Bool.and_eq_true] at hx
+  exact hx.1
 
 theorem checkBlock_agrees (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)
@@ -303,24 +263,23 @@ theorem outputCheck_agrees (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (d.blockOf k))
   exact checkRequested_agrees dep la c hk p r k _ _ (d.mem_blockOf k) h.1 h.2
 
-/-- Only the possible catch-up is excluded from the lower estimate. -/
+/-- A failed timing check is now definitive even after a gap. -/
 def InputCheck.minimum : InputCheck → ℕ
-  | .fresh none | .fresh (some .catchup) => 0
-  | _ => 1
-
-def InputCheck.maximum : InputCheck → ℕ
   | .fresh none => 0
   | _ => 1
 
+def InputCheck.maximum (s : InputCheck) : ℕ := s.minimum
+
+theorem InputCheck.mute_eq {s : InputCheck} {y : Option ℝ} (h : s.agrees y) :
+    s.minimum = if y = none then 1 else 0 := by
+  cases s with
+  | late | stale => cases y <;> simp_all [agrees, minimum]
+  | fresh q => cases q <;> cases y <;> simp_all [agrees, minimum]
+
 theorem InputCheck.mute_bounds {s : InputCheck} {y : Option ℝ} (h : s.agrees y) :
     s.minimum ≤ (if y = none then 1 else 0) ∧
-      (if y = none then 1 else 0) ≤ s.maximum := by
-  cases s with
-  | late | stale => cases y <;> simp_all [agrees, minimum, maximum]
-  | fresh q =>
-    cases q with
-    | none => cases y <;> simp_all [agrees, minimum, maximum]
-    | some reason => cases reason <;> cases y <;> simp_all [agrees, minimum, maximum]
+      (if y = none then 1 else 0) ≤ s.maximum :=
+  ⟨(mute_eq h).le, (mute_eq h).ge⟩
 
 /-- Pointwise bounds from the decision inputs, including the whole-frame
 resume correction only on the upper side. -/

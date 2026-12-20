@@ -1454,11 +1454,15 @@ theorem chooseLevelsHystList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p 
 
 /-! ### Component 4: Speed-bounded LQR playout regulator with synced-clock hard deadline -/
 
-/-- One output sample step of the speed-bounded playout regulator (`|y - x - 1| ≤ u` on every
-continuous step, guaranteeing `WithinStep u` deterministically!). On resume after a brief gap
-`k > kLast + 1`, clamps the resume position into `[xLast + gap*(1 - u), xLast + gap*(1 + u)]`
-so a single speaker's xrun stays in sub-ms lockstep with continuously playing peers, falling back
-to `max (xLast + 1 + u) target` only if the lockstep position fails `guard`. -/
+/-- After a gap, the target itself is useful as a second attempt only
+if it exceeds the speed-limited position. Otherwise retry the earliest
+monotone position. Both attempts must pass the same playout guard. -/
+def resumeFallback (lo hi target : K) : K :=
+  sMax lo (if AlgScalar.lt hi target then sMax s0 target else s0)
+
+/-- A continuous step follows the speed-bounded regulator. After a gap
+try the target clipped to the interval from the minimum monotone restart
+to the speed ceiling across the gap, then try the alternate position. -/
 def playSampleStep (u gain : K) (guard : K → Bool) (target : K)
     (last : Option (Nat × K)) (k : Nat) : Option (Nat × K) × Option K :=
   match last with
@@ -1477,7 +1481,7 @@ def playSampleStep (u gain : K) (guard : K → Bool) (target : K)
         let lockCand := sMax minMono (sMin lockHi target)
         if guard lockCand then (some (k, lockCand), some lockCand)
         else
-          let fresh := sMax minMono (sMax s0 target)
+          let fresh := resumeFallback minMono lockHi target
           if guard fresh then (some (k, fresh), some fresh)
           else (last, none)
   | none =>
