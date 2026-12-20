@@ -644,10 +644,14 @@ theorem measurable_sentInHandover (q : ℕ) :
   exact (measurableSet_le (hc 0) measurable_const).inter
     (measurableSet_lt measurable_const (hc 1))
 
-private theorem measurable_originalIndex :
-    Measurable fun p => originalIndex dep la c hk p r b := by
-  let : MeasurableSpace H := ⊤
-  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+/-- The sender's local event history including this handover. The state
+after the event records exactly the input used to choose the action. -/
+def handoverView (p : UnifiedSpace H R) :=
+  ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p)
+    la (handoverStep dep la c hk p b + 1)).views dep.sender
+
+theorem measurable_handoverView [MeasurableSpace H] [DiscreteMeasurableSpace H] :
+    Measurable (handoverView dep la c hk b) := by
   let σ := unifiedTightSolution dep la c kn
   let st := fun p n => σ.states (unifiedWorld dep p) la n
   let n := fun p => handoverStep dep la c hk p b
@@ -657,11 +661,20 @@ private theorem measurable_originalIndex :
   have hn : Measurable n := measurable_handoverStep dep la c hk b
   have hs : Measurable (Function.uncurry st) :=
     measurable_from_prod_countable_left hm
+  exact (measurable_pi_apply _).comp ((comap_measurable _).fst.comp (measurable_codedState_toState.comp
+      (hs.comp (measurable_id.prodMk (hn.add_const 1)))))
+
+private theorem measurable_originalIndex :
+    Measurable fun p => originalIndex dep la c hk p r b := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let σ := unifiedTightSolution dep la c kn
+  let st := fun p n => σ.states (unifiedWorld dep p) la n
+  let n := fun p => handoverStep dep la c hk p b
   have hcnt : Measurable fun p => (st p (n p)).sentCount dep.sender (dep.host r) :=
     measurable_handoverCount dep la c hk r b 0
   have hv : Measurable fun p => (st p (n p+1)).views dep.sender :=
-    (measurable_pi_apply _).comp ((comap_measurable _).fst.comp (measurable_codedState_toState.comp
-      (hs.comp (measurable_id.prodMk (hn.add_const 1)))))
+    measurable_handoverView dep la c hk b
   let cfg := AlgConfig.ofDeployment dep
   let tp := tightParamsOfDeployment dep la c kn
   have hbatch : Measurable (handoverBatch dep la c hk · b) := by

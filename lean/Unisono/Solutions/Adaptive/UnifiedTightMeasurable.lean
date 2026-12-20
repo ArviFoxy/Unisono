@@ -4292,16 +4292,21 @@ theorem measurable_tightBatch [DecidableEq H] [Countable H] [MeasurableSpace H]
     ((measurable_runHostStep cfg tp h).comp
       (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id)))
 
+/-- Memory retained by the shared host update after processing a local view. -/
+theorem measurable_tightState [DecidableEq H] [Countable H] [MeasurableSpace H]
+    [DiscreteMeasurableSpace H] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H) :
+    Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
+      runTightHost cfg tp h (v.map toAlgEvent) :=
+  measurable_fst.comp ((measurable_runHostStep cfg tp h).comp
+    (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id))
+
 /-- The actual command used to price arrivals, including a possible
 command change at the current event. -/
 theorem measurable_tightGrid [DecidableEq H] [Countable H] [MeasurableSpace H]
     [DiscreteMeasurableSpace H] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H) (r : Fin R) :
     Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
       gridSnap tp (assocGet (runTightHost cfg tp h (v.map toAlgEvent)).levels r 0) := by
-  have hs : Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
-      runTightHost cfg tp h (v.map toAlgEvent) :=
-    measurable_fst.comp ((measurable_runHostStep cfg tp h).comp
-      (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id))
+  have hs := measurable_tightState cfg tp h
   have hl := measurable_assocGet (measurable_algState_g5.comp hs).snd.snd.fst
     (measurable_const (a := r)) (measurable_const (a := (0 : ℝ)))
   let g := max 1 tp.knobs.latGrid

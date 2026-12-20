@@ -1447,7 +1447,7 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       recoveryGain := result.recoveryGain + max 0 (recovered - max interval (max basePrice advanced))
       recoveryDebit := result.recoveryDebit + (extra + priorHoles - deduction) / scale
       peakShare := result.peakShare + peak / R.toFloat}
-  let ceiling := weights.missed * cfg.rate * Float.exp maxClockLogRateK
+  let ceiling := playbackRateCap weights.missed cfg.rate
   let mut jointFuture := 0.0
   let mut jointRecovered := 0.0
   if 1 < R && 0 < weights.sync then
@@ -3919,6 +3919,9 @@ private def testResumeFallback (check : Bool → String → IO Unit)
 
 private def testPrefixGap (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
     IO Unit := do
+  check (clippedDifference (8 : Float) 11 3 == 5 && clippedDifference (8 : Float) 3 11 == -5 &&
+      clippedDifference (8 : Float) 11 10 == 0 && clippedDifference (0 : Float) 4 3 == 0)
+    "clip each cost separately, preserving signs and zero miss price"
   let prices : EvalWeights Float := ⟨2,3,5,7,11,13⟩
   let costs : CostVec Float := ⟨3,4,5,6,8,9⟩
   let arrival : ArrivalAudit :=
@@ -5290,6 +5293,21 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let observed := average (·.result.costs)
   let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
   IO.println s!"{label} weighted total {c (CostVec.weightedSum weights)}"
+  if o.windows && o.warm == 0 then
+    -- Full prefix, including outputs before capture zero. Keep the
+    -- drain allowance separate from the observed playback.
+    let cap := playbackRateCap weights.missed cfg.rate
+    let paid (t : Trial) := (chargedCosts t).weightedSum weights
+    let gap (t : Trial) := clippedDifference cap (paid t) t.arrival.floor
+    let excess (t : Trial) := max 0 (paid t - cap)
+    for t in trials do
+      let tol := 1e-8 * (1 + paid t)
+      unless (paid t).isFinite && -tol ≤ gap t && t.arrival.floor ≤ cap &&
+          (paid t - t.arrival.floor - gap t - excess t).abs ≤ tol do
+        throw (IO.userError "Capped prefix and excess do not recover the full playback charge")
+    IO.println (s!"  full prefix estimate/s cap {fmtF cap 5} playback with drain {mean paid} " ++
+      s!"clipped {mean (fun t => min cap (paid t))} excess {mean excess} " ++
+      s!"physical floor {mean (·.arrival.floor)} clipped minus floor {mean gap}")
   let openRuns := trials.filter (·.result.pendingFrames != 0)
   let replayCount := if age > w.drain then openRuns.length else 0
   IO.println (s!"  drain check {openRuns.length}/{o.runs} runs with frames beyond the last position, " ++

@@ -76,6 +76,16 @@ section Calculations
 
 variable {K : Type} [WorldScalar K]
 
+/-- The arrival comparison caps each trajectory at the maximum device
+output rate times the price of a miss. This is a proof truncation only. -/
+def playbackRateCap (missed rate : K) : K :=
+  sMul (sMul missed rate) (sExp maxClockLogRateK)
+
+/-- Signed difference between two capped trajectory costs. Clip before
+likelihood weighting or taking a conditional expectation. -/
+def clippedDifference (cap x y : K) : K :=
+  sSub (sMin cap x) (sMin cap y)
+
 /-- Minimum joint latency and tracking price at or above a delay floor.
 The target is positive. A negative delay gives no advantage over zero. -/
 def arrivalPrice (latency tracking target delay : K) : K :=
