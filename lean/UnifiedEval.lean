@@ -274,8 +274,10 @@ structure HostPath where
   txNic : Float
   rxNic : Float
 
+private def hostNet (global : Float) (seed : Rng) := xiNetK global (seed.g 0)
+
 def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostPath :=
-  let net := xiNetK global (seed.g 0)
+  let net := hostNet global seed
   let os := seed.g 1
   let raw := oscillator m (seed.split 2) resolution
   let clk := clockPath m raw.value (hostOffsetScaleK (seed.g 3) * seed.g 4)
@@ -328,14 +330,26 @@ structure LinkPath where
   earliest : Float → Float → Float
   reach : Float → Float → Nat → PacketDraw
 
+private structure Propagation where
+  rtt : Float
+  spread : Float
+  split : Float
+
+private def propagation (wn : Float) (pair : Rng) : Propagation :=
+  let xi := pair.g 0
+  let spread := splitSpreadK wn xi (pair.g 1)
+  ⟨baseRttK wn xi (pair.g 3), spread, spread * pair.g 2⟩
+
+private def Propagation.base (p : Propagation) (forward : Bool) : Float :=
+  p.rtt * sigmoidK (if forward then p.split else -p.split)
+
 /-- Pair draws and pair modulation use an unordered key. The two directed
 links have separate queues, switch clocks, jitter and packet coordinates. -/
 def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     (forward : Bool) : LinkPath :=
   let wn := max src.net dst.net
   let xi := pair.g 0
-  let split := splitSpreadK wn xi (pair.g 1) * pair.g 2
-  let base := baseRttK wn xi (pair.g 3) * sigmoidK (if forward then split else -split)
+  let base := (propagation wn pair).base forward
   let shared := ou m (pair.split 4) (modTime180K (pair.g 5))
   let sw := regimes m (seed.split 0) (swRateHostK (seed.g 1))
   let p := sampledParams sw (seed.split 2) 30
@@ -700,6 +714,34 @@ def networkDraw (seed : Rng) (shift : Float) : Float × Float :=
   let x := seed.g 1 + (if tilted then shift else 0)
   (x, 2 / (1 + Float.exp (shift*x - shift*shift/2)))
 
+private def hostSeed (seed : Rng) (i : Fin H) := (seed.split 2).split i.val
+
+private def pairSeed (seed : Rng) (i j : Fin H) :=
+  (seed.split 4).split (min i.val j.val * H + max i.val j.val)
+
+/-- Marginalize unused dynamic coordinates to measure the same all-pairs term
+on many more draws. Repeated speakers on a host get the same offset. -/
+private def propagationDraw (cfg : AlgConfig (Fin H) R Float) (seed : Rng)
+    (global ceiling : Float) : Vector (Float × Float) R :=
+  let i := cfg.sender
+  let src := hostNet global (hostSeed seed i)
+  Vector.ofFn fun r =>
+    let j := cfg.host r
+    if i == j then (0,0) else
+      let wn := max src (hostNet global (hostSeed seed j))
+      let p := propagation wn (pairSeed seed i j)
+      let offset := (gatedOffset ceiling (p.base (i < j)) (p.base (j < i))).getD 0
+      (offset, if p.rtt ≤ ceiling then splitCharge p.rtt p.spread else 0)
+
+private def propagationCharge (cfg : AlgConfig (Fin H) R Float)
+    (draw : Vector (Float × Float) R) : Float := Id.run do
+  let mut total := 0.0
+  for i in List.finRange R do
+    for j in List.finRange R do
+      if i < j then
+        total := total + pairSplitCharge (cfg.host i) (cfg.host j) draw[i].2 draw[j].2
+  return total / (max 1 (R*R)).toFloat
+
 /-- History initializes the stochastic processes before the earliest device
 event. With history, end time and drain fixed, moving the scoring boundary
 must leave all physical paths unchanged. Only the switch count is windowed. -/
@@ -720,12 +762,11 @@ def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (history : Float)
   let endT := stop + tail * Float.exp maxClockLogRateK
   let m : Mesh := ⟨beginT,meshStep,natFloor ((endT - beginT)/meshStep) + 1⟩
   let hosts := Vector.ofFn fun h : Fin H =>
-    hostPath m resolution global ((seed.split 2).split h.val)
+    hostPath m resolution global (hostSeed seed h)
   let ch := channelPath m (seed.split 3)
   let links := Vector.ofFn fun i : Fin H => Vector.ofFn fun j : Fin H =>
     if i == j then none else
-      let idx := min i.val j.val * H + max i.val j.val
-      some (linkPath m hosts[i] hosts[j] ch ((seed.split 4).split idx)
+      some (linkPath m hosts[i] hosts[j] ch (pairSeed seed i j)
         ((seed.split 5).split (i.val*H + j.val)) (i < j))
   let cap := devicePath m resolution (seed.split 6) hosts[cfg.sender] cfg.rate cfg.capBlock
     0 (stop + cfg.capBufDur * Float.exp maxClockLogRateK) 0 true
@@ -3019,6 +3060,23 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let replay := fun (warm history : Float) =>
     sampleWorld cfg {w with warm} history ⟨42⟩ 0.005 16 0
   let prefixPath := replay 0 2
+  let global := (networkDraw ⟨42⟩ 0).1
+  let offsets := propagationDraw cfg ⟨42⟩ global 1
+  let excluded := propagationDraw cfg ⟨42⟩ global 0
+  for r in List.finRange 2 do
+    let i := cfg.sender
+    let j := cfg.host r
+    let some f := prefixPath.links[i][j] | throw (IO.userError "Missing test link")
+    let some b := prefixPath.links[j][i] | throw (IO.userError "Missing reverse test link")
+    check (some offsets[r].1 == gatedOffset (1 : Float) f.base b.base &&
+      offsets[r].1 != 0 && offsets[r].2 > 0 && excluded[r] == (0,0))
+      "marginal propagation must reproduce both directions and the gate in the full replay"
+  let artificial := #v[(1.0, 1.0),(-1.0, 3.0)]
+  check (propagationCharge cfg artificial == 1 &&
+      propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
+      propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
+      0 < splitChargeError (0.9 : Float) && close (splitCharge 2 0.9) (4 * splitMomentCap 0.9))
+    "average split innovations only between distinct hosts and square the admitted RTT"
   let suffixPath := replay 2 2
   let otherPath := replay 2 0
   let longer := sampleWorld cfg {w with drain := w.drain + 1} 2 ⟨42⟩ 0.005 16 0
@@ -3876,6 +3934,8 @@ structure Options where
   -- The first omitted integral term is ≤ 1 / (25 * 12!) at the
   -- central cutoff after normalization, below the nine printed decimals.
   cdfPairs : Nat := 6
+  staticRuns : Nat := 0
+  staticTilt : Option Nat := none
   netTilt : Nat := 0
   diag : Bool := false
   traceLevels : Bool := false
@@ -3901,6 +3961,8 @@ def parseOptions (o : Options) : List String → Except String Options
       | "--seconds" => pure { o with seconds := n }
       | "--drain" => pure { o with drain := n }
       | "--runs" => pure { o with runs := n }
+      | "--static-runs" => pure { o with staticRuns := n }
+      | "--static-tilt" => pure { o with staticTilt := some n }
       | "--mesh-us" => pure { o with meshUs := n }
       | "--net-tilt" => pure { o with netTilt := n }
       | "--bands" => pure { o with bands := n }
@@ -3993,6 +4055,53 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return {trial with result, addedFrameCost}
 
+private structure RunningMoment where
+  avg : Float := 0
+  ss : Float := 0
+
+private def RunningMoment.push (m : RunningMoment) (n x : Float) : RunningMoment :=
+  let delta := x - m.avg
+  let avg := m.avg + delta / n
+  ⟨avg, m.ss + delta * (x-avg)⟩
+
+private def RunningMoment.se (m : RunningMoment) (n : Float) : Float :=
+  Float.sqrt (m.ss / (n*(n-1)))
+
+private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
+    (label : String) (ceiling cap price : Float) : IO RunningMoment := do
+  let mut sampled : RunningMoment := {}
+  let mut integrated : RunningMoment := {}
+  let mut difference : RunningMoment := {}
+  let mut mass := 0.0
+  let mut sqMass := 0.0
+  -- Keep the two sample means independent when they are added below.
+  let start := if o.limitsOnly then o.seed else o.seed + o.runs
+  let tilt := o.staticTilt.getD o.netTilt
+  for i in [:o.staticRuns] do
+    let seed : Rng := ⟨(start+i).toUInt64⟩
+    let (global,weight) := networkDraw seed tilt.toFloat
+    let draw := propagationDraw cfg seed global ceiling
+    let x := weight * (frameCosts (draw.toArray.map fun d => some d.1) 0 0 1).1
+    let y := weight * propagationCharge cfg draw
+    let n := (i+1).toFloat
+    sampled := sampled.push n x
+    integrated := integrated.push n y
+    difference := difference.push n (y-x)
+    mass := mass + weight
+    sqMass := sqMass + weight*weight
+  unless sqMass > 0 && [sampled,integrated,difference].all (fun m => m.avg.isFinite && m.ss.isFinite) do
+    throw (IO.userError "Invalid propagation samples or likelihood weights")
+  let n := o.staticRuns.toFloat
+  let showMs (m : RunningMoment) :=
+    let se := if o.staticRuns < 2 then "n/a" else fmtF (1e6 * m.se n) 6
+    s!"{fmtF (1e6*m.avg) 6} (SE {se})"
+  IO.println (s!"{label} prior propagation only, runs={o.staticRuns} seed={start} netTilt={tilt} " ++
+    s!"meanWeight={fmtF (mass/n) 6} effective={fmtF (mass*mass/sqMass)} " ++
+    s!"all pairs ms² {showMs sampled} weighted cap minus estimate/s {fmtF (price*(cap-sampled.avg)) 6}")
+  IO.println (s!"  split charge ms² {showMs integrated} paired difference ms² {showMs difference} " ++
+    s!"weighted cap minus split charge/s {fmtF (price*(cap-integrated.avg)) 6}")
+  return integrated
+
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
@@ -4025,6 +4134,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     throw (IO.userError "Invalid propagation moment bound")
   IO.println (s!"{label} static pair cap ms² {fmtF (1e6*staticCap) 7} " ++
     s!"previous {fmtF (1e6*previousCap) 7} weighted saving/s {fmtF (weights.sync*(previousCap-staticCap)) 7}")
+  let propagationError := factor * staticChargeError pi b o.cdfPairs
+  unless propagationError.isFinite && propagationError ≥ 0 do throw (IO.userError "Invalid split integration error")
+  IO.println (s!"  split integration error at most ms² {fmtF (1e6*propagationError) 8} " ++
+    s!"weighted/s {fmtF (weights.sync*propagationError) 7}, excluding sampling and rounding")
+  let splitMean ← if 0 < o.staticRuns then reportPropagation cfg o label b staticCap weights.sync
+    else pure {}
   IO.println (s!"  RTT second moment ms² product {fmtF (1e6*previousSq) 8} " ++
     s!"midpoint {fmtF (1e6*midpointRttSqUpper pi b o.cdfPairs) 8} " ++
     s!"used {fmtF (1e6*usedSq) 8} " ++
@@ -4527,6 +4642,37 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
           if upper ≥ silence/n-credit then
             IO.println "  coarse finiteness bound from zero, analytic allowance reaches silence"
           reportPrefix "analytic allowance" weights (after observed) bounded price (silence/n-credit)
+          if 0 < o.staticRuns then
+            -- Retain the signed remainder on the playback draws. Substitute
+            -- the independent propagation average once, outside their weights.
+            let split := {bounded with sync := v.sync + splitMean.avg}
+            let amount := split.weightedSum weights
+            let se (f : Trial → Float) := if o.staticRuns < 2 || o.runs < 2 then "n/a" else
+              let avg := sum f/n
+              let ss := (trials.map fun t => square (t.weight * f t - avg)).sum
+              fmtF (Float.sqrt (ss/(n*(n-1)) + square (weights.sync * splitMean.se o.staticRuns.toFloat))) 5
+            unless amount.isFinite && (amount - (weights.sync * splitMean.avg +
+                weights.missed * width + sum full/n)).abs ≤ 1e-8 * (1+amount.abs) do
+              throw (IO.userError "Replaced the propagation average incorrectly")
+            IO.println (s!"  split integration from zero, prefix estimates only, charge {fmtF amount 5} (SE {se full}) " ++
+              s!"charge/floor {ratio amount price} twice charge/silence {ratio (2*amount) (silence/n-credit)}")
+            -- Correct playback with exactly the same static term. Their
+            -- paired difference thus has no propagation sampling noise.
+            let playback (t : Trial) := t.result.costs.weightedSum weights -
+              weights.missed * t.arrival.beforeZero - weights.sync * t.staticEnvelope
+            let cost := weights.sync * splitMean.avg + sum playback/n
+            let extra := weights.missed * width
+            let gap (t : Trial) := full t - playback t
+            unless cost.isFinite && (amount - cost - extra - sum gap/n).abs ≤
+                1e-8 * (1+amount.abs+cost.abs) do
+              throw (IO.userError "Static correction did not cancel in the paired difference")
+            IO.println (s!"  playback with split integration/s {fmtF cost 5} (SE {se playback}) " ++
+              s!"estimated endpoints/floor {ratio (cost-weights.sync*propagationError) price} to {ratio cost price} " ++
+              s!"(exclude sampling error), paired charge minus playback/s {summarizeShifted trials extra gap}")
+            if amount ≥ silence/n-credit then
+              IO.println "  coarse finiteness bound from zero, split estimate reaches silence"
+            if split.sync < 0 then IO.println "  negative sync estimate after propagation subtraction"
+            reportPrefix "split integration" weights (after observed) split price (silence/n-credit)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
       s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++
@@ -4620,6 +4766,8 @@ def main (args : List String) : IO Unit := do
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--trace-levels] [--windows] [--limits-only] [--diag] | --self-test"
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
+    IO.println "--static-runs N estimates prior propagation at seed + runs (at seed with --limits-only)."
+    IO.println "--static-tilt N overrides --net-tilt for those draws only."
     IO.println "--history sets the simulated past before device startup (defaults to --warm)."
     IO.println "To rescore a path, keep history, warm + seconds, drain and sampling options fixed."
     IO.println "net-tilt shifts half the global network draws by N standard deviations."
@@ -4661,10 +4809,12 @@ def main (args : List String) : IO Unit := do
     return ← selfTest cfg tkn
   let o ← IO.ofExcept (parseOptions {} args)
   let batch ← IO.ofExcept (selectedProfiles o)
+  if o.staticTilt.isSome && o.staticRuns == 0 then
+    throw (IO.userError "Use --static-tilt with positive --static-runs")
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
   if o.limitsOnly then
-    IO.println "Deterministic Float evaluation of the bounds. No sampled trajectories."
+    IO.println "Float evaluation of the bounds. No playback trajectories."
   else
     IO.println "Finite-horizon Float simulation of stepHost. No certified U, F or oracle comparison."
     IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s history={o.history.getD o.warm}s " ++

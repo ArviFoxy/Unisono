@@ -886,4 +886,411 @@ theorem staticSyncEnvelope_integral_le (dep : Deployment H R) (B : ℝ) {cap : �
   exact mul_le_mul_right (Finset.sum_le_sum fun q _ =>
     staticOffset_pair_integral_le _ _ _ _ hcap) _
 
+/-! ### Error of integrating out the directional innovation
+
+For z = aX/2, Q = exp(-z²) cosh² z decreases with |z|. The square
+completion with unit coefficient overestimates the conditional variance
+by (1-Q)²/(4 cosh² z). Optimizing the coefficient can only improve this.
+Both moments of Q are integrals of the shifted Gaussian kernels above. -/
+
+private def coshWeight (z : ℝ) := Real.exp (-(z^2)) * Real.cosh z ^ 2
+
+private theorem sinh_upper {x : ℝ} (hx : 0 ≤ x) :
+    Real.sinh x ≤ x * Real.cosh x := by
+  have h : Monotone (fun y : ℝ => y * Real.cosh y - Real.sinh y) := by
+    refine monotone_of_deriv_nonneg (by fun_prop) fun y => ?_
+    erw [(((hasDerivAt_id' y).mul (Real.hasDerivAt_cosh y)).sub (Real.hasDerivAt_sinh y)).deriv]
+    simp only [one_mul, add_sub_cancel_left]
+    rcases le_total 0 y with hy | hy
+    · exact mul_nonneg hy (Real.sinh_nonneg_iff.mpr hy)
+    · exact mul_nonneg_of_nonpos_of_nonpos hy (Real.sinh_nonpos_iff.mpr hy)
+  simpa only [zero_mul, Real.sinh_zero, sub_zero, sub_nonneg] using h hx
+
+private theorem coshWeight_anti : AntitoneOn coshWeight (Set.Ici 0) := by
+  unfold coshWeight
+  refine antitoneOn_of_deriv_nonpos (convex_Ici _) (by fun_prop) (by fun_prop) fun x hx => ?_
+  rw [interior_Ici, Set.mem_Ioi] at hx
+  have h := mul_nonneg (mul_nonneg (Real.exp_pos (-(x^2))).le (Real.cosh_pos x).le)
+    (sub_nonneg.mpr (sinh_upper hx.le))
+  erw [((((hasDerivAt_id' x).pow 2).neg.exp).mul ((Real.hasDerivAt_cosh x).pow 2)).deriv]
+  norm_num
+  linarith only [h]
+
+private def splitDefect (a x : ℝ) := (1 - coshWeight (a*x/2))^2 / 4
+
+private theorem defect_mono {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) (x : ℝ) :
+    splitDefect a x ≤ splitDefect b x := by
+  have he (z : ℝ) : coshWeight |z| = coshWeight z := by
+    rw [coshWeight, coshWeight, sq_abs, Real.cosh_abs]
+  have hz : |a*x/2| ≤ |b*x/2| := by
+    rw [abs_div, abs_div, abs_mul, abs_mul, abs_of_nonneg ha, abs_of_nonneg (ha.trans hab)]
+    gcongr
+  have h := coshWeight_anti (abs_nonneg _) (abs_nonneg _) hz
+  have h1 := coshWeight_anti (show (0:ℝ) ∈ Set.Ici 0 from le_rfl) (abs_nonneg _) (abs_nonneg (a*x/2))
+  rw [he, he] at h
+  rw [he, show coshWeight 0 = 1 by simp [coshWeight]] at h1
+  exact div_le_div_of_nonneg_right
+    (pow_le_pow_left₀ (sub_nonneg.mpr h1) (sub_le_sub_left h _) 2) (by norm_num)
+
+private def tiltCosh (a t x : ℝ) := (shiftedKernel a t x + shiftedKernel a (-t) x) / 2
+
+private theorem integrable_tiltCosh (a t : ℝ) :
+    Integrable (tiltCosh a t) (gaussianReal 0 1) :=
+  ((integrable_shiftedKernel a t).add (integrable_shiftedKernel a (-t))).div_const _
+
+private theorem integral_tiltCosh (a t : ℝ) :
+    ∫ x, tiltCosh a t x ∂gaussianReal 0 1 =
+      Real.exp (t ^ 2 / (2 * (1 + a * a))) / Real.sqrt (1 + a * a) := by
+  unfold tiltCosh
+  rw [integral_div, integral_add (integrable_shiftedKernel a t) (integrable_shiftedKernel a (-t)),
+    integral_shiftedKernel, integral_shiftedKernel, neg_sq]
+  ring
+
+private theorem tiltCosh_eq (a t x : ℝ) :
+    tiltCosh a t x = splitKernel a x ^ 2 * Real.cosh (t*x) := by
+  simp only [tiltCosh, shiftedKernel, neg_mul, Real.cosh_eq]
+  ring
+
+private theorem coshWeight_eq (a x : ℝ) :
+    coshWeight (a*x/2) =
+      (splitKernel a x + tiltCosh (a / Real.sqrt 2) a x) / 2 := by
+  have he : splitKernel (a / Real.sqrt 2) x ^ 2 = splitKernel a x := by
+    unfold splitKernel
+    rw [pow_two (Real.exp _), ← Real.exp_add]
+    congr 1
+    rw [div_pow, mul_pow, div_pow, Real.sq_sqrt (by norm_num)]
+    ring
+  rw [tiltCosh_eq, he, ← show 2 * (a*x/2) = a*x by ring, Real.cosh_two_mul]
+  unfold coshWeight splitKernel
+  rw [Real.sinh_sq, show 2 * (a*x/2) / 2 = a*x/2 by ring]
+  ring
+
+private theorem coshWeight_sq_eq (a x : ℝ) :
+    coshWeight (a*x/2)^2 =
+      (3 * shiftedKernel a 0 x + 4 * tiltCosh a a x + tiltCosh a (2*a) x) / 8 := by
+  have h (y : ℝ) : Real.cosh (2*y) = 2 * Real.cosh y ^ 2 - 1 := by
+    rw [Real.cosh_two_mul, Real.sinh_sq]; ring
+  rw [tiltCosh_eq, tiltCosh_eq, mul_assoc, h, show a*x = 2 * (a*x/2) by ring, h]
+  rw [show 2 * (a*x/2) / 2 = a*x/2 by ring]
+  simp only [coshWeight, shiftedKernel, splitKernel, zero_mul, Real.exp_zero, mul_one]
+  ring
+
+private theorem integrable_weight (a : ℝ) :
+    Integrable (fun x => coshWeight (a*x/2)) (gaussianReal 0 1) := by
+  simp_rw [coshWeight_eq]
+  exact ((integrable_splitKernel a).add (integrable_tiltCosh _ _)).div_const _
+
+private theorem integrable_weight_sq (a : ℝ) :
+    Integrable (fun x => coshWeight (a*x/2)^2) (gaussianReal 0 1) := by
+  simp_rw [coshWeight_sq_eq]
+  exact ((((integrable_shiftedKernel _ _).const_mul _).add
+    ((integrable_tiltCosh _ _).const_mul _)).add (integrable_tiltCosh _ _)).div_const _
+
+private theorem integral_weight (a : ℝ) :
+    ∫ x, coshWeight (a*x/2) ∂gaussianReal 0 1 =
+      (1 + Real.exp (a*a / (2 + a*a))) / (2 * Real.sqrt (1 + a*a/2)) := by
+  simp_rw [coshWeight_eq]
+  rw [integral_div, integral_add (integrable_splitKernel a) (integrable_tiltCosh _ _),
+    integral_splitKernel, splitKernelMoments_real, integral_tiltCosh, div_mul_div_comm,
+    Real.mul_self_sqrt (by norm_num : (0:ℝ) ≤ 2),
+    show a^2 / (2 * (1 + a*a/2)) = a*a / (2 + a*a) by ring]
+  dsimp only
+  ring
+
+private theorem integral_weight_sq (a : ℝ) :
+    let h := a*a / (2 * (1 + a*a))
+    ∫ x, coshWeight (a*x/2)^2 ∂gaussianReal 0 1 =
+      (3 + 4 * Real.exp h + Real.exp (4*h)) / (8 * Real.sqrt (1 + a*a)) := by
+  intro h
+  have hv := (integrable_shiftedKernel a 0).const_mul (3 : ℝ)
+  have hw := (integrable_tiltCosh a a).const_mul (4 : ℝ)
+  have hsum : Integrable (fun x => 3 * shiftedKernel a 0 x + 4 * tiltCosh a a x)
+      (gaussianReal 0 1) := hv.add hw
+  simp_rw [coshWeight_sq_eq]
+  rw [integral_div, integral_add hsum (integrable_tiltCosh _ _), integral_add hv hw,
+    integral_const_mul, integral_const_mul, integral_shiftedKernel, integral_tiltCosh,
+    integral_tiltCosh, zero_pow (by decide : (2:ℕ) ≠ 0), zero_div, Real.exp_zero,
+    show (2*a)^2 / (2*(1+a*a)) = 4*h by unfold h; ring, pow_two a]
+  unfold h
+  ring
+
+private theorem splitDefect_eq (a x : ℝ) :
+    splitDefect a x = (1 - 2 * coshWeight (a*x/2) + coshWeight (a*x/2)^2) / 4 := by
+  unfold splitDefect; ring
+
+private theorem integrable_defect (a : ℝ) :
+    Integrable (splitDefect a) (gaussianReal 0 1) := by
+  rw [funext (splitDefect_eq a)]
+  exact (((integrable_const (1:ℝ)).sub ((integrable_weight a).const_mul 2)).add
+    (integrable_weight_sq a)).div_const 4
+
+private theorem integral_defect (a : ℝ) :
+    ∫ x, splitDefect a x ∂gaussianReal 0 1 = splitChargeError a := by
+  have h := (integrable_weight a).const_mul (2:ℝ)
+  have hd : Integrable (fun x => 1 - 2 * coshWeight (a*x/2)) (gaussianReal 0 1) :=
+    (integrable_const (1:ℝ)).sub h
+  simp_rw [splitDefect_eq]
+  rw [integral_div, integral_add hd (integrable_weight_sq a), integral_sub (integrable_const _) h,
+    integral_const_mul, integral_const, probReal_univ, one_smul, integral_weight, integral_weight_sq]
+  have hq (n : ℤ) : (sQ n 1 : ℝ) = n := by change (n:ℝ) / ((1:ℕ):ℝ) = _; simp
+  unfold splitChargeError
+  simp only [hq, Int.cast_ofNat]
+  rfl
+
+theorem splitChargeError_nonneg (a : ℝ) : 0 ≤ splitChargeError a := by
+  rw [← integral_defect]
+  exact integral_nonneg fun x => div_nonneg (sq_nonneg _) (by norm_num)
+
+/-- The integrated allowance is no larger than the square completion
+with unit coefficient, whose error is bounded by a Gaussian moment. -/
+private def unitEnvelope (a x : ℝ) := (1 - 2 * splitKernel a x + splitSecond a x) / 4
+
+private theorem unitEnvelope_le {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) (x : ℝ) :
+    unitEnvelope a x ≤ (sigmoid (a*x) - 1/2)^2 + splitDefect b x := by
+  refine le_trans ?_ (add_le_add le_rfl (defect_mono ha hab x))
+  let C := Real.cosh (a*x/2)^2
+  have hc : 1 ≤ C := one_le_pow₀ (Real.one_le_cosh _)
+  have hp := zero_lt_one.trans_le hc
+  have he : unitEnvelope a x = (sigmoid (a*x) - 1/2)^2 + splitDefect a x / C := by
+    rw [sigmoid_sq_eq, unitEnvelope, splitSecond, splitDefect, coshWeight]
+    change (1 - 2 * splitKernel a x + C * splitKernel a x ^ 2) / 4 =
+      (1 - C⁻¹) / 4 + (1 - splitKernel a x * C)^2 / 4 / C
+    field_simp
+    ring
+  rw [he]
+  exact add_le_add le_rfl (div_le_self (div_nonneg (sq_nonneg _) (by norm_num)) hc)
+
+private def directionSq (a x : ℝ) := (sigmoid (a*x) - 1/2)^2
+
+private theorem measurable_directionSq (a : ℝ) : Measurable (directionSq a) :=
+  ((measurable_sigmoid.comp (measurable_const_mul a)).sub measurable_const).pow_const 2
+
+private theorem directionSq_le (a x : ℝ) : directionSq a x ≤ splitEnvelope a x := by
+  simpa only [directionSq, one_mul, one_pow, sub_self, zero_mul, add_zero] using
+    (sigmoid_sq_gain a x zero_le_one le_rfl)
+
+private theorem integrable_directionSq (a : ℝ) :
+    Integrable (directionSq a) (gaussianReal 0 1) := by
+  refine (integrable_splitEnvelope a).mono' (measurable_directionSq a).aestronglyMeasurable
+    (ae_of_all _ fun x => ?_)
+  rw [Real.norm_of_nonneg (show 0 ≤ directionSq a x from sq_nonneg _)]
+  exact directionSq_le a x
+
+private theorem integrable_unitEnvelope (a : ℝ) :
+    Integrable (unitEnvelope a) (gaussianReal 0 1) :=
+  (((integrable_const (1:ℝ)).sub ((integrable_splitKernel a).const_mul 2)).add
+    (integrable_splitSecond a)).div_const 4
+
+private theorem splitMomentCap_le_unit (a : ℝ) :
+    splitMomentCap a ≤ ∫ x, unitEnvelope a x ∂gaussianReal 0 1 := by
+  have h := (integrable_splitKernel a).const_mul (2:ℝ)
+  have hd : Integrable (fun x => 1 - 2 * splitKernel a x) (gaussianReal 0 1) :=
+    (integrable_const (1:ℝ)).sub h
+  unfold unitEnvelope
+  rw [integral_div, integral_add hd (integrable_splitSecond a), integral_sub (integrable_const _) h,
+    integral_const_mul, integral_const, probReal_univ, one_smul, integral_splitKernel,
+    integral_splitSecond, splitMomentCap_real]
+  have hp := splitSecond_pos a
+  apply div_le_div_of_nonneg_right _ (by norm_num)
+  field_simp
+  linarith only [sq_nonneg ((splitKernelMoments a).1 - (splitKernelMoments a).2)]
+
+/-- Two-sided scalar comparison. Only the split innovation is integrated
+here. The spread can be coupled to the RTT and the rest of the network. -/
+private theorem splitMomentCap_interval {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤ b) :
+    let avg := ∫⁻ x, ENNReal.ofReal (directionSq a x) ∂gaussianReal 0 1
+    avg ≤ ENNReal.ofReal (splitMomentCap a) ∧
+    ENNReal.ofReal (splitMomentCap a) ≤ avg + ENNReal.ofReal (splitChargeError b) := by
+  intro avg
+  refine ⟨(lintegral_mono fun x => ENNReal.ofReal_le_ofReal (directionSq_le a x)).trans_eq
+    (lintegral_splitEnvelope a), ?_⟩
+  have h := integral_mono (integrable_unitEnvelope a)
+    ((integrable_directionSq a).add (integrable_defect b)) (unitEnvelope_le ha hab)
+  erw [integral_add (integrable_directionSq a) (integrable_defect b), integral_defect] at h
+  have hp : 0 ≤ directionSq a := fun x => sq_nonneg _
+  unfold avg
+  rw [← ofReal_integral_eq_lintegral_ofReal (integrable_directionSq a) (ae_of_all _ hp),
+    ← ENNReal.ofReal_add (integral_nonneg hp) (splitChargeError_nonneg b)]
+  exact ENNReal.ofReal_le_ofReal ((splitMomentCap_le_unit a).trans h)
+
+/-! ### Full-prior propagation accounting -/
+
+/-- A sender-local endpoint has no propagation error. For a remote
+endpoint use its own admitted RTT and split spread in the same draw. -/
+def linkSplitCharge (s i : H) (b : ℝ) (θ : HyperSpace H R) : ℝ :=
+  if s = i then 0 else splitCharge (admittedRtt s i b θ) (PathSample.splitSpread (extractHyper θ) s i)
+
+private theorem linkSplitCharge_nonneg (s i : H) (b : ℝ) (θ : HyperSpace H R) :
+    0 ≤ linkSplitCharge s i b θ := by
+  unfold linkSplitCharge
+  split
+  · exact le_rfl
+  · exact mul_nonneg (mul_self_nonneg _) (splitMomentCap_nonneg _)
+
+private theorem splitSpread_odds {s i : H} (hi : s ≠ i) (θ : HyperSpace H R) :
+    PathSample.splitSpread (extractHyper θ) s i = 9/10 * sigmoid (splitLogOdds hi θ) := by
+  unfold PathSample.splitSpread
+  rw [dite_eq_right hi]
+  rfl
+
+private theorem measurable_linkSplitCharge (s i : H) (b : ℝ) :
+    Measurable (linkSplitCharge (R := R) s i b) := by
+  change Measurable fun θ : HyperSpace H R => linkSplitCharge s i b θ
+  by_cases hi : s = i
+  · simp only [linkSplitCharge, hi, ↓reduceIte]; exact measurable_const
+  have hm : Measurable (splitMomentCap (K := ℝ)) := by
+    change Measurable fun x : ℝ => splitMomentCap x
+    simp_rw [splitMomentCap_real, splitKernelMoments_real]
+    fun_prop
+  have ht := measurable_admittedRtt (R := R) s i b
+  simp only [linkSplitCharge, hi, ↓reduceIte, splitSpread_odds hi]
+  exact (ht.mul ht).mul (hm.comp (measurable_const.mul
+    (measurable_sigmoid.comp (measurable_splitLogOdds hi))))
+
+private theorem directional_integral {s i : H} (hi : s ≠ i) (b : ℝ) (θ : HyperSpace H R) :
+    let t := admittedRtt s i b θ
+    let a := PathSample.splitSpread (extractHyper θ) s i
+    (∫⁻ ω, ENNReal.ofReal (staticOffset s i b (θ,ω) ^ 2) ∂dynMeasure) =
+      ENNReal.ofReal (t^2) * ∫⁻ x, ENNReal.ofReal (directionSq a x) ∂gaussianReal 0 1 := by
+  intro t a
+  rw [← dyn_split_integral (R := R) hi (measurable_directionSq a),
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_congr fun ω => ?_
+  rw [← ENNReal.ofReal_mul (sq_nonneg _)]
+  have he : staticOffset s i b (θ,ω) =
+      (PathSample.baseSplit (extractHyper θ) (extractDyn ω) s i - 1/2) * t := by
+    simp only [staticOffset, t, admittedRtt, mul_ite, mul_zero]
+  rw [he, mul_pow, mul_comm _ (t ^ 2)]
+  unfold PathSample.baseSplit directionSq
+  rw [dite_eq_right hi]
+  dsimp only
+  split
+  · rfl
+  · rw [sigmoid_sq_eq, sigmoid_sq_eq, neg_div, Real.cosh_neg]; rfl
+
+private theorem linkSplitCharge_point {s i : H} (hi : s ≠ i) (b : ℝ) (θ : HyperSpace H R) :
+    let v := ∫⁻ ω, ENNReal.ofReal (staticOffset s i b (θ,ω) ^ 2) ∂dynMeasure
+    let y := ENNReal.ofReal (linkSplitCharge s i b θ)
+    v ≤ y ∧ y ≤ v + ENNReal.ofReal (admittedRtt s i b θ ^ 2) *
+      ENNReal.ofReal (splitChargeError (9/10)) := by
+  dsimp only
+  rw [directional_integral hi, linkSplitCharge, ite_eq_right hi]
+  let a := PathSample.splitSpread (extractHyper θ) s i
+  have hab : a ≤ 9/10 := by
+    rw [show a = _ from splitSpread_odds hi θ]
+    exact mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le
+  have h := splitMomentCap_interval (PathSample.splitSpread_pos _ _ _).le hab
+  have hc (t : ℝ) : ENNReal.ofReal (splitCharge t a) =
+      ENNReal.ofReal (t^2) * ENNReal.ofReal (splitMomentCap a) := by
+    rw [← ENNReal.ofReal_mul (sq_nonneg _), pow_two]
+    rfl
+  rw [hc, ← mul_add]
+  exact ⟨mul_le_mul_right h.1 _, mul_le_mul_right h.2 _⟩
+
+private theorem linkSplitCharge_integral {s i : H} (hi : s ≠ i) (b : ℝ) {U : ℝ}
+    (hu : fpBaseRttTruncSq b ≤ U) :
+    let x := ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure
+    let y := ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (linkSplitCharge s i b θ) ∂hyperMeasure
+    x ≤ y ∧ y ≤ x + ENNReal.ofReal U * ENNReal.ofReal (splitChargeError (9/10)) := by
+  dsimp only
+  have ht : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt s i b θ ^ 2)
+      ∂hyperMeasure) ≤ ENNReal.ofReal U := by
+    refine le_trans ?_ ((unified_baseRtt_sq_trunc_lintegral_le (R := R) hi b).trans
+      (ENNReal.ofReal_le_ofReal hu))
+    refine lintegral_mono fun θ => ?_
+    simp only [admittedRtt, Set.indicator, Set.mem_ofPred_eq]
+    split <;> simp
+  have hm := ((measurable_staticOffset (R := R) s i b).pow_const 2).ennreal_ofReal
+  rw [unifiedMeasure, lintegral_prod _ hm.aemeasurable]
+  refine ⟨lintegral_mono fun θ => (linkSplitCharge_point hi b θ).1, ?_⟩
+  refine (lintegral_mono (μ := hyperMeasure) fun θ => (linkSplitCharge_point hi b θ).2).trans ?_
+  have hm' : Measurable fun θ : HyperSpace H R => ENNReal.ofReal (admittedRtt s i b θ ^ 2) *
+      ENNReal.ofReal (splitChargeError (9/10)) :=
+    ((measurable_admittedRtt s i b).pow_const 2).ennreal_ofReal.mul_const _
+  rw [lintegral_add_right _ hm', lintegral_mul_const' _ _ ENNReal.ofReal_ne_top]
+  exact add_le_add le_rfl (mul_le_mul_left ht _)
+
+def splitPairPriorCharge (s i j : H) (b : ℝ) (θ : HyperSpace H R) : ℝ≥0∞ :=
+  ENNReal.ofReal (pairSplitCharge i j (linkSplitCharge s i b θ) (linkSplitCharge s j b θ))
+
+private theorem pairCharge_integral (s i j : H) (b : ℝ) {U : ℝ}
+    (hu : fpBaseRttTruncSq b ≤ U) :
+    let x := ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+      ((staticOffset s i b p - staticOffset s j b p)^2) ∂unifiedMeasure
+    let y := ∫⁻ θ : HyperSpace H R, splitPairPriorCharge s i j b θ ∂hyperMeasure
+    let d := ENNReal.ofReal U * ENNReal.ofReal (splitChargeError (9/10))
+    x ≤ y ∧ y ≤ x + (staticPairUnits s i j : ℝ≥0∞) * d := by
+  dsimp only
+  by_cases hij : i = j
+  · subst j
+    simp [splitPairPriorCharge, pairSplitCharge, staticPairUnits, show (s0:ℝ) = 0 from rfl]
+  have he (θ : HyperSpace H R) : splitPairPriorCharge s i j b θ =
+      ENNReal.ofReal (linkSplitCharge s i b θ) + ENNReal.ofReal (linkSplitCharge s j b θ) := by
+    unfold splitPairPriorCharge pairSplitCharge
+    rw [ite_eq_right hij, ← ENNReal.ofReal_add (linkSplitCharge_nonneg _ _ _ _)
+      (linkSplitCharge_nonneg _ _ _ _)]
+    rfl
+  simp_rw [he]
+  rw [lintegral_add_left (measurable_linkSplitCharge s i b).ennreal_ofReal]
+  have hs (θ : HyperSpace H R) : linkSplitCharge s s b θ = 0 := by simp [linkSplitCharge]
+  by_cases hi : s = i
+  · subst i
+    simpa [hs, staticPairUnits, hij, Ne.symm hij, staticOffset_self] using
+      linkSplitCharge_integral (R := R) hij b hu
+  by_cases hj : s = j
+  · subst j
+    simpa [hs, staticPairUnits, hij, Ne.symm hij, staticOffset_self] using
+      linkSplitCharge_integral (R := R) hi b hu
+  rw [staticOffset_pair_integral_eq hi hj hij]
+  have hx := linkSplitCharge_integral (R := R) hi b hu
+  have hy := linkSplitCharge_integral (R := R) hj b hu
+  refine ⟨add_le_add hx.1 hy.1, (add_le_add hx.2 hy.2).trans_eq ?_⟩
+  simp [staticPairUnits, hij, Ne.symm hi, Ne.symm hj, two_mul]
+  exact add_add_add_comm _ _ _ _
+
+/-- Integrate the inexpensive hyperprior calculation before accumulating
+pairs. None of the packet, clock or device trajectories enter this integral. -/
+def splitSyncPrior (dep : Deployment H R) (b : ℝ) : ℝ≥0∞ :=
+  ((R : ℝ≥0∞)^2)⁻¹ * ∑ q ∈ speakerPairs R, ∫⁻ θ : HyperSpace H R,
+    splitPairPriorCharge dep.sender (dep.host q.1) (dep.host q.2) b θ ∂hyperMeasure
+
+/-- The full-prior error is proportional to the admitted RTT second
+moment, even when the RTT and the spread are correlated. -/
+theorem splitSyncPrior_interval (dep : Deployment H R) (b : ℝ) {U : ℝ}
+    (hu : fpBaseRttTruncSq b ≤ U) :
+    let actual := ∫⁻ p, staticSyncEnvelope dep b p ∂unifiedMeasure
+    let charge := splitSyncPrior dep b
+    actual ≤ charge ∧ charge ≤ actual + ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      (ENNReal.ofReal U * ENNReal.ofReal (splitChargeError (9/10))) := by
+  let d := fun i => staticOffset (R := R) dep.sender (dep.host i) b
+  let f := fun (q : Fin R × Fin R) (p : UnifiedSpace H R) =>
+    ENNReal.ofReal ((d q.1 p - d q.2 p)^2)
+  have hm (q) (_ : q ∈ speakerPairs R) : Measurable (f q) :=
+    (((measurable_staticOffset _ _ _).sub (measurable_staticOffset _ _ _)).pow_const 2).ennreal_ofReal
+  dsimp only
+  unfold staticSyncEnvelope splitSyncPrior
+  rw [lintegral_const_mul _ (Finset.measurable_sum _ hm), lintegral_finsetSum _ hm,
+    staticSyncFactor_as_sum, mul_assoc, Finset.sum_mul, ← mul_add, ← Finset.sum_add_distrib]
+  exact ⟨mul_le_mul_right (Finset.sum_le_sum fun q _ =>
+    (pairCharge_integral (R := R) _ _ _ _ hu).1) _, mul_le_mul_right (Finset.sum_le_sum fun q _ =>
+    (pairCharge_integral (R := R) _ _ _ _ hu).2) _⟩
+
+/-- The native estimator accumulates all unordered pairs on one draw,
+then averages. Keeping the shared host and route draws preserves the
+cross-pair correlations in the sampling variance. -/
+theorem splitSyncPrior_eq_integral (dep : Deployment H R) (b : ℝ) :
+    splitSyncPrior dep b = ∫⁻ θ : HyperSpace H R, ((R : ℝ≥0∞)^2)⁻¹ *
+      ∑ q ∈ speakerPairs R, splitPairPriorCharge dep.sender (dep.host q.1) (dep.host q.2) b θ
+      ∂hyperMeasure := by
+  let f := fun (q : Fin R × Fin R) =>
+    splitPairPriorCharge (R := R) dep.sender (dep.host q.1) (dep.host q.2) b
+  have hm (q) (_ : q ∈ speakerPairs R) : Measurable (f q) := by
+    unfold f splitPairPriorCharge pairSplitCharge
+    split
+    · exact measurable_const
+    · exact ((measurable_linkSplitCharge _ _ _).add
+        (measurable_linkSplitCharge _ _ _)).ennreal_ofReal
+  rw [lintegral_const_mul _ (Finset.measurable_sum _ hm), lintegral_finsetSum _ hm]
+  rfl
+
 end Unisono.Solutions.Tight

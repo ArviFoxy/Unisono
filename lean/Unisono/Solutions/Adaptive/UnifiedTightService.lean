@@ -1412,6 +1412,14 @@ theorem accruedCost_le_weightedErasure (n : ℕ)
   exact Nat.cast_le.mpr ((sum_le_sum fun k _ => (missedAt_block_bounds dep la c hk p r k).2).trans
     (block_le_playback dep la c hk r T p))
 
+theorem avgExpectedCost_le_erasure (n : ℕ)
+    (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+      longRun fun t => weightedErasurePrefix dep la c hk t n := by
+  unfold CodedSolution.avgExpectedCost longRun
+  exact limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (accruedCost_le_weightedErasure dep la c hk t n hn) _)
+
 /-- Full-prior comparison for arbitrary topology and weights. The physical
 curve integrates out the original packet draws. Timely rank, request and
 non-miss terms still depend on the joint history of the adaptive run. -/
@@ -1422,11 +1430,9 @@ theorem unifiedTightSolution_excess_le_erasure_sub_arrival {M : Type}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     (longRun fun t => weightedErasurePrefix dep la c hk t n) -
       Arrival.arrivalFloor dep la c kn.speedBound := by
-  refine tsub_le_tsub ?_ (Arrival.arrivalFloor_le_leastExpectedCost dep la τ c
+  exact tsub_le_tsub (avgExpectedCost_le_erasure dep la c hk n hn)
+    (Arrival.arrivalFloor_le_leastExpectedCost dep la τ c
     hk.speedBound_nonneg hk.speedBound_lt_one hτ)
-  unfold CodedSolution.avgExpectedCost longRun
-  exact limsup_le_limsup (Eventually.of_forall fun t =>
-    ENNReal.div_le_div_right (accruedCost_le_weightedErasure dep la c hk t n hn) _)
 
 
 /-- Stop counting successful repairs outside n. All physical costs and
@@ -2250,6 +2256,97 @@ theorem unifiedTightSolution_excess_le_modulated {M : Type}
     unfold saved
     rw [hp, hp, ENNReal.ofReal_pos, Exposure.modulationReduction_pos_iff]
     simp
+
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (staticChargeError splitChargeError)
+
+include hk in
+omit [Fintype H] in
+/-- The deterministic radius covers the split approximation under the
+joint law of network conditions. Sampling and Float errors are separate. -/
+theorem priorSplit_interval (pairs : ℕ) :
+    let b := syncBaseRttGate dep la c kn
+    let width := ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      ENNReal.ofReal (staticChargeError Real.pi b pairs)
+    priorStaticMean dep la c kn ≤ splitSyncPrior dep b ∧
+      splitSyncPrior dep b ≤ priorStaticMean dep la c kn + width := by
+  intro b width
+  have hb := syncBaseRttGate_pos dep la c hk
+  have hu := truncatedRttSqUpper_real b hb pairs
+  have he : ENNReal.ofReal (staticChargeError Real.pi b pairs) =
+      ENNReal.ofReal (truncatedRttSqUpper Real.pi b pairs) *
+        ENNReal.ofReal (splitChargeError (9/10)) := by
+    unfold staticChargeError
+    rw [show (sQ 9 10 : ℝ) = 9/10 by change ((9:ℤ):ℝ) / ((10:ℕ):ℝ) = _; norm_num,
+      ← ENNReal.ofReal_mul ((fpBaseRttTruncSq_nonneg b).trans hu)]
+    rfl
+  simp only [width, he, priorStaticMean, frameCosts_staticSyncEnvelope]
+  exact splitSyncPrior_interval dep b hu
+
+/-- Applying the same propagation correction to playback and its upper
+bound leaves their difference unchanged. The interval covers the true
+prior comparison at every choice of cutoff and CDF precision. -/
+theorem split_playback_interval (e : ℝ) (pairs : ℕ) :
+    let b := syncBaseRttGate dep la c kn
+    let playback := (unifiedTightSolution dep la c kn).avgExpectedCost
+      unifiedMeasure (unifiedWorld dep) la c
+    let full := longRun fun t => weightedErasurePrefix dep la c hk t
+      (tightParamsOfDeployment dep la c kn).fecParities
+    let repair := c.missed * (ENNReal.ofReal e * Exposure.analyticCap dep)
+    let mean := priorStaticMean dep la c kn
+    let charge := splitSyncPrior dep b
+    let width := ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      ENNReal.ofReal (staticChargeError Real.pi b pairs)
+    let delta := c.sync * (charge - mean)
+    let corrected := playback + delta
+    let upper := full + repair + delta
+    corrected + c.sync * mean = playback + c.sync * charge ∧
+    corrected - c.sync * width ≤ playback ∧ playback ≤ corrected ∧
+    corrected ≤ upper ∧ upper - corrected = full + repair - playback := by
+  intro b playback full repair mean charge width delta corrected upper
+  obtain ⟨hl, hu⟩ := priorSplit_interval dep la c hk pairs
+  have hd : delta ≤ c.sync * width := mul_le_mul_right (tsub_le_iff_left.mpr hu) _
+  have hf : delta ≠ ⊤ := ne_top_of_le_ne_top
+    (ENNReal.mul_ne_top ENNReal.coe_ne_top
+      (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top)) hd
+  have hc : playback ≤ full := avgExpectedCost_le_erasure dep la c hk _ le_rfl
+  refine ⟨?_, tsub_le_iff_right.mpr (add_le_add le_rfl hd), le_self_add,
+    add_le_add (hc.trans le_self_add) le_rfl, ?_⟩
+  · unfold corrected delta
+    rw [add_assoc, ← mul_add, tsub_add_cancel_of_le hl]
+  · unfold upper corrected
+    rw [← tsub_tsub, tsub_right_comm, ENNReal.add_sub_cancel_right hf]
+
+/-- Replace all-pairs propagation once, after integration, in the full
+six-weight comparison. The identity with the mean on the left keeps the
+signed playback remainder. The last inequality isolates the price of this
+replacement from the packet-repair allowance and the oracle floor. -/
+theorem unifiedTightSolution_excess_le_split {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) (pairs : ℕ)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let b := syncBaseRttGate dep la c kn
+    let floor := arrivalFloorFromZero dep la c kn.speedBound
+    let full := longRun fun t => weightedErasurePrefix dep la c hk t
+      (tightParamsOfDeployment dep la c kn).fecParities
+    let repair := c.missed * (ENNReal.ofReal e * Exposure.analyticCap dep)
+    let mean := priorStaticMean dep la c kn
+    let charge := splitSyncPrior dep b
+    let width := ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      ENNReal.ofReal (staticChargeError Real.pi b pairs)
+    let upper := full + repair + c.sync * (charge - mean)
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ upper - floor ∧
+    upper + c.sync * mean = full + repair + c.sync * charge ∧
+    upper ≤ full + repair + c.sync * width := by
+  intro b floor full repair mean charge width upper
+  obtain ⟨hl, hu⟩ := priorSplit_interval dep la c hk pairs
+  refine ⟨?_, ?_, add_le_add le_rfl (mul_le_mul_right (tsub_le_iff_left.mpr hu) _)⟩
+  · unfold floor
+    rw [arrivalFloorFromZero_eq]
+    exact (unifiedTightSolution_excess_le_parity_sub_arrival dep la c hk he τ hτ).1.trans
+      (tsub_le_tsub ((weightedParity_rate_le_analytic dep la c hk he _ le_rfl).trans
+        le_self_add) le_rfl)
+  · unfold upper
+    rw [add_assoc, ← mul_add, tsub_add_cancel_of_le hl]
 
 end Prior
 end Unisono.Solutions.Tight

@@ -538,6 +538,36 @@ def staticOffsetSqUpper (pi b : K) (pairs : Nat) : K :=
   let cap := sMul (splitMomentCap (sQ 9 10)) (truncatedRttSqUpper pi b pairs)
   sMax s0 (sSub cap (splitCredit pi b pairs))
 
+/-- Conditional second moment allowance for a *single* remote link.
+The variable t is the RTT after the admission gate, zero if excluded. -/
+def splitCharge (t spread : K) : K :=
+  sMul (sMul t t) (splitMomentCap spread)
+
+/-- Distinct hosts have zero cross moment by reflection. The caller supplies
+zero for a sender-local endpoint. -/
+def pairSplitCharge {H : Type} [DecidableEq H] (i j : H) (a b : K) : K :=
+  if i = j then s0 else sAdd a b
+
+/-- At z = spread X/2 for X standard normal, put Q = exp(-z²) cosh² z.
+The error of the square completion is at most E[(1 - Q)²]/4.
+The two expectations here expand cosh² and cosh⁴ into exponentials. -/
+def splitChargeError (spread : K) : K :=
+  let v := sMul spread spread
+  let two := sQ 2 1
+  let d := sAdd s1 v
+  let m := sDiv (sAdd s1 (sExp (sDiv v (sAdd two v))))
+    (sMul two (AlgScalar.sqrt (sAdd s1 (sDiv v two))))
+  let h := sDiv v (sMul two d)
+  let four := sQ 4 1
+  let m2 := sDiv (sAdd (sAdd (sQ 3 1) (sMul four (sExp h))) (sExp (sMul four h)))
+    (sMul (sQ 8 1) (AlgScalar.sqrt d))
+  sDiv (sAdd (sSub s1 (sMul two m)) m2) four
+
+/-- Maximum approximation error per remote in seconds squared.
+The topology factor and the synchronization price multiply this term. -/
+def staticChargeError (pi b : K) (pairs : Nat) : K :=
+  sMul (truncatedRttSqUpper pi b pairs) (splitChargeError (sQ 9 10))
+
 /-- Single-regime Cramér-Lundberg M/H₂/1 backlog tail bound:
 for a 2-phase hyperexponential queue with load `ρ ∈ [0, 1)` and phase means `m₁, m₂ > 0`,
 `P(Q > h) ≤ ρ * exp (-(1 - ρ) * max 0 h / max m₁ m₂)`. -/
