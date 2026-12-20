@@ -3491,11 +3491,11 @@ private theorem sum_retention_range (f : ℕ → ℝ) (n : ℕ) :
     rfl
 
 omit [DecidableEq H] in
-/-- Price the next window of revisions exactly, followed by the capped
+/-- Reserve for the next window of revisions exactly, followed by the capped
 descent price. No cost here is an observed playback cost. -/
-theorem retentionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionReserve_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
-    retentionPrice cfg p prev x =
+    retentionReserve cfg p prev x =
       if allowDownwardJump cfg p ∨ bufferCost cfg p prev x ≤ 0 then 0
       else ∑ r, ((∑ i ∈ Finset.range (max 1 p.knobs.ermWindow),
         let z := retainedRise p (x r - assocGet prev r 0) (i+1)
@@ -3503,7 +3503,7 @@ theorem retentionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
           beyondWindow cfg p (x r - assocGet prev r 0)) := by
   have he : AlgScalar.lt s0 (bufferCost cfg p prev x) = false ↔
       bufferCost cfg p prev x ≤ 0 := decide_eq_false_iff_not.trans not_lt
-  unfold retentionPrice
+  unfold retentionReserve
   simp only [Bool.or_eq_true, Bool.not_eq_true', he]
   split
   · rfl
@@ -3513,9 +3513,9 @@ theorem retentionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (sum_retention_range _ _)
 
 omit [DecidableEq H] in
-theorem retentionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) : 0 ≤ retentionPrice cfg p prev x := by
-  rw [retentionPrice_eq]
+theorem retentionReserve_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) : 0 ≤ retentionReserve cfg p prev x := by
+  rw [retentionReserve_eq]
   split
   · exact le_rfl
   refine Finset.sum_nonneg fun r _ => add_nonneg ?_ (beyondWindow_nonneg cfg p _)
@@ -3523,17 +3523,17 @@ theorem retentionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..)))
 
 omit [DecidableEq H] in
-theorem retentionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionReserve_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
-    retentionPrice cfg p prev x ≤ retentionPrice cfg p prev y := by
-  rw [retentionPrice_eq cfg p prev x]
+    retentionReserve cfg p prev x ≤ retentionReserve cfg p prev y := by
+  rw [retentionReserve_eq cfg p prev x]
   split
-  · exact retentionPrice_nonneg ..
+  · exact retentionReserve_nonneg ..
   next hc =>
     have hy : ¬ (allowDownwardJump cfg p ∨ bufferCost cfg p prev y ≤ 0) :=
       fun h' => hc (h'.imp_right ((bufferCost_mono cfg p prev hp h).trans ·))
-    rw [retentionPrice_eq, ite_eq_right hy]
+    rw [retentionReserve_eq, ite_eq_right hy]
     refine Finset.sum_le_sum fun r _ => add_le_add (Finset.sum_le_sum fun i _ => ?_)
       (beyondWindow_mono cfg p (sub_le_sub (h r) le_rfl))
     have hz : retainedRise p (x r - assocGet prev r 0) (i+1) ≤
@@ -3541,6 +3541,28 @@ theorem retentionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       max_le_max le_rfl (sub_le_sub (sub_le_sub (h r) le_rfl) le_rfl)
     exact mul_le_mul hz (add_le_add le_rfl (mul_le_mul_of_nonneg_left hz (le_max_left ..)))
       (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..))) (le_max_left ..)
+
+omit [DecidableEq H] in
+theorem retentionShare_bounds (p : DerivedParams ℝ) :
+    0 ≤ retentionShare p ∧ retentionShare p ≤ 1 :=
+  ⟨le_max_left .., max_le zero_le_one (sub_le_self _ (Real.exp_pos _).le)⟩
+
+omit [DecidableEq H] in
+theorem retentionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    retentionPrice cfg p prev x = retentionShare p * retentionReserve cfg p prev x := rfl
+
+omit [DecidableEq H] in
+theorem retentionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) : 0 ≤ retentionPrice cfg p prev x :=
+  mul_nonneg (retentionShare_bounds p).1 (retentionReserve_nonneg cfg p prev x)
+
+omit [DecidableEq H] in
+theorem retentionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
+    retentionPrice cfg p prev x ≤ retentionPrice cfg p prev y :=
+  mul_le_mul_of_nonneg_left (retentionReserve_mono cfg p prev hp h) (retentionShare_bounds p).1
 
 omit [DecidableEq H] in
 /-- Under continuous descent the trigger costs at most one round of
@@ -3743,7 +3765,7 @@ theorem chooseLevelsHyst_gradual (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   have ht := jumpThreshold_le_fill cfg p prev best hp
   dsimp only at ht
   have hz : retentionPrice cfg p prev best = 0 := by
-    rw [retentionPrice_eq, ite_eq_left (Or.inr hf.le)]
+    rw [retentionPrice_eq, retentionReserve_eq, ite_eq_left (Or.inr hf.le), mul_zero]
   rw [hd, ite_eq_right Bool.false_ne_true, hf, hz, add_zero] at ht
   have hlt : AlgScalar.lt (jumpThreshold cfg p prev best)
       (sSub (score (previousGrid p prev)) (score best)) = true :=

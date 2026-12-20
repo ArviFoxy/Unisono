@@ -524,20 +524,23 @@ def commitmentBlockLimit (kn : TightKnobs ℝ) (lo hi N : ℕ) (j : ℕ → Fin 
 
 omit [Fintype H] in
 include hk in
-private theorem commitmentBlockLimit_ge (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
+/-- The local decision comparison, including its signed corrections,
+recovers the physical count before handover and request adjustments.
+Empty windows and zero weights do not require dividing by a price. -/
+theorem commitmentBlockLimit_eq (lo hi N : ℕ) (j : ℕ → Fin R → ℕ) :
     let w := unifiedWorld dep p
     ((∑ n ∈ range N, commitmentLateCount dep la c kn w lo hi N n : ℕ) : ℝ)
-      ≤ commitmentBlockLimit dep la c p kn lo hi N j := by
+      = commitmentBlockLimit dep la c p kn lo hi N j := by
   intro w
   dsimp only [commitmentBlockLimit, lateBlockLimit]
   split
-  · exact le_rfl
+  · rfl
   split
   next h =>
-    refine (le_div_iff₀ (of_decide_eq_true h)).mpr ?_
+    refine (eq_div_iff (ne_of_gt (of_decide_eq_true h))).mpr ?_
     rw [mul_comm, Nat.cast_sum, mul_sum]
-    exact sum_le_sum fun n _ => commitmentLateCount_le dep la c kn w hk lo hi N n (j n)
-  · exact le_rfl
+    exact sum_congr rfl fun n _ => commitmentLateCount_eq_allowance dep la c kn w hk lo hi N n (j n)
+  · rfl
 
 def speakerAdjustment (r : Fin R) (B I : Finset ℕ) : ℝ :=
   requestAdjustment B I (AlgConfig.ofDeployment dep).capBlock (handoverPrice dep la c hk p r B)
@@ -573,8 +576,8 @@ theorem scheduled_le_commitment (B : Finset ℕ) (I : Fin R → Finset ℕ)
   rw [sum_add_distrib, ← mul_sum, ← Nat.cast_sum]
   refine add_le_add (mul_le_mul_of_nonneg_left ?_ (Nat.cast_nonneg _)) le_rfl
   have h := Nat.cast_le (α := ℝ) |>.mpr (handoverLate_sum dep la c hk p B lo hi N)
-  rw [Nat.cast_add] at h
-  exact h.trans (add_le_add (commitmentBlockLimit_ge dep la c hk p lo hi N j) le_rfl)
+  rw [Nat.cast_add, commitmentBlockLimit_eq dep la c hk p lo hi N j] at h
+  exact h
 
 end PlaybackAllowance
 

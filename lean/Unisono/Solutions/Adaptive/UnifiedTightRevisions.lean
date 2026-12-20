@@ -953,18 +953,20 @@ private theorem expected_count {T : ℝ} (ht : 0 ≤ T) (N : UnifiedSpace H R �
 
 end Revisions
 
+private theorem targetMean_eq : (swRateTargetK (sQ 1 2) : ℝ) = fpTargetSwRateMean := by
+  change Real.exp (Real.log (((1 : ℤ) : ℝ) / ((600 : ℕ) : ℝ)) + 1 *
+      (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ))) = _
+  norm_num only [Int.cast_one,Nat.cast_ofNat,one_mul]
+  rw [Real.exp_add,Real.exp_log (by norm_num)]
+  rfl
+
 /-- The target contribution uses the full lognormal mean and the
 physical ceiling on capture time for a nominal second of source frames. -/
 theorem targetRevisionRate_eq :
     (targetRevisionRate : ℝ) = Real.exp maxClockLogRate * fpTargetSwRateMean := by
   unfold targetRevisionRate
   rw [maxClockLogRateK_eq]
-  change Real.exp maxClockLogRate *
-    Real.exp (Real.log (((1 : ℤ) : ℝ) / ((600 : ℕ) : ℝ)) + 1 *
-      (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ))) = _
-  norm_num only [Int.cast_one,Nat.cast_ofNat,one_mul]
-  rw [Real.exp_add,Real.exp_log (by norm_num)]
-  rfl
+  exact congrArg (Real.exp maxClockLogRate * ·) targetMean_eq
 
 omit [DecidableEq H] in
 private theorem prefixRevisionLimit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
@@ -1449,5 +1451,239 @@ theorem unified_deliveryComparison_fill_longRun_le (dep : Deployment H R) (la : 
   refine Filter.limsup_le_limsup ((Filter.eventually_ge_atTop 0).mono fun T ht =>
     ENNReal.div_le_div_right ?_ _)
   exact unified_deliveryComparison_fill_prefix_le dep la c hk hR ht (lo T) (hi T) (N T) (j T)
+
+section Renewal
+
+omit [DecidableEq H] in
+/-- The fee uses the unconditional mean of the two endpoint intensities,
+forward link, channel and target. At distinct endpoints each process
+is counted once. This is a public price, not a posterior rate. -/
+theorem decisionRenewalRate_eq (i j : H) :
+    ∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal (
+      ((PathSample.hostSwRate (extractHyper ω.1) i + PathSample.hostSwRate (extractHyper ω.1) j) +
+      (PathSample.linkSwRate (extractHyper ω.1) i j + PathSample.chSwRate (extractHyper ω.1))) +
+      PathSample.targetSwRate (extractHyper ω.1)) ∂unifiedMeasure =
+      ENNReal.ofReal (decisionRenewalRate : ℝ) := by
+  let path := fun ω : UnifiedSpace H R =>
+    (PathSample.hostSwRate (extractHyper ω.1) i + PathSample.hostSwRate (extractHyper ω.1) j) +
+      (PathSample.linkSwRate (extractHyper ω.1) i j + PathSample.chSwRate (extractHyper ω.1))
+  let tgt := fun ω : UnifiedSpace H R => PathSample.targetSwRate (extractHyper ω.1)
+  have hm : Measurable tgt :=
+    (measurable_const.add (measurable_const.mul
+      ((measurable_pi_apply (.swTargetRateG : HyperCoord H R)).comp measurable_fst))).exp
+  have ht : (∫⁻ ω, ENNReal.ofReal (tgt ω) ∂unifiedMeasure) =
+      ENNReal.ofReal (swRateTargetK (sQ 1 2) : ℝ) := by
+    rw [targetMean_eq, unifiedMeasure, lintegral_prod _ hm.ennreal_ofReal.aemeasurable]
+    simp only [tgt, lintegral_const, measure_univ, mul_one]
+    exact Unisono.Solutions.Adaptive.Unified.unified_targetSwRate_lintegral_eq
+  have hn (ω) : 0 ≤ path ω := add_nonneg
+    (add_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
+    (add_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
+  change (∫⁻ ω, ENNReal.ofReal (path ω + tgt ω) ∂unifiedMeasure) = _
+  have htn (ω) : 0 ≤ tgt ω := (Real.exp_pos _).le
+  simp_rw [ENNReal.ofReal_add (hn _) (htn _)]
+  have hp : 0 ≤ (swRateHostK (sQ 1 2) : ℝ) := (Real.exp_pos _).le
+  have hr : 0 ≤ (pathRenewalRate : ℝ) := add_nonneg (add_nonneg hp hp) (add_nonneg hp hp)
+  rw [lintegral_add_right _ hm.ennreal_ofReal, ht, show (∫⁻ ω, ENNReal.ofReal (path ω)
+    ∂unifiedMeasure) = _ from pathRenewalRate_eq i j,
+    ← ENNReal.ofReal_add hr (show 0 ≤ (swRateTargetK (sQ 1 2) : ℝ) from (Real.exp_pos _).le)]
+  rfl
+
+omit [DecidableEq H] in
+/-- The terminal balance is required at every finite horizon. This
+normalizes the local price without assuming future delivery gains. -/
+theorem retentionPrice_sum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (best : Fin R → ℝ) (n : ℕ) (hd : 0 ≤ p.knobs.ermRoundDur) :
+    let q := Real.exp (-(decisionRenewalRate * p.knobs.ermRoundDur))
+    (∑ k ∈ Finset.range n, q ^ k * retentionPrice cfg p prev best) +
+      q ^ n * retentionReserve cfg p prev best = retentionReserve cfg p prev best := by
+  intro q
+  have h : 0 ≤ (swRateHostK (sQ 1 2) : ℝ) := (Real.exp_pos _).le
+  have hr : 0 ≤ (decisionRenewalRate : ℝ) :=
+    add_nonneg (add_nonneg (add_nonneg h h) (add_nonneg h h)) (Real.exp_pos _).le
+  have he : retentionShare p = 1 - q := max_eq_right
+    (sub_nonneg.mpr (Real.exp_le_one_iff.mpr (neg_nonpos.mpr (mul_nonneg hr hd))))
+  induction n with
+  | zero => rw [Finset.sum_range_zero, zero_add, pow_zero, one_mul]
+  | succ n ih =>
+    rw [Finset.sum_range_succ, pow_succ, add_assoc]
+    refine Eq.trans ?_ ih
+    rw [retentionPrice_eq, he]
+    ring
+
+omit [DecidableEq H] in
+private theorem gain_saving (gain threshold saving : ℝ) (hs : 0 ≤ saving) :
+    min gain threshold + min saving (max 0 (gain - threshold)) =
+      min gain (threshold + saving) := by
+  rcases le_total gain threshold with h | h
+  · rw [min_eq_left h, max_eq_left (sub_nonpos.mpr h), min_eq_right hs, add_zero,
+      min_eq_left (h.trans (le_add_of_nonneg_right hs))]
+  rw [min_eq_right h, max_eq_right (sub_nonneg.mpr h), ← min_add_add_left,
+    show threshold + (gain - threshold) = gain by ring, min_comm]
+
+omit [DecidableEq H] in
+/-- Only the part below the delay-balance cap reduces the refill
+allowance. This saving is per commitment, including zero tenure. -/
+theorem fillAllowance_add_credit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (increase residual budget hold credit : ℝ) (hd : 0 ≤ p.knobs.ermRoundDur) (hc : 0 ≤ credit) :
+    let saving := fillCredit cfg p increase residual budget hold credit
+    0 ≤ saving ∧ saving ≤ p.knobs.ermRoundDur * credit ∧
+      fillAllowance cfg p increase residual budget hold + saving =
+        fillAllowance cfg p increase residual (budget + credit) hold := by
+  let m := p.weights.missed * cfg.rate
+  let cap := m * increase
+  let charge := p.knobs.ermRoundDur * (budget - hold) + m * residual
+  let refund := p.knobs.ermRoundDur * credit
+  have hs : 0 ≤ refund := mul_nonneg hd hc
+  have he : cap - min cap charge = max 0 (cap - charge) := by
+    rcases le_total cap charge with h | h
+    · rw [min_eq_left h, sub_self, max_eq_left (sub_nonpos.mpr h)]
+    rw [min_eq_right h, max_eq_right (sub_nonneg.mpr h)]
+  change 0 ≤ min refund (cap - min cap charge) ∧ min refund (cap - min cap charge) ≤ refund ∧
+    min cap charge + min refund (cap - min cap charge) =
+      min cap (p.knobs.ermRoundDur * (budget + credit - hold) + m * residual)
+  rw [he, gain_saving cap charge refund hs]
+  refine ⟨le_min hs (le_max_left ..), min_le_left .., congrArg (min cap) ?_⟩
+  unfold charge refund
+  ring
+
+omit [DecidableEq H] in
+/-- For a fixed history and proposal the saving stops at the available
+gain. No stability of playback or independence of reports is assumed. -/
+theorem switchBudget_add_retentionCredit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (best : Fin R → ℝ) (initial gain : ℝ) :
+    let credit := retentionCredit cfg p prev best gain
+    let threshold := jumpThreshold cfg p prev best
+    let reserve := retentionReserve cfg p prev best
+    let price := retentionPrice cfg p prev best
+    0 ≤ credit ∧ credit ≤ reserve - price ∧
+    switchBudget prev.isEmpty initial threshold gain + credit =
+      switchBudget prev.isEmpty initial (threshold - price + reserve) gain := by
+  intro credit threshold reserve price
+  have hs : 0 ≤ (1 - retentionShare p) * reserve :=
+    mul_nonneg (sub_nonneg.mpr (retentionShare_bounds p).2) (retentionReserve_nonneg ..)
+  have he : reserve - price = (1 - retentionShare p) * reserve := by
+    change reserve - retentionShare p * reserve = _
+    ring
+  rw [he]
+  by_cases hp : prev.isEmpty = true
+  · have h : credit = 0 := by unfold credit retentionCredit; rw [ite_eq_left hp]; rfl
+    rw [h, add_zero]
+    exact ⟨le_rfl,hs,by simp only [switchBudget,hp,↓reduceIte]⟩
+  have hc : credit = min ((1 - retentionShare p) * reserve) (max 0 (gain - threshold)) := by
+    unfold credit retentionCredit
+    rw [ite_eq_right hp]
+    rfl
+  rw [hc]
+  refine ⟨le_min hs (le_max_left ..), min_le_left .., ?_⟩
+  unfold switchBudget
+  rw [ite_eq_right hp, ite_eq_right hp]
+  change min gain threshold + _ = min gain (threshold - price + reserve)
+  rw [show threshold - price + reserve = threshold + (1 - retentionShare p) * reserve by
+    rw [← he]; ring]
+  exact gain_saving _ _ _ hs
+
+/-- Hold the reports, selected commands, cap-search saving and paid
+retention fixed. Change only the reserve in the gross switch allowance. -/
+def reserveAllowance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ × ℝ :=
+  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let best := chooseBayesErm cfg p edges tgt win
+  let gain := score (previousGrid p prev) - score best
+  let initial := initialPrice cfg p (probeRenewal cfg p edges) prev best
+  let full := jumpThreshold cfg p prev best - retentionPrice cfg p prev best +
+    retentionReserve cfg p prev best
+  let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+  (switchBudget prev.isEmpty initial full gain - refinementCredit cfg p edges tgt win prev -
+    paidRetention cfg p prev raw, retentionCredit cfg p prev best gain)
+
+theorem switchAllowance_add_credit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
+    let a := reserveAllowance cfg p edges tgt win prev
+    0 ≤ a.2 ∧ switchAllowance cfg p edges tgt win prev + a.2 = a.1 := by
+  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let best := chooseBayesErm cfg p edges tgt win
+  have hc := switchBudget_add_retentionCredit cfg p prev best
+    (initialPrice cfg p (probeRenewal cfg p edges) prev best) (score (previousGrid p prev) - score best)
+  refine ⟨hc.1, ?_⟩
+  dsimp only [reserveAllowance, switchAllowance, baseSwitchAllowance]
+  rw [sub_add_eq_add_sub, sub_add_eq_add_sub]
+  exact congrArg (fun a => a - refinementCredit cfg p edges tgt win prev -
+    paidRetention cfg p prev (chooseLevelsHystRaw cfg p edges tgt win prev)) hc.2.2
+
+/-- Gross comparison before amortizing the reserve, and the credit
+earned by amortizing it on the same reported window. Both are weighted
+by the fraction of source blocks actually served by this commitment. -/
+def reserveComparison (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (w : World H R) (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ × ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w n
+  let t := senderAt dep la c kn w (n+1)
+  let a := reserveAllowance cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+  let d := deliveryComparison dep la c kn w lo hi N n j
+  (d.pricedBound + d.weight * (a.1 - d.hold), d.weight * a.2)
+
+theorem deliveryComparison_add_credit (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (w : World H R) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+    let d := deliveryComparison dep la c kn w lo hi N n j
+    let a := reserveComparison dep la c kn w lo hi N n j
+    0 ≤ a.2 ∧ d.switchBound + a.2 = a.1 := by
+  intro d a
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w n
+  let t := senderAt dep la c kn w (n+1)
+  let b := reserveAllowance cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+  obtain ⟨hb,he⟩ := switchAllowance_add_credit cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
+  have hw : 0 ≤ d.weight := by
+    dsimp only [d, deliveryComparison]
+    split
+    · exact div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
+    exact le_rfl
+  refine ⟨mul_nonneg hw hb, ?_⟩
+  change d.pricedBound + d.weight * (d.switchCap - d.hold) + d.weight * b.2 =
+    d.pricedBound + d.weight * (b.1 - d.hold)
+  rw [add_assoc, ← mul_add, sub_add_eq_add_sub]
+  by_cases h : d.weight = 0
+  · rw [h, zero_mul, zero_mul]
+  have hcap : d.switchCap =
+      switchAllowance cfg p t.edges t.lastTarget (decisionStats p s t) s.levels := by
+    dsimp only [d, deliveryComparison] at h ⊢
+    split
+    · rfl
+    rename_i hx
+    rw [ite_eq_right hx] at h
+    exact (h rfl).elim
+  rw [hcap, show _ + b.2 = b.1 from he]
+
+/-- Unconditional joint comparison on the actual sender trajectory.
+Subtract the capped, nonnegative credit before taking the positive part.
+This uses no assumption about future delivery performance. -/
+theorem unified_deliveryComparison_reserve_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
+    (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    let row := fun ω n =>
+      deliveryComparison dep la c kn (unifiedWorld dep ω) (lo ω) (hi ω) (N ω) n (j ω n)
+    let a := fun ω n =>
+      reserveComparison dep la c kn (unifiedWorld dep ω) (lo ω) (hi ω) (N ω) n (j ω n)
+    let net := ∫⁻ ω, ENNReal.ofReal ((∑ n ∈ Finset.range (N ω), (a ω n).1) -
+      ∑ n ∈ Finset.range (N ω), (a ω n).2) ∂unifiedMeasure
+    (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (row ω n).withBuffer) ∂unifiedMeasure) ≤ net ∧
+    net ≤ ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (a ω n).1) ∂unifiedMeasure := by
+  intro row a net
+  have he (ω n) : 0 ≤ (a ω n).2 ∧ (row ω n).switchBound + (a ω n).2 = (a ω n).1 :=
+    deliveryComparison_add_credit dep la c kn (unifiedWorld dep ω) (lo ω) (hi ω) (N ω) n (j ω n)
+  constructor
+  · refine (unified_deliveryComparison_withBuffer_le dep la c hk lo hi N j).trans
+      (lintegral_mono fun ω => ENNReal.ofReal_le_ofReal ?_)
+    rw [← Finset.sum_sub_distrib]
+    exact Finset.sum_le_sum fun n _ => le_sub_iff_add_le.mpr (he ω n).2.le
+  exact lintegral_mono fun ω => ENNReal.ofReal_le_ofReal (sub_le_self _
+    (Finset.sum_nonneg fun n _ => (he ω n).1))
+
+end Renewal
 
 end Unisono.Solutions.Tight

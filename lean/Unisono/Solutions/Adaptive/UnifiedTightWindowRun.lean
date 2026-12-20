@@ -289,7 +289,9 @@ def commandAdjustment (p : DerivedParams ℝ) (t : AlgState H R ℝ) : ℝ :=
   (∑ r, floorPrice p t.lastTarget (storedGrid p t r) (assocGet t.levels r 0)) +
     (levelSpread p (fun r => assocGet t.levels r 0) - levelSpread p (storedGrid p t))
 
-private theorem sender_grid_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+/-- The command stored by the live sender projects to the decision grid
+computed from exactly the reports available at that commitment. -/
+theorem sender_grid_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (w : World H R) (hk : TightKnobsValid kn) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -590,6 +592,97 @@ private theorem refineLevels_price_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
       exact le_max_left _ _
   exact (add_le_add (add_le_add le_rfl hp) le_rfl).trans_eq he
 
+omit [DecidableEq H] in
+/-- The menu contains the incumbent and all admissible common caps.
+Two offers with identical levels can incur different fees. -/
+theorem minimumOffer_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
+    let inc := score base + proposalPrice cfg p renewal prev best base score
+    let cost := capCost cfg p renewal prev best score
+    IsLeast (insert inc (cost '' Set.Iic (max 1 p.knobs.latGrid)))
+      (minimumOffer cfg p renewal prev best base score) := by
+  intro inc cost
+  let g := max 1 p.knobs.latGrid
+  let a := cheapestCap g cost
+  obtain ⟨hi, he, hle⟩ := cheapestCap_spec g cost
+  change IsLeast _ (min inc a.2)
+  constructor
+  · rcases le_total inc a.2 with h | h
+    · rw [min_eq_left h]
+      exact Set.mem_insert _ _
+    rw [min_eq_right h]
+    exact Set.mem_insert_of_mem _ ⟨a.1, hi, he.symm⟩
+  · rintro x (rfl | ⟨j,hj,rfl⟩)
+    · exact min_le_left ..
+    exact (min_le_right ..).trans (hle j hj)
+
+omit [DecidableEq H] in
+private theorem refineLevels_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
+    (hskip : prev.isEmpty ≠ true → ∀ j ≤ max 1 p.knobs.latGrid,
+      score best ≤ capCost cfg p renewal prev best score j) :
+    let x := refineLevels cfg p renewal prev best base score
+    let fee := proposalPrice cfg p renewal prev best base score
+    let low := minimumOffer cfg p renewal prev best base score
+    score x.1 + selectedFee x.2 fee (capPrice cfg p renewal prev x.1) = low ∧
+      score base + fee - x.2 = low := by
+  let fee := proposalPrice cfg p renewal prev best base score
+  let inc := score base + fee
+  let cost := capCost cfg p renewal prev best score
+  let a := cheapestCap (max 1 p.knobs.latGrid) cost
+  have ha := cheapestCap_spec (max 1 p.knobs.latGrid) cost
+  have hcost : score (cappedLevels p prev best a.1) +
+      capPrice cfg p renewal prev (cappedLevels p prev best a.1) = a.2 := ha.2.1.symm
+  have keep (h : inc ≤ a.2) :
+      score base + selectedFee 0 fee (capPrice cfg p renewal prev base) = min inc a.2 ∧
+        inc - 0 = min inc a.2 := by
+    rw [min_eq_left h, sub_zero, selectedFee, ite_eq_right
+      (show AlgScalar.lt s0 (0 : ℝ) ≠ true from fun hc => lt_irrefl (0 : ℝ) (of_decide_eq_true hc))]
+    exact ⟨rfl, rfl⟩
+  dsimp only [refineLevels]
+  split
+  · split
+    next h =>
+      have hlt : a.2 < inc := of_decide_eq_true h
+      change score _ + selectedFee (inc - a.2) fee _ = min inc a.2 ∧
+        inc - (inc - a.2) = min inc a.2
+      rw [min_eq_right hlt.le, sub_sub_cancel, selectedFee, ite_eq_left
+        (show AlgScalar.lt s0 (inc - a.2) = true from decide_eq_true (sub_pos.mpr hlt))]
+      exact ⟨hcost, rfl⟩
+    next h => exact keep (le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h)))
+  next h =>
+    have hs : ¬(prev.isEmpty ∨ score best < inc) :=
+      fun hh => h (Bool.or_eq_true_iff.mpr (hh.imp_right fun lt => decide_eq_true lt))
+    exact keep ((le_of_not_gt (not_or.mp hs).2).trans
+      ((hskip (not_or.mp hs).1 a.1 ha.1).trans_eq ha.2.1.symm))
+
+/-- Every decision attains the minimum priced forecast on the actual
+offer menu. The proof discharges the skipped search using the global
+unpriced grid minimum. It uses no condition on delivery or reporting. -/
+theorem chooseLevelsHystRaw_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+    (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let renewal := probeRenewal cfg p edges
+    let best := chooseBayesErm cfg p edges tgt win
+    let base := chooseLevelsHystBase cfg p edges tgt win prev
+    let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+    let credit := refinementCredit cfg p edges tgt win prev
+    let fee := proposalPrice cfg p renewal prev best base score
+    let low := minimumOffer cfg p renewal prev best base score
+    score raw + selectedFee credit fee (capPrice cfg p renewal prev raw) = low ∧
+      score base + fee - credit = low := by
+  intro raw renewal best base score credit fee low
+  refine refineLevels_minimum cfg p renewal prev best base score ?_
+  intro h j hj
+  obtain ⟨_, hi⟩ := cappedLevels_grid_mem cfg p edges tgt win prev hs j hj
+  have hmin := forecast_min_le cfg p edges tgt win _ hi hmax hs
+  have hcost : 0 ≤ capPrice cfg p renewal prev (cappedLevels p prev best j) := by
+    unfold capPrice
+    rw [ite_eq_right h]
+    exact le_max_left _ _
+  exact hmin.trans (le_add_of_nonneg_right hcost)
+
 /-- The raw command, including its nominal filling charge, competes with
 every common cap. When the search is skipped, the proposed score already
 attains the minimum of the unpriced grid, so no priced cap can beat it. -/
@@ -607,21 +700,12 @@ theorem chooseLevelsHystRaw_price_le_cap (dep : Deployment H R) (la : ℕ+) (c :
       capCost cfg p renewal prev best score j := by
   intro cfg p raw renewal best score j hj
   let base := chooseLevelsHystBase cfg p edges tgt win prev
-  let inc := score base + proposalPrice cfg p renewal prev best base score
-  have h := refineLevels_spec cfg p renewal prev best base score
   have hp := refineLevels_price_le cfg p renewal prev best base score
     (base_price_spec dep la c hk edges tgt win prev).2
-  refine (le_sub_iff_add_le.mpr hp).trans ?_
-  by_cases hsearch : prev.isEmpty ∨ score best < inc
-  · exact h.2.2.2 hsearch j hj
-  refine (sub_le_self inc h.1).trans ((le_of_not_gt (not_or.mp hsearch).2).trans ?_)
-  obtain ⟨_, hi⟩ := cappedLevels_grid_mem cfg p edges tgt win prev c.sync.coe_nonneg j hj
-  have hmin := forecast_min_le cfg p edges tgt win _ hi hk.maxLat_pos c.sync.coe_nonneg
-  have hcost : 0 ≤ capPrice cfg p renewal prev (cappedLevels p prev best j) := by
-    unfold capPrice
-    rw [ite_eq_right (not_or.mp hsearch).1]
-    exact le_max_left _ _
-  exact hmin.trans (le_add_of_nonneg_right hcost)
+  have he := (chooseLevelsHystRaw_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).2
+  exact (le_sub_iff_add_le.mpr hp).trans (he.trans_le
+    ((minimumOffer_isLeast cfg p renewal prev best base score).2
+      (Set.mem_insert_of_mem _ ⟨j,hj,rfl⟩)))
 
 /-- The combined charge on the actual raw command pays for large moves
 and deducts the best available credit on the intermediate grid. -/

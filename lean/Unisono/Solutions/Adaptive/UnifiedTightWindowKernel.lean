@@ -228,10 +228,46 @@ def fillAllowance (cfg : AlgConfig H R K) (p : DerivedParams K)
   sMin (sMul m increase)
     (sAdd (sMul p.knobs.ermRoundDur (sSub budget hold)) (sMul m residual))
 
+/-- A reserve reduction saves at most one round per commitment.
+The delay balance can already be the binding constraint. Only the
+unused part of that balance can be credited to a cheaper switch. -/
+def fillCredit (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (increase residual budget hold credit : K) : K :=
+  let limit := sMul (sMul p.weights.missed cfg.rate) increase
+  let used := fillAllowance cfg p increase residual budget hold
+  sMin (sMul p.knobs.ermRoundDur credit) (sSub limit used)
+
 /-- The first command pays for filling an empty buffer. Later rounds
 can spend at most the available improvement or the switch threshold. -/
 def switchBudget (first : Bool) (initial threshold gain : K) : K :=
   if first then initial else sMin gain threshold
+
+/-- Reduction of the switch allowance at the very same proposal and
+history. The gain caps the old and new budgets, so only the part of
+the reserve below that gain is credited. -/
+def retentionCredit (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (best : Fin R → K) (gain : K) : K :=
+  if prev.isEmpty then s0 else
+    let saving := sMul (sSub s1 (retentionShare p)) (retentionReserve cfg p prev best)
+    sMin saving (sMax s0 (sSub gain (jumpThreshold cfg p prev best)))
+
+/-- The local comparison includes the incumbent with its own fee, and
+every common cap with its own fee. The latter family can include the same
+level vector at a different price. Both offers then remain eligible. -/
+def minimumOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
+    (prev : List (Fin R × K)) (best base : Fin R → K) (score : (Fin R → K) → K) : K :=
+  sMin (sAdd (score base) (proposalPrice cfg p renewal prev best base score))
+    (cheapestCap (max 1 p.knobs.latGrid) (capCost cfg p renewal prev best score)).2
+
+/-- Strict improvements replace the incumbent. A tie keeps its fee. -/
+def selectedFee (credit incumbent capped : K) : K :=
+  if AlgScalar.lt s0 credit then capped else incumbent
+
+/-- Transfer a priced comparison into the unpriced forecast used by
+playback. Remove the winning fee once and keep the signed score change
+from applying the descent limiter and snapping the stored command. -/
+def offerExcess (offer fee best stored raw : K) : K :=
+  sAdd (sSub (sSub offer fee) best) (sSub stored raw)
 
 /-- The exact feedback history passed to the selector. A timer rollover
 has already trimmed the completed rounds. Other updates use the open round. -/

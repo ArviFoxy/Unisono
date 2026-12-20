@@ -1077,11 +1077,36 @@ def beyondWindow (cfg : AlgConfig H R K) (p : DerivedParams K) (rise : K) : K :=
     (sMax s0 p.weights.latency) (sMax s0 p.weights.tracking) (sMax s0 (drainStep p))
     (retainedRise p (sSub rise (discountRoom p)) (max 1 p.knobs.ermWindow + 1))
 
+/-- Public mean intensity on one forward audio path. The two endpoint
+hosts, directed link and shared channel redraw independently. Each has
+the same lognormal rate prior. Count shared components once per path
+regardless of how many speakers receive the stream. -/
+def pathRenewalRate : K :=
+  let mean := swRateHostK (sQ 1 2)
+  let hosts := sAdd mean mean
+  let transport := sAdd mean mean
+  sAdd hosts transport
+
+/-- Discount future rounds by path survival at the mean rate. This
+prices the first buffer without using any sampled rates or switch times. -/
+def renewalShare (roundDur : K) : K :=
+  sSub s1 (sExp (sNeg (sMul pathRenewalRate roundDur)))
+
+/-- Mean renewal intensity for a delivery decision. Both a change of
+the forward path and a new target can invalidate a delay forecast. -/
+def decisionRenewalRate : K := sAdd pathRenewalRate (swRateTargetK (sQ 1 2))
+
+/-- Normalize a one-time reserve into a round price. At the public
+mean intensity the successive survival weights are 1, q, q², ...
+where q = exp(-rate × round duration). Their sum is 1/(1-q). -/
+def retentionShare (p : DerivedParams K) : K :=
+  sMax s0 (sSub s1 (sExp (sNeg (sMul decisionRenewalRate p.knobs.ermRoundDur))))
+
 /-- Price the next history window exactly and the remaining descent with
 a capped integral. The current forecast pays for the first round. Use
 the old command as the tracking reference in case the burst ends. This
 is a price on commands, independent of actual delivery or playback. -/
-def retentionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+def retentionReserve (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
   if allowDownwardJump cfg p || !AlgScalar.lt s0 (bufferCost cfg p prev next) then s0
   else
@@ -1092,6 +1117,13 @@ def retentionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
         sAdd acc (sMul x (sAdd (sMax s0 p.weights.latency)
           (sMul (sMax s0 p.weights.tracking) x)))) s0
       sAdd total (sAdd cost (beyondWindow cfg p rise))) s0
+
+/-- Amortize the cost of retained delay over the same rounds in
+which the current forecast would earn its delivery gain. Payment for
+the immediate buffer increase is separate. -/
+def retentionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
+  sMul (retentionShare p) (retentionReserve cfg p prev next)
 
 /-- When descent is rate limited, cap the speed charge at a full
 round's price for the proposed increases. A pure descent then pays
@@ -1165,21 +1197,6 @@ limit alone gives no assurance that a receiver will catch up. -/
 def startupShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let reach := sMul p.knobs.speedBound p.knobs.ermRoundDur
   sMax (initialShare cfg p) (sMin s1 (sDiv reach p.knobs.maxLat))
-
-/-- Public mean intensity on one forward audio path. The two endpoint
-hosts, directed link and shared channel redraw independently. Each has
-the same lognormal rate prior. Count shared components once per path
-regardless of how many speakers receive the stream. -/
-def pathRenewalRate : K :=
-  let mean := swRateHostK (sQ 1 2)
-  let hosts := sAdd mean mean
-  let transport := sAdd mean mean
-  sAdd hosts transport
-
-/-- Discount future rounds by path survival at the mean rate. This
-prices the first buffer without using any sampled rates or switch times. -/
-def renewalShare (roundDur : K) : K :=
-  sSub s1 (sExp (sNeg (sMul pathRenewalRate roundDur)))
 
 /-- Only the hosts serving a speaker participate in the initial delay
 decision. The sender already has its own clock. -/

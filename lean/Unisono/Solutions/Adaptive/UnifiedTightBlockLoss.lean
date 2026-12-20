@@ -960,31 +960,138 @@ theorem commitmentLateCount_eq (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : 
     exact Finset.sum_congr rfl fun r _ => late_scale dep la c kn w t _ _ r _ _
   · rw [Nat.cast_zero, mul_zero, zero_mul]
 
-/-- The alternative score plus the priced decision gap pays for all
-late blocks after removing the committed command's own price. -/
+/-- Local minimum transferred to the forecast at the stored command.
+The raw minimizer can be changed by the descent limiter. Keep that
+change signed and remove the winning fee before pricing late blocks. -/
+def senderOfferExcess (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) : ℝ :=
+  let win := decisionStats p s t
+  let score := evalBayesErmScore cfg p
+    (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+  let renewal := probeRenewal cfg p t.edges
+  let best := chooseBayesErm cfg p t.edges t.lastTarget win
+  let base := chooseLevelsHystBase cfg p t.edges t.lastTarget win s.levels
+  let x := refineLevels cfg p renewal s.levels best base score
+  let low := minimumOffer cfg p renewal s.levels best base score
+  let fee := selectedFee x.2 (proposalPrice cfg p renewal s.levels best base score)
+    (capPrice cfg p renewal s.levels x.1)
+  let limited := chooseLevelsGrid cfg p t.edges t.lastTarget win s.levels
+  offerExcess low fee (score best) (score limited) (score x.1)
+
+private theorem senderOfferExcess_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (past future : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ)
+    (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (hgrid : storedGrid p t =
+      chooseLevelsGrid cfg p t.edges t.lastTarget (decisionStats p s t) s.levels) :
+    senderOfferExcess cfg p s t = (storedTerms cfg p s t past future alt).hysteresis := by
+  let win := decisionStats p s t
+  have he := (chooseLevelsHystRaw_minimum cfg p t.edges t.lastTarget win s.levels hmax hs).1
+  dsimp only [senderOfferExcess, storedTerms, compareWindow]
+  rw [evalBayesErmScoreList_eq, evalBayesErmScoreList_eq, hgrid, ← he]
+  have transfer (a b x f : ℝ) : offerExcess (x + f) f b a x = a - b := by
+    change x + f - f - b + (a - x) = _
+    ring
+  exact transfer _ _ _ _
+
+/-- Compare the stored command to any common cap on the very same
+future receipts. Local search contributes no positive regret. The
+remaining terms are the fee difference, the limiter, the prior, the
+reporting error and drift. A cap may be chosen in hindsight. This is
+a comparison on one tenure, with its actual starting state held fixed. -/
+theorem sender_future_gap_le_cap (hk : TightKnobsValid kn) (lo hi N n k : ℕ)
+    (hkcap : k ≤ max 1 kn.latGrid) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := senderAt dep la c kn w n
+    let t := senderAt dep la c kn w (n+1)
+    let win := decisionStats p s t
+    let score := evalBayesErmScore cfg p
+      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+    let best := chooseBayesErm cfg p t.edges t.lastTarget win
+    let base := chooseLevelsHystBase cfg p t.edges t.lastTarget win s.levels
+    let renewal := probeRenewal cfg p t.edges
+    let x := refineLevels cfg p renewal s.levels best base score
+    let fee := selectedFee x.2 (proposalPrice cfg p renewal s.levels best base score)
+      (capPrice cfg p renewal s.levels x.1)
+    let alt := cappedLevels p s.levels best k
+    let span := commitmentRange dep la c kn w lo hi N n
+    let past := deliveredWindow dep la c kn w (feedbackStart dep la c kn w n) s.capCount
+    let future := deliveredWindow dep la c kn w span.1 span.2
+    let v := storedTerms cfg p s t past future alt
+    committed s t = true →
+      v.applied - v.alternative ≤ capPrice cfg p renewal s.levels alt - fee +
+        (score (storedGrid p t) - score x.1) + v.prior + v.reporting + v.drift := by
+  intro cfg p s t win score best base renewal x fee alt span past future v hc
+  have hg := sender_grid_eq dep la c kn w hk n hc
+  have he : senderOfferExcess cfg p s t = v.hysteresis :=
+    senderOfferExcess_eq cfg p s t past future alt hk.maxLat_pos c.sync.coe_nonneg hg
+  have hr : v.rejected = score alt - score best := by
+    dsimp only [v, storedTerms, compareWindow]
+    rw [evalBayesErmScoreList_eq, evalBayesErmScoreList_eq]
+    rfl
+  have hv : v.applied - v.alternative =
+      v.hysteresis + v.prior + v.reporting + v.drift - v.rejected := by
+    dsimp only [v, storedTerms, compareWindow]
+    have hsub (a b : ℝ) : sSub a b = a - b := rfl
+    simp only [hsub]
+    ring
+  let low := minimumOffer cfg p renewal s.levels best base score
+  have hmin : low ≤ score alt + capPrice cfg p renewal s.levels alt :=
+    (minimumOffer_isLeast cfg p renewal s.levels best base score).2
+      (Set.mem_insert_of_mem _ ⟨k, hkcap, rfl⟩)
+  have shift : senderOfferExcess cfg p s t =
+      low - fee - score best + (score (storedGrid p t) - score x.1) := by
+    rw [show storedGrid p t = _ from hg]
+    rfl
+  rw [hv, ← he, hr, shift]
+  linarith only [hmin]
+
+/-- Use the actual local minimum in the commitment comparison. The
+remaining terms are the forecast prior, reporting and future drift,
+the hindsight score and the correction for the stored command. -/
 def commitmentLateAllowance (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w n
   let t := senderAt dep la c kn w (n+1)
   let d := deliveryComparison dep la c kn w lo hi N n j
-  lateBudget d.pricedBound (d.weight * d.terms.alternative)
+  let terms := { d.terms with hysteresis := senderOfferExcess cfg p s t }
+  lateBudget { d with terms }.bound (d.weight * d.terms.alternative)
     (d.weight * (onTimeScore cfg p t + d.adjustment))
+
+/-- The priced menu transfers without slack to the physical late count
+on each actual tenure. No prediction accuracy or positive price is assumed. -/
+theorem commitmentLateCount_eq_allowance (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    gridPenalty cfg p / (((hi-lo)*R : ℕ) : ℝ) * (commitmentLateCount dep la c kn w lo hi N n : ℝ)
+      = commitmentLateAllowance dep la c kn w lo hi N n j := by
+  intro cfg p
+  let s := senderAt dep la c kn w n
+  let t := senderAt dep la c kn w (n+1)
+  let d := deliveryComparison dep la c kn w lo hi N n j
+  let terms := { d.terms with hysteresis := senderOfferExcess cfg p s t }
+  have h : { d with terms }.bound = d.bound := by
+    dsimp only [terms, d, deliveryComparison, DeliveryComparison.bound]
+    split
+    next hc =>
+      rw [senderOfferExcess_eq cfg p s t _ _ _ hk.maxLat_pos c.sync.coe_nonneg
+        (sender_grid_eq dep la c kn w hk n hc)]
+    · rw [zero_mul, zero_mul]
+  rw [commitmentLateCount_eq dep la c kn w hk lo hi N n j]
+  let q := onTimeScore cfg p t
+  change d.weight * (d.terms.applied - q) =
+    { d with terms }.bound + (d.weight * d.terms.alternative - d.weight * (q + d.adjustment))
+  rw [h, ← show d.gap = d.bound from deliveryComparison_eq dep la c kn w hk lo hi N n j]
+  unfold DeliveryComparison.gap
+  ring
 
 theorem commitmentLateCount_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     gridPenalty cfg p / (((hi-lo)*R : ℕ) : ℝ) * (commitmentLateCount dep la c kn w lo hi N n : ℝ)
-      ≤ commitmentLateAllowance dep la c kn w lo hi N n j := by
-  intro cfg p
-  let d := deliveryComparison dep la c kn w lo hi N n j
-  let q := onTimeScore cfg p (senderAt dep la c kn w (n+1))
-  have h : d.gap ≤ d.pricedBound := (deliveryComparison_le dep la c kn w hk lo hi N n j).trans
-    (deliveryComparison_bound_le_priced dep la c kn w hk lo hi N n j)
-  rw [commitmentLateCount_eq dep la c kn w hk lo hi N n j]
-  change d.weight * (d.terms.applied - q) ≤
-    d.pricedBound + (d.weight * d.terms.alternative - d.weight * (q + d.adjustment))
-  unfold DeliveryComparison.gap at h
-  linarith only [h]
+      ≤ commitmentLateAllowance dep la c kn w lo hi N n j :=
+  (commitmentLateCount_eq_allowance dep la c kn w hk lo hi N n j).le
 
 end CommitmentLoss
 

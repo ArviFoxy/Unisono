@@ -2071,7 +2071,9 @@ private theorem measurable_retentionPrice (cfg : AlgConfig H R ℝ) (p : Derived
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
     Measurable fun x => retentionPrice cfg p (prev x) (lv x) := by
-  unfold retentionPrice
+  change Measurable fun x => retentionShare p * retentionReserve cfg p (prev x) (lv x)
+  refine measurable_const.mul ?_
+  unfold retentionReserve
   have hb := measurable_bufferCost cfg p hpl hlv
   refine measurable_cond' (measurable_bool_or measurable_const
     (measurable_bool_not (measurable_sLt measurable_const hb))) measurable_const ?_
