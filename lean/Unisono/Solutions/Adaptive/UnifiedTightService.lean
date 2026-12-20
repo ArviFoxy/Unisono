@@ -2214,5 +2214,42 @@ theorem unifiedTightSolution_excess_le_callback_adjusted {M : Type}
       exact ENNReal.mul_ne_top ENNReal.coe_ne_top (ENNReal.mul_ne_top ENNReal.ofReal_ne_top hf)
     rw [← h, tsub_right_comm, ENNReal.add_sub_cancel_right hs]
 
+/-- Cost comparison after averaging the five queue amplitudes. The exact
+correction to the allowance includes clipping at the physical capture
+limit. Subtraction from the previous gap truncates at zero. Neither the
+controller nor the comparison class changes with the accounting cutoff. -/
+theorem unifiedTightSolution_excess_le_modulated {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) (pairs : ℕ)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let floor := arrivalFloorFromZero dep la c kn.speedBound
+    let full := longRun fun t => weightedErasurePrefix dep la c hk t
+      (tightParamsOfDeployment dep la c kn).fecParities
+    let propagation := c.sync * (priorStaticCap dep la c kn pairs - priorStaticMean dep la c kn)
+    let upper := full + propagation + c.missed * (ENNReal.ofReal e * Exposure.analyticCap dep)
+    let previous := full + propagation + c.missed * (ENNReal.ofReal e * Exposure.peakModulationCap dep)
+    let saved := c.missed * (ENNReal.ofReal e * Exposure.modulationReduction dep)
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ upper - floor ∧
+      upper + saved = previous ∧ upper - floor = previous - floor - saved ∧
+      (0 < saved ↔ 0 < c.missed ∧ 0 < e ∧ (∃ r, dep.host r ≠ dep.sender) ∧
+        Exposure.analyticCap dep < ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)) := by
+  intro floor full propagation upper previous saved
+  obtain ⟨hgap, hupper, _⟩ :=
+    unifiedTightSolution_excess_le_callback_adjusted dep la c hk he pairs τ hτ
+  have h : upper + saved = previous := by
+    unfold upper saved previous
+    rw [add_assoc, ← mul_add, ← mul_add, Exposure.analyticCap_add_modulationReduction]
+  refine ⟨hgap.trans (tsub_le_tsub hupper le_rfl), h, ?_, ?_⟩
+  · have hf : Exposure.modulationReduction dep ≠ ⊤ :=
+      ne_top_of_le_ne_top ENNReal.ofReal_ne_top ((min_le_left ..).trans tsub_le_self)
+    have hs : saved ≠ ⊤ :=
+      ENNReal.mul_ne_top ENNReal.coe_ne_top (ENNReal.mul_ne_top ENNReal.ofReal_ne_top hf)
+    rw [← h, tsub_right_comm, ENNReal.add_sub_cancel_right hs]
+  · have hp (x y : ℝ≥0∞) : 0 < x * y ↔ 0 < x ∧ 0 < y := by
+      simp only [pos_iff_ne_zero, mul_ne_zero_iff]
+    unfold saved
+    rw [hp, hp, ENNReal.ofReal_pos, Exposure.modulationReduction_pos_iff]
+    simp
+
 end Prior
 end Unisono.Solutions.Tight

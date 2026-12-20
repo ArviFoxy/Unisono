@@ -2805,9 +2805,16 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       crossings ≤ 1 / (coefficient * x^4) && 1 / (coefficient * x^4 * 2) < crossings)
     "the paired Taylor allowance covers the geometric tail, halving it misses real spill"
   let changes := block.toFloat * speed^2 * events
-  check (close work (rate * speed^3 * load) && close jump (2 * changes) &&
-      !close jump changes && !close jump (4 * changes))
+  let (peakWork,peakJump,peakFifo) := disruptionRatesAt 1 rate block
+  let ratio := Float.exp (-1/2 + (1/8)^2 / 2)
+  check (close peakWork (rate * speed^3 * load) && close peakJump (2 * changes) &&
+      !close peakJump changes && !close peakJump (4 * changes))
     "charge work once and changes once each for capture backlog and the clipped callback"
+  let atZero := Float.exp (-1/2)
+  check (close work (ratio * peakWork) && close jump (ratio * peakJump) &&
+      close fifo peakFifo && !close fifo (ratio * peakFifo) &&
+      ratio < 1 && ratio ≥ atZero && ratio^2 < atZero)
+    "average the five queue amplitudes once, applying the factor twice fails at zero"
   check (work > 0 && jump > 0 && fifo > 0 && close work work2 &&
     close (2 * jump) jump2 && close fifo (16 * fifo2))
     "doubling the block preserves work, doubles the jump charge and divides the FIFO tail by 16"
@@ -3874,6 +3881,7 @@ structure Options where
   traceLevels : Bool := false
   windows : Bool := false
   limitsOnly : Bool := false
+  profile : Option String := none
 
 def parseOptions (o : Options) : List String → Except String Options
   | [] => .ok o
@@ -3881,6 +3889,9 @@ def parseOptions (o : Options) : List String → Except String Options
   | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
   | "--diag" :: xs => parseOptions { o with diag := true } xs
+  | "--profile" :: name :: xs =>
+    if o.profile.isSome then .error "Use --profile only once"
+    else parseOptions { o with profile := some name } xs
   | k :: arg :: xs => do
     let some n := arg.toNat? | throw s!"Expected a natural number after {k}"
     let next ← match k with
@@ -3901,6 +3912,16 @@ def parseOptions (o : Options) : List String → Except String Options
 def profiles : List (String × EvalWeights Float) :=
   [("Unit",⟨1,1,1,1,1,1⟩),("HiFi",⟨5e7,10,100,1,1,1⟩),
    ("Live",⟨1e7,2000,100,1,1,1⟩),("LipSync",⟨1e7,10,5e4,1,1,1⟩)]
+
+/-- Recover a single unfinished profile without advancing the seed or
+changing the default full sweep. Each profile samples from the same seed. -/
+def selectedProfiles (o : Options) : Except String (List (String × EvalWeights Float)) :=
+  match o.profile with
+  | none => .ok profiles
+  | some label =>
+    match profiles.find? (fun x => x.1 == label) with
+    | some entry => .ok [entry]
+    | none => .error s!"Unknown profile {label}. Choose from {String.intercalate ", " (profiles.map Prod.fst)}"
 
 /-- Unnormalized importance estimator. Estimate variance across independent
 worlds, never across the highly correlated samples within a run. -/
@@ -4044,10 +4065,17 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let former := callbackMomentRate cfg.rate spacing moment
   let analytic := min sourceRate (background + share * (work + jump + fifo))
   let coarse := min sourceRate (background + share * (work + jump + former))
+  let (peakWork,peakJump,_) := disruptionRatesAt 1 cfg.rate cfg.capBlock
+  let peak := min sourceRate (background + share * (peakWork + peakJump + fifo))
+  unless analytic.isFinite && 0 ≤ analytic && analytic ≤ peak && peak ≤ sourceRate do
+    throw (IO.userError "Invalid network queue exposure")
   if o.windows then
     IO.println (s!"  callback FIFO /s fourth moment {fmtF (share * former) 6} " ++
       s!"counting delayed blocks {fmtF (share * fifo) 6} fraction {fmtF callbackMomentRatio 9} " ++
       s!"minimum spacing ms {fmtF (1000 * spacing) 6}")
+    IO.println (s!"  queue modulation factor {fmtF queueModulationRatio 9} " ++
+      s!"peak work/s {fmtF (share * peakWork) 6} jumps/s {fmtF (share * peakJump) 6} " ++
+      s!"peak coefficient/s {fmtF peak 6} reduction/s {fmtF (peak-analytic) 6}")
     IO.println (s!"  disruption caps /s queue work {fmtF (share * work) 6} " ++
       s!"jumps {fmtF (share * jump) 6} callback FIFO {fmtF (share * fifo) 6} " ++
       s!"including background and capture cap {fmtF analytic 6}")
@@ -4056,7 +4084,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     for i in [0:params.fecParities+1] do
       let e := protectionBudget i
       IO.println (s!"  analytic cutoff {fmtF e 8} weighted width/s {fmtF (weights.missed * e * analytic) 5} " ++
-        s!"reduction/s {fmtF (weights.missed * e * (coarse - analytic)) 5}")
+        s!"callback reduction/s {fmtF (weights.missed * e * (coarse - analytic)) 5} " ++
+        s!"queue reduction/s {fmtF (weights.missed * e * (peak - analytic)) 5}")
     let wait := min tkn.maxReplyLag tkn.maxLat
     let cutoff := natFloor (Float.ceil (wait / cfg.blockDur))
     IO.println (s!"{label} sender schedule due by handover index {cutoff} " ++
@@ -4388,8 +4417,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
           throw (IO.userError "Crossing credit and remaining tail disagree with clipped credit")
         unless 0 ≤ (row t).observedParity && (row t).observedParity ≤ t.physical.repairedOnWire + tol do
           throw (IO.userError "A parity completion must be an actual repair of a lost original")
+        let complete := t.physical.risk - earned + otherLate t + adjustment t
         unless (withParity t).isFinite && (row t).laterParity ≥ -tol && residual t ≥ -tol &&
-            (withParity t - (t.physical.risk - earned + otherLate t + adjustment t + residual t)).abs ≤ tol do
+            (withParity t - (complete + residual t)).abs ≤ tol do
           throw (IO.userError "Post-cutoff parity overlaps the stopped credit or exceeds the tail")
         unless (miss t).isFinite && (row t).noChance ≤ (row t).shortfall + tol &&
             (row t).shortfall ≤ (1-e)*t.physical.lostOnWire + tol &&
@@ -4476,6 +4506,27 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
             IO.println "  coarse finiteness bound from zero, charge reaches silence"
           reportPrefix "from capture zero" weights (after observed) (after adjusted) price (silence/n-credit)
           reportPrefix "parity and static" weights observed adjusted (sum (·.arrival.floor)/n) (silence/n)
+          -- The comparison theorem adds the analytic width to full repair
+          -- accounting. The sampled parity charge already contains a tail.
+          -- Remove it first, then add the width outside the likelihood sum.
+          let full (t : Trial) := remain t - weights.missed * residual t
+          let width := e * analytic
+          let fromZero := after adjusted
+          let bounded := {fromZero with missed := fromZero.missed - sum residual/n + width}
+          let upper := bounded.weightedSum weights
+          let prior := upper + coeff * (peak - analytic)
+          let analyticBase := base + weights.missed * width
+          unless upper.isFinite && prior ≥ upper &&
+              (upper - (analyticBase + sum full/n)).abs ≤ 1e-8 * (1+upper.abs) do
+            throw (IO.userError "The analytic repair allowance must replace the sampled tail once")
+          IO.println (s!"  analytic allowance from zero, prefix estimates only, cutoff {fmtF e 8} " ++
+            s!"peak charge {fmtF prior 5} peak charge/floor {ratio prior price} " ++
+            s!"charge {summarizeShifted trials analyticBase full} " ++
+            s!"gap {summarizeShifted trials analyticBase (fun t => full t - t.arrival.floorFromZero)} " ++
+            s!"charge/floor {ratio upper price} twice charge/silence {ratio (2*upper) (silence/n-credit)}")
+          if upper ≥ silence/n-credit then
+            IO.println "  coarse finiteness bound from zero, analytic allowance reaches silence"
+          reportPrefix "analytic allowance" weights (after observed) bounded price (silence/n-credit)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
       s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++
@@ -4567,6 +4618,7 @@ def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--trace-levels] [--windows] [--limits-only] [--diag] | --self-test"
+    IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
     IO.println "--history sets the simulated past before device startup (defaults to --warm)."
     IO.println "To rescore a path, keep history, warm + seconds, drain and sampling options fixed."
@@ -4595,8 +4647,20 @@ def main (args : List String) : IO Unit := do
       device := id, messages := 2000, frames := 500000
       devBlockSize := fun d => if d.isSome then dep.outBlock else dep.capBlock
       capBuffer := dep.capBuffer, speakerLead := fun _ => dep.speakerLead }
-  if args == ["--self-test"] then return ← selfTest cfg tkn
+  if args == ["--self-test"] then
+    let all ← IO.ofExcept (selectedProfiles {})
+    unless all.map Prod.fst == profiles.map Prod.fst do
+      throw (IO.userError "Default sweep must include every profile in order")
+    for (name,_) in profiles do
+      let opts ← IO.ofExcept (parseOptions {} ["--profile", name])
+      let batch ← IO.ofExcept (selectedProfiles opts)
+      unless batch.map Prod.fst == [name] do
+        throw (IO.userError "Single-profile selection changed the sweep")
+    if (selectedProfiles {profile := some ""}).toOption.isSome then
+      throw (IO.userError "Unknown profiles must fail")
+    return ← selfTest cfg tkn
   let o ← IO.ofExcept (parseOptions {} args)
+  let batch ← IO.ofExcept (selectedProfiles o)
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
   if o.limitsOnly then
@@ -4608,7 +4672,7 @@ def main (args : List String) : IO Unit := do
     IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
     if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
       IO.println "Warning: warm-up shorter than the configured learning history."
-  for (label,weights) in profiles do
+  for (label,weights) in batch do
     if o.diag then
       let kn := tkn.toEvalKnobs (deriveParams cfg dep.lookahead weights tkn).tick
       IO.println "Diagnostic only. Static analytical grid and regret heuristic, unproved."

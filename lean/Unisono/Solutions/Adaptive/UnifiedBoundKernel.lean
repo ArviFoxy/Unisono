@@ -348,17 +348,27 @@ def callbackMomentRate (rate gap moment : K) : K :=
   let gap2 := sMul gap gap
   sMul (sMul rate (sExp maxClockLogRateK)) (sDiv moment (sMul gap2 gap2))
 
+/-- The modulation of each of the five log loads is bounded by
+sigmoid(Z/2) for a fresh standard Gaussian parameter Z. Reflection
+and the 1/4 Lipschitz bound give E exp(sigmoid(Z/2) - 1)
+≤ exp(-1/2 + (1/8)^2/2). This factor applies to both work and
+changes of the queues, independently of the callback jitter. -/
+def queueModulationRatio : K := sExp (sQ (-63) 128)
+
 /-- Per remote, in frames per second. Count work on the capture clock
 once. A busy clipped callback either inherits a busy capture or sees an
 increase before the next capture. Right continuity lets each of these
 two counts charge the jump rate once. The last term pays for FIFO spill. -/
-def disruptionRates (rate : K) (block : Nat) : K × K × K :=
+def disruptionRatesAt (factor rate : K) (block : Nat) : K × K × K :=
   let (load,jumps,moment) : K × K × K := disruptionMoments
   let b := AlgScalar.ofNat block
   let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv b rate)
   let scale := sMul b (sExp (sMul (sQ 2 1) maxClockLogRateK))
-  (sMul scale (sDiv load gap), sMul scale (sMul (sQ 2 1) jumps),
+  (sMul factor (sMul scale (sDiv load gap)), sMul factor (sMul scale (sMul (sQ 2 1) jumps)),
    sMul (callbackMomentRate rate gap moment) callbackMomentRatio)
+
+def disruptionRates (rate : K) (block : Nat) : K × K × K :=
+  disruptionRatesAt queueModulationRatio rate block
 
 /-- For a standard Gaussian split innovation, integrate the envelope
 (1 - exp (-(spread * x / 2)^2)) / 4 of the squared logistic displacement.

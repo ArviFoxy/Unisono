@@ -4,7 +4,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -/
 module
-public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
+public import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 
 /-!
 # Concrete Full-Prior Disturbance Moments & Tails on `UnifiedWorld`
@@ -477,6 +477,9 @@ private theorem twoPhase_var_rate_le {load w m₁ m₂ : ℝ} (hld : 0 ≤ load)
       ≤ (m₁ + m₂) * (m₁ * (w * load / μ) + m₂ * ((1 - w) * load / μ)) := by nlinarith
   rw [h1] at hbd; linarith
 
+open QueueModulation (ratio ratio_mem factor factor_pos factor_measurable modulation_le
+  Separate separate_of_disjoint)
+
 /-- Generic two-phase `switchedCox` full-prior increment & jump-rate wrapper. -/
 private theorem fp_twoPhase_inc_and_jump_le
     {Ssw : Set (HyperCoord H R)}
@@ -501,13 +504,14 @@ private theorem fp_twoPhase_inc_and_jump_le
     {L_cap R_cap : HyperSpace H R → ℤ → ℝ} {E_load E_rate : ℝ}
     (hL_nn : ∀ θ m, 0 ≤ L_cap θ m) (hR_nn : ∀ θ m, 0 ≤ R_cap θ m)
     (hEl : 0 ≤ E_load) (hEr : 0 ≤ E_rate)
-    (hL_le : ∀ θ m u, load θ m u ≤ L_cap θ m)
+    (Z : ℤ → HyperSpace H R → ℝ)
+    (hmZ : ∀ m, Measurable (Z m))
+    (hZ : ∀ m, HasLaw (Z m) (gaussianReal 0 1) hyperMeasure)
+    (hL_le : ∀ θ m u, load θ m u ≤ factor (Z m θ) * L_cap θ m)
     (hR_le : ∀ θ m, L_cap θ m * (mean₁ θ m)⁻¹ + L_cap θ m * (mean₂ θ m)⁻¹ ≤ R_cap θ m)
     (hL_m : ∀ m, Measurable fun θ => L_cap θ m) (hR_m : ∀ m, Measurable fun θ => R_cap θ m)
-    (hL_ind : ∀ m, IndepFun (fun θ => ENNReal.ofReal (L_cap θ m))
-        (fun θ (k : Ssw) => θ k.1) hyperMeasure)
-    (hR_ind : ∀ m, IndepFun (fun θ => ENNReal.ofReal (R_cap θ m))
-        (fun θ (k : Ssw) => θ k.1) hyperMeasure)
+    (hL_ind : ∀ m, Separate Ssw (Z m) (fun θ => L_cap θ m))
+    (hR_ind : ∀ m, Separate Ssw (Z m) (fun θ => R_cap θ m))
     (hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure ≤ ENNReal.ofReal E_load)
     (hR_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (R_cap θ m) ∂hyperMeasure ≤ ENNReal.ofReal E_rate)
     {s t : Time} (hst : s ≤ t) :
@@ -521,9 +525,9 @@ private theorem fp_twoPhase_inc_and_jump_le
       switchedCox (sw p.1) (lamSw p.1) (r₁ p.1) (r₂ p.1) (mean₁ p.1) (mean₂ p.1)
         (fun m => pausedPath (cell₁ p.2 m)) (fun m => pausedPath (cell₂ p.2 m))
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (X p t - X p s) ∂unifiedMeasure
-        ≤ ENNReal.ofReal (E_load * (t - s)))
+        ≤ ENNReal.ofReal (ratio * E_load * (t - s)))
       ∧ (unifiedMeasure {p : UnifiedSpace H R | X p s < X p t}
-          ≤ ENNReal.ofReal (E_rate * (t - s))) := by
+          ≤ ENNReal.ofReal (ratio * E_rate * (t - s))) := by
   intro r₁ r₂ X
   have hμ_pos : ∀ θ m, 0 < w θ m * mean₁ θ m + (1 - w θ m) * mean₂ θ m := fun θ m =>
     add_pos (mul_pos (hw_0 θ m) (hm₁_pos θ m)) (mul_pos (sub_pos.mpr (hw_1 θ m)) (hm₂_pos θ m))
@@ -553,7 +557,12 @@ private theorem fp_twoPhase_inc_and_jump_le
       ((((hw_m m).comp measurable_fst).mul ((hm₁_m m).comp measurable_fst)).add
         ((measurable_const.sub ((hw_m m).comp measurable_fst)).mul
           ((hm₂_m m).comp measurable_fst))))
-    hm₁_m hm₂_m hcell₁_m hcell₂_m hlaw₁ hlaw₂ hL_nn hR_nn hEl hEr
+    hm₁_m hm₂_m hcell₁_m hcell₂_m hlaw₁ hlaw₂
+    (L_cap := fun θ m => factor (Z m θ) * L_cap θ m)
+    (R_cap := fun θ m => factor (Z m θ) * R_cap θ m)
+    (fun θ m => mul_nonneg (factor_pos _).le (hL_nn θ m))
+    (fun θ m => mul_nonneg (factor_pos _).le (hR_nn θ m))
+    (mul_nonneg ratio_mem.1.le hEl) (mul_nonneg ratio_mem.1.le hEr)
     (fun θ m u => by
       dsimp only [r₁, r₂]
       rw [twoPhase_load_identity (hw_0 θ m) (hw_1 θ m) (hm₁_pos θ m) (hm₂_pos θ m)]
@@ -565,8 +574,13 @@ private theorem fp_twoPhase_inc_and_jump_le
         ((add_le_add
           (mul_le_mul_of_nonneg_right (hL_le θ m u) (inv_nonneg.mpr (hm₁_pos θ m).le))
           (mul_le_mul_of_nonneg_right (hL_le θ m u) (inv_nonneg.mpr (hm₂_pos θ m).le))).trans
-          (hR_le θ m)))
-    hL_m hR_m hL_ind hR_ind hL_int hR_int hst
+          (by rw [mul_assoc, mul_assoc, ← mul_add]
+              exact mul_le_mul_of_nonneg_left (hR_le θ m) (factor_pos _).le)))
+    (fun m => (factor_measurable.comp (hmZ m)).mul (hL_m m))
+    (fun m => (factor_measurable.comp (hmZ m)).mul (hR_m m))
+    (fun m => (hL_ind m).switches) (fun m => (hR_ind m).switches)
+    (fun m => (hL_ind m).integrate (hmZ m) (hZ m) (hL_m m) (hL_int m))
+    (fun m => (hR_ind m).integrate (hmZ m) (hZ m) (hR_m m) (hR_int m)) hst
 
 /-- Generic symmetric two-phase (`rate₁ = rate₂ = load / (2 * mean)`) full-prior wrapper. -/
 private theorem fp_symmPhase_inc_and_jump_le
@@ -656,15 +670,15 @@ private theorem fp_exp_mul_logNorm {c d μ₁ a₁ a₂ b₁ b₂ X g₁ g₂ : 
   ring
 
 /-- **1. Full-prior `hostPaused` increment & jump-rate bounds** over `unifiedMeasure`. -/
-theorem unified_hostPaused_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) :
+theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
         (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t
           - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpHostPausedLoad * (t - s)))
+      ≤ ENNReal.ofReal (ratio * fpHostPausedLoad * (t - s)))
     ∧ (unifiedMeasure {p : UnifiedSpace H R |
         PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s
           < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t}
-      ≤ ENNReal.ofReal (fpHostPausedRate * (t - s))) := by
+      ≤ ENNReal.ofReal (ratio * fpHostPausedRate * (t - s))) := by
   let Ssw : Set (HyperCoord H R) := {.swHostCells h, .swHostRateG h}
   let L_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
     (1 / 4) * Real.exp (-6 + (3 / 2) * θ (.xiHostOs h) + (2 / 5) * θ (.hostRegimeParam h 0 m))
@@ -673,7 +687,8 @@ theorem unified_hostPaused_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) 
       + (2 / 5) * θ (.hostRegimeParam h 0 m) + (-2 / 5) * θ (.hostRegimeParam h 4 m))
     + (1 / 4) * (250 / 3) * Real.exp (-6 + (9 / 10) * θ (.xiHostOs h)
       + (2 / 5) * θ (.hostRegimeParam h 0 m) + (-2 / 5) * θ (.hostRegimeParam h 5 m))
-  have hL_le_load : ∀ θ m u, PathSample.hostBlockLoad (extractHyper θ) h m u 0 ≤ L_cap θ m := by
+  have hL_le_load : ∀ θ m u, PathSample.hostBlockLoad (extractHyper θ) h m u 0 ≤
+      factor (θ (.hostRegimeParam h 1 m)) * L_cap θ m := by
     intro θ m u
     unfold PathSample.hostBlockLoad L_cap
     have hsm := softmaxLoad_le_exp (fun j : Fin 2 =>
@@ -685,8 +700,9 @@ theorem unified_hostPaused_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) 
           + (2 / 5) * (extractHyper θ) (.hostRegimeParam h 2 m))
         + sigmoid ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 3 m))
           * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 u)) 0
-    have hst1 := sigmoid_mul_tanh_le_one ((1 / 2) * θ (.hostRegimeParam h 1 m))
+    have hst1 := modulation_le ((1 / 2) * θ (.hostRegimeParam h 1 m))
       (PathSample.hostGP (extractHyper θ) h 0 u)
+    rw [factor, mul_left_comm, ← Real.exp_add]
     refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by norm_num)
     simp only [↓reduceIte, PathSample.xiOs, extractHyper, extractHyperCoord, id_eq]
     linarith
@@ -796,7 +812,10 @@ theorem unified_hostPaused_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) 
     (fun m => hasLaw_dynCoord_fp (.hostPauseCells h 1 m))
     (L_cap := L_cap) (R_cap := R_cap) (E_load := fpHostPausedLoad) (E_rate := fpHostPausedRate)
     (fun _ _ => by dsimp only [L_cap]; positivity) (fun _ _ => by dsimp only [R_cap]; positivity)
-    fpHostPausedLoad_nonneg fpHostPausedRate_nonneg hL_le_load
+    fpHostPausedLoad_nonneg fpHostPausedRate_nonneg
+    (fun m θ => θ (.hostRegimeParam h 1 m))
+    (fun m => measurable_pi_apply (.hostRegimeParam h 1 m : HyperCoord H R))
+    (fun m => hasLaw_hyperCoord_fp (.hostRegimeParam h 1 m)) hL_le_load
     (fun θ m => by
       dsimp only [L_cap, R_cap]
       have h1 := fp_exp_mul_logNorm_inv (c := 1 / 4) (d := 2 / 1000) (μ₁ := -6) (a₁ := 3 / 2)
@@ -809,14 +828,14 @@ theorem unified_hostPaused_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) 
         extractHyper extractHyperCoord; simp only [id_eq]
       rw [h1, h2]; norm_num)
     (fun m => by dsimp only [L_cap]; fun_prop) (fun m => by dsimp only [R_cap]; fun_prop)
-    (fun m => indepFun_hyper_of_disjoint
-      (S := {.xiHostOs h, .hostRegimeParam h 0 m}) (T := Ssw) (by simp [Ssw])
+    (fun m => separate_of_disjoint (.hostRegimeParam h 1 m) id measurable_id (fun _ => rfl)
+      (S := {.xiHostOs h, .hostRegimeParam h 0 m}) (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal ((1 / 4) * Real.exp (-6 + (3 / 2) * u ⟨.xiHostOs h, Or.inl rfl⟩
         + (2 / 5) * u ⟨.hostRegimeParam h 0 m, Or.inr rfl⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
-    (fun m => indepFun_hyper_of_disjoint
+      (fun _ => rfl) (by fun_prop))
+    (fun m => separate_of_disjoint (.hostRegimeParam h 1 m) id measurable_id (fun _ => rfl)
       (S := {.xiHostOs h, .hostRegimeParam h 0 m, .hostRegimeParam h 4 m, .hostRegimeParam h 5 m})
-      (T := Ssw) (by simp [Ssw])
+      (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal (
         (1 / 4) * 500 * Real.exp (-6 + (9 / 10) * u ⟨.xiHostOs h, Or.inl rfl⟩
           + (2 / 5) * u ⟨.hostRegimeParam h 0 m, Or.inr (Or.inl rfl)⟩
@@ -824,19 +843,35 @@ theorem unified_hostPaused_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) 
         + (1 / 4) * (250 / 3) * Real.exp (-6 + (9 / 10) * u ⟨.xiHostOs h, Or.inl rfl⟩
           + (2 / 5) * u ⟨.hostRegimeParam h 0 m, Or.inr (Or.inl rfl)⟩
           + (-2 / 5) * u ⟨.hostRegimeParam h 5 m, Or.inr (Or.inr (Or.inr rfl))⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
+      (fun _ => rfl) (by fun_prop))
     hL_int hR_int hst
 
+/-- The earlier constant-amplitude estimate follows by dropping the factor. -/
+theorem unified_hostPaused_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t
+          - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (fpHostPausedLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s
+          < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t}
+      ≤ ENNReal.ofReal (fpHostPausedRate * (t - s))) := by
+  have hq := unified_hostPaused_inc_and_jump_le_modulated (R := R) h hst
+  exact ⟨hq.1.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpHostPausedLoad_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst))),
+    hq.2.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpHostPausedRate_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst)))⟩
+
 /-- **2. Full-prior `mediumStorm` increment & jump-rate bounds** over `unifiedMeasure`. -/
-theorem unified_mediumStorm_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) :
+theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
         (PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h t
           - PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpMediumStormLoad * (t - s)))
+      ≤ ENNReal.ofReal (ratio * fpMediumStormLoad * (t - s)))
     ∧ (unifiedMeasure {p : UnifiedSpace H R |
         PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h s
           < PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h t}
-      ≤ ENNReal.ofReal (fpMediumStormRate * (t - s))) := by
+      ≤ ENNReal.ofReal (ratio * fpMediumStormRate * (t - s))) := by
   let Ssw : Set (HyperCoord H R) := {.swHostCells h, .swHostRateG h}
   let L_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
     (1 / 4) * Real.exp (-11 / 2 + 2 * PathSample.xiNet (extractHyper θ) h
@@ -846,7 +881,8 @@ theorem unified_mediumStorm_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t)
       + (2 / 5) * θ (.hostRegimeParam h 2 m) + (-2 / 5) * θ (.hostRegimeParam h 7 m))
     + (1 / 4) * (50 / 9) * Real.exp (-11 / 2 + (8 / 5) * PathSample.xiNet (extractHyper θ) h
       + (2 / 5) * θ (.hostRegimeParam h 2 m) + (-2 / 5) * θ (.hostRegimeParam h 8 m))
-  have hL_le : ∀ θ m u, PathSample.hostBlockLoad (extractHyper θ) h m u 1 ≤ L_cap θ m := by
+  have hL_le : ∀ θ m u, PathSample.hostBlockLoad (extractHyper θ) h m u 1 ≤
+      factor (θ (.hostRegimeParam h 3 m)) * L_cap θ m := by
     intro θ m u; unfold PathSample.hostBlockLoad L_cap
     have hsm := softmaxLoad_le_exp (fun j : Fin 2 =>
       if j = 0 then (-7 + (3 / 2) * PathSample.xiOs (extractHyper θ) h
@@ -857,12 +893,14 @@ theorem unified_mediumStorm_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t)
           + (2 / 5) * (extractHyper θ) (.hostRegimeParam h 2 m))
         + sigmoid ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 3 m))
           * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 u)) 1
-    have hst1 := sigmoid_mul_tanh_le_one ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 3 m))
+    have hst1 := modulation_le ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 3 m))
       (PathSample.hostGP (extractHyper θ) h 1 u)
+    rw [factor, mul_left_comm, ← Real.exp_add]
     refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by norm_num)
     rw [ite_eq_right (fun h0 => absurd h0 (by decide : (1 : Fin 2) ≠ 0))]
     have hg2 : (extractHyper θ) (.hostRegimeParam h 2 m) = θ (.hostRegimeParam h 2 m) := rfl
-    rw [hg2]; linarith
+    rw [hg2, show (extractHyper θ) (.hostRegimeParam h 3 m) = θ (.hostRegimeParam h 3 m) by rfl] at *
+    linarith only [hst1]
   have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure
       ≤ ENNReal.ofReal fpMediumStormLoad := fun m => by
     have hind : IndepFun (fun θ : HyperSpace H R => PathSample.xiNet (extractHyper θ) h)
@@ -983,7 +1021,10 @@ theorem unified_mediumStorm_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t)
     (fun m => hasLaw_dynCoord_fp (.hostStormCells h 1 m))
     (L_cap := L_cap) (R_cap := R_cap) (E_load := fpMediumStormLoad) (E_rate := fpMediumStormRate)
     (fun _ _ => by dsimp only [L_cap]; positivity) (fun _ _ => by dsimp only [R_cap]; positivity)
-    fpMediumStormLoad_nonneg fpMediumStormRate_nonneg hL_le
+    fpMediumStormLoad_nonneg fpMediumStormRate_nonneg
+    (fun m θ => θ (.hostRegimeParam h 3 m))
+    (fun m => measurable_pi_apply (.hostRegimeParam h 3 m : HyperCoord H R))
+    (fun m => hasLaw_hyperCoord_fp (.hostRegimeParam h 3 m)) hL_le
     (fun θ m => by
       dsimp only [L_cap, R_cap]
       have h1 := fp_exp_mul_logNorm_inv (c := 1 / 4) (d := 20 / 1000) (μ₁ := -11 / 2) (a₁ := 2)
@@ -1006,16 +1047,16 @@ theorem unified_mediumStorm_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t)
       rw [h1, h2]; norm_num)
     (fun m => by dsimp only [L_cap]; have := fp_measurable_xiNet (R := R) h; fun_prop)
     (fun m => by dsimp only [R_cap]; have := fp_measurable_xiNet (R := R) h; fun_prop)
-    (fun m => indepFun_hyper_of_disjoint
-      (S := {.xiGlobalNet, .xiHostNet h, .hostRegimeParam h 2 m}) (T := Ssw) (by simp [Ssw])
+    (fun m => separate_of_disjoint (.hostRegimeParam h 3 m) id measurable_id (fun _ => rfl)
+      (S := {.xiGlobalNet, .xiHostNet h, .hostRegimeParam h 2 m}) (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal ((1 / 4) * Real.exp (-11 / 2
         + 2 * ((4 / 5) * u ⟨.xiGlobalNet, Or.inl rfl⟩
           + (3 / 5) * u ⟨.xiHostNet h, Or.inr (Or.inl rfl)⟩)
         + (2 / 5) * u ⟨.hostRegimeParam h 2 m, Or.inr (Or.inr rfl)⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
-    (fun m => indepFun_hyper_of_disjoint
+      (fun _ => rfl) (by fun_prop))
+    (fun m => separate_of_disjoint (.hostRegimeParam h 3 m) id measurable_id (fun _ => rfl)
       (S := {.xiGlobalNet, .xiHostNet h, .hostRegimeParam h 2 m, .hostRegimeParam h 7 m,
-        .hostRegimeParam h 8 m}) (T := Ssw) (by simp [Ssw])
+        .hostRegimeParam h 8 m}) (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal (
         (1 / 4) * 50 * Real.exp (-11 / 2
           + (8 / 5) * ((4 / 5) * u ⟨.xiGlobalNet, Or.inl rfl⟩
@@ -1027,19 +1068,35 @@ theorem unified_mediumStorm_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t)
             + (3 / 5) * u ⟨.xiHostNet h, Or.inr (Or.inl rfl)⟩)
           + (2 / 5) * u ⟨.hostRegimeParam h 2 m, Or.inr (Or.inr (Or.inl rfl))⟩
           + (-2 / 5) * u ⟨.hostRegimeParam h 8 m, Or.inr (Or.inr (Or.inr (Or.inr rfl)))⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
+      (fun _ => rfl) (by fun_prop))
     hL_int hR_int hst
 
+/-- The earlier constant-amplitude estimate follows by dropping the factor. -/
+theorem unified_mediumStorm_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h t
+          - PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (fpMediumStormLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h s
+          < PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h t}
+      ≤ ENNReal.ofReal (fpMediumStormRate * (t - s))) := by
+  have hq := unified_mediumStorm_inc_and_jump_le_modulated (R := R) h hst
+  exact ⟨hq.1.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpMediumStormLoad_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst))),
+    hq.2.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpMediumStormRate_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst)))⟩
+
 /-- **3. Full-prior `linkPaused` increment & jump-rate bounds** over `unifiedMeasure`. -/
-theorem unified_linkPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
+theorem unified_linkPaused_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
         (PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j t
           - PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpLinkPausedLoad * (t - s)))
+      ≤ ENNReal.ofReal (ratio * fpLinkPausedLoad * (t - s)))
     ∧ (unifiedMeasure {p : UnifiedSpace H R |
         PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j s
           < PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j t}
-      ≤ ENNReal.ofReal (fpLinkPausedRate * (t - s))) := by
+      ≤ ENNReal.ofReal (ratio * fpLinkPausedRate * (t - s))) := by
   let Ssw : Set (HyperCoord H R) := {.swLinkCells i j, .swLinkRateG i j}
   let L_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
     (1 / 4) * Real.exp (-5 + (7 / 5) * PathSample.xiPairNet (extractHyper θ) i j
@@ -1049,7 +1106,8 @@ theorem unified_linkPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t
       + (2 / 5) * θ (.linkRegimeParam i j 0 m) + (-2 / 5) * θ (.linkRegimeParam i j 4 m))
     + (1 / 4) * 20 * Real.exp (-5 + 1 * PathSample.xiPairNet (extractHyper θ) i j
       + (2 / 5) * θ (.linkRegimeParam i j 0 m) + (-2 / 5) * θ (.linkRegimeParam i j 5 m))
-  have hL_le : ∀ θ m u, PathSample.linkBlockLoad (extractHyper θ) i j m u 0 ≤ L_cap θ m := by
+  have hL_le : ∀ θ m u, PathSample.linkBlockLoad (extractHyper θ) i j m u 0 ≤
+      factor (θ (.linkRegimeParam i j 1 m)) * L_cap θ m := by
     intro θ m u; unfold PathSample.linkBlockLoad L_cap
     have hsm := softmaxLoad_le_exp (fun l : Fin 2 =>
       if l = 0 then (-6 + (7 / 5) * PathSample.xiPairNet (extractHyper θ) i j
@@ -1060,8 +1118,9 @@ theorem unified_linkPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t
           + (2 / 5) * (extractHyper θ) (.linkRegimeParam i j 2 m))
         + sigmoid ((1 / 2) * (extractHyper θ) (.linkRegimeParam i j 3 m))
           * Real.tanh (PathSample.linkGP (extractHyper θ) i j 1 u)) 0
-    have hst1 := sigmoid_mul_tanh_le_one ((1 / 2) * θ (.linkRegimeParam i j 1 m))
+    have hst1 := modulation_le ((1 / 2) * θ (.linkRegimeParam i j 1 m))
       (PathSample.linkGP (extractHyper θ) i j 0 u)
+    rw [factor, mul_left_comm, ← Real.exp_add]
     refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by norm_num)
     simp only [↓reduceIte, extractHyper, extractHyperCoord, id_eq]; linarith
   have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure
@@ -1202,7 +1261,10 @@ theorem unified_linkPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t
     (fun m => hasLaw_dynCoord_fp (.linkPauseCells i j 1 m))
     (L_cap := L_cap) (R_cap := R_cap) (E_load := fpLinkPausedLoad) (E_rate := fpLinkPausedRate)
     (fun _ _ => by dsimp only [L_cap]; positivity) (fun _ _ => by dsimp only [R_cap]; positivity)
-    fpLinkPausedLoad_nonneg fpLinkPausedRate_nonneg hL_le
+    fpLinkPausedLoad_nonneg fpLinkPausedRate_nonneg
+    (fun m θ => θ (.linkRegimeParam i j 1 m))
+    (fun m => measurable_pi_apply (.linkRegimeParam i j 1 m : HyperCoord H R))
+    (fun m => hasLaw_hyperCoord_fp (.linkRegimeParam i j 1 m)) hL_le
     (fun θ m => by
       dsimp only [L_cap, R_cap]
       have h1 := fp_exp_mul_logNorm_inv (c := 1 / 4) (d := 10 / 1000) (μ₁ := -5) (a₁ := 7 / 5)
@@ -1225,9 +1287,9 @@ theorem unified_linkPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t
       rw [h1, h2]; norm_num)
     (fun m => by dsimp only [L_cap]; have := fp_measurable_xiPairNet (R := R) i j; fun_prop)
     (fun m => by dsimp only [R_cap]; have := fp_measurable_xiPairNet (R := R) i j; fun_prop)
-    (fun m => indepFun_hyper_of_disjoint
+    (fun m => separate_of_disjoint (.linkRegimeParam i j 1 m) id measurable_id (fun _ => rfl)
       (S := {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .linkRegimeParam i j 0 m})
-      (T := Ssw) (by simp [Ssw])
+      (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal ((1 / 4) * Real.exp (-5
         + (7 / 5) * max
           ((4 / 5) * u ⟨.xiGlobalNet, Or.inl rfl⟩
@@ -1235,10 +1297,10 @@ theorem unified_linkPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t
           ((4 / 5) * u ⟨.xiGlobalNet, Or.inl rfl⟩
             + (3 / 5) * u ⟨.xiHostNet j, Or.inr (Or.inr (Or.inl rfl))⟩)
         + (2 / 5) * u ⟨.linkRegimeParam i j 0 m, Or.inr (Or.inr (Or.inr rfl))⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
-    (fun m => indepFun_hyper_of_disjoint
+      (fun _ => rfl) (by fun_prop))
+    (fun m => separate_of_disjoint (.linkRegimeParam i j 1 m) id measurable_id (fun _ => rfl)
       (S := {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .linkRegimeParam i j 0 m,
-        .linkRegimeParam i j 4 m, .linkRegimeParam i j 5 m}) (T := Ssw) (by simp [Ssw])
+        .linkRegimeParam i j 4 m, .linkRegimeParam i j 5 m}) (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal (
         (1 / 4) * 100 * Real.exp (-5
           + 1 * max
@@ -1258,19 +1320,35 @@ theorem unified_linkPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t
           + (2 / 5) * u ⟨.linkRegimeParam i j 0 m, Or.inr (Or.inr (Or.inr (Or.inl rfl)))⟩
           + (-2 / 5) * u ⟨.linkRegimeParam i j 5 m,
               Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
+      (fun _ => rfl) (by fun_prop))
     hL_int hR_int hst
 
+/-- The earlier constant-amplitude estimate follows by dropping the factor. -/
+theorem unified_linkPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j t
+          - PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (fpLinkPausedLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j s
+          < PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j t}
+      ≤ ENNReal.ofReal (fpLinkPausedRate * (t - s))) := by
+  have hq := unified_linkPaused_inc_and_jump_le_modulated (R := R) i j hst
+  exact ⟨hq.1.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpLinkPausedLoad_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst))),
+    hq.2.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpLinkPausedRate_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst)))⟩
+
 /-- **4. Full-prior `outage` increment & jump-rate bounds** over `unifiedMeasure`. -/
-theorem unified_outage_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
+theorem unified_outage_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
         (PathSample.outage (extractHyper p.1) (extractDyn p.2) i j t
           - PathSample.outage (extractHyper p.1) (extractDyn p.2) i j s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpOutageLoad * (t - s)))
+      ≤ ENNReal.ofReal (ratio * fpOutageLoad * (t - s)))
     ∧ (unifiedMeasure {p : UnifiedSpace H R |
         PathSample.outage (extractHyper p.1) (extractDyn p.2) i j s
           < PathSample.outage (extractHyper p.1) (extractDyn p.2) i j t}
-      ≤ ENNReal.ofReal (fpOutageRate * (t - s))) := by
+      ≤ ENNReal.ofReal (ratio * fpOutageRate * (t - s))) := by
   let Ssw : Set (HyperCoord H R) := {.swLinkCells i j, .swLinkRateG i j}
   let L_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
     (1 / 4) * Real.exp (-6 + 2 * PathSample.xiPairNet (extractHyper θ) i j
@@ -1280,7 +1358,8 @@ theorem unified_outage_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
       + (2 / 5) * θ (.linkRegimeParam i j 2 m) + (-2 / 5) * θ (.linkRegimeParam i j 7 m))
     + (1 / 4) * (50 / 11) * Real.exp (-6 + (8 / 5) * PathSample.xiPairNet (extractHyper θ) i j
       + (2 / 5) * θ (.linkRegimeParam i j 2 m) + (-2 / 5) * θ (.linkRegimeParam i j 8 m))
-  have hL_le : ∀ θ m u, PathSample.linkBlockLoad (extractHyper θ) i j m u 1 ≤ L_cap θ m := by
+  have hL_le : ∀ θ m u, PathSample.linkBlockLoad (extractHyper θ) i j m u 1 ≤
+      factor (θ (.linkRegimeParam i j 3 m)) * L_cap θ m := by
     intro θ m u; unfold PathSample.linkBlockLoad L_cap
     have hsm := softmaxLoad_le_exp (fun l : Fin 2 =>
       if l = 0 then (-6 + (7 / 5) * PathSample.xiPairNet (extractHyper θ) i j
@@ -1291,12 +1370,14 @@ theorem unified_outage_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
           + (2 / 5) * (extractHyper θ) (.linkRegimeParam i j 2 m))
         + sigmoid ((1 / 2) * (extractHyper θ) (.linkRegimeParam i j 3 m))
           * Real.tanh (PathSample.linkGP (extractHyper θ) i j 1 u)) 1
-    have hst1 := sigmoid_mul_tanh_le_one ((1 / 2) * (extractHyper θ) (.linkRegimeParam i j 3 m))
+    have hst1 := modulation_le ((1 / 2) * (extractHyper θ) (.linkRegimeParam i j 3 m))
       (PathSample.linkGP (extractHyper θ) i j 1 u)
+    rw [factor, mul_left_comm, ← Real.exp_add]
     refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by norm_num)
     rw [ite_eq_right (fun h0 => absurd h0 (by decide : (1 : Fin 2) ≠ 0))]
     have hg2 : (extractHyper θ) (.linkRegimeParam i j 2 m) = θ (.linkRegimeParam i j 2 m) := rfl
-    rw [hg2]; linarith
+    rw [hg2, show (extractHyper θ) (.linkRegimeParam i j 3 m) = θ (.linkRegimeParam i j 3 m) by rfl] at *
+    linarith only [hst1]
   have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure
       ≤ ENNReal.ofReal fpOutageLoad := fun m => by
     have hind : IndepFun (fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j)
@@ -1435,7 +1516,10 @@ theorem unified_outage_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
     (fun m => hasLaw_dynCoord_fp (.outageCells i j 1 m))
     (L_cap := L_cap) (R_cap := R_cap) (E_load := fpOutageLoad) (E_rate := fpOutageRate)
     (fun _ _ => by dsimp only [L_cap]; positivity) (fun _ _ => by dsimp only [R_cap]; positivity)
-    fpOutageLoad_nonneg fpOutageRate_nonneg hL_le
+    fpOutageLoad_nonneg fpOutageRate_nonneg
+    (fun m θ => θ (.linkRegimeParam i j 3 m))
+    (fun m => measurable_pi_apply (.linkRegimeParam i j 3 m : HyperCoord H R))
+    (fun m => hasLaw_hyperCoord_fp (.linkRegimeParam i j 3 m)) hL_le
     (fun θ m => by
       dsimp only [L_cap, R_cap]
       have h1 := fp_exp_mul_logNorm_inv (c := 1 / 4) (d := 30 / 1000) (μ₁ := -6) (a₁ := 2)
@@ -1458,9 +1542,9 @@ theorem unified_outage_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
       rw [h1, h2]; norm_num)
     (fun m => by dsimp only [L_cap]; have := fp_measurable_xiPairNet (R := R) i j; fun_prop)
     (fun m => by dsimp only [R_cap]; have := fp_measurable_xiPairNet (R := R) i j; fun_prop)
-    (fun m => indepFun_hyper_of_disjoint
+    (fun m => separate_of_disjoint (.linkRegimeParam i j 3 m) id measurable_id (fun _ => rfl)
       (S := {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .linkRegimeParam i j 2 m})
-      (T := Ssw) (by simp [Ssw])
+      (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal ((1 / 4) * Real.exp (-6
         + 2 * max
           ((4 / 5) * u ⟨.xiGlobalNet, Or.inl rfl⟩
@@ -1468,10 +1552,10 @@ theorem unified_outage_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
           ((4 / 5) * u ⟨.xiGlobalNet, Or.inl rfl⟩
             + (3 / 5) * u ⟨.xiHostNet j, Or.inr (Or.inr (Or.inl rfl))⟩)
         + (2 / 5) * u ⟨.linkRegimeParam i j 2 m, Or.inr (Or.inr (Or.inr rfl))⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
-    (fun m => indepFun_hyper_of_disjoint
+      (fun _ => rfl) (by fun_prop))
+    (fun m => separate_of_disjoint (.linkRegimeParam i j 3 m) id measurable_id (fun _ => rfl)
       (S := {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .linkRegimeParam i j 2 m,
-        .linkRegimeParam i j 7 m, .linkRegimeParam i j 8 m}) (T := Ssw) (by simp [Ssw])
+        .linkRegimeParam i j 7 m, .linkRegimeParam i j 8 m}) (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal (
         (1 / 4) * (100 / 3) * Real.exp (-6
           + (8 / 5) * max
@@ -1491,19 +1575,35 @@ theorem unified_outage_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
           + (2 / 5) * u ⟨.linkRegimeParam i j 2 m, Or.inr (Or.inr (Or.inr (Or.inl rfl)))⟩
           + (-2 / 5) * u ⟨.linkRegimeParam i j 8 m,
               Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
+      (fun _ => rfl) (by fun_prop))
     hL_int hR_int hst
 
+/-- The earlier constant-amplitude estimate follows by dropping the factor. -/
+theorem unified_outage_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.outage (extractHyper p.1) (extractDyn p.2) i j t
+          - PathSample.outage (extractHyper p.1) (extractDyn p.2) i j s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (fpOutageLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.outage (extractHyper p.1) (extractDyn p.2) i j s
+          < PathSample.outage (extractHyper p.1) (extractDyn p.2) i j t}
+      ≤ ENNReal.ofReal (fpOutageRate * (t - s))) := by
+  have hq := unified_outage_inc_and_jump_le_modulated (R := R) i j hst
+  exact ⟨hq.1.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpOutageLoad_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst))),
+    hq.2.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpOutageRate_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst)))⟩
+
 /-- **5. Full-prior `channelStorm` increment & jump-rate bounds** over `unifiedMeasure`. -/
-theorem unified_channelStorm_inc_and_jump_le {s t : Time} (hst : s ≤ t) :
+theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
         (PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t
           - PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpChannelStormLoad * (t - s)))
+      ≤ ENNReal.ofReal (ratio * fpChannelStormLoad * (t - s)))
     ∧ (unifiedMeasure {p : UnifiedSpace H R |
         PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s
           < PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t}
-      ≤ ENNReal.ofReal (fpChannelStormRate * (t - s))) := by
+      ≤ ENNReal.ofReal (ratio * fpChannelStormRate * (t - s))) := by
   let Ssw : Set (HyperCoord H R) := {.swChannelCells, .swChannelRateG}
   let L_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
     (1 / 4) * Real.exp (-5 + (9 / 5) * θ .xiChannel + (2 / 5) * θ (.chRegimeParam 0 m))
@@ -1638,15 +1738,21 @@ theorem unified_channelStorm_inc_and_jump_le {s t : Time} (hst : s ≤ t) :
     (L_cap := L_cap) (R_cap := R_cap) (E_load := fpChannelStormLoad) (E_rate := fpChannelStormRate)
     (fun _ _ => by dsimp only [L_cap]; positivity) (fun _ _ => by dsimp only [R_cap]; positivity)
     fpChannelStormLoad_nonneg fpChannelStormRate_nonneg
+    (fun m θ => θ (.chRegimeParam 1 m))
+    (fun m => measurable_pi_apply (.chRegimeParam 1 m : HyperCoord H R))
+    (fun m => hasLaw_hyperCoord_fp (.chRegimeParam 1 m))
     (fun θ m u => by
       dsimp only [L_cap]
-      have hst1 := sigmoid_mul_tanh_le_one ((1 / 2) * (extractHyper θ) (.chRegimeParam 1 m))
+      have hst1 := modulation_le ((1 / 2) * (extractHyper θ) (.chRegimeParam 1 m))
         (PathSample.chGP (extractHyper θ) u)
+      rw [factor, mul_left_comm, ← Real.exp_add]
       refine mul_le_mul_of_nonneg_left ((sigmoid_le_exp _).trans (Real.exp_le_exp.mpr ?_))
         (by norm_num)
       have hxi : PathSample.xiCh (extractHyper θ) = θ .xiChannel := rfl
       have hg0 : (extractHyper θ) (.chRegimeParam 0 m) = θ (.chRegimeParam 0 m) := rfl
-      rw [hxi, hg0]; linarith)
+      rw [hxi, hg0]
+      change _ * _ ≤ sigmoid (1/2 * θ (.chRegimeParam 1 m)) at hst1
+      linarith only [hst1])
     (fun θ m => by
       dsimp only [L_cap, R_cap]
       have h1 := fp_exp_mul_logNorm_inv (c := 1 / 4) (d := 45 / 1000) (μ₁ := -5) (a₁ := 9 / 5)
@@ -1658,14 +1764,14 @@ theorem unified_channelStorm_inc_and_jump_le {s t : Time} (hst : s ≤ t) :
       unfold PathSample.xiCh extractHyper extractHyperCoord; simp only [id_eq]
       rw [h1, h2]; norm_num)
     (fun m => by dsimp only [L_cap]; fun_prop) (fun m => by dsimp only [R_cap]; fun_prop)
-    (fun m => indepFun_hyper_of_disjoint
-      (S := {.xiChannel, .chRegimeParam 0 m}) (T := Ssw) (by simp [Ssw])
+    (fun m => separate_of_disjoint (.chRegimeParam 1 m) id measurable_id (fun _ => rfl)
+      (S := {.xiChannel, .chRegimeParam 0 m}) (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal ((1 / 4) * Real.exp (-5 + (9 / 5) * u ⟨.xiChannel, Or.inl rfl⟩
         + (2 / 5) * u ⟨.chRegimeParam 0 m, Or.inr rfl⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
-    (fun m => indepFun_hyper_of_disjoint
+      (fun _ => rfl) (by fun_prop))
+    (fun m => separate_of_disjoint (.chRegimeParam 1 m) id measurable_id (fun _ => rfl)
       (S := {.xiChannel, .chRegimeParam 0 m, .chRegimeParam 2 m, .chRegimeParam 3 m})
-      (T := Ssw) (by simp [Ssw])
+      (T := Ssw) (by simp [Ssw]) (by simp) (by simp [Ssw])
       (f' := fun u => ENNReal.ofReal (
         (1 / 4) * (200 / 9) * Real.exp (-5 + (7 / 5) * u ⟨.xiChannel, Or.inl rfl⟩
           + (2 / 5) * u ⟨.chRegimeParam 0 m, Or.inr (Or.inl rfl)⟩
@@ -1673,8 +1779,24 @@ theorem unified_channelStorm_inc_and_jump_le {s t : Time} (hst : s ≤ t) :
         + (1 / 4) * (20 / 7) * Real.exp (-5 + (7 / 5) * u ⟨.xiChannel, Or.inl rfl⟩
           + (2 / 5) * u ⟨.chRegimeParam 0 m, Or.inr (Or.inl rfl)⟩
           + (-2 / 5) * u ⟨.chRegimeParam 3 m, Or.inr (Or.inr (Or.inr rfl))⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
+      (fun _ => rfl) (by fun_prop))
     hL_int hR_int hst
+
+/-- The earlier constant-amplitude estimate follows by dropping the factor. -/
+theorem unified_channelStorm_inc_and_jump_le {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t
+          - PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (fpChannelStormLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s
+          < PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t}
+      ≤ ENNReal.ofReal (fpChannelStormRate * (t - s))) := by
+  have hq := unified_channelStorm_inc_and_jump_le_modulated (H := H) (R := R) hst
+  exact ⟨hq.1.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpChannelStormLoad_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst))),
+    hq.2.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
+    (mul_le_of_le_one_left fpChannelStormRate_nonneg ratio_mem.2.le) (sub_nonneg.mpr hst)))⟩
 
 /-- **6. Full-prior `macHolPaused` increment & jump-rate bounds** over `unifiedMeasure`. -/
 theorem unified_macHolPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :

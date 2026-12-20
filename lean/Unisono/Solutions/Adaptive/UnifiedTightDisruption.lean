@@ -31,10 +31,16 @@ open Unisono.Spec.StreamingWorld (fifoMax le_fifoMax)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (disruptionMoments disruptionRates
-  callbackMomentRatio callbackMomentRate)
+  callbackMomentRatio callbackMomentRate disruptionRatesAt queueModulationRatio)
 open Unisono.Solutions.Adaptive.Unified
 
+open QueueModulation (ratio ratio_mem)
+
 namespace Queue
+
+theorem queueModulationRatio_real : (queueModulationRatio : ℝ) = ratio := by
+  change Real.exp (((-63 : ℤ) : ℝ) / ((128 : ℕ) : ℝ)) = Real.exp (-63/128)
+  norm_num
 
 def load : ℝ :=
   fpHostPausedLoad + fpLinkPausedLoad + fpOutageLoad + fpMediumStormLoad + fpChannelStormLoad
@@ -765,47 +771,69 @@ private def allowance (b : ℕ) (p : UnifiedSpace H R) :=
     busy dep (outageQ dep r) 0 b p + busy dep (mediumQ dep) 0 b p +
     busy dep channelQ offset b p + spill dep b p
 
-/-- Explicit per-remote disruption allowance in frames per second. -/
+/-- Exposure in frames per second. The rate for the delayed capture
+callbacks is independent of the factor on the five network queues. -/
+def perRemoteAt (a : ℝ) :=
+  let z := disruptionRatesAt a dep.rate (B dep)
+  z.1 + z.2.1 + z.2.2
+
 def perRemote :=
   let z := disruptionRates dep.rate (B dep)
   z.1 + z.2.1 + z.2.2
 
 omit [DecidableEq H] in
-theorem perRemote_eq :
-    perRemote dep = queueRate dep load jumps +
+theorem perRemoteAt_eq (a : ℝ) :
+    perRemoteAt dep a = a * queueRate dep load jumps +
       dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep)^4) * callbackMomentRatio := by
-  unfold perRemote disruptionRates callbackMomentRate
+  unfold perRemoteAt disruptionRatesAt callbackMomentRate
   rw [disruptionMoments_real, maxClockLogRateK_eq]
   have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
   have two : (sQ 2 1 : ℝ) = 2 := (h 2 1).trans (by norm_num)
   simp only [two]
   let scale := (B dep:ℝ) * Real.exp (2 * maxClockLogRate)
-  change scale * (load / gap dep) + scale * (2*jumps) +
+  change a * (scale * (load / gap dep)) + a * (scale * (2*jumps)) +
     dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep * gap dep * (gap dep * gap dep))) * callbackMomentRatio = _
-  rw [← mul_add, show gap dep * gap dep * (gap dep * gap dep) = (gap dep)^4 by ring]
+  rw [← mul_add, ← mul_add, show gap dep * gap dep * (gap dep * gap dep) = (gap dep)^4 by ring]
   rfl
+
+omit [DecidableEq H] in
+theorem perRemote_eq :
+    perRemote dep = ratio * queueRate dep load jumps +
+      dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep)^4) * callbackMomentRatio := by
+  change perRemoteAt dep queueModulationRatio = _
+  rw [queueModulationRatio_real, perRemoteAt_eq]
 
 private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) := by
   have h := busy_rated dep (hostQ dep) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) (workMeasurable_hostPaused dep.sender)
-    (s := 0) le_rfl fpHostPausedLoad_nonneg fpHostPausedRate_nonneg
-    (fun _ _ => unified_hostPaused_inc_and_jump_le dep.sender)
+    (s := 0) le_rfl
+    (mul_nonneg ratio_mem.1.le fpHostPausedLoad_nonneg)
+    (mul_nonneg ratio_mem.1.le fpHostPausedRate_nonneg)
+    (fun _ _ => unified_hostPaused_inc_and_jump_le_modulated dep.sender)
   have l := busy_rated dep (linkQ dep r) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) (workMeasurable_linkPaused dep.sender (dep.host r))
-    (s := 0) le_rfl fpLinkPausedLoad_nonneg fpLinkPausedRate_nonneg
-    (fun _ _ => unified_linkPaused_inc_and_jump_le dep.sender (dep.host r))
+    (s := 0) le_rfl
+    (mul_nonneg ratio_mem.1.le fpLinkPausedLoad_nonneg)
+    (mul_nonneg ratio_mem.1.le fpLinkPausedRate_nonneg)
+    (fun _ _ => unified_linkPaused_inc_and_jump_le_modulated dep.sender (dep.host r))
   have o := busy_rated dep (outageQ dep r) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) (workMeasurable_outage dep.sender (dep.host r))
-    (s := 0) le_rfl fpOutageLoad_nonneg fpOutageRate_nonneg
-    (fun _ _ => unified_outage_inc_and_jump_le dep.sender (dep.host r))
+    (s := 0) le_rfl
+    (mul_nonneg ratio_mem.1.le fpOutageLoad_nonneg)
+    (mul_nonneg ratio_mem.1.le fpOutageRate_nonneg)
+    (fun _ _ => unified_outage_inc_and_jump_le_modulated dep.sender (dep.host r))
   have m := busy_rated dep (mediumQ dep) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) (workMeasurable_mediumStorm dep.sender)
-    (s := 0) le_rfl fpMediumStormLoad_nonneg fpMediumStormRate_nonneg
-    (fun _ _ => unified_mediumStorm_inc_and_jump_le dep.sender)
+    (s := 0) le_rfl
+    (mul_nonneg ratio_mem.1.le fpMediumStormLoad_nonneg)
+    (mul_nonneg ratio_mem.1.le fpMediumStormRate_nonneg)
+    (fun _ _ => unified_mediumStorm_inc_and_jump_le_modulated dep.sender)
   have c := busy_rated dep channelQ (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) workMeasurable_channelStorm
-    (s := offset) (by unfold offset; positivity) fpChannelStormLoad_nonneg fpChannelStormRate_nonneg
-    (fun _ _ => unified_channelStorm_inc_and_jump_le)
+    (s := offset) (by unfold offset; positivity)
+    (mul_nonneg ratio_mem.1.le fpChannelStormLoad_nonneg)
+    (mul_nonneg ratio_mem.1.le fpChannelStormRate_nonneg)
+    (fun _ _ => unified_channelStorm_inc_and_jump_le_modulated)
   rw [perRemote_eq]
   have hsum := Rated.add dep (Rated.add dep (Rated.add dep (Rated.add dep h l) o) m) c
   refine Rated.add dep ?_ (spill_rated dep)
@@ -927,9 +955,31 @@ theorem callbackSaving_pos : 0 < callbackSaving dep := by
   unfold speed fpDevCbJitterPow4Mean
   positivity
 
+def queueSaving := (1 - ratio) * queueRate dep load jumps
+
+omit [DecidableEq H] in
+theorem queueSaving_pos : 0 < queueSaving dep := by
+  have hb : 0 < B dep := dep.devBlockSize_pos _
+  have hg := gap_pos dep
+  have hl : 0 < load := by
+    unfold load fpHostPausedLoad fpLinkPausedLoad fpOutageLoad fpMediumStormLoad fpChannelStormLoad
+    positivity
+  have hj : 0 < jumps := by
+    unfold jumps fpHostPausedRate fpLinkPausedRate fpOutageRate fpMediumStormRate fpChannelStormRate
+    positivity
+  exact mul_pos (sub_pos.mpr ratio_mem.2) (by unfold queueRate; positivity)
+
+private theorem recover_peak (i : Fin R) :
+    ENNReal.ofReal (perRemote dep) + ENNReal.ofReal (queueSaving dep) =
+      ENNReal.ofReal (perRemoteAt dep 1) := by
+  rw [← ENNReal.ofReal_add (allowance_rated dep i).nn (queueSaving_pos dep).le,
+    perRemote_eq, perRemoteAt_eq, queueSaving]
+  congr 1
+  ring
+
 private theorem recover_moment (i : Fin R) :
     ENNReal.ofReal (perRemote dep) + ENNReal.ofReal (callbackSaving dep) =
-      ENNReal.ofReal (queueRate dep load jumps + callbackRate dep) := by
+      ENNReal.ofReal (ratio * queueRate dep load jumps + callbackRate dep) := by
   rw [← ENNReal.ofReal_add (allowance_rated dep i).nn (callbackSaving_pos dep).le,
     perRemote_eq, callbackSaving, callbackRate_eq]
   congr 1
@@ -980,11 +1030,21 @@ def analyticCap : ℝ≥0∞ :=
   let C := ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
   min C (backgroundShare dep * C + disruptionCap dep)
 
-/-- Previous width coefficient, with the same work, jump and capture limits. -/
+/-- Upper allowance before integrating the five log-load amplitudes.
+Hold the callback estimate and capture ceiling fixed. -/
+def peakModulationCap : ℝ≥0∞ :=
+  let C := ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
+  min C (backgroundShare dep * C + remoteShare dep (Queue.perRemoteAt dep 1))
+
+def modulationReduction : ℝ≥0∞ :=
+  min (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) - analyticCap dep)
+    (remoteShare dep (Queue.queueSaving dep))
+
+/-- Fourth-moment coefficient, with the same work, jump and capture limits. -/
 def fourthMomentCap : ℝ≥0∞ :=
   let C := ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
   min C (backgroundShare dep * C +
-    remoteShare dep (Queue.queueRate dep Queue.load Queue.jumps + Queue.callbackRate dep))
+    remoteShare dep (ratio * Queue.queueRate dep Queue.load Queue.jumps + Queue.callbackRate dep))
 
 /-- Only remote speakers count, and no more can be saved than the distance
 from the new coefficient to the physical ceiling. -/
@@ -999,28 +1059,34 @@ private theorem cap_add (C x y : ℝ≥0∞) :
   · rw [min_eq_right h]
   rw [min_eq_left h, min_eq_left le_self_add, min_eq_left (h.trans le_self_add)]
 
+private theorem recovery {x y : ℝ} (h : ∀ _ : Fin R,
+    ENNReal.ofReal (Queue.perRemote dep) + ENNReal.ofReal x = ENNReal.ofReal y) :
+    disruptionCap dep + remoteShare dep x = remoteShare dep y := by
+  unfold disruptionCap remoteShare
+  rw [← mul_add, ← sum_add_distrib]
+  congr 1
+  refine sum_congr rfl fun r _ => ?_
+  split
+  · exact zero_add _
+  · exact h r
+
 theorem analyticCap_add_callbackReduction :
     analyticCap dep + callbackReduction dep = fourthMomentCap dep := by
   unfold callbackReduction analyticCap fourthMomentCap
   dsimp only
-  rw [cap_add, add_assoc]
-  have he : disruptionCap dep + remoteShare dep (Queue.callbackSaving dep) =
-      remoteShare dep (Queue.queueRate dep Queue.load Queue.jumps + Queue.callbackRate dep) := by
-    unfold disruptionCap remoteShare
-    rw [← mul_add, ← sum_add_distrib]
-    congr 1
-    refine sum_congr rfl fun r _ => ?_
-    split
-    · exact zero_add _
-    · exact Queue.recover_moment dep r
-  rw [he]
+  rw [cap_add, add_assoc, recovery dep (Queue.recover_moment dep)]
 
-/-- Characterize exactly when the analytic coefficient decreases. A positive
-cutoff and positive miss weight then give a strictly smaller width. -/
-theorem callbackReduction_pos_iff :
-    0 < callbackReduction dep ↔ (∃ r, dep.host r ≠ dep.sender) ∧
+theorem analyticCap_add_modulationReduction :
+    analyticCap dep + modulationReduction dep = peakModulationCap dep := by
+  unfold modulationReduction analyticCap peakModulationCap
+  dsimp only
+  rw [cap_add, add_assoc, recovery dep (Queue.recover_peak dep)]
+
+private theorem reduction_pos_iff {x : ℝ} (hx : 0 < x) :
+    0 < min (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) - analyticCap dep)
+      (remoteShare dep x) ↔ (∃ r, dep.host r ≠ dep.sender) ∧
       analyticCap dep < ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) := by
-  rw [callbackReduction, lt_min_iff, tsub_pos_iff_lt, and_comm]
+  rw [lt_min_iff, tsub_pos_iff_lt, and_comm]
   refine and_congr_left fun _ => ⟨fun h => ?_, ?_⟩
   · by_contra! hnone
     simp [remoteShare, hnone] at h
@@ -1029,10 +1095,22 @@ theorem callbackReduction_pos_iff :
     refine ENNReal.mul_pos (ENNReal.inv_ne_zero.mpr (ENNReal.natCast_ne_top _)) ?_
     apply ne_of_gt
     refine lt_of_lt_of_le ?_ (single_le_sum (f := fun r =>
-      if dep.host r = dep.sender then (0 : ℝ≥0∞) else ENNReal.ofReal (Queue.callbackSaving dep))
+      if dep.host r = dep.sender then (0 : ℝ≥0∞) else ENNReal.ofReal x)
       (fun _ _ => zero_le) (mem_univ i))
     rw [ite_eq_right hi]
-    exact ENNReal.ofReal_pos.mpr (Queue.callbackSaving_pos dep)
+    exact ENNReal.ofReal_pos.mpr hx
+
+theorem callbackReduction_pos_iff :
+    0 < callbackReduction dep ↔ (∃ r, dep.host r ≠ dep.sender) ∧
+      analyticCap dep < ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) :=
+  reduction_pos_iff dep (Queue.callbackSaving_pos dep)
+
+/-- The two reductions have the same strictness criterion, including
+an empty deployment or an allowance already at the capture ceiling. -/
+theorem modulationReduction_pos_iff :
+    0 < modulationReduction dep ↔ (∃ r, dep.host r ≠ dep.sender) ∧
+      analyticCap dep < ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) :=
+  reduction_pos_iff dep (Queue.queueSaving_pos dep)
 
 variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 
