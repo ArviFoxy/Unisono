@@ -301,16 +301,49 @@ def chooseReachable (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (rows : Fin R → List K) (tgt : K) : Fin R → K :=
   chooseIndexedLevels cfg p rows tgt (reachableIndex cfg p prev)
 
-/-- Keep offers and prices fixed while changing the scoring window.
-The search loss compares the best available choice with the best
-reachable command. Descent loss compares the latter with the unrestricted
-grid. Neither term is a counterfactual change in closed-loop playback. -/
+/-- Let each speaker pick its own cap. The cap rule uses `lower`
+to bound proposals from below. Projection always uses the actual
+previous command, even when evaluating a relaxed lower endpoint. -/
+def chooseIndependentCaps (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev lower : List (Fin R × K)) (best : Fin R → K)
+    (rows : Fin R → List K) (tgt : K) : Fin R → K :=
+  let g := max 1 p.knobs.latGrid
+  let project := reachableIndex cfg p prev
+  chooseIndexedLevels cfg p rows tgt fun r j =>
+    project r (gridFloorIdx g p.knobs.maxLat (cappedLevels p lower best j r))
+
+/-- Minimum with separate caps and minimum after also dropping the old
+lower endpoints. The incumbent is available as a whole vector in both. -/
+structure CapMinima (K : Type) where
+  independent : K
+  ceiling : K
+
+def capMinima [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (best base : Fin R → K)
+    (rows : Fin R → List K) (tgt : K) : CapMinima K :=
+  -- Materialize each winner once before iterating over sync anchors.
+  let rs := List.finRange R
+  let table := rs.map rows
+  let score := fun x => evalBayesErmScoreList cfg p table tgt (rs.map x)
+  let keep := score (projectOffer cfg p prev base)
+  let minimum := fun lower =>
+    sMin keep (score (chooseIndependentCaps cfg p prev lower best rows tgt))
+  let independent := minimum prev
+  ⟨independent, if prev.isEmpty then independent else minimum []⟩
+
+/-- Each relaxation keeps the same receipts, incumbent and projection.
+The signed price correction removes fees before pricing late blocks. -/
 structure MenuLoss (K : Type) where
   regret : K
   priceShift : K
-  search : K
+  commonCap : K
+  lowerEndpoint : K
+  forecastCeiling : K
   descent : K
   beforeMargin : K
+
+def MenuLoss.search (loss : MenuLoss K) : K :=
+  sAdd loss.commonCap (sAdd loss.lowerEndpoint loss.forecastCeiling)
 
 def MenuLoss.restriction (loss : MenuLoss K) : K :=
   sAdd loss.search loss.descent
@@ -322,7 +355,8 @@ def MenuLoss.score (loss : MenuLoss K) (benchmark ranking : K) : K :=
 
 def menuLoss (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (best base raw : Fin R → K)
-    (forecast future : (Fin R → K) → K) (winnerFee reachable benchmark : K) : MenuLoss K :=
+    (forecast future : (Fin R → K) → K) (winnerFee : K) (caps : CapMinima K)
+    (reachable benchmark : K) : MenuLoss K :=
   let incumbent := proposalPrice cfg p renewal prev best base forecast
   let delivered := fun x => future (projectOffer cfg p prev x)
   let shift := fun x => sSub (delivered x) (forecast x)
@@ -331,7 +365,9 @@ def menuLoss (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
   let priced := menuMinimum p prev best base incumbent (capPrice cfg p renewal prev) delivered
   ⟨sSub (sAdd (delivered raw) winnerFee) priced,
    sSub (sSub priced available) winnerFee,
-   sSub available reachable,
+   sSub available caps.independent,
+   sSub caps.independent caps.ceiling,
+   sSub caps.ceiling reachable,
    sSub reachable benchmark,
    sSub (shift raw) (unpriced shift)⟩
 

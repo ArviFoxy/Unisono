@@ -5117,22 +5117,35 @@ theorem levelSpread_le (p : DerivedParams ℝ) (x : Fin R → ℝ) (a : ℝ)
   rw [foldl_sum_finRange, syncAt_eq, syncAt_eq, ← Finset.mul_sum, ← Finset.mul_sum]
   exact mul_le_mul_of_nonneg_left (sum_sq_sub_mean_le x a) hs
 
-/-- Taking the larger of a proposal and a speaker's floor can retain
-either separation. It never adds the two separations together. -/
+/-- Sorting two vectors and their anchors together never increases the
+total sync penalty. Oppositely ordered pairs save twice the product
+of their separations, scaled by the sync weight. -/
+theorem syncAt_submodular (p : DerivedParams ℝ) (x y : Fin R → ℝ) (a b : ℝ)
+    (hs : 0 ≤ p.weights.sync) :
+    syncAt p (x ⊓ y) (min a b) + syncAt p (x ⊔ y) (max a b) ≤
+      syncAt p x a + syncAt p y b := by
+  simp only [syncAt_eq, ← Finset.sum_add_distrib]
+  refine Finset.sum_le_sum fun r _ => ?_
+  rw [← mul_add, ← mul_add]
+  refine mul_le_mul_of_nonneg_left ?_ hs
+  change (min (x r) (y r) - min a b)^2 + (max (x r) (y r) - max a b)^2 ≤ _
+  rcases le_total (x r) (y r) with h | h <;> rcases le_total a b with g | g
+  · rw [min_eq_left h, max_eq_right h, min_eq_left g, max_eq_right g]
+  · rw [min_eq_left h, max_eq_right h, min_eq_right g, max_eq_left g]
+    linarith only [mul_nonneg (sub_nonneg.mpr h) (sub_nonneg.mpr g)]
+  · rw [min_eq_right h, max_eq_left h, min_eq_left g, max_eq_right g]
+    linarith only [mul_nonneg (sub_nonneg.mpr h) (sub_nonneg.mpr g)]
+  · rw [min_eq_right h, max_eq_left h, min_eq_right g, max_eq_left g, add_comm]
+
+private theorem syncAt_nonneg (p : DerivedParams ℝ) (x : Fin R → ℝ) (a : ℝ)
+    (hs : 0 ≤ p.weights.sync) : 0 ≤ syncAt p x a := by
+  rw [syncAt_eq]
+  exact Finset.sum_nonneg fun _ _ => mul_nonneg hs (sq_nonneg _)
+
 theorem syncAt_max_le (p : DerivedParams ℝ) (x y : Fin R → ℝ) (a b : ℝ)
     (hs : 0 ≤ p.weights.sync) :
-    syncAt p (fun r => max (x r) (y r)) (max a b) ≤ syncAt p x a + syncAt p y b := by
-  rw [syncAt_eq, syncAt_eq, syncAt_eq, ← Finset.sum_add_distrib]
-  refine Finset.sum_le_sum fun r _ => ?_
-  rw [← mul_add]
-  refine mul_le_mul_of_nonneg_left ?_ hs
-  rw [← sq_abs (max _ _ - max _ _)]
-  refine (pow_le_pow_left₀ (abs_nonneg _) (abs_max_sub_max_le_max _ _ _ _) 2).trans ?_
-  rcases le_total |x r - a| |y r - b| with h | h
-  · rw [max_eq_right h, sq_abs]
-    exact le_add_of_nonneg_left (sq_nonneg _)
-  · rw [max_eq_left h, sq_abs]
-    exact le_add_of_nonneg_right (sq_nonneg _)
+    syncAt p (fun r => max (x r) (y r)) (max a b) ≤ syncAt p x a + syncAt p y b :=
+  (le_add_of_nonneg_left (syncAt_nonneg p _ _ hs)).trans (syncAt_submodular p x y a b hs)
 
 private theorem gridSpread_spec (p : DerivedParams ℝ) (x : Fin R → ℝ) :
     let g := max 1 p.knobs.latGrid
@@ -5142,15 +5155,25 @@ private theorem gridSpread_spec (p : DerivedParams ℝ) (x : Fin R → ℝ) :
   let price := fun j => syncAt p x (gridPoint g p.knobs.maxLat j)
   exact ⟨(cheapestCap g price).1, cheapestCap_spec g price⟩
 
+/-- The same inequality holds after each command optimizes its own
+anchor. The two ordered anchors remain feasible on the finite grid. -/
+theorem gridSpread_submodular (p : DerivedParams ℝ) (x y : Fin R → ℝ)
+    (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    gridSpread p (x ⊓ y) + gridSpread p (x ⊔ y) ≤ gridSpread p x + gridSpread p y := by
+  obtain ⟨a, ha, ex, _⟩ := gridSpread_spec p x
+  obtain ⟨b, hb, ey, _⟩ := gridSpread_spec p y
+  obtain ⟨_, _, _, lo⟩ := gridSpread_spec p (x ⊓ y)
+  obtain ⟨_, _, _, hi⟩ := gridSpread_spec p (x ⊔ y)
+  refine (add_le_add (lo (min a b) (le_trans (min_le_left ..) ha)) (hi _ (max_le ha hb))).trans ?_
+  rw [(drain_grid_mono p hm).map_min, (drain_grid_mono p hm).map_max, ex, ey]
+  exact syncAt_submodular p x y _ _ hs
+
 theorem gridSpread_max_le (p : DerivedParams ℝ) (x y : Fin R → ℝ)
     (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     gridSpread p (fun r => max (x r) (y r)) ≤ gridSpread p x + gridSpread p y := by
-  obtain ⟨a, ha, ex, _⟩ := gridSpread_spec p x
-  obtain ⟨b, hb, ey, _⟩ := gridSpread_spec p y
-  obtain ⟨_, _, _, bound⟩ := gridSpread_spec p (fun r => max (x r) (y r))
-  refine (bound _ (max_le ha hb)).trans ?_
-  rw [(drain_grid_mono p hm).map_max, ex, ey]
-  exact syncAt_max_le p x y _ _ hs
+  obtain ⟨_, _, e, _⟩ := gridSpread_spec p (x ⊓ y)
+  exact (le_add_of_nonneg_left ((syncAt_nonneg p _ _ hs).trans_eq e.symm)).trans
+    (gridSpread_submodular p x y hm hs)
 
 /-- The minimizing anchor depends only on the command vector. Keep its
 exact cost when a per-speaker floor moves the deadlines apart. -/

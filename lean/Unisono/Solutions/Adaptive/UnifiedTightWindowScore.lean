@@ -293,6 +293,100 @@ def gridCommands (p : DerivedParams ℝ) (R : ℕ) : Set (Fin R → ℝ) :=
   {x | ∃ j : Fin R → ℕ, ∀ r,
     x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (j r) ∧ j r ≤ max 1 p.knobs.latGrid}
 
+/-- Sorting two commands coordinatewise keeps every coordinate on
+the same grid. In particular this allows ties and repeated indices. -/
+theorem gridCommands_pair (p : DerivedParams ℝ) (x y : Fin R → ℝ) (hm : 0 < p.knobs.maxLat)
+    (hx : x ∈ gridCommands p R) (hy : y ∈ gridCommands p R) :
+    x ⊓ y ∈ gridCommands p R ∧ x ⊔ y ∈ gridCommands p R := by
+  obtain ⟨i,hi⟩ := hx
+  obtain ⟨j,hj⟩ := hy
+  have h := drain_grid_mono p hm.le
+  refine ⟨⟨fun r => min (i r) (j r), fun r => ?_⟩,⟨fun r => max (i r) (j r), fun r => ?_⟩⟩
+  · change min (x r) (y r) = _ ∧ _
+    rw [(hi r).1, (hj r).1]
+    exact ⟨h.map_min.symm, (min_le_left ..).trans (hi r).2⟩
+  · change max (x r) (y r) = _ ∧ _
+    rw [(hi r).1, (hj r).1]
+    exact ⟨h.map_max.symm, max_le (hi r).2 (hj r).2⟩
+
+omit [DecidableEq H] in
+/-- Each coordinate of the projection is monotone in its own command
+and independent of all other commands at this decision. -/
+theorem projectOffer_pair (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x y : Fin R → ℝ) :
+    let P := projectOffer cfg p prev
+    P (x ⊓ y) = P x ⊓ P y ∧ P (x ⊔ y) = P x ⊔ P y := by
+  dsimp only [projectOffer]
+  split
+  · exact ⟨rfl,rfl⟩
+  have h (r : Fin R) : Monotone (fun z : ℝ => max z (gridSnap p (drainFloor p prev r))) :=
+    fun _ _ h => max_le_max h le_rfl
+  exact ⟨funext fun r => (h r).map_min, funext fun r => (h r).map_max⟩
+
+/-- The projected score is submodular for *any* table of receipts or
+forecasts. Per-speaker terms are merely permuted. The common anchor is
+reoptimized after sorting the two commands. -/
+theorem projectedScore_submodular (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
+    (x y : Fin R → ℝ) (hx : x ∈ gridCommands p R) (hy : y ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let P := projectOffer cfg p prev
+    let D := fun z => evalBayesErmScore cfg p q tgt (P z)
+    D (x ⊓ y) + D (x ⊔ y) ≤ D x + D y := by
+  intro P D
+  let w := p.weights
+  let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+  let f := fun r z => w.latency * z + w.tracking * (z - tgt)^2 +
+    pen * (q r).getD (gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat z) 1
+  have parts (z) (hz : z ∈ gridCommands p R) :
+      D z = gridSpread p (P z) + ∑ r, f r (P z r) := by
+    obtain ⟨_,h⟩ := hz
+    obtain ⟨j,hj⟩ := projectOffer_grid_mem cfg p prev z h
+    refine (evalBayesErmScore_split cfg p q tgt hj hm hs).trans (congrArg (_ + ·) ?_)
+    refine Finset.sum_congr rfl fun r _ => ?_
+    dsimp only [f, P]
+    rw [(hj r).1, gridFloorIdx_gridPoint hm (hj r).2]
+  obtain ⟨hl,hh⟩ := gridCommands_pair p x y hm hx hy
+  obtain ⟨lo,hi⟩ : P (x ⊓ y) = P x ⊓ P y ∧ P (x ⊔ y) = P x ⊔ P y :=
+    projectOffer_pair cfg p prev x y
+  rw [parts _ hl, parts _ hh, parts _ hx, parts _ hy, lo, hi, add_add_add_comm,
+      add_add_add_comm (gridSpread p (P x)), ← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
+  refine add_le_add (gridSpread_submodular p _ _ hm.le hs) (le_of_eq ?_)
+  refine Finset.sum_congr rfl fun r _ => ?_
+  change f r (min (P x r) (P y r)) + f r (max (P x r) (P y r)) = _
+  rcases le_total (P x r) (P y r) with h | h
+  · rw [min_eq_left h, max_eq_right h]
+  · rw [min_eq_right h, max_eq_left h, add_comm]
+
+/-- A single certificate for both the unrestricted proposals and the
+cap family. The index map is checked against the live projection before
+any use of the score table. -/
+private theorem projected_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
+    (raw : (Fin R → ℕ) → Fin R → ℝ) (idx : Fin R → ℕ → ℕ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (proj : ∀ k : Fin R → ℕ, (∀ r, k r ≤ max 1 p.knobs.latGrid) → ∀ r,
+      projectOffer cfg p prev (raw k) r =
+        gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (idx r (k r)) ∧
+        idx r (k r) ≤ max 1 p.knobs.latGrid) :
+    let x := chooseIndexedLevels cfg p q tgt idx
+    let score := evalBayesErmScore cfg p q tgt
+    let choices := raw '' {k | ∀ r, k r ≤ max 1 p.knobs.latGrid}
+    x ∈ projectOffer cfg p prev '' choices ∧
+      ∀ y ∈ choices, score x ≤ score (projectOffer cfg p prev y) := by
+  intro x score choices
+  let g := max 1 p.knobs.latGrid
+  have hi (r j) (hj : j ≤ g) : idx r j ≤ g := (proj (fun _ => j) (fun _ => hj) r).2
+  obtain ⟨j,hj,h⟩ := chooseIndexedLevels_spec cfg p q tgt idx hi hm hs
+  constructor
+  · have hb (r) : j r ≤ g := (hj r).2
+    exact ⟨_, ⟨j,hb,rfl⟩, funext fun r => (proj j hb r).1.trans (hj r).1.symm⟩
+  rintro _ ⟨k,hk,rfl⟩
+  obtain ⟨a,ha,e,_⟩ := evalBayesErmScore_grid_eq cfg p q tgt
+    (jLv := fun r => idx r (k r)) (proj k hk) hm hs
+  refine (h a ha k hk).trans_eq (Eq.trans ?_ e.symm)
+  exact Finset.sum_congr rfl fun r _ => by rw [(proj k hk r).1]
+
 /-- The constrained search attains the least score in the image of
 the full grid under the actual limiter. This holds for an arbitrary
 table, including forecasts and subsequent physical receipts. -/
@@ -306,22 +400,17 @@ theorem chooseReachable_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
   intro x score
   let g := max 1 p.knobs.latGrid
   let pt := gridPoint g p.knobs.maxLat
-  let idx := reachableIndex cfg p prev
-  have hi (r k) (hk : k ≤ g) : idx r k ≤ g :=
-    (reachableIndex_grid cfg p prev hm (fun _ => pt k) (j := fun _ => k)
-      (fun _ => ⟨rfl,hk⟩) r).2
-  obtain ⟨j,hj,h⟩ := chooseIndexedLevels_spec cfg p q tgt idx hi hm hs
-  constructor
-  · let y := fun r => pt (j r)
-    have hy (r) : y r = pt (j r) ∧ j r ≤ g := ⟨rfl, (hj r).2⟩
-    exact ⟨y, ⟨j,hy⟩, funext fun r =>
-      (reachableIndex_grid cfg p prev hm y hy r).1.trans (hj r).1.symm⟩
-  rintro y ⟨k,hk⟩
-  have hy := reachableIndex_grid cfg p prev hm y hk
-  obtain ⟨a,ha,e,_⟩ := evalBayesErmScore_grid_eq cfg p q tgt
-    (jLv := fun r => idx r (k r)) hy hm hs
-  refine (h a ha k (fun r => (hk r).2)).trans_eq (Eq.trans ?_ e.symm)
-  exact Finset.sum_congr rfl fun r _ => by rw [(hy r).1]
+  let raw := fun (k : Fin R → ℕ) r => pt (k r)
+  have e : gridCommands p R = raw '' {k | ∀ r, k r ≤ g} := by
+    ext y
+    constructor
+    · rintro ⟨j,hj⟩
+      exact ⟨j, fun r => (hj r).2, funext fun r => (hj r).1.symm⟩
+    · rintro ⟨j,hj,rfl⟩
+      exact ⟨j, fun r => ⟨rfl,hj r⟩⟩
+  rw [e]
+  exact projected_minimum cfg p prev q tgt raw (reachableIndex cfg p prev) hm hs
+    (fun k hk => reachableIndex_grid cfg p prev hm (raw k) (j := k) fun r => ⟨rfl,hk r⟩)
 
 /-- Hindsight cannot gain from the limiter. Every feasible choice
 remains on the same grid, even when a floor is fractional. -/
@@ -834,5 +923,128 @@ theorem chosen_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 end
 
 end FirstFill
+
+/-! ## Separate caps on the same physical receipts -/
+
+/-- Apply the sender's existing cap rule separately at each speaker. -/
+def separateLevels (p : DerivedParams ℝ) (lower : List (Fin R × ℝ))
+    (best : Fin R → ℝ) (k : Fin R → ℕ) : Fin R → ℝ :=
+  fun r => cappedLevels p lower best (k r) r
+
+def separateOffers (p : DerivedParams ℝ) (lower : List (Fin R × ℝ))
+    (best base : Fin R → ℝ) : Set (Fin R → ℝ) :=
+  insert base (separateLevels p lower best '' {k | ∀ r, k r ≤ max 1 p.knobs.latGrid})
+
+/-- Remove the old lower endpoints while keeping the forecast ceilings
+and the incumbent. The actual descent limiter still applies to every choice. -/
+def ceilingOffers (p : DerivedParams ℝ) (best base : Fin R → ℝ) : Set (Fin R → ℝ) :=
+  insert base {x | x ∈ gridCommands p R ∧ ∀ r, x r ≤ best r}
+
+private theorem separateLevels_grid (p : DerivedParams ℝ) (lower : List (Fin R × ℝ))
+    (best : Fin R → ℝ)
+    (hc : ∀ j ≤ max 1 p.knobs.latGrid, cappedLevels p lower best j ∈ gridCommands p R)
+    (k : Fin R → ℕ) (hk : ∀ r, k r ≤ max 1 p.knobs.latGrid) :
+    separateLevels p lower best k ∈ gridCommands p R := by
+  choose i hi using fun r => hc (k r) (hk r)
+  exact ⟨fun r => i r r, fun r => hi r r⟩
+
+theorem separateOffers_subset_ceiling (p : DerivedParams ℝ) (lower : List (Fin R × ℝ))
+    (best base : Fin R → ℝ)
+    (hc : ∀ j ≤ max 1 p.knobs.latGrid, cappedLevels p lower best j ∈ gridCommands p R) :
+    separateOffers p lower best base ⊆ ceilingOffers p best base := by
+  rintro _ (rfl | ⟨k,hk,rfl⟩)
+  · exact Set.mem_insert _ _
+  exact Set.mem_insert_of_mem _ ⟨separateLevels_grid p lower best hc k hk,
+    fun _ => min_le_left _ _⟩
+
+theorem separateOffers_empty (p : DerivedParams ℝ) (best base : Fin R → ℝ)
+    (hm : 0 < p.knobs.maxLat)
+    (hc : ∀ j ≤ max 1 p.knobs.latGrid, cappedLevels p [] best j ∈ gridCommands p R) :
+    separateOffers p [] best base = ceilingOffers p best base := by
+  refine Set.Subset.antisymm (separateOffers_subset_ceiling p [] best base hc) ?_
+  rintro x (rfl | ⟨⟨k,hk⟩,hle⟩)
+  · exact Set.mem_insert _ _
+  refine Set.mem_insert_of_mem _ ⟨k, fun r => (hk r).2, funext fun r => ?_⟩
+  unfold separateLevels
+  rw [FirstFill.empty_cap p best hm (hk r).2]
+  exact (congrArg (min (best r)) (hk r).1.symm).trans (min_eq_right (hle r))
+
+/-- The independent search uses the same projection as the sender.
+Only the lower endpoint of the cap family is allowed to vary. -/
+theorem chooseIndependentCaps_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev lower : List (Fin R × ℝ)) (best : Fin R → ℝ) (q : Fin R → List ℝ) (tgt : ℝ)
+    (hc : ∀ j ≤ max 1 p.knobs.latGrid, cappedLevels p lower best j ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let x := chooseIndependentCaps cfg p prev lower best q tgt
+    let score := evalBayesErmScore cfg p q tgt
+    let choices := separateLevels p lower best '' {k | ∀ r, k r ≤ max 1 p.knobs.latGrid}
+    x ∈ projectOffer cfg p prev '' choices ∧
+      ∀ y ∈ choices, score x ≤ score (projectOffer cfg p prev y) := by
+  intro x score choices
+  let g := max 1 p.knobs.latGrid
+  let pt := gridPoint g p.knobs.maxLat
+  let idx := fun r j => reachableIndex cfg p prev r
+    (gridFloorIdx g p.knobs.maxLat (cappedLevels p lower best j r))
+  have proj (k : Fin R → ℕ) (hk : ∀ r, k r ≤ g) (r) :
+      projectOffer cfg p prev (separateLevels p lower best k) r = pt (idx r (k r)) ∧
+      idx r (k r) ≤ g := by
+    let y := separateLevels p lower best k
+    obtain ⟨j,hj⟩ := separateLevels_grid p lower best hc k hk
+    have e : idx r (k r) = reachableIndex cfg p prev r (j r) := by
+      change reachableIndex cfg p prev r (gridFloorIdx g p.knobs.maxLat
+        (separateLevels p lower best k r)) = _
+      rw [(hj r).1, gridFloorIdx_gridPoint hm (hj r).2]
+    rw [e]
+    exact reachableIndex_grid cfg p prev hm y hj r
+  exact projected_minimum cfg p prev q tgt (separateLevels p lower best) idx hm hs proj
+
+private theorem independent_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev lower : List (Fin R × ℝ)) (best base : Fin R → ℝ)
+    (q : Fin R → List ℝ) (tgt : ℝ)
+    (hc : ∀ j ≤ max 1 p.knobs.latGrid, cappedLevels p lower best j ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let score := evalBayesErmScore cfg p q tgt
+    let d := fun x => score (projectOffer cfg p prev x)
+    IsLeast (d '' separateOffers p lower best base)
+      (min (d base) (score (chooseIndependentCaps cfg p prev lower best q tgt))) := by
+  intro score d
+  let x := chooseIndependentCaps cfg p prev lower best q tgt
+  obtain ⟨⟨y,hy,e⟩,h⟩ := chooseIndependentCaps_minimum cfg p prev lower best q tgt hc hm hs
+  constructor
+  · rcases le_total (d base) (score x) with hle | hle
+    · exact ⟨base, Set.mem_insert _ _, (min_eq_left hle).symm⟩
+    · exact ⟨y, Set.mem_insert_of_mem _ hy, (congrArg score e).trans (min_eq_right hle).symm⟩
+  rintro _ ⟨z,hz,rfl⟩
+  rcases hz with rfl | hz
+  · exact min_le_left _ _
+  exact (min_le_right _ _).trans (h _ hz)
+
+/-- Retaining the incumbent gives attained minima over nested sets.
+The shared anchor may change at either step. -/
+theorem capMinima_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (q : Fin R → List ℝ) (tgt : ℝ)
+    (hc : ∀ lower, ∀ j ≤ max 1 p.knobs.latGrid,
+      cappedLevels p lower best j ∈ gridCommands p R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let c := capMinima cfg p prev best base q tgt
+    let d := fun x => evalBayesErmScore cfg p q tgt (projectOffer cfg p prev x)
+    IsLeast (d '' separateOffers p prev best base) c.independent ∧
+      IsLeast (d '' ceilingOffers p best base) c.ceiling ∧ c.ceiling ≤ c.independent := by
+  intro c d
+  have h (lower) := independent_isLeast cfg p prev lower best base q tgt (hc lower) hm hs
+  have hi : IsLeast (d '' separateOffers p prev best base) c.independent := by
+    simp only [c, capMinima, evalBayesErmScoreList_eq]
+    exact h prev
+  have he : IsLeast (d '' ceilingOffers p best base) c.ceiling := by
+    rw [← separateOffers_empty p best base hm (hc [])]
+    simp only [c, capMinima, evalBayesErmScoreList_eq]
+    split
+    next hnil =>
+      have eq := List.isEmpty_iff.mp hnil
+      subst prev
+      exact h []
+    · exact h []
+  obtain ⟨x,hx,ex⟩ := hi.1
+  exact ⟨hi,he,he.2 ⟨x,separateOffers_subset_ceiling p prev best base (hc prev) hx,ex⟩⟩
 
 end Unisono.Solutions.Tight

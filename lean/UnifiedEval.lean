@@ -2241,9 +2241,10 @@ structure WindowAudit where
   pricedLateCap : Float := 0
   winningFee : Float := 0
   limiterShift : Float := 0
-  menu : MenuLoss Float := ⟨0,0,0,0,0⟩
+  menu : MenuLoss Float := ⟨0,0,0,0,0,0,0⟩
   openingRegret : Float := 0
   openingRestriction : Float := 0
+  openingCommonCap : Float := 0
   pricedFrames : Float := 0
   outsideFrames : Float := 0
   scoreSaved : Float := 0
@@ -2303,6 +2304,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut menu := ({} : WindowAudit).menu
   let mut openingRegret := 0.0
   let mut openingRestriction := 0.0
+  let mut openingCommonCap := 0.0
   let mut failures := 0
   let mut matchedLate := 0
   let mut handoverLate := 0
@@ -2496,9 +2498,11 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let fee := selectedFee credit incumbent stepPrice
     let excess := offerExcess opt fee (score best) (score grid) (score d.raw)
     let later := fun lv => evalBayesErmScoreList cfg p future d.target ((List.finRange R).map lv)
-    let reachable := chooseReachable cfg p d.previous (fun r => future.getD r.val []) d.target
+    let rows := fun r : Fin R => future.getD r.val []
+    let reachable := chooseReachable cfg p d.previous rows d.target
+    let caps := capMinima cfg p d.previous proposed statusQuo rows d.target
     let loss := menuLoss cfg p d.renewal d.previous proposed statusQuo raw forecast later fee
-      (later reachable) v.alternative
+      caps (later reachable) v.alternative
     let net := excess + prior + reporting + drift - v.rejected + lift
     let lateLimit := loss.score v.alternative loss.regret - timely
     let pricedLimit := lateBudget priced v.alternative command
@@ -2518,7 +2522,9 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let compareTol := 1e-8 * (1 + opt.abs + (score base).abs + incumbent.abs)
     let err := compareTol + tol
     unless loss.regret.isFinite && loss.search.isFinite && loss.descent.isFinite &&
-        loss.beforeMargin.isFinite && -err ≤ loss.search && -err ≤ loss.descent &&
+        loss.beforeMargin.isFinite && -err ≤ loss.descent &&
+        -err ≤ loss.commonCap && -err ≤ loss.lowerEndpoint && -err ≤ loss.forecastCeiling &&
+        (!d.previous.isEmpty || loss.lowerEndpoint.abs ≤ err) &&
         (!(d.previous.isEmpty || allowDownwardJump cfg p) || loss.descent.abs ≤ err) &&
         (lateLimit - lateBudget net v.alternative command).abs ≤ err &&
         -err ≤ loss.regret && loss.regret ≤ loss.beforeMargin + err &&
@@ -2557,11 +2563,13 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     lateCap := lateCap + f*lateLimit
     pricedLateCap := pricedLateCap + f*pricedLimit
     menu := ⟨menu.regret + f*loss.regret, menu.priceShift + f*loss.priceShift,
-      menu.search + f*loss.search, menu.descent + f*loss.descent,
+      menu.commonCap + f*loss.commonCap, menu.lowerEndpoint + f*loss.lowerEndpoint,
+      menu.forecastCeiling + f*loss.forecastCeiling, menu.descent + f*loss.descent,
       menu.beforeMargin + f*loss.beforeMargin⟩
     if d.previous.isEmpty then
       openingRegret := openingRegret + f*loss.regret
       openingRestriction := openingRestriction + f*loss.restriction
+      openingCommonCap := openingCommonCap + f*loss.commonCap
     winningFee := winningFee + f*fee
     limiterShift := limiterShift + f*(score grid - score d.raw)
     scoreSaved := scoreSaved + f*saved
@@ -2611,7 +2619,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let perSecond := cfg.rate / ((w.stop-w.warm)*R.toFloat)
   let prefixScale := w.stop * R.toFloat
   return ⟨acc,uncovered,priorCap,excludedPrior,intervalCap,directBound,rawGap,floorCap,gridShift,fractionalShift,retained,heldDelay,
-    lateDebit,max 0 lateCap,pricedLateCap,winningFee,limiterShift,menu,openingRegret,openingRestriction,
+    lateDebit,max 0 lateCap,pricedLateCap,winningFee,limiterShift,menu,openingRegret,openingRestriction,openingCommonCap,
     scale*(max 0 limit),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
     bufferPrice,jumpGain,switchCap,paidTotal,paidTail,proposalReserve,renewalCredit,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
@@ -3604,7 +3612,26 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       cost clipped == 6 && cost reachable == 2 && reachable 0 == 1 && reachable 1 == 1 &&
       separate 0 == 1 && separate 1 == 0)
     "reoptimize the common anchor after a peer hits its descent limit"
-  let only := menuLoss cfg slow 0 [] zero zero zero (fun _ => 7) (fun _ => 11) 0 3 3
+  -- One speaker needs the full second. The other can start now.
+  -- A common cap pays for both. Independent caps pay for only one.
+  let uncoupled := {locked with weights := {locked.weights with sync := 0}}
+  let uneven := fun r : Fin 2 => if r == 0 then [1.0,1.0,0.0] else [0.0,0.0,0.0]
+  let high := fun _ : Fin 2 => (1 : Float)
+  let full : List (Fin 2 × Float) := [(0,1),(1,1)]
+  let per := capMinima cfg uncoupled [] high high uneven 0
+  let joint := menuMinimum uncoupled [] high high 0 (fun _ => 0)
+    (evalBayesErmScore cfg uncoupled uneven 0)
+  let held := capMinima cfg {uncoupled with weights := {uncoupled.weights with missed := 0}}
+    full high high rows 0
+  let blocked := capMinima cfg uncoupled full high high rows 0
+  let capped := capMinima cfg uncoupled [] zero zero uneven 0
+  let retained := capMinima cfg uncoupled [] zero (fun r => if r == 0 then 1 else 0) uneven 0
+  check (joint == 2 && per.independent == 1 && per.ceiling == 1 &&
+      held.independent == 2 && held.ceiling == 0 &&
+      blocked.independent == 2 && blocked.ceiling == 2 &&
+      capped.ceiling > per.ceiling && retained.independent == 1 && retained.ceiling == 1)
+    "separate shared caps, old endpoints and forecast ceilings while retaining the incumbent and limiter"
+  let only := menuLoss cfg slow 0 [] zero zero zero (fun _ => 7) (fun _ => 11) 0 ⟨9,9⟩ 3 3
   let testMenu := menuMinimum slow [] zero (fun _ => 1)
   check (only.regret == 0 && only.search == 8 && only.descent == 0 && only.beforeMargin == 0 &&
       only.score 3 only.regret == 11 &&
@@ -5649,6 +5676,13 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"  reachable grid, search {mean (·.audit.menu.search)} " ++
       s!"descent {mean (·.audit.menu.descent)} " ++
       s!"search after opening {mean (fun t => t.audit.menu.search - t.audit.openingRestriction)}")
+    IO.println (s!"  offer range, common cap {mean (·.audit.menu.commonCap)} " ++
+      s!"old endpoint {mean (·.audit.menu.lowerEndpoint)} " ++
+      s!"forecast ceiling {mean (·.audit.menu.forecastCeiling)}")
+    IO.println (s!"  offer range, opening common cap {mean (·.audit.openingCommonCap)} " ++
+      s!"opening ceiling {mean (fun t => t.audit.openingRestriction - t.audit.openingCommonCap)} " ++
+      s!"later ceiling {mean (fun t => t.audit.menu.forecastCeiling -
+        (t.audit.openingRestriction - t.audit.openingCommonCap))}")
     IO.println (s!"  fixed offers at opening, regret {mean (·.audit.openingRegret)} " ++
       s!"restriction {mean (·.audit.openingRestriction)}")
     IO.println s!"  hysteresis {term (·.hysteresis)} prior {term (·.prior)} reporting {term (·.reporting)}"

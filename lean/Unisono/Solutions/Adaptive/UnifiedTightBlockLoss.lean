@@ -990,22 +990,25 @@ def MenuLoss.Margins (loss : MenuLoss ℝ) (offers : Set ((Fin R → ℝ) × ℝ
     IsGreatest ((fun a => shift raw - shift a.1 - margin a) '' offers) loss.regret ∧
     0 ≤ loss.regret ∧ loss.regret ≤ loss.beforeMargin ∧
     0 ≤ loss.regret + loss.priceShift ∧ 0 ≤ loss.search ∧ 0 ≤ loss.descent ∧
-    IsLeast ((fun a => delivered a.1 - reachable) '' offers) loss.search
+    IsLeast ((fun a => delivered a.1 - reachable) '' offers) loss.search ∧
+    0 ≤ loss.commonCap ∧ 0 ≤ loss.lowerEndpoint ∧ 0 ≤ loss.forecastCeiling
 
 omit [DecidableEq H] in
 private theorem menuLoss_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base raw : Fin R → ℝ)
-    (forecast future : (Fin R → ℝ) → ℝ) (winnerFee reachable benchmark : ℝ) :
+    (forecast future : (Fin R → ℝ) → ℝ) (winnerFee : ℝ) (caps : CapMinima ℝ)
+    (reachable benchmark : ℝ) :
     let inc := proposalPrice cfg p renewal prev best base forecast
     let fee := capPrice cfg p renewal prev
     let offers := pricedOffers p prev best base inc fee
     let delivered := fun x => future (projectOffer cfg p prev x)
-    let loss := menuLoss cfg p renewal prev best base raw forecast future winnerFee reachable benchmark
+    let loss := menuLoss cfg p renewal prev best base raw forecast future winnerFee caps reachable benchmark
     (raw,winnerFee) ∈ offers →
     forecast raw + winnerFee = minimumOffer cfg p renewal prev best base forecast →
-    benchmark ≤ reachable → (∀ a ∈ offers, reachable ≤ delivered a.1) →
+    benchmark ≤ reachable → reachable ≤ caps.ceiling → caps.ceiling ≤ caps.independent →
+    (∀ a ∈ offers, caps.independent ≤ delivered a.1) →
     MenuLoss.Margins loss offers raw winnerFee reachable forecast delivered := by
-  intro inc fee offers delivered loss hw he hb href
+  intro inc fee offers delivered loss hw he hb hceil hlow href
   let shift := fun x => delivered x - forecast x
   let margin := fun a : (Fin R → ℝ) × ℝ => forecast a.1 + a.2 - (forecast raw + winnerFee)
   let priced := menuMinimum p prev best base inc fee delivered
@@ -1020,6 +1023,15 @@ private theorem menuLoss_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   change delivered a.1 + a.2 = priced at ea
   have bound (b) (hb : b ∈ offers) : priced ≤ delivered b.1 + b.2 :=
     hp.2 ⟨b,hb,rfl⟩
+  have search : loss.search = free delivered - reachable := by
+    change (free delivered - caps.independent) + ((caps.independent - caps.ceiling) +
+      (caps.ceiling - reachable)) = _
+    rw [sub_add_sub_cancel, sub_add_sub_cancel]
+  have common : 0 ≤ free delivered - caps.independent := by
+    obtain ⟨b,hb,eb⟩ := (hf delivered).1
+    exact sub_nonneg.mpr ((href _ hb).trans_eq eb)
+  unfold MenuLoss.Margins
+  rw [search]
   change (∀ a ∈ offers, 0 ≤ margin a) ∧
     IsGreatest ((fun b => shift raw - shift b.1 - margin b) '' offers)
       (delivered raw + winnerFee - priced) ∧
@@ -1027,9 +1039,11 @@ private theorem menuLoss_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     delivered raw + winnerFee - priced ≤ shift raw - free shift ∧
     0 ≤ delivered raw + winnerFee - priced + (priced - free delivered - winnerFee) ∧
     0 ≤ free delivered - reachable ∧ 0 ≤ reachable - benchmark ∧
-    IsLeast ((fun x => delivered x.1 - reachable) '' offers) (free delivered - reachable)
+    IsLeast ((fun x => delivered x.1 - reachable) '' offers) (free delivered - reachable) ∧
+    0 ≤ free delivered - caps.independent ∧ 0 ≤ caps.independent - caps.ceiling ∧
+    0 ≤ caps.ceiling - reachable
   refine ⟨hm, ⟨⟨a,ha,?_⟩, ?_⟩, sub_nonneg.mpr (bound _ hw), ?_, ?_, ?_,
-    sub_nonneg.mpr hb, ?_⟩
+    sub_nonneg.mpr hb, ?_, common, sub_nonneg.mpr hlow, sub_nonneg.mpr hceil⟩
   · dsimp only [margin, shift]
     linarith only [ea]
   · rintro _ ⟨b,hb,rfl⟩
@@ -1042,8 +1056,7 @@ private theorem menuLoss_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams �
     linarith only [ea,h,ht]
   · have h : free delivered ≤ delivered raw := (hf delivered).2 ⟨_,hw,rfl⟩
     linarith only [h]
-  · obtain ⟨b,hb,eb⟩ := (hf delivered).1
-    exact sub_nonneg.mpr ((href _ hb).trans_eq eb)
+  · exact sub_nonneg.mpr (hceil.trans (hlow.trans (sub_nonneg.mp common)))
   · obtain ⟨b,hb,eb⟩ := (hf delivered).1
     refine ⟨⟨b,hb,congrArg (· - reachable) eb⟩, ?_⟩
     rintro _ ⟨y,hy,rfl⟩
@@ -1057,6 +1070,9 @@ structure OfferReview (R : ℕ) where
   fee : ℝ
   forecast : (Fin R → ℝ) → ℝ
   delivered : (Fin R → ℝ) → ℝ
+  best : Fin R → ℝ
+  base : Fin R → ℝ
+  caps : CapMinima ℝ
   reachable : ℝ
   benchmark : ℝ
   loss : MenuLoss ℝ
@@ -1074,11 +1090,110 @@ def senderReview (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let price := capPrice cfg p renewal s.levels
   let fee := selectedFee x.2 inc (price x.1)
   let future := evalBayesErmScore cfg p receipts t.lastTarget
+  let caps := capMinima cfg p s.levels best base receipts t.lastTarget
   let reachable := future (chooseReachable cfg p s.levels receipts t.lastTarget)
   let ref := future (chooseTableLevels cfg p receipts t.lastTarget)
   ⟨pricedOffers p s.levels best base inc price, x.1, fee, score,
-    fun y => future (projectOffer cfg p s.levels y), reachable, ref,
-    menuLoss cfg p renewal s.levels best base x.1 score future fee reachable ref⟩
+    fun y => future (projectOffer cfg p s.levels y), best, base, caps, reachable, ref,
+    menuLoss cfg p renewal s.levels best base x.1 score future fee caps reachable ref⟩
+
+omit [DecidableEq H] in
+/-- Allow proposals above the forecast whenever the limiter makes the
+excess invisible. Clipping them to the forecast leaves the same applied
+vector, including on coordinates held up by the drain floor. -/
+private theorem ceiling_image (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
+    (hm : 0 < p.knobs.maxLat) (hb : best ∈ gridCommands p R) :
+    let P := projectOffer cfg p prev
+    (fun x => score (P x)) '' ceilingOffers p best base =
+      (fun x => score (P x)) '' insert base {y | y ∈ gridCommands p R ∧ P y ≤ P best} := by
+  intro P
+  have clip (y) : P (y ⊓ best) = P y ⊓ P best := (projectOffer_pair cfg p prev y best).1
+  rw [ceilingOffers, Set.image_insert_eq, Set.image_insert_eq]
+  congr 1
+  apply Set.Subset.antisymm
+  · apply Set.image_mono
+    rintro y ⟨hy,hle⟩
+    exact ⟨hy,inf_eq_left.mp ((clip y).symm.trans (congrArg P (inf_eq_left.mpr hle)))⟩
+  rintro _ ⟨y,⟨hy,hle⟩,rfl⟩
+  exact ⟨y ⊓ best, ⟨(gridCommands_pair p y best hm hy hb).1,fun _ => min_le_right _ _⟩,
+    congrArg score ((clip y).trans (inf_eq_left.mpr hle))⟩
+
+private theorem senderReview_best_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ) (hs : 0 ≤ p.weights.sync) :
+    (senderReview cfg p s t receipts).best ∈ gridCommands p R := by
+  obtain ⟨_,j,hj,_⟩ := chooseBayesErm_total_le cfg p t.edges t.lastTarget
+    (decisionStats p s t) (j₀ := 0) (Nat.zero_le _) hs
+  exact ⟨j,hj⟩
+
+/-- Both intermediate minima are attained on the same delivered
+table, and the lower endpoints can only restrict the available actions.
+The incumbent remains an option even when it exceeds a forecast ceiling. -/
+theorem senderReview_capMinima (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    let P := projectOffer cfg p s.levels
+    IsLeast (m.delivered '' separateOffers p s.levels m.best m.base) m.caps.independent ∧
+      IsLeast (m.delivered '' insert m.base
+        {y | y ∈ gridCommands p R ∧ P y ≤ P m.best}) m.caps.ceiling ∧
+      m.caps.ceiling ≤ m.caps.independent := by
+  intro m P
+  let win := decisionStats p s t
+  have he := ceiling_image cfg p s.levels m.best m.base
+    (evalBayesErmScore cfg p receipts t.lastTarget) hm (senderReview_best_grid cfg p s t receipts hs)
+  obtain ⟨h₁,h₂,h₃⟩ := capMinima_spec cfg p s.levels m.best m.base receipts t.lastTarget
+    (fun lower => cappedLevels_grid_mem cfg p t.edges t.lastTarget win lower hs) hm hs
+  exact ⟨h₁, he ▸ h₂, h₃⟩
+
+/-- Even a selector with perfect receipts cannot beat this part of
+the reachable gap by repricing or changing caps. Some speaker's
+applied command must exceed the applied forecast. -/
+theorem senderReview_ceiling_barrier (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    let P := projectOffer cfg p s.levels
+    ∀ y ∈ gridCommands p R, m.delivered y - m.reachable < m.loss.forecastCeiling →
+      ∃ r, P m.best r < P y r := by
+  intro m P y hy h
+  by_contra hno
+  have hle : ∀ r, P y r ≤ P m.best r := fun r => le_of_not_gt fun h' => hno ⟨r,h'⟩
+  have hb : m.caps.ceiling ≤ m.delivered y :=
+    (senderReview_capMinima cfg p s t receipts hm hs).2.1.2
+      ⟨y,Set.mem_insert_of_mem _ ⟨hy,hle⟩,rfl⟩
+  exact h.not_ge (sub_le_sub hb le_rfl)
+
+/-- The ceiling loss is recoverable from the projected forecast by
+a move that only raises deadlines. Even if the best hindsight vector
+also lowers some coordinates, raising just its higher coordinates
+suffices to recover at least this much. The unpriced forecast weakly
+prefers the original proposal. Only the witness uses later receipts. -/
+theorem senderReview_ceiling_raise (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    ∃ y ∈ gridCommands p R, m.best ≤ y ∧ m.forecast m.best ≤ m.forecast y ∧
+      m.loss.forecastCeiling ≤ m.delivered m.best - m.delivered y := by
+  intro m
+  obtain ⟨⟨x,hx,ex⟩,_⟩ := chooseReachable_minimum cfg p s.levels receipts t.lastTarget hm hs
+  have e : m.delivered x = m.reachable :=
+    congrArg (evalBayesErmScore cfg p receipts t.lastTarget) ex
+  have hb : m.best ∈ gridCommands p R := senderReview_best_grid cfg p s t receipts hs
+  obtain ⟨hl,hh⟩ := gridCommands_pair p m.best x hm hb hx
+  refine ⟨m.best ⊔ x,hh,le_sup_left,?_,?_⟩
+  · obtain ⟨_,hj⟩ := hh
+    exact forecast_min_le cfg p t.edges t.lastTarget (decisionStats p s t) _ hj hm hs
+  have hle : projectOffer cfg p s.levels (m.best ⊓ x) ≤ projectOffer cfg p s.levels m.best :=
+    (projectOffer_pair cfg p s.levels m.best x).1.trans_le inf_le_left
+  have hlow : m.caps.ceiling ≤ m.delivered (m.best ⊓ x) :=
+    (senderReview_capMinima cfg p s t receipts hm hs).2.1.2
+      ⟨_,Set.mem_insert_of_mem _ ⟨hl,hle⟩,rfl⟩
+  have hpair : m.delivered (m.best ⊓ x) + m.delivered (m.best ⊔ x) ≤
+      m.delivered m.best + m.delivered x :=
+    projectedScore_submodular cfg p s.levels receipts t.lastTarget m.best x hb hx hm hs
+  change m.caps.ceiling - m.reachable ≤ _
+  linarith only [hpair,hlow,e]
 
 /-- Compare the actual choices with the full reachable grid, then the
 unrestricted grid. Only the evaluator sees the physical receipt table. -/
@@ -1089,16 +1204,24 @@ theorem senderReview_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     MenuLoss.Margins m.loss m.offers m.raw m.fee m.reachable m.forecast m.delivered := by
   let win := decisionStats p s t
   have hw := chooseLevelsHystRaw_minimum cfg p t.edges t.lastTarget win s.levels hmax hs
-  dsimp only [senderReview]
+  obtain ⟨hi,he,horder⟩ := senderReview_capMinima cfg p s t receipts hmax hs
+  dsimp only [senderReview] at hi he horder ⊢
   apply menuLoss_margins
   · exact hw.2.2
   · exact hw.1
   · exact table_min_le_reachable cfg p s.levels receipts t.lastTarget hmax hs
+  · obtain ⟨y,hy,ey⟩ := he.1
+    refine le_trans ?_ ey.le
+    apply (chooseReachable_minimum cfg p s.levels receipts t.lastTarget hmax hs).2 y
+    rcases hy with rfl | ⟨hg,_⟩
+    · exact chooseLevelsHystBase_grid_mem cfg p t.edges t.lastTarget win s.levels hs
+    · exact hg
+  · exact horder
   intro a ha
-  apply (chooseReachable_minimum cfg p s.levels receipts t.lastTarget hmax hs).2 a.1
+  refine hi.2 ⟨a.1,?_,rfl⟩
   rcases ha with rfl | ⟨k,hk,rfl⟩
-  · exact chooseLevelsHystBase_grid_mem cfg p t.edges t.lastTarget win s.levels hs
-  · exact cappedLevels_grid_mem cfg p t.edges t.lastTarget win s.levels hs k hk
+  · exact Set.mem_insert _ _
+  · exact Set.mem_insert_of_mem _ ⟨fun _ => k, fun _ => hk, rfl⟩
 
 /-- A rival can overtake the chosen command only by overcoming its
 original score deficit. Ties use the fee of the actual winning offer. -/
@@ -1128,7 +1251,7 @@ theorem senderReview_search_le_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     m.loss.search ≤ b ↔ ∃ a ∈ m.offers, ∀ y ∈ gridCommands p R,
       m.delivered a.1 ≤ m.delivered y + b := by
   intro m
-  obtain ⟨_,_,_,_,_,_,_,hleast⟩ := senderReview_margins cfg p s t receipts hm hs
+  obtain ⟨_,_,_,_,_,_,_,hleast,_⟩ := senderReview_margins cfg p s t receipts hm hs
   obtain ⟨⟨x,hx,he⟩,hy⟩ := chooseReachable_minimum cfg p s.levels receipts t.lastTarget hm hs
   constructor
   · intro h
@@ -1167,15 +1290,18 @@ def OfferReview.score (m : OfferReview R) (ranking : ℝ) : ℝ :=
 omit [DecidableEq H] in
 private theorem menuLoss_total (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base raw : Fin R → ℝ)
-    (forecast future : (Fin R → ℝ) → ℝ) (winnerFee reachable benchmark : ℝ) :
-    let loss := menuLoss cfg p renewal prev best base raw forecast future winnerFee reachable benchmark
+    (forecast future : (Fin R → ℝ) → ℝ) (winnerFee : ℝ) (caps : CapMinima ℝ)
+    (reachable benchmark : ℝ) :
+    let loss := menuLoss cfg p renewal prev best base raw forecast future winnerFee caps reachable benchmark
     let actual := future (projectOffer cfg p prev raw)
     actual - reachable = loss.search + (loss.regret + loss.priceShift) ∧
       actual = loss.score benchmark loss.regret := by
   have balance (paid free actual : ℝ) :
+      let search := (free - caps.independent) +
+        ((caps.independent - caps.ceiling) + (caps.ceiling - reachable))
       let excess := (actual + winnerFee - paid) + (paid - free - winnerFee)
-      actual - reachable = (free - reachable) + excess ∧
-        actual = benchmark + ((free - reachable) + (reachable - benchmark)) + excess := by
+      actual - reachable = search + excess ∧
+        actual = benchmark + (search + (reachable - benchmark)) + excess := by
     dsimp only
     constructor <;> ring
   exact balance _ _ _
@@ -1200,14 +1326,61 @@ theorem senderReview_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       m.loss.search + (m.loss.regret + m.loss.priceShift) ∧
       m.delivered m.raw = m.score m.loss.regret :=
     menuLoss_total cfg p (probeRenewal cfg p t.edges) s.levels
-      (chooseBayesErm cfg p t.edges t.lastTarget (decisionStats p s t))
-      (chooseLevelsHystBase cfg p t.edges t.lastTarget (decisionStats p s t) s.levels)
-      m.raw m.forecast f m.fee m.reachable m.benchmark
+      m.best m.base m.raw m.forecast f m.fee m.caps m.reachable m.benchmark
   refine ⟨?_, balance.2, add_le_add le_rfl (add_le_add h le_rfl)⟩
   rw [← balance.1]
   refine ⟨⟨x,hx,congrArg (m.delivered m.raw - ·) ex⟩, ?_⟩
   rintro _ ⟨y,hgrid,rfl⟩
   exact sub_le_sub le_rfl (hy y hgrid)
+
+/-- Split a best rival around the actual choice. Each ordered rival
+is feasible and improves the delivered score weakly. Their combined
+gain covers the entire attainable gain, without assuming separable
+speaker decisions or changing the physical receipts. -/
+theorem senderReview_directional_gain (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    let gain := fun y => m.delivered m.raw - m.delivered y
+    ∃ a ∈ gridCommands p R, ∃ b ∈ gridCommands p R, a ≤ m.raw ∧ m.raw ≤ b ∧
+      0 ≤ gain a ∧ 0 ≤ gain b ∧
+      m.loss.search + (m.loss.regret + m.loss.priceShift) ≤ gain a + gain b := by
+  intro m gain
+  have hx : m.raw ∈ gridCommands p R :=
+    chooseLevelsHystRaw_grid_mem cfg p t.edges t.lastTarget (decisionStats p s t) s.levels hs
+  obtain ⟨⟨y,hy,ey⟩,h⟩ := (senderReview_greatest cfg p s t receipts hm hs).1
+  let g := m.loss.search + (m.loss.regret + m.loss.priceShift)
+  change gain y = g at ey
+  obtain ⟨ha,hb⟩ := gridCommands_pair p m.raw y hm hx hy
+  have la : gain (m.raw ⊓ y) ≤ g := h ⟨_,ha,rfl⟩
+  have lb : gain (m.raw ⊔ y) ≤ g := h ⟨_,hb,rfl⟩
+  have lg : g ≤ gain (m.raw ⊓ y) + gain (m.raw ⊔ y) := by
+    have hp : m.delivered (m.raw ⊓ y) + m.delivered (m.raw ⊔ y) ≤
+        m.delivered m.raw + m.delivered y :=
+      projectedScore_submodular cfg p s.levels receipts t.lastTarget m.raw y hx hy hm hs
+    rw [← ey]
+    unfold gain
+    linarith only [hp]
+  exact ⟨_,ha,_,hb,inf_le_left,le_sup_left,by linarith only [lb,lg],by linarith only [la,lg],lg⟩
+
+/-- Exact test for zero attainable gain over a decision's tenure.
+It suffices to check decreases and increases separately. Either test
+may move many speakers and many grid steps at once. -/
+theorem senderReview_directional_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let m := senderReview cfg p s t receipts
+    m.loss.search + (m.loss.regret + m.loss.priceShift) = 0 ↔
+      ∀ y ∈ gridCommands p R, (y ≤ m.raw ∨ m.raw ≤ y) → m.delivered m.raw ≤ m.delivered y := by
+  intro m
+  have h := (senderReview_greatest cfg p s t receipts hm hs).1
+  constructor
+  · intro ez y hy _
+    exact sub_nonpos.mp ((h.2 ⟨y,hy,rfl⟩).trans_eq ez)
+  intro he
+  obtain ⟨a,ha,b,hb,la,lb,na,_,hsum⟩ := senderReview_directional_gain cfg p s t receipts hm hs
+  exact le_antisymm (hsum.trans (add_nonpos (sub_nonpos.mpr (he a ha (.inl la)))
+    (sub_nonpos.mpr (he b hb (.inr lb))))) (na.trans (h.2 ⟨a,ha,rfl⟩))
 
 /-- Use the same score on the grid point stored by the sender. -/
 theorem senderReview_transfer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
