@@ -1790,6 +1790,7 @@ structure WireAttempt where
   q : Nat
   i : Nat
   arrival : Option Float
+  handed : Option Nat
   timelyMass : (Float → Bool) → Float
 
 abbrev WireGroups := Std.HashMap (Nat × Nat) (List WireAttempt)
@@ -1805,6 +1806,8 @@ structure Recovery where
   -- Incoming product on the first actual parity completion, if any.
   parityReceipt : Option Float := none
   copy : Float := 0
+  handover : Float := 0
+  requested : Float := 0
   parity : Float := 0
   rank : Float := 0
   deriving Inhabited
@@ -1832,7 +1835,10 @@ def auditRecovery (k parity b original : Nat) (group : List WireAttempt)
                      chances := (kind,a.remaining,chance) :: a.chances}
       match kind with
       | .initial => a := {a with initial := a.initial + mass}
-      | .copy => a := {a with attempts := a.attempts + 1, copy := a.copy + mass}
+      | .copy =>
+        a := {a with attempts := a.attempts + 1, copy := a.copy + mass}
+        if s.handed == some b then a := {a with handover := a.handover + mass}
+        else a := {a with requested := a.requested + mass}
       | .parity => a := {a with attempts := a.attempts + 1, parity := a.parity + mass}
       | .decode => a := {a with attempts := a.attempts + 1, rank := a.rank + mass}
     if ok then
@@ -1958,6 +1964,8 @@ structure PhysicalCounts (α : Type) where
   rankMass : Float
   initialMiss : Float
   laterCopy : Float
+  handoverCopy : Float
+  requestedCopy : Float
   laterParity : Float
   laterRank : Float
   outside : α
@@ -2031,9 +2039,14 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
         throw s!"First recovery disagrees with receiver at speaker {r.val}, block {b}"
       unless gain.initial ≥ 0 && gain.initial ≤ 1 + 1e-12 && gain.copy ≥ 0 && gain.parity ≥ 0 && gain.rank ≥ 0 do
         throw "Invalid deadline probability"
+      unless gain.handover ≥ 0 && gain.requested ≥ 0 &&
+          (gain.copy - (gain.handover + gain.requested)).abs ≤ 1e-12 * (1 + gain.copy) do
+        throw "Immediate and requested credits must partition the copy credit"
       a := {a with
         initialMiss := a.initialMiss + (1 - gain.initial) * cfg.capBlock.toFloat,
         laterCopy := a.laterCopy + gain.copy * cfg.capBlock.toFloat,
+        handoverCopy := a.handoverCopy + gain.handover * cfg.capBlock.toFloat,
+        requestedCopy := a.requestedCopy + gain.requested * cfg.capBlock.toFloat,
         laterParity := a.laterParity + gain.parity * cfg.capBlock.toFloat,
         laterRank := a.laterRank + gain.rank * cfg.capBlock.toFloat}
       let lost := match sent with
@@ -2865,7 +2878,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           let obs := match packet with
             | .delivered _ t => some t
             | _ => none
-          wire := wire.insert (dst.val,g) (⟨q,i,obs,draw.timelyMass⟩ :: wire.getD (dst.val,g) [])
+          let handed := match ev with | .cap b => some b | _ => none
+          wire := wire.insert (dst.val,g)
+            (⟨q,i,obs,handed,draw.timelyMass⟩ :: wire.getD (dst.val,g) [])
       if wanted.contains (dst,q) then
         let .cap b := ev | throw "Systematic packet outside a capture handover"
         unless authorized == some (b / params.fecK,b % params.fecK) do
@@ -2987,6 +3002,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.priorRepair, rate physical.attempts, physical.copyMass / ((w.stop-w.warm)*R.toFloat),
       physical.rankMass / ((w.stop-w.warm)*R.toFloat),
       physical.initialMiss / ((w.stop-w.warm)*R.toFloat), physical.laterCopy / ((w.stop-w.warm)*R.toFloat),
+      physical.handoverCopy / ((w.stop-w.warm)*R.toFloat), physical.requestedCopy / ((w.stop-w.warm)*R.toFloat),
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
@@ -3456,7 +3472,7 @@ private def testRetryBands (check : Bool → String → IO Unit) (close : Float 
       d.risk {x with outage := true} slack == 0 && d.risk {x with drop := 1} slack == 0)
     "retry risk excludes independent drops, outages and storm losses"
   let fault := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1,x,0,⟨0.5,1,10⟩)
-  let faultWire : WireGroups := (∅ : WireGroups).insert (1,0) [⟨0,0,some 0.1,fun _ => 1⟩]
+  let faultWire : WireGroups := (∅ : WireGroups).insert (1,0) [⟨0,0,some 0.1,some 0,fun _ => 1⟩]
   let badRetry := auditPhysical shortBuffer p 0 cap prices receipts fault faultWire 0 default
   check (badRetry matches .error "A retry overran its deadline but the original arrived on time")
     "reject an impossible timely original even when the receipt and wire agree"
@@ -4169,12 +4185,20 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (missing matches .error _) "a timely systematic packet must have a transport receipt"
   let lostPacket : Originals := (∅ : Originals).insert (1,0) (.lost .outage,{x with outage := true},0,default)
   testRetryBands check close shortBuffer p cap prices receipts
-  let send (q i : Nat) (t : Option Float) : WireAttempt := ⟨q,i,t,fun _ => 0.75⟩
-  let tries := [send 2 0 (some 0.2),send 1 0 none,send 0 0 none]
+  let send (q i : Nat) (t : Option Float) : WireAttempt := ⟨q,i,t,none,fun _ => 0.75⟩
+  let immediate := {send 1 0 none with handed := some 0}
+  let tries := [send 2 0 (some 0.2),immediate,send 0 0 none]
   let stopped := auditRecovery 2 0 0 0 (send 3 0 none :: tries) (· ≤ 0.2)
   check (stopped.recovered && stopped.remaining == 0.0625 && stopped.attempts == 2 &&
     protection 0.03125 stopped.remaining == 0.5 && protection 0.03125 (0 : Float) == 1)
     "both pivotal chances count, and a send after success cannot lower the product"
+  let first := auditRecovery 2 0 0 0
+    [send 2 0 (some 0.1),{immediate with arrival := some 0.2},send 0 0 none] (· ≤ 0.2)
+  let fallback := auditRecovery 2 0 0 1 [send 2 0 (some 0.1),immediate] (· ≤ 0.2)
+  check (stopped.handover == 0.75 && stopped.requested == 0.75 && stopped.copy == 1.5 &&
+    first.handover == 0.75 && first.requested == 0 && first.copy == 0.75 &&
+    fallback.initial == 0.75 && fallback.handover == 0 && fallback.requested == 0.75)
+    "separate copies by send event, stop after success, and charge a first systematic only once"
   let limited ← IO.ofExcept (auditProtection 2 stopped #[])
   check (limited[0]!.credit == 0 && limited[1]!.credit == 0.5 && limited[2]!.credit == 0.75 &&
     limited[2]!.omitted == 0.75 && cappedCredit (0.125 : Float) 0.25 0.75 == 0.5)
@@ -4241,7 +4265,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let prior := auditRecovery 2 1 0 1 [send 1 0 none,send 0 0 (some 0.1)] (· ≤ 0.2)
   check (ok.initial == 0.75 && prior.initial == 1 && prior.recovered)
     "average ordinal zero when selected, preserve it when earlier than selection"
-  let delayedWire : WireAttempt := ⟨0,0,some 2,fun timely => retryMass 0.5 0.5
+  let delayedWire : WireAttempt := ⟨0,0,some 2,some 0,fun timely => retryMass 0.5 0.5
     (fun u => timely (macRetryBackoffK 0.5 u))⟩
   let late := auditRecovery 2 1 0 0 [send 1 0 (some 0.1),delayedWire] (· ≤ 1)
   check (late.initial == 3/8 && late.copy == 0.75 && !late.before && late.recovered)
@@ -4787,6 +4811,19 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     -- accrued on exactly that prefix, preserving each seed's likelihood.
     let sum (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum
     let ratio (x y : Float) := if y > 0 then fmtF (x/y) 5 else "undefined"
+    let net (t : Trial) := t.physical.initialMiss - t.physical.laterCopy - t.physical.laterParity -
+      t.physical.laterRank + t.physical.outside
+    let correction (t : Trial) := demandAdjustment t + t.supply.floorEarly - t.supply.floorSlack +
+      (lower t - t.causes.delivery) + t.causes.catchup + t.rescued + t.result.resumeLimit
+    -- Pair the other five costs with the same playback correction.
+    -- Clipping a negative sample would bias the expected repair credit.
+    let debit (t : Trial) := ({chargedCosts t with
+      missed := t.physical.initialMiss + t.physical.outside + correction t}).weightedSum weights
+    let copy (t : Trial) := weights.missed * t.physical.laterCopy
+    let parity (t : Trial) := weights.missed * t.physical.laterParity
+    let decode (t : Trial) := weights.missed * t.physical.laterRank
+    let service (t : Trial) := debit t - weights.missed * t.physical.handoverCopy -
+      weights.missed * t.physical.requestedCopy - parity t - decode t
     let silence := sum (·.arrival.silence)
     let charge (miss : Trial → Float) (t : Trial) :=
       ({chargedCosts t with missed := miss t}).weightedSum weights
@@ -5096,6 +5133,24 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
             if total ≥ silence/n-credit then
               IO.println "  coarse finiteness bound from zero, parity and split estimate reaches silence"
             reportPrefix "parity and split" weights (after observed) retained price (silence/n-credit)
+            -- The complete service calculation integrates each useful send
+            -- separately. Keep the same floor, clock term and prefix as above.
+            let delivered (t : Trial) := service t - weights.missed * t.arrival.beforeZero -
+              weights.sync * t.staticEnvelope
+            let billed := {retained with missed := sum (fun t => net t + correction t)/n - before}
+            let bill := billed.weightedSum weights
+            let paired (t : Trial) := delivered t - playback t
+            unless bill.isFinite && (bill - weights.sync * splitMean.avg - sum delivered/n).abs ≤
+                1e-8 * (scale + bill.abs) do
+              throw (IO.userError "The copy split must preserve the full service charge")
+            IO.println (s!"  split service from zero, prefix estimates only, charge {fmtF bill 5} (SE {se delivered}) " ++
+              s!"gap {fmtF (bill-price) 5} (SE {se (fun t => delivered t - t.arrival.floorFromZero)}) " ++
+              s!"charge/floor {ratio bill price} twice charge/silence {ratio (2*bill) (silence/n-credit)}")
+            IO.println (s!"  split service paired differences /s minus playback {mean paired} " ++
+              s!"minus parity charge {mean (fun t => delivered t - remain t)}")
+            if bill ≥ silence/n-credit then
+              IO.println "  coarse finiteness bound from zero, split service estimate reaches silence"
+            reportPrefix "split service" weights (after observed) billed price (silence/n-credit)
     let credit (t : Trial) := t.physical.priorRepair + t.physical.copyMass + t.physical.rankMass
     IO.println (s!"  repair opportunities /s prior {mean (·.physical.priorRepair)} " ++
       s!"pivotal {mean (·.physical.attempts)} copy {mean (·.physical.copyMass)} " ++
@@ -5104,26 +5159,16 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"realized minus averaged {mean (fun t => t.physical.repairedOnWire - credit t)} " ++
       s!"missed estimate {mean (fun t => averaged t + t.physical.repairedOnWire - credit t)} " ++
       "(in expectation only)")
-    let net (t : Trial) := t.physical.initialMiss - t.physical.laterCopy - t.physical.laterParity -
-      t.physical.laterRank + t.physical.outside
-    let correction (t : Trial) := demandAdjustment t + t.supply.floorEarly - t.supply.floorSlack +
-      (lower t - t.causes.delivery) + t.causes.catchup + t.rescued + t.result.resumeLimit
     IO.println (s!"  deadline mass /s initial misses {mean (·.physical.initialMiss)} " ++
       s!"minus copy {mean (·.physical.laterCopy)} parity {mean (·.physical.laterParity)} " ++
       s!"other systematic completion {mean (·.physical.laterRank)} " ++
       s!"plus unissued or local late {mean (·.physical.outside)}")
+    IO.println (s!"  copy credit /s at handover {mean (·.physical.handoverCopy)} " ++
+      s!"requested {mean (·.physical.requestedCopy)} total {mean (·.physical.laterCopy)}")
     IO.println (s!"  service estimate /s net late {mean net} " ++
       s!"realized minus averaged {mean (fun t => t.demand.nominal - net t)} " ++
       s!"playback adjustment {mean correction} missed estimate {mean (fun t => net t + correction t)} " ++
       "(in expectation only)")
-    -- Pair the other five costs with the same playback correction.
-    -- Clipping a negative sample would bias the expected repair credit.
-    let debit (t : Trial) := ({chargedCosts t with
-      missed := t.physical.initialMiss + t.physical.outside + correction t}).weightedSum weights
-    let copy (t : Trial) := weights.missed * t.physical.laterCopy
-    let parity (t : Trial) := weights.missed * t.physical.laterParity
-    let decode (t : Trial) := weights.missed * t.physical.laterRank
-    let service (t : Trial) := debit t - copy t - parity t - decode t
     for t in trials do
       let joint := ({chargedCosts t with missed := schedule t}).weightedSum weights
       let diff := weights.missed * (t.demand.nominal - net t)

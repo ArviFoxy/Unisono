@@ -563,6 +563,37 @@ private theorem measurable_handoverStep :
   exact (measurableSet_eq_fun (hh (n y)) measurable_const).inter
     (measurableSet_eq_fun (hh (n y + 1)) measurable_const)
 
+/-- Packet ordinals in this source handover, including earlier sends in
+the same batch. This interval distinguishes simultaneous events even if
+the sender's clock reads the same time for both. -/
+def sentInHandover (q : ℕ) (p : UnifiedSpace H R) : Prop :=
+  let σ := unifiedTightSolution dep la c kn
+  let n := handoverStep dep la c hk p b
+  let count := fun m => (σ.states (unifiedWorld dep p) la m).sentCount dep.sender (dep.host r)
+  count n ≤ q ∧ q < count (n + 1)
+
+private theorem measurable_handoverCount (offset : ℕ) :
+    Measurable fun p => ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p)
+      la (handoverStep dep la c hk p b + offset)).sentCount dep.sender (dep.host r) := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let σ := unifiedTightSolution dep la c kn
+  let st := fun p n => σ.states (unifiedWorld dep p) la n
+  have hm (n : ℕ) : Measurable fun p => st p n :=
+    measurable_codedStates_of_world (unifiedWorld_measurableWorld dep)
+      (unifiedTightSolution_codedMeasurable dep la c kn) la n
+  have hs : Measurable (Function.uncurry st) := measurable_from_prod_countable_left hm
+  have hn := (measurable_handoverStep dep la c hk b).add_const offset
+  exact (measurable_pi_apply _).comp ((measurable_pi_apply _).comp
+    ((comap_measurable _).snd.snd.snd.snd.snd.fst.comp (measurable_codedState_toState.comp
+      (hs.comp (measurable_id.prodMk hn)))))
+
+theorem measurable_sentInHandover (q : ℕ) :
+    MeasurableSet {p | sentInHandover dep la c hk r b q p} := by
+  have hc := measurable_handoverCount dep la c hk r b
+  exact (measurableSet_le (hc 0) measurable_const).inter
+    (measurableSet_lt measurable_const (hc 1))
+
 private theorem measurable_originalIndex :
     Measurable fun p => originalIndex dep la c hk p r b := by
   let : MeasurableSpace H := ⊤
@@ -577,9 +608,7 @@ private theorem measurable_originalIndex :
   have hs : Measurable (Function.uncurry st) :=
     measurable_from_prod_countable_left hm
   have hcnt : Measurable fun p => (st p (n p)).sentCount dep.sender (dep.host r) :=
-    (measurable_pi_apply _).comp ((measurable_pi_apply _).comp
-      ((comap_measurable _).snd.snd.snd.snd.snd.fst.comp (measurable_codedState_toState.comp
-        (hs.comp (measurable_id.prodMk hn)))))
+    measurable_handoverCount dep la c hk r b 0
   have hv : Measurable fun p => (st p (n p+1)).views dep.sender :=
     (measurable_pi_apply _).comp ((comap_measurable _).fst.comp (measurable_codedState_toState.comp
       (hs.comp (measurable_id.prodMk (hn.add_const 1)))))

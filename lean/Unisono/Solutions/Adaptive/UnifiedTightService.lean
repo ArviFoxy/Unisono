@@ -533,6 +533,7 @@ theorem spareCopy_service (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r ≠ 
       (sendsAt σ w la n dep.sender)[l]? = some (dep.host r, AlgMsg.audio b f cap t false i,
         codedSendOf (DerivedParams.fecKPos tp) cfg.capBlock (some (b / tp.fecK,b % tp.fecK))) ∧
       offered dep la c r b q kn p (b % tp.fecK) ∧
+      sentInHandover dep la c hk r b q p ∧
       ∀ j, servicePart dep la c r b j q kn .copy (serviceMass dep la c hk r b T j q) p =
         if originalSelected dep la c hk r b j T p ∧ j < q ∧ ¬recoveredBefore dep la c hk r b q p
         then ENNReal.ofReal (timelyMass dep la c hk r b q p) else 0 := by
@@ -579,7 +580,14 @@ theorem spareCopy_service (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r ≠ 
     unfold cs
     rw [← hk']
     exact ite_eq_left hsub
-  exact ⟨l,f,cap,t,i,hl,ho,fun j => copy_credit_of_offered dep la c hk r T p b j q ho⟩
+  refine ⟨l,f,cap,t,i,hl,ho,⟨Nat.le_add_right _ _, ?_⟩,
+    fun j => copy_credit_of_offered dep la c hk r T p b j q ho⟩
+  change numberAt σ w la dep.sender (dep.host r) n l <
+    (σ.states w la (n+1)).sentCount dep.sender (dep.host r)
+  rw [sent_step, numberAt]
+  have hu := Unisono.Solutions.Adaptive.countTo_le (sendsAt σ w la n dep.sender) (l+1) (dep.host r)
+  rw [Unisono.Solutions.Adaptive.countTo_succ hl rfl] at hu
+  exact Nat.add_lt_add_left hu _
 
 end Feedback
 
@@ -690,6 +698,33 @@ packet averaged only after the sender has selected its symbol. -/
 def serviceFramesBy (kind : ServiceKind) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (AlgConfig.ofDeployment dep).capBlock * ∑' b, ∑' j, ∑' q,
     servicePart dep la c r b j q kn kind (serviceMass dep la c hk r b T j q) p
+
+/-- Split only the later systematic credit. The first packet belongs
+to the initial term even if it used the retry lane. The original block's
+handover batch identifies immediate copies even across timestamp ties. -/
+def copyFramesBy (immediate : Bool) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (AlgConfig.ofDeployment dep).capBlock * ∑' b, ∑' j, ∑' q,
+    if decide (sentInHandover dep la c hk r b q p) = immediate then
+      servicePart dep la c r b j q kn .copy (serviceMass dep la c hk r b T j q) p
+    else 0
+
+private theorem measurable_copyFramesBy (immediate : Bool) :
+    Measurable (copyFramesBy dep la c hk r T immediate) := by
+  refine measurable_const.mul (.tsum fun b => .tsum fun j => .tsum fun q => ?_)
+  have h : Measurable fun p => decide (sentInHandover dep la c hk r b q p) := by
+    apply measurable_to_bool
+    simpa only [Set.preimage, Set.mem_singleton_iff, decide_eq_true_eq] using
+      measurable_sentInHandover dep la c hk r b q
+  exact Measurable.ite (measurableSet_eq_fun h measurable_const)
+    (measurable_servicePart dep la c r b j q kn .copy (measurable_serviceMass dep la c hk r b T j q))
+    measurable_const
+
+theorem copyFramesBy_add (p : UnifiedSpace H R) :
+    copyFramesBy dep la c hk r T true p + copyFramesBy dep la c hk r T false p =
+      serviceFramesBy dep la c hk r T .copy p := by
+  simp only [copyFramesBy, serviceFramesBy, ← mul_add, ← tsum_add]
+  refine congrArg (_ * ·) (tsum_congr fun b => tsum_congr fun j => tsum_congr fun q => ?_)
+  cases decide (sentInHandover dep la c hk r b q p) <;> simp
 
 /-- Candidate handover for row t of the group containing a. -/
 def parityHandover (k a t : ℕ) := (a / k + 1) * k + t
@@ -1249,6 +1284,23 @@ theorem expectedServiceBy_copy :
     by_cases hp : parityOffered dep la c r b q kn p
       <;> simp [servicePart,serviceShare,serviceKind,hj,hp,ho]
 
+/-- Expected timely credit in frames per speaker before T, split by
+whether the copy was sent at handover or after feedback. -/
+def expectedCopyFrames (immediate : Bool) : ℝ≥0∞ :=
+  ∫⁻ p, roomMean (fun r => copyFramesBy dep la c hk r T immediate) p ∂unifiedMeasure
+
+theorem expectedCopies_split :
+    expectedCopies dep la c hk T =
+      expectedCopyFrames dep la c hk T true + expectedCopyFrames dep la c hk T false := by
+  rw [← expectedServiceBy_copy]
+  unfold expectedServiceBy expectedCopyFrames
+  have hm (i : Bool) := fun r => measurable_copyFramesBy dep la c hk r T i
+  rw [lintegral_mean (fun r => measurable_serviceFramesBy dep la c hk r T .copy),
+    lintegral_mean (hm true), lintegral_mean (hm false), ← mul_add, ← sum_add_distrib]
+  refine congrArg (_ * ·) (sum_congr rfl fun r _ => ?_)
+  rw [← lintegral_add_left (hm true r)]
+  exact lintegral_congr fun p => (copyFramesBy_add dep la c hk r T p).symm
+
 /-- The full-prior parity term only samples histories one row short.
 The deadline and the decision to send can both depend on earlier losses. -/
 def expectedParity : ℝ≥0∞ :=
@@ -1350,8 +1402,8 @@ def weightedServicePrefix : ℝ≥0∞ :=
   let debit := ∫⁻ p, roomMean (fun r p => ENNReal.ofReal (serviceDebit dep la c hk r T p)) p
     ∂unifiedMeasure
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
-    c.missed * (debit - credit .initial - expectedCopies dep la c hk T - expectedParity dep la c hk T -
-      credit .decode)
+    c.missed * (debit - credit .initial - expectedCopyFrames dep la c hk T true -
+      expectedCopyFrames dep la c hk T false - expectedParity dep la c hk T - credit .decode)
 
 theorem schedulePrefix_le_weightedService :
     (∫⁻ p, schedulePrefix dep la c hk T p ∂unifiedMeasure) ≤
@@ -1359,8 +1411,10 @@ theorem schedulePrefix_le_weightedService :
   unfold schedulePrefix weightedServicePrefix
   dsimp only
   rw [lintegral_add_left (measurable_nonMissPrefix dep la c T kn),
-    lintegral_const_mul' _ _ ENNReal.coe_ne_top, ← expectedServiceBy_copy,
-    ← expectedServiceBy_parity, ← serviceCharge_eq]
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top,
+    ← tsub_add_eq_tsub_tsub _ (expectedCopyFrames dep la c hk T true)
+      (expectedCopyFrames dep la c hk T false),
+    ← expectedCopies_split, ← expectedServiceBy_copy, ← expectedServiceBy_parity, ← serviceCharge_eq]
   simp_rw [← accrued_scheduled_eq_deadlines dep la c hk T]
   exact add_le_add le_rfl (mul_le_mul_right (playback_le_serviceCharge dep la c hk T) _)
 
@@ -2528,6 +2582,100 @@ theorem unifiedTightSolution_excess_le_repricedDeadlines {M : Type}
     fun hR hm => lt_of_lt_of_le (unifiedNonGaugeFloor_pos dep kn.speedBound hR hm) (le_max_left ..)⟩
   exact (tsub_le_tsub_right hup _).trans
     (add_tsub_le_tsub_add.trans (add_le_add add_tsub_le_tsub_add le_rfl))
+
+/-- Take the smaller of two unconditional upper bounds on playback cost.
+Both charge the other five objectives on the same playback prefix.
+The minimum is outside the expectations. Neither accounting rule
+selects the cheaper outcome separately on individual paths. -/
+def recoveryPrefix (e : ℝ) : ℝ≥0∞ :=
+  min (weightedServicePrefix dep la c hk T) (weightedParityPrefix dep la c hk T e)
+
+theorem accruedCost_le_recoveryPrefix {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) :
+    (∫⁻ p, (unifiedWorld dep p).accruedCost
+      ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la) c T ∂unifiedMeasure) ≤
+      recoveryPrefix dep la c hk T e := by
+  refine le_min ((lintegral_mono (accruedCost_le_schedulePrefix dep la c hk T)).trans
+    (schedulePrefix_le_weightedService dep la c hk T)) ?_
+  rw [weightedParity_eq dep la c hk T he _ le_rfl]
+  exact (accruedCost_le_weightedErasure dep la c hk T _ le_rfl).trans le_self_add
+
+/-- Refund pre-capture frames exactly once. The independent propagation
+correction is common to playback and both delivery calculations. -/
+theorem unifiedTightSolution_prefix_excess_le_splitService {M : Type}
+    (hT : 0 < T) {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
+    (book : UnifiedSpace H R → Arrival.DeadlineScan c kn.speedBound R)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let t := ENNReal.ofReal T
+    let σ := unifiedTightSolution dep la c kn
+    let playback := expectedFromZero dep la c T σ / t
+    let other := expectedFromZero dep la c T τ / t
+    let delta := c.sync * (splitSyncPrior dep (syncBaseRttGate dep la c kn) -
+      priorStaticMean dep la c kn)
+    let price := fun u : ℝ≥0∞ => (u - preCaptureMean dep c) / t + delta
+    let upper := price (recoveryPrefix dep la c hk T e)
+    let floor := settledRateFromZero dep la c T book
+    playback + delta ≤ upper ∧ floor ≤ other ∧ playback - other ≤ upper - floor ∧
+      upper = min (price (weightedServicePrefix dep la c hk T))
+        (price (weightedParityPrefix dep la c hk T e)) := by
+  intro t σ playback other delta price upper floor
+  have h := accruedCost_le_recoveryPrefix dep la c hk T he
+  rw [expected_prefix_eq dep la c T hT.le σ (unifiedTightSolution_carriesFrames dep la c kn)] at h
+  have hu : playback + delta ≤ upper := by
+    have hl := tsub_le_tsub_right h (preCaptureMean dep c)
+    rw [ENNReal.add_sub_cancel_left (preCaptureMean_ne_top dep c)] at hl
+    exact add_le_add (ENNReal.div_le_div_right hl _) le_rfl
+  have hf := settledRateFromZero_le dep la c hk T book τ hτ
+  have mono : Monotone price := fun _ _ hab =>
+    add_le_add (ENNReal.div_le_div_right (tsub_le_tsub_right hab _) _) le_rfl
+  exact ⟨hu, hf, tsub_le_tsub (le_self_add.trans hu) hf, mono.map_min⟩
+
+/-- The common prefix bound improves or preserves either long-run
+charge. The two differences below isolate the numerical propagation
+width and the cost of using a finite set of deadline offers. -/
+theorem unifiedTightSolution_excess_le_splitService {M : Type}
+    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1) (pairs : ℕ)
+    (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c kn.speedBound R)
+    (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    let b := syncBaseRttGate dep la c kn
+    let rate := longRun fun t => recoveryPrefix dep la c hk t e
+    let width := ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
+      ENNReal.ofReal (staticChargeError Real.pi b pairs)
+    let delta := c.sync * (splitSyncPrior dep b - priorStaticMean dep la c kn)
+    let floor := settledFloorFromZero dep la c book
+    let physical := arrivalFloorFromZero dep la c kn.speedBound
+    let other := τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c
+    let playback := (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c
+    playback ≤ rate ∧ rate ≤ min (longRun (weightedServicePrefix dep la c hk))
+      (longRun fun t => weightedParityPrefix dep la c hk t e) ∧
+    floor ≤ physical ∧ physical ≤ other ∧
+    playback - other ≤ rate + delta - floor ∧
+    rate + delta - floor ≤ rate - physical + (physical - floor) + c.sync * width ∧
+    (0 < R → 0 < c.missed → 0 < floor) := by
+  intro b rate width delta floor physical other playback
+  have hu : playback ≤ rate := by
+    unfold playback rate CodedSolution.avgExpectedCost longRun
+    exact limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (accruedCost_le_recoveryPrefix dep la c hk t he) _)
+  have hl : floor ≤ physical := by
+    rw [show floor = _ from settledFloorFromZero_eq dep la c book,
+      show physical = _ from arrivalFloorFromZero_eq dep la c kn.speedBound]
+    exact Arrival.settledFloor_le_arrivalFloor dep la book hk.speedBound_lt_one
+  have hf : physical ≤ other := by
+    rw [show physical = _ from arrivalFloorFromZero_eq dep la c kn.speedBound]
+    exact Arrival.arrivalFloor_le_leastExpectedCost dep la τ c
+      hk.speedBound_nonneg hk.speedBound_lt_one hτ
+  have hd : delta ≤ c.sync * width :=
+    mul_le_mul_right (tsub_le_iff_left.mpr (priorSplit_interval dep la c hk pairs).2) _
+  refine ⟨hu, le_min ?_ ?_, hl, hf, tsub_le_tsub (hu.trans le_self_add) (hl.trans hf),
+    ?_, fun hR hm => lt_of_lt_of_le (unifiedNonGaugeFloor_pos dep kn.speedBound hR hm)
+      (le_max_left ..)⟩
+  · unfold rate longRun recoveryPrefix
+    exact limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (min_le_left ..) _)
+  · unfold rate longRun recoveryPrefix
+    exact limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (min_le_right ..) _)
+  · exact add_tsub_le_tsub_add.trans (add_le_add tsub_le_tsub_add_tsub hd)
 
 end Prior
 end Unisono.Solutions.Tight
