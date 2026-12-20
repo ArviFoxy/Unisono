@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# This Source Code Form is subject to the terms of the Mozilla Public
-# License, v. 2.0. If a copy of the MPL was not distributed with this
-# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+# SPDX-License-Identifier: AGPL-3.0-only
 
 # Runs the ignored tests of crates/unisono-alsa against PipeWire's ALSA device
 # inside a private PipeWire instance (started by tools/with-pipewire.sh).

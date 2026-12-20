@@ -43,6 +43,7 @@ review and revert.
 
 ## Licence
 
-unisono is licensed under the Mozilla Public License 2.0. All contributions
-are submitted under the same licence, and every source file must begin with
-the MPL-2.0 header.
+Contributions are licensed under the [GNU Affero General Public License,
+version 3 only](LICENSE). Start each source file with
+`SPDX-License-Identifier: AGPL-3.0-only` in a comment. In executable scripts,
+place the comment immediately after the shebang.

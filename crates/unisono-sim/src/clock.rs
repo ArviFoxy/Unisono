@@ -1,6 +1,4 @@
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Simulated host and audio-device oscillators following IEEE Std 1139-2008
 //! power-law frequency noise (white, `1/f` flicker, and random-walk frequency)
