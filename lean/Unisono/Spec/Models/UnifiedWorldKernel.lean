@@ -311,7 +311,8 @@ def devOutProbK (xiO p4 gp2 : K) : K :=
 def devOutAmpK (p5 : K) : K := logNormK (sLog s1) (sQ 3 5) p5
 def devPBiasK (xiO p6 p7 : K) : K :=
   sMul (logNormK (sAdd (sLog (sQ 1 200)) (sMul (sQ 3 5) xiO)) (sQ 2 5) p6) (sTanh p7)
-def targetLatencyK (p0 : K) : K := logNormK (sLog (sQ 1 20)) (sQ 7 20) p0
+def targetLogSpreadK : K := sQ 7 20
+def targetLatencyK (p0 : K) : K := logNormK (sLog (sQ 1 20)) targetLogSpreadK p0
 
 end Formulas
 

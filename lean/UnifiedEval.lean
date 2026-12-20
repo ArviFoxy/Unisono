@@ -2528,6 +2528,10 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   unless limit.isFinite && failures.toFloat ≤ limit + 1e-8 * (1 + failures.toFloat) do
     throw "The window allowance does not cover its late speaker-blocks"
   let grossLimit := R.toFloat * fillCap cfg p lastFrame
+  let byRevisions := R.toFloat * (p.knobs.maxLat + fillStep cfg p * revisions.toFloat)
+  unless prefixAdded ≤ byRevisions + 1e-8 * (1 + byRevisions) &&
+      byRevisions ≤ grossLimit + 1e-8 * (1 + grossLimit) do
+    throw s!"Inconsistent cumulative buffer increases at source frame {lastFrame}"
   let price := p.weights.missed * cfg.rate
   let recurring := price * residualStep cfg p * revisions.toFloat
   let capByChanges := R.toFloat * revisionCap cfg p revisions
@@ -3688,6 +3692,34 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
       close capped.compulsory 9 && close capped.missedAndBreaks 174 && close capped.timing 83)
     "remove the pre-capture debit once, respect the joint floor cap and retain signed timing"
 
+private def testFillPrice (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float)
+    (costs : EvalWeights Float) (small gradual : DerivedParams Float) (high : List (Fin 2 × Float))
+    (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
+  -- Recover the lognormal moments from the location and the distance
+  -- to the next standard normal quantile, independently of the price.
+  let median := targetLatencyK (0 : Float)
+  let sigma := Float.log (targetLatencyK (1 : Float) / median)
+  let mean := median * Float.exp (sigma*sigma/2)
+  let second := median * median * Float.exp (2*sigma*sigma)
+  let reference := second / mean
+  let tracking := cfg.rate / (kn.ermRoundDur * reference)
+  let book := {small with weights := {costs with tracking := tracking}}
+  let capped := {book with knobs := {book.knobs with maxLat := reference/2}}
+  check (close (carryReference small.knobs.maxLat * mean) second &&
+      !close (median * mean) second && close (initialShare cfg book) 0.5 &&
+      close (initialShare cfg capped) 0.25 && !allowDownwardJump cfg book &&
+      tracking * book.knobs.maxLat * kn.ermRoundDur > replacePrice cfg book)
+    "price tracking per second of excess, clip short horizons and reject a full-horizon jump"
+  -- Empty, full, empty, full spends exactly two horizons in two
+  -- revisions. Dropping one revision would violate this allowance.
+  let nilLevels : List (Fin 2 × Float) := [(0,0),(1,0)]
+  let fullCost := addedDelay [] high + addedDelay high nilLevels + addedDelay nilLevels high
+  check (close (fillStep cfg small) 0.5 && close fullCost (2 * (1 + 2 * fillStep cfg small)) &&
+      fullCost > 2 * (1 + fillStep cfg small) &&
+      close (fillStep cfg gradual) (drainStep gradual / (1 + drainStep gradual)) &&
+      fillStep cfg gradual < drainStep gradual)
+    "an opposite move can release delay but cannot refill at the same time"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -3969,6 +4001,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       close (transitionPrice cfg small old offer) (2*room*cfg.rate/kn.ermRoundDur) &&
       close (transitionPrice cfg p old offer) (room*cfg.rate/kn.ermRoundDur))
     "after reserving one round of speed correction only the remaining range gets a discount"
+  testFillPrice cfg kn costs small gradual high check close
   let levels : List (Fin 2 × Float) := [(0,0.625),(1,0.25)]
   let levelAt := fun r => assocGet levels r 0
   let fromEmpty := residualLimit cfg durable [] levels levelAt 0
@@ -4185,13 +4218,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let drain := { gate with weights := { gate.weights with latency := cfg.rate / kn.ermRoundDur } }
   let blocked := [(1,{ edge with minRtt := over }),(2,{ edge with minRtt := over })]
   let goal := gridPoint kn.latGrid top (kn.latGrid / 2)
-  -- The flat forecasts cancel. The gain for two identical moves from zero
-  -- to the target is twice tracking * goal². All three weights permit
-  -- abrupt descent, so filling costs twice rate * goal / round. Test both sides of that break-even point.
+  -- The flat forecasts cancel. Choose the latency slope to permit
+  -- abrupt descent. Shift the target by latency/(2*tracking), preserving
+  -- the same quadratic around goal up to a constant. Filling both
+  -- speakers to goal costs twice rate * goal / round.
   let breakEven := cfg.rate / (kn.ermRoundDur * goal)
   let rise (tracking : Float) :=
-    let params := { gate with weights := { gate.weights with tracking := tracking } }
-    chooseLevelsHystRawList cfg params blocked goal (fun _ => empty) [(0,0),(1,0)]
+    let latency := 2 * cfg.rate / kn.ermRoundDur
+    let params := { gate with weights := { gate.weights with latency, tracking } }
+    let target := goal + latency / (2 * tracking)
+    chooseLevelsHystRawList cfg params blocked target (fun _ => empty) [(0,0),(1,0)]
   -- At twice break-even a full jump beats holding, but the paid
   -- quadratic still has its minimum at 3/4 of the target. Below
   -- break-even (3/4), the same comparison picks goal/3 instead.
@@ -4872,6 +4908,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} sender schedule due by handover index {cutoff} " ++
       s!"({cutoff*cfg.capBlock} prior frames, {fmtF (1000*cutoff.toFloat*cfg.blockDur)} nominal ms)")
     let top := fun _ : Fin R => tkn.maxLat
+    IO.println (s!"{label} carry reference {fmtF (1000*carryReference tkn.maxLat) 6} ms, " ++
+      s!"price per second of delay over one round {fmtF (roundCarry params) 6}, " ++
+      s!"replacement {fmtF (replacePrice cfg params) 6}, abrupt descent {allowDownwardJump cfg params}")
     IO.println (s!"{label} initial fill share lower limit {fmtF (startupShare cfg params) 7}, " ++
       s!"maximum with renewal {fmtF (openingShare cfg params (renewalShare tkn.ermRoundDur)) 7}, " ++
       s!"maximum nominal cost/s across speakers {fmtF (capPrice cfg params (renewalShare tkn.ermRoundDur) [] top) 5} " ++
@@ -4909,6 +4948,17 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} through source frame {lastFrame}, per speaker per nominal second, " ++
       s!"weighted fill limit {fmtF (unit * fillCap cfg params lastFrame) 5}, " ++
       s!"unpriced limit {fmtF (unit * residualCap cfg params lastFrame) 5}")
+    let totalFill := prefixFillLimit cfg params w.stop / w.stop
+    let recurringFill := triggeredFillRate cfg params
+    let byCooldown := weights.missed * cfg.rate * descentBudget cfg params *
+      (cfg.rate / (levelSwitchCooldown cfg tkn).toFloat)
+    unless totalFill.isFinite && recurringFill.isFinite && 0 ≤ totalFill &&
+        totalFill ≤ unit * fillCap cfg params lastFrame + 1e-8 &&
+        0 ≤ recurringFill && recurringFill ≤ byCooldown + 1e-8 do
+      throw (IO.userError "Invalid total fill allowance")
+    IO.println (s!"{label} total nominal fill per speaker, per revision {fmtF (1000*fillStep cfg params) 7} ms, " ++
+      s!"weighted prefix/s {fmtF totalFill 6}, recurring/s {fmtF recurringFill 6}, " ++
+      s!"cooldown alone/s {fmtF byCooldown 6}")
     let prefixCost := prefixResidualLimit cfg params w.stop
     unless prefixCost.isFinite && 0 ≤ prefixCost &&
         prefixCost ≤ weights.missed * cfg.rate * residualCap cfg params lastFrame do

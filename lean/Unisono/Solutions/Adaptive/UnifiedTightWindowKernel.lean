@@ -176,6 +176,32 @@ The last handover can advance the counter by one block. -/
 def prefixRevisionLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=
   sAdd (sMul (sAdd T cfg.blockDur) (triggerRate p)) (sAdd s1 s1)
 
+/-- An increase uses up at most the horizon. A decrease releases at
+most the descent budget. The affine upper bound on the positive part
+over that interval charges this many seconds per revision, plus a
+telescoping fraction of the net change in stored delay. -/
+def fillStep (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let d := descentBudget cfg p
+  let l := p.knobs.maxLat
+  sMul (sDiv l (sAdd l d)) d
+
+/-- Total nominal buffer increases per speaker in weighted frames.
+Count the opening once, then use both revision count bounds. -/
+def prefixFillLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=
+  let price := sMul p.weights.missed cfg.rate
+  let frame := AlgScalar.floorNat (sMul T cfg.rate)
+  let count := sMin (AlgScalar.ofNat (frame / levelSwitchCooldown cfg p.knobs))
+    (prefixRevisionLimit cfg p T)
+  sAdd (sMul price p.knobs.maxLat) (sMul (sMul price (fillStep cfg p)) count)
+
+/-- Recurring total fill, including rises already paid by the sender.
+Nominal command costs alone do not bound audible losses. -/
+def triggeredFillRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let fee := sMul (sMul p.weights.missed cfg.rate) (fillStep cfg p)
+  let rate := sMin (sDiv cfg.rate (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
+    (triggerRate p)
+  sMul fee rate
+
 /-- Per-speaker weighted nominal fill left unpaid up to source time T.
 The cooldown is pathwise. The trigger count holds in expectation. -/
 def prefixResidualLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=

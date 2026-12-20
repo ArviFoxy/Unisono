@@ -456,7 +456,54 @@ theorem fp_hostWanderLip_gt_prob_le (h : H) {L_cut : ℝ} (hL : 0 < L_cut) :
         rw [← ENNReal.ofReal_add (fpGaussTail_nonneg _) (fpGaussTail_nonneg _)]
         congr 1; norm_num
 
-/-- Exact full-prior upper tail for `targetLatencyAt (τ p)` at ANY measurable random time `τ`
+/-- The active target coordinate is still standard Gaussian at a measurable
+time that ignores every individual target value. The switch index may depend
+on the switch process and on this time. -/
+theorem fp_activeTarget_hasLaw {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ)
+    (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam 0 m, θ₁ c = θ₂ c) →
+      τ (θ₁, ω) = τ (θ₂, ω)) :
+    HasLaw (fun p : UnifiedSpace H R =>
+      p.1 (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper p.1) (τ p))))
+      (gaussianReal 0 1) unifiedMeasure := by
+  let M : UnifiedSpace H R → ℤ := fun p => PathSample.targetRegime (extractHyper p.1) (τ p)
+  have hM_m : Measurable M := fp_measurable_targetRegime hτ_m
+  let Z (m : ℤ) (p : UnifiedSpace H R) := p.1 (.targetRegimeParam 0 m)
+  have hm (m : ℤ) : Measurable (Z m) :=
+    (measurable_pi_apply (HyperCoord.targetRegimeParam 0 m : HyperCoord H R)).comp measurable_fst
+  have hF : Measurable (fun q : ℤ × UnifiedSpace H R => Z q.1 q.2) :=
+    measurable_from_prod_countable_right hm
+  have hz : Measurable (fun p => Z (M p) p) := hF.comp (hM_m.prodMk measurable_id)
+  refine ⟨hz.aemeasurable, ?_⟩
+  ext A hA
+  rw [Measure.map_apply hz hA]
+  have heq : (fun p => Z (M p) p) ⁻¹' A = ⋃ m : ℤ, M ⁻¹' {m} ∩ Z m ⁻¹' A := by
+    ext p
+    simp
+  have hterm (m : ℤ) : unifiedMeasure (M ⁻¹' {m} ∩ Z m ⁻¹' A) =
+      unifiedMeasure (M ⁻¹' {m}) * gaussianReal 0 1 A := by
+    have hind : IndepFun M (fun p : UnifiedSpace H R => p.1 (.targetRegimeParam 0 m))
+        unifiedMeasure :=
+      indepFun_unified_hyperCoord (.targetRegimeParam 0 m) ⟨0⟩ hM_m fun θ₁ θ₂ ω hne' => by
+        unfold M PathSample.targetRegime PathSample.targetSwRate extractHyper extractHyperCoord
+        dsimp only
+        rw [hne' .swTargetCells (by simp), hne' .swTargetRateG (by simp), hτ_noG m θ₁ θ₂ ω hne']
+    have hlaw : HasLaw (Z m) (gaussianReal 0 1) unifiedMeasure :=
+      hasLaw_unified_hyperCoord (.targetRegimeParam 0 m)
+    rw [hind.measure_inter_preimage_eq_mul {m} A (measurableSet_singleton m) hA,
+      ← Measure.map_apply (hm m) hA, hlaw.map_eq]
+  have hdisj : Pairwise fun m₁ m₂ : ℤ => Disjoint (M ⁻¹' {m₁}) (M ⁻¹' {m₂}) :=
+    fun _ _ hne => Set.disjoint_left.mpr fun _ h1 h2 => hne (h1.symm.trans h2)
+  have hsum_one : ∑' m : ℤ, unifiedMeasure (M ⁻¹' {m}) = 1 := by
+    rw [← measure_iUnion hdisj fun m => hM_m (measurableSet_singleton m)]
+    have huniv : ⋃ m : ℤ, M ⁻¹' {m} = Set.univ := by ext p; simp
+    rw [huniv, measure_univ]
+  have hd : Pairwise fun i j : ℤ => Disjoint (M ⁻¹' {i} ∩ Z i ⁻¹' A) (M ⁻¹' {j} ∩ Z j ⁻¹' A) :=
+    fun i j hne => (hdisj hne).mono Set.inter_subset_left Set.inter_subset_left
+  rw [heq, measure_iUnion hd fun m => (hM_m (measurableSet_singleton m)).inter (hm m hA)]
+  simp_rw [hterm]
+  rw [ENNReal.tsum_mul_right, hsum_one, one_mul]
+
+/-- Full-prior upper tail bound for `targetLatencyAt (τ p)` at ANY measurable random time `τ`
 independent of `targetRegimeParam 0 _`. -/
 theorem fp_targetLatencyAt_gt_prob_le {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ)
     (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam 0 m, θ₁ c = θ₂ c) →
@@ -466,12 +513,11 @@ theorem fp_targetLatencyAt_gt_prob_le {τ : UnifiedSpace H R → Time} (hτ_m : 
         T_cap < PathSample.targetLatencyAt (extractHyper p.1) (τ p)}
       ≤ ENNReal.ofReal (fpGaussTail (Real.log (20 * T_cap) / (7 / 20))) := by
   let M : UnifiedSpace H R → ℤ := fun p => PathSample.targetRegime (extractHyper p.1) (τ p)
-  have hM_m : Measurable M := fp_measurable_targetRegime hτ_m
   let z_cut : ℝ := Real.log (20 * T_cap) / (7 / 20)
   have hsub : {p : UnifiedSpace H R | T_cap < PathSample.targetLatencyAt (extractHyper p.1) (τ p)}
-      ⊆ ⋃ m : ℤ, {p : UnifiedSpace H R | M p = m ∧ z_cut < p.1 (.targetRegimeParam 0 m)} := by
+      ⊆ {p : UnifiedSpace H R | z_cut < p.1 (.targetRegimeParam 0 (M p))} := by
     intro p hgt
-    rw [Set.mem_iUnion]; refine ⟨M p, rfl, ?_⟩
+    change z_cut < p.1 (.targetRegimeParam 0 (M p))
     change T_cap < Real.exp (Real.log (1 / 20) + (7 / 20) * p.1 (.targetRegimeParam 0 (M p))) at hgt
     have h1 : Real.log T_cap < Real.log (1 / 20) + (7 / 20) * p.1 (.targetRegimeParam 0 (M p)) := by
       rwa [← Real.exp_lt_exp, Real.exp_log hT]
@@ -479,45 +525,11 @@ theorem fp_targetLatencyAt_gt_prob_le {τ : UnifiedSpace H R → Time} (hτ_m : 
       rw [Real.log_mul (by norm_num) hT.ne', Real.log_div one_ne_zero (by norm_num),
         Real.log_one]; ring
     dsimp only [z_cut]; rw [div_lt_iff₀ (by norm_num)]; linarith
-  have hterm : ∀ m : ℤ, unifiedMeasure {p : UnifiedSpace H R |
-        M p = m ∧ z_cut < p.1 (.targetRegimeParam 0 m)}
-      ≤ unifiedMeasure (M ⁻¹' {m}) * ENNReal.ofReal (fpGaussTail z_cut) := by
-    intro m
-    have hind : IndepFun M (fun p : UnifiedSpace H R => p.1 (.targetRegimeParam 0 m))
-        unifiedMeasure :=
-      indepFun_unified_hyperCoord (.targetRegimeParam 0 m) ⟨0⟩ hM_m fun θ₁ θ₂ ω hne' => by
-        unfold M PathSample.targetRegime PathSample.targetSwRate extractHyper extractHyperCoord
-        dsimp only
-        rw [hne' .swTargetCells (by simp), hne' .swTargetRateG (by simp), hτ_noG m θ₁ θ₂ ω hne']
-    have hmul := hind.measure_inter_preimage_eq_mul (s := {m}) (t := Set.Ioi z_cut)
-      (measurableSet_singleton m) measurableSet_Ioi
-    have heq : {p : UnifiedSpace H R | M p = m ∧ z_cut < p.1 (.targetRegimeParam 0 m)}
-        = M ⁻¹' {m} ∩ (fun p : UnifiedSpace H R => p.1 (.targetRegimeParam 0 m)) ⁻¹' Set.Ioi z_cut
-        := rfl
-    rw [heq, hmul]
-    have hlaw := hasLaw_unified_hyperCoord (H := H) (R := R) (.targetRegimeParam 0 m)
-    have hpre : unifiedMeasure ((fun p : UnifiedSpace H R => p.1 (.targetRegimeParam 0 m)) ⁻¹'
-        Set.Ioi z_cut) = gaussianReal 0 1 (Set.Ioi z_cut) := by
-      have hm_c : Measurable fun p : UnifiedSpace H R => p.1 (.targetRegimeParam 0 m) :=
-        (measurable_pi_apply (HyperCoord.targetRegimeParam 0 m : HyperCoord H R)).comp
-          measurable_fst
-      rw [← Measure.map_apply hm_c measurableSet_Ioi]
-      exact congrArg (fun μ => μ (Set.Ioi z_cut)) hlaw.map_eq
-    rw [hpre]
-    exact mul_le_mul_of_nonneg_left (fp_gaussianReal_Ioi_le z_cut) zero_le
-  have hdisj : Pairwise fun m₁ m₂ : ℤ => Disjoint (M ⁻¹' {m₁}) (M ⁻¹' {m₂}) :=
-    fun _ _ hne => Set.disjoint_left.mpr fun _ h1 h2 => hne (h1.symm.trans h2)
-  have hsum_one : ∑' m : ℤ, unifiedMeasure (M ⁻¹' {m}) = 1 := by
-    rw [← measure_iUnion hdisj fun m => hM_m (measurableSet_singleton m)]
-    have huniv : ⋃ m : ℤ, M ⁻¹' {m} = Set.univ := by ext p; simp
-    rw [huniv, measure_univ]
-  calc unifiedMeasure _
-      ≤ ∑' m : ℤ, unifiedMeasure {p : UnifiedSpace H R |
-          M p = m ∧ z_cut < p.1 (.targetRegimeParam 0 m)} :=
-        (measure_mono hsub).trans (measure_iUnion_le _)
-    _ ≤ ∑' m : ℤ, unifiedMeasure (M ⁻¹' {m}) * ENNReal.ofReal (fpGaussTail z_cut) :=
-        tsum_le_tsum hterm
-    _ = ENNReal.ofReal (fpGaussTail z_cut) := by rw [ENNReal.tsum_mul_right, hsum_one, one_mul]
+  have hz := fp_activeTarget_hasLaw hτ_m hτ_noG
+  refine (measure_mono hsub).trans ?_
+  change unifiedMeasure ((fun p => p.1 (.targetRegimeParam 0 (M p))) ⁻¹' Set.Ioi z_cut) ≤ _
+  rw [← Measure.map_apply_of_aemeasurable hz.aemeasurable measurableSet_Ioi, hz.map_eq]
+  exact fp_gaussianReal_Ioi_le z_cut
 
 /-- Number of blocks in a window covered by one callback jitter sample `c * max 0 z` above `δ`. -/
 def devCoverFun (c δ D_eff z : ℝ) : ℝ :=

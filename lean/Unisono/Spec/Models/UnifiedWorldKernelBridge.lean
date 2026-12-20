@@ -228,7 +228,7 @@ theorem dropProbK_eq (i j : H) (t : Time) :
 theorem targetLatencyK_eq (t : Time) :
     targetLatencyK (θ (.targetRegimeParam 0 (PathSample.targetRegime θ t)))
     = PathSample.targetLatencyAt θ t := by
-  unfold targetLatencyK PathSample.targetLatencyAt
+  unfold targetLatencyK targetLogSpreadK PathSample.targetLatencyAt
   rw [logNormK_eq]
   simp [sLog, sQ_real, WorldScalar.log]
 

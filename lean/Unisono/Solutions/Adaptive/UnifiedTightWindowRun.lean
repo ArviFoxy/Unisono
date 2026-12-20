@@ -130,17 +130,17 @@ theorem initialPrice_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (renewal : ℝ) (lv : Fin R → ℝ) :
     initialPrice (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) renewal [] lv =
       min (c.missed * dep.rate / kn.ermRoundDur)
-        (max ((c.latency + c.tracking * kn.maxLat) / 2)
+        (max ((c.latency + c.tracking * carryReference kn.maxLat) / 2)
           (max (c.missed * dep.rate * kn.speedBound / kn.maxLat)
             (renewal * (c.missed * dep.rate / kn.ermRoundDur)))) * ∑ r, max 0 (lv r) := by
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let m := c.missed * dep.rate
-  let a := c.latency + c.tracking * kn.maxLat
+  let a := c.latency + c.tracking * carryReference kn.maxLat
   let d := kn.ermRoundDur
   have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   have ha : 0 ≤ a := add_nonneg c.latency.coe_nonneg
-    (mul_nonneg c.tracking.coe_nonneg hk.maxLat_pos.le)
+    (mul_nonneg c.tracking.coe_nonneg (le_min hk.maxLat_pos.le (Real.exp_pos _).le))
   have hd : 0 < d := hk.ermRoundDur_pos
   have hb : bufferCost cfg p [] lv = m / d * ∑ r, max 0 (lv r) := by
     rw [bufferCost_eq]
@@ -191,7 +191,7 @@ theorem sender_first_cap_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     let score := evalBayesErmScore cfg p
       (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
     let price := min (c.missed * dep.rate / kn.ermRoundDur)
-      (max ((c.latency + c.tracking * kn.maxLat) / 2)
+      (max ((c.latency + c.tracking * carryReference kn.maxLat) / 2)
         (max (c.missed * dep.rate * kn.speedBound / kn.maxLat)
           (probeRenewal cfg p t.edges * (c.missed * dep.rate / kn.ermRoundDur))))
     let cost := fun lv => score lv + price * ∑ r, max 0 (lv r)
@@ -2121,6 +2121,124 @@ def revisionCount (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℕ :=
   ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ lastFrame then
     (revised (s n).levels (s (n+1)).levels).toNat else 0
 
+omit [DecidableEq H] in
+theorem fillStep_bounds :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    0 ≤ fillStep cfg p ∧ fillStep cfg p ≤ descentBudget cfg p := by
+  intro cfg p
+  have hd := descent_nonneg dep la c hk
+  have hs := add_pos_of_pos_of_nonneg hk.maxLat_pos hd
+  exact ⟨mul_nonneg (div_nonneg hk.maxLat_pos.le hs.le) hd,
+    mul_le_of_le_one_left hd ((div_le_one hs).mpr (le_add_of_nonneg_right hd))⟩
+
+/-- Each speaker starts with zero credit. At the first command reserve
+the part of the horizon which the linear price does not account for. -/
+private def storedFill (l d : ℝ) (levels : List (Fin R × ℝ)) (r : Fin R) : ℝ :=
+  if levels.isEmpty then 0 else l + l / (l+d) * (assocGet levels r 0 - l)
+
+omit hk [DecidableEq H] in
+private theorem fill_chord {l d x y : ℝ} (hl : 0 < l) (hd : 0 ≤ d)
+    (hx : 0 ≤ x) (hy : y ≤ l) (hdrop : x ≤ y + d) :
+    let a := l / (l+d)
+    max 0 (y-x) - a*d ≤ (l + a*(y-l)) - (l + a*(x-l)) := by
+  intro a
+  have hs := add_pos_of_pos_of_nonneg hl hd
+  have ha : 0 ≤ a := div_nonneg hl.le hs.le
+  have hb : a ≤ 1 := (div_le_one hs).mpr (le_add_of_nonneg_right hd)
+  have he : a*(l+d) = l := div_mul_cancel₀ _ hs.ne'
+  refine sub_le_iff_le_add.mpr (max_le ?_ ?_)
+  · linarith only [mul_le_mul_of_nonneg_left hdrop ha]
+  · have h := mul_nonneg (sub_nonneg.mpr hb) (sub_nonneg.mpr ((sub_le_self y hx).trans hy))
+    linarith only [h,he]
+
+private theorem sender_fill_move (n : ℕ) (r : Fin R) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := senderAt dep la c kn w n
+    let t := senderAt dep la c kn w (n+1)
+    let store := storedFill (R := R) kn.maxLat (descentBudget cfg p)
+    max 0 (assocGet t.levels r 0 - assocGet s.levels r 0) -
+        fillStep cfg p * (revised s.levels t.levels).toNat ≤
+      store t.levels r - store s.levels r := by
+  intro cfg p s t store
+  by_cases he : t.levels = s.levels
+  · simp [he, revised]
+  have hR := Nat.zero_lt_of_lt r.isLt
+  have ht : t.levels.isEmpty ≠ true := by
+    have hc := (changed_committed cfg p s t hR (sender_step dep la c kn w n) he).1
+    simp only [committed, Bool.and_eq_true, Bool.not_eq_true'] at hc
+    exact Bool.eq_false_iff.mp hc.1
+  have hb := (stored_levels dep la c hk w hR (n+1)).2 r
+  have hd : 0 ≤ descentBudget cfg p := descent_nonneg dep la c hk
+  unfold store storedFill
+  rw [ite_eq_right ht]
+  by_cases hi : s.levels.isEmpty = true
+  · have ho : assocGet s.levels r (0 : ℝ) = 0 := by rw [List.isEmpty_iff.mp hi]; rfl
+    have hu : kn.maxLat / (kn.maxLat + descentBudget cfg p) ≤ 1 :=
+      (div_le_one (add_pos_of_pos_of_nonneg hk.maxLat_pos hd)).mpr (le_add_of_nonneg_right hd)
+    rw [ite_eq_left hi]
+    simp only [revised, hi, Bool.not_true, Bool.false_and, Bool.toNat_false,
+      Nat.cast_zero, mul_zero, sub_zero, ho]
+    rw [max_eq_right (show 0 ≤ assocGet t.levels r 0 from hb.1)]
+    linarith only [mul_nonneg (sub_nonneg.mpr hu) (sub_nonneg.mpr hb.2)]
+  have hr : revised s.levels t.levels = true := by
+    simp only [revised, Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne]
+    exact ⟨Bool.eq_false_iff.mpr hi, Ne.symm he⟩
+  have hx := sender_revision_drop_le dep la c hk w n r
+  change assocGet s.levels r 0 ≤ assocGet t.levels r 0 +
+    ((revised s.levels t.levels).toNat : ℝ) * descentBudget cfg p at hx
+  rw [hr, Bool.toNat_true, Nat.cast_one, one_mul] at hx
+  rw [ite_eq_right hi, hr, Bool.toNat_true, Nat.cast_one, mul_one]
+  exact fill_chord hk.maxLat_pos hd ((stored_levels dep la c hk w hR n).2 r).1 hb.2 hx
+
+/-- Count changes instead of all elapsed cooldowns. In addition, the
+same speaker cannot refill and drain on one revision. This charges all
+positive level changes including those paid at the decision. -/
+theorem cumulativeFill_le_revisions (hR : 0 < R) (N F : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    cumulativeFill dep la c w kn N F ≤ (R : ℝ) *
+      (kn.maxLat + fillStep cfg p * revisionCount dep la c w kn N F) := by
+  intro cfg p
+  let s := senderAt dep la c kn w
+  let d := descentBudget cfg p
+  let store := storedFill (R := R) kn.maxLat d
+  have hite (q : Prop) [Decidable q] (a b : ℝ) :
+      (if q then a else 0) - (if q then b else 0) = if q then a-b else 0 := by
+    split
+    · rfl
+    exact sub_self _
+  rw [mul_add, ← mul_assoc (R : ℝ) (fillStep cfg p), ← sub_le_iff_le_add]
+  dsimp only [cumulativeFill, revisionCount]
+  rw [Nat.cast_sum, Finset.mul_sum, ← Finset.sum_sub_distrib]
+  simp only [Nat.cast_ite, Nat.cast_zero, mul_ite, mul_zero, hite]
+  refine sum_through_frame (fun n => (s n).switchFrame)
+    (fun n => addedDelay (s n).levels (s (n+1)).levels - R * fillStep cfg p *
+      (revised (s n).levels (s (n+1)).levels).toNat)
+    (fun n => ∑ r, store (s n).levels r) _ N F ?_ ?_ ?_
+  · have he : s 0 = AlgState.init kn.latGrid := sender_initial dep la c w kn
+    rw [he]
+    exact ⟨rfl, Finset.sum_nonneg fun _ _ => le_rfl⟩
+  · intro n _
+    have hd : 0 ≤ d := descent_nonneg dep la c hk
+    have ha := div_nonneg hk.maxLat_pos.le (add_nonneg hk.maxLat_pos.le hd)
+    refine (Finset.sum_le_sum (g := fun _ => kn.maxLat) fun r _ => ?_).trans_eq ?_
+    · unfold store storedFill
+      split
+      · exact hk.maxLat_pos.le
+      · exact add_le_of_nonpos_right (mul_nonpos_of_nonneg_of_nonpos ha
+          (sub_nonpos.mpr ((stored_levels dep la c hk w hR n).2 r).2))
+    · rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
+  · intro n
+    refine ⟨(sender_addedDelay_le dep la c hk w hR n).1, ?_⟩
+    have h := Finset.sum_le_sum (s := Finset.univ) (fun r _ =>
+      sender_fill_move dep la c hk w n r)
+    rw [Finset.sum_sub_distrib, Finset.sum_sub_distrib, Finset.sum_const,
+      Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, ← mul_assoc] at h
+    rw [addedDelay_eq]
+    exact h
+
 def cumulativeResidual (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
@@ -2562,6 +2680,46 @@ theorem revisionRate_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     fun ω => ENNReal.ofReal_le_ofReal ?_).trans_eq ?_
   · exact (Nat.cast_le.mpr (revisionCount_le dep la c hk (unifiedWorld dep ω) hR (N T ω) f)).trans hn
   · rw [lintegral_const, measure_univ, mul_one]
+
+theorem cumulativeFill_charge_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (hR : 0 < R) (N F : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    let fee := price * fillStep cfg p
+    ENNReal.ofReal (price * cumulativeFill dep la c w kn N F / R) ≤
+      ENNReal.ofReal (price * kn.maxLat) +
+        ENNReal.ofReal fee * ENNReal.ofReal (revisionCount dep la c w kn N F) := by
+  intro cfg p price fee
+  have hm : 0 ≤ price := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have hf : 0 ≤ fee := mul_nonneg hm (fillStep_bounds dep la c hk).1
+  rw [← ENNReal.ofReal_mul hf]
+  refine (ENNReal.ofReal_le_ofReal ?_).trans ENNReal.ofReal_add_le
+  rw [div_le_iff₀ (Nat.cast_pos.mpr hR)]
+  have hb := cumulativeFill_le_revisions dep la c hk w hR N F
+  refine (mul_le_mul_of_nonneg_left hb hm).trans_eq ?_
+  unfold fee
+  ring
+
+/-- The nominal frame cost of all positive commands, per speaker, through
+a fixed source frame. The event horizon may depend on the entire path. -/
+theorem fill_revision_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
+    (N : UnifiedSpace H R → ℕ) (F : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    let fee := price * fillStep cfg p
+    let count := fun ω => ENNReal.ofReal (revisionCount dep la c (unifiedWorld dep ω) kn (N ω) F)
+    (∫⁻ ω, ENNReal.ofReal (price * cumulativeFill dep la c (unifiedWorld dep ω) kn (N ω) F / R)
+      ∂unifiedMeasure) ≤ ENNReal.ofReal (price * kn.maxLat) +
+        ENNReal.ofReal fee * ∫⁻ ω, count ω ∂unifiedMeasure := by
+  intro cfg p price fee count
+  let initial := price * kn.maxLat
+  refine (lintegral_mono (g := fun ω => ENNReal.ofReal initial + ENNReal.ofReal fee * count ω)
+    fun ω => cumulativeFill_charge_le dep la c hk (unifiedWorld dep ω) hR (N ω) F).trans_eq ?_
+  rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
 
 /-- The per-speaker allowance charges the opening once and each
 subsequent revision once, for any path-dependent event horizon. -/

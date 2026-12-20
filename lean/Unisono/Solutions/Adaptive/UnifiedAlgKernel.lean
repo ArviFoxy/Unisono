@@ -1000,11 +1000,19 @@ def bufferCost (cfg : AlgConfig H R K) (p : DerivedParams K)
     sAdd acc (sMax s0 (sSub (next r) (assocGet prev r s0)))) s0
   sMul (sMul p.weights.missed cfg.rate) (sDiv rise p.knobs.ermRoundDur)
 
-/-- Carrying one second of extra delay over a round, using the
-zero-target cost at the configured horizon as a reference slope. -/
+/-- Price a second of retained delay by weighting reference intervals
+by their length. For a target-sized excess X the tracking cost is
+proportional to X², so the cost per second uses E[X²] / E[X]. For a
+lognormal target this is the prior evaluated at 3σ/2. Only the public
+prior enters this calculation. -/
+def carryReference (horizon : K) : K :=
+  sMin horizon (targetLatencyK (sMul (sQ 3 2) targetLogSpreadK))
+
+/-- Carrying price per unit of excess delay over one decision round.
+This also sets the break-even point for an abrupt change. -/
 def roundCarry (p : DerivedParams K) : K :=
   let w := p.weights
-  sMul (sAdd w.latency (sMul w.tracking p.knobs.maxLat)) p.knobs.ermRoundDur
+  sMul (sAdd w.latency (sMul w.tracking (carryReference p.knobs.maxLat))) p.knobs.ermRoundDur
 
 /-- Filling and later discarding one second of buffered audio each
 cost one second of missed frames. -/

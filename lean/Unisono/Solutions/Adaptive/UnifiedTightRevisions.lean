@@ -290,6 +290,42 @@ open ProbabilityTheory
 open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp)
 
 omit [DecidableEq H] in
+/-- All target moments use the active regime at time t. Switching can occur
+arbitrarily often before t. The expectation integrates the full world. -/
+theorem lintegral_targetLatency_pow (t : Time) (n : ℕ) :
+    (∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal
+      (PathSample.targetLatencyAt (extractHyper ω.1) t ^ n) ∂unifiedMeasure) =
+    ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log (1 / 20) + (n * (7 / 20 : ℝ)) ^ 2 / 2)) := by
+  let Z := fun p : UnifiedSpace H R =>
+    p.1 (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper p.1) t))
+  have hz : HasLaw Z (gaussianReal 0 1) unifiedMeasure :=
+    Unisono.Solutions.Adaptive.Unified.fp_activeTarget_hasLaw
+      (τ := fun _ => t) measurable_const (fun _ _ _ _ _ => rfl)
+  let f := fun z : ℝ => ENNReal.ofReal (Real.exp (Real.log (1 / 20) + (7 / 20) * z) ^ n)
+  have hf : Measurable f := by unfold f; fun_prop
+  change (∫⁻ ω, f (Z ω) ∂unifiedMeasure) = _
+  exact (hz.lintegral_comp hf.aemeasurable).trans (logNorm_lintegral_pow_eq _ _ _)
+
+/-- The reference used in the sender's actual price is the length-weighted
+mean of the target law, clipped to the available horizon. This is a pricing
+identity. The realized excess delay can have a different distribution. -/
+theorem carryReference_eq_target_ratio (H : Type) (R : ℕ) (t horizon : ℝ) :
+    carryReference horizon = min horizon
+      ((∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.targetLatencyAt (extractHyper ω.1) t ^ 2) ∂unifiedMeasure).toReal /
+       (∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.targetLatencyAt (extractHyper ω.1) t ^ 1) ∂unifiedMeasure).toReal) := by
+  rw [lintegral_targetLatency_pow, lintegral_targetLatency_pow,
+    ENNReal.toReal_ofReal (Real.exp_pos _).le, ENNReal.toReal_ofReal (Real.exp_pos _).le,
+    ← Real.exp_sub]
+  change min horizon (Real.exp (Real.log (((1 : ℤ) : ℝ) / ((20 : ℕ) : ℝ)) +
+    (((7 : ℤ) : ℝ) / ((20 : ℕ) : ℝ)) * ((((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) *
+      (((7 : ℤ) : ℝ) / ((20 : ℕ) : ℝ))))) = _
+  congr 2
+  norm_num
+  ring
+
+omit [DecidableEq H] in
 private theorem switch_component (z : HyperSpace H R → ℝ)
     (hm : Measurable z) (hz : HasLaw z (gaussianReal 0 1) hyperMeasure) :
     let rate := fun ω : UnifiedSpace H R => PathSample.logNorm (Real.log (1 / 300)) 1 (z ω.1)
@@ -882,22 +918,38 @@ private theorem mean_nonneg : 0 ≤ fpTargetSwRateMean := by
   unfold fpTargetSwRateMean
   positivity
 
+omit [DecidableEq H] in
+private theorem measurable_switches (t : ℝ) :
+    Measurable (fun x : UnifiedSpace H R => switches x t) := by
+  have hm (u : ℝ) : Measurable (fun x : UnifiedSpace H R =>
+      PathSample.targetRegime (extractHyper x.1) u) :=
+    Unisono.Solutions.Adaptive.Unified.fp_measurable_targetRegime
+      (τ := fun _ => u) measurable_const
+  exact (measurable_of_countable Int.toNat).comp ((hm t).sub (hm 0))
+
+omit [DecidableEq H] in
+private theorem switch_limit {T : ℝ} (ht : 0 ≤ T) (d : ℝ) (hd : 0 < d) :
+    (∫⁻ x : UnifiedSpace H R, (switches x (horizon dep T) : ℝ≥0∞) +
+      ENNReal.ofReal (fixedCount dep d T) ∂unifiedMeasure) =
+    ENNReal.ofReal (fpTargetSwRateMean * horizon dep T + fixedCount dep d T) := by
+  have hh := horizon_nonneg dep ht
+  rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, mul_one]
+  unfold switches
+  rw [unified_targetSw_count_lintegral_le hh, sub_zero,
+    ENNReal.ofReal_add (mul_nonneg mean_nonneg hh) (fixed_nonneg dep ht hd)]
+
 include hk in
 private theorem expected_count {T : ℝ} (ht : 0 ≤ T) (N : UnifiedSpace H R → ℕ) :
     (∫⁻ x, ENNReal.ofReal
       (revisionCount dep la c (unifiedWorld dep x) kn (N x) ⌊T * dep.rate⌋₊) ∂unifiedMeasure) ≤
     ENNReal.ofReal (fpTargetSwRateMean * horizon dep T + fixedCount dep kn.ermRoundDur T) := by
-  have hh := horizon_nonneg dep ht
   have hf := fixed_nonneg dep ht hk.ermRoundDur_pos
   refine le_trans (b := ∫⁻ x : UnifiedSpace H R, (switches x (horizon dep T) : ℝ≥0∞) +
-    ENNReal.ofReal (fixedCount dep kn.ermRoundDur T) ∂unifiedMeasure) ?_ ?_
+    ENNReal.ofReal (fixedCount dep kn.ermRoundDur T) ∂unifiedMeasure) ?_
+    (switch_limit dep ht _ hk.ermRoundDur_pos).le
   · refine lintegral_mono fun x => ?_
     rw [← ENNReal.ofReal_natCast (switches _ _), ← ENNReal.ofReal_add (Nat.cast_nonneg _) hf]
     exact ENNReal.ofReal_le_ofReal (count_bound dep la c hk x ht (N x))
-  rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, mul_one]
-  unfold switches
-  rw [unified_targetSw_count_lintegral_le hh, sub_zero,
-    ENNReal.ofReal_add (mul_nonneg mean_nonneg hh) hf]
 
 end Revisions
 
@@ -1140,5 +1192,262 @@ theorem unified_cumulativeUnpriced_longRun_triggered_le (dep : Deployment H R) (
       (mul_nonneg (Real.exp_pos _).le Revisions.mean_nonneg)
   rw [ENNReal.ofReal_mul' h0]
   exact mul_le_mul_right (revisionRate_le_triggers dep la c hk N) _
+
+/-- A measurable upper bound on the number of changes, valid for every
+event horizon. The count and the sender's prices need not be independent. -/
+private theorem revision_envelope (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let F := ⌊T * dep.rate⌋₊
+    let k := levelSwitchCooldown cfg kn
+    ∃ b : UnifiedSpace H R → ℝ≥0∞, Measurable b ∧
+      (∀ ω N, ENNReal.ofReal (revisionCount dep la c (unifiedWorld dep ω) kn N F) ≤ b ω) ∧
+      (∫⁻ ω, b ω ∂unifiedMeasure) ≤
+        ENNReal.ofReal (min ((F / k : ℕ) : ℝ) (prefixRevisionLimit cfg p T)) := by
+  intro cfg p F k
+  let slots := ENNReal.ofReal ((F / k : ℕ) : ℝ)
+  let fixed := Revisions.fixedCount dep kn.ermRoundDur T
+  let count := fun ω : UnifiedSpace H R =>
+    (Revisions.switches ω (Revisions.horizon dep T) : ℝ≥0∞) + ENNReal.ofReal fixed
+  have hm : Measurable count :=
+    ((measurable_of_countable (fun n : ℕ => (n : ℝ≥0∞))).comp
+      (Revisions.measurable_switches _)).add measurable_const
+  refine ⟨fun ω => min slots (count ω), measurable_const.min hm, ?_, ?_⟩
+  · intro ω N
+    refine le_min (ENNReal.ofReal_le_ofReal (Nat.cast_le.mpr
+      (revisionCount_le dep la c hk (unifiedWorld dep ω) hR N F))) ?_
+    unfold count
+    rw [← ENNReal.ofReal_natCast (Revisions.switches _ _), ← ENNReal.ofReal_add
+      (Nat.cast_nonneg _) (Revisions.fixed_nonneg dep ht hk.ermRoundDur_pos)]
+    exact ENNReal.ofReal_le_ofReal (Revisions.count_bound dep la c hk ω ht N)
+  · rw [ENNReal.ofReal_min]
+    refine le_min ((lintegral_mono (fun ω => min_le_left slots (count ω))).trans_eq ?_)
+      ((lintegral_mono (fun ω => min_le_right slots (count ω))).trans_eq ?_)
+    · rw [lintegral_const, measure_univ, mul_one]
+    · unfold cfg p
+      rw [prefixRevisionLimit_eq]
+      exact Revisions.switch_limit dep ht _ hk.ermRoundDur_pos
+
+/-- Add the nominal cost to any signed pathwise comparison before clipping
+at zero. Only the switch envelope must be measurable. -/
+theorem unified_add_cumulativeFill_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
+    (N : UnifiedSpace H R → ℕ) (A : UnifiedSpace H R → ℝ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    (∫⁻ ω, ENNReal.ofReal (A ω +
+      price * cumulativeFill dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure) ≤
+        (∫⁻ ω, ENNReal.ofReal (A ω) ∂unifiedMeasure) + ENNReal.ofReal (prefixFillLimit cfg p T) := by
+  intro cfg p price
+  let F := ⌊T * dep.rate⌋₊
+  let k := levelSwitchCooldown cfg kn
+  let fee := price * fillStep cfg p
+  let initial := price * kn.maxLat
+  have hm : 0 ≤ price := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have hf : 0 ≤ fee := mul_nonneg hm (fillStep_bounds dep la c hk).1
+  have hl : 0 ≤ prefixRevisionLimit cfg p T := by
+    unfold cfg p
+    rw [prefixRevisionLimit_eq]
+    exact add_nonneg (mul_nonneg Revisions.mean_nonneg (Revisions.horizon_nonneg dep ht))
+      (Revisions.fixed_nonneg dep ht hk.ermRoundDur_pos)
+  obtain ⟨b, hb, hcount, hmean⟩ := revision_envelope dep la c hk hR ht
+  let g := fun ω => ENNReal.ofReal initial + ENNReal.ofReal fee * b ω
+  have hg : Measurable g := measurable_const.add (measurable_const.mul hb)
+  refine (lintegral_mono (g := fun ω => ENNReal.ofReal (A ω) + g ω)
+    fun ω => ENNReal.ofReal_add_le.trans (add_le_add le_rfl ?_)).trans ?_
+  · exact (cumulativeFill_charge_le dep la c hk (unifiedWorld dep ω) hR (N ω) F).trans
+      (add_le_add le_rfl (mul_le_mul_right (hcount ω (N ω)) _))
+  rw [lintegral_add_right _ hg]
+  refine add_le_add le_rfl ?_
+  unfold g
+  rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  change _ ≤ ENNReal.ofReal (initial + fee * min ((F / k : ℕ) : ℝ) (prefixRevisionLimit cfg p T))
+  rw [ENNReal.ofReal_add (mul_nonneg hm hk.maxLat_pos.le)
+    (mul_nonneg hf (le_min (Nat.cast_nonneg _) hl)), ENNReal.ofReal_mul hf]
+  exact add_le_add le_rfl (mul_le_mul_right hmean _)
+
+/-- Nominal missed-frame charge for every positive buffer command up to T,
+averaged over speakers. Both revision counts cover the full prior. -/
+theorem unified_cumulativeFill_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
+    (N : UnifiedSpace H R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    (∫⁻ ω, ENNReal.ofReal
+      (price * cumulativeFill dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure) ≤ ENNReal.ofReal (prefixFillLimit cfg p T) := by
+  simpa only [zero_add, ENNReal.ofReal_zero, lintegral_zero] using
+    unified_add_cumulativeFill_prefix_le dep la c hk hR ht N (fun _ => 0)
+
+/-- Joint full-prior sender comparison. Charge the delivery gap over T
+nominal seconds plus every positive command through the corresponding
+source frame, even if it never served a whole block. Signed delivery gains
+offset nominal fill before clipping. The priced comparison still contains
+the feedback error and drift. Receiver behavior is accounted for separately. -/
+theorem unified_deliveryComparison_fill_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
+    (lo hi N : UnifiedSpace H R → ℕ) (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    let d := fun ω n =>
+      deliveryComparison dep la c kn (unifiedWorld dep ω) (lo ω) (hi ω) (N ω) n (j ω n)
+    (∫⁻ ω, ENNReal.ofReal ((∑ n ∈ Finset.range (N ω), (d ω n).gap) * T +
+      price * cumulativeFill dep la c (unifiedWorld dep ω) kn (N ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure) ≤
+    (∫⁻ ω, ENNReal.ofReal ((∑ n ∈ Finset.range (N ω), (d ω n).pricedBound) * T)
+      ∂unifiedMeasure) + ENNReal.ofReal (prefixFillLimit cfg p T) := by
+  intro cfg p price d
+  refine (unified_add_cumulativeFill_prefix_le dep la c hk hR ht N
+    (fun ω => (∑ n ∈ Finset.range (N ω), (d ω n).gap) * T)).trans
+    (add_le_add (lintegral_mono fun ω => ENNReal.ofReal_le_ofReal
+      (mul_le_mul_of_nonneg_right (Finset.sum_le_sum fun n _ => ?_) ht)) le_rfl)
+  let w := unifiedWorld dep ω
+  exact (deliveryComparison_le dep la c kn w hk (lo ω) (hi ω) (N ω) n (j ω n)).trans
+    (deliveryComparison_bound_le_priced dep la c kn w hk (lo ω) (hi ω) (N ω) n (j ω n))
+
+/-- Long-run total nominal refill per speaker, including increases paid
+in the objective at decision time. The one-time opening charge disappears. -/
+theorem unified_cumulativeFill_longRun_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
+    (N : Time → UnifiedSpace H R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    longRun (fun T => ∫⁻ ω, ENNReal.ofReal
+      (price * cumulativeFill dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure) ≤ ENNReal.ofReal (triggeredFillRate cfg p) := by
+  intro cfg p price
+  let fee := price * fillStep cfg p
+  have hf : 0 ≤ fee := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (fillStep_bounds dep la c hk).1
+  change _ ≤ ENNReal.ofReal (fee * min (dep.rate / levelSwitchCooldown cfg kn) (triggerRate p))
+  rw [ENNReal.ofReal_mul hf, ENNReal.ofReal_min]
+  refine le_trans (b := ENNReal.ofReal fee * revisionRate dep la c kn N) ?_
+    (mul_le_mul_right (le_min (revisionRate_le dep la c hk hR N)
+      (revisionRate_le_triggers dep la c hk N)) _)
+  unfold revisionRate
+  exact longRun_le_mul_add (C := ENNReal.ofReal (price * kn.maxLat)) ENNReal.ofReal_ne_top
+    fee.toNNReal (fun T => fill_revision_prefix_le dep la c hk hR (N T) ⌊T * dep.rate⌋₊)
+
+omit [DecidableEq H] in
+/-- The improved prefix allowance never exceeds the full cooldown
+allowance, for all valid knobs and all weight choices. -/
+theorem prefixFillLimit_le_cooldown (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (T : Time) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    prefixFillLimit cfg p T ≤ c.missed * dep.rate * fillCap cfg p ⌊T * dep.rate⌋₊ := by
+  intro cfg p
+  let slots : ℝ := (⌊T * dep.rate⌋₊ / levelSwitchCooldown cfg kn : ℕ)
+  let price := (c.missed : ℝ) * dep.rate
+  change price * kn.maxLat + price * fillStep cfg p * min slots (prefixRevisionLimit cfg p T) ≤
+    price * (kn.maxLat + descentBudget cfg p * slots)
+  rw [mul_add, mul_assoc price (fillStep cfg p)]
+  obtain ⟨hn,hd⟩ := fillStep_bounds dep la c hk
+  exact add_le_add le_rfl (mul_le_mul_of_nonneg_left
+    ((mul_le_mul_of_nonneg_left (min_le_left ..) hn).trans
+      (mul_le_mul_of_nonneg_right hd (Nat.cast_nonneg _)))
+    (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le))
+
+omit [DecidableEq H] in
+/-- The recurring bound can only improve on charging every cooldown
+for a full descent. This includes the zero missed-frame weight. -/
+theorem triggeredFillRate_le_cooldown (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    let rate := dep.rate / levelSwitchCooldown cfg kn
+    0 ≤ triggeredFillRate cfg p ∧
+      triggeredFillRate cfg p ≤ price * descentBudget cfg p * rate := by
+  intro cfg p price rate
+  have hp : 0 ≤ price := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have hr : 0 ≤ rate := div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)
+  have ht : 0 ≤ triggerRate p := by
+    change 0 ≤ 1 / kn.ermRoundDur + (targetRevisionRate : ℝ)
+    rw [targetRevisionRate_eq]
+    exact add_nonneg (div_nonneg zero_le_one hk.ermRoundDur_pos.le)
+      (mul_nonneg (Real.exp_pos _).le Revisions.mean_nonneg)
+  obtain ⟨hn,hd⟩ := fillStep_bounds dep la c hk
+  change 0 ≤ price * fillStep cfg p * min rate (triggerRate p) ∧
+    price * fillStep cfg p * min rate (triggerRate p) ≤ _
+  exact ⟨mul_nonneg (mul_nonneg hp hn) (le_min hr ht),
+    (mul_le_mul_of_nonneg_left (min_le_left ..) (mul_nonneg hp hn)).trans
+      (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left hd hp) hr)⟩
+
+omit [DecidableEq H] in
+private theorem prefixFillLimit_rate (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    longRun (fun T => ENNReal.ofReal (prefixFillLimit cfg p T)) ≤
+      ENNReal.ofReal (triggeredFillRate cfg p) := by
+  intro cfg p
+  let k := levelSwitchCooldown cfg kn
+  let price := (c.missed : ℝ) * dep.rate
+  let fee := price * fillStep cfg p
+  let extra := prefixRevisionLimit cfg p 0
+  have hf : 0 ≤ fee := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (fillStep_bounds dep la c hk).1
+  have he : 0 ≤ extra := by
+    unfold extra cfg p
+    rw [prefixRevisionLimit_eq]
+    exact add_nonneg (mul_nonneg Revisions.mean_nonneg (Revisions.horizon_nonneg dep le_rfl))
+      (Revisions.fixed_nonneg dep le_rfl hk.ermRoundDur_pos)
+  apply Unisono.Spec.longRun_le (C := ENNReal.ofReal (price * kn.maxLat + fee * extra))
+    ENNReal.ofReal_ne_top 0
+  intro T ht
+  let F := ⌊T * dep.rate⌋₊
+  have hn : ((F / k : ℕ) : ℝ) ≤ dep.rate / k * T := by
+    have hkpos : 0 < (k : ℝ) := Nat.cast_pos.mpr (Nat.succ_pos _)
+    rw [div_mul_eq_mul_div, le_div_iff₀ hkpos, mul_comm dep.rate]
+    have hv := Nat.cast_le (α := ℝ) |>.mpr (Nat.div_mul_le_self F k)
+    rw [Nat.cast_mul] at hv
+    exact hv.trans (Nat.floor_le (mul_nonneg ht dep.rate_pos.le))
+  have heq : prefixRevisionLimit cfg p T = triggerRate p * T + extra := by
+    change (T + cfg.blockDur) * triggerRate p + (1 + 1) =
+      triggerRate p * T + ((0 + cfg.blockDur) * triggerRate p + (1 + 1))
+    ring
+  have hb : min ((F / k : ℕ) : ℝ) (prefixRevisionLimit cfg p T) ≤
+      min (dep.rate / k) (triggerRate p) * T + extra := by
+    rw [min_mul_of_nonneg _ _ ht, ← min_add_add_right]
+    exact le_min ((min_le_left ..).trans (hn.trans (le_add_of_nonneg_right he)))
+      ((min_le_right ..).trans_eq heq)
+  rw [← ENNReal.ofReal_mul' ht]
+  refine (ENNReal.ofReal_le_ofReal ?_).trans ENNReal.ofReal_add_le
+  change price * kn.maxLat + fee * _ ≤ fee * min (dep.rate / k) (triggerRate p) * T + _
+  refine (add_le_add le_rfl (mul_le_mul_of_nonneg_left hb hf)).trans_eq ?_
+  ring
+
+/-- Long-run delivery comparison with the gross fill rate explicit.
+Only the priced delivery term retains a trajectory expectation. -/
+theorem unified_deliveryComparison_fill_longRun_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
+    (lo hi N : Time → UnifiedSpace H R → ℕ)
+    (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let price := (c.missed : ℝ) * dep.rate
+    let d := fun T ω n => deliveryComparison dep la c kn (unifiedWorld dep ω)
+      (lo T ω) (hi T ω) (N T ω) n (j T ω n)
+    longRun (fun T => ∫⁻ ω, ENNReal.ofReal ((∑ n ∈ Finset.range (N T ω), (d T ω n).gap) * T +
+      price * cumulativeFill dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊ / R)
+      ∂unifiedMeasure) ≤
+    longRun (fun T => ∫⁻ ω, ENNReal.ofReal
+      ((∑ n ∈ Finset.range (N T ω), (d T ω n).pricedBound) * T) ∂unifiedMeasure) +
+        ENNReal.ofReal (triggeredFillRate cfg p) := by
+  intro cfg p price d
+  refine le_trans ?_ ((Unisono.Solutions.Adaptive.Unified.longRun_add_le _ _).trans
+    (add_le_add le_rfl (prefixFillLimit_rate dep la c hk)))
+  unfold longRun
+  refine Filter.limsup_le_limsup ((Filter.eventually_ge_atTop 0).mono fun T ht =>
+    ENNReal.div_le_div_right ?_ _)
+  exact unified_deliveryComparison_fill_prefix_le dep la c hk hR ht (lo T) (hi T) (N T) (j T)
 
 end Unisono.Solutions.Tight
