@@ -6185,7 +6185,35 @@ private def decodePrior (raw : Lean.Json) : Except String (WorldPrior Float) := 
     throw "Expected probability and load caps, selfSpread and nicShare strictly between zero and one"
   return prior
 
+-- The original queue proof assumed a half-load ceiling. Exercise every
+-- intensity above that threshold and reject the unstable boundary.
+private def testQueueLoads : IO Unit := do
+  let mut j := proofPriorJson
+  for key in ["hostLoadCap", "linkLoadCap", "channelLoadCap", "lossLoadCap",
+      "stallCap", "biasCap"] do
+    for invalid in [0, 1] do
+      if (decodePrior (j.setObjVal! key (Lean.toJson invalid))).toOption.isSome then
+        throw (IO.userError s!"Invalid {key} accepted at {invalid}")
+    j := j.setObjVal! key (Lean.toJson (0.75 : Float))
+  let p ← IO.ofExcept (decodePrior j)
+  let unit : Unisono.Spec.Logit Float := ⟨0,0,1⟩
+  let _test : WorldPrior Float := {p with
+    osLoad := unit, mediumLoad := unit, linkLoad := unit, outageLoad := unit
+    lossLoad := unit, channelLoad := unit, stallLoad := unit, biasLoad := unit
+    lossShort := ⟨1,1⟩, lossLong := ⟨1,2⟩}
+  -- A weight of eight against two unit alternatives and a weight of
+  -- four against one alternative both yield a share of four fifths.
+  let a := Float.log 8
+  let b := Float.log 4
+  let loads := [hostBlockLoadK 0 0 a 0 0 0 0 0 false, hostBlockLoadK 0 0 0 0 a 0 0 0 true,
+    linkBlockLoadK 0 a 0 0 0 0 0 false, linkBlockLoadK 0 0 0 a 0 0 0 true,
+    channelStormLoadK 0 b 0 0, stormLossLoadK 0 b 0 0, macHolLoadK 0 b, devBiasLoadK 0 b]
+  unless loads.all (fun load => (load - 0.6).abs < 1e-12) &&
+      (stormLossMean1K b - 4).abs < 1e-12 && (stormLossMean2K b - 16).abs < 1e-12 do
+    throw (IO.userError "Queue loads or the two burst-loss spreads ignored the supplied law")
+
 private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
+  testQueueLoads
   let base ← IO.ofExcept (decodePrior proofPriorJson)
   let originalFields ← IO.ofExcept proofPriorJson.getObj?
   let shared := Lean.Json.mkObj [("median",Lean.toJson 2),("logSd",Lean.toJson 1)]
@@ -6207,7 +6235,7 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     |>.setObjVal! "outlierCap" (Lean.toJson (base.outlierCap / 2))
   let law ← IO.ofExcept (decodePrior modified)
   for (k,v) in [("extra", Lean.toJson 1), ("target", Lean.Json.null), ("startupStd", Lean.toJson 0),
-      ("channelLoadCap", Lean.toJson 1), ("target", band.setObjVal! "z" (Lean.toJson 0)),
+      ("target", band.setObjVal! "z" (Lean.toJson 0)),
       ("target", band.setObjVal! "unused" (Lean.toJson 1))] do
     if (decodePrior (proofPriorJson.setObjVal! k v)).toOption.isSome then
       throw (IO.userError s!"Invalid prior accepted at {k}")

@@ -2140,10 +2140,6 @@ private theorem measurable_linkGP {β : Type*} [MeasurableSpace β] (i j : H) (i
     (ht.div ((measurable_logNorm measurable_const measurable_const
       (measurable_rawH (.linkModTimeG i j idx))).comp hq))
 
-private theorem continuous_linkGP (p : UnifiedSpace H R) (i j : H) (idx : LinkGP) :
-    Continuous (PathSample.linkGP (hyp p) i j idx) :=
-  (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
-
 private theorem measurable_pairGP {β : Type*} [MeasurableSpace β] [DecidableEq H] (i j : H)
     {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
     Measurable fun x => PathSample.pairGP (hyp (q x)) i j (t x) := by
@@ -2290,14 +2286,9 @@ private theorem measurable_stormLoss (i j : H) :
         ContinuousWithinAt (PathSample.stormLoss (hyp p) (dyn p) i j) (Set.Ici t) t := by
   unfold PathSample.stormLoss
   exact measurable_switchedCox_twoPhase
+    (β := UnifiedSpace H R) (load := fun p => PathSample.lossLoadAt (hyp p) i j)
     (measurable_rawH (.swLinkCells i j)) (measurable_linkSwRate i j)
-    (fun m => measurable_const.mul (measurable_sigmoid.comp
-      ((((measurable_const.add (measurable_const.mul (measurable_xiPairNet i j))).add
-        (measurable_const.mul (measurable_rawH (.linkRegimeParam i j LinkDraw.lossLoad m)))).comp
-          measurable_fst).add
-        (((measurable_sigmoid.comp (measurable_const.mul
-            (measurable_rawH (.linkRegimeParam i j LinkDraw.lossModulation m)))).comp measurable_fst).mul
-          (measurable_real_tanh.comp (measurable_linkGP i j 2 measurable_fst measurable_snd))))))
+    (fun m => liftHyperTime (UnifiedWorld.measurable_lossLoadAt (R := R) i j m))
     (fun m => measurable_sigmoid.comp (measurable_const.add
       (measurable_const.mul (measurable_rawH (.linkRegimeParam i j LinkDraw.lossMix m)))))
     (fun m => measurable_logNorm measurable_const measurable_const
@@ -2307,12 +2298,10 @@ private theorem measurable_stormLoss (i j : H) :
     (fun m => measurable_rawD (.stormLossCells i j 0 m))
     (fun m => measurable_rawD (.stormLossCells i j 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (fun p m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
-      (continuous_const.mul (continuous_tanh.comp (continuous_linkGP p i j 2))))))
-    (fun _ _ _ => (scaled_sigmoid
-      (support.fractions population.lossLoadCap (by simp [WorldPrior.fractions])) _).1)
-    (fun _ _ _ => (scaled_sigmoid
-      (support.fractions population.lossLoadCap (by simp [WorldPrior.fractions])) _).2)
+    (fun p m => UnifiedWorld.continuous_lossLoadAt i j p.1 m)
+    (fun p m u => (UnifiedWorld.lossLoadAt_mem (hyp p) i j m u).1.le)
+    (fun p m u => (UnifiedWorld.lossLoadAt_mem (hyp p) i j m u).2.le.trans
+      (support.fractions _ (by simp [WorldPrior.fractions])).2.le)
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 

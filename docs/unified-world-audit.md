@@ -91,12 +91,31 @@ shows how they and callback jitter enter the per-remote release formula.
 The formula omits background packet loss. Changing a file does not
 transfer the historical end-to-end comparison to the new inputs.
 
-Lean checks measurability of the trajectory, integrability of the target
-and the long-run charge for busy queues and callback spill for a supplied
-law. The path construction and the clock-shift proof share the same
-episode rates. The full clock-shift comparison, the almost-sure equality
-of the six raw queues to the guarded paths and the combined well-posedness
-theorem still use the historical law.
+For any law satisfying `TimingSupport`, Lean checks measurability of the
+trajectory and [well-posedness of the world](../lean/Unisono/Spec/Models/UnifiedWorldLaws.lean).
+Each queue has a guard that discards a path if its accumulated work
+decreases or if its past could leave infinite backlog. The proof shows
+that the guard changes paths with probability zero, simultaneously for
+every host, link and device in the deployment. Each process also has a
+positive probability of backlog at time zero.
+
+| Process | Load cap | Duration distribution |
+|---|---|---|
+| Host pause | `hostLoadCap` | `osPause` |
+| Host medium storm | `hostLoadCap` | `mediumStorm` |
+| Link pause | `linkLoadCap` | `linkPause` |
+| Link outage | `linkLoadCap` | `outage` |
+| Shared channel storm | `channelLoadCap` | `channelStorm` |
+| Burst loss | `lossLoadCap` | `lossShort` and `lossLong` |
+| Link-layer retry stall | `stallCap` | `stallDuration` |
+| Device timestamp bias | `biasCap` | `biasDuration` |
+
+The two host processes share a combined cap, as do link pauses and
+outages. For stalls and timestamp bias, two independent event streams
+split the intensity equally and use the same sampled duration mean.
+The long-run release allowance covers the first five rows and capture
+callback spill. The full clock-shift and controller cost comparisons
+still use the historical population.
 
 ## Historical audit at `8e3ed40`
 

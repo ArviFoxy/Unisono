@@ -24,6 +24,17 @@ The clock construction is measurable and ignores the target marks.
 For median `a` and log standard deviation `s`, the moment is
 `a⁴ exp(8s²)`. This argument does not assume independence between frames.
 
+[`unifiedWorld_wellPosed`](../lean/Unisono/Spec/Models/UnifiedWorldLaws.lean)
+applies to any supported population and finite deployment. It proves
+integrability of the propagation floor, target, packet jitter and callback
+jitter at fixed arguments. For [all eight episode processes](unified-world-audit.md#evaluation-and-proofs),
+the guarded paths equal the sampled ones almost surely. Each process
+can leave a nonzero backlog at time zero with positive probability.
+For a load cap `ρ` in `(0, 1)`, the proof tests cumulative work against
+the intermediate rate `(1 + ρ) / 2` at times growing by a factor
+`2 / (1 + ρ)`. The probability bounds on exceeding that rate are
+summable. Monotonicity then controls the backlog between test times.
+
 The [five queue proofs](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
 bound expected added work and the probability of new work over any interval
 for a supplied population. For modulation width `w`, the

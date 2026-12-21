@@ -54,22 +54,38 @@ private def embedsScale (decl : Name) (e : Expr) : Bool :=
 set_option maxHeartbeats 0 in
 run_cmd do
   let env ← getEnv
-  let parametric := #[
-    ``Unisono.Spec.UnifiedWorld.unifiedWorld,
-    ``Unisono.Spec.UnifiedWorld.UnifiedOptimalWithin,
-    ``Unisono.Spec.UnifiedWorld.PathSample.channelStorm,
-    ``Unisono.Spec.UnifiedWorld.PathSample.targetLatencyAt,
+  let rawPaths := #[
     ``Unisono.Spec.UnifiedWorld.hostPausedRaw,
     ``Unisono.Spec.UnifiedWorld.mediumStormRaw,
     ``Unisono.Spec.UnifiedWorld.linkPausedRaw,
     ``Unisono.Spec.UnifiedWorld.outageRaw,
     ``Unisono.Spec.UnifiedWorld.stormLossRaw,
+    ``Unisono.Spec.UnifiedWorld.channelStormRaw,
+    ``Unisono.Spec.UnifiedWorld.macHolPausedRaw,
+    ``Unisono.Spec.UnifiedWorld.devBiasEpRaw]
+  let parametric := rawPaths ++ #[
+    ``Unisono.Spec.UnifiedWorld.unifiedWorld,
+    ``Unisono.Spec.UnifiedWorld.UnifiedOptimalWithin,
+    ``Unisono.Spec.UnifiedWorld.PathSample.channelStorm,
+    ``Unisono.Spec.UnifiedWorld.PathSample.targetLatencyAt,
     ``Unisono.Spec.UnifiedWorld.hostPauseRate_props,
     ``Unisono.Spec.UnifiedWorld.hostStormRate_props,
     ``Unisono.Spec.UnifiedWorld.linkPauseRate_props,
     ``Unisono.Spec.UnifiedWorld.outageRate_props,
     ``Unisono.Spec.UnifiedWorld.stormLossRate_props,
-    ``Unisono.Spec.UnifiedWorld.channelStormRaw,
+    ``Unisono.Spec.UnifiedWorld.hostPausedRaw_ae_tame_and_eq,
+    ``Unisono.Spec.UnifiedWorld.mediumStormRaw_ae_tame_and_eq,
+    ``Unisono.Spec.UnifiedWorld.linkPausedRaw_ae_tame_and_eq,
+    ``Unisono.Spec.UnifiedWorld.outageRaw_ae_tame_and_eq,
+    ``Unisono.Spec.UnifiedWorld.stormLossRaw_ae_tame_and_eq,
+    ``Unisono.Spec.UnifiedWorld.channelStormRaw_ae_tame_and_eq,
+    ``Unisono.Spec.UnifiedWorld.macHolPausedRaw_laws,
+    ``Unisono.Spec.UnifiedWorld.devBiasEpRaw_laws,
+    ``Unisono.Spec.UnifiedWorld.integrable_baseRtt,
+    ``Unisono.Spec.UnifiedWorld.integrable_pktJitter,
+    ``Unisono.Spec.UnifiedWorld.integrable_devCbJitter,
+    ``Unisono.Spec.UnifiedWorld.unifiedWorld_wellPosed,
+    ``Unisono.Spec.UnifiedWorld.exists_unifiedWorld,
     ``Unisono.Spec.UnifiedWorld.measurable_targetLatencyAt,
     ``Unisono.Spec.UnifiedWorld.lintegral_targetLatencyAt_lt_top,
     ``Unisono.Spec.UnifiedWorld.integrable_targetLatencyAt,
@@ -119,6 +135,10 @@ run_cmd do
     let some info := env.find? decl | throwError "Missing declaration {decl}"
     unless acceptsPopulation info.type do
       throwError "{decl} must accept a population law"
+    if rawPaths.contains decl then
+      let some body := info.value? | throwError "Missing raw path definition {decl}"
+      if let some literal := body.find? physicalLiteral then
+        throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     if usesProofPrior info.type || info.value?.any usesProofPrior then
       throwError "{decl} directly uses the historical law"
   let anchors := parametric ++ #[

@@ -63,6 +63,12 @@ floor. Queued work, clocks and audio timelines continue. Controller
 forecasts use the supplied population law and local observations. They
 cannot read the simulated environment's realized draws.
 
+Lean proves [well-posedness](docs/theorems.md#world-and-cost) for any
+supported population and finite deployment. All eight episode processes
+have finite backlog almost surely, and each can be active at time zero
+with positive probability. The end-to-end cost comparison still depends
+on the historical population.
+
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification
 and controller accept arbitrary finite deployments. After setting up the
