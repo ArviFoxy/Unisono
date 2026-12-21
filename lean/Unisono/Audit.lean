@@ -126,6 +126,17 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.measurableSet_startGoodRem,
     ``Unisono.Spec.UnifiedWorld.startupInvStd,
     ``Unisono.Spec.UnifiedWorld.startupInvStd_shift,
+    ``Unisono.Spec.UnifiedWorld.gaugeShift,
+    ``Unisono.Spec.UnifiedWorld.buildWorld_gaugeShift_eq_shiftHosts,
+    ``Unisono.Spec.UnifiedWorld.coded_plays_gaugeShift_eq,
+    ``Unisono.Spec.UnifiedWorld.mp_shiftPathsM,
+    ``Unisono.Spec.UnifiedWorld.lintegral_gaugeShiftM_path,
+    ``Unisono.Spec.UnifiedWorld.gaugeAsymSampleFloor,
+    ``Unisono.Spec.UnifiedWorld.unified_perSample_gaugeAsym_lower,
+    ``Unisono.Spec.UnifiedWorld.unified_perSample_gaugeAsym_floor_pos,
+    ``Unisono.Spec.UnifiedWorld.gaugeAsymLongRunFloor,
+    ``Unisono.Spec.UnifiedWorld.unified_longRun_gaugeAsym_lower,
+    ``Unisono.Spec.UnifiedWorld.unified_longRun_gaugeAsym_floor_pos,
     ``Unisono.Spec.UnifiedWorld.gaugeLaplacianInfo,
     ``Unisono.Spec.UnifiedWorld.gaugeLaplacianInfo_smul,
     ``Unisono.Spec.UnifiedWorld.gaugeLaplacianInfo_static,
@@ -597,7 +608,16 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.slotPrice_le_of_feasible,
     ``Unisono.Solutions.Core.solution]
   let mut pending := anchors.toList
+  -- Lean visits imports before their consumers. Even a hidden helper that
+  -- closes over the fixture must have imported it, directly or indirectly.
+  let mut historical : NameSet := {}
   for mod in env.header.moduleNames, data in env.header.moduleData do
+    if mod == `Unisono.Spec.Models.ProofPrior ||
+        data.imports.any (fun imp => historical.contains imp.module) then
+      historical := historical.insert mod
+      if (`Unisono.Spec).isPrefixOf mod && mod != `Unisono.Spec.Models.ProofPrior &&
+          mod != `Unisono.Spec.Models.ProofPriorReal then
+        throwError "{mod} imports the historical population"
     unless (`Unisono).isPrefixOf mod do continue
     for decl in data.constNames do
       if pending.contains decl then pending := pending.erase decl

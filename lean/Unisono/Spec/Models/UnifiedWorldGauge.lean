@@ -8,14 +8,11 @@ public import Unisono.Spec.Processes.GaussianShift
 public import Unisono.Spec.Processes.MeasurableDelay
 public import Mathlib.Analysis.SpecialFunctions.Log.Deriv
 public import Mathlib.MeasureTheory.Function.JacobianOneDim
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Exact host-time gauge symmetry and peer-graph Bayes asymmetry lower bound on `UnifiedWorld`
 
-For any finite deployment `dep : Deployment H R` and any host timeline shift `Δ : H → ℝ` fixing
+For any supported population, finite deployment `dep : Deployment H R` and any host timeline shift `Δ : H → ℝ` fixing
 the sender (`Δ dep.sender = 0`), this module establishes:
 
 1. **Exact gauge shift (`gaugeShift`) on `HyperPaths H R × DynPaths H R`:** shifts all
@@ -124,6 +121,9 @@ theorem sigmoid_strictMono : StrictMono sigmoid := by
 theorem measurable_logit : Measurable logit :=
   Real.measurable_log.comp (measurable_id.div (measurable_const.sub measurable_id))
 
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 theorem baseRtt_symm [DecidableEq H] (θ : HyperPaths H R) (i j : H) :
     PathSample.baseRtt θ j i = PathSample.baseRtt θ i j := by
   unfold PathSample.baseRtt
@@ -148,6 +148,7 @@ theorem splitSpread_symm [DecidableEq H] (θ : HyperPaths H R) (i j : H) :
     rw [hz]
     simp only [PathSample.xiPairNet, max_comm]
 
+omit population in
 theorem scaledBand_shift (ν τ : ℝ) (Z : Time → ℝ) (c t : Time) :
     scaledBand ν τ (fun v => Z (v + c / τ)) t = scaledBand ν τ Z (t + c) := by
   unfold scaledBand
@@ -159,8 +160,6 @@ theorem scaledBand_shift (ν τ : ℝ) (Z : Time → ℝ) (c t : Time) :
 /-! ### Named Cox intensity functions (definitionally matching `UnifiedWorld`) -/
 
 section EpisodeRates
-set_option linter.concreteInstances false
-variable [population : WorldPrior ℝ]
 
 def hostPauseRate (θ : HyperPaths H R) (h : H) (ph : Fin 2) (m : ℤ) (t : Time) : ℝ :=
   let w := PathSample.hostPauseWeight θ h m
@@ -468,15 +467,13 @@ def shiftDynPaths (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) 
   | c => ω c
 
 section StartupScale
-set_option linter.concreteInstances false
-variable [pop : WorldPrior ℝ]
 
 /-- Standard normal coordinate units per second of playback startup shift. -/
-def startupInvStd : ℝ := pop.startupStd⁻¹
+def startupInvStd : ℝ := population.startupStd⁻¹
 
-theorem startupInvStd_shift [support : TimingSupport pop] (g δ : ℝ) :
-    pop.startupStd * (g + startupInvStd * δ) = pop.startupStd * g + δ := by
-  have hs := support.positive pop.startupStd (by simp [WorldPrior.positiveInputs])
+theorem startupInvStd_shift [support : TimingSupport population] (g δ : ℝ) :
+    population.startupStd * (g + startupInvStd * δ) = population.startupStd * g + δ := by
+  have hs := support.positive population.startupStd (by simp [WorldPrior.positiveInputs])
   rw [mul_add, ← mul_assoc, startupInvStd, mul_inv_cancel₀ hs.ne', one_mul]
 
 end StartupScale
@@ -631,7 +628,7 @@ private theorem hostGP_gaugeShift (h : H) (idx : Fin 4) (t : Time) :
   have ht : (gaugeShift dep Δ (θ, ω)).1 (.hostModTimeG h idx) = θ (.hostModTimeG h idx) := rfl
   unfold PathSample.hostGP
   rw [ht]
-  exact congrArg (θ (.hostModGP h idx)) (by prior_values; ring)
+  exact congrArg (θ (.hostModGP h idx)) (by unfold shiftScale; ring)
 
 private theorem linkGP_gaugeShift (i j : H) (idx : Fin 7) (t : Time) :
     PathSample.linkGP (gaugeShift dep Δ (θ, ω)).1 i j idx t
@@ -639,7 +636,7 @@ private theorem linkGP_gaugeShift (i j : H) (idx : Fin 7) (t : Time) :
   have ht : (gaugeShift dep Δ (θ, ω)).1 (.linkModTimeG i j idx) = θ (.linkModTimeG i j idx) := rfl
   unfold PathSample.linkGP
   rw [ht]
-  exact congrArg (θ (.linkModGP i j idx)) (by prior_values; ring)
+  exact congrArg (θ (.linkModGP i j idx)) (by unfold shiftScale; ring)
 
 private theorem devGP_gaugeShift (x : Option (Fin R)) (idx : Fin 3) (t : Time) :
     PathSample.devGP (gaugeShift dep Δ (θ, ω)).1 x idx t
@@ -647,7 +644,7 @@ private theorem devGP_gaugeShift (x : Option (Fin R)) (idx : Fin 3) (t : Time) :
   have ht : (gaugeShift dep Δ (θ, ω)).1 (.devModTimeG x idx) = θ (.devModTimeG x idx) := rfl
   unfold PathSample.devGP
   rw [ht]
-  exact congrArg (θ (.devModGP x idx)) (by prior_values; ring)
+  exact congrArg (θ (.devModGP x idx)) (by unfold shiftScale; ring)
 
 private theorem hostRegime_gaugeShift (hint : GaugeIntCounts θ ω Δ) (h : H) (t : Time) :
     PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h t
@@ -665,7 +662,38 @@ private theorem linkRegime_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
   rw [hk']
   exact regimeIdx_shift hk t
 
-private theorem baseSplit_gaugeShift (hsplit : GaugeSplitFeasible θ ω Δ) (i j : H) :
+-- A time shift relabels the integer regimes. The selected draw is identical,
+-- independently of the transformation from that draw to a physical scale.
+private theorem linkDraw_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time)
+    (k : LinkDraw) :
+    (gaugeShift dep Δ (θ, ω)).1 (.linkRegimeParam i j k
+      (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i))) =
+      θ (.linkRegimeParam i j k (PathSample.linkRegime θ i j t)) := by
+  change θ (.linkRegimeParam i j k
+    (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)) = _
+  rw [linkRegime_gaugeShift dep Δ θ ω hint, add_sub_cancel_right, sub_add_cancel]
+
+private theorem hostDraw_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i : H) (t : Time)
+    (k : HostDraw) :
+    (gaugeShift dep Δ (θ, ω)).1 (.hostRegimeParam i k
+      (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i))) =
+      θ (.hostRegimeParam i k (PathSample.hostRegime θ i t)) := by
+  change θ (.hostRegimeParam i k
+    (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i) + hostSwIdx θ Δ i)) = _
+  rw [hostRegime_gaugeShift dep Δ θ ω hint, add_sub_cancel_right, sub_add_cancel]
+
+private theorem deviceDraw_gaugeShift (hint : GaugeIntCounts θ ω Δ) (x : Option (Fin R))
+    (t : Time) (k : DeviceDraw) :
+    let h := PathSample.devHost dep x
+    (gaugeShift dep Δ (θ, ω)).1 (.devRegimeParam x k
+      (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h))) =
+      θ (.devRegimeParam x k (PathSample.hostRegime θ h t)) := by
+  intro h
+  change θ (.devRegimeParam x k
+    (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)) = _
+  rw [hostRegime_gaugeShift dep Δ θ ω hint, add_sub_cancel_right, sub_add_cancel]
+
+private theorem baseSplit_gaugeShift [TimingSupport population] (hsplit : GaugeSplitFeasible θ ω Δ) (i j : H) :
     PathSample.baseSplit (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j
       = PathSample.baseSplit θ ω i j + (Δ j - Δ i) / PathSample.baseRtt θ i j := by
   by_cases hij : i = j
@@ -844,7 +872,7 @@ private theorem captureAt_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.
   rw [hdh, hΔs, add_zero, add_zero] at h1
   exact h1
 
-private theorem outAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (k : ℕ) :
+private theorem outAt_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (r : Fin R) (k : ℕ) :
     PathSample.outAt (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep r k
       = PathSample.outAt θ ω dep r k + Δ (dep.host r) := by
   have h1 := devTimeOf_gaugeShift dep Δ θ ω hreg (some (dep.device r))
@@ -861,7 +889,7 @@ private theorem outAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (k : �
   rw [hst]
   exact h1
 
-private theorem requestAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (b : ℕ) :
+private theorem requestAt_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (r : Fin R) (b : ℕ) :
     PathSample.requestAt (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep r b
       = PathSample.requestAt θ ω dep r b + Δ (dep.host r) := by
   have h1 := devTimeOf_gaugeShift dep Δ θ ω hreg (some (dep.device r))
@@ -904,7 +932,7 @@ private theorem stormLossLoad_gaugeShift (i j : H) (m : ℤ) (u : Time) :
   rw [linkGP_gaugeShift dep Δ θ ω i j LinkGP.loss u]
   rfl
 
-private theorem hostPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem hostPaused_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (h : H) (t : Time) :
     PathSample.hostPaused (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 h t
       = PathSample.hostPaused θ ω h (t - Δ h) - PathSample.hostPaused θ ω h (-Δ h) := by
@@ -968,7 +996,7 @@ private theorem hostPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeI
   rw [hr1, hr2, hm1, hm2, hp1, hp2]
   exact h1
 
-private theorem mediumStorm_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem mediumStorm_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (h : H) (t : Time) :
     PathSample.mediumStorm (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 h t
       = PathSample.mediumStorm θ ω h (t - Δ h) - PathSample.mediumStorm θ ω h (-Δ h) := by
@@ -1032,7 +1060,7 @@ private theorem mediumStorm_gaugeShift (hreg : PathsRegular θ ω) (hint : Gauge
   rw [hr1, hr2, hm1, hm2, hp1, hp2]
   exact h1
 
-private theorem linkPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem linkPaused_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (t : Time) :
     PathSample.linkPaused (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j t
       = PathSample.linkPaused θ ω i j (t - Δ i) - PathSample.linkPaused θ ω i j (-Δ i) := by
@@ -1096,7 +1124,7 @@ private theorem linkPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeI
   rw [hr1, hr2, hm1, hm2, hp1, hp2]
   exact h1
 
-private theorem outage_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem outage_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (t : Time) :
     PathSample.outage (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j t
       = PathSample.outage θ ω i j (t - Δ i) - PathSample.outage θ ω i j (-Δ i) := by
@@ -1160,7 +1188,7 @@ private theorem outage_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCo
   rw [hr1, hr2, hm1, hm2, hp1, hp2]
   exact h1
 
-private theorem stormLoss_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem stormLoss_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (t : Time) :
     PathSample.stormLoss (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j t
       = PathSample.stormLoss θ ω i j (t - Δ i) - PathSample.stormLoss θ ω i j (-Δ i) := by
@@ -1224,21 +1252,22 @@ private theorem stormLoss_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIn
   rw [hr1, hr2, hm1, hm2, hp1, hp2]
   exact h1
 
-private theorem macHolPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem macHolPaused_gaugeShift [support : TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (t : Time) :
     PathSample.macHolPaused (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j t
       = PathSample.macHolPaused θ ω i j (t - Δ i) - PathSample.macHolPaused θ ω i j (-Δ i) := by
   obtain ⟨k₀, hk₀⟩ := hint.swLink_int i j
   have hk' : linkSwIdx θ Δ i j = k₀ := by unfold linkSwIdx; rw [hk₀, Int.floor_intCast]
+  have hcap := (support.fractions population.stallCap (by simp [WorldPrior.fractions])).1.le
   have h1 := switchedCox_shift (hreg.swLink_zero i j) (hreg.swLink_mono i j)
     (PathSample.logNorm_pos _ _ _).le hk₀
     (rate₁ := macHolRate θ i j) (rate₂ := macHolRate θ i j)
     (mean₁ := PathSample.macHolMean θ i j) (mean₂ := PathSample.macHolMean θ i j)
     (M₁ := fun m => macHolRate θ i j m 0) (M₂ := fun m => macHolRate θ i j m 0)
     (fun _ => continuous_const) (fun _ => continuous_const)
-    (fun m _ => div_nonneg (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
+    (fun m _ => div_nonneg (mul_nonneg hcap (sigmoid_pos _).le)
       (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
-    (fun m _ => div_nonneg (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
+    (fun m _ => div_nonneg (mul_nonneg hcap (sigmoid_pos _).le)
       (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
     (fun _ _ => le_rfl) (fun _ _ => le_rfl)
     (fun _ => (PathSample.logNorm_pos _ _ _).le) (fun _ => (PathSample.logNorm_pos _ _ _).le)
@@ -1270,7 +1299,7 @@ private theorem macHolPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : Gaug
   rw [hr, hm, hp1, hp2]
   exact h1
 
-private theorem backlog_macHolPaused_gaugeShift (hreg : PathsRegular θ ω)
+private theorem backlog_macHolPaused_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time) :
     backlog (PathSample.macHolPaused (gaugeShift dep Δ (θ, ω)).1
         (gaugeShift dep Δ (θ, ω)).2 i j) (t + Δ i)
@@ -1300,12 +1329,12 @@ private theorem beaconWait_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     have hxi : PathSample.xiPairNet (gaugeShift dep Δ (θ, ω)).1 i j
         = PathSample.xiPairNet θ i j := rfl
     rw [hxi]
-    change (9 / 10 : ℝ) * sigmoid (-12 + 4 * PathSample.xiPairNet θ i j
-      + (2 / 5) * θ (.linkBeaconAmpParam i j
+    change population.beaconCap * sigmoid (population.beaconLoad.intercept
+      + population.beaconLoad.slope * PathSample.xiPairNet θ i j
+      + population.beaconLoad.sd * θ (.linkBeaconAmpParam i j
         (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)))
       = _
     rw [hm]
-    rfl
   have hph : Int.fract ((t + Δ i) / PathSample.beaconPeriod θ i j
         + (gaugeShift dep Δ (θ, ω)).2 (.linkBeaconPhaseU i j))
       = Int.fract (t / PathSample.beaconPeriod θ i j + ω (.linkBeaconPhaseU i j)) := by
@@ -1319,7 +1348,7 @@ private theorem beaconWait_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     rw [hrew, Int.fract_add_intCast]
   rw [hper, hamp, hph]
 
-private theorem devBiasEp_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem devBiasEp_gaugeShift [support : TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (x : Option (Fin R)) (t : Time) :
     PathSample.devBiasEp (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep x t
       = PathSample.devBiasEp θ ω dep x (t - Δ (PathSample.devHost dep x))
@@ -1327,15 +1356,16 @@ private theorem devBiasEp_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIn
   set h := PathSample.devHost dep x
   obtain ⟨k₀, hk₀⟩ := hint.swHost_int h
   have hk' : hostSwIdx θ Δ h = k₀ := by unfold hostSwIdx; rw [hk₀, Int.floor_intCast]
+  have hcap := (support.fractions population.biasCap (by simp [WorldPrior.fractions])).1.le
   have h1 := switchedCox_shift (hreg.swHost_zero h) (hreg.swHost_mono h)
     (PathSample.logNorm_pos _ _ _).le hk₀
     (rate₁ := devBiasRate dep θ x) (rate₂ := devBiasRate dep θ x)
     (mean₁ := PathSample.devBiasMean θ x) (mean₂ := PathSample.devBiasMean θ x)
     (M₁ := fun m => devBiasRate dep θ x m 0) (M₂ := fun m => devBiasRate dep θ x m 0)
     (fun _ => continuous_const) (fun _ => continuous_const)
-    (fun m _ => div_nonneg (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
+    (fun m _ => div_nonneg (mul_nonneg hcap (sigmoid_pos _).le)
       (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
-    (fun m _ => div_nonneg (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
+    (fun m _ => div_nonneg (mul_nonneg hcap (sigmoid_pos _).le)
       (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
     (fun _ _ => le_rfl) (fun _ _ => le_rfl)
     (fun _ => (PathSample.logNorm_pos _ _ _).le) (fun _ => (PathSample.logNorm_pos _ _ _).le)
@@ -1367,7 +1397,7 @@ private theorem devBiasEp_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIn
   rw [hr, hm, hp1, hp2]
   exact h1
 
-private theorem devBiasStep_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem devBiasStep_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (x : Option (Fin R)) (t : Time) :
     PathSample.devBiasStep (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep x
         (t + Δ (PathSample.devHost dep x))
@@ -1398,7 +1428,7 @@ private theorem devBiasStep_gaugeShift (hreg : PathsRegular θ ω) (hint : Gauge
     else 0) = _
   rw [hm]
 
-private theorem backlog_hostPaused_gaugeShift (hreg : PathsRegular θ ω)
+private theorem backlog_hostPaused_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (h : H) (t : Time) :
     backlog (PathSample.hostPaused (gaugeShift dep Δ (θ, ω)).1
         (gaugeShift dep Δ (θ, ω)).2 h) (t + Δ h)
@@ -1409,7 +1439,7 @@ private theorem backlog_hostPaused_gaugeShift (hreg : PathsRegular θ ω)
   rw [hfun]
   exact backlog_shift_sub (PathSample.hostPaused θ ω h) (Δ h) t
 
-private theorem backlog_mediumStorm_gaugeShift (hreg : PathsRegular θ ω)
+private theorem backlog_mediumStorm_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (h : H) (t : Time) :
     backlog (PathSample.mediumStorm (gaugeShift dep Δ (θ, ω)).1
         (gaugeShift dep Δ (θ, ω)).2 h) (t + Δ h)
@@ -1421,7 +1451,7 @@ private theorem backlog_mediumStorm_gaugeShift (hreg : PathsRegular θ ω)
   rw [hfun]
   exact backlog_shift_sub (PathSample.mediumStorm θ ω h) (Δ h) t
 
-private theorem backlog_linkPaused_gaugeShift (hreg : PathsRegular θ ω)
+private theorem backlog_linkPaused_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time) :
     backlog (PathSample.linkPaused (gaugeShift dep Δ (θ, ω)).1
         (gaugeShift dep Δ (θ, ω)).2 i j) (t + Δ i)
@@ -1433,7 +1463,7 @@ private theorem backlog_linkPaused_gaugeShift (hreg : PathsRegular θ ω)
   rw [hfun]
   exact backlog_shift_sub (PathSample.linkPaused θ ω i j) (Δ i) t
 
-private theorem backlog_outage_gaugeShift (hreg : PathsRegular θ ω)
+private theorem backlog_outage_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time) :
     backlog (PathSample.outage (gaugeShift dep Δ (θ, ω)).1
         (gaugeShift dep Δ (θ, ω)).2 i j) (t + Δ i)
@@ -1444,7 +1474,7 @@ private theorem backlog_outage_gaugeShift (hreg : PathsRegular θ ω)
   rw [hfun]
   exact backlog_shift_sub (PathSample.outage θ ω i j) (Δ i) t
 
-private theorem backlog_stormLoss_gaugeShift (hreg : PathsRegular θ ω)
+private theorem backlog_stormLoss_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time) :
     backlog (PathSample.stormLoss (gaugeShift dep Δ (θ, ω)).1
         (gaugeShift dep Δ (θ, ω)).2 i j) (t + Δ i)
@@ -1669,21 +1699,12 @@ private theorem pktJitter_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H) 
       = PathSample.pktJitter θ ω i j t q := by
   unfold PathSample.pktJitter
   dsimp only
-  have hm : PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j
-      = PathSample.linkRegime θ i j t := by
-    rw [linkRegime_gaugeShift dep Δ θ ω hint i j (t + Δ i), add_sub_cancel_right, sub_add_cancel]
   have hgp := linkGP_gaugeShift dep Δ θ ω i j 5 (t + Δ i)
   rw [add_sub_cancel_right] at hgp
   have hxi : PathSample.xiPairNet (gaugeShift dep Δ (θ, ω)).1 i j = PathSample.xiPairNet θ i j :=
     rfl
   rw [hgp, hxi]
-  change PathSample.logNorm _ _ (θ (.linkRegimeParam i j 22
-        (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)))
-      * Real.exp (sigmoid (-1 / 2 + 1 / 2 * θ (.linkRegimeParam i j 23
-        (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)))
-        * Real.tanh (PathSample.linkGP θ i j 5 t))
-      * max 0 (ω (.pktJitExp i j q)) = _
-  rw [hm]
+  simp only [linkDraw_gaugeShift dep Δ θ ω hint i j t]
   rfl
 
 private theorem macFailProb_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
@@ -1692,22 +1713,13 @@ private theorem macFailProb_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H
       = PathSample.macFailProb θ i j rel ct sb chb := by
   unfold PathSample.macFailProb
   dsimp only
-  have hm : PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j
-      = PathSample.linkRegime θ i j rel := by
-    rw [linkRegime_gaugeShift dep Δ θ ω hint i j (rel + Δ i), add_sub_cancel_right, sub_add_cancel]
   have hgp := linkGP_gaugeShift dep Δ θ ω i j 6 (rel + Δ i)
   rw [add_sub_cancel_right] at hgp
   have hxi : PathSample.xiPairNet (gaugeShift dep Δ (θ, ω)).1 i j = PathSample.xiPairNet θ i j :=
     rfl
   have hch : PathSample.chGP (gaugeShift dep Δ (θ, ω)).1 ct = PathSample.chGP θ ct := rfl
   rw [hgp, hxi, hch]
-  change (3 / 5) * sigmoid ((-16 / 5 + 2 * PathSample.xiPairNet θ i j
-      + (1 / 2) * θ (.linkRegimeParam i j 28
-        (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j)))
-      + (1 / 2) * Real.tanh (PathSample.linkGP θ i j 6 rel)
-      + (1 / 3) * Real.tanh (PathSample.chGP θ ct) + _) = _
-  rw [hm]
-  simp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, one_mul]
+  simp only [linkDraw_gaugeShift dep Δ θ ω hint i j rel]
 
 private theorem macRetryDelay_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     (rel ct sb chb : Time) (q : ℕ) :
@@ -1716,111 +1728,66 @@ private theorem macRetryDelay_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j :
       = PathSample.macRetryDelay θ ω i j rel ct sb chb q := by
   unfold PathSample.macRetryDelay PathSample.macRetrySlot
   rw [macFailProb_gaugeShift dep Δ θ ω hint]
-  have hm : PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j
-      = PathSample.linkRegime θ i j rel := by
-    rw [linkRegime_gaugeShift dep Δ θ ω hint i j (rel + Δ i), add_sub_cancel_right, sub_add_cancel]
   have hxi : PathSample.xiPairNet (gaugeShift dep Δ (θ, ω)).1 i j = PathSample.xiPairNet θ i j :=
     rfl
   rw [hxi]
-  change macRetryBackoff _ (ω (.pktMacU i j q))
-      * PathSample.logNorm _ _ (θ (.linkRegimeParam i j 29
-          (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j)))
-      * max 0 (ω (.pktMacExp i j q)) = _
-  rw [hm]
+  simp only [linkDraw_gaugeShift dep Δ θ ω hint i j rel]
+  rfl
 
 private theorem stormCouplingAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i : H) (t : Time) :
     PathSample.stormCouplingAt (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i)
       = PathSample.stormCouplingAt θ i t := by
   unfold PathSample.stormCouplingAt
-  have hm : PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i) + hostSwIdx θ Δ i
-      = PathSample.hostRegime θ i t := by
-    rw [hostRegime_gaugeShift dep Δ θ ω hint i (t + Δ i), add_sub_cancel_right, sub_add_cancel]
   have hgp := hostGP_gaugeShift dep Δ θ ω i 1 (t + Δ i)
   rw [add_sub_cancel_right] at hgp
   have hxi : PathSample.xiNet (gaugeShift dep Δ (θ, ω)).1 i = PathSample.xiNet θ i := rfl
   rw [hgp, hxi]
-  change sigmoid (-5 / 2 + 5 / 2 * PathSample.xiNet θ i + 2 / 5 * θ (.hostRegimeParam i 16
-      (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i) + hostSwIdx θ Δ i)))
-    * Real.exp (1 / 5 * Real.tanh (PathSample.hostGP θ i 1 t)) = _
-  rw [hm]
-  rfl
+  simp only [hostDraw_gaugeShift dep Δ θ ω hint i t]
 
 private theorem stormJitterFactorAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i : H) (t : Time) :
     PathSample.stormJitterFactorAt (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i)
       = PathSample.stormJitterFactorAt θ i t := by
   unfold PathSample.stormJitterFactorAt
-  have hm : PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i) + hostSwIdx θ Δ i
-      = PathSample.hostRegime θ i t := by
-    rw [hostRegime_gaugeShift dep Δ θ ω hint i (t + Δ i), add_sub_cancel_right, sub_add_cancel]
   have hgp := hostGP_gaugeShift dep Δ θ ω i 1 (t + Δ i)
   rw [add_sub_cancel_right] at hgp
   have hxi : PathSample.xiNet (gaugeShift dep Δ (θ, ω)).1 i = PathSample.xiNet θ i := rfl
   rw [hgp, hxi]
-  change PathSample.logNorm _ _ (θ (.hostRegimeParam i 17
-      (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i) + hostSwIdx θ Δ i)))
-    * Real.exp (1 / 5 * Real.tanh (PathSample.hostGP θ i 1 t)) = _
-  rw [hm]
-  rfl
+  simp only [hostDraw_gaugeShift dep Δ θ ω hint i t]
 
 private theorem channelCouplingAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     (rel ct : Time) :
     PathSample.channelCouplingAt (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) ct
       = PathSample.channelCouplingAt θ i j rel ct := by
   unfold PathSample.channelCouplingAt
-  have hm : PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j
-      = PathSample.linkRegime θ i j rel := by
-    rw [linkRegime_gaugeShift dep Δ θ ω hint i j (rel + Δ i), add_sub_cancel_right, sub_add_cancel]
   have hxi : PathSample.xiPairNet (gaugeShift dep Δ (θ, ω)).1 i j = PathSample.xiPairNet θ i j :=
     rfl
   have hch : PathSample.chGP (gaugeShift dep Δ (θ, ω)).1 ct = PathSample.chGP θ ct := rfl
   rw [hxi, hch]
-  change sigmoid (-5 / 2 + 5 / 2 * PathSample.xiPairNet θ i j
-      + 2 / 5 * θ (.linkRegimeParam i j 24
-        (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j)))
-    * Real.exp (1 / 5 * Real.tanh (PathSample.chGP θ ct)) = _
-  rw [hm]
-  rfl
+  simp only [linkDraw_gaugeShift dep Δ θ ω hint i j rel]
 
 private theorem channelJitterFactorAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     (rel ct : Time) :
     PathSample.channelJitterFactorAt (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) ct
       = PathSample.channelJitterFactorAt θ i j rel ct := by
   unfold PathSample.channelJitterFactorAt
-  have hm : PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j
-      = PathSample.linkRegime θ i j rel := by
-    rw [linkRegime_gaugeShift dep Δ θ ω hint i j (rel + Δ i), add_sub_cancel_right, sub_add_cancel]
   have hxi : PathSample.xiPairNet (gaugeShift dep Δ (θ, ω)).1 i j = PathSample.xiPairNet θ i j :=
     rfl
   have hch : PathSample.chGP (gaugeShift dep Δ (θ, ω)).1 ct = PathSample.chGP θ ct := rfl
   rw [hxi, hch]
-  change PathSample.logNorm _ _ (θ (.linkRegimeParam i j 25
-      (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j)))
-    * Real.exp (1 / 5 * Real.tanh (PathSample.chGP θ ct)) = _
-  rw [hm]
-  rfl
+  simp only [linkDraw_gaugeShift dep Δ θ ω hint i j rel]
 
 private theorem dropProbAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time) :
     PathSample.dropProbAt (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i)
       = PathSample.dropProbAt θ i j t := by
   unfold PathSample.dropProbAt
-  have hm : PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j
-      = PathSample.linkRegime θ i j t := by
-    rw [linkRegime_gaugeShift dep Δ θ ω hint i j (t + Δ i), add_sub_cancel_right, sub_add_cancel]
   have hgp := linkGP_gaugeShift dep Δ θ ω i j 6 (t + Δ i)
   rw [add_sub_cancel_right] at hgp
   have hxi : PathSample.xiPairNet (gaugeShift dep Δ (θ, ω)).1 i j = PathSample.xiPairNet θ i j :=
     rfl
   rw [hgp, hxi]
-  change sigmoid ((-25 / 2 + 3 * PathSample.xiPairNet θ i j
-      + 4 / 5 * θ (.linkRegimeParam i j 26
-        (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)))
-      + sigmoid (1 / 2 * θ (.linkRegimeParam i j 27
-        (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)))
-        * Real.tanh (PathSample.linkGP θ i j 6 t)) = _
-  rw [hm]
-  rfl
+  simp only [linkDraw_gaugeShift dep Δ θ ω hint i j t]
 
-private theorem leaves_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem leaves_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (i : H) (s : Time) :
     PathSample.leaves (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i s
       = PathSample.leaves θ ω i (s - Δ i) + Δ i := by
@@ -1829,7 +1796,7 @@ private theorem leaves_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCo
   rw [sub_add_cancel] at h1
   rw [h1]; ring
 
-private theorem released_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
+private theorem released_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (s : Time) :
     PathSample.released (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 i j s
       = PathSample.released θ ω i j (s - Δ i) + Δ i := by
@@ -1838,7 +1805,7 @@ private theorem released_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeInt
     backlog_linkPaused_gaugeShift dep Δ θ ω hreg hint i j]
   ring
 
-private theorem channelTime_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
+private theorem channelTime_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
     (hsplit : GaugeSplitFeasible θ ω Δ) (hint : GaugeIntCounts θ ω Δ) (i : H) (s : Time) :
     PathSample.channelTime (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep i s
       = PathSample.channelTime θ ω dep i (s - Δ i) := by
@@ -1852,7 +1819,7 @@ private theorem channelTime_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ de
   field_simp [hpos]
   ring
 
-private theorem lost_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
+private theorem lost_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
     (hsplit : GaugeSplitFeasible θ ω Δ) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (s : Time) (q : ℕ) :
     PathSample.lost (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep i j s q
@@ -1869,7 +1836,7 @@ private theorem lost_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sende
     dropProbAt_gaugeShift dep Δ θ ω hint]
   rfl
 
-private theorem arrivesAtRx_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
+private theorem arrivesAtRx_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
     (hsplit : GaugeSplitFeasible θ ω Δ) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (s : Time) (q : ℕ) :
     PathSample.arrivesAtRx (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep i j s q
@@ -1907,7 +1874,7 @@ private theorem arrivesAtRx_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ de
   field_simp [hpos]
   ring
 
-private theorem reaches_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
+private theorem reaches_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
     (hsplit : GaugeSplitFeasible θ ω Δ) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (s : Time) (q : ℕ) :
     PathSample.reaches (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep i j s q
@@ -1919,7 +1886,7 @@ private theorem reaches_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.se
       = PathSample.rxNicBase θ ω j := rfl
   rw [hrx]; ring
 
-private theorem observed_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
+private theorem observed_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
     (hsplit : GaugeSplitFeasible θ ω Δ) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (s : Time) (q : ℕ) :
     PathSample.observed (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep i j s q
@@ -1929,7 +1896,7 @@ private theorem observed_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.s
     backlog_hostPaused_gaugeShift dep Δ θ ω hreg hint j]
   ring
 
-private theorem delivery_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
+private theorem delivery_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
     (hsplit : GaugeSplitFeasible θ ω Δ) (hint : GaugeIntCounts θ ω Δ)
     (i j : H) (s : Time) (q : ℕ) :
     PathSample.delivery (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep i j s q
@@ -1950,28 +1917,17 @@ private theorem devCbJitter_gaugeShift (hint : GaugeIntCounts θ ω Δ) (x : Opt
       = PathSample.devCbJitter θ ω dep x b t := by
   unfold PathSample.devCbJitter
   dsimp only
-  have hm : PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 (PathSample.devHost dep x)
-        (t + Δ (PathSample.devHost dep x)) + hostSwIdx θ Δ (PathSample.devHost dep x)
-      = PathSample.hostRegime θ (PathSample.devHost dep x) t := by
-    rw [hostRegime_gaugeShift dep Δ θ ω hint (PathSample.devHost dep x)
-      (t + Δ (PathSample.devHost dep x)), add_sub_cancel_right, sub_add_cancel]
   have hgp := devGP_gaugeShift dep Δ θ ω x 0 (t + Δ (PathSample.devHost dep x))
   rw [add_sub_cancel_right] at hgp
   have hxi : PathSample.xiOs (gaugeShift dep Δ (θ, ω)).1 (PathSample.devHost dep x)
       = PathSample.xiOs θ (PathSample.devHost dep x) := rfl
   rw [hgp, hxi]
-  change PathSample.logNorm _ _ (θ (.devRegimeParam x 0
-        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 (PathSample.devHost dep x)
-          (t + Δ (PathSample.devHost dep x)) + hostSwIdx θ Δ (PathSample.devHost dep x))))
-      * Real.exp (sigmoid (-1 / 2 + 1 / 2 * θ (.devRegimeParam x 1
-        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 (PathSample.devHost dep x)
-          (t + Δ (PathSample.devHost dep x)) + hostSwIdx θ Δ (PathSample.devHost dep x))))
-        * Real.tanh (PathSample.devGP θ x 0 t))
-      * max 0 (ω (.devCbExp x b)) = _
-  rw [hm]
+  have hd := deviceDraw_gaugeShift dep Δ θ ω hint x t
+  dsimp only at hd
+  simp only [hd]
   rfl
 
-private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
+private theorem devTotalReportErr_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (x : Option (Fin R)) (b : ℕ) (t q : Time) :
     PathSample.devTotalReportErr (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep x b
         (t + Δ (PathSample.devHost dep x)) (q + Δ (PathSample.devHost dep x))
@@ -1979,9 +1935,6 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
   set h := PathSample.devHost dep x
   unfold PathSample.devTotalReportErr PathSample.devReportGpErr PathSample.devQuantErr
   dsimp only
-  have hm : PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h
-      = PathSample.hostRegime θ h t := by
-    rw [hostRegime_gaugeShift dep Δ θ ω hint h (t + Δ h), add_sub_cancel_right, sub_add_cancel]
   have hgp1 := devGP_gaugeShift dep Δ θ ω x 1 (t + Δ h)
   have hgp2 := devGP_gaugeShift dep Δ θ ω x 2 (t + Δ h)
   rw [add_sub_cancel_right] at hgp1 hgp2
@@ -2008,32 +1961,11 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
   have hbl := backlog_hostPaused_gaugeShift dep Δ θ ω hreg hint h q
   have hdb := devBiasStep_gaugeShift dep Δ θ ω hreg hint x t
   rw [hgp1, hgp2, hrt, hqs, hxi, hbl, hdb]
-  change PathSample.logNorm _ _ (θ (.devRegimeParam x 2
-        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
-      * Real.exp (sigmoid (-1 / 2 + 1 / 2 * θ (.devRegimeParam x 3
-        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
-        * Real.tanh (PathSample.devGP θ x 1 t))
-      * (gaugeShift dep Δ (θ, ω)).2 (.devReportGP x)
-          ((t + Δ h) / shiftScale WorldPrior.reportTime (θ (.devReportTimeG x)))
-    + PathSample.logNorm _ _ (θ (.devQuantStepG x))
-        * (Int.fract ((t + Δ h) / shiftScale WorldPrior.quantization
-            (θ (.devQuantStepG x)) + (gaugeShift dep Δ (θ, ω)).2 (.devQuantU x 0)) - 1 / 2)
-    + (if ω (.devOutU x b) < (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs θ h
-        + (3 / 10) * θ (.devRegimeParam x 4
-        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
-        + 1 / 2 * Real.tanh (PathSample.devGP θ x 2 t))
-      then PathSample.logNorm _ _ (θ (.devRegimeParam x 5
-        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
-        * ω (.devOutJumpG x b)
-      else 0)
-    + PathSample.logNorm (Real.log (1 / 200) + 3 / 5 * PathSample.xiOs θ h) (2 / 5)
-        (θ (.devRegimeParam x 6
-          (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
-      * Real.tanh (θ (.devRegimeParam x 7
-        (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
-      * backlog (PathSample.hostPaused θ ω h) q
-    + PathSample.devBiasStep θ ω dep x t = _
-  rw [hm, hrep, hquant]
+  have hd := deviceDraw_gaugeShift dep Δ θ ω hint x t
+  dsimp only at hd
+  unfold shiftScale at hrep hquant
+  subst h
+  simp only [hd, hrep, hquant]
   rfl
 
 private theorem capturePrePause_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
@@ -2050,7 +1982,7 @@ private theorem capturePrePause_gaugeShift (hreg : PathsRegular θ ω) (hΔs : �
   rw [hdh, hΔs, add_zero] at h1
   rw [h1]
 
-private theorem speakerPrePause_gaugeShift (hreg : PathsRegular θ ω)
+private theorem speakerPrePause_gaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (r : Fin R) (b : ℕ) :
     PathSample.speakerPrePause (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2 dep r b
       = PathSample.speakerPrePause θ ω dep r b + Δ (dep.host r) := by
@@ -2075,7 +2007,7 @@ private theorem speakerPrePause_gaugeShift (hreg : PathsRegular θ ω)
 
 /-- Strict causal flight-time preservation (`s + Δ i < reach i j s q + Δ j`) whenever shifted
 splits stay positive. -/
-theorem hnet_of_unifiedGaugeShift (hreg : PathsRegular θ ω)
+theorem hnet_of_unifiedGaugeShift [TimingSupport population] (hreg : PathsRegular θ ω)
     (hsplit : GaugeSplitFeasible θ ω Δ) :
     ∀ i j s q a, (PathSample.buildWorld θ ω hreg dep).network.deliver i j s q = some a →
       s + Δ i < (PathSample.buildWorld θ ω hreg dep).network.reach i j s q + Δ j := by
@@ -2143,7 +2075,7 @@ theorem hnet_of_unifiedGaugeShift (hreg : PathsRegular θ ω)
   rw [hre]
   linarith
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population in
 private theorem world_ext {w₁ w₂ : World H R}
     (hrate : w₁.rate = w₂.rate) (hsender : w₁.sender = w₂.sender) (hhost : w₁.host = w₂.host)
     (hclock : ∀ h t, (w₁.clock h).read t = (w₂.clock h).read t)
@@ -2188,7 +2120,7 @@ private theorem world_ext {w₁ w₂ : World H R}
 /-- **Exact world-level gauge identity on `UnifiedWorld`:** for every regular path tuple `(θ, ω)`
 whose shifted splits stay in `(0, 1)` and whose Poisson counters at `-Δ` are integers, the world
 built from `gaugeShift dep Δ (θ, ω)` is literally `(buildWorld θ ω hreg dep).shiftHosts Δ hnet`. -/
-theorem buildWorld_gaugeShift_eq_shiftHosts {θ : HyperPaths H R} {ω : DynPaths H R}
+theorem buildWorld_gaugeShift_eq_shiftHosts [TimingSupport population] {θ : HyperPaths H R} {ω : DynPaths H R}
     (hreg : PathsRegular θ ω) (dep : Deployment H R) (Δ : H → ℝ) (hΔs : Δ dep.sender = 0)
     (hsplit : GaugeSplitFeasible θ ω Δ) (hint : GaugeIntCounts θ ω Δ) :
     PathSample.buildWorld (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2
@@ -2276,7 +2208,7 @@ theorem buildWorld_gaugeShift_eq_shiftHosts {θ : HyperPaths H R} {ω : DynPaths
 (NO `CarriesFramesOn` restriction — star, peer-to-peer, or arbitrary multi-hop relaying!),
 `τ.plays` is literally identical in `(θ, ω)` and `gaugeShift dep Δ (θ, ω)` whenever both runs
 are non-Zeno. -/
-theorem coded_plays_gaugeShift_eq {Msg : Type} (τ : CodedSolution H R Msg)
+theorem coded_plays_gaugeShift_eq [TimingSupport population] {Msg : Type} (τ : CodedSolution H R Msg)
     {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (dep : Deployment H R) (lookahead : ℕ+) (Δ : H → ℝ) (hΔs : Δ dep.sender = 0)
     (hsplit : GaugeSplitFeasible θ ω Δ) (hint : GaugeIntCounts θ ω Δ)
@@ -2297,6 +2229,9 @@ end WorldShift
 /-! ## Section 4: Measure-preserving time/index shift and a.s. integer counts -/
 
 section MeasurePreservingShift
+
+section
+omit population
 
 /-! ### Path space, product path measure, and static/dynamic hyperparameter split -/
 
@@ -2643,6 +2578,8 @@ private theorem measurable_intervalIntegral_prod {α : Type*} [MeasurableSpace �
 /-- Right-continuous version of `regimeIdx`, jointly measurable in `(sw, lamSw, t)`. -/
 def regimeIdxM (sw : Time → ℝ) (lamSw t : ℝ) : ℤ := ⌊valueAfter sw (lamSw * t)⌋
 
+end
+
 /-- Right-continuous version of `hostSwIdx`, measurable in `θ`. -/
 def hostSwIdxM (θ : HyperPaths H R) (Δ : H → ℝ) (h : H) : ℤ :=
   ⌊valueAfter (θ (.swHostCells h)) (-(PathSample.hostSwRate θ h * Δ h))⌋
@@ -2668,8 +2605,6 @@ def rightModulation (θ : HyperPaths H R) : HyperPaths H R
   | c => θ c
 
 section MeasurableRates
-set_option linter.concreteInstances false
-variable [population : WorldPrior ℝ]
 
 def hostGPM (θ : HyperPaths H R) := PathSample.hostGP (rightModulation θ)
 def linkGPM (θ : HyperPaths H R) := PathSample.linkGP (rightModulation θ)
@@ -2683,6 +2618,9 @@ def outageRateM (θ : HyperPaths H R) := outRateG (rightModulation θ)
 def stormLossRateM (θ : HyperPaths H R) := stormLossRate (rightModulation θ)
 
 end MeasurableRates
+
+section
+omit population
 
 private theorem measurable_comp_prod {α β γ δ : Type*}
     [MeasurableSpace α] [MeasurableSpace β] [MeasurableSpace γ] [MeasurableSpace δ]
@@ -2791,6 +2729,8 @@ private theorem meas_macHolCells (i j : H) (ph : Fin 2) (m : ℤ) :
 private theorem measurable_logNorm (μ σ : ℝ) : Measurable (PathSample.logNorm μ σ) := by
   unfold PathSample.logNorm; fun_prop
 
+end
+
 private theorem measurable_hostSwRate (h : H) :
     Measurable fun θ : HyperPaths H R => PathSample.hostSwRate θ h :=
   (measurable_logNorm _ _).comp (measurable_pi_apply (HyperCoord.swHostRateG h))
@@ -2815,6 +2755,7 @@ private theorem measurable_xiNet (h : H) :
   exact (measurable_const.mul (measurable_pi_apply (HyperCoord.xiGlobalNet (H := H) (R := R)))).add
     (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostNet h)))
 
+omit population in
 private theorem measurable_xiOs (h : H) :
     Measurable fun θ : HyperPaths H R => PathSample.xiOs θ h :=
   measurable_pi_apply (HyperCoord.xiHostOs h)
@@ -2846,6 +2787,7 @@ private theorem measurable_linkGPM (i j : H) (idx : Fin 7) :
       ((measurable_pi_apply (HyperCoord.linkModTimeG i j idx)).comp measurable_fst)
   exact measurable_valueAfter_of hgp (measurable_snd.div hτ)
 
+omit population in
 private theorem measurable_softmaxLoad {α : Type*} [MeasurableSpace α] {a : α → Fin 2 → ℝ}
     (ha : ∀ j, Measurable fun x => a x j) (k : Fin 2) :
     Measurable fun x => softmaxLoad (a x) k := by
@@ -2916,6 +2858,7 @@ private theorem measurable_linkBlockLoadM (i j : H) (m : ℤ) (k : Fin 2) :
     exact ((measurable_const.add (measurable_const.mul ha)).add (measurable_const.mul hb)).add
       (hc.mul hd)
 
+omit population in
 private theorem measurable_twoPhaseRate {α : Type*} [MeasurableSpace α]
     {w m1 m2 bl : α → ℝ} (hw : Measurable w) (hm1 : Measurable m1) (hm2 : Measurable m2)
     (hbl : Measurable bl) (ph : Fin 2) :
@@ -3015,8 +2958,7 @@ private theorem measurable_macHolRate (i j : H) (m : ℤ) :
     Measurable fun p : HyperPaths H R × ℝ => macHolRate p.1 i j m p.2 := by
   unfold macHolRate PathSample.macHolLoad PathSample.macHolMean
   have hload : Measurable fun p : HyperPaths H R × ℝ =>
-      (1 / 4 : ℝ) * sigmoid (-12 + 3 * PathSample.xiPairNet p.1 i j
-        + (2 / 5) * p.1 (.linkMacHolParam i j 0 m)) :=
+      PathSample.macHolLoad p.1 i j m :=
     measurable_const.mul (measurable_sigmoid.comp
       ((measurable_const.add (measurable_const.mul ((measurable_xiPairNet i j).comp
         measurable_fst))).add (measurable_const.mul
@@ -3031,8 +2973,7 @@ private theorem measurable_devBiasRate (dep : Deployment H R) (x : Option (Fin R
     Measurable fun p : HyperPaths H R × ℝ => devBiasRate dep p.1 x m p.2 := by
   unfold devBiasRate PathSample.devBiasLoad PathSample.devBiasMean
   have hload : Measurable fun p : HyperPaths H R × ℝ =>
-      (1 / 4 : ℝ) * sigmoid (-11 + (3 / 2) * PathSample.xiOs p.1 (PathSample.devHost dep x)
-        + (2 / 5) * p.1 (.devBiasParam x 0 m)) :=
+      PathSample.devBiasLoad p.1 dep x m :=
     measurable_const.mul (measurable_sigmoid.comp
       ((measurable_const.add (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.xiHostOs (PathSample.devHost dep x))).comp
@@ -3221,6 +3162,9 @@ def extractDynHyper (θ_d : DynHyperSpace H R) : DynHyperPaths H R :=
 def extractCond (q : DynHyperSpace H R × DynSpace H R) : DynHyperPaths H R × DynPaths H R :=
   (extractDynHyper q.1, extractDyn q.2)
 
+section
+omit population
+
 theorem extractPaths_assembleRaw (θ_s : StaticHyperSpace H R)
     (q : DynHyperSpace H R × DynSpace H R) :
     extractPaths (assembleRaw θ_s q) = assemblePaths (extractStaticHyper θ_s) (extractCond q) := by
@@ -3346,6 +3290,8 @@ theorem map_assembleRaw_eq :
     hm.map_eq, Measure.map_id]
 
 /-! ### Measurable shifts `shiftHyperPathsM`, `shiftDynPathsM`, `shiftPathsM` -/
+
+end
 
 /-- Step H1: measurable re-indexing of host/device/link regime parameters. -/
 def shiftHyperStep1 (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) : HyperPaths H R
@@ -3544,6 +3490,7 @@ structure PathsRightCont (θ : HyperPaths H R) (ω : DynPaths H R) : Prop where
   devBias_rc : ∀ x ph m t, ContinuousWithinAt (ω (.devBiasCells x ph m)) (Set.Ici t) t
   macHol_rc : ∀ i j ph m t, ContinuousWithinAt (ω (.macHolCells i j ph m)) (Set.Ici t) t
 
+omit population in
 theorem extractRightCont (θ : HyperSpace H R) (ω : DynSpace H R) :
     PathsRightCont (extractHyper θ) (extractDyn ω) where
   swHost_rc h t := pausedPath_rightContinuous (θ (.swHostCells h)) t
@@ -4451,6 +4398,7 @@ private theorem mp_shiftDynStep1 (Δ : H → ℝ) (θ : HyperPaths H R) :
       cases c <;> simp [isDynJitExp] at hp
       all_goals exact MeasurePreserving.id _
 
+omit population in
 private theorem unitUniform_mp_fract_sub (c : ℝ) :
     MeasurePreserving (fun u : ℝ => Int.fract (u - c)) unitUniform unitUniform := by
   have hm : Measurable (fun u : ℝ => Int.fract (u - c)) :=
@@ -4854,6 +4802,7 @@ theorem gaugeIntCounts_of_M {θ : HyperPaths H R} {ω : DynPaths H R}
   · simpa [valueAfter_eq (hrc.ownJit_rc i j _), hcil] using hM.ownJit_int i j
   · simpa [valueAfter_eq (hrc.routeJmp_rc i j _), hcil] using hM.routeJmp_int i j
 
+omit population in
 private theorem ae_int_valueAfter_pausedPath_dirac_one (t : Time) :
     ∀ᵐ f ∂((cellsLaw 1 (Measure.dirac (1 : ℝ))).map pausedPath),
       ∃ k : ℤ, valueAfter f t = (k : ℝ) := by
@@ -4884,6 +4833,7 @@ private theorem ae_int_valueAfter_pausedPath_dirac_one (t : Time) :
   rw [hpre]
   exact hae
 
+omit population in
 private theorem measurableSet_isInt {α : Type*} [MeasurableSpace α] {f : α → ℝ}
     (hf : Measurable f) : MeasurableSet {x | ∃ k : ℤ, f x = (k : ℝ)} := by
   have hset : {x | ∃ k : ℤ, f x = (k : ℝ)} = f ⁻¹' Set.range (Int.cast : ℤ → ℝ) := by
@@ -5057,6 +5007,9 @@ end MeasurePreservingShift
 /-! ## Section 5: Exact Radon–Nikodym change of variables on the finite gauge coordinates -/
 
 section RadonNikodym
+
+section
+omit population
 
 /-! ### 1D Logit-Normal density and exact shift change of variables -/
 
@@ -5478,6 +5431,8 @@ theorem scaledBandM_eq {ν τ : ℝ} (hτ : 0 < τ) {Z : Time → ℝ} (hZ : Con
   simp only [mul_zero, mul_one, sub_zero] at h1 h2
   rw [h2, h1, smul_eq_mul, ← mul_assoc, div_eq_mul_inv]
 
+end
+
 /-- Measurable version of `PathSample.rawHostLogRateAt`. -/
 def rawHostLogRateAtM (θ : HyperPaths H R) (ω : DynPaths H R) (h : H) (t : Time) : ℝ :=
   PathSample.hostSkewScale θ h * ω (.hostLogRateG h)
@@ -5573,8 +5528,6 @@ theorem offsetShiftBackM_shiftPaths {dep : Deployment H R} {Δ : H → ℝ}
   rw [hsub, intervalIntegral.integral_symm, neg_neg]
 
 section EdgeParameters
-set_option linter.concreteInstances false
-variable [population : WorldPrior ℝ]
 
 /-- Edge spread `ν_z = splitSpread θ i j` for the canonically oriented pair `z : HostPair H`. -/
 def edgeSpread [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) : ℝ :=
@@ -5768,7 +5721,7 @@ private theorem measurable_edgeSpread [DecidableEq H] (z : HostPair H) :
     let i := (refOrientation H z).1.1
     let j := (refOrientation H z).1.2
     have hdrv : Measurable fun θ : HyperPaths H R =>
-        PathSample.xiPairNet θ i j + (2 / 5) * θ (.xiPairRoute (pairOf i j h)) :=
+        PathSample.xiPairNet θ i j + population.routeSplit * θ (.xiPairRoute (pairOf i j h)) :=
       (measurable_xiPairNet i j).add
         (measurable_const.mul (measurable_pi_apply (HyperCoord.xiPairRoute (pairOf i j h))))
     exact (measurable_const.add (measurable_const.mul hdrv)).add
@@ -5783,7 +5736,7 @@ private theorem measurable_edgeRtt [DecidableEq H] (z : HostPair H) :
     let i := (refOrientation H z).1.1
     let j := (refOrientation H z).1.2
     have hdrv : Measurable fun θ : HyperPaths H R =>
-        PathSample.xiPairNet θ i j + (7 / 20) * θ (.xiPairRoute (pairOf i j h)) :=
+        PathSample.xiPairNet θ i j + population.routeRtt * θ (.xiPairRoute (pairOf i j h)) :=
       (measurable_xiPairNet i j).add
         (measurable_const.mul (measurable_pi_apply (HyperCoord.xiPairRoute (pairOf i j h))))
     exact ((measurable_const.add (measurable_const.mul hdrv)).add
@@ -5973,7 +5926,7 @@ private theorem offsetShiftBackM_mergePi_indep (θ : HyperPaths H R)
 
 /-- **Exact finite-dimensional Radon–Nikodym change of variables for `shiftGaugeFinDynM`** under
 `dynPathMeasure`, for EVERY fixed `θ : HyperPaths H R`. -/
-theorem lintegral_shiftGaugeFinDynM [Fintype H] [DecidableEq H]
+theorem lintegral_shiftGaugeFinDynM [TimingSupport population] [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R)
     {Φ : DynPaths H R → ℝ≥0∞} (hΦ : Measurable Φ) :
     ∫⁻ ω, {ω : DynPaths H R | GaugeSplitFeasibleM (θ, ω) Δ}.indicator
@@ -6172,7 +6125,7 @@ theorem lintegral_shiftGaugeFinDynM [Fintype H] [DecidableEq H]
 
 /-- **Exact conditional Radon–Nikodym change-of-variables for full `gaugeShiftM`** given ANY
 static hyperparameter draw `θ_s : StaticHyperPaths H R` under `condPathMeasure`. -/
-theorem lintegral_gaugeShiftM_condPath [Fintype H] [DecidableEq H]
+theorem lintegral_gaugeShiftM_condPath [TimingSupport population] [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (Δ : H → ℝ) (θ_s : StaticHyperPaths H R)
     {Ψ : PathSpace H R → ℝ≥0∞} (hΨ : Measurable Ψ) :
     ∫⁻ q, {p : PathSpace H R | GaugeSplitFeasibleM p Δ}.indicator
@@ -6213,7 +6166,7 @@ theorem lintegral_gaugeShiftM_condPath [Fintype H] [DecidableEq H]
 
 /-- **Exact unconditional Radon–Nikodym change-of-variables for full `gaugeShiftM`** under
 `pathMeasure = unifiedMeasure.map extractPaths`. -/
-theorem lintegral_gaugeShiftM_path [Fintype H] [DecidableEq H]
+theorem lintegral_gaugeShiftM_path [TimingSupport population] [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (Δ : H → ℝ)
     {Ψ : PathSpace H R → ℝ≥0∞} (hΨ : Measurable Ψ) :
     ∫⁻ p, {p : PathSpace H R | GaugeSplitFeasibleM p Δ}.indicator
@@ -6242,6 +6195,9 @@ end RadonNikodym
 /-! ## Section 6: Graph-Laplacian peer-mesh Bayes asymmetry lower bounds on `UnifiedWorld` -/
 
 section GraphLaplacianLower
+
+section
+omit population
 
 private theorem ennreal_le_of_mul_le_mul_left {c a b : ℝ≥0∞} (hc0 : c ≠ 0) (hc : c ≠ ⊤)
     (h : c * a ≤ c * b) : a ≤ b := by
@@ -7254,9 +7210,9 @@ theorem splitCutoffMean_static [Fintype H] [DecidableEq H] (_θ_s : StaticHyperP
     (_θ_d₁ _θ_d₂ : DynHyperPaths H R) :
     splitCutoffMean (assembleHyper _θ_s _θ_d₁) = splitCutoffMean (assembleHyper _θ_s _θ_d₂) := rfl
 
+end
+
 section ShiftInformation
-set_option linter.concreteInstances false
-variable [population : WorldPrior ℝ]
 
 /-- Information in the link splits, host offsets and device start times
 about a shift of host clocks. A Gaussian shift by `δ` has affinity
@@ -7377,6 +7333,9 @@ theorem edgeShift_abs_le_of_info [TimingSupport population] [Fintype H] [Decidab
   nlinarith [abs_nonneg (edgeShift θ Δ z)]
 
 end ShiftInformation
+
+section
+omit population
 
 /-- Elementary product tensorization inequality: `1 - ∏_{i ∈ s} r_i ≤ ∑_{i ∈ s} (1 - r_i)` for
 `r_i ∈ [0, 1]`. -/
@@ -7753,11 +7712,13 @@ private theorem lintegral_min_ge_of_affinity_subprob {α : Type*} [MeasurableSpa
   exact ennreal_le_of_mul_le_mul_left (ENNReal.ofReal_pos.mpr (by norm_num)).ne'
     ENNReal.ofReal_ne_top hmul2'
 
+end
+
 /-- **Exact Graph-Laplacian total-variation overlap lower bound** for `gaugeRNAt dep (-Δ)` under
 `dynPathMeasure` for ANY fixed `θ : HyperPaths H R` and shift `Δ` with
 `gaugeLaplacianInfo dep θ Δ ≤ 1 / 8`:
 `splitCutoffMean θ * (1 - √(2 * gaugeLaplacianInfo dep θ Δ)) ≤ ∫⁻ min (gaugeRNAt dep (-Δ)) 1`. -/
-theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
+theorem lintegral_min_gaugeRNAt_one_ge_dyn [TimingSupport population] [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (θ : HyperPaths H R) (Δ : H → ℝ)
     (hI : gaugeLaplacianInfo dep θ Δ ≤ 1 / 8) :
     ENNReal.ofReal (splitCutoffMean θ * (1 - Real.sqrt (2 * gaugeLaplacianInfo dep θ Δ)))
@@ -8129,6 +8090,7 @@ theorem gaugeCouplingWeight_le_one [Fintype H] [DecidableEq H] (dep : Deployment
   · rw [Set.indicator_of_mem h]; exact min_le_left _ _
   · rw [Set.indicator_of_notMem h]; exact zero_le
 
+omit population in
 private theorem mul_min_one_inv_eq_min {r : ℝ≥0∞} (hr : r < ⊤) :
     r * min 1 r⁻¹ = min r 1 := by
   rcases eq_or_ne r 0 with rfl | hr0
@@ -8142,7 +8104,7 @@ private theorem mul_min_one_inv_eq_min {r : ℝ≥0∞} (hr : r < ⊤) :
 /-- **Master conditional two-world coupling inequality** on `condPathMeasure` for ANY static
 hyperparameter draw `θ_s`, ANY shift `Δ`, and ANY measurable `F : PathSpace H R → ℝ≥0∞`:
 `∫⁻ w * (F p + F (gaugeShiftM dep Δ p)) ≤ 2 * ∫⁻ F p`. -/
-theorem lintegral_gaugeCoupling_add_le_condPath [Fintype H] [DecidableEq H]
+theorem lintegral_gaugeCoupling_add_le_condPath [TimingSupport population] [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (Δ : H → ℝ) (θ_s : StaticHyperPaths H R)
     {F : PathSpace H R → ℝ≥0∞} (hF : Measurable F) :
     ∫⁻ q, gaugeCouplingWeight dep Δ (assemblePaths θ_s q)
@@ -8190,7 +8152,7 @@ theorem lintegral_gaugeCoupling_add_le_condPath [Fintype H] [DecidableEq H]
 /-- **Total mass lower bound for `gaugeCouplingWeight`** under `condPathMeasure`:
 when `gaugeLaplacianInfo dep (assembleHyper θ_s θ_d₀) Δ ≤ 1 / 8`,
 `∫⁻ gaugeCouplingWeight ≥ splitCutoffMean * (1 - √(2 * gaugeLaplacianInfo))`. -/
-theorem lintegral_gaugeCouplingWeight_ge_condPath [Fintype H] [DecidableEq H]
+theorem lintegral_gaugeCouplingWeight_ge_condPath [TimingSupport population] [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (Δ : H → ℝ) (θ_s : StaticHyperPaths H R)
     (θ_d₀ : DynHyperPaths H R)
     (hI : gaugeLaplacianInfo dep (assembleHyper θ_s θ_d₀) Δ ≤ 1 / 8) :
@@ -8285,6 +8247,7 @@ theorem gaugeAsymSampleFloor_static [Fintype H] [DecidableEq H] (dep : Deploymen
   unfold gaugeAsymSampleFloor
   rw [splitCutoffMean_static θ_s θ_d₁ θ_d₂, gaugeLaplacianInfo_static dep θ_s θ_d₁ θ_d₂ u]
 
+omit population in
 theorem measurable_splitCutoffMean [Fintype H] [DecidableEq H] :
     Measurable fun _θ : HyperPaths H R => splitCutoffMean (H := H) (R := R) _θ :=
   measurable_const
@@ -8308,6 +8271,7 @@ theorem measurable_gaugeAsymSampleFloor [Fintype H] [DecidableEq H] (dep : Deplo
   exact ((measurable_splitCutoffMean.mul measurable_const).div
     (measurable_const.mul (measurable_gaugeLaplacianInfo dep u)))
 
+omit population in
 theorem shiftCost_smul (c : Weights) (a : ℝ) (x : Fin R → ℝ) :
     shiftCost c (fun r => a * x r) = a ^ 2 * shiftCost c x := by
   unfold shiftCost varFin meanFin
@@ -8330,7 +8294,7 @@ gauge-covariant latency/target functionals `(ℓ, t)` on `PathSpace H R` (i.e.
 `GaugeSplitFeasible` and `GaugeIntCounts`), the conditional expected per-frame cost under
 `condMeasure` is at least `gaugeAsymSampleFloor dep (staticToHyper (extractStaticHyper θ_s)) c u`.
 -/
-theorem cond_perSample_gaugeAsym_lower [Fintype H] [DecidableEq H]
+theorem cond_perSample_gaugeAsym_lower [TimingSupport population] [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (hR : 0 < R) (c : Weights) (u : H → ℝ)
     (θ_s : StaticHyperSpace H R)
     (ℓ : PathSpace H R → Fin R → ℝ) (t : PathSpace H R → ℝ)
@@ -8487,7 +8451,7 @@ theorem cond_perSample_gaugeAsym_lower [Fintype H] [DecidableEq H]
 integrating `cond_perSample_gaugeAsym_lower` over `staticHyperMeasure` yields an explicit
 Graph-Laplacian lower bound under `unifiedMeasure` — strictly positive whenever
 `0 < shiftCost c (u ∘ dep.host)`. -/
-theorem unified_perSample_gaugeAsym_lower [Fintype H] [DecidableEq H]
+theorem unified_perSample_gaugeAsym_lower [TimingSupport population] [Fintype H] [DecidableEq H]
     (dep : Deployment H R) (hR : 0 < R) (c : Weights) (u : H → ℝ)
     (ℓ : PathSpace H R → Fin R → ℝ) (t : PathSpace H R → ℝ)
     (hℓm : ∀ r, Measurable fun p => ℓ p r) (htm : Measurable t)
@@ -8664,7 +8628,7 @@ private theorem outAt_unbounded {θ : HyperPaths H R} {ω : DynPaths H R}
       ≤ (k : ℝ) / (dep.rate * Real.exp maxClockLogRate) := (le_div_iff₀ hρ).mpr hk
   linarith [(outAt_bounds hreg dep r k).1]
 
-private theorem asked_unbounded [DecidableEq H] {θ : HyperPaths H R} {ω : DynPaths H R}
+private theorem asked_unbounded [TimingSupport population] [DecidableEq H] {θ : HyperPaths H R} {ω : DynPaths H R}
     (hreg : PathsRegular θ ω) (dep : Deployment H R) (r : Fin R) (T : Time) :
     ∃ b : ℕ, T < ((PathSample.buildWorld θ ω hreg dep).speaker r).asked b := by
   have hblk : (0 : ℝ) < (dep.devBlockSize (some (dep.device r)) : ℝ) := by
@@ -8717,6 +8681,9 @@ private theorem asked_unbounded [DecidableEq H] {θ : HyperPaths H R} {ω : DynP
       ≤ ((PathSample.buildWorld θ ω hreg dep).speaker r).asked b :=
     le_handledAt (switchedCox_tame ..) (switchedCox_monotone ..) _
   linarith
+
+section
+omit population
 
 theorem speakerShiftCost_smul (c : Weights) (a : ℝ) (x : Fin R → ℝ) (r : Fin R) :
     speakerShiftCost c (fun r' => a * x r') r = a ^ 2 * speakerShiftCost c x r := by
@@ -9259,10 +9226,12 @@ private theorem twoWorld_liminf_ge_of_rates {w₁ w₂ : World H R}
     (isBoundedUnder_of ⟨0, fun _ => zero_le⟩)
     (isCoboundedUnder_ge_of_le atTop (x := ⊤) (fun _ => le_top))
 
+end
+
 /-- **Deterministic-horizon two-world `liminf` lower bound for EVERY `CodedSolution H R Msg`**
 (NO `CarriesFramesOn` restriction!) comparing a regular `UnifiedWorld` path `(θ, ω)` and its
 exact host-time gauge shift `gaugeShift dep Δ (θ, ω)`. Handles both non-Zeno and stalled runs. -/
-theorem coded_twoWorld_liminf_ge [DecidableEq H] {Msg : Type} (τ : CodedSolution H R Msg)
+theorem coded_twoWorld_liminf_ge [TimingSupport population] [DecidableEq H] {Msg : Type} (τ : CodedSolution H R Msg)
     {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (dep : Deployment H R) (hR : 0 < R) (lookahead : ℕ+) (c : Weights)
     {uMax : ℝ} (hu0 : 0 ≤ uMax) (hu1 : uMax < 1)
@@ -9475,7 +9444,7 @@ theorem measurable_gaugeAsymLongRunFloor [Fintype H] [DecidableEq H] (dep : Depl
 /-- **Conditional horizon `liminf` Graph-Laplacian Bayes asymmetry lower bound on `UnifiedWorld`**
 for EVERY `CodedSolution H R Msg` (NO `CarriesFramesOn` restriction!) at static hyperparameter
 draw `θ_s : StaticHyperSpace H R`. -/
-theorem cond_longRun_gaugeAsym_liminf [Fintype H] [DecidableEq H] {Msg : Type}
+theorem cond_longRun_gaugeAsym_liminf [TimingSupport population] [Fintype H] [DecidableEq H] {Msg : Type}
     (dep : Deployment H R) (hR : 0 < R) (lookahead : ℕ+) (c : Weights)
     {uMax : ℝ} (hu0 : 0 ≤ uMax) (hu1 : uMax < 1)
     (u : H → ℝ) (hu_s : u dep.sender = 0)
@@ -9714,7 +9683,7 @@ hyperparameter draw `θ_s : StaticHyperSpace H R`, ANY host-shift direction `u :
 `dep.sender`, and EVERY `CodedSolution H R Msg` (**NO `CarriesFramesOn` restriction!**), both
 `expectedCost` and `avgExpectedCost` under `condMeasure` are at least
 `gaugeAsymLongRunFloor dep (staticToHyper (extractStaticHyper θ_s)) c uMax u`. -/
-theorem cond_longRun_gaugeAsym_lower [Fintype H] [DecidableEq H] {Msg : Type}
+theorem cond_longRun_gaugeAsym_lower [TimingSupport population] [Fintype H] [DecidableEq H] {Msg : Type}
     (dep : Deployment H R) (hR : 0 < R) (lookahead : ℕ+) (c : Weights)
     {uMax : ℝ} (hu0 : 0 ≤ uMax) (hu1 : uMax < 1)
     (u : H → ℝ) (hu_s : u dep.sender = 0)
@@ -9761,7 +9730,7 @@ direction `u : H → ℝ` fixing `dep.sender`, and EVERY `CodedSolution H R Msg`
 `CarriesFramesOn` restriction — star, peer-to-peer, or arbitrary multi-hop relaying!**),
 integrating the static Graph-Laplacian floor over `staticHyperMeasure` lower-bounds BOTH
 `expectedCost` and `avgExpectedCost` (`leastExpectedCost`) under `unifiedMeasure`. -/
-theorem unified_longRun_gaugeAsym_lower [Fintype H] [DecidableEq H] {Msg : Type}
+theorem unified_longRun_gaugeAsym_lower [TimingSupport population] [Fintype H] [DecidableEq H] {Msg : Type}
     (dep : Deployment H R) (hR : 0 < R) (lookahead : ℕ+) (c : Weights)
     {uMax : ℝ} (hu0 : 0 ≤ uMax) (hu1 : uMax < 1)
     (u : H → ℝ) (hu_s : u dep.sender = 0)

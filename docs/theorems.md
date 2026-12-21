@@ -548,8 +548,14 @@ For at least one speaker, [silence](../lean/Unisono/Spec/Models/UnifiedWorldLowe
 costs between `c.missed × rate × exp(−κ)` and `c.missed × rate × exp(κ)`
 under the supplied law. The [clock-shift calculation](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean)
 uses `δ / σ` for a physical startup shift of `δ` seconds. Each device
-contributes `δ² / (8σ²)` to `gaugeLaplacianInfo`. The complete asymmetry
-lower bound still uses the historical law.
+contributes `δ² / (8σ²)` to `gaugeLaplacianInfo`. A shift changes the
+integer labels of host and link regimes. Each host, device and link
+selects the same marks at the shifted observation time. This preserves
+the distribution parameters in the proof, including signed couplings
+and the retry limit. The per-sample and long-run asymmetry bounds apply
+to any supported law. The long-run comparison requires measurable accrued
+cost and a competitor satisfying the step bound. Its cost can overlap
+the receiver and arrival terms.
 
 ### Wander and playback roughness
 

@@ -215,8 +215,11 @@ The long-run release allowance covers the first five rows, callback
 spill and background losses. A burst loss requires an active medium or
 channel storm and is covered by that charge. The [remote outage comparison](theorems.md#blocked-remote-windows)
 uses the same load cap and duration laws as the queue proof. Its window
-length comes from `outage.first` and `outage.logSd`. The full clock-shift
-and service comparisons still use the historical population.
+length comes from `outage.first` and `outage.logSd`. The complete
+[clock-shift comparison](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean)
+uses the same population for shifts, path densities and the asymmetry
+lower bound. The Lean audit rejects direct and indirect imports of the
+historical law in the specification outside the fixture modules. The separate service comparison still uses that law.
 
 ## Historical audit at `8e3ed40`
 

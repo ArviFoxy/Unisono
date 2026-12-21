@@ -72,8 +72,9 @@ and the [clock correction bound](docs/theorems.md#clock-correction-on-played-fra
 also accept the supplied law. So do the Bellman comparison and the
 [physical arrival bound](docs/theorems.md#how-the-comparisons-fit-together).
 The [remote outage bound](docs/theorems.md#blocked-remote-windows)
-uses the same switched link law. The separate service upper bound and
-the complete clock-asymmetry comparison still use the historical population.
+uses the same switched link law. The [clock-asymmetry comparison](docs/theorems.md#startup-and-the-silence-comparison)
+also accepts any supported law. The separate service upper bound
+still uses the historical population.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification
