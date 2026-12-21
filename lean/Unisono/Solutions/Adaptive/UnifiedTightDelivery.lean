@@ -3952,28 +3952,23 @@ altogether. The window bound uses the smaller decision-specific charge. -/
 def holdCeiling [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   capPrice cfg p (max 0 (renewalShare p.knobs.ermRoundDur)) prev (fun _ => p.knobs.maxLat)
 
-theorem decisionHoldCharge_le_ceiling [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem decisionHoldCharge_le_cap [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ))
-    (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
-    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
-    decisionHoldCharge cfg p edges tgtLat winStats prev ≤ holdCeiling cfg p prev := by
-  have hlevels : ∀ r, chooseBayesErm cfg p edges tgtLat winStats r ≤ p.knobs.maxLat := by
-    obtain ⟨_, j, hj, _⟩ := chooseBayesErm_total_le cfg p edges tgtLat winStats
-      (j₀ := 0) (Nat.zero_le _) hs
-    intro r
-    rw [(hj r).1]
-    exact (drain_grid_bounds p hm (hj r).2).2
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) {top : Fin R → ℝ}
+    (hlevels : ∀ r, chooseBayesErm cfg p edges tgtLat winStats r ≤ top r) :
+    decisionHoldCharge cfg p edges tgtLat winStats prev ≤
+      capPrice cfg p (max 0 (renewalShare p.knobs.ermRoundDur)) prev top := by
   have hbuf := bufferCost_mono cfg p prev hp hlevels
   have htop : jumpThreshold cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
-      jumpThreshold cfg p prev (fun _ => p.knobs.maxLat) := by
+      jumpThreshold cfg p prev top := by
     rw [jumpThreshold_eq, jumpThreshold_eq]
     refine add_le_add ?_ (retentionPrice_mono cfg p prev hp hlevels)
     refine max_le_max ?_ (transitionPrice_mono cfg p prev hp hlevels)
     split
     · exact le_rfl
     · exact min_le_min le_rfl hbuf
-  unfold decisionHoldCharge holdCharge acceptedPrice holdCeiling capPrice initialPrice
+  unfold decisionHoldCharge holdCharge acceptedPrice capPrice initialPrice
   dsimp only
   split_ifs with _ h
   · have hshare := openingShare_bounds cfg p (max 0 (renewalShare p.knobs.ermRoundDur))
@@ -3982,6 +3977,19 @@ theorem decisionHoldCharge_le_ceiling [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
   · exact (zero_add _).le.trans (max_le_max le_rfl htop)
   · exact (add_zero _).le.trans (max_le_max le_rfl
       ((le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr h))).trans htop))
+
+theorem decisionHoldCharge_le_ceiling [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
+    (winStats : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ))
+    (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
+    decisionHoldCharge cfg p edges tgtLat winStats prev ≤ holdCeiling cfg p prev := by
+  apply decisionHoldCharge_le_cap cfg p edges tgtLat winStats prev hp (top := fun _ => p.knobs.maxLat)
+  obtain ⟨_, j, hj, _⟩ := chooseBayesErm_total_le cfg p edges tgtLat winStats
+    (j₀ := 0) (Nat.zero_le _) hs
+  intro r
+  rw [(hj r).1]
+  exact (drain_grid_bounds p hm (hj r).2).2
 
 /-- The square-root lookup returns the greatest grid deadline no later
 than the command. This includes both endpoints and exact bin boundaries. -/
@@ -4095,7 +4103,7 @@ theorem chooseLevelsGrid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deri
     · rw [max_eq_right h, max_eq_right (hy.2 (j r) h)]
     · rw [max_eq_left h, max_eq_left (hy.1.trans h), he]
 
-private theorem gridFloorIdx_bound (p : DerivedParams ℝ) (x : ℝ) :
+theorem gridFloorIdx_bound (p : DerivedParams ℝ) (x : ℝ) :
     let g := max 1 p.knobs.latGrid
     gridFloorIdx g p.knobs.maxLat x ≤ g := by
   intro g

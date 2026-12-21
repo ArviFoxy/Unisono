@@ -1400,7 +1400,7 @@ private theorem smoothRoom_nonneg :
     (tightParams_syncErrGate_nonneg dep la c hk))
 
 omit [DecidableEq H] in
-private theorem drain_nonneg :
+theorem drain_nonneg :
     0 ≤ drainStep (tightParamsOfDeployment dep la c kn) := by
   have hhalf : (0 : ℝ) ≤ sQ 1 2 := by
     change (0 : ℝ) ≤ ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)

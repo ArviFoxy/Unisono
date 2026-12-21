@@ -269,6 +269,16 @@ identifies a missed opportunity on that path. If all tested playbacks
 cost more than silence, a better policy may still exist. Choosing a
 winner after seeing each path does not give a causal policy.
 
+For an example where the sender misses an opportunity, use the command
+above with `--seed 40 --score-as Stage --windows --trace-levels` in place
+of `--seed 14 --score-as Video`. Inspect the Stage and Video rows. In
+the Stage trace, both receivers have reports, yet the sender requests
+zero delay and forecasts a certain miss. The Video run plays some
+audio and has lower loss at the same Stage prices. Compare `commonMs`
+with `coveredMs` for the effect of charging timing only on predicted
+deliveries. The latter is a forecast comparison, with no playback
+measurement at that hypothetical deadline.
+
 Put `--prior FILE` or `--proof-prior` first. Append `--profile Live` to
 select a single row, `--windows` to inspect sender decisions, and
 `--trace-levels` to see level changes. With either prior input,
@@ -299,6 +309,11 @@ The Bellman output line compares a uniform charge per step with the
 sum of two charges. The first covers mutes, stops and speed changes
 across a mute. The second covers speed changes on three consecutive
 plays. The timing bound uses the smaller total.
+The latency line compares every sender proposal to requesting zero delay
+for the whole group. It shows the resulting command limit, the allowance
+for the receiver and the delay charged before read errors. With positive
+tracking weight the zero-delay price depends on the target, so the
+uniform command limit stays at the configured horizon.
 The coordination line bounds how far the sender's chosen delays can
 spread by comparing the alternatives of giving all speakers the same
 deadline. It reports the allowance for forecast misses and the price

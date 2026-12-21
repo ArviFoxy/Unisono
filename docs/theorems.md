@@ -1067,13 +1067,38 @@ covers either endpoint even when the controller selects the pair using
 those same noisy readings. Missing crossings incur no sync, latency or
 tracking charge at that receiver.
 
-Synchronization can use a narrower interval around the sender's commands.
-Write L for `maxLat`, R for the speaker count, and s for the sync weight.
-The [command proof](../lean/Unisono/Bellman/Coordination.lean) compares
-the raw choices with common deadlines in two ways. In both, H bounds
+Write L for `maxLat`, R for the speaker count, s for the sync weight
+and w for the latency weight. The [command proof](../lean/Unisono/Bellman/Coordination.lean)
+first compares the forecast minimizer with giving everyone zero delay.
+At sender target T this costs at most p per speaker.
+
+```text
+M = c.missed × rate + c.discontinuities × rate / capBlock
+p = M + c.tracking × T²
+Q(p) = min(R p, p + (R − 1) w² / (4s))   for s > 0
+Q(p) = R p                               for s = 0.
+```
+
+For a proposed deadline xᵢ, its latency price w xᵢ alone cannot exceed
+the group budget R p. The second bound uses the quadratic sync cost.
+Write R w xᵢ as the sum of all latency charges plus the sum of
+w (xᵢ − xⱼ) over the other speakers. Split each difference at the common
+anchor. Completing the square against each speaker's sync charge costs
+an extra (R − 1)² w²/(4s) at speaker i and w²/(4s) at each other
+speaker. Dividing by R gives w xᵢ ≤ Q(p).
+
+When w > 0 and the tracking weight is zero, every proposal lies below
+C = min(L, Q(M)/w). Otherwise use C = L since the target can be
+arbitrarily large or latency can be free. The sender can keep an older
+deadline, move partway to a proposal, cap an increase or limit descent.
+None of these steps can exceed the larger of the old deadline and the
+proposal. Starting at zero therefore keeps all issued commands within C.
+
+For synchronization the proof compares the raw choices with common
+deadlines in two ways. In both, H bounds
 the price of keeping the old schedule. It is the larger of the opening
 price and the nonnegative jump price for increasing every command from
-zero to L, including the reserve for future rounds.
+zero to C, including the reserve for future rounds.
 
 First, raising all commands to their maximum can only decrease the
 miss term. With a nonnegative target, the increase in latency and tracking
@@ -1093,12 +1118,11 @@ no interruption charge.
 
 ```text
 b = (c.latency + 2 × c.tracking × L) √(R (R − 1))
-M = c.missed × rate + c.discontinuities × rate / capBlock
 t = b / (2√s)
-D = min(L/2, √(min((t + √(t² + H))², (R − 1) M/2 + H) / (2s)))   for s > 0.
+D = min(C/2, √(min((t + √(t² + H))², (R − 1) M/2 + H) / (2s)))   for s > 0.
 ```
 
-For s = 0 use D = L/2. Two levels at distance d contribute at least
+For s = 0 use D = C/2. Two levels at distance d contribute at least
 d²/2 to the sum of squared deviations from any common anchor. The
 descent limiter preserves the larger of the raw and previous diameter
 bounds. Induction therefore puts every coordinated command in an
@@ -1107,8 +1131,9 @@ the proof uses the midpoint of the commands in effect for that frame.
 The receivers need no access to this midpoint.
 
 ```text
-A = D + exp(κ) (lqrGateFrac × syncErrGate + (exp(κ) − 1) L) + P
-B = min((G + P)/2, A).
+S = exp(κ) (lqrGateFrac × syncErrGate + (exp(κ) − 1) C) + P
+B = min((G + P)/2, D + S)
+Gₗ = min(G, C + S).
 ```
 
 Local speakers can play before the first coordinated command. The
@@ -1121,7 +1146,7 @@ adds these terms to the output charge and the tracking tail at z = G².
 | Weight | Charge before weighting |
 |---|---|
 | Sync | mean of (B + Eⱼ)² |
-| Latency | mean of G + Eⱼ |
+| Latency | mean of Gₗ + Eⱼ |
 | Tracking | mean of (Dⱼ + Eⱼ)² |
 
 For tracking, center the interval [−P, G] at m = (G − P)/2 and write
@@ -1188,7 +1213,7 @@ timing allowance on an uncovered frame is at least Mⱼ(x).
 
 ```text
 dⱼ = exp(κ) Zⱼ
-Mⱼ(x) = c.sync (B + dⱼ)² + c.latency (G + dⱼ) + c.tracking (x + dⱼ)².
+Mⱼ(x) = c.sync (B + dⱼ)² + c.latency (Gₗ + dⱼ) + c.tracking (x + dⱼ)².
 ```
 
 Use Dⱼ = Dₜ with minimum xⱼ = a only if Dₜ < G + P and Mⱼ(a) covers

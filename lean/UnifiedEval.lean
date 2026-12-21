@@ -2649,7 +2649,14 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let incumbent := proposalPrice cfg p d.renewal d.previous proposed statusQuo forecast
     let saved := score base + incumbent - score d.raw
     let hold := switchBudget d.previous.isEmpty initial threshold gain - saved
-    let ceiling := capPrice cfg p (renewalShare p.knobs.ermRoundDur) d.previous (fun _ => p.knobs.maxLat)
+    let limit := commandLimit cfg p
+    let ceiling := capPrice cfg p (renewalShare p.knobs.ermRoundDur) d.previous (fun _ => limit)
+    let w := p.weights
+    let price := forecastMissPrice cfg p + w.tracking * d.target^2
+    let budget := commandPriceLimit R w.latency w.sync price
+    unless (best.all fun x => w.latency * x ≤ budget + 1e-8 * (1 + budget.abs)) &&
+        (d.levels.all fun x => x ≤ limit + 1e-8) do
+      throw s!"Deadline at {d.start} exceeds the zero-offer comparison"
     let raw := fun r : Fin R => d.raw.getD r.val 0
     let spread := gridSpread p raw
     let spreadCap := missSpreadBudget cfg p + hold
@@ -4472,6 +4479,16 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let common := { pair with weights := { pair.weights with latency := 0 } }
   let steep := {pair with weights := {pair.weights with
     discontinuities := pair.weights.sync * cfg.capBlock.toFloat / cfg.rate, tracking := cfg.rate}}
+  let priced := {pair with weights := {pair.weights with
+    discontinuities := 0, missed := 1 / cfg.rate}}
+  check (close (commandLimit cfg priced) (1 + 1/16) &&
+    close (commandLimit cfg {priced with weights := {priced.weights with sync := 0}}) 2 &&
+    close (commandLimit cfg {priced with weights := {priced.weights with missed := 0}}) 0 &&
+    close (commandLimit cfg {priced with weights := {priced.weights with tracking := 1}})
+      priced.knobs.maxLat &&
+    close (commandLimit cfg common) common.knobs.maxLat &&
+    latencySeconds cfg priced < guardSeconds priced)
+    "command bounds must respect the group budget, anchor cost, and unbounded target"
   check (close (commandRadius cfg free) (free.knobs.maxLat / 2) &&
     close (commandRadius cfg pair) (pair.weights.latency / pair.weights.sync) &&
     close (commandRadius cfg steep) (1/2) &&
@@ -5970,6 +5987,10 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     IO.println (s!"{label} Bellman output /s uniform {fmtF uniform 6} " ++
       s!"interrupted {fmtF interrupted 6} smooth {fmtF smooth 6} " ++
       s!"charged {fmtF slots 6} saved {fmtF (uniform-slots) 6}")
+    IO.println (s!"{label} Bellman latency horizon {fmtF p.knobs.maxLat 8} s, " ++
+      s!"command limit {fmtF (commandLimit cfg p) 8} s, " ++
+      s!"receiver slack {fmtF (commandSlack cfg p) 8} s, " ++
+      s!"charged {fmtF (latencySeconds cfg p) 8} s before read errors")
     IO.println (s!"{label} Bellman coordination hold budget {fmtF (holdBudget cfg p) 6}, " ++
       s!"miss spread budget {fmtF (missSpreadBudget cfg p) 6}, " ++
       s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++

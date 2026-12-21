@@ -3,6 +3,7 @@ module
 public import Unisono.Bellman.Kernel
 public import Unisono.Solutions.Adaptive.UnifiedTightDevL2
 import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
+import Unisono.Solutions.Adaptive.UnifiedTightBlockLoss
 import Unisono.Solutions.Adaptive.CodedRunMessages
 
 /-!
@@ -42,8 +43,9 @@ private theorem jump_shift (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 private theorem hold_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (hn : ∀ r, 0 ≤ assocGet prev r 0)
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
-    holdCeiling cfg p prev ≤ holdBudget cfg p := by
-  let top := fun _ : Fin R => p.knobs.maxLat
+    capPrice cfg p (max 0 (renewalShare p.knobs.ermRoundDur)) prev
+      (fun _ => commandLimit cfg p) ≤ holdBudget cfg p := by
+  let top := fun _ : Fin R => commandLimit cfg p
   let renewal := max 0 (renewalShare p.knobs.ermRoundDur)
   change capPrice cfg p renewal prev top ≤
     max (capPrice cfg p renewal [] top) (max 0 (jumpThreshold cfg p [] top))
@@ -100,12 +102,145 @@ private theorem average_offers (cost : Fin R → Fin R → ℝ) {sync hold price
   apply le_of_mul_le_mul_left _ (Nat.cast_pos.mpr hR : (0 : ℝ) < R)
   linarith only [upper, lower]
 
+omit pop in
+private theorem anchor_shift {s : ℝ} (hs : 0 < s) (w x : ℝ) :
+    w*x ≤ s*x^2 + w^2 / (4*s) := by
+  rw [← sub_le_iff_le_add', le_div_iff₀ (by positivity : 0 < 4*s)]
+  linarith only [sq_nonneg (2*s*x - w)]
+
+omit pop in
+/-- Complete the square once at the selected speaker with coefficient
+(R−1)w, and once at each of the others with coefficient −w. -/
+private theorem anchor_budget (x : Fin R → ℝ) (i : Fin R) {s a m price : ℝ}
+    (hs : 0 < s) (h : ∑ j, (s*(x j - m)^2 + a*x j) ≤ R*price) :
+    a*x i ≤ price + ((R-1 : ℕ) : ℝ)*a^2 / (4*s) := by
+  let f j := s*(x j - m)^2 + a*x j
+  let rest := univ.erase i
+  have hR : 1 ≤ R := Fin.pos i
+  have card : (rest.card : ℝ) = (R : ℝ) - 1 := by
+    rw [show rest.card = R - 1 by simp [rest], Nat.cast_sub hR, Nat.cast_one]
+  have other : ∑ _j ∈ rest, (a*m - a^2/(4*s)) ≤ ∑ j ∈ rest, f j := by
+    apply sum_le_sum
+    intro j _
+    unfold f
+    have hh := anchor_shift hs (-a) (x j - m)
+    rw [neg_sq] at hh
+    linarith only [hh]
+  rw [sum_const, nsmul_eq_mul, card] at other
+  have own := anchor_shift hs (((R : ℝ)-1)*a) (x i - m)
+  change ∑ j, f j ≤ _ at h
+  rw [← sum_erase_add _ f (mem_univ i)] at h
+  change (∑ j ∈ rest, f j) + (s*(x i - m)^2 + a*x i) ≤ _ at h
+  rw [Nat.cast_sub hR, Nat.cast_one]
+  apply le_of_mul_le_mul_left _ (Nat.cast_pos.mpr (Fin.pos i) : (0 : ℝ) < R)
+  simp only [div_eq_mul_inv] at other own ⊢
+  linarith only [other, own, h]
+
+omit pop in
+private theorem priceLimit_eq (count : ℕ) (a s z : ℝ) :
+    commandPriceLimit count a s z =
+      if 0 < s then min ((count : ℝ)*z) (z + ((count-1 : ℕ) : ℝ)*a^2/(4*s))
+      else (count : ℝ)*z := by
+  unfold commandPriceLimit
+  dsimp only
+  simp only [show (AlgScalar.lt s0 s = true) = (0 < s) from propext decide_eq_true_iff]
+  rw [show (4 : ℝ) = (1+1)*(1+1) by norm_num, pow_two]
+  rfl
+
+omit pop in
+private theorem limit_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    commandLimit cfg p = if 0 < p.weights.latency ∧ p.weights.tracking ≤ 0 then
+      min p.knobs.maxLat (commandPriceLimit R p.weights.latency p.weights.sync
+        (forecastMissPrice cfg p) / p.weights.latency) else p.knobs.maxLat := by
+  unfold commandLimit
+  dsimp only
+  simp only [Bool.and_eq_true, show (AlgScalar.lt s0 p.weights.latency = true) =
+      (0 < p.weights.latency) from propext decide_eq_true_iff,
+    show (AlgScalar.le p.weights.tracking s0 = true) =
+      (p.weights.tracking ≤ 0) from propext decide_eq_true_iff]
+  rfl
+
+omit pop in
+theorem commandLimit_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (hm : 0 ≤ p.knobs.maxLat) (hp : 0 ≤ forecastMissPrice cfg p) :
+    0 ≤ commandLimit cfg p ∧ commandLimit cfg p ≤ p.knobs.maxLat := by
+  rw [limit_eq]
+  split
+  · next h =>
+      refine ⟨le_min hm (div_nonneg ?_ h.1.le), min_le_left ..⟩
+      rw [priceLimit_eq]
+      split <;> positivity
+  · exact ⟨hm, le_rfl⟩
+
 section Offers
 
 variable [DecidableEq H] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
 
 local notation "table" => fun r => speakerMissFactor cfg p edges tgt r (win r)
+
+/-- At the observed target the all-zero deadline and zero anchor give
+a feasible forecast. Bound a single proposed latency charge by its
+share of that budget, including the cost of departing from the anchor. -/
+theorem proposal_price_le (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
+    (hp : 0 ≤ forecastMissPrice cfg p) (i : Fin R) :
+    p.weights.latency * chooseBayesErm cfg p edges tgt win i ≤
+      commandPriceLimit R p.weights.latency p.weights.sync
+        (forecastMissPrice cfg p + p.weights.tracking * tgt^2) := by
+  let x := chooseBayesErm cfg p edges tgt win
+  let w := p.weights
+  let price := forecastMissPrice cfg p
+  let z := price + w.tracking*tgt^2
+  let g := max 1 p.knobs.latGrid
+  have hzero : gridPoint g p.knobs.maxLat 0 = 0 := by
+    change p.knobs.maxLat * (((0 : ℕ) : ℝ) / (max 1 g : ℕ) * (↑(0 : ℕ) / (max 1 g : ℕ))) = 0
+    simp
+  obtain ⟨m, j, hj, h⟩ :=
+    chooseBayesErm_total_le cfg p edges tgt win (j₀ := 0) (Nat.zero_le _) hs
+  let f r := w.sync * (x r - m)^2 + w.latency*x r
+  have budget : ∑ r, f r ≤ R*z := by
+    calc
+      _ ≤ ∑ r, (f r + w.tracking*(x r - tgt)^2 + price*((table) r).getD (j r) 1) := by
+        refine sum_le_sum fun r _ => le_add_of_le_of_nonneg
+          (le_add_of_nonneg_right (mul_nonneg hb (sq_nonneg _))) (mul_nonneg hp ?_)
+        exact (speakerMissFactor_bounds cfg p edges tgt r (win r) (hj r).2).1
+      _ ≤ ∑ r, (w.latency*gridPoint g p.knobs.maxLat 0 +
+          w.tracking*(gridPoint g p.knobs.maxLat 0 - tgt)^2 + price*((table) r).getD 0 1) := h
+      _ ≤ ∑ _r : Fin R, z := by
+        rw [hzero, mul_zero, zero_add, zero_sub, neg_sq]
+        refine sum_le_sum fun r _ => ?_
+        unfold z
+        rw [add_comm price]
+        exact add_le_add le_rfl (mul_le_of_le_one_right hp
+          (speakerMissFactor_bounds cfg p edges tgt r (win r) (Nat.zero_le _)).2.1)
+      _ = _ := by rw [sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul]
+  have alone : w.latency * x i ≤ R*z := by
+    refine le_trans (b := f i) (le_add_of_nonneg_left (mul_nonneg hs (sq_nonneg _)))
+      ((single_le_sum (f := f) ?_ (mem_univ i)).trans budget)
+    intro r _
+    refine add_nonneg (mul_nonneg hs (sq_nonneg _)) (mul_nonneg ha ?_)
+    exact (drain_grid_bounds p hm (hj r).2).1.trans_eq (hj r).1.symm
+  rw [priceLimit_eq]
+  split
+  · next hpos => exact le_min alone (anchor_budget x i hpos (m := m) budget)
+  · exact alone
+
+theorem proposal_le_limit (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
+    (hp : 0 ≤ forecastMissPrice cfg p) (i : Fin R) :
+    chooseBayesErm cfg p edges tgt win i ≤ commandLimit cfg p := by
+  obtain ⟨_, j, hj, _⟩ :=
+    chooseBayesErm_total_le cfg p edges tgt win (j₀ := 0) (Nat.zero_le _) hs
+  have hmax := (hj i).1.le.trans (drain_grid_bounds p hm (hj i).2).2
+  rw [limit_eq]
+  split
+  · next h =>
+      have hprice := proposal_price_le cfg p edges tgt win hm hs ha hb hp i
+      rw [le_antisymm h.2 hb, zero_mul, add_zero] at hprice
+      refine le_min hmax ((le_div_iff₀ h.1).mpr ?_)
+      rwa [mul_comm]
+  · exact hmax
 
 section Delivered
 
@@ -276,6 +411,87 @@ theorem raw_sync_le_misses (prev : List (Fin R × ℝ)) (hR : 0 < R)
 
 end Offers
 
+omit pop in
+/-- A partial upward move rounds down. A partial downward move rounds
+up, but the old command is itself a feasible grid ceiling. -/
+private theorem partial_step_le (p : DerivedParams ℝ) (hm : 0 < p.knobs.maxLat)
+    (hd : 0 ≤ drainStep p) {x old : ℝ} {j : ℕ}
+    (hj : j ≤ max 1 p.knobs.latGrid)
+    (ho : old = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j)
+    (hx : x ≤ p.knobs.maxLat) :
+    let g := max 1 p.knobs.latGrid
+    let step := drainStep p
+    let d := x-old
+    (if AlgScalar.lt step (AlgScalar.abs d) then
+      if AlgScalar.le s0 d then gridSnap p (old+step)
+      else gridPoint g p.knobs.maxLat (min g (gridBucket g p.knobs.maxLat (old-step)))
+    else x) ≤ max x old := by
+  intro g step d
+  split
+  next h =>
+    split
+    next hdir =>
+      have hd' : 0 ≤ d := of_decide_eq_true hdir
+      have hstep : step < |d| := of_decide_eq_true h
+      rw [abs_of_nonneg hd'] at hstep
+      have hs : old + step ≤ x := le_sub_iff_add_le'.mp hstep.le
+      have hn : 0 ≤ old := ho.symm ▸ (drain_grid_bounds p hm.le hj).1
+      exact ((gridSnap_spec p hm (add_nonneg hn hd) (hs.trans hx)).1.trans hs).trans
+        (le_max_left ..)
+    next =>
+      have he : old-step ≤ gridPoint g p.knobs.maxLat j := (sub_le_self _ hd).trans_eq ho
+      refine le_max_of_le_right (le_trans ?_ ho.ge)
+      exact drain_grid_mono p hm.le (min_le_of_right_le ((gridBucket_le_iff hm hj).mpr he))
+  next => exact le_max_left ..
+
+section Retention
+variable [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+  (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+  (prev : List (Fin R × ℝ))
+
+private theorem base_le_max (hm : 0 < p.knobs.maxLat) (hd : 0 ≤ drainStep p)
+    (i : Fin R) (hx : chooseBayesErm cfg p edges tgt win i ≤ p.knobs.maxLat)
+    (hn : 0 ≤ assocGet prev i 0) :
+    chooseLevelsHystBase cfg p edges tgt win prev i ≤
+      max (chooseBayesErm cfg p edges tgt win i) (assocGet prev i 0) := by
+  let v := max 0 (min (assocGet prev i 0) p.knobs.maxLat)
+  have hv : v ≤ p.knobs.maxLat := max_le hm.le (min_le_right ..)
+  have ho : previousGrid p prev i ≤ assocGet prev i 0 :=
+    (gridSnap_spec p hm (le_max_left _ _) hv).1.trans (max_le hn (min_le_left ..))
+  unfold chooseLevelsHystBase
+  dsimp only
+  split_ifs
+  · exact le_max_left ..
+  · exact le_max_left ..
+  · exact le_max_left ..
+  · exact (partial_step_le p hm hd (gridFloorIdx_bound p v)
+      (old := previousGrid p prev i) rfl hx).trans (max_le_max le_rfl ho)
+  · exact le_max_of_le_right ho
+
+/-- Neither the cap search nor the continuous descent limiter can
+raise a speaker above both its old level and its proposed deadline. -/
+theorem command_le_max (hm : 0 < p.knobs.maxLat) (hd : 0 ≤ drainStep p)
+    (i : Fin R) (hx : chooseBayesErm cfg p edges tgt win i ≤ p.knobs.maxLat)
+    (hn : 0 ≤ assocGet prev i 0) :
+    chooseLevelsHyst cfg p edges tgt win prev i ≤
+      max (chooseBayesErm cfg p edges tgt win i) (assocGet prev i 0) := by
+  have hbase := base_le_max cfg p edges tgt win prev hm hd i hx hn
+  have raw : chooseLevelsHystRaw cfg p edges tgt win prev i ≤
+      max (chooseBayesErm cfg p edges tgt win i) (assocGet prev i 0) := by
+    unfold chooseLevelsHystRaw refineLevels
+    dsimp only
+    split_ifs
+    · exact le_max_of_le_left (min_le_left _ _)
+    · exact hbase
+    · exact hbase
+  unfold chooseLevelsHyst
+  split
+  · exact raw
+  · refine max_le raw (le_max_of_le_right ?_)
+    exact max_le hn (min_le_of_right_le ((sub_le_self _ hd).trans (min_le_left ..)))
+
+end Retention
+
 private def slope (p : DerivedParams ℝ) (count : ℕ) : ℝ :=
   (p.weights.latency + 2 * p.weights.tracking * p.knobs.maxLat) *
     Real.sqrt ((count : ℝ) * ((count - 1 : ℕ) : ℝ))
@@ -286,9 +502,9 @@ private def commandBudget (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) : �
 
 private theorem command_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     commandRadius cfg p =
-      if 0 < p.weights.sync then min (p.knobs.maxLat / 2)
+      if 0 < p.weights.sync then min (commandLimit cfg p / 2)
         (Real.sqrt (commandBudget cfg p / (2 * p.weights.sync)))
-      else p.knobs.maxLat / 2 := by
+      else commandLimit cfg p / 2 := by
   unfold commandRadius commandBudget syncQuadraticCost slope
   dsimp only
   simp only [show (AlgScalar.lt s0 p.weights.sync = true) = (0 < p.weights.sync) from
@@ -296,7 +512,7 @@ private theorem command_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
   rfl
 
 theorem commandRadius_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (hm : 0 ≤ p.knobs.maxLat) : 0 ≤ commandRadius cfg p := by
+    (hm : 0 ≤ commandLimit cfg p) : 0 ≤ commandRadius cfg p := by
   rw [command_eq]
   split <;> positivity
 
@@ -306,10 +522,22 @@ variable [DecidableEq H] [TimingSupport pop]
 
 local notation "cfg" => AlgConfig.ofDeployment dep
 local notation "tp" => tightParamsOfDeployment dep la c kn
+local notation "U" => commandLimit (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
 local notation "D" => commandRadius (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
 local notation "W" => unifiedWorld dep p
 local notation "S" => unifiedTightSolution dep la c kn
 local notation "stAt" => senderAt dep la c kn (unifiedWorld dep p)
+
+omit pop [DecidableEq H] [TimingSupport pop] in
+private theorem miss_nonneg : 0 ≤ forecastMissPrice cfg tp :=
+  add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (mul_nonneg c.discontinuities.coe_nonneg
+      (div_nonneg dep.rate_pos.le (Nat.cast_nonneg (α := ℝ) (cfg).capBlock)))
+
+include hk in
+omit pop [DecidableEq H] [TimingSupport pop] in
+theorem commandLimit_valid : 0 ≤ U ∧ U ≤ kn.maxLat :=
+  commandLimit_bounds cfg tp hk.maxLat_pos.le (miss_nonneg dep la c)
 
 include hk in
 private theorem raw_distance (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
@@ -322,10 +550,11 @@ private theorem raw_distance (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
   have hmiss : 0 ≤ (tp).weights.missed * (cfg).rate :=
     mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   have hp := div_nonneg hmiss hk.ermRoundDur_pos.le
-  have hmp := add_nonneg hmiss (mul_nonneg c.discontinuities.coe_nonneg
-    (div_nonneg dep.rate_pos.le (Nat.cast_nonneg (α := ℝ) (cfg).capBlock)))
-  have hh := (decisionHoldCharge_le_ceiling cfg tp edges tgt win prev hk.maxLat_pos.le hs.le hp).trans
-    (hold_le cfg tp prev hn hp)
+  have hmp := miss_nonneg dep la c (kn := kn)
+  have levels := proposal_le_limit cfg tp edges tgt win hk.maxLat_pos.le hs.le
+    c.latency.coe_nonneg c.tracking.coe_nonneg hmp
+  have hh := (decisionHoldCharge_le_cap cfg tp edges tgt win prev hp
+    (top := fun _ => commandLimit cfg tp) levels).trans (hold_le cfg tp prev hn hp)
   unfold commandBudget
   rcases le_total (syncQuadraticCost (tp).weights.sync (slope tp R) (holdBudget cfg tp))
       (missSpreadBudget cfg tp + holdBudget cfg tp) with h | h
@@ -404,13 +633,18 @@ private def Coordinated (limit radius : ℝ) (x : Fin R → ℝ) : Prop :=
 include hk in
 private theorem update_coordinated (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) (ht : 0 ≤ tgt)
-    (ih : Coordinated kn.maxLat D (fun i => assocGet prev i 0)) :
-    Coordinated kn.maxLat D (chooseLevelsHyst cfg tp edges tgt win prev) := by
+    (ih : Coordinated U D (fun i => assocGet prev i 0)) :
+    Coordinated U D (chooseLevelsHyst cfg tp edges tgt win prev) := by
   let x := chooseLevelsHyst cfg tp edges tgt win prev
-  have hx (i) : 0 ≤ x i ∧ x i ≤ kn.maxLat :=
-    chooseLevelsHyst_bounds cfg tp edges tgt win prev hk.maxLat_pos.le c.sync.coe_nonneg i
+  have hx (i) : 0 ≤ x i ∧ x i ≤ U := by
+    have hb := proposal_le_limit cfg tp edges tgt win hk.maxLat_pos.le c.sync.coe_nonneg
+      c.latency.coe_nonneg c.tracking.coe_nonneg (miss_nonneg dep la c) i
+    refine ⟨(chooseLevelsHyst_bounds cfg tp edges tgt win prev hk.maxLat_pos.le
+      c.sync.coe_nonneg i).1, ?_⟩
+    exact (command_le_max cfg tp edges tgt win prev hk.maxLat_pos (drain_nonneg dep la c hk)
+      i (hb.trans (commandLimit_valid dep la c hk).2) (ih.1 i).1).trans (max_le hb (ih.1 i).2)
   refine ⟨hx, fun i j => ?_⟩
-  have hfull : |x i - x j| / 2 ≤ (tp).knobs.maxLat / 2 :=
+  have hfull : |x i - x j| / 2 ≤ U / 2 :=
     div_le_div_of_nonneg_right (abs_sub_le_iff.mpr
       ⟨(sub_le_self _ (hx j).1).trans (hx i).2, (sub_le_self _ (hx i).1).trans (hx j).2⟩)
         (by norm_num)
@@ -428,18 +662,18 @@ private theorem update_coordinated (edges : List (H × AlgEdgeEst ℝ)) (tgt : �
 
 include hk in
 private theorem sender_coordinated (n : ℕ) :
-    Coordinated kn.maxLat D (levelListFn kn.maxLat (stAt n).levels) := by
-  have hs (m : ℕ) : Coordinated kn.maxLat D (fun i => assocGet (stAt m).levels i 0) := by
+    Coordinated U D (levelListFn kn.maxLat (stAt n).levels) := by
+  have hs (m : ℕ) : Coordinated U D (fun i => assocGet (stAt m).levels i 0) := by
     induction m with
     | zero =>
       have hz : stAt 0 = AlgState.init kn.latGrid := by
         simp [senderAt, tightHostStateAt, CodedSolution.states, CodedState.start, State.start,
           runTightHost]; rfl
       rw [hz]
-      refine ⟨fun _ => ⟨le_rfl, hk.maxLat_pos.le⟩, fun i j => ?_⟩
+      refine ⟨fun _ => ⟨le_rfl, (commandLimit_valid dep la c hk).1⟩, fun i j => ?_⟩
       change |(0 : ℝ) - 0| / 2 ≤ D
       rw [sub_self, abs_zero, zero_div]
-      exact commandRadius_nonneg cfg tp hk.maxLat_pos.le
+      exact commandRadius_nonneg cfg tp (commandLimit_valid dep la c hk).1
     | succ m ih =>
       rcases sender_level_step dep la c kn (W) m with ⟨hl, _⟩ | he
       · rw [show (stAt (m+1)).levels = (stAt m).levels from hl]
@@ -449,13 +683,14 @@ private theorem sender_coordinated (n : ℕ) :
         exact update_coordinated dep la c hk _ _ _ _ (sender_target dep la c p (m+1)) ih
   have he : levelListFn kn.maxLat (stAt n).levels = fun i => assocGet (stAt n).levels i 0 := by
     funext i
-    exact (congrArg (max 0) (min_eq_left ((hs n).1 i).2)).trans (max_eq_right ((hs n).1 i).1)
+    exact (congrArg (max 0) (min_eq_left (((hs n).1 i).2.trans
+      (commandLimit_valid dep la c hk).2))).trans (max_eq_right ((hs n).1 i).1)
   rw [he]
   exact hs n
 
 include hk in
 private theorem history_coordinated (hR : 0 < R) (m : ℕ) :
-    ∀ e ∈ tightEpochHist dep la c kn (W) la m, Coordinated kn.maxLat D e.lv := by
+    ∀ e ∈ tightEpochHist dep la c kn (W) la m, Coordinated U D e.lv := by
   induction m with
   | zero => intro e he; exact (List.not_mem_nil he).elim
   | succ m ih =>
@@ -478,9 +713,9 @@ include hk in
 chosen levels fit in one interval of radius `commandRadius`. -/
 theorem canonical_levels_le (hR : 0 < R) {n : ℕ} {e : TightEpoch R}
     (he : canonicalEpochAt dep la c kn (W) la n = some e) :
-    (∀ i, 0 ≤ e.lv i ∧ e.lv i ≤ kn.maxLat) ∧
+    (∀ i, 0 ≤ e.lv i ∧ e.lv i ≤ U) ∧
       ∃ a : ℝ, ∀ i, |e.lv i - a| ≤ D := by
-  have hc : Coordinated kn.maxLat D e.lv := by
+  have hc : Coordinated U D e.lv := by
     unfold canonicalEpochAt at he
     split at he
     · exact history_coordinated dep la c hk p hR _ e (epochListLookupOpt_mem he)

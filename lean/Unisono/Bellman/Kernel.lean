@@ -186,10 +186,33 @@ def controllerOutputRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : Eval
   sMin (outputRate cfg.rate u c)
     (sAdd (interruptedRate cfg.rate u c) (sMul c.roughness (smoothRoughRate cfg p)))
 
+/-- Upper bound on one speaker's latency charge when the zero deadline
+costs at most `price` per speaker. The group can spend its entire budget
+on one speaker. With positive sync price, moving away from the common
+anchor also spends part of that budget. -/
+def commandPriceLimit (count : Nat) (latency sync price : K) : K :=
+  let total := sMul (AlgScalar.ofNat count) price
+  if AlgScalar.lt s0 sync then
+    let two := sAdd s1 s1
+    let excess := sDiv (sMul (AlgScalar.ofNat (count-1)) (square latency))
+      (sMul (square two) sync)
+    sMin total (sAdd price excess)
+  else total
+
+/-- Bound every command, including a retained older deadline. A positive
+tracking price makes the zero offer depend on an unbounded target. In
+that case the uniform comparison keeps the configured horizon. -/
+def commandLimit (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let w := p.weights
+  if AlgScalar.lt s0 w.latency && AlgScalar.le w.tracking s0 then
+    let bound := commandPriceLimit R w.latency w.sync (forecastMissPrice cfg p)
+    sMin p.knobs.maxLat (sDiv bound w.latency)
+  else p.knobs.maxLat
+
 /-- At opening the sender pays the opening price. On subsequent
-rounds every positive rise is at most the full latency range. -/
+rounds every positive rise is at most the largest possible proposal. -/
 def holdBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  let top := fun _ : Fin R => p.knobs.maxLat
+  let top := fun _ : Fin R => commandLimit cfg p
   let renewal := sMax s0 (renewalShare p.knobs.ermRoundDur)
   sMax (capPrice cfg p renewal [] top) (sMax s0 (jumpThreshold cfg p [] top))
 
@@ -206,7 +229,7 @@ caps the charge independently of the tracking and latency weights. -/
 def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let w := p.weights
   let two := sAdd s1 s1
-  let full := sDiv p.knobs.maxLat two
+  let full := sDiv (commandLimit cfg p) two
   if AlgScalar.lt s0 w.sync then
     let slope := sAdd w.latency (sMul (sMul two w.tracking) p.knobs.maxLat)
     let count := sMul (AlgScalar.ofNat R) (AlgScalar.ofNat (R-1))
@@ -218,13 +241,21 @@ def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     sMin full (AlgScalar.sqrt (sDiv limit (sMul two w.sync)))
   else full
 
-/-- Distance to the midpoint of the chosen commands before charging
-the selected endpoint's clock and device errors. -/
-def coordinatedRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+/-- Receiver allowance relative to its selected command, before the
+endpoint clock and device reading errors. -/
+def commandSlack (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let stretch := sExp maxClockLogRateK
   let gate := sMul p.knobs.lqrGateFrac p.syncErrGate
-  let drift := sMul (sSub stretch s1) p.knobs.maxLat
-  sAdd (sAdd (commandRadius cfg p) (sMul stretch (sAdd gate drift))) (sDiv stretch cfg.rate)
+  let drift := sMul (sSub stretch s1) (commandLimit cfg p)
+  sAdd (sMul stretch (sAdd gate drift)) (sDiv stretch cfg.rate)
+
+def coordinatedRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sAdd (commandRadius cfg p) (commandSlack cfg p)
+
+/-- After startup both the absolute receiver guard and the actual
+command constrain delay. The finite startup prefix is charged separately. -/
+def latencySeconds (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMin (guardSeconds p) (sAdd (commandLimit cfg p) (commandSlack cfg p))
 
 def syncRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let span := sAdd (guardSeconds p) (sDiv (sExp maxClockLogRateK) cfg.rate)
@@ -237,7 +268,7 @@ def timingAtRadius (cfg : AlgConfig H R K) (p : DerivedParams K)
   let stretch := sExp maxClockLogRateK
   let t := clockTerms cfg p r
   let b := sMul stretch (clockReserve (sAdd t.network t.slope) cfg.rate c)
-  let g := guardSeconds p
+  let g := latencySeconds cfg p
   sAdd (sAdd (sMul c.sync (square (sAdd (syncRadius cfg p) b))) (sMul c.latency (sAdd g b)))
     (sMul c.tracking (square (sAdd d b)))
 
@@ -274,7 +305,7 @@ its own RMS excess. The early endpoint for tracking includes one sample
 period. Price the remaining target tail separately at the guard. -/
 def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) : K × K × K :=
-  let g := guardSeconds p
+  let g := latencySeconds cfg p
   let radius := syncRadius cfg p
   let e := lateRms cfg p c pi pairs
   (sMul c.sync (speakerMean fun r => square (sAdd radius (e r))),
