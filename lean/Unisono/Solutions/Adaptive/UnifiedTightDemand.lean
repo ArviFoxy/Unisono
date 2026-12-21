@@ -2,9 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightBlockLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # From source block counts to missed output frames
@@ -16,6 +13,8 @@ are functions of the same run and no independence of requests and
 receipts is required.
 -/
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Tight
 
@@ -137,14 +136,14 @@ variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Wei
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
 
 /-- Delay on the sender's grid immediately after handing over this block. -/
-def handoverPrice (B : Finset ℕ) (b : ℕ) : Option ℝ :=
+def handoverPrice [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) (b : ℕ) : Option ℝ :=
   if b ∈ B then
     let n := Classical.choose (unifiedTightSolution_exists_handed_step dep la c hk p la b)
     let st := senderAt dep la c kn (unifiedWorld dep p) (n+1)
     some (storedGrid (tightParamsOfDeployment dep la c kn) st r)
   else none
 
-def outputRequests (k : ℕ) : Option (Requests ℝ) :=
+def outputRequests [population : WorldPrior ℝ] [TimingSupport population] (k : ℕ) : Option (Requests ℝ) :=
   let w := unifiedWorld dep p
   let d := w.speaker r
   let b := d.blockOf k
@@ -156,13 +155,13 @@ def outputRequests (k : ℕ) : Option (Requests ℝ) :=
       (d.first (b+1) - d.first b) (d.reported b) k
   else none
 
-def receiptReady (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) :=
+def receiptReady [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) :=
   let w := unifiedWorld dep p
   let cfg := AlgConfig.ofDeployment dep
   meetsGrid cfg (tightParamsOfDeployment dep la c kn) r
     (fun b => w.source.capture (b * cfg.capBlock)) (blockReceipt dep la c kn w r)
 
-theorem scheduled_grid_eq (k : ℕ) :
+theorem scheduled_grid_eq [population : WorldPrior ℝ] [TimingSupport population] (k : ℕ) :
     (scheduledService dep la c hk p r k).grid =
       ((outputRequests dep la c hk p r k).map
         (fun q => served q (receiptReady dep la c kn p r))).getD true := by
@@ -172,20 +171,20 @@ theorem scheduled_grid_eq (k : ℕ) :
     cases q <;> rfl
   · rfl
 
-def nonDeliveryCharge (k : ℕ) : ℕ :=
+def nonDeliveryCharge [population : WorldPrior ℝ] [TimingSupport population] (k : ℕ) : ℕ :=
   let w := unifiedWorld dep p
   let f := (unifiedTightSolution dep la c kn).plays w la r
   let a := outputCheck dep la c hk p r k
   a.maximum - a.delivery + extraCapAt dep w r f k
 
-def demandMaximum (B I : Finset ℕ) : ℕ :=
+def demandMaximum [population : WorldPrior ℝ] [TimingSupport population] (B I : Finset ℕ) : ℕ :=
   demandCharge B I (AlgConfig.ofDeployment dep).capBlock (handoverPrice dep la c hk p r B)
     (receiptReady dep la c kn p r) (outputRequests dep la c hk p r)
     (scheduledService dep la c hk p r) (nonDeliveryCharge dep la c hk p r)
 
 /-- Exact price of replacing the request-by-request grid loss by a block
 budget, on arbitrary finite source and output intervals. -/
-theorem demandMaximum_eq (B I : Finset ℕ) :
+theorem demandMaximum_eq [population : WorldPrior ℝ] [TimingSupport population] (B I : Finset ℕ) :
     demandMaximum dep la c hk p r B I =
       (∑ k ∈ I, scheduledMaximum dep la c hk p r k) +
         roundingCost B I (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r)
@@ -200,7 +199,6 @@ theorem demandMaximum_eq (B I : Finset ℕ) :
 end Playback
 
 section PopulationHandovers
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ] [TimingSupport population]
 
 theorem handover_exists (dep : Deployment H R) (p : UnifiedSpace H R) (T : Time) :
@@ -243,14 +241,14 @@ theorem lateCapacity_balance {K : Type} (B I : Finset ℕ) (price : ℕ → Opti
 variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
 
-def handoverBin (b : ℕ) : ℕ :=
+def handoverBin [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) : ℕ :=
   let n := Classical.choose (unifiedTightSolution_exists_handed_step dep la c hk p la b)
   let st := senderAt dep la c kn (unifiedWorld dep p) (n+1)
   gridFloorIdx (max 1 kn.latGrid) kn.maxLat (assocGet st.levels r 0)
 
 /-- Collect blocks with the same sender deadline, whether or not the
 receiver ultimately requested them. No receiver decision enters the table. -/
-def pricedTable (B : Finset ℕ) (j : ℕ) : AlgSpeakerStats ℝ :=
+def pricedTable [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) (j : ℕ) : AlgSpeakerStats ℝ :=
   let w := unifiedWorld dep p
   let cfg := AlgConfig.ofDeployment dep
   let tp := tightParamsOfDeployment dep la c kn
@@ -260,7 +258,7 @@ def pricedTable (B : Finset ℕ) (j : ℕ) : AlgSpeakerStats ℝ :=
 
 /-- Sum of physical histogram counts at the actual prices, including
 all switches, prior to deducting unused capacity. -/
-theorem senderLate_eq_badBlocks (B : Finset ℕ) :
+theorem senderLate_eq_badBlocks [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) :
     (∑ b ∈ B, (senderLate (handoverPrice dep la c hk p r B)
       (receiptReady dep la c kn p r) b).toNat) =
     ∑ j ∈ range (max 1 kn.latGrid + 1), windowBadBlocks (pricedTable dep la c hk p r B j) j := by
@@ -292,7 +290,7 @@ theorem senderLate_eq_badBlocks (B : Finset ℕ) :
 /-- Source-side formula for the full finite charge. The leading term is
 the sender's physical histogram, with a separate credit for unused blocks.
 No division by a possibly empty interval or subtraction of infinite rates. -/
-theorem demandMaximum_histogram (B I : Finset ℕ) :
+theorem demandMaximum_histogram [population : WorldPrior ℝ] [TimingSupport population] (B I : Finset ℕ) :
     let size := (AlgConfig.ofDeployment dep).capBlock
     let price := handoverPrice dep la c hk p r B
     let ready := receiptReady dep la c kn p r
@@ -406,19 +404,19 @@ section CommitmentCoverage
 variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
 
-def assignedBlocks (kn : TightKnobs ℝ) (lo hi N n : ℕ) : List ℕ :=
+def assignedBlocks [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (lo hi N n : ℕ) : List ℕ :=
   let w := unifiedWorld dep p
   let s := senderAt dep la c kn w
   let a := commitmentRange dep la c kn w lo hi N n
   if committed (s n) (s (n+1)) then List.range' a.1 (a.2-a.1) else []
 
-def commandGrid (kn : TightKnobs ℝ) (n : ℕ) (r : Fin R) : ℝ :=
+def commandGrid [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (n : ℕ) (r : Fin R) : ℝ :=
   storedGrid (tightParamsOfDeployment dep la c kn) (senderAt dep la c kn (unifiedWorld dep p) (n+1)) r
 
 /-- A handover can lie outside a source interval or have a different
 price. Pay separately only when the block was late and no commitment covers
 that same block at the same price. -/
-def outsideCommitments (B : Finset ℕ) (lo hi N : ℕ) (r : Fin R) : ℕ :=
+def outsideCommitments [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) (lo hi N : ℕ) (r : Fin R) : ℕ :=
   ∑ b ∈ B, if ∃ n ∈ range N, b ∈ assignedBlocks dep la c p kn lo hi N n ∧
     handoverPrice dep la c hk p r B b = some (commandGrid dep la c p kn n r) then 0
     else (senderLate (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r) b).toNat
@@ -428,7 +426,7 @@ private theorem count_assigned (B : Finset ℕ) (l : List ℕ) (h : l.Nodup) (f 
   rw [← sum_filter, ← List.sum_toFinset _ h]
   exact sum_le_sum_of_subset (fun b hb => List.mem_toFinset.mpr (mem_filter.mp hb).2)
 
-private theorem handoverLate_covered (B : Finset ℕ) (lo hi N : ℕ) (r : Fin R) :
+private theorem handoverLate_covered [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) (lo hi N : ℕ) (r : Fin R) :
     let price := handoverPrice dep la c hk p r B
     let ok := receiptReady dep la c kn p r
     (∑ b ∈ B, (senderLate price ok b).toNat) ≤
@@ -461,7 +459,7 @@ private theorem handoverLate_covered (B : Finset ℕ) (lo hi N : ℕ) (r : Fin R
     · exact List.nodup_range'
     · exact List.nodup_nil
 
-private theorem handoverLate_sum (B : Finset ℕ) (lo hi N : ℕ) :
+private theorem handoverLate_sum [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) (lo hi N : ℕ) :
     (∑ r, ∑ b ∈ B, (senderLate (handoverPrice dep la c hk p r B)
       (receiptReady dep la c kn p r) b).toNat) ≤
       (∑ n ∈ range N, commitmentLateCount dep la c kn (unifiedWorld dep p) lo hi N n) +
@@ -523,7 +521,7 @@ variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Wei
 
 /-- Convert the weighted sender bound to speaker-blocks before applying
 the block size. The zero-price case retains the physical count. -/
-def commitmentBlockLimit (kn : TightKnobs ℝ) (lo hi N : ℕ)
+def commitmentBlockLimit [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (lo hi N : ℕ)
     (charge : CommitmentCharge → ℝ := CommitmentCharge.actual) : ℝ :=
   let w := unifiedWorld dep p
   let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
@@ -536,7 +534,7 @@ include hk in
 /-- The local decision comparison, including its signed corrections,
 recovers the physical count before handover and request adjustments.
 Empty windows and zero weights do not require dividing by a price. -/
-theorem commitmentBlockLimit_eq (lo hi N : ℕ) :
+theorem commitmentBlockLimit_eq [population : WorldPrior ℝ] [TimingSupport population] (lo hi N : ℕ) :
     let w := unifiedWorld dep p
     ((∑ n ∈ range N, commitmentLateCount dep la c kn w lo hi N n : ℕ) : ℝ)
       = commitmentBlockLimit dep la c p kn lo hi N := by
@@ -553,7 +551,7 @@ theorem commitmentBlockLimit_eq (lo hi N : ℕ) :
 
 omit [Fintype H] in
 include hk in
-theorem commitmentBlockLimit_joint (lo hi N : ℕ) :
+theorem commitmentBlockLimit_joint [population : WorldPrior ℝ] [TimingSupport population] (lo hi N : ℕ) :
     let limit (f : CommitmentCharge → ℝ) := commitmentBlockLimit dep la c p kn lo hi N f
     limit CommitmentCharge.actual ≤ limit CommitmentCharge.joint ∧
     limit CommitmentCharge.joint ≤ limit CommitmentCharge.waiting := by
@@ -574,18 +572,18 @@ theorem commitmentBlockLimit_joint (lo hi N : ℕ) :
 
 omit [Fintype H] in
 include hk in
-theorem commitmentBlockLimit_le_waiting (lo hi N : ℕ) :
+theorem commitmentBlockLimit_le_waiting [population : WorldPrior ℝ] [TimingSupport population] (lo hi N : ℕ) :
     commitmentBlockLimit dep la c p kn lo hi N ≤
       commitmentBlockLimit dep la c p kn lo hi N CommitmentCharge.waiting := by
   obtain ⟨h₁,h₂⟩ := commitmentBlockLimit_joint dep la c hk p lo hi N
   exact h₁.trans h₂
 
-def speakerAdjustment (r : Fin R) (B I : Finset ℕ) : ℝ :=
+def speakerAdjustment [population : WorldPrior ℝ] [TimingSupport population] (r : Fin R) (B I : Finset ℕ) : ℝ :=
   requestAdjustment B I (AlgConfig.ofDeployment dep).capBlock (handoverPrice dep la c hk p r B)
     (receiptReady dep la c kn p r) (outputRequests dep la c hk p r)
     (scheduledService dep la c hk p r) (nonDeliveryCharge dep la c hk p r)
 
-theorem scheduled_sum (r : Fin R) (B I : Finset ℕ) :
+theorem scheduled_sum [population : WorldPrior ℝ] [TimingSupport population] (r : Fin R) (B I : Finset ℕ) :
     ((∑ k ∈ I, scheduledMaximum dep la c hk p r k : ℕ) : ℝ) =
       ((AlgConfig.ofDeployment dep).capBlock : ℝ) * ((∑ b ∈ B,
         (senderLate (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r) b).toNat : ℕ) : ℝ) +
@@ -598,14 +596,14 @@ theorem scheduled_sum (r : Fin R) (B I : Finset ℕ) :
 /-- Total frames across speakers. Charge one block per priced late
 speaker-block, add uncovered late handovers, and restore the actual
 number of requests with the signed adjustment. -/
-def commitmentFrameLimit (B : Finset ℕ) (I : Fin R → Finset ℕ)
+def commitmentFrameLimit [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) (I : Fin R → Finset ℕ)
     (lo hi N : ℕ) (charge : CommitmentCharge → ℝ := CommitmentCharge.actual) : ℝ :=
   ((AlgConfig.ofDeployment dep).capBlock : ℝ) *
     (commitmentBlockLimit dep la c p kn lo hi N charge +
       ((∑ r, outsideCommitments dep la c hk p B lo hi N r : ℕ) : ℝ)) +
     ∑ r, speakerAdjustment dep la c hk p r B (I r)
 
-theorem scheduled_le_commitment (B : Finset ℕ) (I : Fin R → Finset ℕ)
+theorem scheduled_le_commitment [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) (I : Fin R → Finset ℕ)
     (lo hi N : ℕ) :
     ((∑ r, ∑ k ∈ I r, scheduledMaximum dep la c hk p r k : ℕ) : ℝ) ≤
       commitmentFrameLimit dep la c hk p B I lo hi N := by
@@ -623,7 +621,7 @@ section Prior
 variable [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 
-def demandRate : ℝ≥0∞ :=
+def demandRate [population : WorldPrior ℝ] [TimingSupport population] : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p : UnifiedSpace H R,
     (R : ℝ≥0∞)⁻¹ * ∑ r, (demandMaximum dep la c hk p r (handoversBefore dep p T)
       (range (Nat.find (unifiedWorld_output_exists dep p T r))) : ℝ≥0∞) ∂unifiedMeasure
@@ -631,7 +629,7 @@ def demandRate : ℝ≥0∞ :=
 /-- Unconditional missed samples per speaker per second. Every term is
 evaluated on the same networked trace. In particular, the excess and
 the correction terms still depend on the controller's request history. -/
-theorem unifiedTightSolution_longRun_missed_demand :
+theorem unifiedTightSolution_longRun_missed_demand [population : WorldPrior ℝ] [TimingSupport population] :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤ demandRate dep la c hk := by
   refine (unifiedTightSolution_longRun_missed_scheduled dep la c hk).trans ?_
   unfold inputRate demandRate longRun
@@ -643,12 +641,12 @@ theorem unifiedTightSolution_longRun_missed_demand :
   exact Nat.cast_le.mpr (Nat.le_add_right _ _)
 
 /-- Keep delivery charges and signed request corrections together on each path. -/
-def commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ)
+def commitmentOutputs [population : WorldPrior ℝ] [TimingSupport population] (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ)
     (charge : CommitmentCharge → ℝ := CommitmentCharge.actual) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (commitmentFrameLimit dep la c hk p (handoversBefore dep p T)
     (fun r => range (Nat.find (unifiedWorld_output_exists dep p T r))) lo hi N charge)
 
-theorem commitmentOutputs_joint (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
+theorem commitmentOutputs_joint [population : WorldPrior ℝ] [TimingSupport population] (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
     let out (f : CommitmentCharge → ℝ) := commitmentOutputs dep la c hk T p lo hi N f
     out CommitmentCharge.actual ≤ out CommitmentCharge.joint ∧
     out CommitmentCharge.joint ≤ out CommitmentCharge.waiting := by
@@ -661,13 +659,13 @@ theorem commitmentOutputs_joint (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ
   obtain ⟨h₁,h₂⟩ := commitmentBlockLimit_joint dep la c hk p lo hi N
   exact ⟨mono _ _ h₁,mono _ _ h₂⟩
 
-theorem commitmentOutputs_le_waiting (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
+theorem commitmentOutputs_le_waiting [population : WorldPrior ℝ] [TimingSupport population] (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
     commitmentOutputs dep la c hk T p lo hi N ≤
       commitmentOutputs dep la c hk T p lo hi N CommitmentCharge.waiting := by
   obtain ⟨h₁,h₂⟩ := commitmentOutputs_joint dep la c hk T p lo hi N
   exact h₁.trans h₂
 
-theorem scheduled_le_commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
+theorem scheduled_le_commitmentOutputs [population : WorldPrior ℝ] [TimingSupport population] (T : Time) (p : UnifiedSpace H R) (lo hi N : ℕ) :
     (unifiedWorld dep p).accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T ≤
       commitmentOutputs dep la c hk T p lo hi N := by
   unfold commitmentOutputs
@@ -683,7 +681,7 @@ theorem scheduled_le_commitmentOutputs (T : Time) (p : UnifiedSpace H R) (lo hi 
 /-- Average the sender's priced delivery terms and the signed request
 corrections together, before taking the long-run limit. Source bounds
 and the event horizon may depend on the full trajectory. -/
-def commitmentPlaybackRate (lo hi N : Time → UnifiedSpace H R → ℕ) : ℝ≥0∞ :=
+def commitmentPlaybackRate [population : WorldPrior ℝ] [TimingSupport population] (lo hi N : Time → UnifiedSpace H R → ℕ) : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p, commitmentOutputs dep la c hk T p
     (lo T p) (hi T p) (N T p) ∂unifiedMeasure
 
@@ -691,7 +689,7 @@ def commitmentPlaybackRate (lo hi N : Time → UnifiedSpace H R → ℕ) : ℝ�
 delivery or no-eviction hypothesis is required. The right side still
 contains trajectory-dependent ranking and restriction losses, actual
 request counts and the other causes of missed playback. -/
-theorem unifiedTightSolution_longRun_missed_commitments (lo hi N : Time → UnifiedSpace H R → ℕ) :
+theorem unifiedTightSolution_longRun_missed_commitments [population : WorldPrior ℝ] [TimingSupport population] (lo hi N : Time → UnifiedSpace H R → ℕ) :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
       commitmentPlaybackRate dep la c hk lo hi N := by
   refine (unifiedTightSolution_longRun_missed_scheduled dep la c hk).trans ?_

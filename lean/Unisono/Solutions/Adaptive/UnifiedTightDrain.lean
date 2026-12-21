@@ -5,9 +5,6 @@ public import Unisono.Spec.TraceObjectives
 public import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
 public import Unisono.Spec.PlaybackPrefix
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Scoring source frames through a finite playback horizon
@@ -21,6 +18,8 @@ Only the three source-frame objectives are stopped at the drain here.
 The roughness, discontinuity and deadline charges stay on the full path.
 -/
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Tight
 open MeasureTheory Filter Finset
@@ -75,7 +74,6 @@ theorem tightHardLatencyCap_le_frameDrain (kn : TightKnobs ℝ) :
   exact le_rfl
 
 section Closure
-set_option linter.concreteInstances false
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 local notation "W" => unifiedWorld dep p
 local notation "F" => CodedSolution.plays (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la
@@ -132,7 +130,7 @@ variable [Fintype H]
 
 /-- Replace only the frame terms of the schedule charge by the
 corresponding prefix observations. All weights and knobs are free. -/
-def observedSchedulePrefix (T D : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def observedSchedulePrefix [population : WorldPrior ℝ] [TimingSupport population] (T D : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   let w := unifiedWorld dep p
   let f := (unifiedTightSolution dep la c kn).plays w la
   let g := observedPlays w f (T + D)
@@ -144,7 +142,7 @@ def observedSchedulePrefix (T D : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
     + c.missed * w.accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T
 
 /-- At fixed T the observations can only undercount the full charge. -/
-theorem observedSchedulePrefix_le (T D : Time) (p : UnifiedSpace H R) :
+theorem observedSchedulePrefix_le [population : WorldPrior ℝ] [TimingSupport population] (T D : Time) (p : UnifiedSpace H R) :
     observedSchedulePrefix dep la c hk T D p ≤ schedulePrefix dep la c hk T p := by
   let w := unifiedWorld dep p
   let f := (unifiedTightSolution dep la c kn).plays w la
@@ -158,7 +156,7 @@ theorem observedSchedulePrefix_le (T D : Time) (p : UnifiedSpace H R) :
   · exact mul_le_mul_right (frame_sum_le w le_rfl fun n _ => (hf n).2.1) _
   · exact mul_le_mul_right (frame_sum_le w le_rfl fun n _ => (hf n).2.2) _
 
-private theorem schedulePrefix_le_of_settled {S T D : Time} (h : S ≤ T)
+private theorem schedulePrefix_le_of_settled [population : WorldPrior ℝ] [TimingSupport population] {S T D : Time} (h : S ≤ T)
     (p : UnifiedSpace H R) (hp :
       let w := unifiedWorld dep p
       let f := (unifiedTightSolution dep la c kn).plays w la
@@ -182,7 +180,7 @@ private theorem schedulePrefix_le_of_settled {S T D : Time} (h : S ≤ T)
 
 /-- Deterministic loss of scoring horizon. Every term up to S is covered
 by the observed charge at T when T+D extends far enough past S. -/
-theorem schedulePrefix_le_observed {S T D : Time} (h : S ≤ T)
+theorem schedulePrefix_le_observed [population : WorldPrior ℝ] [TimingSupport population] {S T D : Time} (h : S ≤ T)
     (hd : S + tightHardLatencyCap dep kn ≤ T + D) (p : UnifiedSpace H R) :
     schedulePrefix dep la c hk S p ≤ observedSchedulePrefix dep la c hk T D p := by
   apply schedulePrefix_le_of_settled dep la c hk h p
@@ -191,7 +189,7 @@ theorem schedulePrefix_le_observed {S T D : Time} (h : S ≤ T)
     ((add_lt_add_of_lt_of_le hn le_rfl).trans_le hd)
 
 /-- Exact at the original horizon once the full cap fits in the drain. -/
-theorem observedSchedulePrefix_eq {D : Time} (hd : tightHardLatencyCap dep kn ≤ D)
+theorem observedSchedulePrefix_eq [population : WorldPrior ℝ] [TimingSupport population] {D : Time} (hd : tightHardLatencyCap dep kn ≤ D)
     (T : Time) (p : UnifiedSpace H R) :
     observedSchedulePrefix dep la c hk T D p = schedulePrefix dep la c hk T p :=
   le_antisymm (observedSchedulePrefix_le dep la c hk T D p)
@@ -207,7 +205,7 @@ def framesSettled (w : World H R) (f : Fin R → ℕ → Option ℝ) (T D : Time
 /-- Only extend observation if the prefix has an unresolved frame.
 The decision uses the observed positions and the public hardware
 and controller parameters. No delivery or eventual playback is assumed. -/
-def replayDrain (kn : TightKnobs ℝ) (T D : Time) (p : UnifiedSpace H R) : Time :=
+def replayDrain [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (T D : Time) (p : UnifiedSpace H R) : Time :=
   let w := unifiedWorld dep p
   let f := (unifiedTightSolution dep la c kn).plays w la
   if framesSettled w f T D then D else
@@ -216,7 +214,7 @@ def replayDrain (kn : TightKnobs ℝ) (T D : Time) (p : UnifiedSpace H R) : Time
 /-- With the fallback the three frame charges are exact on every finite
 prefix, including paths that never resume. The remaining charges are
 evaluated on their original outputs. -/
-theorem observedSchedulePrefix_replay (T D : Time) (p : UnifiedSpace H R) :
+theorem observedSchedulePrefix_replay [population : WorldPrior ℝ] [TimingSupport population] (T D : Time) (p : UnifiedSpace H R) :
     observedSchedulePrefix dep la c hk T (replayDrain dep la c kn T D p) p =
       schedulePrefix dep la c hk T p := by
   dsimp only [replayDrain]
@@ -235,7 +233,7 @@ theorem observedSchedulePrefix_replay (T D : Time) (p : UnifiedSpace H R) :
 fixed drain. No assumption about resumed playback or eventual delivery.
 The finite comparison shifts time by at most the uncovered part of
 the latency cap. -/
-theorem observedScheduleRate_eq (D : Time) :
+theorem observedScheduleRate_eq [population : WorldPrior ℝ] [TimingSupport population] (D : Time) :
     (longRun fun t => ∫⁻ p, observedSchedulePrefix dep la c hk t D p ∂unifiedMeasure) =
       scheduleRate dep la c hk := by
   refine le_antisymm (limsup_le_limsup (Eventually.of_forall fun t =>
@@ -250,7 +248,7 @@ theorem observedScheduleRate_eq (D : Time) :
 /-- The arrival floor still compares against all admissible transports.
 Only frame observation stops at the drain. This identity supplies no
 finite-sample confidence interval for the long-run ratio. -/
-theorem unifiedTightSolution_excess_le_observed_sub_arrival (D : Time) {M : Type}
+theorem unifiedTightSolution_excess_le_observed_sub_arrival [population : WorldPrior ℝ] [TimingSupport population] (D : Time) {M : Type}
     (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤

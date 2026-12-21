@@ -1,9 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightErasure
-public import Unisono.Spec.Models.ProofPriorReal
 
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Failure after adaptive repair opportunities
@@ -95,13 +93,15 @@ private theorem weight_step (he : 0 ≤ e) (hs : 0 ≤ s) (hm : 0 ≤ m) :
 
 end Algebra
 
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [support : TimingSupport pop]
 variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (r : Fin R) (b : ℕ) (T : Time) (j : ℕ)
 
 section Stability
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 private theorem overwrite (p : UnifiedSpace H R) (i d : H) (q : ℕ) (u v x y : ℝ) :
     redrawPacket (redrawPacket p i d q u v) i d q x y = redrawPacket p i d q x y := by
   have h : (DynCoord.pktDropU i d q : DynCoord H R) ≠ .pktMacU i d q := by intro he; cases he
@@ -109,7 +109,7 @@ private theorem overwrite (p : UnifiedSpace H R) (i d : H) (q : ℕ) (u v x y : 
   dsimp only
   rw [Function.update_comm h,Function.update_idem,Function.update_idem]
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 private theorem commute (p : UnifiedSpace H R) (i d : H) {k q : ℕ} (hkq : k < q) (u v x y : ℝ) :
     redrawPacket (redrawPacket p i d q u v) i d k x y =
       redrawPacket (redrawPacket p i d k x y) i d q u v := by
@@ -381,6 +381,7 @@ private theorem mass_support (q : ℕ) (p : UnifiedSpace H R) :
   left
   rw [outstanding,ite_eq_right h,hl]
 
+omit pop support in
 private theorem cap_algebra {a w m : ℝ≥0∞} (ha : a ≤ 1) (hw : w ≤ 1) (hm : m ≤ 1)
     (hi : a ≤ w + a * m) : a + m ≤ w + a * m + min m (1 - w) := by
   rcases le_total m (1 - w) with h | h
@@ -601,13 +602,13 @@ Only the selected original of each lost block can contribute. -/
 def bill (f : Fin R → ℕ → ℕ → ℝ≥0∞) :=
   (R : ℝ≥0∞)⁻¹ * ∑ r, (AlgConfig.ofDeployment dep).capBlock * ∑' b, ∑' j, f r b j
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 private theorem bill_mono {f g : Fin R → ℕ → ℕ → ℝ≥0∞} (h : ∀ r b j, f r b j ≤ g r b j) :
     bill dep f ≤ bill dep g :=
   mul_le_mul_right (sum_le_sum fun r _ => mul_le_mul_right (tsum_le_tsum fun b =>
     tsum_le_tsum fun j => h r b j) _) _
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 private theorem bill_split (a : ℝ≥0∞) (f g : Fin R → ℕ → ℕ → ℝ≥0∞) :
     bill dep (fun r b j => a * f r b j + g r b j) = a * bill dep f + bill dep g := by
   have h (r) :
@@ -619,7 +620,7 @@ private theorem bill_split (a : ℝ≥0∞) (f g : Fin R → ℕ → ℕ → ℝ
   simp only [bill,h,sum_add_distrib,← mul_sum,mul_add]
   rw [mul_left_comm]
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 theorem bill_eq_integral (f : Fin R → ℕ → ℕ → UnifiedSpace H R → ℝ≥0∞)
     (hf : ∀ r b j, Measurable (f r b j)) :
     bill dep (fun r b j => ∫⁻ p, f r b j p ∂unifiedMeasure) =
@@ -660,7 +661,7 @@ private theorem unpaid_add_repaired (p : UnifiedSpace H R) :
     simp [unpaid,Erasure.repaired,h,sum_slotLoss]
 
 theorem unpaid_balance :
-    unpaidFrames dep la c hk T + Erasure.expectedCount (fun r => repairedLossFrames dep la c hk r T) =
+    unpaidFrames dep la c hk T + Erasure.expectedCount (fun r p => repairedLossFrames dep la c hk r T p) =
       Erasure.exposure dep la c hk T := by
   let g := fun r p => (repairedLossFrames dep la c hk r T p : ℝ≥0∞)
   have hg : Measurable (roomMean g) :=
@@ -748,13 +749,13 @@ private theorem slot_balance :
   cases h : (wireRepair dep la c kn p r b (physicalPrice dep la c hk p r b)).isSome <;>
     simp [recoveryEvent,first_sum,unpaid,Erasure.repaired,h]
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 private theorem bill_add (f g : Fin R → ℕ → ℕ → ℝ≥0∞) :
     bill dep (fun r b j => f r b j + g r b j) = bill dep f + bill dep g := by
   simpa only [one_mul] using bill_split dep 1 f g
 
 /-- Expected mass of the actual successful repairs. -/
-def recoveredFrames := Erasure.expectedCount (fun r => repairedLossFrames dep la c hk r T)
+def recoveredFrames := Erasure.expectedCount (fun r p => repairedLossFrames dep la c hk r T p)
 
 /-- Paired, nonnegative difference recorded by the evaluator. Unlike
 subtracting two Monte Carlo means, this uses the same mass at each step. -/
@@ -1108,7 +1109,7 @@ theorem unpaid_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fe
 
 /-- The two signed corrections convert wire losses to playback. -/
 def charge (e : ℝ) :=
-  cappedWire dep la c hk T e + Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
+  cappedWire dep la c hk T e + Erasure.expectedCount (fun r p => playbackDebit dep la c hk r T p) -
     Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
 
 /-- Convert the wire charge into a playback charge. Keep both sides of
@@ -1121,7 +1122,7 @@ def throughChargeFor (e : ℝ) (count : Fin R → UnifiedSpace H R → ℕ) :=
 
 /-- Use the full crossing packet, then apply the same playback debit and refund. -/
 def throughCharge (e : ℝ) :=
-  throughChargeFor dep la c hk T e (fun r => playbackMaximum dep la c hk r T)
+  throughChargeFor dep la c hk T e (fun r p => playbackMaximum dep la c hk r T p)
 
 /-- Removing excess playback counts can only decrease the debit and
 increase the credit. No independence of these two terms is needed. -/
@@ -1136,7 +1137,7 @@ theorem throughChargeFor_mono (e : ℝ) : Monotone (throughChargeFor dep la c hk
 
 private theorem refund_le :
     Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p) ≤
-    unpaidFrames dep la c hk T + Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) := by
+    unpaidFrames dep la c hk T + Erasure.expectedCount (fun r p => playbackDebit dep la c hk r T p) := by
   have hf := ne_top_of_le_ne_top (Erasure.exposure_finite dep la c hk T) (recovered_le dep la c hk T)
   apply (ENNReal.add_le_add_iff_left hf).mp
   rw [← add_assoc,add_comm (recoveredFrames ..) (unpaidFrames ..),recoveredFrames,
@@ -1156,7 +1157,7 @@ private theorem refund_le :
 private theorem with_refund (extra : ℝ≥0∞) (n : ℕ)
     (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     unpaidFrames dep la c hk T + extra +
-      Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
+      Erasure.expectedCount (fun r p => playbackDebit dep la c hk r T p) -
       Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p) =
     Erasure.charge dep la c hk T n + extra := by
   let refund := fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p
@@ -1182,7 +1183,7 @@ theorem throughCharge_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     throughCharge dep la c hk T e = Erasure.charge dep la c hk T n + laterFrames dep la c hk T e := by
   change Erasure.exposure dep la c hk T - throughFrames dep la c hk T e +
-    Erasure.expectedCount (fun r => playbackDebit dep la c hk r T) -
+    Erasure.expectedCount (fun r p => playbackDebit dep la c hk r T p) -
     Erasure.expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
       = _
   rw [through_wire_eq dep la c hk T he,with_refund dep la c hk T _ n hn]

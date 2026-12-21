@@ -6811,9 +6811,17 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     let exhausted := p ^ (n + 1).toFloat
     let backoff := if n == 0 then 0 else (2 : Float) ^ (n-1).toFloat
     let expectedMac := exhausted * (Float.exp (-1) + Float.exp (-3)) / norm
+    -- With one slot of slack, compare the single-exponential recurrence
+    -- against the simulator's distribution of successful backoff sizes.
+    let mut delayed := 0.0
+    for k in [:n] do
+      let slots := (2 : Float) ^ k.toFloat
+      let mass := retryMass p 0 fun u => macRetryBackoffK p u == slots
+      delayed := delayed + mass * Float.exp (-1 / slots)
     unless close drop expectedDrop && close mac expectedMac && !close mac (2*expectedMac) &&
         macRetryBackoffK p 0 == backoff && macExhaustionK p == exhausted &&
-        retryDelayMass p 1 0 == p - exhausted && retryMass p 0 (fun _ => true) == 1 - exhausted do
+        close (retryDelayMass p 1 1) delayed && retryDelayMass p 1 0 == p - exhausted &&
+        retryMass p 0 (fun _ => true) == 1 - exhausted do
       throw (IO.userError s!"Inconsistent retry probabilities at retry limit {n}")
   -- Opposite loadings cancel only when the square of the coefficient
   -- and the host queue are integrated against the same OS draw.

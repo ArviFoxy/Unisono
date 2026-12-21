@@ -3,11 +3,10 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
 public import Mathlib.Analysis.Real.Pi.Bounds
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Adaptive.Unified
 
@@ -58,7 +57,6 @@ theorem fp_hasLaw_gaussian_linear {Ω : Type*} [MeasurableSpace Ω] {P : Measure
     (v₁ := NNReal.mk (a ^ 2) (sq_nonneg a) * v₁) (v₂ := NNReal.mk (b ^ 2) (sq_nonneg b) * v₂)
   rw [add_zero] at hconv; exact hconv
 
-set_option linter.concreteInstances false in
 /-- Both network loadings contribute to the endpoint variance. -/
 theorem fp_hasLaw_xiNet [population : WorldPrior ℝ] (h : H) :
     HasLaw (fun θ : HyperSpace H R => PathSample.xiNet (extractHyper θ) h)
@@ -75,7 +73,6 @@ theorem fp_hasLaw_xiNet [population : WorldPrior ℝ] (h : H) :
 
 section TargetLaw
 
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ]
 
 /-- The active target coordinate is still standard Gaussian at a measurable
@@ -157,7 +154,6 @@ def isClockDevDynCoord : DynCoord H R → Prop
   | _ => False
 
 section ClockLaw
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ]
 
 theorem devTimeOf_clockDev_only (dep : Deployment H R) (x : Option (Fin R))
@@ -205,7 +201,6 @@ private theorem dp_measurable_hyperRegimeEval {Z : ℤ → HyperSpace H R → �
 
 section CallbackLaw
 
-set_option linter.concreteInstances false
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (callbackFourth)
 variable [population : WorldPrior ℝ] [support : TimingSupport population]
@@ -503,7 +498,7 @@ theorem pathwise_disjoint_busy_sum_le {X : ℝ → ℝ} (hmono : Monotone X)
       linarith [hbl_nn (b m)]
 
 /-- The earlier constant-amplitude estimate follows by dropping the factor. -/
-theorem unified_hostPaused_inc_and_jump_le (h : H) {s t : Time} (hst : s ≤ t) :
+theorem unified_hostPaused_inc_and_jump_le [population : WorldPrior ℝ] [TimingSupport population] (h : H) {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
         (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t
           - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
@@ -782,7 +777,7 @@ theorem measure_unified_split_countable_le
         tsum_le_tsum fun k => mul_le_mul_of_nonneg_left (hQk_eq k ▸ hbd k) zero_le
     _ = C := by rw [ENNReal.tsum_mul_right, hsum_one, one_mul]
 
-theorem hostPaused_clockDev_comp (h : H) {p₁ p₂ : UnifiedSpace H R}
+theorem hostPaused_clockDev_comp [WorldPrior ℝ] (h : H) {p₁ p₂ : UnifiedSpace H R}
     (hH : ∀ c, ¬ isClockDevHyperCoord c → p₁.1 c = p₂.1 c)
     (hD : ∀ d, ¬ isClockDevDynCoord d → p₁.2 d = p₂.2 d) :
     PathSample.hostPaused (extractHyper p₁.1) (extractDyn p₁.2) h
@@ -825,17 +820,17 @@ theorem hostPaused_clockDev_comp (h : H) {p₁ p₂ : UnifiedSpace H R}
     PathSample.hostPauseMean₂
   rw [hsw, hlam, hbl, hxiOs]; simp_rw [hreg, hcell]
 
-private theorem hostPaused_mono (p : UnifiedSpace H R) (h : H) :
+private theorem hostPaused_mono [WorldPrior ℝ] (p : UnifiedSpace H R) (h : H) :
     Monotone (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) :=
   switchedCox_monotone _ _ _ _ _ _ _ _
 
-private theorem hostPaused_tame (p : UnifiedSpace H R) (h : H) :
+private theorem hostPaused_tame [WorldPrior ℝ] (p : UnifiedSpace H R) (h : H) :
     Processes.Tame (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) :=
   switchedCox_tame _ _ _ _ _ _ _ _
 
 /-- **Random-time `hostPaused` increment & jump bounds** for ANY clock/device random times
 `t₀ ≤ t₁` with `t₁ - t₀ ≤ L` (`L ≥ 0`). -/
-theorem unified_hostPaused_clockDev_inc_and_jump_le (h : H)
+theorem unified_hostPaused_clockDev_inc_and_jump_le [population : WorldPrior ℝ] [TimingSupport population] (h : H)
     {t₀ t₁ : UnifiedSpace H R → Time} {L : ℝ} (hL : 0 ≤ L)
     (_ht_le : ∀ p, t₀ p ≤ t₁ p) (ht_span : ∀ p, t₁ p - t₀ p ≤ L)
     (ht₀_m : Measurable t₀)
@@ -966,7 +961,7 @@ private theorem sum_inv_pow4_le {δ s : ℝ} (hδ : 0 < δ) (hs : 0 < s) (n : �
     _ = 1 / (3 * s * δ ^ 3) := by ring
 
 /-- **Telescoping FIFO spill-in probability bound (`unified_fifoMax_spill_prob_le`).** -/
-theorem unified_fifoMax_spill_prob_le (dep : Deployment H R) (x : Option (Fin R))
+theorem unified_fifoMax_spill_prob_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (x : Option (Fin R))
     {tBase : UnifiedSpace H R → ℕ → Time} {D δ : ℝ} (hD : 0 < D) (hδ : 0 < δ)
     (htBase_m : ∀ b, Measurable fun p => tBase p b)
     (htBase_step : ∀ p {i k : ℕ}, i ≤ k →
@@ -1033,7 +1028,7 @@ theorem unified_fifoMax_spill_prob_le (dep : Deployment H R) (x : Option (Fin R)
           _ = fpDevCbJitterPow4Mean / (3 * s * δ ^ 3) := by ring
 
 /-- Single-block FIFO pre-pause tail (`prePause b > tBase b + δ`): `d = 0` + spill-in `b' < b`. -/
-theorem unified_fifoMax_gt_prob_le (dep : Deployment H R) (x : Option (Fin R))
+theorem unified_fifoMax_gt_prob_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (x : Option (Fin R))
     {tBase : UnifiedSpace H R → ℕ → Time} {D δ : ℝ} (hD : 0 < D) (hδ : 0 < δ)
     (htBase_m : ∀ b, Measurable fun p => tBase p b)
     (htBase_step : ∀ p {i k : ℕ}, i ≤ k →
@@ -1107,7 +1102,7 @@ theorem backlog_add_le {X : Time → ℝ} (hXmono : Monotone X)
 
 /-- Deterministic upper bound `backlog (hostPaused h) t₀ ≤ handledAt (hostPaused h) pre₀ - t₀`
 whenever `t₀ ≤ pre₀`. -/
-theorem backlog_hostPaused_tBase0_le (h : H) (p : UnifiedSpace H R) {t₀ pre₀ : Time}
+theorem backlog_hostPaused_tBase0_le [WorldPrior ℝ] (h : H) (p : UnifiedSpace H R) {t₀ pre₀ : Time}
     (hle : t₀ ≤ pre₀) :
     backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) t₀
       ≤ handledAt (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) pre₀ - t₀ := by
@@ -1176,7 +1171,7 @@ theorem hostPaused_busy_blocks_card_le {X : Time → ℝ} (hXmono : Monotone X)
 /-- Helper: expectation of `#{j < K | P_tol ≤ backlog (hostPaused h) (tBase j + δ)}` using ANY
 measurable upper bound `f₀` on `backlog (hostPaused h) (tBase 0)` (such as `handed 0 - tBase 0`
 or `asked r 0 - tBase 0`). -/
-theorem unified_hostPaused_busy_blocks_lintegral_le (h : H)
+theorem unified_hostPaused_busy_blocks_lintegral_le [population : WorldPrior ℝ] [TimingSupport population] (h : H)
     {tBase : UnifiedSpace H R → ℕ → Time} {f₀ : UnifiedSpace H R → ℝ}
     {D P_tol δ : ℝ} (hD : 0 < D) (hP : 0 < P_tol) (hδ : 0 ≤ δ)
     (htBase_m : ∀ b, Measurable fun p => tBase p b)
@@ -1290,7 +1285,7 @@ theorem unified_hostPaused_busy_blocks_lintegral_le (h : H)
 
 /-- **Exact full-prior capture-overflow (`kept = false`) block-count bound
 (`unified_source_unkept_count_lintegral_le`).** -/
-theorem unified_source_unkept_count_lintegral_le [DecidableEq H] (dep : Deployment H R) (N_b : ℕ) :
+theorem unified_source_unkept_count_lintegral_le [population : WorldPrior ℝ] [TimingSupport population] [DecidableEq H] (dep : Deployment H R) (N_b : ℕ) :
     let B_c := dep.devBlockSize none
     let D_c := (B_c : ℝ) / dep.rate
     let L_buf := Real.exp (-maxClockLogRate)
@@ -1548,7 +1543,6 @@ theorem cellsLaw_dirac_one_regimeIdx_sub_lintegral {lam s t : ℝ} (hlam : 0 ≤
   simp only [NNReal.coe_one, one_mul, Real.coe_toNNReal _ (sub_nonneg.mpr hle)]
   congr 1; ring
 
-set_option linter.concreteInstances false in
 /-- Expected number of switches in a fixed interval, integrated over
 the Poisson process and its random rate. -/
 theorem unified_targetSw_count_lintegral_le [population : WorldPrior ℝ] {s t : Time} (hst : s ≤ t) :

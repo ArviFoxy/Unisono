@@ -73,8 +73,10 @@ also accept the supplied law. So do the Bellman comparison and the
 [physical arrival bound](docs/theorems.md#how-the-comparisons-fit-together).
 The [remote outage bound](docs/theorems.md#blocked-remote-windows)
 uses the same switched link law. The [clock-asymmetry comparison](docs/theorems.md#startup-and-the-silence-comparison)
-also accepts any supported law. The separate service upper bound
-still uses the historical population.
+and [service comparison](docs/theorems.md#packet-risk-at-release) accept
+the same law. The latter accounts for successful retries and exhaustion
+for any configured retry limit. Its long-run service charge still needs
+a tight numerical bound.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification

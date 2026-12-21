@@ -1,9 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Joint loss of the original packets of a coding group
@@ -15,6 +12,8 @@ over the full prior. It does not multiply marginal loss probabilities.
 -/
 @[expose] public noncomputable section
 
+set_option linter.concreteInstances false
+
 namespace Unisono.Solutions.Tight.Erasure
 open MeasureTheory Finset
 open scoped ENNReal Classical
@@ -25,6 +24,7 @@ open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Adaptive
   (countTo_le countTo_succ codedSendOf)
 
+variable [pop : WorldPrior ℝ] [support : TimingSupport pop]
 variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (r : Fin R) (T : Time)
@@ -89,7 +89,7 @@ private theorem hit_le (b : ℕ) (p : UnifiedSpace H R) : hit dep la c hk r T b 
   · exact_mod_cast Bool.toNat_le _
   · exact zero_le
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 private theorem risk_unit (x : LossInputs ℝ) (hm : x.mac ∈ Set.Icc (0 : ℝ) 1)
     (hd : x.drop ∈ Set.Icc (0 : ℝ) 1) : x.risk ∈ Set.Icc (0 : ℝ) 1 := by
   rw [LossInputs.risk]
@@ -181,7 +181,7 @@ private theorem weighted_hit :
     lintegral_tsum (f := fun q p => w p * slotRisk dep la c hk r b q T p) (fun q => (hw.mul (measurable_slotRisk dep la c hk r b q T)).aemeasurable)]
   exact tsum_congr fun q => slot_integral dep la c hk r T hw hbound b hbefore q
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 include hw hbound in
 private theorem integral_survival {f : UnifiedSpace H R → ℝ≥0∞} (hf : Measurable f)
     (h : ∀ p, f p ≤ 1) :
@@ -216,6 +216,7 @@ def mass (a : ℕ) (f : ℕ → ℝ≥0∞) : List ℕ → ℕ → ℝ≥0∞
     (if b = a then 0 else (1 - f b) * mass a f bs n) +
     (if n = 0 then 0 else f b * mass a f bs (n-1))
 
+omit pop support in
 private theorem mass_congr (a : ℕ) {f g : ℕ → ℝ≥0∞} (xs : List ℕ) (n : ℕ)
     (h : ∀ b ∈ xs, f b = g b) : mass a f xs n = mass a g xs n := by
   induction xs generalizing n with
@@ -224,6 +225,7 @@ private theorem mass_congr (a : ℕ) {f g : ℕ → ℝ≥0∞} (xs : List ℕ) 
     simp only [List.forall_mem_cons] at h
     simp only [mass,h.1,ih _ h.2]
 
+omit pop support in
 private theorem mass_meas {Ω : Type} [MeasurableSpace Ω] (a : ℕ)
     {f : ℕ → Ω → ℝ≥0∞} (hf : ∀ b, Measurable (f b)) (xs : List ℕ) (n : ℕ) :
     Measurable (fun p => mass a (fun b => f b p) xs n) := by
@@ -235,6 +237,7 @@ private theorem mass_meas {Ω : Type} [MeasurableSpace Ω] (a : ℕ)
       ((measurable_const.sub (hf b)).mul (ih n))).add
       (.ite (MeasurableSet.const _) measurable_const ((hf b).mul (ih (n-1))))
 
+omit pop support in
 private theorem mass_le (a : ℕ) {f : ℕ → ℝ≥0∞} (hf : ∀ b, f b ≤ 1)
     (xs : List ℕ) (n : ℕ) : mass a f xs n ≤ 1 := by
   induction xs generalizing n with
@@ -249,6 +252,7 @@ private theorem mass_le (a : ℕ) {f : ℕ → ℝ≥0∞} (hf : ∀ b, f b ≤ 
       · exact zero_le
       · exact (mul_le_mul_right (ih (n-1)) _).trans_eq (mul_one _)
 
+omit pop support in
 private theorem mass_bit (a : ℕ) (f : ℕ → Bool) (xs : List ℕ) (n : ℕ) :
     mass a (fun j => (f j).toNat) xs n =
       if (a ∈ xs → f a = true) ∧ xs.countP f ≤ n then 1 else 0 := by
@@ -320,6 +324,7 @@ private theorem integrate (hb : tightFreshAudioBudgetOk dep la c kn) (a : ℕ)
 
 end Integrate
 
+omit pop support in
 /-- The real instantiation of the native kernel computes the same mass,
 including the zero row and limits larger than the group size. -/
 theorem curve_entry (a limit : ℕ) (f : ℕ → ℝ) (hf : ∀ b, f b ∈ Set.Icc (0 : ℝ) 1)
@@ -353,9 +358,11 @@ theorem curve_entry (a limit : ℕ) (f : ℕ → ℝ) (hf : ∀ b, f b ∈ Set.I
     split_ifs <;> simp only [ENNReal.ofReal_zero,zero_mul,mul_zero,ENNReal.ofReal_sub _ (hf b).1,
       ENNReal.ofReal_one]
 
+omit pop support in
 theorem group_desc (k a : ℕ) : (erasureGroup k a).Pairwise (· > ·) :=
   List.pairwise_reverse.mpr (List.pairwise_lt_range' 1)
 
+omit pop support in
 theorem group_mem {k : ℕ} (hk : 0 < k) (a : ℕ) : a ∈ erasureGroup k a := by
   rw [erasureGroup,List.mem_reverse,List.mem_range'_1]
   have h := Nat.mod_lt a hk
@@ -419,7 +426,7 @@ private theorem mask_fixed (kn : TightKnobs ℝ) (xs : List ℕ) :
 def members (kn : TightKnobs ℝ) (a : ℕ) :=
   erasureGroup (tightParamsOfDeployment dep la c kn).fecK a
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 theorem mem_members (kn : TightKnobs ℝ) (a : ℕ) : a ∈ members dep la c kn a :=
   group_mem (k := (tightParamsOfDeployment dep la c kn).fecK) (le_max_left 1 _) a
 
@@ -692,7 +699,7 @@ theorem frames_le (event : ℕ → UnifiedSpace H R → Prop) (p : UnifiedSpace 
 def expectedCount (f : Fin R → UnifiedSpace H R → ℕ) :=
   ∫⁻ p, roomMean (fun r p => (f r p : ℝ≥0∞)) p ∂unifiedMeasure
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 private theorem expected_add {f : Fin R → UnifiedSpace H R → ℕ}
     (hf : ∀ r, Measurable fun p => (f r p : ℝ≥0∞)) (g : Fin R → UnifiedSpace H R → ℕ) :
     expectedCount (fun r p => f r p + g r p) = expectedCount f + expectedCount g := by
@@ -727,7 +734,7 @@ private theorem correction_finite (event : Fin R → ℕ → UnifiedSpace H R �
   roomMean_finite (fun r p => frames_le dep T (event r) p)
 
 private theorem expected_balance (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
-    expectedCount (fun r => repairedLossFrames dep la c hk r T) +
+    expectedCount (fun r p => repairedLossFrames dep la c hk r T p) +
       (correction dep T (fun r => parityShort dep la c hk r T n) +
         correction dep T (fun r => lateData dep la c hk r T n)) =
     potential dep la c T kn n + correction dep T (fun r => outside dep la c hk r T n) := by
@@ -743,7 +750,7 @@ end Correction
 section Tail
 
 theorem expected_repaired_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
-    expectedCount (fun r => repairedLossFrames dep la c hk r T) = repairCredit dep la c hk T n :=
+    expectedCount (fun r p => repairedLossFrames dep la c hk r T p) = repairCredit dep la c hk T n :=
   ENNReal.eq_sub_of_add_eq (ENNReal.add_ne_top.mpr
     ⟨correction_finite dep T _,correction_finite dep T _⟩)
     (expected_balance dep la c hk T n hn)
@@ -769,13 +776,13 @@ def wireCeiling (n : ℕ) := tailRisk dep la c hk T n +
 
 def residual (n : ℕ) := exposure dep la c hk T - repairCredit dep la c hk T n
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 private theorem count_mono {f g : Fin R → UnifiedSpace H R → ℕ} (h : ∀ r p, f r p ≤ g r p) :
     expectedCount f ≤ expectedCount g :=
   lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ => Nat.cast_le.mpr (h r p)) _
 
 private theorem repair_le :
-    expectedCount (fun r => repairedLossFrames dep la c hk r T) ≤ exposure dep la c hk T := by
+    expectedCount (fun r p => repairedLossFrames dep la c hk r T p) ≤ exposure dep la c hk T := by
   rw [exposure_eq]
   apply count_mono
   intro r p
@@ -824,6 +831,7 @@ theorem tailRisk_antitone {m n : ℕ} (hmn : m ≤ n)
     exact (ite_eq_left he).symm.le
   · exact Nat.zero_le _
 
+omit pop support in
 private theorem ceiling_algebra {l e r s o : ℝ≥0∞} (hl : l ≠ ⊤) (he : e ≤ l)
     (hr : r ≤ l) (h : r + s = e + o) : l - e + s = l - r + o := by
   apply (ENNReal.add_left_inj (ne_top_of_le_ne_top hl he)).mp
@@ -900,19 +908,19 @@ section Charge
 /-- Signed conversion from one block per late handover to actual
 requests, including partial blocks, late non-loss events and repeats. -/
 def charge (n : ℕ) :=
-  residual dep la c hk T n + expectedCount (fun r => playbackDebit dep la c hk r T) -
+  residual dep la c hk T n + expectedCount (fun r p => playbackDebit dep la c hk r T p) -
     expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
 
 theorem charge_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     charge dep la c hk T n = averagedPacketCharge dep la c hk T := by
-  have hc : expectedCount (fun r => playbackCredit dep la c hk r T) =
-      expectedCount (fun r => repairedLossFrames dep la c hk r T) +
+  have hc : expectedCount (fun r p => playbackCredit dep la c hk r T p) =
+      expectedCount (fun r p => repairedLossFrames dep la c hk r T p) +
       expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p) :=
     expected_add (fun r => measurable_repairedLossFrames dep la c hk r T) _
   have hr := repair_le dep la c hk T
   have hf := ne_top_of_le_ne_top (exposure_finite dep la c hk T) hr
-  change _ = exposure dep la c hk T + expectedCount (fun r => playbackDebit dep la c hk r T) -
-    expectedCount (fun r => playbackCredit dep la c hk r T)
+  change _ = exposure dep la c hk T + expectedCount (fun r p => playbackDebit dep la c hk r T p) -
+    expectedCount (fun r p => playbackCredit dep la c hk r T p)
   rw [charge,residual,← expected_repaired_eq dep la c hk T n hn,hc,← tsub_tsub]
   refine congrArg (· - _) (ENNReal.eq_sub_of_add_eq hf ?_)
   rw [add_right_comm,tsub_add_cancel_of_le hr]
@@ -920,7 +928,7 @@ theorem charge_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fe
 /-- Exact equality for the group accounting, independent of n. Only the
 partition and the size of the discarded recovery in wireCeiling depend on n. -/
 theorem residual_add_repaired (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
-    residual dep la c hk T n + expectedCount (fun r => repairedLossFrames dep la c hk r T) =
+    residual dep la c hk T n + expectedCount (fun r p => repairedLossFrames dep la c hk r T p) =
       exposure dep la c hk T := by
   rw [residual,← expected_repaired_eq dep la c hk T n hn,tsub_add_cancel_of_le (repair_le dep la c hk T)]
 
@@ -928,7 +936,7 @@ theorem residual_add_repaired (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep
 penalties are now on groups inside the threshold. The signed conversion
 to requests is identical to the one in charge. -/
 def ceilingCharge (n : ℕ) :=
-  wireCeiling dep la c hk T n + expectedCount (fun r => playbackDebit dep la c hk r T) -
+  wireCeiling dep la c hk T n + expectedCount (fun r p => playbackDebit dep la c hk r T p) -
     expectedCount (fun r p => lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
 
 theorem charge_bounds (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :

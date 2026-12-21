@@ -2,9 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Counting the sender's revisions
@@ -15,6 +12,8 @@ in the actual sender state, including when a capture block was lost.
 -/
 
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 namespace Unisono.Solutions.Tight
 open MeasureTheory
 open scoped ENNReal
@@ -27,10 +26,14 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {H : Type} {R : ℕ} [DecidableEq H]
 
+private theorem pathRenewalRate_nonneg [WorldPrior ℝ] : 0 ≤ (pathRenewalRate : ℝ) :=
+  add_nonneg (add_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
+    (add_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
+
 section Opening
 
 omit [DecidableEq H] in
-private theorem first_cap_compare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem first_cap_compare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
     let pick := fun r => (refineLevels cfg p r [] best best score).1
     let charge := fun lv => score lv + initialPrice cfg p a [] lv
@@ -50,7 +53,7 @@ private theorem first_cap_compare (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   · rwa [h]
 
 omit [DecidableEq H] in
-private theorem same_opening (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem same_opening [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (he : openingShare cfg p a = openingShare cfg p b) :
     refineLevels cfg p a [] best best score = refineLevels cfg p b [] best best score := by
@@ -65,7 +68,7 @@ omit [DecidableEq H] in
 The forecast cost given up per unit saved lies between the two prices.
 Both choices see exactly the same initial observations and candidate
 levels. This controls a sender decision, not realized packet delivery. -/
-theorem first_fill_tradeoff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem first_fill_tradeoff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (a b : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (hab : openingShare cfg p a ≤ openingShare cfg p b) :
     let x := (refineLevels cfg p a [] best best score).1
@@ -94,7 +97,7 @@ theorem first_fill_tradeoff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- Apply the price comparison to the levels actually stored by the
 sender, against any smaller opening share on the same reports. -/
-theorem sender_first_fill_tradeoff (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem sender_first_fill_tradeoff [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (kn : TightKnobs ℝ) (w : World H R) (n : ℕ) (a : ℝ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -120,7 +123,7 @@ theorem sender_first_fill_tradeoff (dep : Deployment H R) (la : ℕ+) (c : Weigh
 
 /-- A longer reference interval never discounts the initial price
 more heavily. This also covers missing, duplicate and stale replies. -/
-theorem probeRenewalAt_mono (cfg : AlgConfig H R ℝ) (edges : List (H × AlgEdgeEst ℝ))
+theorem probeRenewalAt_mono [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (edges : List (H × AlgEdgeEst ℝ))
     {d a b : ℝ} (hd : 0 ≤ d) (ha : 0 < a) (hab : a ≤ b) :
     probeRenewalAt cfg d a edges ≤ probeRenewalAt cfg d b edges := by
   unfold probeRenewalAt
@@ -139,10 +142,9 @@ theorem probeRenewalAt_mono (cfg : AlgConfig H R ℝ) (edges : List (H × AlgEdg
   obtain ⟨hslow,he⟩ := hfold edges a
   rw [max_eq_left hab] at he
   have hr : 0 ≤ renewalShare d := by
-    have hp : 0 ≤ (swRateHostK (sDiv (1 : ℝ) (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
     change 0 ≤ 1 - Real.exp (-((pathRenewalRate : ℝ) * d))
     exact sub_nonneg.mpr (Real.exp_le_one_iff.mpr (neg_nonpos.mpr
-      (mul_nonneg (add_nonneg (add_nonneg hp hp) (add_nonneg hp hp)) hd)))
+      (mul_nonneg pathRenewalRate_nonneg hd)))
   change renewalShare d * (a / edges.foldl step a) ≤ renewalShare d * (b / edges.foldl step b)
   rw [he]
   refine mul_le_mul_of_nonneg_left ?_ hr
@@ -157,7 +159,7 @@ theorem probeRenewalAt_mono (cfg : AlgConfig H R ℝ) (edges : List (H × AlgEdg
 /-- The nominal probe price gives exactly the same command and credit
 when a capture block or the remaining smooth range is short enough,
 or the carrying and traversal terms already dominate renewal. -/
-theorem opening_eq_nominal (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem opening_eq_nominal [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (hd : 0 ≤ p.knobs.ermRoundDur)
     (h : min cfg.blockDur (discountRoom p) ≤ baseRttK 0 0 0 ∨
@@ -181,7 +183,7 @@ theorem opening_eq_nominal (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- The executable bound on total opening delay decreases weakly
 with the price. When a slope first turns positive its grid point
 can be ignored, since the horizon remains available. -/
-theorem senderOpeningLimit_le_of_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem senderOpeningLimit_le_of_price [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (s t : AlgState H R ℝ)
     {reference : ℝ} (href : 0 < reference)
     (hle : reference ≤ probeReference (AlgConfig.ofDeployment dep)
@@ -232,7 +234,7 @@ theorem senderOpeningLimit_le_of_price (dep : Deployment H R) (la : ℕ+) (c : W
 /-- Compare two prices on the same first reports. Charge the entire
 nominal fill, including the part left unpaid by the decision price.
 Both entries vanish at every event except the first commitment. -/
-def openingForecastCosts (dep : Deployment H R) (la : ℕ+) (c : Weights)
+def openingForecastCosts [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (kn : TightKnobs ℝ) (w : World H R) (n : ℕ) : ℝ × ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
@@ -250,7 +252,7 @@ def openingForecastCosts (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (cost y, cost x)
   else (0, 0)
 
-theorem openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem openingForecastCosts_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (n : ℕ) :
     (openingForecastCosts dep la c kn w n).1 ≤ (openingForecastCosts dep la c kn w n).2 := by
   let cfg := AlgConfig.ofDeployment dep
@@ -275,7 +277,7 @@ theorem openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
 /-- The increased opening price cannot worsen forecast cost plus
 full nominal fill over any prefix of the unified prior. This uses
 the sender's actual observations. Realized misses can still rise. -/
-theorem unified_openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_openingForecastCosts_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (N : UnifiedSpace H R → ℕ) :
     let cost := fun ω => openingForecastCosts dep la c kn (unifiedWorld dep ω)
     (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω), (cost ω n).1) ∂unifiedMeasure) ≤
@@ -289,7 +291,6 @@ open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw
 
 section TargetLaw
 
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ]
 
 omit [DecidableEq H] in
@@ -353,7 +354,6 @@ private theorem add_switch_means {f g : UnifiedSpace H R → ℝ} {a b : ℝ}
   simp_rw [ENNReal.ofReal_add (hf.2.1 _) (hg.2.1 _)]
   rw [lintegral_add_left hf.1.ennreal_ofReal, hf.2.2, hg.2.2, ENNReal.ofReal_add ha hb]
 
-set_option linter.concreteInstances false in
 omit [DecidableEq H] in
 /-- The scalar in the opening price is the mean of the sum of the
 four forward-path switch intensities. The mean is taken before any
@@ -404,7 +404,7 @@ private theorem reviewed_step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact Nat.zero_lt_one
 
 /-- The guard on the operation that actually writes the switch frame. -/
-private theorem update_frame (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem update_frame [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s : AlgState H R ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (hist : List (List (Fin R × AlgSpeakerStats ℝ))) :
     let u := updateSenderLevels cfg p s edges tgt hist
@@ -439,7 +439,7 @@ private theorem idle (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target :
     Or.inl ⟨hc,ht,fun _ => hl⟩, ?_⟩
   simp only [hl, revised, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, false_implies]
 
-private theorem timer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
+private theorem timer [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s : AlgState H R ℝ) (now : ℝ) :
     Step cfg p target s (stepHost cfg p cfg.sender s ⟨now,.timer⟩).1 := by
   dsimp only [stepHost,stepTimer]
@@ -452,7 +452,7 @@ private theorem timer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target 
       of_decide_eq_true (Bool.and_eq_true_iff.mp h).2⟩)⟩
   · exact idle cfg p target s _ rfl rfl rfl rfl
 
-private theorem other (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
+private theorem other [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s : AlgState H R ℝ) (ev : AlgEvent H R ℝ)
     (hc : (stepHost cfg p cfg.sender s ev).1.capCount = s.capCount) :
     Step cfg p target s (stepHost cfg p cfg.sender s ev).1 := by
@@ -501,7 +501,7 @@ private theorem target_or_review (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   rw [he, sub_self, abs_zero] at hl
   exact (not_lt.mpr (mul_nonneg hm.le (mul_self_nonneg _))) hl
 
-private theorem handed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
+private theorem handed [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target : ℕ → Option ℝ)
     (s : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ)
     (hm : 0 < p.knobs.maxLat)
     (hf : frames.head?.map Prod.snd = target s.capCount) :
@@ -521,14 +521,14 @@ private theorem handed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (target
 variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (ω : UnifiedSpace H R)
 
-private def blockTarget (b : ℕ) : ℝ :=
+private def blockTarget [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) : ℝ :=
   (unifiedWorld dep ω).target (b * (AlgConfig.ofDeployment dep).capBlock)
 
-private def observedTarget (b : ℕ) : Option ℝ :=
+private def observedTarget [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) : Option ℝ :=
   if (unifiedWorld dep ω).source.kept b then some (blockTarget dep ω b) else none
 
 include hk in
-private theorem sender (n : ℕ) :
+private theorem sender [population : WorldPrior ℝ] [TimingSupport population] (n : ℕ) :
     let w := unifiedWorld dep ω
     Step (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
       (observedTarget dep ω) (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) := by
@@ -573,7 +573,7 @@ include hk in
 /-- Before the first handover there is no schedule. After any kept
 handover the target is exact until the next handover, including across
 arbitrary timer events and probe replies. -/
-theorem sender_target_cases (n : ℕ) :
+theorem sender_target_cases [population : WorldPrior ℝ] [TimingSupport population] (n : ℕ) :
     let w := unifiedWorld dep ω
     let s := senderAt dep la c kn w n
     (s.capCount = 0 ∧ s.levels = []) ∨
@@ -604,7 +604,7 @@ include hk in
 /-- Every commitment is associated with an actual handover. Unless the
 device overwrote its latest block, the levels are exactly those obtained
 by pricing the real source target on the sender's own reports. -/
-theorem sender_commit_source (n : ℕ) :
+theorem sender_commit_source [population : WorldPrior ℝ] [TimingSupport population] (n : ℕ) :
     let w := unifiedWorld dep ω
     let s := senderAt dep la c kn w n
     let t := senderAt dep la c kn w (n+1)
@@ -627,7 +627,7 @@ theorem sender_commit_source (n : ℕ) :
 
 /-- Count distinct most-recent block indices with a mispriced target.
 Multiple commitments between two handovers count at most once. -/
-def staleTargetBlocks (kn : TightKnobs ℝ) (N : ℕ) : Finset ℕ := by
+def staleTargetBlocks [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (N : ℕ) : Finset ℕ := by
   classical
   let w := unifiedWorld dep ω
   let s := senderAt dep la c kn w
@@ -637,7 +637,7 @@ def staleTargetBlocks (kn : TightKnobs ℝ) (N : ℕ) : Finset ℕ := by
 include hk in
 /-- The full-prior block count is covered by the existing capture-overrun
 term. This does not bound how long the command stays in effect. -/
-theorem unified_staleTargetBlocks_le (N : ℕ) :
+theorem unified_staleTargetBlocks_le [population : WorldPrior ℝ] [TimingSupport population] (N : ℕ) :
     (∫⁻ x, ((staleTargetBlocks dep la c x kn N).card : ℝ≥0∞) ∂unifiedMeasure) ≤
       ∫⁻ x, (((Finset.range N).filter fun b =>
         (unifiedWorld dep x).source.kept b = false).card : ℝ≥0∞) ∂unifiedMeasure := by
@@ -651,30 +651,30 @@ theorem unified_staleTargetBlocks_le (N : ℕ) :
   subst b
   exact hl.resolve_right fun ht => hne ht.1
 
-private def blockTime (b : ℕ) : ℝ :=
+private def blockTime [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) : ℝ :=
   (unifiedWorld dep ω).source.capture (b * (AlgConfig.ofDeployment dep).capBlock)
 
-private def switches (t : ℝ) : ℕ :=
+private def switches [WorldPrior ℝ] (t : ℝ) : ℕ :=
   (PathSample.targetRegime (extractHyper ω.1) t -
     PathSample.targetRegime (extractHyper ω.1) 0).toNat
 
 omit [DecidableEq H] in
-private theorem regime_mono :
+private theorem regime_mono [WorldPrior ℝ] :
     Monotone (PathSample.targetRegime (extractHyper ω.1)) :=
   regimeIdx_mono (extractRegular ω.1 ω.2).swTarget_mono (PathSample.logNorm_pos _ _ _).le
 
 omit [DecidableEq H] in
-private theorem switches_mono : Monotone (switches ω) :=
+private theorem switches_mono [WorldPrior ℝ] : Monotone (switches ω) :=
   fun _ _ h => Int.toNat_le_toNat (sub_le_sub (regime_mono ω h) le_rfl)
 
-private theorem time_zero : blockTime dep ω 0 = 0 := by
+private theorem time_zero [population : WorldPrior ℝ] [TimingSupport population] : blockTime dep ω 0 = 0 := by
   unfold blockTime
   rw [zero_mul]
   change PathSample.captureAt (extractHyper ω.1) (extractDyn ω.2) dep 0 = 0
   unfold PathSample.captureAt
   rw [Nat.cast_zero,zero_div,devTimeOf_zero _ _ (extractRegular ω.1 ω.2)]
 
-private theorem time_mono : Monotone (blockTime dep ω) := by
+private theorem time_mono [population : WorldPrior ℝ] [TimingSupport population] : Monotone (blockTime dep ω) := by
   intro a b h
   have hv := unifiedWorld_capture_sub_bounds dep ω
     (Nat.mul_le_mul_right (AlgConfig.ofDeployment dep).capBlock h)
@@ -682,7 +682,7 @@ private theorem time_mono : Monotone (blockTime dep ω) := by
     (div_nonneg (sub_nonneg.mpr (Nat.cast_le.mpr (Nat.mul_le_mul_right _ h)))
       dep.rate_pos.le)).trans hv.1)
 
-private theorem equal_target {a b : ℕ}
+private theorem equal_target [population : WorldPrior ℝ] [TimingSupport population] {a b : ℕ}
     (h : switches ω (blockTime dep ω a) = switches ω (blockTime dep ω b)) :
     blockTarget dep ω a = blockTarget dep ω b := by
   let m := PathSample.targetRegime (extractHyper ω.1)
@@ -702,11 +702,11 @@ private theorem equal_target {a b : ℕ}
 of the next capture. A lost block preserves the sender's old value.
 A change learned late still consumes a unit, even without a switch in
 that particular capture interval. -/
-private def targetCount (s : AlgState H R ℝ) : ℕ :=
+private def targetCount [population : WorldPrior ℝ] [TimingSupport population] (s : AlgState H R ℝ) : ℕ :=
   switches ω (blockTime dep ω s.capCount) +
     if s.lastTarget = blockTarget dep ω s.capCount then 1 else 0
 
-private theorem target_count_step (s t : AlgState H R ℝ)
+private theorem target_count_step [population : WorldPrior ℝ] [TimingSupport population] (s t : AlgState H R ℝ)
     (hc : s.capCount ≤ t.capCount)
     (hl : t.lastTarget = s.lastTarget ∨ t.lastTarget = blockTarget dep ω s.capCount) :
     targetCount dep ω s ≤ targetCount dep ω t ∧
@@ -747,7 +747,7 @@ private theorem elapsed_step (cfg : AlgConfig H R ℝ) (s t : AlgState H R ℝ)
   congr 2
   omega
 
-private def potential (settings : TightKnobs ℝ) (s : AlgState H R ℝ) : ℝ :=
+private def potential [population : WorldPrior ℝ] [TimingSupport population] (settings : TightKnobs ℝ) (s : AlgState H R ℝ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   elapsed cfg s / settings.ermRoundDur + reviewed cfg settings s.capCount + targetCount dep ω s
 
@@ -756,7 +756,7 @@ private theorem duration_nonneg : 0 ≤ (AlgConfig.ofDeployment dep).blockDur :=
   div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
 
 include hk in
-private theorem potential_step (n : ℕ) :
+private theorem potential_step [population : WorldPrior ℝ] [TimingSupport population] (n : ℕ) :
     let s := senderAt dep la c kn (unifiedWorld dep ω)
     potential dep ω kn (s n) +
         ((revised (s n).levels (s (n+1)).levels).toNat : ℝ) ≤
@@ -807,7 +807,7 @@ limit in true time is needed, so no independence from capture is assumed. -/
 private def horizon (T : ℝ) : ℝ :=
   Real.exp maxClockLogRate * (T + (AlgConfig.ofDeployment dep).blockDur)
 
-private theorem block_bounds {T : ℝ} (ht : 0 ≤ T) {b : ℕ}
+private theorem block_bounds [population : WorldPrior ℝ] [TimingSupport population] {T : ℝ} (ht : 0 ≤ T) {b : ℕ}
     (hb : b * (AlgConfig.ofDeployment dep).capBlock ≤
       ⌊T * dep.rate⌋₊ + (AlgConfig.ofDeployment dep).capBlock) :
     (b : ℝ) * (AlgConfig.ofDeployment dep).blockDur ≤ T + (AlgConfig.ofDeployment dep).blockDur ∧
@@ -834,7 +834,7 @@ private def fixedCount (d T : ℝ) : ℝ :=
   (T + (AlgConfig.ofDeployment dep).blockDur) / d + 1 + 1
 
 include hk in
-private theorem potential_limit {T : ℝ} (ht : 0 ≤ T) (s : AlgState H R ℝ)
+private theorem potential_limit [population : WorldPrior ℝ] [TimingSupport population] {T : ℝ} (ht : 0 ≤ T) (s : AlgState H R ℝ)
     (hb : s.capCount * (AlgConfig.ofDeployment dep).capBlock ≤
       ⌊T * dep.rate⌋₊ + (AlgConfig.ofDeployment dep).capBlock) :
     potential dep ω kn s ≤
@@ -858,7 +858,7 @@ private theorem potential_limit {T : ℝ} (ht : 0 ≤ T) (s : AlgState H R ℝ)
 include hk in
 /-- Count revisions through the requested source frame, for any event
 horizon. An arbitrarily long drain cannot earn extra revisions. -/
-private theorem count_bound {T : ℝ} (ht : 0 ≤ T) (N : ℕ) :
+private theorem count_bound [population : WorldPrior ℝ] [TimingSupport population] {T : ℝ} (ht : 0 ≤ T) (N : ℕ) :
     let w := unifiedWorld dep ω
     (revisionCount dep la c w kn N ⌊T * dep.rate⌋₊ : ℝ) ≤
       switches ω (horizon dep T) + fixedCount dep kn.ermRoundDur T := by
@@ -912,12 +912,12 @@ private theorem fixed_nonneg {T d : ℝ} (ht : 0 ≤ T) (hd : 0 < d) :
   have hb := duration_nonneg dep
   positivity
 
-private theorem mean_nonneg : 0 ≤ fpTargetSwRateMean := by
+private theorem mean_nonneg [WorldPrior ℝ] : 0 ≤ fpTargetSwRateMean := by
   unfold fpTargetSwRateMean
   positivity
 
 omit [DecidableEq H] in
-private theorem measurable_switches (t : ℝ) :
+private theorem measurable_switches [WorldPrior ℝ] (t : ℝ) :
     Measurable (fun x : UnifiedSpace H R => switches x t) := by
   have hm (u : ℝ) : Measurable (fun x : UnifiedSpace H R =>
       PathSample.targetRegime (extractHyper x.1) u) :=
@@ -926,7 +926,7 @@ private theorem measurable_switches (t : ℝ) :
   exact (measurable_of_countable Int.toNat).comp ((hm t).sub (hm 0))
 
 omit [DecidableEq H] in
-private theorem switch_limit {T : ℝ} (ht : 0 ≤ T) (d : ℝ) (hd : 0 < d) :
+private theorem switch_limit [WorldPrior ℝ] {T : ℝ} (ht : 0 ≤ T) (d : ℝ) (hd : 0 < d) :
     (∫⁻ x : UnifiedSpace H R, (switches x (horizon dep T) : ℝ≥0∞) +
       ENNReal.ofReal (fixedCount dep d T) ∂unifiedMeasure) =
     ENNReal.ofReal (fpTargetSwRateMean * horizon dep T + fixedCount dep d T) := by
@@ -937,7 +937,7 @@ private theorem switch_limit {T : ℝ} (ht : 0 ≤ T) (d : ℝ) (hd : 0 < d) :
     ENNReal.ofReal_add (mul_nonneg mean_nonneg hh) (fixed_nonneg dep ht hd)]
 
 include hk in
-private theorem expected_count {T : ℝ} (ht : 0 ≤ T) (N : UnifiedSpace H R → ℕ) :
+private theorem expected_count [population : WorldPrior ℝ] [TimingSupport population] {T : ℝ} (ht : 0 ≤ T) (N : UnifiedSpace H R → ℕ) :
     (∫⁻ x, ENNReal.ofReal
       (revisionCount dep la c (unifiedWorld dep x) kn (N x) ⌊T * dep.rate⌋₊) ∂unifiedMeasure) ≤
     ENNReal.ofReal (fpTargetSwRateMean * horizon dep T + fixedCount dep kn.ermRoundDur T) := by
@@ -951,7 +951,6 @@ private theorem expected_count {T : ℝ} (ht : 0 ≤ T) (N : UnifiedSpace H R �
 
 end Revisions
 
-set_option linter.concreteInstances false in
 /-- Use the full lognormal mean and the physical ceiling on capture time
 for a nominal second of source frames. -/
 theorem targetRevisionRate_eq [population : WorldPrior ℝ] :
@@ -966,7 +965,7 @@ theorem targetRevisionRate_eq [population : WorldPrior ℝ] :
   rw [← mul_div_assoc, ← sq]
 
 omit [DecidableEq H] in
-private theorem prefixRevisionLimit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
+private theorem prefixRevisionLimit_eq [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (kn : TightKnobs ℝ) (T : Time) :
     prefixRevisionLimit (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) T =
       fpTargetSwRateMean * Revisions.horizon dep T + Revisions.fixedCount dep kn.ermRoundDur T := by
@@ -979,7 +978,7 @@ private theorem prefixRevisionLimit_eq (dep : Deployment H R) (la : ℕ+) (c : W
 /-- Expected number of actual changes after the opening, up to the
 last source frame of the prefix. The event horizon may include an
 arbitrary drain and may depend on the entire sample path. -/
-theorem unified_revisionCount_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_revisionCount_prefix_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) {T : Time} (ht : 0 ≤ T)
     (N : UnifiedSpace H R → ℕ) :
     (∫⁻ ω, ENNReal.ofReal
@@ -993,7 +992,7 @@ theorem unified_revisionCount_prefix_le (dep : Deployment H R) (la : ℕ+) (c : 
 and a separate nonnegative credit for the unused opening reserve.
 All sensor histories and arbitrary event horizons are included.
 The credit is computed from the forecast and prices before playback. -/
-theorem unified_cumulativeUnpriced_add_refund_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_cumulativeUnpriced_add_refund_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
     (N : UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1046,7 +1045,7 @@ theorem unified_cumulativeUnpriced_add_refund_le (dep : Deployment H R) (la : �
 /-- Full-prior cost of unpaid nominal buffer increases per speaker
 through source time T. Use both the pathwise frame budget and the
 expected number of revision triggers. The opening is charged once. -/
-theorem unified_cumulativeUnpriced_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_cumulativeUnpriced_prefix_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
     (N : UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1061,7 +1060,7 @@ omit [DecidableEq H] in
 /-- Exact improvement over the cooldown ceiling. The opening cancels.
 A strict saving requires both a positive price per revision and fewer
 expected triggers than the number of whole cooldowns in the prefix. -/
-theorem prefixResidualLimit_saving (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem prefixResidualLimit_saving [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (T : Time) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1102,7 +1101,7 @@ omit [DecidableEq H] in
 /-- The earlier prefix allowance charged every first reply. With the
 same cost per revision, the saving is exactly the price of the removed
 host slots up to the remaining slack under the cooldown ceiling. -/
-theorem prefixResidualLimit_consolidation [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem prefixResidualLimit_consolidation [population : WorldPrior ℝ] [TimingSupport population] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (T : Time) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1150,7 +1149,7 @@ theorem prefixResidualLimit_consolidation [Fintype H] (dep : Deployment H R) (la
 /-- Full-prior revision frequency, in nominal source seconds. The
 event horizon may depend on all sampled paths. No delivery, learning,
 tracking or playback hypotheses enter the count. -/
-theorem revisionRate_le_triggers (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem revisionRate_le_triggers [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (N : Time → UnifiedSpace H R → ℕ) :
     revisionRate dep la c kn N ≤ ENNReal.ofReal (triggerRate (tightParamsOfDeployment dep la c kn)) := by
   let C := fpTargetSwRateMean * Revisions.horizon dep 0 + Revisions.fixedCount dep kn.ermRoundDur 0
@@ -1170,7 +1169,7 @@ theorem revisionRate_le_triggers (dep : Deployment H R) (la : ℕ+) (c : Weights
 
 /-- Recurring unpaid nominal fill per speaker, simultaneously capped
 by the frame cooldown and by the full-prior rate of revision triggers. -/
-theorem unified_cumulativeUnpriced_longRun_triggered_le (dep : Deployment H R) (la : ℕ+)
+theorem unified_cumulativeUnpriced_longRun_triggered_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+)
     (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : Time → UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1194,7 +1193,7 @@ theorem unified_cumulativeUnpriced_longRun_triggered_le (dep : Deployment H R) (
 
 /-- A measurable upper bound on the number of changes, valid for every
 event horizon. The count and the sender's prices need not be independent. -/
-private theorem revision_envelope (dep : Deployment H R) (la : ℕ+) (c : Weights)
+private theorem revision_envelope [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1230,7 +1229,7 @@ private theorem revision_envelope (dep : Deployment H R) (la : ℕ+) (c : Weight
 
 /-- Add the nominal cost to any signed pathwise comparison before clipping
 at zero. Only the switch envelope must be measurable. -/
-theorem unified_add_cumulativeFill_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_add_cumulativeFill_prefix_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
     (N : UnifiedSpace H R → ℕ) (A : UnifiedSpace H R → ℝ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1271,7 +1270,7 @@ theorem unified_add_cumulativeFill_prefix_le (dep : Deployment H R) (la : ℕ+) 
 
 /-- Nominal missed-frame charge for every positive buffer command up to T,
 averaged over speakers. Both revision counts cover the full prior. -/
-theorem unified_cumulativeFill_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_cumulativeFill_prefix_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
     (N : UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1288,7 +1287,7 @@ nominal seconds plus every positive command through the corresponding
 source frame, even if it never served a whole block. Signed delivery gains
 offset nominal fill before clipping. The priced comparison still contains
 the feedback error and drift. Receiver behavior is accounted for separately. -/
-theorem unified_deliveryComparison_fill_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_deliveryComparison_fill_prefix_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T)
     (lo hi N : UnifiedSpace H R → ℕ) (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1312,7 +1311,7 @@ theorem unified_deliveryComparison_fill_prefix_le (dep : Deployment H R) (la : �
 
 /-- Long-run total nominal refill per speaker, including increases paid
 in the objective at decision time. The one-time opening charge disappears. -/
-theorem unified_cumulativeFill_longRun_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_cumulativeFill_longRun_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : Time → UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1337,7 +1336,7 @@ theorem unified_cumulativeFill_longRun_le (dep : Deployment H R) (la : ℕ+) (c 
 omit [DecidableEq H] in
 /-- The improved prefix allowance never exceeds the full cooldown
 allowance, for all valid knobs and all weight choices. -/
-theorem prefixFillLimit_le_cooldown (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem prefixFillLimit_le_cooldown [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (T : Time) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1357,7 +1356,7 @@ theorem prefixFillLimit_le_cooldown (dep : Deployment H R) (la : ℕ+) (c : Weig
 omit [DecidableEq H] in
 /-- The recurring bound can only improve on charging every cooldown
 for a full descent. This includes the zero missed-frame weight. -/
-theorem triggeredFillRate_le_cooldown (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem triggeredFillRate_le_cooldown [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1381,7 +1380,7 @@ theorem triggeredFillRate_le_cooldown (dep : Deployment H R) (la : ℕ+) (c : We
       (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left hd hp) hr)⟩
 
 omit [DecidableEq H] in
-private theorem prefixFillLimit_rate (dep : Deployment H R) (la : ℕ+) (c : Weights)
+private theorem prefixFillLimit_rate [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1426,7 +1425,7 @@ private theorem prefixFillLimit_rate (dep : Deployment H R) (la : ℕ+) (c : Wei
 
 /-- Long-run delivery comparison with the gross fill rate explicit.
 Only the priced delivery term retains a trajectory expectation. -/
-theorem unified_deliveryComparison_fill_longRun_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_deliveryComparison_fill_longRun_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (lo hi N : Time → UnifiedSpace H R → ℕ)
     (j : Time → UnifiedSpace H R → ℕ → Fin R → ℕ) :
@@ -1451,7 +1450,6 @@ theorem unified_deliveryComparison_fill_longRun_le (dep : Deployment H R) (la : 
 
 section Renewal
 
-set_option linter.concreteInstances false in
 omit [DecidableEq H] in
 /-- The fee uses the unconditional mean of the two endpoint intensities,
 forward link, channel and target. At distinct endpoints each process
@@ -1489,15 +1487,14 @@ theorem decisionRenewalRate_eq [population : WorldPrior ℝ] (i j : H) :
 omit [DecidableEq H] in
 /-- The terminal balance is required at every finite horizon. This
 normalizes the local price without assuming future delivery gains. -/
-theorem retentionPrice_sum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionPrice_sum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (best : Fin R → ℝ) (n : ℕ) (hd : 0 ≤ p.knobs.ermRoundDur) :
     let q := Real.exp (-(decisionRenewalRate * p.knobs.ermRoundDur))
     (∑ k ∈ Finset.range n, q ^ k * retentionPrice cfg p prev best) +
       q ^ n * retentionReserve cfg p prev best = retentionReserve cfg p prev best := by
   intro q
-  have h : 0 ≤ (swRateHostK (sDiv (1 : ℝ) (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
   have hr : 0 ≤ (decisionRenewalRate : ℝ) :=
-    add_nonneg (add_nonneg (add_nonneg h h) (add_nonneg h h)) (Real.exp_pos _).le
+    add_nonneg pathRenewalRate_nonneg (Real.exp_pos _).le
   have he : retentionShare p = 1 - q := max_eq_right
     (sub_nonneg.mpr (Real.exp_le_one_iff.mpr (neg_nonpos.mpr (mul_nonneg hr hd))))
   induction n with
@@ -1547,7 +1544,7 @@ theorem fillAllowance_add_credit (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 omit [DecidableEq H] in
 /-- For a fixed history and proposal the saving stops at the available
 gain. No stability of playback or independence of reports is assumed. -/
-theorem switchBudget_add_retentionCredit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem switchBudget_add_retentionCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (best : Fin R → ℝ) (initial gain : ℝ) :
     let credit := retentionCredit cfg p prev best gain
     let threshold := jumpThreshold cfg p prev best
@@ -1582,7 +1579,7 @@ theorem switchBudget_add_retentionCredit (cfg : AlgConfig H R ℝ) (p : DerivedP
 
 /-- Hold the reports, selected commands, cap-search saving and paid
 retention fixed. Change only the reserve in the gross switch allowance. -/
-def reserveAllowance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def reserveAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ × ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
@@ -1595,7 +1592,7 @@ def reserveAllowance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   (switchBudget prev.isEmpty initial full gain - refinementCredit cfg p edges tgt win prev -
     paidRetention cfg p prev raw, retentionCredit cfg p prev best gain)
 
-theorem switchAllowance_add_credit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem switchAllowance_add_credit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
     let a := reserveAllowance cfg p edges tgt win prev
@@ -1613,7 +1610,7 @@ theorem switchAllowance_add_credit (cfg : AlgConfig H R ℝ) (p : DerivedParams 
 /-- Gross comparison before amortizing the reserve, and the credit
 earned by amortizing it on the same reported window. Both are weighted
 by the fraction of source blocks actually served by this commitment. -/
-def reserveComparison (dep : Deployment H R) (la : ℕ+) (c : Weights)
+def reserveComparison [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (kn : TightKnobs ℝ) (w : World H R) (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ × ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
@@ -1623,7 +1620,7 @@ def reserveComparison (dep : Deployment H R) (la : ℕ+) (c : Weights)
   let d := deliveryComparison dep la c kn w lo hi N n j
   (d.pricedBound + d.weight * (a.1 - d.hold), d.weight * a.2)
 
-theorem deliveryComparison_add_credit (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem deliveryComparison_add_credit [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (kn : TightKnobs ℝ) (w : World H R) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let d := deliveryComparison dep la c kn w lo hi N n j
     let a := reserveComparison dep la c kn w lo hi N n j
@@ -1659,7 +1656,7 @@ theorem deliveryComparison_add_credit (dep : Deployment H R) (la : ℕ+) (c : We
 /-- Unconditional joint comparison on the actual sender trajectory.
 Subtract the capped, nonnegative credit before taking the positive part.
 This uses no assumption about future delivery performance. -/
-theorem unified_deliveryComparison_reserve_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_deliveryComparison_reserve_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
     (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
     let row := fun ω n =>

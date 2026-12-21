@@ -3,9 +3,6 @@ module
 public import Unisono.Solutions.Adaptive.ExponentialTail
 public import Unisono.Solutions.Adaptive.UnifiedTightExposure
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Disruption at release
@@ -18,6 +15,8 @@ A busy clipped callback requires backlog at capture or new work before
 the next capture. The capture clock pays the workload charge once.
 -/
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Tight.Exposure
 open MeasureTheory Finset Filter Topology ProbabilityTheory
@@ -36,7 +35,6 @@ open QueueModulation (ratio ratio_mem)
 namespace Queue
 
 section PopulationMoments
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ]
 
 theorem queueModulationRatio_real : (queueModulationRatio : ℝ) = ratio :=
@@ -233,7 +231,6 @@ def blocks (T : Time) := frames dep T / B dep
 
 variable (r : Fin R)
 section PopulationDisruption
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ] [support : TimingSupport population]
 
 def stamp (p : UnifiedSpace H R) (b : ℕ) :=
@@ -937,7 +934,6 @@ private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
   rw [hz, ENNReal.ofReal_zero]
   exact zero_le
 
-
 /-- Unadjusted fourth-moment allowance for all delayed capture callbacks. -/
 def callbackRate := callbackMomentRate dep.rate (gap dep) fpDevCbJitterPow4Mean
 
@@ -1023,7 +1019,6 @@ end PopulationDisruption
 end Queue
 
 section Population
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ] [support : TimingSupport population]
 variable {H : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R)
 
@@ -1155,6 +1150,7 @@ theorem longRun_release_le :
 
 end Population
 
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H] (dep : Deployment H R)
   (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 

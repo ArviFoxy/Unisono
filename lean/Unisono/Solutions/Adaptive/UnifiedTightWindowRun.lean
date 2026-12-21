@@ -2,9 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowScore
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Delivery comparisons at actual sender transitions
@@ -16,6 +13,8 @@ or a first RTT uses the old, still-open round.
 
 @[expose] public noncomputable section
 
+set_option linter.concreteInstances false
+
 namespace Unisono.Solutions.Tight
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
@@ -26,14 +25,14 @@ open MeasureTheory
 
 variable {H : Type} {R : ℕ} [DecidableEq H]
 
-private def LevelUpdate (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s : AlgState H R ℝ)
+private def LevelUpdate [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s : AlgState H R ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (hist : List (List (Fin R × AlgSpeakerStats ℝ)))
     (lv : List (Fin R × ℝ)) (sw : ℕ) : Prop :=
   (lv = s.levels ∧ sw = s.switchFrame) ∨
     (lv = computeLevelList cfg p edges tgt hist s.levels ∧
       ((s.levels.isEmpty = true ∧ sw = 0) ∨ s.switchFrame + levelSwitchCooldown cfg p.knobs ≤ sw))
 
-private theorem update_levels (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s : AlgState H R ℝ)
+private theorem update_levels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s : AlgState H R ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (hist : List (List (Fin R × AlgSpeakerStats ℝ))) :
     let u := updateSenderLevels cfg p s edges tgt hist
     LevelUpdate cfg p s edges tgt hist u.2.1 u.2.2 := by
@@ -43,10 +42,10 @@ private theorem update_levels (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) 
   · exact Or.inr ⟨rfl, Or.inr hc⟩
   · exact Or.inl ⟨rfl, rfl⟩
 
-private def SenderStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgState H R ℝ) : Prop :=
+private def SenderStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgState H R ℝ) : Prop :=
   LevelUpdate cfg p s t.edges t.lastTarget (decisionHistory s t) t.levels t.switchFrame
 
-private theorem sender_update (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem sender_update [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s : AlgState H R ℝ) (ev : AlgEvent H R ℝ) :
     SenderStep cfg p s (stepHost cfg p cfg.sender s ev).1 := by
   obtain ⟨now, obs⟩ := ev
@@ -84,7 +83,7 @@ private theorem sender_update (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
         · exact Or.inl ⟨rfl, rfl⟩
       · exact Or.inl ⟨rfl, rfl⟩
 
-private theorem sender_step (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+private theorem sender_step [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (w : World H R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -104,7 +103,7 @@ private theorem sender_step (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn
 
 /-- Recover the actual reported window without choosing arbitrary observations
 that would happen to reproduce the same delay. -/
-theorem sender_commit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+theorem sender_commit_eq [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (w : World H R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -125,7 +124,7 @@ omit [DecidableEq H] in
 /-- The empty buffer pays the greatest of the carrying, traversal
 and forecast renewal prices, capped at one round of filling.
 The renewal share may depend on the sender’s measured round trips. -/
-theorem initialPrice_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem initialPrice_eq [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (renewal : ℝ) (lv : Fin R → ℝ) :
     initialPrice (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) renewal [] lv =
       min (c.missed * dep.rate / kn.ermRoundDur)
@@ -178,7 +177,7 @@ theorem initialPrice_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
 /-- At the first commitment the actual stored levels minimize the
 forecast plus initial fill cost over all common caps. The forecast
 uses precisely the sender's feedback and edges at that transition. -/
-theorem sender_first_cap_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem sender_first_cap_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
     (w : World H R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -210,14 +209,14 @@ open scoped ENNReal
 
 /-- The forecast used for the first command, reconstructed from the two
 endpoint states. No physical delivery information is used. -/
-def senderOpeningLimit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def senderOpeningLimit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   openingLimit cfg p (probeRenewal cfg p t.edges) t.lastTarget
     (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r))
 
 /-- Total initial delay chosen by the running sender. This bounds the nominal
 fill even if no receiver successfully plays a sample. -/
-theorem sender_opening_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem sender_opening_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -244,7 +243,7 @@ theorem sender_opening_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
 /-- Exact signed decrease at a sender commitment with the smooth limit
 enabled. A request below this speaker's previous command spends the
 smaller of the requested decrease and the available budget, even between bins. -/
-theorem sender_drain_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+theorem sender_drain_eq [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (w : World H R) (hk : TightKnobsValid kn) (n : ℕ) (r : Fin R) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -290,7 +289,7 @@ def commandAdjustment (p : DerivedParams ℝ) (t : AlgState H R ℝ) : ℝ :=
 
 /-- The command stored by the live sender projects to the decision grid
 computed from exactly the reports available at that commitment. -/
-theorem sender_grid_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+theorem sender_grid_eq [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (w : World H R) (hk : TightKnobsValid kn) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -337,7 +336,7 @@ theorem sender_command_score_le (p : DerivedParams ℝ) (t : AlgState H R ℝ) (
 
 /-- Score a sender commitment using its actual stored levels. In particular,
 the initial levels and the pre-rollover history are taken from the run. -/
-def storedTerms (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgState H R ℝ)
+def storedTerms [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgState H R ℝ)
     (past future : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ) : WindowTerms ℝ :=
   let rs := List.finRange R
   let win := decisionStats p s t
@@ -382,27 +381,26 @@ variable (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
 /-- Time of first authorization of the source block in the coded transport,
 including parity recovery. The controller's cache and clock estimate play no
 role in reading this time. -/
-def blockReceipt (r : Fin R) (b : ℕ) : Option Time := by
+def blockReceipt [WorldPrior ℝ] (r : Fin R) (b : ℕ) : Option Time := by
   classical
   let σ := unifiedTightSolution dep la c kn
   let k := b * (AlgConfig.ofDeployment dep).capBlock
   exact if h : ∃ n, k ∈ (σ.states w la (n+1)).held (dep.host r) then
     some (σ.eventTime w la (Nat.find h)) else none
 
-def deliveredWindow (lo hi : ℕ) (r : Fin R) : AlgSpeakerStats ℝ :=
+def deliveredWindow [WorldPrior ℝ] (lo hi : ℕ) (r : Fin R) : AlgSpeakerStats ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   (List.range' lo (hi-lo)).foldl (fun acc b =>
     physicalBlock cfg p r (w.source.capture (b * cfg.capBlock))
       (blockReceipt dep la c kn w r b) acc) (AlgSpeakerStats.empty kn.latGrid)
 
-set_option linter.concreteInstances false in
 def senderAt [WorldPrior ℝ] (n : ℕ) := tightHostStateAt dep la c kn w la dep.sender n
 
 /-- Source index of the oldest completed round still used in the current
 decision. Mirror the sender's queue of completed rounds with one extra
 boundary, starting at source block zero. -/
-def feedbackStart (n : ℕ) : ℕ :=
+def feedbackStart [WorldPrior ℝ] (n : ℕ) : ℕ :=
   let s := senderAt dep la c kn w
   let starts := (List.range (n+1)).foldl (fun acc j =>
     if (s j).epochId != (s (j+1)).epochId then
@@ -412,7 +410,7 @@ def feedbackStart (n : ℕ) : ℕ :=
 
 /-- The smaller of the available forecast gain and the switch threshold.
 The first command can instead spend its amortized filling cost. -/
-def baseSwitchAllowance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def baseSwitchAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
@@ -432,7 +430,7 @@ private theorem isLargeStep_iff (p : DerivedParams ℝ)
   exact decide_eq_true_iff
 
 omit [DecidableEq H] in
-private theorem largeStepPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
+private theorem largeStepPrice_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
     (prev : List (Fin R × ℝ)) (raw : Fin R → ℝ) :
     let gate := sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
     largeStepPrice cfg p renewal prev raw =
@@ -454,7 +452,7 @@ private theorem previousGrid_mem (p : DerivedParams ℝ) (prev : List (Fin R × 
 
 /-- Before searching the caps, the forecast charge equals the available
 budget, and the proposal price covers every large movement. -/
-private theorem base_price_spec (dep : Deployment H R) (la : ℕ+) (c : Weights)
+private theorem base_price_spec [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
     (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
     let cfg := AlgConfig.ofDeployment dep
@@ -521,7 +519,7 @@ private theorem base_price_spec (dep : Deployment H R) (la : ℕ+) (c : Weights)
     exact le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)
 
 /-- The part of the forecast gain that survives the full switching price. -/
-def refinementCredit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def refinementCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
@@ -530,7 +528,7 @@ def refinementCredit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- Deduct the improvement before charging the new buffer. At startup
 this leaves just the forecast cost of selecting a shorter deadline. -/
-def netHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def netHoldCharge [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
@@ -541,13 +539,13 @@ def netHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- Deduct the improvement remaining after the switch price and the
 part reserved for retained delay. Neither can finance the current fill. -/
-def switchAllowance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def switchAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   baseSwitchAllowance cfg p edges tgt win prev - refinementCredit cfg p edges tgt win prev -
     paidRetention cfg p prev (chooseLevelsHystRaw cfg p edges tgt win prev)
 
-theorem chooseLevelsHystRaw_score_le_net (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystRaw_score_le_net [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
     let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
@@ -565,7 +563,7 @@ theorem chooseLevelsHystRaw_score_le_net (cfg : AlgConfig H R ℝ) (p : DerivedP
   linarith only [h]
 
 omit [DecidableEq H] in
-private theorem refineLevels_price_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem refineLevels_price_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (hb : largeStepPrice cfg p renewal prev base + paidRetention cfg p prev base ≤
       proposalPrice cfg p renewal prev best base score) :
@@ -619,7 +617,7 @@ theorem minimumWithCaps_isLeast (g : ℕ) (cost : ℕ → ℝ) (inc : ℝ) :
 omit [DecidableEq H] in
 /-- The menu contains the incumbent and all admissible common caps.
 Two offers with identical levels can incur different fees. -/
-theorem minimumOffer_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem minimumOffer_isLeast [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
     let inc := score base + proposalPrice cfg p renewal prev best base score
     let cost := capCost cfg p renewal prev best score
@@ -629,7 +627,7 @@ theorem minimumOffer_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact minimumWithCaps_isLeast _ cost inc
 
 omit [DecidableEq H] in
-private theorem refineLevels_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem refineLevels_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (hskip : prev.isEmpty ≠ true → ∀ j ≤ max 1 p.knobs.latGrid,
       score best ≤ capCost cfg p renewal prev best score j) :
@@ -678,7 +676,7 @@ private theorem refineLevels_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParam
 /-- Every decision attains the minimum priced forecast on the actual
 offer menu. The proof discharges the skipped search using the global
 unpriced grid minimum. It uses no condition on delivery or reporting. -/
-theorem chooseLevelsHystRaw_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystRaw_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
@@ -707,7 +705,7 @@ theorem chooseLevelsHystRaw_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams
 /-- The raw command, including its nominal filling charge, competes with
 every common cap. When the search is skipped, the proposed score already
 attains the minimum of the unpriced grid, so no priced cap can beat it. -/
-theorem chooseLevelsHystRaw_price_le_cap (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem chooseLevelsHystRaw_price_le_cap [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
     (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
     let cfg := AlgConfig.ofDeployment dep
@@ -730,7 +728,7 @@ theorem chooseLevelsHystRaw_price_le_cap (dep : Deployment H R) (la : ℕ+) (c :
 
 /-- The combined charge on the actual raw command pays for large moves
 and deducts the best available credit on the intermediate grid. -/
-theorem hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem hold_add_largeStep_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
     (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
     let cfg := AlgConfig.ofDeployment dep
@@ -758,7 +756,7 @@ theorem hold_add_largeStep_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
 /-- Price a commitment from the forgone forecast improvement and the additional
 delay imposed on each speaker. Deduct the forecast misses avoided by retaining
 that delay. No future deliveries enter this term. -/
-def senderHysteresisCap (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def senderHysteresisCap [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   let win := decisionStats p s t
   let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget win s.levels
@@ -770,7 +768,7 @@ def senderHysteresisCap (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- Excess of a priced cap over the best unpriced forecast. The index
 is clipped so that a comparison may be supplied on every sample path. -/
-def senderCapExcess (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def senderCapExcess [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (k : ℕ) : ℝ :=
   let win := decisionStats p s t
   let best := chooseBayesErm cfg p t.edges t.lastTarget win
@@ -786,7 +784,7 @@ private theorem add_floor_fee {applied raw best floor fee excess : ℝ} (adj hol
     applied - best + adj + fee ≤ hold + floor + adj + (excess - hold) := by
   linarith only [hf, h]
 
-private theorem storedTerms_hysteresis_fee_le (hk : TightKnobsValid kn) (n : ℕ) (fee excess : ℝ)
+private theorem storedTerms_hysteresis_fee_le [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (n : ℕ) (fee excess : ℝ)
     (past future : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -813,7 +811,7 @@ private theorem storedTerms_hysteresis_fee_le (hk : TightKnobsValid kn) (n : ℕ
   rw [evalBayesErmScoreList_eq, evalBayesErmScoreList_eq, heq]
   exact add_floor_fee _ _ hf hr
 
-theorem storedTerms_hysteresis_le (hk : TightKnobsValid kn) (n : ℕ)
+theorem storedTerms_hysteresis_le [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (n : ℕ)
     (past future : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -844,7 +842,7 @@ structure DeliveryComparison where
 
 /-- Intersection of the scored source range with a commitment's tenure.
 Several changes between consecutive handovers may give an empty range. -/
-def commitmentRange (lo hi N n : ℕ) : ℕ × ℕ :=
+def commitmentRange [WorldPrior ℝ] (lo hi N n : ℕ) : ℕ × ℕ :=
   let s := senderAt dep la c kn w
   let next := (List.range' (n+1) (N-(n+1))).find? fun m => committed (s m) (s (m+1))
   (max lo (s n).capCount, min hi ((next.map fun m => (s m).capCount).getD hi))
@@ -854,7 +852,7 @@ source blocks with [lo,hi). The event horizon N controls which commitments
 are observed. Physical receipts use the complete transport trajectory.
 Blocks without a decision have zero decision cost, never zero playback cost
 by convention. -/
-def deliveryComparison (lo hi N n : ℕ) (j : Fin R → ℕ) : DeliveryComparison :=
+def deliveryComparison [WorldPrior ℝ] (lo hi N n : ℕ) (j : Fin R → ℕ) : DeliveryComparison :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w
@@ -892,7 +890,7 @@ def DeliveryComparison.bound (d : DeliveryComparison) : ℝ :=
 
 /-- The signed interval contributions reproduce the delivery gap at every sender step,
 including unchanged states, cold starts and arbitrary outages. -/
-theorem deliveryComparison_eq (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+theorem deliveryComparison_eq [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let d := deliveryComparison dep la c kn w lo hi N n j
     d.gap = d.bound := by
   let cfg := AlgConfig.ofDeployment dep
@@ -936,7 +934,7 @@ theorem deliveryComparison_eq (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : F
     exact congrArg₂ (· * ·) rfl (congrArg₂ (· + ·) (hrun _ _ hc) rfl)
   · simp only [DeliveryComparison.gap, DeliveryComparison.bound, zero_mul]
 
-theorem deliveryComparison_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+theorem deliveryComparison_le [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let d := deliveryComparison dep la c kn w lo hi N n j
     d.gap ≤ d.bound :=
   (deliveryComparison_eq dep la c kn w hk lo hi N n j).le
@@ -949,7 +947,7 @@ def DeliveryComparison.pricedBound (d : DeliveryComparison) : ℝ :=
 private theorem add_command_price {a b c : ℝ} (i j k l : ℝ) (h : a + b ≤ c) :
     a + i + j + k - l + b ≤ c + i + j + k - l := by linarith only [h]
 
-theorem deliveryComparison_bound_le_priced (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+theorem deliveryComparison_bound_le_priced [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let d := deliveryComparison dep la c kn w lo hi N n j
     d.bound ≤ d.pricedBound := by
   dsimp only [deliveryComparison]
@@ -970,7 +968,7 @@ def DeliveryComparison.switchBound (d : DeliveryComparison) : ℝ :=
 
 /-- This allowance applies even if the commitment is replaced before
 it serves a single block and its delivery weight is zero. -/
-theorem deliveryComparison_price_le (hk : TightKnobsValid kn) (lo hi N n : ℕ)
+theorem deliveryComparison_price_le [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo hi N n : ℕ)
     (j : Fin R → ℕ) :
     let d := deliveryComparison dep la c kn w lo hi N n j
     d.buffer ≤ d.switchCap - d.hold := by
@@ -979,7 +977,7 @@ theorem deliveryComparison_price_le (hk : TightKnobsValid kn) (lo hi N n : ℕ)
   · exact le_sub_iff_add_le'.mpr (hold_add_largeStep_le dep la c hk _ _ _ _)
   · exact (sub_zero (0 : ℝ)).ge
 
-theorem deliveryComparison_withBuffer_le (hk : TightKnobsValid kn) (lo hi N n : ℕ)
+theorem deliveryComparison_withBuffer_le [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (lo hi N n : ℕ)
     (j : Fin R → ℕ) :
     let d := deliveryComparison dep la c kn w lo hi N n j
     d.withBuffer ≤ d.switchBound := by
@@ -1005,7 +1003,7 @@ private theorem DeliveryComparison.fee_le (d : DeliveryComparison) (excess : ℝ
 /-- Replace the switch allowance by the price of any common cap,
 retaining the sender's signed floor correction and the same reporting
 and delivery errors. The smaller bound applies to each commitment. -/
-def capComparison (lo hi N n : ℕ) (j : Fin R → ℕ) (k : ℕ) : ℝ :=
+def capComparison [WorldPrior ℝ] (lo hi N n : ℕ) (j : Fin R → ℕ) (k : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w
@@ -1018,7 +1016,7 @@ private theorem cap_sub_retention {score fee retained cap : ℝ} (best : ℝ)
     score + fee ≤ best + (cap - best - retained) := by
   linarith only [h]
 
-theorem deliveryComparison_withBuffer_le_cap (hk : TightKnobsValid kn) (lo hi N n : ℕ)
+theorem deliveryComparison_withBuffer_le_cap [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (lo hi N n : ℕ)
     (j : Fin R → ℕ) (k : ℕ) :
     (deliveryComparison dep la c kn w lo hi N n j).withBuffer ≤
       capComparison dep la c kn w lo hi N n j k := by
@@ -1054,7 +1052,7 @@ delivery-score gap. Event and source bounds may depend on the trajectory, as
 may the alternative grid indices. No restriction to favorable feedback, clocks
 or link conditions is imposed. The right side still contains physical changes
 in delivery and reporting, not a closed-form bound on the playback objective. -/
-theorem unified_deliveryComparison_lintegral_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_deliveryComparison_lintegral_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
     (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
     let row := fun (ω : UnifiedSpace H R) (n : ℕ) =>
@@ -1068,7 +1066,7 @@ theorem unified_deliveryComparison_lintegral_le (dep : Deployment H R) (la : ℕ
 /-- Full-prior delivery comparison with the sender hysteresis term
 bounded before future blocks arrive. Reporting and drift still depend
 on the actual network trajectory. -/
-theorem unified_deliveryComparison_priced_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_deliveryComparison_priced_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
     (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
     let row := fun (ω : UnifiedSpace H R) (n : ℕ) =>
@@ -1083,7 +1081,7 @@ theorem unified_deliveryComparison_priced_le (dep : Deployment H R) (la : ℕ+) 
 /-- Unconditional comparison with the nominal buffering cost included.
 The charge covers the amortized initial fill and large raw command
 changes. It does not bound receiver timing mutes. -/
-theorem unified_deliveryComparison_withBuffer_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_deliveryComparison_withBuffer_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
     (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
     let row := fun (ω : UnifiedSpace H R) (n : ℕ) =>
@@ -1097,7 +1095,7 @@ theorem unified_deliveryComparison_withBuffer_le (dep : Deployment H R) (la : �
 /-- Unconditional positive-part comparison for the joint delivery gap
 and nominal fill. Both the reference grid and the comparison cap may
 depend on the whole trajectory. Receiver timing errors remain separate. -/
-theorem unified_deliveryComparison_withBuffer_le_cap (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_deliveryComparison_withBuffer_le_cap [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
     (j : UnifiedSpace H R → ℕ → Fin R → ℕ) (k : UnifiedSpace H R → ℕ → ℕ) :
     (∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω),
@@ -1123,7 +1121,7 @@ private theorem addedDelay_eq (a b : List (Fin R × ℝ)) :
   foldl_sum_finRange (f := fun r => max 0 (assocGet b r 0 - assocGet a r 0))
 
 omit [DecidableEq H] in
-private theorem balance_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem balance_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (lv : List (Fin R × ℝ)) (sw : ℕ) :
     delayBalance cfg p lv sw =
       ∑ r : Fin R, (assocGet lv r 0 +
@@ -1142,13 +1140,13 @@ private theorem old_le_drain (p : DerivedParams ℝ) (xs : List (Fin R × ℝ))
 
 /-- The same price as in the delivery comparison, once per actual
 commitment even when no scored block uses the new levels. -/
-def postedFill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def postedFill [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   if committed s t then largeStepPrice cfg p (probeRenewal cfg p t.edges) s.levels
     (chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels)
   else 0
 
-theorem deliveryComparison_buffer (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem deliveryComparison_buffer [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (kn : TightKnobs ℝ) (w : World H R) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     (deliveryComparison dep la c kn w lo hi N n j).buffer =
       postedFill (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
@@ -1156,7 +1154,7 @@ theorem deliveryComparison_buffer (dep : Deployment H R) (la : ℕ+) (c : Weight
   dsimp only [deliveryComparison, postedFill]
   split <;> rfl
 
-private theorem postedFill_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem postedFill_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     0 ≤ postedFill cfg p s t := by
   unfold postedFill
@@ -1171,7 +1169,7 @@ private theorem postedFill_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   exact le_rfl
 
 omit [DecidableEq H] in
-private theorem startupShare_of_abrupt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem startupShare_of_abrupt [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (ha : allowDownwardJump cfg p = true) : startupShare cfg p = 1 := by
   have hs : initialShare cfg p = 1 := by
     dsimp only [initialShare]
@@ -1218,7 +1216,7 @@ theorem refillShare_bound (p : DerivedParams ℝ) (hu : 0 ≤ smoothRoom p) (hd 
 omit [DecidableEq H] in
 /-- Whether or not the raw proposal is smooth, its posted price covers
 the part of every later rise beyond the smooth range. -/
-private theorem price_covers_excess (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
+private theorem price_covers_excess [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
     (hn : prev.isEmpty ≠ true) (hm : 0 < p.knobs.maxLat)
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
@@ -1267,7 +1265,7 @@ private theorem price_covers_excess (cfg : AlgConfig H R ℝ) (p : DerivedParams
 omit [DecidableEq H] in
 /-- Each rising speaker receives the smooth allowance or just the
 unpaid part of the reserved range, depending on the joint decision. -/
-theorem riseAllowance_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem riseAllowance_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
     let room := if isLargeStep p prev x then (1 - initialShare cfg p) * discountRoom p
       else smoothRoom p
@@ -1282,7 +1280,7 @@ theorem riseAllowance_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 omit [DecidableEq H] in
 /-- A fully priced large jump needs no recurring allowance, including
 when an increase at one speaker coincides with a decrease at another. -/
-theorem riseAllowance_zero (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem riseAllowance_zero [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) (hj : isLargeStep p prev x = true)
     (hf : initialShare cfg p = 1 ∨ smoothRoom p ≤ p.knobs.speedBound * p.knobs.ermRoundDur) :
     riseAllowance cfg p prev x = 0 := by
@@ -1305,7 +1303,7 @@ private theorem price_after_credit (x y a d : ℝ) (ha : a ≤ 1) (hd : 0 ≤ d)
       mul_zero, add_zero]
 
 omit [DecidableEq H] in
-private theorem price_covers_rises (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
+private theorem price_covers_rises [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
     (hn : prev.isEmpty ≠ true) (hm : 0 < p.knobs.maxLat)
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
@@ -1329,13 +1327,13 @@ private theorem price_covers_rises (cfg : AlgConfig H R ℝ) (p : DerivedParams 
 
 /-- Use the actual proposal that was priced, even on a descent where
 the stored level can differ from the raw level. -/
-def senderResidualLimit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def senderResidualLimit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   residualLimit cfg p s.levels t.levels
     (chooseLevelsHystRaw cfg p t.edges t.lastTarget (decisionStats p s t) s.levels)
     (probeRenewal cfg p t.edges)
 
-theorem senderResidualLimit_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderResidualLimit_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) :
     senderResidualLimit cfg p s t ≤ residualRise cfg p s.levels t.levels := by
   unfold senderResidualLimit residualLimit
@@ -1343,7 +1341,7 @@ theorem senderResidualLimit_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- For the same proposed levels and forecast budget, the new fill
 allowance cannot exceed the earlier balance-only comparison. -/
-theorem senderFillAllowance_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderFillAllowance_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (increase budget hold : ℝ)
     (hm : 0 ≤ p.weights.missed * cfg.rate) :
     fillAllowance cfg p increase (senderResidualLimit cfg p s t) budget hold ≤
@@ -1351,7 +1349,7 @@ theorem senderFillAllowance_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   min_le_min le_rfl (add_le_add le_rfl
     (mul_le_mul_of_nonneg_left (senderResidualLimit_le cfg p s t) hm))
 
-private theorem changed_committed (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem changed_committed [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (hR : 0 < R) (hs : SenderStep cfg p s t)
     (hd : t.levels ≠ s.levels) :
     committed s t = true ∧
@@ -1394,14 +1392,14 @@ private theorem drain_nonneg :
     (mul_nonneg (mul_nonneg hhalf hk.speedBound_nonneg) hk.ermRoundDur_pos.le)
 
 omit [DecidableEq H] in
-private theorem descent_nonneg :
+private theorem descent_nonneg [WorldPrior ℝ] :
     0 ≤ descentBudget (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) := by
   unfold descentBudget
   split
   · exact hk.maxLat_pos.le
   · exact drain_nonneg dep la c hk
 
-private theorem stored_levels (hR : 0 < R) (n : ℕ) :
+private theorem stored_levels [WorldPrior ℝ] (hR : 0 < R) (n : ℕ) :
     let s := senderAt dep la c kn w n
     (s.levels.isEmpty = true → s.switchFrame = 0) ∧
       ∀ r, 0 ≤ assocGet s.levels r 0 ∧ assocGet s.levels r 0 ≤ kn.maxLat := by
@@ -1433,7 +1431,7 @@ private theorem stored_levels (hR : 0 < R) (n : ℕ) :
 
 /-- Exact positive command changes on every step, including steps with
 no decision. The limiter can never create a fill on another speaker. -/
-theorem sender_fill_eq (n : ℕ) (r : Fin R) :
+theorem sender_fill_eq [WorldPrior ℝ] (n : ℕ) (r : Fin R) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
@@ -1466,7 +1464,7 @@ theorem sender_fill_eq (n : ℕ) (r : Fin R) :
     rw [he, show assocGet s.levels r 0 = old from rfl, sub_self, max_self]
 
 omit [DecidableEq H] in
-private theorem retained_delay (prev : List (Fin R × ℝ)) (r : Fin R)
+private theorem retained_delay [WorldPrior ℝ] (prev : List (Fin R × ℝ)) (r : Fin R)
     (ho : assocGet prev r 0 ≤ kn.maxLat) (x : ℝ) (hx : 0 ≤ x)
     (hsmooth : allowDownwardJump (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
       = false → drainFloor (tightParamsOfDeployment dep la c kn) prev r ≤ x) :
@@ -1480,7 +1478,7 @@ private theorem retained_delay (prev : List (Fin R × ℝ)) (r : Fin R)
       ((old_le_drain _ _ _ ho (drain_nonneg dep la c hk)).trans
         (hsmooth (Bool.eq_false_iff.mpr h)))
 
-private theorem sender_revision_drop_le (n : ℕ) (r : Fin R) :
+private theorem sender_revision_drop_le [WorldPrior ℝ] (n : ℕ) (r : Fin R) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
@@ -1517,7 +1515,7 @@ private theorem sender_revision_drop_le (n : ℕ) (r : Fin R) :
 increase still stored after any number of sender events. Only revisions
 can drain it. This concerns the command relative to its previous value,
 without assuming anything about the future target or delivered audio. -/
-theorem sender_retainedRise_le (n m : ℕ) (r : Fin R) :
+theorem sender_retainedRise_le [WorldPrior ℝ] (n m : ℕ) (r : Fin R) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w
@@ -1584,7 +1582,7 @@ private theorem sum_after_revisions (rev : ℕ → Bool) (k m : ℕ) (f g : ℕ 
 one rise is covered by the command increments still present at later
 revisions plus a terminal reserve. Both measure excess above the old
 command plus its smooth refill discount. This makes no assumption about delivery. -/
-theorem sender_beyondWindow_le (n m : ℕ) (r : Fin R) :
+theorem sender_beyondWindow_le [WorldPrior ℝ] (n m : ℕ) (r : Fin R) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w
@@ -1627,7 +1625,7 @@ theorem sender_beyondWindow_le (n m : ℕ) (r : Fin R) :
 
 /-- An actual level increase either remains stored or replaces delay
 released by a previous switch. Charge each possible release once. -/
-theorem sender_addedDelay_le (hR : 0 < R) (n : ℕ) :
+theorem sender_addedDelay_le [WorldPrior ℝ] (hR : 0 < R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
@@ -1683,13 +1681,13 @@ theorem sender_addedDelay_le (hR : 0 < R) (n : ℕ) :
 
 /-- Total commanded increases through a given switch frame. The
 event horizon can depend on the trajectory. -/
-def cumulativeFill (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
+def cumulativeFill [WorldPrior ℝ] (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
   let s := senderAt dep la c kn w
   ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ lastFrame then
     addedDelay (s n).levels (s (n+1)).levels else 0
 
 omit [DecidableEq H] in
-private theorem balance_cap (levels : List (Fin R × ℝ)) (sw F : ℕ) (hs : sw ≤ F)
+private theorem balance_cap [WorldPrior ℝ] (levels : List (Fin R × ℝ)) (sw F : ℕ) (hs : sw ≤ F)
     (hle : ∀ r, assocGet levels r 0 ≤ kn.maxLat) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1733,13 +1731,13 @@ private theorem sum_through_frame (sw : ℕ → ℕ) (cost balance : ℕ → ℝ
     exact (sub_le_self _ hz).trans (hu N)
 
 omit hk in
-private theorem sender_initial (kn : TightKnobs ℝ) :
+private theorem sender_initial [WorldPrior ℝ] (kn : TightKnobs ℝ) :
     senderAt dep la c kn w 0 = AlgState.init kn.latGrid := by
   simp [senderAt, tightHostStateAt, CodedSolution.states, CodedState.start, State.start,
     runTightHost]; rfl
 
 omit hk [DecidableEq H] in
-private theorem balance_empty (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+private theorem balance_empty [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     delayBalance cfg p [] 0 = 0 := by
   rw [balance_eq]
   simp [assocGet]
@@ -1747,7 +1745,7 @@ private theorem balance_empty (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) 
 /-- Bound the total delay added by the sender, even if updates in the
 same timeline repeatedly request a full buffer. Only the first fill
 can spend the horizon without a prior descent. -/
-theorem cumulativeFill_le (hR : 0 < R) (N F : ℕ) :
+theorem cumulativeFill_le [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     cumulativeFill dep la c w kn N F ≤ (R : ℝ) * fillCap cfg p F := by
@@ -1767,7 +1765,7 @@ theorem cumulativeFill_le (hR : 0 < R) (N F : ℕ) :
 
 /-- The price paid at a later commitment covers every rise beyond the
 smooth range. The positive rises agree before and after the limiter. -/
-private theorem later_unpaid_le (hR : 0 < R) (n : ℕ)
+private theorem later_unpaid_le [WorldPrior ℝ] (hR : 0 < R) (n : ℕ)
     (hc : committed (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) = true)
     (hn : (senderAt dep la c kn w n).levels.isEmpty ≠ true) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1800,7 +1798,7 @@ private theorem later_unpaid_le (hR : 0 < R) (n : ℕ)
   rw [ite_eq_left hc, addedDelay_eq]
   exact sub_le_comm.mp ht
 
-private theorem clipped_rises_le (hR : 0 < R) (n : ℕ)
+private theorem clipped_rises_le [WorldPrior ℝ] (hR : 0 < R) (n : ℕ)
     (hc : committed (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) = true)
     (hn : (senderAt dep la c kn w n).levels.isEmpty ≠ true) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1838,7 +1836,7 @@ private theorem clipped_rises_le (hR : 0 < R) (n : ℕ)
 
 /-- On the first commitment every speaker fills from zero. The
 posted price covers exactly the share computed from the probe table. -/
-theorem sender_unpriced_opening_eq (hR : 0 < R) (n : ℕ)
+theorem sender_unpriced_opening_eq [WorldPrior ℝ] (hR : 0 < R) (n : ℕ)
     (hc : committed (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) = true)
     (hi : (senderAt dep la c kn w n).levels.isEmpty = true) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1884,7 +1882,7 @@ theorem sender_unpriced_opening_eq (hR : 0 < R) (n : ℕ)
 
 /-- Charge a single opportunity per actual switch, including switches
 whose subsequent interval contains no scored handovers. -/
-theorem sender_unpriced_commit_le (hR : 0 < R) (n : ℕ)
+theorem sender_unpriced_commit_le [WorldPrior ℝ] (hR : 0 < R) (n : ℕ)
     (hc : committed (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) = true) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1911,7 +1909,7 @@ theorem sender_unpriced_commit_le (hR : 0 < R) (n : ℕ)
 
 /-- The minimum still pays for each committed rise. The limiter
 preserves all positive changes, including on simultaneous moves. -/
-theorem sender_unpriced_commit_le_limit (hR : 0 < R) (n : ℕ)
+theorem sender_unpriced_commit_le_limit [WorldPrior ℝ] (hR : 0 < R) (n : ℕ)
     (hc : committed (senderAt dep la c kn w n) (senderAt dep la c kn w (n+1)) = true) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1954,19 +1952,19 @@ theorem sender_unpriced_commit_le_limit (hR : 0 < R) (n : ℕ)
     exact sub_le_comm.mp ht
 
 omit [DecidableEq H] in
-private theorem initialReserve_nonneg :
+private theorem initialReserve_nonneg [WorldPrior ℝ] :
     0 ≤ initialReserve (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) :=
   mul_nonneg (le_max_left ..) hk.maxLat_pos.le
 
 /-- The sender can release the unused part of its initial reserve only
 on the transition out of the empty state. -/
-def senderRefund (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgState H R ℝ) : ℝ :=
+def senderRefund [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (s t : AlgState H R ℝ) : ℝ :=
   if s.levels.isEmpty && !t.levels.isEmpty then
     openingRefund cfg p (senderOpeningLimit cfg p s t)
   else 0
 
 omit hk in
-theorem senderRefund_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderRefund_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : 0 ≤ senderRefund cfg p s t := by
   unfold senderRefund openingRefund
   split
@@ -1975,7 +1973,7 @@ theorem senderRefund_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     exact mul_nonneg (le_max_left ..) (sub_nonneg.mpr (FirstFill.openingLimit_le cfg p _ _ _))
   exact le_rfl
 
-private theorem first_balance (hR : 0 < R) (n frame : ℕ)
+private theorem first_balance [population : WorldPrior ℝ] [TimingSupport population] (hR : 0 < R) (n frame : ℕ)
     (hi : (senderAt dep la c kn w n).levels.isEmpty = true)
     (ht : (senderAt dep la c kn w (n+1)).levels.isEmpty ≠ true) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2018,7 +2016,7 @@ private theorem first_balance (hR : 0 < R) (n frame : ℕ)
     a * delayBalance cfg p t.levels frame + R * (b * kn.maxLat) - (a * 0 + 0)
   linarith only [hx, mul_le_mul_of_nonneg_left hd ha]
 
-private theorem later_balance (n : ℕ) {u v : ℕ}
+private theorem later_balance [WorldPrior ℝ] (n : ℕ) {u v : ℕ}
     (hs : (senderAt dep la c kn w n).levels.isEmpty ≠ true)
     (ht : (senderAt dep la c kn w (n+1)).levels.isEmpty ≠ true)
     (hsw : u + levelSwitchCooldown (AlgConfig.ofDeployment dep) kn ≤ v) :
@@ -2059,11 +2057,11 @@ private theorem later_balance (n : ℕ) {u v : ℕ}
 
 /-- The allowance used by the controller audit. An idle interval earns
 no credit, even if many cooldowns elapse before the next actual switch. -/
-def committedResidual (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def committedResidual [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   if t.levels = s.levels then 0 else p.weights.missed * cfg.rate * senderResidualLimit cfg p s t
 
-private theorem committedResidual_nonneg (hR : 0 < R) (n : ℕ) :
+private theorem committedResidual_nonneg [WorldPrior ℝ] (hR : 0 < R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
@@ -2097,7 +2095,7 @@ private theorem committedResidual_nonneg (hR : 0 < R) (n : ℕ) :
 
 /-- The price shortfall is bounded by one allowance per change,
 which in turn is bounded by the change in the cumulative balance. -/
-theorem sender_unpriced_chain (hR : 0 < R) (n : ℕ) :
+theorem sender_unpriced_chain [population : WorldPrior ℝ] [TimingSupport population] (hR : 0 < R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
@@ -2145,7 +2143,7 @@ theorem sender_unpriced_chain (hR : 0 < R) (n : ℕ) :
 
 /-- The same allowance telescopes through all sender events, whether
 they change the command or leave the levels fixed. -/
-theorem sender_unpriced_le (hR : 0 < R) (n : ℕ) :
+theorem sender_unpriced_le [population : WorldPrior ℝ] [TimingSupport population] (hR : 0 < R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
@@ -2157,7 +2155,7 @@ theorem sender_unpriced_le (hR : 0 < R) (n : ℕ) :
   exact h.1.trans h.2
 
 omit hk [DecidableEq H] in
-private theorem balance_one (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem balance_one [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (lv : List (Fin R × ℝ)) :
     residualBalance cfg p lv (levelSwitchCooldown cfg p.knobs) =
       residualBalance cfg p lv 0 + R * residualStep cfg p := by
@@ -2177,7 +2175,7 @@ private theorem balance_one (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- Remove the cooldown counter from the balance and pay for exactly
 one step each time a noninitial command changes. -/
-private theorem pay_revision (hR : 0 < R) (n : ℕ) :
+private theorem pay_revision [population : WorldPrior ℝ] [TimingSupport population] (hR : 0 < R) (n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let m := (c.missed : ℝ) * dep.rate
@@ -2221,13 +2219,13 @@ private theorem pay_revision (hR : 0 < R) (n : ℕ) :
 
 /-- Number of changes after the first command, through the specified
 source frame. A change can move any subset of speakers. -/
-def revisionCount (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℕ :=
+def revisionCount [WorldPrior ℝ] (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℕ :=
   let s := senderAt dep la c kn w
   ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ lastFrame then
     (revised (s n).levels (s (n+1)).levels).toNat else 0
 
 omit [DecidableEq H] in
-theorem fillStep_bounds :
+theorem fillStep_bounds [WorldPrior ℝ] :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     0 ≤ fillStep cfg p ∧ fillStep cfg p ≤ descentBudget cfg p := by
@@ -2257,7 +2255,7 @@ private theorem fill_chord {l d x y : ℝ} (hl : 0 < l) (hd : 0 ≤ d)
   · have h := mul_nonneg (sub_nonneg.mpr hb) (sub_nonneg.mpr ((sub_le_self y hx).trans hy))
     linarith only [h,he]
 
-private theorem sender_fill_move (n : ℕ) (r : Fin R) :
+private theorem sender_fill_move [WorldPrior ℝ] (n : ℕ) (r : Fin R) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
@@ -2300,7 +2298,7 @@ private theorem sender_fill_move (n : ℕ) (r : Fin R) :
 /-- Count changes instead of all elapsed cooldowns. In addition, the
 same speaker cannot refill and drain on one revision. This charges all
 positive level changes including those paid at the decision. -/
-theorem cumulativeFill_le_revisions (hR : 0 < R) (N F : ℕ) :
+theorem cumulativeFill_le_revisions [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     cumulativeFill dep la c w kn N F ≤ (R : ℝ) *
@@ -2344,7 +2342,7 @@ theorem cumulativeFill_le_revisions (hR : 0 < R) (N F : ℕ) :
     rw [addedDelay_eq]
     exact h
 
-def cumulativeResidual (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
+def cumulativeResidual [WorldPrior ℝ] (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w
@@ -2352,7 +2350,7 @@ def cumulativeResidual (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
     committedResidual cfg p (s n) (s (n+1)) else 0
 
 /-- Weighted frames released from the opening reserve through this prefix. -/
-def cumulativeRefund (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
+def cumulativeRefund [WorldPrior ℝ] (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w
@@ -2360,14 +2358,14 @@ def cumulativeRefund (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
     c.missed * dep.rate * senderRefund cfg p (s n) (s (n+1)) else 0
 
 omit hk in
-theorem cumulativeRefund_nonneg (kn : TightKnobs ℝ) (N F : ℕ) :
+theorem cumulativeRefund_nonneg [WorldPrior ℝ] (kn : TightKnobs ℝ) (N F : ℕ) :
     0 ≤ cumulativeRefund dep la c w kn N F := by
   refine Finset.sum_nonneg fun _ _ => ?_
   split
   · exact mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) (senderRefund_nonneg ..)
   exact le_rfl
 
-theorem cumulativeResidual_nonneg (hR : 0 < R) (N F : ℕ) :
+theorem cumulativeResidual_nonneg [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
     0 ≤ cumulativeResidual dep la c w kn N F := by
   refine Finset.sum_nonneg fun n _ => ?_
   split
@@ -2375,7 +2373,7 @@ theorem cumulativeResidual_nonneg (hR : 0 < R) (N F : ℕ) :
   exact le_rfl
 
 /-- Nominal weighted frames still owed after paying each price once. -/
-def cumulativeUnpriced (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
+def cumulativeUnpriced [WorldPrior ℝ] (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w
@@ -2383,7 +2381,7 @@ def cumulativeUnpriced (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
     unpricedFill cfg p (s n).levels (s (n+1)).levels (postedFill cfg p (s n) (s (n+1))) else 0
 
 omit [DecidableEq H] in
-private theorem residual_cap (levels : List (Fin R × ℝ)) (sw F : ℕ) (hs : sw ≤ F)
+private theorem residual_cap [WorldPrior ℝ] (levels : List (Fin R × ℝ)) (sw F : ℕ) (hs : sw ≤ F)
     (hle : ∀ r, assocGet levels r 0 ≤ kn.maxLat) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -2411,7 +2409,7 @@ private theorem residual_cap (levels : List (Fin R × ℝ)) (sw F : ℕ) (hs : s
 
 /-- No more than one revision per elapsed cooldown. The event horizon
 may include arbitrarily many intervening clock or network events. -/
-theorem revisionCount_le (hR : 0 < R) (N F : ℕ) :
+theorem revisionCount_le [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
     revisionCount dep la c w kn N F ≤ F / levelSwitchCooldown (AlgConfig.ofDeployment dep) kn := by
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
@@ -2442,7 +2440,7 @@ theorem revisionCount_le (hR : 0 < R) (N F : ℕ) :
 
 /-- The opening refund and all subsequent changes share one budget.
 The initial state earns no refund and the ledger never resets. -/
-theorem cumulativeResidual_add_refund_le (hR : 0 < R) (N F : ℕ) :
+theorem cumulativeResidual_add_refund_le [population : WorldPrior ℝ] [TimingSupport population] (hR : 0 < R) (N F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     cumulativeResidual dep la c w kn N F + cumulativeRefund dep la c w kn N F ≤
@@ -2490,7 +2488,7 @@ theorem cumulativeResidual_add_refund_le (hR : 0 < R) (N F : ℕ) :
 
 /-- Actual unpaid fill, the sum over changes, and the deployment
 allowance at that count. No feedback or delivery hypothesis is needed. -/
-theorem cumulativeUnpriced_le_revisions (hR : 0 < R) (N F : ℕ) :
+theorem cumulativeUnpriced_le_revisions [population : WorldPrior ℝ] [TimingSupport population] (hR : 0 < R) (N F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let due := cumulativeResidual dep la c w kn N F
@@ -2508,7 +2506,7 @@ theorem cumulativeUnpriced_le_revisions (hR : 0 < R) (N F : ℕ) :
 omit hk [DecidableEq H] in
 /-- The one-time allowance is the intercept. Every additional cooldown
 contributes the same slope, including when the smooth range vanishes. -/
-theorem residualCap_affine (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (F : ℕ) :
+theorem residualCap_affine [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (F : ℕ) :
     residualCap cfg p F = residualStep cfg p * ((F / levelSwitchCooldown cfg p.knobs : ℕ) : ℝ)
         + residualCap cfg p 0 := by
   let k := levelSwitchCooldown cfg p.knobs
@@ -2526,7 +2524,7 @@ theorem residualCap_affine (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (F 
     ring
 
 omit [DecidableEq H] in
-theorem residualCap_zero_nonneg :
+theorem residualCap_zero_nonneg [WorldPrior ℝ] :
     0 ≤ residualCap (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) 0 := by
   unfold residualCap
   split
@@ -2537,7 +2535,7 @@ theorem residualCap_zero_nonneg :
     (initialReserve_nonneg dep la c hk)
 
 omit [DecidableEq H] in
-theorem residualStep_nonneg :
+theorem residualStep_nonneg [WorldPrior ℝ] :
     0 ≤ residualStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) := by
   unfold residualStep
   split
@@ -2547,7 +2545,7 @@ theorem residualStep_nonneg :
 
 /-- Pricing the realized changes never costs more than exhausting
 the cooldown allowance, on every draw and at every prefix. -/
-theorem revisionCap_le (hR : 0 < R) (N F : ℕ) :
+theorem revisionCap_le [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     revisionCap cfg p (revisionCount dep la c w kn N F) ≤
@@ -2562,7 +2560,7 @@ theorem revisionCap_le (hR : 0 < R) (N F : ℕ) :
   exact add_le_add (mul_le_mul_of_nonneg_left hc
     (mul_nonneg hm (residualStep_nonneg dep la c hk))) le_rfl
 
-theorem cumulativeUnpriced_le (hR : 0 < R) (N F : ℕ) :
+theorem cumulativeUnpriced_le [population : WorldPrior ℝ] [TimingSupport population] (hR : 0 < R) (N F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     cumulativeUnpriced dep la c w kn N F ≤
@@ -2576,7 +2574,7 @@ theorem cumulativeUnpriced_le (hR : 0 < R) (N F : ℕ) :
 /-- Source-block membership, independently of the tenure used by
 `DeliveryComparison.gap`. An earlier commitment can serve part of this
 window without causing the same buffer rise a second time. -/
-def committedFill (kn : TightKnobs ℝ) (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ × ℝ :=
+def committedFill [WorldPrior ℝ] (kn : TightKnobs ℝ) (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ × ℝ :=
   let s := senderAt dep la c kn w n
   let t := senderAt dep la c kn w (n+1)
   if committed s t ∧ lo ≤ s.capCount ∧ s.capCount < hi then
@@ -2591,7 +2589,7 @@ def committedFill (kn : TightKnobs ℝ) (lo hi N n : ℕ) (j : Fin R → ℕ) : 
 
 /-- Bound gross commanded fill once per commitment, using the smaller
 of the total delay balance and the budget after paying for holding. -/
-theorem committedFill_le (hR : 0 < R) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+theorem committedFill_le [WorldPrior ℝ] (hR : 0 < R) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let a := committedFill dep la c w kn lo hi N n j
     a.1 ≤ a.2 := by
   let cfg := AlgConfig.ofDeployment dep
@@ -2623,7 +2621,7 @@ the stored commands. The grid gap is averaged over the served block
 range. Gross fill is in weighted frames, divided by elapsed seconds
 and speaker count. This is a sender comparison, with no claim that
 nominal frames bound playback losses. -/
-theorem unified_deliveryComparison_withFill_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_deliveryComparison_withFill_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {seconds : ℝ} (ht : 0 < seconds)
     (lo hi N : UnifiedSpace H R → ℕ) (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
     let d := fun ω n =>
@@ -2646,7 +2644,7 @@ theorem unified_deliveryComparison_withFill_le (dep : Deployment H R) (la : ℕ+
 /-- Charge only actual changes of level over any interval, including
 a warm interval with a positive opening balance. This keeps the first
 fill at the selected levels and drops unused cooldowns. -/
-theorem unified_unpricedFill_chain (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_unpricedFill_chain [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (start count : UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2672,7 +2670,7 @@ theorem unified_unpricedFill_chain (dep : Deployment H R) (la : ℕ+) (c : Weigh
   exact h
 
 /-- The endpoint balance alone also bounds the unpriced part of the fill. -/
-theorem unified_unpricedFill_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_unpricedFill_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (start count : UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2690,7 +2688,7 @@ theorem unified_unpricedFill_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
 /-- Full-prior nominal fill allowance in weighted frames per speaker,
 including all floor-induced increases and arbitrarily many events.
 Receiver mutes and skips are accounted for separately. -/
-theorem unified_cumulativeFill_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_cumulativeFill_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : UnifiedSpace H R → ℕ) (F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2713,7 +2711,7 @@ theorem unified_cumulativeFill_le (dep : Deployment H R) (la : ℕ+) (c : Weight
 /-- A deployment-only upper bound for the unpaid part of commanded
 buffer increases through source frame F. Abrupt switches leave at most
 the smooth range per cooldown, with no initial debit. -/
-theorem unified_cumulativeUnpriced_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_cumulativeUnpriced_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : UnifiedSpace H R → ℕ) (F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2734,7 +2732,7 @@ theorem unified_cumulativeUnpriced_le (dep : Deployment H R) (la : ℕ+) (c : We
 omit [DecidableEq H] in
 /-- For limited descent the recurring delay is U D / (U + D).
 Abrupt moves are paid in full, leaving only the smooth range U. -/
-theorem residualStep_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem residualStep_eq [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -2759,12 +2757,12 @@ theorem residualStep_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
 
 /-- Expected changes per second on the full prior, with no restriction
 on the event horizon or how often the measured feedback changes. -/
-def revisionRate (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+def revisionRate [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (N : Time → UnifiedSpace H R → ℕ) : ℝ≥0∞ :=
   longRun fun T => ∫⁻ ω, ENNReal.ofReal
     (revisionCount dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊) ∂unifiedMeasure
 
-theorem revisionRate_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem revisionRate_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : Time → UnifiedSpace H R → ℕ) :
     revisionRate dep la c kn N ≤
@@ -2785,7 +2783,7 @@ theorem revisionRate_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
   · exact (Nat.cast_le.mpr (revisionCount_le dep la c hk (unifiedWorld dep ω) hR (N T ω) f)).trans hn
   · rw [lintegral_const, measure_univ, mul_one]
 
-theorem cumulativeFill_charge_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem cumulativeFill_charge_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (hR : 0 < R) (N F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -2807,7 +2805,7 @@ theorem cumulativeFill_charge_le (dep : Deployment H R) (la : ℕ+) (c : Weights
 
 /-- The nominal frame cost of all positive commands, per speaker, through
 a fixed source frame. The event horizon may depend on the entire path. -/
-theorem fill_revision_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem fill_revision_prefix_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : UnifiedSpace H R → ℕ) (F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2827,7 +2825,7 @@ theorem fill_revision_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
 
 /-- The per-speaker allowance charges the opening once and each
 subsequent revision once, for any path-dependent event horizon. -/
-theorem revision_prefix_refund_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem revision_prefix_refund_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : UnifiedSpace H R → ℕ) (F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2857,7 +2855,7 @@ theorem revision_prefix_refund_le (dep : Deployment H R) (la : ℕ+) (c : Weight
   · rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
       lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
 
-theorem revision_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem revision_prefix_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : UnifiedSpace H R → ℕ) (F : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2877,7 +2875,7 @@ theorem revision_prefix_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
 /-- Full-prior cost per speaker of nominal fill left unpaid. The initial
 allowance vanishes. Only changes after the first command contribute to
 the recurring price. The last inequality recovers the cooldown ceiling. -/
-theorem unified_cumulativeUnpriced_longRun_chain (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_cumulativeUnpriced_longRun_chain [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : Time → UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
@@ -2917,7 +2915,7 @@ theorem unified_cumulativeUnpriced_longRun_chain (dep : Deployment H R) (la : �
 per speaker. Use the evaluator's score horizon in nominal source frames.
 The event horizon may depend on the entire trajectory. This is one term
 in the delivery comparison, not an estimate of actual playback losses. -/
-theorem unified_cumulativeUnpriced_longRun_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_cumulativeUnpriced_longRun_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R)
     (N : Time → UnifiedSpace H R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep

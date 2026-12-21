@@ -3,9 +3,6 @@ module
 
 public import Unisono.Spec.CodedTransport
 public import Unisono.Spec.Models.UnifiedWorldLower
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Causal Packet Stopping-Time Indifference & Optional-Stopping Product Bound (`UnifiedTightSyncStop`)
@@ -23,6 +20,8 @@ multi-probe network sync accuracy on `UnifiedWorld`:
 -/
 
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Tight
 
@@ -58,7 +57,7 @@ def isLinkPktCoordGe (i j : H) (Q : ℕ) : DynCoord H R → Prop
 
 /-- Helper: agreeing off `isLinkPktCoordGe i j Q` preserves clocks, source, speakers, targets, and
 all network deliveries/reaches except possibly `(i, j, q)` with `q ≥ Q`. -/
-theorem unifiedWorld_eq_off_pktGe (dep : Deployment H R) (θ : HyperSpace H R)
+theorem unifiedWorld_eq_off_pktGe [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (θ : HyperSpace H R)
     (i j : H) (Q : ℕ) {ω₁ ω₂ : DynSpace H R}
     (heq : ∀ c : DynCoord H R, ¬ isLinkPktCoordGe i j Q c → ω₁ c = ω₂ c) :
     let w₁ := unifiedWorld dep (θ, ω₁)
@@ -429,7 +428,7 @@ for ANY fixed `θ`, link `(i, j)`, and threshold `Q : ℕ`, if `ω₁` and `ω�
 except possibly `(.pktMacU, .pktDropU, .pktJitExp, .pktMacExp)` on `(i, j)` at indices `q ≥ Q`,
 then for EVERY step `k : ℕ`, `(σ.states w₁ la k).sentCount i j ≤ Q` implies
 `σ.states w₁ la k = σ.states w₂ la k`! -/
-theorem states_eq_of_pktCoords_eq_lt {Msg : Type} (σ : CodedSolution H R Msg)
+theorem states_eq_of_pktCoords_eq_lt [population : WorldPrior ℝ] [TimingSupport population] {Msg : Type} (σ : CodedSolution H R Msg)
     (dep : Deployment H R) (la : ℕ+) (θ : HyperSpace H R) (i j : H) (Q : ℕ)
     {ω₁ ω₂ : DynSpace H R}
     (heq : ∀ c : DynCoord H R, ¬ isLinkPktCoordGe i j Q c → ω₁ c = ω₂ c) :

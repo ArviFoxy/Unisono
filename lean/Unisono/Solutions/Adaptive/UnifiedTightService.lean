@@ -7,9 +7,6 @@ public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 public import Unisono.Solutions.Adaptive.UnifiedArrivalBudget
 import Unisono.Solutions.Adaptive.SenderHolds
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Delivery by the sender's deadline
@@ -25,6 +22,8 @@ request correction once across all three terms.
 -/
 @[expose] public noncomputable section
 
+set_option linter.concreteInstances false
+
 namespace Unisono.Solutions.Tight
 open MeasureTheory Finset Filter
 open scoped ENNReal Classical
@@ -34,6 +33,7 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
 
+variable [pop : WorldPrior ℝ] [support : TimingSupport pop]
 variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (r : Fin R)
@@ -187,7 +187,7 @@ open Unisono.Solutions.Adaptive (sendsAt numberAt codedSendOf fecGroup
 
 open Unisono.Solutions.Adaptive (countTo countTo_eq_countP)
 
-omit [Fintype H] in
+omit pop support [Fintype H] in
 private theorem nextIndex {Msg : Type} (dst : H) (sym repairSym : ℕ × ℕ) (start : ℕ)
     (msg : Msg) (pre post : List (H × Msg × Option (ℕ × ℕ)))
     (code : Option (ℕ × ℕ) → CodedSend) (hp : ∀ x ∈ pre, x.1 ≠ dst) :
@@ -205,7 +205,7 @@ private theorem nextIndex {Msg : Type} (dst : H) (sym repairSym : ℕ × ℕ) (s
     have h := ih fun y hy => hp y (List.mem_cons_of_mem _ hy)
     simpa [systematicIndex, hd, countTo_eq_countP, List.countP_cons] using h
 
-omit [DecidableEq H] [Fintype H] in
+omit pop support [DecidableEq H] [Fintype H] in
 /-- Reserving even one repair residue already implies the two lane
 budgets for the original and all reserved repairs. -/
 private theorem budget_of_residue {b : ℕ} (h :
@@ -353,6 +353,7 @@ def oneShort (k parity b i : ℕ) (seen : ℕ → Bool) : Prop :=
     (∑ t ∈ range parity, (seen (k+t)).toNat) + 1 =
       ∑ t ∈ range k, (!(seen t)).toNat
 
+omit pop support in
 private theorem parityRank {k parity b i : ℕ} (hk : 0 < k) (hi : k ≤ i)
     (f g : ℕ → Bool) (hg : ∀ z, g z ↔ f z ∨ z = i) :
     (¬(repair k parity b f).isSome ∧ (repair k parity b g).isSome) ↔
@@ -549,7 +550,7 @@ private theorem spareCopy_mem (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r 
   rw [hc] at h
   exact ⟨f,cap,t,i,h⟩
 
-omit [Fintype H] in
+omit pop support [Fintype H] in
 private theorem packet_bounds {M : Type} (σ : CodedSolution H R M) (w : World H R)
     (la : ℕ+) (i d : H) {n l : ℕ} {msg : M} {cs : CodedSend}
     (hl : (sendsAt σ w la n i)[l]? = some (d,msg,cs)) :
@@ -626,7 +627,7 @@ theorem spareCopy_service (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r ≠ 
   obtain ⟨ho,hsent⟩ := handover_own_offer dep la c hk r p b l _ hkept hl
   exact ⟨l,f,cap,t,i,hl,ho,hsent,fun j => copy_credit_of_offered dep la c hk r T p b j q ho⟩
 
-omit [Fintype H] in
+omit pop support [Fintype H] in
 private theorem twoSystematics {Msg : Type} (dst : H) (sym : ℕ × ℕ) (start : ℕ)
     (sends : List (H × Msg × Option (ℕ × ℕ))) (code : Option (ℕ × ℕ) → CodedSend)
     {x y : Msg} (hne : x ≠ y) (hx : (dst,x,some sym) ∈ sends) (hy : (dst,y,some sym) ∈ sends) :
@@ -1183,6 +1184,7 @@ def deadlineBlocks (b : ℕ) : DeadlineCounts :=
   deadlineCounts (minimumGridDelay dep la c r p kn b) level
     (originalPath dep la c hk p r b) (receiptReady dep la c kn p r b level)
 
+omit pop support in
 private theorem deadlineCounts_total (x level : ℝ) (packet : Original ℝ) (met : Bool)
     (h : met → x ≤ level) :
     let d := deadlineCounts x level packet met
@@ -1241,8 +1243,6 @@ theorem unifiedTightSolution_longRun_missed_deadlines :
     (accrued_scheduled_eq_deadlines dep la c hk t))
 
 section OtherCosts
-set_option linter.concreteInstances false
-variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 /-- The other five charges on the actual closed-loop playback. The
 controller still makes every decision with all six weights. -/
@@ -1406,8 +1406,6 @@ def recurringCommitmentPrefix (lo hi N : ℕ) : ℝ≥0∞ :=
     (commitmentOutputs dep la c hk T p lo hi N - startupOutputs dep la c hk T p)
 
 section Startup
-set_option linter.concreteInstances false
-variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 /-- The same removal on the actual playback path. This is a decomposition
 of the cost after running the controller, with its original weights. -/
@@ -1464,8 +1462,6 @@ theorem commitmentPrefix_eq_startup_add (lo hi N : ℕ) :
   rw [add_left_comm, ← mul_add, add_tsub_cancel_of_le h]
 
 section StartupLimit
-set_option linter.concreteInstances false
-variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 private theorem drop_startup {A B : Time → UnifiedSpace H R → ℝ≥0∞}
     (he : ∀ t q, A t q = c.missed * startupOutputs dep la c hk t q + B t q) :
@@ -1946,7 +1942,7 @@ def weightedThroughFor (e : ℝ) (count : Fin R → UnifiedSpace H R → ℕ) : 
 /-- Same adaptive actions and stopping budget. Include the entire success
 mass of the opportunity that first lowers the product to the budget. -/
 def weightedThroughPrefix (e : ℝ) : ℝ≥0∞ :=
-  weightedThroughFor dep la c hk T e (fun r => playbackMaximum dep la c hk r T)
+  weightedThroughFor dep la c hk T e (fun r p => playbackMaximum dep la c hk r T p)
 
 theorem weightedThrough_eq {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) 1)
     (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
@@ -2164,7 +2160,7 @@ def weightedParityFor (e : ℝ) (count : Fin R → UnifiedSpace H R → ℕ) : �
 /-- Evaluate the credit and debit on the same prefix, before taking
 the long-run rate. No change to any action or other objective. -/
 def weightedParityPrefix (e : ℝ) : ℝ≥0∞ :=
-  weightedParityFor dep la c hk T e (fun r => playbackMaximum dep la c hk r T)
+  weightedParityFor dep la c hk T e (fun r p => playbackMaximum dep la c hk r T p)
 
 /-- Exact discrepancy from full repair accounting. The remaining
 term consists only of mass omitted on non-parity transmissions. -/
@@ -2301,15 +2297,15 @@ def weightedParityStaticFor (e : ℝ) (pairs : ℕ) (count : Fin R → UnifiedSp
 /-- The deterministic term is paid once. The subtraction is *after*
 integration so there is no truncation of negative sample differences. -/
 def weightedParityStaticPrefix (e : ℝ) (pairs : ℕ) : ℝ≥0∞ :=
-  weightedParityStaticFor dep la c hk T e pairs (fun r => playbackMaximum dep la c hk r T)
+  weightedParityStaticFor dep la c hk T e pairs (fun r p => playbackMaximum dep la c hk r T p)
 
 /-- The credit survives both signed subtractions in the packet bound.
 This comparison holds at every horizon, including when a weight is zero. -/
 theorem weightedParityStatic_le_rounded (e : ℝ) (pairs : ℕ) :
     weightedParityStaticPrefix dep la c hk T e pairs ≤
-      weightedParityStaticFor dep la c hk T e pairs (fun r => roundedPlayback dep la c hk r T) := by
-  have h : (fun r => playbackMaximum dep la c hk r T) ≤
-      (fun r => roundedPlayback dep la c hk r T) := fun _ _ => Nat.sub_le _ _
+      weightedParityStaticFor dep la c hk T e pairs (fun r p => roundedPlayback dep la c hk r T p) := by
+  have h : (fun r p => playbackMaximum dep la c hk r T p) ≤
+      (fun r p => roundedPlayback dep la c hk r T p) := fun _ _ => Nat.sub_le _ _
   exact tsub_le_tsub (add_le_add (tsub_le_tsub (add_le_add le_rfl (mul_le_mul_right
     (Protection.throughChargeFor_mono dep la c hk T e h) _)) le_rfl) le_rfl) le_rfl
 
@@ -2319,7 +2315,7 @@ theorem parityStatic_gap_le_rounded (e : ℝ) (pairs : ℕ) :
     (longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs) -
       Arrival.arrivalFloor dep la c kn.speedBound ≤
     (longRun fun t => weightedParityStaticFor dep la c hk t e pairs
-      (fun r => roundedPlayback dep la c hk r t)) -
+      (fun r p => roundedPlayback dep la c hk r t p)) -
         Arrival.arrivalFloor dep la c kn.speedBound := by
   refine tsub_le_tsub ?_ le_rfl
   unfold longRun
@@ -2443,8 +2439,6 @@ theorem unifiedTightSolution_excess_le_parityStatic_sub_arrival {M : Type}
     (tsub_le_tsub le_self_add le_rfl)
 
 section CaptureOrigin
-set_option linter.concreteInstances false
-variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 omit [Fintype H] in
 /-- At the capture origin the entire six-objective bill is known, even
@@ -2539,7 +2533,7 @@ theorem arrivalRateFromZero_le {M : Type} (p : UnifiedSpace H R) (τ : CodedSolu
   exact min_le_of_right_le (ENNReal.div_le_div_right (tsub_le_tsub
     (Arrival.prefixCharge_le dep p la τ hstar c T hu hu' hs) le_rfl) _)
 
-omit pop in
+omit pop support in
 private theorem rate_refund (cap charge debit t : ℝ≥0∞) :
     min cap (charge / t) ≤ debit / t + min cap ((charge - debit) / t) := by
   rcases le_total cap ((charge - debit) / t) with h | h
@@ -2618,8 +2612,6 @@ theorem scanFloorFromZero_eq {u : ℝ} (book : UnifiedSpace H R → ℕ → Arri
   exact floor_refund_eq dep c _ fun n p => (book p n).amount dep la p ((n : ℝ)+1) grid
 
 section PriceFromZero
-set_option linter.concreteInstances false
-variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 /-- Expected deadline price on the scored interval. Refund the common
 pre-capture cost on each path before clipping the price per second. -/

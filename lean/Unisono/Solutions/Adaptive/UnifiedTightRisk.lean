@@ -4,9 +4,6 @@ public import Unisono.Solutions.Adaptive.UnifiedTightPhysical
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncStop
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Averaging original losses and first recoveries under adaptive transmission
@@ -19,6 +16,8 @@ using the actual prefix and the retry mass at its own send time. The original
 loss and the recovery are averaged separately under the same full prior.
 -/
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Tight
 open MeasureTheory ProbabilityTheory Finset Filter
@@ -566,7 +565,6 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
   (hk : TightKnobsValid kn) (r : Fin R) (b : ℕ)
 
 section History
-set_option linter.concreteInstances false
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 private theorem handoverStep_eq (p : UnifiedSpace H R) (n : ℕ) :
@@ -662,7 +660,7 @@ theorem measurable_handoverView [MeasurableSpace H] [DiscreteMeasurableSpace H] 
 
 end History
 
-private theorem measurable_originalIndex :
+private theorem measurable_originalIndex [population : WorldPrior ℝ] [TimingSupport population] :
     Measurable fun p => originalIndex dep la c hk p r b := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -702,7 +700,7 @@ private theorem measurable_originalIndex :
 
 /-- The batch, its starting count and the time of this handover are
 fixed before any unused packet coordinate on this link is inspected. -/
-private theorem index_unaffected (θ : HyperSpace H R) (q : ℕ) {ω ω' : DynSpace H R}
+private theorem index_unaffected [population : WorldPrior ℝ] [TimingSupport population] (θ : HyperSpace H R) (q : ℕ) {ω ω' : DynSpace H R}
     (heq : ∀ d : DynCoord H R, ¬ isLinkPktCoordGe dep.sender (dep.host r) q d → ω d = ω' d)
     (hi : originalIndex dep la c hk (θ,ω) r b = some q) :
     originalIndex dep la c hk (θ,ω') r b = some q ∧
@@ -754,7 +752,7 @@ open PathSample
 
 open Unisono.Spec.Processes (backlog)
 
-def macRateAt (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time) : ℝ :=
+def macRateAt [WorldPrior ℝ] (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time) : ℝ :=
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let lv := leaves θ ω i s
@@ -762,10 +760,10 @@ def macRateAt (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time)
   let ct := channelTime θ ω dep i s
   macFailProb θ i j rel ct (backlog (mediumStorm θ ω i) lv) (backlog (channelStorm θ ω) ct)
 
-def macSlotAt (p : UnifiedSpace H R) (i j : H) (s : Time) : ℝ :=
+def macSlotAt [WorldPrior ℝ] (p : UnifiedSpace H R) (i j : H) (s : Time) : ℝ :=
   macRetrySlot (extractHyper p.1) i j (released (extractHyper p.1) (extractDyn p.2) i j s)
 
-private theorem packet_params_unaffected (dep : Deployment H R) (i j : H) (q : ℕ)
+private theorem packet_params_unaffected [WorldPrior ℝ] (dep : Deployment H R) (i j : H) (q : ℕ)
     (θ : HyperSpace H R) {ω ω' : DynSpace H R}
     (heq : ∀ d : DynCoord H R, ¬ isLinkPktCoordGe i j q d → ω d = ω' d)
     (t : Time) : lossInputsAt dep (θ,ω) i j t = lossInputsAt dep (θ,ω') i j t ∧
@@ -795,13 +793,12 @@ private theorem packet_params_unaffected (dep : Deployment H R) (i j : H) (q : �
     he (.pairSplitG _) id, hh,hl,hm,hc,ho,hs]
   repeat' constructor
 
-theorem inputs_unaffected (dep : Deployment H R) (i j : H) (q : ℕ)
+theorem inputs_unaffected [WorldPrior ℝ] (dep : Deployment H R) (i j : H) (q : ℕ)
     (θ : HyperSpace H R) {ω ω' : DynSpace H R}
     (heq : ∀ d : DynCoord H R, ¬ isLinkPktCoordGe i j q d → ω d = ω' d)
     (t : Time) : lossInputsAt dep (θ,ω) i j t = lossInputsAt dep (θ,ω') i j t :=
   (packet_params_unaffected dep i j q θ heq t).1
 
-set_option linter.concreteInstances false in
 theorem inputs_valid [population : WorldPrior ℝ] [support : TimingSupport population] (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time) :
     let x := lossInputsAt dep p i j s
     x.mac ∈ Set.Icc (0 : ℝ) 1 ∧ x.drop ∈ Set.Icc (0 : ℝ) 1 := by
@@ -819,11 +816,11 @@ section Slot
 variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (r : Fin R) (b q : ℕ) (T : Time)
 
-def originalSelected (p : UnifiedSpace H R) : Prop :=
+def originalSelected [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : Prop :=
   dep.host r ≠ dep.sender ∧ (unifiedWorld dep p).source.handed b < T ∧
     originalIndex dep la c hk p r b = some q
 
-def slotLoss (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def slotLoss [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if originalSelected dep la c hk r b q T p then
     if (lossAtSend dep p dep.sender (dep.host r)
         ((unifiedWorld dep p).source.handed b) q).isSome then 1 else 0
@@ -839,13 +836,13 @@ private theorem measurable_noDelivery {Ω : Type} [MeasurableSpace Ω] {w : Ω �
   ext p
   simp [Option.isSome_iff_ne_none]
 
-theorem measurable_originalSelected :
+theorem measurable_originalSelected [population : WorldPrior ℝ] [TimingSupport population] :
     MeasurableSet {p | originalSelected dep la c hk r b q T p} := by
   have hw := unifiedWorld_measurableWorld dep
   exact (MeasurableSet.const _).inter ((measurableSet_lt (hw.handed b) measurable_const).inter
       (measurableSet_eq_fun (measurable_originalIndex dep la c hk r b) measurable_const))
 
-theorem measurable_slotLoss :
+theorem measurable_slotLoss [population : WorldPrior ℝ] [TimingSupport population] :
     Measurable (slotLoss dep la c hk r b q T) := by
   have hw := unifiedWorld_measurableWorld dep
   have hsel := measurable_originalSelected dep la c hk r b q T
@@ -864,7 +861,7 @@ theorem measurable_slotLoss :
     exact measurable_noDelivery dep r b q hw
   exact Measurable.ite hsel (Measurable.ite hl measurable_const measurable_const) measurable_const
 
-private theorem selection_off_packet (p : UnifiedSpace H R) {ω' : DynSpace H R}
+private theorem selection_off_packet [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) {ω' : DynSpace H R}
     (heq : ∀ d : DynCoord H R, ¬ isLinkPktCoordGe dep.sender (dep.host r) q d → p.2 d = ω' d) :
     (originalSelected dep la c hk r b q T (p.1,ω') ↔ originalSelected dep la c hk r b q T p) ∧
     (originalSelected dep la c hk r b q T p →
@@ -882,7 +879,7 @@ private theorem selection_off_packet (p : UnifiedSpace H R) {ω' : DynSpace H R}
     rw [hsrc,hi]
   exact ⟨hsel, fun h => (index_unaffected dep la c hk r b _ q heq h.2.2).2.symm⟩
 
-private theorem refresh_slot (p : UnifiedSpace H R) (u v : ℝ) :
+private theorem refresh_slot [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (u v : ℝ) :
     let i := dep.sender
     let j := dep.host r
     let x := lossInputsAt dep p i j ((unifiedWorld dep p).source.handed b)
@@ -914,13 +911,13 @@ private theorem refresh_slot (p : UnifiedSpace H R) (u v : ℝ) :
   unfold i j at hmu hdv
   simp only [hmu, hdv]
 
-def slotRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def slotRisk [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if originalSelected dep la c hk r b q T p then
     ENNReal.ofReal (lossInputsAt dep p dep.sender (dep.host r)
       ((unifiedWorld dep p).source.handed b)).risk
   else 0
 
-theorem slotRisk_eq :
+theorem slotRisk_eq [population : WorldPrior ℝ] [TimingSupport population] :
     slotRisk dep la c hk r b q T = averageCoordinate (.pktMacU dep.sender (dep.host r) q)
       (averageCoordinate (.pktDropU dep.sender (dep.host r) q) (slotLoss dep la c hk r b q T)) := by
   funext p
@@ -939,12 +936,12 @@ theorem slotRisk_eq :
   · exact (sample_avg x (inputs_valid dep p i j s).1 (inputs_valid dep p i j s).2).symm
   · simp
 
-theorem measurable_slotRisk :
+theorem measurable_slotRisk [population : WorldPrior ℝ] [TimingSupport population] :
     Measurable (slotRisk dep la c hk r b q T) := by
   rw [slotRisk_eq]
   exact measurable_avg _ (measurable_avg _ (measurable_slotLoss ..))
 
-private theorem lintegral_slotLoss :
+private theorem lintegral_slotLoss [population : WorldPrior ℝ] [TimingSupport population] :
     ∫⁻ p, slotLoss dep la c hk r b q T p ∂unifiedMeasure =
       ∫⁻ p, slotRisk dep la c hk r b q T p ∂unifiedMeasure := by
   rw [slotRisk_eq, lintegral_avg _ (measurable_avg _ (measurable_slotLoss ..)),
@@ -958,21 +955,21 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
 
 /-- Every original lost on the wire, even when the handover itself
 was already late. Exclude local capture and unsent originals. -/
-def originalLost (p : UnifiedSpace H R) : Bool :=
+def originalLost [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : Bool :=
   if dep.host r = dep.sender then false else
     (originalIndex dep la c hk p r b).any fun q =>
       (lossAtSend dep p dep.sender (dep.host r) ((unifiedWorld dep p).source.handed b) q).isSome
 
 /-- No ordinal or per-packet draw appears in the risk. Only the emission
 decision depends on the algorithm, and the timing is the physical handover. -/
-def originalRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def originalRisk [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if dep.host r = dep.sender then 0 else
     if (originalIndex dep la c hk p r b).isSome then
       ENNReal.ofReal (lossInputsAt dep p dep.sender (dep.host r)
         ((unifiedWorld dep p).source.handed b)).risk
     else 0
 
-theorem sum_slotLoss (p : UnifiedSpace H R) :
+theorem sum_slotLoss [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     (∑' q, slotLoss dep la c hk r b q T p) =
       if b ∈ handoversBefore dep p T then ((originalLost dep la c hk r b p).toNat : ℝ≥0∞)
       else 0 := by
@@ -988,7 +985,7 @@ theorem sum_slotLoss (p : UnifiedSpace H R) :
       simp [hr]
     split_ifs <;> first | rfl | contradiction
 
-theorem sum_slotRisk (p : UnifiedSpace H R) :
+theorem sum_slotRisk [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     (∑' q, slotRisk dep la c hk r b q T p) =
       if b ∈ handoversBefore dep p T then originalRisk dep la c hk r b p else 0 := by
   simp only [mem_handoversBefore]
@@ -1003,7 +1000,7 @@ theorem sum_slotRisk (p : UnifiedSpace H R) :
 
 /-- Original packet loss is integrated at the actual adaptive ordinal,
 for any source block and any horizon, under the full joint prior. -/
-theorem lintegral_originalLost :
+theorem lintegral_originalLost [population : WorldPrior ℝ] [TimingSupport population] :
     (∫⁻ p, if b ∈ handoversBefore dep p T then ((originalLost dep la c hk r b p).toNat : ℝ≥0∞)
       else 0 ∂unifiedMeasure) =
     ∫⁻ p, if b ∈ handoversBefore dep p T then originalRisk dep la c hk r b p else 0 ∂unifiedMeasure := by
@@ -1013,42 +1010,42 @@ theorem lintegral_originalLost :
   exact tsum_congr fun q => lintegral_slotLoss dep la c hk r b q T
 
 omit [DecidableEq H] [Fintype H] in
-theorem sum_handed (f : ℕ → UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) :
+theorem sum_handed [population : WorldPrior ℝ] [TimingSupport population] (f : ℕ → UnifiedSpace H R → ℝ≥0∞) (p : UnifiedSpace H R) :
     (∑ b ∈ handoversBefore dep p T, f b p) =
       ∑' b, if b ∈ handoversBefore dep p T then f b p else 0 := by
   rw [tsum_eq_sum (s := handoversBefore dep p T) fun _ hb => ite_eq_right hb]
   exact sum_congr rfl fun _ hb => (ite_eq_left hb).symm
 
-def lostFrames (p : UnifiedSpace H R) : ℕ :=
+def lostFrames [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℕ :=
   (AlgConfig.ofDeployment dep).capBlock *
     ∑ b ∈ handoversBefore dep p T, (originalLost dep la c hk r b p).toNat
 
-def riskFrames (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def riskFrames [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (AlgConfig.ofDeployment dep).capBlock *
     ∑ b ∈ handoversBefore dep p T, originalRisk dep la c hk r b p
 
-private theorem lostFrames_eq (p : UnifiedSpace H R) :
+private theorem lostFrames_eq [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     (lostFrames dep la c hk r T p : ℝ≥0∞) = (AlgConfig.ofDeployment dep).capBlock *
       ∑' b, ∑' q, slotLoss dep la c hk r b q T p := by
   simp_rw [lostFrames, Nat.cast_mul, Nat.cast_sum, sum_slotLoss]
   rw [sum_handed dep T (fun b p => ((originalLost dep la c hk r b p).toNat : ℝ≥0∞))]
 
-private theorem riskFrames_eq (p : UnifiedSpace H R) :
+private theorem riskFrames_eq [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     riskFrames dep la c hk r T p = (AlgConfig.ofDeployment dep).capBlock *
       ∑' b, ∑' q, slotRisk dep la c hk r b q T p := by
   simp_rw [riskFrames, sum_slotRisk]
-  rw [sum_handed dep T (originalRisk dep la c hk r)]
+  rw [sum_handed dep T (fun b => originalRisk dep la c hk r b)]
 
-theorem measurable_lostFrames :
+theorem measurable_lostFrames [population : WorldPrior ℝ] [TimingSupport population] :
     Measurable fun p => (lostFrames dep la c hk r T p : ℝ≥0∞) := by
   simp_rw [lostFrames_eq]
   exact measurable_const.mul (.tsum fun _ => .tsum fun _ => measurable_slotLoss ..)
 
-theorem measurable_riskFrames : Measurable (riskFrames dep la c hk r T) := by
+theorem measurable_riskFrames [population : WorldPrior ℝ] [TimingSupport population] : Measurable (riskFrames dep la c hk r T) := by
   rw [funext (riskFrames_eq dep la c hk r T)]
   exact measurable_const.mul (.tsum fun _ => .tsum fun _ => measurable_slotRisk ..)
 
-theorem lintegral_lostFrames :
+theorem lintegral_lostFrames [population : WorldPrior ℝ] [TimingSupport population] :
     ∫⁻ p, (lostFrames dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure =
       ∫⁻ p, riskFrames dep la c hk r T p ∂unifiedMeasure := by
   simp_rw [lostFrames_eq, riskFrames_eq]
@@ -1065,7 +1062,7 @@ theorem lintegral_lostFrames :
 
 /-- The same charge at every retained remote handover. This depends on
 the physical path alone, independently of the controller and its history. -/
-def handoverRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def handoverRisk [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if dep.host r = dep.sender then 0 else
     if (unifiedWorld dep p).source.kept b then
       ENNReal.ofReal (lossInputsAt dep p dep.sender (dep.host r)
@@ -1073,7 +1070,7 @@ def handoverRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
     else 0
 
 omit [Fintype H] in
-private theorem no_frames_no_sends (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
+private theorem no_frames_no_sends [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now reported : ℝ) :
     (stepHost cfg tp h st ⟨now,.handed [] reported⟩).2.sends = [] := by
   have he : (stepHanded cfg tp h st now [] reported).audio = [] := by
@@ -1082,7 +1079,7 @@ private theorem no_frames_no_sends (cfg : AlgConfig H R ℝ) (tp : DerivedParams
   simp only [stepHost,he,hc,ite_self,List.map_nil,List.append_nil]
   rfl
 
-theorem originalIndex_none (p : UnifiedSpace H R)
+theorem originalIndex_none [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R)
     (h : (unifiedWorld dep p).source.kept b = false) :
     originalIndex dep la c hk p r b = none := by
   have he : handoverBatch dep la c hk p b = [] := by
@@ -1090,14 +1087,14 @@ theorem originalIndex_none (p : UnifiedSpace H R)
     exact no_frames_no_sends ..
   simp only [originalIndex,he,systematicIndex]
 
-theorem originalRisk_le_handoverRisk (p : UnifiedSpace H R) :
+theorem originalRisk_le_handoverRisk [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     originalRisk dep la c hk r b p ≤ handoverRisk dep r b p := by
   unfold originalRisk handoverRisk
   cases h : (unifiedWorld dep p).source.kept b
   · simp [originalIndex_none dep la c hk r b p h]
   · split_ifs <;> first | exact le_rfl | exact bot_le | contradiction
 
-theorem originalRisk_of_budget (hb : tightFreshAudioBudgetOk dep la c kn) (p : UnifiedSpace H R) :
+theorem originalRisk_of_budget [population : WorldPrior ℝ] [TimingSupport population] (hb : tightFreshAudioBudgetOk dep la c kn) (p : UnifiedSpace H R) :
     originalRisk dep la c hk r b p = handoverRisk dep r b p := by
   unfold originalRisk handoverRisk
   by_cases hr : dep.host r = dep.sender
@@ -1108,7 +1105,7 @@ theorem originalRisk_of_budget (hb : tightFreshAudioBudgetOk dep la c kn) (p : U
 
 /-- The physical term is an upper bound on *sent packet losses* for
 all bandwidth budgets. Throttling still has a separate cost in otherLateFrames. -/
-theorem lintegral_lostFrames_le_handoverRisk :
+theorem lintegral_lostFrames_le_handoverRisk [population : WorldPrior ℝ] [TimingSupport population] :
     ∫⁻ p, (lostFrames dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure ≤
       ∫⁻ p, (AlgConfig.ofDeployment dep).capBlock *
         ∑ b ∈ handoversBefore dep p T, handoverRisk dep r b p ∂unifiedMeasure := by
@@ -1118,7 +1115,7 @@ theorem lintegral_lostFrames_le_handoverRisk :
 
 /-- In the explicit fresh-audio budget region the purely physical
 expression is exact. The equality integrates over the entire prior. -/
-theorem lintegral_lostFrames_of_budget (hb : tightFreshAudioBudgetOk dep la c kn) :
+theorem lintegral_lostFrames_of_budget [population : WorldPrior ℝ] [TimingSupport population] (hb : tightFreshAudioBudgetOk dep la c kn) :
     ∫⁻ p, (lostFrames dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure =
       ∫⁻ p, (AlgConfig.ofDeployment dep).capBlock *
         ∑ b ∈ handoversBefore dep p T, handoverRisk dep r b p ∂unifiedMeasure := by
@@ -1133,7 +1130,7 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
 
 /-- A missing original is a failure even when an earlier source failure
 takes precedence in the cause table. -/
-private theorem originalLost_failed (b : ℕ) (level : ℝ)
+private theorem originalLost_failed [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) (level : ℝ)
     (h : originalLost dep la c hk r b p) :
     (originalFailure dep la c hk p r b level).isSome := by
   unfold originalLost at h
@@ -1150,24 +1147,24 @@ private theorem originalLost_failed (b : ℕ) (level : ℝ)
       simp only [originalFailure, Adaptive.UnifiedTightPhysicalKernel.failure, hp]
       split_ifs <;> rfl
 
-def lateFrames : ℕ :=
+def lateFrames [population : WorldPrior ℝ] [TimingSupport population] : ℕ :=
   (AlgConfig.ofDeployment dep).capBlock *
     ∑ b ∈ handoversBefore dep p T, (physicalLate dep la c hk p r b
       (physicalPrice dep la c hk p r b)).toNat
 
 /-- Credit a lost original only with a timely authorized copy or enough
 timely distinct symbols. The future schedule can depend on this loss. -/
-def repairedLossFrames : ℕ :=
+def repairedLossFrames [population : WorldPrior ℝ] [TimingSupport population] : ℕ :=
   (AlgConfig.ofDeployment dep).capBlock *
     ∑ b ∈ handoversBefore dep p T, (originalLost dep la c hk r b p &&
       (wireRepair dep la c kn p r b (physicalPrice dep la c hk p r b)).isSome).toNat
 
-def otherLateFrames : ℕ :=
+def otherLateFrames [population : WorldPrior ℝ] [TimingSupport population] : ℕ :=
   (AlgConfig.ofDeployment dep).capBlock *
     ∑ b ∈ handoversBefore dep p T, (!originalLost dep la c hk r b p &&
       physicalLate dep la c hk p r b (physicalPrice dep la c hk p r b)).toNat
 
-theorem lateFrames_balance :
+theorem lateFrames_balance [population : WorldPrior ℝ] [TimingSupport population] :
     lateFrames dep la c hk r T p + repairedLossFrames dep la c hk r T p =
       lostFrames dep la c hk r T p + otherLateFrames dep la c hk r T p := by
   unfold lateFrames repairedLossFrames lostFrames otherLateFrames
@@ -1181,15 +1178,15 @@ theorem lateFrames_balance :
 
 /-- Replace residual late blocks by their playback charge, retaining both
 sides of the adjustment so that no credit disappears on taking means. -/
-def playbackDebit : ℕ :=
+def playbackDebit [population : WorldPrior ℝ] [TimingSupport population] : ℕ :=
   otherLateFrames dep la c hk r T p +
     (playbackMaximum dep la c hk r T p - lateFrames dep la c hk r T p)
 
-def playbackCredit : ℕ :=
+def playbackCredit [population : WorldPrior ℝ] [TimingSupport population] : ℕ :=
   repairedLossFrames dep la c hk r T p +
     (lateFrames dep la c hk r T p - playbackMaximum dep la c hk r T p)
 
-theorem playback_balance :
+theorem playback_balance [population : WorldPrior ℝ] [TimingSupport population] :
     playbackMaximum dep la c hk r T p + playbackCredit dep la c hk r T p =
       lostFrames dep la c hk r T p + playbackDebit dep la c hk r T p := by
   have h := lateFrames_balance dep la c hk r T p
@@ -1197,7 +1194,6 @@ theorem playback_balance :
   omega
 
 section PopulationHandovers
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ] [TimingSupport population]
 
 omit [Fintype H] in
@@ -1223,11 +1219,11 @@ theorem handoverFrames_le :
 end PopulationHandovers
 
 omit [Fintype H] in
-theorem handovers_card_le :
+theorem handovers_card_le [population : WorldPrior ℝ] [TimingSupport population] :
     (handoversBefore dep p T).card ≤ ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊ :=
   le_trans (Nat.le_mul_of_pos_left _ (le_max_left 1 _)) (handoverFrames_le dep T p)
 
-private theorem credit_le :
+private theorem credit_le [population : WorldPrior ℝ] [TimingSupport population] :
     playbackCredit dep la c hk r T p ≤
       2 * (AlgConfig.ofDeployment dep).capBlock * ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊ := by
   have h (f : ℕ → Bool) : (AlgConfig.ofDeployment dep).capBlock *
@@ -1286,12 +1282,12 @@ theorem roomMean_finite {f : Fin R → UnifiedSpace H R → ℕ} {N : ℕ}
 /-- Unconditional expected charge through time T. The first term has
 already integrated out both packet uniforms at each selected ordinal.
 The two playback adjustments and the repair credit use the joint law. -/
-def averagedPacketCharge : ℝ≥0∞ :=
+def averagedPacketCharge [population : WorldPrior ℝ] [TimingSupport population] : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * (∑ r, ∫⁻ p, riskFrames dep la c hk r T p ∂unifiedMeasure) +
   (∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, (playbackDebit dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure) -
   (∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, (playbackCredit dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure)
 
-theorem playback_le_averagedPacketCharge :
+theorem playback_le_averagedPacketCharge [population : WorldPrior ℝ] [TimingSupport population] :
     (∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, (playbackMaximum dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure)
       ≤ averagedPacketCharge dep la c hk T := by
   let f := fun r p => (playbackMaximum dep la c hk r T p : ℝ≥0∞)
@@ -1315,9 +1311,9 @@ theorem playback_le_averagedPacketCharge :
 
 /-- Full-prior missed frames per speaker per second. No independence
 between links, separate times or retries is used. -/
-theorem unifiedTightSolution_longRun_missed_averaged :
+theorem unifiedTightSolution_longRun_missed_averaged [population : WorldPrior ℝ] [TimingSupport population] :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
-      longRun (averagedPacketCharge dep la c hk) := by
+      longRun (fun T => averagedPacketCharge dep la c hk T) := by
   refine (unifiedTightSolution_longRun_missed_physical dep la c hk).trans ?_
   unfold physicalRate longRun
   exact limsup_le_limsup (Eventually.of_forall fun t =>
@@ -1334,7 +1330,7 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
 
 /-- The packet prefix is ordered by sends on the directed link. Each
 arrival is still tested against the command at this block's handover. -/
-def timelyThrough (p : UnifiedSpace H R) (q i : ℕ) : Prop :=
+def timelyThrough [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (q i : ℕ) : Prop :=
   let w := unifiedWorld dep p
   let σ := unifiedTightSolution dep la c kn
   let cfg := AlgConfig.ofDeployment dep
@@ -1349,7 +1345,7 @@ def timelyThrough (p : UnifiedSpace H R) (q i : ℕ) : Prop :=
       physicalDelay cfg tp r (w.source.capture (b * cfg.capBlock)) t ≤
         physicalPrice dep la c hk p r b
 
-private theorem measurable_price : Measurable fun p => physicalPrice dep la c hk p r b := by
+private theorem measurable_price [population : WorldPrior ℝ] [TimingSupport population] : Measurable fun p => physicalPrice dep la c hk p r b := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
   let σ := unifiedTightSolution dep la c kn
@@ -1395,7 +1391,7 @@ private theorem measurable_countTo {Ω M : Type} [MeasurableSpace Ω] [Measurabl
       (measurable_fst.comp measurable_snd) (measurable_list_getElem?_const ha j)
   exact Measurable.ite (hj (measurableSet_singleton (some d))) measurable_const measurable_const
 
-private theorem measurable_deadline {t : UnifiedSpace H R → Option Time} (ht : Measurable t) :
+private theorem measurable_deadline [population : WorldPrior ℝ] [TimingSupport population] {t : UnifiedSpace H R → Option Time} (ht : Measurable t) :
     MeasurableSet {p | ∃ a, t p = some a ∧ physicalDelay (AlgConfig.ofDeployment dep)
       (tightParamsOfDeployment dep la c kn) r
       ((unifiedWorld dep p).source.capture (b * (AlgConfig.ofDeployment dep).capBlock)) a ≤
@@ -1460,7 +1456,7 @@ private theorem measurable_attempt {Ω M : Type} [MeasurableSpace Ω] [Measurabl
   exact (measurableSet_le hn (measurable_const (a := q))).inter
     (hcode.inter (hp ht))
 
-theorem measurable_timelyThrough (q i : ℕ) :
+theorem measurable_timelyThrough [population : WorldPrior ℝ] [TimingSupport population] (q i : ℕ) :
     MeasurableSet {p | timelyThrough dep la c hk r b p q i} := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -1476,12 +1472,12 @@ theorem measurable_timelyThrough (q i : ℕ) :
     (unifiedTightSolution_codedMeasurable dep la c kn) n l q code P
     (fun ht => measurable_deadline dep la c hk r b ht)
 
-def recoveredThrough (p : UnifiedSpace H R) (q : ℕ) : Prop :=
+def recoveredThrough [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (q : ℕ) : Prop :=
   let tp := tightParamsOfDeployment dep la c kn
   (repair (DerivedParams.fecKPos tp) tp.fecParities b
     (fun i => decide (timelyThrough dep la c hk r b p q i))).isSome
 
-theorem measurable_recoveredThrough (q : ℕ) :
+theorem measurable_recoveredThrough [population : WorldPrior ℝ] [TimingSupport population] (q : ℕ) :
     MeasurableSet {p | recoveredThrough dep la c hk r b p q} := by
   let tp := tightParamsOfDeployment dep la c kn
   let k := (DerivedParams.fecKPos tp : ℕ)
@@ -1506,7 +1502,7 @@ theorem measurable_recoveredThrough (q : ℕ) :
   rw [← repair_shortfall, Bool.not_eq_false]
   rfl
 
-theorem through_iff (p : UnifiedSpace H R) (i : ℕ) :
+theorem through_iff [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (i : ℕ) :
     (∃ q, timelyThrough dep la c hk r b p q i) ↔
     timelySymbol dep la c kn p r b (physicalPrice dep la c hk p r b) i := by
   constructor
@@ -1515,7 +1511,7 @@ theorem through_iff (p : UnifiedSpace H R) (i : ℕ) :
   · rintro ⟨n,l,msg,cs,t,hs,ha,hd,ht⟩
     exact ⟨_,n,l,le_rfl,⟨msg,cs,hs,ha⟩,t,hd,ht⟩
 
-private theorem through_mono (p : UnifiedSpace H R) {q q' i : ℕ} (h : q ≤ q')
+private theorem through_mono [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) {q q' i : ℕ} (h : q ≤ q')
     (ht : timelyThrough dep la c hk r b p q i) : timelyThrough dep la c hk r b p q' i := by
   obtain ⟨n,l,hq,hs⟩ := ht
   exact ⟨n,l,hq.trans h,hs⟩
@@ -1540,7 +1536,7 @@ private theorem repair_mono (k parity b : ℕ) (f g : ℕ → Bool)
 
 /-- Every repair has a finite witnessing prefix, regardless of how many
 further sends are made. A prefix can never lose rank. -/
-theorem exists_recoveredThrough (p : UnifiedSpace H R) :
+theorem exists_recoveredThrough [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     (∃ q, recoveredThrough dep la c hk r b p q) ↔
       (wireRepair dep la c kn p r b (physicalPrice dep la c hk p r b)).isSome := by
   let tp := tightParamsOfDeployment dep la c kn
@@ -1572,11 +1568,11 @@ theorem exists_recoveredThrough (p : UnifiedSpace H R) :
     rw [repair, he _ (mem_insert_self ..), hl]
     exact h
 
-def firstRepair (p : UnifiedSpace H R) (q : ℕ) : Prop :=
+def firstRepair [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (q : ℕ) : Prop :=
   recoveredThrough dep la c hk r b p q ∧
     ¬∃ j, j < q ∧ recoveredThrough dep la c hk r b p j
 
-theorem measurable_firstRepair (q : ℕ) :
+theorem measurable_firstRepair [population : WorldPrior ℝ] [TimingSupport population] (q : ℕ) :
     MeasurableSet {p | firstRepair dep la c hk r b p q} := by
   unfold firstRepair
   rw [Set.ofPred_and]
@@ -1589,7 +1585,7 @@ theorem measurable_firstRepair (q : ℕ) :
 
 /-- Allocate the entire repair to one send. This ordering is causal even
 if a later packet overtakes an earlier one on the network. -/
-theorem first_sum (p : UnifiedSpace H R) (a : ℝ≥0∞) :
+theorem first_sum [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (a : ℝ≥0∞) :
     (∑' q, if firstRepair dep la c hk r b p q then a else 0) =
     if (wireRepair dep la c kn p r b (physicalPrice dep la c hk p r b)).isSome then a else 0 := by
   rw [if_congr (exists_recoveredThrough dep la c hk r b p).symm rfl rfl]
@@ -1611,10 +1607,10 @@ theorem first_sum (p : UnifiedSpace H R) (a : ℝ≥0∞) :
 variable (T : Time)
 
 /-- Joint event for original ordinal j and first recovery at q. -/
-def recoveryEvent (j q : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def recoveryEvent [population : WorldPrior ℝ] [TimingSupport population] (j q : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if firstRepair dep la c hk r b p q then slotLoss dep la c hk r b j T p else 0
 
-theorem measurable_recoveryEvent (j q : ℕ) :
+theorem measurable_recoveryEvent [population : WorldPrior ℝ] [TimingSupport population] (j q : ℕ) :
     Measurable (recoveryEvent dep la c hk r b T j q) :=
   Measurable.ite (measurable_firstRepair dep la c hk r b q)
     (measurable_slotLoss ..) measurable_const
@@ -1622,13 +1618,13 @@ theorem measurable_recoveryEvent (j q : ℕ) :
 /-- Average over both uniforms of a possible repair packet, preserving
 its shared environment and the entire joint law. A group already
 decodable up through the original is charged directly. -/
-def recoveryMass (j q : ℕ) : UnifiedSpace H R → ℝ≥0∞ :=
+def recoveryMass [population : WorldPrior ℝ] [TimingSupport population] (j q : ℕ) : UnifiedSpace H R → ℝ≥0∞ :=
   let f := recoveryEvent dep la c hk r b T j q
   if j < q then averageCoordinate (.pktMacU dep.sender (dep.host r) q)
     (averageCoordinate (.pktDropU dep.sender (dep.host r) q) f)
   else f
 
-theorem measurable_recoveryMass (j q : ℕ) :
+theorem measurable_recoveryMass [population : WorldPrior ℝ] [TimingSupport population] (j q : ℕ) :
     Measurable (recoveryMass dep la c hk r b T j q) := by
   unfold recoveryMass
   dsimp only
@@ -1636,7 +1632,7 @@ theorem measurable_recoveryMass (j q : ℕ) :
   · exact measurable_avg _ (measurable_avg _ (measurable_recoveryEvent ..))
   exact measurable_recoveryEvent ..
 
-theorem lintegral_recoveryEvent (j q : ℕ) :
+theorem lintegral_recoveryEvent [population : WorldPrior ℝ] [TimingSupport population] (j q : ℕ) :
     ∫⁻ p, recoveryEvent dep la c hk r b T j q p ∂unifiedMeasure =
       ∫⁻ p, recoveryMass dep la c hk r b T j q p ∂unifiedMeasure := by
   by_cases h : j < q
@@ -1645,7 +1641,7 @@ theorem lintegral_recoveryEvent (j q : ℕ) :
       lintegral_avg _ (measurable_recoveryEvent ..)]
   simp only [recoveryMass,h,↓reduceIte]
 
-private theorem recovery_sum (p : UnifiedSpace H R) :
+private theorem recovery_sum [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     (∑' j, ∑' q, recoveryEvent dep la c hk r b T j q p) =
     if b ∈ handoversBefore dep p T then
       ((originalLost dep la c hk r b p &&
@@ -1664,11 +1660,11 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
 
 /-- Sum the expected increments. This need not be a pathwise credit:
 a failed attempt can have positive mass, followed by another attempt. -/
-def averagedRepairFrames (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def averagedRepairFrames [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (AlgConfig.ofDeployment dep).capBlock *
     ∑' b, ∑' j, ∑' q, recoveryMass dep la c hk r b T j q p
 
-private theorem repairedLossFrames_eq (p : UnifiedSpace H R) :
+private theorem repairedLossFrames_eq [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     (repairedLossFrames dep la c hk r T p : ℝ≥0∞) =
     (AlgConfig.ofDeployment dep).capBlock *
       ∑' b, ∑' j, ∑' q, recoveryEvent dep la c hk r b T j q p := by
@@ -1676,7 +1672,7 @@ private theorem repairedLossFrames_eq (p : UnifiedSpace H R) :
   rw [sum_handed dep T (fun b p => ((originalLost dep la c hk r b p &&
     (wireRepair dep la c kn p r b (physicalPrice dep la c hk p r b)).isSome).toNat : ℝ≥0∞))]
 
-theorem measurable_repairedLossFrames :
+theorem measurable_repairedLossFrames [population : WorldPrior ℝ] [TimingSupport population] :
     Measurable fun p => (repairedLossFrames dep la c hk r T p : ℝ≥0∞) := by
   simp_rw [repairedLossFrames_eq]
   exact measurable_const.mul (.tsum fun _ => .tsum fun _ =>
@@ -1714,7 +1710,7 @@ theorem frame_integrals {f g : ℕ → ℕ → ℕ → UnifiedSpace H R → ℝ�
 
 /-- Full-prior first-success identity. The ordinal, symbol and
 deadline are all those of the actual adaptive run. -/
-theorem lintegral_repairedLossFrames :
+theorem lintegral_repairedLossFrames [population : WorldPrior ℝ] [TimingSupport population] :
     ∫⁻ p, (repairedLossFrames dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure =
       ∫⁻ p, averagedRepairFrames dep la c hk r T p ∂unifiedMeasure := by
   simp only [repairedLossFrames_eq, averagedRepairFrames]
@@ -1724,14 +1720,14 @@ theorem lintegral_repairedLossFrames :
 
 /-- Debit and credit are expectations before subtraction. Never
 subtract a random repair mass from the original risk pointwise. -/
-def recoveryPacketCharge : ℝ≥0∞ :=
+def recoveryPacketCharge [population : WorldPrior ℝ] [TimingSupport population] : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * (∑ r, ∫⁻ p, riskFrames dep la c hk r T p ∂unifiedMeasure) +
     (∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, (playbackDebit dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure) -
     ((R : ℝ≥0∞)⁻¹ * (∑ r, ∫⁻ p, averagedRepairFrames dep la c hk r T p ∂unifiedMeasure) +
       ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ((lateFrames dep la c hk r T p -
         playbackMaximum dep la c hk r T p : ℕ) : ℝ≥0∞) ∂unifiedMeasure)
 
-theorem averagedPacketCharge_eq_recoveryPacketCharge :
+theorem averagedPacketCharge_eq_recoveryPacketCharge [population : WorldPrior ℝ] [TimingSupport population] :
     averagedPacketCharge dep la c hk T = recoveryPacketCharge dep la c hk T := by
   let f := fun r p => (repairedLossFrames dep la c hk r T p : ℝ≥0∞)
   let g := fun r p => ((lateFrames dep la c hk r T p -
@@ -1754,10 +1750,10 @@ theorem averagedPacketCharge_eq_recoveryPacketCharge :
 
 /-- Unconditional missed audio on the full prior, with both original
 losses and first successful recoveries averaged at their own ordinals. -/
-theorem unifiedTightSolution_longRun_missed_recovery :
+theorem unifiedTightSolution_longRun_missed_recovery [population : WorldPrior ℝ] [TimingSupport population] :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
-      longRun (recoveryPacketCharge dep la c hk) := by
-  rw [← funext (averagedPacketCharge_eq_recoveryPacketCharge dep la c hk)]
+      longRun (fun T => recoveryPacketCharge dep la c hk T) := by
+  rw [← funext (fun T => averagedPacketCharge_eq_recoveryPacketCharge dep la c hk T)]
   exact unifiedTightSolution_longRun_missed_averaged dep la c hk
 
 end Recovery
@@ -1794,81 +1790,144 @@ private theorem above_step {f : ℝ → Bool} {hi lo : ℝ}
   rw [hμ]
   cases hz : f lo <;> simp [bandValue,a,hz]
 
-private theorem retry_total {p : ℝ} (hp : 0 ≤ p) (hp1 : p ≤ 1) (f : ℝ → Bool)
-    (hf : ∀ u v, macRetryBackoff p u = macRetryBackoff p v → f u = f v) :
-    above f (p^5) = ENNReal.ofReal
-      (bandValue f 1 p + bandValue f p (p^2) + bandValue f (p^2) (p^3) +
-        bandValue f (p^3) (p^4) + bandValue f (p^4) (p^5)) := by
-  have h2 : p^2 ≤ p := by simpa using pow_le_pow_of_le_one hp hp1 (show 1 ≤ 2 by decide)
-  have h3 : p^3 ≤ p^2 := pow_le_pow_of_le_one hp hp1 (by decide)
-  have h4 : p^4 ≤ p^3 := pow_le_pow_of_le_one hp hp1 (by decide)
-  have h5 : p^5 ≤ p^4 := pow_le_pow_of_le_one hp hp1 (by decide)
-  have high (u : ℝ) (hu : p ≤ u) : f u = f p := by
-    apply hf
-    simp only [ProofPrior.backoff_eq, ite_eq_right (not_lt.mpr hu), ite_eq_right (not_lt.mpr le_rfl),
-      ite_eq_right (not_lt.mpr h2), ite_eq_right (not_lt.mpr (h2.trans hu)),
-      ite_eq_right (not_lt.mpr (h3.trans h2)), ite_eq_right (not_lt.mpr (h3.trans (h2.trans hu))),
-      ite_eq_right (not_lt.mpr (h4.trans (h3.trans h2))),
-      ite_eq_right (not_lt.mpr (h4.trans (h3.trans (h2.trans hu))))]
-  have h1 : above f p = ENNReal.ofReal (bandValue f 1 p) := by
+-- The first two coordinates of retrySteps give the next threshold and
+-- the scale of the next backoff. Neither depends on the packet uniform.
+private abbrev macSteps (p u : ℝ) :=
+  retrySteps (· * ·) (· + ·) (fun x y => decide (x < y)) 0 1 p u
+
+private theorem macSteps_data (p u : ℝ) (n : ℕ) :
+    (macSteps p u n).1 = p ^ (n+1) ∧ (macSteps p u n).2.1 = 2 ^ n := by
+  induction n with
+  | zero => exact ⟨(pow_one p).symm, (pow_zero _).symm⟩
+  | succ n ih =>
+    change (macSteps p u n).1 * p = _ ∧
+      (macSteps p u n).2.1 + (macSteps p u n).2.1 = _
+    rw [ih.1, ih.2, pow_succ p (n+1), pow_succ (2 : ℝ) n, mul_two]
+    exact ⟨rfl,rfl⟩
+
+private theorem macSteps_next (p u : ℝ) (n : ℕ) :
+    (macSteps p u (n+1)).2.2 =
+      if u < p ^ (n+1) then 2 ^ n else (macSteps p u n).2.2 := by
+  change (if decide (u < (macSteps p u n).1) then (macSteps p u n).2.1
+    else (macSteps p u n).2.2) = _
+  simp only [(macSteps_data p u n).1, (macSteps_data p u n).2, decide_eq_true_eq]
+
+private theorem macSteps_stable {p u : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) {k n : ℕ}
+    (h : k ≤ n) (hl : p ^ (k+1) ≤ u) :
+    (macSteps p u n).2.2 = (macSteps p u k).2.2 := by
+  induction n, h using Nat.le_induction with
+  | base => rfl
+  | succ n hn ih =>
+    rw [macSteps_next, ite_eq_right (not_lt.mpr
+      ((pow_le_pow_of_le_one hp hu (Nat.succ_le_succ hn)).trans hl)), ih]
+
+variable [pop : WorldPrior ℝ]
+
+private theorem backoff_first {p u : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) (hl : p ≤ u) :
+    macRetryBackoff p u = 0 :=
+  macSteps_stable hp hu (Nat.zero_le pop.retryLimit) (by simpa using hl)
+
+/-- Successful retry `k+1` occupies exactly the interval between consecutive
+powers of the failure probability. Later tests leave this interval alone. -/
+private theorem backoff_band {p u : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) {k : ℕ}
+    (hk : k < pop.retryLimit) (hl : p ^ (k+2) ≤ u) (hh : u < p ^ (k+1)) :
+    macRetryBackoff p u = 2 ^ k := by
+  change (macSteps p u pop.retryLimit).2.2 = _
+  rw [macSteps_stable hp hu (k := k+1) hk hl, macSteps_next, ite_eq_left hh]
+
+omit pop in
+private theorem bands_end (p : ℝ) (band : ℝ → ℝ) (n : ℕ) :
+    (retryBands p band n).2 = p ^ (n+1) := by
+  induction n with
+  | zero => exact (pow_one p).symm
+  | succ n ih =>
+    change (retryBands p band n).2 * p = _
+    rw [ih, pow_succ p (n+1)]
+
+private def bandSum (p : ℝ) (f : ℝ → Bool) (n : ℕ) :=
+  (retryBands p (fun hi => bandValue f hi (hi*p)) n).1
+
+omit pop in
+private theorem bandSum_zero (p : ℝ) (f : ℝ → Bool) :
+    bandSum p f 0 = bandValue f 1 p := by
+  change bandValue f 1 (1*p) = _
+  rw [one_mul]
+
+omit pop in
+private theorem bandSum_step (p : ℝ) (f : ℝ → Bool) (n : ℕ) :
+    bandSum p f (n+1) = bandSum p f n + bandValue f (p^(n+1)) (p^(n+2)) := by
+  let z := (retryBands p (fun hi => bandValue f hi (hi*p)) n).2
+  change bandSum p f n + bandValue f z (z*p) = _
+  rw [show z = p^(n+1) from bands_end .., pow_succ p (n+1)]
+
+omit pop in
+private theorem bandSum_nonneg {p : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) (f : ℝ → Bool) (n : ℕ) :
+    0 ≤ bandSum p f n := by
+  have hn {a b : ℝ} (h : b ≤ a) : 0 ≤ bandValue f a b := by
+    unfold bandValue
+    split
+    · exact sub_nonneg.mpr h
+    · exact le_rfl
+  induction n with
+  | zero => rw [bandSum_zero]; exact hn hu
+  | succ n ih =>
+    rw [bandSum_step]
+    exact add_nonneg ih (hn (pow_le_pow_of_le_one hp hu (Nat.le_succ _)))
+
+private theorem retry_total {p : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) (f : ℝ → Bool)
+    (hf : ∀ u v, macRetryBackoff p u = macRetryBackoff p v → f u = f v)
+    (n : ℕ) (hn : n ≤ pop.retryLimit) :
+    above f (p^(n+1)) = ENNReal.ofReal (bandSum p f n) := by
+  induction n with
+  | zero =>
+    rw [bandSum_zero, pow_one]
     have he (u : ℝ) : (if u < p then (0 : ℝ≥0∞) else if f u then 1 else 0) =
         (if u < p then 0 else if f p then 1 else 0) := by
       split
       · rfl
-      next h => rw [high u (le_of_not_gt h)]
+      next h =>
+        rw [hf u p ((backoff_first hp hu (le_of_not_gt h)).trans (backoff_first hp hu le_rfl).symm)]
     unfold above
     simp_rw [he]
-    rw [uniform_if hp1]
+    rw [uniform_if hu]
     cases hx : f p <;> simp [bandValue,hx,ENNReal.ofReal_sub _ hp]
-  have step {lo hi : ℝ} (a : 0 ≤ lo) (b : lo ≤ hi) (c : hi ≤ 1)
-      (e : ∀ u, lo ≤ u → u < hi → macRetryBackoff p u = macRetryBackoff p lo) :=
-    above_step a b c fun u l t => hf _ _ (e u l t)
-  have s2 := step (pow_nonneg hp _) h2 hp1 fun u l t => by
-    simp [ProofPrior.backoff_eq,not_lt.mpr l,not_lt.mpr (h3.trans l),not_lt.mpr (h4.trans (h3.trans l)),
-      not_lt.mpr h3,not_lt.mpr (h4.trans h3),t,l.trans_lt t]
-  have s3 := step (pow_nonneg hp _) h3 (h2.trans hp1) fun u l t => by
-    simp [ProofPrior.backoff_eq,not_lt.mpr l,not_lt.mpr (h4.trans l),not_lt.mpr h4,t,l.trans_lt t]
-  have s4 := step (pow_nonneg hp _) h4 (h3.trans (h2.trans hp1)) fun u l t => by
-    simp [ProofPrior.backoff_eq,not_lt.mpr l,t,l.trans_lt t]
-  have s5 := step (pow_nonneg hp _) h5 (h4.trans (h3.trans (h2.trans hp1))) fun u l t => by
-    simp [ProofPrior.backoff_eq,t,l.trans_lt t]
-  have hn {a b : ℝ} (h : b ≤ a) : 0 ≤ bandValue f a b := by
-    unfold bandValue; split; exact sub_nonneg.mpr h; exact le_rfl
-  rw [s5, s4, s3, s2, h1, ← ENNReal.ofReal_add (hn hp1) (hn h2),
-    ← ENNReal.ofReal_add (add_nonneg (hn hp1) (hn h2)) (hn h3),
-    ← ENNReal.ofReal_add (add_nonneg (add_nonneg (hn hp1) (hn h2)) (hn h3)) (hn h4),
-    ← ENNReal.ofReal_add (add_nonneg (add_nonneg (add_nonneg (hn hp1) (hn h2)) (hn h3)) (hn h4)) (hn h5)]
-
-private theorem retryMass_bands (p d : ℝ) (f : ℝ → Bool) :
-    retryMass p d f = (1-d) * (bandValue f 1 p + bandValue f p (p^2) +
-      bandValue f (p^2) (p^3) + bandValue f (p^3) (p^4) + bandValue f (p^4) (p^5)) := by
-  have hm : retryMass p d f = (1-d) * (bandValue f 1 (1*p) + bandValue f p (p*p) +
-      bandValue f (p*p) (p*p*p) + bandValue f (p*p*p) (p*p*p*p) +
-        bandValue f (p*p*p*p) (p*p*p*p*p)) := rfl
-  simp only [hm,one_mul,pow_succ,pow_zero]
+  | succ n ih =>
+    have hpow : p^(n+2) ≤ p^(n+1) := pow_le_pow_of_le_one hp hu (Nat.le_succ _)
+    have hband : 0 ≤ bandValue f (p^(n+1)) (p^(n+2)) := by
+      unfold bandValue
+      split
+      · exact sub_nonneg.mpr hpow
+      · exact le_rfl
+    rw [above_step (pow_nonneg hp _) hpow (pow_le_one₀ hp hu),
+      ih ((Nat.le_succ n).trans hn), bandSum_step, ENNReal.ofReal_add (bandSum_nonneg hp hu f n) hband]
+    intro u hl hh
+    exact hf _ _ ((backoff_band hp hu hn hl hh).trans
+      (backoff_band hp hu hn le_rfl (hl.trans_lt hh)).symm)
 
 /-- The MAC and the independent drop draw can be integrated together.
 Within one retry interval the physical observation time is fixed. -/
 theorem retryMass_integral {p d : ℝ} (hp : p ∈ Set.Icc (0 : ℝ) 1)
     (hd : d ∈ Set.Icc (0 : ℝ) 1) (f : ℝ → Bool)
     (hf : ∀ u v, macRetryBackoff p u = macRetryBackoff p v → f u = f v) :
-    (∫⁻ u, ∫⁻ v, if v < d then (0 : ℝ≥0∞) else if u < p^5 then 0 else if f u then 1 else 0
+    (∫⁻ u, ∫⁻ v, if v < d then (0 : ℝ≥0∞) else if u < p^(pop.retryLimit+1) then 0 else if f u then 1 else 0
       ∂unitUniform ∂unitUniform) = ENNReal.ofReal (retryMass p d f) := by
   simp_rw [uniform_if hd.2, zero_mul, zero_add]
   rw [lintegral_mul_const' _ _ (by finiteness)]
-  change above f (p^5) * _ = _
-  rw [retry_total hp.1 hp.2 f hf, mul_comm, ← ENNReal.ofReal_one, ← ENNReal.ofReal_sub _ hd.1,
+  change above f (p^(pop.retryLimit+1)) * _ = _
+  rw [retry_total hp.1 hp.2 f hf _ le_rfl, mul_comm, ← ENNReal.ofReal_one, ← ENNReal.ofReal_sub _ hd.1,
     ← ENNReal.ofReal_mul (sub_nonneg.mpr hd.2)]
-  rw [retryMass_bands]
+  rfl
 
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (retryDelayMass)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (retryDelayMass retrySeries)
 
 private def lateBand (weight scale slack e : ℝ) : ℝ≥0∞ :=
   (Set.Ioi (slack / scale)).indicator (fun _ => ENNReal.ofReal weight) e
 
+omit pop in
 private theorem measurable_lateBand (w t h : ℝ) : Measurable (lateBand w t h) :=
   measurable_const.indicator measurableSet_Ioi
 
+omit pop in
 private theorem lateBand_integral {w t h : ℝ} (hw : 0 ≤ w) (ht : 0 < t) (hh : 0 ≤ h) :
     ∫⁻ e, lateBand w t h e ∂unitExp = ENNReal.ofReal (w * Real.exp (-h / t)) := by
   unfold lateBand
@@ -1885,68 +1944,129 @@ private theorem lateBand_eq {p t h : ℝ} (ht : 0 < t) (hh : 0 ≤ h) (e a b : �
   simp only [lateBand, Set.indicator, Set.mem_Ioi, bandValue, decide_eq_true_eq, he]
   split <;> simp
 
-/-- The sender's single exponential gives all four successful retry tails.
-Only the interval [p^5,p^4) succeeds at the longest backoff. -/
-private theorem retryDelayMass_eq (p slack : ℝ) {slot : ℝ} (hs : 0 < slot) :
-    retryDelayMass p slot slack =
-      (p ^ 4 - p ^ 5) * Real.exp (-slack / (8 * slot))
-        + (p ^ 3 - p ^ 4) * Real.exp (-slack / (4 * slot))
-        + (p ^ 2 - p ^ 3) * Real.exp (-slack / (2 * slot))
-        + (p - p ^ 2) * Real.exp (-slack / slot) := by
-  let x := Real.exp (-(slack / (8 * slot)))
-  have he : x = Real.exp (-slack / (8 * slot)) := by rw [neg_div]
-  have h2 : x ^ 2 = Real.exp (-slack / (4 * slot)) := by
-    unfold x
-    rw [← Real.exp_natCast_mul]
-    congr 1
-    push_cast
-    field_simp
-    ring
-  have h4 : x ^ 4 = Real.exp (-slack / (2 * slot)) := by
-    unfold x
-    rw [← Real.exp_natCast_mul]
-    congr 1
-    push_cast
-    field_simp
-    ring
-  have h8 : x ^ 8 = Real.exp (-slack / slot) := by
-    unfold x
-    rw [← Real.exp_natCast_mul]
-    congr 1
-    push_cast
-    field_simp
-  rw [← he, ← h2, ← h4, ← h8]
-  unfold retryDelayMass
-  rw [show WorldPrior.retryLimit (K := ℝ) = 4 from rfl]
-  dsimp only
-  rw [show (2 : ℤ) ^ 3 = 8 by norm_num]
-  rw [show (sQ 8 1 : ℝ) = 8 by change ((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 8; norm_num]
-  change p * (1 - p) * (((x*x)*(x*x))*((x*x)*(x*x)) +
-    p * ((x*x)*(x*x) + p * (x*x + p*x))) = _
-  ring
+section DelaySeries
+omit pop
 
-/-- A longest-slot forecast charges at least the exhausted tail in
-excess. Shorter successful retries reduce the charge further. This
-orders forecasts at fixed inputs, not the resulting playback costs. -/
+-- A successful retry k+1 has backoff 2^k. Keep the expansion local to
+-- the proof so the shared evaluator still needs only one exponential.
+private def delaySum (p t h : ℝ) : ℕ → ℝ
+  | 0 => 0
+  | n + 1 => delaySum p t h n +
+      (p^(n+1) - p^(n+2)) * Real.exp (-h / (2^n * t))
+
+private theorem delaySum_nonneg {p : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) (t h : ℝ) (n : ℕ) :
+    0 ≤ delaySum p t h n := by
+  induction n with
+  | zero => exact le_rfl
+  | succ n ih =>
+    exact add_nonneg ih (mul_nonneg
+      (sub_nonneg.mpr (pow_le_pow_of_le_one hp hu (Nat.le_succ _))) (Real.exp_pos _).le)
+
+private theorem series_extend (p x : ℝ) (n : ℕ) :
+    (retrySeries p x (n+1)).1 = (retrySeries p (x*x) n).1 ∧
+    (retrySeries p x (n+1)).2 = (retrySeries p (x*x) n).2 + p^(n+1)*x := by
+  induction n with
+  | zero =>
+    change x*x = x*x ∧ x*x + p*x = x*x + p^1*x
+    rw [pow_one]
+    exact ⟨rfl,rfl⟩
+  | succ n ih =>
+    let a := retrySeries p x (n+1)
+    let b := retrySeries p (x*x) n
+    change a.1 = b.1 ∧ a.2 = b.2 + p^(n+1)*x at ih
+    change a.1*a.1 = b.1*b.1 ∧ a.1*a.1 + p*a.2 = b.1*b.1 + p*b.2 + p^(n+2)*x
+    rw [ih.1, ih.2, pow_succ p (n+1)]
+    exact ⟨rfl, by ring⟩
+
+private theorem delaySum_series (p t h : ℝ) (n : ℕ) :
+    delaySum p t h (n+1) =
+      p*(1-p)*(retrySeries p (Real.exp (-h / (2^n*t))) n).2 := by
+  induction n with
+  | zero =>
+    change 0 + (p^1-p^2) * Real.exp (-h / (2^0*t)) = p*(1-p)*Real.exp (-h / (2^0*t))
+    ring
+  | succ n ih =>
+    have hhalf : Real.exp (-h / (2^(n+1)*t)) * Real.exp (-h / (2^(n+1)*t)) =
+        Real.exp (-h / (2^n*t)) := by
+      rw [← Real.exp_add, pow_succ]
+      congr 1
+      ring
+    rw [delaySum, (series_extend ..).2, hhalf, ih, pow_succ p (n+2)]
+    ring
+
+private theorem delaySum_le {p t h : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) (ht : 0 < t)
+    (hh : 0 ≤ h) (m n : ℕ) (hn : n ≤ m) :
+    delaySum p t h n ≤ (p - p^(n+1)) * Real.exp (-h / (2^(m-1)*t)) := by
+  induction n with
+  | zero => simp only [delaySum, Nat.zero_add, pow_one, sub_self, zero_mul, le_refl]
+  | succ n ih =>
+    have hs : p^(n+2) ≤ p^(n+1) := pow_le_pow_of_le_one hp hu (Nat.le_succ (n+1))
+    have he : Real.exp (-h / (2^n*t)) ≤ Real.exp (-h / (2^(m-1)*t)) := by
+      rw [Real.exp_le_exp, neg_div, neg_div, neg_le_neg_iff]
+      exact div_le_div_of_nonneg_left hh (by positivity)
+        (mul_le_mul_of_nonneg_right (pow_le_pow_right₀ (by norm_num) (by omega)) ht.le)
+    rw [delaySum]
+    refine (add_le_add (ih (by omega)) (mul_le_mul_of_nonneg_left he (sub_nonneg.mpr hs))).trans ?_
+    exact le_of_eq (by ring)
+
+end DelaySeries
+
+private theorem retryDelayMass_eq (p t h : ℝ) :
+    retryDelayMass p t h = delaySum p t h pop.retryLimit := by
+  unfold retryDelayMass
+  cases pop.retryLimit with
+  | zero => rfl
+  | succ n =>
+    have hs : (sQ (2 ^ n) 1 : ℝ) = 2 ^ n := by
+      change (((2 : ℤ) ^ n : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = _
+      norm_num
+    rw [delaySum_series]
+    change p*(1-p)*(retrySeries p (Real.exp (-(h / (sQ (2^n) 1*t)))) n).2 = _
+    rw [hs, neg_div]
+
+/-- Charge each successful retry at the delay tail of the last permitted retry.
+When no retry is allowed the prefactor vanishes. -/
 theorem retryDelayMass_le_longest {p t h : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1)
     (ht : 0 < t) (hh : 0 ≤ h) :
-    retryDelayMass p t h ≤ (p - p^5) * Real.exp (-h / (8*t)) := by
-  have h2 : p^2 ≤ p := by simpa using pow_le_pow_of_le_one hp hu (show 1 ≤ 2 by decide)
-  have h3 : p^3 ≤ p^2 := pow_le_pow_of_le_one hp hu (by decide)
-  have h4 : p^4 ≤ p^3 := pow_le_pow_of_le_one hp hu (by decide)
-  let x := Real.exp (-h / (8*t))
-  have aux {s : ℝ} (hs : 0 < s) (hl : s ≤ 8*t) : Real.exp (-h / s) ≤ x := by
-    unfold x
-    rw [neg_div, neg_div]
-    exact Real.exp_le_exp.mpr (neg_le_neg (div_le_div_of_nonneg_left hh hs hl))
-  rw [retryDelayMass_eq p h ht]
-  calc
-    _ ≤ (p^4-p^5)*x + (p^3-p^4)*x + (p^2-p^3)*x + (p-p^2)*x :=
-      add_le_add (add_le_add (add_le_add le_rfl
-        (mul_le_mul_of_nonneg_left (aux (by positivity) (by linarith)) (sub_nonneg.mpr h4)))
-        (mul_le_mul_of_nonneg_left (aux (by positivity) (by linarith)) (sub_nonneg.mpr h3)))
-        (mul_le_mul_of_nonneg_left (aux ht (by linarith)) (sub_nonneg.mpr h2))
-    _ = (p-p^5)*x := by ring
+    retryDelayMass p t h ≤
+      (p - p^(pop.retryLimit+1)) * Real.exp (-h / (2^(pop.retryLimit-1)*t)) := by
+  rw [retryDelayMass_eq]
+  exact delaySum_le hp hu ht hh _ _ le_rfl
+
+private theorem bandSum_integral {p t h : ℝ} (hp : 0 < p) (hu : p < 1) (ht : 0 < t)
+    (hh : 0 ≤ h) (n : ℕ) (hn : n ≤ pop.retryLimit) :
+    (∫⁻ e, ENNReal.ofReal (bandSum p
+      (fun u => decide (h < macRetryBackoff p u * t * max 0 e)) n) ∂unitExp) =
+    ENNReal.ofReal (delaySum p t h n) := by
+  induction n with
+  | zero =>
+    simp only [bandSum_zero, bandValue, backoff_first hp.le hu.le le_rfl, zero_mul,
+      decide_eq_true_eq, ite_eq_right (not_lt.mpr hh), ENNReal.ofReal_zero,
+      lintegral_zero, delaySum]
+  | succ n ih =>
+    have hpow : p^(n+2) < p^(n+1) := by
+      rw [pow_succ p (n+1)]
+      exact mul_lt_of_lt_one_right (pow_pos hp _) hu
+    have hb := backoff_band hp.le hu.le hn le_rfl hpow
+    have he (e : ℝ) :
+        let f := fun u => decide (h < macRetryBackoff p u * t * max 0 e)
+        ENNReal.ofReal (bandSum p f (n+1)) = ENNReal.ofReal (bandSum p f n)
+          + lateBand (p^(n+1)-p^(n+2)) (2^n*t) h e := by
+      intro f
+      have hval : 0 ≤ bandValue f (p^(n+1)) (p^(n+2)) := by
+        unfold bandValue
+        split
+        · exact sub_nonneg.mpr hpow.le
+        · exact le_rfl
+      rw [bandSum_step, ENNReal.ofReal_add (bandSum_nonneg hp.le hu.le _ _) hval]
+      unfold f
+      rw [lateBand_eq ht hh e _ _ (by rw [hb]; positivity), hb]
+    simp_rw [he]
+    have hw := sub_nonneg.mpr hpow.le
+    rw [lintegral_add_right _ (measurable_lateBand ..), ih (by omega),
+      lateBand_integral hw (by positivity) hh,
+      ← ENNReal.ofReal_add (delaySum_nonneg hp.le hu.le t h n) (mul_nonneg hw (Real.exp_pos _).le)]
+    rfl
 
 /-- Integrating the same retry test used to price repairs gives the
 single-exponential forecast, discounted for independent drops. -/
@@ -1955,53 +2075,11 @@ theorem retryDelayMass_integral {p d t h : ℝ} (hp : 0 < p) (hu : p < 1)
     (∫⁻ e, ENNReal.ofReal (retryMass p d
         (fun u => decide (h < macRetryBackoff p u * t * max 0 e))) ∂unitExp) =
       ENNReal.ofReal ((1-d) * retryDelayMass p t h) := by
-  have hs (k : ℕ) : p^(k+1) < p^k := by
-    rw [pow_succ]
-    exact mul_lt_of_lt_one_right (pow_pos hp _) hu
-  have h2 : p^2 < p := by simpa using hs 1
-  have h3 : p^3 < p^2 := hs 2
-  have h4 : p^4 < p^3 := hs 3
-  have h5 : p^5 < p^4 := hs 4
-  have b1 : macRetryBackoff p p = 0 := by
-    simp [ProofPrior.backoff_eq, not_lt.mpr h2.le, not_lt.mpr (h3.trans h2).le,
-      not_lt.mpr (h4.trans (h3.trans h2)).le]
-  have b2 : macRetryBackoff p (p^2) = 1 := by
-    simp [ProofPrior.backoff_eq, h2, not_lt.mpr h3.le, not_lt.mpr (h4.trans h3).le]
-  have b3 : macRetryBackoff p (p^3) = 2 := by simp [ProofPrior.backoff_eq, h3, not_lt.mpr h4.le]
-  have b4 : macRetryBackoff p (p^4) = 4 := by simp [ProofPrior.backoff_eq, h4]
-  have b5 : macRetryBackoff p (p^5) = 8 := by simp [ProofPrior.backoff_eq, h5]
-  have he (e : ℝ) :
-      ENNReal.ofReal (retryMass p d (fun u => decide (h < macRetryBackoff p u * t * max 0 e))) =
-        ENNReal.ofReal (1-d) * (lateBand (p - p^2) t h e + lateBand (p^2 - p^3) (2*t) h e +
-          lateBand (p^3 - p^4) (4*t) h e + lateBand (p^4 - p^5) (8*t) h e) := by
-    let f := fun u => decide (h < macRetryBackoff p u * t * max 0 e)
-    have h0 : bandValue f 1 p = 0 := by simp [f, bandValue, b1, not_lt.mpr hh]
-    have hn {a b : ℝ} (hab : b < a) : 0 ≤ bandValue f a b := by
-      unfold bandValue; split; exact sub_nonneg.mpr hab.le; exact le_rfl
-    rw [retryMass_bands, h0, zero_add, ENNReal.ofReal_mul (sub_nonneg.mpr hd),
-      ENNReal.ofReal_add (add_nonneg (add_nonneg (hn h2) (hn h3)) (hn h4)) (hn h5),
-      ENNReal.ofReal_add (add_nonneg (hn h2) (hn h3)) (hn h4), ENNReal.ofReal_add (hn h2) (hn h3),
-      lateBand_eq (p := p) ht hh e p (p^2) (by rw [b2]; norm_num),
-      lateBand_eq (p := p) ht hh e (p^2) (p^3) (by rw [b3]; norm_num),
-      lateBand_eq (p := p) ht hh e (p^3) (p^4) (by rw [b4]; norm_num),
-      lateBand_eq (p := p) ht hh e (p^4) (p^5) (by rw [b5]; norm_num), b2, b3, b4, b5, one_mul]
-  simp_rw [he]
-  rw [lintegral_const_mul' _ _ (by finiteness),
-    lintegral_add_right _ (measurable_lateBand ..), lintegral_add_right _ (measurable_lateBand ..),
-    lintegral_add_right _ (measurable_lateBand ..),
-    lateBand_integral (sub_nonneg.mpr h2.le) ht hh,
-    lateBand_integral (sub_nonneg.mpr h3.le) (by positivity) hh,
-    lateBand_integral (sub_nonneg.mpr h4.le) (by positivity) hh,
-    lateBand_integral (sub_nonneg.mpr h5.le) (by positivity) hh,
-    retryDelayMass_eq p h ht, ENNReal.ofReal_mul (sub_nonneg.mpr hd)]
-  have h₁ := mul_nonneg (sub_nonneg.mpr h2.le) (Real.exp_pos (-h / t)).le
-  have h₂ := mul_nonneg (sub_nonneg.mpr h3.le) (Real.exp_pos (-h / (2*t))).le
-  have h₃ := mul_nonneg (sub_nonneg.mpr h4.le) (Real.exp_pos (-h / (4*t))).le
-  have h₄ := mul_nonneg (sub_nonneg.mpr h5.le) (Real.exp_pos (-h / (8*t))).le
-  rw [← ENNReal.ofReal_add h₁ h₂, ← ENNReal.ofReal_add (add_nonneg h₁ h₂) h₃,
-    ← ENNReal.ofReal_add (add_nonneg (add_nonneg h₁ h₂) h₃) h₄]
-  congr 2
-  ring
+  change (∫⁻ e, ENNReal.ofReal ((1-d) * bandSum p
+    (fun u => decide (h < macRetryBackoff p u * t * max 0 e)) pop.retryLimit) ∂unitExp) = _
+  simp_rw [ENNReal.ofReal_mul (sub_nonneg.mpr hd)]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, bandSum_integral hp hu ht hh _ le_rfl,
+    retryDelayMass_eq]
 
 end Retries
 
@@ -2117,7 +2195,7 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
   (hk : TightKnobsValid kn) (r : Fin R) (b q : ℕ)
 
 /-- A symbol authorized to leave at q, even when the network loses it. -/
-def offered (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (i : ℕ) : Prop :=
+def offered [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (i : ℕ) : Prop :=
   let σ := unifiedTightSolution dep la c kn
   let w := unifiedWorld dep p
   let k := DerivedParams.fecKPos (tightParamsOfDeployment dep la c kn)
@@ -2129,7 +2207,7 @@ def offered (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (i : ℕ) : Prop :=
 omit [Fintype H] in
 /-- A directed packet ordinal identifies at most one authorized symbol,
 including when a batch interleaves multiple destinations. -/
-theorem offered_unique (kn : TightKnobs ℝ) (p : UnifiedSpace H R) {i i' : ℕ}
+theorem offered_unique [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (p : UnifiedSpace H R) {i i' : ℕ}
     (hi : offered dep la c r b q kn p i) (hi' : offered dep la c r b q kn p i') : i = i' := by
   let σ := unifiedTightSolution dep la c kn
   let w := unifiedWorld dep p
@@ -2163,7 +2241,7 @@ theorem offered_unique (kn : TightKnobs ℝ) (p : UnifiedSpace H R) {i i' : ℕ}
   obtain rfl : s = s' := (Prod.mk.inj (Prod.mk.inj (Option.some.inj (hs.symm.trans hs'))).2).2
   exact (CodedSend.fec.inj (ha.symm.trans ha')).2
 
-theorem measurable_offered (kn : TightKnobs ℝ) (i : ℕ) :
+theorem measurable_offered [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (i : ℕ) :
     MeasurableSet {p | offered dep la c r b q kn p i} := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -2175,10 +2253,10 @@ theorem measurable_offered (kn : TightKnobs ℝ) (i : ℕ) :
     (unifiedTightSolution_codedMeasurable dep la c kn) n l code
   exact (hn (measurableSet_singleton q)).inter hc
 
-def sendInstant (kn : TightKnobs ℝ) (p : UnifiedSpace H R) :=
+def sendInstant [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (p : UnifiedSpace H R) :=
   issuedAt (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la dep.sender (dep.host r) q
 
-def packetTimely (p : UnifiedSpace H R) : Prop :=
+def packetTimely [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : Prop :=
   let cfg := AlgConfig.ofDeployment dep
   let tp := tightParamsOfDeployment dep la c kn
   let w := unifiedWorld dep p
@@ -2186,15 +2264,15 @@ def packetTimely (p : UnifiedSpace H R) : Prop :=
     physicalDelay cfg tp r (w.source.capture (b * cfg.capBlock)) t ≤ physicalPrice dep la c hk p r b
 
 /-- The prefix strictly before q is empty at ordinal zero. -/
-def timelyBefore (p : UnifiedSpace H R) (i : ℕ) : Prop :=
+def timelyBefore [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (i : ℕ) : Prop :=
   0 < q ∧ timelyThrough dep la c hk r b p (q-1) i
 
-def recoveredBefore (p : UnifiedSpace H R) : Prop :=
+def recoveredBefore [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : Prop :=
   let tp := tightParamsOfDeployment dep la c kn
   (repair (DerivedParams.fecKPos tp) tp.fecParities b fun i =>
     decide (timelyBefore dep la c hk r b q p i)).isSome
 
-theorem recoveredBefore_iff (p : UnifiedSpace H R) :
+theorem recoveredBefore_iff [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     (∃ j, j < q ∧ recoveredThrough dep la c hk r b p j) ↔
       recoveredBefore dep la c hk r b q p := by
   by_cases hq : 0 < q
@@ -2211,13 +2289,13 @@ theorem recoveredBefore_iff (p : UnifiedSpace H R) :
 
 /-- This next symbol, if timely, would turn an unrecovered block into
 a recovered block. The test excludes duplicates and excess parity. -/
-def pivotal (p : UnifiedSpace H R) : Prop :=
+def pivotal [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : Prop :=
   let tp := tightParamsOfDeployment dep la c kn
   ¬recoveredBefore dep la c hk r b q p ∧
     (repair (DerivedParams.fecKPos tp) tp.fecParities b fun i =>
       decide (timelyBefore dep la c hk r b q p i ∨ offered dep la c r b q kn p i)).isSome
 
-private theorem through_succ (p : UnifiedSpace H R) (i : ℕ) :
+private theorem through_succ [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (i : ℕ) :
     timelyThrough dep la c hk r b p q i ↔
       timelyBefore dep la c hk r b q p i ∨
         offered dep la c r b q kn p i ∧ packetTimely dep la c hk r b q p := by
@@ -2236,7 +2314,7 @@ private theorem through_succ (p : UnifiedSpace H R) (i : ℕ) :
     rw [← h,issuedAt_eq _ _ _ _ _ hs] at hd
     exact hd
 
-theorem firstRepair_iff (p : UnifiedSpace H R) :
+theorem firstRepair_iff [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     firstRepair dep la c hk r b p q ↔
       pivotal dep la c hk r b q p ∧ packetTimely dep la c hk r b q p := by
   rw [firstRepair,recoveredBefore_iff]
@@ -2253,7 +2331,7 @@ theorem firstRepair_iff (p : UnifiedSpace H R) :
     funext fun i => propext (hr i)
   simp only [recoveredThrough,recoveredBefore,hf,h,and_false,and_not_self]
 
-private theorem pivotal_offer (p : UnifiedSpace H R) (h : pivotal dep la c hk r b q p) :
+private theorem pivotal_offer [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (h : pivotal dep la c hk r b q p) :
     ∃ i, offered dep la c r b q kn p i := by
   by_contra he
   have hn (i) : ¬offered dep la c r b q kn p i := fun hi => he ⟨i,hi⟩
@@ -2266,7 +2344,7 @@ variable (θ : HyperSpace H R) {ω ω' : DynSpace H R}
 
 include heq in
 omit [Fintype H] in
-private theorem transfer_decision (kn : TightKnobs ℝ) (n l : ℕ)
+private theorem transfer_decision [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (n l : ℕ)
     (h : numberAt (unifiedTightSolution dep la c kn) (unifiedWorld dep (θ,ω))
       la dep.sender (dep.host r) n l ≤ q) :
     let σ := unifiedTightSolution dep la c kn
@@ -2290,7 +2368,7 @@ private theorem transfer_decision (kn : TightKnobs ℝ) (n l : ℕ)
 
 include heq in
 omit [Fintype H] in
-private theorem transfer_offer (kn : TightKnobs ℝ) (i : ℕ)
+private theorem transfer_offer [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (i : ℕ)
     (h : offered dep la c r b q kn (θ,ω) i) :
     offered dep la c r b q kn (θ,ω') i ∧
       sendInstant dep la c r q kn (θ,ω) = sendInstant dep la c r q kn (θ,ω') := by
@@ -2305,7 +2383,7 @@ private theorem transfer_offer (kn : TightKnobs ℝ) (i : ℕ)
   exact ht
 
 include heq in
-theorem transfer_earlier (hq : 0 < q)
+theorem transfer_earlier [population : WorldPrior ℝ] [TimingSupport population] (hq : 0 < q)
     (hprice : physicalPrice dep la c hk (θ,ω) r b = physicalPrice dep la c hk (θ,ω') r b)
     (i : ℕ) (h : timelyThrough dep la c hk r b (θ,ω) (q-1) i) :
     timelyThrough dep la c hk r b (θ,ω') (q-1) i := by
@@ -2320,7 +2398,7 @@ theorem transfer_earlier (hq : 0 < q)
   exact ⟨n,l,hn.ge.trans hle,⟨m,s,hs,ha⟩,t,hd,ht⟩
 
 include heq in
-private theorem transfer_pivotal
+private theorem transfer_pivotal [population : WorldPrior ℝ] [TimingSupport population]
     (hp : physicalPrice dep la c hk (θ,ω) r b = physicalPrice dep la c hk (θ,ω') r b) :
     pivotal dep la c hk r b q (θ,ω) ↔ pivotal dep la c hk r b q (θ,ω') := by
   have hrev := fun d hd => (heq d hd).symm
@@ -2356,15 +2434,16 @@ theorem redraw_off (u v : ℝ) {m : ℕ} (hm : m ≤ q) (d : DynCoord H R)
   have hb : d ≠ .pktDropU i j q := by rintro rfl; exact hd ⟨rfl,rfl,hm⟩
   simp only [redrawPacket,redrawCoordinate,Function.update_of_ne hb,Function.update_of_ne ha]
 
-private theorem macRateAt_valid : macRateAt dep p i j s ∈ Set.Icc (0 : ℝ) 1 := by
-  have hm (a : ℝ) : (3/5 * sigmoid a) ∈ Set.Icc (0 : ℝ) 1 :=
-    ⟨mul_nonneg (by norm_num) (sigmoid_pos a).le,by linarith only [sigmoid_lt_one a]⟩
-  exact hm _
+private theorem macRateAt_valid [population : WorldPrior ℝ] [support : TimingSupport population] :
+    macRateAt dep p i j s ∈ Set.Ioo (0 : ℝ) 1 := by
+  have hc := support.fractions population.failureCap (by simp [WorldPrior.fractions])
+  exact ⟨mul_pos hc.1 (sigmoid_pos _),
+    (mul_le_of_le_one_right hc.1.le (sigmoid_lt_one _).le).trans_lt hc.2⟩
 
-def retryObservation (u v : ℝ) : Time :=
+def retryObservation [WorldPrior ℝ] (u v : ℝ) : Time :=
   observed (extractHyper p.1) (extractDyn (redrawPacket p i j q u v).2) dep i j s q
 
-private theorem retryObservation_eq (u v u' v' : ℝ)
+private theorem retryObservation_eq [WorldPrior ℝ] (u v u' v' : ℝ)
     (h : macRetryBackoff (macRateAt dep p i j s) u = macRetryBackoff (macRateAt dep p i j s) u') :
     retryObservation dep p i j q s u v = retryObservation dep p i j q s u' v' := by
   have he (a b : ℝ) (d : DynCoord H R) (hd : ¬ isLinkPktCoordGe i j q d) :
@@ -2452,21 +2531,21 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
 
 /-- Time available at handover under the sender's committed price.
 An overrun here uses the retry delay alone, before any repair credit. -/
-def retrySlack (p : UnifiedSpace H R) : ℝ :=
+def retrySlack [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let src := (unifiedWorld dep p).source
   max 0 (physicalPrice dep la c hk p r b -
     physicalDelay cfg (tightParamsOfDeployment dep la c kn) r
       (src.capture (b * cfg.capBlock)) (src.handed b))
 
-def retryOverrun (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def retryOverrun [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if originalSelected dep la c hk r b q T p then
     if slotLoss dep la c hk r b q T p = 1 then 0 else
       if retrySlack dep la c hk r b p < macDelayAtSend dep dep.sender (dep.host r) q p
         ((unifiedWorld dep p).source.handed b) then 1 else 0
   else 0
 
-def retryOverrunRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def retryOverrunRisk [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
   let i := dep.sender
   let j := dep.host r
   let s := (unifiedWorld dep p).source.handed b
@@ -2477,7 +2556,7 @@ def retryOverrunRisk (p : UnifiedSpace H R) : ℝ≥0∞ :=
         (macSlotAt p i j s) (retrySlack dep la c hk r b p))
   else 0
 
-private theorem measurable_retryOverrun : Measurable (retryOverrun dep la c hk r b q T) := by
+private theorem measurable_retryOverrun [population : WorldPrior ℝ] [TimingSupport population] : Measurable (retryOverrun dep la c hk r b q T) := by
   let cfg := AlgConfig.ofDeployment dep
   let tp := tightParamsOfDeployment dep la c kn
   have hw := unifiedWorld_measurableWorld dep
@@ -2493,7 +2572,7 @@ private theorem measurable_retryOverrun : Measurable (retryOverrun dep la c hk r
       measurable_const (Measurable.ite (measurableSet_lt hs hm) measurable_const measurable_const))
     measurable_const
 
-private theorem refresh_overrun (p : UnifiedSpace H R) (e u v : ℝ) :
+private theorem refresh_overrun [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (e u v : ℝ) :
     let i := dep.sender
     let j := dep.host r
     let s := (unifiedWorld dep p).source.handed b
@@ -2547,7 +2626,7 @@ private theorem refresh_overrun (p : UnifiedSpace H R) (e u v : ℝ) :
     cases (x.sample u v).isSome <;> simp
   · rw [ite_eq_right h, ite_eq_right h]
 
-private theorem average_retryOverrun (p : UnifiedSpace H R) :
+private theorem average_retryOverrun [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     let i := dep.sender
     let j := dep.host r
     averageCoordinate (.pktMacExp i j q) (averageCoordinate (.pktMacU i j q)
@@ -2581,25 +2660,23 @@ private theorem average_retryOverrun (p : UnifiedSpace H R) :
       cases ho : x.outage <;> simp [LossInputs.sample, packetLoss, ho, hs]
     obtain ⟨ho',hs⟩ := Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr ho)
     have hd : x.drop ∈ Set.Icc (0 : ℝ) 1 := (inputs_valid dep p i j s).2
-    have hp : 0 < m := mul_pos (by prior_values; norm_num) (sigmoid_pos _)
-    have hu : m < 1 := (mul_lt_mul_of_pos_left (sigmoid_lt_one _)
-      (by norm_num : (0 : ℝ) < 3/5)).trans (by norm_num)
+    obtain ⟨hp, hu⟩ : m ∈ Set.Ioo (0 : ℝ) 1 := macRateAt_valid ..
     have ht : 0 < t := PathSample.logNorm_pos _ _ _
     have hh : 0 ≤ h := le_max_left _ _
     rw [ite_eq_right ho, ← retryDelayMass_integral hp hu hd.2 ht hh]
     refine lintegral_congr fun e => ?_
     rw [← retryMass_integral ⟨hp.le,hu.le⟩ hd _ (fun u v huv => by rw [huv])]
     refine lintegral_congr fun u => lintegral_congr fun v => ?_
-    change (if (packetLoss x.outage x.storm (decide (u < m^5)) (decide (v < x.drop))).isSome
+    change (if (packetLoss x.outage x.storm (decide (u < m^(WorldPrior.retryLimit (K := ℝ) + 1))) (decide (v < x.drop))).isSome
       then (0 : ℝ≥0∞) else _) = _
-    by_cases hm : u < m^5 <;> by_cases hv : v < x.drop <;> simp [packetLoss, ho', hs, hm, hv]
+    by_cases hm : u < m^(WorldPrior.retryLimit (K := ℝ) + 1) <;> by_cases hv : v < x.drop <;> simp [packetLoss, ho', hs, hm, hv]
   · simp [ha]
 
 /-- Unconditional cost in packet units of lost originals and disjoint
 retry overruns. The price and the packet number are chosen by the live
 sender. Loss includes exhaustion, outage, storms and independent drops.
 The retry term charges only packets surviving all of them. -/
-theorem lintegral_loss_add_retryOverrun :
+theorem lintegral_loss_add_retryOverrun [population : WorldPrior ℝ] [TimingSupport population] :
     (∫⁻ p, slotLoss dep la c hk r b q T p + retryOverrun dep la c hk r b q T p ∂unifiedMeasure) =
     ∫⁻ p, slotRisk dep la c hk r b q T p + retryOverrunRisk dep la c hk r b q T p ∂unifiedMeasure := by
   have hm := measurable_retryOverrun dep la c hk r b q T
@@ -2611,7 +2688,7 @@ theorem lintegral_loss_add_retryOverrun :
   rw [lintegral_avg _ (measurable_avg _ (measurable_avg _ hm)),
     lintegral_avg _ (measurable_avg _ hm), lintegral_avg _ hm]
 
-private theorem retryOverrun_failed (p : UnifiedSpace H R)
+private theorem retryOverrun_failed [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R)
     (he : retryOverrun dep la c hk r b q T p ≠ 0) :
     (originalFailure dep la c hk p r b (physicalPrice dep la c hk p r b)).isSome := by
   let i := dep.sender
@@ -2663,7 +2740,7 @@ private theorem retryOverrun_failed (p : UnifiedSpace H R)
 /-- Exact split at each original send. The remaining term retains late
 deliveries with shorter retries. Give back all modeled failures saved by
 a timely copy or a full-rank group, even if the repair depends on the loss. -/
-theorem lintegral_selectedLate_retry_balance :
+theorem lintegral_selectedLate_retry_balance [population : WorldPrior ℝ] [TimingSupport population] :
     let late := fun p => if originalSelected dep la c hk r b q T p then
       ((physicalLate dep la c hk p r b (physicalPrice dep la c hk p r b)).toNat : ℝ≥0∞) else 0
     let debit := fun p => slotLoss dep la c hk r b q T p + retryOverrun dep la c hk r b q T p
@@ -2709,7 +2786,7 @@ section LocalCredit
 open PathSample
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
-private theorem refreshed_delivery (dep : Deployment H R) (p : UnifiedSpace H R)
+private theorem refreshed_delivery [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (p : UnifiedSpace H R)
     (i j : H) (q : ℕ) (s u v : ℝ) :
     (unifiedWorld dep (redrawPacket p i j q u v)).network.deliver i j s q =
       if ((lossInputsAt dep p i j s).sample u v).isSome then none
@@ -2736,7 +2813,7 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
 
 omit [Fintype H] in
 /-- A packet's own MAC and drop draws cannot determine its symbol. -/
-theorem refreshed_offer (kn : TightKnobs ℝ) (i : ℕ) (u v : ℝ) :
+theorem refreshed_offer [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (i : ℕ) (u v : ℝ) :
     offered dep la c r b q kn (redrawPacket p dep.sender (dep.host r) q u v) i ↔
       offered dep la c r b q kn p i := by
   have he := redraw_off p dep.sender (dep.host r) q u v le_rfl
@@ -2745,7 +2822,7 @@ theorem refreshed_offer (kn : TightKnobs ℝ) (i : ℕ) (u v : ℝ) :
 
 /-- Refreshing the selected packet or any later one preserves both
 the choice of original and its committed deadline. -/
-theorem refreshed_selection (hj : j ≤ q) (u v : ℝ) :
+theorem refreshed_selection [population : WorldPrior ℝ] [TimingSupport population] (hj : j ≤ q) (u v : ℝ) :
     let z := redrawPacket p dep.sender (dep.host r) q u v
     (originalSelected dep la c hk r b j T p ↔ originalSelected dep la c hk r b j T z) ∧
       (originalSelected dep la c hk r b j T p →
@@ -2757,7 +2834,7 @@ theorem refreshed_selection (hj : j ≤ q) (u v : ℝ) :
   obtain ⟨hsel,hprice⟩ := selection_off_packet dep la c hk r b j T p he
   exact ⟨hsel.symm, fun h => (hprice h).symm⟩
 
-theorem earlier_loss (hj : j < q) (u v : ℝ) :
+theorem earlier_loss [population : WorldPrior ℝ] [TimingSupport population] (hj : j < q) (u v : ℝ) :
     let z := redrawPacket p dep.sender (dep.host r) q u v
     slotLoss dep la c hk r b j T z = slotLoss dep la c hk r b j T p ∧
       (slotLoss dep la c hk r b j T p = 1 →
@@ -2790,20 +2867,20 @@ theorem earlier_loss (hj : j < q) (u v : ℝ) :
 
 /-- Test one backoff against this particular block's command. The
 retry, jitter and receiver-pause clocks use their original coordinates. -/
-def retryOnTime (s u : ℝ) : Bool :=
+def retryOnTime [population : WorldPrior ℝ] [TimingSupport population] (s u : ℝ) : Bool :=
   let cfg := AlgConfig.ofDeployment dep
   let tp := tightParamsOfDeployment dep la c kn
   decide (physicalDelay cfg tp r ((unifiedWorld dep p).source.capture (b * cfg.capBlock))
     (retryObservation dep p dep.sender (dep.host r) q s u 1) ≤ physicalPrice dep la c hk p r b)
 
-theorem slotLoss_cases :
+theorem slotLoss_cases [population : WorldPrior ℝ] [TimingSupport population] :
     slotLoss dep la c hk r b j T p = 0 ∨ slotLoss dep la c hk r b j T p = 1 := by
   unfold slotLoss
   split_ifs <;> simp
 
 /-- On fixing the price, only the current channel outcome remains
 random in this first-recovery event under a two-coordinate refresh. -/
-theorem refreshed_first (u v : ℝ)
+theorem refreshed_first [population : WorldPrior ℝ] [TimingSupport population] (u v : ℝ)
     (hprice : physicalPrice dep la c hk p r b =
       physicalPrice dep la c hk (redrawPacket p dep.sender (dep.host r) q u v) r b) :
     let s := sendInstant dep la c r q kn p
@@ -2834,7 +2911,7 @@ theorem refreshed_first (u v : ℝ)
     simp only [hpv,hpiv.mp hpv,ht]
   simp [hpv,mt hpiv.mpr hpv]
 
-private theorem refreshed_recovery (hj : j < q) (u v : ℝ) :
+private theorem refreshed_recovery [population : WorldPrior ℝ] [TimingSupport population] (hj : j < q) (u v : ℝ) :
     let s := sendInstant dep la c r q kn p
     let x := lossInputsAt dep p dep.sender (dep.host r) s
     recoveryEvent dep la c hk r b T j q (redrawPacket p dep.sender (dep.host r) q u v) =
@@ -2857,14 +2934,14 @@ private theorem refreshed_recovery (hj : j < q) (u v : ℝ) :
 /-- The per-packet probability used in the evaluator. Keep time and
 the whole network path fixed, then test each retry band against the
 actual receiver pause and sender price. -/
-def timelyMass : ℝ :=
+def timelyMass [population : WorldPrior ℝ] [TimingSupport population] : ℝ :=
   let s := sendInstant dep la c r q kn p
   let x := lossInputsAt dep p dep.sender (dep.host r) s
   if x.outage || x.storm then 0 else
     retryMass (macRateAt dep p dep.sender (dep.host r) s) x.drop
       (retryOnTime dep la c hk r b q p s)
 
-theorem timelyMass_eq :
+theorem timelyMass_eq [population : WorldPrior ℝ] [TimingSupport population] :
     let s := sendInstant dep la c r q kn p
     let x := lossInputsAt dep p dep.sender (dep.host r) s
     (∫⁻ u, ∫⁻ v, if (x.sample u v).isSome then (0 : ℝ≥0∞)
@@ -2873,7 +2950,7 @@ theorem timelyMass_eq :
   intro s x
   let m := macRateAt dep p dep.sender (dep.host r) s
   let f := retryOnTime dep la c hk r b q p s
-  have hm : m ∈ Set.Icc (0 : ℝ) 1 := macRateAt_valid ..
+  have hm : m ∈ Set.Ioo (0 : ℝ) 1 := macRateAt_valid ..
   have hd : x.drop ∈ Set.Icc (0 : ℝ) 1 := (inputs_valid dep p dep.sender (dep.host r) s).2
   change _ = ENNReal.ofReal (if x.outage || x.storm then 0 else retryMass m x.drop f)
   by_cases h : x.outage || x.storm
@@ -2886,16 +2963,16 @@ theorem timelyMass_eq :
     unfold f retryOnTime
     dsimp only
     rw [retryObservation_eq dep p dep.sender (dep.host r) q s u 1 v 1 he]
-  rw [ite_eq_right h,← retryMass_integral hm hd f hf]
+  rw [ite_eq_right h,← retryMass_integral ⟨hm.1.le,hm.2.le⟩ hd f hf]
   refine lintegral_congr fun u => lintegral_congr fun v => ?_
-  change (if (packetLoss x.outage x.storm (decide (u < m^5)) (decide (v < x.drop))).isSome
+  change (if (packetLoss x.outage x.storm (decide (u < m^(WorldPrior.retryLimit (K := ℝ) + 1))) (decide (v < x.drop))).isSome
     then (0 : ℝ≥0∞) else if f u then 1 else 0) = _
-  by_cases hu : u < m^5 <;> by_cases hv : v < x.drop <;> simp [packetLoss,ho,hs,hu,hv]
+  by_cases hu : u < m^(WorldPrior.retryLimit (K := ℝ) + 1) <;> by_cases hv : v < x.drop <;> simp [packetLoss,ho,hs,hu,hv]
 
 /-- A later packet earns its timely mass exactly when it would be the
 first repair of a lost original. No further simulation of a changed
 controller is needed. Earlier group rank is retained as realized. -/
-theorem recoveryMass_eq :
+theorem recoveryMass_eq [population : WorldPrior ℝ] [TimingSupport population] :
     recoveryMass dep la c hk r b T j q p =
       if j < q then
         if slotLoss dep la c hk r b j T p = 1 ∧ pivotal dep la c hk r b q p then
@@ -2916,12 +2993,12 @@ theorem recoveryMass_eq :
 
 /-- Single-run credit at one issued original. Once a block can be
 decoded, all later attempts cease earning credit. -/
-def repairAtOriginal : ℝ≥0∞ :=
+def repairAtOriginal [population : WorldPrior ℝ] [TimingSupport population] : ℝ≥0∞ :=
   ∑' q, if j < q then
     if pivotal dep la c hk r b q p then ENNReal.ofReal (timelyMass dep la c hk r b q p) else 0
   else if firstRepair dep la c hk r b p q then 1 else 0
 
-private theorem recovery_of_slot :
+private theorem recovery_of_slot [population : WorldPrior ℝ] [TimingSupport population] :
     (∑' q, recoveryMass dep la c hk r b T j q p) =
       if slotLoss dep la c hk r b j T p = 1 then repairAtOriginal dep la c hk r b j p else 0 := by
   rcases slotLoss_cases dep la c hk r b T j p with h | h
@@ -2931,7 +3008,7 @@ private theorem recovery_of_slot :
 /-- Reduce the prior integrand to the handovers and lost originals
 on this realization. The only repeated tests are the retry intervals
 of the authorized attempts which could complete the repair. -/
-theorem averagedRepairFrames_eq :
+theorem averagedRepairFrames_eq [population : WorldPrior ℝ] [TimingSupport population] :
     averagedRepairFrames dep la c hk r T p =
       (AlgConfig.ofDeployment dep).capBlock * ∑ b ∈ handoversBefore dep p T,
         if originalLost dep la c hk r b p then

@@ -134,8 +134,8 @@ give the backlog cap `B`, regime-selection span `Wᵣ` and new-work span
 `Wᵢ` in seconds. The capture buffer and the last playback block extend
 the time for work to arrive after the last report mark has been chosen.
 The evaluator prints the squared envelope in ms² and its square root in ms.
-These are bounds on one timestamp error term. The full controller comparison
-still uses the historical population.
+These are bounds on one timestamp error term. Combining them with the
+other contributions to playback cost requires a common population.
 
 ### Outliers in a median window
 
@@ -525,8 +525,8 @@ a = kh/4
 min(exp(k), exp(k × sigmoid(c)) × (exp(a²/2) + a/2))
 ```
 
-This integrates the modulation coefficient. The remaining jitter
-window and controller comparisons still have historical assumptions.
+This integrates the modulation coefficient. The separate truncated
+jitter-window estimates still use historical assumptions.
 
 ### Startup and the silence comparison
 
@@ -617,8 +617,25 @@ of `exp(−x) sigmoid(x)^(n+1)`, which equals `1/n` for positive `n`.
 
 The [controller comparison](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean)
 uses this coefficient multiplied by the missed-frame weight and the repair
-cutoff. Relating the algorithm's selected packets to actual loss counts
-and bounding propagation in that comparison still use the historical law.
+cutoff. It covers selected packets, service and propagation for any
+supported population. Its long-run service term still depends on the
+controller’s behavior.
+
+For a packet with failure probability `p`, the uniform draw falls below
+`p^(n+1)` exactly on exhaustion. The first attempt succeeds on `[p,1)`.
+Successful retry `k+1` uses `[p^(k+2), p^(k+1))` for `0 ≤ k < n`.
+The [retry integration proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightRisk.lean)
+sums the intervals where the actual observation is timely. For slot
+duration `t > 0` and slack `h ≥ 0`, it also proves the probability of
+success after more than `h` seconds of retry delay before independent drops
+
+```text
+Σ (p^(k+1) − p^(k+2)) exp(−h / (2^k t)),   0 ≤ k < n.
+```
+
+The sum is zero for no retries. The shared evaluator computes the same
+sum from one exponential by squaring the tail probability for each shorter
+backoff. The two results use the same retry limit as the world.
 
 ### Scope of the remaining proofs
 
@@ -693,7 +710,7 @@ one speaker and a positive miss price. The decision losses still use
 |---|---|
 | [UnifiedWorldLower](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean) · `UnifiedCompared.nonGaugeFloor_le_leastExpectedCost` | Combines receiver overruns and remote delivery under any supported population. |
 | [UnifiedWorldGauge](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean) · `unified_longRun_gaugeAsym_lower` | A separate asymmetry comparison under its stated assumptions. Combining lower bounds requires controlling overlap. |
-| [UnifiedTightService](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean) · `unifiedTightSolution_excess_le_splitService` | Separates service charges and the comparator floor under the historical population. |
+| [UnifiedTightService](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean) · `unifiedTightSolution_excess_le_splitService` | Separates service charges and the comparator floor for any supported population. |
 | [Policy](../lean/Unisono/Bellman/Policy.lean) · `price_balance` | Splits the cost exactly into the best capped price, the initial policy restriction, sender and intervening decisions, remaining loss and cost above the cap. |
 | [Forecast](../lean/Unisono/Bellman/Forecast.lean) · `bayes_mse` and `memory_mse` | The conditional mean of a pair of policies' capped cost difference minimizes squared error given sender information. For a readout of retained state, the excess MSE splits into discarded information and readout error. |
 | [Settlement](../lean/Unisono/Bellman/Settlement.lean) · `remainingLoss_le_drain` and `allLosses_balance` | Bounds the remaining loss at a deterministic cutoff. Summing all decisions for a fixed horizon recovers the exact cost. |

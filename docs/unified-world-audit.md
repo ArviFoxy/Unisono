@@ -219,7 +219,13 @@ length comes from `outage.first` and `outage.logSd`. The complete
 [clock-shift comparison](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean)
 uses the same population for shifts, path densities and the asymmetry
 lower bound. The Lean audit rejects direct and indirect imports of the
-historical law in the specification outside the fixture modules. The separate service comparison still uses that law.
+historical law in the specification outside the fixture modules.
+
+The [packet service proof](theorems.md#packet-risk-at-release) averages
+losses and first recoveries at the transmission selected by the controller.
+It uses `failureCap` and `retryLimit` from the same population. Host,
+link, channel and application switch rates can all differ in the proof of
+the controller's revision prices.
 
 ## Historical audit at `8e3ed40`
 

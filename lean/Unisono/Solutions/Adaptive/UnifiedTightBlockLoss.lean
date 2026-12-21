@@ -4,9 +4,6 @@ public import Unisono.Solutions.Adaptive.CodedRecovery
 public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 import Unisono.Spec.Topologies
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # From physical receipts to delivery failures at playback
@@ -17,6 +14,8 @@ extra time. The two corrections compare the same set of alternatives,
 including the regulator's second position on resumption.
 -/
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Tight
 
@@ -138,7 +137,7 @@ variable [DecidableEq H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
 
 include hk in
-private theorem held_iff_first_frame (n j b : ℕ)
+private theorem held_iff_first_frame [population : WorldPrior ℝ] [TimingSupport population] (n j b : ℕ)
     (hj : j / (AlgConfig.ofDeployment dep).capBlock = b) :
     let σ := unifiedTightSolution dep la c kn
     let held := (σ.states (unifiedWorld dep p) la n).held (dep.host r)
@@ -152,7 +151,7 @@ private theorem held_iff_first_frame (n j b : ℕ)
 
 /-- The state at step n excludes that event. Earlier receipt times
 suffice and later times are impossible, with no assumption about ties. -/
-theorem blockReceipt_bounds (kn : TightKnobs ℝ) (w : World H R) (b n : ℕ)
+theorem blockReceipt_bounds [WorldPrior ℝ] (kn : TightKnobs ℝ) (w : World H R) (b n : ℕ)
     (ht : (unifiedTightSolution dep la c kn).eventTime w la n =
       (w.speaker r).asked (((unifiedTightSolution dep la c kn).states w la n).askedNext r)) :
     let σ := unifiedTightSolution dep la c kn
@@ -205,7 +204,7 @@ theorem blockReceipt_bounds (kn : TightKnobs ℝ) (w : World H R) (b n : ℕ)
 include hk in
 /-- A single receipt timestamp represents every frame in a block, even
 after a parity recovery or an eviction from the controller's cache. -/
-theorem demandAt_receipt_bounds (n sw : ℕ)
+theorem demandAt_receipt_bounds [population : WorldPrior ℝ] [TimingSupport population] (n sw : ℕ)
     (ht : (unifiedTightSolution dep la c kn).eventTime (unifiedWorld dep p) la n =
       ((unifiedWorld dep p).speaker r).asked
         (((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).askedNext r))
@@ -416,7 +415,7 @@ variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
 
 /-- The callback deadline is in true time. Its clock reading is used
 only for computing the regulator inputs. -/
-def requestedServiceAt (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (k b n : ℕ)
+def requestedServiceAt [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (k b n : ℕ)
     (cutoff : ℝ) : Service :=
   let w := unifiedWorld dep p
   let d := w.speaker r
@@ -429,10 +428,10 @@ def requestedServiceAt (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) 
       (blockReceipt dep la c kn w r) cutoff k
   else noRequest
 
-def requestedService (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (k b n : ℕ) : Service :=
+def requestedService [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (k b n : ℕ) : Service :=
   requestedServiceAt dep la c kn p r k b n (((unifiedWorld dep p).speaker r).asked b)
 
-private theorem requestedService_bounds (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
+private theorem requestedService_bounds [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
     (r : Fin R) (k b n : ℕ)
     (hbn : ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).askedNext r = b)
     (he : earliest
@@ -471,7 +470,7 @@ private theorem requestedService_bounds (hk : TightKnobsValid kn) (p : UnifiedSp
 
 variable [Fintype H]
 
-def outputService (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Service :=
+def outputService [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Service :=
   let b := ((unifiedWorld dep p).speaker r).blockOf k
   let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
   requestedService dep la c kn p r k b n
@@ -479,7 +478,7 @@ def outputService (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (
 /-- The grid term counts failures of the entire requested window at the
 receiver's commanded grid point. Extra time is credited only when some
 attempt has every block strictly before the callback. -/
-theorem outputService_delivery_bounds (hk : TightKnobsValid kn)
+theorem outputService_delivery_bounds [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     let s := outputService dep la c hk p r k
     let d := (outputCheck dep la c hk p r k).delivery
@@ -490,7 +489,7 @@ theorem outputService_delivery_bounds (hk : TightKnobsValid kn)
 
 /-- On remote speakers the delivery category equals the signed grid
 charge exactly. Equal-time arrivals never rescue a remote request. -/
-theorem outputService_remote_eq (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
+theorem outputService_remote_eq [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
     (k : ℕ) (hr : dep.host r ≠ dep.sender) :
     let s := outputService dep la c hk p r k
     (outputCheck dep la c hk p r k).delivery = s.gridMiss + s.early - s.slack := by
@@ -500,19 +499,19 @@ theorem outputService_remote_eq (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
 
 /-- Replace the transport category once. Timing failures after checking
 both restart positions stay in the mute count on both sides. -/
-def blockMinimum (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
+def blockMinimum [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
   let a := outputCheck dep la c hk p r k
   a.minimum - a.delivery +
     receiptLower (decide (dep.host r ≠ dep.sender)) (outputService dep la c hk p r k)
 
-def blockMaximum (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
+def blockMaximum [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
   let w := unifiedWorld dep p
   let f := (unifiedTightSolution dep la c kn).plays w la r
   let a := outputCheck dep la c hk p r k
   let s := outputService dep la c hk p r k
   a.maximum - a.delivery + (s.gridMiss + s.early - s.slack) + extraCapAt dep w r f k
 
-theorem missedAt_block_bounds (hk : TightKnobsValid kn)
+theorem missedAt_block_bounds [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     let f := (unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la r
     blockMinimum dep la c hk p r k ≤ missedAt f k ∧
@@ -533,7 +532,7 @@ theorem missedAt_block_bounds (hk : TightKnobsValid kn)
 /-- Unconditional bounds on missed audio under the full prior. Keep the
 grid debit and credit together inside the integral and limsup. The rates
 still depend on the controller's causal history and physical receipts. -/
-theorem unifiedTightSolution_longRun_missed_block_bounds (hk : TightKnobsValid kn) :
+theorem unifiedTightSolution_longRun_missed_block_bounds [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) :
     let missed := tightOutputRate dep la c kn (fun _ _ f k => missedAt f k)
     inputRate dep (blockMinimum dep la c hk) ≤ missed ∧
     missed ≤ inputRate dep (blockMaximum dep la c hk) := by
@@ -547,7 +546,7 @@ end Run
 /-- Even with clock drift, a request cannot precede the first output
 by more than the hardware lead in units of the slowest clock. Device
 jitter, FIFO backlogs and host pauses may only move it later. -/
-theorem requestFloor_le_asked (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
+theorem requestFloor_le_asked [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
     let d := (unifiedWorld dep p).speaker r
     requestFloor (AlgConfig.ofDeployment dep) r (d.out (d.first b)) ≤ d.asked b := by
   intro d
@@ -665,14 +664,14 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
 
 /-- Score the very same attempts against the earliest possible callback.
 The service cutoff now depends only on the output schedule and hardware. -/
-def scheduledService (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Service :=
+def scheduledService [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Service :=
   let d := (unifiedWorld dep p).speaker r
   let b := d.blockOf k
   let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
   requestedServiceAt dep la c kn p r k b n
     (requestFloor (AlgConfig.ofDeployment dep) r (d.out (d.first b)))
 
-theorem outputService_le_scheduled (hk : TightKnobsValid kn)
+theorem outputService_le_scheduled [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     (outputService dep la c hk p r k).upper ≤ (scheduledService dep la c hk p r k).upper := by
   let b := ((unifiedWorld dep p).speaker r).blockOf k
@@ -686,14 +685,14 @@ theorem outputService_le_scheduled (hk : TightKnobsValid kn)
     | some q => exact service_upper_anti _ _ _ _ _ q h
   · exact le_rfl
 
-def scheduledMaximum (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
+def scheduledMaximum [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
   let w := unifiedWorld dep p
   let f := (unifiedTightSolution dep la c kn).plays w la r
   let a := outputCheck dep la c hk p r k
   let s := scheduledService dep la c hk p r k
   a.maximum - a.delivery + (s.gridMiss + s.early - s.slack) + extraCapAt dep w r f k
 
-theorem unifiedTightSolution_longRun_missed_scheduled (hk : TightKnobsValid kn) :
+theorem unifiedTightSolution_longRun_missed_scheduled [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
       inputRate dep (scheduledMaximum dep la c hk) := by
   refine (unifiedTightSolution_longRun_missed_block_bounds dep la c hk).2.trans
@@ -858,7 +857,7 @@ variable (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ) 
 
 /-- Count physical failures at the committed grid deadline, once per
 speaker and source block, using the first coded transport receipt. -/
-def lateAtCommand (t : AlgState H R ℝ) (lo hi : ℕ) (r : Fin R) : ℕ :=
+def lateAtCommand [WorldPrior ℝ] (t : AlgState H R ℝ) (lo hi : ℕ) (r : Fin R) : ℕ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   ((List.range' lo (hi-lo)).map fun b =>
@@ -866,7 +865,7 @@ def lateAtCommand (t : AlgState H R ℝ) (lo hi : ℕ) (r : Fin R) : ℕ :=
       AlgScalar.le (physicalDelay cfg p r (w.source.capture (b * cfg.capBlock)) a)
         (storedGrid p t r)).toNat).sum
 
-private theorem deliveredWindow_total (lo hi : ℕ) (r : Fin R) :
+private theorem deliveredWindow_total [WorldPrior ℝ] (lo hi : ℕ) (r : Fin R) :
     (deliveredWindow dep la c kn w lo hi r).total = hi-lo := by
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
@@ -898,7 +897,7 @@ def deliveredScore (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (t : AlgState H R ℝ) (future : Fin R → AlgSpeakerStats ℝ) : ℝ :=
   evalBayesErmScore cfg p (fun r => rawTable p.knobs.latGrid (future r)) t.lastTarget (storedGrid p t)
 
-private theorem applied_sub_onTime (hk : TightKnobsValid kn) (t : AlgState H R ℝ) (lo hi : ℕ) :
+private theorem applied_sub_onTime [WorldPrior ℝ] (hk : TightKnobsValid kn) (t : AlgState H R ℝ) (lo hi : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let future := deliveredWindow dep la c kn w lo hi
@@ -932,14 +931,14 @@ private theorem applied_sub_onTime (hk : TightKnobsValid kn) (t : AlgState H R �
 
 /-- Charge only blocks assigned to a decision by the event horizon.
 Uncovered blocks still need their own charge for a playback bound. -/
-def commitmentLateCount (lo hi N n : ℕ) : ℕ :=
+def commitmentLateCount [WorldPrior ℝ] (lo hi N n : ℕ) : ℕ :=
   let s := senderAt dep la c kn w
   if committed (s n) (s (n+1)) then
     let a := commitmentRange dep la c kn w lo hi N n
     ∑ r, lateAtCommand dep la c kn w (s (n+1)) a.1 a.2 r
   else 0
 
-private theorem late_scale (t : AlgState H R ℝ) (lo hi : ℕ) (r : Fin R) (pen den : ℝ) :
+private theorem late_scale [WorldPrior ℝ] (t : AlgState H R ℝ) (lo hi : ℕ) (r : Fin R) (pen den : ℝ) :
     let m : ℝ := lateAtCommand dep la c kn w t lo hi r
     let n : ℝ := ((hi-lo : ℕ) : ℝ)
     pen / den * m = n / den * (pen * (m / n)) := by
@@ -951,7 +950,7 @@ private theorem late_scale (t : AlgState H R ℝ) (lo hi : ℕ) (r : Fin R) (pen
   rw [show n / den * (pen * (m / n)) = pen / den * m * (n / n) by ring,
     div_self hn, mul_one]
 
-theorem commitmentLateCount_eq (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+theorem commitmentLateCount_eq [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let t := senderAt dep la c kn w (n+1)
@@ -994,7 +993,7 @@ def MenuLoss.Margins (loss : MenuLoss ℝ) (offers : Set ((Fin R → ℝ) × ℝ
     0 ≤ loss.commonCap ∧ 0 ≤ loss.lowerEndpoint ∧ 0 ≤ loss.forecastCeiling
 
 omit [DecidableEq H] in
-private theorem menuLoss_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem menuLoss_margins [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base raw : Fin R → ℝ)
     (forecast future : (Fin R → ℝ) → ℝ) (winnerFee : ℝ) (caps : CapMinima ℝ)
     (reachable benchmark : ℝ) :
@@ -1079,7 +1078,7 @@ structure OfferReview (R : ℕ) where
   benchmark : ℝ
   loss : MenuLoss ℝ
 
-def senderReview (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def senderReview [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ) : OfferReview R :=
   let win := decisionStats p s t
   let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)
@@ -1106,7 +1105,7 @@ omit [DecidableEq H] in
 /-- Allow proposals above the forecast whenever the limiter makes the
 excess invisible. Clipping them to the forecast leaves the same applied
 vector, including on coordinates held up by the drain floor. -/
-private theorem ceiling_image (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem ceiling_image [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (hm : 0 < p.knobs.maxLat) (hb : best ∈ gridCommands p R) :
     let P := projectOffer cfg p prev
@@ -1124,7 +1123,7 @@ private theorem ceiling_image (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact ⟨y ⊓ best, ⟨(gridCommands_pair p y best hm hy hb).1,fun _ => min_le_right _ _⟩,
     congrArg score ((clip y).trans (inf_eq_left.mpr hle))⟩
 
-private theorem senderReview_best_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem senderReview_best_grid [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ) (hs : 0 ≤ p.weights.sync) :
     (senderReview cfg p s t receipts).best ∈ gridCommands p R := by
   obtain ⟨_,j,hj,_⟩ := chooseBayesErm_total_le cfg p t.edges t.lastTarget
@@ -1134,7 +1133,7 @@ private theorem senderReview_best_grid (cfg : AlgConfig H R ℝ) (p : DerivedPar
 /-- Both intermediate minima are attained on the same delivered
 table, and the lower endpoints can only restrict the available actions.
 The incumbent remains an option even when it exceeds a forecast ceiling. -/
-theorem senderReview_capMinima (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_capMinima [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1154,7 +1153,7 @@ theorem senderReview_capMinima (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- Even a selector with perfect receipts cannot beat this part of
 the reachable gap by repricing or changing caps. Some speaker's
 applied command must exceed the applied forecast. -/
-theorem senderReview_ceiling_barrier (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_ceiling_barrier [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1174,7 +1173,7 @@ a move that only raises deadlines. Even if the best hindsight vector
 also lowers some coordinates, raising just its higher coordinates
 suffices to recover at least this much. The unpriced forecast weakly
 prefers the original proposal. Only the witness uses later receipts. -/
-theorem senderReview_ceiling_raise (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_ceiling_raise [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1206,7 +1205,7 @@ theorem senderReview_ceiling_raise (cfg : AlgConfig H R ℝ) (p : DerivedParams 
 /-- The upward comparison vector is the same one used in the native
 audit. Starting at the projected forecast, keep only increases made
 by the reachable hindsight winner. -/
-theorem senderReview_waiting_step (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_waiting_step [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1227,7 +1226,7 @@ forecast ceiling. Split the signed error over the *same* interval
 into forecast versus reports, reports versus physical history, and
 change between physical history and future. The forecast margin
 and the extra gain from the upward comparison are both credits. -/
-theorem senderReview_waiting_balance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_waiting_balance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (reported past receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1262,7 +1261,7 @@ theorem senderReview_waiting_balance (cfg : AlgConfig H R ℝ) (p : DerivedParam
 /-- Keep the new synchronization cost in the maximization. The exact
 gain from jointly raising deadlines dominates the ceiling loss, but
 never exceeds either of the two separate allowances. -/
-theorem senderReview_joint_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_joint_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1281,7 +1280,7 @@ theorem senderReview_joint_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 of other observations. The fit minimizes the residual on its own data.
 On the scored decision the residual remains nonnegative, while the
 transfer gain can be negative even for an optimal fit. -/
-theorem senderReview_fit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_fit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (ds : List (WaitingSample ℝ)) (hw : ∀ d ∈ ds, 0 ≤ d.weight)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -1303,7 +1302,7 @@ theorem senderReview_fit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     ((chooseLater_minimum cfg p receipts t.lastTarget hx hm hs).2 fit hy),
     (sub_add_sub_cancel (D x) (D fit) (D best)).symm⟩
 
-theorem senderReview_joint_sample (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_joint_sample [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ) (weight : ℝ) :
     let m := senderReview cfg p s t receipts
     let x := projectOffer cfg p s.levels m.best
@@ -1318,7 +1317,7 @@ theorem senderReview_joint_sample (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 only upward intervals from the projected forecast. The observed
 hindsight optimum is needed to prove this comparison, but does not
 appear in either branch of the bound. -/
-theorem senderReview_ceiling_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_ceiling_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1328,7 +1327,7 @@ theorem senderReview_ceiling_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
 
 /-- Compare the actual choices with the full reachable grid, then the
 unrestricted grid. Only the evaluator sees the physical receipt table. -/
-theorem senderReview_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_margins [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1356,7 +1355,7 @@ theorem senderReview_margins (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- A rival can overtake the chosen command only by overcoming its
 original score deficit. Ties use the fee of the actual winning offer. -/
-theorem senderReview_regret_eq_zero_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_regret_eq_zero_iff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1375,7 +1374,7 @@ theorem senderReview_regret_eq_zero_iff (cfg : AlgConfig H R ℝ) (p : DerivedPa
 /-- Exactly how good the restricted search can be. Its gap is at most
 b iff one offered vector is within b of every raw grid command after
 applying the same limiter. The rival need not be a common cap. -/
-theorem senderReview_search_le_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_search_le_iff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ) (b : ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1399,7 +1398,7 @@ theorem senderReview_search_le_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams 
 
 /-- The first decision and any decision for which the sender permits
 an immediate decrease have no loss from the descent limiter. -/
-theorem senderReview_descent_eq_zero (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_descent_eq_zero [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (h : (s.levels.isEmpty || allowDownwardJump cfg p) = true) :
     (senderReview cfg p s t receipts).loss.descent = 0 := by
@@ -1429,7 +1428,7 @@ theorem OfferReview.ceilingScore_mono (m : OfferReview R) : Monotone m.ceilingSc
   fun _ _ h => add_le_add (add_le_add le_rfl
     (add_le_add (add_le_add le_rfl (add_le_add le_rfl h)) le_rfl)) le_rfl
 
-theorem senderReview_score_joint (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_score_joint [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1438,7 +1437,7 @@ theorem senderReview_score_joint (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   obtain ⟨h₁,h₂⟩ := senderReview_joint_bounds cfg p s t receipts hm hs
   exact ⟨m.ceilingScore_mono h₁, m.ceilingScore_mono h₂⟩
 
-theorem senderReview_score_le_waiting (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_score_le_waiting [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1447,7 +1446,7 @@ theorem senderReview_score_le_waiting (cfg : AlgConfig H R ℝ) (p : DerivedPara
   exact h₁.trans h₂
 
 omit [DecidableEq H] in
-private theorem menuLoss_total (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem menuLoss_total [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base raw : Fin R → ℝ)
     (forecast future : (Fin R → ℝ) → ℝ) (winnerFee : ℝ) (caps : CapMinima ℝ)
     (reachable benchmark : ℝ) :
@@ -1468,7 +1467,7 @@ private theorem menuLoss_total (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- The largest possible improvement over the chosen command on this
 tenure is attained. It includes search and the unpriced cost of ranking,
 but no descent loss since every rival faces the same limiter. -/
-theorem senderReview_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_greatest [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1496,7 +1495,7 @@ theorem senderReview_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 is feasible and improves the delivered score weakly. Their combined
 gain covers the entire attainable gain, without assuming separable
 speaker decisions or changing the physical receipts. -/
-theorem senderReview_directional_gain (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_directional_gain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1525,7 +1524,7 @@ theorem senderReview_directional_gain (cfg : AlgConfig H R ℝ) (p : DerivedPara
 /-- Exact test for zero attainable gain over a decision's tenure.
 It suffices to check decreases and increases separately. Either test
 may move many speakers and many grid steps at once. -/
-theorem senderReview_directional_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_directional_iff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
@@ -1542,7 +1541,7 @@ theorem senderReview_directional_iff (cfg : AlgConfig H R ℝ) (p : DerivedParam
     (sub_nonpos.mpr (he b hb (.inr lb))))) (na.trans (h.2 ⟨a,ha,rfl⟩))
 
 /-- Use the same score on the grid point stored by the sender. -/
-theorem senderReview_transfer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem senderReview_transfer [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (future : Fin R → AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (hgrid : storedGrid p t =
@@ -1558,7 +1557,7 @@ theorem senderReview_transfer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- Local minimum transferred to the forecast at the stored command.
 The raw minimizer can be changed by the descent limiter. Keep that
 change signed and remove the winning fee before pricing late blocks. -/
-def senderOfferExcess (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def senderOfferExcess [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   let win := decisionStats p s t
   let score := evalBayesErmScore cfg p
@@ -1573,7 +1572,7 @@ def senderOfferExcess (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   let limited := chooseLevelsGrid cfg p t.edges t.lastTarget win s.levels
   offerExcess low fee (score best) (score limited) (score x.1)
 
-private theorem senderOfferExcess_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem senderOfferExcess_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (past future : Fin R → AlgSpeakerStats ℝ) (alt : Fin R → ℝ)
     (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (hgrid : storedGrid p t =
@@ -1593,7 +1592,7 @@ future receipts. Local search contributes no positive regret. The
 remaining terms are the fee difference, the limiter, the prior, the
 reporting error and drift. A cap may be chosen in hindsight. This is
 a comparison on one tenure, with its actual starting state held fixed. -/
-theorem sender_future_gap_le_cap (hk : TightKnobsValid kn) (lo hi N n k : ℕ)
+theorem sender_future_gap_le_cap [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo hi N n k : ℕ)
     (hkcap : k ≤ max 1 kn.latGrid) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1644,7 +1643,7 @@ theorem sender_future_gap_le_cap (hk : TightKnobsValid kn) (lo hi N n k : ℕ)
 /-- Use the actual local minimum in the commitment comparison. The
 remaining terms are the forecast prior, reporting and future drift,
 the hindsight score and the correction for the stored command. -/
-def commitmentLateAllowance (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ :=
+def commitmentLateAllowance [WorldPrior ℝ] (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w n
@@ -1656,7 +1655,7 @@ def commitmentLateAllowance (lo hi N n : ℕ) (j : Fin R → ℕ) : ℝ :=
 
 /-- The priced menu transfers without slack to the physical late count
 on each actual tenure. No prediction accuracy or positive price is assumed. -/
-theorem commitmentLateCount_eq_allowance (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+theorem commitmentLateCount_eq_allowance [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     gridPenalty cfg p / (((hi-lo)*R : ℕ) : ℝ) * (commitmentLateCount dep la c kn w lo hi N n : ℝ)
@@ -1690,7 +1689,7 @@ structure CommitmentCharge where
   joint : ℝ
   waiting : ℝ
 
-def commitmentMenu (lo hi N n : ℕ) : CommitmentCharge :=
+def commitmentMenu [WorldPrior ℝ] (lo hi N n : ℕ) : CommitmentCharge :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w n
@@ -1707,7 +1706,7 @@ def commitmentMenu (lo hi N n : ℕ) : CommitmentCharge :=
 
 /-- The margin-aware charge recovers the physical late count in price
 units, even on an empty tenure or a skipped event. -/
-theorem commitmentMenu_spec (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
+theorem commitmentMenu_spec [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let a := commitmentMenu dep la c kn w lo hi N n
@@ -1728,7 +1727,7 @@ theorem commitmentMenu_spec (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
     exact Finset.sum_congr rfl fun r _ => late_scale dep la c kn w t _ _ r _ _
   · simp only [Nat.cast_zero, mul_zero, le_refl, and_self]
 
-theorem commitmentMenu_joint (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
+theorem commitmentMenu_joint [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
     let a := commitmentMenu dep la c kn w lo hi N n
     a.actual ≤ a.joint ∧ a.joint ≤ a.waiting := by
   dsimp only [commitmentMenu]
@@ -1744,13 +1743,13 @@ theorem commitmentMenu_joint (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
         (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))⟩
   · exact ⟨le_rfl,le_rfl⟩
 
-theorem commitmentMenu_le_waiting (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
+theorem commitmentMenu_le_waiting [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo hi N n : ℕ) :
     let a := commitmentMenu dep la c kn w lo hi N n
     a.actual ≤ a.waiting := by
   obtain ⟨h₁,h₂⟩ := commitmentMenu_joint dep la c kn w hk lo hi N n
   exact h₁.trans h₂
 
-theorem commitmentLateCount_le (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
+theorem commitmentLateCount_le [population : WorldPrior ℝ] [TimingSupport population] (hk : TightKnobsValid kn) (lo hi N n : ℕ) (j : Fin R → ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     gridPenalty cfg p / (((hi-lo)*R : ℕ) : ℝ) * (commitmentLateCount dep la c kn w lo hi N n : ℝ)
@@ -1762,7 +1761,7 @@ end CommitmentLoss
 /-- Unconditional weighted count of physical late speaker-blocks in
 the scored commitment ranges. The comparator can use hindsight.
 The price is per source block, before correcting for playback demand. -/
-theorem unified_commitmentLateCount_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_commitmentLateCount_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ)
     (j : UnifiedSpace H R → ℕ → Fin R → ℕ) :
     let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
@@ -1780,7 +1779,7 @@ theorem unified_commitmentLateCount_le (dep : Deployment H R) (la : ℕ+) (c : W
 /-- Under the full prior the measured late charge is exactly the
 margin-aware charge, and is bounded above by ignoring all margins.
 The event and source cutoffs can depend on the whole trajectory. -/
-theorem unified_commitmentMenu_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem unified_commitmentMenu_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (lo hi N : UnifiedSpace H R → ℕ) :
     let pen := gridPenalty (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
     let budget := fun f : CommitmentCharge → ℝ => ∫⁻ ω, ENNReal.ofReal (∑ n ∈ Finset.range (N ω),
@@ -1804,7 +1803,7 @@ theorem unified_commitmentMenu_le (dep : Deployment H R) (la : ℕ+) (c : Weight
 /-- A single attempted window passes at a given grid price exactly when
 the physical histogram used for the sender comparison has zero misses
 on that interval. This keeps the number of requests per block explicit. -/
-theorem demand_ready_iff_no_bad_blocks (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem demand_ready_iff_no_bad_blocks [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (r : Fin R)
     (q : BlockDemand ℝ) {j : ℕ} (hj : j ≤ max 1 kn.latGrid)
     (he : q.level = gridPoint (max 1 kn.latGrid) kn.maxLat j) :
@@ -1830,7 +1829,7 @@ theorem demand_ready_iff_no_bad_blocks (dep : Deployment H R) (la : ℕ+) (c : W
 /-- The regulator can serve a candidate at its grid price exactly when
 one of its attempts has zero bad blocks in the physical delay table.
 The price can change across the switch, including within a retry. -/
-theorem requests_grid_histogram (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem requests_grid_histogram [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (r : Fin R)
     (sw : ℕ) (old new target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ) (cutoff : ℝ) :
     let cfg := AlgConfig.ofDeployment dep

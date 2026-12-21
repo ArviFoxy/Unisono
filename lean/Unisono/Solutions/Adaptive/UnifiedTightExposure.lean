@@ -3,9 +3,6 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightErasure
 public import Unisono.Solutions.Adaptive.UnifiedTightMac
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Cost of stopping repair accounting
@@ -17,6 +14,8 @@ issued originals. No independence of admission and loss is required.
 -/
 @[expose] public noncomputable section
 
+set_option linter.concreteInstances false
+
 namespace Unisono.Solutions.Tight.Exposure
 open MeasureTheory Finset Filter
 open scoped ENNReal Classical
@@ -27,7 +26,6 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Adaptive.Unified
 
-set_option linter.concreteInstances false
 section Population
 variable [population : WorldPrior ℝ] [support : TimingSupport population]
 
@@ -304,6 +302,7 @@ theorem release_le : longRun (fun t => charge dep admit t LossInputs.risk) ≤ r
 
 end Population
 
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H] (dep : Deployment H R)
   (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 

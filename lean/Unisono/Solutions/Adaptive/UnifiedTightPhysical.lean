@@ -6,9 +6,6 @@ public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 public import Unisono.Solutions.Adaptive.CodedRunMessages
 import Unisono.Solutions.Adaptive.SenderHolds
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Physical packet failures and recovery at sender deadlines
@@ -19,6 +16,8 @@ using their own send times, channel draws and receiver pauses. No
 assumption of independent losses or successful decoding is needed.
 -/
 @[expose] public noncomputable section
+
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Tight
 
@@ -42,7 +41,7 @@ variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
 
 /-- A sender-side witness. All indices refer to actual sends, and the
 transport must authorize the symbol from frames the sender owns. -/
-def timelySymbol (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)
+def timelySymbol [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)
     (b : ℕ) (level : ℝ) (i : ℕ) : Prop :=
   let w := unifiedWorld dep p
   let σ := unifiedTightSolution dep la c kn
@@ -57,13 +56,13 @@ def timelySymbol (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)
       (numberAt σ w la dep.sender (dep.host r) n l) = some t ∧
     physicalDelay cfg tp r (w.source.capture (b * cfg.capBlock)) t ≤ level
 
-def wireRepair (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)
+def wireRepair [population : WorldPrior ℝ] [TimingSupport population] (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)
     (b : ℕ) (level : ℝ) : Option Repair :=
   let tp := tightParamsOfDeployment dep la c kn
   repair (DerivedParams.fecKPos tp) tp.fecParities b
     (fun i => decide (timelySymbol dep la c kn p r b level i))
 
-private theorem receipt_of_held {b n : ℕ} {level : ℝ}
+private theorem receipt_of_held [population : WorldPrior ℝ] [TimingSupport population] {b n : ℕ} {level : ℝ}
     (hh : b * (AlgConfig.ofDeployment dep).capBlock ∈
       ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la (n+1)).held (dep.host r))
     (ht : physicalDelay (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
@@ -86,7 +85,7 @@ private theorem receipt_of_held {b n : ℕ} {level : ℝ}
 variable [Fintype H] (hk : TightKnobsValid kn)
 
 include hk in
-private theorem symbol_event {b i : ℕ} {level : ℝ}
+private theorem symbol_event [population : WorldPrior ℝ] [TimingSupport population] {b i : ℕ} {level : ℝ}
     (hi : timelySymbol dep la c kn p r b level i) :
     let w := unifiedWorld dep p
     let σ := unifiedTightSolution dep la c kn
@@ -105,7 +104,7 @@ private theorem symbol_event {b i : ℕ} {level : ℝ}
   exact ⟨j,q,m,he,hq,hm,by rw [hc]; exact ha,by rw [hj]; exact ht⟩
 
 include hk in
-private theorem copy_ready {b : ℕ} {level : ℝ}
+private theorem copy_ready [population : WorldPrior ℝ] [TimingSupport population] {b : ℕ} {level : ℝ}
     (hi : timelySymbol dep la c kn p r b level
       (b % (DerivedParams.fecKPos (tightParamsOfDeployment dep la c kn) : ℕ))) :
     receiptReady dep la c kn p r b level := by
@@ -118,7 +117,7 @@ private theorem copy_ready {b : ℕ} {level : ℝ}
   exact Nat.mul_lt_mul_of_pos_right (Nat.lt_succ_self _) (by rw [capBlock_eq]; exact dep.devBlockSize_pos none)
 
 include hk in
-private theorem decode_ready {b : ℕ} {level : ℝ} (S : Finset ℕ)
+private theorem decode_ready [population : WorldPrior ℝ] [TimingSupport population] {b : ℕ} {level : ℝ} (S : Finset ℕ)
     (hS : (DerivedParams.fecKPos (tightParamsOfDeployment dep la c kn) : ℕ) ≤ S.card)
     (hs : ∀ i ∈ S, timelySymbol dep la c kn p r b level i) :
     receiptReady dep la c kn p r b level := by
@@ -137,7 +136,7 @@ private theorem decode_ready {b : ℕ} {level : ℝ} (S : Finset ℕ)
 include hk in
 /-- A timely systematic copy or sufficiently many distinct group symbols
 force a timely receipt, including when several arrivals tie. -/
-theorem wireRepair_ready {b : ℕ} {level : ℝ}
+theorem wireRepair_ready [population : WorldPrior ℝ] [TimingSupport population] {b : ℕ} {level : ℝ}
     (h : (wireRepair dep la c kn p r b level).isSome) :
     receiptReady dep la c kn p r b level := by
   unfold wireRepair repair at h
@@ -159,7 +158,6 @@ end Symbols
 
 section Link
 
-set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ]
 
 open Unisono.Spec.Processes (backlog)
@@ -268,7 +266,6 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
   (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
 
 section History
-set_option linter.concreteInstances false
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 def handoverStep (b : ℕ) :=
@@ -341,7 +338,7 @@ theorem handover_facts (b : ℕ) :
 
 end History
 
-private theorem capture_held (b : ℕ) (hkept : (unifiedWorld dep p).source.kept b) :
+private theorem capture_held [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) (hkept : (unifiedWorld dep p).source.kept b) :
     let bs := (AlgConfig.ofDeployment dep).capBlock
     let n := handoverStep dep la c hk p b
     Ico (b * bs) ((b+1) * bs) ⊆
@@ -351,7 +348,7 @@ private theorem capture_held (b : ℕ) (hkept : (unifiedWorld dep p).source.kept
     (fun j => by unfold bs; rw [capBlock_eq]; rfl) (n+1) b
     (by rw [(handover_facts dep la c hk p b).2.1]; exact Nat.lt_succ_self _) hkept
 
-private theorem original_timely (b q : ℕ) {t level : ℝ}
+private theorem original_timely [population : WorldPrior ℝ] [TimingSupport population] (b q : ℕ) {t level : ℝ}
     (hkept : (unifiedWorld dep p).source.kept b)
     (hi : originalIndex dep la c hk p r b = some q)
     (ha : (unifiedWorld dep p).network.deliver dep.sender (dep.host r)
@@ -389,20 +386,20 @@ private theorem original_timely (b q : ℕ) {t level : ℝ}
 
 /-- The direct path of the original packet, including local capture and a
 possible failure to emit under a constrained deployment budget. -/
-def originalPath (b : ℕ) : Original ℝ :=
+def originalPath [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) : Original ℝ :=
   let s := (unifiedWorld dep p).source.handed b
   if dep.host r = dep.sender then .delivered s s
   else match originalIndex dep la c hk p r b with
     | none => .unsent
     | some q => channelPacket dep p dep.sender (dep.host r) s q
 
-def originalFailure (b : ℕ) (level : ℝ) : Option Failure :=
+def originalFailure [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) (level : ℝ) : Option Failure :=
   let w := unifiedWorld dep p
   let cfg := AlgConfig.ofDeployment dep
   failure cfg (tightParamsOfDeployment dep la c kn) r (w.source.capture (b * cfg.capBlock))
     (w.source.handed b) level (w.source.kept b) (originalPath dep la c hk p r b)
 
-private theorem original_ready (b : ℕ) (level : ℝ)
+private theorem original_ready [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) (level : ℝ)
     (h : originalFailure dep la c hk p r b level = none) :
     receiptReady dep la c kn p r b level := by
   let w := unifiedWorld dep p
@@ -485,11 +482,11 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
 
 /-- Test actual sends and channel outcomes directly. Receiver feedback
 can influence later sends. Credit a repair only for a failed original. -/
-def physicalLate (b : ℕ) (level : ℝ) : Bool :=
+def physicalLate [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) (level : ℝ) : Bool :=
   (originalFailure dep la c hk p r b level).isSome &&
     !(wireRepair dep la c kn p r b level).isSome
 
-theorem physicalLate_iff (b : ℕ) (level : ℝ) :
+theorem physicalLate_iff [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) (level : ℝ) :
     let tp := tightParamsOfDeployment dep la c kn
     let k := (DerivedParams.fecKPos tp : ℕ)
     let timely := fun i => decide (timelySymbol dep la c kn p r b level i)
@@ -501,7 +498,7 @@ theorem physicalLate_iff (b : ℕ) (level : ℝ) :
   rw [physicalLate, Bool.and_eq_true, Bool.not_eq_true', ← repair_shortfall]
   rfl
 
-theorem receipt_failure_le_physical (b : ℕ) (level : ℝ)
+theorem receipt_failure_le_physical [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) (level : ℝ)
     (hm : ¬receiptReady dep la c kn p r b level) :
     physicalLate dep la c hk p r b level := by
   have ho := mt (original_ready dep la c hk p r b level) hm
@@ -513,14 +510,14 @@ theorem receipt_failure_le_physical (b : ℕ) (level : ℝ)
 
 /-- For an actual handover the price used in all three terms is the
 command after that step, including any switch at that block. -/
-def physicalPrice (b : ℕ) : ℝ :=
+def physicalPrice [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) : ℝ :=
   let n := handoverStep dep la c hk p b
   storedGrid (tightParamsOfDeployment dep la c kn)
     (senderAt dep la c kn (unifiedWorld dep p) (n+1)) r
 
 /-- Source block counts. An arriving copy takes precedence over an
 also-decodable group. Losses and recoveries may be arbitrarily correlated. -/
-theorem physical_count_balance (B : Finset ℕ) :
+theorem physical_count_balance [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) :
     let level := physicalPrice dep la c hk p r
     let failed := fun b => (originalFailure dep la c hk p r b (level b)).isSome
     let credit := fun b => if failed b then wireRepair dep la c kn p r b (level b) else none
@@ -538,7 +535,7 @@ theorem physical_count_balance (B : Finset ℕ) :
     | some why => cases why <;> rfl
 
 /-- Bound the nominal sender table directly by physical packet events. -/
-theorem pricedTable_le_physical (B : Finset ℕ) :
+theorem pricedTable_le_physical [population : WorldPrior ℝ] [TimingSupport population] (B : Finset ℕ) :
     (∑ j ∈ range (max 1 kn.latGrid + 1), windowBadBlocks (pricedTable dep la c hk p r B j) j) ≤
       ∑ b ∈ B, (physicalLate dep la c hk p r b (physicalPrice dep la c hk p r b)).toNat := by
   rw [← senderLate_eq_badBlocks]
@@ -554,7 +551,7 @@ theorem pricedTable_le_physical (B : Finset ℕ) :
 /-- Each charge for late supply now uses only the physical original and
 the distinct symbols sent by the controller. Retain the causal request
 counts, deadline corrections and other mute causes from the same trace. -/
-def physicalMaximum (B I : Finset ℕ) : ℕ :=
+def physicalMaximum [population : WorldPrior ℝ] [TimingSupport population] (B I : Finset ℕ) : ℕ :=
   let price := handoverPrice dep la c hk p r B
   let ready := receiptReady dep la c kn p r
   let q := outputRequests dep la c hk p r
@@ -566,7 +563,7 @@ def physicalMaximum (B I : Finset ℕ) : ℕ :=
     (∑ k ∈ I, (s k).early) + (∑ k ∈ I, nonDeliveryCharge dep la c hk p r k) -
     ((∑ k ∈ I, saved price ready (q k) (s k).grid) + ∑ k ∈ I, (s k).slack)
 
-theorem demandMaximum_le_physical (B I : Finset ℕ) :
+theorem demandMaximum_le_physical [population : WorldPrior ℝ] [TimingSupport population] (B I : Finset ℕ) :
     demandMaximum dep la c hk p r B I ≤ physicalMaximum dep la c hk p r B I := by
   dsimp only [demandMaximum, demandCharge, lateCapacity, physicalMaximum]
   refine Nat.sub_le_sub_right (Nat.add_le_add_right (Nat.add_le_add_right
@@ -589,13 +586,13 @@ variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : Tigh
 /-- The physical bound charges all requested late blocks at capacity
 and checks service at the earliest possible callback. Both overcharges
 can be removed on the very same realization, before taking expectations. -/
-def roundedPlayback : ℕ :=
+def roundedPlayback [population : WorldPrior ℝ] [TimingSupport population] : ℕ :=
   physicalMaximum dep la c hk p r (handoversBefore dep p T)
     (range (Nat.find (unifiedWorld_output_exists dep p T r)))
 
 /-- Complete either requested window using actual receipts. The time
 limits affect the class of a miss but never whether it is charged. -/
-def callbackMiss (limit : Time) (k : ℕ) : Option (Bool × WaitBand) :=
+def callbackMiss [population : WorldPrior ℝ] [TimingSupport population] (limit : Time) (k : ℕ) : Option (Bool × WaitBand) :=
   let w := unifiedWorld dep p
   let d := w.speaker r
   let t := d.asked (d.blockOf k)
@@ -621,7 +618,7 @@ private theorem requestMiss_eq (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ
   · rw [Bool.eq_false_iff.mpr h]
     rfl
 
-theorem callbackMiss_eq (limit : Time) (k : ℕ) :
+theorem callbackMiss_eq [population : WorldPrior ℝ] [TimingSupport population] (limit : Time) (k : ℕ) :
     (callbackMiss dep la c hk r p limit k).isSome.toNat =
       (outputService dep la c hk p r k).upper := by
   dsimp only [callbackMiss, outputRequests, outputService, requestedService, requestedServiceAt,
@@ -636,7 +633,7 @@ theorem callbackMiss_eq (limit : Time) (k : ℕ) :
 /-- On remotes the six disjoint classes partition actual delivery mutes.
 A local handover tied with the callback can be usable, so the general
 bound keeps strict receipts. -/
-theorem callbackMiss_remote_eq (limit : Time) (k : ℕ) (hr : dep.host r ≠ dep.sender) :
+theorem callbackMiss_remote_eq [population : WorldPrior ℝ] [TimingSupport population] (limit : Time) (k : ℕ) (hr : dep.host r ≠ dep.sender) :
     (callbackMiss dep la c hk r p limit k).isSome.toNat =
       (outputCheck dep la c hk p r k).delivery := by
   rw [callbackMiss_eq]
@@ -645,13 +642,13 @@ theorem callbackMiss_remote_eq (limit : Time) (k : ℕ) (hr : dep.host r ≠ dep
 /-- An optimistic test for the fixed primary and fallback windows. Each
 block can use any packet time and ordinal after its own handover, even
 when those choices would be mutually incompatible. -/
-def possibleReceipts (q : Requests ℝ) (asked : Time) : Bool :=
+def possibleReceipts [population : WorldPrior ℝ] [TimingSupport population] (q : Requests ℝ) (asked : Time) : Bool :=
   let w := unifiedWorld dep p
   served q fun b _ => decide (∃ (s : Time) (j : ℕ) (a : Time),
     w.source.handed b ≤ s ∧ w.network.deliver dep.sender (dep.host r) s j = some a ∧ a < asked)
 
 omit [Fintype H] in
-private theorem blocked_no_receipts (hr : dep.host r ≠ dep.sender)
+private theorem blocked_no_receipts [population : WorldPrior ℝ] [TimingSupport population] (hr : dep.host r ≠ dep.sender)
     (q : Requests ℝ) (first : ℕ → Option ℝ) (earliest : ℕ → ℝ) (asked stop horizon : Time)
     (band : WaitBand)
     (he : ∀ b, min asked (earliest b) ≤
@@ -673,7 +670,7 @@ omit [Fintype H] in
 /-- Soundness of the finite pair of passes used by the evaluator, in
 real arithmetic. This assertion concerns the same requested blocks and
 deadline. A different playhead could ask for different blocks. -/
-theorem requestMiss_blocked_pass (hr : dep.host r ≠ dep.sender)
+theorem requestMiss_blocked_pass [population : WorldPrior ℝ] [TimingSupport population] (hr : dep.host r ≠ dep.sender)
     (q : Requests ℝ) (first : ℕ → Option ℝ) (asked stop horizon : Time) (n : ℕ)
     (band : WaitBand)
     (hm : requestMiss q first (fun b =>
@@ -686,7 +683,7 @@ theorem requestMiss_blocked_pass (hr : dep.host r ≠ dep.sender)
 
 /-- Every blocked remote callback is a delivery mute that additional
 transmissions alone cannot remove at the same request and time. -/
-theorem callbackMiss_blocked_remote (hr : dep.host r ≠ dep.sender)
+theorem callbackMiss_blocked_remote [population : WorldPrior ℝ] [TimingSupport population] (hr : dep.host r ≠ dep.sender)
     (limit : Time) (k : ℕ) (band : WaitBand)
     (hm : callbackMiss dep la c hk r p limit k = some (true, band)) :
     let d := (unifiedWorld dep p).speaker r
@@ -707,7 +704,7 @@ theorem callbackMiss_blocked_remote (hr : dep.host r ≠ dep.sender)
 /-- A callback later than the hardware floor may already have received
 a complete candidate. A second, independent credit returns unrequested
 positions of a partially used late block. -/
-def playbackRefund : ℕ :=
+def playbackRefund [population : WorldPrior ℝ] [TimingSupport population] : ℕ :=
   let B := handoversBefore dep p T
   let I := range (Nat.find (unifiedWorld_output_exists dep p T r))
   roundingCost B I (handoverPrice dep la c hk p r B) (receiptReady dep la c kn p r)
@@ -715,10 +712,10 @@ def playbackRefund : ℕ :=
     ∑ k ∈ I, ((scheduledService dep la c hk p r k).upper -
       (callbackMiss dep la c hk r p T k).isSome.toNat)
 
-def playbackMaximum : ℕ :=
+def playbackMaximum [population : WorldPrior ℝ] [TimingSupport population] : ℕ :=
   roundedPlayback dep la c hk r T p - playbackRefund dep la c hk r T p
 
-private theorem block_add_callback (k : ℕ) :
+private theorem block_add_callback [population : WorldPrior ℝ] [TimingSupport population] (k : ℕ) :
     blockMaximum dep la c hk p r k + ((scheduledService dep la c hk p r k).upper -
       (callbackMiss dep la c hk r p T k).isSome.toNat) =
       scheduledMaximum dep la c hk p r k := by
@@ -727,7 +724,7 @@ private theorem block_add_callback (k : ℕ) :
   dsimp only [blockMaximum, scheduledMaximum, Service.upper] at hs ⊢
   omega
 
-theorem playback_refund_le :
+theorem playback_refund_le [population : WorldPrior ℝ] [TimingSupport population] :
     (∑ k ∈ range (Nat.find (unifiedWorld_output_exists dep p T r)),
       blockMaximum dep la c hk p r k) + playbackRefund dep la c hk r T p ≤
       roundedPlayback dep la c hk r T p := by
@@ -735,12 +732,12 @@ theorem playback_refund_le :
   rw [demandMaximum_eq, playbackRefund, ← add_assoc, add_right_comm, ← sum_add_distrib]
   simp only [block_add_callback, le_refl]
 
-theorem block_le_playback :
+theorem block_le_playback [population : WorldPrior ℝ] [TimingSupport population] :
     (∑ k ∈ range (Nat.find (unifiedWorld_output_exists dep p T r)),
       blockMaximum dep la c hk p r k) ≤ playbackMaximum dep la c hk r T p :=
   Nat.le_sub_of_add_le (playback_refund_le dep la c hk r T p)
 
-theorem playbackMaximum_add_refund :
+theorem playbackMaximum_add_refund [population : WorldPrior ℝ] [TimingSupport population] :
     playbackMaximum dep la c hk r T p + playbackRefund dep la c hk r T p =
       roundedPlayback dep la c hk r T p :=
   Nat.sub_add_cancel (le_trans (Nat.le_add_left _ _) (playback_refund_le dep la c hk r T p))
@@ -751,14 +748,14 @@ section Prior
 variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 
-def physicalRate : ℝ≥0∞ :=
+def physicalRate [population : WorldPrior ℝ] [TimingSupport population] : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p : UnifiedSpace H R,
     (R : ℝ≥0∞)⁻¹ * ∑ r, (playbackMaximum dep la c hk r T p : ℝ≥0∞) ∂unifiedMeasure
 
 /-- Unconditional bound over all UnifiedWorld draws and all speakers,
 including arbitrary network failures and budget-limited deployments.
 The send schedule and request history are still those of the actual run. -/
-theorem unifiedTightSolution_longRun_missed_physical :
+theorem unifiedTightSolution_longRun_missed_physical [population : WorldPrior ℝ] [TimingSupport population] :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤ physicalRate dep la c hk := by
   refine (unifiedTightSolution_longRun_missed_block_bounds dep la c hk).2.trans ?_
   unfold inputRate physicalRate longRun

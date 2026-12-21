@@ -3,9 +3,6 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Comparing delay decisions on the reported window
@@ -20,8 +17,11 @@ forecast describes future deliveries.
 
 @[expose] public noncomputable section
 
+set_option linter.concreteInstances false
+
 namespace Unisono.Solutions.Tight
 
+open Unisono.Spec Unisono.Spec.UnifiedWorld
 open Finset Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
@@ -194,7 +194,7 @@ def priorShare (p : DerivedParams ℝ) (st : AlgSpeakerStats ℝ) : ℝ :=
   let k := max 1 p.knobs.priorBlocks
   (k : ℝ) / ((st.total + k : ℕ) : ℝ)
 
-private theorem interval_shift (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem interval_shift [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) {i j : ℕ} (hij : i ≤ j) (hj : j ≤ max 1 p.knobs.latGrid) :
     let q := speakerCombMissProb cfg p edges tgt r st
@@ -220,7 +220,7 @@ private theorem interval_shift (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       speakerCombMissProb_getD_eq cfg p edges tgt r st hj, add_sub_add_comm]
   exact h
 
-theorem speakerCombMissProb_difference (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem speakerCombMissProb_difference [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid)
     (hj : j ≤ max 1 p.knobs.latGrid) :
@@ -255,7 +255,7 @@ theorem rawTable_getD (g : ℕ) (s : AlgSpeakerStats ℝ) {i : ℕ} (hi : i ≤ 
 
 /-- Changing the table leaves the minimization over the sync anchor unchanged.
 Only the probability at the actual level of each speaker enters the change. -/
-theorem score_table_sub (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
+theorem score_table_sub [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → List ℝ) (lv : Fin R → ℝ) {i : Fin R → ℕ}
     (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
       i r ≤ max 1 p.knobs.latGrid) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -275,7 +275,7 @@ theorem score_table_sub (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt :
 
 /-- Forecast and hindsight use one minimizer, with no distributional
 conditions on the table or on the chronology of the observations. -/
-theorem table_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem table_min_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (q : Fin R → List ℝ) (tgt : ℝ)
     (lv : Fin R → ℝ) {i : Fin R → ℕ}
     (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
@@ -311,7 +311,7 @@ theorem gridCommands_pair (p : DerivedParams ℝ) (x y : Fin R → ℝ) (hm : 0 
 omit [DecidableEq H] in
 /-- Each coordinate of the projection is monotone in its own command
 and independent of all other commands at this decision. -/
-theorem projectOffer_pair (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem projectOffer_pair [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x y : Fin R → ℝ) :
     let P := projectOffer cfg p prev
     P (x ⊓ y) = P x ⊓ P y ∧ P (x ⊔ y) = P x ⊔ P y := by
@@ -325,7 +325,7 @@ theorem projectOffer_pair (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- The projected score is submodular for *any* table of receipts or
 forecasts. Per-speaker terms are merely permuted. The common anchor is
 reoptimized after sorting the two commands. -/
-theorem projectedScore_submodular (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem projectedScore_submodular [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
     (x y : Fin R → ℝ) (hx : x ∈ gridCommands p R) (hy : y ∈ gridCommands p R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -360,7 +360,7 @@ theorem projectedScore_submodular (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 /-- A single certificate for both the unrestricted proposals and the
 cap family. The index map is checked against the live projection before
 any use of the score table. -/
-private theorem projected_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem projected_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
     (raw : (Fin R → ℕ) → Fin R → ℝ) (idx : Fin R → ℕ → ℕ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
@@ -389,7 +389,7 @@ private theorem projected_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 /-- The constrained search attains the least score in the image of
 the full grid under the actual limiter. This holds for an arbitrary
 table, including forecasts and subsequent physical receipts. -/
-theorem chooseReachable_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseReachable_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let x := chooseReachable cfg p prev q tgt
@@ -413,7 +413,7 @@ theorem chooseReachable_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
 
 /-- Hindsight cannot gain from the limiter. Every feasible choice
 remains on the same grid, even when a floor is fractional. -/
-theorem table_min_le_reachable (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem table_min_le_reachable [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let score := evalBayesErmScore cfg p q tgt
@@ -426,7 +426,7 @@ theorem table_min_le_reachable (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- The forecast minimizer is no worse than an arbitrary alternative, including
 the minimizer of a subsequently revealed delivery table. -/
-theorem forecast_min_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem forecast_min_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (lv : Fin R → ℝ) {i : Fin R → ℕ}
     (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
@@ -445,7 +445,7 @@ def intervalChange (before after : AlgSpeakerStats ℝ) (i j : ℕ) : ℝ :=
 def gridPenalty (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) : ℝ :=
   p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
 
-private theorem score_gap_change (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
+private theorem score_gap_change [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → List ℝ) (x y : Fin R → ℝ) {i j : Fin R → ℕ}
     (hi : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
       i r ≤ max 1 p.knobs.latGrid)
@@ -521,7 +521,7 @@ theorem waitingEnvelope_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 
 /-- Subtract the scores at both endpoints. Timing, tracking and the
 two optimized anchors cancel exactly across delivery tables. -/
-theorem waitingError_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem waitingError_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (before after : Fin R → List ℝ) (tgt : ℝ) (x z : Fin R → ℝ)
     (hx : x ∈ gridCommands p R) (hz : z ∈ gridCommands p R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -538,7 +538,7 @@ theorem waitingError_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   rw [(hi r).1, (hj r).1, gridFloorIdx_gridPoint hm (hi r).2, gridFloorIdx_gridPoint hm (hj r).2]
   rfl
 
-theorem chooseTableLevels_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseTableLevels_grid [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (q : Fin R → List ℝ) (tgt : ℝ) (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     chooseTableLevels cfg p q tgt ∈ gridCommands p R := by
   obtain ⟨j,hj,_⟩ := chooseIndexedLevels_spec cfg p q tgt (fun _ k => k)
@@ -546,7 +546,7 @@ theorem chooseTableLevels_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact ⟨j,hj⟩
 
 omit [DecidableEq H] in
-private theorem projectOffer_fix (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem projectOffer_fix [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) {x z : Fin R → ℝ}
     (h : projectOffer cfg p prev x ≤ z) : projectOffer cfg p prev z = z := by
   unfold projectOffer at h ⊢
@@ -558,7 +558,7 @@ private theorem projectOffer_fix (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 /-- A reachable forecast optimum can always be obtained by raising
 deadlines alone. Sorting the full-grid and reachable optima preserves
 feasibility on the high side. The low side cannot beat the free optimum. -/
-theorem forecastRefit_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem forecastRefit_greatest [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (q : Fin R → List ℝ) (tgt : ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let b := chooseTableLevels cfg p q tgt
@@ -602,7 +602,7 @@ theorem forecastRefit_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   · rintro _ ⟨z,hz,rfl⟩
     exact sub_le_sub le_rfl (order _ hz)
 
-private theorem waiting_price_balance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem waiting_price_balance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (rows : Fin R → List ℝ) (tgt : ℝ) (x z : Fin R → ℝ)
     (hx : x ∈ gridCommands p R) (hz : z ∈ gridCommands p R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -630,7 +630,7 @@ private theorem waiting_price_balance (cfg : AlgConfig H R ℝ) (p : DerivedPara
 /-- The priced bound is attained when only the final synchronization
 cost is waived. It keeps the actual initial anchor cost, and subtracts
 latency and tracking prices before optimizing each extra delay. -/
-theorem pricedWaiting_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem pricedWaiting_greatest [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (rows : Fin R → List ℝ) (tgt : ℝ) (x : Fin R → ℝ)
     (hx : x ∈ gridCommands p R) (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let D := evalBayesErmScore cfg p rows tgt
@@ -669,7 +669,7 @@ theorem pricedWaiting_greatest (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- The first charge adds the two attainable maxima on the same set.
 The second keeps the timing price of each move. Pay the smaller bound
 at each decision, before summing over commitments. -/
-theorem waitingGain_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem waitingGain_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (q receipts : Fin R → List ℝ) (tgt : ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let b := chooseTableLevels cfg p q tgt
@@ -690,7 +690,7 @@ theorem waitingGain_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- Search the entire upper part of the grid, keeping the shared
 anchor. No assumption on the delivery table or its accuracy is needed. -/
-theorem chooseLater_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLater_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (q : Fin R → List ℝ) (tgt : ℝ) {x : Fin R → ℝ} (hx : x ∈ gridCommands p R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let y := chooseLater cfg p q tgt x
@@ -786,7 +786,7 @@ private theorem waitingRows_at (g : ℕ) (ds : List (WaitingSample ℝ)) (r : Fi
 def waitingScore (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (d : WaitingSample ℝ) :=
   evalBayesErmScore cfg p (fun r => d.rows.getD r.val []) d.target
 
-private theorem waitingTotal_compare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem waitingTotal_compare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (ds : List (WaitingSample ℝ)) (ha : 0 < waitingTotal ds (fun _ => 1))
     {x y : Fin R → ℝ} (hx : x ∈ gridCommands p R) (hy : y ∈ gridCommands p R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -834,7 +834,7 @@ private theorem waitingTotal_mass (ds : List (WaitingSample ℝ))
 /-- With the starting vector fixed, the weighted mean table and target
 give a single command of least weighted score. Weights can depend on
 the outcome, in particular on how long the command remained active. -/
-theorem fitLater_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem fitLater_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (ds : List (WaitingSample ℝ)) (hw : ∀ d ∈ ds, 0 ≤ d.weight)
     {x : Fin R → ℝ} (hx : x ∈ gridCommands p R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -870,7 +870,7 @@ theorem fitLater_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- Separate improvement by a single shared decision from improvement
 that requires choosing again on each outcome. The residual is the least
 possible over the same upward commands, including doing nothing. -/
-theorem fitLater_balance (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem fitLater_balance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (ds : List (WaitingSample ℝ)) (hw : ∀ d ∈ ds, 0 ≤ d.weight)
     {x : Fin R → ℝ} (hx : x ∈ gridCommands p R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -924,7 +924,7 @@ and the remaining loss from sharing one command. The last two terms are
 nonnegative even for a previously unseen start with empty training data.
 None of these identities requires independent or identically distributed
 observations. The fitted test command is used only to measure the split. -/
-theorem fitLater_transfer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem fitLater_transfer [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (train test : List (WaitingSample ℝ))
     (htrain : ∀ d ∈ train, 0 ≤ d.weight) (htest : ∀ d ∈ test, 0 ≤ d.weight)
     {x : Fin R → ℝ} (hx : x ∈ gridCommands p R)
@@ -951,7 +951,7 @@ theorem fitLater_transfer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     unfold held transfer
     rw [waitingTotal_sub,waitingTotal_sub,waitingTotal_sub,sub_add_sub_cancel]
 
-private theorem score_gap_raw (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
+private theorem score_gap_raw [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → AlgSpeakerStats ℝ) (x y : Fin R → ℝ) {i j : Fin R → ℕ}
     (hi : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
       i r ≤ max 1 p.knobs.latGrid)
@@ -970,7 +970,7 @@ private theorem score_gap_raw (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) 
 
 /-- Evaluate a real sender decision, including the same score arithmetic
 as the native evaluator. The alternative can depend on all subsequent deliveries. -/
-def decisionTerms (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def decisionTerms [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win past future : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (alt : Fin R → ℝ) : WindowTerms ℝ :=
   let rs := List.finRange R
@@ -1011,7 +1011,7 @@ private theorem observed_bounds (st : AlgSpeakerStats ℝ) (i : ℕ) :
 
 /-- The prior cost is bounded by the mass between deadlines in just one
 source. This allowance is always at most the full effective prior weight. -/
-theorem intervalCharge_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) (hp : 0 ≤ gridPenalty cfg p)
     {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) (hj : j ≤ max 1 p.knobs.latGrid) :
@@ -1066,7 +1066,7 @@ theorem intervalCharge_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 reported blocks, including the chosen sync anchor. The excess is the exact
 hysteresis score increment plus one prior share per nonconstant forecast, priced in
 misses and discontinuities per second. The score excludes playout roughness. -/
-theorem chooseLevelsGrid_observed_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (hp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
@@ -1111,7 +1111,7 @@ theorem chooseLevelsGrid_observed_le (cfg : AlgConfig H R ℝ) (p : DerivedParam
     (sub_le_sub_left hbest (score chosen)) le_rfl))).trans_eq (by rw [add_comm, ← add_assoc])
 
 /-- Evaluate the interval allowance at the actual grid indices. -/
-def decisionCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def decisionCharge [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (x y : Fin R → ℝ) : ℝ :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
@@ -1121,7 +1121,7 @@ def decisionCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- Signed change in the relative price of two grid decisions when the
 forecast is replaced by the sender's reports. Use the same interval
 movement as for later reporting and delivery changes. -/
-def decisionPriorCost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def decisionPriorCost [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (x y : Fin R → ℝ) : ℝ :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
@@ -1131,7 +1131,7 @@ def decisionPriorCost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- A pathwise comparison on subsequently delivered blocks. Keep the price
 the alternative would have paid at decision time, which offsets the change
 in its relative performance. No independence of the two windows is needed. -/
-theorem decisionTerms_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem decisionTerms_spec [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win past future : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (alt : Fin R → ℝ) {j : Fin R → ℕ}
     (hj : ∀ r, alt r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (j r) ∧
@@ -1225,7 +1225,7 @@ private theorem empty_cap (p : DerivedParams ℝ) (best : Fin R → ℝ)
     exact gridFloorIdx_gridPoint hm (Nat.zero_le _)
   rw [min_eq_left hm.le, max_self, hf, hz, max_eq_right (drain_grid_bounds p hm.le hj).1]
 
-private theorem clip_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
+private theorem clip_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ)
     (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
     (hm : 0 < p.knobs.maxLat) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
@@ -1258,10 +1258,10 @@ end
 
 section
 
-private def fillPrice (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a : ℝ) : ℝ :=
+private def fillPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a : ℝ) : ℝ :=
   openingShare cfg p a * (p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
 
-private theorem priced_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
+private theorem priced_grid [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
     (q : Fin R → List ℝ) (x : Fin R → ℝ) (i : Fin R → ℕ)
     (hx : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
       i r ≤ max 1 p.knobs.latGrid)
@@ -1292,7 +1292,7 @@ private theorem priced_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a
     rw [fee, Finset.sum_add_distrib (s := Finset.univ) (g := fun r => price * x r)]
     exact add_le_add (hk k hkg) le_rfl
 
-private theorem clipped_mass (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
+private theorem clipped_mass [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
     (q : Fin R → List ℝ) (x : Fin R → ℝ) (i : Fin R → ℕ)
     (hx : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
       i r ≤ max 1 p.knobs.latGrid)
@@ -1342,7 +1342,7 @@ private theorem clipped_mass (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (
     (hq r _ (hx r).2) (hq r j hj) _ hk
 
 omit [DecidableEq H] in
-theorem openingLimit_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
+theorem openingLimit_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t : ℝ)
     (q : Fin R → List ℝ) :
     openingLimit cfg p a t q ≤ R * p.knobs.maxLat := by
   let g := max 1 p.knobs.latGrid
@@ -1365,7 +1365,7 @@ theorem openingLimit_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (a t :
 
 /-- The chosen initial fill is bounded using only the forecast, target and
 marginal price at each candidate deadline. No receiver assumptions enter. -/
-theorem chosen_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chosen_le [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (t : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (ht : 0 ≤ p.weights.tracking)
     (hc : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (hp : 0 ≤ gridPenalty cfg p) :
@@ -1459,7 +1459,7 @@ theorem separateOffers_empty (p : DerivedParams ℝ) (best base : Fin R → ℝ)
 
 /-- The independent search uses the same projection as the sender.
 Only the lower endpoint of the cap family is allowed to vary. -/
-theorem chooseIndependentCaps_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseIndependentCaps_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev lower : List (Fin R × ℝ)) (best : Fin R → ℝ) (q : Fin R → List ℝ) (tgt : ℝ)
     (hc : ∀ j ≤ max 1 p.knobs.latGrid, cappedLevels p lower best j ∈ gridCommands p R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -1486,7 +1486,7 @@ theorem chooseIndependentCaps_minimum (cfg : AlgConfig H R ℝ) (p : DerivedPara
     exact reachableIndex_grid cfg p prev hm y hj r
   exact projected_minimum cfg p prev q tgt (separateLevels p lower best) idx hm hs proj
 
-private theorem independent_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem independent_isLeast [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev lower : List (Fin R × ℝ)) (best base : Fin R → ℝ)
     (q : Fin R → List ℝ) (tgt : ℝ)
     (hc : ∀ j ≤ max 1 p.knobs.latGrid, cappedLevels p lower best j ∈ gridCommands p R)
@@ -1509,7 +1509,7 @@ private theorem independent_isLeast (cfg : AlgConfig H R ℝ) (p : DerivedParams
 
 /-- Retaining the incumbent gives attained minima over nested sets.
 The shared anchor may change at either step. -/
-theorem capMinima_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem capMinima_spec [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (q : Fin R → List ℝ) (tgt : ℝ)
     (hc : ∀ lower, ∀ j ≤ max 1 p.knobs.latGrid,
       cappedLevels p lower best j ∈ gridCommands p R)
