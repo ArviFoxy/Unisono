@@ -216,7 +216,8 @@ private theorem cap_algebra (b u x v l : ℝ≥0∞) (n : ℕ) (hn : 0 < n)
   calc
     _ ≤ (x * (v*n + 1) + u) / n := ENNReal.div_le_div_right
       (add_le_add (mul_le_mul_right hb _) le_rfl) _
-    _ = (v*x*n + (u+x)) / n := by rw [mul_add, mul_one, ← mul_assoc, mul_comm x v, add_assoc, add_comm x u]
+    _ = (v*x*n + (u+x)) / n := by
+      rw [mul_add,mul_one,← mul_assoc,mul_comm x v,add_assoc,add_comm x u]
     _ ≤ _ := by
       rw [ENNReal.add_div,ENNReal.mul_div_cancel_right hn' (ENNReal.natCast_ne_top _)]
       exact add_le_add hl le_rfl
@@ -401,6 +402,135 @@ theorem excess_le_decisions (hτ : UnifiedCompared dep la c kn.speedBound M τ) 
   refine remove_tail (excess_tendsto dep la c hk) fun L => ?_
   exact (excess_le_prefix dep la c L hk hτ).trans (limsup_add_le_of_nat _ _)
 
+/-- Full-prior counterpart of the evaluator's clipped playback minus
+the physical floor. At L = 0 it clips at the physical miss rate.
+The finite simulator also charges any unresolved roughness. -/
+def arrivalGap (knobs : TightKnobs ℝ) (L : ℝ≥0) (n : ℕ) : ℝ≥0∞ :=
+  price dep la c L n (unifiedTightSolution dep la c knobs) -
+    ∫⁻ ω, Arrival.prefixRate dep ω la c n knobs.speedBound ∂unifiedMeasure
+
+/-- Decompose the measurable playback price minus the physical lower
+bound. A loose lower bound and the unfixed continuation can both make
+this number exceed the price of decisions through the horizon. -/
+theorem arrivalGap_balance (L : ℝ≥0) (n : ℕ) :
+    arrivalGap dep la c kn L n =
+      (root dep la c kn.speedBound L n -
+        ∫⁻ ω, Arrival.prefixRate dep ω la c n kn.speedBound ∂unifiedMeasure) +
+      decisionLosses dep la c L n hk (senderLoss dep la c L n hk) +
+      remainingLoss dep la c L n hk (handoversThrough (AlgConfig.ofDeployment dep) n) := by
+  have ha := arrival_le_root dep la c kn.speedBound L n hk.speedBound_nonneg hk.speedBound_lt_one
+  have hp := (value_order dep la c L n hk (handoversThrough (AlgConfig.ofDeployment dep) n)).2.2.2
+  have hfin := ne_top_of_le_ne_top (cap_ne_top dep c L)
+    (ha.trans ((root_le dep la c _ L n (live dep la c hk).property).trans (price_le_cap ..)))
+  have decompose (a b d e : ℝ≥0∞) (hab : a ≤ b) (hde : b+d ≤ e) (ha' : a ≠ ⊤) :
+      e - a = (b-a) + d + (e-(b+d)) := by
+    calc
+      _ = a + ((b-a) + d + (e-(b+d))) - a := by
+        rw [← add_assoc,← add_assoc,add_tsub_cancel_of_le hab,add_tsub_cancel_of_le hde]
+      _ = _ := ENNReal.add_sub_cancel_left ha'
+  have hv : root dep la c kn.speedBound L n +
+      decisionLosses dep la c L n hk (senderLoss dep la c L n hk) =
+      value dep la c L n hk (handoversThrough (AlgConfig.ofDeployment dep) n) := by
+    rw [decisionLosses,← add_assoc,telescope]
+  unfold arrivalGap remainingLoss
+  rw [decompose _ _ _ _ ha (hv.le.trans hp) hfin,hv]
+
+private theorem decisions_le_min (L : ℝ≥0) (n : ℕ)
+    (f : (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) :
+    decisionLosses dep la c L n hk (senderLoss dep la c L n hk) ≤
+      min (arrivalGap dep la c kn L n)
+        (decisionLosses dep la c L n hk (fun j => senderCharge dep la c L n hk j (f j))) := by
+  refine le_min ?_ (decisionLosses_le_forecasts dep la c L n hk f)
+  rw [arrivalGap_balance dep la c hk L n]
+  exact (le_add_left le_rfl).trans (le_add_right le_rfl)
+
+/-- An alternative bound on decisions for use under the horizon limit.
+Subtract the physical floor only after averaging over the whole prior.
+At finite n this needs the startup allowance below. -/
+def recurringGap (n : ℕ) : ℝ≥0∞ :=
+  (∫⁻ ω, recurringPlaybackPrefix dep la c hk n ω ∂unifiedMeasure) / n -
+    ∫⁻ ω, Arrival.prefixRate dep ω la c n kn.speedBound ∂unifiedMeasure
+
+/-- Total weighted startup penalty that suffices on all prefixes. -/
+def startupCharge (knobs : TightKnobs ℝ) : ℝ≥0∞ :=
+  c.missed * ∫⁻ ω, startupAllowance dep la c knobs ω ∂unifiedMeasure
+
+private theorem arrivalGap_le_recurring (L : ℝ≥0) (n : ℕ) (hn : 0 < n) :
+    arrivalGap dep la c kn L n ≤ recurringGap dep la c hk n + startupCharge dep la c kn / n := by
+  let a := ∫⁻ ω, Arrival.prefixRate dep ω la c n kn.speedBound ∂unifiedMeasure
+  let r := (∫⁻ ω, recurringPlaybackPrefix dep la c hk n ω ∂unifiedMeasure) / (n : ℝ≥0∞)
+  let s := startupCharge dep la c kn / (n : ℝ≥0∞)
+  have h : price dep la c L n (S) ≤ s + r := by
+    refine (lintegral_mono (μ := unifiedMeasure)
+      (fun ω => min_le_right (cap dep c L) (rate dep la c n (S) ω))).trans ?_
+    have hi : (n : ℝ≥0∞)⁻¹ ≠ ⊤ := ENNReal.inv_ne_top.mpr (by positivity)
+    unfold rate s r startupCharge
+    simp only [ENNReal.ofReal_natCast,div_eq_mul_inv]
+    rw [lintegral_mul_const' _ _ hi,← add_mul]
+    refine mul_le_mul_left ?_ _
+    rw [← lintegral_const_mul' _ _ ENNReal.coe_ne_top,← lintegral_add_left
+      (f := fun ω => ↑c.missed * startupAllowance dep la c kn ω)
+      (measurable_const.mul (measurable_startupAllowance dep la c kn))]
+    refine lintegral_mono fun ω => ?_
+    rw [accruedCost_eq_startup_add dep la c hk]
+    exact add_le_add (mul_le_mul_right (startupOutputs_le dep la c hk n ω) _) le_rfl
+  change price dep la c L n (S) - a ≤ r - a + s
+  rw [tsub_le_iff_left,← add_assoc,add_comm _ s]
+  exact h.trans (add_le_add le_rfl le_add_tsub)
+
+omit [Fintype H] in
+private theorem startup_tendsto (knobs : TightKnobs ℝ) :
+    Tendsto (fun n : ℕ => startupCharge dep la c knobs / n) atTop (𝓝 0) := by
+  have hf : startupCharge dep la c knobs ≠ ⊤ :=
+    ENNReal.mul_ne_top ENNReal.coe_ne_top (startupAllowance_finite dep la c knobs)
+  simpa only [Function.comp_def,ENNReal.ofReal_natCast,ENNReal.div_top] using
+    ENNReal.Tendsto.const_div (ENNReal.tendsto_ofReal_atTop.comp tendsto_natCast_atTop_atTop)
+      (Or.inr hf)
+
+/-- Minimum of three bounds after taking full-prior expectations.
+The recurring term requires the one-time allowance at finite horizons. -/
+def decisionBound (L : ℝ≥0) (n : ℕ)
+    (f : (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) : ℝ≥0∞ :=
+  min (recurringGap dep la c hk n) (min (arrivalGap dep la c kn L n)
+    (decisionLosses dep la c L n hk (fun j => senderCharge dep la c L n hk j (f j))))
+
+/-- In a short prefix even a large startup penalty must be retained
+when using the recurring estimate. -/
+theorem decisions_le_bound_add_startup (L : ℝ≥0) (n : ℕ) (hn : 0 < n)
+    (f : (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) :
+    decisionLosses dep la c L n hk (senderLoss dep la c L n hk) ≤
+      decisionBound dep la c hk L n f + startupCharge dep la c kn / n := by
+  have h := decisions_le_min dep la c hk L n f
+  unfold decisionBound
+  rw [← min_add_add_right]
+  exact le_min ((h.trans (min_le_left _ _)).trans
+    (arrivalGap_le_recurring dep la c hk L n hn)) (le_add_right h)
+
+private theorem limsup_decisions_le (L : ℝ≥0)
+    (f : ℕ → (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) :
+    limsup (fun n => decisionLosses dep la c L n hk (senderLoss dep la c L n hk)) atTop ≤
+      limsup (fun n => decisionBound dep la c hk L n (f n)) atTop := by
+  refine le_trans ?_ ((limsup_add_le_of_nat
+    (fun n => decisionBound dep la c hk L n (f n))
+    (fun n => startupCharge dep la c kn / n)).trans_eq ?_)
+  · refine limsup_le_limsup ?_
+    filter_upwards [eventually_gt_atTop (0 : ℕ)] with n hn
+    exact decisions_le_bound_add_startup dep la c hk L n hn (f n)
+  · rw [(startup_tendsto dep la c kn).limsup_eq,add_zero]
+
+include hz in
+/-- At a sufficient finite cap the long-run bound pays the explicit
+tail once. Choosing the smallest expected bound does not require any
+agent to observe the hidden world. -/
+theorem excess_le_forecasts_and_tail (L : ℝ≥0) (hl : ENNReal.ofReal L₀ ≤ cap dep c L)
+    (f : ℕ → (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j)
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    limsup (fun n => decisionBound dep la c hk L n (f n)) atTop + ENNReal.ofReal U := by
+  refine (excess_le_prefix dep la c L hk hτ).trans ((limsup_add_le_of_nat _ _).trans ?_)
+  exact add_le_add (limsup_decisions_le dep la c hk L f) (limsup_excess_le dep la c hk hz L hl)
+
 /-- Any observable square-integrable forecasts can replace the sender
 terms. Their errors are charged against the corresponding action values.
 The initial and between-handover losses are still payable. -/
@@ -409,11 +539,8 @@ theorem excess_le_decision_forecasts
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-    liminf (fun L => limsup (fun n => decisionLosses dep la c L n hk
-      (fun j => senderCharge dep la c L n hk j (f L n j))) atTop) atTop := by
+    liminf (fun L => limsup (fun n => decisionBound dep la c hk L n (f L n)) atTop) atTop := by
   refine (excess_le_decisions dep la c hk hτ).trans ?_
-  exact liminf_le_liminf (Eventually.of_forall fun L =>
-    limsup_le_limsup (Eventually.of_forall fun n =>
-      decisionLosses_le_forecasts dep la c L n hk (f L n)))
+  exact liminf_le_liminf (Eventually.of_forall fun L => limsup_decisions_le dep la c hk L (f L))
 
 end Unisono.Solutions.Tight.Bellman
