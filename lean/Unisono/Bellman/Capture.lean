@@ -543,6 +543,43 @@ private theorem mean_capture (n : ℕ) :
   congr 2
   ring
 
+private theorem second_capture (n : ℕ) :
+    Integrable (fun ω => (unifiedWorld dep ω).target n ^ 2) unifiedMeasure ∧
+      (∫ ω, (unifiedWorld dep ω).target n ^ 2 ∂unifiedMeasure) = targetSecond := by
+  refine moment (mul_self_nonneg _) (((unifiedWorld_measurableWorld dep).target n).pow_const 2)
+    (fun _ => sq_nonneg _) ?_
+  rw [targetMoment_capture]
+  let σ := pop.target.logSd
+  let x := Real.exp (Real.log pop.target.median + σ * σ)
+  change _ = ENNReal.ofReal (x * x)
+  unfold x σ
+  rw [← Real.exp_add]
+  congr 2
+  push_cast
+  ring
+
+/-- Integrate over the switched target at the actual capture time,
+before selecting any frames for playback. -/
+theorem targetCenteredSq_capture (n : ℕ) (x : ℝ) :
+    (∫⁻ ω, ENNReal.ofReal ((x - (unifiedWorld dep ω).target n)^2) ∂unifiedMeasure) =
+      ENNReal.ofReal (targetCenteredSq x) := by
+  obtain ⟨h₁,e₁⟩ := mean_capture dep n
+  obtain ⟨h₂,e₂⟩ := second_capture dep n
+  have hi : Integrable (fun ω => x^2 - 2*x*(unifiedWorld dep ω).target n) unifiedMeasure :=
+    (integrable_const _).sub (h₁.const_mul (2*x))
+  have expand (t : ℝ) : (x-t)^2 = x^2 - 2*x*t + t^2 := by ring
+  simp_rw [expand]
+  rw [← ofReal_integral_eq_lintegral_ofReal
+      (f := fun ω => x^2 - 2*x*(unifiedWorld dep ω).target n + (unifiedWorld dep ω).target n^2)
+      (hi.add h₂)
+      (Eventually.of_forall fun ω =>
+        (sq_nonneg _).trans (expand ((unifiedWorld dep ω).target n)).le),
+    integral_add hi h₂, integral_sub (integrable_const _) (h₁.const_mul _),
+    integral_const_mul, e₁, e₂, integral_const, probReal_univ, one_smul]
+  change _ = ENNReal.ofReal ((x-targetMean)*(x-targetMean) + (targetSecond - targetMean*targetMean))
+  congr 1
+  ring
+
 private theorem fourth_capture (n : ℕ) :
     Integrable (fun ω => (unifiedWorld dep ω).target n ^ 4) unifiedMeasure ∧
       (∫ ω, (unifiedWorld dep ω).target n ^ 4 ∂unifiedMeasure) = targetFourth := by

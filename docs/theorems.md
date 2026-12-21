@@ -1051,7 +1051,25 @@ adds these terms to the output charge and the tracking tail at z = G².
 |---|---|
 | Sync | mean of (B + Eⱼ)² |
 | Latency | mean of G + Eⱼ |
-| Tracking | mean of (G + P + Eⱼ)² |
+| Tracking | mean of (Dⱼ + Eⱼ)² |
+
+For tracking, center the interval [−P, G] at m = (G − P)/2 and write
+a = (G + P)/2 for its half-length. The greatest distance from the
+target T to either endpoint is a + |m − T|. Cap the second term at a.
+If T exceeds G the fourth-moment tail above pays for the excess.
+The [capture proof](../lean/Unisono/Bellman/Capture.lean) integrates
+the squared deviation at each actual capture time using the moments
+μ and ν of the switched target, with μ = E[T] and ν = E[T²].
+
+```text
+Dₜ = a + exp(κ) √((m − μ)² + ν − μ²).
+```
+
+Clock stretch bounds the rate of frames and their durations. Only the
+random part of this radius pays for that conversion. The time average
+of the constant a needs no conversion. The RMS triangle inequality
+then adds the reading error Eⱼ without assuming that the target,
+delivery and clock errors are independent.
 
 The [output proof](../lean/Unisono/Bellman/Output.lean) separates muted
 output slots from source frames skipped on resumption. A charged skip
@@ -1094,16 +1112,24 @@ Qⱼ = √max(Zⱼ², Sⱼ² − (Sⱼ + Zⱼ) mⱼ).
 
 The full population enters this expectation, including paths where
 playback never starts. The receiver needs no physical delay inputs.
-The deterministic part Mⱼ of the timing allowance on each frame is now
+For a candidate tracking radius with deterministic minimum x, the
+timing allowance on an uncovered frame is at least Mⱼ(x).
 
 ```text
 dⱼ = exp(κ) Zⱼ
-Mⱼ = c.sync (B + dⱼ)² + c.latency (G + dⱼ) + c.tracking (G + P + dⱼ)²
-output and skip rate = V × outputPrice + meanⱼ max(0, V × c.missed − Mⱼ).
+Mⱼ(x) = c.sync (B + dⱼ)² + c.latency (G + dⱼ) + c.tracking (x + dⱼ)².
+```
+
+Use Dⱼ = Dₜ with minimum xⱼ = a only if Dₜ < G + P and Mⱼ(a) covers
+V × c.missed. Otherwise keep Dⱼ = xⱼ = G + P. This choice can reduce
+the tracking charge without increasing the skip supplement.
+
+```text
+output and skip rate = V × outputPrice + meanⱼ max(0, V × c.missed − Mⱼ(xⱼ)).
 ```
 
 `skipRemainder_le_iff` characterizes the smallest nonnegative addition
-to Mⱼ that covers a skip. This comparison is made separately for each
+to Mⱼ(xⱼ) that covers a skip. This comparison is made separately for each
 speaker before averaging or taking expectations. The slot price
 `outputPrice` alone is at least `c.missed` for all weights. The bound
 in `controller_excess_le_timing` therefore still covers silence and

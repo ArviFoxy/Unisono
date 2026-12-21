@@ -4177,6 +4177,8 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     captureRate 1 0 c 1 1 (captureCap 0 c) == 0 && captureRate 1 0 free 4 1 0 == 0)
     "miss and break credit, including free omissions and one-frame handover"
   check (close targetMean (median * Float.exp (spread^2 / 2)) &&
+    close targetSecond (median^2 * Float.exp (2 * spread^2)) &&
+    close (targetCenteredSq 1) (1 - 2 * targetMean + targetSecond) &&
     close (targetDiscount 2) (targetFourth / 32) && close (targetCut 2) 1.5 &&
     close (captureTargetRate 1 0 c 4 2 1 0 2) (captureRate 1 0 c 4 2 1))
     "target moments, quartic cutoff and the capture-only endpoint"
@@ -4431,6 +4433,16 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (commonCosts cfg two 0 (List.replicate 2 [0,0]) 1).2 (3/4))
     "a sure miss removes timing charges, changing the best offer only for a strict gain"
   let missOnly := { p.weights with missed := 1, sync := 0, latency := 0, tracking := 0 }
+  let trackOnly := { missOnly with tracking := 1, missed := 0 }
+  let span := guardSeconds gated + Float.exp maxClockLogRateK / cfg.rate
+  let underpaid := { missOnly with tracking := cfg.rate / span^2 }
+  check (useTargetMoments cfg gated trackOnly 0 &&
+    close (2 * trackingFloor cfg gated trackOnly 0) span &&
+    trackingRadius cfg gated trackOnly 0 < span &&
+    !useTargetMoments cfg gated underpaid 0 &&
+    close (trackingRadius cfg gated underpaid 0) span &&
+    close (trackingFloor cfg gated underpaid 0) span)
+    "using the target moments must still pay for a missed frame at the midpoint"
   let half := { missOnly with latency := cfg.rate / (2 * guardLatency p) }
   let full := cfg.rate * Float.exp maxClockLogRateK
   check (close (skipRemainder cfg p missOnly 0) full &&
@@ -5840,6 +5852,9 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       IO.println (s!"{label} Bellman clock {r.val} in ms, admission plus slope {fmtF (1000*before) 7} " ++
         s!"reserved {fmtF (1000*reserve) 7} minimum mean deduction {fmtF (1000*mean) 7} " ++
         s!"remaining RMS cap {fmtF (1000*rms) 7}")
+      IO.println (s!"{label} Bellman tracking {r.val} in s, span {fmtF (g + Float.exp maxClockLogRateK / rate) 8} " ++
+        s!"floor {fmtF (trackingFloor cfg p c r) 8} RMS {fmtF (trackingRadius cfg p c r) 8} " ++
+        s!"using target moments {useTargetMoments cfg p c r}")
     let tailText := if c.tracking == 0 then "0" else fmtTail targetTail 12
     IO.println (s!"{label} Bellman timing guard {fmtF g 8} s, weighted /s output {fmtF fixed 6} " ++
       s!"sync {fmtF sync 6} latency {fmtF latency 6} tracking {fmtF tracking 6} " ++

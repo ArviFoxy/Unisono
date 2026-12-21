@@ -54,6 +54,22 @@ def fourthPrice (rate : K) (c : EvalWeights K) (z : K) : K :=
 raised to the fourth power. -/
 def targetFourth : K := square (square (targetLatencyK (sMul (sAdd s1 s1) targetLogSpreadK)))
 
+/-- Switched target moments at the capture of any given frame. -/
+def targetMean : K := targetLatencyK (sDiv targetLogSpreadK (sAdd s1 s1))
+
+def targetSecond : K := square (targetLatencyK targetLogSpreadK)
+
+def targetCenteredSq (x : K) : K :=
+  sAdd (square (sSub x targetMean)) (sSub targetSecond (square targetMean))
+
+/-- The farther endpoint is half the span plus the target's distance
+from the midpoint. Only the random part pays for clock stretch. -/
+def targetEndpointRms (g period : K) : K :=
+  let two := sAdd s1 s1
+  let center := sDiv (sSub g period) two
+  sAdd (sDiv (sAdd g period) two)
+    (sMul (sExp maxClockLogRateK) (AlgScalar.sqrt (targetCenteredSq center)))
+
 /-- One source skip budget in addition to the per-output and per-frame prices. -/
 def prefixPrice (rate u drain : K) (c : EvalWeights K) (z : K) : K :=
   sAdd (sAdd c.missed (outputPrice rate u c)) (framePrice rate drain c z)
@@ -173,16 +189,39 @@ def syncRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let span := sAdd (guardSeconds p) (sDiv (sExp maxClockLogRateK) cfg.rate)
   sMin (sDiv span (sAdd s1 s1)) (coordinatedRadius cfg p)
 
-/-- Deterministic part of the per-speaker timing allowance, before
-adding drift, device errors and any startup correction. -/
-def timingBase (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=
+/-- Deterministic part of a speaker's timing allowance, given a lower
+bound on the radius used to price tracking. -/
+def timingAtRadius (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (c : EvalWeights K) (r : Fin R) (d : K) : K :=
   let stretch := sExp maxClockLogRateK
   let t := clockTerms cfg p r
   let b := sMul stretch (clockReserve (sAdd t.network t.slope) cfg.rate c)
   let g := guardSeconds p
-  let span := sAdd g (sDiv stretch cfg.rate)
   sAdd (sAdd (sMul c.sync (square (sAdd (syncRadius cfg p) b))) (sMul c.latency (sAdd g b)))
-    (sMul c.tracking (square (sAdd span b)))
+    (sMul c.tracking (square (sAdd d b)))
+
+/-- The farther endpoint is at least half the span away. Use the
+target moments only when this floor still pays for an unplayed frame. -/
+def useTargetMoments (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) :
+    Bool :=
+  let g := guardSeconds p
+  let period := sDiv (sExp maxClockLogRateK) cfg.rate
+  let span := sAdd g period
+  AlgScalar.lt (targetEndpointRms g period) span &&
+    AlgScalar.le (playbackRateCap c.missed cfg.rate)
+      (timingAtRadius cfg p c r (sDiv span (sAdd s1 s1)))
+
+def trackingRadius (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=
+  let g := guardSeconds p
+  let period := sDiv (sExp maxClockLogRateK) cfg.rate
+  if useTargetMoments cfg p c r then targetEndpointRms g period else sAdd g period
+
+def trackingFloor (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=
+  let span := sAdd (guardSeconds p) (sDiv (sExp maxClockLogRateK) cfg.rate)
+  if useTargetMoments cfg p c r then sDiv span (sAdd s1 s1) else span
+
+def timingBase (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=
+  timingAtRadius cfg p c r (trackingFloor cfg p c r)
 
 /-- A skipped source frame has no timing cost at the skipping speaker.
 Only pay the positive shortfall in that speaker's timing allowance. -/
@@ -195,12 +234,11 @@ period. Price the remaining target tail separately at the guard. -/
 def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) : K × K × K :=
   let g := guardSeconds p
-  let span := sAdd g (sDiv (sExp maxClockLogRateK) cfg.rate)
   let radius := syncRadius cfg p
   let e := lateRms cfg p c pi pairs
   (sMul c.sync (speakerMean fun r => square (sAdd radius (e r))),
    sMul c.latency (speakerMean fun r => sAdd g (e r)),
-   sMul c.tracking (speakerMean fun r => square (sAdd span (e r))))
+   sMul c.tracking (speakerMean fun r => square (sAdd (trackingRadius cfg p c r) (e r))))
 
 def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) : K :=
@@ -259,9 +297,6 @@ def captureNet (rate u latency : K) (block lookahead : Nat) (z : K) : K :=
 One complete block is enough to evaluate it, regardless of run length. -/
 def captureRate (rate u : K) (c : EvalWeights K) (block lookahead : Nat) (z : K) : K :=
   sMax s0 (captureNet rate u c.latency block lookahead z)
-
-/-- The target's first moment under the supplied lognormal law. -/
-def targetMean : K := targetLatencyK (sDiv targetLogSpreadK (sAdd s1 s1))
 
 /-- Transfer this much latency weight to the tangent of the tracking
 loss at a tracking deficit of v seconds. -/

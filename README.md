@@ -226,11 +226,14 @@ The Bellman clock line shows how much of the fixed allowance is
 reserved for skipped frames and how much can be deducted using the
 population distribution of one-way propagation delays. The receiver
 has no access to either realized delay.
+The tracking line reports the full playback interval, the minimum
+allowance for skipped frames and the RMS radius before read errors.
+It uses the target moments at capture only when the radius decreases
+and the minimum allowance still pays for a skip.
 The long-run comparison uses the smaller of the replay and timing
-upper rates. It covers silence for
-every weight profile, so the ratio only quantifies how loose the current
-bound is. The evaluator uses
-finite histories, time grids, and `Float` arithmetic. A short run checks
+upper rates. It covers silence for every weight profile, so the ratio
+only quantifies how loose the current bound is. The evaluator uses
+finite histories, time grids and `Float` arithmetic. A short run checks
 behavior. Its observed costs and ratios are estimates, and do not certify
 a bound over the whole prior.
 
