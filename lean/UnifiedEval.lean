@@ -1020,8 +1020,8 @@ private def arrivalCut (prices : FloatArray) (maxPrice deficit : Float) : Float 
 
 /-- Check both one-sided slopes on every trace. At an endpoint only
 the direction into the feasible interval matters. -/
-private def arrivalCharge (prices : FloatArray) (maxPrice deficit : Float) :
-    Except String (Float × Float) := do
+private def rankedCharge (prices : FloatArray) (maxPrice deficit : Float) :
+    Except String (Float × Float × Float) := do
   let cut := arrivalCut prices maxPrice deficit
   let mut total := 0.0
   let mut above := 0
@@ -1036,7 +1036,11 @@ private def arrivalCharge (prices : FloatArray) (maxPrice deficit : Float) :
       (cut == maxPrice || above.toFloat ≤ deficit) &&
       (cut == 0 || deficit ≤ atLeast.toFloat) do
     throw "Arrival price cap failed the rank check"
-  return (total,cut * deficit)
+  return (cut,total,cut * deficit)
+
+private def arrivalCharge (prices : FloatArray) (maxPrice deficit : Float) :
+    Except String (Float × Float) :=
+  Prod.snd <$> rankedCharge prices maxPrice deficit
 
 /-- First frame of the strongest future constraint in each window.
 The shifted request time is constant within a capture block and the
@@ -3300,6 +3304,15 @@ def samePlayback (xs ys : FloatArray) (n : Nat) : Bool := Id.run do
     if xs[k]! != ys[k]! then return false
   return true
 
+/-- Preserve all binary significand bits when passing a computed scale to
+the JSON decoder. The default Float serializer rounds to six decimals. -/
+private def positiveNumber (x : Float) : Lean.Json :=
+  let (fraction, exponent) := x.frExp
+  let bits := (fraction * 2 ^ 53).toUInt64.toNat
+  let places := 53 - exponent
+  if places < 0 then .num ⟨bits * 2 ^ (-places).toNat, 0⟩
+  else .num ⟨bits * 5 ^ places.toNat, places.toNat⟩
+
 def fmtF (x : Float) (dec : Nat := 3) : String :=
   if x.isNaN then "NaN"
   else if x.isInf then "Inf"
@@ -3307,13 +3320,19 @@ def fmtF (x : Float) (dec : Nat := 3) : String :=
     let neg := x < 0.0
     let ax := Float.abs x
     let mult := (Nat.pow 10 dec).toFloat
-    let scaled := (ax * mult + 0.5).toUInt64.toNat
-    let p := Nat.pow 10 dec
-    let ip := scaled / p
-    let fp := scaled % p
-    let fpStr := toString fp
-    let pad := String.ofList (List.replicate (dec - fpStr.length) '0')
-    (if neg then "-" else "") ++ toString ip ++ (if dec > 0 then "." ++ pad ++ fpStr else "")
+    -- A wide population can put a finite fourth moment or cost outside
+    -- the fixed-point range. Converting to UInt64 would silently cap it.
+    let rounded := ax * mult + 0.5
+    let sign := if neg then "-" else ""
+    if rounded ≥ UInt64.size.toFloat then sign ++ (positiveNumber ax).compress
+    else
+      let scaled := rounded.toUInt64.toNat
+      let p := Nat.pow 10 dec
+      let ip := scaled / p
+      let fp := scaled % p
+      let fpStr := toString fp
+      let pad := String.ofList (List.replicate (dec - fpStr.length) '0')
+      sign ++ toString ip ++ (if dec > 0 then "." ++ pad ++ fpStr else "")
 
 
 private def floats (xs : List Float) := xs.foldl FloatArray.push FloatArray.empty
@@ -4046,6 +4065,23 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     "fourth moment of the target law"
   let c : EvalWeights Float := ⟨2,3,5,7,11,13⟩
   let period := Float.exp maxClockLogRateK
+  check (captureLast 4 1 3 == 3 && captureLast 4 2 3 == 7 && captureLast 4 10 3 == 15 &&
+    capturePrice 1 c.latency 4 1 3 == 0 && capturePrice 1 c.latency 4 2 3 > 0)
+    "capture handover follows the block of the last required frame"
+  let noBreak := { c with discontinuities := 0 }
+  let free := { c with missed := 0 }
+  check (captureCap 0 free == 0 && close (captureCap 0 noBreak) (c.missed / 3) &&
+    close (captureCap 0 c) (2 * c.missed / 3) &&
+    captureRate 1 0 c 1 1 (captureCap 0 c) == 0 && captureRate 1 0 free 4 1 0 == 0)
+    "miss and break credit, including free omissions and one-frame handover"
+  check (close targetMean (median * Float.exp (spread^2 / 2)) &&
+    close (targetDiscount 2) (targetFourth / 32) && close (targetCut 2) 1.5 &&
+    close (captureTargetRate 1 0 c 4 2 1 0 2) (captureRate 1 0 c 4 2 1))
+    "target moments, quartic cutoff and the capture-only endpoint"
+  let balanced := balancedTargetScale (1 : Float) 0
+  let price (w : Float) := targetDiscount w / period + captureDeficit (1 : Float) 0 * targetCut w
+  check (price balanced < price (balanced / 2) && price balanced < price (balanced * 2))
+    "both decreasing and increasing the balanced cutoff must raise the combined penalty"
   check (close (trackingBudget period 1 4) ((period+2)^2) &&
     close (trackingBudget period 5 4) 25 &&
     close (fourthPrice 1 c 4) (period * c.tracking * (1+period/2) / 16) &&
@@ -5358,9 +5394,65 @@ private def callbackTilt (t : Float) : Float := Id.run do
     if Float.log mid + v * mid < rhs then lo := mid else hi := mid
   return hi
 
+private def captureOffer (rate latency : Float) (block la : Nat) (limit deficit : Float) :
+    IO (Float × Float × Float) := do
+  let mut prices := FloatArray.empty
+  for j in [:block] do
+    prices := prices.push (capturePrice rate latency block la j)
+  IO.ofExcept (rankedCharge prices limit deficit)
+
+private def fmtCharge (x : Float) (digits : Nat) : String :=
+  if x == 0 then "0" else fmtTail x digits
+
+private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Nat) (label : String)
+    (c : EvalWeights Float) : IO Float := do
+  if R == 0 then return 0
+  let rate := cfg.rate
+  let block := cfg.capBlock
+  let slow := Float.exp (-maxClockLogRateK) * rate
+  let short := Float.exp (-maxClockLogRateK) / rate
+  let blocks := slow / block.toFloat
+  let limit := captureCap u c
+  let deficit := captureDeficit rate u / blocks
+  let (z,gross,debit) ← captureOffer rate c.latency block la limit deficit
+  let lower := captureRate rate u c block la z
+  unless lower.isFinite && 0 ≤ lower && lower ≤ playbackRateCap c.missed rate &&
+      gross == captureBlockPrice rate c.latency block la z do
+    throw (IO.userError "Invalid capture lower bound")
+  IO.println (s!"{label} Bellman capture lower bound (Float) {fmtCharge lower 12} /s, " ++
+    s!"gross {fmtCharge (blocks*gross) 12} /s, omission debit {fmtCharge (blocks*debit) 12} /s, " ++
+    s!"cap {fmtCharge z 14} per crossing, overlaps other floors")
+  if c.tracking == 0 || c.latency == 0 || limit == 0 then return lower
+  -- Balance the fourth-moment penalty and the price of omissions.
+  -- The tangent trades one unit of capture price for tracking relief.
+  let share := captureDeficit rate u / slow
+  let w := balancedTargetScale rate u
+  unless 0 < w && w.isFinite && (targetMean : Float).isFinite do
+    IO.println s!"{label} target comparison outside Float range"
+    return lower
+  let mean := targetMean - targetDiscount w - targetCut w * share
+  let wait := lower / (slow * short * c.latency)
+  let slope := min c.latency (limit / (short * targetCut w))
+  let v := min (max 0 (mean - wait)) (slope / (2 * c.tracking))
+  let residual := c.latency - trackingSlope c.tracking v
+  let reserve := trackingCredit rate c.tracking v * targetCut w
+  unless 0 ≤ residual && reserve ≤ limit && v.isFinite do
+    IO.println s!"{label} target comparison unavailable at Float precision"
+    return lower
+  let (cut,_,_) ← captureOffer rate residual block la (limit - reserve) deficit
+  let joint := captureTargetRate rate u c block la cut v w
+  unless 0 ≤ joint && joint.isFinite && joint ≤ playbackRateCap c.missed rate &&
+      cut + reserve ≤ limit do
+    throw (IO.userError "Invalid joint target lower bound")
+  IO.println (s!"{label} Bellman capture and tracking lower bound (Float) {fmtCharge joint 12} /s, " ++
+    s!"mean target {fmtF (1e3 * targetMean) 6} ms, tangent {fmtF (1e3*v) 6} ms, " ++
+    s!"quartic scale {fmtF (1e3*w) 6} ms, residual latency weight {fmtF residual 8}, " ++
+    s!"cap {fmtCharge (cut+reserve) 14} per crossing, overlaps other floors")
+  return max lower joint
+
 private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
-    (c : EvalWeights Float) : IO Unit := do
-  if R == 0 then return
+    (c : EvalWeights Float) : IO Float := do
+  if R == 0 then return 0
   let mut total := 0.0
   for r in List.finRange R do
     let lower := receiverRate cfg.rate (cfg.speakerLead r) (cfg.outBlock r) callbackTilt
@@ -5371,8 +5463,9 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
   let cost := if c.missed == 0 then "0" else fmtTail (c.missed * avg) 12
   IO.println (s!"{label} Bellman receiver lower bound (Float), log variance {fmtF callbackVariance 8}, " ++
     s!"{fmtTail avg 12} forced misses/s per speaker, weighted {cost} /s")
+  return c.missed * avg
 
-private def reportComparison (label : String) (rate u drain T : Float) (c : EvalWeights Float) :
+private def reportComparison (label : String) (rate u drain T floor : Float) (c : EvalWeights Float) :
     IO Unit := do
   let z := drain * drain
   let step := stepPrice rate u c
@@ -5395,6 +5488,21 @@ private def reportComparison (label : String) (rate u drain T : Float) (c : Eval
   IO.println (s!"{label} Bellman comparison threshold {fmtF cut 6} /s (coarse finiteness bound), " ++
     s!"overflow at this threshold ≤ {fmtF (boundary / T + tail) 12} /s over {T} s from zero, " ++
     s!"long-run {longRun}")
+  let upper := coarseRate rate u drain c z
+  let silenceLo := c.missed * rate * Float.exp (-maxClockLogRateK)
+  let ratio (x y : Float) :=
+    let digits := 4
+    if y ≤ 0 then "undefined"
+    else if x / y * (10 ^ digits : Nat).toFloat ≥ UInt64.size.toFloat then
+      s!"10^({fmtF ((Float.log x - Float.log y) / Float.log 10) digits})"
+    else fmtF (x/y) digits
+  unless upper.isFinite && floor.isFinite && 0 ≤ floor && floor ≤ upper &&
+      playbackRateCap c.missed rate ≤ upper do
+    throw (IO.userError "Invalid Bellman comparison rates")
+  IO.println (s!"{label} long-run Float comparison (coarse finiteness bound) U {fmtF upper 6} " ++
+    s!"F {fmtCharge floor 12} U/F {ratio upper floor} gap cap {fmtF (upper-floor) 6} /s, " ++
+    s!"2U/SilenceLower {ratio (2*upper) silenceLo}. No weights exclude silence with this U. " ++
+    "No simulated oracle.")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) : IO (List Trial) := do
@@ -5606,12 +5714,13 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"{label} restart lag {frames} frames {fmtF (1e3*d) 6} ms " ++
     s!"gate {fmtF (1e3*gate) 6} ms marginal price {fmtF (price d) 9} " ++
     s!"budget {fmtF budget 9} next frame {fmtF (price next) 9}")
-  reportReceiver cfg label weights
+  let rx ← reportReceiver cfg label weights
+  let capture ← reportCapture cfg tkn.speedBound la label weights
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
   if o.warm == 0 || o.limitsOnly then
-    reportComparison label cfg.rate tkn.speedBound age o.seconds.toFloat weights
+    reportComparison label cfg.rate tkn.speedBound age o.seconds.toFloat (max rx capture) weights
   if o.warm == 0 then
     let drain := max age w.drain
     let endTime := w.stop + drain
@@ -6426,15 +6535,6 @@ end
 private def replayPrior : Except String Lean.Json :=
   Lean.Json.parse (include_str "fixtures/historical-prior.json")
 
-/-- Preserve all binary significand bits when passing a computed scale to
-the JSON decoder. The default Float serializer rounds to six decimals. -/
-private def positiveNumber (x : Float) : Lean.Json :=
-  let (fraction, exponent) := x.frExp
-  let bits := (fraction * 2 ^ 53).toUInt64.toNat
-  let places := 53 - exponent
-  if places < 0 then .num ⟨bits * 2 ^ (-places).toNat, 0⟩
-  else .num ⟨bits * 5 ^ places.toNat, places.toNat⟩
-
 /-- All profiles share the physical risk per destination before admission. -/
 private def reportPopulationLimits [pop : WorldPrior Float] (rate : Float) (block : Nat) : IO Unit := do
   let (load,starts,callback) : Float × Float × Float := disruptionMoments
@@ -6484,7 +6584,7 @@ private def reportPopulationLimits [pop : WorldPrior Float] (rate : Float) (bloc
     IO.println s!"  {name} {value}"
   if risk ≥ rate then
     IO.println "The release risk reaches the nominal frame rate. Coarse finiteness bound."
-  IO.println "No playback, end-to-end cost bound or oracle comparison."
+  IO.println "No playback or oracle simulation. The reported rates use Float arithmetic."
 
 /-- A band can replace any lognormal median and spread. For two durations
 the same conditional distribution gives exchangeable, independent draws. -/
@@ -6649,6 +6749,9 @@ private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
 private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let fixture ← IO.ofExcept replayPrior
   testQueueLoads fixture
+  let wide := UInt64.size.toFloat
+  unless fmtF wide 12 == toString UInt64.size && fmtF (-wide) 6 == "-" ++ toString UInt64.size do
+    throw (IO.userError "Large finite moments and costs must survive fixed-point overflow")
   let base ← IO.ofExcept (decodePrior fixture)
   testSignedPropagation base
   -- With log variance v and median exp(1-v/2), t=1 has optimal
@@ -6992,8 +7095,9 @@ def main (args : List String) : IO Unit := do
     for (label,weights) in batch do
       let p := deriveParams cfg dep.lookahead weights tkn
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
-      reportReceiver cfg label weights
-      reportComparison label cfg.rate tkn.speedBound (frameDrain cfg p) o.seconds.toFloat weights
+      let rx ← reportReceiver cfg label weights
+      let capture ← reportCapture cfg tkn.speedBound dep.lookahead label weights
+      reportComparison label cfg.rate tkn.speedBound (frameDrain cfg p) o.seconds.toFloat (max rx capture) weights
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
       let _ ← reportStatic cfg o label b tkn weights
       printClockBounds cfg p label
@@ -7003,7 +7107,7 @@ def main (args : List String) : IO Unit := do
   if o.limitsOnly then
     IO.println "Float evaluation of the bounds. No playback trajectories."
   else
-    IO.println "Finite-horizon Float simulation of stepHost. No certified U, F or oracle comparison."
+    IO.println "Finite-horizon Float simulation of stepHost. No certified numerical rates or oracle simulation."
     IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s history={o.history.getD o.warm}s " ++
       s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands} netTilt={o.netTilt} priorBlocks={tkn.priorBlocks}")
     IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."

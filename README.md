@@ -162,8 +162,11 @@ decisions, and `--trace-levels` to see level changes. With either prior input,
 `--warm 0` reports the sender decision count and how much later decisions
 could still save on the scored prefix. Add `--windows` to compare playback
 to the arrival floor after subtracting misses before capture begins.
-The [clipping terms](docs/theorems.md#how-much-can-clipping-hide) also
-appear with `--limits-only`. The evaluator uses
+With `--limits-only`, the evaluator reports the [capture and tracking
+floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide),
+and the resulting long-run comparison. Its upper rate covers silence for
+every weight profile, so the ratio only quantifies how loose the current
+bound is. The evaluator uses
 finite histories, time grids, and `Float` arithmetic. A short run checks
 behavior. Its observed costs and ratios are estimates, and do not certify
 a bound over the whole prior.

@@ -61,6 +61,12 @@ def comparisonThreshold (rate u drain : K) (c : EvalWeights K) (z : K) : K :=
 def overflowTail (rate : K) (c : EvalWeights K) (z : K) : K :=
   sMul (sMul rate (sExp maxClockLogRateK)) (sMul (fourthPrice rate c z) targetFourth)
 
+/-- The uniform cap and the remaining tracking tail give a coarse
+finiteness bound. The cap alone already covers the cost of silence. -/
+def coarseRate (rate u drain : K) (c : EvalWeights K) (z : K) : K :=
+  let cap := sMax (playbackRateCap c.missed rate) (comparisonThreshold rate u drain c z)
+  sAdd cap (sMax s0 (overflowTail rate c z))
+
 /-- The one-time charge is divided by the scoring horizon. The input
 `early` is the upper endpoint of `preCaptureBounds` in samples. -/
 def overflowBoundary (rate u drain : K) (c : EvalWeights K) (z early : K) : K :=
@@ -68,6 +74,83 @@ def overflowBoundary (rate u drain : K) (c : EvalWeights K) (z early : K) : K :=
   let bias := playBias c.missed c.discontinuities (stepPrice rate u c)
   sAdd (sAdd (sAdd startup bias) (prefixPrice rate u drain c z))
     (sMul (fourthPrice rate c z) targetFourth)
+
+/-- Last frame that must have been captured to release the block holding
+the far end of the open lookahead interval for frame j. -/
+def captureLast (block lookahead j : Nat) : Nat :=
+  ((j + (lookahead - 1)) / block + 1) * block - 1
+
+/-- Charge for a first crossing. Allow one slow output period for
+interpolation and use the shortest sample duration for both factors. -/
+def capturePrice (rate latency : K) (block lookahead j : Nat) : K :=
+  let short := sDiv (sExp (sNeg maxClockLogRateK)) rate
+  let long := sDiv (sExp maxClockLogRateK) rate
+  let wait := sMul (AlgScalar.ofNat (captureLast block lookahead j - j)) short
+  sMul (sMul latency (sMax s0 (sSub wait long))) short
+
+/-- The price cap per omitted crossing must fit the interruption budget.
+The same break credit is used in the full trajectory comparison. -/
+def captureCap (u : K) (c : EvalWeights K) : K :=
+  let s := sSub s1 u
+  let credit := sMul s (breakFraction s c.missed c.discontinuities)
+  sDiv c.missed (crossingUnitLoss s credit)
+
+/-- The source can lead minimum required playback by this many frames
+per second in the clock envelope, even without interruptions. -/
+def captureDeficit (rate u : K) : K :=
+  let slow := sMul (sExp (sNeg maxClockLogRateK)) rate
+  sSub (sMul (sExp maxClockLogRateK) rate) (sMul (sSub s1 u) slow)
+
+def captureBlockPrice (rate latency : K) (block lookahead : Nat) (z : K) : K :=
+  (List.range block).foldl (fun acc j =>
+    sAdd acc (sMin z (capturePrice rate latency block lookahead j))) s0
+
+def captureNet (rate u latency : K) (block lookahead : Nat) (z : K) : K :=
+  let blocks := sDiv (sMul (sExp (sNeg maxClockLogRateK)) rate) (AlgScalar.ofNat block)
+  let gross := sMul blocks (captureBlockPrice rate latency block lookahead z)
+  sSub gross (sMul z (captureDeficit rate u))
+
+/-- A long-run comparison for every price cap z in [0, captureCap].
+One complete block is enough to evaluate it, regardless of run length. -/
+def captureRate (rate u : K) (c : EvalWeights K) (block lookahead : Nat) (z : K) : K :=
+  sMax s0 (captureNet rate u c.latency block lookahead z)
+
+/-- The target's first moment under the supplied lognormal law. -/
+def targetMean : K := targetLatencyK (sDiv targetLogSpreadK (sAdd s1 s1))
+
+/-- Transfer this much latency weight to the tangent of the tracking
+loss at a tracking deficit of v seconds. -/
+def trackingSlope (tracking v : K) : K := sMul tracking (sAdd v v)
+
+def trackingCredit (rate tracking v : K) : K :=
+  sMul (sDiv (sExp (sNeg maxClockLogRateK)) rate) (trackingSlope tracking v)
+
+/-- The degree of the moment used in `targetFourth` is the product
+of two squarings. Its derivative determines both prices below. -/
+def quarticDegree : K := square (sAdd s1 s1)
+
+/-- The maximum of t - t⁴/(4w³) occurs at w. -/
+def targetCut (w : K) : K := sSub w (sDiv w quarticDegree)
+
+def targetDiscount (w : K) : K :=
+  sDiv targetFourth (sMul quarticDegree (sMul (square w) w))
+
+/-- Balance the fourth-moment discount against the price of omitted
+crossings. This calculation uses the supplied law only during analysis. -/
+def balancedTargetScale (rate u : K) : K :=
+  let slow := sMul (sExp (sNeg maxClockLogRateK)) rate
+  let share := sDiv (captureDeficit rate u) slow
+  AlgScalar.sqrt (AlgScalar.sqrt (sDiv targetFourth share))
+
+/-- Allow omissions even when the controller can see which targets
+are expensive. Only the residual latency weight pays for handover. -/
+def captureTargetRate (rate u : K) (c : EvalWeights K) (block lookahead : Nat) (z v w : K) : K :=
+  let residual := sSub c.latency (trackingSlope c.tracking v)
+  let base := captureNet rate u residual block lookahead z
+  let slow := sMul (sExp (sNeg maxClockLogRateK)) rate
+  let mean := sSub (sSub targetMean (targetDiscount w)) (sDiv v (sAdd s1 s1))
+  let gain := sSub (sMul slow mean) (sMul (targetCut w) (captureDeficit rate u))
+  sMax s0 (sAdd base (sMul (trackingCredit rate c.tracking v) gain))
 
 /-- Variance of the log scale contributed by the shared OS draw and
 the independent mark selected by the host switch. -/

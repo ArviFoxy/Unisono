@@ -668,8 +668,8 @@ The [audit](../lean/Unisono/Audit.lean) checks that the population-dependent
 entry points accept a law and that their dependencies do not construct
 one internally. The [replay data](../lean/fixtures/historical-prior.json)
 are an explicit input to the native evaluator. A simulation estimates
-performance under the chosen inputs. The long-run gap against the best
-admissible policy remains open.
+performance under the chosen inputs. A tight long-run gap against the
+best admissible policy remains open.
 
 `World` is the type of a realized trajectory. The mathematical
 [processes](../lean/Unisono/Spec/Processes) supply clock, episode, backlog,
@@ -747,6 +747,56 @@ The infimum ranges over complete admissible policies before expectation.
 This preserves the effect of a sender action on later observations and
 decisions. The comparison leaves policy values and forecast errors explicit.
 Computing these quantities for the live controller remains open.
+
+### Capture and tracking
+
+The [capture proof](../lean/Unisono/Bellman/Capture.lean) prices the
+wait for the complete block containing the last lookahead sample.
+Let the source block size be B, lookahead be A, nominal rate be r,
+and shortest and longest sample periods be p and P. For position j in
+the block, the last required capture index and unavoidable delay are
+
+```text
+m(j) = B (⌊(j + A − 1)/B⌋ + 1) − 1
+d(j) = max(0, (m(j) − j) p − P).
+```
+
+The subtraction of P allows for interpolation at the first crossing.
+Let s = r exp(−κ) and D = r exp(κ) − (1−u)s. Even without mutes, a policy
+can leave D frames per second uncrossed under the clock and speed limits.
+If a is the latency weight and b is the tracking weight, choose v ≥ 0
+with λ = 2bv ≤ a. For playback delay x and target t, completing the
+square gives
+
+```text
+a x + b(x − t)² ≥ (a − λ) x + λ (t − v/2).
+```
+
+The residual weight a−λ pays for capture. Replace t on the right by
+t − t⁴/(4w³), whose maximum is 3w/4. With μ and M₄ the target's first
+and fourth moments at random capture times, the combined rate is the
+positive part of
+
+```text
+(s/B) Σⱼ min(z, (a−λ) p d(j)) − z D
+  + λ p [s (μ − M₄/(4w³) − v/2) − (3w/4) D].
+```
+
+Here z ≥ 0 and z + λ p (3w/4) must fit `captureCap`, the price that a
+miss and its associated break can pay per omitted crossing. This permits
+the policy to omit the most expensive frames. For fixed z and v, the
+best scale is w = (s M₄/D)^(1/4) when its price fits. The theorem
+`captureTargetRate_le_balanced` compares every positive scale with that
+choice and bounds the result by `Bellman.rootLimit`. Setting v = 0
+recovers the capture-only rate.
+
+The evaluator takes F to be the maximum of both rates and the receiver
+charge. U is the larger of the clipping threshold and the maximum miss
+rate times the miss price, plus the tracking tail. Lean proves the
+additive gap is at most U − F under `unifiedMeasure` and that silence
+costs at most U for every choice of weights. This is a **coarse
+finiteness bound**. The printed ratios use Float arithmetic, and the
+comparison gives no simulated oracle cost.
 
 ### Late callbacks
 
@@ -1094,7 +1144,7 @@ The Rust runtime itself is exercised by integration tests.
 
 - Bound the actual bounded-memory estimator's forecast error and the
   controller's remaining decision losses over the full prior.
-- Obtain a positive comparator floor and a tight symbolic gap on the same
+- Tighten the positive comparator floor and the symbolic gap on the same
   networked deployment and objective. Demonstrate that the certified gap
   rules out silence. A simulation ratio alone cannot do this.
 - Port the research controller to Rust and connect its implementation
