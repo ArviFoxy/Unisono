@@ -70,6 +70,52 @@ def coarseRate (rate u drain : K) (c : EvalWeights K) (z : K) : K :=
   let cap := sMax (playbackRateCap c.missed rate) (comparisonThreshold rate u drain c z)
   sAdd cap (sMax s0 (overflowTail rate c z))
 
+section Timing
+
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+
+variable {H : Type} {R : Nat} [DecidableEq H]
+
+/-- Both the absolute deadline and the distance to the selected
+level constrain the estimated latency of an emitted sample. -/
+def guardLatency (p : DerivedParams K) : K :=
+  sAdd p.knobs.maxLat (sMin p.knobs.lqrClampDur (sMul p.knobs.lqrGateFrac p.syncErrGate))
+
+def guardSeconds (p : DerivedParams K) : K :=
+  sMul (sExp maxClockLogRateK) (guardLatency p)
+
+/-- RMS excess over the guard, after converting the sender clock
+to physical time. Include both device timestamps in the estimate. -/
+def lateRms (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  sMul (sExp maxClockLogRateK) (AlgScalar.sqrt (timingFrameSq cfg p r s1))
+
+def speakerMean (f : Fin R → K) : K :=
+  sDiv ((List.finRange R).foldl (fun acc r => sAdd acc (f r)) s0) (AlgScalar.ofNat R)
+
+def outputRate (rate u : K) (c : EvalWeights K) : K :=
+  sMul (sMul rate (sExp maxClockLogRateK)) (sAdd c.missed (outputPrice rate u c))
+
+/-- Use one common center for synchronization and charge each speaker
+its own RMS excess. The early endpoint for tracking includes one sample
+period. Price the remaining target tail separately at the guard. -/
+def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) :
+    K × K × K :=
+  let g := guardSeconds p
+  let span := sAdd g (sDiv (sExp maxClockLogRateK) cfg.rate)
+  let radius := sDiv span (sAdd s1 s1)
+  let e := lateRms cfg p
+  (sMul c.sync (speakerMean fun r => square (sAdd radius (e r))),
+   sMul c.latency (speakerMean fun r => sAdd g (e r)),
+   sMul c.tracking (speakerMean fun r => square (sAdd span (e r))))
+
+def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
+  let (sync, latency, tracking) := timingCharges cfg p c
+  let fixed := outputRate cfg.rate p.knobs.speedBound c
+  let tail := overflowTail cfg.rate c (square (guardSeconds p))
+  sAdd (sAdd fixed tail) (sAdd (sAdd sync latency) tracking)
+
+end Timing
+
 /-- The one-time charge is divided by the scoring horizon. The input
 `early` is the upper endpoint of `preCaptureBounds` in samples. -/
 def overflowBoundary (rate u drain : K) (c : EvalWeights K) (z early : K) : K :=

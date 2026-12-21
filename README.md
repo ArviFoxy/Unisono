@@ -163,8 +163,9 @@ decisions, and `--trace-levels` to see level changes. With either prior input,
 could still save on the scored prefix. Add `--windows` to compare playback
 to the arrival floor after subtracting misses before capture begins.
 With `--limits-only`, the evaluator reports the [capture and tracking
-floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide),
-and the resulting long-run comparison. Its upper rate covers silence for
+floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide)
+and [playback timing charges](docs/theorems.md#pricing-the-playback-guard).
+The long-run comparison uses the smaller upper rate. It covers silence for
 every weight profile, so the ratio only quantifies how loose the current
 bound is. The evaluator uses
 finite histories, time grids, and `Float` arithmetic. A short run checks

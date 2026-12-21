@@ -4196,6 +4196,13 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (clockTerms cfg { short with knobs := {short.knobs with rttFloor := 1.5} } 0).network 0.75)
     "clock radius must respect admission, probe age, RTT limit and the measurement floor"
   let sameHost := { cfg with host := fun _ => cfg.sender }
+  let gated := { p with syncErrGate := 1, knobs :=
+    { kn with maxLat := 3, lqrClampDur := 2, lqrGateFrac := 1 } }
+  check (close (guardLatency gated) 4 && close (guardLatency { gated with syncErrGate := 3 }) 5 &&
+    close (lateRms sameHost p 0) (Float.exp maxClockLogRateK * (timestampFrameSq sameHost kn 0).sqrt) &&
+    lateRms sameHost p 0 < lateRms cfg p 0 &&
+    close (speakerMean fun r : Fin 2 => if r == 0 then 1 else 3) 2)
+    "timing must use both latency guards, both devices and the selected speaker's clock"
   check (timingFrameSq sameHost p 0 0 == 0 &&
     close (timingFrameSq sameHost p 0 1) (timestampFrameSq sameHost kn 0) &&
     close (Unisono.Solutions.Tight.startupClockError sameHost p 0)
@@ -5474,8 +5481,11 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     s!"{fmtTail avg 12} forced misses/s per speaker, weighted {cost} /s")
   return c.missed * avg
 
-private def reportComparison (label : String) (rate u drain T floor : Float) (c : EvalWeights Float) :
-    IO Unit := do
+private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
+    (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) : IO Unit := do
+  let rate := cfg.rate
+  let u := p.knobs.speedBound
+  let drain := frameDrain cfg p
   let z := drain * drain
   let step := stepPrice rate u c
   let slot := outputPrice rate u c
@@ -5497,7 +5507,20 @@ private def reportComparison (label : String) (rate u drain T floor : Float) (c 
   IO.println (s!"{label} Bellman comparison threshold {fmtF cut 6} /s (coarse finiteness bound), " ++
     s!"overflow at this threshold ≤ {fmtF (boundary / T + tail) 12} /s over {T} s from zero, " ++
     s!"long-run {longRun}")
-  let upper := coarseRate rate u drain c z
+  let g := guardSeconds p
+  let (sync, latency, tracking) := timingCharges cfg p c
+  let timed := timingRate cfg p c
+  let fixed := outputRate rate u c
+  let targetTail := overflowTail rate c (square g)
+  let replay := coarseRate rate u drain c z
+  let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && fixed ≤ timed
+  let upper := if usable then min replay timed else replay
+  if usable then
+    IO.println (s!"{label} Bellman timing guard {fmtF g 8} s, weighted /s output {fmtF fixed 6} " ++
+      s!"sync {fmtF sync 6} latency {fmtF latency 6} tracking {fmtF tracking 6} " ++
+      s!"target tail {fmtTail targetTail 12} timing U {fmtF timed 6} replay U {fmtF replay 6}")
+  else
+    IO.println s!"{label} Bellman timing unavailable in Float, using replay bound"
   let silenceLo := c.missed * rate * Float.exp (-maxClockLogRateK)
   let ratio (x y : Float) :=
     let digits := 4
@@ -5729,7 +5752,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
   if o.warm == 0 || o.limitsOnly then
-    reportComparison label cfg.rate tkn.speedBound age o.seconds.toFloat (max rx capture) weights
+    reportComparison label cfg params o.seconds.toFloat (max rx capture) weights
   if o.warm == 0 then
     let drain := max age w.drain
     let endTime := w.stop + drain
@@ -7106,7 +7129,7 @@ def main (args : List String) : IO Unit := do
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let rx ← reportReceiver cfg label weights
       let capture ← reportCapture cfg tkn.speedBound dep.lookahead label weights
-      reportComparison label cfg.rate tkn.speedBound (frameDrain cfg p) o.seconds.toFloat (max rx capture) weights
+      reportComparison label cfg p o.seconds.toFloat (max rx capture) weights
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
       let _ ← reportStatic cfg o label b tkn weights
       printClockBounds cfg p label

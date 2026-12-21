@@ -65,14 +65,14 @@ section FrameMoments
 
 /-- Duration-weighted RMS allowance. Only the first summand in an
 addition needs a measurable envelope. -/
-private def FrameBound (f : UnifiedSpace H R → ℕ → ℝ) (b : ℝ) : Prop :=
+def FrameBound (f : UnifiedSpace H R → ℕ → ℝ) (b : ℝ) : Prop :=
   0 ≤ b ∧ longRun (fun T => ∫⁻ p : UnifiedSpace H R,
     (unifiedWorld dep p).accruedFrames (fun n => ENNReal.ofReal ((f p n) ^ 2)) T ∂unifiedMeasure)
     ≤ ENNReal.ofReal (b ^ 2)
 
 variable {dep} {f g : UnifiedSpace H R → ℕ → ℝ} {x y : ℝ}
 
-private theorem FrameBound.add (hf : FrameBound dep f x) (hg : FrameBound dep g y)
+theorem FrameBound.add (hf : FrameBound dep f x) (hg : FrameBound dep g y)
     (hm : ∀ n, Measurable fun p => f p n) :
     FrameBound dep (fun p n => f p n + g p n) (x + y) := by
   refine ⟨add_nonneg hf.1 hg.1, ?_⟩
@@ -80,7 +80,7 @@ private theorem FrameBound.add (hf : FrameBound dep f x) (hg : FrameBound dep g 
     hm (sq_nonneg _) (sq_nonneg _) hf.2 hg.2
   rwa [Real.sqrt_sq hf.1, Real.sqrt_sq hg.1] at h
 
-private theorem FrameBound.scale (hf : FrameBound dep f x) (hy : 0 ≤ y) :
+theorem FrameBound.scale (hf : FrameBound dep f x) (hy : 0 ≤ y) :
     FrameBound dep (fun p n => y * f p n) (y * x) := by
   refine ⟨mul_nonneg hy hf.1, ?_⟩
   rw [mul_pow y x, ENNReal.ofReal_mul (sq_nonneg _)]
@@ -98,7 +98,7 @@ private theorem FrameBound.scale (hf : FrameBound dep f x) (hy : 0 ≤ y) :
     rw [mul_pow, ENNReal.ofReal_mul (sq_nonneg _), mul_assoc]
   · exact zero_le
 
-private theorem FrameBound.static {z : UnifiedSpace H R → ℝ} (hx : 0 ≤ x)
+theorem FrameBound.static {z : UnifiedSpace H R → ℝ} (hx : 0 ≤ x)
     (hz : ∫⁻ p, ENNReal.ofReal ((z p)^2) ∂unifiedMeasure ≤ ENNReal.ofReal (x^2)) :
     FrameBound dep (fun p _ => z p) x :=
   ⟨hx, (longRun_accruedFrames_const_le dep

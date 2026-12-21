@@ -1296,6 +1296,19 @@ private theorem measurable_trackingCost_gen {dep : Deployment H R} {world : Ω �
     fun o => by cases o <;> simp
   exact hopt _
 
+/-- Integrate any measurable per-frame charge with the actual frame duration. -/
+theorem measurable_accruedFrames_of_world {dep : Deployment H R} {world : Ω → World H R}
+    (hw : MeasurableWorld dep world) {cost : Ω → ℕ → ℝ≥0∞}
+    (hc : ∀ n, Measurable fun p => cost p n) :
+    Measurable fun q : Time × Ω => (world q.2).accruedFrames (cost q.2) q.1 := by
+  unfold World.accruedFrames
+  exact measurable_tsum_ennreal fun n =>
+    Measurable.ite (measurableSet_lt ((hw.capture n).comp measurable_snd) measurable_fst)
+      (((hc n).comp measurable_snd).mul
+        (ENNReal.measurable_ofReal.comp
+          (((hw.capture (n + 1)).sub (hw.capture n)).comp measurable_snd)))
+      measurable_const
+
 /-- **Joint finite-horizon accrued-cost measurability** for any `MeasurableWorld` (including
 time-varying `World.target n`) and any measurable playback `(S, G)`. -/
 theorem measurable_accruedCost_of_SG {dep : Deployment H R} {world : Ω → World H R}
@@ -1303,16 +1316,6 @@ theorem measurable_accruedCost_of_SG {dep : Deployment H R} {world : Ω → Worl
     {S : Fin R → ℕ → Set Ω} {G : Fin R → ℕ → Ω → ℝ}
     (hS : ∀ r k, MeasurableSet (S r k)) (hG : ∀ r k, Measurable (G r k)) :
     Measurable fun q : Time × Ω => (world q.2).accruedCost (playsSG S G q.2) c q.1 := by
-  have hframes : ∀ {cost : Ω → ℕ → ℝ≥0∞}, (∀ n, Measurable fun p => cost p n) →
-      Measurable fun q : Time × Ω => (world q.2).accruedFrames (cost q.2) q.1 := by
-    intro cost hc
-    unfold World.accruedFrames
-    exact measurable_tsum_ennreal fun n =>
-      Measurable.ite (measurableSet_lt ((hw.capture n).comp measurable_snd) measurable_fst)
-        (((hc n).comp measurable_snd).mul
-          (ENNReal.measurable_ofReal.comp
-            (((hw.capture (n + 1)).sub (hw.capture n)).comp measurable_snd)))
-        measurable_const
   have houts : ∀ {cost : Ω → Fin R → ℕ → ℝ≥0∞}, (∀ r k, Measurable fun p => cost p r k) →
       Measurable fun q : Time × Ω => (world q.2).accruedOutputs (cost q.2) q.1 := by
     intro cost hc
@@ -1335,15 +1338,15 @@ theorem measurable_accruedCost_of_SG {dep : Deployment H R} {world : Ω → Worl
       measurable_const measurable_const
   have h1 : Measurable fun q : Time × Ω =>
       (c.sync : ℝ≥0∞) * (world q.2).accruedFrames ((world q.2).syncCost (playsSG S G q.2)) q.1 :=
-    measurable_const.mul (hframes (measurable_syncCost_gen hw hS hG))
+    measurable_const.mul (measurable_accruedFrames_of_world hw (measurable_syncCost_gen hw hS hG))
   have h2 : Measurable fun q : Time × Ω =>
       (c.latency : ℝ≥0∞)
         * (world q.2).accruedFrames ((world q.2).latencyCost (playsSG S G q.2)) q.1 :=
-    measurable_const.mul (hframes (measurable_latencyCost_gen hw hS hG))
+    measurable_const.mul (measurable_accruedFrames_of_world hw (measurable_latencyCost_gen hw hS hG))
   have h3 : Measurable fun q : Time × Ω =>
       (c.tracking : ℝ≥0∞)
         * (world q.2).accruedFrames ((world q.2).trackingCost (playsSG S G q.2)) q.1 :=
-    measurable_const.mul (hframes (measurable_trackingCost_gen hw hS hG))
+    measurable_const.mul (measurable_accruedFrames_of_world hw (measurable_trackingCost_gen hw hS hG))
   have h4 : Measurable fun q : Time × Ω =>
       (c.roughness : ℝ≥0∞)
         * (world q.2).accruedOutputs ((world q.2).roughnessCost (playsSG S G q.2)) q.1 :=
@@ -1368,6 +1371,20 @@ private theorem measurable_longRun_of_monotone {acc : Ω → Time → ℝ≥0∞
     funext fun p => longRun_eq_nat (hmono p)
   rw [heq]
   exact Measurable.limsup fun n => (hmeas (n : ℝ)).div_const _
+
+/-- First interpolated crossing time, with zero returned on an uncovered frame. -/
+theorem measurable_playTime_of_world {Msg : Type}
+    [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [MeasurableSpace Msg]
+    {dep : Deployment H R} {world : Ω → World H R} (hw : MeasurableWorld dep world)
+    {τ : CodedSolution H R Msg} (hτ : CodedMeasurableSolution τ)
+    (lookahead : ℕ+) (r : Fin R) (n : ℕ) :
+    Measurable fun p => ((world p).playTime (τ.plays (world p) lookahead) r n).getD 0 := by
+  obtain ⟨S, G, hS, hG, hSG⟩ := measurable_codedPlays_of_world hw hτ lookahead
+  have hpeq : ∀ p, τ.plays (world p) lookahead = playsSG S G p := fun p =>
+    funext fun r => funext fun k => hSG p r k
+  simp_rw [hpeq]
+  exact (measurable_playTime_gen (out := fun p r k => ((world p).speaker r).out k)
+    hw.out hS hG r n).2
 
 /-- **Everywhere joint finite-horizon accrued-cost measurability** for any `MeasurableWorld` and
 any `CodedMeasurableSolution`. -/

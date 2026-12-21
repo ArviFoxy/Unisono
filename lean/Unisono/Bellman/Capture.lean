@@ -818,6 +818,28 @@ theorem controller_le_coarseRate {x : ℝ} (hx : 0 < x) :
   exact limsup_le_of_le (by isBoundedDefault)
     (Eventually.of_forall fun n => price_le_cap dep la c L n (S))
 
+/-- The receiver and two capture bounds can charge the same frame. -/
+def comparisonLower (a z v w : ℝ) (tilt : Fin R → ℝ → ℝ) : ℝ≥0∞ :=
+  let rx := (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, (c.missed : ℝ≥0∞) *
+    ENNReal.ofReal (receiverRate dep.rate (dep.speakerLead j)
+      (dep.devBlockSize (some (dep.device j))) (tilt j))
+  let handover := ENNReal.ofReal (captureRate dep.rate u C B la.val a)
+  let joint := ENNReal.ofReal (captureTargetRate dep.rate u C B la.val z v w)
+  max rx (max handover joint)
+
+omit [Fintype H] in
+theorem comparisonLower_le {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c u M τ) (hR : 0 < R) (hu : 0 ≤ u) (hu' : u < 1)
+    {a z v w : ℝ} (ha : a ∈ Set.Icc (0 : ℝ) (captureCap u C))
+    (hv : 0 ≤ v) (hw : 0 < w) (hs : slope v ≤ c.latency) (hz : 0 ≤ z)
+    (hm : z + credit v * targetCut w ≤ captureCap u C) (tilt : Fin R → ℝ → ℝ) :
+    comparisonLower dep la c u a z v w tilt ≤
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
+  refine le_trans ?_ (rootLimit_le_leastExpectedCost dep la c u 0 hτ)
+  exact max_le (receiverRate_le_rootLimit dep la c _ _ tilt) (max_le
+    (captureRate_le_rootLimit dep la c _ _ hR hu hu' ha)
+    (captureTargetRate_le_rootLimit dep la c _ _ hR hu hu' hv hw hs hz hm))
+
 include hk in
 /-- The three lower charges can overlap. This is a coarse finiteness
 bound on the additive gap, with every physical and algorithm input
@@ -828,22 +850,13 @@ theorem controller_excess_le_coarseRate {M : Type} {τ : CodedSolution H R M}
     (hv : 0 ≤ v) (hw : 0 < w) (hs : slope v ≤ c.latency) (hz : 0 ≤ z)
     (hm : z + credit v * targetCut w ≤ captureCap kn.speedBound C)
     (tilt : Fin R → ℝ → ℝ) :
-    let rx := (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, (c.missed : ℝ≥0∞) *
-      ENNReal.ofReal (receiverRate dep.rate (dep.speakerLead j)
-        (dep.devBlockSize (some (dep.device j))) (tilt j))
-    let handover := ENNReal.ofReal (captureRate dep.rate kn.speedBound C B la.val a)
-    let joint := ENNReal.ofReal (captureTargetRate dep.rate kn.speedBound C B la.val z v w)
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-      ENNReal.ofReal (coarseRate dep.rate kn.speedBound D C x) - max rx (max handover joint) := by
-  intro rx handover joint
-  have hu := hk.speedBound_nonneg
-  have hu' := hk.speedBound_lt_one
-  refine tsub_le_tsub (controller_le_coarseRate dep la c hk hx)
-    (le_trans ?_ (rootLimit_le_leastExpectedCost dep la c kn.speedBound 0 hτ))
-  exact max_le (receiverRate_le_rootLimit dep la c _ _ tilt) (max_le
-    (captureRate_le_rootLimit dep la c _ _ hR hu hu' ha)
-    (captureTargetRate_le_rootLimit dep la c _ _ hR hu hu' hv hw hs hz hm))
+      ENNReal.ofReal (coarseRate dep.rate kn.speedBound D C x) -
+        comparisonLower dep la c kn.speedBound a z v w tilt :=
+  tsub_le_tsub (controller_le_coarseRate dep la c hk hx)
+    (comparisonLower_le dep la c _ hτ hR hk.speedBound_nonneg hk.speedBound_lt_one
+      ha hv hw hs hz hm tilt)
 
 end Bellman
 end Unisono.Solutions.Tight

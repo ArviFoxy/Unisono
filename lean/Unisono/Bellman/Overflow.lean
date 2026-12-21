@@ -254,7 +254,7 @@ private theorem accrued_le (T : Time) :
     (outputs_le dep la c hk p T)).trans_eq (by ac_rfl)
 
 omit [DecidableEq H] population in
-private theorem budget_le (n : ℕ) :
+theorem budget_le (n : ℕ) :
     (sampleBudget dep n : ℝ≥0∞) ≤ ENNReal.ofReal V * n + 1 := by
   have hv := mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)
   have h := ENNReal.ofReal_le_ofReal (Nat.ceil_lt_add_one
@@ -316,7 +316,7 @@ private theorem startup_le (u : ℝ) :
   rfl
 
 omit [DecidableEq H] population in
-private theorem fourth_nonneg (hz : 0 < z) : 0 ≤ Y := by
+theorem fourth_nonneg (hz : 0 < z) : 0 ≤ Y := by
   have hr := dep.rate_pos
   rw [fourthPrice_real]
   positivity

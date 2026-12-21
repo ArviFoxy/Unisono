@@ -791,12 +791,10 @@ choice and bounds the result by `Bellman.rootLimit`. Setting v = 0
 recovers the capture-only rate.
 
 The evaluator takes F to be the maximum of both rates and the receiver
-charge. U is the larger of the clipping threshold and the maximum miss
-rate times the miss price, plus the tracking tail. Lean proves the
-additive gap is at most U − F under `unifiedMeasure` and that silence
-costs at most U for every choice of weights. This is a **coarse
-finiteness bound**. The printed ratios use Float arithmetic, and the
-comparison gives no simulated oracle cost.
+charge. The [timing comparison](#pricing-the-playback-guard) takes the
+smaller of two upper rates for U. Lean proves the additive gap is at
+most U − F under `unifiedMeasure`. The printed ratios use Float
+arithmetic. There is no simulated oracle cost.
 
 ### Late callbacks
 
@@ -915,6 +913,41 @@ This is a **coarse finiteness bound**. It controls clipping alone.
 The theorem allows any positive $z$, and `excess_le_decision_forecasts`
 removes the overflow term by taking the horizon limit first and then
 raising the cap. It still charges forecasting and control errors.
+
+### Pricing the playback guard
+
+The clipping comparison uses the full replay interval on every frame.
+Its upper rate is the larger of the clipping threshold and the maximum
+miss rate times the miss price, plus the tracking tail.
+[The second comparison](../lean/Unisono/Bellman/Timing.lean) uses both
+checks the controller makes when it emits each sample. In seconds,
+
+```text
+G = exp(κ) (maxLat + min(lqrClampDur, lqrGateFrac × syncErrGate))
+P = exp(κ) / rate
+Eⱼ = exp(κ) √timingFrameSq(cfg, params, j, 1).
+```
+
+The later endpoint of the first covering pair bounds the interpolated
+play time. The positive part of the true latency above G has
+duration-weighted RMS at most Eⱼ, including the clock correction and both
+device timestamps. This argument allows the controller to choose the
+pair using those same noisy readings. A missing crossing contributes
+zero excess. The output charge still accounts for omissions.
+
+With the mean taken over all speakers, the [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
+adds these terms to the output charge and the tracking tail at z = G².
+
+| Weight | Charge before weighting |
+|---|---|
+| Sync | mean of ((G + P)/2 + Eⱼ)² |
+| Latency | mean of G + Eⱼ |
+| Tracking | mean of (G + P + Eⱼ)² |
+
+The output charge is `rate × exp(κ) × (c.missed + outputPrice)`.
+Its first summand alone covers silence. Lean proves this for every
+choice of weights, so even the smaller rate in
+`controller_excess_le_timing` remains a **coarse finiteness bound**.
 
 ### Which decisions can still affect a score?
 
