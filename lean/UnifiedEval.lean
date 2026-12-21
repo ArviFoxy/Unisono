@@ -4542,8 +4542,8 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       0 < rttOrderCap pi pairs && rttOrderCap pi pairs < 1 &&
       !close (rttOrderCap pi pairs) (centralCdfUpper pi hostTilt pairs))
     "the squared RTT tilt compares two private host coordinates with variance two"
-  check (close (forcedMuteProbUpper pi 0) 1 && close (staticOffsetSqUpper pi 0 pairs) 0 &&
-    forcedMuteProbUpper pi bMax < forcedMuteProbUpper pi (bMax/2) &&
+  check (close (forcedMuteProbUpper pi 0 pairs) 1 && close (staticOffsetSqUpper pi 0 pairs) 0 &&
+    forcedMuteProbUpper pi bMax pairs < forcedMuteProbUpper pi (bMax/2) pairs &&
     staticOffsetSqUpper pi bMax pairs > staticOffsetSqUpper pi (bMax/2) pairs)
     "RTT tail and truncated offset move in opposite directions"
   let empty := AlgSpeakerStats.empty kn.latGrid
@@ -5319,6 +5319,30 @@ private def printTimestampBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKn
     frames s!"capture + playback {r.val}" (timestampFrameSq cfg kn r)
     emit s!"playback {r.val}" (playbackPauseSpans cfg kn r)
 
+/-- A finite positive threshold has a positive Gaussian tail. Distinguish
+a small probability from floating-point underflow even in the printed report. -/
+private def fmtTail (x : Float) (digits : Nat) : String :=
+  if x == 0 then "underflow"
+  else if x * (10 ^ digits : Nat).toFloat < 1 then
+    s!"10^({fmtF (Float.log x / Float.log 10) digits})"
+  else fmtF x digits
+
+private def reportForcedMiss (rate ceiling price : Float) (pairs : Nat) (label : String) :
+    IO Float := do
+  let pi := Float.acos (-1)
+  let q := endpointRttTail pi ceiling pairs
+  let prob := forcedMuteProbUpper pi ceiling pairs
+  let upper := rate * Float.exp maxClockLogRateK * prob
+  unless ceiling.isFinite && 0 < ceiling && (rttLogVariance : Float).isFinite && 0 < (rttLogVariance : Float) &&
+      q.isFinite && 0 ≤ q && q ≤ 1 && upper.isFinite && 0 ≤ prob && prob ≤ 1 do
+    throw (IO.userError "Invalid propagation tail bound")
+  let cost := if price == 0 then "0" else fmtTail (price*upper) 9
+  IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*ceiling) 6} ms, " ++
+    s!"log variance {fmtF rttLogVariance 8} endpoint tail cap {fmtTail q 12} " ++
+    s!"forced mute probability cap {fmtTail prob 12}, per remote misses/s cap {fmtTail upper 9} " ++
+    s!"weighted {cost}")
+  return upper
+
 private def printClockBounds (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) : IO Unit := do
   let ms (x : Float) := fmtF (1e3*x) 7
@@ -5391,7 +5415,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     let price := weights.missed / o.seconds.toFloat
     IO.println (s!"{label} expected pre-capture frames per speaker [{fmtF lo 6}, {fmtF hi 6}] " ++
       s!"common cost/s over prefix [{fmtF (price*lo) 6}, {fmtF (price*hi) 6}]")
-  let forced := cfg.rate * Float.exp maxClockLogRateK * forcedMuteProbUpper pi b
+  let forced ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
   let staticSq := staticOffsetSqUpper pi b o.cdfPairs
   let factor : Float := staticSyncFactor cfg.sender cfg.host
   let staticCap := factor * staticSq
@@ -5434,9 +5458,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
           s!"after first handover, committed frames ≤ {fmtF cap}, full tick {fmtF full}, " ++
           s!"missed cost ≤ {fmtF (weights.missed * cap)} once")
   IO.println s!"{label} upper probability of the larger endpoint under squared RTT tilt {fmtF (rttOrderCap pi o.cdfPairs) 9} (CDF pairs {o.cdfPairs})"
-  IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*b)} ms, per remote upper terms " ++
-    s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
-    s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
+  IO.println (s!"{label} propagation per remote static ms² {fmtF (1e6*staticSq) 5} " ++
+    s!"static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
     s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
   let (q2,g2,g6,b2) : Float × Float × Float × Float := reportMoments
   let (biasWork,biasRate,biasVariance,biasSq) : Float × Float × Float × Float := biasMoments
@@ -6350,6 +6373,13 @@ private def testQueueLoads : IO Unit := do
 private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   testQueueLoads
   let base ← IO.ofExcept (decodePrior proofPriorJson)
+  let mute (slope cutoff : Float) :=
+    let _p : WorldPrior Float := {base with rtt := ⟨1,slope,1⟩}
+    forcedMuteProbUpper (Float.acos (-1)) cutoff 2
+  unless mute 1 1 == 0.75 && mute 0 1 == 0.5 && mute (-1) 1 == 0.5 &&
+      mute 1 0 == 1 && 0 < mute 0 (Float.exp 10) && mute 0 (Float.exp 10) < 1e-20 &&
+      (fmtTail (mute 0 (Float.exp 10)) 12).startsWith "10^(" && fmtTail 0 12 == "underflow" do
+    throw (IO.userError "RTT gate must respect the slope, shared scores and small upper tails")
   let originalFields ← IO.ofExcept proofPriorJson.getObj?
   let shared := Lean.Json.mkObj [("median",Lean.toJson 2),("logSd",Lean.toJson 1)]
   let common := ["hostSwitchRate", "linkSwitchRate", "channelSwitchRate",
@@ -6610,7 +6640,10 @@ def main (args : List String) : IO Unit := do
   else if o.limitsOnly then
     printTimestampBounds cfg tkn "Population"
     for (label,weights) in batch do
-      printClockBounds cfg (deriveParams cfg dep.lookahead weights tkn) label
+      let p := deriveParams cfg dep.lookahead weights tkn
+      let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
+      let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
+      printClockBounds cfg p label
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else
     IO.println s!"Prior: supplied law, simulation only. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."

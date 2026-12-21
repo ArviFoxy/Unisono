@@ -353,6 +353,47 @@ The controller's choice of level and the cost of missing audio still
 need separate bounds. The worst admitted round trip can dominate even
 when typical probes are short. Treat this as a coarse finiteness bound.
 
+### Misses from the propagation gate
+
+Suppose the propagation time alone exceeds the round trip that a remote
+speaker can admit. Even a perfect sequence of probes leaves this speaker
+silent. The maximum admissible propagation time is
+
+```text
+b = exp(κ) × (2 × syncBudget + (exp(2κ) − 1) × maxReplyLag)
+```
+
+The second term allows for the two clocks timing a reply differently.
+The [propagation law](../lean/Unisono/Solutions/Adaptive/UnifiedTightMoments.lean)
+uses the larger of two host scores. Each score combines a common
+Gaussian draw and an independent host draw. Write `m`, `a` and `d` for
+the median, slope and log standard deviation in `rtt`. Before selecting
+the larger score, a single endpoint has log delay variance
+
+```text
+v = a² × (sharedNetwork² + privateNetwork² + routeRtt²) + d²
+z = log(b / m) / √v
+```
+
+Let `q` be the evaluator's upper bound on the standard normal upper tail
+at `z`, capped at one. The `--cdf-pairs` argument controls the order of
+the polynomial estimate near the center. The result holds for every order.
+
+* For `a > 0`, both scores must pass. Conditional on the common network,
+  route and pair draws, the two private scores pass independently with
+  the same probability `p`. Thus the joint pass probability is
+  `E[p²] ≥ E[p]² ≥ (1 − q)²`. The failure allowance is `q × (2 − q)`.
+* For `a ≤ 0`, a larger score only shortens the delay. One passing
+  endpoint suffices, so the failure allowance is `q`.
+
+[`longRun_forcedMiss_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncAdmission.lean)
+multiplies this probability allowance by `rate × exp(κ)` to bound the
+expected long-run missed outputs per second due to this gate. Local
+speakers always pass. The proof integrates over the full population.
+`unifiedTightSolution_longRun_missed_le_forced_add` adds a separate term
+for silence and resume losses on eligible links. That term still needs
+a numerical bound. The gate by itself gives no guarantee of playback.
+
 ### Startup and the silence comparison
 
 Device startup time is `σ Z` with `σ = startupStd` and a standard normal

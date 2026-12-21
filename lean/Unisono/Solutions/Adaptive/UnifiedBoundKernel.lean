@@ -344,10 +344,18 @@ def endpointRttSqScale : K := sMul (sQ 2 1) (squared prior.rtt.median)
 def rttZ (b : K) : K :=
   sDiv (sLog (sMul inverseRttMedian b)) (AlgScalar.sqrt rttLogVariance)
 
-/-- Full-prior mass of structurally muted paths, bounded per remote. -/
-def forcedMuteProbUpper (pi b : K) : K :=
-  if AlgScalar.le (sMul inverseRttMedian b) s1 then s1
-  else sMin s1 (sMul (sQ 2 1) (normalTailUpper pi (rttZ b)))
+/-- Upper tail of one endpoint's propagation delay at a positive ceiling. -/
+def endpointRttTail (pi b : K) (pairs : Nat) : K :=
+  sMin s1 (centralCdfUpper pi (sNeg (rttZ b)) pairs)
+
+/-- Upper probability of exceeding the propagation gate at a remote.
+For increasing RTT, both private scores clear the gate with probability
+at least (1-q)². Evaluate its complement without subtracting near-equals.
+For a nonpositive slope, one passing endpoint suffices. -/
+def forcedMuteProbUpper (pi b : K) (pairs : Nat) : K :=
+  if AlgScalar.le b s0 then s1 else
+    let q := endpointRttTail pi b pairs
+    if AlgScalar.le prior.rtt.slope s0 then q else sMul q (sSub (sQ 2 1) q)
 
 /-- Exponential work and start-rate envelopes for one queue. The same
 latent score drives the load and durations, so subtract their slopes

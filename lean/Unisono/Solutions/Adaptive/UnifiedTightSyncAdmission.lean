@@ -12,10 +12,11 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Propagation delay and the synchronization decision
 
-The physical RTT ceiling bounds two contributions in opposite directions.
-Above it every output is missed. Below it the static split contributes only
-its truncated second moment, even if playback depends on the split. Neither
-statement assumes that packets arrive or that an eligible receiver plays.
+The missed-output bound above the propagation ceiling takes the supplied
+population. The static offset bound below the ceiling still uses the
+historical split and delay laws. The static charge uses the truncated
+second moment even when playback depends on the split. Neither result
+assumes that packets arrive or that an eligible receiver plays.
 -/
 
 @[expose] public noncomputable section
@@ -32,6 +33,8 @@ open Unisono.Solutions.Adaptive.Unified (komatsuTail komatsuCdfHi lintegral_unif
   gaussPolyInt gaussTailPoly gaussTailTight_nonneg gaussianReal_Iic_eq_Ioi_neg
   gaussianReal_Ioi_le_gaussTailPoly
   longRun_add_le longRun_const_mul_le unifiedWorld_measurableWorld)
+
+set_option linter.concreteInstances false
 
 variable {H : Type} {R : ℕ}
 
@@ -63,11 +66,6 @@ private theorem normalCdfUpper_real (x : ℝ) :
 
 /- Evaluate the symbolic population moments for the distribution in
 the analytical admission proof. These equalities also check the units. -/
-private theorem rttVariance_real : (rttLogVariance : ℝ) = 23226 / 10000 := by
-  change (7 / 5 : ℝ) * (7 / 5) * (4 / 5 * (4 / 5) + 3 / 5 * (3 / 5) +
-    7 / 20 * (7 / 20)) + 7 / 20 * (7 / 20) = _
-  norm_num
-
 private theorem inverseRttMedian_real : (inverseRttMedian : ℝ) = 1000 := by
   change (1 : ℝ) / (1 / 1000) = _
   norm_num
@@ -81,17 +79,9 @@ private theorem endpointRttMean_real : (endpointRttMeanScale : ℝ) = 2 / 1000 :
   norm_num
 
 private theorem rttZ_real (b : ℝ) :
-    rttZ b = Real.log (1000 * b) / Real.sqrt baseRttLogVar := by
-  unfold rttZ baseRttLogVar
-  rw [rttVariance_real, inverseRttMedian_real]
-  rfl
-
-private theorem forcedMuteProbUpper_real (b : ℝ) :
-    forcedMuteProbUpper Real.pi b = fpBaseRttKomatsu b := by
-  unfold forcedMuteProbUpper fpBaseRttKomatsu
+    rttZ b = Real.log (1000 * b) / Real.sqrt rttLogVariance := by
+  unfold rttZ
   rw [inverseRttMedian_real]
-  simp only [le_real, normalTailUpper_real, rttZ_real, fraction_real, Int.cast_ofNat,
-    Nat.cast_one, div_one]
   rfl
 
 /-- The recurrence integrates exactly the polynomial used by the
@@ -158,8 +148,7 @@ theorem productRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
   unfold productRttSqUpper fpBaseRttProductSq
   simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
-  unfold baseRttLogVar
-  rw [rttVariance_real, endpointRttSq_real]
+  rw [endpointRttSq_real]
   rw [pow_two b, show (10 : ℝ) ^ 6 = 1000000 by norm_num]
   simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   refine min_le_min le_rfl ?_
@@ -186,10 +175,12 @@ private theorem cdf_lower (x : ℝ) (pairs : ℕ) :
 
 theorem midpointRttLogVariance_real : (midpointRttLogVariance : ℝ) = rttMidVar := by
   unfold midpointRttLogVariance xiNetK
-  rw [rttVariance_real]
+  rw [rttLogVariance_eq]
   simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
-  change 23226 / 10000 - (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) *
-    (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / 2 = _
+  change _ - WorldPrior.rtt.slope * (WorldPrior.sharedNetwork * (0 : ℝ) +
+      WorldPrior.privateNetwork * 1) *
+      (WorldPrior.rtt.slope * (WorldPrior.sharedNetwork * 0 + WorldPrior.privateNetwork * 1)) / 2 = _
+  prior_values
   norm_num [rttMidVar]
 
 private theorem midpointMassLower_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
@@ -209,8 +200,7 @@ theorem midpointRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
     max_le (sub_nonneg.mpr fpRttOrder_lt_one.le) (sub_le_sub_left (rttOrderCap_real _) _)
   unfold fpBaseRttMidpointSq midpointRttSqUpper rttEndpointMass
   simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
-  unfold baseRttLogVar
-  rw [rttVariance_real, endpointRttSq_real]
+  rw [endpointRttSq_real]
   rw [show (10 : ℝ)^6 = 1000000 by norm_num]
   simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   exact mul_le_mul_of_nonneg_left (max_le_max le_rfl
@@ -222,15 +212,14 @@ theorem truncatedRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
   min_le_min (productRttSqUpper_real b hb pairs) (midpointRttSqUpper_real b hb pairs)
 
 private theorem admittedRttMeanLower_eq {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
-    let σ := Real.sqrt baseRttLogVar
-    admittedRttMeanLower Real.pi b pairs = 2 / 1000 * Real.exp (baseRttLogVar / 2) *
+    let σ := Real.sqrt rttLogVariance
+    admittedRttMeanLower Real.pi b pairs = 2 / 1000 * Real.exp (rttLogVariance / 2) *
       max 0 (1 - centralCdfUpper Real.pi (-(21 / 25 / Real.sqrt 2)) pairs -
         centralCdfUpper Real.pi (σ - Real.log (1000 * b) / σ) pairs) := by
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
   unfold admittedRttMeanLower
   simp only [h, Bool.false_eq_true, ↓reduceIte, rttZ_real, firstOrderZ_real]
-  unfold baseRttLogVar
-  rw [rttVariance_real, endpointRttMean_real]
+  rw [endpointRttMean_real]
   simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   rfl
 
@@ -268,6 +257,10 @@ theorem splitOddsBudget_real {i j : H} (hij : i ≠ j) (pairs : ℕ) :
   exact ENNReal.ofReal_le_ofReal (add_le_add_right
     (mul_le_mul_of_nonneg_left (centralCdfUpper_bounds _ _).1 (Real.exp_pos _).le) _)
 
+section Gate
+
+variable [pop : WorldPrior ℝ]
+
 private def endpointLower (x : ℝ) (pairs : ℕ) : ℝ :=
   max 0 (1 - centralCdfUpper Real.pi (-(rttZ x)) pairs)
 
@@ -291,35 +284,45 @@ private theorem bothRttLower_bounds (x : ℝ) (pairs : ℕ) :
   have hu : endpointLower x pairs ≤ 1 := h.2.trans measureReal_le_one
   exact ⟨mul_nonneg h.1 h.1, (mul_le_of_le_one_right h.1 hu).trans hu⟩
 
-private def shortEndpoint (l w u : ℝ) : ℝ≥0∞ :=
-  if w + 21/25 * u ≤ l then 1 else 0
+private def shortEndpoint (x w u : ℝ) : ℝ≥0∞ :=
+  if w + pop.rtt.slope * pop.privateNetwork * u ≤ Real.log (inverseRttMedian * x) then 1 else 0
+
+variable [support : TimingSupport pop]
 
 private theorem shortEndpoint_mass [DecidableEq H] {i j : H} (hij : i ≠ j)
     (x : ℝ) (pairs : ℕ) :
     let z := Unisono.Spec.Processes.pairOf i j hij
     ENNReal.ofReal (endpointLower x pairs) ≤ ∫⁻ θ : HyperSpace H R,
-      shortEndpoint (Real.log (1000*x)) (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure := by
+      shortEndpoint x (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure := by
   intro z
   refine (ENNReal.ofReal_le_ofReal (endpointLower_bounds x pairs).2).trans_eq ?_
-  let σ := Real.sqrt baseRttLogVar
-  have hs : 0 < σ := Real.sqrt_pos.mpr baseRttLogVar_pos
-  have hz := hasLaw_baseRtt_stdNormal (R := R) hij i
+  have hs : 0 < Real.sqrt (rttLogVariance : ℝ) := Real.sqrt_pos.mpr rttLogVariance_pos
+  have hz := hasLaw_rttEndpoint (R := R) (z := z) i
   have hm : Measurable ((Set.Iic (rttZ x)).indicator (1 : ℝ → ℝ≥0∞)) :=
     measurable_one.indicator measurableSet_Iic
   rw [standardNormalMass, ofReal_measureReal, ← lintegral_indicator_one measurableSet_Iic,
     ← hz.map_eq, lintegral_map' hm.aemeasurable hz.aemeasurable]
   refine lintegral_congr fun θ => ?_
-  have he : σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + 21 / 25 * θ (.xiHostNet i)
-      + 49 / 100 * θ (.xiPairRoute z) + 7 / 20 * θ (.pairBaseRttG z)) =
-      (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet i)) / σ := by
-    unfold sharedRttLog; ring
-  rw [he, rttZ_real]
-  unfold σ at hs ⊢
+  rw [show rttZ x = Real.log (inverseRttMedian * x) / Real.sqrt rttLogVariance from rfl]
   simp only [Set.indicator, Set.mem_Iic, Pi.one_apply, div_le_div_iff_of_pos_right hs,
     shortEndpoint]
 
-/-- Joint short-route mass under the original hyperprior. The two host
-scores share their global, route and base-delay innovations. -/
+private theorem shortRoute [DecidableEq H] {i j : H} (hij : i ≠ j) {x : ℝ} (hx : 0 < x)
+    (θ : HyperSpace H R) :
+    let z := Unisono.Spec.Processes.pairOf i j hij
+    sharedRttLog z θ + pop.rtt.slope * pop.privateNetwork *
+        max (θ (.xiHostNet i)) (θ (.xiHostNet j)) ≤ Real.log (inverseRttMedian * x) →
+      PathSample.baseRtt (extractHyper θ) i j ≤ x := by
+  intro z h
+  have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
+  rw [baseRtt_private hij, mul_comm, ← le_div_iff₀ hp]
+  rw [show inverseRttMedian * x = x / pop.rtt.median from
+    show 1 / pop.rtt.median * x = x / pop.rtt.median by ring] at h
+  exact (Real.le_log_iff_exp_le (div_pos hx hp)).mp h
+
+/-- Given the shared innovations, the two hosts use independent private
+scores. Averaging the square of the conditional pass probability gives
+at least the square of its mean. This works for either slope sign. -/
 theorem bothRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
     (x : ℝ) (pairs : ℕ) :
     ENNReal.ofReal (bothRttLower Real.pi x pairs) ≤
@@ -330,12 +333,11 @@ theorem bothRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
   · rw [ENNReal.ofReal_zero]; exact zero_le
   next hx =>
     let z := Unisono.Spec.Processes.pairOf i j hij
-    let l := Real.log (1000*x)
-    have hf : Measurable fun p : ℝ × ℝ => shortEndpoint l p.1 p.2 := by
+    have hf : Measurable fun p : ℝ × ℝ => shortEndpoint x p.1 p.2 := by
       unfold shortEndpoint
       exact Measurable.ite (measurableSet_le (by fun_prop) measurable_const)
         measurable_const measurable_const
-    refine (rtt_both_lower hij z (shortEndpoint l) hf (fun w u => by
+    refine (rtt_both_lower hij z (shortEndpoint x) hf (fun w u => by
       unfold shortEndpoint; split <;> simp) (endpointLower_bounds x pairs).1
       (shortEndpoint_mass (R := R) hij x pairs)).trans ?_
     refine lintegral_mono fun θ => ?_
@@ -343,19 +345,75 @@ theorem bothRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
     split
     · split
       · rename_i h₁ h₂
-        have ht : sharedRttLog z θ + 21/25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) ≤ l := by
-          rcases le_total (θ (.xiHostNet i)) (θ (.xiHostNet j)) with h | h
-          · rw [max_eq_right h]; exact h₂
-          · rw [max_eq_left h]; exact h₁
-        have hp : 0 < x := lt_of_not_ge hx
-        rw [Real.le_log_iff_exp_le (by positivity : 0 < 1000*x)] at ht
-        have hb : PathSample.baseRtt (extractHyper θ) i j ≤ x := by
-          rw [baseRtt_max_private hij]
-          unfold z at ht
-          linarith only [ht]
-        rw [ite_eq_left hb, one_mul]
+        have hb := shortRoute hij (lt_of_not_ge hx) θ
+        dsimp only at hb
+        rw [ite_eq_left (hb ?_), one_mul]
+        rcases le_total (θ (.xiHostNet i)) (θ (.xiHostNet j)) with h | h
+        · rw [max_eq_right h]; exact h₂
+        · rw [max_eq_left h]; exact h₁
       · rw [mul_zero]; exact zero_le
     · rw [zero_mul]; exact zero_le
+
+/-- A nonpositive loading makes the largest score produce the shortest
+delay. It is then enough for just one endpoint to fall below the ceiling. -/
+private theorem singleRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
+    (hs : pop.rtt.slope ≤ 0) {x : ℝ} (hx : 0 < x) (pairs : ℕ) :
+    ENNReal.ofReal (endpointLower x pairs) ≤
+      ∫⁻ θ : HyperSpace H R, (if PathSample.baseRtt (extractHyper θ) i j ≤ x
+        then (1 : ℝ≥0∞) else 0) ∂hyperMeasure := by
+  refine (shortEndpoint_mass hij x pairs).trans (lintegral_mono fun θ => ?_)
+  unfold shortEndpoint
+  split
+  · rename_i h
+    have hp := support.positive pop.privateNetwork (by simp [WorldPrior.positiveInputs])
+    have hle := mul_le_mul_of_nonpos_left
+      (le_max_left (θ (.xiHostNet i)) (θ (.xiHostNet j))) (mul_nonpos_of_nonpos_of_nonneg hs hp.le)
+    rw [ite_eq_left (shortRoute hij hx θ ((add_le_add_right hle _).trans h))]
+  · exact zero_le
+
+omit support in
+private theorem forcedMuteProbUpper_eq {x : ℝ} (hx : 0 < x) (pairs : ℕ) :
+    1 - forcedMuteProbUpper Real.pi x pairs =
+      if pop.rtt.slope ≤ 0 then endpointLower x pairs else bothRttLower Real.pi x pairs := by
+  have hq : endpointLower x pairs = 1 - endpointRttTail Real.pi x pairs := by
+    change max 0 (1 - centralCdfUpper Real.pi (-(rttZ x)) pairs) =
+      1 - min 1 (centralCdfUpper Real.pi (-(rttZ x)) pairs)
+    rcases le_total 1 (centralCdfUpper Real.pi (-(rttZ x)) pairs) with h | h
+    · rw [min_eq_left h, max_eq_left (sub_nonpos.mpr h), sub_self]
+    · rw [min_eq_right h, max_eq_right (sub_nonneg.mpr h)]
+  rw [bothRttLower_eq, hq, ite_eq_right (not_le.mpr hx)]
+  unfold forcedMuteProbUpper
+  simp only [le_real, show (s0 : ℝ) = 0 from rfl, ite_eq_right (not_le.mpr hx),
+    show (sQ 2 1 : ℝ) = 2 by norm_num [fraction_real]]
+  split
+  · rfl
+  · change 1 - endpointRttTail Real.pi x pairs * (2 - endpointRttTail Real.pi x pairs) = _
+    ring
+
+/-- Unconditional mass of remote links whose propagation alone
+precludes synchronization. No assumption about the self RTT is needed. -/
+theorem baseRtt_gt_prob_le [DecidableEq H] {i j : H} (hij : i ≠ j)
+    {x : ℝ} (hx : 0 < x) (pairs : ℕ) :
+    hyperMeasure {θ : HyperSpace H R | x < PathSample.baseRtt (extractHyper θ) i j}
+      ≤ ENNReal.ofReal (forcedMuteProbUpper Real.pi x pairs) := by
+  let s := {θ : HyperSpace H R | PathSample.baseRtt (extractHyper θ) i j ≤ x}
+  have hm : MeasurableSet s := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  let q := forcedMuteProbUpper Real.pi x pairs
+  have pass : ENNReal.ofReal (1 - q) ≤ hyperMeasure s := by
+    unfold q
+    rw [forcedMuteProbUpper_eq hx, ← lintegral_indicator_one hm]
+    simp only [Set.indicator, s, Set.mem_ofPred_eq, Pi.one_apply]
+    split
+    · exact singleRttLower_real hij ‹_› hx pairs
+    · exact bothRttLower_real hij x pairs
+  rw [show {θ : HyperSpace H R | x < PathSample.baseRtt (extractHyper θ) i j} = sᶜ by
+    ext; simp [s], measure_compl hm (measure_ne_top _ _), measure_univ]
+  refine tsub_le_iff_right.mpr ?_
+  calc
+    1 = ENNReal.ofReal (q + (1 - q)) := by rw [add_comm, sub_add_cancel, ENNReal.ofReal_one]
+    _ ≤ _ := ENNReal.ofReal_add_le.trans (add_le_add le_rfl pass)
+
+end Gate
 
 private def frac (pairs n : ℕ) : ℝ := (n : ℝ) / ((pairs+1 : ℕ) : ℝ)
 
@@ -517,13 +575,13 @@ private theorem splitCredit_eq (b : ℝ) (pairs : ℕ) :
 on the probability of winning with an upper bound on the discarded tail. -/
 theorem splitCredit_pos_iff {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
     0 < splitCredit Real.pi b pairs ↔
-      centralCdfUpper Real.pi (Real.sqrt baseRttLogVar - rttZ b) pairs <
+      centralCdfUpper Real.pi (Real.sqrt rttLogVariance - rttZ b) pairs <
         1 - centralCdfUpper Real.pi (-(21 / 25 / Real.sqrt 2)) pairs := by
   rw [splitCredit_eq, admittedRttMeanLower_eq hb, rttZ_real]
   have hp := splitCreditSlope_pos (by norm_num : (0 : ℝ) < 9/10)
   have hd := adjustedSplitBudget_pos b pairs
   by_cases h : centralCdfUpper Real.pi
-      (Real.sqrt baseRttLogVar - Real.log (1000 * b) / Real.sqrt baseRttLogVar) pairs <
+      (Real.sqrt rttLogVariance - Real.log (1000 * b) / Real.sqrt rttLogVariance) pairs <
       1 - centralCdfUpper Real.pi (-(21 / 25 / Real.sqrt 2)) pairs
   · rw [max_eq_right (sub_nonneg.mpr h.le)]
     have ht := sub_pos.mpr h
@@ -637,12 +695,18 @@ theorem baseRttCeiling_real (dep : Deployment H R) (la : ℕ+) (c : Weights)
 
 variable [DecidableEq H]
 
+section Forced
+
+variable [pop : WorldPrior ℝ]
+
 theorem tightInGate_iff_rtt (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (kn : TightKnobs ℝ) (r : Fin R) (θ : HyperSpace H R) :
     tightInGate dep la c kn r θ ↔ dep.host r = dep.sender ∨
       PathSample.baseRtt (extractHyper θ) dep.sender (dep.host r) ≤ syncBaseRttGate dep la c kn := by
   unfold tightInGate tightRttFloorH syncBaseRttGate
   rw [Real.exp_neg, sub_le_iff_le_add, inv_mul_le_iff₀ (Real.exp_pos _)]
+
+variable [TimingSupport pop]
 
 /-- Paths above the propagation ceiling contribute their actual missedAt
 charge at every output. The indicator is zero on all other paths. -/
@@ -667,10 +731,10 @@ private theorem forcedMiss_eq (dep : Deployment H R) (la : ℕ+) (c : Weights) (
 /-- Full-prior long-run contribution to the missed-sample objective. This
 excludes transient loss of sync on paths inside the physical ceiling. -/
 theorem longRun_forcedMiss_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
-    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (pairs : ℕ) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedOutputs (forcedMiss dep la c kn p) T ∂unifiedMeasure) ≤
-      ENNReal.ofReal (forcedMuteProbUpper Real.pi (syncBaseRttGate dep la c kn)) *
+      ENNReal.ofReal (forcedMuteProbUpper Real.pi (syncBaseRttGate dep la c kn) pairs) *
         ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) := by
   have hm (r : Fin R) : Measurable ({θ | ¬ tightInGate dep la c kn r θ}.indicator
       (fun _ => (1 : ℝ≥0∞))) :=
@@ -683,13 +747,18 @@ theorem longRun_forcedMiss_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
     rw [congrFun (forcedMiss_eq dep la c kn r k) p]
     exact Set.indicator_le_self _ _ _
   · intro r k _
-    rw [forcedMiss_eq, lintegral_unified_fst (hm r), forcedMuteProbUpper_real]
+    rw [forcedMiss_eq, lintegral_unified_fst (hm r)]
     refine le_trans (lintegral_indicator_one (μ := hyperMeasure)
       (measurableSet_tightInGate dep la c kn r).compl).le ?_
-    refine (measure_mono ?_).trans (unified_baseRtt_gt_prob_komatsu_le dep.sender (dep.host r)
-      (syncBaseRttGate_pos dep la c hk))
+    by_cases he : dep.sender = dep.host r
+    · rw [show {θ : HyperSpace H R | tightInGate dep la c kn r θ}ᶜ = ∅ from
+        Set.eq_empty_of_forall_notMem fun _ h => h (.inl he.symm), measure_empty]
+      exact zero_le
+    refine (measure_mono ?_).trans (baseRtt_gt_prob_le he (syncBaseRttGate_pos dep la c hk) pairs)
     intro θ h
     exact lt_of_not_ge fun hle => h ((tightInGate_iff_rtt dep la c kn r θ).mpr (.inr hle))
+
+end Forced
 
 /-- Static propagation asymmetry charged only to frames that actually have
 a play time. This component excludes NIC and queue delays and clock drift. -/
@@ -1015,6 +1084,8 @@ theorem unifiedTightSolution_longRun_sync_le_static_add (dep : Deployment H R) (
     exact mul_le_mul_of_nonneg_right (syncCost_le_split dep la c kn p n hε) zero_le
   · exact zero_le
 
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 /-- Missed-sample cap remaining after charging the propagation tail.
 The indicator only partitions the integrand. The law stays unchanged. -/
 def inGateMissCap (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
@@ -1067,14 +1138,14 @@ private theorem accrued_missed_le_forced_add (dep : Deployment H R) (la : ℕ+) 
 and whole-frame resume losses are integrated over the original full prior.
 No drift or resume cost is charged to a permanently silent speaker. -/
 theorem unifiedTightSolution_longRun_missed_le_forced_add (dep : Deployment H R)
-    (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
+    (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (pairs : ℕ) :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
-      ENNReal.ofReal (forcedMuteProbUpper Real.pi (syncBaseRttGate dep la c kn)) *
+      ENNReal.ofReal (forcedMuteProbUpper Real.pi (syncBaseRttGate dep la c kn) pairs) *
         ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) +
       longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs (inGateMissCap dep la c kn p) T ∂unifiedMeasure) := by
   refine le_trans ?_ ((Unisono.Solutions.Adaptive.Unified.longRun_add_le _ _).trans
-    (add_le_add (longRun_forcedMiss_le dep la c hk) le_rfl))
+    (add_le_add (longRun_forcedMiss_le dep la c hk pairs) le_rfl))
   unfold tightOutputRate longRun
   refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
   dsimp only

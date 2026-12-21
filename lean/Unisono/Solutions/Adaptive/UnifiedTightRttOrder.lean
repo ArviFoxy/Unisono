@@ -24,6 +24,7 @@ namespace Unisono.Solutions.Tight
 
 open MeasureTheory ProbabilityTheory
 open scoped ENNReal NNReal
+open Unisono.Spec (WorldPrior)
 open Unisono.Spec.UnifiedWorld
 open Unisono.Solutions.Adaptive.Unified
 
@@ -128,10 +129,23 @@ private theorem normal_difference_eq (a : ℝ) :
   rw [← div_eq_inv_mul, div_le_div_iff_of_pos_right (by positivity)]
   constructor <;> intro h <;> linarith
 
-/-- Log RTT without the private host noise. -/
-def sharedRttLog {H : Type} {R : ℕ} (z : {p : Sym2 H // ¬ p.IsDiag})
+set_option linter.concreteInstances false
+
+/-- Log propagation multiplier shared by both endpoints, without
+the private host score. All loadings come from the supplied law. -/
+def sharedRttLog [p : WorldPrior ℝ] {H : Type} {R : ℕ} (z : {p : Sym2 H // ¬ p.IsDiag})
     (θ : HyperSpace H R) : ℝ :=
-  28 / 25 * θ .xiGlobalNet + 49 / 100 * θ (.xiPairRoute z) + 7 / 20 * θ (.pairBaseRttG z)
+  p.rtt.slope * p.sharedNetwork * θ .xiGlobalNet +
+    p.rtt.slope * p.routeRtt * θ (.xiPairRoute z) + p.rtt.logSd * θ (.pairBaseRttG z)
+
+/-- These coefficients are used only by the historical truncated moments. -/
+theorem sharedRttLog_historical {H : Type} {R : ℕ} (z : {p : Sym2 H // ¬ p.IsDiag})
+    (θ : HyperSpace H R) :
+    sharedRttLog z θ =
+      28/25 * θ .xiGlobalNet + 49/100 * θ (.xiPairRoute z) + 7/20 * θ (.pairBaseRttG z) := by
+  unfold sharedRttLog
+  prior_values
+  ring
 
 /-- Squared propagation multiplier for one endpoint, up to log cutoff `b`. -/
 def rttScore (b w x : ℝ) : ℝ≥0∞ :=
@@ -261,6 +275,10 @@ private theorem host_pair_map {i j : H} (hij : i ≠ j) :
   rw [hj.map_eq, hk.map_eq] at hh
   exact hh
 
+section SharedNetwork
+
+variable [p : WorldPrior ℝ]
+
 private theorem shared_private_indep (i j : H) (z : {p : Sym2 H // ¬ p.IsDiag}) :
     IndepFun (sharedRttLog (R := R) z)
       (fun θ => (θ (.xiHostNet i), θ (.xiHostNet j))) hyperMeasure :=
@@ -269,8 +287,9 @@ private theorem shared_private_indep (i j : H) (z : {p : Sym2 H // ¬ p.IsDiag})
       (by rw [Set.disjoint_iff]; rintro c ⟨hc, ht⟩;
           simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at hc ht
           rcases hc with rfl | rfl | rfl <;> simp at ht)
-      (f' := fun g => 28 / 25 * g ⟨.xiGlobalNet, by simp⟩ +
-        49 / 100 * g ⟨.xiPairRoute z, by simp⟩ + 7 / 20 * g ⟨.pairBaseRttG z, by simp⟩)
+      (f' := fun g => p.rtt.slope * p.sharedNetwork * g ⟨.xiGlobalNet, by simp⟩ +
+        p.rtt.slope * p.routeRtt * g ⟨.xiPairRoute z, by simp⟩ +
+        p.rtt.logSd * g ⟨.pairBaseRttG z, by simp⟩)
       (g' := fun g => (g ⟨.xiHostNet i, by simp⟩, g ⟨.xiHostNet j, by simp⟩))
       (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
 
@@ -336,6 +355,8 @@ theorem rtt_both_lower {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag
     ((mul_le_mul_right hm (ENNReal.ofReal (2*a))).trans h))
   rw [← ENNReal.ofReal_add (by positivity) (by positivity),
     ← ENNReal.ofReal_mul (by positivity), two_mul, add_mul]
+
+end SharedNetwork
 
 /-- All three shared coordinates are integrated with their original joint law.
 The comparison discount applies for every log RTT cutoff. -/
@@ -451,8 +472,8 @@ private theorem sharedRttLog_law (z : {p : Sym2 H // ¬ p.IsDiag}) :
       (f' := fun g => 28/25 * g ⟨.xiGlobalNet, by simp⟩ + 49/100 * g ⟨.xiPairRoute z, by simp⟩)
       (g' := fun g => 7/20 * g ⟨.pairBaseRttG z, by simp⟩)
       (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
+  rw [show sharedRttLog (R := R) z = _ from funext (sharedRttLog_historical (R := R) z)]
   convert hasLaw_gaussian_add_indep hab hc hi using 2
-  · rfl
   ext
   norm_num
 

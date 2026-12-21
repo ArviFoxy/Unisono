@@ -376,23 +376,21 @@ private theorem normal_tail_moment {Ω : Type*} [MeasurableSpace Ω] {P : Measur
   refine lintegral_congr fun x => ?_
   simp only [Set.indicator, Set.mem_Ioi, sub_lt_iff_lt_add, Pi.one_apply]
 
+omit [DecidableEq H] in
 private theorem tailScore_integral {i j : H} (hij : i ≠ j) (h : H) (b : ℝ) :
-    let σ := Real.sqrt baseRttLogVar
+    let σ := Real.sqrt rttLogVariance
     ∫⁻ θ : HyperSpace H R, tailScore b (sharedRttLog (pairOf i j hij) θ)
       (θ (.xiHostNet h)) ∂hyperMeasure =
-      ENNReal.ofReal (Real.exp (baseRttLogVar / 2) * standardNormalMass (σ - b / σ)) := by
+      ENNReal.ofReal (Real.exp (rttLogVariance / 2) * standardNormalMass (σ - b / σ)) := by
   intro σ
   let z := pairOf i j hij
-  have hσ : 0 < σ := Real.sqrt_pos.mpr baseRttLogVar_pos
-  have ht := normal_tail_moment (hasLaw_baseRtt_stdNormal (R := R) hij h) σ (b / σ)
-  rw [show σ ^ 2 = baseRttLogVar from Real.sq_sqrt baseRttLogVar_pos.le] at ht
+  have hσ : 0 < σ := Real.sqrt_pos.mpr rttLogVariance_pos
+  have ht := normal_tail_moment (historicalRttEndpoint (R := R) (z := z) h) σ (b / σ)
+  rw [show σ ^ 2 = rttLogVariance from Real.sq_sqrt rttLogVariance_pos.le] at ht
   refine Eq.trans ?_ ht
   refine lintegral_congr fun θ => ?_
-  have he : σ⁻¹ * ((28 / 25 : ℝ) * θ .xiGlobalNet + 21 / 25 * θ (.xiHostNet h)
-      + 49 / 100 * θ (.xiPairRoute z) + 7 / 20 * θ (.pairBaseRttG z)) =
-      (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) / σ := by
-    unfold sharedRttLog; ring
-  rw [he, mul_div_cancel₀ _ hσ.ne']
+  rw [mul_div_cancel₀ _ hσ.ne']
+  unfold σ at hσ ⊢
   simp only [tailScore, Set.indicator, Set.mem_Ioi, div_lt_div_iff_of_pos_right hσ,
     Pi.one_apply, mul_ite, mul_one, mul_zero, z]
 
@@ -415,25 +413,27 @@ private theorem admittedRtt_nonneg (i j : H) (b : ℝ) (θ : HyperSpace H R) :
 
 private theorem rtt_first_moment {i j : H} (hij : i ≠ j) :
     ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.baseRtt (extractHyper θ) i j) ∂hyperMeasure =
-      ENNReal.ofReal (2 / 1000 * Real.exp (baseRttLogVar / 2) *
+      ENNReal.ofReal (2 / 1000 * Real.exp (rttLogVariance / 2) *
         standardNormalMass (21 / 25 / Real.sqrt 2)) := by
   let z := pairOf i j hij
   have h := pairScore_exp (R := R) hij z (.pairBaseRttG z) (by simp) (by simp) (by simp)
     id measurable_id (hasLaw_hyperCoord_fp _) (49 / 100) (7 / 20)
   simp only [id_eq, z] at h
   simp_rw [baseRtt_max_private hij, ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 1 / 1000)]
-  unfold sharedRttLog
+  simp_rw [sharedRttLog_historical]
   rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, h,
     ← ENNReal.ofReal_mul (by norm_num)]
-  rw [show ((7 / 5 : ℝ) ^ 2 + (49 / 100) ^ 2 + (7 / 20) ^ 2) = baseRttLogVar by
-    norm_num [baseRttLogVar]]
+  rw [show ((7 / 5 : ℝ) ^ 2 + (49 / 100) ^ 2 + (7 / 20) ^ 2) = rttLogVariance by
+    rw [rttLogVariance_eq]
+    prior_values
+    norm_num]
   congr 1; ring
 
 /-- Subtract the two endpoint tails from the exact first moment of the
 maximum. Counting a double exceedance twice only lowers the result. -/
 theorem admittedRtt_mean_lower {i j : H} (hij : i ≠ j) {b : ℝ} (hb : 0 < b) :
-    let σ := Real.sqrt baseRttLogVar
-    ENNReal.ofReal (2 / 1000 * Real.exp (baseRttLogVar / 2) *
+    let σ := Real.sqrt rttLogVariance
+    ENNReal.ofReal (2 / 1000 * Real.exp (rttLogVariance / 2) *
         (standardNormalMass (21 / 25 / Real.sqrt 2) -
           standardNormalMass (σ - Real.log (1000 * b) / σ))) ≤
       ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt i j b θ) ∂hyperMeasure := by
@@ -467,7 +467,7 @@ theorem admittedRtt_mean_lower {i j : H} (hij : i ≠ j) {b : ℝ} (hb : 0 < b) 
     lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left (hf i)] at h
   unfold F at h
   rw [tailScore_integral hij i, tailScore_integral hij j] at h
-  have hn := mul_nonneg (Real.exp_pos (baseRttLogVar / 2)).le
+  have hn := mul_nonneg (Real.exp_pos (rttLogVariance / 2)).le
     (standardNormalMass_nonneg (σ - l / σ))
   rw [← ENNReal.ofReal_add hn hn, ← ENNReal.ofReal_mul (by norm_num)] at h
   rw [mul_sub, ENNReal.ofReal_sub _ (mul_nonneg (by positivity) (standardNormalMass_nonneg _)),

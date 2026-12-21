@@ -132,6 +132,13 @@ uses both hosts' oscillator laws. The [probe jitter proof](../lean/Unisono/Solut
 uses the same `packetJitter` scale and volatility transform as the
 simulator. The NIC asymmetry estimate uses `nicShare` and `nicSplitWidth`.
 
+The [permanent silence estimate](theorems.md#misses-from-the-propagation-gate)
+uses `rtt`, `sharedNetwork`, `privateNetwork` and `routeRtt`. The two
+endpoints share the global network draw, the route draw and the pair's
+residual draw. The proof integrates those shared variables before
+bounding missed outputs. The separate estimate of static asymmetry on
+admitted paths still uses the historical law.
+
 Each device draws its report correlation time from `reportTime` and
 its hardware grid step from `quantization`. A host switch redraws the
 report scale from `report` and the modulation strength using

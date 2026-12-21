@@ -104,8 +104,10 @@ the [outlier majority probability bound](docs/theorems.md#outliers-in-a-median-w
 the [persistent bias envelope](docs/theorems.md#persistent-timestamp-bias), host
 and link regime counts, the five queues' work and episode rates, and
 the [packet risk at release](docs/theorems.md#packet-risk-at-release).
-It separates ordinary packet drops from exhausted retries. The propagation
-estimates and `--static-runs` still require `--proof-prior`.
+It separates ordinary packet drops from exhausted retries and bounds
+[misses from the propagation gate](docs/theorems.md#misses-from-the-propagation-gate)
+for each weight profile. The static asymmetry estimate and `--static-runs`
+still require `--proof-prior`.
 
 Use `--dev-win-half H` to vary the device median window of `2H+1`
 reports. The [timestamp breakdown](docs/theorems.md#combined-timestamp-window)

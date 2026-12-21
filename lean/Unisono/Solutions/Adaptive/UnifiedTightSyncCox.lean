@@ -40,6 +40,7 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (rttLogVariance)
 open Unisono.Spec.Processes (Cells cellsLaw pauseLaw pausedPath pausedPath_zero pausedPath_monotone measurable_pausedPath hasLaw_pausedPath_sub pairOf)
 open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp indepFun_hyper_of_disjoint lintegral_unified_fst sigmoid_le_exp_pow gaussianReal_Ioi_le_komatsuTail komatsuTail)
 
@@ -737,7 +738,7 @@ theorem unified_nicBasePair_trunc_sq_le [DecidableEq H] {i j : H} (hij : i ≠ j
 `hostPairClockRate dep p peer * exp (2 * maxClockLogRate) * Δ > baseRtt dep.sender peer`
 (`≈ 0.0044` at `Δ = 0.11 s` — GLOBAL, NOT multiplied by `N_win`!). -/
 def fpClockDriftBaseRttBadProb (Δ : ℝ) : ℝ :=
-  4 * (1000 : ℝ) ^ 2 * Real.exp (8 * maxClockLogRate + 2 * baseRttLogVar)
+  4 * (1000 : ℝ) ^ 2 * Real.exp (8 * maxClockLogRate + 2 * rttLogVariance)
     * fpHostLogRateSq * Δ ^ 2
 
 theorem fpClockDriftBaseRttBadProb_nonneg (Δ : ℝ) : 0 ≤ fpClockDriftBaseRttBadProb Δ := by
@@ -894,74 +895,23 @@ theorem unified_clockDrift_gt_baseRtt_prob_le [DecidableEq H] (dep : Deployment 
   have hClk_int : ∫⁻ p : UnifiedSpace H R, fClk p ∂unifiedMeasure
       ≤ ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq) :=
     unified_hostPairClockRate_sq_lintegral_le dep peer
-  have hRtt_int : ∫⁻ θ, fRtt θ ∂hyperMeasure = ENNReal.ofReal (Real.exp (2 * baseRttLogVar)) := by
-    -- Factor `fRtt` into 4 mutually independent standard-normal exponential factors
-    let e1 : HyperSpace H R → ℝ≥0∞ := fun θ => ENNReal.ofReal (Real.exp ((-56 / 25 : ℝ) * θ .xiGlobalNet))
-    let e2 : HyperSpace H R → ℝ≥0∞ := fun θ => ENNReal.ofReal (Real.exp ((-42 / 25 : ℝ) * θ (.xiHostNet dep.sender)))
-    let e3 : HyperSpace H R → ℝ≥0∞ := fun θ => ENNReal.ofReal (Real.exp ((-49 / 50 : ℝ) * θ (.xiPairRoute z)))
-    let e4 : HyperSpace H R → ℝ≥0∞ := fun θ => ENNReal.ofReal (Real.exp ((-7 / 10 : ℝ) * θ (.pairBaseRttG z)))
-    have hfac : ∀ θ : HyperSpace H R, fRtt θ = e1 θ * (e2 θ * (e3 θ * e4 θ)) := fun θ => by
-      dsimp only [fRtt, e1, e2, e3, e4]
-      rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (Real.exp_pos _).le,
-        ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add, ← Real.exp_add, ← Real.exp_add]
-      congr 2
-      change -2 * (7 / 5 * ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet dep.sender))
-          + 49 / 100 * θ (.xiPairRoute z) + 7 / 20 * θ (.pairBaseRttG z)) = _
-      ring
-    have hind_mul : ∀ {f1 f2 : HyperSpace H R → ℝ≥0∞}, Measurable f1 → Measurable f2 →
-        IndepFun f1 f2 hyperMeasure →
-        ∫⁻ θ, f1 θ * f2 θ ∂hyperMeasure = (∫⁻ θ, f1 θ ∂hyperMeasure) * (∫⁻ θ, f2 θ ∂hyperMeasure) := by
-      intro f1 f2 hm1 hm2 hind
-      have hmap := (indepFun_iff_map_prod_eq_prod_map_map hm1.aemeasurable hm2.aemeasurable).mp hind
-      have h1 := lintegral_map' (μ := hyperMeasure) (measurable_fst.mul measurable_snd).aemeasurable
-        (hm1.prodMk hm2).aemeasurable
-      rw [hmap, lintegral_prod _ (measurable_fst.mul measurable_snd).aemeasurable] at h1
-      dsimp only [Pi.mul_apply] at h1
-      rw [← h1]
-      have hpull : ∀ x : ℝ≥0∞, ∫⁻ y : ℝ≥0∞, (x, y).1 * (x, y).2 ∂(hyperMeasure.map f2)
-          = x * ∫⁻ y : ℝ≥0∞, y ∂(hyperMeasure.map f2) := fun x => lintegral_const_mul x measurable_id
-      simp_rw [hpull]
-      rw [lintegral_mul_const _ (show Measurable (fun x : ℝ≥0∞ => x) from measurable_id),
-        lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hm1.aemeasurable,
-        lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hm2.aemeasurable]
-    have hm1 : Measurable e1 := by dsimp only [e1]; fun_prop
-    have hm2 : Measurable e2 := by dsimp only [e2]; fun_prop
-    have hm3 : Measurable e3 := by dsimp only [e3]; fun_prop
-    have hm4 : Measurable e4 := by dsimp only [e4]; fun_prop
-    have hI34 : IndepFun e3 e4 hyperMeasure :=
-      indepFun_hyper_of_disjoint (S := {.xiPairRoute z}) (T := {.pairBaseRttG z})
-        (by rw [Set.disjoint_singleton]; simp)
-        (f' := fun u => ENNReal.ofReal (Real.exp ((-49 / 50 : ℝ) * u ⟨.xiPairRoute z, rfl⟩)))
-        (g' := fun v => ENNReal.ofReal (Real.exp ((-7 / 10 : ℝ) * v ⟨.pairBaseRttG z, rfl⟩)))
-        (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
-    have hI2 : IndepFun e2 (fun θ => e3 θ * e4 θ) hyperMeasure :=
-      indepFun_hyper_of_disjoint (S := {.xiHostNet dep.sender})
-        (T := {.xiPairRoute z, .pairBaseRttG z})
-        (by rw [Set.disjoint_singleton_left]; simp)
-        (f' := fun u => ENNReal.ofReal (Real.exp ((-42 / 25 : ℝ) * u ⟨.xiHostNet dep.sender, rfl⟩)))
-        (g' := fun v => ENNReal.ofReal (Real.exp ((-49 / 50 : ℝ) * v ⟨.xiPairRoute z, by simp⟩))
-          * ENNReal.ofReal (Real.exp ((-7 / 10 : ℝ) * v ⟨.pairBaseRttG z, by simp⟩)))
-        (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
-    have hI1 : IndepFun e1 (fun θ => e2 θ * (e3 θ * e4 θ)) hyperMeasure :=
-      indepFun_hyper_of_disjoint (S := {.xiGlobalNet})
-        (T := {.xiHostNet dep.sender, .xiPairRoute z, .pairBaseRttG z})
-        (by rw [Set.disjoint_singleton_left]; simp)
-        (f' := fun u => ENNReal.ofReal (Real.exp ((-56 / 25 : ℝ) * u ⟨.xiGlobalNet, rfl⟩)))
-        (g' := fun v => ENNReal.ofReal (Real.exp ((-42 / 25 : ℝ) * v ⟨.xiHostNet dep.sender, by simp⟩))
-          * (ENNReal.ofReal (Real.exp ((-49 / 50 : ℝ) * v ⟨.xiPairRoute z, by simp⟩))
-            * ENNReal.ofReal (Real.exp ((-7 / 10 : ℝ) * v ⟨.pairBaseRttG z, by simp⟩))))
-        (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
-    have hm34 : Measurable fun θ : HyperSpace H R => e3 θ * e4 θ := hm3.mul hm4
-    have hm234 : Measurable fun θ : HyperSpace H R => e2 θ * (e3 θ * e4 θ) := hm2.mul hm34
-    simp_rw [hfac]
-    rw [hind_mul hm1 hm234 hI1, hind_mul hm2 hm34 hI2, hind_mul hm3 hm4 hI34]
-    rw [lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp .xiGlobalNet) (-56 / 25),
-      lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiHostNet dep.sender)) (-42 / 25),
-      lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiPairRoute z)) (-49 / 50),
-      lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.pairBaseRttG z)) (-7 / 10),
-      ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (Real.exp_pos _).le,
-      ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add, ← Real.exp_add, ← Real.exp_add]
-    congr 2; unfold baseRttLogVar; norm_num
+  have hRtt_int : ∫⁻ θ, fRtt θ ∂hyperMeasure = ENNReal.ofReal (Real.exp (2 * rttLogVariance)) := by
+    -- The same standardized endpoint controls the lower and upper tails.
+    let σ := Real.sqrt (rttLogVariance : ℝ)
+    have hs : 0 < σ := Real.sqrt_pos.mpr rttLogVariance_pos
+    have h := lintegral_exp_of_hasLaw_gaussian
+      (historicalRttEndpoint (R := R) (z := z) dep.sender) (-2 * σ)
+    rw [show (-2 * σ) ^ 2 / 2 = 2 * rttLogVariance by
+      rw [mul_pow, Real.sq_sqrt rttLogVariance_pos.le]
+      ring] at h
+    refine Eq.trans (lintegral_congr fun θ => ?_) h
+    dsimp only [fRtt]
+    rw [sharedRttLog_historical, mul_assoc, mul_div_cancel₀ _ hs.ne']
+    unfold PathSample.xiNet extractHyper extractHyperCoord
+    dsimp only [id_eq]
+    prior_values
+    congr 3
+    ring
   calc unifiedMeasure {p : UnifiedSpace H R |
           PathSample.baseRtt (extractHyper p.1) dep.sender peer
             < hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ}
@@ -978,21 +928,21 @@ theorem unified_clockDrift_gt_baseRtt_prob_le [DecidableEq H] (dep : Deployment 
           lintegral_const_mul' _ _ ENNReal.ofReal_ne_top
     _ ≤ ENNReal.ofReal ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
           * (ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq)
-            * ENNReal.ofReal (Real.exp (2 * baseRttLogVar))) := by
+            * ENNReal.ofReal (Real.exp (2 * rttLogVariance))) := by
           rw [hprod, hRtt_int]; gcongr
     _ = ENNReal.ofReal (fpClockDriftBaseRttBadProb Δ) := by
           have := fpHostLogRateSq_nonneg
           rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
           congr 1; unfold fpClockDriftBaseRttBadProb
           have he8 : Real.exp (4 * maxClockLogRate) * Real.exp (4 * maxClockLogRate)
-              * Real.exp (2 * baseRttLogVar)
-              = Real.exp (8 * maxClockLogRate + 2 * baseRttLogVar) := by
+              * Real.exp (2 * rttLogVariance)
+              = Real.exp (8 * maxClockLogRate + 2 * rttLogVariance) := by
             rw [← Real.exp_add, ← Real.exp_add]; congr 1; ring
           calc ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
                 * ((4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq)
-                  * Real.exp (2 * baseRttLogVar))
+                  * Real.exp (2 * rttLogVariance))
               = 4 * (1000 : ℝ) ^ 2 * (Real.exp (4 * maxClockLogRate) * Real.exp (4 * maxClockLogRate)
-                  * Real.exp (2 * baseRttLogVar)) * fpHostLogRateSq * Δ ^ 2 := by ring
+                  * Real.exp (2 * rttLogVariance)) * fpHostLogRateSq * Δ ^ 2 := by ring
             _ = _ := by rw [he8]
 
 end TruncatedMacroAndVolHelpers

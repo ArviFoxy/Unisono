@@ -1,9 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -16,9 +13,7 @@ open Unisono.Solutions.Adaptive
 
 variable {H : Type} {R : ℕ}
 
-section TailSplitLongRun
-
-variable [DecidableEq H]
+set_option linter.concreteInstances false
 
 private theorem measurable_tsum_nat_ts {α : Type} [MeasurableSpace α]
     {f : ℕ → α → ℝ≥0∞} (hf : ∀ n, Measurable (f n)) :
@@ -29,7 +24,8 @@ private theorem measurable_tsum_nat_ts {α : Type} [MeasurableSpace α]
   exact Measurable.iSup fun N => Finset.measurable_sum (Finset.range N) fun n _ => hf n
 
 /-- Automatic measurability of `accruedOutputs` for any measurable world-event predicate. -/
-theorem measurable_accruedOutputs_indicator (dep : Deployment H R)
+theorem measurable_accruedOutputs_indicator [DecidableEq H] [pop : WorldPrior ℝ]
+    [TimingSupport pop] (dep : Deployment H R)
     (P : UnifiedSpace H R → Fin R → ℕ → Prop) [∀ p r, DecidablePred (P p r)]
     (hP : ∀ r k, MeasurableSet {p : UnifiedSpace H R | P p r k}) (T : Time) :
     Measurable fun p : UnifiedSpace H R =>
@@ -40,7 +36,5 @@ theorem measurable_accruedOutputs_indicator (dep : Deployment H R)
   refine Measurable.ite (measurableSet_lt ((unifiedWorld_measurableWorld dep).out r k)
     measurable_const) ?_ measurable_const
   exact Measurable.ite (hP r k) measurable_const measurable_const
-
-end TailSplitLongRun
 
 end Unisono.Solutions.Adaptive.Unified
