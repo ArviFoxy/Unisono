@@ -35,9 +35,14 @@ abbrev proofPrior (K : Type) [∀ n : Nat, OfNat K n] [Div K] [Neg K] : WorldPri
   deviceCouplingWidth := 1
   startupStd := 1 / 4
   -- Switch rates in inverse seconds and correlation times in seconds
-  switchRate := ⟨1 / 300, 1⟩
+  hostSwitchRate := ⟨1 / 300, 1⟩
+  linkSwitchRate := ⟨1 / 300, 1⟩
+  channelSwitchRate := ⟨1 / 300, 1⟩
   targetSwitchRate := ⟨1 / 600, 1⟩
-  modulationTime := ⟨120, 3 / 5⟩
+  hostModulationTime := ⟨120, 3 / 5⟩
+  linkModulationTime := ⟨120, 3 / 5⟩
+  deviceModulationTime := ⟨120, 3 / 5⟩
+  channelModulationTime := ⟨120, 3 / 5⟩
   pairTime := ⟨180, 3 / 5⟩
   target := ⟨1 / 20, 7 / 20⟩
   -- Mixtures of interruption durations and conditional load logits

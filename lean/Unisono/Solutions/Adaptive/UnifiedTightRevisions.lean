@@ -363,17 +363,19 @@ theorem pathRenewalRate_eq [population : WorldPrior ℝ] (i j : H) :
       (PathSample.hostSwRate (extractHyper ω.1) i + PathSample.hostSwRate (extractHyper ω.1) j) +
       (PathSample.linkSwRate (extractHyper ω.1) i j + PathSample.chSwRate (extractHyper ω.1)))
       ∂unifiedMeasure = ENNReal.ofReal (pathRenewalRate : ℝ) := by
-  have a := switch_component population.switchRate (fun θ : HyperSpace H R => (θ (.swHostRateG i) : ℝ))
+  have a := switch_component population.hostSwitchRate (fun θ : HyperSpace H R => (θ (.swHostRateG i) : ℝ))
     (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swHostRateG i))
-  have b := switch_component population.switchRate (fun θ : HyperSpace H R => (θ (.swHostRateG j) : ℝ))
+  have b := switch_component population.hostSwitchRate (fun θ : HyperSpace H R => (θ (.swHostRateG j) : ℝ))
     (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swHostRateG j))
-  have l := switch_component population.switchRate (fun θ : HyperSpace H R => (θ (.swLinkRateG i j) : ℝ))
+  have l := switch_component population.linkSwitchRate (fun θ : HyperSpace H R => (θ (.swLinkRateG i j) : ℝ))
     (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swLinkRateG i j))
-  have d := switch_component population.switchRate (fun θ : HyperSpace H R => (θ (.swChannelRateG) : ℝ))
+  have d := switch_component population.channelSwitchRate (fun θ : HyperSpace H R => (θ (.swChannelRateG) : ℝ))
     (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swChannelRateG))
-  have h : 0 ≤ (swRateHostK (sDiv population.switchRate.logSd (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
-  exact (add_switch_means (add_switch_means a b h h) (add_switch_means l d h h)
-    (add_nonneg h h) (add_nonneg h h)).2.2
+  have h : 0 ≤ (swRateHostK (sDiv population.hostSwitchRate.logSd (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
+  have hl : 0 ≤ (swRateLinkK (sDiv population.linkSwitchRate.logSd (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
+  have hd : 0 ≤ (swRateChannelK (sDiv population.channelSwitchRate.logSd (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
+  exact (add_switch_means (add_switch_means a b h h) (add_switch_means l d hl hd)
+    (add_nonneg h h) (add_nonneg hl hd)).2.2
 
 end Opening
 
@@ -949,20 +951,19 @@ private theorem expected_count {T : ℝ} (ht : 0 ≤ T) (N : UnifiedSpace H R �
 
 end Revisions
 
-private theorem targetMean_eq : (swRateTargetK (sDiv (1 : ℝ) (sQ 2 1)) : ℝ) = fpTargetSwRateMean := by
-  change Real.exp (Real.log ((1 : ℝ) / 600) + 1 *
-      ((1 : ℝ) / (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)))) = _
-  norm_num only [Int.cast_ofNat, Nat.cast_one, div_one,one_mul]
-  rw [Real.exp_add,Real.exp_log (by norm_num)]
-  rfl
-
-/-- The target contribution uses the full lognormal mean and the
-physical ceiling on capture time for a nominal second of source frames. -/
-theorem targetRevisionRate_eq :
+set_option linter.concreteInstances false in
+/-- Use the full lognormal mean and the physical ceiling on capture time
+for a nominal second of source frames. -/
+theorem targetRevisionRate_eq [population : WorldPrior ℝ] :
     (targetRevisionRate : ℝ) = Real.exp maxClockLogRate * fpTargetSwRateMean := by
   unfold targetRevisionRate
   rw [maxClockLogRateK_eq]
-  exact congrArg (Real.exp maxClockLogRate * ·) targetMean_eq
+  refine congrArg (Real.exp maxClockLogRate * ·) ?_
+  change Real.exp (Real.log population.targetSwitchRate.median + population.targetSwitchRate.logSd *
+      (population.targetSwitchRate.logSd / (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)))) = _
+  unfold fpTargetSwRateMean
+  norm_num only [Int.cast_ofNat, Nat.cast_one, div_one]
+  rw [← mul_div_assoc, ← sq]
 
 omit [DecidableEq H] in
 private theorem prefixRevisionLimit_eq (dep : Deployment H R) (la : ℕ+) (c : Weights)
@@ -1474,8 +1475,9 @@ theorem decisionRenewalRate_eq [population : WorldPrior ℝ] (i j : H) :
   change (∫⁻ ω, ENNReal.ofReal (path ω + tgt ω) ∂unifiedMeasure) = _
   have htn' (ω) : 0 ≤ tgt ω := htn ω
   simp_rw [ENNReal.ofReal_add (hn _) (htn' _)]
-  have hp : 0 ≤ (swRateHostK (sDiv population.switchRate.logSd (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
-  have hr : 0 ≤ (pathRenewalRate : ℝ) := add_nonneg (add_nonneg hp hp) (add_nonneg hp hp)
+  have hr : 0 ≤ (pathRenewalRate : ℝ) := add_nonneg
+    (add_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
+    (add_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
   change Measurable tgt at hm
   change (∫⁻ ω, ENNReal.ofReal (tgt ω) ∂unifiedMeasure) =
     ENNReal.ofReal (swRateTargetK (sDiv population.targetSwitchRate.logSd (sQ 2 1)) : ℝ) at ht

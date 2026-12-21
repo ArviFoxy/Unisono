@@ -2728,8 +2728,7 @@ theorem priorSplit_interval (pairs : ℕ) :
       ENNReal.ofReal (truncatedRttSqUpper Real.pi b pairs) *
         ENNReal.ofReal (splitChargeError (9/10)) := by
     unfold staticChargeError
-    rw [show (sQ 9 10 : ℝ) = 9/10 by change ((9:ℤ):ℝ) / ((10:ℕ):ℝ) = _; norm_num,
-      ← ENNReal.ofReal_mul ((fpBaseRttTruncSq_nonneg b).trans hu)]
+    rw [← ENNReal.ofReal_mul ((fpBaseRttTruncSq_nonneg b).trans hu)]
     rfl
   simp only [width, he, priorStaticMean, frameCosts_staticSyncEnvelope]
   exact splitSyncPrior_interval dep b hu

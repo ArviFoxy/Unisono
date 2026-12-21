@@ -21,9 +21,9 @@ Controller components
    on the synced sender clock (shrinking `L_hard` from `~8 * maxLat` to `maxLat + O(eSync)`).
 2. **Continuous bounded two-half-window one-way-minimum + slope sync:** `O(1)` memory per peer,
    updating sync continuously every `knobs.syncUpdatePeriod` (decoupled from ERM epochs).
-3. **Blind Empirical-Bayes + ERM coupled 6-weight newsvendor level selector:** combines the
-   sliding-window empirical delay histogram with the posterior-predictive renewal tail from
-   `UnifiedBoundKernel` driven solely by blind observed `(minRtt, meanJitter)` and live `tgtLat`.
+3. **Deadline selection** combines the delay histogram with a forecast from
+   `UnifiedBoundKernel` based on observations and the supplied population.
+   The controller never observes the sampled parameters.
 -/
 
 @[expose] public section
@@ -750,8 +750,8 @@ def gridBucket (latGrid : Nat) (maxLat d : K) : Nat :=
     let idx := if AlgScalar.le d (gridPoint gN maxLat raw) then raw else raw + 1
     min gN idx
 
-/-- Record a recovered block delay `d` into the blind histogram + unbiased consecutive-difference
-jitter accumulator (`E[|Exp(s) - Exp'(s)|] = s` with zero extreme-value bias!). -/
+/-- Keep a histogram of recovered delays and accumulate capped consecutive
+differences. Clipping and temporal dependence can bias the estimate. -/
 def recordDelay (kn : TightKnobs K) (s : AlgSpeakerStats K) (d : K) : AlgSpeakerStats K :=
   let gN := max 1 kn.latGrid
   let b := gridBucket gN kn.maxLat d
@@ -808,6 +808,36 @@ def forecastContribution (prior total : Nat) (startup level model : K) : K :=
     let k := max 1 prior
     sMul (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (total + k))) model
 
+/-- At zero network score, add the contributions from the packet, link
+and both host interfaces. The logarithmic derivative of that sum is the
+scale-weighted mean of the four slopes. -/
+def jitterSignal : K × K :=
+  let packet := prior.packetJitter
+  let link := prior.linkJitter
+  let host := prior.hostJitter
+  let interfaces := sAdd host.median host.median
+  let total := sAdd (sAdd packet.median link.median) interfaces
+  let change := sAdd (sAdd (sMul packet.median packet.slope) (sMul link.median link.slope))
+    (sMul interfaces host.slope)
+  (total, sDiv change total)
+
+/-- A flat population response contains no first-order information about
+the network score. A negative response reverses the inference. -/
+def informative (slope : K) : Bool := AlgScalar.lt s0 slope || AlgScalar.lt slope s0
+
+def scoreFromLog (ratio slope : K) : K :=
+  if informative slope then sDiv ratio slope else s0
+
+/-- Use only informative observations. When neither is informative both
+scores are zero, the prior center. -/
+def combineScores (rttSlope jitSlope weight rtt jitter : K) : K :=
+  if informative rttSlope then
+    if informative jitSlope then
+      let w := sMax s0 (sMin s1 weight)
+      sMax rtt (sAdd (sMul w rtt) (sMul (sSub s1 w) jitter))
+    else rtt
+  else jitter
+
 /-- Signed log distance to the interval from nominal propagation to
 one paced repair (or nominal propagation if pacing is faster). Waiting
 can inflate an exchange. The argument `median` is the propagation floor's
@@ -815,7 +845,7 @@ conditional median at zero network and route scores. A faster reply
 lowers the estimate even before there are jitter samples. -/
 def coldImpairment (rtt median pace slope : K) : K :=
   let anchor := sMax median (sMin rtt (sMax median pace))
-  sDiv (sLog (sDiv rtt anchor)) slope
+  scoreFromLog (sLog (sDiv rtt anchor)) slope
 
 /-- With an empty delivery window, use the provisioned copy in the
 hardware forecast. Once observations are available they already reflect
@@ -836,27 +866,19 @@ def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
     { rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
       capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
   let evalKn := forecastWithReports (p.toEvalKnobs cfg) st.total
-  -- Infer `wnHat` from observed minimum RTT and mean jitter using the prior formulas
-  -- at network scores 0 and 1 with the remaining latent inputs set to zero.
-  let rttMed0 := baseRttK s0 s0 s0
-  let rttMed1 := baseRttK s1 s0 s0
-  let rttSlope := sMax (sQ 1 10) (sLog (sDiv rttMed1 rttMed0))
-  let jitTotAt (z : K) : K :=
-    sAdd (sAdd (pktJitScaleK z s0) (ownJitScaleK z s0))
-      (sAdd (txJitScaleK z s0) (txJitScaleK z s0))
-  let jitMed0 := jitTotAt s0
-  let jitMed1 := jitTotAt s1
-  let jitSlope := sMax (sQ 1 10) (sLog (sDiv jitMed1 jitMed0))
+  let rttMed0 := prior.rtt.median
+  let rttSlope := prior.rtt.slope
+  let jitMed0 := jitterSignal.1
+  let jitSlope := jitterSignal.2
   let rttObs := match lookupEdge edges (cfg.host r) with
     | some e => sMax kn.rttFloor e.minRtt
     | none => rttMed0
-  let wnRtt := sDiv (sLog (sDiv rttObs rttMed0)) rttSlope
+  let wnRtt := scoreFromLog (sLog (sDiv rttObs rttMed0)) rttSlope
   let wnRaw :=
     if st.jitCnt > 0 then
       let jitObs := sMax kn.rttFloor (sDiv st.jitSum (AlgScalar.ofNat st.jitCnt))
-      let wnJit := sDiv (sLog (sDiv jitObs jitMed0)) jitSlope
-      let wRtt := sMax s0 (sMin s1 kn.bayesRttWeight)
-      sMax wnRtt (sAdd (sMul wRtt wnRtt) (sMul (sSub s1 wRtt) wnJit))
+      let wnJit := scoreFromLog (sLog (sDiv jitObs jitMed0)) jitSlope
+      combineScores rttSlope jitSlope kn.bayesRttWeight wnRtt wnJit
     else coldImpairment rttObs rttMed0 kn.retxPace rttSlope
   let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
     (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
@@ -1079,15 +1101,14 @@ def beyondWindow (cfg : AlgConfig H R K) (p : DerivedParams K) (rise : K) : K :=
     (sMax s0 p.weights.latency) (sMax s0 p.weights.tracking) (sMax s0 (drainStep p))
     (retainedRise p (sSub rise (discountRoom p)) (max 1 p.knobs.ermWindow + 1))
 
-/-- Public mean intensity on one forward audio path. The two endpoint
-hosts, directed link and shared channel redraw independently. Each has
-the same lognormal rate prior. Count shared components once per path
-regardless of how many speakers receive the stream. -/
+/-- Mean intensity on a remote forward path. For each family use its own
+lognormal mean, median × exp(logSd² / 2). Count both endpoint hosts,
+the directed link and the shared channel once each. -/
 def pathRenewalRate : K :=
-  let mean := swRateHostK (sDiv prior.switchRate.logSd (sQ 2 1))
-  let hosts := sAdd mean mean
-  let transport := sAdd mean mean
-  sAdd hosts transport
+  let host := swRateHostK (sDiv prior.hostSwitchRate.logSd (sQ 2 1))
+  let link := swRateLinkK (sDiv prior.linkSwitchRate.logSd (sQ 2 1))
+  let channel := swRateChannelK (sDiv prior.channelSwitchRate.logSd (sQ 2 1))
+  sAdd (sAdd host host) (sAdd link channel)
 
 /-- Discount future rounds by path survival at the mean rate. This
 prices the first buffer without using any sampled rates or switch times. -/

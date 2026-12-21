@@ -36,20 +36,53 @@ retry limit counts link-layer retries after the first attempt and may be
 zero. The chosen range determines how informative a prior is. Widening
 it also changes moments and the frequency of extreme draws.
 
-## What refreshes
+## Which process changes which quantities?
 
-The Poisson clocks draw their own rates from `switchRate` or
-`targetSwitchRate`. Each regime receives independent named Gaussian
-marks. Host switches also refresh device disturbance marks. Host and link
-jitter scales, queue loads and duration parameters refresh at their own
-switches. The target has one mark per regime. Clock paths and their
-oscillator parameters, propagation floors, network scores, modulation
-correlation times and hardware quantization steps persist. This separation
-is a structural assumption. A new regime does not restart the audio timeline.
+Each entity draws a Poisson intensity once. The waiting times between
+switches are exponential conditional on that intensity. The switch
+selects fresh Gaussian marks for the affected disturbance parameters.
+Each modulating Ornstein–Uhlenbeck path draws its own correlation time.
+
+| Entity | Switch rate law | Correlation time law | Examples of quantities redrawn at a switch |
+|---|---|---|---|
+| Host | `hostSwitchRate` | `hostModulationTime` | Pause and storm loads, duration means, transmit and receive jitter parameters |
+| Directed link | `linkSwitchRate` | `linkModulationTime` | Outages, route changes, jitter, retries, drop probabilities |
+| Shared channel | `channelSwitchRate` | `channelModulationTime` | Storm load, modulation strength, both duration means and the mixture weight |
+| Audio device | Its host's clock | `deviceModulationTime` | Callback noise, report noise, outlier and bias parameters |
+| Application | `targetSwitchRate` | No continuous modulation | A new positive value from `target`, held until the next switch |
+
+To give the hosts, links and channel a common rate distribution, replace
+their three fields in the JSON with `switchRate`. Likewise `modulationTime`
+can replace all four modulation fields. Shared distributions still give
+independent draws. The decoder rejects a shared key alongside any of its
+individual keys. The target rate, pair propagation time (`pairTime`) and
+device report time (`reportTime`) have separate distributions in either case.
+
+Clock and audio paths, oscillator parameters, propagation floors, network
+scores, correlation times and hardware quantization persist across
+switches. These are structural assumptions. A switch changes the rate
+of new work. It leaves existing queue work to drain.
+
+## Evaluation and proofs
+
+The [native evaluator](../lean/UnifiedEval.lean) integrates each redraw
+rate between successive switches. For queues it splits the mesh at every
+switch and holds only the continuous modulation fixed within each piece.
+It retains the unused exponential draw in units of integrated intensity.
+Consequently a short regime inside one mesh interval can generate work.
+Finite history, interpolation, sampling and floating-point error remain.
+
+The sender uses the population means of the two host intensities, one
+link intensity and the shared channel intensity for a remote path.
+Its jitter sensitivity is the logarithmic derivative of total median
+jitter at zero network score. A zero derivative gives no first-order
+information. The sender uses both oscillator bands when forecasting
+clock drift. These forecasts cannot see the sampled rates or paths.
 
 The [scalar bridge](../lean/Unisono/Spec/Models/UnifiedWorldKernelBridge.lean)
-checks individual real-valued identities. The evaluator discretizes the
-paths and uses finite histories. With `--proof-prior`, the historical
+checks the time and rate transforms over real scalars. The analytical
+evaluator derives the queue, callback, retry and propagation terms from
+the same population parameters. With `--proof-prior`, the historical
 numerical reports evaluate [one explicit law](../lean/Unisono/Spec/Models/ProofPrior.lean).
 With `--prior FILE`, only the empirical playback report is enabled.
 A change of file does not transfer proofs about the original moments.

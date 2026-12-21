@@ -40,12 +40,16 @@ local notation "F" => CodedSolution.plays (unifiedTightSolution dep la c kn) (un
 local notation "C" => EvalWeights.ofWeights c
 local notation "P" => Real.exp maxClockLogRate / dep.rate
 
+section TargetLaw
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [TimingSupport population]
+
 /-- The capture time depends on both the host and the device clock.
 Neither reads the target marks, even after regime switches. -/
 theorem targetMoment_capture (i n : ℕ) :
     (∫⁻ ω, ENNReal.ofReal ((unifiedWorld dep ω).target i ^ n) ∂unifiedMeasure) =
-      ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log ProofPrior.law.target.median + (n * ProofPrior.law.target.logSd) ^ 2 / 2)) := by
-  refine targetMoment_at ((unifiedWorld_measurableWorld dep).capture i) ?_ n
+      ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log population.target.median + (n * population.target.logSd) ^ 2 / 2)) := by
+  refine targetMoment_at (measurable_captureAt dep i) ?_ n
   intro m θ₁ θ₂ ω h
   refine captureAt_clockDev_only dep i (p₁ := (θ₁,ω)) (p₂ := (θ₂,ω)) ?_ (fun _ _ => rfl)
   intro a ha
@@ -55,14 +59,16 @@ theorem targetFourth_capture (i : ℕ) :
     (∫⁻ ω, ENNReal.ofReal ((unifiedWorld dep ω).target i ^ 4) ∂unifiedMeasure) =
       ENNReal.ofReal targetFourth := by
   rw [targetMoment_capture]
-  let σ := ProofPrior.law.target.logSd
-  let x := Real.exp (Real.log ProofPrior.law.target.median + σ * ((1 + 1) * σ))
+  let σ := population.target.logSd
+  let x := Real.exp (Real.log population.target.median + σ * ((1 + 1) * σ))
   change _ = ENNReal.ofReal (x * x * (x * x))
   unfold x σ
   simp only [← Real.exp_add]
   congr 2
   norm_num
   ring
+
+end TargetLaw
 
 omit [DecidableEq H] in
 theorem framePrice_real (D z : ℝ) :

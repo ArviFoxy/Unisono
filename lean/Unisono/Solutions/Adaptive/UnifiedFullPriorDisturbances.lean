@@ -92,8 +92,10 @@ def fpMacExhaustCap : ℝ :=
   (3 / 5 : ℝ) ^ 5 * (256 / 3125) * 2
     * Real.exp (-16 / 5 + 5 / 6 + (2 : ℝ) ^ 2 / 2 + (1 / 2 : ℝ) ^ 2 / 2)
 
-/-- Exact full-prior expectation of `targetSwRate` (`≈ 0.00275 / s`). -/
-def fpTargetSwRateMean : ℝ := (1 / 600) * Real.exp (1 / 2)
+set_option linter.concreteInstances false in
+/-- Population mean of the independent target-switch intensity, per second. -/
+def fpTargetSwRateMean [population : WorldPrior ℝ] : ℝ :=
+  Real.exp (Real.log population.targetSwitchRate.median + population.targetSwitchRate.logSd ^ 2 / 2)
 
 theorem fpHostPausedLoad_nonneg : 0 ≤ fpHostPausedLoad := by unfold fpHostPausedLoad; positivity
 theorem fpHostPausedRate_nonneg : 0 ≤ fpHostPausedRate := by unfold fpHostPausedRate; positivity

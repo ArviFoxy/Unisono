@@ -91,6 +91,25 @@ theorem macExhaustionK_eq (p : ℝ) : macExhaustionK p = p ^ (prior.retryLimit +
     rw [retrySteps, pow_succ p (n + 1)]
     exact congrArg (· * p) ih
 
+theorem switchRates_eq (i j : H) :
+    swRateHostK (θ (.swHostRateG i)) = PathSample.hostSwRate θ i ∧
+    swRateLinkK (θ (.swLinkRateG i j)) = PathSample.linkSwRate θ i j ∧
+    swRateChannelK (θ .swChannelRateG) = PathSample.chSwRate θ ∧
+    swRateTargetK (θ .swTargetRateG) = PathSample.targetSwRate θ :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem modulation_eq (i j : H) (x : Option (Fin R)) (h : HostGP) (l : LinkGP)
+    (v : DeviceGP) (t : Time) :
+    θ (.hostModGP i h) (t / scaleDrawK prior.hostModulationTime (θ (.hostModTimeG i h))) =
+      PathSample.hostGP θ i h t ∧
+    θ (.linkModGP i j l) (t / scaleDrawK prior.linkModulationTime (θ (.linkModTimeG i j l))) =
+      PathSample.linkGP θ i j l t ∧
+    θ (.devModGP x v) (t / scaleDrawK prior.deviceModulationTime (θ (.devModTimeG x v))) =
+      PathSample.devGP θ x v t ∧
+    θ .chModGP (t / scaleDrawK prior.channelModulationTime (θ .chModTimeG)) =
+      PathSample.chGP θ t :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 theorem xiNetK_eq (h : H) :
     xiNetK (θ .xiGlobalNet) (θ (.xiHostNet h)) = PathSample.xiNet θ h := by
   rfl

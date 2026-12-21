@@ -2,6 +2,7 @@
 module
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
+import Lean.Util.FindExpr
 import Unisono.Research
 import Unisono.Production
 import Unisono.Components
@@ -23,6 +24,27 @@ private def acceptsPopulation : Expr → Bool
   | .forallE _ ty body _ => ty.isAppOf ``Unisono.Spec.WorldPrior || acceptsPopulation body
   | _ => false
 
+-- A population binder alone would allow a formula to quietly reintroduce
+-- a duration such as 45 / 1000. Check real numerals in the path construction
+-- and rational constructors in the scalar kernel. Zero, unity and binary
+-- splits are structural. Coordinate indices are not real-valued scales.
+private def physicalLiteral (e : Expr) : Bool :=
+  if e.isAppOfArity ``OfNat.ofNat 3 then
+    let args := e.getAppArgs
+    (args[0]!.isConstOf ``Real || args[0]!.isConstOf ``Unisono.Spec.Time) &&
+      args[1]!.rawNatLit?.any (· > 2)
+  else e.isConstOf ``OfScientific.ofScientific
+
+private def embedsScale (decl : Name) (e : Expr) : Bool :=
+  if (`Unisono.Spec.UnifiedWorld.PathSample).isPrefixOf decl then physicalLiteral e
+  else if (`Unisono.Spec.UnifiedWorldKernel).isPrefixOf decl then
+    let allowed := #[``Unisono.Spec.UnifiedWorldKernel.sQ,
+      ``Unisono.Spec.UnifiedWorldKernel.maxClockLogRateK,
+      ``Unisono.Spec.UnifiedWorldKernel.unitModK]
+    !allowed.contains decl && (e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.sQ ||
+      e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.AlgScalar.ofFrac)
+  else false
+
 set_option maxHeartbeats 0 in
 run_cmd do
   let env ← getEnv
@@ -33,9 +55,22 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.PathSample.targetLatencyAt,
     ``Unisono.Spec.UnifiedWorldKernel.macExhaustionK_eq,
     ``Unisono.Spec.UnifiedWorldKernel.targetLatencyK_eq,
+    ``Unisono.Spec.UnifiedWorldKernel.switchRates_eq,
+    ``Unisono.Spec.UnifiedWorldKernel.modulation_eq,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.rttLogVariance,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.disruptionMoments,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.queueModulationRatio,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.backgroundLossCaps,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.densityLossCaps,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.syncRmsUpper,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.jitterSignal,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.runHostStep,
     ``Unisono.Solutions.Tight.unifiedTightSolution,
     ``Unisono.Solutions.Adaptive.Unified.targetMoment_at,
+    ``Unisono.Solutions.Adaptive.Unified.unified_targetSw_count_lintegral_le,
+    ``Unisono.Solutions.Tight.unified_targetLatencyAt_sq_lintegral_eq,
+    ``Unisono.Solutions.Tight.targetRevisionRate_eq,
+    ``Unisono.Solutions.Tight.Bellman.targetFourth_capture,
     ``Unisono.Solutions.Tight.carryReference_eq_target_ratio,
     ``Unisono.Solutions.Tight.pathRenewalRate_eq,
     ``Unisono.Solutions.Tight.decisionRenewalRate_eq]
@@ -76,6 +111,10 @@ run_cmd do
     unless (`Unisono).isPrefixOf mod do continue
     for decl in data.constNames do
       if pending.contains decl then pending := pending.erase decl
+      if mod == `Unisono.Spec.Models.UnifiedWorld || mod == `Unisono.Spec.Models.UnifiedWorldKernel then
+        if let some (.defnInfo info) := env.find? decl then
+          if let some literal := info.value.find? (embedsScale decl) then
+            throwError "{decl} embeds {literal}. Supply physical scales through WorldPrior."
       for ax in ← collectAxioms decl do
         unless #[``propext, ``Quot.sound, ``Classical.choice].contains ax do
           throwError "{mod} declaration {decl} depends on unexpected axiom {ax}"

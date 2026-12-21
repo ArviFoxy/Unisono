@@ -4707,8 +4707,7 @@ theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
     let price := fun kn => forecastContribution prior total startup L
       (lateDeliveryProb dep kn rc L eSync)
     let delta := price {k with immediateCopy := false} - price (forecastWithReports k total)
-    let scale := sMax (sQ 1 1000000)
-      (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
+    let scale := sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale)
     let h := forecastJitterShare k * (L - deliveryBaseDelay dep rc - eSync)
     let j := min 1 (Real.exp (-(h / scale)))
     0 ≤ delta ∧ delta ≤ if total = 0 ∧ k.immediateCopy = true then (1 - j)^2 / 4 else 0 := by
@@ -4794,10 +4793,10 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
     have h4 : 0 ≤ queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 hQ :=
       queueForecast_nonneg (hll true _)
     have h5 : 0 ≤ queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
-        (sDiv hQ (sMax (sQ 1 100) rc.stormCoupS)) :=
+        (sDiv hQ rc.stormCoupS) :=
       queueForecast_nonneg (hbl true s0 z)
     have h6 : 0 ≤ queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
-        (sDiv hQ (sMax (sQ 1 100) rc.chCoup)) :=
+        (sDiv hQ rc.chCoup) :=
       queueForecast_nonneg hch
     have h7 : 0 ≤ mh2Tail rc.macHolRho rc.macHolM rc.macHolM hQ :=
       mh2Tail_nonneg hhol
@@ -4808,12 +4807,12 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
     set pMac5 := macExhaustionK rc.macFailQuiet
     have hm2 : 0 ≤ pMac2 := mul_nonneg hmf hmf
     have hm5 : 0 ≤ pMac5 := mul_nonneg (mul_nonneg (mul_nonneg hm2 hmf) hmf) hmf
-    set jScale := sMax (sQ 1 1000000)
-      (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
+    set jScale := sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale)
     have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
     have hslot : 0 < rc.macRetrySlot := Real.exp_pos _
     have hj : 0 < jScale :=
-      lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((1000000 : ℕ) : ℝ); norm_num)
+      add_pos (add_pos (Real.exp_pos _) (Real.exp_pos _))
+        (add_pos (Real.exp_pos _) (Real.exp_pos _))
     set capD := sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate
     set retxMinH := sAdd (sMul evalKn.retxRttMult rc.baseRtt) capD
     have hpLoss := (mul_self_nonneg _).trans
@@ -5017,20 +5016,20 @@ private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn :
     have hpOut : queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 (sMul queue h2)
         ≤ queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 (sMul queue h1) :=
       queueForecast_antitone (hll true _).1 (hll true _).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
-    have hsc_pos : (0 : ℝ) < sMax (sQ 1 100) rc.stormCoupS :=
-      lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((100 : ℕ) : ℝ); norm_num)
-    have hcc_pos : (0 : ℝ) < sMax (sQ 1 100) rc.chCoup :=
-      lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((100 : ℕ) : ℝ); norm_num)
+    have hsc_pos : (0 : ℝ) < rc.stormCoupS :=
+      mul_pos (sigmoidK_bounds_real _).1 (Real.exp_pos _)
+    have hcc_pos : (0 : ℝ) < rc.chCoup :=
+      mul_pos (sigmoidK_bounds_real _).1 (Real.exp_pos _)
     have hpMed : queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
-          (sDiv (sMul queue h2) (sMax (sQ 1 100) rc.stormCoupS))
+          (sDiv (sMul queue h2) rc.stormCoupS)
         ≤ queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
-          (sDiv (sMul queue h1) (sMax (sQ 1 100) rc.stormCoupS)) :=
+          (sDiv (sMul queue h1) rc.stormCoupS) :=
       queueForecast_antitone (hbl true s0 z).1 (hbl true s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _)
         (div_le_div_of_nonneg_right hhQ hsc_pos.le)
     have hpCh : queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
-          (sDiv (sMul queue h2) (sMax (sQ 1 100) rc.chCoup))
+          (sDiv (sMul queue h2) rc.chCoup)
         ≤ queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
-          (sDiv (sMul queue h1) (sMax (sQ 1 100) rc.chCoup)) :=
+          (sDiv (sMul queue h1) rc.chCoup) :=
       queueForecast_antitone hch.1 hch.2 (hln_pos _ _ _) (hln_pos _ _ _)
         (div_le_div_of_nonneg_right hhQ hcc_pos.le)
     have hpHol : mh2Tail rc.macHolRho rc.macHolM rc.macHolM (sMul queue h2)
@@ -5043,10 +5042,10 @@ private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn :
       mul_le_mul_of_nonneg_left
         (queueForecast_antitone hst.1 hst.2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ)
         (le_min zero_le_one (add_nonneg (hbl true s0 z).1 hch.1))
-    set jScale : ℝ := sMax (sQ 1 1000000)
-      (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
+    set jScale : ℝ := sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale)
     have hjSc_pos : 0 < jScale :=
-      lt_max_of_lt_left (by change (0 : ℝ) < ((1 : ℤ) : ℝ) / ((1000000 : ℕ) : ℝ); norm_num)
+      add_pos (add_pos (Real.exp_pos _) (Real.exp_pos _))
+        (add_pos (Real.exp_pos _) (Real.exp_pos _))
     have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
     have hslot_pos : 0 < rc.macRetrySlot := hln_pos _ _ _
     set retxMinH : ℝ := sAdd (sMul evalKn.retxRttMult rc.baseRtt)

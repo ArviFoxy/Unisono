@@ -21,21 +21,19 @@ namespace Unisono.Solutions.Tight.Exposure
 open MeasureTheory Finset Filter
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorld.PathSample
-open Unisono.Spec.UnifiedWorldKernel (sQ)
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backgroundLossCaps densityLossCaps)
 open Unisono.Solutions.Adaptive.Unified
 
 theorem backgroundLossCaps_real :
     (backgroundLossCaps : ℝ × ℝ) = (fpDropProbCap, fpMacExhaustCap) := by
-  have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
   unfold backgroundLossCaps fpDropProbCap fpMacExhaustCap
-  simp only [h, Int.cast_ofNat, Int.cast_neg, Nat.cast_ofNat, Nat.cast_one]
-  change ((2 : ℝ) / 1 * Real.exp (-167 / 25),
-    (3 / 5 * (3 / 5) * (3 / 5 * (3 / 5)) * (3 / 5) * (512 / 3125)) *
-      Real.exp (-29 / 120)) = _
-  norm_num
+  norm_num +instances [macExhaustionK, retrySteps, quietExponent, quietVariance,
+    responseVariance, networkVariance, retryEnvelope, scalarPower, squared, ProofPrior.law, proofPrior,
+    s0, s1, sMul, sAdd, sDiv, sQ, sExp, AlgScalar.mul, AlgScalar.add, AlgScalar.div,
+    AlgScalar.one, AlgScalar.ofFrac, AlgScalar.ofNat, AlgScalar.abs, AlgScalar.sqrt, WorldScalar.exp]
 
 private theorem prior_exp_bounds :
     Real.exp (-167 / 25) ≤ 1 / 796 ∧ Real.exp (-29 / 120) ≤ 1 / (12733 / 10000) := by

@@ -136,13 +136,17 @@ private theorem measurable_scaledBand_uncurry {α : Type*} [MeasurableSpace α]
     exact Streaming.continuous_tanh.measurable.comp hst
   exact measurable_integralM_var hg (measurable_snd.sub (hτ.comp measurable_fst)) measurable_snd
 
+section ClockLaw
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 private theorem measurable_rawHostLogRateAt_uncurry (h : H) :
     Measurable fun p : UnifiedSpace H R × Time =>
       PathSample.rawHostLogRateAt (extractHyper p.1.1) (extractDyn p.1.2) h p.2 := by
   unfold PathSample.rawHostLogRateAt PathSample.hostSkewScale PathSample.hostWanderAmp
     PathSample.hostWanderTime PathSample.logNorm
   have h1 : Measurable fun p : UnifiedSpace H R × Time =>
-      Real.exp (Real.log (3 / 200000) + 2 / 5 * p.1.1 (.hostSkewScaleG h))
+      Real.exp (Real.log population.skew.median + population.skew.logSd * p.1.1 (.hostSkewScaleG h))
         * p.1.2 (.hostLogRateG h) := by
     have ha : Measurable fun p : UnifiedSpace H R × Time => p.1.1 (.hostSkewScaleG h) :=
       (measurable_pi_apply _).comp (measurable_fst.comp measurable_fst)
@@ -152,7 +156,7 @@ private theorem measurable_rawHostLogRateAt_uncurry (h : H) :
       (measurable_const.add (measurable_const.mul ha))).mul hb
   refine h1.add (Finset.measurable_sum _ fun k _ => ?_)
   refine measurable_scaledBand_uncurry (α := UnifiedSpace H R)
-    (ν := fun q => Real.exp (Real.log (1 / 200000) + 2 / 5 * q.1 (.hostWanderAmpG h k)))
+    (ν := fun q => Real.exp (Real.log population.wander.median + population.wander.logSd * q.1 (.hostWanderAmpG h k)))
     (τ := fun q => Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
       + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * q.1 (.hostWanderTimeG h k)))
     (Z := fun q => q.2 (.hostWanderGP h k)) ?_ ?_ ?_
@@ -168,7 +172,7 @@ private theorem measurable_ownDevLogRateAt_uncurry (x : Option (Fin R)) :
   unfold PathSample.ownDevLogRateAt PathSample.devSkewScale PathSample.devWanderAmp
     PathSample.devWanderTime PathSample.logNorm
   have h1 : Measurable fun p : UnifiedSpace H R × Time =>
-      Real.exp (Real.log (3 / 200000) + 2 / 5 * p.1.1 (.devSkewScaleG x))
+      Real.exp (Real.log population.skew.median + population.skew.logSd * p.1.1 (.devSkewScaleG x))
         * p.1.2 (.devLogRateG x) := by
     have ha : Measurable fun p : UnifiedSpace H R × Time => p.1.1 (.devSkewScaleG x) :=
       (measurable_pi_apply _).comp (measurable_fst.comp measurable_fst)
@@ -178,7 +182,7 @@ private theorem measurable_ownDevLogRateAt_uncurry (x : Option (Fin R)) :
       (measurable_const.add (measurable_const.mul ha))).mul hb
   refine h1.add (Finset.measurable_sum _ fun k _ => ?_)
   refine measurable_scaledBand_uncurry (α := UnifiedSpace H R)
-    (ν := fun q => Real.exp (Real.log (1 / 200000) + 2 / 5 * q.1 (.devWanderAmpG x k)))
+    (ν := fun q => Real.exp (Real.log population.wander.median + population.wander.logSd * q.1 (.devWanderAmpG x k)))
     (τ := fun q => Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
       + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * q.1 (.devWanderTimeG x k)))
     (Z := fun q => q.2 (.devWanderGP x k)) ?_ ?_ ?_
@@ -192,10 +196,10 @@ private theorem measurable_devLogRateAt_uncurry (dep : Deployment H R) (x : Opti
     Measurable fun p : UnifiedSpace H R × Time =>
       PathSample.devLogRateAt (extractHyper p.1.1) (extractDyn p.1.2) dep x p.2 := by
   unfold PathSample.devLogRateAt
-  simp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, one_mul]
   have hα : Measurable fun p : UnifiedSpace H R × Time =>
-      sigmoid (p.1.1 (.devHostCouplingG x)) :=
-    measurable_sigmoid.comp ((measurable_pi_apply _).comp (measurable_fst.comp measurable_fst))
+      sigmoid (population.deviceCouplingWidth * p.1.1 (.devHostCouplingG x)) :=
+    measurable_sigmoid.comp (measurable_const.mul
+      ((measurable_pi_apply _).comp (measurable_fst.comp measurable_fst)))
   exact continuous_clampLogRate.measurable.comp
     ((hα.mul (measurable_rawHostLogRateAt_uncurry (PathSample.devHost dep x))).add
       ((measurable_const.sub hα).mul (measurable_ownDevLogRateAt_uncurry x)))
@@ -274,6 +278,8 @@ theorem measurable_captureAt (dep : Deployment H R) (n : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
       PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep n :=
   measurable_devTimeOf dep none measurable_const ((n : ℝ) / dep.rate)
+
+end ClockLaw
 
 /-! ### Splitting `Measure.infinitePi` and factoring out the macro fields -/
 

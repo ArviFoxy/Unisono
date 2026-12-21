@@ -61,15 +61,35 @@ private theorem normalCdfUpper_real (x : ℝ) :
     Nat.cast_one, div_one]
   rfl
 
+/- Evaluate the symbolic population moments for the distribution in
+the analytical admission proof. These equalities also check the units. -/
+private theorem rttVariance_real : (rttLogVariance : ℝ) = 23226 / 10000 := by
+  change (7 / 5 : ℝ) * (7 / 5) * (4 / 5 * (4 / 5) + 3 / 5 * (3 / 5) +
+    7 / 20 * (7 / 20)) + 7 / 20 * (7 / 20) = _
+  norm_num
+
+private theorem inverseRttMedian_real : (inverseRttMedian : ℝ) = 1000 := by
+  change (1 : ℝ) / (1 / 1000) = _
+  norm_num
+
+private theorem endpointRttSq_real : (endpointRttSqScale : ℝ) = 2 / 1000000 := by
+  change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * (1 / 1000 * (1 / 1000)) = _
+  norm_num
+
+private theorem endpointRttMean_real : (endpointRttMeanScale : ℝ) = 2 / 1000 := by
+  change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * (1 / 1000) = _
+  norm_num
+
 private theorem rttZ_real (b : ℝ) :
     rttZ b = Real.log (1000 * b) / Real.sqrt baseRttLogVar := by
-  unfold rttZ rttLogVariance baseRttLogVar
-  simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
+  unfold rttZ baseRttLogVar
+  rw [rttVariance_real, inverseRttMedian_real]
   rfl
 
 private theorem forcedMuteProbUpper_real (b : ℝ) :
     forcedMuteProbUpper Real.pi b = fpBaseRttKomatsu b := by
   unfold forcedMuteProbUpper fpBaseRttKomatsu
+  rw [inverseRttMedian_real]
   simp only [le_real, normalTailUpper_real, rttZ_real, fraction_real, Int.cast_ofNat,
     Nat.cast_one, div_one]
   rfl
@@ -128,7 +148,7 @@ theorem centralCdfUpper_bounds (x : ℝ) (pairs : ℕ) :
 
 theorem rttOrderCap_real (pairs : ℕ) : fpRttOrder ≤ rttOrderCap Real.pi pairs := by
   unfold rttOrderCap fpRttOrder xiNetK
-  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, Nat.cast_ofNat, div_one]
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   change _ ≤ centralCdfUpper Real.pi (2 * (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / Real.sqrt 2) pairs
   rw [show (7 / 5 : ℝ) * (4 / 5 * 0 + 3 / 5 * 1) = 21 / 25 by norm_num]
   exact (centralCdfUpper_bounds _ _).1
@@ -138,9 +158,10 @@ theorem productRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
   unfold productRttSqUpper fpBaseRttProductSq
   simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
-  unfold rttLogVariance baseRttLogVar
+  unfold baseRttLogVar
+  rw [rttVariance_real, endpointRttSq_real]
   rw [pow_two b, show (10 : ℝ) ^ 6 = 1000000 by norm_num]
-  simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   refine min_le_min le_rfl ?_
   have h₁ := rttOrderCap_real pairs
   have h₂ := fpRttOrder_nonneg.trans h₁
@@ -152,7 +173,7 @@ theorem productRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
 private theorem firstOrderZ_real :
     (firstOrderZ : ℝ) = 21 / 25 / Real.sqrt 2 := by
   unfold firstOrderZ xiNetK
-  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, Nat.cast_ofNat, div_one]
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   change (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / Real.sqrt 2 = _
   ring
 
@@ -164,8 +185,9 @@ private theorem cdf_lower (x : ℝ) (pairs : ℕ) :
   exact congrArg ENNReal.toReal (gaussianReal_Iic_eq_Ioi_neg x).symm
 
 theorem midpointRttLogVariance_real : (midpointRttLogVariance : ℝ) = rttMidVar := by
-  unfold midpointRttLogVariance xiNetK rttLogVariance
-  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, Nat.cast_ofNat, div_one]
+  unfold midpointRttLogVariance xiNetK
+  rw [rttVariance_real]
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   change 23226 / 10000 - (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) *
     (7 / 5 * (4 / 5 * 0 + 3 / 5 * 1)) / 2 = _
   norm_num [rttMidVar]
@@ -174,6 +196,7 @@ private theorem midpointMassLower_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
     midpointMassLower Real.pi b pairs ∈ Set.Icc (0:ℝ) (rttMidMass (Real.log (1000*b))) := by
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
   unfold midpointMassLower rttMidMass
+  rw [inverseRttMedian_real]
   simp only [h, Bool.false_eq_true, ↓reduceIte, midpointRttLogVariance_real, fraction_real,
     Int.cast_ofNat, Nat.cast_one, div_one]
   exact ⟨le_max_left .., max_le (standardNormalMass_nonneg _) (cdf_lower _ _)⟩
@@ -186,9 +209,10 @@ theorem midpointRttSqUpper_real (b : ℝ) (hb : 0 < b) (pairs : ℕ) :
     max_le (sub_nonneg.mpr fpRttOrder_lt_one.le) (sub_le_sub_left (rttOrderCap_real _) _)
   unfold fpBaseRttMidpointSq midpointRttSqUpper rttEndpointMass
   simp only [h, Bool.false_eq_true, not_le.mpr hb, ↓reduceIte, rttZ_real]
-  unfold rttLogVariance baseRttLogVar
+  unfold baseRttLogVar
+  rw [rttVariance_real, endpointRttSq_real]
   rw [show (10 : ℝ)^6 = 1000000 by norm_num]
-  simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   exact mul_le_mul_of_nonneg_left (max_le_max le_rfl
     (sub_le_sub (centralCdfUpper_bounds _ pairs).1
       (mul_le_mul ho hm.2 hm.1 (sub_nonneg.mpr fpRttOrder_lt_one.le)))) (by positivity)
@@ -205,8 +229,9 @@ private theorem admittedRttMeanLower_eq {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
   have h : AlgScalar.le b s0 = false := decide_eq_false (not_le.mpr hb)
   unfold admittedRttMeanLower
   simp only [h, Bool.false_eq_true, ↓reduceIte, rttZ_real, firstOrderZ_real]
-  unfold rttLogVariance baseRttLogVar
-  simp only [fraction_real, Int.cast_ofNat, Nat.cast_ofNat, Nat.cast_one, div_one]
+  unfold baseRttLogVar
+  rw [rttVariance_real, endpointRttMean_real]
+  simp only [fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
   rfl
 
 theorem admittedRttMeanLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
@@ -223,7 +248,12 @@ private theorem splitOddsBudget_eq (pairs : ℕ) :
     splitOddsBudget Real.pi pairs = 1 + Real.exp (-91 / 5000) *
       centralCdfUpper Real.pi (21 / 25 / Real.sqrt 2) pairs := by
   unfold splitOddsBudget
-  rw [firstOrderZ_real, show (sQ (-91) 5000 : ℝ) = -91 / 5000 by norm_num [fraction_real]]
+  have he : (splitOddsExponent : ℝ) = -91 / 5000 := by
+    change (-6 : ℝ) / 5 + (7 / 5 * (7 / 5) *
+      (4 / 5 * (4 / 5) + 3 / 5 * (3 / 5) + 2 / 5 * (2 / 5)) +
+      3 / 10 * (3 / 10)) / (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)) = _
+    norm_num
+  rw [show (splitOrderZ : ℝ) = firstOrderZ from rfl, firstOrderZ_real, he]
   rfl
 
 theorem splitOddsBudget_pos (pairs : ℕ) : 0 < splitOddsBudget Real.pi pairs := by
@@ -474,7 +504,6 @@ private theorem staticOffsetSqUpper_eq (b : ℝ) (pairs : ℕ) :
       (splitMomentCap (9 / 10) * truncatedRttSqUpper Real.pi b pairs -
         splitCreditSlope (9 / 10) * (m * m / adjustedSplitBudget Real.pi b pairs)) := by
   unfold staticOffsetSqUpper splitCredit
-  rw [show (sQ 9 10 : ℝ) = 9 / 10 by norm_num [fraction_real]]
   rfl
 
 private theorem splitCredit_eq (b : ℝ) (pairs : ℕ) :
@@ -482,7 +511,6 @@ private theorem splitCredit_eq (b : ℝ) (pairs : ℕ) :
     splitCredit Real.pi b pairs =
       splitCreditSlope (9 / 10) * (m * m / adjustedSplitBudget Real.pi b pairs) := by
   unfold splitCredit
-  rw [show (sQ 9 10 : ℝ) = 9 / 10 by norm_num [fraction_real]]
   rfl
 
 /-- The computable test for a positive reduction compares a lower bound
@@ -533,7 +561,6 @@ theorem splitCredit_gain_nonneg (b : ℝ) (pairs : ℕ) :
     0 ≤ splitCredit Real.pi b pairs - meanSplitCredit Real.pi b pairs := by
   rw [sub_nonneg, splitCredit_eq]
   unfold meanSplitCredit
-  rw [show (sQ 9 10 : ℝ) = 9 / 10 by norm_num [fraction_real]]
   exact mul_le_mul_of_nonneg_left
     (div_le_div_of_nonneg_left (mul_self_nonneg _) (adjustedSplitBudget_pos b pairs)
       (sub_le_self _ (shortRttRefund_bounds b pairs).1)) (splitCreditSlope_nonneg _)

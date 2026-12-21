@@ -130,14 +130,14 @@ inductive HyperCoord (H : Type) (R : ℕ) where
   | linkBeaconPerG (i j : H)
   | linkBeaconAmpParam (i j : H) (m : ℤ)
   -- Continuous-time unit OU modulating GPs (`stationaryLaw 1 1`) and their log-timescales
-  | hostModGP (h : H) (idx : Fin 4)
-  | hostModTimeG (h : H) (idx : Fin 4)
-  | linkModGP (i j : H) (idx : Fin 7)
-  | linkModTimeG (i j : H) (idx : Fin 7)
+  | hostModGP (h : H) (idx : HostGP)
+  | hostModTimeG (h : H) (idx : HostGP)
+  | linkModGP (i j : H) (idx : LinkGP)
+  | linkModTimeG (i j : H) (idx : LinkGP)
   | pairModGP (z : HostPair H)
   | pairModTimeG (z : HostPair H)
-  | devModGP (x : Option (Fin R)) (idx : Fin 3)
-  | devModTimeG (x : Option (Fin R)) (idx : Fin 3)
+  | devModGP (x : Option (Fin R)) (idx : DeviceGP)
+  | devModTimeG (x : Option (Fin R)) (idx : DeviceGP)
   | chModGP
   | chModTimeG
 
@@ -818,9 +818,9 @@ def devTimeOf (dep : Deployment H R) (x : Option (Fin R)) (t₀ : Time) (a : ℝ
 /-! ### Per-entity Poisson regime switching and continuous GP modulation -/
 
 /-- Independent lognormal switching intensities in inverse seconds. -/
-def hostSwRate (h : H) : ℝ := logNorm (Real.log prior.switchRate.median) prior.switchRate.logSd (θ (.swHostRateG h))
-def linkSwRate (i j : H) : ℝ := logNorm (Real.log prior.switchRate.median) prior.switchRate.logSd (θ (.swLinkRateG i j))
-def chSwRate : ℝ := logNorm (Real.log prior.switchRate.median) prior.switchRate.logSd (θ .swChannelRateG)
+def hostSwRate (h : H) : ℝ := logNorm (Real.log prior.hostSwitchRate.median) prior.hostSwitchRate.logSd (θ (.swHostRateG h))
+def linkSwRate (i j : H) : ℝ := logNorm (Real.log prior.linkSwitchRate.median) prior.linkSwitchRate.logSd (θ (.swLinkRateG i j))
+def chSwRate : ℝ := logNorm (Real.log prior.channelSwitchRate.median) prior.channelSwitchRate.logSd (θ .swChannelRateG)
 def targetSwRate : ℝ := logNorm (Real.log prior.targetSwitchRate.median) prior.targetSwitchRate.logSd (θ .swTargetRateG)
 
 /-- Active regime index of each entity at true time `t`. -/
@@ -830,11 +830,11 @@ def chRegime (t : Time) : ℤ := regimeIdx (θ .swChannelCells) (chSwRate θ) t
 def targetRegime (t : Time) : ℤ := regimeIdx (θ .swTargetCells) (targetSwRate θ) t
 
 /-- Continuous-time modulating OU GP paths (time-rescaled to hyperprior timescales). -/
-def hostGP (h : H) (idx : Fin 4) (t : Time) : ℝ :=
-  θ (.hostModGP h idx) (t / logNorm (Real.log prior.modulationTime.median) prior.modulationTime.logSd (θ (.hostModTimeG h idx)))
+def hostGP (h : H) (idx : HostGP) (t : Time) : ℝ :=
+  θ (.hostModGP h idx) (t / logNorm (Real.log prior.hostModulationTime.median) prior.hostModulationTime.logSd (θ (.hostModTimeG h idx)))
 
-def linkGP (i j : H) (idx : Fin 7) (t : Time) : ℝ :=
-  θ (.linkModGP i j idx) (t / logNorm (Real.log prior.modulationTime.median) prior.modulationTime.logSd (θ (.linkModTimeG i j idx)))
+def linkGP (i j : H) (idx : LinkGP) (t : Time) : ℝ :=
+  θ (.linkModGP i j idx) (t / logNorm (Real.log prior.linkModulationTime.median) prior.linkModulationTime.logSd (θ (.linkModTimeG i j idx)))
 
 def pairGP [DecidableEq H] (i j : H) (t : Time) : ℝ :=
   if h : i = j then 0
@@ -842,11 +842,11 @@ def pairGP [DecidableEq H] (i j : H) (t : Time) : ℝ :=
     let z := pairOf i j h
     θ (.pairModGP z) (t / logNorm (Real.log prior.pairTime.median) prior.pairTime.logSd (θ (.pairModTimeG z)))
 
-def devGP (x : Option (Fin R)) (idx : Fin 3) (t : Time) : ℝ :=
-  θ (.devModGP x idx) (t / logNorm (Real.log prior.modulationTime.median) prior.modulationTime.logSd (θ (.devModTimeG x idx)))
+def devGP (x : Option (Fin R)) (idx : DeviceGP) (t : Time) : ℝ :=
+  θ (.devModGP x idx) (t / logNorm (Real.log prior.deviceModulationTime.median) prior.deviceModulationTime.logSd (θ (.devModTimeG x idx)))
 
 def chGP (t : Time) : ℝ :=
-  θ .chModGP (t / logNorm (Real.log prior.modulationTime.median) prior.modulationTime.logSd (θ .chModTimeG))
+  θ .chModGP (t / logNorm (Real.log prior.channelModulationTime.median) prior.channelModulationTime.logSd (θ .chModTimeG))
 
 /-! ### GP-modulated regime-switched Cox episode processes (all loads `< 1` everywhere) -/
 
@@ -856,10 +856,10 @@ def hostBlockLoad (h : H) (m : ℤ) (t : Time) (k : Fin 2) : ℝ :=
   let a : Fin 2 → ℝ := fun j =>
     if j = 0 then
       (prior.osLoad.intercept + prior.osLoad.slope * xiOs θ h + prior.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m))
-        + sigmoid (prior.loadModulationWidth * θ (.hostRegimeParam h HostDraw.pauseModulation m)) * Real.tanh (hostGP θ h 0 t)
+        + sigmoid (prior.loadModulationWidth * θ (.hostRegimeParam h HostDraw.pauseModulation m)) * Real.tanh (hostGP θ h HostGP.pause t)
     else
       (prior.mediumLoad.intercept + prior.mediumLoad.slope * xiNet θ h + prior.mediumLoad.sd * θ (.hostRegimeParam h HostDraw.stormLoad m))
-        + sigmoid (prior.loadModulationWidth * θ (.hostRegimeParam h HostDraw.stormModulation m)) * Real.tanh (hostGP θ h 1 t)
+        + sigmoid (prior.loadModulationWidth * θ (.hostRegimeParam h HostDraw.stormModulation m)) * Real.tanh (hostGP θ h HostGP.storm t)
   prior.hostLoadCap * softmaxLoad a k
 
 def hostPauseMean₁ (h : H) (m : ℤ) : ℝ :=
@@ -911,10 +911,10 @@ def linkBlockLoad (i j : H) (m : ℤ) (t : Time) (k : Fin 2) : ℝ :=
   let a : Fin 2 → ℝ := fun l =>
     if l = 0 then
       (prior.linkLoad.intercept + prior.linkLoad.slope * wn + prior.linkLoad.sd * θ (.linkRegimeParam i j LinkDraw.pauseLoad m))
-        + sigmoid (prior.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.pauseModulation m)) * Real.tanh (linkGP θ i j 0 t)
+        + sigmoid (prior.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.pauseModulation m)) * Real.tanh (linkGP θ i j LinkGP.pause t)
     else
       (prior.outageLoad.intercept + prior.outageLoad.slope * wn + prior.outageLoad.sd * θ (.linkRegimeParam i j LinkDraw.outageLoad m))
-        + sigmoid (prior.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.outageModulation m)) * Real.tanh (linkGP θ i j 1 t)
+        + sigmoid (prior.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.outageModulation m)) * Real.tanh (linkGP θ i j LinkGP.outage t)
   prior.linkLoadCap * softmaxLoad a k
 
 def linkPauseMean₁ (i j : H) (m : ℤ) : ℝ :=
@@ -964,7 +964,7 @@ def stormLoss (i j : H) : Time → ℝ :=
   let wn := xiPairNet θ i j
   let load : ℤ → Time → ℝ := fun m t =>
     prior.lossLoadCap * sigmoid ((prior.lossLoad.intercept + prior.lossLoad.slope * wn + prior.lossLoad.sd * θ (.linkRegimeParam i j LinkDraw.lossLoad m))
-      + sigmoid (prior.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.lossModulation m)) * Real.tanh (linkGP θ i j 2 t))
+      + sigmoid (prior.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.lossModulation m)) * Real.tanh (linkGP θ i j LinkGP.loss t))
   let d₁ : ℤ → ℝ := fun m => logNorm (Real.log prior.lossShort.median) prior.lossShort.logSd (θ (.linkRegimeParam i j LinkDraw.lossFirst m))
   let d₂ : ℤ → ℝ := fun m => logNorm (Real.log prior.lossLong.median) prior.lossLong.logSd (θ (.linkRegimeParam i j LinkDraw.lossSecond m))
   let w : ℤ → ℝ := fun m => sigmoid (prior.mixtureCenter + prior.mixtureWidth * θ (.linkRegimeParam i j LinkDraw.lossMix m))
@@ -1073,7 +1073,7 @@ def dynBaseDelay [DecidableEq H] (i j : H) (rel ct : Time) : ℝ :=
     (θ (.linkRegimeParam i j LinkDraw.routeJump m))
   let jmpClk := cumIntensity (θ (.swLinkCells i j)) (linkSwRate θ i j) (routeJumpRate θ i j) rel
   let jmpIdx : ℤ := ⌊ω (.routeJumpCount i j) jmpClk⌋
-  pairAmp * unitMod (pairGP θ i j ct) + dirAmp * unitMod (linkGP θ i j 3 rel)
+  pairAmp * unitMod (pairGP θ i j ct) + dirAmp * unitMod (linkGP θ i j LinkGP.direction rel)
     + jmpScale * max 0 (ω (.routeJumpExp i j jmpIdx))
 
 theorem dynBaseDelay_nonneg [DecidableEq H] (i j : H) (rel ct : Time) :
@@ -1100,7 +1100,7 @@ def txJitter (h : H) (t : Time) : ℝ :=
   let vol := sigmoid (prior.volatilityCenter + prior.volatilityWidth * θ (.hostRegimeParam h HostDraw.txVolatility m))
   let clk := cumIntensity (θ (.swHostCells h)) (hostSwRate θ h) (txJitRate θ h) t
   let lvl := max 0 (ω (.txJitExp h ⌊ω (.txJitCount h) clk⌋))
-  scale * Real.exp (vol * Real.tanh (hostGP θ h 2 t)) * lvl
+  scale * Real.exp (vol * Real.tanh (hostGP θ h HostGP.txJitter t)) * lvl
 
 /-- Bounded-volatility shared incoming RX jitter of host `h` (using `cumIntensity` redrawing). -/
 def rxJitter (h : H) (t : Time) : ℝ :=
@@ -1110,7 +1110,7 @@ def rxJitter (h : H) (t : Time) : ℝ :=
   let vol := sigmoid (prior.volatilityCenter + prior.volatilityWidth * θ (.hostRegimeParam h HostDraw.rxVolatility m))
   let clk := cumIntensity (θ (.swHostCells h)) (hostSwRate θ h) (rxJitRate θ h) t
   let lvl := max 0 (ω (.rxJitExp h ⌊ω (.rxJitCount h) clk⌋))
-  scale * Real.exp (vol * Real.tanh (hostGP θ h 3 t)) * lvl
+  scale * Real.exp (vol * Real.tanh (hostGP θ h HostGP.rxJitter t)) * lvl
 
 /-- Bounded-volatility redrawn own-link jitter on `(i, j)` (using `cumIntensity` redrawing). -/
 def ownJitter (i j : H) (t : Time) : ℝ :=
@@ -1121,7 +1121,7 @@ def ownJitter (i j : H) (t : Time) : ℝ :=
   let vol := sigmoid (prior.volatilityCenter + prior.volatilityWidth * θ (.linkRegimeParam i j LinkDraw.jitterVolatility m))
   let clk := cumIntensity (θ (.swLinkCells i j)) (linkSwRate θ i j) (ownJitRate θ i j) t
   let lvl := max 0 (ω (.ownJitExp i j ⌊ω (.ownJitCount i j) clk⌋))
-  scale * Real.exp (vol * Real.tanh (linkGP θ i j 4 t)) * lvl
+  scale * Real.exp (vol * Real.tanh (linkGP θ i j LinkGP.jitter t)) * lvl
 
 /-- Bounded-volatility i.i.d. per-packet jitter on `(i, j)` for message `q` at release `t`. -/
 def pktJitter (i j : H) (t : Time) (q : ℕ) : ℝ :=
@@ -1130,7 +1130,7 @@ def pktJitter (i j : H) (t : Time) (q : ℕ) : ℝ :=
   let scale := logNorm (Real.log prior.packetJitter.median + prior.packetJitter.slope * wn) prior.packetJitter.logSd
     (θ (.linkRegimeParam i j LinkDraw.packetScale m))
   let vol := sigmoid (prior.volatilityCenter + prior.volatilityWidth * θ (.linkRegimeParam i j LinkDraw.packetVolatility m))
-  scale * Real.exp (vol * Real.tanh (linkGP θ i j 5 t)) * max 0 (ω (.pktJitExp i j q))
+  scale * Real.exp (vol * Real.tanh (linkGP θ i j LinkGP.packet t)) * max 0 (ω (.pktJitExp i j q))
 
 theorem txJitter_nonneg (h : H) (t : Time) : 0 ≤ txJitter θ ω h t :=
   mul_nonneg (mul_nonneg (logNorm_pos _ _ _).le (Real.exp_pos _).le) (le_max_left _ _)
@@ -1152,7 +1152,7 @@ def macFailProb (i j : H) (rel ct sb chb : Time) : ℝ :=
   let wn := xiPairNet θ i j
   let stormBoost := (if 0 < sb then (1 : ℝ) else 0) + (if 0 < chb then (1 : ℝ) else 0)
   prior.failureCap * sigmoid ((prior.failure.intercept + prior.failure.slope * wn + prior.failure.sd * θ (.linkRegimeParam i j LinkDraw.failure m))
-    + prior.linkFailureMod * Real.tanh (linkGP θ i j 6 rel)
+    + prior.linkFailureMod * Real.tanh (linkGP θ i j LinkGP.failureAndDrop rel)
     + prior.channelFailureMod * Real.tanh (chGP θ ct) + prior.stormBoost * stormBoost)
 
 def macRetrySlot (i j : H) (rel : Time) : ℝ :=
@@ -1173,12 +1173,12 @@ theorem macRetryDelay_nonneg (i j : H) (rel ct sb chb : Time) (q : ℕ) :
 def stormCouplingAt (i : H) (t : Time) : ℝ :=
   let m := hostRegime θ i t
   sigmoid (prior.coupling.intercept + prior.coupling.slope * xiNet θ i + prior.coupling.sd * θ (.hostRegimeParam i HostDraw.stormCoupling m))
-    * Real.exp (prior.couplingMod * Real.tanh (hostGP θ i 1 t))
+    * Real.exp (prior.couplingMod * Real.tanh (hostGP θ i HostGP.storm t))
 
 def stormJitterFactorAt (i : H) (t : Time) : ℝ :=
   let m := hostRegime θ i t
   logNorm (prior.jitterBoost.intercept + prior.jitterBoost.slope * xiNet θ i) prior.jitterBoost.sd (θ (.hostRegimeParam i HostDraw.stormJitter m))
-    * Real.exp (prior.couplingMod * Real.tanh (hostGP θ i 1 t))
+    * Real.exp (prior.couplingMod * Real.tanh (hostGP θ i HostGP.storm t))
 
 /-- Time-varying positive shared-channel storm delay coupling and jitter inflation factors
 (evaluated in the shared sender/AP reference frame `ct` for exact gauge symmetry). -/
@@ -1197,7 +1197,7 @@ and the strength of Gaussian modulation, separately from `stormLoss`. -/
 def dropProbAt (i j : H) (t : Time) : ℝ :=
   let m := linkRegime θ i j t
   sigmoid ((prior.drop.intercept + prior.drop.slope * xiPairNet θ i j + prior.drop.sd * θ (.linkRegimeParam i j LinkDraw.drop m))
-    + sigmoid (prior.dropModWidth * θ (.linkRegimeParam i j LinkDraw.dropModulation m)) * Real.tanh (linkGP θ i j 6 t))
+    + sigmoid (prior.dropModWidth * θ (.linkRegimeParam i j LinkDraw.dropModulation m)) * Real.tanh (linkGP θ i j LinkGP.failureAndDrop t))
 
 /-- Whether message `q` sent on `(i, j)` at true time `s` leaves, is released, accesses the
 shared RF channel, is dropped (outage, MAC retry exhaustion, independent drop, or storm loss),
@@ -1308,7 +1308,7 @@ def devCbJitter (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t : Time)
   let scale := logNorm (Real.log prior.callback.median + prior.callback.slope * xiOs θ h) prior.callback.logSd
     (θ (.devRegimeParam x DeviceDraw.callbackScale m))
   let vol := sigmoid (prior.volatilityCenter + prior.volatilityWidth * θ (.devRegimeParam x DeviceDraw.callbackVolatility m))
-  scale * Real.exp (vol * Real.tanh (devGP θ x 0 t)) * max 0 (ω (.devCbExp x b))
+  scale * Real.exp (vol * Real.tanh (devGP θ x DeviceGP.callback t)) * max 0 (ω (.devCbExp x b))
 
 theorem devCbJitter_nonneg (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t : Time) :
     0 ≤ devCbJitter θ ω dep x b t :=
@@ -1325,12 +1325,12 @@ def devTotalReportErr (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t q
   let repStd := logNorm (Real.log prior.report.median) prior.report.logSd (θ (.devRegimeParam x DeviceDraw.reportScale m))
   let repVol := sigmoid (prior.volatilityCenter + prior.volatilityWidth * θ (.devRegimeParam x DeviceDraw.reportVolatility m))
   let repTime := logNorm (Real.log prior.reportTime.median) prior.reportTime.logSd (θ (.devReportTimeG x))
-  let gpErr := repStd * Real.exp (repVol * Real.tanh (devGP θ x 1 t))
+  let gpErr := repStd * Real.exp (repVol * Real.tanh (devGP θ x DeviceGP.report t))
     * ω (.devReportGP x) (t / repTime)
   let qStep := logNorm (Real.log prior.quantization.median) prior.quantization.logSd (θ (.devQuantStepG x))
   let qErr := qStep * (Int.fract (t / qStep + ω (.devQuantU x 0)) - 1 / 2)
   let outProb := prior.outlierCap * sigmoid ((prior.outlier.intercept + prior.outlier.slope * xiOs θ h
-    + prior.outlier.sd * θ (.devRegimeParam x DeviceDraw.outlierProbability m)) + prior.outlierMod * Real.tanh (devGP θ x 2 t))
+    + prior.outlier.sd * θ (.devRegimeParam x DeviceDraw.outlierProbability m)) + prior.outlierMod * Real.tanh (devGP θ x DeviceGP.outlier t))
   let outAmp := logNorm (Real.log prior.outlierSize.median) prior.outlierSize.logSd (θ (.devRegimeParam x DeviceDraw.outlierSize m))
   let outErr := if ω (.devOutU x b) < outProb then outAmp * ω (.devOutJumpG x b) else 0
   let pBias := logNorm (Real.log prior.pauseBias.median + prior.pauseBias.slope * xiOs θ h) prior.pauseBias.logSd

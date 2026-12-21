@@ -17,8 +17,17 @@ maps a deployment, a [population law](../lean/Unisono/Spec/Models/WorldPrior.lea
 and a draw from `unifiedMeasure` to event timelines. The measure supplies
 standardized innovations. The law supplies their physical transforms.
 `TimingSupport` checks the domain of those transforms.
-The kernel equalities and the active target moment identity accept a
-supplied law. Files opening the scope
+The kernel equalities, expected switch counts and target moments accept
+a supplied law. In particular, [`targetFourth_capture`](../lean/Unisono/Bellman/Overflow.lean)
+integrates the fourth target moment at a frame's random capture time.
+The clock construction is measurable and ignores the target marks.
+For median `a` and log standard deviation `s`, the moment is
+`a⁴ exp(8s²)`. This argument does not assume independence between frames.
+
+The [analytical evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
+computes its moments from the population. The numerical queue, loss and
+propagation bounds still rely on distribution-specific inequalities.
+Files opening the scope
 [`Unisono.Spec.ProofPrior`](../lean/Unisono/Spec/Models/ProofPriorReal.lean)
 specialize numerical results to the recorded inputs unless a declaration
 binds a separate law. Integrating over every draw from one population

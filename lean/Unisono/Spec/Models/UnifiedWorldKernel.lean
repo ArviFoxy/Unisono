@@ -176,11 +176,15 @@ def wanderTimeK (isBand1 : Bool) (g : K) : K :=
   logNormK (sLog law.median) law.logSd g
 def hostOffsetScaleK (g : K) : K := logNormK (sLog prior.offset.median) prior.offset.logSd g
 
-/-- Per-entity Poisson regime switch rates and GP timescales. -/
-def swRateHostK (g : K) : K := logNormK (sLog prior.switchRate.median) prior.switchRate.logSd g
-def swRateTargetK (g : K) : K := logNormK (sLog prior.targetSwitchRate.median) prior.targetSwitchRate.logSd g
-def modTimeK (g : K) : K := logNormK (sLog prior.modulationTime.median) prior.modulationTime.logSd g
-def pairTimeK (g : K) : K := logNormK (sLog prior.pairTime.median) prior.pairTime.logSd g
+/-- One independent Gaussian mark per Poisson clock or OU time scale.
+The population can share a law across families or specify distinct laws. -/
+def scaleDrawK (law : Scale K) (g : K) : K := logNormK (sLog law.median) law.logSd g
+
+def swRateHostK (g : K) : K := scaleDrawK prior.hostSwitchRate g
+def swRateLinkK (g : K) : K := scaleDrawK prior.linkSwitchRate g
+def swRateChannelK (g : K) : K := scaleDrawK prior.channelSwitchRate g
+def swRateTargetK (g : K) : K := scaleDrawK prior.targetSwitchRate g
+def pairTimeK (g : K) : K := scaleDrawK prior.pairTime g
 
 /-- Host blocking duty cycle (`isStorm = false`: OS pause; `true`: medium storm). -/
 def hostBlockLoadK (xiO xiN p0 p1 p2 p3 gp0 gp1 : K) (isStorm : Bool) : K :=

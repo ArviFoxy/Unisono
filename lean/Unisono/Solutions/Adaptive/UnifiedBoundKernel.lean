@@ -316,53 +316,108 @@ def centralCdfUpper (pi x : K) (pairs : Nat) : K :=
     sMin outer inner
   else outer
 
-/-- Single-host log RTT variance from the world kernel's Gaussian coefficients. -/
-def rttLogVariance : K := sQ 23226 10000
+/- Inputs for the analytical reports. Derive these from the same population
+as the simulator. Proofs of the resulting numerical bounds currently use
+the historical population, including its signs and retry allowance. -/
+
+def squared (x : K) : K := sMul x x
+
+def networkVariance : K :=
+  sAdd (squared prior.sharedNetwork) (squared prior.privateNetwork)
+
+/-- Variance of a Gaussian response plus independent noise. -/
+def responseVariance (slope variance sd : K) : K :=
+  sAdd (sMul (squared slope) variance) (squared sd)
+
+/-- A pair shares the route innovation and uses independent residual marks. -/
+def pairVariance (slope route sd : K) : K :=
+  responseVariance slope (sAdd networkVariance (squared route)) sd
+
+def rttLogVariance : K := pairVariance prior.rtt.slope prior.routeRtt prior.rtt.logSd
+
+def inverseRttMedian : K := sDiv s1 prior.rtt.median
+
+def endpointRttMeanScale : K := sMul (sQ 2 1) prior.rtt.median
+
+def endpointRttSqScale : K := sMul (sQ 2 1) (squared prior.rtt.median)
 
 def rttZ (b : K) : K :=
-  sDiv (sLog (sMul (sQ 1000 1) b)) (AlgScalar.sqrt rttLogVariance)
+  sDiv (sLog (sMul inverseRttMedian b)) (AlgScalar.sqrt rttLogVariance)
 
 /-- Full-prior mass of structurally muted paths, bounded per remote. -/
 def forcedMuteProbUpper (pi b : K) : K :=
-  if AlgScalar.le (sMul (sQ 1000 1) b) s1 then s1
+  if AlgScalar.le (sMul inverseRttMedian b) s1 then s1
   else sMin s1 (sMul (sQ 2 1) (normalTailUpper pi (rttZ b)))
 
-/-- Full-prior marginal caps for an original at capture handover. The
-log moments are -23/2 + (3² + (4/5)²)/2 and -16/5 + 5/6 + (2² + (1/2)²)/2.
-The second envelope uses sigmoid(x)^5 ≤ (256/3125) exp(x). -/
+def scalarPower (x : K) : Nat → K
+  | 0 => s1
+  | n + 1 => sMul (scalarPower x n) x
+
+/-- The maximum of exp(-x) sigmoid(x)^(n+1) is attained at exp(x) = n
+when n > 0. The supremum for zero retries is one. -/
+def retryEnvelope (n : Nat) : K :=
+  let attempts := AlgScalar.ofNat (n+1)
+  let ratio := sDiv (AlgScalar.ofNat n) attempts
+  sDiv (scalarPower ratio n) attempts
+
+def quietVariance : K :=
+  responseVariance prior.failure.slope networkVariance prior.failure.sd
+
+def quietExponent : K :=
+  let modulation := sAdd (AlgScalar.abs prior.linkFailureMod) (AlgScalar.abs prior.channelFailureMod)
+  sAdd (sAdd prior.failure.intercept modulation) (sDiv quietVariance (sQ 2 1))
+
+/-- Integrate the exponential envelope over each of the two possible
+endpoint scores. The drop modulation is bounded by one. -/
 def backgroundLossCaps : K × K :=
-  let p := sQ 3 5
-  let p2 := sMul p p
-  let exhaustion := sMul (sMul p2 p2) p
-  (sMul (sQ 2 1) (sExp (sQ (-167) 25)),
-    sMul (sMul exhaustion (sQ 512 3125)) (sExp (sQ (-29) 120)))
+  let v := responseVariance prior.drop.slope networkVariance prior.drop.sd
+  let exponent := sAdd (sAdd prior.drop.intercept s1) (sDiv v (sQ 2 1))
+  let retry := sMul (macExhaustionK prior.failureCap) (sMul (sQ 2 1) (retryEnvelope prior.retryLimit))
+  (sMul (sQ 2 1) (sExp exponent), sMul retry (sExp quietExponent))
 
-/-- For variance v = 2² + (1/2)², the tilted Gaussian density is at most
-exp(-29/120) / √(2πv). The integral of exp(-x) sigmoid(x)^5 is 1/4.
-Sum over the two endpoints, keeping the original drop bound. -/
+/-- The integral of exp(-x) sigmoid(x)^(n+1) is 1/n for n > 0.
+With no retries use the pointwise envelope. -/
 def densityLossCaps (pi : K) : K × K :=
-  let p := sQ 3 5
-  let p2 := sMul p p
-  let exhaustion := sMul (sMul p2 p2) p
-  let peak := sDiv (sExp (sQ (-29) 120)) (AlgScalar.sqrt (sMul (sMul (sQ 2 1) pi) (sQ 17 4)))
-  (backgroundLossCaps.1, sMul exhaustion (sDiv peak (sQ 2 1)))
+  let n := prior.retryLimit
+  if n == 0 then backgroundLossCaps
+  else
+    let peak := sDiv (sExp quietExponent) (AlgScalar.sqrt (sMul (sMul (sQ 2 1) pi) quietVariance))
+    (backgroundLossCaps.1, sMul (macExhaustionK prior.failureCap)
+      (sMul peak (sDiv (sQ 2 1) (AlgScalar.ofNat n))))
 
-/-- Work and jump rates of the five processes that can change the
-background loss probability, followed by the fourth callback moment.
-The order is sender pause, link pause, outage, medium and channel storm. -/
+/-- Exponential work and start-rate envelopes for one queue. The same
+latent score drives the load and durations, so subtract their slopes
+before integrating. The two inverse durations cover any mixture weight.
+Count two endpoints only for the maximum used by directed links. -/
+def queueMoments (cap endpoints variance : K) (load : Unisono.Spec.Logit K)
+    (lengths : Unisono.Spec.Durations K) : K × K :=
+  let scale := sMul cap endpoints
+  let bound := sAdd load.intercept s1
+  let workVar := responseVariance load.slope variance load.sd
+  let rateVar := sAdd (responseVariance (sSub load.slope lengths.slope) variance load.sd)
+    (squared lengths.logSd)
+  let freq := sAdd (sDiv s1 lengths.first) (sDiv s1 lengths.second)
+  (sMul scale (sExp (sAdd bound (sDiv workVar (sQ 2 1)))),
+   sMul (sMul scale freq) (sExp (sAdd bound (sDiv rateVar (sQ 2 1)))))
+
+/-- Fourth moment envelope for exponential callback jitter. The factorial
+is the fourth moment of a unit exponential. Volatility contributes at
+most exp(4), and the fourth power tilts the Gaussian by four. -/
+def callbackFourth : K :=
+  let v := responseVariance prior.callback.slope s1 prior.callback.logSd
+  let power := sQ 4 1
+  sMul (sMul (sQ 24 1) (squared (squared prior.callback.median)))
+    (sExp (sAdd power (sDiv (sMul (squared power) v) (sQ 2 1))))
+
 def disruptionMoments : K × K × K :=
-  let q := sQ 1 4
-  let h := sQ 1 2
-  let load := sAdd (sAdd (sAdd (sAdd
-    (sMul q (sExp (sQ (-959) 200))) (sMul h (sExp (sQ (-197) 50))))
-    (sMul h (sExp (sQ (-98) 25)))) (sMul q (sExp (sQ (-171) 50))))
-    (sMul q (sExp (sQ (-33) 10)))
-  let jumps := sAdd (sAdd (sAdd (sAdd
-    (sMul (sQ 875 6) (sExp (sQ (-1087) 200))) (sMul (sQ 60 1) (sExp (sQ (-217) 50))))
-    (sMul (sQ 625 33) (sExp (sQ (-114) 25)))) (sMul (sQ 125 9) (sExp (sQ (-203) 50))))
-    (sMul (sQ 395 63) (sExp (sQ (-193) 50)))
-  let scale2 := sMul (sQ 1 10000) (sQ 1 10000)
-  (load, jumps, sMul (sMul (sQ 24 1) (sMul scale2 scale2)) (sExp (sQ 182 25)))
+  let os := queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause
+  let link := queueMoments prior.linkLoadCap (sQ 2 1) networkVariance prior.linkLoad prior.linkPause
+  let outage := queueMoments prior.linkLoadCap (sQ 2 1) networkVariance prior.outageLoad prior.outage
+  let medium := queueMoments prior.hostLoadCap s1 networkVariance prior.mediumLoad prior.mediumStorm
+  let channel := queueMoments prior.channelLoadCap s1 s1 prior.channelLoad prior.channelStorm
+  let total (f : K × K → K) :=
+    sAdd (sAdd (sAdd (sAdd (f os) (f link)) (f outage)) (f medium)) (f channel)
+  (total Prod.fst, total Prod.snd, callbackFourth)
 
 /-- A single jitter draw can spill across several capture intervals.
 The conditional mean count at normalized spacing x is 1/(exp x - 1).
@@ -378,12 +433,11 @@ def callbackMomentRate (rate gap moment : K) : K :=
   let gap2 := sMul gap gap
   sMul (sMul rate (sExp maxClockLogRateK)) (sDiv moment (sMul gap2 gap2))
 
-/-- The modulation of each of the five log loads is bounded by
-sigmoid(Z/2) for a fresh standard Gaussian parameter Z. Reflection
-and the 1/4 Lipschitz bound give E exp(sigmoid(Z/2) - 1)
-≤ exp(-1/2 + (1/8)^2/2). This factor applies to both work and
-changes of the queues, independently of the callback jitter. -/
-def queueModulationRatio : K := sExp (sQ (-63) 128)
+/-- Reflection and the logistic derivative bound 1/4 control the
+modulation term exp(sigmoid(width × Z) - 1). -/
+def queueModulationRatio : K :=
+  let slope := sDiv prior.loadModulationWidth (sQ 4 1)
+  sExp (sAdd (sQ (-1) 2) (sDiv (squared slope) (sQ 2 1)))
 
 /-- Per remote, in frames per second. Count work on the capture clock
 once. A busy clipped callback either inherits a busy capture or sees an
@@ -449,7 +503,7 @@ of the two private innovations has variance two. Truncating the
 selected host's RTT can only reduce its chance of being the larger. -/
 def rttOrderCap (pi : K) (pairs : Nat) : K :=
   let two := sQ 2 1
-  let privateLoad := sMul (sQ 7 5) (xiNetK s0 s1)
+  let privateLoad := sMul prior.rtt.slope (xiNetK s0 s1)
   centralCdfUpper pi (sDiv (sMul two privateLoad) (AlgScalar.sqrt two)) pairs
 
 /-- The pair uses the larger host impairment. Charge each endpoint
@@ -458,14 +512,14 @@ def productRttSqUpper (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0
   else
     let tilt := sMul (sQ 2 1) (AlgScalar.sqrt rttLogVariance)
-    let moment := sMul (sMul (sQ 2 1000000) (rttOrderCap pi pairs))
+    let moment := sMul (sMul endpointRttSqScale (rttOrderCap pi pairs))
       (sExp (sMul (sQ 2 1) rttLogVariance))
     sMin (sMul b b) (sMul moment (centralCdfUpper pi (sSub (rttZ b) tilt) pairs))
 
 /-- Variance of the average of the two endpoint log scores. The shared
 terms survive averaging. The private variance is halved. -/
 def midpointRttLogVariance : K :=
-  let privateLoad := sMul (sQ 7 5) (xiNetK s0 s1)
+  let privateLoad := sMul prior.rtt.slope (xiNetK s0 s1)
   sSub rttLogVariance (sDiv (sMul privateLoad privateLoad) (sQ 2 1))
 
 /-- Admitted mass of the midpoint under its squared exponential tilt.
@@ -474,7 +528,7 @@ def midpointMassLower (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0
   else
     let sd := AlgScalar.sqrt midpointRttLogVariance
-    let z := sSub (sDiv (sLog (sMul (sQ 1000 1) b)) sd) (sMul (sQ 2 1) sd)
+    let z := sSub (sDiv (sLog (sMul inverseRttMedian b)) sd) (sMul (sQ 2 1) sd)
     sMax s0 (sSub s1 (centralCdfUpper pi (sNeg z) pairs))
 
 /-- Subtract the smaller endpoint whenever the geometric mean clears
@@ -486,7 +540,7 @@ def midpointRttSqUpper (pi b : K) (pairs : Nat) : K :=
     let marginal := centralCdfUpper pi (sSub (rttZ b)
       (sMul two (AlgScalar.sqrt rttLogVariance))) pairs
     let credit := sMul (sMax s0 (sSub s1 (rttOrderCap pi pairs))) (midpointMassLower pi b pairs)
-    sMul (sMul (sQ 2 1000000) (sExp (sMul two rttLogVariance)))
+    sMul (sMul endpointRttSqScale (sExp (sMul two rttLogVariance)))
       (sMax s0 (sSub marginal credit))
 
 /-- Both comparisons hold under the entire prior. Retain the better
@@ -503,10 +557,9 @@ def splitCreditSlope (spread : K) : K :=
   let q2 := sDiv s1 (AlgScalar.sqrt (sAdd s1 (sMul spread spread)))
   sDiv (sMul (sMul u u) (sSub b q2)) (sQ 4 1)
 
-/-- In the first moment tilt the private host loading occurs once.
-Both the log RTT and the log odds of the split spread use this loading. -/
+/-- Private loading for the first RTT moment tilt. -/
 def firstOrderZ : K :=
-  sDiv (sMul (sQ 7 5) (xiNetK s0 s1)) (AlgScalar.sqrt (sQ 2 1))
+  sDiv (sMul prior.rtt.slope (xiNetK s0 s1)) (AlgScalar.sqrt (sQ 2 1))
 
 /-- Lower bound on E[RTT 1{RTT ≤ b}], in seconds. Subtract the entire
 upper tail of each endpoint from the mean of the maximum. -/
@@ -515,13 +568,20 @@ def admittedRttMeanLower (pi b : K) (pairs : Nat) : K :=
   else
     let order := sSub s1 (centralCdfUpper pi (sNeg firstOrderZ) pairs)
     let tail := centralCdfUpper pi (sSub (AlgScalar.sqrt rttLogVariance) (rttZ b)) pairs
-    let mean := sMul (sQ 2 1000) (sExp (sDiv rttLogVariance (sQ 2 1)))
+    let mean := sMul endpointRttMeanScale (sExp (sDiv rttLogVariance (sQ 2 1)))
     sMul mean (sMax s0 (sSub order tail))
 
-/-- Upper bound on 1 + E[exp(Y)]/2 for the log odds Y in splitSpreadK.
-The exponent is −6/5 + ((7/5)² + (14/25)² + (3/10)²)/2. -/
+/-- The split response and the RTT may have different slope, route
+and residual parameters. Tilt the split odds by their own variance. -/
+def splitOddsExponent : K :=
+  let v := pairVariance prior.split.slope prior.routeSplit prior.split.sd
+  sAdd prior.split.intercept (sDiv v (sQ 2 1))
+
+def splitOrderZ : K :=
+  sDiv (sMul prior.split.slope (xiNetK s0 s1)) (AlgScalar.sqrt (sQ 2 1))
+
 def splitOddsBudget (pi : K) (pairs : Nat) : K :=
-  sAdd s1 (sMul (sExp (sQ (-91) 5000)) (centralCdfUpper pi firstOrderZ pairs))
+  sAdd s1 (sMul (sExp splitOddsExponent) (centralCdfUpper pi splitOrderZ pairs))
 
 /-- Both host scores must be small. Given the common network and route
 innovations the private host scores are independent with identical laws.
@@ -555,17 +615,17 @@ def adjustedSplitBudget (pi b : K) (pairs : Nat) : K :=
 /-- Reference credit before recovering the short-path contribution. -/
 def meanSplitCredit (pi b : K) (pairs : Nat) : K :=
   let m := admittedRttMeanLower pi b pairs
-  sMul (splitCreditSlope (sQ 9 10)) (sDiv (sMul m m) (splitOddsBudget pi pairs))
+  sMul (splitCreditSlope prior.splitCap) (sDiv (sMul m m) (splitOddsBudget pi pairs))
 
 /-- A joint lower bound on the discounted RTT second moment.
 The two factors can depend on the same host and route innovations. -/
 def splitCredit (pi b : K) (pairs : Nat) : K :=
   let m := admittedRttMeanLower pi b pairs
-  sMul (splitCreditSlope (sQ 9 10)) (sDiv (sMul m m) (adjustedSplitBudget pi b pairs))
+  sMul (splitCreditSlope prior.splitCap) (sDiv (sMul m m) (adjustedSplitBudget pi b pairs))
 
 /-- Per-remote propagation error in seconds squared. -/
 def staticOffsetSqUpper (pi b : K) (pairs : Nat) : K :=
-  let cap := sMul (splitMomentCap (sQ 9 10)) (truncatedRttSqUpper pi b pairs)
+  let cap := sMul (splitMomentCap prior.splitCap) (truncatedRttSqUpper pi b pairs)
   sMax s0 (sSub cap (splitCredit pi b pairs))
 
 /-- For X standard normal and z = spread X/2, integrate
@@ -617,7 +677,7 @@ def splitChargeError (spread : K) : K :=
 /-- Maximum approximation error per remote in seconds squared.
 The topology factor and the synchronization price multiply this term. -/
 def staticChargeError (pi b : K) (pairs : Nat) : K :=
-  sMul (truncatedRttSqUpper pi b pairs) (splitChargeError (sQ 9 10))
+  sMul (truncatedRttSqUpper pi b pairs) (splitChargeError prior.splitCap)
 
 /-- Single-regime Cramér-Lundberg M/H₂/1 backlog tail bound:
 for a 2-phase hyperexponential queue with load `ρ ∈ [0, 1)` and phase means `m₁, m₂ > 0`,
@@ -755,17 +815,26 @@ For `η = ν G`, `G ~ N(0,1)`, `sigmoid(η) - 1/2` has exact variance `≤ (ν/4
 `≥ (ν / (4 * (1 + ν²)))²` (matching `UnifiedWorldGauge`). -/
 def gaugeAsymRms (rc : LinkForecast K) : K :=
   let propAsym := sMul (sDiv rc.splitSpread (sQ 4 1)) rc.baseRtt
-  let nicAsym := sMul (sQ 1 8) (sAdd rc.nicScaleS rc.nicScaleR)
+  -- Each NIC's centered split varies by at most half its shared
+  -- scale. The one-way estimate takes half the difference.
+  let nicAsym := sMul (sDiv prior.nicShare (sQ 4 1)) (sAdd rc.nicScaleS rc.nicScaleR)
   sAdd propAsym nicAsym
 
-/-- One-way-minimum + two-half-window continuous slope sync RMS error (offset + slope
-extrapolation + device timestamp filter + gauge asymmetry). -/
+/-- Sum the two moving-average bands' rate variations at the population
+medians. Each contributes at most 2 × amplitude × window / timescale
+at those parameters, by the moving integral's endpoint difference. -/
+def forecastWander (amp window : K) : K :=
+  let movement := sMul (sMul (sQ 2 1) amp) window
+  sAdd (sDiv movement prior.shortBand.median) (sDiv movement prior.longBand.median)
+
+/-- Offset, slope extrapolation, timestamp noise and asymmetry used by
+the sender. This is a forecast, not a guarantee over random oscillator
+amplitudes and timescales. Count at least the probe used for a minimum. -/
 def syncRmsUpper (kn : EvalKnobs K) (rc : LinkForecast K) : K :=
   let nProbes := sMax s1 (sDiv kn.syncWin kn.syncTick)
-  let busyFrac := sMin (sQ 9 10)
-    (sAdd (sAdd (sAdd (sAdd rc.hostPauseRhoS rc.hostPauseRhoR) rc.linkPauseRho) rc.outageRho)
-      (sAdd rc.medStormRhoS rc.chStormRho))
-  let quietFrac := sMax (sQ 1 10) (sSub s1 busyFrac)
+  let busyFrac := sAdd (sAdd (sAdd (sAdd rc.hostPauseRhoS rc.hostPauseRhoR) rc.linkPauseRho)
+    rc.outageRho) (sAdd rc.medStormRhoS rc.chStormRho)
+  let quietFrac := sMax s0 (sSub s1 busyFrac)
   let nEff := sMax s1 (sMul quietFrac nProbes)
   let nOwn := sMax s1 (sMul quietFrac (sMul rc.ownJitRate kn.syncWin))
   let nTx := sMax s1 (sMul quietFrac (sMul rc.txJitRateS kn.syncWin))
@@ -776,7 +845,7 @@ def syncRmsUpper (kn : EvalKnobs K) (rc : LinkForecast K) : K :=
   let eMin := sAdd (sAdd ePkt eOwn) (sAdd eTxRx eBcn)
   let eDyn := sAdd rc.dynDirAmp rc.dynJmpScale
   let slopeErr := sAdd (sDiv (sMul (sQ 4 1) eMin) kn.syncWin)
-    (sDiv (sMul (sMul (sQ 2 1) rc.hostWanderAmp) kn.syncWin) (sQ 300 1))
+    (forecastWander rc.hostWanderAmp kn.syncWin)
   let eExtrap := sMul slopeErr kn.syncUpdatePeriod
   let eDev := sAdd (sDiv rc.devQuantStep (AlgScalar.sqrt (AlgScalar.ofNat (max 1 kn.devWin))))
     rc.devRepStd
@@ -837,8 +906,7 @@ def repairRisk (copy : Bool) (base rate slot scale lag slack : K) : K :=
 /-- Shared by the delivery and crossing forecasts. The jitter deadline
 is relative to the first attempt, including the wait for feedback. -/
 def packetMissForecast (dep : EvalDep K) (kn : EvalKnobs K) (rc : LinkForecast K) (hJ : K) : K :=
-  let jScale := sMax (sQ 1 1000000)
-    (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
+  let jScale := sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale)
   let exhaustion := macExhaustionK rc.macFailQuiet
   let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
   let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
@@ -865,9 +933,9 @@ def lateDeliveryAt (dep : EvalDep K) (kn : EvalKnobs K) (rc : LinkForecast K)
     let pLinkP := queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ
     let pOut := queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 hQ
     let pMed := queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
-      (sDiv hQ (sMax (sQ 1 100) rc.stormCoupS))
+      (sDiv hQ rc.stormCoupS)
     let pCh := queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
-      (sDiv hQ (sMax (sQ 1 100) rc.chCoup))
+      (sDiv hQ rc.chCoup)
     let pHol := mh2Tail rc.macHolRho rc.macHolM rc.macHolM hQ
     let pLoss := packetMissForecast dep kn rc hJ
     let pStormGate := sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))

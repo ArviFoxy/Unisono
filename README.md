@@ -55,11 +55,13 @@ The time between switches is exponential conditional on the application's
 own random switching rate.
 
 Hosts, directed links and the shared channel have independent switching
-clocks. A switch redraws the affected disturbance parameters conditional on
-persistent scores. A link can change its jitter scale while keeping its
-propagation floor. Clock and audio timelines continue. Controller forecasts
-use the supplied population law and local observations. They cannot read
-the simulated environment's realized draws.
+clocks. Their rates and the correlation times of the Gaussian processes
+have [separate population laws](docs/unified-world-audit.md). A switch
+redraws the affected disturbance parameters conditional on persistent
+scores. A link can change its jitter scale while keeping its propagation
+floor. Queued work, clocks and audio timelines continue. Controller
+forecasts use the supplied population law and local observations. They
+cannot read the simulated environment's realized draws.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification

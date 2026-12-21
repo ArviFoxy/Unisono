@@ -549,21 +549,19 @@ end NonCoxLoss
 
 section DeviceWanderTarget
 
-/-- **Full-prior `targetSwRate` exact expectation** (`= fpTargetSwRateMean ≈ 0.00275 / s`). -/
-theorem unified_targetSwRate_lintegral_eq :
+set_option linter.concreteInstances false in
+/-- Integrate the switch intensity over its lognormal hyperprior. -/
+theorem unified_targetSwRate_lintegral_eq [population : WorldPrior ℝ] :
     ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.targetSwRate (extractHyper θ)) ∂hyperMeasure
       = ENNReal.ofReal fpTargetSwRateMean := by
-  have hrew : ∀ θ : HyperSpace H R, ENNReal.ofReal (PathSample.targetSwRate (extractHyper θ))
-      = ENNReal.ofReal (1 / 600) * ENNReal.ofReal (Real.exp (1 * θ .swTargetRateG)) := fun θ => by
-    unfold PathSample.targetSwRate PathSample.logNorm
-    rw [← ENNReal.ofReal_mul (by norm_num)]
-    congr 1; change Real.exp (Real.log (1 / 600) + 1 * θ .swTargetRateG) = _
-    rw [Real.exp_add (Real.log _), Real.exp_log (by norm_num)]
-  simp_rw [hrew]
-  rw [lintegral_const_mul _ (by fun_prop),
-    lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp .swTargetRateG) 1,
-    ← ENNReal.ofReal_mul (by norm_num)]
-  congr 1; unfold fpTargetSwRateMean; norm_num
+  let law := population.targetSwitchRate
+  let f := fun z : ℝ => ENNReal.ofReal (Real.exp (Real.log law.median + law.logSd * z))
+  have hm : Measurable f := by unfold f; fun_prop
+  have hz : HasLaw (fun θ : HyperSpace H R => (θ .swTargetRateG : ℝ))
+      (gaussianReal 0 1) hyperMeasure := hasLaw_hyperCoord_fp .swTargetRateG
+  refine (hz.lintegral_comp hm.aemeasurable).trans ?_
+  simpa only [f, law, fpTargetSwRateMean, Nat.cast_one, one_mul, pow_one] using
+    logNorm_lintegral_pow_eq (Real.log law.median) law.logSd 1
 
 end DeviceWanderTarget
 

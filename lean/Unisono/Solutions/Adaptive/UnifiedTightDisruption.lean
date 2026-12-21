@@ -24,13 +24,11 @@ open MeasureTheory Finset Filter Topology ProbabilityTheory
 open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorld.PathSample
 open Unisono.Spec.UnifiedWorldKernel
-  (sQ maxClockLogRateK_eq)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Spec.Processes (Tame backlog)
 open Unisono.Spec.Streaming (fifoMax le_fifoMax)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (disruptionMoments disruptionRates
-  callbackMomentRatio callbackMomentRate disruptionRatesAt queueModulationRatio)
 open Unisono.Solutions.Adaptive.Unified
 
 open QueueModulation (ratio ratio_mem)
@@ -38,7 +36,9 @@ open QueueModulation (ratio ratio_mem)
 namespace Queue
 
 theorem queueModulationRatio_real : (queueModulationRatio : ℝ) = ratio := by
-  change Real.exp (((-63 : ℤ) : ℝ) / ((128 : ℕ) : ℝ)) = Real.exp (-63/128)
+  change Real.exp (((-1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) +
+    (1/2 / (((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))) * (1/2 / (((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))) /
+      (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))) = Real.exp (-63/128)
   norm_num
 
 def load : ℝ :=
@@ -47,19 +47,16 @@ def load : ℝ :=
 def jumps : ℝ :=
   fpHostPausedRate + fpLinkPausedRate + fpOutageRate + fpMediumStormRate + fpChannelStormRate
 
+set_option maxHeartbeats 800000 in
 theorem disruptionMoments_real :
     (disruptionMoments : ℝ × ℝ × ℝ) = (load, jumps, fpDevCbJitterPow4Mean) := by
-  have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
-  unfold disruptionMoments load jumps fpDevCbJitterPow4Mean
+  unfold load jumps fpDevCbJitterPow4Mean
   unfold fpHostPausedLoad fpLinkPausedLoad fpOutageLoad fpMediumStormLoad fpChannelStormLoad
     fpHostPausedRate fpLinkPausedRate fpOutageRate fpMediumStormRate fpChannelStormRate
-  simp only [h, Int.cast_ofNat, Int.cast_neg, Int.cast_one, Nat.cast_ofNat, Nat.cast_one]
-  change (1/4 * Real.exp (-959/200) + 1/2 * Real.exp (-197/50) + 1/2 * Real.exp (-98/25)
-      + 1/4 * Real.exp (-171/50) + 1/4 * Real.exp (-33/10),
-    875/6 * Real.exp (-1087/200) + 60/1 * Real.exp (-217/50) + 625/33 * Real.exp (-114/25)
-      + 125/9 * Real.exp (-203/50) + 395/63 * Real.exp (-193/50),
-    24/1 * (1/10000 * (1/10000) * (1/10000 * (1/10000))) * Real.exp (182/25)) = _
-  norm_num
+  norm_num +instances [disruptionMoments, queueMoments, callbackFourth, responseVariance,
+    squared, networkVariance, ProofPrior.law, proofPrior, s0, s1, sMul, sAdd, sSub, sDiv, sQ,
+    sExp, AlgScalar.mul, AlgScalar.add, AlgScalar.sub, AlgScalar.div, AlgScalar.one,
+    AlgScalar.ofFrac, WorldScalar.exp]
 
 private def normalizer : ℝ :=
   1 + 2 * (Real.sqrt (4/5) + Real.sqrt (2/5) + Real.sqrt (4/35))

@@ -157,6 +157,10 @@ def isClockDevDynCoord : DynCoord H R → Prop
   | .devLogRateG _ | .devWanderGP _ _ => True
   | _ => False
 
+section ClockLaw
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 theorem devTimeOf_clockDev_only (dep : Deployment H R) (x : Option (Fin R))
     {p₁ p₂ : UnifiedSpace H R} {t₀₁ t₀₂ a : Time}
     (hH : ∀ c, isClockDevHyperCoord c → p₁.1 c = p₂.1 c)
@@ -189,6 +193,8 @@ theorem captureAt_clockDev_only (dep : Deployment H R) (n : ℕ) {p₁ p₂ : Un
     PathSample.captureAt (extractHyper p₁.1) (extractDyn p₁.2) dep n
       = PathSample.captureAt (extractHyper p₂.1) (extractDyn p₂.2) dep n :=
   devTimeOf_clockDev_only dep none hH hD rfl
+
+end ClockLaw
 
 private theorem dp_measurable_hyperRegimeEval {Z : ℤ → HyperSpace H R → ℝ}
     (hZ : ∀ m, Measurable (Z m)) {M : UnifiedSpace H R → ℤ} (hM : Measurable M) :
@@ -1606,9 +1612,10 @@ theorem cellsLaw_dirac_one_regimeIdx_sub_lintegral {lam s t : ℝ} (hlam : 0 ≤
   simp only [NNReal.coe_one, one_mul, Real.coe_toNNReal _ (sub_nonneg.mpr hle)]
   congr 1; ring
 
-/-- **Full-prior target-regime switch count expectation
-(`unified_targetSw_count_lintegral_le`).** -/
-theorem unified_targetSw_count_lintegral_le {s t : Time} (hst : s ≤ t) :
+set_option linter.concreteInstances false in
+/-- Expected number of switches in a fixed interval, integrated over
+the Poisson process and its random rate. -/
+theorem unified_targetSw_count_lintegral_le [population : WorldPrior ℝ] {s t : Time} (hst : s ≤ t) :
     ∫⁻ p : UnifiedSpace H R,
         (((PathSample.targetRegime (extractHyper p.1) t
           - PathSample.targetRegime (extractHyper p.1) s).toNat : ℕ) : ℝ≥0∞) ∂unifiedMeasure
@@ -1633,7 +1640,8 @@ theorem unified_targetSw_count_lintegral_le {s t : Time} (hst : s ≤ t) :
   have hind : IndepFun (fun θ : HyperSpace H R => PathSample.targetSwRate (extractHyper θ))
       (fun θ : HyperSpace H R => θ .swTargetCells) hyperMeasure :=
     indepFun_hyper_of_disjoint (S := {.swTargetRateG}) (T := {.swTargetCells}) (by simp)
-      (f' := fun u => PathSample.logNorm (Real.log (1 / 600)) 1 (u ⟨.swTargetRateG, rfl⟩))
+      (f' := fun u => PathSample.logNorm (Real.log population.targetSwitchRate.median)
+        population.targetSwitchRate.logSd (u ⟨.swTargetRateG, rfl⟩))
       (g' := fun v => v ⟨.swTargetCells, rfl⟩)
       (fun _ => rfl) (fun _ => rfl) (by unfold PathSample.logNorm; fun_prop) (measurable_pi_apply _)
   have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.targetSwRate (extractHyper θ) := by

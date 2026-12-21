@@ -68,9 +68,14 @@ class WorldPrior (K : Type) where
   deviceCouplingWidth : K
   startupStd : K
   -- Switch rates in inverse seconds and correlation times in seconds
-  switchRate : Scale K
+  hostSwitchRate : Scale K
+  linkSwitchRate : Scale K
+  channelSwitchRate : Scale K
   targetSwitchRate : Scale K
-  modulationTime : Scale K
+  hostModulationTime : Scale K
+  linkModulationTime : Scale K
+  deviceModulationTime : Scale K
+  channelModulationTime : Scale K
   pairTime : Scale K
   target : Scale K
   -- Mixtures of interruption durations and conditional load logits
@@ -151,9 +156,12 @@ def WorldPrior.positiveInputs {K : Type} (p : WorldPrior K) : List K :=
   [p.sharedNetwork, p.privateNetwork, p.selfRtt, p.rtt.median, p.rtt.logSd, p.split.sd,
    p.nic.median, p.nic.logSd, p.nicSplitWidth, p.skew.median, p.skew.logSd, p.wander.median,
    p.wander.logSd, p.shortBand.median, p.shortBand.logSd, p.longBand.median, p.longBand.logSd,
-   p.offset.median, p.offset.logSd, p.deviceCouplingWidth, p.startupStd, p.switchRate.median,
-   p.switchRate.logSd, p.targetSwitchRate.median, p.targetSwitchRate.logSd, p.modulationTime.median,
-   p.modulationTime.logSd, p.pairTime.median, p.pairTime.logSd, p.target.median, p.target.logSd,
+   p.offset.median, p.offset.logSd, p.deviceCouplingWidth, p.startupStd,
+   p.hostSwitchRate.median, p.hostSwitchRate.logSd, p.linkSwitchRate.median, p.linkSwitchRate.logSd,
+   p.channelSwitchRate.median, p.channelSwitchRate.logSd, p.targetSwitchRate.median, p.targetSwitchRate.logSd,
+   p.hostModulationTime.median, p.hostModulationTime.logSd, p.linkModulationTime.median, p.linkModulationTime.logSd,
+   p.deviceModulationTime.median, p.deviceModulationTime.logSd, p.channelModulationTime.median, p.channelModulationTime.logSd,
+   p.pairTime.median, p.pairTime.logSd, p.target.median, p.target.logSd,
    p.osLoad.sd, p.mediumLoad.sd, p.linkLoad.sd, p.outageLoad.sd, p.lossLoad.sd, p.channelLoad.sd,
    p.loadModulationWidth, p.osPause.first, p.osPause.second, p.osPause.logSd, p.mediumStorm.first,
    p.mediumStorm.second, p.mediumStorm.logSd, p.linkPause.first, p.linkPause.second,
@@ -177,9 +185,32 @@ def WorldPrior.fractions {K : Type} (p : WorldPrior K) : List K :=
   [p.selfSpread, p.splitCap, p.nicShare, p.hostLoadCap, p.linkLoadCap, p.lossLoadCap,
    p.channelLoadCap, p.stallCap, p.beaconCap, p.failureCap, p.biasCap, p.outlierCap]
 
-/- Named independent standard normals selected at a regime change. The
+/- Names for continuous Gaussian drivers and regime-specific marks. The
 finite coordinate order is shared with the native sampler for seeded
 replays. A coordinate labels a physical quantity, never a network class. -/
+
+abbrev HostGP.count : Nat := 4
+abbrev HostGP := Fin HostGP.count
+abbrev HostGP.pause : HostGP := 0
+abbrev HostGP.storm : HostGP := 1
+abbrev HostGP.txJitter : HostGP := 2
+abbrev HostGP.rxJitter : HostGP := 3
+
+abbrev LinkGP.count : Nat := 7
+abbrev LinkGP := Fin LinkGP.count
+abbrev LinkGP.pause : LinkGP := 0
+abbrev LinkGP.outage : LinkGP := 1
+abbrev LinkGP.loss : LinkGP := 2
+abbrev LinkGP.direction : LinkGP := 3
+abbrev LinkGP.jitter : LinkGP := 4
+abbrev LinkGP.packet : LinkGP := 5
+abbrev LinkGP.failureAndDrop : LinkGP := 6
+
+abbrev DeviceGP.count : Nat := 3
+abbrev DeviceGP := Fin DeviceGP.count
+abbrev DeviceGP.callback : DeviceGP := 0
+abbrev DeviceGP.report : DeviceGP := 1
+abbrev DeviceGP.outlier : DeviceGP := 2
 
 abbrev HostDraw.count : Nat := 18
 abbrev HostDraw := Fin HostDraw.count

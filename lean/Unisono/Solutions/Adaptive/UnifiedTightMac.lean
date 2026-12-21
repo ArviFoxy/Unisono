@@ -23,8 +23,8 @@ open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.UnifiedWorld
 open Unisono.Solutions.Adaptive.Unified
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (densityLossCaps)
-open Unisono.Spec.UnifiedWorldKernel (sQ)
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
 private def mean : ℝ := -16 / 5 + 5 / 6
 private def variance : ℝ≥0 := ⟨17 / 4, by norm_num⟩
@@ -220,12 +220,12 @@ private theorem quiet_le_endpoint (i j h : H) (rel : UnifiedSpace H R → Time)
 theorem densityLossCaps_mac :
     (densityLossCaps Real.pi).2 =
       (3/5 : ℝ)^5 * (Real.exp (-29 / 120) / Real.sqrt (2 * Real.pi * (17/4)) / 2) := by
-  have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
   unfold densityLossCaps
-  simp only [h, Int.cast_ofNat, Int.cast_neg, Nat.cast_ofNat, Nat.cast_one]
-  change (3/5 : ℝ) * (3/5) * (3/5 * (3/5)) * (3/5) *
-    (Real.exp (-29/120) / Real.sqrt (2/1 * Real.pi * (17/4)) / (2/1)) = _
-  norm_num
+  norm_num +instances [macExhaustionK, retrySteps, quietExponent, quietVariance,
+    responseVariance, networkVariance, retryEnvelope, scalarPower, squared, ProofPrior.law, proofPrior,
+    s0, s1, sMul, sAdd, sDiv, sQ, sExp, AlgScalar.mul, AlgScalar.add, AlgScalar.div,
+    AlgScalar.one, AlgScalar.ofFrac, AlgScalar.ofNat, AlgScalar.abs, AlgScalar.sqrt, WorldScalar.exp]
+  ring
 
 /-- A measurable majorant for quiet MAC failure on the full network prior.
 No independence between the endpoint qualities or between consecutive

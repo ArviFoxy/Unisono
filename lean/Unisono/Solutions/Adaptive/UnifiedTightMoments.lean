@@ -3,7 +3,7 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
 public import Unisono.Solutions.Adaptive.UnifiedTightRttOrder
-public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
+public import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 public import Unisono.Spec.Models.ProofPriorReal
 
 open scoped Unisono.Spec.ProofPrior
@@ -988,53 +988,28 @@ theorem unified_baseRtt_trunc_xiNet_exp_le [DecidableEq H] {i j h : H} (hij : i 
       _ = ENNReal.ofReal (Real.exp (α ^ 2 / 2) * komatsuCdfHi ((a - (7 / 5) * α) / σ)) :=
             (ENNReal.ofReal_mul (Real.exp_pos _).le).symm
 
-/-- Exact closed-form full-prior second moment of `targetLatencyAt t` (`≈ 0.00319 s²`). -/
-def fpTargetLatSq : ℝ := (1 / 400) * Real.exp (2 * (7 / 20 : ℝ) ^ 2)
+section TargetMoment
 
-theorem fpTargetLatSq_nonneg : 0 ≤ fpTargetLatSq := by unfold fpTargetLatSq; positivity
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
 
-/-- **Exact full-prior `targetLatencyAt²` expectation (`unified_targetLatencyAt_sq_lintegral_eq`):**
-`∫⁻ p, ofReal ((targetLatencyAt (τ p))²) ∂unifiedMeasure = ofReal fpTargetLatSq`. -/
+/-- Second target moment in seconds squared, using the supplied mark law. -/
+def fpTargetLatSq : ℝ :=
+  Real.exp (2 * Real.log population.target.median + (2 * population.target.logSd) ^ 2 / 2)
+
+theorem fpTargetLatSq_nonneg : 0 ≤ fpTargetLatSq := (Real.exp_pos _).le
+
+/-- The sampling time may see regime changes but must ignore target marks. -/
 theorem unified_targetLatencyAt_sq_lintegral_eq {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ)
     (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam m, θ₁ c = θ₂ c) →
       τ (θ₁, ω) = τ (θ₂, ω)) :
     ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((PathSample.targetLatencyAt (extractHyper p.1) (τ p)) ^ 2) ∂unifiedMeasure
       = ENNReal.ofReal fpTargetLatSq := by
-  let M : UnifiedSpace H R → ℤ := fun p => PathSample.targetRegime (extractHyper p.1) (τ p)
-  have hM_m : Measurable M := fp_measurable_targetRegime hτ_m
-  have hrew : ∀ p : UnifiedSpace H R,
-      ENNReal.ofReal ((PathSample.targetLatencyAt (extractHyper p.1) (τ p)) ^ 2)
-        = ENNReal.ofReal (1 / 400)
-          * ENNReal.ofReal (Real.exp ((7 / 10 : ℝ) * p.1 (.targetRegimeParam (M p)))) := fun p => by
-    unfold PathSample.targetLatencyAt PathSample.logNorm M
-    dsimp only
-    have hEH : extractHyper p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) (τ p)))
-        = p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) (τ p))) := rfl
-    rw [hEH, ← ENNReal.ofReal_mul (by norm_num)]
-    congr 1
-    rw [← Real.exp_natCast_mul]; push_cast
-    have h1 : (2 : ℝ) * (Real.log (1 / 20 : ℝ) + (7 / 20 : ℝ) * p.1 (.targetRegimeParam
-          (PathSample.targetRegime (extractHyper p.1) (τ p))))
-        = Real.log (1 / 400 : ℝ) + (7 / 10 : ℝ) * p.1 (.targetRegimeParam
-          (PathSample.targetRegime (extractHyper p.1) (τ p))) := by
-      have hlog : (2 : ℝ) * Real.log (1 / 20 : ℝ) = Real.log (1 / 400 : ℝ) := by
-        rw [show (1 / 400 : ℝ) = (1 / 20 : ℝ) ^ (2 : ℕ) by norm_num, Real.log_pow]; norm_num
-      linarith
-    prior_values
-    rw [h1, Real.exp_add, Real.exp_log (by norm_num)]
-  simp_rw [hrew]
-  rw [lintegral_unified_regimeExp_eq (c := fun m => .targetRegimeParam m)
-    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
-    measurable_const hM_m
-    (fun m θ₁ θ₂ ω hne' => by
-      have hM_eq : M (θ₁, ω) = M (θ₂, ω) := by
-        unfold M PathSample.targetRegime PathSample.targetSwRate extractHyper extractHyperCoord
-        dsimp only
-        rw [hne' .swTargetCells (by simp), hne' .swTargetRateG (by simp), hτ_noG m θ₁ θ₂ ω hne']
-      exact Prod.ext rfl hM_eq) (7 / 10),
-    lintegral_const, measure_univ, mul_one, ← ENNReal.ofReal_mul (by norm_num)]
-  congr 1; unfold fpTargetLatSq; congr 2; ring
+  simpa only [Nat.cast_ofNat, fpTargetLatSq] using
+    Unisono.Solutions.Adaptive.Unified.targetMoment_at hτ_m hτ_noG 2
+
+end TargetMoment
 
 end KomatsuRttAndTruncAsym
 
