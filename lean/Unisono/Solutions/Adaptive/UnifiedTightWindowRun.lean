@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowScore
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Delivery comparisons at actual sender transitions

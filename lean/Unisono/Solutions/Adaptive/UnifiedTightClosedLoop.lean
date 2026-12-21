@@ -3,6 +3,9 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Closed-Loop Telescoping Missed-Sample Bound & Deterministic RTT-Floor Invariant (`UnifiedTightClosedLoop`)

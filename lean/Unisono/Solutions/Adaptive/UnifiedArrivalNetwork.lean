@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Earliest possible network observation
@@ -97,7 +100,7 @@ theorem beaconRelease_le (i j : H) {x y : Time} (h : x ≤ y) :
     unfold beaconWait
     rw [heq]
     refine beacon_mono _ (logNorm_pos _ _ _) ?_ ?_ h
-    · exact mul_nonneg (by norm_num) (sigmoid_pos _).le
+    · exact mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le
     · exact (mul_le_of_le_one_right (by norm_num : (0 : ℝ) ≤ 9/10)
         (sigmoid_lt_one _).le).trans (by norm_num)
   next => exact h.trans hy
@@ -146,22 +149,22 @@ private theorem index_mono {sw count : Time → ℝ} {lam : ℝ} {rate : ℤ →
 def txMark (θ : HyperPaths H R) (ω : DynPaths H R) (i : H) : DelayMark ℝ where
   regime := hostRegime θ i
   index t := ⌊ω (.txJitCount i) (cumIntensity (θ (.swHostCells i)) (hostSwRate θ i) (txJitRate θ i) t)⌋
-  scale k := txJitScaleK (xiNet θ i) (θ (.hostRegimeParam i 11 k))
-  volatility k := jitVolK (θ (.hostRegimeParam i 12 k))
+  scale k := txJitScaleK (xiNet θ i) (θ (.hostRegimeParam i HostDraw.txScale k))
+  volatility k := jitVolK (θ (.hostRegimeParam i HostDraw.txVolatility k))
   value k := ω (.txJitExp i k)
 
 def rxMark (θ : HyperPaths H R) (ω : DynPaths H R) (j : H) : DelayMark ℝ where
   regime := hostRegime θ j
   index t := ⌊ω (.rxJitCount j) (cumIntensity (θ (.swHostCells j)) (hostSwRate θ j) (rxJitRate θ j) t)⌋
-  scale k := txJitScaleK (xiNet θ j) (θ (.hostRegimeParam j 14 k))
-  volatility k := jitVolK (θ (.hostRegimeParam j 15 k))
+  scale k := txJitScaleK (xiNet θ j) (θ (.hostRegimeParam j HostDraw.rxScale k))
+  volatility k := jitVolK (θ (.hostRegimeParam j HostDraw.rxVolatility k))
   value k := ω (.rxJitExp j k)
 
 def routeMark (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : DelayMark ℝ where
   regime := linkRegime θ i j
   index t := ⌊ω (.routeJumpCount i j) (cumIntensity (θ (.swLinkCells i j)) (linkSwRate θ i j)
     (routeJumpRate θ i j) t)⌋
-  scale k := dynBaseJmpScaleK (xiPairNet θ i j) (θ (.linkRegimeParam i j 18 k))
+  scale k := dynBaseJmpScaleK (xiPairNet θ i j) (θ (.linkRegimeParam i j LinkDraw.routeJump k))
   volatility _ := 0
   value k := ω (.routeJumpExp i j k)
 
@@ -169,8 +172,8 @@ def linkMark (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : DelayMark ℝ
   regime := linkRegime θ i j
   index t := ⌊ω (.ownJitCount i j) (cumIntensity (θ (.swLinkCells i j)) (linkSwRate θ i j)
     (ownJitRate θ i j) t)⌋
-  scale k := ownJitScaleK (xiPairNet θ i j) (θ (.linkRegimeParam i j 20 k))
-  volatility k := jitVolK (θ (.linkRegimeParam i j 21 k))
+  scale k := ownJitScaleK (xiPairNet θ i j) (θ (.linkRegimeParam i j LinkDraw.jitterScale k))
+  volatility k := jitVolK (θ (.linkRegimeParam i j LinkDraw.jitterVolatility k))
   value k := ω (.ownJitExp i j k)
 
 def pathDelays (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : PathDelays ℝ :=
@@ -181,25 +184,21 @@ private theorem frac_eq (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : 
 private theorem vol_eq (x : ℝ) : jitVolK x = sigmoid (-1 / 2 + 1 / 2 * x) := by
   unfold jitVolK
   rw [sigmoidK_eq]
-  simp only [frac_eq, Int.cast_neg, Int.cast_one, Nat.cast_ofNat]
   rfl
 
 private theorem host_scale (x y : ℝ) :
     txJitScaleK x y = logNorm (Real.log (8 / 100000) + 8 / 5 * x) (7 / 20) y := by
   unfold txJitScaleK
-  simp only [frac_eq, Int.cast_ofNat, Nat.cast_ofNat]
   rfl
 
 private theorem link_scale (x y : ℝ) :
     ownJitScaleK x y = logNorm (Real.log (1 / 10000) + 8 / 5 * x) (7 / 20) y := by
   unfold ownJitScaleK
-  simp only [frac_eq, Int.cast_one, Int.cast_ofNat, Nat.cast_ofNat]
   rfl
 
 private theorem route_scale (x y : ℝ) :
     dynBaseJmpScaleK x y = logNorm (Real.log (4 / 100000) + 8 / 5 * x) (7 / 20) y := by
   unfold dynBaseJmpScaleK
-  simp only [frac_eq, Int.cast_ofNat, Nat.cast_ofNat]
   rfl
 
 private theorem route_min (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (t u : ℝ) :
@@ -336,14 +335,13 @@ def stormWitness (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) :=
   stormTransmit (backlog (mediumStorm θ ω i)) (backlog (channelStorm θ ω))
     (baseSplit θ ω i dep.sender * baseRtt θ i dep.sender)
     (hostRegime θ i) (linkRegime θ i j)
-    (fun t => stormCouplingK (xiNet θ i) (θ (.hostRegimeParam i 16 (hostRegime θ i t))) 0)
-    (fun t => channelCouplingK (xiPairNet θ i j) (θ (.linkRegimeParam i j 24 (linkRegime θ i j t))) 0)
+    (fun t => stormCouplingK (xiNet θ i) (θ (.hostRegimeParam i HostDraw.stormCoupling (hostRegime θ i t))) 0)
+    (fun t => channelCouplingK (xiPairNet θ i j) (θ (.linkRegimeParam i j LinkDraw.channelCoupling (linkRegime θ i j t))) 0)
 
 private theorem unmodulated (x p : ℝ) :
     stormCouplingK x p 0 = sigmoid (-5/2 + 5/2*x + 2/5*p) := by
   unfold stormCouplingK
   rw [sigmoidK_eq]
-  simp only [frac_eq, Int.cast_neg, Int.cast_ofNat, Nat.cast_ofNat, Int.cast_one]
   change sigmoid (-5/2 + 5/2*x + 2/5*p) * Real.exp (1/5 * Real.tanh 0) = _
   rw [Real.tanh_zero, mul_zero, Real.exp_zero, mul_one]
 
@@ -386,7 +384,7 @@ private theorem stormWitness_le (i j : H) {l x w s : Time}
     change l + off + backlog c (l+off) ≤ lv + off + backlog c ct at hh
     linarith only [hh, hv]
   have host := share_covers (hostRegime θ i)
-    (fun t => stormCouplingK (xiNet θ i) (θ (.hostRegimeParam i 16 (hostRegime θ i t))) 0)
+    (fun t => stormCouplingK (xiNet θ i) (θ (.hostRegimeParam i HostDraw.stormCoupling (hostRegime θ i t))) 0)
     (w := w) (rate := stormCouplingAt θ i lv)
     (regimeIdx_mono (reg.swHost_mono i) (logNorm_pos _ _ _).le) hl hv hm
     (by rw [unmodulated]; exact (sigmoid_pos _).le)
@@ -395,7 +393,7 @@ private theorem stormWitness_le (i j : H) {l x w s : Time}
   have channel_eq (ξ v : ℝ) : channelCouplingK ξ v 0 =
       sigmoid (-5/2 + 5/2*ξ + 2/5*v) := unmodulated _ _
   have link := share_covers (linkRegime θ i j)
-    (fun t => channelCouplingK (xiPairNet θ i j) (θ (.linkRegimeParam i j 24 (linkRegime θ i j t))) 0)
+    (fun t => channelCouplingK (xiPairNet θ i j) (θ (.linkRegimeParam i j LinkDraw.channelCoupling (linkRegime θ i j t))) 0)
     (w := w) (rate := channelCouplingAt θ i j rel ct)
     (regimeIdx_mono (reg.swLink_mono i j) (logNorm_pos _ _ _).le) hx ht hc
     (by rw [channel_eq]; exact (sigmoid_pos _).le)

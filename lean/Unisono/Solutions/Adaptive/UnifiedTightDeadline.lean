@@ -5,6 +5,9 @@ public import Unisono.Solutions.Adaptive.UnifiedTightAlgorithm
 public import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightMissed
 public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Tight Non-Zeno Progress, Guard Extraction, Lockstep Resume & Synced Playout Bounds

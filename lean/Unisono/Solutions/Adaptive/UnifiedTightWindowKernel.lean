@@ -19,7 +19,7 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Tight
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
-variable {K H : Type} {R : Nat} [WorldScalar K]
+variable {K H : Type} {R : Nat} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K]
 
 /-- A large raw step moves at least one speaker outside the smooth gate.
 There is no transition on the first decision. -/
@@ -153,7 +153,7 @@ def residualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
 /-- Target changes per nominal source second. The lognormal expectation
 uses the unit Gaussian moment and the slowest physical capture clock. -/
 def targetRevisionRate : K :=
-  sMul (sExp maxClockLogRateK) (swRateTargetK (sQ 1 2))
+  sMul (sExp maxClockLogRateK) (swRateTargetK (sDiv prior.targetSwitchRate.logSd (sQ 2 1)))
 
 /-- The single startup review contributes only to the finite prefix.
 All subsequent revisions need a completed round or a changed target. -/

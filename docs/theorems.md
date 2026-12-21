@@ -13,7 +13,16 @@ nothing about the numerical size of a bound.
 ### World and cost
 
 The [world definition](../lean/Unisono/Spec/Models/UnifiedWorld.lean)
-maps a deployment and a draw from `unifiedMeasure` to event timelines.
+maps a deployment, a [population law](../lean/Unisono/Spec/Models/WorldPrior.lean)
+and a draw from `unifiedMeasure` to event timelines. The measure supplies
+standardized innovations. The law supplies their physical transforms.
+`TimingSupport` checks the domain of those transforms.
+The kernel equalities and the active target moment identity accept a
+supplied law. Files opening the scope
+[`Unisono.Spec.ProofPrior`](../lean/Unisono/Spec/Models/ProofPriorReal.lean)
+specialize numerical results to the recorded inputs unless a declaration
+binds a separate law. Integrating over every draw from one population
+does not establish the same numerical estimate for other populations.
 `World` is the type of a realized trajectory. The mathematical
 [processes](../lean/Unisono/Spec/Processes) supply clock, episode, backlog,
 and probability lemmas for the construction. They define no extra deployments.
@@ -32,7 +41,8 @@ competitor's expected long-run cost and average expected cost, plus a margin.
 defines `unifiedTightSolution` from the
 [shared host step](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean).
 The controller has access to local observations and the public deployment
-contract. Its delivery forecast estimates link conditions from measurements.
+contract. Its delivery forecast uses the public population law and estimates link
+conditions from local observations.
 That forecast is a decision input. The actual disturbances come from
 `UnifiedWorld`.
 
@@ -90,7 +100,7 @@ For the **long-run** comparison, score through $n-D$ and divide by $n$.
 The fixed delay leaves the limiting upper rate unchanged and the displayed
 allowance tends to zero. This is why $B(n)$ decisions suffice in
 `excess_le_prefix_forecasts`. A single finite score still needs its
-boundary allowance. Use `unified-eval --warm 0` to inspect both cutoffs.
+boundary allowance. Use `unified-eval --proof-prior --warm 0` to inspect both cutoffs.
 
 ## 2. Supplementary analytical results
 

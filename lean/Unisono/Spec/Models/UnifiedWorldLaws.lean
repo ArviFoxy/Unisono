@@ -3,6 +3,9 @@ module
 public import Unisono.Spec.Models.UnifiedWorld
 public import Unisono.Spec.Processes.MeasurableDelay
 public import Mathlib.MeasureTheory.Function.JacobianOneDim
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Foundational probability, tameness, non-degeneracy, and moment laws for `UnifiedWorld`
@@ -73,7 +76,7 @@ theorem measurable_extractHyperCoord (c : HyperCoord H R) :
   cases c with
   | swHostCells _ | swLinkCells _ _ | swChannelCells | swTargetCells =>
       exact measurable_pausedPath_pi
-  | hostModGP _ _ | linkModGP _ _ _ | pairModGP _ | devModGP _ _ | chModGP | targetModGP =>
+  | hostModGP _ _ | linkModGP _ _ _ | pairModGP _ | devModGP _ _ | chModGP =>
       exact measurable_stationaryPath 1 1
   | _ => exact measurable_id
 
@@ -2020,7 +2023,7 @@ private theorem measurable_hostBlockLoad (h : H) (m : ℤ) (k : Fin 2) :
 
 private theorem hostBlockLoad_pos (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
     0 < PathSample.hostBlockLoad θ h m t k :=
-  mul_pos (by norm_num) (softmaxLoad_pos _ k)
+  mul_pos (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ k)
 
 private theorem hostBlockLoad_le_half (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
     PathSample.hostBlockLoad θ h m t k ≤ 1 / 2 := by
@@ -2030,6 +2033,7 @@ private theorem hostBlockLoad_le_half (θ : HyperPaths H R) (h : H) (m : ℤ) (t
       + sigmoid ((1 / 2) * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP θ h 0 t)
     else (-65 / 10 + 2 * PathSample.xiNet θ h + (2 / 5) * θ (.hostRegimeParam h 2 m))
       + sigmoid ((1 / 2) * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP θ h 1 t)) k
+  prior_values
   linarith
 
 private theorem continuous_linkBlockLoad (i j : H) (θ : HyperSpace H R) (m : ℤ) (k : Fin 2) :
@@ -2083,7 +2087,7 @@ private theorem measurable_linkBlockLoad (i j : H) (m : ℤ) (k : Fin 2) :
 
 private theorem linkBlockLoad_pos (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) :
     0 < PathSample.linkBlockLoad θ i j m t k :=
-  mul_pos (by norm_num) (softmaxLoad_pos _ k)
+  mul_pos (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ k)
 
 private theorem linkBlockLoad_le_half (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time)
     (k : Fin 2) : PathSample.linkBlockLoad θ i j m t k ≤ 1 / 2 := by
@@ -2095,6 +2099,7 @@ private theorem linkBlockLoad_le_half (θ : HyperPaths H R) (i j : H) (m : ℤ) 
     else (-7 + 2 * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 2 m))
       + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m)) * Real.tanh (PathSample.linkGP θ i j 1 t))
     k
+  prior_values
   linarith
 
 private theorem iIndepFun_dynCells_pair {idx : Fin 2 → ℤ → DynCoord H R}
@@ -2279,6 +2284,7 @@ theorem mediumStormRaw_ae_tame_and_eq (h : H) :
       intro θ
       unfold PathSample.hostStormMean₁ PathSample.hostStormMean₂ PathSample.logNorm
       dsimp only [A, extractHyper, extractHyperCoord, id]
+      prior_values
       rw [← Real.exp_add, ← Real.exp_add]
       congr 1 <;> congr 1 <;> ring
     simp_rw [heq]
@@ -2381,6 +2387,7 @@ theorem linkPausedRaw_ae_tame_and_eq (i j : H) :
       intro θ
       unfold PathSample.linkPauseMean₁ PathSample.linkPauseMean₂ PathSample.logNorm
       dsimp only [A, extractHyper, extractHyperCoord, id]
+      prior_values
       rw [← Real.exp_add, ← Real.exp_add]
       congr 1 <;> congr 1 <;> ring
     simp_rw [heq]
@@ -2485,6 +2492,7 @@ theorem outageRaw_ae_tame_and_eq (i j : H) :
       intro θ
       unfold PathSample.outageMean₁ PathSample.outageMean₂ PathSample.logNorm
       dsimp only [A, extractHyper, extractHyperCoord, id]
+      prior_values
       rw [← Real.exp_add, ← Real.exp_add]
       congr 1 <;> congr 1 <;> ring
     simp_rw [heq]
@@ -2974,6 +2982,7 @@ theorem lintegral_baseRtt_lt_top [DecidableEq H] (i j : H) :
       dsimp only [extractHyper, extractHyperCoord, id]
       rw [← Real.exp_add, ← Real.exp_add, ← Real.exp_add]
       congr 1; ring
+    prior_values
     simp_rw [hrew]
     refine lintegral_ofReal_mul_lt_top ?_ ?_ ?_
     · show Measurable fun θ : HyperSpace H R =>
@@ -3036,12 +3045,12 @@ theorem add_beaconWait_strictMono_within_regime (θ : HyperPaths H R) (ω : DynP
   set a := PathSample.beaconAmp θ i j (PathSample.linkRegime θ i j t₁)
   set φ := ω (.linkBeaconPhaseU i j)
   have hT : 0 < T := PathSample.logNorm_pos _ _ _
-  have ha0 : 0 < a := mul_pos (by norm_num) (sigmoid_pos _)
+  have ha0 : 0 < a := mul_pos (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _)
   have ha1 : a < 1 := by
     have hs : sigmoid (-12 + 4 * PathSample.xiPairNet θ i j
         + (2 / 5) * θ (.linkBeaconAmpParam i j (PathSample.linkRegime θ i j t₁))) < 1 :=
       sigmoid_lt_one _
-    unfold a PathSample.beaconAmp; linarith
+    unfold a PathSample.beaconAmp; prior_values; linarith
   have hxlt : t₁ / T + φ < t₂ / T + φ := by linarith [div_lt_div_of_pos_right hlt hT]
   have hfl : ⌊t₁ / T + φ⌋ ≤ ⌊t₂ / T + φ⌋ := Int.floor_mono hxlt.le
   have hdiff : Int.fract (t₂ / T + φ) - Int.fract (t₁ / T + φ) ≤ (t₂ - t₁) / T := by
@@ -3059,9 +3068,9 @@ theorem measurable_targetLatencyAt (t : Time) :
     Measurable fun p : UnifiedSpace H R => PathSample.targetLatencyAt (extractHyper p.1) t := by
   have hreg := measurable_targetRegime (H := H) (R := R) t
   let F : ℤ × HyperSpace H R → ℝ := fun q =>
-    PathSample.logNorm (Real.log (1 / 20)) (7 / 20) (q.2 (.targetRegimeParam 0 q.1))
+    PathSample.logNorm (Real.log (1 / 20)) (7 / 20) (q.2 (.targetRegimeParam q.1))
   have hF : Measurable F := measurable_from_prod_countable_right fun m =>
-    (((measurable_pi_apply (HyperCoord.targetRegimeParam 0 m)).const_mul
+    (((measurable_pi_apply (HyperCoord.targetRegimeParam m)).const_mul
       (7 / 20)).const_add _).exp
   have hcomp : (fun p : UnifiedSpace H R => PathSample.targetLatencyAt (extractHyper p.1) t)
       = (F ∘ fun θ : HyperSpace H R => (PathSample.targetRegime (extractHyper θ) t, θ))
@@ -3076,7 +3085,7 @@ theorem lintegral_targetLatencyAt_lt_top (t : Time) :
       ENNReal.ofReal (PathSample.targetLatencyAt (extractHyper p.1) t)
         ≤ ENNReal.ofReal (Real.exp (1 / 2))
           * ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-              (p.1 (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper p.1) t)))) := by
+              (p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) t)))) := by
     intro p
     set m := PathSample.targetRegime (extractHyper p.1) t
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le]
@@ -3084,31 +3093,32 @@ theorem lintegral_targetLatencyAt_lt_top (t : Time) :
     unfold PathSample.targetLatencyAt
     dsimp only [extractHyper, extractHyperCoord, id]
     have hbase := (PathSample.logNorm_pos (Real.log (1 / 20)) (7 / 20)
-      (p.1 (.targetRegimeParam 0 m))).le
+      (p.1 (.targetRegimeParam m))).le
     have he1 : (1 : ℝ) ≤ Real.exp (1 / 2) := Real.one_le_exp (by norm_num)
+    prior_values
     nlinarith
   refine lt_of_le_of_lt (lintegral_mono hle) ?_
   have hreg_m := measurable_targetRegime (H := H) (R := R) t
   have hbase_m : Measurable fun θ : HyperSpace H R =>
       ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-        (θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t)))) := by
+        (θ (.targetRegimeParam (PathSample.targetRegime (extractHyper θ) t)))) := by
     let F : ℤ × HyperSpace H R → ℝ≥0∞ := fun q =>
       ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-        (q.2 (.targetRegimeParam 0 q.1)))
+        (q.2 (.targetRegimeParam q.1)))
     have hF : Measurable F := measurable_from_prod_countable_right fun m =>
       ENNReal.measurable_ofReal.comp
-        ((((measurable_pi_apply (HyperCoord.targetRegimeParam 0 m)).const_mul
+        ((((measurable_pi_apply (HyperCoord.targetRegimeParam m)).const_mul
           (7 / 20)).const_add _).exp)
     have hcomp : (fun θ : HyperSpace H R =>
           ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-            (θ (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper θ) t)))))
+            (θ (.targetRegimeParam (PathSample.targetRegime (extractHyper θ) t)))))
         = F ∘ fun θ => (PathSample.targetRegime (extractHyper θ) t, θ) := rfl
     rw [hcomp]
     exact hF.comp (hreg_m.prodMk measurable_id)
   have hpm : Measurable fun p : UnifiedSpace H R =>
       ENNReal.ofReal (Real.exp (1 / 2))
         * ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-            (p.1 (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper p.1) t)))) :=
+            (p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) t)))) :=
     measurable_const.mul (hbase_m.comp measurable_fst)
   unfold unifiedMeasure
   rw [lintegral_prod _ hpm.aemeasurable]
@@ -3128,15 +3138,15 @@ theorem lintegral_targetLatencyAt_lt_top (t : Time) :
       (((measurable_swEval .swTargetRateG trivial).const_mul 1).const_add _).exp).comp
       (measurable_id.prodMk measurable_const))
     (f := fun m θ => ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-      (θ (.targetRegimeParam 0 m))))
+      (θ (.targetRegimeParam m))))
     (f' := fun m s => ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-      (nonSwEval (.targetRegimeParam 0 m) (by simp [isSwitchCoord]) s)))
+      (nonSwEval (.targetRegimeParam m) (by simp [isSwitchCoord]) s)))
     (fun _ _ => rfl)
-    (fun m => ENNReal.measurable_ofReal.comp ((((measurable_nonSwEval (.targetRegimeParam 0 m)
+    (fun m => ENNReal.measurable_ofReal.comp ((((measurable_nonSwEval (.targetRegimeParam m)
       (by simp [isSwitchCoord])).const_mul (7 / 20)).const_add _).exp))
     fun m => le_of_eq (by
       simpa [C, PathSample.logNorm] using
-        lintegral_logNorm_hasLaw_pow_eq (hasLaw_hyperEval (.targetRegimeParam 0 m))
+        lintegral_logNorm_hasLaw_pow_eq (hasLaw_hyperEval (.targetRegimeParam m))
           (Real.log (1 / 20)) (7 / 20) 1)
 
 theorem integrable_targetLatencyAt (t : Time) :
@@ -3231,6 +3241,7 @@ theorem lintegral_pktJitter_lt_top (i j : H) (t : Time) (q : ℕ) :
     have hlv : 0 ≤ max (0 : ℝ) (p.2 (.pktJitExp i j q)) := le_max_left _ _
     have h1 := mul_le_mul_of_nonneg_left hexp hsc
     have h2 := mul_le_mul_of_nonneg_right h1 hlv
+    prior_values
     linarith
   refine lt_of_le_of_lt (lintegral_mono hle) ?_
   have hreg_m := measurable_linkRegime (H := H) (R := R) i j t
@@ -3419,6 +3430,7 @@ theorem lintegral_devCbJitter_lt_top (dep : Deployment H R) (x : Option (Fin R))
     have h2 := mul_le_mul_of_nonneg_right h1 hlv
     have hm_eq : PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) t = m := rfl
     rw [hm_eq]
+    prior_values
     linarith
   refine lt_of_le_of_lt (lintegral_mono hle) ?_
   have hreg_m := measurable_hostRegime (H := H) (R := R) h t

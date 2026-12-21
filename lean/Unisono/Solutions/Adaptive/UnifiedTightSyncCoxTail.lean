@@ -3,6 +3,9 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncDelay
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorCoxTail
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Sharp Compound-Poisson Tails, Cox Dirty-Slot Convolution & 11-Queue Quiet-Slot Bounds (`UnifiedTightSyncCoxTail`)

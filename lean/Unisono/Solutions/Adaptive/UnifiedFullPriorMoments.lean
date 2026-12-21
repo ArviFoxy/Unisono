@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedIntensity
 public import Unisono.Solutions.Adaptive.UnifiedRegimeIntegrals
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -95,7 +98,7 @@ theorem lintegral_exp_xiNet (h : H) (a : ℝ) :
         = ENNReal.ofReal (Real.exp ((4 / 5 * a) * θ .xiGlobalNet))
           * ENNReal.ofReal (Real.exp ((3 / 5 * a) * θ (.xiHostNet h))) := fun θ => by
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
-    congr 2; unfold PathSample.xiNet extractHyper extractHyperCoord; simp only [id_eq]; ring
+    congr 2; unfold PathSample.xiNet extractHyper extractHyperCoord; simp only [id_eq]; prior_values; ring
   simp_rw [hrew]
   have hind : IndepFun
       (fun θ : HyperSpace H R => ENNReal.ofReal (Real.exp ((4 / 5 * a) * θ .xiGlobalNet)))

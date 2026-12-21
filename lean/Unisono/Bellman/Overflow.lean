@@ -4,6 +4,9 @@ public import Unisono.Bellman.Output
 import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Removing the clipping remainder
@@ -41,7 +44,7 @@ local notation "P" => Real.exp maxClockLogRate / dep.rate
 Neither reads the target marks, even after regime switches. -/
 theorem targetMoment_capture (i n : ℕ) :
     (∫⁻ ω, ENNReal.ofReal ((unifiedWorld dep ω).target i ^ n) ∂unifiedMeasure) =
-      ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log (1 / 20) + (n * (7 / 20 : ℝ)) ^ 2 / 2)) := by
+      ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log ProofPrior.law.target.median + (n * ProofPrior.law.target.logSd) ^ 2 / 2)) := by
   refine targetMoment_at ((unifiedWorld_measurableWorld dep).capture i) ?_ n
   intro m θ₁ θ₂ ω h
   refine captureAt_clockDev_only dep i (p₁ := (θ₁,ω)) (p₂ := (θ₂,ω)) ?_ (fun _ _ => rfl)
@@ -52,8 +55,8 @@ theorem targetFourth_capture (i : ℕ) :
     (∫⁻ ω, ENNReal.ofReal ((unifiedWorld dep ω).target i ^ 4) ∂unifiedMeasure) =
       ENNReal.ofReal targetFourth := by
   rw [targetMoment_capture]
-  let σ : ℝ := ((7 : ℤ) : ℝ) / ((20 : ℕ) : ℝ)
-  let x := Real.exp (Real.log (((1 : ℤ) : ℝ) / ((20 : ℕ) : ℝ)) + σ * ((1 + 1) * σ))
+  let σ := ProofPrior.law.target.logSd
+  let x := Real.exp (Real.log ProofPrior.law.target.median + σ * ((1 + 1) * σ))
   change _ = ENNReal.ofReal (x * x * (x * x))
   unfold x σ
   simp only [← Real.exp_add]
@@ -245,8 +248,9 @@ local notation "U" => overflowTail dep.rate C z
 omit [DecidableEq H] in
 private theorem early_nonneg : 0 ≤ Q := by
   have hr := dep.rate_pos
+  have hs := ProofPrior.timing.positive ProofPrior.law.startupStd (by simp [WorldPrior.positiveInputs])
   change 0 ≤ dep.rate * Real.exp maxClockLogRateK *
-    ((((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) *
+    (ProofPrior.law.startupStd *
       (1 / Real.sqrt ((((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)) * Real.pi))) + 1
   positivity
 

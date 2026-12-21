@@ -3,6 +3,9 @@ module
 public import Unisono.Bellman.Forecast
 public import Unisono.Solutions.Adaptive.UnifiedTightDrain
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # A finite cutoff for decisions that can affect a scored prefix

@@ -4,6 +4,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
 public import Unisono.Solutions.Adaptive.UnifiedTightRttOrder
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Sharpened Komatsu Tails, Full-Prior `L²` Moments & Sample-Path Lindley Busy Fractions (`UnifiedTightMoments`)
@@ -204,7 +207,7 @@ theorem unified_baseRtt_gt_prob_komatsu_le [DecidableEq H] (i j : H) {B : ℝ} (
     · subst hij
       have hemp : {θ : HyperSpace H R | B < PathSample.baseRtt (extractHyper θ) i i} = ∅ := by
         ext θ; simp only [Set.mem_ofPred_eq, Set.mem_empty_iff_false, iff_false, not_lt]
-        unfold PathSample.baseRtt; rw [dite_eq_left rfl]; linarith
+        unfold PathSample.baseRtt; rw [dite_eq_left rfl]; prior_values; linarith
       rw [hemp, measure_empty]; exact zero_le
     · set z := pairOf i j hij
       have hlin_tail : ∀ h : H,
@@ -342,6 +345,7 @@ theorem baseRtt_max_private [DecidableEq H] {i j : H} (hij : i ≠ j) (θ : Hype
         21 / 25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j))) := by
   let z := pairOf i j hij
   unfold PathSample.baseRtt PathSample.logNorm
+  prior_values
   rw [dite_eq_right hij, ← Real.exp_log (by norm_num : (0 : ℝ) < 1 / 1000), ← Real.exp_add,
     Real.log_exp]
   change Real.exp (Real.log (1 / 1000) + 7 / 5 *
@@ -700,7 +704,7 @@ theorem unified_staticAsym_sq_trunc_lintegral_le [DecidableEq H] (i j : H) (B : 
                 (PathSample.xiPairNet (extractHyper p.1) i j
                   + 2 / 5 * extractHyper p.1 (.xiPairRoute (pairOf i j hij)))
                 + 3 / 10 * extractHyper p.1 (.pairSplitSpreadG (pairOf i j hij)))
-              linarith
+              prior_values; linarith
             have hpos := PathSample.splitSpread_pos (extractHyper p.1) i j
             have hED : (extractDyn p.2) (.pairSplitG (pairOf i j hij)) = p.2 (.pairSplitG (pairOf i j hij)) := rfl
             rw [hED]
@@ -896,6 +900,7 @@ theorem unified_baseRtt_trunc_xiNet_exp_le [DecidableEq H] {i j h : H} (hij : i 
           have hEH_r : extractHyper θ (.xiPairRoute (pairOf i j hij)) = θ (.xiPairRoute z) := rfl
           have hEH_b : extractHyper θ (.pairBaseRttG (pairOf i j hij)) = θ (.pairBaseRttG z) := rfl
           rw [hEH_r, hEH_b] at h1
+          dsimp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior] at h1
           dsimp only [Y]; linarith
         rw [Set.indicator_of_mem (show (X θ, Y θ) ∈ {q : ℝ × ℝ | (7 / 5 : ℝ) * q.1 + q.2 ≤ a} from hlin)]
       · rw [Set.indicator_of_notMem hp]; exact zero_le
@@ -991,7 +996,7 @@ theorem fpTargetLatSq_nonneg : 0 ≤ fpTargetLatSq := by unfold fpTargetLatSq; p
 /-- **Exact full-prior `targetLatencyAt²` expectation (`unified_targetLatencyAt_sq_lintegral_eq`):**
 `∫⁻ p, ofReal ((targetLatencyAt (τ p))²) ∂unifiedMeasure = ofReal fpTargetLatSq`. -/
 theorem unified_targetLatencyAt_sq_lintegral_eq {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ)
-    (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam 0 m, θ₁ c = θ₂ c) →
+    (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam m, θ₁ c = θ₂ c) →
       τ (θ₁, ω) = τ (θ₂, ω)) :
     ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((PathSample.targetLatencyAt (extractHyper p.1) (τ p)) ^ 2) ∂unifiedMeasure
@@ -1001,24 +1006,25 @@ theorem unified_targetLatencyAt_sq_lintegral_eq {τ : UnifiedSpace H R → Time}
   have hrew : ∀ p : UnifiedSpace H R,
       ENNReal.ofReal ((PathSample.targetLatencyAt (extractHyper p.1) (τ p)) ^ 2)
         = ENNReal.ofReal (1 / 400)
-          * ENNReal.ofReal (Real.exp ((7 / 10 : ℝ) * p.1 (.targetRegimeParam 0 (M p)))) := fun p => by
+          * ENNReal.ofReal (Real.exp ((7 / 10 : ℝ) * p.1 (.targetRegimeParam (M p)))) := fun p => by
     unfold PathSample.targetLatencyAt PathSample.logNorm M
     dsimp only
-    have hEH : extractHyper p.1 (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper p.1) (τ p)))
-        = p.1 (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper p.1) (τ p))) := rfl
+    have hEH : extractHyper p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) (τ p)))
+        = p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) (τ p))) := rfl
     rw [hEH, ← ENNReal.ofReal_mul (by norm_num)]
     congr 1
     rw [← Real.exp_natCast_mul]; push_cast
-    have h1 : (2 : ℝ) * (Real.log (1 / 20 : ℝ) + (7 / 20 : ℝ) * p.1 (.targetRegimeParam 0
+    have h1 : (2 : ℝ) * (Real.log (1 / 20 : ℝ) + (7 / 20 : ℝ) * p.1 (.targetRegimeParam
           (PathSample.targetRegime (extractHyper p.1) (τ p))))
-        = Real.log (1 / 400 : ℝ) + (7 / 10 : ℝ) * p.1 (.targetRegimeParam 0
+        = Real.log (1 / 400 : ℝ) + (7 / 10 : ℝ) * p.1 (.targetRegimeParam
           (PathSample.targetRegime (extractHyper p.1) (τ p))) := by
       have hlog : (2 : ℝ) * Real.log (1 / 20 : ℝ) = Real.log (1 / 400 : ℝ) := by
         rw [show (1 / 400 : ℝ) = (1 / 20 : ℝ) ^ (2 : ℕ) by norm_num, Real.log_pow]; norm_num
       linarith
+    prior_values
     rw [h1, Real.exp_add, Real.exp_log (by norm_num)]
   simp_rw [hrew]
-  rw [lintegral_unified_regimeExp_eq (c := fun m => .targetRegimeParam 0 m)
+  rw [lintegral_unified_regimeExp_eq (c := fun m => .targetRegimeParam m)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
     measurable_const hM_m
     (fun m θ₁ θ₂ ω hne' => by
@@ -1239,6 +1245,7 @@ theorem unified_hostClockRateEnv_sq_lintegral_le (h : H) :
       have hEH : extractHyper θ (.hostSkewScaleG h) = θ (.hostSkewScaleG h) := rfl
       rw [hEH, ← ENNReal.ofReal_mul (by norm_num)]; congr 1
       rw [← Real.exp_natCast_mul]; push_cast
+      prior_values
       rw [show (2 : ℝ) * (Real.log (3 / 200000) + 2 / 5 * θ (.hostSkewScaleG h))
           = Real.log ((3 / 200000 : ℝ) ^ 2) + (4 / 5 : ℝ) * θ (.hostSkewScaleG h) by
         rw [Real.log_pow]; push_cast; ring, Real.exp_add, Real.exp_log (by norm_num)]
@@ -1264,6 +1271,7 @@ theorem unified_hostClockRateEnv_sq_lintegral_le (h : H) :
       have hEH : extractHyper θ (.hostWanderAmpG h k) = θ (.hostWanderAmpG h k) := rfl
       rw [hEH, ← ENNReal.ofReal_mul (by norm_num)]; congr 1
       rw [← Real.exp_natCast_mul]; push_cast
+      prior_values
       rw [show (2 : ℝ) * (Real.log (1 / 200000) + 2 / 5 * θ (.hostWanderAmpG h k))
           = Real.log ((1 / 200000 : ℝ) ^ 2) + (4 / 5 : ℝ) * θ (.hostWanderAmpG h k) by
         rw [Real.log_pow]; push_cast; ring, Real.exp_add, Real.exp_log (by norm_num)]
@@ -1482,6 +1490,7 @@ theorem abs_devLogRateAt_le_env (dep : Deployment H R) (p : UnifiedSpace H R)
       ≤ max (hostClockRateEnv p (PathSample.devHost dep x)) (ownDevClockRateEnv p x) := le_max_left _ _
   have hm2 : ownDevClockRateEnv p x
       ≤ max (hostClockRateEnv p (PathSample.devHost dep x)) (ownDevClockRateEnv p x) := le_max_right _ _
+  simp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, one_mul]
   nlinarith
 
 /-- Symbolic full-prior time-uniform clock-skew excursion bound for

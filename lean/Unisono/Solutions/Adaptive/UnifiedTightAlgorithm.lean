@@ -4,6 +4,9 @@ public import Unisono.Solutions.Adaptive.CodedActions
 public import Unisono.Solutions.Adaptive.CodedEvents
 public import Unisono.Solutions.Adaptive.UnifiedAlgKernel
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # The Unified Tight Coded Solution on `UnifiedWorld` (`UnifiedTightAlgorithm`)
@@ -89,10 +92,11 @@ def AlgAction.toCodedAction (k : ℕ+) (bs : ℕ) (a : AlgAction H R ℝ) :
 def DerivedParams.fecKPos (p : DerivedParams ℝ) : ℕ+ :=
   ⟨max 1 p.fecK, by omega⟩
 
+set_option linter.concreteInstances false in
 /-- **The unified tight blind adaptive coded solution (`unifiedTightSolution`)** over `ℝ` for
 `UnifiedWorld`, executing the exact same `UnifiedAlgKernel.runHostStep` code simulated at
 `K = Float` in `lean/UnifiedEval.lean`. -/
-def unifiedTightSolution [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+def unifiedTightSolution [WorldPrior ℝ] [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : CodedSolution H R (AlgMsg H R ℝ) :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep lookahead c knobs

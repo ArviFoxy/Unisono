@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedArrivalNetwork
 public import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # A lower bound from capture, transmission and device requests

@@ -3,6 +3,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 public import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Background MAC exhaustion at the actual packet release
@@ -199,7 +202,8 @@ private theorem quiet_le_endpoint (i j h : H) (rel : UnifiedSpace H R → Time)
     PathSample.macFailProb (extractHyper p.1) i j (rel p) ct 0 0 ^ 5 ≤
       endpoint i j h rel p := by
   unfold PathSample.macFailProb endpoint
-  simp only [lt_irrefl, ↓reduceIte, add_zero, mul_pow, he]
+  simp only [mul_zero, lt_irrefl, ↓reduceIte, add_zero, mul_pow, he]
+  prior_values
   refine mul_le_mul_of_nonneg_left (pow_le_pow_left₀ (sigmoid_pos _).le ?_ 5) (by norm_num)
   apply Real.sigmoid_le
   have ht₁ := (abs_le.mp (Streaming.abs_tanh_lt_one

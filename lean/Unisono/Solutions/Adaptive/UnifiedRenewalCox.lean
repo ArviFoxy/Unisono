@@ -3,6 +3,9 @@ module
 public import Unisono.Solutions.Adaptive.PauseConvolution
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorTail
 public import Unisono.Spec.Processes.QueueTails
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 

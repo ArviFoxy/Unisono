@@ -56,7 +56,7 @@ structure CostVec (K : Type) where
 
 section Calculations
 
-variable {K : Type} [WorldScalar K]
+variable {K : Type} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K]
 
 /-- The arrival comparison caps each trajectory at the maximum device
 output rate times the price of a miss. This is a proof truncation only. -/
@@ -792,15 +792,23 @@ def deliveryBaseDelay (dep : EvalDep K) (rc : LinkForecast K) : K :=
   let bcn := sMul rc.beaconAmp rc.beaconPer
   sAdd (sAdd (sAdd (sAdd capD outD) (sAdd dep.speakerLead laD)) prop) (sAdd dyn bcn)
 
-/-- For a given MAC failure probability, price only delayed successes.
-After k failures the packet succeeds with mass p^k (1-p). Backoff
-multipliers 1, 2, 4 and 8 share one exponential. Exhaustion is separate. -/
+/-- Build the binary exponential delay tail from the largest retry slot
+back to the first. Halving the slot squares its survival probability. -/
+def retrySeries (p x : K) : Nat → K × K
+  | 0 => (x, x)
+  | n + 1 =>
+    let prev := retrySeries p x n
+    let shorter := sMul prev.1 prev.1
+    (shorter, sAdd shorter (sMul p prev.2))
+
+/-- Probability of a delayed success after one or more retries.
+Exhaustion is separate. -/
 def retryDelayMass (p slot slack : K) : K :=
-  let x := sExp (sNeg (sDiv slack (sMul (sQ 8 1) slot)))
-  let x2 := sMul x x
-  let x4 := sMul x2 x2
-  let x8 := sMul x4 x4
-  sMul (sMul p (sSub s1 p)) (sAdd x8 (sMul p (sAdd x4 (sMul p (sAdd x2 (sMul p x))))))
+  match prior.retryLimit with
+  | 0 => s0
+  | n + 1 =>
+    let x := sExp (sNeg (sDiv slack (sMul (sQ (2 ^ n) 1) slot)))
+    sMul (sMul p (sSub s1 p)) (retrySeries p x n).2
 
 /-- Keep shared delay at its full price. A second packet at handover
 discounts only the remaining risk by the single-packet miss forecast.
@@ -831,11 +839,10 @@ is relative to the first attempt, including the wait for feedback. -/
 def packetMissForecast (dep : EvalDep K) (kn : EvalKnobs K) (rc : LinkForecast K) (hJ : K) : K :=
   let jScale := sMax (sQ 1 1000000)
     (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
-  let pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
-  let pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
+  let exhaustion := macExhaustionK rc.macFailQuiet
   let capD := sDiv (AlgScalar.ofNat dep.capBlock) dep.rate
   let retxMinH := sAdd (sMul kn.retxRttMult rc.baseRtt) capD
-  repairRisk kn.immediateCopy (sAdd rc.dropProb pMac5) rc.macFailQuiet rc.macRetrySlot
+  repairRisk kn.immediateCopy (sAdd rc.dropProb exhaustion) rc.macFailQuiet rc.macRetrySlot
     jScale retxMinH hJ
 
 /-- Fraction of slack left for packet jitter and feedback after queues.

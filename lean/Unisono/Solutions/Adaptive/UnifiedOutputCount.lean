@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
 public import Unisono.Spec.Models.UnifiedWorldLaws
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 

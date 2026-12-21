@@ -5,6 +5,9 @@ public import Unisono.Spec.CrossingCount
 public import Unisono.Spec.MeasurableTime
 public import Unisono.Spec.Models.UnifiedWorld
 public import Unisono.Spec.Processes.MeasurableDelay
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Core non-gauge Bayes lower bounds and anti-vacuity on `UnifiedWorld`
@@ -150,8 +153,8 @@ private theorem measurable_rawHostLogRateAt_uncurry (h : H) :
   refine h1.add (Finset.measurable_sum _ fun k _ => ?_)
   refine measurable_scaledBand_uncurry (α := UnifiedSpace H R)
     (ν := fun q => Real.exp (Real.log (1 / 200000) + 2 / 5 * q.1 (.hostWanderAmpG h k)))
-    (τ := fun q => Real.exp ((if k = 0 then Real.log 300 else Real.log 1200)
-      + 2 / 5 * q.1 (.hostWanderTimeG h k)))
+    (τ := fun q => Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
+      + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * q.1 (.hostWanderTimeG h k)))
     (Z := fun q => q.2 (.hostWanderGP h k)) ?_ ?_ ?_
   · exact Real.continuous_exp.measurable.comp
       (measurable_const.add (measurable_const.mul ((measurable_pi_apply _).comp measurable_fst)))
@@ -176,8 +179,8 @@ private theorem measurable_ownDevLogRateAt_uncurry (x : Option (Fin R)) :
   refine h1.add (Finset.measurable_sum _ fun k _ => ?_)
   refine measurable_scaledBand_uncurry (α := UnifiedSpace H R)
     (ν := fun q => Real.exp (Real.log (1 / 200000) + 2 / 5 * q.1 (.devWanderAmpG x k)))
-    (τ := fun q => Real.exp ((if k = 0 then Real.log 300 else Real.log 1200)
-      + 2 / 5 * q.1 (.devWanderTimeG x k)))
+    (τ := fun q => Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
+      + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * q.1 (.devWanderTimeG x k)))
     (Z := fun q => q.2 (.devWanderGP x k)) ?_ ?_ ?_
   · exact Real.continuous_exp.measurable.comp
       (measurable_const.add (measurable_const.mul ((measurable_pi_apply _).comp measurable_fst)))
@@ -189,6 +192,7 @@ private theorem measurable_devLogRateAt_uncurry (dep : Deployment H R) (x : Opti
     Measurable fun p : UnifiedSpace H R × Time =>
       PathSample.devLogRateAt (extractHyper p.1.1) (extractDyn p.1.2) dep x p.2 := by
   unfold PathSample.devLogRateAt
+  simp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, one_mul]
   have hα : Measurable fun p : UnifiedSpace H R × Time =>
       sigmoid (p.1.1 (.devHostCouplingG x)) :=
     measurable_sigmoid.comp ((measurable_pi_apply _).comp (measurable_fst.comp measurable_fst))
@@ -1501,7 +1505,7 @@ theorem measurableSet_startGoodSet (dep : Deployment H R) (M₀ : ℝ) :
     MeasurableSet (startGoodSet dep M₀) := by
   have heq : startGoodSet dep M₀ = ⋂ r : Fin R,
       {p : UnifiedSpace H R | (1 / 4 : ℝ) * p.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
-    ext p; simp [startGoodSet, PathSample.devStartTime, extractDyn, extractDynCoord]
+    ext p; simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, startGoodSet, PathSample.devStartTime, extractDyn, extractDynCoord]
   rw [heq]
   exact MeasurableSet.iInter fun r => measurableSet_le
     (measurable_const.mul ((measurable_pi_apply (DynCoord.devStartG (dep.device r))).comp
@@ -1511,7 +1515,7 @@ theorem measurableSet_startGoodRem (dep : Deployment H R) (M₀ : ℝ) :
     MeasurableSet (startGoodRem dep M₀) := by
   have heq : startGoodRem dep M₀ = ⋂ r : Fin R,
       {rem : NonMacroSpace H R | (1 / 4 : ℝ) * rem.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
-    ext rem; simp [startGoodRem, PathSample.devStartTime, extractDyn, extractDynCoord]
+    ext rem; simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, startGoodRem, PathSample.devStartTime, extractDyn, extractDynCoord]
   rw [heq]
   exact MeasurableSet.iInter fun r => measurableSet_le
     (measurable_const.mul ((measurable_pi_apply (DynCoord.devStartG (dep.device r))).comp
@@ -3384,7 +3388,7 @@ private theorem outageDenom_pos (θ : HyperPaths H R) (i j : H) (m : ℤ) :
 
 private theorem linkBlockLoad_nonneg (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) :
     0 ≤ PathSample.linkBlockLoad θ i j m t k :=
-  mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le
+  mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
 
 private theorem linkBlockLoad_le_quarter (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time)
     (k : Fin 2) : PathSample.linkBlockLoad θ i j m t k ≤ 1 / 4 := by
@@ -3399,6 +3403,7 @@ private theorem linkBlockLoad_le_quarter (θ : HyperPaths H R) (i j : H) (m : �
         (-7 + 2 * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 2 m))
           + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m))
               * Real.tanh (PathSample.linkGP θ i j 1 t)) k
+  prior_values
   linarith
 
 private theorem outageRate₁_nonneg (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) :
@@ -3666,7 +3671,7 @@ private theorem measurable_outageRate₁_uncurry (i j : H) (m : ℤ) :
                     * Real.tanh (PathSample.linkGP (extractHyper q.1.1) i j 1 q.2))))) := by
       funext q
       unfold PathSample.linkBlockLoad softmaxLoad
-      simp [Fin.sum_univ_two, extractHyper, extractHyperCoord]
+      simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, Fin.sum_univ_two, extractHyper, extractHyperCoord]
     rw [hsm]
     exact measurable_const.mul ((Real.continuous_exp.measurable.comp ha1).div
       (measurable_const.add ((Real.continuous_exp.measurable.comp ha0).add
@@ -4528,7 +4533,7 @@ theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
       rw [heq]; exact hB₈ q
     constructor
     · unfold PathSample.outageMean₁ PathSample.logNorm
-      rw [add_assoc, Real.exp_add, Real.exp_log (by norm_num), Real.exp_add]
+      rw [add_assoc, Real.exp_add, Real.exp_log (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]), Real.exp_add]
       have h1 : (30 / 1000 : ℝ) ≤ 1 := by norm_num
       have h2 : B₇ ≤ max B₇ B₈ := le_max_left _ _
       calc (30 / 1000 : ℝ) * (Real.exp ((2 / 5) * wn)
@@ -4538,7 +4543,7 @@ theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
         _ = B₇ * ((C_reg : ℝ) + 1) * Real.exp ((2 / 5) * wn) * (k : ℝ) := by ring
         _ ≤ B_d * (k : ℝ) := by dsimp only [B_d]; gcongr
     · unfold PathSample.outageMean₂ PathSample.logNorm
-      rw [add_assoc, Real.exp_add, Real.exp_log (by norm_num), Real.exp_add]
+      rw [add_assoc, Real.exp_add, Real.exp_log (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]), Real.exp_add]
       have h1 : (220 / 1000 : ℝ) ≤ 1 := by norm_num
       have h2 : B₈ ≤ max B₇ B₈ := le_max_right _ _
       calc (220 / 1000 : ℝ) * (Real.exp ((2 / 5) * wn)
@@ -4994,6 +4999,7 @@ def xiPairNetMc (mc : MacroSpace H R) (i j : H) : ℝ :=
 private theorem xiPairNet_combineMacro (mc : MacroSpace H R) (rem : NonMacroSpace H R) (i j : H) :
     PathSample.xiPairNet (extractHyper (combineMacro mc rem).1) i j = xiPairNetMc mc i j := by
   unfold PathSample.xiPairNet PathSample.xiNet xiPairNetMc
+  prior_values
   simp only [extractHyper, extractHyperCoord, id_eq]
   rw [combineMacro_fst_of_macro mc rem (c := .xiGlobalNet) trivial,
     combineMacro_fst_of_macro mc rem (c := .xiHostNet i) trivial,
@@ -5064,6 +5070,7 @@ private theorem outageLoadLo_le_linkBlockLoad (θ : HyperPaths H R) (i j : H) (m
   set wn := PathSample.xiPairNet θ i j
   unfold outageLoadLo PathSample.linkBlockLoad softmaxLoad
   simp only [Fin.sum_univ_two, Fin.isValue, one_ne_zero, ↓reduceIte]
+  prior_values
   refine mul_le_mul_of_nonneg_left ?_ (by norm_num)
   set a0 := (-6 + (7 / 5) * wn + (2 / 5) * θ (.linkRegimeParam i j 0 m))
     + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m)) * Real.tanh (PathSample.linkGP θ i j 0 u)
@@ -5105,6 +5112,7 @@ private theorem outageLamLo_le_outageRate₁ (θ : HyperPaths H R) (i j : H) (m 
   dsimp only
   have hw_ge : outageWLo wn ≤ PathSample.outageWeight θ i j m := by
     unfold outageWLo PathSample.outageWeight
+    prior_values
     exact sigmoid_mono (by linarith [hp9.1])
   have hload_ge : outageLoadLo wn ≤ PathSample.linkBlockLoad θ i j m u 1 :=
     outageLoadLo_le_linkBlockLoad θ i j m u hp0 hp2
@@ -5113,9 +5121,11 @@ private theorem outageLamLo_le_outageRate₁ (θ : HyperPaths H R) (i j : H) (m 
     refine Real.exp_le_exp.mpr ?_
     have hlog : Real.log (30 / 1000) ≤ Real.log (220 / 1000) :=
       Real.log_le_log (by norm_num) (by norm_num)
+    prior_values
     linarith [hp7.2]
   have hd2_le : PathSample.outageMean₂ θ i j m ≤ outageD2Hi wn := by
     unfold PathSample.outageMean₂ outageD2Hi PathSample.logNorm
+    prior_values
     exact Real.exp_le_exp.mpr (by linarith [hp8.2])
   have hden_le : PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
       + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m
@@ -5139,6 +5149,7 @@ private theorem outageD1Lo_le_outageMean₁ (θ : HyperPaths H R) (i j : H) (m :
     (hp7 : θ (.linkRegimeParam i j 7 m) ∈ Set.Icc (-1 : ℝ) 1) :
     outageD1Lo (PathSample.xiPairNet θ i j) ≤ PathSample.outageMean₁ θ i j m := by
   unfold outageD1Lo PathSample.outageMean₁ PathSample.logNorm
+  prior_values
   exact Real.exp_le_exp.mpr (by linarith [hp7.1])
 
 /-- Explicit strictly positive lower bound on the per-window causal burst-outage probability given

@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Counting the sender's revisions
@@ -136,7 +139,7 @@ theorem probeRenewalAt_mono (cfg : AlgConfig H R ℝ) (edges : List (H × AlgEdg
   obtain ⟨hslow,he⟩ := hfold edges a
   rw [max_eq_left hab] at he
   have hr : 0 ≤ renewalShare d := by
-    have hp : 0 ≤ (swRateHostK (sQ 1 2) : ℝ) := (Real.exp_pos _).le
+    have hp : 0 ≤ (swRateHostK (sDiv (1 : ℝ) (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
     change 0 ≤ 1 - Real.exp (-((pathRenewalRate : ℝ) * d))
     exact sub_nonneg.mpr (Real.exp_le_one_iff.mpr (neg_nonpos.mpr
       (mul_nonneg (add_nonneg (add_nonneg hp hp) (add_nonneg hp hp)) hd)))
@@ -284,13 +287,18 @@ theorem unified_openingForecastCosts_le (dep : Deployment H R) (la : ℕ+) (c : 
 open ProbabilityTheory
 open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp)
 
+section TargetLaw
+
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 omit [DecidableEq H] in
 /-- All target moments use the active regime at time t. Switching can occur
 arbitrarily often before t. The expectation integrates the full world. -/
 theorem lintegral_targetLatency_pow (t : Time) (n : ℕ) :
     (∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal
       (PathSample.targetLatencyAt (extractHyper ω.1) t ^ n) ∂unifiedMeasure) =
-    ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log (1 / 20) + (n * (7 / 20 : ℝ)) ^ 2 / 2)) := by
+    ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log population.target.median + (n * population.target.logSd) ^ 2 / 2)) := by
   exact Unisono.Solutions.Adaptive.Unified.targetMoment_at
     (τ := fun _ => t) measurable_const (fun _ _ _ _ _ => rfl) n
 
@@ -306,20 +314,21 @@ theorem carryReference_eq_target_ratio (H : Type) (R : ℕ) (t horizon : ℝ) :
   rw [lintegral_targetLatency_pow, lintegral_targetLatency_pow,
     ENNReal.toReal_ofReal (Real.exp_pos _).le, ENNReal.toReal_ofReal (Real.exp_pos _).le,
     ← Real.exp_sub]
-  change min horizon (Real.exp (Real.log (((1 : ℤ) : ℝ) / ((20 : ℕ) : ℝ)) +
-    (((7 : ℤ) : ℝ) / ((20 : ℕ) : ℝ)) * ((((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) *
-      (((7 : ℤ) : ℝ) / ((20 : ℕ) : ℝ))))) = _
+  change min horizon (Real.exp (Real.log population.target.median +
+    population.target.logSd * ((((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) * population.target.logSd))) = _
   congr 2
   norm_num
   ring
 
+end TargetLaw
+
 omit [DecidableEq H] in
-private theorem switch_component (z : HyperSpace H R → ℝ)
+private theorem switch_component (law : Unisono.Spec.Scale ℝ) (z : HyperSpace H R → ℝ)
     (hm : Measurable z) (hz : HasLaw z (gaussianReal 0 1) hyperMeasure) :
-    let rate := fun ω : UnifiedSpace H R => PathSample.logNorm (Real.log (1 / 300)) 1 (z ω.1)
+    let rate := fun ω : UnifiedSpace H R => PathSample.logNorm (Real.log law.median) law.logSd (z ω.1)
     Measurable rate ∧ (∀ ω, 0 ≤ rate ω) ∧
     ∫⁻ ω, ENNReal.ofReal (rate ω) ∂unifiedMeasure =
-      ENNReal.ofReal (swRateHostK (sQ 1 2) : ℝ) := by
+      ENNReal.ofReal (Real.exp (Real.log law.median + law.logSd * (law.logSd / (sQ 2 1 : ℝ)))) := by
   intro rate
   have hr : Measurable rate :=
     (measurable_const.add (measurable_const.mul (hm.comp measurable_fst))).exp
@@ -327,11 +336,9 @@ private theorem switch_component (z : HyperSpace H R → ℝ)
   rw [unifiedMeasure, lintegral_prod _ hr.ennreal_ofReal.aemeasurable]
   simp only [rate,lintegral_const,measure_univ,mul_one,PathSample.logNorm]
   simp_rw [Real.exp_add (Real.log _), ENNReal.ofReal_mul (Real.exp_pos _).le]
-  rw [lintegral_const_mul _ (by fun_prop),lintegral_exp_of_hasLaw_gaussian hz,
-    ← ENNReal.ofReal_mul (Real.exp_pos _).le,← Real.exp_add]
-  change _ = ENNReal.ofReal (Real.exp (Real.log (((1 : ℤ) : ℝ) / ((300 : ℕ) : ℝ)) +
-    1 * (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ))))
-  norm_num
+  rw [lintegral_const_mul _ (by fun_prop),lintegral_exp_of_hasLaw_gaussian hz]
+  rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num]
+  rw [sq, mul_div_assoc]
 
 omit [DecidableEq H] in
 private theorem add_switch_means {f g : UnifiedSpace H R → ℝ} {a b : ℝ}
@@ -346,24 +353,25 @@ private theorem add_switch_means {f g : UnifiedSpace H R → ℝ} {a b : ℝ}
   simp_rw [ENNReal.ofReal_add (hf.2.1 _) (hg.2.1 _)]
   rw [lintegral_add_left hf.1.ennreal_ofReal, hf.2.2, hg.2.2, ENNReal.ofReal_add ha hb]
 
+set_option linter.concreteInstances false in
 omit [DecidableEq H] in
 /-- The scalar in the opening price is the mean of the sum of the
 four forward-path switch intensities. The mean is taken before any
 probe or packet observations, and does not condition on steady links. -/
-theorem pathRenewalRate_eq (i j : H) :
+theorem pathRenewalRate_eq [population : WorldPrior ℝ] (i j : H) :
     ∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal (
       (PathSample.hostSwRate (extractHyper ω.1) i + PathSample.hostSwRate (extractHyper ω.1) j) +
       (PathSample.linkSwRate (extractHyper ω.1) i j + PathSample.chSwRate (extractHyper ω.1)))
       ∂unifiedMeasure = ENNReal.ofReal (pathRenewalRate : ℝ) := by
-  have a := switch_component (fun θ : HyperSpace H R => (θ (.swHostRateG i) : ℝ))
+  have a := switch_component population.switchRate (fun θ : HyperSpace H R => (θ (.swHostRateG i) : ℝ))
     (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swHostRateG i))
-  have b := switch_component (fun θ : HyperSpace H R => (θ (.swHostRateG j) : ℝ))
+  have b := switch_component population.switchRate (fun θ : HyperSpace H R => (θ (.swHostRateG j) : ℝ))
     (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swHostRateG j))
-  have l := switch_component (fun θ : HyperSpace H R => (θ (.swLinkRateG i j) : ℝ))
+  have l := switch_component population.switchRate (fun θ : HyperSpace H R => (θ (.swLinkRateG i j) : ℝ))
     (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swLinkRateG i j))
-  have d := switch_component (fun θ : HyperSpace H R => (θ (.swChannelRateG) : ℝ))
+  have d := switch_component population.switchRate (fun θ : HyperSpace H R => (θ (.swChannelRateG) : ℝ))
     (measurable_pi_apply _) (hasLaw_hyperCoord_fp (.swChannelRateG))
-  have h : 0 ≤ (swRateHostK (sQ 1 2) : ℝ) := (Real.exp_pos _).le
+  have h : 0 ≤ (swRateHostK (sDiv population.switchRate.logSd (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
   exact (add_switch_means (add_switch_means a b h h) (add_switch_means l d h h)
     (add_nonneg h h) (add_nonneg h h)).2.2
 
@@ -941,10 +949,10 @@ private theorem expected_count {T : ℝ} (ht : 0 ≤ T) (N : UnifiedSpace H R �
 
 end Revisions
 
-private theorem targetMean_eq : (swRateTargetK (sQ 1 2) : ℝ) = fpTargetSwRateMean := by
-  change Real.exp (Real.log (((1 : ℤ) : ℝ) / ((600 : ℕ) : ℝ)) + 1 *
-      (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ))) = _
-  norm_num only [Int.cast_one,Nat.cast_ofNat,one_mul]
+private theorem targetMean_eq : (swRateTargetK (sDiv (1 : ℝ) (sQ 2 1)) : ℝ) = fpTargetSwRateMean := by
+  change Real.exp (Real.log ((1 : ℝ) / 600) + 1 *
+      ((1 : ℝ) / (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)))) = _
+  norm_num only [Int.cast_ofNat, Nat.cast_one, div_one,one_mul]
   rw [Real.exp_add,Real.exp_log (by norm_num)]
   rfl
 
@@ -1442,11 +1450,12 @@ theorem unified_deliveryComparison_fill_longRun_le (dep : Deployment H R) (la : 
 
 section Renewal
 
+set_option linter.concreteInstances false in
 omit [DecidableEq H] in
 /-- The fee uses the unconditional mean of the two endpoint intensities,
 forward link, channel and target. At distinct endpoints each process
 is counted once. This is a public price, not a posterior rate. -/
-theorem decisionRenewalRate_eq (i j : H) :
+theorem decisionRenewalRate_eq [population : WorldPrior ℝ] (i j : H) :
     ∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal (
       ((PathSample.hostSwRate (extractHyper ω.1) i + PathSample.hostSwRate (extractHyper ω.1) j) +
       (PathSample.linkSwRate (extractHyper ω.1) i j + PathSample.chSwRate (extractHyper ω.1))) +
@@ -1456,25 +1465,23 @@ theorem decisionRenewalRate_eq (i j : H) :
     (PathSample.hostSwRate (extractHyper ω.1) i + PathSample.hostSwRate (extractHyper ω.1) j) +
       (PathSample.linkSwRate (extractHyper ω.1) i j + PathSample.chSwRate (extractHyper ω.1))
   let tgt := fun ω : UnifiedSpace H R => PathSample.targetSwRate (extractHyper ω.1)
-  have hm : Measurable tgt :=
-    (measurable_const.add (measurable_const.mul
-      ((measurable_pi_apply (.swTargetRateG : HyperCoord H R)).comp measurable_fst))).exp
-  have ht : (∫⁻ ω, ENNReal.ofReal (tgt ω) ∂unifiedMeasure) =
-      ENNReal.ofReal (swRateTargetK (sQ 1 2) : ℝ) := by
-    rw [targetMean_eq, unifiedMeasure, lintegral_prod _ hm.ennreal_ofReal.aemeasurable]
-    simp only [tgt, lintegral_const, measure_univ, mul_one]
-    exact Unisono.Solutions.Adaptive.Unified.unified_targetSwRate_lintegral_eq
+  obtain ⟨hm, htn, ht⟩ := switch_component population.targetSwitchRate
+    (fun θ : HyperSpace H R => (θ .swTargetRateG : ℝ))
+    (measurable_pi_apply _) (Unisono.Solutions.Adaptive.Unified.hasLaw_hyperCoord_fp .swTargetRateG)
   have hn (ω) : 0 ≤ path ω := add_nonneg
     (add_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
     (add_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
   change (∫⁻ ω, ENNReal.ofReal (path ω + tgt ω) ∂unifiedMeasure) = _
-  have htn (ω) : 0 ≤ tgt ω := (Real.exp_pos _).le
-  simp_rw [ENNReal.ofReal_add (hn _) (htn _)]
-  have hp : 0 ≤ (swRateHostK (sQ 1 2) : ℝ) := (Real.exp_pos _).le
+  have htn' (ω) : 0 ≤ tgt ω := htn ω
+  simp_rw [ENNReal.ofReal_add (hn _) (htn' _)]
+  have hp : 0 ≤ (swRateHostK (sDiv population.switchRate.logSd (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
   have hr : 0 ≤ (pathRenewalRate : ℝ) := add_nonneg (add_nonneg hp hp) (add_nonneg hp hp)
+  change Measurable tgt at hm
+  change (∫⁻ ω, ENNReal.ofReal (tgt ω) ∂unifiedMeasure) =
+    ENNReal.ofReal (swRateTargetK (sDiv population.targetSwitchRate.logSd (sQ 2 1)) : ℝ) at ht
   rw [lintegral_add_right _ hm.ennreal_ofReal, ht, show (∫⁻ ω, ENNReal.ofReal (path ω)
     ∂unifiedMeasure) = _ from pathRenewalRate_eq i j,
-    ← ENNReal.ofReal_add hr (show 0 ≤ (swRateTargetK (sQ 1 2) : ℝ) from (Real.exp_pos _).le)]
+    ← ENNReal.ofReal_add hr (show 0 ≤ (swRateTargetK (sDiv population.targetSwitchRate.logSd (sQ 2 1)) : ℝ) from (Real.exp_pos _).le)]
   rfl
 
 omit [DecidableEq H] in
@@ -1486,7 +1493,7 @@ theorem retentionPrice_sum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (∑ k ∈ Finset.range n, q ^ k * retentionPrice cfg p prev best) +
       q ^ n * retentionReserve cfg p prev best = retentionReserve cfg p prev best := by
   intro q
-  have h : 0 ≤ (swRateHostK (sQ 1 2) : ℝ) := (Real.exp_pos _).le
+  have h : 0 ≤ (swRateHostK (sDiv (1 : ℝ) (sQ 2 1)) : ℝ) := (Real.exp_pos _).le
   have hr : 0 ≤ (decisionRenewalRate : ℝ) :=
     add_nonneg (add_nonneg (add_nonneg h h) (add_nonneg h h)) (Real.exp_pos _).le
   have he : retentionShare p = 1 - q := max_eq_right

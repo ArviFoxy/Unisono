@@ -4,6 +4,9 @@ import Mathlib.Analysis.SpecialFunctions.Gamma.BohrMollerup
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 public import Unisono.Solutions.Adaptive.UnifiedRenewalCox
 public import Unisono.Solutions.Adaptive.UnifiedTightCausal
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Sync Concentration, Deterministic `syncErrGate`, Zero-Drop Control & Median Device Filter
@@ -1764,7 +1767,7 @@ theorem baseSplit_add_symm_sc (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H
 theorem baseRtt_pos_sc (θ : HyperPaths H R) (i j : H) : 0 < PathSample.baseRtt θ i j := by
   unfold PathSample.baseRtt
   by_cases h : i = j
-  · rw [dite_eq_left h]; norm_num
+  · rw [dite_eq_left h]; prior_values; norm_num
   · rw [dite_eq_right h]; exact PathSample.logNorm_pos _ _ _
 
 theorem s_add_propagation_add_retry_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
@@ -1815,10 +1818,10 @@ theorem s_add_propagation_add_retry_le_reaches (θ : HyperPaths H R) (ω : DynPa
   have h9 : 0 ≤ PathSample.pktJitter θ ω i j rel q := PathSample.pktJitter_nonneg θ ω i j rel q
   have htxN : 0 ≤ PathSample.txNicBase θ ω i := by
     unfold PathSample.txNicBase PathSample.hostNicScale
-    exact mul_nonneg (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le) (sigmoid_pos _).le
+    exact mul_nonneg (mul_nonneg (by prior_values; norm_num) (PathSample.logNorm_pos _ _ _).le) (sigmoid_pos _).le
   have hrxN : 0 ≤ PathSample.rxNicBase θ ω j := by
     unfold PathSample.rxNicBase PathSample.hostNicScale
-    exact mul_nonneg (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le)
+    exact mul_nonneg (mul_nonneg (by prior_values; norm_num) (PathSample.logNorm_pos _ _ _).le)
       (sigmoid_pos _).le
   have harr : PathSample.arrivesAtRx θ ω dep i j s q
       = tx + PathSample.txNicBase θ ω i + PathSample.stormCouplingAt θ i lv * sb
@@ -2651,6 +2654,7 @@ theorem unified_gaugeAsym_abs_le [DecidableEq H] (θ : HyperPaths H R) (ω : Dyn
           = 1 - sigmoid ((1 / 2) * ω (DynCoord.hostNicSplitG u)) := by linarith
       rw [hneg_sig]; ring
     have hnic_pos : 0 < PathSample.hostNicScale θ u := PathSample.logNorm_pos _ _ _
+    prior_values
     rw [hrew, abs_mul, abs_mul, abs_of_pos (by norm_num : (0 : ℝ) < 1 / 2),
       abs_of_pos hnic_pos]
     have hs := abs_sigmoid_sub_half_le ((1 / 2) * ω (DynCoord.hostNicSplitG u))

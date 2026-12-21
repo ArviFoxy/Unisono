@@ -1,11 +1,13 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.MeasurableOutputCost
-
 public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 public import Unisono.Solutions.Adaptive.UnifiedTightStatic
 public import Unisono.Solutions.Adaptive.UnifiedTightResume
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Propagation delay and the synchronization decision

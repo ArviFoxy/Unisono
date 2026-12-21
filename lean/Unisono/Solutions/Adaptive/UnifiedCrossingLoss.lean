@@ -3,6 +3,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 public import Unisono.Spec.NewGround
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 

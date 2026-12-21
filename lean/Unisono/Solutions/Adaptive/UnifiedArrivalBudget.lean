@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Searching the interruption budget

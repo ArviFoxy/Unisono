@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 public import Unisono.Solutions.Adaptive.UnifiedTransportLaws
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -592,7 +595,7 @@ theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst :
     have hst1 := modulation_le ((1 / 2) * θ (.hostRegimeParam h 1 m))
       (PathSample.hostGP (extractHyper θ) h 0 u)
     rw [factor, mul_left_comm, ← Real.exp_add]
-    refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by norm_num)
+    refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by prior_values; norm_num)
     simp only [↓reduceIte, PathSample.xiOs, extractHyper, extractHyperCoord, id_eq]
     linarith
   have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure
@@ -679,7 +682,7 @@ theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst :
     (mean₂ := fun θ m => PathSample.hostPauseMean₂ (extractHyper θ) h m)
     (fun θ m => fp_continuous_hostBlockLoad θ h m 0)
     (fun m => fp_measurable_hostBlockLoad h m 0)
-    (fun _ _ _ => mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le)
+    (fun _ _ _ => mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le)
     (fun θ m u => (hostBlockLoad_lt_quarter (extractHyper θ) h m u 0).le.trans (by norm_num))
     (fun m => by
       unfold PathSample.hostPauseWeight extractHyper extractHyperCoord; dsimp only
@@ -715,6 +718,7 @@ theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst :
         (g₁ := θ (.hostRegimeParam h 0 m)) (g₂ := θ (.hostRegimeParam h 5 m)) (by norm_num)
       unfold PathSample.hostPauseMean₁ PathSample.hostPauseMean₂ PathSample.xiOs
         extractHyper extractHyperCoord; simp only [id_eq]
+      prior_values
       rw [h1, h2]; norm_num)
     (fun m => by dsimp only [L_cap]; fun_prop) (fun m => by dsimp only [R_cap]; fun_prop)
     (fun m => separate_of_disjoint (.hostRegimeParam h 1 m) id measurable_id (fun _ => rfl)
@@ -769,7 +773,7 @@ theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst 
     have hst1 := modulation_le ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 3 m))
       (PathSample.hostGP (extractHyper θ) h 1 u)
     rw [factor, mul_left_comm, ← Real.exp_add]
-    refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by norm_num)
+    refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by prior_values; norm_num)
     rw [ite_eq_right (fun h0 => absurd h0 (by decide : (1 : Fin 2) ≠ 0))]
     have hg2 : (extractHyper θ) (.hostRegimeParam h 2 m) = θ (.hostRegimeParam h 2 m) := rfl
     rw [hg2, show (extractHyper θ) (.hostRegimeParam h 3 m) = θ (.hostRegimeParam h 3 m) by rfl] at *
@@ -871,7 +875,7 @@ theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst 
     (mean₂ := fun θ m => PathSample.hostStormMean₂ (extractHyper θ) h m)
     (fun θ m => fp_continuous_hostBlockLoad θ h m 1)
     (fun m => fp_measurable_hostBlockLoad h m 1)
-    (fun _ _ _ => mul_nonneg (by norm_num) (softmaxLoad_pos _ 1).le)
+    (fun _ _ _ => mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 1).le)
     (fun θ m u => (hostBlockLoad_lt_quarter (extractHyper θ) h m u 1).le.trans (by norm_num))
     (fun m => by
       unfold PathSample.hostStormWeight extractHyper extractHyperCoord; dsimp only
@@ -978,7 +982,7 @@ theorem unified_linkPaused_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst
     have hst1 := modulation_le ((1 / 2) * θ (.linkRegimeParam i j 1 m))
       (PathSample.linkGP (extractHyper θ) i j 0 u)
     rw [factor, mul_left_comm, ← Real.exp_add]
-    refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by norm_num)
+    refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by prior_values; norm_num)
     simp only [↓reduceIte, extractHyper, extractHyperCoord, id_eq]; linarith
   have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure
       ≤ ENNReal.ofReal fpLinkPausedLoad := fun m => by
@@ -1096,7 +1100,7 @@ theorem unified_linkPaused_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst
     (mean₂ := fun θ m => PathSample.linkPauseMean₂ (extractHyper θ) i j m)
     (fun θ m => fp_continuous_linkBlockLoad θ i j m 0)
     (fun m => fp_measurable_linkBlockLoad i j m 0)
-    (fun _ _ _ => mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le)
+    (fun _ _ _ => mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le)
     (fun θ m u => (linkBlockLoad_lt_quarter (extractHyper θ) i j m u 0).le.trans (by norm_num))
     (fun m => by
       unfold PathSample.linkPauseWeight extractHyper extractHyperCoord; dsimp only
@@ -1214,7 +1218,7 @@ theorem unified_outage_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst : s
     have hst1 := modulation_le ((1 / 2) * (extractHyper θ) (.linkRegimeParam i j 3 m))
       (PathSample.linkGP (extractHyper θ) i j 1 u)
     rw [factor, mul_left_comm, ← Real.exp_add]
-    refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by norm_num)
+    refine mul_le_mul_of_nonneg_left (hsm.trans (Real.exp_le_exp.mpr ?_)) (by prior_values; norm_num)
     rw [ite_eq_right (fun h0 => absurd h0 (by decide : (1 : Fin 2) ≠ 0))]
     have hg2 : (extractHyper θ) (.linkRegimeParam i j 2 m) = θ (.linkRegimeParam i j 2 m) := rfl
     rw [hg2, show (extractHyper θ) (.linkRegimeParam i j 3 m) = θ (.linkRegimeParam i j 3 m) by rfl] at *
@@ -1334,7 +1338,7 @@ theorem unified_outage_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst : s
     (mean₂ := fun θ m => PathSample.outageMean₂ (extractHyper θ) i j m)
     (fun θ m => fp_continuous_linkBlockLoad θ i j m 1)
     (fun m => fp_measurable_linkBlockLoad i j m 1)
-    (fun _ _ _ => mul_nonneg (by norm_num) (softmaxLoad_pos _ 1).le)
+    (fun _ _ _ => mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 1).le)
     (fun θ m u => (linkBlockLoad_lt_quarter (extractHyper θ) i j m u 1).le.trans (by norm_num))
     (fun m => by
       unfold PathSample.outageWeight extractHyper extractHyperCoord; dsimp only
@@ -1683,7 +1687,7 @@ theorem unified_devBiasEp_inc_and_jump_le (dep : Deployment H R) (x : Option (Fi
           (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
           (measurable_const.mul (measurable_pi_apply
             (HyperCoord.devBiasParam x 0 m : HyperCoord H R))))))
-    (fun _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (fun _ _ => mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
     (fun m => by
       unfold PathSample.devBiasMean PathSample.logNorm extractHyper extractHyperCoord
       dsimp only; fun_prop)
@@ -1696,13 +1700,14 @@ theorem unified_devBiasEp_inc_and_jump_le (dep : Deployment H R) (x : Option (Fi
     (L_cap := L_cap) (R_cap := R_cap) (E_load := fpDevBiasLoad) (E_rate := fpDevBiasRate)
     (fun _ _ => by dsimp only [L_cap]; positivity) (fun _ _ => by dsimp only [R_cap]; positivity)
     fpDevBiasLoad_nonneg fpDevBiasRate_nonneg
-    (fun θ m => mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by norm_num))
+    (fun θ m => mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by prior_values; norm_num))
     (fun θ m => by
       dsimp only [L_cap, R_cap]
       have h1 := fp_exp_mul_logNorm_inv (c := 1 / 4) (d := 2) (μ₁ := -11) (a₁ := 3 / 2)
         (a₂ := 0) (b₁ := 2 / 5) (b₂ := 1 / 2) (X := θ (.xiHostOs h))
         (g₁ := θ (.devBiasParam x 0 m)) (g₂ := θ (.devBiasParam x 1 m)) (by norm_num)
       unfold PathSample.devBiasMean extractHyper extractHyperCoord; simp only [id_eq]
+      prior_values
       rw [show PathSample.logNorm (Real.log 2) (1 / 2) (θ (.devBiasParam x 1 m))
           = PathSample.logNorm (Real.log 2 + 0 * θ (.xiHostOs h)) (1 / 2)
               (θ (.devBiasParam x 1 m)) by simp, h1]

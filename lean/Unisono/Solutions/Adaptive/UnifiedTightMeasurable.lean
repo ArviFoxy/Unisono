@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightAlgorithm
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Borel Measurability and Complete `UnifiedCompared` Membership of `unifiedTightSolution`
@@ -1700,7 +1703,7 @@ private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnob
     (measurable_const (a := macHolMeanK s0)) hhQ
   have hjS := (measurable_const (a := (sQ 1 1000000 : ℝ))).max
     ((hTxJ.add hTxJ).add (hOwnJ.add hPktJ))
-  have hpM5 := ((hMacF.mul hMacF).mul (hMacF.mul hMacF)).mul hMacF
+  have hpM5 := (((hMacF.mul hMacF).mul hMacF).mul hMacF).mul hMacF
   have hLag := (hbrtt.const_mul evalKn.retxRttMult).add_const
     (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)
   have hpLoss := measurable_repairRisk evalKn.immediateCopy (hDrop.add hpM5)

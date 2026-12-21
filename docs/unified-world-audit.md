@@ -1,4 +1,60 @@
-# Where the research model chooses its numbers
+# Choosing a population for UnifiedWorld
+
+The [population law](../lean/Unisono/Spec/Models/WorldPrior.lean) supplies
+distribution parameters to one [world](../lean/Unisono/Spec/Models/UnifiedWorld.lean).
+Time is in seconds and rates are per second. All logarithms are natural.
+There is no implicit instance. The native evaluator accepts a complete JSON
+object via `--prior FILE`. Run `unified-eval --print-proof-prior` for the
+schema and the historical inputs. Those values are assumptions. They have
+no empirical calibration or claim to be weakly informative.
+
+## Specifying uncertainty
+
+For a positive quantity, specify `median` and `logSd`, or supply `lower`,
+`upper` and `z`. The latter are values at standard normal scores `−z` and
+`+z` conditional on zero shared score. They are quantiles, so draws can
+fall outside the interval. The kernel uses
+
+```text
+log median = (log lower + log upper) / 2
+logSd      = (log upper − log lower) / (2 z)
+log draw   = log median + slope × shared score + logSd × Z
+```
+
+`Z` is a fresh standard normal. A plain `Scale` omits the shared score.
+An `Exposure` takes a slope. For a `Durations` field such as `channelStorm`,
+give `first`, `second`, `logSd` and `slope`, or give one physical range,
+a slope and `"exchangeable": true`. The latter gives the two exponential
+means independent draws from the same conditional distribution. Neither
+component is forced to be longer. The mixture weight and load get separate
+draws. `Logit` gives the intercept, slope and standard deviation of a normal
+driver before the indicated transformation.
+
+All centers of positive quantities, standard deviations and widths must
+be positive. Fractions and caps lie strictly between zero and one. The
+retry limit counts link-layer retries after the first attempt and may be
+zero. The chosen range determines how informative a prior is. Widening
+it also changes moments and the frequency of extreme draws.
+
+## What refreshes
+
+The Poisson clocks draw their own rates from `switchRate` or
+`targetSwitchRate`. Each regime receives independent named Gaussian
+marks. Host switches also refresh device disturbance marks. Host and link
+jitter scales, queue loads and duration parameters refresh at their own
+switches. The target has one mark per regime. Clock paths and their
+oscillator parameters, propagation floors, network scores, modulation
+correlation times and hardware quantization steps persist. This separation
+is a structural assumption. A new regime does not restart the audio timeline.
+
+The [scalar bridge](../lean/Unisono/Spec/Models/UnifiedWorldKernelBridge.lean)
+checks individual real-valued identities. The evaluator discretizes the
+paths and uses finite histories. With `--proof-prior`, the historical
+numerical reports evaluate [one explicit law](../lean/Unisono/Spec/Models/ProofPrior.lean).
+With `--prior FILE`, only the empirical playback report is enabled.
+A change of file does not transfer proofs about the original moments.
+
+## Historical audit at `8e3ed40`
 
 This is an inventory of the model at `8e3ed40`. All values below describe
 the code at that revision. None came from network or device measurements.
@@ -6,7 +62,7 @@ A draw can have continuous support and still express a strong prior.
 For instance, at every target switch the prior puts about 95% of its mass
 between 25 and 99 ms, independently of the application.
 
-## Findings that affect the research result
+### Findings at the audited revision
 
 1. **The world fixes the population.** The product measure provides independent
    standard random inputs. The map from those inputs to physical quantities
@@ -28,7 +84,7 @@ between 25 and 99 ms, independently of the application.
    direct coverage in that file only. Other proofs can use a formula by
    reduction. There is no full path-law or floating-point equivalence result.
 
-## Physical assumptions
+### Physical assumptions at the audited revision
 
 The line numbers refer to [UnifiedWorld](../lean/Unisono/Spec/Models/UnifiedWorld.lean)
 at the audited revision. Times are in seconds unless marked. The table
@@ -54,7 +110,7 @@ must carry the resulting physical units.
 | 1315–1348 | Device reports and callbacks | Both scales 100 µs with log spread 0.4, callback OS slope 0.5, volatility as for jitter. Report correlation 2 s with spread 0.6. Quantization 0.5 ms with spread 0.5. Outlier cap ½, logit −5 + 0.4 OS + 0.3 noise + 0.5 bounded modulation. Outlier size 1 s with spread 0.6. Pause multiplier 0.005, OS slope 0.6 and spread 0.4 times a signed factor. |
 | 1353–1365 | Target and startup | Target median 50 ms, log spread 0.35. It stays constant until the next target switch. Playback startup standard deviation 250 ms. The target GP, its timescale and target draw 1 have no effect. Only quantization phase 0 is used. |
 
-## Which numbers encode a choice?
+### Which numbers encode a choice?
 
 The number of independent inputs follows from a choice of factorization.
 At this revision host indices 0–3 drive two loads and their modulation,
@@ -78,7 +134,7 @@ to the mixture weight. It determines the normalizing denominator. It
 does not determine the two means, weight or load. Queue stability calls for
 a load below capacity but does not single out ¼.
 
-## Dependencies to migrate together
+### Dependencies at the audited revision
 
 - [Physics kernel](../lean/Unisono/Spec/Models/UnifiedWorldKernel.lean),
   [real-valued bridge](../lean/Unisono/Spec/Models/UnifiedWorldKernelBridge.lean)

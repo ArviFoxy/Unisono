@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.CodedPlaybackTime
 public import Unisono.Solutions.Adaptive.UnifiedTightDeadline
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Deterministic Symbolic Hard Latency Cap for `unifiedTightSolution`

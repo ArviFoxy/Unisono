@@ -711,24 +711,6 @@ theorem switchedCox_shift {sw : Time → ℝ} (h0 : sw 0 = 0) (hm : Monotone sw)
     rw [ite_eq_right (fun h => ht' h.1), ite_eq_right (fun h => ht h.1)]
     simp
 
-/-! ## IEEE 802.11-style MAC retry backoff (coupled retry delay + retry-exhaustion loss) -/
-
-/-- Binary exponential MAC retry backoff multiplier (`0, 1, 2, 4, 8` slots for `0, 1, 2, 3, 4`
-link-layer retries given per-attempt failure probability `p ∈ (0, 1)` and uniform trigger `u`).
-Exhaustion (`u < p ^ 5`) drops the packet in `lost`, coupling late delivery and packet loss. -/
-def macRetryBackoff (p u : ℝ) : ℝ :=
-  if u < p ^ 4 then 8
-  else if u < p ^ 3 then 4
-  else if u < p ^ 2 then 2
-  else if u < p then 1
-  else 0
-
-theorem macRetryBackoff_nonneg (p u : ℝ) : 0 ≤ macRetryBackoff p u := by
-  unfold macRetryBackoff; split_ifs <;> norm_num
-
-theorem macRetryBackoff_le (p u : ℝ) : macRetryBackoff p u ≤ 8 := by
-  unfold macRetryBackoff; split_ifs <;> norm_num
-
 /-- **Pathwise Cox backlog dominance:** If a monotone tame path `X` has increments bounded above
 by a dominating monotone tame path `Y` (`X t - X s ≤ Y t - Y s` for all `s ≤ t`), then its
 backlog at every time `t` is bounded above by the backlog of `Y` at `t`. -/

@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 import Unisono.Spec.Models.UnifiedWorldKernel
+import Unisono.Spec.Models.ProofPrior
 import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
@@ -23,6 +24,11 @@ open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff frameDrain
   handoversThrough)
 open Unisono.Solutions.Tight.Bellman
+
+open Unisono.Spec (WorldPrior proofPrior HostDraw LinkDraw ChannelDraw DeviceDraw BiasDraw StallDraw)
+
+section
+variable [population : WorldPrior Float]
 
 structure Rng where
   s : UInt64
@@ -224,12 +230,12 @@ def clockPath (m : Mesh) (raw : Float → Float) (offset : Float) : ClockPath :=
 
 
 
-structure Params where
+structure Params (n : Nat) where
   sw : Jumps Nat
-  rows : Array (Array Float)
+  rows : Array (Vector Float n)
 
-instance : CoeFun Params (fun _ => Float → Nat → Float) :=
-  ⟨fun p t i => p.rows[p.sw.get t]![i]!⟩
+instance {n : Nat} : CoeFun (Params n) (fun _ => Float → Fin n → Float) :=
+  ⟨fun p t i => p.rows[p.sw.get t]![i]⟩
 
 structure Modulation where
   paths : Array Field
@@ -237,19 +243,19 @@ structure Modulation where
 instance : CoeFun Modulation (fun _ => Nat → Field) :=
   ⟨fun p i => p.paths[i]?.getD (.constant 0)⟩
 
-def sampledParams (sw : Jumps Nat) (seed : Rng) (count : Nat) : Params :=
+def sampledParams (sw : Jumps Nat) (seed : Rng) (count : Nat) : Params count :=
   let rows := Array.ofFn fun i : Fin (sw.vals.size+1) =>
-    Array.ofFn fun j : Fin count => (seed.split i.val).g j.val
+    Vector.ofFn fun j : Fin count => (seed.split i.val).g j.val
   ⟨sw,rows⟩
 
 def modulation (m : Mesh) (seed : Rng) (count : Nat) : Modulation :=
   let gs := Array.ofFn fun i : Fin count =>
     let r := seed.split i.val
-    ou m (r.split 1) (modTime120K (r.g 0))
+    ou m (r.split 1) (modTimeK (r.g 0))
   ⟨gs⟩
 
-private def persistent (p : Params) (z : Jumps Float)
-    (scale vol : Array Float → Float) : DelayMark Float where
+private def persistent {n : Nat} (p : Params n) (z : Jumps Float)
+    (scale vol : Vector Float n → Float) : DelayMark Float where
   regime t := Int.ofNat (p.sw.get t)
   index t := Int.ofNat (z.count t)
   scale k := scale p.rows[k.toNat]!
@@ -280,27 +286,28 @@ def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostP
   let raw := oscillator m (seed.split 2) resolution
   let clk := clockPath m raw.value (hostOffsetScaleK (seed.g 3) * seed.g 4)
   let sw := regimes m (seed.split 5) (swRateHostK (seed.g 6))
-  let p := sampledParams sw (seed.split 7) 18
+  let p := sampledParams sw (seed.split 7) HostDraw.count
   let gp := modulation m (seed.split 8) 4
-  let load t := hostBlockLoadK os net (p t 0) (p t 1) (p t 2) (p t 3) (gp 0 t) (gp 1 t)
+  let load t := hostBlockLoadK os net (p t HostDraw.pauseLoad) (p t HostDraw.pauseModulation) (p t HostDraw.stormLoad) (p t HostDraw.stormModulation) (gp 0 t) (gp 1 t)
   let pause := queue m (seed.split 9) fun t =>
-    ⟨load t false,hostPauseWeightK (p t 6),hostPauseMean1K os (p t 4),hostPauseMean2K os (p t 5)⟩
+    ⟨load t false,hostPauseWeightK (p t HostDraw.pauseMix),hostPauseMean1K os (p t HostDraw.pauseFirst),hostPauseMean2K os (p t HostDraw.pauseSecond)⟩
   let storm := queue m (seed.split 10) fun t =>
-    ⟨load t true,hostStormWeightK net (p t 9),hostStormMean1K net (p t 7),hostStormMean2K net (p t 8)⟩
-  let jitter (idx modIdx : Nat) : Field × DelayMark Float :=
-    let z := redraw m (seed.split (11+modIdx)) fun t => txJitRateK net (p t idx)
-    let scale (row : Array Float) := txJitScaleK net row[idx+1]!
-    let vol (row : Array Float) := jitVolK row[idx+2]!
+    ⟨load t true,hostStormWeightK net (p t HostDraw.stormMix),hostStormMean1K net (p t HostDraw.stormFirst),hostStormMean2K net (p t HostDraw.stormSecond)⟩
+  let jitter (rate amplitude volatility : HostDraw) (modIdx : Nat) : Field × DelayMark Float :=
+    let z := redraw m (seed.split (11+modIdx)) fun t => txJitRateK net (p t rate)
+    let scale (row : Vector Float HostDraw.count) := txJitScaleK net row[amplitude]
+    let vol (row : Vector Float HostDraw.count) := jitVolK row[volatility]
     let actual := Field.path fun t =>
       let row := p.rows[sw.get t]!
       scale row * z.get t * Float.exp (vol row * Float.tanh (gp modIdx t))
     (actual, persistent p z scale vol)
   let nic := hostNicScaleK net (seed.g 15)
   ⟨net,os,raw,clk,sw,pause,storm,
-   (.path (fun t => stormCouplingK net (p t 16) (gp 1 t))),
-   (.path (fun t => stormCouplingK net (p t 16) 0)),
-   (.path (fun t => stormJitterFactorK net (p t 17) (gp 1 t))),
-   jitter 10 2,jitter 13 3,txNicBaseK nic (seed.g 16),rxNicBaseK nic (seed.g 16)⟩
+   (.path (fun t => stormCouplingK net (p t HostDraw.stormCoupling) (gp 1 t))),
+   (.path (fun t => stormCouplingK net (p t HostDraw.stormCoupling) 0)),
+   (.path (fun t => stormJitterFactorK net (p t HostDraw.stormJitter) (gp 1 t))),
+   jitter HostDraw.txRate HostDraw.txScale HostDraw.txVolatility 2,
+   jitter HostDraw.rxRate HostDraw.rxScale HostDraw.rxVolatility 3,txNicBaseK nic (seed.g 16),rxNicBaseK nic (seed.g 16)⟩
 
 structure Channel where
   sw : Jumps Nat
@@ -310,11 +317,11 @@ structure Channel where
 def channelPath (m : Mesh) (seed : Rng) : Channel :=
   let xi := seed.g 0
   let sw := regimes m (seed.split 1) (swRateHostK (seed.g 2))
-  let p := sampledParams sw (seed.split 3) 5
-  let gp := ou m (seed.split 4) (modTime120K (seed.g 5))
+  let p := sampledParams sw (seed.split 3) ChannelDraw.count
+  let gp := ou m (seed.split 4) (modTimeK (seed.g 5))
   let storm := queue m (seed.split 6) fun t =>
-    ⟨channelStormLoadK xi (p t 0) (p t 1) (gp t),channelStormWeightK xi (p t 4),
-     channelStormMean1K xi (p t 2),channelStormMean2K xi (p t 3)⟩
+    ⟨channelStormLoadK xi (p t ChannelDraw.load) (p t ChannelDraw.modulation) (gp t),channelStormWeightK xi (p t ChannelDraw.mixture),
+     channelStormMean1K xi (p t ChannelDraw.firstDuration),channelStormMean2K xi (p t ChannelDraw.secondDuration)⟩
   ⟨sw,storm,gp⟩
 
 /-- Evaluator-only coordinates. Keep the realized delay separate from
@@ -360,32 +367,32 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
   let wn := max src.net dst.net
   let xi := pair.g 0
   let base := (propagation wn pair).base forward
-  let shared := ou m (pair.split 4) (modTime180K (pair.g 5))
+  let shared := ou m (pair.split 4) (pairTimeK (pair.g 5))
   let sw := regimes m (seed.split 0) (swRateHostK (seed.g 1))
-  let p := sampledParams sw (seed.split 2) 30
+  let p := sampledParams sw (seed.split 2) LinkDraw.count
   let gp := modulation m (seed.split 3) 7
-  let load t := linkBlockLoadK wn (p t 0) (p t 1) (p t 2) (p t 3) (gp 0 t) (gp 1 t)
+  let load t := linkBlockLoadK wn (p t LinkDraw.pauseLoad) (p t LinkDraw.pauseModulation) (p t LinkDraw.outageLoad) (p t LinkDraw.outageModulation) (gp 0 t) (gp 1 t)
   let pause := queue m (seed.split 4) fun t =>
-    ⟨load t false,linkPauseWeightK (p t 6),linkPauseMean1K wn (p t 4),linkPauseMean2K wn (p t 5)⟩
+    ⟨load t false,linkPauseWeightK (p t LinkDraw.pauseMix),linkPauseMean1K wn (p t LinkDraw.pauseFirst),linkPauseMean2K wn (p t LinkDraw.pauseSecond)⟩
   let outage := queue m (seed.split 5) fun t =>
-    ⟨load t true,outageWeightK wn (p t 9),outageMean1K wn (p t 7),outageMean2K wn (p t 8)⟩
+    ⟨load t true,outageWeightK wn (p t LinkDraw.outageMix),outageMean1K wn (p t LinkDraw.outageFirst),outageMean2K wn (p t LinkDraw.outageSecond)⟩
   let loss := queue m (seed.split 6) fun t =>
-    ⟨stormLossLoadK wn (p t 10) (p t 11) (gp 2 t),stormLossWeightK (p t 14),
-     stormLossMean1K (p t 12),stormLossMean2K (p t 13)⟩
-  let mac := sampledParams sw (seed.split 7) 2
+    ⟨stormLossLoadK wn (p t LinkDraw.lossLoad) (p t LinkDraw.lossModulation) (gp 2 t),stormLossWeightK (p t LinkDraw.lossMix),
+     stormLossMean1K (p t LinkDraw.lossFirst),stormLossMean2K (p t LinkDraw.lossSecond)⟩
+  let mac := sampledParams sw (seed.split 7) StallDraw.count
   let hol := queue m (seed.split 8) fun t =>
-    let mean := macHolMeanK (mac t 1)
-    ⟨macHolLoadK wn (mac t 0),0.5,mean,mean⟩
+    let mean := macHolMeanK (mac t StallDraw.duration)
+    ⟨macHolLoadK wn (mac t StallDraw.load),0.5,mean,mean⟩
   let period := beaconPeriodK (seed.g 9)
   let phase := (seed.split 10).nextUniform.1
   let beacon := sampledParams sw (seed.split 11) 1
   let beaconWait (h : Float) :=
     beaconAmpK wn (beacon h 0) * period * (1 - WorldScalar.fract (h/period + phase))
-  let jump := redraw m (seed.split 12) fun t => routeJumpRateK (p t 17)
-  let own := redraw m (seed.split 13) fun t => ownJitRateK wn (p t 19)
+  let jump := redraw m (seed.split 12) fun t => routeJumpRateK (p t LinkDraw.routeRate)
+  let own := redraw m (seed.split 13) fun t => ownJitRateK wn (p t LinkDraw.jitterRate)
   let delays : PathDelays Float := ⟨src.tx.2,
-    persistent p jump (fun row => dynBaseJmpScaleK wn row[18]!) (fun _ => 0),
-    persistent p own (fun row => ownJitScaleK wn row[20]!) (fun row => jitVolK row[21]!), dst.rx.2⟩
+    persistent p jump (fun row => dynBaseJmpScaleK wn row[LinkDraw.routeJump]) (fun _ => 0),
+    persistent p own (fun row => ownJitScaleK wn row[LinkDraw.jitterScale]) (fun row => jitVolK row[LinkDraw.jitterVolatility]), dst.rx.2⟩
   let packets := seed.split 14
   let reach (s channelBase : Float) (q : Nat) : PacketDraw := Id.run do
     let lv := s + src.pause s
@@ -394,26 +401,26 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     let sb := src.storm lv
     let cb := ch.storm ct
     let boost := (if sb > 0 then 1.0 else 0.0) + (if cb > 0 then 1.0 else 0.0)
-    let fail := macFailProbK wn (p rel 28) (gp 6 rel) (ch.gp ct) boost
-    let quiet := if boost == 0 then fail else macFailProbK wn (p rel 28) (gp 6 rel) (ch.gp ct) 0
+    let fail := macFailProbK wn (p rel LinkDraw.failure) (gp 6 rel) (ch.gp ct) boost
+    let quiet := if boost == 0 then fail else macFailProbK wn (p rel LinkDraw.failure) (gp 6 rel) (ch.gp ct) 0
     let (u,r) := (packets.split q).nextUniform
     let (drop,r) := r.nextUniform
     let x : LossInputs Float := ⟨outage rel > 0, boost > 0 && loss lv > 0,
-      fail*fail*fail*fail*fail, dropProbK wn (p rel 26) (p rel 27) (gp 6 rel), quiet*quiet*quiet*quiet*quiet⟩
+      macExhaustionK fail, dropProbK wn (p rel LinkDraw.drop) (p rel LinkDraw.dropModulation) (gp 6 rel), macExhaustionK quiet⟩
     if x.outage then return ⟨default,x,.error .outage,fun _ => 0⟩
     if x.storm then return ⟨default,x,.error .storm,fun _ => 0⟩
     let h := rel + hol rel
-    let dyn := dynBasePairAmpK wn (p rel 15) * unitModK (shared ct) +
-      dynBaseDirAmpK wn xi (p rel 16) * unitModK (gp 3 rel) + dynBaseJmpScaleK wn (p rel 18) * jump.get rel
+    let dyn := dynBasePairAmpK wn (p rel LinkDraw.pairWander) * unitModK (shared ct) +
+      dynBaseDirAmpK wn xi (p rel LinkDraw.directionWander) * unitModK (gp 3 rel) + dynBaseJmpScaleK wn (p rel LinkDraw.routeJump) * jump.get rel
     let scale := 1 + (if sb > 0 then src.boost lv else 0) +
-      (if cb > 0 then channelJitterFactorK wn (p rel 25) (ch.gp ct) else 0)
-    let slot := macRetrySlotK wn (p rel 29)
+      (if cb > 0 then channelJitterFactorK wn (p rel LinkDraw.channelJitter) (ch.gp ct) else 0)
+    let slot := macRetrySlotK wn (p rel LinkDraw.retrySlot)
     let (retry,r) := r.nextExp slot
-    let ownJ := ownJitScaleK wn (p rel 20) * Float.exp (jitVolK (p rel 21)*Float.tanh (gp 4 rel)) * own.get rel
-    let pktJ := (r.nextExp (pktJitScaleK wn (p rel 22))).1 *
-      Float.exp (jitVolK (p rel 23)*Float.tanh (gp 5 rel))
+    let ownJ := ownJitScaleK wn (p rel LinkDraw.jitterScale) * Float.exp (jitVolK (p rel LinkDraw.jitterVolatility)*Float.tanh (gp 4 rel)) * own.get rel
+    let pktJ := (r.nextExp (pktJitScaleK wn (p rel LinkDraw.packetScale))).1 *
+      Float.exp (jitVolK (p rel LinkDraw.packetVolatility)*Float.tanh (gp 5 rel))
     let start := h + beaconWait h + src.txNic + src.coupling lv * sb +
-      channelCouplingK wn (p rel 24) (ch.gp ct) * cb + src.tx.1 lv + base + dyn
+      channelCouplingK wn (p rel LinkDraw.channelCoupling) (ch.gp ct) * cb + src.tx.1 lv + base + dyn
     let reaches (m : Float) :=
       let arrival := start + macRetryBackoffK fail m * retry + scale * ownJ + pktJ
       arrival + dst.rxNic + dst.rx.1 arrival
@@ -428,7 +435,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
   let earliest (channelBase t : Float) :=
     let storm := stormTransmit src.storm ch.storm channelBase
       (fun t => Int.ofNat (src.sw.get t)) (fun t => Int.ofNat (sw.get t))
-      src.quietCoupling (fun t => channelCouplingK wn (p t 24) 0)
+      src.quietCoupling (fun t => channelCouplingK wn (p t LinkDraw.channelCoupling) 0)
     let bound (n : Nat) := readyAfter delays n src.pause
       (stormRelease loss src.storm ch.storm channelBase) pause outage hol
       (beaconRelease (fun x => Int.ofNat (sw.get x)) beaconWait) dst.pause storm base src.txNic dst.rxNic t
@@ -463,13 +470,13 @@ def Device.kept (d : Device) (buffer b : Nat) : Bool :=
 def devicePath (m : Mesh) (resolution : Nat) (seed : Rng) (host : HostPath)
     (rate : Float) (block : Nat) (start stop lead : Float) (capture : Bool) : Device := Id.run do
   let own := oscillator m (seed.split 0) resolution
-  let a := sigmoidK (seed.g 1)
+  let a := sigmoidK (population.deviceCouplingWidth * seed.g 1)
   let dev := clockPath m (fun t => a * host.raw t + (1-a) * own t) 0
-  let p := sampledParams host.sw (seed.split 2) 8
-  let bias := sampledParams host.sw (seed.split 3) 4
+  let p := sampledParams host.sw (seed.split 2) DeviceDraw.count
+  let bias := sampledParams host.sw (seed.split 3) BiasDraw.count
   let episode := queue m (seed.split 4) fun t =>
-    let d := devBiasMeanK (bias t 1)
-    ⟨devBiasLoadK host.os (bias t 0),0.5,d,d⟩
+    let d := devBiasMeanK (bias t BiasDraw.duration)
+    ⟨devBiasLoadK host.os (bias t BiasDraw.load),0.5,d,d⟩
   let gp := modulation m (seed.split 5) 3
   let err := ou m (seed.split 6) (devRepTimeK (seed.g 7))
   let quant := devQuantStepK (seed.g 8)
@@ -486,18 +493,18 @@ def devicePath (m : Mesh) (resolution : Nat) (seed : Rng) (host : HostPath)
     let req := if capture then time ((i+1)*block-1)
       else dev.timeAt (shift + (i*block).toFloat / rate - lead)
     let rng := (seed.split 10).split i
-    let (jit,r) := rng.nextExp (devCbScaleK host.os (p req 0))
-    let q := max fifo (req + jit * Float.exp (jitVolK (p req 1)*Float.tanh (gp 0 req)))
+    let (jit,r) := rng.nextExp (devCbScaleK host.os (p req DeviceDraw.callbackScale))
+    let q := max fifo (req + jit * Float.exp (jitVolK (p req DeviceDraw.callbackVolatility)*Float.tanh (gp 0 req)))
     fifo := q
     let wait := host.pause q
     let (u,r) := r.nextUniform
-    let bad := u < devOutProbK host.os (p t 4) (gp 2 t)
+    let bad := u < devOutProbK host.os (p t DeviceDraw.outlierProbability) (gp 2 t)
     let report := host.clk.read t +
-      devRepStdK (p t 2)*Float.exp (jitVolK (p t 3)*Float.tanh (gp 1 t))*err t +
+      devRepStdK (p t DeviceDraw.reportScale)*Float.exp (jitVolK (p t DeviceDraw.reportVolatility)*Float.tanh (gp 1 t))*err t +
       quant * (WorldScalar.fract (t/quant + phase) - 0.5) +
-      (if bad then devOutAmpK (p t 5) * r.nextNormal.1 else 0) +
-      devPBiasK host.os (p t 6) (p t 7) * wait +
-      (if episode t > 0 then (if bias t 3 ≥ 0 then 1 else -1) * devBiasAmpK (bias t 2) else 0)
+      (if bad then devOutAmpK (p t DeviceDraw.outlierSize) * r.nextNormal.1 else 0) +
+      devPBiasK host.os (p t DeviceDraw.pauseBiasScale) (p t DeviceDraw.pauseBiasSign) * wait +
+      (if episode t > 0 then (if bias t BiasDraw.sign ≥ 0 then 1 else -1) * devBiasAmpK (bias t BiasDraw.magnitude) else 0)
     calls := calls.push (⟨q+wait,report,bad⟩ : Callback)
   starts := starts.push (time (count*block))
   return ⟨⟨block,starts⟩, calls⟩
@@ -707,9 +714,9 @@ structure Sample (H R : Nat) where
   weight : Float
 
 /-- The channel clock uses propagation to the sender. At the sender
-itself, UnifiedWorld has baseSplit 1/2 and baseRtt 1/10000. -/
+itself, the two directions share the supplied self RTT equally. -/
 def Sample.channelBase (world : Sample H R) (h sender : Fin H) : Float :=
-  (world.links[h][sender].map (·.base)).getD (1/20000)
+  (world.links[h][sender].map (·.base)).getD (population.selfRtt / 2)
 
 def Sample.earliest (world : Sample H R) (sender dst : Fin H) : Float → Float :=
   (world.links[sender][dst].map (·.earliest (world.channelBase sender sender))).getD id
@@ -759,7 +766,7 @@ must leave all physical paths unchanged. Only the switch count is windowed. -/
 def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (history : Float) (seed : Rng)
     (meshStep : Float) (resolution : Nat) (shift : Float) : Sample H R := Id.run do
   let (global,weight) := networkDraw seed shift
-  let starts := Vector.ofFn fun r : Fin R => 0.25 * (seed.split 0).g (cfg.device r).val
+  let starts := Vector.ofFn fun r : Fin R => population.startupStd * (seed.split 0).g (cfg.device r).val
   let mut early := 0.0
   for r in List.finRange R do
     early := min early (starts[r] - cfg.speakerLead r * Float.exp maxClockLogRateK)
@@ -5112,8 +5119,38 @@ private def reportComparison (label : String) (rate u drain T : Float) (c : Eval
     s!"overflow at this threshold ≤ {fmtF (boundary / T + tail) 12} /s over {T} s, " ++
     s!"long-run ≤ {fmtF tail 14} /s")
 
+private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
+    (w : Window) (o : Options) (label : String) : IO (List Trial) := do
+  let weights := params.weights
+  let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
+  let mut trials := []
+  for (i,task) in tasks.zipIdx.map Prod.swap do
+    let t ← IO.ofExcept task.get
+    let cost := t.result.costs.weightedSum weights
+    if !cost.isFinite then throw (IO.userError s!"Non-finite cost, seed {o.seed+i}")
+    trials := t :: trials
+    for msg in t.decisions do IO.println s!"Levels {label} seed={o.seed+i} {msg}"
+    IO.println (s!"{label} seed={o.seed+i} maxNet={fmtF t.maxNet} weight={fmtF t.weight 6} cost={fmtF cost} " ++
+      s!"switches={t.switches} reportsWithOutliers={t.outliers} roundsThroughDrain={t.rounds} " ++
+      s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} pendingFrames={t.result.pendingFrames} " ++
+      s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
+      s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.wait.budget} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
+  let sumW := (trials.map (·.weight)).sum
+  let sumW2 := (trials.map fun t => square t.weight).sum
+  if sumW2 == 0 then throw (IO.userError "All likelihood ratios underflowed")
+  IO.println (s!"{label} meanWeight={fmtF (sumW/o.runs.toFloat)} " ++
+    s!"effectiveSeeds={fmtF (square sumW / sumW2)}")
+  return trials
+
+private def reportCosts (trials : List Trial) : IO Unit := do
+  let mean := summarizeShifted trials 0
+  let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
+  IO.println s!"  sync ms² {c (fun v => v.sync*1e6)} latency ms {c (fun v => v.latency*1e3)}"
+  IO.println s!"  tracking ms² {c (fun v => v.tracking*1e6)} roughness /s² {c (·.roughness)}"
+  IO.println s!"  missed /s {c (·.missed)} breaks /s {c (·.discontinuities)}"
+
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
-    (o : Options) (label : String) (weights : EvalWeights Float) : IO Unit := do
+    (o : Options) (label : String) (weights : EvalWeights Float) (proofReports : Bool) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
   unless w.drain > Float.exp maxClockLogRateK / cfg.rate do
     throw (IO.userError "Drain must exceed the maximum output period")
@@ -5133,6 +5170,15 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
+  -- Distribution-specific propagation and delay caps have only been derived
+  -- for proofPrior. Share the sampler and all playback scoring across laws.
+  if !proofReports then
+    let trials ← collectTrials cfg params w o label
+    let mean := summarizeShifted trials 0
+    IO.println s!"{label} weighted total {mean (fun t => t.result.costs.weightedSum weights)}"
+    reportCosts trials
+    IO.println s!"  pending roughness /run {mean (fun t => t.result.pending.toFloat)}"
+    return
   if o.warm == 0 then
     reportComparison label cfg.rate tkn.speedBound age w.stop weights
     let drain := max age w.drain
@@ -5316,24 +5362,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"spare window fits {spareWindowFits cfg params}, handover span {freshSpan cfg}, " ++
       s!"empty-window limit {repairQuota params (repairSlots cfg params 0 [])}")
   if o.limitsOnly then return
-  let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
-  let mut trials := []
-  for (i,task) in tasks.zipIdx.map Prod.swap do
-    let t ← IO.ofExcept task.get
-    let cost := t.result.costs.weightedSum weights
-    if !cost.isFinite then throw (IO.userError s!"Non-finite cost, seed {o.seed+i}")
-    trials := t :: trials
-    for msg in t.decisions do IO.println s!"Levels {label} seed={o.seed+i} {msg}"
-    IO.println (s!"{label} seed={o.seed+i} maxNet={fmtF t.maxNet} weight={fmtF t.weight 6} cost={fmtF cost} " ++
-      s!"switches={t.switches} reportsWithOutliers={t.outliers} roundsThroughDrain={t.rounds} " ++
-      s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} pendingFrames={t.result.pendingFrames} " ++
-      s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
-      s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.wait.budget} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
-  let sumW := (trials.map (·.weight)).sum
-  let sumW2 := (trials.map fun t => square t.weight).sum
-  if sumW2 == 0 then throw (IO.userError "All likelihood ratios underflowed")
-  IO.println (s!"{label} meanWeight={fmtF (sumW/o.runs.toFloat)} " ++
-    s!"effectiveSeeds={fmtF (square sumW / sumW2)}")
+  let trials ← collectTrials cfg params w o label
   let mean := summarizeShifted trials 0
   let tailCap := roughnessDrainCap cfg.rate tkn.speedBound w.drain
   let pending (t : Trial) := tailCap * t.result.pending.toFloat /
@@ -5376,9 +5405,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         t.skippedCopies.toFloat/o.seconds.toFloat)}"
     IO.println (s!"  retries across links /s {mean (fun t => t.retries.toFloat/o.seconds.toFloat)} " ++
       s!"largest batch {trials.foldl (fun n t => max n t.largestBatch) 0}")
-  IO.println s!"  sync ms² {c (fun v => v.sync*1e6)} latency ms {c (fun v => v.latency*1e3)}"
-  IO.println s!"  tracking ms² {c (fun v => v.tracking*1e6)} roughness /s² {c (·.roughness)}"
-  IO.println s!"  missed /s {c (·.missed)} breaks /s {c (·.discontinuities)}"
+  reportCosts trials
   IO.println s!"  muted /s {mean (·.result.muted)} extra misses /s {mean (·.result.skipped)}"
   IO.println (s!"  resume drift /s {mean (·.result.resumeClock)} latency drop /s {mean (·.result.resumeLatency)} " ++
     s!"whole-frame cap /s {mean (·.result.resumeLimit)}")
@@ -5956,10 +5983,120 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"track={fmtF (a.tracking*weights.tracking)} rough={fmtF (a.roughness*weights.roughness)} " ++
     s!"miss={fmtF (a.missed*weights.missed)} breaks={fmtF (a.discontinuities*weights.discontinuities)}")
 
+end
+
+-- Serialize the rational inputs directly. Float.toString rounds small
+-- times and rates to six decimal places.
+private def proofPriorJson : Lean.Json :=
+  letI : Lean.ToJson Rat := ⟨fun x => .num ⟨(x.num * 10^20) / x.den, 20⟩⟩
+  Lean.toJson (proofPrior Rat)
+
+/-- Preserve all binary significand bits when passing a computed scale to
+the JSON decoder. The default Float serializer rounds to six decimals. -/
+private def positiveNumber (x : Float) : Lean.Json :=
+  let (fraction, exponent) := x.frExp
+  let bits := (fraction * 2 ^ 53).toUInt64.toNat
+  let places := 53 - exponent
+  if places < 0 then .num ⟨bits * 2 ^ (-places).toNat, 0⟩
+  else .num ⟨bits * 5 ^ places.toNat, places.toNat⟩
+
+/-- A band can replace any lognormal median and spread. For two durations
+the same conditional distribution gives exchangeable, independent draws. -/
+private def expandBand (name : String) (j : Lean.Json) : Except String Lean.Json := do
+  let .obj fields := j | return j
+  unless fields.contains "lower" || fields.contains "upper" || fields.contains "z" do return j
+  for (k,_) in fields.toList do
+    unless ["lower","upper","z","slope","exchangeable"].contains k do
+      throw s!"Unexpected key {name}.{k} in a physical band"
+  let read (k : String) : Except String Float := do
+    let x := (← (← j.getObjVal? k).getNum?).toFloat
+    unless x.isFinite && 0 < x do throw s!"{name}.{k} must be finite and positive"
+    return x
+  let lo ← read "lower"
+  let hi ← read "upper"
+  unless lo < hi do throw s!"{name}.lower must be smaller than {name}.upper"
+  let law := scaleFromBandK lo hi (← read "z")
+  unless law.median.isFinite && law.logSd.isFinite && 0 < law.median && 0 < law.logSd do
+    throw s!"{name} cannot be represented at Float precision"
+  let center := positiveNumber law.median
+  let spread := positiveNumber law.logSd
+  let slope := (fields.get? "slope").toList.map fun x => ("slope", x)
+  if fields.contains "exchangeable" then
+    unless (← (← j.getObjVal? "exchangeable").getBool?) do
+      throw s!"Specify both duration centers for nonexchangeable {name}"
+    return Lean.Json.mkObj ([("first",center), ("second",center), ("logSd",spread)] ++ slope)
+  return Lean.Json.mkObj ([("median",center), ("logSd",spread)] ++ slope)
+
+/-- Reject ignored keys and nonnumeric inputs even if derived FromJson
+would accept them. Domain restrictions are shared with the real model. -/
+private partial def checkPrior (shape value : Lean.Json) (path : String) :
+    Except String Unit := do
+  match shape with
+  | .obj fields =>
+    let input ← value.getObj?
+    for (k,_) in input.toList do
+      unless fields.contains k do throw s!"Unknown prior parameter {path}.{k}"
+    for (k,v) in fields.toList do
+      checkPrior v (← value.getObjVal? k) (path ++ "." ++ k)
+  | _ =>
+    unless (← value.getNum?).toFloat.isFinite do throw s!"{path} must be finite"
+
+private def decodePrior (raw : Lean.Json) : Except String (WorldPrior Float) := do
+  let fields ← (← raw.getObj?).toList.mapM fun (k,v) => do pure (k, ← expandBand k v)
+  let j := Lean.Json.mkObj fields
+  let prior : WorldPrior Float ← Lean.fromJson? j
+  checkPrior (Lean.toJson prior) j "prior"
+  unless prior.positiveInputs.all (0 < ·) do
+    throw "Expected positive medians, spreads, network amplitudes and widths"
+  unless prior.fractions.all (fun x => 0 < x && x < 1) do
+    throw "Expected probability and load caps, selfSpread and nicShare strictly between zero and one"
+  return prior
+
+private def testPopulation : IO Unit := do
+  let base ← IO.ofExcept (decodePrior proofPriorJson)
+  let band ← IO.ofExcept (Lean.Json.parse "{\"lower\":0.001,\"upper\":0.1,\"z\":2}")
+  let burst ← IO.ofExcept (Lean.Json.parse
+    "{\"lower\":0.001,\"upper\":0.1,\"z\":2,\"slope\":0,\"exchangeable\":true}")
+  let modified := ((proofPriorJson.setObjVal! "target" band).setObjVal! "channelStorm" burst)
+    |>.setObjVal! "outlierCap" (Lean.toJson (base.outlierCap / 2))
+  let law ← IO.ofExcept (decodePrior modified)
+  for (k,v) in [("extra", Lean.toJson 1), ("target", Lean.Json.null), ("startupStd", Lean.toJson 0),
+      ("channelLoadCap", Lean.toJson 1), ("target", band.setObjVal! "z" (Lean.toJson 0)),
+      ("target", band.setObjVal! "unused" (Lean.toJson 1))] do
+    if (decodePrior (proofPriorJson.setObjVal! k v)).toOption.isSome then
+      throw (IO.userError s!"Invalid prior accepted at {k}")
+  let close (a b : Float) := (a - b).abs ≤ 1e-10 * b.abs
+  let original :=
+    let _p : WorldPrior Float := base
+    devOutProbK (0 : Float) 0 0
+  let _p : WorldPrior Float := law
+  unless close (targetLatencyK (-2 : Float)) 0.001 && close (targetLatencyK (2 : Float)) 0.1 &&
+      close (channelStormMean1K 0 (-2 : Float)) 0.001 && close (channelStormMean2K 0 (2 : Float)) 0.1 &&
+      close (devOutProbK (0 : Float) 0 0) (original / 2) &&
+      close targetFourth (law.target.median ^ 4 * Float.exp (8 * law.target.logSd ^ 2)) do
+    throw (IO.userError "Physical quantiles, outlier cap or target moment did not follow the supplied law")
+  for n in [0, 1, 3, 6] do
+    let _q : WorldPrior Float := { law with retryLimit := n }
+    let p : Float := 0.5
+    let exhausted := p ^ (n + 1).toFloat
+    let backoff := if n == 0 then 0 else (2 : Float) ^ (n-1).toFloat
+    unless macRetryBackoffK p 0 == backoff && macExhaustionK p == exhausted &&
+        retryDelayMass p 1 0 == p - exhausted && retryMass p 0 (fun _ => true) == 1 - exhausted do
+      throw (IO.userError s!"Inconsistent retry probabilities at retry limit {n}")
+  let sw := ({init := 0} : Jumps Nat).push 1 1
+  let draws := sampledParams sw ⟨1⟩ ChannelDraw.count
+  unless draws 0 ChannelDraw.firstDuration == draws 0.5 ChannelDraw.firstDuration &&
+      draws 0 ChannelDraw.firstDuration != draws 1 ChannelDraw.firstDuration &&
+      draws 1 ChannelDraw.firstDuration != draws 1 ChannelDraw.secondDuration do
+    throw (IO.userError "Channel duration marks must persist until the next switch and then refresh")
+
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
-    IO.println "unified-eval [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
+    IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
+    IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
+    IO.println "--proof-prior selects the original unmeasured inputs for proof evaluation and regression."
+    IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
@@ -5970,6 +6107,17 @@ def main (args : List String) : IO Unit := do
     IO.println "net-tilt shifts half the global network draws by N standard deviations."
     IO.println "The reported means and standard errors include the likelihood ratio."
     return
+  if args == ["--print-proof-prior"] then
+    IO.println proofPriorJson.pretty
+    return
+  let (law, proofReports, args) ← match args with
+    | "--prior" :: file :: rest => do
+      let j ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
+      pure (← IO.ofExcept (decodePrior j), false, rest)
+    | "--proof-prior" :: rest => pure (proofPrior Float, true, rest)
+    | ["--self-test"] => pure (proofPrior Float, true, args)
+    | _ => throw (IO.userError "Select --prior FILE or --proof-prior. See --help.")
+  let _inst : WorldPrior Float := law
   -- Standard 3-host, 2-remote-speaker networked deployment (48 kHz, 5 ms blocks, 500 ms buffer)
   let dep : EvalDep Float :=
     { rate := 48000.0
@@ -5993,7 +6141,10 @@ def main (args : List String) : IO Unit := do
       device := id, messages := 2000, frames := 500000
       devBlockSize := fun d => if d.isSome then dep.outBlock else dep.capBlock
       capBuffer := dep.capBuffer, speakerLead := fun _ => dep.speakerLead }
+  if !proofReports && (args == ["--self-test"] || o.limitsOnly || o.staticRuns != 0) then
+    throw (IO.userError "Use --proof-prior for --limits-only or --static-runs. Run --self-test separately.")
   if args == ["--self-test"] then
+    testPopulation
     let all ← IO.ofExcept (selectedProfiles {})
     unless all.map Prod.fst == profiles.map Prod.fst do
       throw (IO.userError "Default sweep must include every profile in order")
@@ -6015,6 +6166,10 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "Use --static-tilt with positive --static-runs")
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
+  if proofReports then
+    IO.println "Prior: original unmeasured inputs for specialized proofs and regression."
+  else
+    IO.println s!"Prior: supplied law, simulation only. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."
   if o.limitsOnly then
     IO.println "Float evaluation of the bounds. No playback trajectories."
   else
@@ -6026,4 +6181,4 @@ def main (args : List String) : IO Unit := do
       IO.println "Warning: warm-up shorter than the configured learning history."
   IO.println s!"Fraction of deadline slack for jitter and retries {fmtF tkn.jitterShare 9}"
   for (label,weights) in batch do
-    runWeightProfile cfg dep.lookahead tkn o label weights
+    runWeightProfile cfg dep.lookahead tkn o label weights proofReports

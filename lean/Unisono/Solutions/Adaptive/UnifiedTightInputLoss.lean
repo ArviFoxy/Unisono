@@ -3,6 +3,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
 public import Unisono.Solutions.Adaptive.UnifiedTightResume
 public import Unisono.Spec.PlaybackBlocks
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 Bound missed samples using the inputs to each playback decision.

@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightBlockLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # From source block counts to missed output frames

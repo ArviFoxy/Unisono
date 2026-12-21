@@ -3,6 +3,9 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Ping-Pong Liveness, Zero-Drop Gate Admission & Overwrite Cancellation (`UnifiedTightSyncLive`)

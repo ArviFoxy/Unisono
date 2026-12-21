@@ -2,6 +2,9 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevBiasSharp
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Closed-Loop Device `L²` Bounds (`UnifiedTightDevClosedLoop`)
@@ -1666,6 +1669,7 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
                 (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep none) (t0 b'))))
               * (extractDyn p.2) (.devOutJumpG none b')
           else 0) = 0 := ite_eq_right hb'_not_out
+      dsimp +instances only [ProofPrior.law, proofPrior, DeviceDraw.outlierProbability, DeviceDraw.outlierSize]
       rw [hout0, add_zero]
       have hq_le := abs_devQErr_le_env p none (t0 b')
       have hgp_le : |devGpErrAt dep none (t0 b') p| ≤ Real.sqrt (capGpWinMaxSq dep knobs b_n p) := by

@@ -313,7 +313,7 @@ structure AlgOutcome (H : Type) (R : Nat) (K : Type) where
 
 section Core
 
-variable {H : Type} {R : Nat} {K : Type} [WorldScalar K]
+variable {H : Type} {R : Nat} {K : Type} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K]
 
 /-- Natural ceiling without an extra slot at an integral boundary. -/
 def ceilSlots (x : K) : Nat :=
@@ -453,6 +453,7 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     syncBudget := admissionRadius R cfg.rate knobs.maxLat w
     fenceAge, pongRttCap, syncSlopeCap }
 
+omit prior in
 /-- The six lane budgets sum identically to `(cfg.messages, cfg.frames)`. -/
 theorem deriveParams_lanes (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     (knobs : TightKnobs K) :
@@ -1083,7 +1084,7 @@ hosts, directed link and shared channel redraw independently. Each has
 the same lognormal rate prior. Count shared components once per path
 regardless of how many speakers receive the stream. -/
 def pathRenewalRate : K :=
-  let mean := swRateHostK (sQ 1 2)
+  let mean := swRateHostK (sDiv prior.switchRate.logSd (sQ 2 1))
   let hosts := sAdd mean mean
   let transport := sAdd mean mean
   sAdd hosts transport
@@ -1095,7 +1096,7 @@ def renewalShare (roundDur : K) : K :=
 
 /-- Mean renewal intensity for a delivery decision. Both a change of
 the forward path and a new target can invalidate a delay forecast. -/
-def decisionRenewalRate : K := sAdd pathRenewalRate (swRateTargetK (sQ 1 2))
+def decisionRenewalRate : K := sAdd pathRenewalRate (swRateTargetK (sDiv prior.targetSwitchRate.logSd (sQ 2 1)))
 
 /-- Normalize a one-time reserve into a round price. At the public
 mean intensity the successive survival weights are 1, q, q², ...
@@ -1399,6 +1400,7 @@ theorem finRange_map_getD {R : Nat} {α : Type} (f : Fin R → α) (d : α) (r :
     List.getElem_map, List.getElem_finRange]
   rfl
 
+omit prior in
 theorem chooseBayesErmList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (rows : Fin R → List K) (tgt : K) :
     chooseBayesErmList cfg p ((List.finRange R).map rows) tgt =
@@ -1416,6 +1418,7 @@ theorem chooseBayesErmList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : 
   rw [chooseBayesErmList_eq, finRange_map_getD]
   rfl
 
+omit prior in
 theorem evalBayesErmScoreList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (probTab : Fin R → List K) (tgtLat : K) (lv : Fin R → K) :
     evalBayesErmScoreList cfg p ((List.finRange R).map probTab) tgtLat

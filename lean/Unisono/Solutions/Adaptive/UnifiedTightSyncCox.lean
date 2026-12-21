@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 import Mathlib.Algebra.Order.Chebyshev
-
 public import Unisono.Solutions.Adaptive.UnifiedTightDevSharp
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Truncated Full-Prior Network Sync Disturbance Moments & `beaconWait` Suprema (`UnifiedTightSyncCox`)
@@ -432,7 +434,7 @@ private theorem unified_hostNicScale_pow_trunc_le [DecidableEq H] {i j h : H} (h
             + ((k : ℝ) / 2 * PathSample.xiNet (extractHyper θ) h
               + (k : ℝ) * (2 / 5) * θ (.hostNicScaleG h)) := by
         rw [← hlog]; ring
-      rw [harg, Real.exp_add, Real.exp_log (by positivity)]
+      prior_values; rw [harg, Real.exp_add, Real.exp_log (by positivity)]
     · rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB, zero_mul, mul_zero]
   simp_rw [hpt]
   let S : Set (HyperCoord H R) :=
@@ -1035,7 +1037,7 @@ theorem beaconWaitWinSup_nonneg (i j : H) (a b : Time) (p : UnifiedSpace H R) :
     0 ≤ beaconWaitWinSup i j a b p := by
   unfold beaconWaitWinSup PathSample.beaconPeriod PathSample.beaconAmp
   exact mul_nonneg (PathSample.logNorm_pos _ _ _).le
-    (Finset.sum_nonneg fun _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (Finset.sum_nonneg fun _ _ => mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
 
 /-- Pointwise domination: for every `t ∈ [a, b]`, `beaconWait i j t ≤ beaconWaitWinSup i j a b p`. -/
 theorem beaconWait_le_winSup (i j : H) {a b t : Time} (hat : a ≤ t) (htb : t ≤ b)
@@ -1059,7 +1061,7 @@ theorem beaconWait_le_winSup (i j : H) {a b t : Time} (hat : a ≤ t) (htb : t �
     linarith [Int.fract_nonneg (t / PathSample.beaconPeriod (extractHyper p.1) i j
       + extractDyn p.2 (.linkBeaconPhaseU i j))]
   have hamp_nn : 0 ≤ PathSample.beaconAmp (extractHyper p.1) i j m := by
-    unfold PathSample.beaconAmp; exact mul_nonneg (by norm_num) (sigmoid_pos _).le
+    unfold PathSample.beaconAmp; exact mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le
   have hper_nn : 0 ≤ PathSample.beaconPeriod (extractHyper p.1) i j :=
     (PathSample.logNorm_pos _ _ _).le
   have h1 : PathSample.beaconAmp (extractHyper p.1) i j m
@@ -1074,7 +1076,7 @@ theorem beaconWait_le_winSup (i j : H) {a b t : Time} (hat : a ≤ t) (htb : t �
     rw [Finset.mem_range]; omega
   have hle := Finset.single_le_sum
     (f := fun k : ℕ => PathSample.beaconAmp (extractHyper p.1) i j (mLo + (k : ℤ)))
-    (fun _ _ => by unfold PathSample.beaconAmp; exact mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (fun _ _ => by unfold PathSample.beaconAmp; exact mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
     hmem
   have hidx : mLo + ((m - mLo).toNat : ℤ) = m := by omega
   rwa [hidx] at hle
@@ -1261,7 +1263,7 @@ theorem unified_linkRegime_count_moments_eq (i j : H) {a b : Time} (hab : a ≤ 
         = fun θ => ENNReal.ofReal (1 / 300) * ENNReal.ofReal (Real.exp (1 * θ (.swLinkRateG i j))) :=
       funext fun θ => by
         unfold PathSample.linkSwRate PathSample.logNorm extractHyper extractHyperCoord
-        dsimp only [id]; rw [Real.exp_add, Real.exp_log (by norm_num), ENNReal.ofReal_mul (by norm_num)]
+        dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num), ENNReal.ofReal_mul (by norm_num)]
     rw [hrew, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
       lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.swLinkRateG i j)) 1,
       ← ENNReal.ofReal_mul (by norm_num)]
@@ -1274,7 +1276,7 @@ theorem unified_linkRegime_count_moments_eq (i j : H) {a b : Time} (hab : a ≤ 
         = fun θ => ENNReal.ofReal ((1 / 300 : ℝ) ^ 2)
             * ENNReal.ofReal (Real.exp (2 * θ (.swLinkRateG i j))) := funext fun θ => by
       unfold PathSample.linkSwRate PathSample.logNorm extractHyper extractHyperCoord
-      dsimp only [id]; rw [Real.exp_add, Real.exp_log (by norm_num), mul_pow,
+      dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num), mul_pow,
         ← Real.exp_natCast_mul, ENNReal.ofReal_mul (by positivity)]
       congr 2; push_cast; ring
     rw [hrew, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
@@ -1490,7 +1492,7 @@ theorem unified_beaconWaitWinSup_trunc_moments_le [DecidableEq H] {i j : H} (hij
     unfold PathSample.beaconAmp
     have h1 := sigmoid_le_exp_pow (α := 1 / 2) (by norm_num) (by norm_num)
       (-12 + 4 * PathSample.xiPairNet (extractHyper θ) i j + (2 / 5) * θ (.linkBeaconAmpParam i j m))
-    refine (mul_le_mul_of_nonneg_left h1 (by norm_num)).trans_eq ?_
+    refine (mul_le_mul_of_nonneg_left h1 (by prior_values; norm_num)).trans_eq ?_
     rw [mul_assoc, mul_assoc, ← Real.exp_add, ← Real.exp_add]; congr 2; ring
   have hreg_m : ∀ t : Time, Measurable fun θ : HyperSpace H R =>
       PathSample.linkRegime (extractHyper θ) i j t := fun t => by
@@ -1668,7 +1670,7 @@ theorem unified_beaconWaitWinSup_trunc_moments_le [DecidableEq H] {i j : H} (hij
   have hper_eq : ∀ θ : HyperSpace H R, PathSample.beaconPeriod (extractHyper θ) i j
       = (1 / 10 : ℝ) * Real.exp ((1 / 5 : ℝ) * θ (.linkBeaconPerG i j)) := fun θ => by
     unfold PathSample.beaconPeriod PathSample.logNorm extractHyper extractHyperCoord
-    dsimp only [id]; rw [Real.exp_add, Real.exp_log (by norm_num)]
+    dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num)]
   constructor
   · -- `L¹` bound
     have hpt1 : ∀ p : UnifiedSpace H R,
@@ -1856,7 +1858,7 @@ theorem unified_beaconWaitWinSup_trunc_moments_le [DecidableEq H] {i j : H} (hij
           rw [Finset.mul_sum]
           refine Finset.sum_le_sum fun k _ => ?_
           have h1 := pow_le_pow_left₀
-            (by unfold PathSample.beaconAmp; exact mul_nonneg (by norm_num) (sigmoid_pos _).le)
+            (by unfold PathSample.beaconAmp; exact mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
             (hamp_le p.1 (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))) 2
           refine h1.trans_eq ?_
           rw [mul_pow, mul_pow, mul_pow, ← Real.exp_natCast_mul, ← Real.exp_natCast_mul,

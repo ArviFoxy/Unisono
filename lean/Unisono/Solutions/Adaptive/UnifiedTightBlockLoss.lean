@@ -4,6 +4,9 @@ public import Unisono.Solutions.Adaptive.CodedRecovery
 public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 import Unisono.Spec.Topologies
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # From physical receipts to delivery failures at playback

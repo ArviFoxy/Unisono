@@ -3,6 +3,9 @@ module
 
 public import Unisono.Spec.CodedTransport
 public import Unisono.Spec.Models.UnifiedWorldLower
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Causal Packet Stopping-Time Indifference & Optional-Stopping Product Bound (`UnifiedTightSyncStop`)

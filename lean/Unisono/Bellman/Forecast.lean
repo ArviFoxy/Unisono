@@ -3,6 +3,9 @@ module
 public import Unisono.Bellman.Policy
 public import Mathlib.MeasureTheory.Function.ConditionalExpectation.Real
 import Mathlib.MeasureTheory.Function.ConditionalExpectation.PullOut
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Local prediction of paired continuation costs

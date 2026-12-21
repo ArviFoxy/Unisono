@@ -18,7 +18,7 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
-variable {K H : Type} {R : Nat}
+variable {K H : Type} {R : Nat} [prior : Unisono.Spec.WorldPrior K]
 
 def focusWindow (q : Requests K) : Option (BlockDemand K) :=
   q.2 <|> q.1

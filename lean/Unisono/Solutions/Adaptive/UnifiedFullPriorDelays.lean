@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 public import Unisono.Spec.Models.UnifiedWorldLower
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -308,8 +311,9 @@ theorem fp_measurable_linkRegime (i j : H) {τ : UnifiedSpace H R → Time} (hτ
       measurable_fst).const_mul _).const_add _ |>.exp
   exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp (hsw.prodMk (hlam.mul hτ)))
 
+set_option linter.concreteInstances false in
 /-- Joint measurability of `targetRegime θ (τ p)` for any measurable random time `τ`. -/
-theorem fp_measurable_targetRegime {τ : UnifiedSpace H R → Time} (hτ : Measurable τ) :
+theorem fp_measurable_targetRegime [WorldPrior ℝ] {τ : UnifiedSpace H R → Time} (hτ : Measurable τ) :
     Measurable fun p : UnifiedSpace H R => PathSample.targetRegime (extractHyper p.1) (τ p) := by
   have hsw : Measurable fun p : UnifiedSpace H R => p.1 .swTargetCells :=
     (measurable_pi_apply (HyperCoord.swTargetCells : HyperCoord H R)).comp measurable_fst
@@ -389,7 +393,7 @@ theorem unified_dropProb_envelope (i j : H) {rel : UnifiedSpace H R → Time}
     have hg : (extractHyper p.1) (.linkRegimeParam i j 26
         (PathSample.linkRegime (extractHyper p.1) i j (rel p)))
       = p.1 (.linkRegimeParam i j 26 (PathSample.linkRegime (extractHyper p.1) i j (rel p))) := rfl
-    rw [hg]; linarith
+    rw [hg]; prior_values; linarith
   have hpCap_m : Measurable pCap := by
     have hxi := d_measurable_xiPairNet_u (R := R) i j
     have hg := measurable_hyperRegimeEval (Z := fun m θ => θ (.linkRegimeParam i j 26 m))
@@ -484,7 +488,8 @@ theorem unified_macExhaust_envelope (i j : H) {rel ct : UnifiedSpace H R → Tim
       ≤ pCap p := fun p => by
     unfold PathSample.macFailProb pCap M
     have h0 : ¬ (0 : Time) < 0 := lt_irrefl 0
-    simp only [h0, ↓reduceIte, add_zero]
+    simp only [mul_zero, h0, ↓reduceIte, add_zero]
+    prior_values
     rw [mul_pow, mul_assoc]
     refine mul_le_mul_of_nonneg_left ?_ (by norm_num)
     have ht1 : Real.tanh (PathSample.linkGP (extractHyper p.1) i j 6 (rel p)) ≤ 1 :=

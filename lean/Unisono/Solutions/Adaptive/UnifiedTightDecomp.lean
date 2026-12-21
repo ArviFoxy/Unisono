@@ -2,6 +2,9 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightClosedLoop
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Pathwise Gate Split, Sharp Median `L²` Device Cancellation & Coordinated Level Decomposition (`UnifiedTightDecomp`)
@@ -77,7 +80,7 @@ theorem measurable_baseRtt_hyper (i j : H) :
   · subst hij
     have hconst : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i i)
         = fun _ => 1 / 10000 := funext fun _ => by
-      unfold PathSample.baseRtt; rw [dite_eq_left rfl]
+      unfold PathSample.baseRtt; rw [dite_eq_left rfl]; rfl
     rw [hconst]; exact measurable_const
   · set z := Processes.pairOf i j hij
     have heq : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j)

@@ -2,6 +2,9 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Coordinated Frame-Boundary Level Epoch Invariant & `playTime` Decomposition (`UnifiedTightEpoch`)

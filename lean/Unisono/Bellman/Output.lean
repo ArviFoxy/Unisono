@@ -5,6 +5,9 @@ public import Unisono.Bellman.Settlement
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
 import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 

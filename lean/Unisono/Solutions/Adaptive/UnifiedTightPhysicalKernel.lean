@@ -17,11 +17,11 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
-variable {K H Msg : Type} {R : Nat}
+variable {K H Msg : Type} {R : Nat} [prior : Unisono.Spec.WorldPrior K]
 
 /-- Negative part of a device's initial time, averaged over its normal draw. -/
 def meanEarlyStart [WorldScalar K] (pi : K) : K :=
-  sMul (sQ 1 4) (sDiv s1 (AlgScalar.sqrt (sMul (sQ 2 1) pi)))
+  sMul prior.startupStd (sDiv s1 (AlgScalar.sqrt (sMul (sQ 2 1) pi)))
 
 /-- Expected outputs strictly before source frame zero, per speaker.
 Only the clock envelope and the last partial sample separate the bounds. -/
@@ -211,18 +211,22 @@ def erasureCurve [WorldScalar K] (target limit : Nat) (risk : Nat → K) :
 /-- Group members in reverse handover order. -/
 def erasureGroup (k b : Nat) := (List.range' (b / k * k) k).reverse
 
+/-- Sum surviving uniform intervals. The second component is the next
+upper endpoint, so each accepted band is counted once. -/
+def retryBands [WorldScalar K] (p : K) (band : K → K) : Nat → K × K
+  | 0 => (band s1, p)
+  | n + 1 =>
+    let prev := retryBands p band n
+    (sAdd prev.1 (band prev.2), sMul prev.2 p)
+
 /-- Probability of a timely delivery given the other packet coordinates.
-The five surviving MAC intervals have different retry delays. Test the
-actual deadline separately on each, using its inclusive left endpoint. -/
+Test the deadline separately on each surviving MAC interval, using its
+inclusive left endpoint. -/
 def retryMass [WorldScalar K] (fail drop : K) (timely : K → Bool) : K :=
   let band (hi : K) :=
     let lo := sMul hi fail
     if timely lo then sSub hi lo else s0
-  let p2 := sMul fail fail
-  let p3 := sMul p2 fail
-  let p4 := sMul p3 fail
-  sMul (sSub s1 drop) (sAdd (sAdd (sAdd (sAdd (band s1) (band fail)) (band p2))
-    (band p3)) (band p4))
+  sMul (sSub s1 drop) (retryBands fail band prior.retryLimit).1
 
 /-- Sufficient lane capacity for all retained originals, including the
 paced parity traffic that can use the same window. -/

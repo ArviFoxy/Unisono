@@ -2,6 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedDeviceBounds
 public import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -1136,15 +1139,15 @@ theorem lintegral_devWanderLip_pair_sq_le (dep : Deployment H R) (r : Fin R) :
     intro h k
     change Measurable fun θ : HyperSpace H R =>
       ENNReal.ofReal ((2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.hostWanderAmpG h k))
-        / Real.exp ((if k = 0 then Real.log 300 else Real.log 1200)
-          + (2 / 5) * θ (.hostWanderTimeG h k))) ^ 2)
+        / Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
+          + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * θ (.hostWanderTimeG h k))) ^ 2)
     fun_prop
   have hmD : ∀ x k, Measurable fun θ : HyperSpace H R => ENNReal.ofReal ((fD x k θ) ^ 2) := by
     intro x k
     change Measurable fun θ : HyperSpace H R =>
       ENNReal.ofReal ((2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.devWanderAmpG x k))
-        / Real.exp ((if k = 0 then Real.log 300 else Real.log 1200)
-          + (2 / 5) * θ (.devWanderTimeG x k))) ^ 2)
+        / Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
+          + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * θ (.devWanderTimeG x k))) ^ 2)
     fun_prop
   have hpt : ∀ θ : HyperSpace H R,
       ENNReal.ofReal ((devWanderLip (extractHyper θ) dep none
@@ -1247,8 +1250,8 @@ theorem lintegral_maxDevWanderLipSq_le (dep : Deployment H R) :
       refine Finset.measurable_sum Finset.univ fun k _ => ?_
       change Measurable fun θ : HyperSpace H R =>
         2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.hostWanderAmpG h k))
-          / Real.exp ((if k = 0 then Real.log 300 else Real.log 1200)
-            + (2 / 5) * θ (.hostWanderTimeG h k))
+          / Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
+            + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * θ (.hostWanderTimeG h k))
       fun_prop
     have hmd : ∀ x : Option (Fin R), Measurable fun θ : HyperSpace H R =>
         ownDevWanderLip (extractHyper θ) x := by
@@ -1257,8 +1260,8 @@ theorem lintegral_maxDevWanderLipSq_le (dep : Deployment H R) :
       refine Finset.measurable_sum Finset.univ fun k _ => ?_
       change Measurable fun θ : HyperSpace H R =>
         2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.devWanderAmpG x k))
-          / Real.exp ((if k = 0 then Real.log 300 else Real.log 1200)
-            + (2 / 5) * θ (.devWanderTimeG x k))
+          / Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
+            + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * θ (.devWanderTimeG x k))
       fun_prop
     unfold devWanderLip
     exact (((hmh _).add (hmd _)).add ((hmh _).add (hmd _))).pow_const 2 |>.ennreal_ofReal

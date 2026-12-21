@@ -8,6 +8,9 @@ public import Unisono.Spec.Processes.GaussianShift
 public import Unisono.Spec.Processes.MeasurableDelay
 public import Mathlib.Analysis.SpecialFunctions.Log.Deriv
 public import Mathlib.MeasureTheory.Function.JacobianOneDim
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Exact host-time gauge symmetry and peer-graph Bayes asymmetry lower bound on `UnifiedWorld`
@@ -280,10 +283,10 @@ theorem hostPauseRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : Pa
   have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
   refine ⟨(continuous_const.mul (continuous_hostBlockLoad hreg h m 0)).div_const μ, fun u => ?_,
     1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le)) hμ.le
+  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le)) hμ.le
   · refine div_le_div_of_nonneg_right ?_ hμ.le
     have hl : PathSample.hostBlockLoad θ h m u 0 ≤ 1 := by
-      unfold PathSample.hostBlockLoad; linarith [softmaxLoad_lt_one (i := (0 : Fin 2))
+      unfold PathSample.hostBlockLoad; prior_values; linarith [softmaxLoad_lt_one (i := (0 : Fin 2))
         (fun j => if j = 0 then
           (-7 + 3 / 2 * PathSample.xiOs θ h + 2 / 5 * θ (.hostRegimeParam h 0 m))
             + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP θ h 0 u)
@@ -291,7 +294,7 @@ theorem hostPauseRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : Pa
           (-65 / 10 + 2 * PathSample.xiNet θ h + 2 / 5 * θ (.hostRegimeParam h 2 m))
             + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP θ h 1 u))]
     have hl0 : 0 ≤ PathSample.hostBlockLoad θ h m u 0 :=
-      mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le
+      mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
     nlinarith
 
 theorem hostStormRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
@@ -308,10 +311,10 @@ theorem hostStormRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : Pa
   have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
   refine ⟨(continuous_const.mul (continuous_hostBlockLoad hreg h m 1)).div_const μ, fun u => ?_,
     1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le)) hμ.le
+  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le)) hμ.le
   · refine div_le_div_of_nonneg_right ?_ hμ.le
     have hl : PathSample.hostBlockLoad θ h m u 1 ≤ 1 := by
-      unfold PathSample.hostBlockLoad; linarith [softmaxLoad_lt_one (i := (1 : Fin 2))
+      unfold PathSample.hostBlockLoad; prior_values; linarith [softmaxLoad_lt_one (i := (1 : Fin 2))
         (fun j => if j = 0 then
           (-7 + 3 / 2 * PathSample.xiOs θ h + 2 / 5 * θ (.hostRegimeParam h 0 m))
             + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP θ h 0 u)
@@ -319,7 +322,7 @@ theorem hostStormRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : Pa
           (-65 / 10 + 2 * PathSample.xiNet θ h + 2 / 5 * θ (.hostRegimeParam h 2 m))
             + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP θ h 1 u))]
     have hl0 : 0 ≤ PathSample.hostBlockLoad θ h m u 1 :=
-      mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le
+      mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
     nlinarith
 
 theorem linkPauseRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
@@ -336,10 +339,10 @@ theorem linkPauseRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : Pa
   have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
   refine ⟨(continuous_const.mul (continuous_linkBlockLoad hreg i j m 0)).div_const μ, fun u => ?_,
     1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le)) hμ.le
+  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le)) hμ.le
   · refine div_le_div_of_nonneg_right ?_ hμ.le
     have hl : PathSample.linkBlockLoad θ i j m u 0 ≤ 1 := by
-      unfold PathSample.linkBlockLoad; linarith [softmaxLoad_lt_one (i := (0 : Fin 2))
+      unfold PathSample.linkBlockLoad; prior_values; linarith [softmaxLoad_lt_one (i := (0 : Fin 2))
         (fun l => if l = 0 then
           (-6 + 7 / 5 * PathSample.xiPairNet θ i j + 2 / 5 * θ (.linkRegimeParam i j 0 m))
             + sigmoid (1 / 2 * θ (.linkRegimeParam i j 1 m))
@@ -349,7 +352,7 @@ theorem linkPauseRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : Pa
             + sigmoid (1 / 2 * θ (.linkRegimeParam i j 3 m))
               * Real.tanh (PathSample.linkGP θ i j 1 u))]
     have hl0 : 0 ≤ PathSample.linkBlockLoad θ i j m u 0 :=
-      mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le
+      mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
     nlinarith
 
 theorem outageRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
@@ -366,10 +369,10 @@ theorem outageRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : Paths
   have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
   refine ⟨(continuous_const.mul (continuous_linkBlockLoad hreg i j m 1)).div_const μ, fun u => ?_,
     1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le)) hμ.le
+  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le)) hμ.le
   · refine div_le_div_of_nonneg_right ?_ hμ.le
     have hl : PathSample.linkBlockLoad θ i j m u 1 ≤ 1 := by
-      unfold PathSample.linkBlockLoad; linarith [softmaxLoad_lt_one (i := (1 : Fin 2))
+      unfold PathSample.linkBlockLoad; prior_values; linarith [softmaxLoad_lt_one (i := (1 : Fin 2))
         (fun l => if l = 0 then
           (-6 + 7 / 5 * PathSample.xiPairNet θ i j + 2 / 5 * θ (.linkRegimeParam i j 0 m))
             + sigmoid (1 / 2 * θ (.linkRegimeParam i j 1 m))
@@ -379,7 +382,7 @@ theorem outageRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : Paths
             + sigmoid (1 / 2 * θ (.linkRegimeParam i j 3 m))
               * Real.tanh (PathSample.linkGP θ i j 1 u))]
     have hl0 : 0 ≤ PathSample.linkBlockLoad θ i j m u 1 :=
-      mul_nonneg (by norm_num) (softmaxLoad_pos _ _).le
+      mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
     nlinarith
 
 theorem stormLossRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
@@ -645,7 +648,6 @@ theorem PathsRegular.gaugeShift [DecidableEq H] {θ : HyperPaths H R} {ω : DynP
   pairMod_cont z := hreg.pairMod_cont z
   devMod_cont x idx := (hreg.devMod_cont x idx).comp (continuous_id.add continuous_const)
   chMod_cont := hreg.chMod_cont
-  targetMod_cont := hreg.targetMod_cont
   hostWander_cont h k := (hreg.hostWander_cont h k).comp (continuous_id.add continuous_const)
   devWander_cont x k := (hreg.devWander_cont x k).comp (continuous_id.add continuous_const)
   devReport_cont x := (hreg.devReport_cont x).comp (continuous_id.add continuous_const)
@@ -704,7 +706,7 @@ private theorem hostGP_gaugeShift (h : H) (idx : Fin 4) (t : Time) :
   have ht : (gaugeShift dep Δ (θ, ω)).1 (.hostModTimeG h idx) = θ (.hostModTimeG h idx) := rfl
   unfold PathSample.hostGP
   rw [ht]
-  exact congrArg (θ (.hostModGP h idx)) (by ring)
+  exact congrArg (θ (.hostModGP h idx)) (by prior_values; ring)
 
 private theorem linkGP_gaugeShift (i j : H) (idx : Fin 7) (t : Time) :
     PathSample.linkGP (gaugeShift dep Δ (θ, ω)).1 i j idx t
@@ -712,7 +714,7 @@ private theorem linkGP_gaugeShift (i j : H) (idx : Fin 7) (t : Time) :
   have ht : (gaugeShift dep Δ (θ, ω)).1 (.linkModTimeG i j idx) = θ (.linkModTimeG i j idx) := rfl
   unfold PathSample.linkGP
   rw [ht]
-  exact congrArg (θ (.linkModGP i j idx)) (by ring)
+  exact congrArg (θ (.linkModGP i j idx)) (by prior_values; ring)
 
 private theorem devGP_gaugeShift (x : Option (Fin R)) (idx : Fin 3) (t : Time) :
     PathSample.devGP (gaugeShift dep Δ (θ, ω)).1 x idx t
@@ -720,7 +722,7 @@ private theorem devGP_gaugeShift (x : Option (Fin R)) (idx : Fin 3) (t : Time) :
   have ht : (gaugeShift dep Δ (θ, ω)).1 (.devModTimeG x idx) = θ (.devModTimeG x idx) := rfl
   unfold PathSample.devGP
   rw [ht]
-  exact congrArg (θ (.devModGP x idx)) (by ring)
+  exact congrArg (θ (.devModGP x idx)) (by prior_values; ring)
 
 private theorem hostRegime_gaugeShift (hint : GaugeIntCounts θ ω Δ) (h : H) (t : Time) :
     PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h t
@@ -929,6 +931,7 @@ private theorem outAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (k : �
     unfold PathSample.devStartTime
     change (1 / 4 : ℝ) * (ω (.devStartG (dep.device r)) + 4 * Δ (dep.host (dep.device r))) = _
     rw [dep.device_host r]
+    prior_values
     ring
   unfold PathSample.outAt
   rw [hst]
@@ -947,6 +950,7 @@ private theorem requestAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (b 
     unfold PathSample.devStartTime
     change (1 / 4 : ℝ) * (ω (.devStartG (dep.device r)) + 4 * Δ (dep.host (dep.device r))) = _
     rw [dep.device_host r]
+    prior_values
     ring
   unfold PathSample.requestAt
   rw [hst]
@@ -1309,9 +1313,9 @@ private theorem macHolPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : Gaug
     (mean₁ := PathSample.macHolMean θ i j) (mean₂ := PathSample.macHolMean θ i j)
     (M₁ := fun m => macHolRate θ i j m 0) (M₂ := fun m => macHolRate θ i j m 0)
     (fun _ => continuous_const) (fun _ => continuous_const)
-    (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (fun m _ => div_nonneg (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
       (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
-    (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (fun m _ => div_nonneg (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
       (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
     (fun _ _ => le_rfl) (fun _ _ => le_rfl)
     (fun _ => (PathSample.logNorm_pos _ _ _).le) (fun _ => (PathSample.logNorm_pos _ _ _).le)
@@ -1378,6 +1382,7 @@ private theorem beaconWait_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
         (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)))
       = _
     rw [hm]
+    rfl
   have hph : Int.fract ((t + Δ i) / PathSample.beaconPeriod θ i j
         + (gaugeShift dep Δ (θ, ω)).2 (.linkBeaconPhaseU i j))
       = Int.fract (t / PathSample.beaconPeriod θ i j + ω (.linkBeaconPhaseU i j)) := by
@@ -1405,9 +1410,9 @@ private theorem devBiasEp_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIn
     (mean₁ := PathSample.devBiasMean θ x) (mean₂ := PathSample.devBiasMean θ x)
     (M₁ := fun m => devBiasRate dep θ x m 0) (M₂ := fun m => devBiasRate dep θ x m 0)
     (fun _ => continuous_const) (fun _ => continuous_const)
-    (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (fun m _ => div_nonneg (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
       (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
-    (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+    (fun m _ => div_nonneg (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
       (mul_pos (by norm_num) (PathSample.logNorm_pos _ _ _)).le)
     (fun _ _ => le_rfl) (fun _ _ => le_rfl)
     (fun _ => (PathSample.logNorm_pos _ _ _).le) (fun _ => (PathSample.logNorm_pos _ _ _).le)
@@ -1469,6 +1474,7 @@ private theorem devBiasStep_gaugeShift (hreg : PathsRegular θ ω) (hint : Gauge
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
     else 0) = _
   rw [hm]
+  rfl
 
 private theorem backlog_hostPaused_gaugeShift (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (h : H) (t : Time) :
@@ -1756,6 +1762,7 @@ private theorem pktJitter_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H) 
         * Real.tanh (PathSample.linkGP θ i j 5 t))
       * max 0 (ω (.pktJitExp i j q)) = _
   rw [hm]
+  rfl
 
 private theorem macFailProb_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     (rel ct sb chb : Time) :
@@ -1778,6 +1785,7 @@ private theorem macFailProb_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H
       + (1 / 2) * Real.tanh (PathSample.linkGP θ i j 6 rel)
       + (1 / 3) * Real.tanh (PathSample.chGP θ ct) + _) = _
   rw [hm]
+  simp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, one_mul]
 
 private theorem macRetryDelay_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     (rel ct sb chb : Time) (q : ℕ) :
@@ -1813,6 +1821,7 @@ private theorem stormCouplingAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i :
       (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i) + hostSwIdx θ Δ i)))
     * Real.exp (1 / 5 * Real.tanh (PathSample.hostGP θ i 1 t)) = _
   rw [hm]
+  rfl
 
 private theorem stormJitterFactorAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i : H) (t : Time) :
     PathSample.stormJitterFactorAt (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i)
@@ -1829,6 +1838,7 @@ private theorem stormJitterFactorAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) 
       (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 i (t + Δ i) + hostSwIdx θ Δ i)))
     * Real.exp (1 / 5 * Real.tanh (PathSample.hostGP θ i 1 t)) = _
   rw [hm]
+  rfl
 
 private theorem channelCouplingAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     (rel ct : Time) :
@@ -1847,6 +1857,7 @@ private theorem channelCouplingAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i
         (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j)))
     * Real.exp (1 / 5 * Real.tanh (PathSample.chGP θ ct)) = _
   rw [hm]
+  rfl
 
 private theorem channelJitterFactorAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
     (rel ct : Time) :
@@ -1864,6 +1875,7 @@ private theorem channelJitterFactorAt_gaugeShift (hint : GaugeIntCounts θ ω Δ
       (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (rel + Δ i) + linkSwIdx θ Δ i j)))
     * Real.exp (1 / 5 * Real.tanh (PathSample.chGP θ ct)) = _
   rw [hm]
+  rfl
 
 private theorem dropProbAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H) (t : Time) :
     PathSample.dropProbAt (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i)
@@ -1884,6 +1896,7 @@ private theorem dropProbAt_gaugeShift (hint : GaugeIntCounts θ ω Δ) (i j : H)
         (PathSample.linkRegime (gaugeShift dep Δ (θ, ω)).1 i j (t + Δ i) + linkSwIdx θ Δ i j)))
         * Real.tanh (PathSample.linkGP θ i j 6 t)) = _
   rw [hm]
+  rfl
 
 private theorem leaves_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
     (i : H) (s : Time) :
@@ -2034,6 +2047,7 @@ private theorem devCbJitter_gaugeShift (hint : GaugeIntCounts θ ω Δ) (x : Opt
         * Real.tanh (PathSample.devGP θ x 0 t))
       * max 0 (ω (.devCbExp x b)) = _
   rw [hm]
+  rfl
 
 private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (x : Option (Fin R)) (b : ℕ) (t q : Time) :
@@ -2098,6 +2112,7 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
       * backlog (PathSample.hostPaused θ ω h) q
     + PathSample.devBiasStep θ ω dep x t = _
   rw [hm, hrep, hquant]
+  rfl
 
 private theorem capturePrePause_gaugeShift (hreg : PathsRegular θ ω) (hΔs : Δ dep.sender = 0)
     (hint : GaugeIntCounts θ ω Δ) (b : ℕ) :
@@ -2385,7 +2400,7 @@ private theorem measurable_extractHyperCoord (c : HyperCoord H R) :
   cases c with
   | swHostCells _ | swLinkCells _ _ | swChannelCells | swTargetCells =>
       exact measurable_pausedPath_pi
-  | hostModGP _ _ | linkModGP _ _ _ | pairModGP _ | devModGP _ _ | chModGP | targetModGP =>
+  | hostModGP _ _ | linkModGP _ _ _ | pairModGP _ | devModGP _ _ | chModGP =>
       exact measurable_stationaryPath 1 1
   | _ => exact measurable_id
 
@@ -3208,10 +3223,10 @@ private theorem measurable_regimeCumIntensityM_link {rate : HyperPaths H R → �
 def isDynHyper : HyperCoord H R → Bool
   | .swHostCells _ | .swLinkCells _ _ | .swChannelCells | .swTargetCells
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
-  | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .chRegimeParam _ _ | .targetRegimeParam _
   | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconAmpParam _ _ _
   | .hostModGP _ _ | .linkModGP _ _ _ | .pairModGP _ | .devModGP _ _
-  | .chModGP | .targetModGP => true
+  | .chModGP => true
   | _ => false
 
 /-- Indicator of host/device/link regime-parameter coordinates within `HyperCoord H R`. -/
@@ -3690,15 +3705,19 @@ theorem shiftPathsM_eq_shiftPaths {θ : HyperPaths H R} {ω : DynPaths H R}
   have hhp : ∀ h ph, hostPauseRateM θ h ph = hostPauseRate θ h ph := fun h ph => by
     funext m u; unfold hostPauseRateM hostPauseRate hostBlockLoadM PathSample.hostBlockLoad
     simp only [hgph]
+    prior_values
   have hhs : ∀ h ph, hostStormRateM θ h ph = hostStormRate θ h ph := fun h ph => by
     funext m u; unfold hostStormRateM hostStormRate hostBlockLoadM PathSample.hostBlockLoad
     simp only [hgph]
+    prior_values
   have hlp : ∀ i j ph, linkPauseRateM θ i j ph = linkPauseRate θ i j ph := fun i j ph => by
     funext m u; unfold linkPauseRateM linkPauseRate linkBlockLoadM PathSample.linkBlockLoad
     simp only [hgpl]
+    prior_values
   have hou : ∀ i j ph, outageRateM θ i j ph = outRateG θ i j ph := fun i j ph => by
     funext m u; unfold outageRateM outRateG linkBlockLoadM PathSample.linkBlockLoad
     simp only [hgpl]
+    prior_values
   have hslr : ∀ i j ph, stormLossRateM θ i j ph = stormLossRate θ i j ph := fun i j ph => by
     funext m u; unfold stormLossRateM stormLossRate stormLossLoadM stormLossLoad
     simp only [hgpl]
@@ -4428,9 +4447,9 @@ private theorem mp_shiftDynHyperStep2 (dep : Deployment H R) (Δ : H → ℝ)
   · rcases j with ⟨c, hd⟩
     dsimp only [Equiv.refl_apply]
     cases c with
-    | swHostCells h => funext u; simp [f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
+    | swHostCells h => funext u; simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
         PathSample.hostSwRate, sub_eq_add_neg]
-    | swLinkCells i j => funext u; simp [f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
+    | swLinkCells i j => funext u; simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
         PathSample.linkSwRate, sub_eq_add_neg]
     | hostModGP h idx => funext u; simp [f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
         sub_eq_add_neg]
@@ -8326,7 +8345,7 @@ def defaultDynHyperPaths : DynHyperPaths H R := fun ⟨c, _⟩ =>
   match c with
   | .swHostCells _ | .swLinkCells _ _ | .swChannelCells | .swTargetCells
   | .hostModGP _ _ | .linkModGP _ _ _ | .pairModGP _ | .devModGP _ _
-  | .chModGP | .targetModGP => fun _ => 0
+  | .chModGP => fun _ => 0
   | .xiGlobalNet | .xiHostNet _ | .xiHostOs _ | .xiPairRoute _ | .xiChannel
   | .pairBaseRttG _ | .pairSplitSpreadG _ | .hostNicScaleG _
   | .hostSkewScaleG _ | .hostWanderAmpG _ _ | .hostWanderTimeG _ _ | .hostOffsetScaleG _
@@ -8334,11 +8353,11 @@ def defaultDynHyperPaths : DynHyperPaths H R := fun ⟨c, _⟩ =>
   | .devQuantStepG _ | .devReportTimeG _
   | .swHostRateG _ | .swLinkRateG _ _ | .swChannelRateG | .swTargetRateG
   | .hostRegimeParam _ _ _ | .devRegimeParam _ _ _ | .linkRegimeParam _ _ _ _
-  | .chRegimeParam _ _ | .targetRegimeParam _ _
+  | .chRegimeParam _ _ | .targetRegimeParam _
   | .devBiasParam _ _ _ | .linkMacHolParam _ _ _ _ | .linkBeaconPerG _ _
   | .linkBeaconAmpParam _ _ _
   | .hostModTimeG _ _ | .linkModTimeG _ _ _ | .pairModTimeG _
-  | .devModTimeG _ _ | .chModTimeG | .targetModTimeG => 0
+  | .devModTimeG _ _ | .chModTimeG => 0
 
 /-- Embed `θ_s : StaticHyperPaths H R` into `HyperPaths H R` using `defaultDynHyperPaths`. -/
 def staticToHyper (θ_s : StaticHyperPaths H R) : HyperPaths H R :=

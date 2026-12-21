@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 import Mathlib.Algebra.Order.Chebyshev
-
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Exact Sender-Clock Reference, Sharp Level-Sync Spread & Closed-Loop Device `L²` Bounds (`UnifiedTightDevL2`)

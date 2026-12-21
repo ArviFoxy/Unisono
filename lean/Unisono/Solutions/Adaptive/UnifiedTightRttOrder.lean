@@ -1,9 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
-
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorTail
+public import Unisono.Spec.Models.ProofPriorReal
+
 import Mathlib.Probability.Distributions.Gaussian.HasGaussianLaw.Independence
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Counting only the endpoint that sets the propagation RTT

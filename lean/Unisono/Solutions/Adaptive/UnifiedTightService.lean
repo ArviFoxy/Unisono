@@ -6,6 +6,9 @@ public import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedArrivalBudget
 import Unisono.Solutions.Adaptive.SenderHolds
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Delivery by the sender's deadline

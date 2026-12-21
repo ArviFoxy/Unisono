@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 import Mathlib.Algebra.Order.Chebyshev
-
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncCox
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Truncated `dynBaseDelay` & Jitter Scale Window Suprema (`UnifiedTightSyncDelay`)
@@ -84,7 +86,7 @@ theorem unified_hostRegime_count_moments_eq (h : H) {a b : Time} (hab : a ≤ b)
         = fun θ => ENNReal.ofReal (1 / 300) * ENNReal.ofReal (Real.exp (1 * θ (.swHostRateG h))) :=
       funext fun θ => by
         unfold PathSample.hostSwRate PathSample.logNorm extractHyper extractHyperCoord
-        dsimp only [id]; rw [Real.exp_add, Real.exp_log (by norm_num), ENNReal.ofReal_mul (by norm_num)]
+        dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num), ENNReal.ofReal_mul (by norm_num)]
     rw [hrew, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
       lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.swHostRateG h)) 1,
       ← ENNReal.ofReal_mul (by norm_num)]
@@ -97,7 +99,7 @@ theorem unified_hostRegime_count_moments_eq (h : H) {a b : Time} (hab : a ≤ b)
         = fun θ => ENNReal.ofReal ((1 / 300 : ℝ) ^ 2)
             * ENNReal.ofReal (Real.exp (2 * θ (.swHostRateG h))) := funext fun θ => by
       unfold PathSample.hostSwRate PathSample.logNorm extractHyper extractHyperCoord
-      dsimp only [id]; rw [Real.exp_add, Real.exp_log (by norm_num), mul_pow,
+      dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num), mul_pow,
         ← Real.exp_natCast_mul, ENNReal.ofReal_mul (by positivity)]
       congr 2; push_cast; ring
     rw [hrew, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
@@ -674,7 +676,7 @@ theorem lintegral_cumIntensity_routeJump_moments_le (i j : H) {a b : Time} (hab 
       unfold PathSample.routeJumpRate PathSample.logNorm
       have hcoord : extractHyper p.1 (.linkRegimeParam i j 17 (PathSample.linkRegime (extractHyper p.1) i j u))
           = p.1 (.linkRegimeParam i j 17 (PathSample.linkRegime (extractHyper p.1) i j u)) := rfl
-      rw [hcoord, Real.exp_add, Real.exp_log (by norm_num), mul_pow, ← Real.exp_natCast_mul]
+      prior_values; rw [hcoord, Real.exp_add, Real.exp_log (by norm_num), mul_pow, ← Real.exp_natCast_mul]
       congr 2; ring
     rw [hLHS]
     have hstep := lintegral_unified_regime_apply_le

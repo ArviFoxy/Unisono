@@ -90,7 +90,7 @@ prove: translate
 unified-eval-check:
     tools/lean-build.sh unified-eval
     LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --self-test
-    LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --runs 1 --warm 1 --seconds 1 --drain 1
+    LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --proof-prior --runs 1 --warm 1 --seconds 1 --drain 1
 
 # Evaluate the Lean translation on the inputs the Rust was run on, and compare.
 translation-check: translate

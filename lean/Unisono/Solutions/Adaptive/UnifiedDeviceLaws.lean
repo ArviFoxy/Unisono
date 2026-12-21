@@ -3,6 +3,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
 public import Mathlib.Analysis.Real.Pi.Bounds
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -71,20 +74,25 @@ theorem fp_hasLaw_xiNet (h : H) :
     apply NNReal.eq; change (4 / 5 : ℝ) ^ 2 * 1 + (3 / 5 : ℝ) ^ 2 * 1 = 1; norm_num
   rw [hv] at hl; exact hl
 
+section TargetLaw
+
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 /-- The active target coordinate is still standard Gaussian at a measurable
 time that ignores every individual target value. The switch index may depend
 on the switch process and on this time. -/
 theorem fp_activeTarget_hasLaw {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ)
-    (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam 0 m, θ₁ c = θ₂ c) →
+    (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam m, θ₁ c = θ₂ c) →
       τ (θ₁, ω) = τ (θ₂, ω)) :
     HasLaw (fun p : UnifiedSpace H R =>
-      p.1 (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper p.1) (τ p))))
+      p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) (τ p))))
       (gaussianReal 0 1) unifiedMeasure := by
   let M : UnifiedSpace H R → ℤ := fun p => PathSample.targetRegime (extractHyper p.1) (τ p)
   have hM_m : Measurable M := fp_measurable_targetRegime hτ_m
-  let Z (m : ℤ) (p : UnifiedSpace H R) := p.1 (.targetRegimeParam 0 m)
+  let Z (m : ℤ) (p : UnifiedSpace H R) := p.1 (.targetRegimeParam m)
   have hm (m : ℤ) : Measurable (Z m) :=
-    (measurable_pi_apply (HyperCoord.targetRegimeParam 0 m : HyperCoord H R)).comp measurable_fst
+    (measurable_pi_apply (HyperCoord.targetRegimeParam m : HyperCoord H R)).comp measurable_fst
   have hF : Measurable (fun q : ℤ × UnifiedSpace H R => Z q.1 q.2) :=
     measurable_from_prod_countable_right hm
   have hz : Measurable (fun p => Z (M p) p) := hF.comp (hM_m.prodMk measurable_id)
@@ -96,14 +104,14 @@ theorem fp_activeTarget_hasLaw {τ : UnifiedSpace H R → Time} (hτ_m : Measura
     simp
   have hterm (m : ℤ) : unifiedMeasure (M ⁻¹' {m} ∩ Z m ⁻¹' A) =
       unifiedMeasure (M ⁻¹' {m}) * gaussianReal 0 1 A := by
-    have hind : IndepFun M (fun p : UnifiedSpace H R => p.1 (.targetRegimeParam 0 m))
+    have hind : IndepFun M (fun p : UnifiedSpace H R => p.1 (.targetRegimeParam m))
         unifiedMeasure :=
-      indepFun_unified_hyperCoord (.targetRegimeParam 0 m) ⟨0⟩ hM_m fun θ₁ θ₂ ω hne' => by
+      indepFun_unified_hyperCoord (.targetRegimeParam m) ⟨0⟩ hM_m fun θ₁ θ₂ ω hne' => by
         unfold M PathSample.targetRegime PathSample.targetSwRate extractHyper extractHyperCoord
         dsimp only
         rw [hne' .swTargetCells (by simp), hne' .swTargetRateG (by simp), hτ_noG m θ₁ θ₂ ω hne']
     have hlaw : HasLaw (Z m) (gaussianReal 0 1) unifiedMeasure :=
-      hasLaw_unified_hyperCoord (.targetRegimeParam 0 m)
+      hasLaw_unified_hyperCoord (.targetRegimeParam m)
     rw [hind.measure_inter_preimage_eq_mul {m} A (measurableSet_singleton m) hA,
       ← Measure.map_apply (hm m) hA, hlaw.map_eq]
   have hdisj : Pairwise fun m₁ m₂ : ℤ => Disjoint (M ⁻¹' {m₁}) (M ⁻¹' {m₂}) :=
@@ -121,15 +129,17 @@ theorem fp_activeTarget_hasLaw {τ : UnifiedSpace H R → Time} (hτ_m : Measura
 /-- A clock may depend on the switching process. It must ignore the
 target marks themselves, so the active mark retains its Gaussian law. -/
 theorem targetMoment_at {τ : UnifiedSpace H R → Time} (hτ : Measurable τ)
-    (hmark : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam 0 m, θ₁ c = θ₂ c) →
+    (hmark : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam m, θ₁ c = θ₂ c) →
       τ (θ₁, ω) = τ (θ₂, ω)) (n : ℕ) :
     (∫⁻ p, ENNReal.ofReal (PathSample.targetLatencyAt (extractHyper p.1) (τ p) ^ n)
       ∂unifiedMeasure) =
-    ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log (1 / 20) + (n * (7 / 20 : ℝ)) ^ 2 / 2)) := by
-  let f := fun z : ℝ => ENNReal.ofReal (Real.exp (Real.log (1 / 20) + (7 / 20) * z) ^ n)
+    ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log population.target.median + (n * population.target.logSd) ^ 2 / 2)) := by
+  let f := fun z : ℝ => ENNReal.ofReal (Real.exp (Real.log population.target.median + population.target.logSd * z) ^ n)
   have hf : Measurable f := by unfold f; fun_prop
   exact ((fp_activeTarget_hasLaw hτ hmark).lintegral_comp hf.aemeasurable).trans
     (logNorm_lintegral_pow_eq _ _ _)
+
+end TargetLaw
 
 end GaussianAndExpTails
 

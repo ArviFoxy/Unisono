@@ -6,6 +6,9 @@ public import Unisono.Spec.Models.UnifiedWorld
 public import Unisono.Spec.Processes.MeasurableDelay
 public import Mathlib.MeasureTheory.Integral.Prod
 public import Mathlib.Probability.Moments.SubGaussian
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -1977,6 +1980,7 @@ private theorem measurable_devLogRateAt (dep : Deployment H R) (x : Option (Fin 
     Measurable fun q : UnifiedSpace H R × Time =>
       PathSample.devLogRateAt (hyp q.1) (dyn q.1) dep x q.2 := by
   unfold PathSample.devLogRateAt
+  simp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, one_mul]
   have hα : Measurable fun q : UnifiedSpace H R × Time =>
       sigmoid (hyp q.1 (.devHostCouplingG x)) :=
     (measurable_sigmoid.comp (measurable_rawH (.devHostCouplingG x))).comp measurable_fst
@@ -2247,6 +2251,7 @@ private theorem hostBlockLoad_bounds (p : UnifiedSpace H R) (h : H) (m : ℤ) (t
       (-65 / 10 + 2 * PathSample.xiNet (hyp p) h + (2 / 5) * hyp p (.hostRegimeParam h 2 m))
         + sigmoid ((1 / 2) * hyp p (.hostRegimeParam h 3 m))
             * Real.tanh (PathSample.hostGP (hyp p) h 1 t)) k
+  prior_values
   exact ⟨by linarith, by linarith⟩
 
 private theorem measurable_linkBlockLoad (i j : H) (m : ℤ) (k : Fin 2) :
@@ -2344,6 +2349,7 @@ private theorem linkBlockLoad_bounds (p : UnifiedSpace H R) (i j : H) (m : ℤ) 
           + (2 / 5) * hyp p (.linkRegimeParam i j 2 m))
         + sigmoid ((1 / 2) * hyp p (.linkRegimeParam i j 3 m))
             * Real.tanh (PathSample.linkGP (hyp p) i j 1 t)) k
+  prior_values
   exact ⟨by linarith, by linarith⟩
 
 private theorem measurable_hostPaused (h : H) :
@@ -2469,8 +2475,8 @@ private theorem measurable_stormLoss (i j : H) :
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (fun p m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
       (continuous_const.mul (continuous_tanh.comp (continuous_linkGP p i j 2))))))
-    (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le).trans (by norm_num))
+    (fun _ _ _ => mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
+    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_lt_one _).le).trans (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]))
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2500,8 +2506,8 @@ private theorem measurable_channelStorm :
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (fun p _ => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
       (continuous_const.mul (continuous_tanh.comp (continuous_chGP p))))))
-    (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le).trans (by norm_num))
+    (fun _ _ _ => mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
+    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_lt_one _).le).trans (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]))
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2553,8 +2559,8 @@ private theorem measurable_macHolPaused (i j : H) :
     (fun m => measurable_rawD (.macHolCells i j 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (fun _ _ => continuous_const)
-    (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le).trans (by norm_num))
+    (fun _ _ _ => mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
+    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_lt_one _).le).trans (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]))
     (fun _ _ => by norm_num) (fun _ _ => by norm_num)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2607,8 +2613,8 @@ private theorem measurable_devBiasEp (dep : Deployment H R) (x : Option (Fin R))
     (fun m => measurable_rawD (.devBiasCells x 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (fun _ _ => continuous_const)
-    (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le).trans (by norm_num))
+    (fun _ _ _ => mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
+    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_lt_one _).le).trans (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]))
     (fun _ _ => by norm_num) (fun _ _ => by norm_num)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2847,12 +2853,12 @@ private theorem measurable_macFailProb {β : Type*} [MeasurableSpace β] (i j : 
     (measurable_const.mul (measurable_int_lookup
       (fun m => (measurable_rawH (.linkRegimeParam i j 28 m)).comp hq) hm))).add
     (measurable_const.mul (measurable_real_tanh.comp (measurable_linkGP i j 6 hq hrel)))).add
-    (measurable_const.mul (measurable_real_tanh.comp (measurable_chGP hq hct)))).add hboost
+    (measurable_const.mul (measurable_real_tanh.comp (measurable_chGP hq hct)))).add (measurable_const.mul hboost)
 
 private theorem measurable_macRetryBackoff {β : Type*} [MeasurableSpace β]
     {p u : β → ℝ} (hp : Measurable p) (hu : Measurable u) :
     Measurable fun x => macRetryBackoff (p x) (u x) := by
-  unfold macRetryBackoff
+  simp_rw [ProofPrior.backoff_eq]
   exact Measurable.ite (measurableSet_lt hu (hp.pow_const 4)) measurable_const
     (Measurable.ite (measurableSet_lt hu (hp.pow_const 3)) measurable_const
       (Measurable.ite (measurableSet_lt hu (hp.pow_const 2)) measurable_const
@@ -3157,7 +3163,7 @@ private theorem measurable_targetLatencyAt {t : UnifiedSpace H R → Time} (ht :
   unfold PathSample.targetLatencyAt
   have hm := measurable_targetRegime measurable_id ht
   exact measurable_logNorm measurable_const measurable_const
-    (measurable_int_lookup (fun m => measurable_rawH (.targetRegimeParam 0 m)) hm)
+    (measurable_int_lookup (fun m => measurable_rawH (.targetRegimeParam m)) hm)
 
 /-- **Every primitive observable of `unifiedWorld dep` is everywhere Borel measurable on
 `UnifiedSpace H R`.** -/

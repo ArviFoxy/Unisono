@@ -2,6 +2,9 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -977,6 +980,7 @@ theorem abs_outOrigin_sub_out_le_outDevErrAt [DecidableEq H] (dep : Deployment H
                   (PathSample.devHost dep (some (dep.device r))) (t0 b'))))
               * (extractDyn p.2) (.devOutJumpG (some (dep.device r)) b')
           else 0) = 0 := ite_eq_right hb'_not_out
+      dsimp +instances only [ProofPrior.law, proofPrior, DeviceDraw.outlierProbability, DeviceDraw.outlierSize]
       rw [hout0, add_zero]
       have hq_le := abs_devQErr_le_env p (some (dep.device r)) (t0 b')
       have hgp_le : |devGpErrAt dep (some (dep.device r)) (t0 b') p|

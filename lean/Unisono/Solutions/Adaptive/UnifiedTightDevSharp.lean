@@ -2,6 +2,9 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevMoments
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Sharpened Full-Prior Device-Timestamp `L²` Moments (`UnifiedTightDevSharp`)
@@ -652,7 +655,7 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
           * Real.tanh (stationaryPath 1 1 (p.1 (.devModGP x 1)) (V p)))
         = 6 * sigmoid (-1 / 2 + 1 / 2 * p.1 (.devRegimeParam x 3 (M p)))
           * Real.tanh (stationaryPath 1 1 (p.1 (.devModGP x 1)) (V p)) := by ring
-    dsimp only [M, V] at h1 h2; rw [h1, h2]
+    dsimp only [M, V] at h1 h2; prior_values; rw [h1, h2]
   simp_rw [hpt]
   -- Step 1: integrate `devReportGP x` (`15`)
   have hmGP : Measurable fun p : UnifiedSpace H R => p.2 (.devReportGP x) :=

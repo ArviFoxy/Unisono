@@ -3,6 +3,9 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Sync RTT Floor, Closed-Form Full-Prior Asymmetry Moments & Renewal Receiver-Xrun Tails (`UnifiedTightSyncProb`)
@@ -449,7 +452,7 @@ theorem unified_baseRtt_sq_lintegral_le [DecidableEq H] (i j : H) :
       rw [dite_eq_left rfl]
       have hexp : (1 : ℝ) ≤ Real.exp ((14 / 5 : ℝ) ^ 2 / 2 + (49 / 50 : ℝ) ^ 2 / 2
           + (7 / 10 : ℝ) ^ 2 / 2) := Real.one_le_exp (by positivity)
-      nlinarith
+      prior_values; nlinarith
     calc ∫⁻ θ, ENNReal.ofReal ((PathSample.baseRtt (extractHyper θ) i i) ^ 2) ∂hyperMeasure
         ≤ ∫⁻ _θ, ENNReal.ofReal fpBaseRttSq ∂hyperMeasure :=
             lintegral_mono fun θ => ENNReal.ofReal_le_ofReal (hpt θ)
@@ -551,7 +554,7 @@ theorem unified_staticAsym_sq_lintegral_le [DecidableEq H] (i j : H) :
             (PathSample.xiPairNet (extractHyper p.1) i j
               + 2 / 5 * extractHyper p.1 (.xiPairRoute (pairOf i j hij)))
             + 3 / 10 * extractHyper p.1 (.pairSplitSpreadG (pairOf i j hij)))
-          linarith
+          prior_values; linarith
         have hpos : 0 < PathSample.splitSpread (extractHyper p.1) i j :=
           PathSample.splitSpread_pos _ _ _
         split_ifs
@@ -767,7 +770,7 @@ theorem unified_baseRtt_gt_prob_le [DecidableEq H] (i j : H) {B : ℝ} (hB : 0 <
     · subst hij
       have hemp : {θ : HyperSpace H R | B < PathSample.baseRtt (extractHyper θ) i i} = ∅ := by
         ext θ; simp only [Set.mem_ofPred_eq, Set.mem_empty_iff_false, iff_false, not_lt]
-        unfold PathSample.baseRtt; rw [dite_eq_left rfl]; linarith
+        unfold PathSample.baseRtt; rw [dite_eq_left rfl]; prior_values; linarith
       rw [hemp, measure_empty]; exact zero_le
     · set z := pairOf i j hij
       set σ2 : ℝ := 23226 / 10000

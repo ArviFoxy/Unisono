@@ -9,7 +9,7 @@ namespace Unisono.Solutions.Tight
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
-variable {H K : Type} {R : Nat} [WorldScalar K] [DecidableEq H]
+variable {H K : Type} {R : Nat} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K] [DecidableEq H]
 
 /-- Include one output period for the second endpoint. A local
 speaker uses the same device error envelope as the startup check. -/

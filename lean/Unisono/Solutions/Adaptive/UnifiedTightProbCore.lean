@@ -5,6 +5,9 @@ public import Unisono.Solutions.Adaptive.UnifiedFullPriorCoxTail
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
 public import Unisono.Solutions.Adaptive.UnifiedOutputCount
 public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Core Probabilistic Infrastructure, LQR Lyapunov, Roughness & Renewal-Cox Bridge (`UnifiedTightProbCore`)

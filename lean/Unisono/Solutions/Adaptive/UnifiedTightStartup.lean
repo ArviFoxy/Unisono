@@ -6,6 +6,9 @@ public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 A negative initial target can only occur near capture zero. Even a reference
@@ -394,8 +397,9 @@ private theorem normalPositiveMean :
         ← ofReal_integral_eq_lintegral_ofReal hint.integrableOn hpos, hf,
         ENNReal.ofReal_one, mul_one]
 
+set_option linter.concreteInstances false in
 omit [DecidableEq H] [Fintype H] in
-private theorem earlyStartMean (d : Fin R) :
+theorem earlyStartMean [population : WorldPrior ℝ] [support : TimingSupport population] (d : Fin R) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (-PathSample.devStartTime (extractDyn p.2) d)
       ∂unifiedMeasure) = ENNReal.ofReal (meanEarlyStart π) := by
   have hg : MeasurePreserving (fun p : UnifiedSpace H R => p.2 (.devStartG d))
@@ -406,14 +410,15 @@ private theorem earlyStartMean (d : Fin R) :
   have hn : MeasurePreserving (fun x : ℝ => -x) (gaussianReal 0 1) (gaussianReal 0 1) :=
     ⟨by fun_prop, by rw [gaussianReal_map_neg, neg_zero]⟩
   have h := (hn.comp hg).lintegral_comp (f := fun z : ℝ => ENNReal.ofReal z) (by fun_prop)
-  have he : meanEarlyStart π = 1/4 * (√(2*π))⁻¹ := by
-    change (sQ 1 4 : ℝ) * (1 / √((sQ 2 1 : ℝ) * π)) = _
+  have hs := support.positive population.startupStd (by simp [WorldPrior.positiveInputs])
+  have he : meanEarlyStart π = population.startupStd * (√(2*π))⁻¹ := by
+    change population.startupStd * (1 / √((sQ 2 1 : ℝ) * π)) = _
     norm_num [startupFrac]
-  rw [he, ENNReal.ofReal_mul (by norm_num), ← normalPositiveMean, ← h,
+  rw [he, ENNReal.ofReal_mul hs.le, ← normalPositiveMean, ← h,
     ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
   refine lintegral_congr fun p => ?_
-  change ENNReal.ofReal (-(1/4 * p.2 (.devStartG d))) = _
-  rw [← ENNReal.ofReal_mul (by norm_num), ← mul_neg]
+  change ENNReal.ofReal (-(population.startupStd * p.2 (.devStartG d))) = _
+  rw [← ENNReal.ofReal_mul hs.le, ← mul_neg]
   rfl
 
 variable (dep : Deployment H R)
@@ -459,7 +464,7 @@ private theorem expected_beforeCount (r : Fin R) :
       Set.Icc (ENNReal.ofReal b.1) (ENNReal.ofReal b.2) := by
   have hr := dep.rate_pos
   have hx : 0 ≤ meanEarlyStart π := by
-    change 0 ≤ (sQ 1 4 : ℝ) * (1 / √((sQ 2 1 : ℝ) * π))
+    change 0 ≤ ((1 : ℝ) / 4) * (1 / √((sQ 2 1 : ℝ) * π))
     norm_num [startupFrac]
   unfold preCaptureBounds
   rw [maxClockLogRateK_eq]

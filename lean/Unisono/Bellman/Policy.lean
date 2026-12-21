@@ -3,6 +3,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Admissible continuations at a sender handover

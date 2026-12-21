@@ -4,6 +4,9 @@ public import Unisono.Solutions.Adaptive.UnifiedTightPhysical
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncStop
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Averaging original losses and first recoveries under adaptive transmission
@@ -398,6 +401,8 @@ private theorem receiveAudio_window (cfg : AlgConfig H R K) (p : DerivedParams K
     | none => exact Nat.zero_le _
     | some n => exact Nat.succ_le_succ (le_max_right mx n)
   exact receiveGaps_window hst ht bs
+
+variable [WorldPrior K]
 
 private theorem stepHost_window (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (hst : receiverWindow p st) (e : AlgEvent H R K) :
@@ -1791,7 +1796,7 @@ private theorem retry_total {p : ℝ} (hp : 0 ≤ p) (hp1 : p ≤ 1) (f : ℝ �
   have h5 : p^5 ≤ p^4 := pow_le_pow_of_le_one hp hp1 (by decide)
   have high (u : ℝ) (hu : p ≤ u) : f u = f p := by
     apply hf
-    simp only [macRetryBackoff, ite_eq_right (not_lt.mpr hu), ite_eq_right (not_lt.mpr le_rfl),
+    simp only [ProofPrior.backoff_eq, ite_eq_right (not_lt.mpr hu), ite_eq_right (not_lt.mpr le_rfl),
       ite_eq_right (not_lt.mpr h2), ite_eq_right (not_lt.mpr (h2.trans hu)),
       ite_eq_right (not_lt.mpr (h3.trans h2)), ite_eq_right (not_lt.mpr (h3.trans (h2.trans hu))),
       ite_eq_right (not_lt.mpr (h4.trans (h3.trans h2))),
@@ -1810,14 +1815,14 @@ private theorem retry_total {p : ℝ} (hp : 0 ≤ p) (hp1 : p ≤ 1) (f : ℝ �
       (e : ∀ u, lo ≤ u → u < hi → macRetryBackoff p u = macRetryBackoff p lo) :=
     above_step a b c fun u l t => hf _ _ (e u l t)
   have s2 := step (pow_nonneg hp _) h2 hp1 fun u l t => by
-    simp [macRetryBackoff,not_lt.mpr l,not_lt.mpr (h3.trans l),not_lt.mpr (h4.trans (h3.trans l)),
+    simp [ProofPrior.backoff_eq,not_lt.mpr l,not_lt.mpr (h3.trans l),not_lt.mpr (h4.trans (h3.trans l)),
       not_lt.mpr h3,not_lt.mpr (h4.trans h3),t,l.trans_lt t]
   have s3 := step (pow_nonneg hp _) h3 (h2.trans hp1) fun u l t => by
-    simp [macRetryBackoff,not_lt.mpr l,not_lt.mpr (h4.trans l),not_lt.mpr h4,t,l.trans_lt t]
+    simp [ProofPrior.backoff_eq,not_lt.mpr l,not_lt.mpr (h4.trans l),not_lt.mpr h4,t,l.trans_lt t]
   have s4 := step (pow_nonneg hp _) h4 (h3.trans (h2.trans hp1)) fun u l t => by
-    simp [macRetryBackoff,not_lt.mpr l,t,l.trans_lt t]
+    simp [ProofPrior.backoff_eq,not_lt.mpr l,t,l.trans_lt t]
   have s5 := step (pow_nonneg hp _) h5 (h4.trans (h3.trans (h2.trans hp1))) fun u l t => by
-    simp [macRetryBackoff,t,l.trans_lt t]
+    simp [ProofPrior.backoff_eq,t,l.trans_lt t]
   have hn {a b : ℝ} (h : b ≤ a) : 0 ≤ bandValue f a b := by
     unfold bandValue; split; exact sub_nonneg.mpr h; exact le_rfl
   rw [s5, s4, s3, s2, h1, ← ENNReal.ofReal_add (hn hp1) (hn h2),
@@ -1909,13 +1914,13 @@ theorem retryDelayMass_integral {p d t h : ℝ} (hp : 0 < p) (hu : p < 1)
   have h4 : p^4 < p^3 := hs 3
   have h5 : p^5 < p^4 := hs 4
   have b1 : macRetryBackoff p p = 0 := by
-    simp [macRetryBackoff, not_lt.mpr h2.le, not_lt.mpr (h3.trans h2).le,
+    simp [ProofPrior.backoff_eq, not_lt.mpr h2.le, not_lt.mpr (h3.trans h2).le,
       not_lt.mpr (h4.trans (h3.trans h2)).le]
   have b2 : macRetryBackoff p (p^2) = 1 := by
-    simp [macRetryBackoff, h2, not_lt.mpr h3.le, not_lt.mpr (h4.trans h3).le]
-  have b3 : macRetryBackoff p (p^3) = 2 := by simp [macRetryBackoff, h3, not_lt.mpr h4.le]
-  have b4 : macRetryBackoff p (p^4) = 4 := by simp [macRetryBackoff, h4]
-  have b5 : macRetryBackoff p (p^5) = 8 := by simp [macRetryBackoff, h5]
+    simp [ProofPrior.backoff_eq, h2, not_lt.mpr h3.le, not_lt.mpr (h4.trans h3).le]
+  have b3 : macRetryBackoff p (p^3) = 2 := by simp [ProofPrior.backoff_eq, h3, not_lt.mpr h4.le]
+  have b4 : macRetryBackoff p (p^4) = 4 := by simp [ProofPrior.backoff_eq, h4]
+  have b5 : macRetryBackoff p (p^5) = 8 := by simp [ProofPrior.backoff_eq, h5]
   have he (e : ℝ) :
       ENNReal.ofReal (retryMass p d (fun u => decide (h < macRetryBackoff p u * t * max 0 e))) =
         ENNReal.ofReal (1-d) * (lateBand (p - p^2) t h e + lateBand (p^2 - p^3) (2*t) h e +
@@ -2527,7 +2532,7 @@ private theorem average_retryOverrun (p : UnifiedSpace H R) :
       cases ho : x.outage <;> simp [LossInputs.sample, packetLoss, ho, hs]
     obtain ⟨ho',hs⟩ := Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr ho)
     have hd : x.drop ∈ Set.Icc (0 : ℝ) 1 := (inputs_valid dep p i j s).2
-    have hp : 0 < m := mul_pos (by norm_num) (sigmoid_pos _)
+    have hp : 0 < m := mul_pos (by prior_values; norm_num) (sigmoid_pos _)
     have hu : m < 1 := (mul_lt_mul_of_pos_left (sigmoid_lt_one _)
       (by norm_num : (0 : ℝ) < 3/5)).trans (by norm_num)
     have ht : 0 < t := PathSample.logNorm_pos _ _ _

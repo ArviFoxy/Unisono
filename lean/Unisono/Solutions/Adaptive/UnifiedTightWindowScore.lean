@@ -3,6 +3,9 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Comparing delay decisions on the reported window

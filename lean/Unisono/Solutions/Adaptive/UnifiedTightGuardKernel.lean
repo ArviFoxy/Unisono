@@ -14,7 +14,7 @@ namespace Unisono.Solutions.Tight
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
-variable {H K : Type} {R : Nat} [WorldScalar K] [DecidableEq H]
+variable {H K : Type} {R : Nat} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K] [DecidableEq H]
 
 /-- Physical bound on the error of the receiver's local output estimate,
 including the entire range of its device ring and clamped reports. -/

@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedClockBounds
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -39,7 +42,7 @@ theorem unifiedWorld_devLogRate_lipschitz (θ : HyperPaths H R) (ω : DynPaths H
     |PathSample.devLogRateAt θ ω dep x t₂ - PathSample.devLogRateAt θ ω dep x t₁|
       ≤ devWanderLip θ dep x * |t₂ - t₁| := by
   refine (abs_clampLogRate_sub_le _ _).trans ?_
-  set α := sigmoid (θ (.devHostCouplingG x))
+  set α := sigmoid (WorldPrior.deviceCouplingWidth * θ (.devHostCouplingG x))
   have hα0 : 0 < α := sigmoid_pos _
   have hα1 : α < 1 := sigmoid_lt_one _
   have hrawH : |PathSample.rawHostLogRateAt θ ω (PathSample.devHost dep x) t₂

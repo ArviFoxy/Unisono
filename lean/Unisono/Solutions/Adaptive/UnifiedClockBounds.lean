@@ -2,6 +2,9 @@
 module
 public import Unisono.Spec.Models.UnifiedWorld
 public import Mathlib.Probability.Moments.SubGaussian
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 

@@ -5,6 +5,9 @@ public import Unisono.Spec.TraceObjectives
 public import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
 public import Unisono.Spec.PlaybackPrefix
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Scoring source frames through a finite playback horizon

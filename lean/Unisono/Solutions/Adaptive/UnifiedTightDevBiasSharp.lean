@@ -2,6 +2,9 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevSharp
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Sharpened Device Bias Window `L²` Bounds (`UnifiedTightDevBiasSharp`)
@@ -852,10 +855,10 @@ theorem measurable_hostPaused_at (h : H) {τ : UnifiedSpace H R → Time} (hτ_m
     switchedCoxRaw_monotone (pausedPath_zero _) (pausedPath_monotone _) (PathSample.logNorm_pos _ _ _).le
       (fun m => (continuous_const.mul (hcont_bl p.1 m)).div_const _)
       (fun m => (continuous_const.mul (hcont_bl p.1 m)).div_const _)
-      (fun m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le))
+      (fun m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le))
         (hden_pos p.1 m).le)
       (fun m u => div_nonneg (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one _).le)
-        (mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos p.1 m).le)
+        (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos p.1 m).le)
       (M₁ := fun m => PathSample.hostPauseWeight (extractHyper p.1) h m * (1 / 4)
         / (PathSample.hostPauseWeight (extractHyper p.1) h m * mean₁ p.1 m
           + (1 - PathSample.hostPauseWeight (extractHyper p.1) h m) * mean₂ p.1 m))
@@ -907,10 +910,10 @@ theorem measurable_hostPaused_at (h : H) {τ : UnifiedSpace H R → Time} (hτ_m
         (PathSample.logNorm_pos _ _ _).le
         (fun m => (continuous_const.mul (hcont_bl p.1 m)).div_const _)
         (fun m => (continuous_const.mul (hcont_bl p.1 m)).div_const _)
-        (fun m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le))
+        (fun m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le))
           (hden_pos p.1 m).le)
         (fun m u => div_nonneg (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one _).le)
-          (mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos p.1 m).le)
+          (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos p.1 m).le)
         (fun m u => div_le_div_of_nonneg_right
           (mul_le_mul_of_nonneg_left (hostBlockLoad_lt_quarter _ h m u 0).le (sigmoid_pos _).le) (hden_pos p.1 m).le)
         (fun m u => div_le_div_of_nonneg_right
@@ -1111,7 +1114,7 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
     have hm1 : 0 < mean₁ θ m := PathSample.logNorm_pos _ _ _
     have hm2 : 0 < mean₂ θ m := PathSample.logNorm_pos _ _ _
     have hld : 0 ≤ PathSample.hostBlockLoad (extractHyper θ) h m u 0 :=
-      mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le
+      mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le
     rw [show 2 * (mean₁ θ m ^ 2 * (PathSample.hostPauseWeight (extractHyper θ) h m
           * PathSample.hostBlockLoad (extractHyper θ) h m u 0
           / (PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
@@ -1172,7 +1175,7 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
           + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 4 m)) := by
       dsimp only [L_cap, mean₁]; unfold PathSample.hostPauseMean₁ PathSample.logNorm PathSample.xiOs
         extractHyper extractHyperCoord; dsimp only [id]
-      rw [mul_assoc, ← Real.exp_add, show -6 + 27 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
+      prior_values; rw [mul_assoc, ← Real.exp_add, show -6 + 27 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
           + (Real.log (2 / 1000) + 3 / 5 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 4 m))
         = Real.log (1 / 500) + (-6 + 33 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
           + 2 / 5 * θ (.hostRegimeParam h 4 m)) by norm_num; ring,
@@ -1182,7 +1185,7 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
           + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 5 m)) := by
       dsimp only [L_cap, mean₂]; unfold PathSample.hostPauseMean₂ PathSample.logNorm PathSample.xiOs
         extractHyper extractHyperCoord; dsimp only [id]
-      rw [mul_assoc, ← Real.exp_add, show -6 + 27 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
+      prior_values; rw [mul_assoc, ← Real.exp_add, show -6 + 27 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
           + (Real.log (12 / 1000) + 3 / 5 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 5 m))
         = Real.log (3 / 250) + (-6 + 33 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
           + 2 / 5 * θ (.hostRegimeParam h 5 m)) by norm_num; ring,
@@ -1254,10 +1257,10 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
         + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m))
     (fun θ m => (continuous_const.mul (hcont_bl θ m)).div_const _)
     (fun θ m => (continuous_const.mul (hcont_bl θ m)).div_const _)
-    (fun θ m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le))
+    (fun θ m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le))
       (hden_pos θ m).le)
     (fun θ m u => div_nonneg (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one _).le)
-      (mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos θ m).le)
+      (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
       (mul_le_mul_of_nonneg_left (hostBlockLoad_lt_quarter _ h m u 0).le (sigmoid_pos _).le) (hden_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
@@ -1437,7 +1440,7 @@ private theorem pbias_termB_le (h : H) {B W_inc : ℝ} (hB : 0 ≤ B)
           + (2 / 5) * (extractHyper θ) (.hostRegimeParam h 2 m))
         + sigmoid ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 3 m))
           * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 u)) 0
-    dsimp only [W_in, L_u]; unfold PathSample.hostBlockLoad
+    dsimp only [W_in, L_u]; unfold PathSample.hostBlockLoad; prior_values
     calc Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h)) * ((1 / 4 : ℝ) * softmaxLoad _ (0 : Fin 2))
         ≤ Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h)) * ((1 / 4 : ℝ) * Real.exp
             ((-7 + (3 / 2 : ℝ) * θ (.xiHostOs h) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m))
@@ -1552,10 +1555,10 @@ private theorem pbias_termB_le (h : H) {B W_inc : ℝ} (hB : 0 ≤ B)
         + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m))
     (fun θ m => (continuous_const.mul (hcont_bl θ m)).div_const _)
     (fun θ m => (continuous_const.mul (hcont_bl θ m)).div_const _)
-    (fun θ m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le))
+    (fun θ m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le))
       (hden_pos θ m).le)
     (fun θ m u => div_nonneg (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one _).le)
-      (mul_nonneg (by norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos θ m).le)
+      (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
       (mul_le_mul_of_nonneg_left (hostBlockLoad_lt_quarter _ h m u 0).le (sigmoid_pos _).le) (hden_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
@@ -2080,7 +2083,7 @@ theorem abs_devBiasStep_le_sqrt_winSq (dep : Deployment H R) (x : Option (Fin R)
       rw [mul_add, Real.exp_add, show (2 : ℝ) * Real.log (1 / 20) = Real.log ((1 / 20 : ℝ) ^ 2) by
         rw [Real.log_pow]; push_cast; ring, Real.exp_log (by norm_num)]
       congr 2; ring
-    rw [mul_pow, hsgn, one_mul, hamp]
+    prior_values; rw [mul_pow, hsgn, one_mul, hamp]
     refine mul_le_mul_of_nonneg_left ?_ (by positivity)
     have hmem : (m - mLo).toNat ∈ Finset.range ((mHi - mLo).toNat + 1) := by
       rw [Finset.mem_range]; omega
@@ -2118,9 +2121,9 @@ theorem measurable_devBiasEp_random (dep : Deployment H R) (x : Option (Fin R))
         (path₁ := path₁) (path₂ := path₂)
         (pausedPath_zero _) (pausedPath_monotone _) (pausedPath_rightContinuous _)
         (PathSample.logNorm_pos _ _ _).le (fun _ => continuous_const) (fun _ => continuous_const)
-        (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+        (fun m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
           (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
-        (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+        (fun m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
           (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
         (fun _ _ => le_rfl) (fun _ _ => le_rfl)
         (fun _ => pausedPath_zero _) (fun _ => pausedPath_zero _)
@@ -2447,7 +2450,7 @@ theorem unified_devBiasStepWinSq_le [DecidableEq H] (dep : Deployment H R) (x : 
           = PathSample.devBiasLoad (extractHyper θ) dep x m := by
         dsimp only [rate]; field_simp [hm_pos.ne']; ring
       rw [heq]; unfold PathSample.devBiasLoad PathSample.xiOs extractHyper extractHyperCoord
-      dsimp only [L_cap]; exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by norm_num)
+      dsimp only [L_cap]; exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by prior_values; norm_num)
     have hV_le : ∀ θ m u, (1 : ℝ) * (2 * (mean θ m ^ 2 * rate θ m u + mean θ m ^ 2 * rate θ m u))
         ≤ V_cap θ m := by
       intro θ m u
@@ -2459,10 +2462,10 @@ theorem unified_devBiasStepWinSq_le [DecidableEq H] (dep : Deployment H R) (x : 
       refine mul_le_mul_of_nonneg_left ?_ (by norm_num)
       have h1 : PathSample.devBiasLoad (extractHyper θ) dep x m ≤ L_cap θ m := by
         unfold PathSample.devBiasLoad PathSample.xiOs extractHyper extractHyperCoord
-        dsimp only [L_cap]; exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by norm_num)
+        dsimp only [L_cap]; exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by prior_values; norm_num)
       have h2 : mean θ m = 2 * Real.exp ((1 / 2 : ℝ) * θ (.devBiasParam x 1 m)) := by
         unfold mean PathSample.devBiasMean PathSample.logNorm extractHyper extractHyperCoord
-        dsimp only [id]; rw [Real.exp_add, Real.exp_log (by norm_num)]
+        dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num)]
       refine (mul_le_mul_of_nonneg_right h1 hm_pos.le).trans_eq ?_
       rw [h2]; dsimp only [L_cap]
       rw [show (1 / 4 : ℝ) * Real.exp (-11 + (3 / 2) * θ (.xiHostOs h) + (2 / 5) * θ (.devBiasParam x 0 m))
@@ -2497,9 +2500,9 @@ theorem unified_devBiasStepWinSq_le [DecidableEq H] (dep : Deployment H R) (x : 
       (rate₁ := rate) (rate₂ := rate) (mean₁ := mean) (mean₂ := mean)
       (M₁ := fun θ m => rate θ m 0) (M₂ := fun θ m => rate θ m 0)
       (fun _ _ => continuous_const) (fun _ _ => continuous_const)
-      (fun θ m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (fun θ m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
         (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
-      (fun θ m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (fun θ m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
         (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
       (fun _ _ _ => le_rfl) (fun _ _ _ => le_rfl)
       (fun _ _ => (PathSample.logNorm_pos _ _ _).le) (fun _ _ => (PathSample.logNorm_pos _ _ _).le)
@@ -2509,7 +2512,7 @@ theorem unified_devBiasStepWinSq_le [DecidableEq H] (dep : Deployment H R) (x : 
             = PathSample.devBiasLoad (extractHyper θ) dep x m := by
           dsimp only [rate]; field_simp [hm_pos.ne']; ring
         rw [heq]; unfold PathSample.devBiasLoad; dsimp only
-        exact mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le)
+        exact mul_le_of_le_one_right (by prior_values; norm_num) (sigmoid_lt_one _).le)
       (cell₁ := fun ω m => ω (.devBiasCells x 0 m)) (cell₂ := fun ω m => ω (.devBiasCells x 1 m))
       hcell_ind (hcell_law 0) (hcell_law 1) hWo_m hWo_ind (fun _ => zero_le_one) measurable_const
       (L_cap := L_cap) (V_cap := V_cap) (E_load := fpDevBiasLoad) (C_var := fpDevBiasCvarSharp)
@@ -2555,10 +2558,10 @@ theorem unified_devBiasStepWinSq_le [DecidableEq H] (dep : Deployment H R) (x : 
       have h1 : PathSample.devBiasLoad (extractHyper θ) dep x m
           ≤ (1 / 4 : ℝ) * Real.exp (-11 + (3 / 2 : ℝ) * θ (.xiHostOs h) + (2 / 5 : ℝ) * θ (.devBiasParam x 0 m)) := by
         unfold PathSample.devBiasLoad PathSample.xiOs extractHyper extractHyperCoord
-        exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by norm_num)
+        exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by prior_values; norm_num)
       have h2 : (mean θ m)⁻¹ = (1 / 2 : ℝ) * Real.exp (-(1 / 2 : ℝ) * θ (.devBiasParam x 1 m)) := by
         unfold mean PathSample.devBiasMean PathSample.logNorm extractHyper extractHyperCoord
-        dsimp only [id]; rw [Real.exp_add, Real.exp_log (by norm_num), mul_inv, ← Real.exp_neg, one_div]
+        dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num), mul_inv, ← Real.exp_neg, one_div]
         congr 2; ring
       refine (mul_le_mul_of_nonneg_right h1 (inv_nonneg.mpr hm_pos.le)).trans_eq ?_
       rw [h2]
@@ -2593,9 +2596,9 @@ theorem unified_devBiasStepWinSq_le [DecidableEq H] (dep : Deployment H R) (x : 
       (rate₁ := rate) (rate₂ := rate) (mean₁ := mean) (mean₂ := mean)
       (M₁ := fun θ m => rate θ m 0) (M₂ := fun θ m => rate θ m 0)
       (fun _ _ => continuous_const) (fun _ _ => continuous_const)
-      (fun θ m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (fun θ m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
         (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
-      (fun θ m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (fun θ m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
         (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
       (fun _ _ _ => le_rfl) (fun _ _ _ => le_rfl)
       (fun _ _ => (PathSample.logNorm_pos _ _ _).le) (fun _ _ => (PathSample.logNorm_pos _ _ _).le)

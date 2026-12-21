@@ -4,6 +4,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 public import Unisono.Solutions.Adaptive.UnifiedTightEpoch
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Closed Half-Window Sync Coverage Invariant (`UnifiedTightSyncWin`)

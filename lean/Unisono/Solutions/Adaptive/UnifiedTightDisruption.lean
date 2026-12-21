@@ -3,6 +3,9 @@ module
 public import Unisono.Solutions.Adaptive.ExponentialTail
 public import Unisono.Solutions.Adaptive.UnifiedTightExposure
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Disruption at release
@@ -748,7 +751,7 @@ private theorem busy_rated (X : UnifiedSpace H R → Time → ℝ)
   unfold queueRate
   ring
 
-private def offset : ℝ := 1/2 * (1/10000)
+private def offset : ℝ := 1/2 * WorldPrior.selfRtt
 
 variable (r : Fin R)
 private abbrev hostQ (p : UnifiedSpace H R) :=
@@ -826,7 +829,7 @@ private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) :=
     (fun _ _ => unified_mediumStorm_inc_and_jump_le_modulated dep.sender)
   have c := busy_rated dep channelQ (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) workMeasurable_channelStorm
-    (s := offset) (by unfold offset; positivity)
+    (s := offset) (mul_nonneg (by norm_num) ProofPrior.timing.selfRtt.le)
     (mul_nonneg ratio_mem.1.le fpChannelStormLoad_nonneg)
     (mul_nonneg ratio_mem.1.le fpChannelStormRate_nonneg)
     (fun _ _ => unified_channelStorm_inc_and_jump_le_modulated)

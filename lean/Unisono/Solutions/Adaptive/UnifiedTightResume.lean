@@ -4,6 +4,9 @@ public import Unisono.Solutions.Adaptive.CodedPlaybackPosition
 public import Unisono.Solutions.Adaptive.UnifiedTightClosedLoop
 public import Unisono.Spec.CaptureIntervals
 public import Unisono.Spec.TraceObjectives
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 A mute costs one sample. Extra whole frames can be lost only on resumption.

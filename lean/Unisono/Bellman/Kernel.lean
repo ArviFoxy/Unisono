@@ -11,7 +11,7 @@ namespace Unisono.Solutions.Tight.Bellman
 open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.TraceObjectives
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
-variable {K : Type} [WorldScalar K]
+variable {K : Type} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K]
 
 /-- Maximum mean of the two loops and the play/mute cycle. -/
 def slotPrice (mute stop step : K) : K :=

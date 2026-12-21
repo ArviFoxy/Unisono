@@ -1,12 +1,14 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Spec.Models.UnifiedWorldLower
-
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightMissed
 public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Deterministic Fresh-Audio Zero-Drop, Playout Guard, Roughness & Bayes-ERM Optimality
@@ -4538,6 +4540,9 @@ theorem retryDelayMass_eq (p slack : ℝ) {slot : ℝ} (hs : 0 < slot) :
     field_simp
   rw [← he, ← h2, ← h4, ← h8]
   unfold retryDelayMass
+  rw [show WorldPrior.retryLimit (K := ℝ) = 4 from rfl]
+  dsimp only
+  rw [show (2 : ℤ) ^ 3 = 8 by norm_num]
   rw [show (sQ 8 1 : ℝ) = 8 by change ((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 8; norm_num]
   change p * (1 - p) * (((x*x)*(x*x))*((x*x)*(x*x)) +
     p * ((x*x)*(x*x) + p * (x*x + p*x))) = _
@@ -4720,7 +4725,7 @@ theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
     have hm2 := mul_nonneg hm hm
     have hu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
     have hs : 0 < rc.macRetrySlot := Real.exp_pos _
-    have hp := repairRisk_copy_credit (add_nonneg hd (mul_nonneg (mul_nonneg hm2 hm2) hm))
+    have hp := repairRisk_copy_credit (add_nonneg hd (mul_nonneg (mul_nonneg (mul_nonneg hm2 hm) hm) hm))
       hm hu hs scale (k.retxRttMult * rc.baseRtt + (dep.capBlock : ℝ) / dep.rate) h
     unfold delta price forecastWithReports forecastContribution lateDeliveryProb lateDeliveryAt
     simp only [beq_iff_eq, ↓reduceIte]
@@ -4755,26 +4760,26 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
   · rw [ite_eq_right hle0]
     have hbl : ∀ (x : Bool) (a b : ℝ), 0 ≤ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x := fun x a b => by
       unfold hostBlockLoadK; obtain ⟨h0, _⟩ := softmaxLoad2K_bounds_real _ _ x
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _; norm_num; linarith
+      change 0 ≤ ((1 : ℝ) / 4) * _; norm_num; linarith
     have hll : ∀ (x : Bool) (a : ℝ), 0 ≤ linkBlockLoadK a s0 s0 s0 s0 s0 s0 x := fun x a => by
       unfold linkBlockLoadK; obtain ⟨h0, _⟩ := softmaxLoad2K_bounds_real _ _ x
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _; norm_num; linarith
+      change 0 ≤ ((1 : ℝ) / 4) * _; norm_num; linarith
     have hst : 0 ≤ rc.stormLossRho := by
       dsimp only [rc, medianLinkForecast]; unfold stormLossLoadK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) * _; norm_num; linarith
+      change 0 ≤ ((1 : ℝ) / 2) * _; norm_num; linarith
     have hch : 0 ≤ rc.chStormRho := by
       dsimp only [rc, medianLinkForecast]; unfold channelStormLoadK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _; norm_num; linarith
+      change 0 ≤ ((1 : ℝ) / 4) * _; norm_num; linarith
     have hhol : 0 ≤ rc.macHolRho := by
       dsimp only [rc, medianLinkForecast]; unfold macHolLoadK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _; norm_num; linarith
+      change 0 ≤ ((1 : ℝ) / 4) * _; norm_num; linarith
     have hmf : 0 ≤ rc.macFailQuiet := by
       dsimp only [rc, medianLinkForecast]; unfold macFailProbK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ (((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ)) * _; norm_num; linarith
+      change 0 ≤ ((3 : ℝ) / 5) * _; norm_num; linarith
     have hdp : 0 ≤ rc.dropProb := by
       dsimp only [rc, medianLinkForecast]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
@@ -4801,9 +4806,9 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
         (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 hQ) :=
       mul_nonneg (le_min zero_le_one (add_nonneg (hbl true s0 z) hch)) (queueForecast_nonneg hst)
     set pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
-    set pMac5 := sMul (sMul pMac2 pMac2) rc.macFailQuiet
+    set pMac5 := macExhaustionK rc.macFailQuiet
     have hm2 : 0 ≤ pMac2 := mul_nonneg hmf hmf
-    have hm5 : 0 ≤ pMac5 := mul_nonneg (mul_nonneg hm2 hm2) hmf
+    have hm5 : 0 ≤ pMac5 := mul_nonneg (mul_nonneg (mul_nonneg hm2 hmf) hmf) hmf
     set jScale := sMax (sQ 1 1000000)
       (sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale))
     have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
@@ -4969,33 +4974,33 @@ private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn :
         ∧ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x ≤ 1 := fun x a b => by
       unfold hostBlockLoadK
       obtain ⟨h0, h1⟩ := softmaxLoad2K_bounds_real _ _ x
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ≤ 1
+      change 0 ≤ ((1 : ℝ) / 4) * _ ∧ ((1 : ℝ) / 4) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hll : ∀ (x : Bool) (a : ℝ), 0 ≤ linkBlockLoadK a s0 s0 s0 s0 s0 s0 x
         ∧ linkBlockLoadK a s0 s0 s0 s0 s0 s0 x ≤ 1 := fun x a => by
       unfold linkBlockLoadK
       obtain ⟨h0, h1⟩ := softmaxLoad2K_bounds_real _ _ x
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ≤ 1
+      change 0 ≤ ((1 : ℝ) / 4) * _ ∧ ((1 : ℝ) / 4) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hst : 0 ≤ rc.stormLossRho ∧ rc.stormLossRho ≤ 1 := by
       dsimp only [rc, medianLinkForecast]; unfold stormLossLoadK
       obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ)) * _ ≤ 1
+      change 0 ≤ ((1 : ℝ) / 2) * _ ∧ ((1 : ℝ) / 2) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hch : 0 ≤ rc.chStormRho ∧ rc.chStormRho ≤ 1 := by
       dsimp only [rc, medianLinkForecast]; unfold channelStormLoadK
       obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ≤ 1
+      change 0 ≤ ((1 : ℝ) / 4) * _ ∧ ((1 : ℝ) / 4) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hhol : 0 ≤ rc.macHolRho ∧ rc.macHolRho ≤ 1 := by
       dsimp only [rc, medianLinkForecast]; unfold macHolLoadK
       obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
-      change 0 ≤ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ∧ (((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ)) * _ ≤ 1
+      change 0 ≤ ((1 : ℝ) / 4) * _ ∧ ((1 : ℝ) / 4) * _ ≤ 1
       norm_num; constructor <;> linarith
     have hmf_nn : 0 ≤ rc.macFailQuiet := by
       dsimp only [rc, medianLinkForecast]; unfold macFailProbK
       obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ (((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ)) * _
+      change 0 ≤ ((3 : ℝ) / 5) * _
       norm_num; linarith
     have hdp_nn : 0 ≤ rc.dropProb := by
       dsimp only [rc, medianLinkForecast]; unfold dropProbK
@@ -5048,7 +5053,7 @@ private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn :
     set retxMinH : ℝ := sAdd (sMul evalKn.retxRttMult rc.baseRtt)
       (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)
     have hm2 := mul_nonneg hmf_nn hmf_nn
-    have hm5_nn := mul_nonneg (mul_nonneg hm2 hm2) hmf_nn
+    have hm5_nn := mul_nonneg (mul_nonneg (mul_nonneg hm2 hmf_nn) hmf_nn) hmf_nn
     have hpLoss := repairRisk_antitone evalKn.immediateCopy (add_nonneg hdp_nn hm5_nn)
       hmf_nn hmu hslot_pos hjSc_pos.le retxMinH hhJ
     refine min_le_min_left 1 ?_

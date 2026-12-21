@@ -2,6 +2,9 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightEpoch
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Deterministic Held Non-Eviction, LQR Resume-Ball Preservation & Pathwise Mute/Discontinuity Bounds (`UnifiedTightMutes`)

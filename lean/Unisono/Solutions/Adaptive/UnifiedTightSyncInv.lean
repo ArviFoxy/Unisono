@@ -2,6 +2,9 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedSyncConcentration
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Inductive Sync-Gate Invariant, Deterministic Synced-Clock Error & All-Busy Cox Bounds

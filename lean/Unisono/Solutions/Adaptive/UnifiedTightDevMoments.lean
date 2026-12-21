@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Spec.Processes.EpisodeCounts
-
 public import Unisono.Solutions.Adaptive.UnifiedTightDevL2
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Closed-Loop Device `L²` Moments & Bounds (`UnifiedTightDevMoments`)
@@ -1105,9 +1107,9 @@ theorem measurable_devBiasEp_at (dep : Deployment H R) (x : Option (Fin R)) (t :
       (path₁ := fun m => pausedPath (cell₁ p.2 m)) (path₂ := fun m => pausedPath (cell₂ p.2 m))
       (pausedPath_zero (p.1 (.swHostCells h))) (pausedPath_monotone (p.1 (.swHostCells h)))
       (PathSample.logNorm_pos _ _ _).le (fun _ => continuous_const) (fun _ => continuous_const)
-      (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (fun m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
         (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
-      (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+      (fun m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
         (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
       (fun _ _ => le_rfl) (fun _ _ => le_rfl)
       (fun _ => (PathSample.logNorm_pos _ _ _).le) (fun _ => (PathSample.logNorm_pos _ _ _).le)
@@ -1166,9 +1168,9 @@ theorem measurable_backlog_devBiasEp (dep : Deployment H R) (x : Option (Fin R))
         (pausedPath_zero (p.1 (.swHostCells h))) (pausedPath_monotone (p.1 (.swHostCells h)))
         (fun s => pausedPath_rightContinuous (p.1 (.swHostCells h)) s)
         (PathSample.logNorm_pos _ _ _).le (fun _ => continuous_const) (fun _ => continuous_const)
-        (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+        (fun m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
           (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
-        (fun m _ => div_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le)
+        (fun m _ => div_nonneg (mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
           (mul_nonneg (by norm_num) (PathSample.logNorm_pos _ _ _).le))
         (fun _ _ => le_rfl) (fun _ _ => le_rfl)
         (fun m => pausedPath_zero (p.2 (.devBiasCells x 0 m)))

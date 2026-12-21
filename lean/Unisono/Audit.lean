@@ -17,15 +17,34 @@ covers declarations outside the Unisono namespace.
 
 open Lean
 
+-- An imported scoped instance could silently specialize a public declaration
+-- without changing its name. Check for the law in its actual binder list.
+private def acceptsPopulation : Expr → Bool
+  | .forallE _ ty body _ => ty.isAppOf ``Unisono.Spec.WorldPrior || acceptsPopulation body
+  | _ => false
+
 set_option maxHeartbeats 0 in
 run_cmd do
   let env ← getEnv
-  let anchors := #[
-    ``Unisono.Spec.UnifiedWorld.unifiedMeasure,
+  let parametric := #[
     ``Unisono.Spec.UnifiedWorld.unifiedWorld,
     ``Unisono.Spec.UnifiedWorld.UnifiedOptimalWithin,
+    ``Unisono.Spec.UnifiedWorld.PathSample.channelStorm,
+    ``Unisono.Spec.UnifiedWorld.PathSample.targetLatencyAt,
+    ``Unisono.Spec.UnifiedWorldKernel.macExhaustionK_eq,
+    ``Unisono.Spec.UnifiedWorldKernel.targetLatencyK_eq,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.runHostStep,
     ``Unisono.Solutions.Tight.unifiedTightSolution,
+    ``Unisono.Solutions.Adaptive.Unified.targetMoment_at,
+    ``Unisono.Solutions.Tight.carryReference_eq_target_ratio,
+    ``Unisono.Solutions.Tight.pathRenewalRate_eq,
+    ``Unisono.Solutions.Tight.decisionRenewalRate_eq]
+  for decl in parametric do
+    let some info := env.find? decl | throwError "Missing declaration {decl}"
+    unless acceptsPopulation info.type do
+      throwError "{decl} must accept a population law"
+  let anchors := parametric ++ #[
+    ``Unisono.Spec.UnifiedWorld.unifiedMeasure,
     ``Unisono.Solutions.Tight.unifiedTightSolution_unifiedCompared,
     ``Unisono.Solutions.Adaptive.Unified.unified_macExhaust_envelope,
     ``Unisono.Solutions.Adaptive.Unified.unified_source_unkept_count_lintegral_le,

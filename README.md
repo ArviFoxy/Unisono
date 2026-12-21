@@ -44,33 +44,49 @@ supplies hidden clocks, link and device disturbances, loss, outages, shared
 contention, and switches in physical conditions. Hosts act on local events
 and received messages. They cannot read the hidden parameters.
 
-The prior is a **modeling assumption**. No network measurements were
-used to fit it. Gaussian processes and random events describe variation
-over time. A hyperprior sets their scales, timescales, and rates. We
-choose the physical units, centers, and spreads of those distributions.
-For example, between distinct hosts the model draws a round-trip
-propagation floor of `1 ms × exp(1.4 × network + 0.49 × route + 0.35 × Z)`.
-Here `network` is the larger of the two host scores, and `route` and `Z`
-are independent standard normal draws for the pair. The **1 ms is a
-chosen constant**. It gives the floor when all three inputs are zero.
-A draw can be smaller or larger. Queueing and other delays add to it.
-Shared scores correlate links without assigning network types.
+[WorldPrior](lean/Unisono/Spec/Models/WorldPrior.lean) specifies the
+population distributions. **There is no default population.** No measurements
+were used to fit the original inputs. Gaussian processes and random events
+describe variation over time. A hyperprior supplies the distributions of
+their amplitudes, correlation times and rates. For example, a target switch
+draws a new latency `exp(log(target.median) + target.logSd × Z)` with an
+independent standard normal `Z`. It stays constant until the next switch.
+The time between switches is exponential conditional on the application's
+own random switching rate.
 
-At a random switch, the affected entity draws fresh parameters from the
-hyperprior conditional on the persistent environment. A link can change
-its jitter scale while keeping the same propagation floor. A target
-switch changes the requested latency. Neither resets the clocks.
+Hosts, directed links and the shared channel have independent switching
+clocks. A switch redraws the affected disturbance parameters conditional on
+persistent scores. A link can change its jitter scale while keeping its
+propagation floor. Clock and audio timelines continue. Controller forecasts
+use the supplied population law and local observations. They cannot read
+the simulated environment's realized draws.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification
 and controller accept arbitrary finite deployments. After setting up the
-[build tools](#checking), run a short reproducible sweep with
+[build tools](#checking), run a short reproducible replay with
 
 ```sh
 tools/lean-build.sh unified-eval
-lean/.lake/build/bin/unified-eval --self-test
-lean/.lake/build/bin/unified-eval --seed 1 --runs 1 --warm 1 --seconds 1 --drain 1
+eval_bin=lean/.lake/build/bin/unified-eval
+"$eval_bin" --self-test
+"$eval_bin" --proof-prior --seed 1 --runs 1 --warm 1 --seconds 1 --drain 1
 ```
+
+`--proof-prior` explicitly selects the [historical inputs](lean/Unisono/Spec/Models/ProofPrior.lean)
+used by the numerical proofs and regression tests. To inspect the input
+format and run with a supplied population, use
+
+```sh
+"$eval_bin" --print-proof-prior > prior.json
+"$eval_bin" --prior prior.json --seed 1 --runs 1 --warm 1 --seconds 1 --drain 1
+```
+
+The [prior guide and audit](docs/unified-world-audit.md) explain how to
+replace individual assumptions with physical quantile ranges. A supplied
+file must be complete. Its reports cover playback estimates only.
+Distribution-specific numerical bounds, `--static-runs` and `--limits-only`
+are available with `--proof-prior`.
 
 The four profiles use the **same environment and algorithm**. They change
 the weights on the six objective terms. Weights are symbolic in the proofs.
@@ -83,7 +99,7 @@ the weights on the six objective terms. Weights are symbolic in the proofs.
 | LipSync | 10,000,000 | 10 | 50,000 | 1 | 1 | 1 |
 
 Use `--profile Live` to select a single row, `--windows` to inspect sender
-decisions, and `--trace-levels` to see level changes. With `--warm 0`, the
+decisions, and `--trace-levels` to see level changes. With `--proof-prior --warm 0`, the
 evaluator also reports the sender decision count and the bound on the cost
 that later decisions could still save on the scored prefix. The evaluator uses
 finite histories, time grids, and `Float` arithmetic. A short run checks
@@ -111,7 +127,7 @@ links to the [specification](docs/specification.pdf).
 
 `just rust-integration` runs the shipped Rust network and playback engines
 on scripted clocks and links. These fixtures cover wire behavior and audio
-regressions. Use `unified-eval` for research measurements under the prior.
+regressions. Use `unified-eval` for simulation under the supplied prior.
 
 ## Repository map
 

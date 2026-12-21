@@ -6,6 +6,9 @@ public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 public import Unisono.Solutions.Adaptive.CodedRunMessages
 import Unisono.Solutions.Adaptive.SenderHolds
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Physical packet failures and recovery at sender deadlines

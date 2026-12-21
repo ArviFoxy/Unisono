@@ -3,6 +3,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightErasure
 public import Unisono.Solutions.Adaptive.UnifiedTightMac
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
+public import Unisono.Spec.Models.ProofPriorReal
+
+open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Cost of stopping repair accounting
@@ -130,7 +133,9 @@ private theorem release_off {k : Fin 30} (hk : k = 26 ∨ k = 28)
   have hl : linkPaused (extractHyper θ) (extractDyn ω) dep.sender (dep.host r) =
       linkPaused (extractHyper θ') (extractDyn ω) dep.sender (dep.host r) := by
     unfold linkPaused linkPauseMean₁ linkPauseMean₂
-    simp (disch := rcases hk with rfl | rfl <;> norm_num) only [linkSwRate, linkBlockLoad,
+    simp (disch := rcases hk with rfl | rfl <;> norm_num [LinkDraw.pauseLoad, LinkDraw.pauseModulation,
+        LinkDraw.outageLoad, LinkDraw.outageModulation, LinkDraw.pauseFirst, LinkDraw.pauseSecond,
+        LinkDraw.pauseMix, LinkDraw.count]) only [linkSwRate, linkBlockLoad,
       linkPauseWeight, xiPairNet, xiNet, linkGP, h]
   change released (extractHyper θ) (extractDyn ω) _ _
     (Processes.handledAt (hostPaused (extractHyper θ) (extractDyn ω) dep.sender)
