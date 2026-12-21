@@ -358,6 +358,31 @@ def forcedMuteProbUpper (pi b : K) (pairs : Nat) : K :=
     let q := endpointRttTail pi b pairs
     if AlgScalar.le prior.rtt.slope s0 then q else sMul q (sSub (sQ 2 1) q)
 
+/-- Weight admission by exp(α × one host score). Exponential tilting
+shifts this endpoint by its variance and its peer only by the shared
+variance, both times α. A decreasing RTT response admits either
+endpoint, so bound the union as well as the untruncated moment. -/
+def admittedNetExpUpper (pi α b : K) : K :=
+  if AlgScalar.le b s0 then s0 else
+    let mass := fun covariance =>
+      let shift := sMul prior.rtt.slope (sMul α covariance)
+      let z := sDiv (sSub (sLog (sMul inverseRttMedian b)) shift) (AlgScalar.sqrt rttLogVariance)
+      normalCdfUpper pi z
+    let own := mass networkVariance
+    let prob := if AlgScalar.le s0 prior.rtt.slope then own
+      else sMin s1 (sAdd own (mass (squared prior.sharedNetwork)))
+    sMul (sExp (sDiv (sMul (squared α) networkVariance) (sQ 2 1))) prob
+
+/-- Mean and second moment bounds for half the round-trip NIC delay,
+with zero charge above the propagation gate. The two directions at each
+host share one scale and split it into complementary fractions. -/
+def admittedNicMoments (pi b : K) : K × K :=
+  let scale := sMul prior.nicShare prior.nic.median
+  let moment := fun k =>
+    let noise := sExp (sDiv (squared (sMul k prior.nic.logSd)) (sQ 2 1))
+    sMul noise (admittedNetExpUpper pi (sMul k prior.nic.slope) b)
+  (sMul scale (moment s1), sMul (squared scale) (moment (sQ 2 1)))
+
 /-- Exponential work and start-rate envelopes for one queue. The same
 latent score drives the load and durations, so subtract their slopes
 before integrating. The two inverse durations cover any mixture weight.

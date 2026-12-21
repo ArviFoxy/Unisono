@@ -312,6 +312,12 @@ structure HostPath where
 
 private def hostNet (global : Float) (seed : Rng) := xiNetK global (seed.g 0)
 
+private def hostNic (net : Float) (seed : Rng) : Float × Float :=
+  let nic := hostNicScaleK net (seed.g 15)
+  let split := seed.g 16
+  (txNicBaseK nic split, rxNicBaseK nic split)
+
+
 def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostPath :=
   let net := hostNet global seed
   let os := seed.g 1
@@ -333,13 +339,13 @@ def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostP
       let row := p.rows[sw.get t]!
       scale row * z.get t * Float.exp (vol row * Float.tanh (gp modIdx t))
     (actual, persistent p z scale vol)
-  let nic := hostNicScaleK net (seed.g 15)
+  let (tx,rx) := hostNic net seed
   ⟨net,os,raw,clk,sw,pause,storm,
    (.path (fun t => stormCouplingK net (p t HostDraw.stormCoupling) (gp HostGP.storm t))),
    (.path (fun t => stormCouplingK net (p t HostDraw.stormCoupling) 0)),
    (.path (fun t => stormJitterFactorK net (p t HostDraw.stormJitter) (gp HostGP.storm t))),
    jitter HostDraw.txRate HostDraw.txScale HostDraw.txVolatility HostGP.txJitter,
-   jitter HostDraw.rxRate HostDraw.rxScale HostDraw.rxVolatility HostGP.rxJitter,txNicBaseK nic (seed.g 16),rxNicBaseK nic (seed.g 16)⟩
+   jitter HostDraw.rxRate HostDraw.rxScale HostDraw.rxVolatility HostGP.rxJitter,tx,rx⟩
 
 structure Channel where
   sw : Jumps Nat
@@ -769,27 +775,37 @@ private def hostSeed (seed : Rng) (i : Fin H) := (seed.split 2).split i.val
 private def pairSeed (seed : Rng) (i j : Fin H) :=
   (seed.split 4).split (min i.val j.val * H + max i.val j.val)
 
+private structure PropagationSample where
+  offset : Float
+  charge : Float
+  nic : Float
+  deriving BEq
+
 /-- Marginalize unused dynamic coordinates to measure the same all-pairs term
 on many more draws. Repeated speakers on a host get the same offset. -/
 private def propagationDraw (cfg : AlgConfig (Fin H) R Float) (seed : Rng)
-    (global ceiling : Float) : Vector (Float × Float) R :=
+    (global ceiling : Float) : Vector PropagationSample R :=
   let i := cfg.sender
   let src := hostNet global (hostSeed seed i)
+  let (tx,rx) := hostNic src (hostSeed seed i)
   Vector.ofFn fun r =>
     let j := cfg.host r
-    if i == j then (0,0) else
-      let wn := max src (hostNet global (hostSeed seed j))
-      let p := propagation wn (pairSeed seed i j)
+    if i == j then ⟨0,0,0⟩ else
+      let dst := hostNet global (hostSeed seed j)
+      let p := propagation (max src dst) (pairSeed seed i j)
       let offset := (gatedOffset ceiling (p.base (i < j)) (p.base (j < i))).getD 0
-      (offset, if p.rtt ≤ ceiling then splitCharge p.rtt p.spread else 0)
+      if p.rtt ≤ ceiling then
+        let (tx',rx') := hostNic dst (hostSeed seed j)
+        ⟨offset, splitCharge p.rtt p.spread, ((tx + rx') + (tx' + rx)) / 2⟩
+      else ⟨offset,0,0⟩
 
 private def propagationCharge (cfg : AlgConfig (Fin H) R Float)
-    (draw : Vector (Float × Float) R) : Float := Id.run do
+    (draw : Vector PropagationSample R) : Float := Id.run do
   let mut total := 0.0
   for i in List.finRange R do
     for j in List.finRange R do
       if i < j then
-        total := total + pairSplitCharge (cfg.host i) (cfg.host j) draw[i].2 draw[j].2
+        total := total + pairSplitCharge (cfg.host i) (cfg.host j) draw[i].charge draw[j].charge
   return total / (max 1 (R*R)).toFloat
 
 /-- History initializes the stochastic processes before the earliest device
@@ -4127,10 +4143,12 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     let j := cfg.host r
     let some f := prefixPath.links[i][j] | throw (IO.userError "Missing test link")
     let some b := prefixPath.links[j][i] | throw (IO.userError "Missing reverse test link")
-    check (some offsets[r].1 == gatedOffset (1 : Float) f.base b.base &&
-      offsets[r].1 != 0 && offsets[r].2 > 0 && excluded[r] == (0,0))
+    check (some offsets[r].offset == gatedOffset (1 : Float) f.base b.base &&
+      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨0,0,0⟩ &&
+      offsets[r].nic == ((prefixPath.hosts[i].txNic + prefixPath.hosts[j].rxNic) +
+        (prefixPath.hosts[j].txNic + prefixPath.hosts[i].rxNic)) / 2)
       "marginal propagation must reproduce both directions and the gate in the full replay"
-  let artificial := #v[(1.0, 1.0),(-1.0, 3.0)]
+  let artificial : Vector PropagationSample 2 := #v[⟨1,1,0⟩,⟨-1,3,0⟩]
   check (propagationCharge cfg artificial == 1 &&
       propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
       propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
@@ -5180,6 +5198,9 @@ private def RunningMoment.se (m : RunningMoment) (n : Float) : Float :=
 
 private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     (label : String) (ceiling cap price : Float) : IO RunningMoment := do
+  let mut nic : RunningMoment := {}
+  let mut nicSq : RunningMoment := {}
+  let remote := (List.finRange R).filter fun r => cfg.host r != cfg.sender
   let mut sampled : RunningMoment := {}
   let mut integrated : RunningMoment := {}
   let mut difference : RunningMoment := {}
@@ -5192,25 +5213,35 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     let seed : Rng := ⟨(start+i).toUInt64⟩
     let (global,weight) := networkDraw seed tilt.toFloat
     let draw := propagationDraw cfg seed global ceiling
-    let x := weight * (frameCosts (draw.toArray.map fun d => some d.1) 0 0 1).1
+    let x := weight * (frameCosts (draw.toArray.map fun d => some d.offset) 0 0 1).1
     let y := weight * propagationCharge cfg draw
     let n := (i+1).toFloat
+    if !remote.isEmpty then
+      -- Average within each population draw so repeated hosts and the
+      -- common sender never count as independent samples in the SE.
+      let m := remote.foldl (fun t r => t + draw[r].nic) 0
+      let v := remote.foldl (fun t r => t + square draw[r].nic) 0
+      nic := nic.push n (weight * m / remote.length.toFloat)
+      nicSq := nicSq.push n (weight * v / remote.length.toFloat)
     sampled := sampled.push n x
     integrated := integrated.push n y
     difference := difference.push n (y-x)
     mass := mass + weight
     sqMass := sqMass + weight*weight
-  unless sqMass > 0 && [sampled,integrated,difference].all (fun m => m.avg.isFinite && m.ss.isFinite) do
+  unless sqMass > 0 && [sampled,integrated,difference,nic,nicSq].all (fun m => m.avg.isFinite && m.ss.isFinite) do
     throw (IO.userError "Invalid propagation samples or likelihood weights")
   let n := o.staticRuns.toFloat
-  let showMs (m : RunningMoment) :=
+  let showMillionths (m : RunningMoment) :=
     let se := if o.staticRuns < 2 then "n/a" else fmtF (1e6 * m.se n) 6
     s!"{fmtF (1e6*m.avg) 6} (SE {se})"
   IO.println (s!"{label} prior propagation only, runs={o.staticRuns} seed={start} netTilt={tilt} " ++
     s!"meanWeight={fmtF (mass/n) 6} effective={fmtF (mass*mass/sqMass)} " ++
-    s!"all pairs ms² {showMs sampled} weighted cap minus estimate/s {fmtF (price*(cap-sampled.avg)) 6}")
-  IO.println (s!"  split charge ms² {showMs integrated} paired difference ms² {showMs difference} " ++
+    s!"all pairs ms² {showMillionths sampled} weighted cap minus estimate/s {fmtF (price*(cap-sampled.avg)) 6}")
+  IO.println (s!"  split charge ms² {showMillionths integrated} paired difference ms² {showMillionths difference} " ++
     s!"weighted cap minus split charge/s {fmtF (price*(cap-integrated.avg)) 6}")
+  if !remote.isEmpty then
+    IO.println (s!"  gated NIC half round trip per remote, mean µs {showMillionths nic} " ++
+      s!"second moment ms² {showMillionths nicSq}")
   return integrated
 
 private def reportComparison (label : String) (rate u drain T : Float) (c : EvalWeights Float) :
@@ -5371,6 +5402,11 @@ private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
     (label : String) (b : Float) (weights : EvalWeights Float) :
     IO (Float × Float × RunningMoment) := do
   let pi := Float.acos (-1)
+  let (nicMean,nicSq) := admittedNicMoments pi b
+  unless [nicMean,nicSq].all (fun x => 0 ≤ x && x.isFinite) do
+    throw (IO.userError "Invalid NIC moments at the propagation gate")
+  IO.println (s!"{label} gated NIC half round trip per remote, mean cap µs {fmtF (1e6*nicMean) 7} " ++
+    s!"second moment cap ms² {fmtF (1e6*nicSq) 9}")
   let staticSq := staticOffsetSqUpper pi b o.cdfPairs
   let factor : Float := staticSyncFactor cfg.sender cfg.host
   let staticCap := factor * staticSq
@@ -6404,10 +6440,24 @@ private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
       (staticOffsetSqUpper pi b pairs + splitCredit pi b pairs -
         splitMomentCap 0.4 * sel).abs < 1e-10 do
     throw (IO.userError "RTT cutoff, order or directional split ignored the signed response")
+  -- With a negative response the peer only shares the global
+  -- innovation. Treating it as another copy of the host changes the cap.
+  let _nic : WorldPrior Float := {_p with nic := ⟨0.2,-1,0.5⟩, nicShare := 0.4}
+  let (mean,sq) := admittedNicMoments pi 1
+  let mass (k : Float) :=
+    let z := -k / Float.sqrt 0.75
+    normalCdfUpper pi z + normalCdfUpper pi (z/2)
+  let cap := 0.08 * Float.exp 1.125
+  unless (mean - cap * mass 1).abs < 1e-10 &&
+      (sq - square 0.08 * Float.exp 4.5 * mass 2).abs < 1e-10 &&
+      mean > cap * 2 * normalCdfUpper pi (-1 / Float.sqrt 0.75) &&
+      admittedNicMoments pi 0 == (0,0) do
+    throw (IO.userError "NIC selection ignored the covariance with each endpoint")
   let _flat : WorldPrior Float := {_p with rtt := ⟨1,0,0.5⟩}
   -- At zero loading the two endpoint delays coincide, even with private scores.
   let mid := Float.exp 0.5
-  unless (truncatedRttSqUpper pi mid pairs - mid / 2).abs < 1e-10 do
+  unless (truncatedRttSqUpper pi mid pairs - mid / 2).abs < 1e-10 &&
+      (admittedNetExpUpper pi 1 1 - Float.exp 1 * normalCdfUpper pi 0).abs < 1e-10 do
     throw (IO.userError "Equal endpoint delays must be charged once")
 
 private def testPopulation (rate : Float) (block : Nat) : IO Unit := do

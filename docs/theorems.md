@@ -425,6 +425,33 @@ bounds the static contribution on played frames under the supplied
 population. The bound still leaves the dynamic synchronization error
 in `unifiedTightSolution_longRun_sync_le_static_add`.
 
+### Interface delay at the propagation gate
+
+The [interface calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncCox.lean)
+charges half the sum of the two hosts' transmit and receive delays.
+Each host's two directions add to `nicShare × hostNicScale`. The random
+directional split cancels in this sum. Rejected paths contribute zero.
+
+Let `w = sharedNetwork² + privateNetwork²`. To bound the moment of
+order `k` for `k = 1, 2`, set `α = k × nic.slope`. The exponential weight
+shifts one host's score by `αw` and the other by `α × sharedNetwork²`.
+Using the propagation parameters above, write
+
+```text
+Q(c) = upper normal CDF estimate at (log(b / m) − a × α × c) / √v
+P    = Q(w)                                       if a ≥ 0
+       min(1, Q(w) + Q(sharedNetwork²))           if a < 0
+cap  = (nicShare × nic.median)ᵏ × exp(((k × nic.logSd)² + α²w) / 2) × P
+```
+
+For increasing delay, admission implies the weighted host passed.
+For decreasing delay either endpoint may admit the path. The
+[mixed moment proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightMoments.lean)
+shifts each independent Gaussian once. The second moment uses the mean
+of the two squared host charges as an upper bound on their squared
+average. These are unconditional moments of the interface contribution.
+Queueing, clock drift and the choice of probes still affect playback.
+
 ### Startup and the silence comparison
 
 Device startup time is `σ Z` with `σ = startupStd` and a standard normal

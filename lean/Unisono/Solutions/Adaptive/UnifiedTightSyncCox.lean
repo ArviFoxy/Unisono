@@ -3,14 +3,14 @@ module
 import Mathlib.Algebra.Order.Chebyshev
 public import Unisono.Solutions.Adaptive.UnifiedTightDevSharp
 public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
+import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 
 /-!
 # Truncated Full-Prior Network Sync Disturbance Moments & `beaconWait` Suprema (`UnifiedTightSyncCox`)
 
-These moments of quiet-probe excess RTT use `ProofPrior.law` and the gate
-`{baseRtt i j ≤ B}`. The gate threshold `B` and cell width `W` are symbolic.
+The admission-weighted network and interface moments use the supplied
+population. The volatility, clock-drift and beacon estimates below still
+use the historical law. The gate threshold `B` and cell width `W` are symbolic.
 
 1. **Section 1 (`TruncatedMacroAndVolHelpers`):**
    - `sigmoid_le_exp_pow` (`sigmoid x ≤ exp (α * x)` for `α ∈ [0, 1]`),
@@ -18,7 +18,7 @@ These moments of quiet-probe excess RTT use `ProofPrior.law` and the gate
    - Sharp `exp(vol)` & `exp(2 * vol)` Gaussian bounds (`fpVolExpPow`),
    - `unified_baseRtt_trunc_xiPairNet_exp_le` (`≤ 2 * fpTruncXiNetExp α B`) and
      `lintegral_hyper_trunc_xiPairNet_mul_indep`,
-   - Exact `txNicBase + rxNicBase = (1/2) * hostNicScale` identity & truncated `L¹`/`L²` bounds,
+   - Exact `txNicBase + rxNicBase = nicShare * hostNicScale` identity & truncated `L¹`/`L²` bounds,
    - Zero-threshold global clock-drift vs `baseRtt` (`hrtt0`) failure probability
      `unified_clockDrift_gt_baseRtt_prob_le` (`≤ fpClockDriftBaseRttBadProb Δ`).
 2. **Section 2 (`SlowNetworkDelayWindowBounds`):**
@@ -188,8 +188,48 @@ theorem lintegral_exp_mul_vol_gaussian_le {k : ℝ} (hk : 0 ≤ k) :
     ← ENNReal.ofReal_add (by positivity) (by positivity)]
   rfl
 
-/-- Exact truncated exponential moment of `xiPairNet i j = max (xiNet i) (xiNet j)` on
-`{baseRtt i j ≤ B}` (`i ≠ j`, `0 ≤ α`): `≤ 2 * fpTruncXiNetExp α B`. -/
+section AdmittedNetwork
+set_option linter.concreteInstances false
+
+open Unisono.Solutions.Adaptive.Unified.QueueModulation (Reads)
+open Unisono.Solutions.Adaptive.Unified (lintegral_mul_of_indepFun)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (admittedNicMoments)
+variable [pop : WorldPrior ℝ]
+
+private def routeCoords {i j : H} (hij : i ≠ j) : Set (HyperCoord H R) :=
+  {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .xiPairRoute (pairOf i j hij),
+    .pairBaseRttG (pairOf i j hij)}
+
+private theorem gated_score_reads [DecidableEq H] {i j : H} (hij : i ≠ j)
+    {X : HyperSpace H R → ℝ} (hx : Reads (routeCoords hij) X) (α B : ℝ) :
+    Reads (routeCoords hij) (fun θ =>
+      ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
+        (fun θ' => ENNReal.ofReal (Real.exp (α * X θ'))) θ) := by
+  refine ⟨Measurable.indicator (hx.meas.const_mul α).exp.ennreal_ofReal
+    (measurableSet_le (measurable_baseRtt_hyper _ _) measurable_const), ?_⟩
+  intro θ θ' he
+  have h : PathSample.baseRtt (extractHyper θ) i j = PathSample.baseRtt (extractHyper θ') i j := by
+    unfold PathSample.baseRtt PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord
+    rw [dite_eq_right hij, dite_eq_right hij]
+    dsimp only
+    rw [he .xiGlobalNet (by simp [routeCoords]), he (.xiHostNet i) (by simp [routeCoords]),
+      he (.xiHostNet j) (by simp [routeCoords]), he (.xiPairRoute (pairOf i j hij)) (by simp [routeCoords]),
+      he (.pairBaseRttG (pairOf i j hij)) (by simp [routeCoords])]
+  simp only [Set.indicator, Set.mem_ofPred_eq, h, hx.agree θ θ' he]
+
+private theorem host_reads {i j h : H} (hij : i ≠ j) (hh : h = i ∨ h = j) :
+    Reads (routeCoords hij) (fun θ : HyperSpace H R => PathSample.xiNet (extractHyper θ) h) := by
+  refine ⟨by unfold PathSample.xiNet extractHyper extractHyperCoord; fun_prop, ?_⟩
+  intro θ θ' he
+  unfold PathSample.xiNet extractHyper extractHyperCoord
+  dsimp only
+  rw [he .xiGlobalNet (by simp [routeCoords]), he (.xiHostNet h)
+    (by rcases hh with rfl | rfl <;> simp [routeCoords])]
+
+variable [support : TimingSupport pop]
+
+/-- The maximum equals one of the two scores for every draw. This
+comparison works even when α is negative. -/
 theorem unified_baseRtt_trunc_xiPairNet_exp_le [DecidableEq H] {i j : H} (hij : i ≠ j)
     (α B : ℝ) :
     ∫⁻ θ : HyperSpace H R,
@@ -197,61 +237,27 @@ theorem unified_baseRtt_trunc_xiPairNet_exp_le [DecidableEq H] {i j : H} (hij : 
           (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiPairNet (extractHyper θ') i j))) θ
         ∂hyperMeasure
       ≤ ENNReal.ofReal (2 * fpTruncXiNetExp α B) := by
-  have hpt : ∀ θ : HyperSpace H R,
-      ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiPairNet (extractHyper θ') i j))) θ
-      ≤ ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-          (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') i))) θ
-        + ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-          (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') j))) θ :=
-    fun θ => by
-      by_cases hB : PathSample.baseRtt (extractHyper θ) i j ≤ B
-      · rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB, Set.indicator_of_mem hB]
-        unfold PathSample.xiPairNet
-        rcases le_total (PathSample.xiNet (extractHyper θ) i) (PathSample.xiNet (extractHyper θ) j)
-            with hle | hle
-        · rw [max_eq_right hle]; exact le_add_self
-        · rw [max_eq_left hle]; exact le_self_add
-      · rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB, Set.indicator_of_notMem hB,
-          add_zero]
-  have hmRtt : Measurable fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j := by
-    have hrew : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j)
-        = fun θ => Real.exp (Real.log (1 / 1000)
-          + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-              ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-            + (7 / 20) * θ (.xiPairRoute (pairOf i j hij)))
-          + (7 / 20) * θ (.pairBaseRttG (pairOf i j hij))) := funext fun θ => by
-      unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet PathSample.xiNet
-      rw [dite_eq_right hij]; rfl
-    rw [hrew]; fun_prop
-  have hmXi : ∀ h : H, Measurable fun θ : HyperSpace H R =>
-      ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') h))) θ :=
-    fun h => by
-      refine (ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-        (measurable_const.mul ?_))).indicator (measurableSet_le hmRtt measurable_const)
-      unfold PathSample.xiNet extractHyper extractHyperCoord; fun_prop
-  calc _ ≤ ∫⁻ θ : HyperSpace H R,
-          (({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-              (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') i))) θ
-            + ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-              (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') j))) θ)
-          ∂hyperMeasure := lintegral_mono hpt
-    _ = (∫⁻ θ, ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') i))) θ
-            ∂hyperMeasure)
-          + (∫⁻ θ, ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') j))) θ
-            ∂hyperMeasure) := lintegral_add_left (hmXi i) _
-    _ ≤ ENNReal.ofReal (fpTruncXiNetExp α B) + ENNReal.ofReal (fpTruncXiNetExp α B) :=
-          add_le_add (unified_baseRtt_trunc_xiNet_exp_le hij (Or.inl rfl) α B)
-            (unified_baseRtt_trunc_xiNet_exp_le hij (Or.inr rfl) α B)
-    _ = ENNReal.ofReal (2 * fpTruncXiNetExp α B) := by
-          rw [← ENNReal.ofReal_add (fpTruncXiNetExp_nonneg α B) (fpTruncXiNetExp_nonneg α B),
-            two_mul]
+  let f := fun h (θ : HyperSpace H R) =>
+    ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
+      (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') h))) θ
+  have hm : Measurable (f i) :=
+    (gated_score_reads hij (host_reads hij (Or.inl rfl)) α B).meas
+  refine le_trans (b := ∫⁻ θ, f i θ + f j θ ∂hyperMeasure) (lintegral_mono fun θ => ?_) ?_
+  · unfold f
+    simp only [Set.indicator, Set.mem_ofPred_eq, PathSample.xiPairNet]
+    split
+    · rcases le_total (PathSample.xiNet (extractHyper θ) i)
+          (PathSample.xiNet (extractHyper θ) j) with h | h
+      · rw [max_eq_right h]; exact le_add_left le_rfl
+      · rw [max_eq_left h]; exact le_add_right le_rfl
+    · exact zero_le
+  rw [lintegral_add_left hm, two_mul, ENNReal.ofReal_add (fpTruncXiNetExp_nonneg ..)
+    (fpTruncXiNetExp_nonneg ..)]
+  exact add_le_add (unified_baseRtt_trunc_xiNet_exp_le hij (Or.inl rfl) α B)
+    (unified_baseRtt_trunc_xiNet_exp_le hij (Or.inr rfl) α B)
 
-/-- Helper: product of `1_{baseRtt i j ≤ B} * exp (α * xiPairNet i j)` with an independent
-hyperprior nonnegative function `f` depending on a set `T` disjoint from `baseRtt`'s coordinates. -/
+/-- Other independent marks can be integrated separately from
+the joint admission and endpoint score charge. -/
 theorem lintegral_hyper_trunc_xiPairNet_mul_indep [DecidableEq H] {i j : H} (hij : i ≠ j)
     (α B : ℝ)
     {T : Set (HyperCoord H R)}
@@ -266,285 +272,138 @@ theorem lintegral_hyper_trunc_xiPairNet_mul_indep [DecidableEq H] {i j : H} (hij
           (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiPairNet (extractHyper θ') i j))) θ
           * f θ ∂hyperMeasure
       ≤ ENNReal.ofReal (2 * fpTruncXiNetExp α B) * C := by
-  obtain ⟨f', hf'_m, hf'_eq⟩ := hf_only
-  set z := pairOf i j hij
-  let S : Set (HyperCoord H R) :=
-    {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .xiPairRoute z, .pairBaseRttG z}
-  let g : HyperSpace H R → ℝ≥0∞ := fun θ =>
-    ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-      (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiPairNet (extractHyper θ') i j))) θ
-  let g' : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) → ℝ≥0∞ := fun u =>
-    let xiI : ℝ := (4 / 5) * u ⟨.xiGlobalNet, by simp [S]⟩
-      + (3 / 5) * u ⟨.xiHostNet i, by simp [S]⟩
-    let xiJ : ℝ := (4 / 5) * u ⟨.xiGlobalNet, by simp [S]⟩
-      + (3 / 5) * u ⟨.xiHostNet j, by simp [S]⟩
-    let wn : ℝ := max xiI xiJ
-    let bRtt : ℝ := Real.exp (Real.log (1 / 1000)
-      + (7 / 5) * (wn + (7 / 20) * u ⟨.xiPairRoute z, by simp [S]⟩)
-      + (7 / 20) * u ⟨.pairBaseRttG z, by simp [S]⟩)
-    if bRtt ≤ B then ENNReal.ofReal (Real.exp (α * wn)) else 0
-  have hg'_m : Measurable g' := by
-    have hm_xiI : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) =>
-        (4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩ + (3 / 5) * u ⟨.xiHostNet i, by simp [S]⟩ := by
-      fun_prop
-    have hm_xiJ : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) =>
-        (4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩ + (3 / 5) * u ⟨.xiHostNet j, by simp [S]⟩ := by
-      fun_prop
-    have hm_wn : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) =>
-        max ((4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩ + (3 / 5) * u ⟨.xiHostNet i, by simp [S]⟩)
-            ((4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩ + (3 / 5) * u ⟨.xiHostNet j, by simp [S]⟩) :=
-      hm_xiI.max hm_xiJ
-    have hm_rtt : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) =>
-        Real.exp (Real.log (1 / 1000)
-          + (7 / 5) * (max ((4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩
-              + (3 / 5) * u ⟨.xiHostNet i, by simp [S]⟩)
-              ((4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩
-              + (3 / 5) * u ⟨.xiHostNet j, by simp [S]⟩)
-            + (7 / 20) * u ⟨.xiPairRoute z, by simp [S]⟩)
-          + (7 / 20) * u ⟨.pairBaseRttG z, by simp [S]⟩) :=
-      Real.measurable_exp.comp (((measurable_const.add (measurable_const.mul
-        (hm_wn.add (measurable_const.mul (measurable_pi_apply _))))).add
-        (measurable_const.mul (measurable_pi_apply _))))
-    exact Measurable.ite (measurableSet_le hm_rtt measurable_const)
-      (ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp (measurable_const.mul hm_wn)))
-      measurable_const
-  have hg'_eq : ∀ θ : HyperSpace H R, g θ = g' fun c => θ c.1 := fun θ => by
-    dsimp only [g, g']
-    have hbr : PathSample.baseRtt (extractHyper θ) i j
-        = Real.exp (Real.log (1 / 1000)
-            + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-                ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-              + (7 / 20) * θ (.xiPairRoute z))
-            + (7 / 20) * θ (.pairBaseRttG z)) := by
-      unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet PathSample.xiNet
-      rw [dite_eq_right hij]; rfl
-    have hwn : PathSample.xiPairNet (extractHyper θ) i j
-        = max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-            ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j)) := rfl
-    by_cases hle : PathSample.baseRtt (extractHyper θ) i j ≤ B
-    · have hle' : Real.exp (Real.log (1 / 1000)
-          + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-              ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-            + (7 / 20) * θ (.xiPairRoute z))
-          + (7 / 20) * θ (.pairBaseRttG z)) ≤ B := hbr ▸ hle
-      rw [Set.indicator_of_mem hle, hwn]
-      simp only [hle', ↓reduceIte]
-    · have hle' : ¬ Real.exp (Real.log (1 / 1000)
-          + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-              ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-            + (7 / 20) * θ (.xiPairRoute z))
-          + (7 / 20) * θ (.pairBaseRttG z)) ≤ B := hbr ▸ hle
-      rw [Set.indicator_of_notMem hle]
-      simp only [hle', ↓reduceIte]
-  have hind : IndepFun g f hyperMeasure :=
-    indepFun_hyper_of_disjoint hdisj hg'_eq hf'_eq hg'_m hf'_m
-  have hgm : Measurable g := by
-    rw [show g = fun θ => g' fun c => θ c.1 from funext hg'_eq]
-    exact hg'_m.comp (measurable_pi_iff.mpr fun c => measurable_pi_apply c.1)
-  have hfm : Measurable f := by
-    rw [show f = fun θ => f' fun c => θ c.1 from funext hf'_eq]
-    exact hf'_m.comp (measurable_pi_iff.mpr fun c => measurable_pi_apply c.1)
-  have hmap := (indepFun_iff_map_prod_eq_prod_map_map hgm.aemeasurable hfm.aemeasurable).mp hind
-  have h1 := lintegral_map' (μ := hyperMeasure) (measurable_fst.mul measurable_snd).aemeasurable
-    (hgm.prodMk hfm).aemeasurable
-  rw [hmap, lintegral_prod _ (measurable_fst.mul measurable_snd).aemeasurable] at h1
-  dsimp only [Pi.mul_apply] at h1
-  change ∫⁻ θ, g θ * f θ ∂hyperMeasure ≤ _
-  rw [← h1]
-  have hpull : ∀ x : ℝ≥0∞, ∫⁻ y : ℝ≥0∞, (x, y).1 * (x, y).2 ∂(hyperMeasure.map f)
-      = x * ∫⁻ y : ℝ≥0∞, y ∂(hyperMeasure.map f) := fun x => lintegral_const_mul x measurable_id
-  simp_rw [hpull]
-  rw [lintegral_mul_const _ (show Measurable (fun x : ℝ≥0∞ => x) from measurable_id),
-    lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hgm.aemeasurable,
-    lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hfm.aemeasurable]
+  obtain ⟨f', hm, he⟩ := hf_only
+  have hf : Reads T f := by
+    refine ⟨?_,fun θ θ' eq => ?_⟩
+    · rw [show f = fun θ => f' (fun c => θ c.1) from funext he]
+      exact hm.comp (show Measurable (fun θ : HyperSpace H R =>
+        fun c : {c : HyperCoord H R // c ∈ T} => θ c.1) by fun_prop)
+    · rw [he,he]
+      exact congrArg f' (funext fun c => eq _ c.2)
+  have h : Reads (routeCoords hij) (fun θ : HyperSpace H R =>
+      PathSample.xiPairNet (extractHyper θ) i j) := by
+    have hi := host_reads (R := R) hij (Or.inl rfl)
+    have hj := host_reads (R := R) hij (Or.inr rfl)
+    exact ⟨hi.meas.max hj.meas,fun θ θ' eq => congrArg₂ max (hi.agree θ θ' eq) (hj.agree θ θ' eq)⟩
+  have hg := gated_score_reads hij h α B
+  rw [lintegral_mul_of_indepFun hg.meas hf.meas (hg.indep hf hdisj)]
   exact mul_le_mul' (unified_baseRtt_trunc_xiPairNet_exp_le hij α B) hf_int
 
-/-- Exact NIC base-delay sum identity: `txNicBase h + rxNicBase h = (1 / 2) * hostNicScale h`. -/
+omit support in
+/-- The same split innovation enters with opposite signs. The two
+directions sum to the host's share of its interface scale. -/
 theorem txNicBase_add_rxNicBase_eq (θ : HyperPaths H R) (ω : DynPaths H R) (h : H) :
-    PathSample.txNicBase θ ω h + PathSample.rxNicBase θ ω h
-      = (1 / 2) * PathSample.hostNicScale θ h := by
+    PathSample.txNicBase θ ω h + PathSample.rxNicBase θ ω h =
+      pop.nicShare * PathSample.hostNicScale θ h := by
   unfold PathSample.txNicBase PathSample.rxNicBase
-  have hsig : sigmoid ((1 / 2) * ω (.hostNicSplitG h)) + sigmoid (-(1 / 2) * ω (.hostNicSplitG h))
-      = 1 := by
-    rw [show -(1 / 2 : ℝ) * ω (.hostNicSplitG h) = -((1 / 2) * ω (.hostNicSplitG h)) by ring]
-    exact sigmoid_add_neg _
-  calc (1 / 2) * PathSample.hostNicScale θ h * sigmoid ((1 / 2) * ω (.hostNicSplitG h))
-        + (1 / 2) * PathSample.hostNicScale θ h * sigmoid (-(1 / 2) * ω (.hostNicSplitG h))
-      = (1 / 2) * PathSample.hostNicScale θ h
-          * (sigmoid ((1 / 2) * ω (.hostNicSplitG h))
-            + sigmoid (-(1 / 2) * ω (.hostNicSplitG h))) := by ring
-    _ = (1 / 2) * PathSample.hostNicScale θ h := by rw [hsig, mul_one]
+  rw [← mul_add, neg_mul, sigmoid_add_neg, mul_one]
 
-/-- Closed-form truncated NIC base-delay `L¹` and `L²` bounds on `{baseRtt i j ≤ B}` for
-`(txNicBase i + rxNicBase j + txNicBase j + rxNicBase i) / 2 = (hostNicScale i + hostNicScale j) / 4`. -/
-def fpNicBasePairTruncL1 (B : ℝ) : ℝ :=
-  (1 / 40000 : ℝ) * Real.exp (2 / 25) * fpTruncXiNetExp (1 / 2) B
+def fpNicBasePairTruncMoment (B : ℝ) (k : ℕ) : ℝ :=
+  (pop.nicShare * pop.nic.median)^k *
+    (Real.exp (((k : ℝ) * pop.nic.logSd)^2 / 2) * fpTruncXiNetExp (k * pop.nic.slope) B)
 
-def fpNicBasePairTruncSq (B : ℝ) : ℝ :=
-  (1 / 40000 : ℝ) ^ 2 * Real.exp (8 / 25) * fpTruncXiNetExp 1 B
+def fpNicBasePairTruncL1 (B : ℝ) : ℝ := fpNicBasePairTruncMoment B 1
+def fpNicBasePairTruncSq (B : ℝ) : ℝ := fpNicBasePairTruncMoment B 2
 
-theorem fpNicBasePairTruncL1_nonneg (B : ℝ) : 0 ≤ fpNicBasePairTruncL1 B := by
-  unfold fpNicBasePairTruncL1; have := fpTruncXiNetExp_nonneg (1 / 2) B; positivity
+omit support in
+theorem admittedNicMoments_real (B : ℝ) :
+    admittedNicMoments Real.pi B = (fpNicBasePairTruncL1 B, fpNicBasePairTruncSq B) := by
+  unfold admittedNicMoments fpNicBasePairTruncL1 fpNicBasePairTruncSq fpNicBasePairTruncMoment
+  simp only [admittedNetExpUpper_real, Nat.cast_one, Nat.cast_ofNat, pow_one, pow_two,
+    show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num]
+  rfl
 
-theorem fpNicBasePairTruncSq_nonneg (B : ℝ) : 0 ≤ fpNicBasePairTruncSq B := by
-  unfold fpNicBasePairTruncSq; have := fpTruncXiNetExp_nonneg 1 B; positivity
+private def gatedNic [DecidableEq H] (i j h : H) (B : ℝ) (k : ℕ)
+    (θ : HyperSpace H R) : ℝ≥0∞ :=
+  ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
+    (fun θ' => ENNReal.ofReal ((pop.nicShare * PathSample.hostNicScale (extractHyper θ') h)^k)) θ
 
-private theorem unified_hostNicScale_pow_trunc_le [DecidableEq H] {i j h : H} (hij : i ≠ j)
+omit support in
+private theorem gatedNic_measurable [DecidableEq H] (i j h : H) (B : ℝ) (k : ℕ) :
+    Measurable (gatedNic (R := R) i j h B k) := by
+  refine Measurable.indicator ?_ (measurableSet_le (measurable_baseRtt_hyper i j) measurable_const)
+  unfold PathSample.hostNicScale PathSample.logNorm PathSample.xiNet extractHyper extractHyperCoord
+  fun_prop
+
+private theorem hostNic_trunc_le [DecidableEq H] {i j h : H} (hij : i ≠ j)
     (hh : h = i ∨ h = j) (B : ℝ) (k : ℕ) :
-    ∫⁻ θ : HyperSpace H R,
-        ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-          (fun θ' => ENNReal.ofReal ((PathSample.hostNicScale (extractHyper θ') h) ^ k)) θ
-        ∂hyperMeasure
-      ≤ ENNReal.ofReal ((1 / 20000 : ℝ) ^ k
-          * Real.exp (((k : ℝ) * (2 / 5)) ^ 2 / 2) * fpTruncXiNetExp ((k : ℝ) / 2) B) := by
-  set z := pairOf i j hij
-  have hpt : ∀ θ : HyperSpace H R,
-      ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal ((PathSample.hostNicScale (extractHyper θ') h) ^ k)) θ
-      = ENNReal.ofReal ((1 / 20000 : ℝ) ^ k)
-        * (({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal (Real.exp (((k : ℝ) / 2)
-              * PathSample.xiNet (extractHyper θ') h))) θ
-          * ENNReal.ofReal (Real.exp (((k : ℝ) * (2 / 5)) * θ (.hostNicScaleG h)))) := fun θ => by
-    by_cases hB : PathSample.baseRtt (extractHyper θ) i j ≤ B
-    · rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB]
-      rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (by positivity)]
-      congr 1
-      unfold PathSample.hostNicScale PathSample.logNorm
-      have hcoord : extractHyper θ (.hostNicScaleG h) = θ (.hostNicScaleG h) := rfl
-      rw [hcoord, ← Real.exp_natCast_mul, ← Real.exp_add]
-      have hlog : ((k : ℝ) * Real.log (1 / 20000 : ℝ)) = Real.log ((1 / 20000 : ℝ) ^ k) := by
-        rw [Real.log_pow]
-      have harg : (k : ℝ) * (Real.log (1 / 20000) + 1 / 2 * PathSample.xiNet (extractHyper θ) h
-            + 2 / 5 * θ (.hostNicScaleG h))
-          = Real.log ((1 / 20000 : ℝ) ^ k)
-            + ((k : ℝ) / 2 * PathSample.xiNet (extractHyper θ) h
-              + (k : ℝ) * (2 / 5) * θ (.hostNicScaleG h)) := by
-        rw [← hlog]; ring
-      prior_values; rw [harg, Real.exp_add, Real.exp_log (by positivity)]
-    · rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB, zero_mul, mul_zero]
-  simp_rw [hpt]
-  let S : Set (HyperCoord H R) :=
-    {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .xiPairRoute z, .pairBaseRttG z}
-  let g : HyperSpace H R → ℝ≥0∞ := fun θ =>
+    ∫⁻ θ : HyperSpace H R, gatedNic i j h B k θ ∂hyperMeasure ≤
+      ENNReal.ofReal (fpNicBasePairTruncMoment B k) := by
+  let scale := pop.nicShare * pop.nic.median
+  let α := (k : ℝ) * pop.nic.slope
+  let sd := (k : ℝ) * pop.nic.logSd
+  let g := fun θ : HyperSpace H R => ENNReal.ofReal (Real.exp (sd * θ (.hostNicScaleG h)))
+  let f := fun θ : HyperSpace H R =>
     ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-      (fun θ' => ENNReal.ofReal (Real.exp (((k : ℝ) / 2) * PathSample.xiNet (extractHyper θ') h))) θ
-  let f : HyperSpace H R → ℝ≥0∞ := fun θ =>
-    ENNReal.ofReal (Real.exp (((k : ℝ) * (2 / 5)) * θ (.hostNicScaleG h)))
-  have hdisj : Disjoint S ({.hostNicScaleG h} : Set (HyperCoord H R)) := by
-    rw [Set.disjoint_singleton_right]; simp [S]
-  have hfg : IndepFun g f hyperMeasure := by
-    refine indepFun_hyper_of_disjoint hdisj
-      (f' := fun u =>
-        let xiI : ℝ := (4 / 5) * u ⟨.xiGlobalNet, by simp [S]⟩
-          + (3 / 5) * u ⟨.xiHostNet i, by simp [S]⟩
-        let xiJ : ℝ := (4 / 5) * u ⟨.xiGlobalNet, by simp [S]⟩
-          + (3 / 5) * u ⟨.xiHostNet j, by simp [S]⟩
-        let wn : ℝ := max xiI xiJ
-        let xiH : ℝ := if h = i then xiI else xiJ
-        let bRtt : ℝ := Real.exp (Real.log (1 / 1000)
-          + (7 / 5) * (wn + (7 / 20) * u ⟨.xiPairRoute z, by simp [S]⟩)
-          + (7 / 20) * u ⟨.pairBaseRttG z, by simp [S]⟩)
-        if bRtt ≤ B then ENNReal.ofReal (Real.exp (((k : ℝ) / 2) * xiH)) else 0)
-      (g' := fun v => ENNReal.ofReal (Real.exp (((k : ℝ) * (2 / 5))
-        * v ⟨.hostNicScaleG h, rfl⟩))) ?_ (fun _ => rfl) ?_ (by fun_prop)
-    · intro θ; dsimp only [g]
-      have hxiH : PathSample.xiNet (extractHyper θ) h
-          = if h = i then (4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i)
-            else (4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j) := by
-        rcases hh with hhi | hhj
-        · rw [hhi]; simp only [↓reduceIte]; rfl
-        · rw [hhj]; simp only [Ne.symm hij, ↓reduceIte]; rfl
-      have hbr : PathSample.baseRtt (extractHyper θ) i j
-          = Real.exp (Real.log (1 / 1000)
-              + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-                  ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-                + (7 / 20) * θ (.xiPairRoute z))
-              + (7 / 20) * θ (.pairBaseRttG z)) := by
-        unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet PathSample.xiNet
-        rw [dite_eq_right hij]; rfl
-      by_cases hle : PathSample.baseRtt (extractHyper θ) i j ≤ B
-      · have hle' : Real.exp (Real.log (1 / 1000)
-            + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-                ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-              + (7 / 20) * θ (.xiPairRoute z))
-            + (7 / 20) * θ (.pairBaseRttG z)) ≤ B := hbr ▸ hle
-        rw [Set.indicator_of_mem hle, hxiH]
-        simp only [hle', ↓reduceIte]
-      · have hle' : ¬ Real.exp (Real.log (1 / 1000)
-            + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-                ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-              + (7 / 20) * θ (.xiPairRoute z))
-            + (7 / 20) * θ (.pairBaseRttG z)) ≤ B := hbr ▸ hle
-        rw [Set.indicator_of_notMem hle]
-        simp only [hle', ↓reduceIte]
-    · have hm_xiI : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) =>
-          (4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩ + (3 / 5) * u ⟨.xiHostNet i, by simp [S]⟩ := by
-        fun_prop
-      have hm_xiJ : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) =>
-          (4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩ + (3 / 5) * u ⟨.xiHostNet j, by simp [S]⟩ := by
-        fun_prop
-      have hm_wn := hm_xiI.max hm_xiJ
-      have hm_xiH : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) =>
-          if h = i then (4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩ + (3 / 5) * u ⟨.xiHostNet i, by simp [S]⟩
-          else (4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩ + (3 / 5) * u ⟨.xiHostNet j, by simp [S]⟩ := by
-        by_cases hhi : h = i
-        · simp only [hhi, ↓reduceIte]; exact hm_xiI
-        · simp only [hhi, ↓reduceIte]; exact hm_xiJ
-      have hm_rtt : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ S}) → c.1.Val) =>
-          Real.exp (Real.log (1 / 1000)
-            + (7 / 5) * (max ((4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩
-                + (3 / 5) * u ⟨.xiHostNet i, by simp [S]⟩)
-                ((4 / 5 : ℝ) * u ⟨.xiGlobalNet, by simp [S]⟩
-                + (3 / 5) * u ⟨.xiHostNet j, by simp [S]⟩)
-              + (7 / 20) * u ⟨.xiPairRoute z, by simp [S]⟩)
-            + (7 / 20) * u ⟨.pairBaseRttG z, by simp [S]⟩) :=
-        Real.measurable_exp.comp (((measurable_const.add (measurable_const.mul
-          (hm_wn.add (measurable_const.mul (measurable_pi_apply _))))).add
-          (measurable_const.mul (measurable_pi_apply _))))
-      exact Measurable.ite (measurableSet_le hm_rtt measurable_const)
-        (ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp (measurable_const.mul hm_xiH)))
-        measurable_const
-  have hgm : Measurable g := by
-    have hmRtt : Measurable fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j := by
-      have hrew : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j)
-          = fun θ => Real.exp (Real.log (1 / 1000)
-            + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-                ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-              + (7 / 20) * θ (.xiPairRoute z))
-            + (7 / 20) * θ (.pairBaseRttG z)) := funext fun θ => by
-        unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet PathSample.xiNet
-        rw [dite_eq_right hij]; rfl
-      rw [hrew]; fun_prop
-    refine (ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-      (measurable_const.mul ?_))).indicator (measurableSet_le hmRtt measurable_const)
-    unfold PathSample.xiNet extractHyper extractHyperCoord; fun_prop
-  have hfm : Measurable f := by dsimp only [f]; fun_prop
-  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  have hmap := (indepFun_iff_map_prod_eq_prod_map_map hgm.aemeasurable hfm.aemeasurable).mp hfg
-  have h1 := lintegral_map' (μ := hyperMeasure) (measurable_fst.mul measurable_snd).aemeasurable
-    (hgm.prodMk hfm).aemeasurable
-  rw [hmap, lintegral_prod _ (measurable_fst.mul measurable_snd).aemeasurable] at h1
-  dsimp only [Pi.mul_apply] at h1
-  have hprod : ∫⁻ θ, g θ * f θ ∂hyperMeasure = (∫⁻ θ, g θ ∂hyperMeasure) * (∫⁻ θ, f θ ∂hyperMeasure) := by
-    rw [← h1]
-    have hpull : ∀ x : ℝ≥0∞, ∫⁻ y : ℝ≥0∞, (x, y).1 * (x, y).2 ∂(hyperMeasure.map f)
-        = x * ∫⁻ y : ℝ≥0∞, y ∂(hyperMeasure.map f) := fun x => lintegral_const_mul x measurable_id
-    simp_rw [hpull]
-    rw [lintegral_mul_const _ (show Measurable (fun x : ℝ≥0∞ => x) from measurable_id),
-      lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hgm.aemeasurable,
-      lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hfm.aemeasurable]
-  rw [hprod, lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.hostNicScaleG h))
-    ((k : ℝ) * (2 / 5))]
-  refine (mul_le_mul_of_nonneg_left
-    (mul_le_mul_of_nonneg_right (unified_baseRtt_trunc_xiNet_exp_le hij hh ((k : ℝ) / 2) B) zero_le)
-    zero_le).trans_eq ?_
-  have hnn := fpTruncXiNetExp_nonneg ((k : ℝ) / 2) B
-  rw [← ENNReal.ofReal_mul hnn, ← ENNReal.ofReal_mul (by positivity)]
-  congr 1; ring
+      (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') h))) θ
+  have hf : Reads (routeCoords hij) f := gated_score_reads hij (host_reads hij hh) α B
+  have hg : Reads {.hostNicScaleG h} g :=
+    ⟨by unfold g; fun_prop, fun θ θ' eq => by unfold g; rw [eq (.hostNicScaleG h) rfl]⟩
+  have hm := support.positive pop.nic.median (by simp [WorldPrior.positiveInputs])
+  have hs := pow_nonneg (mul_pos support.nic hm).le k
+  have he (θ : HyperSpace H R) :
+      gatedNic i j h B k θ = ENNReal.ofReal (scale^k) * (g θ * f θ) := by
+    unfold gatedNic f
+    by_cases hb : PathSample.baseRtt (extractHyper θ) i j ≤ B
+    · rw [Set.indicator_of_mem hb, Set.indicator_of_mem hb]
+      unfold g PathSample.hostNicScale PathSample.logNorm
+      rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul hs, ← Real.exp_add,
+        add_assoc, Real.exp_add, Real.exp_log hm, ← mul_assoc, mul_pow, ← Real.exp_natCast_mul]
+      dsimp only [scale, sd, α, extractHyper, extractHyperCoord, id_eq]
+      congr 3
+      ring
+    · rw [Set.indicator_of_notMem hb, Set.indicator_of_notMem hb, mul_zero, mul_zero]
+  simp_rw [he]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_mul_of_indepFun hg.meas hf.meas (hg.indep hf (by simp [routeCoords])),
+    fpNicBasePairTruncMoment, ENNReal.ofReal_mul hs, ENNReal.ofReal_mul (Real.exp_pos _).le]
+  have hint : ∫⁻ θ, g θ ∂hyperMeasure = ENNReal.ofReal (Real.exp (sd^2 / 2)) :=
+    lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp _) sd
+  rw [hint]
+  exact mul_le_mul_right (mul_le_mul_right (unified_baseRtt_trunc_xiNet_exp_le hij hh α B) _) _
 
-/-- Truncated `L¹` bound on `((txNicBase i + rxNicBase j) + (txNicBase j + rxNicBase i)) / 2`
-over `{baseRtt i j ≤ B}`. -/
+/-- Integrate the two host margins after applying the convexity bound
+pointwise. The hosts need not be independent. -/
+private theorem nicPair_moment [DecidableEq H] {i j : H} (hij : i ≠ j)
+    (B : ℝ) (k : ℕ) (avg : ∀ x y : ℝ, 0 ≤ x → 0 ≤ y →
+      ((x+y)/2)^k ≤ (1/2) * (x^k + y^k)) :
+    ∫⁻ p : UnifiedSpace H R,
+      ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) i j ≤ B}).indicator
+        (fun p' => ENNReal.ofReal
+          ((((PathSample.txNicBase (extractHyper p'.1) (extractDyn p'.2) i +
+            PathSample.rxNicBase (extractHyper p'.1) (extractDyn p'.2) j) +
+            (PathSample.txNicBase (extractHyper p'.1) (extractDyn p'.2) j +
+            PathSample.rxNicBase (extractHyper p'.1) (extractDyn p'.2) i)) / 2)^k)) p
+      ∂unifiedMeasure ≤ ENNReal.ofReal (fpNicBasePairTruncMoment B k) := by
+  let f (h : H) := gatedNic (R := R) i j h B k
+  have hm (h) : Measurable (f h) := gatedNic_measurable i j h B k
+  let half := ENNReal.ofReal (1 / 2)
+  refine le_trans (b := ∫⁻ p : UnifiedSpace H R, half * (f i p.1 + f j p.1) ∂unifiedMeasure)
+    (lintegral_mono fun p => ?_) ?_
+  · unfold f gatedNic
+    by_cases h : PathSample.baseRtt (extractHyper p.1) i j ≤ B
+    · rw [Set.indicator_of_mem h, Set.indicator_of_mem h, Set.indicator_of_mem h,
+        add_comm (PathSample.txNicBase _ _ j), add_add_add_comm, add_comm (PathSample.rxNicBase _ _ j),
+        txNicBase_add_rxNicBase_eq, txNicBase_add_rxNicBase_eq]
+      have hp (h : H) : 0 ≤ pop.nicShare * PathSample.hostNicScale (extractHyper p.1) h :=
+        (mul_pos support.nic (PathSample.logNorm_pos _ _ _)).le
+      unfold half
+      rw [← ENNReal.ofReal_add (pow_nonneg (hp i) k) (pow_nonneg (hp j) k),
+        ← ENNReal.ofReal_mul (by norm_num)]
+      exact ENNReal.ofReal_le_ofReal (avg _ _ (hp i) (hp j))
+    · rw [Set.indicator_of_notMem h]; exact zero_le
+  unfold half
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_unified_fst (f := fun θ => f i θ + f j θ) ((hm i).add (hm j)),
+    lintegral_add_left (hm i)]
+  refine (mul_le_mul_right (add_le_add (hostNic_trunc_le hij (Or.inl rfl) B k)
+    (hostNic_trunc_le hij (Or.inr rfl) B k)) _).trans_eq ?_
+  rw [← two_mul, ← mul_assoc, show ENNReal.ofReal (1/2) * 2 = 1 by
+    have he : ENNReal.ofReal 2 = 2 := by norm_num
+    rw [← he, ← ENNReal.ofReal_mul (by norm_num)]
+    norm_num, one_mul]
+
+/-- Mean half round-trip interface charge after the propagation gate. -/
 theorem unified_nicBasePair_trunc_L1_le [DecidableEq H] {i j : H} (hij : i ≠ j) (B : ℝ) :
     ∫⁻ p : UnifiedSpace H R,
         ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) i j ≤ B}).indicator
@@ -555,87 +414,11 @@ theorem unified_nicBasePair_trunc_L1_le [DecidableEq H] {i j : H} (hij : i ≠ j
                 + PathSample.rxNicBase (extractHyper p'.1) (extractDyn p'.2) i)) / 2)) p
         ∂unifiedMeasure
       ≤ ENNReal.ofReal (fpNicBasePairTruncL1 B) := by
-  have hrew : ∀ p : UnifiedSpace H R,
-      ((PathSample.txNicBase (extractHyper p.1) (extractDyn p.2) i
-          + PathSample.rxNicBase (extractHyper p.1) (extractDyn p.2) j)
-        + (PathSample.txNicBase (extractHyper p.1) (extractDyn p.2) j
-          + PathSample.rxNicBase (extractHyper p.1) (extractDyn p.2) i)) / 2
-      = (1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper p.1) i
-        + (1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper p.1) j := fun p => by
-    have hi := txNicBase_add_rxNicBase_eq (extractHyper p.1) (extractDyn p.2) i
-    have hj := txNicBase_add_rxNicBase_eq (extractHyper p.1) (extractDyn p.2) j
-    linarith
-  simp_rw [hrew]
-  have hmRtt : Measurable fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j := by
-    have h1 : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j)
-        = fun θ => Real.exp (Real.log (1 / 1000)
-          + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-              ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-            + (7 / 20) * θ (.xiPairRoute (pairOf i j hij)))
-          + (7 / 20) * θ (.pairBaseRttG (pairOf i j hij))) := funext fun θ => by
-      unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet PathSample.xiNet
-      rw [dite_eq_right hij]; rfl
-    rw [h1]; fun_prop
-  have hmNic : ∀ h : H, Measurable fun θ : HyperSpace H R =>
-      PathSample.hostNicScale (extractHyper θ) h := fun h => by
-    unfold PathSample.hostNicScale PathSample.logNorm PathSample.xiNet
-      extractHyper extractHyperCoord
-    fun_prop
-  have hfst := lintegral_unified_fst (H := H) (R := R)
-    (f := fun θ : HyperSpace H R =>
-      ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal ((1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper θ') i
-          + (1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper θ') j)) θ)
-    ((ENNReal.measurable_ofReal.comp ((measurable_const.mul (hmNic i)).add
-      (measurable_const.mul (hmNic j)))).indicator (measurableSet_le hmRtt measurable_const))
-  change ∫⁻ p : UnifiedSpace H R,
-      (({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal ((1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper θ') i
-          + (1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper θ') j)) p.1) ∂unifiedMeasure ≤ _
-  rw [hfst]
-  have hsplit : ∀ θ : HyperSpace H R,
-      ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal ((1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper θ') i
-          + (1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper θ') j)) θ
-      = ENNReal.ofReal (1 / 4)
-          * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-              (fun θ' => ENNReal.ofReal ((PathSample.hostNicScale (extractHyper θ') i) ^ 1)) θ
-        + ENNReal.ofReal (1 / 4)
-          * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-              (fun θ' => ENNReal.ofReal ((PathSample.hostNicScale (extractHyper θ') j) ^ 1)) θ :=
-    fun θ => by
-      by_cases hB : PathSample.baseRtt (extractHyper θ) i j ≤ B
-      · have hni : 0 ≤ PathSample.hostNicScale (extractHyper θ) i :=
-          (PathSample.logNorm_pos _ _ _).le
-        have hnj : 0 ≤ PathSample.hostNicScale (extractHyper θ) j :=
-          (PathSample.logNorm_pos _ _ _).le
-        rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB, Set.indicator_of_mem hB,
-          pow_one, pow_one,
-          ENNReal.ofReal_add (mul_nonneg (by norm_num) hni) (mul_nonneg (by norm_num) hnj),
-          ENNReal.ofReal_mul (by norm_num), ENNReal.ofReal_mul (by norm_num)]
-      · rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB, Set.indicator_of_notMem hB,
-          mul_zero, add_zero]
-  simp_rw [hsplit]
-  have hmI : Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal (1 / 4)
-        * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal ((PathSample.hostNicScale (extractHyper θ') i) ^ 1)) θ :=
-    measurable_const.mul ((ENNReal.measurable_ofReal.comp ((hmNic i).pow_const 1)).indicator
-      (measurableSet_le hmRtt measurable_const))
-  rw [lintegral_add_left hmI, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  have hi := unified_hostNicScale_pow_trunc_le (R := R) hij (Or.inl rfl) B 1
-  have hj := unified_hostNicScale_pow_trunc_le (R := R) hij (Or.inr rfl) B 1
-  refine (add_le_add (mul_le_mul_of_nonneg_left hi zero_le)
-    (mul_le_mul_of_nonneg_left hj zero_le)).trans_eq ?_
-  have hnn := fpTruncXiNetExp_nonneg (1 / 2) B
-  rw [← ENNReal.ofReal_mul (by norm_num),
-    ← ENNReal.ofReal_add (by simp only [Nat.cast_one, pow_one]; positivity)
-      (by simp only [Nat.cast_one, pow_one]; positivity)]
-  congr 1; unfold fpNicBasePairTruncL1; norm_num; ring
+  simpa only [pow_one, fpNicBasePairTruncL1] using nicPair_moment (R := R) hij B 1 (by
+    intro x y _ _
+    exact le_of_eq (by ring))
 
-/-- Truncated `L²` bound on `(((txNicBase i + rxNicBase j) + (txNicBase j + rxNicBase i)) / 2)^2`
-over `{baseRtt i j ≤ B}` (by `(a + b)^2 ≤ 2 a^2 + 2 b^2`). -/
+/-- Its second moment on the same event. -/
 theorem unified_nicBasePair_trunc_sq_le [DecidableEq H] {i j : H} (hij : i ≠ j) (B : ℝ) :
     ∫⁻ p : UnifiedSpace H R,
         ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) i j ≤ B}).indicator
@@ -646,93 +429,32 @@ theorem unified_nicBasePair_trunc_sq_le [DecidableEq H] {i j : H} (hij : i ≠ j
                   + PathSample.rxNicBase (extractHyper p'.1) (extractDyn p'.2) i)) / 2) ^ 2)) p
         ∂unifiedMeasure
       ≤ ENNReal.ofReal (fpNicBasePairTruncSq B) := by
-  have hpt : ∀ p : UnifiedSpace H R,
-      ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) i j ≤ B}).indicator
-        (fun p' => ENNReal.ofReal
-          ((((PathSample.txNicBase (extractHyper p'.1) (extractDyn p'.2) i
-                + PathSample.rxNicBase (extractHyper p'.1) (extractDyn p'.2) j)
-              + (PathSample.txNicBase (extractHyper p'.1) (extractDyn p'.2) j
-                + PathSample.rxNicBase (extractHyper p'.1) (extractDyn p'.2) i)) / 2) ^ 2)) p
-      ≤ ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-          (fun θ' => ENNReal.ofReal ((1 / 8 : ℝ)
-            * (PathSample.hostNicScale (extractHyper θ') i) ^ 2
-            + (1 / 8 : ℝ) * (PathSample.hostNicScale (extractHyper θ') j) ^ 2)) p.1 := fun p => by
-    by_cases hB : PathSample.baseRtt (extractHyper p.1) i j ≤ B
-    · rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB]
-      refine ENNReal.ofReal_le_ofReal ?_
-      have hi := txNicBase_add_rxNicBase_eq (extractHyper p.1) (extractDyn p.2) i
-      have hj := txNicBase_add_rxNicBase_eq (extractHyper p.1) (extractDyn p.2) j
-      have hsq : ((1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper p.1) i
-            + (1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper p.1) j) ^ 2
-          ≤ (1 / 8 : ℝ) * (PathSample.hostNicScale (extractHyper p.1) i) ^ 2
-            + (1 / 8 : ℝ) * (PathSample.hostNicScale (extractHyper p.1) j) ^ 2 := by
-        nlinarith [sq_nonneg (PathSample.hostNicScale (extractHyper p.1) i
-          - PathSample.hostNicScale (extractHyper p.1) j)]
-      have heq : ((PathSample.txNicBase (extractHyper p.1) (extractDyn p.2) i
-            + PathSample.rxNicBase (extractHyper p.1) (extractDyn p.2) j)
-          + (PathSample.txNicBase (extractHyper p.1) (extractDyn p.2) j
-            + PathSample.rxNicBase (extractHyper p.1) (extractDyn p.2) i)) / 2
-          = (1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper p.1) i
-            + (1 / 4 : ℝ) * PathSample.hostNicScale (extractHyper p.1) j := by linarith
-      rw [heq]; exact hsq
-    · rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB]
-  have hmRtt : Measurable fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j := by
-    have h1 : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j)
-        = fun θ => Real.exp (Real.log (1 / 1000)
-          + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-              ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-            + (7 / 20) * θ (.xiPairRoute (pairOf i j hij)))
-          + (7 / 20) * θ (.pairBaseRttG (pairOf i j hij))) := funext fun θ => by
-      unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet PathSample.xiNet
-      rw [dite_eq_right hij]; rfl
-    rw [h1]; fun_prop
-  have hmNic : ∀ h : H, Measurable fun θ : HyperSpace H R =>
-      PathSample.hostNicScale (extractHyper θ) h := fun h => by
-    unfold PathSample.hostNicScale PathSample.logNorm PathSample.xiNet
-      extractHyper extractHyperCoord
-    fun_prop
-  refine (lintegral_mono hpt).trans ?_
-  rw [lintegral_unified_fst (f := fun θ : HyperSpace H R =>
-      ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal ((1 / 8 : ℝ) * (PathSample.hostNicScale (extractHyper θ') i) ^ 2
-          + (1 / 8 : ℝ) * (PathSample.hostNicScale (extractHyper θ') j) ^ 2)) θ)
-      ((ENNReal.measurable_ofReal.comp ((measurable_const.mul ((hmNic i).pow_const 2)).add
-        (measurable_const.mul ((hmNic j).pow_const 2)))).indicator
-        (measurableSet_le hmRtt measurable_const))]
-  have hsplit : ∀ θ : HyperSpace H R,
-      ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal ((1 / 8 : ℝ) * (PathSample.hostNicScale (extractHyper θ') i) ^ 2
-          + (1 / 8 : ℝ) * (PathSample.hostNicScale (extractHyper θ') j) ^ 2)) θ
-      = ENNReal.ofReal (1 / 8)
-          * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-              (fun θ' => ENNReal.ofReal ((PathSample.hostNicScale (extractHyper θ') i) ^ 2)) θ
-        + ENNReal.ofReal (1 / 8)
-          * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-              (fun θ' => ENNReal.ofReal ((PathSample.hostNicScale (extractHyper θ') j) ^ 2)) θ :=
-    fun θ => by
-      by_cases hB : PathSample.baseRtt (extractHyper θ) i j ≤ B
-      · rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB, Set.indicator_of_mem hB,
-          ENNReal.ofReal_add (by positivity) (by positivity),
-          ENNReal.ofReal_mul (by norm_num), ENNReal.ofReal_mul (by norm_num)]
-      · rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB, Set.indicator_of_notMem hB,
-          mul_zero, add_zero]
-  simp_rw [hsplit]
-  have hmI : Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal (1 / 8)
-        * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal ((PathSample.hostNicScale (extractHyper θ') i) ^ 2)) θ :=
-    measurable_const.mul ((ENNReal.measurable_ofReal.comp ((hmNic i).pow_const 2)).indicator
-      (measurableSet_le hmRtt measurable_const))
-  rw [lintegral_add_left hmI, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  have hi := unified_hostNicScale_pow_trunc_le (R := R) hij (Or.inl rfl) B 2
-  have hj := unified_hostNicScale_pow_trunc_le (R := R) hij (Or.inr rfl) B 2
-  refine (add_le_add (mul_le_mul_of_nonneg_left hi zero_le)
-    (mul_le_mul_of_nonneg_left hj zero_le)).trans_eq ?_
-  have hnn := fpTruncXiNetExp_nonneg 1 B
-  rw [← ENNReal.ofReal_mul (by norm_num),
-    ← ENNReal.ofReal_add (by norm_num; positivity) (by norm_num; positivity)]
-  congr 1; unfold fpNicBasePairTruncSq; norm_num; ring
+  exact nicPair_moment hij B 2 (by
+    intro x y _ _
+    nlinarith only [sq_nonneg (x-y)])
+
+end AdmittedNetwork
+
+open scoped Unisono.Spec.ProofPrior
+
+/-- These coefficients are used only by the historical clock-drift comparison. -/
+private theorem sharedRttLog_historical {H : Type} {R : ℕ} (z : {p : Sym2 H // ¬ p.IsDiag})
+    (θ : HyperSpace H R) :
+    sharedRttLog z θ =
+      28/25 * θ .xiGlobalNet + 49/100 * θ (.xiPairRoute z) + 7/20 * θ (.pairBaseRttG z) := by
+  unfold sharedRttLog
+  prior_values
+  ring
+
+private theorem historicalRttEndpoint {z : {p : Sym2 H // ¬ p.IsDiag}} (h : H) :
+    HasLaw (fun θ : HyperSpace H R =>
+      (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) / Real.sqrt rttLogVariance)
+        (gaussianReal 0 1) hyperMeasure := by
+  have hp : (WorldPrior.rtt (K := ℝ)).slope * WorldPrior.privateNetwork = 21 / 25 := by
+    prior_values
+    norm_num
+  rw [← hp]
+  exact hasLaw_rttEndpoint h
 
 /-- Zero-threshold closed-form global probability bound on the `hrtt0` clock-drift violation event
 `hostPairClockRate dep p peer * exp (2 * maxClockLogRate) * Δ > baseRtt dep.sender peer`
@@ -950,6 +672,7 @@ end TruncatedMacroAndVolHelpers
 /-! ## Section 2: Truncated Slow-Delay Window Suprema (`beaconWait`, `dynBaseDelay`) & Jitter Scales -/
 
 section SlowNetworkDelayWindowBounds
+open scoped Unisono.Spec.ProofPrior
 
 /-- Deterministic regime-sum upper bound on `beaconWait i j t` over `t ∈ [a, b]` (`a ≤ b`). -/
 def beaconWaitWinSup (i j : H) (a b : Time) (p : UnifiedSpace H R) : ℝ :=

@@ -38,28 +38,8 @@ variable {H : Type} {R : ℕ}
 private theorem fraction_real (n : ℤ) (d : ℕ) :
     (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
 
-private theorem gaussianRatio_real (c x : ℝ) :
-    gaussianRatio Real.pi c x =
-      Real.sqrt (2 / Real.pi) * Real.exp (-(x ^ 2 / 2)) / (x + Real.sqrt (x ^ 2 + c)) := by
-  unfold gaussianRatio
-  rw [pow_two, show (sQ 2 1 : ℝ) = 2 by norm_num [fraction_real]]
-  rfl
-
 private theorem le_real (x y : ℝ) : (AlgScalar.le x y = true) ↔ x ≤ y :=
   ⟨fun h => of_decide_eq_true h, fun h => decide_eq_true h⟩
-
-private theorem normalTailUpper_real (x : ℝ) :
-    normalTailUpper Real.pi x = komatsuTail x := by
-  unfold normalTailUpper komatsuTail
-  simp only [le_real, gaussianRatio_real, fraction_real, Int.cast_ofNat, Nat.cast_one, div_one]
-  rfl
-
-private theorem normalCdfUpper_real (x : ℝ) :
-    normalCdfUpper Real.pi x = komatsuCdfHi x := by
-  unfold normalCdfUpper komatsuCdfHi
-  simp only [le_real, gaussianRatio_real, normalTailUpper_real, fraction_real, Int.cast_ofNat,
-    Nat.cast_one, div_one]
-  rfl
 
 private theorem two_real : (sQ 2 1 : ℝ) = 2 := by norm_num [fraction_real]
 

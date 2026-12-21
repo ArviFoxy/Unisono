@@ -142,6 +142,10 @@ uses the same draws, with a separate directional spread law given by
 In a run with `--static-runs N`, the evaluator samples the split and also
 integrates over its final Gaussian innovation for each propagation draw.
 The reported integration error excludes sampling and floating-point error.
+The same draws also report [interface delay](theorems.md#interface-delay-at-the-propagation-gate)
+using `nic`, `nicShare` and `nicSplitWidth`. Each link's forward and reverse
+delays are averaged before taking either moment. The standard error uses
+one observation per population draw, averaged across remote speakers.
 
 Each device draws its report correlation time from `reportTime` and
 its hardware grid step from `quantization`. A host switch redraws the
