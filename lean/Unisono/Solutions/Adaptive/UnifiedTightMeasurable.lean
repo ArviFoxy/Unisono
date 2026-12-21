@@ -2,9 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightAlgorithm
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Borel Measurability and Complete `UnifiedCompared` Membership of `unifiedTightSolution`
@@ -886,6 +883,8 @@ private theorem measurable_algObs_elim {γ : Type*} [MeasurableSpace γ]
 
 end AlgConstructors
 
+set_option linter.concreteInstances false
+
 section KernelHandlersMeasurable
 
 variable {H : Type} {R : ℕ} [DecidableEq H] [Countable H] [MeasurableSpace H]
@@ -1456,17 +1455,26 @@ private theorem measurable_mh2Tail {rho m1 m2 h : β → ℝ}
   exact (measurable_const (a := (1 : ℝ))).min
     (hr.mul (Real.measurable_exp.comp (hrate.mul hhPos).neg))
 
-private theorem measurable_retryDelayMass {p slot h : β → ℝ} (hp : Measurable p)
+private theorem measurable_retrySeries {p x : β → ℝ} (hp : Measurable p) (hx : Measurable x)
+    (n : ℕ) : (Measurable fun q => (retrySeries (p q) (x q) n).1) ∧
+      (Measurable fun q => (retrySeries (p q) (x q) n).2) := by
+  induction n with
+  | zero => exact ⟨hx,hx⟩
+  | succ n ih =>
+    have h := ih.1.mul ih.1
+    exact ⟨h,h.add (hp.mul ih.2)⟩
+
+private theorem measurable_retryDelayMass [pop : WorldPrior ℝ] {p slot h : β → ℝ} (hp : Measurable p)
     (hs : Measurable slot) (hh : Measurable h) :
     Measurable fun q => retryDelayMass (p q) (slot q) (h q) := by
-  have hx := Real.measurable_exp.comp (hh.div (hs.const_mul (sQ 8 1))).neg
-  have hx2 := hx.mul hx
-  have hx4 := hx2.mul hx2
-  have hx8 := hx4.mul hx4
-  exact (hp.mul ((measurable_const (a := (1 : ℝ))).sub hp)).mul
-    (hx8.add (hp.mul (hx4.add (hp.mul (hx2.add (hp.mul hx))))))
+  unfold retryDelayMass
+  cases pop.retryLimit with
+  | zero => exact measurable_const
+  | succ n =>
+    have hx := Real.measurable_exp.comp (hh.div (hs.const_mul (sQ (2 ^ n) 1))).neg
+    exact (hp.mul ((measurable_const (a := (1 : ℝ))).sub hp)).mul (measurable_retrySeries hp hx n).2
 
-private theorem measurable_repairRisk (copy : Bool) {base rate slot scale lag h : β → ℝ}
+private theorem measurable_repairRisk [WorldPrior ℝ] (copy : Bool) {base rate slot scale lag h : β → ℝ}
     (hb : Measurable base) (hr : Measurable rate) (hs : Measurable slot) (hj : Measurable scale)
     (hl : Measurable lag) (hh : Measurable h) :
     Measurable fun x => repairRisk copy (base x) (rate x) (slot x) (scale x) (lag x) (h x) := by
@@ -1509,7 +1517,7 @@ private theorem measurable_softmaxLoad2K {a0 a1 : β → ℝ} (ha0 : Measurable 
   · exact he0.div ((measurable_const (a := (s1 : ℝ))).add (he0.add he1))
   · exact he1.div ((measurable_const (a := (s1 : ℝ))).add (he0.add he1))
 
-private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L queue jitter : ℝ) :
+private theorem measurable_predLateAt [WorldPrior ℝ] (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L queue jitter : ℝ) :
     Measurable fun q : ℝ × ℝ =>
       let rc := { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
       lateDeliveryAt evalDep evalKn rc L (syncRmsUpper evalKn rc) queue jitter := by
@@ -1702,10 +1710,12 @@ private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnob
   have hp6 := measurable_mh2Tail hHol (measurable_const (a := macHolMeanK s0))
     (measurable_const (a := macHolMeanK s0)) hhQ
   have hjS := (hTxJ.add hTxJ).add (hOwnJ.add hPktJ)
-  have hpM5 := (((hMacF.mul hMacF).mul hMacF).mul hMacF).mul hMacF
+  have hExhaustion : Measurable fun q : ℝ × ℝ => macExhaustionK (macFailProbK (wn q) s0 s0 s0 s0) := by
+    simp_rw [macExhaustionK_eq]
+    exact hMacF.pow_const _
   have hLag := (hbrtt.const_mul evalKn.retxRttMult).add_const
     (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)
-  have hpLoss := measurable_repairRisk evalKn.immediateCopy (hDrop.add hpM5)
+  have hpLoss := measurable_repairRisk evalKn.immediateCopy (hDrop.add hExhaustion)
     hMacF hMacR hjS hLag hhJ
   have hpSG := ((measurable_const (a := (s1 : ℝ))).min ((hHLoad true).add hChLoad)).mul
     (measurable_queueForecast hSL (measurable_const (a := stormLossWeightK s0))
@@ -1714,13 +1724,13 @@ private theorem measurable_predLateAt (evalDep : EvalDep ℝ) (evalKn : EvalKnob
   exact (measurable_const (a := (s1 : ℝ))).min (((hp1.add hp1).add (hp2.add hp3)).add
     ((hp4.add hp5).add ((hp6.add hpSG).add hpLoss)))
 
-private theorem measurable_predLateProb (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L : ℝ) :
+private theorem measurable_predLateProb [WorldPrior ℝ] (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L : ℝ) :
     Measurable fun q : ℝ × ℝ =>
       let rc := { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
       lateDeliveryProb evalDep evalKn rc L (syncRmsUpper evalKn rc) := by
   exact measurable_predLateAt evalDep evalKn L _ _
 
-private def speakerCombStep (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
+private def speakerCombStep [WorldPrior ℝ] (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (gN prior : ℕ) (maxLat : ℝ) (wnHat rtt startup : ℝ) (st : AlgSpeakerStats ℝ) (acc : ℕ × List ℝ)
     (j : ℕ) : ℕ × List ℝ :=
   let cumLe := acc.1 + st.counts.getD j 0
@@ -1736,7 +1746,7 @@ private def speakerCombStep (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : E
     (gridPoint gN maxLat j) pPred) :: acc.2)
 
 omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
-private theorem measurable_speakerCombStep (isLocal : Bool) (evalDep : EvalDep ℝ)
+private theorem measurable_speakerCombStep [WorldPrior ℝ] (isLocal : Bool) (evalDep : EvalDep ℝ)
     (evalKn : EvalKnobs ℝ) (gN prior : ℕ) (maxLat : ℝ) (j : ℕ) :
     Measurable fun q : (ℝ × ℝ × AlgSpeakerStats ℝ × ℝ) × (ℕ × List ℝ) =>
       speakerCombStep isLocal evalDep evalKn gN prior maxLat q.1.1 q.1.2.1 q.1.2.2.2 q.1.2.2.1 q.2 j := by
@@ -1802,7 +1812,7 @@ private theorem measurable_combineScores {f g : β → ℝ} (hf : Measurable f)
   · simp only [ha]
     exact hg
 
-private theorem measurable_speakerDeliveryForecast (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_speakerDeliveryForecast [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)}
     {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges)
     (hst : Measurable st) :
@@ -1919,7 +1929,7 @@ private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : Derive
       ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp measurable_snd)))
     (measurable_lookupEdge hed measurable_const)
 
-private theorem measurable_speakerCombMissProb (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_speakerCombMissProb [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
     {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (_ht : Measurable tgt)
     (hst : Measurable st) :
@@ -2083,7 +2093,7 @@ private theorem measurable_bufferCost (cfg : AlgConfig H R ℝ) (p : DerivedPara
       measurable_const)).comp measurable_fst))
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
-private theorem measurable_retentionPrice (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_retentionPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
     Measurable fun x => retentionPrice cfg p (prev x) (lv x) := by
@@ -2110,7 +2120,7 @@ private theorem measurable_retentionPrice (cfg : AlgConfig H R ℝ) (p : Derived
   exact measurable_snd.add ((hc.add ht).comp measurable_fst)
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
-private theorem measurable_jumpThreshold (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_jumpThreshold [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
     Measurable fun x => jumpThreshold cfg p (prev x) (lv x) := by
@@ -2135,7 +2145,7 @@ private theorem measurable_prevEmpty {prev : β → List (Fin R × ℝ)} (hpl : 
   funext x; cases prev x <;> rfl
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
-private theorem measurable_refineLevels (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {renewal : β → ℝ} (hr : Measurable renewal)
     {prev : β → List (Fin R × ℝ)} {probTab : β → Fin R → List ℝ} {tgt : β → ℝ}
     {best base : β → Fin R → ℝ} (hpl : Measurable prev)
@@ -2204,7 +2214,7 @@ private theorem measurable_speakerEdgesKnown (cfg : AlgConfig H R ℝ)
     (measurable_option_isSome (measurable_lookupEdge (he.comp measurable_fst)
       ((Measurable.of_discrete (f := cfg.host)).comp measurable_snd)))
 
-private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
     {rounds : β → List (List (Fin R × AlgSpeakerStats ℝ))}
     {prevLevels : β → List (Fin R × ℝ)}
@@ -2342,7 +2352,7 @@ private theorem measurable_computeLevelList (cfg : AlgConfig H R ℝ) (p : Deriv
       (f := fun q : β × Fin R =>
         chooseLevelsHyst cfg p (edges q.1) (tgt q.1) (winS q.1) (prevLevels q.1) q.2) hfn)
 
-private theorem measurable_updateSenderLevels (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_updateSenderLevels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {st : β → AlgState H R ℝ} {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
     {rounds : β → List (List (Fin R × AlgSpeakerStats ℝ))}
     (hst : Measurable st) (hed : Measurable edges) (ht : Measurable tgt) (hr : Measurable rounds) :
@@ -2465,7 +2475,7 @@ private theorem measurable_repairSlots {Host : Type} (cfg : AlgConfig Host R ℝ
   change Measurable (limit ∘ fun q => ((recent q).length,used q))
   exact (Measurable.of_discrete (f := limit)).comp ((measurable_list_length hrec).prodMk hused)
 
-private theorem measurable_stepHanded (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
+private theorem measurable_stepHanded [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × ℝ × List (ℕ × ℝ) × ℝ =>
       stepHanded cfg p h q.1 q.2.1 q.2.2.1 q.2.2.2 := by
   have : DiscreteMeasurableSpace (List (ℕ × ℕ)) := measurable_list_discrete
@@ -3470,7 +3480,7 @@ private theorem measurable_receiveFeedback (cfg : AlgConfig H R ℝ) (p : Derive
   refine ite_congr rfl (fun _ => ?_) (fun _ => rfl)
   cases st.cache.find? _ <;> rfl
 
-private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
+private theorem measurable_stepReceived [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × ℝ × H × AlgMsg H R ℝ × List ℕ × ℝ =>
       stepReceived cfg p h q.1 q.2.1 q.2.2.1 q.2.2.2.1 q.2.2.2.2.1 q.2.2.2.2.2 := by
   have : DiscreteMeasurableSpace (List (ℕ × ℕ)) := measurable_list_discrete
@@ -3839,7 +3849,7 @@ private theorem measurable_stepReceived (cfg : AlgConfig H R ℝ) (p : DerivedPa
   | audio sq fi cr tl fr info => rfl
   | feedback ep ms st_1 => rfl
 
-private theorem measurable_stepTimer (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
+private theorem measurable_stepTimer [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × ℝ => stepTimer cfg p h q.1 q.2 := by
   unfold stepTimer
   have hst : Measurable fun q : AlgState H R ℝ × ℝ => q.1 := measurable_fst
@@ -4163,7 +4173,7 @@ private theorem measurable_stepHostPost (cfg : AlgConfig H R ℝ) (p : DerivedPa
       unfold stepHostPost; rfl
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
-private theorem stepHost_eq_post (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+private theorem stepHost_eq_post [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (e : AlgEvent H R ℝ) :
     stepHost cfg p h st e = stepHostPost cfg p h e.reading
       (match e.obs with | .timer => true | _ => false)
@@ -4175,7 +4185,7 @@ private theorem stepHost_eq_post (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   rcases e with ⟨read, obs⟩
   cases obs <;> (unfold stepHost stepHostPost stepHostCombine; dsimp only)
 
-private theorem measurable_stepHost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
+private theorem measurable_stepHost [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × AlgEvent H R ℝ => stepHost cfg p h q.1 q.2 := by
   let Q := AlgState H R ℝ × AlgEvent H R ℝ
   have hst : Measurable fun q : Q => q.1 := measurable_fst
@@ -4213,7 +4223,7 @@ private theorem measurable_stepHost (cfg : AlgConfig H R ℝ) (p : DerivedParams
   exact measurable_comp_eq (measurable_stepHostPost cfg p h) (hread.prodMk (hisT.prodMk ho))
     fun q => stepHost_eq_post cfg p h q.1 q.2
 
-private theorem measurable_runHostStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
+private theorem measurable_runHostStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable (runHostStep cfg p h) := by
   let Z := (AlgState H R ℝ × AlgAction H R ℝ) × AlgEvent H R ℝ
   have hz1 : Measurable fun z : Z => z.1.1 := measurable_fst.comp measurable_fst
@@ -4300,7 +4310,7 @@ variable {H : Type} {R : ℕ}
 
 /-- The host's raw send batch is measurable before transport authorization.
 This retains the symbol identifiers used to select a packet ordinal. -/
-theorem measurable_tightBatch [DecidableEq H] [Countable H] [MeasurableSpace H]
+theorem measurable_tightBatch [WorldPrior ℝ] [DecidableEq H] [Countable H] [MeasurableSpace H]
     [DiscreteMeasurableSpace H] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H) :
     Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
       (runHostStep cfg tp h (v.map toAlgEvent)).2.sends :=
@@ -4309,7 +4319,7 @@ theorem measurable_tightBatch [DecidableEq H] [Countable H] [MeasurableSpace H]
       (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id)))
 
 /-- Memory retained by the shared host update after processing a local view. -/
-theorem measurable_tightState [DecidableEq H] [Countable H] [MeasurableSpace H]
+theorem measurable_tightState [WorldPrior ℝ] [DecidableEq H] [Countable H] [MeasurableSpace H]
     [DiscreteMeasurableSpace H] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H) :
     Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
       runTightHost cfg tp h (v.map toAlgEvent) :=
@@ -4318,7 +4328,7 @@ theorem measurable_tightState [DecidableEq H] [Countable H] [MeasurableSpace H]
 
 /-- The actual command used to price arrivals, including a possible
 command change at the current event. -/
-theorem measurable_tightGrid [DecidableEq H] [Countable H] [MeasurableSpace H]
+theorem measurable_tightGrid [WorldPrior ℝ] [DecidableEq H] [Countable H] [MeasurableSpace H]
     [DiscreteMeasurableSpace H] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H) (r : Fin R) :
     Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
       gridSnap tp (assocGet (runTightHost cfg tp h (v.map toAlgEvent)).levels r 0) := by
@@ -4330,7 +4340,7 @@ theorem measurable_tightGrid [DecidableEq H] [Countable H] [MeasurableSpace H]
     (measurable_gridFloorIdx g tp.knobs.maxLat hl)
 
 /-- **Borel measurability of `unifiedTightSolution`** (`CodedMeasurableSolution`). -/
-theorem unifiedTightSolution_codedMeasurable [DecidableEq H] [Countable H] [MeasurableSpace H]
+theorem unifiedTightSolution_codedMeasurable [WorldPrior ℝ] [DecidableEq H] [Countable H] [MeasurableSpace H]
     [DiscreteMeasurableSpace H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) :
     CodedMeasurableSolution (unifiedTightSolution dep lookahead c knobs) := fun h => by
@@ -4341,6 +4351,8 @@ theorem unifiedTightSolution_codedMeasurable [DecidableEq H] [Countable H] [Meas
     (measurable_snd.comp ((measurable_runHostStep (AlgConfig.ofDeployment dep)
       (tightParamsOfDeployment dep lookahead c knobs) h).comp
       (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id)))
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 /-- **Joint finite-horizon accrued-cost measurability** of `unifiedTightSolution`. -/
 theorem unifiedTightSolution_accruedCost_measurable_joint [DecidableEq H] [Countable H]

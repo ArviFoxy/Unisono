@@ -2,16 +2,12 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevBiasSharp
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Capture timestamp bounds
 
-The population law is explicit in the window moments and in the long-run
-capture envelope. The proof that the current controller is dominated by
-that envelope still uses the historical population.
+The controller's capture estimate, its window moments and the long-run
+envelope use the same population law.
 
 * `captureReadSq_le` includes a bad majority anywhere in the reference search.
 * `unified_capDevErrSup_longRun_sq_le` accounts for incomplete initial
@@ -38,6 +34,8 @@ open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le uni
 open Unisono.Solutions.Adaptive.Unified (lintegral_sq_add_le_sqrt_add sq_add_le_weighted_two ofReal_le_of_forall_pos)
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
 
 /-! ## Section 1: Parameter-Free Minkowski & `accruedFrames` Telescoping Helpers -/
 
@@ -563,6 +561,8 @@ end MinkowskiAndAccruedHelpers
 /-! ## Section 2: Kept-Block Invariant for `capRef` (`tightHostStateAt_capRef_kept`) -/
 
 section CapRefKeptInvariant
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 variable [DecidableEq H]
 
@@ -1128,7 +1128,6 @@ def capRefRadius (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℕ :=
   let cfg := AlgConfig.ofDeployment dep
   Nat.ceil ((knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) / cfg.blockDur) + 3
 
-set_option linter.concreteInstances false in
 private theorem captureAt_eq_of_hyper_eq [WorldPrior ℝ] (dep : Deployment H R) {θ₁ θ₂ : HyperSpace H R}
     {ω : DynSpace H R} (n : ℕ)
     (hcp : θ₁ (.devHostCouplingG none) = θ₂ (.devHostCouplingG none))
@@ -1151,7 +1150,6 @@ private theorem captureAt_eq_of_hyper_eq [WorldPrior ℝ] (dep : Deployment H R)
   unfold PathSample.captureAt PathSample.devTimeOf
   rw [hdl]
 
-set_option linter.concreteInstances false in
 private theorem captureAt_eq_of_dyn_eq [WorldPrior ℝ] (dep : Deployment H R) {θ : HyperSpace H R}
     {ω₁ ω₂ : DynSpace H R} (n : ℕ)
     (hhl : ω₁ (.hostLogRateG dep.sender) = ω₂ (.hostLogRateG dep.sender))
@@ -1175,7 +1173,6 @@ private theorem cfg_capBufDur_nonneg (dep : Deployment H R) :
   change 0 ≤ (dep.captureBuffer : ℝ) * (((AlgConfig.ofDeployment dep).capBlock : ℝ) / dep.rate)
   positivity
 
-set_option linter.concreteInstances false in
 /-- Window maximum of squared GP timestamp error over capture blocks
 `[b_n - (D_cap + 2*h), b_n + D_cap]`. -/
 def capGpWinMaxSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (b_n : ℕ)
@@ -1196,7 +1193,6 @@ theorem measurable_regime_apply_cl {Ω : Type*} [MeasurableSpace Ω] {α β : Ty
     Measurable fun ω => f (M ω) (g ω) :=
   (measurable_from_prod_countable_right (f := fun q : ℤ × α => f q.1 q.2) hf).comp (hM.prodMk hg)
 
-set_option linter.concreteInstances false in
 /-- Measurability of `devPBiasBlWinSq dep x B τ_lo τ_hi_reg τ_hi` for any measurable random times. -/
 theorem measurable_devPBiasBlWinSq [pop : WorldPrior ℝ] [TimingSupport pop]
     (dep : Deployment H R) (x : Option (Fin R)) (B : ℝ)
@@ -1247,7 +1243,6 @@ theorem measurable_devPBiasBlWinSq [pop : WorldPrior ℝ] [TimingSupport pop]
       (measurable_const.mul ((measurable_hostPaused_at h hhi).sub (measurable_hostPaused_at h hlo)))
   exact (hm_xi.mul hm_sum).mul hm_bl
 
-set_option linter.concreteInstances false in
 /-- Measurability of `devBiasStepWinSq dep x τ_lo τ_hi` for any measurable random times. -/
 theorem measurable_devBiasStepWinSq [pop : WorldPrior ℝ] [TimingSupport pop]
     (dep : Deployment H R) (x : Option (Fin R))
@@ -1284,7 +1279,6 @@ theorem measurable_devBiasStepWinSq [pop : WorldPrior ℝ] [TimingSupport pop]
         (measurable_devBiasEp_random dep x hhi))
   exact Measurable.ite hm_ev (measurable_const.mul hm_sum) measurable_const
 
-set_option linter.concreteInstances false in
 /-- Squared window envelope for `(pBias * backlog (hostPaused dep.sender))^2` over
 capture blocks `[b_n - (D_cap + 2*h), b_n + D_cap]` (using `devPBiasBlWinSq`). -/
 def capPBiasBlWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (b_n : ℕ)
@@ -1402,7 +1396,6 @@ theorem biasWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [Decidable
 
 end CaptureBias
 
-set_option linter.concreteInstances false in
 /-- Clean-event capture read error envelope at capture block `b_n` (step-independent). -/
 def capCleanEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
     (b_n : ℕ) : ℝ :=
@@ -1416,7 +1409,6 @@ def capCleanEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ)
         * (hostClockRateEnv p dep.sender + devClockRateEnv dep p none)
         * ((2 * h : ℕ) : ℝ) * cfg.blockDur
 
-set_option linter.concreteInstances false in
 /-- Bad capture-outlier event at capture block `b_n`: some candidate reference block
 `b_c ∈ [b_n - D_cap, b_n + D_cap]` has at least `h + 1` outliers in its `(2*h + 1)`-block ring. -/
 def capBadOut [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
@@ -1471,9 +1463,19 @@ def fpCapDevL2Sq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ
 theorem fpCapDevL2Sq_nonneg [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) :
     0 ≤ fpCapDevL2Sq dep knobs := sq_nonneg _
 
+/-- The native evaluator and the real proof use the same per-frame expression. -/
+theorem captureFrameSq_real [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) :
+    captureFrameSq (AlgConfig.ofDeployment dep) knobs = fpCapDevL2Sq dep knobs := by
+  have two : (sQ 2 1 : ℝ) = 2 := by
+    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
+    norm_num
+  unfold captureFrameSq fpCapDevL2Sq
+  rw [two, maxClockLogRateK_eq, pow_two]
+  rfl
+
 end CaptureRead
 
-private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Deployment H R)
+private theorem abs_capReadExact_sub_le_capReadErrSup [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     {b_n b_c : ℕ} (hkept : (unifiedWorld dep p).source.kept b_c = true)
     (hbc_lo : b_n - capRefRadius dep knobs ≤ b_c)
@@ -1743,7 +1745,7 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
 /-- **Deterministic domination of `|capTimeX - r_s(capture n)|` by `capDevErrSup`:**
 for every frame `n`, kept capture block `b_c`, and fractional index `x` satisfying the
 `unifiedTightSolution_playTime_sub_canonical_le` bounds! -/
-theorem abs_capTimeX_sub_capture_le_capDevErrSup [DecidableEq H] (dep : Deployment H R)
+theorem abs_capTimeX_sub_capture_le_capDevErrSup [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     {n b_c : ℕ} {x : ℝ}
     (hkept : (unifiedWorld dep p).source.kept b_c = true)
@@ -1860,7 +1862,6 @@ theorem abs_capTimeX_sub_capture_le_capDevErrSup [DecidableEq H] (dep : Deployme
       - (((b_c * cfg.capBlock : ℕ) : ℝ) - (n : ℝ)) / dep.rate)
     ((x - (n : ℝ)) / dep.rate)]
 
-set_option linter.concreteInstances false in
 /-- The capture clock may depend on oscillator draws. Its frame times ignore
 the report marks and both Gaussian drivers. -/
 theorem reportSixth_capture [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
@@ -1881,7 +1882,6 @@ theorem reportSixth_capture [pop : WorldPrior ℝ] [TimingSupport pop] [Decidabl
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
 
-set_option linter.concreteInstances false in
 private theorem measurable_capGpErrAt [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R) (b' : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
@@ -1891,7 +1891,6 @@ private theorem measurable_capGpErrAt [pop : WorldPrior ℝ] [TimingSupport pop]
   exact Unisono.Solutions.Adaptive.Unified.measurable_devReportGpErr dep none
     ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture _)
 
-set_option linter.concreteInstances false in
 private theorem measurable_capGpWinMaxSq [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
     (b_n : ℕ) :
@@ -1908,7 +1907,6 @@ private theorem measurable_capGpWinMaxSq [pop : WorldPrior ℝ] [TimingSupport p
   rw [hrew]
   exact Finset.measurable_sup' hne fun b' _ => (measurable_capGpErrAt dep b').pow_const 2
 
-set_option linter.concreteInstances false in
 private theorem measurable_capCleanEnv [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
     (b_n : ℕ) :
@@ -1939,7 +1937,6 @@ private theorem measurable_capCleanEnv [pop : WorldPrior ℝ] [TimingSupport pop
     (Real.continuous_sqrt.measurable.comp hm_db)).add
     (((measurable_const.mul (hm_hce.add hm_dce)).mul measurable_const).mul measurable_const)
 
-set_option linter.concreteInstances false in
 private theorem measurable_capRefSlipEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) :
     Measurable fun p : UnifiedSpace H R => capRefSlipEnv dep knobs p := by
   have hm_hce : Measurable fun p : UnifiedSpace H R => hostClockRateEnv p dep.sender := by
@@ -1966,7 +1963,6 @@ theorem capturePauseSpans_real (dep : Deployment H R) (knobs : TightKnobs ℝ) :
   rw [maxClockLogRateK_eq, captureSearchRadius, ceilSlots_eq]
   rfl
 
-set_option linter.concreteInstances false in
 /-- Pause error over the actual capture search. The capture buffer extends
 the work window beyond the last possible regime-selection time. -/
 theorem pauseWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
@@ -2075,7 +2071,6 @@ theorem pauseWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [Decidabl
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
     (hcap_ind _) (hcap_ind _) (hcap_ind _)
 
-set_option linter.concreteInstances false in
 private theorem unified_capCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (b_n : ℕ) :
@@ -2263,7 +2258,6 @@ private theorem unified_capCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
     Real.sqrt_sq (by positivity)
   rw [hsq3, hsq4]
 
-set_option linter.concreteInstances false in
 /-- The shared scalar calculation adds the RMS contributions. No
 independence of the errors at the selected report times is required. -/
 theorem timestampRms_real [pop : WorldPrior ℝ] [TimingSupport pop] {n : ℕ} (hn : 0 < n)
@@ -2283,7 +2277,6 @@ theorem timestampRms_real [pop : WorldPrior ℝ] [TimingSupport pop] {n : ℕ} (
   simp only [two, third, maxClockLogRateK_eq]
   rfl
 
-set_option linter.concreteInstances false in
 /-- Unconditional second moment of the capture envelope, including the
 reference search. This term does not charge a corrupted majority. -/
 theorem timestampWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
@@ -2296,7 +2289,6 @@ theorem timestampWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [Deci
   rw [timestampRms_real (Nat.succ_pos _), captureSearchRadius, ceilSlots_eq]
   exact unified_capCleanEnv_sq_le dep knobs b
 
-set_option linter.concreteInstances false in
 theorem unified_capBadOut_prob_le [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) {b_n : ℕ} (hbn : capRefRadius dep knobs + 2 * knobs.devWinHalf ≤ b_n) :
@@ -2407,6 +2399,12 @@ private theorem measurable_capReadErrSup [DecidableEq H] (dep : Deployment H R)
   exact Measurable.ite
     ((MeasurableSet.const (b < capRefRadius dep knobs + 2 * knobs.devWinHalf)).union
       (measurableSet_capBadOut dep knobs b)) measurable_const (measurable_capCleanEnv dep knobs b)
+
+theorem measurable_capDevErrSup [DecidableEq H] (dep : Deployment H R)
+    (knobs : TightKnobs ℝ) (n : ℕ) :
+    Measurable fun p : UnifiedSpace H R => capDevErrSup dep knobs p n :=
+  ((measurable_capReadErrSup dep knobs _).add (measurable_capRefSlipEnv dep knobs)).add_const _
+
 
 /-- After startup the read envelope includes every possible capture
 reference and the probability of a bad majority in any one of them. -/

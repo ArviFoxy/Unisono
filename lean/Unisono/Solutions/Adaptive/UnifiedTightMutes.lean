@@ -2,9 +2,6 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightEpoch
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Deterministic Held Non-Eviction, LQR Resume-Ball Preservation & Pathwise Mute/Discontinuity Bounds (`UnifiedTightMutes`)
@@ -50,6 +47,8 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
   (levelMean levelSpread)
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
 
 /-! ## Section 1: Block-Aligned Held Intervals & Deterministic Non-Eviction -/
 
@@ -357,7 +356,7 @@ variable [DecidableEq H]
 
 /-- Inductive invariant proving block-aligned held intervals and deterministic non-eviction at
 every run step `n` for every host `h`! -/
-structure TightHeldInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+structure TightHeldInv [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) : Prop where
   inFlight_fec_aligned : ∀ m ∈ ((unifiedTightSolution dep lookahead c knobs).states
       (unifiedWorld dep p) la n).inFlight,
@@ -386,7 +385,7 @@ structure TightHeldInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
         + 2 * (tightParamsOfDeployment dep lookahead c knobs).cacheCap →
     frameHeld (tightHostStateAt dep lookahead c knobs (unifiedWorld dep p) la h n).held q = true
 
-private theorem inFlight_fec_aligned_handle (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+private theorem inFlight_fec_aligned_handle [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ)
     (h : H) (t : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
     (st0 : CodedState H R (AlgMsg H R ℝ))
@@ -415,7 +414,7 @@ private theorem inFlight_fec_aligned_handle (dep : Deployment H R) (lookahead : 
         · rw [ite_eq_right hsub] at hgi; cases hgi
           -- (already impossible since `.raw ∅ ≠ .fec g i`)
 
-private theorem stepReceived_held_eq (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem stepReceived_held_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (now : ℝ) (o : H) (msg : AlgMsg H R ℝ)
     (br : List ℕ) (stamp : ℝ) :
     (stepHost cfg tp h st ⟨now, .received o msg br stamp⟩).1.held
@@ -442,7 +441,7 @@ private theorem stepReceived_held_eq (cfg : AlgConfig H R ℝ) (tp : DerivedPara
 
 /-- **Deterministic held non-eviction invariant (`tightHeldInv_run`):** holds at EVERY run step `n`
 for EVERY outcome `p : UnifiedSpace H R`! -/
-theorem tightHeldInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightHeldInv_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (hR : 0 < R) :
     ∀ n : ℕ, TightHeldInv dep lookahead c knobs p la n := by
@@ -849,7 +848,7 @@ theorem candPlayableLoop_eq_true_iff (held : List (ℕ × ℕ)) (base d : ℕ) :
 
 /-- On every run a positive controller check suffices for the transport's
 strict lookahead test. Neither delivery nor cache retention is assumed. -/
-theorem playable_of_candPlayableK_run (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem playable_of_candPlayableK_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     (hR : 0 < R) (h : H) (n : ℕ) {x : ℝ}
     (hc : candPlayableK (max 1 (la : ℕ))
@@ -894,7 +893,7 @@ theorem playable_of_candPlayableK_run (dep : Deployment H R) (la : ℕ+) (c : We
 /-- Every position proposed by the real-valued controller on a run passes
 the transport's held-frame check. This does not imply that a callback was
 on time or that the controller proposed any playback. -/
-theorem stepAsked_proposed_playable (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem stepAsked_proposed_playable [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     (r : Fin R) (n : ℕ) (now : ℝ) (outs : List ℕ) (rep : ℝ) {k : ℕ} {x : ℝ}
     (hmem : (k, x) ∈ (stepAsked (AlgConfig.ofDeployment dep)
@@ -913,7 +912,7 @@ theorem stepAsked_proposed_playable (dep : Deployment H R) (la : ℕ+) (c : Weig
 at any run step `n` and host `h`, if `0 ≤ x` and every frame `q` in `[⌊x⌋₊ - (la - 1), ⌊x⌋₊ + la]`
 is in `(σ.states w la n).held h` with `handedNext ≤ q / capBlock + 2 * cacheCap`, then BOTH
 `candPlayableK la stH.held x = true` AND `playable la (st.held h) (some x) = some x`! -/
-theorem candPlayableK_and_playable_of_stHeld (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem candPlayableK_and_playable_of_stHeld [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (hR : 0 < R) (h : H) (n : ℕ) {x : ℝ} (hx0 : 0 ≤ x)
     (hwin : ∀ q : ℕ, ⌊x⌋₊ - ((la : ℕ) - 1) ≤ q → q ≤ ⌊x⌋₊ + (la : ℕ) →
@@ -1147,7 +1146,7 @@ private theorem drainFloor_pair_le (p : DerivedParams ℝ) (prev : List (Fin R �
 
 /-- A pair can inherit separation from its own history or from the raw
 proposal. The limiter cannot make the pair farther apart than both. -/
-theorem chooseLevelsHyst_pair_le [DecidableEq H] (cfg : AlgConfig H R ℝ)
+theorem chooseLevelsHyst_pair_le [WorldPrior ℝ] [DecidableEq H] (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) (i j : Fin R) :
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
@@ -1159,10 +1158,10 @@ theorem chooseLevelsHyst_pair_le [DecidableEq H] (cfg : AlgConfig H R ℝ)
   · exact le_max_left _ _
   · exact (abs_max_sub_max_le_max _ _ _ _).trans (max_le_max le_rfl (drainFloor_pair_le p prev i j))
 
-def drainSpread (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
+def drainSpread [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   if prev.isEmpty || allowDownwardJump cfg p then 0 else levelSpread p (drainFloor p prev)
 
-theorem chooseLevelsHyst_sync_le_raw [DecidableEq H] (cfg : AlgConfig H R ℝ)
+theorem chooseLevelsHyst_sync_le_raw [WorldPrior ℝ] [DecidableEq H] (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) (a : ℝ)
     (hs : 0 ≤ p.weights.sync) :
@@ -1179,7 +1178,7 @@ theorem chooseLevelsHyst_sync_le_raw [DecidableEq H] (cfg : AlgConfig H R ℝ)
 
 /-- Comparing the raw proposal to its largest deadline removes the
 forecast terms. Keep the spread of any delays still being drained. -/
-theorem chooseLevelsHyst_sync_le_of_max [DecidableEq H] (cfg : AlgConfig H R ℝ)
+theorem chooseLevelsHyst_sync_le_of_max [WorldPrior ℝ] [DecidableEq H] (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 ≤ p.weights.sync)
@@ -1283,7 +1282,7 @@ open scoped Classical
 
 /-- Every playback block `b` of every speaker `r` has a unique asked step `n` in
 `unifiedTightSolution` on `UnifiedWorld` (for any finite host type `H`). -/
-theorem unifiedTightSolution_exists_asked_step [Fintype H] (dep : Deployment H R)
+theorem unifiedTightSolution_exists_asked_step [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (la : ℕ+) (r : Fin R) (b : ℕ) :
     let σ := unifiedTightSolution dep lookahead c knobs
@@ -1318,7 +1317,7 @@ theorem unifiedTightSolution_exists_asked_step [Fintype H] (dep : Deployment H R
 
 /-- Pure block-step folding lemma: `stepAsked` equals `foldPlayStep` with `stepAskedGuard` and
 `stepAskedTarget` whenever `syncIsFresh`, `stepAskedFenceOk`, and `st.capRef = some _`. -/
-theorem stepAsked_eq_foldPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+theorem stepAsked_eq_foldPlayStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (outs : List ℕ) (rep : ℝ) :
     let orig1 := stepAskedOrig1 cfg p st now r outs rep
     let initLast := assocGet st.lastPlayed r none
@@ -1577,7 +1576,7 @@ theorem handedNext_succ {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R
 
 /-- Every capture block `b` has a unique handed step `n` in `unifiedTightSolution` on
 `UnifiedWorld` (for any finite host type `H`). -/
-theorem unifiedTightSolution_exists_handed_step [Fintype H] (dep : Deployment H R)
+theorem unifiedTightSolution_exists_handed_step [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (la : ℕ+) (b : ℕ) :
     let σ := unifiedTightSolution dep lookahead c knobs
@@ -1704,7 +1703,7 @@ theorem foldPlayStep_range' (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → 
 
 /-- One-step evolution of `lastPlayed` for speaker `r`: ONLY an `.asked r b` step changes
 `assocGet stH.lastPlayed r none`! -/
-theorem tightHostStateAt_lastPlayed_step (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightHostStateAt_lastPlayed_step [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (r : Fin R) (n : ℕ) :
     let σ := unifiedTightSolution dep lookahead c knobs
     let w := unifiedWorld dep p
@@ -1854,7 +1853,7 @@ theorem tightHostStateAt_lastPlayed_step (dep : Deployment H R) (lookahead : ℕ
 
 /-- Exact invariance of `lastPlayed[r]` between consecutive `.asked r b` steps: any two steps with
 the same `askedNext r` have identical `assocGet stH.lastPlayed r none`. -/
-theorem tightHostStateAt_lastPlayed_eq_of_askedNext (dep : Deployment H R) (lookahead : ℕ+)
+theorem tightHostStateAt_lastPlayed_eq_of_askedNext [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (r : Fin R)
     {n₁ n₂ : ℕ}
     (heq : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n₁).askedNext r
@@ -1893,7 +1892,7 @@ theorem tightHostStateAt_lastPlayed_eq_of_askedNext (dep : Deployment H R) (look
       exact (ih hEqm.symm).trans hstep.symm
 
 /-- Exact formula for `σ.plays w la r k` at the unique asked step `n` of block `b` containing `k`. -/
-theorem unifiedTightSolution_plays_at_asked_step (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_plays_at_asked_step [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (r : Fin R)
     {k b n : ℕ} (hk_blk : k ∈ ((unifiedWorld dep p).speaker r).block b)
     (hbn : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).askedNext r = b)
@@ -2088,7 +2087,7 @@ private theorem gridPoint_min_gridBucket_ge {latGrid : ℕ} {maxLat d : ℝ} (hm
 /-- Relative to the previous grid deadlines, the base decision either stays
 within the smooth gate or accepts the optimizer with a strict forecast
 gain above the cost of buffering its increases. -/
-theorem chooseLevelsHystBase_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystBase_smooth_or_jump [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hprev : prevLevels ≠ [])
@@ -2409,7 +2408,7 @@ theorem chooseLevelsHystBase_smooth_or_jump (cfg : AlgConfig H R ℝ) (p : Deriv
 
 /-- The descent bound is relative to the previous *continuous* level.
 There is no grid error term, even after arbitrarily many updates. -/
-theorem chooseLevelsHyst_down_step_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHyst_down_step_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) {prevLevels : List (Fin R × ℝ)}
     (hne : prevLevels ≠ []) (hnot_adj : allowDownwardJump cfg p = false)

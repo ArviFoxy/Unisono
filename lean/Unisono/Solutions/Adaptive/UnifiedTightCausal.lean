@@ -2,9 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.CodedPlaybackTime
 public import Unisono.Solutions.Adaptive.UnifiedTightDeadline
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Deterministic Symbolic Hard Latency Cap for `unifiedTightSolution`
@@ -42,6 +39,8 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
 
 /-! ## Section 1: 100% Symbolic Parametric Hard Latency Caps -/
 
@@ -163,6 +162,8 @@ theorem outBlock_eq (dep : Deployment H R) (r : Fin R) :
     (AlgConfig.ofDeployment dep).outBlock r = dep.devBlockSize (some (dep.device r)) :=
   Nat.max_eq_right (dep.devBlockSize_pos (some (dep.device r)))
 
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 /-- Two-sided Lipschitz bounds on host clock readings in `UnifiedWorld`. -/
 theorem unifiedWorld_clock_sub_bounds (dep : Deployment H R) (p : UnifiedSpace H R) (h : H)
     {t₁ t₂ : Time} (h12 : t₁ ≤ t₂) :
@@ -213,6 +214,7 @@ theorem unifiedWorld_clock_sub_le_of_time_le (dep : Deployment H R) (p : Unified
     linarith [mul_nonneg (Real.exp_pos maxClockLogRate).le hD]
 
 omit [DecidableEq H] in
+omit [TimingSupport pop] in
 private theorem unifiedWorld_devTimeOf_sub_bounds (dep : Deployment H R) (p : UnifiedSpace H R)
     (x : Option (Fin R)) (t₀ : Time) {a₁ a₂ : ℝ} (h12 : a₁ ≤ a₂) :
     Real.exp (-maxClockLogRate) * (a₂ - a₁)
@@ -835,6 +837,7 @@ end KernelListHelpers
 /-! ## Section 4: Inductive Causal Freshness & Device-Ring Invariant -/
 
 section TightCausalInvariant
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 variable [DecidableEq H]
 
@@ -934,6 +937,10 @@ private structure TightCausalInv (dep : Deployment H R) (lookahead : ℕ+) (c : 
             - knobs.devClampTol
             - (e.1 : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r ≤ e.2)
 
+section HostSteps
+omit [TimingSupport pop]
+
+omit pop in
 theorem sendAll_views_eq {Msg : Type} (w : World H R) (h : H) (t : Time)
     (held : Finset ℕ) (sends : List (H × Msg × CodedSend)) (st : CodedState H R Msg) :
     (st.sendAll w h t held sends).views = st.views := by
@@ -1060,6 +1067,7 @@ theorem tightHostStateAt_step_sends_mem (dep : Deployment H R) (lookahead : ℕ+
     subst h1; subst h3; subst h4
     exact Or.inr ⟨dst', msg', sym?, hmem', ho, hd, hc, ht⟩
 
+omit pop in
 private theorem gateOutbound_outcome_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (now : ℝ) (o : AlgOutcome H R ℝ) {dst : H} {msg : AlgMsg H R ℝ}
     {sym? : Option (ℕ × ℕ)}
@@ -1125,6 +1133,7 @@ theorem stepHost_timer_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (
     cases haudio
   · exact hc
 
+omit pop in
 /-- A single feedback event can offer only cached symbols, addressed to
 the reporting host. The quota uses exactly that host's pre-event log.
 The statistics updated by this event do not change the sync payload. -/
@@ -1171,6 +1180,7 @@ theorem receiveFeedback_batch (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       exact ha
   · exact start
 
+omit pop in
 theorem receiveFeedback_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (origin : H) (st : AlgState H R ℝ) (now : ℝ) (fbEpoch : ℕ) (missing : List ℕ)
     (stats : List (Fin R × AlgSpeakerStats ℝ)) {x : H × AlgMsg H R ℝ × ℕ × ℕ}
@@ -1180,6 +1190,7 @@ theorem receiveFeedback_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
   obtain ⟨hd,e,he,hm,_⟩ := (receiveFeedback_batch cfg p origin st now fbEpoch missing stats).2 x hx
   exact ⟨hd,e,he,_,hm⟩
 
+omit pop in
 theorem receiveAudio_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (seq first : ℕ) (capRead tgtLat : ℝ) (brought : List ℕ)
     {dst : H} {msg : AlgMsg H R ℝ}
@@ -1195,6 +1206,8 @@ theorem receiveAudio_snd_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (
 theorem tightHostStateAt_zero (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (h : H) :
     tightHostStateAt dep lookahead c knobs w la h 0 = AlgState.init knobs.latGrid := rfl
+
+end HostSteps
 
 private theorem tightCausalInv_zero (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) :
@@ -2255,7 +2268,7 @@ private theorem tightCausalInv_run (dep : Deployment H R) (lookahead : ℕ+) (c 
 end TightCausalInvariant
 
 /-- An installed reference inherits both the sender timestamp and the capture buffer limit. -/
-theorem tightHostStateAt_capRef_bound [DecidableEq H] (dep : Deployment H R) (la : ℕ+)
+theorem tightHostStateAt_capRef_bound [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R) (la : ℕ+)
     (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
     (n : ℕ) (h : H) (ref : ℕ) (read tgt : ℝ)
     (hcr : (tightHostStateAt dep la c kn (unifiedWorld dep p) la h n).capRef
@@ -2270,6 +2283,7 @@ theorem tightHostStateAt_capRef_bound [DecidableEq H] (dep : Deployment H R) (la
 /-! ## Section 5: Deterministic Playout Latency, Sync & Tracking Bounds -/
 
 section PlayoutLatencyBounds
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 variable [DecidableEq H]
 

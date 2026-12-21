@@ -32,7 +32,7 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_capture_zero unifiedWorld_measurableWorld
-  unifiedWorld_capture_sub_bounds unifiedWorld_outCount_lintegral_le)
+  unifiedWorld_capture_sub_bounds unifiedWorld_outCount_lintegral_le earlyStartMean meanEarlyStart_nonneg)
 
 variable {H : Type} {R : ℕ}
 
@@ -304,8 +304,9 @@ theorem startupOutputs_le (T : Time) (p : UnifiedSpace H R) :
     · simp [startupAt, hs]
   · exact zero_le
 
+set_option linter.concreteInstances false in
 omit [Fintype H] in
-private theorem measurable_beforeOutput (r : Fin R) (t : Time) :
+private theorem measurable_beforeOutput [pop : WorldPrior ℝ] [TimingSupport pop] (r : Fin R) (t : Time) :
     Measurable fun p : UnifiedSpace H R => ∑' k,
       if ((unifiedWorld dep p).speaker r).out k < t then (1 : ℝ≥0∞) else 0 :=
   Measurable.tsum fun k => Measurable.ite
@@ -317,8 +318,9 @@ theorem measurable_startupAllowance (kn : TightKnobs ℝ) :
     Measurable (startupAllowance dep la c kn) :=
   measurable_const.mul (Finset.measurable_sum _ fun r _ => measurable_beforeOutput dep r _)
 
+set_option linter.concreteInstances false in
 omit [Fintype H] in
-private theorem beforeOutput_finite (r : Fin R) (t : Time) :
+private theorem beforeOutput_finite [pop : WorldPrior ℝ] [TimingSupport pop] (r : Fin R) (t : Time) :
     (∫⁻ p : UnifiedSpace H R, ∑' k,
       if ((unifiedWorld dep p).speaker r).out k < t then (1 : ℝ≥0∞) else 0 ∂unifiedMeasure) ≠ ⊤ := by
   let N := ⌈t⌉₊
@@ -361,66 +363,11 @@ end StartupRate
 
 section PreCapture
 
-open ProbabilityTheory Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open scoped Real
 
-private theorem normalPositiveMean :
-    (∫⁻ x : ℝ, ENNReal.ofReal x ∂gaussianReal 0 1) = ENNReal.ofReal (√(2 * π))⁻¹ := by
-  let f := fun x : ℝ => x * Real.exp (-(1/2) * x ^ 2)
-  have hint : Integrable f := integrable_mul_exp_neg_mul_sq (by norm_num)
-  have hf : (∫ x in Set.Ioi 0, f x) = 1 := by
-    apply Complex.ofReal_injective
-    rw [← integral_complex_ofReal]
-    simp only [f, Complex.ofReal_mul, Complex.ofReal_exp, Complex.ofReal_neg, Complex.ofReal_pow]
-    rw [integral_mul_cexp_neg_mul_sq (by norm_num)]
-    norm_num
-  have hpos : ∀ᵐ x ∂volume.restrict (Set.Ioi (0 : ℝ)), 0 ≤ f x :=
-    (ae_restrict_mem measurableSet_Ioi).mono fun x hx =>
-      mul_nonneg (le_of_lt hx) (Real.exp_pos _).le
-  rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
-    lintegral_withDensity_eq_lintegral_mul _ (measurable_gaussianPDF 0 1) (by fun_prop)]
-  calc
-    _ = ∫⁻ x in Set.Ioi 0, ENNReal.ofReal (√(2 * π))⁻¹ * ENNReal.ofReal (f x) := by
-      rw [← lintegral_indicator measurableSet_Ioi]
-      refine lintegral_congr fun x => ?_
-      rw [Pi.mul_apply]
-      by_cases hx : 0 < x
-      · rw [Set.indicator_of_mem hx]
-        simp only [gaussianPDF, gaussianPDFReal, NNReal.coe_one, mul_one, sub_zero, f]
-        rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
-        congr 1
-        rw [show -(x ^ 2) / 2 = -(1/2) * x ^ 2 by ring]
-        ring
-      · rw [Set.indicator_of_notMem hx, ENNReal.ofReal_of_nonpos (le_of_not_gt hx), mul_zero]
-    _ = _ := by
-      rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-        ← ofReal_integral_eq_lintegral_ofReal hint.integrableOn hpos, hf,
-        ENNReal.ofReal_one, mul_one]
-
-set_option linter.concreteInstances false in
-omit [DecidableEq H] [Fintype H] in
-theorem earlyStartMean [population : WorldPrior ℝ] [support : TimingSupport population] (d : Fin R) :
-    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (-PathSample.devStartTime (extractDyn p.2) d)
-      ∂unifiedMeasure) = ENNReal.ofReal (meanEarlyStart π) := by
-  have hg : MeasurePreserving (fun p : UnifiedSpace H R => p.2 (.devStartG d))
-      unifiedMeasure (gaussianReal 0 1) := by
-    have hs : MeasurePreserving (fun ω : DynSpace H R => ω (.devStartG d))
-        dynMeasure (gaussianReal 0 1) := measurePreserving_eval_infinitePi dynCoordLaw (.devStartG d)
-    exact hs.comp measurePreserving_snd
-  have hn : MeasurePreserving (fun x : ℝ => -x) (gaussianReal 0 1) (gaussianReal 0 1) :=
-    ⟨by fun_prop, by rw [gaussianReal_map_neg, neg_zero]⟩
-  have h := (hn.comp hg).lintegral_comp (f := fun z : ℝ => ENNReal.ofReal z) (by fun_prop)
-  have hs := support.positive population.startupStd (by simp [WorldPrior.positiveInputs])
-  have he : meanEarlyStart π = population.startupStd * (√(2*π))⁻¹ := by
-    change population.startupStd * (1 / √((sQ 2 1 : ℝ) * π)) = _
-    norm_num [startupFrac]
-  rw [he, ENNReal.ofReal_mul hs.le, ← normalPositiveMean, ← h,
-    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  refine lintegral_congr fun p => ?_
-  change ENNReal.ofReal (-(population.startupStd * p.2 (.devStartG d))) = _
-  rw [← ENNReal.ofReal_mul hs.le, ← mul_neg]
-  rfl
-
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable (dep : Deployment H R)
 
 private def beforeCount (r : Fin R) (p : UnifiedSpace H R) : ℝ≥0∞ :=
@@ -463,9 +410,7 @@ private theorem expected_beforeCount (r : Fin R) :
     (∫⁻ p, beforeCount dep r p ∂unifiedMeasure) ∈
       Set.Icc (ENNReal.ofReal b.1) (ENNReal.ofReal b.2) := by
   have hr := dep.rate_pos
-  have hx : 0 ≤ meanEarlyStart π := by
-    change 0 ≤ ((1 : ℝ) / 4) * (1 / √((sQ 2 1 : ℝ) * π))
-    norm_num [startupFrac]
+  have hx : 0 ≤ meanEarlyStart π := meanEarlyStart_nonneg
   unfold preCaptureBounds
   rw [maxClockLogRateK_eq]
   change ENNReal.ofReal (dep.rate * Real.exp (-maxClockLogRate) * meanEarlyStart π) ≤ _ ∧

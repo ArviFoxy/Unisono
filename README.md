@@ -66,7 +66,9 @@ cannot read the simulated environment's realized draws.
 Lean proves [well-posedness](docs/theorems.md#world-and-cost) for any
 supported population and finite deployment. All eight episode processes
 have finite backlog almost surely, and each can be active at time zero
-with positive probability. The end-to-end cost comparison still depends
+with positive probability. The controller's admissibility, the cost of
+silence and the [device timestamp bound](docs/theorems.md#timestamps-on-played-frames)
+also accept the supplied law. The end-to-end cost comparison still depends
 on the historical population.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
@@ -107,7 +109,9 @@ estimates and `--static-runs` still require `--proof-prior`.
 Use `--dev-win-half H` to vary the device median window of `2H+1`
 reports. The [timestamp breakdown](docs/theorems.md#combined-timestamp-window)
 shows five RMS terms, the outlier majority probability and the combined
-read-error cap. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
+read-error cap. The evaluator also reports how capture and playback
+timestamp errors combine over frames, separately from the error in
+synchronizing host clocks. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
 uses the amplitude and time distributions of both clock bands.
 
 The four profiles use the **same environment and algorithm**. They change

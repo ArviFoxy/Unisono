@@ -768,6 +768,34 @@ def playbackReadSq (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) : K :
   (playbackTimestampTerms cfg kn r).fullWindowSq (playbackClampCap cfg kn r)
     (outlierMajority kn.devWinHalf)
 
+/-- Convert capture blocks to accrued frames. The reference can move by
+the permitted latency, controller clamp, capture buffer and two samples. -/
+def captureFrameSq (cfg : AlgConfig H R K) (kn : TightKnobs K) : K :=
+  let two := sQ 2 1
+  let stretch := sExp (sMul two maxClockLogRateK)
+  let rounding := sDiv two cfg.rate
+  let span := sAdd (sAdd (sAdd kn.maxLat kn.lqrClampDur) cfg.capBufDur) rounding
+  let slip := sMul (sMul stretch span)
+    (sMul (sAdd s1 (AlgScalar.sqrt two)) (AlgScalar.sqrt oscillatorEnvelopeSq))
+  squared (sAdd (sAdd (AlgScalar.sqrt (sMul stretch (captureReadSq cfg kn))) slip) rounding)
+
+/-- A frame can use block b if its first covering pair starts in b
+or at the last sample of b-1. A single interval of L+1 starts covers
+both cases. Its frame count is at most (L+1)(1+u)+1. -/
+def playbackCoverage (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) : K :=
+  let extra := sDiv (sAdd (sQ 2 1) kn.speedBound) (AlgScalar.ofNat (cfg.outBlock r))
+  sMul (sExp maxClockLogRateK) (sAdd (sAdd s1 kn.speedBound) extra)
+
+/-- Long-run playback timestamp contribution on accrued capture frames. -/
+def playbackFrameSq (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) : K :=
+  sMul (playbackCoverage cfg kn r) (sMul (sExp maxClockLogRateK) (playbackReadSq cfg kn r))
+
+/-- Per-speaker device contribution, including the capture reference.
+Combining RMS errors needs no independence between the two timestamps. -/
+def timestampFrameSq (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) : K :=
+  squared (sAdd (AlgScalar.sqrt (captureFrameSq cfg kn))
+    (AlgScalar.sqrt (playbackFrameSq cfg kn r)))
+
 /-- Playback-side hardware timestamp outlier clamp
 (`[now + physRateBoundK² * lead - 2 * outClampSpan - tol, now + physRateBoundK² * lead + tol]`). -/
 def safeOutReport (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) (now reported : K) : K :=

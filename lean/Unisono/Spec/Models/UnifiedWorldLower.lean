@@ -15,13 +15,11 @@ open scoped Unisono.Spec.ProofPrior
 Establishes foundational anti-vacuity, baseline, and non-gauge Bayes lower bounds for
 `Unisono.Spec.Models.UnifiedWorld` over arbitrary finite topologies `dep : Deployment H R`:
 
-1. **Deterministic sample-count bounds & anti-vacuity (`CodedSolution.silence`):**
-   - `speakerSampleCount_bounds`: deterministic two-sided bounds on the number of output samples
-     of speaker `r` before horizon `T > 0` for every outcome `p : UnifiedSpace H R`.
-   - `unified_silence_cost_bounds`, `unified_silence_avgExpectedCost_le`,
-     `unified_silence_avgExpectedCost_lt_top`, `unified_silence_leastExpectedCost_ge`, and
-     `unified_silence_unifiedCompared`: proves `UnifiedOptimalWithin` is strictly non-vacuous and
-     pins the silence baseline cost inside `c.missed * dep.rate * exp (±maxClockLogRate)`.
+1. **Output counts and silence.** For any supported population the silent
+   policy is admissible and has finite cost. With at least one speaker its
+   cost lies between `c.missed * dep.rate * exp (±maxClockLogRate)`.
+   This does not show that a controller beats silence. The receiver and
+   network floors in later sections still use the historical law.
 2. **Irreducible receiver hardware xrun floor (`unified_rxXrun_lower_bound`):**
    - Pathwise trigger (`unified_outAt_le_asked_of_cbJitter`, `unified_plays_none_of_cbJitter`)
      and strictly positive floor `unifiedRxXrunFloor dep c` holding for **every**
@@ -631,6 +629,10 @@ theorem world_accruedCost_none_eq (w : World H R) (c : Weights) (T : Time) :
   unfold World.accruedCost
   simp [hsync, hlat, htrk, hrough, hdisc, hmiss, World.accruedFrames, World.accruedOutputs]
 
+section PlaybackTimeline
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
+
 /-- Deterministic true-time interval bounds for audio-device oscillator advance `b - a ≥ 0`. -/
 theorem devTimeOf_sub_bounds (θ : HyperPaths H R) (ω : DynPaths H R) (hreg : PathsRegular θ ω)
     (dep : Deployment H R) (x : Option (Fin R)) (t₀ : Time) {a b : ℝ} (hab : a ≤ b) :
@@ -739,6 +741,8 @@ theorem outAt_sub_requestAt_le (θ : HyperPaths H R) (ω : DynPaths H R) (hreg :
   rw [hdiff] at h
   exact h
 
+variable [TimingSupport pop]
+
 theorem exists_out_ge [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) (T : Time) : ∃ k : ℕ, T ≤ ((unifiedWorld dep p).speaker r).out k := by
   set t₀ := PathSample.devStartTime (extractDyn p.2) (dep.device r)
@@ -846,6 +850,8 @@ theorem speakerSampleCount_bounds [DecidableEq H] (dep : Deployment H R) (p : Un
         linear_combination ((N : ℝ) - 1) * hmul
       linarith
 
+end PlaybackTimeline
+
 private theorem avg_fin_const (hR : 0 < R) (v : ℝ≥0∞) :
     (R : ℝ≥0∞)⁻¹ * ∑ _r : Fin R, v = v := by
   have hR0 : (R : ℝ≥0∞) ≠ 0 := by exact_mod_cast hR.ne'
@@ -859,6 +865,10 @@ private theorem tendsto_ofReal_mul_shift (a ρ b : ℝ) :
   have h2 := (tendsto_const_nhds (x := ρ)).add h1
   rw [add_zero] at h2
   exact ENNReal.continuous_ofReal.continuousAt.tendsto.comp (h2.const_mul a)
+
+section SilenceCost
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 /-- Deterministic upper bound on `CodedSolution.silence.cost` for every outcome `p` (all `R`). -/
 theorem unified_silence_cost_le [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
@@ -972,6 +982,7 @@ theorem unified_silence_cost_bounds [DecidableEq H] (dep : Deployment H R) (p : 
         ≤ ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp maxClockLogRate) :=
   ⟨unified_silence_cost_ge dep p lookahead c hR, unified_silence_cost_le dep p lookahead c⟩
 
+omit [TimingSupport pop] in
 private theorem lintegral_max_neg_devStartTime_lt_top (d : Fin R) :
     ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn p.2) d))
@@ -980,27 +991,13 @@ private theorem lintegral_max_neg_devStartTime_lt_top (d : Fin R) :
       unifiedMeasure (gaussianReal 0 1) :=
     (measurePreserving_eval_infinitePi dynCoordLaw (.devStartG d)).comp
       (MeasureTheory.measurePreserving_snd (μ := hyperMeasure) (ν := dynMeasure))
-  have hm : Measurable fun g : ℝ => ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * g))) :=
-    ENNReal.measurable_ofReal.comp (measurable_const.max (measurable_const.mul measurable_id).neg)
-  have heq : ∫⁻ p : UnifiedSpace H R,
-        ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn p.2) d)) ∂unifiedMeasure
-      = ∫⁻ g : ℝ, ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * g))) ∂(gaussianReal 0 1) := by
-    rw [← hmp.lintegral_comp hm]
-    rfl
-  rw [heq]
-  have hint : Integrable (fun g : ℝ => g) (gaussianReal 0 1) :=
+  have hg : Integrable (fun g : ℝ => g) (gaussianReal 0 1) :=
     (memLp_id_gaussianReal 1).integrable le_rfl
-  have hfin : ∫⁻ g : ℝ, ‖g‖ₑ ∂(gaussianReal 0 1) < ⊤ := hint.2
-  have hle : ∫⁻ g : ℝ, ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * g))) ∂(gaussianReal 0 1)
-      ≤ 10 * ∫⁻ g : ℝ, ‖g‖ₑ ∂(gaussianReal 0 1) := by
-    rw [← lintegral_const_mul' (10 : ℝ≥0∞) _ (by simp)]
-    refine lintegral_mono fun g => ?_
-    rw [Real.eNorm_eq_ofReal_abs, show (10 : ℝ≥0∞) = ENNReal.ofReal 10 by norm_num,
-      ← ENNReal.ofReal_mul (by norm_num)]
-    refine ENNReal.ofReal_le_ofReal ?_
-    have habs : -g ≤ |g| := neg_le_abs g
-    exact max_le (by positivity) (by linarith [abs_nonneg g])
-  exact lt_of_le_of_lt hle (ENNReal.mul_lt_top (by simp) hfin)
+  have hint : Integrable (fun g : ℝ => -(pop.startupStd * g)) (gaussianReal 0 1) :=
+    (hg.const_mul _).neg
+  have hm : Measurable fun g : ℝ => ENNReal.ofReal (-(pop.startupStd * g)) := by fun_prop
+  simp only [ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le]
+  exact (hmp.lintegral_comp hm).trans_lt hint.lintegral_lt_top
 
 /-- **Upper bound on `CodedSolution.silence.avgExpectedCost`** on `UnifiedWorld` (all `R`). -/
 theorem unified_silence_avgExpectedCost_le [DecidableEq H] (dep : Deployment H R)
@@ -1093,8 +1090,7 @@ theorem unified_silence_avgExpectedCost_le [DecidableEq H] (dep : Deployment H R
     ENNReal.ofReal_mul c.missed.coe_nonneg, ENNReal.ofReal_coe_nnreal]
   ring
 
-/-- **Anti-vacuity of `UnifiedOptimalWithin`:** `CodedSolution.silence` has strictly finite
-`avgExpectedCost` (`< ⊤`) on `UnifiedWorld`. -/
+/-- Silence is a finite-cost member of the comparison class. -/
 theorem unified_silence_avgExpectedCost_lt_top [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) :
     (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
@@ -1275,6 +1271,8 @@ theorem unified_silence_unifiedCompared [DecidableEq H] (dep : Deployment H R)
       withinBudget := Eventually.of_forall fun p n i j t => by
         simp [(silence_states_inv (unifiedWorld dep p) lookahead n).2]
       carriesFrames := fun _ _ _ _ _ hm => by cases hm }
+
+end SilenceCost
 
 end SilenceAndCounts
 
@@ -1499,6 +1497,10 @@ theorem unifiedRxXrunFloor_pos (dep : Deployment H R) {c : Weights} (hR : 0 < R)
 
 /-! ### Independence helper on `NonMacroSpace` and probability of the xrun trigger -/
 
+section StartCutoff
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
+
 /-- Event that every speaker's playback device starts at or before `M₀`. -/
 def startGoodSet (dep : Deployment H R) (M₀ : ℝ) : Set (UnifiedSpace H R) :=
   {p | ∀ r : Fin R, PathSample.devStartTime (extractDyn p.2) (dep.device r) ≤ M₀}
@@ -1510,8 +1512,8 @@ def startGoodRem (dep : Deployment H R) (M₀ : ℝ) : Set (NonMacroSpace H R) :
 theorem measurableSet_startGoodSet (dep : Deployment H R) (M₀ : ℝ) :
     MeasurableSet (startGoodSet dep M₀) := by
   have heq : startGoodSet dep M₀ = ⋂ r : Fin R,
-      {p : UnifiedSpace H R | (1 / 4 : ℝ) * p.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
-    ext p; simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, startGoodSet, PathSample.devStartTime, extractDyn, extractDynCoord]
+      {p : UnifiedSpace H R | pop.startupStd * p.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
+    ext p; simp [startGoodSet, PathSample.devStartTime, extractDyn, extractDynCoord]
   rw [heq]
   exact MeasurableSet.iInter fun r => measurableSet_le
     (measurable_const.mul ((measurable_pi_apply (DynCoord.devStartG (dep.device r))).comp
@@ -1520,8 +1522,8 @@ theorem measurableSet_startGoodSet (dep : Deployment H R) (M₀ : ℝ) :
 theorem measurableSet_startGoodRem (dep : Deployment H R) (M₀ : ℝ) :
     MeasurableSet (startGoodRem dep M₀) := by
   have heq : startGoodRem dep M₀ = ⋂ r : Fin R,
-      {rem : NonMacroSpace H R | (1 / 4 : ℝ) * rem.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
-    ext rem; simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, startGoodRem, PathSample.devStartTime, extractDyn, extractDynCoord]
+      {rem : NonMacroSpace H R | pop.startupStd * rem.2 (DynCoord.devStartG (dep.device r)) ≤ M₀} := by
+    ext rem; simp [startGoodRem, PathSample.devStartTime, extractDyn, extractDynCoord]
   rw [heq]
   exact MeasurableSet.iInter fun r => measurableSet_le
     (measurable_const.mul ((measurable_pi_apply (DynCoord.devStartG (dep.device r))).comp
@@ -1545,6 +1547,8 @@ theorem tendsto_nonMacroMeasure_startGoodRem (dep : Deployment H R) :
   have hlim := MeasureTheory.tendsto_measure_iUnion_atTop (μ := nonMacroMeasure) hmono
   rw [hunion, measure_univ] at hlim
   exact hlim
+
+end StartCutoff
 
 private def prodSwap23 {α β γ δ : Type*} [MeasurableSpace α] [MeasurableSpace β]
     [MeasurableSpace γ] [MeasurableSpace δ] :
@@ -1957,7 +1961,7 @@ theorem nonMacroMeasure_startGood_inter_rxSuffEvent [DecidableEq H] (dep : Deplo
       have hst : ∀ d : Fin R, PathSample.devStartTime (extractDyn rem'.2) d
           = PathSample.devStartTime (extractDyn rem.2) d := fun d => by
         unfold PathSample.devStartTime
-        change (1 / 4 : ℝ) * rem'.2 (.devStartG d) = (1 / 4 : ℝ) * rem.2 (.devStartG d)
+        change WorldPrior.startupStd * rem'.2 (.devStartG d) = WorldPrior.startupStd * rem.2 (.devStartG d)
         rw [h2eq (.devStartG d) (by simp)]
       have hreq : PathSample.requestAt (extractHyper (combineMacro mc rem').1)
             (extractDyn (combineMacro mc rem').2) dep r b
@@ -5788,8 +5792,8 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
     have hst : PathSample.devStartTime (extractDyn rem'.2) (dep.device r)
         = PathSample.devStartTime (extractDyn rem.2) (dep.device r) := by
       unfold PathSample.devStartTime
-      change (1 / 4 : ℝ) * rem'.2 (.devStartG (dep.device r))
-        = (1 / 4 : ℝ) * rem.2 (.devStartG (dep.device r))
+      change WorldPrior.startupStd * rem'.2 (.devStartG (dep.device r))
+        = WorldPrior.startupStd * rem.2 (.devStartG (dep.device r))
       rw [hD _ (fun _ _ => by simp)]
     dsimp only [tm]
     unfold PathSample.outAt PathSample.devTimeOf

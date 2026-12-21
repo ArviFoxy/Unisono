@@ -1879,6 +1879,46 @@ private theorem lateBand_eq {p t h : ℝ} (ht : 0 < t) (hh : 0 ≤ h) (e a b : �
   simp only [lateBand, Set.indicator, Set.mem_Ioi, bandValue, decide_eq_true_eq, he]
   split <;> simp
 
+/-- The sender's single exponential gives all four successful retry tails.
+Only the interval [p^5,p^4) succeeds at the longest backoff. -/
+private theorem retryDelayMass_eq (p slack : ℝ) {slot : ℝ} (hs : 0 < slot) :
+    retryDelayMass p slot slack =
+      (p ^ 4 - p ^ 5) * Real.exp (-slack / (8 * slot))
+        + (p ^ 3 - p ^ 4) * Real.exp (-slack / (4 * slot))
+        + (p ^ 2 - p ^ 3) * Real.exp (-slack / (2 * slot))
+        + (p - p ^ 2) * Real.exp (-slack / slot) := by
+  let x := Real.exp (-(slack / (8 * slot)))
+  have he : x = Real.exp (-slack / (8 * slot)) := by rw [neg_div]
+  have h2 : x ^ 2 = Real.exp (-slack / (4 * slot)) := by
+    unfold x
+    rw [← Real.exp_natCast_mul]
+    congr 1
+    push_cast
+    field_simp
+    ring
+  have h4 : x ^ 4 = Real.exp (-slack / (2 * slot)) := by
+    unfold x
+    rw [← Real.exp_natCast_mul]
+    congr 1
+    push_cast
+    field_simp
+    ring
+  have h8 : x ^ 8 = Real.exp (-slack / slot) := by
+    unfold x
+    rw [← Real.exp_natCast_mul]
+    congr 1
+    push_cast
+    field_simp
+  rw [← he, ← h2, ← h4, ← h8]
+  unfold retryDelayMass
+  rw [show WorldPrior.retryLimit (K := ℝ) = 4 from rfl]
+  dsimp only
+  rw [show (2 : ℤ) ^ 3 = 8 by norm_num]
+  rw [show (sQ 8 1 : ℝ) = 8 by change ((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 8; norm_num]
+  change p * (1 - p) * (((x*x)*(x*x))*((x*x)*(x*x)) +
+    p * ((x*x)*(x*x) + p * (x*x + p*x))) = _
+  ring
+
 /-- A longest-slot forecast charges at least the exhausted tail in
 excess. Shorter successful retries reduce the charge further. This
 orders forecasts at fixed inputs, not the resulting playback costs. -/

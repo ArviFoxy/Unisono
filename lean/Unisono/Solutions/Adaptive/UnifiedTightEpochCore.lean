@@ -2,9 +2,6 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Coordinated Frame-Boundary Level Epoch Invariant & `playTime` Decomposition (`UnifiedTightEpoch`)
@@ -51,6 +48,8 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 /-! ## Section 1: Pure Epoch-List, `ValidLevelTriple`, and `CodedState` Helpers -/
 
 section EpochHelpers
@@ -88,7 +87,7 @@ theorem assocGet_map_finRange {α : Type} (f : Fin R → α) (r : Fin R) (d : α
           · exact ih htl
   exact hgen (List.finRange R) (List.mem_finRange r)
 
-theorem computeLevelList_isEmpty [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem computeLevelList_isEmpty [WorldPrior ℝ] [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (rounds : List (List (Fin R × AlgSpeakerStats ℝ))) (prev : List (Fin R × ℝ)) :
     (computeLevelList cfg p edges tgtLat rounds prev).isEmpty = (R == 0) := by
@@ -98,7 +97,7 @@ theorem computeLevelList_isEmpty [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : 
   | zero => rfl
   | succ k => simp [List.isEmpty_eq_false_iff]
 
-theorem assocGet_computeLevelList [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem assocGet_computeLevelList [WorldPrior ℝ] [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (rounds : List (List (Fin R × AlgSpeakerStats ℝ))) (prev : List (Fin R × ℝ)) (r : Fin R) :
     assocGet (computeLevelList cfg p edges tgtLat rounds prev) r 0
@@ -109,7 +108,7 @@ theorem assocGet_computeLevelList [DecidableEq H] (cfg : AlgConfig H R ℝ) (p :
   rw [computeLevelList_eq_chooseLevelsHyst]
   exact assocGet_map_finRange _ r 0
 
-theorem levelListFn_computeLevelList [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem levelListFn_computeLevelList [WorldPrior ℝ] [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (rounds : List (List (Fin R × AlgSpeakerStats ℝ))) (prev : List (Fin R × ℝ))
     (hmax : 0 ≤ p.knobs.maxLat) (hws : 0 ≤ p.weights.sync) :
@@ -496,7 +495,7 @@ def tightStartupBlocks (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℕ :=
 
 /-- `UnifiedWorld` clocks are surjective and advance at most `exp κ * δ` in true time for a `+δ`
 clock-reading increment (`unifiedWorld_clock_timeAt_add`). -/
-theorem unifiedWorld_clock_timeAt_add [DecidableEq H] (dep : Deployment H R)
+theorem unifiedWorld_clock_timeAt_add [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (p : UnifiedSpace H R) (h : H) (t : Time) {δ : ℝ} (hδ : 0 < δ) :
     ∃ u : Time,
       ((unifiedWorld dep p).clock h).timeAt (((unifiedWorld dep p).clock h).read t + δ) = some u
@@ -529,7 +528,7 @@ theorem unifiedWorld_clock_timeAt_add [DecidableEq H] (dep : Deployment H R)
 
 /-- Exact in-flight extraction for `CodedState.handle`: every message in `(st0.handle ...).inFlight`
 was either already in `st0.inFlight`, OR came from `act.sends` with exact authorized `CodedSend`! -/
-theorem tightHostStateAt_handle_inFlight_exact [DecidableEq H] (dep : Deployment H R)
+theorem tightHostStateAt_handle_inFlight_exact [WorldPrior ℝ] [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+)
     (n : ℕ) (h : H) (t : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
     (st0 : CodedState H R (AlgMsg H R ℝ))
@@ -624,7 +623,7 @@ section TightEpochInvariant
 variable [DecidableEq H]
 
 /-- Helper: one sender `updateSenderLevels` transition appended to ghost epoch history `hist`. -/
-def stepEpochHist (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (stS : AlgState H R ℝ)
+def stepEpochHist [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (stS : AlgState H R ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (rounds : List (List (Fin R × AlgSpeakerStats ℝ)))
     (hist : List (TightEpoch R)) : List (TightEpoch R) :=
@@ -639,7 +638,7 @@ def stepEpochHist (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (stS : AlgS
   else hist
 
 /-- Prefix-monotone ghost history of all coordinated sender playout-level epochs up to step `n`. -/
-def tightEpochHist (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
+def tightEpochHist [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (w : World H R) (la : ℕ+) : ℕ → List (TightEpoch R)
   | 0 => []
   | n + 1 =>
@@ -702,7 +701,7 @@ def tightEpochHist (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
 
 /-- Every epoch `e` in `tightEpochHist` is a genuine `chooseLevelsHyst` output on sender edges
 satisfying the deterministic physical RTT floor `tightRttFloor ≤ est.minRtt`. -/
-def GoodEpoch (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
+def GoodEpoch [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (p : UnifiedSpace H R) (e : TightEpoch R) : Prop :=
   ∃ (edges : List (H × AlgEdgeEst ℝ)) (winStats : Fin R → AlgSpeakerStats ℝ)
       (prevLv : List (Fin R × ℝ)),
@@ -713,7 +712,7 @@ def GoodEpoch (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : T
 
 /-- **Full deterministic coordinated-epoch, `capRef`, and sender-readiness invariant
 (`TightEpochInv`):** proved inductively for every step `n` and every outcome `p` of `UnifiedWorld`. -/
-structure TightEpochInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+structure TightEpochInv [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) : Prop where
   hist_empty_iff :
     tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la n = []
@@ -824,7 +823,7 @@ structure TightEpochInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
 
 /-- Helper: extract `GoodEpoch`, `ValidLevelTriple`, and `sender_at_tip` across a single
 `updateSenderLevels` + `stepEpochHist` call. -/
-theorem updateSenderLevels_stepEpochHist (dep : Deployment H R) (lookahead : ℕ+)
+theorem updateSenderLevels_stepEpochHist [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (hR : 0 < R)
     {stS : AlgState H R ℝ} {edges : List (H × AlgEdgeEst ℝ)} {tgtLat : ℝ}
@@ -1007,7 +1006,7 @@ theorem sender_validLevelTriple_of_tip {hist : List (TightEpoch R)} {maxLat : �
     exact Or.inl ⟨hempty.mp hne, htip⟩
 
 /-- Helper: every `e ∈ hist` has `e.sw ≤ stS.switchFrame` from `TightEpochInv`. -/
-theorem sender_switchFrame_ge_hist (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem sender_switchFrame_ge_hist [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n : ℕ}
     (ih : TightEpochInv dep lookahead c knobs p la n) :
     ∀ e ∈ tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la n,
@@ -1026,7 +1025,7 @@ theorem sender_switchFrame_ge_hist (dep : Deployment H R) (lookahead : ℕ+) (c 
   · push Not at hne; rw [hne] at he; cases he
 
 /-- Helper: `syncInfoFor` inherits `ValidLevelTriple` and `ready → !levels.isEmpty`. -/
-theorem syncInfoFor_validLevelTriple (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem syncInfoFor_validLevelTriple [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (hR : 0 < R) {hist : List (TightEpoch R)} {stS : AlgState H R ℝ}
     (hv : ValidLevelTriple hist knobs.maxLat stS.prevLevels stS.levels stS.switchFrame)
     (dst : H) (now : ℝ) :
@@ -1051,7 +1050,7 @@ theorem syncInfoFor_validLevelTriple (dep : Deployment H R) (lookahead : ℕ+) (
       cases hedge : lookupEdge stS.edges dst <;> simp [hedge, hlev] at hready
 
 /-- Helper: `TightEpochInv` preserved when `states (n+1) = states n` and `hist (n+1) = hist n`. -/
-theorem tightEpochInv_of_eq (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightEpochInv_of_eq [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n : ℕ}
     (hst : (unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la (n + 1)
       = (unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n)
@@ -1114,7 +1113,7 @@ private theorem keepRecent {α : Type} {cap a b : ℕ} {xs : List (ℕ × α)}
   exact hpre
 
 /-- Helper: `stepHanded` preserves `TightEpochInv`. -/
-theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightEpochInv_step_handed [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (hR : 0 < R) (n b : ℕ)
     (ih : TightEpochInv dep lookahead c knobs p la n)
@@ -1555,7 +1554,7 @@ theorem tightEpochInv_step_handed (dep : Deployment H R) (lookahead : ℕ+) (c :
         simp [stepEpochHist, hempty] at he_hist }
 
 /-- Helper: `stepAsked` preserves `TightEpochInv`. -/
-theorem tightEpochInv_step_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightEpochInv_step_asked [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+)
     (n : ℕ) (r : Fin R) (b : ℕ)
     (ih : TightEpochInv dep lookahead c knobs p la n)

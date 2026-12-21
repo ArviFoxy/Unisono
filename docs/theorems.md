@@ -258,11 +258,54 @@ prove the second-moment inequality for the respective read envelopes
 at any fixed block after startup. They allow the bad event and the other
 error terms to be dependent.
 
-`unified_capDevErrSup_longRun_sq_le` also bounds the capture envelope over
-accrued frames under any supported population. It includes the initial
-incomplete windows, the reference extrapolation and rounding. The proof
-relating the controller's selected frames to these envelopes and the
-long-run playback result still use the historical population.
+### Timestamps on played frames
+
+For each covered frame, take the first adjacent sample pair that brackets
+it. At each endpoint add the absolute errors of the two device reads
+used by the controller. The capture error includes extrapolation from
+the retained reference to the sample position. The playback error uses
+the origin computed at that sample's callback, in the speaker host's
+clock. Take the larger endpoint sum and square it. An uncovered frame
+has zero timestamp charge and is accounted for separately as missed audio.
+
+[`unifiedTightSolution_timestamp_longRun_sq_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightOutDevL2.lean)
+bounds the long-run integral of this charge on accrued capture frames,
+for each speaker under any supported law. The denominator is elapsed
+time, with each frame weighted by its capture duration. This is different
+from averaging over successful plays alone.
+
+* [`unified_capDevErrSup_longRun_sq_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevClosedLoop.lean)
+  bounds capture with incomplete initial windows, reference drift and rounding.
+* For a playback block of length `L`, either endpoint can belong to the
+  block. The first sample of such a pair has `L + 1` possible positions.
+  Charging each frame once to the larger endpoint gives at most
+  `(L + 1)(1 + u) + 1` frames, where `u` is the speed bound. After the
+  clock conversion the coverage factor is `exp(κ)(1 + u + (2 + u)/L)`.
+* The [shared evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+  uses `timestampFrameSq = (√captureFrameSq + √playbackFrameSq)²`.
+  The two errors may be dependent. The native RMS display uses floating
+  point and is subject to rounding.
+
+`unifiedTightSolution_playTime_error_split` relates this device term to
+playout time for every played remote frame and for local frames past the
+initial scheduling window. It keeps the sender clock correction error,
+the controller's guard tolerance, clock stretch and sample rounding
+separate. A bound for device reads alone cannot certify synchronization.
+
+### Startup and the silence comparison
+
+Device startup time is `σ Z` with `σ = startupStd` and a standard normal
+draw `Z`. [`earlyStartMean`](../lean/Unisono/Solutions/Adaptive/UnifiedOutputCount.lean)
+integrates the time before capture zero to `σ / √(2π)`. This affects the
+expected number of outputs before capture. Its finite contribution per
+unit time vanishes over a long run.
+
+For at least one speaker, [silence](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean)
+costs between `c.missed × rate × exp(−κ)` and `c.missed × rate × exp(κ)`
+under the supplied law. The [clock-shift calculation](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean)
+uses `δ / σ` for a physical startup shift of `δ` seconds. Each device
+contributes `δ² / (8σ²)` to `gaugeLaplacianInfo`. The complete asymmetry
+lower bound still uses the historical law.
 
 ### Wander and playback roughness
 
@@ -282,8 +325,8 @@ Each endpoint contributes a host and device oscillator. Minkowski's
 inequality allows the endpoints to share a host. The evaluator prints
 the slope caps in ppm per second. Over `R` speakers the sum of squared
 envelopes has expectation at most `R × wanderPairSq`. This replaces a
-fixed allowance in `tightSmoothRoughRate`. The full controller roughness
-comparison still uses the historical law and requires a discontinuity bound.
+fixed allowance in `tightSmoothRoughRate`. The controller roughness
+comparison accepts the supplied law and requires a discontinuity bound.
 
 ### Packet risk at release
 
@@ -353,9 +396,15 @@ defines `unifiedTightSolution` from the
 [shared host step](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean).
 The controller has access to local observations and the public deployment
 contract. Its delivery forecast uses the public population law and estimates link
-conditions from local observations.
-That forecast is a decision input. The actual disturbances come from
-`UnifiedWorld`.
+conditions from local observations. [`speakerPredProbAt_antitone`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
+proves that increasing the deadline cannot increase predicted lateness,
+including when the retry limit is zero. The synchronization spread proof
+uses this result directly. Forecast accuracy remains a separate question.
+
+[`unifiedTightSolution_unifiedCompared`](../lean/Unisono/Solutions/Adaptive/UnifiedTightMeasurable.lean)
+checks admissibility under the supplied law. The missed-audio comparison
+uses bounds on the mute and discontinuity rates inside the RTT gate.
+Those rate bounds remain obligations for a complete cost estimate.
 
 The [native evaluator](../lean/UnifiedEval.lean) instantiates computational
 kernels with `Float`. Proofs use real arithmetic. The evaluator uses one

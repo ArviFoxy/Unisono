@@ -4,9 +4,6 @@ public import Unisono.Solutions.Adaptive.CodedActions
 public import Unisono.Solutions.Adaptive.CodedEvents
 public import Unisono.Solutions.Adaptive.UnifiedAlgKernel
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # The Unified Tight Coded Solution on `UnifiedWorld` (`UnifiedTightAlgorithm`)
@@ -17,7 +14,7 @@ The controller uses `UnifiedAlgKernel` at `ℝ`. The evaluator runs the same ker
 * **`unifiedTightSolution`** takes the public population law `WorldPrior ℝ`, the deployment,
   lookahead, six objective weights and `TightKnobs ℝ`. It acts on host observations.
   Realized scores, disturbance parameters and future events are hidden.
-  The proofs below instantiate the controller with `ProofPrior.law`.
+  The same law is used for the controller and all physical clock bounds.
 * **`unifiedTightSolution_carriesFrames`:** sends coded audio symbols strictly on sender-incident
   links (`h = dep.sender ∨ dst = dep.sender`).
 * **`playSampleStep_props` & `unifiedTightSolution_withinStep`:** every continuous step satisfies
@@ -39,6 +36,8 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
 
 theorem ceilSlots_eq (x : ℝ) : ceilSlots x = ⌈x⌉₊ := by
   change (if decide ((⌊x⌋₊ : ℝ) < x) then ⌊x⌋₊ + 1 else ⌊x⌋₊) = _
@@ -159,7 +158,7 @@ theorem exp_maxClockLogRate_lt_physRateBoundK :
     exact inv_anti₀ (by norm_num) h1
   exact lt_of_le_of_lt h2 (by norm_num)
 
-theorem unifiedWorld_clock_sub_lt_phys [DecidableEq H] (dep : Deployment H R)
+theorem unifiedWorld_clock_sub_lt_phys [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (p : UnifiedSpace H R) (h : H) {t₁ t₂ : Time} (h12 : t₁ < t₂) :
     ((unifiedWorld dep p).clock h).read t₂ - ((unifiedWorld dep p).clock h).read t₁
       < (physRateBoundK : ℝ) * (t₂ - t₁) := by
@@ -298,6 +297,8 @@ private theorem gateOutbound_mem {p : DerivedParams ℝ} {capBlock : ℕ} {now :
   rcases hgen log [] cands hc with h0 | h1
   · simp at h0
   · exact h1
+
+variable [pop : WorldPrior ℝ]
 
 /-- Only `cfg.sender` ever emits coded audio symbols in `stepHost`. -/
 theorem stepHost_symbol_sender (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
@@ -569,6 +570,8 @@ private theorem foldPlayStep_first {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u)
         · cases hnil
       · omega
 
+variable [pop : WorldPrior ℝ]
+
 def runTightHost (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (view : List (AlgEvent H R ℝ)) : AlgState H R ℝ :=
   (runHostStep cfg p h view).1
@@ -680,6 +683,7 @@ private theorem tLastAt_eq_of_no_asked (dep : Deployment H R) (lookahead : ℕ+)
       rw [tLastAt_succ_of_ne dep lookahead c knobs w la r n (hno n hn (Nat.lt_succ_self n)),
         ih fun j hj hjn => hno j hj (by omega)]
 
+omit pop in
 private theorem foldPlayStep_false (u : ℝ) (ctrl : Playout ℝ) (init : Option (ℕ × ℝ)) (ks : List ℕ) :
     foldPlayStep u ctrl (fun _ _ => false) (fun _ => 0) (init, []) ks = (init, []) := by
   induction ks with
@@ -695,6 +699,7 @@ private theorem foldPlayStep_false (u : ℝ) (ctrl : Playout ℝ) (init : Option
             simp only [Bool.false_eq_true, ↓reduceIte]; split_ifs <;> rfl
       rw [hstep]; exact ih
 
+omit pop in
 private theorem foldl_playSampleStep_eq (u : ℝ) (ctrl : Playout ℝ)
     (g₁ g₂ : ℕ → ℝ → Bool) (t₁ t₂ : ℕ → ℝ) (init : Option (ℕ × ℝ) × List (ℕ × ℝ)) (outs : List ℕ)
     (hg : ∀ k x, g₁ k x = g₂ k x) (ht : ∀ k, t₁ k = t₂ k) :
@@ -969,6 +974,7 @@ theorem unifiedTightSolution_withinStep (dep : Deployment H R) (lookahead : ℕ+
   fun r _ _ _ hx hy _ _ =>
     unifiedTightSolution_adj_step dep lookahead c knobs hu0 w la r hx hy
 
+omit pop in
 private theorem foldPlayStep_strictMono {u : ℝ} {ctrl : Playout ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ) (start : ℕ) :
     ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
@@ -1197,6 +1203,8 @@ variable [DecidableEq H]
 private def tSendCost (cfg : AlgConfig H R ℝ) (o : Option (ℕ × ℕ)) : ℕ :=
   if o.isSome then cfg.capBlock else 0
 
+variable [pop : WorldPrior ℝ]
+
 private def tRunSendsStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (acc : AlgState H R ℝ × List (ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
     (e : AlgEvent H R ℝ) :
@@ -1232,6 +1240,7 @@ private def tLaneSends (cfg : AlgConfig H R ℝ) (l : AlgLane) (j : H)
   (G.filter fun x => decide (laneOfMsg x.2.2.1 x.2.2.2 = l ∧ x.2.1 = j)).map fun x =>
     (x.1, tSendCost cfg x.2.2.2)
 
+omit pop in
 private theorem foldl_add_snd_eq_sum (xs : List (ℝ × ℕ)) (init : ℕ) :
     xs.foldl (fun s y => s + y.2) init = init + (xs.map Prod.snd).sum := by
   induction xs generalizing init with
@@ -1240,6 +1249,7 @@ private theorem foldl_add_snd_eq_sum (xs : List (ℝ × ℕ)) (init : ℕ) :
       simp only [List.foldl_cons, List.map_cons, List.sum_cons, ih]
       omega
 
+omit pop in
 private theorem gateOutbound_fits (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (now : ℝ)
     (log : List ((AlgLane × H) × List (ℝ × ℕ)))
     (G : List (ℝ × H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
@@ -1549,6 +1559,7 @@ private theorem tSent_forall₂_runSends (dep : Deployment H R) (lookahead : ℕ
         · exact ih
         · obtain ⟨x, -, rfl⟩ := List.mem_map.1 hs; simpa using hh
 
+omit pop in
 private theorem sum_filter_algLanes {α : Type} (lane : α → AlgLane) (f : α → ℕ)
     (q : α → Bool) (xs : List α) :
     ((xs.filter q).map f).sum
@@ -1569,7 +1580,7 @@ private theorem sum_filter_algLanes {α : Type} (lane : α → AlgLane) (f : α 
 /-- **Deterministic per-link network budget (`unifiedTightSolution_withinBudget`):** on **every**
 outcome `p : UnifiedSpace H R` of `UnifiedWorld`, every directed link carries at most
 `(dep.messages, dep.frames)` per true-time second. -/
-theorem unifiedTightSolution_withinBudget (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem unifiedTightSolution_withinBudget [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) :
     (unifiedTightSolution dep lookahead c knobs).WithinBudget
       (unifiedWorld dep p) la dep.messages dep.frames := by

@@ -5,9 +5,6 @@ public import Unisono.Solutions.Adaptive.UnifiedTightAlgorithm
 public import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightMissed
 public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Tight Non-Zeno Progress, Guard Extraction, Lockstep Resume & Synced Playout Bounds
@@ -43,6 +40,8 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
 
 /-! ## Section 1: Parametric knob validity and tick positivity -/
 
@@ -128,6 +127,7 @@ end KnobsAndTick
 /-! ## Section 2: Timer spacing, consecutive timer gap, and `NonZeno` progress -/
 
 section TimerSpacingAndNonZeno
+variable [pop : WorldPrior ℝ]
 
 variable [DecidableEq H]
 
@@ -350,6 +350,7 @@ private theorem tTimerInv_handle (dep : Deployment H R) (lookahead : ℕ+) (c : 
     · rw [List.countP_append, hnew_cnt, Nat.add_zero]
       exact Nat.eq_zero_of_le_zero (hsub.countP_le.trans (hemp_cnt hv).le)
 
+omit pop in
 private theorem sendAll_views {Msg : Type} (w : World H R) (h : H) (t : Time)
     (held : Finset ℕ) :
     ∀ (sends : List (H × Msg × CodedSend)) (st : CodedState H R Msg),
@@ -357,6 +358,7 @@ private theorem sendAll_views {Msg : Type} (w : World H R) (h : H) (t : Time)
   | [], _ => rfl
   | _ :: l, _ => sendAll_views w h t held l _
 
+omit pop in
 private theorem handle_timers_views {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R)
     (la : ℕ+) (st : CodedState H R Msg) (h : H) (t : Time)
     (obs : Observation H R (Msg × CodedSend)) :
@@ -438,7 +440,7 @@ theorem unifiedTightSolution_timerEvents_pairwise (dep : Deployment H R) (lookah
 
 section PopulationHandovers
 set_option linter.concreteInstances false
-variable [population : WorldPrior ℝ] [TimingSupport population]
+variable [TimingSupport pop]
 
 /-- Unbounded capture handovers on every regular outcome of `UnifiedWorld`. -/
 theorem unifiedWorld_capture_unbounded_tight (dep : Deployment H R) (p : UnifiedSpace H R)
@@ -481,7 +483,7 @@ theorem unifiedWorld_capture_unbounded_tight (dep : Deployment H R) (p : Unified
 end PopulationHandovers
 
 /-- Unbounded playback requests on every regular outcome of `UnifiedWorld`. -/
-theorem unifiedWorld_asked_unbounded_tight (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem unifiedWorld_asked_unbounded_tight [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) (T : Time) : ∃ b, T < ((unifiedWorld dep p).speaker r).asked b := by
   have hreg := extractRegular p.1 p.2
   have hcont := PathSample.continuous_devLogRateAt _ _ hreg dep (some (dep.device r))
@@ -527,7 +529,7 @@ theorem unifiedWorld_asked_unbounded_tight (dep : Deployment H R) (p : UnifiedSp
 /-- **Deterministic non-Zeno progress (`unifiedTightSolution_nonZeno`):** for any finite host set
 `H`, positive `knobs.syncUpdatePeriod`, and **every** outcome `p : UnifiedSpace H R` of
 `UnifiedWorld`, the run of `unifiedTightSolution` passes every true time `T`. -/
-theorem unifiedTightSolution_nonZeno [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_nonZeno [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod)
     (p : UnifiedSpace H R) (la : ℕ+) (T : Time) :
     ∃ n, T < (unifiedTightSolution dep lookahead c knobs).eventTime
@@ -872,7 +874,7 @@ private theorem stepAsked_foldl_eq_foldPlayStep (u : ℝ) (ctrl : Playout ℝ) (
 
 /-- Any `(k, x)` emitted by `stepAsked` guarantees `syncIsFresh`, `fenceOk`, `st.capRef = some _`,
 and `stepAskedGuard ... k x = true`. -/
-theorem stepAsked_mem_plays_guard (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+theorem stepAsked_mem_plays_guard [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (outs : List ℕ) (rep : ℝ) {k : ℕ} {x : ℝ}
     (hmem : (k, x) ∈ (stepAsked cfg p h st now r outs rep).plays) :
     let orig1 := stepAskedOrig1 cfg p st now r outs rep
@@ -1029,7 +1031,7 @@ whenever `unifiedTightSolution` emits `plays r k = some x`, there exist the exac
 and block `b` (`k ∈ block b`, `asked b < out k`) at which `syncIsFresh`, `pongFence`, `capRef`,
 `candPlayableK`, `0 ≤ latX ≤ maxLat + lqrClampDur`, and the buffer-depth sanity guard
 `ref - x ≤ (maxLat + lqrClampDur + capBufDur) * rate` ALL hold! -/
-theorem unifiedTightSolution_plays_guard (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem unifiedTightSolution_plays_guard [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) {w : World H R} (hwh : w.host = dep.host) (r : Fin R) {k : ℕ} {x : ℝ}
     (hx : (unifiedTightSolution dep lookahead c knobs).plays w lookahead r k = some x) :
     let σ := unifiedTightSolution dep lookahead c knobs

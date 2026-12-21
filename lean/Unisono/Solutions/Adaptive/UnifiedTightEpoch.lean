@@ -2,9 +2,6 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightEpochCore
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Coordinated Frame-Boundary Level Epoch Invariant & `playTime` Decomposition (`UnifiedTightEpoch`)
@@ -30,7 +27,11 @@ open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds)
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 section TightEpochCompletion
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 open scoped Classical
 variable [DecidableEq H]
@@ -1444,7 +1445,7 @@ variable [DecidableEq H]
 /-- Step-independent canonical epoch active for frame `n` on world `w`: evaluated at the first
 step `m` where `tightEpochHist m ≠ []` and `n < handedNext m * capBlock` (and proved below to be
 independent of `m` for ALL steps satisfying those two conditions!). -/
-def canonicalEpochAt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
+def canonicalEpochAt [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (w : World H R) (la : ℕ+) (n : ℕ) : Option (TightEpoch R) :=
   if h : ∃ m, tightEpochHist dep lookahead c knobs w la m ≠ []
       ∧ n < ((unifiedTightSolution dep lookahead c knobs).states w la m).handedNext
@@ -1455,7 +1456,7 @@ def canonicalEpochAt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (kn
 /-- One-step monotonicity of `handedNext` and `tightEpochHist`: `handedNext n ≤ handedNext (n+1)`,
 and `tightEpochHist (n+1)` is either `tightEpochHist n` or `tightEpochHist n ++ [eNew]` with
 `eNew.sw = handedNext n * capBlock` whenever `tightEpochHist n ≠ []`. -/
-private theorem tightEpochHist_step_cases (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+private theorem tightEpochHist_step_cases [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (hR : 0 < R) (n : ℕ) :
     let σ := unifiedTightSolution dep lookahead c knobs
@@ -1575,7 +1576,7 @@ private theorem tightEpochHist_step_cases (dep : Deployment H R) (lookahead : �
 
 /-- Once `tightEpochHist m₁ ≠ []` and `n < handedNext m₁ * capBlock`, the lookup at frame `n` is
 invariant for ALL later steps `m₂ ≥ m₁`! -/
-theorem tightEpochHist_lookup_mono (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightEpochHist_lookup_mono [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (hR : 0 < R) {m₁ m₂ n : ℕ} (hle : m₁ ≤ m₂)
     (hne : tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la m₁ ≠ [])
@@ -1602,7 +1603,7 @@ theorem tightEpochHist_lookup_mono (dep : Deployment H R) (lookahead : ℕ+) (c 
 
 /-- **Step-independence of `canonicalEpochAt`:** for ANY step `m` with `tightEpochHist m ≠ []` and
 `n < handedNext m * capBlock`, `canonicalEpochAt ... n = epochListLookupOpt (tightEpochHist m) n`! -/
-theorem canonicalEpochAt_eq_of_step (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem canonicalEpochAt_eq_of_step [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (hR : 0 < R) {m n : ℕ}
     (hne : tightEpochHist dep lookahead c knobs (unifiedWorld dep p) la m ≠ [])
@@ -1622,7 +1623,7 @@ theorem canonicalEpochAt_eq_of_step (dep : Deployment H R) (lookahead : ℕ+) (c
 
 /-- Every remote speaker's host has non-empty `levels` whenever `unifiedTightSolution` plays a
 sample (zero startup transient for remote speakers!). -/
-theorem unifiedTightSolution_remote_levels_nonempty_of_plays (dep : Deployment H R)
+theorem unifiedTightSolution_remote_levels_nonempty_of_plays [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (hR : 0 < R) (r : Fin R) (hrem : dep.host r ≠ dep.sender)
     {b m : ℕ}
@@ -1647,7 +1648,7 @@ theorem unifiedTightSolution_remote_levels_nonempty_of_plays (dep : Deployment H
 /-- The sender chooses a schedule by the handover with zero-based index
 tightStartupBlocks on every path, even without any probe replies.
 It can take longer for receivers to learn that schedule. -/
-theorem unifiedTightSolution_sender_schedule (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem unifiedTightSolution_sender_schedule [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (hR : 0 < R) (m : ℕ)
     (h : tightStartupBlocks dep knobs <
@@ -1660,7 +1661,7 @@ theorem unifiedTightSolution_sender_schedule (dep : Deployment H R) (lookahead :
 
 /-- From the first frame of the timeout block, holding a frame suffices
 to know the sender has chosen a schedule, even across hosts. -/
-theorem unifiedTightSolution_sender_schedule_of_held (dep : Deployment H R)
+theorem unifiedTightSolution_sender_schedule_of_held [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (hR : 0 < R) (h : H) {m q : ℕ}
     (hheld : q ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p)
@@ -1677,7 +1678,7 @@ theorem unifiedTightSolution_sender_schedule_of_held (dep : Deployment H R)
 for any played sample `(k, x)` where the speaker host has non-empty `levels` at its asked step `m`,
 its guard level `lvlX(x)` equals `e.lv r` for `canonicalEpochAt ... ⌊x⌋₊ = some e` with
 `GoodEpoch dep lookahead c knobs p e`! -/
-theorem unifiedTightSolution_played_lvlX_eq_canonical (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_played_lvlX_eq_canonical [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     (hR : 0 < R) (r : Fin R) {m : ℕ} {x : ℝ}
     (hx0 : 0 ≤ x)
@@ -1725,7 +1726,7 @@ private theorem floor_mem_held_of_playable {la : ℕ+} {held : Finset ℕ} {x : 
 
 /-- Helper: extract `0 ≤ x` and `⌊x⌋₊ ∈ (σ.states w la m).held (dep.host r)` directly from
 `plays r k = some x` at its asked step `m`. -/
-private theorem unifiedTightSolution_plays_floor_mem_held (dep : Deployment H R) (lookahead : ℕ+)
+private theorem unifiedTightSolution_plays_floor_mem_held [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (hwh : w.host = dep.host) (r : Fin R)
     {k b m : ℕ} {x : ℝ}
     (hk_blk : k ∈ (w.speaker r).block b)
@@ -1825,7 +1826,7 @@ whose covering endpoints lie beyond the initial scheduling window.
 3. Any endpoint clock/device bounds `(eSync, eDevR, eDevS)` directly bound
    `|t - (w.source.capture n + e.lv r)| ≤ exp κ * (eSync + eDevR + eDevS + lqrGateFrac * syncErrGate
      + (exp κ - 1) * e.lv r) + exp κ / dep.rate`! -/
-theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_playTime_sub_canonical_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     (hR : 0 < R) (r : Fin R) {n : ℕ} {t : Time}
     (hpt : (unifiedWorld dep p).playTime
@@ -1848,6 +1849,8 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
       ∧ σ.plays w lookahead r k = some x
       ∧ k ∈ (w.speaker r).block b
       ∧ (σ.states w lookahead m).askedNext r = b
+      ∧ earliest ((σ.states w lookahead m).toState.key w)
+          (σ.states w lookahead m).toState.due = some (.asked r b)
       ∧ (w.speaker r).asked b < (w.speaker r).out k
       ∧ 0 ≤ x ∧ |(n : ℝ) - x| < 2
       ∧ b_c < (σ.states w lookahead m).handedNext
@@ -2002,6 +2005,8 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
         (hpk' : σ.plays w lookahead r k' = some x')
         (hk'_blk : k' ∈ (w.speaker r).block b')
         (hnext' : (σ.states w lookahead m').askedNext r = b')
+        (hevent : earliest ((σ.states w lookahead m').toState.key w)
+          (σ.states w lookahead m').toState.due = some (.asked r b'))
         (hx'_nn : 0 ≤ x') (hdist' : |(n : ℝ) - x'| < 2)
         (hcr' : (tightHostStateAt dep lookahead c knobs w lookahead (dep.host r) m').capRef
           = some (ref', refRead', tgt'))
@@ -2032,6 +2037,8 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
           ∧ σ.plays w lookahead r k = some x
           ∧ k ∈ (w.speaker r).block b
           ∧ (σ.states w lookahead m).askedNext r = b
+          ∧ earliest ((σ.states w lookahead m).toState.key w)
+              (σ.states w lookahead m).toState.due = some (.asked r b)
           ∧ (w.speaker r).asked b < (w.speaker r).out k
           ∧ 0 ≤ x ∧ |(n : ℝ) - x| < 2
           ∧ b_c < (σ.states w lookahead m).handedNext
@@ -2057,7 +2064,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
                       * (eSync + eDevR + eDevS + eLqr
                         + (Real.exp maxClockLogRate - 1) * e'.lv r)
                     + Real.exp maxClockLogRate / dep.rate := by
-      intro k' b' m' ref' x' refRead' tgt' hpk' hk'_blk hnext' hx'_nn hdist' hcr' hfr' hgd' hlvl' ht_cl hk'_or
+      intro k' b' m' ref' x' refRead' tgt' hpk' hk'_blk hnext' hevent hx'_nn hdist' hcr' hfr' hgd' hlvl' ht_cl hk'_or
       have halt' : (w.speaker r).asked b' < (w.speaker r).out k' :=
         (σ.toUncoded lookahead).asked_lt_out_of_plays w lookahead hk'_blk
           (by rw [σ.toUncoded_plays_eq]; exact hpk')
@@ -2096,7 +2103,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
           rw [ite_eq_right hlt']; simp only [hd', Bool.false_eq_true, ↓reduceIte] at hlqr_raw; exact hlqr_raw
       refine ⟨e, k0, k', b', m', bc, x', tgt', hcan_n, hgood_e, helv_bounds.1, helv_bounds.2,
         Nat.find_spec hcov, fun j hj => Nat.find_min hcov hj, hk'_or, ht_cl,
-        hpk', hk'_blk, hnext', halt', hx'_nn, hdist', hbc_lt, hcr', hfr', hdepth, hlqr,
+        hpk', hk'_blk, hnext', hevent, halt', hx'_nn, hdist', hbc_lt, hcr', hfr', hdepth, hlqr,
         fun eSync eDevR eDevS eLqr hsy hcp hlq => ?_⟩
       have hend := synced_endpoint_sub_capture_le (κ := maxClockLogRate) (by unfold maxClockLogRate; norm_num)
         (fun a b hab => (unifiedWorld_clock_sub_bounds dep p dep.sender hab).1)
@@ -2117,7 +2124,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
           exact hex_eq
         rw [hcan_x] at h1; injection h1
       subst hex_e
-      exact hpack hxk0 hk0_blk hnext0 hx0_nn (by rw [abs_lt]; constructor <;> linarith)
+      exact hpack hxk0 hk0_blk hnext0 he0 hx0_nn (by rw [abs_lt]; constructor <;> linarith)
         hcr0 hfresh0 hguard0 hlvl_x ht_close_k0 (Or.inl rfl)
     · have hey_e : ey = e := by
         have h1 : canonicalEpochAt dep lookahead c knobs w lookahead ⌊y0⌋₊ = some e := by
@@ -2125,7 +2132,7 @@ theorem unifiedTightSolution_playTime_sub_canonical_le (dep : Deployment H R) (l
           exact hey_eq
         rw [hcan_y] at h1; injection h1
       subst hey_e
-      exact hpack hyk0 hk1_blk hnext1 hy0_nn (by rw [abs_lt]; constructor <;> linarith)
+      exact hpack hyk0 hk1_blk hnext1 he1 hy0_nn (by rw [abs_lt]; constructor <;> linarith)
         hcr1 hfresh1 hguard1 hlvl_y ht_close_k1 (Or.inr rfl)
   · rw [dite_eq_right hcov] at hpt; cases hpt
 

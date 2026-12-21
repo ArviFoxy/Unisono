@@ -121,6 +121,13 @@ to bound drift over the report window, regardless of the band time scales.
 The [roughness bound](theorems.md#wander-and-playback-roughness) uses both
 time distributions because the rate of change depends on them.
 
+Each playback device starts at `startupStd × Z` seconds for a fresh
+standard normal `Z`. The start time persists when disturbances switch.
+The [startup calculation](theorems.md#startup-and-the-silence-comparison)
+uses the same spread for the expected early output count and for scaling
+the clock-shift coordinate. The [frame calculation](theorems.md#timestamps-on-played-frames)
+uses the actual callbacks and capture references chosen by the controller.
+
 Each device draws its report correlation time from `reportTime` and
 its hardware grid step from `quantization`. A host switch redraws the
 report scale from `report` and the modulation strength using

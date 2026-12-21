@@ -5,16 +5,13 @@ public import Unisono.Solutions.Adaptive.UnifiedFullPriorCoxTail
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
 public import Unisono.Solutions.Adaptive.UnifiedOutputCount
 public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Core Probabilistic Infrastructure, LQR Lyapunov, Roughness & Renewal-Cox Bridge (`UnifiedTightProbCore`)
 
-This file relates playback, roughness and renewal events under `ProofPrior.law`.
-The deployment, lookahead, six objective weights and algorithm knobs remain symbolic.
-These estimates do not establish an end-to-end optimality gap.
+Frame counts and the roughness estimate use the supplied law. The roughness
+estimate requires a separate bound on the discontinuity rate. The renewal
+lemma states its own load hypotheses.
 
 1. **Section 1 (`LqrLyapunov`):**
    - `playSampleStep_track_ball`: contracting-ball Lyapunov invariant for the speed-bounded
@@ -30,12 +27,11 @@ These estimates do not establish an end-to-end optimality gap.
      startup transients cleanly).
    - `longRun_accruedOutputs_le_of_tail_uniform`: converts any tail-uniform (`k ≥ K₀`) bounded
      per-sample expectation bound into an unconditional `longRun` `accruedOutputs` bound (handling
-     Gaussian `devStartTime` via `M → ∞` with zero extra constant!).
+     the extra samples before time zero as an integrable startup charge).
 3. **Section 3 (`UnifiedTightRoughness`):**
-   - `tightSmoothRoughRate`: 100% symbolic parametric smooth roughness rate using the `120×`
-     sharper interior vs. block-boundary `paceChangeSq` split from `UnifiedTightDelivery`.
-   - `unifiedTightSolution_longRun_roughness_le`: unconditional full-prior `longRun` roughness
-     bound over `unifiedMeasure`.
+   - `tightSmoothRoughRate` accounts for interior samples and block boundaries separately.
+   - `unifiedTightSolution_longRun_roughness_le`: roughness bound in terms of the
+     discontinuity rate over `unifiedMeasure`.
 4. **Section 4 (`SwitchedCoxRenewalChebyshev`):**
    - `switchedCox_backlog_gt_renewal_noLoad_le`: combines `switchedCox_backlog_gt_renewal_le`
      (`cTilt = 2`) with `switchedCox_backlog_gt_dyadic_noLoad_le` on the carryover term
@@ -49,13 +45,14 @@ These estimates do not establish an end-to-end optimality gap.
 namespace Unisono.Solutions.Tight
 
 open MeasureTheory ProbabilityTheory Filter Topology
-open scoped ENNReal NNReal
+open scoped ENNReal NNReal Real
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel (meanEarlyStart)
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Spec.Processes (Cells cellsLaw pausedPath backlog)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le longRun_le_of_nat_bound unifiedWorld_outCount_le lintegral_neg_devStartTime_le unifiedWorld_capture_sub_bounds unifiedWorld_capture_lt_bound unifiedWorld_out_lt_bound unifiedJumpRoughCap unifiedJumpRoughCap_nonneg maxDevWanderLipSq maxDevWanderLipSq_nonneg lintegral_maxDevWanderLipSq_le switchedCox_backlog_gt_dyadic_noLoad_le)
+open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le longRun_le_of_nat_bound unifiedWorld_outCount_le earlyStartMean outputEnvelope_average_le outputIntercept unifiedWorld_capture_sub_bounds unifiedWorld_capture_lt_bound unifiedWorld_out_lt_bound unifiedJumpRoughCap unifiedJumpRoughCap_nonneg maxDevWanderLipSq maxDevWanderLipSq_nonneg lintegral_maxDevWanderLipSq_le switchedCox_backlog_gt_dyadic_noLoad_le)
 
 variable {H : Type} {R : ℕ}
 
@@ -226,6 +223,9 @@ theorem longRun_unifiedMeasure_le_of_cond_nat_bound
     _ = (∫⁻ θ, A θ ∂hyperMeasure) * (N : ℝ≥0∞) + ∫⁻ θ, B θ ∂hyperMeasure := by
           rw [lintegral_mul_const _ hA_m]
 
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 /-- **Tail-uniform `longRun` `accruedFrames` lemma (`longRun_accruedFrames_le_of_tail_uniform`):**
 any per-frame cost `f p n ≤ C_cap < ⊤` with uniform expectation `∫⁻ p, f p n ≤ q` for all `n ≥ N₀`
 has unconditional `longRun` accrued expectation `≤ q * ofReal (exp (2 * maxClockLogRate))`,
@@ -380,8 +380,8 @@ theorem longRun_accruedFrames_le_of_tail_uniform [DecidableEq H] (dep : Deployme
 /-- **Tail-uniform `longRun` `accruedOutputs` lemma (`longRun_accruedOutputs_le_of_tail_uniform`):**
 any bounded per-sample cost `f p r k ≤ C_cap < ⊤` with uniform expectation `∫⁻ p, f p r k ≤ q`
 for all `r` and all `k ≥ K₀` has unconditional `longRun` accrued expectation
-`≤ q * ofReal (dep.rate * exp maxClockLogRate)`. Handles Gaussian `devStartTime` via a cutoff
-`M → ∞` with zero extra constant and zero correlation assumptions! -/
+`≤ q * ofReal (dep.rate * exp maxClockLogRate)`. The contribution of an early start is
+bounded before taking the expectation, even if the charges depend on the start time. -/
 theorem longRun_accruedOutputs_le_of_tail_uniform [DecidableEq H] (dep : Deployment H R)
     {f : UnifiedSpace H R → Fin R → ℕ → ℝ≥0∞} (hf_m : ∀ r k, Measurable fun p => f p r k)
     {C_cap q : ℝ≥0∞} (hC : C_cap ≠ ⊤) (hcap : ∀ p r k, f p r k ≤ C_cap)
@@ -413,317 +413,138 @@ theorem longRun_accruedOutputs_le_of_tail_uniform [DecidableEq H] (dep : Deploym
       · exact False.elim (h2 (lt_of_lt_of_le h1 h12))
       · exact zero_le
       · exact le_rfl
-  -- Step 1: For EVERY `M > 0`, prove `longRun ≤ q * rOut + C_cap * rOut * ofReal (10 / M)`.
-  have hbound_M : ∀ M : ℝ, 0 < M →
-      longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedOutputs (f p) T ∂unifiedMeasure)
-        ≤ q * ENNReal.ofReal rOut + C_cap * ENNReal.ofReal rOut * ENNReal.ofReal (10 / M) := by
-    intro M hM
-    set tailM : ℝ≥0∞ := C_cap * ENNReal.ofReal rOut * ENNReal.ofReal (10 / M)
-    set Cconst : ℝ≥0∞ :=
-      (K₀ : ℝ≥0∞) * C_cap + ENNReal.ofReal (rOut * (M + 1) + 2) * q
-        + C_cap * ENNReal.ofReal (11 * rOut + 1)
-    have hCconst_top : Cconst ≠ ⊤ := by
-      dsimp only [Cconst]
-      refine ENNReal.add_ne_top.mpr ⟨ENNReal.add_ne_top.mpr
-        ⟨ENNReal.mul_ne_top (ENNReal.natCast_ne_top _) hC,
-          ENNReal.mul_ne_top ENNReal.ofReal_ne_top hq_top⟩,
-        ENNReal.mul_ne_top hC ENNReal.ofReal_ne_top⟩
-    refine longRun_le_of_nat_bound hmono hCconst_top fun N => ?_
-    set K : ℕ := ⌈rOut * ((N : ℝ) + 1 + M)⌉₊ + 1
-    have hK_le : (K : ℝ≥0∞)
-        ≤ ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut * (M + 1) + 2) := by
-      have hK_real : (K : ℝ) ≤ rOut * (N : ℝ) + (rOut * (M + 1) + 2) := by
-        have hc := Nat.ceil_lt_add_one
-          (mul_nonneg hrOut_pos.le (by positivity : (0 : ℝ) ≤ (N : ℝ) + 1 + M))
-        dsimp only [K]; push_cast; linarith
-      calc (K : ℝ≥0∞) = ENNReal.ofReal (K : ℝ) := (ENNReal.ofReal_natCast K).symm
-        _ ≤ ENNReal.ofReal (rOut * (N : ℝ) + (rOut * (M + 1) + 2)) :=
-              ENNReal.ofReal_le_ofReal hK_real
-        _ = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut * (M + 1) + 2) := by
-              rw [ENNReal.ofReal_add (by positivity) (by positivity),
-                ENNReal.ofReal_mul hrOut_pos.le, ENNReal.ofReal_natCast]
-    have hper : ∀ r : Fin R,
-        ∃ U : UnifiedSpace H R → ℝ≥0∞,
-          Measurable U
-          ∧ (∀ p, (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
-                then f p r k else 0) ≤ U p)
-          ∧ ∫⁻ p, U p ∂unifiedMeasure
-              ≤ (q * ENNReal.ofReal rOut + tailM) * (N : ℝ≥0∞) + Cconst := fun r => by
-      set S_big : Set (UnifiedSpace H R) :=
-        {p | M < -PathSample.devStartTime (extractDyn p.2) (dep.device r)}
-      have hS_meas : MeasurableSet S_big := by
-        have hm : Measurable fun p : UnifiedSpace H R =>
-            -PathSample.devStartTime (extractDyn p.2) (dep.device r) := by
-          change Measurable fun p : UnifiedSpace H R => -((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r)))
-          fun_prop
-        exact measurableSet_lt measurable_const hm
-      set U : UnifiedSpace H R → ℝ≥0∞ := fun p =>
-        (∑ k ∈ Finset.range K, if k < K₀ then C_cap else f p r k)
-          + S_big.indicator (fun p => C_cap * ENNReal.ofReal (rOut * ((N : ℝ) + 1
-              + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) + 1)) p
-      have hterm1_m : Measurable fun p : UnifiedSpace H R =>
-          ∑ k ∈ Finset.range K, if k < K₀ then C_cap else f p r k :=
-        Finset.measurable_sum _ fun k _ => by
-          by_cases h : k < K₀
-          · simp only [h, ↓reduceIte]; exact measurable_const
-          · simp only [h, ↓reduceIte]; exact hf_m r k
-      have hU_m : Measurable U := by
-        refine hterm1_m.add (Measurable.indicator ?_ hS_meas)
-        change Measurable fun p : UnifiedSpace H R =>
-          C_cap * ENNReal.ofReal (rOut * ((N : ℝ) + 1
-            + max 0 (-((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r))))) + 1)
-        fun_prop
-      have hpt : ∀ p : UnifiedSpace H R,
-          (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
-            then f p r k else 0) ≤ U p := by
-        intro p
-        dsimp only [U]
-        by_cases hbig : p ∈ S_big
-        · refine le_trans ?_ (le_add_left le_rfl)
-          rw [Set.indicator_of_mem hbig]
-          calc ∑' k : ℕ, (if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
-                  then f p r k else 0)
-              ≤ ∑' k : ℕ, C_cap * (if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
-                  then (1 : ℝ≥0∞) else 0) :=
-                  tsum_le_tsum fun k => by split_ifs <;> simp [hcap p r k]
-            _ = C_cap * ∑' k : ℕ, (if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
-                  then (1 : ℝ≥0∞) else 0) := ENNReal.tsum_mul_left
-            _ ≤ C_cap * ENNReal.ofReal (rOut * ((N : ℝ) + 1
-                  + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) + 1) := by
-                  gcongr; exact unifiedWorld_outCount_le dep p r (by positivity)
-        · refine le_trans ?_ le_self_add
-          have hleM : -PathSample.devStartTime (extractDyn p.2) (dep.device r) ≤ M :=
-            not_lt.mp hbig
-          have hsupp : ∀ k : ℕ, k ∉ Finset.range K →
-              (if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1 then f p r k else 0) = 0 := by
-            intro k hk
-            rw [Finset.mem_range, not_lt] at hk
-            have hge : ¬ ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1 := fun hlt => by
-              have hbd := unifiedWorld_out_lt_bound dep p r hlt
-              have hK1 : rOut * ((N : ℝ) + 1 + M) ≤ (K : ℝ) := by
-                have := Nat.le_ceil (rOut * ((N : ℝ) + 1 + M))
-                have h2 : (⌈rOut * ((N : ℝ) + 1 + M)⌉₊ : ℝ) ≤ (K : ℝ) := by
-                  dsimp only [K]; exact_mod_cast Nat.le_succ ⌈rOut * ((N : ℝ) + 1 + M)⌉₊
-                exact this.trans h2
-              have hKn : (K : ℝ) ≤ (k : ℝ) := Nat.cast_le.mpr hk
-              have hsub : (N : ℝ) + 1 - PathSample.devStartTime (extractDyn p.2) (dep.device r)
-                  ≤ (N : ℝ) + 1 + M := by linarith
-              have hmul := mul_le_mul_of_nonneg_left hsub hrOut_pos.le
-              linarith
-            simp [hge]
-          rw [tsum_eq_sum hsupp]
-          refine Finset.sum_le_sum fun k _ => ?_
-          split_ifs
-          · exact hcap p r k
-          · exact le_rfl
-          · exact zero_le
-          · exact zero_le
-      have hbig_prob : unifiedMeasure S_big ≤ ENNReal.ofReal (10 / M) := by
-        have hsub : S_big ⊆ {p : UnifiedSpace H R |
-            ENNReal.ofReal M ≤ ENNReal.ofReal
-              (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)))} := fun p hp =>
-          ENNReal.ofReal_le_ofReal (le_trans (le_of_lt hp) (le_max_right _ _))
-        have hm_pos : Measurable fun p : UnifiedSpace H R =>
-            ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) := by
-          change Measurable fun p : UnifiedSpace H R =>
-            ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r)))))
-          fun_prop
-        have hmk := mul_meas_ge_le_lintegral₀ (μ := unifiedMeasure) hm_pos.aemeasurable
-          (ENNReal.ofReal M)
-        have hint_neg : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
-            (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) ∂unifiedMeasure
-            ≤ ENNReal.ofReal 10 := by
-          show ∫⁻ p, _ ∂(hyperMeasure.prod dynMeasure) ≤ _
-          rw [lintegral_prod _ hm_pos.aemeasurable]
-          calc ∫⁻ _θ, (∫⁻ ω, ENNReal.ofReal
-                  (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) ∂dynMeasure)
-                  ∂hyperMeasure
-              ≤ ∫⁻ _θ, ENNReal.ofReal 10 ∂hyperMeasure :=
-                  lintegral_mono fun _ => lintegral_neg_devStartTime_le (dep.device r)
-            _ = ENNReal.ofReal 10 := by rw [lintegral_const, measure_univ, mul_one]
-        have hmul : ENNReal.ofReal M * unifiedMeasure S_big ≤ ENNReal.ofReal 10 :=
-          calc ENNReal.ofReal M * unifiedMeasure S_big
-              ≤ ENNReal.ofReal M * unifiedMeasure {p : UnifiedSpace H R |
-                  ENNReal.ofReal M ≤ ENNReal.ofReal
-                    (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)))} := by
-                  gcongr
-            _ ≤ ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
-                  (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)))
-                  ∂unifiedMeasure := hmk
-            _ ≤ ENNReal.ofReal 10 := hint_neg
-        have hM_ne0 : ENNReal.ofReal M ≠ 0 := (ENNReal.ofReal_pos.mpr hM).ne'
-        rw [ENNReal.ofReal_div_of_pos hM,
-          ENNReal.le_div_iff_mul_le (Or.inl hM_ne0) (Or.inl ENNReal.ofReal_ne_top), mul_comm]
-        exact hmul
-      have hterm2_int :
-          ∫⁻ p, S_big.indicator (fun p => C_cap * ENNReal.ofReal (rOut * ((N : ℝ) + 1
-              + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) + 1)) p
-            ∂unifiedMeasure
-          ≤ tailM * (N : ℝ≥0∞) + C_cap * ENNReal.ofReal (11 * rOut + 1) := by
-        have hsplit : ∀ p : UnifiedSpace H R,
-            S_big.indicator (fun p => C_cap * ENNReal.ofReal (rOut * ((N : ℝ) + 1
-                + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) + 1)) p
-            ≤ S_big.indicator (fun _ => C_cap * ENNReal.ofReal rOut * (N : ℝ≥0∞)) p
-              + C_cap * ENNReal.ofReal (rOut + 1)
-              + C_cap * ENNReal.ofReal rOut * ENNReal.ofReal
-                (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) := fun p => by
-          by_cases h : p ∈ S_big
-          · rw [Set.indicator_of_mem h, Set.indicator_of_mem h]
-            have h1 : rOut * ((N : ℝ) + 1
-                  + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) + 1
-                = rOut * (N : ℝ) + (rOut + 1)
-                  + rOut * max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)) := by
-              ring
-            rw [h1, ENNReal.ofReal_add (by positivity) (mul_nonneg hrOut_pos.le (le_max_left _ _)),
-              ENNReal.ofReal_add (by positivity) (by positivity),
-              ENNReal.ofReal_mul hrOut_pos.le, ENNReal.ofReal_mul hrOut_pos.le,
-              ENNReal.ofReal_natCast, mul_add, mul_add, mul_assoc, mul_assoc]
-          · rw [Set.indicator_of_notMem h]; exact zero_le
-        have hm_ind : Measurable fun p : UnifiedSpace H R =>
-            S_big.indicator (fun _ => C_cap * ENNReal.ofReal rOut * (N : ℝ≥0∞)) p :=
-          measurable_const.indicator hS_meas
-        have hm_neg : Measurable fun p : UnifiedSpace H R =>
-            ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) := by
-          change Measurable fun p : UnifiedSpace H R =>
-            ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * p.2 (.devStartG (dep.device r)))))
-          fun_prop
-        calc ∫⁻ p, S_big.indicator _ p ∂unifiedMeasure
-            ≤ ∫⁻ p, (S_big.indicator (fun _ => C_cap * ENNReal.ofReal rOut * (N : ℝ≥0∞)) p
-                + C_cap * ENNReal.ofReal (rOut + 1)
-                + C_cap * ENNReal.ofReal rOut * ENNReal.ofReal
-                  (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))))
-                ∂unifiedMeasure := lintegral_mono hsplit
-          _ = (C_cap * ENNReal.ofReal rOut * (N : ℝ≥0∞)) * unifiedMeasure S_big
-              + C_cap * ENNReal.ofReal (rOut + 1)
-              + (C_cap * ENNReal.ofReal rOut) * ∫⁻ p, ENNReal.ofReal
-                  (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)))
-                  ∂unifiedMeasure := by
-                have hm3 : Measurable fun p : UnifiedSpace H R =>
-                    C_cap * ENNReal.ofReal rOut * ENNReal.ofReal
-                      (max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) :=
-                  measurable_const.mul hm_neg
-                rw [lintegral_add_right _ hm3, lintegral_add_left hm_ind, lintegral_indicator hS_meas,
-                  setLIntegral_const, lintegral_const, measure_univ, mul_one,
-                  lintegral_const_mul' _ _ (ENNReal.mul_ne_top hC ENNReal.ofReal_ne_top)]
-          _ ≤ (C_cap * ENNReal.ofReal rOut * (N : ℝ≥0∞)) * ENNReal.ofReal (10 / M)
-              + C_cap * ENNReal.ofReal (rOut + 1)
-              + (C_cap * ENNReal.ofReal rOut) * ENNReal.ofReal 10 := by
-                gcongr
-                show ∫⁻ p, _ ∂(hyperMeasure.prod dynMeasure) ≤ _
-                rw [lintegral_prod _ hm_neg.aemeasurable]
-                calc ∫⁻ _θ, (∫⁻ ω, ENNReal.ofReal
-                        (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r)))
-                        ∂dynMeasure) ∂hyperMeasure
-                    ≤ ∫⁻ _θ, ENNReal.ofReal 10 ∂hyperMeasure :=
-                        lintegral_mono fun _ => lintegral_neg_devStartTime_le (dep.device r)
-                  _ = ENNReal.ofReal 10 := by rw [lintegral_const, measure_univ, mul_one]
-          _ = tailM * (N : ℝ≥0∞) + C_cap * ENNReal.ofReal (11 * rOut + 1) := by
-                dsimp only [tailM]
-                have hr10 : ENNReal.ofReal (rOut + 1) + ENNReal.ofReal rOut * ENNReal.ofReal 10
-                    = ENNReal.ofReal (11 * rOut + 1) := by
-                  rw [← ENNReal.ofReal_mul hrOut_pos.le,
-                    ← ENNReal.ofReal_add (by positivity) (by positivity)]
-                  congr 1; ring
-                calc (C_cap * ENNReal.ofReal rOut * (N : ℝ≥0∞)) * ENNReal.ofReal (10 / M)
-                      + C_cap * ENNReal.ofReal (rOut + 1)
-                      + C_cap * ENNReal.ofReal rOut * ENNReal.ofReal 10
-                    = (C_cap * ENNReal.ofReal rOut * ENNReal.ofReal (10 / M)) * (N : ℝ≥0∞)
-                      + C_cap * (ENNReal.ofReal (rOut + 1)
-                        + ENNReal.ofReal rOut * ENNReal.ofReal 10) := by ring
-                  _ = _ := by rw [hr10]
-      have hterm1_int :
-          ∫⁻ p, (∑ k ∈ Finset.range K, if k < K₀ then C_cap else f p r k) ∂unifiedMeasure
-          ≤ (K₀ : ℝ≥0∞) * C_cap
-            + (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 2)) * q
-            + ENNReal.ofReal (rOut * M) * q := by
-        rw [lintegral_finsetSum _ fun k _ => by
-          by_cases h : k < K₀
-          · simp only [h, ↓reduceIte]; exact measurable_const
-          · simp only [h, ↓reduceIte]; exact hf_m r k]
-        calc ∑ k ∈ Finset.range K, ∫⁻ p, (if k < K₀ then C_cap else f p r k) ∂unifiedMeasure
-            ≤ ∑ k ∈ Finset.range K, ((if k < K₀ then C_cap else 0) + q) := by
-                gcongr with k _
-                by_cases h : k < K₀
-                · simp only [h, ↓reduceIte, lintegral_const, measure_univ, mul_one]; exact le_self_add
-                · simp only [h, ↓reduceIte, zero_add]; exact htail r k (not_lt.mp h)
-          _ = (∑ k ∈ Finset.range K, if k < K₀ then C_cap else 0) + (K : ℝ≥0∞) * q := by
-                rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_range, nsmul_eq_mul]
-          _ ≤ (K₀ : ℝ≥0∞) * C_cap + (K : ℝ≥0∞) * q := by
-                gcongr
-                calc ∑ k ∈ Finset.range K, (if k < K₀ then C_cap else 0)
-                    = ∑ _k ∈ (Finset.range K).filter (· < K₀), C_cap := by rw [Finset.sum_filter]
-                  _ = (((Finset.range K).filter (· < K₀)).card : ℝ≥0∞) * C_cap := by
-                        rw [Finset.sum_const, nsmul_eq_mul]
-                  _ ≤ (K₀ : ℝ≥0∞) * C_cap := by
-                        gcongr
-                        have hsub : (Finset.range K).filter (· < K₀) ⊆ Finset.range K₀ :=
-                          fun k hk => Finset.mem_range.mpr (Finset.mem_filter.mp hk).2
-                        exact (Finset.card_le_card hsub).trans_eq (Finset.card_range K₀)
-          _ ≤ (K₀ : ℝ≥0∞) * C_cap
-              + (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut * (M + 1) + 2)) * q := by
-                gcongr
-          _ = (K₀ : ℝ≥0∞) * C_cap
-              + (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 2)) * q
-              + ENNReal.ofReal (rOut * M) * q := by
-                have hsp : ENNReal.ofReal (rOut * (M + 1) + 2)
-                    = ENNReal.ofReal (rOut + 2) + ENNReal.ofReal (rOut * M) := by
-                  rw [← ENNReal.ofReal_add (by positivity) (by positivity)]; congr 1; ring
-                rw [hsp]; ring
-      refine ⟨U, hU_m, hpt, ?_⟩
-      calc ∫⁻ p, U p ∂unifiedMeasure
-          = (∫⁻ p, (∑ k ∈ Finset.range K, if k < K₀ then C_cap else f p r k) ∂unifiedMeasure)
-            + ∫⁻ p, S_big.indicator _ p ∂unifiedMeasure := lintegral_add_left hterm1_m _
-        _ ≤ ((K₀ : ℝ≥0∞) * C_cap
-              + (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 2)) * q
-              + ENNReal.ofReal (rOut * M) * q)
-            + (tailM * (N : ℝ≥0∞) + C_cap * ENNReal.ofReal (11 * rOut + 1)) :=
-              add_le_add hterm1_int hterm2_int
-        _ = (q * ENNReal.ofReal rOut + tailM) * (N : ℝ≥0∞) + Cconst := by
-              dsimp only [Cconst]
-              have hsp : ENNReal.ofReal (rOut * (M + 1) + 2)
-                  = ENNReal.ofReal (rOut + 2) + ENNReal.ofReal (rOut * M) := by
-                rw [← ENNReal.ofReal_add (by positivity) (by positivity)]; congr 1; ring
-              rw [hsp]; ring
-    choose U hU_m hU_pt hU_int using hper
-    -- Average over speakers `r : Fin R`
-    calc ∫⁻ p, (unifiedWorld dep p).accruedOutputs (f p) ((N : ℝ) + 1) ∂unifiedMeasure
-        = (R : ℝ≥0∞)⁻¹ * ∫⁻ p, (∑ r : Fin R, ∑' k : ℕ,
-            if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
-            then f p r k else 0) ∂unifiedMeasure := by
-            unfold World.accruedOutputs
-            exact lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0)
-      _ ≤ (R : ℝ≥0∞)⁻¹ * ∫⁻ p, (∑ r : Fin R, U r p) ∂unifiedMeasure := by
-            gcongr with p r _; exact hU_pt r p
-      _ = (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∫⁻ p, U r p ∂unifiedMeasure := by
-            rw [lintegral_finsetSum _ fun r _ => hU_m r]
-      _ ≤ (R : ℝ≥0∞)⁻¹ * ∑ _r : Fin R, ((q * ENNReal.ofReal rOut + tailM) * (N : ℝ≥0∞) + Cconst) := by
-            gcongr with r _; exact hU_int r
-      _ = (q * ENNReal.ofReal rOut + tailM) * (N : ℝ≥0∞) + Cconst := by
-            rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
-              ← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
-  -- Step 2: Let `M → ∞` via `ENNReal.le_of_forall_pos_le_add`.
-  refine ENNReal.le_of_forall_pos_le_add fun ε hε _ => ?_
-  have hε_pos : (0 : ℝ) < (ε : ℝ) := NNReal.coe_pos.mpr hε
-  set A : ℝ := C_cap.toReal * rOut * 10
-  set M : ℝ := max 1 (A / (ε : ℝ))
-  have hM_pos : 0 < M := lt_of_lt_of_le zero_lt_one (le_max_left _ _)
-  have htail_le : C_cap * ENNReal.ofReal rOut * ENNReal.ofReal (10 / M) ≤ (ε : ℝ≥0∞) := by
-    rw [← ENNReal.ofReal_toReal hC, ← ENNReal.ofReal_mul ENNReal.toReal_nonneg,
-      ← ENNReal.ofReal_mul (mul_nonneg ENNReal.toReal_nonneg hrOut_pos.le),
-      ← ENNReal.ofReal_coe_nnreal]
+  -- The nominal prefix has a deterministic length. Each additional output
+  -- costs at most C_cap, and its count is at most one plus rate times early start.
+  set startup : ℝ≥0∞ := ENNReal.ofReal rOut * ENNReal.ofReal (meanEarlyStart π) + 1
+  set Cconst : ℝ≥0∞ := (K₀ : ℝ≥0∞) * C_cap + ENNReal.ofReal (rOut + 1) * q + startup * C_cap
+  have hCconst_top : Cconst ≠ ⊤ := by
+    dsimp only [Cconst, startup]
+    finiteness
+  refine longRun_le_of_nat_bound hmono hCconst_top fun N => ?_
+  set K : ℕ := ⌈rOut * ((N : ℝ) + 1)⌉₊
+  have hK_le : (K : ℝ≥0∞) ≤ ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 1) := by
+    rw [← ENNReal.ofReal_natCast N, ← ENNReal.ofReal_mul hrOut_pos.le,
+      ← ENNReal.ofReal_add (by positivity) (by positivity), ← ENNReal.ofReal_natCast]
     refine ENNReal.ofReal_le_ofReal ?_
-    have hAM : A / (ε : ℝ) ≤ M := le_max_right _ _
-    have h1 : A ≤ (ε : ℝ) * M := (div_le_iff₀' hε_pos).mp hAM
-    have h2 : A / M ≤ (ε : ℝ) := (div_le_iff₀ hM_pos).mpr h1
-    calc C_cap.toReal * rOut * (10 / M) = A / M := by dsimp only [A]; ring
-      _ ≤ (ε : ℝ) := h2
-  exact (hbound_M M hM_pos).trans (add_le_add le_rfl htail_le)
+    have hc := Nat.ceil_lt_add_one (mul_nonneg hrOut_pos.le (by positivity : (0 : ℝ) ≤ (N : ℝ) + 1))
+    dsimp only [K]
+    linarith
+  have hper : ∀ r : Fin R,
+      ∃ U : UnifiedSpace H R → ℝ≥0∞,
+        Measurable U
+        ∧ (∀ p, (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
+              then f p r k else 0) ≤ U p)
+        ∧ ∫⁻ p, U p ∂unifiedMeasure
+            ≤ q * ENNReal.ofReal rOut * (N : ℝ≥0∞) + Cconst := fun r => by
+    let extra (p : UnifiedSpace H R) := ENNReal.ofReal rOut *
+      ENNReal.ofReal (-PathSample.devStartTime (extractDyn p.2) (dep.device r)) + 1
+    let U (p : UnifiedSpace H R) : ℝ≥0∞ :=
+      (∑ k ∈ Finset.range K, if k < K₀ then C_cap else f p r k) + extra p * C_cap
+    have hterm1_m : Measurable fun p : UnifiedSpace H R =>
+        ∑ k ∈ Finset.range K, if k < K₀ then C_cap else f p r k :=
+      Finset.measurable_sum _ fun k _ => by
+        by_cases h : k < K₀
+        · simp only [h, ↓reduceIte]; exact measurable_const
+        · simp only [h, ↓reduceIte]; exact hf_m r k
+    have hU_m : Measurable U := by
+      refine hterm1_m.add (Measurable.mul_const ?_ _)
+      change Measurable fun p : UnifiedSpace H R => ENNReal.ofReal rOut *
+        ENNReal.ofReal (-(pop.startupStd * p.2 (.devStartG (dep.device r)))) + 1
+      fun_prop
+    have hpt : ∀ p : UnifiedSpace H R,
+        (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
+          then f p r k else 0) ≤ U p := by
+      intro p
+      let t := PathSample.devStartTime (extractDyn p.2) (dep.device r)
+      let J := ⌈rOut * max 0 (-t)⌉₊
+      have hJ : (J : ℝ≥0∞) ≤ extra p := by
+        have h := (Nat.ceil_lt_add_one (mul_nonneg hrOut_pos.le (le_max_left (0 : ℝ) (-t)))).le
+        have hh := ENNReal.ofReal_le_ofReal h
+        rw [ENNReal.ofReal_natCast, ENNReal.ofReal_add (mul_nonneg hrOut_pos.le (le_max_left _ _))
+          zero_le_one, ENNReal.ofReal_one, ENNReal.ofReal_mul hrOut_pos.le, ENNReal.ofReal_max,
+          ENNReal.ofReal_zero, max_eq_right (show 0 ≤ ENNReal.ofReal (-t) from zero_le)] at hh
+        exact hh
+      have hsupp : ∀ k : ℕ, k ∉ Finset.range (K + J) →
+          (if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1 then f p r k else 0) = 0 := by
+        intro k hk
+        apply ite_eq_right
+        intro hlt
+        have h := unifiedWorld_out_lt_bound dep p r hlt
+        change (k : ℝ) < rOut * ((N : ℝ) + 1 - t) at h
+        have hge : (K : ℝ) + J ≤ (k : ℝ) := by exact_mod_cast not_lt.mp (mt Finset.mem_range.mpr hk)
+        have h1 : rOut * ((N : ℝ) + 1) ≤ (K : ℝ) := Nat.le_ceil _
+        have h2 : rOut * (-t) ≤ (J : ℝ) :=
+          (mul_le_mul_of_nonneg_left (le_max_right _ _) hrOut_pos.le).trans (Nat.le_ceil _)
+        linarith
+      rw [tsum_eq_sum hsupp, Finset.sum_range_add]
+      refine add_le_add (Finset.sum_le_sum fun k _ => ?_) ?_
+      · split_ifs <;> first | exact hcap p r k | exact le_rfl | exact zero_le
+      · refine (Finset.sum_le_sum (g := fun _ => C_cap) fun k _ => ?_).trans ?_
+        · split_ifs <;> first | exact hcap _ _ _ | exact zero_le
+        · rw [Finset.sum_const, Finset.card_range, nsmul_eq_mul]
+          exact mul_le_mul_of_nonneg_right hJ zero_le
+    have hterm1_int :
+        ∫⁻ p, (∑ k ∈ Finset.range K, if k < K₀ then C_cap else f p r k) ∂unifiedMeasure
+        ≤ (K₀ : ℝ≥0∞) * C_cap
+          + (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 1)) * q := by
+      rw [lintegral_finsetSum _ fun k _ => by
+        by_cases h : k < K₀
+        · simp only [h, ↓reduceIte]; exact measurable_const
+        · simp only [h, ↓reduceIte]; exact hf_m r k]
+      calc ∑ k ∈ Finset.range K, ∫⁻ p, (if k < K₀ then C_cap else f p r k) ∂unifiedMeasure
+          ≤ ∑ k ∈ Finset.range K, ((if k < K₀ then C_cap else 0) + q) := by
+              gcongr with k _
+              by_cases h : k < K₀
+              · simp only [h, ↓reduceIte, lintegral_const, measure_univ, mul_one]; exact le_self_add
+              · simp only [h, ↓reduceIte, zero_add]; exact htail r k (not_lt.mp h)
+        _ = (∑ k ∈ Finset.range K, if k < K₀ then C_cap else 0) + (K : ℝ≥0∞) * q := by
+              rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_range, nsmul_eq_mul]
+        _ ≤ (K₀ : ℝ≥0∞) * C_cap + (K : ℝ≥0∞) * q := by
+              gcongr
+              calc ∑ k ∈ Finset.range K, (if k < K₀ then C_cap else 0)
+                  = ∑ _k ∈ (Finset.range K).filter (· < K₀), C_cap := by rw [Finset.sum_filter]
+                _ = (((Finset.range K).filter (· < K₀)).card : ℝ≥0∞) * C_cap := by
+                      rw [Finset.sum_const, nsmul_eq_mul]
+                _ ≤ (K₀ : ℝ≥0∞) * C_cap := by
+                      gcongr
+                      have hsub : (Finset.range K).filter (· < K₀) ⊆ Finset.range K₀ :=
+                        fun k hk => Finset.mem_range.mpr (Finset.mem_filter.mp hk).2
+                      exact (Finset.card_le_card hsub).trans_eq (Finset.card_range K₀)
+        _ ≤ _ := by gcongr
+    refine ⟨U, hU_m, hpt, ?_⟩
+    have hextra : ∫⁻ p : UnifiedSpace H R, extra p * C_cap ∂unifiedMeasure = startup * C_cap := by
+      unfold extra
+      rw [lintegral_mul_const' _ _ hC, lintegral_add_right _ measurable_const, lintegral_const,
+        measure_univ, mul_one, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, earlyStartMean]
+    unfold U
+    rw [lintegral_add_left hterm1_m, hextra]
+    refine (add_le_add hterm1_int le_rfl).trans_eq ?_
+    unfold Cconst
+    ring
+  choose U hU_m hU_pt hU_int using hper
+  -- Average over speakers `r : Fin R`
+  calc ∫⁻ p, (unifiedWorld dep p).accruedOutputs (f p) ((N : ℝ) + 1) ∂unifiedMeasure
+      = (R : ℝ≥0∞)⁻¹ * ∫⁻ p, (∑ r : Fin R, ∑' k : ℕ,
+          if ((unifiedWorld dep p).speaker r).out k < (N : ℝ) + 1
+          then f p r k else 0) ∂unifiedMeasure := by
+          unfold World.accruedOutputs
+          exact lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0)
+    _ ≤ (R : ℝ≥0∞)⁻¹ * ∫⁻ p, (∑ r : Fin R, U r p) ∂unifiedMeasure := by
+          gcongr with p r _; exact hU_pt r p
+    _ = (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∫⁻ p, U r p ∂unifiedMeasure := by
+          rw [lintegral_finsetSum _ fun r _ => hU_m r]
+    _ ≤ (R : ℝ≥0∞)⁻¹ * ∑ _r : Fin R, (q * ENNReal.ofReal rOut * (N : ℝ≥0∞) + Cconst) := by
+          gcongr with r _; exact hU_int r
+    _ = q * ENNReal.ofReal rOut * (N : ℝ≥0∞) + Cconst := by
+          rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
+            ← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
 
 end LongRunFubiniMaster
 
 /-! ## Section 3. Roughness from pace changes, oscillator wander and discontinuities -/
 
 section UnifiedTightRoughness
+set_option linter.concreteInstances false
 
 set_option linter.concreteInstances false in
 /-- Separate pace changes at block boundaries from the sampled wander
@@ -749,12 +570,12 @@ theorem tightSmoothRoughRate_nonneg [WorldPrior ℝ] [DecidableEq H] (dep : Depl
   have hu : 0 ≤ knobs.speedBound := hk.speedBound_nonneg
   positivity
 
-/-- **Unconditional full-prior `longRun` roughness bound for `unifiedTightSolution`:**
+/-- Roughness as a function of the discontinuity rate under the supplied law,
 for arbitrary finite `dep : Deployment H R`, `lookahead`, ALL 6 weights `c : Weights`, and ALL
 valid `knobs : TightKnobs ℝ`, given any discontinuity-rate bound `discRate`:
 `longRun (E[accruedOutputs roughnessCost]) ≤ ofReal (tightSmoothRoughRate ...) +
  ofReal (unifiedJumpRoughCap dep u) * discRate`. -/
-theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deployment H R)
+theorem unifiedTightSolution_longRun_roughness_le [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     {discRate : ℝ≥0∞}
     (hdisc : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
@@ -794,7 +615,7 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
     dsimp only [gOut]
     refine measurable_const.mul (Finset.measurable_sum Finset.univ fun r _ => ?_)
     change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (max 0 T
-      + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
+      + max 0 (-(WorldPrior.startupStd * ω (.devStartG (dep.device r))))) + 1)
     fun_prop
   have hgOut_ge : ∀ T, 0 ≤ T → ∀ p : UnifiedSpace H R,
       (unifiedWorld dep p).accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T ≤ gOut T p.2 := fun T hT p => by
@@ -802,58 +623,7 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
     · subst hR; simp [World.accruedOutputs, gOut]
     · unfold World.accruedOutputs; dsimp only [gOut]; gcongr with r _
       simpa [max_eq_right hT] using unifiedWorld_outCount_le dep p r hT
-  have hgOut_int : ∀ N : ℕ,
-      ∫⁻ ω : DynSpace H R, gOut ((N : ℝ) + 1) ω ∂dynMeasure
-        ≤ ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := fun N => by
-    by_cases hR : R = 0
-    · subst hR; simp [gOut]
-    · have hR_ne0 : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hR
-      have hR_top : (R : ℝ≥0∞) ≠ ⊤ := ENNReal.natCast_ne_top R
-      have hT_nn : (0 : ℝ) ≤ (N : ℝ) + 1 := by positivity
-      dsimp only [gOut]
-      rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
-        lintegral_finsetSum _ fun r _ => by
-          change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (max 0 ((N : ℝ) + 1)
-            + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
-          fun_prop]
-      have hper : ∀ r : Fin R,
-          ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (max 0 ((N : ℝ) + 1)
-            + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1) ∂dynMeasure
-          ≤ ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := fun r => by
-        rw [max_eq_right hT_nn]
-        have hrew : ∀ ω : DynSpace H R,
-            ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-              + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1)
-            = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 1)
-              + ENNReal.ofReal rOut * ENNReal.ofReal
-                (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) := fun ω => by
-          have h1 : rOut * (((N : ℝ) + 1)
-                + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1
-              = rOut * (N : ℝ) + (rOut + 1)
-                + rOut * max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r)) := by ring
-          rw [h1, ENNReal.ofReal_add (by positivity) (mul_nonneg hrOut_nn (le_max_left _ _)),
-            ENNReal.ofReal_add (by positivity) (by linarith),
-            ENNReal.ofReal_mul hrOut_nn, ENNReal.ofReal_mul hrOut_nn, ENNReal.ofReal_natCast]
-        simp_rw [hrew]
-        rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-          lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-        calc ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 1)
-              + ENNReal.ofReal rOut * ∫⁻ ω, ENNReal.ofReal
-                (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) ∂dynMeasure
-            ≤ ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 1)
-              + ENNReal.ofReal rOut * ENNReal.ofReal 10 := by
-                gcongr; exact lintegral_neg_devStartTime_le (dep.device r)
-          _ = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := by
-                rw [add_assoc, ← ENNReal.ofReal_mul hrOut_nn,
-                  ← ENNReal.ofReal_add (by linarith) (by linarith)]
-                congr 2; ring
-      calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∫⁻ ω, _ ∂dynMeasure
-          ≤ (R : ℝ≥0∞)⁻¹ * ∑ _r : Fin R,
-              (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1)) := by
-              gcongr with r _; exact hper r
-        _ = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := by
-              rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
-                ← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
+  have hgOut_int := outputEnvelope_average_le dep hrOut_nn
   have hlip_m := Unisono.Solutions.Adaptive.Unified.measurable_maxDevWanderLipSq dep
   set fCont : Time → ℝ≥0∞ := fun T => ∫⁻ p : UnifiedSpace H R,
     (ENNReal.ofReal c1 + ENNReal.ofReal c2
@@ -950,7 +720,7 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
         _ = ENNReal.ofReal coeff := by
               rw [← ENNReal.ofReal_mul hc2_nn, ← ENNReal.ofReal_add hc1_nn (by positivity)]
     refine longRun_le_of_nat_bound hfCont_mono
-      (C := ENNReal.ofReal coeff * ENNReal.ofReal (11 * rOut + 1))
+      (C := ENNReal.ofReal coeff * ENNReal.ofReal (outputIntercept rOut))
       (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) fun N => ?_
     have hf1_m : Measurable fun p : UnifiedSpace H R =>
         (ENNReal.ofReal c1 + ENNReal.ofReal c2
@@ -974,10 +744,10 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
       exact lintegral_mul_const _ hfl_m
     rw [hprod_eq]
     calc _ ≤ ENNReal.ofReal coeff
-            * (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1)) :=
+            * (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (outputIntercept rOut)) :=
             mul_le_mul' hhyper_bd (hgOut_int N)
       _ = ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs) * (N : ℝ≥0∞)
-          + ENNReal.ofReal coeff * ENNReal.ofReal (11 * rOut + 1) := by
+          + ENNReal.ofReal coeff * ENNReal.ofReal (outputIntercept rOut) := by
             rw [mul_add, ← mul_assoc, ← ENNReal.ofReal_mul hcoeff_nn, hrate_eq]
   have hconst_lr : longRun (fun _ : Time => ENNReal.ofReal (cConst + cJ)) ≤ 0 :=
     longRun_le_of_nat_bound monotone_const (C := ENNReal.ofReal (cConst + cJ))

@@ -2,9 +2,6 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -15,10 +12,9 @@ open scoped Unisono.Spec.ProofPrior
 outliers for any supported population. It combines the two possible
 branches of `outDevErrAt` at a fixed playback block.
 
-The connection from the controller's selected playback samples to this
-envelope still uses `ProofPrior.law`. The long-run bound for
-`speakerOutDevErrFrame` counts the two endpoints of the first covering
-sample and includes the finite transient due to startup.
+For each covered frame the controller can use either endpoint of the
+first covering pair. Charge its larger squared error to exactly one block.
+The startup shift is integrable under the supplied Gaussian start law.
 -/
 
 namespace Unisono.Solutions.Tight
@@ -37,34 +33,16 @@ open Unisono.Solutions.Adaptive.Unified (lintegral_sq_add_le_sqrt_add)
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 /-! ## Section 1: Playback `outAt` Clock-Slip Envelope, Start Time & Coordinate Independence -/
 
 section OutAtHelpers
 
-/-- Exact playback start time identity: `outAt θ ω dep r 0 = (1 / 4) * ω (.devStartG (dep.device r))`. -/
-theorem outAt_zero_eq (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R) :
-    PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0
-      = (1 / 4 : ℝ) * p.2 (.devStartG (dep.device r)) := by
-  unfold PathSample.outAt PathSample.devTimeOf PathSample.devStartTime
-  simp only [Nat.cast_zero, zero_div, add_zero]
-  set g := PathSample.devLogRateAt (extractHyper p.1) (extractDyn p.2) dep (some (dep.device r))
-  have hcont := PathSample.continuous_devLogRateAt (extractHyper p.1) (extractDyn p.2)
-    (extractRegular p.1 p.2) dep (some (dep.device r))
-  have hbd := PathSample.abs_devLogRateAt_le (extractHyper p.1) (extractDyn p.2)
-    dep (some (dep.device r))
-  have hsurj : Function.Surjective (clockAdvance g) :=
-    clockAdvance_surjective hcont
-      (clockAdvance_tendsto_atTop_of_bdd hcont hbd)
-      (clockAdvance_tendsto_atBot_of_bdd hcont hbd)
-  have hstrict := clockAdvance_strictMono hcont
-  apply hstrict.injective
-  rw [clockAdvance_clockAdvanceTime hsurj]
-  rfl
-
 /-- Sharp playback clock-slip envelope (`out_clockSlip_abs_le_env`):
 for any speaker `r` and any output sample indices `k₁, k₂ : ℕ`,
 `|r_h(out k₂) - r_h(out k₁) - (k₂ - k₁) / rate| ≤ exp(2κ) * (η_h + η_d) * |k₂ - k₁| / rate`. -/
-theorem out_clockSlip_abs_le_env [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem out_clockSlip_abs_le_env [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) (k₁ k₂ : ℕ) :
     let w := unifiedWorld dep p
     let hst := dep.host r
@@ -183,7 +161,7 @@ theorem out_clockSlip_abs_le_env [DecidableEq H] (dep : Deployment H R) (p : Uni
     exact hcase k₂ k₁ hle
 
 /-- Deterministic worst-case playback clock-slip bound (`≤ (exp(2κ) - 1) * |k₂ - k₁| / rate`). -/
-theorem out_clockSlip_abs_le_det [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem out_clockSlip_abs_le_det [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) (k₁ k₂ : ℕ) :
     let w := unifiedWorld dep p
     let rh := (w.clock (dep.host r)).read
@@ -254,7 +232,6 @@ theorem out_clockSlip_abs_le_det [DecidableEq H] (dep : Deployment H R) (p : Uni
       abs_of_nonneg (sub_nonneg.mpr (Nat.cast_le.mpr hle))]
     exact hcase k₂ k₁ hle
 
-set_option linter.concreteInstances false in
 private theorem outAt_eq_of_hyper_eq [WorldPrior ℝ] (dep : Deployment H R) (r : Fin R)
     {θ₁ θ₂ : HyperSpace H R} {ω : DynSpace H R} (k : ℕ)
     (hcp : θ₁ (.devHostCouplingG (some (dep.device r))) = θ₂ (.devHostCouplingG (some (dep.device r))))
@@ -281,7 +258,6 @@ private theorem outAt_eq_of_hyper_eq [WorldPrior ℝ] (dep : Deployment H R) (r 
   unfold PathSample.outAt PathSample.devTimeOf
   rw [hdl]
 
-set_option linter.concreteInstances false in
 private theorem outAt_eq_of_dyn_eq [WorldPrior ℝ] (dep : Deployment H R) (r : Fin R)
     {θ : HyperSpace H R} {ω₁ ω₂ : DynSpace H R} (k : ℕ)
     (hst : ω₁ (.devStartG (dep.device r)) = ω₂ (.devStartG (dep.device r)))
@@ -306,7 +282,6 @@ private theorem outAt_eq_of_dyn_eq [WorldPrior ℝ] (dep : Deployment H R) (r : 
   unfold PathSample.outAt PathSample.devTimeOf
   rw [hlr, hst']
 
-set_option linter.concreteInstances false in
 private theorem requestAt_eq_of_hyper_eq [WorldPrior ℝ] (dep : Deployment H R) (r : Fin R)
     {θ₁ θ₂ : HyperSpace H R} {ω : DynSpace H R} (b : ℕ)
     (hcp : θ₁ (.devHostCouplingG (some (dep.device r))) = θ₂ (.devHostCouplingG (some (dep.device r))))
@@ -333,7 +308,6 @@ private theorem requestAt_eq_of_hyper_eq [WorldPrior ℝ] (dep : Deployment H R)
   unfold PathSample.requestAt PathSample.devTimeOf
   rw [hdl]
 
-set_option linter.concreteInstances false in
 private theorem requestAt_eq_of_dyn_eq [WorldPrior ℝ] (dep : Deployment H R) (r : Fin R)
     {θ : HyperSpace H R} {ω₁ ω₂ : DynSpace H R} (b : ℕ)
     (hst : ω₁ (.devStartG (dep.device r)) = ω₂ (.devStartG (dep.device r)))
@@ -358,7 +332,7 @@ private theorem requestAt_eq_of_dyn_eq [WorldPrior ℝ] (dep : Deployment H R) (
   unfold PathSample.requestAt PathSample.devTimeOf
   rw [hlr, hst']
 
-private theorem requestAt_mono (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R)
+private theorem requestAt_mono [WorldPrior ℝ] (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R)
     {j₁ j₂ : ℕ} (hle : j₁ ≤ j₂) :
     PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r j₁
       ≤ PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r j₂ := by
@@ -376,7 +350,6 @@ private theorem requestAt_mono (dep : Deployment H R) (p : UnifiedSpace H R) (r 
     div_le_div_of_nonneg_right (Nat.cast_le.mpr (Nat.mul_le_mul_right _ hle)) dep.rate_pos.le
   linarith
 
-set_option linter.concreteInstances false in
 private theorem outAt_sub_requestAt_bounds [WorldPrior ℝ] (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R)
     {j m : ℕ} (hjm : j ≤ m) :
     let cfg := AlgConfig.ofDeployment dep
@@ -446,49 +419,6 @@ private theorem outClampSpan_nonneg (dep : Deployment H R) (n : ℕ) (r : Fin R)
   change 0 ≤ dep.speakerLead r + (n : ℝ) * (AlgConfig.ofDeployment dep).outBlockDur r
   positivity
 
-private theorem outAt_zero_abs_lintegral_lt_top (dep : Deployment H R) (r : Fin R) :
-    ∫⁻ p : UnifiedSpace H R,
-      ENNReal.ofReal |PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0|
-      ∂unifiedMeasure < ⊤ := by
-  have hpt : ∀ p : UnifiedSpace H R,
-      ENNReal.ofReal |PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0|
-        ≤ ENNReal.ofReal (1 + (p.2 (.devStartG (dep.device r))) ^ 6) := fun p => by
-    rw [outAt_zero_eq dep p r, abs_mul, abs_of_pos (by norm_num : (0 : ℝ) < 1 / 4)]
-    refine ENNReal.ofReal_le_ofReal ?_
-    set z := p.2 (.devStartG (dep.device r))
-    have hz6 : |z| ≤ 1 + z ^ 6 := by
-      by_cases h1 : |z| ≤ 1
-      · have : 0 ≤ z ^ 6 := by positivity
-        linarith
-      · push Not at h1
-        have hp : |z| ^ 1 ≤ |z| ^ 6 := pow_le_pow_right₀ h1.le (by omega)
-        rw [pow_one, show |z| ^ 6 = z ^ 6 by
-          rw [show (6 : ℕ) = 2 * 3 by rfl, pow_mul, pow_mul, sq_abs]] at hp
-        linarith
-    linarith [abs_nonneg z]
-  have hmp : MeasurePreserving (fun p : UnifiedSpace H R => p.2 (.devStartG (dep.device r)))
-      unifiedMeasure (gaussianReal 0 1) := by
-    have h1 : MeasurePreserving (fun ω : DynSpace H R => ω (.devStartG (dep.device r)))
-        (Measure.infinitePi (dynCoordLaw (H := H) (R := R))) (gaussianReal 0 1) :=
-      measurePreserving_eval_infinitePi (dynCoordLaw (H := H) (R := R)) (.devStartG (dep.device r))
-    exact h1.comp MeasureTheory.measurePreserving_snd
-  have h6_eq : ∫⁻ p : UnifiedSpace H R,
-        ENNReal.ofReal ((p.2 (.devStartG (dep.device r))) ^ 6) ∂unifiedMeasure
-      = ENNReal.ofReal 15 := by
-    have h1 := hmp.lintegral_comp (f := fun z : ℝ => ENNReal.ofReal (z ^ 6)) (by fun_prop)
-    exact h1.trans lintegral_pow6_gaussianReal_eq
-  have hle : ∫⁻ p : UnifiedSpace H R,
-        ENNReal.ofReal |PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0| ∂unifiedMeasure
-      ≤ ENNReal.ofReal 1 + ENNReal.ofReal 15 := by
-    refine (lintegral_mono hpt).trans ?_
-    have hrew : ∀ p : UnifiedSpace H R,
-        ENNReal.ofReal (1 + (p.2 (.devStartG (dep.device r))) ^ 6)
-          = ENNReal.ofReal 1 + ENNReal.ofReal ((p.2 (.devStartG (dep.device r))) ^ 6) := fun p =>
-      ENNReal.ofReal_add (by norm_num) (by positivity)
-    simp_rw [hrew]
-    rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one, h6_eq]
-  exact lt_of_le_of_lt hle (ENNReal.add_lt_top.mpr ⟨ENNReal.ofReal_lt_top, ENNReal.ofReal_lt_top⟩)
-
 end OutAtHelpers
 
 /-! ## Section 2: Playback Device Error Envelope & Pointwise Domination -/
@@ -511,15 +441,13 @@ def outPBiasBacklogCap (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin 
   let h := knobs.devWinHalf
   Real.exp maxClockLogRate * (((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r + dep.speakerLead r)
 
-/-- The playback block-to-frame coverage factor converts frame-weighted
-`accruedFrames` of `max (at (k0 / L)) (at ((k0 + 1) / L))` to a sum over playback blocks with
-zero factor-of-2 boundary blowup. -/
+/-- A block of L samples can own frames from L+1 adjacent pairs.
+One rounding allowance covers the whole interval of possible starts. -/
 def outBlockCovFactor (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   Real.exp maxClockLogRate
-    * (1 + knobs.speedBound + (3 + knobs.speedBound) / (cfg.outBlock r : ℝ))
+    * (1 + knobs.speedBound + (2 + knobs.speedBound) / (cfg.outBlock r : ℝ))
 
-set_option linter.concreteInstances false in
 /-- Window maximum of squared GP timestamp error over playback blocks `[b - 2*h, b]`. -/
 def outGpWinMaxSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ)
     (p : UnifiedSpace H R) : ℝ :=
@@ -530,7 +458,6 @@ def outGpWinMaxSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs �
     (devGpErrAt dep (some (dep.device r))
       (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (b' * cfg.outBlock r)) p) ^ 2
 
-set_option linter.concreteInstances false in
 /-- Joint squared envelope for the pause response and backlog over playback blocks
 `[b - 2*h, b]` (`devPBiasBlWinSq` with `B_out = outPBiasBacklogCap`). -/
 def outPBiasBlWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ)
@@ -543,7 +470,6 @@ def outPBiasBlWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs 
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r (b * L))
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r ((b + 1) * L)) p
 
-set_option linter.concreteInstances false in
 /-- Sharp `W_0`-lookback persistent-bias squared-envelope over playback blocks `[b - 2*h, b]`. -/
 def outBiasStepWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ)
     (p : UnifiedSpace H R) : ℝ :=
@@ -554,7 +480,6 @@ def outBiasStepWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r ((b - 2 * h) * L))
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r (b * L)) p
 
-set_option linter.concreteInstances false in
 /-- Clean-event playback timestamp error envelope at speaker `r`, block `b` (step-independent). -/
 def outCleanEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
     (p : UnifiedSpace H R) (b : ℕ) : ℝ :=
@@ -568,7 +493,6 @@ def outCleanEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ)
         * (hostClockRateEnv p (dep.host r) + devClockRateEnv dep p (some (dep.device r)))
         * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
 
-set_option linter.concreteInstances false in
 /-- Bad playback-outlier event at speaker `r`, block `b`: at least `h + 1` outliers in
 `[b - 2*h, b]`. -/
 def outBadOut [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
@@ -580,7 +504,6 @@ def outBadOut [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (
       (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (b' * cfg.outBlock r)) p)
     (Classical.decPred _) (Finset.Icc (b - 2 * h) b)).card
 
-set_option linter.concreteInstances false in
 /-- Step-independent, plays-independent playback device error bound at speaker `r`, block `b`
 (outlier bad event adds in quadrature via deterministic `outBadCap`; `devBiasStep` and
 `pBias * backlog` are bounded directly in `outCleanEnv`). -/
@@ -594,7 +517,7 @@ def outDevErrAt [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ)
 /-- Frame-indexed playback device error bound for `unifiedTightSolution` at speaker `r`, frame `n`:
 `max` of `outDevErrAt` over the two endpoints `{k0 / L, (k0 + 1) / L}` of the first covering
 sample `k0 = Nat.find hcov` (zero when frame `n` is not covered). -/
-noncomputable def speakerOutDevErrFrame [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
+noncomputable def speakerOutDevErrFrame [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (r : Fin R) (p : UnifiedSpace H R) (n : ℕ) : ℝ :=
   let σ := unifiedTightSolution dep lookahead c knobs
   let w := unifiedWorld dep p
@@ -605,11 +528,20 @@ noncomputable def speakerOutDevErrFrame [DecidableEq H] (dep : Deployment H R) (
       max (outDevErrAt dep knobs r p (k0 / L)) (outDevErrAt dep knobs r p ((k0 + 1) / L)))
     (fun _ => 0)
 
-set_option linter.concreteInstances false in
 /-- Convert the full-window read moment to the allowance for covered frames. -/
 def fpOutDevL2Sq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) : ℝ :=
   outBlockCovFactor dep knobs r
     * (Real.exp maxClockLogRate * playbackReadSq (AlgConfig.ofDeployment dep) knobs r)
+
+theorem playbackFrameSq_real [WorldPrior ℝ] (dep : Deployment H R)
+    (knobs : TightKnobs ℝ) (r : Fin R) :
+    playbackFrameSq (AlgConfig.ofDeployment dep) knobs r = fpOutDevL2Sq dep knobs r := by
+  have two : (sQ 2 1 : ℝ) = 2 := by
+    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
+    norm_num
+  unfold playbackFrameSq playbackCoverage fpOutDevL2Sq outBlockCovFactor
+  rw [two, maxClockLogRateK_eq]
+  rfl
 
 theorem outBadCap_nonneg (dep : Deployment H R) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (r : Fin R) : 0 ≤ outBadCap dep knobs r := by
@@ -636,19 +568,16 @@ theorem outBlockCovFactor_nonneg (dep : Deployment H R) {knobs : TightKnobs ℝ}
   have hu := hk.speedBound_nonneg
   positivity
 
-set_option linter.concreteInstances false in
 theorem playbackReadSq_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
     (knobs : TightKnobs ℝ) (r : Fin R) : 0 ≤ playbackReadSq cfg knobs r := by
   unfold playbackReadSq TimestampTerms.fullWindowSq
   exact add_nonneg (mul_self_nonneg _) (mul_nonneg (mul_self_nonneg _) (outlierMajority_nonneg _))
 
-set_option linter.concreteInstances false in
 theorem fpOutDevL2Sq_nonneg [WorldPrior ℝ] (dep : Deployment H R) {knobs : TightKnobs ℝ}
     (hk : TightKnobsValid knobs) (r : Fin R) : 0 ≤ fpOutDevL2Sq dep knobs r :=
   mul_nonneg (outBlockCovFactor_nonneg dep hk r)
     (mul_nonneg (Real.exp_pos _).le (playbackReadSq_nonneg _ _ _))
 
-set_option linter.concreteInstances false in
 theorem outDevErrAt_le_outBadCap [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
     (p : UnifiedSpace H R) (b : ℕ) :
     outDevErrAt dep knobs r p b ≤ outBadCap dep knobs r := by
@@ -657,7 +586,6 @@ theorem outDevErrAt_le_outBadCap [WorldPrior ℝ] (dep : Deployment H R) (knobs 
   · rw [ite_eq_left hbad]
   · rw [ite_eq_right hbad]; exact min_le_left _ _
 
-set_option linter.concreteInstances false in
 private theorem outCleanEnv_nonneg [pop : WorldPrior ℝ] [TimingSupport pop]
     (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
     (p : UnifiedSpace H R) (b : ℕ) : 0 ≤ outCleanEnv dep knobs r p b := by
@@ -678,7 +606,6 @@ private theorem outCleanEnv_nonneg [pop : WorldPrior ℝ] [TimingSupport pop]
     positivity
   linarith
 
-set_option linter.concreteInstances false in
 theorem outDevErrAt_nonneg [pop : WorldPrior ℝ] [TimingSupport pop]
     (dep : Deployment H R) {knobs : TightKnobs ℝ}
     (hk : TightKnobsValid knobs) (r : Fin R) (p : UnifiedSpace H R) (b : ℕ) :
@@ -691,7 +618,7 @@ theorem outDevErrAt_nonneg [pop : WorldPrior ℝ] [TimingSupport pop]
 /-- Deterministic universal cap on `|outOriginExact + k / rate - r_h(out k)|`: holds for ALL
 non-xrun played samples (`k ∈ block b`, `asked b < out k`), even when `b < 2 * h` or bad events
 occur. -/
-private theorem abs_outOrigin_sub_out_le_outBadCap [DecidableEq H] (dep : Deployment H R)
+private theorem abs_outOrigin_sub_out_le_outBadCap [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (r : Fin R)
     {b k : ℕ} (hk_blk : k ∈ ((unifiedWorld dep p).speaker r).block b)
     (hlt_out : ((unifiedWorld dep p).speaker r).asked b < ((unifiedWorld dep p).speaker r).out k) :
@@ -824,7 +751,7 @@ private theorem abs_outOrigin_sub_out_le_outBadCap [DecidableEq H] (dep : Deploy
 /-- **Deterministic domination of playback device timestamp error by `outDevErrAt`:**
 for every non-xrun played sample `k ∈ block b` (`asked b < out k`),
 `|outOriginExact dep p knobs r b + k / rate - r_h(out k)| ≤ outDevErrAt dep knobs r p b`. -/
-theorem abs_outOrigin_sub_out_le_outDevErrAt [DecidableEq H] (dep : Deployment H R)
+theorem abs_outOrigin_sub_out_le_outDevErrAt [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (r : Fin R)
     {b k : ℕ} (hk_blk : k ∈ ((unifiedWorld dep p).speaker r).block b)
     (hlt_out : ((unifiedWorld dep p).speaker r).asked b < ((unifiedWorld dep p).speaker r).out k) :
@@ -1073,7 +1000,7 @@ theorem abs_outOrigin_sub_out_le_outDevErrAt [DecidableEq H] (dep : Deployment H
 /-- Direct bridge from `unifiedTightSolution_playTime_sub_canonical_le` to `speakerOutDevErrFrame`:
 for any covering index `k0` minimal for `n`, any `k ∈ {k0, k0 + 1}` with `k ∈ block b` and
 `asked b < out k`, `|outOriginExact + k / rate - r_h(out k)| ≤ speakerOutDevErrFrame n`. -/
-theorem abs_outOrigin_sub_out_le_speakerOutDevErrFrame [DecidableEq H] (dep : Deployment H R)
+theorem abs_outOrigin_sub_out_le_speakerOutDevErrFrame [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (r : Fin R) {n k0 k b : ℕ}
     (hcov0 : Covers ((unifiedTightSolution dep lookahead c knobs).plays (unifiedWorld dep p) lookahead r)
@@ -1128,7 +1055,6 @@ end PlaybackDevEnvelope
 
 section PlaybackDevMoments
 
-set_option linter.concreteInstances false in
 /-- The playback clock may depend on oscillator draws. Its frame times ignore
 the report marks and both Gaussian drivers. -/
 theorem reportSixth_playback [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
@@ -1149,7 +1075,6 @@ theorem reportSixth_playback [pop : WorldPrior ℝ] [TimingSupport pop] [Decidab
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
 
-set_option linter.concreteInstances false in
 private theorem measurable_outGpErrAt [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R) (r : Fin R) (b' : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
@@ -1159,7 +1084,6 @@ private theorem measurable_outGpErrAt [pop : WorldPrior ℝ] [TimingSupport pop]
   exact Unisono.Solutions.Adaptive.Unified.measurable_devReportGpErr dep (some (dep.device r))
     ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r _)
 
-set_option linter.concreteInstances false in
 private theorem measurable_outGpWinMaxSq [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
@@ -1176,7 +1100,6 @@ private theorem measurable_outGpWinMaxSq [pop : WorldPrior ℝ] [TimingSupport p
   rw [hrew]
   exact Finset.measurable_sup' hne fun b' _ => (measurable_outGpErrAt dep r b').pow_const 2
 
-set_option linter.concreteInstances false in
 private theorem measurable_outCleanEnv [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
@@ -1213,7 +1136,6 @@ private theorem measurable_outCleanEnv [pop : WorldPrior ℝ] [TimingSupport pop
     (Real.continuous_sqrt.measurable.comp hm_db)).add
     (((measurable_const.mul (hm_hce.add hm_dce)).mul measurable_const).mul measurable_const)
 
-set_option linter.concreteInstances false in
 private theorem measurableSet_outBadOut [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
     MeasurableSet {p : UnifiedSpace H R | outBadOut dep knobs r p b} := by
@@ -1237,7 +1159,6 @@ theorem playbackPauseSpans_real (dep : Deployment H R) (knobs : TightKnobs ℝ) 
   rw [maxClockLogRateK_eq]
   rfl
 
-set_option linter.concreteInstances false in
 /-- Pause error over the actual request and output times. A block may
 accumulate new work after its timestamp mark has been selected. -/
 theorem pauseWindow_playback [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
@@ -1420,7 +1341,6 @@ theorem pauseWindow_playback [pop : WorldPrior ℝ] [TimingSupport pop] [Decidab
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
     (hreq_ind _) (hout_ind _) (hout_ind _)
 
-set_option linter.concreteInstances false in
 private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
@@ -1667,7 +1587,6 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
     Real.sqrt_sq (by positivity)
   rw [hsq3, hsq4]
 
-set_option linter.concreteInstances false in
 /-- Unconditional second moment of the playback envelope at any block.
 A corrupted majority is charged separately. -/
 theorem timestampWindow_playback [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
@@ -1680,7 +1599,6 @@ theorem timestampWindow_playback [pop : WorldPrior ℝ] [TimingSupport pop] [Dec
   rw [timestampRms_real (Nat.succ_pos _)]
   exact unified_outCleanEnv_sq_le dep knobs r b
 
-set_option linter.concreteInstances false in
 theorem unified_outBadOut_prob_le [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) {b : ℕ} (hb : 2 * knobs.devWinHalf ≤ b) :
@@ -1818,18 +1736,30 @@ def outBlockHorizon [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs �
     / cfg.outBlockDur r) + 2
 
 /-- `T`-independent random startup-block shift compensating negative `outAt r 0`. -/
-def outStartBlockShift (dep : Deployment H R) (r : Fin R) (p : UnifiedSpace H R) : ℕ :=
+def outStartBlockShift [WorldPrior ℝ] (dep : Deployment H R) (r : Fin R) (p : UnifiedSpace H R) : ℕ :=
   let cfg := AlgConfig.ofDeployment dep
   Nat.ceil (Real.exp maxClockLogRate
     * max 0 (-PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0)
     / cfg.outBlockDur r)
 
-/-- **Generic deterministic playback block-coverage converter (`accruedFrames_max_k0_le_sum_outBlocks`):**
-for ANY nonnegative block-indexed function `F : ℕ → ℝ≥0∞`, converts the `accruedFrames` integral
-of `max (F (k0 / L)) (F ((k0 + 1) / L))` (where `k0 = Nat.find hcov`) into a sum over playback
-blocks `b < outBlockHorizon T + outStartBlockShift p + 1` with overhead
-`outBlockCovFactor dep knobs r ≈ 1.009` (ZERO factor-of-2 boundary blowup!). -/
-theorem accruedFrames_max_k0_le_sum_outBlocks [DecidableEq H] (dep : Deployment H R)
+private theorem pairStart_mem {k b L : ℕ} (hL : 0 < L)
+    (h : k / L = b ∨ (k + 1) / L = b) :
+    k ∈ Finset.Ico (b * L - 1) (b * L - 1 + (L + 1)) := by
+  have bounds (i : ℕ) (hi : i / L = b) : b * L ≤ i ∧ i < b * L + L := by
+    rw [← hi]
+    refine ⟨Nat.div_mul_le_self i L, ?_⟩
+    have hu := (Nat.div_lt_iff_lt_mul hL).mp (Nat.lt_succ_self (i / L))
+    rwa [Nat.succ_eq_add_one, add_mul, one_mul] at hu
+  rw [Finset.mem_Ico]
+  rcases h with h | h
+  · have := bounds k h
+    omega
+  · have := bounds (k + 1) h
+    omega
+
+/-- Sum the larger endpoint charge over captured frames. A pair crossing
+a block boundary contributes to just one block, including when tied. -/
+theorem accruedFrames_max_k0_le_sum_outBlocks [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (r : Fin R) (p : UnifiedSpace H R) (F : ℕ → ℝ≥0∞) {T : Time} (_hT : 0 ≤ T) :
     let σ := unifiedTightSolution dep lookahead c knobs
@@ -1855,17 +1785,8 @@ theorem accruedFrames_max_k0_le_sum_outBlocks [DecidableEq H] (dep : Deployment 
   set N_cap : ℕ := Nat.ceil (Real.exp maxClockLogRate * T * dep.rate) + 1
   have hcap_ge : ∀ n : ℕ, N_cap ≤ n → T ≤ w.source.capture n := fun n hn => by
     have h1 := (unifiedWorld_capture_sub_bounds dep p (Nat.zero_le n)).1
-    have h0 : w.source.capture 0 = 0 := by
-      change PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep 0 = 0
-      unfold PathSample.captureAt PathSample.devTimeOf
-      rw [Nat.cast_zero, zero_div, add_zero]
-      have hcont := PathSample.continuous_devLogRateAt (extractHyper p.1) (extractDyn p.2)
-        (extractRegular p.1 p.2) dep none
-      have hbd := PathSample.abs_devLogRateAt_le (extractHyper p.1) (extractDyn p.2) dep none
-      have hsurj := clockAdvance_surjective hcont
-        (clockAdvance_tendsto_atTop_of_bdd hcont hbd)
-        (clockAdvance_tendsto_atBot_of_bdd hcont hbd)
-      exact (clockAdvance_strictMono hcont).injective (clockAdvance_clockAdvanceTime hsurj _)
+    have h0 : w.source.capture 0 = 0 :=
+      Unisono.Solutions.Adaptive.Unified.unifiedWorld_capture_zero dep p
     rw [h0, sub_zero, Nat.cast_zero, sub_zero] at h1
     have hceil : Real.exp maxClockLogRate * T * dep.rate ≤ (n : ℝ) := by
       have hle : Nat.ceil (Real.exp maxClockLogRate * T * dep.rate) ≤ n := by
@@ -1963,7 +1884,7 @@ theorem accruedFrames_max_k0_le_sum_outBlocks [DecidableEq H] (dep : Deployment 
       linarith
     have hb0_ltR : (b0 : ℝ) < (M_tot : ℝ) := lt_of_lt_of_le hb0_div hM_ge
     exact_mod_cast hb0_ltR
-  -- Step 4: Group `∑ n ∈ S_T, fFrame n` by `b0 = k0 / L` and apply `card_covered_in_block_le`!
+  -- Count starts of adjacent pairs using the controller's speed bound.
   have hstep_adj : ∀ {k : ℕ} {x y : ℝ},
       σ.plays w lookahead r k = some x → σ.plays w lookahead r (k + 1) = some y →
       0 < y - x ∧ y - x ≤ 1 + knobs.speedBound := fun {k x y} hx hy => by
@@ -1972,120 +1893,59 @@ theorem accruedFrames_max_k0_le_sum_outBlocks [DecidableEq H] (dep : Deployment 
     rw [abs_le] at hadj
     exact ⟨by linarith, by linarith⟩
   have hsum_ST : ∑ n ∈ S_T, fFrame n
-      ≤ ENNReal.ofReal ((L : ℝ) * (1 + knobs.speedBound) + 3 + knobs.speedBound)
+      ≤ ENNReal.ofReal ((L : ℝ) * (1 + knobs.speedBound) + 2 + knobs.speedBound)
         * ∑ b ∈ Finset.range (M_tot + 1), F b := by
     let idxOf : ℕ → ℕ := fun n =>
       @dite ℕ (∃ k, Covers (σ.plays w lookahead r) k n) (Classical.propDecidable _)
         (fun hcov => @Nat.find _ (Classical.decPred _) hcov) (fun _ => 0)
-    -- Pointwise split: `fFrame n ≤ F (idxOf n / L) + (if idxOf n % L = L - 1 then F (idxOf n / L + 1) else 0)`
-    have hpt_f : ∀ n ∈ S_T, fFrame n
-        ≤ F (idxOf n / L)
-          + (if idxOf n % L = L - 1 then F (idxOf n / L + 1) else 0) := fun n hn => by
+    let charge (n : ℕ) :=
+      if F (idxOf n / L) < F ((idxOf n + 1) / L) then (idxOf n + 1) / L else idxOf n / L
+    have pair (n : ℕ) : idxOf n / L = charge n ∨ (idxOf n + 1) / L = charge n := by
+      unfold charge
+      split <;> simp
+    have hpt_f : ∀ n ∈ S_T, fFrame n = F (charge n) := fun n hn => by
       obtain ⟨_, _, hcov⟩ := Finset.mem_filter.mp hn
-      have hff : fFrame n = max (F (@Nat.find _ (Classical.decPred _) hcov / L))
-          (F ((@Nat.find _ (Classical.decPred _) hcov + 1) / L)) := by
-        dsimp only [fFrame]; exact dite_eq_left hcov
-      have hidx : idxOf n = @Nat.find _ (Classical.decPred _) hcov := by
-        dsimp only [idxOf]; exact dite_eq_left hcov
-      rw [hff, hidx]
-      set k0 := @Nat.find _ (Classical.decPred _) hcov
-      by_cases hbdry : k0 % L = L - 1
-      · rw [ite_eq_left hbdry]
-        have hdiv : (k0 + 1) / L = k0 / L + 1 := by
-          have ha := Nat.div_add_mod k0 L
-          have hm := Nat.mod_lt k0 hL_pos
-          have heq : k0 + 1 = L * (k0 / L + 1) := by rw [mul_add, mul_one]; omega
-          rw [heq, Nat.mul_div_right _ hL_pos]
-        rw [hdiv]; exact max_le (le_add_right le_rfl) (le_add_left le_rfl)
-      · rw [ite_eq_right hbdry, add_zero]
-        have hdiv : (k0 + 1) / L = k0 / L := by
-          have ha := Nat.div_add_mod k0 L
-          have hm := Nat.mod_lt k0 hL_pos
-          have heq : k0 + 1 = (k0 % L + 1) + L * (k0 / L) := by omega
-          rw [heq, Nat.add_mul_div_left _ _ hL_pos, Nat.div_eq_of_lt (by omega), zero_add]
-        rw [hdiv, max_self]
-    refine (Finset.sum_le_sum hpt_f).trans ?_
-    rw [Finset.sum_add_distrib]
-    -- Part A: `∑ n ∈ S_T, F (idxOf n / L) ≤ ofReal (L * (1 + u) + 1) * ∑ b < M_tot, F b`
-    have hPartA : ∑ n ∈ S_T, F (idxOf n / L)
-        ≤ ENNReal.ofReal ((L : ℝ) * (1 + knobs.speedBound) + 1)
-          * ∑ b ∈ Finset.range M_tot, F b := by
-      have hmaps : ∀ n ∈ S_T, idxOf n / L ∈ Finset.range M_tot := fun n hn => by
-        obtain ⟨_, _, hcov⟩ := Finset.mem_filter.mp hn
-        dsimp only [idxOf]; rw [dite_eq_left hcov]
-        exact Finset.mem_range.mpr (hk0_lt n hn hcov)
-      rw [← Finset.sum_fiberwise_of_maps_to hmaps, Finset.mul_sum]
-      refine Finset.sum_le_sum fun b _ => ?_
-      have hfiber_eq : ∑ n ∈ S_T.filter (fun n => idxOf n / L = b), F (idxOf n / L)
-          = ((S_T.filter (fun n => idxOf n / L = b)).card : ℝ≥0∞) * F b := by
-        rw [Finset.sum_congr rfl fun n hn => by rw [(Finset.mem_filter.mp hn).2],
-          Finset.sum_const, nsmul_eq_mul]
-      rw [hfiber_eq]
-      refine mul_le_mul_of_nonneg_right ?_ zero_le
-      rw [← ENNReal.ofReal_natCast]
-      refine ENNReal.ofReal_le_ofReal ?_
-      refine card_covered_in_block_le (plays := σ.plays w lookahead r) hk.speedBound_nonneg
-        hstep_adj (b * L) L _ fun n hn => ?_
-      obtain ⟨hnS, hdiv_eq⟩ := Finset.mem_filter.mp hn
-      obtain ⟨_, _, hcov⟩ := Finset.mem_filter.mp hnS
-      dsimp only [idxOf] at hdiv_eq; rw [dite_eq_left hcov] at hdiv_eq
-      set k0 := @Nat.find _ (Classical.decPred _) hcov
-      obtain ⟨x0, y0, hx0, hy0, _, _, hx0n, hny0⟩ := @Nat.find_spec _ (Classical.decPred _) hcov
-      change σ.plays w lookahead r k0 = some x0 at hx0
-      change σ.plays w lookahead r (k0 + 1) = some y0 at hy0
-      have hk0_lo : b * L ≤ k0 := by rw [← hdiv_eq]; exact Nat.div_mul_le_self k0 L
-      have hk0_hi : k0 < b * L + L := by
-        have ha := Nat.div_add_mod k0 L
-        have hm := Nat.mod_lt k0 hL_pos
-        rw [mul_comm, hdiv_eq] at ha; omega
-      exact ⟨k0, Finset.mem_Ico.mpr ⟨hk0_lo, hk0_hi⟩, x0, y0, hx0, hy0, hx0n, hny0⟩
-    -- Part B: `∑ n ∈ S_T, (if idxOf n % L = L - 1 then F (idxOf n / L + 1) else 0)`
-    -- `≤ ofReal (2 + u) * ∑ b < M_tot, F (b + 1)`
-    have hPartB : ∑ n ∈ S_T, (if idxOf n % L = L - 1 then F (idxOf n / L + 1) else 0)
-        ≤ ENNReal.ofReal (2 + knobs.speedBound) * ∑ b ∈ Finset.range M_tot, F (b + 1) := by
-      set S_bdry := S_T.filter fun n => idxOf n % L = L - 1
-      rw [← Finset.sum_filter]
-      have hmaps : ∀ n ∈ S_bdry, idxOf n / L ∈ Finset.range M_tot := fun n hn => by
-        have hnS := (Finset.mem_filter.mp hn).1
+      dsimp only [fFrame, charge, idxOf]
+      simp only [dite_eq_left hcov]
+      split
+      · exact max_eq_right (le_of_lt (by assumption))
+      · exact max_eq_left (le_of_not_gt (by assumption))
+    have hmaps : ∀ n ∈ S_T, charge n ∈ Finset.range (M_tot + 1) := fun n hn => by
+      obtain ⟨_, _, hcov⟩ := Finset.mem_filter.mp hn
+      have h0 : idxOf n / L < M_tot := by
+        dsimp only [idxOf]
+        rw [dite_eq_left hcov]
+        exact hk0_lt n hn hcov
+      rw [Finset.mem_range]
+      rcases pair n with he | he
+      · rw [← he]
+        omega
+      · rw [← he, Nat.div_lt_iff_lt_mul hL_pos, add_mul, one_mul]
+        have := (Nat.div_lt_iff_lt_mul hL_pos).mp h0
+        omega
+    rw [Finset.sum_congr rfl hpt_f, ← Finset.sum_fiberwise_of_maps_to hmaps, Finset.mul_sum]
+    refine Finset.sum_le_sum fun b _ => ?_
+    let S := S_T.filter (fun n => charge n = b)
+    have hfiber_eq : ∑ n ∈ S, F (charge n) = (S.card : ℝ≥0∞) * F b := by
+      rw [Finset.sum_congr rfl fun n hn => by rw [(Finset.mem_filter.mp hn).2],
+        Finset.sum_const, nsmul_eq_mul]
+    rw [hfiber_eq]
+    refine mul_le_mul_of_nonneg_right ?_ zero_le
+    rw [← ENNReal.ofReal_natCast]
+    refine ENNReal.ofReal_le_ofReal ?_
+    have hcard := card_covered_in_block_le (plays := σ.plays w lookahead r)
+      hk.speedBound_nonneg hstep_adj (b * L - 1) (L + 1) S fun n hn => by
+        obtain ⟨hnS, he⟩ := Finset.mem_filter.mp hn
         obtain ⟨_, _, hcov⟩ := Finset.mem_filter.mp hnS
-        dsimp only [idxOf]; rw [dite_eq_left hcov]
-        exact Finset.mem_range.mpr (hk0_lt n hnS hcov)
-      rw [← Finset.sum_fiberwise_of_maps_to hmaps, Finset.mul_sum]
-      refine Finset.sum_le_sum fun b _ => ?_
-      have hfiber_eq : ∑ n ∈ S_bdry.filter (fun n => idxOf n / L = b), F (idxOf n / L + 1)
-          = ((S_bdry.filter (fun n => idxOf n / L = b)).card : ℝ≥0∞) * F (b + 1) := by
-        rw [Finset.sum_congr rfl fun n hn => by rw [(Finset.mem_filter.mp hn).2],
-          Finset.sum_const, nsmul_eq_mul]
-      rw [hfiber_eq]
-      refine mul_le_mul_of_nonneg_right ?_ zero_le
-      rw [← ENNReal.ofReal_natCast]
-      refine ENNReal.ofReal_le_ofReal ?_
-      have h1 := card_covered_in_block_le (plays := σ.plays w lookahead r) hk.speedBound_nonneg
-        hstep_adj (b * L + (L - 1)) 1 (S_bdry.filter (fun n => idxOf n / L = b)) fun n hn => by
-        obtain ⟨hnB, hdiv_eq⟩ := Finset.mem_filter.mp hn
-        obtain ⟨hnS, hmod_eq⟩ := Finset.mem_filter.mp hnB
-        obtain ⟨_, _, hcov⟩ := Finset.mem_filter.mp hnS
-        dsimp only [idxOf] at hdiv_eq hmod_eq; rw [dite_eq_left hcov] at hdiv_eq hmod_eq
-        set k0 := @Nat.find _ (Classical.decPred _) hcov
-        obtain ⟨x0, y0, hx0, hy0, _, _, hx0n, hny0⟩ := @Nat.find_spec _ (Classical.decPred _) hcov
-        change σ.plays w lookahead r k0 = some x0 at hx0
-        change σ.plays w lookahead r (k0 + 1) = some y0 at hy0
-        have hk0_eq : k0 = b * L + (L - 1) := by
-          have ha := Nat.div_add_mod k0 L
-          rw [mul_comm, hdiv_eq, hmod_eq] at ha; omega
-        exact ⟨k0, Finset.mem_Ico.mpr ⟨by omega, by omega⟩, x0, y0, hx0, hy0, hx0n, hny0⟩
-      simpa only [Nat.cast_one, one_mul, show (1 : ℝ) + knobs.speedBound + 1 = 2 + knobs.speedBound by ring]
-        using h1
-    have hsum1 : ∑ b ∈ Finset.range M_tot, F b ≤ ∑ b ∈ Finset.range (M_tot + 1), F b := by
-      rw [Finset.sum_range_succ]; exact le_add_right le_rfl
-    have hsum2 : ∑ b ∈ Finset.range M_tot, F (b + 1) ≤ ∑ b ∈ Finset.range (M_tot + 1), F b := by
-      rw [Finset.sum_range_succ']; exact le_add_right le_rfl
-    have hA' := hPartA.trans (mul_le_mul_of_nonneg_left hsum1 zero_le)
-    have hB' := hPartB.trans (mul_le_mul_of_nonneg_left hsum2 zero_le)
-    refine (add_le_add hA' hB').trans_eq ?_
-    have hu := hk.speedBound_nonneg
-    rw [← add_mul, ← ENNReal.ofReal_add (by positivity) (by positivity)]
-    congr 2; ring
+        have hp := pair n
+        rw [he] at hp
+        dsimp only [idxOf] at hp
+        rw [dite_eq_left hcov] at hp
+        obtain ⟨x, y, hx, hy, _, _, hxn, hny⟩ := @Nat.find_spec _ (Classical.decPred _) hcov
+        exact ⟨_, pairStart_mem hL_pos hp, x, y, hx, hy, hxn, hny⟩
+    refine hcard.trans_eq ?_
+    push_cast
+    ring
   refine htsum_le.trans ((mul_le_mul_of_nonneg_left hsum_ST zero_le).trans_eq ?_)
   have hu := hk.speedBound_nonneg
   have hr := dep.rate_pos
@@ -2093,14 +1953,14 @@ theorem accruedFrames_max_k0_le_sum_outBlocks [DecidableEq H] (dep : Deployment 
   congr 2
   unfold outBlockCovFactor AlgConfig.outBlockDur
   change (Real.exp maxClockLogRate / dep.rate)
-      * ((L : ℝ) * (1 + knobs.speedBound) + 3 + knobs.speedBound)
+      * ((L : ℝ) * (1 + knobs.speedBound) + 2 + knobs.speedBound)
     = Real.exp maxClockLogRate
-      * (1 + knobs.speedBound + (3 + knobs.speedBound) / (L : ℝ)) * ((L : ℝ) / dep.rate)
+      * (1 + knobs.speedBound + (2 + knobs.speedBound) / (L : ℝ)) * ((L : ℝ) / dep.rate)
   field_simp [hL_posR.ne', dep.rate_pos.ne']
   ring
 
-/-- Long-run mean squared timestamp error for the historical population. -/
-theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deployment H R)
+/-- Long-run playback timestamp envelope under the supplied law. -/
+theorem unifiedTightSolution_outDev_longRun_sq_le [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (r : Fin R) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
@@ -2145,11 +2005,20 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
       · rw [max_eq_right hle]; exact le_max_right _ _
       · rw [max_eq_left hle]; exact le_max_left _ _
     · rw [dite_eq_right hcov, dite_eq_right hcov]; simp
-  -- Bound `outStartBlockShift` by a `T`-independent `L¹` envelope `Z_start`
+  -- Only starts before capture zero increase the output horizon.
+  let early (p : UnifiedSpace H R) := max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))
+  have hmEarly : Measurable early := by
+    change Measurable fun p : UnifiedSpace H R =>
+      max (0 : ℝ) (-(pop.startupStd * p.2 (.devStartG (dep.device r))))
+    fun_prop
+  have hint : ∫⁻ p, ENNReal.ofReal (early p) ∂unifiedMeasure < ⊤ := by
+    simp only [early, ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le]
+    rw [Unisono.Solutions.Adaptive.Unified.earlyStartMean]
+    exact ENNReal.ofReal_lt_top
   let Z_start : UnifiedSpace H R → ℝ≥0∞ := fun p =>
-    ENNReal.ofReal (covF * blkDur * C_bad ^ 2)
-      * ENNReal.ofReal (Real.exp maxClockLogRate / blkDur
-          * |PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0| + 2)
+    ENNReal.ofReal (covF * blkDur * C_bad ^ 2) *
+      (ENNReal.ofReal (Real.exp maxClockLogRate / blkDur) * ENNReal.ofReal (early p) +
+        ENNReal.ofReal 2)
   have hZ_start_ge : ∀ p,
       ENNReal.ofReal (covF * blkDur)
         * (((outStartBlockShift dep r p + 1 : ℕ) : ℝ≥0∞) * ENNReal.ofReal (C_bad ^ 2))
@@ -2159,42 +2028,27 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
         = ENNReal.ofReal (covF * blkDur * C_bad ^ 2)
           * ENNReal.ofReal ((outStartBlockShift dep r p + 1 : ℕ) : ℝ) := by
       rw [ENNReal.ofReal_natCast, ENNReal.ofReal_mul (mul_nonneg hcov_nn hbd_pos.le)]; ring
-    rw [h1]
+    have he : 0 ≤ early p := le_max_left _ _
+    have hmul : 0 ≤ Real.exp maxClockLogRate / blkDur := by positivity
+    unfold Z_start
+    rw [h1, ← ENNReal.ofReal_mul hmul, ← ENNReal.ofReal_add (mul_nonneg hmul he) (by norm_num)]
     refine mul_le_mul_of_nonneg_left (ENNReal.ofReal_le_ofReal ?_) zero_le
-    dsimp only [outStartBlockShift]; push_cast
-    have hlt := Nat.ceil_lt_add_one (a := Real.exp maxClockLogRate
-      * max 0 (-PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0) / blkDur) (by positivity)
-    have hm : max 0 (-PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0)
-        ≤ |PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0| :=
-      max_le (abs_nonneg _) (neg_le_abs _)
-    have hmul : Real.exp maxClockLogRate
-          * max 0 (-PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0) / blkDur
-        ≤ Real.exp maxClockLogRate / blkDur
-          * |PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0| := by
-      rw [mul_div_right_comm]
-      exact mul_le_mul_of_nonneg_left hm (by positivity)
-    linarith
+    dsimp only [outStartBlockShift]
+    rw [outAt_zero _ _ (extractRegular p.1 p.2), mul_div_right_comm]
+    push_cast
+    have hlt := Nat.ceil_lt_add_one (mul_nonneg hmul he)
+    change (⌈Real.exp maxClockLogRate / blkDur * early p⌉₊ : ℝ) + 1 ≤ _
+    linarith only [hlt]
+  have hmStart : Measurable fun p =>
+      ENNReal.ofReal (Real.exp maxClockLogRate / blkDur) * ENNReal.ofReal (early p) :=
+    measurable_const.mul (ENNReal.measurable_ofReal.comp hmEarly)
+  have hm_Z : Measurable Z_start := measurable_const.mul (hmStart.add measurable_const)
   have hZ_start_lt_top : ∫⁻ p, Z_start p ∂unifiedMeasure < ⊤ := by
-    have hrew : ∀ p, Z_start p
-        = ENNReal.ofReal (covF * blkDur * C_bad ^ 2)
-          * (ENNReal.ofReal (Real.exp maxClockLogRate / blkDur)
-              * ENNReal.ofReal |PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0|
-            + ENNReal.ofReal 2) := fun p => by
-      dsimp only [Z_start]
-      congr 1
-      rw [ENNReal.ofReal_add (by positivity) (by norm_num), ENNReal.ofReal_mul (by positivity)]
-    simp_rw [hrew]
-    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-    have hm1 : Measurable fun p : UnifiedSpace H R =>
-        ENNReal.ofReal (Real.exp maxClockLogRate / blkDur)
-          * ENNReal.ofReal |PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r 0| :=
-      measurable_const.mul (ENNReal.measurable_ofReal.comp (continuous_abs.measurable.comp
-        ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r 0)))
-    rw [lintegral_add_left hm1, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-      lintegral_const, measure_univ, mul_one]
+    unfold Z_start
+    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left hmStart,
+      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_const, measure_univ, mul_one]
     exact ENNReal.mul_lt_top ENNReal.ofReal_lt_top (ENNReal.add_lt_top.mpr
-      ⟨ENNReal.mul_lt_top ENNReal.ofReal_lt_top (outAt_zero_abs_lintegral_lt_top dep r),
-       ENNReal.ofReal_lt_top⟩)
+      ⟨ENNReal.mul_lt_top ENNReal.ofReal_lt_top hint, ENNReal.ofReal_lt_top⟩)
   -- Separate the random startup shift from the deterministic block horizon.
   let F_start : Time → ℝ≥0∞ := fun _ => ∫⁻ p, Z_start p ∂unifiedMeasure
   let F_g1 : Time → ℝ≥0∞ := fun T =>
@@ -2249,10 +2103,6 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
       refine h2.trans ((mul_le_mul_of_nonneg_left hsum_split zero_le).trans ?_)
       rw [mul_add, add_comm]
       exact add_le_add (hZ_start_ge p) le_rfl
-    have hm_Z : Measurable Z_start := measurable_const.mul (ENNReal.measurable_ofReal.comp
-      ((measurable_const.mul (continuous_abs.measurable.comp
-        ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r 0))).add
-        measurable_const))
     refine (lintegral_mono hpt).trans_eq ?_
     dsimp only [F_start, F_g1]
     rw [lintegral_add_left (f := Z_start) hm_Z,
@@ -2332,5 +2182,212 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
   rfl
 
 end PlaybackClosedLoopL2
+
+section SelectedTimestamps
+
+open Unisono.Solutions.Adaptive (asked_step_eq block_le)
+variable [DecidableEq H]
+
+/-- One of the two samples used to interpolate a frame, with the callback
+that produced it. All fields refer to the transport trace. -/
+structure PlayedEndpoint {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R)
+    (la : ℕ+) (r : Fin R) (n : ℕ) where
+  first : ℕ
+  k : ℕ
+  b : ℕ
+  m : ℕ
+  x : ℝ
+  covers : Covers (σ.plays w la r) first n
+  minimal : ∀ j < first, ¬ Covers (σ.plays w la r) j n
+  pair : k = first ∨ k = first + 1
+  played : σ.plays w la r k = some x
+  inBlock : k ∈ (w.speaker r).block b
+  next : (σ.states w la m).askedNext r = b
+  requested : earliest ((σ.states w la m).toState.key w) (σ.states w la m).toState.due
+    = some (.asked r b)
+
+private theorem correction_add_read (est sender raw host : ℝ) :
+    |est - sender| ≤ |(est - raw) - (sender - host)| + |raw - host| := by
+  have h := abs_add_le ((est - raw) - (sender - host)) (raw - host)
+  rwa [show est - raw - (sender - host) + (raw - host) = est - sender by ring] at h
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+    (dep : Deployment H R) (la : ℕ+) (c : Weights) (knobs : TightKnobs ℝ) (r : Fin R)
+
+/-- Sum of the absolute timestamp errors before the host-to-sender clock
+correction. The capture reference and playback origin are the reads used
+at the actual callback. The play guard rules out the missing reference. -/
+def endpointTimestampError (p : UnifiedSpace H R) (n : ℕ)
+    (a : PlayedEndpoint (unifiedTightSolution dep la c knobs) (unifiedWorld dep p) la r n) : ℝ :=
+  let w := unifiedWorld dep p
+  let h := dep.host r
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c knobs
+  let st := tightHostStateAt dep la c knobs w la h a.m
+  let now := (w.clock h).read ((w.speaker r).asked a.b)
+  let orig := stepAskedOrig1 cfg tp st now r ((w.speaker r).block a.b) ((w.speaker r).reported a.b)
+  match st.capRef with
+  | none => 0
+  | some (ref, rd, _) =>
+    let cap := sAdd rd (sMul (sSub a.x (AlgScalar.ofNat ref)) (sDiv s1 cfg.rate))
+    |cap - (w.clock dep.sender).read (w.source.capture n)| +
+      |orig + (a.k : ℝ) / dep.rate - (w.clock h).read ((w.speaker r).out a.k)|
+
+/-- Worst endpoint of the first covering pair. An uncovered frame has
+zero device charge here. Missed audio has a separate cost. -/
+def playedTimestampSq (p : UnifiedSpace H R) (n : ℕ) : ℝ≥0∞ :=
+  ⨆ a, ENNReal.ofReal ((endpointTimestampError dep la c knobs r p n a) ^ 2)
+
+/-- Both interpolation endpoints have an actual request, even if the
+two requests were handled in different blocks. -/
+theorem playedEndpoint_exists (p : UnifiedSpace H R) {n k₀ k : ℕ}
+    (hc : Covers ((unifiedTightSolution dep la c knobs).plays (unifiedWorld dep p) la r) k₀ n)
+    (hm : ∀ j < k₀,
+      ¬ Covers ((unifiedTightSolution dep la c knobs).plays (unifiedWorld dep p) la r) j n)
+    (hp : k = k₀ ∨ k = k₀ + 1) :
+    ∃ a : PlayedEndpoint (unifiedTightSolution dep la c knobs) (unifiedWorld dep p) la r n,
+      a.k = k := by
+  have hex : ∃ u, (unifiedTightSolution dep la c knobs).plays (unifiedWorld dep p) la r k =
+      some u := by
+    obtain ⟨x, y, hx, hy, _⟩ := hc
+    rcases hp with rfl | rfl
+    · exact ⟨x, hx⟩
+    · exact ⟨y, hy⟩
+  obtain ⟨u, hu⟩ := hex
+  obtain ⟨b, m, he, hb, hn, _⟩ := unifiedTightSolution_plays_guard dep la c knobs
+    (w := unifiedWorld dep p) rfl r hu
+  exact ⟨⟨k₀, k, b, m, u, hc, hm, hp, hu, hb, hn, he⟩, rfl⟩
+
+/-- Clock correction error left after separating the two device reads.
+The true offset appears only in the analysis. -/
+def endpointClockError (p : UnifiedSpace H R) (n : ℕ)
+    (a : PlayedEndpoint (unifiedTightSolution dep la c knobs) (unifiedWorld dep p) la r n) : ℝ :=
+  let w := unifiedWorld dep p
+  let h := dep.host r
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c knobs
+  let st := tightHostStateAt dep la c knobs w la h a.m
+  let now := (w.clock h).read ((w.speaker r).asked a.b)
+  let orig := stepAskedOrig1 cfg tp st now r ((w.speaker r).block a.b) ((w.speaker r).reported a.b)
+  let sp := stepAskedSyncPair cfg h st orig
+  let corrected := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat a.k) (sDiv s1 cfg.rate)))
+  let t := (w.speaker r).out a.k
+  |(corrected - (orig + (a.k : ℝ) / dep.rate)) - ((w.clock dep.sender).read t - (w.clock h).read t)|
+
+/-- For every played remote frame, separate the two device errors
+from the clock estimate, guard width and clock stretch. Local
+frames use the same split once their first scheduling window ends. -/
+theorem unifiedTightSolution_playTime_error_split {knobs : TightKnobs ℝ}
+    (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) {n : ℕ} {t : Time}
+    (hpt : (unifiedWorld dep p).playTime
+      ((unifiedTightSolution dep la c knobs).plays (unifiedWorld dep p) la) r n = some t)
+    (hready : dep.host r ≠ dep.sender
+      ∨ tightStartupBlocks dep knobs * (AlgConfig.ofDeployment dep).capBlock ≤ n - 2) :
+    let w := unifiedWorld dep p
+    let tp := tightParamsOfDeployment dep la c knobs
+    ∃ (e : TightEpoch R) (a : PlayedEndpoint (unifiedTightSolution dep la c knobs) w la r n),
+      canonicalEpochAt dep la c knobs w la n = some e ∧ GoodEpoch dep la c knobs p e ∧
+      |t - (w.source.capture n + e.lv r)| ≤ Real.exp maxClockLogRate *
+        (endpointClockError dep la c knobs r p n a + endpointTimestampError dep la c knobs r p n a
+          + knobs.lqrGateFrac * tp.syncErrGate + (Real.exp maxClockLogRate - 1) * e.lv r)
+        + Real.exp maxClockLogRate / dep.rate := by
+  intro w tp
+  obtain ⟨e, k₀, k, b, m, bc, x, tgt, he, hg, _, _, hc, hm, hp, _, hx, hb, hn, hevent,
+      _, _, _, _, hcr, _, _, hguard, hbound⟩ :=
+    unifiedTightSolution_playTime_sub_canonical_le dep la c hk p (Fin.pos r) r hpt hready
+  let a : PlayedEndpoint (unifiedTightSolution dep la c knobs) w la r n :=
+    ⟨k₀, k, b, m, x, hc, hm, hp, hx, hb, hn, hevent⟩
+  let cfg := AlgConfig.ofDeployment dep
+  let st := tightHostStateAt dep la c knobs w la (dep.host r) m
+  let now := (w.clock (dep.host r)).read ((w.speaker r).asked b)
+  let orig := stepAskedOrig1 cfg tp st now r ((w.speaker r).block b) ((w.speaker r).reported b)
+  let host := (w.clock (dep.host r)).read ((w.speaker r).out k)
+  have bound := hbound _ _ _ _
+    (correction_add_read _ _ (orig + (k : ℝ) / dep.rate) host) le_rfl hguard
+  refine ⟨e, a, he, hg, ?_⟩
+  dsimp only [endpointTimestampError, a]
+  rw [hcr]
+  dsimp only
+  rw [add_comm (|_ - (w.clock dep.sender).read (w.source.capture n)|), ← add_assoc]
+  exact bound
+
+variable {knobs}
+
+/-- Verify the reference depth and kept block for the actual read. In
+particular the duration of the first scheduling window is unrestricted. -/
+theorem endpointTimestampError_le (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
+    (n : ℕ) (a : PlayedEndpoint (unifiedTightSolution dep la c knobs) (unifiedWorld dep p) la r n) :
+    endpointTimestampError dep la c knobs r p n a ∈ Set.Icc 0
+      (capDevErrSup dep knobs p n + speakerOutDevErrFrame dep la c knobs r p n) := by
+  let σ := unifiedTightSolution dep la c knobs
+  let w := unifiedWorld dep p
+  let cfg := AlgConfig.ofDeployment dep
+  obtain ⟨b, m, he, hb, hn, _, ref, rd, tgt, hcr, _, hguard⟩ :=
+    unifiedTightSolution_plays_guard dep la c knobs (w := w) rfl r a.played
+  have hbeq : b = a.b := le_antisymm (block_le hb a.inBlock le_rfl) (block_le a.inBlock hb le_rfl)
+  subst hbeq
+  have hmeq : m = a.m := asked_step_eq σ w la hn he a.next a.requested
+  subst hmeq
+  have hdist : |(n : ℝ) - a.x| < 2 := by
+    obtain ⟨x, y, hx, hy, _, hgap, hxn, hny⟩ := a.covers
+    have hplay := a.played
+    rcases a.pair with heq | heq
+    · rw [heq, hx] at hplay
+      rw [← Option.some.inj hplay, abs_of_nonneg (sub_nonneg.mpr hxn)]
+      linarith only [hny, hgap]
+    · rw [heq, hy] at hplay
+      rw [← Option.some.inj hplay, abs_of_nonpos (sub_nonpos.mpr hny)]
+      linarith only [hxn, hgap]
+  obtain ⟨bc, _, href, hread⟩ :=
+    (tightEpochInv_run dep la c hk p la (Fin.pos r) a.m).capRef_exact (dep.host r) ref rd tgt hcr
+  subst ref
+  subst rd
+  have hkept := tightHostStateAt_capRef_kept dep la c knobs p la a.m (dep.host r)
+    bc (capReadExact dep p knobs bc) tgt hcr
+  unfold stepAskedGuard at hguard
+  simp only [Bool.and_eq_true] at hguard
+  have hdepth : |((bc * cfg.capBlock : ℕ) : ℝ) - a.x|
+      ≤ (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur) * dep.rate :=
+    of_decide_eq_true hguard.2.1.2
+  have hcap := abs_capTimeX_sub_capture_le_capDevErrSup dep hk p hkept hdist hdepth
+  have halt : (w.speaker r).asked a.b < (w.speaker r).out a.k :=
+    (σ.toUncoded la).asked_lt_out_of_plays w la a.inBlock (by
+      rw [σ.toUncoded_plays_eq]
+      exact a.played)
+  have hout := abs_outOrigin_sub_out_le_speakerOutDevErrFrame dep la c hk p r
+    a.covers a.minimal a.pair a.inBlock halt
+  change (tightHostStateAt dep la c knobs w la (dep.host r) a.m).capRef = _ at hcr
+  unfold endpointTimestampError
+  dsimp only
+  rw [hcr]
+  dsimp only
+  rw [stepAskedOrig1_eq_outOriginExact dep la c knobs p r a.next]
+  exact ⟨add_nonneg (abs_nonneg _) (abs_nonneg _), add_le_add hcap hout⟩
+
+/-- Per-speaker bound for actual timestamp errors, including capture and
+both endpoints used for interpolation. No assumption on the play rate,
+reference quality or independence of the errors is needed. -/
+theorem unifiedTightSolution_timestamp_longRun_sq_le (hk : TightKnobsValid knobs) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+        (unifiedWorld dep p).accruedFrames (playedTimestampSq dep la c knobs r p) T ∂unifiedMeasure)
+      ≤ ENNReal.ofReal (timestampFrameSq (AlgConfig.ofDeployment dep) knobs r) := by
+  have hsum := longRun_accruedFrames_sq_add_le_sqrt_add dep
+    (f := capDevErrSup dep knobs) (g := speakerOutDevErrFrame dep la c knobs r)
+    (measurable_capDevErrSup dep knobs) (fpCapDevL2Sq_nonneg dep knobs)
+    (fpOutDevL2Sq_nonneg dep hk r) (unified_capDevErrSup_longRun_sq_le dep hk)
+    (unifiedTightSolution_outDev_longRun_sq_le dep la c hk r)
+  have heq : timestampFrameSq (AlgConfig.ofDeployment dep) knobs r =
+      (Real.sqrt (fpCapDevL2Sq dep knobs) + Real.sqrt (fpOutDevL2Sq dep knobs r)) ^ 2 := by
+    unfold timestampFrameSq
+    rw [captureFrameSq_real, playbackFrameSq_real, pow_two]
+    rfl
+  rw [heq]
+  refine le_trans (longRun_mono_eventually_out (Eventually.of_forall fun T => ?_)) hsum
+  refine lintegral_mono fun p => (unifiedWorld dep p).accruedFrames_mono (fun n => ?_) T
+  refine iSup_le fun a => ENNReal.ofReal_le_ofReal ?_
+  have h := endpointTimestampError_le dep la c r hk p n a
+  exact pow_le_pow_left₀ h.1 h.2 _
+
+end SelectedTimestamps
 
 end Unisono.Solutions.Tight

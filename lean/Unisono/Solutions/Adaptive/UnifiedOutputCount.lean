@@ -2,19 +2,24 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
 public import Unisono.Spec.Models.UnifiedWorldLaws
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
+public import Unisono.Spec.Models.UnifiedWorldKernelBridge
+public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
+import Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral
 
 @[expose] public noncomputable section
 
 namespace Unisono.Solutions.Adaptive.Unified
 
 open MeasureTheory ProbabilityTheory Filter Topology
-open scoped ENNReal NNReal
+open scoped ENNReal NNReal Real
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 section AccruedLinearBounds
 
@@ -57,101 +62,146 @@ theorem unifiedWorld_outCount_le [DecidableEq H] (dep : Deployment H R) (p : Uni
           refine ENNReal.ofReal_le_ofReal ?_
           exact (Nat.ceil_lt_add_one hB0).le
 
-/-- Expected `max 0 (-devStartTime)` under `dynMeasure` is finite (`≤ 10`). -/
-theorem lintegral_neg_devStartTime_le (d : Fin R) :
-    ∫⁻ ω : DynSpace H R, ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω) d))
-        ∂dynMeasure ≤ ENNReal.ofReal 10 := by
-  have hlaw : Measure.map (fun ω : DynSpace H R => ω (.devStartG d)) dynMeasure
-      = gaussianReal 0 1 :=
-    (measurePreserving_eval_infinitePi dynCoordLaw (.devStartG d)).map_eq
-  have hpt : ∀ ω : DynSpace H R,
-      max 0 (-PathSample.devStartTime (extractDyn ω) d)
-        ≤ 10 * (1 + (ω (.devStartG d)) ^ 2) / 2 := by
-    intro ω
-    change max 0 (-((1 / 4 : ℝ) * ω (.devStartG d))) ≤ _
-    refine max_le (by positivity) ?_
-    nlinarith [sq_nonneg (ω (.devStartG d) + 1)]
-  have hm : Measurable fun g : ℝ => ENNReal.ofReal (10 * (1 + g ^ 2) / 2) := by fun_prop
-  have hmap := lintegral_map hm (measurable_pi_apply (DynCoord.devStartG (H := H) (R := R) d))
-    (μ := dynMeasure)
-  rw [hlaw] at hmap
-  calc ∫⁻ ω, ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω) d)) ∂dynMeasure
-      ≤ ∫⁻ ω, ENNReal.ofReal (10 * (1 + (ω (.devStartG d)) ^ 2) / 2) ∂dynMeasure :=
-          lintegral_mono fun ω => ENNReal.ofReal_le_ofReal (hpt ω)
-    _ = ∫⁻ g, ENNReal.ofReal (10 * (1 + g ^ 2) / 2) ∂(gaussianReal 0 1) := hmap.symm
-    _ = ENNReal.ofReal (∫ g, (10 * (1 + g ^ 2) / 2) ∂(gaussianReal 0 1)) := by
-          have hint : Integrable (fun g : ℝ => 10 * (1 + g ^ 2) / 2) (gaussianReal 0 1) := by
-            have hsq : Integrable (fun g : ℝ => g ^ 2) (gaussianReal 0 1) := by
-              simpa using integrable_sq_mul_exp_gaussianReal (a := 0)
-            have h1 := ((integrable_const (1 : ℝ)).add hsq).const_mul (10 : ℝ)
-            exact h1.div_const 2
-          exact (ofReal_integral_eq_lintegral_ofReal hint
-            (ae_of_all _ fun g => by positivity)).symm
-    _ = ENNReal.ofReal 10 := by
-          congr 1
-          have hrew : (fun g : ℝ => 10 * (1 + g ^ 2) / 2) = fun g => (5 : ℝ) + 5 * g ^ 2 := by
-            funext g; ring
-          rw [hrew, integral_add (integrable_const 5)
-            ((by simpa using integrable_sq_mul_exp_gaussianReal (a := 0) :
-              Integrable (fun g : ℝ => g ^ 2) (gaussianReal 0 1)).const_mul 5),
-            integral_const, probReal_univ, one_smul, integral_const_mul, integral_sq_gaussianReal]
-          norm_num
+omit pop in
+private theorem normalPositiveMean :
+    (∫⁻ x : ℝ, ENNReal.ofReal x ∂gaussianReal 0 1) = ENNReal.ofReal (√(2 * π))⁻¹ := by
+  let f := fun x : ℝ => x * Real.exp (-(1/2) * x ^ 2)
+  have hint : Integrable f := integrable_mul_exp_neg_mul_sq (by norm_num)
+  have hf : (∫ x in Set.Ioi 0, f x) = 1 := by
+    apply Complex.ofReal_injective
+    rw [← integral_complex_ofReal]
+    simp only [f, Complex.ofReal_mul, Complex.ofReal_exp, Complex.ofReal_neg, Complex.ofReal_pow]
+    rw [integral_mul_cexp_neg_mul_sq (by norm_num)]
+    norm_num
+  have hpos : ∀ᵐ x ∂volume.restrict (Set.Ioi (0 : ℝ)), 0 ≤ f x :=
+    (ae_restrict_mem measurableSet_Ioi).mono fun x hx =>
+      mul_nonneg (le_of_lt hx) (Real.exp_pos _).le
+  rw [gaussianReal_of_var_ne_zero 0 one_ne_zero,
+    lintegral_withDensity_eq_lintegral_mul _ (measurable_gaussianPDF 0 1) (by fun_prop)]
+  calc
+    _ = ∫⁻ x in Set.Ioi 0, ENNReal.ofReal (√(2 * π))⁻¹ * ENNReal.ofReal (f x) := by
+      rw [← lintegral_indicator measurableSet_Ioi]
+      refine lintegral_congr fun x => ?_
+      rw [Pi.mul_apply]
+      by_cases hx : 0 < x
+      · rw [Set.indicator_of_mem hx]
+        simp only [gaussianPDF, gaussianPDFReal, NNReal.coe_one, mul_one, sub_zero, f]
+        rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
+        congr 1
+        rw [show -(x ^ 2) / 2 = -(1/2) * x ^ 2 by ring]
+        ring
+      · rw [Set.indicator_of_notMem hx, ENNReal.ofReal_of_nonpos (le_of_not_gt hx), mul_zero]
+    _ = _ := by
+      rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+        ← ofReal_integral_eq_lintegral_ofReal hint.integrableOn hpos, hf,
+        ENNReal.ofReal_one, mul_one]
 
-/-- **Unconditional linear-in-`N` `dynMeasure` integral of the output-sample count before `N + 1`:**
-handles negative Gaussian `devStartTime = 10 * G` cleanly inside the finite startup constant! -/
+omit [TimingSupport pop] in
+theorem meanEarlyStart_eq :
+    meanEarlyStart π = pop.startupStd * (√(2 * π))⁻¹ := by
+  change pop.startupStd * (1 / √((sQ 2 1 : ℝ) * π)) = _
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  rw [two, one_div]
+
+theorem meanEarlyStart_nonneg : 0 ≤ meanEarlyStart π := by
+  have hs := TimingSupport.positive (p := pop) pop.startupStd (by simp [WorldPrior.positiveInputs])
+  rw [meanEarlyStart_eq]
+  positivity
+
+/-- The expected amount of playback before time zero in seconds. -/
+theorem lintegral_neg_devStartTime (d : Fin R) :
+    ∫⁻ ω : DynSpace H R, ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω) d))
+        ∂dynMeasure = ENNReal.ofReal (meanEarlyStart π) := by
+  have hg : MeasurePreserving (fun ω : DynSpace H R => ω (.devStartG d))
+      dynMeasure (gaussianReal 0 1) := measurePreserving_eval_infinitePi dynCoordLaw (.devStartG d)
+  have hn : MeasurePreserving (fun x : ℝ => -x) (gaussianReal 0 1) (gaussianReal 0 1) :=
+    ⟨by fun_prop, by rw [gaussianReal_map_neg, neg_zero]⟩
+  have h := (hn.comp hg).lintegral_comp (f := fun z : ℝ => ENNReal.ofReal z) (by fun_prop)
+  have hs := TimingSupport.positive (p := pop) pop.startupStd (by simp [WorldPrior.positiveInputs])
+  rw [meanEarlyStart_eq, ENNReal.ofReal_mul hs.le, ← normalPositiveMean, ← h,
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_congr fun ω => ?_
+  change ENNReal.ofReal (max 0 (-(pop.startupStd * ω (.devStartG d)))) = _
+  rw [ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le,
+    ← ENNReal.ofReal_mul hs.le, ← mul_neg]
+  rfl
+
+theorem earlyStartMean (d : Fin R) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (-PathSample.devStartTime (extractDyn p.2) d)
+      ∂unifiedMeasure) = ENNReal.ofReal (meanEarlyStart π) := by
+  have hm : Measurable fun ω : DynSpace H R =>
+      ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω) d)) := by
+    change Measurable fun ω : DynSpace H R => ENNReal.ofReal (max 0 (-(pop.startupStd * ω (.devStartG d))))
+    fun_prop
+  have proj : MeasurePreserving (Prod.snd : UnifiedSpace H R → DynSpace H R)
+      unifiedMeasure dynMeasure := measurePreserving_snd
+  simpa only [ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le, Function.comp_def]
+    using (proj.lintegral_comp hm).trans (lintegral_neg_devStartTime d)
+
+/-- Expected output-count envelope per device. No independence between
+the start time and a playback decision is needed. -/
+theorem outputEnvelope_mean (d : Fin R) {rate t : ℝ} (hr : 0 ≤ rate) (ht : 0 ≤ t) :
+    ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rate *
+        (t + max 0 (-PathSample.devStartTime (extractDyn ω) d)) + 1) ∂dynMeasure =
+      ENNReal.ofReal (rate * t + rate * meanEarlyStart π + 1) := by
+  have split : ∀ a : ℝ, 0 ≤ a → ENNReal.ofReal (rate * (t + a) + 1) =
+      ENNReal.ofReal (rate * t + 1) + ENNReal.ofReal rate * ENNReal.ofReal a := by
+    intro a ha
+    rw [← ENNReal.ofReal_mul hr, ← ENNReal.ofReal_add (by positivity) (mul_nonneg hr ha)]
+    congr 1
+    ring
+  simp_rw [split _ (le_max_left _ _)]
+  rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_neg_devStartTime,
+    ← ENNReal.ofReal_mul hr, ← ENNReal.ofReal_add (by positivity) (mul_nonneg hr meanEarlyStart_nonneg)]
+  congr 1
+  ring
+
+/-- Constant term in the output-count bound at time N + 1. -/
+def outputIntercept (rate : ℝ) := (1 + meanEarlyStart π) * rate + 1
+
+theorem outputEnvelope_mean_nat (d : Fin R) {rate : ℝ} (hr : 0 ≤ rate) (N : ℕ) :
+    ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rate *
+        ((N : ℝ) + 1 + max 0 (-PathSample.devStartTime (extractDyn ω) d)) + 1) ∂dynMeasure =
+      ENNReal.ofReal rate * (N : ℝ≥0∞) + ENNReal.ofReal (outputIntercept rate) := by
+  have h : 0 ≤ outputIntercept rate := by
+    unfold outputIntercept
+    have := meanEarlyStart_nonneg
+    positivity
+  rw [outputEnvelope_mean d hr (by positivity), ← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul hr,
+    ← ENNReal.ofReal_add (by positivity) h]
+  unfold outputIntercept
+  congr 1
+  ring
+
+theorem outputEnvelope_average_le (dep : Deployment H R) {rate : ℝ} (hr : 0 ≤ rate) (N : ℕ) :
+    ∫⁻ ω : DynSpace H R, (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+        ENNReal.ofReal (rate * (max 0 ((N : ℝ) + 1)
+          + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1) ∂dynMeasure
+      ≤ ENNReal.ofReal rate * (N : ℝ≥0∞) + ENNReal.ofReal (outputIntercept rate) := by
+  by_cases hR : R = 0
+  · subst R; simp
+  have hR0 : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hR
+  rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR0), lintegral_finsetSum _ fun r _ => by
+    change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rate * (max 0 ((N : ℝ) + 1)
+      + max 0 (-(pop.startupStd * ω (.devStartG (dep.device r))))) + 1)
+    fun_prop]
+  simp_rw [max_eq_right (by positivity : (0 : ℝ) ≤ (N : ℝ) + 1), outputEnvelope_mean_nat _ hr N]
+  rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, ← mul_assoc,
+    ENNReal.inv_mul_cancel hR0 (ENNReal.natCast_ne_top R), one_mul]
+
+/-- Uniform over the hyperparameters. Only the startup term is additive. -/
 theorem unifiedWorld_outCount_lintegral_le [DecidableEq H] (dep : Deployment H R)
     (θ : HyperSpace H R) (r : Fin R) (N : ℕ) :
     ∫⁻ ω : DynSpace H R,
         (∑' k : ℕ, if ((Sample.buildWorld θ ω dep).speaker r).out k < (N : ℝ) + 1
           then (1 : ℝ≥0∞) else 0) ∂dynMeasure
       ≤ ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * (N : ℝ≥0∞)
-        + ENNReal.ofReal (11 * dep.rate * Real.exp maxClockLogRate + 1) := by
+        + ENNReal.ofReal (outputIntercept (dep.rate * Real.exp maxClockLogRate)) := by
   have hrp : 0 < dep.rate := dep.rate_pos
-  have hpt : ∀ ω : DynSpace H R,
-      (∑' k : ℕ, if ((Sample.buildWorld θ ω dep).speaker r).out k < (N : ℝ) + 1
-          then (1 : ℝ≥0∞) else 0)
-      ≤ ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * (N : ℝ≥0∞)
-        + ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate + 1)
-        + ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
-          * ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) := by
-    intro ω
-    refine (unifiedWorld_outCount_le dep (θ, ω) r (by positivity)).trans ?_
-    have hrew : dep.rate * Real.exp maxClockLogRate
-          * ((N : ℝ) + 1 + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1
-        = (dep.rate * Real.exp maxClockLogRate) * (N : ℝ)
-          + (dep.rate * Real.exp maxClockLogRate + 1)
-          + (dep.rate * Real.exp maxClockLogRate)
-            * max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r)) := by ring
-    have hm0 : 0 ≤ dep.rate * Real.exp maxClockLogRate := mul_nonneg hrp.le (Real.exp_pos _).le
-    rw [hrew,
-      ENNReal.ofReal_add (by positivity) (mul_nonneg hm0 (le_max_left _ _)),
-      ENNReal.ofReal_add (by positivity) (by linarith),
-      ENNReal.ofReal_mul hm0, ENNReal.ofReal_mul hm0, ENNReal.ofReal_natCast]
-  calc ∫⁻ ω, (∑' k : ℕ, if ((Sample.buildWorld θ ω dep).speaker r).out k < (N : ℝ) + 1
-          then (1 : ℝ≥0∞) else 0) ∂dynMeasure
-      ≤ ∫⁻ ω, (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * (N : ℝ≥0∞)
-          + ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate + 1)
-          + ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
-            * ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))))
-          ∂dynMeasure := lintegral_mono hpt
-    _ = ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * (N : ℝ≥0∞)
-          + ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate + 1)
-          + ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
-            * ∫⁻ ω, ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r)))
-              ∂dynMeasure := by
-          rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-            lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-    _ ≤ ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * (N : ℝ≥0∞)
-          + ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate + 1)
-          + ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * ENNReal.ofReal 10 := by
-          gcongr; exact lintegral_neg_devStartTime_le (dep.device r)
-    _ = ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * (N : ℝ≥0∞)
-          + ENNReal.ofReal (11 * dep.rate * Real.exp maxClockLogRate + 1) := by
-          have hm0 : 0 ≤ dep.rate * Real.exp maxClockLogRate :=
-            mul_nonneg hrp.le (Real.exp_pos _).le
-          rw [add_assoc, ← ENNReal.ofReal_mul hm0,
-            ← ENNReal.ofReal_add (by linarith) (by linarith)]
-          congr 2; ring
+  refine (lintegral_mono fun ω => unifiedWorld_outCount_le dep (θ, ω) r
+    (by positivity : (0 : ℝ) ≤ (N : ℝ) + 1)).trans_eq ?_
+  exact outputEnvelope_mean_nat (dep.device r) (by positivity) N
 
 end AccruedLinearBounds
 

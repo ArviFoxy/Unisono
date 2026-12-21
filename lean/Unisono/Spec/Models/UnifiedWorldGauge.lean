@@ -467,6 +467,20 @@ def shiftDynPaths (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) 
       Int.fract (ω (.linkBeaconPhaseU i j) - Δ i / PathSample.beaconPeriod θ i j)
   | c => ω c
 
+section StartupScale
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
+
+/-- Standard normal coordinate units per second of playback startup shift. -/
+def startupInvStd : ℝ := pop.startupStd⁻¹
+
+theorem startupInvStd_shift [support : TimingSupport pop] (g δ : ℝ) :
+    pop.startupStd * (g + startupInvStd * δ) = pop.startupStd * g + δ := by
+  have hs := support.positive pop.startupStd (by simp [WorldPrior.positiveInputs])
+  rw [mul_add, ← mul_assoc, startupInvStd, mul_inv_cancel₀ hs.ne', one_mul]
+
+end StartupScale
+
 /-- Exact gauge shift on `DynPaths H R` combining `shiftDynPaths` with the split, offset, and
 device-start transformations. -/
 def gaugeShiftDyn [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
@@ -479,14 +493,14 @@ def gaugeShiftDyn [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
       else ω (.pairSplitG z)
   | .hostOffsetG h =>
       ω (.hostOffsetG h) + offsetShift θ ω h (Δ h) / PathSample.hostOffsetScale θ h
-  | .devStartG d => ω (.devStartG d) + 4 * Δ (dep.host d)
+  | .devStartG d => ω (.devStartG d) + startupInvStd * Δ (dep.host d)
   | c => shiftDynPaths dep Δ θ ω c
 
 /-- Exact host-time gauge shift on `HyperPaths H R × DynPaths H R`: shifts all time/regime
 coordinates via `shiftHyperPaths` and `shiftDynPaths`, shifts `pairSplitG` so
 `baseSplit' i j = baseSplit i j + (Δ j - Δ i) / baseRtt θ i j`, shifts `hostOffsetG h` by
 `+offsetShift θ ω h (Δ h) / hostOffsetScale θ h`, and shifts `devStartG d` by
-`+4 * Δ (dep.host d)`. -/
+`+startupInvStd * Δ (dep.host d)`. -/
 def gaugeShift [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
     (p : HyperPaths H R × DynPaths H R) : HyperPaths H R × DynPaths H R :=
   (shiftHyperPaths dep Δ p.1, gaugeShiftDyn dep Δ p.1 p.2)
@@ -839,11 +853,10 @@ private theorem outAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (k : �
   rw [hdh] at h1
   have hst : PathSample.devStartTime (gaugeShift dep Δ (θ, ω)).2 (dep.device r)
       = PathSample.devStartTime ω (dep.device r) + Δ (dep.host r) := by
-    unfold PathSample.devStartTime
-    change (1 / 4 : ℝ) * (ω (.devStartG (dep.device r)) + 4 * Δ (dep.host (dep.device r))) = _
-    rw [dep.device_host r]
-    prior_values
-    ring
+    change WorldPrior.startupStd * (ω (.devStartG (dep.device r))
+      + startupInvStd * Δ (dep.host (dep.device r))) = _
+    rw [dep.device_host r, startupInvStd_shift]
+    rfl
   unfold PathSample.outAt
   rw [hst]
   exact h1
@@ -858,11 +871,10 @@ private theorem requestAt_gaugeShift (hreg : PathsRegular θ ω) (r : Fin R) (b 
   rw [hdh] at h1
   have hst : PathSample.devStartTime (gaugeShift dep Δ (θ, ω)).2 (dep.device r)
       = PathSample.devStartTime ω (dep.device r) + Δ (dep.host r) := by
-    unfold PathSample.devStartTime
-    change (1 / 4 : ℝ) * (ω (.devStartG (dep.device r)) + 4 * Δ (dep.host (dep.device r))) = _
-    rw [dep.device_host r]
-    prior_values
-    ring
+    change WorldPrior.startupStd * (ω (.devStartG (dep.device r))
+      + startupInvStd * Δ (dep.host (dep.device r))) = _
+    rw [dep.device_host r, startupInvStd_shift]
+    rfl
   unfold PathSample.requestAt
   rw [hst]
   exact h1
@@ -5560,6 +5572,10 @@ theorem offsetShiftBackM_shiftPaths {dep : Deployment H R} {Δ : H → ℝ}
   rw [zero_sub, sub_self] at hsub
   rw [hsub, intervalIntegral.integral_symm, neg_neg]
 
+section EdgeParameters
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 /-- Edge spread `ν_z = splitSpread θ i j` for the canonically oriented pair `z : HostPair H`. -/
 def edgeSpread [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) : ℝ :=
   PathSample.splitSpread θ (refOrientation H z).1.1 (refOrientation H z).1.2
@@ -5572,13 +5588,13 @@ def edgeRtt [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) : ℝ :=
 def edgeShift [DecidableEq H] (θ : HyperPaths H R) (Δ : H → ℝ) (z : HostPair H) : ℝ :=
   (Δ (refOrientation H z).1.2 - Δ (refOrientation H z).1.1) / edgeRtt θ z
 
-theorem edgeSpread_pos [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
+theorem edgeSpread_pos [TimingSupport population] [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
     0 < edgeSpread θ z := PathSample.splitSpread_pos θ _ _
 
-theorem edgeSpread_lt_one [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
+theorem edgeSpread_lt_one [TimingSupport population] [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
     edgeSpread θ z < 1 := PathSample.splitSpread_lt_one θ _ _
 
-theorem edgeRtt_pos [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
+theorem edgeRtt_pos [TimingSupport population] [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
     0 < edgeRtt θ z := PathSample.baseRtt_pos θ _ _
 
 theorem edgeShift_neg [DecidableEq H] (θ : HyperPaths H R) (Δ : H → ℝ) (z : HostPair H) :
@@ -5627,6 +5643,8 @@ theorem hostOffsetScale_static (θ_s : StaticHyperPaths H R)
     PathSample.hostOffsetScale (assembleHyper θ_s θ_d₁) h
       = PathSample.hostOffsetScale (assembleHyper θ_s θ_d₂) h := rfl
 
+end EdgeParameters
+
 theorem edgeSpread_shiftHyperPathsM [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
     (θ : HyperPaths H R) (z : HostPair H) :
     edgeSpread (shiftHyperPathsM dep Δ θ) z = edgeSpread θ z := by
@@ -5656,7 +5674,7 @@ def shiftGaugeFinDynM [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
   | .pairSplitG z => splitShift1D (edgeSpread θ z) (edgeShift θ Δ z) (ω (.pairSplitG z))
   | .hostOffsetG h =>
       ω (.hostOffsetG h) + offsetShiftBackM θ ω h (Δ h) / PathSample.hostOffsetScale θ h
-  | .devStartG d => ω (.devStartG d) + 4 * Δ (dep.host d)
+  | .devStartG d => ω (.devStartG d) + startupInvStd * Δ (dep.host d)
   | c => ω c
 
 /-- `shiftGaugeFinDynM` lifted to `PathSpace H R` (fixing `θ`). -/
@@ -5729,7 +5747,7 @@ def gaugeRNAt [Fintype H] [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ
   (∏ z : HostPair H, splitRN1D (edgeSpread p.1 z) (edgeShift p.1 Δ z) (p.2 (.pairSplitG z)))
     * (∏ h : H, gaussRN1D (offsetShiftM p.1 p.2 h (Δ h) / PathSample.hostOffsetScale p.1 h)
         (p.2 (.hostOffsetG h)))
-    * (∏ d : Fin R, gaussRN1D (4 * Δ (dep.host d)) (p.2 (.devStartG d)))
+    * (∏ d : Fin R, gaussRN1D (startupInvStd * Δ (dep.host d)) (p.2 (.devStartG d)))
 
 theorem gaugeRNAt_lt_top [Fintype H] [DecidableEq H] (dep : Deployment H R) (Δ : H → ℝ)
     (p : PathSpace H R) : gaugeRNAt dep Δ p < ⊤ := by
@@ -5910,7 +5928,7 @@ theorem measurable_gaugeRNAt [Fintype H] [DecidableEq H] (dep : Deployment H R) 
       (measurable_pi_apply (DynCoord.hostOffsetG h)).comp measurable_snd
     exact (Real.continuous_exp.measurable.comp
       ((hb.neg.mul hg).sub ((hb.pow_const 2).div_const 2))).ennreal_ofReal
-  · exact (measurable_gaussRN1D (4 * Δ (dep.host d))).comp
+  · exact (measurable_gaussRN1D (startupInvStd * Δ (dep.host d))).comp
       ((measurable_pi_apply (DynCoord.devStartG d)).comp measurable_snd)
 
 /-! ### Exact Radon–Nikodym change of variables on `dynPathMeasure` and `pathMeasure` -/
@@ -6069,11 +6087,11 @@ theorem lintegral_shiftGaugeFinDynM [Fintype H] [DecidableEq H]
   let T : GaugeFinIdx H R → ℝ → ℝ
     | .inl z => splitShift1D (edgeSpread θ z) (edgeShift θ Δ z)
     | .inr (.inl h) => fun g => g + bH h
-    | .inr (.inr d) => fun g => g + 4 * Δ (dep.host d)
+    | .inr (.inr d) => fun g => g + startupInvStd * Δ (dep.host d)
   let w : GaugeFinIdx H R → ℝ → ℝ≥0∞
     | .inl z => splitRN1D (edgeSpread θ z) (-edgeShift θ Δ z)
     | .inr (.inl h) => gaussRN1D (-bH h)
-    | .inr (.inr d) => gaussRN1D (-(4 * Δ (dep.host d)))
+    | .inr (.inr d) => gaussRN1D (-(startupInvStd * Δ (dep.host d)))
   have hA_m : ∀ idx, MeasurableSet (A idx) := fun idx => by
     rcases idx with z | h | d
     · exact measurableSet_Ioo.preimage
@@ -6097,7 +6115,7 @@ theorem lintegral_shiftGaugeFinDynM [Fintype H] [DecidableEq H]
     rcases idx with z | h | d
     · exact lintegral_splitShift1D_indicator (edgeSpread_pos θ z) (edgeShift θ Δ z) hφ
     · simpa [A, T, w] using lintegral_gaussianReal_add (bH h) hφ
-    · simpa [A, T, w] using lintegral_gaussianReal_add (4 * Δ (dep.host d)) hφ
+    · simpa [A, T, w] using lintegral_gaussianReal_add (startupInvStd * Δ (dep.host d)) hφ
   let Φy : (GaugeFinIdx H R → ℝ) → ℝ≥0∞ := fun v => Φ (mergePi isGaugeFinCoord (pack v, y))
   have hΦy_m : Measurable Φy :=
     hΦ.comp ((measurable_mergePi isGaugeFinCoord).comp (hpack_m.prodMk measurable_const))
@@ -6150,7 +6168,7 @@ theorem lintegral_shiftGaugeFinDynM [Fintype H] [DecidableEq H]
         rw [hb]; rfl
     · refine Finset.prod_congr rfl fun d _ => ?_
       dsimp only [w]
-      rw [show -(4 * Δ (dep.host d)) = 4 * (-Δ) (dep.host d) by simp [mul_neg]]; rfl
+      rw [show -(startupInvStd * Δ (dep.host d)) = startupInvStd * (-Δ) (dep.host d) by simp [mul_neg]]; rfl
 
 /-- **Exact conditional Radon–Nikodym change-of-variables for full `gaugeShiftM`** given ANY
 static hyperparameter draw `θ_s : StaticHyperPaths H R` under `condPathMeasure`. -/
@@ -7236,18 +7254,19 @@ theorem splitCutoffMean_static [Fintype H] [DecidableEq H] (_θ_s : StaticHyperP
     (_θ_d₁ _θ_d₂ : DynHyperPaths H R) :
     splitCutoffMean (assembleHyper _θ_s _θ_d₁) = splitCutoffMean (assembleHyper _θ_s _θ_d₂) := rfl
 
-/-- **Graph-Laplacian peer-mesh gauge information functional `I_θ(u) ≥ 0`** for deployment
-`dep : Deployment H R` and host-shift vector `u : H → ℝ` (depends ONLY on static hyperparameters
-`θ_s`, invariant across all dynamic switching/GP/disturbance realizations):
-* Pair-split Graph-Laplacian term: `∑_{z={i,j}} (36 / (ν_z^2 * baseRtt_z^2)) * (u j - u i)^2`
-* Host clock-offset prior term: `∑_h (exp(2 * maxClockLogRate) / (8 * σ_{off,h}^2)) * (u h)^2`
-* Device startup-stagger prior term: `∑_d 2 * (u (dep.host d))^2`. -/
+section ShiftInformation
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
+/-- Information in the link splits, host offsets and device start times
+about a shift of host clocks. A Gaussian shift by `δ` has affinity
+`exp (−δ² / (8 σ²))`, with `σ` given by the population for each source. -/
 def gaugeLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (u : H → ℝ) : ℝ :=
   (∑ z : HostPair H, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
     + (∑ h : H, (Real.exp (2 * maxClockLogRate) / (8 * (PathSample.hostOffsetScale θ h) ^ 2))
         * (u h) ^ 2)
-    + (∑ d : Fin R, (2 : ℝ) * (u (dep.host d)) ^ 2)
+    + (∑ d : Fin R, (startupInvStd ^ 2 / 8) * (u (dep.host d)) ^ 2)
 
 theorem gaugeLaplacianInfo_nonneg [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (u : H → ℝ) : 0 ≤ gaugeLaplacianInfo dep θ u := by
@@ -7272,8 +7291,8 @@ theorem gaugeLaplacianInfo_smul [Fintype H] [DecidableEq H] (dep : Deployment H 
       = ε ^ 2 * ∑ h : H, Real.exp (2 * maxClockLogRate)
         / (8 * PathSample.hostOffsetScale θ h ^ 2) * u h ^ 2 := by
     rw [Finset.mul_sum]; refine Finset.sum_congr rfl fun h _ => by ring
-  have hS3 : ∑ d : Fin R, (2 : ℝ) * ε ^ 2 * u (dep.host d) ^ 2
-      = ε ^ 2 * ∑ d : Fin R, (2 : ℝ) * u (dep.host d) ^ 2 := by
+  have hS3 : ∑ d : Fin R, (startupInvStd ^ 2 / 8) * ε ^ 2 * u (dep.host d) ^ 2
+      = ε ^ 2 * ∑ d : Fin R, (startupInvStd ^ 2 / 8) * u (dep.host d) ^ 2 := by
     rw [Finset.mul_sum]; refine Finset.sum_congr rfl fun d _ => by ring
   rw [hS1, hS2, hS3]; ring
 
@@ -7283,7 +7302,7 @@ theorem gaugeLaplacianInfo_pos_of_ne_zero [Fintype H] [DecidableEq H] (dep : Dep
   unfold gaugeLaplacianInfo
   have h1 : 0 ≤ ∑ z : HostPair H, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
     Finset.sum_nonneg fun z _ => by positivity
-  have h3 : 0 ≤ ∑ d : Fin R, (2 : ℝ) * (u (dep.host d)) ^ 2 :=
+  have h3 : 0 ≤ ∑ d : Fin R, (startupInvStd ^ 2 / 8) * (u (dep.host d)) ^ 2 :=
     Finset.sum_nonneg fun d _ => by positivity
   have hterm : 0 < (Real.exp (2 * maxClockLogRate)
       / (8 * (PathSample.hostOffsetScale θ h₀) ^ 2)) * (u h₀) ^ 2 := by
@@ -7329,7 +7348,7 @@ theorem gaugeLaplacianInfo_static [Fintype H] [DecidableEq H] (dep : Deployment 
     Finset.sum_congr rfl fun h _ => by rw [hostOffsetScale_static θ_s θ_d₁ θ_d₂ h]
   rw [h1, h2]
 
-theorem edgeShift_abs_le_of_info [Fintype H] [DecidableEq H] (dep : Deployment H R)
+theorem edgeShift_abs_le_of_info [TimingSupport population] [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (Δ : H → ℝ)
     (hI : gaugeLaplacianInfo dep θ Δ ≤ 1 / 8) (z : HostPair H) :
     |edgeShift θ Δ z| ≤ 1 / 16 := by
@@ -7339,7 +7358,7 @@ theorem edgeShift_abs_le_of_info [Fintype H] [DecidableEq H] (dep : Deployment H
     have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
         / (8 * (PathSample.hostOffsetScale θ h) ^ 2)) * (Δ h) ^ 2 :=
       Finset.sum_nonneg fun h _ => by positivity
-    have h3 : 0 ≤ ∑ d : Fin R, (2 : ℝ) * (Δ (dep.host d)) ^ 2 :=
+    have h3 : 0 ≤ ∑ d : Fin R, (startupInvStd ^ 2 / 8) * (Δ (dep.host d)) ^ 2 :=
       Finset.sum_nonneg fun d _ => by positivity
     have h1 : (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ Δ z) ^ 2
         ≤ ∑ z' : HostPair H, (36 / (edgeSpread θ z') ^ 2) * (edgeShift θ Δ z') ^ 2 :=
@@ -7356,6 +7375,8 @@ theorem edgeShift_abs_le_of_info [Fintype H] [DecidableEq H] (dep : Deployment H
   have hsq : (edgeShift θ Δ z) ^ 2 ≤ (1 / 16 : ℝ) ^ 2 := by nlinarith
   rw [← sq_abs] at hsq
   nlinarith [abs_nonneg (edgeShift θ Δ z)]
+
+end ShiftInformation
 
 /-- Elementary product tensorization inequality: `1 - ∏_{i ∈ s} r_i ≤ ∑_{i ∈ s} (1 - r_i)` for
 `r_i ∈ [0, 1]`. -/
@@ -7839,8 +7860,8 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
   let B' : (GaugeFinIdx H R → ℝ) → ℝ := fun v =>
     (∏ z : HostPair H, splitRN1DReal (edgeSpread θ z) (-aZ z) (v (.inl z)))
       * (∏ h : H, Real.exp (-(bH h) * v (.inr (.inl h)) - (bH h) ^ 2 / 2))
-      * (∏ d : Fin R, Real.exp (-(4 * (-Δ) (dep.host d)) * v (.inr (.inr d))
-          - (4 * (-Δ) (dep.host d)) ^ 2 / 2))
+      * (∏ d : Fin R, Real.exp (-(startupInvStd * (-Δ) (dep.host d)) * v (.inr (.inr d))
+          - (startupInvStd * (-Δ) (dep.host d)) ^ 2 / 2))
   have hAm : Measurable A := measurable_const
   have hBm : Measurable B' := by
     refine ((Finset.measurable_prod _ fun z _ => ?_).mul
@@ -7902,7 +7923,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     let fB : GaugeFinIdx H R → ℝ → ℝ≥0∞
       | .inl z => splitRN1D (edgeSpread θ z) (-aZ z)
       | .inr (.inl h) => gaussRN1D (bH h)
-      | .inr (.inr d) => gaussRN1D (4 * (-Δ) (dep.host d))
+      | .inr (.inr d) => gaussRN1D (startupInvStd * (-Δ) (dep.host d))
     have hfB_m : ∀ idx, Measurable (fB idx) := fun idx => by
       rcases idx with z | h | d
       · exact measurable_splitRN1D _ _
@@ -7931,7 +7952,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     have hH1 : (∏ h : H, ∫⁻ g, fB (.inr (.inl h)) g ∂gaussianReal 0 1) = 1 :=
       Finset.prod_eq_one fun h _ => hG1 (bH h)
     have hD1 : (∏ d : Fin R, ∫⁻ g, fB (.inr (.inr d)) g ∂gaussianReal 0 1) = 1 :=
-      Finset.prod_eq_one fun d _ => hG1 (4 * (-Δ) (dep.host d))
+      Finset.prod_eq_one fun d _ => hG1 (startupInvStd * (-Δ) (dep.host d))
     rw [hH1, hD1, mul_one, mul_one]
     have hZ_le : ∀ z : HostPair H, ∫⁻ g, fB (.inl z) g ∂gaussianReal 0 1 ≤ 1 := fun z => by
       dsimp only [fB]
@@ -7953,7 +7974,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
       | .inr (.inl h) => fun g => ENNReal.ofReal (Real.sqrt (Real.exp
           (-(bH h) * g - (bH h) ^ 2 / 2)))
       | .inr (.inr d) => fun g => ENNReal.ofReal (Real.sqrt (Real.exp
-          (-(4 * (-Δ) (dep.host d)) * g - (4 * (-Δ) (dep.host d)) ^ 2 / 2)))
+          (-(startupInvStd * (-Δ) (dep.host d)) * g - (startupInvStd * (-Δ) (dep.host d)) ^ 2 / 2)))
     have hfS_m : ∀ idx, Measurable (fS idx) := fun idx => by
       rcases idx with z | h | d
       · have hs : Measurable fun g : ℝ => sigmoid (edgeSpread θ z * g) :=
@@ -7994,7 +8015,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
     let r : GaugeFinIdx H R → ℝ
       | .inl z => max 0 (1 - (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2)
       | .inr (.inl h) => Real.exp (-(bH h) ^ 2 / 8)
-      | .inr (.inr d) => Real.exp (-(4 * (-Δ) (dep.host d)) ^ 2 / 8)
+      | .inr (.inr d) => Real.exp (-(startupInvStd * (-Δ) (dep.host d)) ^ 2 / 8)
     have hr0 : ∀ idx, 0 ≤ r idx := fun idx => by
       rcases idx with z | h | d
       · exact le_max_left _ _
@@ -8006,7 +8027,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
         have hnn : 0 ≤ (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 := by positivity
         linarith
       · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg (bH h)])
-      · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg (4 * (-Δ) (dep.host d))])
+      · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg (startupInvStd * (-Δ) (dep.host d))])
     have hfac_z : ∀ z : HostPair H,
         ENNReal.ofReal (r (.inl z))
           ≤ ∫⁻ g, fS (.inl z) g ∂gaussianReal 0 1 := fun z =>
@@ -8016,7 +8037,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
       (lintegral_sqrt_gaussRN1D (bH h)).symm
     have hfac_d : ∀ d : Fin R, ENNReal.ofReal (r (.inr (.inr d)))
         = ∫⁻ g, fS (.inr (.inr d)) g ∂gaussianReal 0 1 := fun d =>
-      (lintegral_sqrt_gaussRN1D (4 * (-Δ) (dep.host d))).symm
+      (lintegral_sqrt_gaussRN1D (startupInvStd * (-Δ) (dep.host d))).symm
     have hprod_le : ENNReal.ofReal (∏ idx : GaugeFinIdx H R, r idx)
         ≤ (∏ z : HostPair H, ∫⁻ g, fS (.inl z) g ∂gaussianReal 0 1)
           * (∏ h : H, ∫⁻ g, fS (.inr (.inl h)) g ∂gaussianReal 0 1)
@@ -8049,7 +8070,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
           have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
               / (8 * (PathSample.hostOffsetScale θ h) ^ 2)) * (Δ h) ^ 2 :=
             Finset.sum_nonneg fun _ _ => by positivity
-          have h3 : 0 ≤ ∑ d : Fin R, (2 : ℝ) * (Δ (dep.host d)) ^ 2 :=
+          have h3 : 0 ≤ ∑ d : Fin R, (startupInvStd ^ 2 / 8) * (Δ (dep.host d)) ^ 2 :=
             Finset.sum_nonneg fun _ _ => by positivity
           have h1 : (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2
               ≤ ∑ z' : HostPair H, (36 / (edgeSpread θ z') ^ 2) * (aZ z') ^ 2 :=
@@ -8072,8 +8093,8 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [Fintype H] [DecidableEq H]
         linarith
       · refine Finset.sum_le_sum fun d _ => ?_
         dsimp only [r]
-        have hexp := Real.add_one_le_exp (-(4 * (-Δ) (dep.host d)) ^ 2 / 8)
-        have hsq : (4 * (-Δ) (dep.host d)) ^ 2 / 8 = (2 : ℝ) * (Δ (dep.host d)) ^ 2 := by
+        have hexp := Real.add_one_le_exp (-(startupInvStd * (-Δ) (dep.host d)) ^ 2 / 8)
+        have hsq : (startupInvStd * (-Δ) (dep.host d)) ^ 2 / 8 = (startupInvStd ^ 2 / 8) * (Δ (dep.host d)) ^ 2 := by
           simp only [Pi.neg_apply]; ring
         linarith
     linarith

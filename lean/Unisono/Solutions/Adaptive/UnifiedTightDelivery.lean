@@ -6,14 +6,11 @@ public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightMissed
 public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Deterministic Fresh-Audio Zero-Drop, Playout Guard, Roughness & Bayes-ERM Optimality
 
-The pathwise results use `unifiedTightSolution` instantiated with `ProofPrior.law`.
+The pathwise delivery and grid results take the public population law.
 The deployment, lookahead, six objective weights and algorithm knobs remain symbolic.
 
 1. **Section 1 (`FreshAudioZeroDrop`):** proves `kept_handed_index_gap_le` (bounded capture-block
@@ -56,6 +53,8 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 /-! ## Section 1: Deterministic Zero-Drop Fresh Audio & Paced Parity Transmission -/
 
 section FreshAudioZeroDrop
@@ -83,7 +82,7 @@ def tightFreshAudioBudgetOk (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
 for any two kept capture handovers `b₁ ≤ b₂` in `UnifiedWorld` whose sender clock readings satisfy
 `r_s(handed b₂) - r_s(handed b₁) < physRateBoundK`, their index difference satisfies
 `b₂ - b₁ < tightMaxKeptPerPhysSec dep` (even across arbitrary sender host pauses!). -/
-theorem kept_handed_index_gap_le (dep : Deployment H R) (p : UnifiedSpace H R) {b₁ b₂ : ℕ}
+theorem kept_handed_index_gap_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) {b₁ b₂ : ℕ}
     (h12 : b₁ ≤ b₂)
     (hk₁ : (unifiedWorld dep p).source.kept b₁ = true)
     (hgap : ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed b₂)
@@ -497,7 +496,7 @@ private theorem gate_repair_fold (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 /-- Every symbol selected for a retransmission passes the sliding-window
 gate, in order. Applies also to a partially occupied or empty retry lane.
 The network may still delay or lose these packets. -/
-theorem stepHost_feedback_sends (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem stepHost_feedback_sends [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (origin : H) (st : AlgState H R ℝ) (now : ℝ) (epoch : ℕ) (gaps : List ℕ)
     (stats : List (Fin R × AlgSpeakerStats ℝ)) (br : List ℕ) (stamp : ℝ) :
     (stepHost cfg p cfg.sender st ⟨now,.received origin (.feedback epoch gaps stats) br stamp⟩).2.sends =
@@ -530,7 +529,7 @@ private theorem validParitySlot_of_pacedParitySlot {tp : DerivedParams ℝ} {eff
 `unifiedTightSolution`: every logged `.audioFresh` entry for destination `dst` carries frame cost
 `cfg.capBlock` and pairs bijectively with a distinct `(b', isPar)` witness (`b' < capCount`,
 `kept b' = true`, reading `= r_s(handed b')`, and `isPar = true → ValidParitySlot tp b'`). -/
-def FreshAudioLogInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+def FreshAudioLogInv [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) : Prop :=
   let σ := unifiedTightSolution dep lookahead c knobs
   let w := unifiedWorld dep p
@@ -551,7 +550,7 @@ def FreshAudioLogInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
             ∧ (w.clock dep.sender).read (w.source.handed wi.1) = (log[i]'hi2).1
             ∧ (wi.2 = true → ValidParitySlot tp wi.1)
 
-private theorem freshGateStep_preserve_freshInv (dep : Deployment H R) (lookahead : ℕ+)
+private theorem freshGateStep_preserve_freshInv [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (dst : H) (now : ℝ)
     (bBound : ℕ) (log : List ((AlgLane × H) × List (ℝ × ℕ)))
     (cand : H × AlgMsg H R ℝ × Option (ℕ × ℕ))
@@ -730,7 +729,7 @@ private theorem remotes_nodup (cfg : AlgConfig H R ℝ) : cfg.remotes.Nodup := b
   exact List.Nodup.filter _ (hloop _ [] List.nodup_nil)
 
 /-- Helper: non-`handed` events on `dep.sender` preserve `capCount` and `assocGet log (.audioFresh, dst)`. -/
-private theorem stepHost_nonHanded_freshAudio (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem stepHost_nonHanded_freshAudio [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (e : AlgEvent H R ℝ)
     (hnh : ∀ frames rep, e.obs ≠ .handed frames rep) (dst : H) :
     (stepHost cfg tp cfg.sender st e).1.capCount = st.capCount
@@ -834,7 +833,7 @@ private theorem stepHost_nonHanded_freshAudio (cfg : AlgConfig H R ℝ) (tp : De
 
 /-- Per-destination audio packet list emitted by `stepHanded` when `frames` is non-empty,
 matching `stepHanded` definitionally without unfolding `computeLevelList`. -/
-private def handedMkAud (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private def handedMkAud [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ) (d : H) :
     List (H × AlgMsg H R ℝ × ℕ × ℕ) :=
   let kn := tp.knobs
@@ -867,7 +866,7 @@ private def handedMkAud (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
       [(d, AlgMsg.audio b first capRead tgtLat false info, b / k, b % k)] else []
   sys :: (par ++ copy)
 
-private theorem stepHanded_audio_eq (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem stepHanded_audio_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ)
     (hne : frames.isEmpty = false) :
     (stepHanded cfg tp cfg.sender st now frames rep).audio
@@ -876,7 +875,7 @@ private theorem stepHanded_audio_eq (cfg : AlgConfig H R ℝ) (tp : DerivedParam
   refine List.flatMap_congr fun d _ => ?_
   rw [hne]; rfl
 
-private theorem handedMkAud_fst (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem handedMkAud_fst [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ) (d : H)
     {x : H × AlgMsg H R ℝ × ℕ × ℕ} (hx : x ∈ handedMkAud cfg tp st now frames rep d) :
     x.1 = d := by
@@ -885,7 +884,7 @@ private theorem handedMkAud_fst (cfg : AlgConfig H R ℝ) (tp : DerivedParams �
   rfl
 
 /-- The optional copy follows all fresh symbols and only charges the repair lane. -/
-private theorem handedMkAud_split (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem handedMkAud_split [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ) (dst : H) :
     ∃ fresh tail : List (H × AlgMsg H R ℝ × ℕ × ℕ),
       handedMkAud cfg tp st now frames rep dst = fresh ++ tail ∧
@@ -965,7 +964,7 @@ private theorem gate_spare (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
 
 /-- For each nonempty handover, the observed surplus suffices to send a
 copy and still admit a full cached batch with the paced reserve intact. -/
-theorem stepHost_spare (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+theorem stepHost_spare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ) (dst : H)
     (hdst : dst ∈ cfg.remotes) (hne : frames.isEmpty = false) (hs : spareCopy cfg tp st dst now) :
     let out := stepHost cfg tp cfg.sender st ⟨now, .handed frames rep⟩
@@ -1035,7 +1034,7 @@ private theorem coded_handle_handedNext {Msg : Type} (σ : CodedSolution H R Msg
 
 /-- **Main inductive `.audioFresh` log invariant (`freshAudioLogInv_run`):**
 holds at EVERY step `n` of `unifiedTightSolution` on `UnifiedWorld`. -/
-theorem freshAudioLogInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem freshAudioLogInv_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) :
     ∀ n : ℕ, FreshAudioLogInv dep lookahead c knobs p la n := by
   intro n
@@ -1486,7 +1485,7 @@ theorem freshAudioLogInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weig
 when `w.source.kept b = true`: using `freshAudioLogInv_run`, `kept_handed_index_gap_le`, and
 `card_Ico_mod_eq_le`, the number of entries in `(now - physRateBoundK, now]` is at most
 `(B - 1) + tp.fecParities * ((B - 1) / tp.fecK + 1)`. -/
-theorem freshAudio_recent_length_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem freshAudio_recent_length_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n b : ℕ}
     (hnext : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext = b)
     (dst : H) :
@@ -1606,7 +1605,7 @@ under the explicit symbolic capacity predicate `tightFreshAudioBudgetOk`, at ANY
 step `n` (`handedNext = b`) with `w.source.kept b = true` and ANY remote host `dst ∈ cfg.remotes`,
 the systematic `.audio` packet for block `b` is emitted by `stepHost` with ZERO rate-limiter drop!
 -/
-theorem unifiedTightSolution_handed_audio_noDrop (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_handed_audio_noDrop [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n b : ℕ}
     (hbud : tightFreshAudioBudgetOk dep lookahead c knobs)
     (hnext : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext = b)
@@ -1734,7 +1733,7 @@ theorem unifiedTightSolution_handed_audio_noDrop (dep : Deployment H R) (lookahe
 
 /-- A scheduled parity follows the original in the gated batch, with no
 earlier packet for this destination. This fixes both channel ordinals. -/
-theorem unifiedTightSolution_handed_parity_pair (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_handed_parity_pair [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n b j : ℕ}
     (hbud : tightFreshAudioBudgetOk dep lookahead c knobs)
     (hnext : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext = b)
@@ -1895,7 +1894,7 @@ theorem unifiedTightSolution_handed_parity_pair (dep : Deployment H R) (lookahea
 under `tightFreshAudioBudgetOk`, whenever `stepHanded` schedules parity symbol `j` for previous
 coding group `prevG = b / tp.fecK - 1` toward `dst ∈ cfg.remotes` at a kept handover `b`, that
 parity packet is ALSO admitted by `gateOutbound` with ZERO drop! -/
-theorem unifiedTightSolution_handed_parity_noDrop (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_handed_parity_noDrop [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) {n b j : ℕ}
     (hbud : tightFreshAudioBudgetOk dep lookahead c knobs)
     (hnext : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).handedNext = b)
@@ -1941,7 +1940,7 @@ whenever `unifiedTightSolution` emits `plays r k = some x`, at the asked step `n
 the synced latency `latX = syncedOut - capTimeX` stays within `knobs.lqrGateFrac * tp.syncErrGate`
 of the frame-coordinated clamped playout level `lvlX` (`prevLevels` for `x < swF`, else `levels`),
 and `st.switchFrame ≤ x + levelSwitchCooldown cfg knobs`! -/
-theorem unifiedTightSolution_played_lat_sub_lvl_le (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_played_lat_sub_lvl_le [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (hwh : w.host = dep.host) (r : Fin R)
     {k : ℕ} {x : ℝ}
     (hx : (unifiedTightSolution dep lookahead c knobs).plays w lookahead r k = some x) :
@@ -2083,7 +2082,7 @@ for EVERY `p : UnifiedSpace H R`, EVERY speaker `r : Fin R`, and EVERY resume st
 `⌊(exp (2κ) - 1) * (k - j) + exp κ * dep.rate * tightSpeakerHardLatencyCap dep r knobs + 2⌋₊`
 (and when `playSampleStep` takes the lockstep branch, strictly by `⌊(k - j) * knobs.speedBound⌋₊`!).
 -/
-theorem unifiedTightSolution_resume_skip_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem unifiedTightSolution_resume_skip_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (r : Fin R)
     {k : ℕ} (hres : IsResumeStep ((unifiedTightSolution dep lookahead c knobs).plays
       (unifiedWorld dep p) lookahead r) k) :
@@ -2232,7 +2231,7 @@ def tightInteriorPaceCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
 /-- Deterministic upper bound on `paceChangeSq` for ANY continuous triple `(k, k+1, k+2)` of
 `unifiedTightSolution`: `≤ (2 * u)²` unconditionally (and `≤ tightInteriorPaceCap²` inside any
 single output block!). -/
-theorem unifiedTightSolution_paceChangeSq_le_step (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_paceChangeSq_le_step [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (w : World H R)
     (r : Fin R) (k : ℕ) :
     paceChangeSq ((unifiedTightSolution dep lookahead c knobs).plays w lookahead) r k
@@ -2557,7 +2556,7 @@ private theorem stepAsked_plays_mem_foldPlayStep (cfg : AlgConfig H R ℝ) (p : 
 within any playback block `b`, EVERY interior index `k` (`k / B = b ∧ k % B + 2 < B`) satisfies
 `paceChangeSq ≤ (tightInteriorPaceCap)²`, with at most ONE exception per block (the unique
 index where the strictly increasing `tgtOld` crosses `st.switchFrame`)! -/
-theorem unifiedTightSolution_block_interior_atMostOne_gt (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_block_interior_atMostOne_gt [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     (r : Fin R) (b : ℕ) {k₁ k₂ : ℕ}
     (hb1 : k₁ / dep.devBlockSize (some (dep.device r)) = b)
@@ -2911,7 +2910,7 @@ shrinking smooth LQR roughness by `~outBlock / 2` (`120×` at 5 ms blocks!):
 2. Block-boundary LQR rate `O((2 / minOutBlock) * (2u)² * rate²)` (+ `O(1/T)` transient),
 3. Smooth clock-wander Lipschitz term `O(maxDevWanderLipSq / dep.rate)`,
 4. Jump-boundary roughness `unifiedJumpRoughCap dep u * (discontinuities + 1)`. -/
-theorem unifiedTightSolution_accruedOutputs_roughness_le (dep : Deployment H R) (lookahead : ℕ+)
+theorem unifiedTightSolution_accruedOutputs_roughness_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     (T : Time) :
     let σ := unifiedTightSolution dep lookahead c knobs
@@ -3256,7 +3255,7 @@ theorem chooseIndexedLevels_minimum (cfg : AlgConfig H R ℝ) (p : DerivedParams
     exact (cheapestCap_spec g (cost r (pt a))).2.2 _ (hk r)
 
 /-- Compare the forecast to a single common deadline. -/
-theorem chooseBayesErm_total_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseBayesErm_total_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ)
     {j₀ : ℕ} (hj₀ : j₀ ≤ max 1 p.knobs.latGrid)
@@ -3381,7 +3380,7 @@ theorem bufferCost_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 omit [DecidableEq H] in
 /-- The trigger compares the per-second price of a transition with
 the speed allowance. A decrease on another speaker earns no credit. -/
-theorem jumpThreshold_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem jumpThreshold_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (next : Fin R → ℝ) :
     let speed := (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
     jumpThreshold cfg p prev next =
@@ -3396,7 +3395,7 @@ theorem jumpThreshold_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   rfl
 
 omit [DecidableEq H] in
-theorem initialShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+theorem initialShare_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     0 ≤ initialShare cfg p ∧ initialShare cfg p ≤ 1 := by
   dsimp only [initialShare]
   split
@@ -3404,7 +3403,7 @@ theorem initialShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
   exact ⟨zero_le_one, le_rfl⟩
 
 omit [DecidableEq H] in
-theorem startupShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+theorem startupShare_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     0 ≤ startupShare cfg p ∧ startupShare cfg p ≤ 1 := by
   obtain ⟨hl,hu⟩ := initialShare_bounds cfg p
   exact ⟨le_max_of_le_left hl, max_le hu (min_le_left ..)⟩
@@ -3419,7 +3418,7 @@ theorem bufferCost_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     max_le_max le_rfl (sub_le_sub (h r) le_rfl)) hp
 
 omit [DecidableEq H] in
-private theorem transitionPrice_mix (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem transitionPrice_mix [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
     transitionPrice cfg p prev x = initialShare cfg p * bufferCost cfg p prev x +
       (1 - initialShare cfg p) * bufferCost cfg p prev (fun r => x r - discountRoom p) := by
@@ -3431,7 +3430,7 @@ private theorem transitionPrice_mix (cfg : AlgConfig H R ℝ) (p : DerivedParams
 omit [DecidableEq H] in
 /-- If speed correction can consume the smooth range in one round,
 every delay increase pays its full nominal cost. -/
-theorem transitionPrice_eq_full (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem transitionPrice_eq_full [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
     (h : smoothRoom p ≤ p.knobs.speedBound * p.knobs.ermRoundDur) :
     transitionPrice cfg p prev x = bufferCost cfg p prev x := by
@@ -3442,7 +3441,7 @@ theorem transitionPrice_eq_full (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
 
 omit [DecidableEq H] in
 /-- The one-round price applies to every second outside the reserved range. -/
-theorem transitionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem transitionPrice_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
     let a := initialShare cfg p
     transitionPrice cfg p prev x = (p.weights.missed * cfg.rate / p.knobs.ermRoundDur) *
@@ -3455,7 +3454,7 @@ theorem transitionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   ring
 
 omit [DecidableEq H] in
-theorem transitionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem transitionPrice_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     0 ≤ transitionPrice cfg p prev x := by
@@ -3465,7 +3464,7 @@ theorem transitionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (mul_nonneg h0 (le_max_left ..)) (mul_nonneg (sub_nonneg.mpr h1) (le_max_left ..)))
 
 omit [DecidableEq H] in
-theorem transitionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem transitionPrice_mono [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
     transitionPrice cfg p prev x ≤ transitionPrice cfg p prev y := by
@@ -3487,7 +3486,7 @@ private theorem sum_retention_range (f : ℕ → ℝ) (n : ℕ) :
 omit [DecidableEq H] in
 /-- Reserve for the next window of revisions exactly, followed by the capped
 descent price. No cost here is an observed playback cost. -/
-theorem retentionReserve_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionReserve_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
     retentionReserve cfg p prev x =
       if allowDownwardJump cfg p ∨ bufferCost cfg p prev x ≤ 0 then 0
@@ -3507,7 +3506,7 @@ theorem retentionReserve_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (sum_retention_range _ _)
 
 omit [DecidableEq H] in
-theorem retentionReserve_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionReserve_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) : 0 ≤ retentionReserve cfg p prev x := by
   rw [retentionReserve_eq]
   split
@@ -3517,7 +3516,7 @@ theorem retentionReserve_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
     (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..)))
 
 omit [DecidableEq H] in
-theorem retentionReserve_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionReserve_mono [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
     retentionReserve cfg p prev x ≤ retentionReserve cfg p prev y := by
@@ -3537,22 +3536,22 @@ theorem retentionReserve_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..))) (le_max_left ..)
 
 omit [DecidableEq H] in
-theorem retentionShare_bounds (p : DerivedParams ℝ) :
+theorem retentionShare_bounds [WorldPrior ℝ] (p : DerivedParams ℝ) :
     0 ≤ retentionShare p ∧ retentionShare p ≤ 1 :=
   ⟨le_max_left .., max_le zero_le_one (sub_le_self _ (Real.exp_pos _).le)⟩
 
 omit [DecidableEq H] in
-theorem retentionPrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionPrice_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
     retentionPrice cfg p prev x = retentionShare p * retentionReserve cfg p prev x := rfl
 
 omit [DecidableEq H] in
-theorem retentionPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionPrice_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) : 0 ≤ retentionPrice cfg p prev x :=
   mul_nonneg (retentionShare_bounds p).1 (retentionReserve_nonneg cfg p prev x)
 
 omit [DecidableEq H] in
-theorem retentionPrice_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem retentionPrice_mono [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ}
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (h : ∀ r, x r ≤ y r) :
     retentionPrice cfg p prev x ≤ retentionPrice cfg p prev y :=
@@ -3562,7 +3561,7 @@ omit [DecidableEq H] in
 /-- Under continuous descent the trigger costs at most one round of
 fill plus the residual delay price. Abrupt descent can discard audio
 even with no rises. -/
-theorem jumpThreshold_le_fill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem jumpThreshold_le_fill [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
     (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     let speed := (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
@@ -3583,14 +3582,14 @@ theorem jumpThreshold_le_fill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   · exact max_le (min_le_right ..) hle
 
 omit [DecidableEq H] in
-theorem openingShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ) :
+theorem openingShare_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (renewal : ℝ) :
     0 ≤ openingShare cfg p renewal ∧ openingShare cfg p renewal ≤ 1 :=
   ⟨le_max_of_le_left (startupShare_bounds cfg p).1,
     max_le (startupShare_bounds cfg p).2 (min_le_left ..)⟩
 
 /-- A handover deadline can force a decision before the last reply.
 Such a timeout supplies no evidence for a higher filling price. -/
-theorem openingShare_missing (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem openingShare_missing [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (he : speakerEdgesKnown cfg edges = false) :
     openingShare cfg p (probeRenewal cfg p edges) = startupShare cfg p := by
   unfold openingShare probeRenewal probeRenewalAt
@@ -3599,7 +3598,7 @@ theorem openingShare_missing (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- Even a stale estimate, an empty table or a nonpositive observation
 cannot raise the charge above the undiscounted renewal price. -/
-theorem probeRenewal_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem probeRenewal_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) :
     probeRenewal cfg p edges ≤ max 0 (renewalShare p.knobs.ermRoundDur) := by
   let d := p.knobs.ermRoundDur
@@ -3621,7 +3620,7 @@ theorem probeRenewal_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact mul_le_of_le_one_right (le_max_left ..) ((div_le_one htime).mpr hslow)
 
 omit [DecidableEq H] in
-private theorem initialPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem initialPrice_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (lv : Fin R → ℝ) : 0 ≤ initialPrice cfg p renewal prev lv := by
   unfold initialPrice
   split
@@ -3631,7 +3630,7 @@ private theorem initialPrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams
 /-- The initial decision may trade forecast loss for less buffering.
 Later rounds pay either the forgone forecast improvement or the
 threshold for an accepted jump. The two charges cannot overlap. -/
-def decisionHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def decisionHoldCharge [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) : ℝ :=
   let best := chooseBayesErm cfg p edges tgtLat winStats
@@ -3642,7 +3641,7 @@ def decisionHoldCharge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     let gain := score (previousGrid p prevLevels) - score best
     holdCharge threshold gain + acceptedPrice threshold gain
 
-theorem decisionHoldCharge_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem decisionHoldCharge_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
     0 ≤ decisionHoldCharge cfg p edges tgtLat winStats prevLevels := by
@@ -3656,7 +3655,7 @@ theorem decisionHoldCharge_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 omit [DecidableEq H] in
 /-- The credit is the improvement after accounting for the initial fill
 or the new switch price. The first search always covers every cap. -/
-theorem refineLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem refineLevels_spec [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
     let x := refineLevels cfg p renewal prev best base score
     let incumbent := score base + proposalPrice cfg p renewal prev best base score
@@ -3708,7 +3707,7 @@ omit [DecidableEq H] in
 /-- The first decision attains the lowest forecast plus amortized
 buffer cost among all common caps and the uncapped command.
 This statement concerns the information available at commitment. -/
-theorem first_cap_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem first_cap_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ) :
     let x := refineLevels cfg p renewal [] best best score
     let charge := fun lv => score lv + initialPrice cfg p renewal [] lv
@@ -3728,7 +3727,7 @@ theorem first_cap_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- A strict forecast improvement with no buffer debit reaches the
 continuous descent limiter, even if no intermediate grid point lies
 within one step. The test is entirely on the sender's inputs. -/
-theorem chooseLevelsHyst_gradual (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHyst_gradual [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     let best := chooseBayesErm cfg p edges tgt win
@@ -3765,7 +3764,7 @@ theorem chooseLevelsHyst_gradual (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 
 /-- The fallback step never scores worse than the previous grid command.
 This also covers sub-bin commands and exact ties at the jump price. -/
-theorem chooseLevelsHystBase_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystBase_score_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
     let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
@@ -3805,7 +3804,7 @@ theorem chooseLevelsHystBase_score_le (cfg : AlgConfig H R ℝ) (p : DerivedPara
   · exact le_trans (of_decide_eq_true hstep) (hold hj)
   · exact hold hj
 
-theorem chooseLevelsHystRaw_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystRaw_score_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ)) :
     let probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
@@ -3840,7 +3839,7 @@ private theorem foldl_min_spec (f : ℕ → ℝ) :
         · exact h3 m htl
 
 /-- Every output of `chooseLevelsHystBase` lies strictly on the quadratic grid `G(0)..G(gN)`. -/
-theorem chooseLevelsHystBase_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystBase_grid_mem [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hws : 0 ≤ p.weights.sync) :
@@ -3882,7 +3881,7 @@ theorem chooseLevelsHystBase_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedPara
       fun r => ⟨rfl, hfl_le _⟩⟩
 
 /-- A cap takes its value from the old grid, the optimum, or the cap itself. -/
-theorem cappedLevels_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem cappedLevels_grid_mem [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hws : 0 ≤ p.weights.sync) :
@@ -3916,7 +3915,7 @@ theorem cappedLevels_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   · exact ⟨j, he, hj⟩
 
 /-- Every output of `chooseLevelsHystRaw` lies strictly on the quadratic grid `G(0)..G(gN)`. -/
-theorem chooseLevelsHystRaw_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHystRaw_grid_mem [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hws : 0 ≤ p.weights.sync) :
@@ -3963,10 +3962,10 @@ theorem drain_grid_bounds (p : DerivedParams ℝ) (h : 0 ≤ p.knobs.maxLat)
 
 /-- Coarse envelope for comparisons that must eliminate the forecast
 altogether. The window bound uses the smaller decision-specific charge. -/
-def holdCeiling (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
+def holdCeiling [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   capPrice cfg p (max 0 (renewalShare p.knobs.ermRoundDur)) prev (fun _ => p.knobs.maxLat)
 
-theorem decisionHoldCharge_le_ceiling (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem decisionHoldCharge_le_ceiling [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ))
     (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
@@ -4063,7 +4062,7 @@ theorem gridSnap_spec (p : DerivedParams ℝ) (hm : 0 < p.knobs.maxLat)
   exact ⟨hle, fun j hj => drain_grid_mono p hm.le ((hiff j).mp hj)⟩
 
 /-- The physical command is bounded even for a zero delay horizon. -/
-theorem chooseLevelsHyst_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsHyst_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ))
     (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (r : Fin R) :
@@ -4080,12 +4079,12 @@ theorem chooseLevelsHyst_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
 
 /-- Grid representation used only to score delivery. It is the projection
 of the actual command, never the command carried into the next round. -/
-def chooseLevelsGrid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def chooseLevelsGrid [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : Fin R → ℝ :=
   projectOffer cfg p prev (chooseLevelsHystRaw cfg p edges tgt win prev)
 
-theorem chooseLevelsGrid_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsGrid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ))
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (r : Fin R) :
@@ -4121,7 +4120,7 @@ private theorem gridFloorIdx_bound (p : DerivedParams ℝ) (x : ℝ) :
   · exact (Nat.sub_le _ _).trans (Nat.min_le_left _ _)
 
 omit [DecidableEq H] in
-theorem projectOffer_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem projectOffer_grid_mem [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prevLevels : List (Fin R × ℝ)) (raw : Fin R → ℝ) {jRaw : Fin R → ℕ}
     (hjRaw : ∀ r, raw r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (jRaw r) ∧
       jRaw r ≤ max 1 p.knobs.latGrid) :
@@ -4141,7 +4140,7 @@ theorem projectOffer_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     next h => exact ⟨(max_eq_left (le_of_not_ge h)).trans (hjRaw r).1, (hjRaw r).2⟩
 
 /-- The actual conservative projection is on the latency grid. -/
-theorem chooseLevelsGrid_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsGrid_grid_mem [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hws : 0 ≤ p.weights.sync) :
@@ -4155,7 +4154,7 @@ theorem chooseLevelsGrid_grid_mem (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 /-- Exact characterization of `evalBayesErmScore` on any grid vector `lv r = G(jLv r)`:
 it equals the minimum over grid anchors `m ≤ gN` of the coupled 6-weight sum (with `m = 0` when
 `w.sync ≤ 0`), and achieves that minimum at some `mStar ≤ gN`. -/
-theorem evalBayesErmScore_grid_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem evalBayesErmScore_grid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (probTab : Fin R → List ℝ) (tgtLat : ℝ) {lv : Fin R → ℝ} {jLv : Fin R → ℕ}
     (hgrid : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (jLv r)
       ∧ jLv r ≤ max 1 p.knobs.latGrid)
@@ -4243,7 +4242,7 @@ theorem evalBayesErmScore_grid_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 /-- The optimizer is attained on the mapped grid. Evaluate its score
 at the best sync anchor and compare it with any other mapped vector
 at any grid anchor. -/
-theorem chooseIndexedLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseIndexedLevels_spec [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (q : Fin R → List ℝ) (tgt : ℝ) (idx : Fin R → ℕ → ℕ)
     (hi : ∀ r j, j ≤ max 1 p.knobs.latGrid → idx r j ≤ max 1 p.knobs.latGrid)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
@@ -4267,7 +4266,7 @@ theorem chooseIndexedLevels_spec (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 omit [DecidableEq H] in
 /-- Indexing before the search gives exactly the same conservative
 grid command as applying the live sender's limiter to the raw levels. -/
-theorem reachableIndex_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem reachableIndex_grid [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxLat)
     (x : Fin R → ℝ) {j : Fin R → ℕ}
     (hx : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (j r) ∧
@@ -4286,7 +4285,7 @@ theorem reachableIndex_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 /-- The coupled grid search works for any delivery table, including the
 future receipt table used for a hindsight comparison. -/
-theorem chooseTableLevels_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseTableLevels_le_any_grid [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (probTab : Fin R → List ℝ) (tgtLat : ℝ)
     {m₀ : ℕ} (hm₀ : m₀ ≤ max 1 p.knobs.latGrid)
     {jCand : Fin R → ℕ} (hjCand : ∀ r, jCand r ≤ max 1 p.knobs.latGrid)
@@ -4309,7 +4308,7 @@ theorem chooseTableLevels_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedPara
 /-- **Universal grid optimality of `chooseBayesErm` (`chooseBayesErm_le_any_grid`):**
 for ANY grid anchor `m₀ ≤ gN` and ANY per-speaker grid vector `jCand : Fin R → ℕ` (`jCand r ≤ gN`),
 `evalBayesErmScore (chooseBayesErm ...) ≤ ∑ r, spkCost r (G m₀) (jCand r)` (zero rounding loss!). -/
-theorem chooseBayesErm_le_any_grid (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseBayesErm_le_any_grid [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ)
     {m₀ : ℕ} (hm₀ : m₀ ≤ max 1 p.knobs.latGrid)
@@ -4336,12 +4335,12 @@ def speakerEmpProbAt (prior : ℕ) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
     / ((st.total + max 1 prior : ℕ) : ℝ)
 
 /-- Weighted model contribution, including the cold start before delivery feedback. -/
-def deliveryPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def deliveryPredProbAt [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
   deliveryPrediction cfg p edges r st j
 
-def speakerPredProbAt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def speakerPredProbAt [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (_tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
   if coldSyncBlocked cfg p edges r st then 1 else deliveryPredProbAt cfg p edges r st j
@@ -4361,7 +4360,7 @@ theorem speakerEmpProbAt_antitone (prior : ℕ) (st : AlgSpeakerStats ℝ) {j₁
     Finset.sum_le_sum_of_subset (Finset.range_mono (Nat.succ_le_succ h))
   exact_mod_cast Nat.sub_le_sub_left (min_le_min_left st.total hsum) st.total
 
-theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem speakerCombMissProb_getD_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     (speakerCombMissProb cfg p edges tgtLat r st).getD j 1
@@ -4418,7 +4417,7 @@ theorem speakerCombMissProb_getD_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams
 
 /-- Coarse full-range latency and tracking allowance. The actual
 increment is bounded by the sum of the per-speaker `floorPrice` terms. -/
-def downFloorSlack (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) : ℝ :=
+def downFloorSlack [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) : ℝ :=
   if allowDownwardJump cfg p then 0
   else (R : ℝ) * (p.weights.latency * p.knobs.maxLat + p.weights.tracking * p.knobs.maxLat ^ 2)
 
@@ -4507,63 +4506,41 @@ theorem queueForecast_discount {rho : ℝ} (w : ℝ) {m1 m2 : ℝ} (h : ℝ)
   rw [he]
   exact mul_nonneg (shortWorkShare_bounds rho w m1 m2).1 (sub_nonneg.mpr hf)
 
-/-- The sender's single exponential gives all four successful retry tails.
-Only the interval [p^5,p^4) succeeds at the longest backoff. -/
-theorem retryDelayMass_eq (p slack : ℝ) {slot : ℝ} (hs : 0 < slot) :
-    retryDelayMass p slot slack =
-      (p ^ 4 - p ^ 5) * Real.exp (-slack / (8 * slot))
-        + (p ^ 3 - p ^ 4) * Real.exp (-slack / (4 * slot))
-        + (p ^ 2 - p ^ 3) * Real.exp (-slack / (2 * slot))
-        + (p - p ^ 2) * Real.exp (-slack / slot) := by
-  let x := Real.exp (-(slack / (8 * slot)))
-  have he : x = Real.exp (-slack / (8 * slot)) := by rw [neg_div]
-  have h2 : x ^ 2 = Real.exp (-slack / (4 * slot)) := by
-    unfold x
-    rw [← Real.exp_natCast_mul]
-    congr 1
-    push_cast
-    field_simp
-    ring
-  have h4 : x ^ 4 = Real.exp (-slack / (2 * slot)) := by
-    unfold x
-    rw [← Real.exp_natCast_mul]
-    congr 1
-    push_cast
-    field_simp
-    ring
-  have h8 : x ^ 8 = Real.exp (-slack / slot) := by
-    unfold x
-    rw [← Real.exp_natCast_mul]
-    congr 1
-    push_cast
-    field_simp
-  rw [← he, ← h2, ← h4, ← h8]
+private theorem retrySeries_bounds {p x y : ℝ} (hp : 0 ≤ p) (hx : 0 ≤ x) (hxy : x ≤ y)
+    (n : ℕ) :
+    (0 ≤ (retrySeries p x n).1 ∧ (retrySeries p x n).1 ≤ (retrySeries p y n).1) ∧
+    (0 ≤ (retrySeries p x n).2 ∧ (retrySeries p x n).2 ≤ (retrySeries p y n).2) := by
+  induction n with
+  | zero => exact ⟨⟨hx, hxy⟩, hx, hxy⟩
+  | succ n ih =>
+    have sq := mul_nonneg ih.1.1 ih.1.1
+    have mono := mul_le_mul ih.1.2 ih.1.2 ih.1.1 (ih.1.1.trans ih.1.2)
+    exact ⟨⟨sq, mono⟩, add_nonneg sq (mul_nonneg hp ih.2.1),
+      add_le_add mono (mul_le_mul_of_nonneg_left ih.2.2 hp)⟩
+
+private theorem retryDelayMass_bounds [pop : WorldPrior ℝ] {p slot a b : ℝ}
+    (hp : 0 ≤ p) (hu : p ≤ 1) (hs : 0 < slot) (hab : a ≤ b) :
+    0 ≤ retryDelayMass p slot b ∧ retryDelayMass p slot b ≤ retryDelayMass p slot a := by
   unfold retryDelayMass
-  rw [show WorldPrior.retryLimit (K := ℝ) = 4 from rfl]
-  dsimp only
-  rw [show (2 : ℤ) ^ 3 = 8 by norm_num]
-  rw [show (sQ 8 1 : ℝ) = 8 by change ((8 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 8; norm_num]
-  change p * (1 - p) * (((x*x)*(x*x))*((x*x)*(x*x)) +
-    p * ((x*x)*(x*x) + p * (x*x + p*x))) = _
-  ring
+  cases pop.retryLimit with
+  | zero => exact ⟨le_rfl, le_rfl⟩
+  | succ n =>
+    have hpow : 0 < (sQ (2 ^ n) 1 : ℝ) := by
+      change 0 < (((2 : ℤ) ^ n : ℤ) : ℝ) / ((1 : ℕ) : ℝ)
+      positivity
+    have h := (retrySeries_bounds hp (Real.exp_pos _).le (Real.exp_le_exp.mpr
+      (neg_le_neg (div_le_div_of_nonneg_right hab (mul_pos hpow hs).le))) n).2
+    have hr := mul_nonneg hp (sub_nonneg.mpr hu)
+    exact ⟨mul_nonneg hr h.1, mul_le_mul_of_nonneg_left h.2 hr⟩
 
-private theorem retryBand_nonneg {p : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) :
-    0 ≤ p - p ^ 2 ∧ 0 ≤ p ^ 2 - p ^ 3 ∧ 0 ≤ p ^ 3 - p ^ 4 ∧ 0 ≤ p ^ 4 - p ^ 5 := by
-  refine ⟨sub_nonneg.mpr ?_, sub_nonneg.mpr ?_, sub_nonneg.mpr ?_, sub_nonneg.mpr ?_⟩
-  · simpa using pow_le_pow_of_le_one hp hu (show 1 ≤ 2 by decide)
-  all_goals exact pow_le_pow_of_le_one hp hu (by decide)
+private theorem retryDelayMass_nonneg [WorldPrior ℝ] {p slot slack : ℝ}
+    (hp : 0 ≤ p) (hu : p ≤ 1) (hs : 0 < slot) : 0 ≤ retryDelayMass p slot slack :=
+  (retryDelayMass_bounds hp hu hs (le_refl slack)).1
 
-private theorem retryDelayMass_nonneg {p slot slack : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1)
-    (hs : 0 < slot) : 0 ≤ retryDelayMass p slot slack := by
-  rw [retryDelayMass_eq p slack hs]
-  obtain ⟨h₁, h₂, h₃, h₄⟩ := retryBand_nonneg hp hu
-  positivity
-
-private theorem retryDelayMass_antitone {p slot a b : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1)
-    (hs : 0 < slot) (hab : a ≤ b) : retryDelayMass p slot b ≤ retryDelayMass p slot a := by
-  rw [retryDelayMass_eq p b hs, retryDelayMass_eq p a hs]
-  obtain ⟨h₁, h₂, h₃, h₄⟩ := retryBand_nonneg hp hu
-  gcongr
+private theorem retryDelayMass_antitone [WorldPrior ℝ] {p slot a b : ℝ}
+    (hp : 0 ≤ p) (hu : p ≤ 1) (hs : 0 < slot) (hab : a ≤ b) :
+    retryDelayMass p slot b ≤ retryDelayMass p slot a :=
+  (retryDelayMass_bounds hp hu hs hab).2
 
 /-- An immediate copy cannot remove shared jitter. Its forecast lies
 between the independent two-packet price and the one-packet price.
@@ -4594,7 +4571,7 @@ private theorem handoverRisk_mono (copy : Bool) {a b x y : ℝ}
     linarith only [mul_le_mul_of_nonneg_left hab (sub_nonneg.mpr hxa),
       mul_le_mul_of_nonneg_right hab h0, mul_le_mul_of_nonneg_right hxy (sub_nonneg.mpr hb)]
 
-private theorem attemptRisk_bounds (copy : Bool) {base rate slot : ℝ} (hb : 0 ≤ base)
+private theorem attemptRisk_bounds [WorldPrior ℝ] (copy : Bool) {base rate slot : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (scale h : ℝ) :
     let p := attemptRisk false base rate slot scale h
     let q := attemptRisk copy base rate slot scale h
@@ -4605,7 +4582,7 @@ private theorem attemptRisk_bounds (copy : Bool) {base rate slot : ℝ} (hb : 0 
     ((le_add_of_nonneg_right hm).trans (le_add_of_nonneg_left hb))) (min_le_left ..)
   exact ⟨hj.trans hu'.1, hu'.2.2.1, min_le_left .., hu'.2.2.2⟩
 
-private theorem attemptRisk_antitone (copy : Bool) {base rate slot scale x y : ℝ} (hb : 0 ≤ base)
+private theorem attemptRisk_antitone [WorldPrior ℝ] (copy : Bool) {base rate slot scale x y : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale) (h : x ≤ y) :
     attemptRisk copy base rate slot scale y ≤ attemptRisk copy base rate slot scale x := by
   have he := Real.exp_le_exp.mpr (neg_le_neg (div_le_div_of_nonneg_right h hj))
@@ -4616,7 +4593,7 @@ private theorem attemptRisk_antitone (copy : Bool) {base rate slot scale x y : �
       (add_le_add he (retryDelayMass_antitone hr hu hs h))))
     (min_le_left ..) (min_le_min_left (1 : ℝ) he)
 
-private theorem repairRisk_eq (copy : Bool) (base rate slot scale lag h : ℝ) :
+private theorem repairRisk_eq [WorldPrior ℝ] (copy : Bool) (base rate slot scale lag h : ℝ) :
     repairRisk copy base rate slot scale lag h =
       if max 0 lag < h then attemptRisk copy base rate slot scale h *
         attemptRisk false base rate slot scale (h - max 0 lag)
@@ -4629,7 +4606,7 @@ private theorem repairRisk_eq (copy : Bool) (base rate slot scale lag h : ℝ) :
 /-- Immediate copy credit is attenuated by the *same* delayed repair
 factor on both sides. This bounds the forecast change for every lag
 without assuming that any particular copy is delivered. -/
-theorem repairRisk_copy_credit {base rate slot : ℝ} (hb : 0 ≤ base)
+theorem repairRisk_copy_credit [WorldPrior ℝ] {base rate slot : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (scale lag h : ℝ) :
     let discount := repairRisk false base rate slot scale lag h -
       repairRisk true base rate slot scale lag h
@@ -4647,7 +4624,7 @@ theorem repairRisk_copy_credit {base rate slot : ℝ} (hb : 0 ≤ base)
 
 /-- A later repair receives at most the credit of a second full
 handover. It earns no credit once the lag exhausts the jitter time. -/
-theorem repairRisk_bounds (copy : Bool) {base rate slot scale : ℝ} (hb : 0 ≤ base)
+theorem repairRisk_bounds [WorldPrior ℝ] (copy : Bool) {base rate slot scale : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale) (lag h : ℝ) :
     let p := attemptRisk copy base rate slot scale h
     let r := repairRisk copy base rate slot scale lag h
@@ -4663,7 +4640,7 @@ theorem repairRisk_bounds (copy : Bool) {base rate slot scale : ℝ} (hb : 0 ≤
       mul_le_of_le_one_right hp.1 (min_le_left ..), fun h' => (ht.not_ge h').elim⟩
   next => exact ⟨mul_le_of_le_one_right hp.1 (hp.2.1.trans hp.2.2.1), le_rfl, fun _ => rfl⟩
 
-private theorem repairRisk_antitone (copy : Bool) {base rate slot scale a b : ℝ} (hb : 0 ≤ base)
+private theorem repairRisk_antitone [WorldPrior ℝ] (copy : Bool) {base rate slot scale a b : ℝ} (hb : 0 ≤ base)
     (hr : 0 ≤ rate) (hu : rate ≤ 1) (hs : 0 < slot) (hj : 0 ≤ scale)
     (lag : ℝ) (hab : a ≤ b) :
     repairRisk copy base rate slot scale lag b ≤ repairRisk copy base rate slot scale lag a := by
@@ -4677,12 +4654,22 @@ private theorem repairRisk_antitone (copy : Bool) {base rate slot scale a b : �
   exact mul_le_mul hp hx (attemptRisk_bounds false hb hr hu hs _ _).1
     (attemptRisk_bounds copy hb hr hu hs _ _).1
 
-private theorem macFailProbK_le_one (a b e f g : ℝ) : macFailProbK a b e f g ≤ 1 := by
+private theorem scaledFraction [pop : WorldPrior ℝ] [hs : TimingSupport pop]
+    (c : ℝ) (hc : c ∈ pop.fractions) {x : ℝ} (hx : 0 < x ∧ x < 1) :
+    0 ≤ sMul c x ∧ sMul c x ≤ 1 := by
+  have h := hs.fractions _ hc
+  exact ⟨mul_nonneg h.1.le hx.1.le,
+    (mul_le_of_le_one_right h.1.le hx.2.le).trans h.2.le⟩
+
+private theorem macFailProbK_bounds [pop : WorldPrior ℝ] [TimingSupport pop] (a b e f g : ℝ) :
+    0 ≤ macFailProbK a b e f g ∧ macFailProbK a b e f g ≤ 1 := by
   unfold macFailProbK
-  obtain ⟨_, hu⟩ := sigmoidK_bounds_real _
-  change (((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ)) * _ ≤ 1
-  norm_num
-  linarith
+  exact scaledFraction pop.failureCap (by simp [WorldPrior.fractions]) (sigmoidK_bounds_real _)
+
+private theorem macExhaustion_nonneg [WorldPrior ℝ] {x : ℝ} (hx : 0 ≤ x) :
+    0 ≤ macExhaustionK x := by
+  rw [macExhaustionK_eq]
+  exact pow_nonneg hx _
 
 private theorem forecastClipped_credit (floor s t u : ℝ) {a b w : ℝ}
     (h : 0 ≤ a - b ∧ a - b ≤ w) :
@@ -4701,7 +4688,7 @@ private theorem forecastClipped_credit (floor s t u : ℝ) {a b w : ℝ}
 any one grid level, including shared queues and the startup floor.
 Once any reports are available the contribution is unchanged. This
 is a bound on the sender's price, without any delivery assumption. -/
-theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
+theorem forecastWithReports_credit [pop : WorldPrior ℝ] [TimingSupport pop] (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
     (prior total : ℕ) (z rttObs startup L eSync : ℝ) :
     let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
     let price := fun kn => forecastContribution prior total startup L
@@ -4716,14 +4703,11 @@ theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
   · rw [ite_eq_left ha]
     obtain ⟨rfl, hk⟩ := ha
     have hm : 0 ≤ rc.macFailQuiet := by
-      dsimp only [rc, medianLinkForecast]; unfold macFailProbK
-      exact mul_nonneg (by change (0 : ℝ) ≤ ((3 : ℤ) : ℝ) / ((5 : ℕ) : ℝ); norm_num)
-        (sigmoidK_bounds_real _).1.le
+      exact (macFailProbK_bounds _ _ _ _ _).1
     have hd : 0 ≤ rc.dropProb := (sigmoidK_bounds_real _).1.le
-    have hm2 := mul_nonneg hm hm
-    have hu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
+    have hu : rc.macFailQuiet ≤ 1 := (macFailProbK_bounds _ _ _ _ _).2
     have hs : 0 < rc.macRetrySlot := Real.exp_pos _
-    have hp := repairRisk_copy_credit (add_nonneg hd (mul_nonneg (mul_nonneg (mul_nonneg hm2 hm) hm) hm))
+    have hp := repairRisk_copy_credit (add_nonneg hd (macExhaustion_nonneg hm))
       hm hu hs scale (k.retxRttMult * rc.baseRtt + (dep.capBlock : ℝ) / dep.rate) h
     unfold delta price forecastWithReports forecastContribution lateDeliveryProb lateDeliveryAt
     simp only [beq_iff_eq, ↓reduceIte]
@@ -4746,7 +4730,7 @@ theorem forecastWithReports_credit (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
     rw [ite_eq_right ha, he, sub_self]
     exact ⟨le_rfl, le_rfl⟩
 
-private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
+private theorem lateDeliveryAt_nonneg_median [pop : WorldPrior ℝ] [TimingSupport pop] (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (z rttObs L eSync queue jitter : ℝ) :
     let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
     0 ≤ lateDeliveryAt evalDep evalKn rc L eSync queue jitter := by
@@ -4757,27 +4741,27 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
   · rw [ite_eq_left hle0]; exact zero_le_one
   · rw [ite_eq_right hle0]
     have hbl : ∀ (x : Bool) (a b : ℝ), 0 ≤ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x := fun x a b => by
-      unfold hostBlockLoadK; obtain ⟨h0, _⟩ := softmaxLoad2K_bounds_real _ _ x
-      change 0 ≤ ((1 : ℝ) / 4) * _; norm_num; linarith
+      unfold hostBlockLoadK
+      exact (scaledFraction pop.hostLoadCap (by simp [WorldPrior.fractions])
+        (softmaxLoad2K_bounds_real _ _ x)).1
     have hll : ∀ (x : Bool) (a : ℝ), 0 ≤ linkBlockLoadK a s0 s0 s0 s0 s0 s0 x := fun x a => by
-      unfold linkBlockLoadK; obtain ⟨h0, _⟩ := softmaxLoad2K_bounds_real _ _ x
-      change 0 ≤ ((1 : ℝ) / 4) * _; norm_num; linarith
+      unfold linkBlockLoadK
+      exact (scaledFraction pop.linkLoadCap (by simp [WorldPrior.fractions])
+        (softmaxLoad2K_bounds_real _ _ x)).1
     have hst : 0 ≤ rc.stormLossRho := by
       dsimp only [rc, medianLinkForecast]; unfold stormLossLoadK
-      obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ ((1 : ℝ) / 2) * _; norm_num; linarith
+      exact (scaledFraction pop.lossLoadCap (by simp [WorldPrior.fractions])
+        (sigmoidK_bounds_real _)).1
     have hch : 0 ≤ rc.chStormRho := by
       dsimp only [rc, medianLinkForecast]; unfold channelStormLoadK
-      obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ ((1 : ℝ) / 4) * _; norm_num; linarith
+      exact (scaledFraction pop.channelLoadCap (by simp [WorldPrior.fractions])
+        (sigmoidK_bounds_real _)).1
     have hhol : 0 ≤ rc.macHolRho := by
       dsimp only [rc, medianLinkForecast]; unfold macHolLoadK
-      obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ ((1 : ℝ) / 4) * _; norm_num; linarith
+      exact (scaledFraction pop.stallCap (by simp [WorldPrior.fractions])
+        (sigmoidK_bounds_real _)).1
     have hmf : 0 ≤ rc.macFailQuiet := by
-      dsimp only [rc, medianLinkForecast]; unfold macFailProbK
-      obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ ((3 : ℝ) / 5) * _; norm_num; linarith
+      dsimp only [rc, medianLinkForecast]; exact (macFailProbK_bounds _ _ _ _ _).1
     have hdp : 0 ≤ rc.dropProb := by
       dsimp only [rc, medianLinkForecast]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
@@ -4803,12 +4787,9 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
     have h8 : 0 ≤ sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
         (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 hQ) :=
       mul_nonneg (le_min zero_le_one (add_nonneg (hbl true s0 z) hch)) (queueForecast_nonneg hst)
-    set pMac2 := sMul rc.macFailQuiet rc.macFailQuiet
-    set pMac5 := macExhaustionK rc.macFailQuiet
-    have hm2 : 0 ≤ pMac2 := mul_nonneg hmf hmf
-    have hm5 : 0 ≤ pMac5 := mul_nonneg (mul_nonneg (mul_nonneg hm2 hmf) hmf) hmf
+    have hexhaust := macExhaustion_nonneg hmf
     set jScale := sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale)
-    have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
+    have hmu : rc.macFailQuiet ≤ 1 := (macFailProbK_bounds _ _ _ _ _).2
     have hslot : 0 < rc.macRetrySlot := Real.exp_pos _
     have hj : 0 < jScale :=
       add_pos (add_pos (Real.exp_pos _) (Real.exp_pos _))
@@ -4816,7 +4797,7 @@ private theorem lateDeliveryAt_nonneg_median (evalDep : EvalDep ℝ) (evalKn : E
     set capD := sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate
     set retxMinH := sAdd (sMul evalKn.retxRttMult rc.baseRtt) capD
     have hpLoss := (mul_self_nonneg _).trans
-      (repairRisk_bounds evalKn.immediateCopy (add_nonneg hdp hm5) hmf hmu hslot hj.le retxMinH hJ).1
+      (repairRisk_bounds evalKn.immediateCopy (add_nonneg hdp hexhaust) hmf hmu hslot hj.le retxMinH hJ).1
     exact le_min zero_le_one (add_nonneg (add_nonneg (add_nonneg h1 h2) (add_nonneg h3 h4))
       (add_nonneg (add_nonneg h5 h6) (add_nonneg (add_nonneg h7 h8) hpLoss)))
 
@@ -4843,7 +4824,7 @@ private theorem coldMiss_antitone (d : ℝ) {x y : ℝ} (h : x ≤ y) :
   next hlt => rw [ite_eq_left (lt_of_le_of_lt h hlt)]
   next => split <;> first | exact zero_le_one | exact le_rfl
 
-theorem speakerPredProbAt_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem speakerPredProbAt_nonneg [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) :
     0 ≤ speakerPredProbAt cfg p edges tgtLat r st j := by
@@ -4860,7 +4841,7 @@ theorem speakerPredProbAt_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
     exact lateDeliveryAt_nonneg_median _ _ _ _ _ _ _ _
 
-private theorem modelTail_le_one (dep : EvalDep ℝ) (kn : EvalKnobs ℝ) (rc : LinkForecast ℝ)
+private theorem modelTail_le_one [WorldPrior ℝ] (dep : EvalDep ℝ) (kn : EvalKnobs ℝ) (rc : LinkForecast ℝ)
     (L e : ℝ) : lateDeliveryProb dep kn rc L e ≤ 1 := by
   unfold lateDeliveryProb lateDeliveryAt
   dsimp only
@@ -4883,7 +4864,7 @@ private theorem forecastContribution_le (k n : ℕ) (d L model : ℝ) (hm : mode
     · exact zero_le_one
   exact mul_le_of_le_one_right (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)) hm
 
-theorem speakerPredProbAt_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem speakerPredProbAt_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) :
     speakerPredProbAt cfg p edges tgtLat r st j ≤
@@ -4931,7 +4912,7 @@ theorem missMixture_bounds (b n k : ℕ) (hb : b ≤ n) (hk : 0 < k)
 Its absolute deviation from the raw observed miss fraction (zero at an
 empty window) is at most k/(n+k), including on arbitrary network traces.
 This controls the forecast's influence, not the sampling error of the window. -/
-theorem speakerCombMissProb_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem speakerCombMissProb_bounds [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     let k := max 1 p.knobs.priorBlocks
@@ -4945,7 +4926,7 @@ theorem speakerCombMissProb_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (speakerPredProbAt_nonneg cfg p edges tgtLat r st j)
     (speakerPredProbAt_le cfg p edges tgtLat r st j)
 
-private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
+private theorem lateDeliveryAt_antitone_median [pop : WorldPrior ℝ] [TimingSupport pop] (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (z rttObs L₁ L₂ eSync queue jitter : ℝ) (hq : 0 ≤ queue) (hj : 0 ≤ jitter) (hL : L₁ ≤ L₂) :
     let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
     lateDeliveryAt evalDep evalKn rc L₂ eSync queue jitter ≤ lateDeliveryAt evalDep evalKn rc L₁ eSync queue jitter := by
@@ -4971,35 +4952,27 @@ private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn :
     have hbl : ∀ (x : Bool) (a b : ℝ), 0 ≤ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x
         ∧ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x ≤ 1 := fun x a b => by
       unfold hostBlockLoadK
-      obtain ⟨h0, h1⟩ := softmaxLoad2K_bounds_real _ _ x
-      change 0 ≤ ((1 : ℝ) / 4) * _ ∧ ((1 : ℝ) / 4) * _ ≤ 1
-      norm_num; constructor <;> linarith
+      exact scaledFraction pop.hostLoadCap (by simp [WorldPrior.fractions])
+        (softmaxLoad2K_bounds_real _ _ x)
     have hll : ∀ (x : Bool) (a : ℝ), 0 ≤ linkBlockLoadK a s0 s0 s0 s0 s0 s0 x
         ∧ linkBlockLoadK a s0 s0 s0 s0 s0 s0 x ≤ 1 := fun x a => by
       unfold linkBlockLoadK
-      obtain ⟨h0, h1⟩ := softmaxLoad2K_bounds_real _ _ x
-      change 0 ≤ ((1 : ℝ) / 4) * _ ∧ ((1 : ℝ) / 4) * _ ≤ 1
-      norm_num; constructor <;> linarith
+      exact scaledFraction pop.linkLoadCap (by simp [WorldPrior.fractions])
+        (softmaxLoad2K_bounds_real _ _ x)
     have hst : 0 ≤ rc.stormLossRho ∧ rc.stormLossRho ≤ 1 := by
       dsimp only [rc, medianLinkForecast]; unfold stormLossLoadK
-      obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
-      change 0 ≤ ((1 : ℝ) / 2) * _ ∧ ((1 : ℝ) / 2) * _ ≤ 1
-      norm_num; constructor <;> linarith
+      exact scaledFraction pop.lossLoadCap (by simp [WorldPrior.fractions])
+        (sigmoidK_bounds_real _)
     have hch : 0 ≤ rc.chStormRho ∧ rc.chStormRho ≤ 1 := by
       dsimp only [rc, medianLinkForecast]; unfold channelStormLoadK
-      obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
-      change 0 ≤ ((1 : ℝ) / 4) * _ ∧ ((1 : ℝ) / 4) * _ ≤ 1
-      norm_num; constructor <;> linarith
+      exact scaledFraction pop.channelLoadCap (by simp [WorldPrior.fractions])
+        (sigmoidK_bounds_real _)
     have hhol : 0 ≤ rc.macHolRho ∧ rc.macHolRho ≤ 1 := by
       dsimp only [rc, medianLinkForecast]; unfold macHolLoadK
-      obtain ⟨h0, h1⟩ := sigmoidK_bounds_real _
-      change 0 ≤ ((1 : ℝ) / 4) * _ ∧ ((1 : ℝ) / 4) * _ ≤ 1
-      norm_num; constructor <;> linarith
+      exact scaledFraction pop.stallCap (by simp [WorldPrior.fractions])
+        (sigmoidK_bounds_real _)
     have hmf_nn : 0 ≤ rc.macFailQuiet := by
-      dsimp only [rc, medianLinkForecast]; unfold macFailProbK
-      obtain ⟨h0, _⟩ := sigmoidK_bounds_real _
-      change 0 ≤ ((3 : ℝ) / 5) * _
-      norm_num; linarith
+      dsimp only [rc, medianLinkForecast]; exact (macFailProbK_bounds _ _ _ _ _).1
     have hdp_nn : 0 ≤ rc.dropProb := by
       dsimp only [rc, medianLinkForecast]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
@@ -5046,13 +5019,12 @@ private theorem lateDeliveryAt_antitone_median (evalDep : EvalDep ℝ) (evalKn :
     have hjSc_pos : 0 < jScale :=
       add_pos (add_pos (Real.exp_pos _) (Real.exp_pos _))
         (add_pos (Real.exp_pos _) (Real.exp_pos _))
-    have hmu : rc.macFailQuiet ≤ 1 := macFailProbK_le_one _ _ _ _ _
+    have hmu : rc.macFailQuiet ≤ 1 := (macFailProbK_bounds _ _ _ _ _).2
     have hslot_pos : 0 < rc.macRetrySlot := hln_pos _ _ _
     set retxMinH : ℝ := sAdd (sMul evalKn.retxRttMult rc.baseRtt)
       (sDiv (AlgScalar.ofNat evalDep.capBlock) evalDep.rate)
-    have hm2 := mul_nonneg hmf_nn hmf_nn
-    have hm5_nn := mul_nonneg (mul_nonneg (mul_nonneg hm2 hmf_nn) hmf_nn) hmf_nn
-    have hpLoss := repairRisk_antitone evalKn.immediateCopy (add_nonneg hdp_nn hm5_nn)
+    have hexhaust := macExhaustion_nonneg hmf_nn
+    have hpLoss := repairRisk_antitone evalKn.immediateCopy (add_nonneg hdp_nn hexhaust)
       hmf_nn hmu hslot_pos hjSc_pos.le retxMinH hhJ
     refine min_le_min_left 1 ?_
     exact add_le_add (add_le_add (add_le_add hpHS hpHR) (add_le_add hpLP hpOut))
@@ -5066,7 +5038,7 @@ private theorem forecastContribution_mono (k n : ℕ) (d : ℝ) {x y a b : ℝ}
   · exact max_le_max (coldMiss_antitone d hxy) hba
   · exact mul_le_mul_of_nonneg_left hba (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
 
-theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem speakerPredProbAt_antitone [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (hmax : 0 < p.knobs.maxLat) {j₁ j₂ : ℕ} (h : j₁ ≤ j₂) :
     speakerPredProbAt cfg p edges tgtLat r st j₂ ≤ speakerPredProbAt cfg p edges tgtLat r st j₁ := by
@@ -5097,6 +5069,7 @@ theorem speakerPredProbAt_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams 
       (sub_nonneg.mpr (max_le zero_le_one (min_le_left ..))) (le_max_left ..) hlevel
 
 omit [DecidableEq H] in
+
 private theorem retainedDelivery_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (row : List ℝ) (x y : ℝ) :
     let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
@@ -5181,7 +5154,7 @@ theorem gridSpread_max_le (p : DerivedParams ℝ) (x y : Fin R → ℝ)
 
 /-- The minimizing anchor depends only on the command vector. Keep its
 exact cost when a per-speaker floor moves the deadlines apart. -/
-theorem evalBayesErmScore_split (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem evalBayesErmScore_split [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (row : Fin R → List ℝ) (t : ℝ) {x : Fin R → ℝ} {j : Fin R → ℕ}
     (hx : ∀ r, x r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (j r)
       ∧ j r ≤ max 1 p.knobs.latGrid)
@@ -5208,14 +5181,14 @@ theorem evalBayesErmScore_split (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
 
 /-- The spread of the previous deadlines after one smooth step and
 rounding. It vanishes for coincident floors or an unrestricted decision. -/
-def gridDrainSpread (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+def gridDrainSpread [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) : ℝ :=
   if prev.isEmpty || allowDownwardJump cfg p then 0
   else gridSpread p fun r => gridSnap p (drainFloor p prev r)
 
 /-- Keep the signed change in the minimum synchronization cost, the
 latency and tracking increment, and the forecast delivery credit. -/
-theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsGrid_floor_le [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hmax : 0 < p.knobs.maxLat)
@@ -5320,7 +5293,7 @@ theorem chooseLevelsGrid_floor_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 
 /-- Bound latency and tracking by the grid range and synchronization
 by the spread retained from the previous command. -/
-theorem chooseLevelsGrid_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsGrid_score_le [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (htgt : 0 ≤ tgtLat) (hmax : 0 < p.knobs.maxLat)
@@ -5340,7 +5313,7 @@ theorem chooseLevelsGrid_score_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 /-- Compare the chosen grid levels with a common grid deadline. Charge
 the spread around the chosen mean and allow for different delays still
 being drained at each speaker. -/
-theorem chooseLevelsGrid_total_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsGrid_total_le [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     {j₀ : ℕ} (hj₀ : j₀ ≤ max 1 p.knobs.latGrid)
@@ -5396,7 +5369,7 @@ theorem chooseLevelsGrid_total_le (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 /-- Each speaker's lower limit can only raise its proposed deadline.
 Monotonicity then bounds predicted misses below a common comparison
 deadline using the raw proposal and the hold ceiling. -/
-theorem chooseLevelsGrid_pPred_le_of_lt (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem chooseLevelsGrid_pPred_le_of_lt [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     {j₀ : ℕ} (hj₀ : j₀ ≤ max 1 p.knobs.latGrid)

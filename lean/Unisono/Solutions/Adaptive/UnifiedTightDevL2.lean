@@ -2,9 +2,6 @@
 module
 import Mathlib.Algebra.Order.Chebyshev
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Exact Sender-Clock Reference, Sharp Level-Sync Spread & Closed-Loop Device `L²` Bounds (`UnifiedTightDevL2`)
@@ -53,6 +50,8 @@ open Unisono.Solutions.Adaptive.Unified (lintegral_sq_add_le_sqrt_add)
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 private theorem measurable_hyperRegimeEval {Z : ℤ → HyperSpace H R → ℝ}
     (hZ : ∀ m : ℤ, Measurable (Z m)) {M : UnifiedSpace H R → ℤ} (hM : Measurable M) :
     Measurable fun p : UnifiedSpace H R => Z (M p) p.1 := by
@@ -95,7 +94,7 @@ variable [DecidableEq H]
 
 /-- Surjectivity of every host clock reading in `UnifiedWorld`: since `read` is continuous and
 satisfies `exp(-κ) * (b - a) ≤ read b - read a`, it hits every real value `y : ℝ`. -/
-theorem exists_hostClock_eq (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) (y : ℝ) :
+theorem exists_hostClock_eq [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) (y : ℝ) :
     ∃ m : Time, ((unifiedWorld dep p).clock h).read m = y := by
   set f : Time → ℝ := ((unifiedWorld dep p).clock h).read
   have hcont : Continuous f := ((unifiedWorld dep p).clock h).continuous
@@ -130,7 +129,7 @@ theorem exists_hostClock_eq (dep : Deployment H R) (p : UnifiedSpace H R) (h : H
 /-- **Exact common sender-clock reference error bound (`synced_endpoint_sub_senderRef_le`):**
 comparing any played frame `t` against the exact sender-clock reference `m : Time` solving
 `r_s m = r_s (capture n) + meanL` eliminates `(exp κ - 1) * e.lv r` identically to `0`! -/
-theorem synced_endpoint_sub_senderRef_le (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem synced_endpoint_sub_senderRef_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {t outK capN m : Time} {syncedOut capTimeX lvR meanL eSync eDevR eDevS eLqr : ℝ}
     (hm : ((unifiedWorld dep p).clock dep.sender).read m
       = ((unifiedWorld dep p).clock dep.sender).read capN + meanL)
@@ -297,16 +296,13 @@ common maximum and keep the signed latency and tracking differences. This gives
 `∑ r, w.sync * (Lch r - a)² ≤ ((b / √w.sync) + √H_hyst)² + drainSpread`, where
 `b = (w.latency + 2 * w.tracking * maxLat) * √(R * (R - 1))` and
 `H_hyst` is the decision-specific hold charge. -/
-theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
+theorem chooseLevelsHyst_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 < p.weights.sync)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
     (hmp : 0 ≤ p.weights.missed * cfg.rate
-      + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
-    (hpred_anti : ∀ r (j₁ j₂ : ℕ), j₁ ≤ j₂ → j₂ ≤ max 1 p.knobs.latGrid →
-      speakerPredProbAt cfg p edges tgtLat r (winStats r) j₂
-        ≤ speakerPredProbAt cfg p edges tgtLat r (winStats r) j₁) :
+      + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
     let kn := p.knobs
     let w := p.weights
     let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
@@ -383,7 +379,7 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
       rw [speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
         speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
       exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (hjMax_ge r))
-        (hpred_anti r (jRaw r) jMax (hjMax_ge r) hjMax_le)
+        (speakerPredProbAt_antitone cfg p edges tgtLat r (winStats r) hmax (hjMax_ge r))
     have hmp_le : missPen * (probTab r).getD jMax 1 ≤ missPen * (probTab r).getD (jRaw r) 1 :=
       mul_le_mul_of_nonneg_left hprob_le hmp
     have htrk_diff : (Lmax - tgtLat) ^ 2 - (Lraw r - tgtLat) ^ 2
@@ -446,17 +442,14 @@ theorem chooseLevelsHyst_sync_quad_le (cfg : AlgConfig H R ℝ)
 
 /-- Coarse version independent of the forecast and target. The command
 history still enters through the possible rise and the spread of retained delays. -/
-theorem chooseLevelsHyst_sync_quad_le_ceiling (cfg : AlgConfig H R ℝ)
+theorem chooseLevelsHyst_sync_quad_le_ceiling [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 < p.weights.sync)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
     (hmp : 0 ≤ p.weights.missed * cfg.rate
       + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
-    (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
-    (hpred_anti : ∀ r (j₁ j₂ : ℕ), j₁ ≤ j₂ → j₂ ≤ max 1 p.knobs.latGrid →
-      speakerPredProbAt cfg p edges tgtLat r (winStats r) j₂
-        ≤ speakerPredProbAt cfg p edges tgtLat r (winStats r) j₁) :
+    (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     let kn := p.knobs
     let w := p.weights
     let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
@@ -467,7 +460,7 @@ theorem chooseLevelsHyst_sync_quad_le_ceiling (cfg : AlgConfig H R ℝ)
         ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 + drainSpread cfg p prevLevels := by
   intro kn w Lch b H_hyst
   obtain ⟨a, ha⟩ := chooseLevelsHyst_sync_quad_le cfg p edges tgtLat winStats prevLevels
-    hR hmax htgt_nn hws hwl hwt hmp hpred_anti
+    hR hmax htgt_nn hws hwl hwt hmp
   refine ⟨a, ha.trans (add_le_add (pow_le_pow_left₀ ?_ (add_le_add le_rfl (Real.sqrt_le_sqrt ?_)) 2) le_rfl)⟩
   · positivity
   · exact decisionHoldCharge_le_ceiling cfg p edges tgtLat winStats prevLevels
@@ -688,7 +681,7 @@ end OscillatorMoments
 /-- Sharp sample-to-sample clock-slip bound using `devClockRateEnv + hostClockRateEnv`:
 for any capture frames `n₁, n₂`, `|r_s(capture n₂) - r_s(capture n₁) - (n₂ - n₁)/rate| ≤
 exp(2κ) * (hostClockRateEnv sender + devClockRateEnv none) * |n₂ - n₁| / rate`. -/
-theorem capture_clockSlip_abs_le_env (dep : Deployment H R) (p : UnifiedSpace H R) (n₁ n₂ : ℕ) :
+theorem capture_clockSlip_abs_le_env [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) (n₁ n₂ : ℕ) :
     let w := unifiedWorld dep p
     let rs := (w.clock dep.sender).read
     let η := Real.exp (2 * maxClockLogRate)
@@ -986,7 +979,7 @@ theorem abs_safeDevReport_sub_le_of_mem {tol refOff now reported y : ℝ}
 on EVERY kept capture block `b` (`w.source.kept b = true`) and EVERY `b' ∈ [b + 1 - devWin, b]`,
 the true sender-clock timestamp `r_s(capture(b' * capBlock))` lies strictly inside `safeCapReport`'s
 clamp interval (zero `hostPaused` clipping, zero `cbJitter` clipping, unconditionally!). -/
-theorem cap_t0_mem_safeCapReport_Icc (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem cap_t0_mem_safeCapReport_Icc [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) {b b' : ℕ}
     (hkept : (unifiedWorld dep p).source.kept b = true)
     (hb'_le : b' ≤ b) (hb'_gap : b + 1 - b' ≤ 2 * knobs.devWinHalf + 1) :
@@ -1065,7 +1058,7 @@ theorem cap_t0_mem_safeCapReport_Icc (dep : Deployment H R) (p : UnifiedSpace H 
 on every kept capture block `b`, `r_s(capture(b * capBlock)) ∈ [now - 2 * capBufDur, now]`,
 so the outer `max (now - 2 * capBufDur) (min now rawCapRead)` clamp in `capReadExact` is 1-Lipschitz
 around the true hardware timestamp! -/
-theorem capRead_mem_clamp_Icc (dep : Deployment H R) (p : UnifiedSpace H R) {b : ℕ}
+theorem capRead_mem_clamp_Icc [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) {b : ℕ}
     (hkept : (unifiedWorld dep p).source.kept b = true) :
     let w := unifiedWorld dep p
     let cfg := AlgConfig.ofDeployment dep
@@ -1126,7 +1119,7 @@ theorem capRead_mem_clamp_Icc (dep : Deployment H R) (p : UnifiedSpace H R) {b :
 on EVERY non-xrun played block `b` (`asked b < out k`, `k ∈ block b`) and EVERY
 `b' ∈ [b + 1 - devWin, b]`, the true host-clock timestamp `r_h(out(b' * outBlock))` lies strictly
 inside `safeOutReport`'s clamp interval (zero `hostPaused` clipping, zero `cbJitter` clipping!). -/
-theorem out_t0_mem_safeOutReport_Icc (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem out_t0_mem_safeOutReport_Icc [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (r : Fin R) {b b' k : ℕ}
     (hk_blk : k ∈ ((unifiedWorld dep p).speaker r).block b)
     (hlt_out : ((unifiedWorld dep p).speaker r).asked b < ((unifiedWorld dep p).speaker r).out k)

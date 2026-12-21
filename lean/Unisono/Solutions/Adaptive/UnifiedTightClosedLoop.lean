@@ -3,27 +3,18 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Closed-Loop Telescoping Missed-Sample Bound & Deterministic RTT-Floor Invariant (`UnifiedTightClosedLoop`)
 
-The missed-sample calculation telescopes across resumes without a separate
-`L_hard * discRate` term. The controller and propagation floor use `ProofPrior.law`.
-The deployment, lookahead, six weights and algorithm knobs remain symbolic.
+The missed-sample calculation and the propagation floor use the public
+population law. The deployment, lookahead, six weights and knobs remain symbolic.
 
-1. **Section 1 (`TelescopingMissedBound`):**
-   - `sum_missedAt_telescoping_le`: exact deterministic pathwise telescoping bound on
-     `∑ k < K, missedAt plays k` using only strict monotonicity (`x < y`), `WithinStep u`,
-     and the hard playout deadline `L_hard`:
-     `∑ k < K, missedAt ≤ 2 * M + D + (exp (2κ) - 1 + u) * K + exp κ * rate * L_hard + 2`,
-     where `M` is the muted-sample count and `D` is the discontinuity count. Notice `L_hard`
-     appears **once** (not multiplied by `D`), so it vanishes completely as `T → ∞`!
-   - `unifiedTightSolution_longRun_missed_le`: lifts `sum_missedAt_telescoping_le` unconditionally
-     over `unifiedMeasure` to
-     `longRun missed ≤ 2 * muteRate + discRate + (exp (2κ) - 1 + u) * rate * exp κ`.
+1. **Section 1 (`TelescopingMissedBound`)**
+   - `sum_missedAt_telescoping_le` bounds missed samples using mute and
+     discontinuity counts. The maximum latency contributes a single
+     boundary term independent of the number of resumes.
+   - `unifiedTightSolution_longRun_missed_le` requires bounds on both rates.
 2. **Section 2 (`DeterministicRttFloorInvariant`):**
    - `TightRttFloorInv` & `tightRttFloorInv_run`: lightweight inductive run invariant proving
      `exp (-maxClockLogRate) * baseRtt θ dep.sender peer ≤ e.minRtt` deterministically for every
@@ -44,9 +35,11 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le longRun_le_of_nat_bound lintegral_neg_devStartTime_le unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds codedSolution_plays_capture_lt_out)
+open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le longRun_le_of_nat_bound outputEnvelope_average_le outputIntercept unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds codedSolution_plays_capture_lt_out)
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
 
 /-! ## Section 1: Exact Pathwise Telescoping Missed-Sample Bound -/
 
@@ -142,7 +135,7 @@ playout lag bound `out k - capture (⌊x⌋ + 1) ≤ L_hard`:
     + exp κ * dep.rate * L_hard + 2
 ```
 Notice `L_hard` appears **once** (NOT multiplied by `discontinuities`), so it vanishes as `T → ∞`! -/
-theorem sum_missedAt_telescoping_le [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem sum_missedAt_telescoping_le [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) {plays : ℕ → Option ℝ} {u L_hard : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     (hL0 : 0 ≤ L_hard)
     (hstep : ∀ k x y, plays k = some x → plays (k + 1) = some y → |y - x - 1| ≤ u)
@@ -653,7 +646,8 @@ theorem sum_missedAt_telescoping_le [DecidableEq H] (dep : Deployment H R) (p : 
       have hu_mul := mul_le_mul_of_nonneg_left hlen_le hu0
       linarith
 
-theorem unifiedTightSolution_accruedOutputs_muted_measurable [DecidableEq H] [Countable H]
+theorem unifiedTightSolution_accruedOutputs_muted_measurable [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] [Countable H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ) (T : Time) :
     Measurable fun p : UnifiedSpace H R =>
       (unifiedWorld dep p).accruedOutputs
@@ -698,12 +692,10 @@ theorem unifiedTightSolution_accruedOutputs_muted_measurable [DecidableEq H] [Co
     Measurable.ite (measurableSet_lt (hw.out r k) measurable_const)
       (Measurable.ite (hSm r k) measurable_const measurable_const) measurable_const
 
-/-- **Unconditional full-prior `longRun` missed-sample bound for `unifiedTightSolution`:**
-for arbitrary finite `dep : Deployment H R`, `lookahead`, ALL 6 weights `c : Weights`, and ALL
-valid `knobs : TightKnobs ℝ`, given any `muteRate` and `discRate`:
-`longRun missed ≤ 2 * muteRate + discRate + (exp (2κ) - 1 + u) * dep.rate * exp κ`
-(ZERO `L_hard * discRate` resume-skip bloat!). -/
-theorem unifiedTightSolution_longRun_missed_le [DecidableEq H] [Countable H] (dep : Deployment H R)
+/-- Given bounds on mute and discontinuity rates, the long-run missed rate is at most
+`2 * muteRate + discRate + (exp (2κ) - 1 + u) * dep.rate * exp κ`. -/
+theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] [Countable H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     {muteRate discRate : ℝ≥0∞}
     (hmute : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
@@ -762,7 +754,7 @@ theorem unifiedTightSolution_longRun_missed_le [DecidableEq H] [Countable H] (de
     dsimp only [gOut]
     refine measurable_const.mul (Finset.measurable_sum Finset.univ fun r _ => ?_)
     change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (max 0 T
-      + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
+      + max 0 (-(pop.startupStd * ω (.devStartG (dep.device r))))) + 1)
     fun_prop
   -- Pointwise pathwise inequality at every `T ≥ 0` and every `p : UnifiedSpace H R`
   have hpt : ∀ (T : Time), 0 ≤ T → ∀ p : UnifiedSpace H R,
@@ -955,63 +947,13 @@ theorem unifiedTightSolution_longRun_missed_le [DecidableEq H] [Countable H] (de
   have hfOut_lr : longRun fOut ≤ ENNReal.ofReal rOut := by
     have hfOut_mono : Monotone fOut := fun T₁ T₂ h12 => lintegral_mono fun p => by
       dsimp only [gOut]; gcongr
-    refine longRun_le_of_nat_bound hfOut_mono (C := ENNReal.ofReal (11 * rOut + 1))
+    refine longRun_le_of_nat_bound hfOut_mono (C := ENNReal.ofReal (outputIntercept rOut))
       ENNReal.ofReal_ne_top fun N => ?_
     show ∫⁻ p : UnifiedSpace H R, gOut ((N : ℝ) + 1) p.2 ∂(hyperMeasure.prod dynMeasure) ≤ _
     rw [lintegral_prod (fun p : UnifiedSpace H R => gOut ((N : ℝ) + 1) p.2)
       ((hgOut_m _).comp measurable_snd).aemeasurable]
-    have hdyn : ∫⁻ ω : DynSpace H R, gOut ((N : ℝ) + 1) ω ∂dynMeasure
-        ≤ ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := by
-      have hT_nn : (0 : ℝ) ≤ (N : ℝ) + 1 := by positivity
-      dsimp only [gOut]
-      rw [lintegral_const_mul' _ _ (ENNReal.inv_ne_top.mpr hR_ne0),
-        lintegral_finsetSum _ fun r _ => by
-          change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (max 0 ((N : ℝ) + 1)
-            + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
-          fun_prop]
-      have hper_w : ∀ r : Fin R,
-          ∫⁻ ω : DynSpace H R, ENNReal.ofReal (rOut * (max 0 ((N : ℝ) + 1)
-            + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1) ∂dynMeasure
-          ≤ ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := fun r => by
-        rw [max_eq_right hT_nn]
-        have hrew : ∀ ω : DynSpace H R,
-            ENNReal.ofReal (rOut * (((N : ℝ) + 1)
-              + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1)
-            = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 1)
-              + ENNReal.ofReal rOut * ENNReal.ofReal
-                (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) := fun ω => by
-          have h1 : rOut * (((N : ℝ) + 1)
-                + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1
-              = rOut * (N : ℝ) + (rOut + 1)
-                + rOut * max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r)) := by ring
-          rw [h1, ENNReal.ofReal_add (by positivity) (mul_nonneg hrOut_nn (le_max_left _ _)),
-            ENNReal.ofReal_add (by positivity) (by linarith),
-            ENNReal.ofReal_mul hrOut_nn, ENNReal.ofReal_mul hrOut_nn, ENNReal.ofReal_natCast]
-        simp_rw [hrew]
-        rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-          lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-        calc ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 1)
-              + ENNReal.ofReal rOut * ∫⁻ ω, ENNReal.ofReal
-                (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) ∂dynMeasure
-            ≤ ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (rOut + 1)
-              + ENNReal.ofReal rOut * ENNReal.ofReal 10 := by
-                gcongr; exact lintegral_neg_devStartTime_le (dep.device r)
-          _ = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := by
-                rw [add_assoc, ← ENNReal.ofReal_mul hrOut_nn,
-                  ← ENNReal.ofReal_add (by linarith) (by linarith)]
-                congr 2; ring
-      calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∫⁻ ω, _ ∂dynMeasure
-          ≤ (R : ℝ≥0∞)⁻¹ * ∑ _r : Fin R,
-              (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1)) := by
-              gcongr with r _; exact hper_w r
-        _ = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := by
-              rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
-                ← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
-    calc ∫⁻ _θ, (∫⁻ ω, gOut ((N : ℝ) + 1) ω ∂dynMeasure) ∂hyperMeasure
-        ≤ ∫⁻ _θ, (ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1)) ∂hyperMeasure :=
-            lintegral_mono fun _ => hdyn
-      _ = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := by
-            rw [lintegral_const, measure_univ, mul_one]
+    simp only [lintegral_const, measure_univ, mul_one]
+    exact outputEnvelope_average_le dep hrOut_nn N
   have hT_int : ∀ T : Time, 0 ≤ T →
       ∫⁻ p, (unifiedWorld dep p).accruedOutputs
           (fun r k => (missedAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
@@ -1083,6 +1025,8 @@ end TelescopingMissedBound
 
 section DeterministicRttFloorInvariant
 
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 variable [DecidableEq H]
 
 /-- Exact physical RTT lower bound (accounting for bounded clock skew over `knobs.maxReplyLag`):
@@ -1151,6 +1095,7 @@ theorem ping_pong_rtt_sub_reply_ge_baseRtt (dep : Deployment H R) (p : UnifiedSp
   unfold tightRttFloor
   linarith
 
+omit pop in
 private theorem mem_sendAll_inFlight_reach_eq {Msg : Type} (w : World H R) (h : H) (t : Time)
     (held : Finset ℕ) (sends : List (H × Msg × CodedSend)) (st : CodedState H R Msg)
     {m : InFlight H (Msg × CodedSend)} (hm : m ∈ (st.sendAll w h t held sends).inFlight) :
@@ -1178,6 +1123,7 @@ private theorem mem_sendAll_inFlight_reach_eq {Msg : Type} (w : World H R) (h : 
       · obtain ⟨dst, msg, cs, q, hmem, ho, hd', hc, hr, ha⟩ := h2
         exact Or.inr ⟨dst, msg, cs, q, List.mem_cons_of_mem _ hmem, ho, hd', hc, hr, ha⟩
 
+omit [TimingSupport pop] in
 private theorem tightHostStateAt_step_sends_reach_eq (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (n : ℕ) (h : H)
     (t : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
@@ -1286,6 +1232,7 @@ structure TightRttFloorInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       tightRttFloor dep p knobs h
         ≤ 2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget
 
+omit [TimingSupport pop] in
 private theorem syncInfoFor_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) {st : AlgState H R ℝ} {dst : H} {now : ℝ}
     (hready : (syncInfoFor (tightParamsOfDeployment dep lookahead c knobs) st dst now).ready = true)
@@ -1300,6 +1247,7 @@ private theorem syncInfoFor_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) 
       simp only [Bool.and_eq_true] at hready
       exact (hedges e hlk).trans (rtt_le_of_sync_radius hready.1.2)
 
+omit [TimingSupport pop] in
 private theorem applySync_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (h : H) (now : ℝ)
     (st : AlgState H R ℝ) (info : AlgSyncInfo R ℝ)
@@ -1314,6 +1262,7 @@ private theorem applySync_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) (c
   · injection hs with heq; subst heq; exact hnew hr
   · exact hcur s hs hr
 
+omit [TimingSupport pop] in
 private theorem updatePeerSync_rtt_floor (dep : Deployment H R) (p : UnifiedSpace H R)
     (knobs : TightKnobs ℝ) (slopeCap : ℝ) (peer : H) {now t1 t2 t3 t4 : ℝ} {ps ps1 : PeerSyncState ℝ}
     {est? : Option (AlgEdgeEst ℝ)}
@@ -1801,6 +1750,7 @@ private theorem tightRttFloorInv_step_timer (dep : Deployment H R) (lookahead : 
           remote_sync_rtt := fun h' info hne hs => by
             rw [(hsame_f h').2.2.2] at hs; exact ih.remote_sync_rtt h' info hne hs }
 
+omit pop in
 private theorem receiveAudio_nack_mem (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (seq first : ℕ) (capRead tgtLat : ℝ) (brought : List ℕ)
     {d : H} {m : AlgMsg H R ℝ}
@@ -1814,6 +1764,7 @@ private theorem receiveAudio_nack_mem (cfg : AlgConfig H R ℝ) (tp : DerivedPar
   injection heq with _ h2
   exact ⟨_, _, _, h2⟩
 
+omit [TimingSupport pop] in
 private theorem receiveFeedback_retx_mem (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (origin : H) (st : AlgState H R ℝ)
     (now : ℝ) (fbEp : ℕ) (miss : List ℕ) (stats : List (Fin R × AlgSpeakerStats ℝ))

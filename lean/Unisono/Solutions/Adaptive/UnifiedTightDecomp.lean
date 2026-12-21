@@ -2,16 +2,12 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightClosedLoop
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Pathwise Gate Split, Sharp Median `L²` Device Cancellation & Coordinated Level Decomposition (`UnifiedTightDecomp`)
 
-Bridges `UnifiedTightClosedLoop` to sharp full-prior moment and probability bounds across all 6
-objectives (`sync`, `latency`, `tracking`, `roughness`, `missed`, `discontinuities`), 100% symbolic
-parametric in `dep`, `lookahead`, all 6 weights `c : Weights`, and all `knobs : TightKnobs ℝ`:
+These decompositions use the supplied population, deployment, lookahead,
+six objective weights and algorithm parameters.
 
 1. **Section 1 (`HighRttGateSplit`):**
    - `tightInGate` (`HyperSpace`-measurable RTT gate `host r = sender ∨ tightRttFloorH ≤ 2 * syncBudget`),
@@ -41,21 +37,26 @@ parametric in `dep`, `lookahead`, all 6 weights `c : Weights`, and all `knobs : 
 namespace Unisono.Solutions.Tight
 
 open MeasureTheory ProbabilityTheory Filter Topology
-open scoped ENNReal NNReal
+open scoped ENNReal NNReal Real
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel (meanEarlyStart)
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
-  unifiedWorld_out_lt_bound lintegral_neg_devStartTime_le
+  unifiedWorld_out_lt_bound outputEnvelope_mean
   unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds
   codedSolution_plays_capture_lt_out)
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 /-! ## Section 1: `HyperSpace`-Measurable RTT Gate Split & Exact Discontinuity Characterization -/
 
 section HighRttGateSplit
+
+variable [pop : WorldPrior ℝ]
 
 open scoped Classical
 variable [DecidableEq H]
@@ -76,39 +77,13 @@ def tightInGate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs :
 
 theorem measurable_baseRtt_hyper (i j : H) :
     Measurable fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j := by
-  by_cases hij : i = j
-  · subst hij
-    have hconst : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i i)
-        = fun _ => 1 / 10000 := funext fun _ => by
-      unfold PathSample.baseRtt; rw [dite_eq_left rfl]; rfl
-    rw [hconst]; exact measurable_const
-  · set z := Processes.pairOf i j hij
-    have heq : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j)
-        = fun θ => Real.exp (Real.log (1 / 1000 : ℝ)
-            + (7 / 5) * (max (PathSample.xiNet (extractHyper θ) i)
-                (PathSample.xiNet (extractHyper θ) j)
-              + (7 / 20) * θ (.xiPairRoute z))
-            + (7 / 20) * θ (.pairBaseRttG z)) := funext fun θ => by
-      unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet extractHyper
-      rw [dite_eq_right hij]; rfl
-    rw [heq]
-    have hxi : ∀ h : H, Measurable fun θ : HyperSpace H R => PathSample.xiNet (extractHyper θ) h :=
-      fun h => by
-        unfold PathSample.xiNet extractHyper extractHyperCoord
-        fun_prop
-    have hpair := (hxi i).max (hxi j)
-    have h1 : Measurable fun θ : HyperSpace H R =>
-        max (PathSample.xiNet (extractHyper θ) i) (PathSample.xiNet (extractHyper θ) j)
-          + (7 / 20 : ℝ) * θ (.xiPairRoute z) :=
-      hpair.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiPairRoute (H := H) (R := R) z)))
-    have h2 : Measurable fun θ : HyperSpace H R =>
-        Real.log (1 / 1000 : ℝ)
-          + (7 / 5 : ℝ) * (max (PathSample.xiNet (extractHyper θ) i)
-              (PathSample.xiNet (extractHyper θ) j) + (7 / 20 : ℝ) * θ (.xiPairRoute z))
-          + (7 / 20 : ℝ) * θ (.pairBaseRttG z) :=
-      (measurable_const.add (measurable_const.mul h1)).add
-        (measurable_const.mul (measurable_pi_apply (HyperCoord.pairBaseRttG (H := H) (R := R) z)))
-    exact Real.measurable_exp.comp h2
+  unfold PathSample.baseRtt
+  by_cases h : i = j
+  · simp only [h, ↓reduceDIte]
+    exact measurable_const
+  · simp only [h, ↓reduceDIte]
+    unfold PathSample.logNorm PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord
+    fun_prop
 
 theorem measurableSet_tightInGate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (r : Fin R) :
@@ -134,6 +109,8 @@ theorem measurableSet_tightInGate (dep : Deployment H R) (lookahead : ℕ+) (c :
     exact measurableSet_le
       ((measurable_const.mul (measurable_baseRtt_hyper dep.sender (dep.host r))).sub measurable_const)
       measurable_const
+
+variable [TimingSupport pop]
 
 theorem unifiedTightSolution_plays_none_of_not_inGate (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)
@@ -209,6 +186,7 @@ theorem unifiedTightSolution_discontinuityAt_zero_of_not_inGate (dep : Deploymen
   rw [unifiedTightSolution_plays_none_of_not_inGate dep lookahead c knobs p r hng k]
   simp
 
+omit [TimingSupport pop] in
 /-- **Exact discontinuity characterization for `unifiedTightSolution`:**
 because `unifiedTightSolution` satisfies `WithinStep u` with `u < 1`, two adjacent played samples
 ALWAYS play continuously (`0 < y - x < 2`), so `discontinuityAt` is `1` if and only if
@@ -238,10 +216,9 @@ theorem unifiedTightSolution_discontinuityAt_eq_some_none (dep : Deployment H R)
             exact ⟨x, y, hpk, hpk1, by linarith, by linarith⟩
           simp [hpc]
 
-/-- **Per-speaker RTT-gate split of the unconditional full-prior missed-sample rate:**
-splits each speaker `r` on `tightInGate r p.1` so the high-RTT auto-muted tail pays ONLY
-`1 × rOut * P_hyper(¬ inGate r)` (zero `2×` mute-penalty inflation and zero drift!), while the
-active region pays `2 * muteRate_inGate + discRate_inGate + drift * rOut * P_hyper(inGate r)`. -/
+/-- Outside the RTT gate each speaker pays at most the output rate times
+the probability of exclusion. Inside the gate the bound requires separate
+estimates of the mute and discontinuity rates. -/
 theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     {muteInGateRate discInGateRate : ℝ≥0∞}
@@ -307,7 +284,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
   have houtCap_m : ∀ T r, Measurable (outCap T r) := fun T r => by
     dsimp only [outCap]
     change Measurable fun ω : DynSpace H R => ENNReal.ofReal (rOut * (max 0 T
-      + max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r))))) + 1)
+      + max 0 (-(pop.startupStd * ω (.devStartG (dep.device r))))) + 1)
     fun_prop
   -- Per-speaker pathwise inequality splitting on `tightInGate r p.1`
   have hper : ∀ (T : Time), 0 ≤ T → ∀ (p : UnifiedSpace H R) (r : Fin R),
@@ -468,34 +445,10 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
           (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
       else 0 ∂unifiedMeasure
   set B_out : Time → ℝ≥0∞ := fun T =>
-    ENNReal.ofReal (rOut * max 0 T + rOut * 10 + 1)
+    ENNReal.ofReal (rOut * max 0 T + rOut * meanEarlyStart π + 1)
   have houtCap_int : ∀ (T : Time) (r : Fin R),
       ∫⁻ ω : DynSpace H R, outCap T r ω ∂dynMeasure ≤ B_out T := fun T r => by
-    have hst : ∫⁻ ω : DynSpace H R,
-        ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) ∂dynMeasure
-        ≤ ENNReal.ofReal 10 := lintegral_neg_devStartTime_le (dep.device r)
-    have hsplit : ∀ ω : DynSpace H R,
-        outCap T r ω = ENNReal.ofReal (rOut * max 0 T + 1)
-          + ENNReal.ofReal rOut * ENNReal.ofReal (max 0 (-PathSample.devStartTime (extractDyn ω)
-              (dep.device r))) := fun ω => by
-      dsimp only [outCap]
-      rw [← ENNReal.ofReal_mul hrOut_nn,
-        ← ENNReal.ofReal_add (by positivity) (mul_nonneg hrOut_nn (le_max_left _ _))]
-      congr 1; ring
-    simp_rw [hsplit]
-    rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-      lintegral_const_mul _ (by
-        change Measurable fun ω : DynSpace H R =>
-          ENNReal.ofReal (max 0 (-((1 / 4 : ℝ) * ω (.devStartG (dep.device r)))))
-        fun_prop)]
-    calc ENNReal.ofReal (rOut * max 0 T + 1) + ENNReal.ofReal rOut * _
-        ≤ ENNReal.ofReal (rOut * max 0 T + 1) + ENNReal.ofReal rOut * ENNReal.ofReal 10 := by
-          gcongr
-      _ = B_out T := by
-          dsimp only [B_out]
-          rw [← ENNReal.ofReal_mul hrOut_nn,
-            ← ENNReal.ofReal_add (by positivity) (by positivity)]
-          congr 1; ring
+    exact (outputEnvelope_mean (dep.device r) hrOut_nn (le_max_left 0 T)).le
   have hprod_ind : ∀ (S : Set (HyperSpace H R)) (hSm : MeasurableSet S) (T : Time) (r : Fin R),
       ∫⁻ p : UnifiedSpace H R, (if p.1 ∈ S then outCap T r p.2 else 0) ∂unifiedMeasure
         ≤ hyperMeasure S * B_out T := fun S hSm T r => by
@@ -666,8 +619,8 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
     unfold longRun
     have hlim : Tendsto (fun T : Time => B_out T / ENNReal.ofReal T) atTop
         (nhds (ENNReal.ofReal rOut)) := by
-      have hreal : Tendsto (fun T : Time => rOut + (rOut * 10 + 1) / T) atTop (nhds rOut) := by
-        have h0 : Tendsto (fun T : Time => rOut + (rOut * 10 + 1) / T) atTop (nhds (rOut + 0)) :=
+      have hreal : Tendsto (fun T : Time => rOut + (rOut * meanEarlyStart π + 1) / T) atTop (nhds rOut) := by
+        have h0 : Tendsto (fun T : Time => rOut + (rOut * meanEarlyStart π + 1) / T) atTop (nhds (rOut + 0)) :=
           tendsto_const_nhds.add (tendsto_const_nhds.div_atTop tendsto_id)
         rwa [add_zero] at h0
       refine (ENNReal.continuous_ofReal.continuousAt.tendsto.comp hreal).congr' ?_
@@ -916,6 +869,7 @@ theorem medianK_sq_le_clean_sum {α : Type*} {xs : List (α × ℝ)} (hne : xs �
                 linarith
   exact (mul_le_mul_of_nonneg_right (Nat.cast_le.mpr hclean_cnt) (sq_nonneg _)).trans (hsum_ge xs)
 
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable [DecidableEq H]
 
 /-- Exact playback device residual stored in `outRing` for speaker `r`, block `b'`. -/
@@ -958,6 +912,7 @@ def capReadExact (dep : Deployment H R) (p : UnifiedSpace H R) (knobs : TightKno
   let rawCapRead := orig1 + ((b * cfg.capBlock : ℕ) : ℝ) / cfg.rate
   max (now - 2 * cfg.capBufDur) (min now rawCapRead)
 
+omit pop in
 private theorem pushBounded_range'_map {α : Type} (cap b : ℕ) (hcap : 1 ≤ cap) (f : ℕ → α) :
     pushBounded cap (b, f b)
       ((List.range' (b - min b cap) (min b cap)).map fun b' => (b', f b'))
@@ -977,6 +932,7 @@ private theorem pushBounded_range'_map {α : Type} (cap b : ℕ) (hcap : 1 ≤ c
   have hst : b - min b cap + (min b cap + 1 - cap) = b + 1 - min (b + 1) cap := by omega
   rw [hlen, hst]
 
+omit pop in
 private theorem sendAll_handedNext_aux {Msg : Type} (w : World H R) (h : H) (t : Time)
     (held : Finset ℕ) (sends : List (H × Msg × CodedSend)) (st : CodedState H R Msg) :
     (st.sendAll w h t held sends).handedNext = st.handedNext := by
@@ -984,6 +940,7 @@ private theorem sendAll_handedNext_aux {Msg : Type} (w : World H R) (h : H) (t :
   | nil => rfl
   | cons m rest ih => exact ih _
 
+omit pop in
 private theorem sendAll_askedNext_aux {Msg : Type} (w : World H R) (h : H) (t : Time)
     (held : Finset ℕ) (sends : List (H × Msg × CodedSend)) (st : CodedState H R Msg) :
     (st.sendAll w h t held sends).askedNext = st.askedNext := by
@@ -1570,6 +1527,7 @@ theorem capDevResid_sub_trueOrigin_abs_le (dep : Deployment H R) (p : UnifiedSpa
   exact habs.trans (mul_le_mul_of_nonneg_left hΔ_le he_nn)
 
 omit [DecidableEq H] in
+omit pop in
 /-- **Algebraic variance upper bound for `World.syncCost`:**
 for ANY common reference time `m : ℝ` (such as `w.source.capture n + meanL n`),
 `w.syncCost plays n ≤ (R : ℝ≥0∞)⁻¹ * ∑ r, (match w.playTime plays r n with | some t => ofReal ((t - m)^2) | none => 0)`!

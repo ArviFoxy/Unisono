@@ -10,9 +10,8 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Sync RTT Floor, Closed-Form Full-Prior Asymmetry Moments (`UnifiedTightSyncProb`)
 
-For `ProofPrior.law`, this file derives the propagation floor, Gaussian tail and
-second-moment bounds for asymmetry and RTT gating.
-The deployment, lookahead, six weights and algorithm knobs remain symbolic.
+The deterministic propagation floor uses the supplied population. The
+static asymmetry and RTT tail estimates below use `ProofPrior.law`.
 
 1. **Section 1 (`DeterministicTravelAndRttFloor`):**
    - `s_add_baseFwd_le_reaches`: `s + baseSplit i j * baseRtt i j + txNicBase i + rxNicBase j
@@ -51,6 +50,8 @@ variable {H : Type} {R : ℕ}
 /-! ## Section 1: Deterministic Physical Travel-Time & RTT Propagation Floor -/
 
 section DeterministicTravelAndRttFloor
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
 
 variable [DecidableEq H]
 
@@ -180,7 +181,7 @@ theorem beacon_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
 
 /-- Even with no extra jitter or retries, a packet must first clear the sender,
 link and MAC queues before incurring the base transit and NIC delays. -/
-theorem hol_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+theorem hol_add_baseFwd_le_reaches [TimingSupport pop] (θ : HyperPaths H R) (ω : DynPaths H R)
     (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
     PathSample.released θ ω i j s +
         backlog (PathSample.macHolPaused θ ω i j) (PathSample.released θ ω i j s)
@@ -194,7 +195,7 @@ theorem hol_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
 /-- Deterministic lower bound on physical packet arrival time `reaches`:
 every packet sent from `i` to `j` at true time `s` takes at least
 `baseSplit i j * baseRtt i j + txNicBase i + rxNicBase j` true-time seconds to reach `j`'s NIC. -/
-theorem s_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
+theorem s_add_baseFwd_le_reaches [TimingSupport pop] (θ : HyperPaths H R) (ω : DynPaths H R)
     (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
     s + PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j
         + PathSample.txNicBase θ ω i + PathSample.rxNicBase θ ω j
@@ -209,7 +210,7 @@ theorem s_add_baseFwd_le_reaches (θ : HyperPaths H R) (ω : DynPaths H R)
 /-- Any causal ping-pong round trip (`s₁ → a₂ ≤ s₃ → a₄`) where forward travel `a₂ - s₁` and
 backward travel `a₄ - s₃` obey `s_add_baseFwd_le_reaches` satisfies
 `r_s(a₄) - r_s(s₁) ≥ exp (-maxClockLogRate) * baseRtt θ dep.sender peer`. -/
-theorem ping_pong_read_rtt_ge_baseRtt (dep : Deployment H R) (p : UnifiedSpace H R) (peer : H)
+theorem ping_pong_read_rtt_ge_baseRtt [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) (peer : H)
     {s₁ a₂ s₃ a₄ : Time} (h23 : a₂ ≤ s₃)
     (hfwd : s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
         * PathSample.baseRtt (extractHyper p.1) dep.sender peer ≤ a₂)

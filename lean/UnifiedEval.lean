@@ -5279,10 +5279,20 @@ private def printTimestampBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKn
     IO.println (s!"{label} {name} clean RMS caps (ms) quantization {ms t.quantization} " ++
       s!"noise {ms t.noise} pause {ms t.pause} bias {ms t.bias} clock {ms t.clock} sum {ms t.rms}")
     IO.println s!"{label} {name} full-window read RMS cap (ms) including outliers {ms full.sqrt}"
+  let frames (name : String) (sq : Float) : IO Unit := do
+    unless sq > 0 && sq.isFinite do
+      throw (IO.userError s!"{name} accrued-frame timestamp moment is outside the positive Float range")
+    IO.println s!"{label} {name} accrued-frame timestamp RMS cap (ms) {fmtF (1e3*sq.sqrt) 7}"
+  IO.println s!"{label} playback startup standard deviation (s) {fmtF WorldPrior.startupStd 8}"
+  IO.println s!"{label} expected early start (s) {fmtF (meanEarlyStart (Float.acos (-1))) 8}"
+  frames "capture" (captureFrameSq cfg kn)
   window "capture" (captureTimestampTerms cfg kn) (captureReadSq cfg kn)
   emit "capture" (capturePauseSpans cfg kn)
   for r in List.finRange R do
     window s!"playback {r.val}" (playbackTimestampTerms cfg kn r) (playbackReadSq cfg kn r)
+    IO.println s!"{label} playback {r.val} block coverage factor {fmtF (playbackCoverage cfg kn r) 10}"
+    frames s!"playback {r.val}" (playbackFrameSq cfg kn r)
+    frames s!"capture + playback {r.val}" (timestampFrameSq cfg kn r)
     emit s!"playback {r.val}" (playbackPauseSpans cfg kn r)
 
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
