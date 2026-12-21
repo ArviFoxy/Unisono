@@ -2396,6 +2396,41 @@ structure WaitingCase where
   outcome : WaitingSample Float
   joint : Float
 
+/-- Within the sender's common-deadline offers, isolate what changes if
+the timing terms accrue only on delivery. Both searches keep the same
+per-block interruption proxy. Neither alters the played trajectory. -/
+private structure CommonOffer where
+  ordinary : Nat
+  covered : Nat
+  ordinaryCost : Float
+  coveredCost : Float
+  gain : Float
+
+private def commonCosts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (target : Float) (rows : List (List Float)) (j : Nat) : Float × Float :=
+  let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
+  let (_,latency,tracking) := frameCosts #[some level] 0 target 1
+  let time := p.weights.latency * latency + p.weights.tracking * tracking
+  let prob := levelMean fun r : Fin R => (rows.getD r.val []).getD j 1
+  let miss := forecastMissPrice cfg p * prob
+  (time + miss, (1 - prob) * time + miss)
+
+private def commonOffer (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (target : Float) (rows : List (List Float)) : CommonOffer :=
+  let g := max 1 p.knobs.latGrid
+  let scores := (List.range (g+1)).toArray.map (commonCosts cfg p target rows)
+  let (a,before) := cheapestCap g fun j => scores[j]!.1
+  let (b,after) := cheapestCap g fun j => scores[j]!.2
+  let gain := scores[a]!.2 - after
+  -- Leave the price comparison unchanged on ties, including all-miss rows.
+  ⟨a, if gain > 0 then b else a, before, after, gain⟩
+
+structure CommonAudit where
+  changed : Float := 0
+  belowSilence : Float := 0
+  gain : Float := 0
+  futureGain : Float := 0
+
 structure WindowAudit where
   terms : WindowTerms Float := ⟨0,0,0,0,0,0,0⟩
   uncovered : Nat := 0
@@ -2451,6 +2486,7 @@ structure WindowAudit where
   firstShare : Float := 0
   jointFrames : Float := 0
   examples : List WaitingCase := []
+  common : CommonAudit := {}
 
 /-- Average over all scored capture blocks and speakers. Blocks before the
 first sender decision contribute zero to this decision-only diagnostic and
@@ -2479,6 +2515,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut winningFee := 0.0
   let mut limiterShift := 0.0
   let mut waiting : WaitingAudit := {}
+  let mut common : CommonAudit := {}
   let mut examples := []
   let mut menu := ({} : WindowAudit).menu
   let mut openingRegret := 0.0
@@ -2492,7 +2529,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       let ok := meetsGrid cfg p r (fun k => cap.starts[k]!) (fun k => first[((cfg.host r).val,k)]?)
       if !ok b (gridSnap p (assocGet levels r 0)) then handoverLate := handoverLate + 1
   let onTime := List.replicate R (onTimeTable p.knobs.latGrid)
-  let penalty := p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / cfg.capBlock.toFloat)
+  let penalty := forecastMissPrice cfg p
   let mut scoreSaved := 0.0
   let mut capCredit := 0.0
   let mut holdCeiling := 0.0
@@ -2597,6 +2634,12 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let hold := switchBudget d.previous.isEmpty initial threshold gain - saved
     let ceiling := capPrice cfg p (renewalShare p.knobs.ermRoundDur) d.previous (fun _ => p.knobs.maxLat)
     let raw := fun r : Fin R => d.raw.getD r.val 0
+    let spread := gridSpread p raw
+    let spreadCap := missSpreadBudget cfg p + hold
+    unless spread.isFinite && spread ≤ spreadCap + 1e-8 * (1 + spreadCap.abs) &&
+        (d.levels.all fun x => d.levels.all fun y =>
+          (x-y).abs ≤ 2 * commandRadius cfg p + 1e-8) do
+      throw s!"Command spread at {d.start} exceeds the forecast allowance"
     let large := isLargeStep p d.previous raw
     let buffer := posted
     let full := bufferCost cfg p d.previous (fun r => d.levels.getD r.val 0)
@@ -2735,6 +2778,20 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
         v.hysteresis ≥ -tol && (gap-check).abs ≤ tol do
       throw s!"Inconsistent window scores at block {lo}, gap={gap}, decomposition={check}"
     let f := (hi-lo).toFloat / ((stop-start)*R).toFloat
+    let offer := commonOffer cfg p d.target d.forecast
+    let cost := commonCosts cfg p d.target future
+    let improvement := (cost offer.ordinary).2 - (cost offer.covered).2
+    let commonLevel := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat offer.ordinary
+    unless offer.gain.isFinite && 0 ≤ offer.gain && improvement.isFinite &&
+        (score (List.replicate R commonLevel) - R.toFloat * offer.ordinaryCost).abs ≤ compareTol do
+      throw s!"Common deadline accounting disagrees with the sender at {d.start}"
+    let mass := (hi-lo).toFloat / (stop-start).toFloat
+    common := {
+      changed := common.changed + (if offer.ordinary != offer.covered then mass else 0)
+      belowSilence := common.belowSilence +
+        (if offer.coveredCost < cfg.rate * p.weights.missed then mass else 0)
+      gain := common.gain + mass * offer.gain
+      futureGain := common.futureGain + mass * improvement }
     holdCeiling := holdCeiling + f*ceiling
     bufferPrice := bufferPrice + f*buffer
     fullBuffer := fullBuffer + f*full
@@ -2816,7 +2873,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
     fillSaving*perSecond/cfg.rate,roundSaving*perSecond/cfg.rate,
     revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale,prefixRefund/prefixScale,
-    (ds[0]?).elim 0 (fun d => openingShare cfg p d.renewal),scale*(max 0 joint),examples⟩
+    (ds[0]?).elim 0 (fun d => openingShare cfg p d.renewal),scale*(max 0 joint),examples,common⟩
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -2832,8 +2889,12 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let chosen := (List.finRange R).map fun r => assocGet st.levels r 0
   let score := evalBayesErmScoreList cfg p probs st.lastTarget
   let share := openingShare cfg p (probeRenewal cfg p st.edges)
+  let offer := commonOffer cfg p st.lastTarget probs
+  let deadlineMs j := 1000 * gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
   let mut msg := s!"t={t} initialShare={share} targetMs={1000*st.lastTarget} bestScore={score best} " ++
-    s!"rawScore={score raw} lowerGridScore={score (chosen.map (gridSnap p))}"
+    s!"rawScore={score raw} lowerGridScore={score (chosen.map (gridSnap p))} " ++
+    s!"commonMs={deadlineMs offer.ordinary} coveredMs={deadlineMs offer.covered} " ++
+    s!"coveredCost={offer.coveredCost} forecastGain={offer.gain} nominalSilence={cfg.rate*p.weights.missed}"
   if old.levels.isEmpty then
     let lim := openingLimit cfg p (probeRenewal cfg p st.edges)
       st.lastTarget (fun r => probs.getD r.val [])
@@ -4344,15 +4405,31 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (speakerMean fun r : Fin 2 => if r == 0 then 1 else 3) 2)
     "timing must use both latency guards, both devices and the selected speaker's clock"
   let pair := { gated with weights := { gated.weights with
-      sync := 4, latency := 1, tracking := 0, missed := 0 } }
+      sync := 4, latency := 1, tracking := 0, missed := 0, discontinuities := 1 } }
   let free := { pair with weights := { pair.weights with sync := 0 } }
   let common := { pair with weights := { pair.weights with latency := 0 } }
+  let steep := {pair with weights := {pair.weights with
+    discontinuities := pair.weights.sync * cfg.capBlock.toFloat / cfg.rate, tracking := cfg.rate}}
   check (close (commandRadius cfg free) (free.knobs.maxLat / 2) &&
     close (commandRadius cfg pair) (pair.weights.latency / pair.weights.sync) &&
+    close (commandRadius cfg steep) (1/2) &&
+    !close (commandRadius cfg steep) (steep.knobs.maxLat / 2) &&
+    close (commandRadius cfg {steep with weights := {steep.weights with discontinuities := 0}}) 0 &&
     close (commandRadius cfg common) 0 &&
     close (syncRadius cfg free) ((guardSeconds free + Float.exp maxClockLogRateK / cfg.rate) / 2) &&
     syncRadius cfg common < syncRadius cfg pair)
     "two-speaker command spread must respond to the price ratio and respect the absolute guard"
+  let two := {p with
+    knobs := {kn with latGrid := 1, maxLat := 1}
+    weights := {p.weights with latency := 3/4, tracking := 0, missed := 1/cfg.rate, discontinuities := 0}}
+  let erasures : List (List Float) := List.replicate 2 [1, 1/2]
+  let offer := commonOffer cfg two 0 erasures
+  let blocked := commonOffer cfg two 0 (List.replicate 2 [1,1])
+  check (offer.ordinary == 0 && offer.covered == 1 && close offer.gain (1/8) &&
+    close offer.coveredCost (7/8) && blocked.ordinary == blocked.covered &&
+    close blocked.coveredCost 1 && close blocked.gain 0 &&
+    close (commonCosts cfg two 0 (List.replicate 2 [0,0]) 1).2 (3/4))
+    "a sure miss removes timing charges, changing the best offer only for a strict gain"
   let missOnly := { p.weights with missed := 1, sync := 0, latency := 0, tracking := 0 }
   let half := { missOnly with latency := cfg.rate / (2 * guardLatency p) }
   let full := cfg.rate * Float.exp maxClockLogRateK
@@ -5746,6 +5823,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let upper := if usable then min replay timed else replay
   if usable then
     IO.println (s!"{label} Bellman coordination hold budget {fmtF (holdBudget cfg p) 6}, " ++
+      s!"miss spread budget {fmtF (missSpreadBudget cfg p) 6}, " ++
       s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++
       s!"with gate and drift {fmtF (coordinatedRadius cfg p) 8} s, " ++
       s!"sync radius {fmtF (syncRadius cfg p) 8} s before read errors")
@@ -6077,6 +6155,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       IO.println (s!"  observed total omits pending roughness. Charges include a weighted allowance " ++
         s!"in trillionths of a cost unit/s {mean (fun t => 1e12 * weights.roughness * pending t)}")
     if o.windows then
+      IO.println (s!"  common deadline proxy, block share changed {mean (·.audit.common.changed)} " ++
+        s!"below nominal silence with timing on delivery {mean (·.audit.common.belowSilence)}")
+      IO.println (s!"  common deadline proxy gain /s on forecast {mean (·.audit.common.gain)} " ++
+        s!"on later arrivals {mean (·.audit.common.futureGain)}")
       IO.println s!"  packets across links /s {mean (fun t => t.sent.toFloat/o.seconds.toFloat)}"
       IO.println s!"  spare copies across links /s {mean (fun t => t.copies.toFloat/o.seconds.toFloat)}"
       if spareWindowFits cfg params then

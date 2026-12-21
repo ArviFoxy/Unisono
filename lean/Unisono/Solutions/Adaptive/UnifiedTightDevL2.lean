@@ -13,7 +13,7 @@ The sender reference and device estimates control individual sync, latency, trac
      reference `m : Time` (`r_s m = r_s (capture n) + meanL`), eliminating `(exp κ - 1) * e.lv r`
      identically in `syncCost_le_avg_sq_sub`,
    - `chooseLevelsHyst_sync_quad_le`: exact quadratic-completion level-spread bound
-     `(b / √w.sync + √H_hyst)² + drainSpread` with a separate forecast-independent ceiling,
+     `syncQuadraticCost w.sync b H_hyst + drainSpread` with a separate forecast-independent ceiling,
    - Population-dependent Minkowski `L²` clock-rate bounds (`fpHostLogRateSq`,
      `unified_hostPairClockRate_sq_lintegral_le`, `unified_devClockRateEnv_sq_lintegral_le`),
    - `card_covered_in_block_le`: exact deterministic combinatorial bound
@@ -180,45 +180,38 @@ theorem synced_endpoint_sub_senderRef_le [pop : WorldPrior ℝ] [TimingSupport p
   have hscale := mul_le_mul_of_nonneg_left hrs_diff (Real.exp_pos maxClockLogRate).le
   linarith
 
+/-- Squared positive root after scaling the deviation by the square
+root of the synchronization weight. -/
+def syncQuadraticCost (a b h : ℝ) : ℝ :=
+  let t := b / (2 * Real.sqrt a)
+  (t + Real.sqrt (t^2 + h))^2
+
 omit [DecidableEq H] in
-/-- Elementary quadratic completion lemma: if `a > 0`, `b, h, S ≥ 0`, and `a * S² ≤ b * S + h`,
-then `a * S² ≤ (b / √a + √h)²`. -/
-theorem quad_le_of_sq_le_linear_add {a b h S : ℝ} (ha : 0 < a) (hb : 0 ≤ b) (hh : 0 ≤ h)
+theorem syncQuadraticCost_mono {a b h k : ℝ} (hb : 0 ≤ b) (hh : h ≤ k) :
+    syncQuadraticCost a b h ≤ syncQuadraticCost a b k := by
+  unfold syncQuadraticCost
+  dsimp only
+  exact pow_le_pow_left₀ (by positivity)
+    (add_le_add le_rfl (Real.sqrt_le_sqrt (add_le_add le_rfl hh))) 2
+
+omit [DecidableEq H] in
+/-- Complete the square before taking the root so that the slope and
+hold price enter the same quadratic inequality. -/
+theorem quad_le_of_sq_le_linear_add {a b h S : ℝ} (ha : 0 < a)
     (hS : 0 ≤ S) (hle : a * S ^ 2 ≤ b * S + h) :
-    a * S ^ 2 ≤ (b / Real.sqrt a + Real.sqrt h) ^ 2 := by
-  have hsa : 0 < Real.sqrt a := Real.sqrt_pos.mpr ha
-  have hsh : 0 ≤ Real.sqrt h := Real.sqrt_nonneg h
-  have hsqa : Real.sqrt a ^ 2 = a := Real.sq_sqrt ha.le
-  have hsqh : Real.sqrt h ^ 2 = h := Real.sq_sqrt hh
-  have hstep : (Real.sqrt a * S - b / (2 * Real.sqrt a)) ^ 2
-      ≤ (Real.sqrt h + b / (2 * Real.sqrt a)) ^ 2 := by
-    have hlhs : (Real.sqrt a * S - b / (2 * Real.sqrt a)) ^ 2
-        = a * S ^ 2 - b * S + (b / (2 * Real.sqrt a)) ^ 2 := by
-      have hmid : 2 * (Real.sqrt a * S) * (b / (2 * Real.sqrt a)) = b * S := by
-        field_simp [hsa.ne']
-      calc (Real.sqrt a * S - b / (2 * Real.sqrt a)) ^ 2
-          = (Real.sqrt a * S) ^ 2 - 2 * (Real.sqrt a * S) * (b / (2 * Real.sqrt a))
-              + (b / (2 * Real.sqrt a)) ^ 2 := by ring
-        _ = a * S ^ 2 - b * S + (b / (2 * Real.sqrt a)) ^ 2 := by
-              rw [mul_pow, hsqa, hmid]
-    have hrhs : (Real.sqrt h + b / (2 * Real.sqrt a)) ^ 2
-        = h + 2 * Real.sqrt h * (b / (2 * Real.sqrt a)) + (b / (2 * Real.sqrt a)) ^ 2 := by
-      calc (Real.sqrt h + b / (2 * Real.sqrt a)) ^ 2
-          = Real.sqrt h ^ 2 + 2 * Real.sqrt h * (b / (2 * Real.sqrt a))
-              + (b / (2 * Real.sqrt a)) ^ 2 := by ring
-        _ = h + 2 * Real.sqrt h * (b / (2 * Real.sqrt a)) + (b / (2 * Real.sqrt a)) ^ 2 := by
-              rw [hsqh]
-    have hcross : 0 ≤ 2 * Real.sqrt h * (b / (2 * Real.sqrt a)) := by positivity
-    linarith
-  have hlin : Real.sqrt a * S ≤ b / Real.sqrt a + Real.sqrt h := by
-    have hnn : 0 ≤ Real.sqrt h + b / (2 * Real.sqrt a) := by positivity
-    have hdiff : Real.sqrt a * S - b / (2 * Real.sqrt a) ≤ Real.sqrt h + b / (2 * Real.sqrt a) := by
-      nlinarith
-    have h2 : b / (2 * Real.sqrt a) + b / (2 * Real.sqrt a) = b / Real.sqrt a := by
-      field_simp [hsa.ne']; ring
-    linarith
-  have hsq := pow_le_pow_left₀ (mul_nonneg hsa.le hS) hlin 2
-  rwa [mul_pow, hsqa] at hsq
+    a * S ^ 2 ≤ syncQuadraticCost a b h := by
+  let t := b / (2 * Real.sqrt a)
+  have hsa := Real.sqrt_pos.mpr ha
+  have cross : 2 * (Real.sqrt a * S) * t = b * S := by
+    dsimp only [t]
+    field_simp
+  have hs : (Real.sqrt a * S - t)^2 ≤ t^2 + h := by
+    rw [sub_sq, mul_pow, Real.sq_sqrt ha.le, cross]
+    linarith only [hle]
+  have hu := sub_le_iff_le_add'.mp (Real.le_sqrt_of_sq_le hs)
+  have hn := pow_le_pow_left₀ (mul_nonneg hsa.le hS) hu 2
+  rw [mul_pow, Real.sq_sqrt ha.le] at hn
+  exact hn
 
 omit [DecidableEq H] in
 /-- Exact variance-to-max-gap Cauchy-Schwarz inequality on `Fin R`: for any `R ≥ 1`, any
@@ -308,7 +301,7 @@ theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport p
     let H_hyst := decisionHoldCharge cfg p edges tgtLat winStats prevLevels
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
-        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 := by
+        ≤ syncQuadraticCost w.sync b H_hyst := by
   intro kn w Lch b H_hyst
   let gN := max 1 kn.latGrid
   set blkRate := cfg.rate / (cfg.capBlock : ℝ)
@@ -427,13 +420,11 @@ theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport p
       linarith
     linarith
   have hraw_bd : ∑ r : Fin R, w.sync * (Lraw r - gridPoint gN kn.maxLat mRaw) ^ 2
-      ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 := by
+      ≤ syncQuadraticCost w.sync b H_hyst := by
     have hVS : w.sync * S ^ 2 = ∑ r : Fin R, w.sync * (Lraw r - gridPoint gN kn.maxLat mRaw) ^ 2 := by
       rw [Real.sq_sqrt hV_nn, Finset.mul_sum]
     rw [← hVS]
-    exact quad_le_of_sq_le_linear_add hws (by dsimp only [b]; positivity)
-      (decisionHoldCharge_nonneg cfg p edges tgtLat winStats prevLevels)
-      (Real.sqrt_nonneg _) hquad_in
+    exact quad_le_of_sq_le_linear_add hws (Real.sqrt_nonneg _) hquad_in
   exact ⟨gridPoint gN kn.maxLat mRaw, hraw_bd⟩
 
 /-- For positive sync weight, compare the proposals with their
@@ -455,7 +446,7 @@ theorem chooseLevelsHyst_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport pop]
     let H_hyst := decisionHoldCharge cfg p edges tgtLat winStats prevLevels
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
-        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 + drainSpread cfg p prevLevels := by
+        ≤ syncQuadraticCost w.sync b H_hyst + drainSpread cfg p prevLevels := by
   intro kn w Lch b H_hyst
   obtain ⟨anchor, hraw⟩ := chooseLevelsHystRaw_sync_quad_le cfg p edges tgtLat winStats prevLevels
     hR hmax htgt_nn hws hwl hwt hmp
@@ -479,11 +470,11 @@ theorem chooseLevelsHyst_sync_quad_le_ceiling [pop : WorldPrior ℝ] [TimingSupp
     let H_hyst := holdCeiling cfg p prevLevels
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
-        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 + drainSpread cfg p prevLevels := by
+        ≤ syncQuadraticCost w.sync b H_hyst + drainSpread cfg p prevLevels := by
   intro kn w Lch b H_hyst
   obtain ⟨a, ha⟩ := chooseLevelsHyst_sync_quad_le cfg p edges tgtLat winStats prevLevels
     hR hmax htgt_nn hws hwl hwt hmp
-  refine ⟨a, ha.trans (add_le_add (pow_le_pow_left₀ ?_ (add_le_add le_rfl (Real.sqrt_le_sqrt ?_)) 2) le_rfl)⟩
+  refine ⟨a, ha.trans (add_le_add (syncQuadraticCost_mono ?_ ?_) le_rfl)⟩
   · positivity
   · exact decisionHoldCharge_le_ceiling cfg p edges tgtLat winStats prevLevels
       hmax.le hws.le hprice

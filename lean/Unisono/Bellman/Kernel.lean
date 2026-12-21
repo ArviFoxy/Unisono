@@ -130,10 +130,22 @@ def holdBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let renewal := sMax s0 (renewalShare p.knobs.ermRoundDur)
   sMax (capPrice cfg p renewal [] top) (sMax s0 (jumpThreshold cfg p [] top))
 
-/-- Half the largest distance between two commands. Comparing raw
-levels to their common maximum bounds the sum of squared deviations.
-Two commands separated by d contribute at least d²/2 to that sum.
-The rate-limited descent preserves this diameter across updates. -/
+/-- The sender's forecast charges a missed sample at every slot and
+one interruption per missed block. Actual silence has no interruptions. -/
+def forecastMissPrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sAdd (sMul p.weights.missed cfg.rate)
+    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+
+/-- When each proposed level serves once as the common alternative,
+latency and tracking cancel in the average. Only one ordering of each
+distinct pair can raise the miss forecast. -/
+def missSpreadBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sDiv (sMul (AlgScalar.ofNat (R-1)) (forecastMissPrice cfg p)) (sAdd s1 s1)
+
+/-- Compare the commands both with their maximum and with the average
+cost of assigning each one to the whole group. The former gives a
+quadratic inequality in the square root of the sync charge. The latter
+caps the charge independently of the tracking and latency weights. -/
 def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let w := p.weights
   let two := sAdd s1 s1
@@ -142,8 +154,11 @@ def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     let slope := sAdd w.latency (sMul (sMul two w.tracking) p.knobs.maxLat)
     let count := sMul (AlgScalar.ofNat R) (AlgScalar.ofNat (R-1))
     let b := sMul slope (AlgScalar.sqrt count)
-    let gap := sAdd (sDiv b (AlgScalar.sqrt w.sync)) (AlgScalar.sqrt (holdBudget cfg p))
-    sMin full (AlgScalar.sqrt (sDiv (square gap) (sMul two w.sync)))
+    let h := holdBudget cfg p
+    let shift := sDiv b (sMul two (AlgScalar.sqrt w.sync))
+    let root := sAdd shift (AlgScalar.sqrt (sAdd (square shift) h))
+    let limit := sMin (square root) (sAdd (missSpreadBudget cfg p) h)
+    sMin full (AlgScalar.sqrt (sDiv limit (sMul two w.sync)))
   else full
 
 /-- Distance to the midpoint of the chosen commands before charging

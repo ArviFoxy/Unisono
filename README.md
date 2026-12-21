@@ -205,11 +205,21 @@ select a single row, `--windows` to inspect sender decisions, and
 `--warm 0` reports the sender decision count and how much later decisions
 could still save on the scored prefix. Add `--windows` to compare playback
 to the arrival floor after subtracting misses before capture begins.
+The window report also checks a pricing assumption on the sender's grid.
+For a common deadline, the forecast charges latency and tracking even
+when it predicts a miss. The audit repeats that price comparison with
+timing charged only on delivery. It reports the share of scored blocks
+whose preferred deadline changes and the price difference under both
+the forecast and later arrivals. These figures describe deadline prices.
+Only the actual controller produces the playback measurements.
+
 With `--limits-only`, the evaluator reports the [capture and tracking
 floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide)
 and [playback timing charges](docs/theorems.md#pricing-the-playback-guard).
-The coordination line shows how far the sender's chosen delays can
-spread, then adds the playback gate and clock stretch. Synchronization
+The coordination line bounds how far the sender's chosen delays can
+spread by comparing the alternatives of giving all speakers the same
+deadline. It reports the allowance for forecast misses and the price
+of holding a schedule, then adds the playback gate and clock stretch. Synchronization
 uses the smaller of this radius and the absolute playback radius before
 charging each speaker's clock correction and timestamp errors.
 The Bellman clock line shows how much of the fixed allowance is

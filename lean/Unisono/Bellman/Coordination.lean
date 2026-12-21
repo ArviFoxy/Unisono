@@ -8,8 +8,8 @@ import Unisono.Solutions.Adaptive.CodedRunMessages
 /-!
 # Spread of the commanded playout times
 
-The raw forecast choices compete with a common grid deadline. After
-that choice the sender can limit decreases using the old levels. A
+The raw forecast choices compete with every common grid deadline.
+After that choice the sender can limit decreases using the old levels. A
 diameter bound survives this step without adding a new copy of the
 old spread. Apply it to the actual history used on a played frame.
 -/
@@ -61,12 +61,12 @@ private theorem hold_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 
 omit pop in
 private theorem half_distance (x : Fin R → ℝ) {w a b : ℝ} (hw : 0 < w)
-    (h : ∑ r, w * (x r - a)^2 ≤ b^2) (i j : Fin R) :
-    |x i - x j| / 2 ≤ Real.sqrt (b^2 / (2*w)) := by
+    (h : ∑ r, w * (x r - a)^2 ≤ b) (i j : Fin R) :
+    |x i - x j| / 2 ≤ Real.sqrt (b / (2*w)) := by
   by_cases hij : i = j
   · rw [hij, sub_self, abs_zero, zero_div]
     exact Real.sqrt_nonneg _
-  have hs : w * (x i - a)^2 + w * (x j - a)^2 ≤ b^2 := by
+  have hs : w * (x i - a)^2 + w * (x j - a)^2 ≤ b := by
     have sub := sum_le_sum_of_subset_of_nonneg (f := fun r => w * (x r - a)^2)
       (subset_univ ({i,j} : Finset (Fin R))) (fun _ _ _ => mul_nonneg hw.le (sq_nonneg _))
     rw [sum_pair hij] at sub
@@ -75,17 +75,118 @@ private theorem half_distance (x : Fin R → ℝ) {w a b : ℝ} (hw : 0 < w)
   rw [div_pow, sq_abs, le_div_iff₀ (by positivity : 0 < 2*w)]
   linarith only [hs, mul_nonneg hw.le (sq_nonneg (x i + x j - 2*a))]
 
+omit pop in
+/-- Give the whole group speaker i's deadline. The change at speaker
+j is charged against the reverse assignment, once for each pair. -/
+private theorem average_offers (cost : Fin R → Fin R → ℝ) {sync hold price : ℝ}
+    (hR : 0 < R)
+    (offer : ∀ i, sync + ∑ r, cost r r ≤ (∑ r, cost r i) + hold)
+    (pair : ∀ i j, cost j i - cost j j + (cost i j - cost i i) ≤ price) :
+    sync ≤ ((R-1 : ℕ) : ℝ) * price / 2 + hold := by
+  let d (i j : Fin R) := cost j i - cost j j
+  have change (i : Fin R) : sync - hold ≤ ∑ j, d i j := by
+    unfold d
+    rw [sum_sub_distrib]
+    linarith only [offer i]
+  have row (i : Fin R) :
+      (∑ j, (d i j + d j i)) ≤ ((R-1 : ℕ) : ℝ) * price := by
+    rw [← add_sum_erase _ _ (mem_univ i), show d i i = 0 from sub_self _, add_zero, zero_add]
+    exact (sum_le_sum (fun j _ => pair i j)).trans_eq (by
+      rw [sum_const, card_erase_of_mem (mem_univ i), card_univ, Fintype.card_fin, nsmul_eq_mul])
+  have upper := sum_le_sum (s := univ) (fun i _ => row i)
+  have lower := sum_le_sum (s := univ) (fun i _ => change i)
+  simp only [sum_add_distrib, sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul] at upper lower
+  rw [show (∑ i, ∑ j, d j i) = ∑ i, ∑ j, d i j from sum_comm] at upper
+  apply le_of_mul_le_mul_left _ (Nat.cast_pos.mpr hR : (0 : ℝ) < R)
+  linarith only [upper, lower]
+
+section Offers
+
+variable [DecidableEq H] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+  (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+
+local notation "table" => fun r => speakerCombMissProb cfg p edges tgt r (win r)
+
+/-- For the receiver whose deadline increases the forecast can only
+improve. For the other receiver the increase in probability is at most one. -/
+private theorem pair_change (hm : 0 < p.knobs.maxLat) (j : Fin R → ℕ)
+    (hj : ∀ r, j r ≤ max 1 p.knobs.latGrid) (i k : Fin R) :
+    let q := fun r t => ((table) r).getD (j t) 1
+    q k i - q k k + (q i k - q i i) ≤ 1 := by
+  intro q
+  have mono (r a b : Fin R) (hab : j a ≤ j b) : q r b ≤ q r a := by
+    dsimp only [q]
+    rw [speakerCombMissProb_getD_eq cfg p edges tgt r (win r) (hj b),
+      speakerCombMissProb_getD_eq cfg p edges tgt r (win r) (hj a)]
+    exact add_le_add (speakerEmpProbAt_antitone _ _ hab)
+      (speakerPredProbAt_antitone cfg p edges tgt r (win r) hm hab)
+  have diff (r a b : Fin R) : q r a - q r b ≤ 1 :=
+    (sub_le_self _ (speakerCombMissProb_bounds cfg p edges tgt r (win r) (hj b)).1).trans
+      (speakerCombMissProb_bounds cfg p edges tgt r (win r) (hj a)).2.1
+  rcases le_total (j i) (j k) with h | h
+  · exact add_le_of_le_of_nonpos (diff k i k) (sub_nonpos.mpr (mono i i k h))
+  · exact add_le_of_nonpos_of_le (sub_nonpos.mpr (mono k k i h)) (diff i k i)
+
+/-- The latency and tracking prices of swapping two raw commands
+cancel. Consequently this comparison does not need a bound on the
+target, the grid spacing, or the size of either timing weight. -/
+theorem raw_sync_le_misses (prev : List (Fin R × ℝ)) (hR : 0 < R)
+    (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (hp : 0 ≤ forecastMissPrice cfg p) :
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    ∃ a : ℝ, ∑ r, p.weights.sync * (raw r - a)^2 ≤
+      missSpreadBudget cfg p + decisionHoldCharge cfg p edges tgt win prev := by
+  intro raw
+  let price := forecastMissPrice cfg p
+  let cost (r i : Fin R) (j : ℕ) :=
+    p.weights.latency * raw i + p.weights.tracking * (raw i - tgt)^2 +
+      price * ((table) r).getD j 1
+  obtain ⟨j, hj⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgt win prev hs
+  obtain ⟨m, _, he, _⟩ := evalBayesErmScore_grid_eq cfg p (table) tgt hj hm hs
+  let a := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat m
+  let s r := p.weights.sync * (raw r - a)^2
+  have score : evalBayesErmScore cfg p (table) tgt raw =
+      (∑ r, s r) + ∑ r, cost r r (j r) := by
+    rw [he, ← sum_add_distrib]
+    exact sum_congr rfl fun r _ => by simp only [cost, s, add_assoc]; rfl
+  refine ⟨a, ?_⟩
+  have budget : missSpreadBudget cfg p = ((R-1 : ℕ) : ℝ) * price / 2 := by
+    rw [← (one_add_one_eq_two : (1 : ℝ) + 1 = 2)]; rfl
+  rw [budget]
+  refine average_offers (fun r i => cost r i (j i)) hR ?_ ?_
+  · intro i
+    change (∑ r, s r) + (∑ r, cost r r (j r)) ≤ _
+    rw [← score]
+    refine (chooseLevelsHystRaw_score_le cfg p edges tgt win prev).trans (add_le_add ?_ le_rfl)
+    refine (chooseBayesErm_le_any_grid cfg p edges tgt win (hj i).2
+      (fun _ => (hj i).2) hm hs).trans_eq ?_
+    refine sum_congr rfl fun r _ => ?_
+    have hi : raw i = _ := (hj i).1
+    simp only [cost, hi, sub_self, zero_pow (by decide : 2 ≠ 0), mul_zero, zero_add]
+    rfl
+  · intro i k
+    have h := mul_le_mul_of_nonneg_left
+      (pair_change cfg p edges tgt win hm j (fun r => (hj r).2) i k) hp
+    dsimp only [cost, price]
+    dsimp only at h
+    linarith only [h]
+
+end Offers
+
 private def slope (p : DerivedParams ℝ) (count : ℕ) : ℝ :=
   (p.weights.latency + 2 * p.weights.tracking * p.knobs.maxLat) *
     Real.sqrt ((count : ℝ) * ((count - 1 : ℕ) : ℝ))
 
+private def commandBudget (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) : ℝ :=
+  min (syncQuadraticCost p.weights.sync (slope p R) (holdBudget cfg p))
+    (missSpreadBudget cfg p + holdBudget cfg p)
+
 private theorem command_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     commandRadius cfg p =
       if 0 < p.weights.sync then min (p.knobs.maxLat / 2)
-        (Real.sqrt ((slope p R / Real.sqrt p.weights.sync + Real.sqrt (holdBudget cfg p))^2 /
-          (2 * p.weights.sync)))
+        (Real.sqrt (commandBudget cfg p / (2 * p.weights.sync)))
       else p.knobs.maxLat / 2 := by
-  unfold commandRadius slope
+  unfold commandRadius commandBudget syncQuadraticCost slope
   dsimp only
   simp only [show (AlgScalar.lt s0 p.weights.sync = true) = (0 < p.weights.sync) from
     propext decide_eq_true_iff, ← (one_add_one_eq_two : (1 : ℝ) + 1 = 2), pow_two]
@@ -113,24 +214,28 @@ private theorem raw_distance (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (hn : ∀ r, 0 ≤ assocGet prev r 0) (ht : 0 ≤ tgt) (hs : 0 < (tp).weights.sync)
     (i j : Fin R) :
     let raw := chooseLevelsHystRaw cfg tp edges tgt win prev
-    |raw i - raw j| / 2 ≤ Real.sqrt ((slope tp R / Real.sqrt (tp).weights.sync +
-      Real.sqrt (holdBudget cfg tp))^2 / (2 * (tp).weights.sync)) := by
+    |raw i - raw j| / 2 ≤ Real.sqrt (commandBudget cfg tp / (2 * (tp).weights.sync)) := by
   intro raw
   have hmiss : 0 ≤ (tp).weights.missed * (cfg).rate :=
     mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   have hp := div_nonneg hmiss hk.ermRoundDur_pos.le
   have hmp := add_nonneg hmiss (mul_nonneg c.discontinuities.coe_nonneg
     (div_nonneg dep.rate_pos.le (Nat.cast_nonneg (α := ℝ) (cfg).capBlock)))
-  obtain ⟨a, h⟩ := chooseLevelsHystRaw_sync_quad_le cfg tp edges tgt win prev (Fin.pos i)
-    hk.maxLat_pos ht hs c.latency.coe_nonneg c.tracking.coe_nonneg hmp
   have hh := (decisionHoldCharge_le_ceiling cfg tp edges tgt win prev hk.maxLat_pos.le hs.le hp).trans
     (hold_le cfg tp prev hn hp)
-  refine half_distance raw (a := a) hs (h.trans (pow_le_pow_left₀ ?_
-    (add_le_add le_rfl (Real.sqrt_le_sqrt hh)) 2)) i j
-  exact add_nonneg (div_nonneg (mul_nonneg
-    (add_nonneg c.latency.coe_nonneg
+  unfold commandBudget
+  rcases le_total (syncQuadraticCost (tp).weights.sync (slope tp R) (holdBudget cfg tp))
+      (missSpreadBudget cfg tp + holdBudget cfg tp) with h | h
+  · rw [min_eq_left h]
+    obtain ⟨a, ha⟩ := chooseLevelsHystRaw_sync_quad_le cfg tp edges tgt win prev (Fin.pos i)
+      hk.maxLat_pos ht hs c.latency.coe_nonneg c.tracking.coe_nonneg hmp
+    refine half_distance raw hs (ha.trans (syncQuadraticCost_mono ?_ hh)) i j
+    exact mul_nonneg (add_nonneg c.latency.coe_nonneg
       (mul_nonneg (mul_nonneg (by norm_num) c.tracking.coe_nonneg) hk.maxLat_pos.le))
-    (Real.sqrt_nonneg _)) (Real.sqrt_nonneg _)) (Real.sqrt_nonneg _)
+      (Real.sqrt_nonneg _)
+  · rw [min_eq_right h]
+    obtain ⟨a, ha⟩ := raw_sync_le_misses cfg tp edges tgt win prev (Fin.pos i) hk.maxLat_pos hs.le hmp
+    exact half_distance raw hs (ha.trans (add_le_add le_rfl hh)) i j
 
 omit [TimingSupport pop] in
 private theorem step_target (config : AlgConfig H R ℝ) (params : DerivedParams ℝ)

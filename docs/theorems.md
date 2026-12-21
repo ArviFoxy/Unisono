@@ -999,16 +999,32 @@ tracking charge at that receiver.
 Synchronization can use a narrower interval around the sender's commands.
 Write L for `maxLat`, R for the speaker count, and s for the sync weight.
 The [command proof](../lean/Unisono/Bellman/Coordination.lean) compares
-the raw choices with their common maximum. Raising a deadline can only
-decrease forecast misses. The bound on what the other terms can cost
-uses the nonnegative target observed at the sender. H is the larger of
-the opening price and the nonnegative jump price for increasing every
-command from zero to L. It includes the reserve for future rounds.
-For s > 0 the resulting radius D is
+the raw choices with common deadlines in two ways. In both, H bounds
+the price of keeping the old schedule. It is the larger of the opening
+price and the nonnegative jump price for increasing every command from
+zero to L, including the reserve for future rounds.
+
+First, raising all commands to their maximum can only decrease forecast
+misses. With a nonnegative target, the increase in latency and tracking
+prices is at most b times the norm of the deviations from the sync
+anchor. For a sync charge x² this gives x² ≤ bx/√s + H. Completing
+the square gives x ≤ t + √(t² + H).
+
+Second, give each speaker's raw deadline to the whole group in turn
+and average the costs. The latency and tracking terms cancel because
+every deadline occurs equally often. For each unordered pair, only the
+speaker assigned an earlier deadline can pay extra for missed audio.
+The increase in its forecast probability is at most one. This gives
+the independent bound x² ≤ (R − 1) M/2 + H where M is the sender's
+forecast price at miss probability one. The price includes one
+interruption per missed block. Actual uninterrupted silence incurs
+no interruption charge.
 
 ```text
 b = (c.latency + 2 × c.tracking × L) √(R (R − 1))
-D = min(L/2, √((b/√s + √H)² / (2s))).
+M = c.missed × rate + c.discontinuities × rate / capBlock
+t = b / (2√s)
+D = min(L/2, √(min((t + √(t² + H))², (R − 1) M/2 + H) / (2s)))   for s > 0.
 ```
 
 For s = 0 use D = L/2. Two levels at distance d contribute at least

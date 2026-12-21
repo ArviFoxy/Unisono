@@ -620,6 +620,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.fixedClockRms,
     ``Unisono.Solutions.Tight.Bellman.lateRms,
     ``Unisono.Solutions.Tight.Bellman.holdBudget,
+    ``Unisono.Solutions.Tight.Bellman.raw_sync_le_misses,
     ``Unisono.Solutions.Tight.Bellman.commandRadius,
     ``Unisono.Solutions.Tight.Bellman.coordinatedRadius,
     ``Unisono.Solutions.Tight.Bellman.syncRadius,
@@ -692,6 +693,10 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.syncQuadraticCost,
+    ``Unisono.Solutions.Tight.quad_le_of_sq_le_linear_add,
+    ``Unisono.Solutions.Tight.Bellman.forecastMissPrice,
+    ``Unisono.Solutions.Tight.Bellman.missSpreadBudget,
     ``Unisono.Solutions.Tight.Bellman.clockReserve,
     ``Unisono.Solutions.Tight.tightParams_syncBudget_sq_mul_le,
     ``Unisono.Solutions.Tight.tightParams_syncBudget_iff,
