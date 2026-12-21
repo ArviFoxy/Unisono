@@ -105,10 +105,113 @@ section Offers
 variable [DecidableEq H] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
 
-local notation "table" => fun r => speakerCombMissProb cfg p edges tgt r (win r)
+local notation "table" => fun r => speakerMissFactor cfg p edges tgt r (win r)
 
-/-- For the receiver whose deadline increases the forecast can only
-improve. For the other receiver the increase in probability is at most one. -/
+section Delivered
+
+local notation "Gd" => gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
+local notation "risk" => fun r => speakerMissRisk cfg p edges r (win r)
+
+/-- Sender-side comparison with timing charged only on forecast delivery.
+The synchronization anchor and interruption proxy are unchanged. -/
+def deliveryOffer (r : Fin R) (j a : ℕ) : ℝ :=
+  let L := Gd j
+  let q := ((risk) r).getD j 1
+  let T := p.weights.latency * L + p.weights.tracking * (L-tgt)^2
+  p.weights.sync * (L - Gd a)^2 + (1-q)*T + forecastMissPrice cfg p * q
+
+/-- Excess over the delivery-weighted offer at a grid point. The blocked
+branch retains only early tracking or timing beyond the miss price. -/
+def extraTiming (r : Fin R) (j : ℕ) : ℝ :=
+  let L := Gd j
+  let T := p.weights.latency * L + p.weights.tracking * (L-tgt)^2
+  if coldSyncBlocked cfg p edges r (win r) then
+    max (p.weights.tracking * (max 0 (tgt-L))^2) (T - forecastMissPrice cfg p)
+  else ((risk) r).getD j 1 * T
+
+/-- The sender's price covers the delivery-weighted price at every
+deadline. The excess is at most the timing charge on predicted misses. -/
+theorem deliveryOffer_price (hm : 0 < p.knobs.maxLat) (ha : 0 ≤ p.weights.latency)
+    (hb : 0 ≤ p.weights.tracking) (hp : 0 ≤ forecastMissPrice cfg p)
+    (r : Fin R) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) (a : ℕ) :
+    let L := Gd j
+    let T := p.weights.latency * L + p.weights.tracking * (L-tgt)^2
+    let D := extraTiming cfg p edges tgt win r j
+    let q := ((risk) r).getD j 1
+    let f := ((table) r).getD j 1
+    p.weights.sync * (L - Gd a)^2 + p.weights.latency * L +
+        p.weights.tracking * (L-tgt)^2 + forecastMissPrice cfg p * f =
+      deliveryOffer cfg p edges tgt win r j a + D ∧ 0 ≤ D ∧ D ≤ q*T := by
+  intro L T D q f
+  let M := forecastMissPrice cfg p
+  let S := p.weights.sync * (L - Gd a)^2
+  have hl : 0 ≤ L := (drain_grid_bounds p hm.le hj).1
+  have hf : 0 ≤ f ∧ f ≤ 1 := by
+    have h := speakerMissFactor_bounds cfg p edges tgt r (win r) hj
+    exact ⟨h.1,h.2.1⟩
+  rw [add_assoc S]
+  change S + T + M*f = S + (1-q)*T + M*q + D ∧ _
+  by_cases hc : coldSyncBlocked cfg p edges r (win r) = true
+  · have hq : q = 1 := by
+      simp [q, speakerMissRisk, hc, List.getD_eq_getElem?_getD, Nat.lt_succ_of_le hj]
+      rfl
+    have hprice : T + M*f = M + D := by
+      unfold f D extraTiming
+      rw [speakerMissFactor_getD_eq cfg p edges tgt r (win r) hj]
+      simp only [modelMissFactor, hc, ↓reduceIte, speakerEmpProbAt,
+        coldSyncBlocked_empty cfg p edges r (win r) hc, Nat.zero_sub, Nat.cast_zero, zero_div, zero_add]
+      exact blockedMissFactor_score cfg p tgt L hl ha hb hp
+    have hd : 0 ≤ D := by
+      simp only [D, extraTiming, hc, ↓reduceIte]
+      exact (mul_nonneg hb (sq_nonneg _)).trans (le_max_left ..)
+    rw [hq, sub_self, zero_mul, one_mul, mul_one, add_zero, add_assoc S T, hprice, add_assoc]
+    exact ⟨rfl, hd, by linarith only [hprice, mul_le_of_le_one_right hp hf.2]⟩
+  · have hq : q = f := by simp only [q, f, speakerMissRisk, speakerMissFactor, hc, Bool.false_eq_true, ↓reduceIte]
+    have hd : D = q*T := by simp only [D, extraTiming, hc, Bool.false_eq_true, ↓reduceIte]; rfl
+    rw [hd, hq]
+    exact ⟨by ring, mul_nonneg hf.1 (add_nonneg (mul_nonneg ha hl)
+      (mul_nonneg hb (sq_nonneg _))), le_rfl⟩
+
+/-- Compare the actual proposal before the descent limiter with any grid
+offer, including distinct deadlines for different remote receivers. Excess
+timing on the proposal is deducted from the competitor's allowance. This
+controls a decision error under the sender's forecasts only. -/
+theorem raw_deliveryOffer_le (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxLat)
+    (hs : 0 ≤ p.weights.sync) (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
+    (hp : 0 ≤ forecastMissPrice cfg p) :
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let cost (j : Fin R → ℕ) (a : ℕ) := ∑ r, deliveryOffer cfg p edges tgt win r (j r) a
+    let extra (j : Fin R → ℕ) := ∑ r, extraTiming cfg p edges tgt win r (j r)
+    ∃ (i : Fin R → ℕ) (a : ℕ), (∀ r, raw r = Gd (i r) ∧ i r ≤ max 1 p.knobs.latGrid) ∧
+      a ≤ max 1 p.knobs.latGrid ∧ ∀ (j : Fin R → ℕ) (b : ℕ),
+      (∀ r, j r ≤ max 1 p.knobs.latGrid) → b ≤ max 1 p.knobs.latGrid →
+      cost i a - cost j b ≤ extra j - extra i + decisionHoldCharge cfg p edges tgt win prev := by
+  intro raw cost extra
+  obtain ⟨i, hi⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgt win prev hs
+  obtain ⟨a, ha', he, _⟩ := evalBayesErmScore_grid_eq cfg p (table) tgt hi hm hs
+  have price := deliveryOffer_price cfg p edges tgt win hm ha hb hp
+  have eq : evalBayesErmScore cfg p (table) tgt raw = cost i a + extra i := by
+    rw [he]
+    unfold cost extra
+    rw [← sum_add_distrib]
+    exact sum_congr rfl fun r _ => by rw [(hi r).1]; exact (price r (hi r).2 a).1
+  refine ⟨i, a, hi, ha', ?_⟩
+  intro j b hj hgrid
+  have opt : evalBayesErmScore cfg p (table) tgt (chooseBayesErm cfg p edges tgt win) ≤
+      cost j b + extra j := by
+    refine (chooseBayesErm_le_any_grid cfg p edges tgt win hgrid hj hm hs).trans_eq ?_
+    unfold cost extra
+    rw [← sum_add_distrib]
+    exact sum_congr rfl fun r _ => (price r (hj r) b).1
+  have h := chooseLevelsHystRaw_score_le cfg p edges tgt win prev
+  change evalBayesErmScore cfg p (table) tgt raw ≤ _ at h
+  rw [eq] at h
+  linarith only [h, opt]
+
+end Delivered
+
+/-- Raising a receiver's deadline can only reduce its miss coefficient.
+The other receiver's coefficient can increase by at most one. -/
 private theorem pair_change (hm : 0 < p.knobs.maxLat) (j : Fin R → ℕ)
     (hj : ∀ r, j r ≤ max 1 p.knobs.latGrid) (i k : Fin R) :
     let q := fun r t => ((table) r).getD (j t) 1
@@ -116,13 +219,13 @@ private theorem pair_change (hm : 0 < p.knobs.maxLat) (j : Fin R → ℕ)
   intro q
   have mono (r a b : Fin R) (hab : j a ≤ j b) : q r b ≤ q r a := by
     dsimp only [q]
-    rw [speakerCombMissProb_getD_eq cfg p edges tgt r (win r) (hj b),
-      speakerCombMissProb_getD_eq cfg p edges tgt r (win r) (hj a)]
+    rw [speakerMissFactor_getD_eq cfg p edges tgt r (win r) (hj b),
+      speakerMissFactor_getD_eq cfg p edges tgt r (win r) (hj a)]
     exact add_le_add (speakerEmpProbAt_antitone _ _ hab)
-      (speakerPredProbAt_antitone cfg p edges tgt r (win r) hm hab)
+      (modelMissFactor_antitone cfg p edges tgt r (win r) hm hab)
   have diff (r a b : Fin R) : q r a - q r b ≤ 1 :=
-    (sub_le_self _ (speakerCombMissProb_bounds cfg p edges tgt r (win r) (hj b)).1).trans
-      (speakerCombMissProb_bounds cfg p edges tgt r (win r) (hj a)).2.1
+    (sub_le_self _ (speakerMissFactor_bounds cfg p edges tgt r (win r) (hj b)).1).trans
+      (speakerMissFactor_bounds cfg p edges tgt r (win r) (hj a)).2.1
   rcases le_total (j i) (j k) with h | h
   · exact add_le_of_le_of_nonpos (diff k i k) (sub_nonpos.mpr (mono i i k h))
   · exact add_le_of_nonpos_of_le (sub_nonpos.mpr (mono k k i h)) (diff i k i)

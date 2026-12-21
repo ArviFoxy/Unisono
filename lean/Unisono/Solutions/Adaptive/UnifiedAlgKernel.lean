@@ -1063,13 +1063,38 @@ def coldSyncBlocked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
     (lookupEdge edges (cfg.host r)).elim false fun e =>
       AlgScalar.lt p.syncBudget (sMul (sQ 1 2) e.minRtt)
 
-/-- A blocked cold receiver pays the full miss penalty at every grid point.
-The penalty cancels in comparisons, while the common anchor and level
-constraints still apply. Reevaluate eligibility at every sender decision. -/
-def speakerCombMissProb [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (edges : List (H × AlgEdgeEst K)) (_tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
-    List K :=
+/-- The sender's forecast charges a missed sample at every slot and
+one interruption per missed block. Actual silence has no interruptions. -/
+def forecastMissPrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sAdd (sMul p.weights.missed cfg.rate)
+    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+
+/-- The sender predicts a certain miss for an unadmitted remote with no
+reports. Keep this risk separate from the price used to rank deadlines. -/
+def speakerMissRisk [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : List K :=
   if coldSyncBlocked cfg p edges r st then List.replicate (max 1 p.knobs.latGrid + 1) s1
+  else speakerDeliveryForecast cfg p edges r st
+
+/-- Credit the latency and late tracking cost of an unplayed frame. The
+early tracking term stays in the score so the credit increases with delay.
+Clipping at the miss price preserves the sender's bounded comparison. -/
+def blockedMissFactor (cfg : AlgConfig H R K) (p : DerivedParams K) (tgtLat L : K) : K :=
+  let price := forecastMissPrice cfg p
+  let late := sMax s0 (sSub L tgtLat)
+  let credit := sAdd (sMul (sMax s0 p.weights.latency) (sMax s0 L))
+    (sMul (sMax s0 p.weights.tracking) (sMul late late))
+  if AlgScalar.lt s0 price then sSub s1 (sMin s1 (sDiv credit price)) else s1
+
+/-- Coefficients multiplying the miss price in the deadline score. On a
+blocked row the timing credit changes this coefficient even though the miss
+risk remains one. Admission is reconsidered at every sender decision. -/
+def speakerMissFactor [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
+    List K :=
+  let g := max 1 p.knobs.latGrid
+  if coldSyncBlocked cfg p edges r st then
+    (List.range (g + 1)).map fun j => blockedMissFactor cfg p tgtLat (gridPoint g p.knobs.maxLat j)
   else speakerDeliveryForecast cfg p edges r st
 
 /-- Search the image of each speaker's grid under a supplied index map.
@@ -1080,8 +1105,7 @@ def chooseIndexedLevels (cfg : AlgConfig H R K) (p : DerivedParams K)
   let kn := p.knobs
   let w := p.weights
   let gN := max 1 kn.latGrid
-  let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
-  let missPen := sAdd (sMul w.missed cfg.rate) (sMul w.discontinuities blkRate)
+  let missPen := forecastMissPrice cfg p
   let spkCost (r : Fin R) (Lm : K) (j : Nat) : K :=
     let j := index r j
     let L := gridPoint gN kn.maxLat j
@@ -1119,7 +1143,7 @@ Playback accounts for roughness separately. -/
 def chooseBayesErm [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) : Fin R → K :=
-  chooseTableLevels cfg p (fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)) tgtLat
+  chooseTableLevels cfg p (fun r => speakerMissFactor cfg p edges tgtLat r (winStats r)) tgtLat
 
 /-- Conservative lower grid index `jLo ≤ gN` with `G(jLo) ≤ L` (whenever `0 ≤ L`). -/
 def gridFloorIdx (latGrid : Nat) (maxLat L : K) : Nat :=
@@ -1135,8 +1159,7 @@ def evalBayesErmScore [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams
   let kn := p.knobs
   let w := p.weights
   let gN := max 1 kn.latGrid
-  let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
-  let missPen := sAdd (sMul w.missed cfg.rate) (sMul w.discontinuities blkRate)
+  let missPen := forecastMissPrice cfg p
   let evalAt (Lm : K) : K :=
     (List.finRange R).foldl (fun acc r =>
       let L := lv r
@@ -1326,7 +1349,7 @@ def chooseLevelsHystBase [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPar
     if AlgScalar.le maxDelta smoothGate then Lnew
     else
       let probTab : Fin R → List K := fun r =>
-        speakerCombMissProb cfg p edges tgtLat r (winStats r)
+        speakerMissFactor cfg p edges tgtLat r (winStats r)
       let scoreOld := evalBayesErmScore cfg p probTab tgtLat Lold
       let scoreNew := evalBayesErmScore cfg p probTab tgtLat Lnew
       let jumpThresh := jumpThreshold cfg p prevLevels Lnew
@@ -1447,7 +1470,7 @@ def chooseLevelsHystRaw [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : Fin R → K :=
   let best := chooseBayesErm cfg p edges tgtLat winStats
   let base := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
-  let prob := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+  let prob := fun r => speakerMissFactor cfg p edges tgtLat r (winStats r)
   (refineLevels cfg p (probeRenewal cfg p edges) prevLevels best base (evalBayesErmScore cfg p prob tgtLat)).1
 
 /-- Limit each speaker's descent from its own last continuous command.
@@ -1483,8 +1506,7 @@ def evalBayesErmScoreList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPa
   let kn := p.knobs
   let w := p.weights
   let gN := max 1 kn.latGrid
-  let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
-  let missPen := sAdd (sMul w.missed cfg.rate) (sMul w.discontinuities blkRate)
+  let missPen := forecastMissPrice cfg p
   let spkPre : List (K × K × K) := (List.finRange R).map fun r =>
     let L := lvList.getD r.val s0
     let jLo := gridFloorIdx gN kn.maxLat L
@@ -1544,7 +1566,7 @@ def refineLevelsList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams 
 def chooseLevelsHystRawList [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (prevLevels : List (Fin R × K)) : List K :=
-  let rows := (List.finRange R).map fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+  let rows := (List.finRange R).map fun r => speakerMissFactor cfg p edges tgtLat r (winStats r)
   let best := chooseBayesErmList cfg p rows tgtLat
   let base := chooseLevelsHystBaseList cfg p rows tgtLat prevLevels best
   (refineLevelsList cfg p (probeRenewal cfg p edges) rows tgtLat prevLevels best base).1
@@ -1578,7 +1600,7 @@ theorem chooseBayesErmList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : 
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
     (winStats : Fin R → AlgSpeakerStats K) (r : Fin R) :
     (chooseBayesErmList cfg p
-      ((List.finRange R).map fun r' => speakerCombMissProb cfg p edges tgtLat r' (winStats r'))
+      ((List.finRange R).map fun r' => speakerMissFactor cfg p edges tgtLat r' (winStats r'))
       tgtLat).getD r.val s0
       = chooseBayesErm cfg p edges tgtLat winStats r := by
   rw [chooseBayesErmList_eq, finRange_map_getD]
@@ -1598,9 +1620,7 @@ theorem evalBayesErmScoreList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : De
           let dTrk := sSub L tgtLat
           let pMiss := (((List.finRange R).map probTab).getD r.val []).getD jLo s1
           (L, sAdd (sMul p.weights.latency L) (sMul p.weights.tracking (sMul dTrk dTrk)),
-            sMul (sAdd (sMul p.weights.missed cfg.rate)
-              (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock))))
-              pMiss)).foldl
+            sMul (forecastMissPrice cfg p) pMiss)).foldl
         (fun acc pair =>
           let dSync := sSub pair.1 Lm
           sAdd acc (sAdd (sAdd (sMul p.weights.sync (sMul dSync dSync)) pair.2.1) pair.2.2)) s0
@@ -1612,9 +1632,7 @@ theorem evalBayesErmScoreList_eq [DecidableEq H] (cfg : AlgConfig H R K) (p : De
           let pMiss := (probTab r).getD jLo s1
           let c := sAdd (sAdd (sMul p.weights.sync (sMul dSync dSync))
             (sAdd (sMul p.weights.latency L) (sMul p.weights.tracking (sMul dTrk dTrk))))
-            (sMul (sAdd (sMul p.weights.missed cfg.rate)
-              (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock))))
-              pMiss)
+            (sMul (forecastMissPrice cfg p) pMiss)
           sAdd acc c) s0 := by
     intro Lm
     rw [List.foldl_map]
@@ -1641,13 +1659,13 @@ theorem chooseLevelsHystRawList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) 
   unfold chooseLevelsHystRawList chooseLevelsHystRaw
   have hNewList :
       chooseBayesErmList cfg p
-        ((List.finRange R).map fun q => speakerCombMissProb cfg p edges tgtLat q (winStats q))
+        ((List.finRange R).map fun q => speakerMissFactor cfg p edges tgtLat q (winStats q))
         tgtLat
       = (List.finRange R).map (chooseBayesErm cfg p edges tgtLat winStats) := by
     exact chooseBayesErmList_eq cfg p _ tgtLat
   have hbase :
       chooseLevelsHystBaseList cfg p
-        ((List.finRange R).map fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r))
+        ((List.finRange R).map fun r => speakerMissFactor cfg p edges tgtLat r (winStats r))
         tgtLat prevLevels ((List.finRange R).map (chooseBayesErm cfg p edges tgtLat winStats))
       = (List.finRange R).map (chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels) := by
     unfold chooseLevelsHystBaseList chooseLevelsHystBase

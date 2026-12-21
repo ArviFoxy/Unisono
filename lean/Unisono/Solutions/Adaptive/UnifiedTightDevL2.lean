@@ -306,7 +306,7 @@ theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport p
   let gN := max 1 kn.latGrid
   set blkRate := cfg.rate / (cfg.capBlock : ℝ)
   set missPen := w.missed * cfg.rate + w.discontinuities * blkRate
-  set probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+  set probTab : Fin R → List ℝ := fun r => speakerMissFactor cfg p edges tgtLat r (winStats r)
   set Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
   obtain ⟨jRaw, hjRaw⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws.le
   obtain ⟨mRaw, _, heq_raw, _⟩ :=
@@ -367,10 +367,10 @@ theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport p
       dsimp only [Lraw, Lmax]; rw [(hjRaw r).1]; exact sub_nonneg.mpr (hgp_mono (hjMax_ge r))
     have hprob_le : (probTab r).getD jMax 1 ≤ (probTab r).getD (jRaw r) 1 := by
       dsimp only [probTab]
-      rw [speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
-        speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
+      rw [speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
+        speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
       exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (hjMax_ge r))
-        (speakerPredProbAt_antitone cfg p edges tgtLat r (winStats r) hmax (hjMax_ge r))
+        (modelMissFactor_antitone cfg p edges tgtLat r (winStats r) hmax (hjMax_ge r))
     have hmp_le : missPen * (probTab r).getD jMax 1 ≤ missPen * (probTab r).getD (jRaw r) 1 :=
       mul_le_mul_of_nonneg_left hprob_le hmp
     have htrk_diff : (Lmax - tgtLat) ^ 2 - (Lraw r - tgtLat) ^ 2

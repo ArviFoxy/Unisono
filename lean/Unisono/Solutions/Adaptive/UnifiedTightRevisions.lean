@@ -106,7 +106,7 @@ theorem sender_first_fill_tradeoff [population : WorldPrior ℝ] [TimingSupport 
     let win := decisionStats p s t
     let best := chooseBayesErm cfg p t.edges t.lastTarget win
     let score := evalBayesErmScore cfg p
-      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+      (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)) t.lastTarget
     let b := probeRenewal cfg p t.edges
     let x := (refineLevels cfg p a [] best best score).1
     let y := fun r => assocGet t.levels r 0
@@ -190,7 +190,7 @@ theorem senderOpeningLimit_le_of_price [population : WorldPrior ℝ] [TimingSupp
       (tightParamsOfDeployment dep la c kn)) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
-    let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r)
+    let q := fun r => speakerMissFactor cfg p t.edges t.lastTarget r (decisionStats p s t r)
     let a := probeRenewalAt cfg kn.ermRoundDur reference t.edges
     senderOpeningLimit cfg p s t ≤ openingLimit cfg p a t.lastTarget q := by
   intro cfg p q a
@@ -225,10 +225,10 @@ theorem senderOpeningLimit_le_of_price [population : WorldPrior ℝ] [TimingSupp
     refine add_le_add le_rfl (div_le_div_of_nonneg_left
       (mul_nonneg hp (Finset.sum_nonneg fun r _ => sub_nonneg.mpr ?_)) hpos hs)
     dsimp only [q]
-    rw [speakerCombMissProb_getD_eq _ _ _ _ _ _ (le_refl g),
-      speakerCombMissProb_getD_eq _ _ _ _ _ _ hj]
+    rw [speakerMissFactor_getD_eq _ _ _ _ _ _ (le_refl g),
+      speakerMissFactor_getD_eq _ _ _ _ _ _ hj]
     exact add_le_add (speakerEmpProbAt_antitone _ _ hj)
-      (speakerPredProbAt_antitone cfg p t.edges t.lastTarget r _ hk.maxLat_pos hj)
+      (modelMissFactor_antitone cfg p t.edges t.lastTarget r _ hk.maxLat_pos hj)
   exact FirstFill.openingLimit_le cfg p b t.lastTarget q
 
 /-- Compare two prices on the same first reports. Charge the entire
@@ -244,7 +244,7 @@ def openingForecastCosts [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c 
     let win := decisionStats p s t
     let best := chooseBayesErm cfg p t.edges t.lastTarget win
     let score := evalBayesErmScore cfg p
-      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+      (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)) t.lastTarget
     let a := probeRenewalAt cfg kn.ermRoundDur (baseRttK 0 0 0) t.edges
     let x := (refineLevels cfg p a [] best best score).1
     let y := fun r => assocGet t.levels r 0
@@ -1582,7 +1582,7 @@ retention fixed. Change only the reserve in the gross switch allowance. -/
 def reserveAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ × ℝ :=
-  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
   let best := chooseBayesErm cfg p edges tgt win
   let gain := score (previousGrid p prev) - score best
   let initial := initialPrice cfg p (probeRenewal cfg p edges) prev best
@@ -1597,7 +1597,7 @@ theorem switchAllowance_add_credit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
     let a := reserveAllowance cfg p edges tgt win prev
     0 ≤ a.2 ∧ switchAllowance cfg p edges tgt win prev + a.2 = a.1 := by
-  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
   let best := chooseBayesErm cfg p edges tgt win
   have hc := switchBudget_add_retentionCredit cfg p prev best
     (initialPrice cfg p (probeRenewal cfg p edges) prev best) (score (previousGrid p prev) - score best)

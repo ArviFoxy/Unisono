@@ -230,11 +230,12 @@ Always read it alongside coverage and missed samples.
 
 Use one objective to score playbacks generated with different preferences.
 This command replays a difficult path with all nine settings and scores
-each using Video's six prices.
+each using Video's six prices. Run it again with `--score-as Stage` to
+see how a change in the objective affects the ranking.
 
 ```sh
 lean/.lake/build/bin/unified-eval --proof-prior --score-as Video \
-  --net-tilt 3 --seed 13 --runs 1 --history 20 --warm 20 --seconds 20 --drain 3
+  --net-tilt 3 --seed 14 --runs 1 --history 20 --warm 20 --seconds 20 --drain 3
 ```
 
 The raw `saving` is the cost of muting every actual output slot minus
@@ -243,6 +244,14 @@ playback. `trackingTie` is the tracking price at which that fixed trace
 ties silence with the other five prices unchanged. A negative value
 means even free tracking would cost too much overall. Zero tracking
 error gives no unique crossing. Repricing never changes the decisions.
+
+With the full sweep, `Observed comparison` checks each seed separately.
+It reports a cheaper playback only when its loss plus `pendingCharge`
+for unfinished roughness beats the observed loss of the requested
+profile. The comparison includes silence at the actual slot count.
+The report flags overlapping prices and distinguishes an all-muted
+batch from one where playing cost more. These are finite-window
+comparisons. Extra time after the drain can still reveal new crossings.
 
 The `Repriced` and `Same objective` lines use the sampling weights.
 The latter report paired savings relative to running the controller
@@ -257,13 +266,22 @@ select a single row, `--windows` to inspect sender decisions, and
 `--warm 0` reports the sender decision count and how much later decisions
 could still save on the scored prefix. Add `--windows` to compare playback
 to the arrival floor after subtracting misses before capture begins.
-The window report also checks a pricing assumption on the sender's grid.
-For a common deadline, the forecast charges latency and tracking even
-when it predicts a miss. The audit repeats that price comparison with
-timing charged only on delivery. It reports the share of scored blocks
-whose preferred deadline changes and the price difference under both
-the forecast and later arrivals. These figures describe deadline prices.
-Only the actual controller produces the playback measurements.
+The sender treats a remote receiver as blocked when it has no delivery
+reports and half its minimum observed round trip exceeds the sync budget.
+In that case every deadline predicts a miss. The sender credits latency
+and late tracking up to the miss price so that waiting for a different
+receiver costs less. Early tracking still counts. A new round trip or
+delivery report can change the next decision. In `--trace-levels`,
+`riskChosen` is the forecast and `missFactor` multiplies the miss price
+after this credit. The [deadline comparison](docs/theorems.md#pricing-a-predicted-miss)
+gives the remaining timing charge for any weights.
+
+The window report compares the sender's preferred common deadline with
+the one it would choose if timing accrued only on delivery for all
+receivers. It reports the share of scored blocks whose preferred
+deadline changes and the price difference under both the forecast and
+later arrivals. These figures describe deadline prices. Only the actual
+controller produces the playback measurements.
 
 With `--limits-only`, the evaluator reports the [capture and tracking
 floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide)

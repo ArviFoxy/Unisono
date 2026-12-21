@@ -1929,13 +1929,25 @@ private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : Derive
       ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp measurable_snd)))
     (measurable_lookupEdge hed measurable_const)
 
-private theorem measurable_speakerCombMissProb [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
-    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (_ht : Measurable tgt)
+    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
     (hst : Measurable st) :
-    Measurable fun x => speakerCombMissProb cfg p (edges x) (tgt x) r (st x) :=
-  measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
+    Measurable fun x => speakerMissFactor cfg p (edges x) (tgt x) r (st x) := by
+  refine measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) ?_
     (measurable_speakerDeliveryForecast cfg p r hed hst)
+  refine measurable_list_map' ?_ measurable_const
+  refine measurable_from_prod_countable_left ?_
+  intro j
+  let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
+  have hlate : Measurable fun x => max 0 (L - tgt x) :=
+    measurable_const.max (measurable_const.sub ht)
+  unfold blockedMissFactor
+  dsimp only
+  split
+  · exact measurable_const.sub (measurable_const.min ((measurable_const.add
+      (measurable_const.mul (hlate.mul hlate))).div measurable_const))
+  · exact measurable_const
 
 private def spkCostAux (gN : ℕ) (maxLat missPen : ℝ) (w : EvalWeights ℝ)
     (tgt : ℝ) (probTab : Fin R → List ℝ) (r' : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
@@ -2236,8 +2248,8 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
     exact measurable_cond' (measurable_speakerEdgesKnown cfg hed)
       (measurable_const.mul (measurable_const.div hslow)) measurable_const
   have hprob : ∀ r : Fin R, Measurable fun x =>
-      speakerCombMissProb cfg p (edges x) (tgt x) r (winS x r) := fun r =>
-    measurable_speakerCombMissProb cfg p r hed ht
+      speakerMissFactor cfg p (edges x) (tgt x) r (winS x r) := fun r =>
+    measurable_speakerMissFactor cfg p r hed ht
       (measurable_sumWindowStats p.knobs.latGrid
         (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
           (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) hr))
@@ -2245,9 +2257,7 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
       chooseBayesErm cfg p (edges x) (tgt x) (winS x) r := by
     intro r
     have hcore := measurable_chooseBayesErm_core (max 1 p.knobs.latGrid) p.knobs.maxLat
-      (sAdd (sMul p.weights.missed cfg.rate)
-        (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock))))
-      p.weights ht hprob r
+      (forecastMissPrice cfg p) p.weights ht hprob r
     convert hcore using 1
     funext x
     unfold chooseBayesErm chooseTableLevels chooseIndexedLevels bestForAux bestAnchorAux anchorScoreAux spkCostAux
@@ -2306,15 +2316,15 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
             chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
           else if AlgScalar.lt
               (jumpThreshold cfg p (prevLevels x) (chooseBayesErm cfg p (edges x) (tgt x) (winS x)))
-              (sSub (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
+              (sSub (evalBayesErmScore cfg p (fun r' => speakerMissFactor cfg p (edges x) (tgt x) r' (winS x r'))
                   (tgt x) (LoldOf x))
-                (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
+                (evalBayesErmScore cfg p (fun r' => speakerMissFactor cfg p (edges x) (tgt x) r' (winS x r'))
                   (tgt x) (chooseBayesErm cfg p (edges x) (tgt x) (winS x)))) then
             chooseBayesErm cfg p (edges x) (tgt x) (winS x) r
           else if AlgScalar.le
-              (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
+              (evalBayesErmScore cfg p (fun r' => speakerMissFactor cfg p (edges x) (tgt x) r' (winS x r'))
                 (tgt x) (LstepOf x))
-              (evalBayesErmScore cfg p (fun r' => speakerCombMissProb cfg p (edges x) (tgt x) r' (winS x r'))
+              (evalBayesErmScore cfg p (fun r' => speakerMissFactor cfg p (edges x) (tgt x) r' (winS x r'))
                 (tgt x) (LoldOf x)) then
             LstepOf x r
           else LoldOf x r := by

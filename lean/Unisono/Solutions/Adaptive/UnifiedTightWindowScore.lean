@@ -197,10 +197,10 @@ def priorShare (p : DerivedParams ℝ) (st : AlgSpeakerStats ℝ) : ℝ :=
 private theorem interval_shift [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) {i j : ℕ} (hij : i ≤ j) (hj : j ≤ max 1 p.knobs.latGrid) :
-    let q := speakerCombMissProb cfg p edges tgt r st
+    let q := speakerMissFactor cfg p edges tgt r st
     |(q.getD i 1 - q.getD j 1) - (observedMiss st i - observedMiss st j)| ≤ priorShare p st := by
   intro q
-  let pred := speakerPredProbAt cfg p edges tgt r st
+  let pred := modelMissFactor cfg p edges tgt r st
   have hbad : windowBadBlocks st j ≤ windowBadBlocks st i := by
     unfold windowBadBlocks
     exact Nat.sub_le_sub_left (min_le_min_left _ (Finset.sum_le_sum_of_subset
@@ -208,23 +208,23 @@ private theorem interval_shift [population : WorldPrior ℝ] [TimingSupport popu
   have hcap : windowBadBlocks st i - windowBadBlocks st j ≤ st.total :=
     (Nat.sub_le _ _).trans (Nat.sub_le _ _)
   have hpred : 0 ≤ pred i - pred j :=
-    sub_nonneg.mpr (speakerPredProbAt_antitone cfg p edges tgt r st hmax hij)
+    sub_nonneg.mpr (modelMissFactor_antitone cfg p edges tgt r st hmax hij)
   have hpred' : pred i - pred j ≤ priorShare p st :=
-    (sub_le_self _ (speakerPredProbAt_nonneg cfg p edges tgt r st j)).trans
-      (speakerPredProbAt_le cfg p edges tgt r st i)
+    (sub_le_self _ (modelMissFactor_nonneg cfg p edges tgt r st j)).trans
+      (modelMissFactor_le cfg p edges tgt r st i)
   have h := (missMixture_bounds _ _ _ hcap
     (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _)) _ hpred hpred').2.2
   rw [Nat.cast_sub hbad, sub_div, sub_div] at h
   dsimp only [q, observedMiss]
-  rw [speakerCombMissProb_getD_eq cfg p edges tgt r st (hij.trans hj),
-      speakerCombMissProb_getD_eq cfg p edges tgt r st hj, add_sub_add_comm]
+  rw [speakerMissFactor_getD_eq cfg p edges tgt r st (hij.trans hj),
+      speakerMissFactor_getD_eq cfg p edges tgt r st hj, add_sub_add_comm]
   exact h
 
-theorem speakerCombMissProb_difference [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem speakerMissFactor_difference [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid)
     (hj : j ≤ max 1 p.knobs.latGrid) :
-    let q := speakerCombMissProb cfg p edges tgt r st
+    let q := speakerMissFactor cfg p edges tgt r st
     observedMiss st i - observedMiss st j ≤ q.getD i 1 - q.getD j 1 + priorShare p st := by
   intro q
   rcases le_total i j with h | h
@@ -254,7 +254,7 @@ theorem rawTable_getD (g : ℕ) (s : AlgSpeakerStats ℝ) {i : ℕ} (hi : i ≤ 
   · rw [max_eq_right (Nat.pos_of_ne_zero hz)]
 
 /-- Changing the table leaves the minimization over the sync anchor unchanged.
-Only the probability at the actual level of each speaker enters the change. -/
+Only the coefficient at the actual level of each speaker enters the change. -/
 theorem score_table_sub [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → List ℝ) (lv : Fin R → ℝ) {i : Fin R → ℕ}
     (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
@@ -431,10 +431,10 @@ theorem forecast_min_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedP
     (lv : Fin R → ℝ) {i : Fin R → ℕ}
     (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
       i r ≤ max 1 p.knobs.latGrid) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
-    let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
+    let q := fun r => speakerMissFactor cfg p edges tgt r (win r)
     evalBayesErmScore cfg p q tgt (chooseBayesErm cfg p edges tgt win) ≤
       evalBayesErmScore cfg p q tgt lv :=
-  table_min_le cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt lv hi hmax hs
+  table_min_le cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt lv hi hmax hs
 
 /-- A change in the fraction of blocks between two grid deadlines.
 This can have either sign, even when the second window has more losses. -/
@@ -975,7 +975,7 @@ def decisionTerms [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (prev : List (Fin R × ℝ)) (alt : Fin R → ℝ) : WindowTerms ℝ :=
   let rs := List.finRange R
   let table := fun s : Fin R → AlgSpeakerStats ℝ => rs.map fun r => rawTable p.knobs.latGrid (s r)
-  compareWindow cfg p tgt (rs.map fun r => speakerCombMissProb cfg p edges tgt r (win r))
+  compareWindow cfg p tgt (rs.map fun r => speakerMissFactor cfg p edges tgt r (win r))
     (table win) (table past) (table future)
     (rs.map (chooseLevelsGrid cfg p edges tgt win prev)) (rs.map (chooseBayesErm cfg p edges tgt win))
     (rs.map alt)
@@ -1016,23 +1016,23 @@ theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport popul
     (hmax : 0 < p.knobs.maxLat) (hp : 0 ≤ gridPenalty cfg p)
     {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) (hj : j ≤ max 1 p.knobs.latGrid) :
     let raw := rawTable p.knobs.latGrid st
-    let q := speakerCombMissProb cfg p edges tgt r st
+    let q := speakerMissFactor cfg p edges tgt r st
     let charge := intervalCharge cfg p st.total raw q i j
     gridPenalty cfg p * ((raw.getD i 1 - raw.getD j 1) - (q.getD i 1 - q.getD j 1)) ≤ charge ∧
-      charge ≤ decisionPriorCharge cfg p edges r st := by
+      charge ≤ decisionPriorCharge cfg p edges tgt r st := by
   intro raw q charge
   let w := priorShare p st
   let x := raw.getD i 1 - raw.getD j 1
   let y := q.getD i 1 - q.getD j 1
-  let pred := speakerPredProbAt cfg p edges tgt r st
+  let pred := modelMissFactor cfg p edges tgt r st
   have hw : 0 ≤ w := div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
   have hx : x = observedMiss st i - observedMiss st j := by
     unfold x raw
     rw [rawTable_getD _ _ hi, rawTable_getD _ _ hj]
   have hy : y = (1-w) * x + (pred i - pred j) := by
     unfold y q
-    rw [hx, speakerCombMissProb_getD_eq cfg p edges tgt r st hi,
-      speakerCombMissProb_getD_eq cfg p edges tgt r st hj,
+    rw [hx, speakerMissFactor_getD_eq cfg p edges tgt r st hi,
+      speakerMissFactor_getD_eq cfg p edges tgt r st hj,
       empirical_scale, empirical_scale, add_sub_add_comm, ← mul_sub]
   unfold decisionPriorCharge
   by_cases hb : coldSyncBlocked cfg p edges r st = true
@@ -1040,32 +1040,43 @@ theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport popul
     have hx0 : x = 0 := by
       rw [hx]
       simp [observedMiss, coldSyncBlocked_empty cfg p edges r st hb]
-    have hy0 : y = 0 := by
-      rw [hy, hx0]
-      simp [pred, speakerPredProbAt, hb]
+    let g := max 1 p.knobs.latGrid
+    have mono : Antitone pred := fun _ _ h => modelMissFactor_antitone cfg p edges tgt r st hmax h
+    have he : pred 0 - pred g =
+        blockedMissFactor cfg p tgt (gridPoint g p.knobs.maxLat 0) -
+        blockedMissFactor cfg p tgt (gridPoint g p.knobs.maxLat g) := by
+      simp only [pred, modelMissFactor, g, hb, ↓reduceIte]
     change gridPenalty cfg p * (x-y) ≤ gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ∧
-      gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ≤ 0
-    simp [hx0, hy0]
+      gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ≤ gridPenalty cfg p *
+        (blockedMissFactor cfg p tgt (gridPoint g p.knobs.maxLat 0) -
+          blockedMissFactor cfg p tgt (gridPoint g p.knobs.maxLat g))
+    rw [← he, hy, hx0]
+    constructor <;> apply mul_le_mul_of_nonneg_left _ hp <;> split
+    · next hij => linarith only [mono hij]
+    · simp only [mul_zero, zero_add, le_refl]
+    · rw [mul_zero]; exact sub_nonneg.mpr (mono (Nat.zero_le g))
+    · simp only [mul_zero, zero_add, zero_sub, neg_sub]
+      exact sub_le_sub (mono (Nat.zero_le j)) (mono hi)
   rw [ite_eq_right hb]
   change gridPenalty cfg p * (x-y) ≤ gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ∧
     gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ≤ gridPenalty cfg p * w
   constructor <;> apply mul_le_mul_of_nonneg_left _ hp <;> split
   · next hij =>
-      have h : pred j ≤ pred i := speakerPredProbAt_antitone cfg p edges tgt r st hmax hij
+      have h : pred j ≤ pred i := modelMissFactor_antitone cfg p edges tgt r st hmax hij
       linarith only [hy, h]
   · next hij =>
       have h : x ≤ 0 := hx.trans_le (sub_nonpos.mpr (observed_antitone st (le_of_not_ge hij)))
       linarith only [mul_nonpos_of_nonneg_of_nonpos hw h]
   · exact mul_le_of_le_one_right hw (hx.trans_le ((sub_le_self _ (observed_bounds st j).1).trans
       (observed_bounds st i).2))
-  · have hi0 : 0 ≤ pred i := speakerPredProbAt_nonneg cfg p edges tgt r st i
-    have hjw : pred j ≤ w := speakerPredProbAt_le cfg p edges tgt r st j
+  · have hi0 : 0 ≤ pred i := modelMissFactor_nonneg cfg p edges tgt r st i
+    have hjw : pred j ≤ w := modelMissFactor_le cfg p edges tgt r st j
     linarith only [hy, hi0, hjw]
 
 /-- Compare the applied level vector with any grid alternative on the
 reported blocks, including the chosen sync anchor. The excess is the exact
-hysteresis score increment plus one prior share per nonconstant forecast, priced in
-misses and discontinuities per second. The score excludes playout roughness. -/
+hysteresis increment plus the prior share, reduced on blocked rows to
+the actual range of their timing credit. The score excludes playout roughness. -/
 theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
@@ -1074,7 +1085,7 @@ theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSuppor
     let G := gridPoint g p.knobs.maxLat
     let w := p.weights
     let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
-    let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
+    let q := fun r => speakerMissFactor cfg p edges tgt r (win r)
     let score := evalBayesErmScore cfg p q tgt
     let chosen := chooseLevelsGrid cfg p edges tgt win prev
     let best := chooseBayesErm cfg p edges tgt win
@@ -1083,7 +1094,7 @@ theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSuppor
       ∀ (j : Fin R → ℕ) (a : ℕ), (∀ r, j r ≤ g) → a ≤ g →
         ∑ r, (cost (chosen r) (G m) + pen * observedMiss (win r) (i r)) ≤
           (∑ r, (cost (G (j r)) (G a) + pen * observedMiss (win r) (j r))) +
-          (score chosen - score best) + ∑ r, decisionPriorCharge cfg p edges r (win r) := by
+          (score chosen - score best) + ∑ r, decisionPriorCharge cfg p edges tgt r (win r) := by
   intro g G w pen q score chosen best cost
   obtain ⟨i, hi⟩ := chooseLevelsGrid_grid_mem cfg p edges tgt win prev hs
   obtain ⟨m, hm, heq, _⟩ := evalBayesErmScore_grid_eq cfg p q tgt hi hmax hs
@@ -1097,14 +1108,14 @@ theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSuppor
   have hshift : (∑ r, (x r + pen * observedMiss (win r) (i r))) -
       (∑ r, (y r + pen * observedMiss (win r) (j r))) ≤
       (∑ r, (x r + pen * (q r).getD (i r) 1)) -
-      (∑ r, (y r + pen * (q r).getD (j r) 1)) + ∑ r, decisionPriorCharge cfg p edges r (win r) := by
+      (∑ r, (y r + pen * (q r).getD (j r) 1)) + ∑ r, decisionPriorCharge cfg p edges tgt r (win r) := by
     rw [← Finset.sum_sub_distrib, ← Finset.sum_sub_distrib, ← Finset.sum_add_distrib]
     refine Finset.sum_le_sum fun r _ => ?_
     have h := intervalCharge_bounds cfg p edges tgt r (win r) hmax hp (hi r).2 (hj r)
     have hpen := h.1.trans h.2
     rw [rawTable_getD _ _ (hi r).2, rawTable_getD _ _ (hj r)] at hpen
     change pen * ((observedMiss (win r) (i r) - observedMiss (win r) (j r)) -
-      ((q r).getD (i r) 1 - (q r).getD (j r) 1)) ≤ decisionPriorCharge cfg p edges r (win r) at hpen
+      ((q r).getD (i r) 1 - (q r).getD (j r) 1)) ≤ decisionPriorCharge cfg p edges tgt r (win r) at hpen
     linarith only [hpen]
   rw [← hchosen] at hshift
   exact (sub_le_iff_le_add.mp (hshift.trans (add_le_add
@@ -1116,7 +1127,7 @@ def decisionCharge [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams
     (x y : Fin R → ℝ) : ℝ :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
   ∑ r, intervalCharge cfg p (win r).total (rawTable p.knobs.latGrid (win r))
-    (speakerCombMissProb cfg p edges tgt r (win r)) (idx (x r)) (idx (y r))
+    (speakerMissFactor cfg p edges tgt r (win r)) (idx (x r)) (idx (y r))
 
 /-- Signed change in the relative price of two grid decisions when the
 forecast is replaced by the sender's reports. Use the same interval
@@ -1125,7 +1136,7 @@ def decisionPriorCost [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedPar
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (x y : Fin R → ℝ) : ℝ :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
-  ∑ r, intervalMovement cfg p (speakerCombMissProb cfg p edges tgt r (win r))
+  ∑ r, intervalMovement cfg p (speakerMissFactor cfg p edges tgt r (win r))
     (rawTable p.knobs.latGrid (win r)) (idx (x r)) (idx (y r))
 
 /-- A pathwise comparison on subsequently delivered blocks. Keep the price
@@ -1149,7 +1160,7 @@ theorem decisionTerms_spec [population : WorldPrior ℝ] [TimingSupport populati
       v.reporting = ∑ r, pen * intervalChange (win r) (past r) (i r) (j r) ∧
       v.drift = ∑ r, pen * intervalChange (past r) (future r) (i r) (j r) := by
   let x := chooseLevelsGrid cfg p edges tgt win prev
-  let q := fun r => speakerCombMissProb cfg p edges tgt r (win r)
+  let q := fun r => speakerMissFactor cfg p edges tgt r (win r)
   obtain ⟨i, hi⟩ := chooseLevelsGrid_grid_mem cfg p edges tgt win prev hs
   have h := score_gap_change cfg p tgt (fun r => rawTable p.knobs.latGrid (win r)) q
     x alt hi hj hmax hs
@@ -1369,7 +1380,7 @@ theorem chosen_le [population : WorldPrior ℝ] [TimingSupport population] (cfg 
     (edges : List (H × AlgEdgeEst ℝ)) (t : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) (ht : 0 ≤ p.weights.tracking)
     (hc : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) (hp : 0 ≤ gridPenalty cfg p) :
-    let q := fun r => speakerCombMissProb cfg p edges t r (win r)
+    let q := fun r => speakerMissFactor cfg p edges t r (win r)
     let a := probeRenewal cfg p edges
     (∑ r, chooseLevelsHyst cfg p edges t win [] r) ≤ openingLimit cfg p a t q := by
   intro q a
@@ -1392,10 +1403,10 @@ theorem chosen_le [population : WorldPrior ℝ] [TimingSupport population] (cfg 
     have hsl : 0 < slope := of_decide_eq_true h
     have hq (r k) (hk : k ≤ g) : (q r).getD g 1 ≤ (q r).getD k 1 := by
       dsimp only [q]
-      rw [speakerCombMissProb_getD_eq cfg p edges t r (win r) (le_refl g),
-        speakerCombMissProb_getD_eq cfg p edges t r (win r) hk]
+      rw [speakerMissFactor_getD_eq cfg p edges t r (win r) (le_refl g),
+        speakerMissFactor_getD_eq cfg p edges t r (win r) hk]
       exact add_le_add (speakerEmpProbAt_antitone _ _ hk)
-        (speakerPredProbAt_antitone cfg p edges t r (win r) hm hk)
+        (modelMissFactor_antitone cfg p edges t r (win r) hm hk)
     have hclip := clip_le cfg p a (chooseBayesErm cfg p edges t win) score hm hj
     have hb := clipped_mass cfg p a t q x idx hx hm hs ht hc hp hq j hj hsl.le hclip
     rw [foldl_sum_finRange]

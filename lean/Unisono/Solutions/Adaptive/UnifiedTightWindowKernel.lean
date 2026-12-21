@@ -390,7 +390,7 @@ def openingSlope (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target l
 
 /-- Total seconds of initial fill across all speakers. Beyond a grid
 deadline the only possible reward for increasing delay is the remaining
-decline in predicted miss cost. A constant risk buys no extra delay. -/
+decline in the miss term, including any credit on blocked rows. -/
 def openingLimitAt (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target : K)
     (rows : Fin R → List K) (j : Nat) : K :=
   let g := max 1 p.knobs.latGrid
@@ -424,10 +424,15 @@ def priorCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgSpeakerSt
   let k := max 1 p.knobs.priorBlocks
   sMul pen (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (st.total + k)))
 
-/-- A constant forecast cannot move the ranking of two deadlines. -/
+/-- The blocked row has no reports. Only the range of the timing credit
+can move its ranking, even though its miss risk is constant. -/
 def decisionPriorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : K :=
-  if coldSyncBlocked cfg p edges r st then s0 else priorCharge cfg p st
+    (edges : List (H × AlgEdgeEst K)) (tgt : K) (r : Fin R) (st : AlgSpeakerStats K) : K :=
+  if coldSyncBlocked cfg p edges r st then
+    let g := max 1 p.knobs.latGrid
+    let factor := fun j => blockedMissFactor cfg p tgt (gridPoint g p.knobs.maxLat j)
+    sMul (forecastMissPrice cfg p) (sSub (factor 0) (factor g))
+  else priorCharge cfg p st
 
 /-- Synchronization cost of a delay vector around one common anchor. -/
 def syncAt (p : DerivedParams K) (lv : Fin R → K) (a : K) : K :=
@@ -455,8 +460,8 @@ def floorPrice (p : DerivedParams K) (target raw chosen : K) : K :=
   sMul (sSub chosen raw) (sAdd p.weights.latency
     (sMul p.weights.tracking (sSub (sAdd chosen raw) (sAdd target target))))
 
-/-- Forecast mass delivered between the raw and retained grid deadlines,
-priced once. A fractional increase that reaches no new bin earns nothing. -/
+/-- Reduction in the miss term between grid deadlines. This includes
+timing credit on a blocked row. No new bin earns no reduction. -/
 def retainedDelivery (cfg : AlgConfig H R K) (p : DerivedParams K)
     (row : List K) (raw retained : K) : K :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat

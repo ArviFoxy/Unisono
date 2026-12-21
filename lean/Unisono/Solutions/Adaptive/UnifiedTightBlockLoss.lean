@@ -1081,7 +1081,7 @@ structure OfferReview (R : ℕ) where
 def senderReview [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) (receipts : Fin R → List ℝ) : OfferReview R :=
   let win := decisionStats p s t
-  let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)
+  let q := fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)
   let score := evalBayesErmScore cfg p q t.lastTarget
   let renewal := probeRenewal cfg p t.edges
   let best := chooseBayesErm cfg p t.edges t.lastTarget win
@@ -1230,7 +1230,7 @@ theorem senderReview_waiting_balance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) 
     (s t : AlgState H R ℝ) (reported past receipts : Fin R → List ℝ)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
     let m := senderReview cfg p s t receipts
-    let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r)
+    let q := fun r => speakerMissFactor cfg p t.edges t.lastTarget r (decisionStats p s t r)
     let x := projectOffer cfg p s.levels m.best
     let z := x ⊔ chooseReachable cfg p s.levels receipts t.lastTarget
     let D := evalBayesErmScore cfg p receipts t.lastTarget
@@ -1267,7 +1267,7 @@ theorem senderReview_joint_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
     let m := senderReview cfg p s t receipts
     m.loss.forecastCeiling ≤ m.joint ∧ m.joint ≤ m.waiting.bound := by
   intro m
-  let q := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r)
+  let q := fun r => speakerMissFactor cfg p t.edges t.lastTarget r (decisionStats p s t r)
   let x := projectOffer cfg p s.levels m.best
   obtain ⟨_,hb⟩ := senderReview_best_grid cfg p s t receipts hs
   have hx : x ∈ gridCommands p R := projectOffer_grid_mem cfg p s.levels m.best hb
@@ -1561,7 +1561,7 @@ def senderOfferExcess [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedPar
     (s t : AlgState H R ℝ) : ℝ :=
   let win := decisionStats p s t
   let score := evalBayesErmScore cfg p
-    (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+    (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)) t.lastTarget
   let renewal := probeRenewal cfg p t.edges
   let best := chooseBayesErm cfg p t.edges t.lastTarget win
   let base := chooseLevelsHystBase cfg p t.edges t.lastTarget win s.levels
@@ -1600,7 +1600,7 @@ theorem sender_future_gap_le_cap [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo 
     let t := senderAt dep la c kn w (n+1)
     let win := decisionStats p s t
     let score := evalBayesErmScore cfg p
-      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+      (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)) t.lastTarget
     let best := chooseBayesErm cfg p t.edges t.lastTarget win
     let base := chooseLevelsHystBase cfg p t.edges t.lastTarget win s.levels
     let renewal := probeRenewal cfg p t.edges

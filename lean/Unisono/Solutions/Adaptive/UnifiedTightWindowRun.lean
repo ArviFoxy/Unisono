@@ -204,7 +204,7 @@ theorem sender_first_cap_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) 
     let win := decisionStats p s t
     let best := chooseBayesErm cfg p t.edges t.lastTarget win
     let score := evalBayesErmScore cfg p
-      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+      (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)) t.lastTarget
     let price := min (c.missed * dep.rate / kn.ermRoundDur)
       (max ((c.latency + c.tracking * carryReference kn.maxLat) / 2)
         (max (c.missed * dep.rate * kn.speedBound / kn.maxLat)
@@ -229,7 +229,7 @@ endpoint states. No physical delivery information is used. -/
 def senderOpeningLimit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (s t : AlgState H R ℝ) : ℝ :=
   openingLimit cfg p (probeRenewal cfg p t.edges) t.lastTarget
-    (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (decisionStats p s t r))
+    (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (decisionStats p s t r))
 
 /-- Total initial delay chosen by the running sender. This bounds the nominal
 fill even if no receiver successfully plays a sample. -/
@@ -359,7 +359,7 @@ def storedTerms [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   let win := decisionStats p s t
   let table := fun xs : Fin R → AlgSpeakerStats ℝ => rs.map fun r => rawTable p.knobs.latGrid (xs r)
   compareWindow cfg p t.lastTarget
-    (rs.map fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r))
+    (rs.map fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r))
     (table win) (table past) (table future)
     (rs.map (storedGrid p t))
     (rs.map (chooseBayesErm cfg p t.edges t.lastTarget win)) (rs.map alt)
@@ -430,7 +430,7 @@ The first command can instead spend its amortized filling cost. -/
 def baseSwitchAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
-  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
   let best := chooseBayesErm cfg p edges tgt win
   let renewal := probeRenewal cfg p edges
   switchBudget prev.isEmpty (initialPrice cfg p renewal prev best) (jumpThreshold cfg p prev best)
@@ -477,7 +477,7 @@ private theorem base_price_spec [WorldPrior ℝ] (dep : Deployment H R) (la : �
     let raw := chooseLevelsHystBase cfg p edges tgt win prev
     let renewal := probeRenewal cfg p edges
     let best := chooseBayesErm cfg p edges tgt win
-    let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
     decisionHoldCharge cfg p edges tgt win prev = baseSwitchAllowance cfg p edges tgt win prev ∧
       largeStepPrice cfg p renewal prev raw + paidRetention cfg p prev raw ≤
         proposalPrice cfg p renewal prev best raw score := by
@@ -539,7 +539,7 @@ private theorem base_price_spec [WorldPrior ℝ] (dep : Deployment H R) (la : �
 def refinementCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
-  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
   (refineLevels cfg p (probeRenewal cfg p edges) prev (chooseBayesErm cfg p edges tgt win)
     (chooseLevelsHystBase cfg p edges tgt win prev) score).2
 
@@ -548,7 +548,7 @@ this leaves just the forecast cost of selecting a shorter deadline. -/
 def netHoldCharge [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
-  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
   let renewal := probeRenewal cfg p edges
   let base := chooseLevelsHystBase cfg p edges tgt win prev
   decisionHoldCharge cfg p edges tgt win prev -
@@ -565,7 +565,7 @@ def switchAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParam
 theorem chooseLevelsHystRaw_score_le_net [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
-    let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
     score (chooseLevelsHystRaw cfg p edges tgt win prev) ≤
       score (chooseBayesErm cfg p edges tgt win) + netHoldCharge cfg p edges tgt win prev := by
   intro score
@@ -700,7 +700,7 @@ theorem chooseLevelsHystRaw_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (
     let renewal := probeRenewal cfg p edges
     let best := chooseBayesErm cfg p edges tgt win
     let base := chooseLevelsHystBase cfg p edges tgt win prev
-    let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
     let credit := refinementCredit cfg p edges tgt win prev
     let fee := proposalPrice cfg p renewal prev best base score
     let low := minimumOffer cfg p renewal prev best base score
@@ -730,7 +730,7 @@ theorem chooseLevelsHystRaw_price_le_cap [WorldPrior ℝ] (dep : Deployment H R)
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
     let renewal := probeRenewal cfg p edges
     let best := chooseBayesErm cfg p edges tgt win
-    let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
     ∀ j ≤ max 1 p.knobs.latGrid, score raw +
       (largeStepPrice cfg p renewal prev raw + paidRetention cfg p prev raw) ≤
       capCost cfg p renewal prev best score j := by
@@ -756,7 +756,7 @@ theorem hold_add_largeStep_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+
       switchAllowance cfg p edges tgt win prev := by
   intro cfg p raw renewal
   let base := chooseLevelsHystBase cfg p edges tgt win prev
-  let score := evalBayesErmScore cfg p (fun r => speakerCombMissProb cfg p edges tgt r (win r)) tgt
+  let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
   let best := chooseBayesErm cfg p edges tgt win
   obtain ⟨hb, hp⟩ := base_price_spec dep la c hk edges tgt win prev
   have hr : score raw + (largeStepPrice cfg p renewal prev raw + paidRetention cfg p prev raw) +
@@ -777,7 +777,7 @@ def senderHysteresisCap [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedP
     (s t : AlgState H R ℝ) : ℝ :=
   let win := decisionStats p s t
   let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget win s.levels
-  let forecast := fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)
+  let forecast := fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)
   netHoldCharge cfg p t.edges t.lastTarget win s.levels +
     ((∑ r, (floorPrice p t.lastTarget (raw r) (storedGrid p t r) -
       retainedDelivery cfg p (forecast r) (raw r) (storedGrid p t r))) +
@@ -791,7 +791,7 @@ def senderCapExcess [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParam
   let best := chooseBayesErm cfg p t.edges t.lastTarget win
   let renewal := probeRenewal cfg p t.edges
   let score := evalBayesErmScore cfg p
-    (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+    (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)) t.lastTarget
   let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget win s.levels
   capCost cfg p renewal s.levels best score (min k (max 1 p.knobs.latGrid)) - score best -
     paidRetention cfg p s.levels raw
@@ -809,7 +809,7 @@ private theorem storedTerms_hysteresis_fee_le [population : WorldPrior ℝ] [Tim
     let t := senderAt dep la c kn w (n+1)
     let win := decisionStats p s t
     let score := evalBayesErmScore cfg p
-      (fun r => speakerCombMissProb cfg p t.edges t.lastTarget r (win r)) t.lastTarget
+      (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)) t.lastTarget
     committed s t = true →
     score (chooseLevelsHystRaw cfg p t.edges t.lastTarget win s.levels) + fee ≤
       score (chooseBayesErm cfg p t.edges t.lastTarget win) + excess →

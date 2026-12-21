@@ -1186,8 +1186,8 @@ theorem chooseLevelsHyst_sync_le_of_max [WorldPrior ℝ] [DecidableEq H] (cfg : 
     (hmp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
     (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
     (hpred_anti : ∀ r (j₁ j₂ : ℕ), j₁ ≤ j₂ → j₂ ≤ max 1 p.knobs.latGrid →
-      speakerPredProbAt cfg p edges tgtLat r (winStats r) j₂
-        ≤ speakerPredProbAt cfg p edges tgtLat r (winStats r) j₁) :
+      modelMissFactor cfg p edges tgtLat r (winStats r) j₂
+        ≤ modelMissFactor cfg p edges tgtLat r (winStats r) j₁) :
     let kn := p.knobs
     let w := p.weights
     let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
@@ -1199,7 +1199,7 @@ theorem chooseLevelsHyst_sync_le_of_max [WorldPrior ℝ] [DecidableEq H] (cfg : 
   let gN := max 1 kn.latGrid
   set blkRate := cfg.rate / (cfg.capBlock : ℝ)
   set missPen := w.missed * cfg.rate + w.discontinuities * blkRate
-  set probTab : Fin R → List ℝ := fun r => speakerCombMissProb cfg p edges tgtLat r (winStats r)
+  set probTab : Fin R → List ℝ := fun r => speakerMissFactor cfg p edges tgtLat r (winStats r)
   set Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
   obtain ⟨jRaw, hjRaw⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws
   obtain ⟨mRaw, _, heq_raw, _⟩ :=
@@ -1243,8 +1243,8 @@ theorem chooseLevelsHyst_sync_le_of_max [WorldPrior ℝ] [DecidableEq H] (cfg : 
     have hLmax_b := hgp_bounds jMax hjMax_le
     have hprob_le : (probTab r).getD jMax 1 ≤ (probTab r).getD (jRaw r) 1 := by
       dsimp only [probTab]
-      rw [speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
-        speakerCombMissProb_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
+      rw [speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
+        speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
       exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (hjMax_ge r))
         (hpred_anti r (jRaw r) jMax (hjMax_ge r) hjMax_le)
     have hmp_le : missPen * (probTab r).getD jMax 1 ≤ missPen * (probTab r).getD (jRaw r) 1 :=
@@ -2101,7 +2101,7 @@ theorem chooseLevelsHystBase_smooth_or_jump [WorldPrior ℝ] (cfg : AlgConfig H 
         (gridFloorIdx gN kn.maxLat (sMax s0 (sMin (assocGet prevLevels r s0) kn.maxLat)))
     let Lch := chooseLevelsHystBase cfg p edges tgtLat winStats prevLevels
     let probTab : Fin R → List ℝ := fun r =>
-      speakerCombMissProb cfg p edges tgtLat r (winStats r)
+      speakerMissFactor cfg p edges tgtLat r (winStats r)
     let smoothGate := sMul (sQ 1 2) (sMul kn.lqrGateFrac p.syncErrGate)
     let jumpThresh := jumpThreshold cfg p prevLevels Lnew
     (∀ r : Fin R, |Lch r - Lold r| ≤ smoothGate)

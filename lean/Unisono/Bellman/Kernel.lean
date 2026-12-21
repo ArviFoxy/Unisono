@@ -146,12 +146,6 @@ def holdBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let renewal := sMax s0 (renewalShare p.knobs.ermRoundDur)
   sMax (capPrice cfg p renewal [] top) (sMax s0 (jumpThreshold cfg p [] top))
 
-/-- The sender's forecast charges a missed sample at every slot and
-one interruption per missed block. Actual silence has no interruptions. -/
-def forecastMissPrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  sAdd (sMul p.weights.missed cfg.rate)
-    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
-
 /-- When each proposed level serves once as the common alternative,
 latency and tracking cancel in the average. Only one ordering of each
 distinct pair can raise the miss forecast. -/

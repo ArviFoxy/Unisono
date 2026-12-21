@@ -750,15 +750,61 @@ defines `unifiedTightSolution` from the
 [shared host step](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean).
 The controller has access to local observations and the public deployment
 contract. Its delivery forecast uses the public population law and estimates link
-conditions from local observations. [`speakerPredProbAt_antitone`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
-proves that increasing the deadline cannot increase predicted lateness,
-including when the retry limit is zero. The synchronization spread proof
-uses this result directly. Forecast accuracy remains a separate question.
+conditions from local observations. [`modelMissFactor_antitone`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
+proves that increasing the deadline cannot increase the model contribution
+to the miss term, including when the retry limit is zero. The synchronization
+spread proof uses this result directly. Forecast accuracy remains a separate
+question.
 
 [`unifiedTightSolution_unifiedCompared`](../lean/Unisono/Solutions/Adaptive/UnifiedTightMeasurable.lean)
 checks admissibility under the supplied law. The missed-audio comparison
 uses bounds on the mute and discontinuity rates inside the RTT gate.
 Those rate bounds remain obligations for a complete cost estimate.
+
+#### Pricing a predicted miss
+
+At deadline L, let q be the sender's miss forecast, M the cost of
+one miss per slot plus one interruption per block, and T the timing cost
+`latency × L + tracking × (L − target)²`. Charging timing only on
+predicted delivery gives `(1 − q) T + M q`. Keep the same sync anchor
+and interruption price in both comparisons.
+
+[`deliveryOffer_price`](../lean/Unisono/Bellman/Coordination.lean) writes the
+sender's score as this delivery-weighted price plus an excess D, with
+`0 ≤ D ≤ q T` for nonnegative prices. There are two cases.
+
+* Normally D equals `q T`. Timing is charged at every proposed deadline.
+* With no reports from a remote receiver and half its minimum observed
+  RTT above the sync budget, q is one at every deadline. Here D equals
+  `max(tracking × max(0, target − L)², T − M)`. With zero tracking
+  weight and T at most M, the whole row costs M before synchronization.
+  The price cannot veto a longer wait for another receiver in that range.
+  The unchanged risk forecast says nothing about future admission.
+
+The [blocked-row identity](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
+also covers M equal to zero. The coefficient multiplying M stays between
+zero and one and decreases weakly with L. In the
+[window comparison](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean),
+the blocked row now pays for the full variation of its timing credit
+between the grid endpoints. A constant miss forecast alone no longer
+justifies a zero allowance.
+
+For any alternative grid vector B and anchor, let C sum the delivery-weighted
+prices and synchronization costs over speakers. Let D sum the excesses.
+For the actual proposal A before limiting downward moves,
+[`raw_deliveryOffer_le`](../lean/Unisono/Bellman/Coordination.lean) proves
+
+```text
+C(A) − C(B) ≤ D(B) − D(A) + decisionHoldCharge
+```
+
+The native window report evaluates the common-deadline comparison before
+holding or limiting a schedule. It checks the gain against the difference
+in excess timing. Forecast error, realized future arrivals, and playback
+costs remain separate. This local inequality alone gives no improvement
+to the unconditional long-run guarantee.
+
+#### Native evaluation
 
 The [native evaluator](../lean/UnifiedEval.lean) instantiates computational
 kernels with `Float`. Proofs use real arithmetic. The evaluator uses one
@@ -1004,8 +1050,8 @@ the price of keeping the old schedule. It is the larger of the opening
 price and the nonnegative jump price for increasing every command from
 zero to L, including the reserve for future rounds.
 
-First, raising all commands to their maximum can only decrease forecast
-misses. With a nonnegative target, the increase in latency and tracking
+First, raising all commands to their maximum can only decrease the
+miss term. With a nonnegative target, the increase in latency and tracking
 prices is at most b times the norm of the deviations from the sync
 anchor. For a sync charge x² this gives x² ≤ bx/√s + H. Completing
 the square gives x ≤ t + √(t² + H).
@@ -1013,8 +1059,8 @@ the square gives x ≤ t + √(t² + H).
 Second, give each speaker's raw deadline to the whole group in turn
 and average the costs. The latency and tracking terms cancel because
 every deadline occurs equally often. For each unordered pair, only the
-speaker assigned an earlier deadline can pay extra for missed audio.
-The increase in its forecast probability is at most one. This gives
+speaker assigned an earlier deadline can pay a larger miss term.
+The increase in its miss coefficient is at most one. This gives
 the independent bound x² ≤ (R − 1) M/2 + H where M is the sender's
 forecast price at miss probability one. The price includes one
 interruption per missed block. Actual uninterrupted silence incurs
