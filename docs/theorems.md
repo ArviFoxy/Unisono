@@ -300,6 +300,31 @@ also rejects round trips longer than twice the latency limit. It
 compares half the stored round trip **plus** the magnitude of its
 extrapolation against the admission budget.
 
+For R speakers the [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+prices one speaker's squared offset at
+`a = c.tracking + c.sync × (R − 1)/R`. With positive missed-audio price,
+`tightParams_syncBudget_iff` characterizes the largest admissible radius
+by the two inequalities
+
+```text
+radius ≤ maxLat
+syncRisk × a × radius² ≤ c.missed × rate
+```
+
+The nonnegative multiplier `syncRisk` is a controller input. At one
+the decision prices the full squared radius. A smaller multiplier
+allows more uncertainty before muting. At zero, or with zero
+missed-audio price, only the latency cap limits this radius. The
+separate freshness and schedule checks still apply.
+
+The evaluator exposes this input as `--sync-risk NUM DEN`. For
+reproducibility its benchmark keeps the former price of a unit log-odds
+spread, `4 × splitVarianceCap(1)`. The factor four converts a price per
+squared round trip to a price per squared half trip. This choice is
+independent of the supplied population. The timing proof uses the
+full admitted radius even when the multiplier is below one. The
+threshold alone gives no guarantee of future playback.
+
 The [probe proof](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean)
 keeps two one-sided offset constraints, one at each selected timestamp.
 The forward and return minima can occur on different probes. Each
@@ -418,7 +443,8 @@ of the two truncated marginal moments. Both cases also use the cap `b²`.
 The [directional split](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean)
 shares the host and route draws with the delay. The spread is
 `splitCap × sigmoid(Y)`, where `Y` has its own intercept, slope, route
-coefficient and residual spread. The proof uses the moments of the
+coefficient and residual spread. The cap is a positive standard deviation
+in log odds. It may exceed one. The proof uses the moments of the
 admitted delay and of `1 + exp(Y)/2` without assuming independence.
 [`longRun_playedStaticSync_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncAdmission.lean)
 bounds the static contribution on played frames under the supplied
@@ -571,13 +597,34 @@ transmission only.
 
 For at least one speaker, [silence](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean)
 costs between `c.missed × rate × exp(−κ)` and `c.missed × rate × exp(κ)`
-under the supplied law. The [clock-shift calculation](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean)
+under the supplied law.
+
+### Clock-shift information
+
+The [clock-shift calculation](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean)
 uses `δ / σ` for a physical startup shift of `δ` seconds. Each device
 contributes `δ² / (8σ²)` to `gaugeLaplacianInfo`. A shift changes the
 integer labels of host and link regimes. Each host, device and link
 selects the same marks at the shifted observation time. This preserves
 the distribution parameters in the proof, including signed couplings
-and the retry limit. The per-sample and long-run asymmetry bounds apply
+and the retry limit. For a path with log-odds spread ν, put v = ν².
+The link term in `gaugeLaplacianInfo` multiplies the squared shift
+in the directional share by the following coefficient.
+
+```text
+M₀ = 6 + 8 exp(v/2) + 2 exp(2v)
+M₂ = 6 + 8 (1 + v) exp(v/2) + 2 (1 + 4v) exp(2v)
+splitShiftInfoK(ν) = (M₂/v + M₀)/4
+```
+
+The two moments come from integrating the squared reciprocal derivative
+of the logistic function against the Gaussian innovation, first alone
+and then multiplied by the squared innovation. The evaluator prints
+the value at the supplied upper endpoint for scale. A smaller spread
+can have a larger coefficient. Lean evaluates it inside the integral
+at the actual spread of each link.
+
+The per-sample and long-run asymmetry bounds apply
 to any supported law. The long-run comparison requires measurable accrued
 cost and a competitor satisfying the step bound. Its cost can overlap
 the receiver and arrival terms.

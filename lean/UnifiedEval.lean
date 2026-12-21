@@ -4309,8 +4309,9 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
       edges := [(1,⟨0,slope,0,rtt⟩)], levels := old }
     (syncInfoFor p st 1 age).ready
-  check (close p.syncBudget 2 && accepts 4 0 0 && !accepts 4.1 0 0 &&
-    !accepts 4 p.syncSlopeCap 1 && !accepts 4 (-p.syncSlopeCap) 1 &&
+  let limit := 2 * p.syncBudget
+  check (close p.syncBudget kn.maxLat && accepts limit 0 0 && !accepts (limit + 1) 0 0 &&
+    !accepts limit p.syncSlopeCap 1 && !accepts limit (-p.syncSlopeCap) 1 &&
     !accepts 0 0 (p.fenceAge+1)) "uncertainty budget, extrapolation and freshness"
   -- At zero slope the admission test can bind before the age test
   -- or vice versa. Move each limit independently to detect double charging.
@@ -4769,12 +4770,17 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "offline speakers have a bounded wait and unrelated hosts never delay startup"
   testClockTerms cfg p old check close
   let scaled := deriveParams cfg 2 { costs with tracking := 3 * cfg.rate } kn
-  check (close (3.5 * splitVarianceCap (1 : Float) * square (2 * scaled.syncBudget)) 1 &&
-    close scaled.syncErrGate 0.25) "price tracking and one unordered sync pair"
+  let fullRisk := deriveParams cfg 2 scaled.weights {kn with syncRisk := 1}
+  check (close (3.5 * kn.syncRisk * square scaled.syncBudget) 1 &&
+    close (3.5 * square fullRisk.syncBudget) 1 &&
+    3.5 * square scaled.syncBudget > 1 &&
+    close scaled.syncErrGate 0.25 && scaled.syncErrGate == fullRisk.syncErrGate)
+    "risk must scale admission for tracking and sync without discounting the actuator error"
   testStaticCharge check close
-  check (close (admissionRadius 1 cfg.rate kn.maxLat costs) kn.maxLat &&
-    close (admissionRadius 2 cfg.rate kn.maxLat { costs with missed := 0 }) kn.maxLat &&
-    close (admissionRadius 2 cfg.rate kn.maxLat { costs with sync := 0 }) kn.maxLat)
+  check (close (admissionRadius 1 cfg.rate kn.maxLat kn.syncRisk costs) kn.maxLat &&
+    close (admissionRadius 2 cfg.rate kn.maxLat 0 costs) kn.maxLat &&
+    close (admissionRadius 2 cfg.rate kn.maxLat kn.syncRisk { costs with missed := 0 }) kn.maxLat &&
+    close (admissionRadius 2 cfg.rate kn.maxLat kn.syncRisk { costs with sync := 0 }) kn.maxLat)
     "zero static price or zero miss price uses the finite latency cap"
   let bMax := baseRttCeiling scaled.syncBudget kn.maxReplyLag
   let k : Float := maxClockLogRateK
@@ -5240,6 +5246,10 @@ structure Options where
   staticRuns : Nat := 0
   staticTilt : Option Int := none
   netTilt : Int := 0
+  -- Replay the former unit-spread price. Its coefficient of RTT²
+  -- becomes four times as large when expressed per squared half RTT.
+  -- This benchmark setting is independent of the supplied population.
+  syncRisk : Float := 4 * splitVarianceCap (1 : Float)
   -- Preserve the historical split for the default numerical probes.
   jitterShare : Float := 1/4
   -- Historical regression window, shared by the evaluator and the controller.
@@ -5254,6 +5264,13 @@ def parseOptions (o : Options) : List String → Except String Options
   | "--limits-only" :: xs => parseOptions { o with windows := true, limitsOnly := true } xs
   | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
+  | "--sync-risk" :: num :: den :: xs =>
+    match num.toNat?, den.toNat? with
+    | some a, some b =>
+      if b == 0 || !a.toFloat.isFinite || !b.toFloat.isFinite then
+        .error "Expected a finite nonnegative numerator and finite positive denominator"
+      else parseOptions {o with syncRisk := a.toFloat / b.toFloat} xs
+    | _, _ => .error "Use --sync-risk NUM DEN with natural numbers"
   | "--jitter-share" :: num :: den :: xs =>
     match num.toNat?, den.toNat? with
     | some a, some b =>
@@ -5846,6 +5863,10 @@ private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
     throw (IO.userError "Invalid NIC moments at the propagation gate")
   IO.println (s!"{label} gated NIC half round trip per remote, mean cap µs {fmtF (1e6*nicMean) 7} " ++
     s!"second moment cap ms² {fmtF (1e6*nicSq) 9}")
+  let info := splitShiftInfoK population.splitCap
+  let infoText := if info.isFinite then fmtTail info 9 else "outside Float range"
+  IO.println (s!"{label} split shift coefficient at log-odds spread endpoint " ++
+    s!"{fmtF population.splitCap 7}: {infoText} (point evaluation)")
   let staticSq := staticOffsetSqUpper pi b o.cdfPairs
   let factor : Float := staticSyncFactor cfg.sender cfg.host
   let staticCap := factor * staticSq
@@ -6875,6 +6896,21 @@ private def testQueueLoads (fixture : Lean.Json) : IO Unit := do
       (stormLossMean1K b - 4).abs < 1e-12 && (stormLossMean2K b - 16).abs < 1e-12 do
     throw (IO.userError "Queue loads or the two burst-loss spreads ignored the supplied law")
 
+private def testSplitScale (fixture : Lean.Json) : IO Unit := do
+  for bad in [(0 : Int), -1] do
+    if (decodePrior (fixture.setObjVal! "splitCap" (Lean.toJson bad))).toOption.isSome then
+      throw (IO.userError "A nonpositive log-odds spread was accepted")
+  let p ← IO.ofExcept (decodePrior (fixture.setObjVal! "splitCap" (Lean.toJson (4 : Float))))
+  let _p : WorldPrior Float := {p with split := ⟨0,0,1⟩}
+  let spread := splitSpreadK (0 : Float) 0 0
+  let share := sigmoidK spread
+  let unitInfo := 3 + 6 * Float.exp 0.5 + 3 * Float.exp 2
+  unless spread == 2 && 0.5 < share && share < 1 &&
+      (share + sigmoidK (-spread) - 1).abs < 1e-12 &&
+      (splitShiftInfoK (1 : Float) - unitInfo).abs < 1e-12 &&
+      splitShiftInfoK spread > unitInfo do
+    throw (IO.userError "Directional log odds were clipped or priced as a probability")
+
 private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
   -- Tilted median of either endpoint. Exactly half its squared mass
   -- clears this cutoff. For decreasing delay one cannot multiply by
@@ -6940,6 +6976,7 @@ private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
 private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let fixture ← IO.ofExcept replayPrior
   testQueueLoads fixture
+  testSplitScale fixture
   let wide := UInt64.size.toFloat
   unless fmtF wide 12 == toString UInt64.size && fmtF (-wide) 6 == "-" ++ toString UInt64.size do
     throw (IO.userError "Large finite moments and costs must survive fixed-point overflow")
@@ -7194,12 +7231,13 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
+    IO.println "--sync-risk NUM DEN multiplies the squared uncertainty price at admission (default historical benchmark)."
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
     IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
@@ -7237,7 +7275,7 @@ def main (args : List String) : IO Unit := do
   let groupSize := 8
   let o ← IO.ofExcept (parseOptions {} (if args == ["--self-test"] then [] else args))
   let tkn : TightKnobs Float :=
-    { maxLat := 2.0, syncWin := 15.0, syncUpdatePeriod := 1.0, maxReplyLag := 0.5
+    { maxLat := 2.0, syncWin := 15.0, syncRisk := o.syncRisk, syncUpdatePeriod := 1.0, maxReplyLag := 0.5
       ctrlMsgsCap := 22, devWinHalf := o.devWinHalf, devClampTol := 0.025
       ermRoundDur := 10.0, ermWindow := 2, latGrid := 100
       priorBlocks := groupSize, bayesMargin := 0.35, bayesShrink := 0.9, bayesRttWeight := 0.55
@@ -7268,6 +7306,11 @@ def main (args : List String) : IO Unit := do
     let single ← IO.ofExcept (parseOptions {} ["--dev-win-half", "0"])
     unless single.devWinHalf == 0 && (parseOptions {} ["--dev-win-half", "-1"]).toOption.isNone do
       throw (IO.userError "Device window half-width must be a natural number")
+    let risk ← IO.ofExcept (parseOptions {} ["--sync-risk", "3", "2"])
+    unless risk.syncRisk == 3/2 &&
+        (parseOptions {} ["--sync-risk", "1", "0"]).toOption.isNone &&
+        (parseOptions {} ["--sync-risk", "-1", "1"]).toOption.isNone do
+      throw (IO.userError "Sync risk must be a nonnegative multiplier with positive denominator")
     let share ← IO.ofExcept (parseOptions {} ["--jitter-share", "3", "8"])
     unless share.jitterShare == 3/8 &&
         (parseOptions {} ["--jitter-share", "1", "0"]).toOption.isNone &&
@@ -7279,6 +7322,7 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "Use --static-tilt with positive --static-runs")
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
+  IO.println s!"Controller sync risk multiplier {fmtF tkn.syncRisk 12}"
   if replayReports then
     IO.println "Prior: unmeasured historical inputs selected explicitly for replay."
   else if o.limitsOnly then

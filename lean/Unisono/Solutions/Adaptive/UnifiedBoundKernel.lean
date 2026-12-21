@@ -712,8 +712,7 @@ def disruptionRates (rate : K) (block : Nat) : K × K × K :=
   disruptionRatesAt queueModulationRatio rate block
 
 /-- For a standard Gaussian split innovation, integrate the envelope
-(1 - exp (-(spread * x / 2)^2)) / 4 of the squared logistic displacement.
-The controller uses the unit spread envelope without any link parameters. -/
+(1 - exp (-(spread * x / 2)^2)) / 4 of the squared logistic displacement. -/
 def splitVarianceCap (spread : K) : K :=
   let halfSq := sDiv (sMul spread spread) (sQ 2 1)
   sDiv (sSub s1 (sDiv s1 (AlgScalar.sqrt (sAdd s1 halfSq)))) (sQ 4 1)

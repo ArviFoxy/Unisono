@@ -548,11 +548,14 @@ theorem extractRegular (θ : HyperSpace H R) (ω : DynSpace H R) :
 
 /-- Domain of physical distributions and the inputs used in the causality proofs. -/
 class TimingSupport (p : WorldPrior ℝ) : Prop where
-  split : p.splitCap ∈ Set.Ioc (0 : ℝ) 1
   nic : 0 < p.nicShare
   beacon : 0 < p.beaconCap
   positive : ∀ x ∈ p.positiveInputs, 0 < x
   fractions : ∀ x ∈ p.fractions, x ∈ Set.Ioo (0 : ℝ) 1
+
+theorem TimingSupport.split_pos {p : WorldPrior ℝ} (h : TimingSupport p) :
+    0 < p.splitCap :=
+  h.positive _ (by simp [WorldPrior.positiveInputs])
 
 -- Several different probability laws on the same real scalars can be supplied.
 -- A global instance here would silently fix a population for every theorem.
@@ -642,13 +645,14 @@ def splitSpread [DecidableEq H] (i j : H) : ℝ :=
 theorem splitSpread_pos [support : TimingSupport prior] [DecidableEq H] {i j : H} (hij : i ≠ j) :
     0 < splitSpread θ i j := by
   rw [splitSpread, dite_eq_right hij]
-  exact mul_pos support.split.1 (sigmoid_pos _)
+  exact mul_pos support.split_pos (sigmoid_pos _)
 
-theorem splitSpread_lt_one [support : TimingSupport prior] [DecidableEq H] (i j : H) : splitSpread θ i j < 1 := by
+theorem splitSpread_lt_cap [support : TimingSupport prior] [DecidableEq H] (i j : H) :
+    splitSpread θ i j < prior.splitCap := by
   unfold splitSpread
   split_ifs
-  · exact zero_lt_one
-  · exact lt_of_lt_of_le (mul_lt_of_lt_one_right support.split.1 (sigmoid_lt_one _)) support.split.2
+  · exact support.split_pos
+  · exact mul_lt_of_lt_one_right support.split_pos (sigmoid_lt_one _)
 
 /-- Latent directional split `s_{0,ij} ∈ (0, 1)` of pair `{i, j}`, satisfying
 `baseSplit i j + baseSplit j i = 1` identically. -/

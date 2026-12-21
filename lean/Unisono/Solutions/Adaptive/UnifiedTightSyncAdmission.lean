@@ -565,7 +565,7 @@ theorem splitCredit_pos_iff {b : ℝ} (hb : 0 < b) (pairs : ℕ) :
         1 - centralCdfUpper Real.pi (-(rttPrivateLoad / Real.sqrt 2)) pairs := by
   rw [splitCredit_eq, admittedRttMeanLower_eq hb, rttZ_real]
   have hm := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
-  have hp := splitCreditSlope_pos support.split.1
+  have hp := splitCreditSlope_pos support.split_pos
   have hd := adjustedSplitBudget_pos b pairs
   by_cases h : centralCdfUpper Real.pi
       (Real.sqrt rttLogVariance - Real.log (b / pop.rtt.median) / Real.sqrt rttLogVariance) pairs <

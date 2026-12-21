@@ -1954,58 +1954,59 @@ theorem splitVarianceCap_real (a : ℝ) :
       show (sQ 4 1 : ℝ) = 4 by change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4; norm_num]
   rfl
 
-private theorem splitVarianceCap_one_pos : 0 < splitVarianceCap (1 : ℝ) := by
-  rw [splitVarianceCap_real]
-  have h : 1 < Real.sqrt (1 + 1 * 1 / 2) := (Real.lt_sqrt zero_le_one).mpr (by norm_num)
-  exact div_pos (sub_pos.mpr ((div_lt_one (by linarith only [h])).mpr h)) (by norm_num)
-
-private theorem admissionRadius_real (R : ℕ) (rate maxLat : ℝ) (w : EvalWeights ℝ) :
-    admissionRadius R rate maxLat w =
-      if 0 < staticPrice R w ∧ 0 < w.missed then
-        min maxLat (Real.sqrt (w.missed * rate / (staticPrice R w * splitVarianceCap 1)) / 2)
+private theorem admissionRadius_real (R : ℕ) (rate maxLat risk : ℝ) (w : EvalWeights ℝ) :
+    admissionRadius R rate maxLat risk w =
+      if 0 < risk * staticPrice R w ∧ 0 < w.missed then
+        min maxLat (Real.sqrt (w.missed * rate / (risk * staticPrice R w)))
       else maxLat := by
   unfold admissionRadius
   have lt (a : ℝ) : AlgScalar.lt s0 a = true ↔ 0 < a :=
     ⟨fun h => of_decide_eq_true h, fun h => decide_eq_true h⟩
   simp only [Bool.and_eq_true, lt]
-  rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num]
   rfl
 
 omit [DecidableEq H] in
 theorem tightParams_syncBudget_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :
     0 < (tightParamsOfDeployment dep lookahead c knobs).syncBudget := by
-  change 0 < admissionRadius R dep.rate knobs.maxLat (EvalWeights.ofWeights c)
+  change 0 < admissionRadius R dep.rate knobs.maxLat knobs.syncRisk (EvalWeights.ofWeights c)
   rw [admissionRadius_real]
   split
   · next h =>
-      exact lt_min hk.maxLat_pos (div_pos (Real.sqrt_pos.mpr
-        (div_pos (mul_pos h.2 dep.rate_pos) (mul_pos h.1 splitVarianceCap_one_pos))) (by norm_num))
+      exact lt_min hk.maxLat_pos (Real.sqrt_pos.mpr (div_pos (mul_pos h.2 dep.rate_pos) h.1))
   · exact hk.maxLat_pos
 
 omit [DecidableEq H] in
-/-- The static price of the admitted RTT proxy is at most the price of
-losing one stream. Actual propagation is bounded using the prior separately. -/
-theorem tightParams_syncBudget_rms_sq_mul_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (hcm : 0 < c.missed) :
-    staticPrice R (EvalWeights.ofWeights c) * splitVarianceCap (1 : ℝ) *
-      (2 * (tightParamsOfDeployment dep lookahead c knobs).syncBudget) ^ 2 ≤
-      (c.missed : ℝ) * dep.rate := by
+/-- With a positive price for missed audio the sender accepts precisely
+the radii within the latency cap whose chosen uncertainty price fits
+the cost of losing one stream. This criterion uses only public inputs. -/
+theorem tightParams_syncBudget_iff (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (hcm : 0 < c.missed) {x : ℝ} (hx : 0 ≤ x) :
+    x ≤ (tightParamsOfDeployment dep lookahead c knobs).syncBudget ↔
+      x ≤ knobs.maxLat ∧
+        knobs.syncRisk * staticPrice R (EvalWeights.ofWeights c) * x^2 ≤ (c.missed : ℝ) * dep.rate := by
   let w := EvalWeights.ofWeights c
   have hm : 0 < w.missed := hcm
-  by_cases ha : 0 < staticPrice R w
-  · have hcost := mul_pos ha splitVarianceCap_one_pos
-    have hpos := tightParams_syncBudget_pos dep lookahead c hk
-    change 0 < admissionRadius R dep.rate knobs.maxLat w at hpos
-    change staticPrice R w * splitVarianceCap (1 : ℝ) *
-      (2 * admissionRadius R dep.rate knobs.maxLat w) ^ 2 ≤ w.missed * dep.rate
-    rw [admissionRadius_real, ite_eq_left ⟨ha, hm⟩] at hpos ⊢
-    rw [mul_comm, ← le_div_iff₀ hcost, ← Real.le_sqrt (by positivity)
-      (div_pos (mul_pos hm dep.rate_pos) hcost).le, mul_comm, ← le_div_iff₀ (by norm_num : (0:ℝ) < 2)]
-    exact min_le_right _ _
-  · exact (mul_nonpos_of_nonpos_of_nonneg
-      (mul_nonpos_of_nonpos_of_nonneg (le_of_not_gt ha) splitVarianceCap_one_pos.le)
-      (sq_nonneg _)).trans (mul_pos hm dep.rate_pos).le
+  change x ≤ admissionRadius R dep.rate knobs.maxLat knobs.syncRisk w ↔
+    x ≤ knobs.maxLat ∧ knobs.syncRisk * staticPrice R w * x^2 ≤ w.missed * dep.rate
+  rw [admissionRadius_real]
+  by_cases ha : 0 < knobs.syncRisk * staticPrice R w
+  · rw [ite_eq_left ⟨ha, hm⟩, le_min_iff, Real.le_sqrt hx
+      (div_pos (mul_pos hm dep.rate_pos) ha).le, le_div_iff₀ ha, mul_comm (x^2)]
+  · have hz := (mul_nonpos_of_nonpos_of_nonneg (le_of_not_gt ha) (sq_nonneg x)).trans
+      (mul_pos hm dep.rate_pos).le
+    rw [ite_eq_right (fun h => ha h.1), and_iff_left hz]
+
+omit [DecidableEq H] in
+/-- At the admission boundary the decision price fits the missed-audio
+budget. The full timing comparison still charges all of the uncertainty. -/
+theorem tightParams_syncBudget_sq_mul_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (hcm : 0 < c.missed) :
+    knobs.syncRisk * staticPrice R (EvalWeights.ofWeights c) *
+      (tightParamsOfDeployment dep lookahead c knobs).syncBudget ^ 2 ≤
+      (c.missed : ℝ) * dep.rate :=
+  ((tightParams_syncBudget_iff dep lookahead c knobs hcm
+    (tightParams_syncBudget_pos dep lookahead c hk).le).mp le_rfl).2
 
 /-- The sender compares the observed half RTT plus extrapolation movement
 with its error budget. Dropping the latter gives a necessary RTT condition. -/

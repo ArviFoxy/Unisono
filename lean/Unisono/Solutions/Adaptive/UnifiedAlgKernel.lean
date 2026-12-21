@@ -93,6 +93,9 @@ structure TightKnobs (K : Type) where
   maxLat : K
   /-- Sliding two-half-window duration (s) for one-way-minimum + slope clock sync (`> 0`). -/
   syncWin : K
+  /-- Nonnegative price multiplier for the squared uncertainty radius
+  in the admission decision. The timing bound uses the full radius. -/
+  syncRisk : K
   /-- Continuous sync update acceptance period (s) at receivers (`> 0`). -/
   syncUpdatePeriod : K
   /-- Maximum accepted probe reply lag `t₃ - t₂` (s, `> 0`). -/
@@ -355,14 +358,13 @@ must cover the reserve, and pacing permits at most one symbol per handover. -/
 def parityLimit (span k slots : Nat) : Nat :=
   min k ((slots - (span + 2)) / (span / k + 1))
 
-/-- Compare the static error price at the observed RTT with one stream
-of missed samples. The observed RTT includes twice the extrapolation
-allowance. This proxy does not bound the dynamic part of the offset. -/
-def admissionRadius (R : Nat) (rate maxLat : K) (w : EvalWeights K) : K :=
-  let a := staticPrice R w
+/-- Price the observed half round trip plus extrapolation using the
+controller's risk multiplier. No link or population parameters enter
+this decision. Smaller prices allow more uncertainty before muting. -/
+def admissionRadius (R : Nat) (rate maxLat risk : K) (w : EvalWeights K) : K :=
+  let a := sMul risk (staticPrice R w)
   if AlgScalar.lt s0 a && AlgScalar.lt s0 w.missed then
-    let cost := sMul a (splitVarianceCap s1)
-    sMin maxLat (sDiv (AlgScalar.sqrt (sDiv (sMul w.missed rate) cost)) (sQ 2 1))
+    sMin maxLat (AlgScalar.sqrt (sDiv (sMul w.missed rate) a))
   else maxLat
 
 /-- Budget an earlier restart against the cost of carrying delay while
@@ -456,7 +458,7 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
     fecK, fecParities, arqPaced, arqReserve, cacheCap, grace, playout, syncErrGate
-    syncBudget := admissionRadius R cfg.rate knobs.maxLat w
+    syncBudget := admissionRadius R cfg.rate knobs.maxLat knobs.syncRisk w
     fenceAge, pongRttCap, syncSlopeCap }
 
 omit prior in

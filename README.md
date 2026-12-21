@@ -72,7 +72,7 @@ and the [clock correction bound](docs/theorems.md#clock-correction-on-played-fra
 also accept the supplied law. So do the Bellman comparison and the
 [physical arrival bound](docs/theorems.md#how-the-comparisons-fit-together).
 The [remote outage bound](docs/theorems.md#blocked-remote-windows)
-uses the same switched link law. The [clock-asymmetry comparison](docs/theorems.md#startup-and-the-silence-comparison)
+uses the same switched link law. The [clock-asymmetry comparison](docs/theorems.md#clock-shift-information)
 and [service comparison](docs/theorems.md#packet-risk-at-release) accept
 the same law. The latter accounts for successful retries and exhaustion
 for any configured retry limit. The [delay and jitter bounds](docs/theorems.md#delay-and-jitter-in-a-probe-window)
@@ -121,6 +121,12 @@ the [packet risk at release](docs/theorems.md#packet-risk-at-release).
 It separates ordinary packet drops from exhausted retries and bounds
 [misses from the propagation gate](docs/theorems.md#misses-from-the-propagation-gate)
 for each weight profile. It also bounds [static propagation error](docs/theorems.md#static-propagation-error).
+The `splitCap` input limits the standard deviation of the log odds of
+the forward share of a round trip. Any positive value is valid. The
+sender uses the observed delay interval without reading this input.
+Set `--sync-risk NUM DEN` to change the controller's [price for uncertainty](docs/theorems.md#clock-correction-on-played-frames).
+The evaluator prints the multiplier and uses the historical benchmark
+setting when the option is omitted.
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
 estimate the outage contribution to the comparison at the same network

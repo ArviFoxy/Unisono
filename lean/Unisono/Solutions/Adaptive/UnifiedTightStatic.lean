@@ -1219,9 +1219,7 @@ private theorem linkSplitCharge_point {s i : H} (hi : s ≠ i) (b : ℝ) (θ : H
   dsimp only
   rw [directional_integral hi, linkSplitCharge, ite_eq_right hi]
   let a := PathSample.splitSpread (extractHyper θ) s i
-  have hab : a ≤ pop.splitCap := by
-    rw [show a = _ from splitSpread_odds hi θ]
-    exact mul_le_of_le_one_right support.split.1.le (sigmoid_lt_one _).le
+  have hab : a ≤ pop.splitCap := (PathSample.splitSpread_lt_cap (extractHyper θ) s i).le
   have h := splitRefinedCap_interval (PathSample.splitSpread_pos _ hi).le hab
   have hc (t : ℝ) : ENNReal.ofReal (splitCharge t a) =
       ENNReal.ofReal (t^2) * ENNReal.ofReal (splitRefinedCap a) := by

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Mathlib.Probability.Independence.Process.Basic
-public import Unisono.Spec.Models.UnifiedWorld
+public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 public import Unisono.Spec.Processes.BacklogShift
 public import Unisono.Spec.Processes.EpisodeCounts
 public import Unisono.Spec.Processes.GaussianShift
@@ -28,9 +28,8 @@ the sender (`Δ dep.sender = 0`), this module establishes:
    (both unconditionally and conditionally given static hyperparameters), while the three
    finite-dimensional Gaussian families obey the exact Logit-Normal + Gaussian Radon–Nikodym
    change-of-variables law.
-4. **Graph-Laplacian peer-mesh Bayes asymmetry lower bound on `UnifiedWorld`:** using the exact
-   1D Logit-Normal Hellinger–Fisher inequality (`(1/2) ∫ (d/ds √f_ν)^2 ds ≤ 36 / ν^2`, with no
-   cutoff decay) together with Le Cam / Cauchy–Schwarz coupling bounds, proves strictly positive
+4. **Graph-Laplacian peer-mesh Bayes asymmetry lower bound on `UnifiedWorld`:** using the
+   logit-normal affinity estimate at each pair’s own positive log-odds spread together with Le Cam / Cauchy–Schwarz coupling bounds, proves strictly positive
    per-sample and long-run (`leastExpectedCost`) Graph-Laplacian asymmetry lower bounds for
    arbitrary finite `dep : Deployment H R`, both conditionally given static hyperparameters and
    integrated over `unifiedMeasure`.
@@ -43,6 +42,7 @@ namespace Unisono.Spec.UnifiedWorld
 open MeasureTheory ProbabilityTheory Filter Topology
 open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport
+open Unisono.Spec.UnifiedWorldKernel (splitShiftInfoK splitShiftInfoK_eq splitShiftInfoK_nonneg)
 open Unisono.Spec.Processes (Cells cellsLaw pausedPath pausedPath_zero pausedPath_monotone pausedPath_rightContinuous backlog handledAt le_handledAt Orientation refOrientation pairOf refOrientation_pairOf valueAfter valueAfter_eq measurable_valueAfter map_shift_of_isGaussianProcess map_shift_of_hasIncrementLaws)
 open Unisono.Spec.Streaming (smoothBand smoothBand_shift continuous_tanh fifoMax le_fifoMax fifoMax_add_const backlog_nonneg backlog_shift_sub clockAdvance_sub_bounds clockAdvance_tendsto_atTop_of_bdd clockAdvance_tendsto_atBot_of_bdd)
 
@@ -5557,9 +5557,6 @@ private theorem edge_distinct (z : HostPair H) :
 theorem edgeSpread_pos [TimingSupport population] [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
     0 < edgeSpread θ z := PathSample.splitSpread_pos θ (edge_distinct z)
 
-theorem edgeSpread_lt_one [TimingSupport population] [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
-    edgeSpread θ z < 1 := PathSample.splitSpread_lt_one θ _ _
-
 theorem edgeRtt_pos [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
     0 < edgeRtt θ z := PathSample.baseRtt_pos θ (edge_distinct z)
 
@@ -6238,20 +6235,6 @@ private theorem real_prod_le_one {ι : Type*} (s : Finset ι) {f : ι → ℝ}
 
 /-! ### Part 6.1: Exact 1D Logit-Normal Hellinger–Fisher bound and 1D Gaussian affinity -/
 
-/-- Unit 1D cutoff factor (`1`, retained for API compatibility after replacing the trapezoid
-cutoff by the exact global Logit-Normal Hellinger–Fisher bound). -/
-def splitCutoffMean1D (_ν : ℝ) : ℝ := 1
-
-theorem one_third_le_splitCutoffMean1D {ν : ℝ} (_hν0 : 0 < ν) (_hν1 : ν < 1) :
-    1 / 3 ≤ splitCutoffMean1D ν := by
-  unfold splitCutoffMean1D; norm_num
-
-theorem splitCutoffMean1D_le_one (ν : ℝ) : splitCutoffMean1D ν ≤ 1 := le_rfl
-
-theorem splitCutoffMean1D_pos {ν : ℝ} (_hν0 : 0 < ν) (_hν1 : ν < 1) :
-    0 < splitCutoffMean1D ν := by
-  unfold splitCutoffMean1D; norm_num
-
 /-- Exact 1D standard-Gaussian MGF in `ℝ≥0∞`: `E[exp (a * g)] = exp (a^2 / 2)`. -/
 private theorem lintegral_exp_mul_gaussianReal (a : ℝ) :
     ∫⁻ g : ℝ, ENNReal.ofReal (Real.exp (a * g)) ∂gaussianReal 0 1
@@ -6315,21 +6298,6 @@ private theorem lintegral_sq_mul_exp_gaussianReal (a : ℝ) :
     (measurable_id.pow_const 2).ennreal_ofReal
   rw [lintegral_const_mul _ hm_prod, ← lintegral_gaussianReal_add a hm_sq,
     lintegral_sq_add_gaussianReal a, ← ENNReal.ofReal_mul (Real.exp_pos _).le, mul_comm]
-
-private theorem exp_half_lt_165 : Real.exp (1 / 2) < 165 / 100 := by
-  have h1 : Real.exp (1 / 2) ^ 2 = Real.exp 1 := by
-    rw [← Real.exp_natCast_mul]; norm_num
-  have h2 : Real.exp 1 < (165 / 100 : ℝ) ^ 2 := by
-    have := Real.exp_one_lt_d9
-    norm_num at this ⊢; linarith
-  nlinarith [Real.exp_pos (1 / 2)]
-
-private theorem exp_two_lt_74 : Real.exp 2 < 74 / 10 := by
-  have h1 : Real.exp 2 = Real.exp 1 ^ 2 := by
-    rw [← Real.exp_natCast_mul]; norm_num
-  have h2 := Real.exp_one_lt_d9
-  have hpos := Real.exp_pos 1
-  nlinarith
 
 /-- Exact 1D Gaussian Hellinger affinity: `E[√(gaussRN1D b g)] = exp (-b^2 / 8)`. -/
 theorem lintegral_sqrt_gaussRN1D (b : ℝ) :
@@ -6431,9 +6399,9 @@ private theorem hasDerivAt_sqrt_gaugeLogitNormalPDF {ν s : ℝ} (hν : 0 < ν)
   dsimp only [g]
   ring
 
-private theorem gaugeLogitNormalPDF_tail_le {ν s : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1)
+private theorem gaugeLogitNormalPDF_tail_le {ν s : ℝ} (hν0 : 0 < ν)
     (hs : s ∈ Set.Ioo (0 : ℝ) 1) :
-    let C := (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (8 * Real.exp 2)
+    let C := (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (8 * Real.exp (2 * ν ^ 2))
     (s ≤ 1 / 2 → gaugeLogitNormalPDF ν s ≤ C * s)
       ∧ (1 / 2 ≤ s → gaugeLogitNormalPDF ν s ≤ C * (1 - s)) := by
   intro C
@@ -6453,24 +6421,20 @@ private theorem gaugeLogitNormalPDF_tail_le {ν s : ℝ} (hν0 : 0 < ν) (hν1 :
     have h2 : Real.exp x ≤ Real.exp |x| := Real.exp_le_exp.mpr (le_abs_self x)
     have h3 : Real.exp (-x) ≤ Real.exp |x| := Real.exp_le_exp.mpr (neg_le_abs x)
     linarith
-  have hexp_bd : Real.exp (-(x / ν) ^ 2 / 2) ≤ Real.exp (2 - 2 * |x|) := by
+  have hexp_bd : Real.exp (-(x / ν) ^ 2 / 2) ≤ Real.exp (2 * ν ^ 2 - 2 * |x|) := by
     refine Real.exp_le_exp.mpr ?_
-    have hν2_pos : 0 < ν ^ 2 := pow_pos hν0 2
-    have hν2_le : ν ^ 2 ≤ 1 := by nlinarith
-    have hx_le : |x| ^ 2 ≤ (x / ν) ^ 2 := by
-      rw [sq_abs, div_pow, le_div_iff₀ hν2_pos]
-      nlinarith [sq_nonneg x]
-    have hquad : 2 * |x| - 2 ≤ |x| ^ 2 / 2 := by nlinarith [sq_nonneg (|x| - 2)]
-    linarith
+    rw [div_pow]
+    field_simp
+    nlinarith only [sq_nonneg (|x| - 2 * ν ^ 2), sq_abs x]
   have hcore : Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s))
-      ≤ 4 * Real.exp 2 * Real.exp (-|x|) := by
+      ≤ 4 * Real.exp (2 * ν ^ 2) * Real.exp (-|x|) := by
     calc Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s))
         = Real.exp (-(x / ν) ^ 2 / 2) * (1 / (s * (1 - s))) := by ring
-      _ ≤ Real.exp (2 - 2 * |x|) * (4 * Real.exp |x|) :=
+      _ ≤ Real.exp (2 * ν ^ 2 - 2 * |x|) * (4 * Real.exp |x|) :=
             mul_le_mul hexp_bd hrecip_le (by positivity) (Real.exp_pos _).le
-      _ = 4 * Real.exp 2 * Real.exp (-|x|) := by
-            have hsum : Real.exp (2 - 2 * |x|) * Real.exp |x|
-                = Real.exp 2 * Real.exp (-|x|) := by
+      _ = 4 * Real.exp (2 * ν ^ 2) * Real.exp (-|x|) := by
+            have hsum : Real.exp (2 * ν ^ 2 - 2 * |x|) * Real.exp |x|
+                = Real.exp (2 * ν ^ 2) * Real.exp (-|x|) := by
               rw [← Real.exp_add, ← Real.exp_add]; congr 1; ring
             linarith
   have hpdf_eq : gaugeLogitNormalPDF ν s
@@ -6491,7 +6455,7 @@ private theorem gaugeLogitNormalPDF_tail_le {ν s : ℝ} (hν0 : 0 < ν) (hν1 :
       nlinarith
     rw [hpdf_eq]
     calc (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s)))
-        ≤ (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (4 * Real.exp 2 * (2 * s)) :=
+        ≤ (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (4 * Real.exp (2 * ν ^ 2) * (2 * s)) :=
           mul_le_mul_of_nonneg_left
             (hcore.trans (mul_le_mul_of_nonneg_left habs (by positivity))) hpre_pos
       _ = C * s := by dsimp only [C]; ring
@@ -6503,19 +6467,19 @@ private theorem gaugeLogitNormalPDF_tail_le {ν s : ℝ} (hν0 : 0 < ν) (hν1 :
       nlinarith
     rw [hpdf_eq]
     calc (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (Real.exp (-(x / ν) ^ 2 / 2) / (s * (1 - s)))
-        ≤ (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (4 * Real.exp 2 * (2 * (1 - s))) :=
+        ≤ (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (4 * Real.exp (2 * ν ^ 2) * (2 * (1 - s))) :=
           mul_le_mul_of_nonneg_left
             (hcore.trans (mul_le_mul_of_nonneg_left habs (by positivity))) hpre_pos
       _ = C * (1 - s) := by dsimp only [C]; ring
 
-/-- For `0 < ν < 1`, `s ↦ √(gaugeLogitNormalPDF ν s)` is continuous on all of `ℝ`
+/-- For `0 < ν`, `s ↦ √(gaugeLogitNormalPDF ν s)` is continuous on all of `ℝ`
 (vanishing smoothly at `s = 0` and `s = 1`). -/
-private theorem continuous_sqrt_gaugeLogitNormalPDF {ν : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
+private theorem continuous_sqrt_gaugeLogitNormalPDF {ν : ℝ} (hν0 : 0 < ν) :
     Continuous (fun s => Real.sqrt (gaugeLogitNormalPDF ν s)) := by
   have hpdf_cont : Continuous (gaugeLogitNormalPDF ν) := by
     rw [continuous_iff_continuousAt]
     intro s₀
-    let C : ℝ := (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (8 * Real.exp 2)
+    let C : ℝ := (Real.sqrt (2 * Real.pi) * ν)⁻¹ * (8 * Real.exp (2 * ν ^ 2))
     have hC0 : 0 ≤ C := by positivity
     rcases lt_trichotomy s₀ 0 with hlt0 | rfl | hgt0
     · have heq : gaugeLogitNormalPDF ν =ᶠ[𝓝 s₀] fun _ => (0 : ℝ) := by
@@ -6530,7 +6494,7 @@ private theorem continuous_sqrt_gaugeLogitNormalPDF {ν : ℝ} (hν0 : 0 < ν) (
       · filter_upwards [isOpen_Iio.mem_nhds (show (0 : ℝ) < 1 / 2 by norm_num)] with s hs
         by_cases hs0 : 0 < s
         · have hmem : s ∈ Set.Ioo (0 : ℝ) 1 := ⟨hs0, by linarith [Set.mem_Iio.mp hs]⟩
-          have h1 := (gaugeLogitNormalPDF_tail_le hν0 hν1 hmem).1 (Set.mem_Iio.mp hs).le
+          have h1 := (gaugeLogitNormalPDF_tail_le hν0 hmem).1 (Set.mem_Iio.mp hs).le
           rw [abs_of_pos hs0]; exact h1
         · rw [gaugeLogitNormalPDF_eq_zero (fun h => hs0 h.1)]
           exact mul_nonneg hC0 (abs_nonneg s)
@@ -6552,7 +6516,7 @@ private theorem continuous_sqrt_gaugeLogitNormalPDF {ν : ℝ} (hν0 : 0 < ν) (
         · filter_upwards [isOpen_Ioi.mem_nhds (show (1 / 2 : ℝ) < 1 by norm_num)] with s hs
           by_cases hs1 : s < 1
           · have hmem : s ∈ Set.Ioo (0 : ℝ) 1 := ⟨by linarith [Set.mem_Ioi.mp hs], hs1⟩
-            have h1 := (gaugeLogitNormalPDF_tail_le hν0 hν1 hmem).2 (Set.mem_Ioi.mp hs).le
+            have h1 := (gaugeLogitNormalPDF_tail_le hν0 hmem).2 (Set.mem_Ioi.mp hs).le
             rwa [← abs_of_pos (sub_pos.mpr hs1)] at h1
           · rw [gaugeLogitNormalPDF_eq_zero (fun h => hs1 h.2)]
             exact mul_nonneg hC0 (abs_nonneg (1 - s))
@@ -6612,11 +6576,11 @@ private theorem sq_intervalIntegral_le {a : ℝ} (ha : 0 ≤ a) {g : ℝ → ℝ
         - 2 * m * (∫ t in (0 : ℝ)..a, g t) + m ^ 2 * a) := mul_nonneg ha h1
     nlinarith [hma, sq_nonneg (m * a)]
 
-/-- **Tight 1D Logit-Normal Fisher integral bound:** for all `0 < ν < 1`,
-`∫ (d/du √f_ν(u))^2 du ≤ 72 / ν^2` (so `(1/2) * ∫ (d/du √f_ν(u))^2 du ≤ 36 / ν^2`). -/
-private theorem lintegral_sq_sqrtLogitNormalDerivZero_le {ν : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
+/-- Integrate the two moments at the actual spread. No support cutoff
+is needed for the log odds of a one-way propagation share. -/
+private theorem lintegral_sq_sqrtLogitNormalDerivZero_le {ν : ℝ} (hν0 : 0 < ν) :
     ∫⁻ u, ENNReal.ofReal ((sqrtLogitNormalDerivZero ν u) ^ 2) ∂volume
-      ≤ ENNReal.ofReal (72 / ν ^ 2) := by
+      ≤ ENNReal.ofReal (2 * splitShiftInfoK ν) := by
   let ψ : ℝ → ℝ≥0∞ := fun u =>
     ENNReal.ofReal ((1 / 2) * ((logit u / ν) ^ 2 / ν ^ 2 + 1) * (1 / (u * (1 - u))) ^ 2)
   have hψ_m : Measurable ψ :=
@@ -6789,48 +6753,20 @@ private theorem lintegral_sq_sqrtLogitNormalDerivZero_le {ν : ℝ} (hν0 : 0 < 
           + (1 / 2) * (6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2))) := by
         rw [hG1_int, hG0_int, ← ENNReal.ofReal_mul (by positivity),
           ← ENNReal.ofReal_mul (by norm_num), ← ENNReal.ofReal_add (by positivity) (by positivity)]
-    _ ≤ ENNReal.ofReal (72 / ν ^ 2) := by
-        refine ENNReal.ofReal_le_ofReal ?_
-        have hν2_pos : 0 < ν ^ 2 := pow_pos hν0 2
-        have hν2_le : ν ^ 2 ≤ 1 := by nlinarith
-        have he1 : Real.exp (ν ^ 2 / 2) ≤ 165 / 100 :=
-          (Real.exp_le_exp.mpr (by linarith)).trans exp_half_lt_165.le
-        have he2 : Real.exp (2 * ν ^ 2) ≤ 74 / 10 :=
-          (Real.exp_le_exp.mpr (by linarith)).trans exp_two_lt_74.le
-        have hB1 : 6 + 8 * (1 + ν ^ 2) * Real.exp (ν ^ 2 / 2)
-              + 2 * (1 + 4 * ν ^ 2) * Real.exp (2 * ν ^ 2) ≤ 107 := by
-          have h1 : 8 * (1 + ν ^ 2) * Real.exp (ν ^ 2 / 2) ≤ 8 * 2 * (165 / 100) := by
-            nlinarith [Real.exp_pos (ν ^ 2 / 2)]
-          have h2 : 2 * (1 + 4 * ν ^ 2) * Real.exp (2 * ν ^ 2) ≤ 2 * 5 * (74 / 10) := by
-            nlinarith [Real.exp_pos (2 * ν ^ 2)]
-          linarith
-        have hB0 : 6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2) ≤ 35 := by
-          linarith
-        have hinv : (1 : ℝ) ≤ 1 / ν ^ 2 := by rw [le_div_iff₀ hν2_pos]; linarith
-        have hterm1 : (1 / (2 * ν ^ 2)) * (6 + 8 * (1 + ν ^ 2) * Real.exp (ν ^ 2 / 2)
-              + 2 * (1 + 4 * ν ^ 2) * Real.exp (2 * ν ^ 2)) ≤ (107 / 2) / ν ^ 2 := by
-          have hmul := mul_le_mul_of_nonneg_left hB1 (by positivity : 0 ≤ 1 / (2 * ν ^ 2))
-          linarith [show (1 / (2 * ν ^ 2)) * 107 = (107 / 2) / ν ^ 2 by ring]
-        have hterm0 : (1 / 2) * (6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2))
-            ≤ (35 / 2) / ν ^ 2 := by
-          have h1 : (1 / 2) * (6 + 8 * Real.exp (ν ^ 2 / 2) + 2 * Real.exp (2 * ν ^ 2))
-              ≤ 35 / 2 := by linarith
-          have h2 : (35 / 2 : ℝ) ≤ (35 / 2) * (1 / ν ^ 2) := by nlinarith
-          linarith [show (35 / 2 : ℝ) * (1 / ν ^ 2) = (35 / 2) / ν ^ 2 by ring]
-        have hsum : (107 / 2) / ν ^ 2 + (35 / 2) / ν ^ 2 = 71 / ν ^ 2 := by ring
-        have h71 : 71 / ν ^ 2 ≤ 72 / ν ^ 2 :=
-          div_le_div_of_nonneg_right (by norm_num) hν2_pos.le
-        linarith
+    _ = ENNReal.ofReal (2 * splitShiftInfoK ν) := by
+        rw [splitShiftInfoK_eq]
+        congr 1
+        ring
 
-/-- **Global 1D Logit-Normal Hellinger bound (no cutoff, all `a : ℝ`):** for `0 < ν < 1` and
-ALL `a : ℝ`, `∫ (√f_ν(s) - √f_ν(s - a))^2 ds ≤ (72 / ν^2) * a^2`. -/
-private theorem lintegral_sq_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
+/-- Shift the square root of the logit-normal density in L². -/
+private theorem lintegral_sq_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < ν) :
     ∫⁻ s, ENNReal.ofReal ((Real.sqrt (gaugeLogitNormalPDF ν s)
         - Real.sqrt (gaugeLogitNormalPDF ν (s - a))) ^ 2) ∂volume
-      ≤ ENNReal.ofReal ((72 / ν ^ 2) * a ^ 2) := by
+      ≤ ENNReal.ofReal ((2 * splitShiftInfoK ν) * a ^ 2) := by
+  have hinfo := splitShiftInfoK_nonneg ν
   let h : ℝ → ℝ := fun s => Real.sqrt (gaugeLogitNormalPDF ν s)
   let h' : ℝ → ℝ := sqrtLogitNormalDerivZero ν
-  have hcont : Continuous h := continuous_sqrt_gaugeLogitNormalPDF hν0 hν1
+  have hcont : Continuous h := continuous_sqrt_gaugeLogitNormalPDF hν0
   have hm_h' : Measurable h' := by
     unfold h' sqrtLogitNormalDerivZero sqrtLogitNormalDeriv
     refine Measurable.ite measurableSet_Ioo ?_ measurable_const
@@ -6842,7 +6778,7 @@ private theorem lintegral_sq_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < ν) (hν1 :
   -- Reduce to `0 ≤ a` by translating `s ↦ s + a` when `a < 0`.
   suffices hnn : ∀ b : ℝ, 0 ≤ b →
       ∫⁻ s, ENNReal.ofReal ((h s - h (s - b)) ^ 2) ∂volume
-        ≤ ENNReal.ofReal ((72 / ν ^ 2) * b ^ 2) by
+        ≤ ENNReal.ofReal ((2 * splitShiftInfoK ν) * b ^ 2) by
     rcases le_total 0 a with ha0 | ha0
     · exact hnn a ha0
     · have hb0 : 0 ≤ -a := neg_nonneg.mpr ha0
@@ -7038,7 +6974,7 @@ private theorem lintegral_sq_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < ν) (hν1 :
     rw [heq]; exact hm1
   have hF_inner : ∀ s : ℝ, ∫⁻ t in Set.Ioo (0 : ℝ) b, ENNReal.ofReal ((h' (s - t)) ^ 2) ∂volume
       = ∫⁻ t, F (s, t) ∂volume := fun s => (lintegral_indicator measurableSet_Ioo _).symm
-  have hfish := lintegral_sq_sqrtLogitNormalDerivZero_le hν0 hν1
+  have hfish := lintegral_sq_sqrtLogitNormalDerivZero_le hν0
   calc ∫⁻ s, ENNReal.ofReal ((h s - h (s - b)) ^ 2) ∂volume
       ≤ ∫⁻ s, ENNReal.ofReal b * ∫⁻ t, F (s, t) ∂volume ∂volume := by
         refine lintegral_mono fun s => ?_
@@ -7048,7 +6984,7 @@ private theorem lintegral_sq_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < ν) (hν1 :
     _ = ENNReal.ofReal b * ∫⁻ t, (∫⁻ s, F (s, t) ∂volume) ∂volume := by
         rw [lintegral_lintegral_swap hF_m.aemeasurable]
     _ ≤ ENNReal.ofReal b * ∫⁻ t, (Set.Ioo (0 : ℝ) b).indicator
-          (fun _ => ENNReal.ofReal (72 / ν ^ 2)) t ∂volume := by
+          (fun _ => ENNReal.ofReal (2 * splitShiftInfoK ν)) t ∂volume := by
         refine mul_le_mul_right (lintegral_mono fun t => ?_) _
         by_cases ht : t ∈ Set.Ioo (0 : ℝ) b
         · rw [Set.indicator_of_mem ht]
@@ -7062,9 +6998,9 @@ private theorem lintegral_sq_sqrtPDF_sub_le {ν a : ℝ} (hν0 : 0 < ν) (hν1 :
           have hzero : ∀ s, F (s, t) = 0 := fun s => by
             dsimp only [F]; rw [Set.indicator_of_notMem ht]
           simp [hzero]
-    _ = ENNReal.ofReal b * (ENNReal.ofReal (72 / ν ^ 2) * ENNReal.ofReal b) := by
+    _ = ENNReal.ofReal b * (ENNReal.ofReal (2 * splitShiftInfoK ν) * ENNReal.ofReal b) := by
         rw [lintegral_indicator measurableSet_Ioo, setLIntegral_const, Real.volume_Ioo, sub_zero]
-    _ = ENNReal.ofReal ((72 / ν ^ 2) * b ^ 2) := by
+    _ = ENNReal.ofReal ((2 * splitShiftInfoK ν) * b ^ 2) := by
         rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul hb_pos.le]
         congr 1; ring
 
@@ -7084,11 +7020,10 @@ theorem ofReal_splitRN1DReal (ν a g : ℝ) :
   unfold splitRN1DReal splitRN1D; dsimp only
   split_ifs <;> simp
 
-/-- **Exact 1D Logit-Normal Hellinger affinity lower bound (no cutoff, all `a : ℝ`):**
-for `0 < ν < 1` and ALL `a : ℝ`,
-`max 0 (1 - (36 / ν^2) * a^2) ≤ E[√(splitRN1DReal ν (-a) g)]`. -/
-theorem split1D_affinity_ge {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
-    ENNReal.ofReal (max 0 (1 - (36 / ν ^ 2) * a ^ 2))
+/-- The affinity loss from shifting a logit-normal share by a is
+bounded by the spread-dependent coefficient times a². -/
+theorem split1D_affinity_ge {ν a : ℝ} (hν0 : 0 < ν) :
+    ENNReal.ofReal (max 0 (1 - (splitShiftInfoK ν) * a ^ 2))
       ≤ ∫⁻ g, ENNReal.ofReal (Real.sqrt (splitRN1DReal ν (-a) g)) ∂gaussianReal 0 1 := by
   let h : ℝ → ℝ := fun s => Real.sqrt (gaugeLogitNormalPDF ν s)
   have hm_h : Measurable h := (measurable_gaugeLogitNormalPDF ν).sqrt
@@ -7177,21 +7112,21 @@ theorem split1D_affinity_ge {ν a : ℝ} (hν0 : 0 < ν) (hν1 : ν < 1) :
     rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _),
       ← ENNReal.ofReal_mul (by norm_num),
       ← ENNReal.ofReal_add (by positivity) (sq_nonneg _), hid s]
-  have hdiff := lintegral_sq_sqrtPDF_sub_le (a := a) hν0 hν1
-  rcases le_total (1 - (36 / ν ^ 2) * a ^ 2) 0 with hneg | hpos
+  have hinfo := splitShiftInfoK_nonneg ν
+  have hdiff := lintegral_sq_sqrtPDF_sub_le (a := a) hν0
+  rcases le_total (1 - (splitShiftInfoK ν) * a ^ 2) 0 with hneg | hpos
   · rw [max_eq_left hneg, ENNReal.ofReal_zero]; exact zero_le
   · rw [max_eq_right hpos]
-    have hineq : ENNReal.ofReal (2 * (1 - (36 / ν ^ 2) * a ^ 2))
-          + ENNReal.ofReal ((72 / ν ^ 2) * a ^ 2)
+    have hineq : ENNReal.ofReal (2 * (1 - (splitShiftInfoK ν) * a ^ 2))
+          + ENNReal.ofReal ((2 * splitShiftInfoK ν) * a ^ 2)
         ≤ ENNReal.ofReal 2 := by
       rw [← ENNReal.ofReal_add (by positivity) (by positivity)]
-      exact ENNReal.ofReal_le_ofReal
-        (by linarith [show 2 * (1 - 36 / ν ^ 2 * a ^ 2) + 72 / ν ^ 2 * a ^ 2 = 2 by ring])
-    have hmul2 : ENNReal.ofReal 2 * ENNReal.ofReal (1 - (36 / ν ^ 2) * a ^ 2)
+      exact ENNReal.ofReal_le_ofReal (le_of_eq (by ring))
+    have hmul2 : ENNReal.ofReal 2 * ENNReal.ofReal (1 - (splitShiftInfoK ν) * a ^ 2)
         ≤ ENNReal.ofReal 2 * ∫⁻ s, ENNReal.ofReal (h s * h (s - a)) ∂volume := by
       have hfin : ∫⁻ s, ENNReal.ofReal ((h s - h (s - a)) ^ 2) ∂volume ≠ ⊤ :=
         (hdiff.trans_lt ENNReal.ofReal_lt_top).ne
-      have h1 : ENNReal.ofReal 2 * ENNReal.ofReal (1 - (36 / ν ^ 2) * a ^ 2)
+      have h1 : ENNReal.ofReal 2 * ENNReal.ofReal (1 - (splitShiftInfoK ν) * a ^ 2)
             + ∫⁻ s, ENNReal.ofReal ((h s - h (s - a)) ^ 2) ∂volume
           ≤ ENNReal.ofReal 2 * ∫⁻ s, ENNReal.ofReal (h s * h (s - a)) ∂volume
             + ∫⁻ s, ENNReal.ofReal ((h s - h (s - a)) ^ 2) ∂volume := by
@@ -7232,7 +7167,7 @@ about a shift of host clocks. A Gaussian shift by `δ` has affinity
 `exp (−δ² / (8 σ²))`, with `σ` given by the population for each source. -/
 def gaugeLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deployment H R)
     (θ : HyperPaths H R) (u : H → ℝ) : ℝ :=
-  (∑ z : HostPair H, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2)
+  (∑ z : HostPair H, splitShiftInfoK (edgeSpread θ z) * (edgeShift θ u z) ^ 2)
     + (∑ h : H, (Real.exp (2 * maxClockLogRate) / (8 * (PathSample.hostOffsetScale θ h) ^ 2))
         * (u h) ^ 2)
     + (∑ d : Fin R, (startupInvStd ^ 2 / 8) * (u (dep.host d)) ^ 2)
@@ -7241,7 +7176,7 @@ theorem gaugeLaplacianInfo_nonneg [Fintype H] [DecidableEq H] (dep : Deployment 
     (θ : HyperPaths H R) (u : H → ℝ) : 0 ≤ gaugeLaplacianInfo dep θ u := by
   unfold gaugeLaplacianInfo
   refine add_nonneg (add_nonneg ?_ ?_) ?_
-  · exact Finset.sum_nonneg fun z _ => by positivity
+  · exact Finset.sum_nonneg fun z _ => mul_nonneg (splitShiftInfoK_nonneg _) (sq_nonneg _)
   · exact Finset.sum_nonneg fun h _ => by positivity
   · exact Finset.sum_nonneg fun d _ => by positivity
 
@@ -7252,8 +7187,8 @@ theorem gaugeLaplacianInfo_smul [Fintype H] [DecidableEq H] (dep : Deployment H 
   have h1 : ∀ z : HostPair H, edgeShift θ (fun h => ε * u h) z = ε * edgeShift θ u z := fun z => by
     unfold edgeShift; ring
   simp_rw [h1, mul_pow, ← mul_assoc]
-  have hS1 : ∑ z : HostPair H, 36 / edgeSpread θ z ^ 2 * ε ^ 2 * edgeShift θ u z ^ 2
-      = ε ^ 2 * ∑ z : HostPair H, 36 / edgeSpread θ z ^ 2 * edgeShift θ u z ^ 2 := by
+  have hS1 : ∑ z : HostPair H, splitShiftInfoK (edgeSpread θ z) * ε ^ 2 * edgeShift θ u z ^ 2
+      = ε ^ 2 * ∑ z : HostPair H, splitShiftInfoK (edgeSpread θ z) * edgeShift θ u z ^ 2 := by
     rw [Finset.mul_sum]; refine Finset.sum_congr rfl fun z _ => by ring
   have hS2 : ∑ h : H, Real.exp (2 * maxClockLogRate) / (8 * PathSample.hostOffsetScale θ h ^ 2)
         * ε ^ 2 * u h ^ 2
@@ -7269,8 +7204,8 @@ theorem gaugeLaplacianInfo_pos_of_ne_zero [Fintype H] [DecidableEq H] (dep : Dep
     (θ : HyperPaths H R) {u : H → ℝ} {h₀ : H} (hu : u h₀ ≠ 0) :
     0 < gaugeLaplacianInfo dep θ u := by
   unfold gaugeLaplacianInfo
-  have h1 : 0 ≤ ∑ z : HostPair H, (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ u z) ^ 2 :=
-    Finset.sum_nonneg fun z _ => by positivity
+  have h1 : 0 ≤ ∑ z : HostPair H, splitShiftInfoK (edgeSpread θ z) * (edgeShift θ u z) ^ 2 :=
+    Finset.sum_nonneg fun z _ => mul_nonneg (splitShiftInfoK_nonneg _) (sq_nonneg _)
   have h3 : 0 ≤ ∑ d : Fin R, (startupInvStd ^ 2 / 8) * (u (dep.host d)) ^ 2 :=
     Finset.sum_nonneg fun d _ => by positivity
   have hterm : 0 < (Real.exp (2 * maxClockLogRate)
@@ -7304,9 +7239,9 @@ theorem gaugeLaplacianInfo_static [Fintype H] [DecidableEq H] (dep : Deployment 
     gaugeLaplacianInfo dep (assembleHyper θ_s θ_d₁) u
       = gaugeLaplacianInfo dep (assembleHyper θ_s θ_d₂) u := by
   unfold gaugeLaplacianInfo
-  have h1 : (∑ z : HostPair H, (36 / (edgeSpread (assembleHyper θ_s θ_d₁) z) ^ 2)
+  have h1 : (∑ z : HostPair H, splitShiftInfoK (edgeSpread (assembleHyper θ_s θ_d₁) z)
         * (edgeShift (assembleHyper θ_s θ_d₁) u z) ^ 2)
-      = ∑ z : HostPair H, (36 / (edgeSpread (assembleHyper θ_s θ_d₂) z) ^ 2)
+      = ∑ z : HostPair H, splitShiftInfoK (edgeSpread (assembleHyper θ_s θ_d₂) z)
         * (edgeShift (assembleHyper θ_s θ_d₂) u z) ^ 2 :=
     Finset.sum_congr rfl fun z _ => by
       rw [edgeSpread_static θ_s θ_d₁ θ_d₂ z, edgeShift_static θ_s θ_d₁ θ_d₂ u z]
@@ -7316,34 +7251,6 @@ theorem gaugeLaplacianInfo_static [Fintype H] [DecidableEq H] (dep : Deployment 
         / (8 * (PathSample.hostOffsetScale (assembleHyper θ_s θ_d₂) h) ^ 2)) * (u h) ^ 2 :=
     Finset.sum_congr rfl fun h _ => by rw [hostOffsetScale_static θ_s θ_d₁ θ_d₂ h]
   rw [h1, h2]
-
-theorem edgeShift_abs_le_of_info [TimingSupport population] [Fintype H] [DecidableEq H] (dep : Deployment H R)
-    (θ : HyperPaths H R) (Δ : H → ℝ)
-    (hI : gaugeLaplacianInfo dep θ Δ ≤ 1 / 8) (z : HostPair H) :
-    |edgeShift θ Δ z| ≤ 1 / 16 := by
-  have hterm : (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ Δ z) ^ 2
-      ≤ gaugeLaplacianInfo dep θ Δ := by
-    unfold gaugeLaplacianInfo
-    have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
-        / (8 * (PathSample.hostOffsetScale θ h) ^ 2)) * (Δ h) ^ 2 :=
-      Finset.sum_nonneg fun h _ => by positivity
-    have h3 : 0 ≤ ∑ d : Fin R, (startupInvStd ^ 2 / 8) * (Δ (dep.host d)) ^ 2 :=
-      Finset.sum_nonneg fun d _ => by positivity
-    have h1 : (36 / (edgeSpread θ z) ^ 2) * (edgeShift θ Δ z) ^ 2
-        ≤ ∑ z' : HostPair H, (36 / (edgeSpread θ z') ^ 2) * (edgeShift θ Δ z') ^ 2 :=
-      Finset.single_le_sum (f := fun z' => (36 / (edgeSpread θ z') ^ 2) * (edgeShift θ Δ z') ^ 2)
-        (fun z' _ => by positivity) (Finset.mem_univ z)
-    linarith
-  have hν2 : (edgeSpread θ z) ^ 2 ≤ 1 := by
-    nlinarith [edgeSpread_pos θ z, edgeSpread_lt_one θ z]
-  have h36 : 36 * (edgeShift θ Δ z) ^ 2 ≤ (36 / (edgeSpread θ z) ^ 2)
-      * (edgeShift θ Δ z) ^ 2 := by
-    have hge : (36 : ℝ) ≤ 36 / (edgeSpread θ z) ^ 2 := by
-      rw [le_div_iff₀ (pow_pos (edgeSpread_pos θ z) 2)]; nlinarith
-    exact mul_le_mul_of_nonneg_right hge (sq_nonneg _)
-  have hsq : (edgeShift θ Δ z) ^ 2 ≤ (1 / 16 : ℝ) ^ 2 := by nlinarith
-  rw [← sq_abs] at hsq
-  nlinarith [abs_nonneg (edgeShift θ Δ z)]
 
 end ShiftInformation
 
@@ -7987,7 +7894,7 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [TimingSupport population] [Fintype H
     rw [hprod_sqrt, lintegral_infinitePi_finset_prod _ fS hfS_m Finset.univ,
       Fintype.prod_sum_type, Fintype.prod_sum_type, ← mul_assoc]
     let r : GaugeFinIdx H R → ℝ
-      | .inl z => max 0 (1 - (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2)
+      | .inl z => max 0 (1 - splitShiftInfoK (edgeSpread θ z) * (aZ z) ^ 2)
       | .inr (.inl h) => Real.exp (-(bH h) ^ 2 / 8)
       | .inr (.inr d) => Real.exp (-(startupInvStd * (-Δ) (dep.host d)) ^ 2 / 8)
     have hr0 : ∀ idx, 0 ≤ r idx := fun idx => by
@@ -7998,14 +7905,15 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [TimingSupport population] [Fintype H
     have hr1 : ∀ idx, r idx ≤ 1 := fun idx => by
       rcases idx with z | h | d
       · refine max_le zero_le_one ?_
-        have hnn : 0 ≤ (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 := by positivity
+        have hnn : 0 ≤ splitShiftInfoK (edgeSpread θ z) * (aZ z) ^ 2 :=
+          mul_nonneg (splitShiftInfoK_nonneg _) (sq_nonneg _)
         linarith
       · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg (bH h)])
       · exact Real.exp_le_one_iff.mpr (by nlinarith [sq_nonneg (startupInvStd * (-Δ) (dep.host d))])
     have hfac_z : ∀ z : HostPair H,
         ENNReal.ofReal (r (.inl z))
           ≤ ∫⁻ g, fS (.inl z) g ∂gaussianReal 0 1 := fun z =>
-      split1D_affinity_ge (edgeSpread_pos θ z) (edgeSpread_lt_one θ z)
+      split1D_affinity_ge (edgeSpread_pos θ z)
     have hfac_h : ∀ h : H, ENNReal.ofReal (r (.inr (.inl h)))
         = ∫⁻ g, fS (.inr (.inl h)) g ∂gaussianReal 0 1 := fun h =>
       (lintegral_sqrt_gaussRN1D (bH h)).symm
@@ -8039,17 +7947,17 @@ theorem lintegral_min_gaugeRNAt_one_ge_dyn [TimingSupport population] [Fintype H
       unfold gaugeLaplacianInfo
       refine add_le_add (add_le_add ?_ ?_) ?_
       · refine Finset.sum_le_sum fun z _ => ?_
-        have hterm : (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2 ≤ gaugeLaplacianInfo dep θ Δ := by
+        have hterm : splitShiftInfoK (edgeSpread θ z) * (aZ z) ^ 2 ≤ gaugeLaplacianInfo dep θ Δ := by
           unfold gaugeLaplacianInfo
           have h2 : 0 ≤ ∑ h : H, (Real.exp (2 * maxClockLogRate)
               / (8 * (PathSample.hostOffsetScale θ h) ^ 2)) * (Δ h) ^ 2 :=
             Finset.sum_nonneg fun _ _ => by positivity
           have h3 : 0 ≤ ∑ d : Fin R, (startupInvStd ^ 2 / 8) * (Δ (dep.host d)) ^ 2 :=
             Finset.sum_nonneg fun _ _ => by positivity
-          have h1 : (36 / (edgeSpread θ z) ^ 2) * (aZ z) ^ 2
-              ≤ ∑ z' : HostPair H, (36 / (edgeSpread θ z') ^ 2) * (aZ z') ^ 2 :=
-            Finset.single_le_sum (f := fun z' => (36 / (edgeSpread θ z') ^ 2) * (aZ z') ^ 2)
-              (fun _ _ => by positivity) (Finset.mem_univ z)
+          have h1 : splitShiftInfoK (edgeSpread θ z) * (aZ z) ^ 2
+              ≤ ∑ z' : HostPair H, splitShiftInfoK (edgeSpread θ z') * (aZ z') ^ 2 :=
+            Finset.single_le_sum (f := fun z' => splitShiftInfoK (edgeSpread θ z') * (aZ z') ^ 2)
+              (fun _ _ => mul_nonneg (splitShiftInfoK_nonneg _) (sq_nonneg _)) (Finset.mem_univ z)
           linarith
         dsimp only [r]; rw [max_eq_right (by linarith)]; linarith
       · refine Finset.sum_le_sum fun h _ => ?_
@@ -8270,8 +8178,11 @@ theorem measurable_gaugeLaplacianInfo [Fintype H] [DecidableEq H] (dep : Deploym
   unfold gaugeLaplacianInfo
   refine ((Finset.measurable_sum _ fun z _ => ?_).add
     (Finset.measurable_sum _ fun h _ => ?_)).add measurable_const
-  · exact (measurable_const.div ((measurable_edgeSpread z).pow_const 2)).mul
-      ((measurable_edgeShift u z).pow_const 2)
+  · have hm : Measurable (splitShiftInfoK (K := ℝ)) := by
+      change Measurable fun ν : ℝ => splitShiftInfoK ν
+      simp_rw [splitShiftInfoK_eq]
+      fun_prop
+    exact (hm.comp (measurable_edgeSpread z)).mul ((measurable_edgeShift u z).pow_const 2)
   · exact (measurable_const.div
       (measurable_const.mul ((measurable_hostOffsetScale h).pow_const 2))).mul measurable_const
 

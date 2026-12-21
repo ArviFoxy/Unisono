@@ -158,6 +158,23 @@ def splitSpreadK (wn xiPair gSp : K) : K :=
   sMul prior.splitCap
     (sigmoidK (sAdd (sAdd prior.split.intercept (sMul prior.split.slope drv)) (sMul prior.split.sd gSp)))
 
+/-- Coefficient of the squared shift in the affinity bound for a
+logit-normal direction share with log-odds standard deviation ν.
+The two moments expand (2 + exp x + exp (-x))², with and without
+the squared Gaussian innovation, for x = ν Z. -/
+def splitShiftInfoK (ν : K) : K :=
+  let v := sMul ν ν
+  let two := sAdd s1 s1
+  let four := sMul two two
+  -- Squaring the reciprocal derivative gives a constant term 2²+2,
+  -- two cross terms for each sign and the two squared exponentials.
+  let center := sAdd four two
+  let cross := sMul (sMul two four) (sExp (sDiv v two))
+  let sides := sMul two (sExp (sMul two v))
+  let m₀ := sAdd (sAdd center cross) sides
+  let m₂ := sAdd (sAdd center (sMul (sAdd s1 v) cross)) (sMul (sAdd s1 (sMul four v)) sides)
+  sDiv (sAdd (sDiv m₂ v) m₀) four
+
 /-- Per-host NIC TX/RX base floor scale. -/
 def hostNicScaleK (xiN gNic : K) : K :=
   logNormK (sAdd (sLog prior.nic.median) (sMul prior.nic.slope xiN)) prior.nic.logSd gNic

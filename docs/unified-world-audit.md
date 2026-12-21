@@ -245,6 +245,12 @@ residual draw. The proof integrates those shared variables before
 bounding missed outputs. The [static error on admitted paths](theorems.md#static-propagation-error)
 uses the same draws, with a separate directional spread law given by
 `split`, `routeSplit` and `splitCap`. Their effects can be correlated.
+The prior draws a log-odds standard deviation ν between zero and
+`splitCap`. A separate Gaussian innovation Z yields the forward share
+`sigmoid(ν Z)` and its complement on the return path. Any positive
+`splitCap` is valid. The [clock-shift calculation](theorems.md#clock-shift-information)
+keeps the spread inside the population average. The sender has no access
+to it.
 In a run with `--static-runs N`, the evaluator samples the split and also
 integrates over its final Gaussian innovation for each propagation draw.
 The reported integration error excludes sampling and floating-point error.

@@ -48,6 +48,18 @@ private theorem sQ_real (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : 
 theorem maxClockLogRateK_eq : (maxClockLogRateK : ℝ) = maxClockLogRate := by
   unfold maxClockLogRateK maxClockLogRate; simp [sQ_real]
 
+theorem splitShiftInfoK_eq (ν : ℝ) :
+    splitShiftInfoK ν =
+      ((6 + 8 * (1 + ν^2) * Real.exp (ν^2 / 2) + 2 * (1 + 4 * ν^2) * Real.exp (2 * ν^2)) / ν^2
+        + (6 + 8 * Real.exp (ν^2 / 2) + 2 * Real.exp (2 * ν^2))) / 4 := by
+  norm_num [splitShiftInfoK, sAdd, sMul, sDiv, sExp, s1, AlgScalar.add, AlgScalar.mul,
+    AlgScalar.div, AlgScalar.one, WorldScalar.exp]
+  ring_nf
+
+theorem splitShiftInfoK_nonneg (ν : ℝ) : 0 ≤ splitShiftInfoK ν := by
+  rw [splitShiftInfoK_eq]
+  positivity
+
 theorem sigmoidK_eq (x : ℝ) : sigmoidK x = sigmoid x := by
   unfold sigmoidK sigmoid; simp [sDiv, sAdd, sExp, sNeg, s1, AlgScalar.div, AlgScalar.add,
     AlgScalar.neg, AlgScalar.one, WorldScalar.exp, one_div]

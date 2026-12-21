@@ -162,6 +162,7 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.gaugeAsymLongRunFloor,
     ``Unisono.Spec.UnifiedWorld.unified_longRun_gaugeAsym_lower,
     ``Unisono.Spec.UnifiedWorld.unified_longRun_gaugeAsym_floor_pos,
+    ``Unisono.Spec.UnifiedWorld.PathSample.splitSpread_lt_cap,
     ``Unisono.Spec.UnifiedWorld.gaugeLaplacianInfo,
     ``Unisono.Spec.UnifiedWorld.gaugeLaplacianInfo_smul,
     ``Unisono.Spec.UnifiedWorld.gaugeLaplacianInfo_static,
@@ -665,6 +666,15 @@ run_cmd do
       | throwError "Missing projection for WorldPrior.{field}"
     unless pathDeps.contains info.projFn do
       throwError "{path} has no dependency on {info.projFn}"
+  -- Admission must take its uncertainty price from the controller,
+  -- independently of the distribution generating the one-way delays.
+  let params := ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.deriveParams
+  let inputs ← checkPopulationDeps env params params {}
+  unless inputs.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.TightKnobs.syncRisk do
+    throwError "{params} ignores the supplied synchronization risk multiplier"
+  if inputs.contains ``Unisono.Spec.WorldPrior.splitCap ||
+      inputs.contains ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.splitVarianceCap then
+    throwError "{params} mixes the directional split distribution into admission"
   let mut checked := pathDeps
   for decl in parametric do
     let some info := env.find? decl | throwError "Missing declaration {decl}"
@@ -676,6 +686,10 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.tightParams_syncBudget_sq_mul_le,
+    ``Unisono.Solutions.Tight.tightParams_syncBudget_iff,
+    ``Unisono.Spec.UnifiedWorld.split1D_affinity_ge,
+    ``Unisono.Spec.UnifiedWorldKernel.splitShiftInfoK_eq,
     ``Unisono.Spec.Processes.Cox.marked_rates,
     ``Unisono.Spec.Processes.OU.transition_law,
     ``Unisono.Spec.Processes.OU.midpoint_law,

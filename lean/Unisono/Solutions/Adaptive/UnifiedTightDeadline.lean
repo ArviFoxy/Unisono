@@ -52,6 +52,7 @@ magic constants or tuned values). -/
 structure TightKnobsValid (kn : TightKnobs ℝ) : Prop where
   maxLat_pos : 0 < kn.maxLat
   syncWin_pos : 0 < kn.syncWin
+  syncRisk_nonneg : 0 ≤ kn.syncRisk
   syncUpdatePeriod_pos : 0 < kn.syncUpdatePeriod
   maxReplyLag_pos : 0 < kn.maxReplyLag
   devClampTol_pos : 0 < kn.devClampTol

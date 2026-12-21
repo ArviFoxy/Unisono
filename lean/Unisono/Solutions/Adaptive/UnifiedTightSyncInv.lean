@@ -21,7 +21,7 @@ under any population satisfying `TimingSupport`.
    and the exact decoupled `syncedOut - r_s(out k) = (e_dev + e_slope + e_off) / (1 + s)`
    deterministic bound (`unifiedTightSolution_played_syncedOut_err_det`) for EVERY remote
    speaker, with `|e_off| ≤ tp.syncBudget + O(κ * syncWin)` where
-   the static admission price is bounded by `tightParams_syncBudget_rms_sq_mul_le`.
+   the static admission price is bounded by `tightParams_syncBudget_sq_mul_le`.
 4. **Section 4 (`SwitchedCoxAllBusyBounds`):** connects `backlog_pos_on_Icc_imp_work_ge` and
    `backlog_gt_grid_imp_work_ge` with `switchedCoxRaw_sub_chernoff_le` to prove non-saturating
    exponential half-window `allBusy` probability bounds (`switchedCox_allBusy_Icc_prob_le` and
