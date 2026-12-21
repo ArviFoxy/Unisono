@@ -158,7 +158,7 @@ uses the amplitude and time distributions of both clock bands.
 
 ### Which playback tradeoffs does the sweep test?
 
-The eight profiles run the **same controller on the same sampled worlds**.
+The nine profiles run the **same controller on the same sampled worlds**.
 Each row changes the prices used for decisions and scoring. All six weights
 remain symbolic in the proofs. These are example preferences for the
 48 kHz experiment, with no claim that they describe listener preferences.
@@ -173,6 +173,7 @@ remain symbolic in the proofs. These are example preferences for the
 | Video | 10,000,000 | 0 | 9,600,000 | 1 | 1 | 1 |
 | Smooth | 10,000,000 | 2,000 | 100 | 8,640 | 1 | 1 |
 | Continuity | 10,000,000 | 2,000 | 100 | 1 | 1 | 240 |
+| Stage | 10,000,000 | 240,000 | 0 | 1 | 1 | 1 |
 
 Unit checks the scoring arithmetic. Equal numerical prices give very
 different influence to seconds, squared seconds and sample counts.
@@ -181,8 +182,9 @@ second, about 0.1% of the stream. With two speakers playing, that RMS
 is half their time separation. Live and LipSync both charge for latency
 and target error, with different priorities.
 
-For each added row, one of the following costs as much as missing one
-240-sample block per second. The block duration is 5 ms.
+For each added row, one of the following costs as much as missing
+240 samples per second. This reference block lasts 5 ms. The prices
+remain fixed when the device block size changes.
 
 * **Monitor** charges for 5 ms of mean latency and ignores the target.
 * **Video** charges for 5 ms of RMS target error and ignores absolute latency.
@@ -191,13 +193,63 @@ For each added row, one of the following costs as much as missing one
   block duration, or (1/1200) / 0.005 per second.
 * **Continuity** changes only Live's break price. One interruption per
   second incurs the reference cost in addition to any missing audio.
+* **Stage** charges for 1 ms of mean latency. It increases Monitor's
+  latency price fivefold and keeps the other five prices fixed.
 
 In the full sweep, compare the six physical measurements across rows.
-The evaluator pairs each seed with the same seed in Live, or in LipSync
-for Video, before calculating the mean change and its standard error.
+The evaluator pairs Monitor, Smooth and Continuity with Live, Video
+with LipSync, and Stage with Monitor. It subtracts the measurements
+within each seed before calculating the mean change and standard error.
 The paired rows use the network importance weights when requested.
 Each weighted total uses its own objective, so the totals cannot rank
 the profiles. The `--help` output lists the weights used by the binary.
+
+### How low can latency get on a fast link?
+
+For a stage monitor, try 48-frame capture and playback blocks and a
+1 ms request lead. The default hardware uses 240 frames and 15 ms.
+Both the controller and the bounds receive the same device contract.
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile Stage \
+  --block-frames 48 --lead-us 1000 --net-tilt -3 \
+  --seed 1 --runs 12 --history 20 --warm 20 --seconds 20 --drain 3
+```
+
+The historical prior has no measured Ethernet class. The negative
+tilt samples more low network scores while retaining the full law
+through importance weighting. Check the raw `Playback` rows for actual
+link quality. `wireMedianMs` and `wireP95Ms` are one-way transit times
+for delivered fresh audio packets across both links, before receiver
+scheduling. `wireLost` counts losses out of those sends. The controller
+sees none of these diagnostics. `playedLatencyMs` divides the latency
+objective by covered source duration and is unavailable on silence.
+Always read it alongside coverage and missed samples.
+
+### Did the prices favor silence?
+
+Use one objective to score playbacks generated with different preferences.
+This command replays a difficult path with all nine settings and scores
+each using Video's six prices.
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --score-as Video \
+  --net-tilt 3 --seed 13 --runs 1 --history 20 --warm 20 --seconds 20 --drain 3
+```
+
+The raw `saving` is the cost of muting every actual output slot minus
+the cost of the observed playback per second. A positive value favors
+playback. `trackingTie` is the tracking price at which that fixed trace
+ties silence with the other five prices unchanged. A negative value
+means even free tracking would cost too much overall. Zero tracking
+error gives no unique crossing. Repricing never changes the decisions.
+
+The `Repriced` and `Same objective` lines use the sampling weights.
+The latter report paired savings relative to running the controller
+with the specified objective. A cheaper alternative on one seed
+identifies a missed opportunity on that path. If all tested playbacks
+cost more than silence, a better policy may still exist. Choosing a
+winner after seeing each path does not give a causal policy.
 
 Put `--prior FILE` or `--proof-prior` first. Append `--profile Live` to
 select a single row, `--windows` to inspect sender decisions, and

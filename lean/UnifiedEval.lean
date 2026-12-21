@@ -759,6 +759,7 @@ structure Measured where
   pendingFrames : Nat
   staticSync : Float
   residualSync : Float
+  coverage : Float
 
 def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     (w : Window) (offsets : Array Float) : Measured := Id.run do
@@ -792,7 +793,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let costs := ⟨sync/dt,lat/dt,trk/dt,avg (·.rough),mute+skip,avg (fun s => s.breaks.toFloat)⟩
   return ⟨costs,mute,skip,avg (·.resumeClock),avg (·.resumeLatency),
     avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size,
-    speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt⟩
+    speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt,
+    avg (·.coveredSeconds)⟩
 
 variable {H R : Nat}
 
@@ -2981,8 +2983,28 @@ private def prefixGap (w : EvalWeights Float) (v : CostVec Float)
   let timing := {v with sync := v.sync - staticEnvelope, missed := 0, discontinuities := 0}
   ⟨compulsory, missed - compulsory, timing.weightedSum w - (a.floorFromZero - compulsory)⟩
 
+/-- Exact number of output slots that a silent speaker would miss.
+Include negative startup times only in a full prefix, just as in scoreSpeaker. -/
+private def outputSlots (line : Timeline) (w : Window) : Nat :=
+  line.before w.stop - (if w.warm == 0 then 0 else line.before w.warm)
+
+/-- One-way network transit from audio send to receiver interface.
+Receiver scheduling delay is separate. Lost packets have no transit time. -/
+structure WireSample where
+  delivered : Nat
+  lost : Nat
+  median : Option Float
+  p95 : Option Float
+
+private def wireSample (delays : Array Float) (lost : Nat) : WireSample :=
+  let sorted := delays.qsort (· < ·)
+  let nearestRank (percent : Nat) := sorted[(percent * sorted.size + 99) / 100 - 1]?
+  ⟨sorted.size, lost, nearestRank 50, nearestRank 95⟩
+
 structure Trial where
   result : Measured
+  silenceRate : Float
+  transit : WireSample
   switches : Nat
   outliers : Nat
   rounds : Nat
@@ -3045,6 +3067,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut serial := 0
   let mut sent := 0
   let mut lost := 0
+  let mut transit := #[]
+  let mut audioLoss := 0
   let mut retries := 0
   let mut copies := 0
   let mut skippedCopies := 0
@@ -3241,6 +3265,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let base := world.channelBase h cfg.sender
       if w.inside t then sent := sent+1
       let draw := path.reach t base q
+      if w.inside t && h == cfg.sender then
+        if let .audio _ _ _ _ true _ := msg then
+          match draw.outcome with
+          | .ok reach => transit := transit.push (reach - t)
+          | .error _ => audioLoss := audioLoss + 1
       let authorized := authorize held h.val params.fecK sym
       if let .audio b _ _ _ false _ := msg then
         unless authorized == some (b / params.fecK,b % params.fecK) do
@@ -3360,7 +3389,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   unless wait.noEdge + wait.expired + wait.capture + wait.schedule + wait.budget + wait.ready == stale do
     throw "Incomplete accounting of requests without fresh synchronization"
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
-  return (⟨result,world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
+  let silenceRate := rate ((List.finRange R).map fun j => outputSlots world.outs[j].line w).sum
+  unless result.muted ≤ silenceRate do throw "Mute count exceeds output slots"
+  return (⟨result,silenceRate,wireSample transit audioLoss,
+    world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, skippedCopies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
     rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
@@ -5358,6 +5390,9 @@ structure Options where
   windows : Bool := false
   limitsOnly : Bool := false
   profile : Option String := none
+  scoreAs : Option String := none
+  blockFrames : Option Nat := none
+  leadUs : Option Nat := none
 
 def parseOptions (o : Options) : List String → Except String Options
   | [] => .ok o
@@ -5381,6 +5416,9 @@ def parseOptions (o : Options) : List String → Except String Options
   | "--profile" :: name :: xs =>
     if o.profile.isSome then .error "Use --profile only once"
     else parseOptions { o with profile := some name } xs
+  | "--score-as" :: name :: xs =>
+    if o.scoreAs.isSome then .error "Use --score-as only once"
+    else parseOptions { o with scoreAs := some name } xs
   | k :: arg :: xs => do
     if k == "--static-tilt" || k == "--net-tilt" then
       let some z := arg.toInt? | throw s!"Expected an integer after {k}"
@@ -5389,7 +5427,11 @@ def parseOptions (o : Options) : List String → Except String Options
       return ← parseOptions (if k == "--net-tilt" then { o with netTilt := z }
         else { o with staticTilt := some z }) xs
     let some n := arg.toNat? | throw s!"Expected a natural number after {k}"
+    if (k == "--block-frames" || k == "--lead-us") && (n == 0 || !n.toFloat.isFinite) then
+      throw s!"Expected a finite positive integer after {k}"
     let next ← match k with
+      | "--block-frames" => pure { o with blockFrames := some n }
+      | "--lead-us" => pure { o with leadUs := some n }
       | "--dev-win-half" => pure { o with devWinHalf := n }
       | "--seed" => pure { o with seed := n }
       | "--warm" => pure { o with warm := n }
@@ -5412,6 +5454,13 @@ private def exampleDeployment : EvalDep Float :=
 
 private def exampleSpeedBound : Float := 1 / 1200
 
+/-- The hardware contract is common to all rows, including when pricing
+another row's realized playback. Keep prices fixed as hardware changes. -/
+private def Options.deployment (o : Options) : EvalDep Float :=
+  let block := o.blockFrames.getD exampleDeployment.capBlock
+  let lead := (o.leadUs.map (fun n => n.toFloat / 1000000)).getD exampleDeployment.speakerLead
+  { exampleDeployment with capBlock := block, outBlock := block, speakerLead := lead }
+
 structure Profile where
   name : String
   weights : EvalWeights Float
@@ -5428,13 +5477,16 @@ def profiles : List Profile :=
   let frames := exampleDeployment.capBlock.toFloat
   let period := frames / exampleDeployment.rate
   let block := frames * live.missed
+  let monitor := { live with latency := block / period, tracking := 0 }
   [⟨"Unit",unit,none⟩, ⟨"HiFi",hifi,none⟩, ⟨"Live",live,none⟩, ⟨"LipSync",lip,none⟩,
    -- One block of mean latency or RMS error relative to the application target.
-   ⟨"Monitor",{ live with latency := block / period, tracking := 0 },some "Live"⟩,
+   ⟨"Monitor",monitor,some "Live"⟩,
    ⟨"Video",{ lip with latency := 0, tracking := block / square period },some "LipSync"⟩,
    -- RMS speed derivative of one allowed excursion per block, or one break per second.
    ⟨"Smooth",{ live with roughness := block / square (exampleSpeedBound / period) },some "Live"⟩,
-   ⟨"Continuity",{ live with discontinuities := block },some "Live"⟩]
+   ⟨"Continuity",{ live with discontinuities := block },some "Live"⟩,
+   -- Stage monitoring. One ms of mean delay costs a reference block per second.
+   ⟨"Stage",{ monitor with latency := block / (1 / 1000) },some "Monitor"⟩]
 
 /-- Each profile samples from the same seed, even when run alone. -/
 def selectedProfiles (o : Options) : Except String (List Profile) :=
@@ -5463,6 +5515,7 @@ private def testProfilePrices : IO Unit := do
   check "Video" {CostVec.zero with tracking := square period, latency := 1}
   check "Smooth" {CostVec.zero with roughness := square (exampleSpeedBound / period)}
   check "Continuity" {CostVec.zero with discontinuities := 1}
+  check "Stage" {CostVec.zero with latency := 1 / 1000, tracking := 1}
 
 private def summarizeSamples (xs : List Float) (base : Float) : String :=
   let n := xs.length.toFloat
@@ -5600,7 +5653,8 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
     throw (IO.userError s!"Frame cost decreased during replay at seed {o.seed+i}")
   let costs := {old.costs with
     sync := new.costs.sync, latency := new.costs.latency, tracking := new.costs.tracking}
-  let result := {old with costs, staticSync := new.staticSync, residualSync := new.residualSync}
+  let result := {old with
+    costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return {trial with result, addedFrameCost}
 
@@ -5876,9 +5930,43 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     s!"2U/SilenceLower {ratio (2*upper) silenceLo}. No weights exclude silence with this U. " ++
     "No simulated oracle.")
 
+/-- The tracking price at which this particular playback ties silence.
+Hold all five other prices fixed. A negative crossing means that even
+free tracking cannot pay for the other costs. -/
+private def trackingTie (c : CostVec Float) (w : EvalWeights Float) (slots : Float) :
+    Option Float :=
+  if c.tracking > 0 then
+    some ((w.missed * slots - c.weightedSum {w with tracking := 0}) / c.tracking)
+  else none
+
+private def selectedPrices (name : String) : Except String (EvalWeights Float) := do
+  let [entry] ← selectedProfiles {profile := some name}
+    | throw s!"Expected a single objective for {name}"
+  return entry.weights
+
+/-- Report raw per-seed results before any importance weighting. Prices
+here do not affect the controller or its forecasts. -/
+private def reportPlayback (label objective : String) (seed : Nat) (w : EvalWeights Float)
+    (t : Trial) : IO Unit := do
+  let c := t.result.costs
+  let paid := c.weightedSum w
+  let silence := w.missed * t.silenceRate
+  let ms (d : Option Float) := (d.map fun x => fmtF (1000*x) 6).getD "n/a"
+  let coverage := t.result.coverage
+  let latency := if coverage > 0 then some (c.latency / coverage) else none
+  let tie := ((trackingTie c w t.silenceRate).map fun x => fmtF x 6).getD "n/a"
+  let a := t.transit
+  IO.println (s!"Playback {label} seed={seed} objective={objective} loss={fmtF paid 6} " ++
+    s!"silence={fmtF silence 6} saving={fmtF (silence-paid) 6} muted={fmtF t.result.muted 6} " ++
+    s!"slots={fmtF t.silenceRate 6} missed={fmtF c.missed 6} coverage={fmtF coverage 8} " ++
+    s!"playedLatencyMs={ms latency} trackingMs2={fmtF (1e6*c.tracking) 6} trackingTie={tie} " ++
+    s!"wireMedianMs={ms a.median} wireP95Ms={ms a.p95} wireLost={a.lost}/{a.delivered+a.lost}")
+
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) : IO (List Trial) := do
   let weights := params.weights
+  let objective := o.scoreAs.getD label
+  let prices ← IO.ofExcept (selectedPrices objective)
   let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
   let mut trials := []
   for (i,task) in tasks.zipIdx.map Prod.swap do
@@ -5892,6 +5980,12 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} pendingFrames={t.result.pendingFrames} " ++
       s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
       s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.wait.budget} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
+    reportPlayback label objective (o.seed+i) prices t
+  let avg := summarizeShifted trials 0
+  let price (t : Trial) := t.result.costs.weightedSum prices
+  let silence (t : Trial) := prices.missed * t.silenceRate
+  IO.println (s!"Repriced {label} as {objective}, loss /s {avg price} silence /s {avg silence} " ++
+    s!"saving /s {avg fun t => silence t - price t}")
   let sumW := (trials.map (·.weight)).sum
   let sumW2 := (trials.map fun t => square t.weight).sum
   if sumW2 == 0 then throw (IO.userError "All likelihood ratios underflowed")
@@ -7415,6 +7509,9 @@ def main (args : List String) : IO Unit := do
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println "--profile NAME selects one row (default all, paired on identical seeds)."
+    IO.println "--score-as NAME prices observed playbacks with one objective and compares them with silence."
+    IO.println "--block-frames N sets both device block sizes. --lead-us N sets the request lead in microseconds."
+    IO.println "The example uses 240 frames and 15000 us. Hardware changes keep the prices below fixed."
     IO.println "  Name  sync  latency  tracking  roughness  missed  discontinuities"
     for entry in profiles do
       let w := entry.weights
@@ -7447,11 +7544,14 @@ def main (args : List String) : IO Unit := do
   let _inst : WorldPrior Float := law
   if !replayReports && args == ["--self-test"] then
     throw (IO.userError "Run --self-test on its own. It supplies its own test populations.")
-  let dep := exampleDeployment
   -- Both evaluator kernels receive the same experiment settings.
   -- The benchmark gives the forecast one FEC group of prior weight.
   let groupSize := 8
   let o ← IO.ofExcept (parseOptions {} (if args == ["--self-test"] then [] else args))
+  let dep := o.deployment
+  if let some name := o.scoreAs then
+    let _ ← IO.ofExcept (selectedPrices name)
+    if o.limitsOnly then throw (IO.userError "--score-as requires playback")
   let tkn : TightKnobs Float :=
     { maxLat := 2.0, syncWin := 15.0, syncRisk := o.syncRisk, syncUpdatePeriod := 1.0, maxReplyLag := 0.5
       ctrlMsgsCap := 22, devWinHalf := o.devWinHalf, devClampTol := 0.025
@@ -7468,6 +7568,27 @@ def main (args : List String) : IO Unit := do
       capBuffer := dep.capBuffer, speakerLead := fun _ => dep.speakerLead }
   if args == ["--self-test"] then
     testPopulation cfg.rate cfg.capBlock
+    let fast ← IO.ofExcept (parseOptions {} ["--block-frames", "48", "--lead-us", "1000",
+      "--profile", "Stage", "--score-as", "Video"])
+    unless fast.deployment.capBlock == 48 && fast.deployment.outBlock == 48 &&
+        fast.deployment.speakerLead == 1/1000 && fast.scoreAs == some "Video" &&
+        (parseOptions {} ["--block-frames","0"]).toOption.isNone &&
+        (parseOptions {} ["--lead-us","0"]).toOption.isNone &&
+        (parseOptions {} ["--score-as","Video","--score-as","Live"]).toOption.isNone do
+      throw (IO.userError "Invalid hardware or duplicate objective accepted")
+    let line : Timeline := ⟨2,floats [-1,1,3,5]⟩
+    let packets := wireSample #[3,1,2] 1
+    unless outputSlots line ⟨0,3,1⟩ == 4 && outputSlots line ⟨1,3,1⟩ == 2 &&
+        packets.median == some 2 && packets.p95 == some 3 && packets.lost == 1 &&
+        (wireSample #[] 2).p95.isNone do
+      throw (IO.userError "Silence must include negative startup only at zero and transit must exclude losses")
+    let objective ← IO.ofExcept (selectedPrices "Video")
+    let v := { CostVec.zero (K := Float) with tracking := 2, missed := 3 }
+    let some tie := trackingTie v objective 7 | throw (IO.userError "Missing tracking crossover")
+    let price (x : Float) := v.weightedSum { objective with tracking := x }
+    unless price tie == 7 && price (tie+1) > 7 && price (tie/2) < 7 &&
+        (trackingTie {v with tracking := 0} objective 7).isNone do
+      throw (IO.userError "The tracking crossover must reverse the ranking against silence")
     let all ← IO.ofExcept (selectedProfiles {})
     testProfilePrices
     let names := all.map (·.name)
@@ -7514,6 +7635,8 @@ def main (args : List String) : IO Unit := do
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
   IO.println s!"Controller sync risk multiplier {fmtF tkn.syncRisk 12}"
+  IO.println (s!"Hardware rate={dep.rate} blockFrames={cfg.capBlock} " ++
+    s!"speakerLeadUs={fmtF (1e6*dep.speakerLead)} lookahead={dep.lookahead}")
   if replayReports then
     IO.println "Prior: unmeasured historical inputs selected explicitly for replay."
   else if o.limitsOnly then
@@ -7539,6 +7662,8 @@ def main (args : List String) : IO Unit := do
     IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s history={o.history.getD o.warm}s " ++
       s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands} netTilt={o.netTilt} priorBlocks={tkn.priorBlocks}")
     IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
+    IO.println "Playback rows are raw per seed. Wire delays are one-way for delivered fresh audio packets."
+    IO.println "Repriced rows include likelihood weights. A positive saving means lower loss than silence."
     if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
       IO.println "Warning: warm-up shorter than the configured learning history."
   IO.println s!"Fraction of deadline slack for jitter and retries {fmtF tkn.jitterShare 9}"
@@ -7552,5 +7677,14 @@ def main (args : List String) : IO Unit := do
         let delta ← IO.ofExcept (pairedCosts costs baseline)
         IO.println s!"Paired physical differences, {entry.name} minus {ref}, same seeds"
         reportCosts (fun f => summarizeSamples (delta.map f) 0)
-      if batch.any (fun p => p.relativeTo == some entry.name) then
+      if o.scoreAs.isSome || batch.any (fun p => p.relativeTo == some entry.name) then
         results := (entry.name,costs) :: results
+  if let some name := o.scoreAs then
+    if o.profile.isNone then
+      let some own := results.lookup name | throw (IO.userError s!"Missing playback for {name}")
+      let w ← IO.ofExcept (selectedPrices name)
+      for (label,other) in results.reverse do
+        if label != name then
+          let delta ← IO.ofExcept (pairedCosts own other)
+          IO.println (s!"Same objective {name}, saving /s using {label} instead of {name} " ++
+            summarizeSamples (delta.map fun d => d.weightedSum w) 0)
