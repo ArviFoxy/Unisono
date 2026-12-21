@@ -114,10 +114,13 @@ private theorem pairRateRms_real :
     show (sQ 4 1 : ℝ) = 4 by norm_num [hf]]
   rfl
 
-private theorem pairRate_frames (h : H) :
-    FrameBound dep (fun p _ => hostPairClockRate dep p h) pairRateRms := by
+omit [DecidableEq H] [TimingSupport pop] in
+/-- The same RMS bound applies when a single pair of host oscillators
+is charged once for the entire stream. -/
+theorem pairRate_sq_lintegral_le (h : H) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((hostPairClockRate dep p h)^2) ∂unifiedMeasure)
+      ≤ ENNReal.ofReal ((pairRateRms : ℝ)^2) := by
   rw [pairRateRms_real]
-  apply FrameBound.static (le_min tightSkewSlope_pos.le (Real.sqrt_nonneg _))
   rcases le_total tightSkewSlope (Real.sqrt (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq))
     with hs | hs
   · rw [min_eq_left hs]
@@ -129,8 +132,14 @@ private theorem pairRate_frames (h : H) :
       (mul_nonneg (by norm_num) (Real.exp_pos _).le) fpHostLogRateSq_nonneg)]
     exact unified_hostPairClockRate_sq_lintegral_le dep h
 
+private theorem pairRate_frames (h : H) :
+    FrameBound dep (fun p _ => hostPairClockRate dep p h) pairRateRms := by
+  apply FrameBound.static _ (pairRate_sq_lintegral_le (dep := dep) h)
+  rw [pairRateRms_real]
+  exact le_min tightSkewSlope_pos.le (Real.sqrt_nonneg _)
+
 omit [TimingSupport pop] [DecidableEq H] in
-private theorem measurable_pairRate (h : H) :
+theorem measurable_pairRate (h : H) :
     Measurable fun p => hostPairClockRate dep p h := by
   unfold hostPairClockRate hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp
     PathSample.logNorm extractHyper extractHyperCoord extractDyn extractDynCoord

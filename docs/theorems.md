@@ -452,6 +452,37 @@ of the two squared host charges as an upper bound on their squared
 average. These are unconditional moments of the interface contribution.
 Queueing, clock drift and the choice of probes still affect playback.
 
+### Clock drift during a reply
+
+The [probe proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncLive.lean)
+checks that a peer clock advancing faster than the sender's cannot
+make a round trip appear negative. The interval starts at the receive
+timestamp used in the reply, which can change if a later ping arrives.
+`ProbeClockSafe` covers every interval for which the peer clock
+advances by at most `maxReplyLag`.
+
+Let `Δ = exp(κ) × maxReplyLag` be an upper bound on the physical
+duration. Write `P` for the RMS cap on the relative rate envelope
+from the [clock correction](#clock-correction-on-played-frames).
+Using the propagation notation above, the [drift calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncCox.lean)
+gives
+
+```text
+E[1 / RTT²] = 2 exp(2v) Φ(−2p / √2) / m²
+Pr[guard fails] ≤ min(1, (P exp(2κ) Δ)² × E[1 / RTT²])
+```
+
+The sign in the CDF reverses because the inverse moment weights
+short propagation times more heavily. The evaluator uses an upper
+bound on this CDF. The oscillator and propagation marks are independent.
+The same rate envelope applies throughout a draw, so the probability
+is charged once per remote host, with no multiplier for the number
+of probes. `unified_probeClock_failure_le` bounds the probability that
+even one eligible interval violates the guard. The native sample counts
+when the envelope can exceed the propagation floor. The actual clocks
+may stay much closer. Packet arrival and the other admission checks
+remain separate.
+
 ### Startup and the silence comparison
 
 Device startup time is `σ Z` with `σ = startupStd` and a standard normal

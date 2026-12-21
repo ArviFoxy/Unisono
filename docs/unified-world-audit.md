@@ -147,6 +147,13 @@ using `nic`, `nicShare` and `nicSplitWidth`. Each link's forward and reverse
 delays are averaged before taking either moment. The standard error uses
 one observation per population draw, averaged across remote speakers.
 
+The [reply clock guard](theorems.md#clock-drift-during-a-reply) uses all
+remote draws, including paths above the propagation ceiling. It weights
+the same propagation law by the inverse squared round trip. Each host
+contributes its persistent skew and both wander amplitudes. The sampled
+frequency measures how often this envelope can exceed propagation,
+without simulating the clock paths or assuming a ping was delivered.
+
 Each device draws its report correlation time from `reportTime` and
 its hardware grid step from `quantization`. A host switch redraws the
 report scale from `report` and the modulation strength using

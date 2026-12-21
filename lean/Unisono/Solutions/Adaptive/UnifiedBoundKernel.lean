@@ -731,6 +731,25 @@ def rttOrderCap (pi : K) (pairs : Nat) : K :=
   let two := sQ 2 1
   centralCdfUpper pi (sDiv (sMul two rttPrivateLoad) (AlgScalar.sqrt two)) pairs
 
+/-- A negative second-power tilt reverses the shift in the endpoint
+comparison. Both hosts share the route and pair innovations. -/
+def inverseRttSqUpper (pi : K) (pairs : Nat) : K :=
+  let two := sQ 2 1
+  let z := sDiv (sMul (sNeg two) rttPrivateLoad) (AlgScalar.sqrt two)
+  let order := centralCdfUpper pi z pairs
+  sMul (squared inverseRttMedian) (sMul (sMul two (sExp (sMul two rttLogVariance))) order)
+
+/-- Bound on the chance that the clock-rate envelope can exhaust a
+round trip over an interval of the given physical duration. -/
+def driftRttRisk (pi rateRms elapsed : K) (pairs : Nat) : K :=
+  let factor := sExp (sMul (sQ 2 1) maxClockLogRateK)
+  sMin s1 (sMul (squared (sMul (sMul rateRms factor) elapsed)) (inverseRttSqUpper pi pairs))
+
+/-- Per-draw analogue of the relative clock-rate envelope. -/
+def pairRateEnvelope (src dst : K) : K :=
+  let factor := sExp (sMul (sQ 2 1) maxClockLogRateK)
+  sMin (sSub factor s1) (sMul factor (sAdd dst src))
+
 /-- With a nonnegative loading the cutoff and winning the comparison
 are oppositely ordered. With a negative loading bound the cutoff alone. -/
 def productRttSqUpper (pi b : K) (pairs : Nat) : K :=

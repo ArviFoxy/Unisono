@@ -9,11 +9,11 @@ public import Unisono.Solutions.Adaptive.UnifiedTightResume
 /-!
 # Propagation delay and the synchronization decision
 
-The missed-output bound above the propagation ceiling takes the supplied
-population. The static offset bound below the ceiling still uses the
-historical split and delay laws. The static charge uses the truncated
-second moment even when playback depends on the split. Neither result
-assumes that packets arrive or that an eligible receiver plays.
+Both bounds use the supplied propagation and split laws. Paths above
+the propagation ceiling contribute to missed output. Below the ceiling,
+the truncated second moment bounds the static offset even when playback
+depends on the split. Neither result assumes that packets arrive or that
+an eligible receiver plays.
 -/
 
 @[expose] public noncomputable section

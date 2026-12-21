@@ -2,15 +2,18 @@
 module
 import Mathlib.Algebra.Order.Chebyshev
 public import Unisono.Solutions.Adaptive.UnifiedTightDevSharp
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
+public import Unisono.Solutions.Adaptive.UnifiedTightClockRead
 public import Unisono.Spec.Models.ProofPriorReal
 import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 
 /-!
 # Truncated Full-Prior Network Sync Disturbance Moments & `beaconWait` Suprema (`UnifiedTightSyncCox`)
 
-The admission-weighted network and interface moments use the supplied
-population. The volatility, clock-drift and beacon estimates below still
-use the historical law. The gate threshold `B` and cell width `W` are symbolic.
+The network, interface and clock-drift moments use the supplied
+population. The volatility and beacon estimates below still use the
+historical law. The gate threshold `B` and cell width `W` are symbolic.
 
 1. **Section 1 (`TruncatedMacroAndVolHelpers`):**
    - `sigmoid_le_exp_pow` (`sigmoid x ≤ exp (α * x)` for `α ∈ [0, 1]`),
@@ -19,8 +22,7 @@ use the historical law. The gate threshold `B` and cell width `W` are symbolic.
    - `unified_baseRtt_trunc_xiPairNet_exp_le` (`≤ 2 * fpTruncXiNetExp α B`) and
      `lintegral_hyper_trunc_xiPairNet_mul_indep`,
    - Exact `txNicBase + rxNicBase = nicShare * hostNicScale` identity & truncated `L¹`/`L²` bounds,
-   - Zero-threshold global clock-drift vs `baseRtt` (`hrtt0`) failure probability
-     `unified_clockDrift_gt_baseRtt_prob_le` (`≤ fpClockDriftBaseRttBadProb Δ`).
+   - Clock guard failure over all intervals passing the peer reply-lag check.
 2. **Section 2 (`SlowNetworkDelayWindowBounds`):**
    - Exact first and second moment of `(1 + (regimeIdx b - regimeIdx a))` under `cellsLaw 1 (dirac 1)`
      (`lintegral_one_add_regimeSub_sq_eq`) and `unified_linkRegime_count_moments_eq`,
@@ -200,6 +202,17 @@ private def routeCoords {i j : H} (hij : i ≠ j) : Set (HyperCoord H R) :=
   {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .xiPairRoute (pairOf i j hij),
     .pairBaseRttG (pairOf i j hij)}
 
+private theorem base_reads [DecidableEq H] {i j : H} (hij : i ≠ j) :
+    Reads (routeCoords hij) (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j) := by
+  refine ⟨measurable_baseRtt_hyper _ _, ?_⟩
+  intro θ θ' he
+  unfold PathSample.baseRtt PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord
+  rw [dite_eq_right hij, dite_eq_right hij]
+  dsimp only
+  rw [he .xiGlobalNet (by simp [routeCoords]), he (.xiHostNet i) (by simp [routeCoords]),
+    he (.xiHostNet j) (by simp [routeCoords]), he (.xiPairRoute (pairOf i j hij)) (by simp [routeCoords]),
+    he (.pairBaseRttG (pairOf i j hij)) (by simp [routeCoords])]
+
 private theorem gated_score_reads [DecidableEq H] {i j : H} (hij : i ≠ j)
     {X : HyperSpace H R → ℝ} (hx : Reads (routeCoords hij) X) (α B : ℝ) :
     Reads (routeCoords hij) (fun θ =>
@@ -208,13 +221,7 @@ private theorem gated_score_reads [DecidableEq H] {i j : H} (hij : i ≠ j)
   refine ⟨Measurable.indicator (hx.meas.const_mul α).exp.ennreal_ofReal
     (measurableSet_le (measurable_baseRtt_hyper _ _) measurable_const), ?_⟩
   intro θ θ' he
-  have h : PathSample.baseRtt (extractHyper θ) i j = PathSample.baseRtt (extractHyper θ') i j := by
-    unfold PathSample.baseRtt PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord
-    rw [dite_eq_right hij, dite_eq_right hij]
-    dsimp only
-    rw [he .xiGlobalNet (by simp [routeCoords]), he (.xiHostNet i) (by simp [routeCoords]),
-      he (.xiHostNet j) (by simp [routeCoords]), he (.xiPairRoute (pairOf i j hij)) (by simp [routeCoords]),
-      he (.pairBaseRttG (pairOf i j hij)) (by simp [routeCoords])]
+  have h := (base_reads hij).agree θ θ' he
   simp only [Set.indicator, Set.mem_ofPred_eq, h, hx.agree θ θ' he]
 
 private theorem host_reads {i j h : H} (hij : i ≠ j) (hh : h = i ∨ h = j) :
@@ -435,237 +442,186 @@ theorem unified_nicBasePair_trunc_sq_le [DecidableEq H] {i j : H} (hij : i ≠ j
 
 end AdmittedNetwork
 
-open scoped Unisono.Spec.ProofPrior
+section ProbeDrift
+set_option linter.concreteInstances false
 
-/-- These coefficients are used only by the historical clock-drift comparison. -/
-private theorem sharedRttLog_historical {H : Type} {R : ℕ} (z : {p : Sym2 H // ¬ p.IsDiag})
-    (θ : HyperSpace H R) :
-    sharedRttLog z θ =
-      28/25 * θ .xiGlobalNet + 49/100 * θ (.xiPairRoute z) + 7/20 * θ (.pairBaseRttG z) := by
-  unfold sharedRttLog
-  prior_values
-  ring
+open Unisono.Solutions.Adaptive.Unified.QueueModulation (Reads)
+open Unisono.Solutions.Adaptive.Unified (lintegral_mul_of_indepFun)
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel (pairRateRms)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (inverseRttSqUpper driftRttRisk
+  pairRateEnvelope rttPrivateLoad centralCdfUpper)
 
-private theorem historicalRttEndpoint {z : {p : Sym2 H // ¬ p.IsDiag}} (h : H) :
-    HasLaw (fun θ : HyperSpace H R =>
-      (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) / Real.sqrt rttLogVariance)
-        (gaussianReal 0 1) hyperMeasure := by
-  have hp : (WorldPrior.rtt (K := ℝ)).slope * WorldPrior.privateNetwork = 21 / 25 := by
-    prior_values
-    norm_num
-  rw [← hp]
-  exact hasLaw_rttEndpoint h
+private theorem drift_two : (sQ 2 1 : ℝ) = 2 := by
+  change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
+  norm_num
 
-/-- Zero-threshold closed-form global probability bound on the `hrtt0` clock-drift violation event
-`hostPairClockRate dep p peer * exp (2 * maxClockLogRate) * Δ > baseRtt dep.sender peer`
-(`≈ 0.0044` at `Δ = 0.11 s` — GLOBAL, NOT multiplied by `N_win`!). -/
-def fpClockDriftBaseRttBadProb (Δ : ℝ) : ℝ :=
-  4 * (1000 : ℝ) ^ 2 * Real.exp (8 * maxClockLogRate + 2 * rttLogVariance)
-    * fpHostLogRateSq * Δ ^ 2
+variable [pop : WorldPrior ℝ]
 
-theorem fpClockDriftBaseRttBadProb_nonneg (Δ : ℝ) : 0 ≤ fpClockDriftBaseRttBadProb Δ := by
-  unfold fpClockDriftBaseRttBadProb
-  have := fpHostLogRateSq_nonneg; positivity
+theorem pairRateEnvelope_real (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) :
+    pairRateEnvelope (hostClockRateEnv p dep.sender) (hostClockRateEnv p h)
+      = hostPairClockRate dep p h := by
+  unfold pairRateEnvelope
+  rw [drift_two, maxClockLogRateK_eq]
+  rfl
 
-/-- **Global `hrtt0` failure probability bound (`unified_clockDrift_gt_baseRtt_prob_le`):**
-for `peer ≠ dep.sender` and any `Δ ≥ 0`,
-`P(baseRtt dep.sender peer < hostPairClockRate dep p peer * exp (2 * κ) * Δ) ≤ fpClockDriftBaseRttBadProb Δ`. -/
-theorem unified_clockDrift_gt_baseRtt_prob_le [DecidableEq H] (dep : Deployment H R)
-    {peer : H} (hpeer : peer ≠ dep.sender) {Δ : ℝ} (hΔ : 0 ≤ Δ) :
-    unifiedMeasure {p : UnifiedSpace H R |
-        PathSample.baseRtt (extractHyper p.1) dep.sender peer
-          < hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ}
-      ≤ ENNReal.ofReal (fpClockDriftBaseRttBadProb Δ) := by
-  have hij : dep.sender ≠ peer := Ne.symm hpeer
-  set z := pairOf dep.sender peer hij
-  -- Pointwise Markov bound `1_{bRtt < rate * e2k * Δ} ≤ (rate * e2k * Δ)^2 * (1 / bRtt)^2`
-  have hinv_bRtt : ∀ θ : HyperSpace H R,
-      (PathSample.baseRtt (extractHyper θ) dep.sender peer)⁻¹ ^ 2
-        ≤ (1000 : ℝ) ^ 2 * Real.exp (-2 * ((7 / 5 : ℝ) * PathSample.xiNet (extractHyper θ) dep.sender
-            + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z))) := fun θ => by
-    unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet
-    rw [dite_eq_right hij]; dsimp only [z]
-    rw [← Real.exp_neg, ← Real.exp_natCast_mul]; push_cast
-    have hlog : Real.log ((1000 : ℝ) ^ 2) = -(2 : ℝ) * Real.log (1 / 1000 : ℝ) := by
-      rw [Real.log_pow, show (1 / 1000 : ℝ) = (1000 : ℝ)⁻¹ by norm_num, Real.log_inv]; push_cast; ring
-    have hmax : PathSample.xiNet (extractHyper θ) dep.sender
-        ≤ max (PathSample.xiNet (extractHyper θ) dep.sender)
-            (PathSample.xiNet (extractHyper θ) peer) := le_max_left _ _
-    have hexp_le : (2 : ℝ) * -(Real.log (1 / 1000)
-          + 7 / 5 * (max (PathSample.xiNet (extractHyper θ) dep.sender)
-              (PathSample.xiNet (extractHyper θ) peer)
-            + 7 / 20 * θ (.xiPairRoute z)) + 7 / 20 * θ (.pairBaseRttG z))
-        ≤ Real.log ((1000 : ℝ) ^ 2)
-          + -2 * ((7 / 5 : ℝ) * PathSample.xiNet (extractHyper θ) dep.sender
-            + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z)) := by
-      rw [hlog]; linarith
-    exact (Real.exp_le_exp.mpr hexp_le).trans_eq (by rw [Real.exp_add, Real.exp_log (by norm_num)])
-  -- Notice `hostPairClockRate` uses ONLY clock coordinates (hyper + dyn), disjoint from `baseRtt`'s!
-  let S_clk : Set (HyperCoord H R) :=
+private theorem inverseRttSqUpper_real (pairs : ℕ) :
+    inverseRttSqUpper Real.pi pairs =
+      (pop.rtt.median⁻¹)^2 * (2 * Real.exp (2 * rttLogVariance) *
+        centralCdfUpper Real.pi (-2 * rttPrivateLoad / Real.sqrt 2) pairs) := by
+  unfold inverseRttSqUpper
+  rw [drift_two, pow_two, ← one_div pop.rtt.median]
+  rfl
+
+private theorem driftRttRisk_real (rate Δ : ℝ) (pairs : ℕ) :
+    driftRttRisk Real.pi rate Δ pairs =
+      min 1 ((rate * Real.exp (2 * maxClockLogRate) * Δ)^2 * inverseRttSqUpper Real.pi pairs) := by
+  unfold driftRttRisk
+  rw [drift_two, maxClockLogRateK_eq, pow_two]
+  rfl
+
+variable [DecidableEq H] [TimingSupport pop]
+
+/-- Exponential tilting by the inverse square shifts the *selected*
+host by the negative of the shift used for the second moment. -/
+theorem inverseRttSq_lintegral_le {i j : H} (hij : i ≠ j) (pairs : ℕ) :
+    (∫⁻ θ : HyperSpace H R, ENNReal.ofReal ((PathSample.baseRtt (extractHyper θ) i j)⁻¹ ^ 2)
+        ∂hyperMeasure) ≤ ENNReal.ofReal (inverseRttSqUpper Real.pi pairs) := by
+  let z := pairOf i j hij
+  have he (θ : HyperSpace H R) :
+      ENNReal.ofReal ((PathSample.baseRtt (extractHyper θ) i j)⁻¹ ^ 2) =
+        ENNReal.ofReal (pop.rtt.median⁻¹ ^ 2) * ENNReal.ofReal (Real.exp
+          (-2 * (sharedRttLog z θ + rttPrivateLoad * max (θ (.xiHostNet i)) (θ (.xiHostNet j))))) := by
+    rw [baseRtt_private hij, ← rttPrivateLoad_eq, mul_inv, mul_pow,
+      ← Real.exp_neg, ← Real.exp_natCast_mul, ENNReal.ofReal_mul (sq_nonneg _)]
+    push_cast
+    rw [mul_neg, neg_mul]
+  simp_rw [he]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, rtt_exp_moment (R := R) hij z (-2),
+    ← ENNReal.ofReal_mul (sq_nonneg _), inverseRttSqUpper_real,
+    show (-2 : ℝ)^2 * rttLogVariance / 2 = 2 * rttLogVariance by ring]
+  exact ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left
+    (mul_le_mul_of_nonneg_left (centralCdfUpper_bounds _ _).1 (by positivity)) (sq_nonneg _))
+
+omit [TimingSupport pop] in
+/-- The two oscillators share no hyperparameters with the propagation path.
+Conditioning here is just product integration over the dynamic coordinates. -/
+private theorem rate_inverse_product (dep : Deployment H R) {peer : H} (hij : dep.sender ≠ peer) :
+    let f := fun p : UnifiedSpace H R => ENNReal.ofReal ((hostPairClockRate dep p peer)^2)
+    let g := fun θ : HyperSpace H R =>
+      ENNReal.ofReal ((PathSample.baseRtt (extractHyper θ) dep.sender peer)⁻¹ ^ 2)
+    (∫⁻ p, f p * g p.1 ∂unifiedMeasure) =
+      (∫⁻ p, f p ∂unifiedMeasure) * (∫⁻ θ, g θ ∂hyperMeasure) := by
+  intro f g
+  let S : Set (HyperCoord H R) :=
     {.hostSkewScaleG dep.sender, .hostSkewScaleG peer,
      .hostWanderAmpG dep.sender 0, .hostWanderAmpG dep.sender 1,
      .hostWanderAmpG peer 0, .hostWanderAmpG peer 1}
-  let T_rtt : Set (HyperCoord H R) :=
-    {.xiGlobalNet, .xiHostNet dep.sender, .xiPairRoute z, .pairBaseRttG z}
-  have hdisj : Disjoint S_clk T_rtt := by
-    rw [Set.disjoint_left]; intro c hc
-    simp only [S_clk, T_rtt, Set.mem_insert_iff, Set.mem_singleton_iff] at hc ⊢
-    rcases hc with rfl | rfl | rfl | rfl | rfl | rfl <;> simp
-  let fClk : UnifiedSpace H R → ℝ≥0∞ := fun p =>
-    ENNReal.ofReal ((hostPairClockRate dep p peer) ^ 2)
-  let fRtt : HyperSpace H R → ℝ≥0∞ := fun θ =>
-    ENNReal.ofReal (Real.exp (-2 * ((7 / 5 : ℝ) * PathSample.xiNet (extractHyper θ) dep.sender
-      + (49 / 100 : ℝ) * θ (.xiPairRoute z) + (7 / 20 : ℝ) * θ (.pairBaseRttG z))))
-  have hpt : ∀ p : UnifiedSpace H R,
-      ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) dep.sender peer
-          < hostPairClockRate dep p' peer * Real.exp (2 * maxClockLogRate) * Δ}).indicator
-        (fun _ => (1 : ℝ≥0∞)) p
-      ≤ ENNReal.ofReal ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
-          * (fClk p * fRtt p.1) := fun p => by
-    by_cases hlt : PathSample.baseRtt (extractHyper p.1) dep.sender peer
-        < hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ
-    · rw [Set.indicator_of_mem hlt]
-      dsimp only [fClk, fRtt]
-      rw [← ENNReal.ofReal_mul (sq_nonneg _), ← ENNReal.ofReal_mul (by positivity)]
-      rw [← ENNReal.ofReal_one]
-      refine ENNReal.ofReal_le_ofReal ?_
-      have hbr_pos : 0 < PathSample.baseRtt (extractHyper p.1) dep.sender peer := by
-        unfold PathSample.baseRtt; rw [dite_eq_right hij]; exact PathSample.logNorm_pos _ _ _
-      have h1 : (1 : ℝ) ≤ (hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ) ^ 2
-          * (PathSample.baseRtt (extractHyper p.1) dep.sender peer)⁻¹ ^ 2 := by
-        rw [← mul_pow, ← div_eq_mul_inv, one_le_sq_iff_one_le_abs,
-          abs_of_nonneg (div_nonneg (mul_nonneg (mul_nonneg (hostPairClockRate_nonneg dep p peer)
-            (Real.exp_pos _).le) hΔ) hbr_pos.le)]
-        exact (one_le_div hbr_pos).mpr hlt.le
-      have h2 := hinv_bRtt p.1
-      have h3 := mul_le_mul_of_nonneg_left h2
-        (sq_nonneg (hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ))
-      have he4 : Real.exp (2 * maxClockLogRate) ^ 2 = Real.exp (4 * maxClockLogRate) := by
-        rw [← Real.exp_natCast_mul]; push_cast; congr 1; ring
-      have heq : (hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ) ^ 2
-            * ((1000 : ℝ) ^ 2 * Real.exp (-2 * ((7 / 5 : ℝ) * PathSample.xiNet (extractHyper p.1) dep.sender
-              + (49 / 100 : ℝ) * p.1 (.xiPairRoute z) + (7 / 20 : ℝ) * p.1 (.pairBaseRttG z))))
-          = ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
-            * ((hostPairClockRate dep p peer) ^ 2
-              * Real.exp (-2 * ((7 / 5 : ℝ) * PathSample.xiNet (extractHyper p.1) dep.sender
-                + (49 / 100 : ℝ) * p.1 (.xiPairRoute z) + (7 / 20 : ℝ) * p.1 (.pairBaseRttG z)))) := by
-        rw [mul_pow, mul_pow, he4]; ring
-      linarith
-    · rw [Set.indicator_of_notMem hlt]; exact zero_le
-  have hmeas_set : MeasurableSet {p : UnifiedSpace H R |
-      PathSample.baseRtt (extractHyper p.1) dep.sender peer
-        < hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ} := by
-    have hm1 := Unisono.Spec.UnifiedWorld.measurable_baseRtt (R := R) dep.sender peer
-    have hm2 : Measurable fun p : UnifiedSpace H R => hostPairClockRate dep p peer := by
-      unfold hostPairClockRate hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp
-        PathSample.logNorm extractHyper extractHyperCoord extractDyn extractDynCoord
-      dsimp only; fun_prop
-    exact measurableSet_lt hm1 ((hm2.mul measurable_const).mul measurable_const)
-  have hfClk_m : Measurable fClk := by
-    unfold fClk hostPairClockRate hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp
-      PathSample.logNorm extractHyper extractHyperCoord extractDyn extractDynCoord
-    dsimp only; fun_prop
-  have hfRtt_m : Measurable fRtt := by
-    unfold fRtt PathSample.xiNet extractHyper extractHyperCoord
-    fun_prop
-  have hprod_sec : ∀ ω : DynSpace H R,
-      ∫⁻ θ : HyperSpace H R, fClk (θ, ω) * fRtt θ ∂hyperMeasure
-        = (∫⁻ θ : HyperSpace H R, fClk (θ, ω) ∂hyperMeasure)
-          * (∫⁻ θ : HyperSpace H R, fRtt θ ∂hyperMeasure) := fun ω => by
-    have hfClk_ω_m : Measurable fun θ : HyperSpace H R => fClk (θ, ω) :=
-      hfClk_m.comp (measurable_id.prodMk measurable_const)
-    have hind : IndepFun (fun θ : HyperSpace H R => fClk (θ, ω)) fRtt hyperMeasure := by
-      refine indepFun_hyper_of_disjoint hdisj
-        (f' := fun u => ENNReal.ofReal ((min tightSkewSlope
-          (Real.exp (2 * maxClockLogRate)
-            * ((|Real.exp (Real.log WorldPrior.skew.median + WorldPrior.skew.logSd * u ⟨.hostSkewScaleG peer, by simp [S_clk]⟩)
-                  * ω (.hostLogRateG peer)|
-                + Real.exp (Real.log WorldPrior.wander.median + WorldPrior.wander.logSd * u ⟨.hostWanderAmpG peer 0, by simp [S_clk]⟩)
-                + Real.exp (Real.log WorldPrior.wander.median + WorldPrior.wander.logSd * u ⟨.hostWanderAmpG peer 1, by simp [S_clk]⟩))
-              + (|Real.exp (Real.log WorldPrior.skew.median + WorldPrior.skew.logSd * u ⟨.hostSkewScaleG dep.sender, by simp [S_clk]⟩)
-                  * ω (.hostLogRateG dep.sender)|
-                + Real.exp (Real.log WorldPrior.wander.median + WorldPrior.wander.logSd * u ⟨.hostWanderAmpG dep.sender 0, by simp [S_clk]⟩)
-                + Real.exp (Real.log WorldPrior.wander.median + WorldPrior.wander.logSd * u ⟨.hostWanderAmpG dep.sender 1, by simp [S_clk]⟩))))) ^ 2))
-        (g' := fun v => ENNReal.ofReal (Real.exp (-2 * ((7 / 5 : ℝ)
-          * ((4 / 5) * v ⟨.xiGlobalNet, by simp [T_rtt]⟩ + (3 / 5) * v ⟨.xiHostNet dep.sender, by simp [T_rtt]⟩)
-          + (49 / 100 : ℝ) * v ⟨.xiPairRoute z, by simp [T_rtt]⟩
-          + (7 / 20 : ℝ) * v ⟨.pairBaseRttG z, by simp [T_rtt]⟩))))
-        (fun _ => rfl)
-        (fun _ => rfl)
-        (by fun_prop) (by fun_prop)
-    have hmap := (indepFun_iff_map_prod_eq_prod_map_map hfClk_ω_m.aemeasurable hfRtt_m.aemeasurable).mp hind
-    have h1 := lintegral_map' (μ := hyperMeasure) (measurable_fst.mul measurable_snd).aemeasurable
-      (hfClk_ω_m.prodMk hfRtt_m).aemeasurable
-    rw [hmap, lintegral_prod _ (measurable_fst.mul measurable_snd).aemeasurable] at h1
-    dsimp only [Pi.mul_apply] at h1
-    rw [← h1]
-    have hpull : ∀ x : ℝ≥0∞, ∫⁻ y : ℝ≥0∞, (x, y).1 * (x, y).2 ∂(hyperMeasure.map fRtt)
-        = x * ∫⁻ y : ℝ≥0∞, y ∂(hyperMeasure.map fRtt) := fun x => lintegral_const_mul x measurable_id
-    simp_rw [hpull]
-    rw [lintegral_mul_const _ (show Measurable (fun x : ℝ≥0∞ => x) from measurable_id),
-      lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hfClk_ω_m.aemeasurable,
-      lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hfRtt_m.aemeasurable]
-  have hprod : ∫⁻ p : UnifiedSpace H R, fClk p * fRtt p.1 ∂unifiedMeasure
-      = (∫⁻ p : UnifiedSpace H R, fClk p ∂unifiedMeasure)
-        * (∫⁻ θ : HyperSpace H R, fRtt θ ∂hyperMeasure) := by
-    unfold unifiedMeasure
-    rw [lintegral_prod_symm (fun p : UnifiedSpace H R => fClk p * fRtt p.1)
-      (hfClk_m.mul (hfRtt_m.comp measurable_fst)).aemeasurable]
-    simp_rw [hprod_sec]
-    rw [lintegral_mul_const _ (Measurable.lintegral_prod_left hfClk_m),
-      ← lintegral_prod_symm fClk hfClk_m.aemeasurable]
-  have hClk_int : ∫⁻ p : UnifiedSpace H R, fClk p ∂unifiedMeasure
-      ≤ ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq) :=
-    unified_hostPairClockRate_sq_lintegral_le dep peer
-  have hRtt_int : ∫⁻ θ, fRtt θ ∂hyperMeasure = ENNReal.ofReal (Real.exp (2 * rttLogVariance)) := by
-    -- The same standardized endpoint controls the lower and upper tails.
-    let σ := Real.sqrt (rttLogVariance : ℝ)
-    have hs : 0 < σ := Real.sqrt_pos.mpr rttLogVariance_pos
-    have h := lintegral_exp_of_hasLaw_gaussian
-      (historicalRttEndpoint (R := R) (z := z) dep.sender) (-2 * σ)
-    rw [show (-2 * σ) ^ 2 / 2 = 2 * rttLogVariance by
-      rw [mul_pow, Real.sq_sqrt rttLogVariance_pos.le]
-      ring] at h
-    refine Eq.trans (lintegral_congr fun θ => ?_) h
-    dsimp only [fRtt]
-    rw [sharedRttLog_historical, mul_assoc, mul_div_cancel₀ _ hs.ne']
-    unfold PathSample.xiNet extractHyper extractHyperCoord
-    dsimp only [id_eq]
-    prior_values
-    congr 3
+  have hd : Disjoint S (routeCoords hij) := by
+    rw [Set.disjoint_left]
+    intro c hc
+    simp only [S, Set.mem_insert_iff, Set.mem_singleton_iff] at hc
+    rcases hc with rfl | rfl | rfl | rfl | rfl | rfl <;> simp [routeCoords]
+  have hg : Reads (routeCoords hij) g :=
+    (base_reads hij).comp (v := fun x : ℝ => ENNReal.ofReal (x⁻¹ ^ 2)) (by fun_prop)
+  have hm : Measurable f := ((measurable_pairRate (dep := dep) peer).pow_const 2).ennreal_ofReal
+  have hsec (ω : DynSpace H R) :
+      (∫⁻ θ, f (θ, ω) * g θ ∂hyperMeasure) =
+        (∫⁻ θ, f (θ, ω) ∂hyperMeasure) * (∫⁻ θ, g θ ∂hyperMeasure) := by
+    have hf : Reads S (fun θ => f (θ, ω)) := by
+      refine ⟨hm.comp (measurable_id.prodMk measurable_const), ?_⟩
+      intro θ θ' he
+      unfold f hostPairClockRate hostClockRateEnv PathSample.hostSkewScale
+        PathSample.hostWanderAmp extractHyper extractHyperCoord
+      dsimp only
+      rw [he (.hostSkewScaleG peer) (by simp [S]), he (.hostSkewScaleG dep.sender) (by simp [S]),
+        he (.hostWanderAmpG peer 0) (by simp [S]), he (.hostWanderAmpG peer 1) (by simp [S]),
+        he (.hostWanderAmpG dep.sender 0) (by simp [S]), he (.hostWanderAmpG dep.sender 1) (by simp [S])]
+    exact lintegral_mul_of_indepFun hf.meas hg.meas (hf.indep hg hd)
+  unfold unifiedMeasure
+  rw [lintegral_prod_symm (fun p : UnifiedSpace H R => f p * g p.1)
+    (hm.mul (hg.meas.comp measurable_fst)).aemeasurable]
+  simp_rw [hsec]
+  rw [lintegral_mul_const _ (Measurable.lintegral_prod_left hm),
+    ← lintegral_prod_symm f hm.aemeasurable]
+
+/-- One charge for the entire pair of clocks. A large ratio makes a
+violation possible, regardless of how the probe intervals are chosen. -/
+theorem unified_clockDrift_gt_baseRtt_prob_le (dep : Deployment H R)
+    {peer : H} (hpeer : peer ≠ dep.sender) {Δ : ℝ} (_hΔ : 0 ≤ Δ) (pairs : ℕ) :
+    unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.baseRtt (extractHyper p.1) dep.sender peer
+          < hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ}
+      ≤ ENNReal.ofReal (driftRttRisk Real.pi pairRateRms Δ pairs) := by
+  rw [driftRttRisk_real, ENNReal.ofReal_min, ENNReal.ofReal_one]
+  refine le_min prob_le_one ?_
+  let f := fun p : UnifiedSpace H R => ENNReal.ofReal ((hostPairClockRate dep p peer)^2)
+  let g := fun θ : HyperSpace H R =>
+    ENNReal.ofReal ((PathSample.baseRtt (extractHyper θ) dep.sender peer)⁻¹ ^ 2)
+  let D := (Real.exp (2 * maxClockLogRate) * Δ)^2
+  have hf : Measurable f := ((measurable_pairRate (dep := dep) peer).pow_const 2).ennreal_ofReal
+  have hg : Measurable g :=
+    (((base_reads hpeer.symm).meas.inv).pow_const 2).ennreal_ofReal
+  have hd : 0 ≤ D := sq_nonneg _
+  refine (meas_le_lintegral₀ (f := fun p => ENNReal.ofReal D * (f p * g p.1))
+    (measurable_const.mul (hf.mul (hg.comp measurable_fst))).aemeasurable ?_).trans ?_
+  · intro p h
+    have hp := PathSample.baseRtt_pos (extractHyper p.1) dep.sender peer
+    have hr : 1 ≤ (hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ) /
+        PathSample.baseRtt (extractHyper p.1) dep.sender peer := (one_le_div hp).mpr (le_of_lt h)
+    have hq := pow_le_pow_left₀ (by norm_num : (0:ℝ) ≤ 1) hr 2
+    rw [one_pow, div_eq_mul_inv, mul_pow] at hq
+    dsimp only [f,g]
+    rw [← ENNReal.ofReal_mul (sq_nonneg _), ← ENNReal.ofReal_mul hd, ← ENNReal.ofReal_one]
+    exact ENNReal.ofReal_le_ofReal (hq.trans_eq (by unfold D; ring))
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, rate_inverse_product dep hpeer.symm]
+  refine (mul_le_mul' le_rfl (mul_le_mul' (pairRate_sq_lintegral_le (dep := dep) peer)
+    (inverseRttSq_lintegral_le (R := R) hpeer.symm pairs))).trans_eq ?_
+  rw [← ENNReal.ofReal_mul (sq_nonneg _), ← ENNReal.ofReal_mul hd]
+  congr 1
+  unfold D
+  ring
+
+/-- All intervals satisfying the peer-clock reply-lag check, including
+those selected after overwrites, satisfy the clock guard except on this
+one event. No union bound over timestamps or probes is needed. -/
+theorem unified_probeClock_failure_le (dep : Deployment H R)
+    {peer : H} (hpeer : peer ≠ dep.sender) {lag : ℝ} (hlag : 0 ≤ lag) (pairs : ℕ) :
+    unifiedMeasure {p : UnifiedSpace H R | ¬ ProbeClockSafe dep p peer lag}
+      ≤ ENNReal.ofReal (driftRttRisk Real.pi pairRateRms
+        (Real.exp maxClockLogRate * lag) pairs) := by
+  refine (measure_mono ?_).trans (unified_clockDrift_gt_baseRtt_prob_le dep hpeer
+    (mul_nonneg (Real.exp_pos _).le hlag) pairs)
+  intro p hp
+  by_contra hn
+  apply hp
+  intro t₁ t₂ ht hwin
+  let rs := ((unifiedWorld dep p).clock dep.sender).read
+  let rh := ((unifiedWorld dep p).clock peer).read
+  have hdt : t₂ - t₁ ≤ Real.exp maxClockLogRate * lag := by
+    have h := mul_le_mul_of_nonneg_left
+      ((unifiedWorld_clock_sub_bounds dep p peer ht).1.trans hwin) (Real.exp_pos maxClockLogRate).le
+    rwa [← mul_assoc, ← Real.exp_add, add_neg_cancel, Real.exp_zero, one_mul] at h
+  have hd := (unifiedWorld_clock_sub_bounds dep p dep.sender ht).2.trans
+    (mul_le_mul_of_nonneg_left hdt (Real.exp_pos _).le)
+  have hs : 0 ≤ rs t₂ - rs t₁ :=
+    sub_nonneg.mpr (((unifiedWorld dep p).clock dep.sender).strictMono.monotone ht)
+  have h := unifiedWorld_clockOffset_sub_abs_le_pair dep p peer t₁ t₂
+  change |(rh t₂ - rs t₂) - (rh t₁ - rs t₁)| ≤ hostPairClockRate dep p peer * |rs t₂ - rs t₁| at h
+  rw [abs_of_nonneg hs] at h
+  have hb := (le_abs_self _).trans (h.trans
+    (mul_le_mul_of_nonneg_left hd (hostPairClockRate_nonneg dep p peer)))
+  have hdiff : (rh t₂ - rh t₁) - (rs t₂ - rs t₁) = (rh t₂ - rs t₂) - (rh t₁ - rs t₁) := by ring
+  change (rh t₂ - rh t₁) - (rs t₂ - rs t₁) ≤ _
+  rw [hdiff]
+  refine hb.trans (le_trans (le_of_eq ?_) (mul_le_mul_of_nonneg_left (le_of_not_gt hn)
+    (Real.exp_pos (-maxClockLogRate)).le))
+  have hx : Real.exp (-maxClockLogRate) * Real.exp (2 * maxClockLogRate) = Real.exp maxClockLogRate := by
+    rw [← Real.exp_add]
+    congr 1
     ring
-  calc unifiedMeasure {p : UnifiedSpace H R |
-          PathSample.baseRtt (extractHyper p.1) dep.sender peer
-            < hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ}
-      = ∫⁻ p : UnifiedSpace H R,
-          ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) dep.sender peer
-              < hostPairClockRate dep p' peer * Real.exp (2 * maxClockLogRate) * Δ}).indicator
-            (fun _ => (1 : ℝ≥0∞)) p ∂unifiedMeasure := by
-          rw [lintegral_indicator_const hmeas_set, one_mul]
-    _ ≤ ∫⁻ p : UnifiedSpace H R,
-          ENNReal.ofReal ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
-            * (fClk p * fRtt p.1) ∂unifiedMeasure := lintegral_mono hpt
-    _ = ENNReal.ofReal ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
-          * ∫⁻ p : UnifiedSpace H R, fClk p * fRtt p.1 ∂unifiedMeasure :=
-          lintegral_const_mul' _ _ ENNReal.ofReal_ne_top
-    _ ≤ ENNReal.ofReal ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
-          * (ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq)
-            * ENNReal.ofReal (Real.exp (2 * rttLogVariance))) := by
-          rw [hprod, hRtt_int]; gcongr
-    _ = ENNReal.ofReal (fpClockDriftBaseRttBadProb Δ) := by
-          have := fpHostLogRateSq_nonneg
-          rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
-          congr 1; unfold fpClockDriftBaseRttBadProb
-          have he8 : Real.exp (4 * maxClockLogRate) * Real.exp (4 * maxClockLogRate)
-              * Real.exp (2 * rttLogVariance)
-              = Real.exp (8 * maxClockLogRate + 2 * rttLogVariance) := by
-            rw [← Real.exp_add, ← Real.exp_add]; congr 1; ring
-          calc ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
-                * ((4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq)
-                  * Real.exp (2 * rttLogVariance))
-              = 4 * (1000 : ℝ) ^ 2 * (Real.exp (4 * maxClockLogRate) * Real.exp (4 * maxClockLogRate)
-                  * Real.exp (2 * rttLogVariance)) * fpHostLogRateSq * Δ ^ 2 := by ring
-            _ = _ := by rw [he8]
+  linear_combination -(hostPairClockRate dep p peer * (Real.exp maxClockLogRate * lag)) * hx
+
+end ProbeDrift
 
 end TruncatedMacroAndVolHelpers
 

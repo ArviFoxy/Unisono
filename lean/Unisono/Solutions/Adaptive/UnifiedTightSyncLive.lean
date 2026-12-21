@@ -2383,6 +2383,17 @@ def isPongMsg : AlgMsg H R ℝ → Bool
   | .pong _ _ _ => true
   | _ => false
 
+/-- Guard against negative inferred round trips. The reply-lag check
+uses elapsed time on the peer's clock, including after a pending
+request has been overwritten. -/
+def ProbeClockSafe [pop : WorldPrior ℝ] [TimingSupport pop]
+    (dep : Deployment H R) (p : UnifiedSpace H R) (peer : H) (lag : ℝ) : Prop :=
+  let rs := ((unifiedWorld dep p).clock dep.sender).read
+  let rh := ((unifiedWorld dep p).clock peer).read
+  ∀ t₁ t₂, t₁ ≤ t₂ → rh t₂ - rh t₁ ≤ lag →
+    (rh t₂ - rh t₁) - (rs t₂ - rs t₁)
+      ≤ Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper p.1) dep.sender peer
+
 /-- **Master deterministic ping-pong round-trip liveness theorem (`ping_pong_roundTrip_validPongAt`):**
 when `2 < tp.pingMsgs`, `peer ≠ dep.sender`, and a sender timer fires at step `k_f` (`tm_f.time`):
 1. The exact predictable ping index `q_f = sentCount k_f + d_f` (via `firstSendOffset peer isPingMsg`)
@@ -2391,7 +2402,7 @@ when `2 < tp.pingMsgs`, `peer ≠ dep.sender`, and a sender timer fires at step 
    at `tm_b.time ∈ [a₂_arr, a₂_arr + exp κ * tp.tick]` with `rh tm_b.time ≤ rh a₂_arr + tp.tick`,
    sending a `.pong` at exact predictable index `q_b = sentCount k_b + d_b` (via
    `firstSendOffset dep.sender isPongMsg`).
-3. If pong `q_b` is delivered at `t_ev` within the physical reply-lag / window / RTT bounds,
+3. If the clock guard holds and the pong arrives within the lag, window and RTT bounds,
    then some step `k_arr` satisfies `ValidPongAt` at `t_ev` with exact zero-penalty overwrite
    cancellation `rh a₂* - rs s₁* ≤ rh a₂_arr - rs tm_f.time`! -/
 theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
@@ -2446,10 +2457,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
                     + (rs (w.network.reach peer dep.sender tm_b.time
                         ((σ.states w la k_b).sentCount peer dep.sender + d_b)) - rh tm_b.time)
                     ≤ 2 * knobs.maxLat →
-                (∀ t₁ t₂, tm_f.time ≤ t₁ → t₁ ≤ t₂ → t₂ ≤ tm_b.time →
-                    (rh t₂ - rh t₁) - (rs t₂ - rs t₁)
-                      ≤ Real.exp (-maxClockLogRate)
-                          * PathSample.baseRtt (extractHyper p.1) dep.sender peer) →
+                ProbeClockSafe dep p peer knobs.maxReplyLag →
                 ∃ k_arr s₁' a₂',
                   ValidPongAt dep lookahead c knobs p la peer k_arr t_ev s₁' a₂' tm_b.time
                     (w.network.reach peer dep.sender tm_b.time
@@ -2682,7 +2690,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
     have htb_le_a4 : tm_b.time ≤ a₄ := hreach_b.1.le
     have hbl1 := (unifiedWorld_clock_sub_bounds dep p dep.sender hs1_le_a2).1
     have hbl2 := (unifiedWorld_clock_sub_bounds dep p dep.sender htb_le_a4).1
-    have hclk_diff := hrtt0 a₂' tm_b.time ha2_ge_s1 ha2_le le_rfl
+    have hclk_diff := hrtt0 a₂' tm_b.time ha2_le hlag_real
     have hsum_dt : PathSample.baseRtt (extractHyper p.1) dep.sender peer
         ≤ (a₂' - s₁') + (a₄ - tm_b.time) := by linarith
     have hexp_pos : 0 ≤ Real.exp (-maxClockLogRate) := (Real.exp_pos _).le

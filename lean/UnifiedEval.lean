@@ -199,10 +199,19 @@ def queue (m : Mesh) (sw : Jumps Nat) (seed : Rng) (params : Float → QueuePara
     (max t prev + work, r')
   (.path (fun t => max 0 (finish.get t - t)))
 
+private def oscillatorSkew (seed : Rng) : Float := skewScaleK (seed.g 0) * seed.g 1
+
+private def bandAmplitude (seed : Rng) : Float := wanderAmpK (seed.g 0)
+
+/-- The same marks as the full oscillator. No path discretization is
+needed for an envelope that bounds all times in both bands. -/
+private def oscillatorEnvelope (seed : Rng) : Float :=
+  (oscillatorSkew seed).abs + bandAmplitude (seed.split 2) + bandAmplitude (seed.split 3)
+
 /-- Moving integral of tanh(OU) on the band's own timescale. The prehistory
 has one full window. Linear interpolation of the running trapezoid sum. -/
 def band (m : Mesh) (seed : Rng) (slow : Bool) (resolution : Nat) : Field := Id.run do
-  let amp := wanderAmpK (seed.g 0)
+  let amp := bandAmplitude seed
   let tau := wanderTimeK slow (seed.g 1)
   let n := max 1 resolution
   let h := tau / n.toFloat
@@ -222,7 +231,7 @@ def band (m : Mesh) (seed : Rng) (slow : Bool) (resolution : Nat) : Field := Id.
     amp * (a + (b-a)*min 1 (x-i.toFloat)) / n.toFloat
 
 def oscillator (m : Mesh) (seed : Rng) (resolution : Nat) : Field :=
-  let skew := skewScaleK (seed.g 0) * seed.g 1
+  let skew := oscillatorSkew seed
   let fast := band m (seed.split 2) false resolution
   let slow := band m (seed.split 3) true resolution
   (.path (fun t => skew + fast t + slow t))
@@ -317,11 +326,12 @@ private def hostNic (net : Float) (seed : Rng) : Float × Float :=
   let split := seed.g 16
   (txNicBaseK nic split, rxNicBaseK nic split)
 
+private def hostOscillatorSeed (seed : Rng) := seed.split 2
 
 def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostPath :=
   let net := hostNet global seed
   let os := seed.g 1
-  let raw := oscillator m (seed.split 2) resolution
+  let raw := oscillator m (hostOscillatorSeed seed) resolution
   let clk := clockPath m raw.value (hostOffsetScaleK (seed.g 3) * seed.g 4)
   let sw := regimes m (seed.split 5) (swRateHostK (seed.g 6))
   let p := sampledParams sw (seed.split 7) HostDraw.count
@@ -779,25 +789,32 @@ private structure PropagationSample where
   offset : Float
   charge : Float
   nic : Float
+  inverseSq : Float
+  driftRisk : Bool
   deriving BEq
 
 /-- Marginalize unused dynamic coordinates to measure the same all-pairs term
 on many more draws. Repeated speakers on a host get the same offset. -/
 private def propagationDraw (cfg : AlgConfig (Fin H) R Float) (seed : Rng)
-    (global ceiling : Float) : Vector PropagationSample R :=
+    (global ceiling elapsed : Float) : Vector PropagationSample R :=
   let i := cfg.sender
   let src := hostNet global (hostSeed seed i)
   let (tx,rx) := hostNic src (hostSeed seed i)
+  let rate := fun h => oscillatorEnvelope (hostOscillatorSeed (hostSeed seed h))
+  let srcRate := rate i
   Vector.ofFn fun r =>
     let j := cfg.host r
-    if i == j then ⟨0,0,0⟩ else
+    if i == j then ⟨0,0,0,0,false⟩ else
       let dst := hostNet global (hostSeed seed j)
       let p := propagation (max src dst) (pairSeed seed i j)
       let offset := (gatedOffset ceiling (p.base (i < j)) (p.base (j < i))).getD 0
+      let inv := square (1 / p.rtt)
+      let unsafeRate := pairRateEnvelope srcRate (rate j) * Float.exp (2 * maxClockLogRateK) * elapsed
+      let fails := decide (p.rtt < unsafeRate)
       if p.rtt ≤ ceiling then
         let (tx',rx') := hostNic dst (hostSeed seed j)
-        ⟨offset, splitCharge p.rtt p.spread, ((tx + rx') + (tx' + rx)) / 2⟩
-      else ⟨offset,0,0⟩
+        ⟨offset, splitCharge p.rtt p.spread, ((tx + rx') + (tx' + rx)) / 2, inv, fails⟩
+      else ⟨offset,0,0,inv,fails⟩
 
 private def propagationCharge (cfg : AlgConfig (Fin H) R Float)
     (draw : Vector PropagationSample R) : Float := Id.run do
@@ -4136,19 +4153,20 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     sampleWorld cfg {w with warm} history ⟨42⟩ 0.005 16 0
   let prefixPath := replay 0 2
   let global := (networkDraw ⟨42⟩ 0).1
-  let offsets := propagationDraw cfg ⟨42⟩ global 1
-  let excluded := propagationDraw cfg ⟨42⟩ global 0
+  let offsets := propagationDraw cfg ⟨42⟩ global 1 0
+  let excluded := propagationDraw cfg ⟨42⟩ global 0 0
   for r in List.finRange 2 do
     let i := cfg.sender
     let j := cfg.host r
     let some f := prefixPath.links[i][j] | throw (IO.userError "Missing test link")
     let some b := prefixPath.links[j][i] | throw (IO.userError "Missing reverse test link")
     check (some offsets[r].offset == gatedOffset (1 : Float) f.base b.base &&
-      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨0,0,0⟩ &&
+      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨0,0,0,offsets[r].inverseSq,false⟩ &&
+      !offsets[r].driftRisk && close (offsets[r].inverseSq * square (f.base + b.base)) 1 &&
       offsets[r].nic == ((prefixPath.hosts[i].txNic + prefixPath.hosts[j].rxNic) +
         (prefixPath.hosts[j].txNic + prefixPath.hosts[i].rxNic)) / 2)
       "marginal propagation must reproduce both directions and the gate in the full replay"
-  let artificial : Vector PropagationSample 2 := #v[⟨1,1,0⟩,⟨-1,3,0⟩]
+  let artificial : Vector PropagationSample 2 := #v[⟨1,1,0,0,false⟩,⟨-1,3,0,0,false⟩]
   check (propagationCharge cfg artificial == 1 &&
       propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
       propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
@@ -5197,7 +5215,9 @@ private def RunningMoment.se (m : RunningMoment) (n : Float) : Float :=
   Float.sqrt (m.ss / (n*(n-1)))
 
 private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
-    (label : String) (ceiling cap price : Float) : IO RunningMoment := do
+    (label : String) (ceiling cap price elapsed : Float) : IO RunningMoment := do
+  let mut inverse : RunningMoment := {}
+  let mut risk : RunningMoment := {}
   let mut nic : RunningMoment := {}
   let mut nicSq : RunningMoment := {}
   let remote := (List.finRange R).filter fun r => cfg.host r != cfg.sender
@@ -5212,7 +5232,7 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
   for i in [:o.staticRuns] do
     let seed : Rng := ⟨(start+i).toUInt64⟩
     let (global,weight) := networkDraw seed tilt.toFloat
-    let draw := propagationDraw cfg seed global ceiling
+    let draw := propagationDraw cfg seed global ceiling elapsed
     let x := weight * (frameCosts (draw.toArray.map fun d => some d.offset) 0 0 1).1
     let y := weight * propagationCharge cfg draw
     let n := (i+1).toFloat
@@ -5221,6 +5241,10 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
       -- common sender never count as independent samples in the SE.
       let m := remote.foldl (fun t r => t + draw[r].nic) 0
       let v := remote.foldl (fun t r => t + square draw[r].nic) 0
+      let inv := remote.foldl (fun t r => t + draw[r].inverseSq) 0
+      let failures := (remote.filter fun r => draw[r].driftRisk).length
+      inverse := inverse.push n (weight * inv / remote.length.toFloat)
+      risk := risk.push n (weight * failures.toFloat / remote.length.toFloat)
       nic := nic.push n (weight * m / remote.length.toFloat)
       nicSq := nicSq.push n (weight * v / remote.length.toFloat)
     sampled := sampled.push n x
@@ -5228,7 +5252,7 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     difference := difference.push n (y-x)
     mass := mass + weight
     sqMass := sqMass + weight*weight
-  unless sqMass > 0 && [sampled,integrated,difference,nic,nicSq].all (fun m => m.avg.isFinite && m.ss.isFinite) do
+  unless sqMass > 0 && [sampled,integrated,difference,nic,nicSq,inverse,risk].all (fun m => m.avg.isFinite && m.ss.isFinite) do
     throw (IO.userError "Invalid propagation samples or likelihood weights")
   let n := o.staticRuns.toFloat
   let showMillionths (m : RunningMoment) :=
@@ -5242,6 +5266,9 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
   if !remote.isEmpty then
     IO.println (s!"  gated NIC half round trip per remote, mean µs {showMillionths nic} " ++
       s!"second moment ms² {showMillionths nicSq}")
+    let invSe := if o.staticRuns < 2 then "n/a" else fmtF (inverse.se n / 1e6) 7
+    IO.println (s!"  inverse RTT² ms⁻² {fmtF (inverse.avg / 1e6) 7} (SE {invSe}) " ++
+      s!"drift envelope exceeds RTT per million {showMillionths risk}")
   return integrated
 
 private def reportComparison (label : String) (rate u drain T : Float) (c : EvalWeights Float) :
@@ -5399,9 +5426,17 @@ private def printClockBounds (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
 /-- The analytic charge and the independent propagation samples use
 the same supplied law in both replay and limits-only mode. -/
 private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
-    (label : String) (b : Float) (weights : EvalWeights Float) :
+    (label : String) (b replyLag : Float) (weights : EvalWeights Float) :
     IO (Float × Float × RunningMoment) := do
   let pi := Float.acos (-1)
+  let elapsed := Float.exp maxClockLogRateK * replyLag
+  let inv := inverseRttSqUpper pi o.cdfPairs
+  let risk := driftRttRisk pi pairRateRms elapsed o.cdfPairs
+  unless inv.isFinite && 0 < inv && risk.isFinite && 0 ≤ risk && risk ≤ 1 do
+    throw (IO.userError "Invalid inverse propagation moment or clock-drift probability")
+  let coarse := if risk == 1 then " (coarse finiteness bound)" else ""
+  IO.println (s!"{label} inverse RTT² cap ms⁻² {fmtF (inv / 1e6) 7} " ++
+    s!"drift envelope over {fmtF (1000*elapsed) 6} ms exceeds RTT probability cap {fmtTail risk 10}{coarse}")
   let (nicMean,nicSq) := admittedNicMoments pi b
   unless [nicMean,nicSq].all (fun x => 0 ≤ x && x.isFinite) do
     throw (IO.userError "Invalid NIC moments at the propagation gate")
@@ -5427,7 +5462,7 @@ private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
   unless propagationError.isFinite && propagationError ≥ 0 do throw (IO.userError "Invalid split integration error")
   IO.println (s!"  split integration error at most ms² {fmtF (1e6*propagationError) 8} " ++
     s!"weighted/s {fmtF (weights.sync*propagationError) 7}, excluding sampling and rounding")
-  let splitMean ← if 0 < o.staticRuns then reportPropagation cfg o label b staticCap weights.sync
+  let splitMean ← if 0 < o.staticRuns then reportPropagation cfg o label b staticCap weights.sync elapsed
     else pure {}
   let (left, right) := if (rttPrivateLoad : Float) < 0 then ("cutoff", "selection")
     else ("product", "midpoint")
@@ -5473,7 +5508,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   if !proofReports then
     if 0 < o.staticRuns then
       let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
-      let _ ← reportStatic cfg o label b weights
+      let _ ← reportStatic cfg o label b tkn.maxReplyLag weights
     let trials ← collectTrials cfg params w o label
     let mean := summarizeShifted trials 0
     IO.println s!"{label} weighted total {mean (fun t => t.result.costs.weightedSum weights)}"
@@ -5501,7 +5536,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} expected pre-capture frames per speaker [{fmtF lo 6}, {fmtF hi 6}] " ++
       s!"common cost/s over prefix [{fmtF (price*lo) 6}, {fmtF (price*hi) 6}]")
   let forced ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
-  let (staticCap, propagationError, splitMean) ← reportStatic cfg o label b weights
+  let (staticCap, propagationError, splitMean) ← reportStatic cfg o label b tkn.maxReplyLag weights
   if 2 < params.pingMsgs then
     let delay := initialTick cfg params
     for r in List.finRange R do
@@ -6453,6 +6488,14 @@ private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
       mean > cap * 2 * normalCdfUpper pi (-1 / Float.sqrt 0.75) &&
       admittedNicMoments pi 0 == (0,0) do
     throw (IO.userError "NIC selection ignored the covariance with each endpoint")
+  -- Negative response shifts the inverse moment toward the selected
+  -- endpoint. Reusing the ordinary squared RTT tilt would reverse it.
+  let inv := inverseRttSqUpper pi pairs
+  let expected := 2 * b * centralCdfUpper pi (1 / Float.sqrt 2) pairs
+  unless (inv - expected).abs < 1e-10 && sel < inv &&
+      driftRttRisk pi 0 1 pairs == 0 && driftRttRisk pi 1 1 pairs == 1 &&
+      pairRateEnvelope (0 : Float) 0 == 0 do
+    throw (IO.userError "Inverse propagation or clock-drift risk used an incorrect tilt")
   let _flat : WorldPrior Float := {_p with rtt := ⟨1,0,0.5⟩}
   -- At zero loading the two endpoint delays coincide, even with private scores.
   let mid := Float.exp 0.5
@@ -6734,7 +6777,7 @@ def main (args : List String) : IO Unit := do
       let p := deriveParams cfg dep.lookahead weights tkn
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
-      let _ ← reportStatic cfg o label b weights
+      let _ ← reportStatic cfg o label b tkn.maxReplyLag weights
       printClockBounds cfg p label
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else

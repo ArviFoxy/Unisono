@@ -110,7 +110,10 @@ for each weight profile. It also bounds [static propagation error](docs/theorems
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. The same report gives
 [interface delay](docs/theorems.md#interface-delay-at-the-propagation-gate)
-in microseconds and its second moment in squared milliseconds.
+in microseconds and its second moment in squared milliseconds. It also
+compares the [clock guard](docs/theorems.md#clock-drift-during-a-reply)
+bound with the fraction of draws where the oscillator envelope can
+exceed propagation during the allowed reply interval.
 
 Use `--dev-win-half H` to vary the device median window of `2H+1`
 reports. The [timestamp breakdown](docs/theorems.md#combined-timestamp-window)
