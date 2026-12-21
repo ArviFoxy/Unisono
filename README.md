@@ -156,8 +156,12 @@ sensitivity to the playback read. The worst allowed probe delay makes
 the clock estimate a coarse finiteness bound. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
 uses the amplitude and time distributions of both clock bands.
 
-The four profiles use the **same environment and algorithm**. They change
-the weights on the six objective terms. Weights are symbolic in the proofs.
+### Which playback tradeoffs does the sweep test?
+
+The eight profiles run the **same controller on the same sampled worlds**.
+Each row changes the prices used for decisions and scoring. All six weights
+remain symbolic in the proofs. These are example preferences for the
+48 kHz experiment, with no claim that they describe listener preferences.
 
 | Profile | Sync | Latency | Tracking | Roughness | Missed | Discontinuities |
 |---|---:|---:|---:|---:|---:|---:|
@@ -165,9 +169,39 @@ the weights on the six objective terms. Weights are symbolic in the proofs.
 | HiFi | 50,000,000 | 10 | 100 | 1 | 1 | 1 |
 | Live | 10,000,000 | 2,000 | 100 | 1 | 1 | 1 |
 | LipSync | 10,000,000 | 10 | 50,000 | 1 | 1 | 1 |
+| Monitor | 10,000,000 | 48,000 | 0 | 1 | 1 | 1 |
+| Video | 10,000,000 | 0 | 9,600,000 | 1 | 1 | 1 |
+| Smooth | 10,000,000 | 2,000 | 100 | 8,640 | 1 | 1 |
+| Continuity | 10,000,000 | 2,000 | 100 | 1 | 1 | 240 |
 
-Use `--profile Live` to select a single row, `--windows` to inspect sender
-decisions, and `--trace-levels` to see level changes. With either prior input,
+Unit checks the scoring arithmetic. Equal numerical prices give very
+different influence to seconds, squared seconds and sample counts.
+HiFi prices 1 ms of RMS synchronization error at 50 missed samples per
+second, about 0.1% of the stream. With two speakers playing, that RMS
+is half their time separation. Live and LipSync both charge for latency
+and target error, with different priorities.
+
+For each added row, one of the following costs as much as missing one
+240-sample block per second. The block duration is 5 ms.
+
+* **Monitor** charges for 5 ms of mean latency and ignores the target.
+* **Video** charges for 5 ms of RMS target error and ignores absolute latency.
+* **Smooth** changes only Live's roughness price. The reference RMS rate
+  of speed change is the allowed excursion from unity divided by the
+  block duration, or (1/1200) / 0.005 per second.
+* **Continuity** changes only Live's break price. One interruption per
+  second incurs the reference cost in addition to any missing audio.
+
+In the full sweep, compare the six physical measurements across rows.
+The evaluator pairs each seed with the same seed in Live, or in LipSync
+for Video, before calculating the mean change and its standard error.
+The paired rows use the network importance weights when requested.
+Each weighted total uses its own objective, so the totals cannot rank
+the profiles. The `--help` output lists the weights used by the binary.
+
+Put `--prior FILE` or `--proof-prior` first. Append `--profile Live` to
+select a single row, `--windows` to inspect sender decisions, and
+`--trace-levels` to see level changes. With either prior input,
 `--warm 0` reports the sender decision count and how much later decisions
 could still save on the scored prefix. Add `--windows` to compare playback
 to the arrival floor after subtracting misses before capture begins.

@@ -5316,29 +5316,76 @@ def parseOptions (o : Options) : List String → Except String Options
     parseOptions next xs
   | [k] => .error s!"Missing value for {k}"
 
-def profiles : List (String × EvalWeights Float) :=
-  [("Unit",⟨1,1,1,1,1,1⟩),("HiFi",⟨5e7,10,100,1,1,1⟩),
-   ("Live",⟨1e7,2000,100,1,1,1⟩),("LipSync",⟨1e7,10,5e4,1,1,1⟩)]
+/-- Inputs of this experiment, shared by all profiles. -/
+private def exampleDeployment : EvalDep Float :=
+  { rate := 48000, capBlock := 240, outBlock := 240, capBuffer := 100
+    speakerLead := 0.015, lookahead := 2 }
 
-/-- Recover a single unfinished profile without advancing the seed or
-changing the default full sweep. Each profile samples from the same seed. -/
-def selectedProfiles (o : Options) : Except String (List (String × EvalWeights Float)) :=
+private def exampleSpeedBound : Float := 1 / 1200
+
+structure Profile where
+  name : String
+  weights : EvalWeights Float
+  relativeTo : Option String := none
+
+/-- Preserve the original four weight vectors for replay. In each new
+profile the indicated disturbance costs as much as missing one capture
+block each second. None of these prices enter the population law. -/
+def profiles : List Profile :=
+  let unit : EvalWeights Float := ⟨1,1,1,1,1,1⟩
+  let hifi := { unit with sync := 5e7, latency := 10, tracking := 100 }
+  let live := { hifi with sync := 1e7, latency := 2000 }
+  let lip := { hifi with sync := 1e7, tracking := 5e4 }
+  let frames := exampleDeployment.capBlock.toFloat
+  let period := frames / exampleDeployment.rate
+  let block := frames * live.missed
+  [⟨"Unit",unit,none⟩, ⟨"HiFi",hifi,none⟩, ⟨"Live",live,none⟩, ⟨"LipSync",lip,none⟩,
+   -- One block of mean latency or RMS error relative to the application target.
+   ⟨"Monitor",{ live with latency := block / period, tracking := 0 },some "Live"⟩,
+   ⟨"Video",{ lip with latency := 0, tracking := block / square period },some "LipSync"⟩,
+   -- RMS speed derivative of one allowed excursion per block, or one break per second.
+   ⟨"Smooth",{ live with roughness := block / square (exampleSpeedBound / period) },some "Live"⟩,
+   ⟨"Continuity",{ live with discontinuities := block },some "Live"⟩]
+
+/-- Each profile samples from the same seed, even when run alone. -/
+def selectedProfiles (o : Options) : Except String (List Profile) :=
   match o.profile with
   | none => .ok profiles
   | some label =>
-    match profiles.find? (fun x => x.1 == label) with
+    match profiles.find? (fun x => x.name == label) with
     | some entry => .ok [entry]
-    | none => .error s!"Unknown profile {label}. Choose from {String.intercalate ", " (profiles.map Prod.fst)}"
+    | none => .error s!"Unknown profile {label}. Choose from {String.intercalate ", " (profiles.map (·.name))}"
+
+/-- Check the exchange rates by scoring a physical cost vector. A
+second charge on the disabled objective must leave the price unchanged. -/
+private def testProfilePrices : IO Unit := do
+  let frames := exampleDeployment.capBlock.toFloat
+  let period := frames / exampleDeployment.rate
+  let missing : CostVec Float := { CostVec.zero with missed := frames }
+  let check (name : String) (costs : CostVec Float) : IO Unit := do
+    let [entry] ← IO.ofExcept (selectedProfiles {profile := some name})
+      | throw (IO.userError s!"Missing weight profile {name}")
+    let w := entry.weights
+    let expected := missing.weightedSum w
+    unless expected > 0 && (costs.weightedSum w - expected).abs ≤ 1e-12 * expected &&
+        ({costs with missed := frames}).weightedSum w > expected do
+      throw (IO.userError s!"{name} must price its reference error like a missed block")
+  check "Monitor" {CostVec.zero with latency := period, tracking := 1}
+  check "Video" {CostVec.zero with tracking := square period, latency := 1}
+  check "Smooth" {CostVec.zero with roughness := square (exampleSpeedBound / period)}
+  check "Continuity" {CostVec.zero with discontinuities := 1}
+
+private def summarizeSamples (xs : List Float) (base : Float) : String :=
+  let n := xs.length.toFloat
+  let mean := xs.sum / n
+  let ss := (xs.map fun x => square (x - mean)).sum
+  let se := if xs.length < 2 then "n/a" else fmtF (Float.sqrt (ss/(n*(n-1)))) 5
+  s!"{fmtF (base + mean) 5} (SE {se})"
 
 /-- Unnormalized importance estimator. Estimate variance across independent
 worlds, never across the highly correlated samples within a run. -/
 def summarizeShifted (ts : List Trial) (base : Float) (g : Trial → Float) : String :=
-  let f (t : Trial) := t.weight * g t
-  let n := ts.length.toFloat
-  let mean := (ts.map f).sum / n
-  let ss := (ts.map fun t => square (f t - mean)).sum
-  let se := if ts.length < 2 then "n/a" else fmtF (Float.sqrt (ss/(n*(n-1)))) 5
-  s!"{fmtF (base + mean) 5} (SE {se})"
+  summarizeSamples (ts.map fun t => t.weight * g t) base
 
 /-- Split by whole paths. Fit a shared upward command per starting vector
 using only the training half. The held paths play no role in the lookup.
@@ -5715,9 +5762,10 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       IO.println (s!"{label} Bellman clock {r.val} in ms, admission plus slope {fmtF (1000*before) 7} " ++
         s!"reserved {fmtF (1000*reserve) 7} minimum mean deduction {fmtF (1000*mean) 7} " ++
         s!"remaining RMS cap {fmtF (1000*rms) 7}")
+    let tailText := if c.tracking == 0 then "0" else fmtTail targetTail 12
     IO.println (s!"{label} Bellman timing guard {fmtF g 8} s, weighted /s output {fmtF fixed 6} " ++
       s!"sync {fmtF sync 6} latency {fmtF latency 6} tracking {fmtF tracking 6} " ++
-      s!"target tail {fmtTail targetTail 12} timing U {fmtF timed 6} replay U {fmtF replay 6}")
+      s!"target tail {tailText} timing U {fmtF timed 6} replay U {fmtF replay 6}")
   else
     IO.println s!"{label} Bellman timing unavailable in Float, using replay bound"
   let silenceLo := c.missed * rate * Float.exp (-maxClockLogRateK)
@@ -5758,9 +5806,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     s!"effectiveSeeds={fmtF (square sumW / sumW2)}")
   return trials
 
-private def reportCosts (trials : List Trial) : IO Unit := do
-  let mean := summarizeShifted trials 0
-  let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
+private def reportCosts (c : (CostVec Float → Float) → String) : IO Unit := do
   IO.println s!"  sync ms² {c (fun v => v.sync*1e6)} latency ms {c (fun v => v.latency*1e3)}"
   IO.println s!"  tracking ms² {c (fun v => v.tracking*1e6)} roughness /s² {c (·.roughness)}"
   IO.println s!"  missed /s {c (·.missed)} breaks /s {c (·.discontinuities)}"
@@ -5931,8 +5977,18 @@ private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
     s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
   return (staticCap, propagationError, splitMean)
 
+/-- Only keep the importance-weighted physical costs after scoring.
+Shares of the objective differ across profiles, so subtract the two
+observations for each seed before computing means and standard errors. -/
+private def sampleCosts (ts : List Trial) : List (CostVec Float) :=
+  ts.map fun t => t.result.costs.scale t.weight
+
+private def pairedCosts (xs ys : List (CostVec Float)) : Except String (List (CostVec Float)) := do
+  unless xs.length == ys.length do throw "Paired profiles need the same seeds"
+  return xs.zipWith (fun x y => x.add (y.scale (-1))) ys
+
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
-    (o : Options) (label : String) (weights : EvalWeights Float) (replayReports : Bool) : IO Unit := do
+    (o : Options) (label : String) (weights : EvalWeights Float) (replayReports : Bool) : IO (List (CostVec Float)) := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
   unless w.drain > Float.exp maxClockLogRateK / cfg.rate do
     throw (IO.userError "Drain must exceed the maximum output period")
@@ -6028,7 +6084,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
           t.skippedCopies.toFloat/o.seconds.toFloat)}"
       IO.println (s!"  retries across links /s {mean (fun t => t.retries.toFloat/o.seconds.toFloat)} " ++
         s!"largest batch {trials.foldl (fun n t => max n t.largestBatch) 0}")
-    reportCosts trials
+    reportCosts (fun f => mean fun t => f t.result.costs)
     return trials
   -- The remaining historical comparisons are separate from the supplied-law report.
   if !replayReports then
@@ -6037,7 +6093,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       let _ ← reportStatic cfg o label b tkn weights
     let trials ← runPlayback
     IO.println s!"  pending roughness /run {summarizeShifted trials 0 (fun t => t.result.pending.toFloat)}"
-    return
+    return sampleCosts trials
   let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
   let pi := Float.acos (-1)
   if 0 < R then
@@ -6181,7 +6237,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"paced {params.arqPaced}, reserve {params.arqReserve}, " ++
       s!"spare window fits {spareWindowFits cfg params}, handover span {freshSpan cfg}, " ++
       s!"empty-window limit {repairQuota params (repairSlots cfg params 0 [])}")
-  if o.limitsOnly then return
+  if o.limitsOnly then return []
   let trials ← runPlayback
   let mean := summarizeShifted trials 0
   let average := averageCosts trials
@@ -6763,6 +6819,8 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"track={fmtF (a.tracking*weights.tracking)} rough={fmtF (a.roughness*weights.roughness)} " ++
     s!"miss={fmtF (a.missed*weights.missed)} breaks={fmtF (a.discontinuities*weights.discontinuities)}")
 
+  return sampleCosts trials
+
 end
 
 -- The replay fixture is data outside the research library. Read it through
@@ -7259,7 +7317,11 @@ def main (args : List String) : IO Unit := do
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
-    IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
+    IO.println "--profile NAME selects one row (default all, paired on identical seeds)."
+    IO.println "  Name  sync  latency  tracking  roughness  missed  discontinuities"
+    for entry in profiles do
+      let w := entry.weights
+      IO.println s!"  {entry.name}  {w.sync}  {w.latency}  {w.tracking}  {w.roughness}  {w.missed}  {w.discontinuities}"
     IO.println "--sync-risk NUM DEN multiplies the squared uncertainty price at admission (default historical benchmark)."
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
     IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
@@ -7288,12 +7350,8 @@ def main (args : List String) : IO Unit := do
   let _inst : WorldPrior Float := law
   if !replayReports && args == ["--self-test"] then
     throw (IO.userError "Run --self-test on its own. It supplies its own test populations.")
-  -- Standard 3-host, 2-remote-speaker networked deployment (48 kHz, 5 ms blocks, 500 ms buffer)
-  let dep : EvalDep Float :=
-    { rate := 48000.0
-      capBlock := 240, outBlock := 240, capBuffer := 100
-      speakerLead := 0.015, lookahead := 2 }
-  -- Sane, Rust-portable knobs passed identically to `UnifiedAlgKernel` & `UnifiedBoundKernel`
+  let dep := exampleDeployment
+  -- Both evaluator kernels receive the same experiment settings.
   -- The benchmark gives the forecast one FEC group of prior weight.
   let groupSize := 8
   let o ← IO.ofExcept (parseOptions {} (if args == ["--self-test"] then [] else args))
@@ -7305,7 +7363,7 @@ def main (args : List String) : IO Unit := do
       bayesMinZ := -2.5, bayesMaxZ := 3.5, jitCap := 0.2, rttFloor := 5e-5
       fecK := groupSize, fecHighNacks := 4, fecLowNackInv := 100
       retxCooldown := 0.1, retxPace := 0.02, retxRttMult := 2.5, jitterShare := o.jitterShare
-      delayPad := 0.002, lqrClampDur := 0.05, lqrGateFrac := 1.0 / 3.0, speedBound := 1.0 / 1200.0 }
+      delayPad := 0.002, lqrClampDur := 0.05, lqrGateFrac := 1.0 / 3.0, speedBound := exampleSpeedBound }
   let cfg : AlgConfig (Fin 3) 2 Float :=
     { rate := dep.rate, sender := 0, host := fun r => if r.val == 0 then 1 else 2
       device := id, messages := 2000, frames := 500000
@@ -7314,13 +7372,26 @@ def main (args : List String) : IO Unit := do
   if args == ["--self-test"] then
     testPopulation cfg.rate cfg.capBlock
     let all ← IO.ofExcept (selectedProfiles {})
-    unless all.map Prod.fst == profiles.map Prod.fst do
+    testProfilePrices
+    let names := all.map (·.name)
+    unless names == profiles.map (·.name) && names.eraseDups == names do
       throw (IO.userError "Default sweep must include every profile in order")
-    for (name,_) in profiles do
+    let mut seen : List String := []
+    for entry in profiles do
+      let name := entry.name
+      if let some ref := entry.relativeTo then
+        unless seen.contains ref do throw (IO.userError s!"Missing earlier profile {ref}")
+      seen := name :: seen
       let opts ← IO.ofExcept (parseOptions {} ["--profile", name])
       let batch ← IO.ofExcept (selectedProfiles opts)
-      unless batch.map Prod.fst == [name] do
+      unless batch.map (·.name) == [name] do
         throw (IO.userError "Single-profile selection changed the sweep")
+    let one : CostVec Float := {CostVec.zero with missed := 1}
+    let two := one.scale 2
+    let changes ← IO.ofExcept (pairedCosts [one,two] [two,one])
+    unless changes.map (·.missed) == [-1,1] &&
+        (pairedCosts [one] [two,one]).toOption.isNone do
+      throw (IO.userError "Paired measurements must preserve seed order, sign and count")
     if (selectedProfiles {profile := some ""}).toOption.isSome then
       throw (IO.userError "Unknown profiles must fail")
     let shifts ← IO.ofExcept (parseOptions {} ["--net-tilt", "-1", "--static-tilt", "-2"])
@@ -7350,7 +7421,9 @@ def main (args : List String) : IO Unit := do
     IO.println "Prior: unmeasured historical inputs selected explicitly for replay."
   else if o.limitsOnly then
     printTimestampBounds cfg tkn "Population"
-    for (label,weights) in batch do
+    for entry in batch do
+      let label := entry.name
+      let weights := entry.weights
       let p := deriveParams cfg dep.lookahead weights tkn
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let rx ← reportReceiver cfg label weights
@@ -7372,5 +7445,15 @@ def main (args : List String) : IO Unit := do
     if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
       IO.println "Warning: warm-up shorter than the configured learning history."
   IO.println s!"Fraction of deadline slack for jitter and retries {fmtF tkn.jitterShare 9}"
-  for (label,weights) in batch do
-    runWeightProfile cfg dep.lookahead tkn o label weights replayReports
+  let mut results : List (String × List (CostVec Float)) := []
+  for entry in batch do
+    let costs ← runWeightProfile cfg dep.lookahead tkn o entry.name entry.weights replayReports
+    if !o.limitsOnly && o.profile.isNone then
+      if let some ref := entry.relativeTo then
+        let some baseline := results.lookup ref
+          | throw (IO.userError s!"Missing reference profile {ref}")
+        let delta ← IO.ofExcept (pairedCosts costs baseline)
+        IO.println s!"Paired physical differences, {entry.name} minus {ref}, same seeds"
+        reportCosts (fun f => summarizeSamples (delta.map f) 0)
+      if batch.any (fun p => p.relativeTo == some entry.name) then
+        results := (entry.name,costs) :: results

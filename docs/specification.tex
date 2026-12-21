@@ -568,8 +568,10 @@ Neither draw is visible to a host.
 \end{itemize}
 
 The native evaluator samples an approximation over a finite interval.
-Its four objective profiles choose weights for the same controller and
-deployment. Finite time steps, a bounded history, and floating-point
+Its eight objective profiles vary the weights for the same controller,
+deployment, and random seeds. The evaluator compares physical costs
+within each seed before averaging the differences.
+Finite time steps, a bounded history, and floating-point
 arithmetic must be accounted for when relating simulations to the full
 continuous-time prior.
 
