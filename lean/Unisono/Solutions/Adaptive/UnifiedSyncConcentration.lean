@@ -11,9 +11,9 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Sync Concentration, Deterministic `syncErrGate`, Zero-Drop Control & Median Device Filter
 
-Establishes the four clock-synchronization and device-timestamp building blocks for
-`unifiedTightSolution` on `UnifiedWorld` (100% parametric in all deployment parameters, all 6
-objective weights `c : Weights`, and all `knobs : TightKnobs ℝ`; zero hardcoded magic constants):
+These synchronization and device timestamp results use `ProofPrior.law` where
+they depend on the controller or the distribution of observations. The deployment,
+six objective weights and algorithm knobs remain symbolic.
 
 1. **Section 1 (`MedianConcentration`):** `mergeSortK` sortedness and permutation invariants,
    strict-majority deterministic median error bound `medianK_abs_sub_le_of_majority`, and

@@ -10,9 +10,8 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Sharp Compound-Poisson Tails, Cox Dirty-Slot Convolution & 11-Queue Quiet-Slot Bounds (`UnifiedTightSyncCoxTail`)
 
-Provides sharp, 100%-parametric full-prior bounds for quiet probe slots across all 11 active
-bidirectional Cox disturbance queues on `UnifiedWorld` (zero hardcoded magic constants, zero
-macro-box saturation):
+The quiet probe bounds combine the 11 bidirectional Cox disturbance queues
+using the load and duration distributions in `ProofPrior.law`.
 
 1. **Section 1 (`PauseLawExactTail`):**
    - `sumLaw_unitExp_Ioi_eq`: exact Erlang survival function

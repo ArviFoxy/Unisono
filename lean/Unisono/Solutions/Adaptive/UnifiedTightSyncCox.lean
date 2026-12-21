@@ -9,9 +9,8 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Truncated Full-Prior Network Sync Disturbance Moments & `beaconWait` Suprema (`UnifiedTightSyncCox`)
 
-Pure `UnifiedWorld` probability and moment bounds for quiet-probe network sync excess RTT
-truncated on the algorithm's RTT gate `{baseRtt i j ≤ B}` (100% parametric in `B` and cell width
-`W` — zero hardcoded algorithm constants):
+These moments of quiet-probe excess RTT use `ProofPrior.law` and the gate
+`{baseRtt i j ≤ B}`. The gate threshold `B` and cell width `W` are symbolic.
 
 1. **Section 1 (`TruncatedMacroAndVolHelpers`):**
    - `sigmoid_le_exp_pow` (`sigmoid x ≤ exp (α * x)` for `α ∈ [0, 1]`),
@@ -1382,7 +1381,7 @@ theorem unified_linkRegime_count_moments_eq (i j : H) {a b : Time} (hab : a ≤ 
     congr 1; unfold fpLinkSwFactor2; ring
 
 /-- Closed-form truncated `L¹` and `L²` bounds on `beaconWaitWinSup i j a b` over `{baseRtt i j ≤ B}`
-using `sigmoid x ≤ exp ((1 / 2) * x)` (zero magic thresholds, `~1.3 ms` RMS at `B = 31 ms`). -/
+using `sigmoid x ≤ exp ((1 / 2) * x)` and the beacon parameters of `ProofPrior.law`. -/
 def fpBeaconWinTruncL1 (B W : ℝ) : ℝ :=
   (9 / 100 : ℝ) * Real.exp (-6 + 2 / 100 + 2 / 100)
     * fpLinkSwFactor1 W * (2 * fpTruncXiNetExp 2 B)

@@ -12,9 +12,9 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Core Probabilistic Infrastructure, LQR Lyapunov, Roughness & Renewal-Cox Bridge (`UnifiedTightProbCore`)
 
-Foundational probability layer for the unconditional full-prior optimality proof of
-`unifiedTightSolution` on `UnifiedWorld` (100% symbolic parametric in `dep`, `lookahead`, all 6
-weights `c : Weights`, and all `knobs : TightKnobs ℝ`; zero hardcoded magic constants):
+This file relates playback, roughness and renewal events under `ProofPrior.law`.
+The deployment, lookahead, six objective weights and algorithm knobs remain symbolic.
+These estimates do not establish an end-to-end optimality gap.
 
 1. **Section 1 (`LqrLyapunov`):**
    - `playSampleStep_track_ball`: contracting-ball Lyapunov invariant for the speed-bounded

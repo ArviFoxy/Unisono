@@ -10,11 +10,9 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Sync RTT Floor, Closed-Form Full-Prior Asymmetry Moments & Renewal Receiver-Xrun Tails (`UnifiedTightSyncProb`)
 
-Establishes the deterministic RTT propagation floor, exact closed-form Gaussian tail and
-full-prior second-moment bounds for static/NIC/dynamic asymmetry and RTT gating, and the
-exponentially decaying full-prior renewal receiver-xrun tail on `UnifiedWorld` (100% symbolic
-parametric in `dep`, `lookahead`, all 6 weights `c : Weights`, and all `knobs : TightKnobs ℝ`;
-zero hardcoded magic constants):
+For `ProofPrior.law`, this file derives the propagation floor, Gaussian tail and
+second-moment bounds for asymmetry and RTT gating, and a renewal tail for receiver xruns.
+The deployment, lookahead, six weights and algorithm knobs remain symbolic.
 
 1. **Section 1 (`DeterministicTravelAndRttFloor`):**
    - `s_add_baseFwd_le_reaches`: `s + baseSplit i j * baseRtt i j + txNicBase i + rxNicBase j

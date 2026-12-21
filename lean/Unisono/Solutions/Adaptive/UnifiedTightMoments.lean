@@ -1057,9 +1057,9 @@ theorem lintegral_sq_stationaryPath_eq {σ τ : ℝ} (hτ : 0 < τ) (t : ℝ) :
   rw [← ofReal_integral_eq_lintegral_ofReal hsq (Eventually.of_forall fun _ => sq_nonneg _), hvar]
 
 /-- **Two-step Komatsu tail for `a₀ * exp(σ * G) * |Z| > T`** with independent standard normals
-`G, Z ~ N(0, 1)` (100% symbolic in `a₀, σ, T > 0`; zero hardcoded constants!).
-Partitioning at `z₁ = (2/5) * log(T / a₀) / σ` and `z₂ = (7/10) * log(T / a₀) / σ` gives
-`< 0.3%` for clock-skew excursions `> u / 4` at `u = 1 / 1200`! -/
+`G, Z ~ N(0, 1)`. The scale `a₀`, spread `σ` and threshold `T` are symbolic.
+The proof fixes the partition points at `(2/5) * log(T / a₀) / σ` and
+`(7/10) * log(T / a₀) / σ`. -/
 def logNormMulGaussTail (a₀ σ T : ℝ) : ℝ :=
   if T ≤ a₀ then 1
   else

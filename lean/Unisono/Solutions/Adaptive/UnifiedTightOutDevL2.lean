@@ -19,9 +19,9 @@ Key theorems exported:
 - `out_clockSlip_abs_le_env`: sharp playback clock-slip envelope (`outAt` vs `hostReading`),
   invariant to arbitrary Gaussian `devStartTime`.
 - `outBadCap`, `outPBiasBacklogCap`, `outBlockCovFactor`, `outDevErrAt`,
-  `speakerOutDevErrFrame`, `fpOutDevL2Sq`: 100%-parametric playback device error envelope and
-  full-prior `L²` bound (zero hardcoded non-physical constants; `min (h + 1) 18` is the
-  proof-only analytic minimizer of the world prior's outlier exponent).
+  `speakerOutDevErrFrame`, `fpOutDevL2Sq` give a playback device error envelope and
+  an `L²` bound for `ProofPrior.law`. The truncation `min (h + 1) 18` in the outlier bound
+  depends on that law.
 - `abs_outOrigin_sub_out_le_outDevErrAt` & `abs_outOrigin_sub_out_le_speakerOutDevErrFrame`:
   deterministic domination of `|outOriginExact + k / rate - r_h(out k)|` for every played frame.
 - `unifiedTightSolution_outDev_longRun_sq_le`: unconditional 100%-parametric `longRun` `L²`

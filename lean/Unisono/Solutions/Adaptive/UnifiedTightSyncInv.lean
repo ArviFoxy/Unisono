@@ -9,9 +9,9 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Inductive Sync-Gate Invariant, Deterministic Synced-Clock Error & All-Busy Cox Bounds
 
-Completes the synchronization invariant and probabilistic queue-tail bridge on `UnifiedWorld`
-for `unifiedTightSolution` (100% symbolic parametric in all deployment parameters, all 6
-objective weights `c : Weights`, and all `knobs : TightKnobs ℝ`; zero hardcoded magic constants):
+The synchronization invariant and queue bounds use `unifiedTightSolution` and
+`UnifiedWorld` with `ProofPrior.law`. The deployment, six objective weights and
+algorithm knobs remain symbolic.
 
 1. **Section 1 (`SyncInfoHelpers`):** `lookupEdge_setEdgeEst_*`, `syncInfoFor_good`, and
    `applySync_sync_good`.

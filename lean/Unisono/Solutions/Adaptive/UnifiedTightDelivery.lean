@@ -13,9 +13,8 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Deterministic Fresh-Audio Zero-Drop, Playout Guard, Roughness & Bayes-ERM Optimality
 
-Proves the deterministic pathwise closed-loop guarantees of `unifiedTightSolution` on
-`UnifiedWorld` (100% symbolic parametric in `dep`, `lookahead`, all 6 weights `c : Weights`, and
-all algorithm knobs `knobs : TightKnobs ℝ`, with ZERO hardcoded non-physical magic constants):
+The pathwise results use `unifiedTightSolution` instantiated with `ProofPrior.law`.
+The deployment, lookahead, six objective weights and algorithm knobs remain symbolic.
 
 1. **Section 1 (`FreshAudioZeroDrop`):** proves `kept_handed_index_gap_le` (bounded capture-block
    index gap across any `physRateBoundK` window even through arbitrary host pauses), the inductive

@@ -10,10 +10,9 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Closed-Loop Telescoping Missed-Sample Bound & Deterministic RTT-Floor Invariant (`UnifiedTightClosedLoop`)
 
-Bridges the deterministic execution of `unifiedTightSolution` on `UnifiedWorld` to sharp
-probabilistic cost bounds without any `L_hard * discRate` resume-skip blowup (100% symbolic
-parametric in `dep`, `lookahead`, all 6 weights `c : Weights`, and all `knobs : TightKnobs ℝ`;
-zero hardcoded magic constants):
+The missed-sample calculation telescopes across resumes without a separate
+`L_hard * discRate` term. The controller and propagation floor use `ProofPrior.law`.
+The deployment, lookahead, six weights and algorithm knobs remain symbolic.
 
 1. **Section 1 (`TelescopingMissedBound`):**
    - `sum_missedAt_telescoping_le`: exact deterministic pathwise telescoping bound on

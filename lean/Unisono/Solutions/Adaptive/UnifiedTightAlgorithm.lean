@@ -11,13 +11,13 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # The Unified Tight Coded Solution on `UnifiedWorld` (`UnifiedTightAlgorithm`)
 
-Lifts the scalar-polymorphic kernel `UnifiedAlgKernel` (the exact same executable algorithm driven
-at `K = Float` in `lean/UnifiedEval.lean`) at `K = ℝ` into the **one** unified, zero-leakage,
-bounded-memory, Rust-portable `CodedSolution H R (AlgMsg H R ℝ)` on `UnifiedWorld`:
+The controller uses `UnifiedAlgKernel` at `ℝ`. The evaluator runs the same kernel at
+`Float`. This sharing does not establish numerical equivalence.
 
-* **`unifiedTightSolution`:** parameterized strictly by `dep : Deployment H R`, `lookahead`,
-  all 6 objective weights `c : Weights`, and explicit algorithm parameters `knobs : TightKnobs ℝ`
-  (zero hardcoded non-physical magic constants, zero leaked environment parameters).
+* **`unifiedTightSolution`** takes the public population law `WorldPrior ℝ`, the deployment,
+  lookahead, six objective weights and `TightKnobs ℝ`. It acts on host observations.
+  Realized scores, disturbance parameters and future events are hidden.
+  The proofs below instantiate the controller with `ProofPrior.law`.
 * **`unifiedTightSolution_carriesFrames`:** sends coded audio symbols strictly on sender-incident
   links (`h = dep.sender ∨ dst = dep.sender`).
 * **`playSampleStep_props` & `unifiedTightSolution_withinStep`:** every continuous step satisfies

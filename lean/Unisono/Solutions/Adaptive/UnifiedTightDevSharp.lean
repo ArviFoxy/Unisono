@@ -9,8 +9,8 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Sharpened Full-Prior Device-Timestamp `L²` Moments (`UnifiedTightDevSharp`)
 
-Tightens the three dominant device-timestamp `L²` components on `UnifiedWorld` (100% parametric,
-zero algorithm changes, zero magic constants):
+The device timestamp moment estimates specialize the Gaussian process and outlier
+parameters to `ProofPrior.law`.
 
 1. **Section 1 (`GaussianTanhCoshAndGpSharp`):**
    - `lintegral_exp_mul_tanh_gaussian_le`: exact negation-symmetry bound
