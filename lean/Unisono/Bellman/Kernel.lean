@@ -92,8 +92,9 @@ def lateRms (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
 def speakerMean (f : Fin R → K) : K :=
   sDiv ((List.finRange R).foldl (fun acc r => sAdd acc (f r)) s0) (AlgScalar.ofNat R)
 
+/-- Per-output-slot charges. Source skips are priced on the capture timeline. -/
 def outputRate (rate u : K) (c : EvalWeights K) : K :=
-  sMul (sMul rate (sExp maxClockLogRateK)) (sAdd c.missed (outputPrice rate u c))
+  sMul (sMul rate (sExp maxClockLogRateK)) (outputPrice rate u c)
 
 /-- At opening the sender pays the opening price. On subsequent
 rounds every positive rise is at most the full latency range. -/
@@ -130,6 +131,22 @@ def syncRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let span := sAdd (guardSeconds p) (sDiv (sExp maxClockLogRateK) cfg.rate)
   sMin (sDiv span (sAdd s1 s1)) (coordinatedRadius cfg p)
 
+/-- Deterministic part of the per-speaker timing allowance, before
+adding drift, device errors and any startup correction. -/
+def timingBase (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=
+  let stretch := sExp maxClockLogRateK
+  let t := clockTerms cfg p r
+  let b := sMul stretch (sAdd t.network t.slope)
+  let g := guardSeconds p
+  let span := sAdd g (sDiv stretch cfg.rate)
+  sAdd (sAdd (sMul c.sync (square (sAdd (syncRadius cfg p) b))) (sMul c.latency (sAdd g b)))
+    (sMul c.tracking (square (sAdd span b)))
+
+/-- A skipped source frame has no timing cost at the skipping speaker.
+Only pay the positive shortfall in that speaker's timing allowance. -/
+def skipRemainder (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=
+  sMax s0 (sSub (playbackRateCap c.missed cfg.rate) (timingBase cfg p c r))
+
 /-- Use one common center for synchronization and charge each speaker
 its own RMS excess. The early endpoint for tracking includes one sample
 period. Price the remaining target tail separately at the guard. -/
@@ -147,7 +164,8 @@ def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
   let (sync, latency, tracking) := timingCharges cfg p c
   let fixed := outputRate cfg.rate p.knobs.speedBound c
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
-  sAdd (sAdd fixed tail) (sAdd (sAdd sync latency) tracking)
+  let skips := speakerMean (skipRemainder cfg p c)
+  sAdd (sAdd fixed tail) (sAdd (sAdd (sAdd sync latency) tracking) skips)
 
 end Timing
 

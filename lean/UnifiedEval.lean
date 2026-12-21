@@ -4341,6 +4341,15 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (syncRadius cfg free) ((guardSeconds free + Float.exp maxClockLogRateK / cfg.rate) / 2) &&
     syncRadius cfg common < syncRadius cfg pair)
     "two-speaker command spread must respond to the price ratio and respect the absolute guard"
+  let missOnly := { p.weights with missed := 1, sync := 0, latency := 0, tracking := 0 }
+  let half := { missOnly with latency := cfg.rate / (2 * guardLatency p) }
+  let full := cfg.rate * Float.exp maxClockLogRateK
+  check (close (skipRemainder cfg p missOnly 0) full &&
+    close (skipRemainder sameHost p half 0) (full / 2) &&
+    skipRemainder cfg p half 0 < skipRemainder sameHost p half 0 &&
+    skipRemainder cfg p { half with missed := 0 } 0 == 0 &&
+    skipRemainder cfg p { half with latency := 2 * half.latency } 0 == 0)
+    "source skips must use the unused timing allowance only at the skipping speaker"
   check (timingFrameSq sameHost p 0 0 == 0 &&
     close (timingFrameSq sameHost p 0 1) (timestampFrameSq sameHost kn 0) &&
     close (Unisono.Solutions.Tight.startupClockError sameHost p 0)
@@ -5650,16 +5659,22 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let g := guardSeconds p
   let (sync, latency, tracking) := timingCharges cfg p c
   let timed := timingRate cfg p c
-  let fixed := outputRate rate u c
+  let slots := outputRate rate u c
+  let skips := speakerMean (skipRemainder cfg p c)
+  let full := playbackRateCap c.missed rate
+  let fixed := slots + skips
   let targetTail := overflowTail rate c (square g)
   let replay := coarseRate rate u drain c z
-  let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && fixed ≤ timed
+  let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && fixed ≤ timed &&
+    0 ≤ skips && skips ≤ full
   let upper := if usable then min replay timed else replay
   if usable then
     IO.println (s!"{label} Bellman coordination hold budget {fmtF (holdBudget cfg p) 6}, " ++
       s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++
       s!"with gate and drift {fmtF (coordinatedRadius cfg p) 8} s, " ++
       s!"sync radius {fmtF (syncRadius cfg p) 8} s before read errors")
+    IO.println (s!"{label} Bellman source skips /s full {fmtF full 6} " ++
+      s!"supplement {fmtF skips 6} saved {fmtF (full-skips) 6}, slots {fmtF slots 6}")
     IO.println (s!"{label} Bellman timing guard {fmtF g 8} s, weighted /s output {fmtF fixed 6} " ++
       s!"sync {fmtF sync 6} latency {fmtF latency 6} tracking {fmtF tracking 6} " ++
       s!"target tail {fmtTail targetTail 12} timing U {fmtF timed 6} replay U {fmtF replay 6}")

@@ -947,7 +947,7 @@ duration-weighted RMS at most Eⱼ, including the clock correction and both
 device timestamps. The [read bound](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockRead.lean)
 covers either endpoint even when the controller selects the pair using
 those same noisy readings. Missing crossings incur no sync, latency or
-tracking charge. The output charge accounts for omissions.
+tracking charge at that receiver.
 
 Synchronization can use a narrower interval around the sender's commands.
 Write L for `maxLat`, R for the speaker count, and s for the sync weight.
@@ -990,10 +990,31 @@ adds these terms to the output charge and the tracking tail at z = G².
 | Latency | mean of G + Eⱼ |
 | Tracking | mean of (G + P + Eⱼ)² |
 
-The output charge is `rate × exp(κ) × (c.missed + outputPrice)`.
-Its first summand alone covers silence. Lean proves this for every
-choice of weights, so even the smaller rate in
-`controller_excess_le_timing` remains a **coarse finiteness bound**.
+The [output proof](../lean/Unisono/Bellman/Output.lean) separates muted
+output slots from source frames skipped on resumption. A charged skip
+lies strictly between consecutive played positions separated by at
+least two samples. No continuous interpolation step can cover this
+frame at that speaker. The proof counts these frames only up to the
+last position played before the scoring horizon.
+
+Write V = rate × exp(κ) for the maximum sample rate. A source frame
+lasts at least 1/V seconds, so a rate of V × c.missed on an uncovered
+frame pays for one skip. The timing allowance already includes a
+deterministic amount Mⱼ on every frame. With the network and slope
+terms from `clockTerms`, the remaining charge is
+
+```text
+dⱼ = exp(κ) (networkⱼ + slopeⱼ)
+Mⱼ = c.sync (B + dⱼ)² + c.latency (G + dⱼ) + c.tracking (G + P + dⱼ)²
+output and skip rate = V × outputPrice + meanⱼ max(0, V × c.missed − Mⱼ).
+```
+
+`skipRemainder_le_iff` characterizes the smallest nonnegative addition
+to Mⱼ that covers a skip. This comparison is made separately for each
+speaker before averaging or taking expectations. The slot price
+`outputPrice` alone is at least `c.missed` for all weights. The bound
+in `controller_excess_le_timing` therefore still covers silence and
+remains a **coarse finiteness bound**.
 
 ### Which decisions can still affect a score?
 

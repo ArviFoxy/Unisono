@@ -381,6 +381,8 @@ private theorem sync_bound :
     (shifted_bound dep la c hk r (radius_nonneg dep la c hk)) (fun _ => measurable_const)
   rwa [zero_add] at h
 
+local notation "extra" => skipRemainder (AlgConfig.ofDeployment dep)
+  (tightParamsOfDeployment dep la c kn) (EvalWeights.ofWeights c)
 local notation "scores" => timingCharges (AlgConfig.ofDeployment dep)
   (tightParamsOfDeployment dep la c kn) (EvalWeights.ofWeights c)
 
@@ -388,11 +390,12 @@ variable (kn) in
 private def timingBill (n : ℕ) : ℝ≥0∞ :=
   c.sync * ((R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((offset n + (radius + X j p n))^2)) +
   c.latency * ((R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal (G + X j p n)) +
-  c.tracking * ((R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((G + P + X j p n)^2))
+  c.tracking * ((R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((G + P + X j p n)^2)) +
+  (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal (extra j)
 
 include hk in
 private theorem timing_charge [Fintype H] (hR : 0 < R) :
-    Charge dep (timingBill dep la c kn) ((scores).1 + (scores).2.1 + (scores).2.2) := by
+    Charge dep (timingBill dep la c kn) ((scores).1 + (scores).2.1 + (scores).2.2 + speakerMean extra) := by
   have hg := seconds_pos dep la c hk
   have hp : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
   have hs (a : ℝ) (ha : 0 ≤ a) :
@@ -417,14 +420,18 @@ private theorem timing_charge [Fintype H] (hR : 0 < R) :
     (hl.scale c.latency.coe_nonneg)).add ((hs (G+P) (add_pos hg hp).le).scale c.tracking.coe_nonneg)
   simp only [ENNReal.ofReal_coe_nnreal, sq] at h
   let period := Real.exp maxClockLogRateK / dep.rate
+  have hsupp : Charge dep (fun _ _ => (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal (extra j))
+      (speakerMean extra) :=
+    Charge.mean hR (b := fun j _ _ => ENNReal.ofReal (extra j))
+      fun _ => Charge.const (le_max_left _ _)
   change Charge dep _ ((c.sync : ℝ) * speakerMean (fun j => square (radius + E j)) +
     (c.latency : ℝ) * speakerMean (fun j => G + E j) +
-    (c.tracking : ℝ) * speakerMean (fun j => square (G + period + E j)))
+    (c.tracking : ℝ) * speakerMean (fun j => square (G + period + E j)) + speakerMean extra)
   unfold period
   rw [maxClockLogRateK_eq]
   unfold timingBill
   simp only [sq]
-  exact h
+  exact h.add hsupp
 
 include hk in
 private theorem coordinated_center (i : ℕ) (hR : 0 < R) (hi : startFrame ≤ i) :
@@ -474,23 +481,38 @@ private theorem sync_center (i : ℕ) (hR : 0 < R) :
   simp only [hz, zero_add, radius_eq, min_eq_right hle]
   exact coordinated_center dep la c hk p i hR hi
 
+private theorem played_of_some {i : ℕ} {t : ℝ} (ht : (W).playTime F r i = some t) :
+    PlaysFrame (F r) i := by
+  apply (playTime_isSome_iff ((W).speaker r).out (F r) i).mp
+  change ((W).playTime F r i).isSome
+  rw [ht]
+  rfl
+
+/-- The timing cost at this speaker vanishes on every uncovered frame. -/
+private def covered (f : ℕ → Option ℝ) (i : ℕ) (a : ℝ) : ℝ :=
+  if PlaysFrame f i then a else 0
+
 include hk in
 private theorem sync_le (i : ℕ) (hR : 0 < R) :
     (W).syncCost F i ≤ (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
-      ENNReal.ofReal ((offset i + (radius + X j p i))^2) := by
+      ENNReal.ofReal (covered (F j) i ((offset i + (radius + X j p i))^2)) := by
   obtain ⟨a, ha⟩ := sync_center dep la c hk p i hR
-  refine syncCost_le_avg_sq_dev (W) F i a _ (fun _ => sq_nonneg _) fun j t ht => ?_
-  rw [← sq_abs]
+  refine syncCost_le_avg_sq_dev (W) F i a _ (fun _ => ite_nonneg (sq_nonneg _) le_rfl)
+    fun j t ht => ?_
+  rw [covered, ite_eq_left (played_of_some dep la c j p ht), ← sq_abs]
   exact pow_le_pow_left₀ (abs_nonneg _) (ha j t ht) 2
 
 include hk in
 private theorem latency_le (i : ℕ) :
-    (W).latencyCost F i ≤ (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal (G + X j p i) := by
+    (W).latencyCost F i ≤ (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
+      ENNReal.ofReal (covered (F j) i (G + X j p i)) := by
   refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
   unfold World.latencyAt World.latency
   cases ht : (W).playTime F j i with
   | none => exact zero_le
-  | some t => exact ENNReal.ofReal_le_ofReal (delay_le dep la c hk j p ht)
+  | some t =>
+    rw [covered, ite_eq_left (played_of_some dep la c j p ht)]
+    exact ENNReal.ofReal_le_ofReal (delay_le dep la c hk j p ht)
 
 /-- Include the target once per frame even if it is correlated with
 the set of playing speakers. -/
@@ -500,7 +522,7 @@ private def targetRemainder (g : ℝ) (t : ℝ) : ℝ :=
 include hk in
 private theorem tracking_le (i : ℕ) (hR : 0 < R) :
     (W).trackingCost F i ≤
-      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((G + P + X j p i)^2) +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal (covered (F j) i ((G + P + X j p i)^2)) +
         ENNReal.ofReal (targetRemainder dep G ((W).target i)) := by
   have hg := seconds_pos dep la c hk
   have hp : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
@@ -509,11 +531,12 @@ private theorem tracking_le (i : ℕ) (hR : 0 < R) :
   have ht : 0 ≤ target := (PathSample.targetLatencyAt_pos (extractHyper p.1)
     ((W).source.capture i)).le
   have hb (j : Fin R) : (W).trackingAt F j i ≤
-      ENNReal.ofReal ((G + P + X j p i)^2) + rem := by
+      ENNReal.ofReal (covered (F j) i ((G + P + X j p i)^2)) + rem := by
     unfold World.trackingAt World.latency
     cases he : (W).playTime F j i with
     | none => exact zero_le
     | some t =>
+      rw [covered, ite_eq_left (played_of_some dep la c j p he)]
       dsimp only [Option.map_some]
       have hx := reading_nonneg dep la c (kn := kn) j p i
       have hl := (unifiedTightSolution_playTime_bounds dep la c hk p j he).1
@@ -539,7 +562,7 @@ private theorem tracking_le (i : ℕ) (hR : 0 < R) :
 
 local notation "V" => dep.rate * Real.exp maxClockLogRate
 local notation "Y" => fourthPrice dep.rate C (G^2)
-local notation "A" => (c.missed : ℝ) + outputPrice dep.rate kn.speedBound C
+local notation "A" => outputPrice dep.rate kn.speedBound C
 local notation "bias" => playBias (c.missed : ℝ) c.discontinuities (stepPrice dep.rate kn.speedBound C)
 local notation "startup" => startupWeights dep c kn.speedBound
 local notation "bill" => timingBill dep la c kn
@@ -577,24 +600,160 @@ private theorem remainder_le (T : Time) :
   exact hi (mem_range.mpr (Nat.cast_lt.mp
     ((unifiedWorld_capture_lt_bound dep p hc).trans_le (Nat.le_ceil _))))
 
+local notation "missPrice" => playbackRateCap (c.missed : ℝ) dep.rate
+
+omit support in
+/-- Least nonnegative addition that covers a skip on top of the deterministic
+timing allowance. This compares prices for one frame, before taking means. -/
+theorem skipRemainder_le_iff (x : ℝ) :
+    extra r ≤ x ↔ 0 ≤ x ∧ missPrice ≤ timingBase cfg tp C r + x := by
+  change max 0 (missPrice - timingBase cfg tp C r) ≤ x ↔ _
+  rw [max_le_iff, sub_le_iff_le_add']
+
+omit [DecidableEq H] in
 include hk in
-private theorem frame_bill_le (hR : 0 < R) (T : Time) :
+private theorem capture_nonneg (n : ℕ) : 0 ≤ capDevErrSup dep kn p n := by
+  have hr := dep.rate_pos
+  have hb : 0 ≤ (cfg).blockDur := div_nonneg (Nat.cast_nonneg _) hr.le
+  have hc : 0 ≤ (cfg).capBufDur := mul_nonneg (Nat.cast_nonneg _) hb
+  have hq := devQErrEnv_nonneg p none
+  have hd : 0 ≤ hostClockRateEnv p dep.sender + devClockRateEnv dep p none :=
+    add_nonneg (hostClockRateEnv_nonneg p dep.sender)
+      ((hostClockRateEnv_nonneg p (PathSample.devHost dep none)).trans (le_max_left _ _))
+  have hl := hk.maxLat_pos
+  have ha := hk.lqrClampDur_pos
+  unfold capDevErrSup capRefSlipEnv capReadErrSup
+  dsimp only
+  split
+  · positivity
+  · unfold capCleanEnv
+    dsimp only
+    positivity
+
+include hk in
+private theorem base_le (i : ℕ) (h : ¬PlaysFrame (F r) i) :
+    timingBase cfg tp C r ≤
+      (c.sync : ℝ) * (offset i + (radius + X r p i))^2 + c.latency * (G + X r p i) +
+        c.tracking * (G + P + X r p i)^2 := by
+  let t := clockTerms cfg tp r
+  let b := Real.exp maxClockLogRate * (t.network + t.slope)
+  obtain ⟨hfix, harm, _⟩ := clockTerms_nonneg dep la c r hk
+  have hb : 0 ≤ b := mul_nonneg (Real.exp_pos _).le hfix
+  have hX : b ≤ X r p i := by
+    have hz : speakerOutDevErrFrame dep la c kn r p i = 0 := by
+      unfold speakerOutDevErrFrame
+      exact dite_eq_right (show ¬ ∃ k, Covers (F r) k i from h)
+    refine mul_le_mul_of_nonneg_left (le_trans ?_ (le_abs_self _)) (Real.exp_pos _).le
+    unfold timingEnvelope
+    dsimp only
+    rw [hz, mul_zero, add_zero, one_mul]
+    exact le_add_of_le_of_nonneg (le_add_of_nonneg_right
+      (mul_nonneg harm (hostPairClockRate_nonneg dep p _))) (capture_nonneg dep hk p i)
+  have hg := seconds_pos dep la c hk
+  have hp : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
+  have ho : 0 ≤ offset i := ite_nonneg (by positivity) le_rfl
+  unfold timingBase
+  rw [maxClockLogRateK_eq]
+  change (c.sync : ℝ) * ((radius + b) * (radius + b)) + c.latency * (G + b) +
+    c.tracking * ((G + P + b) * (G + P + b)) ≤ _
+  rw [← sq, ← sq]
+  refine add_le_add (add_le_add (mul_le_mul_of_nonneg_left ?_ c.sync.coe_nonneg)
+    (mul_le_mul_of_nonneg_left (add_le_add le_rfl hX) c.latency.coe_nonneg))
+    (mul_le_mul_of_nonneg_left ?_ c.tracking.coe_nonneg)
+  · exact pow_le_pow_left₀ (add_nonneg (radius_nonneg dep la c hk) hb)
+      (le_add_of_nonneg_of_le ho (add_le_add le_rfl hX)) _
+  · exact pow_le_pow_left₀ (add_nonneg (add_pos hg hp).le hb) (add_le_add le_rfl hX) _
+
+include hk in
+/-- Replace all three unused timing charges by the price of a skipped
+source frame. Keep this comparison inside the sum over receivers. -/
+private theorem joint_le (i : ℕ) :
+    c.sync * ENNReal.ofReal (covered (F r) i ((offset i + (radius + X r p i))^2)) +
+      c.latency * ENNReal.ofReal (covered (F r) i (G + X r p i)) +
+      c.tracking * ENNReal.ofReal (covered (F r) i ((G + P + X r p i)^2)) +
+      ENNReal.ofReal missPrice * (unplayedAt (F r) i : ℝ≥0∞) ≤
+    c.sync * ENNReal.ofReal ((offset i + (radius + X r p i))^2) +
+      c.latency * ENNReal.ofReal (G + X r p i) +
+      c.tracking * ENNReal.ofReal ((G + P + X r p i)^2) + ENNReal.ofReal (extra r) := by
+  by_cases h : PlaysFrame (F r) i
+  · simp only [covered,ite_eq_left h,unplayedAt_of h,Nat.cast_zero,mul_zero]
+    exact add_le_add le_rfl zero_le
+  simp only [covered,ite_eq_right h,unplayedAt_of_not h,Nat.cast_one,mul_one,
+    ENNReal.ofReal_zero,mul_zero,zero_add]
+  have hm := ((skipRemainder_le_iff dep la c (kn := kn) r (extra r)).mp le_rfl).2
+  refine (ENNReal.ofReal_le_ofReal
+    (hm.trans (add_le_add (base_le dep la c hk r p i h) le_rfl))).trans ?_
+  refine ENNReal.ofReal_add_le.trans (add_le_add ?_ le_rfl)
+  refine ENNReal.ofReal_add_le.trans (add_le_add
+    (ENNReal.ofReal_add_le.trans (add_le_add ?_ ?_)) ?_)
+  all_goals rw [ENNReal.ofReal_mul (NNReal.coe_nonneg _), ENNReal.ofReal_coe_nnreal]
+
+/-- Convert the count of unplayed frames into a duration-weighted
+cost using the shortest possible source period. -/
+private theorem unplayed_le (T : Time) (hex : ∃ n, T ≤ (W).source.capture n) :
+    (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, c.missed * (neverPlayed (F j) (Nat.find hex) : ℝ≥0∞) ≤
+    (W).accruedFrames (fun i => (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
+      ENNReal.ofReal missPrice * (unplayedAt (F j) i : ℝ≥0∞)) T := by
+  have hd (i : ℕ) : (c.missed : ℝ≥0∞) ≤ ENNReal.ofReal missPrice *
+      ENNReal.ofReal ((W).source.capture (i+1) - (W).source.capture i) := by
+    have hp := (unifiedWorld_capture_sub_bounds dep p i.le_succ).1
+    rw [Nat.cast_succ, add_sub_cancel_left, mul_one_div, Real.exp_neg] at hp
+    refine le_trans ?_ (mul_le_mul_right (ENNReal.ofReal_le_ofReal hp) _)
+    have hr := dep.rate_pos
+    change (c.missed : ℝ≥0∞) ≤ ENNReal.ofReal
+      (c.missed * dep.rate * Real.exp maxClockLogRateK) * _
+    rw [maxClockLogRateK_eq, ← ENNReal.ofReal_mul (by positivity),
+      ← ENNReal.ofReal_coe_nnreal (p := c.missed)]
+    apply ENNReal.ofReal_le_ofReal
+    exact le_of_eq (by field_simp)
+  rw [World.accruedFrames_eq_sum _ _ hex]
+  simp only [neverPlayed_eq_sum, Nat.cast_sum, mul_sum]
+  rw [sum_comm (s := univ)]
+  refine sum_le_sum fun i _ => ?_
+  rw [sum_mul]
+  refine sum_le_sum fun j _ => ?_
+  exact (mul_le_mul_right (mul_le_mul_left (hd i) (unplayedAt (F j) i : ℝ≥0∞)) _).trans_eq
+    (by ac_rfl)
+
+include hk in
+private theorem frame_price_le (hR : 0 < R) (i : ℕ) :
+    c.sync * (W).syncCost F i + c.latency * (W).latencyCost F i + c.tracking * (W).trackingCost F i +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal missPrice * (unplayedAt (F j) i : ℝ≥0∞) ≤
+    bill p i + c.tracking * ENNReal.ofReal (targetRemainder dep G ((W).target i)) := by
+  refine (add_le_add (add_le_add (add_le_add
+    (mul_le_mul_right (sync_le dep la c hk p i hR) _)
+    (mul_le_mul_right (latency_le dep la c hk p i) _))
+    (mul_le_mul_right (tracking_le dep la c hk p i hR) _)) le_rfl).trans ?_
+  rw [mul_add, ← add_assoc, add_right_comm]
+  refine add_le_add ?_ le_rfl
+  unfold timingBill
+  simp only [mul_sum, ← sum_add_distrib]
+  refine sum_le_sum fun j _ => ?_
+  simp only [mul_left_comm (c.sync : ℝ≥0∞) (R : ℝ≥0∞)⁻¹,
+    mul_left_comm (c.latency : ℝ≥0∞) (R : ℝ≥0∞)⁻¹,
+    mul_left_comm (c.tracking : ℝ≥0∞) (R : ℝ≥0∞)⁻¹, ← mul_add]
+  exact mul_le_mul_right (joint_le dep la c hk j p i) _
+
+include hk in
+private theorem frame_bill_le (hR : 0 < R) (T : Time) (hex : ∃ n, T ≤ (W).source.capture n) :
     c.sync * (W).accruedFrames ((W).syncCost F) T +
       c.latency * (W).accruedFrames ((W).latencyCost F) T +
-      c.tracking * (W).accruedFrames ((W).trackingCost F) T ≤
+      c.tracking * (W).accruedFrames ((W).trackingCost F) T +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, c.missed * (neverPlayed (F j) (Nat.find hex) : ℝ≥0∞) ≤
     (W).accruedFrames (bill p) T + ENNReal.ofReal Y * targetSum dep p T := by
+  refine (add_le_add le_rfl (unplayed_le dep la c (kn := kn) p T hex)).trans ?_
   refine le_trans ?_ (add_le_add le_rfl (remainder_le dep la c hk p T))
   rw [World.accruedFrames_weighted, ← one_mul ((W).accruedFrames _ T),
+    World.accruedFrames_weighted, ← one_mul ((W).accruedFrames _ T),
+    ← one_mul ((W).accruedFrames (fun i => (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
+      ENNReal.ofReal missPrice * (unplayedAt (F j) i : ℝ≥0∞)) T),
     World.accruedFrames_weighted, ← one_mul ((W).accruedFrames (bill p) T),
     ← one_mul ((W).accruedFrames (fun n =>
       c.tracking * ENNReal.ofReal (targetRemainder dep G ((W).target n))) T),
     World.accruedFrames_weighted]
   refine (W).accruedFrames_mono (fun i => ?_) T
-  simp only [one_mul, timingBill]
-  rw [add_assoc _ ((c.tracking : ℝ≥0∞) * _), ← mul_add]
-  exact add_le_add (add_le_add (mul_le_mul_right (sync_le dep la c hk p i hR) _)
-    (mul_le_mul_right (latency_le dep la c hk p i) _))
-    (mul_le_mul_right (tracking_le dep la c hk p i hR) _)
+  simp only [one_mul]
+  exact frame_price_le dep la c hk p hR i
 
 local notation "base" => preCaptureMean dep startup + ENNReal.ofReal bias
 local notation "charge" => ENNReal.ofReal A + ENNReal.ofReal Y * ENNReal.ofReal targetFourth
@@ -613,8 +772,16 @@ private theorem integrated_le [Fintype H] (hR : 0 < R) (T : Time) :
     unfold World.accruedCost
     have regroup (a b e f : ℝ≥0∞) : a+b+e+f = a+(b+e+f) := by ac_rfl
     rw [regroup]
-    exact (add_le_add (frame_bill_le dep la c hk ω hR T)
-      (outputs_le dep la c hk ω T)).trans_eq (by ac_rfl)
+    have hex : ∃ n, T ≤ (unifiedWorld dep ω).source.capture n := by
+      refine ⟨sampleBudget dep T, le_of_not_gt fun h => ?_⟩
+      exact (Nat.lt_irrefl (sampleBudget dep T)) (Nat.cast_lt.mp
+        ((unifiedWorld_capture_lt_bound dep ω h).trans_le (Nat.le_ceil _)))
+    have hn (n : ℕ) (ht : (unifiedWorld dep ω).source.capture n < T) : n < Nat.find hex :=
+      lt_of_not_ge fun h => ht.not_ge ((Nat.find_spec hex).trans
+        ((unifiedWorld dep ω).source.capture_strictMono.monotone h))
+    refine (add_le_add le_rfl (outputs_with_skips_le dep la c hk ω T hn)).trans ?_
+    rw [add_left_comm]
+    exact (add_le_add le_rfl (frame_bill_le dep la c hk ω hR T hex)).trans_eq (by ac_rfl)
   refine (lintegral_mono (μ := unifiedMeasure) h).trans_eq ?_
   rw [lintegral_add_right _ ((timing_charge dep la c hk hR).meas_acc T),
     lintegral_add_left (measurable_preCaptureCost dep _), lintegral_add_left measurable_const,
@@ -645,14 +812,14 @@ local notation "U" => timingRate (AlgConfig.ofDeployment dep)
 include hk in
 private theorem timingRate_eq (hR : 0 < R) :
     ENNReal.ofReal U = ENNReal.ofReal V * charge +
-      ENNReal.ofReal ((scores).1 + (scores).2.1 + (scores).2.2) := by
+      ENNReal.ofReal ((scores).1 + (scores).2.1 + (scores).2.2 + speakerMean extra) := by
   have hv := (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)).le
-  have ha : 0 ≤ A := add_nonneg c.missed.coe_nonneg (outputPrice_nonneg dep c _)
+  have ha := outputPrice_nonneg dep c kn.speedBound
   have hy := fourth_nonneg dep c (sq_pos_of_pos (seconds_pos dep la c hk))
   have ht : 0 ≤ (targetFourth : ℝ) := mul_self_nonneg _
   change ENNReal.ofReal ((dep.rate * Real.exp maxClockLogRateK * (A) +
     dep.rate * Real.exp maxClockLogRateK * (fourthPrice dep.rate C (G*G) * targetFourth)) +
-    ((scores).1 + (scores).2.1 + (scores).2.2)) = _
+    ((scores).1 + (scores).2.1 + (scores).2.2 + speakerMean extra)) = _
   rw [maxClockLogRateK_eq, ← sq G, ← mul_add,
     ENNReal.ofReal_add (mul_nonneg hv (add_nonneg ha (mul_nonneg hy ht)))
       (timing_charge dep la c hk hR).nonneg,
@@ -675,7 +842,7 @@ theorem controller_le_timingRate (hR : 0 < R) :
     ENNReal.div_le_div_right (integrated_le dep la c hk hR T) _)
 
 include hk in
-/-- The source-skip allowance alone covers a permanently muted policy. -/
+/-- The output slot price alone covers a permanently muted policy. -/
 theorem silence_le_timingRate (hR : 0 < R) :
     (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
       (unifiedWorld dep) la c ≤ ENNReal.ofReal U := by
@@ -684,7 +851,7 @@ theorem silence_le_timingRate (hR : 0 < R) :
   rw [mul_assoc, mul_comm (c.missed : ℝ), ENNReal.ofReal_mul
     (mul_pos dep.rate_pos (Real.exp_pos _)).le]
   exact mul_le_mul_right (le_add_right (ENNReal.ofReal_le_ofReal
-    (le_add_of_nonneg_right (outputPrice_nonneg dep c _)))) _
+    (slotPrice_bounds _ _ _).1)) _
 
 local notation "D" => frameDrain (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
 local notation "credit" => trackingCredit dep.rate c.tracking

@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.Kernel
 public import Unisono.Bellman.Settlement
+public import Unisono.Spec.ShiftedPlayback
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
 import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
@@ -67,10 +68,44 @@ theorem slotPrice_le_of_feasible (m d j a : ℝ) (h : Bool → ℝ)
   rw [max_le_iff,max_le_iff]
   exact ⟨⟨by linarith only [hm], by linarith only [hj]⟩,by linarith only [hd,hr]⟩
 
-private def cursor (f : ℕ → Option ℝ) (k : ℕ) := (lastPlayed f k).getD 0
+private theorem unplayed_mono (f : ℕ → Option ℝ) {i j : ℕ} (h : i ≤ j) :
+    neverPlayed f i ≤ neverPlayed f j :=
+  card_le_card (filter_subset_filter _ (range_mono h))
 
-/-- Only the forward distance since the last played position can be
-charged on a resumption. The first play does not incur a skip. -/
+/-- Between successive played positions separated by at least two samples,
+no adjacent continuous pair can cross an interior source frame. -/
+private theorem interior_unplayed {f : ℕ → Option ℝ}
+    (hm : ∀ ⦃i k x y⦄, i < k → f i = some x → f k = some y → x < y)
+    {k n : ℕ} {x y : ℝ} (hx : lastPlayed f k = some x) (hy : f k = some y)
+    (hgap : x + 2 ≤ y) (hn : x < n) (hn' : (n : ℝ) < y) : ¬PlaysFrame f n := by
+  obtain ⟨ht,hl⟩ := lastPlayed_some hx
+  rintro ⟨i,a,b,ha,hb,_,hab,han,hnb⟩
+  have order {i j : ℕ} {a b : ℝ} (hi : f i = some a) (hj : f j = some b) (h : a < b) :
+      i < j := by
+    rcases lt_trichotomy i j with hlt|rfl|hgt
+    · exact hlt
+    · exact (h.ne (Option.some.inj (hi.symm.trans hj))).elim
+    · exact (h.not_ge (hm hgt hj hi).le).elim
+  have hi := order ha hy (han.trans_lt hn')
+  have hj := order hl hb (hn.trans_le hnb)
+  have h₁ : i = k - 1 - trailing f k := by
+    by_contra h
+    exact (Option.some_ne_none a) (ha.symm.trans (eq_none_of_trailing (K := k) (by omega) hi))
+  have h₂ : i+1 = k := by
+    by_contra h
+    exact (Option.some_ne_none b) (hb.symm.trans (eq_none_of_trailing (K := k) (by omega) (by omega)))
+  rw [← h₁] at hl
+  rw [h₂] at hb
+  rw [Option.some.inj (ha.symm.trans hl), Option.some.inj (hb.symm.trans hy)] at hab
+  exact hab.not_ge hgap
+
+/-- The cursor counts uncovered source frames strictly below the last
+played position rounded down. It is only used for analysis. -/
+private def cursor (f : ℕ → Option ℝ) (k : ℕ) : ℝ :=
+  neverPlayed f ⌊(lastPlayed f k).getD 0⌋₊
+
+/-- Each positive resumption charge can be assigned to distinct integer
+frames strictly between the previous and new positions. -/
 private theorem skip_le {f : ℕ → Option ℝ}
     (hn : ∀ k x, f k = some x → 0 ≤ x)
     (hm : ∀ ⦃i k x y⦄, i < k → f i = some x → f k = some y → x < y)
@@ -83,7 +118,7 @@ private theorem skip_le {f : ℕ → Option ℝ}
     have he : ¬ ∃ i < k, (f i).isSome := by
       rintro ⟨i,hi,hs⟩
       simp [eq_none_of_lastPlayed_none hx i hi] at hs
-    simpa [missedAt,hy,he] using hn k y hy
+    simp [missedAt,hy,he,neverPlayed]
   | some x =>
     obtain ⟨ht,h⟩ := lastPlayed_some hx
     have hxy := hm (by omega) h hy
@@ -91,12 +126,33 @@ private theorem skip_le {f : ℕ → Option ℝ}
       apply Int.toNat_eq_zero.mpr
       have hlt : ⌊1 - (y-x)⌋ < 1 := Int.floor_lt.mpr (by norm_num; linarith)
       omega
-    have hle : (⌊y-x-1⌋ - (trailing f k : ℤ)).toNat ≤ ⌊y-x⌋₊ := by
-      rw [← Int.floor_toNat]
-      exact Int.toNat_le_toNat ((sub_le_self _ (by positivity)).trans
-        (Int.floor_mono (sub_le_self _ zero_le_one)))
     rw [missedAt_of_lastPlayed hy hx,hz,add_zero]
-    exact le_sub_iff_add_le.mp ((Nat.cast_le.mpr hle).trans (Nat.floor_le (sub_nonneg.mpr hxy.le)))
+    let m := (⌊y-x-1⌋ - (trailing f k : ℤ)).toNat
+    change (m : ℝ) + (neverPlayed f ⌊x⌋₊ : ℝ) ≤ (neverPlayed f ⌊y⌋₊ : ℝ)
+    rw [← Nat.cast_add, Nat.cast_le]
+    by_cases hm0 : m = 0
+    · rw [hm0,zero_add]
+      exact unplayed_mono f (Nat.floor_mono hxy.le)
+    have hm1 : (1 : ℝ) ≤ m := by exact_mod_cast Nat.one_le_iff_ne_zero.mpr hm0
+    have hmy : (m : ℝ) ≤ y-x-1 := by
+      refine le_trans ?_ (Int.floor_le _)
+      have hle : (m : ℤ) ≤ ⌊y-x-1⌋ := by unfold m at *; omega
+      exact_mod_cast hle
+    have hfx := Nat.floor_le (hn _ _ h)
+    have hlim : ⌊x⌋₊ + 1 + m ≤ ⌊y⌋₊ := Nat.le_floor (by
+      push_cast
+      linarith only [hmy,hfx])
+    refine le_trans ?_ (unplayed_mono f hlim)
+    have hint : ∑ i ∈ range m, unplayedAt f (⌊x⌋₊ + 1 + i) = m := by
+      refine (sum_congr rfl (g := fun _ => 1) fun i hi => unplayedAt_of_not
+        (interior_unplayed hm hx hy (by linarith only [hm1,hmy]) ?_ ?_)).trans (by simp)
+      · push_cast
+        exact (Nat.lt_floor_add_one x).trans_le (le_add_of_nonneg_right (Nat.cast_nonneg _))
+      · have hi' : (i : ℝ) < m := Nat.cast_lt.mpr (mem_range.mp hi)
+        push_cast
+        linarith only [hi',hfx,hmy]
+    rw [neverPlayed_eq_sum _ (_ + m), sum_range_add, hint, ← neverPlayed_eq_sum, add_comm m]
+    exact Nat.add_le_add_right (unplayed_mono f (Nat.le_succ _)) _
 
 set_option linter.concreteInstances false
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
@@ -179,8 +235,8 @@ private theorem outputSum_le (K : ℕ) :
   induction K with
   | zero =>
     simp only [range_zero,sum_empty,Nat.cast_zero,mul_zero,add_zero,zero_add]
-    change h 0 ≤ (c.missed : ℝ) * 0 + B
-    rw [mul_zero,zero_add]
+    simp only [cursor, lastPlayed, Option.getD_none, Nat.floor_zero, neverPlayed, range_zero,
+      filter_empty,card_empty,Nat.cast_zero,mul_zero,zero_add]
     unfold h potential
     split
     · exact le_rfl
@@ -209,21 +265,22 @@ private theorem count_le (T : Time) :
   apply Nat.find_min' (exists_out_ge dep p r T)
   exact (ht.trans h).trans (sub_le_self _ ho)
 
-private theorem cursor_le (T : Time) :
-    cursor (F r) (speakerSampleCount dep p r T) ≤ (sampleBudget dep T : ℝ) := by
+private theorem cursor_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) :
+    cursor (F r) (speakerSampleCount dep p r T) ≤ (neverPlayed (F r) N : ℝ) := by
   unfold cursor
+  apply Nat.cast_le.mpr
+  apply unplayed_mono
   cases hx : lastPlayed (F r) (speakerSampleCount dep p r T) with
-  | none => exact Nat.cast_nonneg _
+  | none => simp
   | some x =>
     obtain ⟨ht,hx'⟩ := lastPlayed_some hx
     have hc := (codedSolution_plays_capture_lt_out (S) (W) la r _ hx').2
     have ho := not_le.mp (Nat.find_min (exists_out_ge dep p r T)
       (show speakerSampleCount dep p r T - 1 - trailing (F r) (speakerSampleCount dep p r T)
         < speakerSampleCount dep p r T by omega))
-    have hn := unifiedWorld_capture_lt_bound dep p (hc.trans ho)
-    rw [Int.floor_toNat] at hn
-    have hfloor : ⌊x⌋₊ < sampleBudget dep T := Nat.cast_lt.mp (hn.trans_le (Nat.le_ceil _))
-    exact (Nat.lt_floor_add_one x).le.trans (by exact_mod_cast Nat.succ_le_of_lt hfloor)
+    rw [Int.floor_toNat] at hc
+    exact (hn _ (hc.trans ho)).le
 
 omit [DecidableEq H] pop in
 theorem outputPrice_nonneg (u : ℝ) : 0 ≤ outputPrice dep.rate u (EvalWeights.ofWeights c) :=
@@ -248,28 +305,32 @@ private theorem outputBill_ofReal (k : ℕ) :
       (ne_top_of_le_ne_top ENNReal.ofReal_ne_top (rough_le dep la c hk p r k))]
 
 include hk in
-private theorem speaker_bill_le (T : Time) :
+private theorem speaker_bill_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) :
     let K := speakerSampleCount dep p r T
     ((c.roughness : ℝ≥0∞) * ∑ k ∈ range K, (W).roughnessCost F r k) +
       (c.missed * ∑ k ∈ range K, (missedAt (F r) k : ℝ≥0∞)) +
       (c.discontinuities * ∑ k ∈ range K, (discontinuityAt (F r) k : ℝ≥0∞)) ≤
     ENNReal.ofReal A * speakerSampleCount dep p r 0 +
-      (ENNReal.ofReal B + ENNReal.ofReal (c.missed + A) * sampleBudget dep T) := by
+      (ENNReal.ofReal B + ENNReal.ofReal A * sampleBudget dep T) +
+      c.missed * (neverPlayed (F r) N : ℝ≥0∞) := by
   intro K
   have ha := outputPrice_nonneg dep c kn.speedBound
   have hb : 0 ≤ B := le_max_left _ _
   have hu : (∑ k ∈ range K, outputBill c (W) F r k) ≤
-      A * (speakerSampleCount dep p r 0 : ℝ) + (B + (c.missed + A) * sampleBudget dep T) := by
+      A * (speakerSampleCount dep p r 0 : ℝ) + (B + A * sampleBudget dep T) +
+        c.missed * (neverPlayed (F r) N : ℝ) := by
     refine (outputSum_le dep la c hk p r K).trans ?_
     have ht : (K : ℝ) ≤ (speakerSampleCount dep p r 0 : ℝ) + sampleBudget dep T := by
       exact_mod_cast count_le dep p r T
-    linarith only [mul_le_mul_of_nonneg_left (cursor_le dep la c (kn := kn) p r T) c.missed.coe_nonneg,
+    linarith only [mul_le_mul_of_nonneg_left (cursor_le dep la c (kn := kn) p r T hn) c.missed.coe_nonneg,
       mul_le_mul_of_nonneg_left ht ha]
   have h := ENNReal.ofReal_le_ofReal hu
   rw [ENNReal.ofReal_sum_of_nonneg (fun i _ => outputBill_nonneg c r (W) F i),
-    ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_add hb (by positivity),
-    ENNReal.ofReal_mul ha, ENNReal.ofReal_mul (add_nonneg c.missed.coe_nonneg ha),
-    ENNReal.ofReal_natCast,ENNReal.ofReal_natCast] at h
+    ENNReal.ofReal_add (by positivity) (by positivity),
+    ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_add hb (by positivity)] at h
+  simp only [ENNReal.ofReal_mul ha, ENNReal.ofReal_mul c.missed.coe_nonneg,
+    ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_natCast] at h
   simp only [outputBill_ofReal dep la c hk p r, sum_add_distrib,← mul_sum] at h
   exact h
 
@@ -279,12 +340,16 @@ def startupWeights (u : ℝ) : Weights :=
   { c with missed := ⟨outputPrice dep.rate u (EvalWeights.ofWeights c), outputPrice_nonneg dep c u⟩ }
 
 include hk in
-theorem outputs_le (T : Time) :
+/-- The source charge only includes frames without a covering step. This
+allows the timing argument to spend their unused timing allowance. -/
+theorem outputs_with_skips_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) :
     c.roughness * (W).accruedOutputs ((W).roughnessCost F) T +
       c.missed * (W).accruedOutputs (fun i k => (missedAt (F i) k : ℝ≥0∞)) T +
       c.discontinuities * (W).accruedOutputs (fun i k => (discontinuityAt (F i) k : ℝ≥0∞)) T ≤
     preCaptureCost dep (startupWeights dep c kn.speedBound) p +
-      (ENNReal.ofReal B + ENNReal.ofReal (c.missed + A) * sampleBudget dep T) := by
+      (ENNReal.ofReal B + ENNReal.ofReal A * sampleBudget dep T) +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, c.missed * (neverPlayed (F j) N : ℝ≥0∞) := by
   have ho := exists_out_ge dep p
   unfold preCaptureCost
   simp only [World.accruedOutputs_eq_sum _ _ (fun i => ho i T),
@@ -297,9 +362,30 @@ theorem outputs_le (T : Time) :
   have he : ((startupWeights dep c kn.speedBound).missed : ℝ≥0∞) = ENNReal.ofReal A :=
     ENNReal.ofReal_coe_nnreal.symm
   rw [he]
-  refine (mul_le_mul_right (sum_le_sum fun i _ => speaker_bill_le dep la c hk p i T) _).trans ?_
+  refine (mul_le_mul_right (sum_le_sum fun i _ => speaker_bill_le dep la c hk p i T hn) _).trans ?_
+  rw [sum_add_distrib,mul_add]
+  refine add_le_add ?_ le_rfl
   rw [sum_add_distrib,mul_add,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,
     ← mul_assoc,← mul_sum]
   exact add_le_add le_rfl ((mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le)
+
+include hk in
+theorem outputs_le (T : Time) :
+    c.roughness * (W).accruedOutputs ((W).roughnessCost F) T +
+      c.missed * (W).accruedOutputs (fun i k => (missedAt (F i) k : ℝ≥0∞)) T +
+      c.discontinuities * (W).accruedOutputs (fun i k => (discontinuityAt (F i) k : ℝ≥0∞)) T ≤
+    preCaptureCost dep (startupWeights dep c kn.speedBound) p +
+      (ENNReal.ofReal B + ENNReal.ofReal (c.missed + A) * sampleBudget dep T) := by
+  have hn (n : ℕ) (h : (W).source.capture n < T) : n < sampleBudget dep T :=
+    Nat.cast_lt.mp ((unifiedWorld_capture_lt_bound dep p h).trans_le (Nat.le_ceil _))
+  refine (outputs_with_skips_le dep la c hk p T hn).trans ?_
+  have h := sum_le_sum (s := univ) (fun j _ => mul_le_mul_right
+    (Nat.cast_le (α := ℝ≥0∞) |>.mpr (neverPlayed_le (F j) (sampleBudget dep T))) (c.missed : ℝ≥0∞))
+  refine (add_le_add le_rfl (mul_le_mul_right h _)).trans ?_
+  rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,← mul_assoc (R : ℝ≥0∞)⁻¹]
+  refine (add_le_add le_rfl (mul_le_mul_left (ENNReal.inv_mul_le_one _) _)).trans_eq ?_
+  rw [one_mul, ENNReal.ofReal_add c.missed.coe_nonneg (outputPrice_nonneg dep c _),
+    ENNReal.ofReal_coe_nnreal,add_mul]
+  ac_rfl
 
 end Unisono.Solutions.Tight.Bellman
