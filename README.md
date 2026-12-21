@@ -106,8 +106,9 @@ estimates and `--static-runs` still require `--proof-prior`.
 
 Use `--dev-win-half H` to vary the device median window of `2H+1`
 reports. The [timestamp breakdown](docs/theorems.md#combined-timestamp-window)
-shows how the five RMS terms change with that window. It reports the
-probability of an outlier majority separately.
+shows five RMS terms, the outlier majority probability and the combined
+read-error cap. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
+uses the amplitude and time distributions of both clock bands.
 
 The four profiles use the **same environment and algorithm**. They change
 the weights on the six objective terms. Weights are symbolic in the proofs.

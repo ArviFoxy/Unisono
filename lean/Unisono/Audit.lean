@@ -3,6 +3,7 @@ module
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 import Lean.Util.FindExpr
+import Lean.Util.FoldConsts
 import Unisono.Research
 import Unisono.Production
 import Unisono.Components
@@ -29,6 +30,23 @@ private def acceptsPopulation : Expr → Bool
 private def usesProofPrior (e : Expr) : Bool :=
   (e.find? fun t => t.isConstOf ``Unisono.Spec.ProofPrior.law ||
     t.isConstOf ``Unisono.Spec.proofPrior).isSome
+
+-- A helper without a population binder can silently close over the old
+-- law. Follow definition bodies and statement types, sharing the visited
+-- set across roots. Proof terms have a separate axiom audit below.
+private partial def checkPopulationDeps (env : Environment) (root decl : Name) (seen : NameSet) :
+    Lean.Elab.Command.CommandElabM NameSet := do
+  if seen.contains decl || !(`Unisono).isPrefixOf (privateToUserName decl) then return seen
+  let some info := env.find? decl | throwError "Missing population dependency {decl}"
+  let mut checked := seen.insert decl
+  let mut deps := info.type.getUsedConstants
+  if let .defnInfo d := info then
+    deps := deps ++ d.value.getUsedConstants
+  for dep in deps do
+    if dep == ``Unisono.Spec.ProofPrior.law || dep == ``Unisono.Spec.proofPrior then
+      throwError "{root} reaches the historical law through {decl}"
+    checked ← checkPopulationDeps env root dep checked
+  return checked
 
 -- A population binder alone would allow a formula to quietly reintroduce
 -- a duration such as 45 / 1000. Check real numerals in the path construction
@@ -126,6 +144,30 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.PathSample.devQuantErr,
     ``Unisono.Spec.UnifiedWorld.PathSample.devTotalReportErr,
     ``Unisono.Spec.UnifiedWorldKernel.devReportK_eq,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.wanderBandRms,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.wanderPairSq,
+    ``Unisono.Solutions.Adaptive.Unified.hostWanderLip,
+    ``Unisono.Solutions.Adaptive.Unified.ownDevWanderLip,
+    ``Unisono.Solutions.Adaptive.Unified.devWanderLip,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_devLogRate_lipschitz,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_roughnessCost_le_lipschitz,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_accruedOutputs_roughness_split_le,
+    ``Unisono.Solutions.Adaptive.Unified.wanderBandRms_real,
+    ``Unisono.Solutions.Adaptive.Unified.wanderPairSq_real,
+    ``Unisono.Solutions.Adaptive.Unified.lintegral_wanderBand_sq,
+    ``Unisono.Solutions.Adaptive.Unified.lintegral_devWanderLip_pair_sq_le,
+    ``Unisono.Solutions.Adaptive.Unified.lintegral_maxDevWanderLipSq_le,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.captureReadSq,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.playbackReadSq,
+    ``Unisono.Solutions.Tight.tightSmoothRoughRate,
+    ``Unisono.Solutions.Tight.capReadErrSup,
+    ``Unisono.Solutions.Tight.outDevErrAt,
+    ``Unisono.Solutions.Tight.captureReadSq_le,
+    ``Unisono.Solutions.Tight.playbackReadSq_le,
+    ``Unisono.Solutions.Tight.fpCapDevL2Sq,
+    ``Unisono.Solutions.Tight.fpOutDevL2Sq,
+    ``Unisono.Solutions.Tight.capDevErrSup,
+    ``Unisono.Solutions.Tight.unified_capDevErrSup_longRun_sq_le,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.oscillatorEnvelopeSq,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.timestampClockRms,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.timestampTerms,
@@ -254,6 +296,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.carryReference_eq_target_ratio,
     ``Unisono.Solutions.Tight.pathRenewalRate_eq,
     ``Unisono.Solutions.Tight.decisionRenewalRate_eq]
+  let mut checked : NameSet := {}
   for decl in parametric do
     let some info := env.find? decl | throwError "Missing declaration {decl}"
     unless acceptsPopulation info.type do
@@ -264,7 +307,10 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     if usesProofPrior info.type || info.value?.any usesProofPrior then
       throwError "{decl} directly uses the historical law"
+    checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.timestampRead_sq_le,
+    ``Unisono.Solutions.Tight.playbackClampCap_real,
     ``Unisono.Solutions.Tight.regimeCountMoments_real,
     ``Unisono.Solutions.Tight.pauseSignSq_real,
     ``Unisono.Solutions.Tight.lintegral_tanh_sq_gaussian_le,

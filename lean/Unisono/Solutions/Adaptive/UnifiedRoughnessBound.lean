@@ -2,9 +2,9 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedDeviceBounds
 public import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
+public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
+public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
+public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 
 @[expose] public noncomputable section
 
@@ -19,6 +19,9 @@ open Unisono.Solutions.Adaptive
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
+
 section JumpRoughCap
 
 variable [DecidableEq H]
@@ -30,7 +33,7 @@ def unifiedJumpRoughCap (dep : Deployment H R) (u : ℝ) : ℝ :=
       - (1 - u) * Real.exp (-2 * maxClockLogRate)) ^ 2
     * dep.rate * Real.exp maxClockLogRate
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 theorem unifiedJumpRoughCap_nonneg (dep : Deployment H R) (u : ℝ) :
     0 ≤ unifiedJumpRoughCap dep u := by
   unfold unifiedJumpRoughCap
@@ -38,7 +41,7 @@ theorem unifiedJumpRoughCap_nonneg (dep : Deployment H R) (u : ℝ) :
 
 /-- Every roughness step of any `WithinStep u` nonnegative playback on `UnifiedWorld` is bounded
 by `unifiedJumpRoughCap dep u`. -/
-theorem unifiedWorld_roughnessCost_le_jumpCap (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem unifiedWorld_roughnessCost_le_jumpCap [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {plays : Fin R → ℕ → Option ℝ} {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     (hstep : ∀ r k x y, plays r k = some x → plays r (k + 1) = some y →
       x < y → y < x + 2 → |y - x - 1| ≤ u)
@@ -118,6 +121,7 @@ section LipschitzRoughness
 
 variable [DecidableEq H]
 
+omit pop in
 /-- Unconditional ratio-to-difference inequality: if `0 < a, b ≤ B` and `b ≤ exp (2δ) * a`,
 `a ≤ exp (2δ) * b` with `0 ≤ δ`, then `|b - a| ≤ 2 * B * δ` (valid for ALL `δ ≥ 0` with no
 exponential blow-up!). -/
@@ -156,7 +160,7 @@ private theorem abs_sub_le_of_exp_ratio {a b B δ : ℝ} (ha : 0 < a) (hb : 0 < 
 omit [DecidableEq H] in
 /-- Local interval-slope bounds for `devTimeOf` when `devLogRateAt` stays within `δ` of a
 reference value `f₀` on `[t_a, t_b]`. -/
-private theorem devTimeOf_sub_local_bounds (dep : Deployment H R) (p : UnifiedSpace H R)
+private theorem devTimeOf_sub_local_bounds [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     (x : Option (Fin R)) (tStart : Time) {a b f₀ δ : ℝ} (hab : a ≤ b)
     (hlocal : ∀ t ∈ Set.Icc
       (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep x tStart a)
@@ -218,7 +222,7 @@ private theorem devTimeOf_sub_local_bounds (dep : Deployment H R) (p : UnifiedSp
       rw [← mul_assoc, ← Real.exp_add, neg_add_cancel, Real.exp_zero, one_mul]
     linarith
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 /-- Piecewise-linear interpolated capture-time local bounds on `[nLo, nHi]`: if every integer step
 `m ∈ [nLo, nHi)` satisfies `lo ≤ capture (m + 1) - capture m ≤ hi`, then every chord on
 `[nLo, nHi]` satisfies `lo * (b - a) ≤ captured b - captured a ≤ hi * (b - a)`. -/
@@ -337,7 +341,7 @@ on any continuous triple `plays r k = some x`, `plays r (k + 1) = some y`,
 `plays r (k + 2) = some z` within step bound `u < 1`, the natural oscillator-wander term scales as
 `O(devWanderLip² / dep.rate)` so `dep.rate` cancels completely when summed over `dep.rate` samples
 per second! -/
-theorem unifiedWorld_roughnessCost_le_lipschitz (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem unifiedWorld_roughnessCost_le_lipschitz [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {plays : Fin R → ℕ → Option ℝ} {u : ℝ} (_hu0 : 0 ≤ u) (hu1 : u < 1)
     {r : Fin R} {k : ℕ} {x y z : ℝ}
     (hx0 : 0 ≤ x) (hk : plays r k = some x) (hk1 : plays r (k + 1) = some y)
@@ -722,7 +726,7 @@ def paceChangeSq (plays : Fin R → ℕ → Option ℝ) (r : Fin R) (k : ℕ) : 
   | some x, some y, some z => ENNReal.ofReal (((z - y) - (y - x)) ^ 2)
   | _, _, _ => 0
 
-/-- Maximum squared combined oscillator-wander Lipschitz constant across all speakers of `dep`. -/
+/-- Sum of squared wander bounds over speakers. This dominates the maximum. -/
 def maxDevWanderLipSq (dep : Deployment H R) (θ : HyperPaths H R) : ℝ :=
   ∑ r : Fin R, (devWanderLip θ dep none + devWanderLip θ dep (some (dep.device r))) ^ 2
 
@@ -736,7 +740,7 @@ theorem maxDevWanderLipSq_nonneg (dep : Deployment H R) (θ : HyperPaths H R) :
 1. Continuous-triple LQR pace-change squared sum (`2 * dep.rate * exp (5κ) * paceChangeSq`),
 2. Smooth clock-wander Lipschitz term (`200 * (1 + u)² * exp (11κ) * maxDevWanderLipSq / dep.rate`),
 3. Discontinuity-boundary jumps (`unifiedJumpRoughCap dep u * (discontinuities + 1)`). -/
-theorem unifiedWorld_accruedOutputs_roughness_split_le (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem unifiedWorld_accruedOutputs_roughness_split_le [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {plays : Fin R → ℕ → Option ℝ} {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     (hstep : ∀ r k x y, plays r k = some x → plays r (k + 1) = some y →
       x < y → y < x + 2 → |y - x - 1| ≤ u)
@@ -963,323 +967,186 @@ end LipschitzRoughness
 
 section DevWanderMoment
 
-private theorem lintegral_exp_gaussian_coord (s : ℝ) {g : HyperSpace H R → ℝ}
-    (hm : Measurable g) (hlaw : Measure.map g hyperMeasure = gaussianReal 0 1) :
-    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (Real.exp (s * g θ)) ∂hyperMeasure
-      = ENNReal.ofReal (Real.exp (s ^ 2 / 2)) := by
-  have hfm : Measurable fun x : ℝ => ENNReal.ofReal (Real.exp (s * x)) := by fun_prop
-  have hmap := lintegral_map hfm hm (μ := hyperMeasure)
-  rw [hlaw] at hmap
-  rw [← hmap]
-  have hint : Integrable (fun x : ℝ => Real.exp (s * x)) (gaussianReal 0 1) :=
-    integrable_exp_mul_gaussianReal s
-  rw [← ofReal_integral_eq_lintegral_ofReal hint (ae_of_all _ fun _ => (Real.exp_pos _).le)]
-  have hval := congrFun (mgf_id_gaussianReal (μ := (0 : ℝ)) (v := (1 : ℝ≥0))) s
-  unfold mgf at hval
-  simp only [NNReal.coe_one, zero_mul, zero_add, one_mul, id_eq] at hval
-  exact congrArg ENNReal.ofReal hval
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
-private theorem lintegral_logNorm_ratio_sq {g₁ g₂ : HyperSpace H R → ℝ}
-    (hm₁ : Measurable g₁) (hm₂ : Measurable g₂)
-    (h1 : Measure.map g₁ hyperMeasure = gaussianReal 0 1)
-    (h2 : Measure.map g₂ hyperMeasure = gaussianReal 0 1)
-    (a b : ℝ) (ha : 0 < a) (hb : 0 < b) :
-    ∫⁻ θ : HyperSpace H R,
-        ENNReal.ofReal ((2 * PathSample.logNorm (Real.log a) (2 / 5) (g₁ θ)
-          / PathSample.logNorm (Real.log b) (2 / 5) (g₂ θ)) ^ 2) ∂hyperMeasure
-      ≤ ENNReal.ofReal (4 * (a / b) ^ 2 * Real.exp (32 / 25)) := by
-  have hpt : ∀ θ : HyperSpace H R,
-      ENNReal.ofReal ((2 * PathSample.logNorm (Real.log a) (2 / 5) (g₁ θ)
-          / PathSample.logNorm (Real.log b) (2 / 5) (g₂ θ)) ^ 2)
-      ≤ ENNReal.ofReal (2 * (a / b) ^ 2) * (ENNReal.ofReal (Real.exp ((8 / 5) * g₁ θ))
-          + ENNReal.ofReal (Real.exp (-(8 / 5) * g₂ θ))) := fun θ => by
-    have hrew : (2 * PathSample.logNorm (Real.log a) (2 / 5) (g₁ θ)
-          / PathSample.logNorm (Real.log b) (2 / 5) (g₂ θ)) ^ 2
-        = 4 * (a / b) ^ 2 * (Real.exp ((4 / 5) * g₁ θ) * Real.exp (-(4 / 5) * g₂ θ)) := by
-      unfold PathSample.logNorm
-      rw [Real.exp_add, Real.exp_add, Real.exp_log ha, Real.exp_log hb, div_pow, mul_pow, mul_pow,
-        mul_pow, div_eq_mul_inv, mul_inv, ← Real.exp_natCast_mul, ← Real.exp_natCast_mul,
-        ← Real.exp_neg]
-      push_cast
-      rw [show (2 : ℝ) * (2 / 5 * g₁ θ) = 4 / 5 * g₁ θ by ring,
-        show -(2 * (2 / 5 * g₂ θ)) = -(4 / 5) * g₂ θ by ring]
-      ring
-    have ham : 2 * (Real.exp ((4 / 5) * g₁ θ) * Real.exp (-(4 / 5) * g₂ θ))
-        ≤ Real.exp ((8 / 5) * g₁ θ) + Real.exp (-(8 / 5) * g₂ θ) := by
-      have hsq1 : (Real.exp ((4 / 5) * g₁ θ)) ^ 2 = Real.exp ((8 / 5) * g₁ θ) := by
-        rw [sq, ← Real.exp_add]; congr 1; ring
-      have hsq2 : (Real.exp (-(4 / 5) * g₂ θ)) ^ 2 = Real.exp (-(8 / 5) * g₂ θ) := by
-        rw [sq, ← Real.exp_add]; congr 1; ring
-      nlinarith [sq_nonneg (Real.exp ((4 / 5) * g₁ θ) - Real.exp (-(4 / 5) * g₂ θ)), hsq1, hsq2]
-    rw [hrew, ← ENNReal.ofReal_add (Real.exp_pos _).le (Real.exp_pos _).le,
-      ← ENNReal.ofReal_mul (by positivity)]
-    refine ENNReal.ofReal_le_ofReal ?_
-    have hab0 : 0 ≤ (a / b) ^ 2 := sq_nonneg _
-    nlinarith
-  have hm_e1 : Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal (Real.exp ((8 / 5) * g₁ θ)) :=
-    (Real.measurable_exp.comp (measurable_const.mul hm₁)).ennreal_ofReal
-  have hm_e2 : Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal (Real.exp (-(8 / 5) * g₂ θ)) :=
-    (Real.measurable_exp.comp (measurable_const.mul hm₂)).ennreal_ofReal
-  calc ∫⁻ θ, ENNReal.ofReal ((2 * PathSample.logNorm (Real.log a) (2 / 5) (g₁ θ)
-          / PathSample.logNorm (Real.log b) (2 / 5) (g₂ θ)) ^ 2) ∂hyperMeasure
-      ≤ ∫⁻ θ, ENNReal.ofReal (2 * (a / b) ^ 2) * (ENNReal.ofReal (Real.exp ((8 / 5) * g₁ θ))
-          + ENNReal.ofReal (Real.exp (-(8 / 5) * g₂ θ))) ∂hyperMeasure := lintegral_mono hpt
-    _ = ENNReal.ofReal (2 * (a / b) ^ 2)
-          * ((∫⁻ θ, ENNReal.ofReal (Real.exp ((8 / 5) * g₁ θ)) ∂hyperMeasure)
-            + (∫⁻ θ, ENNReal.ofReal (Real.exp (-(8 / 5) * g₂ θ)) ∂hyperMeasure)) := by
-          rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left hm_e1]
-    _ = ENNReal.ofReal (2 * (a / b) ^ 2)
-          * (ENNReal.ofReal (Real.exp (32 / 25)) + ENNReal.ofReal (Real.exp (32 / 25))) := by
-          rw [lintegral_exp_gaussian_coord (8 / 5) hm₁ h1,
-            lintegral_exp_gaussian_coord (-(8 / 5)) hm₂ h2]
-          congr 2 <;> norm_num
-    _ = ENNReal.ofReal (4 * (a / b) ^ 2 * Real.exp (32 / 25)) := by
-          rw [← ENNReal.ofReal_add (Real.exp_pos _).le (Real.exp_pos _).le,
-            ← ENNReal.ofReal_mul (by positivity)]
-          congr 1; ring
+theorem wanderBandRms_real (d : Unisono.Spec.Scale ℝ) :
+    wanderBandRms d = 2 * Real.exp ((Real.log pop.wander.median - Real.log d.median)
+      + (pop.wander.logSd ^ 2 + d.logSd ^ 2)) := by
+  have two : (UnifiedWorldKernel.sQ 2 1 : ℝ) = 2 := by
+    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
+    norm_num
+  unfold wanderBandRms
+  rw [two, sq, sq]
+  rfl
 
-/-- Explicit closed-form `hyperMeasure` second-moment bound for the combined oscillator-wander
-Lipschitz constant of any pair of audio devices: `≤ 1 / 10 ^ 10`. -/
+theorem wanderBandRms_pos (d : Unisono.Spec.Scale ℝ) : 0 < wanderBandRms d := by
+  rw [wanderBandRms_real]
+  positivity
+
+theorem wanderPairSq_real : (wanderPairSq : ℝ) =
+    (4 * (wanderBandRms pop.shortBand + wanderBandRms pop.longBand)) ^ 2 := by
+  have four : (UnifiedWorldKernel.sQ 4 1 : ℝ) = 4 := by
+    change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4
+    norm_num
+  unfold wanderPairSq
+  rw [four, sq]
+  rfl
+
+theorem wanderPairSq_nonneg : (0 : ℝ) ≤ wanderPairSq := by
+  rw [wanderPairSq_real]
+  exact sq_nonneg _
+
+/-- The two marks within a band are independent. Integrate the square
+of the ratio directly, including the negative tilt on the duration. -/
+theorem lintegral_wanderBand_sq (d : Unisono.Spec.Scale ℝ)
+    {X Y : HyperSpace H R → ℝ} (hx : Measurable X) (hy : Measurable Y)
+    (hX : HasLaw X (gaussianReal 0 1) hyperMeasure) (hY : HasLaw Y (gaussianReal 0 1) hyperMeasure)
+    (hi : IndepFun X Y hyperMeasure) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal
+        ((2 * PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (X θ)
+          / PathSample.logNorm (Real.log d.median) d.logSd (Y θ)) ^ 2) ∂hyperMeasure
+      = ENNReal.ofReal (wanderBandRms d ^ 2) := by
+  let m := Real.log pop.wander.median - Real.log d.median
+  let a := 2 * pop.wander.logSd
+  let b := -2 * d.logSd
+  let e (c x : ℝ) := ENNReal.ofReal (Real.exp (c * x))
+  have hm (c : ℝ) : Measurable (e c) := by unfold e; fun_prop
+  have heq (x y : ℝ) : ENNReal.ofReal
+      ((2 * PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd x
+        / PathSample.logNorm (Real.log d.median) d.logSd y) ^ 2) =
+        ENNReal.ofReal ((2 * Real.exp m) ^ 2) * (e a x * e b y) := by
+    unfold e PathSample.logNorm
+    rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (sq_nonneg _),
+      mul_div_assoc, ← Real.exp_sub, mul_pow, mul_pow, ← Real.exp_natCast_mul,
+      ← Real.exp_natCast_mul, ← Real.exp_add, mul_assoc, ← Real.exp_add]
+    push_cast
+    dsimp only [m, a, b]
+    congr 3
+    ring
+  simp_rw [heq]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_mul_of_indepFun (f := fun θ => e a (X θ)) (g := fun θ => e b (Y θ))
+      ((hm a).comp hx) ((hm b).comp hy) (hi.comp (hm a) (hm b))]
+  unfold e
+  rw [lintegral_exp_of_hasLaw_gaussian hX, lintegral_exp_of_hasLaw_gaussian hY,
+    ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (sq_nonneg _),
+    wanderBandRms_real, mul_pow 2 (Real.exp _), mul_pow 2 (Real.exp _),
+    ← Real.exp_natCast_mul, ← Real.exp_natCast_mul,
+    ← Real.exp_add, mul_assoc, ← Real.exp_add]
+  push_cast
+  dsimp only [a, b, m]
+  congr 3
+  ring
+
+omit pop in
+private theorem add_rms {f g : HyperSpace H R → ℝ} {a b : ℝ}
+    (hm : Measurable f) (ha : 0 ≤ a) (hb : 0 ≤ b)
+    (hf : ∫⁻ θ, ENNReal.ofReal (f θ ^ 2) ∂hyperMeasure ≤ ENNReal.ofReal (a ^ 2))
+    (hg : ∫⁻ θ, ENNReal.ofReal (g θ ^ 2) ∂hyperMeasure ≤ ENNReal.ofReal (b ^ 2)) :
+    ∫⁻ θ, ENNReal.ofReal ((f θ + g θ) ^ 2) ∂hyperMeasure ≤ ENNReal.ofReal ((a + b) ^ 2) := by
+  simpa only [Real.sqrt_sq ha, Real.sqrt_sq hb] using
+    lintegral_sq_add_le_sqrt_add hm (sq_nonneg a) (sq_nonneg b) hf hg
+
+private def oscillatorSlope : ℝ := wanderBandRms pop.shortBand + wanderBandRms pop.longBand
+
+private theorem slope_nonneg : 0 ≤ oscillatorSlope :=
+  add_nonneg (wanderBandRms_pos _).le (wanderBandRms_pos _).le
+
+private theorem measurable_hostLip (h : H) :
+    Measurable fun θ : HyperSpace H R => hostWanderLip (extractHyper θ) h := by
+  unfold hostWanderLip PathSample.hostWanderAmp PathSample.hostWanderTime PathSample.logNorm
+    extractHyper extractHyperCoord
+  refine Finset.measurable_sum Finset.univ fun k _ => ?_
+  dsimp only
+  fun_prop
+
+private theorem measurable_ownLip (x : Option (Fin R)) :
+    Measurable fun θ : HyperSpace H R => ownDevWanderLip (extractHyper θ) x := by
+  unfold ownDevWanderLip PathSample.devWanderAmp PathSample.devWanderTime PathSample.logNorm
+    extractHyper extractHyperCoord
+  refine Finset.measurable_sum Finset.univ fun k _ => ?_
+  dsimp only
+  fun_prop
+
+private theorem measurable_deviceLip (dep : Deployment H R) (x : Option (Fin R)) :
+    Measurable fun θ : HyperSpace H R => devWanderLip (extractHyper θ) dep x :=
+  (measurable_hostLip _).add (measurable_ownLip _)
+
+private theorem hostLip_sq (h : H) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (hostWanderLip (extractHyper θ) h ^ 2) ∂hyperMeasure
+      ≤ ENNReal.ofReal (oscillatorSlope ^ 2) := by
+  have band (k : Fin 2) := lintegral_wanderBand_sq
+    (H := H) (R := R) (if k = 0 then pop.shortBand else pop.longBand)
+    (X := fun θ => θ (.hostWanderAmpG h k)) (Y := fun θ => θ (.hostWanderTimeG h k))
+    (measurable_pi_apply _) (measurable_pi_apply _) (hasLaw_hyperCoord_fp _) (hasLaw_hyperCoord_fp _)
+    (iIndepFun_hyperCoords_fp.indepFun (show HyperCoord.hostWanderAmpG h k ≠ .hostWanderTimeG h k by simp))
+  unfold hostWanderLip
+  simp_rw [Fin.sum_univ_two]
+  refine add_rms ?_ (wanderBandRms_pos pop.shortBand).le (wanderBandRms_pos pop.longBand).le
+    (band 0).le (band 1).le
+  unfold PathSample.hostWanderAmp PathSample.hostWanderTime PathSample.logNorm extractHyper extractHyperCoord
+  dsimp only
+  fun_prop
+
+private theorem ownLip_sq (x : Option (Fin R)) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (ownDevWanderLip (extractHyper θ) x ^ 2) ∂hyperMeasure
+      ≤ ENNReal.ofReal (oscillatorSlope ^ 2) := by
+  have band (k : Fin 2) := lintegral_wanderBand_sq
+    (H := H) (R := R) (if k = 0 then pop.shortBand else pop.longBand)
+    (X := fun θ => θ (.devWanderAmpG x k)) (Y := fun θ => θ (.devWanderTimeG x k))
+    (measurable_pi_apply _) (measurable_pi_apply _) (hasLaw_hyperCoord_fp _) (hasLaw_hyperCoord_fp _)
+    (iIndepFun_hyperCoords_fp.indepFun (show HyperCoord.devWanderAmpG x k ≠ .devWanderTimeG x k by simp))
+  unfold ownDevWanderLip
+  simp_rw [Fin.sum_univ_two]
+  refine add_rms ?_ (wanderBandRms_pos pop.shortBand).le (wanderBandRms_pos pop.longBand).le
+    (band 0).le (band 1).le
+  unfold PathSample.devWanderAmp PathSample.devWanderTime PathSample.logNorm extractHyper extractHyperCoord
+  dsimp only
+  fun_prop
+
+private theorem deviceLip_sq (dep : Deployment H R) (x : Option (Fin R)) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (devWanderLip (extractHyper θ) dep x ^ 2) ∂hyperMeasure
+      ≤ ENNReal.ofReal ((oscillatorSlope + oscillatorSlope) ^ 2) :=
+  add_rms (measurable_hostLip _) slope_nonneg slope_nonneg (hostLip_sq (PathSample.devHost dep x))
+    (ownLip_sq x)
+
+/-- A capture and playback device may share a host. This step uses no
+independence between the four oscillator envelopes. -/
 theorem lintegral_devWanderLip_pair_sq_le (dep : Deployment H R) (r : Fin R) :
     ∫⁻ θ : HyperSpace H R,
         ENNReal.ofReal ((devWanderLip (extractHyper θ) dep none
-          + devWanderLip (extractHyper θ) dep (some (dep.device r))) ^ 2)
-        ∂hyperMeasure
-      ≤ ENNReal.ofReal (1 / 10 ^ 10) := by
-  have hexp32 : Real.exp (32 / 25 : ℝ) ≤ 4 := by
-    have hbd := Real.exp_bound (x := (16 / 25 : ℝ)) (n := 4) (by norm_num) (by decide)
-    simp only [Finset.sum_range_succ, Finset.range_zero, Finset.sum_empty, zero_add,
-      pow_zero, Nat.factorial_zero, Nat.cast_one, div_one, pow_one, Nat.factorial_one,
-      Nat.factorial_two, Nat.cast_ofNat] at hbd
-    have habs := (abs_le.mp hbd).2
-    norm_num [Nat.factorial] at habs
-    have h16 : Real.exp (16 / 25 : ℝ) ≤ 2 := by linarith
-    have hsq : Real.exp (32 / 25 : ℝ) = Real.exp (16 / 25 : ℝ) * Real.exp (16 / 25 : ℝ) := by
-      rw [← Real.exp_add]; congr 1; norm_num
-    rw [hsq]; nlinarith [Real.exp_pos (16 / 25 : ℝ)]
-  have hcs8 : ∀ a1 a2 a3 a4 a5 a6 a7 a8 : ℝ,
-      (a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8) ^ 2
-        ≤ 8 * (a1 ^ 2 + a2 ^ 2 + a3 ^ 2 + a4 ^ 2 + a5 ^ 2 + a6 ^ 2 + a7 ^ 2 + a8 ^ 2) := by
-    intro a1 a2 a3 a4 a5 a6 a7 a8
-    have h2 : ∀ x y : ℝ, (x + y) ^ 2 ≤ 2 * (x ^ 2 + y ^ 2) := fun x y => by
-      nlinarith [sq_nonneg (x - y)]
-    have h4 : ∀ x1 x2 x3 x4 : ℝ, (x1 + x2 + x3 + x4) ^ 2
-        ≤ 4 * (x1 ^ 2 + x2 ^ 2 + x3 ^ 2 + x4 ^ 2) := fun x1 x2 x3 x4 => by
-      have ha := h2 (x1 + x2) (x3 + x4)
-      have hb := h2 x1 x2
-      have hc := h2 x3 x4
-      linarith
-    have h1 := h2 (a1 + a2 + a3 + a4) (a5 + a6 + a7 + a8)
-    have h3 := h4 a1 a2 a3 a4
-    have h5 := h4 a5 a6 a7 a8
-    linarith [show a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
-      = (a1 + a2 + a3 + a4) + (a5 + a6 + a7 + a8) by ring]
-  set B0 : ℝ := 4 * ((1 / 200000 : ℝ) / 300) ^ 2 * 4
-  have hterm_host : ∀ (h : H) (k : Fin 2),
-      ∫⁻ θ : HyperSpace H R,
-          ENNReal.ofReal ((2 * PathSample.hostWanderAmp (extractHyper θ) h k
-            / PathSample.hostWanderTime (extractHyper θ) h k) ^ 2) ∂hyperMeasure
-        ≤ ENNReal.ofReal B0 := fun h k => by
-    have hlawA : Measure.map (fun θ : HyperSpace H R => θ (.hostWanderAmpG h k)) hyperMeasure
-        = gaussianReal 0 1 :=
-      (measurePreserving_eval_infinitePi hyperCoordLaw
-        (HyperCoord.hostWanderAmpG (H := H) (R := R) h k)).map_eq
-    have hlawT : Measure.map (fun θ : HyperSpace H R => θ (.hostWanderTimeG h k)) hyperMeasure
-        = gaussianReal 0 1 :=
-      (measurePreserving_eval_infinitePi hyperCoordLaw
-        (HyperCoord.hostWanderTimeG (H := H) (R := R) h k)).map_eq
-    fin_cases k
-    · have h1 := lintegral_logNorm_ratio_sq
-        (measurable_pi_apply (HyperCoord.hostWanderAmpG (H := H) (R := R) h 0))
-        (measurable_pi_apply (HyperCoord.hostWanderTimeG (H := H) (R := R) h 0))
-        hlawA hlawT (1 / 200000) 300 (by norm_num) (by norm_num)
-      refine h1.trans (ENNReal.ofReal_le_ofReal ?_)
-      dsimp only [B0]; nlinarith [hexp32]
-    · have h1 := lintegral_logNorm_ratio_sq
-        (measurable_pi_apply (HyperCoord.hostWanderAmpG (H := H) (R := R) h 1))
-        (measurable_pi_apply (HyperCoord.hostWanderTimeG (H := H) (R := R) h 1))
-        hlawA hlawT (1 / 200000) 1200 (by norm_num) (by norm_num)
-      refine h1.trans (ENNReal.ofReal_le_ofReal ?_)
-      dsimp only [B0]; nlinarith [hexp32]
-  have hterm_dev : ∀ (x : Option (Fin R)) (k : Fin 2),
-      ∫⁻ θ : HyperSpace H R,
-          ENNReal.ofReal ((2 * PathSample.devWanderAmp (extractHyper θ) x k
-            / PathSample.devWanderTime (extractHyper θ) x k) ^ 2) ∂hyperMeasure
-        ≤ ENNReal.ofReal B0 := fun x k => by
-    have hlawA : Measure.map (fun θ : HyperSpace H R => θ (.devWanderAmpG x k)) hyperMeasure
-        = gaussianReal 0 1 :=
-      (measurePreserving_eval_infinitePi hyperCoordLaw
-        (HyperCoord.devWanderAmpG (H := H) (R := R) x k)).map_eq
-    have hlawT : Measure.map (fun θ : HyperSpace H R => θ (.devWanderTimeG x k)) hyperMeasure
-        = gaussianReal 0 1 :=
-      (measurePreserving_eval_infinitePi hyperCoordLaw
-        (HyperCoord.devWanderTimeG (H := H) (R := R) x k)).map_eq
-    fin_cases k
-    · have h1 := lintegral_logNorm_ratio_sq
-        (measurable_pi_apply (HyperCoord.devWanderAmpG (H := H) (R := R) x 0))
-        (measurable_pi_apply (HyperCoord.devWanderTimeG (H := H) (R := R) x 0))
-        hlawA hlawT (1 / 200000) 300 (by norm_num) (by norm_num)
-      refine h1.trans (ENNReal.ofReal_le_ofReal ?_)
-      dsimp only [B0]; nlinarith [hexp32]
-    · have h1 := lintegral_logNorm_ratio_sq
-        (measurable_pi_apply (HyperCoord.devWanderAmpG (H := H) (R := R) x 1))
-        (measurable_pi_apply (HyperCoord.devWanderTimeG (H := H) (R := R) x 1))
-        hlawA hlawT (1 / 200000) 1200 (by norm_num) (by norm_num)
-      refine h1.trans (ENNReal.ofReal_le_ofReal ?_)
-      dsimp only [B0]; nlinarith [hexp32]
-  set fH : H → Fin 2 → HyperSpace H R → ℝ := fun h k θ =>
-    2 * PathSample.hostWanderAmp (extractHyper θ) h k
-      / PathSample.hostWanderTime (extractHyper θ) h k
-  set fD : Option (Fin R) → Fin 2 → HyperSpace H R → ℝ := fun x k θ =>
-    2 * PathSample.devWanderAmp (extractHyper θ) x k
-      / PathSample.devWanderTime (extractHyper θ) x k
-  have hmH : ∀ h k, Measurable fun θ : HyperSpace H R => ENNReal.ofReal ((fH h k θ) ^ 2) := by
-    intro h k
-    change Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal ((2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.hostWanderAmpG h k))
-        / Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
-          + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * θ (.hostWanderTimeG h k))) ^ 2)
-    fun_prop
-  have hmD : ∀ x k, Measurable fun θ : HyperSpace H R => ENNReal.ofReal ((fD x k θ) ^ 2) := by
-    intro x k
-    change Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal ((2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.devWanderAmpG x k))
-        / Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
-          + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * θ (.devWanderTimeG x k))) ^ 2)
-    fun_prop
-  have hpt : ∀ θ : HyperSpace H R,
-      ENNReal.ofReal ((devWanderLip (extractHyper θ) dep none
-          + devWanderLip (extractHyper θ) dep (some (dep.device r))) ^ 2)
-      ≤ ENNReal.ofReal 8 * (
-          ENNReal.ofReal ((fH dep.sender 0 θ) ^ 2)
-          + ENNReal.ofReal ((fH dep.sender 1 θ) ^ 2)
-          + ENNReal.ofReal ((fD none 0 θ) ^ 2)
-          + ENNReal.ofReal ((fD none 1 θ) ^ 2)
-          + ENNReal.ofReal ((fH (dep.host (dep.device r)) 0 θ) ^ 2)
-          + ENNReal.ofReal ((fH (dep.host (dep.device r)) 1 θ) ^ 2)
-          + ENNReal.ofReal ((fD (some (dep.device r)) 0 θ) ^ 2)
-          + ENNReal.ofReal ((fD (some (dep.device r)) 1 θ) ^ 2)) := fun θ => by
-    have hexp : devWanderLip (extractHyper θ) dep none
-          + devWanderLip (extractHyper θ) dep (some (dep.device r))
-        = fH dep.sender 0 θ + fH dep.sender 1 θ + fD none 0 θ + fD none 1 θ
-          + fH (dep.host (dep.device r)) 0 θ + fH (dep.host (dep.device r)) 1 θ
-          + fD (some (dep.device r)) 0 θ + fD (some (dep.device r)) 1 θ := by
-      unfold devWanderLip hostWanderLip ownDevWanderLip PathSample.devHost
-      simp only [Fin.sum_univ_two, fH, fD]; ring
-    rw [hexp]
-    refine (ENNReal.ofReal_le_ofReal (hcs8 _ _ _ _ _ _ _ _)).trans_eq ?_
-    rw [ENNReal.ofReal_mul (by norm_num),
-      ENNReal.ofReal_add (by positivity) (sq_nonneg _),
-      ENNReal.ofReal_add (by positivity) (sq_nonneg _),
-      ENNReal.ofReal_add (by positivity) (sq_nonneg _),
-      ENNReal.ofReal_add (by positivity) (sq_nonneg _),
-      ENNReal.ofReal_add (by positivity) (sq_nonneg _),
-      ENNReal.ofReal_add (by positivity) (sq_nonneg _),
-      ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _)]
-  have hsum_int : ∫⁻ θ : HyperSpace H R, (
-          ENNReal.ofReal ((fH dep.sender 0 θ) ^ 2)
-          + ENNReal.ofReal ((fH dep.sender 1 θ) ^ 2)
-          + ENNReal.ofReal ((fD none 0 θ) ^ 2)
-          + ENNReal.ofReal ((fD none 1 θ) ^ 2)
-          + ENNReal.ofReal ((fH (dep.host (dep.device r)) 0 θ) ^ 2)
-          + ENNReal.ofReal ((fH (dep.host (dep.device r)) 1 θ) ^ 2)
-          + ENNReal.ofReal ((fD (some (dep.device r)) 0 θ) ^ 2)
-          + ENNReal.ofReal ((fD (some (dep.device r)) 1 θ) ^ 2)) ∂hyperMeasure
-      ≤ ENNReal.ofReal (8 * B0) := by
-    rw [lintegral_add_right _ (hmD _ 1), lintegral_add_right _ (hmD _ 0),
-      lintegral_add_right _ (hmH _ 1), lintegral_add_right _ (hmH _ 0),
-      lintegral_add_right _ (hmD _ 1), lintegral_add_right _ (hmD _ 0),
-      lintegral_add_right _ (hmH _ 1)]
-    have h1 := hterm_host dep.sender 0
-    have h2 := hterm_host dep.sender 1
-    have h3 := hterm_dev none 0
-    have h4 := hterm_dev none 1
-    have h5 := hterm_host (dep.host (dep.device r)) 0
-    have h6 := hterm_host (dep.host (dep.device r)) 1
-    have h7 := hterm_dev (some (dep.device r)) 0
-    have h8 := hterm_dev (some (dep.device r)) 1
-    have hB0 : 0 ≤ B0 := by dsimp only [B0]; positivity
-    calc _ ≤ ENNReal.ofReal B0 + ENNReal.ofReal B0 + ENNReal.ofReal B0 + ENNReal.ofReal B0
-            + ENNReal.ofReal B0 + ENNReal.ofReal B0 + ENNReal.ofReal B0 + ENNReal.ofReal B0 :=
-            add_le_add (add_le_add (add_le_add (add_le_add (add_le_add (add_le_add
-              (add_le_add h1 h2) h3) h4) h5) h6) h7) h8
-      _ = ENNReal.ofReal (8 * B0) := by
-            repeat' rw [← ENNReal.ofReal_add (by positivity) hB0]
-            congr 1; ring
-  calc ∫⁻ θ, ENNReal.ofReal ((devWanderLip (extractHyper θ) dep none
           + devWanderLip (extractHyper θ) dep (some (dep.device r))) ^ 2) ∂hyperMeasure
-      ≤ ∫⁻ θ, ENNReal.ofReal 8 * (
-          ENNReal.ofReal ((fH dep.sender 0 θ) ^ 2)
-          + ENNReal.ofReal ((fH dep.sender 1 θ) ^ 2)
-          + ENNReal.ofReal ((fD none 0 θ) ^ 2)
-          + ENNReal.ofReal ((fD none 1 θ) ^ 2)
-          + ENNReal.ofReal ((fH (dep.host (dep.device r)) 0 θ) ^ 2)
-          + ENNReal.ofReal ((fH (dep.host (dep.device r)) 1 θ) ^ 2)
-          + ENNReal.ofReal ((fD (some (dep.device r)) 0 θ) ^ 2)
-          + ENNReal.ofReal ((fD (some (dep.device r)) 1 θ) ^ 2)) ∂hyperMeasure :=
-          lintegral_mono hpt
-    _ = ENNReal.ofReal 8 * ∫⁻ θ, (
-          ENNReal.ofReal ((fH dep.sender 0 θ) ^ 2)
-          + ENNReal.ofReal ((fH dep.sender 1 θ) ^ 2)
-          + ENNReal.ofReal ((fD none 0 θ) ^ 2)
-          + ENNReal.ofReal ((fD none 1 θ) ^ 2)
-          + ENNReal.ofReal ((fH (dep.host (dep.device r)) 0 θ) ^ 2)
-          + ENNReal.ofReal ((fH (dep.host (dep.device r)) 1 θ) ^ 2)
-          + ENNReal.ofReal ((fD (some (dep.device r)) 0 θ) ^ 2)
-          + ENNReal.ofReal ((fD (some (dep.device r)) 1 θ) ^ 2)) ∂hyperMeasure :=
-          lintegral_const_mul' _ _ ENNReal.ofReal_ne_top
-    _ ≤ ENNReal.ofReal 8 * ENNReal.ofReal (8 * B0) := by gcongr
-    _ ≤ ENNReal.ofReal (1 / 10 ^ 10) := by
-          rw [← ENNReal.ofReal_mul (by norm_num)]
-          refine ENNReal.ofReal_le_ofReal ?_
-          dsimp only [B0]; norm_num
+      ≤ ENNReal.ofReal wanderPairSq := by
+  have h := add_nonneg slope_nonneg slope_nonneg
+  refine (add_rms (measurable_deviceLip dep none) h h (deviceLip_sq dep none)
+    (deviceLip_sq dep (some (dep.device r)))).trans_eq ?_
+  rw [wanderPairSq_real]
+  unfold oscillatorSlope
+  congr 1
+  ring
 
-/-- Closed-form `hyperMeasure` expectation bound for `maxDevWanderLipSq dep`:
-`≤ (R : ℝ) / 10 ^ 10`. -/
+theorem measurable_maxDevWanderLipSq (dep : Deployment H R) :
+    Measurable fun θ : HyperSpace H R => ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper θ)) :=
+  ENNReal.measurable_ofReal.comp (Finset.measurable_sum Finset.univ fun r _ =>
+    ((measurable_deviceLip dep none).add (measurable_deviceLip dep (some (dep.device r)))).pow_const 2)
+
 theorem lintegral_maxDevWanderLipSq_le (dep : Deployment H R) :
     ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper θ)) ∂hyperMeasure
-      ≤ ENNReal.ofReal ((R : ℝ) / 10 ^ 10) := by
-  have hm : ∀ r : Fin R, Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal ((devWanderLip (extractHyper θ) dep none
-        + devWanderLip (extractHyper θ) dep (some (dep.device r))) ^ 2) := fun r => by
-    have hmh : ∀ h : H, Measurable fun θ : HyperSpace H R => hostWanderLip (extractHyper θ) h := by
-      intro h; unfold hostWanderLip PathSample.hostWanderAmp PathSample.hostWanderTime
-        PathSample.logNorm
-      refine Finset.measurable_sum Finset.univ fun k _ => ?_
-      change Measurable fun θ : HyperSpace H R =>
-        2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.hostWanderAmpG h k))
-          / Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
-            + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * θ (.hostWanderTimeG h k))
-      fun_prop
-    have hmd : ∀ x : Option (Fin R), Measurable fun θ : HyperSpace H R =>
-        ownDevWanderLip (extractHyper θ) x := by
-      intro x; unfold ownDevWanderLip PathSample.devWanderAmp PathSample.devWanderTime
-        PathSample.logNorm
-      refine Finset.measurable_sum Finset.univ fun k _ => ?_
-      change Measurable fun θ : HyperSpace H R =>
-        2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.devWanderAmpG x k))
-          / Real.exp (Real.log (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).median
-            + (if k = 0 then WorldPrior.shortBand else WorldPrior.longBand).logSd * θ (.devWanderTimeG x k))
-      fun_prop
-    unfold devWanderLip
-    exact (((hmh _).add (hmd _)).add ((hmh _).add (hmd _))).pow_const 2 |>.ennreal_ofReal
-  have hsum : ∀ θ : HyperSpace H R,
-      ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper θ))
+      ≤ ENNReal.ofReal ((R : ℝ) * wanderPairSq) := by
+  have hsum (θ : HyperSpace H R) : ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper θ))
       = ∑ r : Fin R, ENNReal.ofReal ((devWanderLip (extractHyper θ) dep none
-          + devWanderLip (extractHyper θ) dep (some (dep.device r))) ^ 2) := fun θ =>
+          + devWanderLip (extractHyper θ) dep (some (dep.device r))) ^ 2) :=
     ENNReal.ofReal_sum_of_nonneg fun _ _ => sq_nonneg _
   simp_rw [hsum]
+  have hm (r : Fin R) : Measurable fun θ : HyperSpace H R =>
+      ENNReal.ofReal ((devWanderLip (extractHyper θ) dep none
+        + devWanderLip (extractHyper θ) dep (some (dep.device r))) ^ 2) :=
+    ENNReal.measurable_ofReal.comp
+      (((measurable_deviceLip dep none).add (measurable_deviceLip dep (some (dep.device r)))).pow_const 2)
   rw [lintegral_finsetSum _ fun r _ => hm r]
-  calc ∑ r : Fin R, ∫⁻ θ, ENNReal.ofReal ((devWanderLip (extractHyper θ) dep none
-          + devWanderLip (extractHyper θ) dep (some (dep.device r))) ^ 2) ∂hyperMeasure
-      ≤ ∑ _r : Fin R, ENNReal.ofReal (1 / 10 ^ 10) :=
-          Finset.sum_le_sum fun r _ => lintegral_devWanderLip_pair_sq_le dep r
-    _ = ENNReal.ofReal ((R : ℝ) / 10 ^ 10) := by
-          rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
-            ← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (Nat.cast_nonneg R)]
-          congr 1; ring
+  refine (Finset.sum_le_sum fun r _ => lintegral_devWanderLip_pair_sq_le dep r).trans_eq ?_
+  rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
+    ← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (Nat.cast_nonneg R)]
 
 end DevWanderMoment
 

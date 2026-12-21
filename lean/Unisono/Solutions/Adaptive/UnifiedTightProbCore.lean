@@ -721,14 +721,14 @@ theorem longRun_accruedOutputs_le_of_tail_uniform [DecidableEq H] (dep : Deploym
 
 end LongRunFubiniMaster
 
-/-! ## Section 3: Unconditional Full-Prior `longRun` Roughness Bound (`120×` Sharper) -/
+/-! ## Section 3. Roughness from pace changes, oscillator wander and discontinuities -/
 
 section UnifiedTightRoughness
 
-/-- **100% symbolic parametric smooth roughness rate** of `unifiedTightSolution` on `UnifiedWorld`:
-uses the interior vs. block-boundary `paceChangeSq` split from `UnifiedTightDelivery` (`~107 s⁻²`
-at 48 kHz / 5 ms blocks / `u = 1/1200`, `120×` sharper than charging `(2u)²` on every sample). -/
-def tightSmoothRoughRate [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+set_option linter.concreteInstances false in
+/-- Separate pace changes at block boundaries from the sampled wander
+of the two devices and their hosts. -/
+def tightSmoothRoughRate [WorldPrior ℝ] [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
   let rOut := dep.rate * Real.exp maxClockLogRate
   let u := knobs.speedBound
@@ -736,12 +736,14 @@ def tightSmoothRoughRate [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ
   let bMin := (tightMinOutBlock dep : ℝ)
   (2 * dep.rate * Real.exp (5 * maxClockLogRate) * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
     + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
-      * ((R : ℝ) / 10 ^ 10) / dep.rate) * rOut
+      * ((R : ℝ) * wanderPairSq) / dep.rate) * rOut
 
-theorem tightSmoothRoughRate_nonneg [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
+set_option linter.concreteInstances false in
+theorem tightSmoothRoughRate_nonneg [WorldPrior ℝ] [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :
     0 ≤ tightSmoothRoughRate dep lookahead c knobs := by
   unfold tightSmoothRoughRate
+  have := Unisono.Solutions.Adaptive.Unified.wanderPairSq_nonneg
   have hrp : 0 < dep.rate := dep.rate_pos
   have hbMin : 0 < (tightMinOutBlock dep : ℝ) := Nat.cast_pos.mpr (tightMinOutBlock_pos dep)
   have hu : 0 ≤ knobs.speedBound := hk.speedBound_nonneg
@@ -852,25 +854,7 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
         _ = ENNReal.ofReal rOut * (N : ℝ≥0∞) + ENNReal.ofReal (11 * rOut + 1) := by
               rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul,
                 ← mul_assoc, ENNReal.inv_mul_cancel hR_ne0 hR_top, one_mul]
-  have hlip_m : Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper θ)) := by
-    unfold maxDevWanderLipSq Unisono.Solutions.Adaptive.Unified.devWanderLip
-      Unisono.Solutions.Adaptive.Unified.hostWanderLip
-      Unisono.Solutions.Adaptive.Unified.ownDevWanderLip
-      PathSample.hostWanderAmp PathSample.hostWanderTime
-      PathSample.devWanderAmp PathSample.devWanderTime PathSample.logNorm
-    refine ENNReal.measurable_ofReal.comp (Finset.measurable_sum Finset.univ fun r _ => ?_)
-    have hmh : ∀ h : H, Measurable fun θ : HyperSpace H R =>
-        ∑ k : Fin 2, 2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.hostWanderAmpG h k))
-          / Real.exp ((if k = 0 then Real.log 300 else Real.log 1200)
-            + (2 / 5) * θ (.hostWanderTimeG h k)) := fun h =>
-      Finset.measurable_sum Finset.univ fun k _ => by fun_prop
-    have hmd : ∀ x : Option (Fin R), Measurable fun θ : HyperSpace H R =>
-        ∑ k : Fin 2, 2 * Real.exp (Real.log (1 / 200000) + (2 / 5) * θ (.devWanderAmpG x k))
-          / Real.exp ((if k = 0 then Real.log 300 else Real.log 1200)
-            + (2 / 5) * θ (.devWanderTimeG x k)) := fun x =>
-      Finset.measurable_sum Finset.univ fun k _ => by fun_prop
-    exact (((hmh _).add (hmd _)).add ((hmh _).add (hmd _))).pow_const 2
+  have hlip_m := Unisono.Solutions.Adaptive.Unified.measurable_maxDevWanderLipSq dep
   set fCont : Time → ℝ≥0∞ := fun T => ∫⁻ p : UnifiedSpace H R,
     (ENNReal.ofReal c1 + ENNReal.ofReal c2
         * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1)))
@@ -948,7 +932,8 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
   have hfCont_lr : longRun fCont ≤ ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs) := by
     have hfCont_mono : Monotone fCont := fun T₁ T₂ h12 => lintegral_mono fun p => by
       dsimp only [gOut]; gcongr
-    set coeff : ℝ := c1 + c2 * ((R : ℝ) / 10 ^ 10)
+    have := Unisono.Solutions.Adaptive.Unified.wanderPairSq_nonneg
+    set coeff : ℝ := c1 + c2 * ((R : ℝ) * wanderPairSq)
     have hcoeff_nn : 0 ≤ coeff := by dsimp only [coeff]; positivity
     have hrate_eq : coeff * rOut = tightSmoothRoughRate dep lookahead c knobs := by
       dsimp only [coeff, c1, c2, rOut, u, capInt, bMin, tightSmoothRoughRate]; ring
@@ -960,7 +945,7 @@ theorem unifiedTightSolution_longRun_roughness_le [DecidableEq H] (dep : Deploym
         lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
       calc ENNReal.ofReal c1 + ENNReal.ofReal c2
               * ∫⁻ θ, ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper θ)) ∂hyperMeasure
-          ≤ ENNReal.ofReal c1 + ENNReal.ofReal c2 * ENNReal.ofReal ((R : ℝ) / 10 ^ 10) := by
+          ≤ ENNReal.ofReal c1 + ENNReal.ofReal c2 * ENNReal.ofReal ((R : ℝ) * wanderPairSq) := by
               gcongr; exact lintegral_maxDevWanderLipSq_le dep
         _ = ENNReal.ofReal coeff := by
               rw [← ENNReal.ofReal_mul hc2_nn, ← ENNReal.ofReal_add hc1_nn (by positivity)]

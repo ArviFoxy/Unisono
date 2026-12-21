@@ -7,34 +7,18 @@ public import Unisono.Spec.Models.ProofPriorReal
 open scoped Unisono.Spec.ProofPrior
 
 /-!
-# Closed-Loop Device `L²` Bounds (`UnifiedTightDevClosedLoop`)
+# Capture timestamp bounds
 
-Assembles the historical population’s `longRun` device-timestamp `L²` bounds for
-`unifiedTightSolution` over arbitrary finite deployments `Deployment H R` on top of
-`UnifiedTightDevL2` and `UnifiedTightDevMoments`:
+The population law is explicit in the window moments and in the long-run
+capture envelope. The proof that the current controller is dominated by
+that envelope still uses the historical population.
 
-1. **Section 1 (`MinkowskiAndAccruedHelpers`):**
-   - Parameter-free `ENNReal` Minkowski inequalities `lintegral_sq_add_le_sqrt_add` and
-     `longRun_sq_add_le_sqrt_add` (achieving the exact optimal `(√A + √B)²` with zero magic
-     Young weights),
-   - Exact `accruedFrames` telescoping helpers (`longRun_accruedFrames_const_le`,
-     `accruedFrames_le_sum_capBlocks`, `longRun_accruedFrames_capBlock_unif_le`).
-2. **Section 2 (`CapRefKeptInvariant`):**
-   - `tightHostStateAt_capRef_kept`: proves via a 3-clause induction over `cache`, `inFlight`,
-     and `capRef` that every `capRef = some (b_c * capBlock, refRead, tgtLat)` ever installed on
-     any host came from a kept capture block (`w.source.kept b_c = true`).
-3. **Section 3 (`CaptureDeviceL2`):**
-   - Step-independent, plays-independent domination `capDevErrSup dep knobs p n` of
-     `|capTimeX - r_s(capture n)|` for every kept `b_c` and `x` satisfying
-     `unifiedTightSolution_playTime_sub_canonical_le`,
-   - Historical population `longRun` `L²` bound `unified_capDevErrSup_longRun_sq_le`
-     (`fpCapDevL2Sq dep knobs`).
-4. **Section 4 (`PlaybackDeviceL2`):**
-   - Playback clock-slip bound `out_clockSlip_abs_le_env`,
-   - Playback `devBiasEp` `longRun` bound handling arbitrary Gaussian `devStartTime r ∈ ℝ` via
-     `longRun_min_linear_finite_eq_zero`,
-   - Historical population `longRun` `L²` bound `unifiedTightSolution_outDev_longRun_sq_le`
-     (`fpOutDevL2Sq dep knobs r`).
+* `captureReadSq_le` includes a bad majority anywhere in the reference search.
+* `unified_capDevErrSup_longRun_sq_le` accounts for incomplete initial
+  windows, extrapolation from the reference, and frame rounding.
+* `abs_capTimeX_sub_capture_le_capDevErrSup` connects the envelope to the
+  controller's capture estimate for a kept reference.
+* Playback is treated in `UnifiedTightOutDevL2`.
 -/
 
 @[expose] public noncomputable section
@@ -51,11 +35,15 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le unifiedWorld_capture_sub_bounds fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord)
 
+open Unisono.Solutions.Adaptive.Unified (lintegral_sq_add_le_sqrt_add sq_add_le_weighted_two ofReal_le_of_forall_pos)
+
 variable {H : Type} {R : ℕ}
 
 /-! ## Section 1: Parameter-Free Minkowski & `accruedFrames` Telescoping Helpers -/
 
 section MinkowskiAndAccruedHelpers
+
+set_option linter.concreteInstances false
 
 private theorem longRun_mono_eventually_cl {f g : Time → ℝ≥0∞}
     (h : ∀ᶠ T in atTop, f T ≤ g T) : longRun f ≤ longRun g :=
@@ -99,7 +87,8 @@ private theorem longRun_ofReal_linear_add_const_le_cl (a b : ℝ) :
 /-- **Parameter-free Minkowski `L²` inequality for `longRun` of `accruedFrames`:**
 if `f, g` have `longRun` `L²` bounds `A, B ≥ 0` on `accruedFrames` (with `f` measurable at each
 frame), then `f + g` has `longRun` `L²` bound `(√A + √B)²`. -/
-theorem longRun_accruedFrames_sq_add_le_sqrt_add [DecidableEq H] (dep : Deployment H R)
+theorem longRun_accruedFrames_sq_add_le_sqrt_add [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R)
     {f g : UnifiedSpace H R → ℕ → ℝ}
     (hf_m : ∀ n, Measurable fun p => f p n)
     {A B : ℝ} (hA : 0 ≤ A) (hB : 0 ≤ B)
@@ -230,7 +219,8 @@ theorem longRun_accruedFrames_sq_add_le_sqrt_add [DecidableEq H] (dep : Deployme
       linarith
 
 /-- Total capture-frame duration accrued before `T` is at most `T + exp κ / rate`. -/
-theorem accruedFrames_one_le [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem accruedFrames_one_le [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
     {T : Time} (_hT : 0 ≤ T) :
     (unifiedWorld dep p).accruedFrames (fun _ => (1 : ℝ≥0∞)) T
       ≤ ENNReal.ofReal (T + Real.exp maxClockLogRate / dep.rate) := by
@@ -251,7 +241,7 @@ theorem accruedFrames_one_le [DecidableEq H] (dep : Deployment H R) (p : Unified
       (clockAdvance_clockAdvanceTime hsurj _)
   have hN_bound : ∃ N : ℕ, ∀ n : ℕ, w.source.capture n < T → n < N := by
     refine ⟨Nat.ceil (Real.exp maxClockLogRate * T * dep.rate) + 1, fun n hn => ?_⟩
-    have h1 := (unifiedWorld_capture_sub_bounds dep p (Nat.zero_le n)).1
+    have h1 := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_capture_sub_bounds dep p (Nat.zero_le n)).1
     rw [hcap0, sub_zero, Nat.cast_zero, sub_zero] at h1
     have h2 : (n : ℝ) < Real.exp maxClockLogRate * T * dep.rate := by
       have h3 : (n : ℝ) / dep.rate < Real.exp maxClockLogRate * T := by
@@ -300,7 +290,7 @@ theorem accruedFrames_one_le [DecidableEq H] (dep : Deployment H R) (p : Unified
       congr 1; exact Finset.sum_range_sub (fun n => w.source.capture n) (m + 1)
     rw [htele, hcap0, sub_zero]
     refine ENNReal.ofReal_le_ofReal ?_
-    have hstep := (unifiedWorld_capture_sub_bounds dep p (Nat.le_succ m)).2
+    have hstep := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_capture_sub_bounds dep p (Nat.le_succ m)).2
     have h1 : (((m + 1 : ℕ) : ℝ) - (m : ℝ)) / dep.rate = 1 / dep.rate := by push_cast; ring
     rw [h1, mul_one_div] at hstep
     linarith
@@ -313,7 +303,8 @@ theorem accruedFrames_one_le [DecidableEq H] (dep : Deployment H R) (p : Unified
 
 /-- **Factor-`1.000` `longRun` bound for frame-constant random costs `Z p`:**
 `longRun (fun T => ∫⁻ p, accruedFrames (fun _ => Z p) T) ≤ ∫⁻ p, Z p`. -/
-theorem longRun_accruedFrames_const_le [DecidableEq H] (dep : Deployment H R)
+theorem longRun_accruedFrames_const_le [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R)
     {Z : UnifiedSpace H R → ℝ≥0∞} (hZ_fin : ∫⁻ p, Z p ∂unifiedMeasure ≠ ⊤) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedFrames (fun _ => Z p) T ∂unifiedMeasure)
@@ -351,7 +342,8 @@ theorem longRun_accruedFrames_const_le [DecidableEq H] (dep : Deployment H R)
     (by rw [ENNReal.ofReal_one, mul_one])
 
 /-- Pointwise telescoping bound for capture-block-level costs inside `accruedFrames`. -/
-theorem accruedFrames_le_sum_capBlocks [DecidableEq H] (dep : Deployment H R)
+theorem accruedFrames_le_sum_capBlocks [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R)
     (p : UnifiedSpace H R) (g : ℕ → ℝ≥0∞) {T : Time} (_hT : 0 ≤ T) :
     let cfg := AlgConfig.ofDeployment dep
     let M : ℕ := Nat.ceil (Real.exp maxClockLogRate * T / cfg.blockDur) + 1
@@ -382,7 +374,7 @@ theorem accruedFrames_le_sum_capBlocks [DecidableEq H] (dep : Deployment H R)
     have hb_le : b * cfg.capBlock ≤ n := Nat.div_mul_le_self n cfg.capBlock
     have hcap_b : w.source.capture (b * cfg.capBlock) < T :=
       lt_of_le_of_lt (w.source.capture_strictMono.monotone hb_le) hn
-    have h1 := (unifiedWorld_capture_sub_bounds dep p (Nat.zero_le (b * cfg.capBlock))).1
+    have h1 := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_capture_sub_bounds dep p (Nat.zero_le (b * cfg.capBlock))).1
     rw [hcap0, sub_zero, Nat.cast_zero, sub_zero] at h1
     have hcast : ((b * cfg.capBlock : ℕ) : ℝ) / dep.rate = (b : ℝ) * cfg.blockDur := by
       unfold AlgConfig.blockDur; push_cast
@@ -455,7 +447,7 @@ theorem accruedFrames_le_sum_capBlocks [DecidableEq H] (dep : Deployment H R)
     exact h1
   rw [htele]
   refine ENNReal.ofReal_le_ofReal ?_
-  have hsub := (unifiedWorld_capture_sub_bounds dep p
+  have hsub := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_capture_sub_bounds dep p
     (Nat.mul_le_mul_right cfg.capBlock (Nat.le_succ b))).2
   have hdiff : ((((b + 1) * cfg.capBlock : ℕ) : ℝ) - ((b * cfg.capBlock : ℕ) : ℝ)) / dep.rate
       = cfg.blockDur := by
@@ -468,7 +460,8 @@ theorem accruedFrames_le_sum_capBlocks [DecidableEq H] (dep : Deployment H R)
 /-- **Uniform capture-block `longRun` bound:** if `g p b` has uniform expectation `≤ C` for all
 `b ≥ b₀` and finite bound `C₀` for `b < b₀`, then `longRun (accruedFrames (g (n / capBlock))) ≤
 ofReal (exp (2 * κ) * C)`. -/
-theorem longRun_accruedFrames_capBlock_unif_le [DecidableEq H] (dep : Deployment H R)
+theorem longRun_accruedFrames_capBlock_unif_le [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R)
     {g : UnifiedSpace H R → ℕ → ℝ≥0∞} (hg_m : ∀ b, Measurable fun p => g p b)
     (b₀ : ℕ) {C C₀ : ℝ} (hC : 0 ≤ C) (hC₀ : 0 ≤ C₀)
     (hge : ∀ b, b₀ ≤ b → ∫⁻ p, g p b ∂unifiedMeasure ≤ ENNReal.ofReal C)
@@ -1437,10 +1430,13 @@ def capBadOut [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (
         (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p)
       (Classical.decPred _) (Finset.Icc (b_c - 2 * h) b_c)).card
 
+section CaptureRead
+set_option linter.concreteInstances false
+
 /-- Step-independent capture read error bound at capture block `b_n` (outlier bad event adds in
 quadrature via deterministic `2 * capBufDur` clamp cap; `devBiasStep` and `pBias * backlog` are
 bounded directly in `capCleanEnv`). -/
-def capReadErrSup (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
+def capReadErrSup [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
     (b_n : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let D := capRefRadius dep knobs
@@ -1449,7 +1445,7 @@ def capReadErrSup (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSp
     (Classical.propDecidable _) (2 * cfg.capBufDur) (capCleanEnv dep knobs p b_n)
 
 /-- Step-independent clock-slip envelope between `capRef` and frame `n`. -/
-def capRefSlipEnv (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) : ℝ :=
+def capRefSlipEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   Real.exp (2 * maxClockLogRate)
     * (hostClockRateEnv p dep.sender + devClockRateEnv dep p none)
@@ -1457,40 +1453,25 @@ def capRefSlipEnv (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSp
 
 /-- **Step-independent, plays-independent domination of `|capTimeX - r_s(capture n)|`:**
 depends ONLY on `(dep, knobs, p, n)`. -/
-def capDevErrSup (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
+def capDevErrSup [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
     (n : ℕ) : ℝ :=
   capReadErrSup dep knobs p (n / (AlgConfig.ofDeployment dep).capBlock)
     + capRefSlipEnv dep knobs p + 2 / dep.rate
 
-/-- Squared capture timestamp error bound for the historical population.
-The outlier estimate uses the minimum factorial bound for this median window. -/
-def fpCapDevL2Sq (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℝ :=
+/-- Capture read, reference extrapolation and frame rounding. -/
+def fpCapDevL2Sq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
-  let D := capRefRadius dep knobs
-  let h := knobs.devWinHalf
-  let L_win : ℕ := 2 * D + 2 * h + 1
-  let W_cap : ℝ := Real.exp maxClockLogRate * ((2 * D + 2 * h : ℕ) : ℝ) * cfg.blockDur
-  let W_cap_inc : ℝ := Real.exp maxClockLogRate
-    * ((2 * D + 2 * h + dep.captureBuffer : ℕ) : ℝ) * cfg.blockDur
-  let B_cap : ℝ := Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)
-  let cleanRms : ℝ :=
-    Real.sqrt fpDevQErrSq
-    + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
-    + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
-    + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
-    + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
-  let outProb : ℝ := captureOutlierRisk h D
-  let capReadSq : ℝ :=
-    Real.exp (2 * maxClockLogRate) * (cleanRms ^ 2 + (2 * cfg.capBufDur) ^ 2 * outProb)
+  let capReadSq := Real.exp (2 * maxClockLogRate) * captureReadSq cfg knobs
   let slipRms : ℝ :=
     Real.exp (2 * maxClockLogRate)
     * (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur + 2 / dep.rate)
     * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
   (Real.sqrt capReadSq + slipRms + 2 / dep.rate) ^ 2
 
-theorem fpCapDevL2Sq_nonneg (dep : Deployment H R) (knobs : TightKnobs ℝ) :
+theorem fpCapDevL2Sq_nonneg [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) :
     0 ≤ fpCapDevL2Sq dep knobs := sq_nonneg _
+
+end CaptureRead
 
 private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Deployment H R)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
@@ -1958,7 +1939,8 @@ private theorem measurable_capCleanEnv [pop : WorldPrior ℝ] [TimingSupport pop
     (Real.continuous_sqrt.measurable.comp hm_db)).add
     (((measurable_const.mul (hm_hce.add hm_dce)).mul measurable_const).mul measurable_const)
 
-private theorem measurable_capRefSlipEnv (dep : Deployment H R) (knobs : TightKnobs ℝ) :
+set_option linter.concreteInstances false in
+private theorem measurable_capRefSlipEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) :
     Measurable fun p : UnifiedSpace H R => capRefSlipEnv dep knobs p := by
   have hm_hce : Measurable fun p : UnifiedSpace H R => hostClockRateEnv p dep.sender := by
     unfold hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp PathSample.logNorm
@@ -2367,7 +2349,89 @@ theorem unified_capBadOut_prob_le [pop : WorldPrior ℝ] [TimingSupport pop]
   have hcard : (Finset.Icc (b_n - D) (b_n + D)).card ≤ 2 * D + 1 := by rw [Nat.card_Icc]; omega
   exact_mod_cast hcard
 
-/-- Long-run mean squared timestamp error for the historical population. -/
+/-- Add the worst-case squared error only on the bad set. This does not
+require any independence between the clean envelope and the outliers. -/
+theorem timestampRead_sq_le {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
+    {f clean : Ω → ℝ} {bad : Set Ω} {terms : TimestampTerms ℝ} {clamp risk : ℝ}
+    (hm : Measurable clean) (hs : MeasurableSet bad) (hr : 0 ≤ risk)
+    (hclean : ∫⁻ p, ENNReal.ofReal (clean p ^ 2) ∂μ ≤ ENNReal.ofReal (terms.rms ^ 2))
+    (hbad : μ bad ≤ ENNReal.ofReal risk)
+    (hgood : ∀ p ∉ bad, f p ^ 2 ≤ clean p ^ 2) (hcap : ∀ p ∈ bad, f p ^ 2 ≤ clamp ^ 2) :
+    ∫⁻ p, ENNReal.ofReal (f p ^ 2) ∂μ ≤ ENNReal.ofReal (terms.fullWindowSq clamp risk) := by
+  have hpt (p : Ω) : ENNReal.ofReal (f p ^ 2) ≤ ENNReal.ofReal (clean p ^ 2)
+      + bad.indicator (fun _ => ENNReal.ofReal (clamp ^ 2)) p := by
+    by_cases hp : p ∈ bad
+    · rw [Set.indicator_of_mem hp]
+      exact le_add_left (ENNReal.ofReal_le_ofReal (hcap p hp))
+    · exact le_add_right (ENNReal.ofReal_le_ofReal (hgood p hp))
+  refine (lintegral_mono hpt).trans ?_
+  rw [lintegral_add_left (f := fun p => ENNReal.ofReal (clean p ^ 2))
+      (ENNReal.measurable_ofReal.comp (hm.pow_const 2)),
+    lintegral_indicator_const hs]
+  refine (add_le_add hclean (mul_le_mul_of_nonneg_left hbad zero_le)).trans_eq ?_
+  rw [← ENNReal.ofReal_mul (sq_nonneg _),
+    ← ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg (sq_nonneg _) hr), sq, sq]
+  rfl
+
+section CaptureReadMoments
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
+private theorem measurableSet_capBadOut [DecidableEq H] (dep : Deployment H R)
+    (knobs : TightKnobs ℝ) (b : ℕ) :
+    MeasurableSet {p : UnifiedSpace H R | capBadOut dep knobs p b} := by
+  let cfg := AlgConfig.ofDeployment dep
+  let D := capRefRadius dep knobs
+  let h := knobs.devWinHalf
+  have hm_cap : ∀ b' : ℕ, Measurable fun p : UnifiedSpace H R =>
+      PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock) := fun b' =>
+    (Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture (b' * cfg.capBlock)
+  -- Union over the candidate capture windows.
+  have heq : {p : UnifiedSpace H R | capBadOut dep knobs p b}
+      = ⋃ b_c ∈ Finset.Icc (b - D) (b + D), {p : UnifiedSpace H R |
+          h + 1 ≤ (@Finset.filter ℕ (fun b' =>
+            devOutEvent dep none b'
+              (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p)
+            (Classical.decPred _) (Finset.Icc (b_c - 2 * h) b_c)).card} := by
+    ext p; simp only [capBadOut, Set.mem_ofPred_eq, Set.mem_iUnion, exists_prop]; rfl
+  rw [heq]
+  refine Finset.measurableSet_biUnion _ fun b_c _ => ?_
+  exact measurableSet_devOut_count dep none (Finset.Icc (b_c - 2 * h) b_c) (h + 1)
+    (τ := fun j p => PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (j * cfg.capBlock))
+    (fun j _ => hm_cap j)
+
+private theorem measurable_capReadErrSup [DecidableEq H] (dep : Deployment H R)
+    (knobs : TightKnobs ℝ) (b : ℕ) :
+    Measurable fun p : UnifiedSpace H R => capReadErrSup dep knobs p b := by
+  unfold capReadErrSup
+  exact Measurable.ite
+    ((MeasurableSet.const (b < capRefRadius dep knobs + 2 * knobs.devWinHalf)).union
+      (measurableSet_capBadOut dep knobs b)) measurable_const (measurable_capCleanEnv dep knobs b)
+
+/-- After startup the read envelope includes every possible capture
+reference and the probability of a bad majority in any one of them. -/
+theorem captureReadSq_le [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
+    {b : ℕ} (hb : capRefRadius dep knobs + 2 * knobs.devWinHalf ≤ b) :
+    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (capReadErrSup dep knobs p b ^ 2) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (captureReadSq (AlgConfig.ofDeployment dep) knobs) := by
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  have rad : captureSearchRadius (AlgConfig.ofDeployment dep) knobs = capRefRadius dep knobs := by
+    rw [captureSearchRadius, ceilSlots_eq]; rfl
+  unfold captureReadSq
+  rw [rad, two]
+  refine timestampRead_sq_le (measurable_capCleanEnv dep knobs b)
+    (measurableSet_capBadOut dep knobs b) (captureOutlierRisk_nonneg _ _)
+    (timestampWindow_capture dep knobs b) (unified_capBadOut_prob_le dep knobs hb) ?_ ?_
+  · intro p hp
+    change ¬ capBadOut dep knobs p b at hp
+    simp only [capReadErrSup, not_lt.mpr hb, hp, or_self, ↓reduceIte, le_refl]
+  · intro p hp
+    change capBadOut dep knobs p b at hp
+    simp only [capReadErrSup, hp, or_true, ↓reduceIte]
+    exact le_rfl
+
+/-- Long-run mean square of the capture-time envelope under the supplied law.
+The initial incomplete windows contribute a finite transient. -/
 theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
@@ -2377,124 +2441,29 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
   set cfg := AlgConfig.ofDeployment dep
   set D := capRefRadius dep knobs
   set h := knobs.devWinHalf
-  set L_win : ℕ := 2 * D + 2 * h + 1
-  set W_cap : ℝ := Real.exp maxClockLogRate * ((2 * D + 2 * h : ℕ) : ℝ) * cfg.blockDur
-  set W_cap_inc : ℝ := Real.exp maxClockLogRate
-    * ((2 * D + 2 * h + dep.captureBuffer : ℕ) : ℝ) * cfg.blockDur
-  set B_cap : ℝ := Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)
-  set cleanRms : ℝ :=
-    Real.sqrt fpDevQErrSq
-    + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
-    + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
-    + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
-    + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
-  set outProb : ℝ := captureOutlierRisk h D
-  set capReadSq : ℝ :=
-    Real.exp (2 * maxClockLogRate) * (cleanRms ^ 2 + (2 * cfg.capBufDur) ^ 2 * outProb)
+  set capReadSq : ℝ := Real.exp (2 * maxClockLogRate) * captureReadSq cfg knobs
   set slipRms : ℝ :=
     Real.exp (2 * maxClockLogRate)
     * (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur + 2 / dep.rate)
     * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
-  have hcb_eq : cfg.capBlock = dep.devBlockSize none := Nat.max_eq_right (dep.devBlockSize_pos none)
-  have hbd_nn : 0 ≤ cfg.blockDur := div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
   have hbuf_nn : 0 ≤ cfg.capBufDur := cfg_capBufDur_nonneg dep
-  have hm_cap : ∀ b' : ℕ, Measurable fun p : UnifiedSpace H R =>
-      PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock) := fun b' =>
-    (Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture (b' * cfg.capBlock)
-  -- Union over the candidate capture windows.
-  have hm_out : ∀ b_n : ℕ, MeasurableSet {p : UnifiedSpace H R | capBadOut dep knobs p b_n} := fun b_n => by
-    have heq : {p : UnifiedSpace H R | capBadOut dep knobs p b_n}
-        = ⋃ b_c ∈ Finset.Icc (b_n - D) (b_n + D), {p : UnifiedSpace H R |
-            h + 1 ≤ (@Finset.filter ℕ (fun b' =>
-              devOutEvent dep none b'
-                (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p)
-              (Classical.decPred _) (Finset.Icc (b_c - 2 * h) b_c)).card} := by
-      ext p; simp only [capBadOut, Set.mem_ofPred_eq, Set.mem_iUnion, exists_prop]; rfl
-    rw [heq]
-    refine Finset.measurableSet_biUnion _ fun b_c _ => ?_
-    exact measurableSet_devOut_count dep none (Finset.Icc (b_c - 2 * h) b_c) (h + 1)
-      (τ := fun j p => PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (j * cfg.capBlock))
-      (fun j _ => hm_cap j)
-  -- Step 1: Quadrature bound on `capReadErrSup` (directly via `longRun_accruedFrames_capBlock_unif_le`!)
+  have hread : 0 ≤ captureReadSq cfg knobs := by
+    unfold captureReadSq TimestampTerms.fullWindowSq
+    exact add_nonneg (mul_self_nonneg _) (mul_nonneg (mul_self_nonneg _) (captureOutlierRisk_nonneg _ _))
   have hRead_lr : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedFrames
           (fun n => ENNReal.ofReal ((capReadErrSup dep knobs p (n / cfg.capBlock)) ^ 2)) T
         ∂unifiedMeasure)
       ≤ ENNReal.ofReal capReadSq := by
-    let g1 : UnifiedSpace H R → ℕ → ℝ≥0∞ := fun p b_n =>
-      ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2)
-        + (if b_n < D + 2 * h then ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2) else 0)
-        + ({p' : UnifiedSpace H R | capBadOut dep knobs p' b_n}).indicator
-            (fun _ => ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2)) p
-    have hg1_m : ∀ b_n, Measurable fun p => g1 p b_n := fun b_n =>
-      ((ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)).add
-        measurable_const).add (measurable_const.indicator (hm_out b_n))
-    have hpt_sq : ∀ p b_n, ENNReal.ofReal ((capReadErrSup dep knobs p b_n) ^ 2)
-        ≤ g1 p b_n := fun p b_n => by
-      unfold capReadErrSup
-      by_cases hbad : b_n < D + 2 * h ∨ capBadOut dep knobs p b_n
-      · rw [ite_eq_left hbad]
-        rcases hbad with hlt | hout
-        · dsimp only [g1]
-          rw [ite_eq_left hlt]
-          exact le_trans (le_add_left le_rfl) (le_add_right le_rfl)
-        · dsimp only [g1]
-          rw [Set.indicator_of_mem hout]
-          exact le_add_left le_rfl
-      · rw [ite_eq_right hbad]; dsimp only [g1]
-        exact le_trans (le_add_right le_rfl) (le_add_right le_rfl)
-    have hmono : ∀ T : Time,
-        (∫⁻ p, (unifiedWorld dep p).accruedFrames
-            (fun n => ENNReal.ofReal ((capReadErrSup dep knobs p (n / cfg.capBlock)) ^ 2)) T ∂unifiedMeasure)
-          ≤ (∫⁻ p, (unifiedWorld dep p).accruedFrames (fun n => g1 p (n / cfg.capBlock)) T ∂unifiedMeasure) :=
-      fun T => lintegral_mono fun p => by
-        unfold World.accruedFrames
-        refine tsum_le_tsum fun n => ?_
-        by_cases hlt : (unifiedWorld dep p).source.capture n < T
-        · rw [ite_eq_left hlt, ite_eq_left hlt]
-          exact mul_le_mul_of_nonneg_right (hpt_sq p _) zero_le
-        · rw [ite_eq_right hlt, ite_eq_right hlt]
-    refine (longRun_mono_eventually_cl (Eventually.of_forall hmono)).trans ?_
-    refine longRun_accruedFrames_capBlock_unif_le dep hg1_m (D + 2 * h)
-      (by have := captureOutlierRisk_nonneg h D; positivity)
-      (by positivity : 0 ≤ cleanRms ^ 2 + 2 * (2 * cfg.capBufDur) ^ 2) ?_ ?_
-    · intro b_n hge
-      have hnotlt : ¬ b_n < D + 2 * h := by omega
-      dsimp only [g1]
-      simp_rw [ite_eq_right hnotlt, add_zero]
-      rw [lintegral_add_left
-          (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2))
-          (ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)),
-        lintegral_indicator_const (hm_out b_n)]
-      have h1 := unified_capCleanEnv_sq_le dep knobs b_n
-      have h2 := mul_le_mul_of_nonneg_left (unified_capBadOut_prob_le dep knobs hge) zero_le
-        (a := ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2))
-      refine (add_le_add h1 h2).trans_eq ?_
-      rw [← ENNReal.ofReal_mul (sq_nonneg _), ← ENNReal.ofReal_add (sq_nonneg _)
-        (mul_nonneg (sq_nonneg _) (by have := captureOutlierRisk_nonneg h D; positivity))]
-    · intro b_n hlt
-      dsimp only [g1]
-      simp_rw [ite_eq_left hlt]
-      rw [lintegral_add_left
-          (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2)
-            + ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2))
-          ((ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)).add
-            measurable_const),
-        lintegral_add_left
-          (f := fun p => ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2))
-          (ENNReal.measurable_ofReal.comp ((measurable_capCleanEnv dep knobs b_n).pow_const 2)),
-        lintegral_const, lintegral_indicator_const (hm_out b_n), measure_univ, mul_one]
-      have h1 := unified_capCleanEnv_sq_le dep knobs b_n
-      have h2 : ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2)
-          * unifiedMeasure {p : UnifiedSpace H R | capBadOut dep knobs p b_n}
-          ≤ ENNReal.ofReal ((2 * cfg.capBufDur) ^ 2) :=
-        (mul_le_mul_of_nonneg_left prob_le_one zero_le).trans_eq (mul_one _)
-      refine (add_le_add (add_le_add h1 le_rfl) h2).trans_eq ?_
-      rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _),
-        ← ENNReal.ofReal_add (by positivity) (sq_nonneg _)]
-      congr 1; ring
-  -- Step 2: Factor-`1.000` `longRun` bound on `capRefSlipEnv` and `2 / dep.rate`
+    refine longRun_accruedFrames_capBlock_unif_le dep
+      (g := fun p b => ENNReal.ofReal (capReadErrSup dep knobs p b ^ 2))
+      (fun b => ENNReal.measurable_ofReal.comp ((measurable_capReadErrSup dep knobs b).pow_const 2))
+      (D + 2 * h) hread (sq_nonneg (2 * cfg.capBufDur)) (fun _ hb => captureReadSq_le dep knobs hb) ?_
+    intro b hb
+    simp only [capReadErrSup, show b < capRefRadius dep knobs + 2 * knobs.devWinHalf from hb,
+      true_or, ↓reduceIte, lintegral_const, measure_univ, mul_one]
+    exact le_rfl
+  -- Extrapolation and rounding are charged on all accrued frames.
   have hSlip_lr : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedFrames
           (fun _ => ENNReal.ofReal ((capRefSlipEnv dep knobs p) ^ 2)) T ∂unifiedMeasure)
@@ -2534,24 +2503,8 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
     exact (longRun_accruedFrames_const_le dep (by rw [hInt]; exact ENNReal.ofReal_ne_top)).trans_eq hInt
   -- Step 3: Combine `capReadErrSup`, `capRefSlipEnv`, and `2 / dep.rate` via Minkowski!
   have hm_read : ∀ n : ℕ, Measurable fun p : UnifiedSpace H R =>
-      capReadErrSup dep knobs p (n / cfg.capBlock) := fun n => by
-    unfold capReadErrSup; dsimp only
-    have hms : MeasurableSet {p : UnifiedSpace H R |
-        n / cfg.capBlock < D + 2 * h ∨ capBadOut dep knobs p (n / cfg.capBlock)} := by
-      by_cases hlt : n / cfg.capBlock < D + 2 * h
-      · have : {p : UnifiedSpace H R | n / cfg.capBlock < D + 2 * h
-            ∨ capBadOut dep knobs p (n / cfg.capBlock)} = Set.univ := by
-          ext p; simp [hlt]
-        rw [this]; exact MeasurableSet.univ
-      · have : {p : UnifiedSpace H R | n / cfg.capBlock < D + 2 * h
-            ∨ capBadOut dep knobs p (n / cfg.capBlock)}
-            = {p | capBadOut dep knobs p (n / cfg.capBlock)} := by
-          ext p; simp [hlt]
-        rw [this]; exact hm_out _
-    exact Measurable.ite hms measurable_const (measurable_capCleanEnv dep knobs _)
-  have hReadSq_nn : 0 ≤ capReadSq := by
-    have := captureOutlierRisk_nonneg h D
-    positivity
+      capReadErrSup dep knobs p (n / cfg.capBlock) := fun n => measurable_capReadErrSup dep knobs _
+  have hReadSq_nn : 0 ≤ capReadSq := mul_nonneg (Real.exp_pos _).le hread
   have h12 := longRun_accruedFrames_sq_add_le_sqrt_add dep hm_read hReadSq_nn (sq_nonneg _)
     hRead_lr hSlip_lr
   have h123 := longRun_accruedFrames_sq_add_le_sqrt_add dep
@@ -2569,6 +2522,8 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
   have hsq3 : Real.sqrt ((2 / dep.rate) ^ 2) = 2 / dep.rate :=
     Real.sqrt_sq (div_nonneg (by norm_num) dep.rate_pos.le)
   rw [hsq2, hsq3]; rfl
+
+end CaptureReadMoments
 
 end CaptureDeviceL2
 

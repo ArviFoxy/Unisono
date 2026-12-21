@@ -2,9 +2,6 @@
 module
 public import Unisono.Spec.Models.UnifiedWorld
 public import Mathlib.Probability.Moments.SubGaussian
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -74,6 +71,9 @@ theorem abs_clampLogRate_sub_le (x y : ℝ) : |clampLogRate x - clampLogRate y| 
           mul_le_mul_of_nonneg_left (abs_tanh_sub_le _ _) hpos.le
     _ = |x - y| := by
           rw [← sub_div, abs_div, abs_of_pos hpos, mul_div_cancel₀ _ hpos.ne']
+
+set_option linter.concreteInstances false
+variable [WorldPrior ℝ]
 
 /-- Total deterministic wander Lipschitz rate of host `h`'s clock given `θ : HyperPaths H R`. -/
 def hostWanderLip (θ : HyperPaths H R) (h : H) : ℝ :=

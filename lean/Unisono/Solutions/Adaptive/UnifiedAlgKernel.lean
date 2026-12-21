@@ -751,6 +751,23 @@ non-xrun playback block. -/
 def outClampSpan (cfg : AlgConfig H R K) (devWin : Nat) (r : Fin R) : K :=
   sAdd (cfg.speakerLead r) (sMul (AlgScalar.ofNat devWin) (cfg.outBlockDur r))
 
+/-- Worst-case playback error, including the possible drift from the
+oldest sample in the median through the current block. -/
+def playbackClampCap (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) : K :=
+  let n := 2 * kn.devWinHalf + 1
+  let two := sQ 2 1
+  let slip := sSub (sExp (sMul two maxClockLogRateK)) s1
+  sAdd (sMul two (sAdd (outClampSpan cfg n r) kn.devClampTol))
+    (sMul (sMul slip (AlgScalar.ofNat n)) (cfg.outBlockDur r))
+
+def captureReadSq (cfg : AlgConfig H R K) (kn : TightKnobs K) : K :=
+  (captureTimestampTerms cfg kn).fullWindowSq (sMul (sQ 2 1) cfg.capBufDur)
+    (captureOutlierRisk kn.devWinHalf (captureSearchRadius cfg kn))
+
+def playbackReadSq (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) : K :=
+  (playbackTimestampTerms cfg kn r).fullWindowSq (playbackClampCap cfg kn r)
+    (outlierMajority kn.devWinHalf)
+
 /-- Playback-side hardware timestamp outlier clamp
 (`[now + physRateBoundK² * lead - 2 * outClampSpan - tol, now + physRateBoundK² * lead + tol]`). -/
 def safeOutReport (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) (now reported : K) : K :=

@@ -249,6 +249,42 @@ formula over real numbers. The printed values use floating point.
 longer window can reduce the outlier probability while increasing the
 allowance for noise, pauses, bias and drift.
 
+Once the window is full, let `E` be the five-term RMS cap, `p` the
+majority probability bound and `C` the deterministic cap on a bad
+window. The reported read RMS cap is `√(E² + C² p)`.
+[`captureReadSq_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevClosedLoop.lean)
+and [`playbackReadSq_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightOutDevL2.lean)
+prove the second-moment inequality for the respective read envelopes
+at any fixed block after startup. They allow the bad event and the other
+error terms to be dependent.
+
+`unified_capDevErrSup_longRun_sq_le` also bounds the capture envelope over
+accrued frames under any supported population. It includes the initial
+incomplete windows, the reference extrapolation and rounding. The proof
+relating the controller's selected frames to these envelopes and the
+long-run playback result still use the historical population.
+
+### Wander and playback roughness
+
+In a band with amplitude `A` and time scale `T`, the log-rate path
+changes by at most `2 A / T` per second. Write `a, s` for the median
+and log standard deviation of `wander`, and `t, v` for those of
+`shortBand` or `longBand`. The two Gaussian marks within a band are
+independent. [`lintegral_wanderBand_sq`](../lean/Unisono/Solutions/Adaptive/UnifiedRoughnessBound.lean)
+integrates the square of that bound exactly.
+
+```text
+band RMS = 2 exp(log a − log t + s² + v²)
+pair RMS ≤ 4 (short band RMS + long band RMS)
+```
+
+Each endpoint contributes a host and device oscillator. Minkowski's
+inequality allows the endpoints to share a host. The evaluator prints
+the slope caps in ppm per second. Over `R` speakers the sum of squared
+envelopes has expectation at most `R × wanderPairSq`. This replaces a
+fixed allowance in `tightSmoothRoughRate`. The full controller roughness
+comparison still uses the historical law and requires a discontinuity bound.
+
 ### Packet risk at release
 
 [`longRun_release_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)

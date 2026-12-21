@@ -9,25 +9,16 @@ open scoped Unisono.Spec.ProofPrior
 @[expose] public noncomputable section
 
 /-!
-# Unconditional Full-Prior Closed-Loop Playback Device `L²` Bound (`UnifiedTightOutDevL2`)
+# Playback timestamp bounds
 
-This module proves the playback-side closed-loop device timestamp estimation `L²` bound under
-`ProofPrior.law` for
-`unifiedTightSolution`, completing the device-error half of the unconditional full-prior
-`syncCost`, `latencyCost`, and `trackingCost` bounds on `UnifiedWorld`.
+`playbackReadSq_le` bounds the full-window error envelope including
+outliers for any supported population. It combines the two possible
+branches of `outDevErrAt` at a fixed playback block.
 
-Key theorems exported:
-- `out_clockSlip_abs_le_env`: sharp playback clock-slip envelope (`outAt` vs `hostReading`),
-  invariant to arbitrary Gaussian `devStartTime`.
-- `outBadCap`, `outPBiasBacklogCap`, `outBlockCovFactor`, `outDevErrAt`,
-  `speakerOutDevErrFrame`, `fpOutDevL2Sq` give a playback device error envelope and
-  an `L²` bound for `ProofPrior.law`. The outlier probability bound itself accepts any supported law.
-- `abs_outOrigin_sub_out_le_outDevErrAt` & `abs_outOrigin_sub_out_le_speakerOutDevErrFrame`:
-  deterministic domination of `|outOriginExact + k / rate - r_h(out k)|` for every played frame.
-- `unifiedTightSolution_outDev_longRun_sq_le`: historical population `longRun` `L²`
-  bound `≤ ofReal (fpOutDevL2Sq dep knobs r)`, handling arbitrary Gaussian `devStartTime ∈ ℝ`
-  with zero penalty via the telescoping `min M (a + b) + (c - b) ≤ min M a + c` cancellation and
-  at-most-`(2 + u)` boundary multiplicity (`covFactor = exp κ * (1 + u + (3 + u) / outBlock)`).
+The connection from the controller's selected playback samples to this
+envelope still uses `ProofPrior.law`. The long-run bound for
+`speakerOutDevErrFrame` counts the two endpoints of the first covering
+sample and includes the finite transient due to startup.
 -/
 
 namespace Unisono.Solutions.Tight
@@ -41,6 +32,8 @@ open Unisono.Spec.Processes
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.Unified (longRun_add_le unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord)
+
+open Unisono.Solutions.Adaptive.Unified (lintegral_sq_add_le_sqrt_add)
 
 variable {H : Type} {R : ℕ}
 
@@ -587,10 +580,11 @@ def outBadOut [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (
       (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (b' * cfg.outBlock r)) p)
     (Classical.decPred _) (Finset.Icc (b - 2 * h) b)).card
 
+set_option linter.concreteInstances false in
 /-- Step-independent, plays-independent playback device error bound at speaker `r`, block `b`
 (outlier bad event adds in quadrature via deterministic `outBadCap`; `devBiasStep` and
 `pBias * backlog` are bounded directly in `outCleanEnv`). -/
-def outDevErrAt (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
+def outDevErrAt [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
     (p : UnifiedSpace H R) (b : ℕ) : ℝ :=
   let h := knobs.devWinHalf
   @ite ℝ (b < 2 * h ∨ outBadOut dep knobs r p b)
@@ -611,27 +605,11 @@ noncomputable def speakerOutDevErrFrame [DecidableEq H] (dep : Deployment H R) (
       max (outDevErrAt dep knobs r p (k0 / L)) (outDevErrAt dep knobs r p ((k0 + 1) / L)))
     (fun _ => 0)
 
-/-- Squared playback timestamp error bound for the historical population.
-The outlier estimate uses the minimum factorial bound for this median window. -/
-def fpOutDevL2Sq (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) : ℝ :=
-  let cfg := AlgConfig.ofDeployment dep
-  let h := knobs.devWinHalf
-  let L_win : ℕ := 2 * h + 1
-  let W_out : ℝ := Real.exp maxClockLogRate * ((2 * h : ℕ) : ℝ) * cfg.outBlockDur r
-  let W_out_reg : ℝ := Real.exp maxClockLogRate
-    * (((2 * h : ℕ) : ℝ) * cfg.outBlockDur r + dep.speakerLead r)
-  let B_out : ℝ := outPBiasBacklogCap dep knobs r
-  let C_bad : ℝ := outBadCap dep knobs r
-  let cleanRms : ℝ :=
-    Real.sqrt fpDevQErrSq
-    + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
-    + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)
-    + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out))
-    + Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
-  let outProb : ℝ := outlierMajority h
+set_option linter.concreteInstances false in
+/-- Convert the full-window read moment to the allowance for covered frames. -/
+def fpOutDevL2Sq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) : ℝ :=
   outBlockCovFactor dep knobs r
-    * (Real.exp maxClockLogRate * (cleanRms ^ 2 + C_bad ^ 2 * outProb))
+    * (Real.exp maxClockLogRate * playbackReadSq (AlgConfig.ofDeployment dep) knobs r)
 
 theorem outBadCap_nonneg (dep : Deployment H R) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (r : Fin R) : 0 ≤ outBadCap dep knobs r := by
@@ -658,14 +636,20 @@ theorem outBlockCovFactor_nonneg (dep : Deployment H R) {knobs : TightKnobs ℝ}
   have hu := hk.speedBound_nonneg
   positivity
 
-theorem fpOutDevL2Sq_nonneg (dep : Deployment H R) {knobs : TightKnobs ℝ}
-    (hk : TightKnobsValid knobs) (r : Fin R) : 0 ≤ fpOutDevL2Sq dep knobs r := by
-  unfold fpOutDevL2Sq
-  have hc := outBlockCovFactor_nonneg dep hk r
-  have ho := outlierMajority_nonneg knobs.devWinHalf
-  positivity
+set_option linter.concreteInstances false in
+theorem playbackReadSq_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
+    (knobs : TightKnobs ℝ) (r : Fin R) : 0 ≤ playbackReadSq cfg knobs r := by
+  unfold playbackReadSq TimestampTerms.fullWindowSq
+  exact add_nonneg (mul_self_nonneg _) (mul_nonneg (mul_self_nonneg _) (outlierMajority_nonneg _))
 
-theorem outDevErrAt_le_outBadCap (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
+set_option linter.concreteInstances false in
+theorem fpOutDevL2Sq_nonneg [WorldPrior ℝ] (dep : Deployment H R) {knobs : TightKnobs ℝ}
+    (hk : TightKnobsValid knobs) (r : Fin R) : 0 ≤ fpOutDevL2Sq dep knobs r :=
+  mul_nonneg (outBlockCovFactor_nonneg dep hk r)
+    (mul_nonneg (Real.exp_pos _).le (playbackReadSq_nonneg _ _ _))
+
+set_option linter.concreteInstances false in
+theorem outDevErrAt_le_outBadCap [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
     (p : UnifiedSpace H R) (b : ℕ) :
     outDevErrAt dep knobs r p b ≤ outBadCap dep knobs r := by
   unfold outDevErrAt
@@ -673,7 +657,9 @@ theorem outDevErrAt_le_outBadCap (dep : Deployment H R) (knobs : TightKnobs ℝ)
   · rw [ite_eq_left hbad]
   · rw [ite_eq_right hbad]; exact min_le_left _ _
 
-private theorem outCleanEnv_nonneg (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
+set_option linter.concreteInstances false in
+private theorem outCleanEnv_nonneg [pop : WorldPrior ℝ] [TimingSupport pop]
+    (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
     (p : UnifiedSpace H R) (b : ℕ) : 0 ≤ outCleanEnv dep knobs r p b := by
   unfold outCleanEnv
   have hq : 0 ≤ devQErrEnv p (some (dep.device r)) := by
@@ -692,7 +678,9 @@ private theorem outCleanEnv_nonneg (dep : Deployment H R) (knobs : TightKnobs �
     positivity
   linarith
 
-theorem outDevErrAt_nonneg (dep : Deployment H R) {knobs : TightKnobs ℝ}
+set_option linter.concreteInstances false in
+theorem outDevErrAt_nonneg [pop : WorldPrior ℝ] [TimingSupport pop]
+    (dep : Deployment H R) {knobs : TightKnobs ℝ}
     (hk : TightKnobsValid knobs) (r : Fin R) (p : UnifiedSpace H R) (b : ℕ) :
     0 ≤ outDevErrAt dep knobs r p b := by
   unfold outDevErrAt
@@ -1716,6 +1704,49 @@ theorem unified_outBadOut_prob_le [pop : WorldPrior ℝ] [TimingSupport pop]
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
   exact hbd
 
+section PlaybackReadMoments
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
+omit pop in
+theorem playbackClampCap_real (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) :
+    playbackClampCap (AlgConfig.ofDeployment dep) knobs r = outBadCap dep knobs r := by
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  unfold playbackClampCap
+  rw [two, maxClockLogRateK_eq]
+  rfl
+
+private theorem measurable_outDevErrAt [DecidableEq H] (dep : Deployment H R)
+    (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
+    Measurable fun p : UnifiedSpace H R => outDevErrAt dep knobs r p b := by
+  unfold outDevErrAt
+  exact Measurable.ite
+    ((MeasurableSet.const (b < 2 * knobs.devWinHalf)).union (measurableSet_outBadOut dep knobs r b))
+    measurable_const (measurable_const.min (measurable_outCleanEnv dep knobs r b))
+
+/-- The full playback window includes the deterministic clamp on a bad
+majority. The clean branch can only decrease under the same clamp. -/
+theorem playbackReadSq_le [DecidableEq H] (dep : Deployment H R)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (r : Fin R) {b : ℕ}
+    (hb : 2 * knobs.devWinHalf ≤ b) :
+    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (outDevErrAt dep knobs r p b ^ 2) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (playbackReadSq (AlgConfig.ofDeployment dep) knobs r) := by
+  unfold playbackReadSq
+  rw [playbackClampCap_real]
+  refine timestampRead_sq_le (measurable_outCleanEnv dep knobs r b)
+    (measurableSet_outBadOut dep knobs r b) (outlierMajority_nonneg _)
+    (timestampWindow_playback dep knobs r b) (unified_outBadOut_prob_le dep knobs r hb) ?_ ?_
+  · intro p hp
+    change ¬ outBadOut dep knobs r p b at hp
+    simp only [outDevErrAt, not_lt.mpr hb, hp, or_self, ↓reduceIte]
+    exact pow_le_pow_left₀ (le_min (outBadCap_nonneg dep hk r)
+      (outCleanEnv_nonneg dep knobs r p b)) (min_le_right _ _) 2
+  · intro p hp
+    change outBadOut dep knobs r p b at hp
+    simp only [outDevErrAt, hp, or_true, ↓reduceIte, le_refl]
+
+end PlaybackReadMoments
+
 private theorem longRun_mono_eventually_out {f g : Time → ℝ≥0∞}
     (h : ∀ᶠ T in atTop, f T ≤ g T) : longRun f ≤ longRun g :=
   Filter.limsup_le_limsup (h.mono fun _ hT => ENNReal.div_le_div_right hT _)
@@ -2083,50 +2114,16 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
   set L := cfg.outBlock r
   set blkDur := cfg.outBlockDur r
   have hbd_pos : 0 < blkDur := outBlockDur_pos dep r
-  set L_win : ℕ := 2 * h + 1
-  set W_out : ℝ := Real.exp maxClockLogRate * ((2 * h : ℕ) : ℝ) * blkDur
-  set W_out_reg : ℝ := Real.exp maxClockLogRate
-    * (((2 * h : ℕ) : ℝ) * blkDur + dep.speakerLead r)
-  set B_out : ℝ := outPBiasBacklogCap dep knobs r
   set C_bad : ℝ := outBadCap dep knobs r
   have hCbad_nn : 0 ≤ C_bad := outBadCap_nonneg dep hk r
   set covF : ℝ := outBlockCovFactor dep knobs r
   have hcov_nn : 0 ≤ covF := outBlockCovFactor_nonneg dep hk r
-  set cleanRms : ℝ :=
-    Real.sqrt fpDevQErrSq
-    + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
-    + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)
-    + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out))
-    + Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * blkDur
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
-  set outProb : ℝ := outlierMajority h
+  set readSq := playbackReadSq cfg knobs r
+  have hread : 0 ≤ readSq := playbackReadSq_nonneg _ _ _
   set M : Time → ℕ := outBlockHorizon dep knobs r
-  -- Quadrature split of `(outDevErrAt b)^2` into `g1 p b`
-  let g1 : UnifiedSpace H R → ℕ → ℝ≥0∞ := fun p b =>
-    ENNReal.ofReal ((outCleanEnv dep knobs r p b) ^ 2)
-      + (if b < 2 * h then ENNReal.ofReal (C_bad ^ 2) else 0)
-      + ({p' : UnifiedSpace H R | outBadOut dep knobs r p' b}).indicator
-          (fun _ => ENNReal.ofReal (C_bad ^ 2)) p
+  let g1 : UnifiedSpace H R → ℕ → ℝ≥0∞ := fun p b => ENNReal.ofReal (outDevErrAt dep knobs r p b ^ 2)
   have hg1_m : ∀ b, Measurable fun p => g1 p b := fun b =>
-    ((ENNReal.measurable_ofReal.comp ((measurable_outCleanEnv dep knobs r b).pow_const 2)).add
-      measurable_const).add (measurable_const.indicator (measurableSet_outBadOut dep knobs r b))
-  have hpt_sq : ∀ p b, ENNReal.ofReal ((outDevErrAt dep knobs r p b) ^ 2) ≤ g1 p b := fun p b => by
-    unfold outDevErrAt
-    by_cases hbad : b < 2 * h ∨ outBadOut dep knobs r p b
-    · rw [ite_eq_left hbad]
-      rcases hbad with hlt | hout
-      · dsimp only [g1]; rw [ite_eq_left hlt]
-        exact le_trans (le_add_left le_rfl) (le_add_right le_rfl)
-      · dsimp only [g1]; rw [Set.indicator_of_mem hout]
-        exact le_add_left le_rfl
-    · rw [ite_eq_right hbad]; dsimp only [g1]
-      have hmin_sq : (min C_bad (outCleanEnv dep knobs r p b)) ^ 2
-          ≤ (outCleanEnv dep knobs r p b) ^ 2 := by
-        have hnn : 0 ≤ min C_bad (outCleanEnv dep knobs r p b) :=
-          le_min hCbad_nn (outCleanEnv_nonneg dep knobs r p b)
-        exact pow_le_pow_left₀ hnn (min_le_right _ _) 2
-      exact (ENNReal.ofReal_le_ofReal hmin_sq).trans
-        (le_trans (le_add_right le_rfl) (le_add_right le_rfl))
+    ENNReal.measurable_ofReal.comp ((measurable_outDevErrAt dep knobs r b).pow_const 2)
   -- Pointwise domination of `speakerOutDevErrFrame n ^ 2` by `max_k0 (ofReal ((outDevErrAt b)^2))`
   have hframe_le : ∀ p n,
       ENNReal.ofReal ((speakerOutDevErrFrame dep lookahead c knobs r p n) ^ 2)
@@ -2198,7 +2195,7 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
     exact ENNReal.mul_lt_top ENNReal.ofReal_lt_top (ENNReal.add_lt_top.mpr
       ⟨ENNReal.mul_lt_top ENNReal.ofReal_lt_top (outAt_zero_abs_lintegral_lt_top dep r),
        ENNReal.ofReal_lt_top⟩)
-  -- Split the integrated `accruedFrames` into `F_start + F_g1` for all `T ≥ 0`
+  -- Separate the random startup shift from the deterministic block horizon.
   let F_start : Time → ℝ≥0∞ := fun _ => ∫⁻ p, Z_start p ∂unifiedMeasure
   let F_g1 : Time → ℝ≥0∞ := fun T =>
     ENNReal.ofReal (covF * blkDur) * ∫⁻ p, ∑ b ∈ Finset.range (M T), g1 p b ∂unifiedMeasure
@@ -2238,7 +2235,7 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
         rw [add_assoc, Finset.sum_range_add]
         have hhead : ∑ b ∈ Finset.range (M T), ENNReal.ofReal ((outDevErrAt dep knobs r p b) ^ 2)
             ≤ ∑ b ∈ Finset.range (M T), g1 p b :=
-          Finset.sum_le_sum fun b _ => hpt_sq p b
+          le_rfl
         have htail : ∑ i ∈ Finset.range (outStartBlockShift dep r p + 1),
               ENNReal.ofReal ((outDevErrAt dep knobs r p (M T + i)) ^ 2)
             ≤ ((outStartBlockShift dep r p + 1 : ℕ) : ℝ≥0∞) * ENNReal.ofReal (C_bad ^ 2) := by
@@ -2280,63 +2277,30 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
   -- Bound the 2 `longRun` pieces: `F_start`, `F_g1`
   have hlr_start : longRun F_start ≤ 0 := longRun_const_eq_zero_out hZ_start_lt_top.ne
   have hlr_g1 : longRun F_g1
-      ≤ ENNReal.ofReal (covF * (Real.exp maxClockLogRate * (cleanRms ^ 2 + C_bad ^ 2 * outProb))) := by
+      ≤ ENNReal.ofReal (covF * (Real.exp maxClockLogRate * readSq)) := by
     have hEv1 : ∀ᶠ T : Time in atTop,
         F_g1 T ≤ ENNReal.ofReal
-          ((covF * (Real.exp maxClockLogRate * (cleanRms ^ 2 + C_bad ^ 2 * outProb))) * T
-            + covF * blkDur * (C_M * (cleanRms ^ 2 + C_bad ^ 2 * outProb)
-              + ((2 * h : ℕ) : ℝ) * (cleanRms ^ 2 + 2 * C_bad ^ 2))) := by
+          ((covF * (Real.exp maxClockLogRate * readSq)) * T
+            + covF * blkDur * (C_M * readSq
+              + ((2 * h : ℕ) : ℝ) * (C_bad ^ 2))) := by
       filter_upwards [Filter.eventually_ge_atTop (0 : ℝ)] with T hT
       dsimp only [F_g1]
       rw [lintegral_finset_sum_meas_out unifiedMeasure _ _ fun b _ => hg1_m b]
       have hterm : ∀ b ∈ Finset.range (M T),
           ∫⁻ p, g1 p b ∂unifiedMeasure
-            ≤ ENNReal.ofReal (cleanRms ^ 2 + C_bad ^ 2 * outProb)
-              + (if b < 2 * h then ENNReal.ofReal (cleanRms ^ 2 + 2 * C_bad ^ 2) else 0) := fun b _ => by
+            ≤ ENNReal.ofReal readSq
+              + (if b < 2 * h then ENNReal.ofReal (C_bad ^ 2) else 0) := fun b _ => by
         by_cases hlt : b < 2 * h
         · rw [ite_eq_left hlt]
-          dsimp only [g1]; simp_rw [ite_eq_left hlt]
-          rw [lintegral_add_left
-              (f := fun p => ENNReal.ofReal ((outCleanEnv dep knobs r p b) ^ 2)
-                + ENNReal.ofReal (C_bad ^ 2))
-              ((ENNReal.measurable_ofReal.comp ((measurable_outCleanEnv dep knobs r b).pow_const 2)).add
-                measurable_const),
-            lintegral_add_left
-              (f := fun p => ENNReal.ofReal ((outCleanEnv dep knobs r p b) ^ 2))
-              (ENNReal.measurable_ofReal.comp ((measurable_outCleanEnv dep knobs r b).pow_const 2)),
-            lintegral_const, lintegral_indicator_const (measurableSet_outBadOut dep knobs r b),
-            measure_univ, mul_one]
-          have h1 := unified_outCleanEnv_sq_le dep knobs r b
-          have h2 : ENNReal.ofReal (C_bad ^ 2)
-              * unifiedMeasure {p : UnifiedSpace H R | outBadOut dep knobs r p b}
-              ≤ ENNReal.ofReal (C_bad ^ 2) :=
-            (mul_le_mul_of_nonneg_left prob_le_one zero_le).trans_eq (mul_one _)
-          have hsum : (∫⁻ p, ENNReal.ofReal ((outCleanEnv dep knobs r p b) ^ 2) ∂unifiedMeasure)
-                + ENNReal.ofReal (C_bad ^ 2)
-                + ENNReal.ofReal (C_bad ^ 2)
-                  * unifiedMeasure {p : UnifiedSpace H R | outBadOut dep knobs r p b}
-              ≤ ENNReal.ofReal (cleanRms ^ 2 + 2 * C_bad ^ 2) := by
-            refine (add_le_add (add_le_add h1 le_rfl) h2).trans_eq ?_
-            rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _),
-              ← ENNReal.ofReal_add (by positivity) (sq_nonneg _)]
-            congr 1; ring
-          exact hsum.trans (le_add_left le_rfl)
+          refine le_add_left ?_
+          simp only [g1, outDevErrAt, show b < 2 * knobs.devWinHalf from hlt,
+            true_or, ↓reduceIte, lintegral_const, measure_univ, mul_one]
+          exact le_rfl
         · rw [ite_eq_right hlt, add_zero]
-          have hge : 2 * h ≤ b := not_lt.mp hlt
-          dsimp only [g1]; simp_rw [ite_eq_right hlt, add_zero]
-          rw [lintegral_add_left
-              (f := fun p => ENNReal.ofReal ((outCleanEnv dep knobs r p b) ^ 2))
-              (ENNReal.measurable_ofReal.comp ((measurable_outCleanEnv dep knobs r b).pow_const 2)),
-            lintegral_indicator_const (measurableSet_outBadOut dep knobs r b)]
-          have h1 := unified_outCleanEnv_sq_le dep knobs r b
-          have h2 := mul_le_mul_of_nonneg_left (unified_outBadOut_prob_le dep knobs r hge) zero_le
-            (a := ENNReal.ofReal (C_bad ^ 2))
-          refine (add_le_add h1 h2).trans_eq ?_
-          have ho := outlierMajority_nonneg h
-          rw [← ENNReal.ofReal_mul (sq_nonneg _), ← ENNReal.ofReal_add (sq_nonneg _) (by positivity)]
+          exact playbackReadSq_le dep hk r (not_lt.mp hlt)
       have hsum_bd : ∑ b ∈ Finset.range (M T), ∫⁻ p, g1 p b ∂unifiedMeasure
-          ≤ ENNReal.ofReal ((M T : ℝ) * (cleanRms ^ 2 + C_bad ^ 2 * outProb)
-              + ((2 * h : ℕ) : ℝ) * (cleanRms ^ 2 + 2 * C_bad ^ 2)) := by
+          ≤ ENNReal.ofReal ((M T : ℝ) * readSq
+              + ((2 * h : ℕ) : ℝ) * (C_bad ^ 2)) := by
         refine (Finset.sum_le_sum hterm).trans ?_
         rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_range, nsmul_eq_mul,
           Finset.sum_ite, Finset.sum_const, Finset.sum_const_zero, add_zero, nsmul_eq_mul]
@@ -2347,18 +2311,16 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
         have hfltE : (((Finset.range (M T)).filter (· < 2 * h)).card : ℝ≥0∞) ≤ ((2 * h : ℕ) : ℝ≥0∞) :=
           Nat.cast_le.mpr hflt
         refine (add_le_add le_rfl (mul_le_mul_of_nonneg_right hfltE zero_le)).trans_eq ?_
-        have ho := outlierMajority_nonneg h
         rw [← ENNReal.ofReal_natCast (M T), ← ENNReal.ofReal_natCast (2 * h),
           ← ENNReal.ofReal_mul (Nat.cast_nonneg _), ← ENNReal.ofReal_mul (Nat.cast_nonneg _),
           ← ENNReal.ofReal_add (by positivity) (by positivity)]
       refine (mul_le_mul_of_nonneg_left hsum_bd zero_le).trans ?_
       rw [← ENNReal.ofReal_mul (by positivity)]
       refine ENNReal.ofReal_le_ofReal ?_
-      have ho := outlierMajority_nonneg h
       have hM1 := mul_le_mul_of_nonneg_right (hM_le T hT)
-        (by positivity : 0 ≤ cleanRms ^ 2 + C_bad ^ 2 * outProb)
+        (by positivity : 0 ≤ readSq)
       have hmul := mul_le_mul_of_nonneg_left
-        (add_le_add hM1 (le_refl (((2 * h : ℕ) : ℝ) * (cleanRms ^ 2 + 2 * C_bad ^ 2))))
+        (add_le_add hM1 (le_refl (((2 * h : ℕ) : ℝ) * (C_bad ^ 2))))
         (mul_nonneg hcov_nn hbd_pos.le)
       refine hmul.trans_eq ?_
       field_simp [hbd_pos.ne']; ring

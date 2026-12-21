@@ -88,6 +88,124 @@ theorem lintegral_exp_of_hasLaw_gaussian {Ω : Type*} [MeasurableSpace Ω] {P : 
   rw [← lintegral_map' hm.aemeasurable hZ.aemeasurable, hZ.map_eq]
   simpa using lintegral_const_mul_exp_gaussianReal (c := 1) (σ := a) zero_le_one
 
+theorem sq_add_le_weighted_two {x y w : ℝ} (hw : 0 < w) :
+    (x + y) ^ 2 ≤ (1 + w) * x ^ 2 + (1 + 1 / w) * y ^ 2 := by
+  have h1 : 0 ≤ (Real.sqrt w * x - y / Real.sqrt w) ^ 2 := sq_nonneg _
+  have hsw : 0 < Real.sqrt w := Real.sqrt_pos.mpr hw
+  have hsq : Real.sqrt w ^ 2 = w := Real.sq_sqrt hw.le
+  have h2 : (Real.sqrt w * x - y / Real.sqrt w) ^ 2
+      = w * x ^ 2 - 2 * x * y + (1 / w) * y ^ 2 := by
+    have hmul : Real.sqrt w * x * (y / Real.sqrt w) = x * y := by
+      field_simp [hsw.ne']
+    have hdiv : (y / Real.sqrt w) ^ 2 = (1 / w) * y ^ 2 := by
+      rw [div_pow, hsq]; ring
+    calc (Real.sqrt w * x - y / Real.sqrt w) ^ 2
+        = (Real.sqrt w) ^ 2 * x ^ 2 - 2 * (Real.sqrt w * x * (y / Real.sqrt w))
+            + (y / Real.sqrt w) ^ 2 := by ring
+      _ = w * x ^ 2 - 2 * (x * y) + (1 / w) * y ^ 2 := by rw [hsq, hmul, hdiv]
+      _ = w * x ^ 2 - 2 * x * y + (1 / w) * y ^ 2 := by ring
+  linarith
+
+theorem ofReal_le_of_forall_pos {X : ℝ≥0∞} {C : ℝ} (hC : 0 ≤ C)
+    (h : ∀ ε : ℝ, 0 < ε → X ≤ ENNReal.ofReal (C + ε)) : X ≤ ENNReal.ofReal C := by
+  by_contra hlt
+  push Not at hlt
+  cases X with
+  | top =>
+      have h1 := h 1 zero_lt_one
+      exact (lt_of_le_of_lt h1 ENNReal.ofReal_lt_top).ne rfl
+  | coe r =>
+      have hC_lt : C < (r : ℝ) := by
+        by_contra hle; push Not at hle
+        exact hlt.not_ge (ENNReal.ofReal_coe_nnreal.symm ▸ ENNReal.ofReal_le_ofReal hle)
+      set ε : ℝ := ((r : ℝ) - C) / 2
+      have hε : 0 < ε := by dsimp only [ε]; linarith
+      have hbd := h ε hε
+      have hle' : (r : ℝ) ≤ C + ε := by
+        rw [← ENNReal.ofReal_coe_nnreal] at hbd
+        exact (ENNReal.ofReal_le_ofReal_iff (by linarith)).mp hbd
+      dsimp only [ε] at hle'; linarith
+
+/-- **Parameter-free Minkowski `L²` inequality on `ENNReal` `lintegral`:**
+if `∫⁻ ofReal (f^2) ≤ ofReal A` and `∫⁻ ofReal (g^2) ≤ ofReal B` (`A, B ≥ 0`), then
+`∫⁻ ofReal ((f + g)^2) ≤ ofReal ((√A + √B)^2)`. -/
+theorem lintegral_sq_add_le_sqrt_add {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
+    {f g : Ω → ℝ} (hf_m : Measurable f) {A B : ℝ} (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (hf : ∫⁻ ω, ENNReal.ofReal ((f ω) ^ 2) ∂μ ≤ ENNReal.ofReal A)
+    (hg : ∫⁻ ω, ENNReal.ofReal ((g ω) ^ 2) ∂μ ≤ ENNReal.ofReal B) :
+    ∫⁻ ω, ENNReal.ofReal ((f ω + g ω) ^ 2) ∂μ
+      ≤ ENNReal.ofReal ((Real.sqrt A + Real.sqrt B) ^ 2) := by
+  have hweight : ∀ w : ℝ, 0 < w →
+      ∫⁻ ω, ENNReal.ofReal ((f ω + g ω) ^ 2) ∂μ
+        ≤ ENNReal.ofReal ((1 + w) * A + (1 + 1 / w) * B) := fun w hw => by
+    have hpt : ∀ ω, ENNReal.ofReal ((f ω + g ω) ^ 2)
+        ≤ ENNReal.ofReal (1 + w) * ENNReal.ofReal ((f ω) ^ 2)
+          + ENNReal.ofReal (1 + 1 / w) * ENNReal.ofReal ((g ω) ^ 2) := fun ω => by
+      rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
+        ← ENNReal.ofReal_add (by positivity) (by positivity)]
+      exact ENNReal.ofReal_le_ofReal (sq_add_le_weighted_two hw)
+    have hmf2 : Measurable fun ω => ENNReal.ofReal (1 + w) * ENNReal.ofReal ((f ω) ^ 2) :=
+      measurable_const.mul (ENNReal.measurable_ofReal.comp (hf_m.pow_const 2))
+    calc ∫⁻ ω, ENNReal.ofReal ((f ω + g ω) ^ 2) ∂μ
+        ≤ ∫⁻ ω, (ENNReal.ofReal (1 + w) * ENNReal.ofReal ((f ω) ^ 2)
+            + ENNReal.ofReal (1 + 1 / w) * ENNReal.ofReal ((g ω) ^ 2)) ∂μ := lintegral_mono hpt
+      _ = ENNReal.ofReal (1 + w) * (∫⁻ ω, ENNReal.ofReal ((f ω) ^ 2) ∂μ)
+            + ENNReal.ofReal (1 + 1 / w) * (∫⁻ ω, ENNReal.ofReal ((g ω) ^ 2) ∂μ) := by
+            rw [lintegral_add_left hmf2, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+              lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+      _ ≤ ENNReal.ofReal (1 + w) * ENNReal.ofReal A
+            + ENNReal.ofReal (1 + 1 / w) * ENNReal.ofReal B :=
+            add_le_add (mul_le_mul_of_nonneg_left hf zero_le) (mul_le_mul_of_nonneg_left hg zero_le)
+      _ = ENNReal.ofReal ((1 + w) * A + (1 + 1 / w) * B) := by
+            rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
+              ← ENNReal.ofReal_add (by positivity) (by positivity)]
+  by_cases hA0 : A = 0
+  · subst hA0; simp only [Real.sqrt_zero, zero_add, Real.sq_sqrt hB]
+    refine ofReal_le_of_forall_pos hB fun ε hε => ?_
+    by_cases hB0 : B = 0
+    · subst hB0
+      have h1 := hweight 1 zero_lt_one
+      simpa using h1.trans (ENNReal.ofReal_le_ofReal (by linarith))
+    · have hB_pos : 0 < B := lt_of_le_of_ne hB (Ne.symm hB0)
+      have hw : 0 < B / ε := div_pos hB_pos hε
+      refine (hweight (B / ε) hw).trans (ENNReal.ofReal_le_ofReal ?_)
+      have heq : (1 + B / ε) * 0 + (1 + 1 / (B / ε)) * B = B + ε := by
+        field_simp [hB_pos.ne', hε.ne']; ring
+      linarith
+  · by_cases hB0 : B = 0
+    · subst hB0; simp only [Real.sqrt_zero, add_zero, Real.sq_sqrt hA]
+      have hA_pos : 0 < A := lt_of_le_of_ne hA (Ne.symm hA0)
+      refine ofReal_le_of_forall_pos hA fun ε hε => ?_
+      have hw : 0 < ε / A := div_pos hε hA_pos
+      refine (hweight (ε / A) hw).trans (ENNReal.ofReal_le_ofReal ?_)
+      have heq : (1 + ε / A) * A + (1 + 1 / (ε / A)) * 0 = A + ε := by
+        field_simp [hA_pos.ne']; ring
+      linarith
+    · have hA_pos : 0 < A := lt_of_le_of_ne hA (Ne.symm hA0)
+      have hB_pos : 0 < B := lt_of_le_of_ne hB (Ne.symm hB0)
+      set w : ℝ := Real.sqrt B / Real.sqrt A
+      have hsqA : 0 < Real.sqrt A := Real.sqrt_pos.mpr hA_pos
+      have hsqB : 0 < Real.sqrt B := Real.sqrt_pos.mpr hB_pos
+      have hw : 0 < w := div_pos hsqB hsqA
+      refine (hweight w hw).trans (ENNReal.ofReal_le_ofReal ?_)
+      have h1 : w * A = Real.sqrt A * Real.sqrt B := by
+        dsimp only [w]
+        calc (Real.sqrt B / Real.sqrt A) * A
+            = (Real.sqrt B / Real.sqrt A) * (Real.sqrt A * Real.sqrt A) := by
+                rw [Real.mul_self_sqrt hA]
+          _ = Real.sqrt A * Real.sqrt B := by field_simp [hsqA.ne']
+      have h2 : (1 / w) * B = Real.sqrt A * Real.sqrt B := by
+        dsimp only [w]
+        calc (1 / (Real.sqrt B / Real.sqrt A)) * B
+            = (Real.sqrt A / Real.sqrt B) * (Real.sqrt B * Real.sqrt B) := by
+                rw [one_div_div, Real.mul_self_sqrt hB]
+          _ = Real.sqrt A * Real.sqrt B := by field_simp [hsqB.ne']
+      have h3 : (Real.sqrt A + Real.sqrt B) ^ 2 = A + 2 * (Real.sqrt A * Real.sqrt B) + B := by
+        calc (Real.sqrt A + Real.sqrt B) ^ 2
+            = Real.sqrt A ^ 2 + 2 * (Real.sqrt A * Real.sqrt B) + Real.sqrt B ^ 2 := by ring
+          _ = A + 2 * (Real.sqrt A * Real.sqrt B) + B := by rw [Real.sq_sqrt hA, Real.sq_sqrt hB]
+      linarith
+
 section PopulationScores
 
 set_option linter.concreteInstances false

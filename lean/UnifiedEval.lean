@@ -5264,17 +5264,25 @@ private def printTimestampBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKn
   IO.println (s!"{label} pause sign second moment cap {fmtF (pauseSignSq : Float) 9} " ++
     s!"device factor {fmtF device 11} weighted peak {fmtF peak 9} " ++
     s!"weighted work {fmtF avg 9} weighted duration (s) {fmtF weighted 9}")
-  let window (name : String) (t : TimestampTerms Float) : IO Unit := do
+  let slope : Float := wanderPairSq
+  unless slope > 0 && slope.isFinite do
+    throw (IO.userError "Wander bound is outside the positive Float range")
+  IO.println (s!"{label} wander slope RMS caps (ppm/s) short {fmtF (1e6 * wanderBandRms WorldPrior.shortBand) 9} " ++
+    s!"long {fmtF (1e6 * wanderBandRms WorldPrior.longBand) 9} pair {fmtF (1e6 * slope.sqrt) 9}")
+  let window (name : String) (t : TimestampTerms Float) (full : Float) : IO Unit := do
+    unless full.isFinite && full > 0 do
+      throw (IO.userError s!"{name} full-window moment is outside the positive Float range")
     unless t.rms.isFinite && t.quantization > 0 && t.noise > 0 && t.bias > 0 && t.pause > 0 &&
         (t.clock > 0 || (h == 0 && t.clock == 0)) do
       throw (IO.userError s!"{name} timestamp envelope is outside the Float range")
     let ms (x : Float) := fmtF (1e3*x) 7
     IO.println (s!"{label} {name} clean RMS caps (ms) quantization {ms t.quantization} " ++
       s!"noise {ms t.noise} pause {ms t.pause} bias {ms t.bias} clock {ms t.clock} sum {ms t.rms}")
-  window "capture" (captureTimestampTerms cfg kn)
+    IO.println s!"{label} {name} full-window read RMS cap (ms) including outliers {ms full.sqrt}"
+  window "capture" (captureTimestampTerms cfg kn) (captureReadSq cfg kn)
   emit "capture" (capturePauseSpans cfg kn)
   for r in List.finRange R do
-    window s!"playback {r.val}" (playbackTimestampTerms cfg kn r)
+    window s!"playback {r.val}" (playbackTimestampTerms cfg kn r) (playbackReadSq cfg kn r)
     emit s!"playback {r.val}" (playbackPauseSpans cfg kn r)
 
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
@@ -6332,6 +6340,19 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       drift largeSkew 1 > d && drift largeWander 1 > d &&
       close (drift {largeWander with skew := {law.skew with median := 2*law.skew.median}} 1) (2*d) do
     throw (IO.userError "Clock RMS did not follow the skew, wander and interval inputs")
+  let slope (pop : WorldPrior Float) :=
+    let _p : WorldPrior Float := pop
+    (wanderPairSq : Float)
+  let slowShort := {law with shortBand := {law.shortBand with median := 2*law.shortBand.median}}
+  let slowLong := {law with longBand := {law.longBand with median := 2*law.longBand.median}}
+  unless close (slope largeWander) (4*slope law) &&
+      slope slowShort < slope law && slope slowLong < slope law &&
+      close (slope {slowShort with longBand := slowLong.longBand}) (slope law / 4) &&
+      close (slope {law with shortBand := law.longBand, longBand := law.shortBand}) (slope law) do
+    throw (IO.userError "Wander slope must use both time distributions and the amplitude law")
+  let sample : TimestampTerms Float := ⟨1,0,0,0,0⟩
+  unless close (sample.fullWindowSq 2 (1/4)) 2 && close (sample.fullWindowSq 2 0) 1 do
+    throw (IO.userError "Full-window cap must charge outliers in the second moment")
   -- With unit loadings and peak logit −2, order two uses η = 1/2.
   -- In three reports there are three pairs that can spoil the median.
   for gain in [(-1 : Float), 1] do

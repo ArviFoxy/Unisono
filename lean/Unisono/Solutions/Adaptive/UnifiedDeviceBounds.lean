@@ -1,9 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedClockBounds
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -16,6 +13,9 @@ open Unisono.Solutions.Adaptive
 variable {H : Type} {R : ℕ}
 
 section OscillatorLinearization
+
+set_option linter.concreteInstances false
+variable [WorldPrior ℝ]
 
 /-- Own-oscillator wander Lipschitz rate of audio device `x` given `θ`. -/
 def ownDevWanderLip (θ : HyperPaths H R) (x : Option (Fin R)) : ℝ :=

@@ -118,6 +118,8 @@ oscillator with its host's using a sigmoid of a normal draw scaled by
 `deviceCouplingWidth`. The [timestamp calculation](theorems.md#combined-timestamp-window)
 allows the full range of this blend. It uses the amplitude distributions
 to bound drift over the report window, regardless of the band time scales.
+The [roughness bound](theorems.md#wander-and-playback-roughness) uses both
+time distributions because the rate of change depends on them.
 
 Each device draws its report correlation time from `reportTime` and
 its hardware grid step from `quantization`. A host switch redraws the

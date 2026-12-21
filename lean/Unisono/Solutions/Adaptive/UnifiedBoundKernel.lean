@@ -567,6 +567,20 @@ def oscillatorEnvelopeSq : K :=
   let wander := wanderAmpK prior.wander.logSd
   squared (sAdd (sAdd skew wander) wander)
 
+/-- RMS of the Lipschitz bound 2A/T on one bounded wander band. The
+amplitude and time scale have independent normal marks. -/
+def wanderBandRms (duration : Unisono.Spec.Scale K) : K :=
+  let a := prior.wander
+  let center := sSub (sLog a.median) (sLog duration.median)
+  let variance := sAdd (squared a.logSd) (squared duration.logSd)
+  sMul (sQ 2 1) (sExp (sAdd center variance))
+
+/-- Each endpoint has host and device oscillators. The sum of their
+four RMS envelopes allows for endpoints that share a clock. -/
+def wanderPairSq : K :=
+  let bands := sAdd (wanderBandRms prior.shortBand) (wanderBandRms prior.longBand)
+  squared (sMul (sQ 4 1) bands)
+
 /-- Host plus device drift over a nominal interval. A device can follow
 its own oscillator or the host, so its squared envelope costs at most
 the sum of the two second moments. -/
@@ -594,6 +608,11 @@ def timestampTerms (reports driftBlocks : Nat) (block biasWidth : K)
 
 def TimestampTerms.rms (t : TimestampTerms K) : K :=
   sAdd (sAdd (sAdd (sAdd t.quantization t.noise) t.pause) t.bias) t.clock
+
+/-- Second moment after filling the window. The deterministic clamp
+bounds the error on a corrupted majority, even if all reports fail. -/
+def TimestampTerms.fullWindowSq (t : TimestampTerms K) (clamp risk : K) : K :=
+  sAdd (squared t.rms) (sMul (squared clamp) risk)
 
 /-- One release has two possible endpoint scores. Integrate the link
 and channel drivers at their respective random times. Drop and MAC
