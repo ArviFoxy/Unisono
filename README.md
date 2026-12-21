@@ -82,7 +82,8 @@ The long-run service charge still needs a tight numerical bound.
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. A packet or callback
 between mesh points sees a [conditional Gaussian draw](docs/unified-world-audit.md#gaussian-values-between-mesh-points)
-from the same path as earlier queries. The Lean specification
+from the same path as earlier queries. The [queue sampler](docs/unified-world-audit.md#queue-arrivals)
+reads this path at each candidate arrival time. The Lean specification
 and controller accept arbitrary finite deployments. After setting up the
 [build tools](#checking), run a short reproducible replay with
 

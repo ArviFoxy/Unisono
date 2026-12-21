@@ -4,6 +4,7 @@ public import Unisono.Bellman.Timing
 public import Unisono.Solutions.Adaptive.UnifiedTightRevisions
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncCoxTail
 public import Unisono.Spec.Models.UnifiedWorldGauge
+public import Unisono.Spec.Processes.CoxBridge
 public import Unisono.Spec.Processes.OUBridge
 
 /-! The UnifiedWorld specification, coded controller, and cost comparisons. -/

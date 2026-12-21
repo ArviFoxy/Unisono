@@ -78,6 +78,14 @@ private def embedsScale (decl : Name) (e : Expr) : Bool :=
       e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.AlgScalar.ofFrac)
   else false
 
+-- The two sampling kernels need only zero, one and scalar operations.
+-- Check the entire modules, including private functions and helpers.
+private def samplingLiteral (e : Expr) : Bool :=
+  physicalLiteral e || e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.sQ ||
+    e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.AlgScalar.ofFrac ||
+    e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.AlgScalar.ofInt ||
+    e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.AlgScalar.ofNat
+
 set_option maxHeartbeats 0 in
 run_cmd do
   let env ← getEnv
@@ -160,6 +168,14 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.UnifiedOptimalWithin,
     ``Unisono.Spec.UnifiedWorld.PathSample.channelStorm,
     ``Unisono.Spec.UnifiedWorld.PathSample.targetLatencyAt,
+    ``Unisono.Spec.Processes.Cox.host_pause_rates,
+    ``Unisono.Spec.Processes.Cox.host_storm_rates,
+    ``Unisono.Spec.Processes.Cox.link_pause_rates,
+    ``Unisono.Spec.Processes.Cox.outage_rates,
+    ``Unisono.Spec.Processes.Cox.burst_loss_rates,
+    ``Unisono.Spec.Processes.Cox.channel_storm_rates,
+    ``Unisono.Spec.Processes.Cox.stall_rates,
+    ``Unisono.Spec.Processes.Cox.bias_rates,
     ``Unisono.Spec.UnifiedWorld.hostPauseRate_props,
     ``Unisono.Spec.UnifiedWorld.hostStormRate_props,
     ``Unisono.Spec.UnifiedWorld.linkPauseRate_props,
@@ -656,6 +672,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Spec.Processes.Cox.marked_rates,
     ``Unisono.Spec.Processes.OU.transition_law,
     ``Unisono.Spec.Processes.OU.midpoint_law,
     ``Unisono.Solutions.Tight.Bellman.centralMarkMass_le,
@@ -701,11 +718,13 @@ run_cmd do
           if buildsPopulation info.type ||
               (match info with | .defnInfo d => buildsPopulation d.value | _ => false) then
             throwError "{mod} declaration {decl} constructs a population. Pass WorldPrior as an input."
-      if mod == `Unisono.Spec.Models.UnifiedWorld || mod == `Unisono.Spec.Models.UnifiedWorldKernel ||
+      let sampler := mod == `Unisono.Spec.Processes.CoxKernel || mod == `Unisono.Spec.Processes.OUKernel
+      if sampler || mod == `Unisono.Spec.Models.UnifiedWorld || mod == `Unisono.Spec.Models.UnifiedWorldKernel ||
           mod == `Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel ||
           mod == `Unisono.Bellman.Kernel then
         if let some (.defnInfo info) := env.find? decl then
-          if let some literal := info.value.find? (embedsScale decl) then
+          let banned := if sampler then samplingLiteral else embedsScale decl
+          if let some literal := info.value.find? banned then
             throwError "{decl} embeds {literal}. Supply physical scales through WorldPrior."
       for ax in ← collectAxioms decl do
         unless #[``propext, ``Quot.sound, ``Classical.choice].contains ax do

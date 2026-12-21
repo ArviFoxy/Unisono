@@ -97,11 +97,10 @@ now uses the same sender reference as the simulator.
 ## Evaluation and proofs
 
 The [native evaluator](../lean/UnifiedEval.lean) integrates each redraw
-rate between successive switches. For queues it splits the mesh at every
-switch and holds only the continuous modulation fixed within each piece.
-It retains the unused exponential draw in units of integrated intensity.
-Consequently a short regime inside one mesh interval can generate work.
-Finite history, clock integration, sampling and floating-point error remain.
+rate between successive switches. It carries the unused part of each
+exponential draw across the switch in units of integrated intensity.
+A short regime inside one mesh interval can generate work. Finite
+history, clock integration, sampling and floating-point error remain.
 
 ### Gaussian values between mesh points
 
@@ -124,8 +123,7 @@ where Z is a fresh standard normal. The evaluator bisects the interval
 until it reaches the requested binary fraction. It assigns a seed to
 each midpoint by process, cell and branch, so a repeated query
 returns the same value regardless of the order of packet arrivals.
-Changing the mesh changes the sampled realization. The queue integrator
-still holds continuous modulation fixed between its integration cuts.
+Changing the mesh changes the sampled realization.
 
 The [conditional laws](../lean/Unisono/Spec/Processes/OUBridge.lean)
 hold for every positive correlation time and interval length. Lean
@@ -136,6 +134,39 @@ single-step laws in real arithmetic. The pseudorandom generator and
 floating-point recursion remain numerical approximations. Run
 `unified-eval --self-test` to check the second moment at the midpoint
 and the covariance with other values inside and outside the cell.
+
+### Queue arrivals
+
+Freezing a queue's load at the start of a mesh interval can miss a
+disturbance that starts and ends inside it. The [queue sampler](../lean/Unisono/Spec/Processes/CoxKernel.lean)
+uses Poisson thinning. Let `C` be the supplied load cap, `w` the
+mixture weight and `d₁`, `d₂` the two duration means drawn for this
+regime. With `D = w d₁ + (1 − w) d₂`, propose events at rate `C / D`.
+At each candidate time `t`, read the instantaneous load `ρ(t)` from
+the same Gaussian path used elsewhere in the world. A fresh uniform
+mark `u` selects an action.
+
+| Mark | Effect on the queue |
+|---|---|
+| `u < w ρ(t) / C` | Add exponential work with mean `d₁` |
+| `w ρ(t) / C ≤ u < ρ(t) / C` | Add exponential work with mean `d₂` |
+| `ρ(t) / C ≤ u` | Discard the proposal |
+
+MAC stalls and device bias episodes have constant load within a regime.
+They use that load as the proposal cap and accept every event. A regime
+switch changes the proposal rate while outstanding work continues to drain.
+The six modulated queues can take more computation when the supplied cap
+is large relative to the typical load.
+
+The [Lean rate identities](../lean/Unisono/Spec/Processes/CoxBridge.lean)
+integrate the selection rule under the uniform law. Substituting the two
+resulting rates in the existing Cox construction recovers each of the
+eight queues. This checks the intensities in real arithmetic. The full
+law of the native event sequence remains unproved. The native self-test
+checks arrivals and work for a pulse with known integrated intensity,
+including equality of the events on two meshes with the same load path.
+
+### Forecasts and population bounds
 
 The sender uses the population means of the two host intensities, one
 link intensity and the shared channel intensity for a remote path.
