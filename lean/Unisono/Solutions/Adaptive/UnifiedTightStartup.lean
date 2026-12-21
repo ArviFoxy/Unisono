@@ -1,14 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 
-public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
+public import Unisono.Solutions.Adaptive.UnifiedTightClockCorrection
+public import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
 public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 A negative initial target can only occur near capture zero. Even a reference
@@ -36,6 +34,8 @@ open Unisono.Solutions.Adaptive.Unified (unifiedWorld_capture_zero unifiedWorld_
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 private theorem startupFrac (z : ℤ) (d : ℕ) : (sQ z d : ℝ) = (z : ℝ) / (d : ℝ) := rfl
 
 section Clock
@@ -53,54 +53,6 @@ theorem startupDeviceError_real :
   rw [maxClockLogRateK_eq, hd]
   rw [show (sQ 2 1 : ℝ) = 2 by norm_num [startupFrac]]
   rfl
-
-private theorem startupDriftSpan_real :
-    startupDriftSpan (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r =
-      (9 / 4) * kn.syncWin + (tightParamsOfDeployment dep la c kn).fenceAge +
-        tightSyncAgeCap dep la c r kn := by
-  unfold startupDriftSpan tightSyncAgeCap
-  rw [maxClockLogRateK_eq]
-  norm_num [startupFrac]
-  rfl
-
-variable [DecidableEq H]
-
-private theorem startupClockError_remote (hr : dep.host r ≠ dep.sender) :
-    let tp := tightParamsOfDeployment dep la c kn
-    startupClockError (AlgConfig.ofDeployment dep) tp r =
-      (tightOutDevErrCap dep r kn +
-        ((1/2 * syncBaseRttGate dep la c kn + tp.syncBudget + 1/8 * tp.syncErrGate) +
-          tightSkewSlope * max 0 (9/4 * kn.syncWin + tp.fenceAge + tightSyncAgeCap dep la c r kn))) /
-        (1 - 1/1000) := by
-  dsimp only [startupClockError]
-  rw [ite_eq_right (show (AlgConfig.ofDeployment dep).host r ≠ (AlgConfig.ofDeployment dep).sender from hr),
-    startupDeviceError_real, startupDriftSpan_real, maxClockLogRateK_eq, maxRelSkewK_real]
-  have hl : (tightParamsOfDeployment dep la c kn).knobs.maxReplyLag = kn.maxReplyLag := rfl
-  rw [hl, baseRttCeiling_real]
-  rw [show (sQ 2 1 : ℝ) = 2 by norm_num [startupFrac],
-      show (sQ 1 2 : ℝ) = 1/2 by norm_num [startupFrac],
-      show (sQ 1 8 : ℝ) = 1/8 by norm_num [startupFrac]]
-  rfl
-
-private theorem startupOffset {a b t g u : ℝ} (ha : 0 < a) (ha' : a < 1)
-    (hb : 0 < b) (hg : b ≤ g) (ht : 0 ≤ t) (hu : t ≤ 2 * u) :
-    |(a - 1/2) * b| + max 0 (t - Real.exp (-maxClockLogRate) * b) / 2 ≤ 1/2 * g + u := by
-  rw [abs_mul, abs_of_pos hb]
-  exact add_le_add (mul_le_mul (abs_le.mpr ⟨by linarith only [ha], by linarith only [ha']⟩)
-    hg hb.le (by norm_num))
-    ((div_le_iff₀ (by norm_num : (0:ℝ) < 2)).mpr
-      ((max_le ht (sub_le_self _ (mul_nonneg (Real.exp_pos _).le hb.le))).trans
-        (by linarith only [hu])))
-
-private theorem startupRatio {s dev slope off e d a : ℝ}
-    (hs : |s| ≤ 1/1000) (he : e = (dev + slope + off) / (1 + s))
-    (hd : |dev| ≤ d) (ha : |slope + off| ≤ a) : -e ≤ (d+a) / (1 - 1/1000) := by
-  have hden : 1 - 1/1000 ≤ 1 + s := by linarith only [(abs_le.mp hs).1]
-  have hp : (0:ℝ) < 1 - 1/1000 := by norm_num
-  refine (neg_le_abs e).trans ?_
-  rw [he, abs_div, abs_of_pos (hp.trans_le hden), add_assoc]
-  exact div_le_div₀ (add_nonneg ((abs_nonneg _).trans hd) ((abs_nonneg _).trans ha))
-    ((abs_add_le _ _).trans (add_le_add hd ha)) hp hden
 
 end Clock
 
@@ -129,7 +81,7 @@ private theorem startupFence (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) 
         refine ⟨t1, t3, t4, info, rfl, rfl, of_decide_eq_true h1,
           of_decide_eq_true h2, abs_sub_le_iff.mpr ⟨of_decide_eq_true h4, of_decide_eq_true h5⟩⟩
 
-private theorem startupClock (dep : Deployment H R) (la : ℕ+) (c : Weights)
+private theorem startupClock [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
     {b n k : ℕ} (hm : k ∈ ((unifiedWorld dep p).speaker r).block b)
     (hn : ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).askedNext r = b)
@@ -146,33 +98,22 @@ private theorem startupClock (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (w.clock dep.sender).read ((w.speaker r).out k) - (sp.1 + sp.2 * (k * (1 / dep.rate))) ≤
       startupClockError cfg tp r := by
   intro w cfg tp h st now orig sp hfresh hfen
-  by_cases hr : dep.host r = dep.sender
-  · have he := unifiedTightSolution_outEst_err_det dep la c hk p r hn hm ht
-    have hl : h = cfg.sender := hr
-    dsimp only [sp, stepAskedSyncPair, startupClockError]
-    rw [ite_eq_left hl, ite_eq_left (show cfg.host r = cfg.sender from hr)]
-    change (w.clock dep.sender).read _ - (orig + 1 * _) ≤ _
-    rw [one_mul, startupDeviceError_real, ← hr, ← neg_sub]
-    exact (neg_le_abs _).trans he
-  have hf := startupFence cfg tp h st now hr hfen
-  obtain ⟨s, dev, slope, off, rtt, hs, he, hd, _, ht0, hbudget, _, hcomb⟩ :=
-    unifiedTightSolution_fenced_syncedOut_err_det dep la c hk p r hr hm hn ht hfresh hf
-  obtain ⟨_, _, _, info, _, hsy, _⟩ := hf
-  have hready : info.ready = true := by
-    unfold syncIsFresh at hfresh
-    rw [ite_eq_right (show h ≠ cfg.sender from hr), hsy] at hfresh
-    simp only [Bool.and_eq_true] at hfresh
-    exact hfresh.1.1
-  have hb := (tightRttFloorInv_run dep la c kn p la n).remote_sync_rtt h info hr hsy hready
-  have hg := ((tightInGate_iff_rtt dep la c kn r p.1).mp (.inr hb)).resolve_left hr
-  have hoff := startupOffset (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender h)
-    (PathSample.baseSplit_lt_one ..) (baseRtt_pos_sc ..) hg ht0 hbudget
-  rw [startupClockError_remote dep la c kn r hr, ← neg_sub]
-  apply startupRatio (hs.trans (tightParams_syncSlopeCap_le_maxRelSkew dep la c kn)) he hd
-  refine hcomb.trans (add_le_add (add_le_add hoff ?_) ?_)
-  · exact le_of_eq (by change tp.syncErrGate / 8 = 1/8 * tp.syncErrGate; ring)
-  · exact (mul_le_mul_of_nonneg_left (le_max_right _ _) (hostPairClockRate_nonneg dep p h)).trans
-      (mul_le_mul_of_nonneg_right (hostPairClockRate_le_tightSkewSlope dep p h) (le_max_left _ _))
+  let q := clockTerms cfg tp r
+  let raw := orig + k * (1 / dep.rate)
+  let out := (w.speaker r).out k
+  let e := sp.1 + sp.2 * (k * (1 / dep.rate))
+  have hclock := fencedClockError_le dep la c r hk p hm hn ht hfresh
+    (fun hr => startupFence cfg tp h st now hr hfen)
+  have hdev := unifiedTightSolution_outEst_err_det dep la c hk p r hn hm ht
+  obtain ⟨_, hrate, hread⟩ := clockTerms_nonneg dep la c r hk
+  have hrate' := mul_le_mul_of_nonneg_left (hostPairClockRate_le_tightSkewSlope dep p h) hrate
+  have hread' := mul_le_mul_of_nonneg_left hdev hread
+  unfold startupClockError
+  rw [startupDeviceError_real, maxClockLogRateK_eq,
+    show (sQ 2 1 : ℝ) = 2 by norm_num [startupFrac]]
+  change (w.clock dep.sender).read out - e ≤
+    q.network + q.slope + q.driftArm * tightSkewSlope + (q.readFactor + 1) * tightOutDevErrCap dep r kn
+  linarith only [(abs_le.mp hclock).1, (abs_le.mp hdev).1, hrate', hread']
 
 private theorem negativeInitialTarget {u : ℝ} {ctrl : Playout ℝ} {target : ℝ} {last : Option (ℕ × ℝ)} {k : ℕ}
     {cache delivered guard : ℝ → Bool}
@@ -204,7 +145,7 @@ private theorem beforeMaxLat (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
   · exact aux (assocGet st.prevLevels r s0) ht
   · exact aux (assocGet st.levels r s0) ht
 
-private theorem startupGeometry (dep : Deployment H R) (p : UnifiedSpace H R)
+private theorem startupGeometry [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {ref bc : ℕ} {read out est err lat : ℝ}
     (ha : (unifiedWorld dep p).source.handed bc ≤ out)
     (hr : read ≤ ((unifiedWorld dep p).clock dep.sender).read ((unifiedWorld dep p).source.handed bc))
@@ -225,7 +166,7 @@ variable [Fintype H]
 
 /-- The controller's startup branch is impossible from this time onward.
 This holds on every path, including paths on which the speaker stays mute. -/
-theorem outputCheck_startup_before (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem outputCheck_startup_before [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
     (hs : outputCheck dep la c hk p r k = .fresh (some .startup)) :
     ((unifiedWorld dep p).speaker r).out k <
@@ -277,6 +218,7 @@ theorem outputCheck_startup_before (dep : Deployment H R) (la : ℕ+) (c : Weigh
         exact startupGeometry dep p (ha.trans (htime.le.trans ht.le)) hr hb herr htg
 
 section StartupRate
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn)
 
@@ -304,9 +246,8 @@ theorem startupOutputs_le (T : Time) (p : UnifiedSpace H R) :
     · simp [startupAt, hs]
   · exact zero_le
 
-set_option linter.concreteInstances false in
 omit [Fintype H] in
-private theorem measurable_beforeOutput [pop : WorldPrior ℝ] [TimingSupport pop] (r : Fin R) (t : Time) :
+private theorem measurable_beforeOutput (r : Fin R) (t : Time) :
     Measurable fun p : UnifiedSpace H R => ∑' k,
       if ((unifiedWorld dep p).speaker r).out k < t then (1 : ℝ≥0∞) else 0 :=
   Measurable.tsum fun k => Measurable.ite
@@ -318,9 +259,8 @@ theorem measurable_startupAllowance (kn : TightKnobs ℝ) :
     Measurable (startupAllowance dep la c kn) :=
   measurable_const.mul (Finset.measurable_sum _ fun r _ => measurable_beforeOutput dep r _)
 
-set_option linter.concreteInstances false in
 omit [Fintype H] in
-private theorem beforeOutput_finite [pop : WorldPrior ℝ] [TimingSupport pop] (r : Fin R) (t : Time) :
+private theorem beforeOutput_finite (r : Fin R) (t : Time) :
     (∫⁻ p : UnifiedSpace H R, ∑' k,
       if ((unifiedWorld dep p).speaker r).out k < t then (1 : ℝ≥0∞) else 0 ∂unifiedMeasure) ≠ ⊤ := by
   let N := ⌈t⌉₊
@@ -520,6 +460,7 @@ private theorem count_span (f : ℕ → ℝ≥0∞) (span : ℝ) (h1 : ∀ k, f 
   · push Not at hex
     simp only [hex, tsum_zero, zero_le]
 
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn)
 

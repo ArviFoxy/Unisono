@@ -4,9 +4,6 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 public import Unisono.Solutions.Adaptive.UnifiedTightEpoch
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Closed Half-Window Sync Coverage Invariant (`UnifiedTightSyncWin`)
@@ -14,7 +11,7 @@ open scoped Unisono.Spec.ProofPrior
 The coverage invariant connects the sync gate to probe liveness and full-prior network bounds.
 
 - `syncBaseRttGate`: tight single-pong `baseRtt` ceiling implied by `minRtt ≤ 2 * tp.syncBudget`.
-- `goodHalfWin_off_err_le_sumFB`: separates `hw.minF` and `hw.minB` inside `GoodHalfWin` so
+- `edgeOff_le_of_active_sumFB`: separates `hw.minF` and `hw.minB` inside `GoodHalfWin` so
   forward and backward delays minimize independently across a closed half-window.
 - `TightSyncWinInv` & `tightSyncWinInv_run`: inductive run invariant proving that every ready
   `AlgEdgeEst` / `AlgSyncInfo` satisfies BOTH `baseRtt ≤ syncBaseRttGate` AND the exact
@@ -41,6 +38,8 @@ open Unisono.Spec.Processes
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 /-! ## Section 1: Single-Pong `baseRtt` Ceiling & Closed Half-Window Coverage Invariant -/
 
 section SinglePongBaseRttAndWindowCov
@@ -65,6 +64,8 @@ theorem syncBaseRttGate_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weigh
     sub_nonneg.mpr (Real.one_le_exp (by unfold maxClockLogRate; norm_num))
   have h3 : 0 ≤ knobs.maxReplyLag := hk.maxReplyLag_pos.le
   exact mul_pos (Real.exp_pos _) (by nlinarith)
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 /-- **Single-pong `baseRtt` lower bound on `rtt` (`singlePong_baseRtt_le`):**
 for any causally valid 4-timestamp pong `(s₁, a₂, s₃, a₄)` with `rh s₃ - rh a₂ ≤ maxReplyLag`,
@@ -133,73 +134,7 @@ theorem singlePong_baseRtt_le (dep : Deployment H R) (p : UnifiedSpace H R)
   have hrew : (rh a₂ - rs s₁) + (rs a₄ - rh s₃) = (rs a₄ - rs s₁) - (rh s₃ - rh a₂) := by ring
   rw [hrew]; linarith
 
-/-- **Separate `minF + minB` offset-error bound on any `GoodHalfWin`
-(`goodHalfWin_off_err_le_sumFB`):** sharpens `goodHalfWin_off_err_le` by keeping
-`max 0 (hw.minF + hw.minB - exp (-κ) * baseRtt) / 2` instead of coarsening to `hw.minRtt`. -/
-theorem goodHalfWin_off_err_le_sumFB (dep : Deployment H R) (p : UnifiedSpace H R)
-    (knobs : TightKnobs ℝ) (peer : H) {hw : HalfSyncWin ℝ}
-    (hg : GoodHalfWin dep p knobs peer hw) (hobs : hw.hasObs = true) :
-    let rs := ((unifiedWorld dep p).clock dep.sender).read
-    let rh := ((unifiedWorld dep p).clock peer).read
-    let sp := PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
-    let bRtt := PathSample.baseRtt (extractHyper p.1) dep.sender peer
-    ∃ s₁ a₄ : Time,
-      rs s₁ = hw.tMinF ∧ rs a₄ = hw.tMinB
-      ∧ |(hw.minF - hw.minB) / 2 - ((rh s₁ - rs s₁) + (rh a₄ - rs a₄)) / 2|
-          ≤ |(sp - 1 / 2) * bRtt|
-            + max 0 (hw.minF + hw.minB - Real.exp (-maxClockLogRate) * bRtt) / 2
-            + (1 / 2) * hostPairClockRate dep p peer * |hw.tMinF - hw.tMinB| := by
-  intro rs rh sp bRtt
-  obtain ⟨_, _, _, ⟨s₁, a₂, h12, ht1, hminF⟩, ⟨s₃, a₄, h34, ht4, hminB⟩⟩ := hg hobs
-  refine ⟨s₁, a₄, ht1, ht4, ?_⟩
-  set DF := rh a₂ - rh s₁
-  set DB := rh a₄ - rh s₃
-  have hb_pos : 0 < bRtt := baseRtt_pos_sc (extractHyper p.1) dep.sender peer
-  have hsp_pos : 0 < sp := PathSample.baseSplit_pos _ _ dep.sender peer
-  have hsp_lt1 : sp < 1 := PathSample.baseSplit_lt_one _ _ dep.sender peer
-  have hsp_sym : PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender = 1 - sp := by
-    have h := baseSplit_add_symm_sc (extractHyper p.1) (extractDyn p.2) dep.sender peer; linarith
-  have hbr_sym : PathSample.baseRtt (extractHyper p.1) peer dep.sender = bRtt :=
-    baseRtt_symm_sc (extractHyper p.1) peer dep.sender
-  have hs12 : s₁ ≤ a₂ := by nlinarith
-  have hs34 : s₃ ≤ a₄ := by rw [hsp_sym, hbr_sym] at h34; nlinarith
-  set eM : ℝ := Real.exp (-maxClockLogRate)
-  have hDF_ge : eM * (sp * bRtt) ≤ DF :=
-    (mul_le_mul_of_nonneg_left (by linarith) (Real.exp_pos _).le).trans
-      (unifiedWorld_clock_sub_bounds dep p peer hs12).1
-  have hDB_ge : eM * ((1 - sp) * bRtt) ≤ DB := by
-    rw [hsp_sym, hbr_sym] at h34
-    exact (mul_le_mul_of_nonneg_left (by linarith) (Real.exp_pos _).le).trans
-      (unifiedWorld_clock_sub_bounds dep p peer hs34).1
-  set dF : ℝ := DF - eM * (sp * bRtt)
-  set dB : ℝ := DB - eM * ((1 - sp) * bRtt)
-  have hdF : 0 ≤ dF := sub_nonneg.mpr hDF_ge
-  have hdB : 0 ≤ dB := sub_nonneg.mpr hDB_ge
-  have hF_eq : hw.minF = (rh s₁ - rs s₁) + DF := by dsimp only [DF]; linarith
-  have hB_eq : hw.minB = -(rh a₄ - rs a₄) + DB := by dsimp only [DB]; linarith
-  have hdiff_eq : (hw.minF - hw.minB) / 2 - ((rh s₁ - rs s₁) + (rh a₄ - rs a₄)) / 2
-      = eM * ((sp - 1 / 2) * bRtt) + (dF - dB) / 2 := by dsimp only [dF, dB]; linarith
-  have hsum_eq : dF + dB = hw.minF + hw.minB - eM * bRtt
-      - ((rh s₁ - rs s₁) - (rh a₄ - rs a₄)) := by dsimp only [dF, dB]; linarith
-  have hskew' : |(rh s₁ - rs s₁) - (rh a₄ - rs a₄)|
-      ≤ hostPairClockRate dep p peer * |hw.tMinF - hw.tMinB| := by
-    simpa [rs, rh, ht1, ht4] using unifiedWorld_clockOffset_sub_abs_le_pair dep p peer a₄ s₁
-  have heM_le1 : eM ≤ 1 := Real.exp_le_one_iff.mpr (by unfold maxClockLogRate; norm_num)
-  have htri : |eM * ((sp - 1 / 2) * bRtt) + (dF - dB) / 2|
-      ≤ eM * |(sp - 1 / 2) * bRtt| + |dF - dB| / 2 := by
-    have h1 := abs_add_le (eM * ((sp - 1 / 2) * bRtt)) ((dF - dB) / 2)
-    rw [abs_mul, abs_of_pos (Real.exp_pos _), abs_div, abs_of_pos (by norm_num : (0 : ℝ) < 2)] at h1
-    exact h1
-  have hdFB : |dF - dB| ≤ dF + dB := by rw [abs_le]; constructor <;> linarith
-  have h1 : dF + dB ≤ max 0 (hw.minF + hw.minB - eM * bRtt)
-      + |(rh s₁ - rs s₁) - (rh a₄ - rs a₄)| := by
-    have hlo := (abs_le.mp (le_refl |(rh s₁ - rs s₁) - (rh a₄ - rs a₄)|)).1
-    have hmax := le_max_right (0 : ℝ) (hw.minF + hw.minB - eM * bRtt)
-    linarith
-  have hasym : eM * |(sp - 1 / 2) * bRtt| ≤ |(sp - 1 / 2) * bRtt| :=
-    mul_le_of_le_one_left (abs_nonneg _) heM_le1
-  rw [hdiff_eq]; linarith
-
+omit pop in
 /-- Pure real pigeonhole lemma: removing two half-open intervals `[a₁, a₁ + S/2)` and
 `[a₂, a₂ + S/2)` (`a₁ + S/2 ≤ a₂`, `0 < S`) from `[R - 2*S, R]` leaves a subinterval
 `[a_gap, b_gap) ⊆ [R - 2*S, R]` of length `≥ (1/4) * S` disjoint from both! -/
@@ -372,7 +307,7 @@ def PeerSyncCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs :
 /-- **Step-independent** edge coverage & sharp offset-error property (`EdgeWinCov`):
 every `AlgEdgeEst` stored at `dep.sender` for `peer` satisfies:
 1. single-pong `baseRtt` lower bound on `e.minRtt`,
-2. sharper `sumFB ≤ e.minRtt` offset-error bound (`|off_true - e.off| ≤ asym + max 0 (sumFB - eM*bRtt)/2 + ...`), AND
+2. the offset allowance from the sum of the two minima minus the propagation credit, and
 3. the exact 2-branch dichotomy over ALL steps `k : ℕ` (Branch 1: closed half-window covering
    `(rs s_open, rs s_open + (1/2)*syncWin)` for `sumFB ≤ fwd + bwd`; Branch 2: a `(1/4)*syncWin`
    pong-free gap inside `[e.refTime - 2*syncWin, e.refTime]`). -/
@@ -383,15 +318,13 @@ def EdgeWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : 
   let rh := (w.clock peer).read
   let tp := tightParamsOfDeployment dep lookahead c knobs
   let bRtt := PathSample.baseRtt (extractHyper p.1) dep.sender peer
-  let sp := PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
   Real.exp (-maxClockLogRate) * bRtt
       - (Real.exp (2 * maxClockLogRate) - 1) * knobs.maxReplyLag ≤ e.minRtt
   ∧ ∃ t_e : Time, rs t_e = e.refTime
     ∧ ∃ sumFB : ℝ, sumFB ≤ e.minRtt
       ∧ |(rh t_e - rs t_e) - e.off|
-          ≤ |(sp - 1 / 2) * bRtt|
-            + max 0 (sumFB - Real.exp (-maxClockLogRate) * bRtt) / 2
-            + (9 / 4) * hostPairClockRate dep p peer * knobs.syncWin
+          ≤ sumFB / 2 - propagationCredit dep p peer
+            + (3 / 2) * hostPairClockRate dep p peer * knobs.syncWin
             + (3 / 2) * tp.syncSlopeCap * knobs.syncWin
       ∧ ((∃ s_open : Time,
             e.refTime - 2 * knobs.syncWin ≤ rs s_open
@@ -421,7 +354,6 @@ def SyncInfoWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
     let rh := (w.clock peer).read
     let tp := tightParamsOfDeployment dep lookahead c knobs
     let bRtt := PathSample.baseRtt (extractHyper p.1) dep.sender peer
-    let sp := PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
     bRtt ≤ syncBaseRttGate dep lookahead c knobs
     ∧ |info.slope| ≤ tp.syncSlopeCap
     ∧ ∃ t_i t_e : Time,
@@ -429,10 +361,10 @@ def SyncInfoWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
         ∧ rs t_e ≤ rs t_i ∧ rs t_i - rs t_e ≤ tp.fenceAge
         ∧ ∃ sumFB : ℝ, sumFB ≤ 2 * tp.syncBudget
           ∧ |(rh t_i - rs t_i) - info.off|
-              ≤ |(sp - 1 / 2) * bRtt|
-                + max 0 (sumFB - Real.exp (-maxClockLogRate) * bRtt) / 2
-                + hostPairClockRate dep p peer * ((9 / 4) * knobs.syncWin + tp.fenceAge)
-                + tp.syncSlopeCap * ((3 / 2) * knobs.syncWin + tp.fenceAge)
+              ≤ min tp.syncBudget (sumFB / 2 + tp.syncSlopeCap * tp.fenceAge)
+                - propagationCredit dep p peer
+                + hostPairClockRate dep p peer * ((3 / 2) * knobs.syncWin + tp.fenceAge)
+                + (3 / 2) * tp.syncSlopeCap * knobs.syncWin
           ∧ ((∃ s_open : Time,
                 rs t_e - 2 * knobs.syncWin ≤ rs s_open
                 ∧ rs s_open + (1 / 2) * knobs.syncWin ≤ rs t_e
@@ -491,33 +423,8 @@ theorem syncInfoFor_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       refine ⟨hbr_gate, hcl, tNow, t_e, hnow, by rw [hte_read, hnow]; exact hte_le,
         by rw [hte_read, hnow]; exact hage_le, sumFB, hsum_le.trans hrtt_le, ?_,
         by simpa only [hte_read] using hbranch⟩
-      set rs := ((unifiedWorld dep p).clock dep.sender).read
-      set rh := ((unifiedWorld dep p).clock dst).read
-      set κp := hostPairClockRate dep p dst
-      have hκp_nn : 0 ≤ κp := hostPairClockRate_nonneg dep p dst
-      have hdrift : |(rh tNow - rs tNow) - (rh t_e - rs t_e)| ≤ κp * tp.fenceAge := by
-        have h1 := unifiedWorld_clockOffset_sub_abs_le_pair dep p dst t_e tNow
-        have h2 : |(rh tNow - rs tNow) - (rh t_e - rs t_e)| ≤ κp * (now - e.refTime) := by
-          simpa [rs, rh, κp, hnow, hte_read, abs_of_nonneg hage_nn] using h1
-        exact h2.trans (mul_le_mul_of_nonneg_left hage_le hκp_nn)
-      have hcl_age : |clampSymK tp.syncSlopeCap e.slope * (now - e.refTime)|
-          ≤ tp.syncSlopeCap * tp.fenceAge := by
-        rw [abs_mul, abs_of_nonneg hage_nn]
-        exact mul_le_mul hcl hage_le hage_nn hcap_nn
-      have hsplit : (rh tNow - rs tNow)
-            - (e.off + clampSymK tp.syncSlopeCap e.slope * (now - e.refTime))
-          = ((rh tNow - rs tNow) - (rh t_e - rs t_e))
-            + ((rh t_e - rs t_e) - e.off)
-            - clampSymK tp.syncSlopeCap e.slope * (now - e.refTime) := by ring
-      change |(rh tNow - rs tNow)
-        - (e.off + clampSymK tp.syncSlopeCap e.slope * (now - e.refTime))| ≤ _
-      rw [hsplit]
-      have htri1 := abs_sub
-        (((rh tNow - rs tNow) - (rh t_e - rs t_e)) + ((rh t_e - rs t_e) - e.off))
-        (clampSymK tp.syncSlopeCap e.slope * (now - e.refTime))
-      have htri2 := abs_add_le
-        ((rh tNow - rs tNow) - (rh t_e - rs t_e)) ((rh t_e - rs t_e) - e.off)
-      linarith
+      exact syncInfoFor_offset_le dep p dst tp e hnow hte_read hage_nn hage_le hcap_nn hgate
+        hsum_le hoff_e
 
 /-- `applySync` preserves `SyncInfoWinCov` on `st.sync`. -/
 theorem applySync_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
@@ -532,76 +439,6 @@ theorem applySync_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
   split_ifs at hs
   · injection hs with heq; subst heq; exact hnew
   · exact hcur s hs
-
-/-- Helper: build the offset-error inequality in `EdgeWinCov` from any fresh active `HalfSyncWin`. -/
-private theorem edgeOff_le_of_active_sumFB (dep : Deployment H R) (p : UnifiedSpace H R)
-    (knobs : TightKnobs ℝ) (slopeCap : ℝ) (hcap : 0 ≤ slopeCap) (peer : H)
-    {now : ℝ} {tNow : Time}
-    (hnow : ((unifiedWorld dep p).clock dep.sender).read tNow = now)
-    (act : HalfSyncWin ℝ) (sl : ℝ)
-    (hga : GoodHalfWin dep p knobs peer act) (haobs : act.hasObs = true)
-    (hf1 : act.tMinF ≤ now) (hf2 : now - act.tMinF ≤ (3 / 2) * knobs.syncWin)
-    (hb1 : act.tMinB ≤ now) (hb2 : now - act.tMinB ≤ (3 / 2) * knobs.syncWin)
-    (hsl : |sl| ≤ slopeCap) :
-    let rs := ((unifiedWorld dep p).clock dep.sender).read
-    let rh := ((unifiedWorld dep p).clock peer).read
-    let sp := PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
-    let bRtt := PathSample.baseRtt (extractHyper p.1) dep.sender peer
-    act.minF + act.minB ≤ max knobs.rttFloor act.minRtt
-    ∧ |(rh tNow - rs tNow)
-          - ((act.minF - act.minB) / 2 + sl * (now - (act.tMinF + act.tMinB) / 2))|
-        ≤ |(sp - 1 / 2) * bRtt|
-          + max 0 (act.minF + act.minB - Real.exp (-maxClockLogRate) * bRtt) / 2
-          + (9 / 4) * hostPairClockRate dep p peer * knobs.syncWin
-          + (3 / 2) * slopeCap * knobs.syncWin := by
-  intro rs rh sp bRtt
-  obtain ⟨hsum_le, _, _, _, _⟩ := hga haobs
-  obtain ⟨s1', a4', hs1', ha4', hoff_err⟩ := goodHalfWin_off_err_le_sumFB dep p knobs peer hga haobs
-  refine ⟨hsum_le.trans (le_max_right _ _), ?_⟩
-  set κp := hostPairClockRate dep p peer
-  have hκp_nn : 0 ≤ κp := hostPairClockRate_nonneg dep p peer
-  have hskew1 : |(rh tNow - rs tNow) - (rh s1' - rs s1')| ≤ κp * (now - act.tMinF) := by
-    have h := unifiedWorld_clockOffset_sub_abs_le_pair dep p peer s1' tNow
-    have hd : |rs tNow - rs s1'| = now - act.tMinF := by
-      dsimp only [rs]; rw [hnow, hs1', abs_of_nonneg (sub_nonneg.mpr hf1)]
-    simpa [rs, rh, κp, hd] using h
-  have hskew4 : |(rh tNow - rs tNow) - (rh a4' - rs a4')| ≤ κp * (now - act.tMinB) := by
-    have h := unifiedWorld_clockOffset_sub_abs_le_pair dep p peer a4' tNow
-    have hd : |rs tNow - rs a4'| = now - act.tMinB := by
-      dsimp only [rs]; rw [hnow, ha4', abs_of_nonneg (sub_nonneg.mpr hb1)]
-    simpa [rs, rh, κp, hd] using h
-  have hgap_fb : |act.tMinF - act.tMinB| ≤ (3 / 2) * knobs.syncWin := by
-    rw [abs_le]; constructor <;> linarith
-  have htcur_age : |now - (act.tMinF + act.tMinB) / 2| ≤ (3 / 2) * knobs.syncWin := by
-    rw [abs_le]; constructor <;> linarith
-  have hsl_mul : |sl * (now - (act.tMinF + act.tMinB) / 2)|
-      ≤ (3 / 2) * slopeCap * knobs.syncWin := by
-    rw [abs_mul]
-    calc |sl| * |now - (act.tMinF + act.tMinB) / 2|
-        ≤ slopeCap * ((3 / 2) * knobs.syncWin) := mul_le_mul hsl htcur_age (abs_nonneg _) hcap
-      _ = (3 / 2) * slopeCap * knobs.syncWin := by ring
-  have htri : (rh tNow - rs tNow)
-        - ((act.minF - act.minB) / 2 + sl * (now - (act.tMinF + act.tMinB) / 2))
-      = (((rh tNow - rs tNow) - (rh s1' - rs s1'))
-          + ((rh tNow - rs tNow) - (rh a4' - rs a4'))) / 2
-        - ((act.minF - act.minB) / 2 - ((rh s1' - rs s1') + (rh a4' - rs a4')) / 2)
-        - sl * (now - (act.tMinF + act.tMinB) / 2) := by ring
-  have hmid : |(((rh tNow - rs tNow) - (rh s1' - rs s1'))
-        + ((rh tNow - rs tNow) - (rh a4' - rs a4'))) / 2|
-      ≤ (3 / 2) * κp * knobs.syncWin := by
-    rw [abs_div, abs_of_pos (by norm_num : (0 : ℝ) < 2)]
-    have h1 := abs_add_le ((rh tNow - rs tNow) - (rh s1' - rs s1'))
-      ((rh tNow - rs tNow) - (rh a4' - rs a4'))
-    nlinarith
-  rw [htri]
-  have h1 := abs_sub
-    ((((rh tNow - rs tNow) - (rh s1' - rs s1')) + ((rh tNow - rs tNow) - (rh a4' - rs a4'))) / 2
-      - ((act.minF - act.minB) / 2 - ((rh s1' - rs s1') + (rh a4' - rs a4')) / 2))
-    (sl * (now - (act.tMinF + act.tMinB) / 2))
-  have h2 := abs_sub
-    ((((rh tNow - rs tNow) - (rh s1' - rs s1')) + ((rh tNow - rs tNow) - (rh a4' - rs a4'))) / 2)
-    ((act.minF - act.minB) / 2 - ((rh s1' - rs s1') + (rh a4' - rs a4')) / 2)
-  nlinarith
 
 /-- Helper: `rs` is surjective, so any sender-clock reading `x : ℝ` has a unique true-time
 preimage `t : Time` with `rs t = x`. -/
@@ -1000,11 +837,13 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
       have h3e : rh s₃' = t3 := h3'.symm; have h4e : rs a₄' = t4 := hreach' ▸ rfl
       have hne : rs t_ev' = now := harr' ▸ rfl
       exact ⟨hne, by rw [h2e, h1e]; rfl, by rw [h4e, h3e]; rfl, by rw [h2e, h1e, h4e, h3e]; rfl⟩
+    have hrttLimit : rtt ≤ probeRttLimit knobs :=
+      rtt_le_probeRttLimit_of_accept (t2 := t2) (t3 := t3) hl0' ht4now hnow_t1 hrm
     set freshW : HalfSyncWin ℝ :=
       { hasObs := true, winStart := now, minF := fwd, tMinF := t1,
         minB := bwd, tMinB := t4, minRtt := rtt }
     have hfresh_good : GoodHalfWin dep p knobs peer freshW := fun _ =>
-      ⟨le_rfl, hr0, hrm, ⟨s₁, a₂, h12, rfl, rfl⟩, ⟨s₃, m0.reached, h34, rfl, rfl⟩⟩
+      ⟨le_rfl, hr0, hrttLimit, ⟨s₁, a₂, h12, rfl, rfl⟩, ⟨s₃, m0.reached, h34, rfl, rfl⟩⟩
     have hfresh_cov : HalfWinCov dep lookahead c knobs p la peer (n + 1) freshW := fun _ =>
       ⟨hbr_this, by dsimp only [freshW]; linarith, by dsimp only [freshW]; linarith,
         by dsimp only [freshW]; linarith, by dsimp only [freshW]; linarith,
@@ -1135,7 +974,7 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
         · rw [hnr_eq]; exact le_min (by linarith only [hnf_le.1, hnb_le.1, hsum])
             (by linarith only [hnf_le.2, hnb_le.2, hrtt_eq])
         · rw [hnr_eq]; exact le_min hr0' hr0
-        · rw [hnr_eq]; exact (min_le_right _ _).trans hrm
+        · rw [hnr_eq]; exact (min_le_right _ _).trans hrttLimit
         · dsimp only [fp]; split_ifs
           · exact ⟨s₁, a₂, h12, rfl, rfl⟩
           · exact hF

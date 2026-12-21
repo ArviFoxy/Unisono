@@ -3,6 +3,7 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightProtection
 public import Unisono.Solutions.Adaptive.UnifiedTightDisruption
 public import Unisono.Solutions.Adaptive.UnifiedTightStartup
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 public import Unisono.Solutions.Adaptive.UnifiedArrivalBudget
 import Unisono.Solutions.Adaptive.SenderHolds
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive

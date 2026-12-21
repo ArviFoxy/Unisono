@@ -796,6 +796,57 @@ def timestampFrameSq (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) : K
   squared (sAdd (AlgScalar.sqrt (captureFrameSq cfg kn))
     (AlgScalar.sqrt (playbackFrameSq cfg kn r)))
 
+/-- A probe has nonnegative reply lag and must finish by a quarter-window.
+The sender also checks the RTT separately against twice the latency limit. -/
+def probeRttLimit (kn : TightKnobs K) : K :=
+  sMin (sMul (sQ 2 1) kn.maxLat) (sMul (sQ 1 4) kn.syncWin)
+
+/-- Sender-clock age at the output sample, using the accepted pong fence. -/
+def outputSyncAge (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  let dt := sAdd (sAdd (sAdd (cfg.speakerLead r) (cfg.outBlockDur r)) p.fenceAge) p.pongRttCap
+  sAdd (sMul (sExp (sMul (sQ 2 1) maxClockLogRateK)) dt) p.fenceAge
+
+/-- Coefficients of the error in the host-to-sender correction. The
+network and slope terms are seconds. Multiply the drift arm by the
+relative rate envelope and the read factor by the playback error. -/
+structure ClockTerms (K : Type) where
+  network : K
+  slope : K
+  driftArm : K
+  readFactor : K
+
+/-- The sender checks half the RTT plus the absolute movement since the
+probe update. This movement is included in the network allowance once.
+The slope also moves the estimate inside the window and at the output. -/
+def clockTerms [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) :
+    ClockTerms K :=
+  if cfg.host r = cfg.sender then ⟨s0, s0, s0, s0⟩ else
+    let s := p.syncSlopeCap
+    let den := sSub s1 s
+    let half := sDiv (sMax p.knobs.rttFloor (probeRttLimit p.knobs)) (sQ 2 1)
+    let radius := sMin p.syncBudget (sAdd half (sMul s p.fenceAge))
+    let arm := sAdd (sMul (sQ 3 2) p.knobs.syncWin) (outputSyncAge cfg p r)
+    ⟨sDiv radius den, sDiv (sMul s arm) den, sDiv (sAdd arm p.fenceAge) den, sDiv s den⟩
+
+/-- Use the tighter of the physical relative rate and the population
+second-moment estimate, including both oscillators. -/
+def pairRateRms : K :=
+  sMin (sSub (sExp (sMul (sQ 2 1) maxClockLogRateK)) s1)
+    (AlgScalar.sqrt (sMul (sMul (sQ 4 1) (sExp (sMul (sQ 4 1) maxClockLogRateK)))
+      oscillatorEnvelopeSq))
+
+/-- Squared RMS allowance for clock error plus a nonnegative multiple
+of the two device errors. Zero isolates the clock, one prices all three
+terms in the play-time inequality. -/
+def timingFrameSq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (device : K) : K :=
+  let t := clockTerms cfg p r
+  let fixed := sAdd t.network t.slope
+  let drift := sMul t.driftArm pairRateRms
+  let capture := sMul device (AlgScalar.sqrt (captureFrameSq cfg p.knobs))
+  let playback := sMul (sAdd t.readFactor device) (AlgScalar.sqrt (playbackFrameSq cfg p.knobs r))
+  squared (sAdd (sAdd fixed drift) (sAdd capture playback))
+
 /-- Playback-side hardware timestamp outlier clamp
 (`[now + physRateBoundK² * lead - 2 * outClampSpan - tol, now + physRateBoundK² * lead + tol]`). -/
 def safeOutReport (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) (now reported : K) : K :=

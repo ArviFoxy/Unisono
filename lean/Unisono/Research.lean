@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
-public import Unisono.Solutions.Adaptive.UnifiedTightOutDevL2
+public import Unisono.Solutions.Adaptive.UnifiedTightClockRead
 public import Unisono.Solutions.Adaptive.UnifiedTightRevisions
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncCoxTail
 public import Unisono.Spec.Models.UnifiedWorldGauge

@@ -5,6 +5,7 @@ import Lean.Util.CollectAxioms
 import Lean.Util.FindExpr
 import Lean.Util.FoldConsts
 import Unisono.Research
+import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 import Unisono.Production
 import Unisono.Components
 
@@ -72,7 +73,8 @@ private def embedsScale (decl : Name) (e : Expr) : Bool :=
 set_option maxHeartbeats 0 in
 run_cmd do
   let env ← getEnv
-  let rawPaths := #[
+  let physicalInputs := #[
+    ``Unisono.Solutions.Adaptive.Unified.pktJitterScale,
     ``Unisono.Spec.UnifiedWorld.hostPausedRaw,
     ``Unisono.Spec.UnifiedWorld.mediumStormRaw,
     ``Unisono.Spec.UnifiedWorld.linkPausedRaw,
@@ -81,7 +83,7 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.channelStormRaw,
     ``Unisono.Spec.UnifiedWorld.macHolPausedRaw,
     ``Unisono.Spec.UnifiedWorld.devBiasEpRaw]
-  let parametric := rawPaths ++ #[
+  let parametric := physicalInputs ++ #[
     ``Unisono.Spec.UnifiedWorld.unifiedWorld,
     ``Unisono.Spec.UnifiedWorld.PathSample.devStartTime,
     ``Unisono.Spec.UnifiedWorld.speakerSampleCount_bounds,
@@ -199,6 +201,47 @@ run_cmd do
     ``Unisono.Solutions.Tight.endpointTimestampError_le,
     ``Unisono.Solutions.Tight.playedTimestampSq,
     ``Unisono.Solutions.Tight.unifiedTightSolution_timestamp_longRun_sq_le,
+    ``Unisono.Solutions.Adaptive.Unified.pktJitter_eq_scale_mul,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.pairRateRms,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.timingFrameSq,
+    ``Unisono.Solutions.Tight.unified_pktJitter_min_tail_le,
+    ``Unisono.Solutions.Tight.nicAsymScale,
+    ``Unisono.Solutions.Tight.unified_gaugeAsym_sq_lintegral_le,
+    ``Unisono.Solutions.Tight.GoodHalfWin,
+    ``Unisono.Solutions.Tight.propagationCredit,
+    ``Unisono.Solutions.Tight.propagationCredit_nonneg,
+    ``Unisono.Solutions.Tight.goodHalfWin_off_err_le,
+    ``Unisono.Solutions.Tight.edgeOff_le_of_active_sumFB,
+    ``Unisono.Solutions.Tight.syncInfoFor_offset_le,
+    ``Unisono.Solutions.Tight.ValidPongAt,
+    ``Unisono.Solutions.Tight.SyncInfoWinCov,
+    ``Unisono.Solutions.Tight.tightSyncWinInv_run,
+    ``Unisono.Solutions.Tight.ping_pong_roundTrip_validPongAt,
+    ``Unisono.Solutions.Tight.GoodEdgeEst,
+    ``Unisono.Solutions.Tight.GoodSyncInfo,
+    ``Unisono.Solutions.Tight.updatePeerSync_good,
+    ``Unisono.Solutions.Tight.syncInfoFor_good,
+    ``Unisono.Solutions.Tight.tightSyncInv_run,
+    ``Unisono.Solutions.Tight.SyncedOutEstimate,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_fenced_syncedOut_err_det,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_played_syncedOut_err_det,
+    ``Unisono.Solutions.Tight.fencedClockError_le,
+    ``Unisono.Solutions.Tight.endpointClockError_le,
+    ``Unisono.Solutions.Tight.playedTimingSq,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_timing_longRun_sq_le,
+    ``Unisono.Solutions.Tight.playTimeExcessSq,
+    ``Unisono.Solutions.Tight.playTimeExcessSq_le,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_remote_playTime_excess_le,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_longRun_missed_le_mutes_drop,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_roughness_le_drain,
+    ``Unisono.Solutions.Tight.outputCheck,
+    ``Unisono.Solutions.Tight.outputCheck_agrees,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_longRun_missed_input_bounds,
+    ``Unisono.Solutions.Tight.outputCheck_startup_before,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_startupRate_eq_zero,
+    ``Unisono.Solutions.Tight.sender_timer_by_first_sample,
+    ``Unisono.Solutions.Tight.sender_probe_by_first_sample,
+    ``Unisono.Solutions.Tight.expected_preProbe_missed_le,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.oscillatorEnvelopeSq,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.timestampClockRms,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.timestampTerms,
@@ -344,14 +387,20 @@ run_cmd do
     let some info := env.find? decl | throwError "Missing declaration {decl}"
     unless acceptsPopulation info.type do
       throwError "{decl} must accept a population law"
-    if rawPaths.contains decl then
-      let some body := info.value? | throwError "Missing raw path definition {decl}"
+    if physicalInputs.contains decl then
+      let some body := info.value? | throwError "Missing physical input definition {decl}"
       if let some literal := body.find? physicalLiteral then
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     if usesProofPrior info.type || info.value?.any usesProofPrior then
       throwError "{decl} directly uses the historical law"
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.probeRttLimit,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.outputSyncAge,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.clockTerms,
+    ``Unisono.Solutions.Tight.startupClockError,
+    ``Unisono.Solutions.Tight.startupCutoff,
+    ``Unisono.Solutions.Tight.rtt_le_probeRttLimit_of_accept,
     ``Unisono.Solutions.Tight.timestampRead_sq_le,
     ``Unisono.Solutions.Tight.playbackClampCap_real,
     ``Unisono.Solutions.Tight.regimeCountMoments_real,

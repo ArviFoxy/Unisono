@@ -292,6 +292,67 @@ initial scheduling window. It keeps the sender clock correction error,
 the controller's guard tolerance, clock stretch and sample rounding
 separate. A bound for device reads alone cannot certify synchronization.
 
+### Clock correction on played frames
+
+For a remote speaker, a valid probe has nonnegative reply lag and
+finishes within one quarter of the synchronization window. The sender
+also rejects round trips longer than twice the latency limit. It
+compares half the stored round trip **plus** the magnitude of its
+extrapolation against the admission budget.
+
+The [probe proof](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean)
+keeps two one-sided offset constraints, one at each selected timestamp.
+The forward and return minima can occur on different probes. Each
+timestamp is at most `3 W / 2` old for window length `W`. The smaller
+one-way propagation time, multiplied by `exp(−κ)`, can be deducted
+from the uncertainty radius. Only the analysis uses that hidden value.
+
+For a window with sum of one-way minima `q`, the [sender proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncInv.lean)
+bounds the radius before this deduction by `min(B, q/2 + s F)`. Here
+`B` is the admission budget, `s` the absolute slope cap and `F` the fence
+age limit. The movement since the last update is paid once. The
+[window invariant](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncWin.lean)
+relates the sum to received probes or identifies a gap without valid
+probes. Bounding the frequency of such gaps remains important.
+
+The [per-frame calculation](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+uses the worst allowed round trip in place of `q` and drops the
+propagation deduction. Let `A` be the age bound at the output sample,
+`L` the latency limit, `P` the RMS bound on relative clock rate, and
+`C` and `D` the capture and playback RMS allowances above.
+
+```text
+Q = max(rttFloor, min(2 L, W / 4))
+M = min(B, Q / 2 + s F)
+J = 3 W / 2 + A
+clock RMS ≤ (M + s J + (J + F) P + s D) / (1 − s)
+timingFrameSq(d) = (clock RMS allowance + d (C + D))²
+```
+
+The [affine correction proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockCorrection.lean)
+subtracts the raw playback error before bounding clock error. This
+leaves only `s D` in the numerator. The relative rate uses the smaller
+of the physical cap and the population moment for two hosts. A speaker
+on the sender pays zero for clock correction.
+
+[`unifiedTightSolution_timing_longRun_sq_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockRead.lean)
+bounds the long-run nonnegative integral of the squared endpoint charge
+for every `d ≥ 0`. Setting `d = 1` gives the combined allowance.
+`unifiedTightSolution_remote_playTime_excess_le` applies it directly to
+remote playout. For chosen latency `l`, actual time `t`, capture time
+`a`, rate `ν`, and guard `G = lqrGateFrac × syncErrGate`, it bounds the
+square of the following excess in sender-clock seconds.
+
+```text
+max(0, (|t − (a + l)| − exp(κ)/ν) / exp(κ) − G − (exp(κ) − 1) l)
+```
+
+A played remote frame must have an assigned level. The definition
+charges infinity for a missing level and zero for a missed frame.
+The controller's choice of level and the cost of missing audio still
+need separate bounds. The worst admitted round trip can dominate even
+when typical probes are short. Treat this as a coarse finiteness bound.
+
 ### Startup and the silence comparison
 
 Device startup time is `σ Z` with `σ = startupStd` and a standard normal
@@ -299,6 +360,14 @@ draw `Z`. [`earlyStartMean`](../lean/Unisono/Solutions/Adaptive/UnifiedOutputCou
 integrates the time before capture zero to `σ / √(2π)`. This affects the
 expected number of outputs before capture. Its finite contribution per
 unit time vanishes over a long run.
+
+The [startup cutoff](../lean/Unisono/Solutions/Adaptive/UnifiedTightStartup.lean)
+uses the same clock formula with pathwise bounds for rate and device
+error. A fresh callback after the cutoff cannot reject a negative first
+target. This cause has zero long-run rate even if the receiver never
+plays. Other causes of muting can persist. The separate first-probe
+estimate requires more than two ping slots and bounds the wait for
+transmission only.
 
 For at least one speaker, [silence](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean)
 costs between `c.missed × rate × exp(−κ)` and `c.missed × rate × exp(κ)`

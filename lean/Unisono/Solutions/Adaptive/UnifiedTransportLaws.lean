@@ -3,9 +3,7 @@ module
 public import Unisono.Spec.Models.UnifiedWorldLaws
 public import Mathlib.Probability.ConditionalProbability
 public import Mathlib.Probability.Moments.SubGaussian
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
+public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 
 @[expose] public noncomputable section
 
@@ -94,11 +92,6 @@ private theorem iIndepFun_matrix_cols {Ω ι κ β : Type*} [MeasurableSpace Ω]
 end SharedHelpers
 
 section CoxBacklogBounds
-
-theorem linkBlockLoad_lt_quarter (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) :
-    PathSample.linkBlockLoad θ i j m t k < 1 / 4 := by
-  unfold PathSample.linkBlockLoad
-  exact (mul_lt_mul_of_pos_left (softmaxLoad_lt_one _ k) (by prior_values; norm_num)).trans_eq (mul_one _)
 
 /-- Finite-window Lindley backlog over `[t - W, t]`. -/
 def windowBacklog (X : Time → ℝ) (W t : Time) : ℝ :=
@@ -259,13 +252,23 @@ end CoxBacklogBounds
 
 section PacketLossAndDelayBounds
 
+open Unisono.Spec.UnifiedWorldKernel
+set_option linter.concreteInstances false
+variable [WorldPrior ℝ]
+
 /-- Positive deterministic-given-`θ` exponential scale of `PathSample.pktJitter`. -/
 def pktJitterScale (θ : HyperPaths H R) (i j : H) (t : Time) : ℝ :=
   let m := PathSample.linkRegime θ i j t
-  let scale := PathSample.logNorm (Real.log (8 / 100000) + (8 / 5) * PathSample.xiPairNet θ i j)
-    (7 / 20) (θ (.linkRegimeParam i j 22 m))
-  let vol := sigmoid (-1 / 2 + (1 / 2) * θ (.linkRegimeParam i j 23 m))
-  scale * Real.exp (vol * Real.tanh (PathSample.linkGP θ i j 5 t))
+  let scale := pktJitScaleK (PathSample.xiPairNet θ i j) (θ (.linkRegimeParam i j LinkDraw.packetScale m))
+  let vol := jitVolK (θ (.linkRegimeParam i j LinkDraw.packetVolatility m))
+  scale * Real.exp (vol * Real.tanh (PathSample.linkGP θ i j LinkGP.packet t))
+
+theorem pktJitter_eq_scale_mul (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (t : Time) (q : ℕ) :
+    PathSample.pktJitter θ ω i j t q = pktJitterScale θ i j t * max 0 (ω (.pktJitExp i j q)) := by
+  unfold pktJitterScale jitVolK
+  dsimp only
+  rw [sigmoidK_eq]
+  rfl
 
 theorem pktJitterScale_pos (θ : HyperPaths H R) (i j : H) (t : Time) :
     0 < pktJitterScale θ i j t :=

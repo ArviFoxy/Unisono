@@ -3,9 +3,6 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Ping-Pong Liveness, Zero-Drop Gate Admission & Overwrite Cancellation (`UnifiedTightSyncLive`)
@@ -46,6 +43,8 @@ open Unisono.Spec.Processes
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+
 /-! ## Section 1: Timer & In-Flight Delivery Liveness -/
 
 section TimerAndDeliveryLiveness
@@ -53,7 +52,7 @@ section TimerAndDeliveryLiveness
 variable [DecidableEq H]
 
 /-- Every real reading `x` of any `UnifiedWorld` host clock has an exact `timeAt` preimage. -/
-theorem unifiedWorld_clock_timeAt_some (dep : Deployment H R) (p : UnifiedSpace H R) (h : H)
+theorem unifiedWorld_clock_timeAt_some [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) (h : H)
     (x : ℝ) :
     ∃ u : Time, ((unifiedWorld dep p).clock h).timeAt x = some u
       ∧ ((unifiedWorld dep p).clock h).read u = x := by
@@ -227,7 +226,7 @@ private theorem step_timer_of_timers_drop {Msg : Type} (σ : CodedSolution H R M
 
 /-- **In-flight delivery liveness (`exists_step_arrival_of_mem_inFlight`):** every message in
 `inFlight` at step `n` is eventually delivered at some step `k ≥ n`. -/
-theorem exists_step_arrival_of_mem_inFlight [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+theorem exists_step_arrival_of_mem_inFlight [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod)
     (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) {m : InFlight H (AlgMsg H R ℝ × CodedSend)}
     (hm : m ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).inFlight) :
@@ -270,7 +269,7 @@ theorem exists_step_arrival_of_mem_inFlight [Fintype H] (dep : Deployment H R) (
 
 /-- **Timer firing liveness (`exists_step_timer_of_mem_timers`):** every pending timer `tm` at step
 `n` fires at some FIRST step `k ≥ n` (staying in `timers` at all intermediate steps `n ≤ j ≤ k`). -/
-theorem exists_step_timer_of_mem_timers [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+theorem exists_step_timer_of_mem_timers [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod)
     (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) {tm : Timer H}
     (htm : tm ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).timers) :
@@ -327,7 +326,7 @@ def TimerFiredBy (σ : CodedSolution H R (AlgMsg H R ℝ)) (w : World H R) (la :
 one event (`views h ≠ []`), it always holds a pending timer `tm` whose clock reading is within
 `+ tp.tick` of the previous step's event time. The shorter first delay applies until
 a timer on this host has actually fired. -/
-def TightTimerAliveInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+def TightTimerAliveInv [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) : Prop :=
   let σ := unifiedTightSolution dep lookahead c knobs
   let w := unifiedWorld dep p
@@ -342,7 +341,7 @@ def TightTimerAliveInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
 
 /-- Helper: `stepHanded`/`stepAsked`/`stepReceived`/`stepTimer` all leave `.state.ticking` and
 `.state.log` unchanged. -/
-private theorem stepOutcome_ticking_and_log (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem stepOutcome_ticking_and_log [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (e : AlgEvent H R ℝ) :
     let o : AlgOutcome H R ℝ := match e.obs with
       | .handed frames rep => stepHanded cfg tp h st e.reading frames rep
@@ -377,7 +376,7 @@ private theorem stepOutcome_ticking_and_log (cfg : AlgConfig H R ℝ) (tp : Deri
           · rw [ite_eq_right hhs]; exact ⟨rfl, rfl⟩
 
 /-- Helper: `handle` preserves `TightTimerAliveInv` across a single event at `t_ev = eventTime n`. -/
-private theorem tTimerAliveInv_handle (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+private theorem tTimerAliveInv_handle [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod) (p : UnifiedSpace H R) (la : ℕ+)
     (n : ℕ) (h_ev : H) (t_ev : Time) (obs : Observation H R (AlgMsg H R ℝ × CodedSend))
     (st0 : CodedState H R (AlgMsg H R ℝ))
@@ -463,7 +462,7 @@ where
     | cons _ _ ih => exact ih _
 
 /-- **Inductive timer-alive invariant (`tTimerAliveInv_run`).** -/
-theorem tTimerAliveInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tTimerAliveInv_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod) (p : UnifiedSpace H R) (la : ℕ+) :
     ∀ n : ℕ, TightTimerAliveInv dep lookahead c knobs p la n := by
   intro n
@@ -564,7 +563,7 @@ theorem tTimerAliveInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
                       rw [List.getElem_eraseIdx_of_ge hlen (by omega)] at hmem_e
                       simpa only [Nat.sub_add_cancel (by omega : 1 ≤ j)] using hmem_e
 
-private theorem timer_time_le (dep : Deployment H R) (p : UnifiedSpace H R) (h : H)
+private theorem timer_time_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) (h : H)
     {a b d : ℝ} (hab : a ≤ b)
     (hr : ((unifiedWorld dep p).clock h).read b ≤ ((unifiedWorld dep p).clock h).read a + d) :
     b ≤ a + Real.exp maxClockLogRate * d := by
@@ -574,7 +573,7 @@ private theorem timer_time_le (dep : Deployment H R) (p : UnifiedSpace H R) (h :
   rw [← mul_assoc, ← Real.exp_add, add_neg_cancel, Real.exp_zero, one_mul] at hm
   linarith only [hm]
 
-private theorem first_capture_active [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+private theorem first_capture_active [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (la : ℕ+) :
     let σ := unifiedTightSolution dep lookahead c knobs
@@ -595,7 +594,7 @@ private theorem first_capture_active [Fintype H] (dep : Deployment H R) (lookahe
 /-- On every prior path the sender processes a timer no later than one
 clock-adjusted nominal sample after first capture. It can fire earlier if
 the sender was already active. No statement about delivery is needed. -/
-theorem sender_timer_by_first_sample [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+theorem sender_timer_by_first_sample [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (la : ℕ+) :
     let σ := unifiedTightSolution dep lookahead c knobs
@@ -624,7 +623,7 @@ theorem sender_timer_by_first_sample [Fintype H] (dep : Deployment H R) (lookahe
 /-- **Sender timer liveness in `(t₀, t₀ + exp κ * tp.tick]` (`exists_sender_timer_in_Ioc`):**
 for any true time `t₀ > w.source.handed 0`, `dep.sender` fires a timer at some step `k` with
 `t₀ < tm.time ≤ t₀ + exp κ * tp.tick` and `rs tm.time ≤ rs t₀ + tp.tick`. -/
-theorem exists_sender_timer_in_Ioc [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+theorem exists_sender_timer_in_Ioc [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (p : UnifiedSpace H R) (la : ℕ+) {t₀ : Time}
     (ht0 : (unifiedWorld dep p).source.handed 0 < t₀) :
@@ -715,7 +714,7 @@ theorem exists_sender_timer_in_Ioc [Fintype H] (dep : Deployment H R) (lookahead
 nonempty view at step `n + 1`, then its unique pending timer `tm` fires at some step `k ≥ n + 1`
 with `eventTime n ≤ tm.time ≤ eventTime n + exp κ * tp.tick`, `read tm.time ≤ read (eventTime n) + tp.tick`,
 and NO timer fires on `h` at any intermediate step `j ∈ [n + 1, k)`. -/
-theorem exists_next_host_timer_after_step [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+theorem exists_next_host_timer_after_step [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod)
     (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) (h : H)
     (hne : ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la (n + 1)).views h ≠ []) :
@@ -1008,7 +1007,7 @@ private theorem gateOutbound_admits_ctrl_zeroCost (p : DerivedParams ℝ) (capBl
 /-- Inductive invariant on `.ping`/`.pong` rate-gate logs (`PingPongLogInv`):
 every logged entry has `fCost = 0`, corresponds to a prior timer event in `views h`, and the log
 entries have pairwise separation `≥ tp.tick`. -/
-def PingPongLogInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+def PingPongLogInv [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) : Prop :=
   let σ := unifiedTightSolution dep lookahead c knobs
   let w := unifiedWorld dep p
@@ -1114,7 +1113,7 @@ theorem host_mem_algConfig_hosts (dep : Deployment H R) (r : Fin R) :
   exact List.mem_eraseDups.mpr (List.mem_cons_of_mem _ (List.mem_map.mpr ⟨r, List.mem_finRange r, rfl⟩))
 
 /-- Helper: `stepReceived` on any non-`.ping` message leaves `.state.pend` unchanged. -/
-private theorem stepReceived_pend_eq_of_nonPing (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem stepReceived_pend_eq_of_nonPing [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (now : ℝ) (orig : H) (cont : AlgMsg H R ℝ)
     (br : List ℕ) (stp : ℝ) (hnp : ∀ t1, cont ≠ .ping t1) :
     (stepReceived cfg tp h st now orig cont br stp).state.pend = st.pend := by
@@ -1140,7 +1139,7 @@ private theorem stepReceived_pend_eq_of_nonPing (cfg : AlgConfig H R ℝ) (tp : 
       · rw [ite_eq_right hhs]
 
 /-- Helper: `stepHanded`, `stepAsked`, `stepReceived` never emit `.ping` or `.pong` candidates. -/
-private theorem stepHost_nonTimer_no_pingPong (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem stepHost_nonTimer_no_pingPong [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (e : AlgEvent H R ℝ)
     (hnt : (match e.obs with | .timer => true | _ => false) = false) :
     let o := match e.obs with
@@ -1236,7 +1235,7 @@ private theorem stepHost_nonTimer_no_pingPong (cfg : AlgConfig H R ℝ) (tp : De
 
 /-- Helper: `stepTimer` has at most ONE `.ping` candidate per `dst` and at most ONE `.pong`
 candidate per `dst` (all with `sym? = none`). -/
-private theorem stepTimer_pingPong_count_le_one (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+private theorem stepTimer_pingPong_count_le_one [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (h dst : H) (st : AlgState H R ℝ) (now : ℝ) (ln : AlgLane) (hln : ln = .ping ∨ ln = .pong) :
     let o := stepTimer cfg tp h st now
     let cands : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)) :=
@@ -1356,7 +1355,7 @@ private theorem stepTimer_pingPong_count_le_one (cfg : AlgConfig H R ℝ) (tp : 
       show AlgLane.pong ≠ AlgLane.ping by decide] at h1' h3 <;> omega
 
 /-- **Inductive `.ping`/`.pong` rate-gate log invariant (`pingPongLogInv_run`).** -/
-theorem pingPongLogInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem pingPongLogInv_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod) (p : UnifiedSpace H R) (la : ℕ+) :
     ∀ n : ℕ, PingPongLogInv dep lookahead c knobs p la n := by
   intro n
@@ -1547,7 +1546,7 @@ when `2 < tp.pingMsgs`, at any timer firing step `k`:
    the gated sends of step `k`.
 2. If `tm.host = peer ≠ dep.sender` and `assocGet st.pend dep.sender none = some xy`,
    `(dep.sender, .pong xy.1 xy.2 (rh tm.time), none)` is in the gated sends of step `k`. -/
-theorem gateOutbound_admits_ping_and_pong (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem gateOutbound_admits_ping_and_pong [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod)
     (hping : 2 < (tightParamsOfDeployment dep lookahead c knobs).pingMsgs)
     (p : UnifiedSpace H R) (la : ℕ+) (k idx : ℕ) (tm : Timer H)
@@ -1677,7 +1676,7 @@ theorem gateOutbound_admits_ping_and_pong (dep : Deployment H R) (lookahead : �
       (fun x hx => by obtain ⟨_, e0, hm, ht, hr⟩ := h0 x hx; exact hr ▸ hgap_all e0 hm ht)
       hpw
 
-private theorem coded_ping_at_sender_timer (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+private theorem coded_ping_at_sender_timer [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod)
     (hping : 2 < (tightParamsOfDeployment dep lookahead c knobs).pingMsgs)
     (p : UnifiedSpace H R) (la : ℕ+) (k idx : ℕ) (tm : Timer H)
@@ -1704,7 +1703,7 @@ private theorem coded_ping_at_sender_timer (dep : Deployment H R) (lookahead : �
 /-- One actual sender event offers a gated probe to every remote speaker host
 by this deadline, on every path. The control budget is a deployment input.
 A probe in the outgoing action does not imply delivery or a usable clock fit. -/
-theorem sender_probe_by_first_sample [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+theorem sender_probe_by_first_sample [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (hping : 2 < (tightParamsOfDeployment dep lookahead c knobs).pingMsgs)
     (p : UnifiedSpace H R) (la : ℕ+) :
@@ -1729,7 +1728,7 @@ theorem sender_probe_by_first_sample [Fintype H] (dep : Deployment H R) (lookahe
 /-- Helper invariant (`PingIsTimerInv`): every `.ping t1` in `inFlight` (and every `(t1, t2)` in
 `st.pend`) from `dep.sender` to `peer` has `t1` equal to the clock reading of a timer event in
 `views dep.sender`. -/
-private def PingIsTimerInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+private def PingIsTimerInv [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) : Prop :=
   let σ := unifiedTightSolution dep lookahead c knobs
   let w := unifiedWorld dep p
@@ -1739,7 +1738,7 @@ private def PingIsTimerInv (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       assocGet (tightHostStateAt dep lookahead c knobs w la h n).pend dep.sender none = some (t1, t2) →
       ∃ e ∈ (σ.states w la n).views dep.sender, isTimerEvent e = true ∧ e.reading = t1)
 
-private theorem pingIsTimerInv_run (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+private theorem pingIsTimerInv_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (la : ℕ+) :
     ∀ n : ℕ, PingIsTimerInv dep lookahead c knobs p la n := by
   intro n
@@ -1988,7 +1987,7 @@ after a `.ping (rs s₁)` arrives at `peer` at step `n_p` (`arrival = a₂_arr`)
 `peer` during `[n_p + 1, k_b)` and `peer`'s timer fires at `k_b` at time `s₃` (`rh s₃ ≤ rh a₂_arr + tp.tick`),
 then `assocGet (tightHostStateAt ... peer k_b).pend dep.sender none = some (rs s₁*, rh a₂*)` with
 `s₁ ≤ s₁*`, `s₁* + baseFwd ≤ a₂*`, `a₂* ≤ s₃`, AND **`rh a₂* - rs s₁* ≤ rh a₂_arr - rs s₁`**! -/
-theorem pend_after_ping_arrival_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem pend_after_ping_arrival_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (peer : H) (n_p idx_p k_b : ℕ) (m_p : InFlight H (AlgMsg H R ℝ × CodedSend)) (s₁ : Time)
     (he_p : earliest
@@ -2395,7 +2394,7 @@ when `2 < tp.pingMsgs`, `peer ≠ dep.sender`, and a sender timer fires at step 
 3. If pong `q_b` is delivered at `t_ev` within the physical reply-lag / window / RTT bounds,
    then some step `k_arr` satisfies `ValidPongAt` at `t_ev` with exact zero-penalty overwrite
    cancellation `rh a₂* - rs s₁* ≤ rh a₂_arr - rs tm_f.time`! -/
-theorem ping_pong_roundTrip_validPongAt [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
+theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     (hping : 2 < (tightParamsOfDeployment dep lookahead c knobs).pingMsgs)
     (p : UnifiedSpace H R) (la : ℕ+) (peer : H)

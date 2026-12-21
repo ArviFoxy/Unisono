@@ -3,9 +3,6 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
 public import Unisono.Solutions.Adaptive.UnifiedTightResume
 public import Unisono.Spec.PlaybackBlocks
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 Bound missed samples using the inputs to each playback decision.
@@ -26,6 +23,8 @@ open Unisono.Solutions.Adaptive (playAt playAt_mem)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
 
 /-- Check the deadline, synchronization and guarded positions in order.
 A fresh check returns no problem exactly when the receiver plays. -/
@@ -303,7 +302,7 @@ private theorem checkBlock_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams �
   rw [Bool.and_eq_true] at hx
   exact hx.1
 
-theorem checkBlock_agrees (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
+theorem checkBlock_agrees [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)
     (delivered : ℝ → Bool) (k : ℕ) (hk : k ∈ List.range' start len) :
     (checkBlock cfg tp h st now r start len report delivered k).agrees
@@ -345,7 +344,7 @@ theorem checkBlock_agrees (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h 
 /-- Input check at the event that requests the block containing k. Look
 up the host's state *before* the event. The transport history is used to
 distinguish a delivery failure from a cache miss only. -/
-def checkRequested (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+def checkRequested [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (p : UnifiedSpace H R) (r : Fin R) (k b n : ℕ) : InputCheck :=
   let w := unifiedWorld dep p
   let d := w.speaker r
@@ -358,7 +357,7 @@ def checkRequested (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightK
       (fun x => (playable la held (some x)).isSome) k
   else .late
 
-private theorem checkRequested_agrees (dep : Deployment H R) (la : ℕ+) (c : Weights)
+private theorem checkRequested_agrees [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
     (k b n : ℕ) (hmem : k ∈ ((unifiedWorld dep p).speaker r).block b)
     (hbn : ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).askedNext r = b)
@@ -397,13 +396,13 @@ private theorem checkRequested_agrees (dep : Deployment H R) (la : ℕ+) (c : We
 
 variable [Fintype H]
 
-def outputCheck (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+def outputCheck [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
     (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : InputCheck :=
   let b := ((unifiedWorld dep p).speaker r).blockOf k
   let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
   checkRequested dep la c kn p r k b n
 
-theorem outputCheck_agrees (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem outputCheck_agrees [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     (outputCheck dep la c hk p r k).agrees
       ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la r k) := by
@@ -432,7 +431,7 @@ theorem InputCheck.mute_bounds {s : InputCheck} {y : Option ℝ} (h : s.agrees y
 
 /-- Pointwise bounds from the decision inputs, including the whole-frame
 resume correction only on the upper side. -/
-theorem missedAt_input_bounds (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem missedAt_input_bounds [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     let w := unifiedWorld dep p
     let f := (unifiedTightSolution dep la c kn).plays w la r
@@ -450,12 +449,12 @@ theorem missedAt_input_bounds (dep : Deployment H R) (la : ℕ+) (c : Weights)
 
 /-- Per-second input charges averaged over speakers and the original
 unconditional prior. -/
-def inputRate (dep : Deployment H R) (charge : UnifiedSpace H R → Fin R → ℕ → ℕ) : ℝ≥0∞ :=
+def inputRate [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (charge : UnifiedSpace H R → Fin R → ℕ → ℕ) : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p : UnifiedSpace H R,
     (unifiedWorld dep p).accruedOutputs (fun r k => charge p r k) T ∂unifiedMeasure
 
 omit [Fintype H] in
-theorem inputRate_mono (dep : Deployment H R)
+theorem inputRate_mono [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R)
     {a b : UnifiedSpace H R → Fin R → ℕ → ℕ}
     (h : ∀ p r k, a p r k ≤ b p r k) : inputRate dep a ≤ inputRate dep b := by
   unfold inputRate longRun
@@ -470,7 +469,7 @@ theorem inputRate_mono (dep : Deployment H R)
 /-- Two-sided bounds for the controller's actual missed samples per second
 without assumed mute, delivery, cache or synchronization rates. The checks
 still depend on the causal state, including the previous proposal. -/
-theorem unifiedTightSolution_longRun_missed_input_bounds (dep : Deployment H R)
+theorem unifiedTightSolution_longRun_missed_input_bounds [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R)
     (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
     let missed := tightOutputRate dep la c kn (fun _ _ f k => missedAt f k)
     inputRate dep (fun p r k => (outputCheck dep la c hk p r k).minimum) ≤ missed ∧

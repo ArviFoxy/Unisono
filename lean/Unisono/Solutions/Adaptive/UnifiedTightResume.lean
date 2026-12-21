@@ -4,9 +4,6 @@ public import Unisono.Solutions.Adaptive.CodedPlaybackPosition
 public import Unisono.Solutions.Adaptive.UnifiedTightClosedLoop
 public import Unisono.Spec.CaptureIntervals
 public import Unisono.Spec.TraceObjectives
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 A mute costs one sample. Extra whole frames can be lost only on resumption.
@@ -27,6 +24,8 @@ open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le
   codedSolution_plays_capture_lt_out unifiedWorld_out_lt_bound)
 
 variable {H : Type} {R : ℕ}
+
+set_option linter.concreteInstances false
 
 theorem clockExcess_real :
     (clockExcess : ℝ) = Real.exp (2 * maxClockLogRate) - 1 := by
@@ -49,7 +48,7 @@ private theorem drop_nn (w : World H R) (rate x y a b : ℝ) (hr : 0 ≤ rate) :
   rw [drop_real]
   exact mul_nonneg (mul_nonneg hr (Real.exp_pos _).le) (le_max_left _ _)
 
-private theorem advance_le (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R)
+private theorem advance_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R)
     {i j : ℕ} (hi : i ≤ j) {x y : ℝ} (hx : 0 ≤ x) (hxy : x ≤ y) :
     let w := unifiedWorld dep p
     let out := (w.speaker r).out
@@ -146,7 +145,7 @@ theorem sum_resumeGap_le (f : ℕ → Option ℝ) (K : ℕ) :
 variable [DecidableEq H]
 
 /-- The whole-frame cap used by the evaluator holds for each actual output. -/
-theorem unifiedTightSolution_missedAt_le_resume (dep : Deployment H R)
+theorem unifiedTightSolution_missedAt_le_resume [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R)
     (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
     (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     let w := unifiedWorld dep p
@@ -243,14 +242,14 @@ private theorem sum_cap_le (dep : Deployment H R) (w : World H R) (r : Fin R)
   rw [sum_add_distrib, add_mul, one_mul, add_assoc]
   exact add_le_add le_rfl (hs.trans (add_le_add (mul_le_mul_right hg _) le_rfl))
 
-theorem unifiedWorld_output_exists (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem unifiedWorld_output_exists [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     (T : Time) (r : Fin R) : ∃ k, T ≤ ((unifiedWorld dep p).speaker r).out k := by
   obtain ⟨k,hk⟩ := exists_nat_gt (dep.rate * Real.exp maxClockLogRate *
     (T - PathSample.devStartTime (extractDyn p.2) (dep.device r)))
   exact ⟨k, le_of_not_gt fun h => (not_lt.mpr hk.le) (unifiedWorld_out_lt_bound dep p r h)⟩
 
 /-- Long-run prior cost of an output charge on the actual adaptive trace. -/
-def tightOutputRate (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+def tightOutputRate [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
     (charge : World H R → Fin R → (ℕ → Option ℝ) → ℕ → ℝ≥0∞) : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p : UnifiedSpace H R,
     (unifiedWorld dep p).accruedOutputs (fun r =>
@@ -258,7 +257,7 @@ def tightOutputRate (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : Tight
         ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la r)) T ∂unifiedMeasure
 
 /-- Full-prior bound with each completed gap rounded down separately. -/
-theorem unifiedTightSolution_longRun_missed_le_resume (dep : Deployment H R)
+theorem unifiedTightSolution_longRun_missed_le_resume [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R)
     (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
       tightOutputRate dep la c kn (fun w r f k =>
@@ -273,7 +272,7 @@ theorem unifiedTightSolution_longRun_missed_le_resume (dep : Deployment H R)
   dsimp only at h ⊢
   exact_mod_cast h
 
-private theorem accrued_cap_le (dep : Deployment H R) (p : UnifiedSpace H R) (T : Time)
+private theorem accrued_cap_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R) (T : Time)
     (f : Fin R → ℕ → Option ℝ) :
     let w := unifiedWorld dep p
     w.accruedOutputs (fun r k =>
@@ -293,7 +292,7 @@ private theorem accrued_cap_le (dep : Deployment H R) (p : UnifiedSpace H R) (T 
 and the positive part of physical delay decreases when playback resumes.
 Both rates on the right are observables of this controller, with no
 assumption about their values. -/
-theorem unifiedTightSolution_longRun_resume_le [Countable H] (dep : Deployment H R)
+theorem unifiedTightSolution_longRun_resume_le [pop : WorldPrior ℝ] [TimingSupport pop] [Countable H] (dep : Deployment H R)
     (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ) :
     tightOutputRate dep la c kn (fun w r f k =>
       (if f k = none then (1 : ℝ≥0∞) else 0) + extraCapAt dep w r f k) ≤
@@ -314,7 +313,7 @@ theorem unifiedTightSolution_longRun_resume_le [Countable H] (dep : Deployment H
 
 /-- Long-run missed samples per second, averaged over all speakers and
 the entire unified prior. No per-output speed or clock penalty survives. -/
-theorem unifiedTightSolution_longRun_missed_le_mutes_drop [Countable H] (dep : Deployment H R)
+theorem unifiedTightSolution_longRun_missed_le_mutes_drop [pop : WorldPrior ℝ] [TimingSupport pop] [Countable H] (dep : Deployment H R)
     (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
     tightOutputRate dep la c kn (fun _ _ f k => missedAt f k) ≤
       (1 + ENNReal.ofReal (2 * (Real.exp (2 * maxClockLogRate) - 1))) *
@@ -343,7 +342,7 @@ theorem drain_cap_real (rate u D : ℝ) :
   rw [maxClockLogRateK_eq, ← sq]
   norm_num [neg_mul]
 
-theorem output_period_le (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem output_period_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) (k : ℕ) :
     let out := ((unifiedWorld dep p).speaker r).out
     out (k+1) - out k ≤ Real.exp maxClockLogRate / dep.rate := by
@@ -352,7 +351,7 @@ theorem output_period_le (dep : Deployment H R) (p : UnifiedSpace H R)
 
 /-- At most one roughness term per speaker can be unresolved at a cut
 more than one output period after the scoring window. -/
-theorem unresolvedSteps_card_le_one (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem unresolvedSteps_card_le_one [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) (f : ℕ → Option ℝ) (T D : Time) (I : Finset ℕ)
     (hd : Real.exp maxClockLogRate / dep.rate < D) :
     (unresolvedSteps ((unifiedWorld dep p).speaker r).out f T D I).card ≤ 1 := by
@@ -368,7 +367,7 @@ theorem unresolvedSteps_card_le_one (dep : Deployment H R) (p : UnifiedSpace H R
   exact card_le_one.mpr fun i hi j hj => le_antisymm (hle j i hj hi) (hle i j hi hj)
 
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_speed_bounds codedSolution_plays_nonneg) in
-private theorem roughness_at_cut_le (dep : Deployment H R) (la : ℕ+) (c : Weights)
+private theorem roughness_at_cut_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
     (r : Fin R) (T D : Time) (I : Finset ℕ)
     (hd : Real.exp maxClockLogRate / dep.rate < D) (k : ℕ) :
@@ -419,7 +418,7 @@ private theorem roughness_at_cut_le (dep : Deployment H R) (la : ℕ+) (c : Weig
 /-- The complete roughness sum over any scored set is bounded by the
 resolved sum and one speed-range allowance if there is a pending step.
 The denominator grows with the drain even across an arbitrarily long outage. -/
-theorem unifiedTightSolution_roughness_le_drain (dep : Deployment H R)
+theorem unifiedTightSolution_roughness_le_drain [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R)
     (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
     (p : UnifiedSpace H R) (r : Fin R) (T D : Time) (I : Finset ℕ)
     (hd : Real.exp maxClockLogRate / dep.rate < D) :

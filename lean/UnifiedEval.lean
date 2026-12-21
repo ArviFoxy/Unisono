@@ -4069,6 +4069,36 @@ private def testRegimeTiming (check : Bool → String → IO Unit)
       close (q (exitT + q exitT / 2)) (q exitT / 2))
     "a switch must update Cox intensity without resetting unfinished work"
 
+private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
+    (old : List (Fin 2 × Float)) (check : Bool → String → IO Unit)
+    (close : Float → Float → Bool) : IO Unit := do
+  let kn := p.knobs
+  let accepts (rtt slope age : Float) :=
+    let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
+      edges := [(1,⟨0,slope,0,rtt⟩)], levels := old }
+    (syncInfoFor p st 1 age).ready
+  check (close p.syncBudget 2 && accepts 4 0 0 && !accepts 4.1 0 0 &&
+    !accepts 4 p.syncSlopeCap 1 && !accepts 4 (-p.syncSlopeCap) 1 &&
+    !accepts 0 0 (p.fenceAge+1)) "uncertainty budget, extrapolation and freshness"
+  -- At zero slope the admission test can bind before the age test
+  -- or vice versa. Move each limit independently to detect double charging.
+  let narrow := { p with syncSlopeCap := 0, syncBudget := 1 }
+  let wide := { narrow with syncBudget := 2 }
+  let short := { wide with knobs := {kn with syncWin := 4} }
+  check (close (clockTerms cfg narrow 0).network 1 &&
+    close (clockTerms cfg wide 0).network (kn.syncWin / 8) &&
+    close (clockTerms cfg short 0).network (short.knobs.syncWin / 8) &&
+    close (clockTerms cfg { short with knobs := {short.knobs with maxLat := 0.25} } 0).network 0.25 &&
+    close (clockTerms cfg { short with knobs := {short.knobs with rttFloor := 1.5} } 0).network 0.75)
+    "clock radius must respect admission, probe age, RTT limit and the measurement floor"
+  let sameHost := { cfg with host := fun _ => cfg.sender }
+  check (timingFrameSq sameHost p 0 0 == 0 &&
+    close (timingFrameSq sameHost p 0 1) (timestampFrameSq sameHost kn 0) &&
+    close (Unisono.Solutions.Tight.startupClockError sameHost p 0)
+      (Unisono.Solutions.Tight.startupDeviceError sameHost p 0) &&
+    timingFrameSq cfg p 0 0 > 0)
+    "a sender-local device still pays for both timestamps but has zero clock correction"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -4468,13 +4498,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
       handoverDecision {cfg with host := fun r => if r == 0 then 0 else 1} p fast 0 &&
       handoverDecision {cfg with host := fun _ => 1} p fast 0)
     "offline speakers have a bounded wait and unrelated hosts never delay startup"
-  let accepts (rtt slope age : Float) :=
-    let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
-      edges := [(1,⟨0,slope,0,rtt⟩)], levels := old }
-    (syncInfoFor p st 1 age).ready
-  check (close p.syncBudget 2 && accepts 4 0 0 && !accepts 4.1 0 0 &&
-    !accepts 4 p.syncSlopeCap 1 && !accepts 4 (-p.syncSlopeCap) 1 &&
-    !accepts 0 0 (p.fenceAge+1)) "uncertainty budget, extrapolation and freshness"
+  testClockTerms cfg p old check close
   let scaled := deriveParams cfg 2 { costs with tracking := 3 * cfg.rate } kn
   check (close (3.5 * splitVarianceCap (1 : Float) * square (2 * scaled.syncBudget)) 1 &&
     close scaled.syncErrGate 0.25) "price tracking and one unordered sync pair"
@@ -5295,6 +5319,28 @@ private def printTimestampBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKn
     frames s!"capture + playback {r.val}" (timestampFrameSq cfg kn r)
     emit s!"playback {r.val}" (playbackPauseSpans cfg kn r)
 
+private def printClockBounds (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (label : String) : IO Unit := do
+  let ms (x : Float) := fmtF (1e3*x) 7
+  IO.println (s!"{label} sync probe RTT ceiling {ms (probeRttLimit p.knobs)} ms " ++
+    s!"pair rate RMS cap {fmtF (1e6 * pairRateRms) 6} ppm")
+  for r in List.finRange R do
+    let t := clockTerms cfg p r
+    let drift := t.driftArm * pairRateRms
+    let read := t.readFactor * (playbackFrameSq cfg p.knobs r).sqrt
+    let cutoff := startupCutoff cfg p r
+    unless cutoff.isFinite && cutoff > 0 do
+      throw (IO.userError "Invalid startup cutoff")
+    IO.println s!"{label} playback {r.val} startup cutoff {ms cutoff} ms from capture zero"
+    let clk := (timingFrameSq cfg p r 0).sqrt
+    let total := (timingFrameSq cfg p r 1).sqrt
+    unless [t.network, t.slope, drift, read, clk, total].all (fun x => x.isFinite && x ≥ 0)
+        && total > 0 do
+      throw (IO.userError "Clock bound is outside the Float range")
+    IO.println (s!"{label} playback {r.val} clock RMS caps (ms) network {ms t.network} " ++
+      s!"slope {ms t.slope} drift {ms drift} read {ms read} sum {ms clk} " ++
+      s!"with timestamps {ms total} (coarse finiteness bound)")
+
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) (proofReports : Bool) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
@@ -5387,9 +5433,6 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         IO.println (s!"{label} first probe r{r.val} by {fmtF (1e6 * probeWaitSeconds delay)} us " ++
           s!"after first handover, committed frames ≤ {fmtF cap}, full tick {fmtF full}, " ++
           s!"missed cost ≤ {fmtF (weights.missed * cap)} once")
-  let cutoff := (List.finRange R).foldl (fun acc r => max acc (startupCutoff cfg params r)) 0
-  unless cutoff.isFinite do throw (IO.userError "Nonfinite startup cutoff")
-  IO.println s!"{label} startup cutoff {fmtF (1000*cutoff)} ms from capture zero"
   IO.println s!"{label} upper probability of the larger endpoint under squared RTT tilt {fmtF (rttOrderCap pi o.cdfPairs) 9} (CDF pairs {o.cdfPairs})"
   IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*b)} ms, per remote upper terms " ++
     s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
@@ -5402,6 +5445,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"volatility factor {fmtF (reportVolatilitySixth : Float) 8} pause coefficient squared {fmtF b2 10}")
   IO.println (s!"{label} timestamp bias work/s {fmtF biasWork 10} episodes/s {fmtF biasRate 10} " ++
     s!"load times duration (s) {fmtF biasVariance 10} amplitude second moment (ms²) {fmtF (1e6*biasSq) 7}")
+  printClockBounds cfg params label
   printTimestampBounds cfg tkn label
   let (active,biasBound) := biasWindow cfg.blockDur
   IO.println (s!"{label} timestamp bias over {fmtF (1e3*cfg.blockDur) 4} ms, " ++
@@ -6565,6 +6609,8 @@ def main (args : List String) : IO Unit := do
     IO.println "Prior: original unmeasured inputs for specialized proofs and regression."
   else if o.limitsOnly then
     printTimestampBounds cfg tkn "Population"
+    for (label,weights) in batch do
+      printClockBounds cfg (deriveParams cfg dep.lookahead weights tkn) label
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else
     IO.println s!"Prior: supplied law, simulation only. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."

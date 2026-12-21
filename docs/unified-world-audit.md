@@ -127,6 +127,10 @@ The [startup calculation](theorems.md#startup-and-the-silence-comparison)
 uses the same spread for the expected early output count and for scaling
 the clock-shift coordinate. The [frame calculation](theorems.md#timestamps-on-played-frames)
 uses the actual callbacks and capture references chosen by the controller.
+The [clock correction](theorems.md#clock-correction-on-played-frames)
+uses both hosts' oscillator laws. The [probe jitter proof](../lean/Unisono/Solutions/Adaptive/UnifiedTransportLaws.lean)
+uses the same `packetJitter` scale and volatility transform as the
+simulator. The NIC asymmetry estimate uses `nicShare` and `nicSplitWidth`.
 
 Each device draws its report correlation time from `reportTime` and
 its hardware grid step from `quantization`. A host switch redraws the

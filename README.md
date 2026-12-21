@@ -67,7 +67,8 @@ Lean proves [well-posedness](docs/theorems.md#world-and-cost) for any
 supported population and finite deployment. All eight episode processes
 have finite backlog almost surely, and each can be active at time zero
 with positive probability. The controller's admissibility, the cost of
-silence and the [device timestamp bound](docs/theorems.md#timestamps-on-played-frames)
+silence, the [device timestamp bound](docs/theorems.md#timestamps-on-played-frames)
+and the [clock correction bound](docs/theorems.md#clock-correction-on-played-frames)
 also accept the supplied law. The end-to-end cost comparison still depends
 on the historical population.
 
@@ -110,8 +111,10 @@ Use `--dev-win-half H` to vary the device median window of `2H+1`
 reports. The [timestamp breakdown](docs/theorems.md#combined-timestamp-window)
 shows five RMS terms, the outlier majority probability and the combined
 read-error cap. The evaluator also reports how capture and playback
-timestamp errors combine over frames, separately from the error in
-synchronizing host clocks. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
+timestamp errors combine with the clock correction on played frames.
+For each speaker it separates network uncertainty, slope, drift and
+sensitivity to the playback read. The worst allowed probe delay makes
+the clock estimate a coarse finiteness bound. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
 uses the amplitude and time distributions of both clock bands.
 
 The four profiles use the **same environment and algorithm**. They change
