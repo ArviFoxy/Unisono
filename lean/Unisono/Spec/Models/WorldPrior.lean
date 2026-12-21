@@ -49,10 +49,8 @@ class WorldPrior (K : Type) where
   -- Latent network scores and static path asymmetry
   sharedNetwork : K
   privateNetwork : K
-  selfRtt : K
   rtt : Exposure K
   routeRtt : K
-  selfSpread : K
   splitCap : K
   split : Logit K
   routeSplit : K
@@ -153,7 +151,7 @@ class WorldPrior (K : Type) where
 /-- Domain of the logarithms, standard deviations and widths in the law.
 Slopes and logit centers are signed. -/
 def WorldPrior.positiveInputs {K : Type} (p : WorldPrior K) : List K :=
-  [p.sharedNetwork, p.privateNetwork, p.selfRtt, p.rtt.median, p.rtt.logSd, p.split.sd,
+  [p.sharedNetwork, p.privateNetwork, p.rtt.median, p.rtt.logSd, p.split.sd,
    p.nic.median, p.nic.logSd, p.nicSplitWidth, p.skew.median, p.skew.logSd, p.wander.median,
    p.wander.logSd, p.shortBand.median, p.shortBand.logSd, p.longBand.median, p.longBand.logSd,
    p.offset.median, p.offset.logSd, p.deviceCouplingWidth, p.startupStd,
@@ -182,7 +180,7 @@ def WorldPrior.positiveInputs {K : Type} (p : WorldPrior K) : List K :=
 
 /-- Dimensionless fractions and probability/load caps. -/
 def WorldPrior.fractions {K : Type} (p : WorldPrior K) : List K :=
-  [p.selfSpread, p.splitCap, p.nicShare, p.hostLoadCap, p.linkLoadCap, p.lossLoadCap,
+  [p.splitCap, p.nicShare, p.hostLoadCap, p.linkLoadCap, p.lossLoadCap,
    p.channelLoadCap, p.stallCap, p.beaconCap, p.failureCap, p.biasCap, p.outlierCap]
 
 /- Names for continuous Gaussian drivers and regime-specific marks. The

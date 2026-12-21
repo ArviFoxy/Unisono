@@ -774,10 +774,9 @@ structure Sample (H R : Nat) where
   maxNet : Float
   weight : Float
 
-/-- The channel clock uses propagation to the sender. At the sender
-itself, the two directions share the supplied self RTT equally. -/
+/-- The channel is timed at the sender. Only distinct hosts have a propagation path. -/
 def Sample.channelBase (world : Sample H R) (h sender : Fin H) : Float :=
-  (world.links[h][sender].map (·.base)).getD (population.selfRtt / 2)
+  (world.links[h][sender].map (·.base)).getD 0
 
 def Sample.earliest (world : Sample H R) (sender dst : Fin H) : Float → Float :=
   (world.links[sender][dst].map (·.earliest (world.channelBase sender sender))).getD id
@@ -4159,6 +4158,34 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     timingFrameSq cfg p 0 0 > 0)
     "a sender-local device still pays for both timestamps but has zero clock correction"
 
+private def testPropagation (cfg : AlgConfig (Fin 3) 2 Float) (prefixPath : Sample 3 2)
+    (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
+  let global := (networkDraw ⟨42⟩ 0).1
+  let offsets := propagationDraw cfg ⟨42⟩ global 1 0
+  let excluded := propagationDraw cfg ⟨42⟩ global 0 0
+  for r in List.finRange 2 do
+    let i := cfg.sender
+    let j := cfg.host r
+    let some f := prefixPath.links[i][j] | throw (IO.userError "Missing test link")
+    let some b := prefixPath.links[j][i] | throw (IO.userError "Missing reverse test link")
+    check (prefixPath.channelBase i i == 0 && prefixPath.channelBase j i == b.base &&
+        b.base > 0) "Channel time uses propagation to the sender only on remote links"
+    check (some offsets[r].offset == gatedOffset (1 : Float) f.base b.base &&
+      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨offsets[r].score,0,0,0,offsets[r].inverseSq,false,0⟩ &&
+      offsets[r].beacon > 0 && !offsets[r].driftRisk && close (offsets[r].inverseSq * square (f.base + b.base)) 1 &&
+      offsets[r].nic == ((prefixPath.hosts[i].txNic + prefixPath.hosts[j].rxNic) +
+        (prefixPath.hosts[j].txNic + prefixPath.hosts[i].rxNic)) / 2)
+      "marginal propagation must reproduce both directions and the gate in the full replay"
+  let artificial : Vector PropagationSample 2 := #v[⟨0,1,1,0,0,false,0⟩,⟨0,-1,3,0,0,false,0⟩]
+  check (propagationCharge cfg artificial == 1 &&
+      propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
+      propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
+      0 < splitChargeError (0.9 : Float) &&
+      splitRefinedCap (0 : Float) == 0 && 0 < splitRefinedCap (0.9 : Float) &&
+      splitRefinedCap (0.9 : Float) < splitMomentCap 0.9 &&
+      close (splitCharge 2 0.9) (4 * splitRefinedCap 0.9))
+    "average split innovations only between distinct hosts and square the admitted RTT"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -4179,29 +4206,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let replay := fun (warm history : Float) =>
     sampleWorld cfg {w with warm} history ⟨42⟩ 0.005 16 0
   let prefixPath := replay 0 2
-  let global := (networkDraw ⟨42⟩ 0).1
-  let offsets := propagationDraw cfg ⟨42⟩ global 1 0
-  let excluded := propagationDraw cfg ⟨42⟩ global 0 0
-  for r in List.finRange 2 do
-    let i := cfg.sender
-    let j := cfg.host r
-    let some f := prefixPath.links[i][j] | throw (IO.userError "Missing test link")
-    let some b := prefixPath.links[j][i] | throw (IO.userError "Missing reverse test link")
-    check (some offsets[r].offset == gatedOffset (1 : Float) f.base b.base &&
-      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨offsets[r].score,0,0,0,offsets[r].inverseSq,false,0⟩ &&
-      offsets[r].beacon > 0 && !offsets[r].driftRisk && close (offsets[r].inverseSq * square (f.base + b.base)) 1 &&
-      offsets[r].nic == ((prefixPath.hosts[i].txNic + prefixPath.hosts[j].rxNic) +
-        (prefixPath.hosts[j].txNic + prefixPath.hosts[i].rxNic)) / 2)
-      "marginal propagation must reproduce both directions and the gate in the full replay"
-  let artificial : Vector PropagationSample 2 := #v[⟨0,1,1,0,0,false,0⟩,⟨0,-1,3,0,0,false,0⟩]
-  check (propagationCharge cfg artificial == 1 &&
-      propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
-      propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
-      0 < splitChargeError (0.9 : Float) &&
-      splitRefinedCap (0 : Float) == 0 && 0 < splitRefinedCap (0.9 : Float) &&
-      splitRefinedCap (0.9 : Float) < splitMomentCap 0.9 &&
-      close (splitCharge 2 0.9) (4 * splitRefinedCap 0.9))
-    "average split innovations only between distinct hosts and square the admitted RTT"
+  testPropagation cfg prefixPath check close
   let suffixPath := replay 2 2
   let otherPath := replay 2 0
   let longer := sampleWorld cfg {w with drain := w.drain + 1} 2 ⟨42⟩ 0.005 16 0
@@ -6535,6 +6540,9 @@ private def expandSharedLaw (raw : Lean.Json) (shared : String) (keys : List Str
   return .obj result
 
 private def decodePrior (raw : Lean.Json) : Except String (WorldPrior Float) := do
+  let fields ← raw.getObj?
+  if fields.contains "selfRtt" || fields.contains "selfSpread" then
+    throw "Remove selfRtt and selfSpread. The shared channel is timed at the sender."
   let rates ← expandSharedLaw raw "switchRate"
     ["hostSwitchRate", "linkSwitchRate", "channelSwitchRate"]
   let times ← expandSharedLaw rates "modulationTime"
@@ -6546,7 +6554,7 @@ private def decodePrior (raw : Lean.Json) : Except String (WorldPrior Float) := 
   unless prior.positiveInputs.all (0 < ·) do
     throw "Expected positive medians, spreads, network amplitudes and widths"
   unless prior.fractions.all (fun x => 0 < x && x < 1) do
-    throw "Expected probability and load caps, selfSpread and nicShare strictly between zero and one"
+    throw "Probability caps, load caps and nicShare must lie strictly between zero and one"
   return prior
 
 -- The original queue proof assumed a half-load ceiling. Exercise every
@@ -6714,7 +6722,8 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let modified := ((fixture.setObjVal! "target" band).setObjVal! "channelStorm" burst)
     |>.setObjVal! "outlierCap" (Lean.toJson (base.outlierCap / 2))
   let law ← IO.ofExcept (decodePrior modified)
-  for (k,v) in [("extra", Lean.toJson 1), ("target", Lean.Json.null), ("startupStd", Lean.toJson 0),
+  for (k,v) in [("extra", Lean.toJson 1), ("selfRtt", Lean.toJson 1), ("selfSpread", Lean.toJson 1),
+      ("target", Lean.Json.null), ("startupStd", Lean.toJson 0),
       ("target", band.setObjVal! "z" (Lean.toJson 0)),
       ("target", band.setObjVal! "unused" (Lean.toJson 1))] do
     if (decodePrior (fixture.setObjVal! k v)).toOption.isSome then

@@ -495,7 +495,7 @@ theorem unified_clockDrift_gt_baseRtt_prob_le (dep : Deployment H R)
   refine (meas_le_lintegral₀ (f := fun p => ENNReal.ofReal D * (f p * g p.1))
     (measurable_const.mul (hf.mul (hg.comp measurable_fst))).aemeasurable ?_).trans ?_
   · intro p h
-    have hp := PathSample.baseRtt_pos (extractHyper p.1) dep.sender peer
+    have hp := PathSample.baseRtt_pos (extractHyper p.1) hpeer.symm
     have hr : 1 ≤ (hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ) /
         PathSample.baseRtt (extractHyper p.1) dep.sender peer := (one_le_div hp).mpr (le_of_lt h)
     have hq := pow_le_pow_left₀ (by norm_num : (0:ℝ) ≤ 1) hr 2

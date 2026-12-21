@@ -406,12 +406,13 @@ theorem measurable_admittedRtt (i j : H) (b : ℝ) :
 section Admitted
 variable [support : TimingSupport pop]
 
+omit support in
 private theorem admittedRtt_nonneg (i j : H) (b : ℝ) (θ : HyperSpace H R) :
     0 ≤ admittedRtt i j b θ := by
   unfold admittedRtt
   dsimp only
   split
-  · exact (PathSample.baseRtt_pos _ _ _).le
+  · exact PathSample.baseRtt_nonneg _ _ _
   · exact le_rfl
 
 private theorem rtt_first_moment {i j : H} (hij : i ≠ j) :
@@ -559,6 +560,7 @@ private theorem baseSplit_sq_gain {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R
     rw [sigmoid_sq_eq] at h
     exact h
 
+omit support in
 private theorem offset_gain {s i : H} (hi : s ≠ i) (b k : ℝ) (p : UnifiedSpace H R) :
     let x : ℝ := p.2 (.pairSplitG (pairOf s i hi))
     let t := admittedRtt s i b p.1
@@ -1220,7 +1222,7 @@ private theorem linkSplitCharge_point {s i : H} (hi : s ≠ i) (b : ℝ) (θ : H
   have hab : a ≤ pop.splitCap := by
     rw [show a = _ from splitSpread_odds hi θ]
     exact mul_le_of_le_one_right support.split.1.le (sigmoid_lt_one _).le
-  have h := splitRefinedCap_interval (PathSample.splitSpread_pos _ _ _).le hab
+  have h := splitRefinedCap_interval (PathSample.splitSpread_pos _ hi).le hab
   have hc (t : ℝ) : ENNReal.ofReal (splitCharge t a) =
       ENNReal.ofReal (t^2) * ENNReal.ofReal (splitRefinedCap a) := by
     rw [← ENNReal.ofReal_mul (sq_nonneg _), pow_two]

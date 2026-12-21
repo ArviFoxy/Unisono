@@ -94,8 +94,10 @@ eval_bin=lean/.lake/build/bin/unified-eval
 `--proof-prior` selects the [historical replay data](lean/fixtures/historical-prior.json)
 and extra diagnostic reports. These inputs have no empirical calibration.
 The research library contains no default population. The evaluator checks
-the same schema for replay data and a supplied population. To inspect the
-format and supply your own inputs, use
+the same schema for replay data and a supplied population. Remove
+`selfRtt` and `selfSpread` from older files. The sender now samples the
+shared channel when a packet leaves its host, so previous seeded results
+can change. To inspect the format and supply your own inputs, use
 
 ```sh
 "$eval_bin" --print-proof-prior > prior.json

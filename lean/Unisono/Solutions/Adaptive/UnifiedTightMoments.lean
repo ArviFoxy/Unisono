@@ -853,7 +853,7 @@ theorem unified_baseRtt_trunc_xiNet_exp_le [DecidableEq H] {i j h : H} (hij : i 
     rw [ENNReal.ofReal_zero]
     refine le_of_eq (Eq.trans (lintegral_congr fun θ => ?_) (lintegral_zero))
     apply Set.indicator_of_notMem
-    exact not_le.mpr (hB.trans_lt (PathSample.baseRtt_pos (extractHyper θ) i j))
+    exact not_le.mpr (hB.trans_lt (PathSample.baseRtt_pos (extractHyper θ) hij))
   have own := tilted_endpoint_le (R := R) z h h α B
   rw [ite_eq_left (rfl : h = h)] at own
   by_cases hr : 0 ≤ pop.rtt.slope

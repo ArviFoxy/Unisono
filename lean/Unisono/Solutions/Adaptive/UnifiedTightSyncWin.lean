@@ -96,7 +96,7 @@ theorem singlePong_baseRtt_le (dep : Deployment H R) (p : UnifiedSpace H R)
   rw [hsp_sym, hbr_sym] at h34
   have hs14 : s₁ + bRtt + (s₃ - a₂) ≤ a₄ := by nlinarith
   have hs1_le_a4 : s₁ ≤ a₄ := by
-    have hb_pos : 0 < bRtt := baseRtt_pos_sc (extractHyper p.1) dep.sender peer
+    have hb_pos : 0 ≤ bRtt := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
     linarith
   have hrs_lo : Real.exp (-maxClockLogRate) * (a₄ - s₁) ≤ rs a₄ - rs s₁ :=
     (unifiedWorld_clock_sub_bounds dep p dep.sender hs1_le_a4).1

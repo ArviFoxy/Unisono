@@ -201,7 +201,7 @@ theorem ping_pong_read_rtt_ge_baseRtt [TimingSupport pop] (dep : Deployment H R)
       rw [hsplit, one_mul]
     linarith
   have h14 : s₁ ≤ a₄ := by
-    linarith [PathSample.baseRtt_pos (extractHyper p.1) dep.sender peer]
+    linarith [PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer]
   have hclk := (unifiedWorld_clock_sub_bounds dep p dep.sender h14).1
   calc Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper p.1) dep.sender peer
       ≤ Real.exp (-maxClockLogRate) * (a₄ - s₁) :=

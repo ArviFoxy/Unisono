@@ -749,8 +749,6 @@ private theorem busy_rated (X : UnifiedSpace H R → Time → ℝ)
   unfold queueRate
   ring
 
-def offset : ℝ := 1/2 * WorldPrior.selfRtt
-
 abbrev hostQ (p : UnifiedSpace H R) :=
   hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender
 abbrev linkQ (p : UnifiedSpace H R) :=
@@ -765,7 +763,7 @@ abbrev channelQ (p : UnifiedSpace H R) :=
 def allowance (b : ℕ) (p : UnifiedSpace H R) :=
   busy dep (hostQ dep) 0 b p + busy dep (linkQ dep r) 0 b p +
     busy dep (outageQ dep r) 0 b p + busy dep (mediumQ dep) 0 b p +
-    busy dep channelQ offset b p + spill dep b p
+    busy dep channelQ 0 b p + spill dep b p
 
 /-- Exposure in frames per second. The rate for the delayed capture
 callbacks is independent of the factor on the five network queues. -/
@@ -826,7 +824,7 @@ private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) :=
     (fun _ _ => unified_mediumStorm_inc_and_jump_le_modulated dep.sender)
   have c := busy_rated dep channelQ (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) workMeasurable_channelStorm
-    (s := offset) (mul_nonneg (by norm_num) support.selfRtt.le)
+    (s := 0) le_rfl
     (mul_nonneg ratio_mem.1.le fpChannelStormLoad_nonneg)
     (mul_nonneg ratio_mem.1.le fpChannelStormRate_nonneg)
     (fun _ _ => unified_channelStorm_inc_and_jump_le_modulated)
@@ -866,7 +864,7 @@ private theorem quiet (p : UnifiedSpace H R) (b : ℕ)
     (hl : backlog (linkQ dep r p) (pre dep p b) = 0)
     (ho : backlog (outageQ dep r p) (pre dep p b) = 0)
     (hm : backlog (mediumQ dep p) (pre dep p b) = 0)
-    (hc : backlog (channelQ p) (pre dep p b + offset) = 0) :
+    (hc : backlog (channelQ p) (pre dep p b) = 0) :
     (packet dep r b p).disruption = 0 := by
   let θ := extractHyper p.1
   let ω := extractDyn p.2
@@ -876,10 +874,7 @@ private theorem quiet (p : UnifiedSpace H R) (b : ℕ)
     rw [hh,add_zero]
   have hv : leaves θ ω dep.sender u = u := by unfold leaves; rw [hh,add_zero]
   have he : released θ ω dep.sender (dep.host r) u = u := by unfold released; rw [hv,hl,add_zero]
-  have ht : channelTime θ ω dep dep.sender u = u + offset := by
-    unfold channelTime
-    rw [hv]
-    simp [baseSplit,baseRtt,offset]
+  have ht : channelTime θ ω dep dep.sender u = u := by rw [channelTime_sender, hv]
   let x := packet dep r b p
   have hr : x.risk = x.quietMac + (1-x.quietMac)*x.drop := by
     dsimp only [x,packet,lossInputsAt]
@@ -924,13 +919,13 @@ private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
       backlog (X p) (pre dep p b) = 0 := by simpa only [add_zero] using clear X 0 ht hm hle
   obtain ⟨h,l,o,m,c,_⟩ := parts (busy dep (hostQ dep) 0 b p) (busy dep (linkQ dep r) 0 b p)
     (busy dep (outageQ dep r) 0 b p) (busy dep (mediumQ dep) 0 b p)
-    (busy dep channelQ offset b p) (spill dep b p)
+    (busy dep channelQ 0 b p) (spill dep b p)
   have hz := quiet dep r p b
     (c0 (hostQ dep) (switchedCox_tame ..) (switchedCox_monotone ..) h)
     (c0 (linkQ dep r) (switchedCox_tame ..) (switchedCox_monotone ..) l)
     (c0 (outageQ dep r) (switchedCox_tame ..) (switchedCox_monotone ..) o)
     (c0 (mediumQ dep) (switchedCox_tame ..) (switchedCox_monotone ..) m)
-    (clear channelQ offset (switchedCox_tame ..) (switchedCox_monotone ..) c)
+    (c0 channelQ (switchedCox_tame ..) (switchedCox_monotone ..) c)
   rw [hz, ENNReal.ofReal_zero]
   exact zero_le
 

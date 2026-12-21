@@ -1752,9 +1752,6 @@ theorem baseSplit_add_symm_sc [WorldPrior ℝ] (θ : HyperPaths H R) (ω : DynPa
     PathSample.baseSplit θ ω i j + PathSample.baseSplit θ ω j i = 1 :=
   PathSample.baseSplit_symm_add θ ω i j
 
-theorem baseRtt_pos_sc [pop : WorldPrior ℝ] [TimingSupport pop] (θ : HyperPaths H R) (i j : H) : 0 < PathSample.baseRtt θ i j :=
-  PathSample.baseRtt_pos θ i j
-
 theorem s_add_propagation_add_retry_le_reaches [pop : WorldPrior ℝ] [TimingSupport pop] (θ : HyperPaths H R) (ω : DynPaths H R)
     (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) :
     let lv := PathSample.leaves θ ω i s
@@ -1875,11 +1872,11 @@ theorem propagationCredit_nonneg [pop : WorldPrior ℝ] [TimingSupport pop]
   unfold propagationCredit
   dsimp only
   refine mul_nonneg (Real.exp_pos _).le (sub_nonneg.mpr ?_)
-  have hb := baseRtt_pos_sc (extractHyper p.1) dep.sender peer
+  have hb := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
   have hlo := PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender peer
   have hhi := PathSample.baseSplit_lt_one (extractHyper p.1) (extractDyn p.2) dep.sender peer
   rw [abs_le]
-  constructor <;> nlinarith only [mul_pos hlo hb, mul_lt_mul_of_pos_right hhi hb]
+  constructor <;> nlinarith only [mul_nonneg hlo.le hb, mul_le_mul_of_nonneg_right hhi.le hb]
 
 /-- Each minimum gives a different one-sided constraint. Keeping their
 own observation times avoids adding a third drift interval between them. -/
@@ -1899,7 +1896,7 @@ theorem goodHalfWin_off_err_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep :
   refine ⟨s₁, a₄, ht1, ht4, ?_⟩
   set DF := rh a₂ - rh s₁
   set DB := rh a₄ - rh s₃
-  have hb_pos : 0 < bRtt := baseRtt_pos_sc (extractHyper p.1) dep.sender peer
+  have hb_pos : 0 ≤ bRtt := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
   have hsp_pos : 0 < sp := PathSample.baseSplit_pos _ _ dep.sender peer
   have hsp_lt1 : sp < 1 := PathSample.baseSplit_lt_one _ _ dep.sender peer
   have hsp_sym : PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender = 1 - sp := by
@@ -2605,7 +2602,7 @@ theorem unified_gaugeAsym_abs_le [pop : WorldPrior ℝ] [support : TimingSupport
   have hsp : |(PathSample.baseSplit θ ω s h - 1 / 2) * PathSample.baseRtt θ s h|
       ≤ (PathSample.splitSpread θ s h * PathSample.baseRtt θ s h / 4)
           * |ω (DynCoord.pairSplitG (pairOf s h hne))| := by
-    rw [abs_mul, abs_of_pos (PathSample.baseRtt_pos θ s h)]
+    rw [abs_mul, abs_of_pos (PathSample.baseRtt_pos θ hne)]
     unfold PathSample.baseSplit
     rw [dite_eq_right hne]; dsimp only
     have hsig : ∀ η : ℝ, |sigmoid η - 1 / 2| ≤ |η| / 4 := abs_sigmoid_sub_half_le
@@ -2619,8 +2616,8 @@ theorem unified_gaugeAsym_abs_le [pop : WorldPrior ℝ] [support : TimingSupport
       split_ifs
       · exact hsig _
       · exact hneg _
-    rw [abs_mul, abs_of_pos (PathSample.splitSpread_pos θ s h)] at h1
-    nlinarith [PathSample.baseRtt_pos θ s h]
+    rw [abs_mul, abs_of_pos (PathSample.splitSpread_pos θ hne)] at h1
+    nlinarith [PathSample.baseRtt_pos θ hne]
   have hnic : ∀ u : H, |(PathSample.txNicBase θ ω u - PathSample.rxNicBase θ ω u) / 2|
       ≤ (nicAsymScale θ u) * |ω (DynCoord.hostNicSplitG u)| := fun u => by
     unfold PathSample.txNicBase PathSample.rxNicBase

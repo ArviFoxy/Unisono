@@ -2652,7 +2652,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
     rw [hbr, hsp'] at h1'; exact h1'
   have ha2_ge_s1 : tm_f.time ≤ a₂' := by
     have hsp := (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender peer).le
-    have hbr := (baseRtt_pos_sc (extractHyper p.1) dep.sender peer).le
+    have hbr := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
     nlinarith
   have hlag_real : rh tm_b.time - rh a₂' ≤ knobs.maxReplyLag := by
     have hbl := (unifiedWorld_clock_sub_bounds dep p peer ha2_le).2
@@ -2673,7 +2673,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
   have hs1_le_a4 : s₁' ≤ a₄ := by
     have h1 : s₁' ≤ a₂' := by
       have hsp := (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender peer).le
-      have hbr := (baseRtt_pos_sc (extractHyper p.1) dep.sender peer).le
+      have hbr := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
       nlinarith
     linarith [hreach_b.1]
   have hwin_real : rs t_ev - rs s₁' ≤ (1 / 4) * knobs.syncWin := by
@@ -2685,7 +2685,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
   have hrtt_nonneg : 0 ≤ (rh a₂' - rs s₁') + (rs a₄ - rh tm_b.time) := by
     have hs1_le_a2 : s₁' ≤ a₂' := by
       have hsp := (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender peer).le
-      have hbr := (baseRtt_pos_sc (extractHyper p.1) dep.sender peer).le
+      have hbr := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
       nlinarith
     have htb_le_a4 : tm_b.time ≤ a₄ := hreach_b.1.le
     have hbl1 := (unifiedWorld_clock_sub_bounds dep p dep.sender hs1_le_a2).1

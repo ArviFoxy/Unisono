@@ -14,8 +14,6 @@
  "skew": {"median": 0.000015, "logSd": 0.4},
  "shortBand": {"median": 300, "logSd": 0.4},
  "sharedNetwork": 0.8,
- "selfSpread": 0.1,
- "selfRtt": 0.0001,
  "rtt": {"slope": 1.4, "median": 0.001, "logSd": 0.35},
  "routeSplit": 0.4,
  "routeRtt": 0.35,

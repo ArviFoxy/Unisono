@@ -121,6 +121,9 @@ run_cmd do
   let parametric := physicalInputs ++ #[
     ``Unisono.Spec.UnifiedWorld.unifiedWorld,
     ``Unisono.Spec.UnifiedWorld.PathSample.devStartTime,
+    ``Unisono.Spec.UnifiedWorld.PathSample.baseRtt_self,
+    ``Unisono.Spec.UnifiedWorld.PathSample.baseRtt_pos,
+    ``Unisono.Spec.UnifiedWorld.PathSample.channelTime_sender,
     ``Unisono.Spec.UnifiedWorld.speakerSampleCount_bounds,
     ``Unisono.Spec.UnifiedWorld.unified_silence_cost_bounds,
     ``Unisono.Spec.UnifiedWorld.unified_silence_avgExpectedCost_le,
@@ -605,7 +608,17 @@ run_cmd do
     ``Unisono.Solutions.Tight.carryReference_eq_target_ratio,
     ``Unisono.Solutions.Tight.pathRenewalRate_eq,
     ``Unisono.Solutions.Tight.decisionRenewalRate_eq]
-  let mut checked : NameSet := {}
+  -- Every required input must occur in the dependencies of the actual
+  -- trajectory. Reading it only in the evaluator or a bound is insufficient.
+  let path := ``Unisono.Spec.UnifiedWorld.PathSample.buildWorld
+  let pathDeps ← checkPopulationDeps env path path {}
+  let population := ``Unisono.Spec.WorldPrior
+  for field in getStructureFields env population do
+    let some info := getFieldInfo? env population field
+      | throwError "Missing projection for WorldPrior.{field}"
+    unless pathDeps.contains info.projFn do
+      throwError "{path} has no dependency on {info.projFn}"
+  let mut checked := pathDeps
   for decl in parametric do
     let some info := env.find? decl | throwError "Missing declaration {decl}"
     unless acceptsPopulation info.type do

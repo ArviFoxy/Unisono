@@ -1160,15 +1160,16 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                       simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
                       obtain ⟨horig, hle⟩ := hcond
                       have horig' : m0.origin = dep.sender := horig
+                      have hdifferent : m0.destination ≠ m0.origin := horig'.symm ▸ hs
                       have h12_lt : s₁ < a₂ := by
                         have hpos := mul_pos (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2)
                             m0.destination m0.origin)
-                          (baseRtt_pos_sc (extractHyper p.1) m0.destination m0.origin)
+                          (PathSample.baseRtt_pos (extractHyper p.1) hdifferent)
                         linarith
                       have h3r_lt : s₃ < m0.reached := by
                         have hpos := mul_pos (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2)
                             m0.origin m0.destination)
-                          (baseRtt_pos_sc (extractHyper p.1) m0.origin m0.destination)
+                          (PathSample.baseRtt_pos (extractHyper p.1) hdifferent.symm)
                         linarith
                       have h13 : s₁ < s₃ := lt_of_lt_of_le h12_lt h23
                       have h34 : s₃ < t_ev := lt_of_lt_of_le h3r_lt hra

@@ -721,7 +721,7 @@ private theorem baseSplit_gaugeShift [TimingSupport population] (hsplit : GaugeS
          else ω (.pairSplitG z))) = _
       rw [hp]; dsimp only
       have hmem := hz_mem i j
-      rw [ite_eq_left hmem, mul_div_cancel₀ _ (PathSample.splitSpread_pos θ i j).ne',
+      rw [ite_eq_left hmem, mul_div_cancel₀ _ (PathSample.splitSpread_pos θ hij).ne',
         sigmoid_logit hmem.1 hmem.2]
     · have hji : j ≠ i := Ne.symm hij
       have hrev : PathSample.baseSplit (gaugeShift dep Δ (θ, ω)).1
@@ -743,7 +743,7 @@ private theorem baseSplit_gaugeShift [TimingSupport population] (hsplit : GaugeS
            else ω (.pairSplitG z))) = _
         rw [hp]; dsimp only
         have hmem := hz_mem j i
-        rw [ite_eq_left hmem, mul_div_cancel₀ _ (PathSample.splitSpread_pos θ j i).ne',
+        rw [ite_eq_left hmem, mul_div_cancel₀ _ (PathSample.splitSpread_pos θ hji).ne',
           sigmoid_logit hmem.1 hmem.2]
       have hsum1 := PathSample.baseSplit_symm_add (gaugeShift dep Δ (θ, ω)).1
         (gaugeShift dep Δ (θ, ω)).2 i j
@@ -1815,7 +1815,9 @@ private theorem channelTime_gaugeShift [TimingSupport population] (hreg : PathsR
   have hrt : PathSample.baseRtt (gaugeShift dep Δ (θ, ω)).1 i dep.sender
       = PathSample.baseRtt θ i dep.sender := rfl
   rw [hrt]
-  have hpos := (PathSample.baseRtt_pos θ i dep.sender).ne'
+  by_cases hi : i = dep.sender
+  · subst i; simp [hΔs]
+  have hpos := (PathSample.baseRtt_pos θ hi).ne'
   field_simp [hpos]
   ring
 
@@ -1870,7 +1872,9 @@ private theorem arrivesAtRx_gaugeShift [TimingSupport population] (hreg : PathsR
   have hch : PathSample.channelStorm (gaugeShift dep Δ (θ, ω)).1 (gaugeShift dep Δ (θ, ω)).2
       = PathSample.channelStorm θ ω := rfl
   rw [hrt, htx, hch]
-  have hpos := (PathSample.baseRtt_pos θ i j).ne'
+  by_cases hij : i = j
+  · subst j; simp only [sub_self, zero_div, add_zero]; ring
+  have hpos := (PathSample.baseRtt_pos θ hij).ne'
   field_simp [hpos]
   ring
 
@@ -2046,8 +2050,10 @@ theorem hnet_of_unifiedGaugeShift [TimingSupport population] (hreg : PathsRegula
   have h9 : 0 ≤ PathSample.pktJitter θ ω i j rel q := PathSample.pktJitter_nonneg θ ω i j rel q
   have h10 : 0 ≤ PathSample.rxJitter θ ω j (PathSample.arrivesAtRx θ ω dep i j s q) :=
     PathSample.rxJitter_nonneg θ ω j _
-  have hrt : 0 < PathSample.baseRtt θ i j := PathSample.baseRtt_pos θ i j
-  have hsp : 0 < PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j + (Δ j - Δ i) := by
+  have hsp : 0 ≤ PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j + (Δ j - Δ i) := by
+    by_cases hij : i = j
+    · subst j; simp [PathSample.baseRtt_self]
+    have hrt := PathSample.baseRtt_pos θ hij
     have hmul := mul_pos (hsplit i j).1 hrt
     have heq : (PathSample.baseSplit θ ω i j + (Δ j - Δ i) / PathSample.baseRtt θ i j)
           * PathSample.baseRtt θ i j
@@ -5541,14 +5547,21 @@ def edgeRtt [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) : ℝ :=
 def edgeShift [DecidableEq H] (θ : HyperPaths H R) (Δ : H → ℝ) (z : HostPair H) : ℝ :=
   (Δ (refOrientation H z).1.2 - Δ (refOrientation H z).1.1) / edgeRtt θ z
 
+omit population in
+private theorem edge_distinct (z : HostPair H) :
+    (refOrientation H z).1.1 ≠ (refOrientation H z).1.2 := by
+  have hz := z.2
+  rw [← (refOrientation H z).2] at hz
+  simpa using hz
+
 theorem edgeSpread_pos [TimingSupport population] [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
-    0 < edgeSpread θ z := PathSample.splitSpread_pos θ _ _
+    0 < edgeSpread θ z := PathSample.splitSpread_pos θ (edge_distinct z)
 
 theorem edgeSpread_lt_one [TimingSupport population] [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
     edgeSpread θ z < 1 := PathSample.splitSpread_lt_one θ _ _
 
-theorem edgeRtt_pos [TimingSupport population] [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
-    0 < edgeRtt θ z := PathSample.baseRtt_pos θ _ _
+theorem edgeRtt_pos [DecidableEq H] (θ : HyperPaths H R) (z : HostPair H) :
+    0 < edgeRtt θ z := PathSample.baseRtt_pos θ (edge_distinct z)
 
 theorem edgeShift_neg [DecidableEq H] (θ : HyperPaths H R) (Δ : H → ℝ) (z : HostPair H) :
     edgeShift θ (-Δ) z = -edgeShift θ Δ z := by

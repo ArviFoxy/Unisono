@@ -2712,7 +2712,7 @@ private theorem retryOverrun_failed [population : WorldPrior ℝ] [TimingSupport
     refine le_trans ?_ (PathSample.reaches_le_observed θ ω dep i j s q)
     refine le_trans ?_ (s_add_propagation_add_retry_le_reaches θ ω dep i j s q)
     exact add_le_add (le_add_of_nonneg_right
-      (mul_nonneg (PathSample.baseSplit_pos θ ω i j).le (baseRtt_pos_sc θ i j).le)) le_rfl
+      (mul_nonneg (PathSample.baseSplit_pos θ ω i j).le (PathSample.baseRtt_nonneg θ i j))) le_rfl
   have hl : price < physicalDelay cfg tp r a obs := by
     have hd : price - physicalDelay cfg tp r a s < macDelayAtSend dep i j q p s :=
       lt_of_le_of_lt (le_max_right _ _) hs

@@ -2934,7 +2934,7 @@ theorem integrable_baseRtt [TimingSupport population] [DecidableEq H] (i j : H) 
       unifiedMeasure := by
   refine ⟨(measurable_baseRtt i j).aestronglyMeasurable, ?_⟩
   rw [hasFiniteIntegral_iff_ofReal
-    (Eventually.of_forall fun p => (PathSample.baseRtt_pos _ i j).le)]
+    (Eventually.of_forall fun p => PathSample.baseRtt_nonneg _ i j)]
   exact lintegral_baseRtt_lt_top i j
 
 /-- **Within-regime strict FIFO ordering of periodic beacon power-save buffering:**

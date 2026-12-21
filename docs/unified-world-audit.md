@@ -8,6 +8,20 @@ object via `--prior FILE`. Run `unified-eval --print-proof-prior` for the
 schema and the historical inputs. Those values are assumptions. They have
 no empirical calibration or claim to be weakly informative.
 
+The 91 top-level fields specify distributions, their dependence and
+support, and the retry budget. For example, `target` describes the
+distribution of the next setting. `targetSwitchRate` describes the
+distribution of the rate at which that setting changes. The two
+[storm duration means](../lean/Unisono/Spec/Models/UnifiedWorld.lean)
+are redrawn at each channel switch. An individual storm duration is
+then exponential conditional on the selected mean.
+
+The [oscillator saturation limit](../lean/Unisono/Spec/Models/UnifiedWorldKernel.lean)
+is a fixed physical envelope of ±500 ppm in log rate. The number of
+oscillator bands, the two-component duration mixture and the choice of
+Gaussian drivers are structural assumptions. The native example's
+topology, sampling mesh and controller settings are experiment inputs.
+
 ## Specifying uncertainty
 
 For a positive quantity, specify `median` and `logSd`, or supply `lower`,
@@ -62,6 +76,23 @@ Clock and audio paths, oscillator parameters, propagation floors, network
 scores, correlation times and hardware quantization persist across
 switches. These are structural assumptions. A switch changes the rate
 of new work. It leaves existing queue work to drain.
+
+## Propagation and the shared channel
+
+The sender is the reference point for the shared RF process. A packet
+from another host samples the channel after its propagation time to the
+sender. This time uses the random round-trip floor and directional split
+of that pair. The sender itself samples the channel at host departure.
+The [Lean model](../lean/Unisono/Spec/Models/UnifiedWorld.lean) proves
+`channelTime_sender` and positive round-trip propagation between distinct
+hosts. Host pauses, interface delays and callback noise still apply.
+
+Older population files must drop two fields. The former `selfSpread`
+could never affect the symmetric split of a host with itself.
+`selfRtt` used to advance the channel observation at the sender by
+half its value. This could change which storms and packet losses a
+trace encountered. The [queue accounting](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)
+now uses the same sender reference as the simulator.
 
 ## Evaluation and proofs
 
@@ -221,8 +252,11 @@ length comes from `outage.first` and `outage.logSd`. The complete
 uses the same population for shifts, path densities and the asymmetry
 lower bound. The [Lean audit](../lean/Unisono/Audit.lean) checks the
 imported research definitions for construction of a replacement
-`WorldPrior` outside the schema module. The executable alone includes
-the replay file. The [delay-window calculation](theorems.md#delay-and-jitter-in-a-probe-window)
+`WorldPrior` outside the schema module. It also checks that each top-level
+population field occurs among the dependencies of `PathSample.buildWorld`.
+This detects unused inputs but cannot establish how strongly an input
+affects an outcome. The executable alone includes the replay file.
+The [delay-window calculation](theorems.md#delay-and-jitter-in-a-probe-window)
 uses independent marks and separate distributions for pair wander,
 directional wander and route jumps.
 

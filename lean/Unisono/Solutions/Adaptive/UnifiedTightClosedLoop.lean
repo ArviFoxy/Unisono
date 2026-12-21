@@ -1063,7 +1063,7 @@ theorem ping_pong_rtt_sub_reply_ge_baseRtt (dep : Deployment H R) (p : UnifiedSp
       rw [hsplit, one_mul]
     linarith
   have h14 : s₁ ≤ a₄ := by
-    linarith [PathSample.baseRtt_pos (extractHyper p.1) dep.sender peer]
+    linarith [PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer]
   have hclk_s := (unifiedWorld_clock_sub_bounds dep p dep.sender h14).1
   have hclk_p := unifiedWorld_clock_sub_bounds dep p peer h23
   have hs3a2_le : s₃ - a₂ ≤ Real.exp maxClockLogRate * knobs.maxReplyLag := by

@@ -548,8 +548,6 @@ theorem extractRegular (θ : HyperSpace H R) (ω : DynSpace H R) :
 
 /-- Domain of physical distributions and the inputs used in the causality proofs. -/
 class TimingSupport (p : WorldPrior ℝ) : Prop where
-  selfRtt : 0 < p.selfRtt
-  selfSpread : p.selfSpread ∈ Set.Ioo (0 : ℝ) 1
   split : p.splitCap ∈ Set.Ioc (0 : ℝ) 1
   nic : 0 < p.nicShare
   beacon : 0 < p.beaconCap
@@ -611,38 +609,45 @@ def xiPairNet (i j : H) : ℝ := max (xiNet θ i) (xiNet θ j)
 def xiPair [DecidableEq H] (i j : H) : ℝ :=
   if h : i = j then 0 else θ (.xiPairRoute (pairOf i j h))
 
-/-- Symmetric round-trip propagation floor in seconds, conditional on the endpoint and route scores. -/
+/-- Symmetric propagation floor in seconds, conditional on the endpoint
+and route scores. A host is at zero propagation distance from itself.
+Interface and operating system delays are accounted for separately. -/
 def baseRtt [DecidableEq H] (i j : H) : ℝ :=
-  if h : i = j then prior.selfRtt
+  if h : i = j then 0
   else
     let z := pairOf i j h
     let drv := xiPairNet θ i j + prior.routeRtt * θ (.xiPairRoute z)
     logNorm (Real.log prior.rtt.median + prior.rtt.slope * drv) prior.rtt.logSd (θ (.pairBaseRttG z))
 
-theorem baseRtt_pos [support : TimingSupport prior] [DecidableEq H] (i j : H) : 0 < baseRtt θ i j := by
-  unfold baseRtt
-  split_ifs
-  · exact support.selfRtt
-  · exact logNorm_pos _ _ _
+theorem baseRtt_self [DecidableEq H] (i : H) : baseRtt θ i i = 0 := by
+  simp [baseRtt]
+
+theorem baseRtt_pos [DecidableEq H] {i j : H} (hij : i ≠ j) : 0 < baseRtt θ i j := by
+  rw [baseRtt, dite_eq_right hij]
+  exact logNorm_pos _ _ _
+
+theorem baseRtt_nonneg [DecidableEq H] (i j : H) : 0 ≤ baseRtt θ i j := by
+  by_cases h : i = j
+  · rw [h, baseRtt_self]
+  exact (baseRtt_pos θ h).le
 
 /-- Conditional logit-normal spread of the directional propagation split. -/
 def splitSpread [DecidableEq H] (i j : H) : ℝ :=
-  if h : i = j then prior.selfSpread
+  if h : i = j then 0
   else
     let z := pairOf i j h
     let drv := xiPairNet θ i j + prior.routeSplit * θ (.xiPairRoute z)
     prior.splitCap * sigmoid (prior.split.intercept + prior.split.slope * drv + prior.split.sd * θ (.pairSplitSpreadG z))
 
-theorem splitSpread_pos [support : TimingSupport prior] [DecidableEq H] (i j : H) : 0 < splitSpread θ i j := by
-  unfold splitSpread
-  split_ifs
-  · exact support.selfSpread.1
-  · exact mul_pos support.split.1 (sigmoid_pos _)
+theorem splitSpread_pos [support : TimingSupport prior] [DecidableEq H] {i j : H} (hij : i ≠ j) :
+    0 < splitSpread θ i j := by
+  rw [splitSpread, dite_eq_right hij]
+  exact mul_pos support.split.1 (sigmoid_pos _)
 
 theorem splitSpread_lt_one [support : TimingSupport prior] [DecidableEq H] (i j : H) : splitSpread θ i j < 1 := by
   unfold splitSpread
   split_ifs
-  · exact support.selfSpread.2
+  · exact zero_lt_one
   · exact lt_of_lt_of_le (mul_lt_of_lt_one_right support.split.1 (sigmoid_lt_one _)) support.split.2
 
 /-- Latent directional split `s_{0,ij} ∈ (0, 1)` of pair `{i, j}`, satisfying
@@ -1237,8 +1242,14 @@ def leaves (i : H) (s : Time) : Time := s + backlog (hostPaused θ ω i) s
 def released (i j : H) (s : Time) : Time :=
   leaves θ ω i s + backlog (linkPaused θ ω i j) (leaves θ ω i s)
 
+/-- The shared RF process is indexed at the sender. Other hosts sample
+it after propagation to that reference point. -/
 def channelTime [DecidableEq H] (dep : Deployment H R) (i : H) (s : Time) : Time :=
   leaves θ ω i s + baseSplit θ ω i dep.sender * baseRtt θ i dep.sender
+
+theorem channelTime_sender [DecidableEq H] (dep : Deployment H R) (s : Time) :
+    channelTime θ ω dep dep.sender s = leaves θ ω dep.sender s := by
+  rw [channelTime, baseRtt_self, mul_zero, add_zero]
 
 def lost [DecidableEq H] (dep : Deployment H R) (i j : H) (s : Time) (q : ℕ) : Prop :=
   let lv := leaves θ ω i s
@@ -1291,8 +1302,8 @@ theorem s_lt_reaches [support : TimingSupport prior] [DecidableEq H] (dep : Depl
   have h4 : 0 ≤ channelCouplingAt θ i j rel ct * chb :=
     mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
   have h5 : 0 ≤ txJitter θ ω i lv := txJitter_nonneg θ ω i lv
-  have h6 : 0 < baseSplit θ ω i j * baseRtt θ i j :=
-    mul_pos (baseSplit_pos θ ω i j) (baseRtt_pos θ i j)
+  have h6 : 0 ≤ baseSplit θ ω i j * baseRtt θ i j :=
+    mul_nonneg (baseSplit_pos θ ω i j).le (baseRtt_nonneg θ i j)
   have h7 : 0 ≤ dynBaseDelay θ ω i j rel ct := dynBaseDelay_nonneg θ ω i j rel ct
   have hmac : 0 ≤ macRetryDelay θ ω i j rel ct sb chb q :=
     macRetryDelay_nonneg θ ω i j rel ct sb chb q

@@ -500,7 +500,7 @@ private theorem shortRttSum_integral [DecidableEq H] {s i : H} (hi : s ≠ i) (b
     dsimp only
     split
     · exact le_rfl
-    · exact (PathSample.baseRtt_pos _ _ _).le
+    · exact PathSample.baseRtt_nonneg _ _ _
 
 omit support in
 private theorem adjustedSplitBudget_eq (b : ℝ) (pairs : ℕ) :

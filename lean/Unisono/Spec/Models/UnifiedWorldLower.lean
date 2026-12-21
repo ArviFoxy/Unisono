@@ -2536,8 +2536,8 @@ private theorem released_le_reaches [DecidableEq H] (θ : HyperPaths H R) (ω : 
   have h4 : 0 ≤ PathSample.channelCouplingAt θ i j rel ct * chb :=
     mul_nonneg (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
   have h5 : 0 ≤ PathSample.txJitter θ ω i lv := PathSample.txJitter_nonneg θ ω i lv
-  have h6 : 0 < PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j :=
-    mul_pos (PathSample.baseSplit_pos θ ω i j) (PathSample.baseRtt_pos θ i j)
+  have h6 : 0 ≤ PathSample.baseSplit θ ω i j * PathSample.baseRtt θ i j :=
+    mul_nonneg (PathSample.baseSplit_pos θ ω i j).le (PathSample.baseRtt_nonneg θ i j)
   have h7 : 0 ≤ PathSample.dynBaseDelay θ ω i j rel ct :=
     PathSample.dynBaseDelay_nonneg θ ω i j rel ct
   have hmac : 0 ≤ PathSample.macRetryDelay θ ω i j rel ct sb chb q :=
