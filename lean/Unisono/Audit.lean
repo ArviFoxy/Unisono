@@ -37,6 +37,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.unifiedTightSolution_excess_le_splitService,
     ``Unisono.Solutions.Tight.Bellman.bayes_mse,
     ``Unisono.Solutions.Tight.Bellman.remainingLoss_le_drain,
+    ``Unisono.Solutions.Tight.Bellman.slotPrice_le_of_feasible,
+    ``Unisono.Solutions.Tight.Bellman.outputs_le,
     ``Unisono.Solutions.Tight.Bellman.avg_eq_prefix,
     ``Unisono.Solutions.Tight.Bellman.excess_le_prefix_forecasts,
     ``Unisono.Solutions.Tight.Bellman.allLosses_balance,

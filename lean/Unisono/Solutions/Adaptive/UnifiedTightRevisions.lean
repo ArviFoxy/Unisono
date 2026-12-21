@@ -291,15 +291,8 @@ theorem lintegral_targetLatency_pow (t : Time) (n : ℕ) :
     (∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal
       (PathSample.targetLatencyAt (extractHyper ω.1) t ^ n) ∂unifiedMeasure) =
     ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log (1 / 20) + (n * (7 / 20 : ℝ)) ^ 2 / 2)) := by
-  let Z := fun p : UnifiedSpace H R =>
-    p.1 (.targetRegimeParam 0 (PathSample.targetRegime (extractHyper p.1) t))
-  have hz : HasLaw Z (gaussianReal 0 1) unifiedMeasure :=
-    Unisono.Solutions.Adaptive.Unified.fp_activeTarget_hasLaw
-      (τ := fun _ => t) measurable_const (fun _ _ _ _ _ => rfl)
-  let f := fun z : ℝ => ENNReal.ofReal (Real.exp (Real.log (1 / 20) + (7 / 20) * z) ^ n)
-  have hf : Measurable f := by unfold f; fun_prop
-  change (∫⁻ ω, f (Z ω) ∂unifiedMeasure) = _
-  exact (hz.lintegral_comp hf.aemeasurable).trans (logNorm_lintegral_pow_eq _ _ _)
+  exact Unisono.Solutions.Adaptive.Unified.targetMoment_at
+    (τ := fun _ => t) measurable_const (fun _ _ _ _ _ => rfl) n
 
 /-- The reference used in the sender's actual price is the length-weighted
 mean of the target law, clipped to the available horizon. This is a pricing

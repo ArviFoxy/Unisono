@@ -118,6 +118,19 @@ theorem fp_activeTarget_hasLaw {τ : UnifiedSpace H R → Time} (hτ_m : Measura
   simp_rw [hterm]
   rw [ENNReal.tsum_mul_right, hsum_one, one_mul]
 
+/-- A clock may depend on the switching process. It must ignore the
+target marks themselves, so the active mark retains its Gaussian law. -/
+theorem targetMoment_at {τ : UnifiedSpace H R → Time} (hτ : Measurable τ)
+    (hmark : ∀ m θ₁ θ₂ ω, (∀ c ≠ .targetRegimeParam 0 m, θ₁ c = θ₂ c) →
+      τ (θ₁, ω) = τ (θ₂, ω)) (n : ℕ) :
+    (∫⁻ p, ENNReal.ofReal (PathSample.targetLatencyAt (extractHyper p.1) (τ p) ^ n)
+      ∂unifiedMeasure) =
+    ENNReal.ofReal (Real.exp ((n : ℝ) * Real.log (1 / 20) + (n * (7 / 20 : ℝ)) ^ 2 / 2)) := by
+  let f := fun z : ℝ => ENNReal.ofReal (Real.exp (Real.log (1 / 20) + (7 / 20) * z) ^ n)
+  have hf : Measurable f := by unfold f; fun_prop
+  exact ((fp_activeTarget_hasLaw hτ hmark).lintegral_comp hf.aemeasurable).trans
+    (logNorm_lintegral_pow_eq _ _ _)
+
 end GaussianAndExpTails
 
 section CoordSplitAndHostPaused

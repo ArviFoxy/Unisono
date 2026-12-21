@@ -4,7 +4,7 @@ import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
 
-import Unisono.Spec.TraceObjectives
+import Unisono.Bellman.Kernel
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.TreeMap
@@ -22,6 +22,7 @@ open Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff frameDrain
   handoversThrough)
+open Unisono.Solutions.Tight.Bellman
 
 structure Rng where
   s : UInt64
@@ -3929,6 +3930,22 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
       close capped.compulsory 9 && close capped.missedAndBreaks 174 && close capped.timing 83)
     "remove the pre-capture debit once, respect the joint floor cap and retain signed timing"
 
+private def testComparison (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
+    IO Unit := do
+  for (m,d,j) in (#[(2,8,3), (4,1,2), (1,2,5), (0,0,0)] : Array (Float × Float × Float)) do
+    let a := slotPrice m d j
+    let h := playBias m d j
+    let valid (p : Float) := m ≤ p && m+h ≤ p && d ≤ p+h && j+h ≤ p+h
+    check (valid a && !(valid (a-1))) "two-state potential covers the four output transitions"
+  let median := targetLatencyK (0 : Float)
+  let spread := Float.log (targetLatencyK 1 / median)
+  check (close targetFourth (median ^ 4 * Float.exp (8 * spread * spread)))
+    "fourth moment of the target law"
+  let c : EvalWeights Float := ⟨2,3,5,7,11,13⟩
+  check (close (overflowTail 1 c 1) (2 * overflowTail 1 c 2) &&
+    overflowTail 1 c 1 > 0 && overflowTail 1 { c with tracking := 0 } 1 == 0)
+    "doubling the tracking budget halves the tail, zero tracking removes it"
+
 private def testFillPrice (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float)
     (costs : EvalWeights Float) (small gradual : DerivedParams Float) (high : List (Fin 2 × Float))
     (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
@@ -3961,6 +3978,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
   testPrefixGap check close
+  testComparison check close
   -- At one nominal block the fastest clock has already entered block two.
   let block := cfg.capBlock.toFloat / cfg.rate
   check (handoversThrough cfg 0 == 0 && handoversThrough cfg (block / 2) == 1 &&
@@ -5072,6 +5090,27 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     s!"weighted cap minus split charge/s {fmtF (price*(cap-integrated.avg)) 6}")
   return integrated
 
+private def reportComparison (label : String) (rate u drain T : Float) (c : EvalWeights Float) :
+    IO Unit := do
+  let z := drain * drain
+  let step := stepPrice rate u c
+  let slot := outputPrice rate u c
+  let bias := playBias c.missed c.discontinuities step
+  let startup := slot * (preCaptureBounds (Float.acos (-1)) rate).2
+  let frame := framePrice rate drain c z
+  let cut := comparisonThreshold rate u drain c z
+  let tail := overflowTail rate c z
+  let boundary := startup + bias + prefixPrice rate u drain c z + fourthPrice rate c z * targetFourth
+  unless z > 0 && cut.isFinite && tail.isFinite && boundary.isFinite &&
+      0 ≤ tail && 0 ≤ boundary && 0 ≤ cut do
+    throw (IO.userError "Invalid Bellman comparison threshold or tail")
+  IO.println (s!"{label} Bellman clipping z {fmtF z 6} s² fourth moment {fmtF targetFourth 12} s⁴ " ++
+    s!"step {fmtF step 8} slot {fmtF slot 8} bias {fmtF bias 8} skips {fmtF c.missed 8} " ++
+    s!"frame {fmtF frame 8} startup {fmtF startup 8}")
+  IO.println (s!"{label} Bellman comparison threshold {fmtF cut 6} /s (coarse finiteness bound), " ++
+    s!"overflow at this threshold ≤ {fmtF (boundary / T + tail) 12} /s over {T} s, " ++
+    s!"long-run ≤ {fmtF tail 14} /s")
+
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
@@ -5094,6 +5133,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
   if o.warm == 0 then
+    reportComparison label cfg.rate tkn.speedBound age w.stop weights
     let drain := max age w.drain
     let endTime := w.stop + drain
     let count := handoversThrough cfg endTime
