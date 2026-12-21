@@ -2,9 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedIntensity
 public import Unisono.Solutions.Adaptive.UnifiedRegimeIntegrals
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -275,27 +272,6 @@ theorem lintegral_exp_network_max_le (i j : H) (a : ℝ) :
         rw [← ENNReal.ofReal_add (Real.exp_pos _).le (Real.exp_pos _).le]; congr 1; ring
 
 end PopulationScores
-
-private theorem scoreVariance_one : scoreVariance = 1 := by
-  unfold scoreVariance
-  prior_values
-  norm_num
-
-/-- Unit variance at the historical input, for the earlier delay estimates. -/
-theorem lintegral_exp_xiNet (h : H) (a : ℝ) :
-    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (Real.exp (a * PathSample.xiNet (extractHyper θ) h))
-        ∂hyperMeasure
-      = ENNReal.ofReal (Real.exp (a ^ 2 / 2)) := by
-  rw [lintegral_exp_network, scoreVariance_one, mul_one]
-
-/-- Upper bound `2 * exp (a ^ 2 / 2)` on `E[exp (a * xiPairNet i j)]` for ALL `a : ℝ`. -/
-theorem lintegral_exp_xiPairNet_le (i j : H) (a : ℝ) :
-    ∫⁻ θ : HyperSpace H R,
-        ENNReal.ofReal (Real.exp (a * PathSample.xiPairNet (extractHyper θ) i j))
-        ∂hyperMeasure
-      ≤ ENNReal.ofReal (2 * Real.exp (a ^ 2 / 2)) := by
-  simpa only [scoreVariance_one, mul_one] using
-    lintegral_exp_network_max_le (R := R) i j a
 
 /-- **Master regime-coordinate integration lemma (`lintegral_regimeCoord`):**
 on any probability space `(Ω, P)`, if `A : Ω → ℝ≥0∞` and `M : Ω → ℤ` are measurable and for

@@ -3,9 +3,6 @@ module
 public import Mathlib.Analysis.SpecialFunctions.Sqrt
 public import Unisono.Solutions.Adaptive.UnifiedRegimeIntegrals
 public import Unisono.Solutions.Adaptive.UnifiedTransportLaws
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 

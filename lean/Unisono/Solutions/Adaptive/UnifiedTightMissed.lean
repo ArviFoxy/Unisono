@@ -2,9 +2,6 @@
 module
 public import Unisono.Spec.Objectives
 public import Unisono.Spec.Models.UnifiedWorld
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Exact Pathwise Cost Accounting for Missed Samples, Discontinuities, Sync & Tracking

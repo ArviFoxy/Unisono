@@ -75,8 +75,9 @@ The [remote outage bound](docs/theorems.md#blocked-remote-windows)
 uses the same switched link law. The [clock-asymmetry comparison](docs/theorems.md#startup-and-the-silence-comparison)
 and [service comparison](docs/theorems.md#packet-risk-at-release) accept
 the same law. The latter accounts for successful retries and exhaustion
-for any configured retry limit. Its long-run service charge still needs
-a tight numerical bound.
+for any configured retry limit. The [delay and jitter bounds](docs/theorems.md#delay-and-jitter-in-a-probe-window)
+also distinguish smooth propagation changes from sudden route changes.
+The long-run service charge still needs a tight numerical bound.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification
@@ -90,9 +91,11 @@ eval_bin=lean/.lake/build/bin/unified-eval
 "$eval_bin" --proof-prior --seed 1 --runs 1 --warm 1 --seconds 1 --drain 1
 ```
 
-`--proof-prior` explicitly selects the [historical inputs](lean/Unisono/Spec/Models/ProofPrior.lean)
-used by the numerical proofs and regression tests. To inspect the input
-format and run with a supplied population, use
+`--proof-prior` selects the [historical replay data](lean/fixtures/historical-prior.json)
+and extra diagnostic reports. These inputs have no empirical calibration.
+The research library contains no default population. The evaluator checks
+the same schema for replay data and a supplied population. To inspect the
+format and supply your own inputs, use
 
 ```sh
 "$eval_bin" --print-proof-prior > prior.json

@@ -3,15 +3,12 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncDelay
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorCoxTail
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Sharp Compound-Poisson Tails, Cox Dirty-Slot Convolution & 11-Queue Quiet-Slot Bounds (`UnifiedTightSyncCoxTail`)
 
 The quiet probe bounds combine the 11 bidirectional Cox disturbance queues
-using the load and duration distributions in `ProofPrior.law`.
+using the supplied population’s load and duration distributions.
 
 1. **Section 1 (`PauseLawExactTail`):**
    - `sumLaw_unitExp_Ioi_eq`: exact Erlang survival function

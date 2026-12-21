@@ -525,8 +525,33 @@ a = kh/4
 min(exp(k), exp(k × sigmoid(c)) × (exp(a²/2) + a/2))
 ```
 
-This integrates the modulation coefficient. The separate truncated
-jitter-window estimates still use historical assumptions.
+### Delay and jitter in a probe window
+
+The [window estimates](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncDelay.lean)
+bound the first two moments of a delay envelope over a fixed interval
+of length `W`. They multiply by the indicator of the RTT gate before
+integrating over the population. They do not divide by the probability
+of admission.
+
+Smooth propagation changes use `pairWander`. Sudden route changes use
+`routeJump` for their size and `routeRate` for their intensity. If
+`m` and `s` are the median and log standard deviation of that intensity,
+the jump contribution multiplies its amplitude bounds by
+
+```text
+r₁ = m exp(s²/2)                  r₂ = m² exp(2s²)
+first moment     1 + W r₁
+second moment    2 (1 + 3 W r₁ + W² r₂)
+```
+
+The initial mark contributes even if no jump occurs. The direction term
+uses `directionWander` with the variance of the network score
+`sharedNetwork² + privateNetwork²` and the extra route loading
+`routeDirection`. The jitter terms use separate laws for the host,
+the directed link and each packet. They include the volatility factor
+above and the switch counts of the corresponding host or link. These
+estimates cover deterministic windows. Applying them to a window chosen
+by the controller also requires accounting for selection.
 
 ### Startup and the silence comparison
 
@@ -637,13 +662,15 @@ The sum is zero for no retries. The shared evaluator computes the same
 sum from one exponential by squaring the tail probability for each shorter
 backoff. The two results use the same retry limit as the world.
 
-### Scope of the remaining proofs
+### Scope of the comparison
 
-Files opening the scope
-[`Unisono.Spec.ProofPrior`](../lean/Unisono/Spec/Models/ProofPriorReal.lean)
-specialize numerical results to the recorded inputs unless a declaration
-binds a separate law. Integrating over every draw from one population
-does not establish the same numerical estimate for other populations.
+The [audit](../lean/Unisono/Audit.lean) checks that the population-dependent
+entry points accept a law and that their dependencies do not construct
+one internally. The [replay data](../lean/fixtures/historical-prior.json)
+are an explicit input to the native evaluator. A simulation estimates
+performance under the chosen inputs. The long-run gap against the best
+admissible policy remains open.
+
 `World` is the type of a realized trajectory. The mathematical
 [processes](../lean/Unisono/Spec/Processes) supply clock, episode, backlog,
 and probability lemmas for the construction. They define no extra deployments.

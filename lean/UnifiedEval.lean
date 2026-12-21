@@ -1,6 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 import Unisono.Spec.Models.UnifiedWorldKernel
-import Unisono.Spec.Models.ProofPrior
 import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
@@ -25,7 +24,7 @@ open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCuto
   handoversThrough)
 open Unisono.Solutions.Tight.Bellman
 
-open Unisono.Spec (WorldPrior proofPrior HostDraw LinkDraw ChannelDraw DeviceDraw BiasDraw StallDraw
+open Unisono.Spec (WorldPrior HostDraw LinkDraw ChannelDraw DeviceDraw BiasDraw StallDraw
   HostGP LinkGP DeviceGP)
 
 section
@@ -5585,7 +5584,7 @@ private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
   return (staticCap, propagationError, splitMean)
 
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
-    (o : Options) (label : String) (weights : EvalWeights Float) (proofReports : Bool) : IO Unit := do
+    (o : Options) (label : String) (weights : EvalWeights Float) (replayReports : Bool) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
   unless w.drain > Float.exp maxClockLogRateK / cfg.rate do
     throw (IO.userError "Drain must exceed the maximum output period")
@@ -5683,7 +5682,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     reportCosts trials
     return trials
   -- The remaining historical comparisons are separate from the supplied-law report.
-  if !proofReports then
+  if !replayReports then
     if 0 < o.staticRuns then
       let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
       let _ ← reportStatic cfg o label b tkn weights
@@ -6417,11 +6416,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
 
 end
 
--- Serialize the rational inputs directly. Float.toString rounds small
--- times and rates to six decimal places.
-private def proofPriorJson : Lean.Json :=
-  letI : Lean.ToJson Rat := ⟨fun x => .num ⟨(x.num * 10^20) / x.den, 20⟩⟩
-  Lean.toJson (proofPrior Rat)
+-- The replay fixture is data outside the research library. Read it through
+-- the same schema and support checks as any user-supplied population.
+private def replayPrior : Except String Lean.Json :=
+  Lean.Json.parse (include_str "fixtures/historical-prior.json")
 
 /-- Preserve all binary significand bits when passing a computed scale to
 the JSON decoder. The default Float serializer rounds to six decimals. -/
@@ -6553,8 +6551,8 @@ private def decodePrior (raw : Lean.Json) : Except String (WorldPrior Float) := 
 
 -- The original queue proof assumed a half-load ceiling. Exercise every
 -- intensity above that threshold and reject the unstable boundary.
-private def testQueueLoads : IO Unit := do
-  let mut j := proofPriorJson
+private def testQueueLoads (fixture : Lean.Json) : IO Unit := do
+  let mut j := fixture
   for key in ["hostLoadCap", "linkLoadCap", "channelLoadCap", "lossLoadCap",
       "stallCap", "biasCap"] do
     for invalid in [0, 1] do
@@ -6641,8 +6639,9 @@ private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
     throw (IO.userError "Equal endpoint delays must be charged once")
 
 private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
-  testQueueLoads
-  let base ← IO.ofExcept (decodePrior proofPriorJson)
+  let fixture ← IO.ofExcept replayPrior
+  testQueueLoads fixture
+  let base ← IO.ofExcept (decodePrior fixture)
   testSignedPropagation base
   -- With log variance v and median exp(1-v/2), t=1 has optimal
   -- tilt one. The two-sample block has more slack on its last sample.
@@ -6685,7 +6684,7 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       mute 1 0 == 1 && 0 < mute 0 (Float.exp 10) && mute 0 (Float.exp 10) < 1e-20 &&
       (fmtTail (mute 0 (Float.exp 10)) 12).startsWith "10^(" && fmtTail 0 12 == "underflow" do
     throw (IO.userError "RTT gate must respect the slope, shared scores and small upper tails")
-  let originalFields ← IO.ofExcept proofPriorJson.getObj?
+  let originalFields ← IO.ofExcept fixture.getObj?
   -- Test the expanded representation before introducing any explicit
   -- shared laws or physical ranges. No scalar or distribution field
   -- may silently fall back to the regression population.
@@ -6694,7 +6693,7 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       throw (IO.userError s!"Accepted missing population parameter {key}")
     if let .obj fields := value then
       for (field,_) in fields.toList do
-        let incomplete := proofPriorJson.setObjVal! key (.obj (fields.erase field))
+        let incomplete := fixture.setObjVal! key (.obj (fields.erase field))
         if (decodePrior incomplete).toOption.isSome then
           throw (IO.userError s!"Accepted missing population parameter {key}.{field}")
   let shared := Lean.Json.mkObj [("median",Lean.toJson 2),("logSd",Lean.toJson 1)]
@@ -6712,13 +6711,13 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let band ← IO.ofExcept (Lean.Json.parse "{\"lower\":0.001,\"upper\":0.1,\"z\":2}")
   let burst ← IO.ofExcept (Lean.Json.parse
     "{\"lower\":0.001,\"upper\":0.1,\"z\":2,\"slope\":0,\"exchangeable\":true}")
-  let modified := ((proofPriorJson.setObjVal! "target" band).setObjVal! "channelStorm" burst)
+  let modified := ((fixture.setObjVal! "target" band).setObjVal! "channelStorm" burst)
     |>.setObjVal! "outlierCap" (Lean.toJson (base.outlierCap / 2))
   let law ← IO.ofExcept (decodePrior modified)
   for (k,v) in [("extra", Lean.toJson 1), ("target", Lean.Json.null), ("startupStd", Lean.toJson 0),
       ("target", band.setObjVal! "z" (Lean.toJson 0)),
       ("target", band.setObjVal! "unused" (Lean.toJson 1))] do
-    if (decodePrior (proofPriorJson.setObjVal! k v)).toOption.isSome then
+    if (decodePrior (fixture.setObjVal! k v)).toOption.isSome then
       throw (IO.userError s!"Invalid prior accepted at {k}")
   let close (a b : Float) := (a - b).abs ≤ 1e-10 * b.abs
   let original :=
@@ -6777,6 +6776,17 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     failure := ⟨0,0,1⟩, linkFailureMod := 0, channelFailureMod := 0, retryLimit := 1
     failureCap := 1/2, callback := ⟨2,0,1⟩}
   let _alt : WorldPrior Float := distinct
+  do
+    -- Cancel each score with a different innovation. Reusing the smooth
+    -- propagation law for jumps or link jitter for individual packets fails here.
+    let _separate : WorldPrior Float := {distinct with
+      pairWander := ⟨2,-1,2⟩, routeJump := ⟨3,2,1⟩, routeRate := ⟨5,2⟩
+      directionWander := ⟨7,1,3⟩, routeDirection := -1}
+    unless close (dynBasePairAmpK 2 1) 2 && close (dynBaseJmpScaleK 2 (-4)) 3 &&
+        close (dynBaseDirAmpK 2 (-1) (-1)) 7 && close (routeJumpRateK 1) (5 * Float.exp 2) &&
+        close (txJitScaleK 2 0) 1 && close (ownJitScaleK 2 2) 2 &&
+        close (pktJitScaleK 2 (-2)) 4 do
+      throw (IO.userError "Propagation, route changes and jitter must use their own scale laws")
   let (a,b,c) := disruptionRates rate block
   let (a',b',c') :=
     let _broad : WorldPrior Float := {distinct with
@@ -6884,7 +6894,7 @@ def main (args : List String) : IO Unit := do
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
-    IO.println "--proof-prior selects the original unmeasured inputs for proof evaluation and regression."
+    IO.println "--proof-prior selects the unmeasured historical inputs for replay."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
@@ -6900,17 +6910,19 @@ def main (args : List String) : IO Unit := do
     IO.println "The reported means and standard errors include the likelihood ratio."
     return
   if args == ["--print-proof-prior"] then
-    IO.println proofPriorJson.pretty
+    IO.println (← IO.ofExcept replayPrior).pretty
     return
-  let (law, proofReports, args) ← match args with
+  let (law, replayReports, args) ← match args with
     | "--prior" :: file :: rest => do
       let j ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
       pure (← IO.ofExcept (decodePrior j), false, rest)
-    | "--proof-prior" :: rest => pure (proofPrior Float, true, rest)
-    | ["--self-test"] => pure (proofPrior Float, true, args)
+    | "--proof-prior" :: rest => do
+      pure (← IO.ofExcept (replayPrior >>= decodePrior), true, rest)
+    | ["--self-test"] => do
+      pure (← IO.ofExcept (replayPrior >>= decodePrior), true, args)
     | _ => throw (IO.userError "Select --prior FILE or --proof-prior. See --help.")
   let _inst : WorldPrior Float := law
-  if !proofReports && args == ["--self-test"] then
+  if !replayReports && args == ["--self-test"] then
     throw (IO.userError "Run --self-test on its own. It supplies its own test populations.")
   -- Standard 3-host, 2-remote-speaker networked deployment (48 kHz, 5 ms blocks, 500 ms buffer)
   let dep : EvalDep Float :=
@@ -6964,8 +6976,8 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "Use --static-tilt with positive --static-runs")
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
-  if proofReports then
-    IO.println "Prior: original unmeasured inputs for specialized proofs and regression."
+  if replayReports then
+    IO.println "Prior: unmeasured historical inputs selected explicitly for replay."
   else if o.limitsOnly then
     printTimestampBounds cfg tkn "Population"
     for (label,weights) in batch do
@@ -6990,4 +7002,4 @@ def main (args : List String) : IO Unit := do
       IO.println "Warning: warm-up shorter than the configured learning history."
   IO.println s!"Fraction of deadline slack for jitter and retries {fmtF tkn.jitterShare 9}"
   for (label,weights) in batch do
-    runWeightProfile cfg dep.lookahead tkn o label weights proofReports
+    runWeightProfile cfg dep.lookahead tkn o label weights replayReports

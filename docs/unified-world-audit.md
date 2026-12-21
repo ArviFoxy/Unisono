@@ -82,8 +82,9 @@ clock drift. These forecasts cannot see the sampled rates or paths.
 The [scalar bridge](../lean/Unisono/Spec/Models/UnifiedWorldKernelBridge.lean)
 checks the time and rate transforms over real scalars. The analytical
 evaluator derives the queue, callback, retry and propagation terms from
-the same population parameters. With `--proof-prior`, the historical
-numerical reports evaluate [one explicit law](../lean/Unisono/Spec/Models/ProofPrior.lean).
+the same population parameters. With `--proof-prior`, the evaluator reads
+the [historical replay data](../lean/fixtures/historical-prior.json)
+through the same decoder as `--prior FILE` and prints extra diagnostics.
 With `--prior FILE`, the default report estimates playback. Add
 `--limits-only` to evaluate the [population moments](theorems.md) instead.
 This reports how five queues, callback jitter, ordinary drops and retry
@@ -218,8 +219,12 @@ uses the same load cap and duration laws as the queue proof. Its window
 length comes from `outage.first` and `outage.logSd`. The complete
 [clock-shift comparison](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean)
 uses the same population for shifts, path densities and the asymmetry
-lower bound. The Lean audit rejects direct and indirect imports of the
-historical law in the specification outside the fixture modules.
+lower bound. The [Lean audit](../lean/Unisono/Audit.lean) checks the
+imported research definitions for construction of a replacement
+`WorldPrior` outside the schema module. The executable alone includes
+the replay file. The [delay-window calculation](theorems.md#delay-and-jitter-in-a-probe-window)
+uses independent marks and separate distributions for pair wander,
+directional wander and route jumps.
 
 The [packet service proof](theorems.md#packet-risk-at-release) averages
 losses and first recoveries at the transmission selected by the controller.

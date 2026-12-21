@@ -26,15 +26,20 @@ private def acceptsPopulation : Expr → Bool
   | .forallE _ ty body _ => ty.isAppOf ``Unisono.Spec.WorldPrior || acceptsPopulation body
   | _ => false
 
--- A declaration may accept one law but still use the historical instance
--- for some fields. Check both the statement and any available definition.
-private def usesProofPrior (e : Expr) : Bool :=
-  (e.find? fun t => t.isConstOf ``Unisono.Spec.ProofPrior.law ||
-    t.isConstOf ``Unisono.Spec.proofPrior).isSome
+-- Reconstructing a prior inside a helper can silently override the caller's
+-- choice of a single field. Only the schema's generated decoders may build
+-- one in the research library. Replay data lives in the executable.
+private def buildsPopulation (e : Expr) : Bool :=
+  (e.find? fun t => t.isConstOf ``Unisono.Spec.WorldPrior.mk).isSome
 
--- A helper without a population binder can silently close over the old
--- law. Follow definition bodies and statement types, sharing the visited
--- set across roots. Proof terms have a separate axiom audit below.
+-- Include the schema itself in this check. Its decoder returns an Except,
+-- whereas an instance or a numerical preset returns a population directly.
+private def returnsPopulation : Expr → Bool
+  | .forallE _ _ body _ => returnsPopulation body
+  | result => result.isAppOf ``Unisono.Spec.WorldPrior
+
+-- Check all helpers reachable from the pinned comparisons, including the
+-- types of opaque dependencies. Proof terms have a separate axiom audit.
 private partial def checkPopulationDeps (env : Environment) (root decl : Name) (seen : NameSet) :
     Lean.Elab.Command.CommandElabM NameSet := do
   if seen.contains decl || !(`Unisono).isPrefixOf (privateToUserName decl) then return seen
@@ -44,8 +49,8 @@ private partial def checkPopulationDeps (env : Environment) (root decl : Name) (
   if let .defnInfo d := info then
     deps := deps ++ d.value.getUsedConstants
   for dep in deps do
-    if dep == ``Unisono.Spec.ProofPrior.law || dep == ``Unisono.Spec.proofPrior then
-      throwError "{root} reaches the historical law through {decl}"
+    if dep == ``Unisono.Spec.WorldPrior.mk then
+      throwError "{root} reconstructs the population through {decl}"
     checked ← checkPopulationDeps env root dep checked
   return checked
 
@@ -77,6 +82,15 @@ set_option maxHeartbeats 0 in
 run_cmd do
   let env ← getEnv
   let physicalInputs := #[
+    ``Unisono.Solutions.Tight.fpRouteJumpFactor1,
+    ``Unisono.Solutions.Tight.fpAmpWinTruncL1,
+    ``Unisono.Solutions.Tight.fpAmpWinTruncSq,
+    ``Unisono.Solutions.Tight.fpDirAmpWinL1,
+    ``Unisono.Solutions.Tight.fpDirAmpWinSq,
+    ``Unisono.Solutions.Tight.fpHostJitScaleTruncL1,
+    ``Unisono.Solutions.Tight.fpHostJitScaleTruncSq,
+    ``Unisono.Solutions.Tight.fpLinkJitScaleTruncL1,
+    ``Unisono.Solutions.Tight.fpLinkJitScaleTruncSq,
     ``Unisono.Solutions.Tight.sharedRttLog,
     ``Unisono.Solutions.Adaptive.Unified.pktJitterScale,
     ``Unisono.Spec.UnifiedWorld.rxCbScaleLo,
@@ -448,6 +462,13 @@ run_cmd do
     ``Unisono.Solutions.Tight.unified_hostRegime_sub_lintegral_le,
     ``Unisono.Solutions.Tight.unified_linkRegime_count_moments_eq,
     ``Unisono.Solutions.Tight.unified_hostRegime_count_moments_eq,
+    ``Unisono.Solutions.Tight.fpRouteJumpFactor2,
+    ``Unisono.Solutions.Tight.lintegral_cumIntensity_routeJump_moments_le,
+    ``Unisono.Solutions.Tight.unified_dynBaseDelayWinSup_trunc_moments_le,
+    ``Unisono.Solutions.Tight.unified_txJitScaleWinSup_trunc_moments_le,
+    ``Unisono.Solutions.Tight.unified_rxJitScaleWinSup_trunc_moments_le,
+    ``Unisono.Solutions.Tight.unified_ownJitScaleWinSup_trunc_moments_le,
+    ``Unisono.Solutions.Tight.unified_pktJitScaleWinSup_trunc_moments_le,
     ``Unisono.Solutions.Tight.fpDevBiasAmpSq,
     ``Unisono.Solutions.Tight.fpDevBiasWinProb,
     ``Unisono.Solutions.Tight.biasWindow_real,
@@ -593,8 +614,6 @@ run_cmd do
       let some body := info.value? | throwError "Missing physical input definition {decl}"
       if let some literal := body.find? physicalLiteral then
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
-    if usesProofPrior info.type || info.value?.any usesProofPrior then
-      throwError "{decl} directly uses the historical law"
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
     ``Unisono.Solutions.Tight.Bellman.centralMarkMass_le,
@@ -624,19 +643,20 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.slotPrice_le_of_feasible,
     ``Unisono.Solutions.Core.solution]
   let mut pending := anchors.toList
-  -- Lean visits imports before their consumers. Even a hidden helper that
-  -- closes over the fixture must have imported it, directly or indirectly.
-  let mut historical : NameSet := {}
   for mod in env.header.moduleNames, data in env.header.moduleData do
-    if mod == `Unisono.Spec.Models.ProofPrior ||
-        data.imports.any (fun imp => historical.contains imp.module) then
-      historical := historical.insert mod
-      if (`Unisono.Spec).isPrefixOf mod && mod != `Unisono.Spec.Models.ProofPrior &&
-          mod != `Unisono.Spec.Models.ProofPriorReal then
-        throwError "{mod} imports the historical population"
     unless (`Unisono).isPrefixOf mod do continue
     for decl in data.constNames do
       if pending.contains decl then pending := pending.erase decl
+      if let some info := env.find? decl then
+        if let .defnInfo d := info then
+          -- Lean also emits a flattened constructor taking every field.
+          if decl != `Unisono.Spec.WorldPrior.mk._flat_ctor &&
+              returnsPopulation d.type && !acceptsPopulation d.type then
+            throwError "{mod} declaration {decl} supplies a default population."
+        if mod != `Unisono.Spec.Models.WorldPrior then
+          if buildsPopulation info.type ||
+              (match info with | .defnInfo d => buildsPopulation d.value | _ => false) then
+            throwError "{mod} declaration {decl} constructs a population. Pass WorldPrior as an input."
       if mod == `Unisono.Spec.Models.UnifiedWorld || mod == `Unisono.Spec.Models.UnifiedWorldKernel ||
           mod == `Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel ||
           mod == `Unisono.Bellman.Kernel then

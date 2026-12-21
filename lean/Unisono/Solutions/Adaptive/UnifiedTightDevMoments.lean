@@ -23,7 +23,7 @@ Completes Sections 3–4 of the device `L²` layer on top of `UnifiedTightDevL2`
    - Window-uniform `gpErr` (via the sixth moment in `UnifiedTightDevSharp`) and `devBiasEp`
      long-run window-busy probability (`unified_devBiasEp_window_longRun_le`).
 3. **Sibling module `UnifiedTightDevClosedLoop`:**
-   - Builds `tightHostStateAt_capRef_kept` and the historical population’s `longRun` `L²`
+   - Builds `tightHostStateAt_capRef_kept` and the supplied population’s `longRun` `L²`
      bounds for `capDev + capRef` (`fpCapDevL2Sq`) and `outDev` (`fpOutDevL2Sq`) on top of this
      module.
 -/
