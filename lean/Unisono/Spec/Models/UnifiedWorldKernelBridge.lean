@@ -107,6 +107,24 @@ theorem devBiasK_eq (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) (t : T
   rw [sigmoidK_eq]
   rfl
 
+/-- The native device clock uses a fixed quantization phase. Both error
+components are evaluated at the sampled frame time, before callback delay. -/
+theorem devReportK_eq (dep : Deployment H R) (x : Option (Fin R)) (t : Time) :
+    (let m := PathSample.hostRegime θ (PathSample.devHost dep x) t
+     let mark := fun j => θ (.devRegimeParam x j m)
+     devRepStdK (mark DeviceDraw.reportScale) *
+       Real.exp (jitVolK (mark DeviceDraw.reportVolatility) *
+         Real.tanh (PathSample.devGP θ x DeviceGP.report t)) *
+       ω (.devReportGP x) (t / devRepTimeK (θ (.devReportTimeG x)))) =
+        PathSample.devReportGpErr θ ω dep x t ∧
+    (let step := devQuantStepK (θ (.devQuantStepG x))
+     step * (Int.fract (t / step + ω (.devQuantU x 0)) - 1 / 2)) =
+        PathSample.devQuantErr θ ω x t := by
+  refine ⟨?_, rfl⟩
+  dsimp only [jitVolK]
+  rw [sigmoidK_eq]
+  rfl
+
 theorem switchRates_eq (i j : H) :
     swRateHostK (θ (.swHostRateG i)) = PathSample.hostSwRate θ i ∧
     swRateLinkK (θ (.swLinkRateG i j)) = PathSample.linkSwRate θ i j ∧

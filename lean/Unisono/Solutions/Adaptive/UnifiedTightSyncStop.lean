@@ -156,7 +156,7 @@ theorem unifiedWorld_eq_off_pktGe (dep : Deployment H R) (θ : HyperSpace H R)
     have hdb : PathSample.devBiasEp (extractHyper θ) (extractDyn ω₁) dep x
         = PathSample.devBiasEp (extractHyper θ) (extractDyn ω₂) dep x := by
       funext t; unfold PathSample.devBiasEp; simp only [hsame_c (.devBiasCells x _ _) id]
-    unfold PathSample.devTotalReportErr PathSample.devBiasStep
+    unfold PathSample.devTotalReportErr PathSample.devReportGpErr PathSample.devQuantErr PathSample.devBiasStep
     simp only [hhp, hdb, hsame_c (.devReportGP x) id, hsame_c (.devQuantU x _) id,
       hsame_c (.devOutU x b) id, hsame_c (.devOutJumpG x b) id]
   have hclk : w₁.clock = w₂.clock := by

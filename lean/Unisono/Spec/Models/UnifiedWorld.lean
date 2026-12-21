@@ -1344,28 +1344,34 @@ theorem devCbJitter_nonneg (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ)
     0 ≤ devCbJitter θ ω dep x b t :=
   mul_nonneg (mul_nonneg (logNorm_pos _ _ _).le (Real.exp_pos _).le) (le_max_left _ _)
 
-/-- Combined hardware timestamp report error on device `x`, block `b`, true time `t`:
-bounded-volatility correlated OU GP (with seconds-scale persistent driver timescale
-`devReportTimeG`) + phase-locked bounded quantization (`devQuantU x 0` initial hardware phase) +
-OS-stress-coupled sparse Cox outliers + signed
-pause-coupled bias. All moments finite. -/
-def devTotalReportErr (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t q : Time) : ℝ :=
-  let h := devHost dep x
-  let m := hostRegime θ h t
+/-- The device keeps its OU noise path and its correlation time across host
+switches. The standard deviation and modulation strength are redrawn. -/
+def devReportGpErr (dep : Deployment H R) (x : Option (Fin R)) (t : Time) : ℝ :=
+  let m := hostRegime θ (devHost dep x) t
   let repStd := logNorm (Real.log prior.report.median) prior.report.logSd (θ (.devRegimeParam x DeviceDraw.reportScale m))
   let repVol := sigmoid (prior.volatilityCenter + prior.volatilityWidth * θ (.devRegimeParam x DeviceDraw.reportVolatility m))
   let repTime := logNorm (Real.log prior.reportTime.median) prior.reportTime.logSd (θ (.devReportTimeG x))
-  let gpErr := repStd * Real.exp (repVol * Real.tanh (devGP θ x DeviceGP.report t))
+  repStd * Real.exp (repVol * Real.tanh (devGP θ x DeviceGP.report t))
     * ω (.devReportGP x) (t / repTime)
+
+/-- The quantization grid and its initial phase are shared by all reports
+from the same device. -/
+def devQuantErr (x : Option (Fin R)) (t : Time) : ℝ :=
   let qStep := logNorm (Real.log prior.quantization.median) prior.quantization.logSd (θ (.devQuantStepG x))
-  let qErr := qStep * (Int.fract (t / qStep + ω (.devQuantU x 0)) - 1 / 2)
+  qStep * (Int.fract (t / qStep + ω (.devQuantU x 0)) - 1 / 2)
+
+/-- Timestamp error at the sampled frame time `t`. The host pause is evaluated
+at the FIFO callback time `q`. The outlier mark belongs to the block. -/
+def devTotalReportErr (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t q : Time) : ℝ :=
+  let h := devHost dep x
+  let m := hostRegime θ h t
   let outProb := prior.outlierCap * sigmoid ((prior.outlier.intercept + prior.outlier.slope * xiOs θ h
     + prior.outlier.sd * θ (.devRegimeParam x DeviceDraw.outlierProbability m)) + prior.outlierMod * Real.tanh (devGP θ x DeviceGP.outlier t))
   let outAmp := logNorm (Real.log prior.outlierSize.median) prior.outlierSize.logSd (θ (.devRegimeParam x DeviceDraw.outlierSize m))
   let outErr := if ω (.devOutU x b) < outProb then outAmp * ω (.devOutJumpG x b) else 0
   let pBias := logNorm (Real.log prior.pauseBias.median + prior.pauseBias.slope * xiOs θ h) prior.pauseBias.logSd
     (θ (.devRegimeParam x DeviceDraw.pauseBiasScale m)) * Real.tanh (θ (.devRegimeParam x DeviceDraw.pauseBiasSign m))
-  gpErr + qErr + outErr + pBias * backlog (hostPaused θ ω h) q + devBiasStep θ ω dep x t
+  devReportGpErr θ ω dep x t + devQuantErr θ ω x t + outErr + pBias * backlog (hostPaused θ ω h) q + devBiasStep θ ω dep x t
 
 /-- Piecewise-constant regime-switched lip-sync target latency process `L*(t) > 0`
 (discrete configuration/video-path jumps at independent Poisson regime switches; all moments

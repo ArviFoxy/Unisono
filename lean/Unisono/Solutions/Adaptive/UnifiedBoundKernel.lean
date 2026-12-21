@@ -461,6 +461,33 @@ def retryDensity (pi variance : K) (n : Nat) : K :=
 def reflectedModulation (a : K) : K :=
   sDiv (sAdd (sExp a) (sExp (sNeg a))) (sQ 2 1)
 
+/-- Sixth power of the report volatility multiplier, averaged over the
+Gaussian driver and the independently redrawn logit. The slope bound
+of the sigmoid is 1/4. The other bound uses its range. -/
+def reportVolatilitySixth : K :=
+  let six := sQ 6 1
+  let two := sQ 2 1
+  let a := sDiv (sMul six prior.volatilityWidth) (sQ 4 1)
+  let center := reflectedModulation (sMul six (sigmoidK prior.volatilityCenter))
+  let factor := sAdd (sExp (sDiv (squared a) two)) (sDiv a two)
+  sMin (reflectedModulation six) (sMul center factor)
+
+/-- Squared half-step, second and sixth moment bounds for the Gaussian
+report error, and the pause coefficient's squared envelope. The sixth
+moment of a standard normal is 15. These terms omit outliers and bias episodes. -/
+def reportMoments : K × K × K × K :=
+  let two := sQ 2 1
+  let q := prior.quantization
+  let g := prior.report
+  let b := prior.pauseBias
+  let g2 := squared g.median
+  let tilt (z : K) := sDiv (squared z) two
+  (sMul (squared (sDiv q.median two)) (sExp (tilt (sMul two q.logSd))),
+   sMul g2 (sExp (sAdd two (tilt (sMul two g.logSd)))),
+   sMul (sMul (sMul (sQ 15 1) (sMul g2 (squared g2)))
+     (sExp (tilt (sMul (sQ 6 1) g.logSd)))) reportVolatilitySixth,
+   sMul (squared b.median) (sExp (sAdd (tilt (sMul two b.slope)) (tilt (sMul two b.logSd)))))
+
 /-- One release has two possible endpoint scores. Integrate the link
 and channel drivers at their respective random times. Drop and MAC
 share a driver, so we add the charges without factoring their risks. -/

@@ -52,17 +52,23 @@ theorem factorAt_measurable (w : ℝ) : Measurable (Function.uncurry (factorAt w
 theorem factor_measurable : Measurable (Function.uncurry factor) := factorAt_measurable _
 
 omit p in
-private theorem centered (w x : ℝ) : |sigmoid (w * x) - 1/2| ≤ |w / 4 * x| := by
+theorem sigmoid_shift (b w x : ℝ) : |sigmoid (b + w * x) - sigmoid b| ≤ |w / 4 * x| := by
   have hd (t : ℝ) (_ : t ∈ Set.univ) : ‖Real.sigmoid t * (1 - Real.sigmoid t)‖ ≤ 1/4 := by
     rw [Real.norm_eq_abs, abs_of_nonneg
       (mul_nonneg (Real.sigmoid_nonneg _) (sub_nonneg.mpr (Real.sigmoid_le_one _)))]
     nlinarith only [sq_nonneg (Real.sigmoid t - 1/2)]
   have h := (convex_univ : Convex ℝ (Set.univ : Set ℝ)).norm_image_sub_le_of_norm_hasDerivWithin_le
     (fun t _ => (Real.hasDerivAt_sigmoid t).hasDerivWithinAt) hd
-    (Set.mem_univ 0) (Set.mem_univ (w * x))
-  rw [Real.sigmoid_zero, ← one_div, sub_zero, Real.norm_eq_abs, Real.norm_eq_abs] at h
+    (Set.mem_univ b) (Set.mem_univ (b + w * x))
+  rw [add_sub_cancel_left, Real.norm_eq_abs, Real.norm_eq_abs] at h
   rw [show w / 4 * x = 1/4 * (w*x) by ring, abs_mul,
     abs_of_pos (by norm_num : (0:ℝ) < 1/4)]
+  exact h
+
+omit p in
+private theorem centered (w x : ℝ) : |sigmoid (w * x) - 1/2| ≤ |w / 4 * x| := by
+  have h := sigmoid_shift 0 w x
+  rw [zero_add, show sigmoid 0 = 1/2 by norm_num [sigmoid, one_div]] at h
   exact h
 
 private abbrev normal := gaussianReal 0 1

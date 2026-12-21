@@ -64,6 +64,45 @@ log-rate bound. The [evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundK
 computes the modulation factor `α`, peak work and episode rates `L, J`,
 callback fourth-moment bound `M` and spill factor `r`.
 
+### Device reports
+
+The [report process](../lean/Unisono/Spec/Models/UnifiedWorld.lean) uses one
+quantization grid and phase per device. For step median `q` and log spread
+`s`, the [expected squared half-step](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevMoments.lean)
+is `(q/2)² exp(2s²)`. This bounds the squared quantization error at every
+sample time, even if the phase repeats across the whole window.
+
+Let `m, u` be the median and log spread of the Gaussian report scale and
+`b, w` the center and width of the volatility logit. The OU report path
+and its modulation path keep their own sampled correlation times. At each
+host switch the device redraws the scale and the volatility mark. With
+`σ` the sigmoid, the [sixth moment bound](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevSharp.lean)
+for this Gaussian error is
+
+```text
+a  = 6 w / 4
+V  = min(cosh(6), cosh(6 σ(b)) (exp(a²/2) + a/2))
+M₆ = 15 m⁶ exp(18u²) V
+```
+
+The factor 15 is the sixth moment of a standard normal. The sigmoid has
+slope at most 1/4. Reflecting the independent modulation path gives the
+hyperbolic cosine. For a standard normal mark `Z`, the change from the
+center costs at most `exp(max(0, aZ))`. The inequality
+`exp(max(0, aZ)) ≤ exp(aZ) + a(1−Z)²/4` gives the second branch of `V`
+without a grid. The first branch uses the sigmoid's range.
+
+[`reportSixth_capture`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevClosedLoop.lean)
+and [`reportSixth_playback`](../lean/Unisono/Solutions/Adaptive/UnifiedTightOutDevL2.lean)
+establish the estimate at each actual frame time. For a fixed window of
+`N` reports the squared maximum has expectation at most `(N M₆)^(1/3)`.
+This allows correlated frames. The evaluator also shows the single-report
+second moment cap `m² exp(2 + 2u²)` and the squared pause coefficient
+envelope `p² exp(2(h² + v²))` for pause median `p`, OS slope `h` and log
+spread `v`. The latter still needs the joint bound with pause backlog.
+The controller comparison uses historical inputs for that term and for
+outlier handling.
+
 ### Persistent timestamp bias
 
 At a host switch each device redraws a load, a duration mean and a signed

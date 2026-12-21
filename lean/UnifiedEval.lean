@@ -5338,7 +5338,11 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
     s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
     s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
+  let (q2,g2,g6,b2) : Float × Float × Float × Float := reportMoments
   let (biasWork,biasRate,biasVariance,biasSq) : Float × Float × Float × Float := biasMoments
+  IO.println (s!"{label} device half-step envelope (ms²) {fmtF (1e6*q2) 8} " ++
+    s!"Gaussian report second (ms²) {fmtF (1e6*g2) 8} sixth (ms⁶) {fmtF (1e18*g6) 10} " ++
+    s!"volatility factor {fmtF (reportVolatilitySixth : Float) 8} pause coefficient squared {fmtF b2 10}")
   IO.println (s!"{label} timestamp bias work/s {fmtF biasWork 10} episodes/s {fmtF biasRate 10} " ++
     s!"load times duration (s) {fmtF biasVariance 10} amplitude second moment (ms²) {fmtF (1e6*biasSq) 7}")
   let (active,biasBound) := biasWindow cfg.blockDur
@@ -6104,6 +6108,7 @@ private def reportPopulationLimits [pop : WorldPrior Float] (rate : Float) (bloc
   let (drop,mac) := densityLossCaps (Float.acos (-1))
   let source := rate * Float.exp maxClockLogRateK
   let risk := min source (source * (drop + mac) + total)
+  let (q2,g2,g6,b2) : Float × Float × Float × Float := reportMoments
   let (biasWork,biasRate,biasVariance,biasSq) : Float × Float × Float × Float := biasMoments
   let width := block.toFloat / rate
   let (active,biasBound) := biasWindow width
@@ -6111,6 +6116,11 @@ private def reportPopulationLimits [pop : WorldPrior Float] (rate : Float) (bloc
   let (linkCount,linkCountSq) := regimeCountMoments pop.linkSwitchRate width
   let quantities := [("target fourth moment (s⁴)", (targetFourth : Float)),
     ("callback fourth moment cap (s⁴)", callback),
+    ("device half-step squared envelope (s²)", q2),
+    ("Gaussian report second moment cap (s²)", g2),
+    ("Gaussian report sixth moment cap (s⁶)", g6),
+    ("report volatility sixth moment factor", reportVolatilitySixth),
+    ("pause coefficient squared envelope", b2),
     ("timestamp bias work (s/s)", biasWork), ("timestamp bias episodes (/s)", biasRate),
     ("bias load times duration (s)", biasVariance), ("bias amplitude second moment (s²)", biasSq),
     ("bias backlog coefficient", backlogFactor pop.biasCap),
@@ -6318,6 +6328,19 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
         macRetryBackoffK p 0 == backoff && macExhaustionK p == exhausted &&
         retryDelayMass p 1 0 == p - exhausted && retryMass p 0 (fun _ => true) == 1 - exhausted do
       throw (IO.userError s!"Inconsistent retry probabilities at retry limit {n}")
+  -- A different spread in each law catches using the wrong Gaussian tilt.
+  let _reports : WorldPrior Float := {distinct with
+    quantization := ⟨4,1⟩, report := ⟨2,1/3⟩, pauseBias := ⟨3,-1,1/2⟩,
+    volatilityCenter := 0, volatilityWidth := 2/3}
+  let (q2,g2,g6,b2) : Float × Float × Float × Float := reportMoments
+  let factor := (Float.exp 3 + Float.exp (-3)) / 2 * (Float.exp 0.5 + 0.5)
+  unless close q2 (4 * Float.exp 2) && close g2 (4 * Float.exp (20/9)) &&
+      close b2 (9 * Float.exp 2.5) && close g6 (960 * Float.exp 2 * factor) &&
+      !close q2 g2 && !close g6 (15 * g2^3) do
+    throw (IO.userError "The device report moments must use the respective population spreads")
+  let _wide : WorldPrior Float := {_reports with volatilityWidth := 4}
+  unless close reportVolatilitySixth ((Float.exp 6 + Float.exp (-6)) / 2) do
+    throw (IO.userError "Wide volatility must still respect the sigmoid range")
   -- The episode amplitude is independent of the active duty fraction.
   -- Increasing the mean duration changes arrivals and load times duration in opposite directions.
   let _bias : WorldPrior Float := {distinct with

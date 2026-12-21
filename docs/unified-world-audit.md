@@ -111,6 +111,14 @@ positive probability of backlog at time zero.
 | Link-layer retry stall | `stallCap` | `stallDuration` |
 | Device timestamp bias | `biasCap` | `biasDuration` |
 
+Each device draws its report correlation time from `reportTime` and
+its hardware grid step from `quantization`. A host switch redraws the
+report scale from `report` and the modulation strength using
+`volatilityCenter` and `volatilityWidth`. The [report moment proofs](theorems.md#device-reports)
+use these same inputs at capture and playback times. The time scales
+affect correlations across frames. They drop out of the one-frame
+Gaussian moments by stationarity and independence from the clock.
+
 A device draws its bias load from `biasLoad` conditional on the host OS
 score, then draws an independent duration mean from `biasDuration` and
 magnitude from `biasSize`. The sign is independent and symmetric. The

@@ -1965,7 +1965,7 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
         (t + Δ (PathSample.devHost dep x)) (q + Δ (PathSample.devHost dep x))
       = PathSample.devTotalReportErr θ ω dep x b t q := by
   set h := PathSample.devHost dep x
-  unfold PathSample.devTotalReportErr
+  unfold PathSample.devTotalReportErr PathSample.devReportGpErr PathSample.devQuantErr
   dsimp only
   have hm : PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h
       = PathSample.hostRegime θ h t := by

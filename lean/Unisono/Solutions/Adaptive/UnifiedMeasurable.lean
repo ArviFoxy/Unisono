@@ -2956,6 +2956,34 @@ private theorem measurable_speakerPrePause (dep : Deployment H R) (r : Fin R) (b
   have hreq := measurable_requestAt dep r b'
   exact hreq.add (measurable_devCbJitter dep (some (dep.device r)) b' hreq)
 
+omit support in
+theorem measurable_devReportGpErr (dep : Deployment H R) (x : Option (Fin R))
+    {t : UnifiedSpace H R → Time} (ht : Measurable t) :
+    Measurable fun p : UnifiedSpace H R =>
+      PathSample.devReportGpErr (extractHyper p.1) (extractDyn p.2) dep x (t p) := by
+  unfold PathSample.devReportGpErr
+  have hm := measurable_hostRegime (PathSample.devHost dep x) measurable_id ht
+  exact ((measurable_logNorm measurable_const measurable_const
+      (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.reportScale m)) hm)).mul
+      (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
+        (measurable_const.mul (measurable_int_lookup
+          (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.reportVolatility m)) hm)))).mul
+        (measurable_real_tanh.comp (measurable_devGP x DeviceGP.report measurable_id ht))))).mul
+      (measurable_gp_eval (measurable_rawD (.devReportGP x))
+        (ht.div (measurable_logNorm measurable_const measurable_const
+          (measurable_rawH (.devReportTimeG x)))))
+
+omit support in
+theorem measurable_devQuantErr (x : Option (Fin R)) {t : UnifiedSpace H R → Time} (ht : Measurable t) :
+    Measurable fun p : UnifiedSpace H R =>
+      PathSample.devQuantErr (extractHyper p.1) (extractDyn p.2) x (t p) := by
+  unfold PathSample.devQuantErr
+  exact (measurable_logNorm measurable_const measurable_const
+      (measurable_rawH (.devQuantStepG x))).mul
+      ((measurable_fract.comp ((ht.div (measurable_logNorm measurable_const measurable_const
+        (measurable_rawH (.devQuantStepG x)))).add (measurable_rawD (.devQuantU x 0)))).sub
+        measurable_const)
+
 private theorem measurable_devTotalReportErr (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ)
     {t q : UnifiedSpace H R → Time} (ht : Measurable t) (hq : Measurable q) :
     Measurable fun p : UnifiedSpace H R =>
@@ -2964,20 +2992,8 @@ private theorem measurable_devTotalReportErr (dep : Deployment H R) (x : Option 
   let h := PathSample.devHost dep x
   have hm := measurable_hostRegime h measurable_id ht
   refine Measurable.add (Measurable.add (Measurable.add (Measurable.add ?_ ?_) ?_) ?_) ?_
-  · refine ((measurable_logNorm measurable_const measurable_const
-      (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.reportScale m)) hm)).mul
-      (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
-        (measurable_const.mul (measurable_int_lookup
-          (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.reportVolatility m)) hm)))).mul
-        (measurable_real_tanh.comp (measurable_devGP x 1 measurable_id ht))))).mul
-      (measurable_gp_eval (measurable_rawD (.devReportGP x))
-        (ht.div (measurable_logNorm measurable_const measurable_const
-          (measurable_rawH (.devReportTimeG x)))))
-  · exact (measurable_logNorm measurable_const measurable_const
-      (measurable_rawH (.devQuantStepG x))).mul
-      ((measurable_fract.comp ((ht.div (measurable_logNorm measurable_const measurable_const
-        (measurable_rawH (.devQuantStepG x)))).add (measurable_rawD (.devQuantU x 0)))).sub
-        measurable_const)
+  · exact measurable_devReportGpErr dep x ht
+  · exact measurable_devQuantErr x ht
   · exact Measurable.ite (measurableSet_lt (measurable_rawD (.devOutU x b))
       (measurable_const.mul (measurable_sigmoid.comp (((measurable_const.add
         (measurable_const.mul (measurable_xiOs h))).add

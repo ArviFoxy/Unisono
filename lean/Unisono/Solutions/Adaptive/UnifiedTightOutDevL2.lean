@@ -11,7 +11,8 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Unconditional Full-Prior Closed-Loop Playback Device `L²` Bound (`UnifiedTightOutDevL2`)
 
-This module proves the playback-side closed-loop device timestamp estimation `L²` bound for
+This module proves the playback-side closed-loop device timestamp estimation `L²` bound under
+`ProofPrior.law` for
 `unifiedTightSolution`, completing the device-error half of the unconditional full-prior
 `syncCost`, `latencyCost`, and `trackingCost` bounds on `UnifiedWorld`.
 
@@ -261,7 +262,8 @@ theorem out_clockSlip_abs_le_det [DecidableEq H] (dep : Deployment H R) (p : Uni
       abs_of_nonneg (sub_nonneg.mpr (Nat.cast_le.mpr hle))]
     exact hcase k₂ k₁ hle
 
-private theorem outAt_eq_of_hyper_eq (dep : Deployment H R) (r : Fin R)
+set_option linter.concreteInstances false in
+private theorem outAt_eq_of_hyper_eq [WorldPrior ℝ] (dep : Deployment H R) (r : Fin R)
     {θ₁ θ₂ : HyperSpace H R} {ω : DynSpace H R} (k : ℕ)
     (hcp : θ₁ (.devHostCouplingG (some (dep.device r))) = θ₂ (.devHostCouplingG (some (dep.device r))))
     (hhs : θ₁ (.hostSkewScaleG (dep.host r)) = θ₂ (.hostSkewScaleG (dep.host r)))
@@ -287,7 +289,8 @@ private theorem outAt_eq_of_hyper_eq (dep : Deployment H R) (r : Fin R)
   unfold PathSample.outAt PathSample.devTimeOf
   rw [hdl]
 
-private theorem outAt_eq_of_dyn_eq (dep : Deployment H R) (r : Fin R)
+set_option linter.concreteInstances false in
+private theorem outAt_eq_of_dyn_eq [WorldPrior ℝ] (dep : Deployment H R) (r : Fin R)
     {θ : HyperSpace H R} {ω₁ ω₂ : DynSpace H R} (k : ℕ)
     (hst : ω₁ (.devStartG (dep.device r)) = ω₂ (.devStartG (dep.device r)))
     (hhl : ω₁ (.hostLogRateG (dep.host r)) = ω₂ (.hostLogRateG (dep.host r)))
@@ -670,7 +673,7 @@ private theorem outCleanEnv_nonneg (dep : Deployment H R) (knobs : TightKnobs �
     (p : UnifiedSpace H R) (b : ℕ) : 0 ≤ outCleanEnv dep knobs r p b := by
   unfold outCleanEnv
   have hq : 0 ≤ devQErrEnv p (some (dep.device r)) := by
-    unfold devQErrEnv; positivity
+    exact devQErrEnv_nonneg ..
   have hgp : 0 ≤ Real.sqrt (outGpWinMaxSq dep knobs r b p) := Real.sqrt_nonneg _
   have hpb : 0 ≤ Real.sqrt (outPBiasBlWinSq dep knobs r b p) := Real.sqrt_nonneg _
   have hdb : 0 ≤ Real.sqrt (outBiasStepWinSq dep knobs r b p) := Real.sqrt_nonneg _
@@ -1029,43 +1032,8 @@ theorem abs_outOrigin_sub_out_le_outDevErrAt [DecidableEq H] (dep : Deployment H
         fun a1 b1 c1 d1 =>
           (abs_add_le (a1 + b1 + c1) d1).trans
             (add_le_add ((abs_add_le (a1 + b1) c1).trans (add_le_add (abs_add_le a1 b1) le_rfl)) le_rfl)
-      have hsum : |devGpErrAt dep (some (dep.device r)) (t0 b') p
-          + PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
-              ((extractHyper p.1) (.devQuantStepG (some (dep.device r))))
-            * (Int.fract (t0 b' / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
-                ((extractHyper p.1) (.devQuantStepG (some (dep.device r))))
-                + (extractDyn p.2) (.devQuantU (some (dep.device r)) 0)) - 1 / 2)
-          + PathSample.logNorm (Real.log (1 / 200)
-                + 3 / 5 * PathSample.xiOs (extractHyper p.1) (PathSample.devHost dep (some (dep.device r))))
-              (2 / 5) ((extractHyper p.1) (.devRegimeParam (some (dep.device r)) 6
-                (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep (some (dep.device r)))
-                  (t0 b'))))
-              * Real.tanh ((extractHyper p.1) (.devRegimeParam (some (dep.device r)) 7
-                (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep (some (dep.device r)))
-                  (t0 b'))))
-              * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2)
-                  (PathSample.devHost dep (some (dep.device r)))) q
-          + PathSample.devBiasStep (extractHyper p.1) (extractDyn p.2) dep (some (dep.device r)) (t0 b')|
-          ≤ |devGpErrAt dep (some (dep.device r)) (t0 b') p|
-            + |PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
-                ((extractHyper p.1) (.devQuantStepG (some (dep.device r))))
-              * (Int.fract (t0 b' / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
-                  ((extractHyper p.1) (.devQuantStepG (some (dep.device r))))
-                  + (extractDyn p.2) (.devQuantU (some (dep.device r)) 0)) - 1 / 2)|
-            + |PathSample.logNorm (Real.log (1 / 200)
-                  + 3 / 5 * PathSample.xiOs (extractHyper p.1) (PathSample.devHost dep (some (dep.device r))))
-                (2 / 5) ((extractHyper p.1) (.devRegimeParam (some (dep.device r)) 6
-                  (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep (some (dep.device r)))
-                    (t0 b'))))
-                * Real.tanh ((extractHyper p.1) (.devRegimeParam (some (dep.device r)) 7
-                  (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep (some (dep.device r)))
-                    (t0 b'))))
-                * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2)
-                    (PathSample.devHost dep (some (dep.device r)))) q|
-            + |PathSample.devBiasStep (extractHyper p.1) (extractDyn p.2) dep
-                (some (dep.device r)) (t0 b')| :=
-        htri4 _ _ _ _
-      exact (hsum.trans (add_le_add (add_le_add (add_le_add hgp_le hq_le) hpB_mul) hdb_le)).trans_eq
+      refine (htri4 _ _ _ _).trans ?_
+      exact (add_le_add (add_le_add (add_le_add hgp_le hq_le) hpB_mul) hdb_le).trans_eq
         (by ring)
     -- Sharp clock-slip bounds (within-window `b' → b` + intra-block `b * L → k`)
     have hη_nn : 0 ≤ Real.exp (2 * maxClockLogRate)
@@ -1209,104 +1177,34 @@ private theorem measurable_outDevRegimeParam [DecidableEq H] (dep : Deployment H
         measurable_fst
   exact hm_prod.comp (measurable_id.prodMk hm_M)
 
+set_option linter.concreteInstances false in
+/-- The playback clock may depend on oscillator draws. Its frame times ignore
+the report marks and both Gaussian drivers. -/
+theorem reportSixth_playback [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
+    (dep : Deployment H R) (r : Fin R) (k : ℕ) :
+    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devGpErrAt dep (some (dep.device r))
+      (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r k) p) ^ 6)
+      ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp :=
+  unified_devGpErr_pow6_sharp_le dep (some (dep.device r)) ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r k)
+    (fun θ ω₁ ω₂ hne' => outAt_eq_of_dyn_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (hne' _ (by simp)) (fun k => hne' _ (by simp)))
+    (fun θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+    (fun m θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+    (fun m θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+
 private theorem measurable_outGpErrAt [DecidableEq H] (dep : Deployment H R) (r : Fin R) (b' : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
       devGpErrAt dep (some (dep.device r))
         (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
           (b' * (AlgConfig.ofDeployment dep).outBlock r)) p := by
-  have hm_out : Measurable fun p : UnifiedSpace H R =>
-      PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-        (b' * (AlgConfig.ofDeployment dep).outBlock r) :=
-    (Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r _
-  have hdh : PathSample.devHost dep (some (dep.device r)) = dep.host r := dep.device_host r
-  have hfun_eq : (fun p : UnifiedSpace H R =>
-        devGpErrAt dep (some (dep.device r))
-          (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-            (b' * (AlgConfig.ofDeployment dep).outBlock r)) p)
-      = fun p =>
-        Real.exp (Real.log (1 / 10000) + 2 / 5 * p.1 (.devRegimeParam (some (dep.device r)) 2
-          (PathSample.hostRegime (extractHyper p.1) (dep.host r)
-            (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-              (b' * (AlgConfig.ofDeployment dep).outBlock r)))))
-        * Real.exp (sigmoid (-1 / 2 + 1 / 2 * p.1 (.devRegimeParam (some (dep.device r)) 3
-            (PathSample.hostRegime (extractHyper p.1) (dep.host r)
-              (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-                (b' * (AlgConfig.ofDeployment dep).outBlock r)))))
-          * Real.tanh (stationaryPath 1 1 (p.1 (.devModGP (some (dep.device r)) 1))
-            (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-              (b' * (AlgConfig.ofDeployment dep).outBlock r)
-              / Real.exp (Real.log 120 + 3 / 5 * p.1 (.devModTimeG (some (dep.device r)) 1)))))
-        * stationaryPath 1 1 (p.2 (.devReportGP (some (dep.device r))))
-            (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-              (b' * (AlgConfig.ofDeployment dep).outBlock r)
-              / Real.exp (Real.log 2 + 3 / 5 * p.1 (.devReportTimeG (some (dep.device r))))) := by
-    funext p
-    have hreg : PathSample.hostRegime (extractHyper p.1)
-        (PathSample.devHost dep (some (dep.device r)))
-        (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-          (b' * (AlgConfig.ofDeployment dep).outBlock r))
-      = PathSample.hostRegime (extractHyper p.1) (dep.host r)
-        (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-          (b' * (AlgConfig.ofDeployment dep).outBlock r)) :=
-      congrArg (fun h => PathSample.hostRegime (extractHyper p.1) h _) hdh
-    unfold devGpErrAt
-    have h2 : (extractHyper p.1) (.devRegimeParam (some (dep.device r)) 2
-          (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep (some (dep.device r)))
-            (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-              (b' * (AlgConfig.ofDeployment dep).outBlock r))))
-        = p.1 (.devRegimeParam (some (dep.device r)) 2
-          (PathSample.hostRegime (extractHyper p.1) (dep.host r)
-            (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-              (b' * (AlgConfig.ofDeployment dep).outBlock r)))) :=
-      congrArg (fun z => p.1 (.devRegimeParam (some (dep.device r)) 2 z)) hreg
-    have h3 : (extractHyper p.1) (.devRegimeParam (some (dep.device r)) 3
-          (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep (some (dep.device r)))
-            (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-              (b' * (AlgConfig.ofDeployment dep).outBlock r))))
-        = p.1 (.devRegimeParam (some (dep.device r)) 3
-          (PathSample.hostRegime (extractHyper p.1) (dep.host r)
-            (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-              (b' * (AlgConfig.ofDeployment dep).outBlock r)))) :=
-      congrArg (fun z => p.1 (.devRegimeParam (some (dep.device r)) 3 z)) hreg
-    dsimp only; rw [h2, h3]; rfl
-  rw [hfun_eq]
-  have hm_reg : ∀ idx : Fin 8, Measurable fun p : UnifiedSpace H R =>
-      p.1 (.devRegimeParam (some (dep.device r)) idx
-        (PathSample.hostRegime (extractHyper p.1) (dep.host r)
-          (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-            (b' * (AlgConfig.ofDeployment dep).outBlock r)))) := fun idx => by
-    have heq : (fun p : UnifiedSpace H R =>
-          p.1 (.devRegimeParam (some (dep.device r)) idx
-            (PathSample.hostRegime (extractHyper p.1) (dep.host r)
-              (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-                (b' * (AlgConfig.ofDeployment dep).outBlock r)) + (0 : ℤ))))
-        = fun p => p.1 (.devRegimeParam (some (dep.device r)) idx
-            (PathSample.hostRegime (extractHyper p.1) (dep.host r)
-              (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-                (b' * (AlgConfig.ofDeployment dep).outBlock r)))) :=
-      funext fun p => congrArg (fun z => p.1 (.devRegimeParam (some (dep.device r)) idx z)) (by omega)
-    exact heq ▸ measurable_outDevRegimeParam dep r idx b' 0
-  have hm_sig : Measurable sigmoid := by
-    unfold sigmoid; exact (measurable_const.add (Real.measurable_exp.comp measurable_neg)).inv
-  have hm_dgp : Measurable fun p : UnifiedSpace H R =>
-      stationaryPath 1 1 (p.1 (.devModGP (some (dep.device r)) 1))
-        (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-          (b' * (AlgConfig.ofDeployment dep).outBlock r)
-          / Real.exp (Real.log 120 + 3 / 5 * p.1 (.devModTimeG (some (dep.device r)) 1))) :=
-    (measurable_stationaryPath_uncurry 1 1).comp
-      (((measurable_pi_apply (HyperCoord.devModGP (some (dep.device r)) 1 : HyperCoord H R)).comp
-        measurable_fst).prodMk (hm_out.div (by fun_prop)))
-  have hm_rgp : Measurable fun p : UnifiedSpace H R =>
-      stationaryPath 1 1 (p.2 (.devReportGP (some (dep.device r))))
-        (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-          (b' * (AlgConfig.ofDeployment dep).outBlock r)
-          / Real.exp (Real.log 2 + 3 / 5 * p.1 (.devReportTimeG (some (dep.device r))))) :=
-    (measurable_stationaryPath_uncurry 1 1).comp
-      (((measurable_pi_apply (DynCoord.devReportGP (some (dep.device r)) : DynCoord H R)).comp
-        measurable_snd).prodMk (hm_out.div (by fun_prop)))
-  exact ((Real.measurable_exp.comp (measurable_const.add (measurable_const.mul (hm_reg 2)))).mul
-    (Real.measurable_exp.comp ((hm_sig.comp (measurable_const.add (measurable_const.mul (hm_reg 3)))).mul
-      (continuous_tanh.measurable.comp hm_dgp)))).mul hm_rgp
+  exact Unisono.Solutions.Adaptive.Unified.measurable_devReportGpErr dep (some (dep.device r))
+    ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r _)
 
 private theorem measurable_outGpWinMaxSq [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
@@ -1497,7 +1395,7 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
   have hQ_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((devQErrEnv p (some (dep.device r))) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal fpDevQErrSq := (unified_devQErrEnv_sq_lintegral_eq (some (dep.device r))).le
-  -- Component 2: `√(outGpWinMaxSq)` using sharpened `fpDevGpErrPow6Sharp` (`40.8×` smaller!)
+  -- Bound the maximum over the report window by the marginal sixth moments.
   have hGP_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((Real.sqrt (outGpWinMaxSq dep knobs r b p)) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ)) := by
@@ -1538,18 +1436,7 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
     have h6 : ∀ b' ∈ I, ∫⁻ p, ENNReal.ofReal ((devGpErrAt dep (some (dep.device r))
           (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (b' * cfg.outBlock r)) p) ^ 6)
         ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp := fun b' _ =>
-      unified_devGpErr_pow6_sharp_le dep (some (dep.device r)) (hm_out b')
-        (fun θ ω₁ ω₂ hne' => outAt_eq_of_dyn_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (hne' _ (by simp)) (fun k => hne' _ (by simp)))
-        (fun θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
-        (fun m θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
-        (fun m θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      reportSixth_playback dep r (b' * cfg.outBlock r)
     have hmax_bd := lintegral_finset_max_sq_le_pow6 I hm_gp hfp6_pos h6
       (measurable_outGpWinMaxSq dep knobs r b) hnn hcube
     refine hmax_bd.trans (ENNReal.ofReal_le_ofReal ?_)
@@ -1838,7 +1725,7 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
     have := fpDevBiasWinProb_nonneg hWout_nn
     have := fpHostSwRateMean_nonneg
     have := fpDevBiasAmpSq_pos; positivity
-  have h12 := lintegral_sq_add_le_sqrt_add hm_q (by unfold fpDevQErrSq; positivity)
+  have h12 := lintegral_sq_add_le_sqrt_add hm_q fpDevQErrSq_pos.le
     (by have := fpDevGpErrPow6Sharp_pos; positivity) hQ_sq hGP_sq
   have h123 := lintegral_sq_add_le_sqrt_add (hm_q.add hm_gp_r) (sq_nonneg _)
     (fpPBiasBacklogSq_nonneg hB_nn hWreg_nn hB_nn) h12 hPB_sq

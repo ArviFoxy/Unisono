@@ -9,7 +9,7 @@ open scoped Unisono.Spec.ProofPrior
 /-!
 # Closed-Loop Device `L²` Bounds (`UnifiedTightDevClosedLoop`)
 
-Assembles the unconditional, 100%-parametric `longRun` device-timestamp `L²` bounds for
+Assembles the historical population’s `longRun` device-timestamp `L²` bounds for
 `unifiedTightSolution` over arbitrary finite deployments `Deployment H R` on top of
 `UnifiedTightDevL2` and `UnifiedTightDevMoments`:
 
@@ -1855,32 +1855,8 @@ private theorem abs_capReadExact_sub_le_capReadErrSup [DecidableEq H] (dep : Dep
       have htri4 : ∀ a b c d : ℝ, |a + b + c + d| ≤ |a| + |b| + |c| + |d| := fun a b c d =>
         (abs_add_le (a + b + c) d).trans
           (add_le_add ((abs_add_le (a + b) c).trans (add_le_add (abs_add_le a b) le_rfl)) le_rfl)
-      have hsum : |devGpErrAt dep none (t0 b') p
-          + PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) ((extractHyper p.1) (.devQuantStepG none))
-            * (Int.fract (t0 b' / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
-                ((extractHyper p.1) (.devQuantStepG none)) + (extractDyn p.2) (.devQuantU none 0)) - 1 / 2)
-          + PathSample.logNorm (Real.log (1 / 200)
-              + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender) (2 / 5)
-              ((extractHyper p.1) (.devRegimeParam none 6
-                (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
-              * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7
-                (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
-              * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender) q
-          + PathSample.devBiasStep (extractHyper p.1) (extractDyn p.2) dep none (t0 b')|
-          ≤ |devGpErrAt dep none (t0 b') p|
-            + |PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) ((extractHyper p.1) (.devQuantStepG none))
-              * (Int.fract (t0 b' / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
-                  ((extractHyper p.1) (.devQuantStepG none)) + (extractDyn p.2) (.devQuantU none 0)) - 1 / 2)|
-            + |PathSample.logNorm (Real.log (1 / 200)
-                + 3 / 5 * PathSample.xiOs (extractHyper p.1) dep.sender) (2 / 5)
-                ((extractHyper p.1) (.devRegimeParam none 6
-                  (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
-                * Real.tanh ((extractHyper p.1) (.devRegimeParam none 7
-                  (PathSample.hostRegime (extractHyper p.1) dep.sender (t0 b'))))
-                * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender) q|
-            + |PathSample.devBiasStep (extractHyper p.1) (extractDyn p.2) dep none (t0 b')| :=
-        htri4 _ _ _ _
-      exact (hsum.trans (add_le_add (add_le_add (add_le_add hgp_le hq_le) hpB_mul) hdb_le)).trans_eq
+      refine (htri4 _ _ _ _).trans ?_
+      exact (add_le_add (add_le_add (add_le_add hgp_le hq_le) hpB_mul) hdb_le).trans_eq
         (by ring)
     -- Within-window clock slip `b' → b_c` (`|b' - b_c| ≤ 2 * h`)
     have hslip : |(rs (t0 b') - rs (t0 b_c)) - (((b' : ℝ) - (b_c : ℝ)) * cfg.blockDur)|
@@ -2051,52 +2027,34 @@ private theorem measurable_capDevRegimeParam [DecidableEq H] (dep : Deployment H
         measurable_fst
   exact hm_prod.comp (measurable_id.prodMk hm_M)
 
+set_option linter.concreteInstances false in
+/-- The capture clock may depend on oscillator draws. Its frame times ignore
+the report marks and both Gaussian drivers. -/
+theorem reportSixth_capture [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
+    (dep : Deployment H R) (k : ℕ) :
+    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devGpErrAt dep none
+      (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep k) p) ^ 6)
+      ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp :=
+  unified_devGpErr_pow6_sharp_le dep none ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture k)
+    (fun θ ω₁ ω₂ hne' => captureAt_eq_of_dyn_eq dep _ (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (hne' _ (by simp)) (fun k => hne' _ (by simp)))
+    (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+    (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+    (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
+      (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+
 private theorem measurable_capGpErrAt [DecidableEq H] (dep : Deployment H R) (b' : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
       devGpErrAt dep none
         (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
           (b' * (AlgConfig.ofDeployment dep).capBlock)) p := by
-  have hm_cap : Measurable fun p : UnifiedSpace H R =>
-      PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-        (b' * (AlgConfig.ofDeployment dep).capBlock) :=
-    (Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture _
-  unfold devGpErrAt PathSample.logNorm PathSample.devGP PathSample.devHost
-    extractHyper extractHyperCoord extractDyn extractDynCoord
-  dsimp only
-  have hm_reg : ∀ idx : Fin 8, Measurable fun p : UnifiedSpace H R =>
-      p.1 (.devRegimeParam none idx (PathSample.hostRegime (extractHyper p.1) dep.sender
-        (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-          (b' * (AlgConfig.ofDeployment dep).capBlock)))) := fun idx => by
-    have heq : (fun p : UnifiedSpace H R =>
-          p.1 (.devRegimeParam none idx (PathSample.hostRegime (extractHyper p.1) dep.sender
-            (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-              (b' * (AlgConfig.ofDeployment dep).capBlock)) + (0 : ℤ))))
-        = fun p => p.1 (.devRegimeParam none idx (PathSample.hostRegime (extractHyper p.1) dep.sender
-            (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-              (b' * (AlgConfig.ofDeployment dep).capBlock)))) :=
-      funext fun p => congrArg (fun z => p.1 (.devRegimeParam none idx z)) (by omega)
-    exact heq ▸ measurable_capDevRegimeParam dep idx b' 0
-  have hm_sig : Measurable sigmoid := by
-    unfold sigmoid; exact (measurable_const.add (Real.measurable_exp.comp measurable_neg)).inv
-  have hm_dgp : Measurable fun p : UnifiedSpace H R =>
-      stationaryPath 1 1 (p.1 (.devModGP none 1))
-        (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-          (b' * (AlgConfig.ofDeployment dep).capBlock)
-          / Real.exp (Real.log 120 + 3 / 5 * p.1 (.devModTimeG none 1))) :=
-    (measurable_stationaryPath_uncurry 1 1).comp
-      (((measurable_pi_apply (HyperCoord.devModGP none 1 : HyperCoord H R)).comp measurable_fst).prodMk
-        (hm_cap.div (by fun_prop)))
-  have hm_rgp : Measurable fun p : UnifiedSpace H R =>
-      stationaryPath 1 1 (p.2 (.devReportGP none))
-        (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-          (b' * (AlgConfig.ofDeployment dep).capBlock)
-          / Real.exp (Real.log 2 + 3 / 5 * p.1 (.devReportTimeG none))) :=
-    (measurable_stationaryPath_uncurry 1 1).comp
-      (((measurable_pi_apply (DynCoord.devReportGP none : DynCoord H R)).comp measurable_snd).prodMk
-        (hm_cap.div (by fun_prop)))
-  exact ((Real.measurable_exp.comp (measurable_const.add (measurable_const.mul (hm_reg 2)))).mul
-    (Real.measurable_exp.comp ((hm_sig.comp (measurable_const.add (measurable_const.mul (hm_reg 3)))).mul
-      (continuous_tanh.measurable.comp hm_dgp)))).mul hm_rgp
+  exact Unisono.Solutions.Adaptive.Unified.measurable_devReportGpErr dep none
+    ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture _)
 
 private theorem measurable_capGpWinMaxSq [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
     (b_n : ℕ) :
@@ -2188,7 +2146,7 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
   -- Component 1: `devQErrEnv`
   have hQ_sq : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devQErrEnv p none) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal fpDevQErrSq := (unified_devQErrEnv_sq_lintegral_eq none).le
-  -- Component 2: `√(capGpWinMaxSq)` using sharpened `fpDevGpErrPow6Sharp` (`40.8×` smaller 6th moment!)
+  -- Bound the maximum over the report window by the marginal sixth moments.
   have hGP_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((Real.sqrt (capGpWinMaxSq dep knobs b_n p)) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ)) := by
@@ -2228,18 +2186,7 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
     have h6 : ∀ b' ∈ I, ∫⁻ p, ENNReal.ofReal ((devGpErrAt dep none
           (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p) ^ 6)
         ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp := fun b' _ =>
-      unified_devGpErr_pow6_sharp_le dep none (hm_cap b')
-        (fun θ ω₁ ω₂ hne' => captureAt_eq_of_dyn_eq dep _ (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (hne' _ (by simp)) (fun k => hne' _ (by simp)))
-        (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
-        (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
-        (fun m θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
-          (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
+      reportSixth_capture dep (b' * cfg.capBlock)
     have hmax_bd := lintegral_finset_max_sq_le_pow6 I hm_gp hfp6_pos h6
       (measurable_capGpWinMaxSq dep knobs b_n) hnn hcube
     refine hmax_bd.trans (ENNReal.ofReal_le_ofReal ?_)
@@ -2394,7 +2341,7 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
     have := fpDevBiasWinProb_nonneg hWcap_nn
     have := fpHostSwRateMean_nonneg
     have := fpDevBiasAmpSq_pos; positivity
-  have h12 := lintegral_sq_add_le_sqrt_add hm_q (by unfold fpDevQErrSq; positivity)
+  have h12 := lintegral_sq_add_le_sqrt_add hm_q fpDevQErrSq_pos.le
     (by have := fpDevGpErrPow6Sharp_pos; positivity) hQ_sq hGP_sq
   have h123 := lintegral_sq_add_le_sqrt_add (hm_q.add hm_gp_r) (sq_nonneg _)
     (fpPBiasBacklogSq_nonneg hB_nn hWcap_nn hWinc_nn) h12 hPB_sq
