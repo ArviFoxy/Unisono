@@ -2761,13 +2761,8 @@ theorem unifiedTightSolution_block_interior_atMostOne_gt [pop : WorldPrior ℝ] 
                       simpa [st, hhost] using ha)
                   rw [hnx0] at ha_lt
                   exact ha_lt
-                have hgain_nn : 0 ≤ tp.playout.gain := by
-                  unfold tp tightParamsOfDeployment deriveParams
-                  dsimp only
-                  change 0 ≤ min (1 / ((max 1 cfg.capBlock : ℕ) : ℝ))
-                    (Real.sqrt (((c.sync : ℝ) + (c.tracking : ℝ)) / max 1 (c.roughness : ℝ)) / cfg.rate)
-                  exact le_min (by positivity)
-                    (div_nonneg (Real.sqrt_nonneg _) dep.rate_pos.le)
+                have hgain_nn : 0 ≤ tp.playout.gain :=
+                  tightParams_lqrGain_nonneg dep lookahead c knobs
                 have hmem0' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k, x) hmem0
                 have hmem1' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k + 1, y) hmem1
                 have hmem2' := stepAsked_plays_mem_foldPlayStep cfg tp (dep.host r) st now r outs rep hcap (k + 2, z) hmem2

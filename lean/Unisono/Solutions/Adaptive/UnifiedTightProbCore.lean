@@ -559,6 +559,17 @@ def tightSmoothRoughRate [WorldPrior ℝ] [DecidableEq H] (dep : Deployment H R)
     + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
       * ((R : ℝ) * wanderPairSq) / dep.rate) * rOut
 
+/-- The entire smooth allowance in the roughness comparison is
+independent of the cost unit. Discontinuities are charged separately. -/
+theorem tightSmoothRoughRate_scale [WorldPrior ℝ] [DecidableEq H]
+    (dep : Deployment H R) (lookahead : ℕ+) (c d : Weights) (knobs : TightKnobs ℝ)
+    {a : ℝ} (ha : 0 < a)
+    (hp : (d.sync : ℝ) + d.tracking = a * (c.sync + c.tracking : ℝ))
+    (hr : (d.roughness : ℝ) = a * c.roughness) :
+    tightSmoothRoughRate dep lookahead d knobs = tightSmoothRoughRate dep lookahead c knobs := by
+  simp only [tightSmoothRoughRate, tightInteriorPaceCap,
+    tightParams_gain_scale dep lookahead c d knobs ha hp hr]
+
 set_option linter.concreteInstances false in
 theorem tightSmoothRoughRate_nonneg [WorldPrior ℝ] [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :

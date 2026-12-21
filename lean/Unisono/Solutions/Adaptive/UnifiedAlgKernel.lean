@@ -15,10 +15,10 @@ adaptive coded streaming algorithm for `UnifiedWorld`, polymorphic over `WorldSc
 
 Controller components
 
-1. **Synced-clock hard playout deadline + mute-on-sync-fail:** remote playback requires a fresh
-   `SyncInfo` (`now - info.refTime ≤ knobs.syncWin`), muting cleanly (`sync = lat = trk = 0`)
-   when sync is unavailable, and enforces `0 ≤ syncedOut - capTimeOf x ≤ knobs.maxLat` directly
-   on the synced sender clock (shrinking `L_hard` from `~8 * maxLat` to `maxLat + O(eSync)`).
+1. **Playback timing** requires fresh synchronization for remote speakers.
+   Estimated latency must lie in `[0, maxLat + lqrClampDur]` and within
+   `lqrGateFrac * syncErrGate` of the selected level. Clock and timestamp
+   errors enter the bound on physical latency.
 2. **Continuous bounded two-half-window one-way-minimum + slope sync:** `O(1)` memory per peer,
    updating sync continuously every `knobs.syncUpdatePeriod` (decoupled from ERM epochs).
 3. **Deadline selection** combines the delay histogram with a forecast from
@@ -39,7 +39,7 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 `10006 / 10000 = 1.0006 > exp (5 / 10000) = exp maxClockLogRate`. -/
 def physRateBoundK {K : Type} [AlgScalar K] : K := AlgScalar.ofFrac 10006 10000
 
-/-- Universal physical maximum relative clock skew magnitude `1 / 1000` (`2 * maxClockLogRate`). -/
+/-- Slope clamp at twice the physical log-rate limit. -/
 def maxRelSkewK {K : Type} [AlgScalar K] : K := AlgScalar.ofFrac 1 1000
 
 /-! ## Zero-leakage deployment configuration and parametric knobs -/
@@ -143,8 +143,8 @@ structure TightKnobs (K : Type) where
   delayPad : K
   /-- Anti-windup per-block LQR target clamp half-width (s, `> 0`). -/
   lqrClampDur : K
-  /-- Per-speaker LQR playout guard fraction of `syncErrGate` (`> 0`, e.g. `1/3`):
-  deterministically caps `(c.sync + c.tracking) * (latX - lvl)² ≤ (lqrGateFrac² / 4) * c.missed * rate`. -/
+  /-- Positive multiple of `syncErrGate` allowed between the estimated
+  latency and the selected level. -/
   lqrGateFrac : K
   /-- Resampler speed bound `u ∈ [0, 1)`. -/
   speedBound : K
@@ -379,6 +379,15 @@ def restartLag (gate linear quadratic budget : K) : K :=
     if AlgScalar.lt s0 den then sMin gate (sDiv twice den) else gate
   else s0
 
+/-- Each continuous step corrects at most a fraction `1 / capBlock` of
+the position error. Use that fraction if only position has a price.
+With zero position price, advance by one frame. -/
+def playoutGain (cfg : AlgConfig H R K) (position roughness : K) : K :=
+  let cap := sDiv s1 (AlgScalar.ofNat cfg.capBlock)
+  if AlgScalar.lt s0 roughness then
+    sMin cap (sDiv (AlgScalar.sqrt (sDiv position roughness)) cfg.rate)
+  else if AlgScalar.lt s0 position then cap else s0
+
 /-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 6 objective weights `w`,
 and explicit `knobs : TightKnobs K`. -/
 def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
@@ -413,11 +422,8 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
   let share := min retxMsgs (retxFrames / cfg.capBlock) / maxRetxBursts
   let arqPaced := min share (ceilSlots (sDiv knobs.retxPace cfg.blockDur))
   let arqReserve := (maxRetxBursts - 1) * arqPaced
-  -- Continuous-time LQR proportional gain `sqrt((w.sync + w.tracking) / max(1, w.roughness)) / r`
   let posW := sAdd w.sync w.tracking
-  let rW := sMax s1 w.roughness
-  let lqrGain := sMin (sDiv s1 (AlgScalar.ofNat (max 1 cfg.capBlock)))
-    (sDiv (AlgScalar.sqrt (sDiv posW rW)) cfg.rate)
+  let lqrGain := playoutGain cfg posW w.roughness
   -- Keep the actuator and slope limits on their own half-radius budget.
   -- Sender admission uses syncBudget below, without changing those limits.
   let syncErrGate : K :=
@@ -1948,8 +1954,8 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
       capRef := if lost then st.capRef else some (first, capRead, tgtLat)
       curRoundStats := stats1 }, [], audio, []⟩
 
-/-- Playback block request handler (`stepAsked`): enforces mute-on-sync-fail AND the hard
-synced-clock playout deadline `0 ≤ syncedOut - capTimeOf x ≤ knobs.maxLat`! -/
+/-- Check synchronization before the block and enforce both latency
+checks on every candidate sample, including restarts. -/
 def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (now : K) (r : Fin R) (outputs : List Nat) (reported : K) :
     AlgOutcome H R K :=

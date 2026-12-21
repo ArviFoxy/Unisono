@@ -238,6 +238,7 @@ run_cmd do
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.captureFrameSq,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.playbackFrameSq,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.timestampFrameSq,
+    ``Unisono.Solutions.Tight.tightSmoothRoughRate_scale,
     ``Unisono.Solutions.Tight.tightSmoothRoughRate,
     ``Unisono.Solutions.Tight.capReadErrSup,
     ``Unisono.Solutions.Tight.outDevErrAt,
@@ -671,6 +672,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Arrival.sum_nearbyMisses,
     ``Unisono.Solutions.Tight.Arrival.weighted_nearbyMisses,
     ``Unisono.Solutions.Tight.Arrival.AdvancePlan.grouped,
+    ``Unisono.Solutions.Tight.tightParams_gain_scale,
     ``Unisono.Solutions.Tight.latencyInterval_midpoint,
     ``Unisono.Solutions.Tight.Bellman.slotPrice_le_of_feasible,
     ``Unisono.Solutions.Core.solution]

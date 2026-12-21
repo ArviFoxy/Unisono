@@ -110,17 +110,37 @@ theorem tightParams_tick_eq_of_gt_two [DecidableEq H] (dep : Deployment H R) (lo
   rw [ite_eq_left hgt]
   rfl
 
+private theorem playoutGain_real (cfg : AlgConfig H R ℝ) (position roughness : ℝ) :
+    playoutGain cfg position roughness =
+      if 0 < roughness then min (1 / (cfg.capBlock : ℝ)) (Real.sqrt (position / roughness) / cfg.rate)
+      else if 0 < position then 1 / (cfg.capBlock : ℝ) else 0 := by
+  change (if decide (0 < roughness) = true then
+    min (1 / (cfg.capBlock : ℝ)) (Real.sqrt (position / roughness) / cfg.rate)
+    else if decide (0 < position) = true then 1 / (cfg.capBlock : ℝ) else 0) = _
+  simp only [decide_eq_true_eq]
+
+/-- Gain is independent of the cost unit, including when either price
+vanishes. The other three weights can vary freely. -/
+theorem tightParams_gain_scale (dep : Deployment H R) (lookahead : ℕ+)
+    (c d : Weights) (knobs : TightKnobs ℝ) {a : ℝ} (ha : 0 < a)
+    (hp : (d.sync : ℝ) + d.tracking = a * (c.sync + c.tracking : ℝ))
+    (hr : (d.roughness : ℝ) = a * c.roughness) :
+    (tightParamsOfDeployment dep lookahead d knobs).playout.gain =
+      (tightParamsOfDeployment dep lookahead c knobs).playout.gain := by
+  let cfg := AlgConfig.ofDeployment dep
+  change playoutGain cfg (d.sync + d.tracking) d.roughness =
+    playoutGain cfg (c.sync + c.tracking) c.roughness
+  simp only [playoutGain_real, hp, hr, mul_div_mul_left _ _ ha.ne', mul_pos_iff_of_pos_left ha]
+
 /-- Derived LQR proportional gain `p.playout.gain` is always nonnegative. -/
 theorem tightParams_lqrGain_nonneg [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) :
     0 ≤ (tightParamsOfDeployment dep lookahead c knobs).playout.gain := by
-  unfold tightParamsOfDeployment deriveParams
-  dsimp only
-  refine le_min ?_ ?_
-  · change 0 ≤ (1 : ℝ) / ((max 1 _ : ℕ) : ℝ)
-    positivity
-  · change 0 ≤ Real.sqrt _ / dep.rate
-    exact div_nonneg (Real.sqrt_nonneg _) dep.rate_pos.le
+  let cfg := AlgConfig.ofDeployment dep
+  change 0 ≤ playoutGain cfg (c.sync + c.tracking) c.roughness
+  have h : 0 < cfg.rate := dep.rate_pos
+  rw [playoutGain_real]
+  split_ifs <;> positivity
 
 end KnobsAndTick
 

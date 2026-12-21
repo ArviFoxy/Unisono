@@ -584,6 +584,19 @@ the receiver and arrival terms.
 
 ### Wander and playback roughness
 
+Let p be the sum of the sync and tracking weights, q the roughness
+weight, B the capture block size and r the sample rate. During continuous
+playback the [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+multiplies its position error by `min(1/B, √(p/q)/r)` for q > 0, then
+limits the speed correction. At q = 0 it uses the limiting gain 1/B
+when p > 0. At p = 0 it applies no position correction.
+
+Multiplying p and q by the same positive factor preserves the
+[gain](../lean/Unisono/Solutions/Adaptive/UnifiedTightDeadline.lean) and
+the [smooth roughness allowance](../lean/Unisono/Solutions/Adaptive/UnifiedTightProbCore.lean)
+for any supplied population. These equalities cover the gain and the
+allowance. Other decisions, including restarts, have separate costs.
+
 In a band with amplitude `A` and time scale `T`, the log-rate path
 changes by at most `2 A / T` per second. Write `a, s` for the median
 and log standard deviation of `wander`, and `t, v` for those of

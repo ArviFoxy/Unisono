@@ -4177,6 +4177,20 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     (old : List (Fin 2 × Float)) (check : Bool → String → IO Unit)
     (close : Float → Float → Bool) : IO Unit := do
   let kn := p.knobs
+  let controller (x y : Float) :=
+    (deriveParams cfg p.lookahead ⟨x,x,x,y,x,x⟩ kn).playout
+  let step (ctrl : Playout Float) :=
+    (playSampleStep kn.speedBound ctrl (fun _ => true) 2 (some (0,0)) 1).2
+  let a := controller 1 1
+  let b := controller (1/4) (1/4)
+  let changed := controller (1/4) 1
+  check (a.gain > 0 && close a.gain b.gain && step a == step b &&
+    changed.gain < a.gain && step changed != step a)
+    "rescaling all prices preserves the playback correction, changing their ratio must affect it"
+  check (close (controller 1 0).gain (1 / cfg.capBlock.toFloat) &&
+    (controller 0 1).gain == 0 && (controller 0 0).gain == 0 &&
+    step (controller 0 0) == some 1)
+    "zero roughness takes the capped limit and zero position price advances one frame"
   let accepts (rtt slope age : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
       edges := [(1,⟨0,slope,0,rtt⟩)], levels := old }
