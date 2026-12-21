@@ -6,9 +6,7 @@ public import Unisono.Spec.Models.UnifiedWorld
 public import Unisono.Spec.Processes.MeasurableDelay
 public import Mathlib.MeasureTheory.Integral.Prod
 public import Mathlib.Probability.Moments.SubGaussian
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
+import Unisono.Spec.Models.UnifiedWorldLaws
 
 @[expose] public noncomputable section
 
@@ -1798,6 +1796,7 @@ end ProcessHelpers
 
 section UnifiedPrimitives
 
+set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ}
 
 private abbrev hyp (p : UnifiedSpace H R) : HyperPaths H R := extractHyper p.1
@@ -1837,15 +1836,23 @@ private theorem measurable_backlog_of_pair {β : Type*} [MeasurableSpace β]
   measurable_backlog_of_rightCont (hX.1.comp hq) (fun x => ht (q x)) (fun x => hm (q x))
     (fun x t => hX.2 (q x) t) hτ
 
+private theorem liftHyperTime {f : HyperSpace H R × Time → ℝ} (hf : Measurable f) :
+    Measurable fun x : UnifiedSpace H R × Time => f (x.1.1, x.2) :=
+  hf.comp ((measurable_fst.comp measurable_fst).prodMk measurable_snd)
+
+variable [population : WorldPrior ℝ]
+
 private theorem measurable_xiNet (h : H) :
     Measurable fun p : UnifiedSpace H R => PathSample.xiNet (hyp p) h :=
   (measurable_const.mul (measurable_rawH .xiGlobalNet)).add
     (measurable_const.mul (measurable_rawH (.xiHostNet h)))
 
+omit population in
 private theorem measurable_xiOs (h : H) :
     Measurable fun p : UnifiedSpace H R => PathSample.xiOs (hyp p) h :=
   measurable_rawH (.xiHostOs h)
 
+omit population in
 private theorem measurable_xiCh :
     Measurable fun p : UnifiedSpace H R => PathSample.xiCh (hyp p) :=
   measurable_rawH .xiChannel
@@ -1854,6 +1861,7 @@ private theorem measurable_xiPairNet (i j : H) :
     Measurable fun p : UnifiedSpace H R => PathSample.xiPairNet (hyp p) i j :=
   (measurable_xiNet i).max (measurable_xiNet j)
 
+omit population in
 private theorem measurable_xiPair [DecidableEq H] (i j : H) :
     Measurable fun p : UnifiedSpace H R => PathSample.xiPair (hyp p) i j := by
   unfold PathSample.xiPair
@@ -1980,10 +1988,10 @@ private theorem measurable_devLogRateAt (dep : Deployment H R) (x : Option (Fin 
     Measurable fun q : UnifiedSpace H R × Time =>
       PathSample.devLogRateAt (hyp q.1) (dyn q.1) dep x q.2 := by
   unfold PathSample.devLogRateAt
-  simp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, one_mul]
   have hα : Measurable fun q : UnifiedSpace H R × Time =>
-      sigmoid (hyp q.1 (.devHostCouplingG x)) :=
-    (measurable_sigmoid.comp (measurable_rawH (.devHostCouplingG x))).comp measurable_fst
+      sigmoid (population.deviceCouplingWidth * hyp q.1 (.devHostCouplingG x)) :=
+    (measurable_sigmoid.comp
+      (measurable_const.mul (measurable_rawH (.devHostCouplingG x)))).comp measurable_fst
   exact continuous_clampLogRate.measurable.comp
     ((hα.mul (measurable_rawHostLogRateAt (PathSample.devHost dep x) measurable_fst
       measurable_snd)).add ((measurable_const.sub hα).mul (measurable_ownDevLogRateAt x)))
@@ -2024,7 +2032,7 @@ private theorem hostReading_surjective (p : UnifiedSpace H R) (h : H) :
     linarith
   exact (PathSample.hostReading_continuous (hyp p) (dyn p) hreg h).surjective htop hbot
 
-private theorem measurable_hostClock_timeAt [DecidableEq H] (dep : Deployment H R) (h : H) :
+private theorem measurable_hostClock_timeAt [TimingSupport population] [DecidableEq H] (dep : Deployment H R) (h : H) :
     Measurable fun q : UnifiedSpace H R × ℝ => ((unifiedWorld dep q.1).clock h).timeAt q.2 := by
   have heq : (fun q : UnifiedSpace H R × ℝ => ((unifiedWorld dep q.1).clock h).timeAt q.2)
       = fun q => some (invMonoM (PathSample.hostReading (hyp q.1) (dyn q.1) h) q.2) := by
@@ -2118,25 +2126,21 @@ private theorem measurable_targetRegime {β : Type*} [MeasurableSpace β]
       measurable_snd)
     (measurable_targetSwRate.comp hq) ht
 
-private theorem measurable_hostGP {β : Type*} [MeasurableSpace β] (h : H) (idx : Fin 4)
+private theorem measurable_hostGP {β : Type*} [MeasurableSpace β] (h : H) (idx : HostGP)
     {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
     Measurable fun x => PathSample.hostGP (hyp (q x)) h idx (t x) :=
   measurable_gp_eval ((measurable_rawH (.hostModGP h idx)).comp hq)
     (ht.div ((measurable_logNorm measurable_const measurable_const
       (measurable_rawH (.hostModTimeG h idx))).comp hq))
 
-private theorem continuous_hostGP (p : UnifiedSpace H R) (h : H) (idx : Fin 4) :
-    Continuous (PathSample.hostGP (hyp p) h idx) :=
-  (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
-
-private theorem measurable_linkGP {β : Type*} [MeasurableSpace β] (i j : H) (idx : Fin 7)
+private theorem measurable_linkGP {β : Type*} [MeasurableSpace β] (i j : H) (idx : LinkGP)
     {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
     Measurable fun x => PathSample.linkGP (hyp (q x)) i j idx (t x) :=
   measurable_gp_eval ((measurable_rawH (.linkModGP i j idx)).comp hq)
     (ht.div ((measurable_logNorm measurable_const measurable_const
       (measurable_rawH (.linkModTimeG i j idx))).comp hq))
 
-private theorem continuous_linkGP (p : UnifiedSpace H R) (i j : H) (idx : Fin 7) :
+private theorem continuous_linkGP (p : UnifiedSpace H R) (i j : H) (idx : LinkGP) :
     Continuous (PathSample.linkGP (hyp p) i j idx) :=
   (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
 
@@ -2152,7 +2156,7 @@ private theorem measurable_pairGP {β : Type*} [MeasurableSpace β] [DecidableEq
       (ht.div ((measurable_logNorm measurable_const measurable_const
         (measurable_rawH (.pairModTimeG (Processes.pairOf i j h)))).comp hq))
 
-private theorem measurable_devGP {β : Type*} [MeasurableSpace β] (x : Option (Fin R)) (idx : Fin 3)
+private theorem measurable_devGP {β : Type*} [MeasurableSpace β] (x : Option (Fin R)) (idx : DeviceGP)
     {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
     Measurable fun z => PathSample.devGP (hyp (q z)) x idx (t z) :=
   measurable_gp_eval ((measurable_rawH (.devModGP x idx)).comp hq)
@@ -2166,191 +2170,13 @@ private theorem measurable_chGP {β : Type*} [MeasurableSpace β]
     (ht.div ((measurable_logNorm measurable_const measurable_const
       (measurable_rawH .chModTimeG)).comp hq))
 
-private theorem continuous_chGP (p : UnifiedSpace H R) :
-    Continuous (PathSample.chGP (hyp p)) :=
-  (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
+omit population in
+private theorem scaled_sigmoid {c : ℝ} (hc : c ∈ Set.Ioo (0 : ℝ) 1) (x : ℝ) :
+    0 ≤ c * sigmoid x ∧ c * sigmoid x ≤ 1 :=
+  ⟨mul_nonneg hc.1.le (sigmoid_pos _).le,
+    (mul_le_of_le_one_right hc.1.le (sigmoid_lt_one _).le).trans hc.2.le⟩
 
-private theorem measurable_hostBlockLoad (h : H) (m : ℤ) (k : Fin 2) :
-    Measurable fun q : UnifiedSpace H R × Time => PathSample.hostBlockLoad (hyp q.1) h m q.2 k := by
-  unfold PathSample.hostBlockLoad softmaxLoad
-  have ha0 : Measurable fun q : UnifiedSpace H R × Time =>
-      (-7 + (3 / 2) * PathSample.xiOs (hyp q.1) h + (2 / 5) * hyp q.1 (.hostRegimeParam h 0 m))
-        + sigmoid ((1 / 2) * hyp q.1 (.hostRegimeParam h 1 m))
-            * Real.tanh (PathSample.hostGP (hyp q.1) h 0 q.2) :=
-    (((measurable_const.add (measurable_const.mul (measurable_xiOs h))).add
-      (measurable_const.mul (measurable_rawH (.hostRegimeParam h 0 m)))).comp measurable_fst).add
-      (((measurable_sigmoid.comp (measurable_const.mul
-          (measurable_rawH (.hostRegimeParam h 1 m)))).comp measurable_fst).mul
-        (measurable_real_tanh.comp (measurable_hostGP h 0 measurable_fst measurable_snd)))
-  have ha1 : Measurable fun q : UnifiedSpace H R × Time =>
-      (-65 / 10 + 2 * PathSample.xiNet (hyp q.1) h + (2 / 5) * hyp q.1 (.hostRegimeParam h 2 m))
-        + sigmoid ((1 / 2) * hyp q.1 (.hostRegimeParam h 3 m))
-            * Real.tanh (PathSample.hostGP (hyp q.1) h 1 q.2) :=
-    (((measurable_const.add (measurable_const.mul (measurable_xiNet h))).add
-      (measurable_const.mul (measurable_rawH (.hostRegimeParam h 2 m)))).comp measurable_fst).add
-      (((measurable_sigmoid.comp (measurable_const.mul
-          (measurable_rawH (.hostRegimeParam h 3 m)))).comp measurable_fst).mul
-        (measurable_real_tanh.comp (measurable_hostGP h 1 measurable_fst measurable_snd)))
-  have ha : ∀ j : Fin 2, Measurable fun q : UnifiedSpace H R × Time =>
-      if j = 0 then
-        (-7 + (3 / 2) * PathSample.xiOs (hyp q.1) h + (2 / 5) * hyp q.1 (.hostRegimeParam h 0 m))
-          + sigmoid ((1 / 2) * hyp q.1 (.hostRegimeParam h 1 m))
-              * Real.tanh (PathSample.hostGP (hyp q.1) h 0 q.2)
-      else
-        (-65 / 10 + 2 * PathSample.xiNet (hyp q.1) h + (2 / 5) * hyp q.1 (.hostRegimeParam h 2 m))
-          + sigmoid ((1 / 2) * hyp q.1 (.hostRegimeParam h 3 m))
-              * Real.tanh (PathSample.hostGP (hyp q.1) h 1 q.2) := fun j => by
-    fin_cases j
-    · simpa using ha0
-    · simpa using ha1
-  exact measurable_const.mul ((Real.measurable_exp.comp (ha k)).div
-    (measurable_const.add (Finset.measurable_sum _ fun j _ => Real.measurable_exp.comp (ha j))))
-
-private theorem continuous_hostBlockLoad (p : UnifiedSpace H R) (h : H) (m : ℤ) (k : Fin 2) :
-    Continuous (fun t => PathSample.hostBlockLoad (hyp p) h m t k) := by
-  unfold PathSample.hostBlockLoad softmaxLoad
-  have ha : ∀ j : Fin 2, Continuous fun t =>
-      if j = 0 then
-        (-7 + (3 / 2) * PathSample.xiOs (hyp p) h + (2 / 5) * hyp p (.hostRegimeParam h 0 m))
-          + sigmoid ((1 / 2) * hyp p (.hostRegimeParam h 1 m))
-              * Real.tanh (PathSample.hostGP (hyp p) h 0 t)
-      else
-        (-65 / 10 + 2 * PathSample.xiNet (hyp p) h + (2 / 5) * hyp p (.hostRegimeParam h 2 m))
-          + sigmoid ((1 / 2) * hyp p (.hostRegimeParam h 3 m))
-              * Real.tanh (PathSample.hostGP (hyp p) h 1 t) := fun j => by
-    fin_cases j
-    · exact continuous_const.add
-        (continuous_const.mul (continuous_tanh.comp (continuous_hostGP p h 0)))
-    · exact continuous_const.add
-        (continuous_const.mul (continuous_tanh.comp (continuous_hostGP p h 1)))
-  refine continuous_const.mul ((Real.continuous_exp.comp (ha k)).div
-    (continuous_const.add (by
-      simp_rw [Fin.sum_univ_two]
-      exact (Real.continuous_exp.comp (ha 0)).add (Real.continuous_exp.comp (ha 1))))
-    fun t => (softmaxLoad_denom_pos _).ne')
-
-private theorem hostBlockLoad_bounds (p : UnifiedSpace H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
-    0 ≤ PathSample.hostBlockLoad (hyp p) h m t k
-    ∧ PathSample.hostBlockLoad (hyp p) h m t k ≤ 1 := by
-  unfold PathSample.hostBlockLoad
-  have h1 := softmaxLoad_pos (fun j : Fin 2 =>
-    if j = 0 then
-      (-7 + (3 / 2) * PathSample.xiOs (hyp p) h + (2 / 5) * hyp p (.hostRegimeParam h 0 m))
-        + sigmoid ((1 / 2) * hyp p (.hostRegimeParam h 1 m))
-            * Real.tanh (PathSample.hostGP (hyp p) h 0 t)
-    else
-      (-65 / 10 + 2 * PathSample.xiNet (hyp p) h + (2 / 5) * hyp p (.hostRegimeParam h 2 m))
-        + sigmoid ((1 / 2) * hyp p (.hostRegimeParam h 3 m))
-            * Real.tanh (PathSample.hostGP (hyp p) h 1 t)) k
-  have h2 := softmaxLoad_lt_one (fun j : Fin 2 =>
-    if j = 0 then
-      (-7 + (3 / 2) * PathSample.xiOs (hyp p) h + (2 / 5) * hyp p (.hostRegimeParam h 0 m))
-        + sigmoid ((1 / 2) * hyp p (.hostRegimeParam h 1 m))
-            * Real.tanh (PathSample.hostGP (hyp p) h 0 t)
-    else
-      (-65 / 10 + 2 * PathSample.xiNet (hyp p) h + (2 / 5) * hyp p (.hostRegimeParam h 2 m))
-        + sigmoid ((1 / 2) * hyp p (.hostRegimeParam h 3 m))
-            * Real.tanh (PathSample.hostGP (hyp p) h 1 t)) k
-  prior_values
-  exact ⟨by linarith, by linarith⟩
-
-private theorem measurable_linkBlockLoad (i j : H) (m : ℤ) (k : Fin 2) :
-    Measurable fun q : UnifiedSpace H R × Time =>
-      PathSample.linkBlockLoad (hyp q.1) i j m q.2 k := by
-  unfold PathSample.linkBlockLoad softmaxLoad
-  have ha0 : Measurable fun q : UnifiedSpace H R × Time =>
-      (-6 + (7 / 5) * PathSample.xiPairNet (hyp q.1) i j
-          + (2 / 5) * hyp q.1 (.linkRegimeParam i j 0 m))
-        + sigmoid ((1 / 2) * hyp q.1 (.linkRegimeParam i j 1 m))
-            * Real.tanh (PathSample.linkGP (hyp q.1) i j 0 q.2) :=
-    (((measurable_const.add (measurable_const.mul (measurable_xiPairNet i j))).add
-      (measurable_const.mul (measurable_rawH (.linkRegimeParam i j 0 m)))).comp
-        measurable_fst).add
-      (((measurable_sigmoid.comp (measurable_const.mul
-          (measurable_rawH (.linkRegimeParam i j 1 m)))).comp measurable_fst).mul
-        (measurable_real_tanh.comp (measurable_linkGP i j 0 measurable_fst measurable_snd)))
-  have ha1 : Measurable fun q : UnifiedSpace H R × Time =>
-      (-7 + 2 * PathSample.xiPairNet (hyp q.1) i j
-          + (2 / 5) * hyp q.1 (.linkRegimeParam i j 2 m))
-        + sigmoid ((1 / 2) * hyp q.1 (.linkRegimeParam i j 3 m))
-            * Real.tanh (PathSample.linkGP (hyp q.1) i j 1 q.2) :=
-    (((measurable_const.add (measurable_const.mul (measurable_xiPairNet i j))).add
-      (measurable_const.mul (measurable_rawH (.linkRegimeParam i j 2 m)))).comp
-        measurable_fst).add
-      (((measurable_sigmoid.comp (measurable_const.mul
-          (measurable_rawH (.linkRegimeParam i j 3 m)))).comp measurable_fst).mul
-        (measurable_real_tanh.comp (measurable_linkGP i j 1 measurable_fst measurable_snd)))
-  have ha : ∀ l : Fin 2, Measurable fun q : UnifiedSpace H R × Time =>
-      if l = 0 then
-        (-6 + (7 / 5) * PathSample.xiPairNet (hyp q.1) i j
-            + (2 / 5) * hyp q.1 (.linkRegimeParam i j 0 m))
-          + sigmoid ((1 / 2) * hyp q.1 (.linkRegimeParam i j 1 m))
-              * Real.tanh (PathSample.linkGP (hyp q.1) i j 0 q.2)
-      else
-        (-7 + 2 * PathSample.xiPairNet (hyp q.1) i j
-            + (2 / 5) * hyp q.1 (.linkRegimeParam i j 2 m))
-          + sigmoid ((1 / 2) * hyp q.1 (.linkRegimeParam i j 3 m))
-              * Real.tanh (PathSample.linkGP (hyp q.1) i j 1 q.2) := fun l => by
-    fin_cases l
-    · simpa using ha0
-    · simpa using ha1
-  exact measurable_const.mul ((Real.measurable_exp.comp (ha k)).div
-    (measurable_const.add (Finset.measurable_sum _ fun l _ => Real.measurable_exp.comp (ha l))))
-
-private theorem continuous_linkBlockLoad (p : UnifiedSpace H R) (i j : H) (m : ℤ) (k : Fin 2) :
-    Continuous (fun t => PathSample.linkBlockLoad (hyp p) i j m t k) := by
-  unfold PathSample.linkBlockLoad softmaxLoad
-  have ha : ∀ l : Fin 2, Continuous fun t =>
-      if l = 0 then
-        (-6 + (7 / 5) * PathSample.xiPairNet (hyp p) i j
-            + (2 / 5) * hyp p (.linkRegimeParam i j 0 m))
-          + sigmoid ((1 / 2) * hyp p (.linkRegimeParam i j 1 m))
-              * Real.tanh (PathSample.linkGP (hyp p) i j 0 t)
-      else
-        (-7 + 2 * PathSample.xiPairNet (hyp p) i j
-            + (2 / 5) * hyp p (.linkRegimeParam i j 2 m))
-          + sigmoid ((1 / 2) * hyp p (.linkRegimeParam i j 3 m))
-              * Real.tanh (PathSample.linkGP (hyp p) i j 1 t) := fun l => by
-    fin_cases l
-    · exact continuous_const.add
-        (continuous_const.mul (continuous_tanh.comp (continuous_linkGP p i j 0)))
-    · exact continuous_const.add
-        (continuous_const.mul (continuous_tanh.comp (continuous_linkGP p i j 1)))
-  refine continuous_const.mul ((Real.continuous_exp.comp (ha k)).div
-    (continuous_const.add (by
-      simp_rw [Fin.sum_univ_two]
-      exact (Real.continuous_exp.comp (ha 0)).add (Real.continuous_exp.comp (ha 1))))
-    fun t => (softmaxLoad_denom_pos _).ne')
-
-private theorem linkBlockLoad_bounds (p : UnifiedSpace H R) (i j : H) (m : ℤ) (t : Time)
-    (k : Fin 2) :
-    0 ≤ PathSample.linkBlockLoad (hyp p) i j m t k
-    ∧ PathSample.linkBlockLoad (hyp p) i j m t k ≤ 1 := by
-  unfold PathSample.linkBlockLoad
-  have h1 := softmaxLoad_pos (fun l : Fin 2 =>
-    if l = 0 then
-      (-6 + (7 / 5) * PathSample.xiPairNet (hyp p) i j
-          + (2 / 5) * hyp p (.linkRegimeParam i j 0 m))
-        + sigmoid ((1 / 2) * hyp p (.linkRegimeParam i j 1 m))
-            * Real.tanh (PathSample.linkGP (hyp p) i j 0 t)
-    else
-      (-7 + 2 * PathSample.xiPairNet (hyp p) i j
-          + (2 / 5) * hyp p (.linkRegimeParam i j 2 m))
-        + sigmoid ((1 / 2) * hyp p (.linkRegimeParam i j 3 m))
-            * Real.tanh (PathSample.linkGP (hyp p) i j 1 t)) k
-  have h2 := softmaxLoad_lt_one (fun l : Fin 2 =>
-    if l = 0 then
-      (-6 + (7 / 5) * PathSample.xiPairNet (hyp p) i j
-          + (2 / 5) * hyp p (.linkRegimeParam i j 0 m))
-        + sigmoid ((1 / 2) * hyp p (.linkRegimeParam i j 1 m))
-            * Real.tanh (PathSample.linkGP (hyp p) i j 0 t)
-    else
-      (-7 + 2 * PathSample.xiPairNet (hyp p) i j
-          + (2 / 5) * hyp p (.linkRegimeParam i j 2 m))
-        + sigmoid ((1 / 2) * hyp p (.linkRegimeParam i j 3 m))
-            * Real.tanh (PathSample.linkGP (hyp p) i j 1 t)) k
-  prior_values
-  exact ⟨by linarith, by linarith⟩
+variable [support : TimingSupport population]
 
 private theorem measurable_hostPaused (h : H) :
     Measurable (fun p : UnifiedSpace H R => PathSample.hostPaused (hyp p) (dyn p) h)
@@ -2358,20 +2184,22 @@ private theorem measurable_hostPaused (h : H) :
         ContinuousWithinAt (PathSample.hostPaused (hyp p) (dyn p) h) (Set.Ici t) t := by
   unfold PathSample.hostPaused
   exact measurable_switchedCox_twoPhase
+    (β := UnifiedSpace H R) (load := fun p m u => PathSample.hostBlockLoad (hyp p) h m u 0)
     (measurable_rawH (.swHostCells h)) (measurable_hostSwRate h)
-    (fun m => measurable_hostBlockLoad h m 0)
+    (fun m => liftHyperTime (UnifiedWorld.measurable_hostBlockLoad (R := R) h m 0))
     (fun m => measurable_sigmoid.comp (measurable_const.add
-      (measurable_const.mul (measurable_rawH (.hostRegimeParam h 6 m)))))
+      (measurable_const.mul (measurable_rawH (.hostRegimeParam h HostDraw.pauseMix m)))))
     (fun m => measurable_logNorm (measurable_const.add (measurable_const.mul (measurable_xiOs h)))
-      measurable_const (measurable_rawH (.hostRegimeParam h 4 m)))
+      measurable_const (measurable_rawH (.hostRegimeParam h HostDraw.pauseFirst m)))
     (fun m => measurable_logNorm (measurable_const.add (measurable_const.mul (measurable_xiOs h)))
-      measurable_const (measurable_rawH (.hostRegimeParam h 5 m)))
+      measurable_const (measurable_rawH (.hostRegimeParam h HostDraw.pauseSecond m)))
     (fun m => measurable_rawD (.hostPauseCells h 0 m))
     (fun m => measurable_rawD (.hostPauseCells h 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (fun p m => continuous_hostBlockLoad p h m 0)
-    (fun p m u => (hostBlockLoad_bounds p h m u 0).1)
-    (fun p m u => (hostBlockLoad_bounds p h m u 0).2)
+    (fun p m => UnifiedWorld.continuous_hostBlockLoad h p.1 m 0)
+    (fun p m u => (UnifiedWorld.hostBlockLoad_mem (hyp p) h m u 0).1.le)
+    (fun p m u => (UnifiedWorld.hostBlockLoad_mem (hyp p) h m u 0).2.le.trans
+      (support.fractions _ (by simp [WorldPrior.fractions])).2.le)
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2381,21 +2209,23 @@ private theorem measurable_mediumStorm (h : H) :
         ContinuousWithinAt (PathSample.mediumStorm (hyp p) (dyn p) h) (Set.Ici t) t := by
   unfold PathSample.mediumStorm
   exact measurable_switchedCox_twoPhase
+    (β := UnifiedSpace H R) (load := fun p m u => PathSample.hostBlockLoad (hyp p) h m u 1)
     (measurable_rawH (.swHostCells h)) (measurable_hostSwRate h)
-    (fun m => measurable_hostBlockLoad h m 1)
+    (fun m => liftHyperTime (UnifiedWorld.measurable_hostBlockLoad (R := R) h m 1))
     (fun m => measurable_sigmoid.comp ((measurable_const.sub
       (measurable_const.mul (measurable_xiNet h))).add
-        (measurable_const.mul (measurable_rawH (.hostRegimeParam h 9 m)))))
+        (measurable_const.mul (measurable_rawH (.hostRegimeParam h HostDraw.stormMix m)))))
     (fun m => measurable_logNorm (measurable_const.add (measurable_const.mul (measurable_xiNet h)))
-      measurable_const (measurable_rawH (.hostRegimeParam h 7 m)))
+      measurable_const (measurable_rawH (.hostRegimeParam h HostDraw.stormFirst m)))
     (fun m => measurable_logNorm (measurable_const.add (measurable_const.mul (measurable_xiNet h)))
-      measurable_const (measurable_rawH (.hostRegimeParam h 8 m)))
+      measurable_const (measurable_rawH (.hostRegimeParam h HostDraw.stormSecond m)))
     (fun m => measurable_rawD (.hostStormCells h 0 m))
     (fun m => measurable_rawD (.hostStormCells h 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (fun p m => continuous_hostBlockLoad p h m 1)
-    (fun p m u => (hostBlockLoad_bounds p h m u 1).1)
-    (fun p m u => (hostBlockLoad_bounds p h m u 1).2)
+    (fun p m => UnifiedWorld.continuous_hostBlockLoad h p.1 m 1)
+    (fun p m u => (UnifiedWorld.hostBlockLoad_mem (hyp p) h m u 1).1.le)
+    (fun p m u => (UnifiedWorld.hostBlockLoad_mem (hyp p) h m u 1).2.le.trans
+      (support.fractions _ (by simp [WorldPrior.fractions])).2.le)
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2405,22 +2235,24 @@ private theorem measurable_linkPaused (i j : H) :
         ContinuousWithinAt (PathSample.linkPaused (hyp p) (dyn p) i j) (Set.Ici t) t := by
   unfold PathSample.linkPaused
   exact measurable_switchedCox_twoPhase
+    (β := UnifiedSpace H R) (load := fun p m u => PathSample.linkBlockLoad (hyp p) i j m u 0)
     (measurable_rawH (.swLinkCells i j)) (measurable_linkSwRate i j)
-    (fun m => measurable_linkBlockLoad i j m 0)
+    (fun m => liftHyperTime (UnifiedWorld.measurable_linkBlockLoad (R := R) i j m 0))
     (fun m => measurable_sigmoid.comp (measurable_const.add
-      (measurable_const.mul (measurable_rawH (.linkRegimeParam i j 6 m)))))
+      (measurable_const.mul (measurable_rawH (.linkRegimeParam i j LinkDraw.pauseMix m)))))
     (fun m => measurable_logNorm
       (measurable_const.add (measurable_const.mul (measurable_xiPairNet i j)))
-      measurable_const (measurable_rawH (.linkRegimeParam i j 4 m)))
+      measurable_const (measurable_rawH (.linkRegimeParam i j LinkDraw.pauseFirst m)))
     (fun m => measurable_logNorm
       (measurable_const.add (measurable_const.mul (measurable_xiPairNet i j)))
-      measurable_const (measurable_rawH (.linkRegimeParam i j 5 m)))
+      measurable_const (measurable_rawH (.linkRegimeParam i j LinkDraw.pauseSecond m)))
     (fun m => measurable_rawD (.linkPauseCells i j 0 m))
     (fun m => measurable_rawD (.linkPauseCells i j 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (fun p m => continuous_linkBlockLoad p i j m 0)
-    (fun p m u => (linkBlockLoad_bounds p i j m u 0).1)
-    (fun p m u => (linkBlockLoad_bounds p i j m u 0).2)
+    (fun p m => UnifiedWorld.continuous_linkBlockLoad i j p.1 m 0)
+    (fun p m u => (UnifiedWorld.linkBlockLoad_mem (hyp p) i j m u 0).1.le)
+    (fun p m u => (UnifiedWorld.linkBlockLoad_mem (hyp p) i j m u 0).2.le.trans
+      (support.fractions _ (by simp [WorldPrior.fractions])).2.le)
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2430,23 +2262,25 @@ private theorem measurable_outage (i j : H) :
         ContinuousWithinAt (PathSample.outage (hyp p) (dyn p) i j) (Set.Ici t) t := by
   unfold PathSample.outage
   exact measurable_switchedCox_twoPhase
+    (β := UnifiedSpace H R) (load := fun p m u => PathSample.linkBlockLoad (hyp p) i j m u 1)
     (measurable_rawH (.swLinkCells i j)) (measurable_linkSwRate i j)
-    (fun m => measurable_linkBlockLoad i j m 1)
+    (fun m => liftHyperTime (UnifiedWorld.measurable_linkBlockLoad (R := R) i j m 1))
     (fun m => measurable_sigmoid.comp ((measurable_const.sub
       (measurable_const.mul (measurable_xiPairNet i j))).add
-        (measurable_const.mul (measurable_rawH (.linkRegimeParam i j 9 m)))))
+        (measurable_const.mul (measurable_rawH (.linkRegimeParam i j LinkDraw.outageMix m)))))
     (fun m => measurable_logNorm
       (measurable_const.add (measurable_const.mul (measurable_xiPairNet i j)))
-      measurable_const (measurable_rawH (.linkRegimeParam i j 7 m)))
+      measurable_const (measurable_rawH (.linkRegimeParam i j LinkDraw.outageFirst m)))
     (fun m => measurable_logNorm
       (measurable_const.add (measurable_const.mul (measurable_xiPairNet i j)))
-      measurable_const (measurable_rawH (.linkRegimeParam i j 8 m)))
+      measurable_const (measurable_rawH (.linkRegimeParam i j LinkDraw.outageSecond m)))
     (fun m => measurable_rawD (.outageCells i j 0 m))
     (fun m => measurable_rawD (.outageCells i j 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (fun p m => continuous_linkBlockLoad p i j m 1)
-    (fun p m u => (linkBlockLoad_bounds p i j m u 1).1)
-    (fun p m u => (linkBlockLoad_bounds p i j m u 1).2)
+    (fun p m => UnifiedWorld.continuous_linkBlockLoad i j p.1 m 1)
+    (fun p m u => (UnifiedWorld.linkBlockLoad_mem (hyp p) i j m u 1).1.le)
+    (fun p m u => (UnifiedWorld.linkBlockLoad_mem (hyp p) i j m u 1).2.le.trans
+      (support.fractions _ (by simp [WorldPrior.fractions])).2.le)
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2459,24 +2293,26 @@ private theorem measurable_stormLoss (i j : H) :
     (measurable_rawH (.swLinkCells i j)) (measurable_linkSwRate i j)
     (fun m => measurable_const.mul (measurable_sigmoid.comp
       ((((measurable_const.add (measurable_const.mul (measurable_xiPairNet i j))).add
-        (measurable_const.mul (measurable_rawH (.linkRegimeParam i j 10 m)))).comp
+        (measurable_const.mul (measurable_rawH (.linkRegimeParam i j LinkDraw.lossLoad m)))).comp
           measurable_fst).add
         (((measurable_sigmoid.comp (measurable_const.mul
-            (measurable_rawH (.linkRegimeParam i j 11 m)))).comp measurable_fst).mul
+            (measurable_rawH (.linkRegimeParam i j LinkDraw.lossModulation m)))).comp measurable_fst).mul
           (measurable_real_tanh.comp (measurable_linkGP i j 2 measurable_fst measurable_snd))))))
     (fun m => measurable_sigmoid.comp (measurable_const.add
-      (measurable_const.mul (measurable_rawH (.linkRegimeParam i j 14 m)))))
+      (measurable_const.mul (measurable_rawH (.linkRegimeParam i j LinkDraw.lossMix m)))))
     (fun m => measurable_logNorm measurable_const measurable_const
-      (measurable_rawH (.linkRegimeParam i j 12 m)))
+      (measurable_rawH (.linkRegimeParam i j LinkDraw.lossFirst m)))
     (fun m => measurable_logNorm measurable_const measurable_const
-      (measurable_rawH (.linkRegimeParam i j 13 m)))
+      (measurable_rawH (.linkRegimeParam i j LinkDraw.lossSecond m)))
     (fun m => measurable_rawD (.stormLossCells i j 0 m))
     (fun m => measurable_rawD (.stormLossCells i j 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (fun p m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
       (continuous_const.mul (continuous_tanh.comp (continuous_linkGP p i j 2))))))
-    (fun _ _ _ => mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_lt_one _).le).trans (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]))
+    (fun _ _ _ => (scaled_sigmoid
+      (support.fractions population.lossLoadCap (by simp [WorldPrior.fractions])) _).1)
+    (fun _ _ _ => (scaled_sigmoid
+      (support.fractions population.lossLoadCap (by simp [WorldPrior.fractions])) _).2)
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2487,27 +2323,20 @@ private theorem measurable_channelStorm :
   unfold PathSample.channelStorm
   exact measurable_switchedCox_twoPhase
     (measurable_rawH .swChannelCells) measurable_chSwRate
-    (fun m => measurable_const.mul (measurable_sigmoid.comp
-      ((((measurable_const.add (measurable_const.mul measurable_xiCh)).add
-        (measurable_const.mul (measurable_rawH (.chRegimeParam 0 m)))).comp
-          measurable_fst).add
-        (((measurable_sigmoid.comp (measurable_const.mul
-            (measurable_rawH (.chRegimeParam 1 m)))).comp measurable_fst).mul
-          (measurable_real_tanh.comp (measurable_chGP measurable_fst measurable_snd))))))
-    (fun m => measurable_sigmoid.comp ((measurable_const.sub
-      (measurable_const.mul measurable_xiCh)).add
-        (measurable_const.mul (measurable_rawH (.chRegimeParam 4 m)))))
+    (fun m => liftHyperTime (UnifiedWorld.measurable_channelLoadAt m))
+    (fun m => (UnifiedWorld.measurable_channelWeight m).comp measurable_fst)
     (fun m => measurable_logNorm (measurable_const.add (measurable_const.mul measurable_xiCh))
-      measurable_const (measurable_rawH (.chRegimeParam 2 m)))
+      measurable_const (measurable_rawH (.chRegimeParam ChannelDraw.firstDuration m)))
     (fun m => measurable_logNorm (measurable_const.add (measurable_const.mul measurable_xiCh))
-      measurable_const (measurable_rawH (.chRegimeParam 3 m)))
+      measurable_const (measurable_rawH (.chRegimeParam ChannelDraw.secondDuration m)))
     (fun m => measurable_rawD (.chStormCells 0 m))
     (fun m => measurable_rawD (.chStormCells 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (fun p _ => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
-      (continuous_const.mul (continuous_tanh.comp (continuous_chGP p))))))
-    (fun _ _ _ => mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_lt_one _).le).trans (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]))
+    (fun p => UnifiedWorld.continuous_channelLoadAt p.1)
+    (fun _ _ _ => (scaled_sigmoid
+      (support.fractions population.channelLoadCap (by simp [WorldPrior.fractions])) _).1)
+    (fun _ _ _ => (scaled_sigmoid
+      (support.fractions population.channelLoadCap (by simp [WorldPrior.fractions])) _).2)
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2544,12 +2373,12 @@ private theorem measurable_macHolPaused (i j : H) :
     unfold PathSample.macHolLoad
     exact (measurable_const.mul (measurable_sigmoid.comp
       ((measurable_const.add (measurable_const.mul (measurable_xiPairNet i j))).add
-        (measurable_const.mul (measurable_rawH (.linkMacHolParam i j 0 m)))))).comp measurable_fst
+        (measurable_const.mul (measurable_rawH (.linkMacHolParam i j StallDraw.load m)))))).comp measurable_fst
   have hm_mean : ∀ m : ℤ, Measurable fun p : UnifiedSpace H R =>
       PathSample.macHolMean (hyp p) i j m := fun m => by
     unfold PathSample.macHolMean
     exact measurable_logNorm measurable_const measurable_const
-      (measurable_rawH (.linkMacHolParam i j 1 m))
+      (measurable_rawH (.linkMacHolParam i j StallDraw.duration m))
   exact measurable_switchedCox_twoPhase
     (load := fun p m _ => PathSample.macHolLoad (hyp p) i j m)
     (w := fun _ _ => (1 / 2 : ℝ))
@@ -2559,8 +2388,10 @@ private theorem measurable_macHolPaused (i j : H) :
     (fun m => measurable_rawD (.macHolCells i j 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (fun _ _ => continuous_const)
-    (fun _ _ _ => mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_lt_one _).le).trans (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]))
+    (fun _ _ _ => (scaled_sigmoid
+      (support.fractions population.stallCap (by simp [WorldPrior.fractions])) _).1)
+    (fun _ _ _ => (scaled_sigmoid
+      (support.fractions population.stallCap (by simp [WorldPrior.fractions])) _).2)
     (fun _ _ => by norm_num) (fun _ _ => by norm_num)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2598,12 +2429,12 @@ private theorem measurable_devBiasEp (dep : Deployment H R) (x : Option (Fin R))
     unfold PathSample.devBiasLoad
     exact (measurable_const.mul (measurable_sigmoid.comp
       ((measurable_const.add (measurable_const.mul (measurable_xiOs h))).add
-        (measurable_const.mul (measurable_rawH (.devBiasParam x 0 m)))))).comp measurable_fst
+        (measurable_const.mul (measurable_rawH (.devBiasParam x BiasDraw.load m)))))).comp measurable_fst
   have hm_mean : ∀ m : ℤ, Measurable fun p : UnifiedSpace H R =>
       PathSample.devBiasMean (hyp p) x m := fun m => by
     unfold PathSample.devBiasMean
     exact measurable_logNorm measurable_const measurable_const
-      (measurable_rawH (.devBiasParam x 1 m))
+      (measurable_rawH (.devBiasParam x BiasDraw.duration m))
   exact measurable_switchedCox_twoPhase
     (load := fun p m _ => PathSample.devBiasLoad (hyp p) dep x m)
     (w := fun _ _ => (1 / 2 : ℝ))
@@ -2613,8 +2444,10 @@ private theorem measurable_devBiasEp (dep : Deployment H R) (x : Option (Fin R))
     (fun m => measurable_rawD (.devBiasCells x 1 m))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (fun _ _ => continuous_const)
-    (fun _ _ _ => mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_right (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (sigmoid_lt_one _).le).trans (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]))
+    (fun _ _ _ => (scaled_sigmoid
+      (support.fractions population.biasCap (by simp [WorldPrior.fractions])) _).1)
+    (fun _ _ _ => (scaled_sigmoid
+      (support.fractions population.biasCap (by simp [WorldPrior.fractions])) _).2)
     (fun _ _ => by norm_num) (fun _ _ => by norm_num)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
@@ -2631,18 +2464,18 @@ private theorem measurable_backlog_devBiasEp {β : Type*} [MeasurableSpace β]
   measurable_backlog_of_pair (measurable_devBiasEp dep d) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) hq hτ
 
+omit support in
 private theorem measurable_beaconWait {β : Type*} [MeasurableSpace β] (i j : H)
     {q : β → UnifiedSpace H R} {τ : β → Time} (hq : Measurable q) (hτ : Measurable τ) :
     Measurable fun x => PathSample.beaconWait (hyp (q x)) (dyn (q x)) i j (τ x) := by
   unfold PathSample.beaconWait PathSample.beaconPeriod PathSample.beaconAmp
   have hT : Measurable fun x =>
-      PathSample.logNorm (Real.log (1 / 10)) (1 / 5) (hyp (q x) (.linkBeaconPerG i j)) :=
+      PathSample.beaconPeriod (hyp (q x)) i j :=
     (measurable_logNorm measurable_const measurable_const
       (measurable_rawH (.linkBeaconPerG i j))).comp hq
   have hm := measurable_linkRegime i j hq hτ
-  have hamp : Measurable fun x => (9 / 10 : ℝ) * sigmoid (-12 + 4 * PathSample.xiPairNet (hyp (q x))
-      i j + (2 / 5) * hyp (q x) (.linkBeaconAmpParam i j (PathSample.linkRegime (hyp (q x)) i j
-        (τ x)))) :=
+  have hamp : Measurable fun x =>
+      PathSample.beaconAmp (hyp (q x)) i j (PathSample.linkRegime (hyp (q x)) i j (τ x)) :=
     measurable_const.mul (measurable_sigmoid.comp
       ((measurable_const.add (measurable_const.mul ((measurable_xiPairNet i j).comp hq))).add
         (measurable_const.mul (measurable_int_lookup
@@ -2658,15 +2491,15 @@ private theorem measurable_devBiasStep (dep : Deployment H R) (x : Option (Fin R
   let h := PathSample.devHost dep x
   have hm := measurable_hostRegime h measurable_id ht
   have hamp : Measurable fun p : UnifiedSpace H R =>
-      PathSample.logNorm (Real.log (1 / 20)) (1 / 2)
-        (hyp p (.devBiasParam x 2 (PathSample.hostRegime (hyp p) h (t p)))) :=
+      PathSample.logNorm (Real.log population.biasSize.median) population.biasSize.logSd
+        (hyp p (.devBiasParam x BiasDraw.magnitude (PathSample.hostRegime (hyp p) h (t p)))) :=
     measurable_logNorm measurable_const measurable_const
-      (measurable_int_lookup (fun m => measurable_rawH (.devBiasParam x 2 m)) hm)
+      (measurable_int_lookup (fun m => measurable_rawH (.devBiasParam x BiasDraw.magnitude m)) hm)
   have hsgn : Measurable fun p : UnifiedSpace H R =>
-      if 0 ≤ hyp p (.devBiasParam x 3 (PathSample.hostRegime (hyp p) h (t p))) then (1 : ℝ)
+      if 0 ≤ hyp p (.devBiasParam x BiasDraw.sign (PathSample.hostRegime (hyp p) h (t p))) then (1 : ℝ)
       else -1 :=
     Measurable.ite (measurableSet_le measurable_const
-      (measurable_int_lookup (fun m => measurable_rawH (.devBiasParam x 3 m)) hm))
+      (measurable_int_lookup (fun m => measurable_rawH (.devBiasParam x BiasDraw.sign m)) hm))
       measurable_const measurable_const
   exact Measurable.ite
     (measurableSet_lt measurable_const (measurable_backlog_devBiasEp dep x measurable_id ht))
@@ -2708,6 +2541,9 @@ private theorem measurable_backlog_channelStorm {β : Type*} [MeasurableSpace β
   measurable_backlog_of_pair measurable_channelStorm (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) hq hτ
 
+section PacketMarks
+omit support
+
 private theorem measurable_dynBaseDelay {β : Type*} [MeasurableSpace β] [DecidableEq H] (i j : H)
     {q : β → UnifiedSpace H R} {rel ct : β → Time}
     (hq : Measurable q) (hrel : Measurable rel) (hct : Measurable ct) :
@@ -2715,11 +2551,11 @@ private theorem measurable_dynBaseDelay {β : Type*} [MeasurableSpace β] [Decid
   unfold PathSample.dynBaseDelay
   have hm := measurable_linkRegime i j hq hrel
   have hp15 := measurable_int_lookup
-    (fun m => (measurable_rawH (.linkRegimeParam i j 15 m)).comp hq) hm
+    (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.pairWander m)).comp hq) hm
   have hp16 := measurable_int_lookup
-    (fun m => (measurable_rawH (.linkRegimeParam i j 16 m)).comp hq) hm
+    (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.directionWander m)).comp hq) hm
   have hp18 := measurable_int_lookup
-    (fun m => (measurable_rawH (.linkRegimeParam i j 18 m)).comp hq) hm
+    (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.routeJump m)).comp hq) hm
   have hwn := (measurable_xiPairNet i j).comp hq
   have hjmpClk : Measurable fun x => cumIntensity (hyp (q x) (.swLinkCells i j))
       (PathSample.linkSwRate (hyp (q x)) i j) (PathSample.routeJumpRate (hyp (q x)) i j) (rel x) :=
@@ -2728,7 +2564,7 @@ private theorem measurable_dynBaseDelay {β : Type*} [MeasurableSpace β] [Decid
         measurable_snd)
       ((measurable_linkSwRate i j).comp hq)
       (fun m => (measurable_logNorm measurable_const measurable_const
-        (measurable_rawH (.linkRegimeParam i j 17 m))).comp hq) hrel
+        (measurable_rawH (.linkRegimeParam i j LinkDraw.routeRate m))).comp hq) hrel
   have hjmpIdx : Measurable fun x =>
       ⌊dyn (q x) (.routeJumpCount i j) (cumIntensity (hyp (q x) (.swLinkCells i j))
         (PathSample.linkSwRate (hyp (q x)) i j)
@@ -2758,13 +2594,13 @@ private theorem measurable_txJitter {β : Type*} [MeasurableSpace β] (h : H)
       ((measurable_hostSwRate h).comp hq)
       (fun m => (measurable_logNorm
         (measurable_const.add (measurable_const.mul (measurable_xiNet h)))
-        measurable_const (measurable_rawH (.hostRegimeParam h 10 m))).comp hq) ht
+        measurable_const (measurable_rawH (.hostRegimeParam h HostDraw.txRate m))).comp hq) ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiNet h).comp hq))) measurable_const
-    (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam h 11 m)).comp hq) hm)).mul
+    (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam h HostDraw.txScale m)).comp hq) hm)).mul
     (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
       (measurable_const.mul (measurable_int_lookup
-        (fun m => (measurable_rawH (.hostRegimeParam h 12 m)).comp hq) hm)))).mul
+        (fun m => (measurable_rawH (.hostRegimeParam h HostDraw.txVolatility m)).comp hq) hm)))).mul
       (measurable_real_tanh.comp (measurable_hostGP h 2 hq ht))))).mul
     (measurable_const.max (measurable_int_lookup
       (fun n => (measurable_rawD (.txJitExp h n)).comp hq)
@@ -2784,13 +2620,13 @@ private theorem measurable_rxJitter {β : Type*} [MeasurableSpace β] (h : H)
       ((measurable_hostSwRate h).comp hq)
       (fun m => (measurable_logNorm
         (measurable_const.add (measurable_const.mul (measurable_xiNet h)))
-        measurable_const (measurable_rawH (.hostRegimeParam h 13 m))).comp hq) ht
+        measurable_const (measurable_rawH (.hostRegimeParam h HostDraw.rxRate m))).comp hq) ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiNet h).comp hq))) measurable_const
-    (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam h 14 m)).comp hq) hm)).mul
+    (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam h HostDraw.rxScale m)).comp hq) hm)).mul
     (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
       (measurable_const.mul (measurable_int_lookup
-        (fun m => (measurable_rawH (.hostRegimeParam h 15 m)).comp hq) hm)))).mul
+        (fun m => (measurable_rawH (.hostRegimeParam h HostDraw.rxVolatility m)).comp hq) hm)))).mul
       (measurable_real_tanh.comp (measurable_hostGP h 3 hq ht))))).mul
     (measurable_const.max (measurable_int_lookup
       (fun n => (measurable_rawD (.rxJitExp h n)).comp hq)
@@ -2810,13 +2646,13 @@ private theorem measurable_ownJitter {β : Type*} [MeasurableSpace β] (i j : H)
       ((measurable_linkSwRate i j).comp hq)
       (fun m => (measurable_logNorm (measurable_const.add
         (measurable_const.mul (measurable_xiPairNet i j)))
-        measurable_const (measurable_rawH (.linkRegimeParam i j 19 m))).comp hq) ht
+        measurable_const (measurable_rawH (.linkRegimeParam i j LinkDraw.jitterRate m))).comp hq) ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiPairNet i j).comp hq))) measurable_const
-    (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j 20 m)).comp hq) hm)).mul
+    (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.jitterScale m)).comp hq) hm)).mul
     (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
       (measurable_const.mul (measurable_int_lookup
-        (fun m => (measurable_rawH (.linkRegimeParam i j 21 m)).comp hq) hm)))).mul
+        (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.jitterVolatility m)).comp hq) hm)))).mul
       (measurable_real_tanh.comp (measurable_linkGP i j 4 hq ht))))).mul
     (measurable_const.max (measurable_int_lookup
       (fun n => (measurable_rawD (.ownJitExp i j n)).comp hq)
@@ -2830,10 +2666,10 @@ private theorem measurable_pktJitter {β : Type*} [MeasurableSpace β] (i j : H)
   have hm := measurable_linkRegime i j hq ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiPairNet i j).comp hq))) measurable_const
-    (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j 22 m)).comp hq) hm)).mul
+    (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.packetScale m)).comp hq) hm)).mul
     (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
       (measurable_const.mul (measurable_int_lookup
-        (fun m => (measurable_rawH (.linkRegimeParam i j 23 m)).comp hq) hm)))).mul
+        (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.packetVolatility m)).comp hq) hm)))).mul
       (measurable_real_tanh.comp (measurable_linkGP i j 5 hq ht))))).mul
     (measurable_const.max ((measurable_rawD (.pktJitExp i j n)).comp hq))
 
@@ -2851,18 +2687,26 @@ private theorem measurable_macFailProb {β : Type*} [MeasurableSpace β] (i j : 
   refine measurable_const.mul (measurable_sigmoid.comp ?_)
   exact ((((measurable_const.add (measurable_const.mul ((measurable_xiPairNet i j).comp hq))).add
     (measurable_const.mul (measurable_int_lookup
-      (fun m => (measurable_rawH (.linkRegimeParam i j 28 m)).comp hq) hm))).add
+      (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.failure m)).comp hq) hm))).add
     (measurable_const.mul (measurable_real_tanh.comp (measurable_linkGP i j 6 hq hrel)))).add
     (measurable_const.mul (measurable_real_tanh.comp (measurable_chGP hq hct)))).add (measurable_const.mul hboost)
 
 private theorem measurable_macRetryBackoff {β : Type*} [MeasurableSpace β]
     {p u : β → ℝ} (hp : Measurable p) (hu : Measurable u) :
     Measurable fun x => macRetryBackoff (p x) (u x) := by
-  simp_rw [ProofPrior.backoff_eq]
-  exact Measurable.ite (measurableSet_lt hu (hp.pow_const 4)) measurable_const
-    (Measurable.ite (measurableSet_lt hu (hp.pow_const 3)) measurable_const
-      (Measurable.ite (measurableSet_lt hu (hp.pow_const 2)) measurable_const
-        (Measurable.ite (measurableSet_lt hu hp) measurable_const measurable_const)))
+  let steps (n : ℕ) (x : β) := UnifiedWorldKernel.retrySteps
+    (· * ·) (· + ·) (fun a b : ℝ => decide (a < b)) 0 1 (p x) (u x) n
+  have hm (n : ℕ) : Measurable (fun x => (steps n x).1) ∧
+      Measurable (fun x => (steps n x).2.1) ∧ Measurable (fun x => (steps n x).2.2) := by
+    induction n with
+    | zero => exact ⟨hp, measurable_const, measurable_const⟩
+    | succ n ih =>
+      refine ⟨ih.1.mul hp, ih.2.1.add ih.2.1, ?_⟩
+      change Measurable fun x => if decide (u x < (steps n x).1) then
+        (steps n x).2.1 else (steps n x).2.2
+      simp only [decide_eq_true_eq]
+      exact Measurable.ite (measurableSet_lt hu ih.1) ih.2.1 ih.2.2
+  exact (hm population.retryLimit).2.2
 
 private theorem measurable_macRetryDelay {β : Type*} [MeasurableSpace β] (i j : H) (n : ℕ)
     {q : β → UnifiedSpace H R} {rel ct sb chb : β → Time}
@@ -2876,7 +2720,7 @@ private theorem measurable_macRetryDelay {β : Type*} [MeasurableSpace β] (i j 
     ((measurable_rawD (.pktMacU i j n)).comp hq)).mul
     (measurable_logNorm (measurable_const.add (measurable_const.mul
       ((measurable_xiPairNet i j).comp hq))) measurable_const
-      (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j 29 m)).comp hq)
+      (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.retrySlot m)).comp hq)
         hm))).mul (measurable_const.max ((measurable_rawD (.pktMacExp i j n)).comp hq))
 
 private theorem measurable_stormCouplingAt {β : Type*} [MeasurableSpace β] (i : H)
@@ -2886,7 +2730,7 @@ private theorem measurable_stormCouplingAt {β : Type*} [MeasurableSpace β] (i 
   have hm := measurable_hostRegime i hq ht
   exact (measurable_sigmoid.comp ((measurable_const.add (measurable_const.mul
     ((measurable_xiNet i).comp hq))).add (measurable_const.mul
-      (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam i 16 m)).comp hq) hm))))
+      (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam i HostDraw.stormCoupling m)).comp hq) hm))))
     |>.mul (Real.measurable_exp.comp (measurable_const.mul
       (measurable_real_tanh.comp (measurable_hostGP i 1 hq ht))))
 
@@ -2897,7 +2741,7 @@ private theorem measurable_stormJitterFactorAt {β : Type*} [MeasurableSpace β]
   have hm := measurable_hostRegime i hq ht
   exact (measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiNet i).comp hq))) measurable_const
-    (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam i 17 m)).comp hq) hm))
+    (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam i HostDraw.stormJitter m)).comp hq) hm))
     |>.mul (Real.measurable_exp.comp (measurable_const.mul
       (measurable_real_tanh.comp (measurable_hostGP i 1 hq ht))))
 
@@ -2909,7 +2753,7 @@ private theorem measurable_channelCouplingAt {β : Type*} [MeasurableSpace β] (
   have hm := measurable_linkRegime i j hq hrel
   exact (measurable_sigmoid.comp ((measurable_const.add (measurable_const.mul
     ((measurable_xiPairNet i j).comp hq))).add (measurable_const.mul
-      (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j 24 m)).comp hq) hm))))
+      (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.channelCoupling m)).comp hq) hm))))
     |>.mul (Real.measurable_exp.comp (measurable_const.mul
       (measurable_real_tanh.comp (measurable_chGP hq hct))))
 
@@ -2921,7 +2765,7 @@ private theorem measurable_channelJitterFactorAt {β : Type*} [MeasurableSpace �
   have hm := measurable_linkRegime i j hq hrel
   exact (measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiPairNet i j).comp hq))) measurable_const
-    (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j 25 m)).comp hq) hm))
+    (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.channelJitter m)).comp hq) hm))
     |>.mul (Real.measurable_exp.comp (measurable_const.mul
       (measurable_real_tanh.comp (measurable_chGP hq hct))))
 
@@ -2933,10 +2777,12 @@ private theorem measurable_dropProbAt {β : Type*} [MeasurableSpace β] (i j : H
   refine measurable_sigmoid.comp ?_
   exact ((measurable_const.add (measurable_const.mul ((measurable_xiPairNet i j).comp hq))).add
     (measurable_const.mul (measurable_int_lookup
-      (fun m => (measurable_rawH (.linkRegimeParam i j 26 m)).comp hq) hm))).add
+      (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.drop m)).comp hq) hm))).add
     ((measurable_sigmoid.comp (measurable_const.mul (measurable_int_lookup
-      (fun m => (measurable_rawH (.linkRegimeParam i j 27 m)).comp hq) hm))).mul
+      (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.dropModulation m)).comp hq) hm))).mul
       (measurable_real_tanh.comp (measurable_linkGP i j 6 hq ht)))
+
+end PacketMarks
 
 private theorem measurable_leaves (i : H) :
     Measurable fun x : UnifiedSpace H R × Time =>
@@ -2992,9 +2838,9 @@ private theorem measurableSet_lost_fixed [DecidableEq H] (dep : Deployment H R)
             (backlog (PathSample.mediumStorm (hyp x.1) (dyn x.1) i)
               (PathSample.leaves (hyp x.1) (dyn x.1) i x.2))
             (backlog (PathSample.channelStorm (hyp x.1) (dyn x.1))
-              (PathSample.channelTime (hyp x.1) (dyn x.1) dep i x.2)) ^ 5} :=
+              (PathSample.channelTime (hyp x.1) (dyn x.1) dep i x.2)) ^ (population.retryLimit + 1)} :=
     measurableSet_lt ((measurable_rawD (.pktMacU i j n)).comp measurable_fst)
-      ((measurable_macFailProb i j measurable_fst hrel hct hsb hchb).pow_const 5)
+      ((measurable_macFailProb i j measurable_fst hrel hct hsb hchb).pow_const (population.retryLimit + 1))
   have h3 : MeasurableSet {x : UnifiedSpace H R × Time |
       dyn x.1 (.pktDropU i j n)
         < PathSample.dropProbAt (hyp x.1) i j
@@ -3089,6 +2935,7 @@ private theorem measurable_reaches [DecidableEq H] (dep : Deployment H R) (i j :
       PathSample.reaches (hyp z.1.1) (dyn z.1.1) dep i j z.1.2 z.2 :=
   measurable_from_prod_countable_left fun n => measurable_reaches_fixed dep i j n
 
+omit support in
 private theorem measurable_devCbJitter (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ)
     {t : UnifiedSpace H R → Time} (ht : Measurable t) :
     Measurable fun p : UnifiedSpace H R =>
@@ -3097,13 +2944,14 @@ private theorem measurable_devCbJitter (dep : Deployment H R) (x : Option (Fin R
   have hm := measurable_hostRegime (PathSample.devHost dep x) measurable_id ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
     (measurable_xiOs (PathSample.devHost dep x)))) measurable_const
-    (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x 0 m)) hm)).mul
+    (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.callbackScale m)) hm)).mul
     (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
       (measurable_const.mul
-        (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x 1 m)) hm)))).mul
+        (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.callbackVolatility m)) hm)))).mul
       (measurable_real_tanh.comp (measurable_devGP x 0 measurable_id ht))))).mul
     (measurable_const.max (measurable_rawD (.devCbExp x b)))
 
+omit support in
 private theorem measurable_capturePrePause (dep : Deployment H R) (b : ℕ) :
     Measurable fun p : UnifiedSpace H R => PathSample.capturePrePause (hyp p) (dyn p) dep b := by
   unfold PathSample.capturePrePause
@@ -3111,6 +2959,7 @@ private theorem measurable_capturePrePause (dep : Deployment H R) (b : ℕ) :
   have hlast := measurable_captureAt dep ((b' + 1) * dep.devBlockSize none - 1)
   exact hlast.add (measurable_devCbJitter dep none b' hlast)
 
+omit support in
 private theorem measurable_speakerPrePause (dep : Deployment H R) (r : Fin R) (b : ℕ) :
     Measurable fun p : UnifiedSpace H R => PathSample.speakerPrePause (hyp p) (dyn p) dep r b := by
   unfold PathSample.speakerPrePause
@@ -3127,10 +2976,10 @@ private theorem measurable_devTotalReportErr (dep : Deployment H R) (x : Option 
   have hm := measurable_hostRegime h measurable_id ht
   refine Measurable.add (Measurable.add (Measurable.add (Measurable.add ?_ ?_) ?_) ?_) ?_
   · refine ((measurable_logNorm measurable_const measurable_const
-      (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x 2 m)) hm)).mul
+      (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.reportScale m)) hm)).mul
       (Real.measurable_exp.comp ((measurable_sigmoid.comp (measurable_const.add
         (measurable_const.mul (measurable_int_lookup
-          (fun m => measurable_rawH (.devRegimeParam x 3 m)) hm)))).mul
+          (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.reportVolatility m)) hm)))).mul
         (measurable_real_tanh.comp (measurable_devGP x 1 measurable_id ht))))).mul
       (measurable_gp_eval (measurable_rawD (.devReportGP x))
         (ht.div (measurable_logNorm measurable_const measurable_const
@@ -3144,20 +2993,21 @@ private theorem measurable_devTotalReportErr (dep : Deployment H R) (x : Option 
       (measurable_const.mul (measurable_sigmoid.comp (((measurable_const.add
         (measurable_const.mul (measurable_xiOs h))).add
         (measurable_const.mul (measurable_int_lookup
-          (fun m => measurable_rawH (.devRegimeParam x 4 m)) hm))).add
+          (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.outlierProbability m)) hm))).add
         (measurable_const.mul (measurable_real_tanh.comp
           (measurable_devGP x 2 measurable_id ht)))))))
       ((measurable_logNorm measurable_const measurable_const
-        (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x 5 m)) hm)).mul
+        (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.outlierSize m)) hm)).mul
         (measurable_rawD (.devOutJumpG x b))) measurable_const
   · exact ((measurable_logNorm (measurable_const.add (measurable_const.mul (measurable_xiOs h)))
       measurable_const
-      (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x 6 m)) hm)).mul
+      (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.pauseBiasScale m)) hm)).mul
       (measurable_real_tanh.comp
-        (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x 7 m)) hm))).mul
+        (measurable_int_lookup (fun m => measurable_rawH (.devRegimeParam x DeviceDraw.pauseBiasSign m)) hm))).mul
       (measurable_backlog_hostPaused h measurable_id hq)
   · exact measurable_devBiasStep dep x ht
 
+omit support in
 private theorem measurable_targetLatencyAt {t : UnifiedSpace H R → Time} (ht : Measurable t) :
     Measurable fun p : UnifiedSpace H R => PathSample.targetLatencyAt (hyp p) (t p) := by
   unfold PathSample.targetLatencyAt
@@ -3259,6 +3109,7 @@ theorem workMeasurable_channelStorm :
   ⟨(measurable_channelStorm).1, (measurable_channelStorm).2,
     fun ht => measurable_backlog_channelStorm measurable_id ht⟩
 
+omit support in
 theorem measurable_captureQueue (dep : Deployment H R) (b : ℕ) :
     Measurable (fun p : UnifiedSpace H R =>
       PathSample.capturePrePause (extractHyper p.1) (extractDyn p.2) dep b) ∧

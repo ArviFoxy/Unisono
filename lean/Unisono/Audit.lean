@@ -24,6 +24,12 @@ private def acceptsPopulation : Expr → Bool
   | .forallE _ ty body _ => ty.isAppOf ``Unisono.Spec.WorldPrior || acceptsPopulation body
   | _ => false
 
+-- A declaration may accept one law but still use the historical instance
+-- for some fields. Check both the statement and any available definition.
+private def usesProofPrior (e : Expr) : Bool :=
+  (e.find? fun t => t.isConstOf ``Unisono.Spec.ProofPrior.law ||
+    t.isConstOf ``Unisono.Spec.proofPrior).isSome
+
 -- A population binder alone would allow a formula to quietly reintroduce
 -- a duration such as 45 / 1000. Check real numerals in the path construction
 -- and rational constructors in the scalar kernel. Zero, unity and binary
@@ -53,6 +59,28 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorld.UnifiedOptimalWithin,
     ``Unisono.Spec.UnifiedWorld.PathSample.channelStorm,
     ``Unisono.Spec.UnifiedWorld.PathSample.targetLatencyAt,
+    ``Unisono.Spec.UnifiedWorld.hostPausedRaw,
+    ``Unisono.Spec.UnifiedWorld.mediumStormRaw,
+    ``Unisono.Spec.UnifiedWorld.linkPausedRaw,
+    ``Unisono.Spec.UnifiedWorld.outageRaw,
+    ``Unisono.Spec.UnifiedWorld.stormLossRaw,
+    ``Unisono.Spec.UnifiedWorld.hostPauseRate_props,
+    ``Unisono.Spec.UnifiedWorld.hostStormRate_props,
+    ``Unisono.Spec.UnifiedWorld.linkPauseRate_props,
+    ``Unisono.Spec.UnifiedWorld.outageRate_props,
+    ``Unisono.Spec.UnifiedWorld.stormLossRate_props,
+    ``Unisono.Spec.UnifiedWorld.channelStormRaw,
+    ``Unisono.Spec.UnifiedWorld.measurable_targetLatencyAt,
+    ``Unisono.Spec.UnifiedWorld.lintegral_targetLatencyAt_lt_top,
+    ``Unisono.Spec.UnifiedWorld.integrable_targetLatencyAt,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld,
+    ``Unisono.Solutions.Adaptive.Unified.measurable_captureQueue,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_capture_sub_bounds,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_out_sub_bounds,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_speed_bounds,
+    ``Unisono.Solutions.Tight.Exposure.Queue.allowance,
+    ``Unisono.Solutions.Tight.Exposure.Queue.expectedAllowance,
+    ``Unisono.Solutions.Tight.Exposure.Queue.longRun_allowance_le,
     ``Unisono.Spec.UnifiedWorldKernel.macExhaustionK_eq,
     ``Unisono.Spec.UnifiedWorldKernel.targetLatencyK_eq,
     ``Unisono.Spec.UnifiedWorldKernel.switchRates_eq,
@@ -91,6 +119,8 @@ run_cmd do
     let some info := env.find? decl | throwError "Missing declaration {decl}"
     unless acceptsPopulation info.type do
       throwError "{decl} must accept a population law"
+    if usesProofPrior info.type || info.value?.any usesProofPrior then
+      throwError "{decl} directly uses the historical law"
   let anchors := parametric ++ #[
     ``Unisono.Spec.UnifiedWorld.unifiedMeasure,
     ``Unisono.Solutions.Tight.unifiedTightSolution_unifiedCompared,

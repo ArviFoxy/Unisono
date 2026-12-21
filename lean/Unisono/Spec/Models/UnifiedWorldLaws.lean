@@ -1679,51 +1679,57 @@ private theorem lintegral_macro_logNorm_le {A : HyperSpace H R → ℝ}
   congr 1
   simpa using lintegral_logNorm_hasLaw_pow_eq hg loc σ 2
 
-private theorem measurable_hostGP_uncurry (h : H) (idx : Fin 4) :
+section PopulationPaths
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
+private theorem measurable_hostGP_uncurry (h : H) (idx : HostGP) :
     Measurable fun p : HyperSpace H R × Time => PathSample.hostGP (extractHyper p.1) h idx p.2 := by
   show Measurable fun p : HyperSpace H R × Time =>
     stationaryPath 1 1 (p.1 (.hostModGP h idx))
-      (p.2 / Real.exp (Real.log 120 + (3 / 5) * p.1 (.hostModTimeG h idx)))
+      (p.2 / Real.exp (Real.log population.hostModulationTime.median + population.hostModulationTime.logSd * p.1 (.hostModTimeG h idx)))
   have h1 : Measurable fun p : HyperSpace H R × Time => p.1 (.hostModGP h idx) :=
     (measurable_pi_apply (HyperCoord.hostModGP h idx)).comp measurable_fst
   have h2 : Measurable fun p : HyperSpace H R × Time =>
-      p.2 / Real.exp (Real.log 120 + (3 / 5) * p.1 (.hostModTimeG h idx)) := by fun_prop
+      p.2 / Real.exp (Real.log population.hostModulationTime.median + population.hostModulationTime.logSd * p.1 (.hostModTimeG h idx)) := by fun_prop
   exact (measurable_stationaryPath_uncurry 1 1).comp (h1.prodMk h2)
 
-private theorem measurable_linkGP_uncurry (i j : H) (idx : Fin 7) :
+private theorem measurable_linkGP_uncurry (i j : H) (idx : LinkGP) :
     Measurable fun p : HyperSpace H R × Time =>
       PathSample.linkGP (extractHyper p.1) i j idx p.2 := by
   show Measurable fun p : HyperSpace H R × Time =>
     stationaryPath 1 1 (p.1 (.linkModGP i j idx))
-      (p.2 / Real.exp (Real.log 120 + (3 / 5) * p.1 (.linkModTimeG i j idx)))
+      (p.2 / Real.exp (Real.log population.linkModulationTime.median + population.linkModulationTime.logSd * p.1 (.linkModTimeG i j idx)))
   have h1 : Measurable fun p : HyperSpace H R × Time => p.1 (.linkModGP i j idx) :=
     (measurable_pi_apply (HyperCoord.linkModGP i j idx)).comp measurable_fst
   have h2 : Measurable fun p : HyperSpace H R × Time =>
-      p.2 / Real.exp (Real.log 120 + (3 / 5) * p.1 (.linkModTimeG i j idx)) := by fun_prop
+      p.2 / Real.exp (Real.log population.linkModulationTime.median + population.linkModulationTime.logSd * p.1 (.linkModTimeG i j idx)) := by fun_prop
   exact (measurable_stationaryPath_uncurry 1 1).comp (h1.prodMk h2)
 
 private theorem measurable_chGP_uncurry :
     Measurable fun p : HyperSpace H R × Time => PathSample.chGP (extractHyper p.1) p.2 := by
   show Measurable fun p : HyperSpace H R × Time =>
     stationaryPath 1 1 (p.1 .chModGP)
-      (p.2 / Real.exp (Real.log 120 + (3 / 5) * p.1 .chModTimeG))
+      (p.2 / Real.exp (Real.log population.channelModulationTime.median + population.channelModulationTime.logSd * p.1 .chModTimeG))
   have h1 : Measurable fun p : HyperSpace H R × Time => p.1 .chModGP :=
     (measurable_pi_apply (HyperCoord.chModGP (H := H) (R := R))).comp measurable_fst
   have h2 : Measurable fun p : HyperSpace H R × Time =>
-      p.2 / Real.exp (Real.log 120 + (3 / 5) * p.1 .chModTimeG) := by fun_prop
+      p.2 / Real.exp (Real.log population.channelModulationTime.median + population.channelModulationTime.logSd * p.1 .chModTimeG) := by fun_prop
   exact (measurable_stationaryPath_uncurry 1 1).comp (h1.prodMk h2)
 
-private theorem continuous_hostGP (h : H) (idx : Fin 4) (θ : HyperSpace H R) :
+private theorem continuous_hostGP (h : H) (idx : HostGP) (θ : HyperSpace H R) :
     Continuous (PathSample.hostGP (extractHyper θ) h idx) :=
   (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
 
-private theorem continuous_linkGP (i j : H) (idx : Fin 7) (θ : HyperSpace H R) :
+private theorem continuous_linkGP (i j : H) (idx : LinkGP) (θ : HyperSpace H R) :
     Continuous (PathSample.linkGP (extractHyper θ) i j idx) :=
   (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
 
 private theorem continuous_chGP (θ : HyperSpace H R) :
     Continuous (PathSample.chGP (extractHyper θ)) :=
   (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
+
+end PopulationPaths
 
 private theorem continuous_softmaxLoad_fin2 {a : Time → Fin 2 → ℝ}
     (ha0 : Continuous fun t => a t 0) (ha1 : Continuous fun t => a t 1) (k : Fin 2) :
@@ -1885,6 +1891,10 @@ private theorem unified_twoPhase_ae_tame
 
 /-! ### 3.5 Raw Cox paths and a.s. tameness for all six `UnifiedWorld` processes -/
 
+section RawQueues
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 /-- Raw (untamed) host OS scheduling pause path matching `PathSample.hostPaused`. -/
 def hostPausedRaw (θ : HyperPaths H R) (ω : DynPaths H R) (h : H) : Time → ℝ :=
   let r₁ : ℤ → Time → ℝ := fun m t =>
@@ -1943,15 +1953,10 @@ def outageRaw (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : Time → ℝ
 
 /-- Raw (untamed) directed-link storm-gated burst loss path matching `PathSample.stormLoss`. -/
 def stormLossRaw (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : Time → ℝ :=
-  let wn := PathSample.xiPairNet θ i j
-  let load : ℤ → Time → ℝ := fun m t =>
-    (1 / 2) * sigmoid ((-11 / 2 + 2 * wn + (2 / 5) * θ (.linkRegimeParam i j 10 m))
-      + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 11 m)) * Real.tanh (PathSample.linkGP θ i j 2 t))
-  let d₁ : ℤ → ℝ := fun m =>
-    PathSample.logNorm (Real.log (25 / 1000)) (2 / 5) (θ (.linkRegimeParam i j 12 m))
-  let d₂ : ℤ → ℝ := fun m =>
-    PathSample.logNorm (Real.log (60 / 1000)) (2 / 5) (θ (.linkRegimeParam i j 13 m))
-  let w : ℤ → ℝ := fun m => sigmoid (3 / 2 + (1 / 2) * θ (.linkRegimeParam i j 14 m))
+  let load := PathSample.lossLoadAt θ i j
+  let d₁ := PathSample.lossMean₁ θ i j
+  let d₂ := PathSample.lossMean₂ θ i j
+  let w := PathSample.lossWeight θ i j
   let r₁ : ℤ → Time → ℝ := fun m t => w m * load m t / (w m * d₁ m + (1 - w m) * d₂ m)
   let r₂ : ℤ → Time → ℝ := fun m t => (1 - w m) * load m t / (w m * d₁ m + (1 - w m) * d₂ m)
   switchedCoxRaw (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j) r₁ r₂ d₁ d₂
@@ -1959,23 +1964,29 @@ def stormLossRaw (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : Time → 
 
 /-- Raw (untamed) shared-RF-channel storm path matching `PathSample.channelStorm`. -/
 def channelStormRaw (θ : HyperPaths H R) (ω : DynPaths H R) : Time → ℝ :=
-  let load : ℤ → Time → ℝ := fun m t =>
-    (1 / 4) * sigmoid ((-6 + (9 / 5) * PathSample.xiCh θ + (2 / 5) * θ (.chRegimeParam 0 m))
-      + sigmoid ((1 / 2) * θ (.chRegimeParam 1 m)) * Real.tanh (PathSample.chGP θ t))
-  let d₁ : ℤ → ℝ := fun m =>
-    PathSample.logNorm (Real.log (45 / 1000) + (2 / 5) * PathSample.xiCh θ) (2 / 5)
-      (θ (.chRegimeParam 2 m))
-  let d₂ : ℤ → ℝ := fun m =>
-    PathSample.logNorm (Real.log (350 / 1000) + (2 / 5) * PathSample.xiCh θ) (2 / 5)
-      (θ (.chRegimeParam 3 m))
-  let w : ℤ → ℝ := fun m =>
-    sigmoid (3 / 2 - (1 / 3) * PathSample.xiCh θ + (1 / 2) * θ (.chRegimeParam 4 m))
+  let load := PathSample.channelLoadAt θ
+  let d₁ := PathSample.channelMean₁ θ
+  let d₂ := PathSample.channelMean₂ θ
+  let w := PathSample.channelWeight θ
   let r₁ : ℤ → Time → ℝ := fun m t => w m * load m t / (w m * d₁ m + (1 - w m) * d₂ m)
   let r₂ : ℤ → Time → ℝ := fun m t => (1 - w m) * load m t / (w m * d₁ m + (1 - w m) * d₂ m)
   switchedCoxRaw (θ .swChannelCells) (PathSample.chSwRate θ) r₁ r₂ d₁ d₂
     (fun m => ω (.chStormCells 0 m)) (fun m => ω (.chStormCells 1 m))
 
-private theorem continuous_hostBlockLoad (h : H) (θ : HyperSpace H R) (m : ℤ) (k : Fin 2) :
+end RawQueues
+
+section PopulationLoads
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
+private theorem network_measurable (i : H) :
+    Measurable fun p : HyperSpace H R × Time => PathSample.xiNet (extractHyper p.1) i :=
+  (measurable_const.mul ((measurable_pi_apply
+    (HyperCoord.xiGlobalNet (H := H) (R := R))).comp measurable_fst)).add
+    (measurable_const.mul ((measurable_pi_apply
+      (HyperCoord.xiHostNet i (R := R))).comp measurable_fst))
+
+theorem continuous_hostBlockLoad (h : H) (θ : HyperSpace H R) (m : ℤ) (k : Fin 2) :
     Continuous fun t => PathSample.hostBlockLoad (extractHyper θ) h m t k := by
   unfold PathSample.hostBlockLoad
   refine continuous_const.mul (continuous_softmaxLoad_fin2 ?_ ?_ k)
@@ -1986,57 +1997,34 @@ private theorem continuous_hostBlockLoad (h : H) (θ : HyperSpace H R) (m : ℤ)
     exact continuous_const.add
       (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_hostGP h 1 θ)))
 
-private theorem measurable_hostBlockLoad (h : H) (m : ℤ) (k : Fin 2) :
-    Measurable fun p : HyperSpace H R × Time =>
-      PathSample.hostBlockLoad (extractHyper p.1) h m p.2 k := by
+theorem measurable_hostBlockLoad (h : H) (m : ℤ) (k : Fin 2) :
+    Measurable fun x : HyperSpace H R × Time =>
+      PathSample.hostBlockLoad (extractHyper x.1) h m x.2 k := by
+  have hz (i) : Measurable fun x : HyperSpace H R × Time => x.1 (.hostRegimeParam h i m) :=
+    (measurable_pi_apply (HyperCoord.hostRegimeParam h i m : HyperCoord H R)).comp measurable_fst
+  have hg (i) := Streaming.continuous_tanh.measurable.comp (measurable_hostGP_uncurry (R := R) h i)
   unfold PathSample.hostBlockLoad
   refine measurable_const.mul (measurable_softmaxLoad_fin2 ?_ ?_ k)
-  · simp only [↓reduceIte]
-    have hm1 : Measurable fun p : HyperSpace H R × Time =>
-        -7 + (3 / 2) * PathSample.xiOs (extractHyper p.1) h
-          + (2 / 5) * p.1 (.hostRegimeParam h 0 m) := by
-      show Measurable fun p : HyperSpace H R × Time =>
-        -7 + (3 / 2) * p.1 (.xiHostOs h) + (2 / 5) * p.1 (.hostRegimeParam h 0 m)
-      fun_prop
-    have hm2 : Measurable fun p : HyperSpace H R × Time =>
-        sigmoid ((1 / 2) * p.1 (.hostRegimeParam h 1 m)) :=
-      measurable_sigmoid.comp (by fun_prop)
-    have hm3 : Measurable fun p : HyperSpace H R × Time =>
-        Real.tanh (PathSample.hostGP (extractHyper p.1) h 0 p.2) :=
-      Streaming.continuous_tanh.measurable.comp (measurable_hostGP_uncurry h 0)
-    exact hm1.add (hm2.mul hm3)
-  · simp only [show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte]
-    have hm1 : Measurable fun p : HyperSpace H R × Time =>
-        -65 / 10 + 2 * PathSample.xiNet (extractHyper p.1) h
-          + (2 / 5) * p.1 (.hostRegimeParam h 2 m) := by
-      show Measurable fun p : HyperSpace H R × Time =>
-        -65 / 10 + 2 * ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet h))
-          + (2 / 5) * p.1 (.hostRegimeParam h 2 m)
-      fun_prop
-    have hm2 : Measurable fun p : HyperSpace H R × Time =>
-        sigmoid ((1 / 2) * p.1 (.hostRegimeParam h 3 m)) :=
-      measurable_sigmoid.comp (by fun_prop)
-    have hm3 : Measurable fun p : HyperSpace H R × Time =>
-        Real.tanh (PathSample.hostGP (extractHyper p.1) h 1 p.2) :=
-      Streaming.continuous_tanh.measurable.comp (measurable_hostGP_uncurry h 1)
-    exact hm1.add (hm2.mul hm3)
+  · have hx : Measurable fun x : HyperSpace H R × Time => x.1 (.xiHostOs h) :=
+      (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)).comp measurable_fst
+    exact ((measurable_const.add (measurable_const.mul hx)).add
+      (measurable_const.mul (hz HostDraw.pauseLoad))).add
+      ((measurable_sigmoid.comp (measurable_const.mul (hz HostDraw.pauseModulation))).mul
+        (hg HostGP.pause))
+  · have hx : Measurable fun x : HyperSpace H R × Time => PathSample.xiNet (extractHyper x.1) h :=
+      network_measurable h
+    exact ((measurable_const.add (measurable_const.mul hx)).add
+      (measurable_const.mul (hz HostDraw.stormLoad))).add
+      ((measurable_sigmoid.comp (measurable_const.mul (hz HostDraw.stormModulation))).mul
+        (hg HostGP.storm))
 
-private theorem hostBlockLoad_pos (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
-    0 < PathSample.hostBlockLoad θ h m t k :=
-  mul_pos (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ k)
+theorem hostBlockLoad_mem [support : TimingSupport population]
+    (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
+    PathSample.hostBlockLoad θ h m t k ∈ Set.Ioo (0 : ℝ) population.hostLoadCap := by
+  have hc := (support.fractions population.hostLoadCap (by simp [WorldPrior.fractions])).1
+  exact ⟨mul_pos hc (softmaxLoad_pos _ k), mul_lt_of_lt_one_right hc (softmaxLoad_lt_one _ k)⟩
 
-private theorem hostBlockLoad_le_half (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
-    PathSample.hostBlockLoad θ h m t k ≤ 1 / 2 := by
-  unfold PathSample.hostBlockLoad
-  have := softmaxLoad_lt_one (a := fun j : Fin 2 =>
-    if j = 0 then (-7 + (3 / 2) * PathSample.xiOs θ h + (2 / 5) * θ (.hostRegimeParam h 0 m))
-      + sigmoid ((1 / 2) * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP θ h 0 t)
-    else (-65 / 10 + 2 * PathSample.xiNet θ h + (2 / 5) * θ (.hostRegimeParam h 2 m))
-      + sigmoid ((1 / 2) * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP θ h 1 t)) k
-  prior_values
-  linarith
-
-private theorem continuous_linkBlockLoad (i j : H) (θ : HyperSpace H R) (m : ℤ) (k : Fin 2) :
+theorem continuous_linkBlockLoad (i j : H) (θ : HyperSpace H R) (m : ℤ) (k : Fin 2) :
     Continuous fun t => PathSample.linkBlockLoad (extractHyper θ) i j m t k := by
   unfold PathSample.linkBlockLoad
   refine continuous_const.mul (continuous_softmaxLoad_fin2 ?_ ?_ k)
@@ -2047,60 +2035,78 @@ private theorem continuous_linkBlockLoad (i j : H) (θ : HyperSpace H R) (m : �
     exact continuous_const.add
       (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_linkGP i j 1 θ)))
 
-private theorem measurable_linkBlockLoad (i j : H) (m : ℤ) (k : Fin 2) :
-    Measurable fun p : HyperSpace H R × Time =>
-      PathSample.linkBlockLoad (extractHyper p.1) i j m p.2 k := by
+theorem measurable_linkBlockLoad (i j : H) (m : ℤ) (k : Fin 2) :
+    Measurable fun x : HyperSpace H R × Time =>
+      PathSample.linkBlockLoad (extractHyper x.1) i j m x.2 k := by
+  have hz (d) : Measurable fun x : HyperSpace H R × Time => x.1 (.linkRegimeParam i j d m) :=
+    (measurable_pi_apply (HyperCoord.linkRegimeParam i j d m : HyperCoord H R)).comp measurable_fst
+  have hg (d) := Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry (R := R) i j d)
+  have hx : Measurable fun x : HyperSpace H R × Time =>
+      PathSample.xiPairNet (extractHyper x.1) i j := (network_measurable i).max (network_measurable j)
   unfold PathSample.linkBlockLoad
   refine measurable_const.mul (measurable_softmaxLoad_fin2 ?_ ?_ k)
-  · simp only [↓reduceIte]
-    have hm1 : Measurable fun p : HyperSpace H R × Time =>
-        -6 + (7 / 5) * PathSample.xiPairNet (extractHyper p.1) i j
-          + (2 / 5) * p.1 (.linkRegimeParam i j 0 m) := by
-      show Measurable fun p : HyperSpace H R × Time =>
-        -6 + (7 / 5) * max ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet i))
-            ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet j))
-          + (2 / 5) * p.1 (.linkRegimeParam i j 0 m)
-      fun_prop
-    have hm2 : Measurable fun p : HyperSpace H R × Time =>
-        sigmoid ((1 / 2) * p.1 (.linkRegimeParam i j 1 m)) :=
-      measurable_sigmoid.comp (by fun_prop)
-    have hm3 : Measurable fun p : HyperSpace H R × Time =>
-        Real.tanh (PathSample.linkGP (extractHyper p.1) i j 0 p.2) :=
-      Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 0)
-    exact hm1.add (hm2.mul hm3)
-  · simp only [show (1 : Fin 2) ≠ 0 by decide, ↓reduceIte]
-    have hm1 : Measurable fun p : HyperSpace H R × Time =>
-        -7 + 2 * PathSample.xiPairNet (extractHyper p.1) i j
-          + (2 / 5) * p.1 (.linkRegimeParam i j 2 m) := by
-      show Measurable fun p : HyperSpace H R × Time =>
-        -7 + 2 * max ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet i))
-            ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet j))
-          + (2 / 5) * p.1 (.linkRegimeParam i j 2 m)
-      fun_prop
-    have hm2 : Measurable fun p : HyperSpace H R × Time =>
-        sigmoid ((1 / 2) * p.1 (.linkRegimeParam i j 3 m)) :=
-      measurable_sigmoid.comp (by fun_prop)
-    have hm3 : Measurable fun p : HyperSpace H R × Time =>
-        Real.tanh (PathSample.linkGP (extractHyper p.1) i j 1 p.2) :=
-      Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 1)
-    exact hm1.add (hm2.mul hm3)
+  · exact ((measurable_const.add (measurable_const.mul hx)).add
+      (measurable_const.mul (hz LinkDraw.pauseLoad))).add
+      ((measurable_sigmoid.comp (measurable_const.mul (hz LinkDraw.pauseModulation))).mul
+        (hg LinkGP.pause))
+  · exact ((measurable_const.add (measurable_const.mul hx)).add
+      (measurable_const.mul (hz LinkDraw.outageLoad))).add
+      ((measurable_sigmoid.comp (measurable_const.mul (hz LinkDraw.outageModulation))).mul
+        (hg LinkGP.outage))
+
+theorem linkBlockLoad_mem [support : TimingSupport population]
+    (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) :
+    PathSample.linkBlockLoad θ i j m t k ∈ Set.Ioo (0 : ℝ) population.linkLoadCap := by
+  have hc := (support.fractions population.linkLoadCap (by simp [WorldPrior.fractions])).1
+  exact ⟨mul_pos hc (softmaxLoad_pos _ k), mul_lt_of_lt_one_right hc (softmaxLoad_lt_one _ k)⟩
+
+theorem continuous_channelLoadAt (θ : HyperSpace H R) (m : ℤ) :
+    Continuous (PathSample.channelLoadAt (extractHyper θ) m) :=
+  continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
+    (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_chGP θ)))))
+
+theorem measurable_channelLoadAt (m : ℤ) :
+    Measurable fun x : HyperSpace H R × Time =>
+      PathSample.channelLoadAt (extractHyper x.1) m x.2 := by
+  have hx : Measurable fun x : HyperSpace H R × Time => x.1 .xiChannel :=
+    (measurable_pi_apply (HyperCoord.xiChannel : HyperCoord H R)).comp measurable_fst
+  have hz (i) : Measurable fun x : HyperSpace H R × Time => x.1 (.chRegimeParam i m) :=
+    (measurable_pi_apply (HyperCoord.chRegimeParam i m : HyperCoord H R)).comp measurable_fst
+  exact measurable_const.mul (measurable_sigmoid.comp
+    (((measurable_const.add (measurable_const.mul hx)).add (measurable_const.mul (hz .load))).add
+      ((measurable_sigmoid.comp (measurable_const.mul (hz .modulation))).mul
+        (Streaming.continuous_tanh.measurable.comp measurable_chGP_uncurry))))
+
+theorem channelLoadAt_mem [support : TimingSupport population]
+    (θ : HyperPaths H R) (m : ℤ) (t : Time) :
+    PathSample.channelLoadAt θ m t ∈ Set.Ioo (0 : ℝ) population.channelLoadCap := by
+  have hc := (support.fractions population.channelLoadCap (by simp [WorldPrior.fractions])).1
+  exact ⟨mul_pos hc (sigmoid_pos _), mul_lt_of_lt_one_right hc (sigmoid_lt_one _)⟩
+
+theorem measurable_channelWeight (m : ℤ) :
+    Measurable fun θ : HyperSpace H R => PathSample.channelWeight (extractHyper θ) m :=
+  measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul
+    (measurable_pi_apply (HyperCoord.xiChannel : HyperCoord H R)))).add
+      (measurable_const.mul (measurable_pi_apply
+        (HyperCoord.chRegimeParam ChannelDraw.mixture m : HyperCoord H R))))
+
+end PopulationLoads
+
+private theorem hostBlockLoad_pos (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
+    0 < PathSample.hostBlockLoad θ h m t k :=
+  (hostBlockLoad_mem θ h m t k).1
+
+private theorem hostBlockLoad_le_half (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time)
+    (k : Fin 2) : PathSample.hostBlockLoad θ h m t k ≤ 1 / 2 :=
+  (hostBlockLoad_mem θ h m t k).2.le.trans (by prior_values; norm_num)
 
 private theorem linkBlockLoad_pos (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) :
     0 < PathSample.linkBlockLoad θ i j m t k :=
-  mul_pos (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ k)
+  (linkBlockLoad_mem θ i j m t k).1
 
 private theorem linkBlockLoad_le_half (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time)
-    (k : Fin 2) : PathSample.linkBlockLoad θ i j m t k ≤ 1 / 2 := by
-  unfold PathSample.linkBlockLoad
-  have := softmaxLoad_lt_one (a := fun l : Fin 2 =>
-    if l = 0 then (-6 + (7 / 5) * PathSample.xiPairNet θ i j
-        + (2 / 5) * θ (.linkRegimeParam i j 0 m))
-      + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m)) * Real.tanh (PathSample.linkGP θ i j 0 t)
-    else (-7 + 2 * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 2 m))
-      + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m)) * Real.tanh (PathSample.linkGP θ i j 1 t))
-    k
-  prior_values
-  linarith
+    (k : Fin 2) : PathSample.linkBlockLoad θ i j m t k ≤ 1 / 2 :=
+  (linkBlockLoad_mem θ i j m t k).2.le.trans (by prior_values; norm_num)
 
 private theorem iIndepFun_dynCells_pair {idx : Fin 2 → ℤ → DynCoord H R}
     (hval : ∀ ph m, (idx ph m).Val = Cells)
@@ -2687,36 +2693,29 @@ theorem channelStormRaw_ae_tame_and_eq :
     (∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),
       PathSample.channelStorm (extractHyper p.1) (extractDyn p.2)
         = channelStormRaw (extractHyper p.1) (extractDyn p.2)) := by
-  let A : HyperSpace H R → ℝ := fun θ => Real.exp (0 + (2 / 5) * θ .xiChannel)
+  let d := ProofPrior.law.channelStorm
+  let A : HyperSpace H R → ℝ := fun θ => Real.exp (0 + d.slope * θ .xiChannel)
   have hAm : Measurable A := by fun_prop
   have hA2 : ∫⁻ θ, ENNReal.ofReal (A θ ^ 2) ∂hyperMeasure < ⊤ :=
-    lintegral_logNorm_hasLaw_pow_lt_top (hasLaw_hyperEval .xiChannel) 0 (2 / 5) 2
+    lintegral_logNorm_hasLaw_pow_lt_top (hasLaw_hyperEval .xiChannel) 0 d.slope 2
   obtain ⟨C, hC_top, hC_gen⟩ :=
     lintegral_sum_macro_logNorm_bound hAm hA2
-      (Real.log (45 / 1000)) (Real.log (350 / 1000)) (2 / 5)
+      (Real.log d.first) (Real.log d.second) d.logSd
   have hC_bound : ∀ m : ℤ,
       ∫⁻ θ : HyperSpace H R, ENNReal.ofReal
-          (PathSample.logNorm (Real.log (45 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
-              (2 / 5) (θ (.chRegimeParam 2 m))
-            + PathSample.logNorm
-              (Real.log (350 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
-              (2 / 5) (θ (.chRegimeParam 3 m))) ∂hyperMeasure ≤ C := fun m => by
+          (PathSample.channelMean₁ (extractHyper θ) m + PathSample.channelMean₂ (extractHyper θ) m) ∂hyperMeasure ≤ C := fun m => by
     have heq : ∀ θ : HyperSpace H R,
-          PathSample.logNorm (Real.log (45 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
-              (2 / 5) (θ (.chRegimeParam 2 m))
-            + PathSample.logNorm
-              (Real.log (350 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
-              (2 / 5) (θ (.chRegimeParam 3 m))
-        = A θ * Real.exp (Real.log (45 / 1000) + (2 / 5) * θ (.chRegimeParam 2 m))
-            + A θ * Real.exp (Real.log (350 / 1000) + (2 / 5) * θ (.chRegimeParam 3 m)) := by
+          PathSample.channelMean₁ (extractHyper θ) m + PathSample.channelMean₂ (extractHyper θ) m
+        = A θ * Real.exp (Real.log d.first + d.logSd * θ (.chRegimeParam ChannelDraw.firstDuration m))
+            + A θ * Real.exp (Real.log d.second + d.logSd * θ (.chRegimeParam ChannelDraw.secondDuration m)) := by
       intro θ
-      unfold PathSample.logNorm PathSample.xiCh
-      dsimp only [A, extractHyper, extractHyperCoord, id]
+      unfold PathSample.channelMean₁ PathSample.channelMean₂ PathSample.logNorm PathSample.xiCh
+      dsimp only [A, d, extractHyper, extractHyperCoord, id]
       rw [← Real.exp_add, ← Real.exp_add]
       congr 1 <;> congr 1 <;> ring
     simp_rw [heq]
-    exact hC_gen _ _ (hasLaw_hyperEval (.chRegimeParam 2 m))
-      (hasLaw_hyperEval (.chRegimeParam 3 m))
+    exact hC_gen _ _ (hasLaw_hyperEval (.chRegimeParam ChannelDraw.firstDuration m))
+      (hasLaw_hyperEval (.chRegimeParam ChannelDraw.secondDuration m))
   unfold PathSample.channelStorm channelStormRaw
   exact unified_twoPhase_ae_tame
     (sw := fun θ => extractHyper θ .swChannelCells)
@@ -2730,65 +2729,33 @@ theorem channelStormRaw_ae_tame_and_eq :
     (fun t => (measurable_pausedPath t).comp (measurable_swEval .swChannelCells trivial))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (((measurable_swEval .swChannelRateG trivial).const_mul 1).const_add _).exp
-    (load := fun θ m t =>
-      (1 / 4) * sigmoid ((-6 + (9 / 5) * PathSample.xiCh (extractHyper θ)
-          + (2 / 5) * θ (.chRegimeParam 0 m))
-        + sigmoid ((1 / 2) * θ (.chRegimeParam 1 m))
-          * Real.tanh (PathSample.chGP (extractHyper θ) t)))
-    (fun θ m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
-      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_chGP θ))))))
-    (fun _ _ _ => mul_nonneg (by norm_num) (sigmoid_pos _).le)
-    (fun θ m t => by
-      have := sigmoid_lt_one ((-6 + (9 / 5) * PathSample.xiCh (extractHyper θ)
-          + (2 / 5) * θ (.chRegimeParam 0 m))
-        + sigmoid ((1 / 2) * θ (.chRegimeParam 1 m))
-          * Real.tanh (PathSample.chGP (extractHyper θ) t))
-      linarith)
-    (fun m => by
-      have hm1 : Measurable fun p : HyperSpace H R × Time =>
-          -6 + (9 / 5) * PathSample.xiCh (extractHyper p.1)
-            + (2 / 5) * p.1 (.chRegimeParam 0 m) := by
-        show Measurable fun p : HyperSpace H R × Time =>
-          -6 + (9 / 5) * p.1 .xiChannel + (2 / 5) * p.1 (.chRegimeParam 0 m)
-        fun_prop
-      have hm2 : Measurable fun p : HyperSpace H R × Time =>
-          sigmoid ((1 / 2) * p.1 (.chRegimeParam 1 m)) :=
-        measurable_sigmoid.comp (by fun_prop)
-      have hm3 : Measurable fun p : HyperSpace H R × Time =>
-          Real.tanh (PathSample.chGP (extractHyper p.1) p.2) :=
-        Streaming.continuous_tanh.measurable.comp measurable_chGP_uncurry
-      exact measurable_const.mul (measurable_sigmoid.comp (hm1.add (hm2.mul hm3))))
-    (mean₁ := fun θ m =>
-      PathSample.logNorm (Real.log (45 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
-        (2 / 5) (θ (.chRegimeParam 2 m)))
-    (mean₂ := fun θ m =>
-      PathSample.logNorm (Real.log (350 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
-        (2 / 5) (θ (.chRegimeParam 3 m)))
+    (load := fun θ => PathSample.channelLoadAt (extractHyper θ))
+    continuous_channelLoadAt
+    (fun θ m t => (channelLoadAt_mem (extractHyper θ) m t).1.le)
+    (fun θ m t => (channelLoadAt_mem (extractHyper θ) m t).2.le.trans (by prior_values; norm_num))
+    measurable_channelLoadAt
+    (mean₁ := fun θ => PathSample.channelMean₁ (extractHyper θ))
+    (mean₂ := fun θ => PathSample.channelMean₂ (extractHyper θ))
     (mean₁' := fun s m => PathSample.logNorm
-      (Real.log (45 / 1000) + (2 / 5) * nonSwEval .xiChannel (by simp [isSwitchCoord]) s)
-      (2 / 5) (nonSwEval (.chRegimeParam 2 m) (by simp [isSwitchCoord]) s))
+      (Real.log d.first + d.slope * nonSwEval .xiChannel (by simp [isSwitchCoord]) s)
+      d.logSd (nonSwEval (.chRegimeParam ChannelDraw.firstDuration m) (by simp [isSwitchCoord]) s))
     (mean₂' := fun s m => PathSample.logNorm
-      (Real.log (350 / 1000) + (2 / 5) * nonSwEval .xiChannel (by simp [isSwitchCoord]) s)
-      (2 / 5) (nonSwEval (.chRegimeParam 3 m) (by simp [isSwitchCoord]) s))
+      (Real.log d.second + d.slope * nonSwEval .xiChannel (by simp [isSwitchCoord]) s)
+      d.logSd (nonSwEval (.chRegimeParam ChannelDraw.secondDuration m) (by simp [isSwitchCoord]) s))
     (fun _ _ => rfl) (fun _ _ => rfl)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
     (fun m => (((measurable_nonSwEval .xiChannel (by simp [isSwitchCoord])).const_mul
-        (2 / 5)).const_add _).add
-      ((measurable_nonSwEval (.chRegimeParam 2 m) (by simp [isSwitchCoord])).const_mul
-        (2 / 5)) |>.exp)
+        d.slope).const_add _).add
+      ((measurable_nonSwEval (.chRegimeParam ChannelDraw.firstDuration m) (by simp [isSwitchCoord])).const_mul
+        d.logSd) |>.exp)
     (fun m => (((measurable_nonSwEval .xiChannel (by simp [isSwitchCoord])).const_mul
-        (2 / 5)).const_add _).add
-      ((measurable_nonSwEval (.chRegimeParam 3 m) (by simp [isSwitchCoord])).const_mul
-        (2 / 5)) |>.exp)
+        d.slope).const_add _).add
+      ((measurable_nonSwEval (.chRegimeParam ChannelDraw.secondDuration m) (by simp [isSwitchCoord])).const_mul
+        d.logSd) |>.exp)
     hC_top hC_bound
-    (w := fun θ m =>
-      sigmoid (3 / 2 - (1 / 3) * PathSample.xiCh (extractHyper θ)
-        + (1 / 2) * θ (.chRegimeParam 4 m)))
+    (w := fun θ => PathSample.channelWeight (extractHyper θ))
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
-    (fun m => measurable_sigmoid.comp (by
-      show Measurable fun θ : HyperSpace H R =>
-        3 / 2 - (1 / 3) * θ .xiChannel + (1 / 2) * θ (.chRegimeParam 4 m)
-      fun_prop))
+    measurable_channelWeight
     (cell₁ := fun ω m => ω (.chStormCells 0 m))
     (cell₂ := fun ω m => ω (.chStormCells 1 m))
     (fun m => measurable_pi_apply (DynCoord.chStormCells 0 m))
@@ -2909,22 +2876,22 @@ private theorem measurable_linkRegime (i j : H) (t : Time) :
     (((measurable_pi_apply (HyperCoord.swLinkRateG i j)).const_mul 1).const_add _).exp
   exact h1.comp (measurable_id.prodMk measurable_const)
 
-private theorem measurable_targetRegime (t : Time) :
+set_option linter.concreteInstances false in
+private theorem measurable_targetRegime [population : WorldPrior ℝ] (t : Time) :
     Measurable fun θ : HyperSpace H R => PathSample.targetRegime (extractHyper θ) t := by
   have heq : (fun θ : HyperSpace H R => PathSample.targetRegime (extractHyper θ) t)
       = (fun p : HyperSpace H R × Time =>
           regimeIdx (pausedPath (p.1 .swTargetCells))
-            (Real.exp (Real.log (1 / 600) + 1 * p.1 .swTargetRateG)) p.2)
+            (Real.exp (Real.log population.targetSwitchRate.median + population.targetSwitchRate.logSd * p.1 .swTargetRateG)) p.2)
           ∘ fun θ => (θ, t) := rfl
   rw [heq]
   have h1 := measurable_regimeIdx_uncurry (Θ := HyperSpace H R)
     (sw := fun θ => pausedPath (θ .swTargetCells))
-    (lamSw := fun θ => Real.exp (Real.log (1 / 600) + 1 * θ .swTargetRateG))
+    (lamSw := fun θ => Real.exp (Real.log population.targetSwitchRate.median + population.targetSwitchRate.logSd * θ .swTargetRateG))
     (fun u => (measurable_pausedPath u).comp
       (measurable_pi_apply (HyperCoord.swTargetCells (H := H) (R := R))))
     (fun _ => pausedPath_rightContinuous _)
-    (((measurable_pi_apply (HyperCoord.swTargetRateG (H := H) (R := R))).const_mul
-      1).const_add _).exp
+    (by fun_prop)
   exact h1.comp (measurable_id.prodMk measurable_const)
 
 theorem measurable_baseRtt [DecidableEq H] (i j : H) :
@@ -3064,14 +3031,17 @@ theorem add_beaconWait_strictMono_within_regime (θ : HyperPaths H R) (ω : DynP
     linarith
   nlinarith
 
+section TargetPopulation
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 theorem measurable_targetLatencyAt (t : Time) :
     Measurable fun p : UnifiedSpace H R => PathSample.targetLatencyAt (extractHyper p.1) t := by
   have hreg := measurable_targetRegime (H := H) (R := R) t
   let F : ℤ × HyperSpace H R → ℝ := fun q =>
-    PathSample.logNorm (Real.log (1 / 20)) (7 / 20) (q.2 (.targetRegimeParam q.1))
+    PathSample.logNorm (Real.log population.target.median) population.target.logSd (q.2 (.targetRegimeParam q.1))
   have hF : Measurable F := measurable_from_prod_countable_right fun m =>
-    (((measurable_pi_apply (HyperCoord.targetRegimeParam m)).const_mul
-      (7 / 20)).const_add _).exp
+    by dsimp only [F, PathSample.logNorm]; fun_prop
   have hcomp : (fun p : UnifiedSpace H R => PathSample.targetLatencyAt (extractHyper p.1) t)
       = (F ∘ fun θ : HyperSpace H R => (PathSample.targetRegime (extractHyper θ) t, θ))
           ∘ Prod.fst := rfl
@@ -3081,73 +3051,33 @@ theorem measurable_targetLatencyAt (t : Time) :
 theorem lintegral_targetLatencyAt_lt_top (t : Time) :
     ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (PathSample.targetLatencyAt (extractHyper p.1) t)
       ∂unifiedMeasure < ⊤ := by
-  have hle : ∀ p : UnifiedSpace H R,
-      ENNReal.ofReal (PathSample.targetLatencyAt (extractHyper p.1) t)
-        ≤ ENNReal.ofReal (Real.exp (1 / 2))
-          * ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-              (p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) t)))) := by
-    intro p
-    set m := PathSample.targetRegime (extractHyper p.1) t
-    rw [← ENNReal.ofReal_mul (Real.exp_pos _).le]
-    refine ENNReal.ofReal_le_ofReal ?_
-    unfold PathSample.targetLatencyAt
-    dsimp only [extractHyper, extractHyperCoord, id]
-    have hbase := (PathSample.logNorm_pos (Real.log (1 / 20)) (7 / 20)
-      (p.1 (.targetRegimeParam m))).le
-    have he1 : (1 : ℝ) ≤ Real.exp (1 / 2) := Real.one_le_exp (by norm_num)
-    prior_values
-    nlinarith
-  refine lt_of_le_of_lt (lintegral_mono hle) ?_
-  have hreg_m := measurable_targetRegime (H := H) (R := R) t
-  have hbase_m : Measurable fun θ : HyperSpace H R =>
-      ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-        (θ (.targetRegimeParam (PathSample.targetRegime (extractHyper θ) t)))) := by
-    let F : ℤ × HyperSpace H R → ℝ≥0∞ := fun q =>
-      ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-        (q.2 (.targetRegimeParam q.1)))
-    have hF : Measurable F := measurable_from_prod_countable_right fun m =>
-      ENNReal.measurable_ofReal.comp
-        ((((measurable_pi_apply (HyperCoord.targetRegimeParam m)).const_mul
-          (7 / 20)).const_add _).exp)
-    have hcomp : (fun θ : HyperSpace H R =>
-          ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-            (θ (.targetRegimeParam (PathSample.targetRegime (extractHyper θ) t)))))
-        = F ∘ fun θ => (PathSample.targetRegime (extractHyper θ) t, θ) := rfl
-    rw [hcomp]
-    exact hF.comp (hreg_m.prodMk measurable_id)
-  have hpm : Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal (Real.exp (1 / 2))
-        * ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
-            (p.1 (.targetRegimeParam (PathSample.targetRegime (extractHyper p.1) t)))) :=
-    measurable_const.mul (hbase_m.comp measurable_fst)
+  have hm := (measurable_targetLatencyAt (H := H) (R := R) t).ennreal_ofReal
   unfold unifiedMeasure
-  rw [lintegral_prod _ hpm.aemeasurable]
+  rw [lintegral_prod _ hm.aemeasurable]
   simp only [lintegral_const, measure_univ, mul_one]
-  rw [lintegral_const_mul _ hbase_m]
-  refine ENNReal.mul_lt_top ENNReal.ofReal_lt_top ?_
-  let C := ENNReal.ofReal (Real.exp (1 * Real.log (1 / 20) + (1 * (7 / 20 : ℝ)) ^ 2 / 2))
+  let C := ENNReal.ofReal (Real.exp (1 * Real.log population.target.median + (1 * population.target.logSd) ^ 2 / 2))
   refine lt_of_le_of_lt ?_ (ENNReal.ofReal_lt_top : C < ⊤)
   exact lintegral_regimeIndexed_le
     (reg := fun θ => PathSample.targetRegime (extractHyper θ) t)
     (reg' := fun s => regimeIdx (pausedPath (swEval .swTargetCells trivial s))
-      (PathSample.logNorm (Real.log (1 / 600)) 1 (swEval .swTargetRateG trivial s)) t)
+      (PathSample.logNorm (Real.log population.targetSwitchRate.median) population.targetSwitchRate.logSd (swEval .swTargetRateG trivial s)) t)
     (fun _ => rfl)
     ((measurable_regimeIdx_uncurry
       (fun u => (measurable_pausedPath u).comp (measurable_swEval .swTargetCells trivial))
       (fun _ => pausedPath_rightContinuous _)
-      (((measurable_swEval .swTargetRateG trivial).const_mul 1).const_add _).exp).comp
+      (((measurable_swEval .swTargetRateG trivial).const_mul population.targetSwitchRate.logSd).const_add _).exp).comp
       (measurable_id.prodMk measurable_const))
-    (f := fun m θ => ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
+    (f := fun m θ => ENNReal.ofReal (PathSample.logNorm (Real.log population.target.median) population.target.logSd
       (θ (.targetRegimeParam m))))
-    (f' := fun m s => ENNReal.ofReal (PathSample.logNorm (Real.log (1 / 20)) (7 / 20)
+    (f' := fun m s => ENNReal.ofReal (PathSample.logNorm (Real.log population.target.median) population.target.logSd
       (nonSwEval (.targetRegimeParam m) (by simp [isSwitchCoord]) s)))
     (fun _ _ => rfl)
     (fun m => ENNReal.measurable_ofReal.comp ((((measurable_nonSwEval (.targetRegimeParam m)
-      (by simp [isSwitchCoord])).const_mul (7 / 20)).const_add _).exp))
+      (by simp [isSwitchCoord])).const_mul population.target.logSd).const_add _).exp))
     fun m => le_of_eq (by
       simpa [C, PathSample.logNorm] using
         lintegral_logNorm_hasLaw_pow_eq (hasLaw_hyperEval (.targetRegimeParam m))
-          (Real.log (1 / 20)) (7 / 20) 1)
+          (Real.log population.target.median) population.target.logSd 1)
 
 theorem integrable_targetLatencyAt (t : Time) :
     Integrable (fun p : UnifiedSpace H R => PathSample.targetLatencyAt (extractHyper p.1) t)
@@ -3156,6 +3086,8 @@ theorem integrable_targetLatencyAt (t : Time) :
   rw [hasFiniteIntegral_iff_ofReal
     (Eventually.of_forall fun p => (PathSample.targetLatencyAt_pos _ t).le)]
   exact lintegral_targetLatencyAt_lt_top t
+
+end TargetPopulation
 
 theorem measurable_pktJitter (i j : H) (t : Time) (q : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
@@ -4060,57 +3992,25 @@ theorem channelStorm_backlog_zero_pos :
         fun_prop)
     (hyperMeasure_sw_zero_pos (indepFun_hyperCoords (by intro he; cases he))
       (hasLaw_hyperEval .swChannelCells) (hasLaw_hyperEval .swChannelRateG) (Real.log (1 / 300)))
-    (load := fun θ m t =>
-      (1 / 4) * sigmoid ((-6 + (9 / 5) * PathSample.xiCh (extractHyper θ)
-          + (2 / 5) * θ (.chRegimeParam 0 m))
-        + sigmoid ((1 / 2) * θ (.chRegimeParam 1 m))
-          * Real.tanh (PathSample.chGP (extractHyper θ) t)))
-    (fun θ m => continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
-      (continuous_const.mul (Streaming.continuous_tanh.comp (continuous_chGP θ))))))
-    (fun _ _ _ => mul_pos (by norm_num) (sigmoid_pos _))
-    (fun θ m t => by
-      have := sigmoid_lt_one ((-6 + (9 / 5) * PathSample.xiCh (extractHyper θ)
-          + (2 / 5) * θ (.chRegimeParam 0 m))
-        + sigmoid ((1 / 2) * θ (.chRegimeParam 1 m))
-          * Real.tanh (PathSample.chGP (extractHyper θ) t))
-      linarith)
-    (by
-      have hm1 : Measurable fun p : HyperSpace H R × Time =>
-          -6 + (9 / 5) * PathSample.xiCh (extractHyper p.1)
-            + (2 / 5) * p.1 (.chRegimeParam 0 0) := by
-        show Measurable fun p : HyperSpace H R × Time =>
-          -6 + (9 / 5) * p.1 .xiChannel + (2 / 5) * p.1 (.chRegimeParam 0 0)
-        fun_prop
-      have hm2 : Measurable fun p : HyperSpace H R × Time =>
-          sigmoid ((1 / 2) * p.1 (.chRegimeParam 1 0)) :=
-        measurable_sigmoid.comp (by fun_prop)
-      have hm3 : Measurable fun p : HyperSpace H R × Time =>
-          Real.tanh (PathSample.chGP (extractHyper p.1) p.2) :=
-        Streaming.continuous_tanh.measurable.comp measurable_chGP_uncurry
-      exact measurable_const.mul (measurable_sigmoid.comp (hm1.add (hm2.mul hm3))))
-    (mean₁ := fun θ m =>
-      PathSample.logNorm (Real.log (45 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
-        (2 / 5) (θ (.chRegimeParam 2 m)))
-    (mean₂ := fun θ m =>
-      PathSample.logNorm (Real.log (350 / 1000) + (2 / 5) * PathSample.xiCh (extractHyper θ))
-        (2 / 5) (θ (.chRegimeParam 3 m)))
+    (load := fun θ => PathSample.channelLoadAt (extractHyper θ))
+    continuous_channelLoadAt
+    (fun θ m t => (channelLoadAt_mem (extractHyper θ) m t).1)
+    (fun θ m t => (channelLoadAt_mem (extractHyper θ) m t).2.le.trans (by prior_values; norm_num))
+    (measurable_channelLoadAt 0)
+    (mean₁ := fun θ => PathSample.channelMean₁ (extractHyper θ))
+    (mean₂ := fun θ => PathSample.channelMean₂ (extractHyper θ))
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
     (by show Measurable fun θ : HyperSpace H R =>
-          Real.exp (Real.log (45 / 1000) + (2 / 5) * θ .xiChannel
-            + (2 / 5) * θ (.chRegimeParam 2 0))
+          Real.exp (Real.log ProofPrior.law.channelStorm.first + (2 / 5) * θ .xiChannel
+            + (2 / 5) * θ (.chRegimeParam ChannelDraw.firstDuration 0))
         fun_prop)
     (by show Measurable fun θ : HyperSpace H R =>
-          Real.exp (Real.log (350 / 1000) + (2 / 5) * θ .xiChannel
-            + (2 / 5) * θ (.chRegimeParam 3 0))
+          Real.exp (Real.log ProofPrior.law.channelStorm.second + (2 / 5) * θ .xiChannel
+            + (2 / 5) * θ (.chRegimeParam ChannelDraw.secondDuration 0))
         fun_prop)
-    (w := fun θ m =>
-      sigmoid (3 / 2 - (1 / 3) * PathSample.xiCh (extractHyper θ)
-        + (1 / 2) * θ (.chRegimeParam 4 m)))
+    (w := fun θ => PathSample.channelWeight (extractHyper θ))
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
-    (measurable_sigmoid.comp (by
-      show Measurable fun θ : HyperSpace H R =>
-        3 / 2 - (1 / 3) * θ .xiChannel + (1 / 2) * θ (.chRegimeParam 4 0)
-      fun_prop))
+    (measurable_channelWeight 0)
     (cell₁ := fun ω m => ω (.chStormCells 0 m))
     (cell₂ := fun ω m => ω (.chStormCells 1 m))
     (measurable_pi_apply (DynCoord.chStormCells 0 0))

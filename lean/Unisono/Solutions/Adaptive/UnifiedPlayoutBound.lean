@@ -2,9 +2,6 @@
 module
 public import Unisono.Spec.Models.UnifiedWorld
 public import Mathlib.Probability.Moments.SubGaussian
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -16,11 +13,14 @@ open scoped ENNReal NNReal
 
 variable {H : Type} {R : ℕ}
 
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [support : TimingSupport population]
+
 section DeviceGeometry
 
 variable [DecidableEq H]
 
-omit [DecidableEq H] in
+omit [DecidableEq H] support in
 private theorem devTimeOf_sub_bounds (θ : HyperPaths H R) (ω : DynPaths H R)
     (hreg : PathsRegular θ ω) (dep : Deployment H R) (x : Option (Fin R)) (t₀ : Time)
     {a b : ℝ} (hab : a ≤ b) :

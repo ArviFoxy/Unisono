@@ -37,10 +37,24 @@ bounds the fourth moment of callback jitter at a random capture time by
 `24 a⁴ exp(4 + 8(b² + s²))`, where `a`, `b` and `s` are the callback median,
 host slope and log standard deviation. The capture clock ignores the
 current exponential draw and the regime's scale mark.
-[The release proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)
-checks these formulas against the [evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean).
-The combined release-cost comparison still uses distribution-specific
-loss and propagation bounds.
+
+[`longRun_allowance_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)
+combines those moments under the full prior for any supported population.
+For one destination it bounds the long-run expected charge in frames per
+second before admission. A block can be charged for several busy queues
+and for spilling beyond the callback deadline. The bound is
+
+```text
+α B exp(2κ) (L / g + 2J) + ν exp(κ) M r / g⁴,    g = exp(−κ) B / ν
+```
+
+Here `B` is the capture block size, `ν` the sample rate and `κ` the clock
+log-rate bound. The [evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
+computes the modulation factor `α`, peak work and episode rates `L, J`,
+callback fourth-moment bound `M` and spill factor `r`. The combined
+release-cost comparison still uses distribution-specific packet loss
+and propagation bounds.
+
 Files opening the scope
 [`Unisono.Spec.ProofPrior`](../lean/Unisono/Spec/Models/ProofPriorReal.lean)
 specialize numerical results to the recorded inputs unless a declaration

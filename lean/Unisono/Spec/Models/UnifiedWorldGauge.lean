@@ -158,6 +158,10 @@ theorem scaledBand_shift (ν τ : ℝ) (Z : Time → ℝ) (c t : Time) :
 
 /-! ### Named Cox intensity functions (definitionally matching `UnifiedWorld`) -/
 
+section EpisodeRates
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 def hostPauseRate (θ : HyperPaths H R) (h : H) (ph : Fin 2) (m : ℤ) (t : Time) : ℝ :=
   let w := PathSample.hostPauseWeight θ h m
   let μ := w * PathSample.hostPauseMean₁ θ h m + (1 - w) * PathSample.hostPauseMean₂ θ h m
@@ -178,24 +182,10 @@ def outRateG (θ : HyperPaths H R) (i j : H) (ph : Fin 2) (m : ℤ) (t : Time) :
   let μ := w * PathSample.outageMean₁ θ i j m + (1 - w) * PathSample.outageMean₂ θ i j m
   (if ph = 0 then w else 1 - w) * PathSample.linkBlockLoad θ i j m t 1 / μ
 
-def stormLossLoad (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) : ℝ :=
-  (1 / 2) * sigmoid ((-11 / 2 + 2 * PathSample.xiPairNet θ i j
-      + (2 / 5) * θ (.linkRegimeParam i j 10 m))
-    + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 11 m)) * Real.tanh (PathSample.linkGP θ i j 2 t))
-
-def stormLossMean₁ (θ : HyperPaths H R) (i j : H) (m : ℤ) : ℝ :=
-  PathSample.logNorm (Real.log (25 / 1000)) (2 / 5) (θ (.linkRegimeParam i j 12 m))
-
-def stormLossMean₂ (θ : HyperPaths H R) (i j : H) (m : ℤ) : ℝ :=
-  PathSample.logNorm (Real.log (60 / 1000)) (2 / 5) (θ (.linkRegimeParam i j 13 m))
-
-def stormLossWeight (θ : HyperPaths H R) (i j : H) (m : ℤ) : ℝ :=
-  sigmoid (3 / 2 + (1 / 2) * θ (.linkRegimeParam i j 14 m))
-
 def stormLossRate (θ : HyperPaths H R) (i j : H) (ph : Fin 2) (m : ℤ) (t : Time) : ℝ :=
-  let w := stormLossWeight θ i j m
-  let μ := w * stormLossMean₁ θ i j m + (1 - w) * stormLossMean₂ θ i j m
-  (if ph = 0 then w else 1 - w) * stormLossLoad θ i j m t / μ
+  let w := PathSample.lossWeight θ i j m
+  let μ := w * PathSample.lossMean₁ θ i j m + (1 - w) * PathSample.lossMean₂ θ i j m
+  (if ph = 0 then w else 1 - w) * PathSample.lossLoadAt θ i j m t / μ
 
 def macHolRate (θ : HyperPaths H R) (i j : H) (m : ℤ) (_ : Time) : ℝ :=
   PathSample.macHolLoad θ i j m / (2 * PathSample.macHolMean θ i j m)
@@ -204,6 +194,7 @@ def devBiasRate (dep : Deployment H R) (θ : HyperPaths H R) (x : Option (Fin R)
     (_ : Time) : ℝ :=
   PathSample.devBiasLoad θ dep x m / (2 * PathSample.devBiasMean θ x m)
 
+omit population in
 private theorem continuous_softmaxLoad_fin2 {a : Fin 2 → Time → ℝ}
     (h0 : Continuous (a 0)) (h1 : Continuous (a 1)) (k : Fin 2) :
     Continuous fun t => softmaxLoad (fun j => a j t) k := by
@@ -217,17 +208,10 @@ private theorem continuous_softmaxLoad_fin2 {a : Fin 2 → Time → ℝ}
     · exact Real.continuous_exp.comp h1
   exact hnum.div hden fun t => (softmaxLoad_denom_pos (fun j => a j t)).ne'
 
-theorem continuous_hostBlockLoad {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
+theorem continuous_hostBlockLoad_of_regular {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (h : H) (m : ℤ) (k : Fin 2) : Continuous (fun t => PathSample.hostBlockLoad θ h m t k) := by
   unfold PathSample.hostBlockLoad
-  refine continuous_const.mul (continuous_softmaxLoad_fin2 (a := fun j t =>
-    if j = 0 then
-      (-7 + (3 / 2) * PathSample.xiOs θ h + (2 / 5) * θ (.hostRegimeParam h 0 m))
-        + sigmoid ((1 / 2) * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP θ h 0 t)
-    else
-      (-65 / 10 + 2 * PathSample.xiNet θ h + (2 / 5) * θ (.hostRegimeParam h 2 m))
-        + sigmoid ((1 / 2) * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP θ h 1 t))
-    ?_ ?_ k)
+  refine continuous_const.mul (continuous_softmaxLoad_fin2 ?_ ?_ k)
   · simp only [↓reduceIte]
     exact continuous_const.add (continuous_const.mul
       (continuous_tanh.comp ((hreg.hostMod_cont h 0).comp (continuous_id.div_const _))))
@@ -235,20 +219,11 @@ theorem continuous_hostBlockLoad {θ : HyperPaths H R} {ω : DynPaths H R} (hreg
     exact continuous_const.add (continuous_const.mul
       (continuous_tanh.comp ((hreg.hostMod_cont h 1).comp (continuous_id.div_const _))))
 
-theorem continuous_linkBlockLoad {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
+theorem continuous_linkBlockLoad_of_regular {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (i j : H) (m : ℤ) (k : Fin 2) :
     Continuous (fun t => PathSample.linkBlockLoad θ i j m t k) := by
   unfold PathSample.linkBlockLoad
-  refine continuous_const.mul (continuous_softmaxLoad_fin2 (a := fun l t =>
-    if l = 0 then
-      (-6 + (7 / 5) * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 0 m))
-        + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m))
-          * Real.tanh (PathSample.linkGP θ i j 0 t)
-    else
-      (-7 + 2 * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 2 m))
-        + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m))
-          * Real.tanh (PathSample.linkGP θ i j 1 t))
-    ?_ ?_ k)
+  refine continuous_const.mul (continuous_softmaxLoad_fin2 ?_ ?_ k)
   · simp only [↓reduceIte]
     exact continuous_const.add (continuous_const.mul
       (continuous_tanh.comp ((hreg.linkMod_cont i j 0).comp (continuous_id.div_const _))))
@@ -257,157 +232,93 @@ theorem continuous_linkBlockLoad {θ : HyperPaths H R} {ω : DynPaths H R} (hreg
       (continuous_tanh.comp ((hreg.linkMod_cont i j 1).comp (continuous_id.div_const _))))
 
 theorem continuous_stormLossLoad {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
-    (i j : H) (m : ℤ) : Continuous (stormLossLoad θ i j m) := by
-  unfold stormLossLoad
+    (i j : H) (m : ℤ) : Continuous (PathSample.lossLoadAt θ i j m) := by
+  unfold PathSample.lossLoadAt
   exact continuous_const.mul (continuous_sigmoid.comp (continuous_const.add
     (continuous_const.mul (continuous_tanh.comp
       ((hreg.linkMod_cont i j 2).comp (continuous_id.div_const _))))))
 
+omit population in
 private theorem mixMean_pos {w d₁ d₂ : ℝ} (hw0 : 0 < w) (hw1 : w < 1)
     (hd₁ : 0 < d₁) (hd₂ : 0 < d₂) : 0 < w * d₁ + (1 - w) * d₂ := by
   have h1 : 0 < w * d₁ := mul_pos hw0 hd₁
   have h2 : 0 < (1 - w) * d₂ := mul_pos (sub_pos.mpr hw1) hd₂
   linarith
 
+omit population in
+private theorem episodeRate_props {w d₁ d₂ : ℝ} (ph : Fin 2)
+    (hw0 : 0 < w) (hw1 : w < 1) (hd₁ : 0 < d₁) (hd₂ : 0 < d₂)
+    {f : Time → ℝ} (hf : Continuous f) (h : ∀ t, f t ∈ Set.Icc (0 : ℝ) 1) :
+    let rate := fun t => (if ph = 0 then w else 1 - w) * f t / (w * d₁ + (1 - w) * d₂)
+    Continuous rate ∧ (∀ u, 0 ≤ rate u) ∧ ∃ M, ∀ u, rate u ≤ M := by
+  have hμ := mixMean_pos hw0 hw1 hd₁ hd₂
+  have hc : (if ph = 0 then w else 1 - w) ∈ Set.Icc (0 : ℝ) 1 := by
+    split <;> constructor <;> linarith only [hw0, hw1]
+  exact ⟨(continuous_const.mul hf).div_const _, fun u =>
+    div_nonneg (mul_nonneg hc.1 (h u).1) hμ.le, 1 / _, fun u =>
+    div_le_div_of_nonneg_right ((mul_le_of_le_one_left (h u).1 hc.2).trans (h u).2) hμ.le⟩
+
+variable [support : TimingSupport population]
+
 theorem hostPauseRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (h : H) (ph : Fin 2) (m : ℤ) :
     Continuous (hostPauseRate θ h ph m) ∧ (∀ u, 0 ≤ hostPauseRate θ h ph m u)
       ∧ ∃ M, ∀ u, hostPauseRate θ h ph m u ≤ M := by
-  set w := PathSample.hostPauseWeight θ h m
-  set μ := w * PathSample.hostPauseMean₁ θ h m + (1 - w) * PathSample.hostPauseMean₂ θ h m
-  have hw0 : 0 < w := sigmoid_pos _
-  have hw1 : w < 1 := sigmoid_lt_one _
-  have hμ : 0 < μ :=
-    mixMean_pos hw0 hw1 (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
-  have hcoef0 : 0 ≤ if ph = 0 then w else 1 - w := by split_ifs <;> linarith
-  have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
-  refine ⟨(continuous_const.mul (continuous_hostBlockLoad hreg h m 0)).div_const μ, fun u => ?_,
-    1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le)) hμ.le
-  · refine div_le_div_of_nonneg_right ?_ hμ.le
-    have hl : PathSample.hostBlockLoad θ h m u 0 ≤ 1 := by
-      unfold PathSample.hostBlockLoad; prior_values; linarith [softmaxLoad_lt_one (i := (0 : Fin 2))
-        (fun j => if j = 0 then
-          (-7 + 3 / 2 * PathSample.xiOs θ h + 2 / 5 * θ (.hostRegimeParam h 0 m))
-            + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP θ h 0 u)
-        else
-          (-65 / 10 + 2 * PathSample.xiNet θ h + 2 / 5 * θ (.hostRegimeParam h 2 m))
-            + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP θ h 1 u))]
-    have hl0 : 0 ≤ PathSample.hostBlockLoad θ h m u 0 :=
-      mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
-    nlinarith
+  have hc := support.fractions population.hostLoadCap (by simp [WorldPrior.fractions])
+  exact episodeRate_props ph (sigmoid_pos _) (sigmoid_lt_one _)
+    (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
+    (continuous_hostBlockLoad_of_regular hreg h m 0) fun _ =>
+    ⟨mul_nonneg hc.1.le (softmaxLoad_pos _ _).le,
+      (mul_le_of_le_one_right hc.1.le (softmaxLoad_lt_one _ _).le).trans hc.2.le⟩
 
 theorem hostStormRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (h : H) (ph : Fin 2) (m : ℤ) :
     Continuous (hostStormRate θ h ph m) ∧ (∀ u, 0 ≤ hostStormRate θ h ph m u)
       ∧ ∃ M, ∀ u, hostStormRate θ h ph m u ≤ M := by
-  set w := PathSample.hostStormWeight θ h m
-  set μ := w * PathSample.hostStormMean₁ θ h m + (1 - w) * PathSample.hostStormMean₂ θ h m
-  have hw0 : 0 < w := sigmoid_pos _
-  have hw1 : w < 1 := sigmoid_lt_one _
-  have hμ : 0 < μ :=
-    mixMean_pos hw0 hw1 (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
-  have hcoef0 : 0 ≤ if ph = 0 then w else 1 - w := by split_ifs <;> linarith
-  have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
-  refine ⟨(continuous_const.mul (continuous_hostBlockLoad hreg h m 1)).div_const μ, fun u => ?_,
-    1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le)) hμ.le
-  · refine div_le_div_of_nonneg_right ?_ hμ.le
-    have hl : PathSample.hostBlockLoad θ h m u 1 ≤ 1 := by
-      unfold PathSample.hostBlockLoad; prior_values; linarith [softmaxLoad_lt_one (i := (1 : Fin 2))
-        (fun j => if j = 0 then
-          (-7 + 3 / 2 * PathSample.xiOs θ h + 2 / 5 * θ (.hostRegimeParam h 0 m))
-            + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP θ h 0 u)
-        else
-          (-65 / 10 + 2 * PathSample.xiNet θ h + 2 / 5 * θ (.hostRegimeParam h 2 m))
-            + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP θ h 1 u))]
-    have hl0 : 0 ≤ PathSample.hostBlockLoad θ h m u 1 :=
-      mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
-    nlinarith
+  have hc := support.fractions population.hostLoadCap (by simp [WorldPrior.fractions])
+  exact episodeRate_props ph (sigmoid_pos _) (sigmoid_lt_one _)
+    (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
+    (continuous_hostBlockLoad_of_regular hreg h m 1) fun _ =>
+    ⟨mul_nonneg hc.1.le (softmaxLoad_pos _ _).le,
+      (mul_le_of_le_one_right hc.1.le (softmaxLoad_lt_one _ _).le).trans hc.2.le⟩
 
 theorem linkPauseRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (i j : H) (ph : Fin 2) (m : ℤ) :
     Continuous (linkPauseRate θ i j ph m) ∧ (∀ u, 0 ≤ linkPauseRate θ i j ph m u)
       ∧ ∃ M, ∀ u, linkPauseRate θ i j ph m u ≤ M := by
-  set w := PathSample.linkPauseWeight θ i j m
-  set μ := w * PathSample.linkPauseMean₁ θ i j m + (1 - w) * PathSample.linkPauseMean₂ θ i j m
-  have hw0 : 0 < w := sigmoid_pos _
-  have hw1 : w < 1 := sigmoid_lt_one _
-  have hμ : 0 < μ :=
-    mixMean_pos hw0 hw1 (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
-  have hcoef0 : 0 ≤ if ph = 0 then w else 1 - w := by split_ifs <;> linarith
-  have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
-  refine ⟨(continuous_const.mul (continuous_linkBlockLoad hreg i j m 0)).div_const μ, fun u => ?_,
-    1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le)) hμ.le
-  · refine div_le_div_of_nonneg_right ?_ hμ.le
-    have hl : PathSample.linkBlockLoad θ i j m u 0 ≤ 1 := by
-      unfold PathSample.linkBlockLoad; prior_values; linarith [softmaxLoad_lt_one (i := (0 : Fin 2))
-        (fun l => if l = 0 then
-          (-6 + 7 / 5 * PathSample.xiPairNet θ i j + 2 / 5 * θ (.linkRegimeParam i j 0 m))
-            + sigmoid (1 / 2 * θ (.linkRegimeParam i j 1 m))
-              * Real.tanh (PathSample.linkGP θ i j 0 u)
-        else
-          (-7 + 2 * PathSample.xiPairNet θ i j + 2 / 5 * θ (.linkRegimeParam i j 2 m))
-            + sigmoid (1 / 2 * θ (.linkRegimeParam i j 3 m))
-              * Real.tanh (PathSample.linkGP θ i j 1 u))]
-    have hl0 : 0 ≤ PathSample.linkBlockLoad θ i j m u 0 :=
-      mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
-    nlinarith
+  have hc := support.fractions population.linkLoadCap (by simp [WorldPrior.fractions])
+  exact episodeRate_props ph (sigmoid_pos _) (sigmoid_lt_one _)
+    (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
+    (continuous_linkBlockLoad_of_regular hreg i j m 0) fun _ =>
+    ⟨mul_nonneg hc.1.le (softmaxLoad_pos _ _).le,
+      (mul_le_of_le_one_right hc.1.le (softmaxLoad_lt_one _ _).le).trans hc.2.le⟩
 
 theorem outageRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (i j : H) (ph : Fin 2) (m : ℤ) :
     Continuous (outRateG θ i j ph m) ∧ (∀ u, 0 ≤ outRateG θ i j ph m u)
       ∧ ∃ M, ∀ u, outRateG θ i j ph m u ≤ M := by
-  set w := PathSample.outageWeight θ i j m
-  set μ := w * PathSample.outageMean₁ θ i j m + (1 - w) * PathSample.outageMean₂ θ i j m
-  have hw0 : 0 < w := sigmoid_pos _
-  have hw1 : w < 1 := sigmoid_lt_one _
-  have hμ : 0 < μ :=
-    mixMean_pos hw0 hw1 (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
-  have hcoef0 : 0 ≤ if ph = 0 then w else 1 - w := by split_ifs <;> linarith
-  have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
-  refine ⟨(continuous_const.mul (continuous_linkBlockLoad hreg i j m 1)).div_const μ, fun u => ?_,
-    1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le)) hμ.le
-  · refine div_le_div_of_nonneg_right ?_ hμ.le
-    have hl : PathSample.linkBlockLoad θ i j m u 1 ≤ 1 := by
-      unfold PathSample.linkBlockLoad; prior_values; linarith [softmaxLoad_lt_one (i := (1 : Fin 2))
-        (fun l => if l = 0 then
-          (-6 + 7 / 5 * PathSample.xiPairNet θ i j + 2 / 5 * θ (.linkRegimeParam i j 0 m))
-            + sigmoid (1 / 2 * θ (.linkRegimeParam i j 1 m))
-              * Real.tanh (PathSample.linkGP θ i j 0 u)
-        else
-          (-7 + 2 * PathSample.xiPairNet θ i j + 2 / 5 * θ (.linkRegimeParam i j 2 m))
-            + sigmoid (1 / 2 * θ (.linkRegimeParam i j 3 m))
-              * Real.tanh (PathSample.linkGP θ i j 1 u))]
-    have hl0 : 0 ≤ PathSample.linkBlockLoad θ i j m u 1 :=
-      mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
-    nlinarith
+  have hc := support.fractions population.linkLoadCap (by simp [WorldPrior.fractions])
+  exact episodeRate_props ph (sigmoid_pos _) (sigmoid_lt_one _)
+    (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
+    (continuous_linkBlockLoad_of_regular hreg i j m 1) fun _ =>
+    ⟨mul_nonneg hc.1.le (softmaxLoad_pos _ _).le,
+      (mul_le_of_le_one_right hc.1.le (softmaxLoad_lt_one _ _).le).trans hc.2.le⟩
 
 theorem stormLossRate_props {θ : HyperPaths H R} {ω : DynPaths H R} (hreg : PathsRegular θ ω)
     (i j : H) (ph : Fin 2) (m : ℤ) :
     Continuous (stormLossRate θ i j ph m) ∧ (∀ u, 0 ≤ stormLossRate θ i j ph m u)
       ∧ ∃ M, ∀ u, stormLossRate θ i j ph m u ≤ M := by
-  set w := stormLossWeight θ i j m
-  set μ := w * stormLossMean₁ θ i j m + (1 - w) * stormLossMean₂ θ i j m
-  have hw0 : 0 < w := sigmoid_pos _
-  have hw1 : w < 1 := sigmoid_lt_one _
-  have hμ : 0 < μ :=
-    mixMean_pos hw0 hw1 (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
-  have hcoef0 : 0 ≤ if ph = 0 then w else 1 - w := by split_ifs <;> linarith
-  have hcoef1 : (if ph = 0 then w else 1 - w) ≤ 1 := by split_ifs <;> linarith
-  refine ⟨(continuous_const.mul (continuous_stormLossLoad hreg i j m)).div_const μ, fun u => ?_,
-    1 / μ, fun u => ?_⟩
-  · exact div_nonneg (mul_nonneg hcoef0 (mul_nonneg (by norm_num) (sigmoid_pos _).le)) hμ.le
-  · refine div_le_div_of_nonneg_right ?_ hμ.le
-    have hl : stormLossLoad θ i j m u ≤ 1 := by
-      unfold stormLossLoad; linarith [sigmoid_lt_one ((-11 / 2 + 2 * PathSample.xiPairNet θ i j
-        + 2 / 5 * θ (.linkRegimeParam i j 10 m))
-        + sigmoid (1 / 2 * θ (.linkRegimeParam i j 11 m))
-          * Real.tanh (PathSample.linkGP θ i j 2 u))]
-    have hl0 : 0 ≤ stormLossLoad θ i j m u := mul_nonneg (by norm_num) (sigmoid_pos _).le
-    nlinarith
+  have hc := support.fractions population.lossLoadCap (by simp [WorldPrior.fractions])
+  exact episodeRate_props ph (sigmoid_pos _) (sigmoid_lt_one _)
+    (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
+    (continuous_stormLossLoad hreg i j m) fun _ =>
+    ⟨mul_nonneg hc.1.le (sigmoid_pos _).le,
+      (mul_le_of_le_one_right hc.1.le (sigmoid_lt_one _).le).trans hc.2.le⟩
+
+end EpisodeRates
+
+/-- Reconstruct a physical scale in both representations of the path shift. -/
+abbrev shiftScale (s : Scale ℝ) : ℝ → ℝ := PathSample.logNorm (Real.log s.median) s.logSd
 
 /-! ## Section 2: Exact gauge shift on `HyperPaths H R × DynPaths H R` -/
 
@@ -460,13 +371,13 @@ def shiftHyperPaths (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R
   | .linkMacHolParam i j idx m => θ (.linkMacHolParam i j idx (m + linkSwIdx θ Δ i j))
   | .linkBeaconAmpParam i j m => θ (.linkBeaconAmpParam i j (m + linkSwIdx θ Δ i j))
   | .hostModGP h idx => fun v =>
-      let τ := PathSample.logNorm (Real.log 120) (3 / 5) (θ (.hostModTimeG h idx))
+      let τ := shiftScale WorldPrior.hostModulationTime (θ (.hostModTimeG h idx))
       θ (.hostModGP h idx) (v + -(Δ h / τ))
   | .linkModGP i j idx => fun v =>
-      let τ := PathSample.logNorm (Real.log 120) (3 / 5) (θ (.linkModTimeG i j idx))
+      let τ := shiftScale WorldPrior.linkModulationTime (θ (.linkModTimeG i j idx))
       θ (.linkModGP i j idx) (v + -(Δ i / τ))
   | .devModGP x idx => fun v =>
-      let τ := PathSample.logNorm (Real.log 120) (3 / 5) (θ (.devModTimeG x idx))
+      let τ := shiftScale WorldPrior.deviceModulationTime (θ (.devModTimeG x idx))
       θ (.devModGP x idx) (v + -(Δ (PathSample.devHost dep x) / τ))
   | c => θ c
 
@@ -479,10 +390,10 @@ def shiftDynPaths (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) 
   | .devWanderGP x k => fun v =>
       ω (.devWanderGP x k) (v + -(Δ (PathSample.devHost dep x) / PathSample.devWanderTime θ x k))
   | .devReportGP x => fun v =>
-      let repTime := PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))
+      let repTime := shiftScale WorldPrior.reportTime (θ (.devReportTimeG x))
       ω (.devReportGP x) (v + -(Δ (PathSample.devHost dep x) / repTime))
   | .devQuantU x b =>
-      let qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))
+      let qStep := shiftScale WorldPrior.quantization (θ (.devQuantStepG x))
       Int.fract (ω (.devQuantU x b) - Δ (PathSample.devHost dep x) / qStep)
   | .txJitCount h => fun v =>
       let a := cumIntensity (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
@@ -975,10 +886,10 @@ private theorem linkBlockLoad_gaugeShift (i j : H) (m : ℤ) (u : Time) (k : Fin
   rfl
 
 private theorem stormLossLoad_gaugeShift (i j : H) (m : ℤ) (u : Time) :
-    stormLossLoad (gaugeShift dep Δ (θ, ω)).1 i j m u
-      = stormLossLoad θ i j (m + linkSwIdx θ Δ i j) (u - Δ i) := by
-  unfold stormLossLoad
-  rw [linkGP_gaugeShift dep Δ θ ω i j 2 u]
+    PathSample.lossLoadAt (gaugeShift dep Δ (θ, ω)).1 i j m u
+      = PathSample.lossLoadAt θ i j (m + linkSwIdx θ Δ i j) (u - Δ i) := by
+  unfold PathSample.lossLoadAt
+  rw [linkGP_gaugeShift dep Δ θ ω i j LinkGP.loss u]
   rfl
 
 private theorem hostPaused_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIntCounts θ ω Δ)
@@ -1246,7 +1157,7 @@ private theorem stormLoss_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIn
   have h1 := switchedCox_shift (hreg.swLink_zero i j) (hreg.swLink_mono i j)
     (PathSample.logNorm_pos _ _ _).le hk₀
     (rate₁ := stormLossRate θ i j 0) (rate₂ := stormLossRate θ i j 1)
-    (mean₁ := stormLossMean₁ θ i j) (mean₂ := stormLossMean₂ θ i j)
+    (mean₁ := PathSample.lossMean₁ θ i j) (mean₂ := PathSample.lossMean₂ θ i j)
     (M₁ := fun m => (stormLossRate_props hreg i j 0 m).2.2.choose)
     (M₂ := fun m => (stormLossRate_props hreg i j 1 m).2.2.choose)
     (fun m => (stormLossRate_props hreg i j 0 m).1)
@@ -1260,14 +1171,14 @@ private theorem stormLoss_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIn
     (fun m => hreg.stormLoss_zero i j 0 m) (fun m => hreg.stormLoss_zero i j 1 m)
     (fun m => hreg.stormLoss_mono i j 0 m) (fun m => hreg.stormLoss_mono i j 1 m) t
   dsimp only at h1
-  have hm1 : stormLossMean₁ (gaugeShift dep Δ (θ, ω)).1 i j
-      = fun m => stormLossMean₁ θ i j (m + k₀) := by
+  have hm1 : PathSample.lossMean₁ (gaugeShift dep Δ (θ, ω)).1 i j
+      = fun m => PathSample.lossMean₁ θ i j (m + k₀) := by
     funext m; rw [← hk']; rfl
-  have hm2 : stormLossMean₂ (gaugeShift dep Δ (θ, ω)).1 i j
-      = fun m => stormLossMean₂ θ i j (m + k₀) := by
+  have hm2 : PathSample.lossMean₂ (gaugeShift dep Δ (θ, ω)).1 i j
+      = fun m => PathSample.lossMean₂ θ i j (m + k₀) := by
     funext m; rw [← hk']; rfl
-  have hw : stormLossWeight (gaugeShift dep Δ (θ, ω)).1 i j
-      = fun m => stormLossWeight θ i j (m + k₀) := by
+  have hw : PathSample.lossWeight (gaugeShift dep Δ (θ, ω)).1 i j
+      = fun m => PathSample.lossWeight θ i j (m + k₀) := by
     funext m; rw [← hk']; rfl
   have hr1 : stormLossRate (gaugeShift dep Δ (θ, ω)).1 i j 0
       = fun m u => stormLossRate θ i j 0 (m + k₀) (u - Δ i) := by
@@ -1296,8 +1207,8 @@ private theorem stormLoss_gaugeShift (hreg : PathsRegular θ ω) (hint : GaugeIn
   change switchedCox _ (PathSample.linkSwRate θ i j)
     (stormLossRate (gaugeShift dep Δ (θ, ω)).1 i j 0)
     (stormLossRate (gaugeShift dep Δ (θ, ω)).1 i j 1)
-    (stormLossMean₁ (gaugeShift dep Δ (θ, ω)).1 i j)
-    (stormLossMean₂ (gaugeShift dep Δ (θ, ω)).1 i j) _ _ t = _
+    (PathSample.lossMean₁ (gaugeShift dep Δ (θ, ω)).1 i j)
+    (PathSample.lossMean₂ (gaugeShift dep Δ (θ, ω)).1 i j) _ _ t = _
   rw [hr1, hr2, hm1, hm2, hp1, hp2]
   exact h1
 
@@ -1470,11 +1381,10 @@ private theorem devBiasStep_gaugeShift (hreg : PathsRegular θ ω) (hint : Gauge
       (if 0 ≤ θ (.devBiasParam x 3
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h))
         then (1 : ℝ) else -1)
-      * PathSample.logNorm (Real.log (1 / 20)) (1 / 2) (θ (.devBiasParam x 2
+      * shiftScale WorldPrior.biasSize (θ (.devBiasParam x 2
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
     else 0) = _
   rw [hm]
-  rfl
 
 private theorem backlog_hostPaused_gaugeShift (hreg : PathsRegular θ ω)
     (hint : GaugeIntCounts θ ω Δ) (h : H) (t : Time) :
@@ -2067,16 +1977,16 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
   have hqs : (gaugeShift dep Δ (θ, ω)).1 (.devQuantStepG x) = θ (.devQuantStepG x) := rfl
   have hxi : PathSample.xiOs (gaugeShift dep Δ (θ, ω)).1 h = PathSample.xiOs θ h := rfl
   have hrep : (gaugeShift dep Δ (θ, ω)).2 (.devReportGP x)
-        ((t + Δ h) / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x)))
+        ((t + Δ h) / shiftScale WorldPrior.reportTime (θ (.devReportTimeG x)))
       = ω (.devReportGP x)
-        (t / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))) :=
+        (t / shiftScale WorldPrior.reportTime (θ (.devReportTimeG x))) :=
     congrArg (ω (.devReportGP x)) (by ring)
-  have hquant : Int.fract ((t + Δ h) / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
+  have hquant : Int.fract ((t + Δ h) / shiftScale WorldPrior.quantization
           (θ (.devQuantStepG x))
         + (gaugeShift dep Δ (θ, ω)).2 (.devQuantU x 0))
-      = Int.fract (t / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))
+      = Int.fract (t / shiftScale WorldPrior.quantization (θ (.devQuantStepG x))
         + ω (.devQuantU x 0)) := by
-    set qS := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))
+    set qS := shiftScale WorldPrior.quantization (θ (.devQuantStepG x))
     change Int.fract ((t + Δ h) / qS + Int.fract (ω (.devQuantU x 0) - Δ h / qS))
       = Int.fract (t / qS + ω (.devQuantU x 0))
     have hrew : (t + Δ h) / qS + Int.fract (ω (.devQuantU x 0) - Δ h / qS)
@@ -2092,9 +2002,9 @@ private theorem devTotalReportErr_gaugeShift (hreg : PathsRegular θ ω)
         (PathSample.hostRegime (gaugeShift dep Δ (θ, ω)).1 h (t + Δ h) + hostSwIdx θ Δ h)))
         * Real.tanh (PathSample.devGP θ x 1 t))
       * (gaugeShift dep Δ (θ, ω)).2 (.devReportGP x)
-          ((t + Δ h) / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x)))
+          ((t + Δ h) / shiftScale WorldPrior.reportTime (θ (.devReportTimeG x)))
     + PathSample.logNorm _ _ (θ (.devQuantStepG x))
-        * (Int.fract ((t + Δ h) / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2)
+        * (Int.fract ((t + Δ h) / shiftScale WorldPrior.quantization
             (θ (.devQuantStepG x)) + (gaugeShift dep Δ (θ, ω)).2 (.devQuantU x 0)) - 1 / 2)
     + (if ω (.devOutU x b) < (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs θ h
         + (3 / 10) * θ (.devRegimeParam x 4
@@ -2738,64 +2648,29 @@ def regimeCumIntensityM (sw : Time → ℝ) (lamSw : ℝ) (rate : ℤ → Time �
     ℝ :=
   ∫ u in (0 : ℝ)..t, if regimeIdxM sw lamSw u = m then rate m u else 0
 
-def hostGPM (θ : HyperPaths H R) (h : H) (idx : Fin 4) (t : Time) : ℝ :=
-  valueAfter (θ (.hostModGP h idx))
-    (t / PathSample.logNorm (Real.log 120) (3 / 5) (θ (.hostModTimeG h idx)))
+/-- Use right limits only at the two families of paths evaluated at
+random times. All distribution transforms are the ones in the world. -/
+def rightModulation (θ : HyperPaths H R) : HyperPaths H R
+  | .hostModGP h k => valueAfter (θ (.hostModGP h k))
+  | .linkModGP i j k => valueAfter (θ (.linkModGP i j k))
+  | c => θ c
 
-def linkGPM (θ : HyperPaths H R) (i j : H) (idx : Fin 7) (t : Time) : ℝ :=
-  valueAfter (θ (.linkModGP i j idx))
-    (t / PathSample.logNorm (Real.log 120) (3 / 5) (θ (.linkModTimeG i j idx)))
+section MeasurableRates
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
 
-def hostBlockLoadM (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) : ℝ :=
-  let a : Fin 2 → ℝ := fun j =>
-    if j = 0 then
-      (-7 + (3 / 2) * PathSample.xiOs θ h + (2 / 5) * θ (.hostRegimeParam h 0 m))
-        + sigmoid ((1 / 2) * θ (.hostRegimeParam h 1 m)) * Real.tanh (hostGPM θ h 0 t)
-    else
-      (-65 / 10 + 2 * PathSample.xiNet θ h + (2 / 5) * θ (.hostRegimeParam h 2 m))
-        + sigmoid ((1 / 2) * θ (.hostRegimeParam h 3 m)) * Real.tanh (hostGPM θ h 1 t)
-  (1 / 4) * softmaxLoad a k
+def hostGPM (θ : HyperPaths H R) := PathSample.hostGP (rightModulation θ)
+def linkGPM (θ : HyperPaths H R) := PathSample.linkGP (rightModulation θ)
+def hostBlockLoadM (θ : HyperPaths H R) := PathSample.hostBlockLoad (rightModulation θ)
+def linkBlockLoadM (θ : HyperPaths H R) := PathSample.linkBlockLoad (rightModulation θ)
+def stormLossLoadM (θ : HyperPaths H R) := PathSample.lossLoadAt (rightModulation θ)
+def hostPauseRateM (θ : HyperPaths H R) := hostPauseRate (rightModulation θ)
+def hostStormRateM (θ : HyperPaths H R) := hostStormRate (rightModulation θ)
+def linkPauseRateM (θ : HyperPaths H R) := linkPauseRate (rightModulation θ)
+def outageRateM (θ : HyperPaths H R) := outRateG (rightModulation θ)
+def stormLossRateM (θ : HyperPaths H R) := stormLossRate (rightModulation θ)
 
-def hostPauseRateM (θ : HyperPaths H R) (h : H) (ph : Fin 2) (m : ℤ) (t : Time) : ℝ :=
-  let w := PathSample.hostPauseWeight θ h m
-  let μ := w * PathSample.hostPauseMean₁ θ h m + (1 - w) * PathSample.hostPauseMean₂ θ h m
-  (if ph = 0 then w else 1 - w) * hostBlockLoadM θ h m t 0 / μ
-
-def hostStormRateM (θ : HyperPaths H R) (h : H) (ph : Fin 2) (m : ℤ) (t : Time) : ℝ :=
-  let w := PathSample.hostStormWeight θ h m
-  let μ := w * PathSample.hostStormMean₁ θ h m + (1 - w) * PathSample.hostStormMean₂ θ h m
-  (if ph = 0 then w else 1 - w) * hostBlockLoadM θ h m t 1 / μ
-
-def linkBlockLoadM (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) : ℝ :=
-  let wn := PathSample.xiPairNet θ i j
-  let a : Fin 2 → ℝ := fun l =>
-    if l = 0 then
-      (-6 + (7 / 5) * wn + (2 / 5) * θ (.linkRegimeParam i j 0 m))
-        + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m)) * Real.tanh (linkGPM θ i j 0 t)
-    else
-      (-7 + 2 * wn + (2 / 5) * θ (.linkRegimeParam i j 2 m))
-        + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m)) * Real.tanh (linkGPM θ i j 1 t)
-  (1 / 4) * softmaxLoad a k
-
-def linkPauseRateM (θ : HyperPaths H R) (i j : H) (ph : Fin 2) (m : ℤ) (t : Time) : ℝ :=
-  let w := PathSample.linkPauseWeight θ i j m
-  let μ := w * PathSample.linkPauseMean₁ θ i j m + (1 - w) * PathSample.linkPauseMean₂ θ i j m
-  (if ph = 0 then w else 1 - w) * linkBlockLoadM θ i j m t 0 / μ
-
-def outageRateM (θ : HyperPaths H R) (i j : H) (ph : Fin 2) (m : ℤ) (t : Time) : ℝ :=
-  let w := PathSample.outageWeight θ i j m
-  let μ := w * PathSample.outageMean₁ θ i j m + (1 - w) * PathSample.outageMean₂ θ i j m
-  (if ph = 0 then w else 1 - w) * linkBlockLoadM θ i j m t 1 / μ
-
-def stormLossLoadM (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) : ℝ :=
-  (1 / 2) * sigmoid ((-11 / 2 + 2 * PathSample.xiPairNet θ i j
-      + (2 / 5) * θ (.linkRegimeParam i j 10 m))
-    + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 11 m)) * Real.tanh (linkGPM θ i j 2 t))
-
-def stormLossRateM (θ : HyperPaths H R) (i j : H) (ph : Fin 2) (m : ℤ) (t : Time) : ℝ :=
-  let w := stormLossWeight θ i j m
-  let μ := w * stormLossMean₁ θ i j m + (1 - w) * stormLossMean₂ θ i j m
-  (if ph = 0 then w else 1 - w) * stormLossLoadM θ i j m t / μ
+end MeasurableRates
 
 private theorem measurable_comp_prod {α β γ δ : Type*}
     [MeasurableSpace α] [MeasurableSpace β] [MeasurableSpace γ] [MeasurableSpace δ]
@@ -2943,7 +2818,7 @@ private theorem measurable_hostGPM (h : H) (idx : Fin 4) :
   have hgp := (meas_hostModGP (R := R) h idx).comp (measurable_fst : Measurable fun p :
     HyperPaths H R × ℝ => p.1)
   have hτ : Measurable fun p : HyperPaths H R × ℝ =>
-      PathSample.logNorm (Real.log 120) (3 / 5) (p.1 (.hostModTimeG h idx)) :=
+      shiftScale WorldPrior.hostModulationTime (p.1 (.hostModTimeG h idx)) :=
     (measurable_logNorm _ _).comp
       ((measurable_pi_apply (HyperCoord.hostModTimeG h idx)).comp measurable_fst)
   exact measurable_valueAfter_of hgp (measurable_snd.div hτ)
@@ -2954,7 +2829,7 @@ private theorem measurable_linkGPM (i j : H) (idx : Fin 7) :
   have hgp := (meas_linkModGP (R := R) i j idx).comp (measurable_fst : Measurable fun p :
     HyperPaths H R × ℝ => p.1)
   have hτ : Measurable fun p : HyperPaths H R × ℝ =>
-      PathSample.logNorm (Real.log 120) (3 / 5) (p.1 (.linkModTimeG i j idx)) :=
+      shiftScale WorldPrior.linkModulationTime (p.1 (.linkModTimeG i j idx)) :=
     (measurable_logNorm _ _).comp
       ((measurable_pi_apply (HyperCoord.linkModTimeG i j idx)).comp measurable_fst)
   exact measurable_valueAfter_of hgp (measurable_snd.div hτ)
@@ -2971,7 +2846,7 @@ private theorem measurable_softmaxLoad {α : Type*} [MeasurableSpace α] {a : α
 
 private theorem measurable_hostBlockLoadM (h : H) (m : ℤ) (k : Fin 2) :
     Measurable fun p : HyperPaths H R × ℝ => hostBlockLoadM p.1 h m p.2 k := by
-  unfold hostBlockLoadM
+  unfold hostBlockLoadM PathSample.hostBlockLoad
   refine measurable_const.mul (measurable_softmaxLoad (fun j => ?_) k)
   by_cases hj : j = 0
   · simp only [hj, ↓reduceIte]
@@ -2980,7 +2855,7 @@ private theorem measurable_hostBlockLoadM (h : H) (m : ℤ) (k : Fin 2) :
     have hb : Measurable fun p : HyperPaths H R × ℝ => p.1 (.hostRegimeParam h 0 m) :=
       (measurable_pi_apply (HyperCoord.hostRegimeParam h 0 m)).comp measurable_fst
     have hc : Measurable fun p : HyperPaths H R × ℝ =>
-        sigmoid ((1 / 2) * p.1 (.hostRegimeParam h 1 m)) :=
+        sigmoid (WorldPrior.loadModulationWidth * p.1 (.hostRegimeParam h 1 m)) :=
       measurable_sigmoid.comp (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.hostRegimeParam h 1 m)).comp measurable_fst))
     have hd := continuous_tanh.measurable.comp (measurable_hostGPM (R := R) h 0)
@@ -2992,7 +2867,7 @@ private theorem measurable_hostBlockLoadM (h : H) (m : ℤ) (k : Fin 2) :
     have hb : Measurable fun p : HyperPaths H R × ℝ => p.1 (.hostRegimeParam h 2 m) :=
       (measurable_pi_apply (HyperCoord.hostRegimeParam h 2 m)).comp measurable_fst
     have hc : Measurable fun p : HyperPaths H R × ℝ =>
-        sigmoid ((1 / 2) * p.1 (.hostRegimeParam h 3 m)) :=
+        sigmoid (WorldPrior.loadModulationWidth * p.1 (.hostRegimeParam h 3 m)) :=
       measurable_sigmoid.comp (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.hostRegimeParam h 3 m)).comp measurable_fst))
     have hd := continuous_tanh.measurable.comp (measurable_hostGPM (R := R) h 1)
@@ -3001,7 +2876,7 @@ private theorem measurable_hostBlockLoadM (h : H) (m : ℤ) (k : Fin 2) :
 
 private theorem measurable_linkBlockLoadM (i j : H) (m : ℤ) (k : Fin 2) :
     Measurable fun p : HyperPaths H R × ℝ => linkBlockLoadM p.1 i j m p.2 k := by
-  unfold linkBlockLoadM
+  unfold linkBlockLoadM PathSample.linkBlockLoad
   refine measurable_const.mul (measurable_softmaxLoad (fun l => ?_) k)
   by_cases hl : l = 0
   · simp only [hl, ↓reduceIte]
@@ -3010,7 +2885,7 @@ private theorem measurable_linkBlockLoadM (i j : H) (m : ℤ) (k : Fin 2) :
     have hb : Measurable fun p : HyperPaths H R × ℝ => p.1 (.linkRegimeParam i j 0 m) :=
       (measurable_pi_apply (HyperCoord.linkRegimeParam i j 0 m)).comp measurable_fst
     have hc : Measurable fun p : HyperPaths H R × ℝ =>
-        sigmoid ((1 / 2) * p.1 (.linkRegimeParam i j 1 m)) :=
+        sigmoid (WorldPrior.loadModulationWidth * p.1 (.linkRegimeParam i j 1 m)) :=
       measurable_sigmoid.comp (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.linkRegimeParam i j 1 m)).comp measurable_fst))
     have hd := continuous_tanh.measurable.comp (measurable_linkGPM (R := R) i j 0)
@@ -3022,7 +2897,7 @@ private theorem measurable_linkBlockLoadM (i j : H) (m : ℤ) (k : Fin 2) :
     have hb : Measurable fun p : HyperPaths H R × ℝ => p.1 (.linkRegimeParam i j 2 m) :=
       (measurable_pi_apply (HyperCoord.linkRegimeParam i j 2 m)).comp measurable_fst
     have hc : Measurable fun p : HyperPaths H R × ℝ =>
-        sigmoid ((1 / 2) * p.1 (.linkRegimeParam i j 3 m)) :=
+        sigmoid (WorldPrior.loadModulationWidth * p.1 (.linkRegimeParam i j 3 m)) :=
       measurable_sigmoid.comp (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.linkRegimeParam i j 3 m)).comp measurable_fst))
     have hd := continuous_tanh.measurable.comp (measurable_linkGPM (R := R) i j 1)
@@ -3105,11 +2980,11 @@ private theorem measurable_stormLossRateM (i j : H) (ph : Fin 2) (m : ℤ) :
   have ha : Measurable fun p : HyperPaths H R × ℝ => PathSample.xiPairNet p.1 i j :=
     (measurable_xiPairNet i j).comp measurable_fst
   have hbl : Measurable fun p : HyperPaths H R × ℝ => stormLossLoadM p.1 i j m p.2 := by
-    unfold stormLossLoadM
+    unfold stormLossLoadM PathSample.lossLoadAt
     have hb : Measurable fun p : HyperPaths H R × ℝ => p.1 (.linkRegimeParam i j 10 m) :=
       (measurable_pi_apply (HyperCoord.linkRegimeParam i j 10 m)).comp measurable_fst
     have hc : Measurable fun p : HyperPaths H R × ℝ =>
-        sigmoid ((1 / 2) * p.1 (.linkRegimeParam i j 11 m)) :=
+        sigmoid (WorldPrior.loadModulationWidth * p.1 (.linkRegimeParam i j 11 m)) :=
       measurable_sigmoid.comp (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.linkRegimeParam i j 11 m)).comp measurable_fst))
     have hd := continuous_tanh.measurable.comp (measurable_linkGPM (R := R) i j 2)
@@ -3135,7 +3010,7 @@ private theorem measurable_macHolRate (i j : H) (m : ℤ) :
         measurable_fst))).add (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.linkMacHolParam i j 0 m)).comp measurable_fst))))
   have hmean : Measurable fun p : HyperPaths H R × ℝ =>
-      2 * PathSample.logNorm (Real.log (5 / 1000)) (3 / 5) (p.1 (.linkMacHolParam i j 1 m)) :=
+      2 * shiftScale WorldPrior.stallDuration (p.1 (.linkMacHolParam i j 1 m)) :=
     measurable_const.mul ((measurable_logNorm _ _).comp
       ((measurable_pi_apply (HyperCoord.linkMacHolParam i j 1 m)).comp measurable_fst))
   exact hload.div hmean
@@ -3152,7 +3027,7 @@ private theorem measurable_devBiasRate (dep : Deployment H R) (x : Option (Fin R
           measurable_fst))).add (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.devBiasParam x 0 m)).comp measurable_fst))))
   have hmean : Measurable fun p : HyperPaths H R × ℝ =>
-      2 * PathSample.logNorm (Real.log 2) (1 / 2) (p.1 (.devBiasParam x 1 m)) :=
+      2 * shiftScale WorldPrior.biasDuration (p.1 (.devBiasParam x 1 m)) :=
     measurable_const.mul ((measurable_logNorm _ _).comp
       ((measurable_pi_apply (HyperCoord.devBiasParam x 1 m)).comp measurable_fst))
   exact hload.div hmean
@@ -3482,14 +3357,14 @@ def shiftHyperStep2 (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R
         - valueAfter (θ (.swLinkCells i j)) (-(PathSample.linkSwRate θ i j * Δ i))
   | .hostModGP h idx => fun u =>
       valueAfter (θ (.hostModGP h idx))
-        (u - Δ h / PathSample.logNorm (Real.log 120) (3 / 5) (θ (.hostModTimeG h idx)))
+        (u - Δ h / shiftScale WorldPrior.hostModulationTime (θ (.hostModTimeG h idx)))
   | .linkModGP i j idx => fun u =>
       valueAfter (θ (.linkModGP i j idx))
-        (u - Δ i / PathSample.logNorm (Real.log 120) (3 / 5) (θ (.linkModTimeG i j idx)))
+        (u - Δ i / shiftScale WorldPrior.linkModulationTime (θ (.linkModTimeG i j idx)))
   | .devModGP x idx => fun u =>
       valueAfter (θ (.devModGP x idx))
         (u - Δ (PathSample.devHost dep x)
-          / PathSample.logNorm (Real.log 120) (3 / 5) (θ (.devModTimeG x idx)))
+          / shiftScale WorldPrior.deviceModulationTime (θ (.devModTimeG x idx)))
   | c => θ c
 
 /-- Jointly measurable version of `shiftHyperPaths`, equal to `shiftHyperPaths` on all
@@ -3529,10 +3404,10 @@ def shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) (θ : HyperPaths H R) 
   | .devReportGP x => fun u =>
       valueAfter (ω (.devReportGP x))
         (u - Δ (PathSample.devHost dep x)
-          / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x)))
+          / shiftScale WorldPrior.reportTime (θ (.devReportTimeG x)))
   | .devQuantU x b =>
       Int.fract (ω (.devQuantU x b) - Δ (PathSample.devHost dep x)
-        / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x)))
+        / shiftScale WorldPrior.quantization (θ (.devQuantStepG x)))
   | .txJitCount h => fun v =>
       let c := cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
         (PathSample.txJitRate θ h) (-Δ h)
@@ -3698,29 +3573,21 @@ theorem shiftPathsM_eq_shiftPaths {θ : HyperPaths H R} {ω : DynPaths H R}
   have hrl : ∀ i j u, regimeIdxM (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j) u
       = regimeIdx (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j) u := fun i j u => by
     unfold regimeIdxM regimeIdx; rw [valueAfter_eq (hrc.swLink_rc i j _)]
-  have hgph : ∀ h idx u, hostGPM θ h idx u = PathSample.hostGP θ h idx u := fun h idx u =>
-    valueAfter_eq (hrc.hostMod_rc h idx _)
-  have hgpl : ∀ i j idx u, linkGPM θ i j idx u = PathSample.linkGP θ i j idx u := fun i j idx u =>
-    valueAfter_eq (hrc.linkMod_rc i j idx _)
-  have hhp : ∀ h ph, hostPauseRateM θ h ph = hostPauseRate θ h ph := fun h ph => by
-    funext m u; unfold hostPauseRateM hostPauseRate hostBlockLoadM PathSample.hostBlockLoad
-    simp only [hgph]
-    prior_values
-  have hhs : ∀ h ph, hostStormRateM θ h ph = hostStormRate θ h ph := fun h ph => by
-    funext m u; unfold hostStormRateM hostStormRate hostBlockLoadM PathSample.hostBlockLoad
-    simp only [hgph]
-    prior_values
-  have hlp : ∀ i j ph, linkPauseRateM θ i j ph = linkPauseRate θ i j ph := fun i j ph => by
-    funext m u; unfold linkPauseRateM linkPauseRate linkBlockLoadM PathSample.linkBlockLoad
-    simp only [hgpl]
-    prior_values
-  have hou : ∀ i j ph, outageRateM θ i j ph = outRateG θ i j ph := fun i j ph => by
-    funext m u; unfold outageRateM outRateG linkBlockLoadM PathSample.linkBlockLoad
-    simp only [hgpl]
-    prior_values
-  have hslr : ∀ i j ph, stormLossRateM θ i j ph = stormLossRate θ i j ph := fun i j ph => by
-    funext m u; unfold stormLossRateM stormLossRate stormLossLoadM stormLossLoad
-    simp only [hgpl]
+  have hmod : rightModulation θ = θ := by
+    funext c
+    cases c <;> try rfl
+    · exact funext fun t => valueAfter_eq (hrc.hostMod_rc _ _ t)
+    · exact funext fun t => valueAfter_eq (hrc.linkMod_rc _ _ _ t)
+  have hhp : ∀ h ph, hostPauseRateM θ h ph = hostPauseRate θ h ph := by
+    unfold hostPauseRateM; rw [hmod]; exact fun _ _ => rfl
+  have hhs : ∀ h ph, hostStormRateM θ h ph = hostStormRate θ h ph := by
+    unfold hostStormRateM; rw [hmod]; exact fun _ _ => rfl
+  have hlp : ∀ i j ph, linkPauseRateM θ i j ph = linkPauseRate θ i j ph := by
+    unfold linkPauseRateM; rw [hmod]; exact fun _ _ _ => rfl
+  have hou : ∀ i j ph, outageRateM θ i j ph = outRateG θ i j ph := by
+    unfold outageRateM; rw [hmod]; exact fun _ _ _ => rfl
+  have hslr : ∀ i j ph, stormLossRateM θ i j ph = stormLossRate θ i j ph := by
+    unfold stormLossRateM; rw [hmod]; exact fun _ _ _ => rfl
   have hcih : ∀ h rate t, cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h) rate t
       = cumIntensity (θ (.swHostCells h)) (PathSample.hostSwRate θ h) rate t := fun h rate t => by
     unfold cumIntensityM cumIntensity; simp only [hrh]
@@ -3933,7 +3800,7 @@ theorem measurable_shiftHyperStep2 (dep : Deployment H R) (Δ : H → ℝ) :
     dsimp only [shiftHyperStep2]
     refine measurable_pi_iff.mpr fun _ => ?_
     have hτ : Measurable fun θ : HyperPaths H R =>
-        PathSample.logNorm (Real.log 120) (3 / 5) (θ (.hostModTimeG h idx)) :=
+        shiftScale WorldPrior.hostModulationTime (θ (.hostModTimeG h idx)) :=
       (measurable_logNorm _ _).comp (measurable_pi_apply (HyperCoord.hostModTimeG h idx))
     exact measurable_valueAfter_of (meas_hostModGP h idx)
       (measurable_const.sub (measurable_const.div hτ))
@@ -3941,7 +3808,7 @@ theorem measurable_shiftHyperStep2 (dep : Deployment H R) (Δ : H → ℝ) :
     dsimp only [shiftHyperStep2]
     refine measurable_pi_iff.mpr fun _ => ?_
     have hτ : Measurable fun θ : HyperPaths H R =>
-        PathSample.logNorm (Real.log 120) (3 / 5) (θ (.linkModTimeG i j idx)) :=
+        shiftScale WorldPrior.linkModulationTime (θ (.linkModTimeG i j idx)) :=
       (measurable_logNorm _ _).comp (measurable_pi_apply (HyperCoord.linkModTimeG i j idx))
     exact measurable_valueAfter_of (meas_linkModGP i j idx)
       (measurable_const.sub (measurable_const.div hτ))
@@ -3949,7 +3816,7 @@ theorem measurable_shiftHyperStep2 (dep : Deployment H R) (Δ : H → ℝ) :
     dsimp only [shiftHyperStep2]
     refine measurable_pi_iff.mpr fun _ => ?_
     have hτ : Measurable fun θ : HyperPaths H R =>
-        PathSample.logNorm (Real.log 120) (3 / 5) (θ (.devModTimeG x idx)) :=
+        shiftScale WorldPrior.deviceModulationTime (θ (.devModTimeG x idx)) :=
       (measurable_logNorm _ _).comp (measurable_pi_apply (HyperCoord.devModTimeG x idx))
     exact measurable_valueAfter_of (meas_devModGP x idx)
       (measurable_const.sub (measurable_const.div hτ))
@@ -4085,7 +3952,7 @@ theorem measurable_shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) :
     dsimp only [shiftDynStep2]
     refine measurable_pi_iff.mpr fun _ => ?_
     have hτ : Measurable fun p : PathSpace H R =>
-        PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x)) :=
+        shiftScale WorldPrior.reportTime (p.1 (.devReportTimeG x)) :=
       (measurable_logNorm _ _).comp
         ((measurable_pi_apply (HyperCoord.devReportTimeG x)).comp measurable_fst)
     have hw := (meas_devReportGP (R := R) x).comp
@@ -4094,7 +3961,7 @@ theorem measurable_shiftDynStep2 (dep : Deployment H R) (Δ : H → ℝ) :
   | devQuantU x b =>
     dsimp only [shiftDynStep2]
     have hq : Measurable fun p : PathSpace H R =>
-        PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (p.1 (.devQuantStepG x)) :=
+        shiftScale WorldPrior.quantization (p.1 (.devQuantStepG x)) :=
       (measurable_logNorm _ _).comp
         ((measurable_pi_apply (HyperCoord.devQuantStepG x)).comp measurable_fst)
     have hu : Measurable fun p : PathSpace H R => (p.2 (.devQuantU x b) : ℝ) :=
@@ -4329,18 +4196,18 @@ private theorem mp_shiftDynHyperStep1 (dep : Deployment H R) (Δ : H → ℝ)
       assembleHyper θ_s (mergePi P (x, y))
     have hswH : ∀ x h, hostSwIdxM (θ_y x) Δ h
         = ⌊valueAfter (y ⟨⟨.swHostCells h, rfl⟩, rfl⟩)
-          (-(PathSample.logNorm (Real.log (1 / 300)) 1 (θ_s ⟨.swHostRateG h, rfl⟩) * Δ h))⌋ := by
+          (-(shiftScale WorldPrior.hostSwitchRate (θ_s ⟨.swHostRateG h, rfl⟩) * Δ h))⌋ := by
       intro x h; rfl
     have hswL : ∀ x i j, linkSwIdxM (θ_y x) Δ i j
         = ⌊valueAfter (y ⟨⟨.swLinkCells i j, rfl⟩, rfl⟩)
-          (-(PathSample.logNorm (Real.log (1 / 300)) 1 (θ_s ⟨.swLinkRateG i j, rfl⟩) * Δ i))⌋ := by
+          (-(shiftScale WorldPrior.linkSwitchRate (θ_s ⟨.swLinkRateG i j, rfl⟩) * Δ i))⌋ := by
       intro x i j; rfl
     let kh (h : H) : ℤ :=
       ⌊valueAfter (y ⟨⟨.swHostCells h, rfl⟩, rfl⟩)
-        (-(PathSample.logNorm (Real.log (1 / 300)) 1 (θ_s ⟨.swHostRateG h, rfl⟩) * Δ h))⌋
+        (-(shiftScale WorldPrior.hostSwitchRate (θ_s ⟨.swHostRateG h, rfl⟩) * Δ h))⌋
     let kl (i j : H) : ℤ :=
       ⌊valueAfter (y ⟨⟨.swLinkCells i j, rfl⟩, rfl⟩)
-        (-(PathSample.logNorm (Real.log (1 / 300)) 1 (θ_s ⟨.swLinkRateG i j, rfl⟩) * Δ i))⌋
+        (-(shiftScale WorldPrior.linkSwitchRate (θ_s ⟨.swLinkRateG i j, rfl⟩) * Δ i))⌋
     let S := {i : DynHyperCoord H R // P i = true}
     let fwdC : HyperCoord H R → HyperCoord H R
       | .hostRegimeParam h idx m => .hostRegimeParam h idx (m - kh h)
@@ -4425,21 +4292,21 @@ private theorem mp_shiftDynHyperStep2 (dep : Deployment H R) (Δ : H → ℝ)
         (measurable_assembleHyper.comp (measurable_const.prodMk measurable_id)))
   let f : (j : DynHyperCoord H R) → j.1.PathVal → j.1.PathVal
     | ⟨.swHostCells h, _⟩ => fun g u =>
-        let ℓ := -(PathSample.logNorm (Real.log (1 / 300)) 1 (θ_s ⟨.swHostRateG h, rfl⟩) * Δ h)
+        let ℓ := -(shiftScale WorldPrior.hostSwitchRate (θ_s ⟨.swHostRateG h, rfl⟩) * Δ h)
         valueAfter g (u + ℓ) - valueAfter g ℓ
     | ⟨.swLinkCells i j, _⟩ => fun g u =>
-        let ℓ := -(PathSample.logNorm (Real.log (1 / 300)) 1 (θ_s ⟨.swLinkRateG i j, rfl⟩) * Δ i)
+        let ℓ := -(shiftScale WorldPrior.linkSwitchRate (θ_s ⟨.swLinkRateG i j, rfl⟩) * Δ i)
         valueAfter g (u + ℓ) - valueAfter g ℓ
     | ⟨.hostModGP h idx, _⟩ => fun g u =>
-        let ℓ := -(Δ h / PathSample.logNorm (Real.log 120) (3 / 5)
+        let ℓ := -(Δ h / shiftScale WorldPrior.hostModulationTime
           (θ_s ⟨.hostModTimeG h idx, rfl⟩))
         valueAfter g (u + ℓ)
     | ⟨.linkModGP i j idx, _⟩ => fun g u =>
-        let ℓ := -(Δ i / PathSample.logNorm (Real.log 120) (3 / 5)
+        let ℓ := -(Δ i / shiftScale WorldPrior.linkModulationTime
           (θ_s ⟨.linkModTimeG i j idx, rfl⟩))
         valueAfter g (u + ℓ)
     | ⟨.devModGP x idx, _⟩ => fun g u =>
-        let ℓ := -(Δ (PathSample.devHost dep x) / PathSample.logNorm (Real.log 120) (3 / 5)
+        let ℓ := -(Δ (PathSample.devHost dep x) / shiftScale WorldPrior.deviceModulationTime
           (θ_s ⟨.devModTimeG x idx, rfl⟩))
         valueAfter g (u + ℓ)
     | ⟨_, _⟩ => id
@@ -4447,9 +4314,9 @@ private theorem mp_shiftDynHyperStep2 (dep : Deployment H R) (Δ : H → ℝ)
   · rcases j with ⟨c, hd⟩
     dsimp only [Equiv.refl_apply]
     cases c with
-    | swHostCells h => funext u; simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
+    | swHostCells h => funext u; simp [shiftScale, f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
         PathSample.hostSwRate, sub_eq_add_neg]
-    | swLinkCells i j => funext u; simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
+    | swLinkCells i j => funext u; simp [shiftScale, f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
         PathSample.linkSwRate, sub_eq_add_neg]
     | hostModGP h idx => funext u; simp [f, shiftHyperStep2, assembleHyper, mergePi, isDynHyper,
         sub_eq_add_neg]
@@ -4702,10 +4569,10 @@ private def dynStep2CoordMap (dep : Deployment H R) (Δ : H → ℝ) (θ : Hyper
       valueAfter g (u + -(Δ (PathSample.devHost dep x) / PathSample.devWanderTime θ x k))
   | .devReportGP x => fun g u =>
       valueAfter g (u + -(Δ (PathSample.devHost dep x)
-        / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG x))))
+        / shiftScale WorldPrior.reportTime (θ (.devReportTimeG x))))
   | .devQuantU x _ => fun (u : ℝ) =>
       (Int.fract (u - Δ (PathSample.devHost dep x)
-        / PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (θ (.devQuantStepG x))) : ℝ)
+        / shiftScale WorldPrior.quantization (θ (.devQuantStepG x))) : ℝ)
   | .txJitCount h => fun g v =>
       let c := cumIntensityM (θ (.swHostCells h)) (PathSample.hostSwRate θ h)
         (PathSample.txJitRate θ h) (-Δ h)
@@ -4776,7 +4643,7 @@ private theorem shiftDynStep2_eq_coordMap (dep : Deployment H R) (Δ : H → ℝ
     funext u
     change valueAfter (x (.devReportGP d))
       (u - Δ (PathSample.devHost dep d)
-        / PathSample.logNorm (Real.log 2) (3 / 5) (θ (.devReportTimeG d))) = _
+        / shiftScale WorldPrior.reportTime (θ (.devReportTimeG d))) = _
     rw [sub_eq_add_neg]; rfl
   | txJitCount _ | rxJitCount _ | ownJitCount _ _ | routeJumpCount _ _
   | devQuantU _ _ | linkBeaconPhaseU _ _ => rfl
@@ -5087,7 +4954,7 @@ theorem ae_gaugeIntCountsM_condPath [Countable H] (Δ : H → ℝ) (θ_s : Stati
     have hmp := measurePreserving_eval_infinitePi
       (fun c : DynHyperCoord H R => hyperPathLaw c.1) ⟨.swHostCells h, rfl⟩
     have hae := hmp.quasiMeasurePreserving.ae (ae_int_valueAfter_pausedPath_dirac_one
-      (-(PathSample.logNorm (Real.log (1 / 300)) 1 (θ_s ⟨.swHostRateG h, rfl⟩) * Δ h)))
+      (-(shiftScale WorldPrior.hostSwitchRate (θ_s ⟨.swHostRateG h, rfl⟩) * Δ h)))
     filter_upwards [hae] with θ_d hθ
     exact hθ
   have hswL : ∀ᵐ θ_d ∂dynHyperPathMeasure, ∀ i j : H,
@@ -5097,7 +4964,7 @@ theorem ae_gaugeIntCountsM_condPath [Countable H] (Δ : H → ℝ) (θ_s : Stati
     have hmp := measurePreserving_eval_infinitePi
       (fun c : DynHyperCoord H R => hyperPathLaw c.1) ⟨.swLinkCells i j, rfl⟩
     have hae := hmp.quasiMeasurePreserving.ae (ae_int_valueAfter_pausedPath_dirac_one
-      (-(PathSample.logNorm (Real.log (1 / 300)) 1 (θ_s ⟨.swLinkRateG i j, rfl⟩) * Δ i)))
+      (-(shiftScale WorldPrior.linkSwitchRate (θ_s ⟨.swLinkRateG i j, rfl⟩) * Δ i)))
     filter_upwards [hae] with θ_d hθ
     exact hθ
   filter_upwards [hswH, hswL] with θ_d h1 h2

@@ -959,31 +959,61 @@ def outage (i j : H) : Time → ℝ :=
     (outageMean₁ θ i j) (outageMean₂ θ i j)
     (fun m => ω (.outageCells i j 0 m)) (fun m => ω (.outageCells i j 1 m))
 
+/-- The paths before and after the tameness check share these rate inputs. -/
+def lossLoadAt (i j : H) (m : ℤ) (t : Time) : ℝ :=
+  let l := prior.lossLoad
+  prior.lossLoadCap * sigmoid ((l.intercept + l.slope * xiPairNet θ i j +
+    l.sd * θ (.linkRegimeParam i j LinkDraw.lossLoad m))
+    + sigmoid (prior.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.lossModulation m))
+      * Real.tanh (linkGP θ i j LinkGP.loss t))
+
+def lossMean₁ (i j : H) (m : ℤ) : ℝ :=
+  logNorm (Real.log prior.lossShort.median) prior.lossShort.logSd
+    (θ (.linkRegimeParam i j LinkDraw.lossFirst m))
+
+def lossMean₂ (i j : H) (m : ℤ) : ℝ :=
+  logNorm (Real.log prior.lossLong.median) prior.lossLong.logSd
+    (θ (.linkRegimeParam i j LinkDraw.lossSecond m))
+
+def lossWeight (i j : H) (m : ℤ) : ℝ :=
+  sigmoid (prior.mixtureCenter + prior.mixtureWidth * θ (.linkRegimeParam i j LinkDraw.lossMix m))
+
 /-- Regime-switched GP-modulated storm-gated burst-loss work process. -/
 def stormLoss (i j : H) : Time → ℝ :=
-  let wn := xiPairNet θ i j
-  let load : ℤ → Time → ℝ := fun m t =>
-    prior.lossLoadCap * sigmoid ((prior.lossLoad.intercept + prior.lossLoad.slope * wn + prior.lossLoad.sd * θ (.linkRegimeParam i j LinkDraw.lossLoad m))
-      + sigmoid (prior.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.lossModulation m)) * Real.tanh (linkGP θ i j LinkGP.loss t))
-  let d₁ : ℤ → ℝ := fun m => logNorm (Real.log prior.lossShort.median) prior.lossShort.logSd (θ (.linkRegimeParam i j LinkDraw.lossFirst m))
-  let d₂ : ℤ → ℝ := fun m => logNorm (Real.log prior.lossLong.median) prior.lossLong.logSd (θ (.linkRegimeParam i j LinkDraw.lossSecond m))
-  let w : ℤ → ℝ := fun m => sigmoid (prior.mixtureCenter + prior.mixtureWidth * θ (.linkRegimeParam i j LinkDraw.lossMix m))
+  let load := lossLoadAt θ i j
+  let d₁ := lossMean₁ θ i j
+  let d₂ := lossMean₂ θ i j
+  let w := lossWeight θ i j
   let r₁ : ℤ → Time → ℝ := fun m t => w m * load m t / (w m * d₁ m + (1 - w m) * d₂ m)
   let r₂ : ℤ → Time → ℝ := fun m t => (1 - w m) * load m t / (w m * d₁ m + (1 - w m) * d₂ m)
   switchedCox (θ (.swLinkCells i j)) (linkSwRate θ i j) r₁ r₂ d₁ d₂
     (fun m => ω (.stormLossCells i j 0 m)) (fun m => ω (.stormLossCells i j 1 m))
 
+def channelLoadAt (m : ℤ) (t : Time) : ℝ :=
+  let l := prior.channelLoad
+  prior.channelLoadCap * sigmoid ((l.intercept + l.slope * xiCh θ +
+    l.sd * θ (.chRegimeParam ChannelDraw.load m))
+    + sigmoid (prior.loadModulationWidth * θ (.chRegimeParam ChannelDraw.modulation m))
+      * Real.tanh (chGP θ t))
+
+def channelMean₁ (m : ℤ) : ℝ :=
+  logNorm (Real.log prior.channelStorm.first + prior.channelStorm.slope * xiCh θ)
+    prior.channelStorm.logSd (θ (.chRegimeParam ChannelDraw.firstDuration m))
+
+def channelMean₂ (m : ℤ) : ℝ :=
+  logNorm (Real.log prior.channelStorm.second + prior.channelStorm.slope * xiCh θ)
+    prior.channelStorm.logSd (θ (.chRegimeParam ChannelDraw.secondDuration m))
+
+def channelWeight (m : ℤ) : ℝ :=
+  sigmoid (prior.mixtureCenter - prior.stormMixSensitivity * xiCh θ +
+    prior.mixtureWidth * θ (.chRegimeParam ChannelDraw.mixture m))
+
 /-- Regime-switched GP-modulated shared-RF-channel storm work process. -/
 def channelStorm : Time → ℝ :=
-  let load : ℤ → Time → ℝ := fun m t =>
-    prior.channelLoadCap * sigmoid ((prior.channelLoad.intercept + prior.channelLoad.slope * xiCh θ + prior.channelLoad.sd * θ (.chRegimeParam ChannelDraw.load m))
-      + sigmoid (prior.loadModulationWidth * θ (.chRegimeParam ChannelDraw.modulation m)) * Real.tanh (chGP θ t))
-  let d₁ : ℤ → ℝ := fun m =>
-    logNorm (Real.log prior.channelStorm.first + prior.channelStorm.slope * xiCh θ) prior.channelStorm.logSd (θ (.chRegimeParam ChannelDraw.firstDuration m))
-  let d₂ : ℤ → ℝ := fun m =>
-    logNorm (Real.log prior.channelStorm.second + prior.channelStorm.slope * xiCh θ) prior.channelStorm.logSd (θ (.chRegimeParam ChannelDraw.secondDuration m))
-  let w : ℤ → ℝ := fun m =>
-    sigmoid (prior.mixtureCenter - prior.stormMixSensitivity * xiCh θ + prior.mixtureWidth * θ (.chRegimeParam ChannelDraw.mixture m))
+  let load := channelLoadAt θ
+  let d₁ := channelMean₁ θ
+  let d₂ := channelMean₂ θ
+  let w := channelWeight θ
   let r₁ : ℤ → Time → ℝ := fun m t => w m * load m t / (w m * d₁ m + (1 - w m) * d₂ m)
   let r₂ : ℤ → Time → ℝ := fun m t => (1 - w m) * load m t / (w m * d₁ m + (1 - w m) * d₂ m)
   switchedCox (θ .swChannelCells) (chSwRate θ) r₁ r₂ d₁ d₂

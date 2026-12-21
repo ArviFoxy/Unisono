@@ -234,18 +234,24 @@ variable {H : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R)
 abbrev B := dep.devBlockSize none
 abbrev speed := Real.exp maxClockLogRate
 def gap := Real.exp (-maxClockLogRate) * ((B dep : ℝ) / dep.rate)
-private def frames (T : Time) := ⌈dep.rate * speed * T⌉₊
-private def blocks (T : Time) := frames dep T / B dep
-private def stamp (p : UnifiedSpace H R) (b : ℕ) :=
+def frames (T : Time) := ⌈dep.rate * speed * T⌉₊
+def blocks (T : Time) := frames dep T / B dep
+
+variable (r : Fin R)
+section PopulationDisruption
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [support : TimingSupport population]
+
+def stamp (p : UnifiedSpace H R) (b : ℕ) :=
   (unifiedWorld dep p).source.capture ((b+1) * B dep - 1)
-private def pre (p : UnifiedSpace H R) (b : ℕ) :=
+def pre (p : UnifiedSpace H R) (b : ℕ) :=
   capturePrePause (extractHyper p.1) (extractDyn p.2) dep b
 private def jitter (p : UnifiedSpace H R) (b : ℕ) :=
   devCbJitter (extractHyper p.1) (extractDyn p.2) dep none b (stamp dep p b)
-private def clipped (p : UnifiedSpace H R) (b : ℕ) :=
+def clipped (p : UnifiedSpace H R) (b : ℕ) :=
   min (pre dep p b) (stamp dep p b + gap dep)
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population support in
 private theorem gap_pos : 0 < gap dep :=
   mul_pos (Real.exp_pos _) (div_pos (Nat.cast_pos.mpr (dep.devBlockSize_pos none)) dep.rate_pos)
 
@@ -255,14 +261,14 @@ private theorem stamp_step (p : UnifiedSpace H R) (b : ℕ) :
   have hi : (b+1+1)*B dep - 1 = ((b+1)*B dep - 1) + B dep := by rw [Nat.succ_mul]; omega
   unfold stamp gap
   rw [hi]
-  have h0 := (unifiedWorld_capture_sub_bounds dep p
+  have h0 := (Adaptive.Unified.unifiedWorld_capture_sub_bounds dep p
     (Nat.le_add_right ((b+1)*B dep-1) (B dep))).1
   rw [Nat.cast_add, add_sub_cancel_left] at h0
   exact (add_comm _ _).le.trans (le_sub_iff_add_le.mp h0)
 
 private theorem stamp_bounds (p : UnifiedSpace H R) (b : ℕ) :
     0 ≤ stamp dep p b ∧ stamp dep p b ≤ speed * (((b:ℝ)+1) * B dep / dep.rate) := by
-  have h := unifiedWorld_capture_sub_bounds dep p (Nat.zero_le ((b+1)*B dep-1))
+  have h := Adaptive.Unified.unifiedWorld_capture_sub_bounds dep p (Nat.zero_le ((b+1)*B dep-1))
   rw [unifiedWorld_capture_zero, Nat.cast_zero, sub_zero, sub_zero] at h
   refine ⟨le_trans (by have := dep.rate_pos; positivity) h.1,h.2.trans ?_⟩
   apply mul_le_mul_of_nonneg_left _ (Real.exp_pos _).le
@@ -273,7 +279,7 @@ private theorem pre_ge (p : UnifiedSpace H R) (b : ℕ) : stamp dep p b ≤ pre 
   (le_add_of_nonneg_right (devCbJitter_nonneg _ _ dep none b (stamp dep p b))).trans
     (le_fifoMax (fun i => stamp dep p i + jitter dep p i) b)
 
-private def bill (f : ℕ → UnifiedSpace H R → ℝ≥0∞) (T : Time) :=
+def bill (f : ℕ → UnifiedSpace H R → ℝ≥0∞) (T : Time) :=
   (B dep : ℝ≥0∞) * ∫⁻ p, ∑ b ∈ range (blocks dep T), f b p ∂unifiedMeasure
 
 private structure Rated (f : ℕ → UnifiedSpace H R → ℝ≥0∞) (x : ℝ) : Prop where
@@ -281,7 +287,7 @@ private structure Rated (f : ℕ → UnifiedSpace H R → ℝ≥0∞) (x : ℝ) 
   nn : 0 ≤ x
   bound : longRun (bill dep f) ≤ ENNReal.ofReal x
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population support in
 private theorem Rated.add {f g : ℕ → UnifiedSpace H R → ℝ≥0∞} {x y : ℝ}
     (a : Rated dep f x) (b : Rated dep g y) :
     Rated dep (fun i p => f i p + g i p) (x+y) := by
@@ -295,7 +301,7 @@ private theorem Rated.add {f g : ℕ → UnifiedSpace H R → ℝ≥0∞} {x y :
   rw [he, ENNReal.ofReal_add a.nn b.nn]
   exact (longRun_add_le _ _).trans (add_le_add a.bound b.bound)
 
-private def spill (b : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def spill (b : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if stamp dep p b + gap dep < pre dep p b then 1 else 0
 
 private theorem stamp_meas (b : ℕ) : Measurable fun p => stamp dep p b :=
@@ -392,13 +398,13 @@ private theorem spill_rated : Rated dep (spill dep)
     (mul_le_mul_right (captureRate_le dep) _))
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right (h t) _)
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population support in
 private theorem frame_bound (T : Time) (ht : 0 ≤ T) :
     (frames dep T : ℝ) ≤ dep.rate * speed * T + 1 :=
   (Nat.ceil_lt_add_one (by unfold speed; have := dep.rate_pos; positivity :
     0 ≤ dep.rate * speed * T)).le
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population support in
 private theorem blocks_bound (T : Time) (ht : 0 ≤ T) :
     (blocks dep T : ℝ) ≤ dep.rate * speed * T + 1 :=
   (Nat.cast_le.mpr (Nat.div_le_self _ _)).trans (frame_bound dep T ht)
@@ -434,7 +440,7 @@ private theorem sample_step (s : ℝ) (p : UnifiedSpace H R) (b : ℕ) :
   rw [add_right_comm]
   exact add_le_add (stamp_step dep p b) le_rfl
 
-private def busy (X : UnifiedSpace H R → Time → ℝ) (s : ℝ) (b : ℕ)
+def busy (X : UnifiedSpace H R → Time → ℝ) (s : ℝ) (b : ℕ)
     (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if 0 < backlog (X p) (clipped dep p b + s) then 1 else 0
 
@@ -445,6 +451,9 @@ private def atCapture (X : UnifiedSpace H R → Time → ℝ) (s : ℝ) (T : Tim
 private def jumpsAt (X : UnifiedSpace H R → Time → ℝ) (s : ℝ) (T : Time) :=
   ∫⁻ p, (((range (blocks dep T)).filter fun b =>
     X p (sample dep s p b) < X p (sample dep s p (b+1))).card : ℝ≥0∞) ∂unifiedMeasure
+
+section Grid
+omit population support
 
 /-- Disjoint index intervals with strict net growth each contain a
 distinct grid increment. Equal rounded endpoints are harmless. -/
@@ -518,6 +527,8 @@ private theorem jumps_eventually (X : ℝ → ℝ) (hm : Monotone X)
   apply Nat.ceil_le.mpr
   rw [div_le_iff₀ (mesh_pos hu n), mesh, mul_div_cancel₀ _ (by positivity : ((n+1:ℕ) : ℝ) ≠ 0)]
   exact hM
+
+end Grid
 
 /-- Integrate on deterministic grids first. Fatou permits each path
 to need a different resolution, with no independence of clock and work. -/
@@ -747,28 +758,23 @@ private theorem busy_rated (X : UnifiedSpace H R → Time → ℝ)
   unfold queueRate
   ring
 
-private def offset : ℝ := 1/2 * WorldPrior.selfRtt
+def offset : ℝ := 1/2 * WorldPrior.selfRtt
 
-variable (r : Fin R)
-private abbrev hostQ (p : UnifiedSpace H R) :=
+abbrev hostQ (p : UnifiedSpace H R) :=
   hostPaused (extractHyper p.1) (extractDyn p.2) dep.sender
-private abbrev linkQ (p : UnifiedSpace H R) :=
+abbrev linkQ (p : UnifiedSpace H R) :=
   linkPaused (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)
-private abbrev outageQ (p : UnifiedSpace H R) :=
+abbrev outageQ (p : UnifiedSpace H R) :=
   outage (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)
-private abbrev mediumQ (p : UnifiedSpace H R) :=
+abbrev mediumQ (p : UnifiedSpace H R) :=
   mediumStorm (extractHyper p.1) (extractDyn p.2) dep.sender
-private abbrev channelQ (p : UnifiedSpace H R) :=
+abbrev channelQ (p : UnifiedSpace H R) :=
   channelStorm (extractHyper p.1) (extractDyn p.2)
 
-private def allowance (b : ℕ) (p : UnifiedSpace H R) :=
+def allowance (b : ℕ) (p : UnifiedSpace H R) :=
   busy dep (hostQ dep) 0 b p + busy dep (linkQ dep r) 0 b p +
     busy dep (outageQ dep r) 0 b p + busy dep (mediumQ dep) 0 b p +
     busy dep channelQ offset b p + spill dep b p
-
-section PopulationRate
-set_option linter.concreteInstances false
-variable [population : WorldPrior ℝ]
 
 /-- Exposure in frames per second. The rate for the delayed capture
 callbacks is independent of the factor on the five network queues. -/
@@ -780,7 +786,7 @@ def perRemote :=
   let z := disruptionRates dep.rate (B dep)
   z.1 + z.2.1 + z.2.2
 
-omit [DecidableEq H] in
+omit [DecidableEq H] support in
 theorem perRemoteAt_eq (a : ℝ) :
     perRemoteAt dep a = a * queueRate dep load jumps +
       dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep)^4) * callbackMomentRatio := by
@@ -795,14 +801,12 @@ theorem perRemoteAt_eq (a : ℝ) :
   rw [← mul_add, ← mul_add, show gap dep * gap dep * (gap dep * gap dep) = (gap dep)^4 by ring]
   rfl
 
-omit [DecidableEq H] in
+omit [DecidableEq H] support in
 theorem perRemote_eq :
     perRemote dep = ratio * queueRate dep load jumps +
       dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep)^4) * callbackMomentRatio := by
   change perRemoteAt dep queueModulationRatio = _
   rw [queueModulationRatio_real, perRemoteAt_eq]
-
-end PopulationRate
 
 private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) := by
   have h := busy_rated dep (hostQ dep) (fun _ => switchedCox_tame ..)
@@ -831,7 +835,7 @@ private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) :=
     (fun _ _ => unified_mediumStorm_inc_and_jump_le_modulated dep.sender)
   have c := busy_rated dep channelQ (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) workMeasurable_channelStorm
-    (s := offset) (mul_nonneg (by norm_num) ProofPrior.timing.selfRtt.le)
+    (s := offset) (mul_nonneg (by norm_num) support.selfRtt.le)
     (mul_nonneg ratio_mem.1.le fpChannelStormLoad_nonneg)
     (mul_nonneg ratio_mem.1.le fpChannelStormRate_nonneg)
     (fun _ _ => unified_channelStorm_inc_and_jump_le_modulated)
@@ -841,6 +845,19 @@ private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) :=
   convert hsum using 1
   unfold queueRate load jumps
   ring
+
+/-- Expected number of frames charged to a busy queue at a clipped
+capture callback or to callback spill. Each block may pay for more
+than one source. This covers all blocks before testing admission. -/
+def expectedAllowance (T : Time) := bill dep (allowance dep r) T
+
+/-- Full-prior long-run rate of the five queue and callback charges,
+in frames per second for one destination. -/
+theorem longRun_allowance_le :
+    longRun (expectedAllowance dep r) ≤ ENNReal.ofReal (perRemote dep) :=
+  (allowance_rated dep r).bound
+
+end PopulationDisruption
 
 private theorem disruption_unit (p : UnifiedSpace H R) (b : ℕ) :
     ENNReal.ofReal (packet dep r b p).disruption ≤ 1 := by
@@ -1000,7 +1017,7 @@ private theorem speaker_rate :
   split
   · rename_i h
     simp [disruptionFrames,disruptionAt,h,longRun]
-  refine le_trans ?_ (allowance_rated dep r).bound
+  refine le_trans ?_ (longRun_allowance_le dep r)
   have hb : (AlgConfig.ofDeployment dep).capBlock = B dep := Nat.max_eq_right (dep.devBlockSize_pos none)
   have he (T : Time) : (∫⁻ p, disruptionFrames dep la c hk r T p ∂unifiedMeasure) ≤
       bill dep (allowance dep r) T := by

@@ -91,6 +91,13 @@ shows how they and callback jitter enter the per-remote release formula.
 The formula omits background packet loss. Changing a file does not
 transfer the historical end-to-end comparison to the new inputs.
 
+Lean checks measurability of the trajectory, integrability of the target
+and the long-run charge for busy queues and callback spill for a supplied
+law. The path construction and the clock-shift proof share the same
+episode rates. The full clock-shift comparison, the almost-sure equality
+of the six raw queues to the guarded paths and the combined well-posedness
+theorem still use the historical law.
+
 ## Historical audit at `8e3ed40`
 
 This is an inventory of the model at `8e3ed40`. All values below describe

@@ -21,10 +21,9 @@ open Unisono.Solutions.Adaptive
 
 variable {H : Type} {R : ℕ}
 
-section ConstantsAndHelpers
-
-
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (queueMoments networkVariance)
+
+section ConstantsAndHelpers
 
 set_option linter.concreteInstances false
 
@@ -253,7 +252,6 @@ private theorem fp_exp_mul_logNorm_inv {c d μ₁ a₁ a₂ b₁ b₂ X g₁ g�
   ring
 
 section TwoPhase
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (queueMoments networkVariance)
 open QueueModulation (ratio ratio_mem factor Envelope Reads Driver modulated)
 
 set_option linter.concreteInstances false
@@ -533,87 +531,6 @@ private theorem channel_mark (m : ℤ) (i : ChannelDraw) :
     Mark {.chRegimeParam i m} (fun θ : HyperSpace H R => θ (.chRegimeParam i m)) :=
   ⟨Reads.coord _, hasLaw_hyperCoord_fp _⟩
 
-omit p in
-private theorem measurable_load {Ω : Type} [MeasurableSpace Ω] {a : Ω → Fin 2 → ℝ}
-    (k : Fin 2) (h : ∀ i, Measurable fun x => a x i) :
-    Measurable fun x => softmaxLoad (a x) k := by
-  unfold softmaxLoad
-  simp only [Fin.sum_univ_two]
-  exact (h k).exp.div (measurable_const.add ((h 0).exp.add (h 1).exp))
-
-private theorem host_load_measurable (h : H) (m : ℤ) (k : Fin 2) :
-    Measurable fun x : HyperSpace H R × Time =>
-      PathSample.hostBlockLoad (extractHyper x.1) h m x.2 k := by
-  have hz (i) : Measurable fun x : HyperSpace H R × Time => x.1 (.hostRegimeParam h i m) :=
-    (measurable_pi_apply (HyperCoord.hostRegimeParam h i m : HyperCoord H R)).comp measurable_fst
-  have hg (i) := continuous_tanh.measurable.comp (host_driver (R := R) h i).joint
-  unfold PathSample.hostBlockLoad
-  refine measurable_const.mul (measurable_load k ?_)
-  intro i
-  fin_cases i
-  · have hx : Measurable fun x : HyperSpace H R × Time => x.1 (.xiHostOs h) :=
-      (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)).comp measurable_fst
-    exact ((measurable_const.add (measurable_const.mul hx)).add
-      (measurable_const.mul (hz HostDraw.pauseLoad))).add
-      ((measurable_sigmoid.comp (measurable_const.mul (hz HostDraw.pauseModulation))).mul
-        (hg HostGP.pause))
-  · have hx : Measurable fun x : HyperSpace H R × Time => PathSample.xiNet (extractHyper x.1) h :=
-      (net_score h).meas.comp measurable_fst
-    exact ((measurable_const.add (measurable_const.mul hx)).add
-      (measurable_const.mul (hz HostDraw.stormLoad))).add
-      ((measurable_sigmoid.comp (measurable_const.mul (hz HostDraw.stormModulation))).mul
-        (hg HostGP.storm))
-
-private theorem link_load_measurable (i j : H) (m : ℤ) (k : Fin 2) :
-    Measurable fun x : HyperSpace H R × Time =>
-      PathSample.linkBlockLoad (extractHyper x.1) i j m x.2 k := by
-  have hz (d) : Measurable fun x : HyperSpace H R × Time => x.1 (.linkRegimeParam i j d m) :=
-    (measurable_pi_apply (HyperCoord.linkRegimeParam i j d m : HyperCoord H R)).comp measurable_fst
-  have hg (d) := continuous_tanh.measurable.comp (link_driver (R := R) i j d).joint
-  have hx : Measurable fun x : HyperSpace H R × Time =>
-      PathSample.xiPairNet (extractHyper x.1) i j := (pair_score i j).meas.comp measurable_fst
-  unfold PathSample.linkBlockLoad
-  refine measurable_const.mul (measurable_load k ?_)
-  intro d
-  fin_cases d
-  · exact ((measurable_const.add (measurable_const.mul hx)).add
-      (measurable_const.mul (hz LinkDraw.pauseLoad))).add
-      ((measurable_sigmoid.comp (measurable_const.mul (hz LinkDraw.pauseModulation))).mul
-        (hg LinkGP.pause))
-  · exact ((measurable_const.add (measurable_const.mul hx)).add
-      (measurable_const.mul (hz LinkDraw.outageLoad))).add
-      ((measurable_sigmoid.comp (measurable_const.mul (hz LinkDraw.outageModulation))).mul
-        (hg LinkGP.outage))
-
-/-- Continuity of `hostBlockLoad` on `HyperSpace H R`. -/
-private theorem fp_continuous_hostBlockLoad (θ : HyperSpace H R) (h : H) (m : ℤ) (k : Fin 2) :
-    Continuous fun t => PathSample.hostBlockLoad (extractHyper θ) h m t k := by
-  have hgp : ∀ idx : HostGP, Continuous (PathSample.hostGP (extractHyper θ) h idx) := fun idx => by
-    unfold PathSample.hostGP extractHyper extractHyperCoord; dsimp only
-    exact (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
-  unfold PathSample.hostBlockLoad
-  refine continuous_const.mul (continuous_softmaxLoad_fin2 ?_ k)
-  intro l; fin_cases l
-  · dsimp only
-    exact continuous_const.add (continuous_const.mul (continuous_tanh.comp (hgp 0)))
-  · dsimp only
-    exact continuous_const.add (continuous_const.mul (continuous_tanh.comp (hgp 1)))
-
-/-- Continuity of `linkBlockLoad` on `HyperSpace H R`. -/
-private theorem fp_continuous_linkBlockLoad (θ : HyperSpace H R) (i j : H) (m : ℤ) (k : Fin 2) :
-    Continuous fun t => PathSample.linkBlockLoad (extractHyper θ) i j m t k := by
-  have hgp : ∀ idx : LinkGP, Continuous (PathSample.linkGP (extractHyper θ) i j idx) := fun idx => by
-    unfold PathSample.linkGP extractHyper extractHyperCoord; dsimp only
-    exact (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
-  unfold PathSample.linkBlockLoad
-  refine continuous_const.mul (continuous_softmaxLoad_fin2 ?_ k)
-  intro l; fin_cases l
-  · dsimp only
-    exact continuous_const.add (continuous_const.mul (continuous_tanh.comp (hgp 0)))
-  · dsimp only
-    exact continuous_const.add (continuous_const.mul (continuous_tanh.comp (hgp 1)))
-
-
 variable [hs : TimingSupport p]
 
 omit p in
@@ -651,8 +568,8 @@ theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst :
     (w := fun θ m => PathSample.hostPauseWeight (extractHyper θ) h m)
     (mean₁ := fun θ m => PathSample.hostPauseMean₁ (extractHyper θ) h m)
     (mean₂ := fun θ m => PathSample.hostPauseMean₂ (extractHyper θ) h m)
-    (fun θ m => fp_continuous_hostBlockLoad θ h m 0)
-    (fun m => host_load_measurable h m 0)
+    (fun θ m => UnifiedWorld.continuous_hostBlockLoad h θ m 0)
+    (fun m => UnifiedWorld.measurable_hostBlockLoad h m 0)
     (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 0).le)
     (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ 0).le hc.2.le).trans (softmaxLoad_lt_one _ 0).le)
     (fun m => by
@@ -712,8 +629,8 @@ theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst 
     (w := fun θ m => PathSample.hostStormWeight (extractHyper θ) h m)
     (mean₁ := fun θ m => PathSample.hostStormMean₁ (extractHyper θ) h m)
     (mean₂ := fun θ m => PathSample.hostStormMean₂ (extractHyper θ) h m)
-    (fun θ m => fp_continuous_hostBlockLoad θ h m 1)
-    (fun m => host_load_measurable h m 1)
+    (fun θ m => UnifiedWorld.continuous_hostBlockLoad h θ m 1)
+    (fun m => UnifiedWorld.measurable_hostBlockLoad h m 1)
     (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 1).le)
     (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ 1).le hc.2.le).trans (softmaxLoad_lt_one _ 1).le)
     (fun m => by
@@ -774,8 +691,8 @@ theorem unified_linkPaused_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst
     (w := fun θ m => PathSample.linkPauseWeight (extractHyper θ) i j m)
     (mean₁ := fun θ m => PathSample.linkPauseMean₁ (extractHyper θ) i j m)
     (mean₂ := fun θ m => PathSample.linkPauseMean₂ (extractHyper θ) i j m)
-    (fun θ m => fp_continuous_linkBlockLoad θ i j m 0)
-    (fun m => link_load_measurable i j m 0)
+    (fun θ m => UnifiedWorld.continuous_linkBlockLoad i j θ m 0)
+    (fun m => UnifiedWorld.measurable_linkBlockLoad i j m 0)
     (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 0).le)
     (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ 0).le hc.2.le).trans (softmaxLoad_lt_one _ 0).le)
     (fun m => by
@@ -835,8 +752,8 @@ theorem unified_outage_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst : s
     (w := fun θ m => PathSample.outageWeight (extractHyper θ) i j m)
     (mean₁ := fun θ m => PathSample.outageMean₁ (extractHyper θ) i j m)
     (mean₂ := fun θ m => PathSample.outageMean₂ (extractHyper θ) i j m)
-    (fun θ m => fp_continuous_linkBlockLoad θ i j m 1)
-    (fun m => link_load_measurable i j m 1)
+    (fun θ m => UnifiedWorld.continuous_linkBlockLoad i j θ m 1)
+    (fun m => UnifiedWorld.measurable_linkBlockLoad i j m 1)
     (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 1).le)
     (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ 1).le hc.2.le).trans (softmaxLoad_lt_one _ 1).le)
     (fun m => by
@@ -893,39 +810,23 @@ theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤
     (fun u => (measurable_pausedPath u).comp (measurable_pi_apply _))
     (fun _ _ => pausedPath_rightContinuous _ _) (fun _ => pausedPath_monotone _)
     (by unfold PathSample.logNorm; fun_prop) (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (load := fun θ m u => p.channelLoadCap * sigmoid ((p.channelLoad.intercept
-      + p.channelLoad.slope * θ .xiChannel + p.channelLoad.sd * θ (.chRegimeParam .load m))
-      + sigmoid (p.loadModulationWidth * θ (.chRegimeParam .modulation m))
-        * Real.tanh (PathSample.chGP (extractHyper θ) u)))
-    (w := fun θ m => sigmoid (p.mixtureCenter - p.stormMixSensitivity * θ .xiChannel
-      + p.mixtureWidth * θ (.chRegimeParam .mixture m)))
-    (mean₁ := fun θ m => duration p.channelStorm p.channelStorm.first (θ .xiChannel)
-      (θ (.chRegimeParam .firstDuration m)))
-    (mean₂ := fun θ m => duration p.channelStorm p.channelStorm.second (θ .xiChannel)
-      (θ (.chRegimeParam .secondDuration m)))
-    (fun θ m => by
-      have hgp : Continuous (PathSample.chGP (extractHyper θ)) := by
-        unfold PathSample.chGP extractHyper extractHyperCoord
-        exact (continuous_stationaryPath 1 1 _).comp (continuous_id.div_const _)
-      exact continuous_const.mul (UnifiedWorld.continuous_sigmoid.comp
-        (continuous_const.add (continuous_const.mul (continuous_tanh.comp hgp)))))
-    (fun m => by
-      have hx : Measurable fun x : HyperSpace H R × Time => x.1 .xiChannel :=
-        (measurable_pi_apply (HyperCoord.xiChannel : HyperCoord H R)).comp measurable_fst
-      have hz (i) : Measurable fun x : HyperSpace H R × Time => x.1 (.chRegimeParam i m) :=
-        (channel_mark m i).meas.comp measurable_fst
-      exact measurable_const.mul (measurable_sigmoid.comp
-        (((measurable_const.add (measurable_const.mul hx)).add (measurable_const.mul (hz .load))).add
-          ((measurable_sigmoid.comp (measurable_const.mul (hz .modulation))).mul
-            (continuous_tanh.measurable.comp channel_driver.joint)))))
-    (fun _ _ _ => mul_nonneg hc.1.le (sigmoid_pos _).le)
-    (fun _ _ _ => (mul_le_of_le_one_left (sigmoid_pos _).le hc.2.le).trans (sigmoid_lt_one _).le)
-    (fun m => measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul
-      (measurable_pi_apply (HyperCoord.xiChannel : HyperCoord H R)))).add
-        (measurable_const.mul (channel_mark m .mixture).meas)))
+    (load := fun θ => PathSample.channelLoadAt (extractHyper θ))
+    (w := fun θ => PathSample.channelWeight (extractHyper θ))
+    (mean₁ := fun θ => PathSample.channelMean₁ (extractHyper θ))
+    (mean₂ := fun θ => PathSample.channelMean₂ (extractHyper θ))
+    UnifiedWorld.continuous_channelLoadAt UnifiedWorld.measurable_channelLoadAt
+    (fun θ m t => (channelLoadAt_mem (extractHyper θ) m t).1.le)
+    (fun θ m t => (channelLoadAt_mem (extractHyper θ) m t).2.le.trans hc.2.le)
+    UnifiedWorld.measurable_channelWeight
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
-    (fun m => by unfold duration PathSample.logNorm; fun_prop)
-    (fun m => by unfold duration PathSample.logNorm; fun_prop)
+    (fun m => by
+      unfold PathSample.channelMean₁ PathSample.logNorm PathSample.xiCh extractHyper extractHyperCoord
+      dsimp only
+      fun_prop)
+    (fun m => by
+      unfold PathSample.channelMean₂ PathSample.logNorm PathSample.xiCh extractHyper extractHyperCoord
+      dsimp only
+      fun_prop)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
     (cell₁ := fun ω m => ω (.chStormCells 0 m)) (cell₂ := fun ω m => ω (.chStormCells 1 m))
     (fun m => measurable_pi_apply (DynCoord.chStormCells 0 m : DynCoord H R))
