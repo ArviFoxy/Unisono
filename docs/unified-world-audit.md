@@ -111,6 +111,14 @@ positive probability of backlog at time zero.
 | Link-layer retry stall | `stallCap` | `stallDuration` |
 | Device timestamp bias | `biasCap` | `biasDuration` |
 
+A device draws its bias load from `biasLoad` conditional on the host OS
+score, then draws an independent duration mean from `biasDuration` and
+magnitude from `biasSize`. The sign is independent and symmetric. The
+current regime's signed magnitude applies while the queue is busy.
+A host switch can change this magnitude before old work drains.
+The [window estimate](theorems.md#persistent-timestamp-bias) uses the host's
+redraw law. Link window counts use `linkSwitchRate` independently.
+
 The two host processes share a combined cap, as do link pauses and
 outages. For stalls and timestamp bias, two independent event streams
 split the intensity equally and use the same sampled duration mean.

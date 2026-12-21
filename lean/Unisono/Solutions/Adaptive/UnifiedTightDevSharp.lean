@@ -42,7 +42,7 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Spec.Streaming
 open Unisono.Spec.Processes
-open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_hyperCoord hasLaw_unified_dynCoord indepFun_unified_hyperCoord indepFun_unified_dynCoord fp_measurable_hostRegime switchedCox_backlog_gt_dyadic_le tsum_dyadic_chebyshev_le switchedCoxRaw_sub_eq_sum_tail gaussianReal_Ioi_le_komatsuTail komatsuTail)
+open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_hyperCoord hasLaw_unified_dynCoord indepFun_unified_hyperCoord indepFun_unified_dynCoord fp_measurable_hostRegime switchedCox_backlog_gt_geometric_le tsum_geometric_chebyshev_le switchedCoxRaw_sub_eq_sum_tail gaussianReal_Ioi_le_komatsuTail komatsuTail)
 
 variable {H : Type} {R : ℕ}
 
@@ -856,19 +856,16 @@ private theorem regime_len_sum_eq_sh {sw : Time → ℝ} (hswm : Monotone sw) {l
     rw [Finset.sum_ite_eq S (regimeIdx sw lamSw u), ite_eq_left hmem]
   rw [intervalIntegral.integral_congr hcongr, intervalIntegral.integral_const, smul_eq_mul, mul_one]
 
-/-- **Layer-cake `min B Z ^ 2` bound from a dyadic-Chebyshev tail (`lintegral_min_sq_of_tail_le`):**
-for any nonnegative weight `Wp`, nonnegative `Z`, `B ≥ 0`, `L ≥ 0`, `C ≥ 0`, and `M_out : ℝ≥0∞`:
-if `∀ x ∈ (0, B], ∫⁻ p, Wp p * {x < Z p}.indicator 1 p ≤ ofReal (L + (86/9) * C / x) * M_out`, then
-`∫⁻ p, Wp p * ofReal (min B (Z p) ^ 2) ≤ ofReal (B^2 * L + (172/9) * B * C) * M_out`! -/
+/-- Integrate a tail of the form L + C / x against 2x up to the clipping level. -/
 theorem lintegral_min_sq_of_tail_le {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω} [SigmaFinite μ]
     {Wp : Ω → ℝ≥0∞} {Z : Ω → ℝ} (hWp_m : Measurable Wp) (hZ_m : Measurable Z)
     (hZ_nn : ∀ ω, 0 ≤ Z ω) {B L C : ℝ} (hB : 0 ≤ B) (hL : 0 ≤ L) (hC : 0 ≤ C)
     {M_out : ℝ≥0∞}
     (htail : ∀ x : ℝ, 0 < x → x ≤ B →
       ∫⁻ ω, Wp ω * ({ω' : Ω | x < Z ω'}).indicator (fun _ => (1 : ℝ≥0∞)) ω ∂μ
-        ≤ ENNReal.ofReal (L + (86 / 9 : ℝ) * C / x) * M_out) :
+        ≤ ENNReal.ofReal (L + C / x) * M_out) :
     ∫⁻ ω, Wp ω * ENNReal.ofReal (min B (Z ω) ^ 2) ∂μ
-      ≤ ENNReal.ofReal (B ^ 2 * L + (172 / 9 : ℝ) * B * C) * M_out := by
+      ≤ ENNReal.ofReal (B ^ 2 * L + 2 * B * C) * M_out := by
   have hlayer : ∀ ω : Ω, ENNReal.ofReal (min B (Z ω) ^ 2)
       = ∫⁻ x in Set.Ioc (0 : ℝ) B,
           ENNReal.ofReal (2 * x) * ({ω' : Ω | x < Z ω'}).indicator (fun _ => (1 : ℝ≥0∞)) ω ∂volume := by
@@ -948,7 +945,7 @@ theorem lintegral_min_sq_of_tail_le {Ω : Type*} [MeasurableSpace Ω] {μ : Meas
   have hinner : ∀ x ∈ Set.Ioc (0 : ℝ) B,
       (∫⁻ ω, Wp ω * (ENNReal.ofReal (2 * x)
           * ({ω' : Ω | x < Z ω'}).indicator (fun _ => (1 : ℝ≥0∞)) ω) ∂μ)
-        ≤ ENNReal.ofReal (2 * x * L + (172 / 9 : ℝ) * C) * M_out := fun x hx => by
+        ≤ ENNReal.ofReal (2 * x * L + 2 * C) * M_out := fun x hx => by
     have hpull : ∀ ω, Wp ω * (ENNReal.ofReal (2 * x)
           * ({ω' : Ω | x < Z ω'}).indicator (fun _ => (1 : ℝ≥0∞)) ω)
         = ENNReal.ofReal (2 * x)
@@ -958,14 +955,14 @@ theorem lintegral_min_sq_of_tail_le {Ω : Type*} [MeasurableSpace Ω] {μ : Meas
     have ht := htail x hx.1 hx.2
     refine (mul_le_mul_of_nonneg_left ht zero_le).trans_eq ?_
     rw [← mul_assoc, ← ENNReal.ofReal_mul (by linarith [hx.1])]
-    congr 2; field_simp [hx.1.ne']; ring
+    congr 2; field_simp [hx.1.ne']
   refine (setLIntegral_mono_ae' measurableSet_Ioc (Eventually.of_forall hinner)).trans ?_
-  have hm_lin : Measurable fun x : ℝ => ENNReal.ofReal (2 * x * L + (172 / 9 : ℝ) * C) :=
+  have hm_lin : Measurable fun x : ℝ => ENNReal.ofReal (2 * x * L + 2 * C) :=
     ENNReal.measurable_ofReal.comp
       (((measurable_const.mul measurable_id).mul measurable_const).add measurable_const)
   rw [lintegral_mul_const M_out hm_lin]
   refine mul_le_mul_of_nonneg_right ?_ zero_le
-  have hint : IntegrableOn (fun x : ℝ => 2 * x * L + (172 / 9 : ℝ) * C) (Set.Ioc 0 B) volume :=
+  have hint : IntegrableOn (fun x : ℝ => 2 * x * L + 2 * C) (Set.Ioc 0 B) volume :=
     ((continuous_const.mul continuous_id).mul continuous_const |>.add continuous_const
       ).continuousOn.integrableOn_Icc.mono_set Set.Ioc_subset_Icc_self
   rw [← ofReal_integral_eq_lintegral_ofReal hint
@@ -974,19 +971,38 @@ theorem lintegral_min_sq_of_tail_le {Ω : Type*} [MeasurableSpace Ω] {μ : Meas
     ← intervalIntegral.integral_of_le hB]
   refine le_of_eq (congrArg ENNReal.ofReal ?_)
   have hftc := intervalIntegral.integral_eq_sub_of_hasDerivAt
-    (f := fun x : ℝ => x ^ 2 * L + (172 / 9 : ℝ) * C * x)
-    (f' := fun x : ℝ => 2 * x * L + (172 / 9 : ℝ) * C) (a := 0) (b := B)
+    (f := fun x : ℝ => x ^ 2 * L + 2 * C * x)
+    (f' := fun x : ℝ => 2 * x * L + 2 * C) (a := 0) (b := B)
     (fun x _ => by
-      have h1 := ((hasDerivAt_pow 2 x).mul_const L).add ((hasDerivAt_id x).const_mul ((172 / 9 : ℝ) * C))
+      have h1 := ((hasDerivAt_pow 2 x).mul_const L).add ((hasDerivAt_id x).const_mul (2 * C))
       convert h1 using 1
       · ext y; simp
       · simp)
     (((continuous_const.mul continuous_id).mul continuous_const |>.add continuous_const).intervalIntegrable 0 B)
   linarith [hftc]
 
-/-- **Generic weighted random-time `switchedCox` dyadic backlog tail:**
-identical to `switchedCox_unified_backlog_gt_randomTime_le` with an outer weight `W_out`
-independent of `(P_h, P_d)` and an inner weight `W_in` depending only on `P_h`! -/
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backlogFactor)
+open Unisono.Solutions.Adaptive.Unified (shellSlack shellSlack_pos)
+
+theorem backlogFactor_real (ρ : ℝ) : backlogFactor ρ = 4 * (1 + ρ) / (1 - ρ)^2 := by
+  have four : (sQ 4 1 : ℝ) = 4 := by change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4; norm_num
+  unfold backlogFactor
+  rw [four, sq]
+  rfl
+
+theorem backlogFactor_pos {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1) : 0 < backlogFactor ρ := by
+  rw [backlogFactor_real]
+  exact div_pos (mul_pos (by norm_num) (add_pos zero_lt_one hρ.1)) (pow_pos (sub_pos.mpr hρ.2) 2)
+
+private theorem backlogFactor_eq {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1) :
+    backlogFactor ρ = 2 * ((1 + shellSlack ρ) / (shellSlack ρ)^2) := by
+  rw [backlogFactor_real]
+  unfold shellSlack
+  field_simp [(sub_pos.mpr hρ.2).ne', (add_pos zero_lt_one hρ.1).ne']
+  ring
+
+/-- Backlog at a random time. The outer weight and evaluation time are
+independent of the episode marks. The inner weight may depend on those marks. -/
 theorem switchedCox_unified_weighted_backlog_gt_le
     (P_h : HyperCoord H R → Prop) [DecidablePred P_h]
     (P_d : DynCoord H R → Prop) [DecidablePred P_d]
@@ -1005,7 +1021,8 @@ theorem switchedCox_unified_weighted_backlog_gt_le
     (hnn₁ : ∀ θ m u, 0 ≤ rate₁ θ m u) (hnn₂ : ∀ θ m u, 0 ≤ rate₂ θ m u)
     (hbdd₁ : ∀ θ m u, rate₁ θ m u ≤ M₁ θ m) (hbdd₂ : ∀ θ m u, rate₂ θ m u ≤ M₂ θ m)
     (hm₁ : ∀ θ m, 0 ≤ mean₁ θ m) (hm₂ : ∀ θ m, 0 ≤ mean₂ θ m)
-    (hload4 : ∀ θ m u, mean₁ θ m * rate₁ θ m u + mean₂ θ m * rate₂ θ m u ≤ 1 / 4)
+    {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1)
+    (hload : ∀ θ m u, mean₁ θ m * rate₁ θ m u + mean₂ θ m * rate₂ θ m u ≤ ρ)
     {cell₁ cell₂ : DynSpace H R → ℤ → Cells}
     (hcell_ind : ∀ v_d,
       let μ_d := Measure.infinitePi fun c : {c : DynCoord H R // P_d c} => dynCoordLaw c.1
@@ -1060,9 +1077,13 @@ theorem switchedCox_unified_weighted_backlog_gt_le
         W_out p * ENNReal.ofReal (W_in p.1)
           * ({p' : UnifiedSpace H R | x < backlog (X p') (τ p')}).indicator (fun _ => 1) p
         ∂unifiedMeasure
-      ≤ ENNReal.ofReal (E_load + (86 / 9 : ℝ) * C_var / x)
+      ≤ ENNReal.ofReal (E_load + backlogFactor ρ * C_var / x)
         * ∫⁻ p : UnifiedSpace H R, W_out p ∂unifiedMeasure := by
   intro X
+  let d := shellSlack ρ
+  let r := 1 + d
+  have hd : 0 < d := shellSlack_pos hρ
+  have hr : 0 < r := add_pos zero_lt_one hd
   let eh := splitPiEquiv P_h (fun c : HyperCoord H R => c.Val)
   let ed := splitPiEquiv P_d (fun c : DynCoord H R => c.Val)
   let μh₁ := Measure.infinitePi fun c : {c : HyperCoord H R // P_h c} => hyperCoordLaw c.1
@@ -1157,7 +1178,7 @@ theorem switchedCox_unified_weighted_backlog_gt_le
   have hm_wo_vv : Measurable fun v_h => ∫⁻ v_d, W_out (eh.symm (u0_h, v_h), ed.symm (u0_d, v_d)) ∂μd₂ :=
     (hWo_m.comp ((hmph.measurable.comp (measurable_const.prodMk measurable_fst)).prodMk
       (hmpd.measurable.comp (measurable_const.prodMk measurable_snd)))).lintegral_prod_right'
-  rw [← lintegral_const_mul' (ENNReal.ofReal (E_load + (86 / 9 : ℝ) * C_var / x)) _ ENNReal.ofReal_ne_top]
+  rw [← lintegral_const_mul' (ENNReal.ofReal (E_load + backlogFactor ρ * C_var / x)) _ ENNReal.ofReal_ne_top]
   refine lintegral_mono fun v_h => ?_
   -- Swap `∫⁻ qd` to `∫⁻ v_d, ∫⁻ u_d` and then swap `u_h` with `v_d`
   have hqd_eq : ∀ u_h, ∫⁻ qd, g (eh.symm (u_h, v_h), ed.symm qd) ∂(μd₁.prod μd₂)
@@ -1201,7 +1222,7 @@ theorem switchedCox_unified_weighted_backlog_gt_le
         (hWi_m.comp (hmph.measurable.comp (measurable_fst.prodMk measurable_const)))).mul
         (measurable_measure_prodMk_left (hf hmeas_ev)))
   rw [lintegral_lintegral_swap hm_uv.aemeasurable,
-    ← lintegral_const_mul' (ENNReal.ofReal (E_load + (86 / 9 : ℝ) * C_var / x)) _ ENNReal.ofReal_ne_top]
+    ← lintegral_const_mul' (ENNReal.ofReal (E_load + backlogFactor ρ * C_var / x)) _ ENNReal.ofReal_ne_top]
   refine lintegral_mono fun v_d => ?_
   -- Pull constant `W_out (eh.symm (u0_h, v_h), ed.symm (u0_d, v_d))` outside `∫⁻ u_h`!
   have hm_in : Measurable fun u_h => ENNReal.ofReal (W_in (eh.symm (u_h, v_h)))
@@ -1215,9 +1236,9 @@ theorem switchedCox_unified_weighted_backlog_gt_le
     exact (ENNReal.measurable_ofReal.comp
         (hWi_m.comp (hmph.measurable.comp (measurable_id.prodMk measurable_const)))).mul
       (measurable_measure_prodMk_left (hf hmeas_ev))
-  rw [lintegral_const_mul _ hm_in, mul_comm (ENNReal.ofReal (E_load + (86 / 9 : ℝ) * C_var / x))]
+  rw [lintegral_const_mul _ hm_in, mul_comm (ENNReal.ofReal (E_load + backlogFactor ρ * C_var / x))]
   refine mul_le_mul_of_nonneg_left ?_ zero_le
-  -- Now `(v_h, v_d)` are FIXED! Apply `switchedCox_backlog_gt_dyadic_le` multiplied by `W_in`!
+  -- Now `(v_h, v_d)` are FIXED! Apply `switchedCox_backlog_gt_geometric_le` multiplied by `W_in`!
   set θ₀ := eh.symm (u0_h, v_h)
   set sw₀ := sw θ₀
   set lam₀ := lamSw θ₀
@@ -1226,7 +1247,7 @@ theorem switchedCox_unified_weighted_backlog_gt_le
   have hlam_eq : ∀ u_h, lamSw (eh.symm (u_h, v_h)) = lam₀ := fun u_h => hlam_indep u_h u0_h v_h
   have ht_eq : ∀ u_h u_d, τ (eh.symm (u_h, v_h), ed.symm (u_d, v_d)) = t₀ := fun u_h u_d =>
     hτ_indep u_h u0_h v_h u_d u0_d v_d
-  have hdyad_u : ∀ u_h,
+  have hshell_u : ∀ u_h,
       ENNReal.ofReal (W_in (eh.symm (u_h, v_h)))
           * μd₁ {u_d | (eh.symm (u_h, v_h), ed.symm (u_d, v_d)) ∈ E}
         ≤ ENNReal.ofReal ((∑ m ∈ Finset.Icc (regimeIdx sw₀ lam₀ (t₀ - x))
@@ -1234,11 +1255,11 @@ theorem switchedCox_unified_weighted_backlog_gt_le
             L_cap (eh.symm (u_h, v_h)) m *
               (∫ u in (t₀ - x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0)) / x)
           + ∑' k : ℕ, ENNReal.ofReal ((∑ m ∈ Finset.Icc
-                (regimeIdx sw₀ lam₀ (t₀ - 2 ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
+                (regimeIdx sw₀ lam₀ (t₀ - r ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
               V_cap (eh.symm (u_h, v_h)) m *
-                (∫ u in (t₀ - 2 ^ (k + 1) * x)..t₀,
+                (∫ u in (t₀ - r ^ (k + 1) * x)..t₀,
                   if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
-            / (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2) := fun u_h => by
+            / ((d * r^k + 1) * x) ^ 2) := fun u_h => by
     set θ := eh.symm (u_h, v_h)
     have hset : {u_d | (θ, ed.symm (u_d, v_d)) ∈ E}
         = {u_d | x < backlog (switchedCox sw₀ lam₀ (rate₁ θ) (rate₂ θ) (mean₁ θ) (mean₂ θ)
@@ -1247,9 +1268,9 @@ theorem switchedCox_unified_weighted_backlog_gt_le
       ext u_d; simp only [E, Set.mem_ofPred_eq, X]
       dsimp only [θ]; rw [hsw_eq u_h, hlam_eq u_h, ht_eq u_h u_d]
     rw [hset]
-    have hdb := switchedCox_backlog_gt_dyadic_le (hsw_0 θ₀) (hsw_mono θ₀) (hlam_nn θ₀)
+    have hdb := switchedCox_backlog_gt_geometric_le (hsw_0 θ₀) (hsw_mono θ₀) (hlam_nn θ₀)
       (hcont₁ θ) (hcont₂ θ) (hnn₁ θ) (hnn₂ θ) (hbdd₁ θ) (hbdd₂ θ) (hm₁ θ) (hm₂ θ)
-      (hcell_ind v_d) (hcell_law₁ v_d) (hcell_law₂ v_d) (hload4 θ) (t := t₀) hx
+      (hcell_ind v_d) (hcell_law₁ v_d) (hcell_law₂ v_d) hρ (hload θ) (t := t₀) hx
     have hmul := mul_le_mul_of_nonneg_left hdb zero_le (a := ENNReal.ofReal (W_in θ))
     rw [mul_add, ENNReal.tsum_mul_left.symm] at hmul
     refine hmul.trans (add_le_add ?_ (tsum_le_tsum fun k => ?_))
@@ -1284,9 +1305,9 @@ theorem switchedCox_unified_weighted_backlog_gt_le
       refine ENNReal.ofReal_le_ofReal ?_
       rw [mul_div_assoc', Finset.mul_sum]
       refine div_le_div_of_nonneg_right (Finset.sum_le_sum fun m _ => ?_) (sq_nonneg _)
-      set s_k := t₀ - (2 : ℝ) ^ (k + 1) * x
+      set s_k := t₀ - r ^ (k + 1) * x
       have hsk_le : s_k ≤ t₀ := by
-        have : (0 : ℝ) < (2 : ℝ) ^ (k + 1) * x := by positivity
+        have : (0 : ℝ) < r ^ (k + 1) * x := by positivity
         linarith
       have hlen_i := intervalIntegrable_regimeRate (hsw_mono θ₀) (hlam_nn θ₀)
         (phaseRate := fun _ _ => (1 : ℝ)) m continuous_const (fun _ => zero_le_one)
@@ -1372,10 +1393,10 @@ theorem switchedCox_unified_weighted_backlog_gt_le
     ENNReal.measurable_ofReal.comp ((Finset.measurable_sum _ fun m _ =>
       ((hL_m m).comp (hmph.measurable.comp (measurable_id.prodMk measurable_const))).mul_const _) |>.div_const _)
   have hsh_m : ∀ k : ℕ, Measurable fun u_h => ENNReal.ofReal ((∑ m ∈ Finset.Icc
-        (regimeIdx sw₀ lam₀ (t₀ - 2 ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
+        (regimeIdx sw₀ lam₀ (t₀ - r ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
       V_cap (eh.symm (u_h, v_h)) m *
-        (∫ u in (t₀ - 2 ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
-      / (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2) := fun k =>
+        (∫ u in (t₀ - r ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
+      / ((d * r^k + 1) * x) ^ 2) := fun k =>
     ENNReal.measurable_ofReal.comp ((Finset.measurable_sum _ fun m _ =>
       ((hV_m m).comp (hmph.measurable.comp (measurable_id.prodMk measurable_const))).mul_const _) |>.div_const _)
   have hrec_int : ∫⁻ u_h, ENNReal.ofReal ((∑ m ∈ Finset.Icc
@@ -1392,36 +1413,36 @@ theorem switchedCox_unified_weighted_backlog_gt_le
             congr 1; field_simp [hx.ne']
   have hsh_int : ∀ k : ℕ,
       ∫⁻ u_h, ENNReal.ofReal ((∑ m ∈ Finset.Icc
-          (regimeIdx sw₀ lam₀ (t₀ - 2 ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
+          (regimeIdx sw₀ lam₀ (t₀ - r ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
         V_cap (eh.symm (u_h, v_h)) m *
-          (∫ u in (t₀ - 2 ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
-        / (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2) ∂μh₁
+          (∫ u in (t₀ - r ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
+        / ((d * r^k + 1) * x) ^ 2) ∂μh₁
       ≤ ENNReal.ofReal (2 * C_var / x)
-        * ENNReal.ofReal ((2 : ℝ) ^ (k + 1) / ((2 : ℝ) ^ k / 2 + 1) ^ 2) := fun k => by
-    set d_k := (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2
+        * ENNReal.ofReal (r ^ (k + 1) / (d * r^k + 1) ^ 2) := fun k => by
+    set d_k := ((d * r^k + 1) * x) ^ 2
     have hdk_pos : 0 < d_k := by dsimp only [d_k]; positivity
     have hpull_k : ∀ u_h, ENNReal.ofReal ((∑ m ∈ Finset.Icc
-          (regimeIdx sw₀ lam₀ (t₀ - 2 ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
+          (regimeIdx sw₀ lam₀ (t₀ - r ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
         V_cap (eh.symm (u_h, v_h)) m *
-          (∫ u in (t₀ - 2 ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0)) / d_k)
+          (∫ u in (t₀ - r ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0)) / d_k)
         = ENNReal.ofReal d_k⁻¹ * ENNReal.ofReal (∑ m ∈ Finset.Icc
-          (regimeIdx sw₀ lam₀ (t₀ - 2 ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
+          (regimeIdx sw₀ lam₀ (t₀ - r ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
         V_cap (eh.symm (u_h, v_h)) m *
-          (∫ u in (t₀ - 2 ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0)) :=
+          (∫ u in (t₀ - r ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0)) :=
       fun u_h => by rw [div_eq_inv_mul, ENNReal.ofReal_mul (inv_nonneg.mpr hdk_pos.le)]
     simp_rw [hpull_k]
     rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-    have hsk_le : t₀ - (2 : ℝ) ^ (k + 1) * x ≤ t₀ := by
-      have : (0 : ℝ) < (2 : ℝ) ^ (k + 1) * x := by positivity
+    have hsk_le : t₀ - r ^ (k + 1) * x ≤ t₀ := by
+      have : (0 : ℝ) < r ^ (k + 1) * x := by positivity
       linarith
-    calc _ ≤ ENNReal.ofReal d_k⁻¹ * ENNReal.ofReal (2 * C_var * (t₀ - (t₀ - 2 ^ (k + 1) * x))) := by
-            gcongr; exact hV_sum_int (t₀ - 2 ^ (k + 1) * x) t₀ hsk_le
+    calc _ ≤ ENNReal.ofReal d_k⁻¹ * ENNReal.ofReal (2 * C_var * (t₀ - (t₀ - r ^ (k + 1) * x))) := by
+            gcongr; exact hV_sum_int (t₀ - r ^ (k + 1) * x) t₀ hsk_le
       _ = ENNReal.ofReal (2 * C_var / x)
-            * ENNReal.ofReal ((2 : ℝ) ^ (k + 1) / ((2 : ℝ) ^ k / 2 + 1) ^ 2) := by
-            rw [show t₀ - (t₀ - (2 : ℝ) ^ (k + 1) * x) = (2 : ℝ) ^ (k + 1) * x by ring,
+            * ENNReal.ofReal (r ^ (k + 1) / (d * r^k + 1) ^ 2) := by
+            rw [show t₀ - (t₀ - r ^ (k + 1) * x) = r ^ (k + 1) * x by ring,
               ← ENNReal.ofReal_mul (inv_nonneg.mpr hdk_pos.le), ← ENNReal.ofReal_mul (by positivity)]
             congr 1; dsimp only [d_k]
-            have hden0 : ((2 : ℝ) ^ k / 2 + 1) ≠ 0 := by positivity
+            have hden0 : (d * r^k + 1) ≠ 0 := by positivity
             field_simp [hx.ne', hden0]
   calc ∫⁻ u_h, ENNReal.ofReal (W_in (eh.symm (u_h, v_h)))
           * μd₁ {u_d | (eh.symm (u_h, v_h), ed.symm (u_d, v_d)) ∈ E} ∂μh₁
@@ -1430,30 +1451,34 @@ theorem switchedCox_unified_weighted_backlog_gt_le
           L_cap (eh.symm (u_h, v_h)) m *
             (∫ u in (t₀ - x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0)) / x)
         + ∑' k : ℕ, ENNReal.ofReal ((∑ m ∈ Finset.Icc
-            (regimeIdx sw₀ lam₀ (t₀ - 2 ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
+            (regimeIdx sw₀ lam₀ (t₀ - r ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
           V_cap (eh.symm (u_h, v_h)) m *
-            (∫ u in (t₀ - 2 ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
-          / (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2)) ∂μh₁ := lintegral_mono hdyad_u
+            (∫ u in (t₀ - r ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
+          / ((d * r^k + 1) * x) ^ 2)) ∂μh₁ := lintegral_mono hshell_u
     _ = (∫⁻ u_h, ENNReal.ofReal ((∑ m ∈ Finset.Icc
             (regimeIdx sw₀ lam₀ (t₀ - x)) (regimeIdx sw₀ lam₀ t₀),
           L_cap (eh.symm (u_h, v_h)) m *
             (∫ u in (t₀ - x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0)) / x) ∂μh₁)
         + ∑' k : ℕ, ∫⁻ u_h, ENNReal.ofReal ((∑ m ∈ Finset.Icc
-            (regimeIdx sw₀ lam₀ (t₀ - 2 ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
+            (regimeIdx sw₀ lam₀ (t₀ - r ^ (k + 1) * x)) (regimeIdx sw₀ lam₀ t₀),
           V_cap (eh.symm (u_h, v_h)) m *
-            (∫ u in (t₀ - 2 ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
-          / (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2) ∂μh₁ := by
+            (∫ u in (t₀ - r ^ (k + 1) * x)..t₀, if regimeIdx sw₀ lam₀ u = m then (1 : ℝ) else 0))
+          / ((d * r^k + 1) * x) ^ 2) ∂μh₁ := by
         rw [lintegral_add_left hrec_m, lintegral_tsum fun k => (hsh_m k).aemeasurable]
     _ ≤ ENNReal.ofReal E_load
         + ENNReal.ofReal (2 * C_var / x)
-          * ∑' k : ℕ, ENNReal.ofReal ((2 : ℝ) ^ (k + 1) / ((2 : ℝ) ^ k / 2 + 1) ^ 2) := by
+          * ∑' k : ℕ, ENNReal.ofReal (r ^ (k + 1) / (d * r^k + 1) ^ 2) := by
         rw [← ENNReal.tsum_mul_left]
         exact add_le_add hrec_int (tsum_le_tsum hsh_int)
-    _ ≤ ENNReal.ofReal E_load + ENNReal.ofReal (2 * C_var / x) * ENNReal.ofReal (43 / 9) := by
-        gcongr; exact tsum_dyadic_chebyshev_le
-    _ = ENNReal.ofReal (E_load + (86 / 9 : ℝ) * C_var / x) := by
+    _ ≤ ENNReal.ofReal E_load + ENNReal.ofReal (2 * C_var / x) * ENNReal.ofReal (r / d^2) := by
+        gcongr; exact tsum_geometric_chebyshev_le hd
+    _ = ENNReal.ofReal (E_load + backlogFactor ρ * C_var / x) := by
         rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_add hEl (by positivity)]
-        congr 1; ring
+        rw [backlogFactor_eq hρ]
+        change ENNReal.ofReal (E_load + 2 * C_var / x * (r / d^2)) =
+          ENNReal.ofReal (E_load + 2 * (r / d^2) * C_var / x)
+        congr 1
+        ring
 
 /-- Shared outer-weight disintegration helper over `(P_h, P_d)`. -/
 private theorem weighted_outer_disintegrate_le

@@ -94,7 +94,8 @@ format and run with a supplied population, use
 The [prior guide and audit](docs/unified-world-audit.md) explain how to
 replace individual assumptions with physical quantile ranges. Supply a
 complete file. With `--limits-only` the evaluator shows the target and
-callback fourth moments, the five queues' work and episode rates, and
+callback fourth moments, the [timestamp bias envelope](docs/theorems.md#persistent-timestamp-bias),
+host and link regime counts, the five queues' work and episode rates, and
 the [packet risk at release](docs/theorems.md#packet-risk-at-release).
 It separates ordinary packet drops from exhausted retries. The propagation
 estimates and `--static-runs` still require `--proof-prior`.

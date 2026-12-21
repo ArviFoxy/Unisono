@@ -91,6 +91,22 @@ theorem macExhaustionK_eq (p : ℝ) : macExhaustionK p = p ^ (prior.retryLimit +
     rw [retrySteps, pow_succ p (n + 1)]
     exact congrArg (· * p) ih
 
+/-- The evaluator and the path law use the same load, duration, sign
+and magnitude coordinates at each host redraw. -/
+theorem devBiasK_eq (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) (t : Time) :
+    devBiasLoadK (θ (.xiHostOs (PathSample.devHost dep x))) (θ (.devBiasParam x BiasDraw.load m)) =
+      PathSample.devBiasLoad θ dep x m ∧
+    devBiasMeanK (θ (.devBiasParam x BiasDraw.duration m)) = PathSample.devBiasMean θ x m ∧
+    (let k := PathSample.hostRegime θ (PathSample.devHost dep x) t
+     if 0 < backlog (PathSample.devBiasEp θ ω dep x) t then
+       (if 0 ≤ θ (.devBiasParam x BiasDraw.sign k) then (1 : ℝ) else -1) *
+         devBiasAmpK (θ (.devBiasParam x BiasDraw.magnitude k))
+     else 0) = PathSample.devBiasStep θ ω dep x t := by
+  refine ⟨?_, rfl, rfl⟩
+  unfold devBiasLoadK
+  rw [sigmoidK_eq]
+  rfl
+
 theorem switchRates_eq (i j : H) :
     swRateHostK (θ (.swHostRateG i)) = PathSample.hostSwRate θ i ∧
     swRateLinkK (θ (.swLinkRateG i j)) = PathSample.linkSwRate θ i j ∧

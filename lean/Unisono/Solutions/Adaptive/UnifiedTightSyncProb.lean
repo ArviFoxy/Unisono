@@ -8,10 +8,10 @@ public import Unisono.Spec.Models.ProofPriorReal
 open scoped Unisono.Spec.ProofPrior
 
 /-!
-# Sync RTT Floor, Closed-Form Full-Prior Asymmetry Moments & Renewal Receiver-Xrun Tails (`UnifiedTightSyncProb`)
+# Sync RTT Floor, Closed-Form Full-Prior Asymmetry Moments (`UnifiedTightSyncProb`)
 
 For `ProofPrior.law`, this file derives the propagation floor, Gaussian tail and
-second-moment bounds for asymmetry and RTT gating, and a renewal tail for receiver xruns.
+second-moment bounds for asymmetry and RTT gating.
 The deployment, lookahead, six weights and algorithm knobs remain symbolic.
 
 1. **Section 1 (`DeterministicTravelAndRttFloor`):**
@@ -30,11 +30,6 @@ The deployment, lookahead, six weights and algorithm knobs remain symbolic.
    - `unified_nicAsym_sq_lintegral_le` (`fpNicSq ≈ 5.7e-9 s²`).
    - `unified_baseRtt_gt_prob_le`: exact log-normal tail `P(B < baseRtt θ i j) ≤
      exp (-(max 0 (log (1000 * B))) ^ 2 / (2 * 23226 / 10000))` (`≤ 0.079` at `B = 31 ms`!).
-3. **Section 3 (`FullPriorCoxCvarsAndRxXruns`):**
-   - Closed-form `fpMediumStormCvar`, `fpLinkPausedCvar`, `fpOutageCvar`, `fpChannelStormCvar`,
-     `fpMacHolCvar` matching `UnifiedFullPriorDisturbances`.
-   - `unified_hostPaused_renewal_prob_le` and `unified_rxXrun_prob_le`: unconditional full-prior
-     receiver xrun tail decaying exponentially in `dep.speakerLead` (zero cell saturation).
 -/
 
 @[expose] public noncomputable section
@@ -908,42 +903,5 @@ theorem unified_baseRtt_gt_prob_le [DecidableEq H] (i j : H) {B : ℝ} (hB : 0 <
               congr 1; ring
 
 end GaussianTailAndStaticAsymMoments
-
-/-! ## Section 3: Closed-Form Full-Prior Cox Second-Moment Constants & Renewal Receiver-Xrun Tail -/
-
-section FullPriorCoxCvars
-
-/-- Exact closed-form full-prior load-times-mean constant for `mediumStorm` (`≈ 0.00208 s`). -/
-def fpMediumStormCvar : ℝ :=
-  (1 / 4) * (1 / 50 + 9 / 50)
-    * Real.exp (-11 / 2 + (12 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
-
-/-- Exact closed-form full-prior load-times-mean constant for `linkPaused` (`≈ 0.00072 s`). -/
-def fpLinkPausedCvar : ℝ :=
-  (1 / 2) * (1 / 100 + 1 / 20)
-    * Real.exp (-5 + (9 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
-
-/-- Exact closed-form full-prior load-times-mean constant for `outage` (`≈ 0.00388 s`). -/
-def fpOutageCvar : ℝ :=
-  (1 / 2) * (3 / 100 + 11 / 50)
-    * Real.exp (-6 + (12 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
-
-/-- Exact closed-form full-prior load-times-mean constant for `channelStorm` (`≈ 0.00569 s`). -/
-def fpChannelStormCvar : ℝ :=
-  (1 / 4) * (9 / 200 + 7 / 20)
-    * Real.exp (-5 + (11 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
-
-/-- Exact closed-form full-prior load-times-mean constant for `macHolPaused` (`≈ 1.8e-6 s`). -/
-def fpMacHolCvar : ℝ :=
-  (1 / 2) * (1 / 200)
-    * Real.exp (-12 + (3 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (3 / 5 : ℝ) ^ 2 / 2)
-
-theorem fpMediumStormCvar_nonneg : 0 ≤ fpMediumStormCvar := by unfold fpMediumStormCvar; positivity
-theorem fpLinkPausedCvar_nonneg : 0 ≤ fpLinkPausedCvar := by unfold fpLinkPausedCvar; positivity
-theorem fpOutageCvar_nonneg : 0 ≤ fpOutageCvar := by unfold fpOutageCvar; positivity
-theorem fpChannelStormCvar_nonneg : 0 ≤ fpChannelStormCvar := by unfold fpChannelStormCvar; positivity
-theorem fpMacHolCvar_nonneg : 0 ≤ fpMacHolCvar := by unfold fpMacHolCvar; positivity
-
-end FullPriorCoxCvars
 
 end Unisono.Solutions.Tight

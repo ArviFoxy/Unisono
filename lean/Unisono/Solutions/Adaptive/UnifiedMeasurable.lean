@@ -2174,10 +2174,10 @@ private theorem scaled_sigmoid {c : ℝ} (hc : c ∈ Set.Ioo (0 : ℝ) 1) (x : �
 
 variable [support : TimingSupport population]
 
-private theorem measurable_hostPaused (h : H) :
-    Measurable (fun p : UnifiedSpace H R => PathSample.hostPaused (hyp p) (dyn p) h)
+theorem measurable_hostPaused (h : H) :
+    Measurable (fun p : UnifiedSpace H R => PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h)
     ∧ ∀ (p : UnifiedSpace H R) (t : Time),
-        ContinuousWithinAt (PathSample.hostPaused (hyp p) (dyn p) h) (Set.Ici t) t := by
+        ContinuousWithinAt (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) (Set.Ici t) t := by
   unfold PathSample.hostPaused
   exact measurable_switchedCox_twoPhase
     (β := UnifiedSpace H R) (load := fun p m u => PathSample.hostBlockLoad (hyp p) h m u 0)
@@ -2384,10 +2384,10 @@ private theorem measurable_macHolPaused (i j : H) :
     (fun _ _ => by norm_num) (fun _ _ => by norm_num)
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
 
-private theorem measurable_devBiasEp (dep : Deployment H R) (x : Option (Fin R)) :
-    Measurable (fun p : UnifiedSpace H R => PathSample.devBiasEp (hyp p) (dyn p) dep x)
+theorem measurable_devBiasEp (dep : Deployment H R) (x : Option (Fin R)) :
+    Measurable (fun p : UnifiedSpace H R => PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep x)
     ∧ ∀ (p : UnifiedSpace H R) (t : Time),
-        ContinuousWithinAt (PathSample.devBiasEp (hyp p) (dyn p) dep x) (Set.Ici t) t := by
+        ContinuousWithinAt (PathSample.devBiasEp (extractHyper p.1) (extractDyn p.2) dep x) (Set.Ici t) t := by
   set h := PathSample.devHost dep x
   have hpt : ∀ p : UnifiedSpace H R, PathSample.devBiasEp (hyp p) (dyn p) dep x
       = switchedCox (hyp p (.swHostCells h)) (PathSample.hostSwRate (hyp p) h)
@@ -2446,10 +2446,10 @@ private theorem measurable_backlog_macHolPaused {β : Type*} [MeasurableSpace β
   measurable_backlog_of_pair (measurable_macHolPaused i j) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) hq hτ
 
-private theorem measurable_backlog_devBiasEp {β : Type*} [MeasurableSpace β]
+theorem measurable_backlog_devBiasEp {β : Type*} [MeasurableSpace β]
     (dep : Deployment H R) (d : Option (Fin R))
     {q : β → UnifiedSpace H R} {τ : β → Time} (hq : Measurable q) (hτ : Measurable τ) :
-    Measurable fun x => backlog (PathSample.devBiasEp (hyp (q x)) (dyn (q x)) dep d) (τ x) :=
+    Measurable fun x => backlog (PathSample.devBiasEp (extractHyper (q x).1) (extractDyn (q x).2) dep d) (τ x) :=
   measurable_backlog_of_pair (measurable_devBiasEp dep d) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) hq hτ
 
@@ -2494,9 +2494,9 @@ private theorem measurable_devBiasStep (dep : Deployment H R) (x : Option (Fin R
     (measurableSet_lt measurable_const (measurable_backlog_devBiasEp dep x measurable_id ht))
     (hsgn.mul hamp) measurable_const
 
-private theorem measurable_backlog_hostPaused {β : Type*} [MeasurableSpace β] (h : H)
+theorem measurable_backlog_hostPaused {β : Type*} [MeasurableSpace β] (h : H)
     {q : β → UnifiedSpace H R} {τ : β → Time} (hq : Measurable q) (hτ : Measurable τ) :
-    Measurable fun x => backlog (PathSample.hostPaused (hyp (q x)) (dyn (q x)) h) (τ x) :=
+    Measurable fun x => backlog (PathSample.hostPaused (extractHyper (q x).1) (extractDyn (q x).2) h) (τ x) :=
   measurable_backlog_of_pair (measurable_hostPaused h) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) hq hτ
 

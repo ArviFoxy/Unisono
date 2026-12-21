@@ -64,6 +64,46 @@ log-rate bound. The [evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundK
 computes the modulation factor `α`, peak work and episode rates `L, J`,
 callback fourth-moment bound `M` and spill factor `r`.
 
+### Persistent timestamp bias
+
+At a host switch each device redraws a load, a duration mean and a signed
+magnitude. The [moment bounds](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+integrate all three draws. Write `(b, a, s)` for the intercept, host loading
+and residual spread of `biasLoad`, and `ρ` for `biasCap`. Let `(d, u)` and
+`(m, v)` be the median and log spread of `biasDuration` and `biasSize`.
+
+| Quantity | Population expression |
+|---|---|
+| Work per second, upper bound | `L = ρ exp(b + (a² + s²)/2)` |
+| Episode starts per second, upper bound | `J = L exp(u²/2) / d` |
+| Load times mean duration in seconds, upper bound | `C = L d exp(u²/2)` |
+| Squared magnitude in seconds squared, expectation | `A = m² exp(2v²)` |
+
+Short episodes increase the start rate. Long episodes leave more old
+work. Both terms grow with log spread. To bound old work, the
+[backlog proof](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorMoments.lean)
+groups past times by a ratio `2/(1+ρ)`. Telescoping the variance contributions
+gives `K = 4(1+ρ)/(1−ρ)²` for every `0 < ρ < 1`. Balancing old work against
+new starts gives the activity factor for a window of width `W` seconds,
+
+```text
+p(W) = min(1, L + 2 √(K C J) + J W)
+```
+
+The [window bound](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevBiasSharp.lean)
+on the expected squared envelope is `A p(W) (1 + λ W)`, where `λ` is the
+mean host switch rate. The last factor accounts for the initial regime
+and subsequent redraws. The activity factor can reach one near saturation.
+
+The [shared evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
+uses `biasWindow_fixed` at one nominal block duration for its diagnostic.
+[`biasWindow_capture`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevClosedLoop.lean)
+covers the actual search window at random capture times. It uses the
+clock-rate limit to bound elapsed time and proves that the clock does
+not depend on the episode or switch draws. Both statements average over
+the full population. This term covers persistent bias only. Quantization,
+pause-dependent errors and other report noise enter separately.
+
 ### Packet risk at release
 
 [`longRun_release_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)

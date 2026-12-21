@@ -1837,7 +1837,7 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
   have hDB_nn : 0 ≤ fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out) := by
     have := fpDevBiasWinProb_nonneg hWout_nn
     have := fpHostSwRateMean_nonneg
-    unfold fpDevBiasAmpSq; positivity
+    have := fpDevBiasAmpSq_pos; positivity
   have h12 := lintegral_sq_add_le_sqrt_add hm_q (by unfold fpDevQErrSq; positivity)
     (by have := fpDevGpErrPow6Sharp_pos; positivity) hQ_sq hGP_sq
   have h123 := lintegral_sq_add_le_sqrt_add (hm_q.add hm_gp_r) (sq_nonneg _)

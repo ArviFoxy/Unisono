@@ -364,6 +364,47 @@ def queueMoments (cap endpoints variance : K) (load : Unisono.Spec.Logit K)
   (sMul scale (sExp (sAdd bound (sDiv workVar (sQ 2 1)))),
    sMul (sMul scale freq) (sExp (sAdd bound (sDiv rateVar (sQ 2 1)))))
 
+/-- Persistent timestamp bias. A regime draws an episode load, an
+independent duration mean, and an independent signed amplitude. The
+duration and its reciprocal have the same lognormal spread factor.
+The outputs are work per second, episode starts per second, the bound
+on load times mean duration, and the second moment of the amplitude. -/
+def biasMoments : K × K × K × K :=
+  let l := prior.biasLoad
+  let d := prior.biasDuration
+  let a := prior.biasSize
+  let two := sQ 2 1
+  let halfVariance (s : K) := sDiv (squared s) two
+  let base := sAdd (sAdd l.intercept (halfVariance l.slope)) (halfVariance l.sd)
+  let shifted := sExp (sAdd base (halfVariance d.logSd))
+  (sMul prior.biasCap (sExp base),
+   sMul (sMul prior.biasCap (sDiv s1 d.median)) shifted,
+   sMul (sMul prior.biasCap d.median) shifted,
+   sMul (squared a.median) (sExp (sMul two (squared a.logSd))))
+
+/-- The backlog proof partitions the past geometrically with ratio
+2 / (1 + cap). The variance allowance grows as the spare capacity shrinks. -/
+def backlogFactor (cap : K) : K :=
+  sDiv (sMul (sQ 4 1) (sAdd s1 cap)) (squared (sSub s1 cap))
+
+/-- Count the initial regime and all subsequent redraws over a fixed interval.
+The squared intensity has a different lognormal tilt from the mean. -/
+def regimeCountMoments (law : Unisono.Spec.Scale K) (width : K) : K × K :=
+  let rate := scaleDrawK law (sDiv law.logSd (sQ 2 1))
+  let rateSq := squared (scaleDrawK law law.logSd)
+  let changes := sMul rate width
+  (sAdd s1 changes, sAdd (sAdd s1 (sMul (sQ 3 1) changes)) (sMul rateSq (squared width)))
+
+/-- Bound the weighted active fraction and squared timestamp excursion for a
+window of the given duration. Activity may span multiple host regimes. -/
+def biasWindow (width : K) : K × K :=
+  let (load, rate, workDuration, amplitudeSq) : K × K × K × K := biasMoments
+  let variance := sMul (backlogFactor prior.biasCap) workDuration
+  let overlap := sMul (sQ 2 1) (AlgScalar.sqrt (sMul variance rate))
+  let active := sMin s1 (sAdd (sAdd load overlap) (sMul rate width))
+  let count := (regimeCountMoments prior.hostSwitchRate width).1
+  (active, sMul (sMul amplitudeSq active) count)
+
 /-- Fourth moment envelope for exponential callback jitter. The factorial
 is the fourth moment of a unit exponential. Volatility contributes at
 most exp(4), and the fourth power tilts the Gaussian by four. -/

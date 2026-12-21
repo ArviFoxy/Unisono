@@ -5338,6 +5338,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"forced mute /s {fmtF forced 5} static ms² {fmtF (1e6*staticSq) 5} " ++
     s!"weighted miss {fmtF (weights.missed*forced) 5} static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
     s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
+  let (biasWork,biasRate,biasVariance,biasSq) : Float × Float × Float × Float := biasMoments
+  IO.println (s!"{label} timestamp bias work/s {fmtF biasWork 10} episodes/s {fmtF biasRate 10} " ++
+    s!"load times duration (s) {fmtF biasVariance 10} amplitude second moment (ms²) {fmtF (1e6*biasSq) 7}")
+  let (active,biasBound) := biasWindow cfg.blockDur
+  IO.println (s!"{label} timestamp bias over {fmtF (1e3*cfg.blockDur) 4} ms, " ++
+    s!"activity factor {fmtF active 10}, squared envelope (ms²) {fmtF (1e6*biasBound) 8}")
   let (pDrop,pRetry) : Float × Float := densityLossCaps pi
   let sourceRate := cfg.rate * Float.exp maxClockLogRateK
   let remotes := ((List.finRange R).filter fun r => cfg.host r != cfg.sender).length
@@ -6090,7 +6096,7 @@ private def positiveNumber (x : Float) : Lean.Json :=
   else .num ⟨bits * 5 ^ places.toNat, places.toNat⟩
 
 /-- All profiles share the physical risk per destination before admission. -/
-private def reportPopulationLimits [WorldPrior Float] (rate : Float) (block : Nat) : IO Unit := do
+private def reportPopulationLimits [pop : WorldPrior Float] (rate : Float) (block : Nat) : IO Unit := do
   let (load,starts,callback) : Float × Float × Float := disruptionMoments
   let factor : Float := queueModulationRatio
   let (work,jump,fifo) := disruptionRates rate block
@@ -6098,8 +6104,21 @@ private def reportPopulationLimits [WorldPrior Float] (rate : Float) (block : Na
   let (drop,mac) := densityLossCaps (Float.acos (-1))
   let source := rate * Float.exp maxClockLogRateK
   let risk := min source (source * (drop + mac) + total)
+  let (biasWork,biasRate,biasVariance,biasSq) : Float × Float × Float × Float := biasMoments
+  let width := block.toFloat / rate
+  let (active,biasBound) := biasWindow width
+  let (hostCount,hostCountSq) := regimeCountMoments pop.hostSwitchRate width
+  let (linkCount,linkCountSq) := regimeCountMoments pop.linkSwitchRate width
   let quantities := [("target fourth moment (s⁴)", (targetFourth : Float)),
-    ("callback fourth moment cap (s⁴)", callback), ("queue modulation factor", factor),
+    ("callback fourth moment cap (s⁴)", callback),
+    ("timestamp bias work (s/s)", biasWork), ("timestamp bias episodes (/s)", biasRate),
+    ("bias load times duration (s)", biasVariance), ("bias amplitude second moment (s²)", biasSq),
+    ("bias backlog coefficient", backlogFactor pop.biasCap),
+    ("bias activity factor in one nominal block", active),
+    ("bias squared envelope in one nominal block (s²)", biasBound),
+    ("host regime count in one nominal block", hostCount), ("host count second moment", hostCountSq),
+    ("link regime count in one nominal block", linkCount), ("link count second moment", linkCountSq),
+    ("queue modulation factor", factor),
     ("five queues, added work cap (s/s)", factor * load),
     ("five queues, episode rate cap (/s)", factor * starts),
     ("work (frames/s)", work), ("episode starts (frames/s)", jump),
@@ -6299,6 +6318,23 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
         macRetryBackoffK p 0 == backoff && macExhaustionK p == exhausted &&
         retryDelayMass p 1 0 == p - exhausted && retryMass p 0 (fun _ => true) == 1 - exhausted do
       throw (IO.userError s!"Inconsistent retry probabilities at retry limit {n}")
+  -- The episode amplitude is independent of the active duty fraction.
+  -- Increasing the mean duration changes arrivals and load times duration in opposite directions.
+  let _bias : WorldPrior Float := {distinct with
+    biasLoad := ⟨-3,-1,2⟩, biasCap := 1/2, biasDuration := ⟨4,1⟩, biasSize := ⟨2,1⟩}
+  let (workB,frequencyB,durationB,amplitudeB) : Float × Float × Float × Float := biasMoments
+  unless close workB (Float.exp (-0.5) / 2) && close frequencyB (1/8) &&
+      close durationB 2 && close amplitudeB (4 * Float.exp 2) &&
+      !close frequencyB (workB / 4) && !close amplitudeB (4 * Float.exp 1) do
+    throw (IO.userError "Timestamp bias must use separate load, duration and amplitude distributions")
+  let (active,bound) := biasWindow (1 : Float)
+  let (hosts,hostsSq) := regimeCountMoments distinct.hostSwitchRate 1
+  let (links,linksSq) := regimeCountMoments distinct.linkSwitchRate 1
+  unless close (backlogFactor (1/2 : Float)) 24 && close (backlogFactor (4/5 : Float)) 180 &&
+      close hosts (1 + 2 * Float.exp 0.5) && close hostsSq (1 + 6 * Float.exp 0.5 + 4 * Float.exp 2) &&
+      close links (1 + 3 * Float.exp 2) && close linksSq (1 + 9 * Float.exp 2 + 9 * Float.exp 8) &&
+      active == 1 && close bound (amplitudeB * hosts) && !close bound (amplitudeB * links) do
+    throw (IO.userError "Bias windows must use the load cap and host redraws, with activity bounded by one")
   let _saturated : WorldPrior Float := {distinct with
     failure := ⟨1,0,0.01⟩, drop := ⟨1,0,0.01⟩, retryLimit := 2}
   let pi := Float.acos (-1)
@@ -6316,7 +6352,7 @@ def main (args : List String) : IO Unit := do
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
-    IO.println "--prior FILE --limits-only evaluates target, callback, queue and packet-loss terms for that law."
+    IO.println "--prior FILE --limits-only evaluates target, callback, timestamp bias, queue and packet-loss terms for that law."
     IO.println "--proof-prior selects the original unmeasured inputs for proof evaluation and regression."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."

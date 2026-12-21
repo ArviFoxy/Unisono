@@ -15,7 +15,7 @@ of width `W = b - a ≥ 0`:
 
 1. **Section 1 (`HostRegimeAndDynRegimeHelpers`):**
    - `unified_hostRegime_count_moments_eq`: exact `1 + (hostRegime h b - hostRegime h a)` `L¹`/`L²`
-     moments (`fpLinkSwFactor1`, `fpLinkSwFactor2`),
+     moments (`fpHostSwFactor1`, `fpHostSwFactor2`),
    - `lintegral_unified_regime_sum_pair_apply_le`: 2-parameter regime-sum expectation bound
      peeling independent `(scale, vol)` coordinates per regime,
    - `lintegral_unified_dynRegime_apply_le` & `lintegral_unified_dynRegime_sum_apply_le`: `DynCoord`
@@ -52,158 +52,42 @@ variable {H : Type} {R : ℕ}
 
 section HostRegimeAndDynRegimeHelpers
 
-/-- Exact first and second moment of `(1 + (hostRegime h b - hostRegime h a))` over `hyperMeasure`
-(same law as `linkRegime`: `fpLinkSwFactor1 (b - a)` and `fpLinkSwFactor2 (b - a)`). -/
-theorem unified_hostRegime_count_moments_eq (h : H) {a b : Time} (hab : a ≤ b) :
+section HostSwitch
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
+
+def fpHostSwFactor1 := regimeCountMean pop.hostSwitchRate
+def fpHostSwFactor2 := regimeCountSecond pop.hostSwitchRate
+
+theorem fpHostSwFactor1_nonneg {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpHostSwFactor1 W := by
+  unfold fpHostSwFactor1 regimeCountMean
+  have := switchMoment_pos pop.hostSwitchRate 1
+  positivity
+
+theorem fpHostSwFactor2_nonneg {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpHostSwFactor2 W := by
+  unfold fpHostSwFactor2 regimeCountSecond
+  have := switchMoment_pos pop.hostSwitchRate 1
+  have := switchMoment_pos pop.hostSwitchRate 2
+  positivity
+
+end HostSwitch
+
+set_option linter.concreteInstances false in
+theorem unified_hostRegime_count_moments_eq [pop : WorldPrior ℝ] (h : H) {a b : Time} (hab : a ≤ b) :
     (∫⁻ θ : HyperSpace H R,
         ENNReal.ofReal ((1 + ((PathSample.hostRegime (extractHyper θ) h b
           - PathSample.hostRegime (extractHyper θ) h a : ℤ) : ℝ))) ∂hyperMeasure
-      = ENNReal.ofReal (fpLinkSwFactor1 (b - a)))
+      = ENNReal.ofReal (fpHostSwFactor1 (b - a)))
     ∧ (∫⁻ θ : HyperSpace H R,
         ENNReal.ofReal ((1 + ((PathSample.hostRegime (extractHyper θ) h b
           - PathSample.hostRegime (extractHyper θ) h a : ℤ) : ℝ)) ^ 2) ∂hyperMeasure
-      = ENNReal.ofReal (fpLinkSwFactor2 (b - a))) := by
-  have hind : IndepFun (fun θ : HyperSpace H R => PathSample.hostSwRate (extractHyper θ) h)
-      (fun θ : HyperSpace H R => θ (.swHostCells h)) hyperMeasure :=
-    indepFun_hyper_of_disjoint (S := {.swHostRateG h}) (T := {.swHostCells h})
-      (by rw [Set.disjoint_singleton]; simp)
-      (f' := fun u => Real.exp (Real.log (1 / 300) + 1 * u ⟨.swHostRateG h, rfl⟩))
-      (g' := fun v => v ⟨.swHostCells h, rfl⟩)
-      (fun _ => rfl) (fun _ => rfl) (by fun_prop) (measurable_pi_apply _)
-  have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.hostSwRate (extractHyper θ) h := by
-    unfold PathSample.hostSwRate PathSample.logNorm extractHyper extractHyperCoord; fun_prop
-  have hsw_m : Measurable fun θ : HyperSpace H R => θ (.swHostCells h) := measurable_pi_apply _
-  have hmap := (indepFun_iff_map_prod_eq_prod_map_map hlam_m.aemeasurable hsw_m.aemeasurable).mp hind
-  have hcl : hyperCoordLaw (H := H) (R := R) (.swHostCells h) = cellsLaw 1 (Measure.dirac 1) := rfl
-  rw [(hasLaw_hyperCoord_fp (.swHostCells h)).map_eq, hcl] at hmap
-  have hae : ∀ᵐ lam ∂(hyperMeasure.map fun θ : HyperSpace H R =>
-      PathSample.hostSwRate (extractHyper θ) h), 0 ≤ lam := by
-    rw [ae_map_iff hlam_m.aemeasurable measurableSet_Ici]
-    exact Eventually.of_forall fun θ => (PathSample.logNorm_pos _ _ _).le
-  have hlam1 : ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.hostSwRate (extractHyper θ) h)
-      ∂hyperMeasure = ENNReal.ofReal fpHostSwRateMean := by
-    have hrew : (fun θ : HyperSpace H R => ENNReal.ofReal (PathSample.hostSwRate (extractHyper θ) h))
-        = fun θ => ENNReal.ofReal (1 / 300) * ENNReal.ofReal (Real.exp (1 * θ (.swHostRateG h))) :=
-      funext fun θ => by
-        unfold PathSample.hostSwRate PathSample.logNorm extractHyper extractHyperCoord
-        dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num), ENNReal.ofReal_mul (by norm_num)]
-    rw [hrew, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-      lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.swHostRateG h)) 1,
-      ← ENNReal.ofReal_mul (by norm_num)]
-    congr 1; unfold fpHostSwRateMean; ring
-  have hlam2 : ∫⁻ θ : HyperSpace H R,
-      ENNReal.ofReal ((PathSample.hostSwRate (extractHyper θ) h) ^ 2) ∂hyperMeasure
-      = ENNReal.ofReal ((1 / 300 : ℝ) ^ 2 * Real.exp 2) := by
-    have hrew : (fun θ : HyperSpace H R =>
-          ENNReal.ofReal ((PathSample.hostSwRate (extractHyper θ) h) ^ 2))
-        = fun θ => ENNReal.ofReal ((1 / 300 : ℝ) ^ 2)
-            * ENNReal.ofReal (Real.exp (2 * θ (.swHostRateG h))) := funext fun θ => by
-      unfold PathSample.hostSwRate PathSample.logNorm extractHyper extractHyperCoord
-      dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num), mul_pow,
-        ← Real.exp_natCast_mul, ENNReal.ofReal_mul (by positivity)]
-      congr 2; push_cast; ring
-    rw [hrew, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-      lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.swHostRateG h)) 2,
-      ← ENNReal.ofReal_mul (by positivity)]
-    congr 1; norm_num
-  have hF_m : ∀ k : ℕ, Measurable fun q : ℝ × Cells =>
-      ENNReal.ofReal ((1 + ((regimeIdx (pausedPath q.2) q.1 b
-        - regimeIdx (pausedPath q.2) q.1 a : ℤ) : ℝ)) ^ k) := fun k => by
-    have hm1 : Measurable fun q : ℝ × Cells => regimeIdx (pausedPath q.2) q.1 b :=
-      Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
-        (measurable_snd.prodMk (measurable_fst.mul_const b)))
-    have hm2 : Measurable fun q : ℝ × Cells => regimeIdx (pausedPath q.2) q.1 a :=
-      Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
-        (measurable_snd.prodMk (measurable_fst.mul_const a)))
-    exact ENNReal.measurable_ofReal.comp
-      (((measurable_const.add ((Measurable.of_discrete (f := (Int.cast : ℤ → ℝ))).comp
-        (hm1.sub hm2)))).pow_const k)
-  constructor
-  · have h1 := lintegral_map (μ := hyperMeasure) (hF_m 1) (hlam_m.prodMk hsw_m)
-    rw [hmap, lintegral_prod _ (hF_m 1).aemeasurable] at h1
-    simp_rw [pow_one] at h1
-    change ∫⁻ θ, ENNReal.ofReal (1 + ((regimeIdx (pausedPath (θ (.swHostCells h)))
-        (PathSample.hostSwRate (extractHyper θ) h) b
-        - regimeIdx (pausedPath (θ (.swHostCells h)))
-        (PathSample.hostSwRate (extractHyper θ) h) a : ℤ) : ℝ)) ∂hyperMeasure = _
-    rw [← h1]
-    have hinner : ∀ᵐ lam ∂(hyperMeasure.map fun θ : HyperSpace H R =>
-        PathSample.hostSwRate (extractHyper θ) h),
-        (∫⁻ c : Cells, ENNReal.ofReal (1 + ((regimeIdx (pausedPath c) lam b
-          - regimeIdx (pausedPath c) lam a : ℤ) : ℝ)) ∂cellsLaw 1 (Measure.dirac 1))
-        = ENNReal.ofReal (1 + lam * (b - a)) := hae.mono fun lam hlam => by
-      have hsub_nn : ∀ c : Cells, 0 ≤ ((regimeIdx (pausedPath c) lam b
-          - regimeIdx (pausedPath c) lam a : ℤ) : ℝ) := fun c => by
-        have hle : regimeIdx (pausedPath c) lam a ≤ regimeIdx (pausedPath c) lam b :=
-          Int.floor_mono (pausedPath_monotone c (mul_le_mul_of_nonneg_left hab hlam))
-        have : (0 : ℤ) ≤ regimeIdx (pausedPath c) lam b - regimeIdx (pausedPath c) lam a := by omega
-        exact_mod_cast this
-      have hadd : ∀ c : Cells, ENNReal.ofReal (1 + ((regimeIdx (pausedPath c) lam b
-            - regimeIdx (pausedPath c) lam a : ℤ) : ℝ))
-          = 1 + ENNReal.ofReal ((regimeIdx (pausedPath c) lam b
-              - regimeIdx (pausedPath c) lam a : ℤ) : ℝ) := fun c => by
-        rw [ENNReal.ofReal_add (by norm_num) (hsub_nn c), ENNReal.ofReal_one]
-      simp_rw [hadd]
-      rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-        lintegral_regimeIdx_sub_eq' hlam hab, ← ENNReal.ofReal_one,
-        ← ENNReal.ofReal_add (by norm_num) (mul_nonneg hlam (sub_nonneg.mpr hab))]
-    rw [lintegral_congr_ae hinner, lintegral_map
-      (f := fun lam : ℝ => ENNReal.ofReal (1 + lam * (b - a))) (by fun_prop) hlam_m]
-    have hadd2 : ∀ θ : HyperSpace H R,
-        ENNReal.ofReal (1 + PathSample.hostSwRate (extractHyper θ) h * (b - a))
-        = 1 + ENNReal.ofReal (b - a)
-            * ENNReal.ofReal (PathSample.hostSwRate (extractHyper θ) h) := fun θ => by
-      have hl0 : 0 ≤ PathSample.hostSwRate (extractHyper θ) h := (PathSample.logNorm_pos _ _ _).le
-      rw [ENNReal.ofReal_add (by norm_num) (mul_nonneg hl0 (sub_nonneg.mpr hab)),
-        ENNReal.ofReal_one, mul_comm, ENNReal.ofReal_mul (sub_nonneg.mpr hab)]
-    simp_rw [hadd2]
-    rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, hlam1, ← ENNReal.ofReal_one,
-      ← ENNReal.ofReal_mul (sub_nonneg.mpr hab),
-      ← ENNReal.ofReal_add (by norm_num) (mul_nonneg (sub_nonneg.mpr hab) fpHostSwRateMean_nonneg)]
-    congr 1; unfold fpLinkSwFactor1; ring
-  · have h1 := lintegral_map (μ := hyperMeasure) (hF_m 2) (hlam_m.prodMk hsw_m)
-    rw [hmap, lintegral_prod _ (hF_m 2).aemeasurable] at h1
-    change ∫⁻ θ, ENNReal.ofReal ((1 + ((regimeIdx (pausedPath (θ (.swHostCells h)))
-        (PathSample.hostSwRate (extractHyper θ) h) b
-        - regimeIdx (pausedPath (θ (.swHostCells h)))
-        (PathSample.hostSwRate (extractHyper θ) h) a : ℤ) : ℝ)) ^ 2) ∂hyperMeasure = _
-    rw [← h1]
-    have hinner : ∀ᵐ lam ∂(hyperMeasure.map fun θ : HyperSpace H R =>
-        PathSample.hostSwRate (extractHyper θ) h),
-        (∫⁻ c : Cells, ENNReal.ofReal ((1 + ((regimeIdx (pausedPath c) lam b
-          - regimeIdx (pausedPath c) lam a : ℤ) : ℝ)) ^ 2) ∂cellsLaw 1 (Measure.dirac 1))
-        = ENNReal.ofReal (1 + 3 * lam * (b - a) + (lam * (b - a)) ^ 2) :=
-      hae.mono fun lam hlam => lintegral_one_add_regimeSub_sq_eq hlam hab
-    rw [lintegral_congr_ae hinner, lintegral_map (by fun_prop) hlam_m]
-    have hadd3 : ∀ θ : HyperSpace H R,
-        ENNReal.ofReal (1 + 3 * PathSample.hostSwRate (extractHyper θ) h * (b - a)
-          + (PathSample.hostSwRate (extractHyper θ) h * (b - a)) ^ 2)
-        = 1 + ENNReal.ofReal (3 * (b - a))
-            * ENNReal.ofReal (PathSample.hostSwRate (extractHyper θ) h)
-          + ENNReal.ofReal ((b - a) ^ 2)
-            * ENNReal.ofReal ((PathSample.hostSwRate (extractHyper θ) h) ^ 2) := fun θ => by
-      have hW0 : 0 ≤ b - a := sub_nonneg.mpr hab
-      have hl0 : 0 ≤ PathSample.hostSwRate (extractHyper θ) h := (PathSample.logNorm_pos _ _ _).le
-      rw [mul_pow, mul_comm (PathSample.hostSwRate (extractHyper θ) h ^ 2) _,
-        ENNReal.ofReal_add (by positivity) (by positivity),
-        ENNReal.ofReal_add (by norm_num) (by positivity), ENNReal.ofReal_one,
-        show 3 * PathSample.hostSwRate (extractHyper θ) h * (b - a)
-          = (3 * (b - a)) * PathSample.hostSwRate (extractHyper θ) h by ring,
-        ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_mul (sq_nonneg _)]
-    simp_rw [hadd3]
-    have hm_lhs : Measurable fun θ : HyperSpace H R =>
-        (1 : ℝ≥0∞) + ENNReal.ofReal (3 * (b - a))
-          * ENNReal.ofReal (PathSample.hostSwRate (extractHyper θ) h) :=
-      measurable_const.add (measurable_const.mul (ENNReal.measurable_ofReal.comp hlam_m))
-    rw [lintegral_add_left hm_lhs, lintegral_add_left measurable_const, lintegral_const,
-      measure_univ, mul_one, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, hlam1, hlam2,
-      ← ENNReal.ofReal_one, ← ENNReal.ofReal_mul (by linarith : 0 ≤ 3 * (b - a)),
-      ← ENNReal.ofReal_mul (sq_nonneg (b - a)),
-      ← ENNReal.ofReal_add (by norm_num) (by have := fpHostSwRateMean_nonneg; positivity),
-      ← ENNReal.ofReal_add (by have := fpHostSwRateMean_nonneg; positivity) (by positivity)]
-    congr 1; unfold fpLinkSwFactor2; ring
+      = ENNReal.ofReal (fpHostSwFactor2 (b - a))) := by
+  have hz := Unisono.Solutions.Adaptive.Unified.QueueModulation.Reads.coord
+    (HyperCoord.swHostRateG h : HyperCoord H R)
+  have hc := Unisono.Solutions.Adaptive.Unified.QueueModulation.Reads.coord
+    (HyperCoord.swHostCells h : HyperCoord H R)
+  exact regimeCount_moments_eq pop.hostSwitchRate (hasLaw_hyperCoord_fp _) (hasLaw_hyperCoord_fp _)
+    hz.meas hc.meas (hz.indep hc (by simp)) hab
 
 /-- Two-parameter regime-sum bound: peels two distinct independent standard-normal regime
 coordinate families `c₁, c₂ : ℤ → HyperCoord H R` (`∀ m, c₁ m ≠ c₂ m`) per term in
@@ -612,7 +496,7 @@ theorem lintegral_cumIntensity_routeJump_moments_le (i j : H) {a b : Time} (hab 
       measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)
     have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j := by
       have hrew : (fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j)
-          = fun θ => Real.exp (Real.log (1 / 300) + 1 * θ (.swLinkRateG i j)) := funext fun _ => rfl
+          = fun θ => Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ (.swLinkRateG i j)) := funext fun _ => rfl
       rw [hrew]; fun_prop
     exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
       ((hsw_m.comp measurable_fst).prodMk ((hlam_m.comp measurable_fst).mul measurable_snd)))
@@ -651,7 +535,7 @@ theorem lintegral_cumIntensity_routeJump_moments_le (i j : H) {a b : Time} (hab 
         (measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)).comp measurable_fst
       have hlam_m : Measurable fun p : UnifiedSpace H R => PathSample.linkSwRate (extractHyper p.1) i j := by
         have hrew : (fun p : UnifiedSpace H R => PathSample.linkSwRate (extractHyper p.1) i j)
-            = fun p => Real.exp (Real.log (1 / 300) + 1 * p.1 (.swLinkRateG i j)) := funext fun _ => rfl
+            = fun p => Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * p.1 (.swLinkRateG i j)) := funext fun _ => rfl
         rw [hrew]; fun_prop
       exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
         (hsw_m.prodMk (hlam_m.mul measurable_const)))
@@ -688,9 +572,9 @@ theorem lintegral_cumIntensity_routeJump_moments_le (i j : H) {a b : Time} (hab 
       (fun m θ₁ θ₂ ω hne => by
         refine Prod.ext (hW_ind m θ₁ θ₂ hne) ?_
         change regimeIdx (pausedPath (θ₁ (.swLinkCells i j)))
-            (Real.exp (Real.log (1 / 300) + 1 * θ₁ (.swLinkRateG i j))) u
+            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₁ (.swLinkRateG i j))) u
           = regimeIdx (pausedPath (θ₂ (.swLinkCells i j)))
-            (Real.exp (Real.log (1 / 300) + 1 * θ₂ (.swLinkRateG i j))) u
+            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₂ (.swLinkRateG i j))) u
         rw [hne (.swLinkCells i j) (by simp), hne (.swLinkRateG i j) (by simp)])
       (f := fun x => ENNReal.ofReal ((1 / 120 : ℝ) ^ k * Real.exp (((k : ℝ) * (4 / 5)) * x)))
       (by fun_prop)
@@ -816,7 +700,7 @@ theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} 
       measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)
     have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j := by
       have hrew : (fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j)
-          = fun θ => Real.exp (Real.log (1 / 300) + 1 * θ (.swLinkRateG i j)) := funext fun _ => rfl
+          = fun θ => Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ (.swLinkRateG i j)) := funext fun _ => rfl
       rw [hrew]; fun_prop
     exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
       (hsw_m.prodMk (hlam_m.mul measurable_const)))
@@ -875,12 +759,12 @@ theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} 
       rcases hc with rfl | rfl | rfl | rfl | rfl <;> simp
     refine lintegral_hyper_trunc_xiPairNet_mul_indep hij ((k : ℝ) * α) B hdisj1 ?_ ?_
     · refine ⟨fun u => ((((regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
-            (Real.exp (Real.log (1 / 300) + 1 * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b
+            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b
           - regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
-            (Real.exp (Real.log (1 / 300) + 1 * u ⟨.swLinkRateG i j, by simp [T1]⟩)) a).toNat
+            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) a).toNat
           + 1 : ℕ) : ℝ≥0∞) ^ k), ?_, fun _ => rfl⟩
       have hm_lam : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
-          Real.exp (Real.log (1 / 300) + 1 * u ⟨.swLinkRateG i j, by simp [T1]⟩) := by fun_prop
+          Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩) := by fun_prop
       let cSw : {c : HyperCoord H R // c ∈ T1} := ⟨.swLinkCells i j, by simp [T1]⟩
       have hm_cells : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
           (u cSw : Cells) := measurable_pi_apply cSw
@@ -959,9 +843,9 @@ theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} 
           ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet j))
       rw [hne .xiGlobalNet (by simp), hne (.xiHostNet i) (by simp), hne (.xiHostNet j) (by simp)]
     · change regimeIdx (pausedPath (θ₁ (.swLinkCells i j)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₁ (.swLinkRateG i j))) t
+          (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₁ (.swLinkRateG i j))) t
         = regimeIdx (pausedPath (θ₂ (.swLinkCells i j)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₂ (.swLinkRateG i j))) t
+          (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₂ (.swLinkRateG i j))) t
       rw [hne (.swLinkCells i j) (by simp), hne (.swLinkRateG i j) (by simp)]
   constructor
   · -- `L¹` bound
@@ -1362,7 +1246,7 @@ private theorem unified_dirAmpWinSum_moments_le [DecidableEq H] {i j : H} (hij :
       measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)
     have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j := by
       have hrew : (fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j)
-          = fun θ => Real.exp (Real.log (1 / 300) + 1 * θ (.swLinkRateG i j)) := funext fun _ => rfl
+          = fun θ => Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ (.swLinkRateG i j)) := funext fun _ => rfl
       rw [hrew]; fun_prop
     exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
       (hsw_m.prodMk (hlam_m.mul measurable_const)))
@@ -1442,14 +1326,14 @@ private theorem unified_dirAmpWinSum_moments_le [DecidableEq H] {i j : H} (hij :
         (by rw [Set.disjoint_singleton_left]; simp)
         (f' := fun u => ENNReal.ofReal (Real.exp (((k : ℝ) * (12 / 25)) * u ⟨.xiPairRoute z, rfl⟩)))
         (g' := fun v => ((((regimeIdx (pausedPath (v ⟨.swLinkCells i j, by simp⟩))
-            (Real.exp (Real.log (1 / 300) + 1 * v ⟨.swLinkRateG i j, by simp⟩)) b
+            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩)) b
           - regimeIdx (pausedPath (v ⟨.swLinkCells i j, by simp⟩))
-            (Real.exp (Real.log (1 / 300) + 1 * v ⟨.swLinkRateG i j, by simp⟩)) a).toNat
+            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩)) a).toNat
           + 1 : ℕ) : ℝ≥0∞) ^ k))
         (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by
           have hm_lam : Measurable fun v : ((c : {c : HyperCoord H R //
               c ∈ ({.swLinkRateG i j, .swLinkCells i j} : Set (HyperCoord H R))}) → c.1.Val) =>
-              Real.exp (Real.log (1 / 300) + 1 * v ⟨.swLinkRateG i j, by simp⟩) := by fun_prop
+              Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩) := by fun_prop
           let cSw' : {c : HyperCoord H R //
               c ∈ ({.swLinkRateG i j, .swLinkCells i j} : Set (HyperCoord H R))} :=
             ⟨.swLinkCells i j, by simp⟩
@@ -1477,9 +1361,9 @@ private theorem unified_dirAmpWinSum_moments_le [DecidableEq H] {i j : H} (hij :
         (g' := fun v => ENNReal.ofReal (Real.exp (((k : ℝ) * (12 / 25))
             * v ⟨.xiPairRoute z, by simp⟩))
           * ((((regimeIdx (pausedPath (v ⟨.swLinkCells i j, by simp⟩))
-              (Real.exp (Real.log (1 / 300) + 1 * v ⟨.swLinkRateG i j, by simp⟩)) b
+              (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩)) b
             - regimeIdx (pausedPath (v ⟨.swLinkCells i j, by simp⟩))
-              (Real.exp (Real.log (1 / 300) + 1 * v ⟨.swLinkRateG i j, by simp⟩)) a).toNat
+              (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩)) a).toNat
             + 1 : ℕ) : ℝ≥0∞) ^ k))
         (fun _ => rfl) (fun _ => rfl) (by
           have h1 : Measurable fun u : ((c : {c : HyperCoord H R //
@@ -1492,7 +1376,7 @@ private theorem unified_dirAmpWinSum_moments_le [DecidableEq H] {i j : H} (hij :
             (measurable_const.mul (h1.max h2)))) (by
           have hm_lam : Measurable fun v : ((c : {c : HyperCoord H R //
               c ∈ ({.xiPairRoute z, .swLinkRateG i j, .swLinkCells i j} : Set (HyperCoord H R))}) → c.1.Val) =>
-              Real.exp (Real.log (1 / 300) + 1 * v ⟨.swLinkRateG i j, by simp⟩) := by fun_prop
+              Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩) := by fun_prop
           let cSw' : {c : HyperCoord H R //
               c ∈ ({.xiPairRoute z, .swLinkRateG i j, .swLinkCells i j} : Set (HyperCoord H R))} :=
             ⟨.swLinkCells i j, by simp⟩
@@ -1618,9 +1502,9 @@ private theorem unified_dirAmpWinSum_moments_le [DecidableEq H] {i j : H} (hij :
           ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet j))
       rw [hne .xiGlobalNet (by simp), hne (.xiHostNet i) (by simp), hne (.xiHostNet j) (by simp)]
     · change regimeIdx (pausedPath (θ₁ (.swLinkCells i j)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₁ (.swLinkRateG i j))) t
+          (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₁ (.swLinkRateG i j))) t
         = regimeIdx (pausedPath (θ₂ (.swLinkCells i j)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₂ (.swLinkRateG i j))) t
+          (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₂ (.swLinkRateG i j))) t
       rw [hne (.swLinkCells i j) (by simp), hne (.swLinkRateG i j) (by simp)]
   have hxp_eq : ∀ θ : HyperSpace H R, PathSample.xiPair (extractHyper θ) i j = θ (.xiPairRoute z) :=
     fun θ => by unfold PathSample.xiPair; rw [dite_eq_right hij]; rfl
@@ -1891,7 +1775,7 @@ theorem unified_dynBaseDelayWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
       measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)
     have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j := by
       have hrew : (fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j)
-          = fun θ => Real.exp (Real.log (1 / 300) + 1 * θ (.swLinkRateG i j)) := funext fun _ => rfl
+          = fun θ => Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ (.swLinkRateG i j)) := funext fun _ => rfl
       rw [hrew]; fun_prop
     exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
       (hsw_m.prodMk (hlam_m.mul measurable_const)))
@@ -1960,7 +1844,7 @@ theorem unified_dynBaseDelayWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
       measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)
     have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j := by
       have hrew : (fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j)
-          = fun θ => Real.exp (Real.log (1 / 300) + 1 * θ (.swLinkRateG i j)) := funext fun _ => rfl
+          = fun θ => Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ (.swLinkRateG i j)) := funext fun _ => rfl
       rw [hrew]; fun_prop
     refine measurable_cumIntensity_pausedPath hsw_m hlam_m (fun m => ?_) t
     have hrew : (fun θ : HyperSpace H R => PathSample.routeJumpRate (extractHyper θ) i j m)
@@ -2080,9 +1964,9 @@ theorem unified_dynBaseDelayWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
     have hreg : ∀ t, PathSample.linkRegime (extractHyper θ₁) i j t
         = PathSample.linkRegime (extractHyper θ₂) i j t := fun t => by
       change regimeIdx (pausedPath (θ₁ (.swLinkCells i j)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₁ (.swLinkRateG i j))) t
+          (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₁ (.swLinkRateG i j))) t
         = regimeIdx (pausedPath (θ₂ (.swLinkCells i j)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₂ (.swLinkRateG i j))) t
+          (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₂ (.swLinkRateG i j))) t
       rw [hne (.swLinkCells i j) (by simp), hne (.swLinkRateG i j) (by simp)]
     have hJeq : J_scale θ₁ = J_scale θ₂ := by
       dsimp only [J_scale]; rw [hreg a, hreg b, hwn]
@@ -2542,11 +2426,11 @@ theorem pktJitter_le_scaleWinSup_mul_exp (i j : H) {a b t : Time} (h1 : a ≤ t)
 /-- Closed-form truncated `L¹`/`L²` bounds on `hostJitScaleWinSup` and `linkJitScaleWinSup`. -/
 def fpHostJitScaleTruncL1 (B W : ℝ) : ℝ :=
   (8 / 100000 : ℝ) * Real.exp ((7 / 20 : ℝ) ^ 2 / 2) * fpVolExpPow 1
-    * fpLinkSwFactor1 W * fpTruncXiNetExp (8 / 5) B
+    * fpHostSwFactor1 W * fpTruncXiNetExp (8 / 5) B
 
 def fpHostJitScaleTruncSq (B W : ℝ) : ℝ :=
   (8 / 100000 : ℝ) ^ 2 * Real.exp ((7 / 10 : ℝ) ^ 2 / 2) * fpVolExpPow 2
-    * fpLinkSwFactor2 W * fpTruncXiNetExp (16 / 5) B
+    * fpHostSwFactor2 W * fpTruncXiNetExp (16 / 5) B
 
 def fpLinkJitScaleTruncL1 (c0 B W : ℝ) : ℝ :=
   c0 * Real.exp ((7 / 20 : ℝ) ^ 2 / 2) * fpVolExpPow 1
@@ -2559,12 +2443,12 @@ def fpLinkJitScaleTruncSq (c0 B W : ℝ) : ℝ :=
 theorem fpHostJitScaleTruncL1_nonneg (B : ℝ) {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpHostJitScaleTruncL1 B W := by
   unfold fpHostJitScaleTruncL1
   have := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 1)
-  have := fpLinkSwFactor1_nonneg hW; have := fpTruncXiNetExp_nonneg (8 / 5) B; positivity
+  have := fpHostSwFactor1_nonneg hW; have := fpTruncXiNetExp_nonneg (8 / 5) B; positivity
 
 theorem fpHostJitScaleTruncSq_nonneg (B : ℝ) {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpHostJitScaleTruncSq B W := by
   unfold fpHostJitScaleTruncSq
   have := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 2)
-  have := fpLinkSwFactor2_nonneg hW; have := fpTruncXiNetExp_nonneg (16 / 5) B; positivity
+  have := fpHostSwFactor2_nonneg hW; have := fpTruncXiNetExp_nonneg (16 / 5) B; positivity
 
 theorem fpLinkJitScaleTruncL1_nonneg {c0 : ℝ} (hc0 : 0 ≤ c0) (B : ℝ) {W : ℝ} (hW : 0 ≤ W) :
     0 ≤ fpLinkJitScaleTruncL1 c0 B W := by
@@ -2599,7 +2483,7 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
       measurable_pi_apply (HyperCoord.swHostCells h : HyperCoord H R)
     have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.hostSwRate (extractHyper θ) h := by
       have hrew : (fun θ : HyperSpace H R => PathSample.hostSwRate (extractHyper θ) h)
-          = fun θ => Real.exp (Real.log (1 / 300) + 1 * θ (.swHostRateG h)) := funext fun _ => rfl
+          = fun θ => Real.exp (Real.log WorldPrior.hostSwitchRate.median + WorldPrior.hostSwitchRate.logSd * θ (.swHostRateG h)) := funext fun _ => rfl
       rw [hrew]; fun_prop
     exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
       (hsw_m.prodMk (hlam_m.mul measurable_const)))
@@ -2675,7 +2559,7 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
               - PathSample.hostRegime (extractHyper θ) h a).toNat + 1 : ℕ) : ℝ≥0∞) ^ k)
         ∂hyperMeasure
       ≤ ENNReal.ofReal (fpTruncXiNetExp ((k : ℝ) * (8 / 5)) B)
-        * ENNReal.ofReal (if k = 1 then fpLinkSwFactor1 (b - a) else fpLinkSwFactor2 (b - a)) := by
+        * ENNReal.ofReal (if k = 1 then fpHostSwFactor1 (b - a) else fpHostSwFactor2 (b - a)) := by
     intro k hk
     let S_net : Set (HyperCoord H R) :=
       {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .xiPairRoute z, .pairBaseRttG z}
@@ -2710,9 +2594,9 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
           if bRtt ≤ B then ENNReal.ofReal (Real.exp (((k : ℝ) * (8 / 5))
             * (if h = i then xiI else xiJ))) else 0)
         (g' := fun v => ((((regimeIdx (pausedPath (v ⟨.swHostCells h, by simp [T_sw]⟩))
-            (Real.exp (Real.log (1 / 300) + 1 * v ⟨.swHostRateG h, by simp [T_sw]⟩)) b
+            (Real.exp (Real.log WorldPrior.hostSwitchRate.median + WorldPrior.hostSwitchRate.logSd * v ⟨.swHostRateG h, by simp [T_sw]⟩)) b
           - regimeIdx (pausedPath (v ⟨.swHostCells h, by simp [T_sw]⟩))
-            (Real.exp (Real.log (1 / 300) + 1 * v ⟨.swHostRateG h, by simp [T_sw]⟩)) a).toNat
+            (Real.exp (Real.log WorldPrior.hostSwitchRate.median + WorldPrior.hostSwitchRate.logSd * v ⟨.swHostRateG h, by simp [T_sw]⟩)) a).toNat
           + 1 : ℕ) : ℝ≥0∞) ^ k))
         ?_ (fun _ => rfl) ?_ ?_
       · intro θ; dsimp only [g]
@@ -2770,7 +2654,7 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
           (ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp (measurable_const.mul hm_xiH)))
           measurable_const
       · have hm_lam : Measurable fun v : ((c : {c : HyperCoord H R // c ∈ T_sw}) → c.1.Val) =>
-            Real.exp (Real.log (1 / 300) + 1 * v ⟨.swHostRateG h, by simp [T_sw]⟩) := by fun_prop
+            Real.exp (Real.log WorldPrior.hostSwitchRate.median + WorldPrior.hostSwitchRate.logSd * v ⟨.swHostRateG h, by simp [T_sw]⟩) := by fun_prop
         let cSw : {c : HyperCoord H R // c ∈ T_sw} := ⟨.swHostCells h, by simp [T_sw]⟩
         have hm_c : Measurable fun v : ((c : {c : HyperCoord H R // c ∈ T_sw}) → c.1.Val) =>
             (v cSw : Cells) := measurable_pi_apply cSw
@@ -2794,7 +2678,7 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
       lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hgm.aemeasurable,
       lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hfm.aemeasurable]
     have hf_eq : ∫⁻ θ, f θ ∂hyperMeasure
-        = ENNReal.ofReal (if k = 1 then fpLinkSwFactor1 (b - a) else fpLinkSwFactor2 (b - a)) := by
+        = ENNReal.ofReal (if k = 1 then fpHostSwFactor1 (b - a) else fpHostSwFactor2 (b - a)) := by
       have hptS : ∀ θ : HyperSpace H R, f θ
           = ENNReal.ofReal ((1 + ((PathSample.hostRegime (extractHyper θ) h b
             - PathSample.hostRegime (extractHyper θ) h a : ℤ) : ℝ)) ^ k) := fun θ => by
@@ -2835,9 +2719,9 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
         = (4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet h)
       rw [hne .xiGlobalNet (by simp), hne (.xiHostNet h) (by simp)]
     · change regimeIdx (pausedPath (θ₁ (.swHostCells h)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₁ (.swHostRateG h))) t
+          (Real.exp (Real.log WorldPrior.hostSwitchRate.median + WorldPrior.hostSwitchRate.logSd * θ₁ (.swHostRateG h))) t
         = regimeIdx (pausedPath (θ₂ (.swHostCells h)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₂ (.swHostRateG h))) t
+          (Real.exp (Real.log WorldPrior.hostSwitchRate.median + WorldPrior.hostSwitchRate.logSd * θ₂ (.swHostRateG h))) t
       rw [hne (.swHostCells h) (by simp), hne (.swHostRateG h) (by simp)]
   have hSV_ne : ∀ m₁ m₂ : ℤ,
       (HyperCoord.hostRegimeParam (R := R) h idxS m₁) ≠ HyperCoord.hostRegimeParam h idxV m₂ := by
@@ -2932,7 +2816,7 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
     refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc1 zero_le) zero_le).trans_eq ?_
     have hv := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 1)
     have h1 := fpTruncXiNetExp_nonneg (8 / 5) B
-    have h2 := fpLinkSwFactor1_nonneg hW
+    have h2 := fpHostSwFactor1_nonneg hW
     simp only [Nat.cast_one, one_mul]
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul h1,
       ← ENNReal.ofReal_mul (by norm_num), ← ENNReal.ofReal_mul (by positivity)]
@@ -3068,7 +2952,7 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
     refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc2 zero_le) zero_le).trans_eq ?_
     have hv := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 2)
     have h1 := fpTruncXiNetExp_nonneg (16 / 5) B
-    have h2 := fpLinkSwFactor2_nonneg hW
+    have h2 := fpHostSwFactor2_nonneg hW
     rw [show ((2 : ℕ) : ℝ) * (8 / 5) = 16 / 5 by norm_num]
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul h1,
       ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
@@ -3095,7 +2979,7 @@ theorem unified_linkJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
       measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)
     have hlam_m : Measurable fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j := by
       have hrew : (fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j)
-          = fun θ => Real.exp (Real.log (1 / 300) + 1 * θ (.swLinkRateG i j)) := funext fun _ => rfl
+          = fun θ => Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ (.swLinkRateG i j)) := funext fun _ => rfl
       rw [hrew]; fun_prop
     exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
       (hsw_m.prodMk (hlam_m.mul measurable_const)))
@@ -3181,12 +3065,12 @@ theorem unified_linkJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
       rcases hc with rfl | rfl | rfl | rfl | rfl <;> simp
     refine lintegral_hyper_trunc_xiPairNet_mul_indep hij ((k : ℝ) * (8 / 5)) B hdisj1 ?_ ?_
     · refine ⟨fun u => ((((regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
-            (Real.exp (Real.log (1 / 300) + 1 * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b
+            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b
           - regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
-            (Real.exp (Real.log (1 / 300) + 1 * u ⟨.swLinkRateG i j, by simp [T1]⟩)) a).toNat
+            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) a).toNat
           + 1 : ℕ) : ℝ≥0∞) ^ k), ?_, fun _ => rfl⟩
       have hm_lam : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
-          Real.exp (Real.log (1 / 300) + 1 * u ⟨.swLinkRateG i j, by simp [T1]⟩) := by fun_prop
+          Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩) := by fun_prop
       let cSw : {c : HyperCoord H R // c ∈ T1} := ⟨.swLinkCells i j, by simp [T1]⟩
       have hm_c : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
           (u cSw : Cells) := measurable_pi_apply cSw
@@ -3238,9 +3122,9 @@ theorem unified_linkJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
           ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet j))
       rw [hne .xiGlobalNet (by simp), hne (.xiHostNet i) (by simp), hne (.xiHostNet j) (by simp)]
     · change regimeIdx (pausedPath (θ₁ (.swLinkCells i j)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₁ (.swLinkRateG i j))) t
+          (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₁ (.swLinkRateG i j))) t
         = regimeIdx (pausedPath (θ₂ (.swLinkCells i j)))
-          (Real.exp (Real.log (1 / 300) + 1 * θ₂ (.swLinkRateG i j))) t
+          (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₂ (.swLinkRateG i j))) t
       rw [hne (.swLinkCells i j) (by simp), hne (.swLinkRateG i j) (by simp)]
   have hSV_ne : ∀ m₁ m₂ : ℤ,
       (HyperCoord.linkRegimeParam (R := R) i j idxS m₁) ≠ HyperCoord.linkRegimeParam i j idxV m₂ := by

@@ -12,7 +12,7 @@ open scoped Unisono.Spec.ProofPrior
 # Sharpened Komatsu Tails, Full-Prior `L²` Moments & Sample-Path Lindley Busy Fractions (`UnifiedTightMoments`)
 
 These full-prior estimates control individual probability and moment terms
-for communication, clock, and device effects. All parameters remain symbolic.
+for communication, clock, and device effects. The numerical estimates use `ProofPrior.law`.
 
 1. **Section 1 (`KomatsuRttAndTruncAsym`):**
    - `fpBaseRttKomatsu B` & `unified_baseRtt_gt_prob_komatsu_le`: sharp Komatsu Gaussian tail for
@@ -42,8 +42,7 @@ for communication, clock, and device effects. All parameters remain symbolic.
      random-time Cox Fubini measurability.
    - `longRun_min_linear_finite_eq_zero`: dominated-convergence vanishing of finite initial
      backlog transients.
-   - `longRun_cox_busy_of_inc_jump` & `fpCoxBusyRate blockDur`: unconditional `longRun` busy-count
-     bound across random block clocks (`≈ 5.62%` combined across all 7 Cox processes at `5 ms`).
+   - `longRun_cox_busy_of_inc_jump` converts work and jump bounds to a busy count at random block times.
 -/
 
 @[expose] public noncomputable section
@@ -59,7 +58,7 @@ open Unisono.Spec.Processes
 open Unisono.Spec.Streaming (backlog_nonneg)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp hasLaw_dynCoord_fp indepFun_hyper_of_disjoint lintegral_mul_of_indepFun lintegral_exp_of_hasLaw_gaussian lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_dynCoord indepFun_unified_dynCoord fp_measurable_hostRegime fp_measurable_targetRegime komatsuTail komatsuCdfHi gaussianReal_Ioi_le_komatsuTail gaussianReal_Iic_le_komatsuCdfHi gaussianReal_Iic_eq_Ioi_neg longRun_add_le fpHostPausedLoad fpHostPausedRate fpMediumStormLoad fpMediumStormRate fpLinkPausedLoad fpLinkPausedRate fpOutageLoad fpOutageRate fpChannelStormLoad fpChannelStormRate fpMacHolLoad fpMacHolRate)
+open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp hasLaw_dynCoord_fp indepFun_hyper_of_disjoint lintegral_mul_of_indepFun lintegral_exp_of_hasLaw_gaussian lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_dynCoord indepFun_unified_dynCoord fp_measurable_hostRegime fp_measurable_targetRegime komatsuTail komatsuCdfHi gaussianReal_Ioi_le_komatsuTail gaussianReal_Iic_le_komatsuCdfHi gaussianReal_Iic_eq_Ioi_neg longRun_add_le)
 
 variable {H : Type} {R : ℕ}
 
@@ -2488,33 +2487,6 @@ theorem longRun_cox_busy_of_inc_jump {Ω : Type*} [MeasurableSpace Ω] {P : Meas
               + 2 * E_rate * (α_hi * T + C_hi + 2 * δ))) := longRun_add_le _ _
     _ ≤ 0 + ENNReal.ofReal (α_hi * (E_load / δ + 2 * E_rate)) := add_le_add (le_of_eq h1) h2
     _ = ENNReal.ofReal (α_hi * (E_load / δ + 2 * E_rate)) := zero_add _
-
-/-- Exact combined full-prior busy-fraction rate across all 7 Cox processes (`hostPaused(S)`,
-`hostPaused(R)`, `mediumStorm(S)`, `linkPaused`, `outage`, `channelStorm`, `macHolPaused`) at
-discrete block spacing `blockDur` (`≈ 5.62%` at `blockDur = 5 ms` — zero Chebyshev loss,
-zero regime-switch penalty, zero random-time Fubini, 100% symbolic in `blockDur`!). -/
-def fpCoxBusyRate (blockDur : ℝ) : ℝ :=
-  Real.exp (2 * maxClockLogRate)
-    * ((2 * fpHostPausedLoad + fpMediumStormLoad + fpLinkPausedLoad
-          + fpOutageLoad + fpChannelStormLoad + fpMacHolLoad)
-      + 2 * blockDur * (2 * fpHostPausedRate + fpMediumStormRate + fpLinkPausedRate
-          + fpOutageRate + fpChannelStormRate + fpMacHolRate))
-
-theorem fpCoxBusyRate_nonneg {blockDur : ℝ} (hb : 0 ≤ blockDur) : 0 ≤ fpCoxBusyRate blockDur := by
-  unfold fpCoxBusyRate
-  have h1 := Unisono.Solutions.Adaptive.Unified.fpHostPausedLoad_nonneg
-  have h2 := Unisono.Solutions.Adaptive.Unified.fpMediumStormLoad_nonneg
-  have h3 := Unisono.Solutions.Adaptive.Unified.fpLinkPausedLoad_nonneg
-  have h4 := Unisono.Solutions.Adaptive.Unified.fpOutageLoad_nonneg
-  have h5 := Unisono.Solutions.Adaptive.Unified.fpChannelStormLoad_nonneg
-  have h6 := Unisono.Solutions.Adaptive.Unified.fpMacHolLoad_nonneg
-  have r1 := Unisono.Solutions.Adaptive.Unified.fpHostPausedRate_nonneg
-  have r2 := Unisono.Solutions.Adaptive.Unified.fpMediumStormRate_nonneg
-  have r3 := Unisono.Solutions.Adaptive.Unified.fpLinkPausedRate_nonneg
-  have r4 := Unisono.Solutions.Adaptive.Unified.fpOutageRate_nonneg
-  have r5 := Unisono.Solutions.Adaptive.Unified.fpChannelStormRate_nonneg
-  have r6 := Unisono.Solutions.Adaptive.Unified.fpMacHolRate_nonneg
-  positivity
 
 end SamplePathLindleyBusyFraction
 

@@ -2,11 +2,8 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 public import Unisono.Solutions.Adaptive.UnifiedTransportLaws
-public import Unisono.Spec.Models.ProofPriorReal
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -113,32 +110,71 @@ theorem fpChannelStormRate_nonneg : 0 ≤ fpChannelStormRate := fpChannelStorm_p
 
 end PopulationQueues
 
-/-- Exact full-prior load cap for `macHolPaused` (`≈ 0.00030`). -/
-def fpMacHolLoad : ℝ :=
-  (1 / 2) * Real.exp (-12 + (3 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
+section BiasMoments
 
-/-- Exact full-prior jump-rate cap for `macHolPaused` (`≈ 0.072 / s`). -/
-def fpMacHolRate : ℝ :=
-  (1 / 2) * 200 * Real.exp (-12 + (3 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (3 / 5 : ℝ) ^ 2 / 2)
+variable [p : WorldPrior ℝ]
 
-/-- Exact full-prior load cap for `devBiasEp` (`≈ 0.000014`). -/
+/-- Replacing the load sigmoid by its exponential envelope bounds episode work per second. -/
 def fpDevBiasLoad : ℝ :=
-  (1 / 4) * Real.exp (-11 + (3 / 2 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
+  p.biasCap * Real.exp (p.biasLoad.intercept + p.biasLoad.slope^2 / 2 + p.biasLoad.sd^2 / 2)
 
-/-- Exact full-prior jump-rate cap for `devBiasEp` (`≈ 0.000008 / s`). -/
+/-- Episode intensity uses the expectation of the reciprocal duration. -/
 def fpDevBiasRate : ℝ :=
-  (1 / 4) * (1 / 2)
-    * Real.exp (-11 + (3 / 2 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (1 / 2 : ℝ) ^ 2 / 2)
+  p.biasCap * (1 / p.biasDuration.median) * Real.exp (p.biasLoad.intercept +
+    p.biasLoad.slope^2 / 2 + p.biasLoad.sd^2 / 2 + p.biasDuration.logSd^2 / 2)
+
+/-- The second-moment estimate for queue work uses duration itself. -/
+def biasLoadDuration : ℝ :=
+  p.biasCap * p.biasDuration.median * Real.exp (p.biasLoad.intercept +
+    p.biasLoad.slope^2 / 2 + p.biasLoad.sd^2 / 2 + p.biasDuration.logSd^2 / 2)
+
+def biasAmplitudeSq : ℝ := p.biasSize.median^2 * Real.exp (2 * p.biasSize.logSd^2)
+
+theorem biasMoments_real : (UnifiedBoundKernel.biasMoments : ℝ × ℝ × ℝ × ℝ) =
+    (fpDevBiasLoad, fpDevBiasRate, biasLoadDuration, biasAmplitudeSq) := by
+  have two : (UnifiedWorldKernel.sQ 2 1 : ℝ) = 2 := by
+    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
+    norm_num
+  unfold UnifiedBoundKernel.biasMoments fpDevBiasLoad fpDevBiasRate biasLoadDuration biasAmplitudeSq
+  simp only [two, sq]
+  rfl
+
+variable [hs : TimingSupport p]
+
+theorem fpDevBias_pos :
+    0 < fpDevBiasLoad ∧ 0 < fpDevBiasRate ∧ 0 < biasLoadDuration ∧ 0 < biasAmplitudeSq := by
+  have hc := (hs.fractions p.biasCap (by simp [WorldPrior.fractions])).1
+  have hd : 0 < p.biasDuration.median := hs.positive _ (by simp [WorldPrior.positiveInputs])
+  have ha : 0 < p.biasSize.median := hs.positive _ (by simp [WorldPrior.positiveInputs])
+  unfold fpDevBiasLoad fpDevBiasRate biasLoadDuration biasAmplitudeSq
+  exact ⟨by positivity, by positivity, by positivity, by positivity⟩
+
+theorem fpDevBiasLoad_nonneg : 0 ≤ fpDevBiasLoad := fpDevBias_pos.1.le
+theorem fpDevBiasRate_nonneg : 0 ≤ fpDevBiasRate := fpDevBias_pos.2.1.le
+
+/-- The magnitude draw in one regime has this second moment, regardless of its sign. -/
+theorem biasMagnitude_sq (x : Option (Fin R)) (m : ℤ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.logNorm (Real.log p.biasSize.median)
+      p.biasSize.logSd (θ (.devBiasParam x BiasDraw.magnitude m)) ^ 2) ∂hyperMeasure =
+      ENNReal.ofReal biasAmplitudeSq := by
+  have ha : 0 < p.biasSize.median := hs.positive _ (by simp [WorldPrior.positiveInputs])
+  let f := fun z : ℝ => ENNReal.ofReal (Real.exp (Real.log p.biasSize.median + p.biasSize.logSd * z) ^ 2)
+  have hm : Measurable f := by unfold f; fun_prop
+  have hz := hasLaw_hyperCoord_fp (HyperCoord.devBiasParam x BiasDraw.magnitude m : HyperCoord H R)
+  refine (hz.lintegral_comp hm.aemeasurable).trans ?_
+  refine (logNorm_lintegral_pow_eq _ _ 2).trans ?_
+  unfold biasAmplitudeSq
+  rw [Real.exp_add, Real.exp_natCast_mul, Real.exp_log ha]
+  push_cast
+  congr 3
+  ring
+
+end BiasMoments
 
 set_option linter.concreteInstances false in
 /-- Population mean of the independent target-switch intensity, per second. -/
 def fpTargetSwRateMean [population : WorldPrior ℝ] : ℝ :=
   Real.exp (Real.log population.targetSwitchRate.median + population.targetSwitchRate.logSd ^ 2 / 2)
-
-theorem fpMacHolLoad_nonneg : 0 ≤ fpMacHolLoad := by unfold fpMacHolLoad; positivity
-theorem fpMacHolRate_nonneg : 0 ≤ fpMacHolRate := by unfold fpMacHolRate; positivity
-theorem fpDevBiasLoad_nonneg : 0 ≤ fpDevBiasLoad := by unfold fpDevBiasLoad; positivity
-theorem fpDevBiasRate_nonneg : 0 ≤ fpDevBiasRate := by unfold fpDevBiasRate; positivity
 
 /-- Helper: `∫⁻ θ, ofReal (c * exp (μ + a * X θ + b * Z θ))` when `X` and `Z` are independent,
 `Z ~ N(0, 1)`, and `∫⁻ θ, ofReal (exp (a * X θ)) ≤ ofReal M_X`. -/
@@ -902,6 +938,119 @@ private theorem fp_symmPhase_inc_and_jump_le
     (fun m _ => hL_ind m) (fun m _ => hR_ind m)
     (fun m _ => hL_int m) (fun m _ => hR_int m) hst
 
+section DeviceBias
+
+set_option linter.concreteInstances false
+open QueueModulation (Reads)
+variable [p : WorldPrior ℝ]
+
+private def biasWork (h : H) (x : Option (Fin R)) (m : ℤ) (θ : HyperSpace H R) : ℝ :=
+  p.biasCap * Real.exp (p.biasLoad.intercept + p.biasLoad.slope * θ (.xiHostOs h) +
+    p.biasLoad.sd * θ (.devBiasParam x BiasDraw.load m))
+
+private def biasJoint (h : H) (x : Option (Fin R)) (m : ℤ) (a b : ℝ) (θ : HyperSpace H R) : ℝ :=
+  p.biasCap * a * Real.exp (p.biasLoad.intercept + p.biasLoad.slope * θ (.xiHostOs h) +
+    p.biasLoad.sd * θ (.devBiasParam x BiasDraw.load m) + b * θ (.devBiasParam x BiasDraw.duration m))
+
+theorem biasLoad_reads (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) :
+    Reads {.xiHostOs (PathSample.devHost dep x), .devBiasParam x BiasDraw.load m}
+      (fun θ => PathSample.devBiasLoad (extractHyper θ) dep x m) where
+  meas := by
+    simp only [PathSample.devBiasLoad, PathSample.xiOs, extractHyper, extractHyperCoord, id_eq]
+    refine measurable_const.mul (measurable_sigmoid.comp ?_)
+    fun_prop
+  agree θ θ' eq := by
+    simp only [PathSample.devBiasLoad, PathSample.xiOs, extractHyper, extractHyperCoord, id_eq]
+    rw [eq _ (Or.inl rfl), eq _ (Or.inr rfl)]
+
+theorem biasMean_reads (x : Option (Fin R)) (m : ℤ) :
+    Reads {(HyperCoord.devBiasParam x BiasDraw.duration m : HyperCoord H R)}
+      (fun θ => PathSample.devBiasMean (extractHyper θ) x m) where
+  meas := by
+    simp only [PathSample.devBiasMean, PathSample.logNorm, extractHyper, extractHyperCoord, id_eq]
+    fun_prop
+  agree θ θ' eq := by
+    simp only [PathSample.devBiasMean, extractHyper, extractHyperCoord, id_eq]
+    rw [eq _ rfl]
+
+variable [hs : TimingSupport p]
+
+private theorem biasWork_mean (h : H) (x : Option (Fin R)) (m : ℤ) :
+    ∫⁻ θ, ENNReal.ofReal (biasWork h x m θ) ∂hyperMeasure ≤ ENNReal.ofReal fpDevBiasLoad := by
+  have hc := (hs.fractions p.biasCap (by simp [WorldPrior.fractions])).1
+  have hx := Reads.coord (HyperCoord.xiHostOs h : HyperCoord H R)
+  have hz := Reads.coord (HyperCoord.devBiasParam x BiasDraw.load m : HyperCoord H R)
+  refine (fp_lintegral_const_exp_add hx.meas hz.meas (hx.indep hz (by simp))
+    (hasLaw_hyperCoord_fp _) (μ := p.biasLoad.intercept) (b := p.biasLoad.sd) hc.le
+    (Real.exp_pos _).le (le_of_eq (lintegral_exp_of_hasLaw_gaussian
+      (hasLaw_hyperCoord_fp _) p.biasLoad.slope))).trans_eq (congrArg ENNReal.ofReal ?_)
+  unfold fpDevBiasLoad
+  rw [mul_assoc, ← Real.exp_add]
+  congr 2
+  ring
+
+private theorem biasJoint_mean (h : H) (x : Option (Fin R)) (m : ℤ) {a : ℝ} (ha : 0 < a) (b : ℝ) :
+    ∫⁻ θ, ENNReal.ofReal (biasJoint h x m a b θ) ∂hyperMeasure ≤ ENNReal.ofReal
+      (p.biasCap * a * Real.exp (p.biasLoad.intercept + p.biasLoad.slope^2 / 2 +
+        p.biasLoad.sd^2 / 2 + b^2 / 2)) := by
+  have hc := (hs.fractions p.biasCap (by simp [WorldPrior.fractions])).1
+  have hx := Reads.coord (HyperCoord.xiHostOs h : HyperCoord H R)
+  have hz := Reads.coord (HyperCoord.devBiasParam x BiasDraw.load m : HyperCoord H R)
+  have hy := Reads.coord (HyperCoord.devBiasParam x BiasDraw.duration m : HyperCoord H R)
+  refine (fp_lintegral_const_exp_add2 hx.meas hz.meas hy.meas (hx.indep hz (by simp))
+    ((hx.pair hz).indep hy (by simp [Set.disjoint_singleton_right, BiasDraw.load, BiasDraw.duration]))
+    (hasLaw_hyperCoord_fp _) (hasLaw_hyperCoord_fp _) (μ := p.biasLoad.intercept)
+    (b₁ := p.biasLoad.sd) (b₂ := b) (mul_pos hc ha).le (Real.exp_pos _).le
+    (le_of_eq (lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp _) p.biasLoad.slope))).trans_eq
+    (congrArg ENNReal.ofReal ?_)
+  rw [mul_assoc (p.biasCap * a), ← Real.exp_add]
+  congr 2
+  ring
+
+theorem biasLoad_le (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.devBiasLoad (extractHyper θ) dep x m)
+      ∂hyperMeasure ≤ ENNReal.ofReal fpDevBiasLoad := by
+  have hc := (hs.fractions p.biasCap (by simp [WorldPrior.fractions])).1
+  exact (lintegral_mono fun _ => ENNReal.ofReal_le_ofReal
+    (mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc.le)).trans
+    (biasWork_mean (PathSample.devHost dep x) x m)
+
+/-- A short duration raises the arrival rate for the same load. -/
+theorem biasRate_le (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.devBiasLoad (extractHyper θ) dep x m *
+      (PathSample.devBiasMean (extractHyper θ) x m)⁻¹) ∂hyperMeasure ≤ ENNReal.ofReal fpDevBiasRate := by
+  have hc := (hs.fractions p.biasCap (by simp [WorldPrior.fractions])).1
+  have hd : 0 < p.biasDuration.median := hs.positive _ (by simp [WorldPrior.positiveInputs])
+  let h := PathSample.devHost dep x
+  have hj := biasJoint_mean h x m (inv_pos.mpr hd) (-p.biasDuration.logSd)
+  rw [neg_sq, ← one_div] at hj
+  refine le_trans (lintegral_mono fun θ => ENNReal.ofReal_le_ofReal ?_) hj
+  refine (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc.le)
+    (inv_nonneg.mpr (PathSample.logNorm_pos _ _ _).le)).trans_eq ?_
+  have h1 := fp_exp_mul_logNorm_inv (c := p.biasCap) (μ₁ := p.biasLoad.intercept)
+    (a₁ := p.biasLoad.slope) (a₂ := 0) (b₁ := p.biasLoad.sd) (b₂ := p.biasDuration.logSd)
+    (X := θ (.xiHostOs h)) (g₁ := θ (.devBiasParam x BiasDraw.load m))
+    (g₂ := θ (.devBiasParam x BiasDraw.duration m)) hd
+  simp only [zero_mul, add_zero, sub_zero] at h1
+  rw [one_div]
+  exact h1
+
+/-- The duration draw is independent of the host score and the load draw.
+This bound is for their product in a regime, before any window selection. -/
+theorem biasLoadDuration_le (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.devBiasLoad (extractHyper θ) dep x m *
+      PathSample.devBiasMean (extractHyper θ) x m) ∂hyperMeasure ≤ ENNReal.ofReal biasLoadDuration := by
+  have hd : 0 < p.biasDuration.median := hs.positive _ (by simp [WorldPrior.positiveInputs])
+  have hc := (hs.fractions p.biasCap (by simp [WorldPrior.fractions])).1
+  refine le_trans (lintegral_mono fun θ => ENNReal.ofReal_le_ofReal ?_)
+    (biasJoint_mean (PathSample.devHost dep x) x m hd p.biasDuration.logSd)
+  refine (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc.le)
+    (PathSample.logNorm_pos _ _ _).le).trans_eq ?_
+  unfold biasJoint PathSample.logNorm
+  simp only [PathSample.xiOs, extractHyper, extractHyperCoord, id_eq]
+  rw [Real.exp_add (Real.log _), Real.exp_log hd, Real.exp_add _ (p.biasDuration.logSd * _)]
+  ring
+
 /-- **Full-prior `devBiasEp` increment & jump-rate bounds** over `unifiedMeasure`. -/
 theorem unified_devBiasEp_inc_and_jump_le (dep : Deployment H R) (x : Option (Fin R))
     {s t : Time} (hst : s ≤ t) :
@@ -915,116 +1064,47 @@ theorem unified_devBiasEp_inc_and_jump_le (dep : Deployment H R) (x : Option (Fi
       ≤ ENNReal.ofReal (fpDevBiasRate * (t - s))) := by
   set h := PathSample.devHost dep x
   let Ssw : Set (HyperCoord H R) := {.swHostCells h, .swHostRateG h}
-  let L_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
-    (1 / 4) * Real.exp (-11 + (3 / 2) * θ (.xiHostOs h) + (2 / 5) * θ (.devBiasParam x 0 m))
-  let R_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
-    (1 / 4) * (1 / 2) * Real.exp (-11 + (3 / 2) * θ (.xiHostOs h)
-      + (2 / 5) * θ (.devBiasParam x 0 m) + (-1 / 2) * θ (.devBiasParam x 1 m))
-  have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure
-      ≤ ENNReal.ofReal fpDevBiasLoad := fun m => by
-    have hind : IndepFun (fun θ : HyperSpace H R => θ (.xiHostOs h))
-        (fun θ : HyperSpace H R => θ (.devBiasParam x 0 m)) hyperMeasure :=
-      indepFun_hyper_of_disjoint (S := {.xiHostOs h}) (T := {.devBiasParam x 0 m}) (by simp)
-        (f' := fun u => u ⟨.xiHostOs h, rfl⟩) (g' := fun v => v ⟨.devBiasParam x 0 m, rfl⟩)
-        (fun _ => rfl) (fun _ => rfl) (measurable_pi_apply _) (measurable_pi_apply _)
-    have hb := fp_lintegral_const_exp_add
-      (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R))
-      (measurable_pi_apply (HyperCoord.devBiasParam x 0 m : HyperCoord H R)) hind
-      (hasLaw_hyperCoord_fp (.devBiasParam x 0 m)) (c := 1 / 4) (μ := -11) (a := 3 / 2)
-      (b := 2 / 5) (M_X := Real.exp ((3 / 2 : ℝ) ^ 2 / 2)) (by norm_num) (Real.exp_pos _).le
-      (le_of_eq (lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiHostOs h)) (3 / 2)))
-    refine hb.trans_eq (congrArg ENNReal.ofReal ?_)
-    unfold fpDevBiasLoad; rw [mul_assoc, ← Real.exp_add]; congr 2; ring
-  have hR_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (R_cap θ m) ∂hyperMeasure
-      ≤ ENNReal.ofReal fpDevBiasRate := fun m => by
-    have hind1 : IndepFun (fun θ : HyperSpace H R => θ (.xiHostOs h))
-        (fun θ : HyperSpace H R => θ (.devBiasParam x 0 m)) hyperMeasure :=
-      indepFun_hyper_of_disjoint (S := {.xiHostOs h}) (T := {.devBiasParam x 0 m}) (by simp)
-        (f' := fun u => u ⟨.xiHostOs h, rfl⟩) (g' := fun v => v ⟨.devBiasParam x 0 m, rfl⟩)
-        (fun _ => rfl) (fun _ => rfl) (measurable_pi_apply _) (measurable_pi_apply _)
-    have hind2 : IndepFun (fun θ : HyperSpace H R => (θ (.xiHostOs h), θ (.devBiasParam x 0 m)))
-        (fun θ : HyperSpace H R => θ (.devBiasParam x 1 m)) hyperMeasure :=
-      indepFun_hyper_of_disjoint (S := {.xiHostOs h, .devBiasParam x 0 m})
-        (T := {.devBiasParam x 1 m}) (by rw [Set.disjoint_singleton_right]; simp)
-        (f' := fun u => (u ⟨.xiHostOs h, Or.inl rfl⟩, u ⟨.devBiasParam x 0 m, Or.inr rfl⟩))
-        (g' := fun v => v ⟨.devBiasParam x 1 m, rfl⟩) (fun _ => rfl) (fun _ => rfl)
-        ((measurable_pi_apply _).prodMk (measurable_pi_apply _)) (measurable_pi_apply _)
-    have hb := fp_lintegral_const_exp_add2
-      (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R))
-      (measurable_pi_apply (HyperCoord.devBiasParam x 0 m : HyperCoord H R))
-      (measurable_pi_apply (HyperCoord.devBiasParam x 1 m : HyperCoord H R)) hind1 hind2
-      (hasLaw_hyperCoord_fp (.devBiasParam x 0 m)) (hasLaw_hyperCoord_fp (.devBiasParam x 1 m))
-      (c := (1 / 4) * (1 / 2)) (μ := -11) (a := 3 / 2) (b₁ := 2 / 5) (b₂ := -1 / 2)
-      (M_X := Real.exp ((3 / 2 : ℝ) ^ 2 / 2)) (by norm_num) (Real.exp_pos _).le
-      (le_of_eq (lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiHostOs h)) (3 / 2)))
-    refine hb.trans_eq (congrArg ENNReal.ofReal ?_)
-    unfold fpDevBiasRate; rw [mul_assoc, ← Real.exp_add]; congr 2; ring
+  have hc := (hs.fractions p.biasCap (by simp [WorldPrior.fractions])).1
+  let load := fun θ : HyperSpace H R => PathSample.devBiasLoad (extractHyper θ) dep x
+  let mean := fun θ : HyperSpace H R => PathSample.devBiasMean (extractHyper θ) x
+  have rateReads (m : ℤ) := ((biasLoad_reads dep x m).pair (biasMean_reads x m)).comp
+    (measurable_fst.mul measurable_snd.inv)
   exact fp_symmPhase_inc_and_jump_le (Ssw := Ssw)
     (sw := fun θ => (extractHyper θ) (.swHostCells h))
     (lamSw := fun θ => PathSample.hostSwRate (extractHyper θ) h)
     (sw' := fun v => pausedPath (v ⟨.swHostCells h, Or.inl rfl⟩))
-    (lamSw' := fun v => PathSample.logNorm (Real.log (1 / 300)) 1
+    (lamSw' := fun v => PathSample.logNorm (Real.log p.hostSwitchRate.median) p.hostSwitchRate.logSd
       (v ⟨.swHostRateG h, Or.inr rfl⟩))
     (fun _ => rfl) (fun _ => rfl) (fun _ => pausedPath_zero _)
     (fun u => (measurable_pausedPath u).comp (measurable_pi_apply _))
     (fun _ _ => pausedPath_rightContinuous _ _) (fun _ => pausedPath_monotone _)
     (by unfold PathSample.logNorm; fun_prop) (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (load := fun θ m => PathSample.devBiasLoad (extractHyper θ) dep x m)
-    (mean := fun θ m => PathSample.devBiasMean (extractHyper θ) x m)
-    (fun m => by
-      unfold PathSample.devBiasLoad PathSample.xiOs extractHyper extractHyperCoord; dsimp only
-      exact measurable_const.mul (measurable_sigmoid.comp
-        ((measurable_const.add (measurable_const.mul
-          (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
-          (measurable_const.mul (measurable_pi_apply
-            (HyperCoord.devBiasParam x 0 m : HyperCoord H R))))))
-    (fun _ _ => mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
-    (fun m => by
-      unfold PathSample.devBiasMean PathSample.logNorm extractHyper extractHyperCoord
-      dsimp only; fun_prop)
+    (load := load) (mean := mean)
+    (fun m => (biasLoad_reads dep x m).meas)
+    (fun _ _ => mul_nonneg hc.le (sigmoid_pos _).le)
+    (fun m => (biasMean_reads x m).meas)
     (fun _ _ => PathSample.logNorm_pos _ _ _)
     (cell₁ := fun ω m => ω (.devBiasCells x 0 m)) (cell₂ := fun ω m => ω (.devBiasCells x 1 m))
     (fun m => measurable_pi_apply (DynCoord.devBiasCells x 0 m : DynCoord H R))
     (fun m => measurable_pi_apply (DynCoord.devBiasCells x 1 m : DynCoord H R))
     (fun m => hasLaw_dynCoord_fp (.devBiasCells x 0 m))
     (fun m => hasLaw_dynCoord_fp (.devBiasCells x 1 m))
-    (L_cap := L_cap) (R_cap := R_cap) (E_load := fpDevBiasLoad) (E_rate := fpDevBiasRate)
-    fpDevBiasLoad_nonneg fpDevBiasRate_nonneg
-    (fun θ m => mul_le_mul_of_nonneg_left (sigmoid_le_exp _) (by prior_values; norm_num))
-    (fun θ m => by
-      dsimp only [L_cap, R_cap]
-      have h1 := fp_exp_mul_logNorm_inv (c := 1 / 4) (d := 2) (μ₁ := -11) (a₁ := 3 / 2)
-        (a₂ := 0) (b₁ := 2 / 5) (b₂ := 1 / 2) (X := θ (.xiHostOs h))
-        (g₁ := θ (.devBiasParam x 0 m)) (g₂ := θ (.devBiasParam x 1 m)) (by norm_num)
-      unfold PathSample.devBiasMean extractHyper extractHyperCoord; simp only [id_eq]
-      prior_values
-      rw [show PathSample.logNorm (Real.log 2) (1 / 2) (θ (.devBiasParam x 1 m))
-          = PathSample.logNorm (Real.log 2 + 0 * θ (.xiHostOs h)) (1 / 2)
-              (θ (.devBiasParam x 1 m)) by simp, h1]
-      norm_num)
-    (fun m => by dsimp only [L_cap]; fun_prop) (fun m => by dsimp only [R_cap]; fun_prop)
-    (fun m => indepFun_hyper_of_disjoint
-      (S := {.xiHostOs h, .devBiasParam x 0 m}) (T := Ssw) (by simp [Ssw])
-      (f' := fun u => ENNReal.ofReal ((1 / 4) * Real.exp (-11
-        + (3 / 2) * u ⟨.xiHostOs h, Or.inl rfl⟩
-        + (2 / 5) * u ⟨.devBiasParam x 0 m, Or.inr rfl⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
-    (fun m => indepFun_hyper_of_disjoint
-      (S := {.xiHostOs h, .devBiasParam x 0 m, .devBiasParam x 1 m}) (T := Ssw) (by simp [Ssw])
-      (f' := fun u => ENNReal.ofReal ((1 / 4) * (1 / 2) * Real.exp (-11
-        + (3 / 2) * u ⟨.xiHostOs h, Or.inl rfl⟩
-        + (2 / 5) * u ⟨.devBiasParam x 0 m, Or.inr (Or.inl rfl)⟩
-        + (-1 / 2) * u ⟨.devBiasParam x 1 m, Or.inr (Or.inr rfl)⟩)))
-      (g' := id) (fun _ => rfl) (fun _ => rfl) (by fun_prop) measurable_id)
-    hL_int hR_int hst
+    (L_cap := load) (R_cap := fun θ m => load θ m * (mean θ m)⁻¹)
+    fpDevBiasLoad_nonneg fpDevBiasRate_nonneg (fun _ _ => le_rfl) (fun _ _ => le_rfl)
+    (fun m => (biasLoad_reads dep x m).meas) (fun m => (rateReads m).meas)
+    (fun m => ((biasLoad_reads dep x m).comp ENNReal.measurable_ofReal).indep_switch (by simp [Ssw]))
+    (fun m => ((rateReads m).comp ENNReal.measurable_ofReal).indep_switch (by simp [Ssw]))
+    (biasLoad_le dep x) (biasRate_le dep x) hst
+
+end DeviceBias
 
 /-- Coordinate predicate of host `h`'s pause hyperparameters (strictly disjoint from
 `swHostCells h`, `swHostRateG h`, and all link/TX/RX-jitter coordinates!). -/
 def isHostPauseHyperCoord (h : H) : HyperCoord H R → Prop
   | .xiHostOs h' => h' = h
-  | .hostRegimeParam h' idx _ => h' = h ∧ idx.val ≤ 6
-  | .hostModGP h' idx => h' = h ∧ idx = 0
-  | .hostModTimeG h' idx => h' = h ∧ idx = 0
+  | .hostRegimeParam h' idx _ => h' = h ∧ idx.val ≤ HostDraw.pauseMix.val
+  | .hostModGP h' idx => h' = h ∧ idx = HostGP.pause
+  | .hostModTimeG h' idx => h' = h ∧ idx = HostGP.pause
   | _ => False
 
 /-- Coordinate predicate of host `h`'s pause Cox cells. -/

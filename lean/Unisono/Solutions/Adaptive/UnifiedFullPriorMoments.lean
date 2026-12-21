@@ -269,11 +269,24 @@ private theorem switchedCoxRaw_sub_eq_sum_fp {sw : Time → ℝ} (hsw0 : sw 0 = 
     sub_eq_zero.mp (hzero rate₂ (hcont₂ m) (hnn₂ m) ⟨M₂ m, hbdd₂ m⟩)]
   ring
 
-/-- Exact dyadic Chebyshev tail of `backlog X t > x` for a `switchedCox` process at ANY fixed
-time `t` and threshold `x > 0` (with load `≤ 1 / 4` everywhere), requiring **zero** past cutoff
-or stationarity:
-`P_ω(backlog X t > x) ≤ (1/x) E[X t - X (t - x)] + ∑' k, 32 * V_k / ((2^k + 2)^2 * x^2)`. -/
-theorem switchedCox_backlog_gt_dyadic_le {Ω : Type*} [MeasurableSpace Ω] {μΩ : Measure Ω}
+/-- The length ratio for successive intervals is one plus this slack.
+With load cap ρ, the mean work over the longer interval is at most
+(1 - slack) times the shorter length. -/
+def shellSlack (ρ : ℝ) : ℝ := (1 - ρ) / (1 + ρ)
+
+theorem shellSlack_pos {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1) : 0 < shellSlack ρ :=
+  div_pos (sub_pos.mpr hρ.2) (add_pos zero_lt_one hρ.1)
+
+private theorem shell_mean {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1) :
+    ρ * (1 + shellSlack ρ) = 1 - shellSlack ρ := by
+  unfold shellSlack
+  field_simp [(add_pos zero_lt_one hρ.1).ne']
+  ring
+
+/-- Bound the probability of backlog above x by recent work and a sum of
+variance terms over geometric intervals. The ratio depends on spare capacity.
+The estimate uses the full past and permits regime switches within intervals. -/
+theorem switchedCox_backlog_gt_geometric_le {Ω : Type*} [MeasurableSpace Ω] {μΩ : Measure Ω}
     [IsProbabilityMeasure μΩ] {sw : Time → ℝ} (hsw0 : sw 0 = 0) (hswm : Monotone sw)
     {lamSw : ℝ} (hlam : 0 ≤ lamSw)
     {rate₁ rate₂ : ℤ → Time → ℝ} {mean₁ mean₂ : ℤ → ℝ} {M₁ M₂ : ℤ → ℝ}
@@ -286,7 +299,8 @@ theorem switchedCox_backlog_gt_dyadic_le {Ω : Type*} [MeasurableSpace Ω] {μΩ
       if k.1 = 0 then cell₁ ω k.2 else cell₂ ω k.2) μΩ)
     (hlaw₁ : ∀ m, HasLaw (fun ω => cell₁ ω m) (cellsLaw 1 unitExp) μΩ)
     (hlaw₂ : ∀ m, HasLaw (fun ω => cell₂ ω m) (cellsLaw 1 unitExp) μΩ)
-    (hload4 : ∀ m u, mean₁ m * rate₁ m u + mean₂ m * rate₂ m u ≤ 1 / 4)
+    {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1)
+    (hload : ∀ m u, mean₁ m * rate₁ m u + mean₂ m * rate₂ m u ≤ ρ)
     {t x : ℝ} (hx : 0 < x) :
     let X : Ω → Time → ℝ := fun ω =>
       switchedCox sw lamSw rate₁ rate₂ mean₁ mean₂
@@ -302,11 +316,16 @@ theorem switchedCox_backlog_gt_dyadic_le {Ω : Type*} [MeasurableSpace Ω] {μΩ
             - regimeCumIntensity sw lamSw rate₁ m a)
          + 2 * mean₂ m ^ 2 * (regimeCumIntensity sw lamSw rate₂ m b
             - regimeCumIntensity sw lamSw rate₂ m a))
+    let d := shellSlack ρ
+    let r := 1 + d
     μΩ {ω | x < backlog (X ω) t}
       ≤ ENNReal.ofReal (Iload (t - x) t / x)
-        + ∑' k : ℕ, ENNReal.ofReal (Ivar (t - 2 ^ (k + 1) * x) t
-            / (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2) := by
-  intro X Iload Ivar
+        + ∑' k : ℕ, ENNReal.ofReal (Ivar (t - r ^ (k + 1) * x) t
+            / ((d * r^k + 1) * x) ^ 2) := by
+  intro X Iload Ivar d r
+  have hd : 0 < d := shellSlack_pos hρ
+  have hr : 0 < r := add_pos zero_lt_one hd
+  have hr1 : 1 < r := lt_add_of_pos_right _ hd
   let raw : Ω → Time → ℝ := fun ω =>
     switchedCoxRaw sw lamSw rate₁ rate₂ mean₁ mean₂
       (fun m => pausedPath (cell₁ ω m)) (fun m => pausedPath (cell₂ ω m))
@@ -319,10 +338,10 @@ theorem switchedCox_backlog_gt_dyadic_le {Ω : Type*} [MeasurableSpace Ω] {μΩ
     · rw [show X ω = raw ω from switchedCox_eq_raw ht (hraw_mono ω)]
     · have h0 : X ω = fun _ => 0 := by unfold X switchedCox; exact ite_eq_right fun h => ht h.1
       rw [h0, sub_self]; exact sub_nonneg.mpr (hraw_mono ω hab)
-  -- Decompose `{x < backlog X t}` into `[t - x, t]` and dyadic shells `[t - 2^{k+1} x, t - 2^k x]`
+  -- Decompose `{x < backlog X t}` into `[t - x, t]` and geometric intervals of lengths indexed by r^k
   have hcov : {ω | x < backlog (X ω) t}
       ⊆ {ω | x < raw ω t - raw ω (t - x)}
-        ∪ ⋃ k : ℕ, {ω | ((2 : ℝ) ^ k + 1) * x < raw ω t - raw ω (t - 2 ^ (k + 1) * x)} := by
+        ∪ ⋃ k : ℕ, {ω | (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)} := by
     intro ω hgt
     have hX_tame : Tame (X ω) := switchedCox_tame ..
     have hX_mono : Monotone (X ω) := switchedCox_monotone ..
@@ -342,30 +361,13 @@ theorem switchedCox_backlog_gt_dyadic_le {Ω : Type*} [MeasurableSpace Ω] {μΩ
       linarith
     · right
       have hdx : x < t - s := by linarith
-      have hexk : ∃ k : ℕ, (2 : ℝ) ^ k * x ≤ t - s ∧ t - s < (2 : ℝ) ^ (k + 1) * x := by
-        have hq : 1 ≤ (t - s) / x := (one_le_div hx).mpr hdx.le
-        obtain ⟨k, hk⟩ := exists_nat_gt ((t - s) / x)
-        have hmem : ∃ m : ℕ, (t - s) / x < (2 : ℝ) ^ m := by
-          refine ⟨k, hk.trans ?_⟩
-          exact_mod_cast Nat.lt_two_pow_self (n := k)
-        let m := Nat.find hmem
-        have hm_gt : (t - s) / x < (2 : ℝ) ^ m := Nat.find_spec hmem
-        have hm_pos : 0 < m := by
-          by_contra hm0; push Not at hm0
-          have hm_eq : m = 0 := by omega
-          rw [hm_eq, pow_zero] at hm_gt; linarith
-        refine ⟨m - 1, ?_, ?_⟩
-        · have hle : (2 : ℝ) ^ (m - 1) ≤ (t - s) / x := by
-            by_contra hlt; push Not at hlt
-            exact Nat.find_min hmem (by omega) hlt
-          exact (le_div_iff₀ hx).mp hle
-        · have heq : m - 1 + 1 = m := by omega
-          rw [heq]; exact (div_lt_iff₀ hx).mp hm_gt
-      obtain ⟨k, hklo, hkhi⟩ := hexk
+      obtain ⟨k, hlow, hhigh⟩ := exists_nat_pow_near ((one_le_div hx).mpr hdx.le) hr1
+      have hklo := (le_div_iff₀ hx).mp hlow
+      have hkhi := (div_lt_iff₀ hx).mp hhigh
       rw [Set.mem_iUnion]; refine ⟨k, ?_⟩
-      show ((2 : ℝ) ^ k + 1) * x < raw ω t - raw ω (t - 2 ^ (k + 1) * x)
-      have h1 : t - 2 ^ (k + 1) * x ≤ s := by linarith
-      have h2 : raw ω (t - 2 ^ (k + 1) * x) ≤ raw ω s := hraw_mono ω h1
+      show (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)
+      have h1 : t - r ^ (k + 1) * x ≤ s := by linarith
+      have h2 : raw ω (t - r ^ (k + 1) * x) ≤ raw ω s := hraw_mono ω h1
       have h3 : X ω t - X ω s ≤ raw ω t - raw ω s := hX_le ω s t hst
       linarith
   have h10 : (1 : Fin 2) ≠ 0 := by decide
@@ -477,16 +479,15 @@ theorem switchedCox_backlog_gt_dyadic_le {Ω : Type*} [MeasurableSpace Ω] {μΩ
     exact hmul
   -- Dyadic shell Chebyshev bound for each `k : ℕ`
   have hshell_bd : ∀ k : ℕ,
-      μΩ {ω | ((2 : ℝ) ^ k + 1) * x < raw ω t - raw ω (t - 2 ^ (k + 1) * x)}
-        ≤ ENNReal.ofReal (Ivar (t - 2 ^ (k + 1) * x) t
-            / (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2) := fun k => by
-    set s := t - (2 : ℝ) ^ (k + 1) * x
+      μΩ {ω | (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)}
+        ≤ ENNReal.ofReal (Ivar (t - r ^ (k + 1) * x) t
+            / ((d * r^k + 1) * x) ^ 2) := fun k => by
+    set s := t - r ^ (k + 1) * x
     have hst_le : s ≤ t := by
-      have : (0 : ℝ) < (2 : ℝ) ^ (k + 1) * x := by positivity
+      have : (0 : ℝ) < r ^ (k + 1) * x := by positivity
       linarith
     have hst := hraw_stats hst_le
-    -- Mean is at most `(1/4) * (t - s) = (2^k / 2) * x`
-    have hmean_le : Iload s t ≤ (1 / 4 : ℝ) * (t - s) := by
+    have hmean_le : Iload s t ≤ ρ * (t - s) := by
       set S := Finset.Icc (regimeIdx sw lamSw s) (regimeIdx sw lamSw t)
       have hterm : ∀ m ∈ S,
           mean₁ m * (regimeCumIntensity sw lamSw rate₁ m t - regimeCumIntensity sw lamSw rate₁ m s)
@@ -520,16 +521,19 @@ theorem switchedCox_backlog_gt_dyadic_le {Ω : Type*} [MeasurableSpace Ω] {μΩ
       have hmem : regimeIdx sw lamSw u ∈ S :=
         Finset.mem_Icc.mpr ⟨regimeIdx_mono hswm hlam hu.1, regimeIdx_mono hswm hlam hu.2⟩
       rw [Finset.sum_ite_eq S (regimeIdx sw lamSw u), ite_eq_left hmem]
-      exact hload4 _ u
-    have hmean_bd : ∫ ω, (raw ω t - raw ω s) ∂μΩ ≤ ((2 : ℝ) ^ k / 2) * x := by
+      exact hload _ u
+    have hmean_bd : ∫ ω, (raw ω t - raw ω s) ∂μΩ ≤ ((1 - d) * r^k) * x := by
       rw [hst.2.1]; refine hmean_le.trans_eq ?_
-      dsimp only [s]; rw [pow_succ]; ring
-    have hdev_pos : 0 < ((2 : ℝ) ^ k / 2 + 1) * x := by positivity
-    have hsub : {ω | ((2 : ℝ) ^ k + 1) * x < raw ω t - raw ω s}
-        ⊆ {ω | ((2 : ℝ) ^ k / 2 + 1) * x
+      have hρr : ρ * r = 1 - d := shell_mean hρ
+      dsimp only [s]
+      rw [pow_succ, ← hρr]
+      ring
+    have hdev_pos : 0 < (d * r^k + 1) * x := by positivity
+    have hsub : {ω | (r^k + 1) * x < raw ω t - raw ω s}
+        ⊆ {ω | (d * r^k + 1) * x
             ≤ |(raw ω t - raw ω s) - ∫ ω', (raw ω' t - raw ω' s) ∂μΩ|} := fun ω hω => by
-      have hlt : ((2 : ℝ) ^ k + 1) * x < raw ω t - raw ω s := hω
-      have h1 : ((2 : ℝ) ^ k / 2 + 1) * x
+      have hlt : (r^k + 1) * x < raw ω t - raw ω s := hω
+      have h1 : (d * r^k + 1) * x
           ≤ (raw ω t - raw ω s) - ∫ ω', (raw ω' t - raw ω' s) ∂μΩ := by linarith
       exact h1.trans (le_abs_self _)
     have hcheb := meas_ge_le_variance_div_sq hst.1 hdev_pos
@@ -537,14 +541,14 @@ theorem switchedCox_backlog_gt_dyadic_le {Ω : Type*} [MeasurableSpace Ω] {μΩ
     exact (measure_mono hsub).trans hcheb
   calc μΩ {ω | x < backlog (X ω) t}
       ≤ μΩ {ω | x < raw ω t - raw ω (t - x)}
-        + μΩ (⋃ k : ℕ, {ω | ((2 : ℝ) ^ k + 1) * x < raw ω t - raw ω (t - 2 ^ (k + 1) * x)}) :=
+        + μΩ (⋃ k : ℕ, {ω | (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)}) :=
         (measure_mono hcov).trans (measure_union_le _ _)
     _ ≤ ENNReal.ofReal (Iload (t - x) t / x)
-        + ∑' k : ℕ, μΩ {ω | ((2 : ℝ) ^ k + 1) * x < raw ω t - raw ω (t - 2 ^ (k + 1) * x)} :=
+        + ∑' k : ℕ, μΩ {ω | (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)} :=
         add_le_add hrec_bd (measure_iUnion_le _)
     _ ≤ ENNReal.ofReal (Iload (t - x) t / x)
-        + ∑' k : ℕ, ENNReal.ofReal (Ivar (t - 2 ^ (k + 1) * x) t
-            / (((2 : ℝ) ^ k / 2 + 1) * x) ^ 2) :=
+        + ∑' k : ℕ, ENNReal.ofReal (Ivar (t - r ^ (k + 1) * x) t
+            / ((d * r^k + 1) * x) ^ 2) :=
         add_le_add le_rfl (tsum_le_tsum hshell_bd)
 
 end GenericSwitchedCoxFullPrior
@@ -995,63 +999,46 @@ theorem switchedCox_unified_inc_and_jump_le
           active_cap_le hsw_eq hlam_eq hsw_m hsw_rc hlam_m
             hEr hR_m hR_ind hR_int
 
-/-- Elementary dyadic series bound `∑' k : ℕ, 2 ^ (k + 1) / (2 ^ k / 2 + 1) ^ 2 ≤ 43 / 9`. -/
-theorem tsum_dyadic_chebyshev_le :
-    ∑' k : ℕ, ENNReal.ofReal ((2 : ℝ) ^ (k + 1) / ((2 : ℝ) ^ k / 2 + 1) ^ 2)
-      ≤ ENNReal.ofReal (43 / 9) := by
-  let a : ℕ → ℝ := fun k => (2 : ℝ) ^ (k + 1) / ((2 : ℝ) ^ k / 2 + 1) ^ 2
-  have ha_nn : ∀ k, 0 ≤ a k := fun k => by dsimp only [a]; positivity
-  have hterm : ∀ k : ℕ, 3 ≤ k → a k ≤ 8 * (1 / 2 : ℝ) ^ k := fun k _ => by
-    dsimp only [a]
-    have h2pos : (0 : ℝ) < (2 : ℝ) ^ k := by positivity
-    have hden_ge : ((2 : ℝ) ^ k / 2) ^ 2 ≤ ((2 : ℝ) ^ k / 2 + 1) ^ 2 := by nlinarith
-    have hdiv : (2 : ℝ) ^ (k + 1) / ((2 : ℝ) ^ k / 2 + 1) ^ 2
-        ≤ (2 : ℝ) ^ (k + 1) / ((2 : ℝ) ^ k / 2) ^ 2 :=
-      div_le_div_of_nonneg_left (by positivity) (by positivity) hden_ge
-    refine hdiv.trans_eq ?_
-    rw [pow_succ, one_div, inv_pow]
-    field_simp [h2pos.ne']; ring
-  have hgeom : ∀ m : ℕ, ∑ j ∈ Finset.range m, (1 / 2 : ℝ) ^ j ≤ 2 := fun m => by
-    rw [geom_sum_eq (by norm_num : (1 / 2 : ℝ) ≠ 1) m]
-    have hnn : (0 : ℝ) ≤ (1 / 2 : ℝ) ^ m := by positivity
-    rw [show ((1 / 2 : ℝ) ^ m - 1) / (1 / 2 - 1) = 2 - 2 * (1 / 2 : ℝ) ^ m by ring]
-    linarith
-  have hfin : ∀ N : ℕ, ∑ k ∈ Finset.range N, a k ≤ 43 / 9 := fun N => by
-    rcases le_total N 3 with hle | hge
-    · have hsub : Finset.range N ⊆ Finset.range 3 := Finset.range_mono hle
-      have h3 : ∑ k ∈ Finset.range 3, a k = 25 / 9 := by
-        rw [Finset.sum_range_succ, Finset.sum_range_succ, Finset.sum_range_succ,
-          Finset.sum_range_zero]; dsimp only [a]; norm_num
-      have hle' : ∑ k ∈ Finset.range N, a k ≤ ∑ k ∈ Finset.range 3, a k :=
-        Finset.sum_le_sum_of_subset_of_nonneg hsub fun k _ _ => ha_nn k
-      exact hle'.trans (h3.le.trans (by norm_num))
-    · have hsp : Finset.range N = Finset.range 3 ∪ Finset.Ico 3 N := by
-        ext k; simp only [Finset.mem_range, Finset.mem_union, Finset.mem_Ico]; omega
-      have hdisj : Disjoint (Finset.range 3) (Finset.Ico 3 N) := by
-        rw [Finset.disjoint_left]; intro k hk1 hk2
-        simp only [Finset.mem_range] at hk1; simp only [Finset.mem_Ico] at hk2; omega
-      rw [hsp, Finset.sum_union hdisj]
-      have h3 : ∑ k ∈ Finset.range 3, a k = 25 / 9 := by
-        rw [Finset.sum_range_succ, Finset.sum_range_succ, Finset.sum_range_succ,
-          Finset.sum_range_zero]; dsimp only [a]; norm_num
-      have htail : ∑ k ∈ Finset.Ico 3 N, a k ≤ 2 := by
-        have hbij : ∑ k ∈ Finset.Ico 3 N, a k = ∑ j ∈ Finset.range (N - 3), a (j + 3) := by
-          refine Finset.sum_nbij' (fun k => k - 3) (fun j => j + 3) ?_ ?_ ?_ ?_ ?_
-          · intro k hk; simp only [Finset.mem_Ico] at hk; simp only [Finset.mem_range]; omega
-          · intro j hj; simp only [Finset.mem_range] at hj; simp only [Finset.mem_Ico]; omega
-          · intro k hk; simp only [Finset.mem_Ico] at hk; omega
-          · intro j _; omega
-          · intro k hk; simp only [Finset.mem_Ico] at hk; congr 1; omega
-        rw [hbij]
-        calc ∑ j ∈ Finset.range (N - 3), a (j + 3)
-            ≤ ∑ j ∈ Finset.range (N - 3), (1 / 2 : ℝ) ^ j := Finset.sum_le_sum fun j _ =>
-                (hterm (j + 3) (by omega)).trans_eq (by rw [pow_add]; ring)
-          _ ≤ 2 := hgeom (N - 3)
+/-- Telescoping majorant for the variance terms. For r = 1 + d the
+successive denominators differ by d² r^k, and the ratio is at most r. -/
+theorem tsum_geometric_chebyshev_le {d : ℝ} (hd : 0 < d) :
+    let r := 1 + d
+    ∑' k : ℕ, ENNReal.ofReal (r ^ (k + 1) / (d * r^k + 1)^2)
+      ≤ ENNReal.ofReal (r / d^2) := by
+  intro r
+  have hr : 0 < r := add_pos zero_lt_one hd
+  let F := fun k : ℕ => r^2 / (d^2 * (d * r^k + 1))
+  have step (k : ℕ) : r ^ (k + 1) / (d * r^k + 1)^2 ≤ F k - F (k + 1) := by
+    have ha : 0 < d * r^k + 1 := by positivity
+    have hb : 0 < d * r^(k+1) + 1 := by positivity
+    have hratio : d * r^(k+1) + 1 ≤ r * (d * r^k + 1) := by
+      rw [pow_succ]
+      unfold r
       linarith
+    calc
+      _ = r^2 * r^k / ((d * r^k + 1) * (r * (d * r^k + 1))) := by
+        rw [pow_succ]
+        field_simp
+      _ ≤ r^2 * r^k / ((d * r^k + 1) * (d * r^(k+1) + 1)) :=
+        div_le_div_of_nonneg_left (by positivity) (by positivity)
+          (mul_le_mul_of_nonneg_left hratio ha.le)
+      _ = F k - F (k + 1) := by
+        unfold F
+        field_simp
+        rw [pow_succ]
+        unfold r
+        ring
   rw [ENNReal.tsum_eq_iSup_nat]
-  refine iSup_le fun N => ?_
-  rw [← ENNReal.ofReal_sum_of_nonneg fun k _ => ha_nn k]
-  exact ENNReal.ofReal_le_ofReal (hfin N)
+  refine iSup_le fun n => ?_
+  rw [← ENNReal.ofReal_sum_of_nonneg fun k _ => by positivity]
+  refine ENNReal.ofReal_le_ofReal ((Finset.sum_le_sum fun k _ => step k).trans ?_)
+  rw [Finset.sum_range_sub']
+  have hn : 0 ≤ F n := by unfold F; positivity
+  refine (sub_le_self _ hn).trans_eq ?_
+  unfold F
+  rw [pow_zero, mul_one, add_comm d]
+  change r ^ 2 / (d^2 * r) = _
+  field_simp
 
 end FullPriorCoxAndLoss
 
