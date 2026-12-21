@@ -5,9 +5,7 @@ public import Unisono.Spec.CrossingCount
 public import Unisono.Spec.MeasurableTime
 public import Unisono.Spec.Models.UnifiedWorld
 public import Unisono.Spec.Processes.MeasurableDelay
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
+public import Unisono.Spec.Models.UnifiedWorldLaws
 
 /-!
 # Core non-gauge Bayes lower bounds and anti-vacuity on `UnifiedWorld`
@@ -18,8 +16,7 @@ Establishes foundational anti-vacuity, baseline, and non-gauge Bayes lower bound
 1. **Output counts and silence.** For any supported population the silent
    policy is admissible and has finite cost. With at least one speaker its
    cost lies between `c.missed * dep.rate * exp (±maxClockLogRate)`.
-   This does not show that a controller beats silence. The separate network
-   outage and pause bounds still use the historical law.
+   This does not show that a controller beats silence.
 2. **Irreducible receiver hardware xrun floor (`unified_rxXrun_lower_bound`):**
    - Pathwise trigger (`unified_outAt_le_asked_of_cbJitter`, `unified_plays_none_of_cbJitter`)
      and a floor `unifiedRxXrunFloor dep c` for any supported population. It is strictly
@@ -59,31 +56,6 @@ variable {H : Type} {R : ℕ}
 /-! ## 0. Shared measurability, product-space splitting, and elementary probability laws -/
 
 section Helpers
-
-private theorem measurable_pausedPath_pi : Measurable pausedPath :=
-  measurable_pi_iff.mpr measurable_pausedPath
-
-private theorem measurable_pausedPath_uncurry :
-    Measurable fun p : Cells × Time => pausedPath p.1 p.2 := by
-  have h : (fun p : Cells × Time => pausedPath p.1 p.2)
-      = (fun q : (Time → ℝ) × ℝ => valueAfter q.1 q.2) ∘
-          fun p : Cells × Time => (pausedPath p.1, p.2) := by
-    funext ⟨ω, t⟩
-    exact (valueAfter_eq (pausedPath_rightContinuous ω t)).symm
-  rw [h]
-  exact measurable_valueAfter.comp
-    ((measurable_pausedPath_pi.comp measurable_fst).prodMk measurable_snd)
-
-private theorem measurable_stationaryPath_uncurry :
-    Measurable fun p : (ℝ≥0 → ℝ) × Time => stationaryPath 1 1 p.1 p.2 := by
-  have h : (fun p : (ℝ≥0 → ℝ) × Time => stationaryPath 1 1 p.1 p.2)
-      = (fun q : (Time → ℝ) × ℝ => valueAfter q.1 q.2) ∘
-          fun p : (ℝ≥0 → ℝ) × Time => (stationaryPath 1 1 p.1, p.2) := by
-    funext ⟨y, t⟩
-    exact (valueAfter_eq (continuous_stationaryPath 1 1 y).continuousAt.continuousWithinAt).symm
-  rw [h]
-  exact measurable_valueAfter.comp
-    (((measurable_stationaryPath 1 1).comp measurable_fst).prodMk measurable_snd)
 
 private theorem measurable_riemannSum_var {α : Type*} [MeasurableSpace α]
     {g : α → ℝ → ℝ} (hg : Measurable (Function.uncurry g))
@@ -128,7 +100,7 @@ private theorem measurable_scaledBand_uncurry {α : Type*} [MeasurableSpace α]
       Real.tanh (stationaryPath 1 1 (Z p.1) (u / τ p.1))) := by
     have hst : Measurable fun q : (α × Time) × ℝ =>
         stationaryPath 1 1 (Z q.1.1) (q.2 / τ q.1.1) :=
-      measurable_stationaryPath_uncurry.comp (f := fun q : (α × Time) × ℝ =>
+      (measurable_stationaryPath_uncurry 1 1).comp (f := fun q : (α × Time) × ℝ =>
         (Z q.1.1, q.2 / τ q.1.1))
         ((hZ.comp (measurable_fst.comp measurable_fst)).prodMk
           (measurable_snd.div (hτ.comp (measurable_fst.comp measurable_fst))))
@@ -465,33 +437,6 @@ private theorem sum_liminf_le {ι : Type*} (s : Finset ι) (u : ι → ℕ → �
         (iInf₂_le m ((le_max_right _ _).trans hm)))
 
 /-! ### Elementary `unitExp`, `gaussianReal`, and `pauseLaw` tail bounds -/
-
-private theorem unitExp_Iic_zero : unitExp (Set.Iic 0) = 0 := by
-  unfold unitExp expMeasure gammaMeasure
-  rw [withDensity_apply _ measurableSet_Iic]
-  have h := lintegral_exponentialPDF_eq_antiDeriv zero_lt_one 0
-  simp only [le_refl, ↓reduceIte, mul_zero, neg_zero, Real.exp_zero, sub_self,
-    ENNReal.ofReal_zero] at h
-  exact h
-
-private theorem unitExp_ae_nonneg : ∀ᵐ x ∂unitExp, 0 ≤ x := by
-  have hpos : ∀ᵐ x ∂unitExp, 0 < x := by
-    rw [ae_iff]; simpa [Set.Iic] using unitExp_Iic_zero
-  exact hpos.mono fun _ hx => hx.le
-
-private theorem unitExp_Ioi {a : ℝ} (ha : 0 ≤ a) :
-    unitExp (Set.Ioi a) = ENNReal.ofReal (Real.exp (-a)) := by
-  have hcompl : Set.Ioi a = (Set.Iic a)ᶜ := by ext x; simp
-  rw [hcompl, prob_compl_eq_one_sub measurableSet_Iic]
-  have hIic : unitExp (Set.Iic a) = ENNReal.ofReal (1 - Real.exp (-a)) := by
-    unfold unitExp expMeasure gammaMeasure
-    rw [withDensity_apply _ measurableSet_Iic]
-    have h := lintegral_exponentialPDF_eq_antiDeriv zero_lt_one a
-    simp only [ha, ↓reduceIte, one_mul] at h
-    exact h
-  rw [hIic, ← ENNReal.ofReal_one,
-    ← ENNReal.ofReal_sub 1 (sub_nonneg.mpr (Real.exp_le_one_iff.mpr (by linarith)))]
-  congr 1; ring
 
 private theorem unitExp_Ici_ge {a : ℝ} (ha : 0 ≤ a) :
     ENNReal.ofReal (Real.exp (-a)) ≤ unitExp (Set.Ici a) :=
@@ -2555,6 +2500,9 @@ end ReceiverXruns
 
 /-! ## 3. Causal remote-delivery outage/pause frontier on `UnifiedWorld` -/
 
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [support : TimingSupport pop]
+
 section RemoteDelivery
 
 /-! ### 3a. Pathwise causal delivery trade-offs (no `WithinStep` required) -/
@@ -2887,11 +2835,21 @@ whenever every step in the window is a `GoodStep` with `WithinStep u` (`u < 1`).
 def remWinSize (u : ℝ) : ℕ :=
   if u < 1 then ⌈1 / (1 - u)⌉₊ + 1 else 1
 
+omit support pop in
 theorem remWinSize_pos (u : ℝ) : 0 < remWinSize u := by
   unfold remWinSize; split_ifs <;> omega
 
-/-- Fixed causal outage latency threshold `L = 1/10 s` used in `unifiedRemoteDeliveryFloor`. -/
-def remoteLatencyThreshold : ℝ := 1 / 10
+/-- Use the phase-one duration at a neutral network score and the
+lower edge of the one-standard-deviation event in the proof. For an
+exponential duration of this scale, this choice maximizes the product
+of latency and the probability of exceeding that latency. It affects
+only the proof, never the policy or the simulated process. -/
+def remoteLatencyThreshold : ℝ :=
+  PathSample.logNorm (Real.log pop.outage.first) pop.outage.logSd (-1)
+
+omit support in
+theorem remoteLatencyThreshold_pos : 0 < remoteLatencyThreshold :=
+  PathSample.logNorm_pos _ _ _
 
 /-- Pathwise per-window cost conversion constant `α > 0` (when `0 < c.missed`, `0 < c.latency`,
 `u < 1`) trading off missed-sample cost on bad-step windows against frame-latency cost on
@@ -2900,25 +2858,27 @@ def remoteUnitCost (dep : Deployment H R) (c : Weights) (u : ℝ) : ℝ :=
   min ((c.missed : ℝ) / (2 * (2 + 1 / (1 - u))))
       ((c.latency : ℝ) * remoteLatencyThreshold * Real.exp (-maxClockLogRate) / dep.rate)
 
+omit support in
 theorem remoteUnitCost_nonneg (dep : Deployment H R) (c : Weights) {u : ℝ} (hu : u < 1) :
     0 ≤ remoteUnitCost dep c u := by
-  unfold remoteUnitCost remoteLatencyThreshold
+  unfold remoteUnitCost
   have h1u : 0 < 1 - u := sub_pos.mpr hu
   refine le_min (div_nonneg (NNReal.coe_nonneg _) (by positivity))
-    (div_nonneg (mul_nonneg (mul_nonneg (NNReal.coe_nonneg _) (by norm_num))
+    (div_nonneg (mul_nonneg (mul_nonneg (NNReal.coe_nonneg _) remoteLatencyThreshold_pos.le)
       (Real.exp_pos _).le) dep.rate_pos.le)
 
+omit support in
 theorem remoteUnitCost_pos (dep : Deployment H R) {c : Weights} {u : ℝ}
     (hm : 0 < c.missed) (hl : 0 < c.latency) (hu : u < 1) :
     0 < remoteUnitCost dep c u := by
-  unfold remoteUnitCost remoteLatencyThreshold
+  unfold remoteUnitCost
   have h1u : 0 < 1 - u := sub_pos.mpr hu
   have hmR : (0 : ℝ) < (c.missed : ℝ) := by exact_mod_cast hm
   have hlR : (0 : ℝ) < (c.latency : ℝ) := by exact_mod_cast hl
   refine lt_min (div_pos hmR (by positivity))
-    (div_pos (mul_pos (mul_pos hlR (by norm_num)) (Real.exp_pos _)) dep.rate_pos)
+    (div_pos (mul_pos (mul_pos hlR remoteLatencyThreshold_pos) (Real.exp_pos _)) dep.rate_pos)
 
-/-- Causal window lookback margin `L₀ = 1/10 + exp(κ) / dep.rate`. -/
+/-- Causal window lookback margin `L₀ = remoteLatencyThreshold + exp(κ) / dep.rate`. -/
 def remoteLookback (dep : Deployment H R) : ℝ :=
   remoteLatencyThreshold + Real.exp maxClockLogRate / dep.rate
 
@@ -2926,13 +2886,16 @@ def remoteLookback (dep : Deployment H R) : ℝ :=
 def remoteBlockDur (dep : Deployment H R) (u : ℝ) : ℝ :=
   remoteLookback dep + Real.exp maxClockLogRate * (remWinSize u : ℝ) / dep.rate
 
+omit support in
 theorem remoteBlockDur_pos (dep : Deployment H R) (u : ℝ) : 0 < remoteBlockDur dep u := by
-  unfold remoteBlockDur remoteLookback remoteLatencyThreshold
+  unfold remoteBlockDur remoteLookback
+  have h0 := remoteLatencyThreshold_pos
   have h1 : 0 < Real.exp maxClockLogRate / dep.rate := div_pos (Real.exp_pos _) dep.rate_pos
   have h2 : 0 < Real.exp maxClockLogRate * (remWinSize u : ℝ) / dep.rate :=
     div_pos (mul_pos (Real.exp_pos _) (by exact_mod_cast remWinSize_pos u)) dep.rate_pos
   linarith
 
+omit pop in
 private theorem maxPlayed_nonneg (plays : ℕ → Option ℝ) (K : ℕ) : 0 ≤ maxPlayed plays K := by
   induction K with
   | zero => simp [maxPlayed]
@@ -2941,6 +2904,7 @@ private theorem maxPlayed_nonneg (plays : ℕ → Option ℝ) (K : ℕ) : 0 ≤ 
     | none => rw [maxPlayed_succ_none h]; exact ih
     | some x => rw [maxPlayed_succ_some h]; exact le_max_of_le_right ih
 
+omit pop in
 private theorem maxPlayed_step_of_goodStep {plays : ℕ → Option ℝ} {s : ℝ}
     (hslow : ∀ k x y, plays k = some x → plays (k + 1) = some y → x < y → y < x + 2 → x + s ≤ y)
     {k : ℕ} (hgk : GoodStep plays k) :
@@ -3085,7 +3049,7 @@ private theorem exists_newGround_frame_in_good_window [DecidableEq H] (dep : Dep
     rw [hl]
     exact ENNReal.ofReal_le_ofReal hge_l
   · have hlb_pos : 0 < remoteLatencyThreshold + Real.exp maxClockLogRate / dep.rate := by
-      unfold remoteLatencyThreshold
+      have h0 := remoteLatencyThreshold_pos
       have := div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos
       linarith
     have hout_le : ((unifiedWorld dep p).speaker r).out (k + 1)
@@ -3301,7 +3265,7 @@ theorem pathwise_blocked_windows_le_cost [DecidableEq H] (dep : Deployment H R)
         _ = (c.latency : ℝ≥0∞) * (ENNReal.ofReal remoteLatencyThreshold
               * ENNReal.ofReal (Real.exp (-maxClockLogRate) / dep.rate)) := by
             rw [mul_div_assoc, mul_assoc, ENNReal.ofReal_mul (NNReal.coe_nonneg _),
-              ENNReal.ofReal_mul (by unfold remoteLatencyThreshold; norm_num),
+              ENNReal.ofReal_mul remoteLatencyThreshold_pos.le,
               ENNReal.ofReal_coe_nnreal]
         _ ≤ (c.latency : ℝ≥0∞)
               * ((unifiedWorld dep p).latencyAt (τ.plays (unifiedWorld dep p) lookahead) r (fn m hm)
@@ -3343,7 +3307,7 @@ theorem pathwise_blocked_windows_le_cost [DecidableEq H] (dep : Deployment H R)
       _ = _ := by ring
   exact (ENNReal.add_le_add_iff_left ENNReal.ofReal_ne_top).mp hsum
 
-/-! ### 3c. Moments, measurability, and almost-sure tameness of `outRaw` -/
+/-! ### 3c. Moments, measurability, and almost-sure tameness of `outageRaw` -/
 
 /-- Phase-1 instantaneous outage arrival intensity on link `(i, j)` in regime `m`. -/
 def outageRate₁ (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) : ℝ :=
@@ -3357,13 +3321,8 @@ def outageRate₂ (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) : ℝ :=
   let μ := w * PathSample.outageMean₁ θ i j m + (1 - w) * PathSample.outageMean₂ θ i j m
   (1 - w) * PathSample.linkBlockLoad θ i j m t 1 / μ
 
+omit support in
 /-- Raw (untamed) regime-switched GP-modulated burst-outage work path on link `(i, j)`. -/
-def outRaw (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : Time → ℝ :=
-  switchedCoxRaw (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
-    (outageRate₁ θ i j) (outageRate₂ θ i j)
-    (PathSample.outageMean₁ θ i j) (PathSample.outageMean₂ θ i j)
-    (fun m => ω (.outageCells i j 0 m)) (fun m => ω (.outageCells i j 1 m))
-
 private theorem outageDenom_pos (θ : HyperPaths H R) (i j : H) (m : ℤ) :
     0 < PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
         + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m := by
@@ -3375,23 +3334,7 @@ private theorem outageDenom_pos (θ : HyperPaths H R) (i j : H) (m : ℤ) :
 
 private theorem linkBlockLoad_nonneg (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) :
     0 ≤ PathSample.linkBlockLoad θ i j m t k :=
-  mul_nonneg (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]) (softmaxLoad_pos _ _).le
-
-private theorem linkBlockLoad_le_quarter (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time)
-    (k : Fin 2) : PathSample.linkBlockLoad θ i j m t k ≤ 1 / 4 := by
-  unfold PathSample.linkBlockLoad
-  have h := softmaxLoad_lt_one
-    (fun l : Fin 2 =>
-      if l = 0 then
-        (-6 + (7 / 5) * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 0 m))
-          + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m))
-              * Real.tanh (PathSample.linkGP θ i j 0 t)
-      else
-        (-7 + 2 * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 2 m))
-          + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m))
-              * Real.tanh (PathSample.linkGP θ i j 1 t)) k
-  prior_values
-  linarith
+  (linkBlockLoad_mem θ i j m t k).1.le
 
 private theorem outageRate₁_nonneg (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) :
     0 ≤ outageRate₁ θ i j m t :=
@@ -3405,87 +3348,39 @@ private theorem outageRate₂_nonneg (θ : HyperPaths H R) (i j : H) (m : ℤ) (
 
 private theorem outageRate₁_le (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) :
     outageRate₁ θ i j m t
-      ≤ 1 / (4 * (PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
-          + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m)) := by
-  unfold outageRate₁
-  set μ := PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
-    + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m
-  have hden : 0 < μ := outageDenom_pos θ i j m
-  have hw1 : PathSample.outageWeight θ i j m ≤ 1 := (sigmoid_lt_one _).le
-  have hbl := linkBlockLoad_le_quarter θ i j m t 1
-  have hnum : PathSample.outageWeight θ i j m * PathSample.linkBlockLoad θ i j m t 1 ≤ 1 / 4 := by
-    calc PathSample.outageWeight θ i j m * PathSample.linkBlockLoad θ i j m t 1
-        ≤ 1 * (1 / 4) := mul_le_mul hw1 hbl (linkBlockLoad_nonneg θ i j m t 1) zero_le_one
-      _ = 1 / 4 := one_mul _
-  rw [div_le_iff₀ hden]
-  calc PathSample.outageWeight θ i j m * PathSample.linkBlockLoad θ i j m t 1
-      ≤ 1 / 4 := hnum
-    _ = 1 / (4 * μ) * μ := by field_simp [hden.ne']
+      ≤ pop.linkLoadCap / (PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
+          + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m) := by
+  have h := linkBlockLoad_mem θ i j m t 1
+  have hw : PathSample.outageWeight θ i j m ≤ 1 := (sigmoid_lt_one _).le
+  exact div_le_div_of_nonneg_right ((mul_le_of_le_one_left h.1.le hw).trans h.2.le)
+    (outageDenom_pos θ i j m).le
+
+omit support in
+private theorem continuous_outageRate₁ (θ : HyperSpace H R) (i j : H) (m : ℤ) :
+    Continuous (outageRate₁ (extractHyper θ) i j m) :=
+  (continuous_const.mul (continuous_linkBlockLoad i j θ m 1)).div_const _
 
 private theorem outageRate₂_le (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) :
     outageRate₂ θ i j m t
-      ≤ 1 / (4 * (PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
-          + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m)) := by
-  unfold outageRate₂
-  set μ := PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
-    + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m
-  have hden : 0 < μ := outageDenom_pos θ i j m
-  have hw0 : 0 ≤ PathSample.outageWeight θ i j m := (sigmoid_pos _).le
-  have hbl := linkBlockLoad_le_quarter θ i j m t 1
-  have hnum : (1 - PathSample.outageWeight θ i j m) * PathSample.linkBlockLoad θ i j m t 1
-      ≤ 1 / 4 := by
-    calc (1 - PathSample.outageWeight θ i j m) * PathSample.linkBlockLoad θ i j m t 1
-        ≤ 1 * (1 / 4) := mul_le_mul (by linarith) hbl (linkBlockLoad_nonneg θ i j m t 1) zero_le_one
-      _ = 1 / 4 := one_mul _
-  rw [div_le_iff₀ hden]
-  calc (1 - PathSample.outageWeight θ i j m) * PathSample.linkBlockLoad θ i j m t 1
-      ≤ 1 / 4 := hnum
-    _ = 1 / (4 * μ) * μ := by field_simp [hden.ne']
+      ≤ pop.linkLoadCap / (PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
+          + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m) := by
+  have h := linkBlockLoad_mem θ i j m t 1
+  have hw : (1 - PathSample.outageWeight θ i j m) ≤ 1 := sub_le_self _ (sigmoid_pos _).le
+  exact div_le_div_of_nonneg_right ((mul_le_of_le_one_left h.1.le hw).trans h.2.le)
+    (outageDenom_pos θ i j m).le
 
-private theorem continuous_linkGP_of_reg {θ : HyperPaths H R} {ω : DynPaths H R}
-    (hreg : PathsRegular θ ω) (i j : H) (idx : Fin 7) :
-    Continuous (PathSample.linkGP θ i j idx) :=
-  (hreg.linkMod_cont i j idx).comp (continuous_id.div_const _)
-
-private theorem continuous_linkBlockLoad_of_reg {θ : HyperPaths H R} {ω : DynPaths H R}
-    (hreg : PathsRegular θ ω) (i j : H) (m : ℤ) (k : Fin 2) :
-    Continuous fun t => PathSample.linkBlockLoad θ i j m t k := by
-  unfold PathSample.linkBlockLoad softmaxLoad
-  have ha : ∀ l : Fin 2, Continuous fun t =>
-      if l = 0 then
-        (-6 + (7 / 5) * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 0 m))
-          + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m))
-              * Real.tanh (PathSample.linkGP θ i j 0 t)
-      else
-        (-7 + 2 * PathSample.xiPairNet θ i j + (2 / 5) * θ (.linkRegimeParam i j 2 m))
-          + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m))
-              * Real.tanh (PathSample.linkGP θ i j 1 t) := fun l => by
-    split_ifs
-    · exact continuous_const.add (continuous_const.mul
-        (Streaming.continuous_tanh.comp (continuous_linkGP_of_reg hreg i j 0)))
-    · exact continuous_const.add (continuous_const.mul
-        (Streaming.continuous_tanh.comp (continuous_linkGP_of_reg hreg i j 1)))
-  refine continuous_const.mul ((Real.continuous_exp.comp (ha k)).div ?_ ?_)
-  · simp_rw [Fin.sum_univ_two]
-    exact continuous_const.add
-      ((Real.continuous_exp.comp (ha 0)).add (Real.continuous_exp.comp (ha 1)))
-  · intro t; exact (softmaxLoad_denom_pos _).ne'
-
-private theorem continuous_outageRate₁ {θ : HyperPaths H R} {ω : DynPaths H R}
-    (hreg : PathsRegular θ ω) (i j : H) (m : ℤ) : Continuous (outageRate₁ θ i j m) :=
-  (continuous_const.mul (continuous_linkBlockLoad_of_reg hreg i j m 1)).div_const _
-
-private theorem continuous_outageRate₂ {θ : HyperPaths H R} {ω : DynPaths H R}
-    (hreg : PathsRegular θ ω) (i j : H) (m : ℤ) : Continuous (outageRate₂ θ i j m) :=
-  (continuous_const.mul (continuous_linkBlockLoad_of_reg hreg i j m 1)).div_const _
+omit support in
+private theorem continuous_outageRate₂ (θ : HyperSpace H R) (i j : H) (m : ℤ) :
+    Continuous (outageRate₂ (extractHyper θ) i j m) :=
+  (continuous_const.mul (continuous_linkBlockLoad i j θ m 1)).div_const _
 
 private theorem outageRaw_monotone (p : UnifiedSpace H R) (i j : H) :
-    Monotone (outRaw (extractHyper p.1) (extractDyn p.2) i j) := by
+    Monotone (outageRaw (extractHyper p.1) (extractDyn p.2) i j) := by
   have hreg := extractRegular p.1 p.2
   exact switchedCoxRaw_monotone (hreg.swLink_zero i j) (hreg.swLink_mono i j)
     (PathSample.logNorm_pos _ _ _).le
-    (fun m => continuous_outageRate₁ hreg i j m)
-    (fun m => continuous_outageRate₂ hreg i j m)
+    (fun m => continuous_outageRate₁ p.1 i j m)
+    (fun m => continuous_outageRate₂ p.1 i j m)
     (outageRate₁_nonneg _ i j) (outageRate₂_nonneg _ i j)
     (outageRate₁_le _ i j) (outageRate₂_le _ i j)
     (fun m => (PathSample.logNorm_pos _ _ _).le)
@@ -3494,13 +3389,14 @@ private theorem outageRaw_monotone (p : UnifiedSpace H R) (i j : H) :
     (fun m => hreg.outage_mono i j 0 m) (fun m => hreg.outage_mono i j 1 m)
 
 private theorem outage_eq_outageRaw_of_tame (p : UnifiedSpace H R) (i j : H)
-    (ht : Tame (outRaw (extractHyper p.1) (extractDyn p.2) i j)) :
+    (ht : Tame (outageRaw (extractHyper p.1) (extractDyn p.2) i j)) :
     PathSample.outage (extractHyper p.1) (extractDyn p.2) i j
-      = outRaw (extractHyper p.1) (extractDyn p.2) i j :=
+      = outageRaw (extractHyper p.1) (extractDyn p.2) i j :=
   switchedCox_eq_raw ht (outageRaw_monotone p i j)
 
-/-! #### Measurability of `regimeCumIntensity` and `outRaw` -/
+/-! #### Measurability of `regimeCumIntensity` and `outageRaw` -/
 
+omit pop in
 private theorem measurable_intervalIntegral_nonneg {α : Type*} [MeasurableSpace α]
     {f : α × ℝ → ℝ} (hf : Measurable f) (hnn : ∀ a u, 0 ≤ f (a, u)) :
     Measurable fun q : α × ℝ => ∫ u in (0 : ℝ)..q.2, f (q.1, u) := by
@@ -3557,6 +3453,7 @@ private theorem measurable_intervalIntegral_nonneg {α : Type*} [MeasurableSpace
   rw [heq]
   exact Measurable.ite (measurableSet_le measurable_const measurable_snd) hpos hneg
 
+omit support in
 private theorem measurable_linkRegime_uncurry (i j : H) :
     Measurable fun q : UnifiedSpace H R × Time =>
       PathSample.linkRegime (extractHyper q.1.1) i j q.2 := by
@@ -3574,120 +3471,42 @@ private theorem measurable_linkRegime_uncurry (i j : H) :
         (measurable_fst.comp measurable_fst)).prodMk (hrate.mul measurable_snd))
   exact Int.measurable_floor.comp hsw
 
-private theorem measurable_linkGP_uncurry (i j : H) (idx : Fin 7) :
-    Measurable fun q : UnifiedSpace H R × Time =>
-      PathSample.linkGP (extractHyper q.1.1) i j idx q.2 := by
-  have hτ : Measurable fun q : UnifiedSpace H R × Time =>
-      PathSample.logNorm (Real.log 120) (3 / 5) (q.1.1 (.linkModTimeG i j idx)) := by
-    unfold PathSample.logNorm
-    exact Real.continuous_exp.measurable.comp (measurable_const.add
-      (measurable_const.mul ((measurable_pi_apply (HyperCoord.linkModTimeG i j idx)).comp
-        (measurable_fst.comp measurable_fst))))
-  exact measurable_stationaryPath_uncurry.comp
-    (((measurable_pi_apply (HyperCoord.linkModGP i j idx)).comp
-      (measurable_fst.comp measurable_fst)).prodMk (measurable_snd.div hτ))
-
+omit support in
 private theorem measurable_xiPairNet (i j : H) :
     Measurable fun p : UnifiedSpace H R => PathSample.xiPairNet (extractHyper p.1) i j := by
   show Measurable fun p : UnifiedSpace H R =>
-    max ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet i))
-      ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet j))
-  have hg : Measurable fun p : UnifiedSpace H R => (4 / 5 : ℝ) * p.1 .xiGlobalNet :=
+    max (pop.sharedNetwork * p.1 .xiGlobalNet + pop.privateNetwork * p.1 (.xiHostNet i))
+      (pop.sharedNetwork * p.1 .xiGlobalNet + pop.privateNetwork * p.1 (.xiHostNet j))
+  have hg : Measurable fun p : UnifiedSpace H R => pop.sharedNetwork * p.1 .xiGlobalNet :=
     measurable_const.mul ((measurable_pi_apply HyperCoord.xiGlobalNet).comp measurable_fst)
   exact (hg.add (measurable_const.mul
       ((measurable_pi_apply (HyperCoord.xiHostNet i)).comp measurable_fst))).max
     (hg.add (measurable_const.mul
       ((measurable_pi_apply (HyperCoord.xiHostNet j)).comp measurable_fst)))
 
+omit support in
 private theorem measurable_outageRate₁_uncurry (i j : H) (m : ℤ) :
     Measurable fun q : UnifiedSpace H R × Time =>
       outageRate₁ (extractHyper q.1.1) i j m q.2 := by
-  have hwn : Measurable fun q : UnifiedSpace H R × Time =>
+  have hn : Measurable fun q : UnifiedSpace H R × Time =>
       PathSample.xiPairNet (extractHyper q.1.1) i j :=
     (measurable_xiPairNet i j).comp measurable_fst
-  have hp : ∀ k : Fin 30, Measurable fun q : UnifiedSpace H R × Time =>
-      q.1.1 (.linkRegimeParam i j k m) := fun k =>
+  have hm (k) : Measurable fun q : UnifiedSpace H R × Time =>
+      q.1.1 (.linkRegimeParam i j k m) :=
     (measurable_pi_apply (HyperCoord.linkRegimeParam i j k m)).comp
       (measurable_fst.comp measurable_fst)
   have hw : Measurable fun q : UnifiedSpace H R × Time =>
       PathSample.outageWeight (extractHyper q.1.1) i j m :=
-    measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul hwn)).add
-      (measurable_const.mul (hp 9)))
-  have hd1 : Measurable fun q : UnifiedSpace H R × Time =>
-      PathSample.outageMean₁ (extractHyper q.1.1) i j m :=
-    Real.continuous_exp.measurable.comp ((measurable_const.add (measurable_const.mul hwn)).add
-      (measurable_const.mul (hp 7)))
-  have hd2 : Measurable fun q : UnifiedSpace H R × Time =>
-      PathSample.outageMean₂ (extractHyper q.1.1) i j m :=
-    Real.continuous_exp.measurable.comp ((measurable_const.add (measurable_const.mul hwn)).add
-      (measurable_const.mul (hp 8)))
-  have hload : Measurable fun q : UnifiedSpace H R × Time =>
-      PathSample.linkBlockLoad (extractHyper q.1.1) i j m q.2 1 := by
-    have ha0 : Measurable fun q : UnifiedSpace H R × Time =>
-        (-6 + (7 / 5) * PathSample.xiPairNet (extractHyper q.1.1) i j
-            + (2 / 5) * q.1.1 (.linkRegimeParam i j 0 m))
-          + sigmoid ((1 / 2) * q.1.1 (.linkRegimeParam i j 1 m))
-              * Real.tanh (PathSample.linkGP (extractHyper q.1.1) i j 0 q.2) :=
-      ((measurable_const.add (measurable_const.mul hwn)).add (measurable_const.mul (hp 0))).add
-        ((measurable_sigmoid.comp (measurable_const.mul (hp 1))).mul
-          (Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 0)))
-    have ha1 : Measurable fun q : UnifiedSpace H R × Time =>
-        (-7 + 2 * PathSample.xiPairNet (extractHyper q.1.1) i j
-            + (2 / 5) * q.1.1 (.linkRegimeParam i j 2 m))
-          + sigmoid ((1 / 2) * q.1.1 (.linkRegimeParam i j 3 m))
-              * Real.tanh (PathSample.linkGP (extractHyper q.1.1) i j 1 q.2) :=
-      ((measurable_const.add (measurable_const.mul hwn)).add (measurable_const.mul (hp 2))).add
-        ((measurable_sigmoid.comp (measurable_const.mul (hp 3))).mul
-          (Streaming.continuous_tanh.measurable.comp (measurable_linkGP_uncurry i j 1)))
-    have hsm : (fun q : UnifiedSpace H R × Time =>
-          PathSample.linkBlockLoad (extractHyper q.1.1) i j m q.2 1)
-        = fun q => (1 / 4) * (Real.exp (
-            (-7 + 2 * PathSample.xiPairNet (extractHyper q.1.1) i j
-                + (2 / 5) * q.1.1 (.linkRegimeParam i j 2 m))
-              + sigmoid ((1 / 2) * q.1.1 (.linkRegimeParam i j 3 m))
-                  * Real.tanh (PathSample.linkGP (extractHyper q.1.1) i j 1 q.2))
-          / (1 + (Real.exp (
-              (-6 + (7 / 5) * PathSample.xiPairNet (extractHyper q.1.1) i j
-                  + (2 / 5) * q.1.1 (.linkRegimeParam i j 0 m))
-                + sigmoid ((1 / 2) * q.1.1 (.linkRegimeParam i j 1 m))
-                    * Real.tanh (PathSample.linkGP (extractHyper q.1.1) i j 0 q.2))
-            + Real.exp (
-              (-7 + 2 * PathSample.xiPairNet (extractHyper q.1.1) i j
-                  + (2 / 5) * q.1.1 (.linkRegimeParam i j 2 m))
-                + sigmoid ((1 / 2) * q.1.1 (.linkRegimeParam i j 3 m))
-                    * Real.tanh (PathSample.linkGP (extractHyper q.1.1) i j 1 q.2))))) := by
-      funext q
-      unfold PathSample.linkBlockLoad softmaxLoad
-      simp +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, Fin.sum_univ_two, extractHyper, extractHyperCoord]
-    rw [hsm]
-    exact measurable_const.mul ((Real.continuous_exp.measurable.comp ha1).div
-      (measurable_const.add ((Real.continuous_exp.measurable.comp ha0).add
-        (Real.continuous_exp.measurable.comp ha1))))
-  exact (hw.mul hload).div ((hw.mul hd1).add ((measurable_const.sub hw).mul hd2))
-
-private theorem measurable_outageRate₂_uncurry (i j : H) (m : ℤ) :
-    Measurable fun q : UnifiedSpace H R × Time =>
-      outageRate₂ (extractHyper q.1.1) i j m q.2 := by
-  have hwn : Measurable fun q : UnifiedSpace H R × Time =>
-      PathSample.xiPairNet (extractHyper q.1.1) i j :=
-    (measurable_xiPairNet i j).comp measurable_fst
-  have hp9 : Measurable fun q : UnifiedSpace H R × Time => q.1.1 (.linkRegimeParam i j 9 m) :=
-    (measurable_pi_apply (HyperCoord.linkRegimeParam i j 9 m)).comp
-      (measurable_fst.comp measurable_fst)
-  have hw : Measurable fun q : UnifiedSpace H R × Time =>
-      PathSample.outageWeight (extractHyper q.1.1) i j m :=
-    measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul hwn)).add
-      (measurable_const.mul hp9))
-  have heq : (fun q : UnifiedSpace H R × Time => outageRate₂ (extractHyper q.1.1) i j m q.2)
-      = fun q => (1 - PathSample.outageWeight (extractHyper q.1.1) i j m)
-          / PathSample.outageWeight (extractHyper q.1.1) i j m
-          * outageRate₁ (extractHyper q.1.1) i j m q.2 := by
-    funext q
-    unfold outageRate₁ outageRate₂
-    have hw0 : PathSample.outageWeight (extractHyper q.1.1) i j m ≠ 0 := (sigmoid_pos _).ne'
-    field_simp [hw0]
-  rw [heq]
-  exact ((measurable_const.sub hw).div hw).mul (measurable_outageRate₁_uncurry i j m)
+    measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul hn)).add
+      (measurable_const.mul (hm LinkDraw.outageMix)))
+  have hd (a : ℝ) (k) : Measurable fun q : UnifiedSpace H R × Time =>
+      PathSample.logNorm (a + pop.outage.slope * PathSample.xiPairNet (extractHyper q.1.1) i j)
+        pop.outage.logSd (q.1.1 (.linkRegimeParam i j k m)) :=
+    ((measurable_const.add (measurable_const.mul hn)).add (measurable_const.mul (hm k))).exp
+  exact (hw.mul ((measurable_linkBlockLoad i j m 1).comp
+    ((measurable_fst.comp measurable_fst).prodMk measurable_snd))).div
+      ((hw.mul (hd (Real.log pop.outage.first) LinkDraw.outageFirst)).add
+        ((measurable_const.sub hw).mul (hd (Real.log pop.outage.second) LinkDraw.outageSecond)))
 
 private theorem measurable_outageCumIntensity₁_uncurry (i j : H) (m : ℤ) :
     Measurable fun q : UnifiedSpace H R × Time =>
@@ -3704,97 +3523,7 @@ private theorem measurable_outageCumIntensity₁_uncurry (i j : H) (m : ℤ) :
     dsimp only [F]; split_ifs; exact outageRate₁_nonneg _ i j m u; exact le_rfl
   exact measurable_intervalIntegral_nonneg hFm hFnn
 
-private theorem measurable_outageCumIntensity₂_uncurry (i j : H) (m : ℤ) :
-    Measurable fun q : UnifiedSpace H R × Time =>
-      regimeCumIntensity (extractHyper q.1.1 (.swLinkCells i j))
-        (PathSample.linkSwRate (extractHyper q.1.1) i j)
-        (outageRate₂ (extractHyper q.1.1) i j) m q.2 := by
-  let F : UnifiedSpace H R × Time → ℝ := fun q =>
-    if PathSample.linkRegime (extractHyper q.1.1) i j q.2 = m
-    then outageRate₂ (extractHyper q.1.1) i j m q.2 else 0
-  have hFm : Measurable F :=
-    Measurable.ite ((measurable_linkRegime_uncurry i j) (measurableSet_singleton m))
-      (measurable_outageRate₂_uncurry i j m) measurable_const
-  have hFnn : ∀ p u, 0 ≤ F (p, u) := fun p u => by
-    dsimp only [F]; split_ifs; exact outageRate₂_nonneg _ i j m u; exact le_rfl
-  exact measurable_intervalIntegral_nonneg hFm hFnn
-
-private theorem extractDyn_outageCells_eq (ω : DynSpace H R) (i j : H) (ph : Fin 2) (m : ℤ) :
-    extractDyn ω (.outageCells i j ph m) = pausedPath (ω (.outageCells i j ph m)) := rfl
-
-private theorem measurable_outageRaw_term (i j : H) (m : ℤ) (t : Time) :
-    Measurable fun p : UnifiedSpace H R =>
-      PathSample.outageMean₁ (extractHyper p.1) i j m
-          * extractDyn p.2 (.outageCells i j 0 m)
-              (regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
-                (PathSample.linkSwRate (extractHyper p.1) i j)
-                (outageRate₁ (extractHyper p.1) i j) m t)
-        + PathSample.outageMean₂ (extractHyper p.1) i j m
-          * extractDyn p.2 (.outageCells i j 1 m)
-              (regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
-                (PathSample.linkSwRate (extractHyper p.1) i j)
-                (outageRate₂ (extractHyper p.1) i j) m t) := by
-  have hwn : Measurable fun p : UnifiedSpace H R =>
-      PathSample.xiPairNet (extractHyper p.1) i j :=
-    measurable_xiPairNet (H := H) (R := R) i j
-  have hd1 : Measurable fun p : UnifiedSpace H R =>
-      PathSample.outageMean₁ (extractHyper p.1) i j m := by
-    have heq : (fun p : UnifiedSpace H R => PathSample.outageMean₁ (extractHyper p.1) i j m)
-        = fun p => Real.exp ((Real.log (30 / 1000)
-            + (2 / 5) * PathSample.xiPairNet (extractHyper p.1) i j)
-            + (2 / 5) * p.1 (.linkRegimeParam i j 7 m)) := funext fun _ => rfl
-    rw [heq]
-    exact Real.continuous_exp.measurable.comp
-      ((measurable_const.add (measurable_const.mul hwn)).add
-        (measurable_const.mul ((measurable_pi_apply (HyperCoord.linkRegimeParam i j 7 m)).comp
-          measurable_fst)))
-  have hd2 : Measurable fun p : UnifiedSpace H R =>
-      PathSample.outageMean₂ (extractHyper p.1) i j m := by
-    have heq : (fun p : UnifiedSpace H R => PathSample.outageMean₂ (extractHyper p.1) i j m)
-        = fun p => Real.exp ((Real.log (220 / 1000)
-            + (2 / 5) * PathSample.xiPairNet (extractHyper p.1) i j)
-            + (2 / 5) * p.1 (.linkRegimeParam i j 8 m)) := funext fun _ => rfl
-    rw [heq]
-    exact Real.continuous_exp.measurable.comp
-      ((measurable_const.add (measurable_const.mul hwn)).add
-        (measurable_const.mul ((measurable_pi_apply (HyperCoord.linkRegimeParam i j 8 m)).comp
-          measurable_fst)))
-  have hI1 := (measurable_outageCumIntensity₁_uncurry (H := H) (R := R) i j m).comp
-    (measurable_id.prodMk (measurable_const : Measurable fun _ : UnifiedSpace H R => t))
-  have hI2 := (measurable_outageCumIntensity₂_uncurry (H := H) (R := R) i j m).comp
-    (measurable_id.prodMk (measurable_const : Measurable fun _ : UnifiedSpace H R => t))
-  simp_rw [extractDyn_outageCells_eq]
-  have hp1 := measurable_pausedPath_uncurry.comp
-    (((measurable_pi_apply (DynCoord.outageCells (R := R) i j 0 m)).comp measurable_snd).prodMk hI1)
-  have hp2 := measurable_pausedPath_uncurry.comp
-    (((measurable_pi_apply (DynCoord.outageCells (R := R) i j 1 m)).comp measurable_snd).prodMk hI2)
-  exact (hd1.mul hp1).add (hd2.mul hp2)
-
-private theorem outageRaw_eq_sum_idx (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (t : Time) :
-    outRaw θ ω i j t
-      = ∑ m ∈ Finset.Icc (min 0 (PathSample.linkRegime θ i j t))
-          (max 0 (PathSample.linkRegime θ i j t)),
-          (PathSample.outageMean₁ θ i j m
-              * ω (.outageCells i j 0 m)
-                  (regimeCumIntensity (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
-                    (outageRate₁ θ i j) m t)
-            + PathSample.outageMean₂ θ i j m
-              * ω (.outageCells i j 1 m)
-                  (regimeCumIntensity (θ (.swLinkCells i j)) (PathSample.linkSwRate θ i j)
-                    (outageRate₂ θ i j) m t)) := rfl
-
-private theorem measurable_of_int_indexed {α : Type*} [MeasurableSpace α]
-    {idx : α → ℤ} (hidx : Measurable idx)
-    {g : ℤ → α → ℝ} (hg : ∀ k, Measurable (g k)) :
-    Measurable fun a => g (idx a) a := by
-  have hg_prod : Measurable fun q : ℤ × α => g q.1 q.2 := by
-    intro s hs
-    have hpre : (fun q : ℤ × α => g q.1 q.2) ⁻¹' s = ⋃ k : ℤ, ({k} : Set ℤ) ×ˢ (g k ⁻¹' s) := by
-      ext ⟨k, a⟩; simp
-    rw [hpre]
-    exact MeasurableSet.iUnion fun k => (measurableSet_singleton k).prod (hg k hs)
-  exact hg_prod.comp (hidx.prodMk measurable_id)
-
+omit support in
 private theorem measurable_linkRegime_comp (i j : H) {t : UnifiedSpace H R → Time}
     (ht : Measurable t) :
     Measurable fun p : UnifiedSpace H R => PathSample.linkRegime (extractHyper p.1) i j (t p) := by
@@ -3808,1242 +3537,115 @@ private theorem measurable_linkRegime_comp (i j : H) {t : UnifiedSpace H R → T
     (((measurable_pi_apply (HyperCoord.swLinkCells i j)).comp measurable_fst).prodMk
       (hrate.mul ht)))
 
-private theorem measurable_outageRaw_at (i j : H) (t : Time) :
-    Measurable fun p : UnifiedSpace H R => outRaw (extractHyper p.1) (extractDyn p.2) i j t := by
-  have hidx : Measurable fun p : UnifiedSpace H R =>
-      PathSample.linkRegime (extractHyper p.1) i j t :=
-    measurable_linkRegime_comp i j measurable_const
-  have heq : (fun p : UnifiedSpace H R => outRaw (extractHyper p.1) (extractDyn p.2) i j t)
-      = fun p => ∑ m ∈ Finset.Icc (min 0 (PathSample.linkRegime (extractHyper p.1) i j t))
-          (max 0 (PathSample.linkRegime (extractHyper p.1) i j t)),
-          (PathSample.outageMean₁ (extractHyper p.1) i j m
-              * extractDyn p.2 (.outageCells i j 0 m)
-                  (regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
-                    (PathSample.linkSwRate (extractHyper p.1) i j)
-                    (outageRate₁ (extractHyper p.1) i j) m t)
-            + PathSample.outageMean₂ (extractHyper p.1) i j m
-              * extractDyn p.2 (.outageCells i j 1 m)
-                  (regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
-                    (PathSample.linkSwRate (extractHyper p.1) i j)
-                    (outageRate₂ (extractHyper p.1) i j) m t)) :=
-    funext fun p => outageRaw_eq_sum_idx (extractHyper p.1) (extractDyn p.2) i j t
-  rw [heq]
-  exact measurable_of_int_indexed hidx fun k =>
-    Finset.measurable_sum (Finset.Icc (min 0 k) (max 0 k)) fun m _ =>
-      measurable_outageRaw_term i j m t
-
-private theorem measurableSet_tame_outageRaw (i j : H) :
-    MeasurableSet {p : UnifiedSpace H R |
-      Tame (outRaw (extractHyper p.1) (extractDyn p.2) i j)} := by
-  have heq : {p : UnifiedSpace H R |
-        Tame (outRaw (extractHyper p.1) (extractDyn p.2) i j)}
-      = ⋃ B : ℕ, ⋂ n : ℕ, {p : UnifiedSpace H R |
-          outRaw (extractHyper p.1) (extractDyn p.2) i j 0
-            - outRaw (extractHyper p.1) (extractDyn p.2) i j (-(n : ℝ)) - (n : ℝ)
-            ≤ (B : ℝ)} := by
-    ext p; simp [Tame]
-  rw [heq]
-  exact MeasurableSet.iUnion fun B => MeasurableSet.iInter fun n =>
-    measurableSet_le
-      (((measurable_outageRaw_at i j 0).sub (measurable_outageRaw_at i j (-(n : ℝ)))).sub
-        measurable_const) measurable_const
-
-/-! #### Exact moments of `unitExp` and `pauseLaw c unitExp` -/
-
-private theorem unitExp_lintegral_pow (p : ℕ) :
-    ∫⁻ x, ENNReal.ofReal ((max 0 x) ^ p) ∂unitExp = ENNReal.ofReal (p.factorial : ℝ) := by
-  unfold unitExp expMeasure gammaMeasure
-  have hm1 : AEMeasurable (gammaPDF 1 1) volume :=
-    ((measurable_gammaPDFReal 1 1).ennreal_ofReal : Measurable (gammaPDF 1 1)).aemeasurable
-  have hm2 : AEMeasurable (fun x : ℝ => ENNReal.ofReal ((max 0 x) ^ p)) volume :=
-    (ENNReal.measurable_ofReal.comp ((measurable_const.max measurable_id).pow_const p)).aemeasurable
-  rw [lintegral_withDensity_eq_lintegral_mul₀ hm1 hm2]
-  have hpt : ∀ x : ℝ, gammaPDF 1 1 x * ENNReal.ofReal ((max 0 x) ^ p)
-      = ENNReal.ofReal (p.factorial : ℝ) * gammaPDF ((p : ℝ) + 1) 1 x := by
-    intro x
-    by_cases hx : 0 ≤ x
-    · rw [gammaPDF_of_nonneg hx, gammaPDF_of_nonneg hx,
-        ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
-      congr 1
-      rw [max_eq_right hx, Real.Gamma_nat_eq_factorial p]
-      simp only [Real.one_rpow, Real.Gamma_one, div_one, sub_self, Real.rpow_zero, one_mul,
-        add_sub_cancel_right, Real.rpow_natCast]
-      have hfac : (p.factorial : ℝ) ≠ 0 := Nat.cast_ne_zero.mpr (Nat.factorial_ne_zero p)
-      field_simp [hfac]
-    · have hlt : x < 0 := not_le.mp hx
-      rw [gammaPDF_of_neg hlt, gammaPDF_of_neg hlt, zero_mul, mul_zero]
-  simp only [Pi.mul_apply, hpt]
-  have hm3 : Measurable (gammaPDF ((p : ℝ) + 1) 1) :=
-    (measurable_gammaPDFReal _ _).ennreal_ofReal
-  rw [lintegral_const_mul _ hm3, lintegral_gammaPDF_eq_one (by positivity) zero_lt_one, mul_one]
-
-private theorem sumLaw_isProbabilityMeasure (F : Measure ℝ) [IsProbabilityMeasure F] (n : ℕ) :
-    IsProbabilityMeasure (sumLaw F n) := by
-  induction n with
-  | zero => exact inferInstanceAs (IsProbabilityMeasure (Measure.dirac (0 : ℝ)))
-  | succ n ih =>
-    have : IsProbabilityMeasure (sumLaw F n) := ih
-    have hadd : Measurable fun p : ℝ × ℝ => p.1 + p.2 := measurable_fst.add measurable_snd
-    refine ⟨?_⟩
-    change (((sumLaw F n).prod F).map fun p : ℝ × ℝ => p.1 + p.2) Set.univ = 1
-    rw [Measure.map_apply hadd MeasurableSet.univ, Set.preimage_univ, measure_univ]
-
-private theorem pauseLaw_isProbabilityMeasure (c : ℝ≥0) (F : Measure ℝ) [IsProbabilityMeasure F] :
-    IsProbabilityMeasure (pauseLaw c F) := by
-  refine ⟨?_⟩
-  unfold pauseLaw
-  rw [Measure.sum_apply _ MeasurableSet.univ]
-  have hterm : ∀ n : ℕ, (poissonMeasure c {n} • sumLaw F n) Set.univ
-      = ENNReal.ofReal (Real.exp (-c) * (c : ℝ) ^ n / (n.factorial : ℝ)) := by
-    intro n
-    have : IsProbabilityMeasure (sumLaw F n) := sumLaw_isProbabilityMeasure F n
-    rw [smul_apply, smul_eq_mul, measure_univ, mul_one, poissonMeasure_singleton]
-  simp_rw [hterm]
-  rw [← ENNReal.ofReal_tsum_of_nonneg (fun n => by positivity)
-      (hasSum_one_poissonMeasure c).summable,
-    (hasSum_one_poissonMeasure c).tsum_eq, ENNReal.ofReal_one]
-
-private theorem sumLaw_unitExp_ae_nonneg (n : ℕ) : ∀ᵐ x ∂sumLaw unitExp n, 0 ≤ x := by
-  induction n with
-  | zero => simp [sumLaw]
-  | succ n ih =>
-    have : IsProbabilityMeasure (sumLaw unitExp n) := sumLaw_isProbabilityMeasure unitExp n
-    have hadd : Measurable fun p : ℝ × ℝ => p.1 + p.2 := measurable_fst.add measurable_snd
-    change ∀ᵐ x ∂((sumLaw unitExp n).prod unitExp).map (fun p : ℝ × ℝ => p.1 + p.2), 0 ≤ x
-    rw [ae_map_iff hadd.aemeasurable (measurableSet_Ici : MeasurableSet {x : ℝ | 0 ≤ x})]
-    have hprod : ∀ᵐ p : ℝ × ℝ ∂(sumLaw unitExp n).prod unitExp, 0 ≤ p.1 ∧ 0 ≤ p.2 :=
-      (Measure.ae_prod_iff_ae_ae (p := fun p : ℝ × ℝ => 0 ≤ p.1 ∧ 0 ≤ p.2)
-        ((measurableSet_le measurable_const measurable_fst).inter
-          (measurableSet_le measurable_const measurable_snd))).mpr
-        (ih.mono fun x hx => unitExp_ae_nonneg.mono fun y hy => ⟨hx, hy⟩)
-    exact hprod.mono fun p hp => add_nonneg hp.1 hp.2
-
-private theorem sumLaw_unitExp_lintegral_id (n : ℕ) :
-    ∫⁻ x, ENNReal.ofReal x ∂sumLaw unitExp n = ENNReal.ofReal (n : ℝ) := by
-  induction n with
-  | zero => simp [sumLaw]
-  | succ n ih =>
-    have : IsProbabilityMeasure (sumLaw unitExp n) := sumLaw_isProbabilityMeasure unitExp n
-    have hadd : Measurable fun p : ℝ × ℝ => p.1 + p.2 := measurable_fst.add measurable_snd
-    have h1 : ∫⁻ y, ENNReal.ofReal y ∂unitExp = ENNReal.ofReal 1 := by
-      have hc : (fun y : ℝ => ENNReal.ofReal y) =ᵐ[unitExp]
-          fun y => ENNReal.ofReal ((max 0 y) ^ 1) :=
-        unitExp_ae_nonneg.mono fun y hy => by dsimp only; rw [pow_one, max_eq_right hy]
-      rw [lintegral_congr_ae hc, unitExp_lintegral_pow 1]; simp
-    change ∫⁻ z, ENNReal.ofReal z
-      ∂((sumLaw unitExp n).prod unitExp).map (fun p : ℝ × ℝ => p.1 + p.2) = _
-    rw [lintegral_map ENNReal.measurable_ofReal hadd,
-      lintegral_prod (fun p : ℝ × ℝ => ENNReal.ofReal (p.1 + p.2))
-        (ENNReal.measurable_ofReal.comp hadd).aemeasurable]
-    have hinner : ∀ᵐ x ∂sumLaw unitExp n,
-        ∫⁻ y, ENNReal.ofReal (x + y) ∂unitExp = ENNReal.ofReal x + ENNReal.ofReal 1 := by
-      filter_upwards [sumLaw_unitExp_ae_nonneg n] with x hx
-      have hadd' : (fun y : ℝ => ENNReal.ofReal (x + y))
-          =ᵐ[unitExp] fun y => ENNReal.ofReal x + ENNReal.ofReal y :=
-        unitExp_ae_nonneg.mono fun y hy => ENNReal.ofReal_add hx hy
-      rw [lintegral_congr_ae hadd', lintegral_add_left measurable_const, lintegral_const,
-        measure_univ, mul_one, h1]
-    rw [lintegral_congr_ae hinner, lintegral_add_right _ measurable_const, ih, lintegral_const,
-      measure_univ, mul_one, ← ENNReal.ofReal_add (Nat.cast_nonneg n) zero_le_one]
-    push_cast; rfl
-
-private theorem sumLaw_unitExp_lintegral_sq (n : ℕ) :
-    ∫⁻ x, ENNReal.ofReal (x ^ 2) ∂sumLaw unitExp n
-      = ENNReal.ofReal ((n : ℝ) * ((n : ℝ) + 1)) := by
-  induction n with
-  | zero => simp [sumLaw]
-  | succ n ih =>
-    have : IsProbabilityMeasure (sumLaw unitExp n) := sumLaw_isProbabilityMeasure unitExp n
-    have hadd : Measurable fun p : ℝ × ℝ => p.1 + p.2 := measurable_fst.add measurable_snd
-    have hsq_m : Measurable fun z : ℝ => ENNReal.ofReal (z ^ 2) :=
-      ENNReal.measurable_ofReal.comp (measurable_id.pow_const 2)
-    have h1 : ∫⁻ y, ENNReal.ofReal y ∂unitExp = ENNReal.ofReal 1 := by
-      have hc : (fun y : ℝ => ENNReal.ofReal y) =ᵐ[unitExp]
-          fun y => ENNReal.ofReal ((max 0 y) ^ 1) :=
-        unitExp_ae_nonneg.mono fun y hy => by dsimp only; rw [pow_one, max_eq_right hy]
-      rw [lintegral_congr_ae hc, unitExp_lintegral_pow 1]; simp
-    have h2 : ∫⁻ y, ENNReal.ofReal (y ^ 2) ∂unitExp = ENNReal.ofReal 2 := by
-      have hc : (fun y : ℝ => ENNReal.ofReal (y ^ 2)) =ᵐ[unitExp]
-          fun y => ENNReal.ofReal ((max 0 y) ^ 2) :=
-        unitExp_ae_nonneg.mono fun y hy => by dsimp only; rw [max_eq_right hy]
-      rw [lintegral_congr_ae hc, unitExp_lintegral_pow 2]; norm_num [Nat.factorial]
-    change ∫⁻ z, ENNReal.ofReal (z ^ 2)
-      ∂((sumLaw unitExp n).prod unitExp).map (fun p : ℝ × ℝ => p.1 + p.2) = _
-    rw [lintegral_map hsq_m hadd,
-      lintegral_prod (fun p : ℝ × ℝ => ENNReal.ofReal ((p.1 + p.2) ^ 2))
-        (hsq_m.comp hadd).aemeasurable]
-    have hinner : ∀ᵐ x ∂sumLaw unitExp n,
-        ∫⁻ y, ENNReal.ofReal ((x + y) ^ 2) ∂unitExp
-          = ENNReal.ofReal (x ^ 2) + ENNReal.ofReal 2 * ENNReal.ofReal x + ENNReal.ofReal 2 := by
-      filter_upwards [sumLaw_unitExp_ae_nonneg n] with x hx
-      have hsq : (fun y : ℝ => ENNReal.ofReal ((x + y) ^ 2))
-          =ᵐ[unitExp] fun y => ENNReal.ofReal (x ^ 2)
-            + (ENNReal.ofReal 2 * ENNReal.ofReal x * ENNReal.ofReal y
-              + ENNReal.ofReal (y ^ 2)) := by
-        filter_upwards [unitExp_ae_nonneg] with y hy
-        rw [show (x + y) ^ 2 = x ^ 2 + (2 * x * y + y ^ 2) by ring,
-          ENNReal.ofReal_add (sq_nonneg x) (by positivity),
-          ENNReal.ofReal_add (by positivity) (sq_nonneg y),
-          ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_mul (by norm_num)]
-      have hm_lin :
-          Measurable fun y : ℝ => ENNReal.ofReal 2 * ENNReal.ofReal x * ENNReal.ofReal y :=
-        measurable_const.mul ENNReal.measurable_ofReal
-      rw [lintegral_congr_ae hsq, lintegral_add_left measurable_const,
-        lintegral_add_left hm_lin,
-        lintegral_const, lintegral_const_mul _ ENNReal.measurable_ofReal, measure_univ, mul_one,
-        h1, h2, ENNReal.ofReal_one, mul_one, add_assoc]
-    rw [lintegral_congr_ae hinner, lintegral_add_right _ measurable_const, lintegral_add_left hsq_m,
-      lintegral_const_mul _ ENNReal.measurable_ofReal, ih, sumLaw_unitExp_lintegral_id n,
-      lintegral_const, measure_univ, mul_one,
-      ← ENNReal.ofReal_mul (by norm_num),
-      ← ENNReal.ofReal_add (by positivity) (by positivity),
-      ← ENNReal.ofReal_add (by positivity) (by norm_num)]
-    congr 1; push_cast; ring
-
-private theorem hasSum_mul_succ_poisson (c : ℝ≥0) :
-    HasSum (fun n : ℕ => Real.exp (-c) * (c : ℝ) ^ n / (n.factorial : ℝ)
-      * ((n : ℝ) * ((n : ℝ) + 1))) ((c : ℝ) ^ 2 + 2 * (c : ℝ)) := by
-  refine (hasSum_nat_add_iff' 1).mp ?_
-  have h1 := hasSum_natCast_poisson c
-  have h2 := (hasSum_one_poissonMeasure c).mul_right (2 : ℝ)
-  have h3 := (h1.add h2).mul_left (c : ℝ)
-  convert h3 using 1
-  · funext k; rw [Nat.factorial_succ]; push_cast; field_simp; ring
-  · simp; ring
-
-private theorem pauseLaw_unitExp_ae_nonneg (c : ℝ≥0) : ∀ᵐ x ∂pauseLaw c unitExp, 0 ≤ x := by
-  unfold pauseLaw
-  have hmeas : MeasurableSet {a : ℝ | ¬ 0 ≤ a} :=
-    (measurableSet_le measurable_const measurable_id).compl
-  rw [ae_iff, Measure.sum_apply _ hmeas]
-  refine tsum_eq_zero_iff.mpr fun n => ?_
-  simp only [smul_apply, smul_eq_mul]
-  have h0 : sumLaw unitExp n {a : ℝ | ¬ 0 ≤ a} = 0 := ae_iff.mp (sumLaw_unitExp_ae_nonneg n)
-  rw [h0, mul_zero]
-
-private theorem pauseLaw_unitExp_lintegral_id (c : ℝ≥0) :
-    ∫⁻ x, ENNReal.ofReal x ∂pauseLaw c unitExp = ENNReal.ofReal (c : ℝ) := by
-  unfold pauseLaw
-  rw [lintegral_sum_measure]
-  simp_rw [lintegral_smul_measure, smul_eq_mul, sumLaw_unitExp_lintegral_id]
-  have hterm : ∀ n : ℕ, poissonMeasure c {n} * ENNReal.ofReal (n : ℝ)
-      = ENNReal.ofReal (Real.exp (-c) * (c : ℝ) ^ n / (n.factorial : ℝ) * (n : ℝ)) := fun n => by
-    rw [poissonMeasure_singleton, ← ENNReal.ofReal_mul (by positivity)]
-  simp_rw [hterm]
-  rw [← ENNReal.ofReal_tsum_of_nonneg (fun n => by positivity) (hasSum_natCast_poisson c).summable,
-    (hasSum_natCast_poisson c).tsum_eq]
-
-private theorem pauseLaw_unitExp_lintegral_sq (c : ℝ≥0) :
-    ∫⁻ x, ENNReal.ofReal (x ^ 2) ∂pauseLaw c unitExp
-      = ENNReal.ofReal ((c : ℝ) ^ 2 + 2 * (c : ℝ)) := by
-  unfold pauseLaw
-  rw [lintegral_sum_measure]
-  simp_rw [lintegral_smul_measure, smul_eq_mul, sumLaw_unitExp_lintegral_sq]
-  have hterm : ∀ n : ℕ,
-      poissonMeasure c {n} * ENNReal.ofReal ((n : ℝ) * ((n : ℝ) + 1))
-      = ENNReal.ofReal (Real.exp (-c) * (c : ℝ) ^ n / (n.factorial : ℝ)
-          * ((n : ℝ) * ((n : ℝ) + 1))) := fun n => by
-    rw [poissonMeasure_singleton, ← ENNReal.ofReal_mul (by positivity)]
-  simp_rw [hterm]
-  rw [← ENNReal.ofReal_tsum_of_nonneg (fun n => by positivity)
-      (hasSum_mul_succ_poisson c).summable,
-    (hasSum_mul_succ_poisson c).tsum_eq]
-
-private theorem pauseLaw_unitExp_integrable_id (c : ℝ≥0) :
-    Integrable (fun x : ℝ => x) (pauseLaw c unitExp) := by
-  refine ⟨measurable_id.aestronglyMeasurable, ?_⟩
-  rw [hasFiniteIntegral_iff_ofReal (pauseLaw_unitExp_ae_nonneg c),
-    pauseLaw_unitExp_lintegral_id c]
-  exact ENNReal.ofReal_lt_top
-
-private theorem pauseLaw_unitExp_integrable_sq (c : ℝ≥0) :
-    Integrable (fun x : ℝ => x ^ 2) (pauseLaw c unitExp) := by
-  refine ⟨(measurable_id.pow_const 2).aestronglyMeasurable, ?_⟩
-  rw [hasFiniteIntegral_iff_ofReal (Eventually.of_forall sq_nonneg),
-    pauseLaw_unitExp_lintegral_sq c]
-  exact ENNReal.ofReal_lt_top
-
-private theorem pauseLaw_unitExp_integral_id (c : ℝ≥0) :
-    ∫ x, x ∂pauseLaw c unitExp = (c : ℝ) := by
-  rw [integral_eq_lintegral_of_nonneg_ae (pauseLaw_unitExp_ae_nonneg c)
-      measurable_id.aestronglyMeasurable,
-    pauseLaw_unitExp_lintegral_id c, ENNReal.toReal_ofReal c.coe_nonneg]
-
-private theorem pauseLaw_unitExp_integral_sq (c : ℝ≥0) :
-    ∫ x, x ^ 2 ∂pauseLaw c unitExp = (c : ℝ) ^ 2 + 2 * (c : ℝ) := by
-  rw [integral_eq_lintegral_of_nonneg_ae (Eventually.of_forall sq_nonneg)
-      (measurable_id.pow_const 2).aestronglyMeasurable,
-    pauseLaw_unitExp_lintegral_sq c, ENNReal.toReal_ofReal (by positivity)]
-
-private theorem pauseLaw_unitExp_integral_sq_sub (c : ℝ≥0) :
-    ∫ x, (x - (c : ℝ)) ^ 2 ∂pauseLaw c unitExp = 2 * (c : ℝ) := by
-  have _ : IsProbabilityMeasure (pauseLaw c unitExp) := pauseLaw_isProbabilityMeasure c unitExp
-  have h1 := pauseLaw_unitExp_integrable_id c
-  have h2 := pauseLaw_unitExp_integrable_sq c
-  have hsub : Integrable (fun x : ℝ => x ^ 2 - (2 * (c : ℝ)) * x) (pauseLaw c unitExp) :=
-    h2.sub (h1.const_mul _)
-  have hexp : (fun x : ℝ => (x - (c : ℝ)) ^ 2)
-      = fun x => (x ^ 2 - (2 * (c : ℝ)) * x) + (c : ℝ) ^ 2 := by
-    funext x; ring
-  rw [hexp, integral_add hsub (integrable_const _),
-    integral_sub h2 (h1.const_mul _), integral_const_mul, integral_const,
-    pauseLaw_unitExp_integral_sq, pauseLaw_unitExp_integral_id]
-  simp only [Measure.real, measure_univ, ENNReal.toReal_one, smul_eq_mul, one_mul]
-  ring
-
-private theorem summable_one_div_succ_sq :
-    Summable fun m : ℕ => (1 : ℝ) / (((m : ℝ) + 1) ^ 2) := by
-  have hstep : ∀ k : ℕ, ∑ m ∈ Finset.range (k + 1), (1 : ℝ) / (((m : ℝ) + 1) ^ 2)
-      ≤ 2 - 1 / ((k : ℝ) + 1) := by
-    intro k
-    induction k with
-    | zero => norm_num
-    | succ k ih =>
-      rw [Finset.sum_range_succ]
-      have h1 : (1 : ℝ) / (((k + 1 : ℕ) : ℝ) + 1) ^ 2
-          ≤ 1 / ((k : ℝ) + 1) - 1 / (((k + 1 : ℕ) : ℝ) + 1) := by
-        push_cast
-        have hp1 : 0 < (k : ℝ) + 1 := by positivity
-        have hp2 : 0 < (k : ℝ) + 1 + 1 := by positivity
-        rw [div_sub_div _ _ hp1.ne' hp2.ne', div_le_div_iff₀ (by positivity) (by positivity)]
-        nlinarith
-      linarith
-  refine summable_of_sum_range_le (c := (2 : ℝ)) (fun m => by positivity) fun n => ?_
-  cases n with
-  | zero => norm_num
-  | succ k =>
-    have hpos : (0 : ℝ) ≤ 1 / ((k : ℝ) + 1) := by positivity
-    linarith [hstep k]
-
-/-! #### Variance of finite independent sums on `Measure.infinitePi` and `ae_tame_outageRaw` -/
-
-private theorem integral_sq_sum_indep_infinitePi {ι : Type*} [DecidableEq ι] {α : ι → Type*}
-    [∀ i, MeasurableSpace (α i)] (μ : (i : ι) → Measure (α i)) [∀ i, IsProbabilityMeasure (μ i)]
-    (S : Finset ι) (f : (i : ι) → α i → ℝ)
-    (hf_m : ∀ i ∈ S, Measurable (f i))
-    (hf_sq : ∀ i ∈ S, Integrable (fun x => (f i x) ^ 2) (μ i))
-    (hf_mean : ∀ i ∈ S, ∫ x, f i x ∂(μ i) = 0) :
-    ∫ ω, (∑ i ∈ S, f i (ω i)) ^ 2 ∂(Measure.infinitePi μ)
-      = ∑ i ∈ S, ∫ x, (f i x) ^ 2 ∂(μ i) := by
-  have hlp : ∀ i ∈ S, MemLp (fun ω : (j : ι) → α j => f i (ω i)) 2 (Measure.infinitePi μ) := by
-    intro i hi
-    have hmp := measurePreserving_eval_infinitePi μ i
-    have hsq' : Integrable (fun ω : (j : ι) → α j => (f i (ω i)) ^ 2) (Measure.infinitePi μ) :=
-      hmp.integrable_comp_of_integrable (hf_sq i hi)
-    exact (memLp_two_iff_integrable_sq
-      ((hf_m i hi).comp (measurable_pi_apply i)).aestronglyMeasurable).mpr hsq'
-  induction S using Finset.induction_on with
-  | empty => simp
-  | insert a s ha ih =>
-    have hfa_m := hf_m a (Finset.mem_insert_self a s)
-    have hfa_sq := hf_sq a (Finset.mem_insert_self a s)
-    have hfa_mean := hf_mean a (Finset.mem_insert_self a s)
-    have hU_lp : MemLp (fun ω : (j : ι) → α j => f a (ω a)) 2 (Measure.infinitePi μ) :=
-      hlp a (Finset.mem_insert_self a s)
-    have hV_lp : MemLp (fun ω : (j : ι) → α j => ∑ i ∈ s, f i (ω i)) 2 (Measure.infinitePi μ) := by
-      have := memLp_finsetSum' s fun i hi => hlp i (Finset.mem_insert_of_mem hi)
-      convert this using 1; funext ω; simp [Finset.sum_apply]
-    have hU2_int : Integrable (fun ω : (j : ι) → α j => (f a (ω a)) ^ 2) (Measure.infinitePi μ) :=
-      hU_lp.integrable_sq
-    have hV2_int : Integrable (fun ω : (j : ι) → α j => (∑ i ∈ s, f i (ω i)) ^ 2)
-        (Measure.infinitePi μ) := hV_lp.integrable_sq
-    have hUV_int : Integrable (fun ω : (j : ι) → α j =>
-        f a (ω a) * ∑ i ∈ s, f i (ω i)) (Measure.infinitePi μ) := hU_lp.integrable_mul hV_lp
-    have hcross : ∫ ω, f a (ω a) * ∑ i ∈ s, f i (ω i) ∂(Measure.infinitePi μ) = 0 := by
-      let P : ι → Prop := fun i => i = a
-      let e := splitPiEquiv P α
-      have hmp := measurePreserving_splitPiEquiv P μ
-      let μ₁ := Measure.infinitePi fun i : {i // P i} => μ i.1
-      let μ₂ := Measure.infinitePi fun i : {i // ¬ P i} => μ i.1
-      have _ : IsProbabilityMeasure μ₁ :=
-        inferInstanceAs (IsProbabilityMeasure (Measure.infinitePi _))
-      have _ : IsProbabilityMeasure μ₂ :=
-        inferInstanceAs (IsProbabilityMeasure (Measure.infinitePi _))
-      have hcomp := hmp.symm.integral_comp' (g := fun ω : (j : ι) → α j =>
-        f a (ω a) * ∑ i ∈ s, f i (ω i))
-      rw [← hcomp]
-      let g₁ : ((i : {i // P i}) → α i.1) → ℝ := fun x => f a (x ⟨a, rfl⟩)
-      let g₂ : ((i : {i // ¬ P i}) → α i.1) → ℝ :=
-        fun y => ∑ i ∈ s.attach, f i.1 (y ⟨i.1, fun h => ha (h ▸ i.2)⟩)
-      have hsep : (fun q : ((i : {i // P i}) → α i.1) × ((i : {i // ¬ P i}) → α i.1) =>
-            f a ((e.symm q) a) * ∑ i ∈ s, f i ((e.symm q) i))
-          = fun q => g₁ q.1 * g₂ q.2 := by
-        funext ⟨x, y⟩
-        have h1 : (e.symm (x, y)) a = x ⟨a, rfl⟩ := dite_eq_left rfl
-        have h2 : ∑ i ∈ s, f i ((e.symm (x, y)) i) = g₂ y := by
-          rw [← Finset.sum_attach s fun i => f i ((e.symm (x, y)) i)]
-          refine Finset.sum_congr rfl fun i _ => ?_
-          have hne : i.1 ≠ a := fun h => ha (h ▸ i.2)
-          have hval : (e.symm (x, y)) i.1 = y ⟨i.1, hne⟩ := dite_eq_right hne
-          rw [hval]
-        rw [h1, h2]
-      rw [hsep, integral_prod_mul (μ := μ₁) (ν := μ₂) (f := g₁) (g := g₂)]
-      have h1_zero : ∫ x, g₁ x ∂μ₁ = 0 := by
-        have hev := measurePreserving_eval_infinitePi (fun i : {i // P i} => μ i.1) ⟨a, rfl⟩
-        have hmap := integral_map (μ := μ₁) hev.measurable.aemeasurable hfa_m.aestronglyMeasurable
-        rw [hev.map_eq] at hmap
-        exact hmap.symm.trans hfa_mean
-      rw [h1_zero, zero_mul]
-    simp_rw [Finset.sum_insert ha]
-    have hUV2_int : Integrable (fun ω : (j : ι) → α j =>
-        (f a (ω a)) ^ 2 + 2 * (f a (ω a) * ∑ i ∈ s, f i (ω i))) (Measure.infinitePi μ) :=
-      hU2_int.add (hUV_int.const_mul 2)
-    have hexp : (fun ω : (j : ι) → α j => (f a (ω a) + ∑ i ∈ s, f i (ω i)) ^ 2)
-        = fun ω => ((f a (ω a)) ^ 2 + 2 * (f a (ω a) * ∑ i ∈ s, f i (ω i)))
-            + (∑ i ∈ s, f i (ω i)) ^ 2 := by
-      funext ω; ring
-    rw [hexp, integral_add hUV2_int hV2_int,
-      integral_add hU2_int (hUV_int.const_mul 2), integral_const_mul, hcross, mul_zero, add_zero]
-    have hU2_eq : ∫ ω, (f a (ω a)) ^ 2 ∂(Measure.infinitePi μ) = ∫ x, (f a x) ^ 2 ∂(μ a) := by
-      have hev := measurePreserving_eval_infinitePi μ a
-      have hmap := integral_map (μ := Measure.infinitePi μ) hev.measurable.aemeasurable
-        (hfa_m.pow_const 2).aestronglyMeasurable
-      rw [hev.map_eq] at hmap
-      exact hmap.symm
-    rw [hU2_eq, ih (fun i hi => hf_m i (Finset.mem_insert_of_mem hi))
-      (fun i hi => hf_sq i (Finset.mem_insert_of_mem hi))
-      (fun i hi => hf_mean i (Finset.mem_insert_of_mem hi))
-      (fun i hi => hlp i (Finset.mem_insert_of_mem hi))]
-
-private theorem ae_switch_linear_bound :
-    ∀ᵐ sw ∂cellsLaw 1 (Measure.dirac (1 : ℝ)),
-      ∃ C : ℕ, ∀ n : ℕ, pausedPath sw 0 - pausedPath sw (-(n : ℝ)) ≤ 2 * (n : ℝ) + C := by
-  let Y : ℕ → Cells → ℝ := fun k sw => Processes.cellTotal (sw (-(k : ℤ)))
-  have hmeasY : ∀ k, Measurable (Y k) := fun k =>
-    Processes.measurable_cellTotal.comp (measurable_pi_apply _)
-  have heval : ∀ k : ℕ, (cellsLaw 1 (Measure.dirac (1 : ℝ))).map (fun sw : Cells => sw (-(k : ℤ)))
-      = Processes.cellLaw 1 (Measure.dirac (1 : ℝ)) := fun k =>
-    Measure.infinitePi_map_eval (fun _ : ℤ => Processes.cellLaw 1 (Measure.dirac (1 : ℝ)))
-      (-(k : ℤ))
-  have hmap : ∀ k, (cellsLaw 1 (Measure.dirac (1 : ℝ))).map (Y k)
-      = (Processes.cellLaw 1 (Measure.dirac (1 : ℝ))).map
-          Processes.cellTotal := fun k => by
-    change (cellsLaw 1 (Measure.dirac (1 : ℝ))).map
-        (Processes.cellTotal ∘ fun sw : Cells => sw (-(k : ℤ))) = _
-    rw [← Measure.map_map Processes.measurable_cellTotal (measurable_pi_apply _), heval k]
-  have hF0 : Measure.dirac (1 : ℝ) (Set.Iic 0) = 0 := by simp
-  have hmean : Integrable (fun x : ℝ => x) (Measure.dirac (1 : ℝ)) :=
-    ⟨measurable_id.aestronglyMeasurable, by simp [HasFiniteIntegral]⟩
-  have hint : Integrable (Y 0) (cellsLaw 1 (Measure.dirac (1 : ℝ))) := by
-    have h := Processes.integrable_cellTotal 1 (Measure.dirac (1 : ℝ)) hF0 hmean
-    rw [← heval 0] at h
-    exact (integrable_map_measure Processes.measurable_cellTotal.aestronglyMeasurable
-      (measurable_pi_apply _).aemeasurable).mp h
-  have hmeanY : ∫ sw, Y 0 sw ∂cellsLaw 1 (Measure.dirac (1 : ℝ)) = 1 := by
-    have h1 := Processes.integral_cellTotal 1 (Measure.dirac (1 : ℝ)) hF0 hmean
-    simp only [NNReal.coe_one, one_mul, integral_dirac] at h1
-    calc ∫ sw, Y 0 sw ∂cellsLaw 1 (Measure.dirac (1 : ℝ))
-        = ∫ cell, Processes.cellTotal cell
-            ∂(cellsLaw 1 (Measure.dirac (1 : ℝ))).map fun sw : Cells => sw (-((0 : ℕ) : ℤ)) :=
-          (integral_map (φ := fun sw : Cells => sw (-((0 : ℕ) : ℤ)))
-            (measurable_pi_apply _).aemeasurable
-            Processes.measurable_cellTotal.aestronglyMeasurable).symm
-      _ = ∫ cell, Processes.cellTotal cell
-            ∂Processes.cellLaw 1 (Measure.dirac (1 : ℝ)) := by rw [heval 0]
-      _ = 1 := h1
-  have hind : iIndepFun Y (cellsLaw 1 (Measure.dirac (1 : ℝ))) :=
-    (iIndepFun_infinitePi (P := fun _ : ℤ => Processes.cellLaw 1 (Measure.dirac (1 : ℝ)))
-      (X := fun _ => Processes.cellTotal)
-      (fun _ => Processes.measurable_cellTotal)).precomp
-        (g := fun k : ℕ => -(k : ℤ)) fun a b h => by simpa using h
-  have hpair : Pairwise (Function.onFun
-      (fun X₁ X₂ => IndepFun X₁ X₂ (cellsLaw 1 (Measure.dirac (1 : ℝ)))) Y) :=
-    fun i j hij => hind.indepFun hij
-  have hident : ∀ k, IdentDistrib (Y k) (Y 0)
-      (cellsLaw 1 (Measure.dirac (1 : ℝ))) (cellsLaw 1 (Measure.dirac (1 : ℝ))) := fun k =>
-    ⟨(hmeasY k).aemeasurable, (hmeasY 0).aemeasurable, by rw [hmap k, hmap 0]⟩
-  filter_upwards [strong_law_ae_real Y hint hpair hident] with sw hsw
-  rw [hmeanY] at hsw
-  obtain ⟨N, hN⟩ := Filter.eventually_atTop.mp ((tendsto_order.mp hsw).2 2 one_lt_two)
-  refine ⟨⌈∑ k ∈ Finset.range (N + 1), Y k sw⌉₊ + 2, fun n => ?_⟩
-  have hsub := Processes.pausedPath_sub (show -(n : ℝ) ≤ 0 by simp) sw
-  have hle := Processes.pausedBetween_neg_le n sw
-  have hceil := Nat.le_ceil (∑ k ∈ Finset.range (N + 1), Y k sw)
-  push_cast
-  rcases le_or_gt N (n + 1) with hNn | hNn
-  · have h1 := hN (n + 1) hNn
-    have hpos : (0 : ℝ) < ((n + 1 : ℕ) : ℝ) := by positivity
-    rw [div_lt_iff₀ hpos] at h1
-    push_cast at h1
-    have hc0 : (0 : ℝ) ≤ ⌈∑ k ∈ Finset.range (N + 1), Y k sw⌉₊ := Nat.cast_nonneg _
-    linarith
-  · have h1 : ∑ k ∈ Finset.range (n + 1), Y k sw ≤ ∑ k ∈ Finset.range (N + 1), Y k sw :=
-      Finset.sum_le_sum_of_subset_of_nonneg (Finset.range_mono (by omega))
-        fun k _ _ => Processes.cellTotal_nonneg _
-    have hn0 : (0 : ℝ) ≤ (n : ℝ) := Nat.cast_nonneg n
-    linarith
-
-private theorem ae_gaussian_exp_fourth_growth (i j : H) (idx : Fin 30) :
-    ∀ᵐ θ_nm ∂(nonMacroHyperMeasure (H := H) (R := R)),
-      ∃ B : ℝ, 1 ≤ B ∧ ∀ m : ℕ,
-        (Real.exp ((2 / 5) * θ_nm ⟨.linkRegimeParam i j idx (-(m : ℤ)), by
-          simp [isMacroCoord]⟩)) ^ 4 ≤ B ^ 4 * ((m : ℝ) + 1) := by
-  have hint_exp : Integrable (fun x : ℝ => Real.exp ((16 / 5) * x)) (gaussianReal 0 1) :=
-    integrable_exp_mul_gaussianReal (16 / 5)
-  set Cg : ℝ≥0∞ := ∫⁻ x, ENNReal.ofReal (Real.exp ((16 / 5) * x)) ∂(gaussianReal 0 1)
-  have hCg_lt : Cg < ⊤ := by
-    have h := hint_exp.hasFiniteIntegral
-    rwa [hasFiniteIntegral_iff_ofReal (Eventually.of_forall fun _ => (Real.exp_pos _).le)] at h
-  let E : ℕ → Set (NonMacroHyperSpace H R) := fun m =>
-    {θ_nm | (((m : ℝ) + 1) ^ 2 : ℝ)
-      ≤ Real.exp ((16 / 5) * θ_nm ⟨.linkRegimeParam i j idx (-(m : ℤ)), by
-          simp [isMacroCoord]⟩)}
-  have hEm : ∀ m, nonMacroHyperMeasure (E m)
-      ≤ Cg * ENNReal.ofReal (1 / (((m : ℝ) + 1) ^ 2)) := by
-    intro m
-    let c : {c : HyperCoord H R // ¬ isMacroCoord c} :=
-      ⟨.linkRegimeParam i j idx (-(m : ℤ)), by simp [isMacroCoord]⟩
-    have hmp : MeasurePreserving (fun θ_nm : NonMacroHyperSpace H R => θ_nm c)
-        nonMacroHyperMeasure (gaussianReal 0 1) :=
-      measurePreserving_eval_infinitePi (fun c : {c // ¬ isMacroCoord c} => hyperCoordLaw c.1) c
-    have hS_m : MeasurableSet {x : ℝ | (((m : ℝ) + 1) ^ 2 : ℝ) ≤ Real.exp ((16 / 5) * x)} :=
-      measurableSet_le measurable_const
-        (Real.continuous_exp.measurable.comp (measurable_const.mul measurable_id))
-    change nonMacroHyperMeasure ((fun θ_nm : NonMacroHyperSpace H R => θ_nm c) ⁻¹'
-      {x : ℝ | (((m : ℝ) + 1) ^ 2 : ℝ) ≤ Real.exp ((16 / 5) * x)}) ≤ _
-    rw [hmp.measure_preimage hS_m.nullMeasurableSet]
-    have hpos : 0 < ((m : ℝ) + 1) ^ 2 := by positivity
-    have hmark := mul_meas_ge_le_lintegral₀ (μ := gaussianReal 0 1)
-      (f := fun x : ℝ => ENNReal.ofReal (Real.exp ((16 / 5) * x)))
-      (ENNReal.measurable_ofReal.comp
-        (Real.continuous_exp.measurable.comp (measurable_const.mul measurable_id))).aemeasurable
-      (ENNReal.ofReal (((m : ℝ) + 1) ^ 2))
-    have hsub : {x : ℝ | (((m : ℝ) + 1) ^ 2 : ℝ) ≤ Real.exp ((16 / 5) * x)}
-        ⊆ {x : ℝ | ENNReal.ofReal (((m : ℝ) + 1) ^ 2)
-            ≤ ENNReal.ofReal (Real.exp ((16 / 5) * x))} :=
-      fun x hx => ENNReal.ofReal_le_ofReal hx
-    have hle1 := (mul_le_mul_right (measure_mono hsub) _).trans hmark
-    have hne0 : ENNReal.ofReal (((m : ℝ) + 1) ^ 2) ≠ 0 := (ENNReal.ofReal_pos.mpr hpos).ne'
-    have hinv : ENNReal.ofReal (1 / (((m : ℝ) + 1) ^ 2))
-        = (ENNReal.ofReal (((m : ℝ) + 1) ^ 2))⁻¹ := by
-      rw [one_div, ENNReal.ofReal_inv_of_pos hpos]
-    rw [hinv, mul_comm Cg, ← ENNReal.div_eq_inv_mul, ENNReal.le_div_iff_mul_le (Or.inl hne0)
-      (Or.inl ENNReal.ofReal_ne_top), mul_comm]
-    exact hle1
-  have hsum_ne_top : ∑' m : ℕ, nonMacroHyperMeasure (E m) ≠ ⊤ := by
-    refine ne_top_of_le_ne_top ?_ (tsum_le_tsum hEm)
-    rw [ENNReal.tsum_mul_left]
-    refine ENNReal.mul_ne_top hCg_lt.ne ?_
-    rw [← ENNReal.ofReal_tsum_of_nonneg (fun m => by positivity) summable_one_div_succ_sq]
-    exact ENNReal.ofReal_ne_top
-  filter_upwards [ae_eventually_notMem hsum_ne_top] with θ_nm hθ
-  obtain ⟨N₀, hN₀⟩ := Filter.eventually_atTop.mp hθ
-  let B := max 1 (∑ m ∈ Finset.range N₀,
-    Real.exp ((2 / 5) * θ_nm ⟨.linkRegimeParam i j idx (-(m : ℤ)), by simp [isMacroCoord]⟩))
-  refine ⟨B, le_max_left _ _, fun m => ?_⟩
-  set x := Real.exp ((2 / 5) * θ_nm ⟨.linkRegimeParam i j idx (-(m : ℤ)), by simp [isMacroCoord]⟩)
-  have hx_pos : 0 < x := Real.exp_pos _
-  by_cases hm : N₀ ≤ m
-  · have hnot : ¬ (((m : ℝ) + 1) ^ 2 : ℝ) ≤ Real.exp ((16 / 5) *
-        θ_nm ⟨.linkRegimeParam i j idx (-(m : ℤ)), by simp [isMacroCoord]⟩) := hN₀ m hm
-    push Not at hnot
-    have hpow8 : Real.exp ((16 / 5) *
-        θ_nm ⟨.linkRegimeParam i j idx (-(m : ℤ)), by simp [isMacroCoord]⟩) = (x ^ 4) ^ 2 := by
-      dsimp only [x]
-      rw [← Real.exp_natCast_mul, ← Real.exp_natCast_mul]; congr 1; push_cast; ring
-    rw [hpow8] at hnot
-    have hx4 : x ^ 4 ≤ (m : ℝ) + 1 := by
-      nlinarith [pow_nonneg hx_pos.le 4]
-    have hB1 : (1 : ℝ) ≤ B ^ 4 := one_le_pow₀ (le_max_left _ _)
-    nlinarith
-  · have hm_lt : m < N₀ := not_le.mp hm
-    have hxB : x ≤ B :=
-      (Finset.single_le_sum (f := fun k : ℕ => Real.exp ((2 / 5) *
-          θ_nm ⟨.linkRegimeParam i j idx (-(k : ℤ)), by simp [isMacroCoord]⟩))
-        (fun _ _ => (Real.exp_pos _).le) (Finset.mem_range.mpr hm_lt)).trans (le_max_right _ _)
-    have hpow : x ^ 4 ≤ B ^ 4 := pow_le_pow_left₀ hx_pos.le hxB 4
-    have hm1 : (1 : ℝ) ≤ (m : ℝ) + 1 := by linarith [Nat.cast_nonneg (α := ℝ) m]
-    have hB0 : (0 : ℝ) ≤ B := le_trans zero_le_one (le_max_left _ _)
-    nlinarith [pow_nonneg hB0 4]
-
-/-- **Conditional-on-macro-fields almost-sure tameness of `outRaw`:**
-for every fixed macro-field assignment `mc : MacroSpace H R` and every directed link `(i, j)`,
-the raw regime-switched GP-modulated burst-outage path is almost surely tame under
-`nonMacroMeasure`, so `PathSample.outage = outRaw` a.s. -/
-theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
-    ∀ᵐ rem ∂(nonMacroMeasure (H := H) (R := R)),
-      Tame (outRaw (extractHyper (combineMacro mc rem).1)
-        (extractDyn (combineMacro mc rem).2) i j) := by
-  classical
-  have hcomb_m : Measurable (combineMacro mc) :=
-    splitUnified.symm.measurable.comp (measurable_const.prodMk measurable_id)
-  have hmeas_set : MeasurableSet {rem : NonMacroSpace H R |
-      Tame (outRaw (extractHyper (combineMacro mc rem).1)
-        (extractDyn (combineMacro mc rem).2) i j)} :=
-    (measurableSet_tame_outageRaw i j).preimage hcomb_m
-  rw [nonMacroMeasure, Measure.ae_prod_iff_ae_ae hmeas_set]
-  -- Pull back the a.e. switch-count linear bound onto `NonMacroHyperSpace`.
-  have hsw_ae : ∀ᵐ θ_nm ∂(nonMacroHyperMeasure (H := H) (R := R)),
-      ∃ C : ℕ, ∀ n : ℕ,
-        pausedPath (θ_nm ⟨.swLinkCells i j, by simp [isMacroCoord]⟩) 0
-          - pausedPath (θ_nm ⟨.swLinkCells i j, by simp [isMacroCoord]⟩) (-(n : ℝ))
-        ≤ 2 * (n : ℝ) + C := by
-    let c : {c : HyperCoord H R // ¬ isMacroCoord c} :=
-      ⟨.swLinkCells i j, by simp [isMacroCoord]⟩
-    have hmp : MeasurePreserving (fun θ_nm : NonMacroHyperSpace H R => θ_nm c)
-        nonMacroHyperMeasure (cellsLaw 1 (Measure.dirac (1 : ℝ))) :=
-      measurePreserving_eval_infinitePi (fun c : {c // ¬ isMacroCoord c} => hyperCoordLaw c.1) c
-    have hset_m : MeasurableSet {sw : Cells | ∃ C : ℕ, ∀ n : ℕ,
-        pausedPath sw 0 - pausedPath sw (-(n : ℝ)) ≤ 2 * (n : ℝ) + C} := by
-      have heq : {sw : Cells | ∃ C : ℕ, ∀ n : ℕ,
-            pausedPath sw 0 - pausedPath sw (-(n : ℝ)) ≤ 2 * (n : ℝ) + C}
-          = ⋃ C : ℕ, ⋂ n : ℕ, {sw : Cells |
-            pausedPath sw 0 - pausedPath sw (-(n : ℝ)) ≤ 2 * (n : ℝ) + C} := by
-        ext sw; simp
-      rw [heq]
-      exact MeasurableSet.iUnion fun C => MeasurableSet.iInter fun n =>
-        measurableSet_le ((measurable_pausedPath 0).sub (measurable_pausedPath (-(n : ℝ))))
-          measurable_const
-    exact (ae_map_iff hmp.measurable.aemeasurable hset_m).mp (by
-      rw [hmp.map_eq]; exact ae_switch_linear_bound)
-  filter_upwards [hsw_ae, ae_gaussian_exp_fourth_growth (H := H) (R := R) i j 7,
-    ae_gaussian_exp_fourth_growth (H := H) (R := R) i j 8] with
-      θ_nm hsw ⟨B₇, hB₇1, hB₇⟩ ⟨B₈, hB₈1, hB₈⟩
-  obtain ⟨C_sw, hC_sw⟩ := hsw
-  -- Extract the fixed hyper-path `θ` determined by `(mc, θ_nm)` (independent of `ω`).
-  have hne_dyn : Nonempty (DynSpace H R) := by
-    by_contra h
-    have he : IsEmpty (DynSpace H R) := not_nonempty_iff.mp h
-    have h0 : dynMeasure (H := H) (R := R) Set.univ = 0 := by
-      rw [Set.univ_eq_empty_iff.mpr he, measure_empty]
-    rw [measure_univ] at h0; exact one_ne_zero h0
-  let ω₀ : DynSpace H R := Classical.arbitrary (DynSpace H R)
-  let θ_raw : HyperSpace H R := (combineMacro mc (θ_nm, ω₀)).1
-  have hθ_eq : ∀ ω : DynSpace H R, (combineMacro mc (θ_nm, ω)).1 = θ_raw := fun _ => rfl
-  let θ := extractHyper θ_raw
-  set sw := θ (.swLinkCells i j)
-  set lamSw := PathSample.linkSwRate θ i j
-  have hlamSw : 0 < lamSw := PathSample.logNorm_pos _ _ _
-  have hreg₀ := extractRegular θ_raw ω₀
-  have hsw0 : sw 0 = 0 := hreg₀.swLink_zero i j
-  have hsw_m : Monotone sw := hreg₀.swLink_mono i j
-  -- Linear bound on visited regime index at `-(k ^ 4)` for all `k ≥ 1`.
-  set C_reg : ℕ := ⌈2 * lamSw⌉₊ + C_sw + 4
-  have hreg_bound : ∀ k : ℕ, 1 ≤ k →
-      ∀ m ∈ Finset.Icc (regimeIdx sw lamSw (-((k ^ 4 : ℕ) : ℝ))) 0,
-        (-m).toNat ≤ C_reg * k ^ 4 := by
-    intro k hk1 m hm
-    rw [Finset.mem_Icc] at hm
-    set N : ℕ := k ^ 4
-    have hN1 : 1 ≤ N := one_le_pow₀ hk1
-    set t_ceil : ℕ := ⌈lamSw * (N : ℝ)⌉₊
-    have htle : -(t_ceil : ℝ) ≤ lamSw * (-(N : ℝ)) := by
-      have := Nat.le_ceil (lamSw * (N : ℝ)); linarith
-    have hsw_bd : -sw (lamSw * (-(N : ℝ))) ≤ 2 * (t_ceil : ℝ) + C_sw := by
-      have hmono := hsw_m htle
-      have hbd := hC_sw t_ceil
-      have hsw_val : sw 0 = pausedPath (θ_nm ⟨.swLinkCells i j, by simp [isMacroCoord]⟩) 0 := by
-        dsimp only [sw, θ, θ_raw, extractHyper, extractHyperCoord]
-        rw [combineMacro_fst_of_not_macro mc (θ_nm, ω₀) (by simp [isMacroCoord])]
-      have hsw_val2 : sw (-(t_ceil : ℝ))
-          = pausedPath (θ_nm ⟨.swLinkCells i j, by simp [isMacroCoord]⟩) (-(t_ceil : ℝ)) := by
-        dsimp only [sw, θ, θ_raw, extractHyper, extractHyperCoord]
-        rw [combineMacro_fst_of_not_macro mc (θ_nm, ω₀) (by simp [isMacroCoord])]
-      rw [hsw0] at hsw_val
-      linarith
-    have ht_lt : (t_ceil : ℝ) < lamSw * (N : ℝ) + 1 :=
-      Nat.ceil_lt_add_one (mul_nonneg hlamSw.le (Nat.cast_nonneg N))
-    have hfl : (regimeIdx sw lamSw (-(N : ℝ)) : ℝ) > sw (lamSw * (-(N : ℝ))) - 1 := by
-      unfold regimeIdx
-      linarith [Int.lt_floor_add_one (sw (lamSw * (-(N : ℝ))))]
-    have hm_ge : (m : ℝ) ≥ -(2 * lamSw * (N : ℝ) + (C_sw : ℝ) + 3) := by
-      have hm1 : (regimeIdx sw lamSw (-(N : ℝ)) : ℝ) ≤ (m : ℝ) := by exact_mod_cast hm.1
-      linarith
-    have hC1 : 2 * lamSw ≤ (⌈2 * lamSw⌉₊ : ℝ) := Nat.le_ceil _
-    have hN_pos : (1 : ℝ) ≤ (N : ℝ) := by exact_mod_cast hN1
-    have hneg_m : (-m : ℝ) ≤ (C_reg : ℝ) * (N : ℝ) := by
-      dsimp only [C_reg]; push_cast; nlinarith
-    have hneg_m_Z : (-m : ℤ) ≤ ((C_reg * N : ℕ) : ℤ) := by
-      have : ((-m : ℤ) : ℝ) ≤ (((C_reg * N : ℕ) : ℤ) : ℝ) := by push_cast; exact hneg_m
-      exact_mod_cast this
-    omega
-  -- Growth bound on `outageMean₁` and `outageMean₂` across regimes visited up to `-(k ^ 4)`.
-  set wn := PathSample.xiPairNet θ i j
-  set B_d : ℝ := max B₇ B₈ * ((C_reg : ℝ) + 1) * Real.exp ((2 / 5) * wn)
-  have hBd_pos : 0 < B_d := by
-    have h1 : 0 < max B₇ B₈ := lt_of_lt_of_le zero_lt_one (le_max_of_le_left hB₇1)
-    have h2 : 0 < (C_reg : ℝ) + 1 := by positivity
-    exact mul_pos (mul_pos h1 h2) (Real.exp_pos _)
-  have hmean_bound : ∀ k : ℕ, 1 ≤ k →
-      ∀ m ∈ Finset.Icc (regimeIdx sw lamSw (-((k ^ 4 : ℕ) : ℝ))) 0,
-        PathSample.outageMean₁ θ i j m ≤ B_d * (k : ℝ)
-        ∧ PathSample.outageMean₂ θ i j m ≤ B_d * (k : ℝ) := by
-    intro k hk1 m hm
-    have hm_le0 : m ≤ 0 := (Finset.mem_Icc.mp hm).2
-    set q := (-m).toNat
-    have hmq : m = -(q : ℤ) := by omega
-    have hq_le : q ≤ C_reg * k ^ 4 := hreg_bound k hk1 m hm
-    have hq1 : (q : ℝ) + 1 ≤ ((C_reg : ℝ) + 1) * (k : ℝ) ^ 4 := by
-      have hqR : (q : ℝ) ≤ (C_reg : ℝ) * (k : ℝ) ^ 4 := by exact_mod_cast hq_le
-      have hk4 : (1 : ℝ) ≤ (k : ℝ) ^ 4 := by exact_mod_cast one_le_pow₀ hk1
-      nlinarith
-    have hpow4_step : ∀ {g B : ℝ}, 1 ≤ B →
-        (Real.exp ((2 / 5) * g)) ^ 4 ≤ B ^ 4 * ((q : ℝ) + 1) →
-        Real.exp ((2 / 5) * g) ≤ B * ((C_reg : ℝ) + 1) * (k : ℝ) := by
-      intro g B hB1 h4
-      have hB_pos : 0 < B := lt_of_lt_of_le zero_lt_one hB1
-      have hC1 : (1 : ℝ) ≤ (C_reg : ℝ) + 1 := by linarith [Nat.cast_nonneg (α := ℝ) C_reg]
-      have hC4 : (C_reg : ℝ) + 1 ≤ ((C_reg : ℝ) + 1) ^ 4 := by
-        calc (C_reg : ℝ) + 1 = ((C_reg : ℝ) + 1) ^ 1 := (pow_one _).symm
-          _ ≤ ((C_reg : ℝ) + 1) ^ 4 := pow_le_pow_right₀ hC1 (by omega)
-      have hrhs : (Real.exp ((2 / 5) * g)) ^ 4 ≤ (B * ((C_reg : ℝ) + 1) * (k : ℝ)) ^ 4 := by
-        calc (Real.exp ((2 / 5) * g)) ^ 4
-            ≤ B ^ 4 * ((q : ℝ) + 1) := h4
-          _ ≤ B ^ 4 * (((C_reg : ℝ) + 1) * (k : ℝ) ^ 4) :=
-              mul_le_mul_of_nonneg_left hq1 (pow_nonneg hB_pos.le 4)
-          _ ≤ B ^ 4 * (((C_reg : ℝ) + 1) ^ 4 * (k : ℝ) ^ 4) := by
-              gcongr
-          _ = (B * ((C_reg : ℝ) + 1) * (k : ℝ)) ^ 4 := by ring
-      by_contra hlt
-      push Not at hlt
-      have hpos_r : 0 ≤ B * ((C_reg : ℝ) + 1) * (k : ℝ) := by positivity
-      have hstrict : (B * ((C_reg : ℝ) + 1) * (k : ℝ)) ^ 4 < (Real.exp ((2 / 5) * g)) ^ 4 :=
-        pow_lt_pow_left₀ hlt hpos_r (by omega)
-      linarith
-    have hg7 : Real.exp ((2 / 5) * θ (.linkRegimeParam i j 7 m))
-        ≤ B₇ * ((C_reg : ℝ) + 1) * (k : ℝ) := by
-      refine hpow4_step hB₇1 ?_
-      have heq : θ (.linkRegimeParam i j 7 m)
-          = θ_nm ⟨.linkRegimeParam i j 7 (-(q : ℤ)), by simp [isMacroCoord]⟩ := by
-        rw [hmq]
-        dsimp only [θ, θ_raw, extractHyper, extractHyperCoord, id_eq]
-        exact combineMacro_fst_of_not_macro mc (θ_nm, ω₀) (by simp [isMacroCoord])
-      rw [heq]; exact hB₇ q
-    have hg8 : Real.exp ((2 / 5) * θ (.linkRegimeParam i j 8 m))
-        ≤ B₈ * ((C_reg : ℝ) + 1) * (k : ℝ) := by
-      refine hpow4_step hB₈1 ?_
-      have heq : θ (.linkRegimeParam i j 8 m)
-          = θ_nm ⟨.linkRegimeParam i j 8 (-(q : ℤ)), by simp [isMacroCoord]⟩ := by
-        rw [hmq]
-        dsimp only [θ, θ_raw, extractHyper, extractHyperCoord, id_eq]
-        exact combineMacro_fst_of_not_macro mc (θ_nm, ω₀) (by simp [isMacroCoord])
-      rw [heq]; exact hB₈ q
-    constructor
-    · unfold PathSample.outageMean₁ PathSample.logNorm
-      rw [add_assoc, Real.exp_add, Real.exp_log (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]), Real.exp_add]
-      have h1 : (30 / 1000 : ℝ) ≤ 1 := by norm_num
-      have h2 : B₇ ≤ max B₇ B₈ := le_max_left _ _
-      calc (30 / 1000 : ℝ) * (Real.exp ((2 / 5) * wn)
-              * Real.exp ((2 / 5) * θ (.linkRegimeParam i j 7 m)))
-          ≤ 1 * (Real.exp ((2 / 5) * wn) * (B₇ * ((C_reg : ℝ) + 1) * (k : ℝ))) := by
-            gcongr
-        _ = B₇ * ((C_reg : ℝ) + 1) * Real.exp ((2 / 5) * wn) * (k : ℝ) := by ring
-        _ ≤ B_d * (k : ℝ) := by dsimp only [B_d]; gcongr
-    · unfold PathSample.outageMean₂ PathSample.logNorm
-      rw [add_assoc, Real.exp_add, Real.exp_log (by norm_num +instances [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior]), Real.exp_add]
-      have h1 : (220 / 1000 : ℝ) ≤ 1 := by norm_num
-      have h2 : B₈ ≤ max B₇ B₈ := le_max_right _ _
-      calc (220 / 1000 : ℝ) * (Real.exp ((2 / 5) * wn)
-              * Real.exp ((2 / 5) * θ (.linkRegimeParam i j 8 m)))
-          ≤ 1 * (Real.exp ((2 / 5) * wn) * (B₈ * ((C_reg : ℝ) + 1) * (k : ℝ))) := by
-            gcongr
-        _ = B₈ * ((C_reg : ℝ) + 1) * Real.exp ((2 / 5) * wn) * (k : ℝ) := by ring
-        _ ≤ B_d * (k : ℝ) := by dsimp only [B_d]; gcongr
-  -- Step B: Chebyshev + Borel–Cantelli over `dynMeasure` along `n = k ^ 4`.
-  let BadK : ℕ → Set (DynSpace H R) := fun k =>
-    {ω | ((k ^ 4 : ℕ) : ℝ) / 2
-      < outRaw θ (extractDyn ω) i j 0 - outRaw θ (extractDyn ω) i j (-((k ^ 4 : ℕ) : ℝ))}
-  have hBadK_le : ∀ k : ℕ, 1 ≤ k →
-      dynMeasure (BadK k) ≤ ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 3) := by
-    intro k hk1
-    set N : ℕ := k ^ 4
-    have hN_pos : (0 : ℝ) < (N : ℝ) := by exact_mod_cast one_le_pow₀ hk1
-    set S : Finset ℤ := Finset.Icc (regimeIdx sw lamSw (-(N : ℝ))) 0
-    have hreg_le0 : regimeIdx sw lamSw (-(N : ℝ)) ≤ 0 := by
-      rw [← regimeIdx_zero hsw0 lamSw]
-      exact regimeIdx_mono hsw_m hlamSw.le (by linarith)
-    set a₁ : ℤ → ℝ := fun m =>
-      -regimeCumIntensity sw lamSw (outageRate₁ θ i j) m (-(N : ℝ))
-    set a₂ : ℤ → ℝ := fun m =>
-      -regimeCumIntensity sw lamSw (outageRate₂ θ i j) m (-(N : ℝ))
-    have ha₁_nn : ∀ m, 0 ≤ a₁ m := fun m => by
-      dsimp only [a₁]
-      have hm := regimeCumIntensity_mono hsw_m hlamSw.le m
-        (continuous_outageRate₁ hreg₀ i j m) (outageRate₁_nonneg θ i j m)
-        (outageRate₁_le θ i j m) (show -(N : ℝ) ≤ 0 by linarith)
-      rw [regimeCumIntensity_zero] at hm; linarith
-    have ha₂_nn : ∀ m, 0 ≤ a₂ m := fun m => by
-      dsimp only [a₂]
-      have hm := regimeCumIntensity_mono hsw_m hlamSw.le m
-        (continuous_outageRate₂ hreg₀ i j m) (outageRate₂_nonneg θ i j m)
-        (outageRate₂_le θ i j m) (show -(N : ℝ) ≤ 0 by linarith)
-      rw [regimeCumIntensity_zero] at hm; linarith
-    set μk : ℝ := ∑ m ∈ S, (PathSample.outageMean₁ θ i j m * a₁ m
-      + PathSample.outageMean₂ θ i j m * a₂ m)
-    -- Mean bound `μk ≤ N / 4`.
-    have hμk_le : μk ≤ (N : ℝ) / 4 := by
-      have hterm : ∀ m ∈ S,
-          PathSample.outageMean₁ θ i j m * a₁ m + PathSample.outageMean₂ θ i j m * a₂ m
-          = ∫ u in (-(N : ℝ))..(0 : ℝ),
-              if regimeIdx sw lamSw u = m then PathSample.linkBlockLoad θ i j m u 1 else 0 := by
-        intro m _
-        have h1 : a₁ m = ∫ u in (-(N : ℝ))..(0 : ℝ),
-            if regimeIdx sw lamSw u = m then outageRate₁ θ i j m u else 0 := by
-          dsimp only [a₁]
-          have hs := regimeCumIntensity_sub hsw_m hlamSw.le m
-            (continuous_outageRate₁ hreg₀ i j m) (outageRate₁_nonneg θ i j m)
-            (outageRate₁_le θ i j m) (-(N : ℝ)) 0
-          rw [regimeCumIntensity_zero] at hs; linarith
-        have h2 : a₂ m = ∫ u in (-(N : ℝ))..(0 : ℝ),
-            if regimeIdx sw lamSw u = m then outageRate₂ θ i j m u else 0 := by
-          dsimp only [a₂]
-          have hs := regimeCumIntensity_sub hsw_m hlamSw.le m
-            (continuous_outageRate₂ hreg₀ i j m) (outageRate₂_nonneg θ i j m)
-            (outageRate₂_le θ i j m) (-(N : ℝ)) 0
-          rw [regimeCumIntensity_zero] at hs; linarith
-        have hi1 := intervalIntegrable_regimeRate hsw_m hlamSw.le m
-          (continuous_outageRate₁ hreg₀ i j m) (outageRate₁_nonneg θ i j m)
-          (outageRate₁_le θ i j m) (-(N : ℝ)) 0
-        have hi2 := intervalIntegrable_regimeRate hsw_m hlamSw.le m
-          (continuous_outageRate₂ hreg₀ i j m) (outageRate₂_nonneg θ i j m)
-          (outageRate₂_le θ i j m) (-(N : ℝ)) 0
-        rw [h1, h2, ← intervalIntegral.integral_const_mul, ← intervalIntegral.integral_const_mul,
-          ← intervalIntegral.integral_add (hi1.const_mul _) (hi2.const_mul _)]
-        refine intervalIntegral.integral_congr fun u _ => ?_
-        split_ifs
-        · unfold outageRate₁ outageRate₂
-          dsimp only
-          have hden := (outageDenom_pos θ i j m).ne'
-          set w := PathSample.outageWeight θ i j m
-          set d₁ := PathSample.outageMean₁ θ i j m
-          set d₂ := PathSample.outageMean₂ θ i j m
-          set bl := PathSample.linkBlockLoad θ i j m u 1
-          calc d₁ * (w * bl / (w * d₁ + (1 - w) * d₂))
-                + d₂ * ((1 - w) * bl / (w * d₁ + (1 - w) * d₂))
-              = (w * d₁ + (1 - w) * d₂) * bl / (w * d₁ + (1 - w) * d₂) := by ring
-            _ = bl := mul_div_cancel_left₀ bl hden
-        · ring
-      have hint_bl : ∀ m ∈ S, IntervalIntegrable (fun u =>
-          if regimeIdx sw lamSw u = m then PathSample.linkBlockLoad θ i j m u 1 else 0)
-          volume (-(N : ℝ)) 0 := fun m _ =>
-        intervalIntegrable_regimeRate (phaseRate := fun m u => PathSample.linkBlockLoad θ i j m u 1)
-          hsw_m hlamSw.le m (continuous_linkBlockLoad_of_reg hreg₀ i j m 1)
-          (fun u => linkBlockLoad_nonneg θ i j m u 1)
-          (fun u => linkBlockLoad_le_quarter θ i j m u 1) (-(N : ℝ)) 0
-      dsimp only [μk]
-      rw [Finset.sum_congr rfl hterm, ← intervalIntegral.integral_finsetSum hint_bl]
-      calc ∫ u in (-(N : ℝ))..(0 : ℝ),
-            ∑ m ∈ S, (if regimeIdx sw lamSw u = m then PathSample.linkBlockLoad θ i j m u 1 else 0)
-          ≤ ∫ _u in (-(N : ℝ))..(0 : ℝ), (1 / 4 : ℝ) := by
-            have hsum_int : IntervalIntegrable (fun u => ∑ m ∈ S,
-                if regimeIdx sw lamSw u = m then PathSample.linkBlockLoad θ i j m u 1 else 0)
-                volume (-(N : ℝ)) 0 := by
-              convert IntervalIntegrable.sum S hint_bl
-              simp [Finset.sum_apply]
-            refine intervalIntegral.integral_mono_on (by linarith)
-              hsum_int intervalIntegrable_const fun u hu => ?_
-            have hu_mem : regimeIdx sw lamSw u ∈ S := by
-              rw [Finset.mem_Icc]
-              refine ⟨regimeIdx_mono hsw_m hlamSw.le hu.1, ?_⟩
-              rw [← regimeIdx_zero hsw0 lamSw]
-              exact regimeIdx_mono hsw_m hlamSw.le hu.2
-            rw [Finset.sum_eq_single (regimeIdx sw lamSw u)]
-            · rw [ite_eq_left rfl]; exact linkBlockLoad_le_quarter θ i j _ u 1
-            · intro m _ hmne; rw [ite_eq_right (Ne.symm hmne)]
-            · intro h; exact absurd hu_mem h
-        _ = (N : ℝ) / 4 := by
-            rw [intervalIntegral.integral_const, smul_eq_mul]; ring
-    -- Express `X_k ω - μk` as a finite sum over distinct `DynCoord`s.
-    let coords : Finset (DynCoord H R) :=
-      (S.image fun m => DynCoord.outageCells i j 0 m) ∪
-      (S.image fun m => DynCoord.outageCells i j 1 m)
-    let f : (c : DynCoord H R) → c.Val → ℝ := fun c v =>
-      match c with
-      | .outageCells _ _ ph m =>
-        if ph = 0 then
-          PathSample.outageMean₁ θ i j m * (pausedPath v 0 - pausedPath v (-a₁ m) - a₁ m)
-        else
-          PathSample.outageMean₂ θ i j m * (pausedPath v 0 - pausedPath v (-a₂ m) - a₂ m)
-      | _ => 0
-    have hX_eq : ∀ ω : DynSpace H R,
-        outRaw θ (extractDyn ω) i j 0 - outRaw θ (extractDyn ω) i j (-(N : ℝ)) - μk
-        = ∑ c ∈ coords, f c (ω c) := by
-      intro ω
-      have h0 : outRaw θ (extractDyn ω) i j 0 = 0 :=
-        switchedCoxRaw_zero _ _ _ _ _ (fun m => pausedPath_zero _) (fun m => pausedPath_zero _)
-      have hN_eq : outRaw θ (extractDyn ω) i j (-(N : ℝ))
-          = ∑ m ∈ S, (PathSample.outageMean₁ θ i j m
-                * pausedPath (ω (.outageCells i j 0 m)) (-a₁ m)
-              + PathSample.outageMean₂ θ i j m
-                * pausedPath (ω (.outageCells i j 1 m)) (-a₂ m)) := by
-        unfold outRaw switchedCoxRaw
-        have hI : Finset.Icc (min 0 (regimeIdx sw lamSw (-(N : ℝ))))
-            (max 0 (regimeIdx sw lamSw (-(N : ℝ)))) = S := by
-          rw [min_eq_right hreg_le0, max_eq_left hreg_le0]
-        rw [hI]
-        refine Finset.sum_congr rfl fun m _ => ?_
-        simp only [a₁, a₂, neg_neg, extractDyn, extractDynCoord, sw, lamSw]
-      have hdisj : Disjoint (S.image fun m => DynCoord.outageCells (R := R) i j 0 m)
-          (S.image fun m => DynCoord.outageCells (R := R) i j 1 m) := by
-        rw [Finset.disjoint_left]
-        intro c hc1 hc2
-        obtain ⟨m₁, _, rfl⟩ := Finset.mem_image.mp hc1
-        obtain ⟨m₂, _, h2⟩ := Finset.mem_image.mp hc2
-        cases h2
-      have hsum_coords : ∑ c ∈ coords, f c (ω c)
-          = ∑ m ∈ S, (PathSample.outageMean₁ θ i j m
-                * (pausedPath (ω (.outageCells i j 0 m)) 0
-                  - pausedPath (ω (.outageCells i j 0 m)) (-a₁ m) - a₁ m)
-              + PathSample.outageMean₂ θ i j m
-                * (pausedPath (ω (.outageCells i j 1 m)) 0
-                  - pausedPath (ω (.outageCells i j 1 m)) (-a₂ m) - a₂ m)) := by
-        dsimp only [coords]
-        rw [Finset.sum_union hdisj,
-          Finset.sum_image (fun _ _ _ _ h => by cases h; rfl),
-          Finset.sum_image (fun _ _ _ _ h => by cases h; rfl),
-          ← Finset.sum_add_distrib]
-        refine Finset.sum_congr rfl fun m _ => by simp [f]
-      rw [hsum_coords, h0, hN_eq, zero_sub]
-      dsimp only [μk]
-      rw [sub_eq_add_neg, ← Finset.sum_neg_distrib, ← Finset.sum_neg_distrib,
-        ← Finset.sum_add_distrib]
-      refine Finset.sum_congr rfl fun m _ => ?_
-      rw [pausedPath_zero, pausedPath_zero]; ring
-    -- Apply `integral_sq_sum_indep_infinitePi` to compute the exact variance.
-    have hlaw_cell : ∀ (a : ℝ), 0 ≤ a →
-        HasLaw (fun v : Cells => pausedPath v 0 - pausedPath v (-a))
-          (pauseLaw (Real.toNNReal a) unitExp) (cellsLaw 1 unitExp) := fun a ha => by
-      have h := hasLaw_pausedPath_sub 1 unitExp unitExp_Iic_zero (s := -a) (t := 0) (by linarith)
-      simpa [NNReal.coe_one, one_mul, sub_neg_eq_add, zero_add] using h
-    have hf_m : ∀ c ∈ coords, Measurable (f c) := fun c hc => by
-      rcases Finset.mem_union.mp hc with hc0 | hc1
-      · obtain ⟨m, _, rfl⟩ := Finset.mem_image.mp hc0
-        exact measurable_const.mul
-          (((measurable_pausedPath 0).sub (measurable_pausedPath (-a₁ m))).sub measurable_const)
-      · obtain ⟨m, _, rfl⟩ := Finset.mem_image.mp hc1
-        exact measurable_const.mul
-          (((measurable_pausedPath 0).sub (measurable_pausedPath (-a₂ m))).sub measurable_const)
-    have hf_mean_sq : ∀ c ∈ coords,
-        Integrable (fun v => (f c v) ^ 2) (dynCoordLaw c)
-        ∧ ∫ v, f c v ∂(dynCoordLaw c) = 0
-        ∧ (∀ m, c = .outageCells i j 0 m →
-            ∫ v, (f c v) ^ 2 ∂(dynCoordLaw c) = PathSample.outageMean₁ θ i j m ^ 2 * (2 * a₁ m))
-        ∧ (∀ m, c = .outageCells i j 1 m →
-            ∫ v, (f c v) ^ 2 ∂(dynCoordLaw c)
-              = PathSample.outageMean₂ θ i j m ^ 2 * (2 * a₂ m)) := by
-      have hcell_aux : ∀ (d a : ℝ), 0 ≤ a →
-          Integrable (fun v : Cells => (d * (pausedPath v 0 - pausedPath v (-a) - a)) ^ 2)
-              (cellsLaw 1 unitExp)
-          ∧ ∫ v : Cells, d * (pausedPath v 0 - pausedPath v (-a) - a) ∂(cellsLaw 1 unitExp) = 0
-          ∧ ∫ v : Cells, (d * (pausedPath v 0 - pausedPath v (-a) - a)) ^ 2 ∂(cellsLaw 1 unitExp)
-              = d ^ 2 * (2 * a) := by
-        intro d a ha
-        set ca := Real.toNNReal a
-        have hca : (ca : ℝ) = a := Real.coe_toNNReal a ha
-        have hl := hlaw_cell a ha
-        have hmp : MeasurePreserving (fun v : Cells => pausedPath v 0 - pausedPath v (-a))
-            (cellsLaw 1 unitExp) (pauseLaw ca unitExp) :=
-          ⟨(measurable_pausedPath 0).sub (measurable_pausedPath (-a)), hl.map_eq⟩
-        have hsq_pl : Integrable (fun x : ℝ => (d * (x - a)) ^ 2) (pauseLaw ca unitExp) := by
-          have heq : (fun x : ℝ => (d * (x - a)) ^ 2)
-              = fun x => d ^ 2 * (x ^ 2 - 2 * a * x + a ^ 2) := by funext x; ring
-          rw [heq]
-          exact (((pauseLaw_unitExp_integrable_sq ca).sub
-            ((pauseLaw_unitExp_integrable_id ca).const_mul _)).add
-              (integrable_const _)).const_mul _
-        have _ : IsProbabilityMeasure (pauseLaw ca unitExp) :=
-          pauseLaw_isProbabilityMeasure ca unitExp
-        refine ⟨hmp.integrable_comp_of_integrable hsq_pl, ?_, ?_⟩
-        · have hmap := integral_map (μ := cellsLaw 1 unitExp) (f := fun x : ℝ => d * (x - a))
-            hmp.measurable.aemeasurable
-            (measurable_const.mul (measurable_id.sub measurable_const)).aestronglyMeasurable
-          rw [hmp.map_eq] at hmap
-          rw [← hmap, integral_const_mul,
-            integral_sub (pauseLaw_unitExp_integrable_id ca) (integrable_const _),
-            pauseLaw_unitExp_integral_id ca, integral_const]
-          simp only [Measure.real, measure_univ, ENNReal.toReal_one, smul_eq_mul, one_mul, hca,
-            sub_self, mul_zero]
-        · have hmap := integral_map (μ := cellsLaw 1 unitExp) (f := fun x : ℝ => (d * (x - a)) ^ 2)
-            hmp.measurable.aemeasurable
-            ((measurable_const.mul (measurable_id.sub measurable_const)).pow_const
-              2).aestronglyMeasurable
-          rw [hmp.map_eq] at hmap
-          rw [← hmap]
-          have hpull : (fun x : ℝ => (d * (x - a)) ^ 2) = fun x => d ^ 2 * (x - (ca : ℝ)) ^ 2 := by
-            funext x; rw [hca]; ring
-          rw [hpull, integral_const_mul, pauseLaw_unitExp_integral_sq_sub ca, hca]
-      intro c hc
-      rcases Finset.mem_union.mp hc with hc0 | hc1
-      · obtain ⟨m, _, rfl⟩ := Finset.mem_image.mp hc0
-        obtain ⟨h1, h2, h3⟩ := hcell_aux (PathSample.outageMean₁ θ i j m) (a₁ m) (ha₁_nn m)
-        exact ⟨h1, h2,
-          fun m' hm' => by
-            simp only [DynCoord.outageCells.injEq, true_and] at hm'; subst hm'; exact h3,
-          fun m' h => by simp at h⟩
-      · obtain ⟨m, _, rfl⟩ := Finset.mem_image.mp hc1
-        obtain ⟨h1, h2, h3⟩ := hcell_aux (PathSample.outageMean₂ θ i j m) (a₂ m) (ha₂_nn m)
-        exact ⟨h1, h2,
-          fun m' h => by simp at h,
-          fun m' hm' => by
-            simp only [DynCoord.outageCells.injEq, true_and] at hm'; subst hm'; exact h3⟩
-    have hvar : ∫ ω, (∑ c ∈ coords, f c (ω c)) ^ 2 ∂dynMeasure
-        ≤ (1 / 2) * B_d * (k : ℝ) ^ 5 := by
-      rw [dynMeasure, integral_sq_sum_indep_infinitePi dynCoordLaw coords f hf_m
-        (fun c hc => (hf_mean_sq c hc).1) (fun c hc => (hf_mean_sq c hc).2.1)]
-      have hdisj : Disjoint (S.image fun m => DynCoord.outageCells (R := R) i j 0 m)
-          (S.image fun m => DynCoord.outageCells (R := R) i j 1 m) := by
-        rw [Finset.disjoint_left]
-        intro c hc1 hc2
-        obtain ⟨m₁, _, rfl⟩ := Finset.mem_image.mp hc1
-        obtain ⟨m₂, _, h2⟩ := Finset.mem_image.mp hc2
-        cases h2
-      dsimp only [coords]
-      rw [Finset.sum_union hdisj,
-        Finset.sum_image (fun _ _ _ _ h => by cases h; rfl),
-        Finset.sum_image (fun _ _ _ _ h => by cases h; rfl),
-        ← Finset.sum_add_distrib]
-      have hterm_le : ∀ m ∈ S,
-          ∫ x, (f (.outageCells i j 0 m) x) ^ 2 ∂dynCoordLaw (.outageCells i j 0 m)
-            + ∫ x, (f (.outageCells i j 1 m) x) ^ 2 ∂dynCoordLaw (.outageCells i j 1 m)
-          ≤ (2 * B_d * (k : ℝ)) * (PathSample.outageMean₁ θ i j m * a₁ m
-              + PathSample.outageMean₂ θ i j m * a₂ m) := by
-        intro m hm
-        have hc0 : DynCoord.outageCells i j 0 m ∈ coords :=
-          Finset.mem_union_left _ (Finset.mem_image_of_mem _ hm)
-        have hc1 : DynCoord.outageCells i j 1 m ∈ coords :=
-          Finset.mem_union_right _ (Finset.mem_image_of_mem _ hm)
-        rw [(hf_mean_sq _ hc0).2.2.1 m rfl, (hf_mean_sq _ hc1).2.2.2 m rfl]
-        obtain ⟨hd1_le, hd2_le⟩ := hmean_bound k hk1 m hm
-        have hd1_nn : 0 ≤ PathSample.outageMean₁ θ i j m := (PathSample.logNorm_pos _ _ _).le
-        have hd2_nn : 0 ≤ PathSample.outageMean₂ θ i j m := (PathSample.logNorm_pos _ _ _).le
-        have ha1 := ha₁_nn m
-        have ha2 := ha₂_nn m
-        nlinarith [mul_nonneg hd1_nn ha1, mul_nonneg hd2_nn ha2]
-      calc ∑ m ∈ S, (∫ x, (f (.outageCells i j 0 m) x) ^ 2 ∂dynCoordLaw (.outageCells i j 0 m)
-              + ∫ x, (f (.outageCells i j 1 m) x) ^ 2 ∂dynCoordLaw (.outageCells i j 1 m))
-          ≤ ∑ m ∈ S, (2 * B_d * (k : ℝ)) * (PathSample.outageMean₁ θ i j m * a₁ m
-              + PathSample.outageMean₂ θ i j m * a₂ m) := Finset.sum_le_sum hterm_le
-        _ = (2 * B_d * (k : ℝ)) * μk := by rw [← Finset.mul_sum]
-        _ ≤ (2 * B_d * (k : ℝ)) * ((N : ℝ) / 4) := by
-            gcongr
-        _ = (1 / 2) * B_d * (k : ℝ) ^ 5 := by
-            dsimp only [N]; push_cast; ring
-    -- Chebyshev's inequality.
-    have hsum_m : Measurable fun ω : DynSpace H R => ∑ c ∈ coords, f c (ω c) :=
-      Finset.measurable_sum _ fun c hc => (hf_m c hc).comp (measurable_pi_apply c)
-    have hsub : BadK k ⊆ {ω : DynSpace H R | ENNReal.ofReal (((N : ℝ) / 4) ^ 2)
-        ≤ ENNReal.ofReal ((∑ c ∈ coords, f c (ω c)) ^ 2)} := by
-      intro ω hω
-      simp only [BadK, Set.mem_ofPred_eq] at hω ⊢
-      refine ENNReal.ofReal_le_ofReal ?_
-      rw [← hX_eq ω]
-      have hdiff : (N : ℝ) / 4 < outRaw θ (extractDyn ω) i j 0
-          - outRaw θ (extractDyn ω) i j (-(N : ℝ)) - μk := by linarith
-      nlinarith
-    have hmark := mul_meas_ge_le_lintegral₀ (μ := dynMeasure)
-      (f := fun ω : DynSpace H R => ENNReal.ofReal ((∑ c ∈ coords, f c (ω c)) ^ 2))
-      (ENNReal.measurable_ofReal.comp (hsum_m.pow_const 2)).aemeasurable
-      (ENNReal.ofReal (((N : ℝ) / 4) ^ 2))
-    have hlint_eq : ∫⁻ ω, ENNReal.ofReal ((∑ c ∈ coords, f c (ω c)) ^ 2) ∂dynMeasure
-        = ENNReal.ofReal (∫ ω, (∑ c ∈ coords, f c (ω c)) ^ 2 ∂dynMeasure) := by
-      have hsq_int : Integrable (fun ω : DynSpace H R => (∑ c ∈ coords, f c (ω c)) ^ 2)
-          dynMeasure := by
-        have hlp : ∀ c ∈ coords,
-            MemLp (fun ω : DynSpace H R => f c (ω c)) 2 dynMeasure := fun c hc =>
-          (memLp_two_iff_integrable_sq
-            ((hf_m c hc).comp (measurable_pi_apply c)).aestronglyMeasurable).mpr
-            ((measurePreserving_eval_infinitePi dynCoordLaw c).integrable_comp_of_integrable
-              (hf_mean_sq c hc).1)
-        have hsum_lp : MemLp (fun ω : DynSpace H R => ∑ c ∈ coords, f c (ω c)) 2 dynMeasure := by
-          have := memLp_finsetSum' coords hlp
-          convert this using 1; funext ω; simp [Finset.sum_apply]
-        exact hsum_lp.integrable_sq
-      exact (ofReal_integral_eq_lintegral_ofReal hsq_int
-        (Eventually.of_forall fun _ => sq_nonneg _)).symm
-    have hle1 : ENNReal.ofReal (((N : ℝ) / 4) ^ 2) * dynMeasure (BadK k)
-        ≤ ENNReal.ofReal ((1 / 2) * B_d * (k : ℝ) ^ 5) :=
-      ((mul_le_mul_right (measure_mono hsub) _).trans hmark).trans
-        (by rw [hlint_eq]; exact ENNReal.ofReal_le_ofReal hvar)
-    have hden_pos : 0 < ((N : ℝ) / 4) ^ 2 := by positivity
-    have hne0 : ENNReal.ofReal (((N : ℝ) / 4) ^ 2) ≠ 0 := (ENNReal.ofReal_pos.mpr hden_pos).ne'
-    have hratio : ((1 / 2) * B_d * (k : ℝ) ^ 5) / (((N : ℝ) / 4) ^ 2)
-        = 8 * B_d / (k : ℝ) ^ 3 := by
-      dsimp only [N]; push_cast
-      have hk_ne : (k : ℝ) ≠ 0 := by exact_mod_cast (by omega : k ≠ 0)
-      field_simp [hk_ne]; ring
-    rw [← hratio, ENNReal.ofReal_div_of_pos hden_pos,
-      ENNReal.le_div_iff_mul_le (Or.inl hne0) (Or.inl ENNReal.ofReal_ne_top), mul_comm]
-    exact hle1
-  have htsum_ne_top : ∑' k : ℕ, dynMeasure (BadK k) ≠ ⊤ := by
-    have hbd : ∀ k : ℕ, dynMeasure (BadK k)
-        ≤ (if k = 0 then 1 else ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 2)) := fun k => by
-      by_cases hk0 : k = 0
-      · rw [ite_eq_left hk0]; exact prob_le_one
-      · rw [ite_eq_right hk0]
-        have hk1 : 1 ≤ k := Nat.pos_of_ne_zero hk0
-        have hkR : (1 : ℝ) ≤ (k : ℝ) := by exact_mod_cast hk1
-        have hle : 8 * B_d / (k : ℝ) ^ 3 ≤ 8 * B_d / (k : ℝ) ^ 2 := by
-          refine div_le_div_of_nonneg_left (by positivity) (by positivity) ?_
-          nlinarith
-        exact (hBadK_le k hk1).trans (ENNReal.ofReal_le_ofReal hle)
-    refine ne_top_of_le_ne_top ?_ (tsum_le_tsum hbd)
-    have htail : Summable fun k : ℕ => 8 * B_d / (k : ℝ) ^ 2 := by
-      have h1 : Summable fun m : ℕ => 8 * B_d / (((m : ℝ) + 1) ^ 2) := by
-        convert summable_one_div_succ_sq.mul_left (8 * B_d) using 1
-        funext m; ring
-      exact (summable_nat_add_iff 1).mp (by simpa using h1)
-    have hsplit : ∑' k : ℕ, (if k = 0 then (1 : ℝ≥0∞) else ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 2))
-        ≤ 1 + ∑' k : ℕ, ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 2) := by
-      calc ∑' k : ℕ, (if k = 0 then (1 : ℝ≥0∞) else ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 2))
-          ≤ ∑' k : ℕ, ((if k = 0 then (1 : ℝ≥0∞) else 0)
-              + ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 2)) :=
-            tsum_le_tsum fun k => by by_cases hk : k = 0 <;> simp [hk]
-        _ = (∑' k : ℕ, if k = 0 then (1 : ℝ≥0∞) else 0)
-              + ∑' k : ℕ, ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 2) := tsum_add
-        _ = 1 + ∑' k : ℕ, ENNReal.ofReal (8 * B_d / (k : ℝ) ^ 2) := by rw [tsum_ite_eq]
-    refine ne_top_of_le_ne_top ?_ hsplit
-    rw [← ENNReal.ofReal_tsum_of_nonneg (fun k => by positivity) htail]
-    exact ENNReal.add_ne_top.mpr ⟨ENNReal.one_ne_top, ENNReal.ofReal_ne_top⟩
-  filter_upwards [ae_eventually_notMem htsum_ne_top] with ω hω
-  obtain ⟨K₀, hK₀⟩ := Filter.eventually_atTop.mp hω
-  set K₁ : ℕ := max K₀ 6
-  have hraw_mono : Monotone (outRaw θ (extractDyn ω) i j) :=
-    outageRaw_monotone (combineMacro mc (θ_nm, ω)) i j
-  set B : ℕ := ⌈max 0 (outRaw θ (extractDyn ω) i j 0
-    - outRaw θ (extractDyn ω) i j (-((K₁ ^ 4 : ℕ) : ℝ)))⌉₊
-  refine ⟨B, fun n => ?_⟩
-  rw [hθ_eq ω, combineMacro_snd]
-  change outRaw θ (extractDyn ω) i j 0 - outRaw θ (extractDyn ω) i j (-(n : ℝ)) - (n : ℝ)
-    ≤ (B : ℝ)
-  by_cases hn : n < K₁ ^ 4
-  · have hle : -((K₁ ^ 4 : ℕ) : ℝ) ≤ -(n : ℝ) := by
-      have : (n : ℝ) ≤ ((K₁ ^ 4 : ℕ) : ℝ) := by exact_mod_cast hn.le
-      linarith
-    have hm := hraw_mono hle
-    have hB : outRaw θ (extractDyn ω) i j 0
-        - outRaw θ (extractDyn ω) i j (-((K₁ ^ 4 : ℕ) : ℝ)) ≤ (B : ℝ) :=
-      (le_max_right 0 _).trans (Nat.le_ceil _)
-    have hn0 : (0 : ℝ) ≤ (n : ℝ) := Nat.cast_nonneg n
-    linarith
-  · push Not at hn
-    have hex_k : ∃ m : ℕ, n < (m + 1) ^ 4 := by
-      refine ⟨n, ?_⟩
-      have h1 : n + 1 ≤ (n + 1) ^ 4 := by
-        calc n + 1 = (n + 1) ^ 1 := (pow_one _).symm
-          _ ≤ (n + 1) ^ 4 := Nat.pow_le_pow_right (by omega) (by omega)
-      omega
-    classical
-    set k := Nat.find hex_k
-    have hk_lt : n < (k + 1) ^ 4 := Nat.find_spec hex_k
-    have hk_ge : k ^ 4 ≤ n := by
-      cases hk : k with
-      | zero => simp
-      | succ k' =>
-        have hlt : k' < Nat.find hex_k := by omega
-        have hnot := Nat.find_min hex_k hlt
-        exact not_lt.mp hnot
-    have hk_ge_K₁ : K₁ ≤ k := by
-      by_contra hlt
-      push Not at hlt
-      have : (k + 1) ^ 4 ≤ K₁ ^ 4 := Nat.pow_le_pow_left hlt 4
-      omega
-    have hk6 : 6 ≤ k := (le_max_right K₀ 6).trans hk_ge_K₁
-    have hk1_K₀ : K₀ ≤ k + 1 := ((le_max_left K₀ 6).trans hk_ge_K₁).trans (Nat.le_succ k)
-    have hgood_k1 : outRaw θ (extractDyn ω) i j 0
-        - outRaw θ (extractDyn ω) i j (-(((k + 1) ^ 4 : ℕ) : ℝ))
-        ≤ (((k + 1) ^ 4 : ℕ) : ℝ) / 2 := not_lt.mp (hK₀ (k + 1) hk1_K₀)
-    have hmono_k1 : outRaw θ (extractDyn ω) i j (-(((k + 1) ^ 4 : ℕ) : ℝ))
-        ≤ outRaw θ (extractDyn ω) i j (-(n : ℝ)) := by
-      refine hraw_mono ?_
-      have : (n : ℝ) ≤ (((k + 1) ^ 4 : ℕ) : ℝ) := by exact_mod_cast hk_lt.le
-      linarith
-    have hpoly : (((k + 1) ^ 4 : ℕ) : ℝ) ≤ 2 * ((k ^ 4 : ℕ) : ℝ) := by
-      set d : ℝ := (k : ℝ) - 6
-      have hd : 0 ≤ d := by
-        have : (6 : ℝ) ≤ (k : ℝ) := by exact_mod_cast hk6
-        linarith
-      have hkd : (k : ℝ) = d + 6 := by dsimp only [d]; ring
-      push_cast
-      rw [hkd]
-      have hdiff : 2 * (d + 6) ^ 4 - (d + 6 + 1) ^ 4
-          = d ^ 4 + 20 * d ^ 3 + 138 * d ^ 2 + 356 * d + 191 := by ring
-      have hpos : 0 ≤ d ^ 4 + 20 * d ^ 3 + 138 * d ^ 2 + 356 * d + 191 := by positivity
-      linarith
-    have hkn : ((k ^ 4 : ℕ) : ℝ) ≤ (n : ℝ) := by exact_mod_cast hk_ge
-    have hB0 : (0 : ℝ) ≤ (B : ℝ) := Nat.cast_nonneg B
-    linarith
-
-/-- **Unconditional almost-sure tameness of `outRaw` on `UnifiedSpace H R`.** -/
-theorem ae_tame_outageRaw (i j : H) :
-    ∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),
-      Tame (outRaw (extractHyper p.1) (extractDyn p.2) i j) := by
-  have hmp := measurePreserving_splitUnified_symm (H := H) (R := R)
-  have hmeas := measurableSet_tame_outageRaw (H := H) (R := R) i j
-  rw [← hmp.map_eq, ae_map_iff hmp.measurable.aemeasurable hmeas]
-  exact (Measure.ae_prod_iff_ae_ae (p := fun x : MacroSpace H R × NonMacroSpace H R =>
-      Tame (outRaw (extractHyper (splitUnified.symm x).1)
-        (extractDyn (splitUnified.symm x).2) i j))
-    (hmeas.preimage hmp.measurable)).mpr
-      (Eventually.of_forall fun mc => ae_tame_outageRaw_cond mc i j)
-
 /-! ### 3d. Explicit positive outage probability and `unified_remoteDelivery_lower_bound` -/
 
 /-- Macro-level network impairment `xiPairNet` read directly from `MacroSpace H R`. -/
 def xiPairNetMc (mc : MacroSpace H R) (i j : H) : ℝ :=
-  max ((4 / 5) * mc ⟨.xiGlobalNet, trivial⟩ + (3 / 5) * mc ⟨.xiHostNet i, trivial⟩)
-      ((4 / 5) * mc ⟨.xiGlobalNet, trivial⟩ + (3 / 5) * mc ⟨.xiHostNet j, trivial⟩)
+  max (pop.sharedNetwork * mc ⟨.xiGlobalNet, trivial⟩ + pop.privateNetwork * mc ⟨.xiHostNet i, trivial⟩)
+      (pop.sharedNetwork * mc ⟨.xiGlobalNet, trivial⟩ + pop.privateNetwork * mc ⟨.xiHostNet j, trivial⟩)
 
+omit support in
 private theorem xiPairNet_combineMacro (mc : MacroSpace H R) (rem : NonMacroSpace H R) (i j : H) :
     PathSample.xiPairNet (extractHyper (combineMacro mc rem).1) i j = xiPairNetMc mc i j := by
   unfold PathSample.xiPairNet PathSample.xiNet xiPairNetMc
-  prior_values
   simp only [extractHyper, extractHyperCoord, id_eq]
   rw [combineMacro_fst_of_macro mc rem (c := .xiGlobalNet) trivial,
     combineMacro_fst_of_macro mc rem (c := .xiHostNet i) trivial,
     combineMacro_fst_of_macro mc rem (c := .xiHostNet j) trivial]
 
+omit support in
 private theorem measurable_xiPairNetMc (i j : H) :
     Measurable fun mc : MacroSpace H R => xiPairNetMc mc i j := by
   unfold xiPairNetMc
   let cG : {c : HyperCoord H R // isMacroCoord c} := ⟨HyperCoord.xiGlobalNet, trivial⟩
   let cI : {c : HyperCoord H R // isMacroCoord c} := ⟨HyperCoord.xiHostNet i, trivial⟩
   let cJ : {c : HyperCoord H R // isMacroCoord c} := ⟨HyperCoord.xiHostNet j, trivial⟩
-  have hg : Measurable fun mc : MacroSpace H R => (4 / 5 : ℝ) * mc cG :=
+  have hg : Measurable fun mc : MacroSpace H R => pop.sharedNetwork * mc cG :=
     measurable_const.mul (measurable_pi_apply cG)
   exact (hg.add (measurable_const.mul (measurable_pi_apply cI))).max
     (hg.add (measurable_const.mul (measurable_pi_apply cJ)))
 
-/-- Deterministic lower envelope on `linkBlockLoad θ i j m u 1` when regime parameters `0, 2` lie
-in `[-1, 1]`. -/
+/-- Disintegrating the same queue proof over macro scores preserves
+tameness for every fixed assignment. -/
+theorem ae_tame_outageRaw_cond (mc : MacroSpace H R) (i j : H) :
+    ∀ᵐ rem ∂(nonMacroMeasure (H := H) (R := R)),
+      Tame (outageRaw (extractHyper (combineMacro mc rem).1)
+        (extractDyn (combineMacro mc rem).2) i j) := by
+  let e := splitPiEquiv (isMacroCoord (H := H) (R := R)) HyperCoord.Val
+  let ρ := fun θ => e.symm (mc, (e θ).2)
+  have hm : Measurable ρ :=
+    e.symm.measurable.comp (measurable_const.prodMk (measurable_snd.comp e.measurable))
+  have hrem (θ : HyperSpace H R) (c : HyperCoord H R) (hc : ¬ isMacroCoord c) : ρ θ c = θ c := by
+    change (if h : isMacroCoord c then mc ⟨c, h⟩ else θ c) = θ c
+    exact dite_eq_right hc
+  have hscore (θ : HyperSpace H R) :
+      PathSample.xiPairNet (extractHyper (ρ θ)) i j = xiPairNetMc mc i j := by
+    unfold PathSample.xiPairNet PathSample.xiNet xiPairNetMc
+    have hmc (c : HyperCoord H R) (hc : isMacroCoord c) : ρ θ c = mc ⟨c, hc⟩ := by
+      change (if h : isMacroCoord c then mc ⟨c, h⟩ else θ c) = _
+      exact dite_eq_left hc
+    simp only [extractHyper, extractHyperCoord, id_eq]
+    rw [hmc .xiGlobalNet trivial, hmc (.xiHostNet i) trivial, hmc (.xiHostNet j) trivial]
+  have ht := outageRaw_ae_tame_of_fixed_score i j ρ hm
+    (fun θ => hrem θ _ (by simp [isMacroCoord])) (fun θ => hrem θ _ (by simp [isMacroCoord]))
+    (fun θ k m => hrem θ _ (by simp [isMacroCoord])) _ hscore
+  have h := Measure.ae_ae_of_ae_prod (measurePreserving_splitUnified_symm.quasiMeasurePreserving.ae ht)
+  obtain ⟨mc', hmc'⟩ := h.exists
+  have heq (rem : NonMacroSpace H R) :
+      ρ (combineMacro mc' rem).1 = (combineMacro mc rem).1 := by
+    change e.symm (mc, (e (e.symm (mc', rem.1))).2) = e.symm (mc, rem.1)
+    rw [e.apply_symm_apply]
+  filter_upwards [hmc'] with rem hr
+  rw [← heq]
+  exact hr
+
+/-- On the central standard-normal event the pause score is at
+most its mean plus one spread plus the entire bounded modulation.
+For the concurrent outage use the opposite endpoint. -/
+def pauseScoreHi (wn : ℝ) : ℝ :=
+  pop.linkLoad.intercept + pop.linkLoad.slope * wn + pop.linkLoad.sd + 1
+
+def outageScoreLo (wn : ℝ) : ℝ :=
+  pop.outageLoad.intercept + pop.outageLoad.slope * wn - pop.outageLoad.sd - 1
+
 def outageLoadLo (wn : ℝ) : ℝ :=
-  (1 / 4) * (Real.exp (-42 / 5 + 2 * wn)
-    / (1 + Real.exp (-23 / 5 + (7 / 5) * wn) + Real.exp (-42 / 5 + 2 * wn)))
+  pop.linkLoadCap * (Real.exp (outageScoreLo wn) /
+    (1 + Real.exp (pauseScoreHi wn) + Real.exp (outageScoreLo wn)))
 
-/-- Deterministic lower envelope on `outageMean₁` when regime parameter `7` lies in `[-1, 1]`. -/
 def outageD1Lo (wn : ℝ) : ℝ :=
-  PathSample.logNorm (Real.log (30 / 1000) + (2 / 5) * wn) (2 / 5) (-1)
+  PathSample.logNorm (Real.log pop.outage.first + pop.outage.slope * wn) pop.outage.logSd (-1)
 
-/-- Deterministic upper envelope on `outageMean₁` and `outageMean₂` when regime parameters `7, 8`
-lie in `[-1, 1]`. -/
-def outageD2Hi (wn : ℝ) : ℝ :=
-  PathSample.logNorm (Real.log (220 / 1000) + (2 / 5) * wn) (2 / 5) 1
+/-- Either component can be longer. The mixture denominator is
+bounded by their maximum, even for exchangeable components. -/
+def outageDurationHi (wn : ℝ) : ℝ :=
+  PathSample.logNorm (max (Real.log pop.outage.first) (Real.log pop.outage.second) +
+    pop.outage.slope * wn) pop.outage.logSd 1
 
-/-- Deterministic lower envelope on `outageWeight` when regime parameter `9` lies in `[-1, 1]`. -/
 def outageWLo (wn : ℝ) : ℝ :=
-  sigmoid (3 / 2 - (1 / 3) * wn - 1 / 2)
+  sigmoid (pop.mixtureCenter - pop.stormMixSensitivity * wn - pop.mixtureWidth)
 
-/-- Deterministic lower envelope on the phase-1 outage intensity `outageRate₁` when regime
-parameters `0, 2, 7, 8, 9` lie in `[-1, 1]`. -/
 def outageLamLo (wn : ℝ) : ℝ :=
-  outageWLo wn * outageLoadLo wn / outageD2Hi wn
+  outageWLo wn * outageLoadLo wn / outageDurationHi wn
 
-/-- Deterministic upper envelope on `linkSwRate` when `swLinkRateG ∈ [-1, 1]`. -/
 def outageSwRateHi : ℝ :=
-  PathSample.logNorm (Real.log (1 / 300)) 1 1
+  PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd 1
 
 theorem outageLoadLo_pos (wn : ℝ) : 0 < outageLoadLo wn := by
-  unfold outageLoadLo
-  have h1 : 0 < Real.exp (-42 / 5 + 2 * wn) := Real.exp_pos _
-  have h2 : 0 < Real.exp (-23 / 5 + (7 / 5) * wn) := Real.exp_pos _
-  exact mul_pos (by norm_num) (div_pos h1 (by linarith))
+  have hc := support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])
+  exact mul_pos hc.1 (div_pos (Real.exp_pos _) (by positivity))
 
+omit support in
 theorem outageD1Lo_pos (wn : ℝ) : 0 < outageD1Lo wn := PathSample.logNorm_pos _ _ _
-theorem outageD2Hi_pos (wn : ℝ) : 0 < outageD2Hi wn := PathSample.logNorm_pos _ _ _
+omit support in
+theorem outageDurationHi_pos (wn : ℝ) : 0 < outageDurationHi wn := PathSample.logNorm_pos _ _ _
+omit support in
 theorem outageWLo_pos (wn : ℝ) : 0 < outageWLo wn := sigmoid_pos _
 theorem outageLamLo_pos (wn : ℝ) : 0 < outageLamLo wn :=
-  div_pos (mul_pos (outageWLo_pos wn) (outageLoadLo_pos wn)) (outageD2Hi_pos wn)
+  div_pos (mul_pos (outageWLo_pos wn) (outageLoadLo_pos wn)) (outageDurationHi_pos wn)
+omit support in
 theorem outageSwRateHi_pos : 0 < outageSwRateHi := PathSample.logNorm_pos _ _ _
 
+omit pop in
 private theorem sigmoid_mono : Monotone sigmoid := by
   intro a b hab
   unfold sigmoid
@@ -5051,81 +3653,77 @@ private theorem sigmoid_mono : Monotone sigmoid := by
   exact inv_anti₀ h1 (add_le_add_right (Real.exp_le_exp.mpr (neg_le_neg hab)) 1)
 
 private theorem outageLoadLo_le_linkBlockLoad (θ : HyperPaths H R) (i j : H) (m : ℤ) (u : Time)
-    (hp0 : θ (.linkRegimeParam i j 0 m) ∈ Set.Icc (-1 : ℝ) 1)
-    (hp2 : θ (.linkRegimeParam i j 2 m) ∈ Set.Icc (-1 : ℝ) 1) :
+    (hp0 : θ (.linkRegimeParam i j LinkDraw.pauseLoad m) ∈ Set.Icc (-1 : ℝ) 1)
+    (hp2 : θ (.linkRegimeParam i j LinkDraw.outageLoad m) ∈ Set.Icc (-1 : ℝ) 1) :
     outageLoadLo (PathSample.xiPairNet θ i j) ≤ PathSample.linkBlockLoad θ i j m u 1 := by
   set wn := PathSample.xiPairNet θ i j
   unfold outageLoadLo PathSample.linkBlockLoad softmaxLoad
   simp only [Fin.sum_univ_two, Fin.isValue, one_ne_zero, ↓reduceIte]
-  prior_values
-  refine mul_le_mul_of_nonneg_left ?_ (by norm_num)
-  set a0 := (-6 + (7 / 5) * wn + (2 / 5) * θ (.linkRegimeParam i j 0 m))
-    + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m)) * Real.tanh (PathSample.linkGP θ i j 0 u)
-  set a1 := (-7 + 2 * wn + (2 / 5) * θ (.linkRegimeParam i j 2 m))
-    + sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m)) * Real.tanh (PathSample.linkGP θ i j 1 u)
-  have hst0 : sigmoid ((1 / 2) * θ (.linkRegimeParam i j 1 m))
-      * Real.tanh (PathSample.linkGP θ i j 0 u) ≤ 1 := by
-    have h1 := (abs_lt.mp (Streaming.abs_tanh_lt_one (PathSample.linkGP θ i j 0 u))).2
-    have h2 := sigmoid_pos ((1 / 2) * θ (.linkRegimeParam i j 1 m))
-    have h3 := sigmoid_lt_one ((1 / 2) * θ (.linkRegimeParam i j 1 m))
+  have hc := support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])
+  refine mul_le_mul_of_nonneg_left ?_ hc.1.le
+  set a0 := (pop.linkLoad.intercept + pop.linkLoad.slope * wn + pop.linkLoad.sd * θ (.linkRegimeParam i j LinkDraw.pauseLoad m))
+    + sigmoid (pop.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.pauseModulation m)) * Real.tanh (PathSample.linkGP θ i j LinkGP.pause u)
+  set a1 := (pop.outageLoad.intercept + pop.outageLoad.slope * wn + pop.outageLoad.sd * θ (.linkRegimeParam i j LinkDraw.outageLoad m))
+    + sigmoid (pop.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.outageModulation m)) * Real.tanh (PathSample.linkGP θ i j LinkGP.outage u)
+  have hst0 : sigmoid (pop.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.pauseModulation m))
+      * Real.tanh (PathSample.linkGP θ i j LinkGP.pause u) ≤ 1 := by
+    have h1 := (abs_lt.mp (Streaming.abs_tanh_lt_one (PathSample.linkGP θ i j LinkGP.pause u))).2
+    have h2 := sigmoid_pos (pop.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.pauseModulation m))
+    have h3 := sigmoid_lt_one (pop.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.pauseModulation m))
     nlinarith
-  have hst1 : -1 ≤ sigmoid ((1 / 2) * θ (.linkRegimeParam i j 3 m))
-      * Real.tanh (PathSample.linkGP θ i j 1 u) := by
-    have h1 := (abs_lt.mp (Streaming.abs_tanh_lt_one (PathSample.linkGP θ i j 1 u))).1
-    have h2 := sigmoid_pos ((1 / 2) * θ (.linkRegimeParam i j 3 m))
-    have h3 := sigmoid_lt_one ((1 / 2) * θ (.linkRegimeParam i j 3 m))
+  have hst1 : -1 ≤ sigmoid (pop.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.outageModulation m))
+      * Real.tanh (PathSample.linkGP θ i j LinkGP.outage u) := by
+    have h1 := (abs_lt.mp (Streaming.abs_tanh_lt_one (PathSample.linkGP θ i j LinkGP.outage u))).1
+    have h2 := sigmoid_pos (pop.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.outageModulation m))
+    have h3 := sigmoid_lt_one (pop.loadModulationWidth * θ (.linkRegimeParam i j LinkDraw.outageModulation m))
     nlinarith
-  have ha0_le : a0 ≤ -23 / 5 + (7 / 5) * wn := by dsimp only [a0]; linarith [hp0.2]
-  have ha1_ge : -42 / 5 + 2 * wn ≤ a1 := by dsimp only [a1]; linarith [hp2.1]
-  have he0 : Real.exp a0 ≤ Real.exp (-23 / 5 + (7 / 5) * wn) := Real.exp_le_exp.mpr ha0_le
-  have he1 : Real.exp (-42 / 5 + 2 * wn) ≤ Real.exp a1 := Real.exp_le_exp.mpr ha1_ge
-  have hden1 : 0 < 1 + Real.exp (-23 / 5 + (7 / 5) * wn) + Real.exp (-42 / 5 + 2 * wn) := by
-    linarith [Real.exp_pos (-23 / 5 + (7 / 5) * wn), Real.exp_pos (-42 / 5 + 2 * wn)]
-  have hden2 : 0 < 1 + (Real.exp a0 + Real.exp a1) := by
-    linarith [Real.exp_pos a0, Real.exp_pos a1]
-  rw [div_le_div_iff₀ hden1 hden2]
-  nlinarith [Real.exp_pos (-23 / 5 + (7 / 5) * wn), Real.exp_pos (-42 / 5 + 2 * wn),
-    Real.exp_pos a0, Real.exp_pos a1]
+  have ha0_le : a0 ≤ pauseScoreHi wn := by
+    have hs := support.positive pop.linkLoad.sd (by simp [WorldPrior.positiveInputs])
+    unfold a0 pauseScoreHi
+    linarith only [hst0, mul_le_mul_of_nonneg_left hp0.2 hs.le]
+  have ha1_ge : outageScoreLo wn ≤ a1 := by
+    have hs := support.positive pop.outageLoad.sd (by simp [WorldPrior.positiveInputs])
+    unfold a1 outageScoreLo
+    linarith only [hst1, mul_le_mul_of_nonneg_left hp2.1 hs.le]
+  have he0 := Real.exp_le_exp.mpr ha0_le
+  have he1 := Real.exp_le_exp.mpr ha1_ge
+  rw [div_le_div_iff₀ (by positivity) (by positivity)]
+  nlinarith only [he1, mul_le_mul he1 he0 (Real.exp_pos _).le (Real.exp_pos _).le]
 
 private theorem outageLamLo_le_outageRate₁ (θ : HyperPaths H R) (i j : H) (m : ℤ) (u : Time)
-    (hp0 : θ (.linkRegimeParam i j 0 m) ∈ Set.Icc (-1 : ℝ) 1)
-    (hp2 : θ (.linkRegimeParam i j 2 m) ∈ Set.Icc (-1 : ℝ) 1)
-    (hp7 : θ (.linkRegimeParam i j 7 m) ∈ Set.Icc (-1 : ℝ) 1)
-    (hp8 : θ (.linkRegimeParam i j 8 m) ∈ Set.Icc (-1 : ℝ) 1)
-    (hp9 : θ (.linkRegimeParam i j 9 m) ∈ Set.Icc (-1 : ℝ) 1) :
+    (hp0 : θ (.linkRegimeParam i j LinkDraw.pauseLoad m) ∈ Set.Icc (-1 : ℝ) 1)
+    (hp2 : θ (.linkRegimeParam i j LinkDraw.outageLoad m) ∈ Set.Icc (-1 : ℝ) 1)
+    (hp7 : θ (.linkRegimeParam i j LinkDraw.outageFirst m) ∈ Set.Icc (-1 : ℝ) 1)
+    (hp8 : θ (.linkRegimeParam i j LinkDraw.outageSecond m) ∈ Set.Icc (-1 : ℝ) 1)
+    (hp9 : θ (.linkRegimeParam i j LinkDraw.outageMix m) ∈ Set.Icc (-1 : ℝ) 1) :
     outageLamLo (PathSample.xiPairNet θ i j) ≤ outageRate₁ θ i j m u := by
   set wn := PathSample.xiPairNet θ i j
   unfold outageLamLo outageRate₁
   dsimp only
   have hw_ge : outageWLo wn ≤ PathSample.outageWeight θ i j m := by
     unfold outageWLo PathSample.outageWeight
-    prior_values
-    exact sigmoid_mono (by linarith [hp9.1])
-  have hload_ge : outageLoadLo wn ≤ PathSample.linkBlockLoad θ i j m u 1 :=
-    outageLoadLo_le_linkBlockLoad θ i j m u hp0 hp2
-  have hd1_le : PathSample.outageMean₁ θ i j m ≤ outageD2Hi wn := by
-    unfold PathSample.outageMean₁ outageD2Hi PathSample.logNorm
-    refine Real.exp_le_exp.mpr ?_
-    have hlog : Real.log (30 / 1000) ≤ Real.log (220 / 1000) :=
-      Real.log_le_log (by norm_num) (by norm_num)
-    prior_values
-    linarith [hp7.2]
-  have hd2_le : PathSample.outageMean₂ θ i j m ≤ outageD2Hi wn := by
-    unfold PathSample.outageMean₂ outageD2Hi PathSample.logNorm
-    prior_values
-    exact Real.exp_le_exp.mpr (by linarith [hp8.2])
+    have hs := support.positive pop.mixtureWidth (by simp [WorldPrior.positiveInputs])
+    exact sigmoid_mono (by linarith only [mul_le_mul_of_nonneg_left hp9.1 hs.le])
+  have hload_ge := outageLoadLo_le_linkBlockLoad θ i j m u hp0 hp2
+  have hs := support.positive pop.outage.logSd (by simp [WorldPrior.positiveInputs])
+  have hd1_le : PathSample.outageMean₁ θ i j m ≤ outageDurationHi wn :=
+    Real.exp_le_exp.mpr (add_le_add (add_le_add_left (le_max_left _ _) _)
+      (mul_le_mul_of_nonneg_left hp7.2 hs.le))
+  have hd2_le : PathSample.outageMean₂ θ i j m ≤ outageDurationHi wn :=
+    Real.exp_le_exp.mpr (add_le_add (add_le_add_left (le_max_right _ _) _)
+      (mul_le_mul_of_nonneg_left hp8.2 hs.le))
   have hden_le : PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
       + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m
-      ≤ outageD2Hi wn := by
+      ≤ outageDurationHi wn := by
     have hw0 : 0 ≤ PathSample.outageWeight θ i j m := (sigmoid_pos _).le
     have hw1 : 0 ≤ 1 - PathSample.outageWeight θ i j m := sub_nonneg.mpr (sigmoid_lt_one _).le
     calc PathSample.outageWeight θ i j m * PathSample.outageMean₁ θ i j m
           + (1 - PathSample.outageWeight θ i j m) * PathSample.outageMean₂ θ i j m
-        ≤ PathSample.outageWeight θ i j m * outageD2Hi wn
-          + (1 - PathSample.outageWeight θ i j m) * outageD2Hi wn :=
+        ≤ PathSample.outageWeight θ i j m * outageDurationHi wn
+          + (1 - PathSample.outageWeight θ i j m) * outageDurationHi wn :=
             add_le_add (mul_le_mul_of_nonneg_left hd1_le hw0)
               (mul_le_mul_of_nonneg_left hd2_le hw1)
-      _ = outageD2Hi wn := by ring
+      _ = outageDurationHi wn := by ring
   have hnum_le : outageWLo wn * outageLoadLo wn
       ≤ PathSample.outageWeight θ i j m * PathSample.linkBlockLoad θ i j m u 1 :=
     mul_le_mul hw_ge hload_ge (outageLoadLo_pos wn).le (sigmoid_pos _).le
@@ -5133,29 +3731,41 @@ private theorem outageLamLo_le_outageRate₁ (θ : HyperPaths H R) (i j : H) (m 
     (outageDenom_pos θ i j m) hden_le
 
 private theorem outageD1Lo_le_outageMean₁ (θ : HyperPaths H R) (i j : H) (m : ℤ)
-    (hp7 : θ (.linkRegimeParam i j 7 m) ∈ Set.Icc (-1 : ℝ) 1) :
+    (hp7 : θ (.linkRegimeParam i j LinkDraw.outageFirst m) ∈ Set.Icc (-1 : ℝ) 1) :
     outageD1Lo (PathSample.xiPairNet θ i j) ≤ PathSample.outageMean₁ θ i j m := by
-  unfold outageD1Lo PathSample.outageMean₁ PathSample.logNorm
-  prior_values
-  exact Real.exp_le_exp.mpr (by linarith [hp7.1])
+  have hs := support.positive pop.outage.logSd (by simp [WorldPrior.positiveInputs])
+  exact Real.exp_le_exp.mpr (add_le_add le_rfl (mul_le_mul_of_nonneg_left hp7.1 hs.le))
+
+/-- Convert rates into dimensionless Poisson means over the duration
+used to witness the blocking event. -/
+def outageMassLo (wn : ℝ) : ℝ := outageLamLo wn * remoteLatencyThreshold
+
+def switchMassHi : ℝ := outageSwRateHi * remoteLatencyThreshold
+
+theorem outageMassLo_pos (wn : ℝ) : 0 < outageMassLo wn :=
+  mul_pos (outageLamLo_pos wn) remoteLatencyThreshold_pos
+
+omit support in
+theorem switchMassHi_pos : 0 < switchMassHi :=
+  mul_pos outageSwRateHi_pos remoteLatencyThreshold_pos
 
 /-- Explicit strictly positive lower bound on the per-window causal burst-outage probability given
 macro network field `wn = xiPairNet` and step tolerance `u`. -/
 def outageWinProbAt (dep : Deployment H R) (u : ℝ) (wn : ℝ) : ℝ≥0∞ :=
   (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)) ^ 6
-    * ENNReal.ofReal (Real.exp (-outageSwRateHi))
-    * ENNReal.ofReal (outageLamLo wn
-        * Real.exp (-outageLamLo wn - (remoteBlockDur dep u + 1) / outageD1Lo wn))
+    * ENNReal.ofReal (Real.exp (-switchMassHi))
+    * ENNReal.ofReal (outageMassLo wn
+        * Real.exp (-outageMassLo wn - (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn))
 
 theorem outageWinProbAt_pos (dep : Deployment H R) (u wn : ℝ) : 0 < outageWinProbAt dep u wn := by
   unfold outageWinProbAt
   have h1 : (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)) ^ 6 ≠ 0 :=
     pow_ne_zero 6 gaussianReal_Icc_neg_one_one_pos.ne'
-  have h2 : ENNReal.ofReal (Real.exp (-outageSwRateHi)) ≠ 0 :=
+  have h2 : ENNReal.ofReal (Real.exp (-switchMassHi)) ≠ 0 :=
     (ENNReal.ofReal_pos.mpr (Real.exp_pos _)).ne'
-  have h3 : ENNReal.ofReal (outageLamLo wn
-      * Real.exp (-outageLamLo wn - (remoteBlockDur dep u + 1) / outageD1Lo wn)) ≠ 0 :=
-    (ENNReal.ofReal_pos.mpr (mul_pos (outageLamLo_pos wn) (Real.exp_pos _))).ne'
+  have h3 : ENNReal.ofReal (outageMassLo wn
+      * Real.exp (-outageMassLo wn - (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn)) ≠ 0 :=
+    (ENNReal.ofReal_pos.mpr (mul_pos (outageMassLo_pos wn) (Real.exp_pos _))).ne'
   exact ENNReal.mul_pos (ENNReal.mul_pos h1 h2).ne' h3
 
 theorem outageWinProbAt_le_one (dep : Deployment H R) (u wn : ℝ) :
@@ -5165,17 +3775,17 @@ theorem outageWinProbAt_le_one (dep : Deployment H R) (u wn : ℝ) :
     calc (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)) ^ 6
         ≤ (1 : ℝ≥0∞) ^ 6 := pow_le_pow_left' prob_le_one 6
       _ = 1 := one_pow 6
-  have h2 : ENNReal.ofReal (Real.exp (-outageSwRateHi)) ≤ 1 := by
+  have h2 : ENNReal.ofReal (Real.exp (-switchMassHi)) ≤ 1 := by
     rw [← ENNReal.ofReal_one]
-    exact ENNReal.ofReal_le_ofReal (Real.exp_le_one_iff.mpr (by linarith [outageSwRateHi_pos]))
-  have h3 : ENNReal.ofReal (outageLamLo wn
-      * Real.exp (-outageLamLo wn - (remoteBlockDur dep u + 1) / outageD1Lo wn)) ≤ 1 := by
+    exact ENNReal.ofReal_le_ofReal (Real.exp_le_one_iff.mpr (by linarith [switchMassHi_pos]))
+  have h3 : ENNReal.ofReal (outageMassLo wn
+      * Real.exp (-outageMassLo wn - (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn)) ≤ 1 := by
     rw [← ENNReal.ofReal_one]
     refine ENNReal.ofReal_le_ofReal ?_
-    set x := outageLamLo wn
-    set z := (remoteBlockDur dep u + 1) / outageD1Lo wn
-    have hx : 0 < x := outageLamLo_pos wn
-    have hz : 0 ≤ z := div_nonneg (by linarith [remoteBlockDur_pos dep u]) (outageD1Lo_pos wn).le
+    set x := outageMassLo wn
+    set z := (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn
+    have hx : 0 < x := outageMassLo_pos wn
+    have hz : 0 ≤ z := div_nonneg (by linarith [remoteBlockDur_pos dep u, remoteLatencyThreshold_pos]) (outageD1Lo_pos wn).le
     have hex : x ≤ Real.exp x := by linarith [Real.add_one_le_exp x]
     have hxe : x * Real.exp (-x) ≤ 1 := by
       have := mul_le_mul_of_nonneg_right hex (Real.exp_pos (-x)).le
@@ -5188,33 +3798,32 @@ theorem outageWinProbAt_le_one (dep : Deployment H R) (u wn : ℝ) :
   calc _ ≤ 1 * 1 * 1 := mul_le_mul' (mul_le_mul' h1 h2) h3
     _ = 1 := by simp
 
-theorem measurable_outageWinProbAt (dep : Deployment H R) (u : ℝ) :
-    Measurable (outageWinProbAt dep u) := by
+omit support in
+private theorem continuous_outageMassLo : Continuous outageMassLo := by
   have hc_load : Continuous outageLoadLo := by
-    unfold outageLoadLo
-    refine continuous_const.mul ((Real.continuous_exp.comp
-      (continuous_const.add (continuous_const.mul continuous_id))).div ?_ ?_)
-    · exact (continuous_const.add (Real.continuous_exp.comp
-        (continuous_const.add (continuous_const.mul continuous_id)))).add
-        (Real.continuous_exp.comp (continuous_const.add (continuous_const.mul continuous_id)))
-    · intro wn; linarith [Real.exp_pos (-23 / 5 + (7 / 5) * wn), Real.exp_pos (-42 / 5 + 2 * wn)]
-  have hc_d1 : Continuous outageD1Lo := by
-    unfold outageD1Lo PathSample.logNorm
-    exact Real.continuous_exp.comp
-      ((continuous_const.add (continuous_const.mul continuous_id)).add continuous_const)
-  have hc_d2 : Continuous outageD2Hi := by
-    unfold outageD2Hi PathSample.logNorm
-    exact Real.continuous_exp.comp
-      ((continuous_const.add (continuous_const.mul continuous_id)).add continuous_const)
+    unfold outageLoadLo pauseScoreHi outageScoreLo
+    refine continuous_const.mul (Continuous.div (by fun_prop) (by fun_prop) ?_)
+    intro x
+    positivity
+  have hc_d2 : Continuous outageDurationHi := by
+    unfold outageDurationHi PathSample.logNorm
+    fun_prop
   have hc_w : Continuous outageWLo := by
     unfold outageWLo
     exact continuous_sigmoid.comp
       ((continuous_const.sub (continuous_const.mul continuous_id)).sub continuous_const)
-  have hc_lam : Continuous outageLamLo := by
-    unfold outageLamLo
-    exact (hc_w.mul hc_load).div hc_d2 fun wn => (outageD2Hi_pos wn).ne'
+  unfold outageMassLo outageLamLo
+  exact ((hc_w.mul hc_load).div hc_d2 fun wn => (outageDurationHi_pos wn).ne').mul continuous_const
+
+omit support in
+theorem measurable_outageWinProbAt (dep : Deployment H R) (u : ℝ) :
+    Measurable (outageWinProbAt dep u) := by
+  have hc_lam := continuous_outageMassLo
+  have hc_d1 : Continuous outageD1Lo := by
+    unfold outageD1Lo PathSample.logNorm
+    fun_prop
   have hc_prod : Continuous fun wn =>
-      outageLamLo wn * Real.exp (-outageLamLo wn - (remoteBlockDur dep u + 1) / outageD1Lo wn) :=
+      outageMassLo wn * Real.exp (-outageMassLo wn - (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn) :=
     hc_lam.mul (Real.continuous_exp.comp
       (hc_lam.neg.sub (continuous_const.div hc_d1 fun wn => (outageD1Lo_pos wn).ne')))
   unfold outageWinProbAt
@@ -5245,6 +3854,7 @@ def unifiedRemoteDeliveryFloor [DecidableEq H] (dep : Deployment H R) (c : Weigh
     ℝ≥0∞ :=
   ∫⁻ mc : MacroSpace H R, unifiedRemoteDeliveryFloorAt dep c u mc ∂macroMeasure
 
+omit support in
 theorem measurable_unifiedRemoteSpeakerFloorAt [DecidableEq H] (dep : Deployment H R)
     (c : Weights) (u : ℝ) (r : Fin R) :
     Measurable (unifiedRemoteSpeakerFloorAt dep c u r) := by
@@ -5261,6 +3871,7 @@ theorem measurable_unifiedRemoteSpeakerFloorAt [DecidableEq H] (dep : Deployment
       funext fun mc => by unfold unifiedRemoteSpeakerFloorAt; exact ite_eq_right h
     rw [heq]; exact measurable_const
 
+omit support in
 theorem unifiedRemoteDeliveryFloor_eq_avg [DecidableEq H] (dep : Deployment H R) (c : Weights)
     (u : ℝ) :
     unifiedRemoteDeliveryFloor dep c u
@@ -5313,6 +3924,7 @@ theorem unifiedRemoteDeliveryFloor_pos [DecidableEq H] (dep : Deployment H R) {c
 
 /-! #### Conditional-measure Fubini helper and probability of the outage window trigger -/
 
+omit pop in
 private theorem nonMacroMeasure_inter_cond_pred
     (P₁ : {c : HyperCoord H R // ¬ isMacroCoord c} → Prop)
     (P₂ : DynCoord H R → Prop) [DecidablePred P₁] [DecidablePred P₂]
@@ -5431,27 +4043,27 @@ private theorem nonMacroMeasure_inter_cond_pred
 
 /-- Sufficient measurable burst-outage event on window `m` of speaker `r`, forcing
 `RemoteBlocked` across `[outAt r (m * W) - remoteLookback, outAt r ((m + 1) * W)]` whenever
-`Tame (outRaw ...)` holds. -/
+`Tame (outageRaw ...)` holds. -/
 def outageSuffEvent (dep : Deployment H R) (u : ℝ) (r : Fin R) (m : ℕ) : Set (UnifiedSpace H R) :=
   let i := dep.sender
   let j := dep.host r
   {p | let t_m := PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (m * remWinSize u)
           - remoteLookback dep
-       let m₀ := PathSample.linkRegime (extractHyper p.1) i j (t_m - 1)
+       let m₀ := PathSample.linkRegime (extractHyper p.1) i j (t_m - remoteLatencyThreshold)
        let wn := PathSample.xiPairNet (extractHyper p.1) i j
        let lamSw := PathSample.linkSwRate (extractHyper p.1) i j
        let a₁ := regimeCumIntensity (extractHyper p.1 (.swLinkCells i j)) lamSw
-         (outageRate₁ (extractHyper p.1) i j) m₀ (t_m - 1)
+         (outageRate₁ (extractHyper p.1) i j) m₀ (t_m - remoteLatencyThreshold)
        p.1 (.swLinkRateG i j) ∈ Set.Icc (-1 : ℝ) 1
        ∧ pausedPath (p.1 (.swLinkCells i j)) (lamSw * t_m)
-           - pausedPath (p.1 (.swLinkCells i j)) (lamSw * (t_m - 1)) = 0
-       ∧ p.1 (.linkRegimeParam i j 0 m₀) ∈ Set.Icc (-1 : ℝ) 1
-       ∧ p.1 (.linkRegimeParam i j 2 m₀) ∈ Set.Icc (-1 : ℝ) 1
-       ∧ p.1 (.linkRegimeParam i j 7 m₀) ∈ Set.Icc (-1 : ℝ) 1
-       ∧ p.1 (.linkRegimeParam i j 8 m₀) ∈ Set.Icc (-1 : ℝ) 1
-       ∧ p.1 (.linkRegimeParam i j 9 m₀) ∈ Set.Icc (-1 : ℝ) 1
-       ∧ (remoteBlockDur dep u + 1) / outageD1Lo wn
-           < pausedPath (p.2 (.outageCells i j 0 m₀)) (a₁ + outageLamLo wn)
+           - pausedPath (p.1 (.swLinkCells i j)) (lamSw * (t_m - remoteLatencyThreshold)) = 0
+       ∧ p.1 (.linkRegimeParam i j LinkDraw.pauseLoad m₀) ∈ Set.Icc (-1 : ℝ) 1
+       ∧ p.1 (.linkRegimeParam i j LinkDraw.outageLoad m₀) ∈ Set.Icc (-1 : ℝ) 1
+       ∧ p.1 (.linkRegimeParam i j LinkDraw.outageFirst m₀) ∈ Set.Icc (-1 : ℝ) 1
+       ∧ p.1 (.linkRegimeParam i j LinkDraw.outageSecond m₀) ∈ Set.Icc (-1 : ℝ) 1
+       ∧ p.1 (.linkRegimeParam i j LinkDraw.outageMix m₀) ∈ Set.Icc (-1 : ℝ) 1
+       ∧ (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn
+           < pausedPath (p.2 (.outageCells i j 0 m₀)) (a₁ + outageMassLo wn)
              - pausedPath (p.2 (.outageCells i j 0 m₀)) a₁}
 
 private theorem measurable_outageCumIntensity₁_comp (i j : H) (m : ℤ)
@@ -5481,7 +4093,7 @@ theorem measurableSet_outageSuffEvent (dep : Deployment H R) (u : ℝ) (r : Fin 
       - remoteLookback dep
   have htm : Measurable tm := (measurable_outAt dep r (m * remWinSize u)).sub measurable_const
   let Mlink : UnifiedSpace H R → ℤ := fun p =>
-    PathSample.linkRegime (extractHyper p.1) i j (tm p - 1)
+    PathSample.linkRegime (extractHyper p.1) i j (tm p - remoteLatencyThreshold)
   have hMl : Measurable Mlink := measurable_linkRegime_comp i j (htm.sub measurable_const)
   have hrate : Measurable fun p : UnifiedSpace H R =>
       PathSample.linkSwRate (extractHyper p.1) i j := by
@@ -5492,7 +4104,7 @@ theorem measurableSet_outageSuffEvent (dep : Deployment H R) (u : ℝ) (r : Fin 
   have hsw_m : Measurable fun p : UnifiedSpace H R =>
       pausedPath (p.1 (.swLinkCells i j)) (PathSample.linkSwRate (extractHyper p.1) i j * tm p)
         - pausedPath (p.1 (.swLinkCells i j))
-            (PathSample.linkSwRate (extractHyper p.1) i j * (tm p - 1)) :=
+            (PathSample.linkSwRate (extractHyper p.1) i j * (tm p - remoteLatencyThreshold)) :=
     (measurable_pausedPath_uncurry.comp
       (((measurable_pi_apply (HyperCoord.swLinkCells i j)).comp measurable_fst).prodMk
         (hrate.mul htm))).sub
@@ -5507,49 +4119,31 @@ theorem measurableSet_outageSuffEvent (dep : Deployment H R) (u : ℝ) (r : Fin 
     exact Real.continuous_exp.measurable.comp
       ((measurable_const.add (measurable_const.mul hwn)).add measurable_const)
   have hlam : Measurable fun p : UnifiedSpace H R =>
-      outageLamLo (PathSample.xiPairNet (extractHyper p.1) i j) := by
-    have hload : Measurable fun p : UnifiedSpace H R =>
-        outageLoadLo (PathSample.xiPairNet (extractHyper p.1) i j) := by
-      unfold outageLoadLo
-      exact measurable_const.mul ((Real.continuous_exp.measurable.comp
-        (measurable_const.add (measurable_const.mul hwn))).div
-        ((measurable_const.add (Real.continuous_exp.measurable.comp
-          (measurable_const.add (measurable_const.mul hwn)))).add
-          (Real.continuous_exp.measurable.comp (measurable_const.add (measurable_const.mul hwn)))))
-    have hd2 : Measurable fun p : UnifiedSpace H R =>
-        outageD2Hi (PathSample.xiPairNet (extractHyper p.1) i j) := by
-      unfold outageD2Hi PathSample.logNorm
-      exact Real.continuous_exp.measurable.comp
-        ((measurable_const.add (measurable_const.mul hwn)).add measurable_const)
-    have hw : Measurable fun p : UnifiedSpace H R =>
-        outageWLo (PathSample.xiPairNet (extractHyper p.1) i j) := by
-      unfold outageWLo
-      exact measurable_sigmoid.comp
-        ((measurable_const.sub (measurable_const.mul hwn)).sub measurable_const)
-    exact (hw.mul hload).div hd2
+      outageMassLo (PathSample.xiPairNet (extractHyper p.1) i j) := by
+    exact continuous_outageMassLo.measurable.comp hwn
   have hunion : outageSuffEvent dep u r m = ⋃ k : ℤ,
       ({p | Mlink p = k}
         ∩ {p | p.1 (.swLinkRateG i j) ∈ Set.Icc (-1 : ℝ) 1}
         ∩ {p | pausedPath (p.1 (.swLinkCells i j))
               (PathSample.linkSwRate (extractHyper p.1) i j * tm p)
             - pausedPath (p.1 (.swLinkCells i j))
-              (PathSample.linkSwRate (extractHyper p.1) i j * (tm p - 1)) = 0}
-        ∩ {p | p.1 (.linkRegimeParam i j 0 k) ∈ Set.Icc (-1 : ℝ) 1}
-        ∩ {p | p.1 (.linkRegimeParam i j 2 k) ∈ Set.Icc (-1 : ℝ) 1}
-        ∩ {p | p.1 (.linkRegimeParam i j 7 k) ∈ Set.Icc (-1 : ℝ) 1}
-        ∩ {p | p.1 (.linkRegimeParam i j 8 k) ∈ Set.Icc (-1 : ℝ) 1}
-        ∩ {p | p.1 (.linkRegimeParam i j 9 k) ∈ Set.Icc (-1 : ℝ) 1}
-        ∩ {p | (remoteBlockDur dep u + 1)
+              (PathSample.linkSwRate (extractHyper p.1) i j * (tm p - remoteLatencyThreshold)) = 0}
+        ∩ {p | p.1 (.linkRegimeParam i j LinkDraw.pauseLoad k) ∈ Set.Icc (-1 : ℝ) 1}
+        ∩ {p | p.1 (.linkRegimeParam i j LinkDraw.outageLoad k) ∈ Set.Icc (-1 : ℝ) 1}
+        ∩ {p | p.1 (.linkRegimeParam i j LinkDraw.outageFirst k) ∈ Set.Icc (-1 : ℝ) 1}
+        ∩ {p | p.1 (.linkRegimeParam i j LinkDraw.outageSecond k) ∈ Set.Icc (-1 : ℝ) 1}
+        ∩ {p | p.1 (.linkRegimeParam i j LinkDraw.outageMix k) ∈ Set.Icc (-1 : ℝ) 1}
+        ∩ {p | (remoteBlockDur dep u + remoteLatencyThreshold)
               / outageD1Lo (PathSample.xiPairNet (extractHyper p.1) i j)
             < pausedPath (p.2 (.outageCells i j 0 k))
                 (regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
                   (PathSample.linkSwRate (extractHyper p.1) i j)
-                  (outageRate₁ (extractHyper p.1) i j) k (tm p - 1)
-                  + outageLamLo (PathSample.xiPairNet (extractHyper p.1) i j))
+                  (outageRate₁ (extractHyper p.1) i j) k (tm p - remoteLatencyThreshold)
+                  + outageMassLo (PathSample.xiPairNet (extractHyper p.1) i j))
               - pausedPath (p.2 (.outageCells i j 0 k))
                 (regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
                   (PathSample.linkSwRate (extractHyper p.1) i j)
-                  (outageRate₁ (extractHyper p.1) i j) k (tm p - 1))}) := by
+                  (outageRate₁ (extractHyper p.1) i j) k (tm p - remoteLatencyThreshold))}) := by
     ext p
     simp only [Set.mem_iUnion, Set.mem_inter_iff, outageSuffEvent, Set.mem_ofPred_eq]
     constructor
@@ -5563,25 +4157,25 @@ theorem measurableSet_outageSuffEvent (dep : Deployment H R) (u : ℝ) (r : Fin 
   have hI : Measurable fun p : UnifiedSpace H R =>
       regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
         (PathSample.linkSwRate (extractHyper p.1) i j)
-        (outageRate₁ (extractHyper p.1) i j) k (tm p - 1) :=
+        (outageRate₁ (extractHyper p.1) i j) k (tm p - remoteLatencyThreshold) :=
     measurable_outageCumIntensity₁_comp i j k (htm.sub measurable_const)
   have hpp : Measurable fun p : UnifiedSpace H R =>
       pausedPath (p.2 (.outageCells i j 0 k))
           (regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
             (PathSample.linkSwRate (extractHyper p.1) i j)
-            (outageRate₁ (extractHyper p.1) i j) k (tm p - 1)
-            + outageLamLo (PathSample.xiPairNet (extractHyper p.1) i j))
+            (outageRate₁ (extractHyper p.1) i j) k (tm p - remoteLatencyThreshold)
+            + outageMassLo (PathSample.xiPairNet (extractHyper p.1) i j))
         - pausedPath (p.2 (.outageCells i j 0 k))
           (regimeCumIntensity (extractHyper p.1 (.swLinkCells i j))
             (PathSample.linkSwRate (extractHyper p.1) i j)
-            (outageRate₁ (extractHyper p.1) i j) k (tm p - 1)) :=
+            (outageRate₁ (extractHyper p.1) i j) k (tm p - remoteLatencyThreshold)) :=
     (measurable_pausedPath_uncurry.comp
       (((measurable_pi_apply (DynCoord.outageCells (R := R) i j 0 k)).comp measurable_snd).prodMk
         (hI.add hlam))).sub
     (measurable_pausedPath_uncurry.comp
       (((measurable_pi_apply (DynCoord.outageCells (R := R) i j 0 k)).comp measurable_snd).prodMk
         hI))
-  have hparam : ∀ idx : Fin 30, MeasurableSet
+  have hparam : ∀ idx : LinkDraw, MeasurableSet
       {p : UnifiedSpace H R | p.1 (.linkRegimeParam i j idx k) ∈ Set.Icc (-1 : ℝ) 1} :=
     fun idx => measurableSet_Icc.preimage
       ((measurable_pi_apply (HyperCoord.linkRegimeParam i j idx k)).comp measurable_fst)
@@ -5592,11 +4186,11 @@ theorem measurableSet_outageSuffEvent (dep : Deployment H R) (u : ℝ) (r : Fin 
     (hparam 0)).inter (hparam 2)).inter (hparam 7)).inter (hparam 8)).inter (hparam 9)).inter
     (measurableSet_lt (measurable_const.div hd1) hpp)
 
-/-- Whenever `Tame (outRaw ...)` holds, membership in `outageSuffEvent dep u r m` guarantees
+/-- Whenever `Tame (outageRaw ...)` holds, membership in `outageSuffEvent dep u r m` guarantees
 `RemoteBlocked` across `[outAt r (m * W) - remoteLookback, outAt r ((m + 1) * W)]`. -/
 theorem remoteBlocked_of_mem_outageSuffEvent [DecidableEq H] (dep : Deployment H R) (u : ℝ)
     (r : Fin R) (m : ℕ) (p : UnifiedSpace H R)
-    (htame : Tame (outRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
+    (htame : Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
     (hmem : p ∈ outageSuffEvent dep u r m) :
     RemoteBlocked dep p r
       (((unifiedWorld dep p).speaker r).out (m * remWinSize u) - remoteLookback dep)
@@ -5607,18 +4201,19 @@ theorem remoteBlocked_of_mem_outageSuffEvent [DecidableEq H] (dep : Deployment H
   set j := dep.host r
   set W := remWinSize u
   set t_m := PathSample.outAt θ ω dep r (m * W) - remoteLookback dep
-  set m₀ := PathSample.linkRegime θ i j (t_m - 1)
+  have hwidth := remoteLatencyThreshold_pos
+  set m₀ := PathSample.linkRegime θ i j (t_m - remoteLatencyThreshold)
   set wn := PathSample.xiPairNet θ i j
   set lamSw := PathSample.linkSwRate θ i j
-  set a₁ := regimeCumIntensity (θ (.swLinkCells i j)) lamSw (outageRate₁ θ i j) m₀ (t_m - 1)
+  set a₁ := regimeCumIntensity (θ (.swLinkCells i j)) lamSw (outageRate₁ θ i j) m₀ (t_m - remoteLatencyThreshold)
   set b₁ := regimeCumIntensity (θ (.swLinkCells i j)) lamSw (outageRate₁ θ i j) m₀ t_m
-  set a₂ := regimeCumIntensity (θ (.swLinkCells i j)) lamSw (outageRate₂ θ i j) m₀ (t_m - 1)
+  set a₂ := regimeCumIntensity (θ (.swLinkCells i j)) lamSw (outageRate₂ θ i j) m₀ (t_m - remoteLatencyThreshold)
   set b₂ := regimeCumIntensity (θ (.swLinkCells i j)) lamSw (outageRate₂ θ i j) m₀ t_m
   obtain ⟨_, hsw0, hp0, hp2, hp7, hp8, hp9, hjump⟩ := hmem
   have hreg := extractRegular p.1 p.2
-  have hsw_eq : θ (.swLinkCells i j) (lamSw * t_m) = θ (.swLinkCells i j) (lamSw * (t_m - 1)) := by
+  have hsw_eq : θ (.swLinkCells i j) (lamSw * t_m) = θ (.swLinkCells i j) (lamSw * (t_m - remoteLatencyThreshold)) := by
     have : pausedPath (p.1 (.swLinkCells i j)) (lamSw * t_m)
-        = pausedPath (p.1 (.swLinkCells i j)) (lamSw * (t_m - 1)) := sub_eq_zero.mp hsw0
+        = pausedPath (p.1 (.swLinkCells i j)) (lamSw * (t_m - remoteLatencyThreshold)) := sub_eq_zero.mp hsw0
     exact this
   have hreg_tm : regimeIdx (θ (.swLinkCells i j)) lamSw t_m = m₀ := by
     unfold m₀ PathSample.linkRegime regimeIdx
@@ -5626,26 +4221,27 @@ theorem remoteBlocked_of_mem_outageSuffEvent [DecidableEq H] (dep : Deployment H
   have hlam_nn : 0 ≤ lamSw := (PathSample.logNorm_pos _ _ _).le
   have hsub := switchedCoxRaw_sub_single_regime (hreg.swLink_zero i j) (hreg.swLink_mono i j)
     hlam_nn (mean₁ := PathSample.outageMean₁ θ i j) (mean₂ := PathSample.outageMean₂ θ i j)
-    (fun k => continuous_outageRate₁ hreg i j k) (fun k => continuous_outageRate₂ hreg i j k)
+    (fun k => continuous_outageRate₁ p.1 i j k) (fun k => continuous_outageRate₂ p.1 i j k)
     (outageRate₁_nonneg θ i j) (outageRate₂_nonneg θ i j)
     (outageRate₁_le θ i j) (outageRate₂_le θ i j)
     (fun k => hreg.outage_zero i j 0 k) (fun k => hreg.outage_zero i j 1 k)
-    (show t_m - 1 ≤ t_m by linarith) rfl hreg_tm
-  have hlam_int : outageLamLo wn ≤ b₁ - a₁ := by
+    (show t_m - remoteLatencyThreshold ≤ t_m by linarith) rfl hreg_tm
+  have hlam_int : outageMassLo wn ≤ b₁ - a₁ := by
     have hdiff := regimeCumIntensity_sub (hreg.swLink_mono i j) hlam_nn
-      m₀ (continuous_outageRate₁ hreg i j m₀) (outageRate₁_nonneg θ i j m₀)
-      (outageRate₁_le θ i j m₀) (t_m - 1) t_m
+      m₀ (continuous_outageRate₁ p.1 i j m₀) (outageRate₁_nonneg θ i j m₀)
+      (outageRate₁_le θ i j m₀) (t_m - remoteLatencyThreshold) t_m
     rw [hdiff]
-    calc outageLamLo wn
-        = ∫ _v in (t_m - 1)..t_m, outageLamLo wn := by
+    calc outageMassLo wn
+        = ∫ _v in (t_m - remoteLatencyThreshold)..t_m, outageLamLo wn := by
+          unfold outageMassLo
           rw [intervalIntegral.integral_const, smul_eq_mul]; ring
-      _ ≤ ∫ v in (t_m - 1)..t_m,
+      _ ≤ ∫ v in (t_m - remoteLatencyThreshold)..t_m,
             if regimeIdx (θ (.swLinkCells i j)) lamSw v = m₀
             then outageRate₁ θ i j m₀ v else 0 := by
           refine intervalIntegral.integral_mono_on (by linarith) intervalIntegrable_const
             (intervalIntegrable_regimeRate (hreg.swLink_mono i j) hlam_nn
-              m₀ (continuous_outageRate₁ hreg i j m₀) (outageRate₁_nonneg θ i j m₀)
-              (outageRate₁_le θ i j m₀) (t_m - 1) t_m) fun v hv => ?_
+              m₀ (continuous_outageRate₁ p.1 i j m₀) (outageRate₁_nonneg θ i j m₀)
+              (outageRate₁_le θ i j m₀) (t_m - remoteLatencyThreshold) t_m) fun v hv => ?_
           have h1 : m₀ ≤ regimeIdx (θ (.swLinkCells i j)) lamSw v :=
             regimeIdx_mono (hreg.swLink_mono i j) hlam_nn hv.1
           have h2 : regimeIdx (θ (.swLinkCells i j)) lamSw v ≤ m₀ := by
@@ -5653,47 +4249,47 @@ theorem remoteBlocked_of_mem_outageSuffEvent [DecidableEq H] (dep : Deployment H
             exact regimeIdx_mono (hreg.swLink_mono i j) hlam_nn hv.2
           rw [ite_eq_left (le_antisymm h2 h1)]
           exact outageLamLo_le_outageRate₁ θ i j m₀ v hp0 hp2 hp7 hp8 hp9
-  have hp1_ge : ω (.outageCells i j 0 m₀) (a₁ + outageLamLo wn)
+  have hp1_ge : ω (.outageCells i j 0 m₀) (a₁ + outageMassLo wn)
       ≤ ω (.outageCells i j 0 m₀) b₁ :=
     hreg.outage_mono i j 0 m₀ (by linarith)
   have hp2_nn : 0 ≤ PathSample.outageMean₂ θ i j m₀
       * (ω (.outageCells i j 1 m₀) b₂ - ω (.outageCells i j 1 m₀) a₂) :=
     mul_nonneg (PathSample.logNorm_pos _ _ _).le (sub_nonneg.mpr
       (hreg.outage_mono i j 1 m₀ (regimeCumIntensity_mono (hreg.swLink_mono i j)
-        hlam_nn m₀ (continuous_outageRate₂ hreg i j m₀)
+        hlam_nn m₀ (continuous_outageRate₂ p.1 i j m₀)
         (outageRate₂_nonneg θ i j m₀) (outageRate₂_le θ i j m₀) (by linarith))))
   have hd1_ge : outageD1Lo wn ≤ PathSample.outageMean₁ θ i j m₀ :=
     outageD1Lo_le_outageMean₁ θ i j m₀ hp7
-  have hjump_mul : remoteBlockDur dep u + 1
-      < outageD1Lo wn * (ω (.outageCells i j 0 m₀) (a₁ + outageLamLo wn)
+  have hjump_mul : remoteBlockDur dep u + remoteLatencyThreshold
+      < outageD1Lo wn * (ω (.outageCells i j 0 m₀) (a₁ + outageMassLo wn)
           - ω (.outageCells i j 0 m₀) a₁) := by
-    have hjump' : (remoteBlockDur dep u + 1) / outageD1Lo wn
-        < ω (.outageCells i j 0 m₀) (a₁ + outageLamLo wn) - ω (.outageCells i j 0 m₀) a₁ := hjump
+    have hjump' : (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn
+        < ω (.outageCells i j 0 m₀) (a₁ + outageMassLo wn) - ω (.outageCells i j 0 m₀) a₁ := hjump
     have hlt := (div_lt_iff₀ (outageD1Lo_pos wn)).mp hjump'
     linarith
-  have hraw_jump : remoteBlockDur dep u + 1
-      < outRaw θ ω i j t_m - outRaw θ ω i j (t_m - 1) := by
-    have h1 : 0 ≤ ω (.outageCells i j 0 m₀) (a₁ + outageLamLo wn) - ω (.outageCells i j 0 m₀) a₁ :=
-      sub_nonneg.mpr (hreg.outage_mono i j 0 m₀ (by linarith [outageLamLo_pos wn]))
-    have h2 : outageD1Lo wn * (ω (.outageCells i j 0 m₀) (a₁ + outageLamLo wn)
+  have hraw_jump : remoteBlockDur dep u + remoteLatencyThreshold
+      < outageRaw θ ω i j t_m - outageRaw θ ω i j (t_m - remoteLatencyThreshold) := by
+    have h1 : 0 ≤ ω (.outageCells i j 0 m₀) (a₁ + outageMassLo wn) - ω (.outageCells i j 0 m₀) a₁ :=
+      sub_nonneg.mpr (hreg.outage_mono i j 0 m₀ (by linarith [outageMassLo_pos wn]))
+    have h2 : outageD1Lo wn * (ω (.outageCells i j 0 m₀) (a₁ + outageMassLo wn)
           - ω (.outageCells i j 0 m₀) a₁)
         ≤ PathSample.outageMean₁ θ i j m₀ * (ω (.outageCells i j 0 m₀) b₁
           - ω (.outageCells i j 0 m₀) a₁) :=
       mul_le_mul hd1_ge (by linarith) h1 (PathSample.logNorm_pos _ _ _).le
-    have hsub' : outRaw θ ω i j t_m - outRaw θ ω i j (t_m - 1)
+    have hsub' : outageRaw θ ω i j t_m - outageRaw θ ω i j (t_m - remoteLatencyThreshold)
         = PathSample.outageMean₁ θ i j m₀
             * (ω (.outageCells i j 0 m₀) b₁ - ω (.outageCells i j 0 m₀) a₁)
           + PathSample.outageMean₂ θ i j m₀
             * (ω (.outageCells i j 1 m₀) b₂ - ω (.outageCells i j 1 m₀) a₂) := hsub
     linarith [hsub', hjump_mul, h2, hp2_nn]
-  have hout_eq : PathSample.outage θ ω i j = outRaw θ ω i j :=
+  have hout_eq : PathSample.outage θ ω i j = outageRaw θ ω i j :=
     outage_eq_outageRaw_of_tame p i j htame
   have hbl_ge : remoteBlockDur dep u ≤ backlog (PathSample.outage θ ω i j) t_m := by
     rw [hout_eq]
     have his := isBacklog_backlog htame (outageRaw_monotone p i j) t_m
-    have hle : outRaw θ ω i j t_m - outRaw θ ω i j (t_m - 1) - (t_m - (t_m - 1))
-        ≤ backlog (outRaw θ ω i j) t_m :=
-      his.1 ⟨t_m - 1, by linarith, rfl⟩
+    have hle : outageRaw θ ω i j t_m - outageRaw θ ω i j (t_m - remoteLatencyThreshold) - (t_m - (t_m - remoteLatencyThreshold))
+        ≤ backlog (outageRaw θ ω i j) t_m :=
+      his.1 ⟨t_m - remoteLatencyThreshold, by linarith, rfl⟩
     linarith
   have hout_span : PathSample.outAt θ ω dep r ((m + 1) * W) - t_m ≤ remoteBlockDur dep u := by
     have hstep := (devTimeOf_sub_bounds θ ω hreg dep (some (dep.device r))
@@ -5733,7 +4329,7 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
   have htm_m : Measurable tm :=
     ((measurable_outAt dep r (m * remWinSize u)).sub measurable_const).comp hcomb_m
   let Mlink : NonMacroSpace H R → ℤ := fun rem =>
-    PathSample.linkRegime (extractHyper (combineMacro mc rem).1) i j (tm rem - 1)
+    PathSample.linkRegime (extractHyper (combineMacro mc rem).1) i j (tm rem - remoteLatencyThreshold)
   have hMl_m : Measurable Mlink :=
     (measurable_linkRegime_comp i j
       ((measurable_outAt dep r (m * remWinSize u)).sub measurable_const |>.sub
@@ -5775,7 +4371,7 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
     dsimp only [tm]
     unfold PathSample.outAt PathSample.devTimeOf
     rw [combineMacro_snd, combineMacro_snd, hlr, hst]
-  -- Event `Esw`: `swLinkRateG ∈ [-1, 1]` and no link regime switch on `[tm - 1, tm]`.
+  -- Event `Esw`: `swLinkRateG ∈ [-1, 1]` and no link regime switch on `[tm - remoteLatencyThreshold, tm]`.
   let cSwG : {c : HyperCoord H R // ¬ isMacroCoord c} := ⟨.swLinkRateG i j, by simp [isMacroCoord]⟩
   let cSwC : {c : HyperCoord H R // ¬ isMacroCoord c} := ⟨.swLinkCells i j, by simp [isMacroCoord]⟩
   let Esw : Set (NonMacroSpace H R) :=
@@ -5783,7 +4379,7 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
       ∧ pausedPath (rem.1 cSwC)
             (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * tm rem)
           - pausedPath (rem.1 cSwC)
-            (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * (tm rem - 1)) = 0}
+            (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * (tm rem - remoteLatencyThreshold)) = 0}
   have hEsw_m : MeasurableSet Esw := by
     have hm1 : MeasurableSet {rem : NonMacroSpace H R | rem.1 cSwG ∈ Set.Icc (-1 : ℝ) 1} :=
       measurableSet_Icc.preimage ((measurable_pi_apply cSwG).comp measurable_fst)
@@ -5793,14 +4389,14 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
         pausedPath (rem.1 cSwC)
             (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * tm rem)
           - pausedPath (rem.1 cSwC)
-            (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * (tm rem - 1)) :=
+            (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * (tm rem - remoteLatencyThreshold)) :=
       (measurable_pausedPath_uncurry.comp (hcells_m.prodMk (hrate_m.mul htm_m))).sub
       (measurable_pausedPath_uncurry.comp
         (hcells_m.prodMk (hrate_m.mul (htm_m.sub measurable_const))))
     exact hm1.inter (hdiff_m (measurableSet_singleton 0))
   -- Step 4 (switch event given `startGoodRem`):
   have hsw_bound : nonMacroMeasure (startGoodRem dep M₀)
-        * (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-outageSwRateHi)))
+        * (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-switchMassHi)))
       ≤ nonMacroMeasure (startGoodRem dep M₀ ∩ Esw) := by
     let cG : {c : HyperCoord H R // ¬ isMacroCoord c} := ⟨.swLinkRateG i j, by simp [isMacroCoord]⟩
     let cC : {c : HyperCoord H R // ¬ isMacroCoord c} := ⟨.swLinkCells i j, by simp [isMacroCoord]⟩
@@ -5815,7 +4411,7 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
             change rem'.2 (.devStartG d) = rem.2 (.devStartG d)
             exact h2 (.devStartG d) id
         simp_rw [hst])
-      (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-outageSwRateHi))) ?_
+      (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-switchMassHi))) ?_
     intro rem _
     set t₀ := tm rem
     let μG := Measure.infinitePi fun c : {c : {c : HyperCoord H R // ¬ isMacroCoord c} // P₁ c} =>
@@ -5853,17 +4449,17 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
       exact ((hev1.prod hev2).comp hmpG).comp MeasureTheory.measurePreserving_fst
     let S_sw : Set (ℝ × Cells) :=
       {q | q.1 ∈ Set.Icc (-1 : ℝ) 1
-        ∧ pausedPath q.2 (PathSample.logNorm (Real.log (1 / 300)) 1 q.1 * t₀)
-          - pausedPath q.2 (PathSample.logNorm (Real.log (1 / 300)) 1 q.1 * (t₀ - 1)) = 0}
+        ∧ pausedPath q.2 (PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd q.1 * t₀)
+          - pausedPath q.2 (PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd q.1 * (t₀ - remoteLatencyThreshold)) = 0}
     have hS_sw_m : MeasurableSet S_sw := by
       have hln : Measurable fun q : ℝ × Cells =>
-          PathSample.logNorm (Real.log (1 / 300)) 1 q.1 := by
+          PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd q.1 := by
         unfold PathSample.logNorm
         exact Real.continuous_exp.measurable.comp
           (measurable_const.add (measurable_const.mul measurable_fst))
       have hd : Measurable fun q : ℝ × Cells =>
-          pausedPath q.2 (PathSample.logNorm (Real.log (1 / 300)) 1 q.1 * t₀)
-            - pausedPath q.2 (PathSample.logNorm (Real.log (1 / 300)) 1 q.1 * (t₀ - 1)) :=
+          pausedPath q.2 (PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd q.1 * t₀)
+            - pausedPath q.2 (PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd q.1 * (t₀ - remoteLatencyThreshold)) :=
         (measurable_pausedPath_uncurry.comp
           (measurable_snd.prodMk (hln.mul measurable_const))).sub
         (measurable_pausedPath_uncurry.comp
@@ -5890,51 +4486,55 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
       have hg_val : rem'.1 cG = y.1 ⟨cG, Or.inl rfl⟩ := dite_eq_left (Or.inl rfl)
       have hc_val : rem'.1 cC = y.1 ⟨cC, Or.inr rfl⟩ := dite_eq_left (Or.inr rfl)
       have hrate_val : PathSample.linkSwRate (extractHyper (combineMacro mc rem').1) i j
-          = PathSample.logNorm (Real.log (1 / 300)) 1 (y.1 ⟨cG, Or.inl rfl⟩) := by
+          = PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd (y.1 ⟨cG, Or.inl rfl⟩) := by
         unfold PathSample.linkSwRate
         dsimp only [extractHyper, extractHyperCoord, id_eq]
         rw [combineMacro_fst_of_not_macro mc rem' (by simp [isMacroCoord])]
-        exact congrArg (PathSample.logNorm (Real.log (1 / 300)) 1) hg_val
+        exact congrArg (PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd) hg_val
       change rem'.1 cG ∈ Set.Icc (-1 : ℝ) 1
         ∧ pausedPath (rem'.1 cC)
               (PathSample.linkSwRate (extractHyper (combineMacro mc rem').1) i j * tm rem')
           - pausedPath (rem'.1 cC)
-              (PathSample.linkSwRate (extractHyper (combineMacro mc rem').1) i j * (tm rem' - 1))
+              (PathSample.linkSwRate (extractHyper (combineMacro mc rem').1) i j * (tm rem' - remoteLatencyThreshold))
           = 0
       rw [hg_val, hc_val, htm', hrate_val]
       exact hy
-    calc gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-outageSwRateHi))
+    calc gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-switchMassHi))
         = ∫⁻ _g in Set.Icc (-1 : ℝ) 1,
-            ENNReal.ofReal (Real.exp (-outageSwRateHi)) ∂(gaussianReal 0 1) := by
+            ENNReal.ofReal (Real.exp (-switchMassHi)) ∂(gaussianReal 0 1) := by
           rw [setLIntegral_const, mul_comm]
       _ ≤ ∫⁻ g in Set.Icc (-1 : ℝ) 1,
             cellsLaw 1 (Measure.dirac (1 : ℝ)) (Prod.mk g ⁻¹' S_sw) ∂(gaussianReal 0 1) := by
           refine setLIntegral_mono' measurableSet_Icc fun g hg => ?_
-          set lam := PathSample.logNorm (Real.log (1 / 300)) 1 g
+          set lam := PathSample.logNorm (Real.log pop.linkSwitchRate.median) pop.linkSwitchRate.logSd g
           have hlam_pos : 0 < lam := PathSample.logNorm_pos _ _ _
-          have hlam_le : lam ≤ outageSwRateHi := by
+          have hwidth := remoteLatencyThreshold_pos
+          have clam := mul_pos hlam_pos hwidth
+          have hlam_le : lam * remoteLatencyThreshold ≤ switchMassHi := by
+            refine mul_le_mul_of_nonneg_right ?_ hwidth.le
+            have hs := support.positive pop.linkSwitchRate.logSd (by simp [WorldPrior.positiveInputs])
             unfold lam outageSwRateHi PathSample.logNorm
-            exact Real.exp_le_exp.mpr (by linarith [hg.2])
+            exact Real.exp_le_exp.mpr (add_le_add le_rfl (mul_le_mul_of_nonneg_left hg.2 hs.le))
           have hF0 : Measure.dirac (1 : ℝ) (Set.Iic 0) = 0 := by simp
           have hlaw := hasLaw_pausedPath_sub 1 (Measure.dirac (1 : ℝ)) hF0
-            (s := lam * (t₀ - 1)) (t := lam * t₀) (by nlinarith)
-          have hspan : (1 : ℝ≥0) * (lam * t₀ - lam * (t₀ - 1)) = lam := by
+            (s := lam * (t₀ - remoteLatencyThreshold)) (t := lam * t₀) (by nlinarith)
+          have hspan : (1 : ℝ≥0) * (lam * t₀ - lam * (t₀ - remoteLatencyThreshold)) = lam * remoteLatencyThreshold := by
             simp only [NNReal.coe_one, one_mul]; ring
           rw [hspan] at hlaw
           have hmp_sub : MeasurePreserving
-              (fun sw : Cells => pausedPath sw (lam * t₀) - pausedPath sw (lam * (t₀ - 1)))
+              (fun sw : Cells => pausedPath sw (lam * t₀) - pausedPath sw (lam * (t₀ - remoteLatencyThreshold)))
               (cellsLaw 1 (Measure.dirac (1 : ℝ)))
-              (pauseLaw (Real.toNNReal lam) (Measure.dirac (1 : ℝ))) :=
+              (pauseLaw (Real.toNNReal (lam * remoteLatencyThreshold)) (Measure.dirac (1 : ℝ))) :=
             ⟨(measurable_pausedPath _).sub (measurable_pausedPath _), hlaw.map_eq⟩
           have hpre0 : (fun sw : Cells =>
-                pausedPath sw (lam * t₀) - pausedPath sw (lam * (t₀ - 1))) ⁻¹' {0}
+                pausedPath sw (lam * t₀) - pausedPath sw (lam * (t₀ - remoteLatencyThreshold))) ⁻¹' {0}
               = Prod.mk g ⁻¹' S_sw := by
             ext sw
             simp only [Set.mem_preimage, Set.mem_singleton_iff, S_sw, Set.mem_ofPred_eq, hg,
               true_and, lam]
           rw [← hpre0, hmp_sub.measure_preimage (measurableSet_singleton 0).nullMeasurableSet]
-          have hge := pauseLaw_dirac_one_zero_ge (Real.toNNReal lam)
-          rw [Real.coe_toNNReal lam hlam_pos.le] at hge
+          have hge := pauseLaw_dirac_one_zero_ge (Real.toNNReal (lam * remoteLatencyThreshold))
+          rw [Real.coe_toNNReal _ clam.le] at hge
           exact (ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (neg_le_neg hlam_le))).trans hge
       _ ≤ ∫⁻ g, cellsLaw 1 (Measure.dirac (1 : ℝ)) (Prod.mk g ⁻¹' S_sw) ∂(gaussianReal 0 1) :=
           setLIntegral_le_lintegral _ _
@@ -5946,22 +4546,22 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
   -- Partition `startGoodRem ∩ outageSuffEvent` over `m₀ = Mlink rem : ℤ`.
   let A₁ : ℤ → Set (NonMacroSpace H R) := fun m₀ =>
     startGoodRem dep M₀ ∩ Esw ∩ {rem | Mlink rem = m₀}
-  let Pset : ℤ → Fin 30 → Set (NonMacroSpace H R) := fun m₀ idx =>
+  let Pset : ℤ → LinkDraw → Set (NonMacroSpace H R) := fun m₀ idx =>
     {rem | rem.1 ⟨.linkRegimeParam i j idx m₀, by simp [isMacroCoord]⟩ ∈ Set.Icc (-1 : ℝ) 1}
   let A₂ : ℤ → Set (NonMacroSpace H R) := fun m₀ =>
-    A₁ m₀ ∩ Pset m₀ 0 ∩ Pset m₀ 2 ∩ Pset m₀ 7 ∩ Pset m₀ 8 ∩ Pset m₀ 9
+    A₁ m₀ ∩ Pset m₀ LinkDraw.pauseLoad ∩ Pset m₀ LinkDraw.outageLoad ∩ Pset m₀ LinkDraw.outageFirst ∩ Pset m₀ LinkDraw.outageSecond ∩ Pset m₀ LinkDraw.outageMix
   let A₃ : ℤ → Set (NonMacroSpace H R) := fun m₀ =>
     A₂ m₀ ∩ {rem |
-      (remoteBlockDur dep u + 1) / outageD1Lo wn
+      (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn
         < pausedPath (rem.2 (.outageCells i j 0 m₀))
             (regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
               (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-              (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - 1)
-              + outageLamLo wn)
+              (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - remoteLatencyThreshold)
+              + outageMassLo wn)
           - pausedPath (rem.2 (.outageCells i j 0 m₀))
             (regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
               (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-              (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - 1))}
+              (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - remoteLatencyThreshold))}
   have hPset_m : ∀ m₀ idx, MeasurableSet (Pset m₀ idx) := fun m₀ idx => by
     let cP : {c : HyperCoord H R // ¬ isMacroCoord c} :=
       ⟨HyperCoord.linkRegimeParam i j idx m₀, by simp [isMacroCoord]⟩
@@ -5969,8 +4569,8 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
   have hA₁_m : ∀ m₀, MeasurableSet (A₁ m₀) := fun m₀ =>
     ((measurableSet_startGoodRem dep M₀).inter hEsw_m).inter (hMl_m (measurableSet_singleton m₀))
   have hA₂_m : ∀ m₀, MeasurableSet (A₂ m₀) := fun m₀ =>
-    (((((hA₁_m m₀).inter (hPset_m m₀ 0)).inter (hPset_m m₀ 2)).inter (hPset_m m₀ 7)).inter
-      (hPset_m m₀ 8)).inter (hPset_m m₀ 9)
+    (((((hA₁_m m₀).inter (hPset_m m₀ LinkDraw.pauseLoad)).inter (hPset_m m₀ LinkDraw.outageLoad)).inter (hPset_m m₀ LinkDraw.outageFirst)).inter
+      (hPset_m m₀ LinkDraw.outageSecond)).inter (hPset_m m₀ LinkDraw.outageMix)
   have hA₃_sub : (⋃ m₀ : ℤ, A₃ m₀)
       ⊆ startGoodRem dep M₀ ∩ {rem | combineMacro mc rem ∈ outageSuffEvent dep u r m} := by
     intro rem hrem
@@ -5983,41 +4583,41 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
       combineMacro_fst_of_not_macro mc rem (by simp [isMacroCoord])
     have hrc : (combineMacro mc rem).1 (.swLinkCells i j) = rem.1 cSwC :=
       combineMacro_fst_of_not_macro mc rem (by simp [isMacroCoord])
-    have hrp : ∀ idx : Fin 30, (combineMacro mc rem).1 (.linkRegimeParam i j idx m₀)
+    have hrp : ∀ idx : LinkDraw, (combineMacro mc rem).1 (.linkRegimeParam i j idx m₀)
         = rem.1 ⟨.linkRegimeParam i j idx m₀, by simp [isMacroCoord]⟩ := fun idx =>
       combineMacro_fst_of_not_macro mc rem (by simp [isMacroCoord])
     change (combineMacro mc rem).1 (.swLinkRateG i j) ∈ Set.Icc (-1 : ℝ) 1
       ∧ pausedPath ((combineMacro mc rem).1 (.swLinkCells i j))
             (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * tm rem)
         - pausedPath ((combineMacro mc rem).1 (.swLinkCells i j))
-            (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * (tm rem - 1)) = 0
-      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j 0 (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
-      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j 2 (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
-      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j 7 (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
-      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j 8 (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
-      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j 9 (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
-      ∧ (remoteBlockDur dep u + 1)
+            (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j * (tm rem - remoteLatencyThreshold)) = 0
+      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j LinkDraw.pauseLoad (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
+      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j LinkDraw.outageLoad (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
+      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j LinkDraw.outageFirst (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
+      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j LinkDraw.outageSecond (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
+      ∧ (combineMacro mc rem).1 (.linkRegimeParam i j LinkDraw.outageMix (Mlink rem)) ∈ Set.Icc (-1 : ℝ) 1
+      ∧ (remoteBlockDur dep u + remoteLatencyThreshold)
             / outageD1Lo (PathSample.xiPairNet (extractHyper (combineMacro mc rem).1) i j)
           < pausedPath ((combineMacro mc rem).2 (.outageCells i j 0 (Mlink rem)))
               (regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
                 (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-                (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) (Mlink rem) (tm rem - 1)
-                + outageLamLo (PathSample.xiPairNet (extractHyper (combineMacro mc rem).1) i j))
+                (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) (Mlink rem) (tm rem - remoteLatencyThreshold)
+                + outageMassLo (PathSample.xiPairNet (extractHyper (combineMacro mc rem).1) i j))
             - pausedPath ((combineMacro mc rem).2 (.outageCells i j 0 (Mlink rem)))
               (regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
                 (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-                (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) (Mlink rem) (tm rem - 1))
-    rw [hMl, hwn_eq, hrg, hrc, hrp 0, hrp 2, hrp 7, hrp 8, hrp 9, combineMacro_snd]
+                (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) (Mlink rem) (tm rem - remoteLatencyThreshold))
+    rw [hMl, hwn_eq, hrg, hrc, hrp LinkDraw.pauseLoad, hrp LinkDraw.outageLoad, hrp LinkDraw.outageFirst, hrp LinkDraw.outageSecond, hrp LinkDraw.outageMix, combineMacro_snd]
     exact ⟨hsw.1, hsw.2, hp0, hp2, hp7, hp8, hp9, hjmp⟩
   -- Step 1 + Step 2 for each fixed `m₀ : ℤ`.
-  set p_jmp : ℝ≥0∞ := ENNReal.ofReal (outageLamLo wn
-    * Real.exp (-outageLamLo wn - (remoteBlockDur dep u + 1) / outageD1Lo wn))
+  set p_jmp : ℝ≥0∞ := ENNReal.ofReal (outageMassLo wn
+    * Real.exp (-outageMassLo wn - (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn))
   have hterm : ∀ m₀ : ℤ,
       nonMacroMeasure (A₁ m₀) * ((gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)) ^ 5 * p_jmp)
         ≤ nonMacroMeasure (A₃ m₀) := by
     intro m₀
     -- Step 2: peel off the 5 independent Gaussian regime parameters `0, 2, 7, 8, 9`.
-    have hA₁_inv_param : ∀ (idx : Fin 30) (rem rem' : NonMacroSpace H R),
+    have hA₁_inv_param : ∀ (idx : LinkDraw) (rem rem' : NonMacroSpace H R),
         (∀ c, c ≠ ⟨.linkRegimeParam i j idx m₀, by simp [isMacroCoord]⟩ → rem'.1 c = rem.1 c) →
         (∀ c, rem'.2 c = rem.2 c) → (rem' ∈ A₁ m₀ ↔ rem ∈ A₁ m₀) := by
       intro idx rem rem' h1 h2
@@ -6055,7 +4655,7 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
           rw [hH (.swLinkCells i j) (by simp)]
         rw [hc]
       simp only [A₁, Set.mem_inter_iff, Set.mem_ofPred_eq, hsg, hsw_iff, hMl']
-    have hpeel : ∀ (S : Set (NonMacroSpace H R)) (idx : Fin 30),
+    have hpeel : ∀ (S : Set (NonMacroSpace H R)) (idx : LinkDraw),
         MeasurableSet S →
         (∀ rem rem' : NonMacroSpace H R,
           (∀ c, c ≠ ⟨.linkRegimeParam i j idx m₀, by simp [isMacroCoord]⟩ → rem'.1 c = rem.1 c) →
@@ -6081,7 +4681,7 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
           (MeasureTheory.measurePreserving_fst (μ := nonMacroHyperMeasure (H := H) (R := R))
             (ν := dynMeasure (H := H) (R := R)))
       exact hmp.measure_preimage measurableSet_Icc.nullMeasurableSet
-    have hPinv : ∀ (idx₁ idx₂ : Fin 30), idx₁ ≠ idx₂ → ∀ rem rem' : NonMacroSpace H R,
+    have hPinv : ∀ (idx₁ idx₂ : LinkDraw), idx₁ ≠ idx₂ → ∀ rem rem' : NonMacroSpace H R,
         (∀ c, c ≠ ⟨.linkRegimeParam i j idx₂ m₀, by simp [isMacroCoord]⟩ → rem'.1 c = rem.1 c) →
         (rem' ∈ Pset m₀ idx₁ ↔ rem ∈ Pset m₀ idx₁) := by
       intro idx₁ idx₂ hne rem rem' h1
@@ -6095,45 +4695,45 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
     have hA₂_eq : nonMacroMeasure (A₂ m₀)
         = nonMacroMeasure (A₁ m₀) * (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)) ^ 5 := by
       dsimp only [A₂]
-      rw [hpeel _ 9 (((((hA₁_m m₀).inter (hPset_m m₀ 0)).inter (hPset_m m₀ 2)).inter
-            (hPset_m m₀ 7)).inter (hPset_m m₀ 8))
+      rw [hpeel _ LinkDraw.outageMix (((((hA₁_m m₀).inter (hPset_m m₀ LinkDraw.pauseLoad)).inter (hPset_m m₀ LinkDraw.outageLoad)).inter
+            (hPset_m m₀ LinkDraw.outageFirst)).inter (hPset_m m₀ LinkDraw.outageSecond))
           (fun rem rem' h1 h2 => by
-            simp only [Set.mem_inter_iff, hA₁_inv_param 9 rem rem' h1 h2,
-              hPinv 0 9 (by decide) rem rem' h1, hPinv 2 9 (by decide) rem rem' h1,
-              hPinv 7 9 (by decide) rem rem' h1, hPinv 8 9 (by decide) rem rem' h1]),
-        hpeel _ 8 ((((hA₁_m m₀).inter (hPset_m m₀ 0)).inter (hPset_m m₀ 2)).inter (hPset_m m₀ 7))
+            simp only [Set.mem_inter_iff, hA₁_inv_param LinkDraw.outageMix rem rem' h1 h2,
+              hPinv LinkDraw.pauseLoad LinkDraw.outageMix (by decide) rem rem' h1, hPinv LinkDraw.outageLoad LinkDraw.outageMix (by decide) rem rem' h1,
+              hPinv LinkDraw.outageFirst LinkDraw.outageMix (by decide) rem rem' h1, hPinv LinkDraw.outageSecond LinkDraw.outageMix (by decide) rem rem' h1]),
+        hpeel _ LinkDraw.outageSecond ((((hA₁_m m₀).inter (hPset_m m₀ LinkDraw.pauseLoad)).inter (hPset_m m₀ LinkDraw.outageLoad)).inter (hPset_m m₀ LinkDraw.outageFirst))
           (fun rem rem' h1 h2 => by
-            simp only [Set.mem_inter_iff, hA₁_inv_param 8 rem rem' h1 h2,
-              hPinv 0 8 (by decide) rem rem' h1, hPinv 2 8 (by decide) rem rem' h1,
-              hPinv 7 8 (by decide) rem rem' h1]),
-        hpeel _ 7 (((hA₁_m m₀).inter (hPset_m m₀ 0)).inter (hPset_m m₀ 2))
+            simp only [Set.mem_inter_iff, hA₁_inv_param LinkDraw.outageSecond rem rem' h1 h2,
+              hPinv LinkDraw.pauseLoad LinkDraw.outageSecond (by decide) rem rem' h1, hPinv LinkDraw.outageLoad LinkDraw.outageSecond (by decide) rem rem' h1,
+              hPinv LinkDraw.outageFirst LinkDraw.outageSecond (by decide) rem rem' h1]),
+        hpeel _ LinkDraw.outageFirst (((hA₁_m m₀).inter (hPset_m m₀ LinkDraw.pauseLoad)).inter (hPset_m m₀ LinkDraw.outageLoad))
           (fun rem rem' h1 h2 => by
-            simp only [Set.mem_inter_iff, hA₁_inv_param 7 rem rem' h1 h2,
-              hPinv 0 7 (by decide) rem rem' h1, hPinv 2 7 (by decide) rem rem' h1]),
-        hpeel _ 2 ((hA₁_m m₀).inter (hPset_m m₀ 0))
+            simp only [Set.mem_inter_iff, hA₁_inv_param LinkDraw.outageFirst rem rem' h1 h2,
+              hPinv LinkDraw.pauseLoad LinkDraw.outageFirst (by decide) rem rem' h1, hPinv LinkDraw.outageLoad LinkDraw.outageFirst (by decide) rem rem' h1]),
+        hpeel _ LinkDraw.outageLoad ((hA₁_m m₀).inter (hPset_m m₀ LinkDraw.pauseLoad))
           (fun rem rem' h1 h2 => by
-            simp only [Set.mem_inter_iff, hA₁_inv_param 2 rem rem' h1 h2,
-              hPinv 0 2 (by decide) rem rem' h1]),
-        hpeel _ 0 (hA₁_m m₀) (hA₁_inv_param 0)]
+            simp only [Set.mem_inter_iff, hA₁_inv_param LinkDraw.outageLoad rem rem' h1 h2,
+              hPinv LinkDraw.pauseLoad LinkDraw.outageLoad (by decide) rem rem' h1]),
+        hpeel _ LinkDraw.pauseLoad (hA₁_m m₀) (hA₁_inv_param LinkDraw.pauseLoad)]
       ring
     -- Step 1: condition on all coordinates except `DynCoord.outageCells i j 0 m₀`.
     let cOut : DynCoord H R := .outageCells i j 0 m₀
     let Ejmp : Set (NonMacroSpace H R) := {rem |
-      (remoteBlockDur dep u + 1) / outageD1Lo wn
+      (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn
         < pausedPath (rem.2 cOut)
             (regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
               (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-              (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - 1)
-              + outageLamLo wn)
+              (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - remoteLatencyThreshold)
+              + outageMassLo wn)
           - pausedPath (rem.2 cOut)
             (regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
               (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-              (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - 1))}
+              (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - remoteLatencyThreshold))}
     have hEjmp_m : MeasurableSet Ejmp := by
       have hI : Measurable fun rem : NonMacroSpace H R =>
           regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
             (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-            (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - 1) :=
+            (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - remoteLatencyThreshold) :=
         (measurable_outageCumIntensity₁_comp i j m₀
           (((measurable_outAt dep r (m * remWinSize u)).sub measurable_const).sub
             measurable_const)).comp hcomb_m
@@ -6173,7 +4773,7 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
     · intro rem _
       set a₀ := regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
         (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-        (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - 1)
+        (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - remoteLatencyThreshold)
       let YH := (c : {c : {c : HyperCoord H R // ¬ isMacroCoord c} // False}) → c.1.1.Val
       let YC := (c : {c : DynCoord H R // c = cOut}) → c.1.Val
       let μH : Measure YH := Measure.infinitePi
@@ -6189,21 +4789,21 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
         (measurePreserving_eval_infinitePi (fun c : {c : DynCoord H R // c = cOut} =>
           dynCoordLaw c.1) ⟨cOut, rfl⟩).comp MeasureTheory.measurePreserving_snd
       have hlaw := hasLaw_pausedPath_sub 1 unitExp unitExp_Iic_zero
-        (s := a₀) (t := a₀ + outageLamLo wn) (by linarith [outageLamLo_pos wn])
-      have hspan : (1 : ℝ≥0) * (a₀ + outageLamLo wn - a₀) = outageLamLo wn := by
+        (s := a₀) (t := a₀ + outageMassLo wn) (by linarith [outageMassLo_pos wn])
+      have hspan : (1 : ℝ≥0) * (a₀ + outageMassLo wn - a₀) = outageMassLo wn := by
         simp only [NNReal.coe_one, one_mul]; ring
       rw [hspan] at hlaw
       have hmp_sub : MeasurePreserving
-          (fun sw : Cells => pausedPath sw (a₀ + outageLamLo wn) - pausedPath sw a₀)
-          (cellsLaw 1 unitExp) (pauseLaw (Real.toNNReal (outageLamLo wn)) unitExp) :=
+          (fun sw : Cells => pausedPath sw (a₀ + outageMassLo wn) - pausedPath sw a₀)
+          (cellsLaw 1 unitExp) (pauseLaw (Real.toNNReal (outageMassLo wn)) unitExp) :=
         ⟨(measurable_pausedPath _).sub (measurable_pausedPath _), hlaw.map_eq⟩
-      set z := (remoteBlockDur dep u + 1) / outageD1Lo wn
+      set z := (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo wn
       have hz_nn : 0 ≤ z :=
-        div_nonneg (by linarith [remoteBlockDur_pos dep u]) (outageD1Lo_pos wn).le
-      have hge := pauseLaw_unitExp_Ioi_ge (Real.toNNReal (outageLamLo wn)) hz_nn
-      rw [Real.coe_toNNReal _ (outageLamLo_pos wn).le] at hge
+        div_nonneg (by linarith [remoteBlockDur_pos dep u, remoteLatencyThreshold_pos]) (outageD1Lo_pos wn).le
+      have hge := pauseLaw_unitExp_Ioi_ge (Real.toNNReal (outageMassLo wn)) hz_nn
+      rw [Real.coe_toNNReal _ (outageMassLo_pos wn).le] at hge
       have hsub : (fun y : YH × YC =>
-            pausedPath (y.2 ⟨cOut, rfl⟩) (a₀ + outageLamLo wn) - pausedPath (y.2 ⟨cOut, rfl⟩) a₀)
+            pausedPath (y.2 ⟨cOut, rfl⟩) (a₀ + outageMassLo wn) - pausedPath (y.2 ⟨cOut, rfl⟩) a₀)
             ⁻¹' Set.Ioi z
           ⊆ {y : YH × YC | ((fun c => if h : False then y.1 ⟨c, h⟩ else rem.1 c),
                   (fun c => if h : c = cOut then y.2 ⟨c, h⟩ else rem.2 c)) ∈ Ejmp} := by
@@ -6229,18 +4829,18 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
         change z < pausedPath (rem'.2 cOut)
               (regimeCumIntensity (extractHyper (combineMacro mc rem').1 (.swLinkCells i j))
                 (PathSample.linkSwRate (extractHyper (combineMacro mc rem').1) i j)
-                (outageRate₁ (extractHyper (combineMacro mc rem').1) i j) m₀ (tm rem' - 1)
-                + outageLamLo wn)
+                (outageRate₁ (extractHyper (combineMacro mc rem').1) i j) m₀ (tm rem' - remoteLatencyThreshold)
+                + outageMassLo wn)
             - pausedPath (rem'.2 cOut)
               (regimeCumIntensity (extractHyper (combineMacro mc rem').1 (.swLinkCells i j))
                 (PathSample.linkSwRate (extractHyper (combineMacro mc rem').1) i j)
-                (outageRate₁ (extractHyper (combineMacro mc rem').1) i j) m₀ (tm rem' - 1))
+                (outageRate₁ (extractHyper (combineMacro mc rem').1) i j) m₀ (tm rem' - remoteLatencyThreshold))
         rw [hc_eq, hH_eq, htm']
         exact hy
       calc p_jmp
-          ≤ pauseLaw (Real.toNNReal (outageLamLo wn)) unitExp (Set.Ioi z) := hge
+          ≤ pauseLaw (Real.toNNReal (outageMassLo wn)) unitExp (Set.Ioi z) := hge
         _ = (μH.prod μC) ((fun y =>
-              pausedPath (y.2 ⟨cOut, rfl⟩) (a₀ + outageLamLo wn)
+              pausedPath (y.2 ⟨cOut, rfl⟩) (a₀ + outageMassLo wn)
                 - pausedPath (y.2 ⟨cOut, rfl⟩) a₀) ⁻¹' Set.Ioi z) :=
             ((hmp_sub.comp hev).measure_preimage measurableSet_Ioi.nullMeasurableSet).symm
         _ ≤ _ := measure_mono hsub
@@ -6255,7 +4855,7 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
     have hI : Measurable fun rem : NonMacroSpace H R =>
         regimeCumIntensity (extractHyper (combineMacro mc rem).1 (.swLinkCells i j))
           (PathSample.linkSwRate (extractHyper (combineMacro mc rem).1) i j)
-          (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - 1) :=
+          (outageRate₁ (extractHyper (combineMacro mc rem).1) i j) m₀ (tm rem - remoteLatencyThreshold) :=
       (measurable_outageCumIntensity₁_comp i j m₀
         (((measurable_outAt dep r (m * remWinSize u)).sub measurable_const).sub
           measurable_const)).comp hcomb_m
@@ -6276,12 +4876,12 @@ theorem nonMacroMeasure_startGood_inter_outageSuffEvent (dep : Deployment H R)
     simp only [A₁, Set.mem_iUnion, Set.mem_inter_iff, Set.mem_ofPred_eq]
     exact ⟨fun ⟨_, h, _⟩ => h, fun h => ⟨Mlink rem, h, rfl⟩⟩
   have hprob_eq : outageWinProbAt dep u wn
-      = (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-outageSwRateHi)))
+      = (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-switchMassHi)))
         * ((gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)) ^ 5 * p_jmp) := by
     unfold outageWinProbAt; dsimp only [p_jmp]; ring
   calc nonMacroMeasure (startGoodRem dep M₀) * outageWinProbAt dep u wn
       = (nonMacroMeasure (startGoodRem dep M₀)
-          * (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-outageSwRateHi))))
+          * (gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1) * ENNReal.ofReal (Real.exp (-switchMassHi))))
         * ((gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)) ^ 5 * p_jmp) := by rw [hprob_eq]; ring
     _ ≤ nonMacroMeasure (startGoodRem dep M₀ ∩ Esw)
           * ((gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)) ^ 5 * p_jmp) := mul_le_mul_left hsw_bound _
@@ -6337,6 +4937,7 @@ theorem measurable_remoteSpeakerObs [DecidableEq H] (dep : Deployment H R) (c : 
       funext fun p => by unfold remoteSpeakerObs; exact ite_eq_right h
     rw [heq]; exact measurable_const
 
+omit support in
 theorem remoteSpeakerObs_le_bound [DecidableEq H] (dep : Deployment H R) (c : Weights) (u : ℝ)
     {M₀ : ℝ} (hM₀ : 0 ≤ M₀) {T : ℕ → ℝ} (hTpos : ∀ n, 0 < T n) (r : Fin R) (n : ℕ)
     (p : UnifiedSpace H R) :
@@ -6409,7 +5010,7 @@ theorem remoteSpeakerObs_le_speaker_cost [DecidableEq H] (dep : Deployment H R) 
     (u M₀ : ℝ) (T : ℕ → ℝ) {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+)
     (hframes : τ.CarriesFramesOn fun h dst => h = dep.sender ∨ dst = dep.sender)
     (r : Fin R) (n : ℕ) (p : UnifiedSpace H R)
-    (htame : Tame (outRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
+    (htame : Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)))
     (hstep : τ.WithinStep (unifiedWorld dep p) lookahead u) :
     remoteSpeakerObs dep c u M₀ T r n p
       ≤ ((c.missed : ℝ≥0∞) * (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T n
@@ -6483,6 +5084,7 @@ theorem remoteSpeakerObs_le_speaker_cost [DecidableEq H] (dep : Deployment H R) 
     · rw [Set.indicator_of_notMem hp]; exact zero_le
   · rw [ite_eq_right h]; exact zero_le
 
+omit pop in
 private theorem liminf_le_of_le_add_tendsto_zero {a b e : ℕ → ℝ≥0∞}
     (hle : ∀ n, a n ≤ b n + e n) (he : Tendsto e atTop (𝓝 0)) :
     liminf a atTop ≤ liminf b atTop := by
@@ -6703,6 +5305,7 @@ theorem remoteSpeakerObs_liminf_ge [DecidableEq H] (dep : Deployment H R) (c : W
     Measurable.lintegral_prod_right
       ((measurable_remoteSpeakerObs dep c u M₀ T r n).comp splitUnified.symm.measurable)
 
+omit pop in
 private theorem accruedFrames_latencyCost_eq_avg (w : World H R) (plays : Fin R → ℕ → Option ℝ)
     (c : Weights) (T : Time) :
     (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
@@ -6726,6 +5329,7 @@ private theorem accruedFrames_latencyCost_eq_avg (w : World H R) (plays : Fin R 
   rw [ENNReal.tsum_mul_left, ← mul_assoc, mul_comm (c.latency : ℝ≥0∞), mul_assoc,
     Summable.tsum_finsetSum (fun _ _ => CompleteLattice.summable), Finset.mul_sum]
 
+omit pop in
 private theorem accruedOutputs_missed_eq_avg (w : World H R) (plays : Fin R → ℕ → Option ℝ)
     (c : Weights) (T : Time) :
     (c.missed : ℝ≥0∞) * w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
@@ -6734,6 +5338,7 @@ private theorem accruedOutputs_missed_eq_avg (w : World H R) (plays : Fin R → 
   unfold World.accruedOutputs
   rw [← mul_assoc, mul_comm (c.missed : ℝ≥0∞), mul_assoc, Finset.mul_sum]
 
+omit pop in
 private theorem latency_add_missed_le_accruedCost (w : World H R) (plays : Fin R → ℕ → Option ℝ)
     (c : Weights) (T : Time) :
     (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
@@ -6769,7 +5374,7 @@ theorem unified_remoteDelivery_lower_bound_cond [DecidableEq H] (dep : Deploymen
   have hT : Tendsto T atTop atTop := tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
   have hTpos : ∀ n, 0 < T n := fun n => by positivity
   have htame_all : ∀ᵐ rem ∂nonMacroMeasure, ∀ r : Fin R,
-      Tame (outRaw (extractHyper (combineMacro mc rem).1)
+      Tame (outageRaw (extractHyper (combineMacro mc rem).1)
         (extractDyn (combineMacro mc rem).2) dep.sender (dep.host r)) :=
     ae_all_iff.mpr fun r => ae_tame_outageRaw_cond mc dep.sender (dep.host r)
   have hM₀_bound : ∀ M₀ : ℕ,
@@ -6871,8 +5476,8 @@ theorem unified_remoteDelivery_lower_bound [DecidableEq H] (dep : Deployment H R
   have hT : Tendsto T atTop atTop := tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
   have hTpos : ∀ n, 0 < T n := fun n => by positivity
   have htame_all : ∀ᵐ p ∂unifiedMeasure, ∀ r : Fin R,
-      Tame (outRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)) :=
-    ae_all_iff.mpr fun r => ae_tame_outageRaw (H := H) (R := R) dep.sender (dep.host r)
+      Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)) :=
+    ae_all_iff.mpr fun r => outageRaw_ae_tame (H := H) (R := R) dep.sender (dep.host r)
   have hM₀_bound : ∀ M₀ : ℕ,
       nonMacroMeasure (startGoodRem dep (M₀ : ℝ)) * unifiedRemoteDeliveryFloor dep c u
         ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c := by
@@ -6985,6 +5590,7 @@ def unifiedNonGaugeSpeakerFloor [DecidableEq H] (dep : Deployment H R) (c : Weig
 def unifiedNonGaugeFloor [DecidableEq H] (dep : Deployment H R) (c : Weights) (u : ℝ) : ℝ≥0∞ :=
   ∫⁻ mc : MacroSpace H R, unifiedNonGaugeFloorAt dep c u mc ∂macroMeasure
 
+omit support in
 theorem measurable_unifiedNonGaugeSpeakerFloorAt [DecidableEq H] (dep : Deployment H R)
     (c : Weights) (u : ℝ) (r : Fin R) :
     Measurable (unifiedNonGaugeSpeakerFloorAt dep c u r) := by
@@ -6993,6 +5599,7 @@ theorem measurable_unifiedNonGaugeSpeakerFloorAt [DecidableEq H] (dep : Deployme
     (measurable_pi_apply cOs)).max
     (measurable_unifiedRemoteSpeakerFloorAt dep c u r)
 
+omit support in
 theorem unifiedNonGaugeFloor_eq_avg [DecidableEq H] (dep : Deployment H R) (c : Weights) (u : ℝ) :
     unifiedNonGaugeFloor dep c u
       = (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, unifiedNonGaugeSpeakerFloor dep c u r := by
@@ -7004,17 +5611,20 @@ theorem unifiedNonGaugeFloor_eq_avg [DecidableEq H] (dep : Deployment H R) (c : 
   exact lintegral_finsetSum Finset.univ fun r _ =>
     measurable_unifiedNonGaugeSpeakerFloorAt dep c u r
 
+omit support in
 theorem unifiedRxXrunFloorAt_le_unifiedNonGaugeFloorAt [DecidableEq H] (dep : Deployment H R)
     (c : Weights) (u : ℝ) (mc : MacroSpace H R) :
     unifiedRxXrunFloorAt dep c (fun h => mc ⟨.xiHostOs h, trivial⟩)
       ≤ unifiedNonGaugeFloorAt dep c u mc :=
   mul_le_mul_right (Finset.sum_le_sum fun _ _ => le_max_left _ _) _
 
+omit support in
 theorem unifiedRemoteDeliveryFloorAt_le_unifiedNonGaugeFloorAt [DecidableEq H]
     (dep : Deployment H R) (c : Weights) (u : ℝ) (mc : MacroSpace H R) :
     unifiedRemoteDeliveryFloorAt dep c u mc ≤ unifiedNonGaugeFloorAt dep c u mc :=
   mul_le_mul_right (Finset.sum_le_sum fun _ _ => le_max_right _ _) _
 
+omit support in
 theorem unifiedRxXrunFloor_le_unifiedNonGaugeFloor [DecidableEq H] (dep : Deployment H R)
     (c : Weights) (u : ℝ) :
     unifiedRxXrunFloor dep c ≤ unifiedNonGaugeFloor dep c u := by
@@ -7045,11 +5655,13 @@ theorem unifiedRxXrunFloor_le_unifiedNonGaugeFloor [DecidableEq H] (dep : Deploy
   rw [h1]
   exact lintegral_mono fun mc => le_max_left _ _
 
+omit support in
 theorem unifiedRemoteDeliveryFloor_le_unifiedNonGaugeFloor [DecidableEq H] (dep : Deployment H R)
     (c : Weights) (u : ℝ) :
     unifiedRemoteDeliveryFloor dep c u ≤ unifiedNonGaugeFloor dep c u :=
   lintegral_mono fun mc => unifiedRemoteDeliveryFloorAt_le_unifiedNonGaugeFloorAt dep c u mc
 
+omit support in
 theorem unifiedNonGaugeFloor_pos [DecidableEq H] (dep : Deployment H R) {c : Weights} (u : ℝ)
     (hR : 0 < R) (hm : 0 < c.missed) : 0 < unifiedNonGaugeFloor dep c u :=
   lt_of_lt_of_le (unifiedRxXrunFloor_pos dep hR hm)
@@ -7178,8 +5790,8 @@ theorem unifiedNonGauge_horizon_obs [DecidableEq H] (dep : Deployment H R) (c : 
       _ = max B₁ B₂ := avg_fin_const hR _
   · -- Pathwise bound into `c.latency + c.missed`.
     have htame_all : ∀ᵐ p ∂unifiedMeasure, ∀ r : Fin R,
-        Tame (outRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)) :=
-      ae_all_iff.mpr fun r => ae_tame_outageRaw (H := H) (R := R) dep.sender (dep.host r)
+        Tame (outageRaw (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)) :=
+      ae_all_iff.mpr fun r => outageRaw_ae_tame (H := H) (R := R) dep.sender (dep.host r)
     filter_upwards [htame_all, hstep] with p ht hs n
     set w := unifiedWorld dep p
     set plays := τ.plays w lookahead
@@ -7291,7 +5903,7 @@ theorem unifiedNonGaugeFloor_le_leastExpectedCost_cond [DecidableEq H] (dep : De
   have hT : Tendsto T atTop atTop := tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
   have hTpos : ∀ n, 0 < T n := fun n => by positivity
   have htame_all : ∀ᵐ rem ∂nonMacroMeasure, ∀ r : Fin R,
-      Tame (outRaw (extractHyper (combineMacro mc rem).1)
+      Tame (outageRaw (extractHyper (combineMacro mc rem).1)
         (extractDyn (combineMacro mc rem).2) dep.sender (dep.host r)) :=
     ae_all_iff.mpr fun r => ae_tame_outageRaw_cond mc dep.sender (dep.host r)
   have hM₀_bound : ∀ M₀ : ℕ,

@@ -2422,68 +2422,90 @@ theorem linkPaused_ae_eq_raw (i j : H) :
         = linkPausedRaw (extractHyper p.1) (extractDyn p.2) i j :=
   (linkPausedRaw_ae_tame_and_eq i j).2
 
-/-- Almost-sure tameness of `outageRaw` and a.s. equality `outage = outageRaw`. -/
-theorem outageRaw_ae_tame_and_eq (i j : H) :
+/-- A change of the shared fields preserves the outage argument if the
+score still has a finite exponential moment and uses no switch data.
+The switch coordinates and the two duration marks keep their original
+laws. This lets the unconditional and disintegrated calculations share
+the same queue proof. -/
+private theorem outage_tame_with_scores (i j : H)
+    (ρ : HyperSpace H R → HyperSpace H R) (hρ : Measurable ρ)
+    (hcell : ∀ θ, ρ θ (.swLinkCells i j) = θ (.swLinkCells i j))
+    (hrate : ∀ θ, ρ θ (.swLinkRateG i j) = θ (.swLinkRateG i j))
+    (hmark : ∀ θ k m, ρ θ (.linkRegimeParam i j k m) = θ (.linkRegimeParam i j k m))
+    (score : NonSwSpace H R → ℝ) (hs : Measurable score)
+    (he : ∀ θ, PathSample.xiPairNet (extractHyper (ρ θ)) i j = score fun c => θ c.1)
+    (h2 : ∫⁻ θ, ENNReal.ofReal
+        (Real.exp (population.outage.slope * PathSample.xiPairNet (extractHyper (ρ θ)) i j) ^ 2)
+        ∂hyperMeasure < ⊤) :
     (∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),
-      Tame (outageRaw (extractHyper p.1) (extractDyn p.2) i j)) ∧
+      Tame (outageRaw (extractHyper (ρ p.1)) (extractDyn p.2) i j)) ∧
     (∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),
-      PathSample.outage (extractHyper p.1) (extractDyn p.2) i j
-        = outageRaw (extractHyper p.1) (extractDyn p.2) i j) := by
+      PathSample.outage (extractHyper (ρ p.1)) (extractDyn p.2) i j
+        = outageRaw (extractHyper (ρ p.1)) (extractDyn p.2) i j) := by
   let d := population.outage
-  let x := fun θ : HyperSpace H R => d.slope * PathSample.xiPairNet (extractHyper θ) i j
-  have hx : Measurable x := measurable_const.mul ((measurable_networkScore i).max (measurable_networkScore j))
-  have h2 : ∫⁻ θ, ENNReal.ofReal (Real.exp (x θ) ^ 2) ∂hyperMeasure < ⊤ := by
-    exact lintegral_exp_xiPairNet_pow_lt_top i j d.slope 2
+  let x := fun θ => d.slope * PathSample.xiPairNet (extractHyper (ρ θ)) i j
+  have hnet : Measurable (fun θ => PathSample.xiPairNet (extractHyper (ρ θ)) i j) :=
+    ((measurable_networkScore i).max (measurable_networkScore j)).comp hρ
+  have hx : Measurable x := measurable_const.mul hnet
+  have hmarkLaw (k) (m) : HasLaw (fun θ => ρ θ (.linkRegimeParam i j k m))
+      (gaussianReal 0 1) hyperMeasure := by
+    simp_rw [hmark]
+    exact hasLaw_hyperEval (.linkRegimeParam i j k m)
   obtain ⟨C, hC_top, hC_gen⟩ := lintegral_sum_macro_logNorm_bound hx h2
     (Real.log d.first) (Real.log d.second) d.logSd d.logSd
   have hC_bound (m : ℤ) :
       ∫⁻ θ : HyperSpace H R, ENNReal.ofReal
-        (PathSample.outageMean₁ (extractHyper θ) i j m +
-          PathSample.outageMean₂ (extractHyper θ) i j m) ∂hyperMeasure ≤ C :=
-    hC_gen _ _ (hasLaw_hyperEval (.linkRegimeParam i j LinkDraw.outageFirst m))
-      (hasLaw_hyperEval (.linkRegimeParam i j LinkDraw.outageSecond m))
+        (PathSample.outageMean₁ (extractHyper (ρ θ)) i j m +
+          PathSample.outageMean₂ (extractHyper (ρ θ)) i j m) ∂hyperMeasure ≤ C :=
+    hC_gen (fun θ => ρ θ (.linkRegimeParam i j LinkDraw.outageFirst m))
+      (fun θ => ρ θ (.linkRegimeParam i j LinkDraw.outageSecond m)) (hmarkLaw LinkDraw.outageFirst m)
+      (hmarkLaw LinkDraw.outageSecond m)
   have hc := support.fractions population.linkLoadCap (by simp [WorldPrior.fractions])
   unfold PathSample.outage outageRaw
-  exact unified_twoPhase_ae_tame (hcap := hc)
-    (sw := fun θ => extractHyper θ (.swLinkCells i j))
-    (lamSw := fun θ => PathSample.linkSwRate (extractHyper θ) i j)
+  refine unified_twoPhase_ae_tame (H := H) (R := R) (hcap := hc)
+    (sw := fun θ => extractHyper (ρ θ) (.swLinkCells i j))
+    (lamSw := fun θ => PathSample.linkSwRate (extractHyper (ρ θ)) i j)
     (sw' := fun s => pausedPath (swEval (.swLinkCells i j) trivial s))
     (lamSw' := fun s => PathSample.logNorm (Real.log population.linkSwitchRate.median)
       population.linkSwitchRate.logSd
       (swEval (.swLinkRateG i j) trivial s))
-    (fun _ => rfl) (fun _ => rfl)
+    (fun θ => congrArg pausedPath (hcell θ))
+    (fun θ => congrArg (PathSample.logNorm (Real.log population.linkSwitchRate.median)
+      population.linkSwitchRate.logSd) (hrate θ))
     (fun _ => pausedPath_zero _) (fun _ => pausedPath_monotone _)
     (fun _ => pausedPath_rightContinuous _) (fun _ => pausedPath_rightContinuous _)
     (fun t => (measurable_pausedPath t).comp (measurable_swEval (.swLinkCells i j) trivial))
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
     (((measurable_swEval (.swLinkRateG i j) trivial).const_mul _).const_add _).exp
-    (load := fun θ m t => PathSample.linkBlockLoad (extractHyper θ) i j m t 1)
-    (fun θ m => continuous_linkBlockLoad i j θ m 1)
-    (fun θ m t => (linkBlockLoad_mem (extractHyper θ) i j m t 1).1.le)
-    (fun θ m t => (linkBlockLoad_mem (extractHyper θ) i j m t 1).2.le)
-    (fun m => measurable_linkBlockLoad i j m 1)
-    (mean₁ := fun θ => PathSample.outageMean₁ (extractHyper θ) i j)
-    (mean₂ := fun θ => PathSample.outageMean₂ (extractHyper θ) i j)
+    (load := fun θ m t => PathSample.linkBlockLoad (extractHyper (ρ θ)) i j m t 1)
+    (fun θ m => continuous_linkBlockLoad i j (ρ θ) m 1)
+    (fun θ m t => (linkBlockLoad_mem (extractHyper (ρ θ)) i j m t 1).1.le)
+    (fun θ m t => (linkBlockLoad_mem (extractHyper (ρ θ)) i j m t 1).2.le)
+    (fun m => (measurable_linkBlockLoad (R := R) i j m 1).comp
+      (f := fun p : HyperSpace H R × Time => (ρ p.1, p.2))
+      ((hρ.comp measurable_fst).prodMk measurable_snd))
+    (mean₁ := fun θ => PathSample.outageMean₁ (extractHyper (ρ θ)) i j)
+    (mean₂ := fun θ => PathSample.outageMean₂ (extractHyper (ρ θ)) i j)
     (mean₁' := fun s m => PathSample.logNorm
-      (Real.log d.first + d.slope * max (networkNonSw i s) (networkNonSw j s))
+      (Real.log d.first + d.slope * score s)
       d.logSd (nonSwEval (.linkRegimeParam i j LinkDraw.outageFirst m) (by simp [isSwitchCoord]) s))
     (mean₂' := fun s m => PathSample.logNorm
-      (Real.log d.second + d.slope * max (networkNonSw i s) (networkNonSw j s))
+      (Real.log d.second + d.slope * score s)
       d.logSd (nonSwEval (.linkRegimeParam i j LinkDraw.outageSecond m) (by simp [isSwitchCoord]) s))
-    (fun _ _ => rfl) (fun _ _ => rfl)
+    ?_ ?_
     (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
-    (fun m => ((measurable_const.add (measurable_const.mul ((measurable_networkNonSw i).max (measurable_networkNonSw j)))).add
+    (fun m => ((measurable_const.add (measurable_const.mul hs)).add
       (measurable_const.mul (measurable_nonSwEval
         (.linkRegimeParam i j LinkDraw.outageFirst m) (by simp [isSwitchCoord])))).exp)
-    (fun m => ((measurable_const.add (measurable_const.mul ((measurable_networkNonSw i).max (measurable_networkNonSw j)))).add
+    (fun m => ((measurable_const.add (measurable_const.mul hs)).add
       (measurable_const.mul (measurable_nonSwEval
         (.linkRegimeParam i j LinkDraw.outageSecond m) (by simp [isSwitchCoord])))).exp)
     hC_top hC_bound
-    (w := fun θ => PathSample.outageWeight (extractHyper θ) i j)
+    (w := fun θ => PathSample.outageWeight (extractHyper (ρ θ)) i j)
     (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
-    (fun m => measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul ((measurable_networkScore i).max (measurable_networkScore j)))).add
-      (measurable_const.mul (measurable_pi_apply
-        (HyperCoord.linkRegimeParam i j LinkDraw.outageMix m : HyperCoord H R)))))
+    (fun m => measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul hnet)).add
+      (measurable_const.mul ((measurable_pi_apply
+        (HyperCoord.linkRegimeParam i j LinkDraw.outageMix m : HyperCoord H R)).comp hρ))))
     (cell₁ := fun ω m => ω (.outageCells i j 0 m))
     (cell₂ := fun ω m => ω (.outageCells i j 1 m))
     (fun m => measurable_pi_apply (DynCoord.outageCells i j 0 m))
@@ -2493,6 +2515,41 @@ theorem outageRaw_ae_tame_and_eq (i j : H) :
       (fun _ _ => measurable_id))
     (fun m => hasLaw_dynEval (.outageCells i j 0 m))
     (fun m => hasLaw_dynEval (.outageCells i j 1 m))
+  · intro θ m
+    unfold PathSample.outageMean₁
+    rw [he]
+    exact congrArg (PathSample.logNorm _ _) (hmark θ LinkDraw.outageFirst m)
+  · intro θ m
+    unfold PathSample.outageMean₂
+    rw [he]
+    exact congrArg (PathSample.logNorm _ _) (hmark θ LinkDraw.outageSecond m)
+
+/-- Almost-sure tameness of `outageRaw` and a.s. equality `outage = outageRaw`. -/
+theorem outageRaw_ae_tame_and_eq (i j : H) :
+    (∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),
+      Tame (outageRaw (extractHyper p.1) (extractDyn p.2) i j)) ∧
+    (∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),
+      PathSample.outage (extractHyper p.1) (extractDyn p.2) i j
+        = outageRaw (extractHyper p.1) (extractDyn p.2) i j) := by
+  exact outage_tame_with_scores i j id measurable_id (fun _ => rfl) (fun _ => rfl)
+    (fun _ _ _ => rfl) (fun s => max (networkNonSw i s) (networkNonSw j s))
+    ((measurable_networkNonSw i).max (measurable_networkNonSw j)) (fun _ => rfl)
+    (lintegral_exp_xiPairNet_pow_lt_top i j population.outage.slope 2)
+
+/-- Reuse the full queue law when disintegrating over fixed macro fields.
+Only the three groups of coordinates actually used by the proof need to
+be preserved. -/
+theorem outageRaw_ae_tame_of_fixed_score (i j : H)
+    (ρ : HyperSpace H R → HyperSpace H R) (hρ : Measurable ρ)
+    (hcell : ∀ θ, ρ θ (.swLinkCells i j) = θ (.swLinkCells i j))
+    (hrate : ∀ θ, ρ θ (.swLinkRateG i j) = θ (.swLinkRateG i j))
+    (hmark : ∀ θ k m, ρ θ (.linkRegimeParam i j k m) = θ (.linkRegimeParam i j k m))
+    (x : ℝ) (he : ∀ θ, PathSample.xiPairNet (extractHyper (ρ θ)) i j = x) :
+    ∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),
+      Tame (outageRaw (extractHyper (ρ p.1)) (extractDyn p.2) i j) := by
+  refine (outage_tame_with_scores i j ρ hρ hcell hrate hmark (fun _ => x)
+    measurable_const he ?_).1
+  simp only [he, lintegral_const, measure_univ, mul_one, ENNReal.ofReal_lt_top]
 
 theorem outageRaw_ae_tame (i j : H) :
     ∀ᵐ p ∂(unifiedMeasure (H := H) (R := R)),

@@ -1,7 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
-public import Unisono.Spec.Models.ProofPriorReal
 
 /-!
 # Searching the interruption budget
@@ -541,10 +540,6 @@ theorem settledLimit_le_arrivalLimit (book : UnifiedSpace H R → ℕ → Deadli
   refine limsup_le_limsup (Eventually.of_forall fun n => lintegral_mono fun p => ?_)
   exact min_le_min le_rfl (ENNReal.div_le_div_right ((book p n).settledAmount_le dep la p _ hu) _)
 
-end PricedArrivals
-
--- The following combinations also take the historical non-gauge floor.
-open scoped Unisono.Spec.ProofPrior
 variable (book : UnifiedSpace H R → ℕ → DeadlineScan c u R)
 
 /-- The offers and caps can be chosen separately on every path and horizon.
@@ -633,4 +628,5 @@ theorem scanFloor_le_leastExpectedCost (grid : Option ℕ) {τ : CodedSolution H
   (scanFloor_le_settledFloor dep la book hu' grid).trans
     (settledFloor_le_leastExpectedCost dep la book hu hu' hτ)
 
+end PricedArrivals
 end Unisono.Solutions.Tight.Arrival

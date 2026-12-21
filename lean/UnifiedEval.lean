@@ -800,6 +800,7 @@ private def pairSeed (seed : Rng) (i j : Fin H) :=
   (seed.split 4).split (min i.val j.val * H + max i.val j.val)
 
 private structure PropagationSample where
+  score : Float
   offset : Float
   charge : Float
   nic : Float
@@ -819,7 +820,7 @@ private def propagationDraw (cfg : AlgConfig (Fin H) R Float) (seed : Rng)
   let srcRate := rate i
   Vector.ofFn fun r =>
     let j := cfg.host r
-    if i == j then ⟨0,0,0,0,false,0⟩ else
+    if i == j then ⟨0,0,0,0,0,false,0⟩ else
       let dst := hostNet global (hostSeed seed j)
       let score := max src dst
       let p := propagation score (pairSeed seed i j)
@@ -829,9 +830,9 @@ private def propagationDraw (cfg : AlgConfig (Fin H) R Float) (seed : Rng)
       let fails := decide (p.rtt < unsafeRate)
       if p.rtt ≤ ceiling then
         let (tx',rx') := hostNic dst (hostSeed seed j)
-        ⟨offset, splitCharge p.rtt p.spread, ((tx + rx') + (tx' + rx)) / 2, inv, fails,
+        ⟨score, offset, splitCharge p.rtt p.spread, ((tx + rx') + (tx' + rx)) / 2, inv, fails,
           beaconPeak (directedSeed seed i j) score elapsed⟩
-      else ⟨offset,0,0,inv,fails,0⟩
+      else ⟨score,offset,0,0,inv,fails,0⟩
 
 private def propagationCharge (cfg : AlgConfig (Fin H) R Float)
     (draw : Vector PropagationSample R) : Float := Id.run do
@@ -4188,12 +4189,12 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     let some f := prefixPath.links[i][j] | throw (IO.userError "Missing test link")
     let some b := prefixPath.links[j][i] | throw (IO.userError "Missing reverse test link")
     check (some offsets[r].offset == gatedOffset (1 : Float) f.base b.base &&
-      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨0,0,0,offsets[r].inverseSq,false,0⟩ &&
+      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨offsets[r].score,0,0,0,offsets[r].inverseSq,false,0⟩ &&
       offsets[r].beacon > 0 && !offsets[r].driftRisk && close (offsets[r].inverseSq * square (f.base + b.base)) 1 &&
       offsets[r].nic == ((prefixPath.hosts[i].txNic + prefixPath.hosts[j].rxNic) +
         (prefixPath.hosts[j].txNic + prefixPath.hosts[i].rxNic)) / 2)
       "marginal propagation must reproduce both directions and the gate in the full replay"
-  let artificial : Vector PropagationSample 2 := #v[⟨1,1,0,0,false,0⟩,⟨-1,3,0,0,false,0⟩]
+  let artificial : Vector PropagationSample 2 := #v[⟨0,1,1,0,0,false,0⟩,⟨0,-1,3,0,0,false,0⟩]
   check (propagationCharge cfg artificial == 1 &&
       propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
       propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
@@ -5246,8 +5247,22 @@ private def RunningMoment.push (m : RunningMoment) (n x : Float) : RunningMoment
 private def RunningMoment.se (m : RunningMoment) (n : Float) : Float :=
   Float.sqrt (m.ss / (n*(n-1)))
 
+/-- For known positive quantities, distinguish a small value from underflow. -/
+private def fmtTail (x : Float) (digits : Nat) : String :=
+  if x == 0 then "underflow"
+  else if x * (10 ^ digits : Nat).toFloat < 1 then
+    s!"10^({fmtF (Float.log x / Float.log 10) digits})"
+  else fmtF x digits
+
 private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
-    (label : String) (ceiling cap price elapsed : Float) : IO RunningMoment := do
+    (label : String) (ceiling cap elapsed u : Float) (weights : EvalWeights Float) :
+    IO RunningMoment := do
+  let price := weights.sync
+  let mark := centralMarkMass (Float.acos (-1)) o.cdfPairs
+  let unitCost := outagePrice cfg.rate u weights.missed weights.latency
+  unless u < 1 && 0 ≤ mark && mark ≤ 1 && unitCost.isFinite && 0 ≤ unitCost do
+    throw (IO.userError "Invalid outage floor inputs")
+  let mut outage : RunningMoment := {}
   let mut beacon : RunningMoment := {}
   let mut beaconSq : RunningMoment := {}
   let mut inverse : RunningMoment := {}
@@ -5275,6 +5290,11 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
       -- common sender never count as independent samples in the SE.
       let m := remote.foldl (fun t r => t + draw[r].nic) 0
       let v := remote.foldl (fun t r => t + square draw[r].nic) 0
+      let prob := remote.foldl (fun t r =>
+        t + outageProbability cfg.rate u mark draw[r].score) 0 / R.toFloat
+      unless prob.isFinite && 0 ≤ prob && prob ≤ 1 && (weight * prob).isFinite do
+        throw (IO.userError s!"Invalid outage contribution at static draw {start+i}")
+      outage := outage.push n (weight * prob)
       let peak := remote.foldl (fun t r => t + draw[r].beacon) 0
       let peakSq := remote.foldl (fun t r => t + square draw[r].beacon) 0
       beacon := beacon.push n (weight * peak / remote.length.toFloat)
@@ -5302,6 +5322,13 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
   IO.println (s!"  split charge ms² {showMillionths integrated} paired difference ms² {showMillionths difference} " ++
     s!"weighted cap minus split charge/s {fmtF (price*(cap-integrated.avg)) 6}")
   if !remote.isEmpty then
+    let cost := unitCost * outage.avg
+    let pos := weights.latency > 0 && weights.missed > 0
+    let se := if o.staticRuns < 2 then "n/a" else
+      if outage.ss == 0 || !pos then "0" else fmtTail (unitCost * outage.se n) 12
+    IO.println (s!"{label} outage floor estimate, span {fmtF ((outageSpan : Float)*1000) 8} ms, " ++
+      s!"{outageSlots u} slots, mark mass ≥ {fmtF mark 10}, speaker average " ++
+      s!"{if pos then fmtTail cost 12 else "0"} /s (SE {se}), overlaps the receiver floor")
     IO.println (s!"  gated NIC half round trip per remote, mean µs {showMillionths nic} " ++
       s!"second moment ms² {showMillionths nicSq}")
     IO.println (s!"  gated beacon peak per forward link, mean µs {showMillionths beacon} " ++
@@ -5310,13 +5337,6 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     IO.println (s!"  inverse RTT² ms⁻² {fmtF (inverse.avg / 1e6) 7} (SE {invSe}) " ++
       s!"drift envelope exceeds RTT per million {showMillionths risk}")
   return integrated
-
-/-- For known positive quantities, distinguish a small value from underflow. -/
-private def fmtTail (x : Float) (digits : Nat) : String :=
-  if x == 0 then "underflow"
-  else if x * (10 ^ digits : Nat).toFloat < 1 then
-    s!"10^({fmtF (Float.log x / Float.log 10) digits})"
-  else fmtF x digits
 
 /-- Minimize exp(rhs − v·a) + v·a²/2 for this one sample.
 The derivative changes sign where log a + v·a = rhs. Stop when no
@@ -5497,10 +5517,10 @@ private def printClockBounds (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
 /-- The analytic charge and the independent propagation samples use
 the same supplied law in both replay and limits-only mode. -/
 private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
-    (label : String) (b replyLag : Float) (weights : EvalWeights Float) :
+    (label : String) (b : Float) (kn : TightKnobs Float) (weights : EvalWeights Float) :
     IO (Float × Float × RunningMoment) := do
   let pi := Float.acos (-1)
-  let elapsed := Float.exp maxClockLogRateK * replyLag
+  let elapsed := Float.exp maxClockLogRateK * kn.maxReplyLag
   let beacon := beaconWindowMoment pi b elapsed 1
   let beaconSq := beaconWindowMoment pi b elapsed 2
   let j := jitterVolatility (1 : Float)
@@ -5543,7 +5563,8 @@ private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
   unless propagationError.isFinite && propagationError ≥ 0 do throw (IO.userError "Invalid split integration error")
   IO.println (s!"  split integration error at most ms² {fmtF (1e6*propagationError) 8} " ++
     s!"weighted/s {fmtF (weights.sync*propagationError) 7}, excluding sampling and rounding")
-  let splitMean ← if 0 < o.staticRuns then reportPropagation cfg o label b staticCap weights.sync elapsed
+  let splitMean ← if 0 < o.staticRuns then
+      reportPropagation cfg o label b staticCap elapsed kn.speedBound weights
     else pure {}
   let (left, right) := if (rttPrivateLoad : Float) < 0 then ("cutoff", "selection")
     else ("product", "midpoint")
@@ -5665,7 +5686,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   if !proofReports then
     if 0 < o.staticRuns then
       let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
-      let _ ← reportStatic cfg o label b tkn.maxReplyLag weights
+      let _ ← reportStatic cfg o label b tkn weights
     let trials ← runPlayback
     IO.println s!"  pending roughness /run {summarizeShifted trials 0 (fun t => t.result.pending.toFloat)}"
     return
@@ -5677,7 +5698,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} expected pre-capture frames per speaker [{fmtF lo 6}, {fmtF hi 6}] " ++
       s!"common cost/s over prefix [{fmtF (price*lo) 6}, {fmtF (price*hi) 6}]")
   let forced ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
-  let (staticCap, propagationError, splitMean) ← reportStatic cfg o label b tkn.maxReplyLag weights
+  let (staticCap, propagationError, splitMean) ← reportStatic cfg o label b tkn weights
   if 2 < params.pingMsgs then
     let delay := initialTick cfg params
     for r in List.finRange R do
@@ -6637,6 +6658,18 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
         (single - lead * miss).abs < 1e-12 && single / 2 < pair && pair < single &&
         receiverRate 1 (2*lead) 1 callbackTilt < single && callbackMissLower 1 0 < miss do
       throw (IO.userError "Receiver lower bound lost a loading, block slack or tilt")
+  -- Identical unit log spreads make the change of the upper duration
+  -- exact when the first component overtakes the second.
+  let exposure (a b : Float) :=
+    let _p : WorldPrior Float := {base with outage := ⟨a,b,0,1⟩}
+    (outageExposure (0 : Float), (outageSpan : Float))
+  let (x,t) := exposure 1 2
+  let (y,t') := exposure 2 1
+  let (z,_) := exposure 2 2
+  unless x > 0 && (y/x-2).abs < 1e-12 && y == z && (t'/t-2).abs < 1e-12 &&
+      outageSlots (0 : Float) == 2 && outageSlots (0.5 : Float) == 3 &&
+      outagePrice rate 0 0 1 == 0 && outagePrice rate 0 1 0 == 0 do
+    throw (IO.userError "Outage window or exposure assumed ordered duration components")
   -- Probe the shared arrival calculation with a fixed nominal coupling.
   -- The worst sign of the OU modulation depends on the supplied coefficient.
   for a in [(-2 : Float), 0, 2] do
@@ -6933,7 +6966,7 @@ def main (args : List String) : IO Unit := do
       reportReceiver cfg label weights
       reportComparison label cfg.rate tkn.speedBound (frameDrain cfg p) o.seconds.toFloat weights
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
-      let _ ← reportStatic cfg o label b tkn.maxReplyLag weights
+      let _ ← reportStatic cfg o label b tkn weights
       printClockBounds cfg p label
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else

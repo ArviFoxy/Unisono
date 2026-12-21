@@ -672,12 +672,20 @@ and message types at each horizon. It uses a cap at least as large.
 `settledRateFromZero_le` charges only outputs from capture time zero
 onward. `settledLimitFromZero_eq` proves this removes a common transient
 without changing the long-run floor. The lower bounds can overlap.
-The historical comparison also takes a maximum with `unifiedNonGaugeFloor`.
-The general Bellman accounting has no dependency on that historical term.
+The analytic comparison first takes the larger of the receiver and
+remote charges at each speaker and shared field assignment. It then
+averages over speakers and integrates the shared fields. Including that
+term by a maximum gives a second chain under the same population
+
+`Arrival.settledFloor ≤ Arrival.arrivalFloor ≤ Bellman.floor ≤ competitor.leastExpectedCost`.
+
+Both `Bellman.rootLimit` and `Bellman.floor` are positive with at least
+one speaker and a positive miss price. The decision losses still use
+`rootLimit`. No inequality here certifies that the controller beats silence.
 
 | File and declaration | What it establishes |
 |---|---|
-| [UnifiedWorldLower](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean) · `UnifiedCompared.nonGaugeFloor_le_leastExpectedCost` | Combines receiver overruns and remote delivery under the historical population. |
+| [UnifiedWorldLower](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean) · `UnifiedCompared.nonGaugeFloor_le_leastExpectedCost` | Combines receiver overruns and remote delivery under any supported population. |
 | [UnifiedWorldGauge](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean) · `unified_longRun_gaugeAsym_lower` | A separate asymmetry comparison under its stated assumptions. Combining lower bounds requires controlling overlap. |
 | [UnifiedTightService](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean) · `unifiedTightSolution_excess_le_splitService` | Separates service charges and the comparator floor under the historical population. |
 | [Policy](../lean/Unisono/Bellman/Policy.lean) · `price_balance` | Splits the cost exactly into the best capped price, the initial policy restriction, sender and intervening decisions, remaining loss and cost above the cap. |
@@ -726,6 +734,43 @@ to be exact. Floating-point rounding is outside the proof.
 Use the maximum of the receiver and arrival bounds. Adding them could
 count the same miss twice. The receiver term alone can be very small
 when the request lead is large compared with the jitter scale.
+
+### Blocked remote windows
+
+An outage can force a choice between latency and missed samples. For
+speed tolerance u < 1, take W = ⌈1/(1−u)⌉ + 1 output samples. If the
+receiver keeps playing within the speed bound, it must cross at least
+one new integer frame in that window. If delivery was blocked long
+enough, the frame had to be captured early. Otherwise the window
+contributes to the count of missed samples.
+
+Let L be the first outage duration mean at zero network score and
+a regime mark one standard deviation below the center. The proof
+looks for a jump during the preceding L seconds and prices at least
+L seconds of latency on a crossed frame. For sample rate r and clock
+log-rate limit κ, the guaranteed price per window is
+
+```
+min(c.missed / (2 (2 + 1/(1−u))), c.latency L exp(−κ) / r).
+```
+
+The [outage proof](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean)
+counts a sufficient event. Six independent Gaussian marks lie within
+one standard deviation, there is no link switch during the interval,
+and a first-component jump leaves enough backlog to cover the window.
+The exposure uses the supplied pause and outage logits, both duration
+distributions, the mixture weight and the link switch rate. Either
+duration component can be longer. The argument covers a subset of
+outages, which makes the lower bound conservative. L is a proof choice
+derived from the law. It adds no delay to playback.
+
+[`Bellman.outage_le_floor`](../lean/Unisono/Bellman/Policy.lean)
+integrates the [shared formula](../lean/Unisono/Bellman/Kernel.lean)
+over the joint network field. The evaluator uses `--static-runs N` to
+estimate that integral using the propagation draws before applying any
+admission decision. Local speakers contribute zero. The reported
+standard error uses complete population draws as independent samples.
+The estimate is subject to sampling and floating-point error.
 
 ### How much can clipping hide?
 

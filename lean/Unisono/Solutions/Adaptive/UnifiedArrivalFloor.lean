@@ -2,7 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedArrivalNetwork
 public import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
-public import Unisono.Spec.Models.ProofPriorReal
 
 /-!
 # A lower bound from capture, transmission and device requests
@@ -2053,15 +2052,9 @@ theorem arrivalLimit_le_leastExpectedCost {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   exact hτ.withinStep.mono fun p hs n => min_le_of_right_le
     (ENNReal.div_le_div_right (prefixCharge_le dep p la τ hτ.carriesFrames c _ hu hu' hs) _)
 
-end Prefix
-
--- Only the separate analytic non-gauge floor still uses the historical law.
-open scoped Unisono.Spec.ProofPrior
-variable (τ : CodedSolution H R M) (c : Weights)
-
 /-- Full prior, before any realization of the controller. The supremum
 over admissible caps and reference speakers is inside the expectation.
-Also retain the independent analytic floor for overruns and delivery. -/
+Also retain the analytic floor for overruns and delivery. -/
 def arrivalFloor (u : ℝ) : ℝ≥0∞ :=
   max (unifiedNonGaugeFloor dep c u) (arrivalLimit dep la c u)
 
@@ -2075,4 +2068,5 @@ theorem arrivalFloor_le_leastExpectedCost {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   max_le hτ.nonGaugeFloor_le_leastExpectedCost
     (arrivalLimit_le_leastExpectedCost dep la τ c hu hu' hτ)
 
+end Prefix
 end Unisono.Solutions.Tight.Arrival

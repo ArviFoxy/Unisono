@@ -71,8 +71,9 @@ silence, the [device timestamp bound](docs/theorems.md#timestamps-on-played-fram
 and the [clock correction bound](docs/theorems.md#clock-correction-on-played-frames)
 also accept the supplied law. So do the Bellman comparison and the
 [physical arrival bound](docs/theorems.md#how-the-comparisons-fit-together).
-The separate service and analytic network outage bounds still depend on
-the historical population.
+The [remote outage bound](docs/theorems.md#blocked-remote-windows)
+uses the same switched link law. The separate service upper bound and
+the complete clock-asymmetry comparison still use the historical population.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification
@@ -110,7 +111,10 @@ It separates ordinary packet drops from exhausted retries and bounds
 [misses from the propagation gate](docs/theorems.md#misses-from-the-propagation-gate)
 for each weight profile. It also bounds [static propagation error](docs/theorems.md#static-propagation-error).
 With `--prior FILE`, add `--static-runs N` to compare the bound with
-`N` propagation draws, with or without playback. The same report gives
+`N` propagation draws, with or without playback. These draws also
+estimate the outage contribution to the comparison at the same network
+scores. A receiver overrun and an outage can affect the same sample.
+The report gives these two costs separately. It also gives
 [interface delay](docs/theorems.md#interface-delay-at-the-propagation-gate)
 in microseconds and its second moment in squared milliseconds. It also
 compares the [clock guard](docs/theorems.md#clock-drift-during-a-reply)

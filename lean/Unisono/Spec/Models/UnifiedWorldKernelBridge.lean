@@ -107,6 +107,19 @@ theorem devBiasK_eq (dep : Deployment H R) (x : Option (Fin R)) (m : ℤ) (t : T
   rw [sigmoidK_eq]
   rfl
 
+/-- Callback scale and volatility at the actual request time. The
+last factor is the unit exponential mark for this block. -/
+theorem devCbJitterK_eq (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t : Time) :
+    let h := PathSample.devHost dep x
+    let m := PathSample.hostRegime θ h t
+    devCbScaleK (θ (.xiHostOs h)) (θ (.devRegimeParam x DeviceDraw.callbackScale m)) *
+        Real.exp (jitVolK (θ (.devRegimeParam x DeviceDraw.callbackVolatility m)) *
+          Real.tanh (PathSample.devGP θ x DeviceGP.callback t)) * max 0 (ω (.devCbExp x b))
+      = PathSample.devCbJitter θ ω dep x b t := by
+  dsimp only [jitVolK]
+  rw [sigmoidK_eq]
+  rfl
+
 /-- The native device clock uses a fixed quantization phase. Both error
 components are evaluated at the sampled frame time, before callback delay. -/
 theorem devReportK_eq (dep : Deployment H R) (x : Option (Fin R)) (t : Time) :

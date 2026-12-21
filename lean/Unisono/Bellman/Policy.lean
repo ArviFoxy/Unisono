@@ -4,8 +4,7 @@ public import Unisono.Bellman.Kernel
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
-public import Unisono.Spec.Models.ProofPriorReal
-import Unisono.Solutions.Adaptive.UnifiedTightRttOrder
+import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 import Mathlib.Analysis.Convex.Integral
 
 /-!
@@ -188,6 +187,77 @@ theorem receiverRate_le (r : Fin R) (tilt : ℝ → ℝ) :
 
 end Receiver
 
+section Outage
+open ProbabilityTheory
+open Unisono.Solutions.Adaptive.Unified (gaussianReal_Iic_eq_Ioi_neg)
+
+/-- Use the same central Gaussian calculation as the synchronization
+gate. Only a lower bound on the mass of the mark interval is needed. -/
+theorem centralMarkMass_le (pairs : ℕ) :
+    ENNReal.ofReal (centralMarkMass Real.pi pairs) ≤ gaussianReal 0 1 (Set.Icc (-1) 1) := by
+  let γ := gaussianReal 0 1
+  have h : Set.Icc (-1 : ℝ) 1 ∪ (Set.Iic (-1) ∪ Set.Ioi 1) = Set.univ := by
+    ext x
+    simp only [Set.mem_union, Set.mem_Icc, Set.mem_Iic, Set.mem_Ioi,
+      Set.mem_univ, iff_true]
+    rcases le_total x (-1) with hx|hx
+    · exact Or.inr (Or.inl hx)
+    rcases le_or_gt x 1 with h'|h'
+    · exact Or.inl ⟨hx, h'⟩
+    · exact Or.inr (Or.inr h')
+  have hprob := (measureReal_union_le (μ := γ) (Set.Icc (-1) 1)
+    (Set.Iic (-1) ∪ Set.Ioi 1)).trans (add_le_add le_rfl (measureReal_union_le _ _))
+  have hs : γ.real (Set.Ioi 1) = γ.real (Set.Iic (-1)) := by
+    unfold Measure.real
+    rw [gaussianReal_Iic_eq_Ioi_neg, neg_neg]
+  rw [h, probReal_univ, hs] at hprob
+  have htail : γ.real (Set.Iic (-1)) ≤ centralCdfUpper Real.pi (-1) pairs :=
+    (centralCdfUpper_bounds _ _).1
+  refine ENNReal.ofReal_le_of_le_toReal ?_
+  change max 0 (1 - (1+1) * centralCdfUpper Real.pi (-1) pairs) ≤ γ.real (Set.Icc (-1) 1)
+  exact max_le measureReal_nonneg (by linarith only [htail, hprob])
+
+theorem outageSlots_eq {u : ℝ} (hu : u < 1) : outageSlots u = remWinSize u := by
+  rw [outageSlots, ceilSlots_eq, remWinSize, ite_eq_left hu]
+  rfl
+
+variable [pop : WorldPrior ℝ]
+
+theorem outageExposure_eq (net : ℝ) : outageExposure net = outageMassLo net := by
+  unfold outageExposure
+  dsimp only
+  rw [sigmoidK_eq]
+  rfl
+
+variable {H : Type} {R : ℕ} (dep : Deployment H R) (c : Weights) (u : ℝ)
+
+theorem outagePrice_eq (hu : u < 1) :
+    outagePrice dep.rate u c.missed c.latency =
+      remoteUnitCost dep c u * dep.rate * Real.exp (-maxClockLogRate) / (remWinSize u : ℝ) := by
+  unfold outagePrice remoteUnitCost
+  dsimp only
+  rw [outageSlots_eq hu, ← maxClockLogRateK_eq, ← one_add_one_eq_two]
+  rfl
+
+theorem outageProbability_le (hu : u < 1) (pairs : ℕ) (net : ℝ) :
+    ENNReal.ofReal (outageProbability dep.rate u (centralMarkMass Real.pi pairs) net) ≤
+      outageWinProbAt dep u net := by
+  let q := centralMarkMass Real.pi pairs
+  have hq : 0 ≤ q := le_max_left ..
+  have he : outageProbability dep.rate u q net = q^6 * Real.exp (-switchMassHi) *
+      (outageMassLo net * Real.exp (-outageMassLo net -
+        (remoteBlockDur dep u + remoteLatencyThreshold) / outageD1Lo net)) := by
+    unfold outageProbability remoteBlockDur remoteLookback
+    dsimp only
+    rw [outageSlots_eq hu, outageExposure_eq, ← maxClockLogRateK_eq,
+      show q^6 = q*q*q*(q*q*q) by ring]
+    rfl
+  rw [he, ENNReal.ofReal_mul (mul_nonneg (by positivity) (Real.exp_pos _).le),
+    ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_pow hq]
+  exact mul_le_mul_left (mul_le_mul_left (pow_le_pow_left' (centralMarkMass_le pairs) 6) _) _
+
+end Outage
+
 section Comparison
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
@@ -335,6 +405,7 @@ theorem rootLimit_le_leastExpectedCost {τ : CodedSolution H R M}
 
 /-! ## One local prescription at a time -/
 
+section Decisions
 variable [Fintype H] {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
 
 /-- Use the controller's message type only after the initial restriction.
@@ -497,19 +568,36 @@ theorem excess_le_losses (B : ℕ → ℕ) {τ : CodedSolution H R M}
   refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans (add_le_add h le_rfl))
   exact (limsup_congr (Eventually.of_forall fun k => price_balance dep la c L k hk (B k))).le
 
-end Comparison
+end Decisions
 
-/-! ## Combination with the historical analytic non-gauge bound
-
-Only this extra lower bound uses the original inputs. All the decision
-comparisons above and downstream use the population-specific root limit. -/
-open scoped Unisono.Spec.ProofPrior
-
-variable {H : Type} {R : ℕ} {M : Type} [DecidableEq H]
-  (dep : Deployment H R) (la : ℕ+) (c : Weights) (u : ℝ) (L : ℝ≥0)
-
+/-- The remote and receiver charges overlap with each other and
+with arrivals. The analytic comparison and the clipped policy
+comparison are both lower bounds on the same unconditional cost. -/
 def floor : ℝ≥0∞ :=
   max (unifiedNonGaugeFloor dep c u) (rootLimit dep la c u L)
+
+theorem floor_pos (hR : 0 < R) (hm : 0 < c.missed) : 0 < floor dep la c u L :=
+  (rootLimit_pos dep la c u L hR hm).trans_le (le_max_right ..)
+
+/-- Average the evaluable outage contribution over the full joint
+network field. The policy does not observe this field. The evaluator
+uses the same pair scores as the propagation draws. -/
+theorem outage_le_floor (hu : u < 1) (pairs : ℕ) :
+    (∫⁻ mc : MacroSpace H R, (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
+      if dep.host r ≠ dep.sender then
+        ENNReal.ofReal (outagePrice dep.rate u c.missed c.latency) *
+          ENNReal.ofReal (outageProbability dep.rate u (centralMarkMass Real.pi pairs)
+            (xiPairNetMc mc dep.sender (dep.host r)))
+      else 0 ∂macroMeasure) ≤ floor dep la c u L := by
+  refine le_trans ?_ (le_max_left ..)
+  refine lintegral_mono fun mc => mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  refine le_trans ?_ (le_max_right ..)
+  unfold unifiedRemoteSpeakerFloorAt
+  split
+  · rename_i h
+    rw [ite_eq_left ⟨h, hu⟩, outagePrice_eq dep c u hu]
+    exact mul_le_mul_right (outageProbability_le dep u hu pairs _) _
+  · exact zero_le
 
 theorem arrivalFloor_le_floor (hu : 0 ≤ u) (hu' : u < 1) :
     Arrival.arrivalFloor dep la c u ≤ floor dep la c u L :=
@@ -520,4 +608,5 @@ theorem floor_le_leastExpectedCost {τ : CodedSolution H R M}
     floor dep la c u L ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c :=
   max_le hτ.nonGaugeFloor_le_leastExpectedCost (rootLimit_le_leastExpectedCost dep la c u L hτ)
 
+end Comparison
 end Unisono.Solutions.Tight.Bellman

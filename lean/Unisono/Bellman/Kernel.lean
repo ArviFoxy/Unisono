@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Spec.TraceObjectives
-public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
+public import Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 /-! Prices for removing clipping from the finite Bellman comparison.
 The scale z is in seconds squared and only enters the analysis. -/
@@ -96,5 +96,53 @@ def receiverRate (rate lead : K) (block : Nat) (tilt : K → K) : K :=
     let t := sMul (sExp maxClockLogRateK) (sAdd lead (sDiv (AlgScalar.ofNat j) rate))
     sAdd acc (callbackMissLower t (tilt t))) s0
   sMul blocks misses
+
+/-- Six independent marks must lie within one standard deviation.
+Use an upper bound on each one-sided tail before taking the product. -/
+def centralMarkMass (pi : K) (pairs : Nat) : K :=
+  sMax s0 (sSub s1 (sMul (sAdd s1 s1) (centralCdfUpper pi (sNeg s1) pairs)))
+
+/-- Reference duration for the latency charge and for observing the
+outage jump. This is the first component at zero network score and a
+regime mark of minus one standard deviation. -/
+def outageSpan : K := logNormK (sLog prior.outage.first) prior.outage.logSd (sNeg s1)
+
+def outageExposure (net : K) : K :=
+  let pause := prior.linkLoad
+  let outage := prior.outageLoad
+  let a := sAdd (sAdd (sAdd pause.intercept (sMul pause.slope net)) pause.sd) s1
+  let b := sSub (sSub (sAdd outage.intercept (sMul outage.slope net)) outage.sd) s1
+  let load := sMul prior.linkLoadCap (sDiv (sExp b) (sAdd (sAdd s1 (sExp a)) (sExp b)))
+  let w := sigmoidK (sSub (sSub prior.mixtureCenter (sMul prior.stormMixSensitivity net))
+    prior.mixtureWidth)
+  let d := prior.outage
+  let upper := logNormK (sAdd (sMax (sLog d.first) (sLog d.second)) (sMul d.slope net))
+    d.logSd s1
+  sMul (sDiv (sMul w load) upper) outageSpan
+
+def outageSlots (u : K) : Nat :=
+  Unisono.Solutions.Adaptive.UnifiedAlgKernel.ceilSlots (sDiv s1 (sSub s1 u)) + 1
+
+/-- Rate of the guaranteed charge for a blocked remote output window.
+The two branches charge missed samples and latency respectively. -/
+def outagePrice (rate u missed latency : K) : K :=
+  let two := sAdd s1 s1
+  let bad := sDiv missed (sMul two (sAdd two (sDiv s1 (sSub s1 u))))
+  let slow := sDiv (sMul (sMul latency outageSpan) (sExp (sNeg maxClockLogRateK))) rate
+  sDiv (sMul (sMul (sMin bad slow) rate) (sExp (sNeg maxClockLogRateK)))
+    (AlgScalar.ofNat (outageSlots u))
+
+/-- Probability contribution of a long jump and no switch over the
+same interval. The remaining integral is over the pair network score. -/
+def outageProbability (rate u mass net : K) : K :=
+  let slow := sExp maxClockLogRateK
+  let lookback := sAdd outageSpan (sDiv slow rate)
+  let block := sAdd lookback (sDiv (sMul slow (AlgScalar.ofNat (outageSlots u))) rate)
+  let hazard := outageExposure net
+  let duration := outageMean1K net (sNeg s1)
+  let tail := sDiv (sAdd block outageSpan) duration
+  let switches := sMul (swRateLinkK s1) outageSpan
+  let marks := square (sMul (square mass) mass)
+  sMul (sMul marks (sExp (sNeg switches))) (sMul hazard (sExp (sSub (sNeg hazard) tail)))
 
 end Unisono.Solutions.Tight.Bellman

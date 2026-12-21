@@ -213,8 +213,10 @@ outages. For stalls and timestamp bias, two independent event streams
 split the intensity equally and use the same sampled duration mean.
 The long-run release allowance covers the first five rows, callback
 spill and background losses. A burst loss requires an active medium or
-channel storm and is covered by that charge. The full clock-shift and
-service comparisons still use the historical population.
+channel storm and is covered by that charge. The [remote outage comparison](theorems.md#blocked-remote-windows)
+uses the same load cap and duration laws as the queue proof. Its window
+length comes from `outage.first` and `outage.logSd`. The full clock-shift
+and service comparisons still use the historical population.
 
 ## Historical audit at `8e3ed40`
 
