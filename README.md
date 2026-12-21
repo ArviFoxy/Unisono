@@ -96,6 +96,7 @@ replace individual assumptions with physical quantile ranges. Supply a
 complete file. With `--limits-only` the evaluator shows the target and
 callback fourth moments, [device report moments](docs/theorems.md#device-reports),
 the [effect of host pauses on timestamps](docs/theorems.md#timestamp-error-from-host-pauses),
+the [outlier majority probability bound](docs/theorems.md#outliers-in-a-median-window),
 the [persistent bias envelope](docs/theorems.md#persistent-timestamp-bias), host
 and link regime counts, the five queues' work and episode rates, and
 the [packet risk at release](docs/theorems.md#packet-risk-at-release).

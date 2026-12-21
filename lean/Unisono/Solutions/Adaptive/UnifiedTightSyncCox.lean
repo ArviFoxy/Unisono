@@ -41,26 +41,13 @@ open scoped ENNReal NNReal
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Spec.Processes (Cells cellsLaw pauseLaw pausedPath pausedPath_zero pausedPath_monotone measurable_pausedPath hasLaw_pausedPath_sub pairOf)
-open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp indepFun_hyper_of_disjoint lintegral_unified_fst sigmoid_le_exp gaussianReal_Ioi_le_komatsuTail komatsuTail)
+open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp indepFun_hyper_of_disjoint lintegral_unified_fst sigmoid_le_exp_pow gaussianReal_Ioi_le_komatsuTail komatsuTail)
 
 variable {H : Type} {R : ℕ}
 
 /-! ## Section 1: Truncated Macro Bounds, Volatility `exp(vol)` Integrals & `hrtt0` Bound -/
 
 section TruncatedMacroAndVolHelpers
-
-/-- Elementary fractional-power sigmoid bound: for any `α ∈ [0, 1]` and `x : ℝ`,
-`sigmoid x ≤ exp (α * x)`. -/
-theorem sigmoid_le_exp_pow {α : ℝ} (h0 : 0 ≤ α) (h1 : α ≤ 1) (x : ℝ) :
-    sigmoid x ≤ Real.exp (α * x) := by
-  by_cases hx : 0 ≤ x
-  · have hle1 : sigmoid x ≤ 1 := (sigmoid_lt_one x).le
-    have hge1 : 1 ≤ Real.exp (α * x) := Real.one_le_exp (mul_nonneg h0 hx)
-    exact hle1.trans hge1
-  · push Not at hx
-    have hle_exp : sigmoid x ≤ Real.exp x := sigmoid_le_exp x
-    have hmul : x ≤ α * x := by nlinarith
-    exact hle_exp.trans (Real.exp_le_exp.mpr hmul)
 
 /-- Elementary Taylor bound `exp (-u) ≤ 6 / u^3` for all `u > 0`. -/
 theorem exp_neg_le_six_div_cube {u : ℝ} (hu : 0 < u) :

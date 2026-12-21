@@ -137,6 +137,39 @@ The evaluator prints the squared envelope in ms² and its square root in ms.
 These are bounds on one timestamp error term. The full controller comparison
 still uses the historical population.
 
+### Outliers in a median window
+
+An outlier majority needs at least `q = h + 1` corrupted reports among
+`L = 2h + 1`, where `h = devWinHalf`. The uniform draws that trigger
+outliers are independent. Their thresholds are correlated through the
+host OS score, the regime marks and a continuous Gaussian process.
+Let `c = outlierCap`, `a = outlier.intercept + |outlierMod|` and
+`v = outlier.slope² + outlier.sd²`.
+
+For any order `1 ≤ m ≤ q` and tilt `0 ≤ η ≤ 1`, the
+[factorial moment argument](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevL2.lean)
+gives the following bound.
+
+```text
+P(at least q outliers) ≤ choose(L,m) / choose(q,m)
+                         × cᵐ exp(a m η + v (m η)² / 2)
+```
+
+The proof uses `sigmoid(x) ≤ exp(η x)` and bounds the modulation by its
+range. Jensen's inequality handles repeated marks across the window.
+Counting subsets of size `m` gives the binomial ratio. The size of a
+timestamp jump does not enter the probability of triggering it.
+
+For each order the exponent is minimized at `η = clamp(−a/(m v), 0, 1)`.
+The [evaluator kernel](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
+accumulates consecutive binomial ratios in log space and keeps the
+smallest bound, including one at order zero. `outlierMajority_isLeast`
+proves the minimum over this family. The true majority probability can
+be lower. The estimate applies to [playback](../lean/Unisono/Solutions/Adaptive/UnifiedTightOutDevL2.lean)
+once the window is full. For [capture](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevClosedLoop.lean)
+the union bound covers up to `2D + 1` candidate windows with search
+radius `D`, capped at one. Startup blocks retain their separate allowance.
+
 ### Persistent timestamp bias
 
 At a host switch each device redraws a load, a duration mean and a signed

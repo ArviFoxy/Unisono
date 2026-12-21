@@ -59,6 +59,19 @@ theorem sigmoid_le_exp (x : ℝ) : sigmoid x ≤ Real.exp x := by
     rw [← Real.exp_add, add_neg_cancel, Real.exp_zero]
   nlinarith
 
+/-- Elementary fractional-power sigmoid bound: for any `α ∈ [0, 1]` and `x : ℝ`,
+`sigmoid x ≤ exp (α * x)`. -/
+theorem sigmoid_le_exp_pow {α : ℝ} (h0 : 0 ≤ α) (h1 : α ≤ 1) (x : ℝ) :
+    sigmoid x ≤ Real.exp (α * x) := by
+  by_cases hx : 0 ≤ x
+  · have hle1 : sigmoid x ≤ 1 := (sigmoid_lt_one x).le
+    have hge1 : 1 ≤ Real.exp (α * x) := Real.one_le_exp (mul_nonneg h0 hx)
+    exact hle1.trans hge1
+  · push Not at hx
+    have hle_exp : sigmoid x ≤ Real.exp x := sigmoid_le_exp x
+    have hmul : x ≤ α * x := by nlinarith
+    exact hle_exp.trans (Real.exp_le_exp.mpr hmul)
+
 theorem sigmoid_mul_tanh_le_one (x y : ℝ) : sigmoid x * Real.tanh y ≤ 1 := by
   have hs0 : 0 ≤ sigmoid x := (sigmoid_pos x).le
   have hs1 : sigmoid x ≤ 1 := (sigmoid_lt_one x).le

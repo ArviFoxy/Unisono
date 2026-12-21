@@ -486,6 +486,42 @@ def pauseWindow (spans : K × K × K) : K :=
   let added := sMul (sMul twice work) avg
   sMul (sMul device count) (sAdd (sAdd (sMul (squared b) peak) tail) added)
 
+/-- Worst modulation at a report. The modulation coefficient can have
+either sign. The host and independent device scores have unit variance. -/
+def outlierIntercept : K := sAdd prior.outlier.intercept (AlgScalar.abs prior.outlierMod)
+
+def outlierVariance : K := sAdd (squared prior.outlier.slope) (squared prior.outlier.sd)
+
+/-- For a positive factorial order m, minimize the Gaussian exponential
+bound on sigmoid(x) ≤ exp(η x) over 0 ≤ η ≤ 1. -/
+def outlierTilt (m : Nat) : K :=
+  sMin s1 (sMax s0 (sDiv (sNeg outlierIntercept) (sMul (AlgScalar.ofNat m) outlierVariance)))
+
+def outlierLogMoment (m : Nat) (η : K) : K :=
+  let n := AlgScalar.ofNat m
+  let t := sMul n η
+  sAdd (sMul n (sLog prior.outlierCap))
+    (sAdd (sMul outlierIntercept t) (sDiv (sMul outlierVariance (squared t)) (sQ 2 1)))
+
+/-- Prefix minimum for a majority among 2h+1 reports. The first entry
+tracks log(choose(2h+1,m) / choose(h+1,m)) using consecutive ratios.
+Order zero contributes the probability cap one. Keep the earliest order
+on ties. Call through `outlierMajority` so that m ≤ h+1. -/
+def outlierScan (h : Nat) : Nat → K × K × Nat
+  | 0 => (s0, s0, 0)
+  | m + 1 =>
+    let (r, best, order) : K × K × Nat := outlierScan h m
+    let next := sAdd r (sLog (sDiv (AlgScalar.ofNat (2*h+1-m)) (AlgScalar.ofNat (h+1-m))))
+    let score := sAdd next (outlierLogMoment (m+1) (outlierTilt (m+1)))
+    (next, sMin best score, if AlgScalar.lt score best then m+1 else order)
+
+/-- Probability cap for one median window. -/
+def outlierMajority (h : Nat) : K := sExp (outlierScan h (h+1)).2.1
+
+/-- Union over the candidate capture reference blocks within radius D. -/
+def captureOutlierRisk (h D : Nat) : K :=
+  sMin s1 (sMul (AlgScalar.ofNat (2*D+1)) (outlierMajority h))
+
 /-- Tilt the normal density to integrate the retry power. With zero retries
 or a very narrow distribution use the exponential moment alone. -/
 def retryDensity (pi variance : K) (n : Nat) : K :=

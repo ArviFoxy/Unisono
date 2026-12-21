@@ -26,9 +26,9 @@ The sender reference and device estimates control individual sync, latency, trac
    - Deterministic hardware-DMA timestamp containment `cap_t0_mem_safeCapReport_Icc`,
      `capRead_mem_clamp_Icc`, and `out_t0_mem_safeOutReport_Icc` (zero `hostPaused`/`cbJitter`
      clipping on every kept capture block and every non-xrun playback block),
-   - `unified_devOut_count_ge_prob_le`: `m`-th factorial moment via `Finset.powersetCard` + Jensen
-     on `Real.exp` + `lintegral_unified_regimeExp_eq`, valid unconditionally across arbitrary regime
-     switches.
+   - `TimestampOutliers` bounds a majority of corrupted reports at clock-selected times
+     across arbitrary switches. `outlierMajority_isLeast` compares the whole family of
+     factorial bounds, including the probability cap one.
 3. **Sibling module `UnifiedTightDevMoments`:**
    - Builds Sections 3–4 (`lintegral_pow6_gaussianReal_eq`, `gpErr` `L^6` window max, `devBiasStep`,
      `pBias * backlog (hostPaused)`, and closed-loop `longRun` `L²` bounds for `outDev` and
@@ -47,7 +47,7 @@ open Unisono.Spec.Streaming
 open Unisono.Spec.Processes
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_dynCoord indepFun_unified_dynCoord fp_measurable_hostRegime unitUniform_Iio_le_fp)
+open Unisono.Solutions.Adaptive.Unified (unifiedWorld_out_sub_bounds unifiedWorld_capture_sub_bounds lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp hasLaw_dynCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_dynCoord indepFun_unified_dynCoord fp_measurable_hostRegime unitUniform_Iio_le_fp sigmoid_le_exp_pow)
 
 variable {H : Type} {R : ℕ}
 
@@ -1361,56 +1361,152 @@ theorem out_t0_mem_safeOutReport_Icc (dep : Deployment H R) (p : UnifiedSpace H 
   rw [hsp_eq, hhi_eq]
   nlinarith [dep.speakerLead_pos r, hk.devClampTol_pos]
 
+end SafeDevClampsAndOutlierBounds
+
+section TimestampOutliers
+
+open scoped Classical
+set_option linter.concreteInstances false
+variable [law : WorldPrior ℝ]
+
 /-- Device outlier indicator predicate for device `x` on block `b'` at true DMA time `t0 b'`. -/
 def devOutEvent (dep : Deployment H R) (x : Option (Fin R)) (b' : ℕ) (t0 : Time)
     (p : UnifiedSpace H R) : Prop :=
   let h := PathSample.devHost dep x
   let m := PathSample.hostRegime (extractHyper p.1) h t0
   p.2 (.devOutU x b')
-    < (1 / 2) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper p.1) h
-      + (3 / 10) * (extractHyper p.1) (.devRegimeParam x 4 m))
-      + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper p.1) x 2 t0))
+    < law.outlierCap * sigmoid ((law.outlier.intercept + law.outlier.slope * PathSample.xiOs (extractHyper p.1) h
+      + law.outlier.sd * (extractHyper p.1) (.devRegimeParam x DeviceDraw.outlierProbability m))
+      + law.outlierMod * Real.tanh (PathSample.devGP (extractHyper p.1) x DeviceGP.outlier t0))
 
-/-- Closed-form `m`-th factorial moment tail cap on the number of device timestamp outliers among
-`L` blocks (`P(bad ≥ q) ≤ (L.choose m / q.choose m) * (1/2)^m * exp(-9*m/2 + m²/8)`). -/
-def fpDevOutCountTail (L q m : ℕ) : ℝ :=
+/-- The predicate used to count corrupted reports is exactly the scalar
+threshold evaluated by the simulator at the selected regime and time. -/
+theorem devOutEvent_kernel (dep : Deployment H R) (x : Option (Fin R)) (b : ℕ) (t : Time)
+    (p : UnifiedSpace H R) :
+    let h := PathSample.devHost dep x
+    let m := PathSample.hostRegime (extractHyper p.1) h t
+    devOutEvent dep x b t p ↔ p.2 (.devOutU x b) <
+      devOutProbK (PathSample.xiOs (extractHyper p.1) h)
+        (p.1 (.devRegimeParam x DeviceDraw.outlierProbability m))
+        (PathSample.devGP (extractHyper p.1) x DeviceGP.outlier t) := by
+  intro h m
+  unfold devOutProbK
+  rw [sigmoidK_eq]
+  rfl
+
+theorem measurableSet_devOutEvent (dep : Deployment H R) (x : Option (Fin R)) (b' : ℕ)
+    {τ : UnifiedSpace H R → Time} (hτ : Measurable τ) :
+    MeasurableSet {p : UnifiedSpace H R | devOutEvent dep x b' (τ p) p} := by
+  unfold devOutEvent
+  set h := PathSample.devHost dep x
+  have hM := fp_measurable_hostRegime h hτ
+  have hMark : Measurable fun p : UnifiedSpace H R =>
+      (extractHyper p.1) (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ p))) :=
+    measurable_hyperRegimeEval (Z := fun k θ => θ (.devRegimeParam x DeviceDraw.outlierProbability k))
+      (fun k => measurable_pi_apply (HyperCoord.devRegimeParam x DeviceDraw.outlierProbability k : HyperCoord H R)) hM
+  have hGP : Measurable fun p : UnifiedSpace H R =>
+      PathSample.devGP (extractHyper p.1) x DeviceGP.outlier (τ p) := by
+    unfold PathSample.devGP PathSample.logNorm extractHyper extractHyperCoord; dsimp only
+    have hdiv : Measurable fun p : UnifiedSpace H R =>
+        τ p / Real.exp (Real.log law.deviceModulationTime.median + law.deviceModulationTime.logSd * p.1 (.devModTimeG x DeviceGP.outlier)) :=
+      hτ.div (by fun_prop)
+    exact (measurable_stationaryPath_uncurry 1 1).comp
+      (((measurable_pi_apply (HyperCoord.devModGP x DeviceGP.outlier : HyperCoord H R)).comp measurable_fst).prodMk hdiv)
+  have hxi : Measurable fun p : UnifiedSpace H R => PathSample.xiOs (extractHyper p.1) h := by
+    unfold PathSample.xiOs extractHyper extractHyperCoord; dsimp only; fun_prop
+  have hrhs : Measurable fun p : UnifiedSpace H R =>
+      law.outlierCap * sigmoid ((law.outlier.intercept + law.outlier.slope * PathSample.xiOs (extractHyper p.1) h
+        + law.outlier.sd * (extractHyper p.1) (.devRegimeParam x DeviceDraw.outlierProbability
+          (PathSample.hostRegime (extractHyper p.1) h (τ p))))
+        + law.outlierMod * Real.tanh (PathSample.devGP (extractHyper p.1) x DeviceGP.outlier (τ p))) := by
+    have hsig_m : Measurable sigmoid := by unfold sigmoid; fun_prop
+    have htanh_m : Measurable Real.tanh := by
+      have : Real.tanh = fun z => Real.sinh z / Real.cosh z := funext Real.tanh_eq_sinh_div_cosh
+      rw [this]; exact Real.continuous_sinh.measurable.div Real.continuous_cosh.measurable
+    exact measurable_const.mul (hsig_m.comp
+      (((measurable_const.add (measurable_const.mul hxi)).add
+        (measurable_const.mul hMark)).add (measurable_const.mul (htanh_m.comp hGP))))
+  exact measurableSet_lt ((measurable_pi_apply (DynCoord.devOutU x b' : DynCoord H R)).comp measurable_snd) hrhs
+
+theorem measurableSet_devOut_count (dep : Deployment H R) (x : Option (Fin R))
+    (A : Finset ℕ) (q : ℕ) {τ : ℕ → UnifiedSpace H R → Time}
+    (hτ_m : ∀ b' ∈ A, Measurable (τ b')) :
+    MeasurableSet {p : UnifiedSpace H R |
+      q ≤ (A.filter fun b' => devOutEvent dep x b' (τ b' p) p).card} := by
+  have hcnt_m : Measurable fun p : UnifiedSpace H R =>
+      (A.filter fun b' => devOutEvent dep x b' (τ b' p) p).card := by
+    have hrew : (fun p : UnifiedSpace H R =>
+          (A.filter fun b' => devOutEvent dep x b' (τ b' p) p).card)
+        = fun p => ∑ b' ∈ A, ({p' : UnifiedSpace H R | devOutEvent dep x b' (τ b' p') p'}).indicator
+            (fun _ => (1 : ℕ)) p := funext fun p => by
+      rw [Finset.card_filter]
+      refine Finset.sum_congr rfl fun b' _ => ?_
+      by_cases h : devOutEvent dep x b' (τ b' p) p <;> simp [h]
+    rw [hrew]
+    exact Finset.measurable_sum A fun b' hb' =>
+      measurable_const.indicator (measurableSet_devOutEvent dep x b' (hτ_m b' hb'))
+  exact measurableSet_le measurable_const hcnt_m
+
+/-- Gaussian moment from the common OS score and the independent regime mark. -/
+theorem outlierLogMoment_real (m : ℕ) (η : ℝ) :
+    outlierLogMoment m η = (m : ℝ) * Real.log law.outlierCap
+      + (outlierIntercept * (m * η) + outlierVariance * (m * η)^2 / 2) := by
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  unfold outlierLogMoment
+  rw [two, sq]
+  rfl
+
+/-- The order-m factorial estimate before minimizing over orders. -/
+def fpDevOutCountTail (L q m : ℕ) (η : ℝ) : ℝ :=
   if m = 0 ∨ q < m then 1
-  else ((L.choose m : ℝ) / (q.choose m : ℝ))
-    * (1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ) + (m : ℝ) ^ 2 / 8)
+  else ((L.choose m : ℝ) / (q.choose m : ℝ)) * Real.exp (outlierLogMoment m η)
 
-theorem fpDevOutCountTail_nonneg (L q m : ℕ) : 0 ≤ fpDevOutCountTail L q m := by
-  unfold fpDevOutCountTail; split_ifs <;> positivity
+variable [support : TimingSupport law]
 
-omit [DecidableEq H] in
-/-- **Joint `m`-subset outlier probability bound across arbitrary regime switches:**
-for ANY `m ≥ 1`, ANY `m`-element set `S : Finset ℕ`, and ANY measurable random times `τ : ℕ → UnifiedSpace H R → Time`
-independent of `{devOutU x b' : b' ∈ S}` and `devRegimeParam x 4 _`:
-`P(∀ b' ∈ S, devOutEvent dep x b' (τ b' p) p) ≤ ofReal ((1/2)^m * exp(-9*m/2 + m²/8))`! -/
+private theorem outlierCap_pos : 0 < law.outlierCap :=
+  (support.fractions _ (by simp [WorldPrior.fractions])).1
+
+private theorem outlier_exp (m : ℕ) (η : ℝ) :
+    Real.exp (outlierLogMoment m η) =
+      law.outlierCap ^ m * Real.exp (η * outlierIntercept * (m : ℝ) +
+        ((η * law.outlier.slope * m)^2 / 2 + (η * law.outlier.sd * m)^2 / 2)) := by
+  rw [outlierLogMoment_real, Real.exp_add, Real.exp_natCast_mul, Real.exp_log outlierCap_pos]
+  change _ * Real.exp (_ + (law.outlier.slope * law.outlier.slope + law.outlier.sd * law.outlier.sd) * _ / 2) = _
+  congr 2
+  ring
+
+/-- Common host stress and arbitrary switches are allowed. Only the
+uniform event draws and outlier probability marks must be independent
+of the report times. -/
 theorem unified_devOut_subset_prob_le (dep : Deployment H R) (x : Option (Fin R))
-    {S : Finset ℕ} (hSm : 0 < S.card)
+    {η : ℝ} (hη : η ∈ Set.Icc (0 : ℝ) 1) {S : Finset ℕ} (hSm : 0 < S.card)
     {τ : ℕ → UnifiedSpace H R → Time}
     (hτ_m : ∀ b' ∈ S, Measurable (τ b'))
     (hτ_noU : ∀ b' ∈ S, ∀ c ∈ S, ∀ θ ω₁ ω₂,
       (∀ d ≠ .devOutU x c, ω₁ d = ω₂ d) → τ b' (θ, ω₁) = τ b' (θ, ω₂))
-    (hτ_noG4 : ∀ b' ∈ S, ∀ r : ℤ, ∀ θ₁ θ₂ ω,
-      (∀ c ≠ .devRegimeParam x 4 r, θ₁ c = θ₂ c) → τ b' (θ₁, ω) = τ b' (θ₂, ω)) :
+    (hτ_noMark : ∀ b' ∈ S, ∀ r : ℤ, ∀ θ₁ θ₂ ω,
+      (∀ c ≠ .devRegimeParam x DeviceDraw.outlierProbability r, θ₁ c = θ₂ c) → τ b' (θ₁, ω) = τ b' (θ₂, ω)) :
     unifiedMeasure {p : UnifiedSpace H R | ∀ b' ∈ S, devOutEvent dep x b' (τ b' p) p}
-      ≤ ENNReal.ofReal ((1 / 2 : ℝ) ^ S.card
-          * Real.exp (-(9 / 2 : ℝ) * (S.card : ℝ) + (S.card : ℝ) ^ 2 / 8)) := by
+      ≤ ENNReal.ofReal (Real.exp (outlierLogMoment S.card η)) := by
+  rw [outlier_exp]
+  have hc := outlierCap_pos
+  let offset : ℝ := η * outlierIntercept
+  let b : ℝ := η * law.outlier.slope
+  let s : ℝ := η * law.outlier.sd
   set h := PathSample.devHost dep x
   set m := S.card
   let P_b : ℕ → UnifiedSpace H R → ℝ := fun b' p =>
-    (1 / 2) * Real.exp (-9 / 2 + (2 / 5) * p.1 (.xiHostOs h)
-      + (3 / 10) * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
+    law.outlierCap * Real.exp (offset + b * p.1 (.xiHostOs h)
+      + s * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
   have hP_m : ∀ b' ∈ S, Measurable (P_b b') := fun b' hb' => by
     dsimp only [P_b]
     have hM := fp_measurable_hostRegime h (hτ_m b' hb')
-    have hG4 := measurable_hyperRegimeEval (Z := fun k θ => θ (.devRegimeParam x 4 k))
-      (fun k => measurable_pi_apply (HyperCoord.devRegimeParam x 4 k : HyperCoord H R)) hM
+    have hMark := measurable_hyperRegimeEval (Z := fun k θ => θ (.devRegimeParam x DeviceDraw.outlierProbability k))
+      (fun k => measurable_pi_apply (HyperCoord.devRegimeParam x DeviceDraw.outlierProbability k : HyperCoord H R)) hM
     exact measurable_const.mul (Real.measurable_exp.comp
       ((measurable_const.add (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)).comp measurable_fst))).add
-        (measurable_const.mul hG4)))
+        (measurable_const.mul hMark)))
   have hP_nn : ∀ b' p, 0 ≤ P_b b' p := fun b' p => by dsimp only [P_b]; positivity
   -- Step 1: Bound `devOutEvent` by `p.2 (.devOutU x b') < P_b b' p`
   have hsub : {p : UnifiedSpace H R | ∀ b' ∈ S, devOutEvent dep x b' (τ b' p) p}
@@ -1419,27 +1515,20 @@ theorem unified_devOut_subset_prob_le (dep : Deployment H R) (x : Option (Fin R)
     unfold devOutEvent at h1
     refine lt_of_lt_of_le h1 ?_
     dsimp only [P_b]
-    refine mul_le_mul_of_nonneg_left ?_ (by norm_num)
-    set y : ℝ := (-5 + (2 / 5) * PathSample.xiOs (extractHyper p.1) h
-      + (3 / 10) * (extractHyper p.1) (.devRegimeParam x 4
-          (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
-      + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper p.1) x 2 (τ b' p))
-    have hsig : sigmoid y ≤ Real.exp y := by
-      unfold sigmoid
-      rw [inv_le_iff_one_le_mul₀ (by positivity)]
-      have hmul : Real.exp y * Real.exp (-y) = 1 := by rw [← Real.exp_add]; simp
-      nlinarith [Real.exp_pos y]
-    have htanh : Real.tanh (PathSample.devGP (extractHyper p.1) x 2 (τ b' p)) ≤ 1 := by
-      have := Real.tanh_lt_one (PathSample.devGP (extractHyper p.1) x 2 (τ b' p))
-      linarith
-    have hy_le : y ≤ -9 / 2 + (2 / 5) * p.1 (.xiHostOs h)
-        + (3 / 10) * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))) := by
-      have hxi : PathSample.xiOs (extractHyper p.1) h = p.1 (.xiHostOs h) := rfl
-      have hgp : (extractHyper p.1) (.devRegimeParam x 4
-            (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))
-          = p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))) := rfl
-      dsimp only [y]; rw [hxi, hgp]; linarith
-    exact hsig.trans (Real.exp_le_exp.mpr hy_le)
+    refine mul_le_mul_of_nonneg_left ?_ hc.le
+    refine (sigmoid_le_exp_pow hη.1 hη.2 _).trans (Real.exp_le_exp.mpr ?_)
+    let g := PathSample.devGP (extractHyper p.1) x DeviceGP.outlier (τ b' p)
+    have hmod : law.outlierMod * Real.tanh g ≤ |law.outlierMod| :=
+      (le_abs_self _).trans (by
+        rw [abs_mul]
+        exact mul_le_of_le_one_right (abs_nonneg _) (Streaming.abs_tanh_lt_one _).le)
+    let z : ℝ := p.1 (.xiHostOs h)
+    let v : ℝ := p.1 (.devRegimeParam x DeviceDraw.outlierProbability
+      (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))
+    change η * (law.outlier.intercept + law.outlier.slope * z + law.outlier.sd * v
+      + law.outlierMod * Real.tanh g) ≤
+        η * (law.outlier.intercept + |law.outlierMod|) + η * law.outlier.slope * z + η * law.outlier.sd * v
+    linarith only [mul_le_mul_of_nonneg_left hmod hη.1]
   -- Step 2: Weighted stripping of each independent `Uniform[0, 1]` coordinate `devOutU x b'`
   have hunit_Iio : ∀ a : ℝ, unitUniform (Set.Iio a) ≤ ENNReal.ofReal a := unitUniform_Iio_le_fp
   have hstrip : ∀ T : Finset ℕ, T ⊆ S →
@@ -1567,89 +1656,89 @@ theorem unified_devOut_subset_prob_le (dep : Deployment H R) (x : Option (Fin R)
           (hP_m b' hb')
     rw [lintegral_indicator_const hevS_m, one_mul] at h1
     simpa only [one_mul] using h1
-  -- Step 3: Apply Jensen's inequality on `Real.exp` to `∏ b' ∈ S, P_b b' p`, then integrate each `b' ∈ S`!
+  -- Jensen avoids treating repeated marks in the same regime as independent.
   have hm_pos : (0 : ℝ) < (m : ℝ) := Nat.cast_pos.mpr hSm
   have hprod_le_avg : ∀ p : UnifiedSpace H R,
       ∏ b' ∈ S, P_b b' p
-        ≤ (1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ))
-          * ((1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-              * Real.exp ((3 * (m : ℝ) / 10)
-                  * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) := by
+        ≤ law.outlierCap ^ m * Real.exp (offset * (m : ℝ))
+          * ((1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+              * Real.exp ((s * (m : ℝ))
+                  * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) := by
     intro p
     have hprod_eq : ∏ b' ∈ S, P_b b' p
-        = (1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ))
-          * Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-          * Real.exp (∑ b' ∈ S, (1 / (m : ℝ)) * ((3 * (m : ℝ) / 10)
-              * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) := by
+        = law.outlierCap ^ m * Real.exp (offset * (m : ℝ))
+          * Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+          * Real.exp (∑ b' ∈ S, (1 / (m : ℝ)) * ((s * (m : ℝ))
+              * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) := by
       dsimp only [P_b]
       rw [Finset.prod_mul_distrib, Finset.prod_const, ← Real.exp_sum]
-      have hsum_arg : ∑ b' ∈ S, (-9 / 2 + (2 / 5) * p.1 (.xiHostOs h)
-              + (3 / 10) * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
-          = -(9 / 2 : ℝ) * (m : ℝ) + (2 * (m : ℝ) / 5) * p.1 (.xiHostOs h)
-            + ∑ b' ∈ S, (1 / (m : ℝ)) * ((3 * (m : ℝ) / 10)
-                * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))) := by
+      have hsum_arg : ∑ b' ∈ S, (offset + b * p.1 (.xiHostOs h)
+              + s * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
+          = offset * (m : ℝ) + (b * (m : ℝ)) * p.1 (.xiHostOs h)
+            + ∑ b' ∈ S, (1 / (m : ℝ)) * ((s * (m : ℝ))
+                * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))) := by
         rw [Finset.sum_add_distrib, Finset.sum_add_distrib, Finset.sum_const, Finset.sum_const,
           nsmul_eq_mul, nsmul_eq_mul]
-        have hinner : ∑ b' ∈ S, (1 / (m : ℝ)) * ((3 * (m : ℝ) / 10)
-                * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
-            = ∑ b' ∈ S, (3 / 10 : ℝ)
-                * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))) :=
+        have hinner : ∑ b' ∈ S, (1 / (m : ℝ)) * ((s * (m : ℝ))
+                * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
+            = ∑ b' ∈ S, s
+                * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))) :=
           Finset.sum_congr rfl fun _ _ => by field_simp [hm_pos.ne']
         rw [hinner]; ring
       rw [hsum_arg, Real.exp_add, Real.exp_add]; ring
-    have hjensen : Real.exp (∑ b' ∈ S, (1 / (m : ℝ)) * ((3 * (m : ℝ) / 10)
-            * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
-        ≤ ∑ b' ∈ S, (1 / (m : ℝ)) * Real.exp ((3 * (m : ℝ) / 10)
-            * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))) := by
+    have hjensen : Real.exp (∑ b' ∈ S, (1 / (m : ℝ)) * ((s * (m : ℝ))
+            * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
+        ≤ ∑ b' ∈ S, (1 / (m : ℝ)) * Real.exp ((s * (m : ℝ))
+            * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))) := by
       have hw_nn : ∀ b' ∈ S, (0 : ℝ) ≤ 1 / (m : ℝ) := fun _ _ => by positivity
       have hw_sum : ∑ _b' ∈ S, (1 / (m : ℝ)) = 1 := by
         rw [Finset.sum_const, nsmul_eq_mul]; exact mul_one_div_cancel hm_pos.ne'
       have hconv := ConvexOn.map_sum_le convexOn_exp
-        (p := fun b' => (3 * (m : ℝ) / 10)
-          * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
+        (p := fun b' => (s * (m : ℝ))
+          * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
         hw_nn hw_sum (fun _ _ => Set.mem_univ _)
       simpa only [smul_eq_mul] using hconv
-    have hjensen' : Real.exp (∑ b' ∈ S, (1 / (m : ℝ)) * ((3 * (m : ℝ) / 10)
-            * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
-        ≤ (1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((3 * (m : ℝ) / 10)
-            * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))) :=
+    have hjensen' : Real.exp (∑ b' ∈ S, (1 / (m : ℝ)) * ((s * (m : ℝ))
+            * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
+        ≤ (1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((s * (m : ℝ))
+            * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))) :=
       hjensen.trans_eq (Finset.mul_sum _ _ _).symm
     rw [hprod_eq]
-    have hmul_sum : Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-          * ((1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((3 * (m : ℝ) / 10)
-              * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
-        = (1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-            * Real.exp ((3 * (m : ℝ) / 10)
-                * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))) := by
+    have hmul_sum : Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+          * ((1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((s * (m : ℝ))
+              * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
+        = (1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+            * Real.exp ((s * (m : ℝ))
+                * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))) := by
       rw [mul_left_comm, Finset.mul_sum]
-    calc _ ≤ (1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ))
-            * Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-            * ((1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((3 * (m : ℝ) / 10)
-                * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) :=
+    calc _ ≤ law.outlierCap ^ m * Real.exp (offset * (m : ℝ))
+            * Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+            * ((1 / (m : ℝ)) * ∑ b' ∈ S, Real.exp ((s * (m : ℝ))
+                * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) :=
           mul_le_mul_of_nonneg_left hjensen' (by positivity)
-      _ = _ := by rw [mul_assoc _ (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))), hmul_sum]
+      _ = _ := by rw [mul_assoc _ (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))), hmul_sum]
   have hterm_int : ∀ b' ∈ S,
       ∫⁻ p : UnifiedSpace H R,
-          ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-            * Real.exp ((3 * (m : ℝ) / 10)
-              * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
+          ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+            * Real.exp ((s * (m : ℝ))
+              * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
           ∂unifiedMeasure
-        = ENNReal.ofReal (Real.exp ((m : ℝ) ^ 2 / 8)) := fun b' hb' => by
+        = ENNReal.ofReal (Real.exp (((b * m) ^ 2 / 2 + (s * m) ^ 2 / 2))) := fun b' hb' => by
     have hsep : ∀ p : UnifiedSpace H R,
-        ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-          * Real.exp ((3 * (m : ℝ) / 10)
-            * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
-        = ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h)))
-          * ENNReal.ofReal (Real.exp ((3 * (m : ℝ) / 10)
-              * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) :=
+        ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+          * Real.exp ((s * (m : ℝ))
+            * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
+        = ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h)))
+          * ENNReal.ofReal (Real.exp ((s * (m : ℝ))
+              * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) :=
       fun p => ENNReal.ofReal_mul (Real.exp_pos _).le
     simp_rw [hsep]
     have hWm : Measurable fun p : UnifiedSpace H R =>
-        ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))) := by fun_prop
+        ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))) := by fun_prop
     have hMm : Measurable fun p : UnifiedSpace H R =>
         PathSample.hostRegime (extractHyper p.1) h (τ b' p) :=
       fp_measurable_hostRegime h (hτ_m b' hb')
-    rw [lintegral_unified_regimeExp_eq (c := fun r => .devRegimeParam x 4 r)
+    rw [lintegral_unified_regimeExp_eq (c := fun r => .devRegimeParam x DeviceDraw.outlierProbability r)
       (fun _ y => y) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
       hWm hMm
       (fun r θ₁ θ₂ ω hne' => by
@@ -1659,74 +1748,70 @@ theorem unified_devOut_subset_prob_le (dep : Deployment H R) (x : Option (Fin R)
           unfold PathSample.hostRegime PathSample.hostSwRate extractHyper extractHyperCoord
           dsimp only
           rw [hne' (.swHostCells h) (by simp), hne' (.swHostRateG h) (by simp),
-            hτ_noG4 b' hb' r θ₁ θ₂ ω hne']
-        exact Prod.ext (by dsimp only; rw [hxi]) hM_eq) (3 * (m : ℝ) / 10)]
+            hτ_noMark b' hb' r θ₁ θ₂ ω hne']
+        exact Prod.ext (by dsimp only; rw [hxi]) hM_eq) (s * (m : ℝ))]
     have hxi_int : ∫⁻ p : UnifiedSpace H R,
-          ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))) ∂unifiedMeasure
-        = ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) ^ 2 / 2)) := by
+          ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))) ∂unifiedMeasure
+        = ENNReal.ofReal (Real.exp ((b * (m : ℝ)) ^ 2 / 2)) := by
       have hm_xi : Measurable fun θ : HyperSpace H R =>
-          ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * θ (.xiHostOs h))) := by fun_prop
+          ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * θ (.xiHostOs h))) := by fun_prop
       rw [lintegral_unified_fst hm_xi]
-      exact lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiHostOs h)) (2 * (m : ℝ) / 5)
+      exact lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiHostOs h)) (b * (m : ℝ))
     rw [hxi_int, ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
-    congr 2; ring
   have hmTerm : ∀ b' ∈ S, Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-        * Real.exp ((3 * (m : ℝ) / 10)
-          * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) :=
+      ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+        * Real.exp ((s * (m : ℝ))
+          * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))) :=
     fun b' hb' => by
       have hM := fp_measurable_hostRegime h (hτ_m b' hb')
-      have hG4 := measurable_hyperRegimeEval (Z := fun k θ => θ (.devRegimeParam x 4 k))
-        (fun k => measurable_pi_apply (HyperCoord.devRegimeParam x 4 k : HyperCoord H R)) hM
+      have hMark := measurable_hyperRegimeEval (Z := fun k θ => θ (.devRegimeParam x DeviceDraw.outlierProbability k))
+        (fun k => measurable_pi_apply (HyperCoord.devRegimeParam x DeviceDraw.outlierProbability k : HyperCoord H R)) hM
       exact ENNReal.measurable_ofReal.comp ((Real.measurable_exp.comp
         (measurable_const.mul ((measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)).comp
-          measurable_fst))).mul (Real.measurable_exp.comp (measurable_const.mul hG4)))
+          measurable_fst))).mul (Real.measurable_exp.comp (measurable_const.mul hMark)))
   calc unifiedMeasure {p : UnifiedSpace H R | ∀ b' ∈ S, devOutEvent dep x b' (τ b' p) p}
       ≤ unifiedMeasure {p : UnifiedSpace H R | ∀ b' ∈ S, p.2 (.devOutU x b') < P_b b' p} :=
           measure_mono hsub
     _ ≤ ∫⁻ p, ENNReal.ofReal (∏ b' ∈ S, P_b b' p) ∂unifiedMeasure := hstep2
-    _ ≤ ∫⁻ p, ENNReal.ofReal ((1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ)) * (1 / (m : ℝ)))
-          * ∑ b' ∈ S, ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-              * Real.exp ((3 * (m : ℝ) / 10)
-                * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
+    _ ≤ ∫⁻ p, ENNReal.ofReal (law.outlierCap ^ m * Real.exp (offset * (m : ℝ)) * (1 / (m : ℝ)))
+          * ∑ b' ∈ S, ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+              * Real.exp ((s * (m : ℝ))
+                * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
           ∂unifiedMeasure := by
           refine lintegral_mono fun p => ?_
           rw [← ENNReal.ofReal_sum_of_nonneg (fun _ _ => by positivity),
             ← ENNReal.ofReal_mul (by positivity)]
           exact ENNReal.ofReal_le_ofReal (by linarith [hprod_le_avg p])
-    _ = ENNReal.ofReal ((1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ)) * (1 / (m : ℝ)))
-          * ∑ b' ∈ S, ∫⁻ p, ENNReal.ofReal (Real.exp ((2 * (m : ℝ) / 5) * p.1 (.xiHostOs h))
-              * Real.exp ((3 * (m : ℝ) / 10)
-                * p.1 (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
+    _ = ENNReal.ofReal (law.outlierCap ^ m * Real.exp (offset * (m : ℝ)) * (1 / (m : ℝ)))
+          * ∑ b' ∈ S, ∫⁻ p, ENNReal.ofReal (Real.exp ((b * (m : ℝ)) * p.1 (.xiHostOs h))
+              * Real.exp ((s * (m : ℝ))
+                * p.1 (.devRegimeParam x DeviceDraw.outlierProbability (PathSample.hostRegime (extractHyper p.1) h (τ b' p)))))
               ∂unifiedMeasure := by
           rw [lintegral_const_mul _ (Finset.measurable_sum S hmTerm),
             lintegral_finset_sum_meas unifiedMeasure S _ hmTerm]
-    _ = ENNReal.ofReal ((1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ) + (m : ℝ) ^ 2 / 8)) := by
+    _ = ENNReal.ofReal (law.outlierCap ^ m * Real.exp (offset * (m : ℝ) + ((b * m) ^ 2 / 2 + (s * m) ^ 2 / 2))) := by
           rw [Finset.sum_congr rfl hterm_int, Finset.sum_const, nsmul_eq_mul,
             ← ENNReal.ofReal_natCast m, ← ENNReal.ofReal_mul (Nat.cast_nonneg m),
             ← ENNReal.ofReal_mul (by positivity)]
           congr 1
-          have hcancel : (1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ)) * (1 / (m : ℝ))
-                * ((m : ℝ) * Real.exp ((m : ℝ) ^ 2 / 8))
-              = (1 / 2 : ℝ) ^ m * (Real.exp (-(9 / 2 : ℝ) * (m : ℝ)) * Real.exp ((m : ℝ) ^ 2 / 8)) := by
+          have hcancel : law.outlierCap ^ m * Real.exp (offset * (m : ℝ)) * (1 / (m : ℝ))
+                * ((m : ℝ) * Real.exp (((b * m) ^ 2 / 2 + (s * m) ^ 2 / 2)))
+              = law.outlierCap ^ m * (Real.exp (offset * (m : ℝ)) * Real.exp (((b * m) ^ 2 / 2 + (s * m) ^ 2 / 2))) := by
             field_simp [hm_pos.ne']
           rw [hcancel, ← Real.exp_add]
 
-omit [DecidableEq H] in
-/-- **`m`-th factorial moment bound on device timestamp outlier counts (`unified_devOut_count_ge_prob_le`):**
-for ANY block set `A : Finset ℕ` (`|A| = L`), ANY threshold `q`, ANY moment order `m`, and ANY
-measurable random times `τ` independent of `{devOutU x b' : b' ∈ A}` and `devRegimeParam x 4 _`:
-`P(q ≤ #{b' ∈ A : devOutEvent dep x b' (τ b' p) p}) ≤ ofReal (fpDevOutCountTail A.card q m)`! -/
+/-- Sum over subsets and divide by the number of witnesses on the bad event. -/
 theorem unified_devOut_count_ge_prob_le (dep : Deployment H R) (x : Option (Fin R))
-    (A : Finset ℕ) (q m : ℕ) {τ : ℕ → UnifiedSpace H R → Time}
+    (A : Finset ℕ) (q m : ℕ) {η : ℝ} (hη : η ∈ Set.Icc (0 : ℝ) 1)
+    {τ : ℕ → UnifiedSpace H R → Time}
     (hτ_m : ∀ b' ∈ A, Measurable (τ b'))
     (hτ_noU : ∀ b' ∈ A, ∀ c ∈ A, ∀ θ ω₁ ω₂,
       (∀ d ≠ .devOutU x c, ω₁ d = ω₂ d) → τ b' (θ, ω₁) = τ b' (θ, ω₂))
-    (hτ_noG4 : ∀ b' ∈ A, ∀ r : ℤ, ∀ θ₁ θ₂ ω,
-      (∀ c ≠ .devRegimeParam x 4 r, θ₁ c = θ₂ c) → τ b' (θ₁, ω) = τ b' (θ₂, ω)) :
+    (hτ_noMark : ∀ b' ∈ A, ∀ r : ℤ, ∀ θ₁ θ₂ ω,
+      (∀ c ≠ .devRegimeParam x DeviceDraw.outlierProbability r, θ₁ c = θ₂ c) → τ b' (θ₁, ω) = τ b' (θ₂, ω)) :
     unifiedMeasure {p : UnifiedSpace H R |
         q ≤ (A.filter fun b' => devOutEvent dep x b' (τ b' p) p).card}
-      ≤ ENNReal.ofReal (fpDevOutCountTail A.card q m) := by
+      ≤ ENNReal.ofReal (fpDevOutCountTail A.card q m η) := by
   unfold fpDevOutCountTail
   by_cases htriv : m = 0 ∨ q < m
   · rw [ite_eq_left htriv, ENNReal.ofReal_one]
@@ -1744,37 +1829,7 @@ theorem unified_devOut_count_ge_prob_le (dep : Deployment H R) (x : Option (Fin 
     let evS : Finset ℕ → Set (UnifiedSpace H R) := fun S =>
       {p | ∀ b' ∈ S, devOutEvent dep x b' (τ b' p) p}
     have hev_one_m : ∀ b' ∈ A, MeasurableSet {p : UnifiedSpace H R | devOutEvent dep x b' (τ b' p) p} := by
-      intro b' hb'
-      unfold devOutEvent
-      set h := PathSample.devHost dep x
-      have hM := fp_measurable_hostRegime h (hτ_m b' hb')
-      have hG4 : Measurable fun p : UnifiedSpace H R =>
-          (extractHyper p.1) (.devRegimeParam x 4 (PathSample.hostRegime (extractHyper p.1) h (τ b' p))) :=
-        measurable_hyperRegimeEval (Z := fun k θ => θ (.devRegimeParam x 4 k))
-          (fun k => measurable_pi_apply (HyperCoord.devRegimeParam x 4 k : HyperCoord H R)) hM
-      have hGP : Measurable fun p : UnifiedSpace H R =>
-          PathSample.devGP (extractHyper p.1) x 2 (τ b' p) := by
-        unfold PathSample.devGP PathSample.logNorm extractHyper extractHyperCoord; dsimp only
-        have hdiv : Measurable fun p : UnifiedSpace H R =>
-            τ b' p / Real.exp (Real.log 120 + (3 / 5) * p.1 (.devModTimeG x 2)) :=
-          (hτ_m b' hb').div (by fun_prop)
-        exact (measurable_stationaryPath_uncurry 1 1).comp
-          (((measurable_pi_apply (HyperCoord.devModGP x 2 : HyperCoord H R)).comp measurable_fst).prodMk hdiv)
-      have hxi : Measurable fun p : UnifiedSpace H R => PathSample.xiOs (extractHyper p.1) h := by
-        unfold PathSample.xiOs extractHyper extractHyperCoord; dsimp only; fun_prop
-      have hrhs : Measurable fun p : UnifiedSpace H R =>
-          (1 / 2 : ℝ) * sigmoid ((-5 + (2 / 5) * PathSample.xiOs (extractHyper p.1) h
-            + (3 / 10) * (extractHyper p.1) (.devRegimeParam x 4
-              (PathSample.hostRegime (extractHyper p.1) h (τ b' p))))
-            + (1 / 2) * Real.tanh (PathSample.devGP (extractHyper p.1) x 2 (τ b' p))) := by
-        have hsig_m : Measurable sigmoid := by unfold sigmoid; fun_prop
-        have htanh_m : Measurable Real.tanh := by
-          have : Real.tanh = fun z => Real.sinh z / Real.cosh z := funext Real.tanh_eq_sinh_div_cosh
-          rw [this]; exact Real.continuous_sinh.measurable.div Real.continuous_cosh.measurable
-        exact measurable_const.mul (hsig_m.comp
-          (((measurable_const.add (measurable_const.mul hxi)).add
-            (measurable_const.mul hG4)).add (measurable_const.mul (htanh_m.comp hGP))))
-      exact measurableSet_lt ((measurable_pi_apply (DynCoord.devOutU x b' : DynCoord H R)).comp measurable_snd) hrhs
+      exact fun b' hb' => measurableSet_devOutEvent dep x b' (hτ_m b' hb')
     have hevS_m : ∀ S ∈ A.powersetCard m, MeasurableSet (evS S) := fun S hS => by
       have hSA : S ⊆ A := (Finset.mem_powersetCard.mp hS).1
       have heq : evS S = ⋂ b' ∈ S, {p : UnifiedSpace H R | devOutEvent dep x b' (τ b' p) p} := by
@@ -1804,20 +1859,7 @@ theorem unified_devOut_count_ge_prob_le (dep : Deployment H R) (x : Option (Fin 
         rw [hsum_eq]
         exact Nat.cast_le.mpr (hch.trans (hcard_eq.symm.le.trans (Finset.card_le_card hsub_ps)))
       · rw [Set.indicator_of_notMem hp]; exact bot_le
-    have hE_m : MeasurableSet E := by
-      have hcnt_m : Measurable fun p : UnifiedSpace H R =>
-          (A.filter fun b' => devOutEvent dep x b' (τ b' p) p).card := by
-        have hrew : (fun p : UnifiedSpace H R =>
-              (A.filter fun b' => devOutEvent dep x b' (τ b' p) p).card)
-            = fun p => ∑ b' ∈ A, ({p' : UnifiedSpace H R | devOutEvent dep x b' (τ b' p') p'}).indicator
-                (fun _ => (1 : ℕ)) p := funext fun p => by
-          rw [Finset.card_filter]
-          refine Finset.sum_congr rfl fun b' _ => ?_
-          by_cases h : devOutEvent dep x b' (τ b' p) p <;> simp [h]
-        rw [hrew]
-        exact Finset.measurable_sum A fun b' hb' =>
-          measurable_const.indicator (hev_one_m b' hb')
-      exact measurableSet_le measurable_const hcnt_m
+    have hE_m : MeasurableSet E := measurableSet_devOut_count dep x A q hτ_m
     have hint_le : (q.choose m : ℝ≥0∞) * unifiedMeasure E
         ≤ ∑ S ∈ A.powersetCard m, unifiedMeasure (evS S) := by
       calc (q.choose m : ℝ≥0∞) * unifiedMeasure E
@@ -1833,31 +1875,28 @@ theorem unified_devOut_count_ge_prob_le (dep : Deployment H R) (x : Option (Fin 
               refine Finset.sum_congr rfl fun S hS => ?_
               rw [lintegral_indicator_const (hevS_m S hS), one_mul]
     have hsum_bd : ∑ S ∈ A.powersetCard m, unifiedMeasure (evS S)
-        ≤ ENNReal.ofReal ((A.card.choose m : ℝ) * (1 / 2 : ℝ) ^ m
-            * Real.exp (-(9 / 2 : ℝ) * (m : ℝ) + (m : ℝ) ^ 2 / 8)) := by
+        ≤ ENNReal.ofReal ((A.card.choose m : ℝ) * Real.exp (outlierLogMoment m η)) := by
       have hterm : ∀ S ∈ A.powersetCard m, unifiedMeasure (evS S)
-          ≤ ENNReal.ofReal ((1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ) + (m : ℝ) ^ 2 / 8)) := by
+          ≤ ENNReal.ofReal (Real.exp (outlierLogMoment m η)) := by
         intro S hS
         obtain ⟨hSA, hSc⟩ := Finset.mem_powersetCard.mp hS
-        have hb := unified_devOut_subset_prob_le dep x (S := S) (by omega)
+        have hb := unified_devOut_subset_prob_le dep x hη (S := S) (by omega)
           (fun b' hb' => hτ_m b' (hSA hb'))
           (fun b' hb' c hc => hτ_noU b' (hSA hb') c (hSA hc))
-          (fun b' hb' => hτ_noG4 b' (hSA hb'))
+          (fun b' hb' => hτ_noMark b' (hSA hb'))
         rwa [hSc] at hb
       calc ∑ S ∈ A.powersetCard m, unifiedMeasure (evS S)
           ≤ ∑ _S ∈ A.powersetCard m,
-              ENNReal.ofReal ((1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ) + (m : ℝ) ^ 2 / 8)) :=
+              ENNReal.ofReal (Real.exp (outlierLogMoment m η)) :=
             Finset.sum_le_sum hterm
         _ = (A.card.choose m : ℝ≥0∞)
-              * ENNReal.ofReal ((1 / 2 : ℝ) ^ m * Real.exp (-(9 / 2 : ℝ) * (m : ℝ) + (m : ℝ) ^ 2 / 8)) := by
+              * ENNReal.ofReal (Real.exp (outlierLogMoment m η)) := by
             rw [Finset.sum_const, Finset.card_powersetCard, nsmul_eq_mul]
-        _ = ENNReal.ofReal ((A.card.choose m : ℝ) * (1 / 2 : ℝ) ^ m
-              * Real.exp (-(9 / 2 : ℝ) * (m : ℝ) + (m : ℝ) ^ 2 / 8)) := by
-            rw [← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (Nat.cast_nonneg _), mul_assoc]
+        _ = ENNReal.ofReal ((A.card.choose m : ℝ) * Real.exp (outlierLogMoment m η)) := by
+            rw [← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (Nat.cast_nonneg _)]
     have hfinal : unifiedMeasure E
         ≤ (q.choose m : ℝ≥0∞)⁻¹
-          * ENNReal.ofReal ((A.card.choose m : ℝ) * (1 / 2 : ℝ) ^ m
-              * Real.exp (-(9 / 2 : ℝ) * (m : ℝ) + (m : ℝ) ^ 2 / 8)) := by
+          * ENNReal.ofReal ((A.card.choose m : ℝ) * Real.exp (outlierLogMoment m η)) := by
       have h1 := mul_le_mul_right (hint_le.trans hsum_bd) (q.choose m : ℝ≥0∞)⁻¹
       rwa [← mul_assoc, ENNReal.inv_mul_cancel hqm_ne0 hqm_top, one_mul] at h1
     refine hfinal.trans_eq ?_
@@ -1865,6 +1904,154 @@ theorem unified_devOut_count_ge_prob_le (dep : Deployment H R) (x : Option (Fin 
       ← ENNReal.ofReal_mul (inv_nonneg.mpr hqm_posR.le)]
     congr 1; ring
 
-end SafeDevClampsAndOutlierBounds
+omit law support in
+private theorem clamp_quadratic {a b x : ℝ} (hb : 0 < b) (hx : x ∈ Set.Icc (0 : ℝ) 1) :
+    let t := min 1 (max 0 (-a / b))
+    a * t + b * t ^ 2 / 2 ≤ a * x + b * x ^ 2 / 2 := by
+  dsimp only
+  rcases le_total 0 a with ha | ha
+  · rw [max_eq_left (div_nonpos_of_nonpos_of_nonneg (neg_nonpos.mpr ha) hb.le),
+      min_eq_right zero_le_one, mul_zero, zero_pow (by decide : 2 ≠ 0), mul_zero, zero_div, add_zero]
+    exact add_nonneg (mul_nonneg ha hx.1) (by positivity)
+  rw [max_eq_right (div_nonneg (neg_nonneg.mpr ha) hb.le)]
+  rcases le_total 1 (-a / b) with he | he
+  · rw [min_eq_left he]
+    have h := (le_div_iff₀ hb).mp he
+    have hu : 0 ≤ -a - b := by linarith only [h]
+    nlinarith only [mul_nonneg hu (sub_nonneg.mpr hx.2), mul_nonneg hb.le (sq_nonneg (1-x))]
+  rw [min_eq_right he]
+  have h : b * (-a / b) = -a := mul_div_cancel₀ _ hb.ne'
+  nlinarith only [mul_nonneg hb.le (sq_nonneg (x - -a/b)),
+    congrArg (· * x) h, congrArg (· * (-a/b)) h]
+
+omit support in
+theorem outlierTilt_mem (m : ℕ) : outlierTilt m ∈ Set.Icc (0 : ℝ) 1 :=
+  ⟨le_min zero_le_one (le_max_left _ _), min_le_left _ _⟩
+
+private theorem outlierLogMoment_min {m : ℕ} (hm : 0 < m) {η : ℝ} (hη : η ∈ Set.Icc (0 : ℝ) 1) :
+    outlierLogMoment m (outlierTilt m) ≤ outlierLogMoment m η := by
+  have hs : 0 < law.outlier.sd := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have hv : 0 < (outlierVariance : ℝ) := by
+    change 0 < law.outlier.slope * law.outlier.slope + law.outlier.sd * law.outlier.sd
+    exact add_pos_of_nonneg_of_pos (mul_self_nonneg _) (mul_pos hs hs)
+  have hn : 0 < (m : ℝ) := by exact_mod_cast hm
+  have hc := clamp_quadratic (a := outlierIntercept) (mul_pos hn hv) hη
+  change outlierIntercept * outlierTilt m + (m : ℝ) * outlierVariance * (outlierTilt m)^2 / 2
+    ≤ outlierIntercept * η + (m : ℝ) * outlierVariance * η^2 / 2 at hc
+  rw [outlierLogMoment_real, outlierLogMoment_real]
+  linarith only [mul_le_mul_of_nonneg_left hc hn.le]
+
+omit support in
+private theorem outlierScan_ratio (h m : ℕ) (hm : m ≤ h+1) :
+    Real.exp (outlierScan h m).1 =
+      (((2*h+1).choose m : ℕ) : ℝ) / (((h+1).choose m : ℕ) : ℝ) := by
+  induction m with
+  | zero =>
+    change Real.exp 0 = _
+    simp
+  | succ m ih =>
+    have h₁ : (0 : ℝ) < ((2*h+1-m : ℕ) : ℝ) := by exact_mod_cast (show 0 < 2*h+1-m by omega)
+    have h₂ : (0 : ℝ) < ((h+1-m : ℕ) : ℝ) := by exact_mod_cast (show 0 < h+1-m by omega)
+    have hmul (n : ℕ) : (n.choose (m+1) : ℝ) * ((m+1 : ℕ) : ℝ) =
+        (n.choose m : ℝ) * ((n-m : ℕ) : ℝ) := by exact_mod_cast Nat.choose_succ_right_eq n m
+    rw [outlierScan]
+    change Real.exp ((outlierScan h m).1 + Real.log (((2*h+1-m : ℕ) : ℝ) / ((h+1-m : ℕ) : ℝ))) = _
+    rw [Real.exp_add, ih (by omega), Real.exp_log (div_pos h₁ h₂),
+      div_mul_div_comm, ← hmul, ← hmul, mul_div_mul_right _ _ (by positivity)]
+
+omit support in
+private theorem outlierScan_step (h m : ℕ) (hm : m+1 ≤ h+1) :
+    Real.exp (outlierScan h (m+1)).2.1 =
+      min (Real.exp (outlierScan h m).2.1)
+        (fpDevOutCountTail (2*h+1) (h+1) (m+1) (outlierTilt (m+1))) := by
+  change Real.exp (min (outlierScan h m).2.1
+    ((outlierScan h (m+1)).1 + outlierLogMoment (m+1) (outlierTilt (m+1)))) = _
+  rw [Real.exp_strictMono.monotone.map_min, Real.exp_add, outlierScan_ratio h _ hm,
+    fpDevOutCountTail, ite_eq_right (by omega)]
+
+omit support in
+private theorem outlierScan_attains (h k : ℕ) (hk : k ≤ h+1) :
+    let order := (outlierScan h k : ℝ × ℝ × ℕ).2.2
+    order ≤ k ∧ Real.exp (outlierScan h k).2.1 =
+      fpDevOutCountTail (2*h+1) (h+1) order (outlierTilt order) := by
+  induction k with
+  | zero =>
+    change 0 ≤ (0 : ℕ) ∧ Real.exp 0 = fpDevOutCountTail _ _ 0 _
+    simp [fpDevOutCountTail]
+  | succ k ih =>
+    obtain ⟨hk', he⟩ := ih (by omega)
+    let old : ℝ := (outlierScan h k).2.1
+    let score : ℝ := (outlierScan h (k+1)).1 + outlierLogMoment (k+1) (outlierTilt (k+1))
+    have new : Real.exp score =
+        fpDevOutCountTail (2*h+1) (h+1) (k+1) (outlierTilt (k+1)) := by
+      unfold score
+      rw [Real.exp_add, outlierScan_ratio h _ hk, fpDevOutCountTail, ite_eq_right (by omega)]
+    let picked := if decide (score < old) then k+1 else (outlierScan h k : ℝ × ℝ × ℕ).2.2
+    change picked ≤ k+1 ∧ Real.exp (min old score) =
+      fpDevOutCountTail _ _ picked (outlierTilt picked)
+    by_cases hlt : score < old
+    · have hp : picked = k+1 := ite_eq_left (decide_eq_true hlt)
+      rw [hp, min_eq_right hlt.le]
+      exact ⟨le_rfl, new⟩
+    · have hp : picked = (outlierScan h k : ℝ × ℝ × ℕ).2.2 := ite_eq_right (by simpa using hlt)
+      rw [hp, min_eq_left (le_of_not_gt hlt)]
+      exact ⟨Nat.le_succ_of_le hk', he⟩
+
+private theorem outlierScan_le (h k : ℕ) (hk : k ≤ h+1) {m : ℕ} (hm : m ≤ k)
+    {η : ℝ} (hη : η ∈ Set.Icc (0 : ℝ) 1) :
+    Real.exp (outlierScan h k).2.1 ≤ fpDevOutCountTail (2*h+1) (h+1) m η := by
+  induction k with
+  | zero =>
+    have hz : m = 0 := by omega
+    change Real.exp 0 ≤ _
+    simp [hz, fpDevOutCountTail]
+  | succ k ih =>
+    rw [outlierScan_step h _ hk]
+    rcases Nat.eq_or_lt_of_le hm with hmk | hmk
+    · subst m
+      refine (min_le_right _ _).trans ?_
+      unfold fpDevOutCountTail
+      rw [ite_eq_right (by omega), ite_eq_right (by omega)]
+      exact mul_le_mul_of_nonneg_left
+        (Real.exp_le_exp.mpr (outlierLogMoment_min (by omega) hη)) (by positivity)
+    · exact (min_le_left _ _).trans (ih (by omega) (by omega))
+
+/-- The computed estimate is least among the factorial bounds generated
+by all available orders and exponential tilts. This compares certificates
+for the median window only. -/
+theorem outlierMajority_isLeast (h : ℕ) :
+    IsLeast {p : ℝ | ∃ m ≤ h+1, ∃ η ∈ Set.Icc (0 : ℝ) 1,
+      p = fpDevOutCountTail (2*h+1) (h+1) m η} (outlierMajority h) := by
+  obtain ⟨hk, he⟩ := outlierScan_attains h (h+1) le_rfl
+  refine ⟨⟨_, hk, _, outlierTilt_mem _, he⟩, ?_⟩
+  rintro p ⟨m, hm, η, hη, rfl⟩
+  exact outlierScan_le h _ le_rfl hm hη
+
+omit support in
+theorem outlierMajority_nonneg (h : ℕ) : 0 ≤ (outlierMajority h : ℝ) :=
+  (Real.exp_pos _).le
+
+omit support in
+theorem captureOutlierRisk_nonneg (h D : ℕ) : 0 ≤ (captureOutlierRisk h D : ℝ) :=
+  le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _) (outlierMajority_nonneg h))
+
+/-- Apply the computed minimum to a full median window at random report times. -/
+theorem unified_devOut_majority_le (dep : Deployment H R) (x : Option (Fin R))
+    (A : Finset ℕ) (h : ℕ) (hA : A.card = 2*h+1)
+    {τ : ℕ → UnifiedSpace H R → Time}
+    (hτ_m : ∀ b' ∈ A, Measurable (τ b'))
+    (hτ_noU : ∀ b' ∈ A, ∀ c ∈ A, ∀ θ ω₁ ω₂,
+      (∀ d ≠ .devOutU x c, ω₁ d = ω₂ d) → τ b' (θ, ω₁) = τ b' (θ, ω₂))
+    (hτ_noMark : ∀ b' ∈ A, ∀ r : ℤ, ∀ θ₁ θ₂ ω,
+      (∀ c ≠ .devRegimeParam x DeviceDraw.outlierProbability r, θ₁ c = θ₂ c) → τ b' (θ₁, ω) = τ b' (θ₂, ω)) :
+    unifiedMeasure {p : UnifiedSpace H R |
+        h + 1 ≤ (A.filter fun b' => devOutEvent dep x b' (τ b' p) p).card}
+      ≤ ENNReal.ofReal (outlierMajority h) := by
+  obtain ⟨m, _, η, hη, he⟩ := (outlierMajority_isLeast h).1
+  have hb := unified_devOut_count_ge_prob_le dep x A (h+1) m hη hτ_m hτ_noU hτ_noMark
+  rw [he]
+  rwa [hA] at hb
+
+end TimestampOutliers
 
 end Unisono.Solutions.Tight

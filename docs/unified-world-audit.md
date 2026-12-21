@@ -125,6 +125,14 @@ hyperbolic tangent of an independent normal draw. The same OS score
 enters `pauseBias`, `osLoad` and `osPause`. The [joint bound](theorems.md#timestamp-error-from-host-pauses)
 keeps all three loadings together and includes work left from earlier regimes.
 
+For timestamp outliers, the host OS score and a fresh regime mark
+determine a logit under `outlier`. A device process with its own sampled
+correlation time shifts that logit by up to `|outlierMod|`. Multiplying
+the sigmoid by `outlierCap` gives the probability for a fresh uniform draw
+on each block. The jump scale comes from `outlierSize`. The
+[median-window estimate](theorems.md#outliers-in-a-median-window) uses the
+supplied distribution and window length to choose its moment order.
+
 A device draws its bias load from `biasLoad` conditional on the host OS
 score, then draws an independent duration mean from `biasDuration` and
 magnitude from `biasSize`. The sign is independent and symmetric. The

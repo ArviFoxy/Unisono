@@ -5238,8 +5238,18 @@ private def reportCosts (trials : List Trial) : IO Unit := do
   IO.println s!"  tracking ms² {c (fun v => v.tracking*1e6)} roughness /s² {c (·.roughness)}"
   IO.println s!"  missed /s {c (·.missed)} breaks /s {c (·.discontinuities)}"
 
-private def printPauseBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKnobs Float)
+private def printTimestampBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKnobs Float)
     (label : String) : IO Unit := do
+  let h := kn.devWinHalf
+  let (_, logRisk, order) : Float × Float × Nat := outlierScan h (h + 1)
+  let risk : Float := outlierMajority h
+  unless logRisk.isFinite && risk.isFinite && risk > 0 && risk ≤ 1 do
+    throw (IO.userError "Outlier majority bound is outside the positive Float range")
+  let eta := if order == 0 then 0 else (outlierTilt order : Float)
+  let capture : Float := captureOutlierRisk h (captureSearchRadius cfg kn)
+  IO.println (s!"{label} outlier majority {h+1}/{2*h+1} order {order} tilt {fmtF eta 8} " ++
+    s!"log10 probability caps playback {fmtF (logRisk / Float.log 10) 9} " ++
+    s!"capture search {fmtF (Float.log capture / Float.log 10) 9}")
   let (device,peak,avg,weighted) : Float × Float × Float × Float := pauseMoments
   let emit (name : String) (spans : Float × Float × Float) : IO Unit := do
     let bound := pauseWindow spans
@@ -5362,7 +5372,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"volatility factor {fmtF (reportVolatilitySixth : Float) 8} pause coefficient squared {fmtF b2 10}")
   IO.println (s!"{label} timestamp bias work/s {fmtF biasWork 10} episodes/s {fmtF biasRate 10} " ++
     s!"load times duration (s) {fmtF biasVariance 10} amplitude second moment (ms²) {fmtF (1e6*biasSq) 7}")
-  printPauseBounds cfg tkn label
+  printTimestampBounds cfg tkn label
   let (active,biasBound) := biasWindow cfg.blockDur
   IO.println (s!"{label} timestamp bias over {fmtF (1e3*cfg.blockDur) 4} ms, " ++
     s!"activity factor {fmtF active 10}, squared envelope (ms²) {fmtF (1e6*biasBound) 8}")
@@ -6300,6 +6310,22 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       close (devOutProbK (0 : Float) 0 0) (original / 2) &&
       close targetFourth (law.target.median ^ 4 * Float.exp (8 * law.target.logSd ^ 2)) do
     throw (IO.userError "Physical quantiles, outlier cap or target moment did not follow the supplied law")
+  -- With unit loadings and peak logit −2, order two uses η = 1/2.
+  -- In three reports there are three pairs that can spoil the median.
+  for gain in [(-1 : Float), 1] do
+    let _test : WorldPrior Float := {law with
+      outlierCap := 1/4, outlier := ⟨-3, 1, 1⟩, outlierMod := gain}
+    unless close (outlierTilt 2) 0.5 && close (outlierMajority 0) (Float.exp (-1) / 4) &&
+        close (outlierMajority 1) (3 * Float.exp (-1) / 16) &&
+        close (captureOutlierRisk 1 1) (9 * Float.exp (-1) / 16) &&
+        close (captureOutlierRisk 1 10) 1 &&
+        (outlierScan 1 2 : Float × Float × Nat).2.2 == 2 do
+      throw (IO.userError "Outlier bound lost the shared score, signed modulation or window size")
+  let _saturated : WorldPrior Float := {law with
+    outlierCap := 3/4, outlier := ⟨0, 1, 1⟩, outlierMod := 1}
+  unless close (outlierTilt 1) 0 && close (outlierMajority 1) 1 &&
+      (outlierScan 1 2 : Float × Float × Nat).2.2 == 0 do
+    throw (IO.userError "An uninformative outlier bound must retain the probability cap")
   let distinct : WorldPrior Float := {law with
     hostSwitchRate := ⟨2,1⟩, linkSwitchRate := ⟨3,2⟩, channelSwitchRate := ⟨5,3⟩
     shortBand := ⟨4,1⟩, longBand := ⟨8,1⟩, hostJitter := ⟨1,0,1⟩
@@ -6481,7 +6507,7 @@ def main (args : List String) : IO Unit := do
   if proofReports then
     IO.println "Prior: original unmeasured inputs for specialized proofs and regression."
   else if o.limitsOnly then
-    printPauseBounds cfg tkn "Population"
+    printTimestampBounds cfg tkn "Population"
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else
     IO.println s!"Prior: supplied law, simulation only. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."
