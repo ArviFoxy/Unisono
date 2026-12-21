@@ -13,8 +13,8 @@ adaptive coded streaming algorithm for `UnifiedWorld`, polymorphic over `WorldSc
 - Instantiated at `K = ℝ` inside `Unisono.Solutions.Adaptive.UnifiedTightAlgorithm` to produce the
   formal `CodedSolution H R (AlgMsg H R ℝ)` analyzed on `UnifiedWorld`.
 
-Key architectural properties (100% parametric in all knobs and all 6 objective weights; zero
-hardcoded non-physical magic constants, zero leaked environment parameters):
+Controller components
+
 1. **Synced-clock hard playout deadline + mute-on-sync-fail:** remote playback requires a fresh
    `SyncInfo` (`now - info.refTime ≤ knobs.syncWin`), muting cleanly (`sync = lat = trk = 0`)
    when sync is unavailable, and enforces `0 ≤ syncedOut - capTimeOf x ≤ knobs.maxLat` directly
@@ -87,8 +87,7 @@ def capBufDur [AlgScalar K] : K :=
 
 end AlgConfig
 
-/-- **Explicit algorithm parameters (`TightKnobs`):** zero hardcoded non-physical magic constants.
-Every knob is propagated symbolically into the algorithm, simulator, and Lean optimality bounds. -/
+/-- Algorithm inputs shared by the simulator and proofs. -/
 structure TightKnobs (K : Type) where
   /-- Hard playout latency horizon (s) on the synced sender clock (`> 0`). -/
   maxLat : K
@@ -381,7 +380,7 @@ def restartLag (gate linear quadratic budget : K) : K :=
   else s0
 
 /-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 6 objective weights `w`,
-and explicit `knobs : TightKnobs K` (zero hardcoded non-physical magic constants). -/
+and explicit `knobs : TightKnobs K`. -/
 def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     (knobs : TightKnobs K) : DerivedParams K :=
   let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
@@ -810,8 +809,9 @@ def forecastContribution (prior total : Nat) (startup level model : K) : K :=
 
 /-- Signed log distance to the interval from nominal propagation to
 one paced repair (or nominal propagation if pacing is faster). Waiting
-can inflate an exchange. A reply below the median is already evidence
-for a faster link, even before there are jitter samples. -/
+can inflate an exchange. The argument `median` is the propagation floor's
+conditional median at zero network and route scores. A faster reply
+lowers the estimate even before there are jitter samples. -/
 def coldImpairment (rtt median pace slope : K) : K :=
   let anchor := sMax median (sMin rtt (sMax median pace))
   sDiv (sLog (sDiv rtt anchor)) slope
@@ -835,8 +835,8 @@ def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
     { rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
       capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
   let evalKn := forecastWithReports (p.toEvalKnobs cfg) st.total
-  -- Blind macro impairment estimate `wnHat` from observed `minRtt` and `meanJitter`,
-  -- calibrated strictly from published `UnifiedWorldKernel` prior formulas (zero magic constants!)
+  -- Infer `wnHat` from observed minimum RTT and mean jitter using the prior formulas
+  -- at network scores 0 and 1 with the remaining latent inputs set to zero.
   let rttMed0 := baseRttK s0 s0 s0
   let rttMed1 := baseRttK s1 s0 s0
   let rttSlope := sMax (sQ 1 10) (sLog (sDiv rttMed1 rttMed0))
@@ -1208,7 +1208,8 @@ def speakerEdgesKnown [DecidableEq H] (cfg : AlgConfig H R K) (edges : List (H �
 
 /-- Treat probe variation within a capture interval as tolerable
 only to the extent that the sender can discount a later rise. When
-the smooth range is exhausted, retain the nominal network scale. -/
+the smooth range is exhausted, retain the round-trip propagation
+floor evaluated at zero network, route and residual scores. -/
 def probeReference (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   sMax (baseRttK s0 s0 s0) (sMin cfg.blockDur (discountRoom p))
 

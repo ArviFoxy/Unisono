@@ -4,12 +4,9 @@ module
 /-!
 # Shared Scalar-Polymorphic `UnifiedWorld` Physics Kernel
 
-Single source of truth for all numerical parameter formulas of `UnifiedWorld`, polymorphic over
-`WorldScalar K`:
-- Instantiated at `K = ℝ` in `UnifiedWorldKernelBridge` (with machine-checked equality to every
-  formula in `Unisono.Spec.Models.UnifiedWorld`).
-- Instantiated at `K = Float` in the native Lean simulator & evaluator (`lean/UnifiedEval.lean`)
-  with zero duplicated constants or formulas.
+Scalar formulas used by the native evaluator and by the controller. Theorems in
+`UnifiedWorldKernelBridge` relate specific formulas over `ℝ` to `UnifiedWorld`.
+These do not establish equality of the simulated and mathematical trajectory laws.
 -/
 
 @[expose] public section
@@ -126,11 +123,12 @@ def macRetryBackoffK (p u : K) : K :=
   else if AlgScalar.lt u p then s1
   else s0
 
-/-- Host macro wireless impairment `4/5 * xiGlobalNet + 3/5 * xiHostNet`. -/
+/-- Persistent network score for a host `4/5 * xiGlobalNet + 3/5 * xiHostNet`. -/
 def xiNetK (xiGlobal xiHost : K) : K :=
   sAdd (sMul (sQ 4 5) xiGlobal) (sMul (sQ 3 5) xiHost)
 
-/-- Symmetric minimum propagation RTT floor for distinct hosts `i ≠ j`. -/
+/-- Round-trip propagation floor for distinct hosts. The factor 1/1000 s sets
+the conditional median at zero endpoint and route scores. -/
 def baseRttK (wn xiPair gRtt : K) : K :=
   let drv := sAdd wn (sMul (sQ 7 20) xiPair)
   logNormK (sAdd (sLog (sQ 1 1000)) (sMul (sQ 7 5) drv)) (sQ 7 20) gRtt

@@ -1,0 +1,121 @@
+# Where the research model chooses its numbers
+
+This is an inventory of the model at `8e3ed40`. All values below describe
+the code at that revision. None came from network or device measurements.
+A draw can have continuous support and still express a strong prior.
+For instance, at every target switch the prior puts about 95% of its mass
+between 25 and 99 ms, independently of the application.
+
+## Findings that affect the research result
+
+1. **The world fixes the population.** The product measure provides independent
+   standard random inputs. The map from those inputs to physical quantities
+   embeds the centers, dispersions, correlations and caps below. No deployment
+   can change them. An unconditional result under that law covers one choice
+   of the population.
+2. **Switches refresh only part of the hierarchy.** The regime-indexed
+   random inputs change. The endpoint, route, OS and channel scores, oscillator
+   hyperparameters, modulation timescales, switch rates, static propagation
+   and NIC splits, beacon periods, report correlation times and quantization
+   steps persist. Changing a link's noise amplitude and changing the population
+   from which its timescale is drawn are distinct operations.
+3. **The controller and cost bounds depend on these choices.** A change confined
+   to the simulator would leave the controller forecasting with a different
+   population. Several proofs contain the resulting moments as literal
+   fractions. See the dependency list below.
+4. **The evaluator approximates the process law.** The bridge at this revision
+   has 18 named scalar equalities for 76 kernel definitions. That count measures
+   direct coverage in that file only. Other proofs can use a formula by
+   reduction. There is no full path-law or floating-point equivalence result.
+
+## Physical assumptions
+
+The line numbers refer to [UnifiedWorld](../lean/Unisono/Spec/Models/UnifiedWorld.lean)
+at the audited revision. Times are in seconds unless marked. The table
+gives the center at zero latent scores. A log spread multiplies a standard
+normal before exponentiation. A logit is transformed by the logistic function.
+The scores are dimensionless. Products such as a pause bias times a backlog
+must carry the resulting physical units.
+
+| Lines | Family | Fixed choices |
+|---|---|---|
+| 579–624 | Network and propagation | Shared and private weights 0.8 and 0.6 give distinct hosts correlation 0.64. The larger endpoint score drives the pair. Round-trip floor 1 ms with network coefficient 1.4, route coefficient 0.49, residual log spread 0.35. The self floor is 100 µs. Split spread has cap 0.9, logit intercept −1.2, network slope 1.4, route multiplier 0.4 inside that slope, residual 0.3. The self split spread 0.1 is unused in the self split. |
+| 684–695 | NIC | 50 µs scale, network coefficient 0.5, log spread 0.4. Half the scale is split by a logistic draw of slope 0.5. |
+| 700–735 | Oscillators | 15 ppm skew scale and 5 ppm wander amplitudes, log spread 0.4. Two bands centered at 300 and 1,200 s, spread 0.4. Host offset scale 1,000 s, spread 0.5. Device coupling is logistic of a unit normal. The 500 ppm log-rate cap is a separate wide physical bound. |
+| 807–839 | Regimes and modulation | Host, directed link and channel median rates 1/300 per second, target 1/600, all with log spread 1. Modulation times 120 s or 180 s, log spread 0.6. Independent Poisson clocks given rates. Devices use their host's clock. |
+| 845–889 | Host pauses and medium storms | Joint load cap ¼, logits −7 + 1.5 OS and −6.5 + 2 network. Residual 0.4 and logistic modulation slope 0.5. Mean durations 2/12 ms and 20/180 ms, OS or network slope 0.6 or 0.4, log spread 0.4. Mixture logits 1.5 with noise 0.5 and storm adjustment −network/3. |
+| 899–950 | Link pauses and outages | Joint cap ¼, logits −6 + 1.4 network and −7 + 2 network. Residual 0.4 and logistic modulation slope 0.5. Duration centers 10/50 ms and 30/220 ms, network slope and spread 0.4. Same mixture structure as host episodes. |
+| 953–981 | Loss bursts and shared interference | Loss cap ½, logit −5.5 + 2 network, 25/60 ms. Channel cap ¼, logit −6 + 1.8 channel, 45/350 ms with slope 0.4. Residual and duration spreads 0.4, modulation slope 0.5, mixture logit 1.5 with noise 0.5 and channel adjustment −channel/3 for interference. |
+| 984–1015 | MAC stalls and beacon buffering | Stall cap ¼, logit −12 + 3 network + 0.4 noise, mean 5 ms with log spread 0.6. Beacon period 100 ms with spread 0.2. Amplitude cap 0.9, logit −12 + 4 network + 0.4 noise. |
+| 1031–1055 | Persistent timestamp bias | Load cap ¼, logit −11 + 1.5 OS + 0.4 noise. Mean duration 2 s and magnitude 50 ms, log spreads 0.5. Equal sign probabilities. |
+| 1059–1080 | Dynamic propagation | Pair, directional and jump scales 40/20/40 µs. Network slope 1.6 with extra directional route input 0.3, spread 0.35. Route jump rate 1/120 per second, spread 0.8. |
+| 1096–1144 | Jitter | TX/RX and link redraw rates 10 and 15 per second with slope 0.5, spread 0.4. TX/RX, link and packet scales 80/100/80 µs, network slope 1.6, spread 0.35. Volatility logit −0.5 + 0.5 noise. |
+| 1160–1211 | Retry, coupling and loss | Failure cap 0.6, logit −3.2 + 2 network + 0.5 noise, modulation 0.5 and ⅓, unit boosts for either storm. Five attempts and backoffs 0/1/2/4/8. Slot 0.5 ms, slope 1.1 and spread 0.35. Coupling logit −2.5 + 2.5 score, jitter boost log center −1 + 1.2 score, noise 0.4 and modulation 0.2. Independent drop logit −12.5 + 3 network + 0.8 noise, modulation slope 0.5. |
+| 1315–1348 | Device reports and callbacks | Both scales 100 µs with log spread 0.4, callback OS slope 0.5, volatility as for jitter. Report correlation 2 s with spread 0.6. Quantization 0.5 ms with spread 0.5. Outlier cap ½, logit −5 + 0.4 OS + 0.3 noise + 0.5 bounded modulation. Outlier size 1 s with spread 0.6. Pause multiplier 0.005, OS slope 0.6 and spread 0.4 times a signed factor. |
+| 1353–1365 | Target and startup | Target median 50 ms, log spread 0.35. It stays constant until the next target switch. Playback startup standard deviation 250 ms. The target GP, its timescale and target draw 1 have no effect. Only quantization phase 0 is used. |
+
+## Which numbers encode a choice?
+
+The number of independent inputs follows from a choice of factorization.
+At this revision host indices 0–3 drive two loads and their modulation,
+4–9 drive two pairs of means and mixture weights, 10–15 drive TX and RX
+redraw rate, scale and volatility, and 16–17 drive storm coupling and jitter.
+The link uses 30 coordinates plus two for MAC stalls and one for beacon
+amplitude. Each device uses eight plus four for persistent bias. The channel
+uses five. The target uses one of two allocated coordinates. The zero-based
+indices specify identities. They carry no physical units.
+
+Two exponential components, a shared channel, the choice of Gaussian drivers,
+the maximum of endpoint scores and the independent coordinates are structural
+assumptions. They need a rationale too. For the channel the log ratio of
+the two means is `log(350/45) + 0.4 (Z₂ − Z₁)`. The common channel score
+cancels, so the median ratio is 7.78 even after averaging over that score.
+
+By contrast, unit variance for a standardized innovation and unit rate for
+an event clock before time change are normalizations. The equation
+`r₁ d₁ + r₂ d₂ = load` follows from splitting event intensity according
+to the mixture weight. It determines the normalizing denominator. It
+does not determine the two means, weight or load. Queue stability calls for
+a load below capacity but does not single out ¼.
+
+## Dependencies to migrate together
+
+- [Physics kernel](../lean/Unisono/Spec/Models/UnifiedWorldKernel.lean),
+  [real-valued bridge](../lean/Unisono/Spec/Models/UnifiedWorldKernelBridge.lean)
+  and [native sampler](../lean/UnifiedEval.lean). The sampler also encodes
+  startup 0.25, the sender's channel offset 1/20000, fifth-power retry loss
+  and the coordinate layout. Its finite history, empty initial queues,
+  frozen rates per mesh cell, interpolated paths, block timelines and finite
+  drain introduce separate approximation errors. The CLI's three hosts,
+  two speakers, weights and algorithm settings are benchmark inputs.
+- [Controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean).
+  `deliveryPrediction` and `probeReference` use the zero-score propagation
+  floor. `carryReference` uses the target second moment divided by its mean.
+  `pathRenewalRate` and `decisionRenewalRate` use the rate means. Forecasts
+  substitute zero for unobserved scores. These are prior assumptions,
+  distinct from observing a sampled hidden state. The 0.1 slope floors,
+  quarter-window cutoffs, age and slope margins also need separate review as
+  controller choices.
+- [Forecast and bound kernel](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean).
+  Review `rttLogVariance` (2.3226), `rttZ`, the 0.9 split support, tilt
+  coefficients, `backgroundLossCaps`, `densityLossCaps`, `disruptionMoments`
+  and `medianLinkForecast`. Forecast floors of 1 µs for jitter, 0.01 for
+  coupling and 0.1 for quiet time are separate algorithm choices.
+- [Moment bounds](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean),
+  [gauge](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean),
+  [lower bounds](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean),
+  [distribution laws](../lean/Unisono/Spec/Models/UnifiedWorldLaws.lean),
+  [target revisions](../lean/Unisono/Solutions/Adaptive/UnifiedTightRevisions.lean)
+  and [Bellman tail](../lean/Unisono/Bellman/Overflow.lean) use specialized
+  moments or bounds. For example, `200/9 + 20/7` in the channel rate bound
+  is the sum of reciprocals of the 45 and 350 ms centers. The fourth target
+  moment for median `a` and log spread `s` is `a⁴ exp(8s²)`.
+
+A proper probability law on positive time scales cannot be uniform over
+every decade without limits. Each decade would have the same probability
+and the sum could never be one. The outer distribution therefore needs
+explicit physical information. The inner processes should draw scales,
+rates and dependencies from that distribution. An implementation should
+expose the outer assumptions, share each transform between real analysis
+and simulation, keep sampled values out of decisions and state which law
+each guarantee covers.

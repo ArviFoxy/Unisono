@@ -34,7 +34,7 @@ structure EvalWeights (K : Type) where
   missed : K
   discontinuities : K
 
-/-- Parametric algorithm knobs (zero hardcoded non-physical magic constants). -/
+/-- Forecast inputs. -/
 structure EvalKnobs (K : Type) where
   syncWin : K
   syncTick : K

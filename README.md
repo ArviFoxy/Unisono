@@ -44,6 +44,23 @@ supplies hidden clocks, link and device disturbances, loss, outages, shared
 contention, and switches in physical conditions. Hosts act on local events
 and received messages. They cannot read the hidden parameters.
 
+The prior is a **modeling assumption**. No network measurements were
+used to fit it. Gaussian processes and random events describe variation
+over time. A hyperprior sets their scales, timescales, and rates. We
+choose the physical units, centers, and spreads of those distributions.
+For example, between distinct hosts the model draws a round-trip
+propagation floor of `1 ms × exp(1.4 × network + 0.49 × route + 0.35 × Z)`.
+Here `network` is the larger of the two host scores, and `route` and `Z`
+are independent standard normal draws for the pair. The **1 ms is a
+chosen constant**. It gives the floor when all three inputs are zero.
+A draw can be smaller or larger. Queueing and other delays add to it.
+Shared scores correlate links without assigning network types.
+
+At a random switch, the affected entity draws fresh parameters from the
+hyperprior conditional on the persistent environment. A link can change
+its jitter scale while keeping the same propagation floor. A target
+switch changes the requested latency. Neither resets the clocks.
+
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification
 and controller accept arbitrary finite deployments. After setting up the

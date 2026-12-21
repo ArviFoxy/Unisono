@@ -6,10 +6,8 @@ public import Unisono.Spec.Models.UnifiedWorldKernel
 /-!
 # Machine-Checked Bridge Between `UnifiedWorldKernel` and `UnifiedWorld`
 
-Instantiates `WorldScalar ℝ` and proves every formula in `UnifiedWorldKernel` agrees identically
-with the corresponding definition in `Unisono.Spec.Models.UnifiedWorld`, guaranteeing that the
-native Lean simulator (`lean/UnifiedEval.lean`, instantiated at `K = Float`) uses the exact same
-model formulas and constants as all formal Lean theorems.
+Instantiates `WorldScalar ℝ` and proves the equalities listed below. Generator
+discretization, finite histories and floating-point error are outside these equalities.
 -/
 
 @[expose] public noncomputable section
