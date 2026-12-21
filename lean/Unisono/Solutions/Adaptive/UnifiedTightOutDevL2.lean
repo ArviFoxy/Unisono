@@ -1634,7 +1634,7 @@ theorem playbackClampCap_real (dep : Deployment H R) (knobs : TightKnobs ℝ) (r
   rw [two, maxClockLogRateK_eq]
   rfl
 
-private theorem measurable_outDevErrAt [DecidableEq H] (dep : Deployment H R)
+theorem measurable_outDevErrAt [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
     Measurable fun p : UnifiedSpace H R => outDevErrAt dep knobs r p b := by
   unfold outDevErrAt

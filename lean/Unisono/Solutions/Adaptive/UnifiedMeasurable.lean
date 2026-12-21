@@ -965,6 +965,26 @@ private theorem measurableSet_playsCont_gen {S : Fin R → ℕ → Set Ω} {G : 
   exact (((hS r k).inter (hS r (k + 1))).inter (measurableSet_lt (hG r k) (hG r (k + 1)))).inter
     (measurableSet_lt (hG r (k + 1)) ((hG r k).add measurable_const))
 
+theorem measurableSet_covers_gen {S : Fin R → ℕ → Set Ω} {G : Fin R → ℕ → Ω → ℝ}
+    (hS : ∀ r k, MeasurableSet (S r k)) (hG : ∀ r k, Measurable (G r k)) (r : Fin R) (n k : ℕ) :
+    MeasurableSet {p | Covers (playsSG S G p r) k n} := by
+  classical
+  let cov : ℕ → Set Ω := fun k => {p | Covers (playsSG S G p r) k n}
+  change MeasurableSet (cov k)
+  have heq : cov k = {p | PlaysContinuously (playsSG S G p r) k}
+      ∩ {p | G r k p ≤ (n : ℝ)} ∩ {p | (n : ℝ) ≤ G r (k + 1) p} := by
+    ext p
+    simp only [cov, Covers, PlaysContinuously, playsSG, Set.mem_inter_iff, Set.mem_ofPred_eq]
+    constructor
+    · rintro ⟨x, y, hx, hy, h1, h2, h3, h4⟩
+      by_cases h1' : p ∈ S r k <;> by_cases h2' : p ∈ S r (k + 1) <;> simp_all
+    · rintro ⟨⟨⟨x, y, hx, hy, h1, h2⟩, h3⟩, h4⟩
+      by_cases h1' : p ∈ S r k <;> by_cases h2' : p ∈ S r (k + 1) <;> simp_all
+  rw [heq]
+  exact ((measurableSet_playsCont_gen hS hG r k).inter
+    (measurableSet_le (hG r k) measurable_const)).inter
+    (measurableSet_le measurable_const (hG r (k + 1)))
+
 private theorem measurable_playTime_gen {out : Ω → Fin R → ℕ → Time}
     {S : Fin R → ℕ → Set Ω} {G : Fin R → ℕ → Ω → ℝ}
     (hout : ∀ r k, Measurable fun p => out p r k)
@@ -973,20 +993,7 @@ private theorem measurable_playTime_gen {out : Ω → Fin R → ℕ → Time}
     ∧ Measurable fun p : Ω => (Spec.playTime (out p r) (playsSG S G p r) n).getD 0 := by
   classical
   let cov : ℕ → Set Ω := fun k => {p | Covers (playsSG S G p r) k n}
-  have hcov : ∀ k, MeasurableSet (cov k) := fun k => by
-    have heq : cov k = {p | PlaysContinuously (playsSG S G p r) k}
-        ∩ {p | G r k p ≤ (n : ℝ)} ∩ {p | (n : ℝ) ≤ G r (k + 1) p} := by
-      ext p
-      simp only [cov, Covers, PlaysContinuously, playsSG, Set.mem_inter_iff, Set.mem_ofPred_eq]
-      constructor
-      · rintro ⟨x, y, hx, hy, h1, h2, h3, h4⟩
-        by_cases h1' : p ∈ S r k <;> by_cases h2' : p ∈ S r (k + 1) <;> simp_all
-      · rintro ⟨⟨⟨x, y, hx, hy, h1, h2⟩, h3⟩, h4⟩
-        by_cases h1' : p ∈ S r k <;> by_cases h2' : p ∈ S r (k + 1) <;> simp_all
-    rw [heq]
-    exact ((measurableSet_playsCont_gen hS hG r k).inter
-      (measurableSet_le (hG r k) measurable_const)).inter
-      (measurableSet_le measurable_const (hG r (k + 1)))
+  have hcov : ∀ k, MeasurableSet (cov k) := measurableSet_covers_gen hS hG r n
   let firstSet : ℕ → Set Ω := fun k => cov k ∩ ⋂ j < k, (cov j)ᶜ
   have hfirst : ∀ k, MeasurableSet (firstSet k) := fun k =>
     (hcov k).inter (MeasurableSet.biInter (Set.to_countable _) fun j _ => (hcov j).compl)

@@ -4217,6 +4217,16 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     lateRms sameHost p 0 < lateRms cfg p 0 &&
     close (speakerMean fun r : Fin 2 => if r == 0 then 1 else 3) 2)
     "timing must use both latency guards, both devices and the selected speaker's clock"
+  let pair := { gated with weights := { gated.weights with
+      sync := 4, latency := 1, tracking := 0, missed := 0 } }
+  let free := { pair with weights := { pair.weights with sync := 0 } }
+  let common := { pair with weights := { pair.weights with latency := 0 } }
+  check (close (commandRadius cfg free) (free.knobs.maxLat / 2) &&
+    close (commandRadius cfg pair) (pair.weights.latency / pair.weights.sync) &&
+    close (commandRadius cfg common) 0 &&
+    close (syncRadius cfg free) ((guardSeconds free + Float.exp maxClockLogRateK / cfg.rate) / 2) &&
+    syncRadius cfg common < syncRadius cfg pair)
+    "two-speaker command spread must respond to the price ratio and respect the absolute guard"
   check (timingFrameSq sameHost p 0 0 == 0 &&
     close (timingFrameSq sameHost p 0 1) (timestampFrameSq sameHost kn 0) &&
     close (Unisono.Solutions.Tight.startupClockError sameHost p 0)
@@ -5530,6 +5540,10 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && fixed ≤ timed
   let upper := if usable then min replay timed else replay
   if usable then
+    IO.println (s!"{label} Bellman coordination hold budget {fmtF (holdBudget cfg p) 6}, " ++
+      s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++
+      s!"with gate and drift {fmtF (coordinatedRadius cfg p) 8} s, " ++
+      s!"sync radius {fmtF (syncRadius cfg p) 8} s before read errors")
     IO.println (s!"{label} Bellman timing guard {fmtF g 8} s, weighted /s output {fmtF fixed 6} " ++
       s!"sync {fmtF sync 6} latency {fmtF latency 6} tracking {fmtF tracking 6} " ++
       s!"target tail {fmtTail targetTail 12} timing U {fmtF timed 6} replay U {fmtF replay 6}")

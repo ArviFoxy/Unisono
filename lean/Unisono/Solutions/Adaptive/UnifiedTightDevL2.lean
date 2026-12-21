@@ -291,12 +291,10 @@ theorem sum_max_sub_sq_le_card_mul_pred_var (hR : 0 < R) (L : Fin R → ℝ) (m 
       _ ≤ (R : ℝ) * ((R - 1 : ℕ) : ℝ) * ∑ r : Fin R, (L r - m) ^ 2 :=
             mul_le_mul_of_nonneg_left hvar_min (by positivity)
 
-/-- For positive sync weight, compare the raw proposals with their
-common maximum and keep the signed latency and tracking differences. This gives
-`∑ r, w.sync * (Lch r - a)² ≤ ((b / √w.sync) + √H_hyst)² + drainSpread`, where
-`b = (w.latency + 2 * w.tracking * maxLat) * √(R * (R - 1))` and
-`H_hyst` is the decision-specific hold charge. -/
-theorem chooseLevelsHyst_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ)
+/-- Price the raw commands before applying the descent limiter. This
+lets a pairwise diameter bound propagate without charging the old
+spread again at every update. -/
+theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 < p.weights.sync)
@@ -305,12 +303,12 @@ theorem chooseLevelsHyst_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport pop]
       + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
     let kn := p.knobs
     let w := p.weights
-    let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
+    let Lch := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
     let b := (w.latency + 2 * w.tracking * kn.maxLat) * Real.sqrt ((R : ℝ) * ((R - 1 : ℕ) : ℝ))
     let H_hyst := decisionHoldCharge cfg p edges tgtLat winStats prevLevels
     ∃ anchor : ℝ,
       ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
-        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 + drainSpread cfg p prevLevels := by
+        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 := by
   intro kn w Lch b H_hyst
   let gN := max 1 kn.latGrid
   set blkRate := cfg.rate / (cfg.capBlock : ℝ)
@@ -436,9 +434,33 @@ theorem chooseLevelsHyst_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport pop]
     exact quad_le_of_sq_le_linear_add hws (by dsimp only [b]; positivity)
       (decisionHoldCharge_nonneg cfg p edges tgtLat winStats prevLevels)
       (Real.sqrt_nonneg _) hquad_in
-  obtain ⟨a, ha⟩ := chooseLevelsHyst_sync_le_raw cfg p edges tgtLat winStats prevLevels
-    (gridPoint gN kn.maxLat mRaw) hws.le
-  exact ⟨a, ha.trans (add_le_add hraw_bd le_rfl)⟩
+  exact ⟨gridPoint gN kn.maxLat mRaw, hraw_bd⟩
+
+/-- For positive sync weight, compare the proposals with their
+common maximum and keep the signed latency and tracking differences. This gives
+`∑ r, w.sync * (Lch r - a)² ≤ ((b / √w.sync) + √H_hyst)² + drainSpread`, where
+`b = (w.latency + 2 * w.tracking * maxLat) * √(R * (R - 1))` and
+`H_hyst` is the decision-specific hold charge. -/
+theorem chooseLevelsHyst_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ)
+    (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
+    (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
+    (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 < p.weights.sync)
+    (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
+    (hmp : 0 ≤ p.weights.missed * cfg.rate
+      + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    let kn := p.knobs
+    let w := p.weights
+    let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
+    let b := (w.latency + 2 * w.tracking * kn.maxLat) * Real.sqrt ((R : ℝ) * ((R - 1 : ℕ) : ℝ))
+    let H_hyst := decisionHoldCharge cfg p edges tgtLat winStats prevLevels
+    ∃ anchor : ℝ,
+      ∑ r : Fin R, w.sync * (Lch r - anchor) ^ 2
+        ≤ (b / Real.sqrt w.sync + Real.sqrt H_hyst) ^ 2 + drainSpread cfg p prevLevels := by
+  intro kn w Lch b H_hyst
+  obtain ⟨anchor, hraw⟩ := chooseLevelsHystRaw_sync_quad_le cfg p edges tgtLat winStats prevLevels
+    hR hmax htgt_nn hws hwl hwt hmp
+  obtain ⟨a, ha⟩ := chooseLevelsHyst_sync_le_raw cfg p edges tgtLat winStats prevLevels anchor hws.le
+  exact ⟨a, ha.trans (add_le_add hraw le_rfl)⟩
 
 /-- Coarse version independent of the forecast and target. The command
 history still enters through the possible rise and the spread of retained delays. -/

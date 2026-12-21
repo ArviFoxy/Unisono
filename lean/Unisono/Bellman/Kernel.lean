@@ -95,6 +95,41 @@ def speakerMean (f : Fin R → K) : K :=
 def outputRate (rate u : K) (c : EvalWeights K) : K :=
   sMul (sMul rate (sExp maxClockLogRateK)) (sAdd c.missed (outputPrice rate u c))
 
+/-- At opening the sender pays the opening price. On subsequent
+rounds every positive rise is at most the full latency range. -/
+def holdBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let top := fun _ : Fin R => p.knobs.maxLat
+  let renewal := sMax s0 (renewalShare p.knobs.ermRoundDur)
+  sMax (capPrice cfg p renewal [] top) (sMax s0 (jumpThreshold cfg p [] top))
+
+/-- Half the largest distance between two commands. Comparing raw
+levels to their common maximum bounds the sum of squared deviations.
+Two commands separated by d contribute at least d²/2 to that sum.
+The rate-limited descent preserves this diameter across updates. -/
+def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let w := p.weights
+  let two := sAdd s1 s1
+  let full := sDiv p.knobs.maxLat two
+  if AlgScalar.lt s0 w.sync then
+    let slope := sAdd w.latency (sMul (sMul two w.tracking) p.knobs.maxLat)
+    let count := sMul (AlgScalar.ofNat R) (AlgScalar.ofNat (R-1))
+    let b := sMul slope (AlgScalar.sqrt count)
+    let gap := sAdd (sDiv b (AlgScalar.sqrt w.sync)) (AlgScalar.sqrt (holdBudget cfg p))
+    sMin full (AlgScalar.sqrt (sDiv (square gap) (sMul two w.sync)))
+  else full
+
+/-- Distance to the midpoint of the chosen commands before charging
+the selected endpoint's clock and device errors. -/
+def coordinatedRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let stretch := sExp maxClockLogRateK
+  let gate := sMul p.knobs.lqrGateFrac p.syncErrGate
+  let drift := sMul (sSub stretch s1) p.knobs.maxLat
+  sAdd (sAdd (commandRadius cfg p) (sMul stretch (sAdd gate drift))) (sDiv stretch cfg.rate)
+
+def syncRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let span := sAdd (guardSeconds p) (sDiv (sExp maxClockLogRateK) cfg.rate)
+  sMin (sDiv span (sAdd s1 s1)) (coordinatedRadius cfg p)
+
 /-- Use one common center for synchronization and charge each speaker
 its own RMS excess. The early endpoint for tracking includes one sample
 period. Price the remaining target tail separately at the guard. -/
@@ -102,7 +137,7 @@ def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights
     K × K × K :=
   let g := guardSeconds p
   let span := sAdd g (sDiv (sExp maxClockLogRateK) cfg.rate)
-  let radius := sDiv span (sAdd s1 s1)
+  let radius := syncRadius cfg p
   let e := lateRms cfg p
   (sMul c.sync (speakerMean fun r => square (sAdd radius (e r))),
    sMul c.latency (speakerMean fun r => sAdd g (e r)),

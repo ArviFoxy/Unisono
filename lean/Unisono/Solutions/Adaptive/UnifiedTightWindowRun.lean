@@ -101,6 +101,25 @@ private theorem sender_step [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) 
   · rw [Function.update_of_ne hh]
     exact Or.inl ⟨rfl, rfl⟩
 
+/-- Any change in the stored levels comes from the sender's own decision. -/
+theorem sender_level_step [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
+    (w : World H R) (n : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let s := tightHostStateAt dep la c kn w la dep.sender n
+    let t := tightHostStateAt dep la c kn w la dep.sender (n+1)
+    (t.levels = s.levels ∧ t.switchFrame = s.switchFrame) ∨
+      (fun r => assocGet t.levels r 0) =
+        chooseLevelsHyst cfg p t.edges t.lastTarget (decisionStats p s t) s.levels := by
+  intro cfg p s t
+  have hstep : SenderStep cfg p s t := sender_step dep la c kn w n
+  rcases hstep with h | ⟨heq, _⟩
+  · exact .inl h
+  right
+  funext r
+  rw [heq]
+  exact assocGet_computeLevelList _ _ _ _ _ _ _
+
 /-- Recover the actual reported window without choosing arbitrary observations
 that would happen to reproduce the same delay. -/
 theorem sender_commit_eq [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
@@ -113,12 +132,10 @@ theorem sender_commit_eq [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c 
       (fun r => assocGet t.levels r 0) =
         chooseLevelsHyst cfg p t.edges t.lastTarget (decisionStats p s t) s.levels := by
   intro cfg p s t hcommit
-  have hstep : SenderStep cfg p s t := sender_step dep la c kn w n
-  rcases hstep with ⟨hl, hf⟩ | ⟨heq, _⟩
-  · simp [committed, hl, hf] at hcommit
-  funext r
-  rw [heq]
-  exact assocGet_computeLevelList _ _ _ _ _ _ _
+  rcases sender_level_step dep la c kn w n with ⟨hl, hf⟩ | he
+  · simp [committed, show t.levels = s.levels from hl,
+      show t.switchFrame = s.switchFrame from hf] at hcommit
+  exact he
 
 omit [DecidableEq H] in
 /-- The empty buffer pays the greatest of the carrying, traversal

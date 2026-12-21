@@ -156,15 +156,32 @@ def playedTimingSq (kn : TightKnobs ℝ) (r : Fin R) (device : ℝ)
   ⨆ a, ENNReal.ofReal ((endpointClockError dep la c kn r p n a +
     device * endpointTimestampError dep la c kn r p n a) ^ 2)
 
-/-- Full-prior long-run allowance on the actual trace for any nonnegative
-weight on the device errors. Capture, playback, clock rates and all
-selection decisions may be dependent. -/
-theorem unifiedTightSolution_timing_longRun_sq_le (hk : TightKnobsValid kn)
-    {device : ℝ} (hd : 0 ≤ device) :
-    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
-      (unifiedWorld dep p).accruedFrames (playedTimingSq dep la c kn r device p) T ∂unifiedMeasure)
-    ≤ ENNReal.ofReal (timingFrameSq (AlgConfig.ofDeployment dep)
-        (tightParamsOfDeployment dep la c kn) r device) := by
+/-- A common upper bound on both endpoint errors. The output device
+term uses the first covering pair selected by this very run. -/
+def timingEnvelope (kn : TightKnobs ℝ) (r : Fin R) (device : ℝ)
+    (p : UnifiedSpace H R) (n : ℕ) : ℝ :=
+  let t := clockTerms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
+  t.network + t.slope + t.driftArm * hostPairClockRate dep p (dep.host r) +
+    (device * capDevErrSup dep kn p n +
+      (t.readFactor + device) * speakerOutDevErrFrame dep la c kn r p n)
+
+theorem endpoint_le_timingEnvelope (hk : TightKnobsValid kn) {device : ℝ} (hd : 0 ≤ device)
+    (p : UnifiedSpace H R) (n : ℕ)
+    (a : PlayedEndpoint (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la r n) :
+    endpointClockError dep la c kn r p n a + device * endpointTimestampError dep la c kn r p n a ∈
+      Set.Icc 0 (timingEnvelope dep la c kn r device p n) := by
+  have h₁ := endpointClockError_le dep la c r hk p n a
+  have h₂ := endpointTimestampError_le dep la c r hk p n a
+  refine ⟨add_nonneg h₁.1 (mul_nonneg hd h₂.1), ?_⟩
+  exact (add_le_add h₁.2 (mul_le_mul_of_nonneg_left h₂.2 hd)).trans_eq (by unfold timingEnvelope; ring)
+
+/-- Keep the selected device error available for a joint charge
+across speakers, even if their endpoint choices are dependent. -/
+theorem timingEnvelope_longRun_sq_le (hk : TightKnobsValid kn) {device : ℝ} (hd : 0 ≤ device) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R, (unifiedWorld dep p).accruedFrames
+      (fun n => ENNReal.ofReal (timingEnvelope dep la c kn r device p n ^ 2)) T ∂unifiedMeasure) ≤
+    ENNReal.ofReal (timingFrameSq (AlgConfig.ofDeployment dep)
+      (tightParamsOfDeployment dep la c kn) r device) := by
   let t := clockTerms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
   obtain ⟨hfix, harm, hread⟩ := clockTerms_nonneg dep la c r hk
   have fixed : FrameBound dep (fun _ _ => t.network + t.slope) (t.network + t.slope) :=
@@ -191,14 +208,23 @@ theorem unifiedTightSolution_timing_longRun_sq_le (hk : TightKnobsValid kn)
     rw [captureFrameSq_real, playbackFrameSq_real, pow_two]
     rfl
   rw [heq]
-  refine le_trans ?_ total.2
+  exact total.2
+
+/-- Full-prior long-run allowance on the actual trace for any nonnegative
+weight on the device errors. Capture, playback, clock rates and all
+selection decisions may be dependent. -/
+theorem unifiedTightSolution_timing_longRun_sq_le (hk : TightKnobsValid kn)
+    {device : ℝ} (hd : 0 ≤ device) :
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R,
+      (unifiedWorld dep p).accruedFrames (playedTimingSq dep la c kn r device p) T ∂unifiedMeasure)
+    ≤ ENNReal.ofReal (timingFrameSq (AlgConfig.ofDeployment dep)
+        (tightParamsOfDeployment dep la c kn) r device) := by
+  refine le_trans ?_ (timingEnvelope_longRun_sq_le dep la c r hk hd)
   refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
   refine lintegral_mono fun p => (unifiedWorld dep p).accruedFrames_mono (fun n => ?_) T
   refine iSup_le fun a => ENNReal.ofReal_le_ofReal ?_
-  have h₁ := endpointClockError_le dep la c r hk p n a
-  have h₂ := endpointTimestampError_le dep la c r hk p n a
-  refine pow_le_pow_left₀ (add_nonneg h₁.1 (mul_nonneg hd h₂.1)) ?_ _
-  exact (add_le_add h₁.2 (mul_le_mul_of_nonneg_left h₂.2 hd)).trans_eq (by ring)
+  have h := endpoint_le_timingEnvelope dep la c r hk hd p n a
+  exact pow_le_pow_left₀ h.1 h.2 _
 
 /-- Deviation from the controller's chosen playout time, after allowing
 one output period, clock stretch and the guard. Express the remainder

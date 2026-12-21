@@ -944,16 +944,49 @@ Eⱼ = exp(κ) √timingFrameSq(cfg, params, j, 1).
 The later endpoint of the first covering pair bounds the interpolated
 play time. The positive part of the true latency above G has
 duration-weighted RMS at most Eⱼ, including the clock correction and both
-device timestamps. This argument allows the controller to choose the
-pair using those same noisy readings. A missing crossing contributes
-zero excess. The output charge still accounts for omissions.
+device timestamps. The [read bound](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockRead.lean)
+covers either endpoint even when the controller selects the pair using
+those same noisy readings. Missing crossings incur no sync, latency or
+tracking charge. The output charge accounts for omissions.
+
+Synchronization can use a narrower interval around the sender's commands.
+Write L for `maxLat`, R for the speaker count, and s for the sync weight.
+The [command proof](../lean/Unisono/Bellman/Coordination.lean) compares
+the raw choices with their common maximum. Raising a deadline can only
+decrease forecast misses. The bound on what the other terms can cost
+uses the nonnegative target observed at the sender. H is the larger of
+the opening price and the nonnegative jump price for increasing every
+command from zero to L. It includes the reserve for future rounds.
+For s > 0 the resulting radius D is
+
+```text
+b = (c.latency + 2 × c.tracking × L) √(R (R − 1))
+D = min(L/2, √((b/√s + √H)² / (2s))).
+```
+
+For s = 0 use D = L/2. Two levels at distance d contribute at least
+d²/2 to the sum of squared deviations from any common anchor. The
+descent limiter preserves the larger of the raw and previous diameter
+bounds. Induction therefore puts every coordinated command in an
+interval of radius D, including after a switch. On each source frame
+the proof uses the midpoint of the commands in effect for that frame.
+The receivers need no access to this midpoint.
+
+```text
+A = D + exp(κ) (lqrGateFrac × syncErrGate + (exp(κ) − 1) L) + P
+B = min((G + P)/2, A).
+```
+
+Local speakers can play before the first coordinated command. The
+absolute guard covers that finite prefix, whose extra charge vanishes
+in the duration-weighted long-run average.
 
 With the mean taken over all speakers, the [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
 adds these terms to the output charge and the tracking tail at z = G².
 
 | Weight | Charge before weighting |
 |---|---|
-| Sync | mean of ((G + P)/2 + Eⱼ)² |
+| Sync | mean of (B + Eⱼ)² |
 | Latency | mean of G + Eⱼ |
 | Tracking | mean of (G + P + Eⱼ)² |
 

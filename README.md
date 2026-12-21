@@ -165,7 +165,12 @@ to the arrival floor after subtracting misses before capture begins.
 With `--limits-only`, the evaluator reports the [capture and tracking
 floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide)
 and [playback timing charges](docs/theorems.md#pricing-the-playback-guard).
-The long-run comparison uses the smaller upper rate. It covers silence for
+The coordination line shows how far the sender's chosen delays can
+spread, then adds the playback gate and clock stretch. Synchronization
+uses the smaller of this radius and the absolute playback radius before
+charging each speaker's clock correction and timestamp errors.
+The long-run comparison uses the smaller of the replay and timing
+upper rates. It covers silence for
 every weight profile, so the ratio only quantifies how loose the current
 bound is. The evaluator uses
 finite histories, time grids, and `Float` arithmetic. A short run checks

@@ -1456,7 +1456,7 @@ def canonicalEpochAt [WorldPrior ℝ] (dep : Deployment H R) (lookahead : ℕ+) 
 /-- One-step monotonicity of `handedNext` and `tightEpochHist`: `handedNext n ≤ handedNext (n+1)`,
 and `tightEpochHist (n+1)` is either `tightEpochHist n` or `tightEpochHist n ++ [eNew]` with
 `eNew.sw = handedNext n * capBlock` whenever `tightEpochHist n ≠ []`. -/
-private theorem tightEpochHist_step_cases [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tightEpochHist_step_cases [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (la : ℕ+)
     (hR : 0 < R) (n : ℕ) :
     let σ := unifiedTightSolution dep lookahead c knobs
