@@ -8,9 +8,6 @@ import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
 import Mathlib.Analysis.SpecialFunctions.Trigonometric.Series
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Static contribution to synchronization
@@ -334,7 +331,8 @@ private theorem spread_discount (t y k : ℝ) (ht : 0 ≤ t) :
   rw [← div_eq_mul_inv, ← sub_le_iff_le_add, le_div_iff₀ hd]
   linarith only [sq_nonneg (t - k * d)]
 
-variable [DecidableEq H]
+set_option linter.concreteInstances false
+variable [DecidableEq H] [pop : WorldPrior ℝ]
 
 /-- Signed propagation error. Truncation depends only on the hyperparameters,
 so it commutes with reflection of a split innovation. -/
@@ -358,8 +356,9 @@ theorem measurable_staticOffset (s i : H) (B : ℝ) :
 /-! ### First moments of the two correlated link quantities -/
 
 private def tailScore (b w x : ℝ) : ℝ≥0∞ :=
-  if b < w + 21 / 25 * x then ENNReal.ofReal (Real.exp (w + 21 / 25 * x)) else 0
+  if b < w + (rttPrivateLoad : ℝ) * x then ENNReal.ofReal (Real.exp (w + (rttPrivateLoad : ℝ) * x)) else 0
 
+omit pop in
 private theorem normal_tail_moment {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
     {Z : Ω → ℝ} (hz : HasLaw Z (gaussianReal 0 1) P) (a z : ℝ) :
     ∫⁻ ω, ENNReal.ofReal (Real.exp (a * Z ω)) * (Set.Ioi z).indicator 1 (Z ω) ∂P =
@@ -377,7 +376,7 @@ private theorem normal_tail_moment {Ω : Type*} [MeasurableSpace Ω] {P : Measur
   simp only [Set.indicator, Set.mem_Ioi, sub_lt_iff_lt_add, Pi.one_apply]
 
 omit [DecidableEq H] in
-private theorem tailScore_integral {i j : H} (hij : i ≠ j) (h : H) (b : ℝ) :
+private theorem tailScore_integral [TimingSupport pop] {i j : H} (hij : i ≠ j) (h : H) (b : ℝ) :
     let σ := Real.sqrt rttLogVariance
     ∫⁻ θ : HyperSpace H R, tailScore b (sharedRttLog (pairOf i j hij) θ)
       (θ (.xiHostNet h)) ∂hyperMeasure =
@@ -385,14 +384,15 @@ private theorem tailScore_integral {i j : H} (hij : i ≠ j) (h : H) (b : ℝ) :
   intro σ
   let z := pairOf i j hij
   have hσ : 0 < σ := Real.sqrt_pos.mpr rttLogVariance_pos
-  have ht := normal_tail_moment (historicalRttEndpoint (R := R) (z := z) h) σ (b / σ)
+  have ht := normal_tail_moment (hasLaw_rttEndpoint (R := R) (z := z) h) σ (b / σ)
   rw [show σ ^ 2 = rttLogVariance from Real.sq_sqrt rttLogVariance_pos.le] at ht
   refine Eq.trans ?_ ht
   refine lintegral_congr fun θ => ?_
   rw [mul_div_cancel₀ _ hσ.ne']
   unfold σ at hσ ⊢
-  simp only [tailScore, Set.indicator, Set.mem_Ioi, div_lt_div_iff_of_pos_right hσ,
+  simp only [tailScore, rttPrivateLoad_eq, Set.indicator, Set.mem_Ioi, div_lt_div_iff_of_pos_right hσ,
     Pi.one_apply, mul_ite, mul_one, mul_zero, z]
+  rfl
 
 def admittedRtt (i j : H) (b : ℝ) (θ : HyperSpace H R) : ℝ :=
   let t := PathSample.baseRtt (extractHyper θ) i j
@@ -402,6 +402,9 @@ theorem measurable_admittedRtt (i j : H) (b : ℝ) :
     Measurable (admittedRtt (R := R) i j b) :=
   Measurable.ite (measurableSet_le (measurable_baseRtt_hyper _ _) measurable_const)
     (measurable_baseRtt_hyper _ _) measurable_const
+
+section Admitted
+variable [support : TimingSupport pop]
 
 private theorem admittedRtt_nonneg (i j : H) (b : ℝ) (θ : HyperSpace H R) :
     0 ≤ admittedRtt i j b θ := by
@@ -413,49 +416,45 @@ private theorem admittedRtt_nonneg (i j : H) (b : ℝ) (θ : HyperSpace H R) :
 
 private theorem rtt_first_moment {i j : H} (hij : i ≠ j) :
     ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.baseRtt (extractHyper θ) i j) ∂hyperMeasure =
-      ENNReal.ofReal (2 / 1000 * Real.exp (rttLogVariance / 2) *
-        standardNormalMass (21 / 25 / Real.sqrt 2)) := by
-  let z := pairOf i j hij
-  have h := pairScore_exp (R := R) hij z (.pairBaseRttG z) (by simp) (by simp) (by simp)
-    id measurable_id (hasLaw_hyperCoord_fp _) (49 / 100) (7 / 20)
-  simp only [id_eq, z] at h
-  simp_rw [baseRtt_max_private hij, ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 1 / 1000)]
-  simp_rw [sharedRttLog_historical]
-  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, h,
-    ← ENNReal.ofReal_mul (by norm_num)]
-  rw [show ((7 / 5 : ℝ) ^ 2 + (49 / 100) ^ 2 + (7 / 20) ^ 2) = rttLogVariance by
-    rw [rttLogVariance_eq]
-    prior_values
-    norm_num]
-  congr 1; ring
+      ENNReal.ofReal (2 * pop.rtt.median * Real.exp (rttLogVariance / 2) *
+        standardNormalMass ((rttPrivateLoad : ℝ) / Real.sqrt 2)) := by
+  have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
+  have h := rtt_exp_moment (R := R) hij (pairOf i j hij) 1
+  simp only [one_mul, one_pow, rttPrivateLoad_eq] at h
+  simp_rw [baseRtt_private hij, ENNReal.ofReal_mul hp.le]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, h, ← ENNReal.ofReal_mul hp.le,
+    rttPrivateLoad_eq]
+  congr 1
+  ring
 
 /-- Subtract the two endpoint tails from the exact first moment of the
-maximum. Counting a double exceedance twice only lowers the result. -/
+selected endpoint. Counting a double exceedance twice only lowers the result. -/
 theorem admittedRtt_mean_lower {i j : H} (hij : i ≠ j) {b : ℝ} (hb : 0 < b) :
     let σ := Real.sqrt rttLogVariance
-    ENNReal.ofReal (2 / 1000 * Real.exp (rttLogVariance / 2) *
-        (standardNormalMass (21 / 25 / Real.sqrt 2) -
-          standardNormalMass (σ - Real.log (1000 * b) / σ))) ≤
+    ENNReal.ofReal (2 * pop.rtt.median * Real.exp (rttLogVariance / 2) *
+        (standardNormalMass ((rttPrivateLoad : ℝ) / Real.sqrt 2) -
+          standardNormalMass (σ - Real.log (b / pop.rtt.median) / σ))) ≤
       ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt i j b θ) ∂hyperMeasure := by
   intro σ
+  have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
   let z := pairOf i j hij
-  let l := Real.log (1000 * b)
+  let l := Real.log (b / pop.rtt.median)
   let F := fun h (θ : HyperSpace H R) => tailScore l (sharedRttLog z θ) (θ (.xiHostNet h))
   have hf (h) : Measurable (F h) := by
     unfold F tailScore sharedRttLog
     exact Measurable.ite (measurableSet_lt measurable_const (by fun_prop)) (by fun_prop) measurable_const
   have ht (θ : HyperSpace H R) : ENNReal.ofReal (PathSample.baseRtt (extractHyper θ) i j) ≤
-      ENNReal.ofReal (admittedRtt i j b θ) + ENNReal.ofReal (1 / 1000) * (F i θ + F j θ) := by
+      ENNReal.ofReal (admittedRtt i j b θ) + ENNReal.ofReal pop.rtt.median * (F i θ + F j θ) := by
     unfold admittedRtt
     dsimp only
     split
     · exact le_add_right le_rfl
     next h =>
-      rw [baseRtt_max_private hij] at h ⊢
-      have hl : l < sharedRttLog z θ + 21/25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) := by
-        rw [show l = Real.log (1000 * b) from rfl, Real.log_lt_iff_lt_exp (by positivity)]
-        linarith only [not_le.mp h]
-      rw [ENNReal.ofReal_zero, zero_add, ENNReal.ofReal_mul (by norm_num)]
+      rw [baseRtt_private hij, ← rttPrivateLoad_eq] at h ⊢
+      have hl : l < sharedRttLog z θ + (rttPrivateLoad : ℝ) * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) := by
+        rw [show l = Real.log (b / pop.rtt.median) from rfl, Real.log_lt_iff_lt_exp (by positivity)]
+        exact (div_lt_iff₀ hp).mpr ((not_le.mp h).trans_eq (mul_comm _ _))
+      rw [ENNReal.ofReal_zero, zero_add, ENNReal.ofReal_mul hp.le]
       apply mul_le_mul_right
       rcases le_total (θ (.xiHostNet i)) (θ (.xiHostNet j)) with he | he
       · rw [max_eq_right he] at hl ⊢
@@ -469,7 +468,7 @@ theorem admittedRtt_mean_lower {i j : H} (hij : i ≠ j) {b : ℝ} (hb : 0 < b) 
   rw [tailScore_integral hij i, tailScore_integral hij j] at h
   have hn := mul_nonneg (Real.exp_pos (rttLogVariance / 2)).le
     (standardNormalMass_nonneg (σ - l / σ))
-  rw [← ENNReal.ofReal_add hn hn, ← ENNReal.ofReal_mul (by norm_num)] at h
+  rw [← ENNReal.ofReal_add hn hn, ← ENNReal.ofReal_mul hp.le] at h
   rw [mul_sub, ENNReal.ofReal_sub _ (mul_nonneg (by positivity) (standardNormalMass_nonneg _)),
     tsub_le_iff_right]
   convert h using 3
@@ -478,17 +477,21 @@ theorem admittedRtt_mean_lower {i j : H} (hij : i ≠ j) {b : ℝ} (hb : 0 < b) 
 /-- Log odds of directional spread relative to its physical maximum. -/
 def splitLogOdds {i j : H} (hij : i ≠ j) (θ : HyperSpace H R) : ℝ :=
   let z := pairOf i j hij
-  (-6/5) + 7/5 * (PathSample.xiPairNet (extractHyper θ) i j + 2/5 * θ (.xiPairRoute z)) +
-    3/10 * θ (.pairSplitSpreadG z)
+  pop.split.intercept + pop.split.slope *
+    (PathSample.xiPairNet (extractHyper θ) i j + pop.routeSplit * θ (.xiPairRoute z)) +
+    pop.split.sd * θ (.pairSplitSpreadG z)
 
 omit [DecidableEq H] in
 private theorem splitLogOdds_eq {i j : H} (hij : i ≠ j) (θ : HyperSpace H R) :
     let z := pairOf i j hij
-    splitLogOdds hij θ = -6/5 + (28/25 * θ .xiGlobalNet + 14/25 * θ (.xiPairRoute z) +
-      3/10 * θ (.pairSplitSpreadG z) + 21/25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j))) := by
+    splitLogOdds hij θ = pop.split.intercept +
+      (pop.split.slope * pop.sharedNetwork * θ .xiGlobalNet +
+        pop.split.slope * pop.routeSplit * θ (.xiPairRoute z) +
+        pop.split.sd * θ (.pairSplitSpreadG z) +
+        pop.split.slope * pop.privateNetwork * max (θ (.xiHostNet i)) (θ (.xiHostNet j))) := by
   intro z
   unfold splitLogOdds
-  rw [xiPairNet_max]
+  rw [network_max]
   dsimp only [z]
   ring
 
@@ -502,12 +505,13 @@ theorem measurable_splitLogOdds {i j : H} (hij : i ≠ j) :
 omit [DecidableEq H] in
 theorem splitOdds_first_moment {i j : H} (hij : i ≠ j) :
     ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (1 + Real.exp (splitLogOdds hij θ) / 2) ∂hyperMeasure =
-      ENNReal.ofReal (1 + Real.exp (-91 / 5000) * standardNormalMass (21/25 / Real.sqrt 2)) := by
+      ENNReal.ofReal (1 + Real.exp splitOddsExponent * standardNormalMass splitOrderZ) := by
   let z := pairOf i j hij
   have h := pairScore_exp (R := R) hij z (.pairSplitSpreadG z) (by simp) (by simp) (by simp)
-    id measurable_id (hasLaw_hyperCoord_fp _) (14 / 25) (3 / 10)
-  have he (x : ℝ) : ENNReal.ofReal (1 + Real.exp (-6/5 + x) / 2) =
-      ENNReal.ofReal 1 + ENNReal.ofReal (Real.exp (-6/5) / 2) * ENNReal.ofReal (Real.exp x) := by
+    id measurable_id (hasLaw_hyperCoord_fp _) (pop.split.slope * pop.sharedNetwork)
+    (pop.split.slope * pop.privateNetwork) (pop.split.slope * pop.routeSplit) pop.split.sd
+  have he (x : ℝ) : ENNReal.ofReal (1 + Real.exp (pop.split.intercept + x) / 2) =
+      ENNReal.ofReal 1 + ENNReal.ofReal (Real.exp pop.split.intercept / 2) * ENNReal.ofReal (Real.exp x) := by
     rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_add zero_le_one (by positivity),
       Real.exp_add, div_mul_eq_mul_div]
   simp only [id_eq, z] at h
@@ -517,17 +521,30 @@ theorem splitOdds_first_moment {i j : H} (hij : i ≠ j) :
     ENNReal.ofReal_add zero_le_one (mul_nonneg (Real.exp_pos _).le (standardNormalMass_nonneg _))]
   congr 2
   rw [← mul_assoc, ← mul_assoc, div_mul_cancel₀ _ (by norm_num : (2 : ℝ) ≠ 0), ← Real.exp_add]
-  norm_num
+  have ht : ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2 := by norm_num
+  have hz : (splitOrderZ : ℝ) = pop.split.slope * pop.privateNetwork / Real.sqrt 2 := by
+    change _ / Real.sqrt (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)) = _
+    rw [ht]
+    rfl
+  rw [hz]
+  congr 2
+  change _ = pop.split.intercept + (pop.split.slope * pop.split.slope *
+    (pop.sharedNetwork * pop.sharedNetwork + pop.privateNetwork * pop.privateNetwork +
+      pop.routeSplit * pop.routeSplit) + pop.split.sd * pop.split.sd) /
+    (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))
+  rw [ht]
+  ring
 
+omit support in
 private theorem baseSplit_sq_gain {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R) :
     let x := p.2 (.pairSplitG (pairOf s i hi))
     (PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) s i - 1 / 2) ^ 2 +
-      (1 - sigmoid (splitLogOdds hi p.1) ^ 2) * splitGain (9 / 10) x ≤
-        splitEnvelope (9 / 10) x := by
+      (1 - sigmoid (splitLogOdds hi p.1) ^ 2) * splitGain pop.splitCap x ≤
+        splitEnvelope pop.splitCap x := by
   intro x
   let y := splitLogOdds hi p.1
-  have h := sigmoid_sq_gain (9/10) x (sigmoid_pos y).le (sigmoid_lt_one y).le
-  have ha : PathSample.splitSpread (extractHyper p.1) s i = 9/10 * sigmoid y := by
+  have h := sigmoid_sq_gain pop.splitCap x (sigmoid_pos y).le (sigmoid_lt_one y).le
+  have ha : PathSample.splitSpread (extractHyper p.1) s i = pop.splitCap * sigmoid y := by
     unfold PathSample.splitSpread
     rw [dite_eq_right hi]
     rfl
@@ -535,7 +552,7 @@ private theorem baseSplit_sq_gain {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R
   rw [dite_eq_right hi]
   dsimp only
   rw [ha, show extractDyn p.2 (.pairSplitG (pairOf s i hi)) = x from rfl,
-    show 9/10 * sigmoid y * x = sigmoid y * (9/10 * x) by ring]
+    show pop.splitCap * sigmoid y * x = sigmoid y * (pop.splitCap * x) by ring]
   split
   · exact h
   · rw [sigmoid_sq_eq, neg_div, Real.cosh_neg]
@@ -545,9 +562,9 @@ private theorem baseSplit_sq_gain {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R
 private theorem offset_gain {s i : H} (hi : s ≠ i) (b k : ℝ) (p : UnifiedSpace H R) :
     let x : ℝ := p.2 (.pairSplitG (pairOf s i hi))
     let t := admittedRtt s i b p.1
-    staticOffset s i b p ^ 2 + (2 * k * t + (max 0 (k-t))^2) * splitGain (9/10) x ≤
-      t ^ 2 * splitEnvelope (9/10) x +
-      k ^ 2 * (1 + Real.exp (splitLogOdds hi p.1) / 2) * splitGain (9/10) x := by
+    staticOffset s i b p ^ 2 + (2 * k * t + (max 0 (k-t))^2) * splitGain pop.splitCap x ≤
+      t ^ 2 * splitEnvelope pop.splitCap x +
+      k ^ 2 * (1 + Real.exp (splitLogOdds hi p.1) / 2) * splitGain pop.splitCap x := by
   intro x t
   let y := splitLogOdds hi p.1
   have he : staticOffset s i b p =
@@ -555,12 +572,12 @@ private theorem offset_gain {s i : H} (hi : s ≠ i) (b k : ℝ) (p : UnifiedSpa
     simp only [staticOffset, t, admittedRtt, mul_ite, mul_zero]
   rw [he, mul_pow]
   have h := mul_le_mul_of_nonneg_left (baseSplit_sq_gain hi p) (sq_nonneg t)
-  have hg := mul_le_mul_of_nonneg_right (spread_discount t y k (admittedRtt_nonneg s i b _)) (splitGain_nonneg (9/10) x)
+  have hg := mul_le_mul_of_nonneg_right (spread_discount t y k (admittedRtt_nonneg s i b _)) (splitGain_nonneg pop.splitCap x)
   dsimp only [x, y] at hg
   dsimp only [x]
   linarith only [h, hg]
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop support in
 private theorem dyn_split_integral {s i : H} (hi : s ≠ i) {g : ℝ → ℝ}
     (hg : Measurable g) :
     ∫⁻ ω : DynSpace H R, ENNReal.ofReal (g (ω (.pairSplitG (pairOf s i hi)))) ∂dynMeasure =
@@ -574,8 +591,8 @@ private theorem dyn_split_integral {s i : H} (hi : s ≠ i) {g : ℝ → ℝ}
 
 private theorem offset_gain_integral {s i : H} (hi : s ≠ i) (b : ℝ) {k : ℝ} (hk : 0 ≤ k) :
     let t := admittedRtt (R := R) s i b
-    let C := ENNReal.ofReal (splitMomentCap (9/10))
-    let D := ENNReal.ofReal (splitCreditSlope (9/10))
+    let C := ENNReal.ofReal (splitMomentCap pop.splitCap)
+    let D := ENNReal.ofReal (splitCreditSlope pop.splitCap)
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure) +
         (ENNReal.ofReal (2*k) * (∫⁻ θ, ENNReal.ofReal (t θ) ∂hyperMeasure) +
           ∫⁻ θ, ENNReal.ofReal ((max 0 (k - t θ))^2) ∂hyperMeasure) * D ≤
@@ -585,17 +602,17 @@ private theorem offset_gain_integral {s i : H} (hi : s ≠ i) (b : ℝ) {k : ℝ
   intro t C D
   let f := fun p : UnifiedSpace H R => ENNReal.ofReal (staticOffset s i b p ^ 2)
   let x := fun ω : DynSpace H R => ω (.pairSplitG (pairOf s i hi))
-  let g := fun ω => ENNReal.ofReal (splitGain (9/10) (x ω))
-  let e := fun ω => ENNReal.ofReal (splitEnvelope (9/10) (x ω))
+  let g := fun ω => ENNReal.ofReal (splitGain pop.splitCap (x ω))
+  let e := fun ω => ENNReal.ofReal (splitEnvelope pop.splitCap (x ω))
   let v := fun θ : HyperSpace H R => ENNReal.ofReal (1 + Real.exp (splitLogOdds hi θ) / 2)
   have hf : Measurable f := ((measurable_staticOffset _ _ _).pow_const 2).ennreal_ofReal
   have ht : Measurable t := measurable_admittedRtt _ _ _
   have hv : Measurable v := by
     have := measurable_splitLogOdds (R := R) hi
     unfold v; fun_prop
-  have hg : Measurable (splitGain (9/10 : ℝ)) := by
+  have hg : Measurable (splitGain pop.splitCap) := by
     unfold splitGain splitSecond splitKernel; fun_prop
-  have he : Measurable (splitEnvelope (9/10 : ℝ)) := by
+  have he : Measurable (splitEnvelope pop.splitCap) := by
     unfold splitEnvelope splitSecond splitKernel; fun_prop
   have hG : Measurable g := (hg.comp (measurable_pi_apply _)).ennreal_ofReal
   have hE : Measurable e := (he.comp (measurable_pi_apply _)).ennreal_ofReal
@@ -642,9 +659,9 @@ theorem staticOffset_sq_integral_le_refund {s i : H} (hi : s ≠ i) (b : ℝ) {m
     (hd' : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (1 + Real.exp (splitLogOdds hi θ) / 2)
       ∂hyperMeasure) ≤ ENNReal.ofReal (d+a))
     (hu : fpBaseRttTruncSq b ≤ U) :
-    splitCreditSlope (9/10) * (m * m / d) ≤ splitMomentCap (9/10) * U ∧
+    splitCreditSlope pop.splitCap * (m * m / d) ≤ splitMomentCap pop.splitCap * U ∧
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure) ≤
-      ENNReal.ofReal (max 0 (splitMomentCap (9/10) * U - splitCreditSlope (9/10) * (m * m / d))) := by
+      ENNReal.ofReal (max 0 (splitMomentCap pop.splitCap * U - splitCreditSlope pop.splitCap * (m * m / d))) := by
   let k := m / d
   have hk : 0 ≤ k := div_nonneg hm hd.le
   have ht : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt s i b θ ^ 2)
@@ -654,8 +671,8 @@ theorem staticOffset_sq_integral_le_refund {s i : H} (hi : s ≠ i) (b : ℝ) {m
     refine lintegral_mono fun θ => ?_
     simp only [admittedRtt, Set.indicator, Set.mem_ofPred_eq]
     split <;> simp
-  let C := splitMomentCap (9/10 : ℝ)
-  let D := splitCreditSlope (9/10 : ℝ)
+  let C := splitMomentCap pop.splitCap
+  let D := splitCreditSlope pop.splitCap
   have hC : 0 ≤ C := splitMomentCap_nonneg _
   have hD : 0 ≤ D := splitCreditSlope_nonneg _
   have hU := (fpBaseRttTruncSq_nonneg b).trans hu
@@ -695,13 +712,15 @@ theorem staticOffset_sq_integral_le {s i : H} (hi : s ≠ i) (b : ℝ) {m d U : 
     (hd' : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (1 + Real.exp (splitLogOdds hi θ) / 2)
       ∂hyperMeasure) ≤ ENNReal.ofReal d)
     (hu : fpBaseRttTruncSq b ≤ U) :
-    splitCreditSlope (9/10) * (m * m / d) ≤ splitMomentCap (9/10) * U ∧
+    splitCreditSlope pop.splitCap * (m * m / d) ≤ splitMomentCap pop.splitCap * U ∧
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure) ≤
-      ENNReal.ofReal (max 0 (splitMomentCap (9/10) * U - splitCreditSlope (9/10) * (m * m / d))) := by
+      ENNReal.ofReal (max 0 (splitMomentCap pop.splitCap * U - splitCreditSlope pop.splitCap * (m * m / d))) := by
   apply staticOffset_sq_integral_le_refund hi b hm hd le_rfl _ hm' _ hu
   · rw [mul_zero, ENNReal.ofReal_zero]
     exact zero_le
   · rwa [add_zero]
+
+end Admitted
 
 private theorem offset_redraw_neg {s i : H} (hi : s ≠ i) (B : ℝ)
     (p : UnifiedSpace H R) (x : ℝ) :
@@ -817,6 +836,7 @@ theorem staticOffset_pair_integral_le (s i j : H) (B : ℝ) {cap : ℝ}
 
 def speakerPairs (R : ℕ) := Finset.univ.filter (fun p : Fin R × Fin R => p.1 < p.2)
 
+omit pop in
 private theorem staticSyncFactor_as_sum (s : H) (h : Fin R → H) :
     ENNReal.ofReal (staticSyncFactor s h) =
       ((R : ℝ≥0∞)^2)⁻¹ * ∑ q ∈ speakerPairs R, (staticPairUnits s (h q.1) (h q.2) : ℝ≥0∞) := by
@@ -869,6 +889,9 @@ For z = aX/2, Q = exp(-z²) cosh² z decreases with |z|. The square
 completion with unit coefficient overestimates the conditional variance
 by (1-Q)²/(4 cosh² z). Optimizing the coefficient can only improve this.
 Both moments of Q are integrals of the shifted Gaussian kernels above. -/
+
+section DirectionalIntegration
+omit pop
 
 private def coshWeight (z : ℝ) := Real.exp (-(z^2)) * Real.cosh z ^ 2
 
@@ -1119,13 +1142,18 @@ private theorem splitRefinedCap_interval {a b : ℝ} (ha : 0 ≤ a) (hab : a ≤
   exact (integral_mono (integrable_directionSq a) (integrable_splitEnvelope a)
     (directionSq_le a)).trans_eq (integral_splitEnvelope a)
 
+end DirectionalIntegration
+
 /-! ### Full-prior propagation accounting -/
+
+variable [support : TimingSupport pop]
 
 /-- A sender-local endpoint has no propagation error. For a remote
 endpoint use its own admitted RTT and split spread in the same draw. -/
 def linkSplitCharge (s i : H) (b : ℝ) (θ : HyperSpace H R) : ℝ :=
   if s = i then 0 else splitCharge (admittedRtt s i b θ) (PathSample.splitSpread (extractHyper θ) s i)
 
+omit support in
 private theorem linkSplitCharge_nonneg (s i : H) (b : ℝ) (θ : HyperSpace H R) :
     0 ≤ linkSplitCharge s i b θ := by
   unfold linkSplitCharge
@@ -1133,8 +1161,9 @@ private theorem linkSplitCharge_nonneg (s i : H) (b : ℝ) (θ : HyperSpace H R)
   · exact le_rfl
   · exact mul_nonneg (mul_self_nonneg _) (le_max_left ..)
 
+omit support in
 private theorem splitSpread_odds {s i : H} (hi : s ≠ i) (θ : HyperSpace H R) :
-    PathSample.splitSpread (extractHyper θ) s i = 9/10 * sigmoid (splitLogOdds hi θ) := by
+    PathSample.splitSpread (extractHyper θ) s i = pop.splitCap * sigmoid (splitLogOdds hi θ) := by
   unfold PathSample.splitSpread
   rw [dite_eq_right hi]
   rfl
@@ -1158,6 +1187,7 @@ private theorem measurable_linkSplitCharge (s i : H) (b : ℝ) :
   exact (ht.mul ht).mul (hm.comp (measurable_const.mul
     (measurable_sigmoid.comp (measurable_splitLogOdds hi))))
 
+omit support in
 private theorem directional_integral {s i : H} (hi : s ≠ i) (b : ℝ) (θ : HyperSpace H R) :
     let t := admittedRtt s i b θ
     let a := PathSample.splitSpread (extractHyper θ) s i
@@ -1183,13 +1213,13 @@ private theorem linkSplitCharge_point {s i : H} (hi : s ≠ i) (b : ℝ) (θ : H
     let v := ∫⁻ ω, ENNReal.ofReal (staticOffset s i b (θ,ω) ^ 2) ∂dynMeasure
     let y := ENNReal.ofReal (linkSplitCharge s i b θ)
     v ≤ y ∧ y ≤ v + ENNReal.ofReal (admittedRtt s i b θ ^ 2) *
-      ENNReal.ofReal (splitChargeError (9/10)) := by
+      ENNReal.ofReal (splitChargeError pop.splitCap) := by
   dsimp only
   rw [directional_integral hi, linkSplitCharge, ite_eq_right hi]
   let a := PathSample.splitSpread (extractHyper θ) s i
-  have hab : a ≤ 9/10 := by
+  have hab : a ≤ pop.splitCap := by
     rw [show a = _ from splitSpread_odds hi θ]
-    exact mul_le_of_le_one_right (by norm_num) (sigmoid_lt_one _).le
+    exact mul_le_of_le_one_right support.split.1.le (sigmoid_lt_one _).le
   have h := splitRefinedCap_interval (PathSample.splitSpread_pos _ _ _).le hab
   have hc (t : ℝ) : ENNReal.ofReal (splitCharge t a) =
       ENNReal.ofReal (t^2) * ENNReal.ofReal (splitRefinedCap a) := by
@@ -1202,7 +1232,7 @@ private theorem linkSplitCharge_integral {s i : H} (hi : s ≠ i) (b : ℝ) {U :
     (hu : fpBaseRttTruncSq b ≤ U) :
     let x := ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (staticOffset s i b p ^ 2) ∂unifiedMeasure
     let y := ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (linkSplitCharge s i b θ) ∂hyperMeasure
-    x ≤ y ∧ y ≤ x + ENNReal.ofReal U * ENNReal.ofReal (splitChargeError (9/10)) := by
+    x ≤ y ∧ y ≤ x + ENNReal.ofReal U * ENNReal.ofReal (splitChargeError pop.splitCap) := by
   dsimp only
   have ht : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt s i b θ ^ 2)
       ∂hyperMeasure) ≤ ENNReal.ofReal U := by
@@ -1216,7 +1246,7 @@ private theorem linkSplitCharge_integral {s i : H} (hi : s ≠ i) (b : ℝ) {U :
   refine ⟨lintegral_mono fun θ => (linkSplitCharge_point hi b θ).1, ?_⟩
   refine (lintegral_mono (μ := hyperMeasure) fun θ => (linkSplitCharge_point hi b θ).2).trans ?_
   have hm' : Measurable fun θ : HyperSpace H R => ENNReal.ofReal (admittedRtt s i b θ ^ 2) *
-      ENNReal.ofReal (splitChargeError (9/10)) :=
+      ENNReal.ofReal (splitChargeError pop.splitCap) :=
     ((measurable_admittedRtt s i b).pow_const 2).ennreal_ofReal.mul_const _
   rw [lintegral_add_right _ hm', lintegral_mul_const' _ _ ENNReal.ofReal_ne_top]
   exact add_le_add le_rfl (mul_le_mul_left ht _)
@@ -1229,7 +1259,7 @@ private theorem pairCharge_integral (s i j : H) (b : ℝ) {U : ℝ}
     let x := ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
       ((staticOffset s i b p - staticOffset s j b p)^2) ∂unifiedMeasure
     let y := ∫⁻ θ : HyperSpace H R, splitPairPriorCharge s i j b θ ∂hyperMeasure
-    let d := ENNReal.ofReal U * ENNReal.ofReal (splitChargeError (9/10))
+    let d := ENNReal.ofReal U * ENNReal.ofReal (splitChargeError pop.splitCap)
     x ≤ y ∧ y ≤ x + (staticPairUnits s i j : ℝ≥0∞) * d := by
   dsimp only
   by_cases hij : i = j
@@ -1265,11 +1295,13 @@ def splitSyncPrior (dep : Deployment H R) (b : ℝ) : ℝ≥0∞ :=
   ((R : ℝ≥0∞)^2)⁻¹ * ∑ q ∈ speakerPairs R, ∫⁻ θ : HyperSpace H R,
     splitPairPriorCharge dep.sender (dep.host q.1) (dep.host q.2) b θ ∂hyperMeasure
 
+omit pop support in
 /-- The fourth-power correction never raises the contribution of any
 admitted route. The clamp at zero is redundant over the reals. -/
 theorem splitRefinedCap_le (a : ℝ) : splitRefinedCap a ≤ splitMomentCap a :=
   max_le (splitMomentCap_nonneg a) (min_le_left ..)
 
+omit support in
 /-- Apply the comparison before averaging. The earlier completion uses
 the same admission decisions and the same correlated route and host draws. -/
 theorem splitSyncPrior_le_square (dep : Deployment H R) (b : ℝ) :
@@ -1301,7 +1333,7 @@ theorem splitSyncPrior_interval (dep : Deployment H R) (b : ℝ) {U : ℝ}
     let actual := ∫⁻ p, staticSyncEnvelope dep b p ∂unifiedMeasure
     let charge := splitSyncPrior dep b
     actual ≤ charge ∧ charge ≤ actual + ENNReal.ofReal (staticSyncFactor dep.sender dep.host) *
-      (ENNReal.ofReal U * ENNReal.ofReal (splitChargeError (9/10))) := by
+      (ENNReal.ofReal U * ENNReal.ofReal (splitChargeError pop.splitCap)) := by
   let d := fun i => staticOffset (R := R) dep.sender (dep.host i) b
   let f := fun (q : Fin R × Fin R) (p : UnifiedSpace H R) =>
     ENNReal.ofReal ((d q.1 p - d q.2 p)^2)

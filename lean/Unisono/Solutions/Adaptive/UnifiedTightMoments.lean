@@ -6,13 +6,12 @@ public import Unisono.Solutions.Adaptive.UnifiedTightRttOrder
 public import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 public import Unisono.Spec.Models.ProofPriorReal
 
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Sharpened Komatsu Tails, Full-Prior `L²` Moments & Sample-Path Lindley Busy Fractions (`UnifiedTightMoments`)
 
 These full-prior estimates control individual probability and moment terms
-for communication, clock, and device effects. The numerical estimates use `ProofPrior.law`.
+for communication, clock, and device effects. Only the mixed network tilt below still uses `ProofPrior.law`.
 
 1. **Section 1 (`KomatsuRttAndTruncAsym`):**
    - `hasLaw_rttEndpoint` and `baseRtt_private` express the supplied propagation
@@ -213,17 +212,6 @@ theorem baseRtt_private [DecidableEq H] {i j : H} (hij : i ≠ j) (θ : HyperSpa
 
 end Propagation
 
-/- The remaining truncated moment estimates use the historical coefficients. -/
-theorem historicalRttEndpoint {z : {p : Sym2 H // ¬ p.IsDiag}} (h : H) :
-    HasLaw (fun θ : HyperSpace H R =>
-      (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) / Real.sqrt rttLogVariance)
-        (gaussianReal 0 1) hyperMeasure := by
-  have hp : (WorldPrior.rtt (K := ℝ)).slope * WorldPrior.privateNetwork = 21 / 25 := by
-    prior_values
-    norm_num
-  rw [← hp]
-  exact hasLaw_rttEndpoint h
-
 /-- Exact Esscher-tilt identity for `gaussianReal 0 1` on `Set.Iic z`:
 `∫⁻ x, 1_{x ≤ z} * exp(α * x) ∂N(0,1) = exp(α² / 2) * N(0,1)(Iic (z - α))`. -/
 private theorem lintegral_exp_indicator_Iic_gaussianReal_eq (α z : ℝ) :
@@ -256,6 +244,32 @@ private theorem normal_cutoff_moment {Ω : Type*} [MeasurableSpace Ω] {P : Meas
     lintegral_exp_indicator_Iic_gaussianReal_eq, ENNReal.ofReal_mul (Real.exp_pos _).le,
     standardNormalMass, ofReal_measureReal]
 
+section AdmittedMoments
+
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
+
+/-- Moment of the endpoint selected by the larger host score. The tilt
+acts on the private component before the comparison, for either sign. -/
+theorem rtt_exp_moment {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag}) (t : ℝ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (Real.exp
+        (t * (sharedRttLog z θ + rttPrivateLoad * max (θ (.xiHostNet i)) (θ (.xiHostNet j)))))
+        ∂hyperMeasure =
+      ENNReal.ofReal (2 * Real.exp (t^2 * rttLogVariance / 2) *
+        standardNormalMass (t * rttPrivateLoad / Real.sqrt 2)) := by
+  have h := pairScore_exp (R := R) hij z (.pairBaseRttG z) (by simp) (by simp) (by simp)
+    id measurable_id (hasLaw_hyperCoord_fp _) (t * (pop.rtt.slope * pop.sharedNetwork))
+    (t * rttPrivateLoad) (t * (pop.rtt.slope * pop.routeRtt)) (t * pop.rtt.logSd)
+  simp only [id_eq] at h
+  refine Eq.trans (lintegral_congr fun θ => ?_) (h.trans ?_)
+  · unfold sharedRttLog
+    congr 2
+    ring
+  rw [rttLogVariance_eq, rttPrivateLoad_eq]
+  ring_nf
+
+variable [support : TimingSupport pop]
+
 /-- Per-endpoint truncated second moment before testing which endpoint wins. -/
 private theorem rttScore_lintegral_le [DecidableEq H] {i j : H} (hij : i ≠ j) (h : H) (b : ℝ) :
     let σ := Real.sqrt rttLogVariance
@@ -266,82 +280,76 @@ private theorem rttScore_lintegral_le [DecidableEq H] {i j : H} (hij : i ≠ j) 
   let z := pairOf i j hij
   have hσ : 0 < σ := Real.sqrt_pos.mpr rttLogVariance_pos
   have hb := normal_cutoff_moment
-    (historicalRttEndpoint (R := R) (z := z) h) (2 * σ) (b / σ)
+    (hasLaw_rttEndpoint (R := R) (z := z) h) (2 * σ) (b / σ)
   have hsq : (2 * σ) ^ 2 / 2 = 2 * rttLogVariance := by
     rw [mul_pow, Real.sq_sqrt rttLogVariance_pos.le]; ring
-  rw [hsq] at hb
+  rw [hsq, ← rttPrivateLoad_eq] at hb
   refine le_trans (lintegral_mono fun θ => ?_) hb.le
   unfold rttScore
   split_ifs with hx
   · rw [Set.indicator_of_mem (Set.mem_Iic.mpr (div_le_div_of_nonneg_right hx hσ.le))]
-    rw [show 2 * σ * ((sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) / σ) =
-      2 * (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) by field_simp]
+    rw [show 2 * σ * ((sharedRttLog z θ + (rttPrivateLoad : ℝ) * θ (.xiHostNet h)) / σ) =
+      2 * (sharedRttLog z θ + (rttPrivateLoad : ℝ) * θ (.xiHostNet h)) by field_simp]
   · exact zero_le
-
-theorem xiPairNet_max (i j : H) (θ : HyperSpace H R) :
-    PathSample.xiPairNet (extractHyper θ) i j =
-      4 / 5 * θ .xiGlobalNet + 3 / 5 * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) := by
-  exact network_max i j θ
-
-theorem baseRtt_max_private [DecidableEq H] {i j : H} (hij : i ≠ j) (θ : HyperSpace H R) :
-    PathSample.baseRtt (extractHyper θ) i j =
-      1 / 1000 * Real.exp (sharedRttLog (pairOf i j hij) θ +
-        21 / 25 * max (θ (.xiHostNet i)) (θ (.xiHostNet j))) := by
-  rw [baseRtt_private hij]
-  prior_values
-  congr 3
-  ring
 
 private theorem baseRtt_max_charge [DecidableEq H] {i j : H} (hij : i ≠ j) (B : ℝ)
     (θ : HyperSpace H R) :
-    let f := rttScore (Real.log (1000 * B)) (sharedRttLog (pairOf i j hij) θ)
+    let f := rttScore (Real.log (B / pop.rtt.median)) (sharedRttLog (pairOf i j hij) θ)
     ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
         (fun θ' => ENNReal.ofReal ((PathSample.baseRtt (extractHyper θ') i j) ^ 2)) θ ≤
-      ENNReal.ofReal (1 / 10 ^ 6) * f (max (θ (.xiHostNet i)) (θ (.xiHostNet j))) := by
+      ENNReal.ofReal (pop.rtt.median ^ 2) * f (max (θ (.xiHostNet i)) (θ (.xiHostNet j))) := by
   intro f
   by_cases h : PathSample.baseRtt (extractHyper θ) i j ≤ B
   · rw [Set.indicator_of_mem h]
-    rw [baseRtt_max_private hij] at h ⊢
+    rw [baseRtt_private hij] at h ⊢
     let w := sharedRttLog (pairOf i j hij) θ
     let x : ℝ := θ (.xiHostNet i)
     let y : ℝ := θ (.xiHostNet j)
-    have he : Real.exp (w + 21 / 25 * max x y) ≤ 1000 * B := by
-      change 1 / 1000 * Real.exp (w + 21 / 25 * max x y) ≤ B at h
-      linarith only [h]
+    have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
+    have he : Real.exp (w + (rttPrivateLoad : ℝ) * max x y) ≤ B / pop.rtt.median := by
+      exact (le_div_iff₀ hp).mpr ((mul_comm _ _).trans_le h)
     have hb := Real.log_le_log (Real.exp_pos _) he
     rw [Real.log_exp] at hb
-    rw [mul_pow, show (1 / 1000 : ℝ) ^ 2 = 1 / 10 ^ 6 by norm_num,
-      ENNReal.ofReal_mul (by norm_num), ← Real.exp_natCast_mul, Nat.cast_ofNat]
+    rw [mul_pow, ENNReal.ofReal_mul (sq_nonneg _), ← Real.exp_natCast_mul, Nat.cast_ofNat]
     apply mul_le_mul_right
-    have hs : ENNReal.ofReal (Real.exp (2 * (w + 21 / 25 * max x y))) =
-        rttScore (Real.log (1000 * B)) w (max x y) := (ite_eq_left hb).symm
+    have hs : ENNReal.ofReal (Real.exp (2 * (w + (rttPrivateLoad : ℝ) * max x y))) =
+        rttScore (Real.log (B / pop.rtt.median)) w (max x y) := (ite_eq_left hb).symm
     exact hs.le
   · rw [Set.indicator_of_notMem h]; exact zero_le
 
 /-- Probability bound for an endpoint being maximal after weighting by squared RTT. -/
-def fpRttOrder : ℝ := standardNormalMass (2 * (21 / 25) / Real.sqrt 2)
+def fpRttOrder : ℝ := standardNormalMass (2 * (rttPrivateLoad : ℝ) / Real.sqrt 2)
 
+omit support in
 theorem fpRttOrder_nonneg : 0 ≤ fpRttOrder := standardNormalMass_nonneg _
 
-theorem fpRttOrder_lt_one : fpRttOrder < 1 := by
-  refine lt_of_le_of_lt (standardNormalMass_le_komatsu _) ?_
-  unfold komatsuCdfHi
-  rw [ite_eq_left (by positivity)]
-  exact sub_lt_self _ (by positivity)
+omit support in
+theorem fpRttOrder_le_one : fpRttOrder ≤ 1 := measureReal_le_one
 
-/-- Truncated propagation moment. The endpoint comparison reduces the lognormal
-term for every cutoff. The deterministic bound remains available for small cutoffs. -/
+/-- Only multiply the cutoff probability by the order probability when
+the cutoff is antitone in the selected score. -/
+def fpCutOrder : ℝ := if 0 ≤ (rttPrivateLoad : ℝ) then fpRttOrder else 1
+
+omit support in
+theorem fpCutOrder_nonneg : 0 ≤ fpCutOrder := by
+  unfold fpCutOrder
+  split
+  · exact fpRttOrder_nonneg
+  · exact zero_le_one
+
+/-- Either the cutoff itself or the order-adjusted marginal second moment. -/
 def fpBaseRttProductSq (B : ℝ) : ℝ :=
   if B ≤ 0 then 0
   else min (B ^ 2)
-    ((2 / 10 ^ 6) * fpRttOrder * Real.exp (2 * rttLogVariance)
-      * standardNormalMass (Real.log (1000 * B) / Real.sqrt rttLogVariance - 2 * Real.sqrt rttLogVariance))
+    ((2 * pop.rtt.median ^ 2) * fpCutOrder * Real.exp (2 * rttLogVariance)
+      * standardNormalMass (Real.log (B / pop.rtt.median) / Real.sqrt rttLogVariance - 2 * Real.sqrt rttLogVariance))
 
+omit support in
 theorem fpBaseRttProductSq_nonneg (B : ℝ) : 0 ≤ fpBaseRttProductSq B := by
   unfold fpBaseRttProductSq
   split_ifs
   · exact le_rfl
-  · have := fpRttOrder_nonneg
+  · have := fpCutOrder_nonneg
     exact le_min (sq_nonneg B) (mul_nonneg (by positivity) (standardNormalMass_nonneg _))
 
 /-- **Truncated full-prior `baseRtt²` `L²` bound (`baseRtt_product_le`):**
@@ -377,7 +385,7 @@ private theorem baseRtt_product_le [DecidableEq H] {i j : H} (hij : i ≠ j) (B 
                 exact pow_le_pow_left₀ hnn hp 2
               · rw [Set.indicator_of_notMem hp]; exact zero_le
         _ = ENNReal.ofReal (B ^ 2) := by rw [lintegral_const, measure_univ, mul_one]
-    · let b := Real.log (1000 * B)
+    · let b := Real.log (B / pop.rtt.median)
       let σ := Real.sqrt rttLogVariance
       let z := pairOf i j hij
       let F := fun (i' j' : H) (θ : HyperSpace H R) =>
@@ -389,12 +397,12 @@ private theorem baseRtt_product_le [DecidableEq H] {i j : H} (hij : i ≠ j) (B 
         · fun_prop
         · fun_prop
       have hu (i' j' : H) (hne : i' ≠ j') :
-          ∫⁻ θ, F i' j' θ ∂hyperMeasure ≤ ENNReal.ofReal (fpRttOrder * M) := by
-        rw [ENNReal.ofReal_mul fpRttOrder_nonneg]
+          ∫⁻ θ, F i' j' θ ∂hyperMeasure ≤ ENNReal.ofReal (fpCutOrder * M) := by
+        rw [ENNReal.ofReal_mul fpCutOrder_nonneg]
         exact (lintegral_orderedRttScore_le hne z b).trans
           (mul_le_mul_right (rttScore_lintegral_le hij i' b) _)
       refine (lintegral_mono (μ := hyperMeasure) (baseRtt_max_charge hij B)).trans
-        (le_trans (b := ∫⁻ θ, ENNReal.ofReal (1 / 10 ^ 6) * (F i j θ + F j i θ) ∂hyperMeasure)
+        (le_trans (b := ∫⁻ θ, ENNReal.ofReal (pop.rtt.median ^ 2) * (F i j θ + F j i θ) ∂hyperMeasure)
           (lintegral_mono fun θ => mul_le_mul_right ?_ _) ?_)
       · dsimp only [F, orderedRttScore]
         rcases le_total (θ (.xiHostNet j) : ℝ) (θ (.xiHostNet i)) with h | h
@@ -402,9 +410,9 @@ private theorem baseRtt_product_le [DecidableEq H] {i j : H} (hij : i ≠ j) (B 
         · rw [max_eq_right h, ite_eq_left h]; exact le_add_left le_rfl
       rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left hm]
       refine (mul_le_mul_right (add_le_add (hu i j hij) (hu j i hij.symm)) _).trans_eq ?_
-      have hn := mul_nonneg fpRttOrder_nonneg
+      have hn := mul_nonneg fpCutOrder_nonneg
         (mul_nonneg (Real.exp_pos (2 * rttLogVariance)).le (standardNormalMass_nonneg (b / σ - 2 * σ)))
-      rw [← ENNReal.ofReal_add hn hn, ← ENNReal.ofReal_mul (by norm_num)]
+      rw [← ENNReal.ofReal_add hn hn, ← ENNReal.ofReal_mul (sq_nonneg _)]
       dsimp only [M, b, σ]
       congr 1; ring
 
@@ -414,24 +422,25 @@ private def midPay (b m : ℝ) : ℝ≥0∞ :=
   if m ≤ b then ENNReal.ofReal (Real.exp (2*m)) else 0
 
 private def contrastPay (d : ℝ) : ℝ≥0∞ :=
-  ENNReal.ofReal (Real.exp (-(2 * (21/25) / Real.sqrt 2) * |d|))
+  ENNReal.ofReal (Real.exp (-(2 * (rttPrivateLoad : ℝ) / Real.sqrt 2) * |d|))
 
-private theorem midPay_le (b w x y : ℝ) :
+omit support in
+private theorem midPay_le (hc : 0 ≤ (rttPrivateLoad : ℝ)) (b w x y : ℝ) :
     rttScore b w (max x y) + midPay b (rttMid w x y) * contrastPay (rttContrast x y) ≤
       rttScore b w x + rttScore b w y := by
   have h : midPay b (rttMid w x y) * contrastPay (rttContrast x y) ≤ rttScore b w (min x y) := by
     unfold midPay contrastPay rttContrast rttMid
     split_ifs with hm
-    · have hmin : w + 21 / 25 * min x y ≤ b := by
+    · have hmin : w + (rttPrivateLoad : ℝ) * min x y ≤ b := by
         rcases le_total x y with h | h
-        · rw [min_eq_left h]; linarith only [hm, h]
-        · rw [min_eq_right h]; linarith only [hm, h]
+        · rw [min_eq_left h]; linarith only [hm, mul_le_mul_of_nonneg_left h hc]
+        · rw [min_eq_right h]; linarith only [hm, mul_le_mul_of_nonneg_left h hc]
       rw [rttScore, ite_eq_left hmin, ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add,
         abs_mul, abs_of_pos (by positivity : 0 < (Real.sqrt 2)⁻¹)]
       apply le_of_eq
       congr 2
-      rw [show -(2 * (21 / 25) / Real.sqrt 2) * ((Real.sqrt 2)⁻¹ * |x - y|) =
-          -(21/25) * |x-y| by
+      rw [show -(2 * (rttPrivateLoad : ℝ) / Real.sqrt 2) * ((Real.sqrt 2)⁻¹ * |x - y|) =
+          -(rttPrivateLoad : ℝ) * |x-y| by
         rw [← mul_assoc, div_eq_mul_inv, neg_mul_eq_neg_mul, mul_assoc _ (Real.sqrt 2)⁻¹ (Real.sqrt 2)⁻¹, ← pow_two,
           inv_pow, Real.sq_sqrt (by norm_num : (0:ℝ) ≤ 2)]
         ring]
@@ -444,11 +453,12 @@ private theorem midPay_le (b w x y : ℝ) :
   · rw [max_eq_right h, min_eq_left h, add_comm]
   · rw [max_eq_left h, min_eq_right h]
 
+omit support in
 private theorem contrastPay_integral {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
     {D : Ω → ℝ} (hd : HasLaw D (gaussianReal 0 1) P) :
     ∫⁻ θ, contrastPay (D θ) ∂P =
-      ENNReal.ofReal (2 * Real.exp ((21/25)^2) * (1 - fpRttOrder)) := by
-  let a := 2 * (21/25) / Real.sqrt 2
+      ENNReal.ofReal (2 * Real.exp ((rttPrivateLoad : ℝ)^2) * (1 - fpRttOrder)) := by
+  let a := 2 * (rttPrivateLoad : ℝ) / Real.sqrt 2
   let f := (Set.Iic (0 : ℝ)).indicator fun x => ENNReal.ofReal (Real.exp (a*x))
   have hf : Measurable f := Measurable.indicator (by fun_prop) measurableSet_Iic
   let μ := gaussianReal 0 1
@@ -472,13 +482,13 @@ private theorem contrastPay_integral {Ω : Type*} [MeasurableSpace Ω] {P : Meas
     unfold standardNormalMass
     rw [zero_sub, ← probReal_compl_eq_one_sub measurableSet_Iic, Set.compl_Iic]
     exact congrArg ENNReal.toReal (by rw [gaussianReal_Iic_eq_Ioi_neg, neg_neg])
-  have ha : a^2/2 = (21/25 : ℝ)^2 := by
+  have ha : a^2/2 = (rttPrivateLoad : ℝ)^2 := by
     unfold a; rw [div_pow, Real.sq_sqrt (by norm_num : (0:ℝ) ≤ 2)]; ring
   rw [hs]
   unfold f
   rw [normal_cutoff_moment hid, normal_cutoff_moment hneg, hp, ha, mul_assoc, two_mul,
-    ENNReal.ofReal_add (mul_nonneg (Real.exp_pos _).le (sub_nonneg.mpr fpRttOrder_lt_one.le))
-      (mul_nonneg (Real.exp_pos _).le (sub_nonneg.mpr fpRttOrder_lt_one.le))]
+    ENNReal.ofReal_add (mul_nonneg (Real.exp_pos _).le (sub_nonneg.mpr fpRttOrder_le_one))
+      (mul_nonneg (Real.exp_pos _).le (sub_nonneg.mpr fpRttOrder_le_one))]
 
 def rttMidMass (b : ℝ) : ℝ :=
   standardNormalMass (b / Real.sqrt rttMidVar - 2 * Real.sqrt rttMidVar)
@@ -518,16 +528,17 @@ private theorem mid_credit_integral {i j : H} (hij : i ≠ j) (z : {p : Sym2 H /
     ← ENNReal.ofReal_mul (mul_nonneg (Real.exp_pos _).le
       (show 0 ≤ rttMidMass b from standardNormalMass_nonneg _))]
   congr 1
-  rw [show 2 * rttLogVariance = 2 * rttMidVar + (21/25)^2 by
+  rw [show 2 * rttLogVariance = 2 * rttMidVar + (rttPrivateLoad : ℝ)^2 by
     rw [rttLogVariance_eq]
-    prior_values
-    norm_num [rttMidVar], Real.exp_add]
+    unfold rttMidVar rttSharedVar
+    rw [rttPrivateLoad_eq]
+    ring, Real.exp_add]
   ring
 
 def rttEndpointMass (b : ℝ) : ℝ :=
   standardNormalMass (b / Real.sqrt rttLogVariance - 2 * Real.sqrt rttLogVariance)
 
-private theorem max_score_le_midpoint [DecidableEq H] {i j : H} (hij : i ≠ j) (b : ℝ) :
+private theorem max_score_le_midpoint (hc : 0 ≤ (rttPrivateLoad : ℝ)) [DecidableEq H] {i j : H} (hij : i ≠ j) (b : ℝ) :
     ∫⁻ θ : HyperSpace H R, rttScore b (sharedRttLog (pairOf i j hij) θ)
         (max (θ (.xiHostNet i)) (θ (.xiHostNet j))) ∂hyperMeasure ≤
       ENNReal.ofReal (2 * Real.exp (2*rttLogVariance) *
@@ -537,7 +548,7 @@ private theorem max_score_le_midpoint [DecidableEq H] {i j : H} (hij : i ≠ j) 
   have mw : Measurable (sharedRttLog (R := R) z) := by unfold sharedRttLog; fun_prop
   have mx (i : H) : Measurable (X i) := by unfold X; fun_prop
   have hn : 0 ≤ (1 - fpRttOrder) * rttMidMass b :=
-    mul_nonneg (sub_nonneg.mpr fpRttOrder_lt_one.le) (standardNormalMass_nonneg _)
+    mul_nonneg (sub_nonneg.mpr fpRttOrder_le_one) (standardNormalMass_nonneg _)
   refine le_trans ?_ (ENNReal.ofReal_le_ofReal
     (mul_le_mul_of_nonneg_left (le_max_right _ _) (by positivity)))
   rw [mul_sub, ENNReal.ofReal_sub _ (mul_nonneg (by positivity) hn)]
@@ -545,7 +556,7 @@ private theorem max_score_le_midpoint [DecidableEq H] {i j : H} (hij : i ≠ j) 
   rw [← mid_credit_integral (R := R) hij z,
     ← lintegral_add_left (measurable_rttScore b mw ((mx i).max (mx j)))]
   refine (lintegral_mono (μ := hyperMeasure) fun θ =>
-    midPay_le b (sharedRttLog z θ) (X i θ) (X j θ)).trans ?_
+    midPay_le hc b (sharedRttLog z θ) (X i θ) (X j θ)).trans ?_
   rw [lintegral_add_left (measurable_rttScore b mw (mx i))]
   refine (add_le_add (rttScore_lintegral_le hij i b) (rttScore_lintegral_le hij j b)).trans_eq ?_
   have h := mul_nonneg (Real.exp_pos (2*rttLogVariance)).le
@@ -553,24 +564,30 @@ private theorem max_score_le_midpoint [DecidableEq H] {i j : H} (hij : i ≠ j) 
   unfold rttEndpointMass at h ⊢
   rw [← ENNReal.ofReal_add h h, ← two_mul, ← mul_assoc]
 
-/-- Subtract the admitted part of the smaller endpoint's second moment.
-A nonpositive cutoff admits no positive RTT. -/
+/-- For an increasing response subtract the admitted part of the smaller
+delay. For a decreasing response use the full selected second moment. -/
 def fpBaseRttMidpointSq (B : ℝ) : ℝ :=
   if B ≤ 0 then 0 else
-    let b := Real.log (1000 * B)
-    2 / 10^6 * Real.exp (2*rttLogVariance) *
-      max 0 (rttEndpointMass b - (1 - fpRttOrder) * rttMidMass b)
+    let b := Real.log (B / pop.rtt.median)
+    2 * pop.rtt.median ^ 2 * Real.exp (2*rttLogVariance) *
+      (if 0 ≤ (rttPrivateLoad : ℝ) then
+        max 0 (rttEndpointMass b - (1 - fpRttOrder) * rttMidMass b)
+      else fpRttOrder)
 
 /-- Both estimates hold for each cutoff, so the smaller can be chosen
 without conditioning on the sampled environment. -/
 def fpBaseRttTruncSq (B : ℝ) : ℝ := min (fpBaseRttProductSq B) (fpBaseRttMidpointSq B)
 
+omit support in
 theorem fpBaseRttTruncSq_nonneg (B : ℝ) : 0 ≤ fpBaseRttTruncSq B := by
   refine le_min (fpBaseRttProductSq_nonneg B) ?_
   unfold fpBaseRttMidpointSq
   split
   · exact le_rfl
-  · exact mul_nonneg (by positivity) (le_max_left ..)
+  · apply mul_nonneg (by positivity)
+    split
+    · exact le_max_left ..
+    · exact fpRttOrder_nonneg
 
 theorem unified_baseRtt_sq_trunc_lintegral_le [DecidableEq H] {i j : H} (hij : i ≠ j) (B : ℝ) :
     ∫⁻ θ : HyperSpace H R,
@@ -585,10 +602,50 @@ theorem unified_baseRtt_sq_trunc_lintegral_le [DecidableEq H] {i j : H} (hij : i
   rw [fpBaseRttMidpointSq, ite_eq_right h]
   refine (lintegral_mono (μ := hyperMeasure) (baseRtt_max_charge hij B)).trans ?_
   rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  refine (mul_le_mul_right (max_score_le_midpoint hij _) _).trans_eq ?_
-  rw [← ENNReal.ofReal_mul (by norm_num)]
+  dsimp only
+  by_cases hc : 0 ≤ (rttPrivateLoad : ℝ)
+  · rw [ite_eq_left hc]
+    refine (mul_le_mul_right (max_score_le_midpoint hc hij _) _).trans_eq ?_
+    rw [← ENNReal.ofReal_mul (sq_nonneg _)]
+    congr 1
+    ring
+  rw [ite_eq_right hc]
+  refine (mul_le_mul_right (le_trans (lintegral_mono fun θ => ?_)
+    (rtt_exp_moment (R := R) hij (pairOf i j hij) 2).le) _).trans_eq ?_
+  · unfold rttScore
+    split
+    · exact le_rfl
+    · exact zero_le
+  rw [← ENNReal.ofReal_mul (sq_nonneg _), show (2 : ℝ)^2 * rttLogVariance / 2 =
+    2 * rttLogVariance by ring]
+  unfold fpRttOrder
   congr 1
   ring
+
+end AdmittedMoments
+
+section HistoricalTruncation
+open scoped Unisono.Spec.ProofPrior
+
+/- The mixed clock and network term still uses the historical law. -/
+/-- These coefficients are used only by the historical truncated moments. -/
+theorem sharedRttLog_historical {H : Type} {R : ℕ} (z : {p : Sym2 H // ¬ p.IsDiag})
+    (θ : HyperSpace H R) :
+    sharedRttLog z θ =
+      28/25 * θ .xiGlobalNet + 49/100 * θ (.xiPairRoute z) + 7/20 * θ (.pairBaseRttG z) := by
+  unfold sharedRttLog
+  prior_values
+  ring
+
+theorem historicalRttEndpoint {z : {p : Sym2 H // ¬ p.IsDiag}} (h : H) :
+    HasLaw (fun θ : HyperSpace H R =>
+      (sharedRttLog z θ + 21 / 25 * θ (.xiHostNet h)) / Real.sqrt rttLogVariance)
+        (gaussianReal 0 1) hyperMeasure := by
+  have hp : (WorldPrior.rtt (K := ℝ)).slope * WorldPrior.privateNetwork = 21 / 25 := by
+    prior_values
+    norm_num
+  rw [← hp]
+  exact hasLaw_rttEndpoint h
 
 /-- Exact truncated exponential moment of `xiNet` conditioned on `{baseRtt i j ≤ B}` (`i ≠ j`):
 `exp(α² / 2) * komatsuCdfHi ((log(1000 * B) - (7 / 5) * α) / √rttLogVariance)`. -/
@@ -793,6 +850,8 @@ theorem unified_baseRtt_trunc_xiNet_exp_le [DecidableEq H] {i j h : H} (hij : i 
             * ENNReal.ofReal (komatsuCdfHi ((a - (7 / 5) * α) / σ)) := by gcongr
       _ = ENNReal.ofReal (Real.exp (α ^ 2 / 2) * komatsuCdfHi ((a - (7 / 5) * α) / σ)) :=
             (ENNReal.ofReal_mul (Real.exp_pos _).le).symm
+
+end HistoricalTruncation
 
 section TargetMoment
 

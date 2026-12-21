@@ -136,8 +136,12 @@ The [permanent silence estimate](theorems.md#misses-from-the-propagation-gate)
 uses `rtt`, `sharedNetwork`, `privateNetwork` and `routeRtt`. The two
 endpoints share the global network draw, the route draw and the pair's
 residual draw. The proof integrates those shared variables before
-bounding missed outputs. The separate estimate of static asymmetry on
-admitted paths still uses the historical law.
+bounding missed outputs. The [static error on admitted paths](theorems.md#static-propagation-error)
+uses the same draws, with a separate directional spread law given by
+`split`, `routeSplit` and `splitCap`. Their effects can be correlated.
+In a run with `--static-runs N`, the evaluator samples the split and also
+integrates over its final Gaussian innovation for each propagation draw.
+The reported integration error excludes sampling and floating-point error.
 
 Each device draws its report correlation time from `reportTime` and
 its hardware grid step from `quantization`. A host switch redraws the

@@ -2377,9 +2377,9 @@ theorem weightedParityStatic_rate_saving (hnet : ∃ r, dep.host r ≠ dep.sende
     (e : ℝ) (pairs : ℕ) :
     let b := syncBaseRttGate dep la c kn
     let factor := ENNReal.ofReal (staticSyncFactor dep.sender dep.host)
-    let saved := splitMomentCap (9/10) * max 0
+    let saved := splitMomentCap WorldPrior.splitCap * max 0
       (productRttSqUpper Real.pi b pairs - midpointRttSqUpper Real.pi b pairs)
-    let previous := splitMomentCap (9/10) * productRttSqUpper Real.pi b pairs -
+    let previous := splitMomentCap WorldPrior.splitCap * productRttSqUpper Real.pi b pairs -
       splitCredit Real.pi b pairs
     let charge := longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs
     let oldCharge := (longRun fun t => weightedParityPrefix dep la c hk t e) +
@@ -2399,7 +2399,7 @@ theorem weightedParityStatic_rate_shortRtt (hnet : ∃ r, dep.host r ≠ dep.sen
     let b := syncBaseRttGate dep la c kn
     let factor := ENNReal.ofReal (staticSyncFactor dep.sender dep.host)
     let saved := splitCredit Real.pi b pairs - meanSplitCredit Real.pi b pairs
-    let previous := splitMomentCap (9/10) * truncatedRttSqUpper Real.pi b pairs -
+    let previous := splitMomentCap WorldPrior.splitCap * truncatedRttSqUpper Real.pi b pairs -
       meanSplitCredit Real.pi b pairs
     let charge := longRun fun t => weightedParityStaticPrefix dep la c hk t e pairs
     let oldCharge := (longRun fun t => weightedParityPrefix dep la c hk t e) +
@@ -2727,7 +2727,7 @@ theorem priorSplit_interval (pairs : ℕ) :
   have hu := truncatedRttSqUpper_real b hb pairs
   have he : ENNReal.ofReal (staticChargeError Real.pi b pairs) =
       ENNReal.ofReal (truncatedRttSqUpper Real.pi b pairs) *
-        ENNReal.ofReal (splitChargeError (9/10)) := by
+        ENNReal.ofReal (splitChargeError WorldPrior.splitCap) := by
     unfold staticChargeError
     rw [← ENNReal.ofReal_mul ((fpBaseRttTruncSq_nonneg b).trans hu)]
     rfl

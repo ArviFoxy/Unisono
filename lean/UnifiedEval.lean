@@ -5365,6 +5365,52 @@ private def printClockBounds (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       s!"slope {ms t.slope} drift {ms drift} read {ms read} sum {ms clk} " ++
       s!"with timestamps {ms total} (coarse finiteness bound)")
 
+/-- The analytic charge and the independent propagation samples use
+the same supplied law in both replay and limits-only mode. -/
+private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
+    (label : String) (b : Float) (weights : EvalWeights Float) :
+    IO (Float × Float × RunningMoment) := do
+  let pi := Float.acos (-1)
+  let staticSq := staticOffsetSqUpper pi b o.cdfPairs
+  let factor : Float := staticSyncFactor cfg.sender cfg.host
+  let staticCap := factor * staticSq
+  let previousSq := productRttSqUpper pi b o.cdfPairs
+  let usedSq := truncatedRttSqUpper pi b o.cdfPairs
+  let oldCredit := meanSplitCredit pi b o.cdfPairs
+  let previousCap := factor * max 0 (splitMomentCap population.splitCap * usedSq - oldCredit)
+  let refund := shortRttRefund pi b o.cdfPairs
+  let adjusted := adjustedSplitBudget pi b o.cdfPairs
+  unless 0 ≤ refund && refund < 1 && adjusted > 0 && adjusted.isFinite do
+    throw (IO.userError "Invalid short-path split budget")
+  unless [staticCap, previousCap, usedSq, previousSq, oldCredit, midpointRttSqUpper pi b o.cdfPairs].all
+      (fun x => x.isFinite && 0 ≤ x) && staticCap ≤ previousCap do
+    throw (IO.userError "Invalid propagation moment bound")
+  IO.println (s!"{label} static pair cap ms² {fmtF (1e6*staticCap) 7} " ++
+    s!"previous {fmtF (1e6*previousCap) 7} weighted saving/s {fmtF (weights.sync*(previousCap-staticCap)) 7}")
+  let propagationError := factor * staticChargeError pi b o.cdfPairs
+  unless propagationError.isFinite && propagationError ≥ 0 do throw (IO.userError "Invalid split integration error")
+  IO.println (s!"  split integration error at most ms² {fmtF (1e6*propagationError) 8} " ++
+    s!"weighted/s {fmtF (weights.sync*propagationError) 7}, excluding sampling and rounding")
+  let splitMean ← if 0 < o.staticRuns then reportPropagation cfg o label b staticCap weights.sync
+    else pure {}
+  let (left, right) := if (rttPrivateLoad : Float) < 0 then ("cutoff", "selection")
+    else ("product", "midpoint")
+  IO.println (s!"  RTT second moment ms² {left} {fmtF (1e6*previousSq) 8} " ++
+    s!"{right} {fmtF (1e6*midpointRttSqUpper pi b o.cdfPairs) 8} used {fmtF (1e6*usedSq) 8}")
+  if 0 ≤ (rttPrivateLoad : Float) then
+    IO.println s!"  midpoint mass lower {fmtF (midpointMassLower pi b o.cdfPairs) 9}"
+  IO.println (s!"  admitted RTT first moment lower ms {fmtF (1000*admittedRttMeanLower pi b o.cdfPairs) 7} " ++
+    s!"odds budget {fmtF (splitOddsBudget pi o.cdfPairs) 7} slope {fmtF (splitCreditSlope population.splitCap) 9} " ++
+    s!"per remote credit ms² {fmtF (1e6*splitCredit pi b o.cdfPairs) 7}")
+  IO.println (s!"  short paths, budget reduction {fmtF refund 9} remaining {fmtF adjusted 9} " ++
+    s!"previous credit ms² {fmtF (1e6*oldCredit) 7} " ++
+    s!"extra credit ms² {fmtF (1e6*(splitCredit pi b o.cdfPairs-oldCredit)) 7}")
+  IO.println s!"{label} upper probability of the larger host score under squared RTT tilt {fmtF (rttOrderCap pi o.cdfPairs) 9} (CDF pairs {o.cdfPairs})"
+  IO.println (s!"{label} propagation per remote static ms² {fmtF (1e6*staticSq) 5} " ++
+    s!"static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
+    s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
+  return (staticCap, propagationError, splitMean)
+
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) (proofReports : Bool) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
@@ -5386,9 +5432,12 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
-  -- Distribution-specific propagation and delay caps have only been derived
-  -- for proofPrior. Share the sampler and all playback scoring across laws.
+  -- Static propagation and playback use the supplied law. The other
+  -- analytical comparisons below still require the historical inputs.
   if !proofReports then
+    if 0 < o.staticRuns then
+      let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
+      let _ ← reportStatic cfg o label b weights
     let trials ← collectTrials cfg params w o label
     let mean := summarizeShifted trials 0
     IO.println s!"{label} weighted total {mean (fun t => t.result.costs.weightedSum weights)}"
@@ -5416,37 +5465,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     IO.println (s!"{label} expected pre-capture frames per speaker [{fmtF lo 6}, {fmtF hi 6}] " ++
       s!"common cost/s over prefix [{fmtF (price*lo) 6}, {fmtF (price*hi) 6}]")
   let forced ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
-  let staticSq := staticOffsetSqUpper pi b o.cdfPairs
-  let factor : Float := staticSyncFactor cfg.sender cfg.host
-  let staticCap := factor * staticSq
-  let previousSq := productRttSqUpper pi b o.cdfPairs
-  let usedSq := truncatedRttSqUpper pi b o.cdfPairs
-  let oldCredit := meanSplitCredit pi b o.cdfPairs
-  let previousCap := factor * max 0 (splitMomentCap (0.9 : Float) * usedSq - oldCredit)
-  let refund := shortRttRefund pi b o.cdfPairs
-  let adjusted := adjustedSplitBudget pi b o.cdfPairs
-  unless 0 ≤ refund && refund < 1 && adjusted > 0 && adjusted.isFinite do
-    throw (IO.userError "Invalid short-path split budget")
-  unless 0 ≤ staticCap && staticCap ≤ previousCap && previousCap.isFinite do
-    throw (IO.userError "Invalid propagation moment bound")
-  IO.println (s!"{label} static pair cap ms² {fmtF (1e6*staticCap) 7} " ++
-    s!"previous {fmtF (1e6*previousCap) 7} weighted saving/s {fmtF (weights.sync*(previousCap-staticCap)) 7}")
-  let propagationError := factor * staticChargeError pi b o.cdfPairs
-  unless propagationError.isFinite && propagationError ≥ 0 do throw (IO.userError "Invalid split integration error")
-  IO.println (s!"  split integration error at most ms² {fmtF (1e6*propagationError) 8} " ++
-    s!"weighted/s {fmtF (weights.sync*propagationError) 7}, excluding sampling and rounding")
-  let splitMean ← if 0 < o.staticRuns then reportPropagation cfg o label b staticCap weights.sync
-    else pure {}
-  IO.println (s!"  RTT second moment ms² product {fmtF (1e6*previousSq) 8} " ++
-    s!"midpoint {fmtF (1e6*midpointRttSqUpper pi b o.cdfPairs) 8} " ++
-    s!"used {fmtF (1e6*usedSq) 8} " ++
-    s!"midpoint mass lower {fmtF (midpointMassLower pi b o.cdfPairs) 9}")
-  IO.println (s!"  admitted RTT first moment lower ms {fmtF (1000*admittedRttMeanLower pi b o.cdfPairs) 7} " ++
-    s!"odds budget {fmtF (splitOddsBudget pi o.cdfPairs) 7} slope {fmtF (splitCreditSlope 0.9) 9} " ++
-    s!"per remote credit ms² {fmtF (1e6*splitCredit pi b o.cdfPairs) 7}")
-  IO.println (s!"  short paths, budget reduction {fmtF refund 9} remaining {fmtF adjusted 9} " ++
-    s!"previous credit ms² {fmtF (1e6*oldCredit) 7} " ++
-    s!"extra credit ms² {fmtF (1e6*(splitCredit pi b o.cdfPairs-oldCredit)) 7}")
+  let (staticCap, propagationError, splitMean) ← reportStatic cfg o label b weights
   if 2 < params.pingMsgs then
     let delay := initialTick cfg params
     for r in List.finRange R do
@@ -5457,10 +5476,6 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
         IO.println (s!"{label} first probe r{r.val} by {fmtF (1e6 * probeWaitSeconds delay)} us " ++
           s!"after first handover, committed frames ≤ {fmtF cap}, full tick {fmtF full}, " ++
           s!"missed cost ≤ {fmtF (weights.missed * cap)} once")
-  IO.println s!"{label} upper probability of the larger endpoint under squared RTT tilt {fmtF (rttOrderCap pi o.cdfPairs) 9} (CDF pairs {o.cdfPairs})"
-  IO.println (s!"{label} propagation per remote static ms² {fmtF (1e6*staticSq) 5} " ++
-    s!"static tracking {fmtF (weights.tracking*staticSq) 5}, " ++
-    s!"pair factor {fmtF factor 5} weighted static sync {fmtF (weights.sync*factor*staticSq) 5}")
   let (q2,g2,g6,b2) : Float × Float × Float × Float := reportMoments
   let (biasWork,biasRate,biasVariance,biasSq) : Float × Float × Float × Float := biasMoments
   IO.println (s!"{label} device half-step envelope (ms²) {fmtF (1e6*q2) 8} " ++
@@ -6370,9 +6385,35 @@ private def testQueueLoads : IO Unit := do
       (stormLossMean1K b - 4).abs < 1e-12 && (stormLossMean2K b - 16).abs < 1e-12 do
     throw (IO.userError "Queue loads or the two burst-loss spreads ignored the supplied law")
 
+private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
+  -- Tilted median of either endpoint. Exactly half its squared mass
+  -- clears this cutoff. For decreasing delay one cannot multiply by
+  -- the order probability again, because the events reinforce each other.
+  let _p : WorldPrior Float := {base with
+    sharedNetwork := 1, privateNetwork := 1,
+    routeRtt := 0, rtt := ⟨1,-0.5,0.5⟩, splitCap := 0.4, split := ⟨0,0,1⟩}
+  let pi := Float.acos (-1)
+  let b := Float.exp 1.5
+  let pairs := 3
+  let cut := productRttSqUpper pi b pairs
+  let sel := midpointRttSqUpper pi b pairs
+  let order := rttOrderCap pi pairs
+  unless (cut-b).abs < 1e-10 && (sel-2*b*order).abs < 1e-10 &&
+      0 < order && order < 0.5 && cut*order < sel && truncatedRttSqUpper pi b pairs == sel &&
+      (splitOddsBudget pi pairs - (1 + Float.exp 0.5 / 2)).abs < 1e-10 &&
+      (staticOffsetSqUpper pi b pairs + splitCredit pi b pairs -
+        splitMomentCap 0.4 * sel).abs < 1e-10 do
+    throw (IO.userError "RTT cutoff, order or directional split ignored the signed response")
+  let _flat : WorldPrior Float := {_p with rtt := ⟨1,0,0.5⟩}
+  -- At zero loading the two endpoint delays coincide, even with private scores.
+  let mid := Float.exp 0.5
+  unless (truncatedRttSqUpper pi mid pairs - mid / 2).abs < 1e-10 do
+    throw (IO.userError "Equal endpoint delays must be charged once")
+
 private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   testQueueLoads
   let base ← IO.ofExcept (decodePrior proofPriorJson)
+  testSignedPropagation base
   let mute (slope cutoff : Float) :=
     let _p : WorldPrior Float := {base with rtt := ⟨1,slope,1⟩}
     forcedMuteProbUpper (Float.acos (-1)) cutoff 2
@@ -6559,7 +6600,7 @@ def main (args : List String) : IO Unit := do
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
-    IO.println "--prior FILE --limits-only evaluates target, callback, timestamp bias, queue and packet-loss terms for that law."
+    IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the original unmeasured inputs for proof evaluation and regression."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
@@ -6584,6 +6625,8 @@ def main (args : List String) : IO Unit := do
     | ["--self-test"] => pure (proofPrior Float, true, args)
     | _ => throw (IO.userError "Select --prior FILE or --proof-prior. See --help.")
   let _inst : WorldPrior Float := law
+  if !proofReports && args == ["--self-test"] then
+    throw (IO.userError "Run --self-test on its own. It supplies its own test populations.")
   -- Standard 3-host, 2-remote-speaker networked deployment (48 kHz, 5 ms blocks, 500 ms buffer)
   let dep : EvalDep Float :=
     { rate := 48000.0
@@ -6607,8 +6650,6 @@ def main (args : List String) : IO Unit := do
       device := id, messages := 2000, frames := 500000
       devBlockSize := fun d => if d.isSome then dep.outBlock else dep.capBlock
       capBuffer := dep.capBuffer, speakerLead := fun _ => dep.speakerLead }
-  if !proofReports && (args == ["--self-test"] || o.staticRuns != 0) then
-    throw (IO.userError "Use --proof-prior for --static-runs. Run --self-test separately.")
   if args == ["--self-test"] then
     testPopulation cfg.rate cfg.capBlock
     let all ← IO.ofExcept (selectedProfiles {})
@@ -6643,10 +6684,11 @@ def main (args : List String) : IO Unit := do
       let p := deriveParams cfg dep.lookahead weights tkn
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
+      let _ ← reportStatic cfg o label b weights
       printClockBounds cfg p label
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else
-    IO.println s!"Prior: supplied law, simulation only. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."
+    IO.println s!"Prior: supplied law. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."
   if o.limitsOnly then
     IO.println "Float evaluation of the bounds. No playback trajectories."
   else

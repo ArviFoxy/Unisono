@@ -317,8 +317,7 @@ def centralCdfUpper (pi x : K) (pairs : Nat) : K :=
   else outer
 
 /- Inputs for the analytical reports. Derive these from the same population
-as the simulator. The propagation proofs still use the historical population.
-The release and queue bounds allow arbitrary supported inputs. -/
+as the simulator. -/
 
 def squared (x : K) : K := sMul x x
 
@@ -334,6 +333,8 @@ def pairVariance (slope route sd : K) : K :=
   responseVariance slope (sAdd networkVariance (squared route)) sd
 
 def rttLogVariance : K := pairVariance prior.rtt.slope prior.routeRtt prior.rtt.logSd
+
+def rttPrivateLoad : K := sMul prior.rtt.slope prior.privateNetwork
 
 def inverseRttMedian : K := sDiv s1 prior.rtt.median
 
@@ -700,28 +701,26 @@ def staticPrice (R : Nat) (w : EvalWeights K) : K :=
 
 /-- Under the exponential tilt for squared RTT, the private host
 innovation shifts by twice its log RTT coefficient. The difference
-of the two private innovations has variance two. Truncating the
-selected host's RTT can only reduce its chance of being the larger. -/
+of the two private innovations has variance two. -/
 def rttOrderCap (pi : K) (pairs : Nat) : K :=
   let two := sQ 2 1
-  let privateLoad := sMul prior.rtt.slope (xiNetK s0 s1)
-  centralCdfUpper pi (sDiv (sMul two privateLoad) (AlgScalar.sqrt two)) pairs
+  centralCdfUpper pi (sDiv (sMul two rttPrivateLoad) (AlgScalar.sqrt two)) pairs
 
-/-- The pair uses the larger host impairment. Charge each endpoint
-only when it realizes that maximum, before applying the split envelope. -/
+/-- With a nonnegative loading the cutoff and winning the comparison
+are oppositely ordered. With a negative loading bound the cutoff alone. -/
 def productRttSqUpper (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0
   else
     let tilt := sMul (sQ 2 1) (AlgScalar.sqrt rttLogVariance)
-    let moment := sMul (sMul endpointRttSqScale (rttOrderCap pi pairs))
+    let order := if AlgScalar.le s0 (rttPrivateLoad : K) then rttOrderCap pi pairs else s1
+    let moment := sMul (sMul endpointRttSqScale order)
       (sExp (sMul (sQ 2 1) rttLogVariance))
     sMin (sMul b b) (sMul moment (centralCdfUpper pi (sSub (rttZ b) tilt) pairs))
 
 /-- Variance of the average of the two endpoint log scores. The shared
 terms survive averaging. The private variance is halved. -/
 def midpointRttLogVariance : K :=
-  let privateLoad := sMul prior.rtt.slope (xiNetK s0 s1)
-  sSub rttLogVariance (sDiv (sMul privateLoad privateLoad) (sQ 2 1))
+  sSub rttLogVariance (sDiv (squared rttPrivateLoad) (sQ 2 1))
 
 /-- Admitted mass of the midpoint under its squared exponential tilt.
 This lower bound is used only for the endpoint that loses the comparison. -/
@@ -732,17 +731,21 @@ def midpointMassLower (pi b : K) (pairs : Nat) : K :=
     let z := sSub (sDiv (sLog (sMul inverseRttMedian b)) sd) (sMul (sQ 2 1) sd)
     sMax s0 (sSub s1 (centralCdfUpper pi (sNeg z) pairs))
 
-/-- Subtract the smaller endpoint whenever the geometric mean clears
-the same cutoff. The signed half-difference is independent of this mean. -/
+/-- For increasing RTT subtract the smaller delay whenever the geometric
+mean clears the cutoff. For decreasing RTT the selected delay is already
+the smaller one. Use its full second moment under the selection law. -/
 def midpointRttSqUpper (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0
   else
     let two := sQ 2 1
-    let marginal := centralCdfUpper pi (sSub (rttZ b)
-      (sMul two (AlgScalar.sqrt rttLogVariance))) pairs
-    let credit := sMul (sMax s0 (sSub s1 (rttOrderCap pi pairs))) (midpointMassLower pi b pairs)
-    sMul (sMul endpointRttSqScale (sExp (sMul two rttLogVariance)))
-      (sMax s0 (sSub marginal credit))
+    let moment := sMul endpointRttSqScale (sExp (sMul two rttLogVariance))
+    let order := rttOrderCap pi pairs
+    if AlgScalar.le s0 (rttPrivateLoad : K) then
+      let marginal := centralCdfUpper pi (sSub (rttZ b)
+        (sMul two (AlgScalar.sqrt rttLogVariance))) pairs
+      let credit := sMul (sMax s0 (sSub s1 order)) (midpointMassLower pi b pairs)
+      sMul moment (sMax s0 (sSub marginal credit))
+    else sMul moment order
 
 /-- Both comparisons hold under the entire prior. Retain the better
 one even when the available normal CDF bounds are coarse. -/
@@ -760,7 +763,7 @@ def splitCreditSlope (spread : K) : K :=
 
 /-- Private loading for the first RTT moment tilt. -/
 def firstOrderZ : K :=
-  sDiv (sMul prior.rtt.slope (xiNetK s0 s1)) (AlgScalar.sqrt (sQ 2 1))
+  sDiv rttPrivateLoad (AlgScalar.sqrt (sQ 2 1))
 
 /-- Lower bound on E[RTT 1{RTT ≤ b}], in seconds. Subtract the entire
 upper tail of each endpoint from the mean of the maximum. -/
@@ -779,7 +782,7 @@ def splitOddsExponent : K :=
   sAdd prior.split.intercept (sDiv v (sQ 2 1))
 
 def splitOrderZ : K :=
-  sDiv (sMul prior.split.slope (xiNetK s0 s1)) (AlgScalar.sqrt (sQ 2 1))
+  sDiv (sMul prior.split.slope prior.privateNetwork) (AlgScalar.sqrt (sQ 2 1))
 
 def splitOddsBudget (pi : K) (pairs : Nat) : K :=
   sAdd s1 (sMul (sExp splitOddsExponent) (centralCdfUpper pi splitOrderZ pairs))

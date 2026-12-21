@@ -106,8 +106,9 @@ and link regime counts, the five queues' work and episode rates, and
 the [packet risk at release](docs/theorems.md#packet-risk-at-release).
 It separates ordinary packet drops from exhausted retries and bounds
 [misses from the propagation gate](docs/theorems.md#misses-from-the-propagation-gate)
-for each weight profile. The static asymmetry estimate and `--static-runs`
-still require `--proof-prior`.
+for each weight profile. It also bounds [static propagation error](docs/theorems.md#static-propagation-error).
+With `--prior FILE`, add `--static-runs N` to compare the bound with
+`N` propagation draws, with or without playback.
 
 Use `--dev-win-half H` to vary the device median window of `2H+1`
 reports. The [timestamp breakdown](docs/theorems.md#combined-timestamp-window)

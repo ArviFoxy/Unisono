@@ -394,6 +394,37 @@ speakers always pass. The proof integrates over the full population.
 for silence and resume losses on eligible links. That term still needs
 a numerical bound. The gate by itself gives no guarantee of playback.
 
+### Static propagation error
+
+On admitted paths the offset is `RTT × (forward fraction − 1/2)`.
+The [order calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightRttOrder.lean)
+uses the host with the larger network score. Write `p = a × privateNetwork`
+and let `Φ` be the standard normal CDF. Weighting by the squared delay
+shifts the selected endpoint's private Gaussian score by `2p`. The full
+second moment before the admission cutoff is
+
+```text
+2 m² exp(2v) Φ(2p / √2)
+```
+
+For `p ≥ 0`, a higher private score makes selection more likely and
+admission less likely. The product of their probabilities bounds the
+joint probability from above. A second bound uses the geometric mean
+of both delays to subtract part of the unselected endpoint's moment.
+For `p < 0`, selection and admission favor the same direction. The
+evaluator takes the smaller of the full selected moment and the sum
+of the two truncated marginal moments. Both cases also use the cap `b²`.
+
+The [directional split](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean)
+shares the host and route draws with the delay. The spread is
+`splitCap × sigmoid(Y)`, where `Y` has its own intercept, slope, route
+coefficient and residual spread. The proof uses the moments of the
+admitted delay and of `1 + exp(Y)/2` without assuming independence.
+[`longRun_playedStaticSync_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncAdmission.lean)
+bounds the static contribution on played frames under the supplied
+population. The bound still leaves the dynamic synchronization error
+in `unifiedTightSolution_longRun_sync_le_static_add`.
+
 ### Startup and the silence comparison
 
 Device startup time is `σ Z` with `σ = startupStd` and a standard normal
