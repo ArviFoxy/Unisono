@@ -560,6 +560,41 @@ def reportMoments : K × K × K × K :=
      (sExp (tilt (sMul (sQ 6 1) g.logSd)))) reportVolatilitySixth,
    sMul (squared b.median) (sExp (sAdd (tilt (sMul two b.slope)) (tilt (sMul two b.logSd)))))
 
+/-- Squared sum of RMS amplitudes for the persistent skew and the two
+wander bands. Each lognormal scale uses its own second-moment tilt. -/
+def oscillatorEnvelopeSq : K :=
+  let skew := skewScaleK prior.skew.logSd
+  let wander := wanderAmpK prior.wander.logSd
+  squared (sAdd (sAdd skew wander) wander)
+
+/-- Host plus device drift over a nominal interval. A device can follow
+its own oscillator or the host, so its squared envelope costs at most
+the sum of the two second moments. -/
+def timestampClockRms (blocks : Nat) (block : K) : K :=
+  let elapsed := sMul (sMul (sExp (sMul (sQ 2 1) maxClockLogRateK)) (AlgScalar.ofNat blocks)) block
+  sMul elapsed (sMul (sAdd s1 (AlgScalar.sqrt (sQ 2 1))) (AlgScalar.sqrt oscillatorEnvelopeSq))
+
+/-- RMS contributions in seconds. A separate probability bound handles
+windows where the outliers can control the median. -/
+structure TimestampTerms (K : Type) where
+  quantization : K
+  noise : K
+  pause : K
+  bias : K
+  clock : K
+
+/-- Use a sixth moment for the maximum noise over a nonempty set of reports.
+The bias and queue calculations can cover different time intervals. -/
+def timestampTerms (reports driftBlocks : Nat) (block biasWidth : K)
+    (pauseSpans : K × K × K) : TimestampTerms K :=
+  let (step, _, sixth, _) : K × K × K × K := reportMoments
+  let maxSq := sExp (sMul (sLog (sMul (AlgScalar.ofNat reports) sixth)) (sQ 1 3))
+  ⟨AlgScalar.sqrt step, AlgScalar.sqrt maxSq, AlgScalar.sqrt (pauseWindow pauseSpans),
+   AlgScalar.sqrt (biasWindow biasWidth).2, timestampClockRms driftBlocks block⟩
+
+def TimestampTerms.rms (t : TimestampTerms K) : K :=
+  sAdd (sAdd (sAdd (sAdd t.quantization t.noise) t.pause) t.bias) t.clock
+
 /-- One release has two possible endpoint scores. Integrate the link
 and channel drivers at their respective random times. Drop and MAC
 share a driver, so we add the charges without factoring their risks. -/

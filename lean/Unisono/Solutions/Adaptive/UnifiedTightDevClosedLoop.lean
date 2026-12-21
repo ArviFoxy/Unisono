@@ -96,124 +96,6 @@ private theorem longRun_ofReal_linear_add_const_le_cl (a b : ℝ) :
       rw [hT, ENNReal.zero_div]
     exact hlr0.trans zero_le
 
-private theorem sq_add_le_weighted_two {x y w : ℝ} (hw : 0 < w) :
-    (x + y) ^ 2 ≤ (1 + w) * x ^ 2 + (1 + 1 / w) * y ^ 2 := by
-  have h1 : 0 ≤ (Real.sqrt w * x - y / Real.sqrt w) ^ 2 := sq_nonneg _
-  have hsw : 0 < Real.sqrt w := Real.sqrt_pos.mpr hw
-  have hsq : Real.sqrt w ^ 2 = w := Real.sq_sqrt hw.le
-  have h2 : (Real.sqrt w * x - y / Real.sqrt w) ^ 2
-      = w * x ^ 2 - 2 * x * y + (1 / w) * y ^ 2 := by
-    have hmul : Real.sqrt w * x * (y / Real.sqrt w) = x * y := by
-      field_simp [hsw.ne']
-    have hdiv : (y / Real.sqrt w) ^ 2 = (1 / w) * y ^ 2 := by
-      rw [div_pow, hsq]; ring
-    calc (Real.sqrt w * x - y / Real.sqrt w) ^ 2
-        = (Real.sqrt w) ^ 2 * x ^ 2 - 2 * (Real.sqrt w * x * (y / Real.sqrt w))
-            + (y / Real.sqrt w) ^ 2 := by ring
-      _ = w * x ^ 2 - 2 * (x * y) + (1 / w) * y ^ 2 := by rw [hsq, hmul, hdiv]
-      _ = w * x ^ 2 - 2 * x * y + (1 / w) * y ^ 2 := by ring
-  linarith
-
-private theorem ofReal_le_of_forall_pos {X : ℝ≥0∞} {C : ℝ} (hC : 0 ≤ C)
-    (h : ∀ ε : ℝ, 0 < ε → X ≤ ENNReal.ofReal (C + ε)) : X ≤ ENNReal.ofReal C := by
-  by_contra hlt
-  push Not at hlt
-  cases X with
-  | top =>
-      have h1 := h 1 zero_lt_one
-      exact (lt_of_le_of_lt h1 ENNReal.ofReal_lt_top).ne rfl
-  | coe r =>
-      have hC_lt : C < (r : ℝ) := by
-        by_contra hle; push Not at hle
-        exact hlt.not_ge (ENNReal.ofReal_coe_nnreal.symm ▸ ENNReal.ofReal_le_ofReal hle)
-      set ε : ℝ := ((r : ℝ) - C) / 2
-      have hε : 0 < ε := by dsimp only [ε]; linarith
-      have hbd := h ε hε
-      have hle' : (r : ℝ) ≤ C + ε := by
-        rw [← ENNReal.ofReal_coe_nnreal] at hbd
-        exact (ENNReal.ofReal_le_ofReal_iff (by linarith)).mp hbd
-      dsimp only [ε] at hle'; linarith
-
-/-- **Parameter-free Minkowski `L²` inequality on `ENNReal` `lintegral`:**
-if `∫⁻ ofReal (f^2) ≤ ofReal A` and `∫⁻ ofReal (g^2) ≤ ofReal B` (`A, B ≥ 0`), then
-`∫⁻ ofReal ((f + g)^2) ≤ ofReal ((√A + √B)^2)` with zero magic weights. -/
-theorem lintegral_sq_add_le_sqrt_add {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
-    {f g : Ω → ℝ} (hf_m : Measurable f) {A B : ℝ} (hA : 0 ≤ A) (hB : 0 ≤ B)
-    (hf : ∫⁻ ω, ENNReal.ofReal ((f ω) ^ 2) ∂μ ≤ ENNReal.ofReal A)
-    (hg : ∫⁻ ω, ENNReal.ofReal ((g ω) ^ 2) ∂μ ≤ ENNReal.ofReal B) :
-    ∫⁻ ω, ENNReal.ofReal ((f ω + g ω) ^ 2) ∂μ
-      ≤ ENNReal.ofReal ((Real.sqrt A + Real.sqrt B) ^ 2) := by
-  have hweight : ∀ w : ℝ, 0 < w →
-      ∫⁻ ω, ENNReal.ofReal ((f ω + g ω) ^ 2) ∂μ
-        ≤ ENNReal.ofReal ((1 + w) * A + (1 + 1 / w) * B) := fun w hw => by
-    have hpt : ∀ ω, ENNReal.ofReal ((f ω + g ω) ^ 2)
-        ≤ ENNReal.ofReal (1 + w) * ENNReal.ofReal ((f ω) ^ 2)
-          + ENNReal.ofReal (1 + 1 / w) * ENNReal.ofReal ((g ω) ^ 2) := fun ω => by
-      rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
-        ← ENNReal.ofReal_add (by positivity) (by positivity)]
-      exact ENNReal.ofReal_le_ofReal (sq_add_le_weighted_two hw)
-    have hmf2 : Measurable fun ω => ENNReal.ofReal (1 + w) * ENNReal.ofReal ((f ω) ^ 2) :=
-      measurable_const.mul (ENNReal.measurable_ofReal.comp (hf_m.pow_const 2))
-    calc ∫⁻ ω, ENNReal.ofReal ((f ω + g ω) ^ 2) ∂μ
-        ≤ ∫⁻ ω, (ENNReal.ofReal (1 + w) * ENNReal.ofReal ((f ω) ^ 2)
-            + ENNReal.ofReal (1 + 1 / w) * ENNReal.ofReal ((g ω) ^ 2)) ∂μ := lintegral_mono hpt
-      _ = ENNReal.ofReal (1 + w) * (∫⁻ ω, ENNReal.ofReal ((f ω) ^ 2) ∂μ)
-            + ENNReal.ofReal (1 + 1 / w) * (∫⁻ ω, ENNReal.ofReal ((g ω) ^ 2) ∂μ) := by
-            rw [lintegral_add_left hmf2, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-              lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-      _ ≤ ENNReal.ofReal (1 + w) * ENNReal.ofReal A
-            + ENNReal.ofReal (1 + 1 / w) * ENNReal.ofReal B :=
-            add_le_add (mul_le_mul_of_nonneg_left hf zero_le) (mul_le_mul_of_nonneg_left hg zero_le)
-      _ = ENNReal.ofReal ((1 + w) * A + (1 + 1 / w) * B) := by
-            rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
-              ← ENNReal.ofReal_add (by positivity) (by positivity)]
-  by_cases hA0 : A = 0
-  · subst hA0; simp only [Real.sqrt_zero, zero_add, Real.sq_sqrt hB]
-    refine ofReal_le_of_forall_pos hB fun ε hε => ?_
-    by_cases hB0 : B = 0
-    · subst hB0
-      have h1 := hweight 1 zero_lt_one
-      simpa using h1.trans (ENNReal.ofReal_le_ofReal (by linarith))
-    · have hB_pos : 0 < B := lt_of_le_of_ne hB (Ne.symm hB0)
-      have hw : 0 < B / ε := div_pos hB_pos hε
-      refine (hweight (B / ε) hw).trans (ENNReal.ofReal_le_ofReal ?_)
-      have heq : (1 + B / ε) * 0 + (1 + 1 / (B / ε)) * B = B + ε := by
-        field_simp [hB_pos.ne', hε.ne']; ring
-      linarith
-  · by_cases hB0 : B = 0
-    · subst hB0; simp only [Real.sqrt_zero, add_zero, Real.sq_sqrt hA]
-      have hA_pos : 0 < A := lt_of_le_of_ne hA (Ne.symm hA0)
-      refine ofReal_le_of_forall_pos hA fun ε hε => ?_
-      have hw : 0 < ε / A := div_pos hε hA_pos
-      refine (hweight (ε / A) hw).trans (ENNReal.ofReal_le_ofReal ?_)
-      have heq : (1 + ε / A) * A + (1 + 1 / (ε / A)) * 0 = A + ε := by
-        field_simp [hA_pos.ne']; ring
-      linarith
-    · have hA_pos : 0 < A := lt_of_le_of_ne hA (Ne.symm hA0)
-      have hB_pos : 0 < B := lt_of_le_of_ne hB (Ne.symm hB0)
-      set w : ℝ := Real.sqrt B / Real.sqrt A
-      have hsqA : 0 < Real.sqrt A := Real.sqrt_pos.mpr hA_pos
-      have hsqB : 0 < Real.sqrt B := Real.sqrt_pos.mpr hB_pos
-      have hw : 0 < w := div_pos hsqB hsqA
-      refine (hweight w hw).trans (ENNReal.ofReal_le_ofReal ?_)
-      have h1 : w * A = Real.sqrt A * Real.sqrt B := by
-        dsimp only [w]
-        calc (Real.sqrt B / Real.sqrt A) * A
-            = (Real.sqrt B / Real.sqrt A) * (Real.sqrt A * Real.sqrt A) := by
-                rw [Real.mul_self_sqrt hA]
-          _ = Real.sqrt A * Real.sqrt B := by field_simp [hsqA.ne']
-      have h2 : (1 / w) * B = Real.sqrt A * Real.sqrt B := by
-        dsimp only [w]
-        calc (1 / (Real.sqrt B / Real.sqrt A)) * B
-            = (Real.sqrt A / Real.sqrt B) * (Real.sqrt B * Real.sqrt B) := by
-                rw [one_div_div, Real.mul_self_sqrt hB]
-          _ = Real.sqrt A * Real.sqrt B := by field_simp [hsqB.ne']
-      have h3 : (Real.sqrt A + Real.sqrt B) ^ 2 = A + 2 * (Real.sqrt A * Real.sqrt B) + B := by
-        calc (Real.sqrt A + Real.sqrt B) ^ 2
-            = Real.sqrt A ^ 2 + 2 * (Real.sqrt A * Real.sqrt B) + Real.sqrt B ^ 2 := by ring
-          _ = A + 2 * (Real.sqrt A * Real.sqrt B) + B := by rw [Real.sq_sqrt hA, Real.sq_sqrt hB]
-      linarith
-
 /-- **Parameter-free Minkowski `L²` inequality for `longRun` of `accruedFrames`:**
 if `f, g` have `longRun` `L²` bounds `A, B ≥ 0` on `accruedFrames` (with `f` measurable at each
 frame), then `f + g` has `longRun` `L²` bound `(√A + √B)²`. -/
@@ -1300,9 +1182,10 @@ private theorem cfg_capBufDur_nonneg (dep : Deployment H R) :
   change 0 ≤ (dep.captureBuffer : ℝ) * (((AlgConfig.ofDeployment dep).capBlock : ℝ) / dep.rate)
   positivity
 
+set_option linter.concreteInstances false in
 /-- Window maximum of squared GP timestamp error over capture blocks
 `[b_n - (D_cap + 2*h), b_n + D_cap]`. -/
-def capGpWinMaxSq (dep : Deployment H R) (knobs : TightKnobs ℝ) (b_n : ℕ)
+def capGpWinMaxSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (b_n : ℕ)
     (p : UnifiedSpace H R) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let D := capRefRadius dep knobs
@@ -1526,8 +1409,9 @@ theorem biasWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [Decidable
 
 end CaptureBias
 
+set_option linter.concreteInstances false in
 /-- Clean-event capture read error envelope at capture block `b_n` (step-independent). -/
-def capCleanEnv (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
+def capCleanEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R)
     (b_n : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let h := knobs.devWinHalf
@@ -1595,14 +1479,14 @@ def fpCapDevL2Sq (dep : Deployment H R) (knobs : TightKnobs ℝ) : ℝ :=
     + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
     + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
     + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
+        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
   let outProb : ℝ := captureOutlierRisk h D
   let capReadSq : ℝ :=
     Real.exp (2 * maxClockLogRate) * (cleanRms ^ 2 + (2 * cfg.capBufDur) ^ 2 * outProb)
   let slipRms : ℝ :=
     Real.exp (2 * maxClockLogRate)
     * (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur + 2 / dep.rate)
-    * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
+    * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
   (Real.sqrt capReadSq + slipRms + 2 / dep.rate) ^ 2
 
 theorem fpCapDevL2Sq_nonneg (dep : Deployment H R) (knobs : TightKnobs ℝ) :
@@ -2016,7 +1900,9 @@ theorem reportSixth_capture [pop : WorldPrior ℝ] [TimingSupport pop] [Decidabl
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
 
-private theorem measurable_capGpErrAt [DecidableEq H] (dep : Deployment H R) (b' : ℕ) :
+set_option linter.concreteInstances false in
+private theorem measurable_capGpErrAt [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R) (b' : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
       devGpErrAt dep none
         (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
@@ -2024,7 +1910,9 @@ private theorem measurable_capGpErrAt [DecidableEq H] (dep : Deployment H R) (b'
   exact Unisono.Solutions.Adaptive.Unified.measurable_devReportGpErr dep none
     ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture _)
 
-private theorem measurable_capGpWinMaxSq [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
+set_option linter.concreteInstances false in
+private theorem measurable_capGpWinMaxSq [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
     (b_n : ℕ) :
     Measurable fun p : UnifiedSpace H R => capGpWinMaxSq dep knobs b_n p := by
   let D := capRefRadius dep knobs
@@ -2039,7 +1927,9 @@ private theorem measurable_capGpWinMaxSq [DecidableEq H] (dep : Deployment H R) 
   rw [hrew]
   exact Finset.measurable_sup' hne fun b' _ => (measurable_capGpErrAt dep b').pow_const 2
 
-private theorem measurable_capCleanEnv [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
+set_option linter.concreteInstances false in
+private theorem measurable_capCleanEnv [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R) (knobs : TightKnobs ℝ)
     (b_n : ℕ) :
     Measurable fun p : UnifiedSpace H R => capCleanEnv dep knobs p b_n := by
   have hm_cap : ∀ b' : ℕ, Measurable fun p : UnifiedSpace H R =>
@@ -2203,7 +2093,9 @@ theorem pauseWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [Decidabl
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
     (hcap_ind _) (hcap_ind _) (hcap_ind _)
 
-private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
+set_option linter.concreteInstances false in
+private theorem unified_capCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (b_n : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let D := capRefRadius dep knobs
@@ -2219,7 +2111,7 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
       + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
       + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
       + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
-          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
+          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
     ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((capCleanEnv dep knobs p b_n) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (cleanRms ^ 2) := by
   intro cfg D h L_win W_cap W_cap_inc B_cap cleanRms
@@ -2314,22 +2206,22 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
   -- Component 5: clock-slip term
   have hHD_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((hostClockRateEnv p dep.sender + devClockRateEnv dep p none) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp) ^ 2) := by
+      ≤ ENNReal.ofReal (((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq) ^ 2) := by
     have hm_hce : Measurable fun p : UnifiedSpace H R => hostClockRateEnv p dep.sender := by
       unfold hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp PathSample.logNorm
         extractHyper extractHyperCoord extractDyn extractDynCoord
       fun_prop
-    have h1 := lintegral_sq_add_le_sqrt_add hm_hce fpHostLogRateSqSharp_nonneg
-      (mul_nonneg (by norm_num) fpHostLogRateSqSharp_nonneg)
-      (unified_hostClockRateEnv_sq_sharp_le dep.sender)
-      (unified_devClockRateEnv_sq_sharp_le dep none)
+    have h1 := lintegral_sq_add_le_sqrt_add hm_hce fpHostLogRateSq_nonneg
+      (mul_nonneg (by norm_num) fpHostLogRateSq_nonneg)
+      (unified_hostClockRateEnv_sq_lintegral_le dep.sender)
+      (unified_devClockRateEnv_sq_lintegral_le dep none)
     refine h1.trans_eq (congrArg ENNReal.ofReal ?_)
     rw [Real.sqrt_mul (by norm_num)]; ring
   have hSl_sq : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((Real.exp (2 * maxClockLogRate)
         * (hostClockRateEnv p dep.sender + devClockRateEnv dep p none)
         * ((2 * h : ℕ) : ℝ) * cfg.blockDur) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal ((Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
-          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)) ^ 2) := by
+          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)) ^ 2) := by
     set C_sl := Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
     have hrew : ∀ p, ENNReal.ofReal ((Real.exp (2 * maxClockLogRate)
           * (hostClockRateEnv p dep.sender + devClockRateEnv dep p none)
@@ -2383,11 +2275,44 @@ private theorem unified_capCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
         + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap)) := by
     rw [hsq2]; exact Real.sqrt_sq (by positivity)
   have hsq4 : Real.sqrt ((Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)) ^ 2)
+        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)) ^ 2)
       = Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
-          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp) :=
+          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq) :=
     Real.sqrt_sq (by positivity)
   rw [hsq3, hsq4]
+
+set_option linter.concreteInstances false in
+/-- The shared scalar calculation adds the RMS contributions. No
+independence of the errors at the selected report times is required. -/
+theorem timestampRms_real [pop : WorldPrior ℝ] [TimingSupport pop] {n : ℕ} (hn : 0 < n)
+    (drift : ℕ) (block width B Wr Wi : ℝ) :
+    (timestampTerms n drift block width (B, Wr, Wi)).rms =
+      Real.sqrt fpDevQErrSq
+      + Real.sqrt (((n : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      + Real.sqrt (fpPBiasBacklogSq B Wr Wi)
+      + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb width * (1 + fpHostSwRateMean * width))
+      + Real.exp (2 * maxClockLogRate) * (drift : ℝ) * block
+        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq) := by
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  have third : (sQ 1 3 : ℝ) = 1/3 := by change ((1 : ℤ) : ℝ) / ((3 : ℕ) : ℝ) = 1/3; norm_num
+  have hp := mul_pos (Nat.cast_pos.mpr hn : (0 : ℝ) < n) fpDevGpErrPow6Sharp_pos
+  unfold timestampTerms TimestampTerms.rms timestampClockRms
+  rw [reportMoments_real, pauseWindow_real, biasWindow_real, Real.rpow_def_of_pos hp]
+  simp only [two, third, maxClockLogRateK_eq]
+  rfl
+
+set_option linter.concreteInstances false in
+/-- Unconditional second moment of the capture envelope, including the
+reference search. This term does not charge a corrupted majority. -/
+theorem timestampWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
+    (dep : Deployment H R) (knobs : TightKnobs ℝ) (b : ℕ) :
+    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((capCleanEnv dep knobs p b) ^ 2) ∂unifiedMeasure
+      ≤ ENNReal.ofReal ((captureTimestampTerms (AlgConfig.ofDeployment dep) knobs).rms ^ 2) := by
+  unfold captureTimestampTerms
+  rw [capturePauseSpans_real]
+  dsimp only
+  rw [timestampRms_real (Nat.succ_pos _), captureSearchRadius, ceilSlots_eq]
+  exact unified_capCleanEnv_sq_le dep knobs b
 
 set_option linter.concreteInstances false in
 theorem unified_capBadOut_prob_le [pop : WorldPrior ℝ] [TimingSupport pop]
@@ -2463,14 +2388,14 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
     + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
     + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
     + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
+        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
   set outProb : ℝ := captureOutlierRisk h D
   set capReadSq : ℝ :=
     Real.exp (2 * maxClockLogRate) * (cleanRms ^ 2 + (2 * cfg.capBufDur) ^ 2 * outProb)
   set slipRms : ℝ :=
     Real.exp (2 * maxClockLogRate)
     * (knobs.maxLat + knobs.lqrClampDur + cfg.capBufDur + 2 / dep.rate)
-    * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
+    * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
   have hcb_eq : cfg.capBlock = dep.devBlockSize none := Nat.max_eq_right (dep.devBlockSize_pos none)
   have hbd_nn : 0 ≤ cfg.blockDur := div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
   have hbuf_nn : 0 ≤ cfg.capBufDur := cfg_capBufDur_nonneg dep
@@ -2576,15 +2501,15 @@ theorem unified_capDevErrSup_longRun_sq_le [DecidableEq H] (dep : Deployment H R
       ≤ ENNReal.ofReal (slipRms ^ 2) := by
     have hHD_sq : ∫⁻ p : UnifiedSpace H R,
           ENNReal.ofReal ((hostClockRateEnv p dep.sender + devClockRateEnv dep p none) ^ 2) ∂unifiedMeasure
-        ≤ ENNReal.ofReal (((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp) ^ 2) := by
+        ≤ ENNReal.ofReal (((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq) ^ 2) := by
       have hm_hce : Measurable fun p : UnifiedSpace H R => hostClockRateEnv p dep.sender := by
         unfold hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp PathSample.logNorm
           extractHyper extractHyperCoord extractDyn extractDynCoord
         fun_prop
-      have h1 := lintegral_sq_add_le_sqrt_add hm_hce fpHostLogRateSqSharp_nonneg
-        (mul_nonneg (by norm_num) fpHostLogRateSqSharp_nonneg)
-        (unified_hostClockRateEnv_sq_sharp_le dep.sender)
-        (unified_devClockRateEnv_sq_sharp_le dep none)
+      have h1 := lintegral_sq_add_le_sqrt_add hm_hce fpHostLogRateSq_nonneg
+        (mul_nonneg (by norm_num) fpHostLogRateSq_nonneg)
+        (unified_hostClockRateEnv_sq_lintegral_le dep.sender)
+        (unified_devClockRateEnv_sq_lintegral_le dep none)
       refine h1.trans_eq (congrArg ENNReal.ofReal ?_)
       rw [Real.sqrt_mul (by norm_num)]; ring
     set C_s := Real.exp (2 * maxClockLogRate)

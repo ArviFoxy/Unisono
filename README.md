@@ -88,6 +88,7 @@ format and run with a supplied population, use
 ```sh
 "$eval_bin" --print-proof-prior > prior.json
 "$eval_bin" --prior prior.json --limits-only
+"$eval_bin" --prior prior.json --dev-win-half 8 --limits-only
 "$eval_bin" --prior prior.json --seed 1 --runs 1 --warm 1 --seconds 1 --drain 1
 ```
 
@@ -102,6 +103,11 @@ and link regime counts, the five queues' work and episode rates, and
 the [packet risk at release](docs/theorems.md#packet-risk-at-release).
 It separates ordinary packet drops from exhausted retries. The propagation
 estimates and `--static-runs` still require `--proof-prior`.
+
+Use `--dev-win-half H` to vary the device median window of `2H+1`
+reports. The [timestamp breakdown](docs/theorems.md#combined-timestamp-window)
+shows how the five RMS terms change with that window. It reports the
+probability of an outlier majority separately.
 
 The four profiles use the **same environment and algorithm**. They change
 the weights on the six objective terms. Weights are symbolic in the proofs.

@@ -4949,6 +4949,8 @@ structure Options where
   netTilt : Nat := 0
   -- Preserve the historical split for the default numerical probes.
   jitterShare : Float := 1/4
+  -- Historical regression window, shared by the evaluator and the controller.
+  devWinHalf : Nat := 40
   traceLevels : Bool := false
   windows : Bool := false
   limitsOnly : Bool := false
@@ -4972,6 +4974,7 @@ def parseOptions (o : Options) : List String → Except String Options
   | k :: arg :: xs => do
     let some n := arg.toNat? | throw s!"Expected a natural number after {k}"
     let next ← match k with
+      | "--dev-win-half" => pure { o with devWinHalf := n }
       | "--seed" => pure { o with seed := n }
       | "--warm" => pure { o with warm := n }
       | "--history" => pure { o with history := some n }
@@ -5261,8 +5264,17 @@ private def printTimestampBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKn
   IO.println (s!"{label} pause sign second moment cap {fmtF (pauseSignSq : Float) 9} " ++
     s!"device factor {fmtF device 11} weighted peak {fmtF peak 9} " ++
     s!"weighted work {fmtF avg 9} weighted duration (s) {fmtF weighted 9}")
+  let window (name : String) (t : TimestampTerms Float) : IO Unit := do
+    unless t.rms.isFinite && t.quantization > 0 && t.noise > 0 && t.bias > 0 && t.pause > 0 &&
+        (t.clock > 0 || (h == 0 && t.clock == 0)) do
+      throw (IO.userError s!"{name} timestamp envelope is outside the Float range")
+    let ms (x : Float) := fmtF (1e3*x) 7
+    IO.println (s!"{label} {name} clean RMS caps (ms) quantization {ms t.quantization} " ++
+      s!"noise {ms t.noise} pause {ms t.pause} bias {ms t.bias} clock {ms t.clock} sum {ms t.rms}")
+  window "capture" (captureTimestampTerms cfg kn)
   emit "capture" (capturePauseSpans cfg kn)
   for r in List.finRange R do
+    window s!"playback {r.val}" (playbackTimestampTerms cfg kn r)
     emit s!"playback {r.val}" (playbackPauseSpans cfg kn r)
 
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
@@ -6310,6 +6322,16 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       close (devOutProbK (0 : Float) 0 0) (original / 2) &&
       close targetFourth (law.target.median ^ 4 * Float.exp (8 * law.target.logSd ^ 2)) do
     throw (IO.userError "Physical quantiles, outlier cap or target moment did not follow the supplied law")
+  let drift (pop : WorldPrior Float) (n : Nat) :=
+    let _p : WorldPrior Float := pop
+    timestampClockRms n (block.toFloat / rate)
+  let d := drift law 1
+  let largeSkew := {law with skew := {law.skew with logSd := law.skew.logSd * 2}}
+  let largeWander := {law with wander := {law.wander with median := law.wander.median * 2}}
+  unless drift law 0 == 0 && d > 0 && close (drift law 2) (2*d) &&
+      drift largeSkew 1 > d && drift largeWander 1 > d &&
+      close (drift {largeWander with skew := {law.skew with median := 2*law.skew.median}} 1) (2*d) do
+    throw (IO.userError "Clock RMS did not follow the skew, wander and interval inputs")
   -- With unit loadings and peak logit −2, order two uses η = 1/2.
   -- In three reports there are three pairs that can spoil the median.
   for gain in [(-1 : Float), 1] do
@@ -6437,6 +6459,7 @@ def main (args : List String) : IO Unit := do
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
+    IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
     IO.println "--static-runs N estimates prior propagation at seed + runs (at seed with --limits-only)."
     IO.println "--static-tilt N overrides --net-tilt for those draws only."
@@ -6467,7 +6490,7 @@ def main (args : List String) : IO Unit := do
   let o ← IO.ofExcept (parseOptions {} (if args == ["--self-test"] then [] else args))
   let tkn : TightKnobs Float :=
     { maxLat := 2.0, syncWin := 15.0, syncUpdatePeriod := 1.0, maxReplyLag := 0.5
-      ctrlMsgsCap := 22, devWinHalf := 40, devClampTol := 0.025
+      ctrlMsgsCap := 22, devWinHalf := o.devWinHalf, devClampTol := 0.025
       ermRoundDur := 10.0, ermWindow := 2, latGrid := 100
       priorBlocks := groupSize, bayesMargin := 0.35, bayesShrink := 0.9, bayesRttWeight := 0.55
       bayesMinZ := -2.5, bayesMaxZ := 3.5, jitCap := 0.2, rttFloor := 5e-5
@@ -6493,6 +6516,9 @@ def main (args : List String) : IO Unit := do
         throw (IO.userError "Single-profile selection changed the sweep")
     if (selectedProfiles {profile := some ""}).toOption.isSome then
       throw (IO.userError "Unknown profiles must fail")
+    let single ← IO.ofExcept (parseOptions {} ["--dev-win-half", "0"])
+    unless single.devWinHalf == 0 && (parseOptions {} ["--dev-win-half", "-1"]).toOption.isNone do
+      throw (IO.userError "Device window half-width must be a natural number")
     let share ← IO.ofExcept (parseOptions {} ["--jitter-share", "3", "8"])
     unless share.jitterShare == 3/8 &&
         (parseOptions {} ["--jitter-share", "1", "0"]).toOption.isNone &&

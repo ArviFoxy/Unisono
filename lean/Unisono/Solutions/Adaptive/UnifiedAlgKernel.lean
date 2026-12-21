@@ -725,6 +725,21 @@ def playbackPauseSpans (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) :
     (sAdd (sMul (AlgScalar.ofNat m) (cfg.outBlockDur r)) (cfg.speakerLead r))
   (span (n+1), span n, span (n+1))
 
+/-- The reference search expands the set of possible reports, while
+each median only extrapolates across its own window. -/
+def captureTimestampTerms (cfg : AlgConfig H R K) (kn : TightKnobs K) : TimestampTerms K :=
+  let spans := capturePauseSpans cfg kn
+  let n := 2 * kn.devWinHalf
+  timestampTerms (2 * captureSearchRadius cfg kn + n + 1) n cfg.blockDur spans.2.1 spans
+
+/-- Playback can extrapolate through the current block. The request
+lead affects the queue window but does not extend the bias interval. -/
+def playbackTimestampTerms (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) :
+    TimestampTerms K :=
+  let n := 2 * kn.devWinHalf
+  let width := sMul (sMul (sExp maxClockLogRateK) (AlgScalar.ofNat n)) (cfg.outBlockDur r)
+  timestampTerms (n+1) (n+1) (cfg.outBlockDur r) width (playbackPauseSpans cfg kn r)
+
 /-- Capture-side hardware timestamp outlier clamp (`[now - 2 * capClampSpan - tol, now + tol]`). -/
 def safeCapReport (cfg : AlgConfig H R K) (kn : TightKnobs K) (now reported : K) : K :=
   let sp := capClampSpan cfg (2 * kn.devWinHalf + 1)

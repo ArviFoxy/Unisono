@@ -210,6 +210,45 @@ not depend on the episode or switch draws. Both statements average over
 the full population. This term covers persistent bias only. Quantization,
 pause-dependent errors and other report noise enter separately.
 
+### Combined timestamp window
+
+[`timestampWindow_capture`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevClosedLoop.lean)
+and [`timestampWindow_playback`](../lean/Unisono/Solutions/Adaptive/UnifiedTightOutDevL2.lean)
+bound the expected square of the error envelope used when the median
+has a clean majority. The expectation is over the full law at any block.
+No conditioning on a clean majority is used. A corrupted majority and
+startup are charged separately in the controller analysis.
+
+For a lognormal scale `d`, write `r(d) = exp(log d.median + d.logSd²)`.
+The [clock proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevL2.lean)
+integrates the persistent skew times its standard normal driver and the
+two bounded wander bands. A host and an independent device oscillator
+each have log-rate RMS envelope at most `S = r(skew) + 2 r(wander)`.
+The actual device follows a convex combination of the two rates. The
+square of their maximum absolute value is bounded by the sum of their
+squares. This gives the factor `√2` below without fixing the coupling.
+
+Let `Q`, `P` and `B` be the squared quantization, host pause and persistent
+bias bounds above. Write `κ` for the physical log-rate limit, `M₆` for the
+report noise moment and `δ` for the local block duration. The
+[shared kernel](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
+uses Minkowski's inequality to sum the five RMS bounds in seconds.
+
+```text
+RMS ≤ √Q + (N M₆)^(1/6) + √P + √B + exp(2κ) d δ (1 + √2) S
+```
+
+| Window | Reports N | Extrapolation in blocks d |
+|---|---:|---:|
+| Capture with search radius D | 2D + 2h + 1 | 2h |
+| Playback | 2h + 1 | 2h + 1 |
+
+The helper `timestampRms_real` proves the identity with the evaluator's
+formula over real numbers. The printed values use floating point.
+`--dev-win-half H` sets `h` for both the simulation and the bound. A
+longer window can reduce the outlier probability while increasing the
+allowance for noise, pauses, bias and drift.
+
 ### Packet risk at release
 
 [`longRun_release_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)

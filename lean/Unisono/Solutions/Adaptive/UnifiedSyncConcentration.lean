@@ -1259,8 +1259,12 @@ theorem abs_clampLogRate_le_abs (x : ℝ) : |clampLogRate x| ≤ |x| := by
       ≤ maxClockLogRate * |x / maxClockLogRate| := mul_le_mul_of_nonneg_left (htanh _) hpos.le
     _ = |x| := by rw [abs_div, abs_of_pos hpos, mul_div_cancel₀ _ hpos.ne']
 
-/-- Time-independent per-host oscillator log-rate envelope (bounds `|hostLogRateAt h t|` for all
-`t : Time` simultaneously, with RMS `33.7 ppm` under `unifiedMeasure`). -/
+section ClockEnvelopes
+
+set_option linter.concreteInstances false
+variable [WorldPrior ℝ]
+
+/-- Envelope for the log rate of a host over its entire clock path. -/
 def hostClockRateEnv (p : UnifiedSpace H R) (h : H) : ℝ :=
   |PathSample.hostSkewScale (extractHyper p.1) h * (extractDyn p.2) (.hostLogRateG h)|
     + PathSample.hostWanderAmp (extractHyper p.1) h 0
@@ -1273,8 +1277,7 @@ theorem hostClockRateEnv_nonneg (p : UnifiedSpace H R) (h : H) : 0 ≤ hostClock
   have h1 : 0 < PathSample.hostWanderAmp (extractHyper p.1) h 1 := PathSample.logNorm_pos _ _ _
   linarith [abs_nonneg (PathSample.hostSkewScale (extractHyper p.1) h * (extractDyn p.2) (.hostLogRateG h))]
 
-/-- Time-independent pairwise relative clock-skew envelope `κ_pair(p, h) ≤ tightSkewSlope`
-(RMS `≈ 67.5 ppm`, 15× tighter than the worst-case `1000 ppm` oscillator clamp!). -/
+/-- The physical clamp also applies when the sampled amplitudes are large. -/
 def hostPairClockRate (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) : ℝ :=
   min tightSkewSlope
     (Real.exp (2 * maxClockLogRate) * (hostClockRateEnv p h + hostClockRateEnv p dep.sender))
@@ -1318,6 +1321,8 @@ theorem abs_hostLogRateAt_le_env (p : UnifiedSpace H R) (h : H) (t : Time) :
     (scaledBand (PathSample.hostWanderAmp (extractHyper p.1) h 1)
         (PathSample.hostWanderTime (extractHyper p.1) h 1) ((extractDyn p.2) (.hostWanderGP h 1)) t)
   linarith
+
+end ClockEnvelopes
 
 theorem one_add_clampSkewK_ge (s : ℝ) : (999 / 1000 : ℝ) ≤ 1 + clampSkewK s := by
   have h := (abs_le.mp (clampSkewK_abs_le s)).1

@@ -738,11 +738,11 @@ theorem unified_nicBasePair_trunc_sq_le [DecidableEq H] {i j : H} (hij : i ≠ j
 (`≈ 0.0044` at `Δ = 0.11 s` — GLOBAL, NOT multiplied by `N_win`!). -/
 def fpClockDriftBaseRttBadProb (Δ : ℝ) : ℝ :=
   4 * (1000 : ℝ) ^ 2 * Real.exp (8 * maxClockLogRate + 2 * baseRttLogVar)
-    * fpHostLogRateSqSharp * Δ ^ 2
+    * fpHostLogRateSq * Δ ^ 2
 
 theorem fpClockDriftBaseRttBadProb_nonneg (Δ : ℝ) : 0 ≤ fpClockDriftBaseRttBadProb Δ := by
   unfold fpClockDriftBaseRttBadProb
-  have := fpHostLogRateSqSharp_nonneg; positivity
+  have := fpHostLogRateSq_nonneg; positivity
 
 /-- **Global `hrtt0` failure probability bound (`unified_clockDrift_gt_baseRtt_prob_le`):**
 for `peer ≠ dep.sender` and any `Δ ≥ 0`,
@@ -832,17 +832,7 @@ theorem unified_clockDrift_gt_baseRtt_prob_le [DecidableEq H] (dep : Deployment 
   have hmeas_set : MeasurableSet {p : UnifiedSpace H R |
       PathSample.baseRtt (extractHyper p.1) dep.sender peer
         < hostPairClockRate dep p peer * Real.exp (2 * maxClockLogRate) * Δ} := by
-    have hm1 : Measurable fun p : UnifiedSpace H R =>
-        PathSample.baseRtt (extractHyper p.1) dep.sender peer := by
-      have hrew : (fun p : UnifiedSpace H R => PathSample.baseRtt (extractHyper p.1) dep.sender peer)
-          = fun p => Real.exp (Real.log (1 / 1000)
-            + (7 / 5) * (max ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet dep.sender))
-                ((4 / 5) * p.1 .xiGlobalNet + (3 / 5) * p.1 (.xiHostNet peer))
-              + (7 / 20) * p.1 (.xiPairRoute z))
-            + (7 / 20) * p.1 (.pairBaseRttG z)) := funext fun p => by
-        unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet PathSample.xiNet
-        rw [dite_eq_right hij]; rfl
-      rw [hrew]; fun_prop
+    have hm1 := Unisono.Spec.UnifiedWorld.measurable_baseRtt (R := R) dep.sender peer
     have hm2 : Measurable fun p : UnifiedSpace H R => hostPairClockRate dep p peer := by
       unfold hostPairClockRate hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp
         PathSample.logNorm extractHyper extractHyperCoord extractDyn extractDynCoord
@@ -865,14 +855,14 @@ theorem unified_clockDrift_gt_baseRtt_prob_le [DecidableEq H] (dep : Deployment 
       refine indepFun_hyper_of_disjoint hdisj
         (f' := fun u => ENNReal.ofReal ((min tightSkewSlope
           (Real.exp (2 * maxClockLogRate)
-            * ((|Real.exp (Real.log (3 / 200000) + (2 / 5) * u ⟨.hostSkewScaleG peer, by simp [S_clk]⟩)
+            * ((|Real.exp (Real.log WorldPrior.skew.median + WorldPrior.skew.logSd * u ⟨.hostSkewScaleG peer, by simp [S_clk]⟩)
                   * ω (.hostLogRateG peer)|
-                + Real.exp (Real.log (1 / 200000) + (2 / 5) * u ⟨.hostWanderAmpG peer 0, by simp [S_clk]⟩)
-                + Real.exp (Real.log (1 / 200000) + (2 / 5) * u ⟨.hostWanderAmpG peer 1, by simp [S_clk]⟩))
-              + (|Real.exp (Real.log (3 / 200000) + (2 / 5) * u ⟨.hostSkewScaleG dep.sender, by simp [S_clk]⟩)
+                + Real.exp (Real.log WorldPrior.wander.median + WorldPrior.wander.logSd * u ⟨.hostWanderAmpG peer 0, by simp [S_clk]⟩)
+                + Real.exp (Real.log WorldPrior.wander.median + WorldPrior.wander.logSd * u ⟨.hostWanderAmpG peer 1, by simp [S_clk]⟩))
+              + (|Real.exp (Real.log WorldPrior.skew.median + WorldPrior.skew.logSd * u ⟨.hostSkewScaleG dep.sender, by simp [S_clk]⟩)
                   * ω (.hostLogRateG dep.sender)|
-                + Real.exp (Real.log (1 / 200000) + (2 / 5) * u ⟨.hostWanderAmpG dep.sender 0, by simp [S_clk]⟩)
-                + Real.exp (Real.log (1 / 200000) + (2 / 5) * u ⟨.hostWanderAmpG dep.sender 1, by simp [S_clk]⟩))))) ^ 2))
+                + Real.exp (Real.log WorldPrior.wander.median + WorldPrior.wander.logSd * u ⟨.hostWanderAmpG dep.sender 0, by simp [S_clk]⟩)
+                + Real.exp (Real.log WorldPrior.wander.median + WorldPrior.wander.logSd * u ⟨.hostWanderAmpG dep.sender 1, by simp [S_clk]⟩))))) ^ 2))
         (g' := fun v => ENNReal.ofReal (Real.exp (-2 * ((7 / 5 : ℝ)
           * ((4 / 5) * v ⟨.xiGlobalNet, by simp [T_rtt]⟩ + (3 / 5) * v ⟨.xiHostNet dep.sender, by simp [T_rtt]⟩)
           + (49 / 100 : ℝ) * v ⟨.xiPairRoute z, by simp [T_rtt]⟩
@@ -902,8 +892,8 @@ theorem unified_clockDrift_gt_baseRtt_prob_le [DecidableEq H] (dep : Deployment 
     rw [lintegral_mul_const _ (Measurable.lintegral_prod_left hfClk_m),
       ← lintegral_prod_symm fClk hfClk_m.aemeasurable]
   have hClk_int : ∫⁻ p : UnifiedSpace H R, fClk p ∂unifiedMeasure
-      ≤ ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSqSharp) :=
-    unified_hostPairClockRate_sq_sharp_le dep peer
+      ≤ ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq) :=
+    unified_hostPairClockRate_sq_lintegral_le dep peer
   have hRtt_int : ∫⁻ θ, fRtt θ ∂hyperMeasure = ENNReal.ofReal (Real.exp (2 * baseRttLogVar)) := by
     -- Factor `fRtt` into 4 mutually independent standard-normal exponential factors
     let e1 : HyperSpace H R → ℝ≥0∞ := fun θ => ENNReal.ofReal (Real.exp ((-56 / 25 : ℝ) * θ .xiGlobalNet))
@@ -987,11 +977,11 @@ theorem unified_clockDrift_gt_baseRtt_prob_le [DecidableEq H] (dep : Deployment 
           * ∫⁻ p : UnifiedSpace H R, fClk p * fRtt p.1 ∂unifiedMeasure :=
           lintegral_const_mul' _ _ ENNReal.ofReal_ne_top
     _ ≤ ENNReal.ofReal ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
-          * (ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSqSharp)
+          * (ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq)
             * ENNReal.ofReal (Real.exp (2 * baseRttLogVar))) := by
           rw [hprod, hRtt_int]; gcongr
     _ = ENNReal.ofReal (fpClockDriftBaseRttBadProb Δ) := by
-          have := fpHostLogRateSqSharp_nonneg
+          have := fpHostLogRateSq_nonneg
           rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
           congr 1; unfold fpClockDriftBaseRttBadProb
           have he8 : Real.exp (4 * maxClockLogRate) * Real.exp (4 * maxClockLogRate)
@@ -999,10 +989,10 @@ theorem unified_clockDrift_gt_baseRtt_prob_le [DecidableEq H] (dep : Deployment 
               = Real.exp (8 * maxClockLogRate + 2 * baseRttLogVar) := by
             rw [← Real.exp_add, ← Real.exp_add]; congr 1; ring
           calc ((1000 : ℝ) ^ 2 * Real.exp (4 * maxClockLogRate) * Δ ^ 2)
-                * ((4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSqSharp)
+                * ((4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq)
                   * Real.exp (2 * baseRttLogVar))
               = 4 * (1000 : ℝ) ^ 2 * (Real.exp (4 * maxClockLogRate) * Real.exp (4 * maxClockLogRate)
-                  * Real.exp (2 * baseRttLogVar)) * fpHostLogRateSqSharp * Δ ^ 2 := by ring
+                  * Real.exp (2 * baseRttLogVar)) * fpHostLogRateSq * Δ ^ 2 := by ring
             _ = _ := by rw [he8]
 
 end TruncatedMacroAndVolHelpers
@@ -1076,13 +1066,13 @@ def fpLinkSwFactor2 := regimeCountSecond pop.linkSwitchRate
 
 theorem fpLinkSwFactor1_nonneg {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpLinkSwFactor1 W := by
   unfold fpLinkSwFactor1 regimeCountMean
-  have := switchMoment_pos pop.linkSwitchRate 1
+  have := scaleMoment_pos pop.linkSwitchRate 1
   positivity
 
 theorem fpLinkSwFactor2_nonneg {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpLinkSwFactor2 W := by
   unfold fpLinkSwFactor2 regimeCountSecond
-  have := switchMoment_pos pop.linkSwitchRate 1
-  have := switchMoment_pos pop.linkSwitchRate 2
+  have := scaleMoment_pos pop.linkSwitchRate 1
+  have := scaleMoment_pos pop.linkSwitchRate 2
   positivity
 
 end LinkSwitch
@@ -1245,14 +1235,14 @@ theorem regimeCount_moments_eq (law : Unisono.Spec.Scale ℝ)
     rw [ae_map_iff hlam_m.aemeasurable measurableSet_Ici]
     exact Eventually.of_forall fun θ => (PathSample.logNorm_pos _ _ _).le
   have hlam1 : ∫⁻ θ, ENNReal.ofReal (rate θ) ∂hyperMeasure =
-      ENNReal.ofReal (switchMoment law 1) := by
-    have hh := switchMoment_eq law hz 1
+      ENNReal.ofReal (scaleMoment law 1) := by
+    have hh := scaleMoment_eq law hz 1
     simp only [pow_one] at hh
     exact hh
   have hlam2 : ∫⁻ θ, ENNReal.ofReal ((rate θ)^2) ∂hyperMeasure =
-      ENNReal.ofReal (switchMoment law 2) := switchMoment_eq law hz 2
-  have hfirst := switchMoment_pos law 1
-  have hsecond := switchMoment_pos law 2
+      ENNReal.ofReal (scaleMoment law 2) := scaleMoment_eq law hz 2
+  have hfirst := scaleMoment_pos law 1
+  have hsecond := scaleMoment_pos law 2
   have hF_m : ∀ k : ℕ, Measurable fun q : ℝ × Cells =>
       ENNReal.ofReal ((1 + ((regimeIdx (pausedPath q.2) q.1 b
         - regimeIdx (pausedPath q.2) q.1 a : ℤ) : ℝ)) ^ k) := fun k => by

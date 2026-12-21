@@ -401,34 +401,19 @@ theorem lintegral_sq_add_gaussian_odd_le {a c M : ℝ} {f : ℝ → ℝ}
     (ENNReal.mul_right_inj two_ne_zero (by simp)).mp h2eq
   rw [h1]; gcongr
 
-/-- Moment of the Poisson intensity before observing a host or link. -/
-def switchMoment (law : Unisono.Spec.Scale ℝ) (n : ℕ) : ℝ :=
-  Real.exp ((n : ℝ) * Real.log law.median + ((n : ℝ) * law.logSd)^2 / 2)
-
-theorem switchMoment_pos (law : Unisono.Spec.Scale ℝ) (n : ℕ) :
-    0 < switchMoment law n := Real.exp_pos _
-
-theorem switchMoment_eq {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
-    (law : Unisono.Spec.Scale ℝ) {z : Ω → ℝ} (hz : HasLaw z (gaussianReal 0 1) μ) (n : ℕ) :
-    ∫⁻ ω, ENNReal.ofReal (PathSample.logNorm (Real.log law.median) law.logSd (z ω) ^ n) ∂μ =
-      ENNReal.ofReal (switchMoment law n) := by
-  let f := fun x : ℝ => ENNReal.ofReal (Real.exp (Real.log law.median + law.logSd * x) ^ n)
-  have hm : Measurable f := by unfold f; fun_prop
-  exact (hz.lintegral_comp hm.aemeasurable).trans (logNorm_lintegral_pow_eq _ _ n)
-
 set_option linter.concreteInstances false in
-def fpHostSwRateMean [population : WorldPrior ℝ] : ℝ := switchMoment population.hostSwitchRate 1
+def fpHostSwRateMean [population : WorldPrior ℝ] : ℝ := scaleMoment population.hostSwitchRate 1
 
 set_option linter.concreteInstances false in
 theorem fpHostSwRateMean_nonneg [population : WorldPrior ℝ] : 0 ≤ fpHostSwRateMean :=
-  (switchMoment_pos population.hostSwitchRate 1).le
+  (scaleMoment_pos population.hostSwitchRate 1).le
 
 /-- First and second moments of the number of regimes touched in a fixed window. -/
 def regimeCountMean (law : Unisono.Spec.Scale ℝ) (W : ℝ) : ℝ :=
-  1 + switchMoment law 1 * W
+  1 + scaleMoment law 1 * W
 
 def regimeCountSecond (law : Unisono.Spec.Scale ℝ) (W : ℝ) : ℝ :=
-  1 + 3 * switchMoment law 1 * W + switchMoment law 2 * W ^ 2
+  1 + 3 * scaleMoment law 1 * W + scaleMoment law 2 * W ^ 2
 
 theorem regimeCountMoments_real (law : Unisono.Spec.Scale ℝ) (W : ℝ) :
     regimeCountMoments law W = (regimeCountMean law W, regimeCountSecond law W) := by
@@ -436,22 +421,22 @@ theorem regimeCountMoments_real (law : Unisono.Spec.Scale ℝ) (W : ℝ) :
   have three : (sQ 3 1 : ℝ) = 3 := by change ((3 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 3; norm_num
   unfold regimeCountMoments
   simp only [two, three]
-  have mean : scaleDrawK law (sDiv law.logSd 2) = switchMoment law 1 := by
+  have mean : scaleDrawK law (sDiv law.logSd 2) = scaleMoment law 1 := by
     change Real.exp (Real.log law.median + law.logSd * (law.logSd / 2)) = _
-    unfold switchMoment
+    unfold scaleMoment
     push_cast
     congr 1
     ring
-  have second : squared (scaleDrawK law law.logSd) = switchMoment law 2 := by
+  have second : squared (scaleDrawK law law.logSd) = scaleMoment law 2 := by
     change Real.exp (Real.log law.median + law.logSd * law.logSd) *
       Real.exp (Real.log law.median + law.logSd * law.logSd) = _
     rw [← Real.exp_add]
-    unfold switchMoment
+    unfold scaleMoment
     push_cast
     congr 1
     ring
   rw [mean, second]
-  exact Prod.ext rfl (show 1 + 3 * (switchMoment law 1 * W) + switchMoment law 2 * (W * W) =
+  exact Prod.ext rfl (show 1 + 3 * (scaleMoment law 1 * W) + scaleMoment law 2 * (W * W) =
     regimeCountSecond law W by unfold regimeCountSecond; ring)
 
 theorem lintegral_regimeIdx_sub_eq' {lam s t : ℝ} (hlam : 0 ≤ lam) (hst : s ≤ t) :
@@ -538,7 +523,7 @@ theorem unified_hostRegime_sub_lintegral_le [population : WorldPrior ℝ] (h : H
       ∂unifiedMeasure = ENNReal.ofReal fpHostSwRateMean := by
     have hz : HasLaw (fun p : UnifiedSpace H R => (p.1 (.swHostRateG h) : ℝ))
         (gaussianReal 0 1) unifiedMeasure := hasLaw_unified_hyperCoord _
-    have me := switchMoment_eq population.hostSwitchRate hz 1
+    have me := scaleMoment_eq population.hostSwitchRate hz 1
     simp only [pow_one] at me
     exact me
   change ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (PathSample.hostSwRate (extractHyper p.1) h * W)

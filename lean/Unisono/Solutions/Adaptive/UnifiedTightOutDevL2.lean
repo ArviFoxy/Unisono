@@ -526,8 +526,9 @@ def outBlockCovFactor (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R
   Real.exp maxClockLogRate
     * (1 + knobs.speedBound + (3 + knobs.speedBound) / (cfg.outBlock r : ℝ))
 
+set_option linter.concreteInstances false in
 /-- Window maximum of squared GP timestamp error over playback blocks `[b - 2*h, b]`. -/
-def outGpWinMaxSq (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ)
+def outGpWinMaxSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ)
     (p : UnifiedSpace H R) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let h := knobs.devWinHalf
@@ -549,8 +550,9 @@ def outPBiasBlWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs 
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r (b * L))
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r ((b + 1) * L)) p
 
+set_option linter.concreteInstances false in
 /-- Sharp `W_0`-lookback persistent-bias squared-envelope over playback blocks `[b - 2*h, b]`. -/
-def outBiasStepWinSq (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ)
+def outBiasStepWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ)
     (p : UnifiedSpace H R) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let h := knobs.devWinHalf
@@ -559,8 +561,9 @@ def outBiasStepWinSq (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r ((b - 2 * h) * L))
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r (b * L)) p
 
+set_option linter.concreteInstances false in
 /-- Clean-event playback timestamp error envelope at speaker `r`, block `b` (step-independent). -/
-def outCleanEnv (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
+def outCleanEnv [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R)
     (p : UnifiedSpace H R) (b : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let h := knobs.devWinHalf
@@ -625,7 +628,7 @@ def fpOutDevL2Sq (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) : �
     + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)
     + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out))
     + Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
+        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
   let outProb : ℝ := outlierMajority h
   outBlockCovFactor dep knobs r
     * (Real.exp maxClockLogRate * (cleanRms ^ 2 + C_bad ^ 2 * outProb))
@@ -1158,7 +1161,9 @@ theorem reportSixth_playback [pop : WorldPrior ℝ] [TimingSupport pop] [Decidab
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)) (hne' _ (by simp))
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
 
-private theorem measurable_outGpErrAt [DecidableEq H] (dep : Deployment H R) (r : Fin R) (b' : ℕ) :
+set_option linter.concreteInstances false in
+private theorem measurable_outGpErrAt [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R) (r : Fin R) (b' : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
       devGpErrAt dep (some (dep.device r))
         (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
@@ -1166,7 +1171,9 @@ private theorem measurable_outGpErrAt [DecidableEq H] (dep : Deployment H R) (r 
   exact Unisono.Solutions.Adaptive.Unified.measurable_devReportGpErr dep (some (dep.device r))
     ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r _)
 
-private theorem measurable_outGpWinMaxSq [DecidableEq H] (dep : Deployment H R)
+set_option linter.concreteInstances false in
+private theorem measurable_outGpWinMaxSq [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
     Measurable fun p : UnifiedSpace H R => outGpWinMaxSq dep knobs r b p := by
   let h := knobs.devWinHalf
@@ -1181,7 +1188,9 @@ private theorem measurable_outGpWinMaxSq [DecidableEq H] (dep : Deployment H R)
   rw [hrew]
   exact Finset.measurable_sup' hne fun b' _ => (measurable_outGpErrAt dep r b').pow_const 2
 
-private theorem measurable_outCleanEnv [DecidableEq H] (dep : Deployment H R)
+set_option linter.concreteInstances false in
+private theorem measurable_outCleanEnv [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
     Measurable fun p : UnifiedSpace H R => outCleanEnv dep knobs r p b := by
   have hm_out : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
@@ -1423,7 +1432,9 @@ theorem pauseWindow_playback [pop : WorldPrior ℝ] [TimingSupport pop] [Decidab
       (fun k => hne' _ (by simp)) (fun k => hne' _ (by simp)))
     (hreq_ind _) (hout_ind _) (hout_ind _)
 
-private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
+set_option linter.concreteInstances false in
+private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R)
     (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
     let cfg := AlgConfig.ofDeployment dep
     let h := knobs.devWinHalf
@@ -1438,7 +1449,7 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
       + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)
       + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out))
       + Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
-          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
+          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
     ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((outCleanEnv dep knobs r p b) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (cleanRms ^ 2) := by
   intro cfg h L_win W_out W_out_reg B_out cleanRms
@@ -1534,7 +1545,7 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
       (fun p => by
         have hidx : (b - 2 * h) * cfg.outBlock r ≤ b * cfg.outBlock r :=
           Nat.mul_le_mul_right _ (by omega)
-        have hsub := (unifiedWorld_out_sub_bounds dep p r hidx).2
+        have hsub := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_out_sub_bounds dep p r hidx).2
         have hdiff : (((b * cfg.outBlock r : ℕ) : ℝ) - (((b - 2 * h) * cfg.outBlock r : ℕ) : ℝ))
               / dep.rate ≤ ((2 * h : ℕ) : ℝ) * cfg.outBlockDur r := by
           have hnat : b * cfg.outBlock r - (b - 2 * h) * cfg.outBlock r ≤ (2 * h) * cfg.outBlock r := by
@@ -1548,7 +1559,7 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
             = (2 * (h : ℝ)) * ((cfg.outBlock r : ℝ) / dep.rate)
           ring
         have h2 := hsub.trans (mul_le_mul_of_nonneg_left hdiff (Real.exp_pos _).le)
-        exact h2.trans_eq (by dsimp only [W_out]; ring))
+        exact h2.trans_eq (mul_assoc _ _ _).symm)
       (fun θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _
         (hne' _ (by simp) (by simp)) (hne' _ (by simp) (by simp))
         (fun k => hne' _ (by simp) (by simp)) (fun k => hne' _ (by simp) (by simp))
@@ -1591,22 +1602,22 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
   have hHD_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((hostClockRateEnv p (dep.host r)
           + devClockRateEnv dep p (some (dep.device r))) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp) ^ 2) := by
+      ≤ ENNReal.ofReal (((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq) ^ 2) := by
     have hm_hce : Measurable fun p : UnifiedSpace H R => hostClockRateEnv p (dep.host r) := by
       unfold hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp PathSample.logNorm
         extractHyper extractHyperCoord extractDyn extractDynCoord
       fun_prop
-    have h1 := lintegral_sq_add_le_sqrt_add hm_hce fpHostLogRateSqSharp_nonneg
-      (mul_nonneg (by norm_num) fpHostLogRateSqSharp_nonneg)
-      (unified_hostClockRateEnv_sq_sharp_le (dep.host r))
-      (unified_devClockRateEnv_sq_sharp_le dep (some (dep.device r)))
+    have h1 := lintegral_sq_add_le_sqrt_add hm_hce fpHostLogRateSq_nonneg
+      (mul_nonneg (by norm_num) fpHostLogRateSq_nonneg)
+      (unified_hostClockRateEnv_sq_lintegral_le (dep.host r))
+      (unified_devClockRateEnv_sq_lintegral_le dep (some (dep.device r)))
     refine h1.trans_eq (congrArg ENNReal.ofReal ?_)
     rw [Real.sqrt_mul (by norm_num)]; ring
   have hSl_sq : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((Real.exp (2 * maxClockLogRate)
         * (hostClockRateEnv p (dep.host r) + devClockRateEnv dep p (some (dep.device r)))
         * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal ((Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
-          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)) ^ 2) := by
+          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)) ^ 2) := by
     set C_sl := Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
     have hrew : ∀ p, ENNReal.ofReal ((Real.exp (2 * maxClockLogRate)
           * (hostClockRateEnv p (dep.host r) + devClockRateEnv dep p (some (dep.device r)))
@@ -1662,11 +1673,24 @@ private theorem unified_outCleanEnv_sq_le [DecidableEq H] (dep : Deployment H R)
         + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out)) := by
     rw [hsq2]; exact Real.sqrt_sq (by positivity)
   have hsq4 : Real.sqrt ((Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)) ^ 2)
+        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)) ^ 2)
       = Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
-          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp) :=
+          * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq) :=
     Real.sqrt_sq (by positivity)
   rw [hsq3, hsq4]
+
+set_option linter.concreteInstances false in
+/-- Unconditional second moment of the playback envelope at any block.
+A corrupted majority is charged separately. -/
+theorem timestampWindow_playback [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
+    (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ) :
+    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((outCleanEnv dep knobs r p b) ^ 2) ∂unifiedMeasure
+      ≤ ENNReal.ofReal ((playbackTimestampTerms (AlgConfig.ofDeployment dep) knobs r).rms ^ 2) := by
+  unfold playbackTimestampTerms
+  rw [playbackPauseSpans_real, maxClockLogRateK_eq]
+  dsimp only
+  rw [timestampRms_real (Nat.succ_pos _)]
+  exact unified_outCleanEnv_sq_le dep knobs r b
 
 set_option linter.concreteInstances false in
 theorem unified_outBadOut_prob_le [pop : WorldPrior ℝ] [TimingSupport pop]
@@ -2074,7 +2098,7 @@ theorem unifiedTightSolution_outDev_longRun_sq_le [DecidableEq H] (dep : Deploym
     + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)
     + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out))
     + Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * blkDur
-        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSqSharp)
+        * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq)
   set outProb : ℝ := outlierMajority h
   set M : Time → ℕ := outBlockHorizon dep knobs r
   -- Quadrature split of `(outDevErrAt b)^2` into `g1 p b`

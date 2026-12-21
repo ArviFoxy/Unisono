@@ -61,13 +61,13 @@ def fpHostSwFactor2 := regimeCountSecond pop.hostSwitchRate
 
 theorem fpHostSwFactor1_nonneg {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpHostSwFactor1 W := by
   unfold fpHostSwFactor1 regimeCountMean
-  have := switchMoment_pos pop.hostSwitchRate 1
+  have := scaleMoment_pos pop.hostSwitchRate 1
   positivity
 
 theorem fpHostSwFactor2_nonneg {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpHostSwFactor2 W := by
   unfold fpHostSwFactor2 regimeCountSecond
-  have := switchMoment_pos pop.hostSwitchRate 1
-  have := switchMoment_pos pop.hostSwitchRate 2
+  have := scaleMoment_pos pop.hostSwitchRate 1
+  have := scaleMoment_pos pop.hostSwitchRate 2
   positivity
 
 end HostSwitch

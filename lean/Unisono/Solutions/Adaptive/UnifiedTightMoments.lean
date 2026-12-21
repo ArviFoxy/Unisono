@@ -26,14 +26,10 @@ for communication, clock, and device effects. The numerical estimates use `Proof
    - `fpTargetLatSq` & `unified_targetLatencyAt_sq_lintegral_eq`: exact `E[targetLatencyAt²]`.
 2. **Section 2 (`ClockDeviceDynMomentsAndTelescoping`):**
    - `lintegral_sq_stationaryPath_eq` (`E[(stationaryPath 1 1 y t)²] = 1`).
-   - `fpHostLogRateSq`, `unified_hostClockRateEnv_sq_lintegral_le`,
-     `unified_hostLogRateAt_sq_lintegral_le`, and `unified_hostPairClockRate_sq_lintegral_le`
-     (`(67.6 ppm)²` RMS pairwise clock-skew envelope — 15× tighter than the `1000 ppm` clamp!).
-   - `ownDevClockRateEnv`, `devClockRateEnv`, `fpClockSkewTail u`, and
-     `unified_devLogRate_diff_gt_prob_le`: time-uniform full-prior tail for
-     `∃ t, u / 2 < |devLogRate_out t - devLogRate_cap t|` (`≈ 0.21%` at `u = 1/1200`).
-   - `fpDevReportNonOutSq` & `unified_devReportNonOut_sq_lintegral_le`: exact `L²` bound on
-     non-outlier device timestamp error `(|gpErr| + |qErr|)²` (`(0.64 ms)²`).
+   - `ownDevClockRateEnv`, `devClockRateEnv` and `unified_devLogRate_diff_gt_prob_le`
+     bound the probability of a relative drift excursion at any time. The population
+     and the partition of the Gaussian tail are explicit. The matching second
+     moments live in `UnifiedTightDevL2`.
    - `sum_pos_diff_le_half_add`: exact telescoping bound for upward level jumps.
 3. **Section 3 (`SamplePathLindleyBusyFraction`):**
    - `backlog_step_le`: exact deterministic Lindley step inequality.
@@ -1030,46 +1026,38 @@ theorem lintegral_sq_stationaryPath_eq {σ τ : ℝ} (hτ : 0 < τ) (t : ℝ) :
     rw [← h1, h2]; simp
   rw [← ofReal_integral_eq_lintegral_ofReal hsq (Eventually.of_forall fun _ => sq_nonneg _), hvar]
 
-/-- **Two-step Komatsu tail for `a₀ * exp(σ * G) * |Z| > T`** with independent standard normals
-`G, Z ~ N(0, 1)`. The scale `a₀`, spread `σ` and threshold `T` are symbolic.
-The proof fixes the partition points at `(2/5) * log(T / a₀) / σ` and
-`(7/10) * log(T / a₀) / σ`. -/
-def logNormMulGaussTail (a₀ σ T : ℝ) : ℝ :=
+/-- Partition the skew scale's standard normal driver at any two scores.
+The three regions charge the residual Gaussian, both drivers, and the scale alone. -/
+def logNormMulGaussTail (a₀ σ T z₁ z₂ : ℝ) : ℝ :=
   if T ≤ a₀ then 1
   else
-    let L := Real.log (T / a₀) / σ
-    let z₁ := (2 / 5) * L
-    let z₂ := (7 / 10) * L
     min 1 (2 * komatsuTail (T / (a₀ * Real.exp (σ * z₁)))
       + komatsuTail z₁ * (2 * komatsuTail (T / (a₀ * Real.exp (σ * z₂))))
       + komatsuTail z₂)
 
-theorem logNormMulGaussTail_nonneg (a₀ σ T : ℝ) : 0 ≤ logNormMulGaussTail a₀ σ T := by
+theorem logNormMulGaussTail_nonneg (a₀ σ T z₁ z₂ : ℝ) : 0 ≤ logNormMulGaussTail a₀ σ T z₁ z₂ := by
   unfold logNormMulGaussTail
   split_ifs
   · norm_num
   · refine le_min (by norm_num) ?_
-    have h1 := komatsuTail_nonneg (T / (a₀ * Real.exp (σ * ((2 / 5) * (Real.log (T / a₀) / σ)))))
-    have h2 := komatsuTail_nonneg ((2 / 5) * (Real.log (T / a₀) / σ))
-    have h3 := komatsuTail_nonneg (T / (a₀ * Real.exp (σ * ((7 / 10) * (Real.log (T / a₀) / σ)))))
-    have h4 := komatsuTail_nonneg ((7 / 10) * (Real.log (T / a₀) / σ))
+    have h1 := komatsuTail_nonneg (T / (a₀ * Real.exp (σ * z₁)))
+    have h2 := komatsuTail_nonneg z₁
+    have h3 := komatsuTail_nonneg (T / (a₀ * Real.exp (σ * z₂)))
+    have h4 := komatsuTail_nonneg z₂
     positivity
 
 theorem indep_logNorm_mul_abs_gaussian_tail_le {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
     [IsProbabilityMeasure P] {G Z : Ω → ℝ}
     (hG : HasLaw G (gaussianReal 0 1) P) (hZ : HasLaw Z (gaussianReal 0 1) P)
-    (hind : IndepFun G Z P) {a₀ σ T : ℝ} (ha₀ : 0 < a₀) (hσ : 0 < σ) :
+    (hind : IndepFun G Z P) (z₁ z₂ : ℝ) {a₀ σ T : ℝ} (ha₀ : 0 < a₀) (hσ : 0 < σ) :
     P {ω | T < a₀ * Real.exp (σ * G ω) * |Z ω|}
-      ≤ ENNReal.ofReal (logNormMulGaussTail a₀ σ T) := by
+      ≤ ENNReal.ofReal (logNormMulGaussTail a₀ σ T z₁ z₂) := by
   unfold logNormMulGaussTail
   by_cases hTa : T ≤ a₀
   · rw [ite_eq_left hTa, ENNReal.ofReal_one]; exact prob_le_one
   · rw [ite_eq_right hTa, ENNReal.ofReal_min]
     push Not at hTa
     refine le_min (by rw [ENNReal.ofReal_one]; exact prob_le_one) ?_
-    set L := Real.log (T / a₀) / σ
-    set z₁ := (2 / 5) * L
-    set z₂ := (7 / 10) * L
     set t₁ := T / (a₀ * Real.exp (σ * z₁))
     set t₂ := T / (a₀ * Real.exp (σ * z₂))
     have habs_tail : ∀ t : ℝ, P {ω | t < |Z ω|} ≤ ENNReal.ofReal (2 * komatsuTail t) := fun t => by
@@ -1145,218 +1133,6 @@ theorem indep_logNorm_mul_abs_gaussian_tail_le {Ω : Type*} [MeasurableSpace Ω]
             rw [← ENNReal.ofReal_add h1n h2n,
               ← ENNReal.ofReal_add (add_nonneg h1n h2n) (komatsuTail_nonneg _)]
 
-/-- Exact closed-form full-prior second-moment cap on `rawHostLogRateAt h t` and `hostLogRateAt h t`
-(`≈ 1.14 × 10⁻⁹`, i.e., `33.8 ppm` RMS!). -/
-def fpHostLogRateSq : ℝ :=
-  3 * ((11 / (4 * 10 ^ 10 : ℝ)) * Real.exp (8 / 25))
-
-theorem fpHostLogRateSq_nonneg : 0 ≤ fpHostLogRateSq := by unfold fpHostLogRateSq; positivity
-
-/-- **Full-prior `L²` bound on `hostClockRateEnv p h` (`unified_hostClockRateEnv_sq_lintegral_le`):**
-`∫⁻ p, ofReal ((hostClockRateEnv p h)²) ∂unifiedMeasure ≤ ofReal fpHostLogRateSq` (`(33.8 ppm)²`). -/
-theorem unified_hostClockRateEnv_sq_lintegral_le (h : H) :
-    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((hostClockRateEnv p h) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal fpHostLogRateSq := by
-  have hpt : ∀ p : UnifiedSpace H R,
-      ENNReal.ofReal ((hostClockRateEnv p h) ^ 2)
-        ≤ ENNReal.ofReal 3
-            * (ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2
-                  * (p.2 (.hostLogRateG h)) ^ 2)
-              + ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 0) ^ 2)
-              + ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 1) ^ 2)) := fun p => by
-    rw [← ENNReal.ofReal_add (by positivity) (by positivity),
-      ← ENNReal.ofReal_add (by positivity) (by positivity), ← ENNReal.ofReal_mul (by norm_num)]
-    refine ENNReal.ofReal_le_ofReal ?_
-    unfold hostClockRateEnv
-    have h3 : ∀ a b c : ℝ, (a + b + c) ^ 2 ≤ 3 * (a ^ 2 + b ^ 2 + c ^ 2) := fun a b c => by
-      nlinarith [sq_nonneg (a - b), sq_nonneg (b - c), sq_nonneg (c - a)]
-    have hsq0 : |PathSample.hostSkewScale (extractHyper p.1) h * (extractDyn p.2) (.hostLogRateG h)| ^ 2
-        = PathSample.hostSkewScale (extractHyper p.1) h ^ 2 * p.2 (.hostLogRateG h) ^ 2 := by
-      have hED : (extractDyn p.2) (.hostLogRateG h) = p.2 (.hostLogRateG h) := rfl
-      rw [hED, sq_abs, mul_pow]
-    have hle := h3
-      |PathSample.hostSkewScale (extractHyper p.1) h * (extractDyn p.2) (.hostLogRateG h)|
-      (PathSample.hostWanderAmp (extractHyper p.1) h 0)
-      (PathSample.hostWanderAmp (extractHyper p.1) h 1)
-    linarith
-  have hterm0 : ∫⁻ p : UnifiedSpace H R,
-        ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2
-          * (p.2 (.hostLogRateG h)) ^ 2) ∂unifiedMeasure
-      = ENNReal.ofReal ((3 / 200000 : ℝ) ^ 2 * Real.exp (8 / 25)) := by
-    have hsep : ∀ p : UnifiedSpace H R,
-        ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2 * (p.2 (.hostLogRateG h)) ^ 2)
-        = ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2)
-          * ENNReal.ofReal ((p.2 (.hostLogRateG h)) ^ 2) := fun p => ENNReal.ofReal_mul (sq_nonneg _)
-    simp_rw [hsep]
-    have hm1 : Measurable fun θ : HyperSpace H R =>
-        ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper θ) h) ^ 2) := by
-      unfold PathSample.hostSkewScale PathSample.logNorm extractHyper extractHyperCoord
-      dsimp only; fun_prop
-    have hm2 : Measurable fun ω : DynSpace H R => ENNReal.ofReal ((ω (.hostLogRateG h)) ^ 2) := by
-      fun_prop
-    show ∫⁻ p : UnifiedSpace H R, _ ∂(hyperMeasure.prod dynMeasure) = _
-    rw [lintegral_prod_mul hm1.aemeasurable hm2.aemeasurable]
-    have hdyn1 : ∫⁻ ω : DynSpace H R, ENNReal.ofReal ((ω (.hostLogRateG h)) ^ 2) ∂dynMeasure = 1 := by
-      have hlaw : Measure.map (fun ω : DynSpace H R => ω (.hostLogRateG h)) dynMeasure = gaussianReal 0 1 :=
-        (hasLaw_dynCoord_fp (H := H) (R := R) (.hostLogRateG h)).map_eq
-      have hmap := lintegral_map (μ := dynMeasure) (f := fun x : ℝ => ENNReal.ofReal (x ^ 2))
-        (by fun_prop) (measurable_pi_apply (DynCoord.hostLogRateG h : DynCoord H R))
-      rw [hlaw] at hmap; rw [← hmap]
-      have hint : Integrable (fun x : ℝ => x ^ 2) (gaussianReal 0 1) :=
-        (memLp_id_gaussianReal 2).integrable_sq
-      rw [← ofReal_integral_eq_lintegral_ofReal hint (Eventually.of_forall fun _ => sq_nonneg _)]
-      have hvar : ∫ x : ℝ, x ^ 2 ∂(gaussianReal 0 1) = 1 := by
-        have hv := variance_id_gaussianReal (μ := 0) (v := 1)
-        rw [variance_eq_integral aemeasurable_id] at hv
-        simpa [integral_id_gaussianReal] using hv
-      rw [hvar, ENNReal.ofReal_one]
-    rw [hdyn1, mul_one]
-    have hrew : ∀ θ : HyperSpace H R,
-        ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper θ) h) ^ 2)
-        = ENNReal.ofReal ((3 / 200000 : ℝ) ^ 2)
-          * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * θ (.hostSkewScaleG h))) := fun θ => by
-      unfold PathSample.hostSkewScale PathSample.logNorm
-      have hEH : extractHyper θ (.hostSkewScaleG h) = θ (.hostSkewScaleG h) := rfl
-      rw [hEH, ← ENNReal.ofReal_mul (by norm_num)]; congr 1
-      rw [← Real.exp_natCast_mul]; push_cast
-      prior_values
-      rw [show (2 : ℝ) * (Real.log (3 / 200000) + 2 / 5 * θ (.hostSkewScaleG h))
-          = Real.log ((3 / 200000 : ℝ) ^ 2) + (4 / 5 : ℝ) * θ (.hostSkewScaleG h) by
-        rw [Real.log_pow]; push_cast; ring, Real.exp_add, Real.exp_log (by norm_num)]
-    simp_rw [hrew]
-    rw [lintegral_const_mul _ (by fun_prop),
-      lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.hostSkewScaleG h)) (4 / 5),
-      ← ENNReal.ofReal_mul (by norm_num)]
-    congr 2; norm_num
-  have htermW : ∀ k : Fin 2,
-      ∫⁻ p : UnifiedSpace H R,
-        ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h k) ^ 2) ∂unifiedMeasure
-      = ENNReal.ofReal ((1 / 200000 : ℝ) ^ 2 * Real.exp (8 / 25)) := fun k => by
-    have hmH : Measurable fun θ : HyperSpace H R =>
-        ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper θ) h k) ^ 2) := by
-      unfold PathSample.hostWanderAmp PathSample.logNorm extractHyper extractHyperCoord
-      dsimp only; fun_prop
-    rw [lintegral_unified_fst hmH]
-    have hrew : ∀ θ : HyperSpace H R,
-        ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper θ) h k) ^ 2)
-        = ENNReal.ofReal ((1 / 200000 : ℝ) ^ 2)
-          * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * θ (.hostWanderAmpG h k))) := fun θ => by
-      unfold PathSample.hostWanderAmp PathSample.logNorm
-      have hEH : extractHyper θ (.hostWanderAmpG h k) = θ (.hostWanderAmpG h k) := rfl
-      rw [hEH, ← ENNReal.ofReal_mul (by norm_num)]; congr 1
-      rw [← Real.exp_natCast_mul]; push_cast
-      prior_values
-      rw [show (2 : ℝ) * (Real.log (1 / 200000) + 2 / 5 * θ (.hostWanderAmpG h k))
-          = Real.log ((1 / 200000 : ℝ) ^ 2) + (4 / 5 : ℝ) * θ (.hostWanderAmpG h k) by
-        rw [Real.log_pow]; push_cast; ring, Real.exp_add, Real.exp_log (by norm_num)]
-    simp_rw [hrew]
-    rw [lintegral_const_mul _ (by fun_prop),
-      lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.hostWanderAmpG h k)) (4 / 5),
-      ← ENNReal.ofReal_mul (by norm_num)]
-    congr 2; norm_num
-  have hmT0 : Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2
-        * (p.2 (.hostLogRateG h)) ^ 2) := by
-    unfold PathSample.hostSkewScale PathSample.logNorm extractHyper extractHyperCoord
-    dsimp only; fun_prop
-  have hmTW : ∀ k : Fin 2, Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h k) ^ 2) := fun k => by
-    unfold PathSample.hostWanderAmp PathSample.logNorm extractHyper extractHyperCoord
-    dsimp only; fun_prop
-  have hmSum01 : Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2
-        * (p.2 (.hostLogRateG h)) ^ 2)
-      + ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 0) ^ 2) := hmT0.add (hmTW 0)
-  have hmSum012 : Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2
-        * (p.2 (.hostLogRateG h)) ^ 2)
-      + ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 0) ^ 2)
-      + ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 1) ^ 2) := hmSum01.add (hmTW 1)
-  calc _ ≤ ∫⁻ p, ENNReal.ofReal 3
-            * (ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2
-                * (p.2 (.hostLogRateG h)) ^ 2)
-              + ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 0) ^ 2)
-              + ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 1) ^ 2))
-            ∂unifiedMeasure := lintegral_mono hpt
-    _ = ENNReal.ofReal 3
-          * ((∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((PathSample.hostSkewScale (extractHyper p.1) h) ^ 2
-                * (p.2 (.hostLogRateG h)) ^ 2) ∂unifiedMeasure)
-            + (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 0) ^ 2)
-                ∂unifiedMeasure)
-            + (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((PathSample.hostWanderAmp (extractHyper p.1) h 1) ^ 2)
-                ∂unifiedMeasure)) := by
-          rw [lintegral_const_mul _ hmSum012, lintegral_add_left hmSum01, lintegral_add_left hmT0]
-    _ = ENNReal.ofReal fpHostLogRateSq := by
-          rw [hterm0, htermW 0, htermW 1,
-            ← ENNReal.ofReal_add (by positivity) (by positivity),
-            ← ENNReal.ofReal_add (by positivity) (by positivity),
-            ← ENNReal.ofReal_mul (by norm_num)]
-          congr 1; unfold fpHostLogRateSq; ring
-
-/-- **Full-prior `L²` bound on `hostLogRateAt h t` (`unified_hostLogRateAt_sq_lintegral_le`):**
-`∫⁻ p, ofReal ((hostLogRateAt h t)²) ∂unifiedMeasure ≤ ofReal fpHostLogRateSq` (`(33.8 ppm)²`). -/
-theorem unified_hostLogRateAt_sq_lintegral_le (h : H) (t : Time) :
-    ∫⁻ p : UnifiedSpace H R,
-        ENNReal.ofReal ((PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) h t) ^ 2)
-        ∂unifiedMeasure
-      ≤ ENNReal.ofReal fpHostLogRateSq := by
-  refine (lintegral_mono fun p => ENNReal.ofReal_le_ofReal ?_).trans
-    (unified_hostClockRateEnv_sq_lintegral_le h)
-  have h1 := (abs_hostLogRateAt_le_env p h t).trans (min_le_right _ _)
-  have hsq := pow_le_pow_left₀ (abs_nonneg _) h1 2
-  rwa [sq_abs] at hsq
-
-/-- **Full-prior `L²` bound on `hostPairClockRate dep p h` (`unified_hostPairClockRate_sq_lintegral_le`):**
-`∫⁻ p, ofReal ((hostPairClockRate dep p h)²) ∂unifiedMeasure ≤ ofReal (4 * exp(4κ) * fpHostLogRateSq)`
-(`(67.6 ppm)²` — 15× tighter than the worst-case `1000 ppm` oscillator clamp!). -/
-theorem unified_hostPairClockRate_sq_lintegral_le (dep : Deployment H R) (h : H) :
-    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((hostPairClockRate dep p h) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq) := by
-  have hmEnv : ∀ h' : H, Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal ((hostClockRateEnv p h') ^ 2) := fun h' => by
-    unfold hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp PathSample.logNorm
-      extractHyper extractHyperCoord extractDyn extractDynCoord
-    dsimp only; fun_prop
-  have hpt : ∀ p : UnifiedSpace H R,
-      ENNReal.ofReal ((hostPairClockRate dep p h) ^ 2)
-        ≤ ENNReal.ofReal (2 * Real.exp (4 * maxClockLogRate))
-            * (ENNReal.ofReal ((hostClockRateEnv p h) ^ 2)
-              + ENNReal.ofReal ((hostClockRateEnv p dep.sender) ^ 2)) := fun p => by
-    rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _), ← ENNReal.ofReal_mul (by positivity)]
-    refine ENNReal.ofReal_le_ofReal ?_
-    have hle : hostPairClockRate dep p h
-        ≤ Real.exp (2 * maxClockLogRate) * (hostClockRateEnv p h + hostClockRateEnv p dep.sender) :=
-      min_le_right _ _
-    have hsq := pow_le_pow_left₀ (hostPairClockRate_nonneg dep p h) hle 2
-    have hexp2 : Real.exp (2 * maxClockLogRate) ^ 2 = Real.exp (4 * maxClockLogRate) := by
-      rw [← Real.exp_natCast_mul]; push_cast; congr 1; ring
-    have h2 : (hostClockRateEnv p h + hostClockRateEnv p dep.sender) ^ 2
-        ≤ 2 * ((hostClockRateEnv p h) ^ 2 + (hostClockRateEnv p dep.sender) ^ 2) := by
-      nlinarith [sq_nonneg (hostClockRateEnv p h - hostClockRateEnv p dep.sender)]
-    rw [mul_pow, hexp2] at hsq
-    nlinarith [Real.exp_pos (4 * maxClockLogRate)]
-  have hmSum : Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal ((hostClockRateEnv p h) ^ 2)
-        + ENNReal.ofReal ((hostClockRateEnv p dep.sender) ^ 2) := (hmEnv h).add (hmEnv dep.sender)
-  calc _ ≤ ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (2 * Real.exp (4 * maxClockLogRate))
-              * (ENNReal.ofReal ((hostClockRateEnv p h) ^ 2)
-                + ENNReal.ofReal ((hostClockRateEnv p dep.sender) ^ 2)) ∂unifiedMeasure :=
-          lintegral_mono hpt
-    _ = ENNReal.ofReal (2 * Real.exp (4 * maxClockLogRate))
-          * ((∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((hostClockRateEnv p h) ^ 2) ∂unifiedMeasure)
-            + (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((hostClockRateEnv p dep.sender) ^ 2)
-                ∂unifiedMeasure)) := by
-          rw [lintegral_const_mul _ hmSum, lintegral_add_left (hmEnv h)]
-    _ ≤ ENNReal.ofReal (2 * Real.exp (4 * maxClockLogRate))
-          * (ENNReal.ofReal fpHostLogRateSq + ENNReal.ofReal fpHostLogRateSq) := by
-          gcongr
-          · exact unified_hostClockRateEnv_sq_lintegral_le h
-          · exact unified_hostClockRateEnv_sq_lintegral_le dep.sender
-    _ = ENNReal.ofReal (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq) := by
-          rw [← ENNReal.ofReal_add fpHostLogRateSq_nonneg fpHostLogRateSq_nonneg,
-            ← ENNReal.ofReal_mul (by positivity)]
-          congr 1; ring
-
 /-- Exact Komatsu tail for a pure log-normal `a₀ * exp(σ * G)` (`G ~ N(0, 1)`). -/
 def logNormTail (a₀ σ T : ℝ) : ℝ :=
   if T ≤ 0 then 1 else komatsuTail (Real.log (T / a₀) / σ)
@@ -1385,6 +1161,11 @@ theorem logNorm_tail_le {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω} [IsPr
     rw [hG.map_eq] at hmap; rw [← hmap]
     exact gaussianReal_Ioi_le_komatsuTail _
 
+section DeviceOscillators
+
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
+
 /-- Time-independent own-oscillator log-rate envelope for audio device `x`. -/
 def ownDevClockRateEnv (p : UnifiedSpace H R) (x : Option (Fin R)) : ℝ :=
   |PathSample.devSkewScale (extractHyper p.1) x * (extractDyn p.2) (.devLogRateG x)|
@@ -1402,7 +1183,7 @@ theorem abs_devLogRateAt_le_env (dep : Deployment H R) (p : UnifiedSpace H R)
       ≤ devClockRateEnv dep p x := by
   unfold PathSample.devLogRateAt devClockRateEnv
   refine (abs_clampLogRate_le_abs _).trans ?_
-  set α := sigmoid (extractHyper p.1 (.devHostCouplingG x))
+  set α := sigmoid (pop.deviceCouplingWidth * extractHyper p.1 (.devHostCouplingG x))
   have hα0 : 0 ≤ α := (sigmoid_pos _).le
   have hα1 : 0 ≤ 1 - α := sub_nonneg.mpr (sigmoid_lt_one _).le
   have hrawH : |PathSample.rawHostLogRateAt (extractHyper p.1) (extractDyn p.2)
@@ -1464,49 +1245,54 @@ theorem abs_devLogRateAt_le_env (dep : Deployment H R) (p : UnifiedSpace H R)
       ≤ max (hostClockRateEnv p (PathSample.devHost dep x)) (ownDevClockRateEnv p x) := le_max_left _ _
   have hm2 : ownDevClockRateEnv p x
       ≤ max (hostClockRateEnv p (PathSample.devHost dep x)) (ownDevClockRateEnv p x) := le_max_right _ _
-  simp +instances only [Unisono.Spec.ProofPrior.law, Unisono.Spec.proofPrior, one_mul]
-  nlinarith
+  nlinarith only [htri, mul_le_mul_of_nonneg_left hrawH hα0, mul_le_mul_of_nonneg_left hrawD hα1,
+    mul_le_mul_of_nonneg_left hm1 hα0, mul_le_mul_of_nonneg_left hm2 hα1]
 
-/-- Symbolic full-prior time-uniform clock-skew excursion bound for
-`∃ t, u / 2 < |devLogRate_out t - devLogRate_cap t|`
-(100% parametric in `u = knobs.speedBound`; `≈ 0.21%` at `u = 1 / 1200` simultaneously over all `t`!). -/
-def fpClockSkewTail (u : ℝ) : ℝ :=
-  min 1 (4 * (logNormMulGaussTail (3 / 200000) (2 / 5) ((3 / 16) * u)
-    + 2 * logNormTail (1 / 200000) (2 / 5) ((1 / 32) * u)))
+/-- A difference above `u/2` requires at least one of the two host or
+two device envelopes to exceed `u/4`. Allocate `w` to each wander band
+and the remainder to skew. The normal split points are free. -/
+def fpClockSkewTail (u w z₁ z₂ : ℝ) : ℝ :=
+  min 1 (4 * (logNormMulGaussTail pop.skew.median pop.skew.logSd (u / 4 - 2 * w) z₁ z₂
+    + 2 * logNormTail pop.wander.median pop.wander.logSd w))
 
-theorem fpClockSkewTail_nonneg (u : ℝ) : 0 ≤ fpClockSkewTail u := by
+theorem fpClockSkewTail_nonneg (u w z₁ z₂ : ℝ) : 0 ≤ fpClockSkewTail u w z₁ z₂ := by
   unfold fpClockSkewTail
   exact le_min (by norm_num) (mul_nonneg (by norm_num)
-    (add_nonneg (logNormMulGaussTail_nonneg _ _ _)
+    (add_nonneg (logNormMulGaussTail_nonneg _ _ _ _ _)
       (mul_nonneg (by norm_num) (logNormTail_nonneg _ _ _))))
 
-private theorem unified_env_gt_prob_le_aux {G : HyperSpace H R → ℝ} {Z : DynSpace H R → ℝ}
+private theorem unified_env_gt_prob_le_aux [support : TimingSupport pop]
+    {G : HyperSpace H R → ℝ} {Z : DynSpace H R → ℝ}
     {W0 W1 : HyperSpace H R → ℝ}
     (hGm : Measurable G) (hZm : Measurable Z) (hW0m : Measurable W0) (hW1m : Measurable W1)
     (hG : HasLaw G (gaussianReal 0 1) hyperMeasure) (hZ : HasLaw Z (gaussianReal 0 1) dynMeasure)
     (hW0 : HasLaw W0 (gaussianReal 0 1) hyperMeasure) (hW1 : HasLaw W1 (gaussianReal 0 1) hyperMeasure)
-    (u : ℝ) :
+    (u w z₁ z₂ : ℝ) :
     unifiedMeasure {p : UnifiedSpace H R | u / 4 <
-        |PathSample.logNorm (Real.log (3 / 200000)) (2 / 5) (G p.1) * Z p.2|
-          + PathSample.logNorm (Real.log (1 / 200000)) (2 / 5) (W0 p.1)
-          + PathSample.logNorm (Real.log (1 / 200000)) (2 / 5) (W1 p.1)}
-      ≤ ENNReal.ofReal (logNormMulGaussTail (3 / 200000) (2 / 5) ((3 / 16) * u)
-          + 2 * logNormTail (1 / 200000) (2 / 5) ((1 / 32) * u)) := by
+        |PathSample.logNorm (Real.log pop.skew.median) pop.skew.logSd (G p.1) * Z p.2|
+          + PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (W0 p.1)
+          + PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (W1 p.1)}
+      ≤ ENNReal.ofReal (logNormMulGaussTail pop.skew.median pop.skew.logSd (u / 4 - 2 * w) z₁ z₂
+          + 2 * logNormTail pop.wander.median pop.wander.logSd w) := by
+  have hs : 0 < pop.skew.median := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have hσ : 0 < pop.skew.logSd := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have hw : 0 < pop.wander.median := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have hτ : 0 < pop.wander.logSd := support.positive _ (by simp [WorldPrior.positiveInputs])
   have hsub : {p : UnifiedSpace H R | u / 4 <
-        |PathSample.logNorm (Real.log (3 / 200000)) (2 / 5) (G p.1) * Z p.2|
-          + PathSample.logNorm (Real.log (1 / 200000)) (2 / 5) (W0 p.1)
-          + PathSample.logNorm (Real.log (1 / 200000)) (2 / 5) (W1 p.1)}
-      ⊆ {p : UnifiedSpace H R | (3 / 16) * u < (3 / 200000 : ℝ) * Real.exp ((2 / 5 : ℝ) * G p.1) * |Z p.2|}
-        ∪ {p : UnifiedSpace H R | (1 / 32) * u < PathSample.logNorm (Real.log (1 / 200000)) (2 / 5) (W0 p.1)}
-        ∪ {p : UnifiedSpace H R | (1 / 32) * u < PathSample.logNorm (Real.log (1 / 200000)) (2 / 5) (W1 p.1)} := by
+        |PathSample.logNorm (Real.log pop.skew.median) pop.skew.logSd (G p.1) * Z p.2|
+          + PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (W0 p.1)
+          + PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (W1 p.1)}
+      ⊆ {p : UnifiedSpace H R | u / 4 - 2 * w < pop.skew.median * Real.exp (pop.skew.logSd * G p.1) * |Z p.2|}
+        ∪ {p : UnifiedSpace H R | w < PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (W0 p.1)}
+        ∪ {p : UnifiedSpace H R | w < PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (W1 p.1)} := by
     intro p hp; simp only [Set.mem_ofPred_eq] at hp
     by_contra hnot
     simp only [Set.mem_union, Set.mem_ofPred_eq, not_or, not_lt] at hnot
-    have hlog : |PathSample.logNorm (Real.log (3 / 200000)) (2 / 5) (G p.1) * Z p.2|
-        = (3 / 200000 : ℝ) * Real.exp ((2 / 5 : ℝ) * G p.1) * |Z p.2| := by
+    have hlog : |PathSample.logNorm (Real.log pop.skew.median) pop.skew.logSd (G p.1) * Z p.2|
+        = pop.skew.median * Real.exp (pop.skew.logSd * G p.1) * |Z p.2| := by
       unfold PathSample.logNorm
-      rw [Real.exp_add, Real.exp_log (by norm_num), abs_mul,
-        abs_of_pos (mul_pos (by norm_num) (Real.exp_pos _))]
+      rw [Real.exp_add, Real.exp_log hs, abs_mul,
+        abs_of_pos (mul_pos hs (Real.exp_pos _))]
     linarith
   have hGu : HasLaw (fun p : UnifiedSpace H R => G p.1) (gaussianReal 0 1) unifiedMeasure :=
     { aemeasurable := (hGm.comp measurable_fst).aemeasurable
@@ -1533,35 +1319,33 @@ private theorem unified_env_gt_prob_le_aux {G : HyperSpace H R → ℝ} {Z : Dyn
     rw [indepFun_iff_map_prod_eq_prod_map_map hGu.aemeasurable hZu.aemeasurable, hGu.map_eq, hZu.map_eq]
     show (hyperMeasure.prod dynMeasure).map (Prod.map G Z) = (gaussianReal 0 1).prod (gaussianReal 0 1)
     rw [← Measure.map_prod_map hyperMeasure dynMeasure hGm hZm, hG.map_eq, hZ.map_eq]
-  have h1 := indep_logNorm_mul_abs_gaussian_tail_le hGu hZu hind (a₀ := 3 / 200000) (σ := 2 / 5)
-    (T := (3 / 16) * u) (by norm_num) (by norm_num)
-  have h2 := logNorm_tail_le hW0u (a₀ := 1 / 200000) (σ := 2 / 5) (T := (1 / 32) * u)
-    (by norm_num) (by norm_num)
-  have h3 := logNorm_tail_le hW1u (a₀ := 1 / 200000) (σ := 2 / 5) (T := (1 / 32) * u)
-    (by norm_num) (by norm_num)
-  calc _ ≤ unifiedMeasure {p | (3 / 16) * u < (3 / 200000 : ℝ) * Real.exp ((2 / 5 : ℝ) * G p.1) * |Z p.2|}
-            + unifiedMeasure {p | (1 / 32) * u < PathSample.logNorm (Real.log (1 / 200000)) (2 / 5) (W0 p.1)}
-            + unifiedMeasure {p | (1 / 32) * u < PathSample.logNorm (Real.log (1 / 200000)) (2 / 5) (W1 p.1)} :=
+  have h1 := indep_logNorm_mul_abs_gaussian_tail_le hGu hZu hind z₁ z₂ (T := u / 4 - 2 * w) hs hσ
+  have h2 := logNorm_tail_le hW0u (T := w) hw hτ
+  have h3 := logNorm_tail_le hW1u (T := w) hw hτ
+  calc _ ≤ unifiedMeasure {p | u / 4 - 2 * w < pop.skew.median * Real.exp (pop.skew.logSd * G p.1) * |Z p.2|}
+            + unifiedMeasure {p | w < PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (W0 p.1)}
+            + unifiedMeasure {p | w < PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd (W1 p.1)} :=
           (measure_mono hsub).trans ((measure_union_le _ _).trans (add_le_add (measure_union_le _ _) le_rfl))
-    _ ≤ ENNReal.ofReal (logNormMulGaussTail (3 / 200000) (2 / 5) ((3 / 16) * u))
-          + ENNReal.ofReal (logNormTail (1 / 200000) (2 / 5) ((1 / 32) * u))
-          + ENNReal.ofReal (logNormTail (1 / 200000) (2 / 5) ((1 / 32) * u)) :=
+    _ ≤ ENNReal.ofReal (logNormMulGaussTail pop.skew.median pop.skew.logSd (u / 4 - 2 * w) z₁ z₂)
+          + ENNReal.ofReal (logNormTail pop.wander.median pop.wander.logSd w)
+          + ENNReal.ofReal (logNormTail pop.wander.median pop.wander.logSd w) :=
           add_le_add (add_le_add h1 h2) h3
-    _ = ENNReal.ofReal (logNormMulGaussTail (3 / 200000) (2 / 5) ((3 / 16) * u)
-          + 2 * logNormTail (1 / 200000) (2 / 5) ((1 / 32) * u)) := by
-          rw [← ENNReal.ofReal_add (logNormMulGaussTail_nonneg _ _ _) (logNormTail_nonneg _ _ _),
-            ← ENNReal.ofReal_add (add_nonneg (logNormMulGaussTail_nonneg _ _ _) (logNormTail_nonneg _ _ _))
+    _ = ENNReal.ofReal (logNormMulGaussTail pop.skew.median pop.skew.logSd (u / 4 - 2 * w) z₁ z₂
+          + 2 * logNormTail pop.wander.median pop.wander.logSd w) := by
+          rw [← ENNReal.ofReal_add (logNormMulGaussTail_nonneg _ _ _ _ _) (logNormTail_nonneg _ _ _),
+            ← ENNReal.ofReal_add (add_nonneg (logNormMulGaussTail_nonneg _ _ _ _ _) (logNormTail_nonneg _ _ _))
               (logNormTail_nonneg _ _ _)]
           congr 1; ring
 
 /-- **Time-uniform full-prior device clock-skew tail (`unified_devLogRate_diff_gt_prob_le`):**
 simultaneously over ALL `t : Time`:
-`unifiedMeasure {p | ∃ t, u / 2 < |devLogRate_out t - devLogRate_cap t|} ≤ ofReal (fpClockSkewTail u)`! -/
-theorem unified_devLogRate_diff_gt_prob_le (dep : Deployment H R) (r : Fin R) (u : ℝ) :
+`unifiedMeasure {p | ∃ t, u / 2 < |devLogRate_out t - devLogRate_cap t|} ≤ ofReal (fpClockSkewTail u w z₁ z₂)`! -/
+theorem unified_devLogRate_diff_gt_prob_le [TimingSupport pop]
+    (dep : Deployment H R) (r : Fin R) (u w z₁ z₂ : ℝ) :
     unifiedMeasure {p : UnifiedSpace H R |
         ∃ t : Time, u / 2 < |PathSample.devLogRateAt (extractHyper p.1) (extractDyn p.2) dep (some r) t
           - PathSample.devLogRateAt (extractHyper p.1) (extractDyn p.2) dep none t|}
-      ≤ ENNReal.ofReal (fpClockSkewTail u) := by
+      ≤ ENNReal.ofReal (fpClockSkewTail u w z₁ z₂) := by
   unfold fpClockSkewTail; rw [ENNReal.ofReal_min]
   refine le_min (by rw [ENNReal.ofReal_one]; exact prob_le_one) ?_
   have hsub : {p : UnifiedSpace H R |
@@ -1587,28 +1371,28 @@ theorem unified_devLogRate_diff_gt_prob_le (dep : Deployment H R) (r : Fin R) (u
       max_le hnot.2.1 hnot.2.2
     linarith
   have hHost : ∀ h : H, unifiedMeasure {p : UnifiedSpace H R | u / 4 < hostClockRateEnv p h}
-      ≤ ENNReal.ofReal (logNormMulGaussTail (3 / 200000) (2 / 5) ((3 / 16) * u)
-          + 2 * logNormTail (1 / 200000) (2 / 5) ((1 / 32) * u)) := fun h =>
+      ≤ ENNReal.ofReal (logNormMulGaussTail pop.skew.median pop.skew.logSd (u / 4 - 2 * w) z₁ z₂
+          + 2 * logNormTail pop.wander.median pop.wander.logSd w) := fun h =>
     unified_env_gt_prob_le_aux (measurable_pi_apply (HyperCoord.hostSkewScaleG h : HyperCoord H R))
       (measurable_pi_apply (DynCoord.hostLogRateG h : DynCoord H R))
       (measurable_pi_apply (HyperCoord.hostWanderAmpG h 0 : HyperCoord H R))
       (measurable_pi_apply (HyperCoord.hostWanderAmpG h 1 : HyperCoord H R))
       (hasLaw_hyperCoord_fp (.hostSkewScaleG h))
       (hasLaw_dynCoord_fp (.hostLogRateG h))
-      (hasLaw_hyperCoord_fp (.hostWanderAmpG h 0)) (hasLaw_hyperCoord_fp (.hostWanderAmpG h 1)) u
+      (hasLaw_hyperCoord_fp (.hostWanderAmpG h 0)) (hasLaw_hyperCoord_fp (.hostWanderAmpG h 1)) u w z₁ z₂
   have hDev : ∀ x : Option (Fin R), unifiedMeasure {p : UnifiedSpace H R | u / 4 < ownDevClockRateEnv p x}
-      ≤ ENNReal.ofReal (logNormMulGaussTail (3 / 200000) (2 / 5) ((3 / 16) * u)
-          + 2 * logNormTail (1 / 200000) (2 / 5) ((1 / 32) * u)) := fun x =>
+      ≤ ENNReal.ofReal (logNormMulGaussTail pop.skew.median pop.skew.logSd (u / 4 - 2 * w) z₁ z₂
+          + 2 * logNormTail pop.wander.median pop.wander.logSd w) := fun x =>
     unified_env_gt_prob_le_aux (measurable_pi_apply (HyperCoord.devSkewScaleG x : HyperCoord H R))
       (measurable_pi_apply (DynCoord.devLogRateG x : DynCoord H R))
       (measurable_pi_apply (HyperCoord.devWanderAmpG x 0 : HyperCoord H R))
       (measurable_pi_apply (HyperCoord.devWanderAmpG x 1 : HyperCoord H R))
       (hasLaw_hyperCoord_fp (.devSkewScaleG x))
       (hasLaw_dynCoord_fp (.devLogRateG x))
-      (hasLaw_hyperCoord_fp (.devWanderAmpG x 0)) (hasLaw_hyperCoord_fp (.devWanderAmpG x 1)) u
-  set c0 := logNormMulGaussTail (3 / 200000) (2 / 5) ((3 / 16) * u)
-    + 2 * logNormTail (1 / 200000) (2 / 5) ((1 / 32) * u)
-  have hc0 : 0 ≤ c0 := add_nonneg (logNormMulGaussTail_nonneg _ _ _)
+      (hasLaw_hyperCoord_fp (.devWanderAmpG x 0)) (hasLaw_hyperCoord_fp (.devWanderAmpG x 1)) u w z₁ z₂
+  set c0 := logNormMulGaussTail pop.skew.median pop.skew.logSd (u / 4 - 2 * w) z₁ z₂
+    + 2 * logNormTail pop.wander.median pop.wander.logSd w
+  have hc0 : 0 ≤ c0 := add_nonneg (logNormMulGaussTail_nonneg _ _ _ _ _)
     (mul_nonneg (by norm_num) (logNormTail_nonneg _ _ _))
   calc _ ≤ (unifiedMeasure {p | u / 4 < hostClockRateEnv p (dep.host r)}
               + unifiedMeasure {p | u / 4 < ownDevClockRateEnv p (some r)})
@@ -1623,216 +1407,7 @@ theorem unified_devLogRate_diff_gt_prob_le (dep : Deployment H R) (r : Fin R) (u
           rw [← ENNReal.ofReal_add hc0 hc0, ← ENNReal.ofReal_add (add_nonneg hc0 hc0) (add_nonneg hc0 hc0)]
           congr 1; ring
 
-/-- Exact closed-form full-prior `L²` bound on non-outlier device report error
-`(|gpErr| + |qErr|)²` (`≈ (0.64 ms)²`). -/
-def fpDevReportNonOutSq : ℝ :=
-  2 * ((1 / 10000 : ℝ) ^ 2 * Real.exp (2 + 2 * (2 / 5 : ℝ) ^ 2)
-    + (1 / 4000 : ℝ) ^ 2 * Real.exp (2 * (1 / 2 : ℝ) ^ 2))
-
-theorem fpDevReportNonOutSq_nonneg : 0 ≤ fpDevReportNonOutSq := by
-  unfold fpDevReportNonOutSq; positivity
-
-/-- **Full-prior non-outlier device report error `L²` bound (`unified_devReportNonOut_sq_lintegral_le`):**
-`∫⁻ p, ofReal ((|gpErr| + |qErr|)²) ∂unifiedMeasure ≤ ofReal fpDevReportNonOutSq` (`(0.64 ms)²`). -/
-theorem unified_devReportNonOut_sq_lintegral_le (dep : Deployment H R) (x : Option (Fin R))
-    {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ)
-    (hτ_noGP : ∀ θ ω₁ ω₂, (∀ d ≠ .devReportGP x, ω₁ d = ω₂ d) → τ (θ, ω₁) = τ (θ, ω₂))
-    (hτ_noG2 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 2 m, θ₁ c = θ₂ c) →
-      τ (θ₁, ω) = τ (θ₂, ω)) :
-    let h := PathSample.devHost dep x
-    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (
-        (let m := PathSample.hostRegime (extractHyper p.1) h (τ p)
-        let repStd := PathSample.logNorm (Real.log (1 / 10000)) (2 / 5)
-          (p.1 (.devRegimeParam x 2 m))
-        let repVol := sigmoid (-1 / 2 + (1 / 2) * p.1 (.devRegimeParam x 3 m))
-        let repTime := PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x))
-        let gpErr := repStd
-          * Real.exp (repVol * Real.tanh (PathSample.devGP (extractHyper p.1) x 1 (τ p)))
-          * (extractDyn p.2) (.devReportGP x) (τ p / repTime)
-        let qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (p.1 (.devQuantStepG x))
-        let qErr := qStep * (Int.fract (τ p / qStep + p.2 (.devQuantU x 0)) - 1 / 2)
-        |gpErr| + |qErr|) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal fpDevReportNonOutSq := by
-  intro h
-  let M : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ p)
-  have hM_m : Measurable M := fp_measurable_hostRegime h hτ_m
-  let U : UnifiedSpace H R → ℝ := fun p =>
-    τ p / PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x))
-  have hU_m : Measurable U := by
-    unfold U PathSample.logNorm
-    have : Measurable fun p : UnifiedSpace H R => p.1 (.devReportTimeG x) :=
-      (measurable_pi_apply (HyperCoord.devReportTimeG x : HyperCoord H R)).comp measurable_fst
-    fun_prop
-  let A2 : UnifiedSpace H R → ℝ := fun p =>
-    (1 / 10000 : ℝ) ^ 2 * Real.exp (2 + (4 / 5 : ℝ) * p.1 (.devRegimeParam x 2 (M p)))
-  have hA2_m : Measurable A2 := by
-    have hg := measurable_hyperRegimeEval
-      (Z := fun m θ => θ (.devRegimeParam x 2 m))
-      (fun m => measurable_pi_apply (HyperCoord.devRegimeParam x 2 m : HyperCoord H R)) hM_m
-    exact (((hg.const_mul (4 / 5 : ℝ)).const_add (2 : ℝ)).exp).const_mul ((1 / 10000 : ℝ) ^ 2)
-  let Q2 : UnifiedSpace H R → ℝ := fun p =>
-    (1 / 4000 : ℝ) ^ 2 * Real.exp (p.1 (.devQuantStepG x))
-  have hGP_m : Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal (A2 p * (stationaryPath 1 1 (p.2 (.devReportGP x)) (U p)) ^ 2) := by
-    have hs : Measurable fun p : UnifiedSpace H R =>
-        stationaryPath 1 1 (p.2 (.devReportGP x)) (U p) :=
-      (measurable_stationaryPath_uncurry 1 1).comp
-        (((measurable_pi_apply (DynCoord.devReportGP x : DynCoord H R)).comp
-          measurable_snd).prodMk hU_m)
-    exact ENNReal.measurable_ofReal.comp (hA2_m.mul (hs.pow_const 2))
-  have hpt : ∀ p, ENNReal.ofReal (
-        (let m := M p
-        let repStd := PathSample.logNorm (Real.log (1 / 10000)) (2 / 5) (p.1 (.devRegimeParam x 2 m))
-        let repVol := sigmoid (-1 / 2 + (1 / 2) * p.1 (.devRegimeParam x 3 m))
-        let repTime := PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x))
-        let gpErr := repStd
-          * Real.exp (repVol * Real.tanh (PathSample.devGP (extractHyper p.1) x 1 (τ p)))
-          * (extractDyn p.2) (.devReportGP x) (τ p / repTime)
-        let qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (p.1 (.devQuantStepG x))
-        let qErr := qStep * (Int.fract (τ p / qStep + p.2 (.devQuantU x 0)) - 1 / 2)
-        |gpErr| + |qErr|) ^ 2)
-      ≤ ENNReal.ofReal 2
-          * (ENNReal.ofReal (A2 p * (stationaryPath 1 1 (p.2 (.devReportGP x)) (U p)) ^ 2)
-            + ENNReal.ofReal (Q2 p)) := fun p => by
-    rw [← ENNReal.ofReal_add (by dsimp only [A2]; positivity) (by dsimp only [Q2]; positivity),
-      ← ENNReal.ofReal_mul (by norm_num)]
-    refine ENNReal.ofReal_le_ofReal ?_
-    set repStd := PathSample.logNorm (Real.log (1 / 10000)) (2 / 5) (p.1 (.devRegimeParam x 2 (M p)))
-    set repVol := sigmoid (-1 / 2 + (1 / 2) * p.1 (.devRegimeParam x 3 (M p)))
-    set repTime := PathSample.logNorm (Real.log 2) (3 / 5) (p.1 (.devReportTimeG x))
-    set gpErr := repStd * Real.exp (repVol * Real.tanh (PathSample.devGP (extractHyper p.1) x 1 (τ p)))
-      * (extractDyn p.2) (.devReportGP x) (τ p / repTime)
-    set qStep := PathSample.logNorm (Real.log (1 / 2000)) (1 / 2) (p.1 (.devQuantStepG x))
-    set qErr := qStep * (Int.fract (τ p / qStep + p.2 (.devQuantU x 0)) - 1 / 2)
-    have hsq2 : (|gpErr| + |qErr|) ^ 2 ≤ 2 * (|gpErr| ^ 2 + |qErr| ^ 2) := by
-      nlinarith [sq_nonneg (|gpErr| - |qErr|)]
-    have hgp_le : |gpErr| ^ 2 ≤ A2 p * (stationaryPath 1 1 (p.2 (.devReportGP x)) (U p)) ^ 2 := by
-      rw [sq_abs]; dsimp only [gpErr]; rw [mul_pow, mul_pow]
-      have hst := Unisono.Solutions.Adaptive.Unified.sigmoid_mul_tanh_le_one
-        (-1 / 2 + (1 / 2) * p.1 (.devRegimeParam x 3 (M p)))
-        (PathSample.devGP (extractHyper p.1) x 1 (τ p))
-      have h1 : repStd ^ 2 * Real.exp (repVol * Real.tanh (PathSample.devGP (extractHyper p.1) x 1 (τ p))) ^ 2
-          ≤ A2 p := by
-        dsimp only [repStd, repVol, PathSample.logNorm, A2]
-        rw [← Real.exp_natCast_mul, ← Real.exp_natCast_mul, ← Real.exp_add]; push_cast
-        have hrew : (1 / 10000 : ℝ) ^ 2 * Real.exp (2 + (4 / 5 : ℝ) * p.1 (.devRegimeParam x 2 (M p)))
-            = Real.exp (2 * Real.log (1 / 10000) + 2 + (4 / 5 : ℝ) * p.1 (.devRegimeParam x 2 (M p))) := by
-          rw [show (1 / 10000 : ℝ) ^ 2 = Real.exp (2 * Real.log (1 / 10000)) by
-            rw [show (2 : ℝ) = ((2 : ℕ) : ℝ) by norm_num, ← Real.log_pow, Real.exp_log (by norm_num)],
-            ← Real.exp_add]; congr 1; ring
-        rw [hrew]; exact Real.exp_le_exp.mpr (by linarith)
-      exact mul_le_mul_of_nonneg_right h1 (sq_nonneg _)
-    have hq_le : |qErr| ^ 2 ≤ Q2 p := by
-      rw [sq_abs]; dsimp only [qErr]; rw [mul_pow]
-      have hfr : |Int.fract (τ p / qStep + p.2 (.devQuantU x 0)) - 1 / 2| ≤ 1 / 2 := by
-        rw [abs_le]; constructor <;> linarith [Int.fract_nonneg (τ p / qStep + p.2 (.devQuantU x 0)),
-          Int.fract_lt_one (τ p / qStep + p.2 (.devQuantU x 0))]
-      have hfr2 : (Int.fract (τ p / qStep + p.2 (.devQuantU x 0)) - 1 / 2) ^ 2 ≤ 1 / 4 := by
-        have := pow_le_pow_left₀ (abs_nonneg _) hfr 2
-        rw [sq_abs] at this; norm_num at this; exact this
-      have hqs2 : qStep ^ 2 * (1 / 4) = Q2 p := by
-        dsimp only [qStep, PathSample.logNorm, Q2]
-        rw [← Real.exp_natCast_mul]; push_cast
-        rw [show (2 : ℝ) * (Real.log (1 / 2000) + 1 / 2 * p.1 (.devQuantStepG x))
-            = Real.log ((1 / 2000 : ℝ) ^ 2) + p.1 (.devQuantStepG x) by
-          rw [Real.log_pow]; push_cast; ring, Real.exp_add, Real.exp_log (by norm_num)]
-        ring
-      exact (mul_le_mul_of_nonneg_left hfr2 (sq_nonneg _)).trans_eq hqs2
-    change (|gpErr| + |qErr|) ^ 2 ≤ 2 * (A2 p * stationaryPath 1 1 (p.2 (.devReportGP x)) (U p) ^ 2 + Q2 p)
-    linarith
-  have hQ2_int : ∫⁻ p, ENNReal.ofReal (Q2 p) ∂unifiedMeasure
-      = ENNReal.ofReal ((1 / 4000 : ℝ) ^ 2 * Real.exp (2 * (1 / 2 : ℝ) ^ 2)) := by
-    rw [lintegral_unified_fst (f := fun θ : HyperSpace H R =>
-      ENNReal.ofReal ((1 / 4000 : ℝ) ^ 2 * Real.exp (θ (.devQuantStepG x)))) (by fun_prop)]
-    have h0 : ∀ θ : HyperSpace H R,
-        ENNReal.ofReal ((1 / 4000 : ℝ) ^ 2 * Real.exp (θ (.devQuantStepG x)))
-        = ENNReal.ofReal ((1 / 4000 : ℝ) ^ 2) * ENNReal.ofReal (Real.exp (1 * θ (.devQuantStepG x))) :=
-      fun θ => by rw [one_mul, ENNReal.ofReal_mul (by norm_num)]
-    simp_rw [h0]
-    rw [lintegral_const_mul _ (by fun_prop),
-      lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.devQuantStepG x)) 1,
-      ← ENNReal.ofReal_mul (by norm_num)]
-    congr 2; norm_num
-  have hGP_int : ∫⁻ p, ENNReal.ofReal (A2 p * (stationaryPath 1 1 (p.2 (.devReportGP x)) (U p)) ^ 2)
-        ∂unifiedMeasure
-      = ENNReal.ofReal ((1 / 10000 : ℝ) ^ 2 * Real.exp (2 + 2 * (2 / 5 : ℝ) ^ 2)) := by
-    have hmGP : Measurable fun p : UnifiedSpace H R => p.2 (.devReportGP x) :=
-      (measurable_pi_apply (DynCoord.devReportGP x : DynCoord H R)).comp measurable_snd
-    have hindGP : IndepFun (fun p => (A2 p, U p))
-        (fun p : UnifiedSpace H R => p.2 (.devReportGP x)) unifiedMeasure :=
-      indepFun_unified_dynCoord (.devReportGP x) ⟨fun _ => 0⟩ (hA2_m.prodMk hU_m)
-        fun θ ω₁ ω₂ hne' => by
-        have hτ_eq := hτ_noGP θ ω₁ ω₂ hne'
-        have hM_eq : M (θ, ω₁) = M (θ, ω₂) := by unfold M; rw [hτ_eq]
-        exact Prod.ext (by dsimp only [A2]; rw [hM_eq]) (by dsimp only [U]; rw [hτ_eq])
-    have hmap := (indepFun_iff_map_prod_eq_prod_map_map (hA2_m.prodMk hU_m).aemeasurable
-      hmGP.aemeasurable).mp hindGP
-    rw [(hasLaw_unified_dynCoord (.devReportGP x)).map_eq] at hmap
-    change unifiedMeasure.map (fun p => ((A2 p, U p), p.2 (.devReportGP x)))
-      = (unifiedMeasure.map fun p => (A2 p, U p)).prod (stationaryLaw 1 1) at hmap
-    let F : (ℝ × ℝ) × (ℝ≥0 → ℝ) → ℝ≥0∞ := fun q =>
-      ENNReal.ofReal (q.1.1 * (stationaryPath 1 1 q.2 q.1.2) ^ 2)
-    have hF_m : Measurable F :=
-      ENNReal.measurable_ofReal.comp ((measurable_fst.comp measurable_fst).mul
-        (((measurable_stationaryPath_uncurry 1 1).comp
-          (measurable_snd.prodMk (measurable_snd.comp measurable_fst))).pow_const 2))
-    have h1 := lintegral_map (μ := unifiedMeasure) hF_m ((hA2_m.prodMk hU_m).prodMk hmGP)
-    rw [hmap, lintegral_prod _ hF_m.aemeasurable] at h1
-    change ∫⁻ p, F ((A2 p, U p), p.2 (.devReportGP x)) ∂unifiedMeasure = _
-    rw [← h1]
-    have hS_m : MeasurableSet {q : ℝ × ℝ | 0 ≤ q.1} := measurableSet_le measurable_const measurable_fst
-    have hae : ∀ᵐ q ∂(unifiedMeasure.map fun p => (A2 p, U p)), 0 ≤ q.1 := by
-      rw [ae_map_iff (hA2_m.prodMk hU_m).aemeasurable hS_m]
-      exact Eventually.of_forall fun p => by dsimp only [A2]; positivity
-    have h2 : ∫⁻ q : ℝ × ℝ, (∫⁻ y : ℝ≥0 → ℝ, F (q, y) ∂(stationaryLaw 1 1))
-          ∂(unifiedMeasure.map fun p => (A2 p, U p))
-        = ∫⁻ q : ℝ × ℝ, ENNReal.ofReal q.1 ∂(unifiedMeasure.map fun p => (A2 p, U p)) := by
-      refine lintegral_congr_ae (hae.mono fun ⟨a, u⟩ ha => ?_)
-      dsimp only [F]
-      have hrew : ∀ y, ENNReal.ofReal (a * (stationaryPath 1 1 y u) ^ 2)
-          = ENNReal.ofReal a * ENNReal.ofReal ((stationaryPath 1 1 y u) ^ 2) := fun y =>
-        ENNReal.ofReal_mul ha
-      simp_rw [hrew]
-      have hsp_m : Measurable fun y : ℝ≥0 → ℝ => ENNReal.ofReal ((stationaryPath 1 1 y u) ^ 2) :=
-        ENNReal.measurable_ofReal.comp
-          (((measurable_stationaryPath_uncurry 1 1).comp (measurable_id.prodMk measurable_const)).pow_const 2)
-      rw [lintegral_const_mul _ hsp_m, lintegral_sq_stationaryPath_eq zero_lt_one u]
-      norm_num
-    rw [h2, lintegral_map (f := fun q : ℝ × ℝ => ENNReal.ofReal q.1)
-      (ENNReal.measurable_ofReal.comp measurable_fst) (hA2_m.prodMk hU_m)]
-    have hsep : ∀ p, ENNReal.ofReal (A2 p)
-        = ENNReal.ofReal ((1 / 10000 : ℝ) ^ 2 * Real.exp 2)
-          * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 2 (M p)))) := fun p => by
-      dsimp only [A2]; rw [← ENNReal.ofReal_mul (by positivity), mul_assoc, ← Real.exp_add]
-    simp_rw [hsep]
-    rw [lintegral_unified_regimeExp_eq (c := fun m => .devRegimeParam x 2 m)
-      (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
-      measurable_const hM_m
-      (fun m θ₁ θ₂ ω hne' => by
-        have hM_eq : M (θ₁, ω) = M (θ₂, ω) := by
-          unfold M PathSample.hostRegime PathSample.hostSwRate extractHyper extractHyperCoord
-          dsimp only
-          rw [hne' (.swHostCells h) (by simp), hne' (.swHostRateG h) (by simp), hτ_noG2 m θ₁ θ₂ ω hne']
-        exact Prod.ext rfl hM_eq) (4 / 5),
-      lintegral_const, measure_univ, mul_one, ← ENNReal.ofReal_mul (by positivity)]
-    congr 1; rw [mul_assoc, ← Real.exp_add]; congr 2; ring
-  have hQ2_m : Measurable fun p : UnifiedSpace H R => ENNReal.ofReal (Q2 p) := by
-    dsimp only [Q2]; fun_prop
-  have hSum_m : Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal (A2 p * (stationaryPath 1 1 (p.2 (.devReportGP x)) (U p)) ^ 2)
-      + ENNReal.ofReal (Q2 p) := hGP_m.add hQ2_m
-  calc _ ≤ ∫⁻ p, ENNReal.ofReal 2
-            * (ENNReal.ofReal (A2 p * (stationaryPath 1 1 (p.2 (.devReportGP x)) (U p)) ^ 2)
-              + ENNReal.ofReal (Q2 p)) ∂unifiedMeasure := lintegral_mono hpt
-    _ = ENNReal.ofReal 2
-          * ((∫⁻ p, ENNReal.ofReal (A2 p * (stationaryPath 1 1 (p.2 (.devReportGP x)) (U p)) ^ 2)
-                ∂unifiedMeasure)
-            + (∫⁻ p, ENNReal.ofReal (Q2 p) ∂unifiedMeasure)) := by
-          rw [lintegral_const_mul _ hSum_m, lintegral_add_left hGP_m]
-    _ = ENNReal.ofReal fpDevReportNonOutSq := by
-          rw [hGP_int, hQ2_int, ← ENNReal.ofReal_add (by positivity) (by positivity),
-            ← ENNReal.ofReal_mul (by norm_num)]
-          rfl
+end DeviceOscillators
 
 /-- **Exact telescoping half-range identity for cumulative upward jumps (`sum_pos_diff_le_half_add`):**
 for ANY sequence `L : ℕ → ℝ` bounded in `[0, U]` and any horizon `M : ℕ`:
